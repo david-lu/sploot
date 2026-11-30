@@ -45,8 +45,18 @@ function link(gl: WebGL2RenderingContext, vs: string, fs: string) {
 
 interface Target { fbo: WebGLFramebuffer; tex: WebGLTexture; w: number; h: number }
 
-/** Occluder buffer resolution, in pixels per CSS pixel. */
-const OCCLUDE_SCALE = 0.5;
+/**
+ * Occluder buffer resolution, in pixels per CSS pixel. Pass 1 decides each
+ * stroke's visibility from a few lookups here; coarser, foliage and other fine
+ * detail alias in it, and strokes behind it blink as the camera moves.
+ */
+const OCCLUDE_SCALE = 1;
+/**
+ * Extra blur on each splat in the occluder pass, px² of variance (on top of
+ * the usual 0.3), with opacity scaled down to keep its total: anti-aliases
+ * sub-pixel splats so the buffer changes smoothly as they move.
+ */
+const OCCLUDE_BLUR = 1;
 
 export interface FrameParams {
   view: Float32Array;
@@ -83,6 +93,8 @@ export class StrokeRenderer {
   private depth: (Target & { color: WebGLTexture }) | null = null;
   /** Float render targets with blending, needed for the occluder pass. */
   private canOcclude: boolean;
+  /** Float textures can be filtered (smooth occluder lookups). */
+  private floatLinear: boolean;
   /** Colour-grade 3D LUT (see grade.ts); null = no grading. */
   private lut: WebGLTexture;
   private lutSize = 0;
@@ -124,6 +136,7 @@ export class StrokeRenderer {
     this.post = link(gl, paperVert, gradeFrag);
     this.occlude = link(gl, occludeVert, occludeFrag);
     this.canOcclude = !!gl.getExtension('EXT_color_buffer_float') && !!gl.getExtension('EXT_float_blend');
+    this.floatLinear = !!gl.getExtension('OES_texture_float_linear');
     this.lut = gl.createTexture()!;
 
     const corners = new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]);
@@ -427,8 +440,14 @@ export class StrokeRenderer {
       [d.tex, d.color].forEach((t, k) => {
         gl.bindTexture(gl.TEXTURE_2D, t);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, w, h, 0, gl.RGBA, gl.FLOAT, null);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        // Pass 1 reads these between pixels: filtered, a splat's colour and
+        // visibility change smoothly as the camera moves instead of jumping
+        // from one low-res pixel to the next (strokes flickering).
+        const filter = this.floatLinear ? gl.LINEAR : gl.NEAREST;
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
         gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + k, gl.TEXTURE_2D, t, 0);
       });
       gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
@@ -457,6 +476,7 @@ export class StrokeRenderer {
     gl.uniform2f(u.uFocal, (f.proj[0] * w) / 2, (f.proj[5] * h) / 2);
     gl.uniform2f(u.uViewport, w, h);
     gl.uniform1f(u.uCovScale, 1 / COV_SCALE);
+    gl.uniform1f(u.uBlur, OCCLUDE_BLUR);
     gl.uniform1f(u.uThickness, b.thickness);
     gl.uniform1f(u.uLength, b.length);
     gl.uniform1f(u.uMaxWidth, Math.max(b.maxWidth, b.minWidth) * px);

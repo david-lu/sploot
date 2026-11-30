@@ -63,7 +63,7 @@ uniform float uBrightness;
 uniform float uPencilWidth;
 uniform float uThin;
 
-// Hidden-splat culling (see occludeVert): per low-resolution pixel, the
+// Hidden-splat culling (see occludeVert): per occluder pixel, the
 // Gaussian render's opacity and the mean and spread of the depth it sits at.
 uniform highp sampler2D uDepth;
 uniform highp sampler2D uGauss;
@@ -95,11 +95,12 @@ void cull() { o0 = uvec4(0u); o1 = uvec4(0u); }
 // the Gaussian render's colour there (rgb, and its opacity in a).
 float visible(vec2 ndc, float z, out vec4 colour) {
   colour = vec4(0.0);
-  vec2 p = (ndc * 0.5 + 0.5) * uDepthSize;
-  if (any(lessThan(p, vec2(0.0))) || any(greaterThanEqual(p, uDepthSize))) return 1.0;
-  ivec2 ip = ivec2(p);
-  colour = texelFetch(uGauss, ip, 0);
-  vec4 m = texelFetch(uDepth, ip, 0);
+  // Past the screen's edge, the nearest pixel on it (the occluder buffer
+  // clamps): treating off-screen as "seen" made strokes at the edge blink
+  // as their samples crossed it.
+  vec2 uv = ndc * 0.5 + 0.5;
+  colour = texture(uGauss, uv);
+  vec4 m = texture(uDepth, uv);
   if (m.a < 0.01) return 1.0;
   float mean = m.r / m.a;
   // Floor on the spread: a surface is never thinner than a sliver of depth.
@@ -110,8 +111,7 @@ float visible(vec2 ndc, float z, out vec4 colour) {
 
 // The Gaussian render's colour at an NDC point (normalised by its opacity).
 vec3 gaussColor(vec2 ndc) {
-  vec2 p = clamp((ndc * 0.5 + 0.5) * uDepthSize, vec2(0.0), uDepthSize - 1.0);
-  vec4 g = texelFetch(uGauss, ivec2(p), 0);
+  vec4 g = texture(uGauss, ndc * 0.5 + 0.5);
   return g.rgb / max(g.a, 1e-3);
 }
 float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
@@ -231,10 +231,14 @@ void main() {
       alpha *= smoothstep(0.01, 0.04, seen);
       if (alpha < 1.0 / 255.0) { cull(); return; }
     }
-    // Normalised by the render's opacity there, so paper doesn't bleed in.
-    vec4 g = v0 * g0 + v1 * g1 + v2 * g2 + v3 * g3 + v4 * g4;
+    // Each sample counts by how much of the splat shows there, plus a floor,
+    // so the colour never hinges on one sample flipping between seen and
+    // hidden as the camera moves (strokes would flicker). Normalised by the
+    // render's opacity there, so paper doesn't bleed in; where the render is
+    // nearly empty, the splat keeps its own colour.
+    vec4 g = (v0 + 0.25) * g0 + (v1 + 0.15) * g1 + (v2 + 0.15) * g2 + (v3 + 0.15) * g3 + (v4 + 0.15) * g4;
     float take = uHide == 1 ? max(uSampleColor, 1.0 - smoothstep(0.15, 0.5, seen)) : uSampleColor;
-    if (g.a > 1e-3) col.rgb = mix(col.rgb, g.rgb / g.a, take);
+    col.rgb = mix(col.rgb, g.rgb / max(g.a, 1e-3), take * smoothstep(0.0, 0.05, g.a));
     if (alpha < 1.0 / 255.0) { cull(); return; }
   }
 
@@ -778,6 +782,7 @@ uniform float uThickness;
 uniform float uLength;
 uniform float uMaxWidth;
 uniform float uMaxLength;
+uniform float uBlur;
 
 out vec2 vUV;
 out float vAlpha;
@@ -815,9 +820,13 @@ void main() {
                 uFocal.x * cam.x / (z * z), uFocal.y * cam.y / (z * z), 0.0);
   mat3 T = J * mat3(uView);
   mat3 cov = T * Vrk * transpose(T);
-  float a = cov[0][0] + 0.3;
   float b = cov[0][1];
-  float d = cov[1][1] + 0.3;
+  // Anti-aliasing: blurred by uBlur more than the usual 0.3 px², with
+  // opacity scaled to keep the splat's total.
+  float det0 = (cov[0][0] + 0.3) * (cov[1][1] + 0.3) - b * b;
+  float a = cov[0][0] + 0.3 + uBlur;
+  float d = cov[1][1] + 0.3 + uBlur;
+  float blurKeep = sqrt(max(det0, 1e-12) / max(a * d - b * b, 1e-12));
   float mid = 0.5 * (a + d);
   float rad = length(vec2(0.5 * (a - d), b));
   float l1 = mid + rad;
@@ -825,6 +834,7 @@ void main() {
   vec2 major = vec2(b, l1 - a);
   major = dot(major, major) < 1e-12 ? (a >= d ? vec2(1.0, 0.0) : vec2(0.0, 1.0)) : normalize(major);
 
+  alpha *= blurKeep;
   // Splats far bigger than the biggest stroke fade out in pass 1 (haze and
   // floaters in front of the camera); they hide nothing either.
   float over = max(4.0 * sqrt(l2) * uThickness / uMaxWidth, 4.0 * sqrt(l1) * uLength / uMaxLength);
