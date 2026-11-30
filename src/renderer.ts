@@ -49,18 +49,21 @@ function brushTips(b: BrushSettings) {
     paintA.set([clamp01(t.bristles), Math.max(t.bristleDensity, 0.01), clamp01(t.roughness), clamp01(t.dryness)], k * 4);
     paintB.set([clamp01(t.impasto), clamp01(t.softness), clamp01(t.wash), clamp01(t.rim)], k * 4);
     textured[k] = t.texture ? 1 : 0;
-    const pattern = t.pattern === 'auto' ? (shapes[k] === 'graphic' ? 'dots' : 'none') : t.pattern;
+    const cutout = CUTOUTS[shapes[k]] ?? 0;
+    const pattern = t.pattern === 'auto' ? (cutout ? 'dots' : 'none') : t.pattern;
     patternA.set([Math.max(PATTERNS.indexOf(pattern), 0), Math.max(PATTERN_MODES.indexOf(t.patternMode), 0),
       Math.min(Math.max(t.patternScale, 0.02), 1), t.patternAngle * rad], k * 4);
-    patternB.set([clamp01(t.patternDepth), t.patternFrom === 'screen' ? 1 : 0, Math.max(CUTOUTS.indexOf(t.cutout), 0), 0], k * 4);
+    patternB.set([clamp01(t.patternDepth), t.patternFrom === 'screen' ? 1 : 0, cutout, 0], k * 4);
   });
   return { tip, tint, jitter, paint, paintA, paintB, textured, patternA, patternB };
 }
 const SHAPES: Record<string, number> = {
   flat: 0, round: 1, comet: 2, splat: 3, watercolor: 4, pencil: 5,
-  oil: 6, sweep: 7, dry: 8, dab: 9, splatter: 10, crosshatch: 11, scratch: 12, graphic: 13,
+  oil: 6, sweep: 7, dry: 8, dab: 9, splatter: 10, crosshatch: 11, scratch: 12,
+  circle: 13, square: 13, cluster: 13, blob: 13,
 };
-const CUTOUTS = ['mix', 'ellipse', 'square', 'cluster', 'soft'];
+/** The cut-out brushes share a style; which shape each brush slot cuts. */
+const CUTOUTS: Record<string, number> = { circle: 1, square: 2, cluster: 3, blob: 4 };
 const PATTERNS = ['none', 'dots', 'squares', 'lines'];
 const PATTERN_MODES = ['halftone', 'and', 'subtract', 'multiply'];
 

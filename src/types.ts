@@ -35,14 +35,16 @@ export interface SplatData {
  * ones); `scratch`, a bundle of strokes over it (in between); `crosshatch`, a
  * bundle laid at 45° to the tip's angle (on screen) and, where the colour is
  * dark, another across it (round ones).
- * `graphic`: flat cut-out shapes (`cutout`), solid by default: their texture
- * (`pattern`, any brush can have one) is a halftone of dots, which grow with
- * opacity, their pitch following the stroke's size.
+ * Cut-outs, flat shapes stretched over the splat, solid by default (their
+ * texture, `pattern`, is a halftone of dots growing with opacity): `circle`,
+ * `square`, `cluster` (a few circles) and `blob` (soft and grainy, fading
+ * out, so all halftone toward its edge).
  * `splat`: the plain Gaussians, for comparing against the painted look.
  */
 export type BrushShape =
   | 'oil' | 'sweep' | 'dry' | 'dab' | 'splatter'
-  | 'flat' | 'round' | 'comet' | 'watercolor' | 'pencil' | 'crosshatch' | 'scratch' | 'graphic' | 'splat';
+  | 'flat' | 'round' | 'comet' | 'watercolor' | 'pencil' | 'crosshatch' | 'scratch'
+  | 'circle' | 'square' | 'cluster' | 'blob' | 'splat';
 
 /**
  * One entry of `BrushSettings.rules`: a brush, and the splats it is for.
@@ -133,16 +135,10 @@ export interface BrushTip {
   /** Darkness of the pigment pooled at a watercolour splotch's edge, 0-1 (*texture*). Default 0.25. */
   rim?: number;
   /**
-   * The `graphic` brush's shape: an `ellipse`, a `square`, a `cluster` of
-   * ellipses, a `soft` blob (fading out, so all halftone toward its edge),
-   * or a `mix` of them per stroke. Default 'mix'.
-   */
-  cutout?: 'mix' | 'ellipse' | 'square' | 'cluster' | 'soft';
-  /**
    * Texture, like Photoshop's brush Texture: a pattern over the stroke,
    * combined with it by `patternMode`. `'none'`, `'dots'`, `'squares'`,
-   * `'lines'`, or `'auto'` (default: dots for the graphic brush, none for
-   * the others).
+   * `'lines'`, or `'auto'` (default: dots for the cut-out brushes, none
+   * for the others).
    */
   pattern?: 'auto' | 'none' | 'dots' | 'squares' | 'lines';
   /**
@@ -192,7 +188,6 @@ export const defaultTip: Required<BrushTip> = {
   softness: 0.15,
   wash: 0.55,
   rim: 0.25,
-  cutout: 'mix',
   pattern: 'auto',
   patternMode: 'halftone',
   patternScale: 0.2,
@@ -363,9 +358,16 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
   },
   dryBrush: { ...single, shape: 'dry', tip: { width: 1.3 } },
   /** Flat cut-out shapes, solid; faint splats as halftone. */
-  graphic: { ...single, shape: 'graphic', tip: { sizeJitter: 0.2, angleJitter: 4, colorJitter: 0.1, opacityGamma: 1 } },
+  /** Cut-outs: circles, clusters of them for the roundest splats, soft blobs for faint ones. */
+  graphic: allTips({ sizeJitter: 0.2, angleJitter: 4, colorJitter: 0.1, opacityGamma: 1 }, {
+    shape: 'circle',
+    rules: [
+      { brush: 'blob', when: [{ on: 'opacity', op: '<', value: 0.25 }] },
+      { brush: 'cluster', when: [{ on: 'rank', op: '<', value: 0.3 }] },
+    ],
+  }),
   /** Graphic as square cut-outs, laid straight along their splats, with line halftone: like cut screentone. */
-  graphicHatch: { ...single, shape: 'graphic', hideOccluded: false, tip: { sizeJitter: 0.2, angleJitter: 0, colorJitter: 0.1, opacityGamma: 1, cutout: 'square', pattern: 'lines' } },
+  graphicHatch: { ...single, shape: 'square', hideOccluded: false, tip: { sizeJitter: 0.2, angleJitter: 0, colorJitter: 0.1, opacityGamma: 1, pattern: 'lines' } },
   marker: {
     ...single,
     shape: 'flat',

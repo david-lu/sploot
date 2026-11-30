@@ -552,7 +552,7 @@ uniform vec4 uPaintA[9];  // bristles, bristle density, roughness, dryness
 uniform vec4 uPaintB[9];  // impasto, softness, watercolour wash, rim
 uniform float uTextured[9];  // texture inside strokes: 1 on, 0 off
 uniform vec4 uPatternA[9];  // texture: pattern (0 none, 1 dots, 2 squares, 3 lines), mode (halftone, and, subtract, multiply), scale (of the stroke's width), angle
-uniform vec4 uPatternB[9];  // texture: depth, angle from the screen (1) or the stroke (0); the graphic brush's cutout
+uniform vec4 uPatternB[9];  // texture: depth, angle from the screen (1) or the stroke (0); the cut-out brush's shape (1-4)
 // This stroke's, set at the top of main().
 float uBristles, uBristleDensity, uRoughness, uDryness, uImpasto, uSoftness, uWash, uRim;
 int uTexture;
@@ -667,11 +667,11 @@ vec4 pencil() {
   return vec4(rgb * a, a);
 }
 
-// Graphic: a flat cut-out (its texture stage makes it solid: a halftone by default).
-vec4 graphic() {
+// Cut-outs: a flat circle, square, cluster or soft blob (its texture stage
+// makes it solid: a halftone by default).
+vec4 cutout() {
   uint h = uint(vSeed * 16777216.0);
-  int cut = int(uPatternB[vSlot].z + 0.5);
-  if (cut == 0) cut = (h % 3u) == 0u ? 1 : (h % 3u) == 1u ? 3 : 4;  // mix: ellipse, cluster, soft
+  int cut = int(uPatternB[vSlot].z + 0.5);  // 1 circle, 2 square, 3 cluster, 4 blob
   vec2 uv = vUV;
   float a = vColor.a;
   float f;  // signed distance to the edge, in uv (negative inside)
@@ -690,7 +690,7 @@ vec4 graphic() {
     f = length(uv) - (cut == 4 ? 1.0 : 0.96);
   }
   if (cut == 4) {
-    // A soft, grainy blob: fading out toward its edge.
+    // The blob: soft and grainy, fading out toward its edge.
     float r = length(uv);
     float grain = n2(uv * 2.2 + vSeed * 97.0) + 0.5 * n2(uv * 6.0 + vSeed * 53.0) - 0.75;
     a *= clamp((1.0 - smoothstep(0.15, 1.0, r)) * (1.0 + 0.9 * grain), 0.0, 1.0);
@@ -765,7 +765,7 @@ vec4 paint() {
     return vec4(vColor.rgb * g, g);
   }
   if (vStyle == 4) return watercolor();
-  if (vStyle == 13) return graphic();
+  if (vStyle == 13) return cutout();
   if (vStyle == 5 || vStyle >= 11) return pencil();
   if (vStyle >= 6) return scanned();
 
