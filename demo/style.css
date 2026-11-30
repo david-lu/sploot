@@ -78,6 +78,20 @@ header p { margin: 1px 0 10px; color: #6b6156; }
 input[type=range] { width: 100%; margin: 0; accent-color: var(--accent); }
 input[type=color] { width: 100%; height: 24px; padding: 1px 2px; border: 1px solid #0002; border-radius: 6px; background: #fff; }
 input[type=checkbox] { accent-color: var(--accent); margin: 0; justify-self: start; }
+
+/* Numbers to drag, as in After Effects: drag up or down, click to type */
+input[type=text].scrub {
+  width: 7ch; min-width: 4ch; max-width: 100%; padding: 1px 4px; margin: 0; border: 1px solid transparent; border-radius: 4px;
+  background: none; color: var(--accent); font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums;
+  text-align: left; cursor: ns-resize; user-select: none; touch-action: none;
+  text-decoration: underline dotted #b5562e66; text-underline-offset: 3px;
+}
+@supports (field-sizing: content) { input[type=text].scrub { field-sizing: content; width: auto; } }
+input[type=text].scrub:hover, input[type=text].scrub[data-dragging] { background: #b5562e14; }
+input[type=text].scrub[data-editing] { cursor: text; user-select: text; background: #fff; border-color: var(--accent); color: var(--ink); text-decoration: none; }
+input[type=text].scrub:disabled { cursor: default; opacity: 0.5; }
+input[type=text].scrub:focus-visible { outline: 1px solid var(--accent); outline-offset: 0; }
+.row > .scrub { grid-column: 2 / -1; justify-self: start; }
 select, input[type=text] { width: 100%; font: inherit; padding: 3px 6px; border: 1px solid #0002; border-radius: 6px; background: #fff; }
 
 .stats { display: grid; grid-template-columns: 100px 1fr; gap: 3px 6px; margin: 0; }
@@ -171,6 +185,13 @@ button.cond-join.or { background: #8a5a2b; color: #fff; }
 .cond-op { height: 24px; padding: 0; border: 1px solid #0002; border-radius: 6px; background: #fff; cursor: pointer; font-size: 13px; }
 .cond-op:hover { background: #f6f1e8; }
 .cond select, .cond input { min-width: 0; }
+.cond.color > select { grid-column: 2 / 5; }
+.cond-channels { grid-column: 2 / -1; display: grid; gap: 1px; margin: 1px 0 2px; }
+.cond-channel { display: grid; grid-template-columns: 16px 72px 44px 16px 44px; gap: 3px; align-items: center; font-size: 12px; color: var(--ink-2); }
+.cond-channel input[type=text].scrub { width: 100%; field-sizing: fixed; }
+.cond-channel.inactive > :not(input[type=checkbox]) { opacity: 0.4; }
+.cond-channel .to { color: #9a8f82; font-size: 11px; text-align: center; }
+.hue-strip { display: block; height: 6px; margin: 0 0 3px 19px; width: 179px; border-radius: 3px; border: 1px solid #0002; }
 .rule.otherwise .cond-none { color: #6b6156; font-size: 12px; }
 .cond-add { margin-top: 2px; }
 .rules-limit { font-size: 11px; color: #6b6156; }
@@ -323,3 +344,4 @@ summary.tip-head:hover { color: #6b6156; }
 .cam-note { font-size: 11px; color: #8a7d6e; white-space: nowrap; }
 .brush-tip .row.inactive { opacity: 0.4; }
 .tip-check { margin: 4px 0 2px; font-size: 12.5px; }
+.vec-field input[type=text].scrub { width: 100%; min-width: 0; field-sizing: fixed; padding: 3px 1px; font-size: 11px; letter-spacing: -0.02em; }

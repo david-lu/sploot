@@ -1,10 +1,12 @@
 import {
   SplootViewer,
   brushPresets,
+  defaultBrush,
   type BrushSettings,
   type Vec3,
 } from '../src';
 import { renderPreviews } from './brush-picker';
+import { percent, scrubNumber, type ScrubNumber } from './scrub-number';
 import { ruleEditor } from './rule-editor';
 import { buildEffectsUI } from './effects-ui';
 import { scenePicker, type SceneInfo } from './scene-picker';
@@ -51,6 +53,18 @@ const scenes: SceneInfo[] = [
     url: 'https://d28zzqy0iyovbz.cloudfront.net/99235139/v1/lod-meta.json',
     camera: { target: [-6.131, -3.756, -14.344], distance: 9, yaw: 1.1792, pitch: -0.0498 },
     fov: 75,
+  },
+  // "Boscawen-Ûn", a stone circle in Cornwall, on SuperSplat (superspl.at/scene/79cabec0).
+  // One SOG of 5M splats. Its SuperSplat cameras don't land in the data's frame, so the
+  // camera is picked by eye: inside the circle, toward the leaning centre stone.
+  {
+    id: 'boscawen',
+    title: 'Boscawen-Ûn',
+    credit: 'SuperSplat',
+    size: '62 MB',
+    url: 'https://d28zzqy0iyovbz.cloudfront.net/79cabec0/v1/meta.json',
+    camera: { target: [4.36, 0.2, -1.48], distance: 20, yaw: -0.62, pitch: 0.18 },
+    fov: 90,
   },
 ];
 
@@ -226,7 +240,7 @@ const groups: { title: string; sliders: Slider[] }[] = [
   },
 ];
 
-const inputs = new Map<string, { input: HTMLInputElement; out?: HTMLOutputElement }>();
+const inputs = new Map<string, ScrubNumber>();
 
 let presetSelect!: HTMLSelectElement;
 let rules!: ReturnType<typeof ruleEditor>;
@@ -318,14 +332,12 @@ function build() {
   for (const g of groups) {
     const div = section(g.title, false, true);
     for (const s of g.sliders) {
-      const input = el('input', { type: 'range', min: String(s.min), max: String(s.max), step: String(s.step) });
-      const out = el('output');
-      input.oninput = () => {
-        viewer.setBrush({ [s.key]: Number(input.value) });
-        out.textContent = fmt(Number(input.value));
-      };
-      inputs.set(s.key, { input, out });
-      div.append(el('div', { className: 'row' }, el('label', { textContent: s.label }), input, out));
+      const scrub = scrubNumber({
+        value: viewer.brush[s.key] ?? 0, min: s.min, max: s.max, step: s.step, reset: defaultBrush[s.key], label: s.label, format: fmt,
+        onChange: (v) => viewer.setBrush({ [s.key]: v }),
+      });
+      inputs.set(s.key, scrub);
+      div.append(el('div', { className: 'row' }, el('label', { textContent: s.label }), scrub.el));
     }
   }
 
@@ -339,38 +351,27 @@ function build() {
     viewer.setBackground(bg.value);
     document.body.style.background = bg.value;
   };
-  const grain = el('input', { type: 'range', min: '0', max: '1', step: '0.01', value: String(viewer.grain) });
-  grain.oninput = () => viewer.setBackground(bg.value, Number(grain.value));
+  const grain = scrubNumber({ value: viewer.grain, min: 0, max: 1, step: 0.01, label: 'Grain', ...percent, onChange: (v) => viewer.setBackground(bg.value, v) });
   const clean = el('input', { type: 'checkbox', checked: true });
   clean.onchange = () => { cleanupOn = clean.checked; recleanup(); };
-  const bleedIn = el('input', { type: 'range', min: '0', max: '1', step: '0.05', value: String(bleed) });
-  bleedIn.onchange = () => { bleed = Number(bleedIn.value); recleanup(); };
+  const bleedIn = scrubNumber({ value: bleed, min: 0, max: 1, step: 0.05, live: false, label: 'Sky bleed', format: (v) => v.toFixed(2), onChange: (v) => { bleed = v; recleanup(); } });
   const floatSel = el('select');
   for (const f of ['remove', 'background', 'keep']) floatSel.append(el('option', { value: f, textContent: f === 'background' ? 'push behind' : f }));
   floatSel.onchange = () => { floaters = floatSel.value as typeof floaters; recleanup(); };
-  const simp = el('input', { type: 'range', min: '0', max: '1', step: '0.05', value: String(simplifyAmount) });
-  const simpOut = el('output', { textContent: simplifyAmount.toFixed(2) });
-  simp.oninput = () => (simpOut.textContent = Number(simp.value).toFixed(2));
-  simp.onchange = () => { simplifyAmount = Number(simp.value); resimplify(); };
-  const tol = el('input', { type: 'range', min: '0.02', max: '0.6', step: '0.01', value: String(colorTolerance) });
-  const tolOut = el('output', { textContent: colorTolerance.toFixed(2) });
-  tol.oninput = () => (tolOut.textContent = Number(tol.value).toFixed(2));
-  tol.onchange = () => { colorTolerance = Number(tol.value); resimplify(); };
+  const simp = scrubNumber({ value: simplifyAmount, min: 0, max: 1, step: 0.05, live: false, label: 'Simplify', format: (v) => v.toFixed(2), onChange: (v) => { simplifyAmount = v; resimplify(); } });
+  const tol = scrubNumber({ value: colorTolerance, min: 0.02, max: 0.6, step: 0.01, live: false, label: 'Merge colour tolerance', format: (v) => v.toFixed(2), onChange: (v) => { colorTolerance = v; resimplify(); } });
   const motion = el('input', { type: 'checkbox', checked: viewer.motionPixelRatio !== null });
   motion.onchange = () => (viewer.motionPixelRatio = motion.checked ? 1 : null);
   // Paper the strokes leave bare in small gaps can be filled with the colours around it.
   type FillKey = 'fillGaps' | 'fillOpacity' | 'fillSpread' | 'fillSoftness' | 'fillTexture';
   const fillRows: HTMLElement[] = [];
   const fillSlider = (key: FillKey, label: string, min: number, max: number, step: number, title: string) => {
-    const input = el('input', { type: 'range', min: String(min), max: String(max), step: String(step), value: String(viewer.brush[key] ?? 0) });
-    const out = el('output', { textContent: fmt(viewer.brush[key] ?? 0) });
-    input.oninput = () => {
-      viewer.setBrush({ [key]: Number(input.value) });
-      out.textContent = fmt(Number(input.value));
-      fillState();
-    };
-    inputs.set(key, { input, out });
-    const row = el('div', { className: 'row', title }, el('label', { textContent: label }), input, out);
+    const scrub = scrubNumber({
+      value: viewer.brush[key] ?? 0, min, max, step, reset: defaultBrush[key] ?? 0, label, format: fmt,
+      onChange: (v) => { viewer.setBrush({ [key]: v }); fillState(); },
+    });
+    inputs.set(key, scrub);
+    const row = el('div', { className: 'row', title }, el('label', { textContent: label }), scrub.el);
     if (key !== 'fillGaps') fillRows.push(row);
     return row;
   };
@@ -385,7 +386,7 @@ function build() {
   syncHooks.push(fillState);
   paper.append(
     el('div', { className: 'row wide' }, el('label', { textContent: 'Colour' }), bg),
-    el('div', { className: 'row wide' }, el('label', { textContent: 'Grain' }), grain),
+    el('div', { className: 'row wide' }, el('label', { textContent: 'Grain' }), grain.el),
     fillGroup,
   );
   section('Rendering', false, false).append(
@@ -393,10 +394,10 @@ function build() {
       motion, 'Lower resolution while moving'),
   );
   scene.append(
-    el('div', { className: 'row', title: 'Merge nearby, similar splats into fewer, bigger ones' }, el('label', { textContent: 'Simplify' }), simp, simpOut),
-    el('div', { className: 'row', title: 'How different in colour splats may be and still merge' }, el('label', { textContent: 'Merge colour tol.' }), tol, tolOut),
+    el('div', { className: 'row', title: 'Merge nearby, similar splats into fewer, bigger ones' }, el('label', { textContent: 'Simplify' }), simp.el),
+    el('div', { className: 'row', title: 'How different in colour splats may be and still merge' }, el('label', { textContent: 'Merge colour tol.' }), tol.el),
     el('div', { className: 'row wide' }, el('label', { textContent: 'Cleanup', title: 'Draw sky/background, bleed and floaters behind the foreground' }), clean),
-    el('div', { className: 'row wide' }, el('label', { textContent: 'Sky bleed' }), bleedIn),
+    el('div', { className: 'row wide' }, el('label', { textContent: 'Sky bleed' }), bleedIn.el),
     el('div', { className: 'row wide' }, el('label', { textContent: 'Floaters' }), floatSel),
   );
 
@@ -410,11 +411,7 @@ const fmt = (n: number) => (Number.isInteger(n) || Math.abs(n) >= 100 ? n.toFixe
 const syncHooks: (() => void)[] = [];
 function sync() {
   const b = viewer.brush;
-  for (const [k, { input, out }] of inputs) {
-    const v = b[k as NumKey] ?? 0;
-    input.value = String(v);
-    if (out) out.textContent = fmt(v);
-  }
+  for (const [k, scrub] of inputs) scrub.set(b[k as NumKey] ?? 0);
   rules.render();
   sizesInput.value = b.brushSizes.join(', ');
   syncHooks.forEach((f) => f());

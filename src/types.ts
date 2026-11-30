@@ -204,19 +204,36 @@ export const defaultTip: Required<BrushTip> = {
  * - `rank`: elongation as a 0-1 rank within the scene (0.7 = longer than 70%
  *   of the scene's splats). Captures differ a lot in how elongated their
  *   splats are, so this picks the same share of any scene.
- * - The splat's own colour, as on a colour picker (HSV): `hue`, in degrees
- *   (0 red, 120 green, 240 blue), `saturation` and `brightness`, 0-1; and
- *   `lightness`, how light it looks, 0-1 (luma, so yellow is lighter than blue).
- *   A hue range can wrap past red: `hue > 330` and `hue < 30` are the reds.
- *   Greys have no hue, so no hue condition holds for them.
  */
-export interface BrushCondition {
-  on: 'ratio' | 'opacity' | 'rank' | 'hue' | 'saturation' | 'brightness' | 'lightness';
+export interface ValueCondition {
+  on: 'ratio' | 'opacity' | 'rank';
   op: '>' | '<';
   value: number;
   /** Joined to the condition before it by `or` instead of `and`. */
   or?: boolean;
 }
+
+/** What a colour condition can test, each as a range. */
+export type ColorChannel = 'hue' | 'saturation' | 'brightness' | 'lightness' | 'opacity';
+/** A range a colour condition tests, ends included; `off` keeps it but doesn't test it. */
+export interface ChannelRange {
+  min: number;
+  max: number;
+  off?: boolean;
+}
+
+/**
+ * The splat's colour, as on a colour picker (HSV): each channel set (and not
+ * off) must be in its range.
+ * - `hue`, in degrees (0 red, 120 green, 240 blue). A range can wrap past red:
+ *   `{ min: 330, max: 30 }` is the reds. Greys have no hue, so they're in no hue range.
+ * - `saturation` and `brightness`, 0-1.
+ * - `lightness`, how light it looks, 0-1 (luma, so yellow is lighter than blue).
+ * - `opacity`, 0-1.
+ */
+export type ColorCondition = { on: 'color'; or?: boolean } & Partial<Record<ColorChannel, ChannelRange>>;
+
+export type BrushCondition = ValueCondition | ColorCondition;
 
 /**
  * How each splat is turned into a stroke. Lengths in px are screen pixels

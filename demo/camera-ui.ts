@@ -1,4 +1,5 @@
 import type { SplootViewer, Vec3 } from '../src';
+import { plainParse, scrubNumber, type ScrubNumber } from './scrub-number';
 
 type El = <K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -57,27 +58,21 @@ export function buildCameraUI(viewer: SplootViewer, body: HTMLElement, el: El, r
   };
   setMode(c.mode);
 
-  const slider = (label: string, min: number, max: number, step: number, neutral: number, get: () => number, set: (v: number) => void, show: (v: number) => string, title = '') => {
-    const input = el('input', { type: 'range', min: String(min), max: String(max), step: String(step), title: 'Double-click to reset' });
-    const out = el('output');
-    const refresh = () => {
-      if (document.activeElement !== input) input.value = String(get());
-      out.textContent = show(get());
-    };
-    input.oninput = () => { set(Number(input.value)); refresh(); };
-    input.ondblclick = () => { set(neutral); refresh(); };
-    refresh();
-    return { row: el('div', { className: 'row', title }, el('label', { textContent: label }), input, out), refresh };
+  type Show = { format: (v: number) => string; parse?: (t: string) => number | undefined };
+  const slider = (label: string, min: number, max: number, step: number, neutral: number, get: () => number, set: (v: number) => void, show: Show, title = '') => {
+    const scrub = scrubNumber({ value: get(), min, max, step, reset: neutral, label, ...show, onChange: (v) => set(v) });
+    const refresh = () => scrub.set(get());
+    return { row: el('div', { className: 'row', title }, el('label', { textContent: label }), scrub.el), refresh };
   };
   let rotateK = 1;
-  const rotate = slider('Turn speed', 0.2, 3, 0.05, 1, () => rotateK, (v) => { rotateK = v; c.rotateSpeed = 0.006 * v; }, (v) => `${v.toFixed(2)}×`);
-  const move = slider('Move speed', 0.05, 3, 0.05, 0.6, () => c.moveSpeed, (v) => (c.moveSpeed = v), (v) => v.toFixed(2), 'Distances per second, of the orbit distance');
+  const rotate = slider('Turn speed', 0.2, 3, 0.05, 1, () => rotateK, (v) => { rotateK = v; c.rotateSpeed = 0.006 * v; }, { format: (v) => `${v.toFixed(2)}×` });
+  const move = slider('Move speed', 0.05, 3, 0.05, 0.6, () => c.moveSpeed, (v) => (c.moveSpeed = v), { format: (v) => v.toFixed(2) }, 'Distances per second, of the orbit distance');
 
   // --- Lens: focal length as a full-frame equivalent, kept as a log-scale slider.
   const lens = slider('Focal length', Math.log(10), Math.log(300), 0.005, Math.log(fovToMm((50 * Math.PI) / 180)),
     () => Math.log(fovToMm(c.fov)),
     (v) => c.set({ fov: mmToFov(Math.exp(v)) }),
-    (v) => `${Math.round(Math.exp(v))}mm`,
+    { format: (v) => `${Math.round(Math.exp(v))}mm`, parse: (t) => { const mm = plainParse(t); return mm && mm > 0 ? Math.log(mm) : undefined; } },
     'Full-frame equivalent, in mm: shorter is wider');
   const lensChips = el('div', { className: 'lens-chips' }, ...LENSES.map((mm) => {
     const b = el('button', { type: 'button', className: 'lod-chip', textContent: `${mm}`, title: `${mm} mm` });
@@ -85,22 +80,20 @@ export function buildCameraUI(viewer: SplootViewer, body: HTMLElement, el: El, r
     return b;
   }));
   const fovOut = el('span', { className: 'cam-note' });
-  const roll = slider('Roll', -45, 45, 0.5, 0, () => c.roll * DEG, (v) => c.turn(c.yaw, c.pitch, v / DEG), (v) => `${Math.round(v)}°`, 'Tilt the horizon');
+  const roll = slider('Roll', -45, 45, 0.5, 0, () => c.roll * DEG, (v) => c.turn(c.yaw, c.pitch, v / DEG), { format: (v) => `${Math.round(v)}°` }, 'Tilt the horizon');
 
   // --- Numbers: position and rotation, and the orbit target and distance.
-  const fields: { inputs: HTMLInputElement[]; get: () => number[]; digits: number }[] = [];
+  const fields: { scrubs: ScrubNumber[]; get: () => number[] }[] = [];
   const numbers = (label: string, names: string[], get: () => number[], set: (v: number[]) => void, digits: number, title: string) => {
-    const ins = names.map((n) => el('input', { type: 'number', step: digits ? String(10 ** -digits) : '1', title: `${label}: ${n}` }));
-    for (const i of ins) {
-      i.onchange = () => {
-        const v = ins.map((x) => Number(x.value));
-        if (v.every(Number.isFinite)) set(v);
-      };
-      i.onkeydown = (e) => { if (e.key === 'Enter') i.blur(); };
-    }
-    fields.push({ inputs: ins, get, digits });
+    // Dragging moves a hundredth of a unit (or a degree) a pixel; typed numbers keep their digits.
+    const scrubs = names.map((n, k) => scrubNumber({
+      value: get()[k], step: digits > 1 ? 0.01 : 1, snap: false, label: `${label} ${n}`,
+      format: (v) => String(+v.toFixed(digits)),
+      onChange: (v) => set(get().map((x, j) => (j === k ? v : x))),
+    }));
+    fields.push({ scrubs, get });
     return el('div', { className: `vec-row n${names.length}`, title }, el('span', { className: 'vec-label', textContent: label }),
-      ...ins.map((i, k) => el('label', { className: 'vec-field' }, el('span', { textContent: names[k] }), i)));
+      ...scrubs.map((s, k) => el('label', { className: 'vec-field' }, el('span', { textContent: names[k] }), s.el)));
   };
   const position = numbers('Position', ['x', 'y', 'z'], () => c.eye(), (v) => c.setEye(v as Vec3), 3, 'Where the camera is');
   const rotation = numbers('Rotation', ['yaw', 'pitch', 'roll'], () => [c.yaw * DEG, c.pitch * DEG, c.roll * DEG],
@@ -141,7 +134,6 @@ export function buildCameraUI(viewer: SplootViewer, body: HTMLElement, el: El, r
   );
 
   // Follow the camera while the section is open (fields being typed in stay put).
-  const fmt = (v: number, d: number) => String(+v.toFixed(d));
   let last = '';
   const follow = () => {
     requestAnimationFrame(follow);
@@ -151,7 +143,7 @@ export function buildCameraUI(viewer: SplootViewer, body: HTMLElement, el: El, r
     last = key;
     for (const f of fields) {
       const v = f.get();
-      f.inputs.forEach((i, k) => { if (document.activeElement !== i) i.value = fmt(v[k], f.digits); });
+      f.scrubs.forEach((s, k) => s.set(v[k]));
     }
     lens.refresh();
     roll.refresh();

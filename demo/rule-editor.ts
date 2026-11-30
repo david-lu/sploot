@@ -1,23 +1,32 @@
-import { MAX_RULE_GROUPS, MAX_RULES, conditionGroups, defaultTip, type BrushCondition, type BrushRule, type BrushShape, type BrushTip, type SplootViewer } from '../src';
+import {
+  COLOR_CHANNELS, MAX_RULE_GROUPS, MAX_RULES, conditionGroups, defaultTip,
+  type BrushCondition, type BrushRule, type BrushShape, type BrushTip, type ChannelRange, type ColorChannel, type ColorCondition, type SplootViewer,
+} from '../src';
 import { CUT_OUTS, brushPicker } from './brush-picker';
 import { sortable } from './sortable';
+import { plainFormat, plainParse, scrubNumber } from './scrub-number';
 import { tipEditor } from './tip-editor';
 
 export const CONDITION_HELP =
   'ratio: 3D elongation, longest / middle axis (10 = a 10:1 needle). opacity: 0-1. ' +
   'rank: elongation rank in the scene, 0-1 (0.7 = longer than 70% of its splats). ' +
-  'hue: degrees, 0 red, 120 green, 240 blue (hue > 330 and hue < 30: the reds; greys have none). saturation, brightness, lightness: 0-1. ' +
+  'colour: ranges of hue, saturation, brightness, lightness and opacity, each switched on or off. ' +
   'Conditions joined by "and" must all hold; "or" starts another set that can hold instead.';
 
-const QUANTITIES: { on: BrushCondition['on']; label: string; title: string }[] = [
-  { on: 'ratio', label: 'ratio', title: 'Elongation, longest / middle axis: 1 is round, 10 a 10:1 needle. Write 5:2 or 2.5' },
-  { on: 'rank', label: 'rank', title: 'Elongation as a 0-1 rank in the scene: 0.7 = longer than 70% of its splats' },
-  { on: 'opacity', label: 'opacity', title: 'The splat\'s opacity, 0-1' },
-  { on: 'hue', label: 'hue', title: 'The splat\'s hue, in degrees: 0 red, 60 yellow, 120 green, 180 cyan, 240 blue, 300 magenta. A range can wrap past red (hue > 330 and hue < 30). Greys have no hue' },
-  { on: 'saturation', label: 'saturation', title: 'How colourful the splat is, 0 (grey) to 1, as on a colour picker' },
-  { on: 'brightness', label: 'brightness', title: 'The splat\'s brightness, 0 (black) to 1, as on a colour picker (a pure red is 1)' },
-  { on: 'lightness', label: 'lightness', title: 'How light the splat looks, 0 (black) to 1 (white): yellow looks lighter than blue' },
+type On = BrushCondition['on'];
+const QUANTITIES: { on: On; label: string; title: string; min: number; max: number; step: number; value: number }[] = [
+  { on: 'ratio', label: 'ratio', title: 'Elongation, longest / middle axis: 1 is round, 10 a 10:1 needle. Type 5:2 or 2.5', min: 1, max: 1000, step: 0.1, value: 10 },
+  { on: 'rank', label: 'rank', title: 'Elongation as a 0-1 rank in the scene: 0.7 = longer than 70% of its splats', min: 0, max: 1, step: 0.01, value: 0.5 },
+  { on: 'opacity', label: 'opacity', title: 'The splat\'s opacity, 0-1', min: 0, max: 1, step: 0.01, value: 0.5 },
+  { on: 'color', label: 'colour', title: 'The splat\'s colour: switch on the channels to test, each with a range', min: 0, max: 0, step: 0, value: 0 },
 ];
+const CHANNELS: Record<ColorChannel, { label: string; title: string; max: number; step: number; start: ChannelRange; unit?: string }> = {
+  hue: { label: 'Hue', title: 'In degrees: 0 red, 60 yellow, 120 green, 180 cyan, 240 blue, 300 magenta. From more than to less wraps past red (330 to 30 is the reds). Greys have no hue', max: 360, step: 1, start: { min: 0, max: 60 }, unit: '°' },
+  saturation: { label: 'Saturation', title: 'How colourful, 0 (grey) to 1, as on a colour picker', max: 1, step: 0.01, start: { min: 0.3, max: 1 } },
+  brightness: { label: 'Brightness', title: 'Brightness, 0 (black) to 1, as on a colour picker (a pure red is 1)', max: 1, step: 0.01, start: { min: 0.5, max: 1 } },
+  lightness: { label: 'Lightness', title: 'How light it looks, 0 (black) to 1 (white): yellow looks lighter than blue', max: 1, step: 0.01, start: { min: 0.5, max: 1 } },
+  opacity: { label: 'Opacity', title: 'The splat\'s opacity, 0-1', max: 1, step: 0.01, start: { min: 0, max: 0.5 } },
+};
 const DEFAULT_CONDITION: BrushCondition = { on: 'ratio', op: '>', value: 10 };
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, unknown> = {}, ...kids: (Node | string)[]) {
@@ -27,11 +36,12 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string,
   return e;
 }
 
-function parseValue(text: string): number | null {
-  const m = /^\s*([\d.]+)\s*(?::\s*([\d.]+))?\s*$/.exec(text);
-  if (!m) return null;
-  const v = Number(m[1]) / (m[2] ? Number(m[2]) : 1);
-  return Number.isFinite(v) ? v : null;
+/** A number, or a ratio like 5:2. */
+function parseValue(text: string): number | undefined {
+  const m = /^\s*([\d.]+)\s*:\s*([\d.]+)\s*$/.exec(text);
+  if (!m) return plainParse(text);
+  const v = Number(m[1]) / Number(m[2]);
+  return Number.isFinite(v) ? v : undefined;
 }
 
 type Tip = Required<BrushTip>;
@@ -47,8 +57,53 @@ function withTip(tip: BrushTip | undefined, p: Partial<BrushTip>): BrushTip | un
 const forBrush = (brush: BrushShape, tip: BrushTip | undefined) =>
   CUT_OUTS.has(brush) && (tip?.pattern ?? 'none') === 'none' ? withTip(tip, { pattern: 'dots' }) : tip;
 
-const showValue = (c: BrushCondition) => String(+c.value.toFixed(3));
 const pct = (v: number) => (v > 0 && v < 0.005 ? '<1%' : `${Math.round(v * 100)}%`);
+
+/** A colour condition's channels: each switched on or off, with its range. */
+function colorChannels(c: ColorCondition, change: (c: ColorCondition) => void) {
+  const rows = COLOR_CHANNELS.map((ch) => {
+    const k = CHANNELS[ch];
+    const r = c[ch];
+    const active = !!r && !r.off;
+    const box = el('input', { type: 'checkbox', checked: active, title: `Test the ${k.label.toLowerCase()}` });
+    box.onchange = () => {
+      const next: ColorCondition = { ...c, [ch]: box.checked ? { ...(r ?? k.start), off: undefined } : r ? { ...r, off: true } : undefined };
+      // Keep a condition testing something.
+      if (!COLOR_CHANNELS.some((x) => next[x] && !next[x]!.off)) { box.checked = true; return; }
+      change(next);
+    };
+    const range = r ?? k.start;
+    const end = (which: 'min' | 'max') => scrubNumber({
+      value: range[which], min: 0, max: k.max, step: k.step, live: false, label: `${k.label} ${which === 'min' ? 'from' : 'to'}`,
+      format: k.unit ? (v) => `${v}${k.unit}` : plainFormat,
+      onChange: (v) => {
+        let next = { ...range, [which]: v, off: undefined };
+        // Only hue can wrap; the others' ends stay in order.
+        if (ch !== 'hue' && next.min > next.max) next = which === 'min' ? { ...next, max: v } : { ...next, min: v };
+        change({ ...c, [ch]: next });
+      },
+    });
+    const from = end('min'), to = end('max');
+    const row = el('div', { className: `cond-channel${active ? '' : ' inactive'}`, title: k.title },
+      box, el('span', { textContent: k.label }), from.el, el('span', { className: 'to', textContent: 'to' }), to.el);
+    return ch === 'hue' ? [row, hueStrip(range)] : [row];
+  });
+  return el('div', { className: 'cond-channels' }, ...rows.flat());
+}
+
+/** The hues a range takes, on the hue wheel laid flat. */
+function hueStrip({ min, max }: ChannelRange) {
+  const strip = el('span', { className: 'hue-strip' });
+  const stops = Array.from({ length: 7 }, (_, i) => `hsl(${i * 60} 85% 55%) ${(i / 6) * 100}%`).join(', ');
+  const a = (min / 360) * 100, b = (max / 360) * 100;
+  // Shade what's out of the range.
+  const out = '#fffaf2d9';
+  const mask = min <= max
+    ? `linear-gradient(90deg, ${out} ${a}%, transparent ${a}% ${b}%, ${out} ${b}%)`
+    : `linear-gradient(90deg, transparent ${b}%, ${out} ${b}% ${a}%, transparent ${a}%)`;
+  strip.style.background = `${mask}, linear-gradient(90deg, ${stops})`;
+  return strip;
+}
 
 /**
  * The brush rules editor: a card per rule (drag its handle, or use the
@@ -142,22 +197,30 @@ export function ruleEditor(viewer: SplootViewer) {
           });
           join.onclick = () => change({ ...c, or: c.or ? undefined : true });
         }
-        const on = el('select', { title: QUANTITIES.find((q) => q.on === c.on)?.title ?? '' });
+        const q = QUANTITIES.find((q) => q.on === c.on) ?? QUANTITIES[0];
+        const on = el('select', { title: q.title });
         for (const q of QUANTITIES) on.append(el('option', { value: q.on, textContent: q.label }));
         on.value = c.on;
-        on.onchange = () => change({ ...c, on: on.value as BrushCondition['on'] });
-        const op = el('button', { type: 'button', className: 'cond-op', textContent: c.op, title: c.op === '>' ? 'more than (click for less than)' : 'less than (click for more than)' });
-        op.onclick = () => change({ ...c, op: c.op === '>' ? '<' : '>' });
-        const value = el('input', { type: 'text', value: showValue(c), title: QUANTITIES.find((q) => q.on === c.on)?.title ?? '', inputMode: 'decimal' });
-        value.onchange = () => {
-          const v = parseValue(value.value);
-          value.classList.toggle('bad', v === null);
-          if (v !== null) change({ ...c, value: v });
+        on.onchange = () => {
+          const to = QUANTITIES.find((q) => q.on === on.value) ?? QUANTITIES[0];
+          change(to.on === 'color'
+            ? { on: 'color', or: c.or, hue: { ...CHANNELS.hue.start } }
+            : { on: to.on, op: c.on === 'color' ? '>' : c.op, value: to.value, or: c.or });
         };
-        value.onkeydown = (e) => { if (e.key === 'Enter') value.blur(); };
         const x = el('button', { type: 'button', className: 'icon-button', textContent: '×', title: 'Remove this condition' });
         x.onclick = () => change(null);
-        return el('div', { className: `cond${c.or ? ' or' : ''}` }, join, on, op, value, x);
+        if (c.on === 'color') {
+          return el('div', { className: `cond color${c.or ? ' or' : ''}` }, join, on, x, colorChannels(c, (next) => change(next)));
+        }
+        const op = el('button', { type: 'button', className: 'cond-op', textContent: c.op, title: c.op === '>' ? 'more than (click for less than)' : 'less than (click for more than)' });
+        op.onclick = () => change({ ...c, op: c.op === '>' ? '<' : '>' });
+        // Changes on release: a change redraws the rules.
+        const value = scrubNumber({
+          value: c.value, min: q.min, max: q.max, step: q.step, snap: false, live: false, label: q.label,
+          format: plainFormat, parse: c.on === 'ratio' ? parseValue : plainParse,
+          onChange: (v) => change({ ...c, value: v }),
+        });
+        return el('div', { className: `cond${c.or ? ' or' : ''}` }, join, on, op, value.el, x);
       });
       const addAnd = el('button', { type: 'button', className: 'small-button', textContent: '+ condition', title: 'Joined by "and"; click the chip between two conditions for "or"' });
       addAnd.onclick = () => setRule(k, (r) => ({ ...r, when: [...when, { ...(when[when.length - 1] ?? DEFAULT_CONDITION), or: undefined }] }));

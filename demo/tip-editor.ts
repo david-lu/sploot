@@ -1,4 +1,5 @@
 import { defaultTip, type BrushTip } from '../src';
+import { percent, scrubNumber, type ScrubNumber } from './scrub-number';
 
 type Tip = Required<BrushTip>;
 type NumKey = { [K in keyof Tip]: Tip[K] extends number ? K : never }[keyof Tip];
@@ -92,28 +93,25 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
   svg.addEventListener('pointercancel', () => (drag = null));
 
   // --- Fields.
-  const angle = el('input', { type: 'number', min: '-180', max: '180', step: '1', className: 'tip-angle' });
-  angle.oninput = () => {
-    const v = Number(angle.value);
-    if (Number.isFinite(v)) set({ angle: ((((v + 180) % 360) + 360) % 360) - 180 }, angle);
-  };
+  const degrees = { format: (v: number) => `${v}°` };
+  const angle = scrubNumber({
+    value: t.angle, min: -180, max: 180, reset: defaultTip.angle, label: 'Angle', ...degrees,
+    onChange: (v) => set({ angle: v }),
+  });
 
   const pct = (v: number) => `${Math.round(v * 100)}%`;
-  const sliders: { key: NumKey; input: HTMLInputElement; out: HTMLOutputElement; show: (v: number) => string }[] = [];
-  const slider = (key: NumKey, label: string, min: number, max: number, step: number, show: (v: number) => string, title = '') => {
-    const input = el('input', { type: 'range', min: String(min), max: String(max), step: String(step), title: 'Double-click to reset' });
-    const out = el('output');
-    input.oninput = () => set({ [key]: Number(input.value) }, input);
-    input.ondblclick = () => set({ [key]: defaultTip[key] });
-    sliders.push({ key, input, out, show });
-    return el('div', { className: 'row tip-row', title }, el('label', { textContent: label }), input, out);
+  const sliders: { key: NumKey; scrub: ScrubNumber }[] = [];
+  type Show = { format: (v: number) => string; parse?: (t: string) => number | undefined };
+  const slider = (key: NumKey, label: string, min: number, max: number, step: number, show: Show, title = '') => {
+    const scrub = scrubNumber({ value: t[key], min, max, step, reset: defaultTip[key], label, ...show, onChange: (v) => set({ [key]: v }) });
+    sliders.push({ key, scrub });
+    return el('div', { className: 'row tip-row', title }, el('label', { textContent: label }), scrub.el);
   };
+  const fixed2 = { format: (v: number) => v.toFixed(2) };
 
   const tint = el('input', { type: 'color', title: 'Tint colour: its hue and saturation, the splat\'s lightness (Photoshop\'s Color blend)' });
   tint.oninput = () => set({ tint: tint.value, tintAmount: t.tintAmount || 1 });
-  const amount = el('input', { type: 'range', min: '0', max: '1', step: '0.01', title: 'How much of the tint' });
-  const amountOut = el('output');
-  amount.oninput = () => set({ tintAmount: Number(amount.value) }, amount);
+  const amount = scrubNumber({ value: t.tintAmount, min: 0, max: 1, step: 0.01, reset: 0, label: 'Tint amount', ...percent, onChange: (v) => set({ tintAmount: v }) });
   const reset = el('button', { type: 'button', className: 'small-button', textContent: 'Reset', title: 'Back to the defaults' });
   reset.onclick = () => set({ ...defaultTip });
 
@@ -146,42 +144,42 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
     head('Shape'),
     el('div', { className: 'tip-top' }, svg,
       el('div', { className: 'tip-fields' },
-        el('div', { className: 'tip-field' }, el('label', { textContent: 'Angle' }), angle, el('span', { textContent: '°' })),
+        el('div', { className: 'tip-field' }, el('label', { textContent: 'Angle' }), angle.el),
         reset)),
-    slider('angleLock', 'Lock angle', 0, 1, 0.01, pct, 'How far strokes are locked to the angle on screen. 0%: the angle turns each stroke from its splat\'s own direction (Photoshop\'s angle control set to Direction). 100%: every stroke lies at the angle on screen, like hatching. In between, each turns that share of the way'),
-    slider('width', 'Width', 0.1, 4, 0.05, pct, 'Of the width the splat projects to'),
-    slider('length', 'Length', 0.1, 4, 0.05, pct, 'Of the length the splat projects to'),
-    slider('bend', 'Bend', 0, 1, 0.01, pct, 'How much strokes curve'),
+    slider('angleLock', 'Lock angle', 0, 1, 0.01, percent, 'How far strokes are locked to the angle on screen. 0%: the angle turns each stroke from its splat\'s own direction (Photoshop\'s angle control set to Direction). 100%: every stroke lies at the angle on screen, like hatching. In between, each turns that share of the way'),
+    slider('width', 'Width', 0.1, 4, 0.05, percent, 'Of the width the splat projects to'),
+    slider('length', 'Length', 0.1, 4, 0.05, percent, 'Of the length the splat projects to'),
+    slider('bend', 'Bend', 0, 1, 0.01, percent, 'How much strokes curve'),
     head('Jitter'),
-    slider('sizeJitter', 'Size', 0, 2, 0.05, pct, 'Random size per stroke'),
-    slider('angleJitter', 'Angle', 0, 180, 1, (v) => `±${v}°`, 'Random rotation per stroke'),
-    slider('colorJitter', 'Colour', 0, 1, 0.01, pct, 'Random hue, saturation and brightness per stroke, and unmixed streaks within one'),
+    slider('sizeJitter', 'Size', 0, 2, 0.05, percent, 'Random size per stroke'),
+    slider('angleJitter', 'Angle', 0, 180, 1, { format: (v) => `±${v}°` }, 'Random rotation per stroke'),
+    slider('colorJitter', 'Colour', 0, 1, 0.01, percent, 'Random hue, saturation and brightness per stroke, and unmixed streaks within one'),
     head('Colour'),
-    slider('sampleColor', 'From Gaussians', 0, 1, 0.01, pct, 'How much each stroke takes the colour the Gaussian render has there, instead of its splat\'s own: evens out blotches'),
-    el('div', { className: 'row tip-row' }, el('label', { textContent: 'Tint' }), el('div', { className: 'tip-tint' }, tint, amount), amountOut),
-    slider('opacity', 'Opacity', 0, 2, 0.01, pct, 'Multiplier on the splat\'s opacity'),
-    slider('opacityGamma', 'Opacity curve', 0.2, 2, 0.01, (v) => v.toFixed(2), 'Below 1 makes faint splats more solid'),
+    slider('sampleColor', 'From Gaussians', 0, 1, 0.01, percent, 'How much each stroke takes the colour the Gaussian render has there, instead of its splat\'s own: evens out blotches'),
+    el('div', { className: 'row tip-row' }, el('label', { textContent: 'Tint' }), el('div', { className: 'tip-tint' }, tint, amount.el)),
+    slider('opacity', 'Opacity', 0, 2, 0.01, percent, 'Multiplier on the splat\'s opacity'),
+    slider('opacityGamma', 'Opacity curve', 0.2, 2, 0.01, fixed2, 'Below 1 makes faint splats more solid'),
     head('Paint'),
     el('label', { className: 'check tip-check', title: 'Bristles, dry brush and relief inside oil strokes, blooms and rims in watercolour, paper tooth in pencil. Off paints solid strokes, which stay steady while the camera moves; the dimmed sliders need it.' },
       textureBox, 'Detail inside strokes'),
-    tex(slider('bristles', 'Bristles', 0, 1, 0.01, pct, 'Visibility of bristle streaks')),
-    tex(slider('bristleDensity', 'Bristle density', 0.05, 1.5, 0.01, (v) => v.toFixed(2), 'Bristles per px of stroke width')),
-    slider('roughness', 'Roughness', 0, 1, 0.01, pct, 'Ragged edges and ends'),
-    tex(slider('dryness', 'Dryness', 0, 1, 0.01, pct, 'Paint running out toward the end of the stroke')),
-    tex(slider('impasto', 'Impasto', 0, 1, 0.01, pct, 'Paint relief: streak and ridge shading')),
-    slider('softness', 'Softness', 0, 1, 0.01, pct, 'Edge feather'),
-    tex(slider('wash', 'Wash', 0, 1, 0.01, pct, 'Watercolour wash opacity')),
-    tex(slider('rim', 'Rim', 0, 1, 0.01, pct, 'Darkness of the pigment pooled at a watercolour splotch\'s edge')),
+    tex(slider('bristles', 'Bristles', 0, 1, 0.01, percent, 'Visibility of bristle streaks')),
+    tex(slider('bristleDensity', 'Bristle density', 0.05, 1.5, 0.01, fixed2, 'Bristles per px of stroke width')),
+    slider('roughness', 'Roughness', 0, 1, 0.01, percent, 'Ragged edges and ends'),
+    tex(slider('dryness', 'Dryness', 0, 1, 0.01, percent, 'Paint running out toward the end of the stroke')),
+    tex(slider('impasto', 'Impasto', 0, 1, 0.01, percent, 'Paint relief: streak and ridge shading')),
+    slider('softness', 'Softness', 0, 1, 0.01, percent, 'Edge feather'),
+    tex(slider('wash', 'Wash', 0, 1, 0.01, percent, 'Watercolour wash opacity')),
+    tex(slider('rim', 'Rim', 0, 1, 0.01, percent, 'Darkness of the pigment pooled at a watercolour splotch\'s edge')),
     head('Texture'),
     choice('pattern', 'Pattern', [['none', 'None'], ['dots', 'Dots'], ['squares', 'Squares'], ['lines', 'Lines']],
       'A pattern over the stroke, like Photoshop\'s brush Texture'),
     pat(choice('patternMode', 'Mode', [['halftone', 'Halftone'], ['and', 'AND'], ['subtract', 'Subtract'], ['multiply', 'Multiply']],
       'Halftone: solid wherever the stroke\'s opacity beats the pattern, so its marks grow with opacity. AND: only on the pattern\'s marks. Subtract: everywhere but on them. Multiply: the pattern fades the stroke')),
-    pat(slider('patternScale', 'Scale', 0.05, 0.5, 0.01, pct, 'The pattern\'s pitch, of the stroke\'s width: bigger strokes get bigger marks. Strokes too small for a few cells use its average (in halftone, show whole or not at all)')),
-    pat(slider('patternAngle', 'Angle', 0, 90, 1, (v) => `${v}°`, 'The pattern\'s angle, counter-clockwise')),
+    pat(slider('patternScale', 'Scale', 0.05, 0.5, 0.01, percent, 'The pattern\'s pitch, of the stroke\'s width: bigger strokes get bigger marks. Strokes too small for a few cells use its average (in halftone, show whole or not at all)')),
+    pat(slider('patternAngle', 'Angle', 0, 90, 1, degrees, 'The pattern\'s angle, counter-clockwise')),
     pat(choice('patternFrom', 'Angle from', [['stroke', 'Stroke'], ['screen', 'Screen']],
       'Stroke: the pattern turns with each stroke. Screen: it runs the same way across the whole picture, like a print (it still moves with its stroke)')),
-    pat(depthRow = slider('patternDepth', 'Depth', 0, 1, 0.01, pct, 'AND and Subtract: how much of each cell the marks cover. Multiply: how strong')));
+    pat(depthRow = slider('patternDepth', 'Depth', 0, 1, 0.01, percent, 'AND and Subtract: how much of each cell the marks cover. Multiply: how strong')));
   d.addEventListener('toggle', (e) => { if (e.target === d) opts.onToggle(d.open); });
   // Each heading and the rows under it fold into a section of its own.
   for (const h of [...d.querySelectorAll<HTMLElement>(':scope > .tip-head')]) {
@@ -196,21 +194,17 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
     });
   }
 
-  function refresh(skip?: HTMLElement) {
+  function refresh() {
     drawDial();
-    if (skip !== angle) angle.value = String(t.angle);
-    for (const s of sliders) {
-      if (skip !== s.input) s.input.value = String(t[s.key]);
-      s.out.textContent = s.show(t[s.key]);
-    }
+    angle.set(t.angle);
+    for (const s of sliders) s.scrub.set(t[s.key]);
     tint.value = t.tint;
     textureBox.checked = t.texture;
     for (const c of choices) c();
     for (const r of needsTexture) r.classList.toggle('inactive', !t.texture);
     for (const r of needsPattern) r.classList.toggle('inactive', t.pattern === 'none');
     if (t.pattern !== 'none' && t.patternMode === 'halftone') depthRow.classList.add('inactive');
-    if (skip !== amount) amount.value = String(t.tintAmount);
-    amountOut.textContent = pct(t.tintAmount);
+    amount.set(t.tintAmount);
     // What differs from the defaults, for the folded summary.
     const bits = [];
     if (t.width !== 1 || t.length !== 1) bits.push(`${pct(t.width)} × ${pct(t.length)}`);
@@ -223,9 +217,9 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
     if (other) bits.push(`${other} more`);
     hint.textContent = bits.join(' · ');
   }
-  function set(p: Partial<Tip>, skip?: HTMLElement) {
+  function set(p: Partial<Tip>) {
     t = { ...t, ...p };
-    refresh(skip);
+    refresh();
     onChange(compact(t));
   }
   refresh();

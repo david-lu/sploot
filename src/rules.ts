@@ -1,5 +1,5 @@
 import { elongationRanks, elongations } from './pack';
-import type { BrushCondition, BrushRule, SplatData } from './types';
+import type { BrushCondition, BrushRule, ColorChannel, SplatData } from './types';
 
 /** At most this many rules (each has its own brush tip). */
 export const MAX_RULES = 8;
@@ -44,6 +44,9 @@ export function hueInside(h: number, [lo, hi]: [number, number]) {
   return lo <= hi ? h > lo && h < hi : h > lo || h < hi;
 }
 
+export const COLOR_CHANNELS: ColorChannel[] = ['hue', 'saturation', 'brightness', 'lightness', 'opacity'];
+const EPS = 1e-4;
+
 /** Every rule's `or` groups, in order (at most MAX_RULE_GROUPS). */
 export function ruleBoxes(rules: BrushRule[]): RuleBox[] {
   const boxes: RuleBox[] = [];
@@ -52,12 +55,20 @@ export function ruleBoxes(rules: BrushRule[]): RuleBox[] {
     for (const g of conditionGroups(r)) {
       const box = { rule: k, ...Object.fromEntries(QUANTITIES.map((q) => [q, [...OPEN[q]]])) } as RuleBox;
       for (const c of g) {
+        if (c.on === 'color') {
+          for (const ch of COLOR_CHANNELS) {
+            const r = c[ch];
+            if (!r || r.off || !Number.isFinite(r.min) || !Number.isFinite(r.max)) continue;
+            // Ends included (the shader's tests are strict).
+            if (ch === 'hue') box.hue = [r.min - EPS, r.max + EPS];
+            else box[ch] = [Math.max(box[ch][0], r.min - EPS), Math.min(box[ch][1], r.max + EPS)];
+          }
+          continue;
+        }
         if (!Number.isFinite(c.value)) continue;
         const iv = box[c.on];
         if (!iv) continue;
-        // Hue: the latest bound of each side holds (so a range can wrap past red).
-        if (c.on === 'hue') iv[c.op === '>' ? 0 : 1] = c.value;
-        else if (c.op === '>') iv[0] = Math.max(iv[0], c.value);
+        if (c.op === '>') iv[0] = Math.max(iv[0], c.value);
         else iv[1] = Math.min(iv[1], c.value);
       }
       if (boxes.length < MAX_RULE_GROUPS) boxes.push(box);

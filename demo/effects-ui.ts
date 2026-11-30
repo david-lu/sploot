@@ -11,6 +11,7 @@ import {
   type SplootViewer,
   type ToneBalance,
 } from '../src';
+import { scrubNumber } from './scrub-number';
 import { sortable } from './sortable';
 
 type El = <K extends keyof HTMLElementTagNameMap>(
@@ -116,23 +117,16 @@ export function buildEffectsUI(viewer: SplootViewer, section: Section, el: El) {
   // ---------- Controls for each effect type ----------
   const fmt = (n: number) => (Number.isInteger(n) || Math.abs(n) >= 10 ? n.toFixed(0) : n.toFixed(2));
   const slider = (label: string, min: number, max: number, step: number, neutral: number, get: () => number, set: (v: number) => void, title = '') => {
-    const input = el('input', { type: 'range', min: String(min), max: String(max), step: String(step), value: String(get()), title: 'Double-click to reset' });
-    const out = el('output', { textContent: fmt(get()) });
-    const show = () => {
-      input.value = String(get());
-      out.textContent = fmt(get());
-    };
-    input.oninput = () => {
-      set(Number(input.value));
-      out.textContent = fmt(Number(input.value));
-      commit();
-    };
-    input.ondblclick = () => {
-      set(neutral);
-      show();
-      commit();
-    };
-    return Object.assign(el('div', { className: 'row', title }, el('label', { textContent: label }), input, out), { show });
+    const scrub = scrubNumber({
+      value: get(), min, max, step, reset: neutral, label, format: fmt,
+      onChange: (v) => {
+        set(v);
+        scrub.set(get());
+        commit();
+      },
+    });
+    const show = () => scrub.set(get());
+    return Object.assign(el('div', { className: 'row', title }, el('label', { textContent: label }), scrub.el), { show });
   };
   const segmented = <T extends string>(options: [T, string][], value: T, onChange: (v: T) => void) => {
     const box = el('div', { className: 'segmented small' });
