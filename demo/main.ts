@@ -181,14 +181,6 @@ interface Slider { key: NumKey; label: string; min: number; max: number; step: n
 
 const groups: { title: string; sliders: Slider[] }[] = [
   {
-    title: 'Brush mix',
-    sliders: [
-      { key: 'wash', label: 'Wash', min: 0.05, max: 1, step: 0.01 },
-      { key: 'rim', label: 'Watercolour rim', min: 0, max: 1, step: 0.01 },
-      { key: 'pencilWidth', label: 'Pencil px', min: 0.5, max: 4, step: 0.05 },
-    ],
-  },
-  {
     title: 'Thickness',
     sliders: [
       { key: 'thickness', label: 'Thickness', min: 0.1, max: 4, step: 0.05 },
