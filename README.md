@@ -18,7 +18,7 @@ npm install
 npm run dev
 ```
 
-The demo opens on the public train-yard capture (33 MB, ≈1M splats); the scene card at the top of the panel opens a list with two scenes streamed from SuperSplat (a ginkgo grove, and Vals in Switzerland), each with a thumbnail of how it last looked, and a place to open your own file or URL. You can also drag a file onto the page, or pass `?url=` to load a real capture:
+The demo opens on the public train-yard capture (33 MB, ≈1M splats); the scene panel at the top left opens a list with two scenes streamed from SuperSplat (a ginkgo grove, and Vals in Switzerland), each with a thumbnail of how it last looked, and a place to open your own file or URL. You can also drag a file onto the page, or pass `?url=` to load a real capture:
 
 ```
 http://localhost:5173/?url=https://example.com/scene.ply
