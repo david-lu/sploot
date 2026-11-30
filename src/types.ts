@@ -114,14 +114,6 @@ export interface BrushSettings {
   colorJitter: number;
   /** Saturation multiplier. */
   saturation: number;
-  /** Brightness, -1 to 1 (0 = unchanged). */
-  brightness: number;
-  /** Contrast multiplier around mid-grey (1 = unchanged). */
-  contrast: number;
-  /** Hue rotation, radians (0 = unchanged). */
-  hueShift: number;
-  /** White balance, -1 (cool, bluer) to 1 (warm, yellower). */
-  warmth: number;
   /** Limit each colour channel to this many levels, for a flat, poster-like palette. 0 = off. */
   posterize: number;
 }
@@ -159,10 +151,6 @@ export const defaultBrush: BrushSettings = {
   opacityGamma: 0.8,
   colorJitter: 0.35,
   saturation: 1.1,
-  brightness: 0,
-  contrast: 1,
-  hueShift: 0,
-  warmth: 0,
   posterize: 0,
 };
 

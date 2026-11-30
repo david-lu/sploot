@@ -1,5 +1,5 @@
 import { COV_SCALE, type PackedSplats } from './pack';
-import { paperFrag, paperVert, projectFrag, projectVert, strokeFrag, strokeVert } from './shaders';
+import { gradeFrag, paperFrag, paperVert, projectFrag, projectVert, strokeFrag, strokeVert } from './shaders';
 import type { BrushSettings } from './types';
 
 const QUADS_PER_INSTANCE = 128;
@@ -60,6 +60,10 @@ export class StrokeRenderer {
   private project: ReturnType<typeof link>;
   private stroke: ReturnType<typeof link>;
   private paper: ReturnType<typeof link>;
+  private post: ReturnType<typeof link>;
+  /** Colour-grade 3D LUT (see grade.ts); null = no grading. */
+  private lut: WebGLTexture;
+  private lutSize = 0;
   /** Pass 1 output: each splat's stroke in screen space, 1024 splats per row. */
   private strokeTex: [WebGLTexture, WebGLTexture];
   private fbo: WebGLFramebuffer;
@@ -85,6 +89,8 @@ export class StrokeRenderer {
     this.project = link(gl, projectVert, projectFrag);
     this.stroke = link(gl, strokeVert, strokeFrag);
     this.paper = link(gl, paperVert, paperFrag);
+    this.post = link(gl, paperVert, gradeFrag);
+    this.lut = gl.createTexture()!;
 
     const corners = new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]);
     const quad = gl.createBuffer()!;
@@ -179,18 +185,49 @@ export class StrokeRenderer {
     this.drawCount = n;
   }
 
+  /**
+   * Colour grade for the finished picture as an RGBA8 3D LUT of `size`³
+   * entries (red fastest, see `bakeGradeLUT`), or null for none.
+   */
+  setGradeLUT(lut: Uint8Array | null, size = 33) {
+    const gl = this.gl;
+    this.lutSize = lut ? size : 0;
+    if (!lut) return;
+    gl.bindTexture(gl.TEXTURE_3D, this.lut);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, size, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, lut);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    for (const w of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) gl.texParameteri(gl.TEXTURE_3D, w, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  }
+
   render(frame: FrameParams) {
     const gl = this.gl;
     const k = Math.min(Math.max(frame.resolution ?? 1, 0.1), 1);
-    const target = k < 1 ? this.lowTarget(Math.round(frame.width * k), Math.round(frame.height * k)) : null;
+    const grading = this.lutSize > 0;
+    // Draw offscreen when scaling the picture up afterwards or grading it.
+    const target = k < 1 || grading ? this.lowTarget(Math.round(frame.width * k), Math.round(frame.height * k)) : null;
     const f = target ? { ...frame, width: target.w, height: target.h, pxScale: frame.pxScale * (target.w / frame.width) } : frame;
     this.draw(f, target?.fbo ?? null);
-    if (target) {
-      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, target.fbo);
-      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
-      gl.blitFramebuffer(0, 0, target.w, target.h, 0, 0, frame.width, frame.height, gl.COLOR_BUFFER_BIT, gl.LINEAR);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    }
+    if (!target) return;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, frame.width, frame.height);
+    gl.disable(gl.BLEND);
+    const { u, program } = this.post;
+    gl.useProgram(program);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, target.tex);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_3D, this.lut);
+    gl.uniform1i(u.uScene, 0);
+    gl.uniform1i(u.uLut, 1);
+    gl.uniform1f(u.uLutSize, Math.max(this.lutSize, 2));
+    gl.uniform1i(u.uUseLut, grading ? 1 : 0);
+    gl.bindVertexArray(this.paperVao);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.bindVertexArray(null);
+    gl.activeTexture(gl.TEXTURE0);
   }
 
   private lowTarget(w: number, h: number) {
@@ -310,10 +347,6 @@ export class StrokeRenderer {
     gl.uniform1f(u.uOpacityGamma, b.opacityGamma);
     gl.uniform1f(u.uColorJitter, b.colorJitter);
     gl.uniform1f(u.uSaturation, b.saturation);
-    gl.uniform1f(u.uBrightness, b.brightness ?? 0);
-    gl.uniform1f(u.uContrast, b.contrast ?? 1);
-    gl.uniform1f(u.uHueShift, b.hueShift ?? 0);
-    gl.uniform1f(u.uWarmth, b.warmth ?? 0);
     gl.uniform1f(u.uPosterize, Math.round(b.posterize ?? 0));
     gl.uniform1i(u.uShape, SHAPES[b.shape] ?? 0);
     gl.uniform1i(u.uRoundShape, b.roundShape ? SHAPES[b.roundShape] ?? -1 : -1);
@@ -345,5 +378,7 @@ export class StrokeRenderer {
     gl.deleteVertexArray(this.paperVao);
     gl.deleteProgram(this.stroke.program);
     gl.deleteProgram(this.paper.program);
+    gl.deleteProgram(this.post.program);
+    gl.deleteTexture(this.lut);
   }
 }

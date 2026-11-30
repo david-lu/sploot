@@ -1,4 +1,5 @@
 import { cleanupSplats, type CleanupOptions, type CleanupStats } from './cleanup';
+import { bakeGradeLUT, defaultGrade, gradePresets, isIdentityGrade, mergeGrade, type ColorGrade, type ColorGradePatch } from './grade';
 import { OrbitControls } from './controls';
 import { simplifySplats, type SimplifyOptions, type SimplifyStats } from './simplify';
 import { loadSplatUrl, parseSplatFile } from './loaders';
@@ -29,6 +30,8 @@ export interface ViewerOptions {
   pixelRatio?: number;
   /** 'sploot' paints brush strokes (default); 'splat' shows the plain Gaussians. */
   mode?: RenderMode;
+  /** Colour grade for the finished picture, or a name from `gradePresets`. */
+  grade?: ColorGradePatch | string;
   /**
    * Resolution multiplier while the camera moves (default 1): on high-DPI
    * screens the moving picture renders at this many pixels per CSS pixel,
@@ -76,6 +79,8 @@ export class SplootViewer {
   brush: BrushSettings;
   /** See `setMode`. */
   mode: RenderMode;
+  /** See `setGrade`. Treat as read-only. */
+  grade: ColorGrade = defaultGrade();
   background: [number, number, number];
   grain: number;
 
@@ -118,6 +123,7 @@ export class SplootViewer {
     this.grain = opts.grain ?? 0.6;
 
     this.renderer = new StrokeRenderer(this.canvas);
+    if (opts.grade) this.setGrade(opts.grade);
     this.sorter = new DepthSorter();
     this.sorter.onSorted = (indices) => {
       if (this.disposed) return;
@@ -249,6 +255,23 @@ export class SplootViewer {
    */
   setMode(mode: RenderMode) {
     this.mode = mode;
+    this.dirty = true;
+  }
+
+  /**
+   * Colour-grade the finished picture like a photo editor: exposure,
+   * contrast, temperature, tint, vibrance, levels, curves, colour balance and
+   * hue/saturation per colour range (see `ColorGrade`). A patch merges over
+   * the current grade; a string is a preset from `gradePresets`; null resets.
+   */
+  setGrade(g: ColorGradePatch | string | null) {
+    if (g === null) this.grade = defaultGrade();
+    else if (typeof g === 'string') {
+      const preset = gradePresets[g];
+      if (!preset) throw new Error(`sploot: unknown grade preset "${g}"`);
+      this.grade = mergeGrade(defaultGrade(), preset);
+    } else this.grade = mergeGrade(this.grade, g);
+    this.renderer.setGradeLUT(isIdentityGrade(this.grade) ? null : bakeGradeLUT(this.grade));
     this.dirty = true;
   }
 

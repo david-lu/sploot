@@ -5,6 +5,7 @@ import {
   type BrushSettings,
   type Vec3,
 } from '../src';
+import { buildGradeUI } from './grade-ui';
 
 const stage = document.getElementById('stage')!;
 const statusEl = document.getElementById('status')!;
@@ -175,13 +176,9 @@ const groups: { title: string; sliders: Slider[] }[] = [
     ],
   },
   {
-    title: 'Colour',
+    title: 'Stroke colour',
     sliders: [
-      { key: 'brightness', label: 'Brightness', min: -1, max: 1, step: 0.01 },
-      { key: 'contrast', label: 'Contrast', min: 0, max: 2, step: 0.01 },
       { key: 'saturation', label: 'Saturation', min: 0, max: 2, step: 0.01 },
-      { key: 'hueShift', label: 'Hue shift', min: -3.14, max: 3.14, step: 0.01 },
-      { key: 'warmth', label: 'Warmth', min: -1, max: 1, step: 0.01 },
       { key: 'posterize', label: 'Posterize', min: 0, max: 12, step: 1 },
       { key: 'colorJitter', label: 'Colour jitter', min: 0, max: 1, step: 0.01 },
       { key: 'opacity', label: 'Opacity', min: 0, max: 2, step: 0.01 },
@@ -278,6 +275,8 @@ function build() {
       div.append(el('div', { className: 'row' }, el('label', { textContent: s.label }), input, out));
     }
   }
+
+  buildGradeUI(viewer, section, el);
 
   const paper = section('Paper', false, false);
   const scene = section('Cleanup & simplify', false, false);

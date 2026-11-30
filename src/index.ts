@@ -1,3 +1,17 @@
+export {
+  defaultGrade,
+  gradePresets,
+  hueRanges,
+  mergeGrade,
+  bakeGradeLUT,
+  sampleCurve,
+  type ColorGrade,
+  type ColorGradePatch,
+  type CurvePoint,
+  type HueAdjust,
+  type HueRange,
+  type ToneBalance,
+} from './grade';
 export { SplootViewer, type ViewerOptions, type LoadOptions, type RenderMode } from './viewer';
 export { OrbitControls, type OrbitState } from './controls';
 export { StrokeRenderer, type FrameParams } from './renderer';

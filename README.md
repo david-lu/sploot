@@ -94,8 +94,6 @@ interface SplatData {
 | `softness` | Edge feather |
 | `opacity` / `opacityGamma` | Opacity multiplier and curve (< 1 makes faint splats more solid) |
 | `colorJitter` / `saturation` | Per-stroke colour variation; saturation multiplier |
-| `brightness` / `contrast` | Colour grade: brightness −1–1 (0 = unchanged), contrast around mid-grey (1 = unchanged) |
-| `hueShift` / `warmth` | Hue rotation in radians; white balance, −1 cool to 1 warm |
 | `posterize` | Limit each colour channel to this many levels (0 = off) for a flat, poster-like palette |
 
 Presets (`brushPresets`): `mixed` (default: oil + watercolour + pencil), `oil`, `watercolor`, `pencil`, `sketchbook`, `impressionist`, `ink`, `dryBrush`, `marker`, `hatching`.
@@ -103,6 +101,30 @@ Presets (`brushPresets`): `mixed` (default: oil + watercolour + pencil), `oil`, 
 ### Lower-level pieces
 
 `StrokeRenderer` (WebGL2 draw), `DepthSorter` (worker sort), `OrbitControls`, `packSplats`, and the parsers `parsePly` / `parseSplat` / `loadSplatUrl` are all exported, so you can embed the stroke renderer in your own render loop.
+
+## Colour grade
+
+Photo-editor style adjustments for the finished picture, in both splat and sploot mode:
+
+```ts
+viewer.setGrade('warm film');   // presets: none, warm film, faded, cool night, noir, vivid
+viewer.setGrade({
+  exposure: 0.2, contrast: 0.1, temperature: 0.3, tint: 0, vibrance: 0.4,
+  levels: { inBlack: 0.05, gamma: 1.1 },
+  curves: { rgb: [[0, 0], [0.25, 0.2], [0.75, 0.82], [1, 1]], b: [[0, 0.08], [1, 0.95]] },
+  balance: { shadows: { yellowBlue: 0.2 }, highlights: { cyanRed: 0.15 } },
+  hsl: { master: { saturation: -0.1 }, greens: { hue: -15, saturation: 0.3 } },
+});
+viewer.setGrade(null);          // reset
+```
+
+- **Basic:** exposure, contrast, temperature, tint, vibrance.
+- **Levels:** input black/white points, gamma, output range.
+- **Curves:** master RGB plus red, green and blue curves through any number of points (monotone cubic spline).
+- **Colour balance:** shadows, midtones and highlights, with optional luminosity preservation.
+- **Hue / saturation:** for all colours, or for reds, yellows, greens, cyans, blues or magentas.
+
+A patch merges over the current grade. Everything is baked into one 33³ 3D lookup table applied in a final full-screen pass, so the cost doesn't depend on how many adjustments are on. The demo panel has a curves editor (click to add a point, drag it off the graph or double-click to remove it) and controls for the rest.
 
 ## Cleanup
 
