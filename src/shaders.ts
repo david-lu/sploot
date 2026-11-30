@@ -46,9 +46,12 @@ uniform int uRuleCount;
 // Brush rules, one entry per 'or' group of each rule, in order.
 uniform int uRuleShape[16];
 uniform int uRuleSlot[16];      // its rule's tip slot (1-8)
-uniform vec2 uRuleRatio[16];    // (min, max) of the group's conditions
-uniform vec2 uRuleOpacity[16];
-uniform vec2 uRuleRank[16];
+// (min, max) of the group's conditions on: ratio and opacity; rank and hue;
+// saturation and brightness; lightness (see rules.ts).
+uniform vec4 uRuleA[16];
+uniform vec4 uRuleB[16];
+uniform vec4 uRuleC[16];
+uniform vec4 uRuleD[16];
 uniform float uPencilWidth;
 uniform float uThin;
 // Each brush's own settings, per slot (1-8: the rules; 0: the default brush).
@@ -181,17 +184,31 @@ void main() {
                   float((t0.w >> 16) & 0xffu), float(t0.w >> 24)) / 255.0;
   // Pick this splat's brush: the first rule one of whose groups holds, else
   // the default. The conditions (3D elongation and its rank in the scene,
-  // opacity) are fixed per splat, so its brush never changes as the camera
-  // moves. (The elongation's sign bit flags the back layer.)
+  // opacity, colour) are fixed per splat, so its brush never changes as the
+  // camera moves. (The elongation's sign bit flags the back layer.)
   int style = uShape;
-  if (style != 3) {
+  if (style != 3 && uRuleCount > 0) {
     vec2 er = unpackHalf2x16(t1.w);
     float ratio = abs(er.x);
+    // Colour as on a colour picker (HSV; hue in degrees, -1 for greys) and lightness (luma).
+    float mx = max(max(col.r, col.g), col.b), mn = min(min(col.r, col.g), col.b), dl = mx - mn;
+    float hue = -1.0;
+    if (dl > 1.0 / 255.0) {
+      hue = mx == col.r ? mod((col.g - col.b) / dl + 6.0, 6.0) : mx == col.g ? (col.b - col.r) / dl + 2.0 : (col.r - col.g) / dl + 4.0;
+      hue *= 60.0;
+    }
+    float sat = mx > 0.0 ? dl / mx : 0.0;
+    float lum = dot(col.rgb, vec3(0.2126, 0.7152, 0.0722));
     for (int k = 0; k < 16; k++) {
       if (k >= uRuleCount) break;
-      if (ratio > uRuleRatio[k].x && ratio < uRuleRatio[k].y &&
-          col.a > uRuleOpacity[k].x && col.a < uRuleOpacity[k].y &&
-          er.y > uRuleRank[k].x && er.y < uRuleRank[k].y) { style = uRuleShape[k]; slot = uRuleSlot[k]; break; }
+      vec4 A = uRuleA[k], B = uRuleB[k], C = uRuleC[k], D = uRuleD[k];
+      // Hue: no condition, or (not grey and) inside, wrapping past red if low > high.
+      bool hueOk = (B.z < -1e8 && B.w > 1e8) ||
+        (hue >= 0.0 && (B.z <= B.w ? hue > B.z && hue < B.w : hue > B.z || hue < B.w));
+      if (ratio > A.x && ratio < A.y && col.a > A.z && col.a < A.w &&
+          er.y > B.x && er.y < B.y && hueOk &&
+          sat > C.x && sat < C.y && mx > C.z && mx < C.w &&
+          lum > D.x && lum < D.y) { style = uRuleShape[k]; slot = uRuleSlot[k]; break; }
     }
   }
 

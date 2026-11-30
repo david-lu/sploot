@@ -17,6 +17,12 @@ type NumKey = { [K in keyof Tip]: Tip[K] extends number ? K : never }[keyof Tip]
  * Changes go to `onChange` as they happen, with only what differs from
  * `defaultTip`.
  */
+// Folded sections of the brush settings, the same for every brush (and kept between visits).
+const GROUPS_KEY = 'sploot.tipGroups';
+const closedGroups = new Set<string>((() => {
+  try { return JSON.parse(localStorage.getItem(GROUPS_KEY) ?? '[]'); } catch { return []; }
+})());
+
 export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip | undefined) => void, opts: { open: boolean; onToggle: (open: boolean) => void }) {
   let t: Tip = { ...defaultTip, ...start };
   const NS = 'http://www.w3.org/2000/svg';
@@ -176,7 +182,19 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
     pat(choice('patternFrom', 'Angle from', [['stroke', 'Stroke'], ['screen', 'Screen']],
       'Stroke: the pattern turns with each stroke. Screen: it runs the same way across the whole picture, like a print (it still moves with its stroke)')),
     pat(depthRow = slider('patternDepth', 'Depth', 0, 1, 0.01, pct, 'AND and Subtract: how much of each cell the marks cover. Multiply: how strong')));
-  d.addEventListener('toggle', () => opts.onToggle(d.open));
+  d.addEventListener('toggle', (e) => { if (e.target === d) opts.onToggle(d.open); });
+  // Each heading and the rows under it fold into a section of its own.
+  for (const h of [...d.querySelectorAll<HTMLElement>(':scope > .tip-head')]) {
+    const name = h.textContent ?? '';
+    const g = el('details', { className: 'tip-group', open: !closedGroups.has(name) }, el('summary', { className: 'tip-head', textContent: name }));
+    h.replaceWith(g);
+    while (g.nextSibling && !(g.nextSibling as HTMLElement).classList?.contains('tip-head')) g.append(g.nextSibling);
+    g.addEventListener('toggle', () => {
+      if (g.open) closedGroups.delete(name);
+      else closedGroups.add(name);
+      try { localStorage.setItem(GROUPS_KEY, JSON.stringify([...closedGroups])); } catch { /* private mode */ }
+    });
+  }
 
   function refresh(skip?: HTMLElement) {
     drawDial();

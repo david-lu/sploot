@@ -6,12 +6,17 @@ import { tipEditor } from './tip-editor';
 export const CONDITION_HELP =
   'ratio: 3D elongation, longest / middle axis (10 = a 10:1 needle). opacity: 0-1. ' +
   'rank: elongation rank in the scene, 0-1 (0.7 = longer than 70% of its splats). ' +
+  'hue: degrees, 0 red, 120 green, 240 blue (hue > 330 and hue < 30: the reds; greys have none). saturation, brightness, lightness: 0-1. ' +
   'Conditions joined by "and" must all hold; "or" starts another set that can hold instead.';
 
 const QUANTITIES: { on: BrushCondition['on']; label: string; title: string }[] = [
   { on: 'ratio', label: 'ratio', title: 'Elongation, longest / middle axis: 1 is round, 10 a 10:1 needle. Write 5:2 or 2.5' },
   { on: 'rank', label: 'rank', title: 'Elongation as a 0-1 rank in the scene: 0.7 = longer than 70% of its splats' },
   { on: 'opacity', label: 'opacity', title: 'The splat\'s opacity, 0-1' },
+  { on: 'hue', label: 'hue', title: 'The splat\'s hue, in degrees: 0 red, 60 yellow, 120 green, 180 cyan, 240 blue, 300 magenta. A range can wrap past red (hue > 330 and hue < 30). Greys have no hue' },
+  { on: 'saturation', label: 'saturation', title: 'How colourful the splat is, 0 (grey) to 1, as on a colour picker' },
+  { on: 'brightness', label: 'brightness', title: 'The splat\'s brightness, 0 (black) to 1, as on a colour picker (a pure red is 1)' },
+  { on: 'lightness', label: 'lightness', title: 'How light the splat looks, 0 (black) to 1 (white): yellow looks lighter than blue' },
 ];
 const DEFAULT_CONDITION: BrushCondition = { on: 'ratio', op: '>', value: 10 };
 
@@ -96,7 +101,7 @@ export function ruleEditor(viewer: SplootViewer) {
     // Changes start from the rules as they are now, not as they were when the
     // cards were drawn: brush settings change them without redrawing.
     const setRule = (k: number, f: (r: BrushRule) => BrushRule) => set(viewer.brush.rules.map((x, j) => (j === k ? f(x) : x)));
-    const groups = rules.reduce((n, r) => n + conditionGroups(r).length, 0);
+    const groups = rules.reduce((n, r) => n + (r.off ? 0 : conditionGroups(r).length), 0);
     const full = groups >= MAX_RULE_GROUPS;
     list.replaceChildren(...rules.map((r, k) => card(r, k)));
     add.disabled = rules.length >= MAX_RULES || full;
@@ -115,6 +120,8 @@ export function ruleEditor(viewer: SplootViewer) {
       const picker = brushPicker(r.brush, (brush) => setRule(k, (r) => ({ ...r, brush, tip: forBrush(brush, r.tip) })));
       const share = el('span', { className: 'rule-share', title: 'Share of splats this rule paints (rules above it take theirs first)' });
       share.dataset.rule = String(k);
+      const onOff = el('input', { type: 'checkbox', className: 'rule-on', checked: !r.off, title: 'On: this rule paints its splats. Off: it\'s kept but paints nothing' });
+      onOff.onchange = () => setRule(k, (r) => ({ ...r, off: onOff.checked ? undefined : true }));
       const del = el('button', { type: 'button', className: 'icon-button', textContent: '×', title: 'Remove this rule' });
       del.onclick = () => set(viewer.brush.rules.filter((_, j) => j !== k), rules.map((_, j) => j).filter((j) => j !== k));
 
@@ -155,8 +162,8 @@ export function ruleEditor(viewer: SplootViewer) {
       const addAnd = el('button', { type: 'button', className: 'small-button', textContent: '+ condition', title: 'Joined by "and"; click the chip between two conditions for "or"' });
       addAnd.onclick = () => setRule(k, (r) => ({ ...r, when: [...when, { ...(when[when.length - 1] ?? DEFAULT_CONDITION), or: undefined }] }));
 
-      const node = el('div', { className: 'rule' },
-        el('div', { className: 'rule-head' }, handle, picker.el, share, del),
+      const node = el('div', { className: `rule${r.off ? ' off' : ''}` },
+        el('div', { className: 'rule-head' }, handle, picker.el, onOff, share, del),
         el('div', { className: 'conds' },
           ...(when.length ? conds : [el('div', { className: 'cond-none', textContent: 'every splat' })]),
           el('div', { className: 'inline cond-add' }, addAnd)),

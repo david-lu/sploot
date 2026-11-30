@@ -756,9 +756,10 @@ export class StrokeRenderer {
     if (boxes.length) {
       gl.uniform1iv(u.uRuleShape, boxes.map((x) => SHAPES[rules[x.rule].brush]));
       gl.uniform1iv(u.uRuleSlot, boxes.map((x) => x.rule + 1));
-      gl.uniform2fv(u.uRuleRatio, boxes.flatMap((x) => x.ratio));
-      gl.uniform2fv(u.uRuleOpacity, boxes.flatMap((x) => x.opacity));
-      gl.uniform2fv(u.uRuleRank, boxes.flatMap((x) => x.rank));
+      gl.uniform4fv(u.uRuleA, boxes.flatMap((x) => [...x.ratio, ...x.opacity]));
+      gl.uniform4fv(u.uRuleB, boxes.flatMap((x) => [...x.rank, ...x.hue]));
+      gl.uniform4fv(u.uRuleC, boxes.flatMap((x) => [...x.saturation, ...x.brightness]));
+      gl.uniform4fv(u.uRuleD, boxes.flatMap((x) => [...x.lightness, 0, 0]));
     }
     gl.uniform1f(u.uPencilWidth, Math.max(b.pencilWidth, 0.3) * s);
     const tips = brushTips(b);
