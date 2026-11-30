@@ -309,3 +309,5 @@ input.bad { border-color: #c0392b; background: #fff3f1; }
 .lens-chips .lod-chip { padding: 2px 6px; font-size: 11px; }
 .lens-line { margin: 2px 0 4px; }
 .cam-note { font-size: 11px; color: #8a7d6e; white-space: nowrap; }
+.brush-tip .row.inactive { opacity: 0.4; }
+.tip-check { margin: 4px 0 2px; font-size: 12.5px; }

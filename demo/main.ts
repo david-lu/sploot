@@ -206,8 +206,8 @@ interface Slider { key: NumKey; label: string; min: number; max: number; step: n
 
 const groups: { title: string; sliders: Slider[] }[] = [
   {
-    // Each brush's size, angle, jitter and colour are in its own settings
-    // (Brush section); these hold for every stroke.
+    // Each brush's size, angle, jitter, colour and paint are in its own
+    // settings (Brush section); these hold for every stroke.
     title: 'Stroke limits',
     sliders: [
       { key: 'minWidth', label: 'Min width px', min: 0.5, max: 20, step: 0.5 },
@@ -215,17 +215,6 @@ const groups: { title: string; sliders: Slider[] }[] = [
       { key: 'maxLength', label: 'Max length px', min: 10, max: 1000, step: 5 },
       { key: 'minAspect', label: 'Min aspect', min: 1, max: 12, step: 0.1 },
       { key: 'thinning', label: 'Thin tiny strokes', min: 0, max: 1, step: 0.05 },
-    ],
-  },
-  {
-    title: 'Paint',
-    sliders: [
-      { key: 'bristles', label: 'Bristles', min: 0, max: 1, step: 0.01 },
-      { key: 'bristleDensity', label: 'Bristle density', min: 0.05, max: 1.5, step: 0.01 },
-      { key: 'roughness', label: 'Roughness', min: 0, max: 1, step: 0.01 },
-      { key: 'dryness', label: 'Dryness', min: 0, max: 1, step: 0.01 },
-      { key: 'impasto', label: 'Impasto', min: 0, max: 1, step: 0.01 },
-      { key: 'softness', label: 'Softness', min: 0, max: 1, step: 0.01 },
     ],
   },
 ];
@@ -236,7 +225,6 @@ let presetSelect!: HTMLSelectElement;
 let rules!: ReturnType<typeof ruleEditor>;
 let sizesInput!: HTMLInputElement;
 let hideInput!: HTMLInputElement;
-let textureInput!: HTMLInputElement;
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -293,12 +281,6 @@ function build() {
 
   for (const g of groups) {
     const div = section(g.title, false, true);
-    if (g.title === 'Paint') {
-      textureInput = el('input', { type: 'checkbox', checked: viewer.brush.texture });
-      textureInput.onchange = () => viewer.setBrush({ texture: textureInput.checked });
-      div.append(el('label', { className: 'check', title: 'Bristles, dry brush and relief inside oil strokes, blooms and rims in watercolour, paper tooth in pencil. Off paints solid strokes, which stay steady while the camera moves; the sliders below need it on, except Roughness and Softness.' },
-        textureInput, 'Texture inside strokes'));
-    }
     for (const s of g.sliders) {
       const input = el('input', { type: 'range', min: String(s.min), max: String(s.max), step: String(s.step) });
       const out = el('output');
@@ -404,7 +386,6 @@ function sync() {
   rules.render();
   sizesInput.value = b.brushSizes.join(', ');
   hideInput.checked = b.hideOccluded;
-  textureInput.checked = b.texture;
   syncHooks.forEach((f) => f());
 }
 

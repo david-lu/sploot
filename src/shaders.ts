@@ -20,7 +20,7 @@
  * projects it, picks its brush and works out its stroke in screen space,
  * then packs the result into two RGBA32UI textures:
  *   0: centre x, y (NDC, float bits), along-axis and across-axis NDC offsets (2 × half2)
- *   1: colour rgba8, tint rgb8 + style, size in px (half2), bend (float bits)
+ *   1: colour rgba8, tint rgb8 + style (4 bits) and brush slot (4 bits), size in px (half2), bend (float bits)
  * A size of 0 marks a culled splat.
  */
 export const projectFrag = /* glsl */ `#version 300 es
@@ -40,9 +40,7 @@ uniform float uMaxWidth;
 uniform float uSizes[8];
 uniform int uSizeCount;
 uniform float uMinAspect;
-uniform int uTexture;
 uniform float uMaxLength;
-uniform float uRoughness;
 uniform int uShape;
 uniform int uRuleCount;
 // Brush rules, one entry per 'or' group of each rule, in order.
@@ -154,7 +152,7 @@ void emit(vec4 clip, vec2 alongPx, vec2 acrossPx, vec4 color, vec3 tint, int sty
   if (any(greaterThan(abs(clip.xy / clip.w) - ext, vec2(1.0)))) { cull(); return; }
   o0 = uvec4(floatBitsToUint(clip.x / clip.w), floatBitsToUint(clip.y / clip.w),
              packHalf2x16(alongPx * k), packHalf2x16(acrossPx * k));
-  o1 = uvec4(pack8(color), pack8(vec4(tint, 0.0)) | (uint(style) << 24),
+  o1 = uvec4(pack8(color), pack8(vec4(tint, 0.0)) | (uint(style) << 24) | (uint(slot) << 28),
              packHalf2x16(size), floatBitsToUint(bend));
 }
 
@@ -482,7 +480,7 @@ uniform usampler2D uStroke0;
 uniform usampler2D uStroke1;
 uniform usampler2D uOrder;
 uniform int uDrawCount;
-uniform float uRoughness;
+uniform vec4 uPaintA[9];  // per brush slot: bristles, bristle density, roughness, dryness
 
 out vec4 vColor;
 out vec3 vTint;
@@ -491,6 +489,7 @@ out vec2 vSize;
 out float vSeed;
 out float vBend;
 flat out int vStyle;
+flat out int vSlot;
 
 uint hash(uint x) {
   x ^= x >> 16; x *= 0x7feb352du;
@@ -513,7 +512,9 @@ void main() {
   uvec4 b = texelFetch(uStroke1, tc, 0);
   vec2 size = unpackHalf2x16(b.z);
   if (!(size.y > 0.0)) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; }
-  int style = int(b.y >> 24);
+  int style = int((b.y >> 24) & 15u);
+  int brushSlot = int(b.y >> 28);
+  float uRoughness = uPaintA[brushSlot].z;
   float bend = uintBitsToFloat(b.w);
   // Quad padding (room for bends, ragged edges and anti-aliasing), as in pass 1's units.
   vec2 pad;
@@ -530,6 +531,7 @@ void main() {
   vSeed = float(hash(aIndex ^ hash(10u * 0x9e3779b9u + 0x85ebca6bu)) & 0xffffffu) / 16777216.0;
   vBend = bend;
   vStyle = style;
+  vSlot = brushSlot;
 }
 `;
 
@@ -537,15 +539,13 @@ export const strokeFrag = /* glsl */ `#version 300 es
 precision highp float;
 precision highp int;
 
-uniform float uBristles;
-uniform float uBristleDensity;
-uniform float uRoughness;
-uniform float uDryness;
-uniform float uImpasto;
-uniform float uSoftness;
-uniform float uWash;
-uniform float uRim;
-uniform int uTexture;
+// Each brush's paint, by slot (1-8: the rules; 0: the default brush).
+uniform vec4 uPaintA[9];  // bristles, bristle density, roughness, dryness
+uniform vec4 uPaintB[9];  // impasto, softness, watercolour wash, rim
+uniform float uTextured[9];  // texture inside strokes: 1 on, 0 off
+// This stroke's, set at the top of main().
+float uBristles, uBristleDensity, uRoughness, uDryness, uImpasto, uSoftness, uWash, uRim;
+int uTexture;
 uniform sampler2D uNoise;
 uniform mediump sampler2DArray uLongBrush;
 uniform mediump sampler2DArray uRoundBrush;
@@ -560,6 +560,7 @@ in vec2 vSize;
 in float vSeed;
 in float vBend;
 flat in int vStyle;
+flat in int vSlot;
 
 out vec4 fragColor;
 
@@ -651,6 +652,10 @@ vec4 pencil() {
 }
 
 void main() {
+  vec4 pa = uPaintA[vSlot], pb = uPaintB[vSlot];
+  uBristles = pa.x; uBristleDensity = pa.y; uRoughness = pa.z; uDryness = pa.w;
+  uImpasto = pb.x; uSoftness = pb.y; uWash = pb.z; uRim = pb.w;
+  uTexture = uTextured[vSlot] > 0.5 ? 1 : 0;
   if (vStyle == 3) {
     float g = vColor.a * exp(-0.5 * dot(vUV, vUV));
     if (g < 1.0 / 255.0) discard;

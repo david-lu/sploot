@@ -30,6 +30,9 @@ function brushTips(b: BrushSettings) {
   const tint = new Float32Array(36);
   const jitter = new Float32Array(36);
   const paint = new Float32Array(36);
+  const paintA = new Float32Array(36);
+  const paintB = new Float32Array(36);
+  const textured = new Float32Array(9);
   const rad = Math.PI / 180;
   const clamp01 = (v: number) => Math.min(Math.max(v, 0), 1);
   brushTipList(b).forEach((t, k) => {
@@ -40,8 +43,11 @@ function brushTips(b: BrushSettings) {
     tint.set([(n >> 16) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255, hex ? clamp01(t.tintAmount) : 0], k * 4);
     jitter.set([Math.max(t.sizeJitter, 0), Math.max(t.angleJitter, 0) * rad, Math.max(t.colorJitter, 0), Math.max(t.bend, 0)], k * 4);
     paint.set([Math.max(t.opacity, 0), Math.max(t.opacityGamma, 0.01), clamp01(t.sampleColor), 0], k * 4);
+    paintA.set([clamp01(t.bristles), Math.max(t.bristleDensity, 0.01), clamp01(t.roughness), clamp01(t.dryness)], k * 4);
+    paintB.set([clamp01(t.impasto), clamp01(t.softness), clamp01(t.wash), clamp01(t.rim)], k * 4);
+    textured[k] = t.texture ? 1 : 0;
   });
-  return { tip, tint, jitter, paint };
+  return { tip, tint, jitter, paint, paintA, paintB, textured };
 }
 const SHAPES: Record<string, number> = {
   flat: 0, round: 1, comet: 2, splat: 3, watercolor: 4, pencil: 5,
@@ -493,15 +499,11 @@ export class StrokeRenderer {
     const sets = { ...layout.long.families, ...layout.round.families };
     gl.uniform2iv(u.uBrushSet, [sets.oil, sets.sweep, sets.dry, sets.dab, sets.splatter].flat());
     gl.uniform1i(u.uDrawCount, this.drawCount);
-    gl.uniform1f(u.uRoughness, b.roughness);
-    gl.uniform1f(u.uWash, b.wash);
-    gl.uniform1f(u.uRim, b.rim);
-    gl.uniform1i(u.uTexture, b.texture ? 1 : 0);
-    gl.uniform1f(u.uBristles, b.bristles);
-    gl.uniform1f(u.uBristleDensity, b.bristleDensity);
-    gl.uniform1f(u.uDryness, b.dryness);
-    gl.uniform1f(u.uImpasto, b.impasto);
-    gl.uniform1f(u.uSoftness, b.softness);
+    // Each brush's paint (the strokes carry their brush's slot).
+    const tips = brushTips(b);
+    gl.uniform4fv(u.uPaintA, tips.paintA);
+    gl.uniform4fv(u.uPaintB, tips.paintB);
+    gl.uniform1fv(u.uTextured, tips.textured);
 
     gl.bindVertexArray(this.vao);
     gl.drawElementsInstanced(gl.TRIANGLES, QUADS_PER_INSTANCE * 6, gl.UNSIGNED_SHORT, 0,
@@ -755,9 +757,7 @@ export class StrokeRenderer {
     gl.uniform1f(u.uMinWidth, b.minWidth * s);
     gl.uniform1f(u.uMaxWidth, Math.max(b.maxWidth, b.minWidth) * s);
     gl.uniform1f(u.uMinAspect, b.minAspect);
-    gl.uniform1i(u.uTexture, b.texture ? 1 : 0);
     gl.uniform1f(u.uMaxLength, b.maxLength * s);
-    gl.uniform1f(u.uRoughness, b.roughness);
     gl.uniform1i(u.uShape, SHAPES[b.shape] ?? 0);
     // Each rule's `or` groups, as intervals on each quantity; a group
     // carries its rule's brush and tip slot.

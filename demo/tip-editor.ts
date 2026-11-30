@@ -9,7 +9,9 @@ type NumKey = { [K in keyof Tip]: Tip[K] extends number ? K : never }[keyof Tip]
  *   the tip, drag the dot on its side to change the width), the angle and
  *   what it is measured from, width, length and bend;
  * - Jitter (Shape and Color Dynamics): size, angle and colour;
- * - Colour: how much comes from the Gaussian render, a tint, opacity.
+ * - Colour: how much comes from the Gaussian render, a tint, opacity;
+ * - Paint: texture inside strokes, bristles, roughness, dryness, relief,
+ *   softness, and watercolour wash and rim.
  * Changes go to `onChange` as they happen, with only what differs from
  * `defaultTip`.
  */
@@ -115,6 +117,12 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
   const reset = el('button', { type: 'button', className: 'small-button', textContent: 'Reset', title: 'Back to the defaults' });
   reset.onclick = () => set({ ...defaultTip });
 
+  const textureBox = el('input', { type: 'checkbox' });
+  textureBox.onchange = () => set({ texture: textureBox.checked });
+  // Rows that do nothing without texture.
+  const needsTexture: HTMLElement[] = [];
+  const tex = (row: HTMLElement) => (needsTexture.push(row), row);
+
   const head = (text: string) => el('div', { className: 'tip-head', textContent: text });
   const hint = el('span', { className: 'hint' });
   const summary = el('summary', {}, 'Brush settings', hint);
@@ -136,7 +144,18 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
     slider('sampleColor', 'From Gaussians', 0, 1, 0.01, pct, 'How much each stroke takes the colour the Gaussian render has there, instead of its splat\'s own: evens out blotches'),
     el('div', { className: 'row tip-row' }, el('label', { textContent: 'Tint' }), el('div', { className: 'tip-tint' }, tint, amount), amountOut),
     slider('opacity', 'Opacity', 0, 2, 0.01, pct, 'Multiplier on the splat\'s opacity'),
-    slider('opacityGamma', 'Opacity curve', 0.2, 2, 0.01, (v) => v.toFixed(2), 'Below 1 makes faint splats more solid'));
+    slider('opacityGamma', 'Opacity curve', 0.2, 2, 0.01, (v) => v.toFixed(2), 'Below 1 makes faint splats more solid'),
+    head('Paint'),
+    el('label', { className: 'check tip-check', title: 'Bristles, dry brush and relief inside oil strokes, blooms and rims in watercolour, paper tooth in pencil. Off paints solid strokes, which stay steady while the camera moves; the dimmed sliders need it.' },
+      textureBox, 'Texture inside strokes'),
+    tex(slider('bristles', 'Bristles', 0, 1, 0.01, pct, 'Visibility of bristle streaks')),
+    tex(slider('bristleDensity', 'Bristle density', 0.05, 1.5, 0.01, (v) => v.toFixed(2), 'Bristles per px of stroke width')),
+    slider('roughness', 'Roughness', 0, 1, 0.01, pct, 'Ragged edges and ends'),
+    tex(slider('dryness', 'Dryness', 0, 1, 0.01, pct, 'Paint running out toward the end of the stroke')),
+    tex(slider('impasto', 'Impasto', 0, 1, 0.01, pct, 'Paint relief: streak and ridge shading')),
+    slider('softness', 'Softness', 0, 1, 0.01, pct, 'Edge feather'),
+    tex(slider('wash', 'Wash', 0, 1, 0.01, pct, 'Watercolour wash opacity')),
+    tex(slider('rim', 'Rim', 0, 1, 0.01, pct, 'Darkness of the pigment pooled at a watercolour splotch\'s edge')));
   d.addEventListener('toggle', () => opts.onToggle(d.open));
 
   function refresh(skip?: HTMLElement) {
@@ -148,6 +167,8 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
       s.out.textContent = s.show(t[s.key]);
     }
     tint.value = t.tint;
+    textureBox.checked = t.texture;
+    for (const r of needsTexture) r.classList.toggle('inactive', !t.texture);
     if (skip !== amount) amount.value = String(t.tintAmount);
     amountOut.textContent = pct(t.tintAmount);
     // What differs from the defaults, for the folded summary.
@@ -155,8 +176,9 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
     if (t.width !== 1 || t.length !== 1) bits.push(`${pct(t.width)} × ${pct(t.length)}`);
     if (t.angle || t.angleFrom === 'screen') bits.push(`${t.angle}°${t.angleFrom === 'screen' ? ' on screen' : ''}`);
     if (t.tintAmount > 0) bits.push('tinted');
-    const other = (['bend', 'sizeJitter', 'angleJitter', 'colorJitter', 'sampleColor', 'opacity', 'opacityGamma'] as const)
-      .filter((k) => t[k] !== defaultTip[k]).length;
+    if (t.texture) bits.push('textured');
+    const shown = new Set<keyof Tip>(['width', 'length', 'angle', 'angleFrom', 'tint', 'tintAmount', 'texture']);
+    const other = (Object.keys(defaultTip) as (keyof Tip)[]).filter((k) => !shown.has(k) && t[k] !== defaultTip[k]).length;
     if (other) bits.push(`${other} more`);
     hint.textContent = bits.join(' · ');
   }

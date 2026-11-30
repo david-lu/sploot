@@ -102,6 +102,30 @@ export interface BrushTip {
   opacity?: number;
   /** Opacity curve: below 1 makes faint splats more solid. Default 0.8. */
   opacityGamma?: number;
+
+  /**
+   * Paint texture inside strokes: bristle streaks, dry brush, relief and
+   * unmixed tint; watercolour blooms, granulation and pooled rims; pencil
+   * paper tooth. Off (default) paints every stroke as a solid shape, which
+   * stays steady while the camera moves. The settings marked *texture* need it.
+   */
+  texture?: boolean;
+  /** Visibility of bristle streaks, 0-1 (*texture*). Default 0.6. */
+  bristles?: number;
+  /** Bristles per px of stroke width. Default 0.35. */
+  bristleDensity?: number;
+  /** Raggedness of the stroke's edges and ends, 0-1. Default 0.5. */
+  roughness?: number;
+  /** How much paint runs out toward the end of the stroke, 0-1 (*texture*). Default 0.35. */
+  dryness?: number;
+  /** Fake paint relief: streak and ridge shading, 0-1 (*texture*). Default 0.5. */
+  impasto?: number;
+  /** Edge feather, in units of stroke half-width, 0-1. Default 0.15. */
+  softness?: number;
+  /** Watercolour wash opacity, 0-1 (*texture*). Default 0.55. */
+  wash?: number;
+  /** Darkness of the pigment pooled at a watercolour splotch's edge, 0-1 (*texture*). Default 0.25. */
+  rim?: number;
 }
 
 /** A brush tip's settings when left out. */
@@ -119,6 +143,15 @@ export const defaultTip: Required<BrushTip> = {
   tintAmount: 0,
   opacity: 1,
   opacityGamma: 0.8,
+  texture: false,
+  bristles: 0.6,
+  bristleDensity: 0.35,
+  roughness: 0.5,
+  dryness: 0.35,
+  impasto: 0.5,
+  softness: 0.15,
+  wash: 0.55,
+  rim: 0.25,
 };
 
 /**
@@ -181,25 +214,6 @@ export interface BrushSettings {
   /** Clamp on final stroke length, px. */
   maxLength: number;
 
-  /**
-   * Paint texture inside strokes: bristle streaks, dry brush, relief and
-   * unmixed tint; watercolour blooms, granulation and pooled rims; pencil
-   * paper tooth and multiple lines. Off (default) paints every stroke as a
-   * solid shape, which stays steady while the camera moves.
-   */
-  texture: boolean;
-  /** Visibility of bristle streaks, 0-1 (with `texture`). */
-  bristles: number;
-  /** Bristles per px of stroke width. */
-  bristleDensity: number;
-  /** Raggedness of the stroke's edges and ends, 0-1. */
-  roughness: number;
-  /** How much paint runs out toward the end of the stroke, 0-1. */
-  dryness: number;
-  /** Watercolour wash opacity, 0-1. */
-  wash: number;
-  /** Darkness of the pigment pooled at a watercolour splotch's edge, 0-1. */
-  rim: number;
   /** Most a pencil line may be thick, CSS px. */
   pencilWidth: number;
   /** The default brush's own settings: shape, jitter and colour of its strokes (rules have their own). */
@@ -217,10 +231,6 @@ export interface BrushSettings {
   fillSoftness?: number;
   /** Break the fill up with a grainy, scumbled texture, 0-1 (default 0: flat). */
   fillTexture?: number;
-  /** Fake paint relief: streak and ridge shading, 0-1. */
-  impasto: number;
-  /** Edge feather, in units of stroke half-width, 0-1. */
-  softness: number;
 }
 
 export const defaultBrush: BrushSettings = {
@@ -237,15 +247,6 @@ export const defaultBrush: BrushSettings = {
   hideOccluded: true,
   minAspect: 2.5,
   maxLength: 400,
-  texture: false,
-  bristles: 0.6,
-  bristleDensity: 0.35,
-  roughness: 0.5,
-  dryness: 0.35,
-  impasto: 0.5,
-  softness: 0.15,
-  wash: 0.55,
-  rim: 0.25,
   pencilWidth: 1.3,
   fillGaps: 0,
   fillOpacity: 1,
@@ -278,10 +279,7 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
   watercolor: {
     ...single,
     shape: 'watercolor',
-    roughness: 0.6,
-    softness: 0.2,
-    wash: 0.5,
-    tip: { width: 1.1, colorJitter: 0.4 },
+    tip: { width: 1.1, colorJitter: 0.4, roughness: 0.6, softness: 0.2, wash: 0.5 },
   },
   /** A pencil sketch: lines for long splats, crosshatching for round ones, scribbles in between. */
   pencil: allTips({ angleJitter: 6, opacityGamma: 0.6, colorJitter: 0 }, {
@@ -291,16 +289,13 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
       { brush: 'crosshatch', when: [{ on: 'rank', op: '<', value: 0.35 }] },
     ],
   }),
-  sketchbook: {
+  sketchbook: allTips({ wash: 0.45, bristles: 0.3, impasto: 0.2 }, {
     shape: 'round',
     rules: [
       { brush: 'watercolor', when: [{ on: 'rank', op: '<', value: 0.5 }] },
       { brush: 'pencil', when: [{ on: 'rank', op: '>', value: 0.5 }], tip: { tint: '#3a3d45', tintAmount: 0.75 } },
     ],
-    wash: 0.45,
-    bristles: 0.3,
-    impasto: 0.2,
-  },
+  }),
   /** Small, pointillist dabs in every direction, with lots of colour jitter; more of the tiny splats kept. */
   impressionist: allTips({ width: 0.45, length: 0.5, sizeJitter: 0.4, angleJitter: 90, bend: 0.2, colorJitter: 0.85 }, {
     thinning: 0.25,
@@ -314,12 +309,10 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
     ...single,
     shape: 'comet',
     minAspect: 4,
-    bristles: 0,
-    roughness: 0.2,
-    dryness: 0,
-    impasto: 0,
-    softness: 0.05,
-    tip: { width: 0.7, length: 1.27, sizeJitter: 0.5, bend: 0.35, opacityGamma: 0.6, colorJitter: 0.15 },
+    tip: {
+      width: 0.7, length: 1.27, sizeJitter: 0.5, bend: 0.35, opacityGamma: 0.6, colorJitter: 0.15,
+      bristles: 0, roughness: 0.2, dryness: 0, impasto: 0, softness: 0.05,
+    },
   },
   dryBrush: { ...single, shape: 'dry', tip: { width: 1.3 } },
   marker: {
@@ -327,12 +320,7 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
     shape: 'flat',
     brushSizes: [4, 10],
     minAspect: 3,
-    bristles: 0,
-    roughness: 0.05,
-    dryness: 0,
-    impasto: 0,
-    softness: 0.08,
-    tip: { sizeJitter: 0, angleJitter: 3, bend: 0.1, colorJitter: 0 },
+    tip: { sizeJitter: 0, angleJitter: 3, bend: 0.1, colorJitter: 0, bristles: 0, roughness: 0.05, dryness: 0, impasto: 0, softness: 0.08 },
   },
   /** Every stroke at 45° on screen. */
   hatching: {
@@ -340,11 +328,9 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
     shape: 'comet',
     brushSizes: [1.5, 3],
     minAspect: 6,
-    bristles: 0,
-    roughness: 0.1,
-    dryness: 0,
-    impasto: 0,
-    softness: 0.1,
-    tip: { length: 1.36, angle: 45, angleFrom: 'screen', sizeJitter: 0.2, angleJitter: 6, bend: 0.05, opacityGamma: 0.7 },
+    tip: {
+      length: 1.36, angle: 45, angleFrom: 'screen', sizeJitter: 0.2, angleJitter: 6, bend: 0.05, opacityGamma: 0.7,
+      bristles: 0, roughness: 0.1, dryness: 0, impasto: 0, softness: 0.1,
+    },
   },
 };
