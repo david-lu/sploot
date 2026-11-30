@@ -12,7 +12,7 @@ const controlsEl = document.getElementById('controls')!;
 const flip = document.getElementById('flip') as HTMLInputElement;
 const params = new URLSearchParams(location.search);
 
-const viewer = new SplootViewer({ container: stage, brush: params.get('preset') ?? 'oil' });
+const viewer = new SplootViewer({ container: stage, brush: params.get('preset') ?? 'mixed' });
 (window as unknown as { viewer: SplootViewer }).viewer = viewer;
 
 function status(s: string) {
@@ -27,19 +27,49 @@ function showDemo() {
   status(`Demo landscape · ${data.count.toLocaleString()} splats · ${Math.round(performance.now() - t)} ms`);
 }
 
-async function load(src: string | File) {
+// Public environment captures from the antimatter15/splat sample set (all Y-down).
+const HF = 'https://huggingface.co/cakewalk/splat-data/resolve/main/';
+const scenes: { id: string; label: string; url?: string; camera?: Parameters<SplootViewer['controls']['set']>[0] }[] = [
+  { id: 'train', label: 'Train yard · 33 MB', url: HF + 'train.splat', camera: { target: [0, 0, 0], distance: 5, yaw: 0.7, pitch: 0.05 } },
+  { id: 'truck', label: 'Truck · 81 MB', url: HF + 'truck.splat' },
+  { id: 'treehill', label: 'Tree hill · 121 MB', url: HF + 'treehill.splat' },
+  { id: 'stump', label: 'Stump · 159 MB', url: HF + 'stump.splat' },
+  { id: 'garden', label: 'Garden · 187 MB', url: HF + 'garden.splat' },
+  { id: 'bicycle', label: 'Bicycle · 196 MB', url: HF + 'bicycle.splat' },
+  { id: 'landscape', label: 'Procedural landscape (no download)' },
+];
+
+let loadAbort: AbortController | null = null;
+
+async function load(src: string | File, camera?: Parameters<SplootViewer['controls']['set']>[0]) {
   const name = typeof src === 'string' ? src.split('/').pop() : src.name;
   const up: Vec3 = flip.checked ? [0, -1, 0] : [0, 1, 0];
+  loadAbort?.abort();
+  const abort = (loadAbort = new AbortController());
   status(`Loading ${name}…`);
   try {
     const data = await viewer.load(src, {
       up,
+      signal: abort.signal,
       onProgress: (l, t) => status(`Loading ${name}… ${t ? Math.round((l / t) * 100) + '%' : (l / 1e6).toFixed(1) + ' MB'}`),
     });
+    if (camera) viewer.controls.set(camera);
     status(`${name} · ${data.count.toLocaleString()} splats`);
   } catch (e) {
-    status(String((e as Error).message ?? e));
+    if (!abort.signal.aborted) status(String((e as Error).message ?? e));
   }
+}
+
+function showScene(id: string) {
+  const sc = scenes.find((x) => x.id === id) ?? scenes[0];
+  if (!sc.url) {
+    loadAbort?.abort();
+    flip.checked = false;
+    showDemo();
+    return;
+  }
+  flip.checked = true;
+  load(sc.url, sc.camera);
 }
 
 // ---------- Controls ----------
@@ -48,6 +78,16 @@ type NumKey = { [K in keyof BrushSettings]: BrushSettings[K] extends number ? K 
 interface Slider { key: NumKey; label: string; min: number; max: number; step: number }
 
 const groups: { title: string; sliders: Slider[] }[] = [
+  {
+    title: 'Brush mix',
+    sliders: [
+      { key: 'roundShare', label: 'Round share', min: 0, max: 1, step: 0.01 },
+      { key: 'longShare', label: 'Long share', min: 0, max: 1, step: 0.01 },
+      { key: 'wash', label: 'Wash', min: 0.05, max: 1, step: 0.01 },
+      { key: 'pencilWidth', label: 'Pencil px', min: 0.5, max: 4, step: 0.05 },
+      { key: 'pencilColor', label: 'Pencil colour', min: 0, max: 1, step: 0.01 },
+    ],
+  },
   {
     title: 'Thickness',
     sliders: [
@@ -94,6 +134,8 @@ const groups: { title: string; sliders: Slider[] }[] = [
 const inputs = new Map<string, { input: HTMLInputElement; out?: HTMLOutputElement }>();
 let presetSelect!: HTMLSelectElement;
 let shapeSelect!: HTMLSelectElement;
+let roundSelect!: HTMLSelectElement;
+let longSelect!: HTMLSelectElement;
 let sizesInput!: HTMLInputElement;
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -115,9 +157,20 @@ function build() {
     viewer.setBrush(presetSelect.value);
     sync();
   };
+  const shapes = ['flat', 'round', 'comet', 'watercolor', 'pencil', 'splat'];
+  const shapeOptions = (sel: HTMLSelectElement, withSame: boolean) => {
+    if (withSame) sel.append(el('option', { value: '', textContent: 'same as main' }));
+    for (const s of shapes) sel.append(el('option', { value: s, textContent: s }));
+  };
   shapeSelect = el('select');
-  for (const s of ['flat', 'round', 'comet', 'splat']) shapeSelect.append(el('option', { value: s, textContent: s }));
+  shapeOptions(shapeSelect, false);
   shapeSelect.onchange = () => viewer.setBrush({ shape: shapeSelect.value as BrushSettings['shape'] });
+  roundSelect = el('select');
+  shapeOptions(roundSelect, true);
+  roundSelect.onchange = () => viewer.setBrush({ roundShape: (roundSelect.value || null) as BrushSettings['roundShape'] });
+  longSelect = el('select');
+  shapeOptions(longSelect, true);
+  longSelect.onchange = () => viewer.setBrush({ longShape: (longSelect.value || null) as BrushSettings['longShape'] });
   sizesInput = el('input', { type: 'text', placeholder: 'continuous, e.g. 2, 6, 18' });
   sizesInput.onchange = () => {
     const sizes = sizesInput.value.split(/[\s,]+/).map(Number).filter((n) => n > 0).slice(0, 8);
@@ -125,7 +178,9 @@ function build() {
   };
   style.append(
     el('div', { className: 'row wide' }, el('label', { textContent: 'Preset' }), presetSelect),
-    el('div', { className: 'row wide' }, el('label', { textContent: 'Shape' }), shapeSelect),
+    el('div', { className: 'row wide' }, el('label', { textContent: 'Main brush' }), shapeSelect),
+    el('div', { className: 'row wide' }, el('label', { textContent: 'Round splats', title: 'Brush for round splats' }), roundSelect),
+    el('div', { className: 'row wide' }, el('label', { textContent: 'Long splats', title: 'Brush for needle-like splats' }), longSelect),
     el('div', { className: 'row wide' }, el('label', { textContent: 'Brush set px', title: 'Snap every stroke to one of these widths' }), sizesInput),
   );
   controlsEl.append(style);
@@ -155,14 +210,10 @@ function build() {
   grain.oninput = () => viewer.setBackground(bg.value, Number(grain.value));
   const spin = el('input', { type: 'range', min: '-0.6', max: '0.6', step: '0.01', value: '0' });
   spin.oninput = () => (viewer.controls.autoRotate = Number(spin.value));
-  const demo = el('button', { textContent: 'Reset to demo landscape', type: 'button' });
-  demo.style.cssText = 'font:inherit;padding:3px 8px;border-radius:6px;border:1px solid #0002;background:#fff;cursor:pointer;width:100%';
-  demo.onclick = showDemo;
   scene.append(
     el('div', { className: 'row wide' }, el('label', { textContent: 'Paper' }), bg),
     el('div', { className: 'row wide' }, el('label', { textContent: 'Paper grain' }), grain),
     el('div', { className: 'row wide' }, el('label', { textContent: 'Auto-rotate' }), spin),
-    demo,
   );
   controlsEl.append(scene);
 }
@@ -177,11 +228,13 @@ function sync() {
     if (out) out.textContent = fmt(v);
   }
   shapeSelect.value = b.shape;
+  roundSelect.value = b.roundShape ?? '';
+  longSelect.value = b.longShape ?? '';
   sizesInput.value = b.brushSizes.join(', ');
 }
 
 build();
-presetSelect.value = params.get('preset') ?? 'oil';
+presetSelect.value = params.get('preset') ?? 'mixed';
 sync();
 
 document.querySelector('header h1')!.addEventListener('click', () =>
@@ -214,11 +267,16 @@ stage.addEventListener('drop', (e) => {
   if (f) load(f);
 });
 
+const sceneSelect = document.getElementById('scene') as HTMLSelectElement;
+for (const sc of scenes) sceneSelect.append(el('option', { value: sc.id, textContent: sc.label }));
+sceneSelect.onchange = () => showScene(sceneSelect.value);
+
 const url = params.get('url');
 if (url) {
   flip.checked = params.get('up') !== 'y';
   load(url);
 } else {
-  showDemo();
+  sceneSelect.value = params.get('scene') ?? 'train';
+  showScene(sceneSelect.value);
 }
 

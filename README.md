@@ -7,6 +7,7 @@ Each splat is projected exactly as in a regular 3DGS renderer (3D covariance →
 - **Width** comes from the splat's on-screen extent *across* the stroke, so small detailed splats become fine strokes and large splats become broad ones. You can also snap every stroke to a fixed **brush set** (e.g. `[2, 6, 18]` px), so the image is built from a few distinct thicknesses, like a painter switching brushes.
 - **Length and direction** come from the extent *along* the splat's major axis. Round splats get a fixed random direction in world space, so they don't flicker as the camera moves. A hatch control pulls every stroke toward one screen angle.
 - **Paint**: the fragment shader draws a flat, round or comet silhouette with ragged edges, bristle streaks, dry-brush gaps that grow toward the end of the stroke, and fake impasto relief.
+- **Mixed media**: each splat can get a different brush depending on how elongated it is in 3D. By default the roundest 30% of a scene's splats become **watercolour splotches** (transparent washes with pigment pooled at a wobbly edge), the most needle-like 30% become **pencil lines** (one to three sketchy graphite strokes with paper tooth), and the rest are oil strokes. Elongation is measured on the 3D splat, so a splat keeps its brush as the camera moves.
 
 It uses WebGL2, has no runtime dependencies, and sorts back-to-front in a Web Worker.
 
@@ -17,7 +18,7 @@ npm install
 npm run dev
 ```
 
-The demo opens on a procedural landscape (≈150k splats). Use the **Open .ply / .splat** button, drag a file onto the page, or pass `?url=` to load a real capture:
+The demo opens on the public train-yard capture (33 MB, ≈1M splats); the **Scene** picker switches to other public environment scans (truck, tree hill, stump, garden, bicycle) or a procedural landscape that needs no download. Use the **Open .ply / .splat** button, drag a file onto the page, or pass `?url=` to load a real capture:
 
 ```
 http://localhost:5173/?url=https://example.com/scene.ply
@@ -70,7 +71,11 @@ interface SplatData {
 
 | Setting | Meaning |
 | --- | --- |
-| `shape` | `'flat'`, `'round'` (tapers at both ends), `'comet'` (blunt head, thin tail), or `'splat'` (plain Gaussians, for comparison) |
+| `shape` | Main brush: `'flat'`, `'round'` (tapers at both ends), `'comet'` (blunt head, thin tail), `'watercolor'`, `'pencil'`, or `'splat'` (plain Gaussians, for comparison) |
+| `roundShape` / `longShape` | Brush for the roundest / most needle-like splats (`null` = use `shape`) |
+| `roundShare` / `longShare` | Share of the scene's splats (0-1, ranked by 3D elongation) that count as round / long |
+| `wash` | Watercolour wash opacity |
+| `pencilWidth` / `pencilColor` | Pencil line width (CSS px); 0 = graphite grey, 1 = coloured pencil |
 | `thickness` | Multiplier on the splat's projected width |
 | `brushSizes` | Brush set in CSS px; strokes snap to the nearest size (log scale). Empty = continuous |
 | `thicknessJitter` | Random per-stroke width variation (in octaves) |
@@ -89,7 +94,7 @@ interface SplatData {
 | `opacity` / `opacityGamma` | Opacity multiplier and curve (< 1 makes faint splats more solid) |
 | `colorJitter` / `saturation` | Per-stroke colour variation; saturation multiplier |
 
-Presets (`brushPresets`): `oil`, `impressionist`, `ink`, `dryBrush`, `marker`, `hatching`.
+Presets (`brushPresets`): `mixed` (default: oil + watercolour + pencil), `oil`, `watercolor`, `pencil`, `sketchbook`, `impressionist`, `ink`, `dryBrush`, `marker`, `hatching`.
 
 ### Lower-level pieces
 

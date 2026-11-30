@@ -14,16 +14,31 @@ export interface SplatData {
   colors: Uint8Array;
 }
 
-/** `'splat'` draws the plain Gaussians, for comparing against the painted look. */
-export type BrushShape = 'flat' | 'round' | 'comet' | 'splat';
+/**
+ * `flat`, `round`, `comet`: oil-style strokes. `watercolor`: transparent
+ * splotches with pooled edges. `pencil`: sketchy graphite lines.
+ * `splat`: the plain Gaussians, for comparing against the painted look.
+ */
+export type BrushShape = 'flat' | 'round' | 'comet' | 'watercolor' | 'pencil' | 'splat';
 
 /**
  * How each splat is turned into a stroke. Lengths in px are screen pixels
  * (device pixels, so they stay consistent across pixel ratios).
  */
 export interface BrushSettings {
-  /** Silhouette of the stroke along its length. */
+  /** Brush for splats that are neither round nor long (or all splats if the two below are null). */
   shape: BrushShape;
+  /** Brush for the roundest splats; null = use `shape`. */
+  roundShape: BrushShape | null;
+  /** Brush for the most needle-like splats; null = use `shape`. */
+  longShape: BrushShape | null;
+  /**
+   * Share of the scene's splats, 0-1, ranked by 3D elongation (longest /
+   * middle axis), that count as round. Relative, so it works the same on any capture.
+   */
+  roundShare: number;
+  /** Share of the scene's splats, 0-1, that count as long. */
+  longShare: number;
 
   /** Multiplier on the width the splat projects to on screen. */
   thickness: number;
@@ -63,6 +78,12 @@ export interface BrushSettings {
   roughness: number;
   /** How much paint runs out toward the end of the stroke, 0-1. */
   dryness: number;
+  /** Watercolour wash opacity, 0-1. */
+  wash: number;
+  /** Pencil line width, px. */
+  pencilWidth: number;
+  /** 0 = graphite grey, 1 = coloured pencil in the splat's colour. */
+  pencilColor: number;
   /** Fake paint relief: streak and ridge shading, 0-1. */
   impasto: number;
   /** Edge feather, in units of stroke half-width, 0-1. */
@@ -80,6 +101,10 @@ export interface BrushSettings {
 
 export const defaultBrush: BrushSettings = {
   shape: 'flat',
+  roundShape: 'watercolor',
+  longShape: 'pencil',
+  roundShare: 0.3,
+  longShare: 0.3,
   thickness: 1,
   brushSizes: [],
   thicknessJitter: 0.35,
@@ -98,16 +123,57 @@ export const defaultBrush: BrushSettings = {
   dryness: 0.35,
   impasto: 0.5,
   softness: 0.15,
+  wash: 0.55,
+  pencilWidth: 1.3,
+  pencilColor: 0.6,
   opacity: 1,
   opacityGamma: 0.8,
   colorJitter: 0.35,
   saturation: 1.1,
 };
 
+const single = { roundShape: null, longShape: null } as const;
+
 /** Ready-made looks; merge over `defaultBrush`. */
 export const brushPresets: Record<string, Partial<BrushSettings>> = {
-  oil: {},
+  /** Oil strokes, watercolour splotches for round splats, pencil for long ones. */
+  mixed: {},
+  oil: { ...single },
+  watercolor: {
+    ...single,
+    shape: 'watercolor',
+    thickness: 1.1,
+    roughness: 0.6,
+    softness: 0.2,
+    wash: 0.5,
+    colorJitter: 0.4,
+    saturation: 1.2,
+  },
+  pencil: {
+    ...single,
+    shape: 'pencil',
+    thickness: 0.8,
+    minAspect: 5,
+    length: 1.3,
+    angleJitter: 0.1,
+    pencilColor: 0.15,
+    opacity: 0.7,
+    opacityGamma: 0.8,
+    colorJitter: 0,
+  },
+  sketchbook: {
+    shape: 'round',
+    roundShape: 'watercolor',
+    longShape: 'pencil',
+    roundShare: 0.5,
+    longShare: 0.5,
+    wash: 0.45,
+    pencilColor: 0.25,
+    bristles: 0.3,
+    impasto: 0.2,
+  },
   impressionist: {
+    ...single,
     shape: 'round',
     brushSizes: [3, 6, 12, 24],
     thickness: 1.2,
@@ -122,6 +188,7 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
     saturation: 1.3,
   },
   ink: {
+    ...single,
     shape: 'comet',
     thickness: 0.7,
     thicknessJitter: 0.5,
@@ -137,6 +204,7 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
     colorJitter: 0.15,
   },
   dryBrush: {
+    ...single,
     shape: 'flat',
     thickness: 1.3,
     minAspect: 3,
@@ -147,6 +215,7 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
     impasto: 0.4,
   },
   marker: {
+    ...single,
     shape: 'flat',
     brushSizes: [4, 10],
     thicknessJitter: 0,
@@ -162,6 +231,7 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
     saturation: 1,
   },
   hatching: {
+    ...single,
     shape: 'comet',
     brushSizes: [1.5, 3],
     thicknessJitter: 0.2,

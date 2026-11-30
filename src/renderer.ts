@@ -2,7 +2,7 @@ import { COV_SCALE, type PackedSplats } from './pack';
 import { paperFrag, paperVert, strokeFrag, strokeVert } from './shaders';
 import type { BrushSettings } from './types';
 
-const SHAPES = { flat: 0, round: 1, comet: 2, splat: 3 } as const;
+const SHAPES: Record<string, number> = { flat: 0, round: 1, comet: 2, splat: 3, watercolor: 4, pencil: 5 };
 
 function compile(gl: WebGL2RenderingContext, type: number, src: string) {
   const s = gl.createShader(type)!;
@@ -170,6 +170,13 @@ export class StrokeRenderer {
     gl.uniform1f(u.uColorJitter, b.colorJitter);
     gl.uniform1f(u.uSaturation, b.saturation);
     gl.uniform1i(u.uShape, SHAPES[b.shape] ?? 0);
+    gl.uniform1i(u.uRoundShape, b.roundShape ? SHAPES[b.roundShape] ?? -1 : -1);
+    gl.uniform1i(u.uLongShape, b.longShape ? SHAPES[b.longShape] ?? -1 : -1);
+    gl.uniform1f(u.uRoundShare, b.roundShare);
+    gl.uniform1f(u.uLongShare, b.longShare);
+    gl.uniform1f(u.uPencilWidth, Math.max(b.pencilWidth, 0.3) * s);
+    gl.uniform1f(u.uPencilColor, b.pencilColor);
+    gl.uniform1f(u.uWash, b.wash);
     gl.uniform1f(u.uBristles, b.bristles);
     gl.uniform1f(u.uBristleDensity, b.bristleDensity);
     gl.uniform1f(u.uDryness, b.dryness);

@@ -5,6 +5,12 @@
  * the stroke's width comes from the splat's extent across the stroke and its
  * length from the extent along it. The fragment shader paints the stroke
  * (tapered silhouette, ragged edges, bristle streaks, dry-brush gaps, relief).
+ *
+ * Each splat can get a different brush depending on how elongated it is in
+ * 3D: round splats can become watercolour splotches and needle-like ones
+ * pencil lines, with the main brush in between.
+ *
+ * Style ids: 0 flat, 1 round, 2 comet, 3 plain Gaussian, 4 watercolour, 5 pencil.
  */
 
 export const strokeVert = /* glsl */ `#version 300 es
@@ -38,6 +44,11 @@ uniform float uOpacityGamma;
 uniform float uColorJitter;
 uniform float uSaturation;
 uniform int uShape;
+uniform int uRoundShape;
+uniform int uLongShape;
+uniform float uRoundShare;
+uniform float uLongShare;
+uniform float uPencilWidth;
 
 in vec2 aCorner;
 in uint aIndex;
@@ -48,6 +59,7 @@ out vec2 vUV;
 out vec2 vSize;
 out float vSeed;
 out float vBend;
+flat out int vStyle;
 
 uint hash(uint x) {
   x ^= x >> 16; x *= 0x7feb352du;
@@ -115,7 +127,30 @@ void main() {
   vec2 major = vec2(b, l1 - a);
   major = dot(major, major) < 1e-10 ? (a >= d ? vec2(1.0, 0.0) : vec2(0.0, 1.0)) : normalize(major);
 
-  if (uShape == 3) {
+  // Pick this splat's brush from where its 3D elongation ranks in the scene
+  // (unlike its on-screen shape, this doesn't change as the camera moves).
+  // A small per-splat random offset blends the regions instead of a hard cut.
+  int style = uShape;
+  if (style != 3) {
+    float q = unpackHalf2x16(t1.w).y + (rnd(i, 13u) - 0.5) * 0.08;
+    if (uRoundShape >= 0 && q < uRoundShare) style = uRoundShape;
+    else if (uLongShape >= 0 && q > 1.0 - uLongShare) style = uLongShape;
+  }
+  vStyle = style;
+
+  // Per-stroke colour variation (hue, saturation, value), plus a second,
+  // slightly different tint that the fragment shader streaks through the
+  // bristles like paint that wasn't fully mixed.
+  float j = uColorJitter;
+  vec3 hsv = vec3((rnd(i, 6u) - 0.5) * 0.9, (rnd(i, 7u) - 0.5) * 0.8, (rnd(i, 8u) - 0.5) * 0.5) * j;
+  vec3 hsv2 = hsv + vec3((rnd(i, 9u) - 0.5) * 0.6, (rnd(i, 11u) - 0.5) * 0.5, (rnd(i, 12u) - 0.5) * 0.3) * j;
+  vColor = vec4(vary(col.rgb, hsv, uSaturation), alpha);
+  vTint = vary(col.rgb, hsv2, uSaturation);
+  vSeed = rnd(i, 10u);
+  vBend = 0.0;
+  vec2 minor = vec2(-major.y, major.x);
+
+  if (style == 3) {
     // Reference mode: the plain Gaussian splat, 3 sigma quad, original colour.
     float s1 = min(3.0 * sqrt(l1), 1024.0);
     float s2 = min(3.0 * sqrt(l2), 1024.0);
@@ -125,8 +160,25 @@ void main() {
     vTint = col.rgb;
     vUV = aCorner * 3.0;
     vSize = vec2(2.0 * s1, 2.0 * s2);
-    vSeed = 0.0;
-    vBend = 0.0;
+    return;
+  }
+
+  if (style == 4) {
+    // Watercolour splotch: the splat's own ellipse, spread a little wider.
+    float spread = uThickness * 1.15 * exp2(uThicknessJitter * (rnd(i, 4u) * 2.0 - 1.0) * 0.5);
+    float r1 = 2.0 * sqrt(l1) * spread;
+    float r2 = 2.0 * sqrt(l2) * spread;
+    float over = 2.0 * r1 / uMaxWidth;
+    if (over > 1.0) { alpha /= over * over; r1 /= over; r2 /= over; }
+    if (alpha < 1.0 / 255.0) { cull(); return; }
+    r1 = max(r1, uMinWidth);
+    r2 = max(r2, uMinWidth);
+    float pad = 1.15 + uRoughness * 0.4 + 1.5 / r2;
+    vec2 off = (aCorner.x * r1 * major + aCorner.y * r2 * minor) * pad;
+    gl_Position = vec4(clip.xy + off * 2.0 / uViewport * clip.w, clip.z, clip.w);
+    vColor.a = alpha;
+    vUV = aCorner * pad;
+    vSize = vec2(2.0 * r1, 2.0 * r2);
     return;
   }
 
@@ -166,6 +218,8 @@ void main() {
     w = best;
   }
   w = clamp(w, uMinWidth, uMaxWidth);
+  // Pencil: a few graphite lines across at most ~3 line widths of spacing each.
+  if (style == 5) w = clamp(w, uPencilWidth, uPencilWidth * 7.0);
 
   // Splats far larger on screen than the biggest allowed stroke (typically
   // faint floaters right in front of the camera) fade out instead of
@@ -177,26 +231,20 @@ void main() {
   float halfW = 0.5 * w;
   float halfL = max(sAlong * uLength, halfW * uMinAspect);
   halfL = max(min(halfL, 0.5 * uMaxLength), halfW);
+  if (style == 5) halfL = max(halfL * 1.12, halfW * 4.0);  // pencil lines overshoot a little
 
   // Bend is relative to the stroke length, expressed in half-widths.
   float bend = clamp(uBend * (rnd(i, 5u) * 2.0 - 1.0) * 0.25 * halfL / halfW, -2.5, 2.5);
+  if (style == 5) bend *= 0.3;
   float padY = 1.0 + abs(bend) * 0.7 + uRoughness * 0.3 + 1.5 / halfW;
   float padX = 1.0 + 1.5 / halfL;
 
   vec2 offset = aCorner.x * padX * halfL * dir + aCorner.y * padY * halfW * perp;
   gl_Position = vec4(clip.xy + offset * 2.0 / uViewport * clip.w, clip.z, clip.w);
 
-  // Per-stroke colour variation (hue, saturation, value), plus a second,
-  // slightly different tint that the fragment shader streaks through the
-  // bristles like paint that wasn't fully mixed.
-  float j = uColorJitter;
-  vec3 hsv = vec3((rnd(i, 6u) - 0.5) * 0.9, (rnd(i, 7u) - 0.5) * 0.8, (rnd(i, 8u) - 0.5) * 0.5) * j;
-  vec3 hsv2 = hsv + vec3((rnd(i, 9u) - 0.5) * 0.6, (rnd(i, 11u) - 0.5) * 0.5, (rnd(i, 12u) - 0.5) * 0.3) * j;
-  vColor = vec4(vary(col.rgb, hsv, uSaturation), alpha);
-  vTint = vary(col.rgb, hsv2, uSaturation);
+  vColor.a = alpha;
   vUV = vec2(aCorner.x * padX, aCorner.y * padY);
   vSize = vec2(2.0 * halfL, w);
-  vSeed = rnd(i, 10u);
   vBend = bend;
 }
 `;
@@ -205,13 +253,15 @@ export const strokeFrag = /* glsl */ `#version 300 es
 precision highp float;
 precision highp int;
 
-uniform int uShape;
 uniform float uBristles;
 uniform float uBristleDensity;
 uniform float uRoughness;
 uniform float uDryness;
 uniform float uImpasto;
 uniform float uSoftness;
+uniform float uWash;
+uniform float uPencilWidth;
+uniform float uPencilColor;
 
 in vec4 vColor;
 in vec3 vTint;
@@ -219,6 +269,7 @@ in vec2 vUV;
 in vec2 vSize;
 in float vSeed;
 in float vBend;
+flat in int vStyle;
 
 out vec4 fragColor;
 
@@ -228,15 +279,84 @@ float vnoise(float x) {
   float f = fract(x);
   return mix(h1(i), h1(i + 1.0), f * f * (3.0 - 2.0 * f));
 }
+float h2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float n2(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(h2(i), h2(i + vec2(1, 0)), u.x), mix(h2(i + vec2(0, 1)), h2(i + vec2(1, 1)), u.x), u.y);
+}
 float coverage(float dPx, float soft) { return 1.0 - smoothstep(-soft - 0.5, 0.5, dPx); }
 
+// Transparent wash with a wobbly outline, pigment pooled at the edge,
+// soft blooms inside and granulation from the paper.
+vec4 watercolor() {
+  vec2 p = vUV;
+  float seed = vSeed * 157.0;
+  float d = length(p);
+  vec2 dir = d > 1e-4 ? p / d : vec2(1.0, 0.0);
+  float edgeR = 1.0 + uRoughness * 0.55 * (n2(dir * 1.6 + seed) - 0.5)
+                    + uRoughness * 0.22 * (n2(dir * 4.5 + seed * 1.9) - 0.5);
+  float px = 2.0 / max(vSize.y, 1.0);
+  float feather = px + uSoftness * 0.25;
+  float inside = 1.0 - smoothstep(edgeR - feather, edgeR + px, d);
+  if (inside <= 0.0) discard;
+  float rim = smoothstep(edgeR - 0.3 - feather, edgeR - 0.02, d) * inside;
+  float bloom = n2(p * 1.8 + seed * 3.0);
+  float gran = n2(gl_FragCoord.xy * 0.45 + seed);
+  float wash = uWash * (0.7 + 0.45 * bloom) * (0.85 + 0.3 * gran);
+  float a = vColor.a * inside * min(wash + rim * uWash * 0.9, 1.0);
+  if (a < 1.0 / 255.0) discard;
+  vec3 rgb = mix(vColor.rgb, vTint, smoothstep(0.3, 0.8, bloom)) * (1.0 - 0.3 * rim);
+  return vec4(clamp(rgb, 0.0, 1.0) * a, a);
+}
+
+// One to three sketchy graphite lines, slightly skewed against each other,
+// with ragged ends, varying pressure and the paper's tooth showing through.
+vec4 pencil() {
+  float lenPx = vSize.x;
+  float widPx = vSize.y;
+  float seed = vSeed * 157.0;
+  float u = vUV.x;
+  float v = vUV.y - vBend * (u * u - 0.3333);
+  float lw = uPencilWidth;
+  float n = clamp(floor(widPx / (lw * 2.2)), 1.0, 3.0);
+  float ink = 0.0;
+  for (int k = 0; k < 3; k++) {
+    float fk = float(k);
+    if (fk >= n) break;
+    float r1 = h1(seed + fk * 7.13);
+    float r2 = h1(seed + fk * 3.71 + 1.0);
+    float r3 = h1(seed + fk * 5.31 + 2.0);
+    float c = n > 1.0 ? mix(-0.55, 0.55, (fk + 0.25 + 0.5 * r1) / n) : (r1 - 0.5) * 0.2;
+    float slope = (r2 - 0.5) * 0.3;
+    float wob = (vnoise(u * lenPx * 0.03 + seed + fk * 11.0) - 0.5) * 0.12;
+    float off = (v - c - slope * u - wob) * widPx * 0.5;
+    float s0 = -1.0 + 0.2 * r2;
+    float e0 = 1.0 - 0.2 * r3;
+    float along = smoothstep(s0, s0 + 0.06, u) * (1.0 - smoothstep(e0 - 0.06, e0, u));
+    float pressure = mix(0.45, 1.0, sin(clamp((u - s0) / (e0 - s0), 0.0, 1.0) * 3.14159));
+    float line = 1.0 - smoothstep(lw * 0.5 - 0.5, lw * 0.5 + 0.6, abs(off));
+    ink = max(ink, line * along * pressure);
+  }
+  float tooth = 0.6 * n2(gl_FragCoord.xy * 0.6 + seed) + 0.4 * n2(gl_FragCoord.xy * 1.7);
+  ink *= smoothstep(0.2, 0.75, tooth + ink * 0.35);
+  float a = vColor.a * ink;
+  if (a < 1.0 / 255.0) discard;
+  float lum = dot(vColor.rgb, vec3(0.299, 0.587, 0.114));
+  vec3 graphite = vec3(0.16, 0.17, 0.2) + lum * 0.45;
+  vec3 rgb = mix(graphite, vColor.rgb * 0.85, uPencilColor);
+  return vec4(rgb * a, a);
+}
+
 void main() {
-  if (uShape == 3) {
+  if (vStyle == 3) {
     float g = vColor.a * exp(-0.5 * dot(vUV, vUV));
     if (g < 1.0 / 255.0) discard;
     fragColor = vec4(vColor.rgb * g, g);
     return;
   }
+  if (vStyle == 4) { fragColor = watercolor(); return; }
+  if (vStyle == 5) { fragColor = pencil(); return; }
 
   float lenPx = vSize.x;
   float widPx = vSize.y;
@@ -247,9 +367,9 @@ void main() {
   float t = u * 0.5 + 0.5;
 
   float prof;
-  if (uShape == 0) {
+  if (vStyle == 0) {
     prof = sqrt(max(1.0 - pow(abs(u), 6.0), 0.0));                       // flat: square-ish ends
-  } else if (uShape == 1) {
+  } else if (vStyle == 1) {
     prof = pow(max(1.0 - u * u, 0.0), 0.45);                              // round: tapers both ends
   } else {
     prof = mix(1.0, 0.06, pow(t, 1.2)) * sqrt(smoothstep(0.0, 0.14, t)); // comet: blunt head, thin tail
