@@ -35,9 +35,9 @@ export interface SplatData {
  * ones); `scratch`, a bundle of strokes over it (in between); `crosshatch`, a
  * bundle laid at 45° to the tip's angle (on screen) and, where the colour is
  * dark, another across it (round ones).
- * `graphic`: flat, solid cut-out shapes (`cutout`) where nothing is see-through:
- * opacity is a halftone screen (`screen`) whose dots grow with it and whose
- * pitch follows the stroke's size; strokes too small for a screen show whole or not at all.
+ * `graphic`: flat cut-out shapes (`cutout`), solid by default: their texture
+ * (`pattern`, any brush can have one) is a halftone of dots, which grow with
+ * opacity, their pitch following the stroke's size.
  * `splat`: the plain Gaussians, for comparing against the painted look.
  */
 export type BrushShape =
@@ -138,18 +138,34 @@ export interface BrushTip {
    * or a `mix` of them per stroke. Default 'mix'.
    */
   cutout?: 'mix' | 'ellipse' | 'square' | 'cluster' | 'soft';
-  /** The `graphic` brush's halftone: round `dots`, `squares` or `lines`. Default 'dots'. */
-  screen?: 'dots' | 'squares' | 'lines';
-  /** The `graphic` halftone's pitch, of the stroke's width (0.05-0.5); bigger strokes get bigger dots. Default 0.2. */
-  screenSize?: number;
-  /** The `graphic` halftone's angle, in degrees, counter-clockwise from the stroke (or the screen: `screenFrom`). Default 45. */
-  screenAngle?: number;
   /**
-   * What `screenAngle` is measured from: each `stroke`, so the halftone turns
+   * Texture, like Photoshop's brush Texture: a pattern over the stroke,
+   * combined with it by `patternMode`. `'none'`, `'dots'`, `'squares'`,
+   * `'lines'`, or `'auto'` (default: dots for the graphic brush, none for
+   * the others).
+   */
+  pattern?: 'auto' | 'none' | 'dots' | 'squares' | 'lines';
+  /**
+   * How the pattern combines with the stroke:
+   * - `'halftone'` (default): solid wherever the stroke's opacity beats the
+   *   pattern, so its marks grow with opacity: nothing is see-through.
+   * - `'and'`: only on the pattern's marks (their size is `patternDepth`).
+   * - `'subtract'`: everywhere but on them.
+   * - `'multiply'`: the pattern fades the stroke by `patternDepth`.
+   */
+  patternMode?: 'halftone' | 'and' | 'subtract' | 'multiply';
+  /** The pattern's pitch, of the stroke's width (0.05-0.5): bigger strokes get bigger marks. Default 0.2. */
+  patternScale?: number;
+  /** The pattern's angle, in degrees, counter-clockwise from the stroke (or the screen: `patternFrom`). Default 45. */
+  patternAngle?: number;
+  /**
+   * What `patternAngle` is measured from: each `stroke`, so the pattern turns
    * with it (default), or the `screen`, so it runs the same way across the
    * whole picture, like a print. Either way it moves with its stroke.
    */
-  screenFrom?: 'stroke' | 'screen';
+  patternFrom?: 'stroke' | 'screen';
+  /** For `'and'` and `'subtract'`, how much of each cell the marks cover; for `'multiply'`, how strong (0-1). Default 0.5. */
+  patternDepth?: number;
 }
 
 /** A brush tip's settings when left out. */
@@ -177,10 +193,12 @@ export const defaultTip: Required<BrushTip> = {
   wash: 0.55,
   rim: 0.25,
   cutout: 'mix',
-  screen: 'dots',
-  screenSize: 0.2,
-  screenAngle: 45,
-  screenFrom: 'stroke',
+  pattern: 'auto',
+  patternMode: 'halftone',
+  patternScale: 0.2,
+  patternAngle: 45,
+  patternFrom: 'stroke',
+  patternDepth: 0.5,
 };
 
 /**
@@ -347,7 +365,7 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
   /** Flat cut-out shapes, solid; faint splats as halftone. */
   graphic: { ...single, shape: 'graphic', tip: { sizeJitter: 0.2, angleJitter: 4, colorJitter: 0.1, opacityGamma: 1 } },
   /** Graphic as square cut-outs, laid straight along their splats, with line halftone: like cut screentone. */
-  graphicHatch: { ...single, shape: 'graphic', hideOccluded: false, tip: { sizeJitter: 0.2, angleJitter: 0, colorJitter: 0.1, opacityGamma: 1, cutout: 'square', screen: 'lines' } },
+  graphicHatch: { ...single, shape: 'graphic', hideOccluded: false, tip: { sizeJitter: 0.2, angleJitter: 0, colorJitter: 0.1, opacityGamma: 1, cutout: 'square', pattern: 'lines' } },
   marker: {
     ...single,
     shape: 'flat',

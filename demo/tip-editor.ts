@@ -12,7 +12,9 @@ type NumKey = { [K in keyof Tip]: Tip[K] extends number ? K : never }[keyof Tip]
  * - Colour: how much comes from the Gaussian render, a tint, opacity;
  * - Paint: texture inside strokes, bristles, roughness, dryness, relief,
  *   softness, and watercolour wash and rim;
- * - Graphic: the graphic brush's cut-out shape and halftone.
+ * - Texture: a pattern over the stroke and how it combines (halftone, AND,
+ *   subtract, multiply), like Photoshop's brush Texture;
+ * - Graphic: the graphic brush's cut-out shape.
  * Changes go to `onChange` as they happen, with only what differs from
  * `defaultTip`.
  */
@@ -118,7 +120,11 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
 
   // A choice of a few, as a row of buttons.
   const choices: (() => void)[] = [];
-  const choice = <K extends 'cutout' | 'screen' | 'screenFrom'>(key: K, label: string, opts: [Tip[K], string][], title: string) => {
+  // Rows that do nothing without a pattern, or in halftone mode.
+  const needsPattern: HTMLElement[] = [];
+  const pat = (row: HTMLElement) => (needsPattern.push(row), row);
+  let depthRow: HTMLElement;
+  const choice = <K extends 'cutout' | 'pattern' | 'patternMode' | 'patternFrom'>(key: K, label: string, opts: [Tip[K], string][], title: string) => {
     const bs = opts.map(([v, text]) => {
       const b = el('button', { type: 'button', textContent: text });
       b.onclick = () => set({ [key]: v } as Partial<Tip>);
@@ -152,7 +158,7 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
     slider('opacityGamma', 'Opacity curve', 0.2, 2, 0.01, (v) => v.toFixed(2), 'Below 1 makes faint splats more solid'),
     head('Paint'),
     el('label', { className: 'check tip-check', title: 'Bristles, dry brush and relief inside oil strokes, blooms and rims in watercolour, paper tooth in pencil. Off paints solid strokes, which stay steady while the camera moves; the dimmed sliders need it.' },
-      textureBox, 'Texture inside strokes'),
+      textureBox, 'Detail inside strokes'),
     tex(slider('bristles', 'Bristles', 0, 1, 0.01, pct, 'Visibility of bristle streaks')),
     tex(slider('bristleDensity', 'Bristle density', 0.05, 1.5, 0.01, (v) => v.toFixed(2), 'Bristles per px of stroke width')),
     slider('roughness', 'Roughness', 0, 1, 0.01, pct, 'Ragged edges and ends'),
@@ -161,14 +167,19 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
     slider('softness', 'Softness', 0, 1, 0.01, pct, 'Edge feather'),
     tex(slider('wash', 'Wash', 0, 1, 0.01, pct, 'Watercolour wash opacity')),
     tex(slider('rim', 'Rim', 0, 1, 0.01, pct, 'Darkness of the pigment pooled at a watercolour splotch\'s edge')),
+    head('Texture'),
+    choice('pattern', 'Pattern', [['auto', 'Auto'], ['none', 'None'], ['dots', 'Dots'], ['squares', 'Squares'], ['lines', 'Lines']],
+      'A pattern over the stroke, like Photoshop\'s brush Texture. Auto: dots for the graphic brush, none for the others'),
+    pat(choice('patternMode', 'Mode', [['halftone', 'Halftone'], ['and', 'AND'], ['subtract', 'Subtract'], ['multiply', 'Multiply']],
+      'Halftone: solid wherever the stroke\'s opacity beats the pattern, so its marks grow with opacity. AND: only on the pattern\'s marks. Subtract: everywhere but on them. Multiply: the pattern fades the stroke')),
+    pat(slider('patternScale', 'Scale', 0.05, 0.5, 0.01, pct, 'The pattern\'s pitch, of the stroke\'s width: bigger strokes get bigger marks. Strokes too small for a few cells use its average (in halftone, show whole or not at all)')),
+    pat(slider('patternAngle', 'Angle', 0, 90, 1, (v) => `${v}°`, 'The pattern\'s angle, counter-clockwise')),
+    pat(choice('patternFrom', 'Angle from', [['stroke', 'Stroke'], ['screen', 'Screen']],
+      'Stroke: the pattern turns with each stroke. Screen: it runs the same way across the whole picture, like a print (it still moves with its stroke)')),
+    pat(depthRow = slider('patternDepth', 'Depth', 0, 1, 0.01, pct, 'AND and Subtract: how much of each cell the marks cover. Multiply: how strong')),
     head('Graphic'),
     choice('cutout', 'Cutout', [['mix', 'Mix'], ['ellipse', 'Ellipse'], ['square', 'Square'], ['cluster', 'Cluster'], ['soft', 'Soft']],
-      'The graphic brush\'s shape: Mix picks an ellipse, a cluster or a soft blob per stroke; Soft fades out, so it\'s all halftone toward its edge'),
-    choice('screen', 'Halftone', [['dots', 'Dots'], ['squares', 'Squares'], ['lines', 'Lines']], 'What the graphic brush\'s opacity is drawn with'),
-    slider('screenSize', 'Halftone size', 0.05, 0.5, 0.01, pct, 'The halftone\'s pitch, of the stroke\'s width: bigger strokes get bigger dots. Strokes too small for a few dots show whole or not at all'),
-    slider('screenAngle', 'Halftone angle', 0, 90, 1, (v) => `${v}°`, 'The halftone\'s angle, counter-clockwise'),
-    choice('screenFrom', 'Halftone angle from', [['stroke', 'Stroke'], ['screen', 'Screen']],
-      'Stroke: the halftone turns with each stroke. Screen: it runs the same way across the whole picture, like a print (it still moves with its stroke)'));
+      'The graphic brush\'s shape: Mix picks an ellipse, a cluster or a soft blob per stroke; Soft fades out toward its edge'));
   d.addEventListener('toggle', () => opts.onToggle(d.open));
 
   function refresh(skip?: HTMLElement) {
@@ -182,6 +193,8 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
     textureBox.checked = t.texture;
     for (const c of choices) c();
     for (const r of needsTexture) r.classList.toggle('inactive', !t.texture);
+    for (const r of needsPattern) r.classList.toggle('inactive', t.pattern === 'none');
+    if (t.pattern !== 'none' && t.patternMode === 'halftone') depthRow.classList.add('inactive');
     if (skip !== amount) amount.value = String(t.tintAmount);
     amountOut.textContent = pct(t.tintAmount);
     // What differs from the defaults, for the folded summary.
@@ -190,8 +203,9 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
     if (t.angle || t.angleLock) bits.push(`${t.angle}°${t.angleLock ? ` ${pct(t.angleLock)} locked` : ''}`);
     if (t.tintAmount > 0) bits.push('tinted');
     if (t.texture) bits.push('textured');
-    if (t.cutout !== defaultTip.cutout || t.screen !== defaultTip.screen) bits.push(`${t.cutout} · ${t.screen}`);
-    const shown = new Set<keyof Tip>(['width', 'length', 'angle', 'angleLock', 'tint', 'tintAmount', 'texture', 'cutout', 'screen']);
+    if (t.pattern !== 'auto' && t.pattern !== 'none') bits.push(`${t.pattern} ${t.patternMode}`);
+    if (t.cutout !== defaultTip.cutout) bits.push(t.cutout);
+    const shown = new Set<keyof Tip>(['width', 'length', 'angle', 'angleLock', 'tint', 'tintAmount', 'texture', 'cutout', 'pattern', 'patternMode']);
     const other = (Object.keys(defaultTip) as (keyof Tip)[]).filter((k) => !shown.has(k) && t[k] !== defaultTip[k]).length;
     if (other) bits.push(`${other} more`);
     hint.textContent = bits.join(' · ');

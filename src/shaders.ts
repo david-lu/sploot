@@ -551,7 +551,8 @@ precision highp int;
 uniform vec4 uPaintA[9];  // bristles, bristle density, roughness, dryness
 uniform vec4 uPaintB[9];  // impasto, softness, watercolour wash, rim
 uniform float uTextured[9];  // texture inside strokes: 1 on, 0 off
-uniform vec4 uGraphic[9];  // the graphic brush: cutout, screen (+4: angle from the screen), pitch (of the stroke's width), screen angle
+uniform vec4 uPatternA[9];  // texture: pattern (0 none, 1 dots, 2 squares, 3 lines), mode (halftone, and, subtract, multiply), scale (of the stroke's width), angle
+uniform vec4 uPatternB[9];  // texture: depth, angle from the screen (1) or the stroke (0); the graphic brush's cutout
 // This stroke's, set at the top of main().
 float uBristles, uBristleDensity, uRoughness, uDryness, uImpasto, uSoftness, uWash, uRim;
 int uTexture;
@@ -666,34 +667,10 @@ vec4 pencil() {
   return vec4(rgb * a, a);
 }
 
-// Graphic: a flat cut-out, solid wherever it shows. Opacity becomes a
-// halftone laid in the stroke's own coordinates (so it moves with it): the
-// dots grow with opacity (round dots turn into round holes past half) and
-// their pitch follows the stroke's width. Strokes too narrow for a few
-// cells of it show whole or not at all, at a rate of their opacity.
-float aa(float d) { return clamp(d + 0.5, 0.0, 1.0); }  // d: px inside the edge
-float halftone(vec2 q, int kind, float a, float pitch) {
-  if (a >= 0.999) return 1.0;
-  if (a <= 0.001) return 0.0;
-  if (kind == 2) return aa((0.5 * a - abs(fract(q.y) - 0.5)) * pitch);
-  if (kind == 1) {
-    vec2 c = abs(fract(q) - 0.5);
-    return aa((0.5 * sqrt(a) - max(c.x, c.y)) * pitch + smoothstep(0.8, 1.0, a));  // closes the seams near full
-  }
-  if (a <= 0.5) return aa((sqrt(a / 3.14159) - length(fract(q) - 0.5)) * pitch);
-  return 1.0 - aa((sqrt((1.0 - a) / 3.14159) - length(fract(q + 0.5) - 0.5)) * pitch);
-}
+// Graphic: a flat cut-out (its texture stage makes it solid: a halftone by default).
 vec4 graphic() {
-  vec4 g = uGraphic[vSlot];
-  // Pixels in the stroke's own frame, and that frame's angle on screen (the
-  // direction p.x grows in: the quad is affine, so this is exact).
-  vec2 p = vUV * vSize * 0.5;
-  float strokeAngle = atan(dFdy(p.x), dFdx(p.x));
-  int kind = int(g.y + 0.5);
-  float screenAngle = g.w;
-  if (kind >= 4) { kind -= 4; screenAngle -= strokeAngle; }
   uint h = uint(vSeed * 16777216.0);
-  int cut = int(g.x + 0.5);
+  int cut = int(uPatternB[vSlot].z + 0.5);
   if (cut == 0) cut = (h % 3u) == 0u ? 1 : (h % 3u) == 1u ? 3 : 4;  // mix: ellipse, cluster, soft
   vec2 uv = vUV;
   float a = vColor.a;
@@ -713,45 +690,84 @@ vec4 graphic() {
     f = length(uv) - (cut == 4 ? 1.0 : 0.96);
   }
   if (cut == 4) {
-    // A soft, grainy blob: solid in the middle at full opacity, all halftone toward the edge.
+    // A soft, grainy blob: fading out toward its edge.
     float r = length(uv);
     float grain = n2(uv * 2.2 + vSeed * 97.0) + 0.5 * n2(uv * 6.0 + vSeed * 53.0) - 0.75;
     a *= clamp((1.0 - smoothstep(0.15, 1.0, r)) * (1.0 + 0.9 * grain), 0.0, 1.0);
   }
-  float mask = clamp(-f / max(fwidth(f), 1e-5) + 0.5, 0.0, 1.0);
-  if (mask <= 0.0) discard;
-
-  float w = vSize.y;
-  float pitch = max(g.z * w, 3.0);
-  float ink;
-  if (w < 2.5 * pitch) {
-    // Too small for a screen: the whole stroke or nothing.
-    float mean = cut == 4 ? vColor.a * 0.45 : vColor.a;
-    ink = float(hash(h ^ 0x68e31da4u) & 0xffffu) / 65536.0 < mean ? 1.0 : 0.0;
-  } else {
-    float c = cos(screenAngle), s = sin(screenAngle);
-    ink = halftone(vec2(c * p.x + s * p.y, -s * p.x + c * p.y) / pitch, kind, a, pitch);
-  }
-  float alpha = mask * ink;
+  float alpha = a * clamp(-f / max(fwidth(f), 1e-5) + 0.5, 0.0, 1.0);
   if (alpha < 1.0 / 255.0) discard;
   return vec4(vColor.rgb * alpha, alpha);
 }
 
-void main() {
-  vec4 pa = uPaintA[vSlot], pb = uPaintB[vSlot];
-  uBristles = pa.x; uBristleDensity = pa.y; uRoughness = pa.z; uDryness = pa.w;
-  uImpasto = pb.x; uSoftness = pb.y; uWash = pb.z; uRim = pb.w;
-  uTexture = uTextured[vSlot] > 0.5 ? 1 : 0;
+// Each brush's texture, like Photoshop's brush Texture: a pattern laid in
+// the stroke's own coordinates (so it moves with it), its pitch a share of
+// the stroke's width (bigger strokes, bigger marks), combined with the
+// brush's coverage by a mode:
+// - halftone: the pattern is a threshold; a pixel is inked, solid, where the
+//   coverage beats it, so marks grow with opacity (dots meet in a checker,
+//   then become holes). Strokes too narrow for a few cells show whole or not
+//   at all, at a rate of their opacity.
+// - and: only on the pattern's marks (their size is the depth);
+// - subtract: everywhere but on them;
+// - multiply: the pattern darkens the coverage by the depth.
+// Patterns are threshold maps, 0-1: the marks below t cover about t of their cell
+// (squares and lines exactly; the dots are the classic cosine screen).
+float patternAt(vec2 q, int kind) {
+  vec2 c = fract(q) - 0.5;
+  if (kind == 2) return (2.0 * max(abs(c.x), abs(c.y))) * (2.0 * max(abs(c.x), abs(c.y)));  // squares
+  if (kind == 3) return 2.0 * abs(c.y);  // lines
+  return 0.5 - 0.25 * (cos(6.2831853 * q.x) + cos(6.2831853 * q.y));  // round dots
+}
+vec4 textured(vec4 col) {
+  vec4 pa = uPatternA[vSlot], pb = uPatternB[vSlot];
+  int kind = int(pa.x + 0.5);
+  if (kind == 0 || col.a <= 0.0) return col;
+  int mode = int(pa.y + 0.5);
+  float depth = pb.x;
+  // Pixels in the stroke's own frame, and that frame's angle on screen (the
+  // direction p.x grows in: the quad is affine, so this is exact).
+  vec2 p = vUV * vSize * (vStyle == 3 ? 1.0 / 6.0 : 0.5);
+  float angle = pa.w;
+  if (pb.y > 0.5) angle -= atan(dFdy(p.x), dFdx(p.x));
+  float pitch = max(pa.z * vSize.y, 3.0);
+  float a = col.a;
+  vec3 rgb = col.rgb / a;
+  float c = cos(angle), s = sin(angle);
+  float t = patternAt(vec2(c * p.x + s * p.y, -s * p.x + c * p.y) / pitch, kind);
+  bool small = vSize.y < 2.5 * pitch;
+  float alpha;
+  if (mode == 0) {
+    if (small) {
+      // Too small for the pattern: the whole stroke or nothing.
+      uint h = hash(uint(vSeed * 16777216.0) ^ 0x68e31da4u);
+      alpha = float(h & 0xffffu) / 65536.0 < vColor.a ? clamp((a - 0.5 * vColor.a) / max(fwidth(a), 1e-4) + 0.5, 0.0, 1.0) : 0.0;
+    } else {
+      float d = a * 1.004 - t;
+      alpha = clamp(d / max(fwidth(d), 1e-4) + 0.5, 0.0, 1.0);
+    }
+  } else if (mode == 3) {
+    alpha = a * (1.0 - depth * (small ? 0.5 : t));
+  } else {
+    float d = depth - t;
+    float mark = small ? depth : clamp(d / max(fwidth(d), 1e-4) + 0.5, 0.0, 1.0);
+    alpha = a * (mode == 1 ? mark : 1.0 - mark);
+  }
+  if (alpha < 1.0 / 255.0) discard;
+  return vec4(rgb * alpha, alpha);
+}
+
+// The brush itself: its colour, premultiplied by its coverage.
+vec4 paint() {
   if (vStyle == 3) {
     float g = vColor.a * exp(-0.5 * dot(vUV, vUV));
     if (g < 1.0 / 255.0) discard;
-    fragColor = vec4(vColor.rgb * g, g);
-    return;
+    return vec4(vColor.rgb * g, g);
   }
-  if (vStyle == 4) { fragColor = watercolor(); return; }
-  if (vStyle == 13) { fragColor = graphic(); return; }
-  if (vStyle == 5 || vStyle >= 11) { fragColor = pencil(); return; }
-  if (vStyle >= 6) { fragColor = scanned(); return; }
+  if (vStyle == 4) return watercolor();
+  if (vStyle == 13) return graphic();
+  if (vStyle == 5 || vStyle >= 11) return pencil();
+  if (vStyle >= 6) return scanned();
 
   float lenPx = vSize.x;
   float widPx = vSize.y;
@@ -822,7 +838,15 @@ void main() {
 
   float alpha = vColor.a * shape * streak * paint;
   if (alpha < 1.0 / 255.0) discard;
-  fragColor = vec4(clamp(rgb * shade, 0.0, 1.0) * alpha, alpha);
+  return vec4(clamp(rgb * shade, 0.0, 1.0) * alpha, alpha);
+}
+
+void main() {
+  vec4 pa = uPaintA[vSlot], pb = uPaintB[vSlot];
+  uBristles = pa.x; uBristleDensity = pa.y; uRoughness = pa.z; uDryness = pa.w;
+  uImpasto = pb.x; uSoftness = pb.y; uWash = pb.z; uRim = pb.w;
+  uTexture = uTextured[vSlot] > 0.5 ? 1 : 0;
+  fragColor = textured(paint());
 }
 `;
 

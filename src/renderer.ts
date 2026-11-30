@@ -33,7 +33,9 @@ function brushTips(b: BrushSettings) {
   const paintA = new Float32Array(36);
   const paintB = new Float32Array(36);
   const textured = new Float32Array(9);
-  const graphic = new Float32Array(36);
+  const patternA = new Float32Array(36);
+  const patternB = new Float32Array(36);
+  const shapes = [b.shape, ...activeRules(b).map((r) => r.brush)];
   const rad = Math.PI / 180;
   const clamp01 = (v: number) => Math.min(Math.max(v, 0), 1);
   brushTipList(b).forEach((t, k) => {
@@ -47,18 +49,20 @@ function brushTips(b: BrushSettings) {
     paintA.set([clamp01(t.bristles), Math.max(t.bristleDensity, 0.01), clamp01(t.roughness), clamp01(t.dryness)], k * 4);
     paintB.set([clamp01(t.impasto), clamp01(t.softness), clamp01(t.wash), clamp01(t.rim)], k * 4);
     textured[k] = t.texture ? 1 : 0;
-    // The halftone's kind, plus 4 when its angle is from the screen.
-    graphic.set([Math.max(CUTOUTS.indexOf(t.cutout), 0), Math.max(SCREENS.indexOf(t.screen), 0) + (t.screenFrom === 'screen' ? 4 : 0),
-      Math.min(Math.max(t.screenSize, 0.02), 1), t.screenAngle * rad], k * 4);
+    const pattern = t.pattern === 'auto' ? (shapes[k] === 'graphic' ? 'dots' : 'none') : t.pattern;
+    patternA.set([Math.max(PATTERNS.indexOf(pattern), 0), Math.max(PATTERN_MODES.indexOf(t.patternMode), 0),
+      Math.min(Math.max(t.patternScale, 0.02), 1), t.patternAngle * rad], k * 4);
+    patternB.set([clamp01(t.patternDepth), t.patternFrom === 'screen' ? 1 : 0, Math.max(CUTOUTS.indexOf(t.cutout), 0), 0], k * 4);
   });
-  return { tip, tint, jitter, paint, paintA, paintB, textured, graphic };
+  return { tip, tint, jitter, paint, paintA, paintB, textured, patternA, patternB };
 }
 const SHAPES: Record<string, number> = {
   flat: 0, round: 1, comet: 2, splat: 3, watercolor: 4, pencil: 5,
   oil: 6, sweep: 7, dry: 8, dab: 9, splatter: 10, crosshatch: 11, scratch: 12, graphic: 13,
 };
 const CUTOUTS = ['mix', 'ellipse', 'square', 'cluster', 'soft'];
-const SCREENS = ['dots', 'squares', 'lines'];
+const PATTERNS = ['none', 'dots', 'squares', 'lines'];
+const PATTERN_MODES = ['halftone', 'and', 'subtract', 'multiply'];
 
 function compile(gl: WebGL2RenderingContext, type: number, src: string) {
   const s = gl.createShader(type)!;
@@ -510,7 +514,8 @@ export class StrokeRenderer {
     gl.uniform4fv(u.uPaintA, tips.paintA);
     gl.uniform4fv(u.uPaintB, tips.paintB);
     gl.uniform1fv(u.uTextured, tips.textured);
-    gl.uniform4fv(u.uGraphic, tips.graphic);
+    gl.uniform4fv(u.uPatternA, tips.patternA);
+    gl.uniform4fv(u.uPatternB, tips.patternB);
 
     gl.bindVertexArray(this.vao);
     gl.drawElementsInstanced(gl.TRIANGLES, QUADS_PER_INSTANCE * 6, gl.UNSIGNED_SHORT, 0,
