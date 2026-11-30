@@ -46,7 +46,7 @@ A short survey of post-hoc cleanup for trained 3DGS scenes, November 2026. Links
   - [WildGaussians](https://arxiv.org/abs/2407.08447) sets the scene radius to the 97th-percentile distance from the centre.
   - [Hierarchical 3DGS](https://arxiv.org/abs/2406.12080) uses a skybox of splats at 10× the scene diameter.
   - sploot picks the radius from the data (Otsu) instead of a fixed percentile.
-- **Merging / level of detail** (side note):
+- **Merging / level of detail** (sploot's `simplifySplats` is the one-pass grid version of this):
   - splat-transform `--decimate`: mass-preserving pairwise merges.
   - NanoGS†: training-free moment-matching merges.
   - Runnalls-style Gaussian mixture reduction.

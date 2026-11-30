@@ -1,5 +1,6 @@
 import { cleanupSplats, type CleanupOptions, type CleanupStats } from './cleanup';
 import { OrbitControls } from './controls';
+import { simplifySplats, type SimplifyOptions, type SimplifyStats } from './simplify';
 import { loadSplatUrl, parseSplatFile } from './loaders';
 import type { Vec3 } from './math';
 import { packSplats } from './pack';
@@ -38,6 +39,11 @@ export interface LoadOptions {
    * On by default for `load()`, off by default for `setSplats()`. `false` disables it.
    */
   cleanup?: Partial<CleanupOptions> | boolean;
+  /**
+   * Merge nearby, similar splats into fewer, bigger ones (see `simplifySplats`).
+   * A number is the amount, 0 (off, the default) to 1 (very coarse).
+   */
+  simplify?: Partial<SimplifyOptions> | number;
   onProgress?: (loaded: number, total: number) => void;
   signal?: AbortSignal;
 }
@@ -65,6 +71,10 @@ export class SplootViewer {
   private layered = false;
   private setId = 0;
   private stats: CleanupStats | null = null;
+  private simplifyStatsValue: SimplifyStats | null = null;
+  private cleanupOpt: Partial<CleanupOptions> | boolean = false;
+  private simplifyOpt: Partial<SimplifyOptions> | number = 0;
+  private cleaned: { data: SplatData; back: Uint8Array | null } | null = null;
   private ownsCanvas: boolean;
   private resizeObserver: ResizeObserver;
   private raf = 0;
@@ -117,6 +127,11 @@ export class SplootViewer {
     return this.stats;
   }
 
+  /** Result of the last simplify pass, or null if it was off. */
+  get simplifyStats(): SimplifyStats | null {
+    return this.simplifyStatsValue;
+  }
+
   /** Load a `.ply` or `.splat` from a URL, File/Blob or ArrayBuffer. */
   async load(src: string | Blob | ArrayBuffer, opts: LoadOptions = {}): Promise<SplatData> {
     let data: SplatData;
@@ -128,32 +143,59 @@ export class SplootViewer {
   }
 
   /** Display splats you built or parsed yourself. Resolves once they are on screen. */
-  async setSplats(data: SplatData, opts: Pick<LoadOptions, 'fit' | 'up' | 'cleanup'> = {}) {
+  async setSplats(data: SplatData, opts: Pick<LoadOptions, 'fit' | 'up' | 'cleanup' | 'simplify'> = {}) {
     const id = ++this.setId;
     this.raw = data;
+    this.cleaned = null;
+    this.cleanupOpt = opts.cleanup ?? false;
+    this.simplifyOpt = opts.simplify ?? 0;
     if (opts.up) this.controls.up = opts.up;
-    await this.applyCleanup(opts.cleanup ?? false, id);
+    await this.rebuild(id);
     if (id !== this.setId) return;
     if (opts.fit !== false) this.fit();
   }
 
   /** Re-run cleanup on the current scene with new options (or `false` to show it raw). */
   async setCleanup(cleanup: Partial<CleanupOptions> | boolean) {
-    await this.applyCleanup(cleanup, ++this.setId);
+    this.cleanupOpt = cleanup;
+    this.cleaned = null;
+    await this.rebuild(++this.setId);
   }
 
-  private async applyCleanup(cleanup: Partial<CleanupOptions> | boolean, id: number) {
+  /** Re-run the merge pass with a new amount or options (0 = off). */
+  async setSimplify(simplify: Partial<SimplifyOptions> | number) {
+    this.simplifyOpt = simplify;
+    await this.rebuild(++this.setId);
+  }
+
+  /** raw → cleanup (cached) → simplify → GPU. Stale results (an older id) are dropped. */
+  private async rebuild(id: number) {
     const raw = this.raw;
     if (!raw) return;
-    if (cleanup === false) {
-      this.stats = null;
-      this.show(raw, null);
-      return;
+    if (!this.cleaned) {
+      const c = this.cleanupOpt;
+      if (c === false) {
+        this.stats = null;
+        this.cleaned = { data: raw, back: null };
+      } else {
+        const res = await cleanupSplats(raw, c === true ? {} : c);
+        if (id !== this.setId || this.disposed) return;
+        this.stats = res.stats;
+        this.cleaned = { data: res.data, back: res.backLayer.some((b) => b === 1) ? res.backLayer : null };
+      }
     }
-    const res = await cleanupSplats(raw, cleanup === true ? {} : cleanup);
-    if (id !== this.setId || this.disposed) return;
-    this.stats = res.stats;
-    this.show(res.data, res.backLayer.some((b) => b === 1) ? res.backLayer : null);
+    let { data, back } = this.cleaned;
+    const so = typeof this.simplifyOpt === 'number' ? { amount: this.simplifyOpt } : this.simplifyOpt;
+    if ((so.amount ?? 0) > 0) {
+      const res = await simplifySplats(data, back, so);
+      if (id !== this.setId || this.disposed) return;
+      this.simplifyStatsValue = res.stats;
+      data = res.data;
+      back = res.backLayer;
+    } else {
+      this.simplifyStatsValue = null;
+    }
+    this.show(data, back);
   }
 
   private show(data: SplatData, back: Uint8Array | null) {

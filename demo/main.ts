@@ -51,6 +51,7 @@ async function load(src: string | File, camera?: Parameters<SplootViewer['contro
     const data = await viewer.load(src, {
       up,
       cleanup: cleanupOpts(),
+      simplify: simplifyOpts(),
       signal: abort.signal,
       onProgress: (l, t) => status(`Loading ${name}… ${t ? Math.round((l / t) * 100) + '%' : (l / 1e6).toFixed(1) + ' MB'}`),
     });
@@ -65,11 +66,21 @@ let cleanupOn = true;
 let bleed = 0.5;
 let floaters: 'keep' | 'background' | 'remove' = 'background';
 const cleanupOpts = () => (cleanupOn ? { bleed, floaters } : false);
+let simplifyAmount = Number(params.get('simplify') ?? 0);
+let colorTolerance = 0.15;
+const simplifyOpts = () => ({ amount: simplifyAmount, colorTolerance });
 
 function cleanupSummary() {
   const s = viewer.cleanupStats;
-  if (!s) return ' · cleanup off';
-  return ` · cleanup: ${s.removed.toLocaleString()} dropped, ${(s.background + s.bleed + s.floaters).toLocaleString()} pushed behind (${s.bleed.toLocaleString()} bleed, ${s.floaters.toLocaleString()} floaters) in ${s.ms} ms`;
+  const m = viewer.simplifyStats;
+  const merged = m ? ` · merged ${m.input.toLocaleString()} → ${m.output.toLocaleString()} splats in ${m.ms} ms` : '';
+  if (!s) return ' · cleanup off' + merged;
+  return merged + ` · cleanup: ${s.removed.toLocaleString()} dropped, ${(s.background + s.bleed + s.floaters).toLocaleString()} pushed behind (${s.bleed.toLocaleString()} bleed, ${s.floaters.toLocaleString()} floaters) in ${s.ms} ms`;
+}
+
+async function resimplify() {
+  await viewer.setSimplify(simplifyOpts());
+  status(`${viewer.splatCount.toLocaleString()} splats${cleanupSummary()}`);
 }
 
 async function recleanup() {
@@ -233,12 +244,22 @@ function build() {
   const floatSel = el('select');
   for (const f of ['background', 'remove', 'keep']) floatSel.append(el('option', { value: f, textContent: f === 'background' ? 'push behind' : f }));
   floatSel.onchange = () => { floaters = floatSel.value as typeof floaters; recleanup(); };
+  const simp = el('input', { type: 'range', min: '0', max: '1', step: '0.05', value: String(simplifyAmount) });
+  const simpOut = el('output', { textContent: simplifyAmount.toFixed(2) });
+  simp.oninput = () => (simpOut.textContent = Number(simp.value).toFixed(2));
+  simp.onchange = () => { simplifyAmount = Number(simp.value); resimplify(); };
+  const tol = el('input', { type: 'range', min: '0.02', max: '0.6', step: '0.01', value: String(colorTolerance) });
+  const tolOut = el('output', { textContent: colorTolerance.toFixed(2) });
+  tol.oninput = () => (tolOut.textContent = Number(tol.value).toFixed(2));
+  tol.onchange = () => { colorTolerance = Number(tol.value); resimplify(); };
   const spin = el('input', { type: 'range', min: '-0.6', max: '0.6', step: '0.01', value: '0' });
   spin.oninput = () => (viewer.controls.autoRotate = Number(spin.value));
   scene.append(
     el('div', { className: 'row wide' }, el('label', { textContent: 'Paper' }), bg),
     el('div', { className: 'row wide' }, el('label', { textContent: 'Paper grain' }), grain),
     el('div', { className: 'row wide' }, el('label', { textContent: 'Auto-rotate' }), spin),
+    el('div', { className: 'row', title: 'Merge nearby, similar splats into fewer, bigger ones' }, el('label', { textContent: 'Simplify' }), simp, simpOut),
+    el('div', { className: 'row', title: 'How different in colour splats may be and still merge' }, el('label', { textContent: 'Merge colour tol.' }), tol, tolOut),
     el('div', { className: 'row wide' }, el('label', { textContent: 'Cleanup', title: 'Draw sky/background, bleed and floaters behind the foreground' }), clean),
     el('div', { className: 'row wide' }, el('label', { textContent: 'Sky bleed' }), bleedIn),
     el('div', { className: 'row wide' }, el('label', { textContent: 'Floaters' }), floatSel),

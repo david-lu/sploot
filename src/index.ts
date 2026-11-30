@@ -6,6 +6,13 @@ export { packSplats, type PackedSplats } from './pack';
 export { parsePly, parseSplat, parseSplatFile, loadSplatUrl } from './loaders';
 export { createDemoScene } from './procedural';
 export {
+  simplifySplats,
+  defaultSimplify,
+  type SimplifyOptions,
+  type SimplifyResult,
+  type SimplifyStats,
+} from './simplify';
+export {
   cleanupSplats,
   defaultCleanup,
   type CleanupOptions,

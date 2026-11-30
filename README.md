@@ -117,6 +117,23 @@ viewer.cleanupStats;              // what it did
 
 See [docs/cleanup.md](docs/cleanup.md) for how it works and a survey of other cleanup methods.
 
+## Simplify (merge similar splats)
+
+`simplify` merges nearby splats of similar colour into fewer, bigger ones, so the painting uses fewer, bolder strokes. It runs after cleanup, in a worker, in about 0.5 s for the train scan:
+
+- At 0.5 it turns 815k splats into 255k and the lettering still reads.
+- At 0.85 it leaves about 50k splats, for a loose, blocky study.
+
+```ts
+await viewer.load(url, { simplify: 0.5 });
+await viewer.setSimplify({ amount: 0.8, colorTolerance: 0.25 });  // 0 turns it off
+```
+
+How it works:
+- **Grid:** splats are bucketed into a 3D grid whose cells double in size with each doubling of distance beyond the median radius.
+- **Grouping:** inside each cell, splats are grouped by colour and shape. Elongated splats only merge with others pointing the same way, so railings and wires stay thin.
+- **Merging:** each group is merged by moment matching: weighted mean position and colour, a covariance that covers the members and the gaps between them, and opacity that keeps the total amount of paint.
+
 ## Supported formats
 
 - **PLY**: binary PLY as written by the reference 3D Gaussian Splatting trainer (`x y z f_dc_* opacity scale_* rot_*`). Higher-order SH is ignored; strokes use the base colour. Plain coloured point clouds also load, as small round splats.

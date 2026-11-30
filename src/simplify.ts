@@ -1,0 +1,328 @@
+import type { SplatData } from './types';
+
+/**
+ * Merge nearby, similar splats into fewer, bigger ones, so the painting
+ * uses fewer and bolder strokes, like a painter simplifying a scene.
+ *
+ * One pass over a 3D grid:
+ * 1. Bucket splats into cells. Cells grow with distance from the scene
+ *    centre (doubling per octave beyond the median radius), so the far
+ *    background simplifies as much on screen as the foreground does.
+ *    Back-layer and front splats never share a cell.
+ * 2. Inside a cell, group splats with leader clustering: in order of weight,
+ *    each splat joins the first group whose colour is within
+ *    `colorTolerance` and whose shape matches (round with round; elongated
+ *    with elongated pointing roughly the same way, so wires and railings
+ *    don't blob together).
+ * 3. Merge each group by moment matching: weighted mean position and colour,
+ *    covariance = weighted mean of (Σᵢ + (μᵢ − μ)(μᵢ − μ)ᵀ), and opacity set to
+ *    keep the group's total "paint" (opacity × area), capped at 1. The
+ *    covariance is split back into scale and rotation with a Jacobi eigen
+ *    decomposition.
+ */
+export interface SimplifyOptions {
+  /** 0 = off, 1 = very coarse. Sets the grid cell size relative to the scene. */
+  amount: number;
+  /** Largest RGB distance (0-1.7) between splats that may merge. */
+  colorTolerance: number;
+  /** Keep elongated splats from merging with round ones or across directions. */
+  respectOrientation: boolean;
+}
+
+export const defaultSimplify: SimplifyOptions = {
+  amount: 0.5,
+  colorTolerance: 0.15,
+  respectOrientation: true,
+};
+
+export interface SimplifyStats {
+  input: number;
+  output: number;
+  /** Grid cell size at the scene core, world units. */
+  cell: number;
+  ms: number;
+}
+
+export interface SimplifyResult {
+  data: SplatData;
+  /** Back-layer flags for the merged splats (null if none were given). */
+  backLayer: Uint8Array | null;
+  stats: SimplifyStats;
+}
+
+interface Arrays {
+  positions: Float32Array;
+  scales: Float32Array;
+  rotations: Float32Array;
+  colors: Uint8Array;
+  back: Uint8Array | null;
+  count: number;
+}
+
+/** Self-contained so it can run in a worker. */
+function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms: number } {
+  const t0 = performance.now();
+  const { positions: P, scales: S, rotations: Q, colors: C, back, count: n } = inp;
+
+  // Robust centre and radius.
+  const step = Math.max(1, Math.floor(n / 50000));
+  const med = (f: (i: number) => number) => {
+    const a: number[] = [];
+    for (let i = 0; i < n; i += step) a.push(f(i));
+    a.sort((x, y) => x - y);
+    return a[a.length >> 1] ?? 0;
+  };
+  const cx = med((i) => P[i * 3]), cy = med((i) => P[i * 3 + 1]), cz = med((i) => P[i * 3 + 2]);
+  const R = med((i) => Math.hypot(P[i * 3] - cx, P[i * 3 + 1] - cy, P[i * 3 + 2] - cz)) || 1;
+  const cell = R * 0.004 * Math.pow(2, opts.amount * 5.5);
+
+  // Per-splat rotation matrix columns, longest axis and elongation.
+  const rot = (i: number, out: Float64Array) => {
+    const w = Q[i * 4], x = Q[i * 4 + 1], y = Q[i * 4 + 2], z = Q[i * 4 + 3];
+    out[0] = 1 - 2 * (y * y + z * z); out[1] = 2 * (x * y + w * z); out[2] = 2 * (x * z - w * y);
+    out[3] = 2 * (x * y - w * z); out[4] = 1 - 2 * (x * x + z * z); out[5] = 2 * (y * z + w * x);
+    out[6] = 2 * (x * z + w * y); out[7] = 2 * (y * z - w * x); out[8] = 1 - 2 * (x * x + y * y);
+  };
+  const axis = new Float32Array(n * 3);
+  const elong = new Float32Array(n);
+  const weight = new Float32Array(n);
+  const Rm = new Float64Array(9);
+  for (let i = 0; i < n; i++) {
+    rot(i, Rm);
+    const s0 = Math.abs(S[i * 3]), s1 = Math.abs(S[i * 3 + 1]), s2 = Math.abs(S[i * 3 + 2]);
+    const k = s0 >= s1 && s0 >= s2 ? 0 : s1 >= s2 ? 1 : 2;
+    axis[i * 3] = Rm[k * 3]; axis[i * 3 + 1] = Rm[k * 3 + 1]; axis[i * 3 + 2] = Rm[k * 3 + 2];
+    const hi = Math.max(s0, s1, s2), lo = Math.min(s0, s1, s2), mid = s0 + s1 + s2 - hi - lo;
+    elong[i] = hi / Math.max(mid, 1e-12);
+    // Weight: opacity × surface-area proxy, so faint giants don't dominate.
+    weight[i] = (C[i * 4 + 3] / 255) * (s0 * s1 + s1 * s2 + s0 * s2) + 1e-20;
+  }
+
+  // Cell keys: (level, layer, ix, iy, iz). Level = distance octave beyond R.
+  const K = 1 << 14, H = K >> 1;
+  const keys = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const dx = P[i * 3] - cx, dy = P[i * 3 + 1] - cy, dz = P[i * 3 + 2] - cz;
+    const level = Math.min(15, Math.max(0, Math.ceil(Math.log2(Math.hypot(dx, dy, dz) / R))));
+    const c = cell * (1 << level);
+    const q = (v: number) => Math.min(K - 1, Math.max(0, Math.floor(v / c) + H));
+    keys[i] = (((level * 2 + (back ? back[i] : 0)) * K + q(dx)) * K + q(dy)) * K + q(dz);
+  }
+  const order = new Uint32Array(n);
+  for (let i = 0; i < n; i++) order[i] = i;
+  order.sort((a, b) => keys[a] - keys[b] || weight[b] - weight[a]);
+
+  // Output buffers (at most n splats).
+  const oP = new Float32Array(n * 3), oS = new Float32Array(n * 3), oQ = new Float32Array(n * 4);
+  const oC = new Uint8Array(n * 4);
+  const oB = back ? new Uint8Array(n) : null;
+  let m = 0;
+
+  const MAXG = 16;
+  const gLead = new Int32Array(MAXG);
+  const groupOf = new Int32Array(n);
+  const cov = new Float64Array(6);
+  const A = new Float64Array(9), V = new Float64Array(9);
+
+  const copy = (i: number) => {
+    oP.set(P.subarray(i * 3, i * 3 + 3), m * 3);
+    oS.set(S.subarray(i * 3, i * 3 + 3), m * 3);
+    oQ.set(Q.subarray(i * 4, i * 4 + 4), m * 4);
+    oC.set(C.subarray(i * 4, i * 4 + 4), m * 4);
+    if (oB && back) oB[m] = back[i];
+    m++;
+  };
+
+  // Symmetric 3x3 eigen decomposition (cyclic Jacobi). A is overwritten; V gets eigenvectors (columns).
+  const jacobi = () => {
+    V.fill(0); V[0] = V[4] = V[8] = 1;
+    for (let sweep = 0; sweep < 12; sweep++) {
+      const off = Math.abs(A[1]) + Math.abs(A[2]) + Math.abs(A[5]);
+      if (off < 1e-30) break;
+      for (let p = 0; p < 2; p++) for (let q = p + 1; q < 3; q++) {
+        const apq = A[p * 3 + q];
+        if (Math.abs(apq) < 1e-30) continue;
+        const app = A[p * 3 + p], aqq = A[q * 3 + q];
+        const theta = (aqq - app) / (2 * apq);
+        const t = Math.sign(theta || 1) / (Math.abs(theta) + Math.sqrt(theta * theta + 1));
+        const c = 1 / Math.sqrt(t * t + 1), s = t * c;
+        for (let k = 0; k < 3; k++) {
+          const akp = A[k * 3 + p], akq = A[k * 3 + q];
+          A[k * 3 + p] = c * akp - s * akq;
+          A[k * 3 + q] = s * akp + c * akq;
+        }
+        for (let k = 0; k < 3; k++) {
+          const apk = A[p * 3 + k], aqk = A[q * 3 + k];
+          A[p * 3 + k] = c * apk - s * aqk;
+          A[q * 3 + k] = s * apk + c * aqk;
+        }
+        for (let k = 0; k < 3; k++) {
+          const vkp = V[k * 3 + p], vkq = V[k * 3 + q];
+          V[k * 3 + p] = c * vkp - s * vkq;
+          V[k * 3 + q] = s * vkp + c * vkq;
+        }
+      }
+    }
+  };
+
+  const mergeGroup = (members: number[]) => {
+    if (members.length === 1) { copy(members[0]); return; }
+    let W = 0, mx = 0, my = 0, mz = 0, r = 0, g = 0, b = 0, paint = 0;
+    for (const i of members) {
+      const w = weight[i];
+      W += w;
+      mx += w * P[i * 3]; my += w * P[i * 3 + 1]; mz += w * P[i * 3 + 2];
+      r += w * C[i * 4]; g += w * C[i * 4 + 1]; b += w * C[i * 4 + 2];
+      paint += w; // weight is already opacity × area
+    }
+    mx /= W; my /= W; mz /= W;
+    cov.fill(0);
+    for (const i of members) {
+      const w = weight[i] / W;
+      rot(i, Rm);
+      const sx = S[i * 3], sy = S[i * 3 + 1], sz = S[i * 3 + 2];
+      // Σᵢ = R diag(s²) Rᵀ, Rm stored column-major: column k = Rm[k*3..k*3+2].
+      const s2 = [sx * sx, sy * sy, sz * sz];
+      const dx = P[i * 3] - mx, dy = P[i * 3 + 1] - my, dz = P[i * 3 + 2] - mz;
+      const d = [dx, dy, dz];
+      let idx = 0;
+      for (let a = 0; a < 3; a++) for (let c = a; c < 3; c++) {
+        let v = 0;
+        for (let k = 0; k < 3; k++) v += Rm[k * 3 + a] * Rm[k * 3 + c] * s2[k];
+        cov[idx++] += w * (v + d[a] * d[c]);
+      }
+    }
+    // cov order: xx xy xz yy yz zz
+    A[0] = cov[0]; A[1] = cov[1]; A[2] = cov[2];
+    A[3] = cov[1]; A[4] = cov[3]; A[5] = cov[4];
+    A[6] = cov[2]; A[7] = cov[4]; A[8] = cov[5];
+    jacobi();
+    const e0 = Math.sqrt(Math.max(A[0], 1e-20)), e1 = Math.sqrt(Math.max(A[4], 1e-20)), e2 = Math.sqrt(Math.max(A[8], 1e-20));
+    // Rotation from eigenvector columns; make it right-handed.
+    let c0x = V[0], c0y = V[3], c0z = V[6];
+    let c1x = V[1], c1y = V[4], c1z = V[7];
+    let c2x = V[2], c2y = V[5], c2z = V[8];
+    const det = c0x * (c1y * c2z - c1z * c2y) - c1x * (c0y * c2z - c0z * c2y) + c2x * (c0y * c1z - c0z * c1y);
+    if (det < 0) { c2x = -c2x; c2y = -c2y; c2z = -c2z; }
+    const tr = c0x + c1y + c2z;
+    let qw, qx, qy, qz;
+    if (tr > 0) {
+      const s = Math.sqrt(tr + 1) * 2;
+      qw = s / 4; qx = (c1z - c2y) / s; qy = (c2x - c0z) / s; qz = (c0y - c1x) / s;
+    } else if (c0x > c1y && c0x > c2z) {
+      const s = Math.sqrt(1 + c0x - c1y - c2z) * 2;
+      qw = (c1z - c2y) / s; qx = s / 4; qy = (c1x + c0y) / s; qz = (c2x + c0z) / s;
+    } else if (c1y > c2z) {
+      const s = Math.sqrt(1 + c1y - c0x - c2z) * 2;
+      qw = (c2x - c0z) / s; qx = (c1x + c0y) / s; qy = s / 4; qz = (c2y + c1z) / s;
+    } else {
+      const s = Math.sqrt(1 + c2z - c0x - c1y) * 2;
+      qw = (c0y - c1x) / s; qx = (c2x + c0z) / s; qy = (c2y + c1z) / s; qz = s / 4;
+    }
+    const qn = Math.hypot(qw, qx, qy, qz) || 1;
+    const area = e0 * e1 + e1 * e2 + e0 * e2;
+    const alpha = Math.min(1, paint / Math.max(area, 1e-20));
+    oP[m * 3] = mx; oP[m * 3 + 1] = my; oP[m * 3 + 2] = mz;
+    oS[m * 3] = e0; oS[m * 3 + 1] = e1; oS[m * 3 + 2] = e2;
+    oQ[m * 4] = qw / qn; oQ[m * 4 + 1] = qx / qn; oQ[m * 4 + 2] = qy / qn; oQ[m * 4 + 3] = qz / qn;
+    oC[m * 4] = Math.round(r / W); oC[m * 4 + 1] = Math.round(g / W); oC[m * 4 + 2] = Math.round(b / W);
+    oC[m * 4 + 3] = Math.round(alpha * 255);
+    if (oB && back) oB[m] = back[members[0]];
+    m++;
+  };
+
+  const tol2 = (opts.colorTolerance * 255) ** 2;
+  const ELONG = 2;
+  let start = 0;
+  while (start < n) {
+    let end = start + 1;
+    while (end < n && keys[order[end]] === keys[order[start]]) end++;
+    if (end - start === 1) {
+      copy(order[start]);
+    } else {
+      // Leader clustering, heaviest splats first (order is weight-descending within a cell).
+      let ng = 0;
+      for (let t = start; t < end; t++) {
+        const i = order[t];
+        let gi = -1;
+        let bestD = Infinity, bestG = 0;
+        for (let gk = 0; gk < ng; gk++) {
+          const l = gLead[gk];
+          const d = (C[i * 4] - C[l * 4]) ** 2 + (C[i * 4 + 1] - C[l * 4 + 1]) ** 2 + (C[i * 4 + 2] - C[l * 4 + 2]) ** 2;
+          let ok = d <= tol2;
+          if (ok && opts.respectOrientation) {
+            const ei = elong[i] > ELONG, el = elong[l] > ELONG;
+            if (ei !== el) ok = false;
+            else if (ei) {
+              const dot = axis[i * 3] * axis[l * 3] + axis[i * 3 + 1] * axis[l * 3 + 1] + axis[i * 3 + 2] * axis[l * 3 + 2];
+              ok = Math.abs(dot) > 0.85;
+            }
+          }
+          if (ok) { gi = gk; break; }
+          if (d < bestD) { bestD = d; bestG = gk; }
+        }
+        if (gi < 0) {
+          if (ng < MAXG) { gLead[ng] = i; gi = ng++; }
+          else gi = bestG; // cell is very busy: join the closest colour
+        }
+        groupOf[t] = gi;
+      }
+      for (let gk = 0; gk < ng; gk++) {
+        const members: number[] = [];
+        for (let t = start; t < end; t++) if (groupOf[t] === gk) members.push(order[t]);
+        mergeGroup(members);
+      }
+    }
+    start = end;
+  }
+
+  return {
+    positions: oP.slice(0, m * 3),
+    scales: oS.slice(0, m * 3),
+    rotations: oQ.slice(0, m * 4),
+    colors: oC.slice(0, m * 4),
+    back: oB ? oB.slice(0, m) : null,
+    count: m,
+    cell,
+    ms: Math.round(performance.now() - t0),
+  };
+}
+
+/** Merge nearby similar splats (in a Web Worker when available). */
+export async function simplifySplats(
+  data: SplatData,
+  backLayer: Uint8Array | null = null,
+  options: Partial<SimplifyOptions> = {},
+): Promise<SimplifyResult> {
+  const opts = { ...defaultSimplify, ...options };
+  const input: Arrays = { ...data, back: backLayer };
+  let out: ReturnType<typeof merge>;
+  if (typeof Worker === 'undefined') {
+    out = merge(input, opts);
+  } else {
+    const src = `const merge = ${merge.toString()};
+      self.onmessage = (e) => {
+        const r = merge(e.data.input, e.data.opts);
+        const t = [r.positions.buffer, r.scales.buffer, r.rotations.buffer, r.colors.buffer];
+        if (r.back) t.push(r.back.buffer);
+        self.postMessage(r, t);
+      };`;
+    const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
+    const worker = new Worker(url);
+    try {
+      out = await new Promise((resolve, reject) => {
+        worker.onmessage = (e) => resolve(e.data);
+        worker.onerror = (e) => reject(new Error(`sploot: simplify failed: ${e.message}`));
+        worker.postMessage({ input, opts });
+      });
+    } finally {
+      worker.terminate();
+      URL.revokeObjectURL(url);
+    }
+  }
+  return {
+    data: { count: out.count, positions: out.positions, scales: out.scales, rotations: out.rotations, colors: out.colors },
+    backLayer: out.back,
+    stats: { input: data.count, output: out.count, cell: out.cell, ms: out.ms },
+  };
+}
