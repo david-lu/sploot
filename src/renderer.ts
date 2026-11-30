@@ -454,7 +454,7 @@ export class StrokeRenderer {
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
       this.drawStrokes(f);
-      this.fillGaps(g, gapPx, fbo);
+      this.fillGaps(g, gapPx, f, fbo);
       return;
     }
     this.drawStrokes(f);
@@ -565,7 +565,9 @@ export class StrokeRenderer {
    * Fill the painted layer's gaps up to `r` px across and lay it over the
    * paper in `out` (see gapSeedFrag and the shaders after it).
    */
-  private fillGaps(g: GapBuffers, r: number, out: WebGLFramebuffer | null) {
+  private fillGaps(g: GapBuffers, r: number, f: FrameParams, out: WebGLFramebuffer | null) {
+    const b = f.brush;
+    const clamp = (v: number | undefined, lo: number, hi: number, def: number) => Math.min(Math.max(v ?? def, lo), hi);
     const gl = this.gl;
     const p = (this.gapProgs ??= {
       seed: link(gl, paperVert, gapSeedFrag),
@@ -619,6 +621,7 @@ export class StrokeRenderer {
     pass(p.mask, g.mask, g.flood[0].tex, (u) => {
       gl.uniform1i(u.uSeeds, 0);
       gl.uniform1f(u.uR, hr);
+      gl.uniform1f(u.uSoft, clamp(b.fillSoftness, 0, 1, 0));
     });
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, out);
@@ -632,8 +635,11 @@ export class StrokeRenderer {
     gl.bindTexture(gl.TEXTURE_2D, g.mask.tex);
     gl.uniform1i(p.composite.u.uLayer, 0);
     gl.uniform1i(p.composite.u.uMask, 1);
-    gl.uniform1f(p.composite.u.uR, r);
+    gl.uniform1f(p.composite.u.uR, r * clamp(b.fillSpread, 0.25, 3, 1));
     gl.uniform1f(p.composite.u.uMaxLevel, g.levels - 1);
+    gl.uniform1f(p.composite.u.uOpacity, clamp(b.fillOpacity, 0, 1, 1));
+    gl.uniform1f(p.composite.u.uTexture, clamp(b.fillTexture, 0, 1, 0));
+    gl.uniform1f(p.composite.u.uPx, f.pxScale);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.disable(gl.BLEND);
     gl.bindVertexArray(null);

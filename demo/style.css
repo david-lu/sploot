@@ -280,3 +280,5 @@ input.bad { border-color: #c0392b; background: #fff3f1; }
 .lod-chip[aria-checked=true] { background: var(--ink); border-color: var(--ink); color: #fffaf2; }
 .lod-chip.auto::after { content: ''; position: absolute; top: 2px; right: 2px; width: 4px; height: 4px; border-radius: 50%; background: var(--accent); }
 .lod-chip.slow:not([aria-checked=true]) { color: #a0937f; border-style: dashed; }
+.fill-group { margin-top: 4px; padding-top: 4px; border-top: 1px dashed #0000001a; }
+.fill-group .row.inactive { opacity: 0.4; }

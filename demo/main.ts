@@ -327,18 +327,34 @@ function build() {
   const motion = el('input', { type: 'checkbox', checked: viewer.motionPixelRatio !== null });
   motion.onchange = () => (viewer.motionPixelRatio = motion.checked ? 1 : null);
   // Paper the strokes leave bare in small gaps can be filled with the colours around it.
-  const fill = el('input', { type: 'range', min: '0', max: '120', step: '1', value: String(viewer.brush.fillGaps ?? 0) });
-  const fillOut = el('output', { textContent: String(viewer.brush.fillGaps ?? 0) });
-  fill.oninput = () => {
-    viewer.setBrush({ fillGaps: Number(fill.value) });
-    fillOut.textContent = fill.value;
+  type FillKey = 'fillGaps' | 'fillOpacity' | 'fillSpread' | 'fillSoftness' | 'fillTexture';
+  const fillRows: HTMLElement[] = [];
+  const fillSlider = (key: FillKey, label: string, min: number, max: number, step: number, title: string) => {
+    const input = el('input', { type: 'range', min: String(min), max: String(max), step: String(step), value: String(viewer.brush[key] ?? 0) });
+    const out = el('output', { textContent: fmt(viewer.brush[key] ?? 0) });
+    input.oninput = () => {
+      viewer.setBrush({ [key]: Number(input.value) });
+      out.textContent = fmt(Number(input.value));
+      fillState();
+    };
+    inputs.set(key, { input, out });
+    const row = el('div', { className: 'row', title }, el('label', { textContent: label }), input, out);
+    if (key !== 'fillGaps') fillRows.push(row);
+    return row;
   };
-  inputs.set('fillGaps', { input: fill, out: fillOut });
+  const fillState = () => fillRows.forEach((r) => r.classList.toggle('inactive', !(viewer.brush.fillGaps ?? 0)));
+  const fillGroup = el('div', { className: 'fill-group' },
+    fillSlider('fillGaps', 'Fill gaps px', 0, 160, 1, 'Fill bare paper between strokes, in gaps up to this many px across, with the average of the colours around it. Larger empty areas stay paper. Sploot mode only.'),
+    fillSlider('fillOpacity', 'Opacity', 0, 1, 0.01, 'How much the fill covers: below 1 the paper shows through, like a thin wash'),
+    fillSlider('fillSpread', 'Colour spread', 0.25, 3, 0.05, 'How far around a gap its colours are averaged, × the gap size: less keeps more local colour, more blends smoother'),
+    fillSlider('fillSoftness', 'Soft edge', 0, 1, 0.01, 'Feather where the fill meets bare paper'),
+    fillSlider('fillTexture', 'Texture', 0, 1, 0.01, 'Break the fill up with a grainy, scumbled texture'));
+  fillState();
+  syncHooks.push(fillState);
   paper.append(
     el('div', { className: 'row wide' }, el('label', { textContent: 'Colour' }), bg),
     el('div', { className: 'row wide' }, el('label', { textContent: 'Grain' }), grain),
-    el('div', { className: 'row', title: 'Fill bare paper between strokes, in gaps up to this many px across, with the average of the colours around it. Larger empty areas stay paper. Sploot mode only.' },
-      el('label', { textContent: 'Fill gaps px' }), fill, fillOut),
+    fillGroup,
   );
   hideInput = el('input', { type: 'checkbox', checked: viewer.brush.hideOccluded });
   hideInput.onchange = () => viewer.setBrush({ hideOccluded: hideInput.checked });
@@ -363,6 +379,7 @@ function build() {
 
 const fmt = (n: number) => (Number.isInteger(n) || Math.abs(n) >= 100 ? n.toFixed(0) : Math.abs(n) >= 10 ? n.toFixed(1) : n.toFixed(2));
 
+const syncHooks: (() => void)[] = [];
 function sync() {
   const b = viewer.brush;
   for (const [k, { input, out }] of inputs) {
@@ -374,6 +391,7 @@ function sync() {
   sizesInput.value = b.brushSizes.join(', ');
   hideInput.checked = b.hideOccluded;
   textureInput.checked = b.texture;
+  syncHooks.forEach((f) => f());
 }
 
 build();

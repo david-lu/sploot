@@ -209,6 +209,14 @@ export interface BrushSettings {
    * around them (0 = off). Larger empty areas stay paper.
    */
   fillGaps?: number;
+  /** How much the gap fill covers, 0-1 (default 1); below 1 the paper shows through, like a thin wash. */
+  fillOpacity?: number;
+  /** How far around a gap its colours are averaged, × the gap size, 0.25-3 (default 1): less keeps more local colour, more blends smoother. */
+  fillSpread?: number;
+  /** Feather where the fill meets bare paper, 0-1 of the gap size (default 0: a clean edge). */
+  fillSoftness?: number;
+  /** Break the fill up with a grainy, scumbled texture, 0-1 (default 0: flat). */
+  fillTexture?: number;
   /** Fake paint relief: streak and ridge shading, 0-1. */
   impasto: number;
   /** Edge feather, in units of stroke half-width, 0-1. */
@@ -240,6 +248,10 @@ export const defaultBrush: BrushSettings = {
   rim: 0.25,
   pencilWidth: 1.3,
   fillGaps: 0,
+  fillOpacity: 1,
+  fillSpread: 1,
+  fillSoftness: 0,
+  fillTexture: 0,
 };
 
 const single = { rules: [] };

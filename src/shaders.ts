@@ -976,11 +976,12 @@ precision highp float;
 precision highp isampler2D;
 uniform isampler2D uSeeds;
 uniform float uR;
+uniform float uSoft;  // feather, × uR
 out vec4 mask;
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
   ivec2 s = texelFetch(uSeeds, p, 0).xy;
-  float m = s.x < 0 ? 1.0 : smoothstep(uR - 0.5, uR + 1.0, length(vec2(s - p)));
+  float m = s.x < 0 ? 1.0 : smoothstep(uR - 0.5, uR + 1.0 + uSoft * uR, length(vec2(s - p)));
   mask = vec4(m);
 }
 `;
@@ -989,18 +990,42 @@ void main() {
 // the colours around them: the paint within about uR px (paper doesn't
 // count), from the layer's mip level of that size, sampled 3 x 3 with tent
 // weights so the average changes smoothly. Where even that finds almost no
-// paint, twice as far.
+// paint, twice as far. Then thinned (uOpacity) and broken up by a grainy
+// texture (uTexture).
 export const gapCompositeFrag = /* glsl */ `#version 300 es
 precision highp float;
 uniform sampler2D uLayer;
 uniform sampler2D uMask;
-uniform float uR;        // px
+uniform float uR;        // px, how far to average colours
 uniform float uMaxLevel;
+uniform float uOpacity;
+uniform float uTexture;
+uniform float uPx;       // device px per CSS px
 in vec2 vUV;
 out vec4 fragColor;
+
+float hash2(vec2 p) {
+  p = fract(p * vec2(443.897, 441.423));
+  p += dot(p, p.yx + 19.19);
+  return fract((p.x + p.y) * p.x);
+}
+float vnoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash2(i), hash2(i + vec2(1, 0)), f.x), mix(hash2(i + vec2(0, 1)), hash2(i + vec2(1, 1)), f.x), f.y);
+}
+
 void main() {
   vec4 layer = textureLod(uLayer, vUV, 0.0);
-  float m = texture(uMask, vUV).r * (1.0 - layer.a);
+  float m = texture(uMask, vUV).r * (1.0 - layer.a) * uOpacity;
+  if (uTexture > 0.0 && m > 0.0) {
+    // Dry-brush scumble: streaky grain, stretched a little sideways, that
+    // lets more paper through the more texture.
+    vec2 q = gl_FragCoord.xy / uPx * vec2(0.09, 0.22);
+    float n = 0.55 * vnoise(q) + 0.3 * vnoise(q * 2.7 + 7.1) + 0.15 * vnoise(q * 7.3 + 3.7);
+    float t = uTexture * 0.75;
+    m *= mix(1.0, smoothstep(t - 0.12, t + 0.12, n), min(uTexture * 2.0, 1.0));
+  }
   vec4 fill = vec4(0.0);
   if (m > 1.0 / 255.0) {
     vec2 px = 1.0 / vec2(textureSize(uLayer, 0));
