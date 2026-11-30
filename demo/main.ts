@@ -202,7 +202,6 @@ const groups: { title: string; sliders: Slider[] }[] = [
       { key: 'maxLength', label: 'Max length px', min: 10, max: 1000, step: 5 },
       { key: 'minAspect', label: 'Min aspect', min: 1, max: 12, step: 0.1 },
       { key: 'thinning', label: 'Thin tiny strokes', min: 0, max: 1, step: 0.05 },
-      { key: 'fillGaps', label: 'Fill gaps px', min: 0, max: 120, step: 1 },
     ],
   },
   {
@@ -327,9 +326,19 @@ function build() {
   tol.onchange = () => { colorTolerance = Number(tol.value); resimplify(); };
   const motion = el('input', { type: 'checkbox', checked: viewer.motionPixelRatio !== null });
   motion.onchange = () => (viewer.motionPixelRatio = motion.checked ? 1 : null);
+  // Paper the strokes leave bare in small gaps can be filled with the colours around it.
+  const fill = el('input', { type: 'range', min: '0', max: '120', step: '1', value: String(viewer.brush.fillGaps ?? 0) });
+  const fillOut = el('output', { textContent: String(viewer.brush.fillGaps ?? 0) });
+  fill.oninput = () => {
+    viewer.setBrush({ fillGaps: Number(fill.value) });
+    fillOut.textContent = fill.value;
+  };
+  inputs.set('fillGaps', { input: fill, out: fillOut });
   paper.append(
     el('div', { className: 'row wide' }, el('label', { textContent: 'Colour' }), bg),
     el('div', { className: 'row wide' }, el('label', { textContent: 'Grain' }), grain),
+    el('div', { className: 'row', title: 'Fill bare paper between strokes, in gaps up to this many px across, with the average of the colours around it. Larger empty areas stay paper. Sploot mode only.' },
+      el('label', { textContent: 'Fill gaps px' }), fill, fillOut),
   );
   hideInput = el('input', { type: 'checkbox', checked: viewer.brush.hideOccluded });
   hideInput.onchange = () => viewer.setBrush({ hideOccluded: hideInput.checked });
@@ -352,7 +361,7 @@ function build() {
 }
 
 
-const fmt = (n: number) => (Math.abs(n) >= 100 ? n.toFixed(0) : Math.abs(n) >= 10 ? n.toFixed(1) : n.toFixed(2));
+const fmt = (n: number) => (Number.isInteger(n) || Math.abs(n) >= 100 ? n.toFixed(0) : Math.abs(n) >= 10 ? n.toFixed(1) : n.toFixed(2));
 
 function sync() {
   const b = viewer.brush;
