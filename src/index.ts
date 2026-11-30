@@ -17,7 +17,7 @@ export { OrbitControls, type OrbitState } from './controls';
 export { StrokeRenderer, type FrameParams } from './renderer';
 export { DepthSorter } from './sorter';
 export { packSplats, elongationRanks, type PackedSplats } from './pack';
-export { parsePly, parseSplat, parseSplatFile, loadSplatUrl } from './loaders';
+export { parsePly, parseSplat, parseSplatFile, loadSplatUrl, loadSogUrl, type SogOptions } from './loaders';
 export { createDemoScene } from './procedural';
 export {
   simplifySplats,

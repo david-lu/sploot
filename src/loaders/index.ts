@@ -1,8 +1,9 @@
 import type { SplatData } from '../types';
 import { parsePly } from './ply';
 import { parseSplat } from './splat';
+import { isSogUrl, loadSogUrl, type SogOptions } from './sog';
 
-export { parsePly, parseSplat };
+export { parsePly, parseSplat, loadSogUrl, isSogUrl, type SogOptions };
 
 /** Pick a parser from the file's content (PLY magic) or name. */
 export function parseSplatFile(buffer: ArrayBuffer, name = ''): SplatData {
@@ -12,11 +13,17 @@ export function parseSplatFile(buffer: ArrayBuffer, name = ''): SplatData {
   return parseSplat(buffer);
 }
 
+/**
+ * Fetch and parse a `.ply`, `.splat`, or a PlayCanvas SOG (`meta.json`, or a
+ * streamed SOG's `lod-meta.json`, of which one level is loaded).
+ */
 export async function loadSplatUrl(
   url: string,
   onProgress?: (loaded: number, total: number) => void,
   signal?: AbortSignal,
+  sog?: Pick<SogOptions, 'lod' | 'maxSplats'>,
 ): Promise<SplatData> {
+  if (isSogUrl(url)) return loadSogUrl(url, { ...sog, onProgress, signal });
   const res = await fetch(url, { signal, mode: 'cors' });
   if (!res.ok) throw new Error(`sploot: ${res.status} loading ${url}`);
   const total = Number(res.headers.get('content-length')) || 0;

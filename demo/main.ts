@@ -42,13 +42,16 @@ const scenes: { id: string; label: string; url?: string; camera?: Parameters<Spl
   { id: 'stump', label: 'Stump · 159 MB', url: HF + 'stump.splat' },
   { id: 'garden', label: 'Garden · 187 MB', url: HF + 'garden.splat' },
   { id: 'bicycle', label: 'Bicycle · 196 MB', url: HF + 'bicycle.splat' },
+  // "[SeoulForest] Ginkgo Tree" by Hyungbok Lee, on SuperSplat (superspl.at/scene/3c4333c9).
+  // Streamed SOG; one 1.25M-splat level of detail is loaded.
+  { id: 'ginkgo', label: 'Ginkgo tree (SuperSplat) · 21 MB', url: 'https://d28zzqy0iyovbz.cloudfront.net/3c4333c9/v1/lod-meta.json' },
   { id: 'landscape', label: 'Procedural landscape (no download)' },
 ];
 
 let loadAbort: AbortController | null = null;
 
-async function load(src: string | File, camera?: Parameters<SplootViewer['controls']['set']>[0]) {
-  const name = typeof src === 'string' ? src.split('/').pop() : src.name;
+async function load(src: string | File, camera?: Parameters<SplootViewer['controls']['set']>[0], label?: string) {
+  const name = label ?? (typeof src === 'string' ? src.split('/').pop() : src.name);
   const up: Vec3 = flip.checked ? [0, -1, 0] : [0, 1, 0];
   loadAbort?.abort();
   const abort = (loadAbort = new AbortController());
@@ -122,7 +125,7 @@ function showScene(id: string) {
     return;
   }
   flip.checked = true;
-  load(sc.url, sc.camera);
+  load(sc.url, sc.camera, sc.label.split(' · ')[0]);
 }
 
 // ---------- Controls ----------
@@ -178,6 +181,7 @@ const groups: { title: string; sliders: Slider[] }[] = [
   {
     title: 'Stroke colour',
     sliders: [
+      { key: 'sampleColor', label: 'From Gaussians', min: 0, max: 1, step: 0.01 },
       { key: 'saturation', label: 'Saturation', min: 0, max: 2, step: 0.01 },
       { key: 'posterize', label: 'Posterize', min: 0, max: 12, step: 1 },
       { key: 'colorJitter', label: 'Colour jitter', min: 0, max: 1, step: 0.01 },
@@ -193,6 +197,7 @@ let shapeSelect!: HTMLSelectElement;
 let roundSelect!: HTMLSelectElement;
 let longSelect!: HTMLSelectElement;
 let sizesInput!: HTMLInputElement;
+let hideInput!: HTMLInputElement;
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -308,9 +313,13 @@ function build() {
     el('div', { className: 'row wide' }, el('label', { textContent: 'Colour' }), bg),
     el('div', { className: 'row wide' }, el('label', { textContent: 'Grain' }), grain),
   );
+  hideInput = el('input', { type: 'checkbox', checked: viewer.brush.hideOccluded });
+  hideInput.onchange = () => viewer.setBrush({ hideOccluded: hideInput.checked });
   section('Rendering', false, false).append(
     el('label', { className: 'check', title: 'On high-DPI screens, render at 1× while the camera moves and sharpen when it stops. Faster on big scenes.' },
       motion, 'Lower resolution while moving'),
+    el('label', { className: 'check', title: 'Drop splats the Gaussian render hides (inside objects) and paint mostly hidden ones in the colour the render shows there, so their strokes don\'t poke out as blotches.' },
+      hideInput, 'Hide buried splats'),
   );
   scene.append(
     el('div', { className: 'row', title: 'Merge nearby, similar splats into fewer, bigger ones' }, el('label', { textContent: 'Simplify' }), simp, simpOut),
@@ -337,6 +346,7 @@ function sync() {
   roundSelect.value = b.roundShape ?? '';
   longSelect.value = b.longShape ?? '';
   sizesInput.value = b.brushSizes.join(', ');
+  hideInput.checked = b.hideOccluded;
 }
 
 build();

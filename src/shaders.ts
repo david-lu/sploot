@@ -60,6 +60,15 @@ uniform float uLongShare;
 uniform float uPencilWidth;
 uniform float uThin;
 
+// Hidden-splat culling (see occludeVert): per low-resolution pixel, the
+// Gaussian render's opacity and the mean and spread of the depth it sits at.
+uniform highp sampler2D uDepth;
+uniform highp sampler2D uGauss;
+uniform vec2 uDepthSize;
+uniform int uOcclude;
+uniform int uHide;
+uniform float uSampleColor;
+
 uniform int uCount;
 
 layout(location = 0) out uvec4 o0;
@@ -76,6 +85,25 @@ float rnd(uint i, uint k) {
 }
 
 void cull() { o0 = uvec4(0u); o1 = uvec4(0u); }
+
+// How much of a point at depth z at this NDC position shows through in the
+// Gaussian render: 1 minus the opacity in front of it, modelling the
+// pixel's opacity as spread normally around its mean depth. Also returns
+// the Gaussian render's colour there (rgb, and its opacity in a).
+float visible(vec2 ndc, float z, out vec4 colour) {
+  colour = vec4(0.0);
+  vec2 p = (ndc * 0.5 + 0.5) * uDepthSize;
+  if (any(lessThan(p, vec2(0.0))) || any(greaterThanEqual(p, uDepthSize))) return 1.0;
+  ivec2 ip = ivec2(p);
+  colour = texelFetch(uGauss, ip, 0);
+  vec4 m = texelFetch(uDepth, ip, 0);
+  if (m.a < 0.01) return 1.0;
+  float mean = m.r / m.a;
+  // Floor on the spread: a surface is never thinner than a sliver of depth.
+  float sd = sqrt(max(m.g / m.a - mean * mean, 0.0) + (0.003 * mean) * (0.003 * mean));
+  float inFront = 1.0 / (1.0 + exp(-1.7 * (z - mean) / sd));  // normal CDF, approx.
+  return 1.0 - min(m.a, 1.0) * inFront;
+}
 
 // Thinning: a splat enlarged to a stroke much bigger than itself is kept
 // with probability ~ uThin⁻¹ × (its own area / the stroke's area). Instead of
@@ -167,6 +195,37 @@ void main() {
   float l2 = max(mid - rad, 0.05);
   vec2 major = vec2(b, l1 - a);
   major = dot(major, major) < 1e-10 ? (a >= d ? vec2(1.0, 0.0) : vec2(0.0, 1.0)) : normalize(major);
+
+  // Colour from the Gaussian render, and hidden splats. Overlapping
+  // transparent splats average into one even colour in the Gaussian render,
+  // but painted one by one as strokes, each shows its own colour, as
+  // blotches. So each stroke takes (uSampleColor of) the colour the Gaussian
+  // render has where the splat shows: its centre and 1 sigma out along both
+  // axes, weighted by how much of the splat shows there. Splats the render
+  // mostly hides (inside objects, never seen, so their colour is arbitrary)
+  // take that colour fully, and those that show nowhere are dropped.
+  if (uOcclude == 1) {
+    vec2 k = 2.0 / uViewport;
+    vec2 c = clip.xy / clip.w;
+    vec2 e1 = major * sqrt(l1) * k;
+    vec2 e2 = vec2(-major.y, major.x) * sqrt(l2) * k;
+    vec4 g0, g1, g2, g3, g4;
+    float v0 = visible(c, z, g0);
+    float v1 = 0.6 * visible(c + e1, z, g1);
+    float v2 = 0.6 * visible(c - e1, z, g2);
+    float v3 = 0.6 * visible(c + e2, z, g3);
+    float v4 = 0.6 * visible(c - e2, z, g4);
+    float seen = (v0 + v1 + v2 + v3 + v4) / 3.4;
+    if (uHide == 1) {
+      alpha *= smoothstep(0.01, 0.04, seen);
+      if (alpha < 1.0 / 255.0) { cull(); return; }
+    }
+    // Normalised by the render's opacity there, so paper doesn't bleed in.
+    vec4 g = v0 * g0 + v1 * g1 + v2 * g2 + v3 * g3 + v4 * g4;
+    float take = uHide == 1 ? max(uSampleColor, 1.0 - smoothstep(0.15, 0.5, seen)) : uSampleColor;
+    if (g.a > 1e-3) col.rgb = mix(col.rgb, g.rgb / g.a, take);
+    if (alpha < 1.0 / 255.0) { cull(); return; }
+  }
 
   // Pick this splat's brush from where its 3D elongation ranks in the scene
   // (unlike its on-screen shape, this doesn't change as the camera moves).
@@ -585,5 +644,115 @@ void main() {
   float vig = 1.0 - 0.18 * pow(length(vUV - 0.5) * 1.4, 2.5);
   vec3 c = uColor * (1.0 + uGrain * (g - 0.5) * 0.12) * mix(1.0, vig, uGrain);
   fragColor = vec4(c, 1.0);
+}
+`;
+
+/**
+ * Occluder pass, before pass 1: the plain Gaussian render at low resolution,
+ * back to front. Besides the colour, it accumulates where along each pixel's
+ * ray the opacity sits: premultiplied (w·z, w·z², 0, w), where w is each
+ * splat's visible share (opacity × what's left in front of it). That gives
+ * the pixel's total opacity and the mean and spread of the depth it comes
+ * from. Pass 1 uses both to deal with splats the Gaussian render hides,
+ * whose strokes, being bigger, would poke out past the surface in front.
+ * Back-layer splats (sky, background) hide nothing and are left out of the
+ * depth.
+ */
+export const occludeVert = /* glsl */ `#version 300 es
+precision highp float;
+precision highp int;
+precision highp usampler2D;
+
+uniform usampler2D uSplats;
+uniform usampler2D uOrder;
+uniform int uDrawCount;
+uniform mat4 uView;
+uniform mat4 uProj;
+uniform vec2 uFocal;
+uniform vec2 uViewport;
+uniform float uCovScale;
+uniform float uThickness;
+uniform float uLength;
+uniform float uMaxWidth;
+uniform float uMaxLength;
+
+out vec2 vUV;
+out float vAlpha;
+out float vZ;
+out vec3 vColor;
+flat out int vBack;
+
+void main() {
+  gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
+  int slot = gl_InstanceID * 128 + (gl_VertexID >> 2);
+  if (slot >= uDrawCount) return;
+  uint i = texelFetch(uOrder, ivec2(slot & 4095, slot >> 12), 0).r;
+  ivec2 tc = ivec2(int((i & 1023u) << 1), int(i >> 10));
+  uvec4 t0 = texelFetch(uSplats, tc, 0);
+  uvec4 t1 = texelFetch(uSplats, tc + ivec2(1, 0), 0);
+  vBack = (t1.w & 0x8000u) != 0u ? 1 : 0;
+  vColor = vec3(float(t0.w & 0xffu), float((t0.w >> 8) & 0xffu), float((t0.w >> 16) & 0xffu)) / 255.0;
+
+  vec4 cam = uView * vec4(uintBitsToFloat(t0.xyz), 1.0);
+  vec4 clip = uProj * cam;
+  float z = -cam.z;
+  if (clip.w <= 0.0 || clip.z < -clip.w || clip.z > clip.w) return;
+  // Same fade toward the near plane as the strokes get.
+  float near = uProj[3][2] / (uProj[2][2] - 1.0);
+  float alpha = float(t0.w >> 24) / 255.0 * smoothstep(near, near * 20.0, z);
+
+  vec2 c0 = unpackHalf2x16(t1.x);
+  vec2 c1 = unpackHalf2x16(t1.y);
+  vec2 c2 = unpackHalf2x16(t1.z);
+  mat3 Vrk = mat3(c0.x, c0.y, c1.x,
+                  c0.y, c1.y, c2.x,
+                  c1.x, c2.x, c2.y) * uCovScale;
+  mat3 J = mat3(uFocal.x / z, 0.0, 0.0,
+                0.0, uFocal.y / z, 0.0,
+                uFocal.x * cam.x / (z * z), uFocal.y * cam.y / (z * z), 0.0);
+  mat3 T = J * mat3(uView);
+  mat3 cov = T * Vrk * transpose(T);
+  float a = cov[0][0] + 0.3;
+  float b = cov[0][1];
+  float d = cov[1][1] + 0.3;
+  float mid = 0.5 * (a + d);
+  float rad = length(vec2(0.5 * (a - d), b));
+  float l1 = mid + rad;
+  float l2 = max(mid - rad, 0.05);
+  vec2 major = vec2(b, l1 - a);
+  major = dot(major, major) < 1e-12 ? (a >= d ? vec2(1.0, 0.0) : vec2(0.0, 1.0)) : normalize(major);
+
+  // Splats far bigger than the biggest stroke fade out in pass 1 (haze and
+  // floaters in front of the camera); they hide nothing either.
+  float over = max(4.0 * sqrt(l2) * uThickness / uMaxWidth, 4.0 * sqrt(l1) * uLength / uMaxLength);
+  if (over > 1.0) alpha /= over * over;
+  if (alpha < 1.0 / 255.0) return;
+
+  vec2 k = 2.0 / uViewport;
+  vec2 ax1 = major * min(3.0 * sqrt(l1), 1024.0) * k;
+  vec2 ax2 = vec2(-major.y, major.x) * min(3.0 * sqrt(l2), 1024.0) * k;
+  vec2 corner = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1)) * 2.0 - 1.0;
+  vUV = corner * 3.0;
+  vAlpha = alpha;
+  vZ = z;
+  gl_Position = vec4(clip.xy / clip.w + corner.x * ax1 + corner.y * ax2, 0.0, 1.0);
+}
+`;
+
+export const occludeFrag = /* glsl */ `#version 300 es
+precision highp float;
+in vec2 vUV;
+in float vAlpha;
+in float vZ;
+in vec3 vColor;
+flat in int vBack;
+layout(location = 0) out vec4 oDepth;
+layout(location = 1) out vec4 oColor;
+void main() {
+  float w = vAlpha * exp(-0.5 * dot(vUV, vUV));
+  if (w < 1.0 / 255.0) discard;
+  // The back layer (sky, background) hides nothing, but is part of the picture.
+  oDepth = vBack == 1 ? vec4(0.0) : vec4(w * vZ, w * vZ * vZ, 0.0, w);
+  oColor = vec4(w * vColor, w);
 }
 `;

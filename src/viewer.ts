@@ -60,6 +60,12 @@ export interface LoadOptions {
    * A number is the amount, 0 (off, the default) to 1 (very coarse).
    */
   simplify?: Partial<SimplifyOptions> | number;
+  /**
+   * For a streamed SOG (`lod-meta.json`): which level of detail to load, 0 the
+   * finest. By default the finest with at most `maxSplats` (1.5M) splats.
+   */
+  lod?: number;
+  maxSplats?: number;
   onProgress?: (loaded: number, total: number) => void;
   signal?: AbortSignal;
 }
@@ -166,10 +172,10 @@ export class SplootViewer {
     return this.simplifyStatsValue;
   }
 
-  /** Load a `.ply` or `.splat` from a URL, File/Blob or ArrayBuffer. */
+  /** Load a `.ply`, `.splat` or SOG (`meta.json` / `lod-meta.json` URL) from a URL, File/Blob or ArrayBuffer. */
   async load(src: string | Blob | ArrayBuffer, opts: LoadOptions = {}): Promise<SplatData> {
     let data: SplatData;
-    if (typeof src === 'string') data = await loadSplatUrl(src, opts.onProgress, opts.signal);
+    if (typeof src === 'string') data = await loadSplatUrl(src, opts.onProgress, opts.signal, opts);
     else if (src instanceof ArrayBuffer) data = parseSplatFile(src);
     else data = parseSplatFile(await src.arrayBuffer(), (src as File).name ?? '');
     await this.setSplats(data, { ...opts, cleanup: opts.cleanup ?? true });
@@ -235,7 +241,7 @@ export class SplootViewer {
   private show(data: SplatData, back: Uint8Array | null) {
     this.data = data;
     this.layered = !!back;
-    this.renderer.setSplats(packSplats(data), data.count);
+    this.renderer.setSplats(packSplats(data), data.count, back);
     const s = this.stats;
     this.sorter.setPositions(data.positions, data.count,
       back && s ? { back, center: s.center, coreRadius: s.coreRadius } : undefined);

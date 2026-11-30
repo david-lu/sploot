@@ -18,7 +18,7 @@ npm install
 npm run dev
 ```
 
-The demo opens on the public train-yard capture (33 MB, ≈1M splats); the **Scene** picker switches to other public environment scans (truck, tree hill, stump, garden, bicycle) or a procedural landscape that needs no download. Use **Open your own** in the panel, drag a file onto the page, or pass `?url=` to load a real capture:
+The demo opens on the public train-yard capture (33 MB, ≈1M splats); the **Scene** picker switches to other public environment scans (truck, tree hill, stump, garden, bicycle, and a ginkgo grove from SuperSplat) or a procedural landscape that needs no download. Use **Open your own** in the panel, drag a file onto the page, or pass `?url=` to load a real capture:
 
 ```
 http://localhost:5173/?url=https://example.com/scene.ply
@@ -46,7 +46,7 @@ const viewer = new SplootViewer({
   background: '#f3ede2',
 });
 
-await viewer.load('scene.ply', { up: [0, -1, 0] });  // .ply, .splat, File, Blob or ArrayBuffer
+await viewer.load('scene.ply', { up: [0, -1, 0] });  // .ply, .splat, SOG meta.json, File, Blob or ArrayBuffer
 
 viewer.setBrush({ brushSizes: [2, 6, 18], thicknessJitter: 0.5 });
 viewer.setBrush('hatching');                        // switch preset
@@ -94,6 +94,8 @@ interface SplatData {
 | `softness` | Edge feather |
 | `opacity` / `opacityGamma` | Opacity multiplier and curve (< 1 makes faint splats more solid) |
 | `colorJitter` / `saturation` | Per-stroke colour variation; saturation multiplier |
+| `sampleColor` | 0–1 (default 0.7): how much each stroke takes the colour the plain Gaussian render has where its splat lies, instead of the splat's own colour. Overlapping transparent splats blend into one even colour as Gaussians, but painted one by one each shows its own colour as a blotch |
+| `hideOccluded` | Default true. Drops splats the Gaussian render hides (captures have many inside objects, in arbitrary colours, and their bigger strokes would poke out past the surface), and paints mostly hidden ones in the colour the render shows where they peek out |
 | `posterize` | Limit each colour channel to this many levels (0 = off) for a flat, poster-like palette |
 
 Presets (`brushPresets`): `mixed` (default: oil + watercolour + pencil), `oil`, `watercolor`, `pencil`, `sketchbook`, `impressionist`, `ink`, `dryBrush`, `marker`, `hatching`.
@@ -168,7 +170,8 @@ Large captures (millions of splats) are limited by the GPU. The renderer:
 1. **Projects each splat once per frame.** A pass with one fragment per splat projects it, picks its brush and works out its stroke, and packs the result into two textures. The stroke quads then only read that back, instead of redoing the projection at every quad corner.
 2. **Skips noise where it can't show.** It discards a quad's padding before any noise is computed, skips bristle and tint noise on strokes a few pixels wide, and reads its value noise from a small texture.
 3. **Thins tiny splats** (`thinning`, see the brush settings above). Most splats in a large scene are smaller than the smallest stroke, and drawing each one as a full stroke is most of the cost.
-4. **Lowers the resolution while the camera moves.** On high-DPI screens the moving picture renders at `motionPixelRatio` (default 1) pixels per CSS pixel and sharpens once the camera stops. Pass `motionPixelRatio: null` to `SplootViewer` (or set `viewer.motionPixelRatio = null`) to turn this off; the demo has a checkbox for it under **Rendering**.
+4. **Skips hidden splats.** A low-resolution Gaussian pass records, per pixel, the render's colour and the mean and spread of the depth its opacity comes from. Splats that show nowhere get no stroke (see `hideOccluded`); the same pass supplies the colours for `sampleColor`.
+5. **Lowers the resolution while the camera moves.** On high-DPI screens the moving picture renders at `motionPixelRatio` (default 1) pixels per CSS pixel and sharpens once the camera stops. Pass `motionPixelRatio: null` to `SplootViewer` (or set `viewer.motionPixelRatio = null`) to turn this off; the demo has a checkbox for it under **Rendering**.
 
 Changes that would pop are smoothed instead:
 - **Draw order:** splats are depth-sorted exactly (32-bit keys, two radix passes in a worker), so overlapping strokes only swap when they really cross in depth. When a new order lands with the camera still, it fades in over about 250 ms. The same fade covers the sharpening after the camera stops.
@@ -182,6 +185,7 @@ For more speed, raise `thinning` toward 1, set `simplify` when loading, or lower
 
 - **PLY**: binary PLY as written by the reference 3D Gaussian Splatting trainer (`x y z f_dc_* opacity scale_* rot_*`). Higher-order SH is ignored; strokes use the base colour. Plain coloured point clouds also load, as small round splats.
 - **.splat**: the 32-byte-per-splat format from antimatter15/splat.
+- **SOG** (PlayCanvas / SuperSplat, as written by splat-transform): a `meta.json` URL, or a streamed scene's `lod-meta.json`, of which one level of detail is loaded (`lod`, or by default the finest with at most `maxSplats`, 1.5M). Higher-order SH is ignored.
 
 ## Scripts
 

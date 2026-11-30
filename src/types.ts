@@ -68,6 +68,22 @@ export interface BrushSettings {
    * area (0.5: twice). Faster, with little visible change.
    */
   thinning: number;
+  /**
+   * Deal with splats the plain Gaussian render hides (default true): drop
+   * those that show nowhere, and paint those that mostly hide in the colour
+   * the render has where they show. Captures have many splats inside objects
+   * whose bigger, longer strokes would otherwise poke out past the surface
+   * in front, in arbitrary colours.
+   */
+  hideOccluded: boolean;
+  /**
+   * How much each stroke takes the colour the plain Gaussian render has where
+   * its splat lies, instead of the splat's own colour, 0-1 (default 0.7).
+   * Overlapping transparent splats average into one even colour in the
+   * Gaussian render; painted one by one, each shows its own colour as a
+   * blotch. 0 keeps every splat's own colour.
+   */
+  sampleColor: number;
 
   /** Multiplier on the splat's projected length. */
   length: number;
@@ -130,6 +146,8 @@ export const defaultBrush: BrushSettings = {
   minWidth: 1.5,
   maxWidth: 120,
   thinning: 0.5,
+  hideOccluded: true,
+  sampleColor: 0.7,
   length: 1.1,
   minAspect: 2.5,
   maxLength: 400,

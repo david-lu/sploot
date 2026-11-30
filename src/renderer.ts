@@ -1,5 +1,5 @@
 import { COV_SCALE, type PackedSplats } from './pack';
-import { gradeFrag, paperFrag, paperVert, projectFrag, projectVert, strokeFrag, strokeVert } from './shaders';
+import { gradeFrag, occludeFrag, occludeVert, paperFrag, paperVert, projectFrag, projectVert, strokeFrag, strokeVert } from './shaders';
 import type { BrushSettings } from './types';
 
 const QUADS_PER_INSTANCE = 128;
@@ -39,6 +39,9 @@ function link(gl: WebGL2RenderingContext, vs: string, fs: string) {
 
 interface Target { fbo: WebGLFramebuffer; tex: WebGLTexture; w: number; h: number }
 
+/** Occluder buffer resolution, in pixels per CSS pixel. */
+const OCCLUDE_SCALE = 0.5;
+
 export interface FrameParams {
   view: Float32Array;
   proj: Float32Array;
@@ -69,6 +72,11 @@ export class StrokeRenderer {
   private stroke: ReturnType<typeof link>;
   private paper: ReturnType<typeof link>;
   private post: ReturnType<typeof link>;
+  private occlude: ReturnType<typeof link>;
+  /** Low-resolution Gaussian render: depth moments and colour (see occludeVert). */
+  private depth: (Target & { color: WebGLTexture }) | null = null;
+  /** Float render targets with blending, needed for the occluder pass. */
+  private canOcclude: boolean;
   /** Colour-grade 3D LUT (see grade.ts); null = no grading. */
   private lut: WebGLTexture;
   private lutSize = 0;
@@ -102,6 +110,8 @@ export class StrokeRenderer {
     this.stroke = link(gl, strokeVert, strokeFrag);
     this.paper = link(gl, paperVert, paperFrag);
     this.post = link(gl, paperVert, gradeFrag);
+    this.occlude = link(gl, occludeVert, occludeFrag);
+    this.canOcclude = !!gl.getExtension('EXT_color_buffer_float') && !!gl.getExtension('EXT_float_blend');
     this.lut = gl.createTexture()!;
 
     const corners = new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]);
@@ -156,8 +166,14 @@ export class StrokeRenderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
   }
 
-  setSplats(packed: PackedSplats, count: number) {
+  /**
+   * Upload packed splats. `back` flags back-layer splats (sky, background),
+   * which are not treated as surfaces that hide other splats.
+   */
+  setSplats(packed: PackedSplats, count: number, back?: Uint8Array | null) {
     const gl = this.gl;
+    // Flag the back layer in the sign bit of the (always positive) elongation.
+    if (back) for (let i = 0; i < count; i++) if (back[i]) packed.data[i * 8 + 7] |= 0x8000;
     gl.bindTexture(gl.TEXTURE_2D, this.texture);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32UI, packed.width, packed.height, 0,
       gl.RGBA_INTEGER, gl.UNSIGNED_INT, packed.data);
@@ -284,7 +300,11 @@ export class StrokeRenderer {
     gl.disable(gl.CULL_FACE);
     gl.disable(gl.BLEND);
 
-    if (this.drawCount) this.projectStrokes(f);
+    const hide = f.brush.hideOccluded !== false;
+    const sample = Math.min(Math.max(f.brush.sampleColor ?? 0, 0), 1);
+    const occlude = this.canOcclude && this.drawCount > 0 && (hide || sample > 0) && f.brush.shape !== 'splat';
+    if (occlude) this.drawOccluders(f);
+    if (this.drawCount) this.projectStrokes(f, occlude, hide, sample);
 
     // Paper.
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
@@ -336,8 +356,63 @@ export class StrokeRenderer {
     gl.activeTexture(gl.TEXTURE0);
   }
 
+  /** The Gaussian render's opacity and depth moments at low resolution (see occludeVert). */
+  private drawOccluders(f: FrameParams) {
+    const gl = this.gl;
+    const w = Math.max(1, Math.round((f.width / f.pxScale) * OCCLUDE_SCALE));
+    const h = Math.max(1, Math.round((f.height / f.pxScale) * OCCLUDE_SCALE));
+    if (!this.depth || this.depth.w !== w || this.depth.h !== h) {
+      const d = this.depth ?? { fbo: gl.createFramebuffer()!, tex: gl.createTexture()!, color: gl.createTexture()!, w, h };
+      d.w = w;
+      d.h = h;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, d.fbo);
+      [d.tex, d.color].forEach((t, k) => {
+        gl.bindTexture(gl.TEXTURE_2D, t);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, w, h, 0, gl.RGBA, gl.FLOAT, null);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + k, gl.TEXTURE_2D, t, 0);
+      });
+      gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+      this.depth = d;
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.depth.fbo);
+    gl.viewport(0, 0, w, h);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+
+    const { u, program } = this.occlude;
+    const b = f.brush;
+    const px = f.pxScale * (w / f.width);  // brush px → this buffer's px
+    gl.useProgram(program);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.texture);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.order);
+    gl.uniform1i(u.uSplats, 0);
+    gl.uniform1i(u.uOrder, 1);
+    gl.uniform1i(u.uDrawCount, this.drawCount);
+    gl.uniformMatrix4fv(u.uView, false, f.view);
+    gl.uniformMatrix4fv(u.uProj, false, f.proj);
+    gl.uniform2f(u.uFocal, (f.proj[0] * w) / 2, (f.proj[5] * h) / 2);
+    gl.uniform2f(u.uViewport, w, h);
+    gl.uniform1f(u.uCovScale, 1 / COV_SCALE);
+    gl.uniform1f(u.uThickness, b.thickness);
+    gl.uniform1f(u.uLength, b.length);
+    gl.uniform1f(u.uMaxWidth, Math.max(b.maxWidth, b.minWidth) * px);
+    gl.uniform1f(u.uMaxLength, b.maxLength * px);
+    gl.bindVertexArray(this.vao);
+    gl.drawElementsInstanced(gl.TRIANGLES, QUADS_PER_INSTANCE * 6, gl.UNSIGNED_SHORT, 0,
+      Math.ceil(this.drawCount / QUADS_PER_INSTANCE));
+    gl.bindVertexArray(null);
+    gl.disable(gl.BLEND);
+    gl.activeTexture(gl.TEXTURE0);
+  }
+
   /** Pass 1: project every splat once and work out its stroke (see projectFrag). */
-  private projectStrokes(f: FrameParams) {
+  private projectStrokes(f: FrameParams, occlude: boolean, hide: boolean, sample: number) {
     const gl = this.gl;
     const { u, program } = this.project;
     const b = f.brush;
@@ -354,6 +429,17 @@ export class StrokeRenderer {
     gl.uniform2f(u.uFocal, (f.proj[0] * f.width) / 2, (f.proj[5] * f.height) / 2);
     gl.uniform2f(u.uViewport, f.width, f.height);
     gl.uniform1f(u.uCovScale, 1 / COV_SCALE);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, occlude && this.depth ? this.depth.tex : null);
+    gl.uniform1i(u.uDepth, 1);
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, occlude && this.depth ? this.depth.color : null);
+    gl.uniform1i(u.uGauss, 2);
+    gl.uniform1i(u.uOcclude, occlude && this.depth ? 1 : 0);
+    gl.uniform1i(u.uHide, hide ? 1 : 0);
+    gl.uniform1f(u.uSampleColor, sample);
+    gl.uniform2f(u.uDepthSize, this.depth?.w ?? 1, this.depth?.h ?? 1);
+    gl.activeTexture(gl.TEXTURE0);
 
     const sizes = new Float32Array(8);
     const n = Math.min(b.brushSizes.length, 8);
@@ -409,6 +495,12 @@ export class StrokeRenderer {
     gl.deleteProgram(this.stroke.program);
     gl.deleteProgram(this.paper.program);
     gl.deleteProgram(this.post.program);
+    gl.deleteProgram(this.occlude.program);
+    if (this.depth) {
+      gl.deleteFramebuffer(this.depth.fbo);
+      gl.deleteTexture(this.depth.tex);
+      gl.deleteTexture(this.depth.color);
+    }
     gl.deleteTexture(this.lut);
   }
 }
