@@ -78,6 +78,9 @@ input[type=checkbox] { accent-color: var(--accent); margin: 0; justify-self: sta
 select, input[type=text], #url { width: 100%; font: inherit; padding: 3px 6px; border: 1px solid #0002; border-radius: 6px; background: #fff; }
 
 .load { display: grid; gap: 8px; }
+.stats { display: grid; grid-template-columns: 100px 1fr; gap: 3px 6px; margin: 0; }
+.stats dt { color: var(--ink-2); }
+.stats dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; color: #6b6156; }
 .tip { margin: 0; color: var(--muted); font-size: 12px; }
 .file { display: block; text-align: center; padding: 6px; border-radius: 7px; background: var(--ink); color: #fffaf2; cursor: pointer; }
 .file:hover { background: #000; }

@@ -34,9 +34,9 @@ export interface ViewerOptions {
    * screens the moving picture renders at this many pixels per CSS pixel,
    * then sharpens once the camera stops. Large scenes are limited by how many
    * pixels the strokes cover, so this keeps them interactive.
-   * Set it to the same value as `pixelRatio` (or higher) to turn it off.
+   * `null` turns it off (full resolution while moving too).
    */
-  motionPixelRatio?: number;
+  motionPixelRatio?: number | null;
 }
 
 /** 'sploot': brush strokes. 'splat': the plain Gaussian splats, for reference. */
@@ -96,7 +96,8 @@ export class SplootViewer {
   private dirty = true;
   private lastSortView: Float32Array | null = null;
   private pixelRatio: number | undefined;
-  private motionPixelRatio: number;
+  /** See `ViewerOptions.motionPixelRatio`; can be changed at any time. */
+  motionPixelRatio: number | null;
   private lastMove = -Infinity;
   private lowRes = false;
   private disposed = false;
@@ -109,7 +110,7 @@ export class SplootViewer {
       (opts.container ?? document.body).appendChild(this.canvas);
     }
     this.pixelRatio = opts.pixelRatio;
-    this.motionPixelRatio = opts.motionPixelRatio ?? 1;
+    this.motionPixelRatio = opts.motionPixelRatio === undefined ? 1 : opts.motionPixelRatio;
     this.brush = { ...defaultBrush };
     if (opts.brush) this.setBrush(opts.brush);
     this.mode = opts.mode ?? 'sploot';
@@ -304,7 +305,7 @@ export class SplootViewer {
 
     const { width, height } = this.canvas;
     const cssPx = width / Math.max(this.canvas.clientWidth, 1);
-    const resolution = moving ? Math.min(1, this.motionPixelRatio / cssPx) : 1;
+    const resolution = moving && this.motionPixelRatio ? Math.min(1, this.motionPixelRatio / cssPx) : 1;
     this.lowRes = resolution < 1;
     const view = this.controls.view();
     if (this.data && this.needsSort(view)) {

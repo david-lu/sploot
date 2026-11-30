@@ -143,7 +143,7 @@ Large captures (millions of splats) are limited by the GPU. The renderer:
 1. **Projects each splat once per frame.** A pass with one fragment per splat projects it, picks its brush and works out its stroke, and packs the result into two textures. The stroke quads then only read that back, instead of redoing the projection at every quad corner.
 2. **Skips noise where it can't show.** It discards a quad's padding before any noise is computed, skips bristle and tint noise on strokes a few pixels wide, and reads its value noise from a small texture.
 3. **Thins tiny splats** (`thinning`, see the brush settings above). Most splats in a large scene are smaller than the smallest stroke, and drawing each one as a full stroke is most of the cost.
-4. **Lowers the resolution while the camera moves.** On high-DPI screens the moving picture renders at `motionPixelRatio` (default 1) pixels per CSS pixel and sharpens once the camera stops. Pass `motionPixelRatio: 2` to `SplootViewer` to turn this off.
+4. **Lowers the resolution while the camera moves.** On high-DPI screens the moving picture renders at `motionPixelRatio` (default 1) pixels per CSS pixel and sharpens once the camera stops. Pass `motionPixelRatio: null` to `SplootViewer` (or set `viewer.motionPixelRatio = null`) to turn this off; the demo has a checkbox for it under **Rendering**.
 
 For more speed, raise `thinning` toward 1, set `simplify` when loading, or lower `pixelRatio`.
 

@@ -29,6 +29,7 @@ function showDemo() {
   viewer.setSplats(data, { fit: false, up: [0, 1, 0] });
   viewer.controls.set({ target: [0, -0.6, 0], distance: 13, yaw: 0.35, pitch: 0.12 });
   status(`Demo landscape · ${data.count.toLocaleString()} splats · ${Math.round(performance.now() - t)} ms`);
+  showStats();
 }
 
 // Public environment captures from the antimatter15/splat sample set (all Y-down).
@@ -60,7 +61,8 @@ async function load(src: string | File, camera?: Parameters<SplootViewer['contro
       onProgress: (l, t) => status(`Loading ${name}… ${t ? Math.round((l / t) * 100) + '%' : (l / 1e6).toFixed(1) + ' MB'}`),
     });
     if (camera) viewer.controls.set(camera);
-    status(`${name} · ${data.count.toLocaleString()} splats${cleanupSummary()}`);
+    status(`${name} · ${data.count.toLocaleString()} splats`);
+    showStats();
   } catch (e) {
     if (!abort.signal.aborted) status(String((e as Error).message ?? e));
   }
@@ -74,22 +76,40 @@ let simplifyAmount = Number(params.get('simplify') ?? 0);
 let colorTolerance = 0.15;
 const simplifyOpts = () => ({ amount: simplifyAmount, colorTolerance });
 
-function cleanupSummary() {
+// What cleanup and simplify did, in the collapsible Stats section.
+let statsEl: HTMLElement | null = null;
+function showStats() {
+  if (!statsEl) return;
+  const n = (x: number) => x.toLocaleString();
+  const rows: [string, string][] = [];
   const s = viewer.cleanupStats;
   const m = viewer.simplifyStats;
-  const merged = m ? ` · merged ${m.input.toLocaleString()} → ${m.output.toLocaleString()} splats in ${m.ms} ms` : '';
-  if (!s) return ' · cleanup off' + merged;
-  return merged + ` · cleanup in ${s.ms} ms: ${s.removed.toLocaleString()} dropped, ${s.floaters.toLocaleString()} floaters (${floaters}), ${s.bleed.toLocaleString()} sky bleed, ${s.background.toLocaleString()} background`;
+  if (s) {
+    const floatersDropped = floaters === 'remove' ? s.floaters : 0;
+    rows.push(
+      ['Loaded', n(s.input)],
+      ['Faint, dropped', n(s.removed - floatersDropped)],
+      ['Floaters', `${n(s.floaters)} ${floaters === 'remove' ? 'dropped' : floaters === 'keep' ? 'kept' : 'behind'}`],
+      ['Sky bleed', `${n(s.bleed)} behind`],
+      ['Background', `${n(s.background)} behind`],
+      ['Cleanup time', `${s.ms} ms`],
+    );
+  } else {
+    rows.push(['Cleanup', 'off']);
+  }
+  if (m) rows.push(['Merged', `${n(m.input)} → ${n(m.output)}`], ['Merge time', `${m.ms} ms`]);
+  rows.push(['Drawn', n(viewer.splatCount)]);
+  statsEl.replaceChildren(...rows.flatMap(([k, v]) => [el('dt', { textContent: k }), el('dd', { textContent: v })]));
 }
 
 async function resimplify() {
   await viewer.setSimplify(simplifyOpts());
-  status(`${viewer.splatCount.toLocaleString()} splats${cleanupSummary()}`);
+  showStats();
 }
 
 async function recleanup() {
   await viewer.setCleanup(cleanupOpts());
-  status(`${viewer.splatCount.toLocaleString()} splats${cleanupSummary()}`);
+  showStats();
 }
 
 function showScene(id: string) {
@@ -196,6 +216,7 @@ function section(title: string, openByDefault: boolean, brush: boolean) {
   if (brush) summary.append(el('span', { className: 'hint', textContent: 'sploot only' }));
   const d = el('details', { className: 'group', open: openSections[title] ?? openByDefault }, summary, body);
   d.addEventListener('toggle', () => {
+    if (d.open) requestAnimationFrame(() => d.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
     openSections[title] = d.open;
     try { localStorage.setItem(OPEN_KEY, JSON.stringify(openSections)); } catch { /* private mode */ }
   });
@@ -277,9 +298,15 @@ function build() {
   const tolOut = el('output', { textContent: colorTolerance.toFixed(2) });
   tol.oninput = () => (tolOut.textContent = Number(tol.value).toFixed(2));
   tol.onchange = () => { colorTolerance = Number(tol.value); resimplify(); };
+  const motion = el('input', { type: 'checkbox', checked: viewer.motionPixelRatio !== null });
+  motion.onchange = () => (viewer.motionPixelRatio = motion.checked ? 1 : null);
   paper.append(
     el('div', { className: 'row wide' }, el('label', { textContent: 'Colour' }), bg),
     el('div', { className: 'row wide' }, el('label', { textContent: 'Grain' }), grain),
+  );
+  section('Rendering', false, false).append(
+    el('label', { className: 'check', title: 'On high-DPI screens, render at 1× while the camera moves and sharpen when it stops. Faster on big scenes.' },
+      motion, 'Lower resolution while moving'),
   );
   scene.append(
     el('div', { className: 'row', title: 'Merge nearby, similar splats into fewer, bigger ones' }, el('label', { textContent: 'Simplify' }), simp, simpOut),
@@ -288,6 +315,9 @@ function build() {
     el('div', { className: 'row wide' }, el('label', { textContent: 'Sky bleed' }), bleedIn),
     el('div', { className: 'row wide' }, el('label', { textContent: 'Floaters' }), floatSel),
   );
+
+  statsEl = el('dl', { className: 'stats' });
+  section('Stats', false, false).append(statsEl);
 }
 
 const fmt = (n: number) => (Math.abs(n) >= 100 ? n.toFixed(0) : Math.abs(n) >= 10 ? n.toFixed(1) : n.toFixed(2));
