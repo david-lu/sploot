@@ -25,6 +25,14 @@ export interface ViewerOptions {
   up?: Vec3;
   /** Render resolution multiplier (default: devicePixelRatio, max 2). */
   pixelRatio?: number;
+  /**
+   * Resolution multiplier while the camera moves (default 1): on high-DPI
+   * screens the moving picture renders at this many pixels per CSS pixel,
+   * then sharpens once the camera stops. Large scenes are limited by how many
+   * pixels the strokes cover, so this keeps them interactive.
+   * Set it to the same value as `pixelRatio` (or higher) to turn it off.
+   */
+  motionPixelRatio?: number;
 }
 
 export interface LoadOptions {
@@ -79,6 +87,9 @@ export class SplootViewer {
   private dirty = true;
   private lastSortView: Float32Array | null = null;
   private pixelRatio: number | undefined;
+  private motionPixelRatio: number;
+  private lastMove = -Infinity;
+  private lowRes = false;
   private disposed = false;
 
   constructor(opts: ViewerOptions = {}) {
@@ -89,6 +100,7 @@ export class SplootViewer {
       (opts.container ?? document.body).appendChild(this.canvas);
     }
     this.pixelRatio = opts.pixelRatio;
+    this.motionPixelRatio = opts.motionPixelRatio ?? 1;
     this.brush = { ...defaultBrush };
     if (opts.brush) this.setBrush(opts.brush);
     this.background = parseColor(opts.background ?? '#f3ede2');
@@ -105,7 +117,10 @@ export class SplootViewer {
     this.controls = new OrbitControls(this.canvas);
     if (opts.fov) this.controls.fov = (opts.fov * Math.PI) / 180;
     if (opts.up) this.controls.up = opts.up;
-    this.controls.onChange = () => (this.dirty = true);
+    this.controls.onChange = () => {
+      this.dirty = true;
+      this.lastMove = performance.now();
+    };
 
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(this.canvas);
@@ -262,10 +277,16 @@ export class SplootViewer {
   private frame = () => {
     if (this.disposed) return;
     this.raf = requestAnimationFrame(this.frame);
+    // Moving: render at the reduced resolution; sharpen 150 ms after it stops.
+    const moving = performance.now() - this.lastMove < 150;
+    if (this.lowRes && !moving) this.dirty = true;
     if (!this.dirty) return;
     this.dirty = false;
 
     const { width, height } = this.canvas;
+    const cssPx = width / Math.max(this.canvas.clientWidth, 1);
+    const resolution = moving ? Math.min(1, this.motionPixelRatio / cssPx) : 1;
+    this.lowRes = resolution < 1;
     const view = this.controls.view();
     if (this.data && this.needsSort(view)) {
       this.lastSortView = view;
@@ -277,9 +298,10 @@ export class SplootViewer {
       width,
       height,
       brush: this.brush,
-      pxScale: width / Math.max(this.canvas.clientWidth, 1),
+      pxScale: cssPx,
       background: this.background,
       grain: this.grain,
+      resolution,
     });
   };
 

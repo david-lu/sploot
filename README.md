@@ -79,6 +79,7 @@ interface SplatData {
 | `brushSizes` | Brush set in CSS px; strokes snap to the nearest size (log scale). Empty = continuous |
 | `thicknessJitter` | Random per-stroke width variation (in octaves) |
 | `minWidth` / `maxWidth` | Clamp on stroke width, CSS px. Splats that would be much wider fade out (near-camera floaters) |
+| `thinning` | 0–1 (default 0.5). Splats smaller than the minimum stroke are randomly thinned out so they paint about 1/`thinning` × their own area instead of a full stroke each. Large scenes are mostly such splats, so this is the main speed control; 0 keeps them all |
 | `length` | Multiplier on the splat's projected length |
 | `minAspect` | Strokes are at least this many times longer than wide |
 | `maxLength` | Clamp on stroke length, CSS px |
@@ -105,8 +106,9 @@ Presets (`brushPresets`): `mixed` (default: oil + watercolour + pencil), `oil`, 
 
 - drops near-invisible splats,
 - splits off the far background shell,
-- finds faint sky-coloured "bleed" splats on silhouettes, and floaters,
-- draws all of those in a back layer, so foreground strokes always paint over the sky.
+- finds faint sky-coloured "bleed" splats on silhouettes,
+- removes floaters: pieces of the scene's occupancy grid far smaller than the main one,
+- draws the background and bleed in a back layer, so foreground strokes always paint over the sky; seen from outside, the near side of the sky dome is cut away.
 
 ```ts
 await viewer.load(url, { cleanup: { bleed: 0.7, floaters: 'remove' } });  // or cleanup: false
@@ -132,6 +134,17 @@ How it works:
 - **Grid:** splats are bucketed into a 3D grid whose cells double in size with each doubling of distance beyond the median radius.
 - **Grouping:** inside each cell, splats are grouped by colour and shape. Elongated splats only merge with others pointing the same way, so railings and wires stay thin.
 - **Merging:** each group is merged by moment matching: weighted mean position and colour, a covariance that covers the members and the gaps between them, and opacity that keeps the total amount of paint.
+
+## Performance
+
+Large captures (millions of splats) are limited by the GPU. The renderer:
+
+1. **Projects each splat once per frame.** A pass with one fragment per splat projects it, picks its brush and works out its stroke, and packs the result into two textures. The stroke quads then only read that back, instead of redoing the projection at every quad corner.
+2. **Skips noise where it can't show.** It discards a quad's padding before any noise is computed, skips bristle and tint noise on strokes a few pixels wide, and reads its value noise from a small texture.
+3. **Thins tiny splats** (`thinning`, see the brush settings above). Most splats in a large scene are smaller than the smallest stroke, and drawing each one as a full stroke is most of the cost.
+4. **Lowers the resolution while the camera moves.** On high-DPI screens the moving picture renders at `motionPixelRatio` (default 1) pixels per CSS pixel and sharpens once the camera stops. Pass `motionPixelRatio: 2` to `SplootViewer` to turn this off.
+
+For more speed, raise `thinning` toward 1, set `simplify` when loading, or lower `pixelRatio`.
 
 ## Supported formats
 

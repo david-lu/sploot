@@ -21,12 +21,17 @@ It needs only the splats: no training cameras, images or segmentation model. It 
    - it is brighter than them.
 
    The `bleed` option (0–1) loosens all three thresholds at once. Requiring all three keeps the train's blue-grey paint, which is close to sky colours, out of it.
-4. **Floaters:** faint splats with almost no solid neighbours in their 3×3×3 cells, i.e. a radius-outlier test on a hash grid.
-5. **Layered drawing:** background, bleed and floater splats go in a back layer.
-   - The depth sort draws the back layer first (far to near), then everything else (far to near), so foreground strokes always paint over sky.
-   - A back-layer splat that is nearer than the front of the scene's core sphere stays in the normal order. That keeps a camera outside the scene correct.
+4. **Floaters:** connected components of the occupancy grid (the idea behind splat-transform's `--filter-cluster`).
+   - A grid cell is occupied when its splats hold at least 0.5 total opacity.
+   - 26-connected occupied cells form pieces. Pieces lighter than `floaterSize` (default 1%) of the largest piece are floaters.
+   - A splat stays if its cell, or a neighbouring cell, belongs to a kept piece.
 
-Bleed and floaters can be dropped instead (`bleedMode: 'remove'`, `floaters: 'remove'`). `viewer.setCleanup(false | options)` re-runs or disables the cleanup on the loaded scene.
+   Unlike a per-splat neighbour test, this also catches clumps of floaters that hold each other up, and opaque floaters. On the bicycle scan it finds about 67k floaters (the old neighbour test found 2.9k of 6.1M splats).
+5. **Layered drawing:** background and bleed splats go in a back layer.
+   - The depth sort draws the back layer first (far to near), then everything else (far to near), so foreground strokes always paint over sky.
+   - When the camera is outside the scene's core sphere, back-layer splats between the camera and the core are not drawn at all: the near side of the sky dome is cut away, like the open front of a dollhouse.
+
+Floaters are dropped by default (`floaters: 'remove'`); `floaters: 'background'` puts them in the back layer instead and `'keep'` leaves them. Bleed can be dropped too (`bleedMode: 'remove'`). `viewer.setCleanup(false | options)` re-runs or disables the cleanup on the loaded scene.
 
 ## Survey of other approaches
 
@@ -40,7 +45,7 @@ A short survey of post-hoc cleanup for trained 3DGS scenes, November 2026. Links
 - **Voxel / connected-component filters:**
   - splat-transform `--filter-floaters` voxelises the scene and removes splats that don't contribute to any solid voxel.
   - `--filter-cluster` keeps only the connected component containing a seed point.
-  - sploot's floater test is a lighter version of the first.
+  - sploot's floater test is the second, keeping every large piece instead of one seeded piece.
 - **Statistical outlier removal** (k-nearest-neighbour distance more than α·σ above the mean) on a hash grid: a classic point-cloud filter. Affordable, but it misses tight clumps of floaters.
 - **Distance-shell sky split:** outdoor 3DGS methods model the sky as splats on a far sphere.
   - [WildGaussians](https://arxiv.org/abs/2407.08447) sets the scene radius to the 97th-percentile distance from the centre.
@@ -71,5 +76,4 @@ A short survey of post-hoc cleanup for trained 3DGS scenes, November 2026. Links
 ## Possible next steps
 
 - **Virtual-camera contribution score:** render 16–64 orbit views and accumulate each splat's peak blend weight; prune splats that never matter (LightGaussian's score without the fine-tune).
-- **Connected components** on the occupancy grid, keeping the large components. This catches floater clumps that the neighbour test misses.
 - **Hemisphere prior for sky:** with a known up axis, treat background splats above the horizon as sky and below it as ground, and give the bleed test a sky-only palette.

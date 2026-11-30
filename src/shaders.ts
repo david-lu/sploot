@@ -13,7 +13,15 @@
  * Style ids: 0 flat, 1 round, 2 comet, 3 plain Gaussian, 4 watercolour, 5 pencil.
  */
 
-export const strokeVert = /* glsl */ `#version 300 es
+/**
+ * Pass 1, once per splat per frame: a fragment per splat (1024 per row)
+ * projects it, picks its brush and works out its stroke in screen space,
+ * then packs the result into two RGBA32UI textures:
+ *   0: centre x, y (NDC, float bits), along-axis and across-axis NDC offsets (2 × half2)
+ *   1: colour rgba8, tint rgb8 + style, size in px (half2), bend (float bits)
+ * A size of 0 marks a culled splat.
+ */
+export const projectFrag = /* glsl */ `#version 300 es
 precision highp float;
 precision highp int;
 precision highp usampler2D;
@@ -49,17 +57,12 @@ uniform int uLongShape;
 uniform float uRoundShare;
 uniform float uLongShare;
 uniform float uPencilWidth;
+uniform float uThin;
 
-in vec2 aCorner;
-in uint aIndex;
+uniform int uCount;
 
-out vec4 vColor;
-out vec3 vTint;
-out vec2 vUV;
-out vec2 vSize;
-out float vSeed;
-out float vBend;
-flat out int vStyle;
+layout(location = 0) out uvec4 o0;
+layout(location = 1) out uvec4 o1;
 
 uint hash(uint x) {
   x ^= x >> 16; x *= 0x7feb352du;
@@ -71,7 +74,24 @@ float rnd(uint i, uint k) {
   return float(hash(i ^ hash(k * 0x9e3779b9u + 0x85ebca6bu)) & 0xffffffu) / 16777216.0;
 }
 
-void cull() { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); }
+void cull() { o0 = uvec4(0u); o1 = uvec4(0u); }
+
+// Thinning: a splat enlarged to a stroke much bigger than itself is kept
+// with probability ~ uThin⁻¹ × (its own area / the stroke's area).
+bool thinned(uint i, float ratio) { return uThin > 0.0 && rnd(i, 14u) * uThin > ratio; }
+
+uint pack8(vec4 c) {
+  uvec4 b = uvec4(clamp(c, 0.0, 1.0) * 255.0 + 0.5);
+  return b.x | (b.y << 8) | (b.z << 16) | (b.w << 24);
+}
+
+void emit(vec4 clip, vec2 alongPx, vec2 acrossPx, vec4 color, vec3 tint, int style, vec2 size, float bend) {
+  vec2 k = 2.0 / uViewport;
+  o0 = uvec4(floatBitsToUint(clip.x / clip.w), floatBitsToUint(clip.y / clip.w),
+             packHalf2x16(alongPx * k), packHalf2x16(acrossPx * k));
+  o1 = uvec4(pack8(color), pack8(vec4(tint, 0.0)) | (uint(style) << 24),
+             packHalf2x16(size), floatBitsToUint(bend));
+}
 
 // Shift hue (radians), saturation and value (both relative) in YIQ space.
 vec3 vary(vec3 rgb, vec3 hsv, float saturation) {
@@ -86,7 +106,8 @@ vec3 vary(vec3 rgb, vec3 hsv, float saturation) {
 }
 
 void main() {
-  uint i = aIndex;
+  uint i = uint(gl_FragCoord.y) * 1024u + uint(gl_FragCoord.x);
+  if (i >= uint(uCount)) { cull(); return; }
   ivec2 tc = ivec2(int((i & 1023u) << 1), int(i >> 10));
   uvec4 t0 = texelFetch(uSplats, tc, 0);
   uvec4 t1 = texelFetch(uSplats, tc + ivec2(1, 0), 0);
@@ -136,7 +157,6 @@ void main() {
     if (uRoundShape >= 0 && q < uRoundShare) style = uRoundShape;
     else if (uLongShape >= 0 && q > 1.0 - uLongShare) style = uLongShape;
   }
-  vStyle = style;
 
   // Per-stroke colour variation (hue, saturation, value), plus a second,
   // slightly different tint that the fragment shader streaks through the
@@ -144,22 +164,15 @@ void main() {
   float j = uColorJitter;
   vec3 hsv = vec3((rnd(i, 6u) - 0.5) * 0.9, (rnd(i, 7u) - 0.5) * 0.8, (rnd(i, 8u) - 0.5) * 0.5) * j;
   vec3 hsv2 = hsv + vec3((rnd(i, 9u) - 0.5) * 0.6, (rnd(i, 11u) - 0.5) * 0.5, (rnd(i, 12u) - 0.5) * 0.3) * j;
-  vColor = vec4(vary(col.rgb, hsv, uSaturation), alpha);
-  vTint = vary(col.rgb, hsv2, uSaturation);
-  vSeed = rnd(i, 10u);
-  vBend = 0.0;
+  vec4 color = vec4(vary(col.rgb, hsv, uSaturation), alpha);
+  vec3 tint = vary(col.rgb, hsv2, uSaturation);
   vec2 minor = vec2(-major.y, major.x);
 
   if (style == 3) {
     // Reference mode: the plain Gaussian splat, 3 sigma quad, original colour.
     float s1 = min(3.0 * sqrt(l1), 1024.0);
     float s2 = min(3.0 * sqrt(l2), 1024.0);
-    vec2 off = aCorner.x * s1 * major + aCorner.y * s2 * vec2(-major.y, major.x);
-    gl_Position = vec4(clip.xy + off * 2.0 / uViewport * clip.w, clip.z, clip.w);
-    vColor = vec4(col.rgb, col.a);
-    vTint = col.rgb;
-    vUV = aCorner * 3.0;
-    vSize = vec2(2.0 * s1, 2.0 * s2);
+    emit(clip, s1 * major, s2 * minor, col, col.rgb, 3, vec2(2.0 * s1, 2.0 * s2), 0.0);
     return;
   }
 
@@ -171,14 +184,12 @@ void main() {
     float over = 2.0 * r1 / uMaxWidth;
     if (over > 1.0) { alpha /= over * over; r1 /= over; r2 /= over; }
     if (alpha < 1.0 / 255.0) { cull(); return; }
+    float natural = r1 * r2;
     r1 = max(r1, uMinWidth);
     r2 = max(r2, uMinWidth);
-    float pad = 1.15 + uRoughness * 0.4 + 1.5 / r2;
-    vec2 off = (aCorner.x * r1 * major + aCorner.y * r2 * minor) * pad;
-    gl_Position = vec4(clip.xy + off * 2.0 / uViewport * clip.w, clip.z, clip.w);
-    vColor.a = alpha;
-    vUV = aCorner * pad;
-    vSize = vec2(2.0 * r1, 2.0 * r2);
+    if (thinned(i, natural / (r1 * r2))) { cull(); return; }
+    color.a = alpha;
+    emit(clip, r1 * major, r2 * minor, color, tint, 4, vec2(2.0 * r1, 2.0 * r2), 0.0);
     return;
   }
 
@@ -233,19 +244,84 @@ void main() {
   halfL = max(min(halfL, 0.5 * uMaxLength), halfW);
   if (style == 5) halfL = max(halfL * 1.12, halfW * 4.0);  // pencil lines overshoot a little
 
+  float natural = max(2.0 * sAcross * uThickness, 0.3) * max(2.0 * sAlong * uLength, 0.3);
+  if (thinned(i, natural / (w * 2.0 * halfL))) { cull(); return; }
+
   // Bend is relative to the stroke length, expressed in half-widths.
   float bend = clamp(uBend * (rnd(i, 5u) * 2.0 - 1.0) * 0.25 * halfL / halfW, -2.5, 2.5);
   if (style == 5) bend *= 0.3;
-  float padY = 1.0 + abs(bend) * 0.7 + uRoughness * 0.3 + 1.5 / halfW;
-  float padX = 1.0 + 1.5 / halfL;
+  color.a = alpha;
+  emit(clip, halfL * dir, halfW * perp, color, tint, style, vec2(2.0 * halfL, w), bend);
+}
+`;
 
-  vec2 offset = aCorner.x * padX * halfL * dir + aCorner.y * padY * halfW * perp;
-  gl_Position = vec4(clip.xy + offset * 2.0 / uViewport * clip.w, clip.z, clip.w);
+/**
+ * Pass 2: one quad per splat, in back-to-front order, 128 quads per instance
+ * (tiny 4-vertex instances run poorly on many GPUs). Each corner reads its
+ * splat's index from the sorted order, then the stroke packed by pass 1.
+ */
+export const projectVert = /* glsl */ `#version 300 es
+in vec2 aCorner;
+void main() { gl_Position = vec4(aCorner, 0.0, 1.0); }
+`;
 
-  vColor.a = alpha;
-  vUV = vec2(aCorner.x * padX, aCorner.y * padY);
-  vSize = vec2(2.0 * halfL, w);
+export const strokeVert = /* glsl */ `#version 300 es
+precision highp float;
+precision highp int;
+precision highp usampler2D;
+
+uniform usampler2D uStroke0;
+uniform usampler2D uStroke1;
+uniform usampler2D uOrder;
+uniform int uDrawCount;
+uniform float uRoughness;
+
+out vec4 vColor;
+out vec3 vTint;
+out vec2 vUV;
+out vec2 vSize;
+out float vSeed;
+out float vBend;
+flat out int vStyle;
+
+uint hash(uint x) {
+  x ^= x >> 16; x *= 0x7feb352du;
+  x ^= x >> 15; x *= 0x846ca68bu;
+  x ^= x >> 16;
+  return x;
+}
+
+vec4 unpack8(uint u) {
+  return vec4(float(u & 0xffu), float((u >> 8) & 0xffu), float((u >> 16) & 0xffu), float(u >> 24)) / 255.0;
+}
+
+void main() {
+  int slot = gl_InstanceID * 128 + (gl_VertexID >> 2);
+  if (slot >= uDrawCount) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; }
+  vec2 aCorner = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1)) * 2.0 - 1.0;
+  uint aIndex = texelFetch(uOrder, ivec2(slot & 4095, slot >> 12), 0).r;
+  ivec2 tc = ivec2(int(aIndex & 1023u), int(aIndex >> 10));
+  uvec4 a = texelFetch(uStroke0, tc, 0);
+  uvec4 b = texelFetch(uStroke1, tc, 0);
+  vec2 size = unpackHalf2x16(b.z);
+  if (!(size.y > 0.0)) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; }
+  int style = int(b.y >> 24);
+  float bend = uintBitsToFloat(b.w);
+  // Quad padding (room for bends, ragged edges and anti-aliasing), as in pass 1's units.
+  vec2 pad;
+  if (style == 3) pad = vec2(1.0);
+  else if (style == 4) pad = vec2(1.15 + uRoughness * 0.4 + 2.0 / size.y);
+  else if (style == 5) pad = vec2(1.0 + 3.0 / size.x, 1.0 + abs(bend) * 0.7 + uRoughness * 0.3 + 3.0 / size.y);
+  else pad = vec2(1.0 + 1.5 / size.x, 1.0 + abs(bend) * 0.7 + uRoughness * 0.45 + 1.5 / size.y);
+  vec2 centre = uintBitsToFloat(a.xy);
+  gl_Position = vec4(centre + aCorner.x * pad.x * unpackHalf2x16(a.z) + aCorner.y * pad.y * unpackHalf2x16(a.w), 0.0, 1.0);
+  vColor = unpack8(b.x);
+  vTint = unpack8(b.y).rgb;
+  vUV = style == 3 ? aCorner * 3.0 : aCorner * pad;
+  vSize = size;
+  vSeed = float(hash(aIndex ^ hash(10u * 0x9e3779b9u + 0x85ebca6bu)) & 0xffffffu) / 16777216.0;
   vBend = bend;
+  vStyle = style;
 }
 `;
 
@@ -263,6 +339,7 @@ uniform float uWash;
 uniform float uRim;
 uniform float uPencilWidth;
 uniform float uPencilColor;
+uniform sampler2D uNoise;
 
 in vec4 vColor;
 in vec3 vTint;
@@ -275,17 +352,13 @@ flat in int vStyle;
 out vec4 fragColor;
 
 float h1(float n) { return fract(sin(n * 12.9898 + 78.233) * 43758.5453); }
-float vnoise(float x) {
-  float i = floor(x);
-  float f = fract(x);
-  return mix(h1(i), h1(i + 1.0), f * f * (3.0 - 2.0 * f));
-}
-float h2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+// Value noise with smoothstep interpolation from one lookup into a 256²
+// table of random values (hardware-filtered at the smoothed coordinate).
 float n2(vec2 p) {
   vec2 i = floor(p), f = fract(p);
-  vec2 u = f * f * (3.0 - 2.0 * f);
-  return mix(mix(h2(i), h2(i + vec2(1, 0)), u.x), mix(h2(i + vec2(0, 1)), h2(i + vec2(1, 1)), u.x), u.y);
+  return texture(uNoise, (i + f * f * (3.0 - 2.0 * f) + 0.5) / 256.0).r;
 }
+float vnoise(float x) { return n2(vec2(x, 17.0)); }
 float coverage(float dPx, float soft) { return 1.0 - smoothstep(-soft - 0.5, 0.5, dPx); }
 
 // Transparent wash with a wobbly outline, pigment pooled at the edge,
@@ -294,10 +367,11 @@ vec4 watercolor() {
   vec2 p = vUV;
   float seed = vSeed * 157.0;
   float d = length(p);
+  float px = 2.0 / max(vSize.y, 1.0);
+  if (d > 1.0 + 0.39 * uRoughness + px) discard;  // outside even the most ragged edge
   vec2 dir = d > 1e-4 ? p / d : vec2(1.0, 0.0);
   float edgeR = 1.0 + uRoughness * 0.55 * (n2(dir * 1.6 + seed) - 0.5)
                     + uRoughness * 0.22 * (n2(dir * 4.5 + seed * 1.9) - 0.5);
-  float px = 2.0 / max(vSize.y, 1.0);
   float feather = px + uSoftness * 0.25;
   float inside = 1.0 - smoothstep(edgeR - feather, edgeR + px, d);
   if (inside <= 0.0) discard;
@@ -367,6 +441,11 @@ void main() {
   float v = vUV.y - vBend * (u * u - 0.3333);        // across, in half-widths
   float t = u * 0.5 + 0.5;
 
+  // Quick reject of the quad's padding before any noise: ragged edges reach
+  // at most (1 + 0.45 roughness) half-widths, anti-aliasing half a pixel.
+  if (abs(u) * lenPx > lenPx + 1.0 ||
+      (abs(v) - 1.0 - 0.45 * uRoughness) * widPx > 1.0) discard;
+
   float prof;
   if (vStyle == 0) {
     prof = sqrt(max(1.0 - pow(abs(u), 6.0), 0.0));                       // flat: square-ish ends
@@ -389,27 +468,37 @@ void main() {
   float shape = coverage(dSide, soft) * coverage(dEnd, soft * 0.5);
   if (shape <= 0.0) discard;
 
-  // Bristle streaks run along the stroke; fade them out on tiny strokes.
-  float nb = max(2.0, widPx * uBristleDensity);
-  float across = v * 0.5 * nb;
-  float br = 0.65 * vnoise(across + seed * 3.1 + u * 0.4)
-           + 0.35 * vnoise(across * 2.3 + seed * 5.7);
+  // Bristles, dry brush, relief and unmixed tint only show on strokes a few
+  // pixels wide; small strokes (most of a large scene) skip their noise.
   float bristleVis = uBristles * smoothstep(2.5, 8.0, widPx);
-  float streak = mix(1.0, smoothstep(0.1, 0.55, br), bristleVis * 0.6);
+  float dryVis = smoothstep(1.5, 5.0, widPx) * step(0.001, uDryness);
+  float streak = 1.0, paint = 1.0, shade = 1.0;
+  vec3 rgb = vColor.rgb;
+  if (bristleVis > 0.0 || dryVis > 0.0 || widPx > 2.0) {
+    // Bristle streaks run along the stroke.
+    float nb = max(2.0, widPx * uBristleDensity);
+    float across = v * 0.5 * nb;
+    float br = 0.65 * vnoise(across + seed * 3.1 + u * 0.4)
+             + 0.35 * vnoise(across * 2.3 + seed * 5.7);
+    streak = mix(1.0, smoothstep(0.1, 0.55, br), bristleVis * 0.6);
 
-  // Dry brush: paint runs out toward the end, leaving gaps between bristles.
-  float load = uDryness * (smoothstep(-0.1, 1.0, t) + 0.35 * (vnoise(u * lenPx * 0.04 + seed * 4.0) - 0.5));
-  float dryVis = smoothstep(1.5, 5.0, widPx);
-  float paint = mix(1.0, smoothstep(load - 0.12, load + 0.12, br), dryVis * step(0.001, uDryness));
+    // Dry brush: paint runs out toward the end, leaving gaps between bristles.
+    if (dryVis > 0.0) {
+      float load = uDryness * (smoothstep(-0.1, 1.0, t) + 0.35 * (vnoise(u * lenPx * 0.04 + seed * 4.0) - 0.5));
+      paint = mix(1.0, smoothstep(load - 0.12, load + 0.12, br), dryVis);
+    }
 
-  // Fake relief: bristle grooves plus a lit ridge along one edge.
-  float side = v / max(hw, 1e-3);
-  float ridge = 0.2 * smoothstep(0.45, 1.0, abs(side)) * (side > 0.0 ? 1.0 : -0.7);
-  float shade = 1.0 + uImpasto * ((br - 0.5) * 0.4 * bristleVis + ridge * smoothstep(3.0, 8.0, widPx));
+    // Fake relief: bristle grooves plus a lit ridge along one edge.
+    float side = v / max(hw, 1e-3);
+    float ridge = 0.2 * smoothstep(0.45, 1.0, abs(side)) * (side > 0.0 ? 1.0 : -0.7);
+    shade = 1.0 + uImpasto * ((br - 0.5) * 0.4 * bristleVis + ridge * smoothstep(3.0, 8.0, widPx));
 
-  // Unmixed paint: streaks of the stroke's second tint run along the bristles.
-  float mixN = vnoise(across * 0.6 + seed * 9.1 + u * 0.8);
-  vec3 rgb = mix(vColor.rgb, vTint, smoothstep(0.35, 0.75, mixN) * smoothstep(2.0, 6.0, widPx));
+    // Unmixed paint: streaks of the stroke's second tint run along the bristles.
+    if (widPx > 2.0) {
+      float mixN = vnoise(across * 0.6 + seed * 9.1 + u * 0.8);
+      rgb = mix(vColor.rgb, vTint, smoothstep(0.35, 0.75, mixN) * smoothstep(2.0, 6.0, widPx));
+    }
+  }
 
   float alpha = vColor.a * shape * streak * paint;
   if (alpha < 1.0 / 255.0) discard;

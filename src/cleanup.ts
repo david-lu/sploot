@@ -11,8 +11,9 @@ import type { SplatData } from './types';
  *   background far better than the solid splats around them. 3DGS leaves
  *   these along silhouettes (sky seen past a roof edge from a training
  *   camera); painted as strokes they smear sky over the foreground.
- * - **floater**: faint splats with almost no solid neighbours, i.e. hanging
- *   in empty space (a grid-based radius-outlier test).
+ * - **floater**: splats in small pieces of the scene that float free of the
+ *   main body (connected components of an opacity occupancy grid), whether
+ *   faint or opaque, single or in clumps.
  *
  * Background, bleed and floater splats can then be drawn in a back layer, so
  * the foreground always paints over them, or dropped.
@@ -28,6 +29,11 @@ export interface CleanupOptions {
   bleedMode: 'background' | 'remove';
   /** What to do with floaters. */
   floaters: 'keep' | 'background' | 'remove';
+  /**
+   * Connected pieces of the scene lighter (in total opacity) than this
+   * fraction of the largest piece count as floaters.
+   */
+  floaterSize: number;
 }
 
 export const defaultCleanup: CleanupOptions = {
@@ -35,14 +41,19 @@ export const defaultCleanup: CleanupOptions = {
   background: true,
   bleed: 0.5,
   bleedMode: 'background',
-  floaters: 'background',
+  floaters: 'remove',
+  floaterSize: 0.01,
 };
 
 export interface CleanupStats {
   input: number;
+  /** Splats dropped in total (faint ones, plus floaters / bleed when set to 'remove'). */
   removed: number;
+  /** Splats in the far background shell. */
   background: number;
+  /** Sky-bleed splats found (dropped or pushed behind, per `bleedMode`). */
   bleed: number;
+  /** Floaters found (dropped or pushed behind, per `floaters`). */
   floaters: number;
   /** Radius (from `center`) beyond which splats are background. */
   coreRadius: number;
@@ -162,40 +173,100 @@ function classify(
     const iz = Math.floor((z - center[2]) / cell) + (G >> 1);
     return (ix * G + iy) * G + iz;
   };
-  const cells = new Map<number, Float64Array>(); // [count, solidW, r, g, b]
+  const cells = new Map<number, Float64Array>(); // [count, solidW, r, g, b, mass, id]
+  const cellOf = new Int32Array(count).fill(-1);
+  const cellList: Float64Array[] = [];
+  const cellKeys: number[] = [];
   for (let i = 0; i < count; i++) {
     if (labels[i] !== FG) continue;
     const key = keyOf(positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]);
     let c = cells.get(key);
-    if (!c) cells.set(key, (c = new Float64Array(5)));
+    if (!c) {
+      cells.set(key, (c = new Float64Array(7)));
+      c[6] = cellList.length;
+      cellList.push(c);
+      cellKeys.push(key);
+    }
+    cellOf[i] = c[6];
     c[0]++;
     const a = alpha(i);
+    c[5] += a;
     if (a >= SOLID) {
       c[1] += a;
       c[2] += a * colors[i * 4]; c[3] += a * colors[i * 4 + 1]; c[4] += a * colors[i * 4 + 2];
     }
   }
 
+  // Floaters, via connected components of the occupancy grid (the idea behind
+  // splat-transform's --filter-cluster): cells holding at least OCC opacity
+  // are "occupied"; 26-connected occupied cells form pieces; pieces much
+  // lighter than the largest one are floaters. A splat is kept if its cell,
+  // or a neighbouring cell, belongs to a kept piece. This catches clumps of
+  // floaters (which support each other) and opaque floaters too.
   const floatersOn = opts.floaters !== 'keep';
+  const nc = cellList.length;
+  const keptCell = new Uint8Array(nc);
+  if (floatersOn && nc) {
+    const OCC = 0.5;
+    const comp = new Int32Array(nc).fill(-1);
+    const compMass: number[] = [];
+    const queue = new Int32Array(nc);
+    const offs: number[] = [];
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+      if (dx || dy || dz) offs.push((dx * G + dy) * G + dz);
+    }
+    for (let c = 0; c < nc; c++) {
+      if (comp[c] >= 0 || cellList[c][5] < OCC) continue;
+      const id = compMass.length;
+      let head = 0, tail = 0, mass = 0;
+      queue[tail++] = c;
+      comp[c] = id;
+      while (head < tail) {
+        const cc = queue[head++];
+        mass += cellList[cc][5];
+        const k = cellKeys[cc];
+        for (const o of offs) {
+          const nb = cells.get(k + o);
+          if (!nb) continue;
+          const nj = nb[6];
+          if (comp[nj] < 0 && nb[5] >= OCC) { comp[nj] = id; queue[tail++] = nj; }
+        }
+      }
+      compMass.push(mass);
+    }
+    let largest = 0;
+    for (const m of compMass) if (m > largest) largest = m;
+    const keepComp = compMass.map((m) => m >= largest * opts.floaterSize);
+    for (let c = 0; c < nc; c++) {
+      if (comp[c] >= 0 && keepComp[comp[c]]) { keptCell[c] = 1; continue; }
+      // Dilate by one cell so splats on the edge of a kept piece stay.
+      const k = cellKeys[c];
+      for (const o of offs) {
+        const nb = cells.get(k + o);
+        if (nb && comp[nb[6]] >= 0 && keepComp[comp[nb[6]]]) { keptCell[c] = 2; break; }
+      }
+    }
+    for (let i = 0; i < count; i++) {
+      if (labels[i] !== FG || keptCell[cellOf[i]]) continue;
+      labels[i] = opts.floaters === 'remove' ? 0 : BG;
+      nFloat++;
+      if (!labels[i]) removed++;
+    }
+  }
+
   const bleedOn = opts.bleed > 0 && ns >= K;
   for (let i = 0; i < count; i++) {
     if (labels[i] !== FG) continue;
     const a = alpha(i);
     if (a >= SOLID) continue;
+    if (!bleedOn) continue;
     const x = positions[i * 3], y = positions[i * 3 + 1], z = positions[i * 3 + 2];
-    let n = 0, w = 0, r = 0, g = 0, b = 0;
+    let w = 0, r = 0, g = 0, b = 0;
     for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
       const c = cells.get(keyOf(x + dx * cell, y + dy * cell, z + dz * cell));
       if (!c) continue;
-      n += c[0]; w += c[1]; r += c[2]; g += c[3]; b += c[4];
+      w += c[1]; r += c[2]; g += c[3]; b += c[4];
     }
-    // Floater: hanging in (nearly) empty space with nothing solid nearby.
-    if (floatersOn && w < 0.5 && n < 8) {
-      labels[i] = opts.floaters === 'remove' ? 0 : BG;
-      if (labels[i]) nFloat++; else removed++;
-      continue;
-    }
-    if (!bleedOn) continue;
     const cr = colors[i * 4] / 255, cg = colors[i * 4 + 1] / 255, cb = colors[i * 4 + 2] / 255;
     let dBg = Infinity;
     for (let k = 0; k < K; k++) {
@@ -211,7 +282,8 @@ function classify(
     const s = opts.bleed;
     if (dBg < 0.04 + 0.1 * s && dLocal > 0.3 - 0.15 * s && lumDiff > 0.15 - 0.1 * s) {
       labels[i] = opts.bleedMode === 'remove' ? 0 : BG;
-      if (labels[i]) nBleed++; else removed++;
+      nBleed++;
+      if (!labels[i]) removed++;
     }
   }
 

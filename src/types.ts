@@ -53,6 +53,14 @@ export interface BrushSettings {
   /** Clamp on final stroke width, px. */
   minWidth: number;
   maxWidth: number;
+  /**
+   * Thins out splats smaller than the smallest stroke, 0 (off) to 1.
+   * Such a splat still becomes a minimum-size stroke that paints far more
+   * area than the splat itself; large scenes are mostly these. Each is kept
+   * at random so that they paint about 1 / thinning times the splats' own
+   * area (0.5: twice). Faster, with little visible change.
+   */
+  thinning: number;
 
   /** Multiplier on the splat's projected length. */
   length: number;
@@ -112,6 +120,7 @@ export const defaultBrush: BrushSettings = {
   thicknessJitter: 0.35,
   minWidth: 1.5,
   maxWidth: 120,
+  thinning: 0.5,
   length: 1.1,
   minAspect: 2.5,
   maxLength: 400,

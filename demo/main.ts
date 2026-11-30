@@ -64,7 +64,7 @@ async function load(src: string | File, camera?: Parameters<SplootViewer['contro
 
 let cleanupOn = true;
 let bleed = 0.5;
-let floaters: 'keep' | 'background' | 'remove' = 'background';
+let floaters: 'keep' | 'background' | 'remove' = 'remove';
 const cleanupOpts = () => (cleanupOn ? { bleed, floaters } : false);
 let simplifyAmount = Number(params.get('simplify') ?? 0);
 let colorTolerance = 0.15;
@@ -75,7 +75,7 @@ function cleanupSummary() {
   const m = viewer.simplifyStats;
   const merged = m ? ` · merged ${m.input.toLocaleString()} → ${m.output.toLocaleString()} splats in ${m.ms} ms` : '';
   if (!s) return ' · cleanup off' + merged;
-  return merged + ` · cleanup: ${s.removed.toLocaleString()} dropped, ${(s.background + s.bleed + s.floaters).toLocaleString()} pushed behind (${s.bleed.toLocaleString()} bleed, ${s.floaters.toLocaleString()} floaters) in ${s.ms} ms`;
+  return merged + ` · cleanup in ${s.ms} ms: ${s.removed.toLocaleString()} dropped, ${s.floaters.toLocaleString()} floaters (${floaters}), ${s.bleed.toLocaleString()} sky bleed, ${s.background.toLocaleString()} background`;
 }
 
 async function resimplify() {
@@ -124,6 +124,7 @@ const groups: { title: string; sliders: Slider[] }[] = [
       { key: 'thicknessJitter', label: 'Variation', min: 0, max: 2, step: 0.05 },
       { key: 'minWidth', label: 'Min width px', min: 0.5, max: 20, step: 0.5 },
       { key: 'maxWidth', label: 'Max width px', min: 2, max: 300, step: 1 },
+      { key: 'thinning', label: 'Thin tiny strokes', min: 0, max: 1, step: 0.05 },
     ],
   },
   {
@@ -242,7 +243,7 @@ function build() {
   const bleedIn = el('input', { type: 'range', min: '0', max: '1', step: '0.05', value: String(bleed) });
   bleedIn.onchange = () => { bleed = Number(bleedIn.value); recleanup(); };
   const floatSel = el('select');
-  for (const f of ['background', 'remove', 'keep']) floatSel.append(el('option', { value: f, textContent: f === 'background' ? 'push behind' : f }));
+  for (const f of ['remove', 'background', 'keep']) floatSel.append(el('option', { value: f, textContent: f === 'background' ? 'push behind' : f }));
   floatSel.onchange = () => { floaters = floatSel.value as typeof floaters; recleanup(); };
   const simp = el('input', { type: 'range', min: '0', max: '1', step: '0.05', value: String(simplifyAmount) });
   const simpOut = el('output', { textContent: simplifyAmount.toFixed(2) });

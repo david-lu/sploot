@@ -43,17 +43,25 @@ function workerMain() {
     }
     const range = max - min || 1;
     counts.fill(0);
+    let drawn = count;
     if (back) {
       // Two bands: back-layer splats first, then everything else, each far to
-      // near. Back-layer splats nearer than the front of the scene's core
-      // (camera outside the scene) stay in the normal band.
+      // near. When the camera is outside the scene's core, back-layer splats
+      // between it and the core (the near side of a sky dome) are cut away,
+      // like the open front of a dollhouse. Key 65536 = not drawn.
       const coreNear = ax * center[0] + ay * center[1] + az * center[2] + aw - coreRadius;
       const scale = 32767 / range;
       for (let i = 0; i < count; i++) {
-        const q = 32767 - ((((depth[i] - min) * scale) | 0) & 0x7fff);
-        const k = back[i] && depth[i] > coreNear ? q : 32768 + q;
+        let k: number;
+        if (back[i] && depth[i] < coreNear) {
+          k = 65536;
+          drawn--;
+        } else {
+          const q = 32767 - ((((depth[i] - min) * scale) | 0) & 0x7fff);
+          k = back[i] ? q : 32768 + q;
+          counts[k]++;
+        }
         depthKeys[i] = k;
-        counts[k]++;
       }
     } else {
       const scale = 65535 / range;
@@ -66,8 +74,8 @@ function workerMain() {
     }
     starts[0] = 0;
     for (let i = 1; i < 65536; i++) starts[i] = starts[i - 1] + counts[i - 1];
-    const indices = new Uint32Array(count);
-    for (let i = 0; i < count; i++) indices[starts[depthKeys[i]]++] = i;
+    const indices = new Uint32Array(drawn);
+    for (let i = 0; i < count; i++) if (depthKeys[i] < 65536) indices[starts[depthKeys[i]]++] = i;
     ctx.postMessage({ type: 'sorted', indices, id: msg.id }, [indices.buffer]);
   };
 }

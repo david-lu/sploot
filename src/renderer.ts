@@ -1,7 +1,8 @@
 import { COV_SCALE, type PackedSplats } from './pack';
-import { paperFrag, paperVert, strokeFrag, strokeVert } from './shaders';
+import { paperFrag, paperVert, projectFrag, projectVert, strokeFrag, strokeVert } from './shaders';
 import type { BrushSettings } from './types';
 
+const QUADS_PER_INSTANCE = 128;
 const SHAPES: Record<string, number> = { flat: 0, round: 1, comet: 2, splat: 3, watercolor: 4, pencil: 5 };
 
 function compile(gl: WebGL2RenderingContext, type: number, src: string) {
@@ -46,15 +47,33 @@ export interface FrameParams {
   pxScale: number;
   background: [number, number, number];
   grain: number;
+  /**
+   * Render at this fraction of width × height into an offscreen buffer and
+   * scale it up to the canvas (default 1). Brush sizes scale with it, so
+   * the picture keeps its look, only softer. Used while the camera moves.
+   */
+  resolution?: number;
 }
 
 export class StrokeRenderer {
   readonly gl: WebGL2RenderingContext;
+  private project: ReturnType<typeof link>;
   private stroke: ReturnType<typeof link>;
   private paper: ReturnType<typeof link>;
+  /** Pass 1 output: each splat's stroke in screen space, 1024 splats per row. */
+  private strokeTex: [WebGLTexture, WebGLTexture];
+  private fbo: WebGLFramebuffer;
+  private rows = 0;
+  /** 256² random values for the fragment shader's noise. */
+  private noise: WebGLTexture;
+  /** Low-resolution target for `FrameParams.resolution` < 1. */
+  private low: { fbo: WebGLFramebuffer; tex: WebGLTexture; w: number; h: number } | null = null;
   private vao: WebGLVertexArrayObject;
   private paperVao: WebGLVertexArrayObject;
-  private indexBuffer: WebGLBuffer;
+  /** Sorted splat order, 4096 per row (read by the stroke vertex shader). */
+  private order: WebGLTexture;
+  private orderRows = 0;
+  private quadIndices: WebGLBuffer;
   private texture: WebGLTexture;
   private count = 0;
   private drawCount = 0;
@@ -63,6 +82,7 @@ export class StrokeRenderer {
     const gl = canvas.getContext('webgl2', { antialias: false, premultipliedAlpha: true, alpha: true });
     if (!gl) throw new Error('sploot: WebGL2 is not available');
     this.gl = gl;
+    this.project = link(gl, projectVert, projectFrag);
     this.stroke = link(gl, strokeVert, strokeFrag);
     this.paper = link(gl, paperVert, paperFrag);
 
@@ -71,16 +91,14 @@ export class StrokeRenderer {
     gl.bindBuffer(gl.ARRAY_BUFFER, quad);
     gl.bufferData(gl.ARRAY_BUFFER, corners, gl.STATIC_DRAW);
 
+    // Strokes: 128 quads per instance, corners from gl_VertexID.
     this.vao = gl.createVertexArray()!;
     gl.bindVertexArray(this.vao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, quad);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-    this.indexBuffer = gl.createBuffer()!;
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.indexBuffer);
-    gl.enableVertexAttribArray(1);
-    gl.vertexAttribIPointer(1, 1, gl.UNSIGNED_INT, 0, 0);
-    gl.vertexAttribDivisor(1, 1);
+    const tri = new Uint16Array(QUADS_PER_INSTANCE * 6);
+    for (let q = 0; q < QUADS_PER_INSTANCE; q++) tri.set([0, 1, 2, 2, 1, 3].map((c) => q * 4 + c), q * 6);
+    this.quadIndices = gl.createBuffer()!;
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.quadIndices);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, tri, gl.STATIC_DRAW);
 
     this.paperVao = gl.createVertexArray()!;
     gl.bindVertexArray(this.paperVao);
@@ -89,12 +107,35 @@ export class StrokeRenderer {
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
     gl.bindVertexArray(null);
 
-    this.texture = gl.createTexture()!;
-    gl.bindTexture(gl.TEXTURE_2D, this.texture);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const tex = () => {
+      const t = gl.createTexture()!;
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      return t;
+    };
+    this.texture = tex();
+    this.order = tex();
+    this.strokeTex = [tex(), tex()];
+    this.fbo = gl.createFramebuffer()!;
+
+    const values = new Uint8Array(256 * 256);
+    let x = 0x9e3779b9;
+    for (let i = 0; i < values.length; i++) {
+      x ^= x << 13; x ^= x >>> 17; x ^= x << 5;
+      values[i] = x >>> 24;
+    }
+    this.noise = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, this.noise);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, 256, 256, 0, gl.RED, gl.UNSIGNED_BYTE, values);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
   }
 
   setSplats(packed: PackedSplats, count: number) {
@@ -103,6 +144,20 @@ export class StrokeRenderer {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32UI, packed.width, packed.height, 0,
       gl.RGBA_INTEGER, gl.UNSIGNED_INT, packed.data);
     this.count = count;
+    const rows = Math.max(1, Math.ceil(count / 1024));
+    if (rows !== this.rows) {
+      this.rows = rows;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
+      this.strokeTex.forEach((t, k) => {
+        gl.bindTexture(gl.TEXTURE_2D, t);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32UI, 1024, rows, 0, gl.RGBA_INTEGER, gl.UNSIGNED_INT, null);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + k, gl.TEXTURE_2D, t, 0);
+      });
+      gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+      const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      if (status !== gl.FRAMEBUFFER_COMPLETE) throw new Error(`sploot: stroke buffer incomplete (${status})`);
+    }
     const identity = new Uint32Array(count);
     for (let i = 0; i < count; i++) identity[i] = i;
     this.setOrder(identity);
@@ -110,19 +165,64 @@ export class StrokeRenderer {
 
   setOrder(indices: Uint32Array) {
     const gl = this.gl;
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.indexBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, indices, gl.DYNAMIC_DRAW);
-    this.drawCount = Math.min(indices.length, this.count);
+    const n = Math.min(indices.length, this.count);
+    const rows = Math.max(1, Math.ceil(this.count / 4096));
+    gl.bindTexture(gl.TEXTURE_2D, this.order);
+    if (rows !== this.orderRows) {
+      this.orderRows = rows;
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32UI, 4096, rows, 0, gl.RED_INTEGER, gl.UNSIGNED_INT, null);
+    }
+    const full = Math.floor(n / 4096);
+    if (full) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 4096, full, gl.RED_INTEGER, gl.UNSIGNED_INT, indices, 0);
+    const rest = n - full * 4096;
+    if (rest) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, full, rest, 1, gl.RED_INTEGER, gl.UNSIGNED_INT, indices, full * 4096);
+    this.drawCount = n;
   }
 
-  render(f: FrameParams) {
+  render(frame: FrameParams) {
     const gl = this.gl;
-    gl.viewport(0, 0, f.width, f.height);
+    const k = Math.min(Math.max(frame.resolution ?? 1, 0.1), 1);
+    const target = k < 1 ? this.lowTarget(Math.round(frame.width * k), Math.round(frame.height * k)) : null;
+    const f = target ? { ...frame, width: target.w, height: target.h, pxScale: frame.pxScale * (target.w / frame.width) } : frame;
+    this.draw(f, target?.fbo ?? null);
+    if (target) {
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, target.fbo);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+      gl.blitFramebuffer(0, 0, target.w, target.h, 0, 0, frame.width, frame.height, gl.COLOR_BUFFER_BIT, gl.LINEAR);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    }
+  }
+
+  private lowTarget(w: number, h: number) {
+    const gl = this.gl;
+    w = Math.max(w, 1);
+    h = Math.max(h, 1);
+    if (this.low && this.low.w === w && this.low.h === h) return this.low;
+    const low = this.low ?? { fbo: gl.createFramebuffer()!, tex: gl.createTexture()!, w, h };
+    low.w = w;
+    low.h = h;
+    gl.bindTexture(gl.TEXTURE_2D, low.tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, low.fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, low.tex, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    this.low = low;
+    return low;
+  }
+
+  private draw(f: FrameParams, fbo: WebGLFramebuffer | null) {
+    const gl = this.gl;
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.CULL_FACE);
+    gl.disable(gl.BLEND);
+
+    if (this.drawCount) this.projectStrokes(f);
 
     // Paper.
-    gl.disable(gl.BLEND);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.viewport(0, 0, f.width, f.height);
     gl.useProgram(this.paper.program);
     gl.uniform3fv(this.paper.u.uColor, f.background);
     gl.uniform1f(this.paper.u.uGrain, f.grain);
@@ -140,8 +240,49 @@ export class StrokeRenderer {
     const s = f.pxScale;
     gl.useProgram(program);
     gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.strokeTex[0]);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.strokeTex[1]);
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, this.noise);
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, this.order);
+    gl.uniform1i(u.uStroke0, 0);
+    gl.uniform1i(u.uStroke1, 1);
+    gl.uniform1i(u.uNoise, 2);
+    gl.uniform1i(u.uOrder, 3);
+    gl.uniform1i(u.uDrawCount, this.drawCount);
+    gl.uniform1f(u.uRoughness, b.roughness);
+    gl.uniform1f(u.uPencilWidth, Math.max(b.pencilWidth, 0.3) * s);
+    gl.uniform1f(u.uPencilColor, b.pencilColor);
+    gl.uniform1f(u.uWash, b.wash);
+    gl.uniform1f(u.uRim, b.rim);
+    gl.uniform1f(u.uBristles, b.bristles);
+    gl.uniform1f(u.uBristleDensity, b.bristleDensity);
+    gl.uniform1f(u.uDryness, b.dryness);
+    gl.uniform1f(u.uImpasto, b.impasto);
+    gl.uniform1f(u.uSoftness, b.softness);
+
+    gl.bindVertexArray(this.vao);
+    gl.drawElementsInstanced(gl.TRIANGLES, QUADS_PER_INSTANCE * 6, gl.UNSIGNED_SHORT, 0,
+      Math.ceil(this.drawCount / QUADS_PER_INSTANCE));
+    gl.bindVertexArray(null);
+    gl.activeTexture(gl.TEXTURE0);
+  }
+
+  /** Pass 1: project every splat once and work out its stroke (see projectFrag). */
+  private projectStrokes(f: FrameParams) {
+    const gl = this.gl;
+    const { u, program } = this.project;
+    const b = f.brush;
+    const s = f.pxScale;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
+    gl.viewport(0, 0, 1024, this.rows);
+    gl.useProgram(program);
+    gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.texture);
     gl.uniform1i(u.uSplats, 0);
+    gl.uniform1i(u.uCount, this.count);
     gl.uniformMatrix4fv(u.uView, false, f.view);
     gl.uniformMatrix4fv(u.uProj, false, f.proj);
     gl.uniform2f(u.uFocal, (f.proj[0] * f.width) / 2, (f.proj[5] * f.height) / 2);
@@ -175,24 +316,26 @@ export class StrokeRenderer {
     gl.uniform1f(u.uRoundShare, b.roundShare);
     gl.uniform1f(u.uLongShare, b.longShare);
     gl.uniform1f(u.uPencilWidth, Math.max(b.pencilWidth, 0.3) * s);
-    gl.uniform1f(u.uPencilColor, b.pencilColor);
-    gl.uniform1f(u.uWash, b.wash);
-    gl.uniform1f(u.uRim, b.rim);
-    gl.uniform1f(u.uBristles, b.bristles);
-    gl.uniform1f(u.uBristleDensity, b.bristleDensity);
-    gl.uniform1f(u.uDryness, b.dryness);
-    gl.uniform1f(u.uImpasto, b.impasto);
-    gl.uniform1f(u.uSoftness, b.softness);
+    gl.uniform1f(u.uThin, Math.min(Math.max(b.thinning ?? 0, 0), 1));
 
-    gl.bindVertexArray(this.vao);
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.drawCount);
-    gl.bindVertexArray(null);
+    gl.bindVertexArray(this.paperVao);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
   dispose() {
     const gl = this.gl;
     gl.deleteTexture(this.texture);
-    gl.deleteBuffer(this.indexBuffer);
+    this.strokeTex.forEach((t) => gl.deleteTexture(t));
+    gl.deleteTexture(this.noise);
+    gl.deleteFramebuffer(this.fbo);
+    if (this.low) {
+      gl.deleteFramebuffer(this.low.fbo);
+      gl.deleteTexture(this.low.tex);
+    }
+    gl.deleteProgram(this.project.program);
+    gl.deleteBuffer(this.quadIndices);
+    gl.deleteTexture(this.order);
     gl.deleteVertexArray(this.vao);
     gl.deleteVertexArray(this.paperVao);
     gl.deleteProgram(this.stroke.program);
