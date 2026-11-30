@@ -23,8 +23,6 @@ export interface ViewerOptions {
   fov?: number;
   /** World up axis. Scenes from the reference 3DGS trainer are usually [0, -1, 0]. */
   up?: Vec3;
-  /** Radians per second of idle auto-rotation. */
-  autoRotate?: number;
   /** Render resolution multiplier (default: devicePixelRatio, max 2). */
   pixelRatio?: number;
 }
@@ -79,7 +77,6 @@ export class SplootViewer {
   private resizeObserver: ResizeObserver;
   private raf = 0;
   private dirty = true;
-  private lastTime = 0;
   private lastSortView: Float32Array | null = null;
   private pixelRatio: number | undefined;
   private disposed = false;
@@ -108,7 +105,6 @@ export class SplootViewer {
     this.controls = new OrbitControls(this.canvas);
     if (opts.fov) this.controls.fov = (opts.fov * Math.PI) / 180;
     if (opts.up) this.controls.up = opts.up;
-    this.controls.autoRotate = opts.autoRotate ?? 0;
     this.controls.onChange = () => (this.dirty = true);
 
     this.resizeObserver = new ResizeObserver(() => this.resize());
@@ -263,12 +259,9 @@ export class SplootViewer {
     }
   }
 
-  private frame = (t: number) => {
+  private frame = () => {
     if (this.disposed) return;
     this.raf = requestAnimationFrame(this.frame);
-    const dt = this.lastTime ? Math.min((t - this.lastTime) / 1000, 0.1) : 0;
-    this.lastTime = t;
-    if (this.controls.update(dt)) this.dirty = true;
     if (!this.dirty) return;
     this.dirty = false;
 

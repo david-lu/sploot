@@ -252,12 +252,9 @@ function build() {
   const tolOut = el('output', { textContent: colorTolerance.toFixed(2) });
   tol.oninput = () => (tolOut.textContent = Number(tol.value).toFixed(2));
   tol.onchange = () => { colorTolerance = Number(tol.value); resimplify(); };
-  const spin = el('input', { type: 'range', min: '-0.6', max: '0.6', step: '0.01', value: '0' });
-  spin.oninput = () => (viewer.controls.autoRotate = Number(spin.value));
   scene.append(
     el('div', { className: 'row wide' }, el('label', { textContent: 'Paper' }), bg),
     el('div', { className: 'row wide' }, el('label', { textContent: 'Paper grain' }), grain),
-    el('div', { className: 'row wide' }, el('label', { textContent: 'Auto-rotate' }), spin),
     el('div', { className: 'row', title: 'Merge nearby, similar splats into fewer, bigger ones' }, el('label', { textContent: 'Simplify' }), simp, simpOut),
     el('div', { className: 'row', title: 'How different in colour splats may be and still merge' }, el('label', { textContent: 'Merge colour tol.' }), tol, tolOut),
     el('div', { className: 'row wide' }, el('label', { textContent: 'Cleanup', title: 'Draw sky/background, bleed and floaters behind the foreground' }), clean),

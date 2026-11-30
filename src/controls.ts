@@ -19,8 +19,6 @@ export class OrbitControls {
   fov = (50 * Math.PI) / 180;
   near = 0.01;
   far = 1000;
-  /** Radians per second; 0 disables. */
-  autoRotate = 0;
   rotateSpeed = 0.006;
   enabled = true;
   onChange: () => void = () => {};
@@ -83,13 +81,6 @@ export class OrbitControls {
     if (s.pitch !== undefined) this.pitch = clampPitch(s.pitch);
     this.updateClip();
     this.onChange();
-  }
-
-  /** Advance auto-rotation; returns true if the camera moved. */
-  update(dt: number): boolean {
-    if (!this.autoRotate || this.pointers.size) return false;
-    this.yaw += this.autoRotate * dt;
-    return true;
   }
 
   private updateClip() {

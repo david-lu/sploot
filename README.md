@@ -50,7 +50,6 @@ await viewer.load('scene.ply', { up: [0, -1, 0] });  // .ply, .splat, File, Blob
 
 viewer.setBrush({ brushSizes: [2, 6, 18], thicknessJitter: 0.5 });
 viewer.setBrush('hatching');                        // switch preset
-viewer.controls.autoRotate = 0.2;                   // rad/s
 ```
 
 Render your own splats with `viewer.setSplats(data)`, where `data` is a `SplatData`:
