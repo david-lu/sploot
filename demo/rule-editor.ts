@@ -93,7 +93,9 @@ export function ruleEditor(viewer: SplootViewer) {
 
   function render() {
     const rules = viewer.brush.rules;
-    const setRule = (k: number, r: BrushRule) => set(rules.map((x, j) => (j === k ? r : x)));
+    // Changes start from the rules as they are now, not as they were when the
+    // cards were drawn: brush settings change them without redrawing.
+    const setRule = (k: number, f: (r: BrushRule) => BrushRule) => set(viewer.brush.rules.map((x, j) => (j === k ? f(x) : x)));
     const groups = rules.reduce((n, r) => n + conditionGroups(r).length, 0);
     const full = groups >= MAX_RULE_GROUPS;
     list.replaceChildren(...rules.map((r, k) => card(r, k)));
@@ -110,17 +112,17 @@ export function ruleEditor(viewer: SplootViewer) {
         title: 'Drag to reorder (or focus and use ↑ ↓)', ariaLabel: `Rule ${k + 1}: drag or use the arrow keys to move it`,
       });
       handle.append(el('span', { className: 'n', textContent: String(k + 1) }), el('span', { className: 'grip', textContent: '⠿' }));
-      const picker = brushPicker(r.brush, (brush) => setRule(k, { ...r, brush, tip: forBrush(brush, r.tip) }));
+      const picker = brushPicker(r.brush, (brush) => setRule(k, (r) => ({ ...r, brush, tip: forBrush(brush, r.tip) })));
       const share = el('span', { className: 'rule-share', title: 'Share of splats this rule paints (rules above it take theirs first)' });
       share.dataset.rule = String(k);
       const del = el('button', { type: 'button', className: 'icon-button', textContent: '×', title: 'Remove this rule' });
-      del.onclick = () => set(rules.filter((_, j) => j !== k), rules.map((_, j) => j).filter((j) => j !== k));
+      del.onclick = () => set(viewer.brush.rules.filter((_, j) => j !== k), rules.map((_, j) => j).filter((j) => j !== k));
 
       const conds = when.map((c, ci) => {
         const change = (next: BrushCondition | null) => {
           let w = next ? when.map((x, j) => (j === ci ? next : x)) : when.filter((_, j) => j !== ci);
           if (w[0]?.or) w = [{ ...w[0], or: undefined }, ...w.slice(1)];
-          setRule(k, { ...r, when: w });
+          setRule(k, (r) => ({ ...r, when: w }));
         };
         let join: HTMLElement;
         if (ci === 0) {
@@ -151,7 +153,7 @@ export function ruleEditor(viewer: SplootViewer) {
         return el('div', { className: `cond${c.or ? ' or' : ''}` }, join, on, op, value, x);
       });
       const addAnd = el('button', { type: 'button', className: 'small-button', textContent: '+ condition', title: 'Joined by "and"; click the chip between two conditions for "or"' });
-      addAnd.onclick = () => setRule(k, { ...r, when: [...when, { ...(when[when.length - 1] ?? DEFAULT_CONDITION), or: undefined }] });
+      addAnd.onclick = () => setRule(k, (r) => ({ ...r, when: [...when, { ...(when[when.length - 1] ?? DEFAULT_CONDITION), or: undefined }] }));
 
       const node = el('div', { className: 'rule' },
         el('div', { className: 'rule-head' }, handle, picker.el, share, del),

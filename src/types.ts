@@ -348,14 +348,20 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
   },
   dryBrush: { ...single, shape: 'dry', tip: { width: 1.3 } },
   /** Flat cut-out shapes, solid; faint splats as halftone. */
-  /** Cut-outs: circles, clusters of them for the roundest splats, soft blobs for faint ones. */
-  graphic: allTips({ sizeJitter: 0.2, angleJitter: 4, colorJitter: 0.1, opacityGamma: 1, pattern: 'dots' }, {
-    shape: 'circle',
+  /**
+   * Cut-outs: thin squares, all upright on screen and solid; dotted blobs
+   * for the faintest splats; squares with fine lines for the roundest.
+   */
+  graphic: {
+    shape: 'square',
+    tip: { width: 0.35, length: 0.5, angle: 90, angleLock: 1, sizeJitter: 0, angleJitter: 0, colorJitter: 0, sampleColor: 0.82, opacityGamma: 1 },
     rules: [
-      { brush: 'blob', when: [{ on: 'opacity', op: '<', value: 0.25 }] },
-      { brush: 'cluster', when: [{ on: 'rank', op: '<', value: 0.3 }] },
+      { brush: 'blob', when: [{ on: 'opacity', op: '<', value: 0.1 }],
+        tip: { sizeJitter: 0.2, angleJitter: 4, colorJitter: 0.1, opacityGamma: 1, pattern: 'dots' } },
+      { brush: 'square', when: [{ on: 'rank', op: '<', value: 0.4 }],
+        tip: { sizeJitter: 0.2, angleJitter: 4, colorJitter: 0.1, opacityGamma: 1, pattern: 'lines', patternMode: 'and', patternScale: 0.06 } },
     ],
-  }),
+  },
   /** Graphic as square cut-outs, laid straight along their splats, with line halftone: like cut screentone. */
   graphicHatch: { ...single, shape: 'square', tip: { sizeJitter: 0.2, angleJitter: 0, colorJitter: 0.1, opacityGamma: 1, pattern: 'lines' } },
   marker: {

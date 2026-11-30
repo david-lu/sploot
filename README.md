@@ -97,7 +97,7 @@ interface SplatData {
 | `minAspect` | Strokes are at least this many times longer than wide (procedural brushes only) |
 | `maxLength` | Clamp on stroke length, CSS px |
 
-Presets (`brushPresets`): `mixed` (default: oil + dab + dry, watercolour for faint splats), `oil`, `splatter`, `classic` (procedural oil + watercolour + pencil), `watercolor`, `pencil` (lines for long splats, crosshatching for round ones, scratches between), `sketchbook`, `impressionist` (small pointillist dabs), `ink`, `dryBrush`, `graphic` (circles, clusters for the roundest splats, blobs for faint ones), `graphicHatch` (squares with a line halftone), `marker`, `hatching`.
+Presets (`brushPresets`): `mixed` (default: oil + dab + dry, watercolour for faint splats), `oil`, `splatter`, `classic` (procedural oil + watercolour + pencil), `watercolor`, `pencil` (lines for long splats, crosshatching for round ones, scratches between), `sketchbook`, `impressionist` (small pointillist dabs), `ink`, `dryBrush`, `graphic` (thin upright squares; dotted blobs for the faintest splats, finely lined squares for the roundest), `graphicHatch` (squares with a line halftone), `marker`, `hatching`.
 
 ### Lower-level pieces
 
