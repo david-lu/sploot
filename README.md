@@ -118,29 +118,38 @@ Presets (`brushPresets`): `mixed` (default: oil + dab + dry, watercolour for fai
 
 `StrokeRenderer` (WebGL2 draw), `DepthSorter` (worker sort), `OrbitControls`, `packSplats`, and the parsers `parsePly` / `parseSplat` / `loadSplatUrl` are all exported, so you can embed the stroke renderer in your own render loop.
 
-## Colour grade
+## Effects
 
-Photo-editor style adjustments for the finished picture, in both splat and sploot mode:
+Colour effects for the finished picture, in both splat and sploot mode, as an ordered stack like After Effects' Effect Controls: each effect works on the result of the ones above it, any effect can appear more than once, and `enabled: false` switches one off without losing its settings.
 
 ```ts
-viewer.setGrade('warm film');   // presets: none, warm film, faded, cool night, noir, vivid
-viewer.setGrade({
-  exposure: 0.2, contrast: 0.1, temperature: 0.3, tint: 0, vibrance: 0.4,
-  levels: { inBlack: 0.05, gamma: 1.1 },
-  curves: { rgb: [[0, 0], [0.25, 0.2], [0.75, 0.82], [1, 1]], b: [[0, 0.08], [1, 0.95]] },
-  balance: { shadows: { yellowBlue: 0.2 }, highlights: { cyanRed: 0.15 } },
-  hsl: { master: { saturation: -0.1 }, greens: { hue: -15, saturation: 0.3 } },
-});
-viewer.setGrade(null);          // reset
+import { effect } from 'sploot';
+
+viewer.setEffects('warm film');   // presets: none, warm film, faded, cool night, noir, vivid, sepia
+viewer.setEffects([
+  effect('exposure', { exposure: 0.2 }),
+  effect('curves', { rgb: [[0, 0], [0.25, 0.2], [0.75, 0.82], [1, 1]], b: [[0, 0.08], [1, 0.95]] }),
+  effect('colorBalance', { shadows: { yellowBlue: 0.2 }, highlights: { cyanRed: 0.15 } }),
+  effect('hueSaturation', { ranges: { greens: { hue: -15, saturation: 0.3 } } }),
+  { ...effect('vibrance', { vibrance: 0.4 }), enabled: false },
+]);
+viewer.setEffects(null);          // none
+viewer.effects;                   // the current stack
 ```
 
-- **Basic:** exposure, contrast, temperature, tint, vibrance.
-- **Levels:** input black/white points, gamma, output range.
-- **Curves:** master RGB plus red, green and blue curves through any number of points (monotone cubic spline).
-- **Colour balance:** shadows, midtones and highlights, with optional luminosity preservation.
-- **Hue / saturation:** for all colours, or for reds, yellows, greens, cyans, blues or magentas.
+| Type | Settings |
+| --- | --- |
+| `exposure` | `exposure` (stops), `gamma` |
+| `brightnessContrast` | `brightness`, `contrast` |
+| `whiteBalance` | `temperature`, `tint` |
+| `vibrance` | `vibrance`, `saturation` |
+| `levels` | `inBlack`, `inWhite`, `gamma`, `outBlack`, `outWhite` |
+| `curves` | `rgb`, `r`, `g`, `b`: points through a monotone cubic spline |
+| `colorBalance` | `shadows`, `midtones`, `highlights` (`cyanRed`, `magentaGreen`, `yellowBlue`), `preserveLuminosity` |
+| `hueSaturation` | `ranges`: `master`, `reds` … `magentas`, each `hue`, `saturation`, `lightness` |
+| `tint` | `black`, `white` (hex), `amount` |
 
-A patch merges over the current grade. Everything is baked into one 33³ 3D lookup table applied in a final full-screen pass, so the cost doesn't depend on how many adjustments are on. The demo panel has a curves editor (click to add a point, drag it off the graph or double-click to remove it) and controls for the rest.
+`effect(type, settings)` fills in the defaults; `defaultEffect(type)` and `effectTypes` (with display names) are exported too. However many effects are on, the stack is baked into one 33³ 3D lookup table applied in the final full-screen pass, so the frame cost stays the same. In the demo's Effects panel, add effects from the menu, drag a card's grip to reorder, click **fx** to switch one off, and use the curves editor (click to add a point, drag it off the graph or double-click to remove it).
 
 ## Cleanup
 

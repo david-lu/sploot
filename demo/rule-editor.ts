@@ -1,5 +1,6 @@
 import { MAX_RULE_GROUPS, MAX_RULES, conditionGroups, type BrushCondition, type BrushRule, type SplootViewer } from '../src';
 import { brushPicker } from './brush-picker';
+import { sortable } from './sortable';
 import { tipEditor } from './tip-editor';
 
 export const CONDITION_HELP =
@@ -142,71 +143,14 @@ export function ruleEditor(viewer: SplootViewer) {
           el('div', { className: 'inline cond-add' }, addAnd)),
         tipEditor(r.tip, (tip) => viewer.setBrush({ rules: viewer.brush.rules.map((x, j) => (j === k ? { ...x, tip } : x)) }), tipOpts(k)));
       node.dataset.k = String(k);
-      reorderable(node, handle, k);
+      sortable(list, node, handle, k, (from, to) => {
+        const rules = viewer.brush.rules;
+        const order = rules.map((_, j) => j);
+        order.splice(to, 0, order.splice(from, 1)[0]);
+        set(order.map((j) => rules[j]), order);
+      });
       return node;
     }
-  }
-
-  /** Drag the handle (or press ↑ ↓ on it) to move the card. */
-  function reorderable(node: HTMLElement, handle: HTMLElement, k: number) {
-    const move = (to: number) => {
-      const rules = viewer.brush.rules;
-      if (to < 0 || to >= rules.length || to === k) return;
-      const order = rules.map((_, j) => j);
-      order.splice(to, 0, order.splice(k, 1)[0]);
-      set(order.map((j) => rules[j]), order);
-      (list.children[to]?.querySelector('.rule-handle') as HTMLElement | null)?.focus();
-    };
-    handle.onkeydown = (e) => {
-      if (e.key === 'ArrowUp') { e.preventDefault(); move(k - 1); }
-      if (e.key === 'ArrowDown') { e.preventDefault(); move(k + 1); }
-    };
-    handle.onpointerdown = (e) => {
-      if (e.button !== 0) return;
-      e.preventDefault();
-      // A ghost of the card follows the pointer; a line shows where it will
-      // land. The card itself stays put (faded) until it is dropped.
-      const box = node.getBoundingClientRect();
-      const ghost = node.cloneNode(true) as HTMLElement;
-      ghost.classList.add('rule-ghost');
-      // Clones don't carry over what a select shows.
-      const sels = node.querySelectorAll('select');
-      ghost.querySelectorAll('select').forEach((sel, i) => (sel.value = sels[i].value));
-      const cs = getComputedStyle(node);
-      Object.assign(ghost.style, { font: cs.font, color: cs.color });
-      Object.assign(ghost.style, { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px` });
-      document.body.append(ghost);
-      const line = el('div', { className: 'drop-line' });
-      list.append(line);
-      node.classList.add('drag-source');
-      document.body.classList.add('rule-dragging');
-      const others = ([...list.children] as HTMLElement[]).filter((c) => c !== node && c.classList.contains('rule'));
-      let to = k;
-      const onMove = (ev: PointerEvent) => {
-        ghost.style.top = `${box.top + ev.clientY - e.clientY}px`;
-        // Where it goes among the others: before the first whose middle is below the pointer.
-        to = others.findIndex((c) => { const r = c.getBoundingClientRect(); return ev.clientY < r.top + r.height / 2; });
-        if (to < 0) to = others.length;
-        line.hidden = to === k;
-        const gap = 3;
-        line.style.top = `${to < others.length ? others[to].offsetTop - gap : others[others.length - 1].offsetTop + others[others.length - 1].offsetHeight + gap}px`;
-      };
-      const onUp = (ev: PointerEvent) => {
-        if (ev.pointerId !== e.pointerId) return;
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
-        window.removeEventListener('pointercancel', onUp);
-        ghost.remove();
-        line.remove();
-        node.classList.remove('drag-source');
-        document.body.classList.remove('rule-dragging');
-        if (ev.type === 'pointerup' && to !== k) move(to);
-      };
-      line.hidden = true;
-      window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
-      window.addEventListener('pointercancel', onUp);
-    };
   }
 
   /** Each rule's share of the splats, and what's left for the default brush. */

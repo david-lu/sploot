@@ -114,11 +114,11 @@ canvas.curve { touch-action: none; cursor: crosshair; border-radius: 6px; }
 
 /* Brush rules */
 .rules-head { color: var(--ink-2); font-size: 12px; margin: 8px 0 4px; }
-.rules { display: grid; gap: 6px; position: relative; }
+.rules, .effects { display: grid; gap: 6px; position: relative; }
 .rule { border: 1px solid #0000001a; border-radius: 10px; padding: 6px; background: #fffc; transition: box-shadow 0.15s, opacity 0.15s; }
 .rule.otherwise { margin-top: 8px; background: #f6f1e8aa; border-style: dashed; }
-.rule.drag-source { opacity: 0.35; border-style: dashed; transition: none; }
-.rule-ghost {
+.drag-source { opacity: 0.35; border-style: dashed !important; transition: none; }
+.sort-ghost {
   position: fixed; z-index: 1000; margin: 0; pointer-events: none; background: #fff;
   box-shadow: 0 10px 28px #0003, 0 0 0 1.5px #8a5a2b; transform: rotate(-1deg); opacity: 0.92;
 }
@@ -127,7 +127,7 @@ canvas.curve { touch-action: none; cursor: crosshair; border-radius: 6px; }
 .drop-line::before { left: -4px; }
 .drop-line::after { right: -4px; }
 .drop-line[hidden] { display: none; }
-body.rule-dragging, body.rule-dragging * { cursor: grabbing !important; user-select: none; }
+body.sort-dragging, body.sort-dragging * { cursor: grabbing !important; user-select: none; }
 .rule-head { display: grid; grid-template-columns: auto 1fr auto auto auto; gap: 4px; align-items: center; }
 .rule.otherwise .rule-head { grid-template-columns: auto 1fr auto; }
 .rule-handle {
@@ -196,3 +196,37 @@ input.bad { border-color: #c0392b; background: #fff3f1; }
 .tip-row { grid-template-columns: 54px 1fr 38px; }
 .tip-tint { display: grid; grid-template-columns: 28px 1fr; gap: 6px; align-items: center; }
 .tip-tint input[type=color] { width: 28px; height: 22px; padding: 0; border: 1px solid #0002; border-radius: 4px; }
+
+/* Effects: a stack of cards, like After Effects' Effect Controls */
+.effects-bar { margin-bottom: 6px; }
+.effects-bar select.add-effect { font-weight: 600; }
+.fx { border: 1px solid #0000001a; border-radius: 8px; background: #fffc; transition: opacity 0.15s; }
+.fx-head { display: grid; grid-template-columns: auto auto 1fr auto auto; gap: 4px; align-items: center; padding: 3px 4px; }
+.fx-handle {
+  width: 18px; height: 22px; padding: 0; border: 0; border-radius: 5px; background: transparent;
+  color: #0005; cursor: grab; touch-action: none; font-size: 12px; letter-spacing: -1px; line-height: 1;
+}
+.fx-handle:hover { background: #0000000d; }
+.fx-handle:focus-visible { outline: 2px solid #8a5a2b; }
+.fx-toggle { display: inline-grid; place-items: center; cursor: pointer; }
+.fx-toggle input { position: absolute; opacity: 0; pointer-events: none; }
+.fx-toggle span {
+  display: grid; place-items: center; width: 22px; height: 18px; border-radius: 4px; font: italic 600 11px/1 Georgia, serif;
+  color: #fff; background: #8a5a2b; transition: background 0.15s, color 0.15s;
+}
+.fx-toggle input:not(:checked) + span { background: #0000000f; color: #0006; text-decoration: line-through; }
+.fx-toggle input:focus-visible + span { outline: 2px solid #8a5a2b; outline-offset: 1px; }
+.fx-name {
+  display: flex; align-items: center; gap: 5px; min-width: 0; padding: 3px 2px; border: 0; background: transparent;
+  font: inherit; font-weight: 600; color: var(--ink); cursor: pointer; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.fx-name::before {
+  content: ''; flex: none; width: 5px; height: 5px; border: solid #6b6156; border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg); transition: transform 0.15s;
+}
+.fx.open .fx-name::before { transform: rotate(45deg) translate(-1px, -1px); }
+.fx-body { display: none; padding: 0 8px 8px 10px; border-top: 1px solid #0000000d; }
+.fx.open .fx-body { display: block; padding-top: 4px; }
+.fx.off .fx-name, .fx.off .fx-body { opacity: 0.45; }
+.fx .row { grid-template-columns: 88px 1fr 38px; }
+.fx .row.wide { grid-template-columns: 88px 1fr; }

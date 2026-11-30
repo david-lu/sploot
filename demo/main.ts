@@ -6,7 +6,7 @@ import {
 } from '../src';
 import { renderPreviews } from './brush-picker';
 import { ruleEditor } from './rule-editor';
-import { buildGradeUI } from './grade-ui';
+import { buildEffectsUI } from './effects-ui';
 
 const stage = document.getElementById('stage')!;
 const statusEl = document.getElementById('status')!;
@@ -309,7 +309,7 @@ function build() {
     }
   }
 
-  buildGradeUI(viewer, section, el);
+  buildEffectsUI(viewer, section, el);
 
   const paper = section('Paper', false, false);
   const scene = section('Cleanup & simplify', false, false);

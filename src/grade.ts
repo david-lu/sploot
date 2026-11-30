@@ -1,9 +1,10 @@
 /**
- * Photo-editor style colour grading of the finished picture: basic
- * adjustments, levels, curves, colour balance and hue/saturation by colour
- * range. All of it is baked into one 3D lookup table, which the renderer
- * applies to the final image in a single pass (so any number of adjustments
- * costs the same).
+ * Colour effects for the finished picture, stacked like After Effects'
+ * effects: an ordered list, each applied to the result of the ones above
+ * it, each with its own on/off switch. All of them are colour-to-colour
+ * maps, so the whole stack is baked into one 3D lookup table, which the
+ * renderer applies to the final image in a single pass (any number of
+ * effects costs the same).
  */
 
 /** A curve point, input → output, both 0-1. */
@@ -31,117 +32,138 @@ export interface HueAdjust {
 export type HueRange = 'master' | 'reds' | 'yellows' | 'greens' | 'cyans' | 'blues' | 'magentas';
 export const hueRanges: HueRange[] = ['master', 'reds', 'yellows', 'greens', 'cyans', 'blues', 'magentas'];
 
-export interface ColorGrade {
-  /** Exposure in stops (-2 to 2). */
-  exposure: number;
-  /** -1 to 1, around mid-grey. */
-  contrast: number;
-  /** White balance, -1 (cool) to 1 (warm). */
-  temperature: number;
-  /** -1 (green) to 1 (magenta). */
-  tint: number;
-  /** Saturation boost that spares already-saturated colours, -1 to 1. */
-  vibrance: number;
-  levels: {
-    /** Input black and white points and midtone gamma (1 = linear), like Photoshop's Levels. */
-    inBlack: number;
-    inWhite: number;
-    gamma: number;
-    /** Output range. */
-    outBlack: number;
-    outWhite: number;
-  };
-  /** Tone curves through their points (monotone cubic spline): `rgb` for all channels, then per channel. */
-  curves: { rgb: CurvePoint[]; r: CurvePoint[]; g: CurvePoint[]; b: CurvePoint[] };
-  balance: { shadows: ToneBalance; midtones: ToneBalance; highlights: ToneBalance; preserveLuminosity: boolean };
-  /** Hue / saturation / lightness for all colours (`master`) and per colour range. */
-  hsl: Record<HueRange, HueAdjust>;
+interface EffectBase {
+  /** Off leaves it in the stack but skips it. Default on. */
+  enabled?: boolean;
 }
+
+/** Exposure in stops (-2 to 2), then a gamma correction (1 = none). */
+export interface ExposureEffect extends EffectBase { type: 'exposure'; exposure: number; gamma: number }
+/** Brightness and contrast, each -1 to 1 (contrast around mid-grey). */
+export interface BrightnessContrastEffect extends EffectBase { type: 'brightnessContrast'; brightness: number; contrast: number }
+/** White balance: temperature -1 (cool) to 1 (warm), tint -1 (green) to 1 (magenta). */
+export interface WhiteBalanceEffect extends EffectBase { type: 'whiteBalance'; temperature: number; tint: number }
+/** Vibrance (boosts muted colours more than saturated ones) and saturation, each -1 to 1. */
+export interface VibranceEffect extends EffectBase { type: 'vibrance'; vibrance: number; saturation: number }
+/** Input black and white points and midtone gamma, then the output range, like Photoshop's Levels. */
+export interface LevelsEffect extends EffectBase {
+  type: 'levels';
+  inBlack: number;
+  inWhite: number;
+  gamma: number;
+  outBlack: number;
+  outWhite: number;
+}
+/** Tone curves through their points (monotone cubic spline): `rgb` for all channels, then per channel. */
+export interface CurvesEffect extends EffectBase { type: 'curves'; rgb: CurvePoint[]; r: CurvePoint[]; g: CurvePoint[]; b: CurvePoint[] }
+/** Colour balance in shadows, midtones and highlights. */
+export interface ColorBalanceEffect extends EffectBase {
+  type: 'colorBalance';
+  shadows: ToneBalance;
+  midtones: ToneBalance;
+  highlights: ToneBalance;
+  preserveLuminosity: boolean;
+}
+/** Hue, saturation and lightness for all colours (`master`) and per colour range. */
+export interface HueSaturationEffect extends EffectBase { type: 'hueSaturation'; ranges: Record<HueRange, HueAdjust> }
+/** Maps black to one colour and white to another by lightness (CSS hex), mixed in by `amount` (0-1). */
+export interface TintEffect extends EffectBase { type: 'tint'; black: string; white: string; amount: number }
+
+export type ColorEffect =
+  | ExposureEffect | BrightnessContrastEffect | WhiteBalanceEffect | VibranceEffect
+  | LevelsEffect | CurvesEffect | ColorBalanceEffect | HueSaturationEffect | TintEffect;
+export type ColorEffectType = ColorEffect['type'];
+
+/** Every effect type with its display name, in menu order. */
+export const effectTypes: { type: ColorEffectType; name: string }[] = [
+  { type: 'exposure', name: 'Exposure' },
+  { type: 'brightnessContrast', name: 'Brightness & contrast' },
+  { type: 'whiteBalance', name: 'White balance' },
+  { type: 'vibrance', name: 'Vibrance' },
+  { type: 'levels', name: 'Levels' },
+  { type: 'curves', name: 'Curves' },
+  { type: 'colorBalance', name: 'Colour balance' },
+  { type: 'hueSaturation', name: 'Hue / saturation' },
+  { type: 'tint', name: 'Tint' },
+];
 
 const tone = (): ToneBalance => ({ cyanRed: 0, magentaGreen: 0, yellowBlue: 0 });
 const hue = (): HueAdjust => ({ hue: 0, saturation: 0, lightness: 0 });
 const line = (): CurvePoint[] => [[0, 0], [1, 1]];
 
-/** The identity grade (changes nothing). Returns a fresh copy. */
-export function defaultGrade(): ColorGrade {
-  return {
-    exposure: 0,
-    contrast: 0,
-    temperature: 0,
-    tint: 0,
-    vibrance: 0,
-    levels: { inBlack: 0, inWhite: 1, gamma: 1, outBlack: 0, outWhite: 1 },
-    curves: { rgb: line(), r: line(), g: line(), b: line() },
-    balance: { shadows: tone(), midtones: tone(), highlights: tone(), preserveLuminosity: true },
-    hsl: Object.fromEntries(hueRanges.map((r) => [r, hue()])) as Record<HueRange, HueAdjust>,
+/** A fresh effect of this type that changes nothing yet. */
+export function defaultEffect<T extends ColorEffectType>(type: T): Extract<ColorEffect, { type: T }> {
+  const all: { [K in ColorEffectType]: Extract<ColorEffect, { type: K }> } = {
+    exposure: { type: 'exposure', exposure: 0, gamma: 1 },
+    brightnessContrast: { type: 'brightnessContrast', brightness: 0, contrast: 0 },
+    whiteBalance: { type: 'whiteBalance', temperature: 0, tint: 0 },
+    vibrance: { type: 'vibrance', vibrance: 0, saturation: 0 },
+    levels: { type: 'levels', inBlack: 0, inWhite: 1, gamma: 1, outBlack: 0, outWhite: 1 },
+    curves: { type: 'curves', rgb: line(), r: line(), g: line(), b: line() },
+    colorBalance: { type: 'colorBalance', shadows: tone(), midtones: tone(), highlights: tone(), preserveLuminosity: true },
+    hueSaturation: { type: 'hueSaturation', ranges: Object.fromEntries(hueRanges.map((r) => [r, hue()])) as Record<HueRange, HueAdjust> },
+    tint: { type: 'tint', black: '#1d2433', white: '#f4e6c8', amount: 1 },
   };
+  return all[type];
 }
 
-type GradePatch = Partial<Omit<ColorGrade, 'levels' | 'curves' | 'balance' | 'hsl'>> & {
-  levels?: Partial<ColorGrade['levels']>;
-  curves?: Partial<ColorGrade['curves']>;
-  balance?: Partial<Omit<ColorGrade['balance'], 'shadows' | 'midtones' | 'highlights'>> & {
-    shadows?: Partial<ToneBalance>;
-    midtones?: Partial<ToneBalance>;
-    highlights?: Partial<ToneBalance>;
-  };
-  hsl?: Partial<Record<HueRange, Partial<HueAdjust>>>;
-};
-export type ColorGradePatch = GradePatch;
-
-/** Merge a partial grade over a full one (nested parts merge too). */
-export function mergeGrade(base: ColorGrade, p: ColorGradePatch): ColorGrade {
-  const g = structuredClone(base);
-  const { levels, curves, balance, hsl, ...basic } = p;
-  Object.assign(g, basic);
-  if (levels) Object.assign(g.levels, levels);
-  if (curves) for (const k of ['rgb', 'r', 'g', 'b'] as const) if (curves[k]) g.curves[k] = curves[k]!.map((q) => [q[0], q[1]]);
-  if (balance) {
-    const { shadows, midtones, highlights, ...rest } = balance;
-    Object.assign(g.balance, rest);
-    if (shadows) Object.assign(g.balance.shadows, shadows);
-    if (midtones) Object.assign(g.balance.midtones, midtones);
-    if (highlights) Object.assign(g.balance.highlights, highlights);
+/** An effect of this type with some settings (nested ones merge over the defaults). */
+export function effect<T extends ColorEffectType>(type: T, settings: Record<string, unknown> = {}): Extract<ColorEffect, { type: T }> {
+  const e = defaultEffect(type) as unknown as Record<string, unknown>;
+  for (const [k, v] of Object.entries(settings)) {
+    const cur = e[k];
+    if (cur && typeof cur === 'object' && !Array.isArray(cur) && v && typeof v === 'object' && !Array.isArray(v)) {
+      const merged: Record<string, unknown> = { ...(cur as object) };
+      for (const [k2, v2] of Object.entries(v)) {
+        const c2 = merged[k2];
+        merged[k2] = c2 && typeof c2 === 'object' && !Array.isArray(c2) ? { ...(c2 as object), ...(v2 as object) } : v2;
+      }
+      e[k] = merged;
+    } else e[k] = v;
   }
-  if (hsl) for (const r of hueRanges) if (hsl[r]) Object.assign(g.hsl[r], hsl[r]);
-  return g;
+  return e as unknown as Extract<ColorEffect, { type: T }>;
 }
 
-/** Ready-made grades; merge over `defaultGrade()`. */
-export const gradePresets: Record<string, ColorGradePatch> = {
-  none: {},
-  'warm film': {
-    temperature: 0.35,
-    contrast: 0.1,
-    levels: { outBlack: 0.05 },
-    curves: { rgb: [[0, 0], [0.25, 0.21], [0.75, 0.8], [1, 1]], b: [[0, 0.08], [1, 0.92]] },
-    balance: { shadows: { cyanRed: -0.15, yellowBlue: 0.2 }, highlights: { cyanRed: 0.2, yellowBlue: -0.25 } },
-  },
-  faded: {
-    contrast: -0.15,
-    curves: { rgb: [[0, 0.12], [0.5, 0.52], [1, 0.92]] },
-    hsl: { master: { saturation: -0.35 } },
-  },
-  'cool night': {
-    exposure: -0.4,
-    temperature: -0.45,
-    curves: { rgb: [[0, 0], [0.3, 0.22], [1, 0.95]], b: [[0, 0.1], [1, 1]] },
-    hsl: { master: { saturation: -0.2 } },
-  },
-  noir: {
-    contrast: 0.35,
-    curves: { rgb: [[0, 0], [0.25, 0.17], [0.75, 0.85], [1, 1]] },
-    hsl: { master: { saturation: -1 } },
-  },
-  vivid: {
-    vibrance: 0.6,
-    contrast: 0.15,
-    curves: { rgb: [[0, 0], [0.25, 0.22], [0.75, 0.79], [1, 1]] },
-  },
+/** Ready-made effect stacks. Each call gives fresh copies. */
+export const effectPresets: Record<string, () => ColorEffect[]> = {
+  none: () => [],
+  'warm film': () => [
+    effect('whiteBalance', { temperature: 0.35 }),
+    effect('brightnessContrast', { contrast: 0.1 }),
+    effect('levels', { outBlack: 0.05 }),
+    effect('curves', { rgb: [[0, 0], [0.25, 0.21], [0.75, 0.8], [1, 1]], b: [[0, 0.08], [1, 0.92]] }),
+    effect('colorBalance', { shadows: { cyanRed: -0.15, yellowBlue: 0.2 }, highlights: { cyanRed: 0.2, yellowBlue: -0.25 } }),
+  ],
+  faded: () => [
+    effect('brightnessContrast', { contrast: -0.15 }),
+    effect('curves', { rgb: [[0, 0.12], [0.5, 0.52], [1, 0.92]] }),
+    effect('vibrance', { saturation: -0.35 }),
+  ],
+  'cool night': () => [
+    effect('exposure', { exposure: -0.4 }),
+    effect('whiteBalance', { temperature: -0.45 }),
+    effect('curves', { rgb: [[0, 0], [0.3, 0.22], [1, 0.95]], b: [[0, 0.1], [1, 1]] }),
+    effect('vibrance', { saturation: -0.2 }),
+  ],
+  noir: () => [
+    effect('brightnessContrast', { contrast: 0.35 }),
+    effect('curves', { rgb: [[0, 0], [0.25, 0.17], [0.75, 0.85], [1, 1]] }),
+    effect('vibrance', { saturation: -1 }),
+  ],
+  vivid: () => [
+    effect('brightnessContrast', { contrast: 0.15 }),
+    effect('curves', { rgb: [[0, 0], [0.25, 0.22], [0.75, 0.79], [1, 1]] }),
+    effect('vibrance', { vibrance: 0.6 }),
+  ],
+  sepia: () => [
+    effect('tint', { black: '#2a1a0c', white: '#f6e7c9', amount: 0.85 }),
+    effect('brightnessContrast', { contrast: 0.08 }),
+  ],
 };
 
-export function isIdentityGrade(g: ColorGrade) {
-  return JSON.stringify(g) === JSON.stringify(defaultGrade());
+/** Whether the stack changes nothing (empty, all off, or all neutral). */
+export function isIdentity(effects: ColorEffect[]) {
+  return effects.every((e) => e.enabled === false || JSON.stringify({ ...e, enabled: undefined }) === JSON.stringify(defaultEffect(e.type)));
 }
 
 // ---------- Baking ----------
@@ -178,18 +200,19 @@ export function sampleCurve(points: CurvePoint[], n = 1024): Float32Array {
   return out;
 }
 
+type RGB = [number, number, number];
 const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
 const luma = (r: number, g: number, b: number) => 0.299 * r + 0.587 * g + 0.114 * b;
 
-function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
+function rgbToHsl(r: number, g: number, b: number): RGB {
   const max = Math.max(r, g, b), min = Math.min(r, g, b), l = (max + min) / 2;
   if (max === min) return [0, 0, l];
   const d = max - min;
   const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
-  let h = max === r ? (g - b) / d + (g < b ? 6 : 0) : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  const h = max === r ? (g - b) / d + (g < b ? 6 : 0) : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
   return [h * 60, s, l];
 }
-function hslToRgb(h: number, s: number, l: number): [number, number, number] {
+function hslToRgb(h: number, s: number, l: number): RGB {
   if (s <= 0) return [l, l, l];
   const q = l < 0.5 ? l * (1 + s) : l + s - l * s, p = 2 * l - q;
   const f = (t: number) => {
@@ -198,6 +221,11 @@ function hslToRgb(h: number, s: number, l: number): [number, number, number] {
   };
   const hh = h / 360;
   return [f(hh + 1 / 3), f(hh), f(hh - 1 / 3)];
+}
+function hexToRgb(hex: string): RGB {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex);
+  const n = m ? parseInt(m[1], 16) : 0;
+  return [(n >> 16) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
 }
 
 // Colour balance weights per tonal range (as in GIMP's colour balance).
@@ -212,79 +240,106 @@ const toneW = (v: number) => {
 
 const RANGE_CENTRES: [HueRange, number][] = [['reds', 0], ['yellows', 60], ['greens', 120], ['cyans', 180], ['blues', 240], ['magentas', 300]];
 
-/** Apply the grade to one colour (0-1 rgb, in place). */
-function gradeColor(g: ColorGrade, c: [number, number, number], curves: Float32Array[]) {
-  let [r, gr, b] = c;
-  // Basic.
-  const e = Math.pow(2, g.exposure);
-  r *= e; gr *= e; b *= e;
-  r *= 1 + 0.2 * g.temperature + 0.05 * g.tint;
-  gr *= 1 + 0.03 * g.temperature - 0.15 * g.tint;
-  b *= 1 - 0.2 * g.temperature + 0.05 * g.tint;
-  const k = 1 + g.contrast;
-  r = (r - 0.5) * k + 0.5; gr = (gr - 0.5) * k + 0.5; b = (b - 0.5) * k + 0.5;
-  // Levels.
-  const L = g.levels;
-  const lev = (v: number) => {
-    v = clamp01((v - L.inBlack) / Math.max(L.inWhite - L.inBlack, 1e-3));
-    v = Math.pow(v, 1 / Math.max(L.gamma, 0.01));
-    return L.outBlack + v * (L.outWhite - L.outBlack);
-  };
-  r = lev(r); gr = lev(gr); b = lev(b);
-  // Curves: master, then per channel.
-  const N = curves[0].length - 1;
-  const cv = (t: Float32Array, v: number) => {
-    const x = clamp01(v) * N, i = Math.min(N - 1, Math.floor(x)), f = x - i;
-    return t[i] + (t[i + 1] - t[i]) * f;
-  };
-  r = cv(curves[1], cv(curves[0], r));
-  gr = cv(curves[2], cv(curves[0], gr));
-  b = cv(curves[3], cv(curves[0], b));
-  // Colour balance.
-  const B = g.balance;
-  const before = luma(r, gr, b);
-  const shift = (v: number, k: keyof ToneBalance) => {
-    const w = toneW(v);
-    return v + 0.3 * (w[0] * B.shadows[k] + w[1] * B.midtones[k] + w[2] * B.highlights[k]);
-  };
-  r = clamp01(shift(r, 'cyanRed'));
-  gr = clamp01(shift(gr, 'magentaGreen'));
-  b = clamp01(shift(b, 'yellowBlue'));
-  if (B.preserveLuminosity) {
-    const d = before - luma(r, gr, b);
-    r = clamp01(r + d); gr = clamp01(gr + d); b = clamp01(b + d);
+/** Saturation change, -1 (grey) to 1, as Photoshop's Hue/Saturation. */
+const saturate = (s: number, ds: number) => (ds < 0 ? s * (1 + Math.max(ds, -1)) : clamp01(s + (1 - s) * s * ds * 1.5 + s * ds * 0.5));
+
+/** One effect as a colour map (0-1 rgb). Anything it needs ahead of time (curves) is prepared once. */
+function compile(e: ColorEffect): (c: RGB) => RGB {
+  switch (e.type) {
+    case 'exposure': {
+      const k = Math.pow(2, e.exposure), inv = 1 / Math.max(e.gamma, 0.01);
+      return ([r, g, b]) => [Math.pow(clamp01(r * k), inv), Math.pow(clamp01(g * k), inv), Math.pow(clamp01(b * k), inv)];
+    }
+    case 'brightnessContrast': {
+      const k = 1 + e.contrast, add = 0.3 * e.brightness;
+      const f = (v: number) => (v + add - 0.5) * k + 0.5;
+      return ([r, g, b]) => [f(r), f(g), f(b)];
+    }
+    case 'whiteBalance': {
+      const kr = 1 + 0.2 * e.temperature + 0.05 * e.tint;
+      const kg = 1 + 0.03 * e.temperature - 0.15 * e.tint;
+      const kb = 1 - 0.2 * e.temperature + 0.05 * e.tint;
+      return ([r, g, b]) => [r * kr, g * kg, b * kb];
+    }
+    case 'vibrance':
+      return ([r, g, b]) => {
+        let [h, s, l] = rgbToHsl(r, g, b);
+        s = clamp01(s * (1 + e.vibrance * (1 - s)));
+        s = saturate(s, e.saturation);
+        return hslToRgb(h, s, l);
+      };
+    case 'levels': {
+      const f = (v: number) => {
+        v = clamp01((v - e.inBlack) / Math.max(e.inWhite - e.inBlack, 1e-3));
+        v = Math.pow(v, 1 / Math.max(e.gamma, 0.01));
+        return e.outBlack + v * (e.outWhite - e.outBlack);
+      };
+      return ([r, g, b]) => [f(r), f(g), f(b)];
+    }
+    case 'curves': {
+      const [all, cr, cg, cb] = [e.rgb, e.r, e.g, e.b].map((p) => sampleCurve(p, 1024));
+      const N = all.length - 1;
+      const cv = (t: Float32Array, v: number) => {
+        const x = clamp01(v) * N, i = Math.min(N - 1, Math.floor(x)), f = x - i;
+        return t[i] + (t[i + 1] - t[i]) * f;
+      };
+      return ([r, g, b]) => [cv(cr, cv(all, r)), cv(cg, cv(all, g)), cv(cb, cv(all, b))];
+    }
+    case 'colorBalance':
+      return ([r, g, b]) => {
+        const before = luma(r, g, b);
+        const shift = (v: number, k: keyof ToneBalance) => {
+          const w = toneW(v);
+          return clamp01(v + 0.3 * (w[0] * e.shadows[k] + w[1] * e.midtones[k] + w[2] * e.highlights[k]));
+        };
+        r = shift(r, 'cyanRed'); g = shift(g, 'magentaGreen'); b = shift(b, 'yellowBlue');
+        if (e.preserveLuminosity) {
+          const d = before - luma(r, g, b);
+          r += d; g += d; b += d;
+        }
+        return [r, g, b];
+      };
+    case 'hueSaturation':
+      return ([r, g, b]) => {
+        let [h, s, l] = rgbToHsl(r, g, b);
+        const M = e.ranges.master;
+        let dh = M.hue, ds = M.saturation, dl = M.lightness;
+        const chroma = Math.min(1, s * 8); // greys have no hue
+        for (const [name, centre] of RANGE_CENTRES) {
+          const a = e.ranges[name];
+          if (!a.hue && !a.saturation && !a.lightness) continue;
+          let dist = Math.abs(h - centre) % 360;
+          if (dist > 180) dist = 360 - dist;
+          // Full effect within 15° of the range's centre, fading out by 45°.
+          const w = chroma * (dist <= 15 ? 1 : dist >= 45 ? 0 : 0.5 + 0.5 * Math.cos(((dist - 15) / 30) * Math.PI));
+          dh += w * a.hue; ds += w * a.saturation; dl += w * a.lightness;
+        }
+        h = (h + dh + 360) % 360;
+        s = saturate(s, ds);
+        l = dl < 0 ? l * (1 + Math.max(dl, -1)) : l + (1 - l) * Math.min(dl, 1);
+        return hslToRgb(h, clamp01(s), clamp01(l));
+      };
+    case 'tint': {
+      const k = hexToRgb(e.black), w = hexToRgb(e.white), a = clamp01(e.amount);
+      return ([r, g, b]) => {
+        const l = luma(r, g, b);
+        return [r + (k[0] + (w[0] - k[0]) * l - r) * a, g + (k[1] + (w[1] - k[1]) * l - g) * a, b + (k[2] + (w[2] - k[2]) * l - b) * a];
+      };
+    }
   }
-  // Hue / saturation / lightness, master plus colour ranges.
-  let [h, s, l] = rgbToHsl(r, gr, b);
-  const M = g.hsl.master;
-  let dh = M.hue, ds = M.saturation, dl = M.lightness;
-  const chroma = Math.min(1, s * 8); // greys have no hue
-  for (const [name, centre] of RANGE_CENTRES) {
-    const a = g.hsl[name];
-    if (!a.hue && !a.saturation && !a.lightness) continue;
-    let dist = Math.abs(h - centre) % 360;
-    if (dist > 180) dist = 360 - dist;
-    // Full effect within 15° of the range's centre, fading out by 45°.
-    const w = chroma * (dist <= 15 ? 1 : dist >= 45 ? 0 : 0.5 + 0.5 * Math.cos(((dist - 15) / 30) * Math.PI));
-    dh += w * a.hue; ds += w * a.saturation; dl += w * a.lightness;
-  }
-  h = (h + dh + 360) % 360;
-  s = ds < 0 ? s * (1 + Math.max(ds, -1)) : clamp01(s + (1 - s) * s * ds * 1.5 + s * ds * 0.5);
-  if (g.vibrance) s = clamp01(s * (1 + g.vibrance * (1 - s)));
-  l = dl < 0 ? l * (1 + Math.max(dl, -1)) : l + (1 - l) * Math.min(dl, 1);
-  [r, gr, b] = hslToRgb(h, clamp01(s), clamp01(l));
-  c[0] = clamp01(r); c[1] = clamp01(gr); c[2] = clamp01(b);
 }
 
-/** Bake the grade into an RGBA8 3D lookup table of `size`³ entries (red fastest). */
-export function bakeGradeLUT(g: ColorGrade, size = 33): Uint8Array {
-  const curves = [g.curves.rgb, g.curves.r, g.curves.g, g.curves.b].map((p) => sampleCurve(p, 1024));
+/** Bake the effects, top first, into an RGBA8 3D lookup table of `size`³ entries (red fastest). */
+export function bakeEffectsLUT(effects: ColorEffect[], size = 33): Uint8Array {
+  const steps = effects.filter((e) => e.enabled !== false).map(compile);
   const out = new Uint8Array(size * size * size * 4);
-  const c: [number, number, number] = [0, 0, 0];
   let o = 0;
   for (let bi = 0; bi < size; bi++) for (let gi = 0; gi < size; gi++) for (let ri = 0; ri < size; ri++) {
-    c[0] = ri / (size - 1); c[1] = gi / (size - 1); c[2] = bi / (size - 1);
-    gradeColor(g, c, curves);
+    let c: RGB = [ri / (size - 1), gi / (size - 1), bi / (size - 1)];
+    for (const f of steps) {
+      c = f(c);
+      c = [clamp01(c[0]), clamp01(c[1]), clamp01(c[2])];
+    }
     out[o++] = Math.round(c[0] * 255);
     out[o++] = Math.round(c[1] * 255);
     out[o++] = Math.round(c[2] * 255);

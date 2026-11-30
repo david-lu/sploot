@@ -1,5 +1,5 @@
 import { cleanupSplats, type CleanupOptions, type CleanupStats } from './cleanup';
-import { bakeGradeLUT, defaultGrade, gradePresets, isIdentityGrade, mergeGrade, type ColorGrade, type ColorGradePatch } from './grade';
+import { bakeEffectsLUT, effectPresets, isIdentity, type ColorEffect } from './grade';
 import { OrbitControls } from './controls';
 import { simplifySplats, type SimplifyOptions, type SimplifyStats } from './simplify';
 import { loadSplatUrl, parseSplatFile } from './loaders';
@@ -31,8 +31,8 @@ export interface ViewerOptions {
   pixelRatio?: number;
   /** 'sploot' paints brush strokes (default); 'splat' shows the plain Gaussians. */
   mode?: RenderMode;
-  /** Colour grade for the finished picture, or a name from `gradePresets`. */
-  grade?: ColorGradePatch | string;
+  /** Colour effects for the finished picture (see `setEffects`), or a name from `effectPresets`. */
+  effects?: ColorEffect[] | string;
   /**
    * Resolution multiplier while the camera moves, e.g. 1: on high-DPI
    * screens the moving picture renders at this many pixels per CSS pixel,
@@ -86,8 +86,8 @@ export class SplootViewer {
   brush: BrushSettings;
   /** See `setMode`. */
   mode: RenderMode;
-  /** See `setGrade`. Treat as read-only. */
-  grade: ColorGrade = defaultGrade();
+  /** See `setEffects`. Treat as read-only. */
+  effects: ColorEffect[] = [];
   background: [number, number, number];
   grain: number;
 
@@ -139,7 +139,7 @@ export class SplootViewer {
 
     this.renderer = new StrokeRenderer(this.canvas);
     this.renderer.onChange = () => this.invalidate();
-    if (opts.grade) this.setGrade(opts.grade);
+    if (opts.effects) this.setEffects(opts.effects);
     this.sorter = new DepthSorter();
     this.sorter.onSorted = (indices) => {
       if (this.disposed) return;
@@ -287,19 +287,19 @@ export class SplootViewer {
   }
 
   /**
-   * Colour-grade the finished picture like a photo editor: exposure,
-   * contrast, temperature, tint, vibrance, levels, curves, colour balance and
-   * hue/saturation per colour range (see `ColorGrade`). A patch merges over
-   * the current grade; a string is a preset from `gradePresets`; null resets.
+   * Colour effects for the finished picture, in both splat and sploot mode,
+   * stacked like After Effects': applied top first, each to the result of
+   * the ones above, skipping any with `enabled: false` (see `ColorEffect`).
+   * A string is a preset from `effectPresets`; null clears them.
    */
-  setGrade(g: ColorGradePatch | string | null) {
-    if (g === null) this.grade = defaultGrade();
-    else if (typeof g === 'string') {
-      const preset = gradePresets[g];
-      if (!preset) throw new Error(`sploot: unknown grade preset "${g}"`);
-      this.grade = mergeGrade(defaultGrade(), preset);
-    } else this.grade = mergeGrade(this.grade, g);
-    this.renderer.setGradeLUT(isIdentityGrade(this.grade) ? null : bakeGradeLUT(this.grade));
+  setEffects(effects: ColorEffect[] | string | null) {
+    if (effects === null) this.effects = [];
+    else if (typeof effects === 'string') {
+      const preset = effectPresets[effects];
+      if (!preset) throw new Error(`sploot: unknown effects preset "${effects}"`);
+      this.effects = preset();
+    } else this.effects = structuredClone(effects);
+    this.renderer.setGradeLUT(isIdentity(this.effects) ? null : bakeEffectsLUT(this.effects));
     this.dirty = true;
   }
 

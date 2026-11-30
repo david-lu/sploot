@@ -138,7 +138,7 @@ export class StrokeRenderer {
   private canOcclude: boolean;
   /** Float textures can be filtered (smooth occluder lookups). */
   private floatLinear: boolean;
-  /** Colour-grade 3D LUT (see grade.ts); null = no grading. */
+  /** Effects 3D LUT (see grade.ts); null = none. */
   private lut: WebGLTexture;
   private lutSize = 0;
   /** Pass 1 output: each splat's stroke in screen space, 1024 splats per row. */
@@ -330,7 +330,7 @@ export class StrokeRenderer {
 
   /**
    * Colour grade for the finished picture as an RGBA8 3D LUT of `size`³
-   * entries (red fastest, see `bakeGradeLUT`), or null for none.
+   * entries (red fastest, see `bakeEffectsLUT`), or null for none.
    */
   setGradeLUT(lut: Uint8Array | null, size = 33) {
     const gl = this.gl;
