@@ -1,16 +1,20 @@
-import type { BrushTip } from '../src';
+import { defaultTip, type BrushTip } from '../src';
+
+type Tip = Required<BrushTip>;
+type NumKey = { [K in keyof Tip]: Tip[K] extends number ? K : never }[keyof Tip];
 
 /**
- * A brush tip editor in the manner of Photoshop's Brush Tip Shape panel: a
- * dial with the tip's ellipse (drag it to turn the tip, drag the dot on its
- * side to change the width), the angle and what it is measured from, width
- * and length scales, and a tint. Changes go to `onChange` as they happen.
+ * One brush's own settings, laid out like Photoshop's brush panel:
+ * - Shape (Brush Tip Shape): a dial with the tip's ellipse (drag it to turn
+ *   the tip, drag the dot on its side to change the width), the angle and
+ *   what it is measured from, width, length and bend;
+ * - Jitter (Shape and Color Dynamics): size, angle and colour;
+ * - Colour: how much comes from the Gaussian render, a tint, opacity.
+ * Changes go to `onChange` as they happen, with only what differs from
+ * `defaultTip`.
  */
 export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip | undefined) => void, opts: { open: boolean; onToggle: (open: boolean) => void }) {
-  let t: Required<BrushTip> = {
-    width: 1, length: 1, angle: 0, angleFrom: 'splat', tint: '#3a3d45', tintAmount: 0,
-    ...start,
-  };
+  let t: Tip = { ...defaultTip, ...start };
   const NS = 'http://www.w3.org/2000/svg';
   const svgEl = (tag: string, attrs: Record<string, string | number>) => {
     const e = document.createElementNS(NS, tag);
@@ -62,7 +66,7 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
       // Distance across the tip, measured perpendicular to its angle.
       const a = (t.angle * Math.PI) / 180;
       const across = Math.abs(-x * Math.sin(a) - y * Math.cos(a));
-      set({ width: round(clamp(across / scale(), 0.1, 3), 0.05) });
+      set({ width: round(clamp(across / scale(), 0.1, 4), 0.05) });
     } else {
       set({ angle: Math.round((Math.atan2(-y, x) * 180) / Math.PI) });
     }
@@ -87,57 +91,76 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
     const b = el('button', { type: 'button', textContent: f === 'splat' ? 'Splat' : 'Screen' });
     b.title = f === 'splat'
       ? 'Turn each stroke by the angle from its splat\'s own direction'
-      : 'Lay every stroke at the angle on screen';
+      : 'Lay every stroke at the angle on screen, like hatching';
     b.onclick = () => set({ angleFrom: f });
     return b;
   });
-  const slider = (key: 'width' | 'length', label: string) => {
-    const input = el('input', { type: 'range', min: '0.1', max: '3', step: '0.05' });
+
+  const pct = (v: number) => `${Math.round(v * 100)}%`;
+  const sliders: { key: NumKey; input: HTMLInputElement; out: HTMLOutputElement; show: (v: number) => string }[] = [];
+  const slider = (key: NumKey, label: string, min: number, max: number, step: number, show: (v: number) => string, title = '') => {
+    const input = el('input', { type: 'range', min: String(min), max: String(max), step: String(step), title: 'Double-click to reset' });
     const out = el('output');
     input.oninput = () => set({ [key]: Number(input.value) }, input);
-    return { input, out, row: el('div', { className: 'row tip-row' }, el('label', { textContent: label }), input, out) };
+    input.ondblclick = () => set({ [key]: defaultTip[key] });
+    sliders.push({ key, input, out, show });
+    return el('div', { className: 'row tip-row', title }, el('label', { textContent: label }), input, out);
   };
-  const width = slider('width', 'Width');
-  const length = slider('length', 'Length');
+
   const tint = el('input', { type: 'color', title: 'Tint colour: its hue and saturation, the splat\'s lightness (Photoshop\'s Color blend)' });
   tint.oninput = () => set({ tint: tint.value, tintAmount: t.tintAmount || 1 });
   const amount = el('input', { type: 'range', min: '0', max: '1', step: '0.01', title: 'How much of the tint' });
   const amountOut = el('output');
   amount.oninput = () => set({ tintAmount: Number(amount.value) }, amount);
-  const reset = el('button', { type: 'button', className: 'small-button', textContent: 'Reset', title: 'Back to the plain tip' });
-  reset.onclick = () => set({ width: 1, length: 1, angle: 0, angleFrom: 'splat', tintAmount: 0 });
+  const reset = el('button', { type: 'button', className: 'small-button', textContent: 'Reset', title: 'Back to the defaults' });
+  reset.onclick = () => set({ ...defaultTip });
 
+  const head = (text: string) => el('div', { className: 'tip-head', textContent: text });
   const hint = el('span', { className: 'hint' });
-  const summary = el('summary', {}, 'Brush tip', hint);
+  const summary = el('summary', {}, 'Brush settings', hint);
   const d = el('details', { className: 'brush-tip', open: opts.open }, summary,
+    head('Shape'),
     el('div', { className: 'tip-top' }, svg,
       el('div', { className: 'tip-fields' },
         el('div', { className: 'tip-field' }, el('label', { textContent: 'Angle' }), angle, el('span', { textContent: '°' })),
         el('div', { className: 'seg' }, ...from),
         reset)),
-    width.row, length.row,
-    el('div', { className: 'row tip-row' }, el('label', { textContent: 'Tint' }), el('div', { className: 'tip-tint' }, tint, amount), amountOut));
+    slider('width', 'Width', 0.1, 4, 0.05, pct, 'Of the width the splat projects to'),
+    slider('length', 'Length', 0.1, 4, 0.05, pct, 'Of the length the splat projects to'),
+    slider('bend', 'Bend', 0, 1, 0.01, pct, 'How much strokes curve'),
+    head('Jitter'),
+    slider('sizeJitter', 'Size', 0, 2, 0.05, pct, 'Random size per stroke'),
+    slider('angleJitter', 'Angle', 0, 180, 1, (v) => `±${v}°`, 'Random rotation per stroke'),
+    slider('colorJitter', 'Colour', 0, 1, 0.01, pct, 'Random hue, saturation and brightness per stroke, and unmixed streaks within one'),
+    head('Colour'),
+    slider('sampleColor', 'From Gaussians', 0, 1, 0.01, pct, 'How much each stroke takes the colour the Gaussian render has there, instead of its splat\'s own: evens out blotches'),
+    el('div', { className: 'row tip-row' }, el('label', { textContent: 'Tint' }), el('div', { className: 'tip-tint' }, tint, amount), amountOut),
+    slider('opacity', 'Opacity', 0, 2, 0.01, pct, 'Multiplier on the splat\'s opacity'),
+    slider('opacityGamma', 'Opacity curve', 0.2, 2, 0.01, (v) => v.toFixed(2), 'Below 1 makes faint splats more solid'));
   d.addEventListener('toggle', () => opts.onToggle(d.open));
 
-  const fmtPct = (v: number) => `${Math.round(v * 100)}%`;
   function refresh(skip?: HTMLElement) {
     drawDial();
     if (skip !== angle) angle.value = String(t.angle);
     from.forEach((b, i) => b.classList.toggle('on', (i === 0 ? 'splat' : 'screen') === t.angleFrom));
-    for (const [s, v] of [[width, t.width], [length, t.length]] as const) {
-      if (skip !== s.input) s.input.value = String(v);
-      s.out.textContent = fmtPct(v);
+    for (const s of sliders) {
+      if (skip !== s.input) s.input.value = String(t[s.key]);
+      s.out.textContent = s.show(t[s.key]);
     }
     tint.value = t.tint;
     if (skip !== amount) amount.value = String(t.tintAmount);
-    amountOut.textContent = t.tintAmount.toFixed(2);
+    amountOut.textContent = pct(t.tintAmount);
+    // What differs from the defaults, for the folded summary.
     const bits = [];
-    if (t.width !== 1 || t.length !== 1) bits.push(`${fmtPct(t.width)} × ${fmtPct(t.length)}`);
+    if (t.width !== 1 || t.length !== 1) bits.push(`${pct(t.width)} × ${pct(t.length)}`);
     if (t.angle || t.angleFrom === 'screen') bits.push(`${t.angle}°${t.angleFrom === 'screen' ? ' on screen' : ''}`);
     if (t.tintAmount > 0) bits.push('tinted');
+    const other = (['bend', 'sizeJitter', 'angleJitter', 'colorJitter', 'sampleColor', 'opacity', 'opacityGamma'] as const)
+      .filter((k) => t[k] !== defaultTip[k]).length;
+    if (other) bits.push(`${other} more`);
     hint.textContent = bits.join(' · ');
   }
-  function set(p: Partial<BrushTip>, skip?: HTMLElement) {
+  function set(p: Partial<Tip>, skip?: HTMLElement) {
     t = { ...t, ...p };
     refresh(skip);
     onChange(compact(t));
@@ -146,15 +169,15 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
   return d;
 }
 
-/** Only what differs from the plain tip (undefined if nothing does). */
-function compact(t: Required<BrushTip>): BrushTip | undefined {
-  const out: BrushTip = {};
-  if (t.width !== 1) out.width = t.width;
-  if (t.length !== 1) out.length = t.length;
-  if (t.angle !== 0) out.angle = t.angle;
-  if (t.angleFrom !== 'splat') out.angleFrom = t.angleFrom;
-  if (t.tintAmount > 0) { out.tint = t.tint; out.tintAmount = t.tintAmount; }
-  return Object.keys(out).length ? out : undefined;
+/** Only what differs from `defaultTip` (undefined if nothing does). */
+function compact(t: Tip): BrushTip | undefined {
+  const out: Record<string, unknown> = {};
+  for (const k of Object.keys(defaultTip) as (keyof Tip)[]) {
+    if (k === 'tint') continue;
+    if (t[k] !== defaultTip[k]) out[k] = t[k];
+  }
+  if (t.tintAmount > 0) out.tint = t.tint;
+  return Object.keys(out).length ? (out as BrushTip) : undefined;
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);

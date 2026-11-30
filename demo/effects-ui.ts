@@ -114,7 +114,7 @@ export function buildEffectsUI(viewer: SplootViewer, section: Section, el: El) {
   }
 
   // ---------- Controls for each effect type ----------
-  const fmt = (n: number) => (Math.abs(n) >= 10 ? n.toFixed(0) : n.toFixed(2));
+  const fmt = (n: number) => (Number.isInteger(n) || Math.abs(n) >= 10 ? n.toFixed(0) : n.toFixed(2));
   const slider = (label: string, min: number, max: number, step: number, neutral: number, get: () => number, set: (v: number) => void, title = '') => {
     const input = el('input', { type: 'range', min: String(min), max: String(max), step: String(step), value: String(get()), title: 'Double-click to reset' });
     const out = el('output', { textContent: fmt(get()) });
@@ -226,6 +226,8 @@ export function buildEffectsUI(viewer: SplootViewer, section: Section, el: El) {
           slider('Amount', 0, 1, 0.01, 1, () => e.amount, (v) => (e.amount = v)),
         ];
       }
+      case 'posterize':
+        return [slider('Levels', 2, 32, 1, 6, () => e.levels, (v) => (e.levels = v), 'Values per colour channel')];
     }
   }
 

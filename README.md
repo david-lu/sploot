@@ -5,7 +5,7 @@ A Gaussian splatting viewer for the web that paints every splat as a **brush str
 Each splat is projected exactly as in a regular 3DGS renderer (3D covariance → 2D screen-space covariance). Then, instead of an ellipse with Gaussian falloff, sploot lays a stroke along it:
 
 - **Width** comes from the splat's on-screen extent *across* the stroke, so small detailed splats become fine strokes and large splats become broad ones. You can also snap every stroke to a fixed **brush set** (e.g. `[2, 6, 18]` px), so the image is built from a few distinct thicknesses, like a painter switching brushes.
-- **Length and direction** come from the extent *along* the splat's major axis. Round splats get a fixed random direction in world space, so they don't flicker as the camera moves, except, with the procedural brushes, along an edge in the picture (a trunk against the ground), where they follow the edge instead of crossing it; a procedural stroke much longer than its splat also stops short of a colour change. Scanned brushes are simply the splat's ellipse. A hatch control pulls every stroke toward one screen angle.
+- **Length and direction** come from the extent *along* the splat's major axis. Round splats get a fixed random direction in world space, so they don't flicker as the camera moves, except, with the procedural brushes, along an edge in the picture (a trunk against the ground), where they follow the edge instead of crossing it; a procedural stroke much longer than its splat also stops short of a colour change. Scanned brushes are simply the splat's ellipse. Each brush can turn its strokes from the splat's direction or lay them all at one angle on screen, like hatching.
 - **Paint**: by default each stroke is a **scanned brush stroke**: real ink and paint strokes whose opacity (bristle gaps, dry edges) is part of the scan, stretched straight over the splat's ellipse. The texture is drawn in the stroke's own coordinates and mipmapped, so it moves with the stroke instead of shimmering. There are three pencils made from scanned pencil marks too (a single line, a bundle of scratched strokes, and crosshatching), and procedural brushes: flat, round and comet oil strokes, and watercolour.
 - **Mixed media**: a list of **brush rules** picks each splat's brush from its 3D elongation and opacity, first match wins, e.g. pencil for splats longer than 10:1, then oil for ones over 5:2 that are more than half opaque, then a default brush for the rest. By default faint splats (opacity < 0.25) become **watercolour**, the most needle-like 30% **dry-brush streaks** (`dry`), the roundest 30% round **blots** (`dab`), and the rest loaded **oil** strokes. Everything a rule looks at is fixed per splat, so a splat keeps its brush as the camera moves.
 
@@ -48,11 +48,12 @@ const viewer = new SplootViewer({
 
 await viewer.load('scene.ply', { up: [0, -1, 0] });  // .ply, .splat, SOG meta.json, File, Blob or ArrayBuffer
 
-viewer.setBrush({ brushSizes: [2, 6, 18], thicknessJitter: 0.5 });
+viewer.setBrush({ brushSizes: [2, 6, 18], tip: { sizeJitter: 0.5 } });
 viewer.setBrush({                                   // first matching rule picks the brush
   shape: 'oil',                                     // ...for splats no rule matches
   rules: [
-    { brush: 'pencil', when: [{ on: 'ratio', op: '>', value: 10 }] },  // longer than 10:1
+    { brush: 'pencil', when: [{ on: 'ratio', op: '>', value: 10 }],     // longer than 10:1
+      tip: { width: 0.8, tint: '#3a3d45', tintAmount: 0.8 } },          // each brush has its own settings
     { brush: 'sweep', when: [
       { on: 'ratio', op: '>', value: 2.5 },
       { on: 'ratio', op: '<', value: 10 },
@@ -83,34 +84,24 @@ interface SplatData {
 
 | Setting | Meaning |
 | --- | --- |
-| `shape` | Main brush. Scanned: `'oil'` (loaded flat brush), `'sweep'` (curved, tapering), `'dry'` (streaky dry brush), `'dab'` (round blot), `'splatter'` (ink splat); each is the scan stretched over the splat's 2σ ellipse (× `thickness` across, × `length` along). Scanned pencils, coloured pencil (a grey `tip.tint` makes them graphite): `'pencil'` (one line along the splat, at most `pencilWidth` thick), `'scratch'` (a bundle of strokes over it), `'crosshatch'` (a bundle laid along `hatchAngle` over round splats, along long ones, with a second one across it where the colour is dark). Procedural: `'flat'`, `'round'` (tapers at both ends), `'comet'` (blunt head, thin tail), `'watercolor'`. Or `'splat'` (plain Gaussians, for comparison) |
-| `rules` | Brush rules, checked first to last; the first whose conditions hold gives the splat its brush, and `shape` is the brush for the rest. Each is `{ brush, when: [{ on, op, value, or? }, …] }`: conditions joined by *and*, except that one with `or: true` starts another set that can hold instead (*and* binds tighter: `a, b, or c` = (a and b) or c); `on` is `'ratio'` (the splat's 3D elongation, longest / middle axis), `'rank'` (that elongation's 0-1 rank in the scene) or `'opacity'`, `op` is `'>'` or `'<'`. A rule can also have its own `tip` (below). Up to 8 rules and 16 *or* sets. `viewer.ruleShares()` gives the share of splats each rule paints. The demo's editor shows each brush rendered, each rule's share, and reorders rules by dragging |
+| `shape` | Main brush. Scanned: `'oil'` (loaded flat brush), `'sweep'` (curved, tapering), `'dry'` (streaky dry brush), `'dab'` (round blot), `'splatter'` (ink splat); each is the scan stretched over the splat's 2σ ellipse (× the tip's `width` across, × `length` along). Scanned pencils, coloured pencil (a grey `tip.tint` makes them graphite): `'pencil'` (one line along the splat, at most `pencilWidth` thick), `'scratch'` (a bundle of strokes over it), `'crosshatch'` (a bundle laid at 45° on screen, turned by the tip's angle, over round splats, along long ones, with a second one across it where the colour is dark). Procedural: `'flat'`, `'round'` (tapers at both ends), `'comet'` (blunt head, thin tail), `'watercolor'`. Or `'splat'` (plain Gaussians, for comparison) |
+| `rules` | Brush rules, checked first to last; the first whose conditions hold gives the splat its brush, and `shape` is the brush for the rest. Each is `{ brush, when: [{ on, op, value, or? }, …] }`: conditions joined by *and*, except that one with `or: true` starts another set that can hold instead (*and* binds tighter: `a, b, or c` = (a and b) or c); `on` is `'ratio'` (the splat's 3D elongation, longest / middle axis), `'rank'` (that elongation's 0-1 rank in the scene) or `'opacity'`, `op` is `'>'` or `'<'`. Each rule has its own `tip` (below). Up to 8 rules and 16 *or* sets. `viewer.ruleShares()` gives the share of splats each rule paints. The demo's editor shows each brush rendered, each rule's share, and reorders rules by dragging |
 | `wash` / `rim` | Watercolour wash opacity; darkness of the pigment pooled at the edge (*texture*) |
-| `tip` | The default brush's tip, like Photoshop's Brush Tip Shape; each rule can have its own. `{ width, length, angle, angleFrom, tint, tintAmount }`: width and length multipliers (default 1); `angle` in degrees, counter-clockwise, turning each stroke from its splat's direction (`angleFrom: 'splat'`, default) or laying every stroke at that angle on screen (`'screen'`); `tint`, a CSS colour blended in like Photoshop's Color mode (its hue and saturation, the splat's lightness), by `tintAmount` (0-1). The demo edits it with a dial you drag |
+| `tip` | The default brush's own settings, like Photoshop's brush panel; each rule has its own. Anything left out comes from `defaultTip`. **Shape:** `width`, `length` (multipliers on the splat's projected size, default 1); `angle` in degrees, counter-clockwise, turning each stroke from its splat's direction (`angleFrom: 'splat'`, default) or laying every stroke at that angle on screen (`'screen'`, like hatching); `bend` (0-1, default 0.25). **Jitter:** `sizeJitter` (in octaves, default 0.35), `angleJitter` (± degrees, default 9), `colorJitter` (hue, saturation and brightness per stroke, plus unmixed-paint streaks, default 0.35). **Colour:** `sampleColor` (0-1, default 0.7: how much each stroke takes the colour the plain Gaussian render has where its splat lies, instead of the splat's own; overlapping transparent splats blend into one even colour as Gaussians, but painted one by one each shows its own colour as a blotch); `tint`, a CSS colour blended in like Photoshop's Color mode (its hue and saturation, the splat's lightness), by `tintAmount` (0-1); `opacity` and `opacityGamma` (multiplier and curve, below 1 making faint splats more solid; defaults 1 and 0.8). The demo edits it per brush, with a dial you drag for the angle and width |
 | `pencilWidth` | Most a pencil line may be thick (CSS px) |
 | `fillGaps` | Fill the gaps the strokes leave, up to this many CSS px across, with the average of the colours around them (0 = off, the default). Larger empty areas stay paper. A closing of the painted area (two jump floods at quarter resolution) finds the gaps; the average is of the paint within about that many px, from the layer's mipmaps; well under 1 ms at 1800×1400 |
-| `thickness` | Multiplier on the splat's projected width |
 | `brushSizes` | Brush set in CSS px; strokes snap to the nearest size (log scale). Empty = continuous. Procedural brushes only |
-| `thicknessJitter` | Random per-stroke width variation (in octaves) |
 | `minWidth` / `maxWidth` | Clamp on stroke width, CSS px. Splats that would be much wider fade out (near-camera floaters) |
 | `thinning` | 0–1 (default 0.5). Splats smaller than the minimum stroke are randomly thinned out so they paint about 1/`thinning` × their own area instead of a full stroke each. Large scenes are mostly such splats, so this is the main speed control; 0 keeps them all |
-| `length` | Multiplier on the splat's projected length |
 | `minAspect` | Strokes are at least this many times longer than wide (procedural brushes only) |
 | `maxLength` | Clamp on stroke length, CSS px |
-| `angleJitter` | Random rotation per stroke and watercolour splotch, up to ± this many radians |
-| `hatch` / `hatchAngle` | Pull strokes toward a single screen-space angle |
-| `bend` | Stroke curvature |
 | `texture` | Default false: every stroke is a solid shape, which stays steady while the camera moves. True adds the paint texture inside strokes (bristles, dry brush, relief, watercolour blooms and rims, pencil tooth); the settings below marked *texture* need it |
 | `bristles` / `bristleDensity` | Bristle streaks along the stroke (*texture*) |
 | `roughness` | Ragged edges and ends |
 | `dryness` | Paint running out toward the end of the stroke (*texture*) |
 | `impasto` | Fake paint relief shading (*texture*) |
 | `softness` | Edge feather |
-| `opacity` / `opacityGamma` | Opacity multiplier and curve (< 1 makes faint splats more solid) |
-| `colorJitter` / `saturation` / `brightness` | Per-stroke colour variation; saturation and brightness multipliers |
-| `sampleColor` | 0–1 (default 0.7): how much each stroke takes the colour the plain Gaussian render has where its splat lies, instead of the splat's own colour. Overlapping transparent splats blend into one even colour as Gaussians, but painted one by one each shows its own colour as a blotch |
 | `hideOccluded` | Default true. Drops splats the Gaussian render hides (captures have many inside objects, in arbitrary colours, and their bigger strokes would poke out past the surface), and paints mostly hidden ones in the colour the render shows where they peek out |
-| `posterize` | Limit each colour channel to this many levels (0 = off) for a flat, poster-like palette |
 
 Presets (`brushPresets`): `mixed` (default: oil + dab + dry, watercolour for faint splats), `oil`, `splatter`, `classic` (procedural oil + watercolour + pencil), `watercolor`, `pencil` (lines for long splats, crosshatching for round ones, scratches between), `sketchbook`, `impressionist`, `ink`, `dryBrush`, `marker`, `hatching`.
 
@@ -148,6 +139,7 @@ viewer.effects;                   // the current stack
 | `colorBalance` | `shadows`, `midtones`, `highlights` (`cyanRed`, `magentaGreen`, `yellowBlue`), `preserveLuminosity` |
 | `hueSaturation` | `ranges`: `master`, `reds` … `magentas`, each `hue`, `saturation`, `lightness` |
 | `tint` | `black`, `white` (hex), `amount` |
+| `posterize` | `levels` per channel (2-32) |
 
 `effect(type, settings)` fills in the defaults; `defaultEffect(type)` and `effectTypes` (with display names) are exported too. However many effects are on, the stack is baked into one 33³ 3D lookup table applied in the final full-screen pass, so the frame cost stays the same. In the demo's Effects panel, add effects from the menu, drag a card's grip to reorder, click **fx** to switch one off, and use the curves editor (click to add a point, drag it off the graph or double-click to remove it).
 

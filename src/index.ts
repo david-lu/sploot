@@ -17,6 +17,7 @@ export {
   type ColorBalanceEffect,
   type HueSaturationEffect,
   type TintEffect,
+  type PosterizeEffect,
   type CurvePoint,
   type HueAdjust,
   type HueRange,
@@ -46,6 +47,7 @@ export {
 } from './cleanup';
 export {
   defaultBrush,
+  defaultTip,
   brushPresets,
   type BrushSettings,
   type BrushCondition,

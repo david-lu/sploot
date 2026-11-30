@@ -181,25 +181,16 @@ interface Slider { key: NumKey; label: string; min: number; max: number; step: n
 
 const groups: { title: string; sliders: Slider[] }[] = [
   {
-    title: 'Thickness',
+    // Each brush's size, angle, jitter and colour are in its own settings
+    // (Brush section); these hold for every stroke.
+    title: 'Stroke limits',
     sliders: [
-      { key: 'thickness', label: 'Thickness', min: 0.1, max: 4, step: 0.05 },
-      { key: 'thicknessJitter', label: 'Variation', min: 0, max: 2, step: 0.05 },
       { key: 'minWidth', label: 'Min width px', min: 0.5, max: 20, step: 0.5 },
       { key: 'maxWidth', label: 'Max width px', min: 2, max: 300, step: 1 },
-      { key: 'thinning', label: 'Thin tiny strokes', min: 0, max: 1, step: 0.05 },
-    ],
-  },
-  {
-    title: 'Length & direction',
-    sliders: [
-      { key: 'length', label: 'Length', min: 0.2, max: 4, step: 0.05 },
-      { key: 'minAspect', label: 'Min aspect', min: 1, max: 12, step: 0.1 },
       { key: 'maxLength', label: 'Max length px', min: 10, max: 1000, step: 5 },
-      { key: 'angleJitter', label: 'Rotation jitter', min: 0, max: 3.14, step: 0.01 },
-      { key: 'hatch', label: 'Hatch', min: 0, max: 1, step: 0.01 },
-      { key: 'hatchAngle', label: 'Hatch angle', min: 0, max: 3.14, step: 0.01 },
-      { key: 'bend', label: 'Bend', min: 0, max: 1, step: 0.01 },
+      { key: 'minAspect', label: 'Min aspect', min: 1, max: 12, step: 0.1 },
+      { key: 'thinning', label: 'Thin tiny strokes', min: 0, max: 1, step: 0.05 },
+      { key: 'fillGaps', label: 'Fill gaps px', min: 0, max: 120, step: 1 },
     ],
   },
   {
@@ -211,19 +202,6 @@ const groups: { title: string; sliders: Slider[] }[] = [
       { key: 'dryness', label: 'Dryness', min: 0, max: 1, step: 0.01 },
       { key: 'impasto', label: 'Impasto', min: 0, max: 1, step: 0.01 },
       { key: 'softness', label: 'Softness', min: 0, max: 1, step: 0.01 },
-    ],
-  },
-  {
-    title: 'Stroke colour',
-    sliders: [
-      { key: 'sampleColor', label: 'From Gaussians', min: 0, max: 1, step: 0.01 },
-      { key: 'fillGaps', label: 'Fill gaps px', min: 0, max: 120, step: 1 },
-      { key: 'saturation', label: 'Saturation', min: 0, max: 2, step: 0.01 },
-      { key: 'brightness', label: 'Brightness', min: 0.5, max: 1.6, step: 0.01 },
-      { key: 'posterize', label: 'Posterize', min: 0, max: 12, step: 1 },
-      { key: 'colorJitter', label: 'Colour jitter', min: 0, max: 1, step: 0.01 },
-      { key: 'opacity', label: 'Opacity', min: 0, max: 2, step: 0.01 },
-      { key: 'opacityGamma', label: 'Opacity curve', min: 0.2, max: 2, step: 0.01 },
     ],
   },
 ];

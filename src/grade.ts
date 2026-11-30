@@ -68,10 +68,12 @@ export interface ColorBalanceEffect extends EffectBase {
 export interface HueSaturationEffect extends EffectBase { type: 'hueSaturation'; ranges: Record<HueRange, HueAdjust> }
 /** Maps black to one colour and white to another by lightness (CSS hex), mixed in by `amount` (0-1). */
 export interface TintEffect extends EffectBase { type: 'tint'; black: string; white: string; amount: number }
+/** Limit each channel to `levels` values (2-32), for a flat, poster-like palette. */
+export interface PosterizeEffect extends EffectBase { type: 'posterize'; levels: number }
 
 export type ColorEffect =
   | ExposureEffect | BrightnessContrastEffect | WhiteBalanceEffect | VibranceEffect
-  | LevelsEffect | CurvesEffect | ColorBalanceEffect | HueSaturationEffect | TintEffect;
+  | LevelsEffect | CurvesEffect | ColorBalanceEffect | HueSaturationEffect | TintEffect | PosterizeEffect;
 export type ColorEffectType = ColorEffect['type'];
 
 /** Every effect type with its display name, in menu order. */
@@ -85,6 +87,7 @@ export const effectTypes: { type: ColorEffectType; name: string }[] = [
   { type: 'colorBalance', name: 'Colour balance' },
   { type: 'hueSaturation', name: 'Hue / saturation' },
   { type: 'tint', name: 'Tint' },
+  { type: 'posterize', name: 'Posterize' },
 ];
 
 const tone = (): ToneBalance => ({ cyanRed: 0, magentaGreen: 0, yellowBlue: 0 });
@@ -103,6 +106,7 @@ export function defaultEffect<T extends ColorEffectType>(type: T): Extract<Color
     colorBalance: { type: 'colorBalance', shadows: tone(), midtones: tone(), highlights: tone(), preserveLuminosity: true },
     hueSaturation: { type: 'hueSaturation', ranges: Object.fromEntries(hueRanges.map((r) => [r, hue()])) as Record<HueRange, HueAdjust> },
     tint: { type: 'tint', black: '#1d2433', white: '#f4e6c8', amount: 1 },
+    posterize: { type: 'posterize', levels: 6 },
   };
   return all[type];
 }
@@ -163,7 +167,11 @@ export const effectPresets: Record<string, () => ColorEffect[]> = {
 
 /** Whether the stack changes nothing (empty, all off, or all neutral). */
 export function isIdentity(effects: ColorEffect[]) {
-  return effects.every((e) => e.enabled === false || JSON.stringify({ ...e, enabled: undefined }) === JSON.stringify(defaultEffect(e.type)));
+  // Tint and Posterize change the picture at their defaults; the rest are neutral there.
+  return effects.every((e) =>
+    e.enabled === false ||
+    (e.type === 'tint' ? e.amount <= 0 :
+      e.type !== 'posterize' && JSON.stringify({ ...e, enabled: undefined }) === JSON.stringify(defaultEffect(e.type))));
 }
 
 // ---------- Baking ----------
@@ -325,6 +333,10 @@ function compile(e: ColorEffect): (c: RGB) => RGB {
         const l = luma(r, g, b);
         return [r + (k[0] + (w[0] - k[0]) * l - r) * a, g + (k[1] + (w[1] - k[1]) * l - g) * a, b + (k[2] + (w[2] - k[2]) * l - b) * a];
       };
+    }
+    case 'posterize': {
+      const n = Math.min(Math.max(Math.round(e.levels), 2), 32) - 1;
+      return ([r, g, b]) => [Math.round(r * n) / n, Math.round(g * n) / n, Math.round(b * n) / n];
     }
   }
 }

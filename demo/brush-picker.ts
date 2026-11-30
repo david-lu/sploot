@@ -53,8 +53,8 @@ export async function renderPreviews() {
     viewer.controls.set({ target: [0, 0, 0], distance: 1.15, yaw: 0, pitch: 0 });
     for (const b of BRUSHES) {
       viewer.setBrush({
-        shape: b.shape, rules: [], hideOccluded: false, sampleColor: 0,
-        colorJitter: 0, thicknessJitter: 0, angleJitter: 0,
+        shape: b.shape, rules: [], hideOccluded: false,
+        tip: { sampleColor: 0, colorJitter: 0, sizeJitter: 0, angleJitter: 0 },
       });
       const url = await viewer.snapshot();
       previews.set(b.shape, url);

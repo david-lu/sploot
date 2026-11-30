@@ -10,7 +10,7 @@ import { StrokeRenderer } from './renderer';
 import { DepthSorter } from './sorter';
 import { brushPresets, defaultBrush, type BrushSettings, type SplatData } from './types';
 
-const SPLAT_BRUSH: Partial<BrushSettings> = { shape: 'splat', rules: [], opacity: 1, opacityGamma: 1, brightness: 1 };
+const SPLAT_BRUSH: Partial<BrushSettings> = { shape: 'splat', rules: [], tip: { opacity: 1, opacityGamma: 1, sampleColor: 0 } };
 
 export interface ViewerOptions {
   /** Canvas to draw into. If omitted, one is created inside `container`. */

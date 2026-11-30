@@ -3,7 +3,7 @@ import {
   gapCompositeFrag, gapFarFrag, gapMaskFrag, gapSeedFrag, gradeFrag, jumpFloodFrag, occludeFrag, occludeVert,
   paperFrag, paperVert, projectFrag, projectVert, strokeFrag, strokeVert,
 } from './shaders';
-import type { BrushSettings } from './types';
+import { defaultTip, type BrushSettings, type BrushTip } from './types';
 import { MAX_RULES, ruleBoxes } from './rules';
 import longUrl from './brushes/long.png?inline';
 import roundUrl from './brushes/round.png?inline';
@@ -19,17 +19,29 @@ function activeRules(b: BrushSettings) {
   return (b.rules ?? []).filter((r) => r.brush in SHAPES).slice(0, MAX_RULES);
 }
 
-/** uTip and uTint: the default brush's tip, then each rule's. */
+/** Each brush's settings, filled in from `defaultTip`: the default brush's, then each rule's. */
+function brushTipList(b: BrushSettings): Required<BrushTip>[] {
+  return [b.tip, ...activeRules(b).map((r) => r.tip)].map((t) => ({ ...defaultTip, ...t }));
+}
+
+/** uTip, uTint, uJitter and uPaint: each brush's settings, by slot. */
 function brushTips(b: BrushSettings) {
   const tip = new Float32Array(36);
   const tint = new Float32Array(36);
-  [b.tip, ...activeRules(b).map((r) => r.tip)].forEach((t = {}, k) => {
-    tip.set([t.width ?? 1, t.length ?? 1, ((t.angle ?? 0) * Math.PI) / 180, t.angleFrom === 'screen' ? 1 : 0], k * 4);
-    const hex = /^#?([0-9a-f]{6})$/i.exec(t.tint ?? '')?.[1];
+  const jitter = new Float32Array(36);
+  const paint = new Float32Array(36);
+  const rad = Math.PI / 180;
+  const clamp01 = (v: number) => Math.min(Math.max(v, 0), 1);
+  brushTipList(b).forEach((t, k) => {
+    // 1.1: a stroke runs a little past its splat at length 1.
+    tip.set([Math.max(t.width, 0.01), Math.max(t.length, 0.01) * 1.1, t.angle * rad, t.angleFrom === 'screen' ? 1 : 0], k * 4);
+    const hex = /^#?([0-9a-f]{6})$/i.exec(t.tint)?.[1];
     const n = hex ? parseInt(hex, 16) : 0;
-    tint.set([(n >> 16) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255, hex ? Math.min(Math.max(t.tintAmount ?? 0, 0), 1) : 0], k * 4);
+    tint.set([(n >> 16) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255, hex ? clamp01(t.tintAmount) : 0], k * 4);
+    jitter.set([Math.max(t.sizeJitter, 0), Math.max(t.angleJitter, 0) * rad, Math.max(t.colorJitter, 0), Math.max(t.bend, 0)], k * 4);
+    paint.set([Math.max(t.opacity, 0), Math.max(t.opacityGamma, 0.01), clamp01(t.sampleColor), 0], k * 4);
   });
-  return { tip, tint };
+  return { tip, tint, jitter, paint };
 }
 const SHAPES: Record<string, number> = {
   flat: 0, round: 1, comet: 2, splat: 3, watercolor: 4, pencil: 5,
@@ -416,10 +428,10 @@ export class StrokeRenderer {
     gl.disable(gl.BLEND);
 
     const hide = f.brush.hideOccluded !== false;
-    const sample = Math.min(Math.max(f.brush.sampleColor ?? 0, 0), 1);
+    const sample = Math.max(...brushTipList(f.brush).map((t) => t.sampleColor));
     const occlude = this.canOcclude && this.drawCount > 0 && (hide || sample > 0) && f.brush.shape !== 'splat';
     if (occlude) this.drawOccluders(f);
-    if (this.drawCount) this.projectStrokes(f, occlude, hide, sample);
+    if (this.drawCount) this.projectStrokes(f, occlude, hide);
 
     // Paper.
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
@@ -678,8 +690,10 @@ export class StrokeRenderer {
     gl.uniform2f(u.uViewport, w, h);
     gl.uniform1f(u.uCovScale, 1 / COV_SCALE);
     gl.uniform1f(u.uBlur, OCCLUDE_BLUR);
-    gl.uniform1f(u.uThickness, b.thickness);
-    gl.uniform1f(u.uLength, b.length);
+    // The default brush's size (the occluders don't know each splat's brush).
+    const tip0 = brushTips(b).tip;
+    gl.uniform1f(u.uThickness, tip0[0]);
+    gl.uniform1f(u.uLength, tip0[1]);
     gl.uniform1f(u.uMaxWidth, Math.max(b.maxWidth, b.minWidth) * px);
     gl.uniform1f(u.uMaxLength, b.maxLength * px);
     gl.bindVertexArray(this.vao);
@@ -691,7 +705,7 @@ export class StrokeRenderer {
   }
 
   /** Pass 1: project every splat once and work out its stroke (see projectFrag). */
-  private projectStrokes(f: FrameParams, occlude: boolean, hide: boolean, sample: number) {
+  private projectStrokes(f: FrameParams, occlude: boolean, hide: boolean) {
     const gl = this.gl;
     const { u, program } = this.project;
     const b = f.brush;
@@ -724,7 +738,6 @@ export class StrokeRenderer {
     gl.uniform1i(u.uPrevSeen, 3);
     gl.uniform1f(u.uSeenK, this.seenValid ? Math.min(Math.max(f.settle ?? 1, 0), 1) : 1);
     this.seenValid = occlude;
-    gl.uniform1f(u.uSampleColor, sample);
     gl.uniform2f(u.uDepthSize, this.depth?.w ?? 1, this.depth?.h ?? 1);
     gl.activeTexture(gl.TEXTURE0);
 
@@ -733,24 +746,12 @@ export class StrokeRenderer {
     for (let i = 0; i < n; i++) sizes[i] = Math.max(b.brushSizes[i], 0.1) * s;
     gl.uniform1fv(u.uSizes, sizes);
     gl.uniform1i(u.uSizeCount, n);
-    gl.uniform1f(u.uThickness, b.thickness);
-    gl.uniform1f(u.uThicknessJitter, b.thicknessJitter);
     gl.uniform1f(u.uMinWidth, b.minWidth * s);
     gl.uniform1f(u.uMaxWidth, Math.max(b.maxWidth, b.minWidth) * s);
-    gl.uniform1f(u.uLength, b.length);
     gl.uniform1f(u.uMinAspect, b.minAspect);
     gl.uniform1i(u.uTexture, b.texture ? 1 : 0);
     gl.uniform1f(u.uMaxLength, b.maxLength * s);
-    gl.uniform1f(u.uAngleJitter, b.angleJitter);
-    gl.uniform1f(u.uHatch, b.hatch);
-    gl.uniform1f(u.uHatchAngle, b.hatchAngle);
-    gl.uniform1f(u.uBend, b.bend);
     gl.uniform1f(u.uRoughness, b.roughness);
-    gl.uniform1f(u.uOpacity, b.opacity);
-    gl.uniform1f(u.uOpacityGamma, b.opacityGamma);
-    gl.uniform1f(u.uColorJitter, b.colorJitter);
-    gl.uniform1f(u.uSaturation, b.saturation);
-    gl.uniform1f(u.uPosterize, Math.round(b.posterize ?? 0));
     gl.uniform1i(u.uShape, SHAPES[b.shape] ?? 0);
     // Each rule's `or` groups, as intervals on each quantity; a group
     // carries its rule's brush and tip slot.
@@ -764,11 +765,12 @@ export class StrokeRenderer {
       gl.uniform2fv(u.uRuleOpacity, boxes.flatMap((x) => x.opacity));
       gl.uniform2fv(u.uRuleRank, boxes.flatMap((x) => x.rank));
     }
-    gl.uniform1f(u.uBrightness, b.brightness ?? 1);
     gl.uniform1f(u.uPencilWidth, Math.max(b.pencilWidth, 0.3) * s);
     const tips = brushTips(b);
     gl.uniform4fv(u.uTip, tips.tip);
     gl.uniform4fv(u.uTint, tips.tint);
+    gl.uniform4fv(u.uJitter, tips.jitter);
+    gl.uniform4fv(u.uPaint, tips.paint);
     gl.uniform1f(u.uThin, Math.min(Math.max(b.thinning ?? 0, 0), 1));
 
     gl.bindVertexArray(this.paperVao);

@@ -34,11 +34,11 @@ const pct = (v: number) => (v > 0 && v < 0.005 ? '<1%' : `${Math.round(v * 100)}
 /**
  * The brush rules editor: a card per rule (drag its handle, or use the
  * arrow keys on it, to reorder), each with its brush, its conditions joined
- * by and/or, the share of splats it paints and its brush tip; then the
+ * by and/or, the share of splats it paints and its own brush settings; then the
  * default brush for the rest.
  */
 export function ruleEditor(viewer: SplootViewer) {
-  // Which brush tip editors are open: rules by index, and the default brush.
+  // Which brush settings are open: rules by index, and the default brush.
   let openTips = new Set<number | 'otherwise'>();
   const tipOpts = (key: number | 'otherwise') => ({
     open: openTips.has(key),

@@ -35,26 +35,14 @@ uniform vec2 uFocal;
 uniform vec2 uViewport;
 uniform float uCovScale;
 
-uniform float uThickness;
-uniform float uThicknessJitter;
 uniform float uMinWidth;
 uniform float uMaxWidth;
 uniform float uSizes[8];
 uniform int uSizeCount;
-uniform float uLength;
 uniform float uMinAspect;
 uniform int uTexture;
 uniform float uMaxLength;
-uniform float uAngleJitter;
-uniform float uHatch;
-uniform float uHatchAngle;
-uniform float uBend;
 uniform float uRoughness;
-uniform float uOpacity;
-uniform float uOpacityGamma;
-uniform float uColorJitter;
-uniform float uSaturation;
-uniform float uPosterize;
 uniform int uShape;
 uniform int uRuleCount;
 // Brush rules, one entry per 'or' group of each rule, in order.
@@ -63,14 +51,15 @@ uniform int uRuleSlot[16];      // its rule's tip slot (1-8)
 uniform vec2 uRuleRatio[16];    // (min, max) of the group's conditions
 uniform vec2 uRuleOpacity[16];
 uniform vec2 uRuleRank[16];
-uniform float uBrightness;
 uniform float uPencilWidth;
 uniform float uThin;
-// Brush tips, per rule (1-8; 0 = no rule, the default brush):
-// width and length multipliers, angle (radians), 1 = angle on screen /
+// Each brush's own settings, per slot (1-8: the rules; 0: the default brush).
+// Width and length multipliers, angle (radians), 1 = angle on screen /
 // 0 = from the splat's direction.
 uniform vec4 uTip[9];
-uniform vec4 uTint[9];  // tint colour (rgb) and amount, Photoshop's Color blend
+uniform vec4 uTint[9];    // tint colour (rgb) and amount, Photoshop's Color blend
+uniform vec4 uJitter[9];  // size, angle (radians), colour; bend
+uniform vec4 uPaint[9];   // opacity, opacity curve, colour from the Gaussians
 
 // The slot of the rule that picked this splat's brush (0 = none).
 int slot = 0;
@@ -86,7 +75,6 @@ uniform highp sampler2D uGauss;
 uniform vec2 uDepthSize;
 uniform int uOcclude;
 uniform int uHide;
-uniform float uSampleColor;
 
 uniform int uCount;
 
@@ -171,21 +159,15 @@ void emit(vec4 clip, vec2 alongPx, vec2 acrossPx, vec4 color, vec3 tint, int sty
 }
 
 // Shift hue (radians), saturation and value (both relative) in YIQ space.
-vec3 vary(vec3 rgb, vec3 hsv, float saturation) {
+vec3 vary(vec3 rgb, vec3 hsv) {
   float y = dot(rgb, vec3(0.299, 0.587, 0.114));
   vec2 iq = vec2(dot(rgb, vec3(0.596, -0.274, -0.322)), dot(rgb, vec3(0.211, -0.523, 0.312)));
   float c = cos(hsv.x), s = sin(hsv.x);
-  iq = mat2(c, s, -s, c) * iq * saturation * (1.0 + hsv.y);
+  iq = mat2(c, s, -s, c) * iq * (1.0 + hsv.y);
   y *= 1.0 + hsv.z;
   return clamp(vec3(y + 0.956 * iq.x + 0.621 * iq.y,
                     y - 0.272 * iq.x - 0.647 * iq.y,
-                    y - 1.106 * iq.x + 1.703 * iq.y) * uBrightness, 0.0, 1.0);
-}
-
-vec3 posterize(vec3 c) {
-  if (uPosterize < 2.0) return c;
-  float n = uPosterize - 1.0;
-  return floor(c * n + 0.5) / n;
+                    y - 1.106 * iq.x + 1.703 * iq.y), 0.0, 1.0);
 }
 
 void main() {
@@ -206,7 +188,25 @@ void main() {
 
   vec4 col = vec4(float(t0.w & 0xffu), float((t0.w >> 8) & 0xffu),
                   float((t0.w >> 16) & 0xffu), float(t0.w >> 24)) / 255.0;
-  float alpha = min(pow(col.a, uOpacityGamma) * uOpacity, 1.0);
+  // Pick this splat's brush: the first rule one of whose groups holds, else
+  // the default. The conditions (3D elongation and its rank in the scene,
+  // opacity) are fixed per splat, so its brush never changes as the camera
+  // moves. (The elongation's sign bit flags the back layer.)
+  int style = uShape;
+  if (style != 3) {
+    vec2 er = unpackHalf2x16(t1.w);
+    float ratio = abs(er.x);
+    for (int k = 0; k < 16; k++) {
+      if (k >= uRuleCount) break;
+      if (ratio > uRuleRatio[k].x && ratio < uRuleRatio[k].y &&
+          col.a > uRuleOpacity[k].x && col.a < uRuleOpacity[k].y &&
+          er.y > uRuleRank[k].x && er.y < uRuleRank[k].y) { style = uRuleShape[k]; slot = uRuleSlot[k]; break; }
+    }
+  }
+
+  vec4 paint = uPaint[slot];
+  vec4 jit = uJitter[slot];
+  float alpha = min(pow(col.a, paint.y) * paint.x, 1.0);
   // Dissolve strokes approaching the near plane instead of cutting them.
   float near = uProj[3][2] / (uProj[2][2] - 1.0);
   alpha *= smoothstep(near, near * 20.0, -cam.z);
@@ -239,7 +239,7 @@ void main() {
   // Colour from the Gaussian render, and hidden splats. Overlapping
   // transparent splats average into one even colour in the Gaussian render,
   // but painted one by one as strokes, each shows its own colour, as
-  // blotches. So each stroke takes (uSampleColor of) the colour the Gaussian
+  // blotches. So each stroke takes (its brush's sampleColor of) the colour the Gaussian
   // render has where the splat shows: its centre and 1 sigma out along both
   // axes, weighted by how much of the splat shows there. Splats the render
   // mostly hides (inside objects, never seen, so their colour is arbitrary)
@@ -280,25 +280,9 @@ void main() {
     // render's opacity there, so paper doesn't bleed in; where the render is
     // nearly empty, the splat keeps its own colour.
     vec4 g = (v0 + 0.25) * g0 + (v1 + 0.15) * g1 + (v2 + 0.15) * g2 + (v3 + 0.15) * g3 + (v4 + 0.15) * g4;
-    float take = uHide == 1 ? max(uSampleColor, 1.0 - smoothstep(0.15, 0.5, seen)) : uSampleColor;
+    float take = uHide == 1 ? max(paint.z, 1.0 - smoothstep(0.15, 0.5, seen)) : paint.z;
     col.rgb = mix(col.rgb, g.rgb / max(g.a, 1e-3), take * smoothstep(0.0, 0.05, g.a));
     if (alpha < 1.0 / 255.0) { cull(); return; }
-  }
-
-  // Pick this splat's brush: the first rule one of whose groups holds, else
-  // the default. The conditions (3D elongation and its rank in the scene,
-  // opacity) are fixed per splat, so its brush never changes as the camera
-  // moves. (The elongation's sign bit flags the back layer.)
-  int style = uShape;
-  if (style != 3) {
-    vec2 er = unpackHalf2x16(t1.w);
-    float ratio = abs(er.x);
-    for (int k = 0; k < 16; k++) {
-      if (k >= uRuleCount) break;
-      if (ratio > uRuleRatio[k].x && ratio < uRuleRatio[k].y &&
-          col.a > uRuleOpacity[k].x && col.a < uRuleOpacity[k].y &&
-          er.y > uRuleRank[k].x && er.y < uRuleRank[k].y) { style = uRuleShape[k]; slot = uRuleSlot[k]; break; }
-    }
   }
 
   // The brush tip's tint.
@@ -307,11 +291,11 @@ void main() {
   // Per-stroke colour variation (hue, saturation, value), plus a second,
   // slightly different tint that the fragment shader streaks through the
   // bristles like paint that wasn't fully mixed.
-  float j = uColorJitter;
+  float j = jit.z;
   vec3 hsv = vec3((rnd(i, 6u) - 0.5) * 0.9, (rnd(i, 7u) - 0.5) * 0.8, (rnd(i, 8u) - 0.5) * 0.5) * j;
   vec3 hsv2 = hsv + vec3((rnd(i, 9u) - 0.5) * 0.6, (rnd(i, 11u) - 0.5) * 0.5, (rnd(i, 12u) - 0.5) * 0.3) * j;
-  vec4 color = vec4(posterize(vary(col.rgb, hsv, uSaturation)), alpha);
-  vec3 tint = posterize(vary(col.rgb, hsv2, uSaturation));
+  vec4 color = vec4(vary(col.rgb, hsv), alpha);
+  vec3 tint = vary(col.rgb, hsv2);
   vec2 minor = vec2(-major.y, major.x);
 
   if (style == 3) {
@@ -324,8 +308,8 @@ void main() {
 
   if (style == 4) {
     // Watercolour splotch: the splat's own ellipse, spread a little wider.
-    float spread = uThickness * 1.15 * exp2(uThicknessJitter * (rnd(i, 4u) * 2.0 - 1.0) * 0.5);
-    float wa = (rnd(i, 3u) * 2.0 - 1.0) * uAngleJitter;
+    float spread = uTip[slot].x * 1.15 * exp2(jit.x * (rnd(i, 4u) * 2.0 - 1.0) * 0.5);
+    float wa = (rnd(i, 3u) * 2.0 - 1.0) * jit.y;
     major = vec2(cos(wa) * major.x - sin(wa) * major.y, sin(wa) * major.x + cos(wa) * major.y);
     minor = vec2(-major.y, major.x);
     float r1 = 2.0 * sqrt(l1) * spread;
@@ -372,9 +356,9 @@ void main() {
   float aniso = smoothstep(1.15, 1.8, sqrt(l1 / l2));
   vec2 dir = normalize(mix(rd, major, aniso));
 
-  vec2 hatchDir = vec2(cos(uHatchAngle), sin(uHatchAngle));
+  // The crosshatch brush lays round splats' strokes at 45° on screen.
+  vec2 hatchDir = vec2(0.70710678);
   if (dot(hatchDir, dir) < 0.0) hatchDir = -hatchDir;
-  dir = normalize(mix(dir, hatchDir, uHatch) + vec2(1e-5, 0.0));
 
   // The brush tip's angle: turned from the splat's direction, or set on
   // screen (counter-clockwise from the right), like Photoshop's brush angle.
@@ -383,7 +367,7 @@ void main() {
   if (onScreen) dir = vec2(cos(tip.z), sin(tip.z));
   else dir = vec2(cos(tip.z) * dir.x - sin(tip.z) * dir.y, sin(tip.z) * dir.x + cos(tip.z) * dir.y);
 
-  float ang = (rnd(i, 3u) * 2.0 - 1.0) * uAngleJitter;
+  float ang = (rnd(i, 3u) * 2.0 - 1.0) * jit.y;
   dir = vec2(cos(ang) * dir.x - sin(ang) * dir.y, sin(ang) * dir.x + cos(ang) * dir.y);
   vec2 perp = vec2(-dir.y, dir.x);
 
@@ -393,7 +377,7 @@ void main() {
   float sAcross = 2.0 * sqrt(max(dot(perp, S * perp), 0.0)) * tip.x;
   sAlong *= tip.y;
 
-  float sizeJitter = exp2(uThicknessJitter * (rnd(i, 4u) * 2.0 - 1.0));
+  float sizeJitter = exp2(jit.x * (rnd(i, 4u) * 2.0 - 1.0));
 
   if (style >= 5) {
     // Scanned brushes and pencils: the scan stretched straight over the
@@ -401,8 +385,8 @@ void main() {
     // their shape) and fade; ones below the minimum width grow to it and fade
     // by as much.
     vec2 sd = dir;
-    float hw = sAcross * uThickness * sizeJitter;
-    float hl = sAlong * uLength;
+    float hw = sAcross * sizeJitter;
+    float hl = sAlong;
     if (style == 5) {
       // A pencil line: the scanned line kept at most as thick as the scan has
       // it (the layer is 4:1) and as the pencil width (its graphite takes about
@@ -410,13 +394,13 @@ void main() {
       hl *= 1.1;
       hw = min(hw, min(0.25 * hl, 2.5 * uPencilWidth * sizeJitter * tip.x));
     } else if (style == 11 && aniso < 0.5) {
-      // Crosshatch on a round splat: laid along hatchAngle, the same way
+      // Crosshatch on a round splat: laid at 45°, the same way
       // across the picture, over the whole ellipse. (Long ones keep their
       // own direction, or they'd become big squares.)
       sd = onScreen ? dir : vec2(cos(tip.z) * hatchDir.x - sin(tip.z) * hatchDir.y, sin(tip.z) * hatchDir.x + cos(tip.z) * hatchDir.y);
       vec2 sp = vec2(-sd.y, sd.x);
-      hl = 2.0 * sqrt(max(dot(sd, S * sd), 0.0)) * uLength * tip.y;
-      hw = 2.0 * sqrt(max(dot(sp, S * sp), 0.0)) * uThickness * sizeJitter * tip.x;
+      hl = 2.0 * sqrt(max(dot(sd, S * sd), 0.0)) * tip.y;
+      hw = 2.0 * sqrt(max(dot(sp, S * sp), 0.0)) * sizeJitter * tip.x;
     }
     float over = max(2.0 * hw / uMaxWidth, 2.0 * hl / uMaxLength);
     if (over > 1.0) { alpha /= over * over; hw /= over; hl /= over; }
@@ -425,13 +409,13 @@ void main() {
     hl = max(hl, 0.5 * uMinWidth);
     alpha *= thinFade(i, natural / (hw * hl));
     if (alpha < 1.0 / 255.0) { cull(); return; }
-    float bend = style <= 8 || style == 12 ? clamp(uBend * (rnd(i, 5u) * 2.0 - 1.0) * 0.25 * hl / hw, -1.0, 1.0) : 0.0;
+    float bend = style <= 8 || style == 12 ? clamp(jit.w * (rnd(i, 5u) * 2.0 - 1.0) * 0.25 * hl / hw, -1.0, 1.0) : 0.0;
     color.a = alpha;
     emit(clip, hl * sd, hw * vec2(-sd.y, sd.x), color, tint, style, vec2(2.0 * hl, 2.0 * hw), bend);
     return;
   }
 
-  float w = 2.0 * sAcross * uThickness * sizeJitter;
+  float w = 2.0 * sAcross * sizeJitter;
   if (uSizeCount > 0) {
     float lw = log(w);
     float best = uSizes[0];
@@ -448,12 +432,12 @@ void main() {
   // Splats far larger on screen than the biggest allowed stroke (typically
   // faint floaters right in front of the camera) fade out instead of
   // becoming huge solid strokes.
-  float over = max(2.0 * sAcross * uThickness / uMaxWidth, 2.0 * sAlong * uLength / uMaxLength);
+  float over = max(2.0 * sAcross / uMaxWidth, 2.0 * sAlong / uMaxLength);
   if (over > 1.0) alpha /= over * over;
   if (alpha < 1.0 / 255.0) { cull(); return; }
 
   float halfW = 0.5 * w;
-  float halfL = max(sAlong * uLength, halfW * uMinAspect);
+  float halfL = max(sAlong, halfW * uMinAspect);
   halfL = max(min(halfL, 0.5 * uMaxLength), halfW);
 
   // A stroke much longer than its splat (round splats, minAspect) stops short
@@ -464,16 +448,16 @@ void main() {
     vec2 tip = dir * halfL * (2.0 / uViewport);
     vec3 mid = gaussColor(c);
     float change = max(distance(gaussColor(c + tip), mid), distance(gaussColor(c - tip), mid));
-    float own = max(sAlong * uLength, halfW);
+    float own = max(sAlong, halfW);
     halfL = mix(halfL, min(halfL, own), smoothstep(0.1, 0.25, change));
   }
 
-  float natural = max(2.0 * sAcross * uThickness, 0.3) * max(2.0 * sAlong * uLength, 0.3);
+  float natural = max(2.0 * sAcross, 0.3) * max(2.0 * sAlong, 0.3);
   alpha *= thinFade(i, natural / (w * 2.0 * halfL));
   if (alpha < 1.0 / 255.0) { cull(); return; }
 
   // Bend is relative to the stroke length, expressed in half-widths.
-  float bend = clamp(uBend * (rnd(i, 5u) * 2.0 - 1.0) * 0.25 * halfL / halfW, -2.5, 2.5);
+  float bend = clamp(jit.w * (rnd(i, 5u) * 2.0 - 1.0) * 0.25 * halfL / halfW, -2.5, 2.5);
   color.a = alpha;
   emit(clip, halfL * dir, halfW * perp, color, tint, style, vec2(2.0 * halfL, w), bend);
 }
