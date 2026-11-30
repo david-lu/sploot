@@ -105,6 +105,10 @@ export class SplootViewer {
   motionPixelRatio: number | null;
   private lastMove = -Infinity;
   private lowRes = false;
+  /** Cross-fading into a changed picture (new draw order, sharpening) until this time. */
+  private fadeUntil = 0;
+  private fading = false;
+  private lastFrame = 0;
   private disposed = false;
 
   constructor(opts: ViewerOptions = {}) {
@@ -129,6 +133,8 @@ export class SplootViewer {
       if (this.disposed) return;
       this.renderer.setOrder(indices);
       this.dirty = true;
+      // A new order swaps overlapping strokes; with the camera still, fade it in.
+      if (this.cameraStill()) this.startFade();
     };
 
     this.controls = new OrbitControls(this.canvas);
@@ -321,10 +327,25 @@ export class SplootViewer {
     if (this.disposed) return;
     this.raf = requestAnimationFrame(this.frame);
     // Moving: render at the reduced resolution; sharpen 150 ms after it stops.
-    const moving = performance.now() - this.lastMove < 150;
-    if (this.lowRes && !moving) this.dirty = true;
+    const now = performance.now();
+    const moving = now - this.lastMove < 150;
+    if (this.lowRes && !moving) {
+      this.dirty = true;
+      this.startFade();
+    }
+    // While settling, keep rendering with a decaying cross-fade from the last
+    // frame (time-based, so it lasts the same at any frame rate), then one
+    // last crisp frame.
+    let fade = 0;
+    if (this.fading) {
+      this.dirty = true;
+      if (now >= this.fadeUntil) this.fading = false;
+      // (The gap is capped: with a still camera the last frame may be long ago.)
+      else if (this.cameraStill()) fade = Math.exp(-Math.min(now - this.lastFrame, 33) / 70);
+    }
     if (!this.dirty) return;
     this.dirty = false;
+    this.lastFrame = now;
 
     const { width, height } = this.canvas;
     const cssPx = width / Math.max(this.canvas.clientWidth, 1);
@@ -345,8 +366,18 @@ export class SplootViewer {
       background: this.background,
       grain: this.grain,
       resolution,
+      fade,
     });
   };
+
+  private cameraStill() {
+    return performance.now() - this.lastMove > 40;
+  }
+
+  private startFade() {
+    this.fading = true;
+    this.fadeUntil = performance.now() + 300;
+  }
 
   /**
    * Splats are ordered by planar view depth, which only depends on the view

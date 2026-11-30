@@ -37,6 +37,8 @@ function link(gl: WebGL2RenderingContext, vs: string, fs: string) {
   return { program: p, u: uniforms };
 }
 
+interface Target { fbo: WebGLFramebuffer; tex: WebGLTexture; w: number; h: number }
+
 export interface FrameParams {
   view: Float32Array;
   proj: Float32Array;
@@ -53,6 +55,12 @@ export interface FrameParams {
    * the picture keeps its look, only softer. Used while the camera moves.
    */
   resolution?: number;
+  /**
+   * Cross-fade weight of the previous frame, 0-1 (default 0). Rendering a
+   * few frames with a decaying fade smooths over changes such as a new draw
+   * order. Only meaningful while the camera is still.
+   */
+  fade?: number;
 }
 
 export class StrokeRenderer {
@@ -70,8 +78,12 @@ export class StrokeRenderer {
   private rows = 0;
   /** 256² random values for the fragment shader's noise. */
   private noise: WebGLTexture;
-  /** Low-resolution target for `FrameParams.resolution` < 1. */
-  private low: { fbo: WebGLFramebuffer; tex: WebGLTexture; w: number; h: number } | null = null;
+  /** Offscreen scene target, `FrameParams.resolution` × the canvas size. */
+  private low: Target | null = null;
+  /** The last two presented frames (full size), for cross-fading. */
+  private present: [Target | null, Target | null] = [null, null];
+  private presentIndex = 0;
+  private havePrev = false;
   private vao: WebGLVertexArrayObject;
   private paperVao: WebGLVertexArrayObject;
   /** Sorted splat order, 4096 per row (read by the stroke vertex shader). */
@@ -206,12 +218,19 @@ export class StrokeRenderer {
     const gl = this.gl;
     const k = Math.min(Math.max(frame.resolution ?? 1, 0.1), 1);
     const grading = this.lutSize > 0;
-    // Draw offscreen when scaling the picture up afterwards or grading it.
-    const target = k < 1 || grading ? this.lowTarget(Math.round(frame.width * k), Math.round(frame.height * k)) : null;
-    const f = target ? { ...frame, width: target.w, height: target.h, pxScale: frame.pxScale * (target.w / frame.width) } : frame;
-    this.draw(f, target?.fbo ?? null);
-    if (!target) return;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    // The scene is drawn offscreen, then presented through a final pass that
+    // scales it up, grades it and cross-fades it with the previous frame.
+    const target = (this.low = this.ensureTarget(this.low, Math.round(frame.width * k), Math.round(frame.height * k)));
+    const f = { ...frame, width: target.w, height: target.h, pxScale: frame.pxScale * (target.w / frame.width) };
+    this.draw(f, target.fbo);
+
+    const cur = this.presentIndex;
+    const sizeChanged = this.present[cur]?.w !== frame.width || this.present[cur]?.h !== frame.height;
+    const out = (this.present[cur] = this.ensureTarget(this.present[cur], frame.width, frame.height));
+    const prev = this.present[1 - cur];
+    const fade = this.havePrev && !sizeChanged && prev && prev.w === out.w && prev.h === out.h
+      ? Math.min(Math.max(frame.fade ?? 0, 0), 1) : 0;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, out.fbo);
     gl.viewport(0, 0, frame.width, frame.height);
     gl.disable(gl.BLEND);
     const { u, program } = this.post;
@@ -224,18 +243,29 @@ export class StrokeRenderer {
     gl.uniform1i(u.uLut, 1);
     gl.uniform1f(u.uLutSize, Math.max(this.lutSize, 2));
     gl.uniform1i(u.uUseLut, grading ? 1 : 0);
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, fade > 0 && prev ? prev.tex : null);
+    gl.uniform1i(u.uPrev, 2);
+    gl.uniform1f(u.uFade, fade);
     gl.bindVertexArray(this.paperVao);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.bindVertexArray(null);
     gl.activeTexture(gl.TEXTURE0);
+
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, out.fbo);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+    gl.blitFramebuffer(0, 0, out.w, out.h, 0, 0, out.w, out.h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    this.presentIndex = 1 - cur;
+    this.havePrev = true;
   }
 
-  private lowTarget(w: number, h: number) {
+  private ensureTarget(t: Target | null, w: number, h: number): Target {
     const gl = this.gl;
     w = Math.max(w, 1);
     h = Math.max(h, 1);
-    if (this.low && this.low.w === w && this.low.h === h) return this.low;
-    const low = this.low ?? { fbo: gl.createFramebuffer()!, tex: gl.createTexture()!, w, h };
+    if (t && t.w === w && t.h === h) return t;
+    const low = t ?? { fbo: gl.createFramebuffer()!, tex: gl.createTexture()!, w, h };
     low.w = w;
     low.h = h;
     gl.bindTexture(gl.TEXTURE_2D, low.tex);
@@ -245,7 +275,6 @@ export class StrokeRenderer {
     gl.bindFramebuffer(gl.FRAMEBUFFER, low.fbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, low.tex, 0);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    this.low = low;
     return low;
   }
 
@@ -367,9 +396,10 @@ export class StrokeRenderer {
     this.strokeTex.forEach((t) => gl.deleteTexture(t));
     gl.deleteTexture(this.noise);
     gl.deleteFramebuffer(this.fbo);
-    if (this.low) {
-      gl.deleteFramebuffer(this.low.fbo);
-      gl.deleteTexture(this.low.tex);
+    for (const t of [this.low, ...this.present]) {
+      if (!t) continue;
+      gl.deleteFramebuffer(t.fbo);
+      gl.deleteTexture(t.tex);
     }
     gl.deleteProgram(this.project.program);
     gl.deleteBuffer(this.quadIndices);

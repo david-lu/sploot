@@ -533,7 +533,11 @@ void main() {
 }
 `;
 
-/** Final pass: scale the offscreen frame to the canvas through the colour-grade 3D LUT. */
+/**
+ * Final pass: scale the offscreen frame to the canvas through the
+ * colour-grade 3D LUT, cross-faded with the previous frame (uFade) while the
+ * picture settles (new draw order, sharpening after the camera stops).
+ */
 export const gradeFrag = /* glsl */ `#version 300 es
 precision highp float;
 precision highp sampler3D;
@@ -541,11 +545,14 @@ uniform sampler2D uScene;
 uniform sampler3D uLut;
 uniform float uLutSize;
 uniform int uUseLut;
+uniform sampler2D uPrev;
+uniform float uFade;
 in vec2 vUV;
 out vec4 fragColor;
 void main() {
   vec4 c = texture(uScene, vUV);
   if (uUseLut == 1) c.rgb = texture(uLut, c.rgb * ((uLutSize - 1.0) / uLutSize) + 0.5 / uLutSize).rgb;
+  if (uFade > 0.0) c = mix(c, texture(uPrev, vUV), uFade);
   fragColor = c;
 }
 `;

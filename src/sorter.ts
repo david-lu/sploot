@@ -9,9 +9,15 @@ function workerMain() {
   let back: Uint8Array | null = null;
   let center = [0, 0, 0];
   let coreRadius = 0;
-  let depthKeys = new Uint32Array(0);
-  const counts = new Uint32Array(65536);
-  const starts = new Uint32Array(65536);
+  // Exact back-to-front order: 32-bit keys (band bit + 31 bits of depth),
+  // sorted with two 16-bit counting passes (LSD radix). Coarser keys leave
+  // nearby splats in arbitrary order, and that order reshuffles as the view
+  // turns, which shows as strokes flickering over each other.
+  let keys = new Uint32Array(0), keys2 = new Uint32Array(0);
+  let idx = new Uint32Array(0), idx2 = new Uint32Array(0);
+  let depth = new Float32Array(0);
+  const lo = new Uint32Array(65536);
+  const hi = new Uint32Array(65536);
 
   const ctx = self as unknown as {
     onmessage: (e: MessageEvent) => void;
@@ -26,56 +32,51 @@ function workerMain() {
       back = msg.back ?? null;
       center = msg.center ?? [0, 0, 0];
       coreRadius = msg.coreRadius ?? 0;
-      depthKeys = new Uint32Array(count);
+      keys = new Uint32Array(count); keys2 = new Uint32Array(count);
+      idx = new Uint32Array(count); idx2 = new Uint32Array(count);
+      depth = new Float32Array(count);
       return;
     }
     if (msg.type !== 'sort') return;
     const v: Float32Array = msg.view;
     // View-space -z (distance in front of the camera).
     const ax = -v[2], ay = -v[6], az = -v[10], aw = -v[14];
-    let min = Infinity, max = -Infinity;
-    const depth = new Float32Array(count);
+    // When the camera is outside the scene's core, back-layer splats between
+    // it and the core (the near side of a sky dome) are cut away, like the
+    // open front of a dollhouse.
+    const coreNear = back ? ax * center[0] + ay * center[1] + az * center[2] + aw - coreRadius : -Infinity;
+    // Splats behind the camera stay in the list (the shader culls them for
+    // free), so turning quickly never waits on a sort for them to appear.
+    let n = 0, min = Infinity, max = -Infinity;
     for (let i = 0; i < count; i++) {
       const d = ax * positions[i * 3] + ay * positions[i * 3 + 1] + az * positions[i * 3 + 2] + aw;
-      depth[i] = d;
+      if (back && back[i] && d < coreNear) continue;
+      depth[n] = d;
+      idx[n++] = i;
       if (d < min) min = d;
       if (d > max) max = d;
     }
-    const range = max - min || 1;
-    counts.fill(0);
-    let drawn = count;
-    if (back) {
-      // Two bands: back-layer splats first, then everything else, each far to
-      // near. When the camera is outside the scene's core, back-layer splats
-      // between it and the core (the near side of a sky dome) are cut away,
-      // like the open front of a dollhouse. Key 65536 = not drawn.
-      const coreNear = ax * center[0] + ay * center[1] + az * center[2] + aw - coreRadius;
-      const scale = 32767 / range;
-      for (let i = 0; i < count; i++) {
-        let k: number;
-        if (back[i] && depth[i] < coreNear) {
-          k = 65536;
-          drawn--;
-        } else {
-          const q = 32767 - ((((depth[i] - min) * scale) | 0) & 0x7fff);
-          k = back[i] ? q : 32768 + q;
-          counts[k]++;
-        }
-        depthKeys[i] = k;
-      }
-    } else {
-      const scale = 65535 / range;
-      for (let i = 0; i < count; i++) {
-        // Far splats get small keys so they are drawn first.
-        const k = 65535 - ((((depth[i] - min) * scale) | 0) & 0xffff);
-        depthKeys[i] = k;
-        counts[k]++;
-      }
+    // Key: back layer first (top bit clear), then far to near.
+    const scale = 0x7fffffff / (max - min || 1);
+    lo.fill(0); hi.fill(0);
+    for (let k = 0; k < n; k++) {
+      const q = 0x7fffffff - Math.floor((depth[k] - min) * scale);
+      const key = (back && !back[idx[k]] ? 0x80000000 : 0) + q;
+      keys[k] = key;
+      lo[key & 0xffff]++;
+      hi[key >>> 16]++;
     }
-    starts[0] = 0;
-    for (let i = 1; i < 65536; i++) starts[i] = starts[i - 1] + counts[i - 1];
-    const indices = new Uint32Array(drawn);
-    for (let i = 0; i < count; i++) if (depthKeys[i] < 65536) indices[starts[depthKeys[i]]++] = i;
+    let a = 0, b = 0;
+    for (let c = 0; c < 65536; c++) {
+      const x = lo[c]; lo[c] = a; a += x;
+      const y = hi[c]; hi[c] = b; b += y;
+    }
+    for (let k = 0; k < n; k++) {
+      const key = keys[k], p = lo[key & 0xffff]++;
+      keys2[p] = key; idx2[p] = idx[k];
+    }
+    const indices = new Uint32Array(n);
+    for (let k = 0; k < n; k++) indices[hi[keys2[k] >>> 16]++] = idx2[k];
     ctx.postMessage({ type: 'sorted', indices, id: msg.id }, [indices.buffer]);
   };
 }

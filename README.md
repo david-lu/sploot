@@ -170,6 +170,12 @@ Large captures (millions of splats) are limited by the GPU. The renderer:
 3. **Thins tiny splats** (`thinning`, see the brush settings above). Most splats in a large scene are smaller than the smallest stroke, and drawing each one as a full stroke is most of the cost.
 4. **Lowers the resolution while the camera moves.** On high-DPI screens the moving picture renders at `motionPixelRatio` (default 1) pixels per CSS pixel and sharpens once the camera stops. Pass `motionPixelRatio: null` to `SplootViewer` (or set `viewer.motionPixelRatio = null`) to turn this off; the demo has a checkbox for it under **Rendering**.
 
+Changes that would pop are smoothed instead:
+- **Draw order:** splats are depth-sorted exactly (32-bit keys, two radix passes in a worker), so overlapping strokes only swap when they really cross in depth. When a new order lands with the camera still, it fades in over about 250 ms. The same fade covers the sharpening after the camera stops.
+- **Thinned strokes:** they fade in as they grow instead of appearing at once.
+- **Big strokes at the screen edge:** they are kept while any part of them is on screen.
+- **Strokes near the camera:** they fade out instead of disappearing at the near plane.
+
 For more speed, raise `thinning` toward 1, set `simplify` when loading, or lower `pixelRatio`.
 
 ## Supported formats
