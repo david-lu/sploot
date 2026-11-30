@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>sploot — brush-stroke splatting</title>
+    <link rel="stylesheet" href="./demo/style.css" />
+  </head>
+  <body>
+    <div id="stage"></div>
+    <aside id="panel">
+      <header>
+        <h1>sploot</h1>
+        <p>Gaussian splats, painted as brush strokes.</p>
+      </header>
+      <div id="controls"></div>
+      <footer>
+        <label class="file">Open .ply / .splat<input id="file" type="file" accept=".ply,.splat" /></label>
+        <form id="urlform"><input id="url" placeholder="…or paste a URL" /><button>Load</button></form>
+        <label class="check"><input id="flip" type="checkbox" /> Scene is Y-down (3DGS/COLMAP)</label>
+        <div id="status"></div>
+      </footer>
+    </aside>
+    <script type="module" src="./demo/main.ts"></script>
+  </body>
+</html>

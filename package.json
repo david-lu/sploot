@@ -1,0 +1,37 @@
+{
+  "name": "sploot",
+  "version": "0.1.0",
+  "description": "A Gaussian splatting web viewer that paints every splat as a brush stroke.",
+  "type": "module",
+  "main": "./dist/sploot.js",
+  "module": "./dist/sploot.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/sploot.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build && tsc -p tsconfig.build.json",
+    "build:demo": "vite build --mode demo",
+    "typecheck": "tsc --noEmit"
+  },
+  "keywords": [
+    "gaussian-splatting",
+    "3dgs",
+    "webgl",
+    "npr",
+    "painterly",
+    "brush"
+  ],
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0"
+  }
+}

@@ -1,0 +1,33 @@
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #f3ede2; }
+body { font: 13px/1.4 ui-sans-serif, system-ui, -apple-system, sans-serif; color: #2b2620; }
+#stage { position: fixed; inset: 0; }
+#stage.drop::after {
+  content: 'Drop a .ply or .splat'; position: absolute; inset: 16px; display: grid; place-items: center;
+  border: 2px dashed #7a6a55; border-radius: 12px; font-size: 20px; background: #f3ede2cc;
+}
+#panel {
+  position: fixed; top: 12px; right: 12px; bottom: 12px; width: 290px; overflow-y: auto;
+  background: #fffaf2ee; backdrop-filter: blur(8px); border: 1px solid #0001; border-radius: 12px;
+  padding: 14px 14px 12px; box-shadow: 0 6px 30px #0002;
+}
+#panel.collapsed #controls, #panel.collapsed footer, #panel.collapsed header p { display: none; }
+#panel.collapsed { bottom: auto; }
+header h1 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -0.02em; cursor: pointer; }
+header p { margin: 2px 0 10px; color: #6b6156; }
+.group { border-top: 1px solid #0000000f; padding: 8px 0 4px; }
+.group h2 { margin: 0 0 6px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: #8a7d6e; }
+.row { display: grid; grid-template-columns: 96px 1fr 38px; gap: 6px; align-items: center; margin: 3px 0; }
+.row label { color: #4a4238; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row output { font-variant-numeric: tabular-nums; text-align: right; color: #6b6156; font-size: 12px; }
+.row.wide { grid-template-columns: 96px 1fr; }
+input[type=range] { width: 100%; accent-color: #b5562e; }
+select, input[type=text], #url { width: 100%; font: inherit; padding: 3px 6px; border: 1px solid #0002; border-radius: 6px; background: #fff; }
+footer { border-top: 1px solid #0000000f; padding-top: 10px; display: grid; gap: 8px; }
+.file { display: block; text-align: center; padding: 6px; border-radius: 6px; background: #2b2620; color: #fffaf2; cursor: pointer; }
+.file input { display: none; }
+#urlform { display: flex; gap: 6px; margin: 0; }
+#urlform button { font: inherit; padding: 3px 10px; border-radius: 6px; border: 1px solid #0002; background: #fff; cursor: pointer; }
+.check { display: flex; gap: 6px; align-items: center; color: #4a4238; }
+#status { color: #6b6156; font-size: 12px; min-height: 1em; }
+@media (max-width: 640px) { #panel { width: auto; left: 12px; top: auto; max-height: 50vh; } }

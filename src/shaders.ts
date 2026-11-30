@@ -1,0 +1,296 @@
+/**
+ * Each splat is drawn as one instanced quad. The vertex shader projects the
+ * splat's 3D covariance to screen space exactly as a Gaussian splatting
+ * renderer would, then, instead of an ellipse, lays a brush stroke along it:
+ * the stroke's width comes from the splat's extent across the stroke and its
+ * length from the extent along it. The fragment shader paints the stroke
+ * (tapered silhouette, ragged edges, bristle streaks, dry-brush gaps, relief).
+ */
+
+export const strokeVert = /* glsl */ `#version 300 es
+precision highp float;
+precision highp int;
+precision highp usampler2D;
+
+uniform usampler2D uSplats;
+uniform mat4 uView;
+uniform mat4 uProj;
+uniform vec2 uFocal;
+uniform vec2 uViewport;
+uniform float uCovScale;
+
+uniform float uThickness;
+uniform float uThicknessJitter;
+uniform float uMinWidth;
+uniform float uMaxWidth;
+uniform float uSizes[8];
+uniform int uSizeCount;
+uniform float uLength;
+uniform float uMinAspect;
+uniform float uMaxLength;
+uniform float uAngleJitter;
+uniform float uHatch;
+uniform float uHatchAngle;
+uniform float uBend;
+uniform float uRoughness;
+uniform float uOpacity;
+uniform float uOpacityGamma;
+uniform float uColorJitter;
+uniform float uSaturation;
+
+in vec2 aCorner;
+in uint aIndex;
+
+out vec4 vColor;
+out vec3 vTint;
+out vec2 vUV;
+out vec2 vSize;
+out float vSeed;
+out float vBend;
+
+uint hash(uint x) {
+  x ^= x >> 16; x *= 0x7feb352du;
+  x ^= x >> 15; x *= 0x846ca68bu;
+  x ^= x >> 16;
+  return x;
+}
+float rnd(uint i, uint k) {
+  return float(hash(i ^ hash(k * 0x9e3779b9u + 0x85ebca6bu)) & 0xffffffu) / 16777216.0;
+}
+
+void cull() { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); }
+
+// Shift hue (radians), saturation and value (both relative) in YIQ space.
+vec3 vary(vec3 rgb, vec3 hsv, float saturation) {
+  float y = dot(rgb, vec3(0.299, 0.587, 0.114));
+  vec2 iq = vec2(dot(rgb, vec3(0.596, -0.274, -0.322)), dot(rgb, vec3(0.211, -0.523, 0.312)));
+  float c = cos(hsv.x), s = sin(hsv.x);
+  iq = mat2(c, s, -s, c) * iq * saturation * (1.0 + hsv.y);
+  y *= 1.0 + hsv.z;
+  return clamp(vec3(y + 0.956 * iq.x + 0.621 * iq.y,
+                    y - 0.272 * iq.x - 0.647 * iq.y,
+                    y - 1.106 * iq.x + 1.703 * iq.y), 0.0, 1.0);
+}
+
+void main() {
+  uint i = aIndex;
+  ivec2 tc = ivec2(int((i & 1023u) << 1), int(i >> 10));
+  uvec4 t0 = texelFetch(uSplats, tc, 0);
+  uvec4 t1 = texelFetch(uSplats, tc + ivec2(1, 0), 0);
+
+  vec3 p = uintBitsToFloat(t0.xyz);
+  vec4 cam = uView * vec4(p, 1.0);
+  vec4 clip = uProj * cam;
+  float lim = 1.3 * clip.w;
+  if (clip.w <= 0.0 || clip.z < -clip.w || clip.z > clip.w ||
+      clip.x < -lim || clip.x > lim || clip.y < -lim || clip.y > lim) { cull(); return; }
+
+  vec4 col = vec4(float(t0.w & 0xffu), float((t0.w >> 8) & 0xffu),
+                  float((t0.w >> 16) & 0xffu), float(t0.w >> 24)) / 255.0;
+  float alpha = min(pow(col.a, uOpacityGamma) * uOpacity, 1.0);
+  if (alpha < 1.0 / 255.0) { cull(); return; }
+
+  // Project the 3D covariance to a 2D one in pixels (EWA splatting).
+  vec2 c0 = unpackHalf2x16(t1.x);
+  vec2 c1 = unpackHalf2x16(t1.y);
+  vec2 c2 = unpackHalf2x16(t1.z);
+  mat3 Vrk = mat3(c0.x, c0.y, c1.x,
+                  c0.y, c1.y, c2.x,
+                  c1.x, c2.x, c2.y) * uCovScale;
+  float z = -cam.z;
+  mat3 J = mat3(uFocal.x / z, 0.0, 0.0,
+                0.0, uFocal.y / z, 0.0,
+                uFocal.x * cam.x / (z * z), uFocal.y * cam.y / (z * z), 0.0);
+  mat3 T = J * mat3(uView);
+  mat3 cov = T * Vrk * transpose(T);
+  float a = cov[0][0] + 0.3;
+  float b = cov[0][1];
+  float d = cov[1][1] + 0.3;
+
+  float mid = 0.5 * (a + d);
+  float rad = length(vec2(0.5 * (a - d), b));
+  float l1 = mid + rad;
+  float l2 = max(mid - rad, 0.05);
+  vec2 major = vec2(b, l1 - a);
+  major = dot(major, major) < 1e-10 ? (a >= d ? vec2(1.0, 0.0) : vec2(0.0, 1.0)) : normalize(major);
+
+  // Round splats have no stable major axis, so they get a fixed random
+  // world-space direction that stays put as the camera moves.
+  vec3 rw = vec3(rnd(i, 0u), rnd(i, 1u), rnd(i, 2u)) * 2.0 - 1.0;
+  vec2 rd = (T * rw).xy;
+  rd = dot(rd, rd) > 1e-12 ? normalize(rd) : vec2(1.0, 0.0);
+  if (dot(rd, major) < 0.0) major = -major;
+  float aniso = smoothstep(1.15, 1.8, sqrt(l1 / l2));
+  vec2 dir = normalize(mix(rd, major, aniso));
+
+  vec2 hatchDir = vec2(cos(uHatchAngle), sin(uHatchAngle));
+  if (dot(hatchDir, dir) < 0.0) hatchDir = -hatchDir;
+  dir = normalize(mix(dir, hatchDir, uHatch) + vec2(1e-5, 0.0));
+
+  float ang = (rnd(i, 3u) * 2.0 - 1.0) * uAngleJitter;
+  dir = vec2(cos(ang) * dir.x - sin(ang) * dir.y, sin(ang) * dir.x + cos(ang) * dir.y);
+  vec2 perp = vec2(-dir.y, dir.x);
+
+  // Splat extent along and across the stroke direction (2 sigma).
+  mat2 S = mat2(a, b, b, d);
+  float sAlong = 2.0 * sqrt(max(dot(dir, S * dir), 0.0));
+  float sAcross = 2.0 * sqrt(max(dot(perp, S * perp), 0.0));
+
+  float w = 2.0 * sAcross * uThickness;
+  w *= exp2(uThicknessJitter * (rnd(i, 4u) * 2.0 - 1.0));
+  if (uSizeCount > 0) {
+    float lw = log(w);
+    float best = uSizes[0];
+    float bd = 1e9;
+    for (int k = 0; k < 8; k++) {
+      if (k >= uSizeCount) break;
+      float dd = abs(log(uSizes[k]) - lw);
+      if (dd < bd) { bd = dd; best = uSizes[k]; }
+    }
+    w = best;
+  }
+  w = clamp(w, uMinWidth, uMaxWidth);
+  float halfW = 0.5 * w;
+  float halfL = max(sAlong * uLength, halfW * uMinAspect);
+  halfL = max(min(halfL, 0.5 * uMaxLength), halfW);
+
+  // Bend is relative to the stroke length, expressed in half-widths.
+  float bend = clamp(uBend * (rnd(i, 5u) * 2.0 - 1.0) * 0.25 * halfL / halfW, -2.5, 2.5);
+  float padY = 1.0 + abs(bend) * 0.7 + uRoughness * 0.3 + 1.5 / halfW;
+  float padX = 1.0 + 1.5 / halfL;
+
+  vec2 offset = aCorner.x * padX * halfL * dir + aCorner.y * padY * halfW * perp;
+  gl_Position = vec4(clip.xy + offset * 2.0 / uViewport * clip.w, clip.z, clip.w);
+
+  // Per-stroke colour variation (hue, saturation, value), plus a second,
+  // slightly different tint that the fragment shader streaks through the
+  // bristles like paint that wasn't fully mixed.
+  float j = uColorJitter;
+  vec3 hsv = vec3((rnd(i, 6u) - 0.5) * 0.9, (rnd(i, 7u) - 0.5) * 0.8, (rnd(i, 8u) - 0.5) * 0.5) * j;
+  vec3 hsv2 = hsv + vec3((rnd(i, 9u) - 0.5) * 0.6, (rnd(i, 11u) - 0.5) * 0.5, (rnd(i, 12u) - 0.5) * 0.3) * j;
+  vColor = vec4(vary(col.rgb, hsv, uSaturation), alpha);
+  vTint = vary(col.rgb, hsv2, uSaturation);
+  vUV = vec2(aCorner.x * padX, aCorner.y * padY);
+  vSize = vec2(2.0 * halfL, w);
+  vSeed = rnd(i, 10u);
+  vBend = bend;
+}
+`;
+
+export const strokeFrag = /* glsl */ `#version 300 es
+precision highp float;
+
+uniform int uShape;
+uniform float uBristles;
+uniform float uBristleDensity;
+uniform float uRoughness;
+uniform float uDryness;
+uniform float uImpasto;
+uniform float uSoftness;
+
+in vec4 vColor;
+in vec3 vTint;
+in vec2 vUV;
+in vec2 vSize;
+in float vSeed;
+in float vBend;
+
+out vec4 fragColor;
+
+float h1(float n) { return fract(sin(n * 12.9898 + 78.233) * 43758.5453); }
+float vnoise(float x) {
+  float i = floor(x);
+  float f = fract(x);
+  return mix(h1(i), h1(i + 1.0), f * f * (3.0 - 2.0 * f));
+}
+float coverage(float dPx, float soft) { return 1.0 - smoothstep(-soft - 0.5, 0.5, dPx); }
+
+void main() {
+  float lenPx = vSize.x;
+  float widPx = vSize.y;
+  float seed = vSeed * 157.0;
+
+  float u = vUV.x;                                   // -1 start .. 1 end
+  float v = vUV.y - vBend * (u * u - 0.3333);        // across, in half-widths
+  float t = u * 0.5 + 0.5;
+
+  float prof;
+  if (uShape == 0) {
+    prof = sqrt(max(1.0 - pow(abs(u), 6.0), 0.0));                       // flat: square-ish ends
+  } else if (uShape == 1) {
+    prof = pow(max(1.0 - u * u, 0.0), 0.45);                              // round: tapers both ends
+  } else {
+    prof = mix(1.0, 0.06, pow(t, 1.2)) * sqrt(smoothstep(0.0, 0.14, t)); // comet: blunt head, thin tail
+  }
+
+  // Ragged edges, with features sized in pixels so they look the same on every stroke.
+  float edgeN = (vnoise(u * lenPx * 0.07 + seed) - 0.5)
+              + 0.5 * (vnoise(u * lenPx * 0.22 + seed * 1.7) - 0.5);
+  float hw = max(prof * (1.0 + uRoughness * edgeN * 0.6), 0.0);
+  float endN = vnoise(v * widPx * 0.18 + seed * 2.3);
+  float endLimit = 1.0 - uRoughness * 0.2 * endN;
+
+  float soft = uSoftness * widPx * 0.5;
+  float dSide = (abs(v) - hw) * widPx * 0.5;
+  float dEnd = (abs(u) - endLimit) * lenPx * 0.5;
+  float shape = coverage(dSide, soft) * coverage(dEnd, soft * 0.5);
+  if (shape <= 0.0) discard;
+
+  // Bristle streaks run along the stroke; fade them out on tiny strokes.
+  float nb = max(2.0, widPx * uBristleDensity);
+  float across = v * 0.5 * nb;
+  float br = 0.65 * vnoise(across + seed * 3.1 + u * 0.4)
+           + 0.35 * vnoise(across * 2.3 + seed * 5.7);
+  float bristleVis = uBristles * smoothstep(2.5, 8.0, widPx);
+  float streak = mix(1.0, smoothstep(0.1, 0.55, br), bristleVis * 0.6);
+
+  // Dry brush: paint runs out toward the end, leaving gaps between bristles.
+  float load = uDryness * (smoothstep(-0.1, 1.0, t) + 0.35 * (vnoise(u * lenPx * 0.04 + seed * 4.0) - 0.5));
+  float dryVis = smoothstep(1.5, 5.0, widPx);
+  float paint = mix(1.0, smoothstep(load - 0.12, load + 0.12, br), dryVis * step(0.001, uDryness));
+
+  // Fake relief: bristle grooves plus a lit ridge along one edge.
+  float side = v / max(hw, 1e-3);
+  float ridge = 0.2 * smoothstep(0.45, 1.0, abs(side)) * (side > 0.0 ? 1.0 : -0.7);
+  float shade = 1.0 + uImpasto * ((br - 0.5) * 0.4 * bristleVis + ridge * smoothstep(3.0, 8.0, widPx));
+
+  // Unmixed paint: streaks of the stroke's second tint run along the bristles.
+  float mixN = vnoise(across * 0.6 + seed * 9.1 + u * 0.8);
+  vec3 rgb = mix(vColor.rgb, vTint, smoothstep(0.35, 0.75, mixN) * smoothstep(2.0, 6.0, widPx));
+
+  float alpha = vColor.a * shape * streak * paint;
+  if (alpha < 1.0 / 255.0) discard;
+  fragColor = vec4(clamp(rgb * shade, 0.0, 1.0) * alpha, alpha);
+}
+`;
+
+export const paperVert = /* glsl */ `#version 300 es
+in vec2 aCorner;
+out vec2 vUV;
+void main() {
+  vUV = aCorner * 0.5 + 0.5;
+  gl_Position = vec4(aCorner, 0.0, 1.0);
+}
+`;
+
+export const paperFrag = /* glsl */ `#version 300 es
+precision highp float;
+uniform vec3 uColor;
+uniform float uGrain;
+uniform vec2 uViewport;
+in vec2 vUV;
+out vec4 fragColor;
+float h2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float n2(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(h2(i), h2(i + vec2(1, 0)), u.x), mix(h2(i + vec2(0, 1)), h2(i + vec2(1, 1)), u.x), u.y);
+}
+void main() {
+  vec2 px = vUV * uViewport;
+  float g = 0.5 * n2(px * 0.6) + 0.3 * n2(px * 0.15) + 0.2 * n2(px * vec2(0.02, 0.4));
+  float vig = 1.0 - 0.18 * pow(length(vUV - 0.5) * 1.4, 2.5);
+  vec3 c = uColor * (1.0 + uGrain * (g - 0.5) * 0.12) * mix(1.0, vig, uGrain);
+  fragColor = vec4(c, 1.0);
+}
+`;

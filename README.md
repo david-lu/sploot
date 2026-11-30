@@ -1,0 +1,101 @@
+# sploot
+
+A Gaussian splatting viewer for the web that paints every splat as a **brush stroke** instead of a Gaussian blob.
+
+Each splat is projected exactly as in a regular 3DGS renderer (3D covariance → 2D screen-space covariance). Then, instead of an ellipse with Gaussian falloff, sploot lays a stroke along it:
+
+- **Width** comes from the splat's on-screen extent *across* the stroke, so small detailed splats become fine strokes and large splats become broad ones. You can also snap every stroke to a fixed **brush set** (e.g. `[2, 6, 18]` px), so the image is built from a few distinct thicknesses, like a painter switching brushes.
+- **Length and direction** come from the extent *along* the splat's major axis. Round splats get a fixed random direction in world space, so they don't flicker as the camera moves. A hatch control pulls every stroke toward one screen angle.
+- **Paint**: the fragment shader draws a flat, round or comet silhouette with ragged edges, bristle streaks, dry-brush gaps that grow toward the end of the stroke, and fake impasto relief.
+
+It uses WebGL2, has no runtime dependencies, and sorts back-to-front in a Web Worker.
+
+## Quick start
+
+```bash
+npm install
+npm run dev
+```
+
+The demo opens on a procedural landscape (≈150k splats). Use the **Open .ply / .splat** button, drag a file onto the page, or pass `?url=` to load a real capture:
+
+```
+http://localhost:5173/?url=https://example.com/scene.ply
+```
+
+Scenes from the reference 3DGS trainer are Y-down (COLMAP). `?url=` assumes Y-down; add `&up=y` for Y-up scenes, or use the checkbox in the panel. `?preset=ink` picks a starting preset.
+
+## Library usage
+
+```ts
+import { SplootViewer } from 'sploot';
+
+const viewer = new SplootViewer({
+  container: document.getElementById('app')!,
+  brush: 'impressionist',  // or a Partial<BrushSettings>
+  background: '#f3ede2',
+});
+
+await viewer.load('scene.ply', { up: [0, -1, 0] });  // .ply, .splat, File, Blob or ArrayBuffer
+
+viewer.setBrush({ brushSizes: [2, 6, 18], thicknessJitter: 0.5 });
+viewer.setBrush('hatching');                        // switch preset
+viewer.controls.autoRotate = 0.2;                   // rad/s
+```
+
+Render your own splats with `viewer.setSplats(data)`, where `data` is a `SplatData`:
+
+```ts
+interface SplatData {
+  count: number;
+  positions: Float32Array;  // xyz
+  scales: Float32Array;     // per-axis std-dev (linear)
+  rotations: Float32Array;  // quaternion w,x,y,z
+  colors: Uint8Array;       // rgba 0-255, alpha = opacity
+}
+```
+
+`createDemoScene()` returns the demo landscape as `SplatData`.
+
+### Brush settings
+
+| Setting | Meaning |
+| --- | --- |
+| `shape` | `'flat'`, `'round'` (tapers at both ends) or `'comet'` (blunt head, thin tail) |
+| `thickness` | Multiplier on the splat's projected width |
+| `brushSizes` | Brush set in CSS px; strokes snap to the nearest size (log scale). Empty = continuous |
+| `thicknessJitter` | Random per-stroke width variation (in octaves) |
+| `minWidth` / `maxWidth` | Clamp on stroke width, CSS px |
+| `length` | Multiplier on the splat's projected length |
+| `minAspect` | Strokes are at least this many times longer than wide |
+| `maxLength` | Clamp on stroke length, CSS px |
+| `angleJitter` | Random rotation per stroke, radians |
+| `hatch` / `hatchAngle` | Pull strokes toward a single screen-space angle |
+| `bend` | Stroke curvature |
+| `bristles` / `bristleDensity` | Bristle streaks along the stroke |
+| `roughness` | Ragged edges and ends |
+| `dryness` | Paint running out toward the end of the stroke |
+| `impasto` | Fake paint relief shading |
+| `softness` | Edge feather |
+| `opacity` / `opacityGamma` | Opacity multiplier and curve (< 1 makes faint splats more solid) |
+| `colorJitter` / `saturation` | Per-stroke colour variation; saturation multiplier |
+
+Presets (`brushPresets`): `oil`, `impressionist`, `ink`, `dryBrush`, `marker`, `hatching`.
+
+### Lower-level pieces
+
+`StrokeRenderer` (WebGL2 draw), `DepthSorter` (worker sort), `OrbitControls`, `packSplats`, and the parsers `parsePly` / `parseSplat` / `loadSplatUrl` are all exported, so you can embed the stroke renderer in your own render loop.
+
+## Supported formats
+
+- **PLY**: binary PLY as written by the reference 3D Gaussian Splatting trainer (`x y z f_dc_* opacity scale_* rot_*`). Higher-order SH is ignored; strokes use the base colour. Plain coloured point clouds also load, as small round splats.
+- **.splat**: the 32-byte-per-splat format from antimatter15/splat.
+
+## Scripts
+
+| Script | What it does |
+| --- | --- |
+| `npm run dev` | Demo with hot reload |
+| `npm run build` | Library → `dist/sploot.js` + type declarations |
+| `npm run build:demo` | Static demo → `demo-dist/` (relative paths, ready for GitHub Pages) |
+| `npm run typecheck` | `tsc --noEmit` |
