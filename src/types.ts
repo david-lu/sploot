@@ -36,31 +36,40 @@ export type BrushShape =
   | 'flat' | 'round' | 'comet' | 'watercolor' | 'pencil' | 'splat';
 
 /**
+ * One entry of `BrushSettings.rules`: a brush, and the splats it is for.
+ * Every condition given must hold (strictly: `min… < value < max…`);
+ * conditions left out always hold. They are all fixed per splat, so a
+ * splat's brush never changes as the camera moves.
+ */
+export interface BrushRule {
+  brush: BrushShape;
+  /** 3D elongation, longest / middle axis (1 = round; 10 = a 10:1 needle). */
+  minRatio?: number;
+  maxRatio?: number;
+  /** Splat opacity, 0-1. */
+  minOpacity?: number;
+  maxOpacity?: number;
+  /**
+   * Elongation as a 0-1 rank within the scene (0.7 = longer than 70% of the
+   * scene's splats). Captures differ a lot in how elongated their splats are,
+   * so this picks the same share of any scene.
+   */
+  minRank?: number;
+  maxRank?: number;
+}
+
+/**
  * How each splat is turned into a stroke. Lengths in px are screen pixels
  * (device pixels, so they stay consistent across pixel ratios).
  */
 export interface BrushSettings {
-  /** Brush for splats that are neither round nor long (or all splats if the two below are null). */
+  /** Default brush: for splats that no rule matches. */
   shape: BrushShape;
-  /** Brush for the roundest splats; null = use `shape`. */
-  roundShape: BrushShape | null;
-  /** Brush for the most needle-like splats; null = use `shape`. */
-  longShape: BrushShape | null;
   /**
-   * Brush for faint splats (opacity below `faintOpacity`), whatever their
-   * shape; null = pick by shape only. A splat's opacity doesn't change, so
-   * neither does its brush.
+   * Brush rules, checked first to last; the first whose conditions all hold
+   * gives the splat its brush. At most 8.
    */
-  faintShape: BrushShape | null;
-  /** Splat opacity, 0-1, below which `faintShape` applies. */
-  faintOpacity: number;
-  /**
-   * Share of the scene's splats, 0-1, ranked by 3D elongation (longest /
-   * middle axis), that count as round. Relative, so it works the same on any capture.
-   */
-  roundShare: number;
-  /** Share of the scene's splats, 0-1, that count as long. */
-  longShare: number;
+  rules: BrushRule[];
 
   /** Multiplier on the width the splat projects to on screen. */
   thickness: number;
@@ -152,18 +161,19 @@ export interface BrushSettings {
   colorJitter: number;
   /** Saturation multiplier. */
   saturation: number;
+  /** Brightness multiplier on stroke colour. */
+  brightness: number;
   /** Limit each colour channel to this many levels, for a flat, poster-like palette. 0 = off. */
   posterize: number;
 }
 
 export const defaultBrush: BrushSettings = {
   shape: 'oil',
-  roundShape: 'dab',
-  longShape: 'dry',
-  faintShape: 'watercolor',
-  faintOpacity: 0.25,
-  roundShare: 0.3,
-  longShare: 0.3,
+  rules: [
+    { brush: 'watercolor', maxOpacity: 0.25 },
+    { brush: 'dry', minRank: 0.7 },
+    { brush: 'dab', maxRank: 0.3 },
+  ],
   thickness: 1,
   brushSizes: [],
   thicknessJitter: 0.35,
@@ -194,19 +204,26 @@ export const defaultBrush: BrushSettings = {
   opacityGamma: 0.8,
   colorJitter: 0.35,
   saturation: 1.1,
+  brightness: 1,
   posterize: 0,
 };
 
-const single = { roundShape: null, longShape: null } as const;
+const single = { rules: [] };
 
 /** Ready-made looks; merge over `defaultBrush`. */
 export const brushPresets: Record<string, Partial<BrushSettings>> = {
-  /** Scanned oil strokes, round blots for round splats, dry brush for long ones. */
+  /** Scanned oil strokes; watercolour for faint splats, dry brush for the longest, blots for the roundest. */
   mixed: {},
   oil: { ...single },
   splatter: { ...single, shape: 'splatter', thickness: 1.1 },
   /** The procedural mix: oil strokes, watercolour splotches, pencil lines. */
-  classic: { shape: 'flat', roundShape: 'watercolor', longShape: 'pencil' },
+  classic: {
+    shape: 'flat',
+    rules: [
+      { brush: 'pencil', minRank: 0.7 },
+      { brush: 'watercolor', maxRank: 0.3 },
+    ],
+  },
   watercolor: {
     ...single,
     shape: 'watercolor',
@@ -231,29 +248,30 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
   },
   sketchbook: {
     shape: 'round',
-    roundShape: 'watercolor',
-    longShape: 'pencil',
-    roundShare: 0.5,
-    longShare: 0.5,
+    rules: [
+      { brush: 'watercolor', maxRank: 0.5 },
+      { brush: 'pencil', minRank: 0.5 },
+    ],
     wash: 0.45,
     pencilColor: 0.25,
     bristles: 0.3,
     impasto: 0.2,
   },
+  /** Bright, saturated dabs and short strokes with lots of colour and size jitter. */
   impressionist: {
-    ...single,
-    shape: 'round',
-    brushSizes: [3, 6, 12, 24],
-    thickness: 1.2,
+    shape: 'dab',
+    rules: [
+      { brush: 'watercolor', maxOpacity: 0.2 },
+      { brush: 'oil', minRank: 0.6 },
+    ],
+    thickness: 1.15,
+    thicknessJitter: 0.7,
     length: 1,
-    minAspect: 2,
-    angleJitter: 0.35,
+    angleJitter: 0.5,
     bend: 0.4,
-    bristles: 0.4,
-    dryness: 0.2,
-    impasto: 0.7,
-    colorJitter: 0.55,
-    saturation: 1.3,
+    colorJitter: 0.8,
+    saturation: 1.45,
+    brightness: 1.12,
   },
   ink: {
     ...single,

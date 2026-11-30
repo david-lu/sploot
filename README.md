@@ -7,7 +7,7 @@ Each splat is projected exactly as in a regular 3DGS renderer (3D covariance →
 - **Width** comes from the splat's on-screen extent *across* the stroke, so small detailed splats become fine strokes and large splats become broad ones. You can also snap every stroke to a fixed **brush set** (e.g. `[2, 6, 18]` px), so the image is built from a few distinct thicknesses, like a painter switching brushes.
 - **Length and direction** come from the extent *along* the splat's major axis. Round splats get a fixed random direction in world space, so they don't flicker as the camera moves, except, with the procedural brushes, along an edge in the picture (a trunk against the ground), where they follow the edge instead of crossing it; a procedural stroke much longer than its splat also stops short of a colour change. Scanned brushes are simply the splat's ellipse. A hatch control pulls every stroke toward one screen angle.
 - **Paint**: by default each stroke is a **scanned brush stroke**: real ink and paint strokes whose opacity (bristle gaps, dry edges) is part of the scan, stretched straight over the splat's ellipse. The texture is drawn in the stroke's own coordinates and mipmapped, so it moves with the stroke instead of shimmering. There are also procedural brushes (flat, round and comet oil strokes, watercolour, pencil).
-- **Mixed media**: each splat can get a different brush depending on how elongated it is in 3D. By default the roundest 30% of a scene's splats become round **blots** (`dab`), the most needle-like 30% become **dry-brush streaks** (`dry`), and the rest are loaded **oil** strokes. Elongation is measured on the 3D splat, so a splat keeps its brush as the camera moves.
+- **Mixed media**: a list of **brush rules** picks each splat's brush from its 3D elongation and opacity, first match wins, e.g. pencil for splats longer than 10:1, then oil for ones over 5:2 that are more than half opaque, then a default brush for the rest. By default faint splats (opacity < 0.25) become **watercolour**, the most needle-like 30% **dry-brush streaks** (`dry`), the roundest 30% round **blots** (`dab`), and the rest loaded **oil** strokes. Everything a rule looks at is fixed per splat, so a splat keeps its brush as the camera moves.
 
 It uses WebGL2, has no runtime dependencies, and sorts back-to-front in a Web Worker.
 
@@ -49,6 +49,14 @@ const viewer = new SplootViewer({
 await viewer.load('scene.ply', { up: [0, -1, 0] });  // .ply, .splat, SOG meta.json, File, Blob or ArrayBuffer
 
 viewer.setBrush({ brushSizes: [2, 6, 18], thicknessJitter: 0.5 });
+viewer.setBrush({                                   // first matching rule picks the brush
+  shape: 'oil',                                     // ...for splats no rule matches
+  rules: [
+    { brush: 'pencil', minRatio: 10 },              // longer than 10:1
+    { brush: 'sweep', minRatio: 2.5, minOpacity: 0.5 },
+    { brush: 'watercolor', maxOpacity: 0.25 },
+  ],
+});
 viewer.setBrush('hatching');                        // switch preset
 viewer.setMode('splat');                            // plain Gaussians for reference; 'sploot' for strokes
 ```
@@ -72,9 +80,7 @@ interface SplatData {
 | Setting | Meaning |
 | --- | --- |
 | `shape` | Main brush. Scanned: `'oil'` (loaded flat brush), `'sweep'` (curved, tapering), `'dry'` (streaky dry brush), `'dab'` (round blot), `'splatter'` (ink splat); each is the scan stretched over the splat's 2σ ellipse (× `thickness` across, × `length` along). Procedural: `'flat'`, `'round'` (tapers at both ends), `'comet'` (blunt head, thin tail), `'watercolor'`, `'pencil'`. Or `'splat'` (plain Gaussians, for comparison) |
-| `roundShape` / `longShape` | Brush for the roundest / most needle-like splats (`null` = use `shape`) |
-| `faintShape` / `faintOpacity` | Brush for splats with opacity below `faintOpacity` (0-1, default 0.25), whatever their shape (default `'watercolor'`); `null` = off |
-| `roundShare` / `longShare` | Share of the scene's splats (0-1, ranked by 3D elongation) that count as round / long |
+| `rules` | Brush rules, checked first to last; the first whose conditions all hold gives the splat its brush, and `shape` is the brush for the rest. Each is `{ brush, minRatio?, maxRatio?, minOpacity?, maxOpacity?, minRank?, maxRank? }`: ratio is the splat's 3D elongation (longest / middle axis), rank that elongation's 0-1 rank in the scene, opacity the splat's. Up to 8 |
 | `wash` / `rim` | Watercolour wash opacity; darkness of the pigment pooled at the edge (*texture*) |
 | `pencilWidth` / `pencilColor` | Pencil line width (CSS px, *texture*); 0 = graphite grey, 1 = coloured pencil |
 | `thickness` | Multiplier on the splat's projected width |
@@ -95,7 +101,7 @@ interface SplatData {
 | `impasto` | Fake paint relief shading (*texture*) |
 | `softness` | Edge feather |
 | `opacity` / `opacityGamma` | Opacity multiplier and curve (< 1 makes faint splats more solid) |
-| `colorJitter` / `saturation` | Per-stroke colour variation; saturation multiplier |
+| `colorJitter` / `saturation` / `brightness` | Per-stroke colour variation; saturation and brightness multipliers |
 | `sampleColor` | 0–1 (default 0.7): how much each stroke takes the colour the plain Gaussian render has where its splat lies, instead of the splat's own colour. Overlapping transparent splats blend into one even colour as Gaussians, but painted one by one each shows its own colour as a blotch |
 | `hideOccluded` | Default true. Drops splats the Gaussian render hides (captures have many inside objects, in arbitrary colours, and their bigger strokes would poke out past the surface), and paints mostly hidden ones in the colour the render shows where they peek out |
 | `posterize` | Limit each colour channel to this many levels (0 = off) for a flat, poster-like palette |

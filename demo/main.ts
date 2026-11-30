@@ -1,7 +1,9 @@
 import {
   SplootViewer,
   brushPresets,
+  type BrushRule,
   type BrushSettings,
+  type BrushShape,
   type Vec3,
 } from '../src';
 import { buildGradeUI } from './grade-ui';
@@ -124,9 +126,6 @@ const groups: { title: string; sliders: Slider[] }[] = [
   {
     title: 'Brush mix',
     sliders: [
-      { key: 'roundShare', label: 'Round share', min: 0, max: 1, step: 0.01 },
-      { key: 'longShare', label: 'Long share', min: 0, max: 1, step: 0.01 },
-      { key: 'faintOpacity', label: 'Faint below', min: 0, max: 1, step: 0.01 },
       { key: 'wash', label: 'Wash', min: 0.05, max: 1, step: 0.01 },
       { key: 'rim', label: 'Watercolour rim', min: 0, max: 1, step: 0.01 },
       { key: 'pencilWidth', label: 'Pencil px', min: 0.5, max: 4, step: 0.05 },
@@ -171,6 +170,7 @@ const groups: { title: string; sliders: Slider[] }[] = [
     sliders: [
       { key: 'sampleColor', label: 'From Gaussians', min: 0, max: 1, step: 0.01 },
       { key: 'saturation', label: 'Saturation', min: 0, max: 2, step: 0.01 },
+      { key: 'brightness', label: 'Brightness', min: 0.5, max: 1.6, step: 0.01 },
       { key: 'posterize', label: 'Posterize', min: 0, max: 12, step: 1 },
       { key: 'colorJitter', label: 'Colour jitter', min: 0, max: 1, step: 0.01 },
       { key: 'opacity', label: 'Opacity', min: 0, max: 2, step: 0.01 },
@@ -182,9 +182,7 @@ const groups: { title: string; sliders: Slider[] }[] = [
 const inputs = new Map<string, { input: HTMLInputElement; out?: HTMLOutputElement }>();
 let presetSelect!: HTMLSelectElement;
 let shapeSelect!: HTMLSelectElement;
-let roundSelect!: HTMLSelectElement;
-let longSelect!: HTMLSelectElement;
-let faintSelect!: HTMLSelectElement;
+let rulesEl!: HTMLDivElement;
 let sizesInput!: HTMLInputElement;
 let hideInput!: HTMLInputElement;
 let textureInput!: HTMLInputElement;
@@ -231,22 +229,45 @@ function build() {
     sync();
   };
   const shapes = ['oil', 'sweep', 'dry', 'dab', 'splatter', 'flat', 'round', 'comet', 'watercolor', 'pencil', 'splat'];
-  const shapeOptions = (sel: HTMLSelectElement, withSame: boolean) => {
-    if (withSame) sel.append(el('option', { value: '', textContent: 'same as main' }));
+  const shapeOptions = (sel: HTMLSelectElement) => {
     for (const s of shapes) sel.append(el('option', { value: s, textContent: s }));
   };
   shapeSelect = el('select');
-  shapeOptions(shapeSelect, false);
+  shapeOptions(shapeSelect);
   shapeSelect.onchange = () => viewer.setBrush({ shape: shapeSelect.value as BrushSettings['shape'] });
-  roundSelect = el('select');
-  shapeOptions(roundSelect, true);
-  roundSelect.onchange = () => viewer.setBrush({ roundShape: (roundSelect.value || null) as BrushSettings['roundShape'] });
-  longSelect = el('select');
-  shapeOptions(longSelect, true);
-  longSelect.onchange = () => viewer.setBrush({ longShape: (longSelect.value || null) as BrushSettings['longShape'] });
-  faintSelect = el('select');
-  shapeOptions(faintSelect, true);
-  faintSelect.onchange = () => viewer.setBrush({ faintShape: (faintSelect.value || null) as BrushSettings['faintShape'] });
+  rulesEl = el('div', { className: 'rules' });
+  renderRules = () => {
+    const rules = viewer.brush.rules;
+    const set = (next: BrushRule[]) => {
+      viewer.setBrush({ rules: next });
+      renderRules();
+    };
+    rulesEl.replaceChildren(
+      ...rules.map((r, k) => {
+        const sel = el('select');
+        shapeOptions(sel);
+        sel.value = r.brush;
+        sel.onchange = () => set(rules.map((x, j) => (j === k ? { ...x, brush: sel.value as BrushShape } : x)));
+        const cond = el('input', { type: 'text', value: formatRule(r), placeholder: 'every splat', title: RULE_HELP });
+        cond.onchange = () => {
+          const parsed = parseRule(cond.value);
+          cond.classList.toggle('bad', !parsed);
+          if (parsed) set(rules.map((x, j) => (j === k ? { brush: x.brush, ...parsed } : x)));
+        };
+        const up = el('button', { className: 'small-button', textContent: '↑', title: 'Check this rule earlier', disabled: k === 0 });
+        up.onclick = () => set(rules.map((x, j) => (j === k - 1 ? rules[k] : j === k ? rules[k - 1] : x)));
+        const del = el('button', { className: 'small-button', textContent: '×', title: 'Remove this rule' });
+        del.onclick = () => set(rules.filter((_, j) => j !== k));
+        return el('div', { className: 'rule' }, sel, cond, up, del);
+      }),
+    );
+    add.disabled = rules.length >= 8;
+  };
+  const add = el('button', { className: 'small-button', textContent: '+ Add rule' });
+  add.onclick = () => {
+    viewer.setBrush({ rules: [...viewer.brush.rules, { brush: 'pencil', minRatio: 10 }] });
+    renderRules();
+  };
   sizesInput = el('input', { type: 'text', placeholder: 'continuous, e.g. 2, 6, 18' });
   sizesInput.onchange = () => {
     const sizes = sizesInput.value.split(/[\s,]+/).map(Number).filter((n) => n > 0).slice(0, 8);
@@ -254,10 +275,10 @@ function build() {
   };
   style.append(
     el('div', { className: 'row wide' }, el('label', { textContent: 'Preset' }), presetSelect),
-    el('div', { className: 'row wide' }, el('label', { textContent: 'Main brush' }), shapeSelect),
-    el('div', { className: 'row wide' }, el('label', { textContent: 'Round splats', title: 'Brush for round splats' }), roundSelect),
-    el('div', { className: 'row wide' }, el('label', { textContent: 'Long splats', title: 'Brush for needle-like splats' }), longSelect),
-    el('div', { className: 'row wide' }, el('label', { textContent: 'Faint splats', title: 'Brush for splats fainter than "Faint below" (Brush mix), whatever their shape' }), faintSelect),
+    el('div', { className: 'rules-head', title: RULE_HELP }, 'Rules: the first that matches picks the brush'),
+    rulesEl,
+    el('div', { className: 'inline spread' }, add),
+    el('div', { className: 'row wide' }, el('label', { textContent: 'Otherwise', title: 'Brush for splats no rule matches' }), shapeSelect),
     el('div', { className: 'row wide' }, el('label', { textContent: 'Brush set px', title: 'Snap every stroke to one of these widths' }), sizesInput),
   );
 
@@ -333,6 +354,36 @@ function build() {
   section('Stats', false, false).append(statsEl);
 }
 
+// Brush rule conditions as text: "ratio > 10:1, opacity > 0.5", "rank < 0.3".
+const RULE_HELP =
+  'Conditions, all of which must hold: ratio (3D elongation, longest / middle axis, e.g. 10 or 10:1), ' +
+  'opacity (0-1), rank (elongation rank in the scene, 0-1), each with > or <, separated by commas or "and". ' +
+  'Empty = every splat.';
+const RULE_KEYS = { ratio: ['minRatio', 'maxRatio'], opacity: ['minOpacity', 'maxOpacity'], rank: ['minRank', 'maxRank'] } as const;
+let renderRules = () => {};
+
+function parseRule(text: string): Omit<BrushRule, 'brush'> | null {
+  const out: Omit<BrushRule, 'brush'> = {};
+  for (const part of text.split(/,|&+|\band\b/i).map((s) => s.trim()).filter(Boolean)) {
+    const m = /^(ratio|opacity|rank)\s*([<>])=?\s*([\d.]+)(?:\s*:\s*([\d.]+))?$/i.exec(part);
+    if (!m) return null;
+    const value = Number(m[3]) / (m[4] ? Number(m[4]) : 1);
+    if (!Number.isFinite(value)) return null;
+    const [lo, hi] = RULE_KEYS[m[1].toLowerCase() as keyof typeof RULE_KEYS];
+    out[m[2] === '>' ? lo : hi] = value;
+  }
+  return out;
+}
+
+function formatRule(r: BrushRule): string {
+  const parts: string[] = [];
+  for (const [name, [lo, hi]] of Object.entries(RULE_KEYS)) {
+    if (r[lo] !== undefined) parts.push(`${name} > ${+r[lo]!.toFixed(3)}`);
+    if (r[hi] !== undefined) parts.push(`${name} < ${+r[hi]!.toFixed(3)}`);
+  }
+  return parts.join(', ');
+}
+
 const fmt = (n: number) => (Math.abs(n) >= 100 ? n.toFixed(0) : Math.abs(n) >= 10 ? n.toFixed(1) : n.toFixed(2));
 
 function sync() {
@@ -343,9 +394,7 @@ function sync() {
     if (out) out.textContent = fmt(v);
   }
   shapeSelect.value = b.shape;
-  roundSelect.value = b.roundShape ?? '';
-  longSelect.value = b.longShape ?? '';
-  faintSelect.value = b.faintShape ?? '';
+  renderRules();
   sizesInput.value = b.brushSizes.join(', ');
   hideInput.checked = b.hideOccluded;
   textureInput.checked = b.texture;

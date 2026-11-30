@@ -54,12 +54,12 @@ uniform float uColorJitter;
 uniform float uSaturation;
 uniform float uPosterize;
 uniform int uShape;
-uniform int uRoundShape;
-uniform int uFaintShape;
-uniform float uFaintOpacity;
-uniform int uLongShape;
-uniform float uRoundShare;
-uniform float uLongShare;
+uniform int uRuleCount;
+uniform int uRuleShape[8];
+uniform vec2 uRuleRatio[8];    // (min, max) of each rule's conditions
+uniform vec2 uRuleOpacity[8];
+uniform vec2 uRuleRank[8];
+uniform float uBrightness;
 uniform float uPencilWidth;
 uniform float uThin;
 
@@ -151,7 +151,7 @@ vec3 vary(vec3 rgb, vec3 hsv, float saturation) {
   y *= 1.0 + hsv.z;
   return clamp(vec3(y + 0.956 * iq.x + 0.621 * iq.y,
                     y - 0.272 * iq.x - 0.647 * iq.y,
-                    y - 1.106 * iq.x + 1.703 * iq.y), 0.0, 1.0);
+                    y - 1.106 * iq.x + 1.703 * iq.y) * uBrightness, 0.0, 1.0);
 }
 
 vec3 posterize(vec3 c) {
@@ -238,16 +238,20 @@ void main() {
     if (alpha < 1.0 / 255.0) { cull(); return; }
   }
 
-  // Pick this splat's brush from where its 3D elongation ranks in the scene
-  // (unlike its on-screen shape, this doesn't change as the camera moves).
-  // A small per-splat random offset blends the regions instead of a hard cut.
+  // Pick this splat's brush: the first rule whose conditions all hold, else
+  // the default. The conditions (3D elongation and its rank in the scene,
+  // opacity) are fixed per splat, so its brush never changes as the camera
+  // moves. (The elongation's sign bit flags the back layer.)
   int style = uShape;
   if (style != 3) {
-    float q = unpackHalf2x16(t1.w).y + (rnd(i, 13u) - 0.5) * 0.08;
-    if (uRoundShape >= 0 && q < uRoundShare) style = uRoundShape;
-    else if (uLongShape >= 0 && q > 1.0 - uLongShare) style = uLongShape;
-    // Faint splats can have a brush of their own, picked by opacity.
-    if (uFaintShape >= 0 && col.a + (rnd(i, 14u) - 0.5) * 0.04 < uFaintOpacity) style = uFaintShape;
+    vec2 er = unpackHalf2x16(t1.w);
+    float ratio = abs(er.x);
+    for (int k = 0; k < 8; k++) {
+      if (k >= uRuleCount) break;
+      if (ratio > uRuleRatio[k].x && ratio < uRuleRatio[k].y &&
+          col.a > uRuleOpacity[k].x && col.a < uRuleOpacity[k].y &&
+          er.y > uRuleRank[k].x && er.y < uRuleRank[k].y) { style = uRuleShape[k]; break; }
+    }
   }
 
   // Per-stroke colour variation (hue, saturation, value), plus a second,

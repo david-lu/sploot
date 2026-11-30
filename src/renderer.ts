@@ -519,12 +519,16 @@ export class StrokeRenderer {
     gl.uniform1f(u.uSaturation, b.saturation);
     gl.uniform1f(u.uPosterize, Math.round(b.posterize ?? 0));
     gl.uniform1i(u.uShape, SHAPES[b.shape] ?? 0);
-    gl.uniform1i(u.uRoundShape, b.roundShape ? SHAPES[b.roundShape] ?? -1 : -1);
-    gl.uniform1i(u.uFaintShape, b.faintShape ? SHAPES[b.faintShape] ?? -1 : -1);
-    gl.uniform1f(u.uFaintOpacity, b.faintOpacity);
-    gl.uniform1i(u.uLongShape, b.longShape ? SHAPES[b.longShape] ?? -1 : -1);
-    gl.uniform1f(u.uRoundShare, b.roundShare);
-    gl.uniform1f(u.uLongShare, b.longShare);
+    const rules = (b.rules ?? []).filter((r) => r.brush in SHAPES).slice(0, 8);
+    const range = (lo: number | undefined, hi: number | undefined) => [lo ?? -1, hi ?? 1e9];
+    gl.uniform1i(u.uRuleCount, rules.length);
+    if (rules.length) {
+      gl.uniform1iv(u.uRuleShape, rules.map((r) => SHAPES[r.brush]));
+      gl.uniform2fv(u.uRuleRatio, rules.flatMap((r) => range(r.minRatio, r.maxRatio)));
+      gl.uniform2fv(u.uRuleOpacity, rules.flatMap((r) => range(r.minOpacity, r.maxOpacity)));
+      gl.uniform2fv(u.uRuleRank, rules.flatMap((r) => range(r.minRank, r.maxRank)));
+    }
+    gl.uniform1f(u.uBrightness, b.brightness ?? 1);
     gl.uniform1f(u.uPencilWidth, Math.max(b.pencilWidth, 0.3) * s);
     gl.uniform1f(u.uThin, Math.min(Math.max(b.thinning ?? 0, 0), 1));
 

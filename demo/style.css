@@ -110,3 +110,10 @@ select, input[type=text], #url { width: 100%; font: inherit; padding: 3px 6px; b
 .curve-wrap { display: grid; place-items: center; margin: 2px 0; }
 canvas.curve { touch-action: none; cursor: crosshair; border-radius: 6px; }
 .body > .tip { margin: 6px 0 0; }
+
+/* Brush rules */
+.rules-head { color: var(--ink-2); font-size: 12px; margin: 8px 0 2px; }
+.rule { display: grid; grid-template-columns: 82px 1fr auto auto; gap: 4px; align-items: center; margin: 3px 0; }
+.rule .small-button { padding: 3px 6px; }
+.rule .small-button:disabled { opacity: 0.35; cursor: default; }
+input.bad { border-color: #c0392b; background: #fff3f1; }
