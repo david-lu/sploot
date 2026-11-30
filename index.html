@@ -21,19 +21,9 @@
           <button type="button" role="radio" data-mode="splat" title="The plain Gaussian splats (S)">Gaussian splat</button>
           <button type="button" role="radio" data-mode="sploot" title="Brush strokes (S)">Gaussian sploot</button>
         </div>
-        <label class="row wide"><span>Scene</span><select id="scene"></select></label>
-        <label class="row wide" id="lod-row" hidden title="Streamed scenes come in several levels of detail; finer ones have more, smaller splats and are slower"><span>Detail</span><select id="lod"></select></label>
+        <div id="scene-slot"></div>
       </header>
       <div id="controls">
-        <details class="group" id="open">
-          <summary>Open your own</summary>
-          <div class="body load">
-            <label class="file">Open .ply / .splat<input id="file" type="file" accept=".ply,.splat" /></label>
-            <form id="urlform"><input id="url" placeholder="…or paste a URL" /><button>Load</button></form>
-            <label class="check"><input id="flip" type="checkbox" /> Scene is Y-down (3DGS/COLMAP)</label>
-            <p class="tip">You can also drop a file anywhere on the page.</p>
-          </div>
-        </details>
       </div>
       <div id="status"></div>
     </aside>

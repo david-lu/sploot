@@ -7,11 +7,11 @@ import {
 import { renderPreviews } from './brush-picker';
 import { ruleEditor } from './rule-editor';
 import { buildEffectsUI } from './effects-ui';
+import { scenePicker, type SceneInfo } from './scene-picker';
 
 const stage = document.getElementById('stage')!;
 const statusEl = document.getElementById('status')!;
 const controlsEl = document.getElementById('controls')!;
-const flip = document.getElementById('flip') as HTMLInputElement;
 const params = new URLSearchParams(location.search);
 
 const viewer = new SplootViewer({
@@ -27,23 +27,32 @@ function status(s: string) {
 
 // Public captures. The train yard is from the antimatter15/splat sample set; all are Y-down.
 const HF = 'https://huggingface.co/cakewalk/splat-data/resolve/main/';
-const scenes: { id: string; label: string; url: string; camera?: Parameters<SplootViewer['controls']['set']>[0]; fov?: number }[] = [
-  { id: 'train', label: 'Train yard · 33 MB', url: HF + 'train.splat', camera: { target: [0, 0, 0], distance: 5, yaw: 0.7, pitch: 0.05 } },
+const scenes: SceneInfo[] = [
+  { id: 'train', title: 'Train yard', credit: 'antimatter15', size: '33 MB', url: HF + 'train.splat', camera: { target: [0, 0, 0], distance: 5, yaw: 0.7, pitch: 0.05 } },
   // "[SeoulForest] Ginkgo Tree" by Hyungbok Lee, on SuperSplat (superspl.at/scene/3c4333c9).
   // Streamed SOG, in 4 levels of detail (0.6M-5M splats); 1.25M by default.
-  { id: 'ginkgo', label: 'Ginkgo tree (SuperSplat) · 21 MB', url: 'https://d28zzqy0iyovbz.cloudfront.net/3c4333c9/v1/lod-meta.json' },
+  { id: 'ginkgo', title: 'Ginkgo tree', credit: 'Hyungbok Lee · SuperSplat', url: 'https://d28zzqy0iyovbz.cloudfront.net/3c4333c9/v1/lod-meta.json' },
   // "Vals 4/5, Graubünden, Switzerland" on SuperSplat (superspl.at/scene/99235139).
   // Streamed SOG, in 5 levels of detail (0.75M-12M splats); 1.5M by default. The camera is
   // where SuperSplat's own viewer starts (its camera animation's first key;
   // SuperSplat shows the data turned 180° about z, so x and y flip here).
   {
     id: 'vals',
-    label: 'Vals, Switzerland (SuperSplat)',
+    title: 'Vals, Switzerland',
+    credit: 'SuperSplat',
     url: 'https://d28zzqy0iyovbz.cloudfront.net/99235139/v1/lod-meta.json',
     camera: { target: [-6.131, -3.756, -14.344], distance: 9, yaw: 1.1792, pitch: -0.0498 },
     fov: 75,
   },
 ];
+
+const picker = scenePicker({
+  scenes,
+  onScene: (id) => showScene(id),
+  onOpen: (src) => openOwn(src),
+});
+document.getElementById('scene-slot')!.replaceWith(picker.el);
+const flip = picker.flip;
 
 let loadAbort: AbortController | null = null;
 
@@ -70,6 +79,14 @@ async function load(
     if (camera) viewer.controls.set(camera);
     status(`${name} · ${data.count.toLocaleString()} splats`);
     showStats();
+    // A picture of a sample scene for the scene list, once it has settled.
+    const id = picker.current();
+    if (id && typeof src === 'string') {
+      setTimeout(async () => {
+        if (abort.signal.aborted || picker.current() !== id) return;
+        picker.saveThumb(id, await viewer.snapshot('image/jpeg'));
+      }, 1500);
+    }
   } catch (e) {
     if (!abort.signal.aborted) status(String((e as Error).message ?? e));
   }
@@ -124,8 +141,6 @@ async function recleanup() {
 // half the splats of the one before. The viewer picks the finest with at most
 // 1.5M splats unless told otherwise.
 const DEFAULT_MAX_SPLATS = 1.5e6;
-const lodRow = document.getElementById('lod-row') as HTMLLabelElement;
-const lodSelect = document.getElementById('lod') as HTMLSelectElement;
 const lodCounts = new Map<string, Promise<number[] | null>>();
 let lodParam = params.has('lod') ? Number(params.get('lod')) : null;
 
@@ -144,34 +159,31 @@ function levelCounts(url: string) {
 
 /** A file or URL of the user's own: no levels to pick (the viewer's default). */
 function openOwn(src: string | File) {
-  lodRow.hidden = true;
-  load(src);
+  const name = typeof src === 'string' ? decodeURIComponent(src.split(/[?#]/)[0].split('/').filter(Boolean).pop() ?? src) : src.name;
+  picker.own(name);
+  picker.setLevels(null, 0, () => {});
+  load(src, undefined, name);
 }
 
 async function showScene(id: string) {
   const sc = scenes.find((x) => x.id === id) ?? scenes[0];
+  picker.select(sc.id);
   flip.checked = true;
   viewer.controls.fov = ((sc.fov ?? 50) * Math.PI) / 180;
-  const name = sc.label.split(' · ')[0];
   const counts = await levelCounts(sc.url);
-  if (sceneSelect.value !== sc.id) return;  // switched away meanwhile
-  lodRow.hidden = !counts;
+  if (picker.current() !== sc.id) return;  // switched away meanwhile
   if (!counts) {
-    load(sc.url, sc.camera, name);
+    picker.setLevels(null, 0, () => {});
+    load(sc.url, sc.camera, sc.title);
     return;
   }
   const auto = Math.max(counts.findIndex((n) => n <= DEFAULT_MAX_SPLATS), 0);
   const lod = lodParam !== null && lodParam >= 0 && lodParam < counts.length ? lodParam : auto;
   lodParam = null;  // only for the first scene
-  const m = (n: number) => (n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + 'M' : Math.round(n / 1e3) + 'k');
-  lodSelect.replaceChildren(...counts.map((n, i) => el('option', {
-    value: String(i),
-    textContent: `${m(n)} splats${i === auto ? ' (default)' : n > 3e6 ? ' (slow)' : ''}`,
-  })));
-  lodSelect.value = String(lod);
   // Another level keeps the current view.
-  lodSelect.onchange = () => load(sc.url, undefined, name, { lod: Number(lodSelect.value), fit: false });
-  load(sc.url, sc.camera, name, { lod });
+  picker.setLevels(counts.map((count, i) => ({ count, auto: i === auto })), lod,
+    (i) => load(sc.url, undefined, sc.title, { lod: i, fit: false }));
+  load(sc.url, sc.camera, sc.title, { lod });
 }
 
 // ---------- Controls ----------
@@ -243,7 +255,7 @@ function section(title: string, openByDefault: boolean, brush: boolean) {
     try { localStorage.setItem(OPEN_KEY, JSON.stringify(openSections)); } catch { /* private mode */ }
   });
   if (brush) brushSections.push(d);
-  controlsEl.insertBefore(d, document.getElementById('open'));
+  controlsEl.append(d);
   return body;
 }
 
@@ -386,15 +398,6 @@ collapse.onclick = () => {
 
 // ---------- Loading ----------
 
-(document.getElementById('file') as HTMLInputElement).onchange = (e) => {
-  const f = (e.target as HTMLInputElement).files?.[0];
-  if (f) openOwn(f);
-};
-document.getElementById('urlform')!.addEventListener('submit', (e) => {
-  e.preventDefault();
-  const u = (document.getElementById('url') as HTMLInputElement).value.trim();
-  if (u) load(u);
-});
 flip.onchange = () => {
   viewer.controls.up = flip.checked ? [0, -1, 0] : [0, 1, 0];
   viewer.fit();
@@ -411,16 +414,12 @@ stage.addEventListener('drop', (e) => {
   if (f) openOwn(f);
 });
 
-const sceneSelect = document.getElementById('scene') as HTMLSelectElement;
-for (const sc of scenes) sceneSelect.append(el('option', { value: sc.id, textContent: sc.label }));
-sceneSelect.onchange = () => showScene(sceneSelect.value);
 
 const url = params.get('url');
 if (url) {
   flip.checked = params.get('up') !== 'y';
   openOwn(url);
 } else {
-  sceneSelect.value = params.get('scene') ?? 'train';
-  showScene(sceneSelect.value);
+  showScene(params.get('scene') ?? 'train');
 }
 
