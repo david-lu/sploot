@@ -187,6 +187,11 @@ export interface BrushSettings {
   pencilWidth: number;
   /** The default brush's tip (rules have their own). */
   tip?: BrushTip;
+  /**
+   * Fill gaps between strokes up to this many CSS px across with the colours
+   * around them (0 = off). Larger empty areas stay paper.
+   */
+  fillGaps?: number;
   /** Fake paint relief: streak and ridge shading, 0-1. */
   impasto: number;
   /** Edge feather, in units of stroke half-width, 0-1. */
@@ -238,6 +243,7 @@ export const defaultBrush: BrushSettings = {
   wash: 0.55,
   rim: 0.25,
   pencilWidth: 1.3,
+  fillGaps: 0,
   opacity: 1,
   opacityGamma: 0.8,
   colorJitter: 0.35,

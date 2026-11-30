@@ -176,7 +176,7 @@ async function showScene(id: string) {
 
 // ---------- Controls ----------
 
-type NumKey = { [K in keyof BrushSettings]-?: BrushSettings[K] extends number ? K : never }[keyof BrushSettings];
+type NumKey = { [K in keyof BrushSettings]-?: NonNullable<BrushSettings[K]> extends number ? K : never }[keyof BrushSettings];
 interface Slider { key: NumKey; label: string; min: number; max: number; step: number }
 
 const groups: { title: string; sliders: Slider[] }[] = [
@@ -217,6 +217,7 @@ const groups: { title: string; sliders: Slider[] }[] = [
     title: 'Stroke colour',
     sliders: [
       { key: 'sampleColor', label: 'From Gaussians', min: 0, max: 1, step: 0.01 },
+      { key: 'fillGaps', label: 'Fill gaps px', min: 0, max: 120, step: 1 },
       { key: 'saturation', label: 'Saturation', min: 0, max: 2, step: 0.01 },
       { key: 'brightness', label: 'Brightness', min: 0.5, max: 1.6, step: 0.01 },
       { key: 'posterize', label: 'Posterize', min: 0, max: 12, step: 1 },
@@ -366,7 +367,7 @@ const fmt = (n: number) => (Math.abs(n) >= 100 ? n.toFixed(0) : Math.abs(n) >= 1
 function sync() {
   const b = viewer.brush;
   for (const [k, { input, out }] of inputs) {
-    const v = b[k as NumKey];
+    const v = b[k as NumKey] ?? 0;
     input.value = String(v);
     if (out) out.textContent = fmt(v);
   }

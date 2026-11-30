@@ -920,3 +920,112 @@ void main() {
   oColor = vec4(w * vColor, w);
 }
 `;
+
+/**
+ * Gap filling (BrushSettings.fillGaps), on the painted layer before it goes
+ * over the paper. A gap is a patch of paper the strokes leave, at most
+ * uR px across: a morphological closing of the painted area (grow it by uR,
+ * then shrink it back by uR) covers exactly those, while larger empty areas
+ * stay paper. Growing and shrinking are distance tests, each done with a
+ * jump flood at a quarter of the resolution. The gaps are filled with the colours
+ * around them, from the layer's mipmaps, under the strokes.
+ */
+
+// Seeds: each painted pixel (mostly covered at the flood's mip level) is its own seed.
+export const gapSeedFrag = /* glsl */ `#version 300 es
+precision highp float;
+uniform sampler2D uLayer;
+uniform float uLevel;
+in vec2 vUV;
+out ivec4 seed;
+void main() {
+  bool painted = textureLod(uLayer, vUV, uLevel).a > 0.5;
+  seed = painted ? ivec4(ivec2(gl_FragCoord.xy), 0, 0) : ivec4(-1);
+}
+`;
+
+// One jump-flood step: keep the nearest seed among the 3x3 at uStep px.
+export const jumpFloodFrag = /* glsl */ `#version 300 es
+precision highp float;
+precision highp isampler2D;
+uniform isampler2D uSeeds;
+uniform int uStep;
+out ivec4 seed;
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  ivec2 size = textureSize(uSeeds, 0);
+  ivec2 best = ivec2(-1);
+  float bestD = 1e20;
+  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+    ivec2 q = p + ivec2(x, y) * uStep;
+    if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size))) continue;
+    ivec2 s = texelFetch(uSeeds, q, 0).xy;
+    if (s.x < 0) continue;
+    vec2 d = vec2(s - p);
+    float dd = dot(d, d);
+    if (dd < bestD) { bestD = dd; best = s; }
+  }
+  seed = ivec4(best, 0, 0);
+}
+`;
+
+// Pixels farther than uR from any paint: what the grown painted area leaves
+// out. They seed the second flood.
+export const gapFarFrag = /* glsl */ `#version 300 es
+precision highp float;
+precision highp isampler2D;
+uniform isampler2D uSeeds;
+uniform float uR;
+out ivec4 seed;
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  ivec2 s = texelFetch(uSeeds, p, 0).xy;
+  bool far = s.x < 0 || length(vec2(s - p)) > uR;
+  seed = far ? ivec4(p, 0, 0) : ivec4(-1);
+}
+`;
+
+// The closed area: farther than uR from everything the grown area left
+// out. Soft over a pixel and a half, so it scales up smoothly.
+export const gapMaskFrag = /* glsl */ `#version 300 es
+precision highp float;
+precision highp isampler2D;
+uniform isampler2D uSeeds;
+uniform float uR;
+out vec4 mask;
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  ivec2 s = texelFetch(uSeeds, p, 0).xy;
+  float m = s.x < 0 ? 1.0 : smoothstep(uR - 0.5, uR + 1.0, length(vec2(s - p)));
+  mask = vec4(m);
+}
+`;
+
+// The painted layer over the paper, with its gaps filled by the colour
+// around them: from the finest mip level that has paint there.
+export const gapCompositeFrag = /* glsl */ `#version 300 es
+precision highp float;
+uniform sampler2D uLayer;
+uniform sampler2D uMask;
+uniform float uMaxLevel;
+in vec2 vUV;
+out vec4 fragColor;
+void main() {
+  vec4 layer = textureLod(uLayer, vUV, 0.0);
+  float m = texture(uMask, vUV).r * (1.0 - layer.a);
+  vec4 fill = vec4(0.0);
+  if (m > 1.0 / 255.0) {
+    vec3 acc = vec3(0.0);
+    float w = 0.0;
+    for (int l = 1; l <= 14; l++) {
+      if (float(l) > uMaxLevel || w > 0.999) break;
+      vec4 s = textureLod(uLayer, vUV, float(l));
+      float k = (1.0 - w) * smoothstep(0.03, 0.3, s.a);
+      acc += k * s.rgb / max(s.a, 1e-4);
+      w += k;
+    }
+    if (w > 0.0) fill = vec4(acc / w, 1.0) * m;
+  }
+  fragColor = layer + fill;
+}
+`;

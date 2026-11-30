@@ -1,5 +1,8 @@
 import { COV_SCALE, type PackedSplats } from './pack';
-import { gradeFrag, occludeFrag, occludeVert, paperFrag, paperVert, projectFrag, projectVert, strokeFrag, strokeVert } from './shaders';
+import {
+  gapCompositeFrag, gapFarFrag, gapMaskFrag, gapSeedFrag, gradeFrag, jumpFloodFrag, occludeFrag, occludeVert,
+  paperFrag, paperVert, projectFrag, projectVert, strokeFrag, strokeVert,
+} from './shaders';
 import type { BrushSettings } from './types';
 import { MAX_RULES, ruleBoxes } from './rules';
 import longUrl from './brushes/long.png?inline';
@@ -8,6 +11,8 @@ import pencilUrl from './brushes/pencil.png?inline';
 import layout from './brushes/layout.json';
 
 const QUADS_PER_INSTANCE = 128;
+/** Gap filling finds gaps at 1/this of the picture's size (they sit under the strokes, so it needn't be sharp). */
+const GAP_SCALE = 4;
 
 /** The rules the shaders get: known brushes, at most 8. */
 function activeRules(b: BrushSettings) {
@@ -65,6 +70,16 @@ function link(gl: WebGL2RenderingContext, vs: string, fs: string) {
 
 interface Target { fbo: WebGLFramebuffer; tex: WebGLTexture; w: number; h: number }
 
+/** Gap filling's buffers: the painted layer (with mipmaps), and smaller (GAP_SCALE) the floods and the mask. */
+interface GapBuffers {
+  w: number;
+  h: number;
+  levels: number;
+  layer: Target;
+  flood: [Target, Target];
+  mask: Target;
+}
+
 /**
  * Occluder buffer resolution, in pixels per CSS pixel. Pass 1 decides each
  * stroke's visibility from a few lookups here; coarser, foliage and other fine
@@ -114,6 +129,8 @@ export class StrokeRenderer {
   private stroke: ReturnType<typeof link>;
   private paper: ReturnType<typeof link>;
   private post: ReturnType<typeof link>;
+  private gapProgs: Record<'seed' | 'flood' | 'far' | 'mask' | 'composite', ReturnType<typeof link>> | null = null;
+  private gap: GapBuffers | null = null;
   private occlude: ReturnType<typeof link>;
   /** Low-resolution Gaussian render: depth moments and colour (see occludeVert). */
   private depth: (Target & { color: WebGLTexture }) | null = null;
@@ -416,7 +433,24 @@ export class StrokeRenderer {
 
     if (!this.drawCount) return;
 
-    // Strokes, back to front, premultiplied "over".
+    // Gap filling: the strokes go on a clear layer first, which is then laid
+    // over the paper with its small gaps filled.
+    const gapPx = Math.min((f.brush.fillGaps ?? 0) * f.pxScale, 512);
+    if (gapPx >= 2) {
+      const g = this.ensureGap(f.width, f.height);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, g.layer.fbo);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      this.drawStrokes(f);
+      this.fillGaps(g, gapPx, fbo);
+      return;
+    }
+    this.drawStrokes(f);
+  }
+
+  /** Strokes, back to front, premultiplied "over", into the bound framebuffer. */
+  private drawStrokes(f: FrameParams) {
+    const gl = this.gl;
     gl.enable(gl.BLEND);
     gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     const { u, program } = this.stroke;
@@ -460,6 +494,135 @@ export class StrokeRenderer {
     gl.bindVertexArray(this.vao);
     gl.drawElementsInstanced(gl.TRIANGLES, QUADS_PER_INSTANCE * 6, gl.UNSIGNED_SHORT, 0,
       Math.ceil(this.drawCount / QUADS_PER_INSTANCE));
+    gl.bindVertexArray(null);
+    gl.activeTexture(gl.TEXTURE0);
+  }
+
+  private ensureGap(w: number, h: number): GapBuffers {
+    const gl = this.gl;
+    if (this.gap && this.gap.w === w && this.gap.h === h) return this.gap;
+    this.freeGap();
+    const make = (tw: number, th: number, setup: () => void): Target => {
+      const t = { fbo: gl.createFramebuffer()!, tex: gl.createTexture()!, w: tw, h: th };
+      gl.bindTexture(gl.TEXTURE_2D, t.tex);
+      setup();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t.tex, 0);
+      return t;
+    };
+    const filter = (min: number, mag: number) => {
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, min);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, mag);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    };
+    const levels = Math.floor(Math.log2(Math.max(w, h))) + 1;
+    const hw = Math.max(1, Math.ceil(w / GAP_SCALE)), hh = Math.max(1, Math.ceil(h / GAP_SCALE));
+    const flood = () => make(hw, hh, () => {
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RG16I, hw, hh);
+      filter(gl.NEAREST, gl.NEAREST);
+    });
+    this.gap = {
+      w, h, levels,
+      layer: make(w, h, () => {
+        gl.texStorage2D(gl.TEXTURE_2D, levels, gl.RGBA8, w, h);
+        filter(gl.LINEAR_MIPMAP_LINEAR, gl.LINEAR);
+      }),
+      flood: [flood(), flood()],
+      mask: make(hw, hh, () => {
+        gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R8, hw, hh);
+        filter(gl.LINEAR, gl.LINEAR);
+      }),
+    };
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return this.gap;
+  }
+
+  private freeGap() {
+    const gl = this.gl;
+    const g = this.gap;
+    if (!g) return;
+    for (const t of [g.layer, ...g.flood, g.mask]) {
+      gl.deleteFramebuffer(t.fbo);
+      gl.deleteTexture(t.tex);
+    }
+    this.gap = null;
+  }
+
+  /**
+   * Fill the painted layer's gaps up to `r` px across and lay it over the
+   * paper in `out` (see gapSeedFrag and the shaders after it).
+   */
+  private fillGaps(g: GapBuffers, r: number, out: WebGLFramebuffer | null) {
+    const gl = this.gl;
+    const p = (this.gapProgs ??= {
+      seed: link(gl, paperVert, gapSeedFrag),
+      flood: link(gl, paperVert, jumpFloodFrag),
+      far: link(gl, paperVert, gapFarFrag),
+      mask: link(gl, paperVert, gapMaskFrag),
+      composite: link(gl, paperVert, gapCompositeFrag),
+    });
+    gl.disable(gl.BLEND);
+    gl.bindTexture(gl.TEXTURE_2D, g.layer.tex);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.bindVertexArray(this.paperVao);
+    const hr = r / GAP_SCALE;  // in the floods' pixels
+    const [hw, hh] = [g.flood[0].w, g.flood[0].h];
+    gl.viewport(0, 0, hw, hh);
+    gl.activeTexture(gl.TEXTURE0);
+    const pass = (prog: ReturnType<typeof link>, to: Target, from: WebGLTexture | null, set: (u: Record<string, WebGLUniformLocation | null>) => void) => {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, to.fbo);
+      gl.useProgram(prog.program);
+      gl.bindTexture(gl.TEXTURE_2D, from);
+      set(prog.u);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    };
+    // Jump flood from flood[0], with steps from the first power of two past
+    // the radius down to 1 (and 1 again), ending back in flood[0].
+    const steps: number[] = [];
+    for (let s = 2 ** Math.ceil(Math.log2(Math.max(hr, 1))); s >= 1; s /= 2) steps.push(s);
+    steps.push(1);
+    if (steps.length % 2) steps.push(1);
+    const floodFill = () => {
+      steps.forEach((s, i) => pass(p.flood, g.flood[(i + 1) % 2], g.flood[i % 2].tex, (u) => {
+        gl.uniform1i(u.uSeeds, 0);
+        gl.uniform1i(u.uStep, s);
+      }));
+    };
+    pass(p.seed, g.flood[0], g.layer.tex, (u) => {
+      gl.uniform1i(u.uLayer, 0);
+      gl.uniform1f(u.uLevel, Math.log2(GAP_SCALE));
+    });
+    floodFill();
+    pass(p.far, g.flood[1], g.flood[0].tex, (u) => {
+      gl.uniform1i(u.uSeeds, 0);
+      gl.uniform1f(u.uR, hr);
+    });
+    // The far seeds are in flood[1]: copy them to flood[0] through one more step of 0 length.
+    pass(p.flood, g.flood[0], g.flood[1].tex, (u) => {
+      gl.uniform1i(u.uSeeds, 0);
+      gl.uniform1i(u.uStep, 0);
+    });
+    floodFill();
+    pass(p.mask, g.mask, g.flood[0].tex, (u) => {
+      gl.uniform1i(u.uSeeds, 0);
+      gl.uniform1f(u.uR, hr);
+    });
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, out);
+    gl.viewport(0, 0, g.w, g.h);
+    gl.enable(gl.BLEND);
+    gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.useProgram(p.composite.program);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, g.layer.tex);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, g.mask.tex);
+    gl.uniform1i(p.composite.u.uLayer, 0);
+    gl.uniform1i(p.composite.u.uMask, 1);
+    gl.uniform1f(p.composite.u.uMaxLevel, Math.min(Math.ceil(Math.log2(r * 2)) + 1, g.levels - 1));
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.disable(gl.BLEND);
     gl.bindVertexArray(null);
     gl.activeTexture(gl.TEXTURE0);
   }
@@ -633,6 +796,8 @@ export class StrokeRenderer {
     gl.deleteProgram(this.stroke.program);
     gl.deleteProgram(this.paper.program);
     gl.deleteProgram(this.post.program);
+    this.freeGap();
+    if (this.gapProgs) for (const prog of Object.values(this.gapProgs)) gl.deleteProgram(prog.program);
     gl.deleteProgram(this.occlude.program);
     if (this.depth) {
       gl.deleteFramebuffer(this.depth.fbo);
