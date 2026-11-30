@@ -13,6 +13,7 @@ export const BRUSHES: { shape: BrushShape; label: string }[] = [
   { shape: 'pencil', label: 'pencil line' },
   { shape: 'crosshatch', label: 'crosshatch' },
   { shape: 'scratch', label: 'scratch' },
+  { shape: 'graphic', label: 'graphic' },
   { shape: 'splat', label: 'splat' },
 ];
 

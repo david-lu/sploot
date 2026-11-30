@@ -203,6 +203,9 @@ input.bad { border-color: #c0392b; background: #fff3f1; }
 .seg button { border: 0; border-radius: 0; padding: 3px 8px; background: transparent; font: inherit; font-size: 12px; cursor: pointer; }
 .seg button.on { background: #2b2620; color: #fff; }
 .tip-row { grid-template-columns: 104px 1fr 40px; }
+.tip-choice { grid-template-columns: 1fr; gap: 3px; }
+.tip-choice .seg { display: flex; }
+.tip-choice .seg button { flex: 1; padding: 3px 4px; }
 .tip-head { margin: 10px 0 2px; font-size: 10.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: #9a8f82; }
 .brush-tip > .tip-head:first-of-type { margin-top: 6px; }
 .tip-tint { display: grid; grid-template-columns: 28px 1fr; gap: 6px; align-items: center; }

@@ -11,7 +11,8 @@ type NumKey = { [K in keyof Tip]: Tip[K] extends number ? K : never }[keyof Tip]
  * - Jitter (Shape and Color Dynamics): size, angle and colour;
  * - Colour: how much comes from the Gaussian render, a tint, opacity;
  * - Paint: texture inside strokes, bristles, roughness, dryness, relief,
- *   softness, and watercolour wash and rim.
+ *   softness, and watercolour wash and rim;
+ * - Graphic: the graphic brush's cut-out shape and halftone.
  * Changes go to `onChange` as they happen, with only what differs from
  * `defaultTip`.
  */
@@ -123,6 +124,18 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
   const needsTexture: HTMLElement[] = [];
   const tex = (row: HTMLElement) => (needsTexture.push(row), row);
 
+  // A choice of a few, as a row of buttons.
+  const choices: (() => void)[] = [];
+  const choice = <K extends 'cutout' | 'screen'>(key: K, label: string, opts: [Tip[K], string][], title: string) => {
+    const bs = opts.map(([v, text]) => {
+      const b = el('button', { type: 'button', textContent: text });
+      b.onclick = () => set({ [key]: v } as Partial<Tip>);
+      return b;
+    });
+    choices.push(() => bs.forEach((b, i) => b.classList.toggle('on', opts[i][0] === t[key])));
+    return el('div', { className: 'row tip-row tip-choice', title }, el('label', { textContent: label }), el('div', { className: 'seg' }, ...bs));
+  };
+
   const head = (text: string) => el('div', { className: 'tip-head', textContent: text });
   const hint = el('span', { className: 'hint' });
   const summary = el('summary', {}, 'Brush settings', hint);
@@ -155,7 +168,13 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
     tex(slider('impasto', 'Impasto', 0, 1, 0.01, pct, 'Paint relief: streak and ridge shading')),
     slider('softness', 'Softness', 0, 1, 0.01, pct, 'Edge feather'),
     tex(slider('wash', 'Wash', 0, 1, 0.01, pct, 'Watercolour wash opacity')),
-    tex(slider('rim', 'Rim', 0, 1, 0.01, pct, 'Darkness of the pigment pooled at a watercolour splotch\'s edge')));
+    tex(slider('rim', 'Rim', 0, 1, 0.01, pct, 'Darkness of the pigment pooled at a watercolour splotch\'s edge')),
+    head('Graphic'),
+    choice('cutout', 'Cutout', [['mix', 'Mix'], ['ellipse', 'Ellipse'], ['square', 'Square'], ['cluster', 'Cluster'], ['soft', 'Soft']],
+      'The graphic brush\'s shape: Mix picks an ellipse, a cluster or a soft blob per stroke; Soft fades out, so it\'s all halftone toward its edge'),
+    choice('screen', 'Halftone', [['dots', 'Dots'], ['squares', 'Squares'], ['lines', 'Lines']], 'What the graphic brush\'s opacity is drawn with'),
+    slider('screenSize', 'Halftone size', 0.05, 0.5, 0.01, pct, 'The halftone\'s pitch, of the stroke\'s width: bigger strokes get bigger dots. Strokes too small for a few dots show whole or not at all'),
+    slider('screenAngle', 'Halftone angle', 0, 90, 1, (v) => `${v}°`, 'The halftone\'s angle to the stroke'));
   d.addEventListener('toggle', () => opts.onToggle(d.open));
 
   function refresh(skip?: HTMLElement) {
@@ -168,6 +187,7 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
     }
     tint.value = t.tint;
     textureBox.checked = t.texture;
+    for (const c of choices) c();
     for (const r of needsTexture) r.classList.toggle('inactive', !t.texture);
     if (skip !== amount) amount.value = String(t.tintAmount);
     amountOut.textContent = pct(t.tintAmount);
@@ -177,7 +197,8 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
     if (t.angle || t.angleFrom === 'screen') bits.push(`${t.angle}°${t.angleFrom === 'screen' ? ' on screen' : ''}`);
     if (t.tintAmount > 0) bits.push('tinted');
     if (t.texture) bits.push('textured');
-    const shown = new Set<keyof Tip>(['width', 'length', 'angle', 'angleFrom', 'tint', 'tintAmount', 'texture']);
+    if (t.cutout !== defaultTip.cutout || t.screen !== defaultTip.screen) bits.push(`${t.cutout} · ${t.screen}`);
+    const shown = new Set<keyof Tip>(['width', 'length', 'angle', 'angleFrom', 'tint', 'tintAmount', 'texture', 'cutout', 'screen']);
     const other = (Object.keys(defaultTip) as (keyof Tip)[]).filter((k) => !shown.has(k) && t[k] !== defaultTip[k]).length;
     if (other) bits.push(`${other} more`);
     hint.textContent = bits.join(' · ');

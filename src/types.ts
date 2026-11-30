@@ -35,11 +35,14 @@ export interface SplatData {
  * ones); `scratch`, a bundle of strokes over it (in between); `crosshatch`, a
  * bundle laid at 45° to the tip's angle (on screen) and, where the colour is
  * dark, another across it (round ones).
+ * `graphic`: flat, solid cut-out shapes (`cutout`) where nothing is see-through:
+ * opacity is a halftone screen (`screen`) whose dots grow with it and whose
+ * pitch follows the stroke's size; strokes too small for a screen show whole or not at all.
  * `splat`: the plain Gaussians, for comparing against the painted look.
  */
 export type BrushShape =
   | 'oil' | 'sweep' | 'dry' | 'dab' | 'splatter'
-  | 'flat' | 'round' | 'comet' | 'watercolor' | 'pencil' | 'crosshatch' | 'scratch' | 'splat';
+  | 'flat' | 'round' | 'comet' | 'watercolor' | 'pencil' | 'crosshatch' | 'scratch' | 'graphic' | 'splat';
 
 /**
  * One entry of `BrushSettings.rules`: a brush, and the splats it is for.
@@ -126,6 +129,18 @@ export interface BrushTip {
   wash?: number;
   /** Darkness of the pigment pooled at a watercolour splotch's edge, 0-1 (*texture*). Default 0.25. */
   rim?: number;
+  /**
+   * The `graphic` brush's shape: an `ellipse`, a `square`, a `cluster` of
+   * ellipses, a `soft` blob (fading out, so all halftone toward its edge),
+   * or a `mix` of them per stroke. Default 'mix'.
+   */
+  cutout?: 'mix' | 'ellipse' | 'square' | 'cluster' | 'soft';
+  /** The `graphic` brush's halftone: round `dots`, `squares` or `lines`. Default 'dots'. */
+  screen?: 'dots' | 'squares' | 'lines';
+  /** The `graphic` halftone's pitch, of the stroke's width (0.05-0.5); bigger strokes get bigger dots. Default 0.2. */
+  screenSize?: number;
+  /** The `graphic` halftone's angle to the stroke, in degrees. Default 45. */
+  screenAngle?: number;
 }
 
 /** A brush tip's settings when left out. */
@@ -152,6 +167,10 @@ export const defaultTip: Required<BrushTip> = {
   softness: 0.15,
   wash: 0.55,
   rim: 0.25,
+  cutout: 'mix',
+  screen: 'dots',
+  screenSize: 0.2,
+  screenAngle: 45,
 };
 
 /**
@@ -315,6 +334,8 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
     },
   },
   dryBrush: { ...single, shape: 'dry', tip: { width: 1.3 } },
+  /** Flat cut-out shapes, solid; faint splats as halftone. */
+  graphic: { ...single, shape: 'graphic', tip: { sizeJitter: 0.2, angleJitter: 4, colorJitter: 0.1, opacityGamma: 1 } },
   marker: {
     ...single,
     shape: 'flat',

@@ -543,6 +543,7 @@ precision highp int;
 uniform vec4 uPaintA[9];  // bristles, bristle density, roughness, dryness
 uniform vec4 uPaintB[9];  // impasto, softness, watercolour wash, rim
 uniform float uTextured[9];  // texture inside strokes: 1 on, 0 off
+uniform vec4 uGraphic[9];  // the graphic brush: cutout, screen, pitch (of the stroke's width), screen angle
 // This stroke's, set at the top of main().
 float uBristles, uBristleDensity, uRoughness, uDryness, uImpasto, uSoftness, uWash, uRim;
 int uTexture;
@@ -565,6 +566,12 @@ flat in int vSlot;
 out vec4 fragColor;
 
 float h1(float n) { return fract(sin(n * 12.9898 + 78.233) * 43758.5453); }
+uint hash(uint x) {
+  x ^= x >> 16; x *= 0x7feb352du;
+  x ^= x >> 15; x *= 0x846ca68bu;
+  x ^= x >> 16;
+  return x;
+}
 // Value noise with smoothstep interpolation from one lookup into a 256²
 // table of random values (hardware-filtered at the smoothed coordinate).
 float n2(vec2 p) {
@@ -651,6 +658,71 @@ vec4 pencil() {
   return vec4(rgb * a, a);
 }
 
+// Graphic: a flat cut-out, solid wherever it shows. Opacity becomes a
+// halftone laid in the stroke's own coordinates (so it moves with it): the
+// dots grow with opacity (round dots turn into round holes past half) and
+// their pitch follows the stroke's width. Strokes too narrow for a few
+// cells of it show whole or not at all, at a rate of their opacity.
+float aa(float d) { return clamp(d + 0.5, 0.0, 1.0); }  // d: px inside the edge
+float halftone(vec2 q, int kind, float a, float pitch) {
+  if (a >= 0.999) return 1.0;
+  if (a <= 0.001) return 0.0;
+  if (kind == 2) return aa((0.5 * a - abs(fract(q.y) - 0.5)) * pitch);
+  if (kind == 1) {
+    vec2 c = abs(fract(q) - 0.5);
+    return aa((0.5 * sqrt(a) - max(c.x, c.y)) * pitch + smoothstep(0.8, 1.0, a));  // closes the seams near full
+  }
+  if (a <= 0.5) return aa((sqrt(a / 3.14159) - length(fract(q) - 0.5)) * pitch);
+  return 1.0 - aa((sqrt((1.0 - a) / 3.14159) - length(fract(q + 0.5) - 0.5)) * pitch);
+}
+vec4 graphic() {
+  vec4 g = uGraphic[vSlot];
+  uint h = uint(vSeed * 16777216.0);
+  int cut = int(g.x + 0.5);
+  if (cut == 0) cut = (h % 3u) == 0u ? 1 : (h % 3u) == 1u ? 3 : 4;  // mix: ellipse, cluster, soft
+  vec2 uv = vUV;
+  float a = vColor.a;
+  float f;  // signed distance to the edge, in uv (negative inside)
+  if (cut == 2) {
+    f = max(abs(uv.x), abs(uv.y)) - 0.94;
+  } else if (cut == 3) {
+    // A few ellipses: one big, the rest smaller, all inside the quad.
+    f = 1e9;
+    for (int k = 0; k < 6; k++) {
+      uint hk = hash(h + uint(k) * 0x9e3779b9u);
+      float r = k == 0 ? 0.42 + 0.12 * float(hk & 255u) / 255.0 : 0.08 + 0.26 * float(hk & 255u) / 255.0;
+      vec2 c = (vec2(float((hk >> 8) & 255u), float((hk >> 16) & 255u)) / 127.5 - 1.0) * (0.96 - r);
+      f = min(f, length(uv - c) - r);
+    }
+  } else {
+    f = length(uv) - (cut == 4 ? 1.0 : 0.96);
+  }
+  if (cut == 4) {
+    // A soft, grainy blob: solid in the middle at full opacity, all halftone toward the edge.
+    float r = length(uv);
+    float grain = n2(uv * 2.2 + vSeed * 97.0) + 0.5 * n2(uv * 6.0 + vSeed * 53.0) - 0.75;
+    a *= clamp((1.0 - smoothstep(0.15, 1.0, r)) * (1.0 + 0.9 * grain), 0.0, 1.0);
+  }
+  float mask = clamp(-f / max(fwidth(f), 1e-5) + 0.5, 0.0, 1.0);
+  if (mask <= 0.0) discard;
+
+  float w = vSize.y;
+  float pitch = max(g.z * w, 3.0);
+  float ink;
+  if (w < 2.5 * pitch) {
+    // Too small for a screen: the whole stroke or nothing.
+    float mean = cut == 4 ? vColor.a * 0.45 : vColor.a;
+    ink = float(hash(h ^ 0x68e31da4u) & 0xffffu) / 65536.0 < mean ? 1.0 : 0.0;
+  } else {
+    vec2 p = vUV * vSize * 0.5;
+    float c = cos(g.w), s = sin(g.w);
+    ink = halftone(vec2(c * p.x + s * p.y, -s * p.x + c * p.y) / pitch, int(g.y + 0.5), a, pitch);
+  }
+  float alpha = mask * ink;
+  if (alpha < 1.0 / 255.0) discard;
+  return vec4(vColor.rgb * alpha, alpha);
+}
+
 void main() {
   vec4 pa = uPaintA[vSlot], pb = uPaintB[vSlot];
   uBristles = pa.x; uBristleDensity = pa.y; uRoughness = pa.z; uDryness = pa.w;
@@ -663,6 +735,7 @@ void main() {
     return;
   }
   if (vStyle == 4) { fragColor = watercolor(); return; }
+  if (vStyle == 13) { fragColor = graphic(); return; }
   if (vStyle == 5 || vStyle >= 11) { fragColor = pencil(); return; }
   if (vStyle >= 6) { fragColor = scanned(); return; }
 
