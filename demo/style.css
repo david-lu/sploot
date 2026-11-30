@@ -282,3 +282,18 @@ input.bad { border-color: #c0392b; background: #fff3f1; }
 .lod-chip.slow:not([aria-checked=true]) { color: #a0937f; border-style: dashed; }
 .fill-group { margin-top: 4px; padding-top: 4px; border-top: 1px dashed #0000001a; }
 .fill-group .row.inactive { opacity: 0.4; }
+
+/* Camera */
+.vec-row { display: grid; grid-template-columns: 62px repeat(3, 1fr); gap: 4px; align-items: center; margin: 4px 0; }
+.vec-row.n1 { grid-template-columns: 62px 1fr 1fr 1fr; }
+.vec-row.n1 .vec-field { grid-column: span 1; }
+.vec-label { color: var(--ink-2); font-size: 12px; }
+.vec-field { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 2px; min-width: 0; border: 1px solid #0002; border-radius: 6px; background: #fff; padding-left: 5px; }
+.vec-field span { font-size: 10px; color: #9a8f82; }
+.vec-field input { width: 100%; min-width: 0; border: 0; background: transparent; font: inherit; font-size: 12px; font-variant-numeric: tabular-nums; padding: 3px 2px; -moz-appearance: textfield; }
+.vec-field input::-webkit-inner-spin-button { display: none; }
+.vec-field:focus-within { border-color: #8a5a2b; }
+.lens-chips { display: flex; gap: 3px; flex-wrap: wrap; }
+.lens-chips .lod-chip { padding: 2px 6px; font-size: 11px; }
+.lens-line { margin: 2px 0 4px; }
+.cam-note { font-size: 11px; color: #8a7d6e; white-space: nowrap; }

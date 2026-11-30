@@ -8,6 +8,7 @@ import { renderPreviews } from './brush-picker';
 import { ruleEditor } from './rule-editor';
 import { buildEffectsUI } from './effects-ui';
 import { scenePicker, type SceneInfo } from './scene-picker';
+import { applyViewParam, buildCameraUI } from './camera-ui';
 
 const stage = document.getElementById('stage')!;
 const statusEl = document.getElementById('status')!;
@@ -55,6 +56,14 @@ document.getElementById('scene-slot')!.replaceWith(picker.el);
 const flip = picker.flip;
 
 let loadAbort: AbortController | null = null;
+let camParam = params.get('cam');
+// The current scene's starting view, for Reset view.
+let home: { camera?: Parameters<SplootViewer['controls']['set']>[0]; fov: number } = { fov: viewer.controls.fov };
+function resetView() {
+  viewer.controls.set({ fov: home.fov, roll: 0 });
+  if (home.camera) viewer.controls.set(home.camera);
+  else viewer.fit();
+}
 
 async function load(
   src: string | File,
@@ -76,7 +85,11 @@ async function load(
       ...more,
       onProgress: (l, t) => status(`Loading ${name}… ${t ? Math.round((l / t) * 100) + '%' : (l / 1e6).toFixed(1) + ' MB'}`),
     });
-    if (camera) viewer.controls.set(camera);
+    home = { camera, fov: viewer.controls.fov };
+    if (camera) viewer.controls.set({ ...camera, roll: 0 });
+    else viewer.controls.set({ roll: 0 });
+    // A view from a link (?cam=), for the first scene only.
+    if (camParam && applyViewParam(viewer, camParam)) camParam = null;
     status(`${name} · ${data.count.toLocaleString()} splats`);
     showStats();
     // A picture of a sample scene for the scene list, once it has settled.
@@ -299,6 +312,7 @@ function build() {
   }
 
   buildEffectsUI(viewer, section, el);
+  buildCameraUI(viewer, section('Camera', false, false), el, resetView);
 
   const paper = section('Paper', false, false);
   const scene = section('Cleanup & simplify', false, false);
@@ -411,7 +425,8 @@ for (const b of modeButtons) b.onclick = () => setMode(b.dataset.mode as 'splat'
 setMode(viewer.mode);
 window.addEventListener('keydown', (e) => {
   const t = e.target as HTMLElement;
-  if (e.key.toLowerCase() !== 's' || e.metaKey || e.ctrlKey || e.altKey || t.matches('input[type=text], input:not([type]), select, textarea')) return;
+  // (In fly mode S moves the camera back.)
+  if (e.key.toLowerCase() !== 's' || viewer.controls.mode === 'fly' || e.metaKey || e.ctrlKey || e.altKey || t.matches('input[type=text], input:not([type]), select, textarea')) return;
   setMode(viewer.mode === 'splat' ? 'sploot' : 'splat');
 });
 

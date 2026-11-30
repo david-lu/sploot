@@ -7,21 +7,38 @@ export interface OrbitState {
   yaw: number;
   /** Radians above the horizon. */
   pitch: number;
+  /** Radians the camera turns counter-clockwise around its view direction (the picture turns the other way). */
+  roll?: number;
 }
 
-/** Orbit / pan / zoom camera driven by pointer, wheel and pinch. */
+/**
+ * The camera, driven by pointer, wheel, pinch and (in fly mode) keys.
+ * - `'orbit'`: drag to turn around the target, right-drag or shift-drag to
+ *   pan, wheel or pinch to zoom.
+ * - `'fly'`: drag to look around from where the camera is; W A S D to move,
+ *   Q and E to go down and up, shift to go faster; the wheel moves forward.
+ */
 export class OrbitControls {
   target: Vec3 = [0, 0, 0];
   distance = 5;
   yaw = 0;
   pitch = 0.2;
+  roll = 0;
   up: Vec3 = [0, 1, 0];
+  /** Vertical field of view, radians. */
   fov = (50 * Math.PI) / 180;
   near = 0.01;
   far = 1000;
+  mode: 'orbit' | 'fly' = 'orbit';
+  /** Radians per px dragged. */
   rotateSpeed = 0.006;
+  /** Fly speed, in units of the orbit distance per second. */
+  moveSpeed = 0.6;
   enabled = true;
   onChange: () => void = () => {};
+  private keys = new Set<string>();
+  private flyRaf = 0;
+  private flyLast = 0;
 
   private el: HTMLElement;
   private pointers = new Map<number, { x: number; y: number }>();
@@ -39,6 +56,17 @@ export class OrbitControls {
     el.addEventListener('pointercancel', this.onUp, o);
     el.addEventListener('wheel', this.onWheel, { ...o, passive: false });
     el.addEventListener('contextmenu', (e) => e.preventDefault(), o);
+    window.addEventListener('keydown', this.onKey, o);
+    window.addEventListener('keyup', this.onKey, o);
+    window.addEventListener('blur', () => this.keys.clear(), o);
+  }
+
+  /** Unit vector from the target to the eye. */
+  private back(yaw = this.yaw, pitch = this.pitch): Vec3 {
+    const { x, y, z } = this.frame();
+    const cp = Math.cos(pitch), sp = Math.sin(pitch);
+    const cy = Math.cos(yaw), sy = Math.sin(yaw);
+    return [0, 1, 2].map((i) => cp * (sy * x[i] + cy * z[i]) + sp * y[i]) as Vec3;
   }
 
   /** Orthonormal frame: x and z span the horizon, y is up. */
@@ -51,19 +79,38 @@ export class OrbitControls {
   }
 
   eye(): Vec3 {
-    const { x, y, z } = this.frame();
-    const cp = Math.cos(this.pitch), sp = Math.sin(this.pitch);
-    const cy = Math.cos(this.yaw), sy = Math.sin(this.yaw);
+    const b = this.back();
     const d = this.distance;
-    return [
-      this.target[0] + d * (cp * (sy * x[0] + cy * z[0]) + sp * y[0]),
-      this.target[1] + d * (cp * (sy * x[1] + cy * z[1]) + sp * y[1]),
-      this.target[2] + d * (cp * (sy * x[2] + cy * z[2]) + sp * y[2]),
-    ];
+    return [this.target[0] + d * b[0], this.target[1] + d * b[1], this.target[2] + d * b[2]];
   }
 
   view(): Float32Array {
-    return lookAt(this.eye(), this.target, normalize(this.up));
+    const m = lookAt(this.eye(), this.target, normalize(this.up));
+    if (!this.roll) return m;
+    // Roll: turn the camera's x and y axes (the rows of the view matrix).
+    const c = Math.cos(this.roll), s = Math.sin(this.roll);
+    for (let col = 0; col < 4; col++) {
+      const x = m[col * 4], y = m[col * 4 + 1];
+      m[col * 4] = c * x + s * y;
+      m[col * 4 + 1] = -s * x + c * y;
+    }
+    return m;
+  }
+
+  /** Move the camera to `eye`, keeping where it looks. */
+  setEye(eye: Vec3) {
+    const b = this.back();
+    this.target = [eye[0] - this.distance * b[0], eye[1] - this.distance * b[1], eye[2] - this.distance * b[2]];
+    this.onChange();
+  }
+
+  /** Turn the camera where it stands (radians). */
+  turn(yaw: number, pitch: number, roll = this.roll) {
+    const eye = this.eye();
+    this.yaw = yaw;
+    this.pitch = clampPitch(pitch);
+    this.roll = roll;
+    this.setEye(eye);
   }
 
   projection(aspect: number): Float32Array {
@@ -71,14 +118,17 @@ export class OrbitControls {
   }
 
   get state(): OrbitState {
-    return { target: [...this.target] as Vec3, distance: this.distance, yaw: this.yaw, pitch: this.pitch };
+    return { target: [...this.target] as Vec3, distance: this.distance, yaw: this.yaw, pitch: this.pitch, roll: this.roll };
   }
 
-  set(s: Partial<OrbitState>) {
+  /** Set any of the orbit state, and the field of view (radians). */
+  set(s: Partial<OrbitState> & { fov?: number }) {
     if (s.target) this.target = [...s.target] as Vec3;
     if (s.distance !== undefined) this.distance = s.distance;
     if (s.yaw !== undefined) this.yaw = s.yaw;
     if (s.pitch !== undefined) this.pitch = clampPitch(s.pitch);
+    if (s.roll !== undefined) this.roll = s.roll;
+    if (s.fov !== undefined) this.fov = Math.min(Math.max(s.fov, 0.01), 3);
     this.updateClip();
     this.onChange();
   }
@@ -125,7 +175,11 @@ export class OrbitControls {
       prev.x = e.clientX;
       prev.y = e.clientY;
       if (this.panMode) this.pan(dx, dy);
-      else {
+      else if (this.mode === 'fly') {
+        // Look around from where the camera stands.
+        this.turn(this.yaw - dx * this.rotateSpeed * 0.6, this.pitch + dy * this.rotateSpeed * 0.6);
+        return;
+      } else {
         // Dragging right should spin the scene right regardless of up axis handedness.
         this.yaw -= dx * this.rotateSpeed;
         this.pitch = clampPitch(this.pitch + dy * this.rotateSpeed);
@@ -143,8 +197,53 @@ export class OrbitControls {
     if (!this.enabled) return;
     e.preventDefault();
     const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
-    this.zoom(Math.exp(delta * 0.0015));
+    if (this.mode === 'fly') this.move([0, 0, Math.max(Math.min(-delta * 0.002, 0.5), -0.5) * this.distance]);
+    else this.zoom(Math.exp(delta * 0.0015));
     this.onChange();
+  };
+
+  /** Move eye and target together: right, up and forward on screen. */
+  private move([r, u, f]: Vec3) {
+    const v = this.view();
+    const right: Vec3 = [v[0], v[4], v[8]];
+    const upv: Vec3 = [v[1], v[5], v[9]];
+    const fwd: Vec3 = [-v[2], -v[6], -v[10]];
+    for (let i = 0; i < 3; i++) this.target[i] += r * right[i] + u * upv[i] + f * fwd[i];
+  }
+
+  private static FLY_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'ShiftLeft', 'ShiftRight']);
+  private onKey = (e: KeyboardEvent) => {
+    if (e.type === 'keyup') {
+      this.keys.delete(e.code);
+      return;
+    }
+    if (this.mode !== 'fly' || !this.enabled || e.metaKey || e.ctrlKey || e.altKey) return;
+    const t = e.target as HTMLElement | null;
+    if (t?.closest?.('input, select, textarea, [contenteditable]')) return;
+    if (!OrbitControls.FLY_KEYS.has(e.code)) return;
+    this.keys.add(e.code);
+    if (!this.flyRaf) {
+      this.flyLast = performance.now();
+      this.flyRaf = requestAnimationFrame(this.fly);
+    }
+  };
+  private fly = (now: number) => {
+    const k = this.keys;
+    const dir: Vec3 = [
+      (k.has('KeyD') ? 1 : 0) - (k.has('KeyA') ? 1 : 0),
+      (k.has('KeyE') ? 1 : 0) - (k.has('KeyQ') ? 1 : 0),
+      (k.has('KeyW') ? 1 : 0) - (k.has('KeyS') ? 1 : 0),
+    ];
+    if (this.mode !== 'fly' || (!dir[0] && !dir[1] && !dir[2])) {
+      this.flyRaf = 0;
+      return;
+    }
+    const dt = Math.min(now - this.flyLast, 100) / 1000;
+    this.flyLast = now;
+    const step = this.distance * this.moveSpeed * dt * (k.has('ShiftLeft') || k.has('ShiftRight') ? 3 : 1);
+    this.move([dir[0] * step, dir[1] * step, dir[2] * step]);
+    this.onChange();
+    this.flyRaf = requestAnimationFrame(this.fly);
   };
 
   private pinch() {
@@ -153,6 +252,7 @@ export class OrbitControls {
   }
 
   dispose() {
+    cancelAnimationFrame(this.flyRaf);
     this.abort.abort();
   }
 }

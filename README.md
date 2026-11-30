@@ -35,6 +35,8 @@ Set the shape to `splat` to see the scene as plain Gaussians for comparison.
 
 Scenes from the reference 3DGS trainer are Y-down (COLMAP). `?url=` assumes Y-down; add `&up=y` for Y-up scenes, or use the checkbox in the panel. `?preset=ink` picks a starting preset. The **Gaussian splat / Gaussian sploot** switch at the top of the panel (or the `S` key, or `?mode=splat`) flips between the plain Gaussians and the brush strokes. For streamed scenes (ginkgo, Vals), the **Detail** chips pick the level of detail: each level has half the splats of the one above, and the default is the finest with at most 1.5M (`?lod=0` is the finest).
 
+The **Camera** section switches between **Orbit** (drag to turn around the target, right-drag or shift-drag to pan, scroll to zoom) and **Fly** (drag to look around, W A S D to move, Q and E for down and up, shift for faster; the `S` shortcut is off while flying). It sets the lens as a full-frame focal length and the roll, shows the camera's position, rotation, target and distance as numbers you can type into, and copies a link to the current view (`?cam=x,y,z,yaw,pitch,roll,mm,distance`). In code: `viewer.controls.mode = 'fly'`, `controls.set({ fov, roll, … })`, `controls.setEye([x, y, z])` and `controls.turn(yaw, pitch, roll)`.
+
 ## Library usage
 
 ```ts
