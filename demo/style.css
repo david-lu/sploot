@@ -135,8 +135,24 @@ input.bad { border-color: #c0392b; background: #fff3f1; }
 .brush-tile:hover { border-color: #0003; }
 .brush-tile.on { border-color: #8a5a2b; box-shadow: 0 0 0 1px #8a5a2b; }
 .brush-tile img { width: 100%; aspect-ratio: 160 / 64; border-radius: 4px; background: #f3ede2; }
-.rule-mix { margin: 4px 0 0 14px; }
-.rule-mix summary { cursor: pointer; color: #6b6156; font-size: 12px; }
-.rule-mix summary .hint { margin-left: 6px; }
-.mix-row { grid-template-columns: 86px 1fr 34px auto; }
-.mix-row.inherited input, .mix-row.inherited output { opacity: 0.55; }
+.brush-tip { margin: 4px 0 0 14px; }
+.brush-tip > summary { cursor: pointer; color: #6b6156; font-size: 12px; }
+.brush-tip > summary .hint { margin-left: 6px; color: #9a8f82; }
+.tip-top { display: grid; grid-template-columns: 80px 1fr; gap: 8px; align-items: center; margin: 4px 0; }
+.tip-dial { width: 80px; height: 80px; cursor: grab; touch-action: none; user-select: none; }
+.tip-dial:active { cursor: grabbing; }
+.tip-ring { fill: #fff; stroke: #0002; }
+.tip-cross { stroke: #0001; }
+.tip-shape { fill: #2b2620; fill-opacity: 0.85; }
+.tip-arrow { fill: none; stroke: #b4552d; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.tip-dot { fill: #fff; stroke: #b4552d; stroke-width: 1.5; cursor: ns-resize; }
+.tip-fields { display: grid; gap: 6px; justify-items: start; }
+.tip-field { display: flex; gap: 4px; align-items: center; color: var(--ink-2); }
+.tip-field label { margin-right: 4px; }
+.tip-angle { width: 56px; }
+.seg { display: inline-flex; border: 1px solid #0002; border-radius: 6px; overflow: hidden; }
+.seg button { border: 0; border-radius: 0; padding: 3px 8px; background: transparent; font: inherit; font-size: 12px; cursor: pointer; }
+.seg button.on { background: #2b2620; color: #fff; }
+.tip-row { grid-template-columns: 54px 1fr 38px; }
+.tip-tint { display: grid; grid-template-columns: 28px 1fr; gap: 6px; align-items: center; }
+.tip-tint input[type=color] { width: 28px; height: 22px; padding: 0; border: 1px solid #0002; border-radius: 4px; }

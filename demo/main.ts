@@ -3,12 +3,12 @@ import {
   brushPresets,
   type BrushCondition,
   type BrushRule,
-  type BrushMix,
   type BrushSettings,
   type BrushShape,
   type Vec3,
 } from '../src';
 import { brushPicker, renderPreviews } from './brush-picker';
+import { tipEditor } from './tip-editor';
 import { buildGradeUI } from './grade-ui';
 
 const stage = document.getElementById('stage')!;
@@ -178,7 +178,7 @@ async function showScene(id: string) {
 
 // ---------- Controls ----------
 
-type NumKey = { [K in keyof BrushSettings]: BrushSettings[K] extends number ? K : never }[keyof BrushSettings];
+type NumKey = { [K in keyof BrushSettings]-?: BrushSettings[K] extends number ? K : never }[keyof BrushSettings];
 interface Slider { key: NumKey; label: string; min: number; max: number; step: number }
 
 const groups: { title: string; sliders: Slider[] }[] = [
@@ -188,7 +188,6 @@ const groups: { title: string; sliders: Slider[] }[] = [
       { key: 'wash', label: 'Wash', min: 0.05, max: 1, step: 0.01 },
       { key: 'rim', label: 'Watercolour rim', min: 0, max: 1, step: 0.01 },
       { key: 'pencilWidth', label: 'Pencil px', min: 0.5, max: 4, step: 0.05 },
-      { key: 'pencilColor', label: 'Pencil colour', min: 0, max: 1, step: 0.01 },
     ],
   },
   {
@@ -240,18 +239,16 @@ const groups: { title: string; sliders: Slider[] }[] = [
 
 const inputs = new Map<string, { input: HTMLInputElement; out?: HTMLOutputElement }>();
 
-// Which Brush mix settings each brush uses: a rule for that brush can set its own.
-const MIX_FOR: Partial<Record<BrushShape, (keyof BrushMix)[]>> = {
-  watercolor: ['wash', 'rim'],
-  pencil: ['pencilWidth', 'pencilColor'],
-  crosshatch: ['pencilColor'],
-  scratch: ['pencilColor'],
-};
-const mixSliders = groups[0].sliders;
-const openMix = new Set<number>();  // rules whose mix is shown
+// Which brush tip editors are open: rules by index, and the default brush.
+const openTips = new Set<number | 'otherwise'>();
+const tipOpts = (key: number | 'otherwise') => ({
+  open: openTips.has(key),
+  onToggle: (open: boolean) => (open ? openTips.add(key) : openTips.delete(key)),
+});
 let presetSelect!: HTMLSelectElement;
 let setOtherwise = (_: BrushShape) => {};
 let rulesEl!: HTMLDivElement;
+let otherwiseTip!: HTMLDivElement;
 let sizesInput!: HTMLInputElement;
 let hideInput!: HTMLInputElement;
 let textureInput!: HTMLInputElement;
@@ -300,6 +297,7 @@ function build() {
   const otherwise = brushPicker(viewer.brush.shape, (shape) => viewer.setBrush({ shape }));
   setOtherwise = otherwise.set;
   rulesEl = el('div', { className: 'rules' });
+  otherwiseTip = el('div');
   renderRules = () => {
     const rules = viewer.brush.rules;
     const set = (next: BrushRule[]) => {
@@ -342,43 +340,10 @@ function build() {
           el('div', { className: 'rule-head' }, el('span', { className: 'rule-n', textContent: `${k + 1}` }), picker.el, up, del),
           ...(when.length ? conds : [el('div', { className: 'cond-none', textContent: 'every splat' })]),
           el('div', { className: 'inline' }, addCond),
-          ...ruleMix(r, k));
+          tipEditor(r.tip, (tip) => viewer.setBrush({ rules: viewer.brush.rules.map((x, j) => (j === k ? { ...x, tip } : x)) }), tipOpts(k)));
       }),
     );
     add.disabled = rules.length >= 8;
-  };
-  // This rule's own Brush mix, for the settings its brush uses. Each slider
-  // starts at the brush's setting; moving it gives the rule its own value,
-  // and × goes back to the brush's.
-  const ruleMix = (r: BrushRule, k: number) => {
-    const keys = MIX_FOR[r.brush] ?? [];
-    if (!keys.length) return [];
-    const own = keys.filter((key) => r.mix?.[key] !== undefined);
-    const summary = el('summary', { textContent: 'Brush mix' });
-    if (own.length) summary.append(el('span', { className: 'hint', textContent: 'own' }));
-    const d = el('details', { className: 'rule-mix', open: openMix.has(k) }, summary);
-    d.addEventListener('toggle', () => (d.open ? openMix.add(k) : openMix.delete(k)));
-    const setMix = (key: keyof BrushMix, v: number | undefined) => {
-      const mix: BrushMix = { ...viewer.brush.rules[k].mix, [key]: v };
-      if (v === undefined) delete mix[key];
-      viewer.setBrush({ rules: viewer.brush.rules.map((x, j) => (j === k ? { ...x, mix } : x)) });
-    };
-    for (const key of keys) {
-      const sl = mixSliders.find((m) => m.key === key)!;
-      const mine = r.mix?.[key];
-      const input = el('input', { type: 'range', min: String(sl.min), max: String(sl.max), step: String(sl.step), value: String(mine ?? viewer.brush[key]) });
-      const out = el('output', { textContent: fmt(Number(input.value)) });
-      const reset = el('button', { className: 'small-button', textContent: '×', title: "Back to the brush's setting", disabled: mine === undefined });
-      input.oninput = () => {
-        setMix(key, Number(input.value));
-        out.textContent = fmt(Number(input.value));
-        reset.disabled = false;
-      };
-      input.onchange = () => renderRules();
-      reset.onclick = () => { setMix(key, undefined); renderRules(); };
-      d.append(el('div', { className: 'row mix-row' + (mine === undefined ? ' inherited' : '') }, el('label', { textContent: sl.label }), input, out, reset));
-    }
-    return [d];
   };
   const add = el('button', { className: 'small-button', textContent: '+ Add rule' });
   add.onclick = () => {
@@ -397,6 +362,7 @@ function build() {
     el('div', { className: 'inline spread' }, add),
     el('div', { className: 'rules-head', title: 'Brush for splats no rule matches' }, 'Otherwise'),
     otherwise.el,
+    otherwiseTip,
     el('div', { className: 'row wide' }, el('label', { textContent: 'Brush set px', title: 'Snap every stroke to one of these widths' }), sizesInput),
   );
 
@@ -415,8 +381,6 @@ function build() {
         viewer.setBrush({ [s.key]: Number(input.value) });
         out.textContent = fmt(Number(input.value));
       };
-      // Rules without their own value follow this one.
-      if (g === groups[0]) input.onchange = () => renderRules();
       inputs.set(s.key, { input, out });
       div.append(el('div', { className: 'row' }, el('label', { textContent: s.label }), input, out));
     }
@@ -496,6 +460,7 @@ function sync() {
     if (out) out.textContent = fmt(v);
   }
   setOtherwise(b.shape);
+  otherwiseTip.replaceChildren(tipEditor(b.tip, (tip) => viewer.setBrush({ tip }), tipOpts('otherwise')));
   renderRules();
   sizesInput.value = b.brushSizes.join(', ');
   hideInput.checked = b.hideOccluded;

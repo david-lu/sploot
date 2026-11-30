@@ -13,14 +13,17 @@ function activeRules(b: BrushSettings) {
   return (b.rules ?? []).filter((r) => r.brush in SHAPES).slice(0, 8);
 }
 
-/** uMix: the brush's own mix, then each rule's (its overrides on top). */
-function brushMix(b: BrushSettings, s: number) {
-  const out = new Float32Array(36);
-  [undefined, ...activeRules(b)].forEach((r, k) => {
-    const m = r?.mix ?? {};
-    out.set([m.wash ?? b.wash, m.rim ?? b.rim, Math.max(m.pencilWidth ?? b.pencilWidth, 0.3) * s, m.pencilColor ?? b.pencilColor], k * 4);
+/** uTip and uTint: the default brush's tip, then each rule's. */
+function brushTips(b: BrushSettings) {
+  const tip = new Float32Array(36);
+  const tint = new Float32Array(36);
+  [b.tip, ...activeRules(b).map((r) => r.tip)].forEach((t = {}, k) => {
+    tip.set([t.width ?? 1, t.length ?? 1, ((t.angle ?? 0) * Math.PI) / 180, t.angleFrom === 'screen' ? 1 : 0], k * 4);
+    const hex = /^#?([0-9a-f]{6})$/i.exec(t.tint ?? '')?.[1];
+    const n = hex ? parseInt(hex, 16) : 0;
+    tint.set([(n >> 16) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255, hex ? Math.min(Math.max(t.tintAmount ?? 0, 0), 1) : 0], k * 4);
   });
-  return out;
+  return { tip, tint };
 }
 const SHAPES: Record<string, number> = {
   flat: 0, round: 1, comet: 2, splat: 3, watercolor: 4, pencil: 5,
@@ -417,7 +420,6 @@ export class StrokeRenderer {
     gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     const { u, program } = this.stroke;
     const b = f.brush;
-    const s = f.pxScale;
     gl.useProgram(program);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.strokeTex[0]);
@@ -445,7 +447,8 @@ export class StrokeRenderer {
     gl.uniform2iv(u.uBrushSet, [sets.oil, sets.sweep, sets.dry, sets.dab, sets.splatter].flat());
     gl.uniform1i(u.uDrawCount, this.drawCount);
     gl.uniform1f(u.uRoughness, b.roughness);
-    gl.uniform4fv(u.uMix, brushMix(b, s));
+    gl.uniform1f(u.uWash, b.wash);
+    gl.uniform1f(u.uRim, b.rim);
     gl.uniform1i(u.uTexture, b.texture ? 1 : 0);
     gl.uniform1f(u.uBristles, b.bristles);
     gl.uniform1f(u.uBristleDensity, b.bristleDensity);
@@ -603,7 +606,10 @@ export class StrokeRenderer {
       gl.uniform2fv(u.uRuleRank, rules.flatMap((r) => range(r, 'rank')));
     }
     gl.uniform1f(u.uBrightness, b.brightness ?? 1);
-    gl.uniform4fv(u.uMix, brushMix(b, s));
+    gl.uniform1f(u.uPencilWidth, Math.max(b.pencilWidth, 0.3) * s);
+    const tips = brushTips(b);
+    gl.uniform4fv(u.uTip, tips.tip);
+    gl.uniform4fv(u.uTint, tips.tint);
     gl.uniform1f(u.uThin, Math.min(Math.max(b.thinning ?? 0, 0), 1));
 
     gl.bindVertexArray(this.paperVao);

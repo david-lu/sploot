@@ -62,11 +62,16 @@ uniform vec2 uRuleRatio[8];    // (min, max) of each rule's conditions
 uniform vec2 uRuleOpacity[8];
 uniform vec2 uRuleRank[8];
 uniform float uBrightness;
-uniform vec4 uMix[9];  // brush mix per rule (1-8; 0 = no rule): wash, rim, pencil width px, pencil colour
+uniform float uPencilWidth;
 uniform float uThin;
+// Brush tips, per rule (1-8; 0 = no rule, the default brush):
+// width and length multipliers, angle (radians), 1 = angle on screen /
+// 0 = from the splat's direction.
+uniform vec4 uTip[9];
+uniform vec4 uTint[9];  // tint colour (rgb) and amount, Photoshop's Color blend
 
-// The brush mix slot of the rule that picked this splat's brush (0 = none).
-int mixSlot = 0;
+// The slot of the rule that picked this splat's brush (0 = none).
+int slot = 0;
 
 // Hidden-splat culling (see occludeVert): per occluder pixel, the
 // Gaussian render's opacity and the mean and spread of the depth it sits at.
@@ -140,6 +145,17 @@ uint pack8(vec4 c) {
   return b.x | (b.y << 8) | (b.z << 16) | (b.w << 24);
 }
 
+// Photoshop's Color blend: the tint's hue and saturation at c's lightness.
+vec3 colorBlend(vec3 tint, vec3 c) {
+  const vec3 W = vec3(0.3, 0.59, 0.11);
+  float l = dot(c, W);
+  vec3 r = tint + (l - dot(tint, W));
+  float lo = min(r.r, min(r.g, r.b)), hi = max(r.r, max(r.g, r.b));
+  if (lo < 0.0) r = l + (r - l) * l / max(l - lo, 1e-5);
+  if (hi > 1.0) r = l + (r - l) * (1.0 - l) / max(hi - l, 1e-5);
+  return r;
+}
+
 void emit(vec4 clip, vec2 alongPx, vec2 acrossPx, vec4 color, vec3 tint, int style, vec2 size, float bend) {
   vec2 k = 2.0 / uViewport;
   // Off screen only if the whole quad is (with room for padding, bend and
@@ -148,7 +164,7 @@ void emit(vec4 clip, vec2 alongPx, vec2 acrossPx, vec4 color, vec3 tint, int sty
   if (any(greaterThan(abs(clip.xy / clip.w) - ext, vec2(1.0)))) { cull(); return; }
   o0 = uvec4(floatBitsToUint(clip.x / clip.w), floatBitsToUint(clip.y / clip.w),
              packHalf2x16(alongPx * k), packHalf2x16(acrossPx * k));
-  o1 = uvec4(pack8(color), pack8(vec4(tint, 0.0)) | (uint(style | (mixSlot << 4)) << 24),
+  o1 = uvec4(pack8(color), pack8(vec4(tint, 0.0)) | (uint(style) << 24),
              packHalf2x16(size), floatBitsToUint(bend));
 }
 
@@ -279,9 +295,12 @@ void main() {
       if (k >= uRuleCount) break;
       if (ratio > uRuleRatio[k].x && ratio < uRuleRatio[k].y &&
           col.a > uRuleOpacity[k].x && col.a < uRuleOpacity[k].y &&
-          er.y > uRuleRank[k].x && er.y < uRuleRank[k].y) { style = uRuleShape[k]; mixSlot = k + 1; break; }
+          er.y > uRuleRank[k].x && er.y < uRuleRank[k].y) { style = uRuleShape[k]; slot = k + 1; break; }
     }
   }
+
+  // The brush tip's tint.
+  col.rgb = mix(col.rgb, colorBlend(uTint[slot].rgb, col.rgb), uTint[slot].a);
 
   // Per-stroke colour variation (hue, saturation, value), plus a second,
   // slightly different tint that the fragment shader streaks through the
@@ -355,6 +374,13 @@ void main() {
   if (dot(hatchDir, dir) < 0.0) hatchDir = -hatchDir;
   dir = normalize(mix(dir, hatchDir, uHatch) + vec2(1e-5, 0.0));
 
+  // The brush tip's angle: turned from the splat's direction, or set on
+  // screen (counter-clockwise from the right), like Photoshop's brush angle.
+  vec4 tip = uTip[slot];
+  bool onScreen = tip.w > 0.5;
+  if (onScreen) dir = vec2(cos(tip.z), sin(tip.z));
+  else dir = vec2(cos(tip.z) * dir.x - sin(tip.z) * dir.y, sin(tip.z) * dir.x + cos(tip.z) * dir.y);
+
   float ang = (rnd(i, 3u) * 2.0 - 1.0) * uAngleJitter;
   dir = vec2(cos(ang) * dir.x - sin(ang) * dir.y, sin(ang) * dir.x + cos(ang) * dir.y);
   vec2 perp = vec2(-dir.y, dir.x);
@@ -362,7 +388,8 @@ void main() {
   // Splat extent along and across the stroke direction (2 sigma).
   mat2 S = mat2(a, b, b, d);
   float sAlong = 2.0 * sqrt(max(dot(dir, S * dir), 0.0));
-  float sAcross = 2.0 * sqrt(max(dot(perp, S * perp), 0.0));
+  float sAcross = 2.0 * sqrt(max(dot(perp, S * perp), 0.0)) * tip.x;
+  sAlong *= tip.y;
 
   float sizeJitter = exp2(uThicknessJitter * (rnd(i, 4u) * 2.0 - 1.0));
 
@@ -379,15 +406,15 @@ void main() {
       // it (the layer is 4:1) and as the pencil width (its graphite takes about
       // 0.4 of the layer's height), a little longer than the splat.
       hl *= 1.1;
-      hw = min(hw, min(0.25 * hl, 2.5 * uMix[mixSlot].z * sizeJitter));
+      hw = min(hw, min(0.25 * hl, 2.5 * uPencilWidth * sizeJitter * tip.x));
     } else if (style == 11 && aniso < 0.5) {
       // Crosshatch on a round splat: laid along hatchAngle, the same way
       // across the picture, over the whole ellipse. (Long ones keep their
       // own direction, or they'd become big squares.)
-      sd = hatchDir;
+      sd = onScreen ? dir : vec2(cos(tip.z) * hatchDir.x - sin(tip.z) * hatchDir.y, sin(tip.z) * hatchDir.x + cos(tip.z) * hatchDir.y);
       vec2 sp = vec2(-sd.y, sd.x);
-      hl = 2.0 * sqrt(max(dot(sd, S * sd), 0.0)) * uLength;
-      hw = 2.0 * sqrt(max(dot(sp, S * sp), 0.0)) * uThickness * sizeJitter;
+      hl = 2.0 * sqrt(max(dot(sd, S * sd), 0.0)) * uLength * tip.y;
+      hw = 2.0 * sqrt(max(dot(sp, S * sp), 0.0)) * uThickness * sizeJitter * tip.x;
     }
     float over = max(2.0 * hw / uMaxWidth, 2.0 * hl / uMaxLength);
     if (over > 1.0) { alpha /= over * over; hw /= over; hl /= over; }
@@ -478,7 +505,6 @@ out vec2 vSize;
 out float vSeed;
 out float vBend;
 flat out int vStyle;
-flat out int vMix;
 
 uint hash(uint x) {
   x ^= x >> 16; x *= 0x7feb352du;
@@ -501,7 +527,7 @@ void main() {
   uvec4 b = texelFetch(uStroke1, tc, 0);
   vec2 size = unpackHalf2x16(b.z);
   if (!(size.y > 0.0)) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; }
-  int style = int((b.y >> 24) & 15u);
+  int style = int(b.y >> 24);
   float bend = uintBitsToFloat(b.w);
   // Quad padding (room for bends, ragged edges and anti-aliasing), as in pass 1's units.
   vec2 pad;
@@ -518,7 +544,6 @@ void main() {
   vSeed = float(hash(aIndex ^ hash(10u * 0x9e3779b9u + 0x85ebca6bu)) & 0xffffffu) / 16777216.0;
   vBend = bend;
   vStyle = style;
-  vMix = int(b.y >> 28);
 }
 `;
 
@@ -532,7 +557,8 @@ uniform float uRoughness;
 uniform float uDryness;
 uniform float uImpasto;
 uniform float uSoftness;
-uniform vec4 uMix[9];  // brush mix per rule (1-8; 0 = no rule): wash, rim, pencil width px, pencil colour
+uniform float uWash;
+uniform float uRim;
 uniform int uTexture;
 uniform sampler2D uNoise;
 uniform mediump sampler2DArray uLongBrush;
@@ -548,7 +574,6 @@ in vec2 vSize;
 in float vSeed;
 in float vBend;
 flat in int vStyle;
-flat in int vMix;
 
 out vec4 fragColor;
 
@@ -583,11 +608,11 @@ vec4 watercolor() {
     if (a < 1.0 / 255.0) discard;
     return vec4(vColor.rgb * a, a);
   }
-  float rim = smoothstep(edgeR - feather - 0.15, edgeR - feather * 0.4, d) * inside * uMix[vMix].y;
+  float rim = smoothstep(edgeR - feather - 0.15, edgeR - feather * 0.4, d) * inside * uRim;
   float bloom = n2(p * 1.8 + seed * 3.0);
   float gran = n2(gl_FragCoord.xy * 0.45 + seed);
-  float wash = uMix[vMix].x * (0.7 + 0.45 * bloom) * (0.85 + 0.3 * gran);
-  float a = vColor.a * inside * min(wash + rim * uMix[vMix].x * 0.8, 1.0);
+  float wash = uWash * (0.7 + 0.45 * bloom) * (0.85 + 0.3 * gran);
+  float a = vColor.a * inside * min(wash + rim * uWash * 0.8, 1.0);
   if (a < 1.0 / 255.0) discard;
   vec3 rgb = mix(vColor.rgb, vTint, smoothstep(0.3, 0.8, bloom)) * (1.0 - 0.25 * rim);
   return vec4(clamp(rgb, 0.0, 1.0) * a, a);
@@ -609,8 +634,8 @@ vec4 scanned() {
   return vec4(vColor.rgb * a, a);
 }
 
-// Pencils: scanned pencil marks in the splat's colour (coloured pencil) or,
-// toward pencilColor 0, graphite grey. A line is one scanned line; scratch a scanned bundle of
+// Pencils: scanned pencil marks in the splat's colour, coloured pencil (a
+// grey tint makes them graphite). A line is one scanned line; scratch a scanned bundle of
 // strokes; crosshatch a bundle along hatchAngle and, on darker colours, a
 // second one across it.
 float pencilInk(vec2 uv, int set, uint h) {
@@ -633,8 +658,7 @@ vec4 pencil() {
   } else {
     ink = pencilInk(vec2(u, v), vStyle == 5 ? 0 : 1, h);
   }
-  float lum = dot(vColor.rgb, vec3(0.299, 0.587, 0.114));
-  vec3 rgb = mix(vec3(0.16, 0.17, 0.2) + lum * 0.45, vColor.rgb, uMix[vMix].w);
+  vec3 rgb = vColor.rgb;
   float a = vColor.a * ink;
   if (a < 1.0 / 255.0) discard;
   return vec4(rgb * a, a);

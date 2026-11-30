@@ -30,7 +30,7 @@ export interface SplatData {
  * Procedural: `flat`, `round`, `comet`: oil-style strokes. `watercolor`: transparent
  * splotches with pooled edges.
  *
- * Pencils, scanned pencil marks in the splat's colour (or graphite grey, `pencilColor`):
+ * Pencils, scanned pencil marks in the splat's colour (a grey `tint` makes them graphite):
  * `pencil`, a single line along the splat, at most `pencilWidth` thick (for long
  * ones); `scratch`, a bundle of strokes over it (in between); `crosshatch`, a
  * bundle laid at `hatchAngle` and, where the colour is dark, another across it
@@ -50,12 +50,32 @@ export interface BrushRule {
   brush: BrushShape;
   /** Conditions, all of which must hold; none = every splat. */
   when?: BrushCondition[];
-  /** This rule's own brush mix; anything left out is the brush's setting. */
-  mix?: BrushMix;
+  /** The brush tip: size, angle and tint of this rule's strokes. */
+  tip?: BrushTip;
 }
 
-/** Settings a brush rule can set for its own strokes (see `BrushRule.mix`). */
-export type BrushMix = Partial<Pick<BrushSettings, 'wash' | 'rim' | 'pencilWidth' | 'pencilColor'>>;
+/**
+ * A brush's tip, like Photoshop's Brush Tip Shape: it scales, turns and
+ * tints the strokes of one brush (a rule's, or the default brush's), on top
+ * of the brush settings that hold for all of them.
+ */
+export interface BrushTip {
+  /** Stroke width × this. Default 1. */
+  width?: number;
+  /** Stroke length × this. Default 1. */
+  length?: number;
+  /** Degrees, counter-clockwise. Default 0. */
+  angle?: number;
+  /**
+   * `'splat'` (default): `angle` turns each stroke from its splat's direction.
+   * `'screen'`: every stroke lies at `angle` on screen.
+   */
+  angleFrom?: 'splat' | 'screen';
+  /** Tint colour (CSS hex), blended like Photoshop's Color mode: its hue and saturation, the splat's lightness. */
+  tint?: string;
+  /** How much of the tint, 0-1. Default 0. */
+  tintAmount?: number;
+}
 
 /**
  * One test of a splat, strictly `value op threshold`. What it tests:
@@ -157,10 +177,10 @@ export interface BrushSettings {
   wash: number;
   /** Darkness of the pigment pooled at a watercolour splotch's edge, 0-1. */
   rim: number;
-  /** Most a pencil line's graphite may be thick, CSS px. */
+  /** Most a pencil line may be thick, CSS px. */
   pencilWidth: number;
-  /** 1 = coloured pencil in the splat's colour, 0 = graphite grey. */
-  pencilColor: number;
+  /** The default brush's tip (rules have their own). */
+  tip?: BrushTip;
   /** Fake paint relief: streak and ridge shading, 0-1. */
   impasto: number;
   /** Edge feather, in units of stroke half-width, 0-1. */
@@ -212,7 +232,6 @@ export const defaultBrush: BrushSettings = {
   wash: 0.55,
   rim: 0.25,
   pencilWidth: 1.3,
-  pencilColor: 1,
   opacity: 1,
   opacityGamma: 0.8,
   colorJitter: 0.35,
@@ -256,7 +275,6 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
     ],
     length: 1.1,
     angleJitter: 0.1,
-    pencilColor: 1,
     opacityGamma: 0.6,
     colorJitter: 0,
   },
@@ -264,10 +282,9 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
     shape: 'round',
     rules: [
       { brush: 'watercolor', when: [{ on: 'rank', op: '<', value: 0.5 }] },
-      { brush: 'pencil', when: [{ on: 'rank', op: '>', value: 0.5 }] },
+      { brush: 'pencil', when: [{ on: 'rank', op: '>', value: 0.5 }], tip: { tint: '#3a3d45', tintAmount: 0.75 } },
     ],
     wash: 0.45,
-    pencilColor: 0.25,
     bristles: 0.3,
     impasto: 0.2,
   },
