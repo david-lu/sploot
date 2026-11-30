@@ -9,15 +9,22 @@ import { ruleEditor } from './rule-editor';
 import { buildEffectsUI } from './effects-ui';
 import { scenePicker, type SceneInfo } from './scene-picker';
 import { applyViewParam, buildCameraUI } from './camera-ui';
+import { USER, deleteUserPreset, resolvePreset, saveUserPreset, userPresets } from './presets';
 
 const stage = document.getElementById('stage')!;
 const statusEl = document.getElementById('status')!;
 const controlsEl = document.getElementById('controls')!;
 const params = new URLSearchParams(location.search);
 
+const startPreset = (() => {
+  const v = params.get('preset') ?? 'mixed';
+  const b = resolvePreset(v);
+  return b && (typeof b !== 'string' || b in brushPresets) ? { value: v, brush: b } : { value: 'mixed', brush: 'mixed' };
+})();
+
 const viewer = new SplootViewer({
   container: stage,
-  brush: params.get('preset') ?? 'mixed',
+  brush: startPreset.brush,
   mode: params.get('mode') === 'splat' ? 'splat' : 'sploot',
 });
 (window as unknown as { viewer: SplootViewer }).viewer = viewer;
@@ -261,11 +268,41 @@ function section(title: string, openByDefault: boolean, brush: boolean) {
 function build() {
   const style = section('Brush', true, true);
   presetSelect = el('select');
-  for (const name of Object.keys(brushPresets)) presetSelect.append(el('option', { value: name, textContent: name }));
+  const savePreset = el('button', { type: 'button', className: 'small-button', textContent: 'Save', title: 'Save the brush as it is now as one of your presets (kept in this browser)' });
+  const deletePreset = el('button', { type: 'button', className: 'small-button', textContent: 'Delete', title: 'Delete this preset of yours' });
+  // The menu: the built-in presets, then yours.
+  const fillPresets = (value: string) => {
+    const built = el('optgroup', { label: 'Built-in' });
+    for (const name of Object.keys(brushPresets)) built.append(el('option', { value: name, textContent: name }));
+    const yours = el('optgroup', { label: 'Yours' });
+    for (const name of Object.keys(userPresets()).sort()) yours.append(el('option', { value: USER + name, textContent: name }));
+    presetSelect.replaceChildren(el('option', { value: '', textContent: '(unsaved)', hidden: true }), built, ...(yours.children.length ? [yours] : []));
+    presetSelect.value = value;
+    deletePreset.disabled = !presetSelect.value.startsWith(USER);
+  };
   presetSelect.onchange = () => {
-    viewer.setBrush(presetSelect.value);
+    const b = resolvePreset(presetSelect.value);
+    if (!b) return fillPresets('');
+    viewer.setBrush(b);
+    deletePreset.disabled = !presetSelect.value.startsWith(USER);
     sync();
   };
+  savePreset.onclick = () => {
+    const current = presetSelect.value.startsWith(USER) ? presetSelect.value.slice(USER.length) : '';
+    const name = prompt('Save this brush as a preset named:', current)?.trim();
+    if (!name) return;
+    if (name !== current && name in userPresets() && !confirm(`Replace your preset "${name}"?`)) return;
+    if (!saveUserPreset(name, viewer.brush)) return void alert('Couldn\'t save: this browser isn\'t keeping data for the page.');
+    fillPresets(USER + name);
+  };
+  deletePreset.onclick = () => {
+    const v = presetSelect.value;
+    if (!v.startsWith(USER) || !confirm(`Delete your preset "${v.slice(USER.length)}"? The brush stays as it is.`)) return;
+    deletePreset.disabled = true;
+    deleteUserPreset(v.slice(USER.length));
+    fillPresets('');
+  };
+  fillPresets(startPreset.value);
   rules = ruleEditor(viewer);
   sizesInput = el('input', { type: 'text', placeholder: 'continuous, e.g. 2, 6, 18' });
   sizesInput.onchange = () => {
@@ -273,7 +310,7 @@ function build() {
     viewer.setBrush({ brushSizes: sizes });
   };
   style.append(
-    el('div', { className: 'row wide' }, el('label', { textContent: 'Preset' }), presetSelect),
+    el('div', { className: 'row wide' }, el('label', { textContent: 'Preset' }), el('div', { className: 'preset-line' }, presetSelect, savePreset, deletePreset)),
     rules.el,
     el('div', { className: 'row wide' }, el('label', { textContent: 'Brush set px', title: 'Snap every stroke to one of these widths' }), sizesInput),
   );
@@ -385,7 +422,6 @@ function sync() {
 
 build();
 renderPreviews();
-presetSelect.value = params.get('preset') ?? 'mixed';
 sync();
 
 // ---------- Render mode & panel ----------
