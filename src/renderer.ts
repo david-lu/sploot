@@ -310,6 +310,11 @@ export class StrokeRenderer {
     gl.uniform1f(u.uOpacityGamma, b.opacityGamma);
     gl.uniform1f(u.uColorJitter, b.colorJitter);
     gl.uniform1f(u.uSaturation, b.saturation);
+    gl.uniform1f(u.uBrightness, b.brightness ?? 0);
+    gl.uniform1f(u.uContrast, b.contrast ?? 1);
+    gl.uniform1f(u.uHueShift, b.hueShift ?? 0);
+    gl.uniform1f(u.uWarmth, b.warmth ?? 0);
+    gl.uniform1f(u.uPosterize, Math.round(b.posterize ?? 0));
     gl.uniform1i(u.uShape, SHAPES[b.shape] ?? 0);
     gl.uniform1i(u.uRoundShape, b.roundShape ? SHAPES[b.roundShape] ?? -1 : -1);
     gl.uniform1i(u.uLongShape, b.longShape ? SHAPES[b.longShape] ?? -1 : -1);

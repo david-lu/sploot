@@ -51,6 +51,11 @@ uniform float uOpacity;
 uniform float uOpacityGamma;
 uniform float uColorJitter;
 uniform float uSaturation;
+uniform float uBrightness;
+uniform float uContrast;
+uniform float uHueShift;
+uniform float uWarmth;
+uniform float uPosterize;
 uniform int uShape;
 uniform int uRoundShape;
 uniform int uLongShape;
@@ -112,6 +117,19 @@ vec3 vary(vec3 rgb, vec3 hsv, float saturation) {
   return clamp(vec3(y + 0.956 * iq.x + 0.621 * iq.y,
                     y - 0.272 * iq.x - 0.647 * iq.y,
                     y - 1.106 * iq.x + 1.703 * iq.y), 0.0, 1.0);
+}
+
+// Global colour grade, before the per-stroke variation.
+vec3 grade(vec3 c) {
+  c *= 1.0 + uBrightness;
+  c = (c - 0.5) * uContrast + 0.5;
+  c *= vec3(1.0 + 0.18 * uWarmth, 1.0 + 0.03 * uWarmth, 1.0 - 0.18 * uWarmth);
+  return clamp(c, 0.0, 1.0);
+}
+vec3 posterize(vec3 c) {
+  if (uPosterize < 2.0) return c;
+  float n = uPosterize - 1.0;
+  return floor(c * n + 0.5) / n;
 }
 
 void main() {
@@ -177,8 +195,10 @@ void main() {
   float j = uColorJitter;
   vec3 hsv = vec3((rnd(i, 6u) - 0.5) * 0.9, (rnd(i, 7u) - 0.5) * 0.8, (rnd(i, 8u) - 0.5) * 0.5) * j;
   vec3 hsv2 = hsv + vec3((rnd(i, 9u) - 0.5) * 0.6, (rnd(i, 11u) - 0.5) * 0.5, (rnd(i, 12u) - 0.5) * 0.3) * j;
-  vec4 color = vec4(vary(col.rgb, hsv, uSaturation), alpha);
-  vec3 tint = vary(col.rgb, hsv2, uSaturation);
+  vec3 graded = grade(col.rgb);
+  vec3 hue = vec3(uHueShift, 0.0, 0.0);
+  vec4 color = vec4(posterize(vary(graded, hsv + hue, uSaturation)), alpha);
+  vec3 tint = posterize(vary(graded, hsv2 + hue, uSaturation));
   vec2 minor = vec2(-major.y, major.x);
 
   if (style == 3) {
@@ -192,6 +212,9 @@ void main() {
   if (style == 4) {
     // Watercolour splotch: the splat's own ellipse, spread a little wider.
     float spread = uThickness * 1.15 * exp2(uThicknessJitter * (rnd(i, 4u) * 2.0 - 1.0) * 0.5);
+    float wa = (rnd(i, 3u) * 2.0 - 1.0) * uAngleJitter;
+    major = vec2(cos(wa) * major.x - sin(wa) * major.y, sin(wa) * major.x + cos(wa) * major.y);
+    minor = vec2(-major.y, major.x);
     float r1 = 2.0 * sqrt(l1) * spread;
     float r2 = 2.0 * sqrt(l2) * spread;
     float over = 2.0 * r1 / uMaxWidth;

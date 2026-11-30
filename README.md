@@ -84,7 +84,7 @@ interface SplatData {
 | `length` | Multiplier on the splat's projected length |
 | `minAspect` | Strokes are at least this many times longer than wide |
 | `maxLength` | Clamp on stroke length, CSS px |
-| `angleJitter` | Random rotation per stroke, radians |
+| `angleJitter` | Random rotation per stroke and watercolour splotch, up to ± this many radians |
 | `hatch` / `hatchAngle` | Pull strokes toward a single screen-space angle |
 | `bend` | Stroke curvature |
 | `bristles` / `bristleDensity` | Bristle streaks along the stroke |
@@ -94,6 +94,9 @@ interface SplatData {
 | `softness` | Edge feather |
 | `opacity` / `opacityGamma` | Opacity multiplier and curve (< 1 makes faint splats more solid) |
 | `colorJitter` / `saturation` | Per-stroke colour variation; saturation multiplier |
+| `brightness` / `contrast` | Colour grade: brightness −1–1 (0 = unchanged), contrast around mid-grey (1 = unchanged) |
+| `hueShift` / `warmth` | Hue rotation in radians; white balance, −1 cool to 1 warm |
+| `posterize` | Limit each colour channel to this many levels (0 = off) for a flat, poster-like palette |
 
 Presets (`brushPresets`): `mixed` (default: oil + watercolour + pencil), `oil`, `watercolor`, `pencil`, `sketchbook`, `impressionist`, `ink`, `dryBrush`, `marker`, `hatching`.
 
