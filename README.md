@@ -74,7 +74,7 @@ interface SplatData {
 | `shape` | Main brush: `'flat'`, `'round'` (tapers at both ends), `'comet'` (blunt head, thin tail), `'watercolor'`, `'pencil'`, or `'splat'` (plain Gaussians, for comparison) |
 | `roundShape` / `longShape` | Brush for the roundest / most needle-like splats (`null` = use `shape`) |
 | `roundShare` / `longShare` | Share of the scene's splats (0-1, ranked by 3D elongation) that count as round / long |
-| `wash` | Watercolour wash opacity |
+| `wash` / `rim` | Watercolour wash opacity; darkness of the pigment pooled at the edge |
 | `pencilWidth` / `pencilColor` | Pencil line width (CSS px); 0 = graphite grey, 1 = coloured pencil |
 | `thickness` | Multiplier on the splat's projected width |
 | `brushSizes` | Brush set in CSS px; strokes snap to the nearest size (log scale). Empty = continuous |
@@ -99,6 +99,23 @@ Presets (`brushPresets`): `mixed` (default: oil + watercolour + pencil), `oil`, 
 ### Lower-level pieces
 
 `StrokeRenderer` (WebGL2 draw), `DepthSorter` (worker sort), `OrbitControls`, `packSplats`, and the parsers `parsePly` / `parseSplat` / `loadSplatUrl` are all exported, so you can embed the stroke renderer in your own render loop.
+
+## Cleanup
+
+`viewer.load()` runs a load-time cleanup (in a worker, ~0.35 s for 1M splats). It needs only the splats:
+
+- drops near-invisible splats,
+- splits off the far background shell,
+- finds faint sky-coloured "bleed" splats on silhouettes, and floaters,
+- draws all of those in a back layer, so foreground strokes always paint over the sky.
+
+```ts
+await viewer.load(url, { cleanup: { bleed: 0.7, floaters: 'remove' } });  // or cleanup: false
+await viewer.setCleanup(false);   // re-run or disable on the loaded scene
+viewer.cleanupStats;              // what it did
+```
+
+See [docs/cleanup.md](docs/cleanup.md) for how it works and a survey of other cleanup methods.
 
 ## Supported formats
 

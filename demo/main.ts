@@ -50,14 +50,31 @@ async function load(src: string | File, camera?: Parameters<SplootViewer['contro
   try {
     const data = await viewer.load(src, {
       up,
+      cleanup: cleanupOpts(),
       signal: abort.signal,
       onProgress: (l, t) => status(`Loading ${name}… ${t ? Math.round((l / t) * 100) + '%' : (l / 1e6).toFixed(1) + ' MB'}`),
     });
     if (camera) viewer.controls.set(camera);
-    status(`${name} · ${data.count.toLocaleString()} splats`);
+    status(`${name} · ${data.count.toLocaleString()} splats${cleanupSummary()}`);
   } catch (e) {
     if (!abort.signal.aborted) status(String((e as Error).message ?? e));
   }
+}
+
+let cleanupOn = true;
+let bleed = 0.5;
+let floaters: 'keep' | 'background' | 'remove' = 'background';
+const cleanupOpts = () => (cleanupOn ? { bleed, floaters } : false);
+
+function cleanupSummary() {
+  const s = viewer.cleanupStats;
+  if (!s) return ' · cleanup off';
+  return ` · cleanup: ${s.removed.toLocaleString()} dropped, ${(s.background + s.bleed + s.floaters).toLocaleString()} pushed behind (${s.bleed.toLocaleString()} bleed, ${s.floaters.toLocaleString()} floaters) in ${s.ms} ms`;
+}
+
+async function recleanup() {
+  await viewer.setCleanup(cleanupOpts());
+  status(`${viewer.splatCount.toLocaleString()} splats${cleanupSummary()}`);
 }
 
 function showScene(id: string) {
@@ -84,6 +101,7 @@ const groups: { title: string; sliders: Slider[] }[] = [
       { key: 'roundShare', label: 'Round share', min: 0, max: 1, step: 0.01 },
       { key: 'longShare', label: 'Long share', min: 0, max: 1, step: 0.01 },
       { key: 'wash', label: 'Wash', min: 0.05, max: 1, step: 0.01 },
+      { key: 'rim', label: 'Watercolour rim', min: 0, max: 1, step: 0.01 },
       { key: 'pencilWidth', label: 'Pencil px', min: 0.5, max: 4, step: 0.05 },
       { key: 'pencilColor', label: 'Pencil colour', min: 0, max: 1, step: 0.01 },
     ],
@@ -208,12 +226,22 @@ function build() {
   };
   const grain = el('input', { type: 'range', min: '0', max: '1', step: '0.01', value: String(viewer.grain) });
   grain.oninput = () => viewer.setBackground(bg.value, Number(grain.value));
+  const clean = el('input', { type: 'checkbox', checked: true });
+  clean.onchange = () => { cleanupOn = clean.checked; recleanup(); };
+  const bleedIn = el('input', { type: 'range', min: '0', max: '1', step: '0.05', value: String(bleed) });
+  bleedIn.onchange = () => { bleed = Number(bleedIn.value); recleanup(); };
+  const floatSel = el('select');
+  for (const f of ['background', 'remove', 'keep']) floatSel.append(el('option', { value: f, textContent: f === 'background' ? 'push behind' : f }));
+  floatSel.onchange = () => { floaters = floatSel.value as typeof floaters; recleanup(); };
   const spin = el('input', { type: 'range', min: '-0.6', max: '0.6', step: '0.01', value: '0' });
   spin.oninput = () => (viewer.controls.autoRotate = Number(spin.value));
   scene.append(
     el('div', { className: 'row wide' }, el('label', { textContent: 'Paper' }), bg),
     el('div', { className: 'row wide' }, el('label', { textContent: 'Paper grain' }), grain),
     el('div', { className: 'row wide' }, el('label', { textContent: 'Auto-rotate' }), spin),
+    el('div', { className: 'row wide' }, el('label', { textContent: 'Cleanup', title: 'Draw sky/background, bleed and floaters behind the foreground' }), clean),
+    el('div', { className: 'row wide' }, el('label', { textContent: 'Sky bleed' }), bleedIn),
+    el('div', { className: 'row wide' }, el('label', { textContent: 'Floaters' }), floatSel),
   );
   controlsEl.append(scene);
 }

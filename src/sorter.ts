@@ -6,6 +6,9 @@
 function workerMain() {
   let positions: Float32Array = new Float32Array(0);
   let count = 0;
+  let back: Uint8Array | null = null;
+  let center = [0, 0, 0];
+  let coreRadius = 0;
   let depthKeys = new Uint32Array(0);
   const counts = new Uint32Array(65536);
   const starts = new Uint32Array(65536);
@@ -20,6 +23,9 @@ function workerMain() {
     if (msg.type === 'init') {
       positions = msg.positions;
       count = msg.count;
+      back = msg.back ?? null;
+      center = msg.center ?? [0, 0, 0];
+      coreRadius = msg.coreRadius ?? 0;
       depthKeys = new Uint32Array(count);
       return;
     }
@@ -36,13 +42,27 @@ function workerMain() {
       if (d > max) max = d;
     }
     const range = max - min || 1;
-    const scale = 65535 / range;
     counts.fill(0);
-    for (let i = 0; i < count; i++) {
-      // Far splats get small keys so they are drawn first.
-      const k = 65535 - ((((depth[i] - min) * scale) | 0) & 0xffff);
-      depthKeys[i] = k;
-      counts[k]++;
+    if (back) {
+      // Two bands: back-layer splats first, then everything else, each far to
+      // near. Back-layer splats nearer than the front of the scene's core
+      // (camera outside the scene) stay in the normal band.
+      const coreNear = ax * center[0] + ay * center[1] + az * center[2] + aw - coreRadius;
+      const scale = 32767 / range;
+      for (let i = 0; i < count; i++) {
+        const q = 32767 - ((((depth[i] - min) * scale) | 0) & 0x7fff);
+        const k = back[i] && depth[i] > coreNear ? q : 32768 + q;
+        depthKeys[i] = k;
+        counts[k]++;
+      }
+    } else {
+      const scale = 65535 / range;
+      for (let i = 0; i < count; i++) {
+        // Far splats get small keys so they are drawn first.
+        const k = 65535 - ((((depth[i] - min) * scale) | 0) & 0xffff);
+        depthKeys[i] = k;
+        counts[k]++;
+      }
     }
     starts[0] = 0;
     for (let i = 1; i < 65536; i++) starts[i] = starts[i - 1] + counts[i - 1];
@@ -76,10 +96,22 @@ export class DepthSorter {
     };
   }
 
-  setPositions(positions: Float32Array, count: number) {
+  /**
+   * `back` marks splats to draw in the back layer (before everything else)
+   * whenever they are behind the front of the sphere at `center` / `coreRadius`.
+   */
+  setPositions(
+    positions: Float32Array,
+    count: number,
+    layers?: { back: Uint8Array; center: [number, number, number]; coreRadius: number },
+  ) {
     const copy = new Float32Array(positions.subarray(0, count * 3));
+    const back = layers ? new Uint8Array(layers.back) : null;
     this.pending = null;
-    this.worker.postMessage({ type: 'init', positions: copy, count }, [copy.buffer]);
+    this.worker.postMessage(
+      { type: 'init', positions: copy, count, back, center: layers?.center, coreRadius: layers?.coreRadius },
+      back ? [copy.buffer, back.buffer] : [copy.buffer],
+    );
   }
 
   /** Request a sort; if one is in flight, only the latest request is kept. */

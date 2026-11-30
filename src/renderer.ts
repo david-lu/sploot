@@ -177,6 +177,7 @@ export class StrokeRenderer {
     gl.uniform1f(u.uPencilWidth, Math.max(b.pencilWidth, 0.3) * s);
     gl.uniform1f(u.uPencilColor, b.pencilColor);
     gl.uniform1f(u.uWash, b.wash);
+    gl.uniform1f(u.uRim, b.rim);
     gl.uniform1f(u.uBristles, b.bristles);
     gl.uniform1f(u.uBristleDensity, b.bristleDensity);
     gl.uniform1f(u.uDryness, b.dryness);

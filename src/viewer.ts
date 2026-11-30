@@ -1,3 +1,4 @@
+import { cleanupSplats, type CleanupOptions, type CleanupStats } from './cleanup';
 import { OrbitControls } from './controls';
 import { loadSplatUrl, parseSplatFile } from './loaders';
 import type { Vec3 } from './math';
@@ -31,6 +32,12 @@ export interface LoadOptions {
   /** Frame the camera on the scene after loading (default true). */
   fit?: boolean;
   up?: Vec3;
+  /**
+   * Load-time cleanup (see `cleanupSplats`): drops near-invisible splats and
+   * draws background, sky bleed and floaters behind the foreground.
+   * On by default for `load()`, off by default for `setSplats()`. `false` disables it.
+   */
+  cleanup?: Partial<CleanupOptions> | boolean;
   onProgress?: (loaded: number, total: number) => void;
   signal?: AbortSignal;
 }
@@ -54,6 +61,10 @@ export class SplootViewer {
   private renderer: StrokeRenderer;
   private sorter: DepthSorter;
   private data: SplatData | null = null;
+  private raw: SplatData | null = null;
+  private layered = false;
+  private setId = 0;
+  private stats: CleanupStats | null = null;
   private ownsCanvas: boolean;
   private resizeObserver: ResizeObserver;
   private raf = 0;
@@ -96,8 +107,14 @@ export class SplootViewer {
     this.raf = requestAnimationFrame(this.frame);
   }
 
+  /** Splats currently drawn (after cleanup). */
   get splatCount() {
     return this.data?.count ?? 0;
+  }
+
+  /** Result of the last cleanup, or null if it was off. */
+  get cleanupStats(): CleanupStats | null {
+    return this.stats;
   }
 
   /** Load a `.ply` or `.splat` from a URL, File/Blob or ArrayBuffer. */
@@ -106,18 +123,47 @@ export class SplootViewer {
     if (typeof src === 'string') data = await loadSplatUrl(src, opts.onProgress, opts.signal);
     else if (src instanceof ArrayBuffer) data = parseSplatFile(src);
     else data = parseSplatFile(await src.arrayBuffer(), (src as File).name ?? '');
-    this.setSplats(data, opts);
+    await this.setSplats(data, { ...opts, cleanup: opts.cleanup ?? true });
     return data;
   }
 
-  /** Display splats you built or parsed yourself. */
-  setSplats(data: SplatData, opts: Pick<LoadOptions, 'fit' | 'up'> = {}) {
-    this.data = data;
+  /** Display splats you built or parsed yourself. Resolves once they are on screen. */
+  async setSplats(data: SplatData, opts: Pick<LoadOptions, 'fit' | 'up' | 'cleanup'> = {}) {
+    const id = ++this.setId;
+    this.raw = data;
     if (opts.up) this.controls.up = opts.up;
-    this.renderer.setSplats(packSplats(data), data.count);
-    this.sorter.setPositions(data.positions, data.count);
-    this.lastSortView = null;
+    await this.applyCleanup(opts.cleanup ?? false, id);
+    if (id !== this.setId) return;
     if (opts.fit !== false) this.fit();
+  }
+
+  /** Re-run cleanup on the current scene with new options (or `false` to show it raw). */
+  async setCleanup(cleanup: Partial<CleanupOptions> | boolean) {
+    await this.applyCleanup(cleanup, ++this.setId);
+  }
+
+  private async applyCleanup(cleanup: Partial<CleanupOptions> | boolean, id: number) {
+    const raw = this.raw;
+    if (!raw) return;
+    if (cleanup === false) {
+      this.stats = null;
+      this.show(raw, null);
+      return;
+    }
+    const res = await cleanupSplats(raw, cleanup === true ? {} : cleanup);
+    if (id !== this.setId || this.disposed) return;
+    this.stats = res.stats;
+    this.show(res.data, res.backLayer.some((b) => b === 1) ? res.backLayer : null);
+  }
+
+  private show(data: SplatData, back: Uint8Array | null) {
+    this.data = data;
+    this.layered = !!back;
+    this.renderer.setSplats(packSplats(data), data.count);
+    const s = this.stats;
+    this.sorter.setPositions(data.positions, data.count,
+      back && s ? { back, center: s.center, coreRadius: s.coreRadius } : undefined);
+    this.lastSortView = null;
     this.dirty = true;
   }
 
@@ -204,12 +250,14 @@ export class SplootViewer {
 
   /**
    * Splats are ordered by planar view depth, which only depends on the view
-   * direction, so panning and zooming never need a re-sort.
+   * direction, so panning and zooming never need a re-sort. With a back
+   * layer, which splats go in it also depends on where the camera is.
    */
   private needsSort(v: Float32Array) {
     const l = this.lastSortView;
     if (!l) return true;
-    return v[2] * l[2] + v[6] * l[6] + v[10] * l[10] < 0.9995;
+    if (v[2] * l[2] + v[6] * l[6] + v[10] * l[10] < 0.9995) return true;
+    return this.layered && Math.abs(v[14] - l[14]) > this.controls.distance * 0.02;
   }
 
   dispose() {

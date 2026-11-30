@@ -6,6 +6,13 @@ export { packSplats, type PackedSplats } from './pack';
 export { parsePly, parseSplat, parseSplatFile, loadSplatUrl } from './loaders';
 export { createDemoScene } from './procedural';
 export {
+  cleanupSplats,
+  defaultCleanup,
+  type CleanupOptions,
+  type CleanupResult,
+  type CleanupStats,
+} from './cleanup';
+export {
   defaultBrush,
   brushPresets,
   type BrushSettings,

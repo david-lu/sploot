@@ -80,6 +80,8 @@ export interface BrushSettings {
   dryness: number;
   /** Watercolour wash opacity, 0-1. */
   wash: number;
+  /** Darkness of the pigment pooled at a watercolour splotch's edge, 0-1. */
+  rim: number;
   /** Pencil line width, px. */
   pencilWidth: number;
   /** 0 = graphite grey, 1 = coloured pencil in the splat's colour. */
@@ -124,6 +126,7 @@ export const defaultBrush: BrushSettings = {
   impasto: 0.5,
   softness: 0.15,
   wash: 0.55,
+  rim: 0.25,
   pencilWidth: 1.3,
   pencilColor: 0.6,
   opacity: 1,

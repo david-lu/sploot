@@ -260,6 +260,7 @@ uniform float uDryness;
 uniform float uImpasto;
 uniform float uSoftness;
 uniform float uWash;
+uniform float uRim;
 uniform float uPencilWidth;
 uniform float uPencilColor;
 
@@ -300,13 +301,13 @@ vec4 watercolor() {
   float feather = px + uSoftness * 0.25;
   float inside = 1.0 - smoothstep(edgeR - feather, edgeR + px, d);
   if (inside <= 0.0) discard;
-  float rim = smoothstep(edgeR - 0.3 - feather, edgeR - 0.02, d) * inside;
+  float rim = smoothstep(edgeR - 0.18 - feather, edgeR - 0.02, d) * inside * uRim;
   float bloom = n2(p * 1.8 + seed * 3.0);
   float gran = n2(gl_FragCoord.xy * 0.45 + seed);
   float wash = uWash * (0.7 + 0.45 * bloom) * (0.85 + 0.3 * gran);
-  float a = vColor.a * inside * min(wash + rim * uWash * 0.9, 1.0);
+  float a = vColor.a * inside * min(wash + rim * uWash * 0.8, 1.0);
   if (a < 1.0 / 255.0) discard;
-  vec3 rgb = mix(vColor.rgb, vTint, smoothstep(0.3, 0.8, bloom)) * (1.0 - 0.3 * rim);
+  vec3 rgb = mix(vColor.rgb, vTint, smoothstep(0.3, 0.8, bloom)) * (1.0 - 0.25 * rim);
   return vec4(clamp(rgb, 0.0, 1.0) * a, a);
 }
 

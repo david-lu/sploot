@@ -1,0 +1,279 @@
+import type { SplatData } from './types';
+
+/**
+ * Load-time cleanup for trained splat scenes. It needs only the splats (no
+ * training cameras or images) and labels each one:
+ *
+ * - **background**: the far shell around the scene (sky, distant trees). The
+ *   split is an Otsu threshold on opacity-weighted log distance from the
+ *   scene's median point, i.e. the valley between "scene" and "surroundings".
+ * - **bleed**: faint splats inside the scene whose colour matches the
+ *   background far better than the solid splats around them. 3DGS leaves
+ *   these along silhouettes (sky seen past a roof edge from a training
+ *   camera); painted as strokes they smear sky over the foreground.
+ * - **floater**: faint splats with almost no solid neighbours, i.e. hanging
+ *   in empty space (a grid-based radius-outlier test).
+ *
+ * Background, bleed and floater splats can then be drawn in a back layer, so
+ * the foreground always paints over them, or dropped.
+ */
+export interface CleanupOptions {
+  /** Drop splats fainter than this opacity, 0-1. */
+  minOpacity: number;
+  /** Split off the far surroundings as a background layer. */
+  background: boolean;
+  /** 0-1: how readily faint, background-coloured splats inside the scene count as bleed. 0 = off. */
+  bleed: number;
+  /** What to do with bleed splats. */
+  bleedMode: 'background' | 'remove';
+  /** What to do with floaters. */
+  floaters: 'keep' | 'background' | 'remove';
+}
+
+export const defaultCleanup: CleanupOptions = {
+  minOpacity: 0.02,
+  background: true,
+  bleed: 0.5,
+  bleedMode: 'background',
+  floaters: 'background',
+};
+
+export interface CleanupStats {
+  input: number;
+  removed: number;
+  background: number;
+  bleed: number;
+  floaters: number;
+  /** Radius (from `center`) beyond which splats are background. */
+  coreRadius: number;
+  center: [number, number, number];
+  ms: number;
+}
+
+export interface CleanupResult {
+  /** The kept splats. */
+  data: SplatData;
+  /** Per kept splat: 1 = draw in the back layer, 0 = normal. */
+  backLayer: Uint8Array;
+  stats: CleanupStats;
+}
+
+/** Raw labels: 0 drop, 1 back layer, 2 front. Self-contained so it can run in a worker. */
+function classify(
+  positions: Float32Array,
+  colors: Uint8Array,
+  count: number,
+  opts: CleanupOptions,
+): { labels: Uint8Array; stats: CleanupStats } {
+  const t0 = performance.now();
+  const BG = 1, FG = 2;
+  const labels = new Uint8Array(count).fill(FG);
+  const alpha = (i: number) => colors[i * 4 + 3] / 255;
+  let removed = 0, nBg = 0, nBleed = 0, nFloat = 0;
+
+  for (let i = 0; i < count; i++) {
+    if (alpha(i) < opts.minOpacity) { labels[i] = 0; removed++; }
+  }
+
+  // Robust centre: per-axis median of a sample.
+  const step = Math.max(1, Math.floor(count / 50000));
+  const med = (axis: number) => {
+    const a: number[] = [];
+    for (let i = 0; i < count; i += step) a.push(positions[i * 3 + axis]);
+    a.sort((p, q) => p - q);
+    return a[a.length >> 1] ?? 0;
+  };
+  const center: [number, number, number] = [med(0), med(1), med(2)];
+  const dist = new Float32Array(count);
+  for (let i = 0; i < count; i++) {
+    dist[i] = Math.hypot(positions[i * 3] - center[0], positions[i * 3 + 1] - center[1], positions[i * 3 + 2] - center[2]);
+  }
+
+  // Otsu threshold on log distance, weighted by opacity.
+  const B = 128;
+  let lo = Infinity, hi = -Infinity;
+  for (let i = 0; i < count; i += step) {
+    const l = Math.log(dist[i] + 1e-9);
+    if (l < lo) lo = l;
+    if (l > hi) hi = l;
+  }
+  if (!(hi > lo)) hi = lo + 1;
+  const binOf = (r: number) => Math.max(0, Math.min(B - 1, Math.floor(((Math.log(r + 1e-9) - lo) / (hi - lo)) * B)));
+  const hist = new Float64Array(B);
+  for (let i = 0; i < count; i++) if (labels[i]) hist[binOf(dist[i])] += alpha(i);
+  let tot = 0, sumAll = 0;
+  for (let b = 0; b < B; b++) { tot += hist[b]; sumAll += b * hist[b]; }
+  let wB = 0, sumB = 0, best = -1, th = B - 1;
+  for (let b = 0; b < B - 1; b++) {
+    wB += hist[b];
+    sumB += b * hist[b];
+    const wF = tot - wB;
+    if (!wB || !wF) continue;
+    const v = wB * wF * (sumB / wB - (sumAll - sumB) / wF) ** 2;
+    if (v > best) { best = v; th = b; }
+  }
+  const coreRadius = Math.exp(lo + ((th + 1) / B) * (hi - lo));
+
+  // Background colour palette: k-means (k=8) on a sample of far splats.
+  const K = 8;
+  const pal = new Float32Array(K * 3);
+  const sample: number[] = [];
+  for (let i = 0; i < count; i++) {
+    if (labels[i] && dist[i] > coreRadius && alpha(i) > 0.2) {
+      if (opts.background) { labels[i] = BG; nBg++; }
+      if (sample.length < 30000 * 3 && (i % 3 === 0)) sample.push(colors[i * 4] / 255, colors[i * 4 + 1] / 255, colors[i * 4 + 2] / 255);
+    } else if (labels[i] && dist[i] > coreRadius && opts.background) {
+      labels[i] = BG;
+      nBg++;
+    }
+  }
+  const ns = sample.length / 3;
+  if (ns >= K) {
+    for (let k = 0; k < K; k++) {
+      const s = Math.floor(((k + 0.5) / K) * ns);
+      pal[k * 3] = sample[s * 3]; pal[k * 3 + 1] = sample[s * 3 + 1]; pal[k * 3 + 2] = sample[s * 3 + 2];
+    }
+    const acc = new Float64Array(K * 4);
+    for (let it = 0; it < 8; it++) {
+      acc.fill(0);
+      for (let s = 0; s < ns; s++) {
+        const r = sample[s * 3], g = sample[s * 3 + 1], b = sample[s * 3 + 2];
+        let bk = 0, bd = Infinity;
+        for (let k = 0; k < K; k++) {
+          const d = (r - pal[k * 3]) ** 2 + (g - pal[k * 3 + 1]) ** 2 + (b - pal[k * 3 + 2]) ** 2;
+          if (d < bd) { bd = d; bk = k; }
+        }
+        acc[bk * 4] += r; acc[bk * 4 + 1] += g; acc[bk * 4 + 2] += b; acc[bk * 4 + 3]++;
+      }
+      for (let k = 0; k < K; k++) {
+        const c = acc[k * 4 + 3];
+        if (c) { pal[k * 3] = acc[k * 4] / c; pal[k * 3 + 1] = acc[k * 4 + 1] / c; pal[k * 3 + 2] = acc[k * 4 + 2] / c; }
+      }
+    }
+  }
+
+  // Grid over the core: per cell, splat count and opacity-weighted colour of solid splats.
+  const SOLID = 0.5;
+  const cell = coreRadius / 80;
+  const G = 1 << 10;
+  const keyOf = (x: number, y: number, z: number) => {
+    const ix = Math.floor((x - center[0]) / cell) + (G >> 1);
+    const iy = Math.floor((y - center[1]) / cell) + (G >> 1);
+    const iz = Math.floor((z - center[2]) / cell) + (G >> 1);
+    return (ix * G + iy) * G + iz;
+  };
+  const cells = new Map<number, Float64Array>(); // [count, solidW, r, g, b]
+  for (let i = 0; i < count; i++) {
+    if (labels[i] !== FG) continue;
+    const key = keyOf(positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]);
+    let c = cells.get(key);
+    if (!c) cells.set(key, (c = new Float64Array(5)));
+    c[0]++;
+    const a = alpha(i);
+    if (a >= SOLID) {
+      c[1] += a;
+      c[2] += a * colors[i * 4]; c[3] += a * colors[i * 4 + 1]; c[4] += a * colors[i * 4 + 2];
+    }
+  }
+
+  const floatersOn = opts.floaters !== 'keep';
+  const bleedOn = opts.bleed > 0 && ns >= K;
+  for (let i = 0; i < count; i++) {
+    if (labels[i] !== FG) continue;
+    const a = alpha(i);
+    if (a >= SOLID) continue;
+    const x = positions[i * 3], y = positions[i * 3 + 1], z = positions[i * 3 + 2];
+    let n = 0, w = 0, r = 0, g = 0, b = 0;
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+      const c = cells.get(keyOf(x + dx * cell, y + dy * cell, z + dz * cell));
+      if (!c) continue;
+      n += c[0]; w += c[1]; r += c[2]; g += c[3]; b += c[4];
+    }
+    // Floater: hanging in (nearly) empty space with nothing solid nearby.
+    if (floatersOn && w < 0.5 && n < 8) {
+      labels[i] = opts.floaters === 'remove' ? 0 : BG;
+      if (labels[i]) nFloat++; else removed++;
+      continue;
+    }
+    if (!bleedOn) continue;
+    const cr = colors[i * 4] / 255, cg = colors[i * 4 + 1] / 255, cb = colors[i * 4 + 2] / 255;
+    let dBg = Infinity;
+    for (let k = 0; k < K; k++) {
+      const d = Math.hypot(cr - pal[k * 3], cg - pal[k * 3 + 1], cb - pal[k * 3 + 2]);
+      if (d < dBg) dBg = d;
+    }
+    // Bleed: almost exactly a background colour, clearly unlike the solid
+    // splats around it, and brighter than them (sky seen past an edge).
+    if (w <= 0) continue;
+    const lr = r / w / 255, lg = g / w / 255, lb = b / w / 255;
+    const dLocal = Math.hypot(cr - lr, cg - lg, cb - lb);
+    const lumDiff = 0.3 * (cr - lr) + 0.59 * (cg - lg) + 0.11 * (cb - lb);
+    const s = opts.bleed;
+    if (dBg < 0.04 + 0.1 * s && dLocal > 0.3 - 0.15 * s && lumDiff > 0.15 - 0.1 * s) {
+      labels[i] = opts.bleedMode === 'remove' ? 0 : BG;
+      if (labels[i]) nBleed++; else removed++;
+    }
+  }
+
+  return {
+    labels,
+    stats: {
+      input: count, removed, background: nBg, bleed: nBleed, floaters: nFloat,
+      coreRadius, center, ms: Math.round(performance.now() - t0),
+    },
+  };
+}
+
+function compact(data: SplatData, labels: Uint8Array): { data: SplatData; backLayer: Uint8Array } {
+  let n = 0;
+  for (let i = 0; i < data.count; i++) if (labels[i]) n++;
+  const out: SplatData = {
+    count: n,
+    positions: new Float32Array(n * 3),
+    scales: new Float32Array(n * 3),
+    rotations: new Float32Array(n * 4),
+    colors: new Uint8Array(n * 4),
+  };
+  const backLayer = new Uint8Array(n);
+  let j = 0;
+  for (let i = 0; i < data.count; i++) {
+    if (!labels[i]) continue;
+    out.positions.set(data.positions.subarray(i * 3, i * 3 + 3), j * 3);
+    out.scales.set(data.scales.subarray(i * 3, i * 3 + 3), j * 3);
+    out.rotations.set(data.rotations.subarray(i * 4, i * 4 + 4), j * 4);
+    out.colors.set(data.colors.subarray(i * 4, i * 4 + 4), j * 4);
+    backLayer[j] = labels[i] === 1 ? 1 : 0;
+    j++;
+  }
+  return { data: out, backLayer };
+}
+
+/** Run the cleanup in a Web Worker (falls back to the main thread if workers are unavailable). */
+export async function cleanupSplats(data: SplatData, options: Partial<CleanupOptions> = {}): Promise<CleanupResult> {
+  const opts = { ...defaultCleanup, ...options };
+  let res: { labels: Uint8Array; stats: CleanupStats };
+  if (typeof Worker === 'undefined') {
+    res = classify(data.positions, data.colors, data.count, opts);
+  } else {
+    const src = `const classify = ${classify.toString()};
+      self.onmessage = (e) => {
+        const { positions, colors, count, opts } = e.data;
+        const r = classify(positions, colors, count, opts);
+        self.postMessage(r, [r.labels.buffer]);
+      };`;
+    const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
+    const worker = new Worker(url);
+    try {
+      res = await new Promise((resolve, reject) => {
+        worker.onmessage = (e) => resolve(e.data);
+        worker.onerror = (e) => reject(new Error(`sploot: cleanup failed: ${e.message}`));
+        worker.postMessage({ positions: data.positions, colors: data.colors, count: data.count, opts });
+      });
+    } finally {
+      worker.terminate();
+      URL.revokeObjectURL(url);
+    }
+  }
+  const { data: kept, backLayer } = compact(data, res.labels);
+  return { data: kept, backLayer, stats: res.stats };
+}
