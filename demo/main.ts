@@ -224,7 +224,6 @@ const inputs = new Map<string, { input: HTMLInputElement; out?: HTMLOutputElemen
 let presetSelect!: HTMLSelectElement;
 let rules!: ReturnType<typeof ruleEditor>;
 let sizesInput!: HTMLInputElement;
-let hideInput!: HTMLInputElement;
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -352,13 +351,9 @@ function build() {
     el('div', { className: 'row wide' }, el('label', { textContent: 'Grain' }), grain),
     fillGroup,
   );
-  hideInput = el('input', { type: 'checkbox', checked: viewer.brush.hideOccluded });
-  hideInput.onchange = () => viewer.setBrush({ hideOccluded: hideInput.checked });
   section('Rendering', false, false).append(
     el('label', { className: 'check', title: 'On high-DPI screens, render at 1× while the camera moves and sharpen when it stops. Faster on big scenes.' },
       motion, 'Lower resolution while moving'),
-    el('label', { className: 'check', title: 'Drop splats the Gaussian render hides (inside objects) and paint mostly hidden ones in the colour the render shows there, so their strokes don\'t poke out as blotches.' },
-      hideInput, 'Hide buried splats'),
   );
   scene.append(
     el('div', { className: 'row', title: 'Merge nearby, similar splats into fewer, bigger ones' }, el('label', { textContent: 'Simplify' }), simp, simpOut),
@@ -385,7 +380,6 @@ function sync() {
   }
   rules.render();
   sizesInput.value = b.brushSizes.join(', ');
-  hideInput.checked = b.hideOccluded;
   syncHooks.forEach((f) => f());
 }
 

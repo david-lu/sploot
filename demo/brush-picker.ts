@@ -1,5 +1,8 @@
 import { SplootViewer, type BrushShape, type SplatData } from '../src';
 
+/** The cut-out brushes: made to be solid, with a dot halftone texture. */
+export const CUT_OUTS = new Set<BrushShape>(['circle', 'square', 'cluster', 'blob']);
+
 export const BRUSHES: { shape: BrushShape; label: string }[] = [
   { shape: 'oil', label: 'oil' },
   { shape: 'sweep', label: 'sweep' },
@@ -57,8 +60,8 @@ export async function renderPreviews() {
     viewer.controls.set({ target: [0, 0, 0], distance: 1.15, yaw: 0, pitch: 0 });
     for (const b of BRUSHES) {
       viewer.setBrush({
-        shape: b.shape, rules: [], hideOccluded: false,
-        tip: { sampleColor: 0, colorJitter: 0, sizeJitter: 0, angleJitter: 0 },
+        shape: b.shape, rules: [],
+        tip: { sampleColor: 0, colorJitter: 0, sizeJitter: 0, angleJitter: 0, pattern: CUT_OUTS.has(b.shape) ? 'dots' : 'none' },
       });
       const url = await viewer.snapshot();
       previews.set(b.shape, url);

@@ -35,8 +35,8 @@ export interface SplatData {
  * ones); `scratch`, a bundle of strokes over it (in between); `crosshatch`, a
  * bundle laid at 45° to the tip's angle (on screen) and, where the colour is
  * dark, another across it (round ones).
- * Cut-outs, flat shapes stretched over the splat, solid by default (their
- * texture, `pattern`, is a halftone of dots growing with opacity): `circle`,
+ * Cut-outs, flat shapes stretched over the splat, made to be solid with a
+ * halftone texture (`pattern: 'dots'`, dots growing with opacity): `circle`,
  * `square`, `cluster` (a few circles) and `blob` (soft and grainy, fading
  * out, so all halftone toward its edge).
  * `splat`: the plain Gaussians, for comparing against the painted look.
@@ -136,11 +136,10 @@ export interface BrushTip {
   rim?: number;
   /**
    * Texture, like Photoshop's brush Texture: a pattern over the stroke,
-   * combined with it by `patternMode`. `'none'`, `'dots'`, `'squares'`,
-   * `'lines'`, or `'auto'` (default: dots for the cut-out brushes, none
-   * for the others).
+   * combined with it by `patternMode`: `'none'` (default), `'dots'`,
+   * `'squares'` or `'lines'`. The cut-out brushes are made for a dot halftone.
    */
-  pattern?: 'auto' | 'none' | 'dots' | 'squares' | 'lines';
+  pattern?: 'none' | 'dots' | 'squares' | 'lines';
   /**
    * How the pattern combines with the stroke:
    * - `'halftone'` (default): solid wherever the stroke's opacity beats the
@@ -188,7 +187,7 @@ export const defaultTip: Required<BrushTip> = {
   softness: 0.15,
   wash: 0.55,
   rim: 0.25,
-  pattern: 'auto',
+  pattern: 'none',
   patternMode: 'halftone',
   patternScale: 0.2,
   patternAngle: 45,
@@ -242,14 +241,6 @@ export interface BrushSettings {
    * area (0.5: twice). Faster, with little visible change.
    */
   thinning: number;
-  /**
-   * Deal with splats the plain Gaussian render hides (default true): drop
-   * those that show nowhere, and paint those that mostly hide in the colour
-   * the render has where they show. Captures have many splats inside objects
-   * whose bigger, longer strokes would otherwise poke out past the surface
-   * in front, in arbitrary colours.
-   */
-  hideOccluded: boolean;
 
   /** Strokes are at least this many times longer than they are wide. */
   minAspect: number;
@@ -286,7 +277,6 @@ export const defaultBrush: BrushSettings = {
   minWidth: 1.5,
   maxWidth: 120,
   thinning: 0.5,
-  hideOccluded: true,
   minAspect: 2.5,
   maxLength: 400,
   pencilWidth: 1.3,
@@ -359,7 +349,7 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
   dryBrush: { ...single, shape: 'dry', tip: { width: 1.3 } },
   /** Flat cut-out shapes, solid; faint splats as halftone. */
   /** Cut-outs: circles, clusters of them for the roundest splats, soft blobs for faint ones. */
-  graphic: allTips({ sizeJitter: 0.2, angleJitter: 4, colorJitter: 0.1, opacityGamma: 1 }, {
+  graphic: allTips({ sizeJitter: 0.2, angleJitter: 4, colorJitter: 0.1, opacityGamma: 1, pattern: 'dots' }, {
     shape: 'circle',
     rules: [
       { brush: 'blob', when: [{ on: 'opacity', op: '<', value: 0.25 }] },
@@ -367,7 +357,7 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
     ],
   }),
   /** Graphic as square cut-outs, laid straight along their splats, with line halftone: like cut screentone. */
-  graphicHatch: { ...single, shape: 'square', hideOccluded: false, tip: { sizeJitter: 0.2, angleJitter: 0, colorJitter: 0.1, opacityGamma: 1, pattern: 'lines' } },
+  graphicHatch: { ...single, shape: 'square', tip: { sizeJitter: 0.2, angleJitter: 0, colorJitter: 0.1, opacityGamma: 1, pattern: 'lines' } },
   marker: {
     ...single,
     shape: 'flat',

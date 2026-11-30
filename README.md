@@ -96,7 +96,6 @@ interface SplatData {
 | `thinning` | 0–1 (default 0.5). Splats smaller than the minimum stroke are randomly thinned out so they paint about 1/`thinning` × their own area instead of a full stroke each. Large scenes are mostly such splats, so this is the main speed control; 0 keeps them all |
 | `minAspect` | Strokes are at least this many times longer than wide (procedural brushes only) |
 | `maxLength` | Clamp on stroke length, CSS px |
-| `hideOccluded` | Default true. Drops splats the Gaussian render hides (captures have many inside objects, in arbitrary colours, and their bigger strokes would poke out past the surface), and paints mostly hidden ones in the colour the render shows where they peek out |
 
 Presets (`brushPresets`): `mixed` (default: oil + dab + dry, watercolour for faint splats), `oil`, `splatter`, `classic` (procedural oil + watercolour + pencil), `watercolor`, `pencil` (lines for long splats, crosshatching for round ones, scratches between), `sketchbook`, `impressionist` (small pointillist dabs), `ink`, `dryBrush`, `graphic` (circles, clusters for the roundest splats, blobs for faint ones), `graphicHatch` (squares with a line halftone), `marker`, `hatching`.
 
@@ -180,8 +179,7 @@ Large captures (millions of splats) are limited by the GPU. The renderer:
 1. **Projects each splat once per frame.** A pass with one fragment per splat projects it, picks its brush and works out its stroke, and packs the result into two textures. The stroke quads then only read that back, instead of redoing the projection at every quad corner.
 2. **Skips noise where it can't show.** It discards a quad's padding before any noise is computed, skips bristle and tint noise on strokes a few pixels wide, and reads its value noise from a small texture.
 3. **Thins tiny splats** (`thinning`, see the brush settings above). Most splats in a large scene are smaller than the smallest stroke, and drawing each one as a full stroke is most of the cost.
-4. **Skips hidden splats.** A Gaussian pass (one pixel per CSS pixel, slightly blurred so fine detail doesn't alias) records, per pixel, the render's colour and the mean and spread of the depth its opacity comes from. Each stroke reads it, filtered, at its splat's centre and 1σ out, and its visibility is smoothed over ~90 ms (per splat, from frame to frame), so strokes behind fine detail such as leaves fade instead of blinking as the camera turns. Splats that show nowhere get no stroke (see `hideOccluded`); the same pass supplies the colours for `sampleColor`.
-5. **Can lower the resolution while the camera moves.** Off by default. With `motionPixelRatio: 1` (on `SplootViewer`, or `viewer.motionPixelRatio = 1`), high-DPI screens render the moving picture at 1 pixel per CSS pixel and sharpen once the camera stops; the demo has a checkbox for it under **Rendering**.
+4. **Can lower the resolution while the camera moves.** Off by default. With `motionPixelRatio: 1` (on `SplootViewer`, or `viewer.motionPixelRatio = 1`), high-DPI screens render the moving picture at 1 pixel per CSS pixel and sharpen once the camera stops; the demo has a checkbox for it under **Rendering**.
 
 Changes that would pop are smoothed instead:
 - **Draw order:** splats are depth-sorted exactly (32-bit keys, two radix passes in a worker), so overlapping strokes only swap when they really cross in depth. When a new order lands with the camera still, it fades in over about 250 ms. The same fade covers the sharpening after the camera stops.

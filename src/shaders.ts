@@ -62,23 +62,17 @@ uniform vec4 uPaint[9];   // opacity, opacity curve, colour from the Gaussians
 // The slot of the rule that picked this splat's brush (0 = none).
 int slot = 0;
 
-// Hidden-splat culling (see occludeVert): per occluder pixel, the
-// Gaussian render's opacity and the mean and spread of the depth it sits at.
+// The low-resolution Gaussian render (see occludeVert): per pixel, its
+// opacity and the mean and spread of the depth it sits at, and its colour.
 uniform highp sampler2D uDepth;
-// Last frame's smoothed visibility per splat (see seen, below), and the
-// weight of this frame's.
-uniform highp usampler2D uPrevSeen;
-uniform float uSeenK;
 uniform highp sampler2D uGauss;
 uniform vec2 uDepthSize;
 uniform int uOcclude;
-uniform int uHide;
 
 uniform int uCount;
 
 layout(location = 0) out uvec4 o0;
 layout(location = 1) out uvec4 o1;
-layout(location = 2) out uvec4 o2;
 
 uint hash(uint x) {
   x ^= x >> 16; x *= 0x7feb352du;
@@ -169,7 +163,6 @@ vec3 vary(vec3 rgb, vec3 hsv) {
 }
 
 void main() {
-  o2 = uvec4(floatBitsToUint(-1.0), 0u, 0u, 0u);
   uint i = uint(gl_FragCoord.y) * 1024u + uint(gl_FragCoord.x);
   if (i >= uint(uCount)) { cull(); return; }
   ivec2 tc = ivec2(int((i & 1023u) << 1), int(i >> 10));
@@ -234,14 +227,12 @@ void main() {
   vec2 major = vec2(b, l1 - a);
   major = dot(major, major) < 1e-10 ? (a >= d ? vec2(1.0, 0.0) : vec2(0.0, 1.0)) : normalize(major);
 
-  // Colour from the Gaussian render, and hidden splats. Overlapping
-  // transparent splats average into one even colour in the Gaussian render,
-  // but painted one by one as strokes, each shows its own colour, as
-  // blotches. So each stroke takes (its brush's sampleColor of) the colour the Gaussian
-  // render has where the splat shows: its centre and 1 sigma out along both
-  // axes, weighted by how much of the splat shows there. Splats the render
-  // mostly hides (inside objects, never seen, so their colour is arbitrary)
-  // take that colour fully, and those that show nowhere are dropped.
+  // Colour from the Gaussian render. Overlapping transparent splats average
+  // into one even colour in the Gaussian render, but painted one by one as
+  // strokes, each shows its own colour, as blotches. So each stroke takes
+  // (its brush's sampleColor of) the colour the Gaussian render has where the
+  // splat shows: its centre and 1 sigma out along both axes, weighted by how
+  // much of the splat shows there.
   if (uOcclude == 1) {
     vec2 k = 2.0 / uViewport;
     vec2 c = clip.xy / clip.w;
@@ -253,33 +244,13 @@ void main() {
     float v2 = 0.6 * visible(c - e1, z, g2);
     float v3 = 0.6 * visible(c + e2, z, g3);
     float v4 = 0.6 * visible(c - e2, z, g4);
-    float seen = (v0 + v1 + v2 + v3 + v4) / 3.4;
-    // How much the stroke shows when hiding hidden splats: all of it once
-    // a few percent of the splat shows.
-    float shown = smoothstep(0.01, 0.04, seen);
-    // Both smoothed over time. A few samples can't tell precisely how much
-    // of a big stroke shows through fine detail in front (sky through
-    // leaves), and as the camera turns, that detail slides past them:
-    // unsmoothed, whole strokes blink on and off from frame to frame.
-    // (Negative: no earlier value.)
-    vec2 prev = uintBitsToFloat(texelFetch(uPrevSeen, ivec2(gl_FragCoord.xy), 0).xy);
-    if (prev.x >= 0.0) {
-      seen = mix(prev.x, seen, uSeenK);
-      shown = mix(prev.y, shown, uSeenK);
-    }
-    o2 = uvec4(floatBitsToUint(seen), floatBitsToUint(shown), 0u, 0u);
-    if (uHide == 1) {
-      alpha *= shown;
-      if (alpha < 1.0 / 255.0) { cull(); return; }
-    }
     // Each sample counts by how much of the splat shows there, plus a floor,
     // so the colour never hinges on one sample flipping between seen and
     // hidden as the camera moves (strokes would flicker). Normalised by the
     // render's opacity there, so paper doesn't bleed in; where the render is
     // nearly empty, the splat keeps its own colour.
     vec4 g = (v0 + 0.25) * g0 + (v1 + 0.15) * g1 + (v2 + 0.15) * g2 + (v3 + 0.15) * g3 + (v4 + 0.15) * g4;
-    float take = uHide == 1 ? max(paint.z, 1.0 - smoothstep(0.15, 0.5, seen)) : paint.z;
-    col.rgb = mix(col.rgb, g.rgb / max(g.a, 1e-3), take * smoothstep(0.0, 0.05, g.a));
+    col.rgb = mix(col.rgb, g.rgb / max(g.a, 1e-3), paint.z * smoothstep(0.0, 0.05, g.a));
     if (alpha < 1.0 / 255.0) { cull(); return; }
   }
 

@@ -167,8 +167,8 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
     tex(slider('wash', 'Wash', 0, 1, 0.01, pct, 'Watercolour wash opacity')),
     tex(slider('rim', 'Rim', 0, 1, 0.01, pct, 'Darkness of the pigment pooled at a watercolour splotch\'s edge')),
     head('Texture'),
-    choice('pattern', 'Pattern', [['auto', 'Auto'], ['none', 'None'], ['dots', 'Dots'], ['squares', 'Squares'], ['lines', 'Lines']],
-      'A pattern over the stroke, like Photoshop\'s brush Texture. Auto: dots for the cut-out brushes (circle, square, cluster, blob), none for the others'),
+    choice('pattern', 'Pattern', [['none', 'None'], ['dots', 'Dots'], ['squares', 'Squares'], ['lines', 'Lines']],
+      'A pattern over the stroke, like Photoshop\'s brush Texture'),
     pat(choice('patternMode', 'Mode', [['halftone', 'Halftone'], ['and', 'AND'], ['subtract', 'Subtract'], ['multiply', 'Multiply']],
       'Halftone: solid wherever the stroke\'s opacity beats the pattern, so its marks grow with opacity. AND: only on the pattern\'s marks. Subtract: everywhere but on them. Multiply: the pattern fades the stroke')),
     pat(slider('patternScale', 'Scale', 0.05, 0.5, 0.01, pct, 'The pattern\'s pitch, of the stroke\'s width: bigger strokes get bigger marks. Strokes too small for a few cells use its average (in halftone, show whole or not at all)')),
@@ -199,7 +199,7 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
     if (t.angle || t.angleLock) bits.push(`${t.angle}°${t.angleLock ? ` ${pct(t.angleLock)} locked` : ''}`);
     if (t.tintAmount > 0) bits.push('tinted');
     if (t.texture) bits.push('textured');
-    if (t.pattern !== 'auto' && t.pattern !== 'none') bits.push(`${t.pattern} ${t.patternMode}`);
+    if (t.pattern !== 'none') bits.push(`${t.pattern} ${t.patternMode}`);
     const shown = new Set<keyof Tip>(['width', 'length', 'angle', 'angleLock', 'tint', 'tintAmount', 'texture', 'pattern', 'patternMode']);
     const other = (Object.keys(defaultTip) as (keyof Tip)[]).filter((k) => !shown.has(k) && t[k] !== defaultTip[k]).length;
     if (other) bits.push(`${other} more`);
