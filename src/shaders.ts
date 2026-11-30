@@ -105,6 +105,14 @@ float visible(vec2 ndc, float z, out vec4 colour) {
   return 1.0 - min(m.a, 1.0) * inFront;
 }
 
+// The Gaussian render's colour at an NDC point (normalised by its opacity).
+vec3 gaussColor(vec2 ndc) {
+  vec2 p = clamp((ndc * 0.5 + 0.5) * uDepthSize, vec2(0.0), uDepthSize - 1.0);
+  vec4 g = texelFetch(uGauss, ivec2(p), 0);
+  return g.rgb / max(g.a, 1e-3);
+}
+float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+
 // Thinning: a splat enlarged to a stroke much bigger than itself is kept
 // with probability ~ uThin⁻¹ × (its own area / the stroke's area). Instead of
 // a hard cut (strokes blinking in and out while zooming), a stroke fades in
@@ -281,6 +289,25 @@ void main() {
   vec3 rw = vec3(rnd(i, 0u), rnd(i, 1u), rnd(i, 2u)) * 2.0 - 1.0;
   vec2 rd = (T * rw).xy;
   rd = dot(rd, rd) > 1e-12 ? normalize(rd) : vec2(1.0, 0.0);
+  // Where the picture has an edge (a trunk against the ground, say), they
+  // follow it instead, like a painter's strokes along a form: the direction
+  // across the Gaussian render's brightness gradient at the splat's scale.
+  // A random direction would cross the edge and stick out past it.
+  if (uOcclude == 1) {
+    vec2 c = clip.xy / clip.w;
+    vec2 k = 2.0 / uViewport;
+    float gap = max(sqrt(l1), uViewport.x / uDepthSize.x);
+    vec2 sx = vec2(gap, 0.0) * k;
+    vec2 sy = vec2(0.0, gap) * k;
+    vec2 grad = vec2(luma(gaussColor(c + sx)) - luma(gaussColor(c - sx)),
+                     luma(gaussColor(c + sy)) - luma(gaussColor(c - sy)));
+    float edge = smoothstep(0.04, 0.15, length(grad));
+    if (edge > 0.0) {
+      vec2 along = normalize(vec2(-grad.y, grad.x));
+      if (dot(along, rd) < 0.0) along = -along;
+      rd = normalize(mix(rd, along, edge) + vec2(1e-5, 0.0));
+    }
+  }
   if (dot(rd, major) < 0.0) major = -major;
   float aniso = smoothstep(1.15, 1.8, sqrt(l1 / l2));
   vec2 dir = normalize(mix(rd, major, aniso));
@@ -326,6 +353,18 @@ void main() {
   float halfL = max(sAlong * uLength, halfW * uMinAspect);
   halfL = max(min(halfL, 0.5 * uMaxLength), halfW);
   if (style == 5) halfL = max(halfL * 1.12, halfW * 4.0);  // pencil lines overshoot a little
+
+  // A stroke much longer than its splat (round splats, minAspect) stops short
+  // of a colour change: if the Gaussian render differs at either end from the
+  // middle, the stroke shrinks back toward the splat's own length.
+  if (uOcclude == 1) {
+    vec2 c = clip.xy / clip.w;
+    vec2 tip = dir * halfL * (2.0 / uViewport);
+    vec3 mid = gaussColor(c);
+    float change = max(distance(gaussColor(c + tip), mid), distance(gaussColor(c - tip), mid));
+    float own = max(sAlong * uLength, halfW);
+    halfL = mix(halfL, min(halfL, own), smoothstep(0.1, 0.25, change));
+  }
 
   float natural = max(2.0 * sAcross * uThickness, 0.3) * max(2.0 * sAlong * uLength, 0.3);
   alpha *= thinFade(i, natural / (w * 2.0 * halfL));
