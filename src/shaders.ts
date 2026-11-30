@@ -77,8 +77,13 @@ float rnd(uint i, uint k) {
 void cull() { o0 = uvec4(0u); o1 = uvec4(0u); }
 
 // Thinning: a splat enlarged to a stroke much bigger than itself is kept
-// with probability ~ uThin⁻¹ × (its own area / the stroke's area).
-bool thinned(uint i, float ratio) { return uThin > 0.0 && rnd(i, 14u) * uThin > ratio; }
+// with probability ~ uThin⁻¹ × (its own area / the stroke's area). Instead of
+// a hard cut (strokes blinking in and out while zooming), a stroke fades in
+// over the first 50% past its own random threshold.
+float thinFade(uint i, float ratio) {
+  if (uThin <= 0.0) return 1.0;
+  return smoothstep(1.0, 1.5, ratio / max(rnd(i, 14u) * uThin, 1e-6));
+}
 
 uint pack8(vec4 c) {
   uvec4 b = uvec4(clamp(c, 0.0, 1.0) * 255.0 + 0.5);
@@ -87,6 +92,10 @@ uint pack8(vec4 c) {
 
 void emit(vec4 clip, vec2 alongPx, vec2 acrossPx, vec4 color, vec3 tint, int style, vec2 size, float bend) {
   vec2 k = 2.0 / uViewport;
+  // Off screen only if the whole quad is (with room for padding, bend and
+  // ragged edges), so big strokes don't pop in at the edges while panning.
+  vec2 ext = (abs(alongPx) * 1.6 + abs(acrossPx) * 3.5 + 4.0) * k;
+  if (any(greaterThan(abs(clip.xy / clip.w) - ext, vec2(1.0)))) { cull(); return; }
   o0 = uvec4(floatBitsToUint(clip.x / clip.w), floatBitsToUint(clip.y / clip.w),
              packHalf2x16(alongPx * k), packHalf2x16(acrossPx * k));
   o1 = uvec4(pack8(color), pack8(vec4(tint, 0.0)) | (uint(style) << 24),
@@ -115,13 +124,17 @@ void main() {
   vec3 p = uintBitsToFloat(t0.xyz);
   vec4 cam = uView * vec4(p, 1.0);
   vec4 clip = uProj * cam;
-  float lim = 1.3 * clip.w;
+  // Coarse cull on the centre; emit() culls on the stroke's full extent.
+  float lim = 3.0 * clip.w;
   if (clip.w <= 0.0 || clip.z < -clip.w || clip.z > clip.w ||
       clip.x < -lim || clip.x > lim || clip.y < -lim || clip.y > lim) { cull(); return; }
 
   vec4 col = vec4(float(t0.w & 0xffu), float((t0.w >> 8) & 0xffu),
                   float((t0.w >> 16) & 0xffu), float(t0.w >> 24)) / 255.0;
   float alpha = min(pow(col.a, uOpacityGamma) * uOpacity, 1.0);
+  // Dissolve strokes approaching the near plane instead of cutting them.
+  float near = uProj[3][2] / (uProj[2][2] - 1.0);
+  alpha *= smoothstep(near, near * 20.0, -cam.z);
   if (alpha < 1.0 / 255.0) { cull(); return; }
 
   // Project the 3D covariance to a 2D one in pixels (EWA splatting).
@@ -187,7 +200,8 @@ void main() {
     float natural = r1 * r2;
     r1 = max(r1, uMinWidth);
     r2 = max(r2, uMinWidth);
-    if (thinned(i, natural / (r1 * r2))) { cull(); return; }
+    alpha *= thinFade(i, natural / (r1 * r2));
+    if (alpha < 1.0 / 255.0) { cull(); return; }
     color.a = alpha;
     emit(clip, r1 * major, r2 * minor, color, tint, 4, vec2(2.0 * r1, 2.0 * r2), 0.0);
     return;
@@ -245,7 +259,8 @@ void main() {
   if (style == 5) halfL = max(halfL * 1.12, halfW * 4.0);  // pencil lines overshoot a little
 
   float natural = max(2.0 * sAcross * uThickness, 0.3) * max(2.0 * sAlong * uLength, 0.3);
-  if (thinned(i, natural / (w * 2.0 * halfL))) { cull(); return; }
+  alpha *= thinFade(i, natural / (w * 2.0 * halfL));
+  if (alpha < 1.0 / 255.0) { cull(); return; }
 
   // Bend is relative to the stroke length, expressed in half-widths.
   float bend = clamp(uBend * (rnd(i, 5u) * 2.0 - 1.0) * 0.25 * halfL / halfW, -2.5, 2.5);

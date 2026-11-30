@@ -333,8 +333,12 @@ export class SplootViewer {
   private needsSort(v: Float32Array) {
     const l = this.lastSortView;
     if (!l) return true;
-    if (v[2] * l[2] + v[6] * l[6] + v[10] * l[10] < 0.9995) return true;
-    return this.layered && Math.abs(v[14] - l[14]) > this.controls.distance * 0.02;
+    // Re-sort after ~0.5° of turning. The sort runs in a worker and only the
+    // latest request is queued, so while the camera moves it just keeps
+    // sorting back to back; small, frequent reorders flicker far less than
+    // occasional big ones.
+    if (v[2] * l[2] + v[6] * l[6] + v[10] * l[10] < 0.99996) return true;
+    return this.layered && Math.abs(v[14] - l[14]) > this.controls.distance * 0.005;
   }
 
   dispose() {
