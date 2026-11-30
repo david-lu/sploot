@@ -105,7 +105,7 @@ interface SplatData {
 | `softness` | Edge feather |
 | `hideOccluded` | Default true. Drops splats the Gaussian render hides (captures have many inside objects, in arbitrary colours, and their bigger strokes would poke out past the surface), and paints mostly hidden ones in the colour the render shows where they peek out |
 
-Presets (`brushPresets`): `mixed` (default: oil + dab + dry, watercolour for faint splats), `oil`, `splatter`, `classic` (procedural oil + watercolour + pencil), `watercolor`, `pencil` (lines for long splats, crosshatching for round ones, scratches between), `sketchbook`, `impressionist`, `ink`, `dryBrush`, `marker`, `hatching`.
+Presets (`brushPresets`): `mixed` (default: oil + dab + dry, watercolour for faint splats), `oil`, `splatter`, `classic` (procedural oil + watercolour + pencil), `watercolor`, `pencil` (lines for long splats, crosshatching for round ones, scratches between), `sketchbook`, `impressionist` (small pointillist dabs), `ink`, `dryBrush`, `marker`, `hatching`.
 
 ### Lower-level pieces
 

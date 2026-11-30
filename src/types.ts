@@ -301,8 +301,9 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
     bristles: 0.3,
     impasto: 0.2,
   },
-  /** Dabs and short strokes with lots of colour, size and angle jitter. */
-  impressionist: allTips({ width: 1.15, length: 0.9, sizeJitter: 0.7, angleJitter: 29, bend: 0.4, colorJitter: 0.8 }, {
+  /** Small, pointillist dabs in every direction, with lots of colour jitter; more of the tiny splats kept. */
+  impressionist: allTips({ width: 0.45, length: 0.5, sizeJitter: 0.4, angleJitter: 90, bend: 0.2, colorJitter: 0.85 }, {
+    thinning: 0.25,
     shape: 'dab',
     rules: [
       { brush: 'watercolor', when: [{ on: 'opacity', op: '<', value: 0.2 }] },
