@@ -12,11 +12,14 @@ export interface OrbitState {
 }
 
 /**
- * The camera, driven by pointer, wheel, pinch and (in fly mode) keys.
+ * The camera, driven by pointer, wheel, pinch and (flying or walking) keys.
  * - `'orbit'`: drag to turn around the target, right-drag or shift-drag to
  *   pan, wheel or pinch to zoom.
  * - `'fly'`: drag to look around from where the camera is; W A S D to move,
  *   Q and E to go down and up, shift to go faster; the wheel moves forward.
+ * - `'walk'`: like fly, but moving stays level (looking up or down doesn't
+ *   take you up or down); Q and E still change your height.
+ * Flying or walking, the arrow keys also work: ↑ ↓ to move, ← → to turn.
  */
 export class OrbitControls {
   target: Vec3 = [0, 0, 0];
@@ -29,7 +32,7 @@ export class OrbitControls {
   fov = (50 * Math.PI) / 180;
   near = 0.01;
   far = 1000;
-  mode: 'orbit' | 'fly' = 'orbit';
+  mode: 'orbit' | 'fly' | 'walk' = 'orbit';
   /** Radians per px dragged. */
   rotateSpeed = 0.006;
   /** Fly speed, in units of the orbit distance per second. */
@@ -175,7 +178,7 @@ export class OrbitControls {
       prev.x = e.clientX;
       prev.y = e.clientY;
       if (this.panMode) this.pan(dx, dy);
-      else if (this.mode === 'fly') {
+      else if (this.mode !== 'orbit') {
         // Look around from where the camera stands.
         this.turn(this.yaw - dx * this.rotateSpeed * 0.6, this.pitch + dy * this.rotateSpeed * 0.6);
         return;
@@ -197,30 +200,43 @@ export class OrbitControls {
     if (!this.enabled) return;
     e.preventDefault();
     const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
-    if (this.mode === 'fly') this.move([0, 0, Math.max(Math.min(-delta * 0.002, 0.5), -0.5) * this.distance]);
+    if (this.mode !== 'orbit') this.move([0, 0, Math.max(Math.min(-delta * 0.002, 0.5), -0.5) * this.distance]);
     else this.zoom(Math.exp(delta * 0.0015));
     this.onChange();
   };
 
-  /** Move eye and target together: right, up and forward on screen. */
+  /**
+   * Move eye and target together: right, up and forward on screen; walking,
+   * right and forward along the ground and up along the up axis.
+   */
   private move([r, u, f]: Vec3) {
     const v = this.view();
-    const right: Vec3 = [v[0], v[4], v[8]];
-    const upv: Vec3 = [v[1], v[5], v[9]];
-    const fwd: Vec3 = [-v[2], -v[6], -v[10]];
+    let right: Vec3 = [v[0], v[4], v[8]];
+    let upv: Vec3 = [v[1], v[5], v[9]];
+    let fwd: Vec3 = [-v[2], -v[6], -v[10]];
+    if (this.mode === 'walk') {
+      const { y } = this.frame();
+      // Level: the direction you face, flattened onto the ground.
+      const b = this.back(this.yaw, 0);
+      fwd = [-b[0], -b[1], -b[2]];
+      right = cross(fwd, y);
+      upv = y;
+    }
     for (let i = 0; i < 3; i++) this.target[i] += r * right[i] + u * upv[i] + f * fwd[i];
   }
 
-  private static FLY_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'ShiftLeft', 'ShiftRight']);
+  private static FLY_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'ShiftLeft', 'ShiftRight',
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
   private onKey = (e: KeyboardEvent) => {
     if (e.type === 'keyup') {
       this.keys.delete(e.code);
       return;
     }
-    if (this.mode !== 'fly' || !this.enabled || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (this.mode === 'orbit' || !this.enabled || e.metaKey || e.ctrlKey || e.altKey) return;
     const t = e.target as HTMLElement | null;
     if (t?.closest?.('input, select, textarea, [contenteditable]')) return;
     if (!OrbitControls.FLY_KEYS.has(e.code)) return;
+    if (e.code.startsWith('Arrow')) e.preventDefault();  // not scroll the page
     this.keys.add(e.code);
     if (!this.flyRaf) {
       this.flyLast = performance.now();
@@ -232,16 +248,20 @@ export class OrbitControls {
     const dir: Vec3 = [
       (k.has('KeyD') ? 1 : 0) - (k.has('KeyA') ? 1 : 0),
       (k.has('KeyE') ? 1 : 0) - (k.has('KeyQ') ? 1 : 0),
-      (k.has('KeyW') ? 1 : 0) - (k.has('KeyS') ? 1 : 0),
+      (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0) - (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0),
     ];
-    if (this.mode !== 'fly' || (!dir[0] && !dir[1] && !dir[2])) {
+    const spin = (k.has('ArrowLeft') ? 1 : 0) - (k.has('ArrowRight') ? 1 : 0);
+    if (this.mode === 'orbit' || (!dir[0] && !dir[1] && !dir[2] && !spin)) {
       this.flyRaf = 0;
       return;
     }
     const dt = Math.min(now - this.flyLast, 100) / 1000;
     this.flyLast = now;
-    const step = this.distance * this.moveSpeed * dt * (k.has('ShiftLeft') || k.has('ShiftRight') ? 3 : 1);
-    this.move([dir[0] * step, dir[1] * step, dir[2] * step]);
+    const fast = k.has('ShiftLeft') || k.has('ShiftRight') ? 3 : 1;
+    // Turn at about 90° a second (scaled with the turn speed).
+    if (spin) this.turn(this.yaw + spin * dt * 1.6 * fast * (this.rotateSpeed / 0.006), this.pitch);
+    const step = this.distance * this.moveSpeed * dt * fast;
+    if (dir[0] || dir[1] || dir[2]) this.move([dir[0] * step, dir[1] * step, dir[2] * step]);
     this.onChange();
     this.flyRaf = requestAnimationFrame(this.fly);
   };

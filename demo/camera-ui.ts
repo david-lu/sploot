@@ -39,18 +39,21 @@ export function buildCameraUI(viewer: SplootViewer, body: HTMLElement, el: El, r
 
   // --- Navigation.
   const modeTip = el('p', { className: 'tip' });
-  const modes = (['orbit', 'fly'] as const).map((m) => {
-    const b = el('button', { type: 'button', textContent: m === 'orbit' ? 'Orbit' : 'Fly' });
+  const MODES = ['orbit', 'fly', 'walk'] as const;
+  const modes = MODES.map((m) => {
+    const b = el('button', { type: 'button', textContent: m[0].toUpperCase() + m.slice(1) });
     b.setAttribute('role', 'radio');
     b.onclick = () => setMode(m);
     return b;
   });
-  const setMode = (m: 'orbit' | 'fly') => {
+  const setMode = (m: (typeof MODES)[number]) => {
     c.mode = m;
-    modes.forEach((b, i) => b.setAttribute('aria-checked', String((i === 0 ? 'orbit' : 'fly') === m)));
-    modeTip.textContent = m === 'orbit'
-      ? 'Drag to turn around the target · right-drag or shift-drag to pan · scroll or pinch to zoom.'
-      : 'Drag to look around · W A S D to move, Q E down and up, shift for faster · scroll to move forward.';
+    modes.forEach((b, i) => b.setAttribute('aria-checked', String(MODES[i] === m)));
+    modeTip.textContent = {
+      orbit: 'Drag to turn around the target · right-drag or shift-drag to pan · scroll or pinch to zoom.',
+      fly: 'Drag to look around · W A S D or arrows to move, ← → to turn · Q down, E up · shift for faster · scroll to move forward.',
+      walk: 'Like fly, but you stay level: looking up or down doesn\'t take you up or down. W A S D or arrows to move, ← → to turn · Q down, E up · shift for faster.',
+    }[m];
   };
   setMode(c.mode);
 
@@ -68,7 +71,7 @@ export function buildCameraUI(viewer: SplootViewer, body: HTMLElement, el: El, r
   };
   let rotateK = 1;
   const rotate = slider('Turn speed', 0.2, 3, 0.05, 1, () => rotateK, (v) => { rotateK = v; c.rotateSpeed = 0.006 * v; }, (v) => `${v.toFixed(2)}×`);
-  const move = slider('Fly speed', 0.05, 3, 0.05, 0.6, () => c.moveSpeed, (v) => (c.moveSpeed = v), (v) => v.toFixed(2), 'Distances per second, of the orbit distance');
+  const move = slider('Move speed', 0.05, 3, 0.05, 0.6, () => c.moveSpeed, (v) => (c.moveSpeed = v), (v) => v.toFixed(2), 'Distances per second, of the orbit distance');
 
   // --- Lens: focal length as a full-frame equivalent, kept as a log-scale slider.
   const lens = slider('Focal length', Math.log(10), Math.log(300), 0.005, Math.log(fovToMm((50 * Math.PI) / 180)),

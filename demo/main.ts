@@ -425,8 +425,8 @@ for (const b of modeButtons) b.onclick = () => setMode(b.dataset.mode as 'splat'
 setMode(viewer.mode);
 window.addEventListener('keydown', (e) => {
   const t = e.target as HTMLElement;
-  // (In fly mode S moves the camera back.)
-  if (e.key.toLowerCase() !== 's' || viewer.controls.mode === 'fly' || e.metaKey || e.ctrlKey || e.altKey || t.matches('input[type=text], input:not([type]), select, textarea')) return;
+  // (Flying or walking, S moves the camera back.)
+  if (e.key.toLowerCase() !== 's' || viewer.controls.mode !== 'orbit' || e.metaKey || e.ctrlKey || e.altKey || t.matches('input[type=text], input:not([type]), select, textarea')) return;
   setMode(viewer.mode === 'splat' ? 'sploot' : 'splat');
 });
 
