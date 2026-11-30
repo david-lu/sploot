@@ -33,11 +33,11 @@ export interface ViewerOptions {
   /** Colour grade for the finished picture, or a name from `gradePresets`. */
   grade?: ColorGradePatch | string;
   /**
-   * Resolution multiplier while the camera moves (default 1): on high-DPI
+   * Resolution multiplier while the camera moves, e.g. 1: on high-DPI
    * screens the moving picture renders at this many pixels per CSS pixel,
    * then sharpens once the camera stops. Large scenes are limited by how many
    * pixels the strokes cover, so this keeps them interactive.
-   * `null` turns it off (full resolution while moving too).
+   * `null` (default) keeps full resolution while moving too.
    */
   motionPixelRatio?: number | null;
 }
@@ -116,6 +116,8 @@ export class SplootViewer {
   private fading = false;
   private lastFrame = 0;
   private disposed = false;
+  /** A sort was requested and hasn't come back yet. */
+  private sorting = false;
 
   constructor(opts: ViewerOptions = {}) {
     this.ownsCanvas = !opts.canvas;
@@ -125,7 +127,7 @@ export class SplootViewer {
       (opts.container ?? document.body).appendChild(this.canvas);
     }
     this.pixelRatio = opts.pixelRatio;
-    this.motionPixelRatio = opts.motionPixelRatio === undefined ? 1 : opts.motionPixelRatio;
+    this.motionPixelRatio = opts.motionPixelRatio ?? null;
     this.brush = { ...defaultBrush };
     if (opts.brush) this.setBrush(opts.brush);
     this.mode = opts.mode ?? 'sploot';
@@ -138,6 +140,7 @@ export class SplootViewer {
     this.sorter = new DepthSorter();
     this.sorter.onSorted = (indices) => {
       if (this.disposed) return;
+      this.sorting = false;
       this.renderer.setOrder(indices);
       this.dirty = true;
       // A new order swaps overlapping strokes; with the camera still, fade it in.
@@ -330,12 +333,31 @@ export class SplootViewer {
     }
   }
 
+  /**
+   * Render the current view at full resolution and return it as an image
+   * data URL (`type` as for `canvas.toDataURL`), once the splats are sorted
+   * and the brush scans have loaded.
+   */
+  async snapshot(type = 'image/png'): Promise<string> {
+    await this.renderer.brushesReady;
+    for (let n = 0; n < 300 && (this.sorting || (this.data && !this.lastSortView)); n++) {
+      await new Promise((r) => requestAnimationFrame(r));
+    }
+    this.fading = false;
+    this.dirty = true;
+    this.draw(performance.now(), true);
+    return this.canvas.toDataURL(type);
+  }
+
   private frame = () => {
     if (this.disposed) return;
     this.raf = requestAnimationFrame(this.frame);
+    this.draw(performance.now(), false);
+  };
+
+  private draw(now: number, still: boolean) {
     // Moving: render at the reduced resolution; sharpen 150 ms after it stops.
-    const now = performance.now();
-    const moving = now - this.lastMove < 150;
+    const moving = !still && now - this.lastMove < 150;
     if (this.lowRes && !moving) {
       this.dirty = true;
       this.startFade();
@@ -361,6 +383,7 @@ export class SplootViewer {
     const view = this.controls.view();
     if (this.data && this.needsSort(view)) {
       this.lastSortView = view;
+      this.sorting = true;
       this.sorter.sort(view);
     }
     this.renderer.render({
@@ -375,7 +398,7 @@ export class SplootViewer {
       resolution,
       fade,
     });
-  };
+  }
 
   private cameraStill() {
     return performance.now() - this.lastMove > 40;

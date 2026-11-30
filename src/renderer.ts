@@ -1,6 +1,6 @@
 import { COV_SCALE, type PackedSplats } from './pack';
 import { gradeFrag, occludeFrag, occludeVert, paperFrag, paperVert, projectFrag, projectVert, strokeFrag, strokeVert } from './shaders';
-import type { BrushSettings } from './types';
+import type { BrushCondition, BrushRule, BrushSettings } from './types';
 import longUrl from './brushes/long.png?inline';
 import roundUrl from './brushes/round.png?inline';
 import layout from './brushes/layout.json';
@@ -96,6 +96,8 @@ export class StrokeRenderer {
   private brushTex: [WebGLTexture, WebGLTexture];
   /** Called when something loaded later (the brush scans) needs a redraw. */
   onChange?: () => void;
+  /** Resolves once the brush scans are uploaded (or failed to load). */
+  readonly brushesReady: Promise<void>;
   /** Offscreen scene target, `FrameParams.resolution` × the canvas size. */
   private low: Target | null = null;
   /** The last two presented frames (full size), for cross-fading. */
@@ -176,14 +178,16 @@ export class StrokeRenderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
 
     // Until the scans decode, strokes that use them are solid rectangles.
+    const loads: Promise<void>[] = [];
     this.brushTex = [longUrl, roundUrl].map((url) => {
       const t = gl.createTexture()!;
       gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
       gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.R8, 1, 1, 1, 0, gl.RED, gl.UNSIGNED_BYTE, new Uint8Array([255]));
       gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-      this.loadBrushes(t, url);
+      loads.push(this.loadBrushes(t, url));
       return t;
     }) as [WebGLTexture, WebGLTexture];
+    this.brushesReady = Promise.all(loads).then(() => {});
   }
 
   private async loadBrushes(t: WebGLTexture, url: string) {
@@ -520,13 +524,22 @@ export class StrokeRenderer {
     gl.uniform1f(u.uPosterize, Math.round(b.posterize ?? 0));
     gl.uniform1i(u.uShape, SHAPES[b.shape] ?? 0);
     const rules = (b.rules ?? []).filter((r) => r.brush in SHAPES).slice(0, 8);
-    const range = (lo: number | undefined, hi: number | undefined) => [lo ?? -1, hi ?? 1e9];
+    // All of a rule's conditions on one quantity narrow it to an open interval.
+    const range = (r: BrushRule, on: BrushCondition['on']) => {
+      let lo = -1, hi = 1e9;
+      for (const c of r.when ?? []) {
+        if (c.on !== on || !Number.isFinite(c.value)) continue;
+        if (c.op === '>') lo = Math.max(lo, c.value);
+        else hi = Math.min(hi, c.value);
+      }
+      return [lo, hi];
+    };
     gl.uniform1i(u.uRuleCount, rules.length);
     if (rules.length) {
       gl.uniform1iv(u.uRuleShape, rules.map((r) => SHAPES[r.brush]));
-      gl.uniform2fv(u.uRuleRatio, rules.flatMap((r) => range(r.minRatio, r.maxRatio)));
-      gl.uniform2fv(u.uRuleOpacity, rules.flatMap((r) => range(r.minOpacity, r.maxOpacity)));
-      gl.uniform2fv(u.uRuleRank, rules.flatMap((r) => range(r.minRank, r.maxRank)));
+      gl.uniform2fv(u.uRuleRatio, rules.flatMap((r) => range(r, 'ratio')));
+      gl.uniform2fv(u.uRuleOpacity, rules.flatMap((r) => range(r, 'opacity')));
+      gl.uniform2fv(u.uRuleRank, rules.flatMap((r) => range(r, 'rank')));
     }
     gl.uniform1f(u.uBrightness, b.brightness ?? 1);
     gl.uniform1f(u.uPencilWidth, Math.max(b.pencilWidth, 0.3) * s);

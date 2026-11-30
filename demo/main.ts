@@ -1,11 +1,13 @@
 import {
   SplootViewer,
   brushPresets,
+  type BrushCondition,
   type BrushRule,
   type BrushSettings,
   type BrushShape,
   type Vec3,
 } from '../src';
+import { brushPicker, renderPreviews } from './brush-picker';
 import { buildGradeUI } from './grade-ui';
 
 const stage = document.getElementById('stage')!;
@@ -27,19 +29,21 @@ function status(s: string) {
 
 // Public captures. The train yard is from the antimatter15/splat sample set; all are Y-down.
 const HF = 'https://huggingface.co/cakewalk/splat-data/resolve/main/';
-const scenes: { id: string; label: string; url: string; camera?: Parameters<SplootViewer['controls']['set']>[0] }[] = [
+const scenes: { id: string; label: string; url: string; camera?: Parameters<SplootViewer['controls']['set']>[0]; fov?: number }[] = [
   { id: 'train', label: 'Train yard · 33 MB', url: HF + 'train.splat', camera: { target: [0, 0, 0], distance: 5, yaw: 0.7, pitch: 0.05 } },
   // "[SeoulForest] Ginkgo Tree" by Hyungbok Lee, on SuperSplat (superspl.at/scene/3c4333c9).
   // Streamed SOG; one 1.25M-splat level of detail is loaded.
   { id: 'ginkgo', label: 'Ginkgo tree (SuperSplat) · 21 MB', url: 'https://d28zzqy0iyovbz.cloudfront.net/3c4333c9/v1/lod-meta.json' },
   // "Vals 4/5, Graubünden, Switzerland" on SuperSplat (superspl.at/scene/99235139).
-  // Streamed SOG; the 1.5M-splat level of detail is loaded. The camera is the
-  // scene's own start view, pulled back for the narrower field of view.
+  // Streamed SOG; the 1.5M-splat level of detail is loaded. The camera is
+  // where SuperSplat's own viewer starts (its camera animation's first key;
+  // SuperSplat shows the data turned 180° about z, so x and y flip here).
   {
     id: 'vals',
     label: 'Vals, Switzerland (SuperSplat)',
     url: 'https://d28zzqy0iyovbz.cloudfront.net/99235139/v1/lod-meta.json',
-    camera: { target: [17.224, 1.443, -3.827], distance: 11, yaw: 1.7069, pitch: 0.2269 },
+    camera: { target: [-6.131, -3.756, -14.344], distance: 9, yaw: 1.1792, pitch: -0.0498 },
+    fov: 75,
   },
 ];
 
@@ -114,6 +118,7 @@ async function recleanup() {
 function showScene(id: string) {
   const sc = scenes.find((x) => x.id === id) ?? scenes[0];
   flip.checked = true;
+  viewer.controls.fov = ((sc.fov ?? 50) * Math.PI) / 180;
   load(sc.url, sc.camera, sc.label.split(' · ')[0]);
 }
 
@@ -181,7 +186,7 @@ const groups: { title: string; sliders: Slider[] }[] = [
 
 const inputs = new Map<string, { input: HTMLInputElement; out?: HTMLOutputElement }>();
 let presetSelect!: HTMLSelectElement;
-let shapeSelect!: HTMLSelectElement;
+let setOtherwise = (_: BrushShape) => {};
 let rulesEl!: HTMLDivElement;
 let sizesInput!: HTMLInputElement;
 let hideInput!: HTMLInputElement;
@@ -228,13 +233,8 @@ function build() {
     viewer.setBrush(presetSelect.value);
     sync();
   };
-  const shapes = ['oil', 'sweep', 'dry', 'dab', 'splatter', 'flat', 'round', 'comet', 'watercolor', 'pencil', 'splat'];
-  const shapeOptions = (sel: HTMLSelectElement) => {
-    for (const s of shapes) sel.append(el('option', { value: s, textContent: s }));
-  };
-  shapeSelect = el('select');
-  shapeOptions(shapeSelect);
-  shapeSelect.onchange = () => viewer.setBrush({ shape: shapeSelect.value as BrushSettings['shape'] });
+  const otherwise = brushPicker(viewer.brush.shape, (shape) => viewer.setBrush({ shape }));
+  setOtherwise = otherwise.set;
   rulesEl = el('div', { className: 'rules' });
   renderRules = () => {
     const rules = viewer.brush.rules;
@@ -242,30 +242,49 @@ function build() {
       viewer.setBrush({ rules: next });
       renderRules();
     };
+    const setRule = (k: number, r: BrushRule) => set(rules.map((x, j) => (j === k ? r : x)));
     rulesEl.replaceChildren(
       ...rules.map((r, k) => {
-        const sel = el('select');
-        shapeOptions(sel);
-        sel.value = r.brush;
-        sel.onchange = () => set(rules.map((x, j) => (j === k ? { ...x, brush: sel.value as BrushShape } : x)));
-        const cond = el('input', { type: 'text', value: formatRule(r), placeholder: 'every splat', title: RULE_HELP });
-        cond.onchange = () => {
-          const parsed = parseRule(cond.value);
-          cond.classList.toggle('bad', !parsed);
-          if (parsed) set(rules.map((x, j) => (j === k ? { brush: x.brush, ...parsed } : x)));
-        };
+        const when = r.when ?? [];
+        const picker = brushPicker(r.brush, (brush) => setRule(k, { ...r, brush }));
         const up = el('button', { className: 'small-button', textContent: '↑', title: 'Check this rule earlier', disabled: k === 0 });
         up.onclick = () => set(rules.map((x, j) => (j === k - 1 ? rules[k] : j === k ? rules[k - 1] : x)));
         const del = el('button', { className: 'small-button', textContent: '×', title: 'Remove this rule' });
         del.onclick = () => set(rules.filter((_, j) => j !== k));
-        return el('div', { className: 'rule' }, sel, cond, up, del);
+        const conds = when.map((c, ci) => {
+          const change = (next: BrushCondition | null) =>
+            setRule(k, { ...r, when: next ? when.map((x, j) => (j === ci ? next : x)) : when.filter((_, j) => j !== ci) });
+          const on = el('select', { title: CONDITION_HELP });
+          for (const o of ['ratio', 'opacity', 'rank']) on.append(el('option', { value: o, textContent: o }));
+          on.value = c.on;
+          on.onchange = () => change({ ...c, on: on.value as BrushCondition['on'] });
+          const op = el('select');
+          for (const o of ['>', '<']) op.append(el('option', { value: o, textContent: o }));
+          op.value = c.op;
+          op.onchange = () => change({ ...c, op: op.value as BrushCondition['op'] });
+          const value = el('input', { type: 'text', value: String(+c.value.toFixed(3)), title: 'A number; a ratio can also be written 5:2' });
+          value.onchange = () => {
+            const v = parseValue(value.value);
+            value.classList.toggle('bad', v === null);
+            if (v !== null) change({ ...c, value: v });
+          };
+          const x = el('button', { className: 'small-button', textContent: '×', title: 'Remove this condition' });
+          x.onclick = () => change(null);
+          return el('div', { className: 'cond' }, on, op, value, x);
+        });
+        const addCond = el('button', { className: 'small-button', textContent: when.length ? '+ and' : '+ condition' });
+        addCond.onclick = () => setRule(k, { ...r, when: [...when, { on: 'ratio', op: '>', value: 10 }] });
+        return el('div', { className: 'rule' },
+          el('div', { className: 'rule-head' }, el('span', { className: 'rule-n', textContent: `${k + 1}` }), picker.el, up, del),
+          ...(when.length ? conds : [el('div', { className: 'cond-none', textContent: 'every splat' })]),
+          el('div', { className: 'inline' }, addCond));
       }),
     );
     add.disabled = rules.length >= 8;
   };
   const add = el('button', { className: 'small-button', textContent: '+ Add rule' });
   add.onclick = () => {
-    viewer.setBrush({ rules: [...viewer.brush.rules, { brush: 'pencil', minRatio: 10 }] });
+    viewer.setBrush({ rules: [...viewer.brush.rules, { brush: 'pencil', when: [{ on: 'ratio', op: '>', value: 10 }] }] });
     renderRules();
   };
   sizesInput = el('input', { type: 'text', placeholder: 'continuous, e.g. 2, 6, 18' });
@@ -275,10 +294,11 @@ function build() {
   };
   style.append(
     el('div', { className: 'row wide' }, el('label', { textContent: 'Preset' }), presetSelect),
-    el('div', { className: 'rules-head', title: RULE_HELP }, 'Rules: the first that matches picks the brush'),
+    el('div', { className: 'rules-head', title: CONDITION_HELP }, 'Rules: the first that matches picks the brush'),
     rulesEl,
     el('div', { className: 'inline spread' }, add),
-    el('div', { className: 'row wide' }, el('label', { textContent: 'Otherwise', title: 'Brush for splats no rule matches' }), shapeSelect),
+    el('div', { className: 'rules-head', title: 'Brush for splats no rule matches' }, 'Otherwise'),
+    otherwise.el,
     el('div', { className: 'row wide' }, el('label', { textContent: 'Brush set px', title: 'Snap every stroke to one of these widths' }), sizesInput),
   );
 
@@ -354,34 +374,16 @@ function build() {
   section('Stats', false, false).append(statsEl);
 }
 
-// Brush rule conditions as text: "ratio > 10:1, opacity > 0.5", "rank < 0.3".
-const RULE_HELP =
-  'Conditions, all of which must hold: ratio (3D elongation, longest / middle axis, e.g. 10 or 10:1), ' +
-  'opacity (0-1), rank (elongation rank in the scene, 0-1), each with > or <, separated by commas or "and". ' +
-  'Empty = every splat.';
-const RULE_KEYS = { ratio: ['minRatio', 'maxRatio'], opacity: ['minOpacity', 'maxOpacity'], rank: ['minRank', 'maxRank'] } as const;
+const CONDITION_HELP =
+  'ratio: 3D elongation, longest / middle axis (10 = a 10:1 needle). opacity: 0-1. ' +
+  'rank: elongation rank in the scene, 0-1 (0.7 = longer than 70% of its splats). A rule applies when all its conditions hold.';
 let renderRules = () => {};
 
-function parseRule(text: string): Omit<BrushRule, 'brush'> | null {
-  const out: Omit<BrushRule, 'brush'> = {};
-  for (const part of text.split(/,|&+|\band\b/i).map((s) => s.trim()).filter(Boolean)) {
-    const m = /^(ratio|opacity|rank)\s*([<>])=?\s*([\d.]+)(?:\s*:\s*([\d.]+))?$/i.exec(part);
-    if (!m) return null;
-    const value = Number(m[3]) / (m[4] ? Number(m[4]) : 1);
-    if (!Number.isFinite(value)) return null;
-    const [lo, hi] = RULE_KEYS[m[1].toLowerCase() as keyof typeof RULE_KEYS];
-    out[m[2] === '>' ? lo : hi] = value;
-  }
-  return out;
-}
-
-function formatRule(r: BrushRule): string {
-  const parts: string[] = [];
-  for (const [name, [lo, hi]] of Object.entries(RULE_KEYS)) {
-    if (r[lo] !== undefined) parts.push(`${name} > ${+r[lo]!.toFixed(3)}`);
-    if (r[hi] !== undefined) parts.push(`${name} < ${+r[hi]!.toFixed(3)}`);
-  }
-  return parts.join(', ');
+function parseValue(text: string): number | null {
+  const m = /^\s*([\d.]+)\s*(?::\s*([\d.]+))?\s*$/.exec(text);
+  if (!m) return null;
+  const v = Number(m[1]) / (m[2] ? Number(m[2]) : 1);
+  return Number.isFinite(v) ? v : null;
 }
 
 const fmt = (n: number) => (Math.abs(n) >= 100 ? n.toFixed(0) : Math.abs(n) >= 10 ? n.toFixed(1) : n.toFixed(2));
@@ -393,7 +395,7 @@ function sync() {
     input.value = String(v);
     if (out) out.textContent = fmt(v);
   }
-  shapeSelect.value = b.shape;
+  setOtherwise(b.shape);
   renderRules();
   sizesInput.value = b.brushSizes.join(', ');
   hideInput.checked = b.hideOccluded;
@@ -401,6 +403,7 @@ function sync() {
 }
 
 build();
+renderPreviews();
 presetSelect.value = params.get('preset') ?? 'mixed';
 sync();
 

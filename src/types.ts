@@ -37,25 +37,27 @@ export type BrushShape =
 
 /**
  * One entry of `BrushSettings.rules`: a brush, and the splats it is for.
- * Every condition given must hold (strictly: `min… < value < max…`);
- * conditions left out always hold. They are all fixed per splat, so a
- * splat's brush never changes as the camera moves.
+ * What the conditions test is fixed per splat, so a splat's brush never
+ * changes as the camera moves.
  */
 export interface BrushRule {
   brush: BrushShape;
-  /** 3D elongation, longest / middle axis (1 = round; 10 = a 10:1 needle). */
-  minRatio?: number;
-  maxRatio?: number;
-  /** Splat opacity, 0-1. */
-  minOpacity?: number;
-  maxOpacity?: number;
-  /**
-   * Elongation as a 0-1 rank within the scene (0.7 = longer than 70% of the
-   * scene's splats). Captures differ a lot in how elongated their splats are,
-   * so this picks the same share of any scene.
-   */
-  minRank?: number;
-  maxRank?: number;
+  /** Conditions, all of which must hold; none = every splat. */
+  when?: BrushCondition[];
+}
+
+/**
+ * One test of a splat, strictly `value op threshold`. What it tests:
+ * - `ratio`: 3D elongation, longest / middle axis (1 = round; 10 = a 10:1 needle).
+ * - `opacity`: the splat's opacity, 0-1.
+ * - `rank`: elongation as a 0-1 rank within the scene (0.7 = longer than 70%
+ *   of the scene's splats). Captures differ a lot in how elongated their
+ *   splats are, so this picks the same share of any scene.
+ */
+export interface BrushCondition {
+  on: 'ratio' | 'opacity' | 'rank';
+  op: '>' | '<';
+  value: number;
 }
 
 /**
@@ -170,9 +172,9 @@ export interface BrushSettings {
 export const defaultBrush: BrushSettings = {
   shape: 'oil',
   rules: [
-    { brush: 'watercolor', maxOpacity: 0.25 },
-    { brush: 'dry', minRank: 0.7 },
-    { brush: 'dab', maxRank: 0.3 },
+    { brush: 'watercolor', when: [{ on: 'opacity', op: '<', value: 0.25 }] },
+    { brush: 'dry', when: [{ on: 'rank', op: '>', value: 0.7 }] },
+    { brush: 'dab', when: [{ on: 'rank', op: '<', value: 0.3 }] },
   ],
   thickness: 1,
   brushSizes: [],
@@ -220,8 +222,8 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
   classic: {
     shape: 'flat',
     rules: [
-      { brush: 'pencil', minRank: 0.7 },
-      { brush: 'watercolor', maxRank: 0.3 },
+      { brush: 'pencil', when: [{ on: 'rank', op: '>', value: 0.7 }] },
+      { brush: 'watercolor', when: [{ on: 'rank', op: '<', value: 0.3 }] },
     ],
   },
   watercolor: {
@@ -249,8 +251,8 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
   sketchbook: {
     shape: 'round',
     rules: [
-      { brush: 'watercolor', maxRank: 0.5 },
-      { brush: 'pencil', minRank: 0.5 },
+      { brush: 'watercolor', when: [{ on: 'rank', op: '<', value: 0.5 }] },
+      { brush: 'pencil', when: [{ on: 'rank', op: '>', value: 0.5 }] },
     ],
     wash: 0.45,
     pencilColor: 0.25,
@@ -261,8 +263,8 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
   impressionist: {
     shape: 'dab',
     rules: [
-      { brush: 'watercolor', maxOpacity: 0.2 },
-      { brush: 'oil', minRank: 0.6 },
+      { brush: 'watercolor', when: [{ on: 'opacity', op: '<', value: 0.2 }] },
+      { brush: 'oil', when: [{ on: 'rank', op: '>', value: 0.6 }] },
     ],
     thickness: 1.15,
     thicknessJitter: 0.7,

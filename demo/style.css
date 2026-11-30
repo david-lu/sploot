@@ -112,8 +112,25 @@ canvas.curve { touch-action: none; cursor: crosshair; border-radius: 6px; }
 .body > .tip { margin: 6px 0 0; }
 
 /* Brush rules */
-.rules-head { color: var(--ink-2); font-size: 12px; margin: 8px 0 2px; }
-.rule { display: grid; grid-template-columns: 82px 1fr auto auto; gap: 4px; align-items: center; margin: 3px 0; }
-.rule .small-button { padding: 3px 6px; }
-.rule .small-button:disabled { opacity: 0.35; cursor: default; }
+.rules-head { color: var(--ink-2); font-size: 12px; margin: 8px 0 3px; }
+.rule { border: 1px solid #0001; border-radius: 8px; padding: 5px; margin: 4px 0; background: #fffa; }
+.rule-head { display: grid; grid-template-columns: auto 1fr auto auto; gap: 4px; align-items: start; }
+.rule-n { color: #6b6156; font-size: 11px; padding-top: 6px; min-width: 10px; }
+.cond { display: grid; grid-template-columns: 1fr 44px 52px auto; gap: 4px; align-items: center; margin: 4px 0 0 14px; }
+.cond-none { color: #6b6156; font-size: 12px; margin: 4px 0 0 14px; }
+.rule .inline { margin: 4px 0 0 14px; }
+.rule .small-button, .cond .small-button { padding: 3px 6px; }
+.small-button:disabled { opacity: 0.35; cursor: default; }
 input.bad { border-color: #c0392b; background: #fff3f1; }
+
+/* Brush picker: previews rendered by the real renderer */
+.brush-picker { min-width: 0; }
+.brush-pick { display: flex; align-items: center; gap: 6px; width: 100%; padding: 2px 6px 2px 2px; border: 1px solid #0002; border-radius: 6px; background: #fff; cursor: pointer; text-align: left; }
+.brush-pick:hover { background: #f6f1e8; }
+.brush-pick img { width: 70px; height: 28px; border-radius: 4px; object-fit: cover; background: #f3ede2; }
+.brush-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-top: 4px; }
+.brush-grid[hidden] { display: none; }
+.brush-tile { display: grid; gap: 1px; padding: 3px; border: 1px solid #0001; border-radius: 6px; background: #fff; cursor: pointer; font-size: 11px; color: var(--ink-2); }
+.brush-tile:hover { border-color: #0003; }
+.brush-tile.on { border-color: #8a5a2b; box-shadow: 0 0 0 1px #8a5a2b; }
+.brush-tile img { width: 100%; aspect-ratio: 160 / 64; border-radius: 4px; background: #f3ede2; }

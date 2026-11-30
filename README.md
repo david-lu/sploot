@@ -52,9 +52,13 @@ viewer.setBrush({ brushSizes: [2, 6, 18], thicknessJitter: 0.5 });
 viewer.setBrush({                                   // first matching rule picks the brush
   shape: 'oil',                                     // ...for splats no rule matches
   rules: [
-    { brush: 'pencil', minRatio: 10 },              // longer than 10:1
-    { brush: 'sweep', minRatio: 2.5, minOpacity: 0.5 },
-    { brush: 'watercolor', maxOpacity: 0.25 },
+    { brush: 'pencil', when: [{ on: 'ratio', op: '>', value: 10 }] },  // longer than 10:1
+    { brush: 'sweep', when: [
+      { on: 'ratio', op: '>', value: 2.5 },
+      { on: 'ratio', op: '<', value: 10 },
+      { on: 'opacity', op: '>', value: 0.5 },
+    ] },
+    { brush: 'watercolor', when: [{ on: 'opacity', op: '<', value: 0.25 }] },
   ],
 });
 viewer.setBrush('hatching');                        // switch preset
@@ -80,7 +84,7 @@ interface SplatData {
 | Setting | Meaning |
 | --- | --- |
 | `shape` | Main brush. Scanned: `'oil'` (loaded flat brush), `'sweep'` (curved, tapering), `'dry'` (streaky dry brush), `'dab'` (round blot), `'splatter'` (ink splat); each is the scan stretched over the splat's 2σ ellipse (× `thickness` across, × `length` along). Procedural: `'flat'`, `'round'` (tapers at both ends), `'comet'` (blunt head, thin tail), `'watercolor'`, `'pencil'`. Or `'splat'` (plain Gaussians, for comparison) |
-| `rules` | Brush rules, checked first to last; the first whose conditions all hold gives the splat its brush, and `shape` is the brush for the rest. Each is `{ brush, minRatio?, maxRatio?, minOpacity?, maxOpacity?, minRank?, maxRank? }`: ratio is the splat's 3D elongation (longest / middle axis), rank that elongation's 0-1 rank in the scene, opacity the splat's. Up to 8 |
+| `rules` | Brush rules, checked first to last; the first whose conditions all hold gives the splat its brush, and `shape` is the brush for the rest. Each is `{ brush, when: [{ on, op, value }, …] }`, any number of conditions, all of which must hold; `on` is `'ratio'` (the splat's 3D elongation, longest / middle axis), `'rank'` (that elongation's 0-1 rank in the scene) or `'opacity'`, `op` is `'>'` or `'<'`. Up to 8 rules. The demo's editor shows each brush rendered |
 | `wash` / `rim` | Watercolour wash opacity; darkness of the pigment pooled at the edge (*texture*) |
 | `pencilWidth` / `pencilColor` | Pencil line width (CSS px, *texture*); 0 = graphite grey, 1 = coloured pencil |
 | `thickness` | Multiplier on the splat's projected width |
@@ -179,7 +183,7 @@ Large captures (millions of splats) are limited by the GPU. The renderer:
 2. **Skips noise where it can't show.** It discards a quad's padding before any noise is computed, skips bristle and tint noise on strokes a few pixels wide, and reads its value noise from a small texture.
 3. **Thins tiny splats** (`thinning`, see the brush settings above). Most splats in a large scene are smaller than the smallest stroke, and drawing each one as a full stroke is most of the cost.
 4. **Skips hidden splats.** A low-resolution Gaussian pass records, per pixel, the render's colour and the mean and spread of the depth its opacity comes from. Splats that show nowhere get no stroke (see `hideOccluded`); the same pass supplies the colours for `sampleColor`.
-5. **Lowers the resolution while the camera moves.** On high-DPI screens the moving picture renders at `motionPixelRatio` (default 1) pixels per CSS pixel and sharpens once the camera stops. Pass `motionPixelRatio: null` to `SplootViewer` (or set `viewer.motionPixelRatio = null`) to turn this off; the demo has a checkbox for it under **Rendering**.
+5. **Can lower the resolution while the camera moves.** Off by default. With `motionPixelRatio: 1` (on `SplootViewer`, or `viewer.motionPixelRatio = 1`), high-DPI screens render the moving picture at 1 pixel per CSS pixel and sharpen once the camera stops; the demo has a checkbox for it under **Rendering**.
 
 Changes that would pop are smoothed instead:
 - **Draw order:** splats are depth-sorted exactly (32-bit keys, two radix passes in a worker), so overlapping strokes only swap when they really cross in depth. When a new order lands with the camera still, it fades in over about 250 ms. The same fade covers the sharpening after the camera stops.
