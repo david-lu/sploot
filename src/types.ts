@@ -28,12 +28,18 @@ export interface SplatData {
  * `splatter` (ink splats). Each is the scan stretched over the splat.
  *
  * Procedural: `flat`, `round`, `comet`: oil-style strokes. `watercolor`: transparent
- * splotches with pooled edges. `pencil`: sketchy graphite lines.
+ * splotches with pooled edges.
+ *
+ * Pencils, scanned graphite marks in grey (or the splat's colour, `pencilColor`):
+ * `pencil`, a single line along the splat, at most `pencilWidth` thick (for long
+ * ones); `scratch`, a bundle of strokes over it (in between); `crosshatch`, a
+ * bundle laid at `hatchAngle` and, where the colour is dark, another across it
+ * (round ones).
  * `splat`: the plain Gaussians, for comparing against the painted look.
  */
 export type BrushShape =
   | 'oil' | 'sweep' | 'dry' | 'dab' | 'splatter'
-  | 'flat' | 'round' | 'comet' | 'watercolor' | 'pencil' | 'splat';
+  | 'flat' | 'round' | 'comet' | 'watercolor' | 'pencil' | 'crosshatch' | 'scratch' | 'splat';
 
 /**
  * One entry of `BrushSettings.rules`: a brush, and the splats it is for.
@@ -122,7 +128,7 @@ export interface BrushSettings {
   angleJitter: number;
   /** 0 = follow splat orientation, 1 = all strokes at `hatchAngle`. */
   hatch: number;
-  /** Screen-space hatch direction, radians. */
+  /** Screen-space hatch direction, radians (also the `crosshatch` brush's). */
   hatchAngle: number;
   /** How much strokes curve, 0-1. */
   bend: number;
@@ -236,16 +242,17 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
     colorJitter: 0.4,
     saturation: 1.2,
   },
+  /** A pencil sketch: lines for long splats, crosshatching for round ones, scribbles in between. */
   pencil: {
-    ...single,
-    shape: 'pencil',
-    thickness: 0.8,
-    minAspect: 5,
-    length: 1.3,
+    shape: 'scratch',
+    rules: [
+      { brush: 'pencil', when: [{ on: 'rank', op: '>', value: 0.65 }] },
+      { brush: 'crosshatch', when: [{ on: 'rank', op: '<', value: 0.35 }] },
+    ],
+    length: 1.1,
     angleJitter: 0.1,
     pencilColor: 0.15,
-    opacity: 0.7,
-    opacityGamma: 0.8,
+    opacityGamma: 0.6,
     colorJitter: 0,
   },
   sketchbook: {

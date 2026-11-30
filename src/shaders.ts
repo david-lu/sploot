@@ -10,7 +10,9 @@
  * 3D: round splats can become watercolour splotches and needle-like ones
  * pencil lines, with the main brush in between.
  *
- * Style ids: 0 flat, 1 round, 2 comet, 3 plain Gaussian, 4 watercolour, 5 pencil.
+ * Style ids: 0 flat, 1 round, 2 comet, 3 plain Gaussian, 4 watercolour, 5 pencil
+ * line, 6-10 scanned (oil, sweep, dry, dab, splatter), 11 crosshatch, 12 scratch
+ * (5, 11 and 12 paint scanned pencil marks).
  */
 
 /**
@@ -361,12 +363,29 @@ void main() {
 
   float sizeJitter = exp2(uThicknessJitter * (rnd(i, 4u) * 2.0 - 1.0));
 
-  if (style >= 6) {
-    // Scanned brushes: the scan stretched straight over the splat's 2 sigma
-    // ellipse. Strokes past the size limits shrink (keeping their shape) and
-    // fade; ones below the minimum width grow to it and fade by as much.
+  if (style >= 5) {
+    // Scanned brushes and pencils: the scan stretched straight over the
+    // splat's 2 sigma ellipse. Strokes past the size limits shrink (keeping
+    // their shape) and fade; ones below the minimum width grow to it and fade
+    // by as much.
+    vec2 sd = dir;
     float hw = sAcross * uThickness * sizeJitter;
     float hl = sAlong * uLength;
+    if (style == 5) {
+      // A pencil line: the scanned line kept at most as thick as the scan has
+      // it (the layer is 4:1) and as uPencilWidth (its graphite takes about
+      // 0.4 of the layer's height), a little longer than the splat.
+      hl *= 1.1;
+      hw = min(hw, min(0.25 * hl, 2.5 * uPencilWidth * sizeJitter));
+    } else if (style == 11 && aniso < 0.5) {
+      // Crosshatch on a round splat: laid along hatchAngle, the same way
+      // across the picture, over the whole ellipse. (Long ones keep their
+      // own direction, or they'd become big squares.)
+      sd = hatchDir;
+      vec2 sp = vec2(-sd.y, sd.x);
+      hl = 2.0 * sqrt(max(dot(sd, S * sd), 0.0)) * uLength;
+      hw = 2.0 * sqrt(max(dot(sp, S * sp), 0.0)) * uThickness * sizeJitter;
+    }
     float over = max(2.0 * hw / uMaxWidth, 2.0 * hl / uMaxLength);
     if (over > 1.0) { alpha /= over * over; hw /= over; hl /= over; }
     float natural = max(hw * hl, 0.01);
@@ -374,9 +393,9 @@ void main() {
     hl = max(hl, 0.5 * uMinWidth);
     alpha *= thinFade(i, natural / (hw * hl));
     if (alpha < 1.0 / 255.0) { cull(); return; }
-    float bend = style <= 8 ? clamp(uBend * (rnd(i, 5u) * 2.0 - 1.0) * 0.25 * hl / hw, -1.0, 1.0) : 0.0;
+    float bend = style <= 8 || style == 12 ? clamp(uBend * (rnd(i, 5u) * 2.0 - 1.0) * 0.25 * hl / hw, -1.0, 1.0) : 0.0;
     color.a = alpha;
-    emit(clip, hl * dir, hw * perp, color, tint, style, vec2(2.0 * hl, 2.0 * hw), bend);
+    emit(clip, hl * sd, hw * vec2(-sd.y, sd.x), color, tint, style, vec2(2.0 * hl, 2.0 * hw), bend);
     return;
   }
 
@@ -393,8 +412,6 @@ void main() {
     w = best;
   }
   w = clamp(w, uMinWidth, uMaxWidth);
-  // Textured pencil: a few graphite lines across, ~3 line widths apart at most.
-  if (style == 5 && uTexture == 1) w = clamp(w, uPencilWidth, uPencilWidth * 7.0);
 
   // Splats far larger on screen than the biggest allowed stroke (typically
   // faint floaters right in front of the camera) fade out instead of
@@ -406,7 +423,6 @@ void main() {
   float halfW = 0.5 * w;
   float halfL = max(sAlong * uLength, halfW * uMinAspect);
   halfL = max(min(halfL, 0.5 * uMaxLength), halfW);
-  if (style == 5) halfL = max(halfL * 1.12, halfW * 4.0);  // pencil lines overshoot a little
 
   // A stroke much longer than its splat (round splats, minAspect) stops short
   // of a colour change: if the Gaussian render differs at either end from the
@@ -426,7 +442,6 @@ void main() {
 
   // Bend is relative to the stroke length, expressed in half-widths.
   float bend = clamp(uBend * (rnd(i, 5u) * 2.0 - 1.0) * 0.25 * halfL / halfW, -2.5, 2.5);
-  if (style == 5) bend *= 0.3;
   color.a = alpha;
   emit(clip, halfL * dir, halfW * perp, color, tint, style, vec2(2.0 * halfL, w), bend);
 }
@@ -488,8 +503,7 @@ void main() {
   vec2 pad;
   if (style == 3) pad = vec2(1.0);
   else if (style == 4) pad = vec2(1.15 + uRoughness * 0.4 + 2.0 / size.y);
-  else if (style == 5) pad = vec2(1.0 + 3.0 / size.x, 1.0 + abs(bend) * 0.7 + uRoughness * 0.3 + 3.0 / size.y);
-  else if (style >= 6) pad = vec2(1.0, 1.0 + abs(bend) * 0.7);
+  else if (style >= 5) pad = vec2(1.0, 1.0 + abs(bend) * 0.7);
   else pad = vec2(1.0 + 1.5 / size.x, 1.0 + abs(bend) * 0.7 + uRoughness * 0.45 + 1.5 / size.y);
   vec2 centre = uintBitsToFloat(a.xy);
   gl_Position = vec4(centre + aCorner.x * pad.x * unpackHalf2x16(a.z) + aCorner.y * pad.y * unpackHalf2x16(a.w), 0.0, 1.0);
@@ -522,6 +536,8 @@ uniform sampler2D uNoise;
 uniform mediump sampler2DArray uLongBrush;
 uniform mediump sampler2DArray uRoundBrush;
 uniform ivec2 uBrushSet[5];  // first layer and count: oil, sweep, dry (long); dab, splatter (round)
+uniform mediump sampler2DArray uPencilBrush;
+uniform ivec2 uPencilSet[2];  // first layer and count: single lines, bundles
 
 in vec4 vColor;
 in vec3 vTint;
@@ -590,46 +606,32 @@ vec4 scanned() {
   return vec4(vColor.rgb * a, a);
 }
 
-// One to three sketchy graphite lines, slightly skewed against each other,
-// with ragged ends, varying pressure and the paper's tooth showing through.
+// Pencils: scanned graphite marks, in graphite grey or (pencilColor) the
+// splat's colour. A line is one scanned line; scratch a scanned bundle of
+// strokes; crosshatch a bundle along hatchAngle and, on darker colours, a
+// second one across it.
+float pencilInk(vec2 uv, int set, uint h) {
+  ivec2 s = uPencilSet[set];
+  float layer = float(s.x + int(h % uint(s.y)));
+  uv = vec2((h & 0x100000u) != 0u ? -uv.x : uv.x, (h & 0x200000u) != 0u ? -uv.y : uv.y);
+  return texture(uPencilBrush, vec3(uv * 0.5 + 0.5, layer)).r;
+}
 vec4 pencil() {
-  float lenPx = vSize.x;
-  float widPx = vSize.y;
-  float seed = vSeed * 157.0;
   float u = vUV.x;
   float v = vUV.y - vBend * (u * u - 0.3333);
+  uint h = uint(vSeed * 16777216.0);
+  float ink;
+  if (vStyle == 11) {
+    // The second set turned a right angle in pixels, so it crosses squarely.
+    vec2 q = vUV * vSize * 0.5;
+    vec2 across = vec2(q.y, -q.x) / (vSize * 0.5);
+    float lum = dot(vColor.rgb, vec3(0.299, 0.587, 0.114));
+    ink = max(pencilInk(vUV, 1, h), pencilInk(across, 1, h * 747796405u + 2891336453u) * (1.0 - smoothstep(0.35, 0.6, lum)));
+  } else {
+    ink = pencilInk(vec2(u, v), vStyle == 5 ? 0 : 1, h);
+  }
   float lum = dot(vColor.rgb, vec3(0.299, 0.587, 0.114));
-  vec3 graphite = vec3(0.16, 0.17, 0.2) + lum * 0.45;
-  vec3 rgb = mix(graphite, vColor.rgb * 0.85, uPencilColor);
-  if (uTexture == 0) {
-    // Solid: one sharp sliver, tapered to points at both ends.
-    float hw = pow(max(1.0 - u * u, 0.0), 0.6);
-    float a = vColor.a * coverage((abs(v) - hw) * widPx * 0.5, 0.0) * coverage((abs(u) - 1.0) * lenPx * 0.5, 0.0);
-    if (a < 1.0 / 255.0) discard;
-    return vec4(rgb * a, a);
-  }
-  float lw = uPencilWidth;
-  float n = clamp(floor(widPx / (lw * 2.2)), 1.0, 3.0);
-  float ink = 0.0;
-  for (int k = 0; k < 3; k++) {
-    float fk = float(k);
-    if (fk >= n) break;
-    float r1 = h1(seed + fk * 7.13);
-    float r2 = h1(seed + fk * 3.71 + 1.0);
-    float r3 = h1(seed + fk * 5.31 + 2.0);
-    float c = n > 1.0 ? mix(-0.55, 0.55, (fk + 0.25 + 0.5 * r1) / n) : (r1 - 0.5) * 0.2;
-    float slope = (r2 - 0.5) * 0.3;
-    float wob = (vnoise(u * lenPx * 0.03 + seed + fk * 11.0) - 0.5) * 0.12;
-    float off = (v - c - slope * u - wob) * widPx * 0.5;
-    float s0 = -1.0 + 0.2 * r2;
-    float e0 = 1.0 - 0.2 * r3;
-    float along = smoothstep(s0, s0 + 0.06, u) * (1.0 - smoothstep(e0 - 0.06, e0, u));
-    float pressure = mix(0.45, 1.0, sin(clamp((u - s0) / (e0 - s0), 0.0, 1.0) * 3.14159));
-    float line = 1.0 - smoothstep(lw * 0.5 - 0.5, lw * 0.5 + 0.6, abs(off));
-    ink = max(ink, line * along * pressure);
-  }
-  float tooth = 0.6 * n2(gl_FragCoord.xy * 0.6 + seed) + 0.4 * n2(gl_FragCoord.xy * 1.7);
-  ink *= smoothstep(0.2, 0.75, tooth + ink * 0.35);
+  vec3 rgb = mix(vec3(0.16, 0.17, 0.2) + lum * 0.45, vColor.rgb * 0.85, uPencilColor);
   float a = vColor.a * ink;
   if (a < 1.0 / 255.0) discard;
   return vec4(rgb * a, a);
@@ -643,7 +645,7 @@ void main() {
     return;
   }
   if (vStyle == 4) { fragColor = watercolor(); return; }
-  if (vStyle == 5) { fragColor = pencil(); return; }
+  if (vStyle == 5 || vStyle >= 11) { fragColor = pencil(); return; }
   if (vStyle >= 6) { fragColor = scanned(); return; }
 
   float lenPx = vSize.x;

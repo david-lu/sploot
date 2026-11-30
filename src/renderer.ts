@@ -3,12 +3,13 @@ import { gradeFrag, occludeFrag, occludeVert, paperFrag, paperVert, projectFrag,
 import type { BrushCondition, BrushRule, BrushSettings } from './types';
 import longUrl from './brushes/long.png?inline';
 import roundUrl from './brushes/round.png?inline';
+import pencilUrl from './brushes/pencil.png?inline';
 import layout from './brushes/layout.json';
 
 const QUADS_PER_INSTANCE = 128;
 const SHAPES: Record<string, number> = {
   flat: 0, round: 1, comet: 2, splat: 3, watercolor: 4, pencil: 5,
-  oil: 6, sweep: 7, dry: 8, dab: 9, splatter: 10,
+  oil: 6, sweep: 7, dry: 8, dab: 9, splatter: 10, crosshatch: 11, scratch: 12,
 };
 
 function compile(gl: WebGL2RenderingContext, type: number, src: string) {
@@ -114,7 +115,7 @@ export class StrokeRenderer {
   /** 256² random values for the fragment shader's noise. */
   private noise: WebGLTexture;
   /** Scanned brush strokes (texture arrays, one layer per stroke; see scripts/bake-brushes.mjs). */
-  private brushTex: [WebGLTexture, WebGLTexture];
+  private brushTex: [WebGLTexture, WebGLTexture, WebGLTexture];
   /** Called when something loaded later (the brush scans) needs a redraw. */
   onChange?: () => void;
   /** Resolves once the brush scans are uploaded (or failed to load). */
@@ -202,14 +203,14 @@ export class StrokeRenderer {
 
     // Until the scans decode, strokes that use them are solid rectangles.
     const loads: Promise<void>[] = [];
-    this.brushTex = [longUrl, roundUrl].map((url) => {
+    this.brushTex = [longUrl, roundUrl, pencilUrl].map((url) => {
       const t = gl.createTexture()!;
       gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
       gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.R8, 1, 1, 1, 0, gl.RED, gl.UNSIGNED_BYTE, new Uint8Array([255]));
       gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
       loads.push(this.loadBrushes(t, url));
       return t;
-    }) as [WebGLTexture, WebGLTexture];
+    }) as [WebGLTexture, WebGLTexture, WebGLTexture];
     this.brushesReady = Promise.all(loads).then(() => {});
   }
 
@@ -223,7 +224,7 @@ export class StrokeRenderer {
     }
     const gl = this.gl;
     if (gl.isContextLost() || !gl.isTexture(t)) return;
-    const strip = url === longUrl ? layout.long : layout.round;
+    const strip = url === longUrl ? layout.long : url === roundUrl ? layout.round : layout.pencil;
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
     gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.R8, strip.width, strip.height, strip.layers, 0, gl.RED, gl.UNSIGNED_BYTE, img);
     // Mipmaps per layer: small strokes average the scan instead of aliasing
@@ -421,6 +422,10 @@ export class StrokeRenderer {
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.brushTex[1]);
     gl.uniform1i(u.uLongBrush, 4);
     gl.uniform1i(u.uRoundBrush, 5);
+    gl.activeTexture(gl.TEXTURE6);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.brushTex[2]);
+    gl.uniform1i(u.uPencilBrush, 6);
+    gl.uniform2iv(u.uPencilSet, [layout.pencil.families.line, layout.pencil.families.scratch].flat());
     const sets = { ...layout.long.families, ...layout.round.families };
     gl.uniform2iv(u.uBrushSet, [sets.oil, sets.sweep, sets.dry, sets.dab, sets.splatter].flat());
     gl.uniform1i(u.uDrawCount, this.drawCount);

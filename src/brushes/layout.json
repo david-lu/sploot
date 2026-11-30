@@ -32,5 +32,20 @@
         8
       ]
     }
+  },
+  "pencil": {
+    "width": 384,
+    "height": 96,
+    "layers": 24,
+    "families": {
+      "line": [
+        0,
+        5
+      ],
+      "scratch": [
+        5,
+        19
+      ]
+    }
   }
 }
