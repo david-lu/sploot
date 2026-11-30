@@ -359,11 +359,19 @@ void main() {
   if (dot(hatchDir, dir) < 0.0) hatchDir = -hatchDir;
 
   // The brush tip's angle: turned from the splat's direction, or set on
-  // screen (counter-clockwise from the right), like Photoshop's brush angle.
+  // screen (counter-clockwise from the right), or partway from one to the
+  // other by the lock (strokes run both ways, so by the shorter turn).
   vec4 tip = uTip[slot];
-  bool onScreen = tip.w > 0.5;
-  if (onScreen) dir = vec2(cos(tip.z), sin(tip.z));
-  else dir = vec2(cos(tip.z) * dir.x - sin(tip.z) * dir.y, sin(tip.z) * dir.x + cos(tip.z) * dir.y);
+  float lock = tip.w;
+  bool onScreen = lock > 0.999;
+  vec2 fixedDir = vec2(cos(tip.z), sin(tip.z));
+  dir = vec2(cos(tip.z) * dir.x - sin(tip.z) * dir.y, sin(tip.z) * dir.x + cos(tip.z) * dir.y);
+  if (lock > 0.0) {
+    float turn = atan(dir.x * fixedDir.y - dir.y * fixedDir.x, dot(dir, fixedDir));
+    turn -= 3.14159265 * round(turn / 3.14159265);
+    turn *= lock;
+    dir = vec2(cos(turn) * dir.x - sin(turn) * dir.y, sin(turn) * dir.x + cos(turn) * dir.y);
+  }
 
   float ang = (rnd(i, 3u) * 2.0 - 1.0) * jit.y;
   dir = vec2(cos(ang) * dir.x - sin(ang) * dir.y, sin(ang) * dir.x + cos(ang) * dir.y);
@@ -543,7 +551,7 @@ precision highp int;
 uniform vec4 uPaintA[9];  // bristles, bristle density, roughness, dryness
 uniform vec4 uPaintB[9];  // impasto, softness, watercolour wash, rim
 uniform float uTextured[9];  // texture inside strokes: 1 on, 0 off
-uniform vec4 uGraphic[9];  // the graphic brush: cutout, screen, pitch (of the stroke's width), screen angle
+uniform vec4 uGraphic[9];  // the graphic brush: cutout, screen (+4: angle from the screen), pitch (of the stroke's width), screen angle
 // This stroke's, set at the top of main().
 float uBristles, uBristleDensity, uRoughness, uDryness, uImpasto, uSoftness, uWash, uRim;
 int uTexture;
@@ -677,6 +685,13 @@ float halftone(vec2 q, int kind, float a, float pitch) {
 }
 vec4 graphic() {
   vec4 g = uGraphic[vSlot];
+  // Pixels in the stroke's own frame, and that frame's angle on screen (the
+  // direction p.x grows in: the quad is affine, so this is exact).
+  vec2 p = vUV * vSize * 0.5;
+  float strokeAngle = atan(dFdy(p.x), dFdx(p.x));
+  int kind = int(g.y + 0.5);
+  float screenAngle = g.w;
+  if (kind >= 4) { kind -= 4; screenAngle -= strokeAngle; }
   uint h = uint(vSeed * 16777216.0);
   int cut = int(g.x + 0.5);
   if (cut == 0) cut = (h % 3u) == 0u ? 1 : (h % 3u) == 1u ? 3 : 4;  // mix: ellipse, cluster, soft
@@ -714,9 +729,8 @@ vec4 graphic() {
     float mean = cut == 4 ? vColor.a * 0.45 : vColor.a;
     ink = float(hash(h ^ 0x68e31da4u) & 0xffffu) / 65536.0 < mean ? 1.0 : 0.0;
   } else {
-    vec2 p = vUV * vSize * 0.5;
-    float c = cos(g.w), s = sin(g.w);
-    ink = halftone(vec2(c * p.x + s * p.y, -s * p.x + c * p.y) / pitch, int(g.y + 0.5), a, pitch);
+    float c = cos(screenAngle), s = sin(screenAngle);
+    ink = halftone(vec2(c * p.x + s * p.y, -s * p.x + c * p.y) / pitch, kind, a, pitch);
   }
   float alpha = mask * ink;
   if (alpha < 1.0 / 255.0) discard;

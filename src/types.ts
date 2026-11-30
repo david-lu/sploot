@@ -75,10 +75,13 @@ export interface BrushTip {
   /** Degrees, counter-clockwise. Default 0. */
   angle?: number;
   /**
-   * `'splat'` (default): `angle` turns each stroke from its splat's direction.
-   * `'screen'`: every stroke lies at `angle` on screen, like hatching.
+   * How far strokes are locked to `angle` on screen, 0-1. 0 (default): `angle`
+   * turns each stroke from its splat's direction (Photoshop's angle control
+   * set to Direction). 1: every stroke lies at `angle` on screen, like hatching
+   * (control off). In between, each turns that share of the way from its
+   * splat's direction to the screen angle.
    */
-  angleFrom?: 'splat' | 'screen';
+  angleLock?: number;
   /** How much strokes curve, 0-1. Default 0.25. */
   bend?: number;
 
@@ -139,8 +142,14 @@ export interface BrushTip {
   screen?: 'dots' | 'squares' | 'lines';
   /** The `graphic` halftone's pitch, of the stroke's width (0.05-0.5); bigger strokes get bigger dots. Default 0.2. */
   screenSize?: number;
-  /** The `graphic` halftone's angle to the stroke, in degrees. Default 45. */
+  /** The `graphic` halftone's angle, in degrees, counter-clockwise from the stroke (or the screen: `screenFrom`). Default 45. */
   screenAngle?: number;
+  /**
+   * What `screenAngle` is measured from: each `stroke`, so the halftone turns
+   * with it (default), or the `screen`, so it runs the same way across the
+   * whole picture, like a print. Either way it moves with its stroke.
+   */
+  screenFrom?: 'stroke' | 'screen';
 }
 
 /** A brush tip's settings when left out. */
@@ -148,7 +157,7 @@ export const defaultTip: Required<BrushTip> = {
   width: 1,
   length: 1,
   angle: 0,
-  angleFrom: 'splat',
+  angleLock: 0,
   bend: 0.25,
   sizeJitter: 0.35,
   angleJitter: 9,
@@ -171,6 +180,7 @@ export const defaultTip: Required<BrushTip> = {
   screen: 'dots',
   screenSize: 0.2,
   screenAngle: 45,
+  screenFrom: 'stroke',
 };
 
 /**
@@ -352,7 +362,7 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
     brushSizes: [1.5, 3],
     minAspect: 6,
     tip: {
-      length: 1.36, angle: 45, angleFrom: 'screen', sizeJitter: 0.2, angleJitter: 6, bend: 0.05, opacityGamma: 0.7,
+      length: 1.36, angle: 45, angleLock: 1, sizeJitter: 0.2, angleJitter: 6, bend: 0.05, opacityGamma: 0.7,
       bristles: 0, roughness: 0.1, dryness: 0, impasto: 0, softness: 0.1,
     },
   },

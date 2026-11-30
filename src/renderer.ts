@@ -38,7 +38,7 @@ function brushTips(b: BrushSettings) {
   const clamp01 = (v: number) => Math.min(Math.max(v, 0), 1);
   brushTipList(b).forEach((t, k) => {
     // 1.1: a stroke runs a little past its splat at length 1.
-    tip.set([Math.max(t.width, 0.01), Math.max(t.length, 0.01) * 1.1, t.angle * rad, t.angleFrom === 'screen' ? 1 : 0], k * 4);
+    tip.set([Math.max(t.width, 0.01), Math.max(t.length, 0.01) * 1.1, t.angle * rad, clamp01(t.angleLock)], k * 4);
     const hex = /^#?([0-9a-f]{6})$/i.exec(t.tint)?.[1];
     const n = hex ? parseInt(hex, 16) : 0;
     tint.set([(n >> 16) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255, hex ? clamp01(t.tintAmount) : 0], k * 4);
@@ -47,7 +47,8 @@ function brushTips(b: BrushSettings) {
     paintA.set([clamp01(t.bristles), Math.max(t.bristleDensity, 0.01), clamp01(t.roughness), clamp01(t.dryness)], k * 4);
     paintB.set([clamp01(t.impasto), clamp01(t.softness), clamp01(t.wash), clamp01(t.rim)], k * 4);
     textured[k] = t.texture ? 1 : 0;
-    graphic.set([Math.max(CUTOUTS.indexOf(t.cutout), 0), Math.max(SCREENS.indexOf(t.screen), 0),
+    // The halftone's kind, plus 4 when its angle is from the screen.
+    graphic.set([Math.max(CUTOUTS.indexOf(t.cutout), 0), Math.max(SCREENS.indexOf(t.screen), 0) + (t.screenFrom === 'screen' ? 4 : 0),
       Math.min(Math.max(t.screenSize, 0.02), 1), t.screenAngle * rad], k * 4);
   });
   return { tip, tint, jitter, paint, paintA, paintB, textured, graphic };

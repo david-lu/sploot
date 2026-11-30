@@ -7,7 +7,7 @@ type NumKey = { [K in keyof Tip]: Tip[K] extends number ? K : never }[keyof Tip]
  * One brush's own settings, laid out like Photoshop's brush panel:
  * - Shape (Brush Tip Shape): a dial with the tip's ellipse (drag it to turn
  *   the tip, drag the dot on its side to change the width), the angle and
- *   what it is measured from, width, length and bend;
+ *   how far it's locked to the screen, width, length and bend;
  * - Jitter (Shape and Color Dynamics): size, angle and colour;
  * - Colour: how much comes from the Gaussian render, a tint, opacity;
  * - Paint: texture inside strokes, bristles, roughness, dryness, relief,
@@ -90,14 +90,6 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
     const v = Number(angle.value);
     if (Number.isFinite(v)) set({ angle: ((((v + 180) % 360) + 360) % 360) - 180 }, angle);
   };
-  const from = (['splat', 'screen'] as const).map((f) => {
-    const b = el('button', { type: 'button', textContent: f === 'splat' ? 'Splat' : 'Screen' });
-    b.title = f === 'splat'
-      ? 'Turn each stroke by the angle from its splat\'s own direction'
-      : 'Lay every stroke at the angle on screen, like hatching';
-    b.onclick = () => set({ angleFrom: f });
-    return b;
-  });
 
   const pct = (v: number) => `${Math.round(v * 100)}%`;
   const sliders: { key: NumKey; input: HTMLInputElement; out: HTMLOutputElement; show: (v: number) => string }[] = [];
@@ -126,7 +118,7 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
 
   // A choice of a few, as a row of buttons.
   const choices: (() => void)[] = [];
-  const choice = <K extends 'cutout' | 'screen'>(key: K, label: string, opts: [Tip[K], string][], title: string) => {
+  const choice = <K extends 'cutout' | 'screen' | 'screenFrom'>(key: K, label: string, opts: [Tip[K], string][], title: string) => {
     const bs = opts.map(([v, text]) => {
       const b = el('button', { type: 'button', textContent: text });
       b.onclick = () => set({ [key]: v } as Partial<Tip>);
@@ -144,8 +136,8 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
     el('div', { className: 'tip-top' }, svg,
       el('div', { className: 'tip-fields' },
         el('div', { className: 'tip-field' }, el('label', { textContent: 'Angle' }), angle, el('span', { textContent: '°' })),
-        el('div', { className: 'seg' }, ...from),
         reset)),
+    slider('angleLock', 'Lock angle', 0, 1, 0.01, pct, 'How far strokes are locked to the angle on screen. 0%: the angle turns each stroke from its splat\'s own direction (Photoshop\'s angle control set to Direction). 100%: every stroke lies at the angle on screen, like hatching. In between, each turns that share of the way'),
     slider('width', 'Width', 0.1, 4, 0.05, pct, 'Of the width the splat projects to'),
     slider('length', 'Length', 0.1, 4, 0.05, pct, 'Of the length the splat projects to'),
     slider('bend', 'Bend', 0, 1, 0.01, pct, 'How much strokes curve'),
@@ -174,13 +166,14 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
       'The graphic brush\'s shape: Mix picks an ellipse, a cluster or a soft blob per stroke; Soft fades out, so it\'s all halftone toward its edge'),
     choice('screen', 'Halftone', [['dots', 'Dots'], ['squares', 'Squares'], ['lines', 'Lines']], 'What the graphic brush\'s opacity is drawn with'),
     slider('screenSize', 'Halftone size', 0.05, 0.5, 0.01, pct, 'The halftone\'s pitch, of the stroke\'s width: bigger strokes get bigger dots. Strokes too small for a few dots show whole or not at all'),
-    slider('screenAngle', 'Halftone angle', 0, 90, 1, (v) => `${v}°`, 'The halftone\'s angle to the stroke'));
+    slider('screenAngle', 'Halftone angle', 0, 90, 1, (v) => `${v}°`, 'The halftone\'s angle, counter-clockwise'),
+    choice('screenFrom', 'Halftone angle from', [['stroke', 'Stroke'], ['screen', 'Screen']],
+      'Stroke: the halftone turns with each stroke. Screen: it runs the same way across the whole picture, like a print (it still moves with its stroke)'));
   d.addEventListener('toggle', () => opts.onToggle(d.open));
 
   function refresh(skip?: HTMLElement) {
     drawDial();
     if (skip !== angle) angle.value = String(t.angle);
-    from.forEach((b, i) => b.classList.toggle('on', (i === 0 ? 'splat' : 'screen') === t.angleFrom));
     for (const s of sliders) {
       if (skip !== s.input) s.input.value = String(t[s.key]);
       s.out.textContent = s.show(t[s.key]);
@@ -194,11 +187,11 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
     // What differs from the defaults, for the folded summary.
     const bits = [];
     if (t.width !== 1 || t.length !== 1) bits.push(`${pct(t.width)} × ${pct(t.length)}`);
-    if (t.angle || t.angleFrom === 'screen') bits.push(`${t.angle}°${t.angleFrom === 'screen' ? ' on screen' : ''}`);
+    if (t.angle || t.angleLock) bits.push(`${t.angle}°${t.angleLock ? ` ${pct(t.angleLock)} locked` : ''}`);
     if (t.tintAmount > 0) bits.push('tinted');
     if (t.texture) bits.push('textured');
     if (t.cutout !== defaultTip.cutout || t.screen !== defaultTip.screen) bits.push(`${t.cutout} · ${t.screen}`);
-    const shown = new Set<keyof Tip>(['width', 'length', 'angle', 'angleFrom', 'tint', 'tintAmount', 'texture', 'cutout', 'screen']);
+    const shown = new Set<keyof Tip>(['width', 'length', 'angle', 'angleLock', 'tint', 'tintAmount', 'texture', 'cutout', 'screen']);
     const other = (Object.keys(defaultTip) as (keyof Tip)[]).filter((k) => !shown.has(k) && t[k] !== defaultTip[k]).length;
     if (other) bits.push(`${other} more`);
     hint.textContent = bits.join(' · ');
