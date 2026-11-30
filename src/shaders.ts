@@ -66,6 +66,10 @@ uniform float uThin;
 // Hidden-splat culling (see occludeVert): per occluder pixel, the
 // Gaussian render's opacity and the mean and spread of the depth it sits at.
 uniform highp sampler2D uDepth;
+// Last frame's smoothed visibility per splat (see seen, below), and the
+// weight of this frame's.
+uniform highp usampler2D uPrevSeen;
+uniform float uSeenK;
 uniform highp sampler2D uGauss;
 uniform vec2 uDepthSize;
 uniform int uOcclude;
@@ -76,6 +80,7 @@ uniform int uCount;
 
 layout(location = 0) out uvec4 o0;
 layout(location = 1) out uvec4 o1;
+layout(location = 2) out uvec4 o2;
 
 uint hash(uint x) {
   x ^= x >> 16; x *= 0x7feb352du;
@@ -161,6 +166,7 @@ vec3 posterize(vec3 c) {
 }
 
 void main() {
+  o2 = uvec4(floatBitsToUint(-1.0), 0u, 0u, 0u);
   uint i = uint(gl_FragCoord.y) * 1024u + uint(gl_FragCoord.x);
   if (i >= uint(uCount)) { cull(); return; }
   ivec2 tc = ivec2(int((i & 1023u) << 1), int(i >> 10));
@@ -227,8 +233,22 @@ void main() {
     float v3 = 0.6 * visible(c + e2, z, g3);
     float v4 = 0.6 * visible(c - e2, z, g4);
     float seen = (v0 + v1 + v2 + v3 + v4) / 3.4;
+    // How much the stroke shows when hiding hidden splats: all of it once
+    // a few percent of the splat shows.
+    float shown = smoothstep(0.01, 0.04, seen);
+    // Both smoothed over time. A few samples can't tell precisely how much
+    // of a big stroke shows through fine detail in front (sky through
+    // leaves), and as the camera turns, that detail slides past them:
+    // unsmoothed, whole strokes blink on and off from frame to frame.
+    // (Negative: no earlier value.)
+    vec2 prev = uintBitsToFloat(texelFetch(uPrevSeen, ivec2(gl_FragCoord.xy), 0).xy);
+    if (prev.x >= 0.0) {
+      seen = mix(prev.x, seen, uSeenK);
+      shown = mix(prev.y, shown, uSeenK);
+    }
+    o2 = uvec4(floatBitsToUint(seen), floatBitsToUint(shown), 0u, 0u);
     if (uHide == 1) {
-      alpha *= smoothstep(0.01, 0.04, seen);
+      alpha *= shown;
       if (alpha < 1.0 / 255.0) { cull(); return; }
     }
     // Each sample counts by how much of the splat shows there, plus a floor,

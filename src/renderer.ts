@@ -80,6 +80,12 @@ export interface FrameParams {
    * order. Only meaningful while the camera is still.
    */
   fade?: number;
+  /**
+   * Weight of this frame's splat visibility against the smoothed value from
+   * earlier frames, 0-1 (default 1: none of the earlier ones). The viewer
+   * sets it from the time since the last frame.
+   */
+  settle?: number;
 }
 
 export class StrokeRenderer {
@@ -100,6 +106,9 @@ export class StrokeRenderer {
   private lutSize = 0;
   /** Pass 1 output: each splat's stroke in screen space, 1024 splats per row. */
   private strokeTex: [WebGLTexture, WebGLTexture];
+  /** Smoothed visibility per splat, this frame's and last frame's (swapped each frame). */
+  private seenTex: [WebGLTexture, WebGLTexture];
+  private seenValid = false;
   private fbo: WebGLFramebuffer;
   private rows = 0;
   /** 256² random values for the fragment shader's noise. */
@@ -172,6 +181,7 @@ export class StrokeRenderer {
     this.texture = tex();
     this.order = tex();
     this.strokeTex = [tex(), tex()];
+    this.seenTex = [tex(), tex()];
     this.fbo = gl.createFramebuffer()!;
 
     const values = new Uint8Array(256 * 256);
@@ -240,6 +250,7 @@ export class StrokeRenderer {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32UI, packed.width, packed.height, 0,
       gl.RGBA_INTEGER, gl.UNSIGNED_INT, packed.data);
     this.count = count;
+    this.seenValid = false;
     const rows = Math.max(1, Math.ceil(count / 1024));
     if (rows !== this.rows) {
       this.rows = rows;
@@ -249,7 +260,12 @@ export class StrokeRenderer {
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32UI, 1024, rows, 0, gl.RGBA_INTEGER, gl.UNSIGNED_INT, null);
         gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + k, gl.TEXTURE_2D, t, 0);
       });
-      gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+      for (const t of this.seenTex) {
+        gl.bindTexture(gl.TEXTURE_2D, t);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG32UI, 1024, rows, 0, gl.RG_INTEGER, gl.UNSIGNED_INT, null);
+      }
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT2, gl.TEXTURE_2D, this.seenTex[0], 0);
+      gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1, gl.COLOR_ATTACHMENT2]);
       const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       if (status !== gl.FRAMEBUFFER_COMPLETE) throw new Error(`sploot: stroke buffer incomplete (${status})`);
@@ -496,6 +512,9 @@ export class StrokeRenderer {
     const b = f.brush;
     const s = f.pxScale;
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
+    // Visibility smoothing: read last frame's, write this frame's.
+    [this.seenTex[0], this.seenTex[1]] = [this.seenTex[1], this.seenTex[0]];
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT2, gl.TEXTURE_2D, this.seenTex[0], 0);
     gl.viewport(0, 0, 1024, this.rows);
     gl.useProgram(program);
     gl.activeTexture(gl.TEXTURE0);
@@ -515,6 +534,11 @@ export class StrokeRenderer {
     gl.uniform1i(u.uGauss, 2);
     gl.uniform1i(u.uOcclude, occlude && this.depth ? 1 : 0);
     gl.uniform1i(u.uHide, hide ? 1 : 0);
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, this.seenTex[1]);
+    gl.uniform1i(u.uPrevSeen, 3);
+    gl.uniform1f(u.uSeenK, this.seenValid ? Math.min(Math.max(f.settle ?? 1, 0), 1) : 1);
+    this.seenValid = occlude;
     gl.uniform1f(u.uSampleColor, sample);
     gl.uniform2f(u.uDepthSize, this.depth?.w ?? 1, this.depth?.h ?? 1);
     gl.activeTexture(gl.TEXTURE0);
@@ -574,6 +598,7 @@ export class StrokeRenderer {
     const gl = this.gl;
     gl.deleteTexture(this.texture);
     this.strokeTex.forEach((t) => gl.deleteTexture(t));
+    this.seenTex.forEach((t) => gl.deleteTexture(t));
     gl.deleteTexture(this.noise);
     this.brushTex.forEach((t) => gl.deleteTexture(t));
     gl.deleteFramebuffer(this.fbo);

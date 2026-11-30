@@ -110,6 +110,8 @@ export class SplootViewer {
   /** See `ViewerOptions.motionPixelRatio`; can be changed at any time. */
   motionPixelRatio: number | null;
   private lastMove = -Infinity;
+  /** Keep drawing until then, so the strokes' smoothed visibility settles. */
+  private settleUntil = -Infinity;
   private lowRes = false;
   /** Cross-fading into a changed picture (new draw order, sharpening) until this time. */
   private fadeUntil = 0;
@@ -372,8 +374,14 @@ export class SplootViewer {
       // (The gap is capped: with a still camera the last frame may be long ago.)
       else if (this.cameraStill()) fade = Math.exp(-Math.min(now - this.lastFrame, 33) / 70);
     }
+    const changed = this.dirty;
+    if (!still && now < this.settleUntil) this.dirty = true;
     if (!this.dirty) return;
     this.dirty = false;
+    // Strokes' visibility is smoothed over ~90 ms (see FrameParams.settle);
+    // a still render (snapshot) takes it as is.
+    const settle = still ? 1 : 1 - Math.exp(-Math.min(now - this.lastFrame, 100) / 90);
+    if (changed && !still) this.settleUntil = now + 500;
     this.lastFrame = now;
 
     const { width, height } = this.canvas;
@@ -397,6 +405,7 @@ export class SplootViewer {
       grain: this.grain,
       resolution,
       fade,
+      settle,
     });
   }
 
