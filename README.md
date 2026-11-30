@@ -23,6 +23,15 @@ The demo opens on a procedural landscape (≈150k splats). Use the **Open .ply /
 http://localhost:5173/?url=https://example.com/scene.ply
 ```
 
+Public scenes to try (from the antimatter15/splat sample set on Hugging Face):
+
+```
+http://localhost:5173/?url=https://huggingface.co/cakewalk/splat-data/resolve/main/train.splat
+http://localhost:5173/?preset=impressionist&url=https://huggingface.co/cakewalk/splat-data/resolve/main/plush.splat
+```
+
+Set the shape to `splat` to see the scene as plain Gaussians for comparison.
+
 Scenes from the reference 3DGS trainer are Y-down (COLMAP). `?url=` assumes Y-down; add `&up=y` for Y-up scenes, or use the checkbox in the panel. `?preset=ink` picks a starting preset.
 
 ## Library usage
@@ -61,11 +70,11 @@ interface SplatData {
 
 | Setting | Meaning |
 | --- | --- |
-| `shape` | `'flat'`, `'round'` (tapers at both ends) or `'comet'` (blunt head, thin tail) |
+| `shape` | `'flat'`, `'round'` (tapers at both ends), `'comet'` (blunt head, thin tail), or `'splat'` (plain Gaussians, for comparison) |
 | `thickness` | Multiplier on the splat's projected width |
 | `brushSizes` | Brush set in CSS px; strokes snap to the nearest size (log scale). Empty = continuous |
 | `thicknessJitter` | Random per-stroke width variation (in octaves) |
-| `minWidth` / `maxWidth` | Clamp on stroke width, CSS px |
+| `minWidth` / `maxWidth` | Clamp on stroke width, CSS px. Splats that would be much wider fade out (near-camera floaters) |
 | `length` | Multiplier on the splat's projected length |
 | `minAspect` | Strokes are at least this many times longer than wide |
 | `maxLength` | Clamp on stroke length, CSS px |

@@ -116,7 +116,7 @@ function build() {
     sync();
   };
   shapeSelect = el('select');
-  for (const s of ['flat', 'round', 'comet']) shapeSelect.append(el('option', { value: s, textContent: s }));
+  for (const s of ['flat', 'round', 'comet', 'splat']) shapeSelect.append(el('option', { value: s, textContent: s }));
   shapeSelect.onchange = () => viewer.setBrush({ shape: shapeSelect.value as BrushSettings['shape'] });
   sizesInput = el('input', { type: 'text', placeholder: 'continuous, e.g. 2, 6, 18' });
   sizesInput.onchange = () => {

@@ -153,7 +153,9 @@ export class SplootViewer {
     const median = (a: number[]) => a.sort((p, q) => p - q)[a.length >> 1];
     const c: Vec3 = [median(xs), median(ys), median(zs)];
     const dist = xs.map((x, i) => Math.hypot(x - c[0], ys[i] - c[1], zs[i] - c[2])).sort((p, q) => p - q);
-    const r = dist[Math.floor(dist.length * 0.8)] || 1;
+    // Captures have far-flung background splats, so frame the median
+    // splat distance rather than the full extent.
+    const r = dist[Math.floor(dist.length * 0.5)] || 1;
     this.controls.set({ target: c, distance: r / Math.sin(this.controls.fov / 2) });
   }
 

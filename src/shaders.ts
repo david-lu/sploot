@@ -37,6 +37,7 @@ uniform float uOpacity;
 uniform float uOpacityGamma;
 uniform float uColorJitter;
 uniform float uSaturation;
+uniform int uShape;
 
 in vec2 aCorner;
 in uint aIndex;
@@ -114,6 +115,21 @@ void main() {
   vec2 major = vec2(b, l1 - a);
   major = dot(major, major) < 1e-10 ? (a >= d ? vec2(1.0, 0.0) : vec2(0.0, 1.0)) : normalize(major);
 
+  if (uShape == 3) {
+    // Reference mode: the plain Gaussian splat, 3 sigma quad, original colour.
+    float s1 = min(3.0 * sqrt(l1), 1024.0);
+    float s2 = min(3.0 * sqrt(l2), 1024.0);
+    vec2 off = aCorner.x * s1 * major + aCorner.y * s2 * vec2(-major.y, major.x);
+    gl_Position = vec4(clip.xy + off * 2.0 / uViewport * clip.w, clip.z, clip.w);
+    vColor = vec4(col.rgb, col.a);
+    vTint = col.rgb;
+    vUV = aCorner * 3.0;
+    vSize = vec2(2.0 * s1, 2.0 * s2);
+    vSeed = 0.0;
+    vBend = 0.0;
+    return;
+  }
+
   // Round splats have no stable major axis, so they get a fixed random
   // world-space direction that stays put as the camera moves.
   vec3 rw = vec3(rnd(i, 0u), rnd(i, 1u), rnd(i, 2u)) * 2.0 - 1.0;
@@ -150,6 +166,14 @@ void main() {
     w = best;
   }
   w = clamp(w, uMinWidth, uMaxWidth);
+
+  // Splats far larger on screen than the biggest allowed stroke (typically
+  // faint floaters right in front of the camera) fade out instead of
+  // becoming huge solid strokes.
+  float over = max(2.0 * sAcross * uThickness / uMaxWidth, 2.0 * sAlong * uLength / uMaxLength);
+  if (over > 1.0) alpha /= over * over;
+  if (alpha < 1.0 / 255.0) { cull(); return; }
+
   float halfW = 0.5 * w;
   float halfL = max(sAlong * uLength, halfW * uMinAspect);
   halfL = max(min(halfL, 0.5 * uMaxLength), halfW);
@@ -179,6 +203,7 @@ void main() {
 
 export const strokeFrag = /* glsl */ `#version 300 es
 precision highp float;
+precision highp int;
 
 uniform int uShape;
 uniform float uBristles;
@@ -206,6 +231,13 @@ float vnoise(float x) {
 float coverage(float dPx, float soft) { return 1.0 - smoothstep(-soft - 0.5, 0.5, dPx); }
 
 void main() {
+  if (uShape == 3) {
+    float g = vColor.a * exp(-0.5 * dot(vUV, vUV));
+    if (g < 1.0 / 255.0) discard;
+    fragColor = vec4(vColor.rgb * g, g);
+    return;
+  }
+
   float lenPx = vSize.x;
   float widPx = vSize.y;
   float seed = vSeed * 157.0;

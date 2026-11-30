@@ -2,7 +2,7 @@ import { COV_SCALE, type PackedSplats } from './pack';
 import { paperFrag, paperVert, strokeFrag, strokeVert } from './shaders';
 import type { BrushSettings } from './types';
 
-const SHAPES = { flat: 0, round: 1, comet: 2 } as const;
+const SHAPES = { flat: 0, round: 1, comet: 2, splat: 3 } as const;
 
 function compile(gl: WebGL2RenderingContext, type: number, src: string) {
   const s = gl.createShader(type)!;

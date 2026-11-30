@@ -14,7 +14,8 @@ export interface SplatData {
   colors: Uint8Array;
 }
 
-export type BrushShape = 'flat' | 'round' | 'comet';
+/** `'splat'` draws the plain Gaussians, for comparing against the painted look. */
+export type BrushShape = 'flat' | 'round' | 'comet' | 'splat';
 
 /**
  * How each splat is turned into a stroke. Lengths in px are screen pixels
