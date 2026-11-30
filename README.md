@@ -7,7 +7,7 @@ Each splat is projected exactly as in a regular 3DGS renderer (3D covariance →
 - **Width** comes from the splat's on-screen extent *across* the stroke, so small detailed splats become fine strokes and large splats become broad ones. You can also snap every stroke to a fixed **brush set** (e.g. `[2, 6, 18]` px), so the image is built from a few distinct thicknesses, like a painter switching brushes.
 - **Length and direction** come from the extent *along* the splat's major axis. Round splats get a fixed random direction in world space, so they don't flicker as the camera moves, except along an edge in the picture (a trunk against the ground), where they follow the edge instead of crossing it. A stroke much longer than its splat stops short of a colour change. A hatch control pulls every stroke toward one screen angle.
 - **Paint**: the fragment shader draws a flat, round or comet silhouette with ragged edges, bristle streaks, dry-brush gaps that grow toward the end of the stroke, and fake impasto relief.
-- **Mixed media**: each splat can get a different brush depending on how elongated it is in 3D. By default the roundest 30% of a scene's splats become **watercolour splotches** (transparent washes with pigment pooled at a wobbly edge), the most needle-like 30% become **pencil lines** (one to three sketchy graphite strokes with paper tooth), and the rest are oil strokes. Elongation is measured on the 3D splat, so a splat keeps its brush as the camera moves.
+- **Mixed media**: each splat can get a different brush depending on how elongated it is in 3D. By default the roundest 30% of a scene's splats become **watercolour splotches** (soft blots with a wobbly edge), the most needle-like 30% become **pencil lines** (graphite slivers), and the rest are oil strokes. Strokes are solid by default; with `texture` on, splotches become transparent washes with pigment pooled at the edge, pencil becomes one to three sketchy lines with paper tooth, and oil strokes get bristles. Elongation is measured on the 3D splat, so a splat keeps its brush as the camera moves.
 
 It uses WebGL2, has no runtime dependencies, and sorts back-to-front in a Web Worker.
 
@@ -74,8 +74,8 @@ interface SplatData {
 | `shape` | Main brush: `'flat'`, `'round'` (tapers at both ends), `'comet'` (blunt head, thin tail), `'watercolor'`, `'pencil'`, or `'splat'` (plain Gaussians, for comparison) |
 | `roundShape` / `longShape` | Brush for the roundest / most needle-like splats (`null` = use `shape`) |
 | `roundShare` / `longShare` | Share of the scene's splats (0-1, ranked by 3D elongation) that count as round / long |
-| `wash` / `rim` | Watercolour wash opacity; darkness of the pigment pooled at the edge |
-| `pencilWidth` / `pencilColor` | Pencil line width (CSS px); 0 = graphite grey, 1 = coloured pencil |
+| `wash` / `rim` | Watercolour wash opacity; darkness of the pigment pooled at the edge (*texture*) |
+| `pencilWidth` / `pencilColor` | Pencil line width (CSS px, *texture*); 0 = graphite grey, 1 = coloured pencil |
 | `thickness` | Multiplier on the splat's projected width |
 | `brushSizes` | Brush set in CSS px; strokes snap to the nearest size (log scale). Empty = continuous |
 | `thicknessJitter` | Random per-stroke width variation (in octaves) |
@@ -87,10 +87,11 @@ interface SplatData {
 | `angleJitter` | Random rotation per stroke and watercolour splotch, up to ± this many radians |
 | `hatch` / `hatchAngle` | Pull strokes toward a single screen-space angle |
 | `bend` | Stroke curvature |
-| `bristles` / `bristleDensity` | Bristle streaks along the stroke |
+| `texture` | Default false: every stroke is a solid shape, which stays steady while the camera moves. True adds the paint texture inside strokes (bristles, dry brush, relief, watercolour blooms and rims, pencil tooth); the settings below marked *texture* need it |
+| `bristles` / `bristleDensity` | Bristle streaks along the stroke (*texture*) |
 | `roughness` | Ragged edges and ends |
-| `dryness` | Paint running out toward the end of the stroke |
-| `impasto` | Fake paint relief shading |
+| `dryness` | Paint running out toward the end of the stroke (*texture*) |
+| `impasto` | Fake paint relief shading (*texture*) |
 | `softness` | Edge feather |
 | `opacity` / `opacityGamma` | Opacity multiplier and curve (< 1 makes faint splats more solid) |
 | `colorJitter` / `saturation` | Per-stroke colour variation; saturation multiplier |

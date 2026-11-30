@@ -341,6 +341,7 @@ export class StrokeRenderer {
     gl.uniform1f(u.uRoughness, b.roughness);
     gl.uniform1f(u.uPencilWidth, Math.max(b.pencilWidth, 0.3) * s);
     gl.uniform1f(u.uPencilColor, b.pencilColor);
+    gl.uniform1i(u.uTexture, b.texture ? 1 : 0);
     gl.uniform1f(u.uWash, b.wash);
     gl.uniform1f(u.uRim, b.rim);
     gl.uniform1f(u.uBristles, b.bristles);
@@ -452,6 +453,7 @@ export class StrokeRenderer {
     gl.uniform1f(u.uMaxWidth, Math.max(b.maxWidth, b.minWidth) * s);
     gl.uniform1f(u.uLength, b.length);
     gl.uniform1f(u.uMinAspect, b.minAspect);
+    gl.uniform1i(u.uTexture, b.texture ? 1 : 0);
     gl.uniform1f(u.uMaxLength, b.maxLength * s);
     gl.uniform1f(u.uAngleJitter, b.angleJitter);
     gl.uniform1f(u.uHatch, b.hatch);

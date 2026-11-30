@@ -41,6 +41,7 @@ uniform float uSizes[8];
 uniform int uSizeCount;
 uniform float uLength;
 uniform float uMinAspect;
+uniform int uTexture;
 uniform float uMaxLength;
 uniform float uAngleJitter;
 uniform float uHatch;
@@ -339,8 +340,8 @@ void main() {
     w = best;
   }
   w = clamp(w, uMinWidth, uMaxWidth);
-  // Pencil: a few graphite lines across at most ~3 line widths of spacing each.
-  if (style == 5) w = clamp(w, uPencilWidth, uPencilWidth * 7.0);
+  // Textured pencil: a few graphite lines across, ~3 line widths apart at most.
+  if (style == 5 && uTexture == 1) w = clamp(w, uPencilWidth, uPencilWidth * 7.0);
 
   // Splats far larger on screen than the biggest allowed stroke (typically
   // faint floaters right in front of the camera) fade out instead of
@@ -462,6 +463,7 @@ uniform float uWash;
 uniform float uRim;
 uniform float uPencilWidth;
 uniform float uPencilColor;
+uniform int uTexture;
 uniform sampler2D uNoise;
 
 in vec4 vColor;
@@ -500,6 +502,11 @@ vec4 watercolor() {
   float feather = px + 0.3 + uSoftness * 0.3;
   float inside = 1.0 - smoothstep(edgeR - feather, edgeR + px, d);
   if (inside <= 0.0) discard;
+  if (uTexture == 0) {
+    float a = vColor.a * inside;
+    if (a < 1.0 / 255.0) discard;
+    return vec4(vColor.rgb * a, a);
+  }
   float rim = smoothstep(edgeR - feather - 0.15, edgeR - feather * 0.4, d) * inside * uRim;
   float bloom = n2(p * 1.8 + seed * 3.0);
   float gran = n2(gl_FragCoord.xy * 0.45 + seed);
@@ -518,6 +525,16 @@ vec4 pencil() {
   float seed = vSeed * 157.0;
   float u = vUV.x;
   float v = vUV.y - vBend * (u * u - 0.3333);
+  float lum = dot(vColor.rgb, vec3(0.299, 0.587, 0.114));
+  vec3 graphite = vec3(0.16, 0.17, 0.2) + lum * 0.45;
+  vec3 rgb = mix(graphite, vColor.rgb * 0.85, uPencilColor);
+  if (uTexture == 0) {
+    // Solid: one sharp sliver, tapered to points at both ends.
+    float hw = pow(max(1.0 - u * u, 0.0), 0.6);
+    float a = vColor.a * coverage((abs(v) - hw) * widPx * 0.5, 0.0) * coverage((abs(u) - 1.0) * lenPx * 0.5, 0.0);
+    if (a < 1.0 / 255.0) discard;
+    return vec4(rgb * a, a);
+  }
   float lw = uPencilWidth;
   float n = clamp(floor(widPx / (lw * 2.2)), 1.0, 3.0);
   float ink = 0.0;
@@ -542,9 +559,6 @@ vec4 pencil() {
   ink *= smoothstep(0.2, 0.75, tooth + ink * 0.35);
   float a = vColor.a * ink;
   if (a < 1.0 / 255.0) discard;
-  float lum = dot(vColor.rgb, vec3(0.299, 0.587, 0.114));
-  vec3 graphite = vec3(0.16, 0.17, 0.2) + lum * 0.45;
-  vec3 rgb = mix(graphite, vColor.rgb * 0.85, uPencilColor);
   return vec4(rgb * a, a);
 }
 
@@ -599,7 +613,7 @@ void main() {
   float dryVis = smoothstep(1.5, 5.0, widPx) * step(0.001, uDryness);
   float streak = 1.0, paint = 1.0, shade = 1.0;
   vec3 rgb = vColor.rgb;
-  if (bristleVis > 0.0 || dryVis > 0.0 || widPx > 2.0) {
+  if (uTexture == 1 && (bristleVis > 0.0 || dryVis > 0.0 || widPx > 2.0)) {
     // Bristle streaks run along the stroke.
     float nb = max(2.0, widPx * uBristleDensity);
     float across = v * 0.5 * nb;

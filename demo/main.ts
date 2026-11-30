@@ -198,6 +198,7 @@ let roundSelect!: HTMLSelectElement;
 let longSelect!: HTMLSelectElement;
 let sizesInput!: HTMLInputElement;
 let hideInput!: HTMLInputElement;
+let textureInput!: HTMLInputElement;
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -269,6 +270,12 @@ function build() {
 
   for (const g of groups) {
     const div = section(g.title, false, true);
+    if (g.title === 'Paint') {
+      textureInput = el('input', { type: 'checkbox', checked: viewer.brush.texture });
+      textureInput.onchange = () => viewer.setBrush({ texture: textureInput.checked });
+      div.append(el('label', { className: 'check', title: 'Bristles, dry brush and relief inside oil strokes, blooms and rims in watercolour, paper tooth in pencil. Off paints solid strokes, which stay steady while the camera moves; the sliders below need it on, except Roughness and Softness.' },
+        textureInput, 'Texture inside strokes'));
+    }
     for (const s of g.sliders) {
       const input = el('input', { type: 'range', min: String(s.min), max: String(s.max), step: String(s.step) });
       const out = el('output');
@@ -347,6 +354,7 @@ function sync() {
   longSelect.value = b.longShape ?? '';
   sizesInput.value = b.brushSizes.join(', ');
   hideInput.checked = b.hideOccluded;
+  textureInput.checked = b.texture;
 }
 
 build();

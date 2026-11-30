@@ -101,7 +101,14 @@ export interface BrushSettings {
   /** How much strokes curve, 0-1. */
   bend: number;
 
-  /** Visibility of bristle streaks, 0-1. */
+  /**
+   * Paint texture inside strokes: bristle streaks, dry brush, relief and
+   * unmixed tint; watercolour blooms, granulation and pooled rims; pencil
+   * paper tooth and multiple lines. Off (default) paints every stroke as a
+   * solid shape, which stays steady while the camera moves.
+   */
+  texture: boolean;
+  /** Visibility of bristle streaks, 0-1 (with `texture`). */
   bristles: number;
   /** Bristles per px of stroke width. */
   bristleDensity: number;
@@ -155,6 +162,7 @@ export const defaultBrush: BrushSettings = {
   hatch: 0,
   hatchAngle: Math.PI / 4,
   bend: 0.25,
+  texture: false,
   bristles: 0.6,
   bristleDensity: 0.35,
   roughness: 0.5,
