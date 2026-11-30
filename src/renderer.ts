@@ -620,7 +620,8 @@ export class StrokeRenderer {
     gl.bindTexture(gl.TEXTURE_2D, g.mask.tex);
     gl.uniform1i(p.composite.u.uLayer, 0);
     gl.uniform1i(p.composite.u.uMask, 1);
-    gl.uniform1f(p.composite.u.uMaxLevel, Math.min(Math.ceil(Math.log2(r * 2)) + 1, g.levels - 1));
+    gl.uniform1f(p.composite.u.uR, r);
+    gl.uniform1f(p.composite.u.uMaxLevel, g.levels - 1);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.disable(gl.BLEND);
     gl.bindVertexArray(null);

@@ -927,7 +927,7 @@ void main() {
  * uR px across: a morphological closing of the painted area (grow it by uR,
  * then shrink it back by uR) covers exactly those, while larger empty areas
  * stay paper. Growing and shrinking are distance tests, each done with a
- * jump flood at a quarter of the resolution. The gaps are filled with the colours
+ * jump flood at a quarter of the resolution. The gaps are filled with the average of the colours
  * around them, from the layer's mipmaps, under the strokes.
  */
 
@@ -1001,12 +1001,16 @@ void main() {
 }
 `;
 
-// The painted layer over the paper, with its gaps filled by the colour
-// around them: from the finest mip level that has paint there.
+// The painted layer over the paper, with its gaps filled by the average of
+// the colours around them: the paint within about uR px (paper doesn't
+// count), from the layer's mip level of that size, sampled 3 x 3 with tent
+// weights so the average changes smoothly. Where even that finds almost no
+// paint, twice as far.
 export const gapCompositeFrag = /* glsl */ `#version 300 es
 precision highp float;
 uniform sampler2D uLayer;
 uniform sampler2D uMask;
+uniform float uR;        // px
 uniform float uMaxLevel;
 in vec2 vUV;
 out vec4 fragColor;
@@ -1015,16 +1019,20 @@ void main() {
   float m = texture(uMask, vUV).r * (1.0 - layer.a);
   vec4 fill = vec4(0.0);
   if (m > 1.0 / 255.0) {
-    vec3 acc = vec3(0.0);
-    float w = 0.0;
-    for (int l = 1; l <= 14; l++) {
-      if (float(l) > uMaxLevel || w > 0.999) break;
-      vec4 s = textureLod(uLayer, vUV, float(l));
-      float k = (1.0 - w) * smoothstep(0.03, 0.3, s.a);
-      acc += k * s.rgb / max(s.a, 1e-4);
-      w += k;
+    vec2 px = 1.0 / vec2(textureSize(uLayer, 0));
+    float r = uR;
+    vec4 sum = vec4(0.0);
+    for (int pass = 0; pass < 3; pass++) {
+      float level = min(log2(max(r, 1.0)), uMaxLevel);
+      sum = vec4(0.0);
+      for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+        float w = float((2 - abs(x)) * (2 - abs(y)));
+        sum += w * textureLod(uLayer, vUV + vec2(x, y) * r * px, level);
+      }
+      if (sum.a > 0.05 * 16.0) break;
+      r *= 2.0;
     }
-    if (w > 0.0) fill = vec4(acc / w, 1.0) * m;
+    if (sum.a > 1e-4) fill = vec4(sum.rgb / sum.a, 1.0) * m;
   }
   fragColor = layer + fill;
 }

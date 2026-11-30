@@ -88,7 +88,7 @@ interface SplatData {
 | `wash` / `rim` | Watercolour wash opacity; darkness of the pigment pooled at the edge (*texture*) |
 | `tip` | The default brush's tip, like Photoshop's Brush Tip Shape; each rule can have its own. `{ width, length, angle, angleFrom, tint, tintAmount }`: width and length multipliers (default 1); `angle` in degrees, counter-clockwise, turning each stroke from its splat's direction (`angleFrom: 'splat'`, default) or laying every stroke at that angle on screen (`'screen'`); `tint`, a CSS colour blended in like Photoshop's Color mode (its hue and saturation, the splat's lightness), by `tintAmount` (0-1). The demo edits it with a dial you drag |
 | `pencilWidth` | Most a pencil line may be thick (CSS px) |
-| `fillGaps` | Fill the gaps the strokes leave, up to this many CSS px across, with the colours around them (0 = off, the default). Larger empty areas stay paper. A closing of the painted area (two jump floods at quarter resolution) finds the gaps and the layer's mipmaps colour them; well under 1 ms at 1800×1400 |
+| `fillGaps` | Fill the gaps the strokes leave, up to this many CSS px across, with the average of the colours around them (0 = off, the default). Larger empty areas stay paper. A closing of the painted area (two jump floods at quarter resolution) finds the gaps; the average is of the paint within about that many px, from the layer's mipmaps; well under 1 ms at 1800×1400 |
 | `thickness` | Multiplier on the splat's projected width |
 | `brushSizes` | Brush set in CSS px; strokes snap to the nearest size (log scale). Empty = continuous. Procedural brushes only |
 | `thicknessJitter` | Random per-stroke width variation (in octaves) |
