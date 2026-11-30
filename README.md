@@ -18,7 +18,7 @@ npm install
 npm run dev
 ```
 
-The demo opens on the public train-yard capture (33 MB, ≈1M splats); the **Scene** picker switches to other public environment scans (truck, tree hill, stump, garden, bicycle) or a procedural landscape that needs no download. Use the **Open .ply / .splat** button, drag a file onto the page, or pass `?url=` to load a real capture:
+The demo opens on the public train-yard capture (33 MB, ≈1M splats); the **Scene** picker switches to other public environment scans (truck, tree hill, stump, garden, bicycle) or a procedural landscape that needs no download. Use **Open your own** in the panel, drag a file onto the page, or pass `?url=` to load a real capture:
 
 ```
 http://localhost:5173/?url=https://example.com/scene.ply
@@ -33,7 +33,7 @@ http://localhost:5173/?preset=impressionist&url=https://huggingface.co/cakewalk/
 
 Set the shape to `splat` to see the scene as plain Gaussians for comparison.
 
-Scenes from the reference 3DGS trainer are Y-down (COLMAP). `?url=` assumes Y-down; add `&up=y` for Y-up scenes, or use the checkbox in the panel. `?preset=ink` picks a starting preset.
+Scenes from the reference 3DGS trainer are Y-down (COLMAP). `?url=` assumes Y-down; add `&up=y` for Y-up scenes, or use the checkbox in the panel. `?preset=ink` picks a starting preset. The **Gaussian splat / Gaussian sploot** switch at the top of the panel (or the `S` key, or `?mode=splat`) flips between the plain Gaussians and the brush strokes.
 
 ## Library usage
 
@@ -50,6 +50,7 @@ await viewer.load('scene.ply', { up: [0, -1, 0] });  // .ply, .splat, File, Blob
 
 viewer.setBrush({ brushSizes: [2, 6, 18], thicknessJitter: 0.5 });
 viewer.setBrush('hatching');                        // switch preset
+viewer.setMode('splat');                            // plain Gaussians for reference; 'sploot' for strokes
 ```
 
 Render your own splats with `viewer.setSplats(data)`, where `data` is a `SplatData`:

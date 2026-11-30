@@ -12,7 +12,11 @@ const controlsEl = document.getElementById('controls')!;
 const flip = document.getElementById('flip') as HTMLInputElement;
 const params = new URLSearchParams(location.search);
 
-const viewer = new SplootViewer({ container: stage, brush: params.get('preset') ?? 'mixed' });
+const viewer = new SplootViewer({
+  container: stage,
+  brush: params.get('preset') ?? 'mixed',
+  mode: params.get('mode') === 'splat' ? 'splat' : 'sploot',
+});
 (window as unknown as { viewer: SplootViewer }).viewer = viewer;
 
 function status(s: string) {
@@ -179,8 +183,29 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return e;
 }
 
+// Collapsible panel section; which ones are open is remembered across visits.
+const OPEN_KEY = 'sploot.open';
+const openSections: Record<string, boolean> = (() => {
+  try { return JSON.parse(localStorage.getItem(OPEN_KEY) ?? '{}'); } catch { return {}; }
+})();
+const brushSections: HTMLDetailsElement[] = [];
+
+function section(title: string, openByDefault: boolean, brush: boolean) {
+  const body = el('div', { className: 'body' });
+  const summary = el('summary', {}, title);
+  if (brush) summary.append(el('span', { className: 'hint', textContent: 'sploot only' }));
+  const d = el('details', { className: 'group', open: openSections[title] ?? openByDefault }, summary, body);
+  d.addEventListener('toggle', () => {
+    openSections[title] = d.open;
+    try { localStorage.setItem(OPEN_KEY, JSON.stringify(openSections)); } catch { /* private mode */ }
+  });
+  if (brush) brushSections.push(d);
+  controlsEl.insertBefore(d, document.getElementById('open'));
+  return body;
+}
+
 function build() {
-  const style = el('div', { className: 'group' }, el('h2', { textContent: 'Brush' }));
+  const style = section('Brush', true, true);
   presetSelect = el('select');
   for (const name of Object.keys(brushPresets)) presetSelect.append(el('option', { value: name, textContent: name }));
   presetSelect.onchange = () => {
@@ -213,10 +238,9 @@ function build() {
     el('div', { className: 'row wide' }, el('label', { textContent: 'Long splats', title: 'Brush for needle-like splats' }), longSelect),
     el('div', { className: 'row wide' }, el('label', { textContent: 'Brush set px', title: 'Snap every stroke to one of these widths' }), sizesInput),
   );
-  controlsEl.append(style);
 
   for (const g of groups) {
-    const div = el('div', { className: 'group' }, el('h2', { textContent: g.title }));
+    const div = section(g.title, false, true);
     for (const s of g.sliders) {
       const input = el('input', { type: 'range', min: String(s.min), max: String(s.max), step: String(s.step) });
       const out = el('output');
@@ -227,10 +251,10 @@ function build() {
       inputs.set(s.key, { input, out });
       div.append(el('div', { className: 'row' }, el('label', { textContent: s.label }), input, out));
     }
-    controlsEl.append(div);
   }
 
-  const scene = el('div', { className: 'group' }, el('h2', { textContent: 'Scene' }));
+  const paper = section('Paper', false, false);
+  const scene = section('Cleanup & simplify', false, false);
   const bg = el('input', { type: 'color', value: '#f3ede2' });
   bg.oninput = () => {
     viewer.setBackground(bg.value);
@@ -253,16 +277,17 @@ function build() {
   const tolOut = el('output', { textContent: colorTolerance.toFixed(2) });
   tol.oninput = () => (tolOut.textContent = Number(tol.value).toFixed(2));
   tol.onchange = () => { colorTolerance = Number(tol.value); resimplify(); };
+  paper.append(
+    el('div', { className: 'row wide' }, el('label', { textContent: 'Colour' }), bg),
+    el('div', { className: 'row wide' }, el('label', { textContent: 'Grain' }), grain),
+  );
   scene.append(
-    el('div', { className: 'row wide' }, el('label', { textContent: 'Paper' }), bg),
-    el('div', { className: 'row wide' }, el('label', { textContent: 'Paper grain' }), grain),
     el('div', { className: 'row', title: 'Merge nearby, similar splats into fewer, bigger ones' }, el('label', { textContent: 'Simplify' }), simp, simpOut),
     el('div', { className: 'row', title: 'How different in colour splats may be and still merge' }, el('label', { textContent: 'Merge colour tol.' }), tol, tolOut),
     el('div', { className: 'row wide' }, el('label', { textContent: 'Cleanup', title: 'Draw sky/background, bleed and floaters behind the foreground' }), clean),
     el('div', { className: 'row wide' }, el('label', { textContent: 'Sky bleed' }), bleedIn),
     el('div', { className: 'row wide' }, el('label', { textContent: 'Floaters' }), floatSel),
   );
-  controlsEl.append(scene);
 }
 
 const fmt = (n: number) => (Math.abs(n) >= 100 ? n.toFixed(0) : Math.abs(n) >= 10 ? n.toFixed(1) : n.toFixed(2));
@@ -284,8 +309,29 @@ build();
 presetSelect.value = params.get('preset') ?? 'mixed';
 sync();
 
-document.querySelector('header h1')!.addEventListener('click', () =>
-  document.getElementById('panel')!.classList.toggle('collapsed'));
+// ---------- Render mode & panel ----------
+
+const modeButtons = [...document.querySelectorAll<HTMLButtonElement>('#mode button')];
+function setMode(mode: 'splat' | 'sploot') {
+  viewer.setMode(mode);
+  for (const b of modeButtons) b.setAttribute('aria-checked', String(b.dataset.mode === mode));
+  for (const d of brushSections) d.classList.toggle('inactive', mode === 'splat');
+}
+for (const b of modeButtons) b.onclick = () => setMode(b.dataset.mode as 'splat' | 'sploot');
+setMode(viewer.mode);
+window.addEventListener('keydown', (e) => {
+  const t = e.target as HTMLElement;
+  if (e.key.toLowerCase() !== 's' || e.metaKey || e.ctrlKey || e.altKey || t.matches('input[type=text], input:not([type]), select, textarea')) return;
+  setMode(viewer.mode === 'splat' ? 'sploot' : 'splat');
+});
+
+const panel = document.getElementById('panel')!;
+const collapse = document.getElementById('collapse')!;
+collapse.onclick = () => {
+  const c = panel.classList.toggle('collapsed');
+  collapse.setAttribute('aria-expanded', String(!c));
+  collapse.title = c ? 'Show the panel' : 'Hide the panel';
+};
 
 // ---------- Loading ----------
 

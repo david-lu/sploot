@@ -8,6 +8,8 @@ import { StrokeRenderer } from './renderer';
 import { DepthSorter } from './sorter';
 import { brushPresets, defaultBrush, type BrushSettings, type SplatData } from './types';
 
+const SPLAT_BRUSH: Partial<BrushSettings> = { shape: 'splat', roundShape: null, longShape: null, opacity: 1, opacityGamma: 1 };
+
 export interface ViewerOptions {
   /** Canvas to draw into. If omitted, one is created inside `container`. */
   canvas?: HTMLCanvasElement;
@@ -25,6 +27,8 @@ export interface ViewerOptions {
   up?: Vec3;
   /** Render resolution multiplier (default: devicePixelRatio, max 2). */
   pixelRatio?: number;
+  /** 'sploot' paints brush strokes (default); 'splat' shows the plain Gaussians. */
+  mode?: RenderMode;
   /**
    * Resolution multiplier while the camera moves (default 1): on high-DPI
    * screens the moving picture renders at this many pixels per CSS pixel,
@@ -34,6 +38,9 @@ export interface ViewerOptions {
    */
   motionPixelRatio?: number;
 }
+
+/** 'sploot': brush strokes. 'splat': the plain Gaussian splats, for reference. */
+export type RenderMode = 'sploot' | 'splat';
 
 export interface LoadOptions {
   /** Frame the camera on the scene after loading (default true). */
@@ -67,6 +74,8 @@ export class SplootViewer {
   readonly canvas: HTMLCanvasElement;
   readonly controls: OrbitControls;
   brush: BrushSettings;
+  /** See `setMode`. */
+  mode: RenderMode;
   background: [number, number, number];
   grain: number;
 
@@ -103,6 +112,7 @@ export class SplootViewer {
     this.motionPixelRatio = opts.motionPixelRatio ?? 1;
     this.brush = { ...defaultBrush };
     if (opts.brush) this.setBrush(opts.brush);
+    this.mode = opts.mode ?? 'sploot';
     this.background = parseColor(opts.background ?? '#f3ede2');
     this.grain = opts.grain ?? 0.6;
 
@@ -232,6 +242,15 @@ export class SplootViewer {
     this.dirty = true;
   }
 
+  /**
+   * Switch between brush strokes ('sploot') and the plain Gaussian splats
+   * ('splat'). The brush settings are kept for when you switch back.
+   */
+  setMode(mode: RenderMode) {
+    this.mode = mode;
+    this.dirty = true;
+  }
+
   setBackground(color: string, grain = this.grain) {
     this.background = parseColor(color);
     this.grain = grain;
@@ -297,7 +316,7 @@ export class SplootViewer {
       proj: this.controls.projection(width / height),
       width,
       height,
-      brush: this.brush,
+      brush: this.mode === 'splat' ? { ...this.brush, ...SPLAT_BRUSH } : this.brush,
       pxScale: cssPx,
       background: this.background,
       grain: this.grain,

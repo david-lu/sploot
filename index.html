@@ -10,17 +10,31 @@
     <div id="stage"></div>
     <aside id="panel">
       <header>
-        <h1>sploot</h1>
+        <div class="title">
+          <h1>sploot</h1>
+          <button id="collapse" type="button" title="Hide the panel" aria-label="Hide the panel" aria-expanded="true">
+            <svg viewBox="0 0 16 16" width="14" height="14"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
+          </button>
+        </div>
         <p>Gaussian splats, painted as brush strokes.</p>
+        <div id="mode" class="segmented" role="radiogroup" aria-label="Render as">
+          <button type="button" role="radio" data-mode="splat" title="The plain Gaussian splats (S)">Gaussian splat</button>
+          <button type="button" role="radio" data-mode="sploot" title="Brush strokes (S)">Gaussian sploot</button>
+        </div>
         <label class="row wide"><span>Scene</span><select id="scene"></select></label>
       </header>
-      <div id="controls"></div>
-      <footer>
-        <label class="file">Open .ply / .splat<input id="file" type="file" accept=".ply,.splat" /></label>
-        <form id="urlform"><input id="url" placeholder="…or paste a URL" /><button>Load</button></form>
-        <label class="check"><input id="flip" type="checkbox" /> Scene is Y-down (3DGS/COLMAP)</label>
-        <div id="status"></div>
-      </footer>
+      <div id="controls">
+        <details class="group" id="open">
+          <summary>Open your own</summary>
+          <div class="body load">
+            <label class="file">Open .ply / .splat<input id="file" type="file" accept=".ply,.splat" /></label>
+            <form id="urlform"><input id="url" placeholder="…or paste a URL" /><button>Load</button></form>
+            <label class="check"><input id="flip" type="checkbox" /> Scene is Y-down (3DGS/COLMAP)</label>
+            <p class="tip">You can also drop a file anywhere on the page.</p>
+          </div>
+        </details>
+      </div>
+      <div id="status"></div>
     </aside>
     <script type="module" src="./demo/main.ts"></script>
   </body>

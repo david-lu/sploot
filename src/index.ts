@@ -1,4 +1,4 @@
-export { SplootViewer, type ViewerOptions, type LoadOptions } from './viewer';
+export { SplootViewer, type ViewerOptions, type LoadOptions, type RenderMode } from './viewer';
 export { OrbitControls, type OrbitState } from './controls';
 export { StrokeRenderer, type FrameParams } from './renderer';
 export { DepthSorter } from './sorter';

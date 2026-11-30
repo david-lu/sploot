@@ -372,10 +372,12 @@ vec4 watercolor() {
   vec2 dir = d > 1e-4 ? p / d : vec2(1.0, 0.0);
   float edgeR = 1.0 + uRoughness * 0.55 * (n2(dir * 1.6 + seed) - 0.5)
                     + uRoughness * 0.22 * (n2(dir * 4.5 + seed * 1.9) - 0.5);
-  float feather = px + uSoftness * 0.25;
+  // A wide, eased fade (about a third of the radius) instead of a cut edge;
+  // the pooled pigment sits just inside it and fades out with it.
+  float feather = px + 0.3 + uSoftness * 0.3;
   float inside = 1.0 - smoothstep(edgeR - feather, edgeR + px, d);
   if (inside <= 0.0) discard;
-  float rim = smoothstep(edgeR - 0.18 - feather, edgeR - 0.02, d) * inside * uRim;
+  float rim = smoothstep(edgeR - feather - 0.15, edgeR - feather * 0.4, d) * inside * uRim;
   float bloom = n2(p * 1.8 + seed * 3.0);
   float gran = n2(gl_FragCoord.xy * 0.45 + seed);
   float wash = uWash * (0.7 + 0.45 * bloom) * (0.85 + 0.3 * gran);
