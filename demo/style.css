@@ -113,14 +113,43 @@ canvas.curve { touch-action: none; cursor: crosshair; border-radius: 6px; }
 .body > .tip { margin: 6px 0 0; }
 
 /* Brush rules */
-.rules-head { color: var(--ink-2); font-size: 12px; margin: 8px 0 3px; }
-.rule { border: 1px solid #0001; border-radius: 8px; padding: 5px; margin: 4px 0; background: #fffa; }
-.rule-head { display: grid; grid-template-columns: auto 1fr auto auto; gap: 4px; align-items: start; }
-.rule-n { color: #6b6156; font-size: 11px; padding-top: 6px; min-width: 10px; }
-.cond { display: grid; grid-template-columns: 1fr 44px 52px auto; gap: 4px; align-items: center; margin: 4px 0 0 14px; }
-.cond-none { color: #6b6156; font-size: 12px; margin: 4px 0 0 14px; }
-.rule .inline { margin: 4px 0 0 14px; }
-.rule .small-button, .cond .small-button { padding: 3px 6px; }
+.rules-head { color: var(--ink-2); font-size: 12px; margin: 8px 0 4px; }
+.rules { display: grid; gap: 6px; }
+.rule { border: 1px solid #0000001a; border-radius: 10px; padding: 6px; background: #fffc; transition: box-shadow 0.15s, opacity 0.15s; }
+.rule.otherwise { margin-top: 8px; background: #f6f1e8aa; border-style: dashed; }
+.rules.sorting .rule:not(.dragging) { opacity: 0.6; }
+.rule.dragging { box-shadow: 0 6px 18px #0002, 0 0 0 1.5px #8a5a2b; background: #fff; }
+.rule-head { display: grid; grid-template-columns: auto 1fr auto auto auto; gap: 4px; align-items: center; }
+.rule.otherwise .rule-head { grid-template-columns: auto 1fr auto; }
+.rule-handle {
+  display: grid; justify-items: center; align-content: center; width: 22px; height: 34px; padding: 0; border: 0; border-radius: 6px;
+  background: transparent; color: #6b6156; cursor: grab; touch-action: none; line-height: 1;
+}
+.rule-handle .n { font-size: 11px; }
+.rule-handle .grip { font-size: 12px; color: #0005; letter-spacing: -1px; }
+.rule-handle:hover { background-color: #0000000d; }
+.rule-handle:active, .rule.dragging .rule-handle { cursor: grabbing; }
+.rule-handle:focus-visible { outline: 2px solid #8a5a2b; }
+.rule-label { color: var(--ink-2); font-size: 12px; padding: 0 4px; }
+.rule-share { min-width: 34px; text-align: right; font-size: 11px; font-variant-numeric: tabular-nums; color: #6b6156; }
+.rule-share.none { color: #c0392b; }
+.icon-button { width: 22px; height: 22px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: #6b6156; cursor: pointer; font-size: 13px; line-height: 22px; }
+.icon-button:hover:not(:disabled) { background: #0000000f; color: var(--ink); }
+.icon-button:disabled { opacity: 0.3; cursor: default; }
+.conds { margin: 4px 0 0 26px; display: grid; gap: 3px; }
+.cond { display: grid; grid-template-columns: 34px 1fr 24px 52px 22px; gap: 4px; align-items: center; }
+.cond.or { margin-top: 5px; padding-top: 5px; border-top: 1px dashed #0002; }
+.cond-join { height: 22px; padding: 0; border: 0; border-radius: 11px; font-size: 11px; color: #6b6156; background: transparent; text-align: left; }
+button.cond-join { text-align: center; background: #0000000a; cursor: pointer; }
+button.cond-join:hover:not(:disabled) { background: #00000017; }
+button.cond-join.or { background: #8a5a2b; color: #fff; }
+.cond-op { height: 24px; padding: 0; border: 1px solid #0002; border-radius: 6px; background: #fff; cursor: pointer; font-size: 13px; }
+.cond-op:hover { background: #f6f1e8; }
+.cond select, .cond input { min-width: 0; }
+.cond-none { color: #6b6156; font-size: 12px; }
+.cond-add { margin-top: 2px; }
+.rules-limit { font-size: 11px; color: #6b6156; }
+.rule .brush-tip { margin: 6px 0 0 26px; }
 .small-button:disabled { opacity: 0.35; cursor: default; }
 input.bad { border-color: #c0392b; background: #fff3f1; }
 
@@ -135,7 +164,6 @@ input.bad { border-color: #c0392b; background: #fff3f1; }
 .brush-tile:hover { border-color: #0003; }
 .brush-tile.on { border-color: #8a5a2b; box-shadow: 0 0 0 1px #8a5a2b; }
 .brush-tile img { width: 100%; aspect-ratio: 160 / 64; border-radius: 4px; background: #f3ede2; }
-.brush-tip { margin: 4px 0 0 14px; }
 .brush-tip > summary { cursor: pointer; color: #6b6156; font-size: 12px; }
 .brush-tip > summary .hint { margin-left: 6px; color: #9a8f82; }
 .tip-top { display: grid; grid-template-columns: 80px 1fr; gap: 8px; align-items: center; margin: 4px 0; }

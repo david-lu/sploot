@@ -1,14 +1,11 @@
 import {
   SplootViewer,
   brushPresets,
-  type BrushCondition,
-  type BrushRule,
   type BrushSettings,
-  type BrushShape,
   type Vec3,
 } from '../src';
-import { brushPicker, renderPreviews } from './brush-picker';
-import { tipEditor } from './tip-editor';
+import { renderPreviews } from './brush-picker';
+import { ruleEditor } from './rule-editor';
 import { buildGradeUI } from './grade-ui';
 
 const stage = document.getElementById('stage')!;
@@ -89,6 +86,7 @@ const simplifyOpts = () => ({ amount: simplifyAmount, colorTolerance });
 // What cleanup and simplify did, in the collapsible Stats section.
 let statsEl: HTMLElement | null = null;
 function showStats() {
+  rules?.refreshShares();
   if (!statsEl) return;
   const n = (x: number) => x.toLocaleString();
   const rows: [string, string][] = [];
@@ -239,16 +237,8 @@ const groups: { title: string; sliders: Slider[] }[] = [
 
 const inputs = new Map<string, { input: HTMLInputElement; out?: HTMLOutputElement }>();
 
-// Which brush tip editors are open: rules by index, and the default brush.
-const openTips = new Set<number | 'otherwise'>();
-const tipOpts = (key: number | 'otherwise') => ({
-  open: openTips.has(key),
-  onToggle: (open: boolean) => (open ? openTips.add(key) : openTips.delete(key)),
-});
 let presetSelect!: HTMLSelectElement;
-let setOtherwise = (_: BrushShape) => {};
-let rulesEl!: HTMLDivElement;
-let otherwiseTip!: HTMLDivElement;
+let rules!: ReturnType<typeof ruleEditor>;
 let sizesInput!: HTMLInputElement;
 let hideInput!: HTMLInputElement;
 let textureInput!: HTMLInputElement;
@@ -294,62 +284,7 @@ function build() {
     viewer.setBrush(presetSelect.value);
     sync();
   };
-  const otherwise = brushPicker(viewer.brush.shape, (shape) => viewer.setBrush({ shape }));
-  setOtherwise = otherwise.set;
-  rulesEl = el('div', { className: 'rules' });
-  otherwiseTip = el('div');
-  renderRules = () => {
-    const rules = viewer.brush.rules;
-    const set = (next: BrushRule[]) => {
-      viewer.setBrush({ rules: next });
-      renderRules();
-    };
-    const setRule = (k: number, r: BrushRule) => set(rules.map((x, j) => (j === k ? r : x)));
-    rulesEl.replaceChildren(
-      ...rules.map((r, k) => {
-        const when = r.when ?? [];
-        const picker = brushPicker(r.brush, (brush) => setRule(k, { ...r, brush }));
-        const up = el('button', { className: 'small-button', textContent: '↑', title: 'Check this rule earlier', disabled: k === 0 });
-        up.onclick = () => set(rules.map((x, j) => (j === k - 1 ? rules[k] : j === k ? rules[k - 1] : x)));
-        const del = el('button', { className: 'small-button', textContent: '×', title: 'Remove this rule' });
-        del.onclick = () => set(rules.filter((_, j) => j !== k));
-        const conds = when.map((c, ci) => {
-          const change = (next: BrushCondition | null) =>
-            setRule(k, { ...r, when: next ? when.map((x, j) => (j === ci ? next : x)) : when.filter((_, j) => j !== ci) });
-          const on = el('select', { title: CONDITION_HELP });
-          for (const o of ['ratio', 'opacity', 'rank']) on.append(el('option', { value: o, textContent: o }));
-          on.value = c.on;
-          on.onchange = () => change({ ...c, on: on.value as BrushCondition['on'] });
-          const op = el('select');
-          for (const o of ['>', '<']) op.append(el('option', { value: o, textContent: o }));
-          op.value = c.op;
-          op.onchange = () => change({ ...c, op: op.value as BrushCondition['op'] });
-          const value = el('input', { type: 'text', value: String(+c.value.toFixed(3)), title: 'A number; a ratio can also be written 5:2' });
-          value.onchange = () => {
-            const v = parseValue(value.value);
-            value.classList.toggle('bad', v === null);
-            if (v !== null) change({ ...c, value: v });
-          };
-          const x = el('button', { className: 'small-button', textContent: '×', title: 'Remove this condition' });
-          x.onclick = () => change(null);
-          return el('div', { className: 'cond' }, on, op, value, x);
-        });
-        const addCond = el('button', { className: 'small-button', textContent: when.length ? '+ and' : '+ condition' });
-        addCond.onclick = () => setRule(k, { ...r, when: [...when, { on: 'ratio', op: '>', value: 10 }] });
-        return el('div', { className: 'rule' },
-          el('div', { className: 'rule-head' }, el('span', { className: 'rule-n', textContent: `${k + 1}` }), picker.el, up, del),
-          ...(when.length ? conds : [el('div', { className: 'cond-none', textContent: 'every splat' })]),
-          el('div', { className: 'inline' }, addCond),
-          tipEditor(r.tip, (tip) => viewer.setBrush({ rules: viewer.brush.rules.map((x, j) => (j === k ? { ...x, tip } : x)) }), tipOpts(k)));
-      }),
-    );
-    add.disabled = rules.length >= 8;
-  };
-  const add = el('button', { className: 'small-button', textContent: '+ Add rule' });
-  add.onclick = () => {
-    viewer.setBrush({ rules: [...viewer.brush.rules, { brush: 'pencil', when: [{ on: 'ratio', op: '>', value: 10 }] }] });
-    renderRules();
-  };
+  rules = ruleEditor(viewer);
   sizesInput = el('input', { type: 'text', placeholder: 'continuous, e.g. 2, 6, 18' });
   sizesInput.onchange = () => {
     const sizes = sizesInput.value.split(/[\s,]+/).map(Number).filter((n) => n > 0).slice(0, 8);
@@ -357,12 +292,7 @@ function build() {
   };
   style.append(
     el('div', { className: 'row wide' }, el('label', { textContent: 'Preset' }), presetSelect),
-    el('div', { className: 'rules-head', title: CONDITION_HELP }, 'Rules: the first that matches picks the brush'),
-    rulesEl,
-    el('div', { className: 'inline spread' }, add),
-    el('div', { className: 'rules-head', title: 'Brush for splats no rule matches' }, 'Otherwise'),
-    otherwise.el,
-    otherwiseTip,
+    rules.el,
     el('div', { className: 'row wide' }, el('label', { textContent: 'Brush set px', title: 'Snap every stroke to one of these widths' }), sizesInput),
   );
 
@@ -438,17 +368,6 @@ function build() {
   section('Stats', false, false).append(statsEl);
 }
 
-const CONDITION_HELP =
-  'ratio: 3D elongation, longest / middle axis (10 = a 10:1 needle). opacity: 0-1. ' +
-  'rank: elongation rank in the scene, 0-1 (0.7 = longer than 70% of its splats). A rule applies when all its conditions hold.';
-let renderRules = () => {};
-
-function parseValue(text: string): number | null {
-  const m = /^\s*([\d.]+)\s*(?::\s*([\d.]+))?\s*$/.exec(text);
-  if (!m) return null;
-  const v = Number(m[1]) / (m[2] ? Number(m[2]) : 1);
-  return Number.isFinite(v) ? v : null;
-}
 
 const fmt = (n: number) => (Math.abs(n) >= 100 ? n.toFixed(0) : Math.abs(n) >= 10 ? n.toFixed(1) : n.toFixed(2));
 
@@ -459,9 +378,7 @@ function sync() {
     input.value = String(v);
     if (out) out.textContent = fmt(v);
   }
-  setOtherwise(b.shape);
-  otherwiseTip.replaceChildren(tipEditor(b.tip, (tip) => viewer.setBrush({ tip }), tipOpts('otherwise')));
-  renderRules();
+  rules.render();
   sizesInput.value = b.brushSizes.join(', ');
   hideInput.checked = b.hideOccluded;
   textureInput.checked = b.texture;

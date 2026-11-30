@@ -57,10 +57,12 @@ uniform float uSaturation;
 uniform float uPosterize;
 uniform int uShape;
 uniform int uRuleCount;
-uniform int uRuleShape[8];
-uniform vec2 uRuleRatio[8];    // (min, max) of each rule's conditions
-uniform vec2 uRuleOpacity[8];
-uniform vec2 uRuleRank[8];
+// Brush rules, one entry per 'or' group of each rule, in order.
+uniform int uRuleShape[16];
+uniform int uRuleSlot[16];      // its rule's tip slot (1-8)
+uniform vec2 uRuleRatio[16];    // (min, max) of the group's conditions
+uniform vec2 uRuleOpacity[16];
+uniform vec2 uRuleRank[16];
 uniform float uBrightness;
 uniform float uPencilWidth;
 uniform float uThin;
@@ -283,7 +285,7 @@ void main() {
     if (alpha < 1.0 / 255.0) { cull(); return; }
   }
 
-  // Pick this splat's brush: the first rule whose conditions all hold, else
+  // Pick this splat's brush: the first rule one of whose groups holds, else
   // the default. The conditions (3D elongation and its rank in the scene,
   // opacity) are fixed per splat, so its brush never changes as the camera
   // moves. (The elongation's sign bit flags the back layer.)
@@ -291,11 +293,11 @@ void main() {
   if (style != 3) {
     vec2 er = unpackHalf2x16(t1.w);
     float ratio = abs(er.x);
-    for (int k = 0; k < 8; k++) {
+    for (int k = 0; k < 16; k++) {
       if (k >= uRuleCount) break;
       if (ratio > uRuleRatio[k].x && ratio < uRuleRatio[k].y &&
           col.a > uRuleOpacity[k].x && col.a < uRuleOpacity[k].y &&
-          er.y > uRuleRank[k].x && er.y < uRuleRank[k].y) { style = uRuleShape[k]; slot = k + 1; break; }
+          er.y > uRuleRank[k].x && er.y < uRuleRank[k].y) { style = uRuleShape[k]; slot = uRuleSlot[k]; break; }
     }
   }
 

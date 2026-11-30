@@ -48,7 +48,11 @@ export type BrushShape =
  */
 export interface BrushRule {
   brush: BrushShape;
-  /** Conditions, all of which must hold; none = every splat. */
+  /**
+   * Conditions; none = every splat. Read in order, with `and` binding
+   * tighter than `or` (a condition with `or: true` starts a new group):
+   * `a, b, or c` means (a and b) or c.
+   */
   when?: BrushCondition[];
   /** The brush tip: size, angle and tint of this rule's strokes. */
   tip?: BrushTip;
@@ -89,6 +93,8 @@ export interface BrushCondition {
   on: 'ratio' | 'opacity' | 'rank';
   op: '>' | '<';
   value: number;
+  /** Joined to the condition before it by `or` instead of `and`. */
+  or?: boolean;
 }
 
 /**
@@ -99,8 +105,8 @@ export interface BrushSettings {
   /** Default brush: for splats that no rule matches. */
   shape: BrushShape;
   /**
-   * Brush rules, checked first to last; the first whose conditions all hold
-   * gives the splat its brush. At most 8.
+   * Brush rules, checked first to last; the first whose conditions hold
+   * gives the splat its brush. At most 8, with at most 16 `or` groups in all.
    */
   rules: BrushRule[];
 

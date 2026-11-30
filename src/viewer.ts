@@ -5,6 +5,7 @@ import { simplifySplats, type SimplifyOptions, type SimplifyStats } from './simp
 import { loadSplatUrl, parseSplatFile } from './loaders';
 import type { Vec3 } from './math';
 import { packSplats } from './pack';
+import { MAX_RULES, ruleShares } from './rules';
 import { StrokeRenderer } from './renderer';
 import { DepthSorter } from './sorter';
 import { brushPresets, defaultBrush, type BrushSettings, type SplatData } from './types';
@@ -199,6 +200,15 @@ export class SplootViewer {
     await this.rebuild(id);
     if (id !== this.setId) return;
     if (opts.fit !== false) this.fit();
+  }
+
+  /**
+   * The share of the shown splats each brush rule paints (earlier rules take
+   * theirs first), then the share left for the default brush; null before a
+   * scene is loaded.
+   */
+  ruleShares(): number[] | null {
+    return this.data ? ruleShares(this.data, this.brush.rules.slice(0, MAX_RULES)) : null;
   }
 
   /** Re-run cleanup on the current scene with new options (or `false` to show it raw). */

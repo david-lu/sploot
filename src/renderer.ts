@@ -1,6 +1,7 @@
 import { COV_SCALE, type PackedSplats } from './pack';
 import { gradeFrag, occludeFrag, occludeVert, paperFrag, paperVert, projectFrag, projectVert, strokeFrag, strokeVert } from './shaders';
-import type { BrushCondition, BrushRule, BrushSettings } from './types';
+import type { BrushSettings } from './types';
+import { MAX_RULES, ruleBoxes } from './rules';
 import longUrl from './brushes/long.png?inline';
 import roundUrl from './brushes/round.png?inline';
 import pencilUrl from './brushes/pencil.png?inline';
@@ -10,7 +11,7 @@ const QUADS_PER_INSTANCE = 128;
 
 /** The rules the shaders get: known brushes, at most 8. */
 function activeRules(b: BrushSettings) {
-  return (b.rules ?? []).filter((r) => r.brush in SHAPES).slice(0, 8);
+  return (b.rules ?? []).filter((r) => r.brush in SHAPES).slice(0, MAX_RULES);
 }
 
 /** uTip and uTint: the default brush's tip, then each rule's. */
@@ -587,23 +588,17 @@ export class StrokeRenderer {
     gl.uniform1f(u.uSaturation, b.saturation);
     gl.uniform1f(u.uPosterize, Math.round(b.posterize ?? 0));
     gl.uniform1i(u.uShape, SHAPES[b.shape] ?? 0);
+    // Each rule's `or` groups, as intervals on each quantity; a group
+    // carries its rule's brush and tip slot.
     const rules = activeRules(b);
-    // All of a rule's conditions on one quantity narrow it to an open interval.
-    const range = (r: BrushRule, on: BrushCondition['on']) => {
-      let lo = -1, hi = 1e9;
-      for (const c of r.when ?? []) {
-        if (c.on !== on || !Number.isFinite(c.value)) continue;
-        if (c.op === '>') lo = Math.max(lo, c.value);
-        else hi = Math.min(hi, c.value);
-      }
-      return [lo, hi];
-    };
-    gl.uniform1i(u.uRuleCount, rules.length);
-    if (rules.length) {
-      gl.uniform1iv(u.uRuleShape, rules.map((r) => SHAPES[r.brush]));
-      gl.uniform2fv(u.uRuleRatio, rules.flatMap((r) => range(r, 'ratio')));
-      gl.uniform2fv(u.uRuleOpacity, rules.flatMap((r) => range(r, 'opacity')));
-      gl.uniform2fv(u.uRuleRank, rules.flatMap((r) => range(r, 'rank')));
+    const boxes = ruleBoxes(rules);
+    gl.uniform1i(u.uRuleCount, boxes.length);
+    if (boxes.length) {
+      gl.uniform1iv(u.uRuleShape, boxes.map((x) => SHAPES[rules[x.rule].brush]));
+      gl.uniform1iv(u.uRuleSlot, boxes.map((x) => x.rule + 1));
+      gl.uniform2fv(u.uRuleRatio, boxes.flatMap((x) => x.ratio));
+      gl.uniform2fv(u.uRuleOpacity, boxes.flatMap((x) => x.opacity));
+      gl.uniform2fv(u.uRuleRank, boxes.flatMap((x) => x.rank));
     }
     gl.uniform1f(u.uBrightness, b.brightness ?? 1);
     gl.uniform1f(u.uPencilWidth, Math.max(b.pencilWidth, 0.3) * s);

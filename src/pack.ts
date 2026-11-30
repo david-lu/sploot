@@ -42,7 +42,7 @@ const RANK_BINS = 4096;
 const MAX_LOG_ELONG = Math.log(1000);
 
 /** Elongation: largest / middle axis (needles high, discs and balls ~1). */
-function elongations(s: SplatData) {
+export function elongations(s: SplatData) {
   const elong = new Float32Array(s.count);
   for (let i = 0; i < s.count; i++) {
     const s0 = Math.abs(s.scales[i * 3]), s1 = Math.abs(s.scales[i * 3 + 1]), s2 = Math.abs(s.scales[i * 3 + 2]);
