@@ -336,6 +336,8 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
   dryBrush: { ...single, shape: 'dry', tip: { width: 1.3 } },
   /** Flat cut-out shapes, solid; faint splats as halftone. */
   graphic: { ...single, shape: 'graphic', tip: { sizeJitter: 0.2, angleJitter: 4, colorJitter: 0.1, opacityGamma: 1 } },
+  /** Graphic as square cut-outs, laid straight along their splats, with line halftone: like cut screentone. */
+  graphicHatch: { ...single, shape: 'graphic', hideOccluded: false, tip: { sizeJitter: 0.2, angleJitter: 0, colorJitter: 0.1, opacityGamma: 1, cutout: 'square', screen: 'lines' } },
   marker: {
     ...single,
     shape: 'flat',
