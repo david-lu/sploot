@@ -55,6 +55,8 @@ uniform float uSaturation;
 uniform float uPosterize;
 uniform int uShape;
 uniform int uRoundShape;
+uniform int uFaintShape;
+uniform float uFaintOpacity;
 uniform int uLongShape;
 uniform float uRoundShare;
 uniform float uLongShare;
@@ -244,6 +246,8 @@ void main() {
     float q = unpackHalf2x16(t1.w).y + (rnd(i, 13u) - 0.5) * 0.08;
     if (uRoundShape >= 0 && q < uRoundShare) style = uRoundShape;
     else if (uLongShape >= 0 && q > 1.0 - uLongShare) style = uLongShape;
+    // Faint splats can have a brush of their own, picked by opacity.
+    if (uFaintShape >= 0 && col.a + (rnd(i, 14u) - 0.5) * 0.04 < uFaintOpacity) style = uFaintShape;
   }
 
   // Per-stroke colour variation (hue, saturation, value), plus a second,
@@ -294,7 +298,8 @@ void main() {
   // follow it instead, like a painter's strokes along a form: the direction
   // across the Gaussian render's brightness gradient at the splat's scale.
   // A random direction would cross the edge and stick out past it.
-  if (uOcclude == 1) {
+  // (Not for scanned brushes, which are sized and turned by the splat alone.)
+  if (uOcclude == 1 && style < 6) {
     vec2 c = clip.xy / clip.w;
     vec2 k = 2.0 / uViewport;
     float gap = max(sqrt(l1), uViewport.x / uDepthSize.x);
@@ -326,8 +331,28 @@ void main() {
   float sAlong = 2.0 * sqrt(max(dot(dir, S * dir), 0.0));
   float sAcross = 2.0 * sqrt(max(dot(perp, S * perp), 0.0));
 
-  float w = 2.0 * sAcross * uThickness;
-  w *= exp2(uThicknessJitter * (rnd(i, 4u) * 2.0 - 1.0));
+  float sizeJitter = exp2(uThicknessJitter * (rnd(i, 4u) * 2.0 - 1.0));
+
+  if (style >= 6) {
+    // Scanned brushes: the scan stretched straight over the splat's 2 sigma
+    // ellipse. Strokes past the size limits shrink (keeping their shape) and
+    // fade; ones below the minimum width grow to it and fade by as much.
+    float hw = sAcross * uThickness * sizeJitter;
+    float hl = sAlong * uLength;
+    float over = max(2.0 * hw / uMaxWidth, 2.0 * hl / uMaxLength);
+    if (over > 1.0) { alpha /= over * over; hw /= over; hl /= over; }
+    float natural = max(hw * hl, 0.01);
+    hw = max(hw, 0.5 * uMinWidth);
+    hl = max(hl, 0.5 * uMinWidth);
+    alpha *= thinFade(i, natural / (hw * hl));
+    if (alpha < 1.0 / 255.0) { cull(); return; }
+    float bend = style <= 8 ? clamp(uBend * (rnd(i, 5u) * 2.0 - 1.0) * 0.25 * hl / hw, -1.0, 1.0) : 0.0;
+    color.a = alpha;
+    emit(clip, hl * dir, hw * perp, color, tint, style, vec2(2.0 * hl, 2.0 * hw), bend);
+    return;
+  }
+
+  float w = 2.0 * sAcross * uThickness * sizeJitter;
   if (uSizeCount > 0) {
     float lw = log(w);
     float best = uSizes[0];
@@ -436,6 +461,7 @@ void main() {
   if (style == 3) pad = vec2(1.0);
   else if (style == 4) pad = vec2(1.15 + uRoughness * 0.4 + 2.0 / size.y);
   else if (style == 5) pad = vec2(1.0 + 3.0 / size.x, 1.0 + abs(bend) * 0.7 + uRoughness * 0.3 + 3.0 / size.y);
+  else if (style >= 6) pad = vec2(1.0, 1.0 + abs(bend) * 0.7);
   else pad = vec2(1.0 + 1.5 / size.x, 1.0 + abs(bend) * 0.7 + uRoughness * 0.45 + 1.5 / size.y);
   vec2 centre = uintBitsToFloat(a.xy);
   gl_Position = vec4(centre + aCorner.x * pad.x * unpackHalf2x16(a.z) + aCorner.y * pad.y * unpackHalf2x16(a.w), 0.0, 1.0);
@@ -465,6 +491,9 @@ uniform float uPencilWidth;
 uniform float uPencilColor;
 uniform int uTexture;
 uniform sampler2D uNoise;
+uniform mediump sampler2DArray uLongBrush;
+uniform mediump sampler2DArray uRoundBrush;
+uniform ivec2 uBrushSet[5];  // first layer and count: oil, sweep, dry (long); dab, splatter (round)
 
 in vec4 vColor;
 in vec3 vTint;
@@ -515,6 +544,22 @@ vec4 watercolor() {
   if (a < 1.0 / 255.0) discard;
   vec3 rgb = mix(vColor.rgb, vTint, smoothstep(0.3, 0.8, bloom)) * (1.0 - 0.25 * rim);
   return vec4(clamp(rgb, 0.0, 1.0) * a, a);
+}
+
+// A scanned brush stroke (opacity and all, from the scan), picked and
+// mirrored per splat. It's drawn in the stroke's own coordinates, so it
+// moves with the stroke and never swims against it.
+vec4 scanned() {
+  float u = vUV.x;
+  float v = vUV.y - vBend * (u * u - 0.3333);
+  uint h = uint(vSeed * 16777216.0);
+  ivec2 set = uBrushSet[vStyle - 6];
+  float layer = float(set.x + int(h % uint(set.y)));
+  vec2 uv = vec2((h & 0x100000u) != 0u ? -u : u, (h & 0x200000u) != 0u ? -v : v) * 0.5 + 0.5;
+  float ink = vStyle >= 9 ? texture(uRoundBrush, vec3(uv, layer)).r : texture(uLongBrush, vec3(uv, layer)).r;
+  float a = vColor.a * ink;
+  if (a < 1.0 / 255.0) discard;
+  return vec4(vColor.rgb * a, a);
 }
 
 // One to three sketchy graphite lines, slightly skewed against each other,
@@ -571,6 +616,7 @@ void main() {
   }
   if (vStyle == 4) { fragColor = watercolor(); return; }
   if (vStyle == 5) { fragColor = pencil(); return; }
+  if (vStyle >= 6) { fragColor = scanned(); return; }
 
   float lenPx = vSize.x;
   float widPx = vSize.y;

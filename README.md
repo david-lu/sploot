@@ -5,9 +5,9 @@ A Gaussian splatting viewer for the web that paints every splat as a **brush str
 Each splat is projected exactly as in a regular 3DGS renderer (3D covariance → 2D screen-space covariance). Then, instead of an ellipse with Gaussian falloff, sploot lays a stroke along it:
 
 - **Width** comes from the splat's on-screen extent *across* the stroke, so small detailed splats become fine strokes and large splats become broad ones. You can also snap every stroke to a fixed **brush set** (e.g. `[2, 6, 18]` px), so the image is built from a few distinct thicknesses, like a painter switching brushes.
-- **Length and direction** come from the extent *along* the splat's major axis. Round splats get a fixed random direction in world space, so they don't flicker as the camera moves, except along an edge in the picture (a trunk against the ground), where they follow the edge instead of crossing it. A stroke much longer than its splat stops short of a colour change. A hatch control pulls every stroke toward one screen angle.
-- **Paint**: the fragment shader draws a flat, round or comet silhouette with ragged edges, bristle streaks, dry-brush gaps that grow toward the end of the stroke, and fake impasto relief.
-- **Mixed media**: each splat can get a different brush depending on how elongated it is in 3D. By default the roundest 30% of a scene's splats become **watercolour splotches** (soft blots with a wobbly edge), the most needle-like 30% become **pencil lines** (graphite slivers), and the rest are oil strokes. Strokes are solid by default; with `texture` on, splotches become transparent washes with pigment pooled at the edge, pencil becomes one to three sketchy lines with paper tooth, and oil strokes get bristles. Elongation is measured on the 3D splat, so a splat keeps its brush as the camera moves.
+- **Length and direction** come from the extent *along* the splat's major axis. Round splats get a fixed random direction in world space, so they don't flicker as the camera moves, except, with the procedural brushes, along an edge in the picture (a trunk against the ground), where they follow the edge instead of crossing it; a procedural stroke much longer than its splat also stops short of a colour change. Scanned brushes are simply the splat's ellipse. A hatch control pulls every stroke toward one screen angle.
+- **Paint**: by default each stroke is a **scanned brush stroke**: real ink and paint strokes whose opacity (bristle gaps, dry edges) is part of the scan, stretched straight over the splat's ellipse. The texture is drawn in the stroke's own coordinates and mipmapped, so it moves with the stroke instead of shimmering. There are also procedural brushes (flat, round and comet oil strokes, watercolour, pencil).
+- **Mixed media**: each splat can get a different brush depending on how elongated it is in 3D. By default the roundest 30% of a scene's splats become round **blots** (`dab`), the most needle-like 30% become **dry-brush streaks** (`dry`), and the rest are loaded **oil** strokes. Elongation is measured on the 3D splat, so a splat keeps its brush as the camera moves.
 
 It uses WebGL2, has no runtime dependencies, and sorts back-to-front in a Web Worker.
 
@@ -18,7 +18,7 @@ npm install
 npm run dev
 ```
 
-The demo opens on the public train-yard capture (33 MB, ≈1M splats); the **Scene** picker switches to other public environment scans (truck, tree hill, stump, garden, bicycle, and a ginkgo grove from SuperSplat) or a procedural landscape that needs no download. Use **Open your own** in the panel, drag a file onto the page, or pass `?url=` to load a real capture:
+The demo opens on the public train-yard capture (33 MB, ≈1M splats); the **Scene** picker switches to two scenes streamed from SuperSplat (a ginkgo grove, and Vals in Switzerland). Use **Open your own** in the panel, drag a file onto the page, or pass `?url=` to load a real capture:
 
 ```
 http://localhost:5173/?url=https://example.com/scene.ply
@@ -71,18 +71,19 @@ interface SplatData {
 
 | Setting | Meaning |
 | --- | --- |
-| `shape` | Main brush: `'flat'`, `'round'` (tapers at both ends), `'comet'` (blunt head, thin tail), `'watercolor'`, `'pencil'`, or `'splat'` (plain Gaussians, for comparison) |
+| `shape` | Main brush. Scanned: `'oil'` (loaded flat brush), `'sweep'` (curved, tapering), `'dry'` (streaky dry brush), `'dab'` (round blot), `'splatter'` (ink splat); each is the scan stretched over the splat's 2σ ellipse (× `thickness` across, × `length` along). Procedural: `'flat'`, `'round'` (tapers at both ends), `'comet'` (blunt head, thin tail), `'watercolor'`, `'pencil'`. Or `'splat'` (plain Gaussians, for comparison) |
 | `roundShape` / `longShape` | Brush for the roundest / most needle-like splats (`null` = use `shape`) |
+| `faintShape` / `faintOpacity` | Brush for splats with opacity below `faintOpacity` (0-1, default 0.25), whatever their shape (default `'watercolor'`); `null` = off |
 | `roundShare` / `longShare` | Share of the scene's splats (0-1, ranked by 3D elongation) that count as round / long |
 | `wash` / `rim` | Watercolour wash opacity; darkness of the pigment pooled at the edge (*texture*) |
 | `pencilWidth` / `pencilColor` | Pencil line width (CSS px, *texture*); 0 = graphite grey, 1 = coloured pencil |
 | `thickness` | Multiplier on the splat's projected width |
-| `brushSizes` | Brush set in CSS px; strokes snap to the nearest size (log scale). Empty = continuous |
+| `brushSizes` | Brush set in CSS px; strokes snap to the nearest size (log scale). Empty = continuous. Procedural brushes only |
 | `thicknessJitter` | Random per-stroke width variation (in octaves) |
 | `minWidth` / `maxWidth` | Clamp on stroke width, CSS px. Splats that would be much wider fade out (near-camera floaters) |
 | `thinning` | 0–1 (default 0.5). Splats smaller than the minimum stroke are randomly thinned out so they paint about 1/`thinning` × their own area instead of a full stroke each. Large scenes are mostly such splats, so this is the main speed control; 0 keeps them all |
 | `length` | Multiplier on the splat's projected length |
-| `minAspect` | Strokes are at least this many times longer than wide |
+| `minAspect` | Strokes are at least this many times longer than wide (procedural brushes only) |
 | `maxLength` | Clamp on stroke length, CSS px |
 | `angleJitter` | Random rotation per stroke and watercolour splotch, up to ± this many radians |
 | `hatch` / `hatchAngle` | Pull strokes toward a single screen-space angle |
@@ -99,7 +100,7 @@ interface SplatData {
 | `hideOccluded` | Default true. Drops splats the Gaussian render hides (captures have many inside objects, in arbitrary colours, and their bigger strokes would poke out past the surface), and paints mostly hidden ones in the colour the render shows where they peek out |
 | `posterize` | Limit each colour channel to this many levels (0 = off) for a flat, poster-like palette |
 
-Presets (`brushPresets`): `mixed` (default: oil + watercolour + pencil), `oil`, `watercolor`, `pencil`, `sketchbook`, `impressionist`, `ink`, `dryBrush`, `marker`, `hatching`.
+Presets (`brushPresets`): `mixed` (default: oil + dab + dry, watercolour for faint splats), `oil`, `splatter`, `classic` (procedural oil + watercolour + pencil), `watercolor`, `pencil`, `sketchbook`, `impressionist`, `ink`, `dryBrush`, `marker`, `hatching`.
 
 ### Lower-level pieces
 
@@ -196,3 +197,8 @@ For more speed, raise `thinning` toward 1, set `simplify` when loading, or lower
 | `npm run build` | Library → `dist/sploot.js` + type declarations |
 | `npm run build:demo` | Static demo → `demo-dist/` (relative paths, ready for GitHub Pages) |
 | `npm run typecheck` | `tsc --noEmit` |
+| `node scripts/bake-brushes.mjs <dir>` | Rebuild `src/brushes/` (the scanned-brush texture strips) from the scans; see the script for the source and picks. Needs ffmpeg |
+
+## Credits
+
+The scanned brushes are from [~100 grunge brushstrokes and splatters](https://opengameart.org/content/100-grunge-brushstrokes-and-splatters-set) by Dino0040 (CC0).

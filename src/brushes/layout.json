@@ -1,0 +1,36 @@
+{
+  "long": {
+    "width": 384,
+    "height": 96,
+    "layers": 20,
+    "families": {
+      "oil": [
+        0,
+        8
+      ],
+      "sweep": [
+        8,
+        5
+      ],
+      "dry": [
+        13,
+        7
+      ]
+    }
+  },
+  "round": {
+    "width": 192,
+    "height": 192,
+    "layers": 14,
+    "families": {
+      "dab": [
+        0,
+        6
+      ],
+      "splatter": [
+        6,
+        8
+      ]
+    }
+  }
+}

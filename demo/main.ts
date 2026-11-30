@@ -1,7 +1,6 @@
 import {
   SplootViewer,
   brushPresets,
-  createDemoScene,
   type BrushSettings,
   type Vec3,
 } from '../src';
@@ -24,28 +23,22 @@ function status(s: string) {
   statusEl.textContent = s;
 }
 
-function showDemo() {
-  const t = performance.now();
-  const data = createDemoScene();
-  viewer.setSplats(data, { fit: false, up: [0, 1, 0] });
-  viewer.controls.set({ target: [0, -0.6, 0], distance: 13, yaw: 0.35, pitch: 0.12 });
-  status(`Demo landscape · ${data.count.toLocaleString()} splats · ${Math.round(performance.now() - t)} ms`);
-  showStats();
-}
-
-// Public environment captures from the antimatter15/splat sample set (all Y-down).
+// Public captures. The train yard is from the antimatter15/splat sample set; all are Y-down.
 const HF = 'https://huggingface.co/cakewalk/splat-data/resolve/main/';
-const scenes: { id: string; label: string; url?: string; camera?: Parameters<SplootViewer['controls']['set']>[0] }[] = [
+const scenes: { id: string; label: string; url: string; camera?: Parameters<SplootViewer['controls']['set']>[0] }[] = [
   { id: 'train', label: 'Train yard · 33 MB', url: HF + 'train.splat', camera: { target: [0, 0, 0], distance: 5, yaw: 0.7, pitch: 0.05 } },
-  { id: 'truck', label: 'Truck · 81 MB', url: HF + 'truck.splat' },
-  { id: 'treehill', label: 'Tree hill · 121 MB', url: HF + 'treehill.splat' },
-  { id: 'stump', label: 'Stump · 159 MB', url: HF + 'stump.splat' },
-  { id: 'garden', label: 'Garden · 187 MB', url: HF + 'garden.splat' },
-  { id: 'bicycle', label: 'Bicycle · 196 MB', url: HF + 'bicycle.splat' },
   // "[SeoulForest] Ginkgo Tree" by Hyungbok Lee, on SuperSplat (superspl.at/scene/3c4333c9).
   // Streamed SOG; one 1.25M-splat level of detail is loaded.
   { id: 'ginkgo', label: 'Ginkgo tree (SuperSplat) · 21 MB', url: 'https://d28zzqy0iyovbz.cloudfront.net/3c4333c9/v1/lod-meta.json' },
-  { id: 'landscape', label: 'Procedural landscape (no download)' },
+  // "Vals 4/5, Graubünden, Switzerland" on SuperSplat (superspl.at/scene/99235139).
+  // Streamed SOG; the 1.5M-splat level of detail is loaded. The camera is the
+  // scene's own start view, pulled back for the narrower field of view.
+  {
+    id: 'vals',
+    label: 'Vals, Switzerland (SuperSplat)',
+    url: 'https://d28zzqy0iyovbz.cloudfront.net/99235139/v1/lod-meta.json',
+    camera: { target: [17.224, 1.443, -3.827], distance: 11, yaw: 1.7069, pitch: 0.2269 },
+  },
 ];
 
 let loadAbort: AbortController | null = null;
@@ -118,12 +111,6 @@ async function recleanup() {
 
 function showScene(id: string) {
   const sc = scenes.find((x) => x.id === id) ?? scenes[0];
-  if (!sc.url) {
-    loadAbort?.abort();
-    flip.checked = false;
-    showDemo();
-    return;
-  }
   flip.checked = true;
   load(sc.url, sc.camera, sc.label.split(' · ')[0]);
 }
@@ -139,6 +126,7 @@ const groups: { title: string; sliders: Slider[] }[] = [
     sliders: [
       { key: 'roundShare', label: 'Round share', min: 0, max: 1, step: 0.01 },
       { key: 'longShare', label: 'Long share', min: 0, max: 1, step: 0.01 },
+      { key: 'faintOpacity', label: 'Faint below', min: 0, max: 1, step: 0.01 },
       { key: 'wash', label: 'Wash', min: 0.05, max: 1, step: 0.01 },
       { key: 'rim', label: 'Watercolour rim', min: 0, max: 1, step: 0.01 },
       { key: 'pencilWidth', label: 'Pencil px', min: 0.5, max: 4, step: 0.05 },
@@ -196,6 +184,7 @@ let presetSelect!: HTMLSelectElement;
 let shapeSelect!: HTMLSelectElement;
 let roundSelect!: HTMLSelectElement;
 let longSelect!: HTMLSelectElement;
+let faintSelect!: HTMLSelectElement;
 let sizesInput!: HTMLInputElement;
 let hideInput!: HTMLInputElement;
 let textureInput!: HTMLInputElement;
@@ -241,7 +230,7 @@ function build() {
     viewer.setBrush(presetSelect.value);
     sync();
   };
-  const shapes = ['flat', 'round', 'comet', 'watercolor', 'pencil', 'splat'];
+  const shapes = ['oil', 'sweep', 'dry', 'dab', 'splatter', 'flat', 'round', 'comet', 'watercolor', 'pencil', 'splat'];
   const shapeOptions = (sel: HTMLSelectElement, withSame: boolean) => {
     if (withSame) sel.append(el('option', { value: '', textContent: 'same as main' }));
     for (const s of shapes) sel.append(el('option', { value: s, textContent: s }));
@@ -255,6 +244,9 @@ function build() {
   longSelect = el('select');
   shapeOptions(longSelect, true);
   longSelect.onchange = () => viewer.setBrush({ longShape: (longSelect.value || null) as BrushSettings['longShape'] });
+  faintSelect = el('select');
+  shapeOptions(faintSelect, true);
+  faintSelect.onchange = () => viewer.setBrush({ faintShape: (faintSelect.value || null) as BrushSettings['faintShape'] });
   sizesInput = el('input', { type: 'text', placeholder: 'continuous, e.g. 2, 6, 18' });
   sizesInput.onchange = () => {
     const sizes = sizesInput.value.split(/[\s,]+/).map(Number).filter((n) => n > 0).slice(0, 8);
@@ -265,6 +257,7 @@ function build() {
     el('div', { className: 'row wide' }, el('label', { textContent: 'Main brush' }), shapeSelect),
     el('div', { className: 'row wide' }, el('label', { textContent: 'Round splats', title: 'Brush for round splats' }), roundSelect),
     el('div', { className: 'row wide' }, el('label', { textContent: 'Long splats', title: 'Brush for needle-like splats' }), longSelect),
+    el('div', { className: 'row wide' }, el('label', { textContent: 'Faint splats', title: 'Brush for splats fainter than "Faint below" (Brush mix), whatever their shape' }), faintSelect),
     el('div', { className: 'row wide' }, el('label', { textContent: 'Brush set px', title: 'Snap every stroke to one of these widths' }), sizesInput),
   );
 
@@ -352,6 +345,7 @@ function sync() {
   shapeSelect.value = b.shape;
   roundSelect.value = b.roundShape ?? '';
   longSelect.value = b.longShape ?? '';
+  faintSelect.value = b.faintShape ?? '';
   sizesInput.value = b.brushSizes.join(', ');
   hideInput.checked = b.hideOccluded;
   textureInput.checked = b.texture;

@@ -133,6 +133,7 @@ export class SplootViewer {
     this.grain = opts.grain ?? 0.6;
 
     this.renderer = new StrokeRenderer(this.canvas);
+    this.renderer.onChange = () => this.invalidate();
     if (opts.grade) this.setGrade(opts.grade);
     this.sorter = new DepthSorter();
     this.sorter.onSorted = (indices) => {

@@ -1,9 +1,15 @@
 import { COV_SCALE, type PackedSplats } from './pack';
 import { gradeFrag, occludeFrag, occludeVert, paperFrag, paperVert, projectFrag, projectVert, strokeFrag, strokeVert } from './shaders';
 import type { BrushSettings } from './types';
+import longUrl from './brushes/long.png?inline';
+import roundUrl from './brushes/round.png?inline';
+import layout from './brushes/layout.json';
 
 const QUADS_PER_INSTANCE = 128;
-const SHAPES: Record<string, number> = { flat: 0, round: 1, comet: 2, splat: 3, watercolor: 4, pencil: 5 };
+const SHAPES: Record<string, number> = {
+  flat: 0, round: 1, comet: 2, splat: 3, watercolor: 4, pencil: 5,
+  oil: 6, sweep: 7, dry: 8, dab: 9, splatter: 10,
+};
 
 function compile(gl: WebGL2RenderingContext, type: number, src: string) {
   const s = gl.createShader(type)!;
@@ -86,6 +92,10 @@ export class StrokeRenderer {
   private rows = 0;
   /** 256² random values for the fragment shader's noise. */
   private noise: WebGLTexture;
+  /** Scanned brush strokes (texture arrays, one layer per stroke; see scripts/bake-brushes.mjs). */
+  private brushTex: [WebGLTexture, WebGLTexture];
+  /** Called when something loaded later (the brush scans) needs a redraw. */
+  onChange?: () => void;
   /** Offscreen scene target, `FrameParams.resolution` × the canvas size. */
   private low: Target | null = null;
   /** The last two presented frames (full size), for cross-fading. */
@@ -164,6 +174,41 @@ export class StrokeRenderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+
+    // Until the scans decode, strokes that use them are solid rectangles.
+    this.brushTex = [longUrl, roundUrl].map((url) => {
+      const t = gl.createTexture()!;
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
+      gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.R8, 1, 1, 1, 0, gl.RED, gl.UNSIGNED_BYTE, new Uint8Array([255]));
+      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      this.loadBrushes(t, url);
+      return t;
+    }) as [WebGLTexture, WebGLTexture];
+  }
+
+  private async loadBrushes(t: WebGLTexture, url: string) {
+    const img = new Image();
+    img.src = url;
+    try {
+      await img.decode();
+    } catch {
+      return;
+    }
+    const gl = this.gl;
+    if (gl.isContextLost() || !gl.isTexture(t)) return;
+    const strip = url === longUrl ? layout.long : layout.round;
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
+    gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.R8, strip.width, strip.height, strip.layers, 0, gl.RED, gl.UNSIGNED_BYTE, img);
+    // Mipmaps per layer: small strokes average the scan instead of aliasing
+    // on it, so they don't sparkle as they move.
+    gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const aniso = gl.getExtension('EXT_texture_filter_anisotropic');
+    if (aniso) gl.texParameterf(gl.TEXTURE_2D_ARRAY, aniso.TEXTURE_MAX_ANISOTROPY_EXT, 8);
+    this.onChange?.();
   }
 
   /**
@@ -337,6 +382,14 @@ export class StrokeRenderer {
     gl.uniform1i(u.uStroke1, 1);
     gl.uniform1i(u.uNoise, 2);
     gl.uniform1i(u.uOrder, 3);
+    gl.activeTexture(gl.TEXTURE4);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.brushTex[0]);
+    gl.activeTexture(gl.TEXTURE5);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.brushTex[1]);
+    gl.uniform1i(u.uLongBrush, 4);
+    gl.uniform1i(u.uRoundBrush, 5);
+    const sets = { ...layout.long.families, ...layout.round.families };
+    gl.uniform2iv(u.uBrushSet, [sets.oil, sets.sweep, sets.dry, sets.dab, sets.splatter].flat());
     gl.uniform1i(u.uDrawCount, this.drawCount);
     gl.uniform1f(u.uRoughness, b.roughness);
     gl.uniform1f(u.uPencilWidth, Math.max(b.pencilWidth, 0.3) * s);
@@ -467,6 +520,8 @@ export class StrokeRenderer {
     gl.uniform1f(u.uPosterize, Math.round(b.posterize ?? 0));
     gl.uniform1i(u.uShape, SHAPES[b.shape] ?? 0);
     gl.uniform1i(u.uRoundShape, b.roundShape ? SHAPES[b.roundShape] ?? -1 : -1);
+    gl.uniform1i(u.uFaintShape, b.faintShape ? SHAPES[b.faintShape] ?? -1 : -1);
+    gl.uniform1f(u.uFaintOpacity, b.faintOpacity);
     gl.uniform1i(u.uLongShape, b.longShape ? SHAPES[b.longShape] ?? -1 : -1);
     gl.uniform1f(u.uRoundShare, b.roundShare);
     gl.uniform1f(u.uLongShare, b.longShare);
@@ -483,6 +538,7 @@ export class StrokeRenderer {
     gl.deleteTexture(this.texture);
     this.strokeTex.forEach((t) => gl.deleteTexture(t));
     gl.deleteTexture(this.noise);
+    this.brushTex.forEach((t) => gl.deleteTexture(t));
     gl.deleteFramebuffer(this.fbo);
     for (const t of [this.low, ...this.present]) {
       if (!t) continue;

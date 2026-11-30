@@ -22,11 +22,18 @@ export interface SplatData {
 }
 
 /**
- * `flat`, `round`, `comet`: oil-style strokes. `watercolor`: transparent
+ * Scanned brushes (real strokes, from a CC0 set of scans; see
+ * scripts/bake-brushes.mjs): `oil` (loaded flat-brush slabs), `sweep` (curved,
+ * tapering strokes), `dry` (streaky dry brush), `dab` (round blots) and
+ * `splatter` (ink splats). Each is the scan stretched over the splat.
+ *
+ * Procedural: `flat`, `round`, `comet`: oil-style strokes. `watercolor`: transparent
  * splotches with pooled edges. `pencil`: sketchy graphite lines.
  * `splat`: the plain Gaussians, for comparing against the painted look.
  */
-export type BrushShape = 'flat' | 'round' | 'comet' | 'watercolor' | 'pencil' | 'splat';
+export type BrushShape =
+  | 'oil' | 'sweep' | 'dry' | 'dab' | 'splatter'
+  | 'flat' | 'round' | 'comet' | 'watercolor' | 'pencil' | 'splat';
 
 /**
  * How each splat is turned into a stroke. Lengths in px are screen pixels
@@ -39,6 +46,14 @@ export interface BrushSettings {
   roundShape: BrushShape | null;
   /** Brush for the most needle-like splats; null = use `shape`. */
   longShape: BrushShape | null;
+  /**
+   * Brush for faint splats (opacity below `faintOpacity`), whatever their
+   * shape; null = pick by shape only. A splat's opacity doesn't change, so
+   * neither does its brush.
+   */
+  faintShape: BrushShape | null;
+  /** Splat opacity, 0-1, below which `faintShape` applies. */
+  faintOpacity: number;
   /**
    * Share of the scene's splats, 0-1, ranked by 3D elongation (longest /
    * middle axis), that count as round. Relative, so it works the same on any capture.
@@ -142,9 +157,11 @@ export interface BrushSettings {
 }
 
 export const defaultBrush: BrushSettings = {
-  shape: 'flat',
-  roundShape: 'watercolor',
-  longShape: 'pencil',
+  shape: 'oil',
+  roundShape: 'dab',
+  longShape: 'dry',
+  faintShape: 'watercolor',
+  faintOpacity: 0.25,
   roundShare: 0.3,
   longShare: 0.3,
   thickness: 1,
@@ -184,9 +201,12 @@ const single = { roundShape: null, longShape: null } as const;
 
 /** Ready-made looks; merge over `defaultBrush`. */
 export const brushPresets: Record<string, Partial<BrushSettings>> = {
-  /** Oil strokes, watercolour splotches for round splats, pencil for long ones. */
+  /** Scanned oil strokes, round blots for round splats, dry brush for long ones. */
   mixed: {},
   oil: { ...single },
+  splatter: { ...single, shape: 'splatter', thickness: 1.1 },
+  /** The procedural mix: oil strokes, watercolour splotches, pencil lines. */
+  classic: { shape: 'flat', roundShape: 'watercolor', longShape: 'pencil' },
   watercolor: {
     ...single,
     shape: 'watercolor',
@@ -251,17 +271,7 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
     opacityGamma: 0.6,
     colorJitter: 0.15,
   },
-  dryBrush: {
-    ...single,
-    shape: 'flat',
-    thickness: 1.3,
-    minAspect: 3,
-    bristles: 1,
-    bristleDensity: 0.5,
-    roughness: 0.8,
-    dryness: 0.85,
-    impasto: 0.4,
-  },
+  dryBrush: { ...single, shape: 'dry', thickness: 1.3 },
   marker: {
     ...single,
     shape: 'flat',
