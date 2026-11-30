@@ -95,9 +95,6 @@ export function ruleEditor(viewer: SplootViewer) {
       const picker = brushPicker(r.brush, (brush) => setRule(k, { ...r, brush }));
       const share = el('span', { className: 'rule-share', title: 'Share of splats this rule paints (rules above it take theirs first)' });
       share.dataset.rule = String(k);
-      const dup = el('button', { type: 'button', className: 'icon-button', textContent: '⧉', title: 'Duplicate this rule', disabled: rules.length >= MAX_RULES || full });
-      dup.onclick = () => set([...rules.slice(0, k + 1), structuredClone(r), ...rules.slice(k + 1)],
-        [...rules.slice(0, k + 1).map((_, j) => j), null, ...rules.slice(k + 1).map((_, j) => k + 1 + j)]);
       const del = el('button', { type: 'button', className: 'icon-button', textContent: '×', title: 'Remove this rule' });
       del.onclick = () => set(rules.filter((_, j) => j !== k), rules.map((_, j) => j).filter((j) => j !== k));
 
@@ -109,7 +106,7 @@ export function ruleEditor(viewer: SplootViewer) {
         };
         let join: HTMLElement;
         if (ci === 0) {
-          join = el('span', { className: 'cond-join first', textContent: 'when' });
+          join = el('span', { className: 'cond-join first' });
         } else {
           join = el('button', {
             type: 'button', className: `cond-join${c.or ? ' or' : ''}`, textContent: c.or ? 'or' : 'and',
@@ -135,16 +132,14 @@ export function ruleEditor(viewer: SplootViewer) {
         x.onclick = () => change(null);
         return el('div', { className: `cond${c.or ? ' or' : ''}` }, join, on, op, value, x);
       });
-      const addAnd = el('button', { type: 'button', className: 'small-button', textContent: when.length ? '+ and' : '+ condition' });
+      const addAnd = el('button', { type: 'button', className: 'small-button', textContent: '+ condition', title: 'Joined by "and"; click the chip between two conditions for "or"' });
       addAnd.onclick = () => setRule(k, { ...r, when: [...when, { ...(when[when.length - 1] ?? DEFAULT_CONDITION), or: undefined }] });
-      const addOr = el('button', { type: 'button', className: 'small-button', textContent: '+ or', disabled: full, title: 'Another set of conditions that can hold instead' });
-      addOr.onclick = () => setRule(k, { ...r, when: [...when, { ...DEFAULT_CONDITION, or: true }] });
 
       const node = el('div', { className: 'rule' },
-        el('div', { className: 'rule-head' }, handle, picker.el, share, dup, del),
+        el('div', { className: 'rule-head' }, handle, picker.el, share, del),
         el('div', { className: 'conds' },
           ...(when.length ? conds : [el('div', { className: 'cond-none', textContent: 'every splat' })]),
-          el('div', { className: 'inline cond-add' }, addAnd, ...(when.length ? [addOr] : []))),
+          el('div', { className: 'inline cond-add' }, addAnd)),
         tipEditor(r.tip, (tip) => viewer.setBrush({ rules: viewer.brush.rules.map((x, j) => (j === k ? { ...x, tip } : x)) }), tipOpts(k)));
       node.dataset.k = String(k);
       reorderable(node, handle, k);
@@ -169,27 +164,45 @@ export function ruleEditor(viewer: SplootViewer) {
     handle.onpointerdown = (e) => {
       if (e.button !== 0) return;
       e.preventDefault();
-      // Listened for on the window: moving the card in the page drops any
-      // pointer capture on it.
-      node.classList.add('dragging');
-      list.classList.add('sorting');
+      // A ghost of the card follows the pointer; a line shows where it will
+      // land. The card itself stays put (faded) until it is dropped.
+      const box = node.getBoundingClientRect();
+      const ghost = node.cloneNode(true) as HTMLElement;
+      ghost.classList.add('rule-ghost');
+      // Clones don't carry over what a select shows.
+      const sels = node.querySelectorAll('select');
+      ghost.querySelectorAll('select').forEach((sel, i) => (sel.value = sels[i].value));
+      const cs = getComputedStyle(node);
+      Object.assign(ghost.style, { font: cs.font, color: cs.color });
+      Object.assign(ghost.style, { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px` });
+      document.body.append(ghost);
+      const line = el('div', { className: 'drop-line' });
+      list.append(line);
+      node.classList.add('drag-source');
+      document.body.classList.add('rule-dragging');
+      const others = ([...list.children] as HTMLElement[]).filter((c) => c !== node && c.classList.contains('rule'));
+      let to = k;
       const onMove = (ev: PointerEvent) => {
-        // The card moves into place as the pointer passes the others' middles.
-        const cards = ([...list.children] as HTMLElement[]).filter((c) => c !== node);
-        const before = cards.find((c) => { const r = c.getBoundingClientRect(); return ev.clientY < r.top + r.height / 2; }) ?? null;
-        if (before !== node.nextElementSibling) list.insertBefore(node, before);
+        ghost.style.top = `${box.top + ev.clientY - e.clientY}px`;
+        // Where it goes among the others: before the first whose middle is below the pointer.
+        to = others.findIndex((c) => { const r = c.getBoundingClientRect(); return ev.clientY < r.top + r.height / 2; });
+        if (to < 0) to = others.length;
+        line.hidden = to === k;
+        const gap = 3;
+        line.style.top = `${to < others.length ? others[to].offsetTop - gap : others[others.length - 1].offsetTop + others[others.length - 1].offsetHeight + gap}px`;
       };
       const onUp = (ev: PointerEvent) => {
         if (ev.pointerId !== e.pointerId) return;
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
         window.removeEventListener('pointercancel', onUp);
-        node.classList.remove('dragging');
-        list.classList.remove('sorting');
-        const order = ([...list.children] as HTMLElement[]).map((c) => Number(c.dataset.k));
-        const rules = viewer.brush.rules;
-        if (order.some((j, i) => j !== i)) set(order.map((j) => rules[j]), order);
+        ghost.remove();
+        line.remove();
+        node.classList.remove('drag-source');
+        document.body.classList.remove('rule-dragging');
+        if (ev.type === 'pointerup' && to !== k) move(to);
       };
+      line.hidden = true;
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
       window.addEventListener('pointercancel', onUp);

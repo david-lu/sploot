@@ -114,11 +114,20 @@ canvas.curve { touch-action: none; cursor: crosshair; border-radius: 6px; }
 
 /* Brush rules */
 .rules-head { color: var(--ink-2); font-size: 12px; margin: 8px 0 4px; }
-.rules { display: grid; gap: 6px; }
+.rules { display: grid; gap: 6px; position: relative; }
 .rule { border: 1px solid #0000001a; border-radius: 10px; padding: 6px; background: #fffc; transition: box-shadow 0.15s, opacity 0.15s; }
 .rule.otherwise { margin-top: 8px; background: #f6f1e8aa; border-style: dashed; }
-.rules.sorting .rule:not(.dragging) { opacity: 0.6; }
-.rule.dragging { box-shadow: 0 6px 18px #0002, 0 0 0 1.5px #8a5a2b; background: #fff; }
+.rule.drag-source { opacity: 0.35; border-style: dashed; transition: none; }
+.rule-ghost {
+  position: fixed; z-index: 1000; margin: 0; pointer-events: none; background: #fff;
+  box-shadow: 0 10px 28px #0003, 0 0 0 1.5px #8a5a2b; transform: rotate(-1deg); opacity: 0.92;
+}
+.drop-line { position: absolute; left: -2px; right: -2px; height: 3px; margin-top: -1.5px; border-radius: 2px; background: #8a5a2b; pointer-events: none; }
+.drop-line::before, .drop-line::after { content: ''; position: absolute; top: -3px; width: 9px; height: 9px; border-radius: 50%; background: #8a5a2b; }
+.drop-line::before { left: -4px; }
+.drop-line::after { right: -4px; }
+.drop-line[hidden] { display: none; }
+body.rule-dragging, body.rule-dragging * { cursor: grabbing !important; user-select: none; }
 .rule-head { display: grid; grid-template-columns: auto 1fr auto auto auto; gap: 4px; align-items: center; }
 .rule.otherwise .rule-head { grid-template-columns: auto 1fr auto; }
 .rule-handle {
@@ -128,7 +137,7 @@ canvas.curve { touch-action: none; cursor: crosshair; border-radius: 6px; }
 .rule-handle .n { font-size: 11px; }
 .rule-handle .grip { font-size: 12px; color: #0005; letter-spacing: -1px; }
 .rule-handle:hover { background-color: #0000000d; }
-.rule-handle:active, .rule.dragging .rule-handle { cursor: grabbing; }
+.rule-handle:active { cursor: grabbing; }
 .rule-handle:focus-visible { outline: 2px solid #8a5a2b; }
 .rule-label { color: var(--ink-2); font-size: 12px; padding: 0 4px; }
 .rule-share { min-width: 34px; text-align: right; font-size: 11px; font-variant-numeric: tabular-nums; color: #6b6156; }
@@ -137,7 +146,7 @@ canvas.curve { touch-action: none; cursor: crosshair; border-radius: 6px; }
 .icon-button:hover:not(:disabled) { background: #0000000f; color: var(--ink); }
 .icon-button:disabled { opacity: 0.3; cursor: default; }
 .conds { margin: 4px 0 0 26px; display: grid; gap: 3px; }
-.cond { display: grid; grid-template-columns: 34px 1fr 24px 52px 22px; gap: 4px; align-items: center; }
+.cond { display: grid; grid-template-columns: 30px 1fr 24px 52px 22px; gap: 4px; align-items: center; }
 .cond.or { margin-top: 5px; padding-top: 5px; border-top: 1px dashed #0002; }
 .cond-join { height: 22px; padding: 0; border: 0; border-radius: 11px; font-size: 11px; color: #6b6156; background: transparent; text-align: left; }
 button.cond-join { text-align: center; background: #0000000a; cursor: pointer; }
