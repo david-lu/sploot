@@ -167,10 +167,7 @@ button.cond-join.or { background: #8a5a2b; color: #fff; }
 .cond-op { height: 24px; padding: 0; border: 1px solid #0002; border-radius: 6px; background: #fff; cursor: pointer; font-size: 13px; }
 .cond-op:hover { background: #f6f1e8; }
 .cond select, .cond input { min-width: 0; }
-.rule-texture { margin: 5px 0 0 26px; display: grid; grid-template-columns: 46px 1fr 1fr; gap: 4px; align-items: center; }
-.rule-texture select { min-width: 0; }
-.rule.otherwise .rule-texture { margin-left: 0; }
-.cond-none { color: #6b6156; font-size: 12px; }
+.rule.otherwise .cond-none { color: #6b6156; font-size: 12px; }
 .cond-add { margin-top: 2px; }
 .rules-limit { font-size: 11px; color: #6b6156; }
 .rule .brush-tip { margin: 6px 0 0 26px; }

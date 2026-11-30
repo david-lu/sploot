@@ -28,9 +28,8 @@ function parseValue(text: string): number | null {
   const v = Number(m[1]) / (m[2] ? Number(m[2]) : 1);
   return Number.isFinite(v) ? v : null;
 }
+
 type Tip = Required<BrushTip>;
-const PATTERNS: [Tip['pattern'], string][] = [['none', 'None'], ['dots', 'Dots'], ['squares', 'Squares'], ['lines', 'Lines']];
-const MODES: [Tip['patternMode'], string][] = [['halftone', 'Halftone'], ['and', 'AND'], ['subtract', 'Subtract'], ['multiply', 'Multiply']];
 
 /** A tip with a change, keeping only what differs from the defaults (as the tip editor does). */
 function withTip(tip: BrushTip | undefined, p: Partial<BrushTip>): BrushTip | undefined {
@@ -43,32 +42,13 @@ function withTip(tip: BrushTip | undefined, p: Partial<BrushTip>): BrushTip | un
 const forBrush = (brush: BrushShape, tip: BrushTip | undefined) =>
   CUT_OUTS.has(brush) && (tip?.pattern ?? 'none') === 'none' ? withTip(tip, { pattern: 'dots' }) : tip;
 
-/** A brush's texture, on its card: the pattern and how it combines (the rest is in its brush settings). */
-function textureRow(tip: BrushTip | undefined, onChange: (tip: BrushTip | undefined) => void) {
-  const pattern = el('select', { title: 'A pattern over the stroke, like Photoshop\'s brush Texture (scale, angle and depth are in Brush settings)' });
-  for (const [v, text] of PATTERNS) pattern.append(el('option', { value: v, textContent: text }));
-  const mode = el('select', { title: 'Halftone: solid wherever the stroke\'s opacity beats the pattern, so its marks grow with opacity. AND: only on the pattern\'s marks. Subtract: everywhere but on them. Multiply: the pattern fades the stroke' });
-  for (const [v, text] of MODES) mode.append(el('option', { value: v, textContent: text }));
-  let current = tip;
-  const sync = (t: BrushTip | undefined) => {
-    current = t;
-    pattern.value = t?.pattern ?? defaultTip.pattern;
-    mode.value = t?.patternMode ?? defaultTip.patternMode;
-    mode.disabled = pattern.value === 'none';
-  };
-  pattern.onchange = () => onChange(withTip(current, { pattern: pattern.value as Tip['pattern'] }));
-  mode.onchange = () => onChange(withTip(current, { patternMode: mode.value as Tip['patternMode'] }));
-  sync(tip);
-  return { el: el('div', { className: 'rule-texture' }, el('span', { className: 'cond-join first', textContent: 'texture' }), pattern, mode), sync };
-}
-
 const showValue = (c: BrushCondition) => String(+c.value.toFixed(3));
 const pct = (v: number) => (v > 0 && v < 0.005 ? '<1%' : `${Math.round(v * 100)}%`);
 
 /**
  * The brush rules editor: a card per rule (drag its handle, or use the
  * arrow keys on it, to reorder), each with its brush, its conditions joined
- * by and/or, the share of splats it paints, its texture and its own brush settings; then the
+ * by and/or, the share of splats it paints and its own brush settings; then the
  * default brush for the rest.
  */
 export function ruleEditor(viewer: SplootViewer) {
@@ -89,14 +69,9 @@ export function ruleEditor(viewer: SplootViewer) {
     render();
   });
   const otherwiseShare = el('span', { className: 'rule-share', title: 'Share of splats no rule takes' });
-  const otherwiseTexture = textureRow(viewer.brush.tip, (tip) => {
-    viewer.setBrush({ tip });
-    render();
-  });
   const otherwiseTip = el('div');
   const otherwise = el('div', { className: 'rule otherwise' },
     el('div', { className: 'rule-head' }, el('span', { className: 'rule-label', textContent: 'Otherwise' }), otherwisePicker.el, otherwiseShare),
-    otherwiseTexture.el,
     otherwiseTip);
 
   const root = el('div', { className: 'rule-editor' },
@@ -125,11 +100,7 @@ export function ruleEditor(viewer: SplootViewer) {
     add.disabled = rules.length >= MAX_RULES || full;
     limit.textContent = rules.length >= MAX_RULES ? `${MAX_RULES} rules at most` : full ? `${MAX_RULE_GROUPS} "or" sets at most` : '';
     otherwisePicker.set(viewer.brush.shape);
-    otherwiseTexture.sync(viewer.brush.tip);
-    otherwiseTip.replaceChildren(tipEditor(viewer.brush.tip, (tip) => {
-      viewer.setBrush({ tip });
-      otherwiseTexture.sync(tip);
-    }, tipOpts('otherwise')));
+    otherwiseTip.replaceChildren(tipEditor(viewer.brush.tip, (tip) => viewer.setBrush({ tip }), tipOpts('otherwise')));
     refreshShares();
 
     function card(r: BrushRule, k: number) {
@@ -140,7 +111,6 @@ export function ruleEditor(viewer: SplootViewer) {
       });
       handle.append(el('span', { className: 'n', textContent: String(k + 1) }), el('span', { className: 'grip', textContent: '⠿' }));
       const picker = brushPicker(r.brush, (brush) => setRule(k, { ...r, brush, tip: forBrush(brush, r.tip) }));
-      const texture = textureRow(r.tip, (tip) => setRule(k, { ...r, tip }));
       const share = el('span', { className: 'rule-share', title: 'Share of splats this rule paints (rules above it take theirs first)' });
       share.dataset.rule = String(k);
       const del = el('button', { type: 'button', className: 'icon-button', textContent: '×', title: 'Remove this rule' });
@@ -188,11 +158,7 @@ export function ruleEditor(viewer: SplootViewer) {
         el('div', { className: 'conds' },
           ...(when.length ? conds : [el('div', { className: 'cond-none', textContent: 'every splat' })]),
           el('div', { className: 'inline cond-add' }, addAnd)),
-        texture.el,
-        tipEditor(r.tip, (tip) => {
-          viewer.setBrush({ rules: viewer.brush.rules.map((x, j) => (j === k ? { ...x, tip } : x)) });
-          texture.sync(tip);
-        }, tipOpts(k)));
+        tipEditor(r.tip, (tip) => viewer.setBrush({ rules: viewer.brush.rules.map((x, j) => (j === k ? { ...x, tip } : x)) }), tipOpts(k)));
       node.dataset.k = String(k);
       sortable(list, node, handle, k, (from, to) => {
         const rules = viewer.brush.rules;
