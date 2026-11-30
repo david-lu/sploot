@@ -106,7 +106,7 @@ export function ruleEditor(viewer: SplootViewer) {
         };
         let join: HTMLElement;
         if (ci === 0) {
-          join = el('span', { className: 'cond-join first' });
+          join = el('span', { className: 'cond-join first', textContent: 'when' });
         } else {
           join = el('button', {
             type: 'button', className: `cond-join${c.or ? ' or' : ''}`, textContent: c.or ? 'or' : 'and',
