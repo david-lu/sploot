@@ -133,8 +133,8 @@ await viewer.setSimplify({ amount: 0.8, colorTolerance: 0.25 });  // 0 turns it 
 
 How it works:
 - **Grid:** splats are bucketed into a 3D grid whose cells double in size with each doubling of distance beyond the median radius.
-- **Grouping:** inside each cell, splats are grouped by colour and shape. Elongated splats only merge with others pointing the same way, so railings and wires stay thin.
-- **Merging:** each group is merged by moment matching: weighted mean position and colour, a covariance that covers the members and the gaps between them, and opacity that keeps the total amount of paint.
+- **Grouping:** inside each cell, splats are grouped by colour and by the brush they will get. Brushes are picked by how a splat's elongation ranks in the scene, so only splats in the same tenth of that ranking merge, and watercolour splotches never merge into pencil lines. Elongated splats also only merge with others pointing the same way, so railings and wires stay thin.
+- **Merging:** each group is merged by moment matching: weighted mean position and colour, a covariance that covers the members and the gaps between them, and opacity that keeps the total amount of paint. The merged splat keeps its members' elongation rank (`SplatData.elongationRank`), so it is painted with their brush.
 
 ## Performance
 

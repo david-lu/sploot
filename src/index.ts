@@ -2,7 +2,7 @@ export { SplootViewer, type ViewerOptions, type LoadOptions, type RenderMode } f
 export { OrbitControls, type OrbitState } from './controls';
 export { StrokeRenderer, type FrameParams } from './renderer';
 export { DepthSorter } from './sorter';
-export { packSplats, type PackedSplats } from './pack';
+export { packSplats, elongationRanks, type PackedSplats } from './pack';
 export { parsePly, parseSplat, parseSplatFile, loadSplatUrl } from './loaders';
 export { createDemoScene } from './procedural';
 export {

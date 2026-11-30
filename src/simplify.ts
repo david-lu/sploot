@@ -1,3 +1,4 @@
+import { elongationRanks } from './pack';
 import type { SplatData } from './types';
 
 /**
@@ -11,21 +12,25 @@ import type { SplatData } from './types';
  *    Back-layer and front splats never share a cell.
  * 2. Inside a cell, group splats with leader clustering: in order of weight,
  *    each splat joins the first group whose colour is within
- *    `colorTolerance` and whose shape matches (round with round; elongated
- *    with elongated pointing roughly the same way, so wires and railings
- *    don't blob together).
+ *    `colorTolerance` and that would get the same brush: splats are
+ *    painted by how their elongation ranks in the scene (roundest →
+ *    watercolour, longest → pencil, by default), so only splats in the same
+ *    tenth of that ranking merge. With `respectOrientation`, elongated
+ *    splats also have to point roughly the same way, so wires and railings
+ *    don't blob together.
  * 3. Merge each group by moment matching: weighted mean position and colour,
  *    covariance = weighted mean of (Σᵢ + (μᵢ − μ)(μᵢ − μ)ᵀ), and opacity set to
  *    keep the group's total "paint" (opacity × area), capped at 1. The
  *    covariance is split back into scale and rotation with a Jacobi eigen
- *    decomposition.
+ *    decomposition. The merged splat keeps its members' (weighted) rank, so
+ *    it is painted with their brush even if its own shape is rounder.
  */
 export interface SimplifyOptions {
   /** 0 = off, 1 = very coarse. Sets the grid cell size relative to the scene. */
   amount: number;
   /** Largest RGB distance (0-1.7) between splats that may merge. */
   colorTolerance: number;
-  /** Keep elongated splats from merging with round ones or across directions. */
+  /** Keep elongated splats from merging across directions. */
   respectOrientation: boolean;
 }
 
@@ -55,6 +60,8 @@ interface Arrays {
   scales: Float32Array;
   rotations: Float32Array;
   colors: Uint8Array;
+  /** Elongation rank, see `SplatData.elongationRank`. */
+  rank: Float32Array;
   back: Uint8Array | null;
   count: number;
 }
@@ -62,7 +69,10 @@ interface Arrays {
 /** Self-contained so it can run in a worker. */
 function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms: number } {
   const t0 = performance.now();
-  const { positions: P, scales: S, rotations: Q, colors: C, back, count: n } = inp;
+  const { positions: P, scales: S, rotations: Q, colors: C, rank: RK, back, count: n } = inp;
+  // Brush band: tenths of the elongation ranking (brush shares are usually
+  // multiples of 0.1, so a merge never straddles a brush boundary).
+  const band = (i: number) => Math.min(9, Math.floor(RK[i] * 10));
 
   // Robust centre and radius.
   const step = Math.max(1, Math.floor(n / 50000));
@@ -115,6 +125,7 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
   // Output buffers (at most n splats).
   const oP = new Float32Array(n * 3), oS = new Float32Array(n * 3), oQ = new Float32Array(n * 4);
   const oC = new Uint8Array(n * 4);
+  const oR = new Float32Array(n);
   const oB = back ? new Uint8Array(n) : null;
   let m = 0;
 
@@ -129,6 +140,7 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
     oS.set(S.subarray(i * 3, i * 3 + 3), m * 3);
     oQ.set(Q.subarray(i * 4, i * 4 + 4), m * 4);
     oC.set(C.subarray(i * 4, i * 4 + 4), m * 4);
+    oR[m] = RK[i];
     if (oB && back) oB[m] = back[i];
     m++;
   };
@@ -167,10 +179,11 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
 
   const mergeGroup = (members: number[]) => {
     if (members.length === 1) { copy(members[0]); return; }
-    let W = 0, mx = 0, my = 0, mz = 0, r = 0, g = 0, b = 0, paint = 0;
+    let W = 0, mx = 0, my = 0, mz = 0, r = 0, g = 0, b = 0, paint = 0, rk = 0;
     for (const i of members) {
       const w = weight[i];
       W += w;
+      rk += w * RK[i];
       mx += w * P[i * 3]; my += w * P[i * 3 + 1]; mz += w * P[i * 3 + 2];
       r += w * C[i * 4]; g += w * C[i * 4 + 1]; b += w * C[i * 4 + 2];
       paint += w; // weight is already opacity × area
@@ -227,6 +240,7 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
     oQ[m * 4] = qw / qn; oQ[m * 4 + 1] = qx / qn; oQ[m * 4 + 2] = qy / qn; oQ[m * 4 + 3] = qz / qn;
     oC[m * 4] = Math.round(r / W); oC[m * 4 + 1] = Math.round(g / W); oC[m * 4 + 2] = Math.round(b / W);
     oC[m * 4 + 3] = Math.round(alpha * 255);
+    oR[m] = rk / W;
     if (oB && back) oB[m] = back[members[0]];
     m++;
   };
@@ -249,24 +263,23 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
         for (let gk = 0; gk < ng; gk++) {
           const l = gLead[gk];
           const d = (C[i * 4] - C[l * 4]) ** 2 + (C[i * 4 + 1] - C[l * 4 + 1]) ** 2 + (C[i * 4 + 2] - C[l * 4 + 2]) ** 2;
-          let ok = d <= tol2;
-          if (ok && opts.respectOrientation) {
-            const ei = elong[i] > ELONG, el = elong[l] > ELONG;
-            if (ei !== el) ok = false;
-            else if (ei) {
-              const dot = axis[i * 3] * axis[l * 3] + axis[i * 3 + 1] * axis[l * 3 + 1] + axis[i * 3 + 2] * axis[l * 3 + 2];
-              ok = Math.abs(dot) > 0.85;
-            }
+          const sameBrush = band(i) === band(l);
+          let ok = sameBrush && d <= tol2;
+          if (ok && opts.respectOrientation && elong[i] > ELONG && elong[l] > ELONG) {
+            const dot = axis[i * 3] * axis[l * 3] + axis[i * 3 + 1] * axis[l * 3 + 1] + axis[i * 3 + 2] * axis[l * 3 + 2];
+            ok = Math.abs(dot) > 0.85;
           }
           if (ok) { gi = gk; break; }
-          if (d < bestD) { bestD = d; bestG = gk; }
+          if (sameBrush && d < bestD) { bestD = d; bestG = gk; }
         }
         if (gi < 0) {
           if (ng < MAXG) { gLead[ng] = i; gi = ng++; }
-          else gi = bestG; // cell is very busy: join the closest colour
+          else if (bestD < Infinity) gi = bestG; // cell is very busy: join the closest colour with the same brush
+          // else: no group with its brush and no room for one; it stays as it is (gi = -1)
         }
         groupOf[t] = gi;
       }
+      for (let t = start; t < end; t++) if (groupOf[t] < 0) copy(order[t]);
       for (let gk = 0; gk < ng; gk++) {
         const members: number[] = [];
         for (let t = start; t < end; t++) if (groupOf[t] === gk) members.push(order[t]);
@@ -281,6 +294,7 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
     scales: oS.slice(0, m * 3),
     rotations: oQ.slice(0, m * 4),
     colors: oC.slice(0, m * 4),
+    rank: oR.slice(0, m),
     back: oB ? oB.slice(0, m) : null,
     count: m,
     cell,
@@ -295,7 +309,11 @@ export async function simplifySplats(
   options: Partial<SimplifyOptions> = {},
 ): Promise<SimplifyResult> {
   const opts = { ...defaultSimplify, ...options };
-  const input: Arrays = { ...data, back: backLayer };
+  const rank = data.elongationRank && data.elongationRank.length >= data.count ? data.elongationRank : elongationRanks(data);
+  const input: Arrays = {
+    positions: data.positions, scales: data.scales, rotations: data.rotations, colors: data.colors,
+    rank, back: backLayer, count: data.count,
+  };
   let out: ReturnType<typeof merge>;
   if (typeof Worker === 'undefined') {
     out = merge(input, opts);
@@ -303,7 +321,7 @@ export async function simplifySplats(
     const src = `const merge = ${merge.toString()};
       self.onmessage = (e) => {
         const r = merge(e.data.input, e.data.opts);
-        const t = [r.positions.buffer, r.scales.buffer, r.rotations.buffer, r.colors.buffer];
+        const t = [r.positions.buffer, r.scales.buffer, r.rotations.buffer, r.colors.buffer, r.rank.buffer];
         if (r.back) t.push(r.back.buffer);
         self.postMessage(r, t);
       };`;
@@ -321,7 +339,10 @@ export async function simplifySplats(
     }
   }
   return {
-    data: { count: out.count, positions: out.positions, scales: out.scales, rotations: out.rotations, colors: out.colors },
+    data: {
+      count: out.count, positions: out.positions, scales: out.scales, rotations: out.rotations, colors: out.colors,
+      elongationRank: out.rank,
+    },
     backLayer: out.back,
     stats: { input: data.count, output: out.count, cell: out.cell, ms: out.ms },
   };

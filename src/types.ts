@@ -12,6 +12,13 @@ export interface SplatData {
   rotations: Float32Array;
   /** RGBA per splat, 0-255. Alpha is the splat's opacity. */
   colors: Uint8Array;
+  /**
+   * Optional 0-1 rank of each splat's elongation within its scene, which
+   * picks its brush (round splats → `roundShape`, long ones → `longShape`).
+   * Computed when packing if absent. `simplifySplats` sets it so merged
+   * splats keep the brush of the splats they were made from.
+   */
+  elongationRank?: Float32Array;
 }
 
 /**

@@ -38,10 +38,47 @@ export interface PackedSplats {
   height: number;
 }
 
+const RANK_BINS = 4096;
+const MAX_LOG_ELONG = Math.log(1000);
+
+/** Elongation: largest / middle axis (needles high, discs and balls ~1). */
+function elongations(s: SplatData) {
+  const elong = new Float32Array(s.count);
+  for (let i = 0; i < s.count; i++) {
+    const s0 = Math.abs(s.scales[i * 3]), s1 = Math.abs(s.scales[i * 3 + 1]), s2 = Math.abs(s.scales[i * 3 + 2]);
+    const hi = Math.max(s0, s1, s2);
+    const lo = Math.min(s0, s1, s2);
+    const mid = s0 + s1 + s2 - hi - lo;
+    elong[i] = Math.min(Math.max(hi / Math.max(mid, 1e-12), 1), 1000);
+  }
+  return elong;
+}
+
+/**
+ * Each splat's elongation rank within the scene as a 0-1 quantile, so "the
+ * roundest 30%" means the same thing for every capture. The CDF comes from
+ * a log histogram.
+ */
+export function elongationRanks(s: SplatData, elong = elongations(s)): Float32Array {
+  const hist = new Uint32Array(RANK_BINS);
+  const bin = (e: number) => Math.min(RANK_BINS - 1, Math.floor((Math.log(e) / MAX_LOG_ELONG) * RANK_BINS));
+  for (let i = 0; i < s.count; i++) hist[bin(elong[i])]++;
+  const cdf = new Float32Array(RANK_BINS);
+  let acc = 0;
+  for (let b = 0; b < RANK_BINS; b++) {
+    cdf[b] = (acc + hist[b] * 0.5) / Math.max(s.count, 1); // mid-rank within the bin
+    acc += hist[b];
+  }
+  const rank = new Float32Array(s.count);
+  for (let i = 0; i < s.count; i++) rank[i] = cdf[bin(elong[i])];
+  return rank;
+}
+
 /**
  * Texel 0: position xyz (float bits), rgba8.
  * Texel 1: 3D covariance as 6 halves (xx, xy, xz, yy, yz, zz), then
- *          elongation (largest/middle axis) and its 0-1 quantile in the scene, as 2 halves.
+ *          elongation (largest/middle axis) and its 0-1 rank in the scene
+ *          (`s.elongationRank` if given), as 2 halves.
  */
 export function packSplats(s: SplatData): PackedSplats {
   const width = TEX_WIDTH;
@@ -94,30 +131,9 @@ export function packSplats(s: SplatData): PackedSplats {
 
   }
 
-  // Elongation (largest / middle axis: needles high, discs and balls ~1) and
-  // its rank within this scene as a 0-1 quantile, so "the roundest 30%" means
-  // the same thing for every capture. The CDF comes from a log histogram.
-  const BINS = 4096;
-  const MAX_LOG = Math.log(1000);
-  const elong = new Float32Array(s.count);
-  const hist = new Uint32Array(BINS);
-  const bin = (e: number) => Math.min(BINS - 1, Math.floor((Math.log(e) / MAX_LOG) * BINS));
-  for (let i = 0; i < s.count; i++) {
-    const s0 = Math.abs(s.scales[i * 3]), s1 = Math.abs(s.scales[i * 3 + 1]), s2 = Math.abs(s.scales[i * 3 + 2]);
-    const hi = Math.max(s0, s1, s2);
-    const lo = Math.min(s0, s1, s2);
-    const mid = s0 + s1 + s2 - hi - lo;
-    const e = Math.min(Math.max(hi / Math.max(mid, 1e-12), 1), 1000);
-    elong[i] = e;
-    hist[bin(e)]++;
-  }
-  const cdf = new Float32Array(BINS);
-  let acc = 0;
-  for (let b = 0; b < BINS; b++) {
-    cdf[b] = (acc + hist[b] * 0.5) / Math.max(s.count, 1); // mid-rank within the bin
-    acc += hist[b];
-  }
-  for (let i = 0; i < s.count; i++) data[i * 8 + 7] = packHalf2(elong[i], cdf[bin(elong[i])]);
+  const elong = elongations(s);
+  const rank = s.elongationRank && s.elongationRank.length >= s.count ? s.elongationRank : elongationRanks(s, elong);
+  for (let i = 0; i < s.count; i++) data[i * 8 + 7] = packHalf2(elong[i], rank[i]);
 
   return { data, width, height };
 }
