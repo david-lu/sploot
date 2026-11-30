@@ -3,6 +3,7 @@ import {
   brushPresets,
   type BrushCondition,
   type BrushRule,
+  type BrushMix,
   type BrushSettings,
   type BrushShape,
   type Vec3,
@@ -238,6 +239,16 @@ const groups: { title: string; sliders: Slider[] }[] = [
 ];
 
 const inputs = new Map<string, { input: HTMLInputElement; out?: HTMLOutputElement }>();
+
+// Which Brush mix settings each brush uses: a rule for that brush can set its own.
+const MIX_FOR: Partial<Record<BrushShape, (keyof BrushMix)[]>> = {
+  watercolor: ['wash', 'rim'],
+  pencil: ['pencilWidth', 'pencilColor'],
+  crosshatch: ['pencilColor'],
+  scratch: ['pencilColor'],
+};
+const mixSliders = groups[0].sliders;
+const openMix = new Set<number>();  // rules whose mix is shown
 let presetSelect!: HTMLSelectElement;
 let setOtherwise = (_: BrushShape) => {};
 let rulesEl!: HTMLDivElement;
@@ -330,10 +341,44 @@ function build() {
         return el('div', { className: 'rule' },
           el('div', { className: 'rule-head' }, el('span', { className: 'rule-n', textContent: `${k + 1}` }), picker.el, up, del),
           ...(when.length ? conds : [el('div', { className: 'cond-none', textContent: 'every splat' })]),
-          el('div', { className: 'inline' }, addCond));
+          el('div', { className: 'inline' }, addCond),
+          ...ruleMix(r, k));
       }),
     );
     add.disabled = rules.length >= 8;
+  };
+  // This rule's own Brush mix, for the settings its brush uses. Each slider
+  // starts at the brush's setting; moving it gives the rule its own value,
+  // and × goes back to the brush's.
+  const ruleMix = (r: BrushRule, k: number) => {
+    const keys = MIX_FOR[r.brush] ?? [];
+    if (!keys.length) return [];
+    const own = keys.filter((key) => r.mix?.[key] !== undefined);
+    const summary = el('summary', { textContent: 'Brush mix' });
+    if (own.length) summary.append(el('span', { className: 'hint', textContent: 'own' }));
+    const d = el('details', { className: 'rule-mix', open: openMix.has(k) }, summary);
+    d.addEventListener('toggle', () => (d.open ? openMix.add(k) : openMix.delete(k)));
+    const setMix = (key: keyof BrushMix, v: number | undefined) => {
+      const mix: BrushMix = { ...viewer.brush.rules[k].mix, [key]: v };
+      if (v === undefined) delete mix[key];
+      viewer.setBrush({ rules: viewer.brush.rules.map((x, j) => (j === k ? { ...x, mix } : x)) });
+    };
+    for (const key of keys) {
+      const sl = mixSliders.find((m) => m.key === key)!;
+      const mine = r.mix?.[key];
+      const input = el('input', { type: 'range', min: String(sl.min), max: String(sl.max), step: String(sl.step), value: String(mine ?? viewer.brush[key]) });
+      const out = el('output', { textContent: fmt(Number(input.value)) });
+      const reset = el('button', { className: 'small-button', textContent: '×', title: "Back to the brush's setting", disabled: mine === undefined });
+      input.oninput = () => {
+        setMix(key, Number(input.value));
+        out.textContent = fmt(Number(input.value));
+        reset.disabled = false;
+      };
+      input.onchange = () => renderRules();
+      reset.onclick = () => { setMix(key, undefined); renderRules(); };
+      d.append(el('div', { className: 'row mix-row' + (mine === undefined ? ' inherited' : '') }, el('label', { textContent: sl.label }), input, out, reset));
+    }
+    return [d];
   };
   const add = el('button', { className: 'small-button', textContent: '+ Add rule' });
   add.onclick = () => {
@@ -370,6 +415,8 @@ function build() {
         viewer.setBrush({ [s.key]: Number(input.value) });
         out.textContent = fmt(Number(input.value));
       };
+      // Rules without their own value follow this one.
+      if (g === groups[0]) input.onchange = () => renderRules();
       inputs.set(s.key, { input, out });
       div.append(el('div', { className: 'row' }, el('label', { textContent: s.label }), input, out));
     }

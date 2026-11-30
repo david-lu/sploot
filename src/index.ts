@@ -39,6 +39,7 @@ export {
   type BrushSettings,
   type BrushCondition,
   type BrushRule,
+  type BrushMix,
   type BrushShape,
   type SplatData,
 } from './types';

@@ -7,6 +7,21 @@ import pencilUrl from './brushes/pencil.png?inline';
 import layout from './brushes/layout.json';
 
 const QUADS_PER_INSTANCE = 128;
+
+/** The rules the shaders get: known brushes, at most 8. */
+function activeRules(b: BrushSettings) {
+  return (b.rules ?? []).filter((r) => r.brush in SHAPES).slice(0, 8);
+}
+
+/** uMix: the brush's own mix, then each rule's (its overrides on top). */
+function brushMix(b: BrushSettings, s: number) {
+  const out = new Float32Array(36);
+  [undefined, ...activeRules(b)].forEach((r, k) => {
+    const m = r?.mix ?? {};
+    out.set([m.wash ?? b.wash, m.rim ?? b.rim, Math.max(m.pencilWidth ?? b.pencilWidth, 0.3) * s, m.pencilColor ?? b.pencilColor], k * 4);
+  });
+  return out;
+}
 const SHAPES: Record<string, number> = {
   flat: 0, round: 1, comet: 2, splat: 3, watercolor: 4, pencil: 5,
   oil: 6, sweep: 7, dry: 8, dab: 9, splatter: 10, crosshatch: 11, scratch: 12,
@@ -430,11 +445,8 @@ export class StrokeRenderer {
     gl.uniform2iv(u.uBrushSet, [sets.oil, sets.sweep, sets.dry, sets.dab, sets.splatter].flat());
     gl.uniform1i(u.uDrawCount, this.drawCount);
     gl.uniform1f(u.uRoughness, b.roughness);
-    gl.uniform1f(u.uPencilWidth, Math.max(b.pencilWidth, 0.3) * s);
-    gl.uniform1f(u.uPencilColor, b.pencilColor);
+    gl.uniform4fv(u.uMix, brushMix(b, s));
     gl.uniform1i(u.uTexture, b.texture ? 1 : 0);
-    gl.uniform1f(u.uWash, b.wash);
-    gl.uniform1f(u.uRim, b.rim);
     gl.uniform1f(u.uBristles, b.bristles);
     gl.uniform1f(u.uBristleDensity, b.bristleDensity);
     gl.uniform1f(u.uDryness, b.dryness);
@@ -572,7 +584,7 @@ export class StrokeRenderer {
     gl.uniform1f(u.uSaturation, b.saturation);
     gl.uniform1f(u.uPosterize, Math.round(b.posterize ?? 0));
     gl.uniform1i(u.uShape, SHAPES[b.shape] ?? 0);
-    const rules = (b.rules ?? []).filter((r) => r.brush in SHAPES).slice(0, 8);
+    const rules = activeRules(b);
     // All of a rule's conditions on one quantity narrow it to an open interval.
     const range = (r: BrushRule, on: BrushCondition['on']) => {
       let lo = -1, hi = 1e9;
@@ -591,7 +603,7 @@ export class StrokeRenderer {
       gl.uniform2fv(u.uRuleRank, rules.flatMap((r) => range(r, 'rank')));
     }
     gl.uniform1f(u.uBrightness, b.brightness ?? 1);
-    gl.uniform1f(u.uPencilWidth, Math.max(b.pencilWidth, 0.3) * s);
+    gl.uniform4fv(u.uMix, brushMix(b, s));
     gl.uniform1f(u.uThin, Math.min(Math.max(b.thinning ?? 0, 0), 1));
 
     gl.bindVertexArray(this.paperVao);

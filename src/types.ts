@@ -30,7 +30,7 @@ export interface SplatData {
  * Procedural: `flat`, `round`, `comet`: oil-style strokes. `watercolor`: transparent
  * splotches with pooled edges.
  *
- * Pencils, scanned graphite marks in grey (or the splat's colour, `pencilColor`):
+ * Pencils, scanned pencil marks in the splat's colour (or graphite grey, `pencilColor`):
  * `pencil`, a single line along the splat, at most `pencilWidth` thick (for long
  * ones); `scratch`, a bundle of strokes over it (in between); `crosshatch`, a
  * bundle laid at `hatchAngle` and, where the colour is dark, another across it
@@ -50,7 +50,12 @@ export interface BrushRule {
   brush: BrushShape;
   /** Conditions, all of which must hold; none = every splat. */
   when?: BrushCondition[];
+  /** This rule's own brush mix; anything left out is the brush's setting. */
+  mix?: BrushMix;
 }
+
+/** Settings a brush rule can set for its own strokes (see `BrushRule.mix`). */
+export type BrushMix = Partial<Pick<BrushSettings, 'wash' | 'rim' | 'pencilWidth' | 'pencilColor'>>;
 
 /**
  * One test of a splat, strictly `value op threshold`. What it tests:
@@ -152,9 +157,9 @@ export interface BrushSettings {
   wash: number;
   /** Darkness of the pigment pooled at a watercolour splotch's edge, 0-1. */
   rim: number;
-  /** Pencil line width, px. */
+  /** Most a pencil line's graphite may be thick, CSS px. */
   pencilWidth: number;
-  /** 0 = graphite grey, 1 = coloured pencil in the splat's colour. */
+  /** 1 = coloured pencil in the splat's colour, 0 = graphite grey. */
   pencilColor: number;
   /** Fake paint relief: streak and ridge shading, 0-1. */
   impasto: number;
@@ -207,7 +212,7 @@ export const defaultBrush: BrushSettings = {
   wash: 0.55,
   rim: 0.25,
   pencilWidth: 1.3,
-  pencilColor: 0.6,
+  pencilColor: 1,
   opacity: 1,
   opacityGamma: 0.8,
   colorJitter: 0.35,
@@ -251,7 +256,7 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
     ],
     length: 1.1,
     angleJitter: 0.1,
-    pencilColor: 0.15,
+    pencilColor: 1,
     opacityGamma: 0.6,
     colorJitter: 0,
   },
