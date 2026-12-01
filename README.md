@@ -18,7 +18,7 @@ npm install
 npm run dev
 ```
 
-The demo opens on the public train-yard capture (33 MB, ≈1M splats); the scene panel at the top left opens a list with three scenes from SuperSplat (a ginkgo grove and Vals in Switzerland, streamed, and the Boscawen-Ûn stone circle in Cornwall, 62 MB, 5M splats), each with a thumbnail of how it last looked, and a place to open your own file or URL. You can also drag a file onto the page, or pass `?url=` to load a real capture:
+The demo opens on the public train-yard capture (33 MB, ≈1M splats); the scene panel at the top left opens a list with three scenes from SuperSplat (a ginkgo grove, Vals in Switzerland, and the Calico Tanks trail in Red Rock Canyon, all streamed), each with a thumbnail of how it last looked, and a place to open your own file or URL. You can also drag a file onto the page, or pass `?url=` to load a real capture:
 
 ```
 http://localhost:5173/?url=https://example.com/scene.ply
@@ -33,7 +33,7 @@ http://localhost:5173/?preset=impressionist&url=https://huggingface.co/cakewalk/
 
 Set the shape to `splat` to see the scene as plain Gaussians for comparison.
 
-Scenes from the reference 3DGS trainer are Y-down (COLMAP). `?url=` assumes Y-down; add `&up=y` for Y-up scenes, or use the checkbox in the panel. `?preset=ink` picks a starting preset. The **Gaussian splat / Gaussian sploot** switch at the top of the panel (or the `S` key, or `?mode=splat`) flips between the plain Gaussians and the brush strokes. For streamed scenes (ginkgo, Vals), the **Detail** chips pick the level of detail: each level has half the splats of the one above, and the default is the finest with at most 1.5M (`?lod=0` is the finest).
+Scenes from the reference 3DGS trainer are Y-down (COLMAP). `?url=` assumes Y-down; add `&up=y` for Y-up scenes, or use the checkbox in the panel. `?preset=ink` picks a starting preset. The **Gaussian splat / Gaussian sploot** switch at the top of the panel (or the `S` key, or `?mode=splat`) flips between the plain Gaussians and the brush strokes. For streamed scenes (ginkgo, Vals, Calico Tanks), the **Detail** chips pick the level of detail: each level has half the splats of the one above, and the default is the finest with at most 1.5M (`?lod=0` is the finest).
 
 The **Camera** section switches between **Orbit** (drag to turn around the target, right-drag or shift-drag to pan, scroll to zoom), **Fly** (drag to look around, W A S D or the arrow keys to move, ← → to turn, Q down and E up, shift for faster) and **Walk** (the same, but moving stays level: looking up or down doesn't take you up or down). The `S` shortcut is off while flying or walking. It sets the lens as a full-frame focal length and the roll, shows the camera's position, rotation, target and distance as numbers you can type into, and copies a link to the current view (`?cam=x,y,z,yaw,pitch,roll,mm,distance`). In code: `viewer.controls.mode = 'fly'` (or `'walk'`), `controls.set({ fov, roll, … })`, `controls.setEye([x, y, z])` and `controls.turn(yaw, pitch, roll)`.
 

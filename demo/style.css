@@ -79,16 +79,19 @@ input[type=range] { width: 100%; margin: 0; accent-color: var(--accent); }
 input[type=color] { width: 100%; height: 24px; padding: 1px 2px; border: 1px solid #0002; border-radius: 6px; background: #fff; }
 input[type=checkbox] { accent-color: var(--accent); margin: 0; justify-self: start; }
 
-/* Numbers to drag, as in After Effects: drag up or down, click to type */
+/* Numbers to drag, as in After Effects: a tinted chip with a ↕ mark says it can be
+   dragged up or down; a click types in it. */
 input[type=text].scrub {
-  width: 7ch; min-width: 4ch; max-width: 100%; padding: 1px 4px; margin: 0; border: 1px solid transparent; border-radius: 4px;
-  background: none; color: var(--accent); font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums;
+  width: 7ch; min-width: 4ch; max-width: 100%; padding: 1px 15px 1px 5px; margin: 0;
+  border: 1px solid #b5562e33; border-radius: 4px;
+  background: #b5562e0f url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 6 10'%3E%3Cpath d='M1 3.8 3 1.8 5 3.8M1 6.2l2 2 2-2' fill='none' stroke='%23b5562e' stroke-width='1.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 4px center / 6px 10px;
+  color: var(--accent); font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums;
   text-align: left; cursor: ns-resize; user-select: none; touch-action: none;
-  text-decoration: underline dotted #b5562e66; text-underline-offset: 3px;
 }
 @supports (field-sizing: content) { input[type=text].scrub { field-sizing: content; width: auto; } }
-input[type=text].scrub:hover, input[type=text].scrub[data-dragging] { background: #b5562e14; }
-input[type=text].scrub[data-editing] { cursor: text; user-select: text; background: #fff; border-color: var(--accent); color: var(--ink); text-decoration: none; }
+input[type=text].scrub:hover { background-color: #b5562e1f; border-color: #b5562e73; }
+input[type=text].scrub[data-dragging] { background-color: #b5562e2e; border-color: var(--accent); }
+input[type=text].scrub[data-editing] { cursor: text; user-select: text; background: #fff; padding-right: 5px; border-color: var(--accent); color: var(--ink); }
 input[type=text].scrub:disabled { cursor: default; opacity: 0.5; }
 input[type=text].scrub:focus-visible { outline: 1px solid var(--accent); outline-offset: 0; }
 .row > .scrub { grid-column: 2 / -1; justify-self: start; }
@@ -187,11 +190,11 @@ button.cond-join.or { background: #8a5a2b; color: #fff; }
 .cond select, .cond input { min-width: 0; }
 .cond.color > select { grid-column: 2 / 5; }
 .cond-channels { grid-column: 2 / -1; display: grid; gap: 1px; margin: 1px 0 2px; }
-.cond-channel { display: grid; grid-template-columns: 16px 72px 44px 16px 44px; gap: 3px; align-items: center; font-size: 12px; color: var(--ink-2); }
+.cond-channel { display: grid; grid-template-columns: 16px 64px 54px 14px 54px; gap: 3px; align-items: center; font-size: 12px; color: var(--ink-2); }
 .cond-channel input[type=text].scrub { width: 100%; field-sizing: fixed; }
 .cond-channel.inactive > :not(input[type=checkbox]) { opacity: 0.4; }
 .cond-channel .to { color: #9a8f82; font-size: 11px; text-align: center; }
-.hue-strip { display: block; height: 6px; margin: 0 0 3px 19px; width: 179px; border-radius: 3px; border: 1px solid #0002; }
+.hue-strip { display: block; height: 6px; margin: 0 0 3px 19px; width: 189px; border-radius: 3px; border: 1px solid #0002; }
 .rule.otherwise .cond-none { color: #6b6156; font-size: 12px; }
 .cond-add { margin-top: 2px; }
 .rules-limit { font-size: 11px; color: #6b6156; }
@@ -344,4 +347,5 @@ summary.tip-head:hover { color: #6b6156; }
 .cam-note { font-size: 11px; color: #8a7d6e; white-space: nowrap; }
 .brush-tip .row.inactive { opacity: 0.4; }
 .tip-check { margin: 4px 0 2px; font-size: 12.5px; }
-.vec-field input[type=text].scrub { width: 100%; min-width: 0; field-sizing: fixed; padding: 3px 1px; font-size: 11px; letter-spacing: -0.02em; }
+.vec-field input[type=text].scrub { width: 100%; min-width: 0; field-sizing: fixed; border-color: transparent; padding: 2px 10px 2px 2px; font-size: 11px; letter-spacing: -0.02em; background-position: right 2px center; background-size: 5px 9px; }
+.vec-field input[type=text].scrub[data-editing] { padding-right: 2px; }

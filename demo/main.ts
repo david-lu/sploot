@@ -54,17 +54,16 @@ const scenes: SceneInfo[] = [
     camera: { target: [-6.131, -3.756, -14.344], distance: 9, yaw: 1.1792, pitch: -0.0498 },
     fov: 75,
   },
-  // "Boscawen-Ûn", a stone circle in Cornwall, on SuperSplat (superspl.at/scene/79cabec0).
-  // One SOG of 5M splats. Its SuperSplat cameras don't land in the data's frame, so the
-  // camera is picked by eye: inside the circle, toward the leaning centre stone.
+  // "Calico Tanks Trail, Red Rock Canyon, Las Vegas NV" on SuperSplat (superspl.at/scene/19312f07),
+  // captured with an XGRIDS PortalCam. Streamed SOG, in 7 levels of detail (0.3M-19M splats);
+  // 1.2M by default. The camera is SuperSplat's starting view (x and y flipped, as above).
   {
-    id: 'boscawen',
-    title: 'Boscawen-Ûn',
+    id: 'calico',
+    title: 'Calico Tanks, Red Rock Canyon',
     credit: 'SuperSplat',
-    size: '62 MB',
-    url: 'https://d28zzqy0iyovbz.cloudfront.net/79cabec0/v1/meta.json',
-    camera: { target: [4.36, 0.2, -1.48], distance: 20, yaw: -0.62, pitch: 0.18 },
-    fov: 90,
+    url: 'https://d28zzqy0iyovbz.cloudfront.net/19312f07/v1/lod-meta.json',
+    camera: { target: [20.806, -1.74, 2.003], distance: 9, yaw: 1.6094, pitch: 0.051 },
+    fov: 60,
   },
 ];
 
