@@ -871,11 +871,20 @@ void main() {
 }
 `;
 
+/**
+ * Paper: the colour, or an equirectangular sky (uSkyMode 1: a picture as it
+ * is; 2: linear HDR, exposed and tone mapped), with grain and a vignette.
+ */
 export const paperFrag = /* glsl */ `#version 300 es
 precision highp float;
 uniform vec3 uColor;
 uniform float uGrain;
 uniform vec2 uViewport;
+uniform sampler2D uSky;
+uniform int uSkyMode;
+uniform mat3 uSkyRay;
+uniform float uSkyExposure;
+uniform float uSkyTurn;
 in vec2 vUV;
 out vec4 fragColor;
 float h2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -884,11 +893,21 @@ float n2(vec2 p) {
   vec2 u = f * f * (3.0 - 2.0 * f);
   return mix(mix(h2(i), h2(i + vec2(1, 0)), u.x), mix(h2(i + vec2(0, 1)), h2(i + vec2(1, 1)), u.x), u.y);
 }
+// ACES filmic curve (Narkowicz's fit).
+vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
 void main() {
   vec2 px = vUV * uViewport;
+  vec3 base = uColor;
+  if (uSkyMode > 0) {
+    vec3 d = normalize(uSkyRay * vec3(vUV * 2.0 - 1.0, 1.0));
+    vec2 st = vec2(fract(atan(d.x, -d.z) * 0.15915494 + 0.5 - uSkyTurn), acos(clamp(d.y, -1.0, 1.0)) * 0.31830989);
+    // (Level 0 only: mip selection would draw a seam where the panorama wraps.)
+    vec3 s = textureLod(uSky, st, 0.0).rgb * uSkyExposure;
+    base = uSkyMode == 2 ? pow(aces(s), vec3(1.0 / 2.2)) : min(s, 1.0);
+  }
   float g = 0.5 * n2(px * 0.6) + 0.3 * n2(px * 0.15) + 0.2 * n2(px * vec2(0.02, 0.4));
   float vig = 1.0 - 0.18 * pow(length(vUV - 0.5) * 1.4, 2.5);
-  vec3 c = uColor * (1.0 + uGrain * (g - 0.5) * 0.12) * mix(1.0, vig, uGrain);
+  vec3 c = base * (1.0 + uGrain * (g - 0.5) * 0.12) * mix(1.0, vig, uGrain);
   fragColor = vec4(c, 1.0);
 }
 `;

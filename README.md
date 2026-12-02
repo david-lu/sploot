@@ -35,6 +35,8 @@ Set the shape to `splat` to see the scene as plain Gaussians for comparison.
 
 Scenes from the reference 3DGS trainer are Y-down (COLMAP). `?url=` assumes Y-down; add `&up=y` for Y-up scenes, or use the checkbox in the panel. `?preset=ink` picks a starting preset. The **Gaussian splat / Gaussian sploot** switch at the top of the panel (or the `S` key, or `?mode=splat`) flips between the plain Gaussians and the brush strokes. For streamed scenes (ginkgo, Vals, Calico Tanks), the **Detail** chips pick the level of detail: each level has half the splats of the one above, and the default is the finest with at most 1.5M (`?lod=0` is the finest).
 
+The **Sky** section puts an equirectangular panorama (an HDRI) behind the scene in place of the paper colour: pick one of four CC0 skies from [Poly Haven](https://polyhaven.com/hdris) (`?sky=kloofendal`, `qwantani`, `venice` or `kiara`), or **Import…** your own Radiance `.hdr` or JPEG / PNG / WebP panorama (dropping one on the picture works too). **Exposure** (in stops) and **Rotation** adjust it. Calico Tanks comes with a sky of its own, made of splats; untick **Scene's own sky** to see an imported one in its place.
+
 The **Camera** section switches between **Orbit** (drag to turn around the target, right-drag or shift-drag to pan, scroll to zoom), **Fly** (drag to look around, W A S D or the arrow keys to move, ← → to turn, Q down and E up, shift for faster) and **Walk** (the same, but moving stays level: looking up or down doesn't take you up or down). The `S` shortcut is off while flying or walking. It sets the lens as a full-frame focal length and the roll, shows the camera's position, rotation, target and distance as numbers you can type into, and copies a link to the current view (`?cam=x,y,z,yaw,pitch,roll,mm,distance`). In code: `viewer.controls.mode = 'fly'` (or `'walk'`), `controls.set({ fov, roll, … })`, `controls.setEye([x, y, z])` and `controls.turn(yaw, pitch, roll)`.
 
 ## Library usage
@@ -81,6 +83,19 @@ interface SplatData {
 ```
 
 `createDemoScene()` returns the demo landscape as `SplatData`.
+
+### Sky
+
+```ts
+await viewer.setSky('sky.hdr', { exposure: 0.5, rotation: 90 });  // .hdr, JPEG, PNG, WebP or AVIF; URL, File, Blob or ArrayBuffer
+viewer.setSkyOptions({ exposure: -1 });  // stops; rotation in degrees around the up axis
+await viewer.setSky(null);               // back to plain paper
+await viewer.showEnvironment(false);     // hide the scene's own sky (see below), without reloading
+```
+
+The panorama's centre faces the camera at yaw 0 and its top is the viewer's `up`. A `.hdr` is exposed and tone mapped (ACES); an ordinary image is shown as it is. Panoramas wider than 4096 px are shrunk as they load. The grain and vignette still go over the sky, and gap filling treats it like paper.
+
+Some streamed SuperSplat scenes (here Calico Tanks) ship their sky and far surroundings as a separate set of splats, named by `environment` in `lod-meta.json`. As in PlayCanvas, it is loaded with every level of detail and placed with the scene; its splats go at the end of the `SplatData` (`data.environment` says how many), cleanup always draws them in the back layer, and the camera's far plane reaches past them. Pass `environment: false` to `load()` to skip it.
 
 ### Brush settings
 
@@ -193,7 +208,8 @@ For more speed, raise `thinning` toward 1, set `simplify` when loading, or lower
 
 - **PLY**: binary PLY as written by the reference 3D Gaussian Splatting trainer (`x y z f_dc_* opacity scale_* rot_*`). Higher-order SH is ignored; strokes use the base colour. Plain coloured point clouds also load, as small round splats.
 - **.splat**: the 32-byte-per-splat format from antimatter15/splat.
-- **SOG** (PlayCanvas / SuperSplat, as written by splat-transform): a `meta.json` URL, or a streamed scene's `lod-meta.json`, of which one level of detail is loaded (`lod`, or by default the finest with at most `maxSplats`, 1.5M). Higher-order SH is ignored.
+- **SOG** (PlayCanvas / SuperSplat, as written by splat-transform): a `meta.json` URL, or a streamed scene's `lod-meta.json`, of which one level of detail is loaded (`lod`, or by default the finest with at most `maxSplats`, 1.5M), plus its environment if it has one. Higher-order SH is ignored.
+- **Skies**: Radiance `.hdr` (RGBE) and any image the browser decodes, as equirectangular panoramas (`setSky`).
 
 ## Scripts
 
@@ -209,5 +225,7 @@ For more speed, raise `thinning` toward 1, set `simplify` when loading, or lower
 ## Credits
 
 The scanned brushes are from [~100 grunge brushstrokes and splatters](https://opengameart.org/content/100-grunge-brushstrokes-and-splatters-set) by Dino0040 (CC0).
+
+The example skies are CC0 HDRIs from [Poly Haven](https://polyhaven.com/hdris): Kloofendal 48d Partly Cloudy (Pure Sky), Qwantani Dusk 2 (Pure Sky), Venice Sunset and Kiara 1 Dawn, loaded from Poly Haven's CDN.
 
 The pencil marks are from [Hand drawn grunge pencil strikethrough lines, charcoal underlines, scribble and strokes](https://www.magnific.com/free-vector/hand-drawn-grunge-pencil-strikethrough-lines-charcoal-underlines-scribble-strokes_197876285.htm) by redgreystock on Magnific (free licence, with attribution).

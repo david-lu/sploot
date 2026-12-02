@@ -74,6 +74,8 @@ function classify(
   positions: Float32Array,
   colors: Uint8Array,
   count: number,
+  /** The last this-many splats are the scene's environment: always background, and left out of finding the core. */
+  env: number,
   opts: CleanupOptions,
 ): { labels: Uint8Array; stats: CleanupStats } {
   const t0 = performance.now();
@@ -87,10 +89,11 @@ function classify(
   }
 
   // Robust centre: per-axis median of a sample.
-  const step = Math.max(1, Math.floor(count / 50000));
+  const scene = Math.max(0, count - env);
+  const step = Math.max(1, Math.floor(scene / 50000));
   const med = (axis: number) => {
     const a: number[] = [];
-    for (let i = 0; i < count; i += step) a.push(positions[i * 3 + axis]);
+    for (let i = 0; i < scene; i += step) a.push(positions[i * 3 + axis]);
     a.sort((p, q) => p - q);
     return a[a.length >> 1] ?? 0;
   };
@@ -103,7 +106,7 @@ function classify(
   // Otsu threshold on log distance, weighted by opacity.
   const B = 128;
   let lo = Infinity, hi = -Infinity;
-  for (let i = 0; i < count; i += step) {
+  for (let i = 0; i < scene; i += step) {
     const l = Math.log(dist[i] + 1e-9);
     if (l < lo) lo = l;
     if (l > hi) hi = l;
@@ -111,7 +114,7 @@ function classify(
   if (!(hi > lo)) hi = lo + 1;
   const binOf = (r: number) => Math.max(0, Math.min(B - 1, Math.floor(((Math.log(r + 1e-9) - lo) / (hi - lo)) * B)));
   const hist = new Float64Array(B);
-  for (let i = 0; i < count; i++) if (labels[i]) hist[binOf(dist[i])] += alpha(i);
+  for (let i = 0; i < scene; i++) if (labels[i]) hist[binOf(dist[i])] += alpha(i);
   let tot = 0, sumAll = 0;
   for (let b = 0; b < B; b++) { tot += hist[b]; sumAll += b * hist[b]; }
   let wB = 0, sumB = 0, best = -1, th = B - 1;
@@ -130,7 +133,12 @@ function classify(
   const pal = new Float32Array(K * 3);
   const sample: number[] = [];
   for (let i = 0; i < count; i++) {
-    if (labels[i] && dist[i] > coreRadius && alpha(i) > 0.2) {
+    // The environment is background whatever its distance (and whether or not `background` is on).
+    if (i >= scene && labels[i]) {
+      labels[i] = BG;
+      nBg++;
+      if (alpha(i) > 0.2 && sample.length < 30000 * 3 && i % 3 === 0) sample.push(colors[i * 4] / 255, colors[i * 4 + 1] / 255, colors[i * 4 + 2] / 255);
+    } else if (labels[i] && dist[i] > coreRadius && alpha(i) > 0.2) {
       if (opts.background) { labels[i] = BG; nBg++; }
       if (sample.length < 30000 * 3 && (i % 3 === 0)) sample.push(colors[i * 4] / 255, colors[i * 4 + 1] / 255, colors[i * 4 + 2] / 255);
     } else if (labels[i] && dist[i] > coreRadius && opts.background) {
@@ -325,12 +333,12 @@ export async function cleanupSplats(data: SplatData, options: Partial<CleanupOpt
   const opts = { ...defaultCleanup, ...options };
   let res: { labels: Uint8Array; stats: CleanupStats };
   if (typeof Worker === 'undefined') {
-    res = classify(data.positions, data.colors, data.count, opts);
+    res = classify(data.positions, data.colors, data.count, data.environment ?? 0, opts);
   } else {
     const src = `const classify = ${classify.toString()};
       self.onmessage = (e) => {
-        const { positions, colors, count, opts } = e.data;
-        const r = classify(positions, colors, count, opts);
+        const { positions, colors, count, env, opts } = e.data;
+        const r = classify(positions, colors, count, env, opts);
         self.postMessage(r, [r.labels.buffer]);
       };`;
     const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
@@ -339,7 +347,7 @@ export async function cleanupSplats(data: SplatData, options: Partial<CleanupOpt
       res = await new Promise((resolve, reject) => {
         worker.onmessage = (e) => resolve(e.data);
         worker.onerror = (e) => reject(new Error(`sploot: cleanup failed: ${e.message}`));
-        worker.postMessage({ positions: data.positions, colors: data.colors, count: data.count, opts });
+        worker.postMessage({ positions: data.positions, colors: data.colors, count: data.count, env: data.environment ?? 0, opts });
       });
     } finally {
       worker.terminate();

@@ -32,6 +32,11 @@ export class OrbitControls {
   fov = (50 * Math.PI) / 180;
   near = 0.01;
   far = 1000;
+  /**
+   * A sphere holding the whole scene. The far plane reaches past it, so
+   * far-off splats (a scene's sky) aren't cut away.
+   */
+  bounds: { center: Vec3; radius: number } | null = null;
   mode: 'orbit' | 'fly' | 'walk' = 'orbit';
   /** Radians per px dragged. */
   rotateSpeed = 0.006;
@@ -117,7 +122,12 @@ export class OrbitControls {
   }
 
   projection(aspect: number): Float32Array {
-    return perspective(this.fov, aspect, this.near, this.far);
+    let far = this.far;
+    if (this.bounds) {
+      const e = this.eye(), c = this.bounds.center;
+      far = Math.max(far, (Math.hypot(e[0] - c[0], e[1] - c[1], e[2] - c[2]) + this.bounds.radius) * 1.01);
+    }
+    return perspective(this.fov, aspect, this.near, far);
   }
 
   get state(): OrbitState {

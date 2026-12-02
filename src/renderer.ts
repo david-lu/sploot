@@ -5,6 +5,7 @@ import {
 } from './shaders';
 import { defaultTip, type BrushSettings, type BrushTip } from './types';
 import { MAX_RULES, ruleBoxes } from './rules';
+import type { SkyImage } from './sky';
 import longUrl from './brushes/long.png?inline';
 import roundUrl from './brushes/round.png?inline';
 import pencilUrl from './brushes/pencil.png?inline';
@@ -145,6 +146,8 @@ export interface FrameParams {
    * order. Only meaningful while the camera is still.
    */
   fade?: number;
+  /** Draw the sky (see `setSky`) in place of the paper colour, if one is set. */
+  sky?: { ray: Float32Array; exposure: number; turn: number } | null;
 }
 
 export class StrokeRenderer {
@@ -193,6 +196,9 @@ export class StrokeRenderer {
   private texture: WebGLTexture;
   private count = 0;
   private drawCount = 0;
+  private skyTex: WebGLTexture | null = null;
+  /** 1: a picture, shown as it is; 2: linear HDR. */
+  private skyMode: 1 | 2 = 1;
 
   constructor(canvas: HTMLCanvasElement) {
     const gl = canvas.getContext('webgl2', { antialias: false, premultipliedAlpha: true, alpha: true });
@@ -406,6 +412,41 @@ export class StrokeRenderer {
     this.havePrev = true;
   }
 
+  /** Widest sky texture this GPU takes (at most 4096). */
+  get maxSkyWidth() {
+    return Math.min(4096, this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE) as number);
+  }
+
+  /** Upload an equirectangular sky (see sky.ts), or null to go back to plain paper. */
+  setSky(sky: SkyImage | null) {
+    const gl = this.gl;
+    if (!sky) {
+      if (this.skyTex) gl.deleteTexture(this.skyTex);
+      this.skyTex = null;
+      this.onChange?.();
+      return;
+    }
+    this.skyTex ??= gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, this.skyTex);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    if (sky.hdr) {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB16F, sky.width, sky.height, 0, gl.RGB, gl.HALF_FLOAT, sky.hdr);
+      this.skyMode = 2;
+    } else {
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, sky.image!);
+      this.skyMode = 1;
+    }
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    this.onChange?.();
+  }
+
   private ensureTarget(t: Target | null, w: number, h: number): Target {
     const gl = this.gl;
     w = Math.max(w, 1);
@@ -439,9 +480,20 @@ export class StrokeRenderer {
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
     gl.viewport(0, 0, f.width, f.height);
     gl.useProgram(this.paper.program);
-    gl.uniform3fv(this.paper.u.uColor, f.background);
-    gl.uniform1f(this.paper.u.uGrain, f.grain);
-    gl.uniform2f(this.paper.u.uViewport, f.width, f.height);
+    const pu = this.paper.u;
+    gl.uniform3fv(pu.uColor, f.background);
+    gl.uniform1f(pu.uGrain, f.grain);
+    gl.uniform2f(pu.uViewport, f.width, f.height);
+    const sky = f.sky && this.skyTex ? f.sky : null;
+    gl.uniform1i(pu.uSkyMode, sky ? this.skyMode : 0);
+    if (sky) {
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.skyTex);
+      gl.uniform1i(pu.uSky, 0);
+      gl.uniformMatrix3fv(pu.uSkyRay, false, sky.ray);
+      gl.uniform1f(pu.uSkyExposure, sky.exposure);
+      gl.uniform1f(pu.uSkyTurn, sky.turn);
+    }
     gl.bindVertexArray(this.paperVao);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
@@ -791,6 +843,7 @@ export class StrokeRenderer {
     gl.deleteTexture(this.order);
     gl.deleteVertexArray(this.vao);
     gl.deleteVertexArray(this.paperVao);
+    if (this.skyTex) gl.deleteTexture(this.skyTex);
     gl.deleteProgram(this.stroke.program);
     gl.deleteProgram(this.paper.program);
     gl.deleteProgram(this.post.program);

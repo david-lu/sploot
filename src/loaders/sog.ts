@@ -8,7 +8,9 @@ import type { SplatData } from '../types';
  * Two layouts load from a URL:
  * - a single SOG: `…/meta.json` next to its `.webp` files;
  * - a streamed SOG with levels of detail: `…/lod-meta.json`, whose chunks are
- *   SOGs in subfolders. One level is loaded (see `SogOptions.lod`).
+ *   SOGs in subfolders. One level is loaded (see `SogOptions.lod`), plus
+ *   the scene's environment if it has one: the sky and far surroundings,
+ *   kept apart from the levels and always shown whole, as PlayCanvas does.
  *
  * Higher-order SH (`shN`) is not loaded; strokes use the base colour.
  */
@@ -20,6 +22,11 @@ export interface SogOptions {
   lod?: number;
   /** Splat budget used to pick a level when `lod` isn't given (default 1.5M). */
   maxSplats?: number;
+  /**
+   * Load a streamed SOG's environment (sky and far surroundings), if it has
+   * one (default true). Its splats go at the end; see `SplatData.environment`.
+   */
+  environment?: boolean;
   onProgress?: (loaded: number, total: number) => void;
   signal?: AbortSignal;
 }
@@ -43,6 +50,8 @@ interface LodMeta {
   lodLevels: number;
   filenames: string[];
   tree: LodNode;
+  /** The environment SOG's `meta.json`, relative to `lod-meta.json`. */
+  environment?: string;
 }
 
 export const isSogUrl = (url: string) => /(^|\/)(lod-)?meta\.json(\?|#|$)/i.test(url);
@@ -61,14 +70,21 @@ export async function loadSogUrl(url: string, opts: SogOptions = {}): Promise<Sp
     n.children?.forEach(walk);
   };
   walk(json.tree);
-  const parts = await Promise.all(
-    [...files].sort((a, b) => a - b).map(async (f) => {
-      const u = new URL(json.filenames[f], new URL(url, location.href)).href;
-      const meta = (await (await get(u, opts.signal)).json()) as SogMeta;
-      return loadSog(u, meta, progress, opts.signal);
-    }),
-  );
-  return concat(parts);
+  const base = new URL(url, location.href);
+  const part = async (name: string) => {
+    const u = new URL(name, base).href;
+    const meta = (await (await get(u, opts.signal)).json()) as SogMeta;
+    return loadSog(u, meta, progress, opts.signal);
+  };
+  let env: Promise<SplatData> | null = null;
+  if (json.environment && opts.environment !== false) {
+    // (A bundled `.sog` environment isn't read yet, only the meta.json layout.)
+    if (isSogUrl(json.environment)) env = part(json.environment);
+    else console.warn(`sploot: skipping environment ${json.environment} (only meta.json SOGs load)`);
+  }
+  const [parts, sky] = await Promise.all([Promise.all([...files].sort((a, b) => a - b).map((f) => part(json.filenames[f]))), env]);
+  if (!sky) return concat(parts);
+  return { ...concat([...parts, sky]), environment: sky.count };
 }
 
 function pickLevel(counts: number[], max: number) {

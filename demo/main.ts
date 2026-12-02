@@ -137,6 +137,7 @@ const simplifyOpts = () => ({ amount: simplifyAmount, colorTolerance });
 let statsEl: HTMLElement | null = null;
 function showStats() {
   rules?.refreshShares();
+  refreshSceneSky();
   if (!statsEl) return;
   const n = (x: number) => x.toLocaleString();
   const rows: [string, string][] = [];
@@ -388,6 +389,7 @@ function build() {
     el('div', { className: 'row wide' }, el('label', { textContent: 'Grain' }), grain.el),
     fillGroup,
   );
+  buildSkyUI(section('Sky', false, false));
   section('Rendering', false, false).append(
     el('label', { className: 'check', title: 'On high-DPI screens, render at 1× while the camera moves and sharpen when it stops. Faster on big scenes.' },
       motion, 'Lower resolution while moving'),
@@ -404,6 +406,105 @@ function build() {
   section('Stats', false, false).append(statsEl);
 }
 
+
+// ---------- Sky ----------
+
+// CC0 HDRIs from Poly Haven (polyhaven.com), loaded from their CDN.
+const PH = 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/';
+const skies = [
+  { id: 'kloofendal', title: 'Partly cloudy (Kloofendal)', url: PH + 'kloofendal_48d_partly_cloudy_puresky_2k.hdr' },
+  { id: 'qwantani', title: 'Dusk (Qwantani)', url: PH + 'qwantani_dusk_2_puresky_2k.hdr' },
+  { id: 'venice', title: 'Venice sunset', url: PH + 'venice_sunset_2k.hdr' },
+  { id: 'kiara', title: 'Dawn (Kiara)', url: PH + 'kiara_1_dawn_2k.hdr' },
+];
+const skyFile = el('input', { type: 'file', accept: '.hdr,image/*', hidden: true });
+let setSkyFrom: (src: string | File | null, label?: string) => void = () => {};
+/** Shows or hides the "scene's own sky" switch, for scenes that have one. */
+let refreshSceneSky = () => {};
+const isSkyFile = (f: File) => /\.hdr$/i.test(f.name) || f.type.startsWith('image/');
+
+function buildSkyUI(div: HTMLElement) {
+  const pick = el('select', { title: 'An equirectangular panorama behind the scene, in place of the paper colour' });
+  const own = el('option', { value: 'own', hidden: true });
+  pick.append(el('option', { value: '', textContent: 'None (paper)' }), ...skies.map((k) => el('option', { value: k.id, textContent: k.title })), own);
+  const importBtn = el('button', { className: 'small-button', textContent: 'Import…', title: 'Load an equirectangular sky: a Radiance .hdr, or a JPEG / PNG / WebP panorama. You can also drop one on the picture.' });
+  importBtn.onclick = () => skyFile.click();
+  skyFile.onchange = () => {
+    const f = skyFile.files?.[0];
+    if (f) setSkyFrom(f);
+    skyFile.value = '';
+  };
+  const note = el('div', { className: 'hint sky-note' });
+  const exposure = scrubNumber({
+    value: viewer.skyOptions.exposure, min: -8, max: 8, step: 0.1, reset: 0, label: 'Exposure',
+    format: (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)} EV`,
+    onChange: (v) => viewer.setSkyOptions({ exposure: v }),
+  });
+  const rotation = scrubNumber({
+    value: viewer.skyOptions.rotation, min: -180, max: 180, step: 1, reset: 0, label: 'Rotation', format: (v) => `${v}°`,
+    onChange: (v) => viewer.setSkyOptions({ rotation: v }),
+  });
+  const rows = [
+    el('div', { className: 'row', title: 'Brightness of the sky, in stops' }, el('label', { textContent: 'Exposure' }), exposure.el),
+    el('div', { className: 'row', title: 'Turn the sky around the up axis' }, el('label', { textContent: 'Rotation' }), rotation.el),
+  ];
+  const state = () => rows.forEach((r) => r.classList.toggle('inactive', !viewer.sky));
+  let loading = 0;
+  setSkyFrom = async (src, label) => {
+    const id = ++loading;
+    if (src instanceof File) {
+      own.textContent = src.name;
+      own.hidden = false;
+      pick.value = 'own';
+    }
+    note.textContent = src ? 'Loading…' : '';
+    try {
+      await viewer.setSky(src);
+      if (id !== loading) return;
+      note.textContent = src instanceof File ? '' : label ? 'CC0, from Poly Haven' : '';
+    } catch (e) {
+      if (id !== loading) return;
+      note.textContent = String((e as Error).message ?? e).replace(/^sploot: /, '');
+      await viewer.setSky(null);
+      pick.value = '';
+    }
+    state();
+  };
+  pick.onchange = () => {
+    if (pick.value === 'own') return;
+    const k = skies.find((x) => x.id === pick.value);
+    setSkyFrom(k ? k.url : null, k?.title);
+  };
+  state();
+  const envBox = el('input', { type: 'checkbox', checked: viewer.environmentShown });
+  envBox.onchange = async () => {
+    await viewer.showEnvironment(envBox.checked);
+    showStats();
+  };
+  const envRow = el('label', {
+    className: 'check',
+    title: "The sky and far surroundings this scene comes with, as splats. Turn it off to see a sky set above in its place.",
+  }, envBox, el('span'));
+  refreshSceneSky = () => {
+    const n = viewer.environmentCount;
+    envRow.hidden = !n;
+    envBox.checked = viewer.environmentShown;
+    envRow.lastElementChild!.textContent = `Scene's own sky (${n.toLocaleString()} splats)`;
+  };
+  refreshSceneSky();
+  div.append(
+    el('div', { className: 'row wide sky-pick' }, el('label', { textContent: 'Sky' }), pick, importBtn),
+    note,
+    envRow,
+    ...rows,
+    skyFile,
+  );
+  const start = skies.find((k) => k.id === params.get('sky'));
+  if (start) {
+    pick.value = start.id;
+    setSkyFrom(start.url, start.title);
+  }
+}
 
 const fmt = (n: number) => (Number.isInteger(n) || Math.abs(n) >= 100 ? n.toFixed(0) : Math.abs(n) >= 10 ? n.toFixed(1) : n.toFixed(2));
 
@@ -460,7 +561,8 @@ stage.addEventListener('drop', (e) => {
   e.preventDefault();
   stage.classList.remove('drop');
   const f = e.dataTransfer?.files[0];
-  if (f) openOwn(f);
+  if (f && isSkyFile(f)) setSkyFrom(f);
+  else if (f) openOwn(f);
 });
 
 

@@ -8,6 +8,7 @@ import { packSplats } from './pack';
 import { MAX_RULES, ruleShares } from './rules';
 import { StrokeRenderer } from './renderer';
 import { DepthSorter } from './sorter';
+import { defaultSky, loadSky, skyRayMatrix, type SkyOptions } from './sky';
 import { brushPresets, defaultBrush, type BrushSettings, type SplatData } from './types';
 
 const SPLAT_BRUSH: Partial<BrushSettings> = { shape: 'splat', rules: [], tip: { opacity: 1, opacityGamma: 1, sampleColor: 0 } };
@@ -23,6 +24,9 @@ export interface ViewerOptions {
   background?: string;
   /** Paper texture strength, 0-1. */
   grain?: number;
+  /** An equirectangular sky behind the scene (see `setSky`). */
+  sky?: string | Blob | ArrayBuffer;
+  skyOptions?: Partial<SkyOptions>;
   /** Vertical field of view, degrees. */
   fov?: number;
   /** World up axis. Scenes from the reference 3DGS trainer are usually [0, -1, 0]. */
@@ -67,6 +71,11 @@ export interface LoadOptions {
    */
   lod?: number;
   maxSplats?: number;
+  /**
+   * For a streamed SOG: load the scene's environment (its sky and far
+   * surroundings, kept apart from the levels of detail) if it has one. Default true.
+   */
+  environment?: boolean;
   onProgress?: (loaded: number, total: number) => void;
   signal?: AbortSignal;
 }
@@ -90,11 +99,16 @@ export class SplootViewer {
   effects: ColorEffect[] = [];
   background: [number, number, number];
   grain: number;
+  /** See `setSky`. Treat as read-only. */
+  skyOptions: SkyOptions = { ...defaultSky };
+  private hasSky = false;
+  private skyId = 0;
 
   private renderer: StrokeRenderer;
   private sorter: DepthSorter;
   private data: SplatData | null = null;
   private raw: SplatData | null = null;
+  private envShown = true;
   private layered = false;
   private setId = 0;
   private stats: CleanupStats | null = null;
@@ -138,6 +152,8 @@ export class SplootViewer {
     this.renderer = new StrokeRenderer(this.canvas);
     this.renderer.onChange = () => this.invalidate();
     if (opts.effects) this.setEffects(opts.effects);
+    if (opts.skyOptions) this.setSkyOptions(opts.skyOptions);
+    if (opts.sky) this.setSky(opts.sky).catch((e) => console.error(e));
     this.sorter = new DepthSorter();
     this.sorter.onSorted = (indices) => {
       if (this.disposed) return;
@@ -165,6 +181,29 @@ export class SplootViewer {
   /** Splats currently drawn (after cleanup). */
   get splatCount() {
     return this.data?.count ?? 0;
+  }
+
+  /** Splats in the loaded scene's own environment (its sky; see `SplatData.environment`), 0 if none. */
+  get environmentCount() {
+    return this.raw?.environment ?? 0;
+  }
+
+  /** Whether the scene's own environment is drawn (see `showEnvironment`). */
+  get environmentShown() {
+    return this.envShown;
+  }
+
+  /**
+   * Draw the scene's own environment (its sky and far surroundings, for a
+   * streamed SOG that has one) or leave it out, e.g. to show a sky set with
+   * `setSky` instead. Nothing is reloaded.
+   */
+  async showEnvironment(on: boolean) {
+    if (on === this.envShown) return;
+    this.envShown = on;
+    if (!this.environmentCount) return;
+    this.cleaned = null;
+    await this.rebuild(++this.setId);
   }
 
   /** Result of the last cleanup, or null if it was off. */
@@ -224,8 +263,9 @@ export class SplootViewer {
 
   /** raw → cleanup (cached) → simplify → GPU. Stale results (an older id) are dropped. */
   private async rebuild(id: number) {
-    const raw = this.raw;
+    let raw = this.raw;
     if (!raw) return;
+    if (!this.envShown && raw.environment) raw = withoutEnvironment(raw);
     if (!this.cleaned) {
       const c = this.cleanupOpt;
       if (c === false) {
@@ -254,6 +294,7 @@ export class SplootViewer {
 
   private show(data: SplatData, back: Uint8Array | null) {
     this.data = data;
+    this.controls.bounds = boundingSphere(data);
     this.layered = !!back;
     this.renderer.setSplats(packSplats(data), data.count, back);
     const s = this.stats;
@@ -304,6 +345,43 @@ export class SplootViewer {
   setBackground(color: string, grain = this.grain) {
     this.background = parseColor(color);
     this.grain = grain;
+    this.dirty = true;
+  }
+
+  /**
+   * An equirectangular sky (an HDRI) behind the scene, in place of the paper
+   * colour: a Radiance `.hdr`, or any image the browser reads (JPEG, PNG,
+   * WebP, AVIF), from a URL, File/Blob or ArrayBuffer. Its middle faces the
+   * camera at yaw 0 and its top is the viewer's up. The grain and vignette
+   * still go over it. null takes it away. Resolves once it shows.
+   */
+  async setSky(src: string | Blob | ArrayBuffer | null, opts?: Partial<SkyOptions>) {
+    const id = ++this.skyId;
+    if (opts) this.setSkyOptions(opts);
+    if (src === null) {
+      this.hasSky = false;
+      this.renderer.setSky(null);
+      return;
+    }
+    const sky = await loadSky(src, this.renderer.maxSkyWidth);
+    if (id !== this.skyId || this.disposed) {
+      sky.image?.close();
+      return;
+    }
+    this.renderer.setSky(sky);
+    sky.image?.close();
+    this.hasSky = true;
+    this.dirty = true;
+  }
+
+  /** Whether a sky is showing (see `setSky`). */
+  get sky() {
+    return this.hasSky;
+  }
+
+  /** Exposure (stops) and rotation (degrees) of the sky. */
+  setSkyOptions(opts: Partial<SkyOptions>) {
+    this.skyOptions = { ...this.skyOptions, ...opts };
     this.dirty = true;
   }
 
@@ -396,9 +474,10 @@ export class SplootViewer {
       this.sorting = true;
       this.sorter.sort(view);
     }
+    const proj = this.controls.projection(width / height);
     this.renderer.render({
       view,
-      proj: this.controls.projection(width / height),
+      proj,
       width,
       height,
       brush: this.mode === 'splat' ? { ...this.brush, ...SPLAT_BRUSH } : this.brush,
@@ -407,6 +486,11 @@ export class SplootViewer {
       grain: this.grain,
       resolution,
       fade,
+      sky: this.hasSky ? {
+        ray: skyRayMatrix(view, proj, this.controls.up),
+        exposure: 2 ** this.skyOptions.exposure,
+        turn: this.skyOptions.rotation / 360,
+      } : null,
     });
   }
 
@@ -444,6 +528,36 @@ export class SplootViewer {
     this.renderer.dispose();
     if (this.ownsCanvas) this.canvas.remove();
   }
+}
+
+/** The splats before the environment (views onto the same arrays, no copy). */
+function withoutEnvironment(d: SplatData): SplatData {
+  const n = d.count - (d.environment ?? 0);
+  return {
+    count: n,
+    positions: d.positions.subarray(0, n * 3),
+    scales: d.scales.subarray(0, n * 3),
+    rotations: d.rotations.subarray(0, n * 4),
+    colors: d.colors.subarray(0, n * 4),
+    elongationRank: d.elongationRank?.subarray(0, n),
+  };
+}
+
+/** A sphere around every splat (the box's centre and half-diagonal). */
+function boundingSphere(d: SplatData): { center: Vec3; radius: number } | null {
+  if (!d.count) return null;
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  const p = d.positions;
+  for (let i = 0; i < d.count * 3; i += 3) {
+    for (let a = 0; a < 3; a++) {
+      const v = p[i + a];
+      if (v < lo[a]) lo[a] = v;
+      if (v > hi[a]) hi[a] = v;
+    }
+  }
+  const center: Vec3 = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2];
+  const radius = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2;
+  return Number.isFinite(radius) ? { center, radius } : null;
 }
 
 function parseColor(css: string): [number, number, number] {
