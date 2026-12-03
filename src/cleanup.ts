@@ -41,12 +41,13 @@ import type { SplatData } from './types';
  *   fewer than 8 others within `floaterRadius` times the scene's typical
  *   spacing is a floater.
  * - `local`: local density, in the spirit of the local outlier factor (LOF):
- *   a splat's mean distance to its 10 nearest neighbours against the typical
- *   one of the splats around it (a few metres, in a room- or street-sized
- *   scene); a see-through splat (under half opacity) `floaterLocal` times
- *   sparser is a floater. Unlike the two global
- *   filters it leaves the far, naturally sparser parts of a scene alone, and
- *   it finds haze hanging over the ground, which touches the scene.
+ *   a splat's density (from its mean distance to its 10 nearest neighbours)
+ *   against the typical density of the splats around it (a few metres, in a
+ *   room- or street-sized scene). A see-through splat (under half opacity)
+ *   whose density is below `floaterDensity` of its surroundings' is a
+ *   floater. Unlike the two global filters it leaves the far, naturally
+ *   sparser parts of a scene alone, and it finds haze hanging over the
+ *   ground, which touches the scene.
  * - `combined`: `components` and then `local`: free-floating clumps (which
  *   look dense from inside, so `local` misses them) and haze that touches
  *   the scene (which `components` misses).
@@ -81,8 +82,11 @@ export interface CleanupOptions {
    * removes more.
    */
   floaterRadius: number;
-  /** `local`: how many times sparser than its surroundings a splat must be to be a floater. Lower removes more. */
-  floaterLocal: number;
+  /**
+   * `local`: density, as a share (0-1) of the density around it, below which
+   * a see-through splat is a floater. Higher removes more.
+   */
+  floaterDensity: number;
 }
 
 export const defaultCleanup: CleanupOptions = {
@@ -96,7 +100,7 @@ export const defaultCleanup: CleanupOptions = {
   floaterSupport: 0.1,
   floaterStd: 2,
   floaterRadius: 3,
-  floaterLocal: 4,
+  floaterDensity: 0.015,
 };
 
 export interface CleanupStats {
@@ -601,7 +605,9 @@ function classify(
           regOf[j] = R.ids[s];
           regSum[R.ids[s]] += l; regN[R.ids[s]]++;
         }
-        const lim = Math.log(Math.max(opts.floaterLocal, 1));
+        // Density goes as 1 / spacing^3: a share d of the density around is
+        // spacing d^(-1/3) times the typical one, in log terms -ln(d) / 3.
+        const lim = -Math.log(Math.min(Math.max(opts.floaterDensity, 1e-6), 1)) / 3;
         for (let j = 0; j < nCand; j++) {
           if (regOf[j] < 0) continue;
           const i = cand[j];

@@ -166,7 +166,7 @@ viewer.effects;                   // the current stack
 - drops near-invisible splats,
 - splits off the far background shell,
 - finds faint sky-coloured "bleed" splats on silhouettes,
-- removes floaters, by one of several methods (`floaterMethod`): `components` (default; small pieces floating free of the main body), `local` (see-through splats far sparser than the splats around them: haze over the ground), `combined` (both), `support` (splat-transform's `--filter-floaters`), `statistical` and `radius` (the classic point-cloud outlier filters),
+- removes floaters, by one of several methods (`floaterMethod`): `components` (default; small pieces floating free of the main body), `local` (see-through splats in a neighbourhood far less dense than the splats around them, below `floaterDensity` of it: haze over the ground), `combined` (both), `support` (splat-transform's `--filter-floaters`), `statistical` and `radius` (the classic point-cloud outlier filters),
 - draws the background and bleed in a back layer, so foreground strokes always paint over the sky; seen from outside, the near side of the sky dome is cut away.
 
 ```ts
