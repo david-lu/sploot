@@ -473,3 +473,10 @@ summary.tip-head:hover { color: #6b6156; }
 #fullscreen[hidden] { display: none; }
 #fullscreen .exit, #fullscreen[aria-pressed=true] .enter { display: none; }
 #fullscreen[aria-pressed=true] .exit { display: block; }
+
+/* Full screen: only the picture; the exit button and cursor show while the mouse moves */
+html.fullscreen #panel, html.fullscreen #scene-panel, html.fullscreen #corner-links { display: none; }
+html.fullscreen #stage { inset: 0; }
+html.fullscreen #fullscreen { transition: opacity 0.3s; }
+html.fullscreen.idle #fullscreen { opacity: 0; pointer-events: none; }
+html.fullscreen.idle #stage { cursor: none; }

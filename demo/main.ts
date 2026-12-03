@@ -968,8 +968,19 @@ if (url) {
     else if (root.requestFullscreen) root.requestFullscreen().catch(() => {});
     else root.webkitRequestFullscreen?.();
   };
+  // In full screen only the picture shows: the panels and corner links hide (CSS, on
+  // html.fullscreen), and the exit button and cursor show only while the mouse moves.
+  let idle = 0;
+  const wake = () => {
+    document.documentElement.classList.remove('idle');
+    clearTimeout(idle);
+    if (isFull()) idle = window.setTimeout(() => document.documentElement.classList.add('idle'), 2000);
+  };
+  window.addEventListener('pointermove', wake);
   const show = () => {
     const on = isFull();
+    document.documentElement.classList.toggle('fullscreen', on);
+    wake();
     btn.setAttribute('aria-pressed', String(on));
     btn.title = on ? 'Exit full screen (F)' : 'Full screen (F)';
     btn.ariaLabel = on ? 'Exit full screen' : 'Full screen';
