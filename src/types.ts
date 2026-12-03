@@ -304,8 +304,13 @@ export interface BrushSettings {
 export const defaultBrush: BrushSettings = {
   shape: 'oil',
   rules: [
-    { brush: 'watercolor', when: [{ on: 'opacity', op: '<', value: 0.25 }] },
-    { brush: 'dry', when: [{ on: 'rank', op: '>', value: 0.7 }] },
+    // The faintest splats aren't painted; pencil for very long ones; faint
+    // ones as watercolour with a noise grain; the longest as dry brush with
+    // charcoal grain; blots for the roundest.
+    { brush: 'none', when: [{ on: 'opacity', op: '<', value: 0.2 }] },
+    { brush: 'pencil', when: [{ on: 'ratio', op: '>', value: 18.9 }] },
+    { brush: 'watercolor', when: [{ on: 'opacity', op: '<', value: 0.37 }], tip: { texture: 'noise' } },
+    { brush: 'dry', when: [{ on: 'rank', op: '>', value: 0.7 }], tip: { texture: 'charcoal' } },
     { brush: 'dab', when: [{ on: 'rank', op: '<', value: 0.3 }] },
   ],
   brushSizes: [],
@@ -331,7 +336,11 @@ function allTips(tip: BrushTip, p: Partial<BrushSettings>): Partial<BrushSetting
 
 /** Ready-made looks; merge over `defaultBrush`. */
 export const brushPresets: Record<string, Partial<BrushSettings>> = {
-  /** Scanned oil strokes; watercolour for faint splats, dry brush for the longest, blots for the roundest. */
+  /**
+   * Scanned oil strokes; the faintest splats hidden, pencil for very long
+   * ones, noisy watercolour for faint ones, charcoal dry brush for the
+   * longest, blots for the roundest. (The defaults.)
+   */
   mixed: {},
   oil: { ...single },
   splatter: { ...single, shape: 'splatter', tip: { width: 1.1 } },
