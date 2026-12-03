@@ -36,6 +36,37 @@ function status(s: string) {
   statusEl.textContent = s;
 }
 
+/** The loading card over the scene: a label and a bar (`frac` null for one that just runs), or hidden. */
+const loading = (() => {
+  const label = el('div', { className: 'loading-label' });
+  const detail = el('div', { className: 'loading-detail' });
+  const fill = el('div', { className: 'loading-fill' });
+  const bar = el('div', { className: 'loading-bar', role: 'progressbar', ariaLabel: 'Loading' }, fill);
+  const card = el('div', { id: 'loading', hidden: true, ariaLive: 'polite' }, label, bar, detail);
+  stage.append(card);
+  card.onclick = () => { if (card.classList.contains('error')) card.hidden = true; };
+  return {
+    show(text: string, frac: number | null = null, more = '') {
+      card.hidden = false;
+      card.classList.remove('error');
+      card.title = '';
+      label.textContent = text;
+      detail.textContent = more;
+      bar.classList.toggle('busy', frac === null);
+      fill.style.width = frac === null ? '' : `${Math.round(Math.min(frac, 1) * 100)}%`;
+      if (frac === null) bar.removeAttribute('aria-valuenow');
+      else bar.ariaValueNow = String(Math.round(frac * 100));
+    },
+    error(text: string) {
+      this.show(text);
+      card.classList.add('error');
+      card.title = 'Click to dismiss';
+      bar.classList.remove('busy');
+    },
+    hide() { card.hidden = true; },
+  };
+})();
+
 // Public captures. The train yard is from the antimatter15/splat sample set; all are Y-down.
 const HF = 'https://huggingface.co/cakewalk/splat-data/resolve/main/';
 const scenes: SceneInfo[] = [
@@ -103,7 +134,8 @@ async function load(
   const up: Vec3 = flip.checked ? [0, -1, 0] : [0, 1, 0];
   loadAbort?.abort();
   const abort = (loadAbort = new AbortController());
-  status(`Loading ${name}…`);
+  status('');
+  loading.show(`Loading ${name}…`);
   try {
     const data = await viewer.load(src, {
       up,
@@ -111,13 +143,18 @@ async function load(
       simplify: simplifyOpts(),
       signal: abort.signal,
       ...more,
-      onProgress: (l, t) => status(`Loading ${name}… ${t ? Math.round((l / t) * 100) + '%' : (l / 1e6).toFixed(1) + ' MB'}`),
+      onProgress: (l, t) => {
+        if (t && l >= t) loading.show(`Preparing ${name}…`);
+        else if (t) loading.show(`Loading ${name}…`, l / t, `${Math.round((l / t) * 100)}% · ${(l / 1e6).toFixed(1)} of ${(t / 1e6).toFixed(1)} MB`);
+        else loading.show(`Loading ${name}…`, null, `${(l / 1e6).toFixed(1)} MB`);
+      },
     });
     home = { camera, fov: viewer.controls.fov };
     if (camera) viewer.controls.set({ ...camera, roll: 0 });
     else viewer.controls.set({ roll: 0 });
     // A view from a link (?cam=), for the first scene only.
     if (camParam && applyViewParam(viewer, camParam)) camParam = null;
+    loading.hide();
     status(`${name} · ${data.count.toLocaleString()} splats`);
     showStats();
     // A picture of a sample scene for the scene list, once it has settled.
@@ -129,7 +166,9 @@ async function load(
       }, 1500);
     }
   } catch (e) {
-    if (!abort.signal.aborted) status(String((e as Error).message ?? e));
+    if (abort.signal.aborted) return;
+    status(String((e as Error).message ?? e));
+    loading.error(`Couldn't load ${name}: ${(e as Error).message ?? e}`);
   }
 }
 
@@ -281,14 +320,17 @@ async function openOwn(src: string | File) {
     picker.own(name);
     picker.setLevels(null, 0, () => {});
     flip.checked = true;  // SuperSplat scenes are Y-down, like the samples
-    status(`Finding SuperSplat scene ${ssId}…`);
+    status('');
+    loading.show(`Finding SuperSplat scene ${ssId}…`);
     const token = ++ownToken;
     let url: string;
     const view = superSplatCamera(ssId);
     try {
       url = await superSplatContent(ssId);
     } catch (e) {
+      if (token !== ownToken) return;
       status(`Couldn't open ${src}: ${(e as Error).message}`);
+      loading.error(`Couldn't open ${src}: ${(e as Error).message}`);
       return;
     }
     const start = await view;
@@ -383,8 +425,12 @@ function section(title: string, openByDefault: boolean, brush: boolean) {
   const summary = el('summary', {}, title);
   if (brush) summary.append(el('span', { className: 'hint', textContent: 'sploot only' }));
   const d = el('details', { className: 'group', open: openSections[title] ?? openByDefault }, summary, body);
+  // A section that starts open fires 'toggle' too, after build: only one you opened scrolls into view.
+  let clicked = false;
+  summary.addEventListener('click', () => (clicked = true));
   d.addEventListener('toggle', () => {
-    if (d.open) requestAnimationFrame(() => d.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
+    if (d.open && clicked) requestAnimationFrame(() => d.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
+    clicked = false;
     openSections[title] = d.open;
     try { localStorage.setItem(OPEN_KEY, JSON.stringify(openSections)); } catch { /* private mode */ }
   });

@@ -433,3 +433,23 @@ summary.tip-head:hover { color: #6b6156; }
 .sub-head:first-child { margin-top: 2px; }
 .row:has(> .label-help) { grid-template-columns: 128px 1fr 38px; }
 .row.wide:has(> .label-help) { grid-template-columns: 128px 1fr; }
+
+/* Loading card, centred over the scene */
+#loading {
+  position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 4;
+  width: min(340px, calc(100% - 48px)); padding: 16px 18px 14px; pointer-events: none;
+  background: var(--panel); backdrop-filter: blur(10px); border: 1px solid #0001; border-radius: 14px;
+  box-shadow: 0 8px 32px #0002;
+}
+#loading[hidden] { display: none; }
+.loading-label { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.loading-detail { margin-top: 6px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.loading-detail:empty { display: none; }
+.loading-bar { position: relative; height: 6px; margin-top: 10px; border-radius: 3px; background: #0000000f; overflow: hidden; }
+.loading-fill { height: 100%; width: 0; border-radius: inherit; background: var(--accent); transition: width 0.2s ease-out; }
+.loading-bar.busy .loading-fill { position: absolute; width: 35%; transition: none; animation: loading-run 1.2s ease-in-out infinite; }
+@keyframes loading-run { from { left: -35%; } to { left: 100%; } }
+#loading.error { pointer-events: auto; cursor: pointer; }
+#loading.error .loading-label { white-space: normal; color: #9b2c1c; font-weight: 500; }
+#loading.error .loading-bar { display: none; }
+@media (prefers-reduced-motion: reduce) { .loading-bar.busy .loading-fill { animation-duration: 3s; } }
