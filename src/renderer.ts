@@ -178,6 +178,8 @@ export class StrokeRenderer {
   /** 256² random values for the fragment shader's noise. */
   private noise: WebGLTexture;
   /** Scanned brush strokes (texture arrays, one layer per stroke; see scripts/bake-brushes.mjs). */
+  /** Key colour jitter on each splat's colour (set while Smooth colour is on). */
+  jitterByColour = false;
   private brushTex: [WebGLTexture, WebGLTexture, WebGLTexture];
   /** Scanned texture maps: charcoal, noise. */
   private mapTex: [WebGLTexture, WebGLTexture];
@@ -861,6 +863,7 @@ export class StrokeRenderer {
     gl.uniform4fv(u.uJitter, tips.jitter);
     gl.uniform4fv(u.uPaint, tips.paint);
     gl.uniform1f(u.uThin, Math.min(Math.max(b.thinning ?? 0, 0), 1));
+    gl.uniform1f(u.uJitterByColour, this.jitterByColour ? 1 : 0);
 
     gl.bindVertexArray(this.paperVao);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);

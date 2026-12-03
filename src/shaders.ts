@@ -54,6 +54,9 @@ uniform vec4 uRuleC[16];
 uniform vec4 uRuleD[16];
 uniform float uPencilWidth;
 uniform float uThin;
+// 1 while Smooth colour is on: colour jitter is keyed on each splat's
+// (smoothed) colour, so a patch smoothed to one colour shifts as one.
+uniform float uJitterByColour;
 // Each brush's own settings, per slot (1-8: the rules; 0: the default brush).
 // Width and length multipliers, angle (radians), 1 = angle on screen /
 // 0 = from the splat's direction.
@@ -85,6 +88,22 @@ uint hash(uint x) {
 }
 float rnd(uint i, uint k) {
   return float(hash(i ^ hash(k * 0x9e3779b9u + 0x85ebca6bu)) & 0xffffffu) / 16777216.0;
+}
+// Smooth value noise over colour space, 0-1: the same colour always gets the
+// same value, and close colours close values (no jumps inside a patch whose
+// colours differ by a hair). Rescaled so its spread is near a uniform's.
+float colourRnd(vec3 c, uint k) {
+  vec3 p = c * 6.0, f = fract(p), w = f * f * (3.0 - 2.0 * f);
+  uvec3 b = uvec3(ivec3(floor(p)) + 64);
+  float v = 0.0;
+  for (int n = 0; n < 8; n++) {
+    uvec3 o = uvec3(n & 1, (n >> 1) & 1, (n >> 2) & 1);
+    uvec3 q = b + o;
+    float r = rnd(hash(q.x ^ hash(q.y ^ hash(q.z))), k);
+    vec3 s = mix(1.0 - w, w, vec3(o));
+    v += r * s.x * s.y * s.z;
+  }
+  return clamp(0.5 + (v - 0.5) * 1.8, 0.0, 1.0);
 }
 
 void cull() { o0 = uvec4(0u); o1 = uvec4(0u); }
@@ -198,6 +217,7 @@ void main() {
 
   vec4 col = vec4(float(t0.w & 0xffu), float((t0.w >> 8) & 0xffu),
                   float((t0.w >> 16) & 0xffu), float(t0.w >> 24)) / 255.0;
+  vec3 own = col.rgb;
   // Pick this splat's brush: the first rule one of whose groups holds, else
   // the default. The conditions (3D elongation and its rank in the scene,
   // opacity, colour) are fixed per splat, so its brush never changes as the
@@ -299,9 +319,14 @@ void main() {
   // Per-stroke colour variation (hue, saturation, value), plus a second,
   // slightly different tint that the fragment shader streaks through the
   // bristles like paint that wasn't fully mixed.
+  // With Smooth colour on, the shift is keyed on the splat's own colour
+  // instead, so every stroke of a smoothed patch gets the same one.
   float j = jit.z;
-  vec3 hsv = vec3((rnd(i, 6u) - 0.5) * 0.9, (rnd(i, 7u) - 0.5) * 0.8, (rnd(i, 8u) - 0.5) * 0.5) * j;
-  vec3 hsv2 = hsv + vec3((rnd(i, 9u) - 0.5) * 0.6, (rnd(i, 11u) - 0.5) * 0.5, (rnd(i, 12u) - 0.5) * 0.3) * j;
+  bool byColour = uJitterByColour > 0.5;
+  vec3 r6 = byColour ? vec3(colourRnd(own, 6u), colourRnd(own, 7u), colourRnd(own, 8u)) : vec3(rnd(i, 6u), rnd(i, 7u), rnd(i, 8u));
+  vec3 r9 = byColour ? vec3(colourRnd(own, 9u), colourRnd(own, 11u), colourRnd(own, 12u)) : vec3(rnd(i, 9u), rnd(i, 11u), rnd(i, 12u));
+  vec3 hsv = (r6 - 0.5) * vec3(0.9, 0.8, 0.5) * j;
+  vec3 hsv2 = hsv + (r9 - 0.5) * vec3(0.6, 0.5, 0.3) * j;
   vec4 color = vec4(vary(col.rgb, hsv), alpha);
   vec3 tint = vary(col.rgb, hsv2);
   vec2 minor = vec2(-major.y, major.x);

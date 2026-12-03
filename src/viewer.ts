@@ -296,6 +296,7 @@ export class SplootViewer {
     } else {
       this.simplifyStatsValue = null;
     }
+    this.renderer.jitterByColour = (so.smoothColor ?? 0) > 0;
     this.show(data, back);
   }
 
