@@ -1,4 +1,5 @@
 import type { SplootViewer } from '../src';
+import { helpButton } from './popup';
 
 export interface SceneInfo {
   id: string;
@@ -84,7 +85,15 @@ export function scenePicker(opts: {
     fileInput.value = '';
   };
   const urlInput = el('input', { type: 'url', placeholder: '…or paste a URL', title: 'A .ply, .splat or .spz file, a SuperSplat meta.json / lod-meta.json, or a link to a scene on SuperSplat, Polycam, Hugging Face or GitHub', className: 'scene-url' });
-  const urlForm = el('form', { className: 'scene-urlform' }, urlInput, el('button', { type: 'submit', className: 'small-button', textContent: 'Load' }));
+  const urlHelp = helpButton('a URL opens', el('div', {},
+    el('p', { textContent: 'A link to a .ply, .splat or .spz file, or a SuperSplat meta.json / lod-meta.json, from any site that lets other pages read it. Or a link to a scene on:' }),
+    el('ul', {},
+      el('li', { textContent: 'SuperSplat: superspl.at/scene/…, opened where its own viewer starts' }),
+      el('li', { textContent: 'Polycam: poly.cam/capture/… (Gaussian splat captures)' }),
+      el('li', { textContent: 'Hugging Face: a file’s page, …/blob/main/scene.ply' }),
+      el('li', { textContent: 'GitHub: a file’s page, github.com/…/blob/main/scene.spz (Git LFS too)' })),
+    el('p', { textContent: 'StorySplat and SplatMart don’t let other sites read their scenes, so their links can’t open here. A file you’ve downloaded opens with the button above, or by dropping it on the page.' })));
+  const urlForm = el('form', { className: 'scene-urlform' }, urlInput, el('button', { type: 'submit', className: 'small-button', textContent: 'Load' }), urlHelp);
   urlForm.onsubmit = (e) => {
     e.preventDefault();
     const u = urlInput.value.trim();
@@ -132,7 +141,8 @@ export function scenePicker(opts: {
     }
   });
   document.addEventListener('pointerdown', (e) => {
-    if (!pop.hidden && !root.contains(e.target as Node)) close();
+    const t = e.target as Element;
+    if (!pop.hidden && !root.contains(t) && !t.closest?.('.popup')) close();  // a help popup over it keeps it open
   });
 
   let current: string | null = null;

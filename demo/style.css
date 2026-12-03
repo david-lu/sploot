@@ -442,6 +442,10 @@ summary.tip-head:hover { color: #6b6156; }
   font-size: 13px; color: var(--ink);
 }
 .help-pop { padding: 4px 6px; color: var(--ink-2); font-size: 12.5px; line-height: 1.45; }
+.help-pop p, .help-pop ul { margin: 0 0 6px; }
+.help-pop ul { padding-left: 16px; }
+.help-pop > div > :last-child { margin-bottom: 0; }
+.scene-urlform .help { align-self: center; }
 .about p { margin: 0 0 8px; }
 .about p:last-child { margin: 0; }
 .about a { color: #8a5a2b; font-weight: 600; }
