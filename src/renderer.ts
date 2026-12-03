@@ -1,9 +1,9 @@
 import { COV_SCALE, type PackedSplats } from './pack';
 import {
   gapCompositeFrag, gapFarFrag, gapMaskFrag, gapSeedFrag, gradeFrag, jumpFloodFrag, occludeFrag, occludeVert,
-  paperFrag, paperVert, projectFrag, projectVert, strokeFrag, strokeVert,
+  paperFrag, paperVert, projectFrag, projectVert, strokeFragWith, strokeVert,
 } from './shaders';
-import { defaultTip, type BrushSettings, type BrushTip } from './types';
+import { defaultBrush, defaultTip, type BrushSettings, type BrushTip } from './types';
 import { MAX_RULES, ruleBoxes } from './rules';
 import type { SkyImage } from './sky';
 import longUrl from './brushes/long.png?inline';
@@ -69,6 +69,30 @@ const SHAPES: Record<string, number> = {
 const CUTOUTS: Record<string, number> = { circle: 1, square: 2, cluster: 3, blob: 4 };
 const TEXTURES = ['none', 'dots', 'squares', 'lines', 'charcoal', 'noise'];
 const TEXTURE_MODES = ['halftone', 'and', 'subtract', 'multiply'];
+
+/**
+ * What the stroke shader needs compiled in for this brush (see strokeFragWith):
+ * each brush style any of its tips paints with, and each texture and texture
+ * mode they use. Everything else is left out of the shader.
+ */
+function strokeFeatures(b: BrushSettings): string[] {
+  const f = new Set<string>();
+  for (const shape of [b.shape, ...activeRules(b).map((r) => r.brush)]) {
+    const s = SHAPES[shape];
+    if (s === undefined || s === 14) continue;
+    f.add(s <= 2 ? 'S_PROCEDURAL' : s === 3 ? 'S_GAUSS' : s === 4 ? 'S_WATERCOLOR' : s === 13 ? 'S_CUTOUT'
+      : s === 5 || s === 11 || s === 12 ? 'S_PENCIL' : 'S_SCANNED');
+  }
+  for (const t of brushTipList(b)) {
+    const kind = Math.max(TEXTURES.indexOf(t.texture), 0);
+    if (!kind) continue;
+    f.add('T_ANY');
+    f.add(['', 'T_DOTS', 'T_SQUARES', 'T_LINES', 'T_CHARCOAL', 'T_NOISE'][kind]);
+    const mode = Math.max(TEXTURE_MODES.indexOf(t.textureMode), 0);
+    f.add(mode === 0 ? 'M_HALFTONE' : mode === 3 ? 'M_MULTIPLY' : 'M_MARKS');
+  }
+  return [...f].sort();
+}
 
 function compile(gl: WebGL2RenderingContext, type: number, src: string) {
   const s = gl.createShader(type)!;
@@ -161,7 +185,8 @@ export interface FrameParams {
 export class StrokeRenderer {
   readonly gl: WebGL2RenderingContext;
   private project: ReturnType<typeof link>;
-  private stroke: ReturnType<typeof link>;
+  /** Stroke programs by the features compiled in (see strokeFeatures). */
+  private strokePrograms = new Map<string, ReturnType<typeof link>>();
   private paper: ReturnType<typeof link>;
   private post: ReturnType<typeof link>;
   private gapProgs: Record<'seed' | 'flood' | 'far' | 'mask' | 'composite', ReturnType<typeof link>> | null = null;
@@ -217,7 +242,7 @@ export class StrokeRenderer {
     if (!gl) throw new Error('sploot: WebGL2 is not available');
     this.gl = gl;
     this.project = link(gl, projectVert, projectFrag);
-    this.stroke = link(gl, strokeVert, strokeFrag);
+    this.strokeProgram(defaultBrush);
     this.paper = link(gl, paperVert, paperFrag);
     this.post = link(gl, paperVert, gradeFrag);
     this.occlude = link(gl, occludeVert, occludeFrag);
@@ -559,12 +584,21 @@ export class StrokeRenderer {
     this.drawStrokes(f);
   }
 
+  /** The stroke program for this brush, compiled the first time it's needed. */
+  private strokeProgram(b: BrushSettings) {
+    const defines = strokeFeatures(b);
+    const key = defines.join(' ');
+    let p = this.strokePrograms.get(key);
+    if (!p) this.strokePrograms.set(key, (p = link(this.gl, strokeVert, strokeFragWith(defines))));
+    return p;
+  }
+
   /** Strokes, back to front, premultiplied "over", into the bound framebuffer. */
   private drawStrokes(f: FrameParams) {
     const gl = this.gl;
     gl.enable(gl.BLEND);
     gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    const { u, program } = this.stroke;
+    const { u, program } = this.strokeProgram(f.brush);
     const b = f.brush;
     gl.useProgram(program);
     gl.activeTexture(gl.TEXTURE0);
@@ -906,7 +940,7 @@ export class StrokeRenderer {
     gl.deleteVertexArray(this.vao);
     gl.deleteVertexArray(this.paperVao);
     if (this.skyTex) gl.deleteTexture(this.skyTex);
-    gl.deleteProgram(this.stroke.program);
+    this.strokePrograms.forEach((p) => gl.deleteProgram(p.program));
     gl.deleteProgram(this.paper.program);
     gl.deleteProgram(this.post.program);
     this.freeGap();

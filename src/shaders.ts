@@ -606,6 +606,15 @@ void main() {
 }
 `;
 
+/**
+ * The stroke fragment shader with only the brushes and textures in use
+ * compiled in (see strokeFeatures in renderer.ts): one shader holding every
+ * brush is slower for all of them, the paths it never takes included.
+ */
+export function strokeFragWith(defines: string[]) {
+  return strokeFrag.replace('#version 300 es\n', `#version 300 es\n${defines.map((d) => `#define ${d}\n`).join('')}`);
+}
+
 export const strokeFrag = /* glsl */ `#version 300 es
 precision highp float;
 precision highp int;
@@ -783,14 +792,25 @@ vec4 cutout() {
 float textureAt(vec2 q, vec2 qx, vec2 qy, int kind) {
   // Charcoal: a tile spans 16 pitches, so the size slider sets the grain of
   // the hatching. Noise: about six grains a pitch.
+#ifdef T_CHARCOAL
   if (kind == 4) return textureGrad(uCharcoal, q / 16.0, qx / 16.0, qy / 16.0).r;
+#endif
+#ifdef T_NOISE
   if (kind == 5) return textureGrad(uGrain, q / 40.0, qx / 40.0, qy / 40.0).r;
+#endif
   vec2 c = fract(q) - 0.5;
+#ifdef T_SQUARES
   if (kind == 2) return (2.0 * max(abs(c.x), abs(c.y))) * (2.0 * max(abs(c.x), abs(c.y)));  // squares
+#endif
+#ifdef T_LINES
   if (kind == 3) return 2.0 * abs(c.y);  // lines
+#endif
   return 0.5 - 0.25 * (cos(6.2831853 * q.x) + cos(6.2831853 * q.y));  // round dots
 }
 vec4 textured(vec4 col) {
+#ifndef T_ANY
+  return col;
+#endif
   vec4 pa = uTextureA[vSlot], pb = uTextureB[vSlot];
   int kind = int(pa.x + 0.5);
   if (kind == 0 || col.a <= 0.0) return col;
@@ -822,7 +842,8 @@ vec4 textured(vec4 col) {
   // Strokes too small for the texture (under ~2.5 cells across) take it as a
   // whole, blended in over 2-3 cells.
   float big = smoothstep(2.0 * pitch, 3.0 * pitch, vSize.y);
-  float alpha;
+  float alpha = a;
+#ifdef M_HALFTONE
   if (mode == 0) {
     // Small: the whole stroke or nothing, by its opacity against a number
     // of its own, faded over a range of opacity so it never blinks.
@@ -832,28 +853,46 @@ vec4 textured(vec4 col) {
     float d = a * 1.004 - t;
     float tex = clamp(d / max(max(fwidth(d), soft), 1e-4) + 0.5, 0.0, 1.0);
     alpha = mix(whole, mix(tex, a, 2.0 * soft), big);
-  } else if (mode == 3) {
-    alpha = a * (1.0 - depth * mix(0.5, mix(t, 0.5, 2.0 * soft), big));
-  } else {
+  }
+#endif
+#ifdef M_MULTIPLY
+  if (mode == 3) alpha = a * (1.0 - depth * mix(0.5, mix(t, 0.5, 2.0 * soft), big));
+#endif
+#ifdef M_MARKS
+  if (mode == 1 || mode == 2) {
     float d = depth - t;
     float mark = mix(depth, mix(clamp(d / max(max(fwidth(d), soft), 1e-4) + 0.5, 0.0, 1.0), depth, 2.0 * soft), big);
     alpha = a * (mode == 1 ? mark : 1.0 - mark);
   }
+#endif
   if (alpha < 1.0 / 255.0) discard;
   return vec4(rgb * alpha, alpha);
 }
 
 // The brush itself: its colour, premultiplied by its coverage.
 vec4 paint() {
+#ifdef S_GAUSS
   if (vStyle == 3) {
     float g = vColor.a * exp(-0.5 * dot(vUV, vUV));
     if (g < 1.0 / 255.0) discard;
     return vec4(vColor.rgb * g, g);
   }
+#endif
+#ifdef S_WATERCOLOR
   if (vStyle == 4) return watercolor();
+#endif
+#ifdef S_CUTOUT
   if (vStyle == 13) return cutout();
+#endif
+#ifdef S_PENCIL
   if (vStyle == 5 || vStyle >= 11) return pencil();
+#endif
+#ifdef S_SCANNED
   if (vStyle >= 6) return scanned();
+#endif
+#ifndef S_PROCEDURAL
+  discard;
+#else
 
   float lenPx = vSize.x;
   float widPx = vSize.y;
@@ -925,6 +964,7 @@ vec4 paint() {
   float alpha = vColor.a * shape * streak * paint;
   if (alpha < 1.0 / 255.0) discard;
   return vec4(clamp(rgb * shade, 0.0, 1.0) * alpha, alpha);
+#endif
 }
 
 void main() {
