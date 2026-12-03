@@ -746,6 +746,7 @@ export class StrokeRenderer {
     gl.uniform1fv(u.uDetail, tips.detail);
     gl.uniform4fv(u.uTextureA, tips.textureA);
     gl.uniform4fv(u.uTextureB, tips.textureB);
+    gl.uniform2f(u.uViewport, f.width / 2, f.height / 2);
 
     gl.bindVertexArray(this.vao);
     gl.drawElementsInstanced(gl.TRIANGLES, QUADS_PER_INSTANCE * 6, gl.UNSIGNED_SHORT, 0,

@@ -588,6 +588,11 @@ uniform usampler2D uStroke1;
 uniform usampler2D uOrder;
 uniform int uDrawCount;
 uniform vec4 uPaintA[9];  // per brush slot: bristles, bristle density, roughness, dryness
+uniform ivec2 uBrushSet[5];  // first layer and count: oil, sweep, dry (long); dab, splatter (round)
+uniform ivec2 uPencilSet[2];  // first layer and count: single lines, bundles
+uniform vec4 uTextureA[9];  // per brush slot: texture kind, mode, scale, angle (see strokeFrag)
+uniform vec4 uTextureB[9];  // per brush slot: texture depth, angle from the screen
+uniform vec2 uViewport;
 
 out vec4 vColor;
 out vec3 vTint;
@@ -597,6 +602,12 @@ out float vSeed;
 out float vBend;
 flat out int vStyle;
 flat out int vSlot;
+// The scan layers this stroke draws (see scanned and pencil): picked once a
+// stroke here rather than at every pixel, as the pick (a modulo) is slow there.
+flat out vec2 vLayer;
+// The texture stage's values that hold over the whole stroke (see textured).
+flat out vec4 vTexture;
+flat out float vWhole;
 
 uint hash(uint x) {
   x ^= x >> 16; x *= 0x7feb352du;
@@ -626,7 +637,7 @@ void main() {
   // Quad padding (room for bends, ragged edges and anti-aliasing), as in pass 1's units.
   vec2 pad;
   if (style == 3) pad = vec2(1.0);
-  else if (style == 4) pad = vec2(1.15 + uRoughness * 0.4 + 2.0 / size.y);
+  else if (style == 4) pad = vec2(1.0 + uRoughness * 0.39 + 2.0 / size.y);
   else if (style >= 5) pad = vec2(1.0, 1.0 + abs(bend) * 0.7);
   else pad = vec2(1.0 + 1.5 / size.x, 1.0 + abs(bend) * 0.7 + uRoughness * 0.45 + 1.5 / size.y);
   vec2 centre = uintBitsToFloat(a.xy);
@@ -639,6 +650,26 @@ void main() {
   vBend = bend;
   vStyle = style;
   vSlot = brushSlot;
+  uint h = uint(vSeed * 16777216.0);
+  ivec2 set = style >= 6 && style <= 10 ? uBrushSet[style - 6] : uPencilSet[style == 5 ? 0 : 1];
+  vLayer = vec2(float(set.x + int(h % uint(set.y))), float(set.x + int((h * 747796405u + 2891336453u) % uint(set.y))));
+  // The texture's angle, from the stroke or from the screen. From the screen
+  // it's turned back by the angle the stroke's p.x grows in, on screen: the
+  // gradient of the quad's x corner coordinate, from the inverse of its axes in pixels.
+  vec4 ta = uTextureA[brushSlot];
+  float angle = ta.w;
+  if (uTextureB[brushSlot].y > 0.5) {
+    vec2 ax = unpackHalf2x16(a.z) * uViewport, ay = unpackHalf2x16(a.w) * uViewport;
+    float det = ax.x * ay.y - ay.x * ax.y;
+    angle -= atan(-ay.x * sign(det), ay.y * sign(det));
+  }
+  float pitch = max(ta.z * size.y, 3.0);
+  // Strokes too small for the texture (under ~2.5 cells across) take it as a whole.
+  vTexture = vec4(cos(angle), sin(angle), pitch, smoothstep(2.0 * pitch, 3.0 * pitch, size.y));
+  // Halftone, small: the whole stroke or nothing, by its opacity against a
+  // number of its own, faded over a range of opacity so it never blinks.
+  float hu = float(hash(h ^ 0x68e31da4u) & 0xffffu) / 65536.0;
+  vWhole = smoothstep(hu - 0.12, hu + 0.12, vColor.a);
 }
 `;
 
@@ -667,11 +698,9 @@ int uTexture;
 uniform sampler2D uNoise;
 uniform mediump sampler2DArray uLongBrush;
 uniform mediump sampler2DArray uRoundBrush;
-uniform ivec2 uBrushSet[5];  // first layer and count: oil, sweep, dry (long); dab, splatter (round)
 uniform mediump sampler2DArray uPencilBrush;
 uniform mediump sampler2D uCharcoal;  // scanned threshold maps for the textures
 uniform mediump sampler2D uGrain;
-uniform ivec2 uPencilSet[2];  // first layer and count: single lines, bundles
 
 in vec4 vColor;
 in vec3 vTint;
@@ -681,6 +710,9 @@ in float vSeed;
 in float vBend;
 flat in int vStyle;
 flat in int vSlot;
+flat in vec2 vLayer;  // scan layers, picked per stroke (see strokeVert)
+flat in vec4 vTexture;  // texture: cos and sin of its angle, pitch in pixels, size fade (see strokeVert)
+flat in float vWhole;  // halftone: whether a small stroke shows, by its opacity (see strokeVert)
 
 out vec4 fragColor;
 
@@ -738,8 +770,7 @@ vec4 scanned() {
   float u = vUV.x;
   float v = vUV.y - vBend * (u * u - 0.3333);
   uint h = uint(vSeed * 16777216.0);
-  ivec2 set = uBrushSet[vStyle - 6];
-  float layer = float(set.x + int(h % uint(set.y)));
+  float layer = vLayer.x;
   vec2 uv = vec2((h & 0x100000u) != 0u ? -u : u, (h & 0x200000u) != 0u ? -v : v) * 0.5 + 0.5;
   float ink = vStyle >= 9 ? texture(uRoundBrush, vec3(uv, layer)).r : texture(uLongBrush, vec3(uv, layer)).r;
   float a = vColor.a * ink;
@@ -751,9 +782,7 @@ vec4 scanned() {
 // grey tint makes them graphite). A line is one scanned line; scratch a scanned bundle of
 // strokes; crosshatch a bundle along hatchAngle and, on darker colours, a
 // second one across it.
-float pencilInk(vec2 uv, int set, uint h) {
-  ivec2 s = uPencilSet[set];
-  float layer = float(s.x + int(h % uint(s.y)));
+float pencilInk(vec2 uv, float layer, uint h) {
   uv = vec2((h & 0x100000u) != 0u ? -uv.x : uv.x, (h & 0x200000u) != 0u ? -uv.y : uv.y);
   return texture(uPencilBrush, vec3(uv * 0.5 + 0.5, layer)).r;
 }
@@ -767,9 +796,9 @@ vec4 pencil() {
     vec2 q = vUV * vSize * 0.5;
     vec2 across = vec2(q.y, -q.x) / (vSize * 0.5);
     float lum = dot(vColor.rgb, vec3(0.299, 0.587, 0.114));
-    ink = max(pencilInk(vUV, 1, h), pencilInk(across, 1, h * 747796405u + 2891336453u) * (1.0 - smoothstep(0.35, 0.6, lum)));
+    ink = max(pencilInk(vUV, vLayer.x, h), pencilInk(across, vLayer.y, h * 747796405u + 2891336453u) * (1.0 - smoothstep(0.35, 0.6, lum)));
   } else {
-    ink = pencilInk(vec2(u, v), vStyle == 5 ? 0 : 1, h);
+    ink = pencilInk(vec2(u, v), vLayer.x, h);
   }
   vec3 rgb = vColor.rgb;
   float a = vColor.a * ink;
@@ -852,15 +881,13 @@ vec4 textured(vec4 col) {
   if (kind == 0 || col.a <= 0.0) return col;
   int mode = int(pa.y + 0.5);
   float depth = pb.x;
-  // Pixels in the stroke's own frame, and that frame's angle on screen (the
-  // direction p.x grows in: the quad is affine, so this is exact).
+  // Pixels in the stroke's own frame, turned to the texture's angle (worked
+  // out once a stroke, see strokeVert).
   vec2 p = vUV * vSize * (vStyle == 3 ? 1.0 / 6.0 : 0.5);
-  float angle = pa.w;
-  if (pb.y > 0.5) angle -= atan(dFdy(p.x), dFdx(p.x));
-  float pitch = max(pa.z * vSize.y, 3.0);
+  float pitch = vTexture.z;
   float a = col.a;
   vec3 rgb = col.rgb / a;
-  float c = cos(angle), s = sin(angle);
+  float c = vTexture.x, s = vTexture.y;
   // Scanned maps start at a place of the stroke's own, so neighbours differ.
   vec2 q = vec2(c * p.x + s * p.y, -s * p.x + c * p.y) / pitch + (kind >= 4 ? vec2(fract(vSeed * 7.31), fract(vSeed * 3.17)) * 128.0 : vec2(0.0));
   vec2 qx = dFdx(q), qy = dFdy(q);
@@ -877,15 +904,12 @@ vec4 textured(vec4 col) {
   float soft = 0.5 * smoothstep(0.75, 2.5, texels);
   // Strokes too small for the texture (under ~2.5 cells across) take it as a
   // whole, blended in over 2-3 cells.
-  float big = smoothstep(2.0 * pitch, 3.0 * pitch, vSize.y);
+  float big = vTexture.w;
   float alpha = a;
 #ifdef M_HALFTONE
   if (mode == 0) {
-    // Small: the whole stroke or nothing, by its opacity against a number
-    // of its own, faded over a range of opacity so it never blinks.
-    uint h = hash(uint(vSeed * 16777216.0) ^ 0x68e31da4u);
-    float u = float(h & 0xffffu) / 65536.0;
-    float whole = smoothstep(u - 0.12, u + 0.12, vColor.a) * clamp((a - 0.5 * vColor.a) / max(fwidth(a), 1e-4) + 0.5, 0.0, 1.0);
+    // Small: the whole stroke or nothing (see vWhole).
+    float whole = vWhole * clamp((a - 0.5 * vColor.a) / max(fwidth(a), 1e-4) + 0.5, 0.0, 1.0);
     float d = a * 1.004 - t;
     float tex = clamp(d / max(max(fwidth(d), soft), 1e-4) + 0.5, 0.0, 1.0);
     alpha = mix(whole, mix(tex, a, 2.0 * soft), big);
