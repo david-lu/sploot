@@ -69,11 +69,11 @@ viewer.setBrush({                                   // first matching rule picks
 });
 viewer.setBrush('hatching');                        // switch preset
 viewer.setMode('splat');                            // plain Gaussians for reference; 'sploot' for strokes
-viewer.setAnimation({ fps: 4, turn: 2, move: 0.04, size: 0.02, curve: 0.08, hue: 3, saturation: 0.03, brightness: 0 });
-// 4 times a second every stroke is redrawn turned up to ±2°, moved up to ±4% of its width,
+viewer.setAnimation({ fps: 6, turn: 1, moveBy: 'screen', movePx: 0.4, size: 0.02, curve: 0.08, hue: 3, saturation: 0.05, brightness: 0 });
+// 6 times a second every stroke is redrawn turned up to ±1°, moved up to ±0.4 CSS px on screen,
 // resized up to ±2%, bowed up to ±8% of its width, its hue turned up to ±3° and its saturation
-// changed up to ±3%, at random, from its own pose and colour (these are the defaults); null stops it
-viewer.setAnimation({ moveBy: 'screen', movePx: 3 });  // move every stroke by up to ±3 CSS px, whatever its size
+// changed up to ±5%, at random, from its own pose and colour (these are the defaults); null stops it
+viewer.setAnimation({ moveBy: 'width', move: 0.04 });  // move each stroke by up to ±4% of its own width instead
 ```
 
 Render your own splats with `viewer.setSplats(data)`, where `data` is a `SplatData`:

@@ -20,19 +20,19 @@ const SPLAT_BRUSH: Partial<BrushSettings> = { shape: 'splat', rules: [], tip: { 
  * always from the stroke's own pose (strokes shake in place, never drift).
  */
 export interface AnimationOptions {
-  /** Steps per second (default 4). */
+  /** Steps per second (default 6). */
   fps: number;
-  /** Turn, up to ± this many degrees (default 2). */
+  /** Turn, up to ± this many degrees (default 1). */
   turn: number;
   /** Move, up to ± this × the stroke's width, along and across it (default 0.04), with `moveBy: 'width'`. */
   move: number;
   /**
-   * What Move is measured in: `'width'` (default), a share of each stroke's
-   * own width (`move`), so big strokes move more; or `'screen'`, CSS pixels
+   * What Move is measured in: `'width'`, a share of each stroke's own width
+   * (`move`), so big strokes move more; or `'screen'` (default), CSS pixels
    * (`movePx`), the same for every stroke whatever its size.
    */
   moveBy: 'width' | 'screen';
-  /** Move, up to ± this many CSS px, along and across the stroke (default 2), with `moveBy: 'screen'`. */
+  /** Move, up to ± this many CSS px, along and across the stroke (default 0.4), with `moveBy: 'screen'`. */
   movePx: number;
   /** Size, up to ± this × itself (default 0.02: 98-102%). */
   size: number;
@@ -40,12 +40,12 @@ export interface AnimationOptions {
   curve: number;
   /** Hue, turned up to ± this many degrees (default 3). */
   hue: number;
-  /** Saturation, up to ± this × itself (default 0.03). */
+  /** Saturation, up to ± this × itself (default 0.05). */
   saturation: number;
   /** Brightness, up to ± this × itself (default 0). */
   brightness: number;
 }
-export const defaultAnimation: AnimationOptions = { fps: 4, turn: 2, move: 0.04, moveBy: 'width', movePx: 2, size: 0.02, curve: 0.08, hue: 3, saturation: 0.03, brightness: 0 };
+export const defaultAnimation: AnimationOptions = { fps: 6, turn: 1, move: 0.04, moveBy: 'screen', movePx: 0.4, size: 0.02, curve: 0.08, hue: 3, saturation: 0.05, brightness: 0 };
 
 export interface ViewerOptions {
   /** Canvas to draw into. If omitted, one is created inside `container`. */
