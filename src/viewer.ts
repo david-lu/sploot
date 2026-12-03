@@ -441,9 +441,10 @@ export class SplootViewer {
   }
 
   /**
-   * Colour effects for the finished picture, in both splat and sploot mode,
-   * stacked like After Effects': applied top first, each to the result of
-   * the ones above, skipping any with `enabled: false` (see `ColorEffect`).
+   * Colour effects for the finished picture, in sploot mode only (splat
+   * mode shows the plain Gaussians as they are), stacked like After
+   * Effects': applied top first, each to the result of the ones above,
+   * skipping any with `enabled: false` (see `ColorEffect`).
    * A string is a preset from `effectPresets`; null clears them.
    */
   setEffects(effects: ColorEffect[] | string | null) {

@@ -44,7 +44,7 @@ export function buildEffectsUI(viewer: SplootViewer, section: Section, el: El) {
     });
   };
 
-  const body = section('Effects', false, false);
+  const body = section('Effects', false, true);
   const preset = el('select', { title: 'Replace the effects with a ready-made stack' });
   preset.append(el('option', { value: '', textContent: 'Preset…' }));
   for (const name of Object.keys(effectPresets)) preset.append(el('option', { value: name, textContent: name }));
@@ -66,7 +66,7 @@ export function buildEffectsUI(viewer: SplootViewer, section: Section, el: El) {
     render();
   };
   const list = el('div', { className: 'effects' });
-  const empty = el('p', { className: 'tip', textContent: 'No effects. Add one to colour the whole picture, in both splat and sploot mode; they apply top first.' });
+  const empty = el('p', { className: 'tip', textContent: 'No effects. Add one to colour the whole painted picture (not the plain Gaussian splats); they apply top first.' });
   body.append(el('div', { className: 'inline effects-bar' }, add, preset), list, empty);
 
   function render() {

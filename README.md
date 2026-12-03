@@ -126,7 +126,7 @@ Presets (`brushPresets`): `mixed` (default: oil strokes; the faintest splats hid
 
 ## Effects
 
-Colour effects for the finished picture, in both splat and sploot mode, as an ordered stack like After Effects' Effect Controls: each effect works on the result of the ones above it, any effect can appear more than once, and `enabled: false` switches one off without losing its settings.
+Colour effects for the finished picture, in sploot mode only (splat mode shows the plain Gaussians as they are), as an ordered stack like After Effects' Effect Controls: each effect works on the result of the ones above it, any effect can appear more than once, and `enabled: false` switches one off without losing its settings.
 
 ```ts
 import { effect } from 'sploot';

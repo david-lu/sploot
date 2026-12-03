@@ -501,7 +501,8 @@ export class StrokeRenderer {
   render(frame: FrameParams) {
     const gl = this.gl;
     const k = Math.min(Math.max(frame.resolution ?? 1, 0.1), 1);
-    const grading = this.lutSize > 0;
+    // Effects are part of the painting: plain Gaussians (splat mode) show as they are.
+    const grading = this.lutSize > 0 && frame.brush.shape !== 'splat';
     // The scene is drawn offscreen, then presented through a final pass that
     // scales it up, grades it and cross-fades it with the previous frame.
     const target = (this.low = this.ensureTarget(this.low, Math.round(frame.width * k), Math.round(frame.height * k)));
