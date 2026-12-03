@@ -35,12 +35,18 @@ export interface SimplifyOptions {
   amount: number;
   /** Largest RGB distance (0-1.7) between splats that may merge. */
   colorTolerance: number;
+  /**
+   * For `smoothColor`: how far (RGB distance, 0-1.7) a neighbour's colour may
+   * be from a splat's own and still count toward its average. Default:
+   * `colorTolerance`.
+   */
+  smoothTolerance?: number;
   /** Keep elongated splats from merging across directions. */
   respectOrientation: boolean;
   /**
    * Even out colour without removing splats, 0 = off, 1 = widest: each
    * splat takes the average colour of the splats around it whose colour is
-   * within `colorTolerance` of its own (closer ones count more). The
+   * within `smoothTolerance` of its own (closer ones count more). The
    * neighbourhood grows like `amount`'s.
    */
   smoothColor: number;
@@ -322,6 +328,7 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
   // them. Brushes don't matter here: only colour changes.
   if (opts.smoothColor > 0) {
     const size = cellFor(opts.smoothColor);
+    const stol2 = ((opts.smoothTolerance ?? opts.colorTolerance) * 255) ** 2;
     sortCells(size);
     const lvl = new Uint8Array(n), qx = new Int32Array(n), qy = new Int32Array(n), qz = new Int32Array(n);
     for (let i = 0; i < n; i++) {
@@ -338,7 +345,7 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
     const cs = new Float64Array(cap * 7);
     const cellFirst = new Map<number, number>(), cellCount: number[] = [];
     let nc = 0;
-    const tight2 = tol2 / 4;
+    const tight2 = stol2 / 4;
     let start = 0;
     while (start < n) {
       let end = start + 1;
@@ -377,7 +384,7 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
         for (let k = f, e = f + cellCount[f]; k < e; k++) {
           const o = k * 7, cw = cs[o];
           const mr = cs[o + 4] / cw, mg = cs[o + 5] / cw, mb = cs[o + 6] / cw;
-          const cd = ((r - mr) ** 2 + (g - mg) ** 2 + (b - mb) ** 2) / tol2;
+          const cd = ((r - mr) ** 2 + (g - mg) ** 2 + (b - mb) ** 2) / stol2;
           if (cd >= 1) continue;
           const d2 = (x - cs[o + 1] / cw) ** 2 + (y - cs[o + 2] / cw) ** 2 + (z - cs[o + 3] / cw) ** 2;
           const w = cw * Math.exp(-d2 * inv2s2) * (1 - cd) * (1 - cd);
