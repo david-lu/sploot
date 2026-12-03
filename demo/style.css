@@ -458,3 +458,16 @@ summary.tip-head:hover { color: #6b6156; }
 #panel > header p.links a { color: var(--ink-2); text-decoration: none; border-bottom: 1px solid #0000002a; }
 #panel > header p.links a:hover { color: var(--accent); border-bottom-color: currentColor; }
 header p:has(+ p.links) { margin-bottom: 0; }
+
+/* Star on GitHub, at the foot of the scene panel */
+.star-button {
+  display: flex; align-items: stretch; margin: 8px 4px 2px; width: fit-content;
+  border: 1px solid #0000001f; border-radius: 8px; overflow: hidden;
+  font-size: 12px; font-weight: 600; color: var(--ink); text-decoration: none; background: #fff;
+}
+.star-button > span { display: flex; align-items: center; gap: 6px; padding: 4px 10px; }
+.star-button svg { color: #c9a227; }
+.star-count { border-left: 1px solid #0000001a; font-variant-numeric: tabular-nums; color: var(--ink-2); }
+.star-count[hidden] { display: none; }
+.star-button:hover { border-color: #00000033; }
+.star-button:hover .star-label { background: #f6f1e8; }

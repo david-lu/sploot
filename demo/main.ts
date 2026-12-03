@@ -33,6 +33,25 @@ const viewer = new SplootViewer({
 });
 (window as unknown as { viewer: SplootViewer }).viewer = viewer;
 
+// The repo's star count beside Star on GitHub (once a session: the API allows 60 calls an hour).
+(async () => {
+  const count = document.querySelector<HTMLElement>('#star .star-count');
+  if (!count) return;
+  let n: number | null = null;
+  try { n = JSON.parse(sessionStorage.getItem('sploot-stars') ?? 'null'); } catch { /* private mode */ }
+  if (typeof n !== 'number') {
+    try {
+      const res = await fetch('https://api.github.com/repos/david-lu/sploot');
+      n = res.ok ? (await res.json()).stargazers_count : null;
+      if (typeof n === 'number') sessionStorage.setItem('sploot-stars', String(n));
+    } catch { n = null; }
+  }
+  if (typeof n === 'number') {
+    count.textContent = n.toLocaleString();
+    count.hidden = false;
+  }
+})();
+
 function status(s: string) {
   statusEl.textContent = s;
 }
