@@ -14,6 +14,8 @@ export default defineConfig(({ mode }) => {
         fileName: () => 'sploot.js',
       },
       sourcemap: true,
+      // Dependencies stay imports, for the app's bundler to resolve.
+      rolldownOptions: { external: ['fzstd'] },
     },
   };
 });

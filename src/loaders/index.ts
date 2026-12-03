@@ -2,11 +2,25 @@ import type { SplatData } from '../types';
 import { parsePly } from './ply';
 import { parseSplat } from './splat';
 import { isSogUrl, loadSogUrl, type SogOptions } from './sog';
+import { parseSpz } from './spz';
 
-export { parsePly, parseSplat, loadSogUrl, isSogUrl, type SogOptions };
+export { parsePly, parseSplat, parseSpz, loadSogUrl, isSogUrl, type SogOptions };
 
-/** Pick a parser from the file's content (PLY magic) or name. */
+/** A gzipped file (an `.spz`) or named `.spz`. */
+const isSpz = (buffer: ArrayBuffer, name: string) => {
+  const head = new Uint8Array(buffer, 0, Math.min(4, buffer.byteLength));
+  const ngsp = head[0] === 0x4e && head[1] === 0x47 && head[2] === 0x53 && head[3] === 0x50;  // version 4, not gzipped
+  return (head[0] === 0x1f && head[1] === 0x8b) || ngsp || /\.spz(\?|#|$)/i.test(name);
+};
+
+/** Pick a parser from the file's content or name: `.ply`, `.splat` or `.spz`. */
+export async function parseSplatBuffer(buffer: ArrayBuffer, name = ''): Promise<SplatData> {
+  return isSpz(buffer, name) ? parseSpz(buffer) : parseSplatFile(buffer, name);
+}
+
+/** Pick a parser from the file's content (PLY magic) or name; `.ply` and `.splat` only (`.spz` needs `parseSplatBuffer`). */
 export function parseSplatFile(buffer: ArrayBuffer, name = ''): SplatData {
+  if (isSpz(buffer, name)) throw new Error('sploot: .spz files need parseSplatBuffer (it is async)');
   const head = new Uint8Array(buffer, 0, Math.min(4, buffer.byteLength));
   const isPly = head[0] === 0x70 && head[1] === 0x6c && head[2] === 0x79; // "ply"
   if (isPly || /\.ply$/i.test(name)) return parsePly(buffer);
@@ -14,7 +28,7 @@ export function parseSplatFile(buffer: ArrayBuffer, name = ''): SplatData {
 }
 
 /**
- * Fetch and parse a `.ply`, `.splat`, or a PlayCanvas SOG (`meta.json`, or a
+ * Fetch and parse a `.ply`, `.splat`, `.spz`, or a PlayCanvas SOG (`meta.json`, or a
  * streamed SOG's `lod-meta.json`, of which one level is loaded).
  */
 export async function loadSplatUrl(
@@ -27,7 +41,7 @@ export async function loadSplatUrl(
   const res = await fetch(url, { signal, mode: 'cors' });
   if (!res.ok) throw new Error(`sploot: ${res.status} loading ${url}`);
   const total = Number(res.headers.get('content-length')) || 0;
-  if (!res.body || !onProgress) return parseSplatFile(await res.arrayBuffer(), url);
+  if (!res.body || !onProgress) return parseSplatBuffer(await res.arrayBuffer(), url);
 
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -45,5 +59,5 @@ export async function loadSplatUrl(
     all.set(c, o);
     o += c.byteLength;
   }
-  return parseSplatFile(all.buffer, url);
+  return parseSplatBuffer(all.buffer, url);
 }

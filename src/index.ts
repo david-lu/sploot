@@ -30,7 +30,7 @@ export { DepthSorter } from './sorter';
 export { loadSky, parseHdr, defaultSky, type SkyImage, type SkyOptions } from './sky';
 export { packSplats, elongationRanks, type PackedSplats } from './pack';
 export { conditionGroups, ruleShares, COLOR_CHANNELS, MAX_RULES, MAX_RULE_GROUPS } from './rules';
-export { parsePly, parseSplat, parseSplatFile, loadSplatUrl, loadSogUrl, type SogOptions } from './loaders';
+export { parsePly, parseSplat, parseSpz, parseSplatFile, parseSplatBuffer, loadSplatUrl, loadSogUrl, type SogOptions } from './loaders';
 export { createDemoScene } from './procedural';
 export {
   simplifySplats,

@@ -2,7 +2,7 @@ import { cleanupSplats, type CleanupOptions, type CleanupStats } from './cleanup
 import { bakeEffectsLUT, effectPresets, isIdentity, type ColorEffect } from './grade';
 import { OrbitControls } from './controls';
 import { simplifySplats, type SimplifyOptions, type SimplifyStats } from './simplify';
-import { loadSplatUrl, parseSplatFile } from './loaders';
+import { loadSplatUrl, parseSplatBuffer } from './loaders';
 import type { Vec3 } from './math';
 import { packSplats } from './pack';
 import { MAX_RULES, ruleShares } from './rules';
@@ -327,12 +327,12 @@ export class SplootViewer {
     return this.simplifyStatsValue;
   }
 
-  /** Load a `.ply`, `.splat` or SOG (`meta.json` / `lod-meta.json` URL) from a URL, File/Blob or ArrayBuffer. */
+  /** Load a `.ply`, `.splat`, `.spz` or SOG (`meta.json` / `lod-meta.json` URL) from a URL, File/Blob or ArrayBuffer. */
   async load(src: string | Blob | ArrayBuffer, opts: LoadOptions = {}): Promise<SplatData> {
     let data: SplatData;
     if (typeof src === 'string') data = await loadSplatUrl(src, opts.onProgress, opts.signal, opts);
-    else if (src instanceof ArrayBuffer) data = parseSplatFile(src);
-    else data = parseSplatFile(await src.arrayBuffer(), (src as File).name ?? '');
+    else if (src instanceof ArrayBuffer) data = await parseSplatBuffer(src);
+    else data = await parseSplatBuffer(await src.arrayBuffer(), (src as File).name ?? '');
     await this.setSplats(data, { ...opts, cleanup: opts.cleanup ?? true });
     return data;
   }
