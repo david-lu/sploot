@@ -112,6 +112,19 @@ float visible(vec2 ndc, float z, out vec4 colour) {
   return 1.0 - min(m.a, 1.0) * inFront;
 }
 
+// How much of a point at depth z at this NDC position the Gaussian render
+// lets through: 1 minus the opacity clearly in front of it. Opacity within
+// a couple of spreads of z is the surface the point itself is part of, so a
+// splat on the visible surface counts as fully shown.
+float shown(vec2 ndc, float z) {
+  vec4 m = texture(uDepth, ndc * 0.5 + 0.5);
+  if (m.a < 0.01) return 1.0;
+  float mean = m.r / m.a;
+  float sd = sqrt(max(m.g / m.a - mean * mean, 0.0) + (0.003 * mean) * (0.003 * mean));
+  float inFront = 1.0 / (1.0 + exp(-1.7 * ((mean - 1.0 / z) / max(sd, 1e-9) - 2.0)));
+  return 1.0 - min(m.a, 1.0) * inFront;
+}
+
 // The Gaussian render's colour at an NDC point (normalised by its opacity).
 vec3 gaussColor(vec2 ndc) {
   vec4 g = texture(uGauss, ndc * 0.5 + 0.5);
@@ -271,13 +284,12 @@ void main() {
     // nearly empty, the splat keeps its own colour.
     vec4 g = (v0 + 0.25) * g0 + (v1 + 0.15) * g1 + (v2 + 0.15) * g2 + (v3 + 0.15) * g3 + (v4 + 0.15) * g4;
     col.rgb = mix(col.rgb, g.rgb / max(g.a, 1e-3), paint.z * smoothstep(0.0, 0.05, g.a));
-    // A splat the Gaussian render hides at all five samples is behind a
-    // surface: it gets no stroke. Otherwise it would show wherever the
-    // strokes in front leave a gap (or fade, past the size limits), e.g. the
-    // underground half of a sky shell seen through ground right in front of
-    // the camera. Faded in smoothly so strokes don't blink as the camera moves.
-    float seen = max(v0, max(max(v1, v2), max(v3, v4)) / 0.6);
-    alpha *= smoothstep(0.02, 0.12, seen);
+    // A stroke is as opaque as the Gaussian render shows its splat: its own
+    // opacity times what the surfaces in front of it let through, over its
+    // footprint. Otherwise a splat the render barely shows (a sky shell
+    // behind thin rock, say) would paint at full strength wherever the
+    // strokes in front leave a gap, or fade past the size limits.
+    alpha *= (2.0 * shown(c, z) + shown(c + e1, z) + shown(c - e1, z) + shown(c + e2, z) + shown(c - e2, z)) / 6.0;
     if (alpha < 1.0 / 255.0) { cull(); return; }
   }
 
