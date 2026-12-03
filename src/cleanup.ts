@@ -138,6 +138,10 @@ function classify(
       labels[i] = BG;
       nBg++;
       if (alpha(i) > 0.2 && sample.length < 30000 * 3 && i % 3 === 0) sample.push(colors[i * 4] / 255, colors[i * 4 + 1] / 255, colors[i * 4 + 2] / 255);
+    } else if (env > 0) {
+      // A scene that brings its own environment has its background already:
+      // the rest is all scene, however far it reaches (a long trail, say).
+      continue;
     } else if (labels[i] && dist[i] > coreRadius && alpha(i) > 0.2) {
       if (opts.background) { labels[i] = BG; nBg++; }
       if (sample.length < 30000 * 3 && (i % 3 === 0)) sample.push(colors[i * 4] / 255, colors[i * 4 + 1] / 255, colors[i * 4 + 2] / 255);
@@ -185,8 +189,13 @@ function classify(
   const cellOf = new Int32Array(count).fill(-1);
   const cellList: Float64Array[] = [];
   const cellKeys: number[] = [];
+  // (Splats past the grid's reach, which only a scene with its own
+  // environment keeps in front, are left out of it.)
+  const reach = (G >> 1) * cell * 0.95;
+  const inGrid = (i: number) => Math.abs(positions[i * 3] - center[0]) < reach &&
+    Math.abs(positions[i * 3 + 1] - center[1]) < reach && Math.abs(positions[i * 3 + 2] - center[2]) < reach;
   for (let i = 0; i < count; i++) {
-    if (labels[i] !== FG) continue;
+    if (labels[i] !== FG || !inGrid(i)) continue;
     const key = keyOf(positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]);
     let c = cells.get(key);
     if (!c) {
@@ -255,7 +264,7 @@ function classify(
       }
     }
     for (let i = 0; i < count; i++) {
-      if (labels[i] !== FG || keptCell[cellOf[i]]) continue;
+      if (labels[i] !== FG || cellOf[i] < 0 || keptCell[cellOf[i]]) continue;
       labels[i] = opts.floaters === 'remove' ? 0 : BG;
       nFloat++;
       if (!labels[i]) removed++;
@@ -264,7 +273,7 @@ function classify(
 
   const bleedOn = opts.bleed > 0 && ns >= K;
   for (let i = 0; i < count; i++) {
-    if (labels[i] !== FG) continue;
+    if (labels[i] !== FG || cellOf[i] < 0) continue;
     const a = alpha(i);
     if (a >= SOLID) continue;
     if (!bleedOn) continue;

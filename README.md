@@ -18,7 +18,7 @@ npm install
 npm run dev
 ```
 
-The demo opens on the public train-yard capture (33 MB, ≈1M splats); the scene panel at the top left opens a list with three scenes from SuperSplat (a ginkgo grove, Vals in Switzerland, and the Calico Tanks trail in Red Rock Canyon, all streamed), each with a thumbnail of how it last looked, and a place to open your own file or URL. You can also drag a file onto the page, or pass `?url=` to load a real capture:
+The demo opens on the public train-yard capture (33 MB, ≈1M splats); the scene panel at the top left opens a list with two scenes from SuperSplat (a ginkgo grove and the Calico Tanks trail in Red Rock Canyon, both streamed), each with a thumbnail of how it last looked, and a place to open your own file or URL. You can also drag a file onto the page, or pass `?url=` to load a real capture:
 
 ```
 http://localhost:5173/?url=https://example.com/scene.ply
@@ -33,7 +33,7 @@ http://localhost:5173/?preset=impressionist&url=https://huggingface.co/cakewalk/
 
 Set the shape to `splat` to see the scene as plain Gaussians for comparison.
 
-Scenes from the reference 3DGS trainer are Y-down (COLMAP). `?url=` assumes Y-down; add `&up=y` for Y-up scenes, or use the checkbox in the panel. `?preset=ink` picks a starting preset. The **Gaussian splat / Gaussian sploot** switch at the top of the panel (or the `S` key, or `?mode=splat`) flips between the plain Gaussians and the brush strokes. For streamed scenes (ginkgo, Vals, Calico Tanks), the **Detail** chips pick the level of detail: each level has half the splats of the one above, and the default is the finest with at most 1.5M (`?lod=0` is the finest).
+Scenes from the reference 3DGS trainer are Y-down (COLMAP). `?url=` assumes Y-down; add `&up=y` for Y-up scenes, or use the checkbox in the panel. `?preset=ink` picks a starting preset. The **Gaussian splat / Gaussian sploot** switch at the top of the panel (or the `S` key, or `?mode=splat`) flips between the plain Gaussians and the brush strokes. For streamed scenes (ginkgo, Calico Tanks), the **Detail** chips pick the level of detail: each level has half the splats of the one above, and the default is the finest with at most 1.5M (`?lod=0` is the finest).
 
 The **Background** section chooses what's behind the strokes: a paper **Colour**, or a **Sky (HDRI)**, an equirectangular panorama. For a sky, pick one of four CC0 skies from [Poly Haven](https://polyhaven.com/hdris) (`?sky=kloofendal`, `qwantani`, `venice` or `kiara`), or **Import…** your own Radiance `.hdr` or JPEG / PNG / WebP panorama (dropping one on the picture works too); **Exposure** (in stops) and **Rotation** adjust it. Grain and **Fill gaps** work over either. Calico Tanks comes with a sky of its own, made of splats; untick **Scene's own sky** to see the colour or sky in its place.
 
@@ -95,7 +95,7 @@ await viewer.showEnvironment(false);     // hide the scene's own sky (see below)
 
 The panorama's centre faces the camera at yaw 0 and its top is the viewer's `up`. A `.hdr` is exposed and tone mapped (ACES); an ordinary image is shown as it is. Panoramas wider than 4096 px are shrunk as they load. The grain and vignette still go over the sky, and gap filling treats it like paper.
 
-Some streamed SuperSplat scenes (here Calico Tanks) ship their sky and far surroundings as a separate set of splats, named by `environment` in `lod-meta.json`. As in PlayCanvas, it is loaded with every level of detail and placed with the scene; its splats go at the end of the `SplatData` (`data.environment` says how many), cleanup always draws them in the back layer, and the camera's far plane reaches past them. Pass `environment: false` to `load()` to skip it.
+Some streamed SuperSplat scenes (here Calico Tanks) ship their sky and far surroundings as a separate set of splats, named by `environment` in `lod-meta.json`. As in PlayCanvas, it is loaded with every level of detail and placed with the scene; its splats go at the end of the `SplatData` (`data.environment` says how many), cleanup draws them in the back layer and, since that is the scene's background, doesn't split any of the rest off as background by distance (which would take most of a long trail), and the camera's far plane reaches past them. Pass `environment: false` to `load()` to skip it.
 
 ### Brush settings
 

@@ -102,10 +102,13 @@ float visible(vec2 ndc, float z, out vec4 colour) {
   colour = texture(uGauss, uv);
   vec4 m = texture(uDepth, uv);
   if (m.a < 0.01) return 1.0;
+  // Mean and spread of the pixel's inverse depth (see occludeFrag).
   float mean = m.r / m.a;
   // Floor on the spread: a surface is never thinner than a sliver of depth.
   float sd = sqrt(max(m.g / m.a - mean * mean, 0.0) + (0.003 * mean) * (0.003 * mean));
-  float inFront = 1.0 / (1.0 + exp(-1.7 * (z - mean) / sd));  // normal CDF, approx.
+  // How much of the pixel's opacity is in front of z (normal CDF, approx.;
+  // nearer is larger in inverse depth).
+  float inFront = 1.0 / (1.0 + exp(-1.7 * (mean - 1.0 / z) / max(sd, 1e-9)));
   return 1.0 - min(m.a, 1.0) * inFront;
 }
 
@@ -268,6 +271,13 @@ void main() {
     // nearly empty, the splat keeps its own colour.
     vec4 g = (v0 + 0.25) * g0 + (v1 + 0.15) * g1 + (v2 + 0.15) * g2 + (v3 + 0.15) * g3 + (v4 + 0.15) * g4;
     col.rgb = mix(col.rgb, g.rgb / max(g.a, 1e-3), paint.z * smoothstep(0.0, 0.05, g.a));
+    // A splat the Gaussian render hides at all five samples is behind a
+    // surface: it gets no stroke. Otherwise it would show wherever the
+    // strokes in front leave a gap (or fade, past the size limits), e.g. the
+    // underground half of a sky shell seen through ground right in front of
+    // the camera. Faded in smoothly so strokes don't blink as the camera moves.
+    float seen = max(v0, max(max(v1, v2), max(v3, v4)) / 0.6);
+    alpha *= smoothstep(0.02, 0.12, seen);
     if (alpha < 1.0 / 255.0) { cull(); return; }
   }
 
@@ -915,10 +925,10 @@ void main() {
 /**
  * Occluder pass, before pass 1: the plain Gaussian render at low resolution,
  * back to front. Besides the colour, it accumulates where along each pixel's
- * ray the opacity sits: premultiplied (w·z, w·z², 0, w), where w is each
- * splat's visible share (opacity × what's left in front of it). That gives
- * the pixel's total opacity and the mean and spread of the depth it comes
- * from. Pass 1 uses both to deal with splats the Gaussian render hides,
+ * ray the opacity sits: premultiplied (w·u, w·u², 0, w), where u = 1/depth
+ * and w is each splat's visible share (opacity × what's left in front of
+ * it). That gives the pixel's total opacity and the mean and spread of the
+ * (inverse) depth it comes from. Pass 1 uses both to deal with splats the Gaussian render hides,
  * whose strokes, being bigger, would poke out past the surface in front.
  * Back-layer splats (sky, background) hide nothing and are left out of the
  * depth.
@@ -993,10 +1003,13 @@ void main() {
   major = dot(major, major) < 1e-12 ? (a >= d ? vec2(1.0, 0.0) : vec2(0.0, 1.0)) : normalize(major);
 
   alpha *= blurKeep;
-  // Splats far bigger than the biggest stroke fade out in pass 1 (haze and
-  // floaters in front of the camera); they hide nothing either.
+  // Splats far bigger than the biggest stroke fade out in pass 1. Faint ones
+  // (haze and floaters in front of the camera) hide nothing here either, so
+  // the scene behind them still paints. Solid ones (ground or a bush the
+  // camera is right up against) still hide what's behind them: else that
+  // would paint through the gap their faded strokes leave.
   float over = max(4.0 * sqrt(l2) * uThickness / uMaxWidth, 4.0 * sqrt(l1) * uLength / uMaxLength);
-  if (over > 1.0) alpha /= over * over;
+  if (over > 1.0) alpha /= mix(over * over, 1.0, smoothstep(0.35, 0.75, float(t0.w >> 24) / 255.0));
   if (alpha < 1.0 / 255.0) return;
 
   vec2 k = 2.0 / uViewport;
@@ -1023,7 +1036,11 @@ void main() {
   float w = vAlpha * exp(-0.5 * dot(vUV, vUV));
   if (w < 1.0 / 255.0) discard;
   // The back layer (sky, background) hides nothing, but is part of the picture.
-  oDepth = vBack == 1 ? vec4(0.0) : vec4(w * vZ, w * vZ * vZ, 0.0, w);
+  // Moments of inverse depth: what's far away sits near 0, so a sliver of
+  // distant sky behind a near surface barely moves them (in plain depth it
+  // dragged the mean far back and let splats behind the surface through).
+  float u = 1.0 / vZ;
+  oDepth = vBack == 1 ? vec4(0.0) : vec4(w * u, w * u * u, 0.0, w);
   oColor = vec4(w * vColor, w);
 }
 `;

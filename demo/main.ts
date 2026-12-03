@@ -42,21 +42,10 @@ const scenes: SceneInfo[] = [
   // "[SeoulForest] Ginkgo Tree" by Hyungbok Lee, on SuperSplat (superspl.at/scene/3c4333c9).
   // Streamed SOG, in 4 levels of detail (0.6M-5M splats); 1.25M by default.
   { id: 'ginkgo', title: 'Ginkgo tree', credit: 'Hyungbok Lee · SuperSplat', url: 'https://d28zzqy0iyovbz.cloudfront.net/3c4333c9/v1/lod-meta.json' },
-  // "Vals 4/5, Graubünden, Switzerland" on SuperSplat (superspl.at/scene/99235139).
-  // Streamed SOG, in 5 levels of detail (0.75M-12M splats); 1.5M by default. The camera is
-  // where SuperSplat's own viewer starts (its camera animation's first key;
-  // SuperSplat shows the data turned 180° about z, so x and y flip here).
-  {
-    id: 'vals',
-    title: 'Vals, Switzerland',
-    credit: 'SuperSplat',
-    url: 'https://d28zzqy0iyovbz.cloudfront.net/99235139/v1/lod-meta.json',
-    camera: { target: [-6.131, -3.756, -14.344], distance: 9, yaw: 1.1792, pitch: -0.0498 },
-    fov: 75,
-  },
   // "Calico Tanks Trail, Red Rock Canyon, Las Vegas NV" on SuperSplat (superspl.at/scene/19312f07),
   // captured with an XGRIDS PortalCam. Streamed SOG, in 7 levels of detail (0.3M-19M splats);
-  // 1.2M by default. The camera is SuperSplat's starting view (x and y flipped, as above).
+  // 1.2M by default. The camera is where SuperSplat's own viewer starts (SuperSplat shows
+  // the data turned 180° about z, so x and y flip here).
   {
     id: 'calico',
     title: 'Calico Tanks, Red Rock Canyon',
