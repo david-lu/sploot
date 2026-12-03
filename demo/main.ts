@@ -395,6 +395,9 @@ function section(title: string, openByDefault: boolean, brush: boolean) {
 
 function build() {
   const style = section('Brush', true, true);
+  // Fill gaps is part of the brush (and so of presets), in its own section
+  // right after it, so it isn't lost under the rules.
+  const fillSection = section('Fill gaps', true, true);
   const savePreset = el('button', { type: 'button', className: 'small-button', textContent: 'Save', title: 'Save the brush as it is now as one of your presets (kept in this browser)' });
   const deletePreset = el('button', { type: 'button', className: 'small-button', textContent: 'Delete', title: 'Delete this preset of yours' });
   // The menu: the built-in presets, then yours.
@@ -501,8 +504,7 @@ function build() {
   paper.append(
     el('div', { className: 'row wide', title: 'Paper texture and vignette, over the colour or the sky' }, el('label', { textContent: 'Grain' }), grain.el),
   );
-  // Fill gaps is part of the brush (and so of presets): it goes with them.
-  style.append(el('div', { className: 'sub-head', textContent: 'Fill gaps' }), fillGroup);
+  fillSection.append(fillGroup);
   section('Rendering', false, false).append(
     el('label', { className: 'check', title: 'On high-DPI screens, render at 1× while the camera moves and sharpen when it stops. Faster on big scenes.' },
       motion, 'Lower resolution while moving'),
