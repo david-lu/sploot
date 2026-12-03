@@ -611,7 +611,7 @@ export class StrokeRenderer {
     const occlude = (!!f.occlusion || sample > 0) && this.canOcclude && this.drawCount > 0 && f.brush.shape !== 'splat';
     const gapPx = Math.min((f.fill?.gaps ?? 0) * f.pxScale, 512);
     // Gap filling underpaints holes from the Gaussian render (see gapCompositeFrag).
-    const backfill = this.canOcclude && this.drawCount > 0 && gapPx >= 2 && f.brush.shape !== 'splat';
+    const backfill = !!f.fill?.backfill && this.canOcclude && this.drawCount > 0 && gapPx >= 2 && f.brush.shape !== 'splat';
     if (occlude || backfill) this.drawOccluders(f);
     if (this.drawCount) this.projectStrokes(f, occlude);
 

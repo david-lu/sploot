@@ -334,9 +334,16 @@ export interface FillOptions {
   softness: number;
   /** Break the fill up with a grainy, scumbled texture, 0-1 (default 0: flat). */
   texture: number;
+  /**
+   * Underpaint the bare paper that isn't a gap with the plain Gaussian render,
+   * wherever that is covered (default false). It fills holes too big for
+   * `gaps` where a scan is thin, but the Gaussians' soft edges reach past the
+   * strokes, so it also leaves a solid rim round the outline of a subject.
+   */
+  backfill: boolean;
 }
 
-export const defaultFill: FillOptions = { gaps: 0, opacity: 1, spread: 1, softness: 0, texture: 0 };
+export const defaultFill: FillOptions = { gaps: 0, opacity: 1, spread: 1, softness: 0, texture: 0, backfill: false };
 
 const single = { rules: [] };
 

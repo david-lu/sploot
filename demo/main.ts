@@ -688,7 +688,7 @@ function build() {
   // around it. Off by default and apart from presets; turned on, gaps up to
   // this many px are filled.
   const FILL_PX = 24;
-  type FillKey = keyof FillOptions;
+  type FillKey = Exclude<keyof FillOptions, 'backfill'>;
   const fillRows: HTMLElement[] = [];
   const fillInputs = new Map<FillKey, ScrubNumber>();
   const fillSlider = (key: FillKey, label: string, min: number, max: number, step: number, title: string) => {
@@ -717,13 +717,19 @@ function build() {
     fillRows.forEach((r) => r.classList.toggle('inactive', !(px > 0)));
   };
   fillOn.onchange = () => { viewer.setFill({ gaps: fillOn.checked ? fillPx : 0 }); fillState(); };
+  // Underpaint: the plain Gaussian render under the bare paper that isn't a gap.
+  const backfillBox = el('input', { type: 'checkbox', checked: viewer.fill.backfill });
+  backfillBox.onchange = () => viewer.setFill({ backfill: backfillBox.checked });
+  const backfillRow = el('label', { className: 'check', title: 'Paint the plain Gaussian render under bare paper too big to be a gap, where the scan is thin. It also leaves a solid rim round a subject\'s outline, from the Gaussians\' soft edges' }, backfillBox, 'Underpaint from Gaussians');
+  fillRows.push(backfillRow);
   const fillGroup = el('div', { className: 'fill-group' },
     el('label', { className: 'check', title: 'Fill bare paper between strokes with the colours around it. Sploot mode only; presets don\'t change it.' }, fillOn, 'Fill gaps'),
     fillSlider('gaps', 'Max gap px', 1, 160, 1, 'Gaps up to this many px across are filled with the average of the colours around them; larger empty areas stay paper'),
     fillSlider('opacity', 'Opacity', 0, 1, 0.01, 'How much the fill covers: below 1 the paper shows through, like a thin wash'),
     fillSlider('spread', 'Colour spread', 0.25, 3, 0.05, 'How far around a gap its colours are averaged, × the gap size: less keeps more local colour, more blends smoother'),
     fillSlider('softness', 'Soft edge', 0, 1, 0.01, 'Feather where the fill meets bare paper'),
-    fillSlider('texture', 'Texture', 0, 1, 0.01, 'Break the fill up with a grainy, scumbled texture'));
+    fillSlider('texture', 'Texture', 0, 1, 0.01, 'Break the fill up with a grainy, scumbled texture'),
+    backfillRow);
   fillState();
   buildBackgroundUI(paper, el('div', { className: 'row wide' }, el('label', { textContent: 'Colour' }), bg));
   paper.append(
