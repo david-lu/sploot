@@ -485,18 +485,21 @@ function section(title: string, openByDefault: boolean, brush: boolean) {
 }
 
 function build() {
+  // Presets first, on their own: a preset is the brush sections below plus the effects.
+  const presetSection = section('Preset', true, false);
   const style = section('Brush', true, true);
   // Fill gaps is part of the brush (and so of presets), in its own section
   // right after it, so it isn't lost under the rules.
   const fillSection = section('Fill gaps', true, true);
   const animSection = section('Animate', true, true);
-  const savePreset = el('button', { type: 'button', className: 'small-button', textContent: 'Save', title: 'Save the brush as it is now as one of your presets (kept in this browser)' });
+  const savePreset = el('button', { type: 'button', className: 'small-button', textContent: 'Save', title: 'Save the brush and effects as they are now into this preset of yours. Built-in presets stay as they are: make a new one from the menu instead' });
   const deletePreset = el('button', { type: 'button', className: 'small-button', textContent: 'Delete', title: 'Delete this preset of yours' });
   // The menu: the built-in presets, then yours.
   const fillPresets = (value: string) => {
     presets.set(value);
-    deletePreset.disabled = !value.startsWith(USER);
+    savePreset.disabled = deletePreset.disabled = !value.startsWith(USER);
   };
+  const keep = (name: string) => saveUserPreset(name, { ...viewer.brush, effects: viewer.effects });
   presets = presetPicker((value) => {
     const b = resolvePreset(value);
     if (!b) return fillPresets('');
@@ -504,14 +507,18 @@ function build() {
     fillPresets(value);
     sync();
     syncEffects(true);
-  });
-  savePreset.onclick = () => {
-    const current = presets.value.startsWith(USER) ? presets.value.slice(USER.length) : '';
-    const name = prompt('Save this brush as a preset named:', current)?.trim();
-    if (!name) return;
-    if (name !== current && name in userPresets() && !confirm(`Replace your preset "${name}"?`)) return;
-    if (!saveUserPreset(name, { ...viewer.brush, effects: viewer.effects })) return void alert('Couldn\'t save: this browser isn\'t keeping data for the page.');
+  }, (name) => {
+    if (name in userPresets()) return `You already have a preset named “${name}”`;
+    if (!keep(name)) return 'Couldn\'t save: this browser isn\'t keeping data for the page';
     fillPresets(USER + name);
+    return null;
+  });
+  // Save: into the preset of yours that's picked, as it is now.
+  savePreset.onclick = () => {
+    if (!presets.value.startsWith(USER)) return;
+    if (!keep(presets.value.slice(USER.length))) return void alert('Couldn\'t save: this browser isn\'t keeping data for the page.');
+    savePreset.textContent = 'Saved';
+    setTimeout(() => (savePreset.textContent = 'Save'), 1200);
   };
   deletePreset.onclick = () => {
     const v = presets.value;
@@ -527,8 +534,8 @@ function build() {
     const sizes = sizesInput.value.split(/[\s,]+/).map(Number).filter((n) => n > 0).slice(0, 8);
     viewer.setBrush({ brushSizes: sizes });
   };
+  presetSection.append(el('div', { className: 'preset-line' }, presets.el, savePreset, deletePreset));
   style.append(
-    el('div', { className: 'preset-line' }, presets.el, savePreset, deletePreset),
     rules.el,
     el('div', { className: 'row wide' }, el('label', { textContent: 'Brush set px', title: 'Snap every stroke to one of these widths' }), sizesInput),
   );

@@ -27,7 +27,11 @@ interface Item { value: string; label: string; note: string; group: 'Built-in' |
  * can search (by name or description) and pick from with the mouse or the
  * arrow keys and Enter.
  */
-export function presetPicker(onPick: (value: string) => void) {
+/**
+ * The preset menu. `onNew` makes a preset of yours from the brush as it is
+ * now, under a name typed in the menu; it returns why it couldn't, or null.
+ */
+export function presetPicker(onPick: (value: string) => void, onNew: (name: string) => string | null) {
   let value = '';
   const name = el('span', { className: 'preset-name' });
   const note = el('span', { className: 'preset-note' });
@@ -36,7 +40,44 @@ export function presetPicker(onPick: (value: string) => void) {
   const search = el('input', { type: 'search', className: 'preset-search', placeholder: 'Search presets…', ariaLabel: 'Search presets' });
   const list = el('div', { className: 'preset-list', role: 'listbox' });
   const empty = el('div', { className: 'preset-empty', textContent: 'No preset matches' });
-  const pop = el('div', { className: 'preset-pop', hidden: true }, search, list, empty);
+  // New preset: a row at the bottom that turns into a name field.
+  const newButton = el('button', { type: 'button', className: 'preset-new', textContent: '+ New preset…', title: 'Keep the brush and effects as they are now as a new preset of yours (in this browser)' });
+  const newName = el('input', { type: 'text', className: 'preset-search', placeholder: 'Name of the new preset', ariaLabel: 'Name of the new preset', maxLength: 60 });
+  const newError = el('div', { className: 'preset-error', hidden: true });
+  const newForm = el('form', { className: 'preset-new-form', hidden: true }, newName,
+    el('button', { type: 'submit', className: 'small-button', textContent: 'Create' }));
+  const showNew = (on: boolean) => {
+    newButton.hidden = on;
+    newForm.hidden = !on;
+    newError.hidden = true;
+    if (on) {
+      newName.value = '';
+      newName.focus();
+    }
+  };
+  newButton.onclick = () => showNew(true);
+  newForm.onsubmit = (e) => {
+    e.preventDefault();
+    const n = newName.value.trim();
+    if (!n) return newName.focus();
+    const err = onNew(n);
+    if (err) {
+      newError.textContent = err;
+      newError.hidden = false;
+      newName.focus();
+      return;
+    }
+    open(false);
+    button.focus();
+  };
+  newName.onkeydown = (e) => {
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      showNew(false);
+      search.focus();
+    }
+  };
+  const pop = el('div', { className: 'preset-pop', hidden: true }, search, list, empty, el('div', { className: 'preset-foot' }, newButton, newForm, newError));
   const root = el('div', { className: 'preset-picker' }, button, pop);
 
   const items = (): Item[] => [
@@ -81,6 +122,7 @@ export function presetPicker(onPick: (value: string) => void) {
     root.classList.toggle('open', on);
     if (on) {
       search.value = '';
+      showNew(false);
       render();
       search.focus();
     }
