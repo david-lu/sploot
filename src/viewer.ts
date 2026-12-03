@@ -202,7 +202,6 @@ export class SplootViewer {
     if (on === this.envShown) return;
     this.envShown = on;
     if (!this.environmentCount) return;
-    this.cleaned = null;
     await this.rebuild(++this.setId);
   }
 
@@ -263,9 +262,11 @@ export class SplootViewer {
 
   /** raw → cleanup (cached) → simplify → GPU. Stale results (an older id) are dropped. */
   private async rebuild(id: number) {
-    let raw = this.raw;
+    const raw = this.raw;
     if (!raw) return;
-    if (!this.envShown && raw.environment) raw = withoutEnvironment(raw);
+    // Cleanup always sees the environment, shown or not: it's what tells it
+    // the scene brings its own background (else it would split a long trail
+    // off as background by distance), and its colours are the sky's.
     if (!this.cleaned) {
       const c = this.cleanupOpt;
       if (c === false) {
@@ -279,6 +280,11 @@ export class SplootViewer {
       }
     }
     let { data, back } = this.cleaned;
+    if (!this.envShown && data.environment) {
+      data = withoutEnvironment(data);
+      back = back && back.subarray(0, data.count);
+      if (back && !back.some((b) => b === 1)) back = null;
+    }
     const so = typeof this.simplifyOpt === 'number' ? { amount: this.simplifyOpt } : this.simplifyOpt;
     if ((so.amount ?? 0) > 0) {
       const res = await simplifySplats(data, back, so);

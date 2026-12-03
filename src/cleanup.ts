@@ -324,6 +324,13 @@ function compact(data: SplatData, labels: Uint8Array): { data: SplatData; backLa
     colors: new Uint8Array(n * 4),
   };
   const backLayer = new Uint8Array(n);
+  // The environment stays at the end; count what's kept of it.
+  const env = data.environment ?? 0;
+  if (env > 0) {
+    let kept = 0;
+    for (let i = data.count - env; i < data.count; i++) if (labels[i]) kept++;
+    out.environment = kept;
+  }
   let j = 0;
   for (let i = 0; i < data.count; i++) {
     if (!labels[i]) continue;

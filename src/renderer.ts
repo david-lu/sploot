@@ -486,10 +486,13 @@ export class StrokeRenderer {
     gl.uniform2f(pu.uViewport, f.width, f.height);
     const sky = f.sky && this.skyTex ? f.sky : null;
     gl.uniform1i(pu.uSkyMode, sky ? this.skyMode : 0);
+    // uSky is bound even with no sky: left on whatever unit 0 last held (the
+    // splats' integer texture), the draw is invalid and the paper isn't drawn
+    // at all, so old frames show through wherever no stroke lands.
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, sky ? this.skyTex : null);
+    gl.uniform1i(pu.uSky, 0);
     if (sky) {
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, this.skyTex);
-      gl.uniform1i(pu.uSky, 0);
       gl.uniformMatrix3fv(pu.uSkyRay, false, sky.ray);
       gl.uniform1f(pu.uSkyExposure, sky.exposure);
       gl.uniform1f(pu.uSkyTurn, sky.turn);
