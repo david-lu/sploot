@@ -590,6 +590,43 @@ export class SplootViewer {
   }
 
   /**
+   * How far away the scene in the middle of the view is: the near end (10th
+   * percentile) of the depths of the splats within 20° of where the camera
+   * looks. Null with no splats there.
+   */
+  sceneDepth(): number | null {
+    const d = this.data;
+    if (!d?.count) return null;
+    const c = this.controls, e = c.eye(), t = c.target, n = c.distance;
+    const f = [(t[0] - e[0]) / n, (t[1] - e[1]) / n, (t[2] - e[2]) / n];
+    const tan2 = Math.tan((20 * Math.PI) / 180) ** 2;
+    const p = d.positions, depths: number[] = [];
+    // A sample of about 200k is plenty, and takes a few ms.
+    const step = Math.max(1, Math.floor(d.count / 200_000));
+    for (let i = 0; i < d.count; i += step) {
+      const x = p[i * 3] - e[0], y = p[i * 3 + 1] - e[1], z = p[i * 3 + 2] - e[2];
+      const depth = x * f[0] + y * f[1] + z * f[2];
+      if (depth > 0 && x * x + y * y + z * z - depth * depth < depth * depth * tan2) depths.push(depth);
+    }
+    if (depths.length < 20) return null;
+    depths.sort((a, b) => a - b);
+    return depths[Math.floor(0.1 * (depths.length - 1))];
+  }
+
+  /**
+   * A move speed (`controls.speed`) for the scene from the current view.
+   * Moves are measured in the distance to the target, so a target just in
+   * front of the camera, far short of the scene (as some SuperSplat start
+   * views have), makes them crawl: this is half the scene's depth (see
+   * `sceneDepth`) over that distance, at least 1 and at most 100.
+   */
+  suggestedSpeed(): number {
+    const depth = this.sceneDepth();
+    if (!depth) return 1;
+    return Math.min(Math.max((0.5 * depth) / this.controls.distance, 1), 100);
+  }
+
+  /**
    * Render the current view at full resolution and return it as an image
    * data URL (`type` as for `canvas.toDataURL`), once the splats are sorted
    * and the brush scans have loaded.

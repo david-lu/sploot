@@ -206,6 +206,8 @@ async function load(
     sceneName = name ?? 'sploot';
     if (camera) viewer.controls.set({ ...camera, roll: 0 });
     else viewer.controls.set({ roll: 0 });
+    // Move speed to suit the scene, from its start view (not for another level of detail).
+    if (more.fit !== false) viewer.controls.speed = viewer.suggestedSpeed();
     // A view from a link (?cam=), for the first scene only.
     if (camParam && applyViewParam(viewer, camParam)) camParam = null;
     loading.hide();

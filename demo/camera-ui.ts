@@ -70,7 +70,7 @@ export function buildCameraUI(viewer: SplootViewer, body: HTMLElement, el: El, r
   const fmtSpeed = (x: number) => `${x < 1 ? +x.toFixed(2) : x < 10 ? +x.toFixed(1) : Math.round(x)}×`;
   const move = slider('Move speed', Math.log(0.1), Math.log(100), 0.005, 0, () => Math.log(c.speed), (v) => (c.speed = Math.exp(v)),
     { format: (v) => fmtSpeed(Math.exp(v)), parse: (t) => { const x = plainParse(t.replace(/×|x/gi, '')); return x && x > 0 ? Math.log(x) : undefined; } },
-    'How fast keys, scroll and right-drag move you (1× is normal). Scenes differ in scale, so a large one may need much more');
+    'How fast keys, scroll and right-drag move you. Each scene starts at a speed set from how far away it is from the start view');
 
   // --- Lens: focal length as a full-frame equivalent, kept as a log-scale slider.
   const lens = slider('Focal length', Math.log(10), Math.log(300), 0.005, Math.log(fovToMm((50 * Math.PI) / 180)),
@@ -142,7 +142,7 @@ export function buildCameraUI(viewer: SplootViewer, body: HTMLElement, el: El, r
   const follow = () => {
     requestAnimationFrame(follow);
     if (!body.isConnected || !(body.parentElement as HTMLDetailsElement | null)?.open) return;
-    const key = viewParam(viewer);
+    const key = `${viewParam(viewer)},${c.speed}`;
     if (key === last) return;
     last = key;
     for (const f of fields) {
@@ -151,6 +151,7 @@ export function buildCameraUI(viewer: SplootViewer, body: HTMLElement, el: El, r
     }
     lens.refresh();
     roll.refresh();
+    move.refresh();
     fovOut.textContent = `${Math.round(c.fov * DEG)}° high`;
     const mm = Math.round(fovToMm(c.fov));
     for (const b of lensChips.children) b.setAttribute('aria-checked', String(Number(b.textContent) === mm));
