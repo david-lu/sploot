@@ -289,19 +289,6 @@ export interface BrushSettings {
   /** The default brush's own settings: shape, jitter and colour of its strokes (rules have their own). */
   tip?: BrushTip;
   /**
-   * Fill gaps between strokes up to this many CSS px across with the colours
-   * around them (0 = off, the default; 24 is a good start). Larger empty areas stay paper.
-   */
-  fillGaps?: number;
-  /** How much the gap fill covers, 0-1 (default 1); below 1 the paper shows through, like a thin wash. */
-  fillOpacity?: number;
-  /** How far around a gap its colours are averaged, × the gap size, 0.25-3 (default 1): less keeps more local colour, more blends smoother. */
-  fillSpread?: number;
-  /** Feather where the fill meets bare paper, 0-1 of the gap size (default 0: a clean edge). */
-  fillSoftness?: number;
-  /** Break the fill up with a grainy, scumbled texture, 0-1 (default 0: flat). */
-  fillTexture?: number;
-  /**
    * Colour effects that come with these settings, a preset's look (see
    * `SplootViewer.setEffects`). `setBrush` applies them to the viewer
    * instead of keeping them in the brush; switching to a preset that has
@@ -329,12 +316,27 @@ export const defaultBrush: BrushSettings = {
   minAspect: 2.5,
   maxLength: 400,
   pencilWidth: 1.3,
-  fillGaps: 0,
-  fillOpacity: 1,
-  fillSpread: 1,
-  fillSoftness: 0,
-  fillTexture: 0,
 };
+
+/**
+ * Filling the bare paper the strokes leave in small gaps with the colours
+ * around them (see `SplootViewer.setFill`). Kept apart from the brush:
+ * presets don't change it. Sploot mode only.
+ */
+export interface FillOptions {
+  /** Fill gaps up to this many CSS px across (0 = off, the default; 24 is a good start). Larger empty areas stay paper. */
+  gaps: number;
+  /** How much the fill covers, 0-1 (default 1); below 1 the paper shows through, like a thin wash. */
+  opacity: number;
+  /** How far around a gap its colours are averaged, × the gap size, 0.25-3 (default 1): less keeps more local colour, more blends smoother. */
+  spread: number;
+  /** Feather where the fill meets bare paper, 0-1 of the gap size (default 0: a clean edge). */
+  softness: number;
+  /** Break the fill up with a grainy, scumbled texture, 0-1 (default 0: flat). */
+  texture: number;
+}
+
+export const defaultFill: FillOptions = { gaps: 0, opacity: 1, spread: 1, softness: 0, texture: 0 };
 
 const single = { rules: [] };
 
@@ -354,17 +356,14 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
   /**
    * Impressionist: splatter strokes, one brush throughout, with charcoal
    * grain, bristles and relief, strong opacity and half the colour from the
-   * splats' own; fewer tiny splats thinned out, and a lighter, wider gap
-   * fill. Its look: saturation up 0.3 and lightness up 0.12.
+   * splats' own; fewer tiny splats thinned out. Its look: saturation up 0.3
+   * and lightness up 0.12.
    */
   impressionist: {
     ...single,
     shape: 'splatter',
     effects: [effect('hueSaturation', { ranges: { master: { hue: 0, saturation: 0.3, lightness: 0.12 } } })],
     thinning: 0.25,
-    fillGaps: 11,
-    fillOpacity: 0.76,
-    fillSpread: 1.55,
     tip: {
       width: 0.85, length: 1.05, bend: 0.47, sizeJitter: 0, colorJitter: 0.36, sampleColor: 0.37, opacity: 1.44,
       bristles: 0.51, impasto: 0.7, texture: 'charcoal',

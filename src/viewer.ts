@@ -9,7 +9,7 @@ import { MAX_RULES, ruleShares } from './rules';
 import { StrokeRenderer } from './renderer';
 import { DepthSorter } from './sorter';
 import { defaultSky, loadSky, skyRayMatrix, type SkyOptions } from './sky';
-import { brushPresets, defaultBrush, type BrushSettings, type SplatData } from './types';
+import { brushPresets, defaultBrush, defaultFill, type BrushSettings, type FillOptions, type SplatData } from './types';
 
 const SPLAT_BRUSH: Partial<BrushSettings> = { shape: 'splat', rules: [], tip: { opacity: 1, opacityGamma: 1, sampleColor: 0 } };
 
@@ -104,6 +104,8 @@ export interface ViewerOptions {
    * both off that pass is skipped, about 1 ms a frame.
    */
   colorSampling?: boolean;
+  /** Filling the small gaps the strokes leave (see `setFill`); off by default. */
+  fill?: Partial<FillOptions>;
   /**
    * Frame pacing (default true): when frames take longer than the display's
    * refresh, draw on an even fraction of it (60, 40 or 30 fps on a 120 Hz
@@ -200,6 +202,8 @@ export class SplootViewer {
   occlusion = false;
   /** See `setColorSampling`. Treat as read-only. */
   colorSampling = true;
+  /** See `setFill`. Treat as read-only. */
+  fill: FillOptions = { ...defaultFill };
   /** Called after each frame is drawn (to count the frame rate, say). */
   onDraw?: (now: number) => void;
   /** See `ViewerOptions.framePacing`; can be changed at any time. */
@@ -246,6 +250,7 @@ export class SplootViewer {
     if (opts.renderScale) this.setRenderScale(opts.renderScale);
     if (opts.occlusion) this.setOcclusion(true);
     if (opts.colorSampling === false) this.setColorSampling(false);
+    if (opts.fill) this.setFill(opts.fill);
     if (opts.framePacing === false) this.framePacing = false;
     this.brush = { ...defaultBrush };
     this.mode = opts.mode ?? 'sploot';
@@ -495,6 +500,16 @@ export class SplootViewer {
     this.dirty = true;
   }
 
+  /**
+   * Fill the bare paper the strokes leave in small gaps with the colours
+   * around them (`gaps` > 0 turns it on), in sploot mode. Unset keys keep
+   * their value. Apart from the brush: `setBrush` and presets leave it be.
+   */
+  setFill(fill: Partial<FillOptions>) {
+    this.fill = { ...this.fill, ...fill };
+    this.dirty = true;
+  }
+
   setBackground(color: string, grain = this.grain) {
     this.background = parseColor(color);
     this.grain = grain;
@@ -718,6 +733,7 @@ export class SplootViewer {
       width,
       height,
       brush: this.mode === 'splat' ? { ...this.brush, ...SPLAT_BRUSH } : this.brush,
+      fill: this.mode === 'splat' ? undefined : this.fill,
       pxScale: cssPx,
       background: this.background,
       grain: this.grain,

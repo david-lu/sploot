@@ -4,7 +4,9 @@ import {
   defaultBrush,
   defaultAnimation,
   defaultCleanup,
+  defaultFill,
   type BrushSettings,
+  type FillOptions,
   type FloaterMethod,
   type Vec3,
 } from '../src';
@@ -515,8 +517,8 @@ function section(title: string, openByDefault: boolean, brush: boolean) {
 }
 
 function build() {
-  // Presets first, on their own: a preset is the brush sections below, the
-  // effects, and Fill gaps (under Rendering; it's part of the brush settings).
+  // Presets first, on their own: a preset is the brush sections below and
+  // the effects (not Fill gaps, under Rendering, which is apart from them).
   const presetSection = section('Preset', true, false);
   const style = section('Brush', true, true);
   const animSection = section('Animate', true, true);
@@ -660,21 +662,23 @@ function build() {
   simpState();
   const motion = el('input', { type: 'checkbox', checked: viewer.motionPixelRatio !== null });
   motion.onchange = () => (viewer.motionPixelRatio = motion.checked ? 1 : null);
-  // Paper the strokes leave bare in small gaps can be filled with the colours around it.
-  // Off by default; turned on, gaps up to this many px are filled.
+  // Paper the strokes leave bare in small gaps can be filled with the colours
+  // around it. Off by default and apart from presets; turned on, gaps up to
+  // this many px are filled.
   const FILL_PX = 24;
-  type FillKey = 'fillGaps' | 'fillOpacity' | 'fillSpread' | 'fillSoftness' | 'fillTexture';
+  type FillKey = keyof FillOptions;
   const fillRows: HTMLElement[] = [];
+  const fillInputs = new Map<FillKey, ScrubNumber>();
   const fillSlider = (key: FillKey, label: string, min: number, max: number, step: number, title: string) => {
     const scrub = scrubNumber({
-      value: viewer.brush[key] ?? 0, min, max, step, reset: key === 'fillGaps' ? FILL_PX : defaultBrush[key] ?? 0, label, format: fmt,
+      value: viewer.fill[key], min, max, step, reset: key === 'gaps' ? FILL_PX : defaultFill[key], label, format: fmt,
       onChange: (v) => {
-        if (key === 'fillGaps' && !fillOn.checked) { fillPx = v; return; }  // kept for when it's on
-        viewer.setBrush({ [key]: v });
+        if (key === 'gaps' && !fillOn.checked) { fillPx = v; return; }  // kept for when it's on
+        viewer.setFill({ [key]: v });
         fillState();
       },
     });
-    inputs.set(key, scrub);
+    fillInputs.set(key, scrub);
     const row = el('div', { className: 'row', title }, el('label', { textContent: label }), scrub.el);
     fillRows.push(row);
     return row;
@@ -682,24 +686,23 @@ function build() {
   // On or off by a checkbox: off is a gap size of 0, and the size you had
   // comes back when it's turned on again.
   const fillOn = el('input', { type: 'checkbox' });
-  let fillPx = viewer.brush.fillGaps || FILL_PX;
+  let fillPx = viewer.fill.gaps || FILL_PX;
   const fillState = () => {
-    const px = viewer.brush.fillGaps ?? 0;
+    const px = viewer.fill.gaps;
     if (px > 0) fillPx = px;
-    else inputs.get('fillGaps')?.set(fillPx);  // the size it will have, greyed
+    fillInputs.get('gaps')?.set(px > 0 ? px : fillPx);  // off: the size it will have, greyed
     fillOn.checked = px > 0;
     fillRows.forEach((r) => r.classList.toggle('inactive', !(px > 0)));
   };
-  fillOn.onchange = () => { viewer.setBrush({ fillGaps: fillOn.checked ? fillPx : 0 }); fillState(); };
+  fillOn.onchange = () => { viewer.setFill({ gaps: fillOn.checked ? fillPx : 0 }); fillState(); };
   const fillGroup = el('div', { className: 'fill-group' },
-    el('label', { className: 'check', title: 'Fill bare paper between strokes with the colours around it. Sploot mode only.' }, fillOn, 'Fill gaps'),
-    fillSlider('fillGaps', 'Max gap px', 1, 160, 1, 'Gaps up to this many px across are filled with the average of the colours around them; larger empty areas stay paper'),
-    fillSlider('fillOpacity', 'Opacity', 0, 1, 0.01, 'How much the fill covers: below 1 the paper shows through, like a thin wash'),
-    fillSlider('fillSpread', 'Colour spread', 0.25, 3, 0.05, 'How far around a gap its colours are averaged, × the gap size: less keeps more local colour, more blends smoother'),
-    fillSlider('fillSoftness', 'Soft edge', 0, 1, 0.01, 'Feather where the fill meets bare paper'),
-    fillSlider('fillTexture', 'Texture', 0, 1, 0.01, 'Break the fill up with a grainy, scumbled texture'));
+    el('label', { className: 'check', title: 'Fill bare paper between strokes with the colours around it. Sploot mode only; presets don\'t change it.' }, fillOn, 'Fill gaps'),
+    fillSlider('gaps', 'Max gap px', 1, 160, 1, 'Gaps up to this many px across are filled with the average of the colours around them; larger empty areas stay paper'),
+    fillSlider('opacity', 'Opacity', 0, 1, 0.01, 'How much the fill covers: below 1 the paper shows through, like a thin wash'),
+    fillSlider('spread', 'Colour spread', 0.25, 3, 0.05, 'How far around a gap its colours are averaged, × the gap size: less keeps more local colour, more blends smoother'),
+    fillSlider('softness', 'Soft edge', 0, 1, 0.01, 'Feather where the fill meets bare paper'),
+    fillSlider('texture', 'Texture', 0, 1, 0.01, 'Break the fill up with a grainy, scumbled texture'));
   fillState();
-  syncHooks.push(fillState);
   buildBackgroundUI(paper, el('div', { className: 'row wide' }, el('label', { textContent: 'Colour' }), bg));
   paper.append(
     el('div', { className: 'row wide', title: 'Paper texture and vignette, over the colour or the sky' }, el('label', { textContent: 'Grain' }), grain.el),

@@ -12,6 +12,8 @@ function migrate(v: unknown): void {
   if (typeof o.texture === 'boolean') { o.detail = o.texture; delete o.texture; }
   for (const k of Object.keys(o)) {
     if (k.startsWith('pattern')) { o['texture' + k.slice(7)] = o[k]; delete o[k]; }
+    // Fill gaps was part of the brush (so of presets); it's apart now.
+    if (/^fill(Gaps|Opacity|Spread|Softness|Texture)$/.test(k)) delete o[k];
   }
   Object.values(o).forEach(migrate);
 }

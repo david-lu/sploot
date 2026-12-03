@@ -51,6 +51,8 @@ export {
   defaultBrush,
   defaultTip,
   brushPresets,
+  defaultFill,
+  type FillOptions,
   type BrushSettings,
   type BrushCondition,
   type ValueCondition,

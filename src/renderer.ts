@@ -3,7 +3,7 @@ import {
   gapCompositeFrag, gapFarFrag, gapMaskFrag, gapSeedFrag, gradeFrag, jumpFloodFrag, occludeFrag, occludeVert,
   paperFrag, paperVert, projectFrag, projectVert, strokeFragWith, strokeVert,
 } from './shaders';
-import { defaultBrush, defaultTip, type BrushSettings, type BrushTip } from './types';
+import { defaultBrush, defaultTip, type BrushSettings, type BrushTip, type FillOptions } from './types';
 import { MAX_RULES, ruleBoxes } from './rules';
 import type { SkyImage } from './sky';
 import longUrl from './brushes/long.png?inline';
@@ -190,6 +190,8 @@ export interface FrameParams {
   width: number;
   height: number;
   brush: BrushSettings;
+  /** Filling the small gaps the strokes leave (none if absent). */
+  fill?: FillOptions;
   /** Multiplies every px-valued brush setting (device pixel ratio). */
   pxScale: number;
   background: [number, number, number];
@@ -607,7 +609,7 @@ export class StrokeRenderer {
     // The low-resolution Gaussian render is drawn for occlusion or colour sampling (or both).
     const sample = f.colorSampling === false ? 0 : Math.max(...brushTipList(f.brush).map((t) => t.sampleColor));
     const occlude = (!!f.occlusion || sample > 0) && this.canOcclude && this.drawCount > 0 && f.brush.shape !== 'splat';
-    const gapPx = Math.min((f.brush.fillGaps ?? 0) * f.pxScale, 512);
+    const gapPx = Math.min((f.fill?.gaps ?? 0) * f.pxScale, 512);
     // Gap filling underpaints holes from the Gaussian render (see gapCompositeFrag).
     const backfill = this.canOcclude && this.drawCount > 0 && gapPx >= 2 && f.brush.shape !== 'splat';
     if (occlude || backfill) this.drawOccluders(f);
@@ -812,7 +814,7 @@ export class StrokeRenderer {
    * paper in `out` (see gapSeedFrag and the shaders after it).
    */
   private fillGaps(g: GapBuffers, r: number, f: FrameParams, out: WebGLFramebuffer | null, backfill = false) {
-    const b = f.brush;
+    const b = f.fill;
     const clamp = (v: number | undefined, lo: number, hi: number, def: number) => Math.min(Math.max(v ?? def, lo), hi);
     const gl = this.gl;
     const p = (this.gapProgs ??= {
@@ -867,7 +869,7 @@ export class StrokeRenderer {
     pass(p.mask, g.mask, g.flood[0].tex, (u) => {
       gl.uniform1i(u.uSeeds, 0);
       gl.uniform1f(u.uR, hr);
-      gl.uniform1f(u.uSoft, clamp(b.fillSoftness, 0, 1, 0));
+      gl.uniform1f(u.uSoft, clamp(b?.softness, 0, 1, 0));
     });
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, out);
@@ -885,10 +887,10 @@ export class StrokeRenderer {
     gl.bindTexture(gl.TEXTURE_2D, backfill && this.depth ? this.depth.whole : null);
     gl.uniform1i(p.composite.u.uGauss, 2);
     gl.uniform1i(p.composite.u.uBackfill, backfill && this.depth ? 1 : 0);
-    gl.uniform1f(p.composite.u.uR, r * clamp(b.fillSpread, 0.25, 3, 1));
+    gl.uniform1f(p.composite.u.uR, r * clamp(b?.spread, 0.25, 3, 1));
     gl.uniform1f(p.composite.u.uMaxLevel, g.levels - 1);
-    gl.uniform1f(p.composite.u.uOpacity, clamp(b.fillOpacity, 0, 1, 1));
-    gl.uniform1f(p.composite.u.uTexture, clamp(b.fillTexture, 0, 1, 0));
+    gl.uniform1f(p.composite.u.uOpacity, clamp(b?.opacity, 0, 1, 1));
+    gl.uniform1f(p.composite.u.uTexture, clamp(b?.texture, 0, 1, 0));
     gl.uniform1f(p.composite.u.uPx, f.pxScale);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.disable(gl.BLEND);

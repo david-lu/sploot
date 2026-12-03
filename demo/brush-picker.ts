@@ -92,7 +92,7 @@ export async function renderPreviews() {
     for (const b of BRUSHES) {
       if (b.shape === 'none') continue;
       viewer.setBrush({
-        shape: b.shape, rules: [], thinning: 0, fillGaps: 0, brushSizes: [],
+        shape: b.shape, rules: [], thinning: 0, brushSizes: [],
         // Paint detail on, like Photoshop's previews: bristles, dry brush, tooth.
         tip: { sampleColor: 0, colorJitter: 0, sizeJitter: 0, angleJitter: 0, detail: true, texture: CUT_OUTS.has(b.shape) ? 'dots' : 'none' },
       });
