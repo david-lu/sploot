@@ -31,7 +31,8 @@ export function userPresets(): Record<string, BrushSettings> {
 
 function store(all: Record<string, BrushSettings>) {
   try {
-    localStorage.setItem(KEY, JSON.stringify(all));
+    if (Object.keys(all).length) localStorage.setItem(KEY, JSON.stringify(all));
+    else localStorage.removeItem(KEY);  // none of yours: nothing kept
     return true;
   } catch {
     return false;  // full or private mode

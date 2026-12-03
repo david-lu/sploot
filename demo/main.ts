@@ -792,27 +792,40 @@ function build() {
   const scaleNote = el('div', { className: 'hint-line' });
   const scaleButtons = SCALES.map(([v, label]) => {
     const b = el('button', { type: 'button', role: 'radio', textContent: label, title: v === 1 ? 'Every pixel of the screen' : `${Math.round(v * 100)}% across: ${Math.round(v * v * 100)}% of the pixels, scaled up` });
-    b.onclick = () => setScale(v);
+    b.onclick = () => setScale(v, true);
     return b;
   });
-  const setScale = (v: number) => {
+  // Only a resolution you picked other than Full is kept.
+  const setScale = (v: number, save = false) => {
     viewer.setRenderScale(v);
     scaleButtons.forEach((b, i) => b.setAttribute('aria-checked', String(SCALES[i][0] === v)));
     const c = viewer.canvas;
     scaleNote.textContent = `${Math.round(c.width * v)} × ${Math.round(c.height * v)} px`;
-    try { localStorage.setItem(SCALE_KEY, String(v)); } catch { /* private mode */ }
+    if (save) {
+      try {
+        if (v === 1) localStorage.removeItem(SCALE_KEY);
+        else localStorage.setItem(SCALE_KEY, String(v));
+      } catch { /* private mode */ }
+    }
   };
   new ResizeObserver(() => setScale(viewer.renderScale)).observe(viewer.canvas);
   const saved = Number(params.get('scale') ?? (() => { try { return localStorage.getItem(SCALE_KEY); } catch { return null; } })() ?? 1);
   setScale(SCALES.find(([v]) => v === saved)?.[0] ?? 1);
-  // On/off switches kept between visits (or set by ?name=0 / 1).
+  if (saved === 1) { try { localStorage.removeItem(SCALE_KEY); } catch { /* private mode */ } }  // kept by older versions
+  // On/off switches kept between visits (or set by ?name=0 / 1), only while
+  // they differ from their default.
   const savedCheck = (key: string, param: string, def: boolean, apply: (on: boolean) => void) => {
     const box = el('input', { type: 'checkbox' });
     const v = params.get(param) ?? (() => { try { return localStorage.getItem(key); } catch { return null; } })();
     box.checked = v === null ? def : v !== '0';
+    // Older versions kept defaults too.
+    if (!params.has(param) && v !== null && box.checked === def) { try { localStorage.removeItem(key); } catch { /* private mode */ } }
     box.onchange = () => {
       apply(box.checked);
-      try { localStorage.setItem(key, box.checked ? '1' : '0'); } catch { /* private mode */ }
+      try {
+        if (box.checked === def) localStorage.removeItem(key);
+        else localStorage.setItem(key, box.checked ? '1' : '0');
+      } catch { /* private mode */ }
     };
     apply(box.checked);
     return box;
@@ -966,7 +979,7 @@ function buildBackgroundUI(div: HTMLElement, colourRow: HTMLElement) {
   // Each scene keeps its own background, colour or sky (which, and its
   // exposure and rotation), in this browser; an imported sky file only for
   // this visit. A scene seen for the first time gets its own sky if it has
-  // one, else the paper colour.
+  // one, else the paper colour; only a background other than that is kept.
   type SceneSky = { kind: 'colour' } | { kind: 'scene' } | { kind: 'hdri'; id: string; exposure: number; rotation: number };
   const SKY_KEY = 'sploot.scene-skies';
   const stored = (): Record<string, SceneSky> => { try { return JSON.parse(localStorage.getItem(SKY_KEY) ?? '{}'); } catch { return {}; } };
@@ -984,8 +997,12 @@ function buildBackgroundUI(div: HTMLElement, colourRow: HTMLElement) {
     } else if (choice === 'hdri') {
       const id = skies.find((k) => k.url === chosen.src)?.id;
       if (id) all[sceneKey] = { kind: 'hdri', id, exposure, rotation };
-    } else all[sceneKey] = { kind: choice };
-    try { localStorage.setItem(SKY_KEY, JSON.stringify(all)); } catch { /* full or private mode */ }
+    } else if (choice === (hasOwn() ? 'scene' : 'colour')) delete all[sceneKey];  // its default
+    else all[sceneKey] = { kind: choice };
+    try {
+      if (Object.keys(all).length) localStorage.setItem(SKY_KEY, JSON.stringify(all));
+      else localStorage.removeItem(SKY_KEY);
+    } catch { /* full or private mode */ }
   };
   const hasOwn = () => viewer.environmentCount > 0;
   const shown = (): Choice => (choice === 'scene' && !hasOwn() ? 'colour' : choice);
@@ -1073,7 +1090,17 @@ function buildBackgroundUI(div: HTMLElement, colourRow: HTMLElement) {
     applying = true;
     try {
       const file = fileSkies.get(key);
-      const saved = stored()[key];
+      let saved: SceneSky | undefined = stored()[key];
+      // Older versions kept a scene's default background too.
+      if (saved && saved.kind === (hasOwn() ? 'scene' : 'colour')) {
+        const all = stored();
+        delete all[key];
+        try {
+          if (Object.keys(all).length) localStorage.setItem(SKY_KEY, JSON.stringify(all));
+          else localStorage.removeItem(SKY_KEY);
+        } catch { /* private mode */ }
+        saved = undefined;
+      }
       const sky = startSky ? { kind: 'hdri' as const, id: startSky.id, exposure: viewer.skyOptions.exposure, rotation: viewer.skyOptions.rotation } : saved;
       startSky = undefined;
       const at = (exposure: number, rotation: number) => {

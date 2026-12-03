@@ -210,7 +210,10 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
     g.addEventListener('toggle', () => {
       if (g.open) closedGroups.delete(name);
       else closedGroups.add(name);
-      try { localStorage.setItem(GROUPS_KEY, JSON.stringify([...closedGroups])); } catch { /* private mode */ }
+      try {
+        if (closedGroups.size) localStorage.setItem(GROUPS_KEY, JSON.stringify([...closedGroups]));
+        else localStorage.removeItem(GROUPS_KEY);  // all open, the default
+      } catch { /* private mode */ }
     });
   }
 
