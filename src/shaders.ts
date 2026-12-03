@@ -1016,6 +1016,7 @@ uniform float uBlur;
 
 out vec2 vUV;
 out float vAlpha;
+out float vWhole;
 out float vZ;
 out vec3 vColor;
 flat out int vBack;
@@ -1070,9 +1071,12 @@ void main() {
   // the scene behind them still paints. Solid ones (ground or a bush the
   // camera is right up against) still hide what's behind them: else that
   // would paint through the gap their faded strokes leave.
+  // (The whole render, unfaded, is kept too: it's what the scene shows,
+  // for underpainting the holes the strokes leave; see gapCompositeFrag.)
+  float whole = alpha;
   float over = max(4.0 * sqrt(l2) * uThickness / uMaxWidth, 4.0 * sqrt(l1) * uLength / uMaxLength);
   if (over > 1.0) alpha /= mix(over * over, 1.0, smoothstep(0.35, 0.75, float(t0.w >> 24) / 255.0));
-  if (alpha < 1.0 / 255.0) return;
+  if (whole < 1.0 / 255.0) return;
 
   vec2 k = 2.0 / uViewport;
   vec2 ax1 = major * min(3.0 * sqrt(l1), 1024.0) * k;
@@ -1080,6 +1084,7 @@ void main() {
   vec2 corner = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1)) * 2.0 - 1.0;
   vUV = corner * 3.0;
   vAlpha = alpha;
+  vWhole = whole;
   vZ = z;
   gl_Position = vec4(clip.xy / clip.w + corner.x * ax1 + corner.y * ax2, 0.0, 1.0);
 }
@@ -1089,14 +1094,19 @@ export const occludeFrag = /* glsl */ `#version 300 es
 precision highp float;
 in vec2 vUV;
 in float vAlpha;
+in float vWhole;
 in float vZ;
 in vec3 vColor;
 flat in int vBack;
 layout(location = 0) out vec4 oDepth;
 layout(location = 1) out vec4 oColor;
+layout(location = 2) out vec4 oWhole;
 void main() {
-  float w = vAlpha * exp(-0.5 * dot(vUV, vUV));
-  if (w < 1.0 / 255.0) discard;
+  float g = exp(-0.5 * dot(vUV, vUV));
+  float w = vAlpha * g;
+  float ww = vWhole * g;
+  if (ww < 1.0 / 255.0) discard;
+  oWhole = vec4(ww * vColor, ww);
   // The back layer (sky, background) hides nothing, but is part of the picture.
   // Moments of inverse depth: what's far away sits near 0, so a sliver of
   // distant sky behind a near surface barely moves them (in plain depth it
@@ -1194,10 +1204,19 @@ void main() {
 // weights so the average changes smoothly. Where even that finds almost no
 // paint, twice as far. Then thinned (uOpacity) and broken up by a grainy
 // texture (uTexture).
+//
+// Paper left beyond the gaps, where the Gaussian render (uGauss, the
+// occluders' unfaded one) shows a
+// solid surface, is a hole: the strokes there were hidden by a rule, faded
+// by the size limits, or too faint one by one though the scene is solid. It
+// is underpainted with the Gaussian render's own colour, as solid as the
+// render is there, so empty areas (open sky, the scene's edges) stay paper.
 export const gapCompositeFrag = /* glsl */ `#version 300 es
 precision highp float;
 uniform sampler2D uLayer;
 uniform sampler2D uMask;
+uniform sampler2D uGauss;
+uniform int uBackfill;
 uniform float uR;        // px, how far to average colours
 uniform float uMaxLevel;
 uniform float uOpacity;
@@ -1245,6 +1264,19 @@ void main() {
     }
     if (sum.a > 1e-4) fill = vec4(sum.rgb / sum.a, 1.0) * m;
   }
-  fragColor = layer + fill;
+  vec4 back = vec4(0.0);
+  if (uBackfill == 1) {
+    vec4 g = texture(uGauss, vUV);
+    // Where gap and hole meet, the gap fill (at uOpacity) fades out as this
+    // fades in: their sum steps evenly from uOpacity to whole, no paler seam.
+    float left = (1.0 - layer.a) * (1.0 - texture(uMask, vUV).r);
+    // Wholly from a fifth covered up: scans are often thin right in front of
+    // and under the capture path (a road the camera walked down, say), and
+    // over paper that reads as a hole where a dark backdrop hid it. Next to
+    // empty (open sky, past the scene's edges) stays paper.
+    float solid = smoothstep(0.02, 0.2, g.a);
+    if (left * solid > 1.0 / 255.0) back = vec4(g.rgb / max(g.a, 1e-3), 1.0) * left * solid;
+  }
+  fragColor = layer + fill + back;
 }
 `;

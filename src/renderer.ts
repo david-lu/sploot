@@ -163,7 +163,7 @@ export class StrokeRenderer {
   private gap: GapBuffers | null = null;
   private occlude: ReturnType<typeof link>;
   /** Low-resolution Gaussian render: depth moments and colour (see occludeVert). */
-  private depth: (Target & { color: WebGLTexture }) | null = null;
+  private depth: (Target & { color: WebGLTexture; whole: WebGLTexture }) | null = null;
   /** Float render targets with blending, needed for the occluder pass. */
   private canOcclude: boolean;
   /** Float textures can be filtered (smooth occluder lookups). */
@@ -508,7 +508,10 @@ export class StrokeRenderer {
 
     const sample = Math.max(...brushTipList(f.brush).map((t) => t.sampleColor));
     const occlude = this.canOcclude && this.drawCount > 0 && sample > 0 && f.brush.shape !== 'splat';
-    if (occlude) this.drawOccluders(f);
+    const gapPx = Math.min((f.brush.fillGaps ?? 0) * f.pxScale, 512);
+    // Gap filling underpaints holes from the Gaussian render (see gapCompositeFrag).
+    const backfill = this.canOcclude && this.drawCount > 0 && gapPx >= 2 && f.brush.shape !== 'splat';
+    if (occlude || backfill) this.drawOccluders(f);
     if (this.drawCount) this.projectStrokes(f, occlude);
 
     // Paper.
@@ -539,14 +542,13 @@ export class StrokeRenderer {
 
     // Gap filling: the strokes go on a clear layer first, which is then laid
     // over the paper with its small gaps filled.
-    const gapPx = Math.min((f.brush.fillGaps ?? 0) * f.pxScale, 512);
     if (gapPx >= 2) {
       const g = this.ensureGap(f.width, f.height);
       gl.bindFramebuffer(gl.FRAMEBUFFER, g.layer.fbo);
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
       this.drawStrokes(f);
-      this.fillGaps(g, gapPx, f, fbo);
+      this.fillGaps(g, gapPx, f, fbo, backfill);
       return;
     }
     this.drawStrokes(f);
@@ -661,7 +663,7 @@ export class StrokeRenderer {
    * Fill the painted layer's gaps up to `r` px across and lay it over the
    * paper in `out` (see gapSeedFrag and the shaders after it).
    */
-  private fillGaps(g: GapBuffers, r: number, f: FrameParams, out: WebGLFramebuffer | null) {
+  private fillGaps(g: GapBuffers, r: number, f: FrameParams, out: WebGLFramebuffer | null, backfill = false) {
     const b = f.brush;
     const clamp = (v: number | undefined, lo: number, hi: number, def: number) => Math.min(Math.max(v ?? def, lo), hi);
     const gl = this.gl;
@@ -731,6 +733,10 @@ export class StrokeRenderer {
     gl.bindTexture(gl.TEXTURE_2D, g.mask.tex);
     gl.uniform1i(p.composite.u.uLayer, 0);
     gl.uniform1i(p.composite.u.uMask, 1);
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, backfill && this.depth ? this.depth.whole : null);
+    gl.uniform1i(p.composite.u.uGauss, 2);
+    gl.uniform1i(p.composite.u.uBackfill, backfill && this.depth ? 1 : 0);
     gl.uniform1f(p.composite.u.uR, r * clamp(b.fillSpread, 0.25, 3, 1));
     gl.uniform1f(p.composite.u.uMaxLevel, g.levels - 1);
     gl.uniform1f(p.composite.u.uOpacity, clamp(b.fillOpacity, 0, 1, 1));
@@ -748,11 +754,11 @@ export class StrokeRenderer {
     const w = Math.max(1, Math.round((f.width / f.pxScale) * OCCLUDE_SCALE));
     const h = Math.max(1, Math.round((f.height / f.pxScale) * OCCLUDE_SCALE));
     if (!this.depth || this.depth.w !== w || this.depth.h !== h) {
-      const d = this.depth ?? { fbo: gl.createFramebuffer()!, tex: gl.createTexture()!, color: gl.createTexture()!, w, h };
+      const d = this.depth ?? { fbo: gl.createFramebuffer()!, tex: gl.createTexture()!, color: gl.createTexture()!, whole: gl.createTexture()!, w, h };
       d.w = w;
       d.h = h;
       gl.bindFramebuffer(gl.FRAMEBUFFER, d.fbo);
-      [d.tex, d.color].forEach((t, k) => {
+      [d.tex, d.color, d.whole].forEach((t, k) => {
         gl.bindTexture(gl.TEXTURE_2D, t);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, w, h, 0, gl.RGBA, gl.FLOAT, null);
         // Pass 1 reads these between pixels: filtered, a splat's colour and
@@ -765,7 +771,7 @@ export class StrokeRenderer {
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
         gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + k, gl.TEXTURE_2D, t, 0);
       });
-      gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+      gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1, gl.COLOR_ATTACHMENT2]);
       this.depth = d;
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.depth.fbo);
@@ -900,6 +906,7 @@ export class StrokeRenderer {
       gl.deleteFramebuffer(this.depth.fbo);
       gl.deleteTexture(this.depth.tex);
       gl.deleteTexture(this.depth.color);
+      gl.deleteTexture(this.depth.whole);
     }
     gl.deleteTexture(this.lut);
   }
