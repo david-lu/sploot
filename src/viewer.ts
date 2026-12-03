@@ -80,6 +80,14 @@ export interface ViewerOptions {
    * or high-DPI canvases, where the cost is mostly the number of pixels.
    */
   renderScale?: number;
+  /**
+   * Look up the plain Gaussian render behind each stroke (default true): its
+   * opacity there fades strokes the surfaces in front hide, its colour evens
+   * out blotchy splat colours (the brushes' `sampleColor`), and round splats'
+   * strokes follow its edges. It renders the scene once more as Gaussians, at
+   * low resolution. Off is a little faster, the strokes plainer and blotchier.
+   */
+  occlusion?: boolean;
 }
 
 /** 'sploot': brush strokes. 'splat': the plain Gaussian splats, for reference. */
@@ -164,6 +172,8 @@ export class SplootViewer {
   motionPixelRatio: number | null;
   /** See `setRenderScale`. Treat as read-only. */
   renderScale = 1;
+  /** See `setOcclusion`. Treat as read-only. */
+  occlusion = true;
   private lastMove = -Infinity;
   /** Keep drawing until then, so the strokes' smoothed occlusion settles. */
   private settleUntil = -Infinity;
@@ -186,6 +196,7 @@ export class SplootViewer {
     this.pixelRatio = opts.pixelRatio;
     this.motionPixelRatio = opts.motionPixelRatio ?? null;
     if (opts.renderScale) this.setRenderScale(opts.renderScale);
+    if (opts.occlusion === false) this.setOcclusion(false);
     this.brush = { ...defaultBrush };
     if (opts.brush) this.setBrush(opts.brush);
     this.mode = opts.mode ?? 'sploot';
@@ -411,6 +422,12 @@ export class SplootViewer {
     this.dirty = true;
   }
 
+  /** Turn the lookups in the plain Gaussian render on or off; see `ViewerOptions.occlusion`. */
+  setOcclusion(on: boolean) {
+    this.occlusion = !!on;
+    this.dirty = true;
+  }
+
   setBackground(color: string, grain = this.grain) {
     this.background = parseColor(color);
     this.grain = grain;
@@ -581,6 +598,7 @@ export class SplootViewer {
       } : null,
       boil: anim ? { step: this.boilStep, ...anim } : null,
       settle,
+      occlusion: this.occlusion,
     });
   }
 

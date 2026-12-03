@@ -634,12 +634,23 @@ function build() {
   new ResizeObserver(() => setScale(viewer.renderScale)).observe(viewer.canvas);
   const saved = Number(params.get('scale') ?? (() => { try { return localStorage.getItem(SCALE_KEY); } catch { return null; } })() ?? 1);
   setScale(SCALES.find(([v]) => v === saved)?.[0] ?? 1);
+  // Occlusion: the lookups in the plain Gaussian render behind each stroke.
+  const OCC_KEY = 'sploot-occlusion';
+  const occ = el('input', { type: 'checkbox' });
+  occ.checked = (params.get('occlusion') ?? (() => { try { return localStorage.getItem(OCC_KEY); } catch { return null; } })()) !== '0';
+  occ.onchange = () => {
+    viewer.setOcclusion(occ.checked);
+    try { localStorage.setItem(OCC_KEY, occ.checked ? '1' : '0'); } catch { /* private mode */ }
+  };
+  viewer.setOcclusion(occ.checked);
   section('Rendering', false, false).append(
     el('div', { className: 'row wide', title: 'Render fewer pixels and scale the picture up: much faster on big or high-DPI screens, a little softer. Brush sizes follow, so the painting keeps its look.' },
       el('label', { textContent: 'Resolution' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Resolution' }, ...scaleButtons)),
     scaleNote,
     el('label', { className: 'check', title: 'On high-DPI screens, render at 1× while the camera moves and sharpen when it stops. Faster on big scenes.' },
       motion, 'Lower resolution while moving'),
+    el('label', { className: 'check', title: 'Render the scene once more as plain Gaussians, at low resolution, and look it up behind each stroke: strokes the surfaces in front hide fade out, colours take the render\'s even colour instead of blotchy splat colours (each brush\'s From Gaussians), and round splats\' strokes follow its edges. Off is a little faster (about 1 ms a frame); strokes get plainer and blotchier.' },
+      occ, 'Occlusion and colour sampling'),
   );
   scene.append(
     el('div', { className: 'sub-head', textContent: 'Simplify' }),

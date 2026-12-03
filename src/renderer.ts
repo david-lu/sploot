@@ -220,6 +220,8 @@ export interface FrameParams {
    * so strokes don't flicker as the camera moves; render on until it settles.
    */
   settle?: number;
+  /** Look up the plain Gaussian render behind each stroke (default true; see `ViewerOptions.occlusion`). */
+  occlusion?: boolean;
 }
 
 export class StrokeRenderer {
@@ -600,7 +602,7 @@ export class StrokeRenderer {
     gl.disable(gl.BLEND);
 
     const sample = Math.max(...brushTipList(f.brush).map((t) => t.sampleColor));
-    const occlude = this.canOcclude && this.drawCount > 0 && sample > 0 && f.brush.shape !== 'splat';
+    const occlude = f.occlusion !== false && this.canOcclude && this.drawCount > 0 && sample > 0 && f.brush.shape !== 'splat';
     const gapPx = Math.min((f.brush.fillGaps ?? 0) * f.pxScale, 512);
     // Gap filling underpaints holes from the Gaussian render (see gapCompositeFrag).
     const backfill = this.canOcclude && this.drawCount > 0 && gapPx >= 2 && f.brush.shape !== 'splat';
