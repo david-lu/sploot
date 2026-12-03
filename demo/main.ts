@@ -18,7 +18,7 @@ import { scenePicker, type SceneInfo } from './scene-picker';
 import { applyViewParam, buildCameraUI } from './camera-ui';
 import { USER, deleteUserPreset, resolvePreset, saveUserPreset, userPresets } from './presets';
 import { presetPicker } from './preset-picker';
-import { closePopup, helpButton } from './popup';
+import { closePopup, helpButton, searchMenu } from './popup';
 
 const stage = document.getElementById('stage')!;
 const statusEl = document.getElementById('status')!;
@@ -208,6 +208,8 @@ async function load(
     loading.hide();
     status(`${name} · ${data.count.toLocaleString()} splats`);
     showStats();
+    // The sky goes with the scene: the one it had last time, or its own.
+    applySceneSky(picker.current() ?? (typeof src === 'string' ? src : `file:${src.name}`));
     // A picture of a sample scene for the scene list, once it has settled.
     const id = picker.current();
     if (id && typeof src === 'string') {
@@ -872,6 +874,8 @@ const skyFile = el('input', { type: 'file', accept: '.hdr,image/*', hidden: true
 let setSkyFrom: (src: string | File | null, label?: string) => void = () => {};
 /** Offers the scene's own sky (for scenes that have one) and shows which background is on. */
 let refreshSceneSky = () => {};
+/** Gives a newly loaded scene (by its key) the background it had, or its default. */
+let applySceneSky: (key: string) => void = () => {};
 const isSkyFile = (f: File) => /\.hdr$/i.test(f.name) || f.type.startsWith('image/');
 
 /**
@@ -879,12 +883,27 @@ const isSkyFile = (f: File) => /\.hdr$/i.test(f.name) || f.type.startsWith('imag
  * environment splats, for scenes that have one) or an HDRI.
  */
 function buildBackgroundUI(div: HTMLElement, colourRow: HTMLElement) {
-  const pick = el('select', { title: 'The sky behind the scene: its own, or an equirectangular panorama' });
-  const sceneOpt = el('option', { value: 'scene', hidden: true });
-  const own = el('option', { value: 'own', hidden: true });
-  const groups = [...new Set(skies.map((k) => k.group))].map((g) => el('optgroup', { label: g },
-    ...skies.filter((k) => k.group === g).map((k) => el('option', { value: k.id, textContent: k.title }))));
-  pick.append(sceneOpt, ...groups, own);
+  // The sky menu: a button that opens a searchable list (the scene's own
+  // sky, the Poly Haven skies by time of day, and one you imported).
+  const pickLabel = el('span');
+  const pick = el('button', { type: 'button', className: 'menu-button', title: 'The sky behind the scene: its own, or an equirectangular panorama', ariaHasPopup: 'listbox' },
+    pickLabel, el('span', { className: 'scene-chevron', ariaHidden: 'true' }));
+  let pickValue = '';
+  let ownName = '';
+  const setPick = (v: string) => {
+    pickValue = v;
+    pickLabel.textContent = v === 'scene' ? "Scene's own" : v === 'own' ? ownName : skies.find((k) => k.id === v)?.title ?? '';
+  };
+  pick.onclick = () => searchMenu(pick, [
+    ...(hasOwn() ? [{ value: 'scene', label: "Scene's own", note: `The sky and far surroundings this scene comes with: ${viewer.environmentCount.toLocaleString()} splats`, group: 'This scene' }] : []),
+    ...skies.map((k) => ({ value: k.id, label: k.title, group: k.group })),
+    ...(ownName ? [{ value: 'own', label: ownName, group: 'Imported' }] : []),
+  ], (v) => {
+    if (v === 'own') return chosenFile && setSkyFrom(chosenFile);
+    if (v === 'scene') return pickSceneSky();
+    const k = skies.find((x) => x.id === v)!;
+    setSkyFrom(k.url, k.title);
+  }, { placeholder: 'Search skies…', current: pickValue, width: 280 });
   const importBtn = el('button', { className: 'small-button', textContent: 'Import…', title: 'Load an equirectangular sky: a Radiance .hdr, or a JPEG / PNG / WebP panorama. You can also drop one on the picture.' });
   importBtn.onclick = () => skyFile.click();
   skyFile.onchange = () => {
@@ -893,19 +912,19 @@ function buildBackgroundUI(div: HTMLElement, colourRow: HTMLElement) {
     skyFile.value = '';
   };
   const note = el('div', { className: 'hint sky-note' });
-  const exposure = scrubNumber({
+  const exposureIn = scrubNumber({
     value: viewer.skyOptions.exposure, min: -8, max: 8, step: 0.1, reset: 0, label: 'Exposure',
     format: (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)} EV`,
-    onChange: (v) => viewer.setSkyOptions({ exposure: v }),
+    onChange: (v) => { viewer.setSkyOptions({ exposure: v }); remember(); },
   });
-  const rotation = scrubNumber({
+  const rotationIn = scrubNumber({
     value: viewer.skyOptions.rotation, min: -180, max: 180, step: 1, reset: 0, label: 'Rotation', format: (v) => `${v}°`,
-    onChange: (v) => viewer.setSkyOptions({ rotation: v }),
+    onChange: (v) => { viewer.setSkyOptions({ rotation: v }); remember(); },
   });
   const hdriRows = el('div', { className: 'sky-rows' },
     note,
-    el('div', { className: 'row', title: 'Brightness of the sky, in stops' }, el('label', { textContent: 'Exposure' }), exposure.el),
-    el('div', { className: 'row', title: 'Turn the sky around the up axis' }, el('label', { textContent: 'Rotation' }), rotation.el),
+    el('div', { className: 'row', title: 'Brightness of the sky, in stops' }, el('label', { textContent: 'Exposure' }), exposureIn.el),
+    el('div', { className: 'row', title: 'Turn the sky around the up axis' }, el('label', { textContent: 'Rotation' }), rotationIn.el),
   );
   const skyRows = el('div', { className: 'sky-rows' },
     el('div', { className: 'row wide sky-pick' }, el('label', { textContent: 'Sky' }), pick, importBtn),
@@ -919,6 +938,32 @@ function buildBackgroundUI(div: HTMLElement, colourRow: HTMLElement) {
   let choice: Choice = viewer.environmentShown ? 'scene' : 'colour';
   let lastSky: 'scene' | 'hdri' = 'scene';
   let chosen: { src: string | File; label?: string } = { src: skies[0].url, label: skies[0].title };
+  let chosenFile: File | null = null;
+
+  // Each scene keeps its own background, colour or sky (which, and its
+  // exposure and rotation), in this browser; an imported sky file only for
+  // this visit. A scene seen for the first time gets its own sky if it has
+  // one, else the paper colour.
+  type SceneSky = { kind: 'colour' } | { kind: 'scene' } | { kind: 'hdri'; id: string; exposure: number; rotation: number };
+  const SKY_KEY = 'sploot.scene-skies';
+  const stored = (): Record<string, SceneSky> => { try { return JSON.parse(localStorage.getItem(SKY_KEY) ?? '{}'); } catch { return {}; } };
+  const fileSkies = new Map<string, { file: File; exposure: number; rotation: number }>();
+  let sceneKey = '';
+  let applying = false;
+  const remember = () => {
+    if (!sceneKey || applying) return;
+    const { exposure, rotation } = viewer.skyOptions;
+    const all = stored();
+    fileSkies.delete(sceneKey);
+    if (choice === 'hdri' && chosen.src instanceof File) {
+      fileSkies.set(sceneKey, { file: chosen.src, exposure, rotation });
+      delete all[sceneKey];
+    } else if (choice === 'hdri') {
+      const id = skies.find((k) => k.url === chosen.src)?.id;
+      if (id) all[sceneKey] = { kind: 'hdri', id, exposure, rotation };
+    } else all[sceneKey] = { kind: choice };
+    try { localStorage.setItem(SKY_KEY, JSON.stringify(all)); } catch { /* full or private mode */ }
+  };
   const hasOwn = () => viewer.environmentCount > 0;
   const shown = (): Choice => (choice === 'scene' && !hasOwn() ? 'colour' : choice);
   const kinds: ['colour' | 'sky', string][] = [['colour', 'Colour'], ['sky', 'Sky']];
@@ -935,7 +980,7 @@ function buildBackgroundUI(div: HTMLElement, colourRow: HTMLElement) {
     colourRow.hidden = kind !== 'colour';
     skyRows.hidden = kind !== 'sky';
     hdriRows.hidden = s !== 'hdri';
-    if (s === 'scene') pick.value = 'scene';
+    if (s === 'scene') setPick('scene');
   };
   // The scene's own sky is drawn only when it's the background.
   const useSceneSky = async (on: boolean) => {
@@ -956,6 +1001,7 @@ function buildBackgroundUI(div: HTMLElement, colourRow: HTMLElement) {
     showChoice();
     viewer.setSky(null);
     useSceneSky(false);
+    remember();
   };
   const pickSceneSky = () => {
     choice = lastSky = 'scene';
@@ -964,6 +1010,7 @@ function buildBackgroundUI(div: HTMLElement, colourRow: HTMLElement) {
     showChoice();
     viewer.setSky(null);
     useSceneSky(true);
+    remember();
   };
 
   let loading = 0;
@@ -973,14 +1020,15 @@ function buildBackgroundUI(div: HTMLElement, colourRow: HTMLElement) {
     chosen = { src, label };
     choice = lastSky = 'hdri';
     if (src instanceof File) {
-      own.textContent = src.name;
-      own.hidden = false;
-      pick.value = 'own';
+      chosenFile = src;
+      ownName = src.name;
+      setPick('own');
     } else {
-      pick.value = skies.find((k) => k.url === src)?.id ?? pick.value;
+      setPick(skies.find((k) => k.url === src)?.id ?? pickValue);
     }
     showChoice();
     useSceneSky(false);
+    remember();
     note.textContent = 'Loading…';
     try {
       await viewer.setSky(src);
@@ -992,30 +1040,52 @@ function buildBackgroundUI(div: HTMLElement, colourRow: HTMLElement) {
       await viewer.setSky(null);
     }
   };
-  pick.onchange = () => {
-    if (pick.value === 'own') return;
-    if (pick.value === 'scene') return pickSceneSky();
-    const k = skies.find((x) => x.id === pick.value)!;
-    setSkyFrom(k.url, k.title);
-  };
-
-  refreshSceneSky = () => {
-    const n = viewer.environmentCount;
-    sceneOpt.hidden = !n;
-    sceneOpt.disabled = !n;
-    sceneOpt.textContent = "Scene's own";
-    sceneOpt.title = `The sky and far surroundings this scene comes with: ${n.toLocaleString()} splats`;
-    showChoice();
-  };
+  refreshSceneSky = () => showChoice();
   refreshSceneSky();
+  // ?sky= picks the first scene's sky (without keeping it for that scene).
+  let startSky = skies.find((k) => k.id === params.get('sky'));
+  applySceneSky = (key) => {
+    if (key === sceneKey) return;  // the same scene again (another level of detail)
+    sceneKey = key;
+    applying = true;
+    try {
+      const file = fileSkies.get(key);
+      const saved = stored()[key];
+      const sky = startSky ? { kind: 'hdri' as const, id: startSky.id, exposure: viewer.skyOptions.exposure, rotation: viewer.skyOptions.rotation } : saved;
+      startSky = undefined;
+      const at = (exposure: number, rotation: number) => {
+        viewer.setSkyOptions({ exposure, rotation });
+        exposureIn.set(exposure);
+        rotationIn.set(rotation);
+      };
+      if (file) {
+        at(file.exposure, file.rotation);
+        setSkyFrom(file.file);
+      } else if (sky?.kind === 'hdri' && skies.some((k) => k.id === sky.id)) {
+        const k = skies.find((x) => x.id === sky.id)!;
+        at(sky.exposure, sky.rotation);
+        setSkyFrom(k.url, k.title);
+      } else if (sky?.kind === 'colour' || !hasOwn()) {
+        // (Not through setKind, which does nothing when the colour already shows.)
+        choice = 'colour';
+        ++loading;
+        note.textContent = '';
+        showChoice();
+        viewer.setSky(null);
+        useSceneSky(false);
+      } else {
+        pickSceneSky();
+      }
+    } finally {
+      applying = false;
+    }
+  };
   div.append(
     el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Background' }, ...kindButtons),
     colourRow,
     skyRows,
     skyFile,
   );
-  const start = skies.find((k) => k.id === params.get('sky'));
-  if (start) setSkyFrom(start.url, start.title);
 }
 
 const fmt = (n: number) => (Number.isInteger(n) || Math.abs(n) >= 100 ? n.toFixed(0) : Math.abs(n) >= 10 ? n.toFixed(1) : n.toFixed(2));

@@ -420,7 +420,7 @@ summary.tip-head:hover { color: #6b6156; }
 
 /* Sky */
 .row.sky-pick { grid-template-columns: 100px minmax(0, 1fr) auto; }
-.row.sky-pick select { min-width: 0; }
+.row.sky-pick .menu-button { min-width: 0; }
 .sky-note { margin: -2px 0 4px 106px; color: #9a8f82; font-size: 11px; }
 .sky-note:empty { display: none; }
 .group .row.inactive { opacity: 0.4; }
@@ -449,13 +449,15 @@ summary.tip-head:hover { color: #6b6156; }
 .menu .preset-list { max-height: none; }
 .menu-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
 .brush-tile.active { border-color: #0004; }
-.add-effect {
+.add-effect, .menu-button {
   flex: 1; min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px;
   font: inherit; font-weight: 600; padding: 3px 8px 3px 6px; border: 1px solid #0002; border-radius: 6px; background: #fff; color: var(--ink); cursor: pointer;
 }
-.add-effect:hover, .add-effect.on { border-color: #0003; }
-.add-effect.on, .brush-pick.on { box-shadow: 0 0 0 1px #8a5a2b; border-color: #8a5a2b; }
-.add-effect.on .scene-chevron, .brush-pick.on .scene-chevron { transform: rotate(-135deg) translate(-2px, -2px); }
+.add-effect:hover, .add-effect.on, .menu-button:hover { border-color: #0003; }
+.menu-button { font-weight: 400; }
+.menu-button > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.add-effect.on, .brush-pick.on, .menu-button.on { box-shadow: 0 0 0 1px #8a5a2b; border-color: #8a5a2b; }
+.add-effect.on .scene-chevron, .brush-pick.on .scene-chevron, .menu-button.on .scene-chevron { transform: rotate(-135deg) translate(-2px, -2px); }
 .brush-pick > span:not(.scene-chevron) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .brush-pick .scene-chevron { margin-right: 4px; }
 .sub-head { margin: 8px 0 2px; font-size: 10.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: #9a8f82; }
