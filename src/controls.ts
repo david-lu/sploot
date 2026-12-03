@@ -15,7 +15,9 @@ export interface OrbitState {
  * The camera, driven by pointer, wheel, pinch and keys. Drag to look around
  * from where the camera is; W A S D (or ↑ ↓) to move, ← → to turn, Q and E to
  * go down and up, shift to go faster; the wheel moves forward; right-drag or
- * shift-drag pans; pinch moves in and out.
+ * shift-drag pans. On a touch screen: one finger looks around, a pinch moves
+ * forward and back (as the wheel), two fingers dragged pan.
+ * Panning, like the keys, follows the mode.
  * - `'walk'` (default): moving stays level (looking up or down doesn't take
  *   you up or down); Q and E still change your height.
  * - `'fly'`: you move the way you look.
@@ -162,17 +164,10 @@ export class OrbitControls {
     this.far = this.distance * 200;
   }
 
+  /** Slide by a drag of (dx, dy) px: across the screen flying; walking, level sideways and straight up. */
   private pan(dx: number, dy: number) {
-    const v = this.view();
-    const right: Vec3 = [v[0], v[4], v[8]];
-    const upv: Vec3 = [v[1], v[5], v[9]];
     const k = (2 * this.distance * Math.tan(this.fov / 2) * this.speed) / this.el.clientHeight;
-    for (let i = 0; i < 3; i++) this.target[i] += (-dx * right[i] + dy * upv[i]) * k;
-  }
-
-  private zoom(factor: number) {
-    this.distance = Math.min(Math.max(this.distance * factor, 1e-3), 1e5);
-    this.updateClip();
+    this.move([-dx * k, dy * k, 0]);
   }
 
   private onDown = (e: PointerEvent) => {
@@ -191,8 +186,10 @@ export class OrbitControls {
     if (this.pointers.size === 2) {
       prev.x = e.clientX;
       prev.y = e.clientY;
+      // Spreading the fingers moves forward (doubling their spread, about
+      // three-quarters of the distance to the target), pinching moves back.
       const d = this.pinch();
-      if (this.pinchDist > 0 && d > 0) this.zoom(this.pinchDist / d);
+      if (this.pinchDist > 0 && d > 0) this.move([0, 0, Math.log(d / this.pinchDist) * this.distance * this.speed]);
       this.pinchDist = d;
       this.pan(dx / 2, dy / 2);
     } else {

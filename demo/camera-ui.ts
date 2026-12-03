@@ -51,7 +51,7 @@ export function buildCameraUI(viewer: SplootViewer, body: HTMLElement, el: El, r
     c.mode = m;
     modes.forEach((b, i) => b.setAttribute('aria-checked', String(MODES[i] === m)));
     modeTip.textContent = {
-      walk: 'Drag to look around · W A S D or arrows to move, staying level, ← → to turn · Q down, E up · shift for faster · scroll to move forward · right-drag to pan.',
+      walk: 'Drag to look around · W A S D or arrows to move, staying level, ← → to turn · Q down, E up · shift for faster · scroll to move forward · right-drag to pan. On a touch screen: drag to look around, spread or pinch two fingers to move forward or back, drag two fingers to slide.',
       fly: 'Like walk, but you move the way you look: looking up and moving forward takes you up.',
     }[m];
   };
@@ -70,7 +70,7 @@ export function buildCameraUI(viewer: SplootViewer, body: HTMLElement, el: El, r
   const fmtSpeed = (x: number) => `${x < 1 ? +x.toFixed(2) : x < 10 ? +x.toFixed(1) : Math.round(x)}×`;
   const move = slider('Move speed', Math.log(0.1), Math.log(100), 0.005, 0, () => Math.log(c.speed), (v) => (c.speed = Math.exp(v)),
     { format: (v) => fmtSpeed(Math.exp(v)), parse: (t) => { const x = plainParse(t.replace(/×|x/gi, '')); return x && x > 0 ? Math.log(x) : undefined; } },
-    'How fast keys, scroll and right-drag move you. Each scene starts at a speed set from how far away it is from the start view');
+    'How fast keys, scroll, right-drag and pinching move you. Each scene starts at a speed set from how far away it is from the start view');
 
   // --- Lens: focal length as a full-frame equivalent, kept as a log-scale slider.
   const lens = slider('Focal length', Math.log(10), Math.log(300), 0.005, Math.log(fovToMm((50 * Math.PI) / 180)),
