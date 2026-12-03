@@ -591,7 +591,7 @@ function build() {
     animRows.forEach((r) => r.classList.toggle('inactive', !animOn.checked));
   };
   animOn.onchange = animate;
-  type AnimKey = 'fps' | 'turn' | 'move' | 'size' | 'curve';
+  type AnimKey = 'fps' | 'turn' | 'move' | 'size' | 'curve' | 'hue' | 'saturation' | 'brightness';
   const animRow = (key: AnimKey, label: string, min: number, max: number, step: number, format: (v: number) => string, title: string, scale = 1) => {
     const scrub = scrubNumber({
       value: anim[key] * scale, min, max, step, reset: defaultAnimation[key] * scale, label, format,
@@ -607,6 +607,9 @@ function build() {
   animRow('move', 'Move', 0, 100, 1, (v) => `±${v}% width`, 'Each step a stroke is moved by up to this share of its own width, along it and across it', 100);
   animRow('size', 'Size', 0, 50, 1, (v) => `±${v}%`, 'Each step a stroke is drawn up to this much bigger or smaller', 100);
   animRow('curve', 'Curve', 0, 100, 1, (v) => `±${v}% width`, 'Each step a stroke bends more or less, by up to this share of its width at its middle (brushes that bend only)', 100);
+  animRow('hue', 'Hue', 0, 60, 1, (v) => `±${v}°`, 'Each step a stroke\'s colour is turned round the colour wheel by up to this, either way');
+  animRow('saturation', 'Saturation', 0, 50, 1, (v) => `±${v}%`, 'Each step a stroke\'s colour gets up to this much more or less saturated', 100);
+  animRow('brightness', 'Brightness', 0, 50, 1, (v) => `±${v}%`, 'Each step a stroke gets up to this much lighter or darker', 100);
   animSection.append(
     el('label', { className: 'check', title: 'Redraw every stroke slightly differently a few times a second, like the frames of a hand-drawn animation. Every change is random, new each step, and from the stroke\'s own place, so strokes shake in place and never drift.' }, animOn, 'Animate strokes'),
     ...animRows,

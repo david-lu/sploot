@@ -210,7 +210,7 @@ export interface FrameParams {
    * Animation: on each `step`, every stroke changes by a random amount up to
    * these (see `AnimationOptions`), differently on each step.
    */
-  boil?: { step: number; turn: number; move: number; size: number; curve: number } | null;
+  boil?: { step: number; turn: number; move: number; size: number; curve: number; hue: number; saturation: number; brightness: number } | null;
 }
 
 export class StrokeRenderer {
@@ -996,6 +996,8 @@ export class StrokeRenderer {
     const pos = (v: number, max: number) => Math.min(Math.max(v || 0, 0), max);
     if (bo) gl.uniform4f(u.uBoil, (pos(bo.turn, 90) * Math.PI) / 180, pos(bo.move, 2), pos(bo.size, 0.95), pos(bo.curve, 2));
     else gl.uniform4f(u.uBoil, 0, 0, 0, 0);
+    if (bo) gl.uniform3f(u.uBoilColour, (pos(bo.hue, 180) * Math.PI) / 180, pos(bo.saturation, 1), pos(bo.brightness, 1));
+    else gl.uniform3f(u.uBoilColour, 0, 0, 0);
     gl.uniform1ui(u.uBoilStep, f.boil ? f.boil.step >>> 0 : 0);
 
     gl.bindVertexArray(this.paperVao);

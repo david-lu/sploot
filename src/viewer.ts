@@ -30,8 +30,14 @@ export interface AnimationOptions {
   size: number;
   /** Curve (for brushes that bend), up to ± this × the stroke's width of bow at its middle (default 0.08). */
   curve: number;
+  /** Hue, turned up to ± this many degrees (default 4). */
+  hue: number;
+  /** Saturation, up to ± this × itself (default 0.06). */
+  saturation: number;
+  /** Brightness, up to ± this × itself (default 0.04). */
+  brightness: number;
 }
-export const defaultAnimation: AnimationOptions = { fps: 8, turn: 3, move: 0.08, size: 0.05, curve: 0.08 };
+export const defaultAnimation: AnimationOptions = { fps: 8, turn: 3, move: 0.08, size: 0.05, curve: 0.08, hue: 4, saturation: 0.06, brightness: 0.04 };
 
 export interface ViewerOptions {
   /** Canvas to draw into. If omitted, one is created inside `container`. */
@@ -388,7 +394,7 @@ export class SplootViewer {
 
   /**
    * Animate the strokes: `fps` times a second each one is redrawn turned,
-   * moved, resized and curved by a random amount up to the settings (see
+   * moved, resized, curved and recoloured by a random amount up to the settings (see
    * `AnimationOptions`). Unset keys keep their value (or the default); null
    * stops it.
    */
@@ -523,7 +529,7 @@ export class SplootViewer {
     }
     // Animating: a new picture at each step.
     const a = this.animation;
-    const anim = a && this.mode === 'sploot' && (a.turn > 0 || a.move > 0 || a.size > 0 || a.curve > 0) ? a : null;
+    const anim = a && this.mode === 'sploot' && [a.turn, a.move, a.size, a.curve, a.hue, a.saturation, a.brightness].some((v) => v > 0) ? a : null;
     if (anim) {
       const step = Math.floor((now * Math.min(Math.max(anim.fps, 0.1), 60)) / 1000);
       if (step !== this.boilStep) {
@@ -564,7 +570,7 @@ export class SplootViewer {
         exposure: 2 ** this.skyOptions.exposure,
         turn: this.skyOptions.rotation / 360,
       } : null,
-      boil: anim ? { step: this.boilStep, turn: anim.turn, move: anim.move, size: anim.size, curve: anim.curve } : null,
+      boil: anim ? { step: this.boilStep, ...anim } : null,
     });
   }
 

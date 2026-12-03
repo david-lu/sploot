@@ -60,6 +60,8 @@ uniform float uJitterByColour;
 // Animation, each stroke's largest change per step: turn (radians), move and
 // curve (× its width), size (× itself); all 0 is off. And the step it's on.
 uniform vec4 uBoil;
+// ... and its colour: hue (radians), saturation and brightness (× themselves).
+uniform vec3 uBoilColour;
 uniform uint uBoilStep;
 // Each brush's own settings, per slot (1-8: the rules; 0: the default brush).
 // Width and length multipliers, angle (radians), 1 = angle on screen /
@@ -180,6 +182,8 @@ vec3 colorBlend(vec3 tint, vec3 c) {
   return r;
 }
 
+vec3 vary(vec3 rgb, vec3 hsv);
+
 void emit(vec4 clip, vec2 alongPx, vec2 acrossPx, vec4 color, vec3 tint, int style, vec2 size, float bend) {
   vec2 k = 2.0 / uViewport;
   vec2 centre = clip.xy / clip.w;
@@ -187,7 +191,7 @@ void emit(vec4 clip, vec2 alongPx, vec2 acrossPx, vec4 color, vec3 tint, int sty
   // hand-drawn frames. Each change is uniformly random between minus and plus
   // its setting, new every step and always from the stroke's own pose (so
   // strokes shake in place, never drift). (Not the plain Gaussian splats.)
-  if (any(greaterThan(uBoil, vec4(0.0))) && style != 3) {
+  if ((any(greaterThan(uBoil, vec4(0.0))) || any(greaterThan(uBoilColour, vec3(0.0)))) && style != 3) {
     uint i = uint(gl_FragCoord.y) * 1024u + uint(gl_FragCoord.x);
     uint h = i ^ hash(uBoilStep * 0x632be5abu + 0x2545f491u);
     vec2 dirA = normalize(alongPx + vec2(1e-9, 0.0)), dirC = normalize(acrossPx + vec2(0.0, 1e-9));
@@ -203,6 +207,13 @@ void emit(vec4 clip, vec2 alongPx, vec2 acrossPx, vec4 color, vec3 tint, int sty
     // Curve: bend is the bow at the middle in half-widths, so × 2 for widths.
     // (Only brushes that bend: the procedural ones and the long scans.)
     if (style != 4 && (style <= 8 || style == 12)) bend = clamp(bend + (rnd(h, 24u) * 2.0 - 1.0) * 2.0 * uBoil.w, -2.5, 2.5);
+    // Colour: hue turned, saturation and brightness scaled, the same for the
+    // stroke's second tint so the two keep their difference.
+    if (any(greaterThan(uBoilColour, vec3(0.0)))) {
+      vec3 shift = (vec3(rnd(h, 25u), rnd(h, 26u), rnd(h, 27u)) * 2.0 - 1.0) * uBoilColour;
+      color.rgb = vary(color.rgb, shift);
+      tint = vary(tint, shift);
+    }
   }
   // Off screen only if the whole quad is (with room for padding, bend and
   // ragged edges), so big strokes don't pop in at the edges while panning.
