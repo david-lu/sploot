@@ -57,6 +57,9 @@ uniform float uThin;
 // 1 while Smooth colour is on: colour jitter is keyed on each splat's
 // (smoothed) colour, so a patch smoothed to one colour shifts as one.
 uniform float uJitterByColour;
+// Animation: how much each stroke wobbles (0 off), and the step it's on.
+uniform float uBoil;
+uniform uint uBoilStep;
 // Each brush's own settings, per slot (1-8: the rules; 0: the default brush).
 // Width and length multipliers, angle (radians), 1 = angle on screen /
 // 0 = from the splat's direction.
@@ -178,11 +181,30 @@ vec3 colorBlend(vec3 tint, vec3 c) {
 
 void emit(vec4 clip, vec2 alongPx, vec2 acrossPx, vec4 color, vec3 tint, int style, vec2 size, float bend) {
   vec2 k = 2.0 / uViewport;
+  vec2 centre = clip.xy / clip.w;
+  // Animation: every step, each stroke is redrawn a little differently, like
+  // hand-drawn frames: turned, nudged, resized and bent by a small random
+  // amount of its own. (Not the plain Gaussian splats.)
+  if (uBoil > 0.0 && style != 3) {
+    uint i = uint(gl_FragCoord.y) * 1024u + uint(gl_FragCoord.x);
+    uint h = i ^ hash(uBoilStep * 0x632be5abu + 0x2545f491u);
+    float turn = (rnd(h, 20u) * 2.0 - 1.0) * 0.14 * uBoil;
+    float grow = exp2((rnd(h, 21u) * 2.0 - 1.0) * 0.18 * uBoil);
+    mat2 R = mat2(cos(turn), sin(turn), -sin(turn), cos(turn));
+    // Nudged by up to a third of its width, and an eighth of its length along it.
+    vec2 nudge = (rnd(h, 22u) * 2.0 - 1.0) * 0.12 * alongPx + (rnd(h, 23u) * 2.0 - 1.0) * 0.35 * acrossPx;
+    centre += nudge * uBoil * k;
+    alongPx = R * alongPx * grow;
+    acrossPx = R * acrossPx * grow;
+    size *= grow;
+    // (Only brushes that bend: the procedural ones and the long scans.)
+    if (style != 4 && (style <= 8 || style == 12)) bend = clamp(bend + (rnd(h, 24u) * 2.0 - 1.0) * 0.4 * uBoil, -2.5, 2.5);
+  }
   // Off screen only if the whole quad is (with room for padding, bend and
   // ragged edges), so big strokes don't pop in at the edges while panning.
   vec2 ext = (abs(alongPx) * 1.6 + abs(acrossPx) * 3.5 + 4.0) * k;
-  if (any(greaterThan(abs(clip.xy / clip.w) - ext, vec2(1.0)))) { cull(); return; }
-  o0 = uvec4(floatBitsToUint(clip.x / clip.w), floatBitsToUint(clip.y / clip.w),
+  if (any(greaterThan(abs(centre) - ext, vec2(1.0)))) { cull(); return; }
+  o0 = uvec4(floatBitsToUint(centre.x), floatBitsToUint(centre.y),
              packHalf2x16(alongPx * k), packHalf2x16(acrossPx * k));
   o1 = uvec4(pack8(color), pack8(vec4(tint, 0.0)) | (uint(style) << 24) | (uint(slot) << 28),
              packHalf2x16(size), floatBitsToUint(bend));

@@ -2,6 +2,7 @@ import {
   SplootViewer,
   brushPresets,
   defaultBrush,
+  defaultAnimation,
   type BrushSettings,
   type Vec3,
 } from '../src';
@@ -454,6 +455,7 @@ function build() {
   // Fill gaps is part of the brush (and so of presets), in its own section
   // right after it, so it isn't lost under the rules.
   const fillSection = section('Fill gaps', true, true);
+  const animSection = section('Animate', true, true);
   const savePreset = el('button', { type: 'button', className: 'small-button', textContent: 'Save', title: 'Save the brush as it is now as one of your presets (kept in this browser)' });
   const deletePreset = el('button', { type: 'button', className: 'small-button', textContent: 'Delete', title: 'Delete this preset of yours' });
   // The menu: the built-in presets, then yours.
@@ -561,6 +563,27 @@ function build() {
     el('div', { className: 'row wide', title: 'Paper texture and vignette, over the colour or the sky' }, el('label', { textContent: 'Grain' }), grain.el),
   );
   fillSection.append(fillGroup);
+
+  // Animation: the strokes redrawn a little differently, a few times a second.
+  const anim = { ...defaultAnimation };
+  const animOn = el('input', { type: 'checkbox', checked: false });
+  const animRows: HTMLElement[] = [];
+  const animate = () => {
+    viewer.setAnimation(animOn.checked ? anim : null);
+    animRows.forEach((r) => r.classList.toggle('inactive', !animOn.checked));
+  };
+  animOn.onchange = animate;
+  const fps = scrubNumber({ value: anim.fps, min: 1, max: 24, step: 1, reset: defaultAnimation.fps, label: 'Speed', format: (v) => `${v} fps`, onChange: (v) => { anim.fps = v; animate(); } });
+  const amount = scrubNumber({ value: anim.amount, min: 0, max: 1, step: 0.01, reset: defaultAnimation.amount, label: 'Amount', ...percent, onChange: (v) => { anim.amount = v; animate(); } });
+  animRows.push(
+    el('div', { className: 'row', title: 'New strokes per second: low is a slow, hand-drawn boil, high a fast shimmer' }, el('label', { textContent: 'Speed' }), fps.el),
+    el('div', { className: 'row', title: 'How far each stroke turns, moves and changes size from one frame to the next' }, el('label', { textContent: 'Amount' }), amount.el),
+  );
+  animSection.append(
+    el('label', { className: 'check', title: 'Redraw every stroke slightly differently a few times a second, like the frames of a hand-drawn animation' }, animOn, 'Animate strokes'),
+    ...animRows,
+  );
+  animate();
   section('Rendering', false, false).append(
     el('label', { className: 'check', title: 'On high-DPI screens, render at 1× while the camera moves and sharpen when it stops. Faster on big scenes.' },
       motion, 'Lower resolution while moving'),

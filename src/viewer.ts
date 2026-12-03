@@ -13,6 +13,18 @@ import { brushPresets, defaultBrush, type BrushSettings, type SplatData } from '
 
 const SPLAT_BRUSH: Partial<BrushSettings> = { shape: 'splat', rules: [], tip: { opacity: 1, opacityGamma: 1, sampleColor: 0 } };
 
+/**
+ * Strokes redrawn a little differently several times a second, like
+ * hand-drawn animation frames ("boiling" lines).
+ */
+export interface AnimationOptions {
+  /** New strokes per second (default 8). */
+  fps: number;
+  /** How far each stroke turns, moves and changes size, 0-1 (default 0.35). */
+  amount: number;
+}
+export const defaultAnimation: AnimationOptions = { fps: 8, amount: 0.35 };
+
 export interface ViewerOptions {
   /** Canvas to draw into. If omitted, one is created inside `container`. */
   canvas?: HTMLCanvasElement;
@@ -27,6 +39,8 @@ export interface ViewerOptions {
   /** An equirectangular sky behind the scene (see `setSky`). */
   sky?: string | Blob | ArrayBuffer;
   skyOptions?: Partial<SkyOptions>;
+  /** Animate the strokes (see `setAnimation`). */
+  animation?: Partial<AnimationOptions> | null;
   /** Vertical field of view, degrees. */
   fov?: number;
   /** World up axis. Scenes from the reference 3DGS trainer are usually [0, -1, 0]. */
@@ -102,6 +116,9 @@ export class SplootViewer {
   /** See `setSky`. Treat as read-only. */
   skyOptions: SkyOptions = { ...defaultSky };
   private hasSky = false;
+  /** See `setAnimation`. Treat as read-only. */
+  animation: AnimationOptions | null = null;
+  private boilStep = 0;
   private skyId = 0;
 
   private renderer: StrokeRenderer;
@@ -153,6 +170,7 @@ export class SplootViewer {
     this.renderer.onChange = () => this.invalidate();
     if (opts.effects) this.setEffects(opts.effects);
     if (opts.skyOptions) this.setSkyOptions(opts.skyOptions);
+    if (opts.animation) this.setAnimation(opts.animation);
     if (opts.sky) this.setSky(opts.sky).catch((e) => console.error(e));
     this.sorter = new DepthSorter();
     this.sorter.onSorted = (indices) => {
@@ -350,6 +368,16 @@ export class SplootViewer {
     this.dirty = true;
   }
 
+  /**
+   * Animate the strokes: each one is redrawn slightly turned, moved and
+   * resized `fps` times a second, by up to `amount`. Unset keys keep their
+   * value (or the default); null stops it.
+   */
+  setAnimation(a: Partial<AnimationOptions> | null) {
+    this.animation = a ? { ...defaultAnimation, ...this.animation, ...a } : null;
+    this.dirty = true;
+  }
+
   setBackground(color: string, grain = this.grain) {
     this.background = parseColor(color);
     this.grain = grain;
@@ -468,6 +496,15 @@ export class SplootViewer {
       // (The gap is capped: with a still camera the last frame may be long ago.)
       else if (this.cameraStill()) fade = Math.exp(-Math.min(now - this.lastFrame, 33) / 70);
     }
+    // Animating: a new picture at each step.
+    const anim = this.animation && this.mode === 'sploot' && this.animation.amount > 0 ? this.animation : null;
+    if (anim) {
+      const step = Math.floor((now * Math.min(Math.max(anim.fps, 0.1), 60)) / 1000);
+      if (step !== this.boilStep) {
+        this.boilStep = step;
+        this.dirty = true;
+      }
+    }
     if (!this.dirty) return;
     this.dirty = false;
     this.lastFrame = now;
@@ -499,6 +536,7 @@ export class SplootViewer {
         exposure: 2 ** this.skyOptions.exposure,
         turn: this.skyOptions.rotation / 360,
       } : null,
+      boil: anim ? { step: this.boilStep, amount: anim.amount } : null,
     });
   }
 

@@ -68,6 +68,7 @@ viewer.setBrush({                                   // first matching rule picks
 });
 viewer.setBrush('hatching');                        // switch preset
 viewer.setMode('splat');                            // plain Gaussians for reference; 'sploot' for strokes
+viewer.setAnimation({ fps: 8, amount: 0.35 });      // strokes redrawn slightly differently 8× a second; null stops it
 ```
 
 Render your own splats with `viewer.setSplats(data)`, where `data` is a `SplatData`:

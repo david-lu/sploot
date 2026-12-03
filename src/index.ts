@@ -23,7 +23,7 @@ export {
   type HueRange,
   type ToneBalance,
 } from './grade';
-export { SplootViewer, type ViewerOptions, type LoadOptions, type RenderMode } from './viewer';
+export { SplootViewer, defaultAnimation, type ViewerOptions, type LoadOptions, type RenderMode, type AnimationOptions } from './viewer';
 export { OrbitControls, type OrbitState } from './controls';
 export { StrokeRenderer, type FrameParams } from './renderer';
 export { DepthSorter } from './sorter';
