@@ -370,16 +370,7 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
       bristles: 0.51, impasto: 0.7, texture: 'charcoal',
     },
   },
-  oil: { ...single },
   splatter: { ...single, shape: 'splatter', tip: { width: 1.1 } },
-  /** The procedural mix: oil strokes, watercolour splotches, pencil lines. */
-  classic: {
-    shape: 'flat',
-    rules: [
-      { brush: 'pencil', when: [{ on: 'rank', op: '>', value: 0.7 }] },
-      { brush: 'watercolor', when: [{ on: 'rank', op: '<', value: 0.3 }] },
-    ],
-  },
   watercolor: {
     ...single,
     shape: 'watercolor',
@@ -393,15 +384,6 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
       { brush: 'crosshatch', when: [{ on: 'rank', op: '<', value: 0.35 }] },
     ],
   }),
-  ink: {
-    ...single,
-    shape: 'comet',
-    minAspect: 4,
-    tip: {
-      width: 0.7, length: 1.27, sizeJitter: 0.5, bend: 0.35, opacityGamma: 0.6, colorJitter: 0.15,
-      bristles: 0, roughness: 0.2, dryness: 0, impasto: 0, softness: 0.05,
-    },
-  },
   /** Streaky dry brush, with charcoal grain cut out of the strokes. */
   dryBrush: { ...single, shape: 'dry', tip: { width: 1.3, texture: 'charcoal', textureMode: 'subtract', textureDepth: 0.35 } },
   /**
@@ -417,13 +399,6 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
       { brush: 'square', when: [{ on: 'rank', op: '<', value: 0.4 }],
         tip: { sizeJitter: 0.2, angleJitter: 4, colorJitter: 0.1, opacityGamma: 1, texture: 'lines', textureMode: 'and', textureScale: 0.06 } },
     ],
-  },
-  marker: {
-    ...single,
-    shape: 'flat',
-    brushSizes: [4, 10],
-    minAspect: 3,
-    tip: { sizeJitter: 0, angleJitter: 3, bend: 0.1, colorJitter: 0, bristles: 0, roughness: 0.05, dryness: 0, impasto: 0, softness: 0.08 },
   },
   /** Every stroke at 45° on screen. */
   hatching: {

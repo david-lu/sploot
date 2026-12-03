@@ -12,15 +12,11 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string,
 const INFO: Record<string, [string, string]> = {
   mixed: ['Mixed', 'Oil strokes; pencil for very long splats, watercolour for faint ones, charcoal dry brush for long ones, blots for round ones'],
   impressionist: ['Impressionist', 'Charcoal-grained splatter strokes, one brush throughout'],
-  oil: ['Oil', 'Scanned oil strokes, one brush throughout'],
   splatter: ['Splatter', 'Ink splats and spatter'],
-  classic: ['Classic', 'Procedural oil, watercolour and pencil'],
   watercolor: ['Watercolour', 'Soft washes with pooled rims'],
   pencil: ['Pencil', 'Lines, crosshatching and scribbles'],
-  ink: ['Ink', 'Tapering brush-pen strokes'],
   dryBrush: ['Dry brush', 'Streaky dry brush with charcoal grain'],
   graphic: ['Graphic', 'Upright cut-out squares, with halftone'],
-  marker: ['Marker', 'Flat felt-tip strokes in two widths'],
   hatching: ['Hatching', 'Fine strokes, all at 45°'],
 };
 
