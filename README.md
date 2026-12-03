@@ -220,11 +220,15 @@ For more speed, raise `thinning` toward 1, set `simplify` when loading, or lower
 | --- | --- |
 | `npm run dev` | Demo with hot reload |
 | `npm run build` | Library → `dist/sploot.js` + type declarations |
-| `npm run build:demo` | Static demo → `demo-dist/` (relative paths, ready for GitHub Pages) |
+| `npm run build:demo` | Static demo → `demo-dist/` (relative paths, ready for GitHub Pages or Vercel) |
 | `npm run typecheck` | `tsc --noEmit` |
 | `node scripts/bake-brushes.mjs <dir>` | Rebuild `src/brushes/` (the scanned-brush texture strips) from the scans; see the script for the source and picks. Needs ffmpeg |
 | `node scripts/bake-textures.mjs <DP106881.jpg> <LDR_LLL1_0.png>` | Rebuild `src/brushes/charcoal.png` and `noise.png` (the charcoal and noise textures: tileable, evenly spread threshold maps) from the charcoal drawing and the blue-noise file; see the script for the sources. Needs ffmpeg |
 | `node scripts/bake-pencils.mjs <sheet.jpg>` | Rebuild `src/brushes/pencil.png` (the pencil marks) from the source sheet; see the script. Needs ffmpeg |
+
+### Deploying the demo to Vercel
+
+`vercel.json` builds the demo (`npm run build:demo`) and serves `demo-dist/`, so importing the repository into Vercel (or running `vercel` here) needs no settings. Scenes and skies load from their own hosts at run time; the site itself is static.
 
 ## Credits
 
