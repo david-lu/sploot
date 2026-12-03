@@ -504,12 +504,10 @@ function section(title: string, openByDefault: boolean, brush: boolean) {
 }
 
 function build() {
-  // Presets first, on their own: a preset is the brush sections below plus the effects.
+  // Presets first, on their own: a preset is the brush sections below, the
+  // effects, and Fill gaps (under Rendering; it's part of the brush settings).
   const presetSection = section('Preset', true, false);
   const style = section('Brush', true, true);
-  // Fill gaps is part of the brush (and so of presets), in its own section
-  // right after it, so it isn't lost under the rules.
-  const fillSection = section('Fill gaps', true, true);
   const animSection = section('Animate', true, true);
   const savePreset = el('button', { type: 'button', className: 'small-button', textContent: 'Save', title: 'Save the brush and effects as they are now into this preset of yours. Built-in presets stay as they are: make a new one from the menu instead' });
   const deletePreset = el('button', { type: 'button', className: 'small-button', textContent: 'Delete', title: 'Delete this preset of yours' });
@@ -653,7 +651,6 @@ function build() {
   paper.append(
     el('div', { className: 'row wide', title: 'Paper texture and vignette, over the colour or the sky' }, el('label', { textContent: 'Grain' }), grain.el),
   );
-  fillSection.append(fillGroup);
 
   // Animation: the strokes redrawn a little differently, a few times a second.
   const anim = { ...defaultAnimation };
@@ -737,6 +734,7 @@ function build() {
       pacing, 'Even frame pacing'),
     el('label', { className: 'check', title: 'Frames drawn per second, top right. The picture is only redrawn when something changes, so it reads "idle" while nothing moves.' },
       fpsOn, 'Show frame rate'),
+    fillGroup,
   );
   scene.append(
     el('div', { className: 'sub-head', textContent: 'Simplify' }),
