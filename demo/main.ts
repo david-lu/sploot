@@ -39,7 +39,7 @@ function status(s: string) {
 
 /** Frame rate, top right: frames drawn over the last second (the picture only redraws when something changes). */
 const fps = (() => {
-  const box = el('div', { id: 'fps', hidden: true, title: 'Frames drawn per second, and the time between them' });
+  const box = el('div', { id: 'fps', hidden: true, title: 'Frames drawn per second, the average time between them and the longest gap in the last second. Paced: frames take longer than the screen\'s refresh, so they are drawn on an even fraction of it (every frame on screen equally long).' });
   stage.append(box);
   const times: number[] = [];
   let timer = 0;
@@ -51,7 +51,12 @@ const fps = (() => {
       return;
     }
     const rate = ((times.length - 1) * 1000) / (times[times.length - 1] - times[0]);
-    box.textContent = `${Math.round(rate)} fps · ${(1000 / rate).toFixed(1)} ms`;
+    // The longest gap between frames: a hitch the average hides.
+    let worst = 0;
+    for (let i = 1; i < times.length; i++) worst = Math.max(worst, times[i] - times[i - 1]);
+    const pace = viewer.framePace;
+    const paced = pace.every > 1 ? ` · paced to ${Math.round(pace.refreshRate / pace.every)}` : '';
+    box.textContent = `${Math.round(rate)} fps · ${(1000 / rate).toFixed(1)} ms · worst ${Math.round(worst)} ms${paced}`;
   };
   viewer.onDraw = (now) => { if (!box.hidden) times.push(now); };
   return {
@@ -677,6 +682,7 @@ function build() {
   const occ = savedCheck('sploot-occlusion', 'occlusion', true, (on) => viewer.setOcclusion(on));
   const colourSampling = savedCheck('sploot-color-sampling', 'colorsampling', true, (on) => viewer.setColorSampling(on));
   const fpsOn = savedCheck('sploot-fps', 'fps', false, (on) => fps.show(on));
+  const pacing = savedCheck('sploot-pacing', 'pacing', true, (on) => (viewer.framePacing = on));
   section('Rendering', false, false).append(
     el('div', { className: 'row wide', title: 'Render fewer pixels and scale the picture up: much faster on big or high-DPI screens, a little softer. Brush sizes follow, so the painting keeps its look.' },
       el('label', { textContent: 'Resolution' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Resolution' }, ...scaleButtons)),
@@ -687,6 +693,8 @@ function build() {
       occ, 'Occlusion'),
     el('label', { className: 'check', title: 'Strokes take the plain Gaussian render\'s colour where their splat lies (by each brush\'s From Gaussians), which evens out blotchy splat colours. Off, every stroke keeps its splat\'s own colour.\n\nEither one renders the scene once more as Gaussians, at low resolution (which also lets strokes follow edges); with both off that is skipped, about 1 ms a frame faster.' },
       colourSampling, 'Colour sampling'),
+    el('label', { className: 'check', title: 'When frames take longer than the screen\'s refresh, draw them on an even fraction of it (60, 40 or 30 fps on a 120 Hz screen) so each stays on screen equally long. Motion is even, at a somewhat lower frame rate; off, it draws each frame as soon as it can, faster on average but uneven (70 fps on a 120 Hz screen shows frames for one refresh or two at random).' },
+      pacing, 'Even frame pacing'),
     el('label', { className: 'check', title: 'Frames drawn per second, top right. The picture is only redrawn when something changes, so it reads "idle" while nothing moves.' },
       fpsOn, 'Show frame rate'),
   );

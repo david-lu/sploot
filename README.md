@@ -214,7 +214,9 @@ Changes that would pop are smoothed instead:
 - **Strokes near the camera:** they fade out instead of disappearing at the near plane.
 - **Strokes behind others:** how much of each the surfaces in front let through, and the colour it samples, ease over about 90 ms (see above).
 
-To watch the frame rate, the demo shows one in the picture's top-right corner (Rendering → Show frame rate, or `?fps=1`); a page of your own can count `viewer.onDraw`, which is called after each frame. The picture is only redrawn when something changes, so a still view draws nothing.
+**Frame pacing.** When frames take longer than the display's refresh, the viewer draws them on an even fraction of it (60, 40 or 30 fps on a 120 Hz screen) rather than as soon as each is done, so every frame stays on screen equally long. Unpaced, 70 fps on a 120 Hz screen shows frames for one refresh or two at random, which reads as stutter however high the average. The pace adapts: it slows a step when over a quarter of recent frames run late, and tries a step faster after a second and a half without. `framePacing: false` (or `viewer.framePacing = false`) draws as fast as it can instead; `viewer.framePace` says the pace now. A new draw order from the sorter is uploaded when the next frame starts, not when it arrives, since uploading while the GPU is still drawing with the old one can hold up the page.
+
+To watch the frame rate, the demo shows one in the picture's top-right corner (Rendering → Show frame rate, or `?fps=1`): frames per second, the average and longest gap between frames in the last second (a hitch the average hides), and the pace. A page of your own can count `viewer.onDraw`, which is called after each frame. The picture is only redrawn when something changes, so a still view draws nothing.
 
 For more speed, raise `thinning` toward 1, set `simplify` when loading, or lower `pixelRatio`.
 

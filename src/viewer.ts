@@ -96,6 +96,14 @@ export interface ViewerOptions {
    * both off that pass is skipped, about 1 ms a frame.
    */
   colorSampling?: boolean;
+  /**
+   * Frame pacing (default true): when frames take longer than the display's
+   * refresh, draw on an even fraction of it (60, 40 or 30 fps on a 120 Hz
+   * screen) instead of whenever a frame is done. Each frame then stays on
+   * screen equally long, so motion is even; unpaced, 70 fps on a 120 Hz
+   * screen shows frames for one refresh or two at random, which stutters.
+   */
+  framePacing?: boolean;
 }
 
 /** 'sploot': brush strokes. 'splat': the plain Gaussian splats, for reference. */
@@ -186,6 +194,26 @@ export class SplootViewer {
   colorSampling = true;
   /** Called after each frame is drawn (to count the frame rate, say). */
   onDraw?: (now: number) => void;
+  /** See `ViewerOptions.framePacing`; can be changed at any time. */
+  framePacing = true;
+  /** The display's refresh interval, ms, measured from frames that draw nothing. */
+  private refresh = 1000 / 60;
+  private refreshKnown = false;
+  private lastRaf = 0;
+  private rafDrew = true;
+  /** While drawing continuously, draw every `pace`-th refresh. */
+  private pace = 1;
+  private paceSince = 0;
+  /** Recent frames that took longer than `pace` refreshes (1) or not (0). */
+  private paceLate: number[] = [];
+  /** Trying one refresh fewer than `probeFrom` (0: not trying); its frames so far and how many were late. */
+  private probeFrom = 0;
+  private probeFrames = 0;
+  private probeLate = 0;
+  private probeAgain = 0;
+  private lastDraw = -Infinity;
+  /** A new draw order from the sorter, uploaded at the start of the next frame. */
+  private pendingOrder: Uint32Array | null = null;
   private lastMove = -Infinity;
   /** Keep drawing until then, so the strokes' smoothed occlusion settles. */
   private settleUntil = -Infinity;
@@ -210,6 +238,7 @@ export class SplootViewer {
     if (opts.renderScale) this.setRenderScale(opts.renderScale);
     if (opts.occlusion === false) this.setOcclusion(false);
     if (opts.colorSampling === false) this.setColorSampling(false);
+    if (opts.framePacing === false) this.framePacing = false;
     this.brush = { ...defaultBrush };
     if (opts.brush) this.setBrush(opts.brush);
     this.mode = opts.mode ?? 'sploot';
@@ -226,7 +255,9 @@ export class SplootViewer {
     this.sorter.onSorted = (indices) => {
       if (this.disposed) return;
       this.sorting = false;
-      this.renderer.setOrder(indices);
+      // Uploaded when the next frame starts: uploading now, while the GPU is
+      // still drawing with the old order, can block the page until it's done.
+      this.pendingOrder = indices;
       this.dirty = true;
       // A new order swaps overlapping strokes; with the camera still, fade it in.
       if (this.cameraStill()) this.startFade();
@@ -542,13 +573,67 @@ export class SplootViewer {
     return this.canvas.toDataURL(type);
   }
 
-  private frame = () => {
+  /** Frame pacing now: frames are drawn every `every` refreshes of a `refreshRate` Hz display. */
+  get framePace() {
+    return { every: this.framePacing ? this.pace : 1, refreshRate: 1000 / this.refresh };
+  }
+
+  private frame = (t: number) => {
     if (this.disposed) return;
     this.raf = requestAnimationFrame(this.frame);
-    this.draw(performance.now(), false);
+    // The refresh interval, from frames after one that drew nothing (a frame
+    // that draws can hold up the next while the GPU catches up).
+    const dt = t - this.lastRaf;
+    this.lastRaf = t;
+    if (!this.rafDrew && dt > 3 && dt < 60 && (!this.refreshKnown || dt < this.refresh * 1.5)) {
+      this.refresh = this.refreshKnown ? this.refresh + (dt - this.refresh) * 0.1 : dt;
+      this.refreshKnown = true;
+    }
+    this.rafDrew = this.draw(t, false);
   };
 
-  private draw(now: number, still: boolean) {
+  /**
+   * Frame pacing: after each frame drawn right after another, how many
+   * refreshes it took. When over a quarter of the last 16 took longer than
+   * the pace, it slows by one refresh (a late frame now and then is cheaper
+   * than a slower pace). After a second and a half with hardly any late
+   * frames, one refresh fewer is tried for 16 frames, and kept unless over a
+   * quarter of them are late.
+   */
+  private paceFrame(refreshes: number, now: number) {
+    const late = refreshes > this.pace ? 1 : 0;
+    if (this.probeFrom) {
+      this.probeFrames++;
+      this.probeLate += late;
+      if (this.probeFrames < 16) return;
+      if (this.probeLate > 4) {
+        this.pace = this.probeFrom;
+        this.probeAgain = now + 4000;
+      }
+      this.probeFrom = 0;
+      this.paceLate = [];
+      this.paceSince = now;
+      return;
+    }
+    this.paceLate.push(late);
+    if (this.paceLate.length > 16) this.paceLate.shift();
+    const lates = this.paceLate.reduce((a, b) => a + b, 0);
+    // Never slower than about 24 frames a second.
+    const slowest = Math.max(1, Math.floor(1000 / this.refresh / 24));
+    if (lates > 4 && this.pace < slowest) {
+      this.pace++;
+      this.paceLate = [];
+      this.paceSince = now;
+    } else if (this.pace > 1 && lates <= 1 && this.paceLate.length >= 16 && now - this.paceSince > 1500 && now > this.probeAgain) {
+      this.probeFrom = this.pace;
+      this.probeFrames = 0;
+      this.probeLate = 0;
+      this.pace--;
+    }
+  }
+
+  /** Draws the frame if anything changed; returns whether it did. */
+  private draw(now: number, still: boolean): boolean {
     // Moving: render at the reduced resolution; sharpen 150 ms after it stops.
     const moving = !still && now - this.lastMove < 150;
     if (this.lowRes && !moving) {
@@ -578,7 +663,14 @@ export class SplootViewer {
         this.dirty = true;
       }
     }
-    if (!this.dirty) return;
+    if (!this.dirty) return false;
+    // Frame pacing: while drawing continuously, wait for the paced refresh
+    // (half a refresh early, as frame times are whole refreshes).
+    const since = now - this.lastDraw;
+    const continuous = !still && since < 250;
+    if (continuous && this.framePacing && since < (this.pace - 0.5) * this.refresh) return false;
+    if (continuous && this.framePacing) this.paceFrame(Math.round(since / this.refresh), now);
+    if (!still) this.lastDraw = now;
     this.dirty = false;
     // Strokes' occlusion eases over ~90 ms (see FrameParams.settle), so draw on
     // for half a second after a change; a still render (snapshot) takes it as is.
@@ -597,6 +689,10 @@ export class SplootViewer {
       this.lastSortView = view;
       this.sorting = true;
       this.sorter.sort(view);
+    }
+    if (this.pendingOrder) {
+      this.renderer.setOrder(this.pendingOrder);
+      this.pendingOrder = null;
     }
     const proj = this.controls.projection(width / height);
     this.renderer.render({
@@ -621,6 +717,7 @@ export class SplootViewer {
       colorSampling: this.colorSampling,
     });
     this.onDraw?.(now);
+    return true;
   }
 
   private cameraStill() {
