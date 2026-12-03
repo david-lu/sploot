@@ -65,7 +65,12 @@ export function buildCameraUI(viewer: SplootViewer, body: HTMLElement, el: El, r
   };
   let rotateK = 1;
   const rotate = slider('Turn speed', 0.2, 3, 0.05, 1, () => rotateK, (v) => { rotateK = v; c.rotateSpeed = 0.006 * v; }, { format: (v) => `${v.toFixed(2)}×` });
-  const move = slider('Move speed', 0.05, 3, 0.05, 0.6, () => c.moveSpeed, (v) => (c.moveSpeed = v), { format: (v) => v.toFixed(2) }, 'Distances per second, of the distance to the target');
+  // Speed: a multiplier on every move (keys, scroll, pan), on a log scale since
+  // scenes differ in scale by 100× and more.
+  const fmtSpeed = (x: number) => `${x < 1 ? +x.toFixed(2) : x < 10 ? +x.toFixed(1) : Math.round(x)}×`;
+  const move = slider('Move speed', Math.log(0.1), Math.log(100), 0.005, 0, () => Math.log(c.speed), (v) => (c.speed = Math.exp(v)),
+    { format: (v) => fmtSpeed(Math.exp(v)), parse: (t) => { const x = plainParse(t.replace(/×|x/gi, '')); return x && x > 0 ? Math.log(x) : undefined; } },
+    'How fast keys, scroll and right-drag move you (1× is normal). Scenes differ in scale, so a large one may need much more');
 
   // --- Lens: focal length as a full-frame equivalent, kept as a log-scale slider.
   const lens = slider('Focal length', Math.log(10), Math.log(300), 0.005, Math.log(fovToMm((50 * Math.PI) / 180)),

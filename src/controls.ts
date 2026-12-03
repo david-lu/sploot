@@ -43,6 +43,12 @@ export class OrbitControls {
   rotateSpeed = 0.006;
   /** Fly speed, in units of the orbit distance per second. */
   moveSpeed = 0.6;
+  /**
+   * Multiplies every move: keys, scroll and panning (default 1). Moves are
+   * measured in the orbit distance, so a scene that starts with its target
+   * just in front of the camera moves slowly; turn this up for it.
+   */
+  speed = 1;
   enabled = true;
   onChange: () => void = () => {};
   private keys = new Set<string>();
@@ -156,7 +162,7 @@ export class OrbitControls {
     const v = this.view();
     const right: Vec3 = [v[0], v[4], v[8]];
     const upv: Vec3 = [v[1], v[5], v[9]];
-    const k = (2 * this.distance * Math.tan(this.fov / 2)) / this.el.clientHeight;
+    const k = (2 * this.distance * Math.tan(this.fov / 2) * this.speed) / this.el.clientHeight;
     for (let i = 0; i < 3; i++) this.target[i] += (-dx * right[i] + dy * upv[i]) * k;
   }
 
@@ -207,7 +213,7 @@ export class OrbitControls {
     if (!this.enabled) return;
     e.preventDefault();
     const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
-    this.move([0, 0, Math.max(Math.min(-delta * 0.002, 0.5), -0.5) * this.distance]);
+    this.move([0, 0, Math.max(Math.min(-delta * 0.002, 0.5), -0.5) * this.distance * this.speed]);
     this.onChange();
   };
 
@@ -266,7 +272,7 @@ export class OrbitControls {
     const fast = k.has('ShiftLeft') || k.has('ShiftRight') ? 3 : 1;
     // Turn at about 90° a second (scaled with the turn speed).
     if (spin) this.turn(this.yaw + spin * dt * 1.6 * fast * (this.rotateSpeed / 0.006), this.pitch);
-    const step = this.distance * this.moveSpeed * dt * fast;
+    const step = this.distance * this.moveSpeed * this.speed * dt * fast;
     if (dir[0] || dir[1] || dir[2]) this.move([dir[0] * step, dir[1] * step, dir[2] * step]);
     this.onChange();
     this.flyRaf = requestAnimationFrame(this.fly);
