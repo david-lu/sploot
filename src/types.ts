@@ -288,7 +288,7 @@ export interface BrushSettings {
   tip?: BrushTip;
   /**
    * Fill gaps between strokes up to this many CSS px across with the colours
-   * around them (0 = off; default 24). Larger empty areas stay paper.
+   * around them (0 = off, the default; 24 is a good start). Larger empty areas stay paper.
    */
   fillGaps?: number;
   /** How much the gap fill covers, 0-1 (default 1); below 1 the paper shows through, like a thin wash. */
@@ -320,7 +320,7 @@ export const defaultBrush: BrushSettings = {
   minAspect: 2.5,
   maxLength: 400,
   pencilWidth: 1.3,
-  fillGaps: 24,
+  fillGaps: 0,
   fillOpacity: 1,
   fillSpread: 1,
   fillSoftness: 0,

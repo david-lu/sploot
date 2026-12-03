@@ -537,11 +537,13 @@ function build() {
   const motion = el('input', { type: 'checkbox', checked: viewer.motionPixelRatio !== null });
   motion.onchange = () => (viewer.motionPixelRatio = motion.checked ? 1 : null);
   // Paper the strokes leave bare in small gaps can be filled with the colours around it.
+  // Off by default; turned on, gaps up to this many px are filled.
+  const FILL_PX = 24;
   type FillKey = 'fillGaps' | 'fillOpacity' | 'fillSpread' | 'fillSoftness' | 'fillTexture';
   const fillRows: HTMLElement[] = [];
   const fillSlider = (key: FillKey, label: string, min: number, max: number, step: number, title: string) => {
     const scrub = scrubNumber({
-      value: viewer.brush[key] ?? 0, min, max, step, reset: defaultBrush[key] ?? 0, label, format: fmt,
+      value: viewer.brush[key] ?? 0, min, max, step, reset: key === 'fillGaps' ? FILL_PX : defaultBrush[key] ?? 0, label, format: fmt,
       onChange: (v) => {
         if (key === 'fillGaps' && !fillOn.checked) { fillPx = v; return; }  // kept for when it's on
         viewer.setBrush({ [key]: v });
@@ -556,7 +558,7 @@ function build() {
   // On or off by a checkbox: off is a gap size of 0, and the size you had
   // comes back when it's turned on again.
   const fillOn = el('input', { type: 'checkbox' });
-  let fillPx = viewer.brush.fillGaps || defaultBrush.fillGaps || 24;
+  let fillPx = viewer.brush.fillGaps || FILL_PX;
   const fillState = () => {
     const px = viewer.brush.fillGaps ?? 0;
     if (px > 0) fillPx = px;
@@ -662,11 +664,29 @@ function build() {
 
 // CC0 HDRIs from Poly Haven (polyhaven.com), loaded from their CDN.
 const PH = 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/';
+// CC0 skies from Poly Haven (mostly their "pure sky" ones, with no ground), by time of day.
+const sky = (group: string, id: string, title: string, file: string) => ({ group, id, title, url: `${PH}${file}_2k.hdr` });
 const skies = [
-  { id: 'kloofendal', title: 'Partly cloudy (Kloofendal)', url: PH + 'kloofendal_48d_partly_cloudy_puresky_2k.hdr' },
-  { id: 'qwantani', title: 'Dusk (Qwantani)', url: PH + 'qwantani_dusk_2_puresky_2k.hdr' },
-  { id: 'venice', title: 'Venice sunset', url: PH + 'venice_sunset_2k.hdr' },
-  { id: 'kiara', title: 'Dawn (Kiara)', url: PH + 'kiara_1_dawn_2k.hdr' },
+  sky('Day', 'kloofendal', 'Partly cloudy (Kloofendal)', 'kloofendal_48d_partly_cloudy_puresky'),
+  sky('Day', 'clear', 'Clear (Kloofendal)', 'kloofendal_43d_clear_puresky'),
+  sky('Day', 'noon', 'Clear noon (Qwantani)', 'qwantani_noon_puresky'),
+  sky('Day', 'summer', 'Summer clouds (Sunflowers)', 'sunflowers_puresky'),
+  sky('Day', 'autumn', 'Autumn afternoon', 'autumn_field_puresky'),
+  sky('Grey', 'overcast', 'Overcast', 'overcast_soil_puresky'),
+  sky('Grey', 'misty', 'Misty morning', 'kloofendal_misty_morning_puresky'),
+  sky('Grey', 'snow', 'Snowy', 'snow_field_puresky'),
+  sky('Sunrise & sunset', 'kiara', 'Dawn (Kiara)', 'kiara_1_dawn'),
+  sky('Sunrise & sunset', 'sunrise', 'Sunrise (Kloppenheim)', 'kloppenheim_06_puresky'),
+  sky('Sunrise & sunset', 'wasteland', 'Sunrise clouds (Wasteland)', 'wasteland_clouds_puresky'),
+  sky('Sunrise & sunset', 'venice', 'Venice sunset', 'venice_sunset'),
+  sky('Sunrise & sunset', 'belfast', 'Sunset (Belfast)', 'belfast_sunset_puresky'),
+  sky('Sunrise & sunset', 'sunset', 'Sunset (Qwantani)', 'qwantani_sunset_puresky'),
+  sky('Sunrise & sunset', 'industrial', 'Hazy sunset (Industrial)', 'industrial_sunset_puresky'),
+  sky('Sunrise & sunset', 'evening', 'Evening', 'evening_road_01_puresky'),
+  sky('Sunrise & sunset', 'qwantani', 'Dusk (Qwantani)', 'qwantani_dusk_2_puresky'),
+  sky('Night', 'moonrise', 'Moonrise', 'qwantani_moonrise_puresky'),
+  sky('Night', 'stars', 'Starry night', 'kloppenheim_02_puresky'),
+  sky('Night', 'cloudynight', 'Cloudy night', 'kloppenheim_07_puresky'),
 ];
 const skyFile = el('input', { type: 'file', accept: '.hdr,image/*', hidden: true });
 let setSkyFrom: (src: string | File | null, label?: string) => void = () => {};
@@ -682,7 +702,9 @@ function buildBackgroundUI(div: HTMLElement, colourRow: HTMLElement) {
   const pick = el('select', { title: 'The sky behind the scene: its own, or an equirectangular panorama' });
   const sceneOpt = el('option', { value: 'scene', hidden: true });
   const own = el('option', { value: 'own', hidden: true });
-  pick.append(sceneOpt, ...skies.map((k) => el('option', { value: k.id, textContent: k.title })), own);
+  const groups = [...new Set(skies.map((k) => k.group))].map((g) => el('optgroup', { label: g },
+    ...skies.filter((k) => k.group === g).map((k) => el('option', { value: k.id, textContent: k.title }))));
+  pick.append(sceneOpt, ...groups, own);
   const importBtn = el('button', { className: 'small-button', textContent: 'Import…', title: 'Load an equirectangular sky: a Radiance .hdr, or a JPEG / PNG / WebP panorama. You can also drop one on the picture.' });
   importBtn.onclick = () => skyFile.click();
   skyFile.onchange = () => {
