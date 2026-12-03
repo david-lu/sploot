@@ -160,7 +160,7 @@ viewer.effects;                   // the current stack
 | `tint` | `black`, `white` (hex), `amount` |
 | `posterize` | `levels` per channel (2-32) |
 
-`effect(type, settings)` fills in the defaults; `defaultEffect(type)` and `effectTypes` (with display names) are exported too. However many effects are on, the stack is baked into one 33³ 3D lookup table applied in the final full-screen pass, so the frame cost stays the same. In the demo's Effects panel, add effects from the searchable **+ Add effect** menu, drag a card's grip to reorder, click **fx** to switch one off, and use the curves editor (click to add a point, drag it off the graph or double-click to remove it).
+`effect(type, settings)` fills in the defaults; `defaultEffect(type)` and `effectTypes` (with display names) are exported too. However many effects are on, the stack is baked into one 33³ 3D lookup table applied in the final full-screen pass, so the frame cost stays the same. In the demo's Effects panel, add effects from the searchable **+ Add effect** menu or replace them all with a ready-made stack from the **Preset…** menu (searchable too, each listing its effects), drag a card's grip to reorder, click **fx** to switch one off, and use the curves editor (click to add a point, drag it off the graph or double-click to remove it).
 
 ## Cleanup
 

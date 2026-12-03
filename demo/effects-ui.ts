@@ -60,15 +60,17 @@ export function buildEffectsUI(viewer: SplootViewer, section: Section, el: El) {
   };
 
   const body = section('Effects', false, true);
-  const preset = el('select', { title: 'Replace the effects with a ready-made stack' });
-  preset.append(el('option', { value: '', textContent: 'Preset…' }));
-  for (const name of Object.keys(effectPresets)) preset.append(el('option', { value: name, textContent: name }));
-  preset.onchange = () => {
-    if (!preset.value) return;
-    viewer.setEffects(preset.value);
-    preset.value = '';
+  // Preset: a searchable menu of ready-made stacks, each noted with the effects in it.
+  const preset = el('button', { type: 'button', className: 'add-effect', title: 'Replace the effects with a ready-made stack', ariaHasPopup: 'listbox' },
+    el('span', { textContent: 'Preset…' }), el('span', { className: 'scene-chevron', ariaHidden: 'true' }));
+  const typeName = new Map(effectTypes.map((t) => [t.type, t.name]));
+  preset.onclick = () => searchMenu(preset, Object.keys(effectPresets).map((name) => {
+    const stack = effectPresets[name]().map((e) => typeName.get(e.type) ?? e.type);
+    return { value: name, label: name, note: stack.length ? stack.join(' · ') : 'No effects' };
+  }), (name) => {
+    viewer.setEffects(name);
     sync(true);
-  };
+  }, { placeholder: 'Search effect presets…', width: 280 });
   // + Add effect: a searchable menu, like the preset picker's.
   const add = el('button', { type: 'button', className: 'add-effect', title: 'Add an effect at the bottom of the stack', ariaHasPopup: 'listbox' },
     el('span', { textContent: '+ Add effect' }), el('span', { className: 'scene-chevron', ariaHidden: 'true' }));
