@@ -55,7 +55,7 @@ function withTip(tip: BrushTip | undefined, p: Partial<BrushTip>): BrushTip | un
 
 /** Picking a cut-out brush gives it its dot halftone, if it has no texture yet. */
 const forBrush = (brush: BrushShape, tip: BrushTip | undefined) =>
-  CUT_OUTS.has(brush) && (tip?.pattern ?? 'none') === 'none' ? withTip(tip, { pattern: 'dots' }) : tip;
+  CUT_OUTS.has(brush) && (tip?.texture ?? 'none') === 'none' ? withTip(tip, { texture: 'dots' }) : tip;
 
 const pct = (v: number) => (v > 0 && v < 0.005 ? '<1%' : `${Math.round(v * 100)}%`);
 

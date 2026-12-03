@@ -61,7 +61,7 @@ export async function renderPreviews() {
     for (const b of BRUSHES) {
       viewer.setBrush({
         shape: b.shape, rules: [],
-        tip: { sampleColor: 0, colorJitter: 0, sizeJitter: 0, angleJitter: 0, pattern: CUT_OUTS.has(b.shape) ? 'dots' : 'none' },
+        tip: { sampleColor: 0, colorJitter: 0, sizeJitter: 0, angleJitter: 0, texture: CUT_OUTS.has(b.shape) ? 'dots' : 'none' },
       });
       const url = await viewer.snapshot();
       previews.set(b.shape, url);

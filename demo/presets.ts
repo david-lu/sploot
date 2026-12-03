@@ -4,10 +4,23 @@ const KEY = 'sploot.presets';
 /** Your presets' values in the preset menu (and the `preset` URL parameter) start with this. */
 export const USER = 'user:';
 
+// Presets saved before the renames: a tip's `texture` was the on/off for
+// paint detail (now `detail`), and its texture was `pattern`, `patternMode`…
+function migrate(v: unknown): void {
+  if (!v || typeof v !== 'object') return;
+  const o = v as Record<string, unknown>;
+  if (typeof o.texture === 'boolean') { o.detail = o.texture; delete o.texture; }
+  for (const k of Object.keys(o)) {
+    if (k.startsWith('pattern')) { o['texture' + k.slice(7)] = o[k]; delete o[k]; }
+  }
+  Object.values(o).forEach(migrate);
+}
+
 /** Your saved presets, by name, kept in this browser. */
 export function userPresets(): Record<string, BrushSettings> {
   try {
     const v = JSON.parse(localStorage.getItem(KEY) ?? '{}');
+    migrate(v);
     return v && typeof v === 'object' ? v : {};
   } catch {
     return {};

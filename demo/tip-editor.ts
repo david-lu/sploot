@@ -1,3 +1,4 @@
+import { drawTextureSwatch } from './texture-swatches';
 import { defaultTip, type BrushTip } from '../src';
 import { percent, scrubNumber, type ScrubNumber } from './scrub-number';
 
@@ -13,7 +14,7 @@ type NumKey = { [K in keyof Tip]: Tip[K] extends number ? K : never }[keyof Tip]
  * - Colour: how much comes from the Gaussian render, a tint, opacity;
  * - Paint: texture inside strokes, bristles, roughness, dryness, relief,
  *   softness, and watercolour wash and rim;
- * - Texture: a pattern over the stroke and how it combines (halftone, AND,
+ * - Texture: a texture over the stroke and how it combines (halftone, AND,
  *   subtract, multiply), like Photoshop's brush Texture.
  * Changes go to `onChange` as they happen, with only what differs from
  * `defaultTip`.
@@ -115,19 +116,19 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
   const reset = el('button', { type: 'button', className: 'small-button', textContent: 'Reset', title: 'Back to the defaults' });
   reset.onclick = () => set({ ...defaultTip });
 
-  const textureBox = el('input', { type: 'checkbox' });
-  textureBox.onchange = () => set({ texture: textureBox.checked });
-  // Rows that do nothing without texture.
-  const needsTexture: HTMLElement[] = [];
-  const tex = (row: HTMLElement) => (needsTexture.push(row), row);
+  const detailBox = el('input', { type: 'checkbox' });
+  detailBox.onchange = () => set({ detail: detailBox.checked });
+  // Rows that do nothing without detail.
+  const needsDetail: HTMLElement[] = [];
+  const det = (row: HTMLElement) => (needsDetail.push(row), row);
 
   // A choice of a few, as a row of buttons.
   const choices: (() => void)[] = [];
-  // Rows that do nothing without a pattern, or in halftone mode.
-  const needsPattern: HTMLElement[] = [];
-  const pat = (row: HTMLElement) => (needsPattern.push(row), row);
+  // Rows that do nothing without a texture, or in halftone mode.
+  const needsTexture: HTMLElement[] = [];
+  const tx = (row: HTMLElement) => (needsTexture.push(row), row);
   let depthRow: HTMLElement;
-  const choice = <K extends 'pattern' | 'patternMode' | 'patternFrom'>(key: K, label: string, opts: [Tip[K], string][], title: string) => {
+  const choice = <K extends 'texture' | 'textureMode' | 'textureFrom'>(key: K, label: string, opts: [Tip[K], string][], title: string) => {
     const bs = opts.map(([v, text]) => {
       const b = el('button', { type: 'button', textContent: text });
       b.onclick = () => set({ [key]: v } as Partial<Tip>);
@@ -136,6 +137,26 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
     choices.push(() => bs.forEach((b, i) => b.classList.toggle('on', opts[i][0] === t[key])));
     return el('div', { className: 'row tip-row tip-choice', title }, el('label', { textContent: label }), el('div', { className: 'seg' }, ...bs));
   };
+
+  // The texture, picked from swatches of what each looks like.
+  const KINDS: [Tip['texture'], string][] = [['none', 'None'], ['dots', 'Dots'], ['squares', 'Squares'], ['lines', 'Lines'], ['charcoal', 'Charcoal'], ['noise', 'Noise']];
+  let swatchAngle = NaN;
+  const swatches = KINDS.map(([kind, text]) => {
+    const canvas = el('canvas', { width: 88, height: 44 });
+    const b = el('button', { type: 'button', className: 'swatch', title: text }, canvas, el('span', { textContent: text }));
+    b.onclick = () => set({ texture: kind });
+    return { kind, b, canvas };
+  });
+  choices.push(() => {
+    for (const w of swatches) w.b.classList.toggle('on', w.kind === t.texture);
+    // The swatches turn with the texture's angle.
+    if (t.textureAngle !== swatchAngle) {
+      swatchAngle = t.textureAngle;
+      for (const w of swatches) drawTextureSwatch(w.canvas, w.kind, swatchAngle);
+    }
+  });
+  const textureRow = el('div', { className: 'row tip-row tip-choice', title: 'A texture over the stroke, like Photoshop\'s brush Texture. Each swatch shows it from faint (left) to solid (right)' },
+    el('div', { className: 'swatches' }, ...swatches.map((w) => w.b)));
 
   const head = (text: string) => el('div', { className: 'tip-head', textContent: text });
   const hint = el('span', { className: 'hint' });
@@ -161,25 +182,24 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
     slider('opacityGamma', 'Opacity curve', 0.2, 2, 0.01, fixed2, 'Below 1 makes faint splats more solid'),
     head('Paint'),
     el('label', { className: 'check tip-check', title: 'Bristles, dry brush and relief inside oil strokes, blooms and rims in watercolour, paper tooth in pencil. Off paints solid strokes, which stay steady while the camera moves; the dimmed sliders need it.' },
-      textureBox, 'Detail inside strokes'),
-    tex(slider('bristles', 'Bristles', 0, 1, 0.01, percent, 'Visibility of bristle streaks')),
-    tex(slider('bristleDensity', 'Bristle density', 0.05, 1.5, 0.01, fixed2, 'Bristles per px of stroke width')),
+      detailBox, 'Detail inside strokes'),
+    det(slider('bristles', 'Bristles', 0, 1, 0.01, percent, 'Visibility of bristle streaks')),
+    det(slider('bristleDensity', 'Bristle density', 0.05, 1.5, 0.01, fixed2, 'Bristles per px of stroke width')),
     slider('roughness', 'Roughness', 0, 1, 0.01, percent, 'Ragged edges and ends'),
-    tex(slider('dryness', 'Dryness', 0, 1, 0.01, percent, 'Paint running out toward the end of the stroke')),
-    tex(slider('impasto', 'Impasto', 0, 1, 0.01, percent, 'Paint relief: streak and ridge shading')),
+    det(slider('dryness', 'Dryness', 0, 1, 0.01, percent, 'Paint running out toward the end of the stroke')),
+    det(slider('impasto', 'Impasto', 0, 1, 0.01, percent, 'Paint relief: streak and ridge shading')),
     slider('softness', 'Softness', 0, 1, 0.01, percent, 'Edge feather'),
-    tex(slider('wash', 'Wash', 0, 1, 0.01, percent, 'Watercolour wash opacity')),
-    tex(slider('rim', 'Rim', 0, 1, 0.01, percent, 'Darkness of the pigment pooled at a watercolour splotch\'s edge')),
+    det(slider('wash', 'Wash', 0, 1, 0.01, percent, 'Watercolour wash opacity')),
+    det(slider('rim', 'Rim', 0, 1, 0.01, percent, 'Darkness of the pigment pooled at a watercolour splotch\'s edge')),
     head('Texture'),
-    choice('pattern', 'Pattern', [['none', 'None'], ['dots', 'Dots'], ['squares', 'Squares'], ['lines', 'Lines']],
-      'A pattern over the stroke, like Photoshop\'s brush Texture'),
-    pat(choice('patternMode', 'Mode', [['halftone', 'Halftone'], ['and', 'AND'], ['subtract', 'Subtract'], ['multiply', 'Multiply']],
-      'Halftone: solid wherever the stroke\'s opacity beats the pattern, so its marks grow with opacity. AND: only on the pattern\'s marks. Subtract: everywhere but on them. Multiply: the pattern fades the stroke')),
-    pat(slider('patternScale', 'Scale', 0.05, 0.5, 0.01, percent, 'The pattern\'s pitch, of the stroke\'s width: bigger strokes get bigger marks. Strokes too small for a few cells use its average (in halftone, show whole or not at all)')),
-    pat(slider('patternAngle', 'Angle', 0, 90, 1, degrees, 'The pattern\'s angle, counter-clockwise')),
-    pat(choice('patternFrom', 'Angle from', [['stroke', 'Stroke'], ['screen', 'Screen']],
-      'Stroke: the pattern turns with each stroke. Screen: it runs the same way across the whole picture, like a print (it still moves with its stroke)')),
-    pat(depthRow = slider('patternDepth', 'Depth', 0, 1, 0.01, percent, 'AND and Subtract: how much of each cell the marks cover. Multiply: how strong')));
+    textureRow,
+    tx(choice('textureMode', 'Mode', [['halftone', 'Halftone'], ['and', 'AND'], ['subtract', 'Subtract'], ['multiply', 'Multiply']],
+      'Halftone: solid wherever the stroke\'s opacity beats the texture, so its marks grow with opacity. AND: only on the texture\'s marks. Subtract: everywhere but on them. Multiply: the texture fades the stroke')),
+    tx(slider('textureScale', 'Scale', 0.05, 0.5, 0.01, percent, 'The texture\'s pitch, of the stroke\'s width: bigger strokes get bigger marks. Strokes too small for a few cells use its average (in halftone, show whole or not at all)')),
+    tx(slider('textureAngle', 'Angle', 0, 90, 1, degrees, 'The texture\'s angle, counter-clockwise')),
+    tx(choice('textureFrom', 'Angle from', [['stroke', 'Stroke'], ['screen', 'Screen']],
+      'Stroke: the texture turns with each stroke. Screen: it runs the same way across the whole picture, like a print (it still moves with its stroke)')),
+    tx(depthRow = slider('textureDepth', 'Depth', 0, 1, 0.01, percent, 'AND and Subtract: how much of each cell the marks cover. Multiply: how strong')));
   d.addEventListener('toggle', (e) => { if (e.target === d) opts.onToggle(d.open); });
   // Each heading and the rows under it fold into a section of its own.
   for (const h of [...d.querySelectorAll<HTMLElement>(':scope > .tip-head')]) {
@@ -199,20 +219,20 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
     angle.set(t.angle);
     for (const s of sliders) s.scrub.set(t[s.key]);
     tint.value = t.tint;
-    textureBox.checked = t.texture;
+    detailBox.checked = t.detail;
     for (const c of choices) c();
-    for (const r of needsTexture) r.classList.toggle('inactive', !t.texture);
-    for (const r of needsPattern) r.classList.toggle('inactive', t.pattern === 'none');
-    if (t.pattern !== 'none' && t.patternMode === 'halftone') depthRow.classList.add('inactive');
+    for (const r of needsDetail) r.classList.toggle('inactive', !t.detail);
+    for (const r of needsTexture) r.classList.toggle('inactive', t.texture === 'none');
+    if (t.texture !== 'none' && t.textureMode === 'halftone') depthRow.classList.add('inactive');
     amount.set(t.tintAmount);
     // What differs from the defaults, for the folded summary.
     const bits = [];
     if (t.width !== 1 || t.length !== 1) bits.push(`${pct(t.width)} × ${pct(t.length)}`);
     if (t.angle || t.angleLock) bits.push(`${t.angle}°${t.angleLock ? ` ${pct(t.angleLock)} locked` : ''}`);
     if (t.tintAmount > 0) bits.push('tinted');
-    if (t.texture) bits.push('textured');
-    if (t.pattern !== 'none') bits.push(`${t.pattern} ${t.patternMode}`);
-    const shown = new Set<keyof Tip>(['width', 'length', 'angle', 'angleLock', 'tint', 'tintAmount', 'texture', 'pattern', 'patternMode']);
+    if (t.detail) bits.push('detailed');
+    if (t.texture !== 'none') bits.push(`${t.texture} ${t.textureMode}`);
+    const shown = new Set<keyof Tip>(['width', 'length', 'angle', 'angleLock', 'tint', 'tintAmount', 'detail', 'texture', 'textureMode']);
     const other = (Object.keys(defaultTip) as (keyof Tip)[]).filter((k) => !shown.has(k) && t[k] !== defaultTip[k]).length;
     if (other) bits.push(`${other} more`);
     hint.textContent = bits.join(' · ');

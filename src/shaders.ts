@@ -560,9 +560,9 @@ precision highp int;
 // Each brush's paint, by slot (1-8: the rules; 0: the default brush).
 uniform vec4 uPaintA[9];  // bristles, bristle density, roughness, dryness
 uniform vec4 uPaintB[9];  // impasto, softness, watercolour wash, rim
-uniform float uTextured[9];  // texture inside strokes: 1 on, 0 off
-uniform vec4 uPatternA[9];  // texture: pattern (0 none, 1 dots, 2 squares, 3 lines), mode (halftone, and, subtract, multiply), scale (of the stroke's width), angle
-uniform vec4 uPatternB[9];  // texture: depth, angle from the screen (1) or the stroke (0); the cut-out brush's shape (1-4)
+uniform float uDetail[9];  // paint detail inside strokes: 1 on, 0 off
+uniform vec4 uTextureA[9];  // texture: kind (0 none, 1 dots, 2 squares, 3 lines, 4 charcoal, 5 noise), mode (halftone, and, subtract, multiply), scale (of the stroke's width), angle
+uniform vec4 uTextureB[9];  // texture: depth, angle from the screen (1) or the stroke (0); the cut-out brush's shape (1-4)
 // This stroke's, set at the top of main().
 float uBristles, uBristleDensity, uRoughness, uDryness, uImpasto, uSoftness, uWash, uRim;
 int uTexture;
@@ -571,6 +571,8 @@ uniform mediump sampler2DArray uLongBrush;
 uniform mediump sampler2DArray uRoundBrush;
 uniform ivec2 uBrushSet[5];  // first layer and count: oil, sweep, dry (long); dab, splatter (round)
 uniform mediump sampler2DArray uPencilBrush;
+uniform mediump sampler2D uCharcoal;  // scanned threshold maps for the textures
+uniform mediump sampler2D uGrain;
 uniform ivec2 uPencilSet[2];  // first layer and count: single lines, bundles
 
 in vec4 vColor;
@@ -681,7 +683,7 @@ vec4 pencil() {
 // makes it solid: a halftone by default).
 vec4 cutout() {
   uint h = uint(vSeed * 16777216.0);
-  int cut = int(uPatternB[vSlot].z + 0.5);  // 1 circle, 2 square, 3 cluster, 4 blob
+  int cut = int(uTextureB[vSlot].z + 0.5);  // 1 circle, 2 square, 3 cluster, 4 blob
   vec2 uv = vUV;
   float a = vColor.a;
   float f;  // signed distance to the edge, in uv (negative inside)
@@ -710,27 +712,33 @@ vec4 cutout() {
   return vec4(vColor.rgb * alpha, alpha);
 }
 
-// Each brush's texture, like Photoshop's brush Texture: a pattern laid in
-// the stroke's own coordinates (so it moves with it), its pitch a share of
+// Each brush's texture, like Photoshop's brush Texture: a threshold map laid
+// in the stroke's own coordinates (so it moves with it), its pitch a share of
 // the stroke's width (bigger strokes, bigger marks), combined with the
 // brush's coverage by a mode:
-// - halftone: the pattern is a threshold; a pixel is inked, solid, where the
+// - halftone: the map is a threshold; a pixel is inked, solid, where the
 //   coverage beats it, so marks grow with opacity (dots meet in a checker,
 //   then become holes). Strokes too narrow for a few cells show whole or not
 //   at all, at a rate of their opacity.
-// - and: only on the pattern's marks (their size is the depth);
+// - and: only on the texture's marks (their size is the depth);
 // - subtract: everywhere but on them;
-// - multiply: the pattern darkens the coverage by the depth.
-// Patterns are threshold maps, 0-1: the marks below t cover about t of their cell
-// (squares and lines exactly; the dots are the classic cosine screen).
-float patternAt(vec2 q, int kind) {
+// - multiply: the texture darkens the coverage by the depth.
+// Threshold maps are 0-1: the marks below t cover about t of the area
+// (squares and lines exactly; the dots are the classic cosine screen; the
+// charcoal and noise scans are equalised so it holds for them too).
+// q is in pitches; qx/qy its screen derivatives (taken outside any branch).
+float textureAt(vec2 q, vec2 qx, vec2 qy, int kind) {
+  // Charcoal: a tile spans 16 pitches, so the size slider sets the grain of
+  // the hatching. Noise: about six grains a pitch.
+  if (kind == 4) return textureGrad(uCharcoal, q / 16.0, qx / 16.0, qy / 16.0).r;
+  if (kind == 5) return textureGrad(uGrain, q / 40.0, qx / 40.0, qy / 40.0).r;
   vec2 c = fract(q) - 0.5;
   if (kind == 2) return (2.0 * max(abs(c.x), abs(c.y))) * (2.0 * max(abs(c.x), abs(c.y)));  // squares
   if (kind == 3) return 2.0 * abs(c.y);  // lines
   return 0.5 - 0.25 * (cos(6.2831853 * q.x) + cos(6.2831853 * q.y));  // round dots
 }
 vec4 textured(vec4 col) {
-  vec4 pa = uPatternA[vSlot], pb = uPatternB[vSlot];
+  vec4 pa = uTextureA[vSlot], pb = uTextureB[vSlot];
   int kind = int(pa.x + 0.5);
   if (kind == 0 || col.a <= 0.0) return col;
   int mode = int(pa.y + 0.5);
@@ -744,12 +752,14 @@ vec4 textured(vec4 col) {
   float a = col.a;
   vec3 rgb = col.rgb / a;
   float c = cos(angle), s = sin(angle);
-  float t = patternAt(vec2(c * p.x + s * p.y, -s * p.x + c * p.y) / pitch, kind);
+  // Scanned maps start at a place of the stroke's own, so neighbours differ.
+  vec2 q = vec2(c * p.x + s * p.y, -s * p.x + c * p.y) / pitch + (kind >= 4 ? vec2(fract(vSeed * 7.31), fract(vSeed * 3.17)) * 128.0 : vec2(0.0));
+  float t = textureAt(q, dFdx(q), dFdy(q), kind);
   bool small = vSize.y < 2.5 * pitch;
   float alpha;
   if (mode == 0) {
     if (small) {
-      // Too small for the pattern: the whole stroke or nothing.
+      // Too small for the texture: the whole stroke or nothing.
       uint h = hash(uint(vSeed * 16777216.0) ^ 0x68e31da4u);
       alpha = float(h & 0xffffu) / 65536.0 < vColor.a ? clamp((a - 0.5 * vColor.a) / max(fwidth(a), 1e-4) + 0.5, 0.0, 1.0) : 0.0;
     } else {
@@ -855,7 +865,7 @@ void main() {
   vec4 pa = uPaintA[vSlot], pb = uPaintB[vSlot];
   uBristles = pa.x; uBristleDensity = pa.y; uRoughness = pa.z; uDryness = pa.w;
   uImpasto = pb.x; uSoftness = pb.y; uWash = pb.z; uRim = pb.w;
-  uTexture = uTextured[vSlot] > 0.5 ? 1 : 0;
+  uTexture = uDetail[vSlot] > 0.5 ? 1 : 0;
   fragColor = textured(paint());
 }
 `;

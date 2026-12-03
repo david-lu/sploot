@@ -43,7 +43,7 @@ export interface SplatData {
  * bundle laid at 45° to the tip's angle (on screen) and, where the colour is
  * dark, another across it (round ones).
  * Cut-outs, flat shapes stretched over the splat, made to be solid with a
- * halftone texture (`pattern: 'dots'`, dots growing with opacity): `circle`,
+ * halftone texture (`texture: 'dots'`, dots growing with opacity): `circle`,
  * `square`, `cluster` (a few circles) and `blob` (soft and grainy, fading
  * out, so all halftone toward its edge).
  * `splat`: the plain Gaussians, for comparing against the painted look.
@@ -124,52 +124,54 @@ export interface BrushTip {
    * Paint texture inside strokes: bristle streaks, dry brush, relief and
    * unmixed tint; watercolour blooms, granulation and pooled rims; pencil
    * paper tooth. Off (default) paints every stroke as a solid shape, which
-   * stays steady while the camera moves. The settings marked *texture* need it.
+   * stays steady while the camera moves. The settings marked *detail* need it.
    */
-  texture?: boolean;
-  /** Visibility of bristle streaks, 0-1 (*texture*). Default 0.6. */
+  detail?: boolean;
+  /** Visibility of bristle streaks, 0-1 (*detail*). Default 0.6. */
   bristles?: number;
   /** Bristles per px of stroke width. Default 0.35. */
   bristleDensity?: number;
   /** Raggedness of the stroke's edges and ends, 0-1. Default 0.5. */
   roughness?: number;
-  /** How much paint runs out toward the end of the stroke, 0-1 (*texture*). Default 0.35. */
+  /** How much paint runs out toward the end of the stroke, 0-1 (*detail*). Default 0.35. */
   dryness?: number;
-  /** Fake paint relief: streak and ridge shading, 0-1 (*texture*). Default 0.5. */
+  /** Fake paint relief: streak and ridge shading, 0-1 (*detail*). Default 0.5. */
   impasto?: number;
   /** Edge feather, in units of stroke half-width, 0-1. Default 0.15. */
   softness?: number;
-  /** Watercolour wash opacity, 0-1 (*texture*). Default 0.55. */
+  /** Watercolour wash opacity, 0-1 (*detail*). Default 0.55. */
   wash?: number;
-  /** Darkness of the pigment pooled at a watercolour splotch's edge, 0-1 (*texture*). Default 0.25. */
+  /** Darkness of the pigment pooled at a watercolour splotch's edge, 0-1 (*detail*). Default 0.25. */
   rim?: number;
   /**
-   * Texture, like Photoshop's brush Texture: a pattern over the stroke,
-   * combined with it by `patternMode`: `'none'` (default), `'dots'`,
-   * `'squares'` or `'lines'`. The cut-out brushes are made for a dot halftone.
+   * Texture, like Photoshop's brush Texture, laid over the stroke and
+   * combined with it by `textureMode`: `'none'` (default), `'dots'`,
+   * `'squares'`, `'lines'`, `'charcoal'` (a scan of charcoal hatching on laid
+   * paper) or `'noise'` (blue noise: fine, even grain). The cut-out brushes
+   * are made for a dot halftone.
    */
-  pattern?: 'none' | 'dots' | 'squares' | 'lines';
+  texture?: 'none' | 'dots' | 'squares' | 'lines' | 'charcoal' | 'noise';
   /**
-   * How the pattern combines with the stroke:
+   * How the texture combines with the stroke:
    * - `'halftone'` (default): solid wherever the stroke's opacity beats the
-   *   pattern, so its marks grow with opacity: nothing is see-through.
-   * - `'and'`: only on the pattern's marks (their size is `patternDepth`).
+   *   texture, so its marks grow with opacity: nothing is see-through.
+   * - `'and'`: only on the texture's marks (their size is `textureDepth`).
    * - `'subtract'`: everywhere but on them.
-   * - `'multiply'`: the pattern fades the stroke by `patternDepth`.
+   * - `'multiply'`: the texture fades the stroke by `textureDepth`.
    */
-  patternMode?: 'halftone' | 'and' | 'subtract' | 'multiply';
-  /** The pattern's pitch, of the stroke's width (0.05-0.5): bigger strokes get bigger marks. Default 0.2. */
-  patternScale?: number;
-  /** The pattern's angle, in degrees, counter-clockwise from the stroke (or the screen: `patternFrom`). Default 45. */
-  patternAngle?: number;
+  textureMode?: 'halftone' | 'and' | 'subtract' | 'multiply';
+  /** The texture's pitch, of the stroke's width (0.05-0.5): bigger strokes get bigger marks. Default 0.2. */
+  textureScale?: number;
+  /** The texture's angle, in degrees, counter-clockwise from the stroke (or the screen: `textureFrom`). Default 45. */
+  textureAngle?: number;
   /**
-   * What `patternAngle` is measured from: each `stroke`, so the pattern turns
+   * What `textureAngle` is measured from: each `stroke`, so the texture turns
    * with it (default), or the `screen`, so it runs the same way across the
    * whole picture, like a print. Either way it moves with its stroke.
    */
-  patternFrom?: 'stroke' | 'screen';
+  textureFrom?: 'stroke' | 'screen';
   /** For `'and'` and `'subtract'`, how much of each cell the marks cover; for `'multiply'`, how strong (0-1). Default 0.5. */
-  patternDepth?: number;
+  textureDepth?: number;
 }
 
 /** A brush tip's settings when left out. */
@@ -187,7 +189,7 @@ export const defaultTip: Required<BrushTip> = {
   tintAmount: 0,
   opacity: 1,
   opacityGamma: 0.8,
-  texture: false,
+  detail: false,
   bristles: 0.6,
   bristleDensity: 0.35,
   roughness: 0.5,
@@ -196,12 +198,12 @@ export const defaultTip: Required<BrushTip> = {
   softness: 0.15,
   wash: 0.55,
   rim: 0.25,
-  pattern: 'none',
-  patternMode: 'halftone',
-  patternScale: 0.2,
-  patternAngle: 45,
-  patternFrom: 'stroke',
-  patternDepth: 0.5,
+  texture: 'none',
+  textureMode: 'halftone',
+  textureScale: 0.2,
+  textureAngle: 45,
+  textureFrom: 'stroke',
+  textureDepth: 0.5,
 };
 
 /**
@@ -388,13 +390,13 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
     tip: { width: 0.35, length: 0.5, angle: 90, angleLock: 1, sizeJitter: 0, angleJitter: 0, colorJitter: 0, sampleColor: 0.82, opacityGamma: 1 },
     rules: [
       { brush: 'blob', when: [{ on: 'opacity', op: '<', value: 0.1 }],
-        tip: { sizeJitter: 0.2, angleJitter: 4, colorJitter: 0.1, opacityGamma: 1, pattern: 'dots' } },
+        tip: { sizeJitter: 0.2, angleJitter: 4, colorJitter: 0.1, opacityGamma: 1, texture: 'dots' } },
       { brush: 'square', when: [{ on: 'rank', op: '<', value: 0.4 }],
-        tip: { sizeJitter: 0.2, angleJitter: 4, colorJitter: 0.1, opacityGamma: 1, pattern: 'lines', patternMode: 'and', patternScale: 0.06 } },
+        tip: { sizeJitter: 0.2, angleJitter: 4, colorJitter: 0.1, opacityGamma: 1, texture: 'lines', textureMode: 'and', textureScale: 0.06 } },
     ],
   },
   /** Graphic as square cut-outs, laid straight along their splats, with line halftone: like cut screentone. */
-  graphicHatch: { ...single, shape: 'square', tip: { sizeJitter: 0.2, angleJitter: 0, colorJitter: 0.1, opacityGamma: 1, pattern: 'lines' } },
+  graphicHatch: { ...single, shape: 'square', tip: { sizeJitter: 0.2, angleJitter: 0, colorJitter: 0.1, opacityGamma: 1, texture: 'lines' } },
   marker: {
     ...single,
     shape: 'flat',

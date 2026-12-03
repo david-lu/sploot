@@ -7,6 +7,8 @@ import { defaultTip, type BrushSettings, type BrushTip } from './types';
 import { MAX_RULES, ruleBoxes } from './rules';
 import type { SkyImage } from './sky';
 import longUrl from './brushes/long.png?inline';
+import charcoalUrl from './brushes/charcoal.png?inline';
+import grainUrl from './brushes/noise.png?inline';
 import roundUrl from './brushes/round.png?inline';
 import pencilUrl from './brushes/pencil.png?inline';
 import layout from './brushes/layout.json';
@@ -33,9 +35,9 @@ function brushTips(b: BrushSettings) {
   const paint = new Float32Array(36);
   const paintA = new Float32Array(36);
   const paintB = new Float32Array(36);
-  const textured = new Float32Array(9);
-  const patternA = new Float32Array(36);
-  const patternB = new Float32Array(36);
+  const detail = new Float32Array(9);
+  const textureA = new Float32Array(36);
+  const textureB = new Float32Array(36);
   const shapes = [b.shape, ...activeRules(b).map((r) => r.brush)];
   const rad = Math.PI / 180;
   const clamp01 = (v: number) => Math.min(Math.max(v, 0), 1);
@@ -49,13 +51,13 @@ function brushTips(b: BrushSettings) {
     paint.set([Math.max(t.opacity, 0), Math.max(t.opacityGamma, 0.01), clamp01(t.sampleColor), 0], k * 4);
     paintA.set([clamp01(t.bristles), Math.max(t.bristleDensity, 0.01), clamp01(t.roughness), clamp01(t.dryness)], k * 4);
     paintB.set([clamp01(t.impasto), clamp01(t.softness), clamp01(t.wash), clamp01(t.rim)], k * 4);
-    textured[k] = t.texture ? 1 : 0;
+    detail[k] = t.detail ? 1 : 0;
     const cutout = CUTOUTS[shapes[k]] ?? 0;
-    patternA.set([Math.max(PATTERNS.indexOf(t.pattern), 0), Math.max(PATTERN_MODES.indexOf(t.patternMode), 0),
-      Math.min(Math.max(t.patternScale, 0.02), 1), t.patternAngle * rad], k * 4);
-    patternB.set([clamp01(t.patternDepth), t.patternFrom === 'screen' ? 1 : 0, cutout, 0], k * 4);
+    textureA.set([Math.max(TEXTURES.indexOf(t.texture), 0), Math.max(TEXTURE_MODES.indexOf(t.textureMode), 0),
+      Math.min(Math.max(t.textureScale, 0.02), 1), t.textureAngle * rad], k * 4);
+    textureB.set([clamp01(t.textureDepth), t.textureFrom === 'screen' ? 1 : 0, cutout, 0], k * 4);
   });
-  return { tip, tint, jitter, paint, paintA, paintB, textured, patternA, patternB };
+  return { tip, tint, jitter, paint, paintA, paintB, detail, textureA, textureB };
 }
 const SHAPES: Record<string, number> = {
   flat: 0, round: 1, comet: 2, splat: 3, watercolor: 4, pencil: 5,
@@ -64,8 +66,8 @@ const SHAPES: Record<string, number> = {
 };
 /** The cut-out brushes share a style; which shape each brush slot cuts. */
 const CUTOUTS: Record<string, number> = { circle: 1, square: 2, cluster: 3, blob: 4 };
-const PATTERNS = ['none', 'dots', 'squares', 'lines'];
-const PATTERN_MODES = ['halftone', 'and', 'subtract', 'multiply'];
+const TEXTURES = ['none', 'dots', 'squares', 'lines', 'charcoal', 'noise'];
+const TEXTURE_MODES = ['halftone', 'and', 'subtract', 'multiply'];
 
 function compile(gl: WebGL2RenderingContext, type: number, src: string) {
   const s = gl.createShader(type)!;
@@ -177,6 +179,8 @@ export class StrokeRenderer {
   private noise: WebGLTexture;
   /** Scanned brush strokes (texture arrays, one layer per stroke; see scripts/bake-brushes.mjs). */
   private brushTex: [WebGLTexture, WebGLTexture, WebGLTexture];
+  /** Scanned texture maps: charcoal, noise. */
+  private mapTex: [WebGLTexture, WebGLTexture];
   /** Called when something loaded later (the brush scans) needs a redraw. */
   onChange?: () => void;
   /** Resolves once the brush scans are uploaded (or failed to load). */
@@ -274,7 +278,35 @@ export class StrokeRenderer {
       loads.push(this.loadBrushes(t, url));
       return t;
     }) as [WebGLTexture, WebGLTexture, WebGLTexture];
+    this.mapTex = [charcoalUrl, grainUrl].map((url) => {
+      const t = gl.createTexture()!;
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, 1, 1, 0, gl.RED, gl.UNSIGNED_BYTE, new Uint8Array([128]));
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      loads.push(this.loadMap(t, url));
+      return t;
+    }) as [WebGLTexture, WebGLTexture];
     this.brushesReady = Promise.all(loads).then(() => {});
+  }
+
+  private async loadMap(t: WebGLTexture, url: string) {
+    const img = new Image();
+    img.src = url;
+    try {
+      await img.decode();
+    } catch {
+      return;
+    }
+    const gl = this.gl;
+    if (gl.isContextLost() || !gl.isTexture(t)) return;
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, gl.RED, gl.UNSIGNED_BYTE, img);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+    this.onChange?.();
   }
 
   private async loadBrushes(t: WebGLTexture, url: string) {
@@ -546,6 +578,12 @@ export class StrokeRenderer {
     gl.activeTexture(gl.TEXTURE6);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.brushTex[2]);
     gl.uniform1i(u.uPencilBrush, 6);
+    gl.activeTexture(gl.TEXTURE7);
+    gl.bindTexture(gl.TEXTURE_2D, this.mapTex[0]);
+    gl.uniform1i(u.uCharcoal, 7);
+    gl.activeTexture(gl.TEXTURE8);
+    gl.bindTexture(gl.TEXTURE_2D, this.mapTex[1]);
+    gl.uniform1i(u.uGrain, 8);
     gl.uniform2iv(u.uPencilSet, [layout.pencil.families.line, layout.pencil.families.scratch].flat());
     const sets = { ...layout.long.families, ...layout.round.families };
     gl.uniform2iv(u.uBrushSet, [sets.oil, sets.sweep, sets.dry, sets.dab, sets.splatter].flat());
@@ -554,9 +592,9 @@ export class StrokeRenderer {
     const tips = brushTips(b);
     gl.uniform4fv(u.uPaintA, tips.paintA);
     gl.uniform4fv(u.uPaintB, tips.paintB);
-    gl.uniform1fv(u.uTextured, tips.textured);
-    gl.uniform4fv(u.uPatternA, tips.patternA);
-    gl.uniform4fv(u.uPatternB, tips.patternB);
+    gl.uniform1fv(u.uDetail, tips.detail);
+    gl.uniform4fv(u.uTextureA, tips.textureA);
+    gl.uniform4fv(u.uTextureB, tips.textureB);
 
     gl.bindVertexArray(this.vao);
     gl.drawElementsInstanced(gl.TRIANGLES, QUADS_PER_INSTANCE * 6, gl.UNSIGNED_SHORT, 0,
@@ -835,6 +873,7 @@ export class StrokeRenderer {
     this.strokeTex.forEach((t) => gl.deleteTexture(t));
     gl.deleteTexture(this.noise);
     this.brushTex.forEach((t) => gl.deleteTexture(t));
+    this.mapTex.forEach((t) => gl.deleteTexture(t));
     gl.deleteFramebuffer(this.fbo);
     for (const t of [this.low, ...this.present]) {
       if (!t) continue;

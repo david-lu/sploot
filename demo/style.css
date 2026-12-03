@@ -234,6 +234,11 @@ input.bad { border-color: #c0392b; background: #fff3f1; }
 .tip-choice { grid-template-columns: 1fr; gap: 3px; }
 .tip-choice .seg { display: flex; }
 .tip-choice .seg button { flex: 1; padding: 3px 4px; }
+.swatches { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+.swatch { display: flex; flex-direction: column; align-items: stretch; gap: 2px; padding: 3px; border: 1px solid #0002; border-radius: 6px; background: transparent; font: inherit; font-size: 12px; cursor: pointer; }
+.swatch canvas { width: 100%; aspect-ratio: 2; border-radius: 3px; display: block; }
+.swatch:hover { border-color: #0005; }
+.swatch.on { background: #2b2620; color: #fff; border-color: #2b2620; }
 .tip-head { margin: 10px 0 2px; font-size: 10.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: #9a8f82; }
 .brush-tip > .tip-group:first-of-type > .tip-head { margin-top: 6px; }
 summary.tip-head { cursor: pointer; list-style: none; user-select: none; }
