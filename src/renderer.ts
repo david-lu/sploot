@@ -75,6 +75,8 @@ const TEXTURE_MODES = ['halftone', 'and', 'subtract', 'multiply'];
  * each brush style any of its tips paints with, and each texture and texture
  * mode they use. Everything else is left out of the shader.
  */
+const STROKE_FEATURES = ['S_PROCEDURAL', 'S_GAUSS', 'S_WATERCOLOR', 'S_CUTOUT', 'S_PENCIL', 'S_SCANNED',
+  'T_ANY', 'T_DOTS', 'T_SQUARES', 'T_LINES', 'T_CHARCOAL', 'T_NOISE', 'M_HALFTONE', 'M_MULTIPLY', 'M_MARKS'];
 function strokeFeatures(b: BrushSettings): string[] {
   const f = new Set<string>();
   for (const shape of [b.shape, ...activeRules(b).map((r) => r.brush)]) {
@@ -113,8 +115,37 @@ function link(gl: WebGL2RenderingContext, vs: string, fs: string) {
   gl.bindAttribLocation(p, 0, 'aCorner');
   gl.bindAttribLocation(p, 1, 'aIndex');
   gl.linkProgram(p);
+  return linked(gl, p);
+}
+
+/**
+ * Start compiling and linking a program without waiting for it: with
+ * KHR_parallel_shader_compile the driver does it in the background, and
+ * `linked` is only called once it reports it's done.
+ */
+function linkStart(gl: WebGL2RenderingContext, vs: string, fs: string) {
+  const p = gl.createProgram()!;
+  for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]] as const) {
+    const sh = gl.createShader(type)!;
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    gl.attachShader(p, sh);
+  }
+  gl.bindAttribLocation(p, 0, 'aCorner');
+  gl.bindAttribLocation(p, 1, 'aIndex');
+  gl.linkProgram(p);
+  return p;
+}
+
+/** A linked program and its uniforms' locations (throws if it failed). */
+function linked(gl: WebGL2RenderingContext, p: WebGLProgram) {
   if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
-    throw new Error(`sploot: program link failed\n${gl.getProgramInfoLog(p)}`);
+    const logs = (gl.getAttachedShaders(p) ?? []).map((sh) => gl.getShaderInfoLog(sh)).filter(Boolean).join('\n');
+    throw new Error(`sploot: program link failed\n${gl.getProgramInfoLog(p)}\n${logs}`);
+  }
+  for (const sh of gl.getAttachedShaders(p) ?? []) {
+    gl.detachShader(p, sh);
+    gl.deleteShader(sh);
   }
   const uniforms: Record<string, WebGLUniformLocation | null> = {};
   const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS) as number;
@@ -185,8 +216,18 @@ export interface FrameParams {
 export class StrokeRenderer {
   readonly gl: WebGL2RenderingContext;
   private project: ReturnType<typeof link>;
-  /** Stroke programs by the features compiled in (see strokeFeatures). */
-  private strokePrograms = new Map<string, ReturnType<typeof link>>();
+  /**
+   * The stroke shader with every brush and texture: drawn with whenever the
+   * current brush's own (below) isn't compiled yet, so a change of brush
+   * shows at once and never waits for a compile.
+   */
+  private strokeAll: ReturnType<typeof link>;
+  /** Stroke programs by the features compiled in (see strokeFeatures), most recently used last. */
+  private strokePrograms = new Map<string, ReturnType<typeof link> | null>();
+  /** Programs compiling in the background, by the same key. */
+  private strokePending = new Map<string, WebGLProgram>();
+  private parallelCompile: { COMPLETION_STATUS_KHR: number } | null;
+  private pollRaf = 0;
   private paper: ReturnType<typeof link>;
   private post: ReturnType<typeof link>;
   private gapProgs: Record<'seed' | 'flood' | 'far' | 'mask' | 'composite', ReturnType<typeof link>> | null = null;
@@ -242,6 +283,8 @@ export class StrokeRenderer {
     if (!gl) throw new Error('sploot: WebGL2 is not available');
     this.gl = gl;
     this.project = link(gl, projectVert, projectFrag);
+    this.parallelCompile = gl.getExtension('KHR_parallel_shader_compile');
+    this.strokeAll = link(gl, strokeVert, strokeFragWith(STROKE_FEATURES));
     this.strokeProgram(defaultBrush);
     this.paper = link(gl, paperVert, paperFrag);
     this.post = link(gl, paperVert, gradeFrag);
@@ -584,14 +627,53 @@ export class StrokeRenderer {
     this.drawStrokes(f);
   }
 
-  /** The stroke program for this brush, compiled the first time it's needed. */
+  /**
+   * The stroke program for this brush: its own (only its brushes and
+   * textures compiled in, which is faster) once that's ready, else the one
+   * with everything while its own compiles in the background.
+   */
   private strokeProgram(b: BrushSettings) {
     const defines = strokeFeatures(b);
     const key = defines.join(' ');
-    let p = this.strokePrograms.get(key);
-    if (!p) this.strokePrograms.set(key, (p = link(this.gl, strokeVert, strokeFragWith(defines))));
-    return p;
+    const p = this.strokePrograms.get(key);
+    if (p !== undefined) {
+      // Most recently used last; the oldest are dropped past a dozen.
+      this.strokePrograms.delete(key);
+      this.strokePrograms.set(key, p);
+      return p ?? this.strokeAll;
+    }
+    if (!this.strokePending.has(key)) {
+      this.strokePending.set(key, linkStart(this.gl, strokeVert, strokeFragWith(defines)));
+      this.pollRaf ||= requestAnimationFrame(this.pollPrograms);
+    }
+    return this.strokeAll;
   }
+
+  /** Take in the stroke programs that finished compiling, and redraw with them. */
+  private pollPrograms = () => {
+    const gl = this.gl;
+    this.pollRaf = 0;
+    let done = false;
+    for (const [key, p] of this.strokePending) {
+      if (this.parallelCompile && !gl.getProgramParameter(p, this.parallelCompile.COMPLETION_STATUS_KHR)) continue;
+      this.strokePending.delete(key);
+      try {
+        this.strokePrograms.set(key, linked(gl, p));
+      } catch (e) {
+        console.error(e);  // keep drawing with the one with everything
+        gl.deleteProgram(p);
+        this.strokePrograms.set(key, null);
+      }
+      done = true;
+    }
+    for (const [key, p] of this.strokePrograms) {
+      if (this.strokePrograms.size <= 12) break;
+      if (p) gl.deleteProgram(p.program);
+      this.strokePrograms.delete(key);
+    }
+    if (this.strokePending.size) this.pollRaf = requestAnimationFrame(this.pollPrograms);
+    if (done) this.onChange?.();
+  };
 
   /** Strokes, back to front, premultiplied "over", into the bound framebuffer. */
   private drawStrokes(f: FrameParams) {
@@ -940,7 +1022,10 @@ export class StrokeRenderer {
     gl.deleteVertexArray(this.vao);
     gl.deleteVertexArray(this.paperVao);
     if (this.skyTex) gl.deleteTexture(this.skyTex);
-    this.strokePrograms.forEach((p) => gl.deleteProgram(p.program));
+    cancelAnimationFrame(this.pollRaf);
+    gl.deleteProgram(this.strokeAll.program);
+    this.strokePrograms.forEach((p) => p && gl.deleteProgram(p.program));
+    this.strokePending.forEach((p) => gl.deleteProgram(p));
     gl.deleteProgram(this.paper.program);
     gl.deleteProgram(this.post.program);
     this.freeGap();
