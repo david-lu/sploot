@@ -39,7 +39,11 @@ export class OrbitControls {
    */
   bounds: { center: Vec3; radius: number } | null = null;
   mode: 'fly' | 'walk' = 'walk';
-  /** Radians per px dragged. */
+  /**
+   * Turn speed: radians per px dragged, at a 50° field of view. It's scaled
+   * by the field of view, so a drag moves the picture the same share of the
+   * screen whatever the lens (a 10° telephoto turns a fifth as fast).
+   */
   rotateSpeed = 0.006;
   /** Fly speed, in units of the orbit distance per second. */
   moveSpeed = 0.6;
@@ -197,7 +201,8 @@ export class OrbitControls {
       if (this.panMode) this.pan(dx, dy);
       else {
         // Look around from where the camera stands.
-        this.turn(this.yaw - dx * this.rotateSpeed * 0.6, this.pitch + dy * this.rotateSpeed * 0.6);
+        const k = this.rotateSpeed * 0.6 * this.lensScale();
+        this.turn(this.yaw - dx * k, this.pitch + dy * k);
         return;
       }
     }
@@ -271,12 +276,17 @@ export class OrbitControls {
     this.flyLast = now;
     const fast = k.has('ShiftLeft') || k.has('ShiftRight') ? 3 : 1;
     // Turn at about 90° a second (scaled with the turn speed).
-    if (spin) this.turn(this.yaw + spin * dt * 1.6 * fast * (this.rotateSpeed / 0.006), this.pitch);
+    if (spin) this.turn(this.yaw + spin * dt * 1.6 * fast * (this.rotateSpeed / 0.006) * this.lensScale(), this.pitch);
     const step = this.distance * this.moveSpeed * this.speed * dt * fast;
     if (dir[0] || dir[1] || dir[2]) this.move([dir[0] * step, dir[1] * step, dir[2] * step]);
     this.onChange();
     this.flyRaf = requestAnimationFrame(this.fly);
   };
+
+  /** Turning scales with the field of view, relative to 50°. */
+  private lensScale() {
+    return this.fov / ((50 * Math.PI) / 180);
+  }
 
   private pinch() {
     const [a, b] = [...this.pointers.values()];
