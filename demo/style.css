@@ -454,3 +454,7 @@ summary.tip-head:hover { color: #6b6156; }
 #loading.error .loading-bar { display: none; }
 @media (prefers-reduced-motion: reduce) { .loading-bar.busy .loading-fill { animation-duration: 3s; } }
 .hint-line { margin: -2px 0 6px; color: var(--muted); font-size: 11px; text-align: right; font-variant-numeric: tabular-nums; }
+#panel > header p.links { margin: 2px 0 8px; display: flex; gap: 6px; font-size: 12px; color: var(--muted); }
+#panel > header p.links a { color: var(--ink-2); text-decoration: none; border-bottom: 1px solid #0000002a; }
+#panel > header p.links a:hover { color: var(--accent); border-bottom-color: currentColor; }
+header p:has(+ p.links) { margin-bottom: 0; }
