@@ -379,7 +379,8 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
       bristles: 0, roughness: 0.2, dryness: 0, impasto: 0, softness: 0.05,
     },
   },
-  dryBrush: { ...single, shape: 'dry', tip: { width: 1.3 } },
+  /** Streaky dry brush, with charcoal grain cut out of the strokes. */
+  dryBrush: { ...single, shape: 'dry', tip: { width: 1.3, texture: 'charcoal', textureMode: 'subtract', textureDepth: 0.35 } },
   /** Flat cut-out shapes, solid; faint splats as halftone. */
   /**
    * Cut-outs: thin squares, all upright on screen and solid; dotted blobs
