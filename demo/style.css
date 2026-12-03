@@ -455,24 +455,14 @@ summary.tip-head:hover { color: #6b6156; }
 @media (prefers-reduced-motion: reduce) { .loading-bar.busy .loading-fill { animation-duration: 3s; } }
 .hint-line { margin: -2px 0 6px; color: var(--muted); font-size: 11px; text-align: right; font-variant-numeric: tabular-nums; }
 
-.star-button {
-  display: flex; align-items: stretch; width: fit-content;
-  border: 1px solid #0000001f; border-radius: 8px; overflow: hidden;
-  font-size: 12px; font-weight: 600; color: var(--ink); text-decoration: none; background: #fff;
-}
-.star-button > span { display: flex; align-items: center; gap: 6px; padding: 4px 10px; }
-.star-button svg { color: #c9a227; }
-.star-count { border-left: 1px solid #0000001a; font-variant-numeric: tabular-nums; color: var(--ink-2); }
-.star-count[hidden] { display: none; }
-.star-button:hover { border-color: #00000033; }
-.star-button:hover .star-label { background: #f6f1e8; }
-
-/* Bottom corners of the picture: Star on GitHub and the site, full screen */
+/* Bottom corners of the picture: GitHub and the site, full screen */
 #corner-links, #fullscreen { position: absolute; bottom: 12px; z-index: 4; }
 #corner-links {
-  left: 12px; display: flex; align-items: center; gap: 10px; padding: 6px 10px 6px 6px;
+  left: 12px; display: flex; align-items: center; gap: 10px; padding: 6px 10px 6px 8px;
   background: var(--panel); backdrop-filter: blur(10px); border: 1px solid #0001; border-radius: 12px; box-shadow: 0 4px 20px #0002;
 }
+.github-link { display: grid; place-items: center; color: var(--ink-2); }
+.github-link:hover { color: var(--ink); }
 .site-link { font-size: 12px; color: var(--ink-2); text-decoration: none; border-bottom: 1px solid #0000002a; }
 .site-link:hover { color: var(--accent); border-bottom-color: currentColor; }
 #fullscreen {
