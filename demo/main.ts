@@ -52,14 +52,13 @@ const scenes: SceneInfo[] = [
   { id: 'train', title: 'Train yard', credit: 'antimatter15', size: '33 MB', url: HF + 'train.splat', camera: { target: [0, 0, 0], distance: 5, yaw: 0.7, pitch: 0.05 } },
   // "Calico Tanks Trail, Red Rock Canyon, Las Vegas NV" on SuperSplat (superspl.at/scene/19312f07),
   // captured with an XGRIDS PortalCam. Streamed SOG, in 7 levels of detail (0.3M-19M splats);
-  // 1.2M by default. The camera is where SuperSplat's own viewer starts (SuperSplat shows
-  // the data turned 180° about z, so x and y flip here).
+  // 1.2M by default. It starts up the trail, among the boulders.
   {
     id: 'calico',
     title: 'Calico Tanks, Red Rock Canyon',
     credit: 'SuperSplat',
     url: 'https://d28zzqy0iyovbz.cloudfront.net/19312f07/v1/lod-meta.json',
-    camera: { target: [20.806, -1.74, 2.003], distance: 9, yaw: 1.6094, pitch: 0.051 },
+    camera: { target: [39.386, -0.797, 0.554], distance: 9, yaw: 1.5359, pitch: -0.0243 },
     fov: 60,
   },
 ];
