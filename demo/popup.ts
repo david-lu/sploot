@@ -106,10 +106,12 @@ export function searchMenu(anchor: HTMLElement, items: MenuItem[], onPick: (valu
   const empty = el('div', { className: 'preset-empty', textContent: 'Nothing matches' });
   let shown: HTMLButtonElement[] = [];
   let active = 0;
-  const highlight = (i: number) => {
+  // Keys and opening scroll the highlighted item into view; hovering doesn't (it would
+  // move the list under the mouse).
+  const highlight = (i: number, scroll = true) => {
     active = Math.max(0, Math.min(i, shown.length - 1));
     shown.forEach((b, j) => b.classList.toggle('active', j === active));
-    shown[active]?.scrollIntoView({ block: 'nearest' });
+    if (scroll) shown[active]?.scrollIntoView({ block: 'nearest' });
   };
   const pick = (v: string) => {
     closePopup();
@@ -130,7 +132,7 @@ export function searchMenu(anchor: HTMLElement, items: MenuItem[], onPick: (valu
       if (it.note && !opts.grid) b.append(el('span', { className: 'preset-note', textContent: it.note }));
       b.classList.toggle('on', it.value === opts.current);
       b.onclick = () => pick(it.value);
-      b.onpointermove = () => highlight(shown.indexOf(b));
+      b.onpointermove = () => highlight(shown.indexOf(b), false);
       list.append(b);
       shown.push(b);
     }
