@@ -138,6 +138,18 @@ const scenes: SceneInfo[] = [
     camera: { target: [-2.552, -2.8171, -5.4628], distance: 4.8711, yaw: 2.7523, pitch: 0.0185 },
     fov: 55,
   },
+  // "Jerash (Jordan)" by nagao-t, on SuperSplat (superspl.at/scene/8e2a4194): the Roman
+  // city's Forum and colonnaded street, from 1576 Osmo 360 fisheye photos. Streamed SOG,
+  // in 5 levels of detail (0.6M-10M splats); 1.25M by default. The camera is where
+  // SuperSplat's own viewer starts (its 93° across, about 70° high on a landscape window).
+  {
+    id: 'jerash',
+    title: 'Jerash, Jordan',
+    credit: 'nagao-t · SuperSplat',
+    url: 'https://d28zzqy0iyovbz.cloudfront.net/8e2a4194/v1/lod-meta.json',
+    camera: { target: [-41.3916, -4.5502, -65.8402], distance: 3.4641, yaw: 0.2083, pitch: -0.3517 },
+    fov: 70,
+  },
 ];
 
 const picker = scenePicker({

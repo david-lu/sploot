@@ -19,7 +19,7 @@ npm install
 npm run dev
 ```
 
-The demo opens on a ginkgo grove from SuperSplat (streamed, ≈1.2M splats by default), on the path between the trees; the scene panel at the top left opens a list with it, the public train-yard capture (33 MB, ≈1M splats), the Calico Tanks trail in Red Rock Canyon and a sunrise on Ko Yao Yai beach (both also from SuperSplat, streamed), each with a thumbnail of how it last looked, and a place to open your own file or URL. You can also drag a file onto the page, or pass `?url=` to load a real capture:
+The demo opens on a ginkgo grove from SuperSplat (streamed, ≈1.2M splats by default), on the path between the trees; the scene panel at the top left opens a list with it, the public train-yard capture (33 MB, ≈1M splats), the Calico Tanks trail in Red Rock Canyon, a sunrise on Ko Yao Yai beach and the Roman ruins of Jerash in Jordan (all three also from SuperSplat, streamed), each with a thumbnail of how it last looked, and a place to open your own file or URL. You can also drag a file onto the page, or pass `?url=` to load a real capture:
 
 ```
 http://localhost:5173/?url=https://example.com/scene.ply
@@ -34,7 +34,7 @@ http://localhost:5173/?preset=impressionist&url=https://huggingface.co/cakewalk/
 
 Set the shape to `splat` to see the scene as plain Gaussians for comparison.
 
-Scenes from the reference 3DGS trainer are Y-down (COLMAP). `?url=` assumes Y-down; add `&up=y` for Y-up scenes, or use the checkbox in the panel. `?preset=ink` picks a starting preset. The **Gaussian splat / Gaussian sploot** switch at the top of the panel (or the `S` key, or `?mode=splat`) flips between the plain Gaussians and the brush strokes. For streamed scenes (ginkgo, Calico Tanks), the **Detail** chips pick the level of detail: each level has half the splats of the one above, and the default is the finest with at most 1.5M (`?lod=0` is the finest).
+Scenes from the reference 3DGS trainer are Y-down (COLMAP). `?url=` assumes Y-down; add `&up=y` for Y-up scenes, or use the checkbox in the panel. `?preset=watercolor` picks a starting preset. The **Gaussian splat / Gaussian sploot** switch at the top of the panel (or the `S` key, or `?mode=splat`) flips between the plain Gaussians and the brush strokes. For streamed scenes (all but the train yard), the **Detail** chips pick the level of detail: each level has half the splats of the one above, and the default is the finest with at most 1.5M (`?lod=0` is the finest).
 
 The **Background** section chooses what's behind the strokes: a paper **Colour**, or a **Sky**. A sky is the scene's own, for scenes that come with one made of splats (Calico Tanks, which opens with it), or an equirectangular panorama (HDRI): one of 20 CC0 skies from [Poly Haven](https://polyhaven.com/hdris), by time of day: clear and cloudy days, overcast, mist and snow, sunrises and sunsets, and night (`?sky=` with its id, e.g. `kloofendal`, `overcast`, `venice` or `stars`), or your own Radiance `.hdr` or JPEG / PNG / WebP panorama via **Import…** (dropping one on the picture works too), with **Exposure** (in stops) and **Rotation**. The scene's own sky splats are only drawn when they are the background. Grain and **Fill gaps** work over any of them.
 
