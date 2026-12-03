@@ -781,23 +781,36 @@ vec4 textured(vec4 col) {
   float c = cos(angle), s = sin(angle);
   // Scanned maps start at a place of the stroke's own, so neighbours differ.
   vec2 q = vec2(c * p.x + s * p.y, -s * p.x + c * p.y) / pitch + (kind >= 4 ? vec2(fract(vSeed * 7.31), fract(vSeed * 3.17)) * 128.0 : vec2(0.0));
-  float t = textureAt(q, dFdx(q), dFdy(q), kind);
-  bool small = vSize.y < 2.5 * pitch;
+  vec2 qx = dFdx(q), qy = dFdy(q);
+  float t = textureAt(q, qx, qy, kind);
+  // Everything here changes gradually with the stroke's size and opacity,
+  // which shift as the camera moves: a hard switch would make strokes or
+  // whole patches of them pop in and out.
+  //
+  // The texture's finest detail per pixel (charcoal 512 and noise 256 texels
+  // a tile, the procedural ones two a cell). Past about one, mipmapping
+  // averages it toward flat grey, and a hard cut against that flips large
+  // areas at once, so the cut softens into plain coverage instead.
+  float texels = max(length(qx), length(qy)) * (kind == 4 ? 512.0 / 16.0 : kind == 5 ? 256.0 / 40.0 : 2.0);
+  float soft = 0.5 * smoothstep(0.75, 2.5, texels);
+  // Strokes too small for the texture (under ~2.5 cells across) take it as a
+  // whole, blended in over 2-3 cells.
+  float big = smoothstep(2.0 * pitch, 3.0 * pitch, vSize.y);
   float alpha;
   if (mode == 0) {
-    if (small) {
-      // Too small for the texture: the whole stroke or nothing.
-      uint h = hash(uint(vSeed * 16777216.0) ^ 0x68e31da4u);
-      alpha = float(h & 0xffffu) / 65536.0 < vColor.a ? clamp((a - 0.5 * vColor.a) / max(fwidth(a), 1e-4) + 0.5, 0.0, 1.0) : 0.0;
-    } else {
-      float d = a * 1.004 - t;
-      alpha = clamp(d / max(fwidth(d), 1e-4) + 0.5, 0.0, 1.0);
-    }
+    // Small: the whole stroke or nothing, by its opacity against a number
+    // of its own, faded over a range of opacity so it never blinks.
+    uint h = hash(uint(vSeed * 16777216.0) ^ 0x68e31da4u);
+    float u = float(h & 0xffffu) / 65536.0;
+    float whole = smoothstep(u - 0.12, u + 0.12, vColor.a) * clamp((a - 0.5 * vColor.a) / max(fwidth(a), 1e-4) + 0.5, 0.0, 1.0);
+    float d = a * 1.004 - t;
+    float tex = clamp(d / max(max(fwidth(d), soft), 1e-4) + 0.5, 0.0, 1.0);
+    alpha = mix(whole, mix(tex, a, 2.0 * soft), big);
   } else if (mode == 3) {
-    alpha = a * (1.0 - depth * (small ? 0.5 : t));
+    alpha = a * (1.0 - depth * mix(0.5, mix(t, 0.5, 2.0 * soft), big));
   } else {
     float d = depth - t;
-    float mark = small ? depth : clamp(d / max(fwidth(d), 1e-4) + 0.5, 0.0, 1.0);
+    float mark = mix(depth, mix(clamp(d / max(max(fwidth(d), soft), 1e-4) + 0.5, 0.0, 1.0), depth, 2.0 * soft), big);
     alpha = a * (mode == 1 ? mark : 1.0 - mark);
   }
   if (alpha < 1.0 / 255.0) discard;
