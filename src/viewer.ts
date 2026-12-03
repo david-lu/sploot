@@ -81,7 +81,7 @@ export interface ViewerOptions {
    */
   renderScale?: number;
   /**
-   * Occlusion (default true): fade strokes the surfaces in front of them hide,
+   * Occlusion (default false): fade strokes the surfaces in front of them hide,
    * by how much of their splat the plain Gaussian render shows. Off, they
    * paint through wherever the strokes in front leave a gap.
    */
@@ -189,7 +189,7 @@ export class SplootViewer {
   /** See `setRenderScale`. Treat as read-only. */
   renderScale = 1;
   /** See `setOcclusion`. Treat as read-only. */
-  occlusion = true;
+  occlusion = false;
   /** See `setColorSampling`. Treat as read-only. */
   colorSampling = true;
   /** Called after each frame is drawn (to count the frame rate, say). */
@@ -236,17 +236,17 @@ export class SplootViewer {
     this.pixelRatio = opts.pixelRatio;
     this.motionPixelRatio = opts.motionPixelRatio ?? null;
     if (opts.renderScale) this.setRenderScale(opts.renderScale);
-    if (opts.occlusion === false) this.setOcclusion(false);
+    if (opts.occlusion) this.setOcclusion(true);
     if (opts.colorSampling === false) this.setColorSampling(false);
     if (opts.framePacing === false) this.framePacing = false;
     this.brush = { ...defaultBrush };
-    if (opts.brush) this.setBrush(opts.brush);
     this.mode = opts.mode ?? 'sploot';
     this.background = parseColor(opts.background ?? '#f3ede2');
     this.grain = opts.grain ?? 0.6;
 
     this.renderer = new StrokeRenderer(this.canvas);
     this.renderer.onChange = () => this.invalidate();
+    if (opts.brush) this.setBrush(opts.brush);  // (a preset's effects need the renderer)
     if (opts.effects) this.setEffects(opts.effects);
     if (opts.skyOptions) this.setSkyOptions(opts.skyOptions);
     if (opts.animation) this.setAnimation(opts.animation);
@@ -411,14 +411,22 @@ export class SplootViewer {
     this.dirty = true;
   }
 
-  /** Change brush settings, or switch to a preset by name. Unset keys keep their value. */
+  /**
+   * Change brush settings, or switch to a preset by name. Unset keys keep
+   * their value. `effects` go to `setEffects` rather than into the brush; a
+   * preset by name without them clears the effects.
+   */
   setBrush(b: Partial<BrushSettings> | string) {
     if (typeof b === 'string') {
       const preset = brushPresets[b];
       if (!preset) throw new Error(`sploot: unknown brush preset "${b}"`);
-      this.brush = { ...defaultBrush, ...preset };
+      const { effects, ...brush } = preset;
+      this.brush = { ...defaultBrush, ...brush };
+      this.setEffects(effects ?? null);
     } else {
-      this.brush = { ...this.brush, ...b };
+      const { effects, ...brush } = b;
+      this.brush = { ...this.brush, ...brush };
+      if (effects) this.setEffects(effects);
     }
     this.dirty = true;
   }

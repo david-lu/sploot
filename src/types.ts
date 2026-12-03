@@ -1,3 +1,5 @@
+import { effect, type ColorEffect } from './grade';
+
 /**
  * Splats in a flat, renderer-agnostic layout. Every loader produces this,
  * and you can build one yourself to render procedural content.
@@ -299,6 +301,13 @@ export interface BrushSettings {
   fillSoftness?: number;
   /** Break the fill up with a grainy, scumbled texture, 0-1 (default 0: flat). */
   fillTexture?: number;
+  /**
+   * Colour effects that come with these settings, a preset's look (see
+   * `SplootViewer.setEffects`). `setBrush` applies them to the viewer
+   * instead of keeping them in the brush; switching to a preset that has
+   * none clears the effects.
+   */
+  effects?: ColorEffect[];
 }
 
 export const defaultBrush: BrushSettings = {
@@ -365,26 +374,6 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
       { brush: 'crosshatch', when: [{ on: 'rank', op: '<', value: 0.35 }] },
     ],
   }),
-  sketchbook: allTips({ wash: 0.45, bristles: 0.3, impasto: 0.2 }, {
-    shape: 'round',
-    rules: [
-      { brush: 'watercolor', when: [{ on: 'rank', op: '<', value: 0.5 }] },
-      { brush: 'pencil', when: [{ on: 'rank', op: '>', value: 0.5 }], tip: { tint: '#3a3d45', tintAmount: 0.75 } },
-    ],
-  }),
-  /**
-   * Short, thick oil strokes of broken colour: each takes more of its splat's
-   * own colour, jittered hard, with bristles and relief; blots for the
-   * roundest splats. More of the tiny splats kept.
-   */
-  impressionist: allTips({
-    width: 0.55, length: 0.55, sizeJitter: 0.25, angleJitter: 30, bend: 0.35, colorJitter: 0.9, sampleColor: 0.4,
-    opacityGamma: 0.6, detail: true, bristles: 0.45, impasto: 0.7,
-  }, {
-    thinning: 0.25,
-    shape: 'oil',
-    rules: [{ brush: 'dab', when: [{ on: 'rank', op: '<', value: 0.3 }] }],
-  }),
   ink: {
     ...single,
     shape: 'comet',
@@ -395,13 +384,15 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
     },
   },
   /**
-   * Splatter strokes, one brush throughout, with charcoal grain, bristles and
-   * relief, strong opacity and half the colour from the splats' own; fewer
-   * tiny splats thinned out, and a lighter, wider gap fill.
+   * Impressionist: splatter strokes, one brush throughout, with charcoal
+   * grain, bristles and relief, strong opacity and half the colour from the
+   * splats' own; fewer tiny splats thinned out, and a lighter, wider gap
+   * fill. Its look: saturation up 0.3 and lightness up 0.12.
    */
-  cool: {
+  impressionist: {
     ...single,
     shape: 'splatter',
+    effects: [effect('hueSaturation', { ranges: { master: { hue: 0, saturation: 0.3, lightness: 0.12 } } })],
     thinning: 0.25,
     fillGaps: 11,
     fillOpacity: 0.76,

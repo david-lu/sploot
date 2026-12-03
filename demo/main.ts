@@ -425,6 +425,7 @@ const inputs = new Map<string, ScrubNumber>();
 let presets!: ReturnType<typeof presetPicker>;
 let rules!: ReturnType<typeof ruleEditor>;
 let sizesInput!: HTMLInputElement;
+let syncEffects!: (fold?: boolean) => void;
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -502,13 +503,14 @@ function build() {
     viewer.setBrush(b);
     fillPresets(value);
     sync();
+    syncEffects(true);
   });
   savePreset.onclick = () => {
     const current = presets.value.startsWith(USER) ? presets.value.slice(USER.length) : '';
     const name = prompt('Save this brush as a preset named:', current)?.trim();
     if (!name) return;
     if (name !== current && name in userPresets() && !confirm(`Replace your preset "${name}"?`)) return;
-    if (!saveUserPreset(name, viewer.brush)) return void alert('Couldn\'t save: this browser isn\'t keeping data for the page.');
+    if (!saveUserPreset(name, { ...viewer.brush, effects: viewer.effects })) return void alert('Couldn\'t save: this browser isn\'t keeping data for the page.');
     fillPresets(USER + name);
   };
   deletePreset.onclick = () => {
@@ -543,7 +545,7 @@ function build() {
     }
   }
 
-  buildEffectsUI(viewer, section, el);
+  syncEffects = buildEffectsUI(viewer, section, el);
   buildCameraUI(viewer, section('Camera', false, false), el, resetView);
 
   const paper = section('Background', false, false);
@@ -679,7 +681,7 @@ function build() {
     apply(box.checked);
     return box;
   };
-  const occ = savedCheck('sploot-occlusion', 'occlusion', true, (on) => viewer.setOcclusion(on));
+  const occ = savedCheck('sploot-occlusion', 'occlusion', false, (on) => viewer.setOcclusion(on));
   const colourSampling = savedCheck('sploot-color-sampling', 'colorsampling', true, (on) => viewer.setColorSampling(on));
   const fpsOn = savedCheck('sploot-fps', 'fps', false, (on) => fps.show(on));
   const pacing = savedCheck('sploot-pacing', 'pacing', true, (on) => (viewer.framePacing = on));

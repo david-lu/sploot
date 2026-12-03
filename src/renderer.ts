@@ -220,7 +220,7 @@ export interface FrameParams {
    * so strokes don't flicker as the camera moves; render on until it settles.
    */
   settle?: number;
-  /** Fade strokes the surfaces in front hide (default true; see `ViewerOptions.occlusion`). */
+  /** Fade strokes the surfaces in front hide (default false; see `ViewerOptions.occlusion`). */
   occlusion?: boolean;
   /** Strokes take the Gaussian render's colour, by each brush's `sampleColor` (default true; see `ViewerOptions.colorSampling`). */
   colorSampling?: boolean;
@@ -605,7 +605,7 @@ export class StrokeRenderer {
 
     // The low-resolution Gaussian render is drawn for occlusion or colour sampling (or both).
     const sample = f.colorSampling === false ? 0 : Math.max(...brushTipList(f.brush).map((t) => t.sampleColor));
-    const occlude = (f.occlusion !== false || sample > 0) && this.canOcclude && this.drawCount > 0 && f.brush.shape !== 'splat';
+    const occlude = (!!f.occlusion || sample > 0) && this.canOcclude && this.drawCount > 0 && f.brush.shape !== 'splat';
     const gapPx = Math.min((f.brush.fillGaps ?? 0) * f.pxScale, 512);
     // Gap filling underpaints holes from the Gaussian render (see gapCompositeFrag).
     const backfill = this.canOcclude && this.drawCount > 0 && gapPx >= 2 && f.brush.shape !== 'splat';
@@ -987,7 +987,7 @@ export class StrokeRenderer {
     gl.bindTexture(gl.TEXTURE_2D, occlude && this.depth ? this.depth.color : null);
     gl.uniform1i(u.uGauss, 2);
     gl.uniform1i(u.uOcclude, occlude && this.depth ? 1 : 0);
-    gl.uniform1i(u.uHide, f.occlusion !== false ? 1 : 0);
+    gl.uniform1i(u.uHide, f.occlusion ? 1 : 0);
     gl.uniform2f(u.uDepthSize, this.depth?.w ?? 1, this.depth?.h ?? 1);
     gl.activeTexture(gl.TEXTURE3);
     gl.bindTexture(gl.TEXTURE_2D, this.seenTex[1]);

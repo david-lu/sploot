@@ -36,7 +36,7 @@ function store(all: Record<string, BrushSettings>) {
   }
 }
 
-/** Save brush settings under a name (replacing one of that name); false if they couldn't be kept. */
+/** Save brush settings (with their `effects`, the preset's look) under a name (replacing one of that name); false if they couldn't be kept. */
 export function saveUserPreset(name: string, brush: BrushSettings) {
   return store({ ...userPresets(), [name]: JSON.parse(JSON.stringify(brush)) });
 }
@@ -47,9 +47,9 @@ export function deleteUserPreset(name: string) {
   store(all);
 }
 
-/** A preset menu value as brush settings: your preset's (over the defaults), or the built-in preset's name. */
+/** A preset menu value as brush settings: your preset's (over the defaults, with its effects: none if it was saved without), or the built-in preset's name. */
 export function resolvePreset(value: string): BrushSettings | string | null {
   if (!value.startsWith(USER)) return value;
   const p = userPresets()[value.slice(USER.length)];
-  return p ? { ...defaultBrush, ...p } : null;
+  return p ? { ...defaultBrush, ...p, effects: p.effects ?? [] } : null;
 }
