@@ -407,15 +407,19 @@ const skies = [
 ];
 const skyFile = el('input', { type: 'file', accept: '.hdr,image/*', hidden: true });
 let setSkyFrom: (src: string | File | null, label?: string) => void = () => {};
-/** Shows or hides the "scene's own sky" switch, for scenes that have one. */
+/** Offers the scene's own sky (for scenes that have one) and shows which background is on. */
 let refreshSceneSky = () => {};
 const isSkyFile = (f: File) => /\.hdr$/i.test(f.name) || f.type.startsWith('image/');
 
-/** Paper colour or sky: a choice between the two, then what each needs. */
+/**
+ * Paper colour or sky, then what each needs. A sky is the scene's own (its
+ * environment splats, for scenes that have one) or an HDRI.
+ */
 function buildBackgroundUI(div: HTMLElement, colourRow: HTMLElement) {
-  const pick = el('select', { title: 'An equirectangular panorama behind the scene' });
+  const pick = el('select', { title: 'The sky behind the scene: its own, or an equirectangular panorama' });
+  const sceneOpt = el('option', { value: 'scene', hidden: true });
   const own = el('option', { value: 'own', hidden: true });
-  pick.append(...skies.map((k) => el('option', { value: k.id, textContent: k.title })), own);
+  pick.append(sceneOpt, ...skies.map((k) => el('option', { value: k.id, textContent: k.title })), own);
   const importBtn = el('button', { className: 'small-button', textContent: 'Import…', title: 'Load an equirectangular sky: a Radiance .hdr, or a JPEG / PNG / WebP panorama. You can also drop one on the picture.' });
   importBtn.onclick = () => skyFile.click();
   skyFile.onchange = () => {
@@ -433,39 +437,68 @@ function buildBackgroundUI(div: HTMLElement, colourRow: HTMLElement) {
     value: viewer.skyOptions.rotation, min: -180, max: 180, step: 1, reset: 0, label: 'Rotation', format: (v) => `${v}°`,
     onChange: (v) => viewer.setSkyOptions({ rotation: v }),
   });
-  const skyRows = el('div', { className: 'sky-rows' },
-    el('div', { className: 'row wide sky-pick' }, el('label', { textContent: 'Sky' }), pick, importBtn),
+  const hdriRows = el('div', { className: 'sky-rows' },
     note,
     el('div', { className: 'row', title: 'Brightness of the sky, in stops' }, el('label', { textContent: 'Exposure' }), exposure.el),
     el('div', { className: 'row', title: 'Turn the sky around the up axis' }, el('label', { textContent: 'Rotation' }), rotation.el),
   );
+  const skyRows = el('div', { className: 'sky-rows' },
+    el('div', { className: 'row wide sky-pick' }, el('label', { textContent: 'Sky' }), pick, importBtn),
+    hdriRows,
+  );
 
-  // Colour or sky. Going back to the colour keeps the sky that was picked, for coming back to it.
-  type Kind = 'colour' | 'sky';
-  let kind: Kind = 'colour';
+  // What's picked. 'scene' (the scene's own sky) stands for the colour in a
+  // scene without one, and comes back in the next scene that has one.
+  // Going back to the colour keeps the sky that was picked, for coming back to it.
+  type Choice = 'colour' | 'scene' | 'hdri';
+  let choice: Choice = viewer.environmentShown ? 'scene' : 'colour';
+  let lastSky: 'scene' | 'hdri' = 'scene';
   let chosen: { src: string | File; label?: string } = { src: skies[0].url, label: skies[0].title };
-  const kinds: [Kind, string][] = [['colour', 'Colour'], ['sky', 'Sky (HDRI)']];
+  const hasOwn = () => viewer.environmentCount > 0;
+  const shown = (): Choice => (choice === 'scene' && !hasOwn() ? 'colour' : choice);
+  const kinds: ['colour' | 'sky', string][] = [['colour', 'Colour'], ['sky', 'Sky']];
   const kindButtons = kinds.map(([k, label]) => {
     const b = el('button', { type: 'button', textContent: label });
     b.setAttribute('role', 'radio');
     b.onclick = () => setKind(k);
     return b;
   });
-  const showKind = () => {
+  const showChoice = () => {
+    const s = shown();
+    const kind = s === 'colour' ? 'colour' : 'sky';
     kindButtons.forEach((b, i) => b.setAttribute('aria-checked', String(kinds[i][0] === kind)));
     colourRow.hidden = kind !== 'colour';
     skyRows.hidden = kind !== 'sky';
+    hdriRows.hidden = s !== 'hdri';
+    if (s === 'scene') pick.value = 'scene';
   };
-  const setKind = (k: Kind) => {
-    if (k === kind) return;
-    kind = k;
-    showKind();
-    if (k === 'sky') setSkyFrom(chosen.src, chosen.label);
-    else {
-      ++loading;
-      note.textContent = '';
-      viewer.setSky(null);
+  // The scene's own sky is drawn only when it's the background.
+  const useSceneSky = async (on: boolean) => {
+    if (viewer.environmentShown === on) return;
+    await viewer.showEnvironment(on);
+    showStats();
+  };
+  const setKind = (k: 'colour' | 'sky') => {
+    if ((shown() === 'colour') === (k === 'colour')) return;
+    if (k === 'sky') {
+      if (lastSky === 'scene' && hasOwn()) pickSceneSky();
+      else setSkyFrom(chosen.src, chosen.label);
+      return;
     }
+    choice = 'colour';
+    ++loading;
+    note.textContent = '';
+    showChoice();
+    viewer.setSky(null);
+    useSceneSky(false);
+  };
+  const pickSceneSky = () => {
+    choice = lastSky = 'scene';
+    ++loading;
+    note.textContent = '';
+    showChoice();
+    viewer.setSky(null);
+    useSceneSky(true);
   };
 
   let loading = 0;
@@ -473,6 +506,7 @@ function buildBackgroundUI(div: HTMLElement, colourRow: HTMLElement) {
     if (!src) return setKind('colour');
     const id = ++loading;
     chosen = { src, label };
+    choice = lastSky = 'hdri';
     if (src instanceof File) {
       own.textContent = src.name;
       own.hidden = false;
@@ -480,10 +514,8 @@ function buildBackgroundUI(div: HTMLElement, colourRow: HTMLElement) {
     } else {
       pick.value = skies.find((k) => k.url === src)?.id ?? pick.value;
     }
-    if (kind !== 'sky') {
-      kind = 'sky';
-      showKind();
-    }
+    showChoice();
+    useSceneSky(false);
     note.textContent = 'Loading…';
     try {
       await viewer.setSky(src);
@@ -497,32 +529,24 @@ function buildBackgroundUI(div: HTMLElement, colourRow: HTMLElement) {
   };
   pick.onchange = () => {
     if (pick.value === 'own') return;
+    if (pick.value === 'scene') return pickSceneSky();
     const k = skies.find((x) => x.id === pick.value)!;
     setSkyFrom(k.url, k.title);
   };
 
-  const envBox = el('input', { type: 'checkbox', checked: viewer.environmentShown });
-  envBox.onchange = async () => {
-    await viewer.showEnvironment(envBox.checked);
-    showStats();
-  };
-  const envRow = el('label', {
-    className: 'check',
-    title: 'The sky and far surroundings this scene comes with, as splats. Turn it off to see the colour or sky above in its place.',
-  }, envBox, el('span'));
   refreshSceneSky = () => {
     const n = viewer.environmentCount;
-    envRow.hidden = !n;
-    envBox.checked = viewer.environmentShown;
-    envRow.lastElementChild!.textContent = `Scene's own sky (${n.toLocaleString()} splats)`;
+    sceneOpt.hidden = !n;
+    sceneOpt.disabled = !n;
+    sceneOpt.textContent = "Scene's own";
+    sceneOpt.title = `The sky and far surroundings this scene comes with: ${n.toLocaleString()} splats`;
+    showChoice();
   };
   refreshSceneSky();
-  showKind();
   div.append(
     el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Background' }, ...kindButtons),
     colourRow,
     skyRows,
-    envRow,
     skyFile,
   );
   const start = skies.find((k) => k.id === params.get('sky'));
