@@ -47,7 +47,7 @@ const scenes: SceneInfo[] = [
     title: 'Ginkgo tree',
     credit: 'Hyungbok Lee · SuperSplat',
     url: 'https://d28zzqy0iyovbz.cloudfront.net/3c4333c9/v1/lod-meta.json',
-    camera: { target: [5.5809, -2.3853, -9.0594], distance: 8.1215, yaw: 0.12463, pitch: -0.00897 },
+    camera: { target: [5.6717, -2.2739, -7.9189], distance: 8.1215, yaw: 0.224, pitch: -0.01552 },
   },
   { id: 'train', title: 'Train yard', credit: 'antimatter15', size: '33 MB', url: HF + 'train.splat', camera: { target: [0, 0, 0], distance: 5, yaw: 0.7, pitch: 0.05 } },
   // "Calico Tanks Trail, Red Rock Canyon, Las Vegas NV" on SuperSplat (superspl.at/scene/19312f07),
