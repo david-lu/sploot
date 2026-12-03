@@ -155,6 +155,18 @@ const scenes: SceneInfo[] = [
     camera: { target: [-41.3916, -4.5502, -65.8402], distance: 3.4641, yaw: 0.2083, pitch: -0.3517 },
     fov: 70,
   },
+  // "Cyborg girl" by splatmania, on SuperSplat (superspl.at/scene/570a4ade): a figure made
+  // with Spirula Studio, about 0.27 units tall. One SOG file (meta.json), 200k splats. The
+  // camera is where SuperSplat's own viewer starts, full length from the front.
+  {
+    id: 'cyborg',
+    title: 'Cyborg girl',
+    credit: 'splatmania · SuperSplat',
+    size: '4.8 MB',
+    url: 'https://d28zzqy0iyovbz.cloudfront.net/570a4ade/v1/meta.json',
+    camera: { target: [-0.01391, -0.17542, 0.11347], distance: 0.35267, yaw: -0.05031, pitch: 0.16281 },
+    fov: 45,
+  },
 ];
 
 const picker = scenePicker({
