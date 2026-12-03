@@ -241,7 +241,7 @@ function levelCounts(url: string) {
 
 // SuperSplat links (superspl.at/scene/<id>, /view?id=<id>, /s?id=<id>).
 // The site's pages can't be read from here (no CORS), but its CDN can, and
-// every scene is one of two files there: a streamed lod-meta.json or a
+// every scene is one of two files in its folder there: a streamed lod-meta.json or a
 // single meta.json. Both are tried, in that order.
 const SUPERSPLAT_CDN = 'https://d28zzqy0iyovbz.cloudfront.net';
 function superSplatId(url: string): string | null {
@@ -251,14 +251,22 @@ function superSplatId(url: string): string | null {
   const id = u.pathname.match(/\/scene\/([0-9a-z]+)/i)?.[1] ?? u.searchParams.get('id');
   return id && /^[0-9a-z]+$/i.test(id) ? id : null;
 }
-async function superSplatContent(id: string): Promise<string> {
-  for (const file of ['lod-meta.json', 'meta.json']) {
-    const url = `${SUPERSPLAT_CDN}/${id}/v1/${file}`;
-    try {
-      if ((await fetch(url, { method: 'HEAD' })).ok) return url;
-    } catch { /* try the next */ }
-  }
-  throw new Error(`couldn't find SuperSplat scene ${id}'s files`);
+/**
+ * A scene's files sit in a folder per upload (v1, then v2 once it's re-uploaded, ...),
+ * and only the current one can be read. Nothing public says which that is, so
+ * the first few are tried at once and the newest found wins.
+ */
+const SUPERSPLAT_VERSIONS = 8;
+async function superSplatContent(id: string): Promise<{ url: string; base: string }> {
+  const exists = (url: string) => fetch(url, { method: 'HEAD' }).then((r) => r.ok, () => false);
+  const found = await Promise.all(Array.from({ length: SUPERSPLAT_VERSIONS }, async (_, i) => {
+    const base = `${SUPERSPLAT_CDN}/${id}/v${i + 1}/`;
+    for (const file of ['lod-meta.json', 'meta.json']) if (await exists(base + file)) return { url: base + file, base };
+    return null;
+  }));
+  const hit = found.filter((f) => f !== null).pop();
+  if (!hit) throw new Error(`couldn't find SuperSplat scene ${id}'s files`);
+  return hit;
 }
 
 /**
@@ -268,9 +276,9 @@ async function superSplatContent(id: string): Promise<string> {
  * with -y up, so its points map to ours by negating x and y. Its fov spans the
  * longer side of the view (horizontal on a landscape window).
  */
-async function superSplatCamera(id: string): Promise<{ camera: SceneInfo['camera']; fov: number } | null> {
+async function superSplatCamera(base: string): Promise<{ camera: SceneInfo['camera']; fov: number } | null> {
   try {
-    const res = await fetch(`${SUPERSPLAT_CDN}/${id}/v1/settings.json`);
+    const res = await fetch(`${base}settings.json`);
     if (!res.ok) return null;
     const cam = (await res.json())?.cameras?.[0]?.initial;
     const ok = (v: unknown): v is number[] => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite);
@@ -324,9 +332,11 @@ async function openOwn(src: string | File) {
     loading.show(`Finding SuperSplat scene ${ssId}…`);
     const token = ++ownToken;
     let url: string;
-    const view = superSplatCamera(ssId);
+    let view: ReturnType<typeof superSplatCamera>;
     try {
-      url = await superSplatContent(ssId);
+      const found = await superSplatContent(ssId);
+      url = found.url;
+      view = superSplatCamera(found.base);
     } catch (e) {
       if (token !== ownToken) return;
       status(`Couldn't open ${src}: ${(e as Error).message}`);
