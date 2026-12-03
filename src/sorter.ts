@@ -51,16 +51,20 @@ function workerMain() {
     for (let i = 0; i < count; i++) {
       const d = ax * positions[i * 3] + ay * positions[i * 3 + 1] + az * positions[i * 3 + 2] + aw;
       if (back && back[i] && d < coreNear) continue;
+      // The range is taken from the stored (float32) depths: from the
+      // unrounded ones, the farthest splat could round past the max, its key
+      // wrap around, and it would be drawn last, on top of everything.
       depth[n] = d;
+      const f = depth[n];
       idx[n++] = i;
-      if (d < min) min = d;
-      if (d > max) max = d;
+      if (f < min) min = f;
+      if (f > max) max = f;
     }
     // Key: back layer first (top bit clear), then far to near.
     const scale = 0x7fffffff / (max - min || 1);
     lo.fill(0); hi.fill(0);
     for (let k = 0; k < n; k++) {
-      const q = 0x7fffffff - Math.floor((depth[k] - min) * scale);
+      const q = 0x7fffffff - Math.min(Math.max(Math.floor((depth[k] - min) * scale), 0), 0x7fffffff);
       const key = (back && !back[idx[k]] ? 0x80000000 : 0) + q;
       keys[k] = key;
       lo[key & 0xffff]++;
