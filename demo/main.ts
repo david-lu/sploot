@@ -204,6 +204,39 @@ async function superSplatContent(id: string): Promise<string> {
   throw new Error(`couldn't find SuperSplat scene ${id}'s files`);
 }
 
+/**
+ * Where SuperSplat's own viewer starts on a scene, from the settings.json
+ * beside its files, as our orbit camera and vertical field of view. SuperSplat
+ * shows the data turned 180° about z (x and y negated) with y up; we show it
+ * with -y up, so its points map to ours by negating x and y. Its fov spans the
+ * longer side of the view (horizontal on a landscape window).
+ */
+async function superSplatCamera(id: string): Promise<{ camera: SceneInfo['camera']; fov: number } | null> {
+  try {
+    const res = await fetch(`${SUPERSPLAT_CDN}/${id}/v1/settings.json`);
+    if (!res.ok) return null;
+    const cam = (await res.json())?.cameras?.[0]?.initial;
+    const ok = (v: unknown): v is number[] => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite);
+    if (!cam || !ok(cam.position) || !ok(cam.target)) return null;
+    const flip = (v: number[]): Vec3 => [-v[0], -v[1], v[2]];
+    const eye = flip(cam.position), target = flip(cam.target);
+    const d: Vec3 = [eye[0] - target[0], eye[1] - target[1], eye[2] - target[2]];
+    const distance = Math.hypot(...d);
+    if (!(distance > 0)) return null;
+    // The orbit frame for up = -y (as OrbitControls builds it): x = -x̂, z = ẑ.
+    const back = d.map((c) => c / distance);
+    const pitch = Math.asin(Math.max(-1, Math.min(1, -back[1])));
+    const yaw = Math.atan2(-back[0], back[2]);
+    const canvas = viewer.canvas;
+    const aspect = canvas.clientWidth / Math.max(canvas.clientHeight, 1);
+    const f = ((Number.isFinite(cam.fov) ? cam.fov : 60) * Math.PI) / 180;
+    const fov = aspect > 1 ? 2 * Math.atan(Math.tan(f / 2) / aspect) : f;
+    return { camera: { target, distance, yaw, pitch }, fov };
+  } catch {
+    return null;
+  }
+}
+
 /** A streamed scene's levels as chips (the finest with at most 1.5M splats by default), then load it. */
 async function loadWithLevels(url: string, title: string, camera?: SceneInfo['camera'], isCurrent = () => true) {
   const counts = await levelCounts(url);
@@ -231,15 +264,19 @@ async function openOwn(src: string | File) {
     picker.setLevels(null, 0, () => {});
     flip.checked = true;  // SuperSplat scenes are Y-down, like the samples
     status(`Finding SuperSplat scene ${ssId}…`);
+    const token = ++ownToken;
     let url: string;
+    const view = superSplatCamera(ssId);
     try {
       url = await superSplatContent(ssId);
     } catch (e) {
       status(`Couldn't open ${src}: ${(e as Error).message}`);
       return;
     }
-    const token = ++ownToken;
-    await loadWithLevels(url, name, undefined, () => token === ownToken);
+    const start = await view;
+    if (token !== ownToken) return;
+    if (start) viewer.controls.fov = start.fov;
+    await loadWithLevels(url, name, start?.camera, () => token === ownToken);
     return;
   }
   ownToken++;

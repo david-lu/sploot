@@ -12,7 +12,9 @@ import type { SplatData } from '../types';
  *   the scene's environment if it has one: the sky and far surroundings,
  *   kept apart from the levels and always shown whole, as PlayCanvas does.
  *
- * Higher-order SH (`shN`) is not loaded; strokes use the base colour.
+ * SOG versions 1-3 decode (v3 stores rotations as an exponential map and
+ * opacity squared). Higher-order SH (`shN`) is not loaded; strokes use the
+ * base colour.
  */
 export interface SogOptions {
   /**
@@ -113,6 +115,9 @@ async function loadSog(metaUrl: string, meta: SogMeta, progress: Progress, signa
   const scaleOf = decoder(meta.scales);
   const dcOf = decoder(meta.sh0);
   const SH_C0 = 0.28209479177387814;
+  // v1 has no version field and min/max ranges instead of codebooks.
+  const version = meta.version ?? (meta.sh0.codebook ? 2 : 1);
+  const sh0Lo = meta.sh0.mins ?? [0, 0, 0, 0], sh0Hi = meta.sh0.maxs ?? [0, 0, 0, 0];
   const R2 = Math.SQRT2;
   const qv = [0, 0, 0, 0];
   const abc = [0, 0, 0];
@@ -128,19 +133,41 @@ async function loadSog(metaUrl: string, meta: SogMeta, progress: Progress, signa
       const dc = 0.5 + SH_C0 * dcOf(c[p + a], a);
       colors[p + a] = dc <= 0 ? 0 : dc >= 1 ? 255 : Math.round(dc * 255);
     }
-    colors[p + 3] = c[p + 3];
+    if (version >= 3) {
+      // Opacity (1.25·byte/255)², up to 1.5625 for splats merged into one when
+      // the scene was decimated. Over 1 is shown as 1.
+      const o = (1.25 * c[p + 3]) / 255;
+      colors[p + 3] = Math.min(255, Math.round(o * o * 255));
+    } else if (version === 1) {
+      // A logit, quantised between sh0's 4th min and max.
+      const l = sh0Lo[3] + ((sh0Hi[3] - sh0Lo[3]) * c[p + 3]) / 255;
+      colors[p + 3] = Math.round(255 / (1 + Math.exp(-l)));
+    } else colors[p + 3] = c[p + 3];
 
-    // Smallest-three quaternion (w,x,y,z order); alpha holds 252 + the index of
-    // the dropped (largest) component.
-    const mode = q[p + 3] - 252;
-    const x = (q[p] / 255 - 0.5) * R2;
-    const y = (q[p + 1] / 255 - 0.5) * R2;
-    const z = (q[p + 2] / 255 - 0.5) * R2;
-    const d = Math.sqrt(Math.max(0, 1 - x * x - y * y - z * z));
-    abc[0] = x;
-    abc[1] = y;
-    abc[2] = z;
-    for (let j = 0, k = 0; j < 4; j++) qv[j] = j === mode ? d : abc[k++];
+    if (version >= 3) {
+      // A 24-bit exponential map: p = (b − 128)/127, rotation by |p|·π about p.
+      // q = (cos t, sin t · p/|p|) with t = |p|·π/2 (w,x,y,z order).
+      const x = (q[p] - 128) / 127, y = (q[p + 1] - 128) / 127, z = (q[p + 2] - 128) / 127;
+      const len = Math.hypot(x, y, z);
+      const t = len * (Math.PI / 2);
+      const k = len > 1e-6 ? Math.sin(t) / len : Math.PI / 2;
+      qv[0] = Math.cos(t);
+      qv[1] = x * k;
+      qv[2] = y * k;
+      qv[3] = z * k;
+    } else {
+      // Smallest-three quaternion (w,x,y,z order); alpha holds 252 + the index of
+      // the dropped (largest) component.
+      const mode = q[p + 3] - 252;
+      const x = (q[p] / 255 - 0.5) * R2;
+      const y = (q[p + 1] / 255 - 0.5) * R2;
+      const z = (q[p + 2] / 255 - 0.5) * R2;
+      const d = Math.sqrt(Math.max(0, 1 - x * x - y * y - z * z));
+      abc[0] = x;
+      abc[1] = y;
+      abc[2] = z;
+      for (let j = 0, k = 0; j < 4; j++) qv[j] = j === mode ? d : abc[k++];
+    }
     rotations.set(qv, i * 4);
   }
   return { count: n, positions, scales, rotations, colors };
