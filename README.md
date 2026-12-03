@@ -10,7 +10,7 @@ Each splat is projected exactly as in a regular 3DGS renderer (3D covariance →
 - **Mixed media**: a list of **brush rules** picks each splat's brush from its 3D elongation and opacity, first match wins, e.g. pencil for splats longer than 10:1, then oil for ones over 5:2 that are more than half opaque, then a default brush for the rest. By default faint splats (opacity < 0.25) become **watercolour**, the most needle-like 30% **dry-brush streaks** (`dry`), the roundest 30% round **blots** (`dab`), and the rest loaded **oil** strokes. Everything a rule looks at is fixed per splat, so a splat keeps its brush as the camera moves.
 - **Opacity and colour from the Gaussian render**: each stroke is as opaque as the plain Gaussian render shows its splat (its opacity times what the surfaces in front of it let through), and takes some of the render's colour there (`sampleColor`). Both come from a few samples of a low-resolution Gaussian render, and both ease from frame to frame over about 90 ms: unsmoothed, splats on or just behind a surface (a forest floor behind trunks, say) tip between hidden and shown as the camera moves, and whole strokes flicker. The viewer draws on for half a second after a change so they settle; snapshots take them as they are. Occlusion is off by default (`occlusion: true` turns it on); `colorSampling: false` turns colour sampling off (see Performance).
 
-It uses WebGL2, has no runtime dependencies, and sorts back-to-front in a Web Worker.
+It uses WebGL2, sorts back-to-front in a Web Worker, and has one small runtime dependency, [fzstd](https://github.com/101arrowz/fzstd), loaded only to open a version 4 `.spz` (browsers can't decompress zstd themselves).
 
 ## Quick start
 
@@ -34,7 +34,16 @@ http://localhost:5173/?preset=impressionist&url=https://huggingface.co/cakewalk/
 
 Set the shape to `splat` to see the scene as plain Gaussians for comparison.
 
-Scenes from the reference 3DGS trainer are Y-down (COLMAP). `?url=` assumes Y-down; add `&up=y` for Y-up scenes, or use the checkbox in the panel. The demo starts on the `impressionist` preset; `?preset=watercolor` picks another. The **Gaussian splat / Gaussian sploot** switch at the top of the panel (or the `S` key, or `?mode=splat`) flips between the plain Gaussians and the brush strokes. For streamed scenes (all but the train yard), the **Detail** chips pick the level of detail: each level has half the splats of the one above, and the default is the finest with at most 1.5M (`?lod=0` is the finest). The camera button at the bottom right of the picture saves the view as a PNG at the canvas's full resolution (`viewer.snapshot()`), named after the scene and the time; the one beside it goes full screen (or `F`).
+Besides a file's own URL, the URL box (and `?url=`) takes a link to a scene's page on:
+
+- **SuperSplat**: `superspl.at/scene/<id>`, opened where SuperSplat's own viewer starts.
+- **Polycam**: `poly.cam/capture/<id>` or `poly.cam/explore/capture/<id>/<name>`, for Gaussian splat captures (Y-up, set for that scene).
+- **Hugging Face**: a file's page (`…/blob/main/scene.ply`, in a model, dataset or Space), opened from `…/resolve/…`.
+- **GitHub**: a file's page (`github.com/<owner>/<repo>/blob/<branch>/<path>`), opened from raw.githubusercontent.com, or, for a file kept in Git LFS, media.githubusercontent.com.
+
+StorySplat and SplatMart don't let other sites read their scenes, so their links say so instead of opening.
+
+Scenes from the reference 3DGS trainer are Y-down (COLMAP). `?url=` assumes Y-down; add `&up=y` for Y-up scenes, or use the checkbox in the panel. The demo starts on the `impressionist` preset; `?preset=watercolor` picks another. The **Gaussian splat / Gaussian sploot** switch at the top of the panel (or the `S` key, or `?mode=splat`) flips between the plain Gaussians and the brush strokes. For streamed scenes (all but the train yard), the **Detail** chips pick the level of detail: each level has half the splats of the one above, and the default is the finest with at most 1.5M (`?lod=0` is the finest). The camera button at the bottom right of the picture saves the view as a PNG at the canvas's full resolution (`viewer.snapshot()`), named after the scene and the time; the one beside it goes full screen (or `F`). The demo keeps a setting in this browser only while it differs from its default (the render scale, the on/off switches, a scene's background, your presets); setting it back to the default forgets it.
 
 The **Background** section chooses what's behind the strokes: a paper **Colour**, or a **Sky**. A sky is the scene's own, for scenes that come with one made of splats (Calico Tanks, which opens with it), or an equirectangular panorama (HDRI): one of 20 CC0 skies from [Poly Haven](https://polyhaven.com/hdris), by time of day: clear and cloudy days, overcast, mist and snow, sunrises and sunsets, and night (`?sky=` with its id, e.g. `kloofendal`, `overcast`, `venice` or `stars`), or your own Radiance `.hdr` or JPEG / PNG / WebP panorama via **Import…** (dropping one on the picture works too), with **Exposure** (in stops) and **Rotation**. The scene's own sky splats are only drawn when they are the background. The sky menu is searchable, like the preset picker. The background goes with the scene: each one keeps its colour or sky (with its exposure and rotation) in this browser, and gets it back when you open it again; a scene opened for the first time shows its own sky if it has one, else the paper colour (an imported sky file is kept only for the visit, and `?sky=` sets the first scene's without keeping it). Grain and **Fill gaps** work over any of them.
 
@@ -51,7 +60,7 @@ const viewer = new SplootViewer({
   background: '#f3ede2',
 });
 
-await viewer.load('scene.ply', { up: [0, -1, 0] });  // .ply, .splat, SOG meta.json, File, Blob or ArrayBuffer
+await viewer.load('scene.ply', { up: [0, -1, 0] });  // .ply, .splat, .spz, SOG meta.json, File, Blob or ArrayBuffer
 
 viewer.setBrush({ brushSizes: [2, 6, 18], tip: { sizeJitter: 0.5 } });
 viewer.setBrush({                                   // first matching rule picks the brush
@@ -126,7 +135,7 @@ Presets (`brushPresets`): `mixed` (default: oil strokes; the faintest splats hid
 
 ### Lower-level pieces
 
-`StrokeRenderer` (WebGL2 draw), `DepthSorter` (worker sort), `OrbitControls`, `packSplats`, and the parsers `parsePly` / `parseSplat` / `loadSplatUrl` are all exported, so you can embed the stroke renderer in your own render loop.
+`StrokeRenderer` (WebGL2 draw), `DepthSorter` (worker sort), `OrbitControls`, `packSplats`, and the parsers `parsePly` / `parseSplat` / `parseSpz` (async) / `parseSplatBuffer` (any of them, by content) / `loadSplatUrl` are all exported, so you can embed the stroke renderer in your own render loop.
 
 ## Effects
 
@@ -229,7 +238,8 @@ For more speed, raise `thinning` toward 1, set `simplify` when loading, or lower
 ## Supported formats
 
 - **PLY**: binary PLY as written by the reference 3D Gaussian Splatting trainer (`x y z f_dc_* opacity scale_* rot_*`). Higher-order SH is ignored; strokes use the base colour. Plain coloured point clouds also load, as small round splats.
-- **.splat**: the 32-byte-per-splat format from antimatter15/splat.
+- **.splat**: the 32-byte-per-splat format from antimatter15/splat, and Polycam's, which puts a 64-byte header (`splat`, a version, the count and the bounds) before the same rows.
+- **.spz** (Niantic; Scaniverse, StorySplat and others): versions 1–3 (gzip) and 4 (a zstd stream per attribute). SPZ is stored right-up-back, so it's turned to right-down-front like a `.ply`, and loads Y-down; an `SPZ_ADOBE_coordinate_system` extension naming another frame is followed. Higher-order SH is ignored.
 - **SOG** (PlayCanvas / SuperSplat, as written by splat-transform): a `meta.json` URL, or a streamed scene's `lod-meta.json`, of which one level of detail is loaded (`lod`, or by default the finest with at most `maxSplats`, 1.5M), plus its environment if it has one. Higher-order SH is ignored.
 - **Skies**: Radiance `.hdr` (RGBE) and any image the browser decodes, as equirectangular panoramas (`setSky`).
 

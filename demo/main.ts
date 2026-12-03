@@ -19,6 +19,7 @@ import { applyViewParam, buildCameraUI } from './camera-ui';
 import { USER, deleteUserPreset, resolvePreset, saveUserPreset, userPresets } from './presets';
 import { presetPicker } from './preset-picker';
 import { closePopup, helpButton, searchMenu } from './popup';
+import { fileName, resolveLink, type Link } from './links';
 
 const stage = document.getElementById('stage')!;
 const statusEl = document.getElementById('status')!;
@@ -406,7 +407,7 @@ async function loadWithLevels(url: string, title: string, camera?: SceneInfo['ca
   load(url, camera, title, { lod });
 }
 
-/** A file or URL of the user's own (or a superspl.at link). */
+/** A file or URL of the user's own (or a link to a scene on SuperSplat, Polycam, Hugging Face or GitHub). */
 async function openOwn(src: string | File) {
   const ssId = typeof src === 'string' ? superSplatId(src) : null;
   if (ssId) {
@@ -435,13 +436,40 @@ async function openOwn(src: string | File) {
     await loadWithLevels(url, name, start?.camera, () => token === ownToken);
     return;
   }
-  ownToken++;
-  const name = typeof src === 'string' ? decodeURIComponent(src.split(/[?#]/)[0].split('/').filter(Boolean).pop() ?? src) : src.name;
+  const token = ++ownToken;
+  // A site that says which way is up sets it for its scene only.
+  if (flipBySite) flip.checked = true;
+  flipBySite = false;
+  if (typeof src === 'string') {
+    // A link to a scene's page on Polycam, Hugging Face or GitHub: its file.
+    let link: Link | null;
+    try {
+      link = await resolveLink(src);
+    } catch (e) {
+      picker.own(fileName(src));
+      status(`Couldn't open ${src}: ${(e as Error).message}`);
+      loading.error(`Couldn't open ${src}: ${(e as Error).message}`);
+      return;
+    }
+    if (token !== ownToken) return;
+    if (link) {
+      if (link.up) {
+        flip.checked = link.up === '-y';
+        flipBySite = true;
+      }
+      picker.own(link.name);
+      picker.setLevels(null, 0, () => {});
+      load(link.url, undefined, link.name);
+      return;
+    }
+  }
+  const name = typeof src === 'string' ? fileName(src) : src.name;
   picker.own(name);
   picker.setLevels(null, 0, () => {});
   load(src, undefined, name);
 }
 let ownToken = 0;
+let flipBySite = false;  // the Y-down box was set by a site (Polycam), not by you
 
 async function showScene(id: string) {
   const sc = scenes.find((x) => x.id === id) ?? scenes[0];
@@ -533,7 +561,7 @@ function buildAbout() {
   const p = (...kids: (Node | string)[]) => el('p', {}, ...kids);
   const about = el('div', { className: 'about' },
     p(el('b', { textContent: 'sploot' }), ' paints Gaussian splats as brush strokes. A splat scene is a 3D capture made of millions of soft, coloured blobs; sploot lays each one down as a stroke, back to front like a painting, live as you move.'),
-    p('Pick a scene at the top left, or drag a .ply, .splat or SOG file onto the page. A preset sets the look; the Brush and Effects sections change it, and Gaussian splat shows the capture as it is.'),
+    p('Pick a scene at the top left, or drag a .ply, .splat, .spz or SOG file onto the page (or paste a link to one, or to a scene on SuperSplat, Polycam, Hugging Face or GitHub). A preset sets the look; the Brush and Effects sections change it, and Gaussian splat shows the capture as it is.'),
     p('Drag to look around, W A S D to move, scroll to move forward.'),
     p(el('a', { href: 'https://github.com/david-lu/sploot', target: '_blank', rel: 'noopener', textContent: 'Source on GitHub' })));
   document.getElementById('about-slot')!.replaceWith(helpButton('sploot', about));
@@ -1223,6 +1251,7 @@ resizer.onkeydown = (e) => {
 // ---------- Loading ----------
 
 flip.onchange = () => {
+  flipBySite = false;
   viewer.controls.up = flip.checked ? [0, -1, 0] : [0, 1, 0];
   viewer.fit();
 };

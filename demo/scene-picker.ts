@@ -75,7 +75,7 @@ export function scenePicker(opts: {
   }
 
   // --- Your own.
-  const fileInput = el('input', { type: 'file', accept: '.ply,.splat,.json' });
+  const fileInput = el('input', { type: 'file', accept: '.ply,.splat,.spz,.json' });
   fileInput.onchange = () => {
     const f = fileInput.files?.[0];
     if (!f) return;
@@ -83,7 +83,7 @@ export function scenePicker(opts: {
     opts.onOpen(f);
     fileInput.value = '';
   };
-  const urlInput = el('input', { type: 'url', placeholder: '…or paste a URL', title: 'A .ply or .splat, a superspl.at scene link, or a SuperSplat meta.json / lod-meta.json', className: 'scene-url' });
+  const urlInput = el('input', { type: 'url', placeholder: '…or paste a URL', title: 'A .ply, .splat or .spz file, a SuperSplat meta.json / lod-meta.json, or a link to a scene on SuperSplat, Polycam, Hugging Face or GitHub', className: 'scene-url' });
   const urlForm = el('form', { className: 'scene-urlform' }, urlInput, el('button', { type: 'submit', className: 'small-button', textContent: 'Load' }));
   urlForm.onsubmit = (e) => {
     e.preventDefault();
@@ -95,7 +95,7 @@ export function scenePicker(opts: {
   const flip = el('input', { type: 'checkbox' });
   const own = el('div', { className: 'scene-own' },
     el('div', { className: 'scene-own-head', textContent: 'Your own' }),
-    el('label', { className: 'file' }, 'Open a .ply or .splat file', fileInput),
+    el('label', { className: 'file' }, 'Open a .ply, .splat or .spz file', fileInput),
     urlForm,
     el('label', { className: 'check', title: 'Captures from the reference 3DGS trainer and COLMAP are usually upside down otherwise' }, flip, 'Scene is Y-down (3DGS / COLMAP)'),
     el('p', { className: 'tip', textContent: 'You can also drop a file anywhere on the page.' }));
