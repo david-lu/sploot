@@ -454,14 +454,9 @@ summary.tip-head:hover { color: #6b6156; }
 #loading.error .loading-bar { display: none; }
 @media (prefers-reduced-motion: reduce) { .loading-bar.busy .loading-fill { animation-duration: 3s; } }
 .hint-line { margin: -2px 0 6px; color: var(--muted); font-size: 11px; text-align: right; font-variant-numeric: tabular-nums; }
-#panel > header p.links { margin: 2px 0 8px; display: flex; gap: 6px; font-size: 12px; color: var(--muted); }
-#panel > header p.links a { color: var(--ink-2); text-decoration: none; border-bottom: 1px solid #0000002a; }
-#panel > header p.links a:hover { color: var(--accent); border-bottom-color: currentColor; }
-header p:has(+ p.links) { margin-bottom: 0; }
 
-/* Star on GitHub, at the foot of the scene panel */
 .star-button {
-  display: flex; align-items: stretch; margin: 8px 4px 2px; width: fit-content;
+  display: flex; align-items: stretch; width: fit-content;
   border: 1px solid #0000001f; border-radius: 8px; overflow: hidden;
   font-size: 12px; font-weight: 600; color: var(--ink); text-decoration: none; background: #fff;
 }
@@ -471,3 +466,20 @@ header p:has(+ p.links) { margin-bottom: 0; }
 .star-count[hidden] { display: none; }
 .star-button:hover { border-color: #00000033; }
 .star-button:hover .star-label { background: #f6f1e8; }
+
+/* Bottom corners of the picture: Star on GitHub and the site, full screen */
+#corner-links, #fullscreen { position: absolute; bottom: 12px; z-index: 4; }
+#corner-links {
+  left: 12px; display: flex; align-items: center; gap: 10px; padding: 6px 10px 6px 6px;
+  background: var(--panel); backdrop-filter: blur(10px); border: 1px solid #0001; border-radius: 12px; box-shadow: 0 4px 20px #0002;
+}
+.site-link { font-size: 12px; color: var(--ink-2); text-decoration: none; border-bottom: 1px solid #0000002a; }
+.site-link:hover { color: var(--accent); border-bottom-color: currentColor; }
+#fullscreen {
+  right: 12px; display: grid; place-items: center; width: 36px; height: 36px; padding: 0; cursor: pointer;
+  color: var(--ink-2); background: var(--panel); backdrop-filter: blur(10px); border: 1px solid #0001; border-radius: 10px; box-shadow: 0 4px 20px #0002;
+}
+#fullscreen:hover { color: var(--ink); background: #fff; }
+#fullscreen[hidden] { display: none; }
+#fullscreen .exit, #fullscreen[aria-pressed=true] .enter { display: none; }
+#fullscreen[aria-pressed=true] .exit { display: block; }

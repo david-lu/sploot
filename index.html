@@ -7,16 +7,24 @@
     <link rel="stylesheet" href="./demo/style.css" />
   </head>
   <body>
-    <div id="stage"></div>
+    <div id="stage">
+      <div id="corner-links">
+        <a id="star" class="star-button" href="https://github.com/david-lu/sploot" target="_blank" rel="noopener" title="Star sploot on GitHub">
+          <span class="star-label">
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M8 .25a.75.75 0 0 1 .673.418l1.882 3.815 4.21.612a.75.75 0 0 1 .416 1.279l-3.046 2.97.719 4.192a.751.751 0 0 1-1.088.791L8 12.347l-3.766 1.98a.75.75 0 0 1-1.088-.79l.72-4.194L.818 6.374a.75.75 0 0 1 .416-1.28l4.21-.611L7.327.668A.75.75 0 0 1 8 .25Z"/></svg>
+            Star on GitHub
+          </span>
+          <span class="star-count" hidden></span>
+        </a>
+        <a class="site-link" href="https://david-lu.com" target="_blank" rel="noopener">david-lu.com</a>
+      </div>
+      <button id="fullscreen" type="button" title="Full screen (F)" aria-label="Full screen" aria-pressed="false" hidden>
+        <svg class="enter" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <svg class="exit" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M6 2v4H2M14 6h-4V2M10 14v-4h4M2 10h4v4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+    </div>
     <aside id="scene-panel" aria-label="Scene">
       <div id="scene-slot"></div>
-      <a id="star" class="star-button" href="https://github.com/david-lu/sploot" target="_blank" rel="noopener" title="Star sploot on GitHub">
-        <span class="star-label">
-          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M8 .25a.75.75 0 0 1 .673.418l1.882 3.815 4.21.612a.75.75 0 0 1 .416 1.279l-3.046 2.97.719 4.192a.751.751 0 0 1-1.088.791L8 12.347l-3.766 1.98a.75.75 0 0 1-1.088-.79l.72-4.194L.818 6.374a.75.75 0 0 1 .416-1.28l4.21-.611L7.327.668A.75.75 0 0 1 8 .25Z"/></svg>
-          Star on GitHub
-        </span>
-        <span class="star-count" hidden></span>
-      </a>
     </aside>
     <aside id="panel">
       <div id="panel-resize" role="separator" aria-orientation="vertical" aria-label="Resize the panel" tabindex="0" title="Drag to resize; double-click for the default width"></div>
@@ -28,7 +36,6 @@
           </button>
         </div>
         <p>Gaussian splats, painted as brush strokes.</p>
-        <p class="links"><a href="https://david-lu.com" target="_blank" rel="noopener">david-lu.com</a></p>
         <div id="mode" class="segmented" role="radiogroup" aria-label="Render as">
           <button type="button" role="radio" data-mode="splat" title="The plain Gaussian splats (S)">Gaussian splat</button>
           <button type="button" role="radio" data-mode="sploot" title="Brush strokes (S)">Gaussian sploot</button>

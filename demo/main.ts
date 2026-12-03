@@ -970,3 +970,37 @@ if (url) {
   showScene(params.get('scene') ?? 'ginkgo');
 }
 
+
+// ---------- Full screen ----------
+
+{
+  const btn = document.getElementById('fullscreen') as HTMLButtonElement;
+  type WebkitDoc = Document & { webkitFullscreenEnabled?: boolean; webkitFullscreenElement?: Element | null; webkitExitFullscreen?: () => void };
+  type WebkitEl = HTMLElement & { webkitRequestFullscreen?: () => void };
+  const doc = document as WebkitDoc;
+  const root = document.documentElement as WebkitEl;
+  const isFull = () => !!(doc.fullscreenElement ?? doc.webkitFullscreenElement);
+  // Not every browser can (iPhone Safari can't): no button there.
+  btn.hidden = !(doc.fullscreenEnabled || doc.webkitFullscreenEnabled);
+  const toggle = () => {
+    if (isFull()) (doc.exitFullscreen?.bind(doc) ?? doc.webkitExitFullscreen?.bind(doc))?.();
+    else if (root.requestFullscreen) root.requestFullscreen().catch(() => {});
+    else root.webkitRequestFullscreen?.();
+  };
+  const show = () => {
+    const on = isFull();
+    btn.setAttribute('aria-pressed', String(on));
+    btn.title = on ? 'Exit full screen (F)' : 'Full screen (F)';
+    btn.ariaLabel = on ? 'Exit full screen' : 'Full screen';
+  };
+  btn.onclick = toggle;
+  document.addEventListener('fullscreenchange', show);
+  document.addEventListener('webkitfullscreenchange', show);
+  window.addEventListener('keydown', (e) => {
+    const t = e.target as HTMLElement;
+    if (e.code !== 'KeyF' || e.repeat || e.metaKey || e.ctrlKey || e.altKey || btn.hidden) return;
+    if (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return;
+    e.preventDefault();
+    toggle();
+  });
+}
