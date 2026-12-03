@@ -625,7 +625,9 @@ void main() {
   int slot = gl_InstanceID * 128 + (gl_VertexID >> 2);
   if (slot >= uDrawCount) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; }
   vec2 aCorner = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1)) * 2.0 - 1.0;
-  uint aIndex = texelFetch(uOrder, ivec2(slot & 4095, slot >> 12), 0).r;
+  uvec2 entry = texelFetch(uOrder, ivec2(slot & 4095, slot >> 12), 0).rg;
+  if (entry.g == 0xffffffffu) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; }  // left out by the GPU sort
+  uint aIndex = entry.r;
   ivec2 tc = ivec2(int(aIndex & 1023u), int(aIndex >> 10));
   uvec4 a = texelFetch(uStroke0, tc, 0);
   uvec4 b = texelFetch(uStroke1, tc, 0);
@@ -1152,7 +1154,9 @@ void main() {
   gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
   int slot = gl_InstanceID * 128 + (gl_VertexID >> 2);
   if (slot >= uDrawCount) return;
-  uint i = texelFetch(uOrder, ivec2(slot & 4095, slot >> 12), 0).r;
+  uvec2 entry = texelFetch(uOrder, ivec2(slot & 4095, slot >> 12), 0).rg;
+  if (entry.g == 0xffffffffu) return;  // left out by the GPU sort
+  uint i = entry.r;
   ivec2 tc = ivec2(int((i & 1023u) << 1), int(i >> 10));
   uvec4 t0 = texelFetch(uSplats, tc, 0);
   uvec4 t1 = texelFetch(uSplats, tc + ivec2(1, 0), 0);

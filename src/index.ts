@@ -23,10 +23,11 @@ export {
   type HueRange,
   type ToneBalance,
 } from './grade';
-export { SplootViewer, defaultAnimation, type ViewerOptions, type LoadOptions, type RenderMode, type AnimationOptions } from './viewer';
+export { SplootViewer, defaultAnimation, type ViewerOptions, type LoadOptions, type RenderMode, type AnimationOptions, type SortMode } from './viewer';
 export { OrbitControls, type OrbitState } from './controls';
 export { StrokeRenderer, type FrameParams } from './renderer';
 export { DepthSorter } from './sorter';
+export { GpuSorter } from './gpusort';
 export { loadSky, parseHdr, defaultSky, type SkyImage, type SkyOptions } from './sky';
 export { packSplats, elongationRanks, type PackedSplats } from './pack';
 export { conditionGroups, ruleShares, COLOR_CHANNELS, MAX_RULES, MAX_RULE_GROUPS } from './rules';

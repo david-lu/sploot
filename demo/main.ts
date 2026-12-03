@@ -8,6 +8,7 @@ import {
   type BrushSettings,
   type FillOptions,
   type FloaterMethod,
+  type SortMode,
   type Vec3,
 } from '../src';
 import { renderPreviews } from './brush-picker';
@@ -840,6 +841,30 @@ function build() {
   const saved = Number(params.get('scale') ?? (() => { try { return localStorage.getItem(SCALE_KEY); } catch { return null; } })() ?? 1);
   setScale(SCALES.find(([v]) => v === saved)?.[0] ?? 1);
   if (saved === 1) { try { localStorage.removeItem(SCALE_KEY); } catch { /* private mode */ } }  // kept by older versions
+  // Where the splats are sorted back to front (kept only when not Auto; ?sort=gpu / cpu).
+  const SORTS: [SortMode, string, string][] = [
+    ['auto', 'Auto', 'The GPU for scenes up to about half a million splats, the worker above'],
+    ['gpu', 'GPU', 'Sort on the GPU, in the frame: a few ms for a million splats, and the order is always up to date. It takes that time from drawing, though'],
+    ['cpu', 'Worker', 'Sort on another CPU thread, in the background: frames don\'t wait for it, and the new order arrives a frame or two later'],
+  ];
+  const SORT_KEY = 'sploot-sort';
+  const sortButtons = SORTS.map(([m, label, title]) => {
+    const b = el('button', { type: 'button', role: 'radio', textContent: label, title });
+    b.onclick = () => setSort(m, true);
+    return b;
+  });
+  const setSort = (m: SortMode, save = false) => {
+    viewer.sortMode = m;
+    sortButtons.forEach((b, i) => b.setAttribute('aria-checked', String(SORTS[i][0] === m)));
+    if (save) {
+      try {
+        if (m === 'auto') localStorage.removeItem(SORT_KEY);
+        else localStorage.setItem(SORT_KEY, m);
+      } catch { /* private mode */ }
+    }
+  };
+  const savedSort = params.get('sort') ?? (() => { try { return localStorage.getItem(SORT_KEY); } catch { return null; } })();
+  setSort(SORTS.find(([m]) => m === savedSort)?.[0] ?? 'auto');
   // On/off switches kept between visits (or set by ?name=0 / 1), only while
   // they differ from their default.
   const savedCheck = (key: string, param: string, def: boolean, apply: (on: boolean) => void) => {
@@ -866,6 +891,8 @@ function build() {
     el('div', { className: 'row wide', title: 'Render fewer pixels and scale the picture up: much faster on big or high-DPI screens, a little softer. Brush sizes follow, so the painting keeps its look.' },
       el('label', { textContent: 'Resolution' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Resolution' }, ...scaleButtons)),
     scaleNote,
+    el('div', { className: 'row wide', title: 'Where the splats are put in order, back to front, each time the view turns' },
+      el('label', { textContent: 'Sorting' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Sorting' }, ...sortButtons)),
     el('label', { className: 'check', title: 'On high-DPI screens, render at 1× while the camera moves and sharpen when it stops. Faster on big scenes.' },
       motion, 'Lower resolution while moving'),
     el('label', { className: 'check', title: 'Strokes the surfaces in front of them hide fade out, by how much of their splat the plain Gaussian render shows. Off, they paint through wherever the strokes in front leave a gap.' },

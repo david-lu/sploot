@@ -8,6 +8,7 @@ import { packSplats } from './pack';
 import { MAX_RULES, ruleShares } from './rules';
 import { StrokeRenderer } from './renderer';
 import { DepthSorter } from './sorter';
+import { GPU_SORT_MAX, GpuSorter } from './gpusort';
 import { defaultSky, loadSky, skyRayMatrix, type SkyOptions } from './sky';
 import { brushPresets, defaultBrush, defaultFill, type BrushSettings, type FillOptions, type SplatData } from './types';
 
@@ -114,7 +115,23 @@ export interface ViewerOptions {
    * screen shows frames for one refresh or two at random, which stutters.
    */
   framePacing?: boolean;
+  /**
+   * Where the splats are sorted back to front (see `SortMode`; default
+   * 'auto').
+   */
+  sort?: SortMode;
 }
+
+/**
+ * Where the splats are sorted back to front. 'gpu': on the GPU, in the frame
+ * (a bitonic sort in shader passes; about 5 ms for a million splats on an
+ * M1-class GPU, nothing uploaded), so the order is always current, but its
+ * time is the frame's. 'cpu': in a worker (a radix sort, then the order is
+ * uploaded); slower, but on another core, so frames don't wait for it, and
+ * the new order arrives a frame or two later. 'auto': the GPU for up to
+ * half a million splats (about 2 ms), the worker above.
+ */
+export type SortMode = 'auto' | 'gpu' | 'cpu';
 
 /** 'sploot': brush strokes. 'splat': the plain Gaussian splats, for reference. */
 export type RenderMode = 'sploot' | 'splat';
@@ -237,6 +254,11 @@ export class SplootViewer {
   private disposed = false;
   /** A sort was requested and hasn't come back yet. */
   private sorting = false;
+  private sortModeValue: SortMode = 'auto';
+  /** The back layer, for sorting (see `DepthSorter.setPositions`). */
+  private sortLayers: { back: Uint8Array; center: [number, number, number]; coreRadius: number } | null = null;
+  /** Whether the worker has the current splats. */
+  private workerHasSplats = false;
 
   constructor(opts: ViewerOptions = {}) {
     this.ownsCanvas = !opts.canvas;
@@ -252,6 +274,7 @@ export class SplootViewer {
     if (opts.colorSampling === false) this.setColorSampling(false);
     if (opts.fill) this.setFill(opts.fill);
     if (opts.framePacing === false) this.framePacing = false;
+    if (opts.sort) this.sortModeValue = opts.sort;
     this.brush = { ...defaultBrush };
     this.mode = opts.mode ?? 'sploot';
     this.background = parseColor(opts.background ?? '#f3ede2');
@@ -268,6 +291,7 @@ export class SplootViewer {
     this.sorter.onSorted = (indices) => {
       if (this.disposed) return;
       this.sorting = false;
+      if (this.sortsOnGPU) return;  // switched since
       // Uploaded when the next frame starts: uploading now, while the GPU is
       // still drawing with the old order, can block the page until it's done.
       this.pendingOrder = indices;
@@ -418,8 +442,10 @@ export class SplootViewer {
     this.layered = !!back;
     this.renderer.setSplats(packSplats(data), data.count, back);
     const s = this.stats;
-    this.sorter.setPositions(data.positions, data.count,
-      back && s ? { back, center: s.center, coreRadius: s.coreRadius } : undefined);
+    this.sortLayers = back && s ? { back, center: s.center, coreRadius: s.coreRadius } : null;
+    this.workerHasSplats = false;
+    this.sorting = false;
+    this.pendingOrder = null;
     this.lastSortView = null;
     this.dirty = true;
   }
@@ -755,9 +781,26 @@ export class SplootViewer {
     this.lowRes = resolution < scale;
     const view = this.controls.view();
     if (this.data && this.needsSort(view)) {
+      const resort = !!this.lastSortView;
       this.lastSortView = view;
-      this.sorting = true;
-      this.sorter.sort(view);
+      if (this.sortsOnGPU) {
+        this.renderer.sortOnGPU(view, this.sortLayers);
+        this.pendingOrder = null;  // (one from the worker, before a switch)
+        this.sorting = false;
+        // A new order swaps overlapping strokes; with the camera still, fade it in.
+        if (resort && this.cameraStill()) {
+          this.startFade();
+          fade = Math.exp(-Math.min(now - this.lastFrame, 33) / 70);
+        }
+      } else {
+        if (!this.workerHasSplats) {
+          const l = this.sortLayers;
+          this.sorter.setPositions(this.data.positions, this.data.count, l ?? undefined);
+          this.workerHasSplats = true;
+        }
+        this.sorting = true;
+        this.sorter.sort(view);
+      }
     }
     if (this.pendingOrder) {
       this.renderer.setOrder(this.pendingOrder);
@@ -788,6 +831,24 @@ export class SplootViewer {
     });
     this.onDraw?.(now);
     return true;
+  }
+
+  /** See `ViewerOptions.sort`; can be changed at any time. */
+  get sortMode() {
+    return this.sortModeValue;
+  }
+
+  set sortMode(mode: SortMode) {
+    this.sortModeValue = mode;
+    this.lastSortView = null;
+    this.invalidate();
+  }
+
+  /** Whether the splats are sorted on the GPU now (see `sortMode`). */
+  get sortsOnGPU() {
+    const n = this.data?.count ?? 0;
+    if (this.sortMode === 'cpu' || !this.renderer.canSortOnGPU(n)) return false;
+    return this.sortMode === 'gpu' || GpuSorter.padded(n) <= GPU_SORT_MAX;
   }
 
   private cameraStill() {

@@ -5,6 +5,7 @@ import {
 } from './shaders';
 import { defaultBrush, defaultTip, type BrushSettings, type BrushTip, type FillOptions } from './types';
 import { MAX_RULES, ruleBoxes } from './rules';
+import { GpuSorter } from './gpusort';
 import type { SkyImage } from './sky';
 import longUrl from './brushes/long.png?inline';
 import charcoalUrl from './brushes/charcoal.png?inline';
@@ -288,6 +289,10 @@ export class StrokeRenderer {
   /** Sorted splat order, 4096 per row (read by the stroke vertex shader). */
   private order: WebGLTexture;
   private orderRows = 0;
+  /** The GPU sort, made when first used. */
+  private gpuSorter: GpuSorter | null = null;
+  /** Its last result (pairs: index in .r), drawn instead of `order` until `setOrder`. */
+  private sorted: WebGLTexture | null = null;
   private quadIndices: WebGLBuffer;
   private texture: WebGLTexture;
   private count = 0;
@@ -481,6 +486,23 @@ export class StrokeRenderer {
     const rest = n - full * 4096;
     if (rest) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, full, rest, 1, gl.RED_INTEGER, gl.UNSIGNED_INT, indices, full * 4096);
     this.drawCount = n;
+    this.sorted = null;
+  }
+
+  /** Whether `sortOnGPU` can sort `count` splats (its buffers fit in a texture). */
+  canSortOnGPU(count: number) {
+    return GpuSorter.padded(count) / 4096 <= this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE);
+  }
+
+  /**
+   * Sort the splats back to front for `view` on the GPU (see gpusort.ts),
+   * in place of a `setOrder` from the worker. `layers` as for `DepthSorter`.
+   */
+  sortOnGPU(view: Float32Array, layers: { center: [number, number, number]; coreRadius: number } | null) {
+    if (!this.count) return;
+    this.gpuSorter ??= new GpuSorter(this.gl, (vs, fs) => link(this.gl, vs, fs));
+    this.sorted = this.gpuSorter.sort(this.texture, this.count, view, this.paperVao, layers);
+    this.drawCount = this.count;
   }
 
   /**
@@ -718,7 +740,7 @@ export class StrokeRenderer {
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D, this.noise);
     gl.activeTexture(gl.TEXTURE3);
-    gl.bindTexture(gl.TEXTURE_2D, this.order);
+    gl.bindTexture(gl.TEXTURE_2D, this.sorted ?? this.order);
     gl.uniform1i(u.uStroke0, 0);
     gl.uniform1i(u.uStroke1, 1);
     gl.uniform1i(u.uNoise, 2);
@@ -938,7 +960,7 @@ export class StrokeRenderer {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.texture);
     gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, this.order);
+    gl.bindTexture(gl.TEXTURE_2D, this.sorted ?? this.order);
     gl.uniform1i(u.uSplats, 0);
     gl.uniform1i(u.uOrder, 1);
     gl.uniform1i(u.uDrawCount, this.drawCount);
@@ -1065,6 +1087,7 @@ export class StrokeRenderer {
     gl.deleteProgram(this.project.program);
     gl.deleteBuffer(this.quadIndices);
     gl.deleteTexture(this.order);
+    this.gpuSorter?.dispose();
     gl.deleteVertexArray(this.vao);
     gl.deleteVertexArray(this.paperVao);
     if (this.skyTex) gl.deleteTexture(this.skyTex);
