@@ -21,9 +21,9 @@ const controlsEl = document.getElementById('controls')!;
 const params = new URLSearchParams(location.search);
 
 const startPreset = (() => {
-  const v = params.get('preset') ?? 'mixed';
+  const v = params.get('preset') ?? 'impressionist';
   const b = resolvePreset(v);
-  return b && (typeof b !== 'string' || b in brushPresets) ? { value: v, brush: b } : { value: 'mixed', brush: 'mixed' };
+  return b && (typeof b !== 'string' || b in brushPresets) ? { value: v, brush: b } : { value: 'impressionist', brush: 'impressionist' };
 })();
 
 const viewer = new SplootViewer({
