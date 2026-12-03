@@ -25,9 +25,9 @@ import type { SplatData } from './types';
  *    decomposition. The merged splat keeps its members' (weighted) rank, so
  *    it is painted with their brush even if its own shape is rounder.
  *
- * `smoothColor` groups splats the same way (in cells of its own size) but
- * removes none: each splat takes its group's weighted mean colour, so
- * similar neighbours become one even colour while every stroke stays. It
+ * `smoothColor` removes no splats: it blurs their colours, but only among
+ * similar ones, so similar neighbours even out into one colour while
+ * edges between different colours stay sharp and every stroke stays. It
  * runs before merging.
  */
 export interface SimplifyOptions {
@@ -38,9 +38,10 @@ export interface SimplifyOptions {
   /** Keep elongated splats from merging across directions. */
   respectOrientation: boolean;
   /**
-   * Even out colour without removing splats, 0 = off, 1 = widest: nearby
-   * splats within `colorTolerance` of each other (and with the same brush)
-   * all take their average colour. The neighbourhood grows like `amount`'s.
+   * Even out colour without removing splats, 0 = off, 1 = widest: each
+   * splat takes the average colour of the splats around it whose colour is
+   * within `colorTolerance` of its own (closer ones count more). The
+   * neighbourhood grows like `amount`'s.
    */
   smoothColor: number;
 }
@@ -311,20 +312,80 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
     }
   };
 
-  // Smoothing: every member of a group takes the group's mean colour.
+  // Smoothing: an edge-preserving blur of the splats' colours. Each cell's
+  // splats are summed into tight colour clusters (position, colour,
+  // weight); then each splat takes the weighted mean of the clusters in the
+  // 27 cells around it whose colour is near its own, falling off with
+  // distance. Centred on each splat, so there are no seams at cell borders;
+  // compared with each splat's own colour, so an orange letter never pulls
+  // in the green around it however long a chain of similar colours links
+  // them. Brushes don't matter here: only colour changes.
   if (opts.smoothColor > 0) {
-    sortCells(cellFor(opts.smoothColor));
+    const size = cellFor(opts.smoothColor);
+    sortCells(size);
+    const lvl = new Uint8Array(n), qx = new Int32Array(n), qy = new Int32Array(n), qz = new Int32Array(n);
+    for (let i = 0; i < n; i++) {
+      const dx = P[i * 3] - cx, dy = P[i * 3 + 1] - cy, dz = P[i * 3 + 2] - cz;
+      const level = Math.min(15, Math.max(0, Math.ceil(Math.log2(Math.hypot(dx, dy, dz) / R))));
+      const c = size * (1 << level);
+      lvl[i] = level;
+      qx[i] = Math.min(K - 1, Math.max(0, Math.floor(dx / c) + H));
+      qy[i] = Math.min(K - 1, Math.max(0, Math.floor(dy / c) + H));
+      qz[i] = Math.min(K - 1, Math.max(0, Math.floor(dz / c) + H));
+    }
+    // Clusters, cell by cell (in sorted order): sums of weight, w·position, w·colour.
+    const cap = Math.min(n, 1 << 22);
+    const cs = new Float64Array(cap * 7);
+    const cellFirst = new Map<number, number>(), cellCount: number[] = [];
+    let nc = 0;
+    const tight2 = tol2 / 4;
+    let start = 0;
+    while (start < n) {
+      let end = start + 1;
+      while (end < n && keys[order[end]] === keys[order[start]]) end++;
+      const first = nc;
+      for (let t = start; t < end; t++) {
+        const i = order[t];
+        const r = C[i * 4], g = C[i * 4 + 1], b = C[i * 4 + 2];
+        let best = -1, bestD = Infinity;
+        for (let k = first; k < nc; k++) {
+          const W = cs[k * 7];
+          const d = (r - cs[k * 7 + 4] / W) ** 2 + (g - cs[k * 7 + 5] / W) ** 2 + (b - cs[k * 7 + 6] / W) ** 2;
+          if (d < bestD) { bestD = d; best = k; }
+        }
+        if (best < 0 || (bestD > tight2 && nc - first < MAXG && nc < cap)) best = nc++;
+        const w = weight[i], o = best * 7;
+        cs[o] += w;
+        cs[o + 1] += w * P[i * 3]; cs[o + 2] += w * P[i * 3 + 1]; cs[o + 3] += w * P[i * 3 + 2];
+        cs[o + 4] += w * r; cs[o + 5] += w * g; cs[o + 6] += w * b;
+      }
+      cellFirst.set(keys[order[start]], first);
+      cellCount[first] = nc - first;
+      start = end;
+    }
     const out = new Uint8Array(C);
-    cluster((members) => {
-      let W = 0, r = 0, g = 0, b = 0;
-      for (const i of members) {
-        const w = weight[i];
-        W += w; r += w * C[i * 4]; g += w * C[i * 4 + 1]; b += w * C[i * 4 + 2];
+    for (let i = 0; i < n; i++) {
+      const r = C[i * 4], g = C[i * 4 + 1], b = C[i * 4 + 2];
+      const x = P[i * 3], y = P[i * 3 + 1], z = P[i * 3 + 2];
+      const sigma = 0.6 * size * (1 << lvl[i]);
+      const inv2s2 = 1 / (2 * sigma * sigma);
+      const base = lvl[i] * 2 + (back ? back[i] : 0);
+      let W = 0, sr = 0, sg = 0, sb = 0;
+      for (let ox = -1; ox <= 1; ox++) for (let oy = -1; oy <= 1; oy++) for (let oz = -1; oz <= 1; oz++) {
+        const f = cellFirst.get(((base * K + qx[i] + ox) * K + qy[i] + oy) * K + qz[i] + oz);
+        if (f === undefined) continue;
+        for (let k = f, e = f + cellCount[f]; k < e; k++) {
+          const o = k * 7, cw = cs[o];
+          const mr = cs[o + 4] / cw, mg = cs[o + 5] / cw, mb = cs[o + 6] / cw;
+          const cd = ((r - mr) ** 2 + (g - mg) ** 2 + (b - mb) ** 2) / tol2;
+          if (cd >= 1) continue;
+          const d2 = (x - cs[o + 1] / cw) ** 2 + (y - cs[o + 2] / cw) ** 2 + (z - cs[o + 3] / cw) ** 2;
+          const w = cw * Math.exp(-d2 * inv2s2) * (1 - cd) * (1 - cd);
+          W += w; sr += w * mr; sg += w * mg; sb += w * mb;
+        }
       }
-      for (const i of members) {
-        out[i * 4] = Math.round(r / W); out[i * 4 + 1] = Math.round(g / W); out[i * 4 + 2] = Math.round(b / W);
-      }
-    }, () => {});
+      if (W > 0) { out[i * 4] = Math.round(sr / W); out[i * 4 + 1] = Math.round(sg / W); out[i * 4 + 2] = Math.round(sb / W); }
+    }
     C = out;
   }
 

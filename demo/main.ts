@@ -408,7 +408,7 @@ function build() {
     ...withHelp(el('div', { className: 'row' }, el('label', { textContent: 'Merge splats' }), simp.el),
       'Merges nearby splats of similar colour (and the same brush) into fewer, bigger ones, so the painting has fewer, bolder strokes. Higher merges across bigger areas. 0 is off.'),
     ...withHelp(el('div', { className: 'row' }, el('label', { textContent: 'Smooth colour' }), smooth.el),
-      'Evens out colour without removing any splats: nearby splats of similar colour (and the same brush) all take their average colour, so they paint as one flat patch. Higher reaches across bigger areas. 0 is off. With Merge splats on too, colours are smoothed first.'),
+      'Evens out colour without removing any splats: each splat takes the average colour of the splats around it whose colour is close to its own, so similar areas flatten into one colour while edges between different colours stay. Higher reaches across bigger areas. 0 is off. With Merge splats on too, colours are smoothed first.'),
     ...withHelp(tolRow,
       'How different in colour splats may be and still count as similar, for Merge splats and Smooth colour. Low keeps colours apart (and detail); high lets quite different colours merge or average together. Does nothing while both are 0.'),
     el('div', { className: 'sub-head', textContent: 'Cleanup' }),

@@ -183,7 +183,7 @@ await viewer.setSimplify({ amount: 0.8, colorTolerance: 0.25 });  // 0 turns it 
 await viewer.setSimplify({ amount: 0, smoothColor: 0.6, colorTolerance: 0.3 });  // smooth colour only
 ```
 
-`smoothColor` (0-1, default 0) evens out colour without removing any splats: nearby splats within `colorTolerance` of each other (and with the same brush) all take their average colour, so they paint as one flat patch. Its neighbourhood grows like `amount`'s. With both on, colours are smoothed first, then merged. In the demo these are **Merge splats**, **Smooth colour** and **Colour tolerance**, under Cleanup & simplify, each with a **?** that says what it does.
+`smoothColor` (0-1, default 0) evens out colour without removing any splats: each splat takes the average colour of the splats around it whose colour is within `colorTolerance` of its own, closer ones counting more, so similar areas flatten into one colour while edges between different colours stay sharp. Its neighbourhood grows like `amount`'s. With both on, colours are smoothed first, then merged. In the demo these are **Merge splats**, **Smooth colour** and **Colour tolerance**, under Cleanup & simplify, each with a **?** that says what it does.
 
 How it works:
 - **Grid:** splats are bucketed into a 3D grid whose cells double in size with each doubling of distance beyond the median radius.
