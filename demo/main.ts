@@ -166,6 +166,8 @@ document.getElementById('scene-slot')!.replaceWith(picker.el);
 const flip = picker.flip;
 
 let loadAbort: AbortController | null = null;
+/** The scene's name, for saved pictures. */
+let sceneName = 'sploot';
 let camParam = params.get('cam');
 // The current scene's starting view, for Reset view.
 let home: { camera?: Parameters<SplootViewer['controls']['set']>[0]; fov: number } = { fov: viewer.controls.fov };
@@ -201,6 +203,7 @@ async function load(
       },
     });
     home = { camera, fov: viewer.controls.fov };
+    sceneName = name ?? 'sploot';
     if (camera) viewer.controls.set({ ...camera, roll: 0 });
     else viewer.controls.set({ roll: 0 });
     // A view from a link (?cam=), for the first scene only.
@@ -1242,4 +1245,29 @@ if (url) {
     e.preventDefault();
     toggle();
   });
+}
+
+// ---------- Screenshot ----------
+
+{
+  const btn = document.getElementById('screenshot') as HTMLButtonElement;
+  // A picture of the view as it is, at the canvas's full resolution, saved as a PNG
+  // named after the scene and the time.
+  btn.onclick = async () => {
+    if (btn.disabled) return;
+    btn.disabled = true;
+    try {
+      const url = await viewer.snapshot('image/png');
+      const base = sceneName.replace(/\.[a-z0-9]+$/i, '').replace(/[^\w-]+/g, '-').replace(/^-+|-+$/g, '').toLowerCase() || 'sploot';
+      const t = new Date();
+      const pad = (n: number) => String(n).padStart(2, '0');
+      const stamp = `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}-${pad(t.getHours())}${pad(t.getMinutes())}${pad(t.getSeconds())}`;
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${base}-${stamp}.png`;
+      a.click();
+    } finally {
+      btn.disabled = false;
+    }
+  };
 }

@@ -486,8 +486,8 @@ summary.tip-head:hover { color: #6b6156; }
 @media (prefers-reduced-motion: reduce) { .loading-bar.busy .loading-fill { animation-duration: 3s; } }
 .hint-line { margin: -2px 0 6px; color: var(--muted); font-size: 11px; text-align: right; font-variant-numeric: tabular-nums; }
 
-/* Bottom corners of the picture: GitHub and the site, full screen */
-#corner-links, #fullscreen { position: absolute; bottom: 12px; z-index: 4; }
+/* Bottom corners of the picture: GitHub and the site; screenshot and full screen */
+#corner-links, #corner-buttons { position: absolute; bottom: 12px; z-index: 4; }
 #corner-links {
   left: 12px; display: flex; align-items: center; gap: 10px; padding: 6px 10px 6px 8px;
   background: var(--panel); backdrop-filter: blur(10px); border: 1px solid #0001; border-radius: 12px; box-shadow: 0 4px 20px #0002;
@@ -496,12 +496,14 @@ summary.tip-head:hover { color: #6b6156; }
 .github-link:hover { color: var(--ink); }
 .site-link { font-size: 12px; color: var(--ink-2); text-decoration: none; border-bottom: 1px solid #0000002a; }
 .site-link:hover { color: var(--accent); border-bottom-color: currentColor; }
-#fullscreen {
-  right: 12px; display: grid; place-items: center; width: 36px; height: 36px; padding: 0; cursor: pointer;
+#corner-buttons { right: 12px; display: flex; gap: 8px; }
+.corner-button {
+  display: grid; place-items: center; width: 36px; height: 36px; padding: 0; cursor: pointer;
   color: var(--ink-2); background: var(--panel); backdrop-filter: blur(10px); border: 1px solid #0001; border-radius: 10px; box-shadow: 0 4px 20px #0002;
 }
-#fullscreen:hover { color: var(--ink); background: #fff; }
-#fullscreen[hidden] { display: none; }
+.corner-button:hover { color: var(--ink); background: #fff; }
+.corner-button:disabled { cursor: progress; opacity: 0.6; }
+.corner-button[hidden] { display: none; }
 #fullscreen .exit, #fullscreen[aria-pressed=true] .enter { display: none; }
 #fullscreen[aria-pressed=true] .exit { display: block; }
 
@@ -517,6 +519,6 @@ summary.tip-head:hover { color: #6b6156; }
 /* Full screen: only the picture; the exit button and cursor show while the mouse moves */
 html.fullscreen #panel, html.fullscreen #scene-panel, html.fullscreen #corner-links, html.fullscreen #fps { display: none; }
 html.fullscreen #stage { inset: 0; }
-html.fullscreen #fullscreen { transition: opacity 0.3s; }
-html.fullscreen.idle #fullscreen { opacity: 0; pointer-events: none; }
+html.fullscreen #corner-buttons { transition: opacity 0.3s; }
+html.fullscreen.idle #corner-buttons { opacity: 0; pointer-events: none; }
 html.fullscreen.idle #stage { cursor: none; }
