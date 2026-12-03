@@ -80,11 +80,15 @@ uniform highp sampler2D uDepth;
 uniform highp sampler2D uGauss;
 uniform vec2 uDepthSize;
 uniform int uOcclude;
+// Last frame's occlusion per splat (see below), and the weight of this frame's.
+uniform highp usampler2D uPrevSeen;
+uniform float uSeenK;
 
 uniform int uCount;
 
 layout(location = 0) out uvec4 o0;
 layout(location = 1) out uvec4 o1;
+layout(location = 2) out uvec4 o2;
 
 uint hash(uint x) {
   x ^= x >> 16; x *= 0x7feb352du;
@@ -238,6 +242,7 @@ vec3 vary(vec3 rgb, vec3 hsv) {
 }
 
 void main() {
+  o2 = uvec4(packHalf2x16(vec2(-1.0, 0.0)), 0u, 0u, 0u);  // no occlusion this frame
   uint i = uint(gl_FragCoord.y) * 1024u + uint(gl_FragCoord.x);
   if (i >= uint(uCount)) { cull(); return; }
   ivec2 tc = ivec2(int((i & 1023u) << 1), int(i >> 10));
@@ -348,7 +353,21 @@ void main() {
     // footprint. Otherwise a splat the render barely shows (a sky shell
     // behind thin rock, say) would paint at full strength wherever the
     // strokes in front leave a gap, or fade past the size limits.
-    alpha *= (2.0 * shown(c, z) + shown(c + e1, z) + shown(c - e1, z) + shown(c + e2, z) + shown(c - e2, z)) / 6.0;
+    float seen = (2.0 * shown(c, z) + shown(c + e1, z) + shown(c - e1, z) + shown(c + e2, z) + shown(c - e2, z)) / 6.0;
+    // Both eased from last frame's. Five samples can't say exactly how much
+    // of a big stroke the surfaces in front leave showing: a splat at or just
+    // behind the surface is a hair from in front of it or behind, and as the
+    // camera moves, other splats drift through the sample pixels and tip it.
+    // Unsmoothed, whole strokes' opacity and colour jump from frame to frame.
+    // (Kept as four half floats; negative: no value last frame.)
+    uvec2 pp = texelFetch(uPrevSeen, ivec2(gl_FragCoord.xy), 0).xy;
+    vec4 prev = vec4(unpackHalf2x16(pp.x), unpackHalf2x16(pp.y));
+    if (prev.x >= 0.0) {
+      seen = mix(prev.x, seen, uSeenK);
+      col.rgb = mix(prev.yzw, col.rgb, uSeenK);
+    }
+    o2 = uvec4(packHalf2x16(vec2(seen, col.r)), packHalf2x16(col.gb), 0u, 0u);
+    alpha *= seen;
     if (alpha < 1.0 / 255.0) { cull(); return; }
   }
 
