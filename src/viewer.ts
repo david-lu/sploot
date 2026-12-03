@@ -20,24 +20,24 @@ const SPLAT_BRUSH: Partial<BrushSettings> = { shape: 'splat', rules: [], tip: { 
  * always from the stroke's own pose (strokes shake in place, never drift).
  */
 export interface AnimationOptions {
-  /** Steps per second (default 8). */
+  /** Steps per second (default 4). */
   fps: number;
-  /** Turn, up to ± this many degrees (default 3). */
+  /** Turn, up to ± this many degrees (default 2). */
   turn: number;
-  /** Move, up to ± this × the stroke's width, along and across it (default 0.08). */
+  /** Move, up to ± this × the stroke's width, along and across it (default 0.04). */
   move: number;
-  /** Size, up to ± this × itself (default 0.05: 95-105%). */
+  /** Size, up to ± this × itself (default 0.02: 98-102%). */
   size: number;
   /** Curve (for brushes that bend), up to ± this × the stroke's width of bow at its middle (default 0.08). */
   curve: number;
-  /** Hue, turned up to ± this many degrees (default 4). */
+  /** Hue, turned up to ± this many degrees (default 3). */
   hue: number;
-  /** Saturation, up to ± this × itself (default 0.06). */
+  /** Saturation, up to ± this × itself (default 0.03). */
   saturation: number;
-  /** Brightness, up to ± this × itself (default 0.04). */
+  /** Brightness, up to ± this × itself (default 0). */
   brightness: number;
 }
-export const defaultAnimation: AnimationOptions = { fps: 8, turn: 3, move: 0.08, size: 0.05, curve: 0.08, hue: 4, saturation: 0.06, brightness: 0.04 };
+export const defaultAnimation: AnimationOptions = { fps: 4, turn: 2, move: 0.04, size: 0.02, curve: 0.08, hue: 3, saturation: 0.03, brightness: 0 };
 
 export interface ViewerOptions {
   /** Canvas to draw into. If omitted, one is created inside `container`. */
