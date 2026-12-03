@@ -13,6 +13,7 @@ import {
 } from '../src';
 import { scrubNumber } from './scrub-number';
 import { sortable } from './sortable';
+import { searchMenu } from './popup';
 
 type El = <K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -22,6 +23,20 @@ type El = <K extends keyof HTMLElementTagNameMap>(
 type Section = (title: string, openByDefault: boolean, brush: boolean) => HTMLElement;
 
 const NAMES = Object.fromEntries(effectTypes.map((t) => [t.type, t.name])) as Record<ColorEffect['type'], string>;
+
+/** What each effect does, in the Add effect menu (searched too). */
+const EFFECT_NOTES: Record<ColorEffect['type'], string> = {
+  exposure: 'Lighter or darker by stops, and gamma',
+  brightnessContrast: 'Brightness and contrast',
+  whiteBalance: 'Warmer or cooler, greener or pinker',
+  vibrance: 'More colour, mostly where there is little; and saturation',
+  levels: 'Black and white points, midtones and output range',
+  curves: 'Tone curves, overall or per channel',
+  colorBalance: 'Shift shadows, midtones and highlights toward a colour',
+  hueSaturation: 'Hue, saturation and lightness, overall or per hue',
+  tint: 'Map darks and lights to two colours',
+  posterize: 'Fewer levels per channel, flat bands of colour',
+};
 
 /**
  * The Effects panel, like After Effects' Effect Controls: the picture's
@@ -54,17 +69,15 @@ export function buildEffectsUI(viewer: SplootViewer, section: Section, el: El) {
     preset.value = '';
     sync(true);
   };
-  const add = el('select', { className: 'add-effect', title: 'Add an effect at the bottom of the stack' });
-  add.append(el('option', { value: '', textContent: '+ Add effect' }));
-  for (const t of effectTypes) add.append(el('option', { value: t.type, textContent: t.name }));
-  add.onchange = () => {
-    if (!add.value) return;
-    effects.push(defaultEffect(add.value as ColorEffect['type']));
+  // + Add effect: a searchable menu, like the preset picker's.
+  const add = el('button', { type: 'button', className: 'add-effect', title: 'Add an effect at the bottom of the stack', ariaHasPopup: 'listbox' },
+    el('span', { textContent: '+ Add effect' }), el('span', { className: 'scene-chevron', ariaHidden: 'true' }));
+  add.onclick = () => searchMenu(add, effectTypes.map((t) => ({ value: t.type, label: t.name, note: EFFECT_NOTES[t.type] })), (type) => {
+    effects.push(defaultEffect(type as ColorEffect['type']));
     open.push(true);
-    add.value = '';
     commit();
     render();
-  };
+  }, { placeholder: 'Search effects…', width: 280 });
   const list = el('div', { className: 'effects' });
   const empty = el('p', { className: 'tip', textContent: 'No effects. Add one to colour the whole painted picture (not the plain Gaussian splats); they apply top first.' });
   body.append(el('div', { className: 'inline effects-bar' }, add, preset), list, empty);

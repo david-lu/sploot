@@ -18,6 +18,7 @@ import { scenePicker, type SceneInfo } from './scene-picker';
 import { applyViewParam, buildCameraUI } from './camera-ui';
 import { USER, deleteUserPreset, resolvePreset, saveUserPreset, userPresets } from './presets';
 import { presetPicker } from './preset-picker';
+import { closePopup, helpButton } from './popup';
 
 const stage = document.getElementById('stage')!;
 const statusEl = document.getElementById('status')!;
@@ -470,24 +471,16 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return e;
 }
 
-// A row with a ? button that shows what it does, in a note under it.
-function withHelp(row: HTMLElement, text: string): HTMLElement[] {
-  const note = el('div', { className: 'help-note', textContent: text, hidden: true });
+// A row with a ? button that shows what it does in a popup (the text, or
+// what the function returns when it's opened).
+function withHelp(row: HTMLElement, text: string | (() => string)): HTMLElement[] {
   const label = row.querySelector('label');
-  const name = label?.textContent ?? '';
-  const button = el('button', { type: 'button', className: 'help', textContent: '?', title: `What ${name} does`, ariaLabel: `What ${name} does`, ariaExpanded: 'false' });
-  button.onclick = (e) => {
-    e.preventDefault();
-    note.hidden = !note.hidden;
-    button.ariaExpanded = String(!note.hidden);
-    button.classList.toggle('on', !note.hidden);
-  };
   if (label) {
     const wrap = el('span', { className: 'label-help' });
     label.replaceWith(wrap);
-    wrap.append(label, button);
+    wrap.append(label, helpButton(label.textContent ?? '', text));
   }
-  return [row, note];
+  return [row];
 }
 
 // Collapsible panel section; which ones are open is remembered across visits.
@@ -516,7 +509,19 @@ function section(title: string, openByDefault: boolean, brush: boolean) {
   return body;
 }
 
+// The ? by the name: what sploot is, in a popup.
+function buildAbout() {
+  const p = (...kids: (Node | string)[]) => el('p', {}, ...kids);
+  const about = el('div', { className: 'about' },
+    p(el('b', { textContent: 'sploot' }), ' paints Gaussian splats as brush strokes. A splat scene is a 3D capture made of millions of soft, coloured blobs; sploot lays each one down as a stroke, back to front like a painting, live as you move.'),
+    p('Pick a scene at the top left, or drag a .ply, .splat or SOG file onto the page. A preset sets the look; the Brush and Effects sections change it, and Gaussian splat shows the capture as it is.'),
+    p('Drag to look around, W A S D to move, scroll to move forward.'),
+    p(el('a', { href: 'https://github.com/david-lu/sploot', target: '_blank', rel: 'noopener', textContent: 'Source on GitHub' })));
+  document.getElementById('about-slot')!.replaceWith(helpButton('sploot', about));
+}
+
 function build() {
+  buildAbout();
   // Presets first, on their own: a preset is the brush sections below and
   // the effects (not Fill gaps, under Rendering, which is apart from them).
   const presetSection = section('Preset', true, false);
@@ -627,13 +632,11 @@ function build() {
     knob('floaterRadius', 'Radius', 1, 10, 0.1, (v) => `${v.toFixed(1)}× spacing`, 'The search radius, in multiples of the scene\'s typical spacing between splats. Lower removes more'),
   ];
   const methodRow = el('div', { className: 'row wide' }, el('label', { textContent: 'Find by' }), methodSel);
-  const methodHelp = withHelp(methodRow, '');
-  const methodNote = methodHelp[1];
+  const methodHelp = withHelp(methodRow, () => methods.find(([m]) => m === floaterMethod)![2]);
   const syncFloaters = () => {
     const off = floaters === 'keep';
     methodRow.hidden = off;
-    if (off) methodNote.hidden = true;
-    methodNote.textContent = methods.find(([m]) => m === floaterMethod)![2];
+    if (off) closePopup();
     const shown: Knob[] = floaterMethod === 'combined' ? ['floaterSize', 'floaterDensity']
       : [({ components: 'floaterSize', local: 'floaterDensity', support: 'floaterSupport', statistical: 'floaterStd', radius: 'floaterRadius' } as const)[floaterMethod]];
     for (const [k, row] of knobRows) row.hidden = off || !shown.includes(k);

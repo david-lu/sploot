@@ -26,12 +26,11 @@
       <div id="panel-resize" role="separator" aria-orientation="vertical" aria-label="Resize the panel" tabindex="0" title="Drag to resize; double-click for the default width"></div>
       <header>
         <div class="title">
-          <h1>sploot</h1>
+          <div class="title-name"><h1>sploot</h1><span id="about-slot"></span></div>
           <button id="collapse" type="button" title="Hide the panel" aria-label="Hide the panel" aria-expanded="true">
             <svg viewBox="0 0 16 16" width="14" height="14"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
           </button>
         </div>
-        <p>Gaussian splats, painted as brush strokes.</p>
         <div id="mode" class="segmented" role="radiogroup" aria-label="Render as">
           <button type="button" role="radio" data-mode="splat" title="The plain Gaussian splats (S)">Gaussian splat</button>
           <button type="button" role="radio" data-mode="sploot" title="Brush strokes (S)">Gaussian sploot</button>

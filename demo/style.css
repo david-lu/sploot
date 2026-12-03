@@ -39,7 +39,7 @@ html.panel-collapsed #panel-resize { display: none; }
 #panel > header { padding: 12px 14px 10px; border-bottom: 1px solid var(--line); }
 #controls { overflow-y: auto; overscroll-behavior: contain; flex: 1 1 auto; min-height: 0; }
 /* Hidden: a thin rail with the button to bring it back, and the name. */
-html.panel-collapsed #controls, html.panel-collapsed #status, html.panel-collapsed header p, html.panel-collapsed #mode { display: none; }
+html.panel-collapsed #controls, html.panel-collapsed #status, html.panel-collapsed #mode { display: none; }
 html.panel-collapsed #panel > header { padding: 10px 0; border-bottom: 0; }
 html.panel-collapsed .title { flex-direction: column-reverse; gap: 12px; }
 html.panel-collapsed h1 { writing-mode: vertical-rl; font-size: 15px; color: var(--muted); }
@@ -48,7 +48,10 @@ html.panel-collapsed #collapse svg { transform: rotate(90deg); }
 
 .title { display: flex; align-items: center; justify-content: space-between; }
 h1 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -0.02em; }
-header p { margin: 1px 0 10px; color: #6b6156; }
+#panel > header .title { margin-bottom: 10px; }
+.title-name { display: flex; align-items: center; gap: 6px; }
+.title-name .help { width: 17px; height: 17px; font-size: 11px; }
+html.panel-collapsed .title-name .help { display: none; }
 #collapse {
   display: grid; place-items: center; width: 26px; height: 26px; border: 0; border-radius: 7px;
   background: transparent; color: var(--muted); cursor: pointer;
@@ -269,13 +272,11 @@ input.bad { border-color: #c0392b; background: #fff3f1; }
 .brush-picker { min-width: 0; }
 .brush-pick { display: flex; align-items: center; gap: 6px; width: 100%; padding: 2px 6px 2px 2px; border: 1px solid #0002; border-radius: 6px; background: #fff; cursor: pointer; text-align: left; }
 .brush-pick:hover { background: #f6f1e8; }
-.brush-pick img { width: 86px; height: 24px; border-radius: 4px; object-fit: cover; background: #fffdf9; border: 1px solid #0000000f; }
-.brush-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-top: 4px; }
-.brush-grid[hidden] { display: none; }
+.brush-pick img { width: 86px; height: 20px; border-radius: 4px; object-fit: cover; background: #fffdf9; border: 1px solid #0000000f; }
 .brush-tile { display: grid; gap: 1px; padding: 3px; border: 1px solid #0001; border-radius: 6px; background: #fff; cursor: pointer; font-size: 11px; color: var(--ink-2); }
 .brush-tile:hover { border-color: #0003; }
 .brush-tile.on { border-color: #8a5a2b; box-shadow: 0 0 0 1px #8a5a2b; }
-.brush-tile img { width: 100%; aspect-ratio: 200 / 56; border-radius: 4px; background: #fffdf9; border: 1px solid #0000000f; }
+.brush-tile img { width: 100%; aspect-ratio: 240 / 56; border-radius: 4px; background: #fffdf9; border: 1px solid #0000000f; }
 .brush-tip > summary { cursor: pointer; color: #6b6156; font-size: 12px; }
 .brush-tip > summary .hint { margin-left: 6px; color: #9a8f82; }
 .tip-top { display: grid; grid-template-columns: 80px 1fr; gap: 8px; align-items: center; margin: 4px 0; }
@@ -314,7 +315,6 @@ summary.tip-head:hover { color: #6b6156; }
 
 /* Effects: a stack of cards, like After Effects' Effect Controls */
 .effects-bar { margin-bottom: 6px; }
-.effects-bar select.add-effect { font-weight: 600; }
 .fx { border: 1px solid #0000001a; border-radius: 8px; background: #fffc; transition: opacity 0.15s; }
 .fx-head { display: grid; grid-template-columns: auto auto 1fr auto auto; gap: 4px; align-items: center; padding: 3px 4px; }
 .fx-handle {
@@ -434,8 +434,30 @@ summary.tip-head:hover { color: #6b6156; }
   background: transparent; color: var(--muted); font-size: 10px; font-weight: 700; line-height: 1; cursor: pointer;
 }
 .help:hover, .help.on { background: #2b2620; border-color: #2b2620; color: #fff; }
-.help-note { margin: -1px 0 6px; padding: 6px 8px; border-radius: 7px; background: #0000000a; color: var(--ink-2); font-size: 12px; line-height: 1.4; }
-.help-note[hidden] { display: none; }
+
+/* Popups (demo/popup.ts): help notes, searchable menus, the brush picker */
+.popup {
+  position: fixed; z-index: 100; box-sizing: border-box; max-width: calc(100vw - 16px); overflow-y: auto; overscroll-behavior: contain;
+  padding: 6px; border: 1px solid #0000001a; border-radius: 12px; background: #fbf7f0; box-shadow: 0 14px 36px #0003;
+  font-size: 13px; color: var(--ink);
+}
+.help-pop { padding: 4px 6px; color: var(--ink-2); font-size: 12.5px; line-height: 1.45; }
+.about p { margin: 0 0 8px; }
+.about p:last-child { margin: 0; }
+.about a { color: #8a5a2b; font-weight: 600; }
+.menu { display: grid; }
+.menu .preset-list { max-height: none; }
+.menu-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+.brush-tile.active { border-color: #0004; }
+.add-effect {
+  flex: 1; min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  font: inherit; font-weight: 600; padding: 3px 8px 3px 6px; border: 1px solid #0002; border-radius: 6px; background: #fff; color: var(--ink); cursor: pointer;
+}
+.add-effect:hover, .add-effect.on { border-color: #0003; }
+.add-effect.on, .brush-pick.on { box-shadow: 0 0 0 1px #8a5a2b; border-color: #8a5a2b; }
+.add-effect.on .scene-chevron, .brush-pick.on .scene-chevron { transform: rotate(-135deg) translate(-2px, -2px); }
+.brush-pick > span:not(.scene-chevron) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.brush-pick .scene-chevron { margin-right: 4px; }
 .sub-head { margin: 8px 0 2px; font-size: 10.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: #9a8f82; }
 .sub-head:first-child { margin-top: 2px; }
 .row:has(> .label-help) { grid-template-columns: 128px 1fr 38px; }
