@@ -342,8 +342,12 @@ function build() {
   const floatSel = el('select');
   for (const f of ['remove', 'background', 'keep']) floatSel.append(el('option', { value: f, textContent: f === 'background' ? 'push behind' : f }));
   floatSel.onchange = () => { floaters = floatSel.value as typeof floaters; recleanup(); };
-  const simp = scrubNumber({ value: simplifyAmount, min: 0, max: 1, step: 0.05, live: false, label: 'Simplify', format: (v) => v.toFixed(2), onChange: (v) => { simplifyAmount = v; resimplify(); } });
+  const simp = scrubNumber({ value: simplifyAmount, min: 0, max: 1, step: 0.05, live: false, label: 'Simplify', format: (v) => v.toFixed(2), onChange: (v) => { simplifyAmount = v; tolRow.classList.toggle('inactive', !v); resimplify(); } });
   const tol = scrubNumber({ value: colorTolerance, min: 0.02, max: 0.6, step: 0.01, live: false, label: 'Merge colour tolerance', format: (v) => v.toFixed(2), onChange: (v) => { colorTolerance = v; resimplify(); } });
+  // Only does something while Simplify is on.
+  const tolRow = el('div', { className: 'row', title: 'When Simplify merges splats: how different in colour they may be and still become one (0 merges only near-identical colours). Does nothing while Simplify is 0.' },
+    el('label', { textContent: 'Merge colour tol.' }), tol.el);
+  tolRow.classList.toggle('inactive', !simplifyAmount);
   const motion = el('input', { type: 'checkbox', checked: viewer.motionPixelRatio !== null });
   motion.onchange = () => (viewer.motionPixelRatio = motion.checked ? 1 : null);
   // Paper the strokes leave bare in small gaps can be filled with the colours around it.
@@ -379,7 +383,7 @@ function build() {
   );
   scene.append(
     el('div', { className: 'row', title: 'Merge nearby, similar splats into fewer, bigger ones' }, el('label', { textContent: 'Simplify' }), simp.el),
-    el('div', { className: 'row', title: 'How different in colour splats may be and still merge' }, el('label', { textContent: 'Merge colour tol.' }), tol.el),
+    tolRow,
     el('div', { className: 'row wide' }, el('label', { textContent: 'Cleanup', title: 'Draw sky/background, bleed and floaters behind the foreground' }), clean),
     el('div', { className: 'row wide' }, el('label', { textContent: 'Sky bleed' }), bleedIn.el),
     el('div', { className: 'row wide' }, el('label', { textContent: 'Floaters' }), floatSel),
@@ -580,12 +584,60 @@ window.addEventListener('keydown', (e) => {
   setMode(viewer.mode === 'splat' ? 'sploot' : 'splat');
 });
 
-const panel = document.getElementById('panel')!;
+// The panel is docked at the side: drag its edge to resize it, and the
+// button folds it to a rail. Both are remembered across visits.
+const PANEL_KEY = 'sploot.panel';
+const PANEL_W = 320, PANEL_MIN = 260;
+const panelMax = () => Math.max(PANEL_MIN, Math.min(760, window.innerWidth * 0.7));
+const panelState: { width: number; collapsed: boolean } = (() => {
+  try { return { width: PANEL_W, collapsed: false, ...JSON.parse(localStorage.getItem(PANEL_KEY) ?? '{}') }; } catch { return { width: PANEL_W, collapsed: false }; }
+})();
+const savePanel = () => { try { localStorage.setItem(PANEL_KEY, JSON.stringify(panelState)); } catch { /* private mode */ } };
+const root = document.documentElement;
 const collapse = document.getElementById('collapse')!;
+const resizer = document.getElementById('panel-resize')!;
+function applyPanel() {
+  const w = Math.round(Math.min(Math.max(panelState.width, PANEL_MIN), panelMax()));
+  root.style.setProperty('--panel-open-w', `${w}px`);
+  resizer.setAttribute('aria-valuenow', String(w));
+  root.classList.toggle('panel-collapsed', panelState.collapsed);
+  collapse.setAttribute('aria-expanded', String(!panelState.collapsed));
+  collapse.title = panelState.collapsed ? 'Show the panel' : 'Hide the panel';
+  collapse.setAttribute('aria-label', collapse.title);
+}
+applyPanel();
+window.addEventListener('resize', applyPanel);
 collapse.onclick = () => {
-  const c = panel.classList.toggle('collapsed');
-  collapse.setAttribute('aria-expanded', String(!c));
-  collapse.title = c ? 'Show the panel' : 'Hide the panel';
+  panelState.collapsed = !panelState.collapsed;
+  applyPanel();
+  savePanel();
+};
+resizer.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  resizer.setPointerCapture(e.pointerId);
+  resizer.classList.add('dragging');
+  root.classList.add('panel-resizing');
+  const move = (m: PointerEvent) => {
+    panelState.width = Math.min(Math.max(window.innerWidth - m.clientX, PANEL_MIN), panelMax());
+    applyPanel();
+  };
+  const up = () => {
+    resizer.removeEventListener('pointermove', move);
+    resizer.classList.remove('dragging');
+    root.classList.remove('panel-resizing');
+    savePanel();
+  };
+  resizer.addEventListener('pointermove', move);
+  resizer.addEventListener('pointerup', up, { once: true });
+  resizer.addEventListener('pointercancel', up, { once: true });
+});
+resizer.ondblclick = () => { panelState.width = PANEL_W; applyPanel(); savePanel(); };
+resizer.onkeydown = (e) => {
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+  e.preventDefault();
+  panelState.width = Math.min(Math.max(panelState.width + (e.key === 'ArrowLeft' ? 24 : -24), PANEL_MIN), panelMax());
+  applyPanel();
+  savePanel();
 };
 
 // ---------- Loading ----------

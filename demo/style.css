@@ -6,11 +6,14 @@
   --line: #0000000f;
   --accent: #b5562e;
   --panel: #fffaf2f0;
+  /* The side panel's width: what you dragged it to, or a thin rail when it's hidden. */
+  --panel-w: var(--panel-open-w, 320px);
 }
+html.panel-collapsed { --panel-w: 44px; }
 html, body { margin: 0; height: 100%; overflow: hidden; background: #f3ede2; }
 body { font: 13px/1.4 ui-sans-serif, system-ui, -apple-system, sans-serif; color: var(--ink); }
 button { font: inherit; color: inherit; }
-#stage { position: fixed; inset: 0; }
+#stage { position: fixed; inset: 0 var(--panel-w) 0 0; }
 #stage.drop::after {
   content: 'Drop a .ply or .splat'; position: absolute; inset: 16px; display: grid; place-items: center;
   border: 2px dashed #7a6a55; border-radius: 12px; font-size: 20px; background: #f3ede2cc;
@@ -18,15 +21,30 @@ button { font: inherit; color: inherit; }
 
 /* Panel */
 #panel {
-  position: fixed; top: 12px; right: 12px; max-height: calc(100% - 24px); width: 300px;
+  position: fixed; top: 0; right: 0; bottom: 0; width: var(--panel-w); z-index: 10;
   display: flex; flex-direction: column;
-  background: var(--panel); backdrop-filter: blur(10px); border: 1px solid #0001; border-radius: 14px;
-  box-shadow: 0 8px 32px #0002;
+  background: #fbf7f0; border-left: 1px solid #0000001f;
 }
+/* Drag the panel's edge to make it wider or narrower (double-click: back to the default). */
+#panel-resize {
+  position: absolute; left: -4px; top: 0; bottom: 0; width: 8px; z-index: 2; cursor: col-resize; touch-action: none;
+}
+#panel-resize::after {
+  content: ''; position: absolute; left: 3px; top: 0; bottom: 0; width: 2px; background: transparent; transition: background 0.15s;
+}
+#panel-resize:hover::after, #panel-resize:focus-visible::after, #panel-resize.dragging::after { background: #8a5a2b; }
+#panel-resize:focus-visible { outline: none; }
+html.panel-resizing, html.panel-resizing * { cursor: col-resize !important; user-select: none; }
+html.panel-collapsed #panel-resize { display: none; }
 #panel > header { padding: 12px 14px 10px; border-bottom: 1px solid var(--line); }
 #controls { overflow-y: auto; overscroll-behavior: contain; flex: 1 1 auto; min-height: 0; }
-#panel.collapsed #controls, #panel.collapsed header p { display: none; }
-#panel.collapsed #collapse svg { transform: rotate(-90deg); }
+/* Hidden: a thin rail with the button to bring it back, and the name. */
+html.panel-collapsed #controls, html.panel-collapsed #status, html.panel-collapsed header p, html.panel-collapsed #mode { display: none; }
+html.panel-collapsed #panel > header { padding: 10px 0; border-bottom: 0; }
+html.panel-collapsed .title { flex-direction: column-reverse; gap: 12px; }
+html.panel-collapsed h1 { writing-mode: vertical-rl; font-size: 15px; color: var(--muted); }
+#collapse svg { transform: rotate(-90deg); }
+html.panel-collapsed #collapse svg { transform: rotate(90deg); }
 
 .title { display: flex; align-items: center; justify-content: space-between; }
 h1 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -0.02em; }
@@ -149,7 +167,16 @@ select, input[type=text] { width: 100%; font: inherit; padding: 3px 6px; border:
 #scene-panel .scene-pop { left: -8px; right: -8px; top: calc(100% + 14px); }
 
 @media (max-width: 640px) {
-  #panel { width: auto; left: 12px; top: auto; bottom: 12px; max-height: 55vh; }
+  /* Narrow screens: docked along the bottom instead. */
+  #stage { inset: 0 0 50vh 0; }
+  html.panel-collapsed #stage { inset: 0 0 44px 0; }
+  #panel { width: auto; left: 0; top: auto; height: 50vh; border-left: 0; border-top: 1px solid #0000001f; }
+  html.panel-collapsed #panel { height: 44px; }
+  html.panel-collapsed .title { flex-direction: row; padding: 0 12px; }
+  html.panel-collapsed h1 { writing-mode: horizontal-tb; }
+  #panel-resize { display: none; }
+  #collapse svg { transform: none; }
+  html.panel-collapsed #collapse svg { transform: rotate(180deg); }
   #scene-panel { right: 12px; width: auto; }
 }
 .group:not(.inactive) > summary .hint { display: none; }
@@ -363,7 +390,7 @@ summary.tip-head:hover { color: #6b6156; }
 .lod-chip.auto::after { content: ''; position: absolute; top: 2px; right: 2px; width: 4px; height: 4px; border-radius: 50%; background: var(--accent); }
 .lod-chip.slow:not([aria-checked=true]) { color: #a0937f; border-style: dashed; }
 .fill-group { margin-top: 4px; padding-top: 4px; border-top: 1px dashed #0000001a; }
-.fill-group .row.inactive { opacity: 0.4; }
+.fill-group .row.inactive, .row.inactive { opacity: 0.4; }
 
 /* Camera */
 .vec-row { display: grid; grid-template-columns: 62px repeat(3, 1fr); gap: 4px; align-items: center; margin: 4px 0; }
