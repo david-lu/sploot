@@ -685,7 +685,7 @@ function build() {
     el('label', { textContent: 'Move by' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Move by' }, ...moveByButtons));
   animRows.push(moveByRow);
   const moveRow = animRow('move', 'Move', 0, 100, 1, (v) => `±${v}% width`, 'Each step a stroke is moved by up to this share of its own width, along it and across it', 100);
-  const movePxRow = animRow('movePx', 'Move', 0, 40, 0.5, (v) => `±${v} px`, 'Each step a stroke is moved by up to this many pixels on screen, along it and across it, whatever its size');
+  const movePxRow = animRow('movePx', 'Move', 0, 40, 0.1, (v) => `±${+v.toFixed(1)} px`, 'Each step a stroke is moved by up to this many pixels on screen, along it and across it, whatever its size');
   const moveBy = () => {
     moveByButtons.forEach((b, i) => b.setAttribute('aria-checked', String((i === 0 ? 'width' : 'screen') === anim.moveBy)));
     moveRow.hidden = anim.moveBy === 'screen';
