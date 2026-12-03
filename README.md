@@ -200,17 +200,19 @@ How it works:
 Large captures (millions of splats) are limited by the GPU. The renderer:
 
 1. **Projects each splat once per frame.** A pass with one fragment per splat projects it, picks its brush and works out its stroke, and packs the result into two textures. The stroke quads then only read that back, instead of redoing the projection at every quad corner.
-2. **Skips noise where it can't show.** It discards a quad's padding before any noise is computed, skips bristle and tint noise on strokes a few pixels wide, and reads its value noise from a small texture.
-3. **Compiles only the brushes in use.** The stroke shader is built with just the brush styles, textures and texture modes the current brush uses (10-35% faster than one holding them all). A new combination compiles in the background while the one with everything draws, so changing brushes never waits.
-4. **Thins tiny splats** (`thinning`, see the brush settings above). Most splats in a large scene are smaller than the smallest stroke, and drawing each one as a full stroke is most of the cost.
-5. **Can render at a lower resolution.** With `renderScale: 0.5` (on `SplootViewer`, or `viewer.setRenderScale(0.5)`) it renders half the canvas's pixels across, a quarter of them in all, and scales the picture up; brush sizes follow, so the painting keeps its look, only softer. On a 1920×1080 retina window that took turning the camera from 43 to 73 fps. The demo has Full, ¾, ½, ⅓ and ¼ under **Rendering** (or `?scale=0.5`).
-6. **Can lower the resolution while the camera moves.** Off by default. With `motionPixelRatio: 1` (on `SplootViewer`, or `viewer.motionPixelRatio = 1`), high-DPI screens render the moving picture at 1 pixel per CSS pixel and sharpen once the camera stops; the demo has a checkbox for it under **Rendering**.
+2. **Renders the Gaussian occluders at half resolution.** The plain Gaussian render that strokes take their opacity and colour from is drawn at half a CSS pixel per pixel (a quarter of the pixels), halving its cost with no visible change.
+3. **Skips noise where it can't show.** It discards a quad's padding before any noise is computed, skips bristle and tint noise on strokes a few pixels wide, and reads its value noise from a small texture.
+4. **Compiles only the brushes in use.** The stroke shader is built with just the brush styles, textures and texture modes the current brush uses (10-35% faster than one holding them all). A new combination compiles in the background while the one with everything draws, so changing brushes never waits.
+5. **Thins tiny splats** (`thinning`, see the brush settings above). Most splats in a large scene are smaller than the smallest stroke, and drawing each one as a full stroke is most of the cost.
+6. **Can render at a lower resolution.** With `renderScale: 0.5` (on `SplootViewer`, or `viewer.setRenderScale(0.5)`) it renders half the canvas's pixels across, a quarter of them in all, and scales the picture up; brush sizes follow, so the painting keeps its look, only softer. On a 1920×1080 retina window that took turning the camera from 43 to 73 fps. The demo has Full, ¾, ½, ⅓ and ¼ under **Rendering** (or `?scale=0.5`).
+7. **Can lower the resolution while the camera moves.** Off by default. With `motionPixelRatio: 1` (on `SplootViewer`, or `viewer.motionPixelRatio = 1`), high-DPI screens render the moving picture at 1 pixel per CSS pixel and sharpen once the camera stops; the demo has a checkbox for it under **Rendering**.
 
 Changes that would pop are smoothed instead:
 - **Draw order:** splats are depth-sorted exactly (32-bit keys, two radix passes in a worker), so overlapping strokes only swap when they really cross in depth. When a new order lands with the camera still, it fades in over about 250 ms. The same fade covers the sharpening after the camera stops.
 - **Thinned strokes:** they fade in as they grow instead of appearing at once.
 - **Big strokes at the screen edge:** they are kept while any part of them is on screen.
 - **Strokes near the camera:** they fade out instead of disappearing at the near plane.
+- **Strokes behind others:** how much of each the surfaces in front let through, and the colour it samples, ease over about 90 ms (see above).
 
 For more speed, raise `thinning` toward 1, set `simplify` when loading, or lower `pixelRatio`.
 

@@ -171,10 +171,12 @@ interface GapBuffers {
 
 /**
  * Occluder buffer resolution, in pixels per CSS pixel. Pass 1 decides each
- * stroke's visibility from a few lookups here; coarser, foliage and other fine
- * detail alias in it, and strokes behind it blink as the camera moves.
+ * stroke's visibility and samples its colour from a few lookups here. Half
+ * resolution halves the pass (most of what's left is per splat, so a quarter
+ * saves little more) and, with the visibility eased over time (see
+ * FrameParams.settle), flickers no more than full; coarser changes the picture.
  */
-const OCCLUDE_SCALE = 1;
+const OCCLUDE_SCALE = 0.5;
 /**
  * Extra blur on each splat in the occluder pass, px² of variance (on top of
  * the usual 0.3), with opacity scaled down to keep its total: anti-aliases
