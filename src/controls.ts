@@ -12,14 +12,15 @@ export interface OrbitState {
 }
 
 /**
- * The camera, driven by pointer, wheel, pinch and (flying or walking) keys.
- * - `'orbit'`: drag to turn around the target, right-drag or shift-drag to
- *   pan, wheel or pinch to zoom.
- * - `'fly'`: drag to look around from where the camera is; W A S D to move,
- *   Q and E to go down and up, shift to go faster; the wheel moves forward.
- * - `'walk'`: like fly, but moving stays level (looking up or down doesn't
- *   take you up or down); Q and E still change your height.
- * Flying or walking, the arrow keys also work: ↑ ↓ to move, ← → to turn.
+ * The camera, driven by pointer, wheel, pinch and keys. Drag to look around
+ * from where the camera is; W A S D (or ↑ ↓) to move, ← → to turn, Q and E to
+ * go down and up, shift to go faster; the wheel moves forward; right-drag or
+ * shift-drag pans; pinch moves in and out.
+ * - `'walk'` (default): moving stays level (looking up or down doesn't take
+ *   you up or down); Q and E still change your height.
+ * - `'fly'`: you move the way you look.
+ * The camera looks at `target` from `distance` away; the distance sets how
+ * far a move goes and the clipping planes.
  */
 export class OrbitControls {
   target: Vec3 = [0, 0, 0];
@@ -37,7 +38,7 @@ export class OrbitControls {
    * far-off splats (a scene's sky) aren't cut away.
    */
   bounds: { center: Vec3; radius: number } | null = null;
-  mode: 'orbit' | 'fly' | 'walk' = 'orbit';
+  mode: 'fly' | 'walk' = 'walk';
   /** Radians per px dragged. */
   rotateSpeed = 0.006;
   /** Fly speed, in units of the orbit distance per second. */
@@ -188,14 +189,10 @@ export class OrbitControls {
       prev.x = e.clientX;
       prev.y = e.clientY;
       if (this.panMode) this.pan(dx, dy);
-      else if (this.mode !== 'orbit') {
+      else {
         // Look around from where the camera stands.
         this.turn(this.yaw - dx * this.rotateSpeed * 0.6, this.pitch + dy * this.rotateSpeed * 0.6);
         return;
-      } else {
-        // Dragging right should spin the scene right regardless of up axis handedness.
-        this.yaw -= dx * this.rotateSpeed;
-        this.pitch = clampPitch(this.pitch + dy * this.rotateSpeed);
       }
     }
     this.onChange();
@@ -210,8 +207,7 @@ export class OrbitControls {
     if (!this.enabled) return;
     e.preventDefault();
     const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
-    if (this.mode !== 'orbit') this.move([0, 0, Math.max(Math.min(-delta * 0.002, 0.5), -0.5) * this.distance]);
-    else this.zoom(Math.exp(delta * 0.0015));
+    this.move([0, 0, Math.max(Math.min(-delta * 0.002, 0.5), -0.5) * this.distance]);
     this.onChange();
   };
 
@@ -242,7 +238,7 @@ export class OrbitControls {
       this.keys.delete(e.code);
       return;
     }
-    if (this.mode === 'orbit' || !this.enabled || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (!this.enabled || e.metaKey || e.ctrlKey || e.altKey) return;
     const t = e.target as HTMLElement | null;
     if (t?.closest?.('input, select, textarea, [contenteditable]')) return;
     if (!OrbitControls.FLY_KEYS.has(e.code)) return;
@@ -261,7 +257,7 @@ export class OrbitControls {
       (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0) - (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0),
     ];
     const spin = (k.has('ArrowLeft') ? 1 : 0) - (k.has('ArrowRight') ? 1 : 0);
-    if (this.mode === 'orbit' || (!dir[0] && !dir[1] && !dir[2] && !spin)) {
+    if ((!dir[0] && !dir[1] && !dir[2] && !spin)) {
       this.flyRaf = 0;
       return;
     }

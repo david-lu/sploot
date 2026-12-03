@@ -18,7 +18,7 @@ npm install
 npm run dev
 ```
 
-The demo opens on the public train-yard capture (33 MB, ≈1M splats); the scene panel at the top left opens a list with two scenes from SuperSplat (a ginkgo grove and the Calico Tanks trail in Red Rock Canyon, both streamed), each with a thumbnail of how it last looked, and a place to open your own file or URL. You can also drag a file onto the page, or pass `?url=` to load a real capture:
+The demo opens on a ginkgo grove from SuperSplat (streamed, ≈1.2M splats by default), on the path between the trees; the scene panel at the top left opens a list with it, the public train-yard capture (33 MB, ≈1M splats) and the Calico Tanks trail in Red Rock Canyon (also from SuperSplat, streamed), each with a thumbnail of how it last looked, and a place to open your own file or URL. You can also drag a file onto the page, or pass `?url=` to load a real capture:
 
 ```
 http://localhost:5173/?url=https://example.com/scene.ply
@@ -37,7 +37,7 @@ Scenes from the reference 3DGS trainer are Y-down (COLMAP). `?url=` assumes Y-do
 
 The **Background** section chooses what's behind the strokes: a paper **Colour**, or a **Sky**. A sky is the scene's own, for scenes that come with one made of splats (Calico Tanks, which opens with it), or an equirectangular panorama (HDRI): one of four CC0 skies from [Poly Haven](https://polyhaven.com/hdris) (`?sky=kloofendal`, `qwantani`, `venice` or `kiara`), or your own Radiance `.hdr` or JPEG / PNG / WebP panorama via **Import…** (dropping one on the picture works too), with **Exposure** (in stops) and **Rotation**. The scene's own sky splats are only drawn when they are the background. Grain and **Fill gaps** work over any of them.
 
-The **Camera** section switches between **Orbit** (drag to turn around the target, right-drag or shift-drag to pan, scroll to zoom), **Fly** (drag to look around, W A S D or the arrow keys to move, ← → to turn, Q down and E up, shift for faster) and **Walk** (the same, but moving stays level: looking up or down doesn't take you up or down). The `S` shortcut is off while flying or walking. It sets the lens as a full-frame focal length and the roll, shows the camera's position, rotation, target and distance as numbers you can type into, and copies a link to the current view (`?cam=x,y,z,yaw,pitch,roll,mm,distance`). In code: `viewer.controls.mode = 'fly'` (or `'walk'`), `controls.set({ fov, roll, … })`, `controls.setEye([x, y, z])` and `controls.turn(yaw, pitch, roll)`.
+The camera **walks** by default: drag to look around, W A S D or the arrow keys to move (staying level: looking up or down doesn't take you up or down), ← → to turn, Q down and E up, shift for faster, scroll to move forward, right-drag or shift-drag to pan. The **Camera** section switches to **Fly**, where you move the way you look. It sets the lens as a full-frame focal length and the roll, shows the camera's position, rotation, target and distance as numbers you can type into, and copies a link to the current view (`?cam=x,y,z,yaw,pitch,roll,mm,distance`). In code: `viewer.controls.mode = 'fly'` (or `'walk'`, the default), `controls.set({ fov, roll, … })`, `controls.setEye([x, y, z])` and `controls.turn(yaw, pitch, roll)`.
 
 ## Library usage
 

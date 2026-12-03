@@ -39,10 +39,17 @@ function status(s: string) {
 // Public captures. The train yard is from the antimatter15/splat sample set; all are Y-down.
 const HF = 'https://huggingface.co/cakewalk/splat-data/resolve/main/';
 const scenes: SceneInfo[] = [
-  { id: 'train', title: 'Train yard', credit: 'antimatter15', size: '33 MB', url: HF + 'train.splat', camera: { target: [0, 0, 0], distance: 5, yaw: 0.7, pitch: 0.05 } },
   // "[SeoulForest] Ginkgo Tree" by Hyungbok Lee, on SuperSplat (superspl.at/scene/3c4333c9).
   // Streamed SOG, in 4 levels of detail (0.6M-5M splats); 1.25M by default.
-  { id: 'ginkgo', title: 'Ginkgo tree', credit: 'Hyungbok Lee · SuperSplat', url: 'https://d28zzqy0iyovbz.cloudfront.net/3c4333c9/v1/lod-meta.json' },
+  // The default scene; it starts on the path between the trees.
+  {
+    id: 'ginkgo',
+    title: 'Ginkgo tree',
+    credit: 'Hyungbok Lee · SuperSplat',
+    url: 'https://d28zzqy0iyovbz.cloudfront.net/3c4333c9/v1/lod-meta.json',
+    camera: { target: [5.5809, -2.3853, -9.0594], distance: 8.1215, yaw: 0.12463, pitch: -0.00897 },
+  },
+  { id: 'train', title: 'Train yard', credit: 'antimatter15', size: '33 MB', url: HF + 'train.splat', camera: { target: [0, 0, 0], distance: 5, yaw: 0.7, pitch: 0.05 } },
   // "Calico Tanks Trail, Red Rock Canyon, Las Vegas NV" on SuperSplat (superspl.at/scene/19312f07),
   // captured with an XGRIDS PortalCam. Streamed SOG, in 7 levels of detail (0.3M-19M splats);
   // 1.2M by default. The camera is where SuperSplat's own viewer starts (SuperSplat shows
@@ -206,7 +213,7 @@ async function superSplatContent(id: string): Promise<string> {
 
 /**
  * Where SuperSplat's own viewer starts on a scene, from the settings.json
- * beside its files, as our orbit camera and vertical field of view. SuperSplat
+ * beside its files, as our camera (target, distance, yaw, pitch) and vertical field of view. SuperSplat
  * shows the data turned 180° about z (x and y negated) with y up; we show it
  * with -y up, so its points map to ours by negating x and y. Its fov spans the
  * longer side of the view (horizontal on a landscape window).
@@ -223,7 +230,7 @@ async function superSplatCamera(id: string): Promise<{ camera: SceneInfo['camera
     const d: Vec3 = [eye[0] - target[0], eye[1] - target[1], eye[2] - target[2]];
     const distance = Math.hypot(...d);
     if (!(distance > 0)) return null;
-    // The orbit frame for up = -y (as OrbitControls builds it): x = -x̂, z = ẑ.
+    // The camera frame for up = -y (as OrbitControls builds it): x = -x̂, z = ẑ.
     const back = d.map((c) => c / distance);
     const pitch = Math.asin(Math.max(-1, Math.min(1, -back[1])));
     const yaw = Math.atan2(-back[0], back[2]);
@@ -694,12 +701,6 @@ function setMode(mode: 'splat' | 'sploot') {
 }
 for (const b of modeButtons) b.onclick = () => setMode(b.dataset.mode as 'splat' | 'sploot');
 setMode(viewer.mode);
-window.addEventListener('keydown', (e) => {
-  const t = e.target as HTMLElement;
-  // (Flying or walking, S moves the camera back.)
-  if (e.key.toLowerCase() !== 's' || viewer.controls.mode !== 'orbit' || e.metaKey || e.ctrlKey || e.altKey || t.matches('input[type=text], input:not([type]), select, textarea')) return;
-  setMode(viewer.mode === 'splat' ? 'sploot' : 'splat');
-});
 
 // The panel is docked at the side: drag its edge to resize it, and the
 // button folds it to a rail. Both are remembered across visits.
@@ -782,6 +783,6 @@ if (url) {
   flip.checked = params.get('up') !== 'y';
   openOwn(url);
 } else {
-  showScene(params.get('scene') ?? 'train');
+  showScene(params.get('scene') ?? 'ginkgo');
 }
 

@@ -13,7 +13,7 @@ const mmToFov = (mm: number) => 2 * Math.atan(12 / mm);
 const fovToMm = (fov: number) => 12 / Math.tan(fov / 2);
 const LENSES = [16, 24, 35, 50, 85, 135];
 
-/** A view as the `cam` URL parameter: eye x, y, z, yaw, pitch, roll (degrees), focal length (mm), orbit distance. */
+/** A view as the `cam` URL parameter: eye x, y, z, yaw, pitch, roll (degrees), focal length (mm), distance to the target. */
 export function viewParam(viewer: SplootViewer) {
   const c = viewer.controls;
   const r = (v: number, d = 3) => String(+v.toFixed(d));
@@ -32,7 +32,7 @@ export function applyViewParam(viewer: SplootViewer, p: string) {
 }
 
 /**
- * The Camera section: how you move (orbit or fly), the lens, and where the
+ * The Camera section: how you move (walk or fly), the lens, and where the
  * camera is and how it's turned, as numbers that follow it as it moves.
  */
 export function buildCameraUI(viewer: SplootViewer, body: HTMLElement, el: El, resetView: () => void) {
@@ -40,7 +40,7 @@ export function buildCameraUI(viewer: SplootViewer, body: HTMLElement, el: El, r
 
   // --- Navigation.
   const modeTip = el('p', { className: 'tip' });
-  const MODES = ['orbit', 'fly', 'walk'] as const;
+  const MODES = ['walk', 'fly'] as const;
   const modes = MODES.map((m) => {
     const b = el('button', { type: 'button', textContent: m[0].toUpperCase() + m.slice(1) });
     b.setAttribute('role', 'radio');
@@ -51,9 +51,8 @@ export function buildCameraUI(viewer: SplootViewer, body: HTMLElement, el: El, r
     c.mode = m;
     modes.forEach((b, i) => b.setAttribute('aria-checked', String(MODES[i] === m)));
     modeTip.textContent = {
-      orbit: 'Drag to turn around the target · right-drag or shift-drag to pan · scroll or pinch to zoom.',
-      fly: 'Drag to look around · W A S D or arrows to move, ← → to turn · Q down, E up · shift for faster · scroll to move forward.',
-      walk: 'Like fly, but you stay level: looking up or down doesn\'t take you up or down. W A S D or arrows to move, ← → to turn · Q down, E up · shift for faster.',
+      walk: 'Drag to look around · W A S D or arrows to move, staying level, ← → to turn · Q down, E up · shift for faster · scroll to move forward · right-drag to pan.',
+      fly: 'Like walk, but you move the way you look: looking up and moving forward takes you up.',
     }[m];
   };
   setMode(c.mode);
@@ -66,7 +65,7 @@ export function buildCameraUI(viewer: SplootViewer, body: HTMLElement, el: El, r
   };
   let rotateK = 1;
   const rotate = slider('Turn speed', 0.2, 3, 0.05, 1, () => rotateK, (v) => { rotateK = v; c.rotateSpeed = 0.006 * v; }, { format: (v) => `${v.toFixed(2)}×` });
-  const move = slider('Move speed', 0.05, 3, 0.05, 0.6, () => c.moveSpeed, (v) => (c.moveSpeed = v), { format: (v) => v.toFixed(2) }, 'Distances per second, of the orbit distance');
+  const move = slider('Move speed', 0.05, 3, 0.05, 0.6, () => c.moveSpeed, (v) => (c.moveSpeed = v), { format: (v) => v.toFixed(2) }, 'Distances per second, of the distance to the target');
 
   // --- Lens: focal length as a full-frame equivalent, kept as a log-scale slider.
   const lens = slider('Focal length', Math.log(10), Math.log(300), 0.005, Math.log(fovToMm((50 * Math.PI) / 180)),
@@ -82,7 +81,7 @@ export function buildCameraUI(viewer: SplootViewer, body: HTMLElement, el: El, r
   const fovOut = el('span', { className: 'cam-note' });
   const roll = slider('Roll', -45, 45, 0.5, 0, () => c.roll * DEG, (v) => c.turn(c.yaw, c.pitch, v / DEG), { format: (v) => `${Math.round(v)}°` }, 'Tilt the horizon');
 
-  // --- Numbers: position and rotation, and the orbit target and distance.
+  // --- Numbers: position and rotation, and the target and distance.
   const fields: { scrubs: ScrubNumber[]; get: () => number[] }[] = [];
   const numbers = (label: string, names: string[], get: () => number[], set: (v: number[]) => void, digits: number, title: string) => {
     // Dragging moves a hundredth of a unit (or a degree) a pixel; typed numbers keep their digits.
@@ -98,8 +97,8 @@ export function buildCameraUI(viewer: SplootViewer, body: HTMLElement, el: El, r
   const position = numbers('Position', ['x', 'y', 'z'], () => c.eye(), (v) => c.setEye(v as Vec3), 3, 'Where the camera is');
   const rotation = numbers('Rotation', ['yaw', 'pitch', 'roll'], () => [c.yaw * DEG, c.pitch * DEG, c.roll * DEG],
     ([y, p, r]) => c.turn(y / DEG, p / DEG, r / DEG), 1, 'Degrees: yaw around the up axis, pitch above the horizon, roll around the view');
-  const target = numbers('Target', ['x', 'y', 'z'], () => c.target, (v) => c.set({ target: v as Vec3 }), 3, 'The point the camera orbits and looks at');
-  const dist = numbers('Distance', ['d'], () => [c.distance], ([d]) => c.set({ distance: Math.max(d, 1e-3) }), 3, 'From the camera to the target');
+  const target = numbers('Target', ['x', 'y', 'z'], () => c.target, (v) => c.set({ target: v as Vec3 }), 3, 'The point the camera looks at');
+  const dist = numbers('Distance', ['d'], () => [c.distance], ([d]) => c.set({ distance: Math.max(d, 1e-3) }), 3, 'From the camera to the target; moves and Move speed are measured in it');
 
   // --- Actions.
   const reset = el('button', { type: 'button', className: 'small-button', textContent: 'Reset view', title: 'Back to the scene\'s starting view' });
