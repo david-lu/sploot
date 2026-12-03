@@ -610,7 +610,29 @@ function build() {
     ...animRows,
   );
   animate();
+  // Resolution: the share of the canvas's pixels across that's rendered, then scaled up.
+  const SCALES: [number, string][] = [[1, 'Full'], [0.75, '¾'], [0.5, '½'], [0.33, '⅓'], [0.25, '¼']];
+  const SCALE_KEY = 'sploot-render-scale';
+  const scaleNote = el('div', { className: 'hint-line' });
+  const scaleButtons = SCALES.map(([v, label]) => {
+    const b = el('button', { type: 'button', role: 'radio', textContent: label, title: v === 1 ? 'Every pixel of the screen' : `${Math.round(v * 100)}% across: ${Math.round(v * v * 100)}% of the pixels, scaled up` });
+    b.onclick = () => setScale(v);
+    return b;
+  });
+  const setScale = (v: number) => {
+    viewer.setRenderScale(v);
+    scaleButtons.forEach((b, i) => b.setAttribute('aria-checked', String(SCALES[i][0] === v)));
+    const c = viewer.canvas;
+    scaleNote.textContent = `${Math.round(c.width * v)} × ${Math.round(c.height * v)} px`;
+    try { localStorage.setItem(SCALE_KEY, String(v)); } catch { /* private mode */ }
+  };
+  new ResizeObserver(() => setScale(viewer.renderScale)).observe(viewer.canvas);
+  const saved = Number(params.get('scale') ?? (() => { try { return localStorage.getItem(SCALE_KEY); } catch { return null; } })() ?? 1);
+  setScale(SCALES.find(([v]) => v === saved)?.[0] ?? 1);
   section('Rendering', false, false).append(
+    el('div', { className: 'row wide', title: 'Render fewer pixels and scale the picture up: much faster on big or high-DPI screens, a little softer. Brush sizes follow, so the painting keeps its look.' },
+      el('label', { textContent: 'Resolution' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Resolution' }, ...scaleButtons)),
+    scaleNote,
     el('label', { className: 'check', title: 'On high-DPI screens, render at 1× while the camera moves and sharpen when it stops. Faster on big scenes.' },
       motion, 'Lower resolution while moving'),
   );

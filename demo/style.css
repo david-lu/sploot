@@ -453,3 +453,4 @@ summary.tip-head:hover { color: #6b6156; }
 #loading.error .loading-label { white-space: normal; color: #9b2c1c; font-weight: 500; }
 #loading.error .loading-bar { display: none; }
 @media (prefers-reduced-motion: reduce) { .loading-bar.busy .loading-fill { animation-duration: 3s; } }
+.hint-line { margin: -2px 0 6px; color: var(--muted); font-size: 11px; text-align: right; font-variant-numeric: tabular-nums; }

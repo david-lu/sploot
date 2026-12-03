@@ -67,6 +67,13 @@ export interface ViewerOptions {
    * `null` (default) keeps full resolution while moving too.
    */
   motionPixelRatio?: number | null;
+  /**
+   * Render at this fraction of the canvas's pixels across (default 1): 0.5
+   * renders a quarter of the pixels and scales the picture up. Brush sizes
+   * follow, so the painting keeps its look, only softer. Much faster on big
+   * or high-DPI canvases, where the cost is mostly the number of pixels.
+   */
+  renderScale?: number;
 }
 
 /** 'sploot': brush strokes. 'splat': the plain Gaussian splats, for reference. */
@@ -149,6 +156,8 @@ export class SplootViewer {
   private pixelRatio: number | undefined;
   /** See `ViewerOptions.motionPixelRatio`; can be changed at any time. */
   motionPixelRatio: number | null;
+  /** See `setRenderScale`. Treat as read-only. */
+  renderScale = 1;
   private lastMove = -Infinity;
   private lowRes = false;
   /** Cross-fading into a changed picture (new draw order, sharpening) until this time. */
@@ -168,6 +177,7 @@ export class SplootViewer {
     }
     this.pixelRatio = opts.pixelRatio;
     this.motionPixelRatio = opts.motionPixelRatio ?? null;
+    if (opts.renderScale) this.setRenderScale(opts.renderScale);
     this.brush = { ...defaultBrush };
     if (opts.brush) this.setBrush(opts.brush);
     this.mode = opts.mode ?? 'sploot';
@@ -387,6 +397,12 @@ export class SplootViewer {
     this.dirty = true;
   }
 
+  /** Render at `scale` (0.1-1) of the canvas's pixels across; see `ViewerOptions.renderScale`. */
+  setRenderScale(scale: number) {
+    this.renderScale = Math.min(Math.max(Number(scale) || 1, 0.1), 1);
+    this.dirty = true;
+  }
+
   setBackground(color: string, grain = this.grain) {
     this.background = parseColor(color);
     this.grain = grain;
@@ -521,8 +537,10 @@ export class SplootViewer {
 
     const { width, height } = this.canvas;
     const cssPx = width / Math.max(this.canvas.clientWidth, 1);
-    const resolution = moving && this.motionPixelRatio ? Math.min(1, this.motionPixelRatio / cssPx) : 1;
-    this.lowRes = resolution < 1;
+    // The render scale, and lower still while moving if asked (never higher).
+    const scale = this.renderScale;
+    const resolution = moving && this.motionPixelRatio ? Math.min(scale, this.motionPixelRatio / cssPx) : scale;
+    this.lowRes = resolution < scale;
     const view = this.controls.view();
     if (this.data && this.needsSort(view)) {
       this.lastSortView = view;
