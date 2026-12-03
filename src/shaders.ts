@@ -63,6 +63,7 @@ uniform vec4 uBoil;
 // ... and its colour: hue (radians), saturation and brightness (× themselves).
 uniform vec3 uBoilColour;
 uniform uint uBoilStep;
+uniform float uBoilPx;  // move by this many pixels (instead of uBoil.y × width)
 // Each brush's own settings, per slot (1-8: the rules; 0: the default brush).
 // Width and length multipliers, angle (radians), 1 = angle on screen /
 // 0 = from the splat's direction.
@@ -197,13 +198,13 @@ void emit(vec4 clip, vec2 alongPx, vec2 acrossPx, vec4 color, vec3 tint, int sty
   // hand-drawn frames. Each change is uniformly random between minus and plus
   // its setting, new every step and always from the stroke's own pose (so
   // strokes shake in place, never drift). (Not the plain Gaussian splats.)
-  if ((any(greaterThan(uBoil, vec4(0.0))) || any(greaterThan(uBoilColour, vec3(0.0)))) && style != 3) {
+  if ((any(greaterThan(uBoil, vec4(0.0))) || any(greaterThan(uBoilColour, vec3(0.0))) || uBoilPx > 0.0) && style != 3) {
     uint i = uint(gl_FragCoord.y) * 1024u + uint(gl_FragCoord.x);
     uint h = i ^ hash(uBoilStep * 0x632be5abu + 0x2545f491u);
     vec2 dirA = normalize(alongPx + vec2(1e-9, 0.0)), dirC = normalize(acrossPx + vec2(0.0, 1e-9));
     float width = 2.0 * length(acrossPx);
-    // Moved by up to uBoil.y × its width, along it and across it.
-    centre += (dirA * (rnd(h, 22u) * 2.0 - 1.0) + dirC * (rnd(h, 23u) * 2.0 - 1.0)) * uBoil.y * width * k;
+    // Moved by up to uBoil.y × its width (or uBoilPx pixels), along it and across it.
+    centre += (dirA * (rnd(h, 22u) * 2.0 - 1.0) + dirC * (rnd(h, 23u) * 2.0 - 1.0)) * (uBoil.y * width + uBoilPx) * k;
     float turn = (rnd(h, 20u) * 2.0 - 1.0) * uBoil.x;
     float grow = max(1.0 + (rnd(h, 21u) * 2.0 - 1.0) * uBoil.z, 0.05);
     mat2 R = mat2(cos(turn), sin(turn), -sin(turn), cos(turn));

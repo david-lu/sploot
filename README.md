@@ -73,6 +73,7 @@ viewer.setAnimation({ fps: 4, turn: 2, move: 0.04, size: 0.02, curve: 0.08, hue:
 // 4 times a second every stroke is redrawn turned up to ±2°, moved up to ±4% of its width,
 // resized up to ±2%, bowed up to ±8% of its width, its hue turned up to ±3° and its saturation
 // changed up to ±3%, at random, from its own pose and colour (these are the defaults); null stops it
+viewer.setAnimation({ moveBy: 'screen', movePx: 3 });  // move every stroke by up to ±3 CSS px, whatever its size
 ```
 
 Render your own splats with `viewer.setSplats(data)`, where `data` is a `SplatData`:

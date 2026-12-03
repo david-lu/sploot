@@ -661,7 +661,7 @@ function build() {
     animRows.forEach((r) => r.classList.toggle('inactive', !animOn.checked));
   };
   animOn.onchange = animate;
-  type AnimKey = 'fps' | 'turn' | 'move' | 'size' | 'curve' | 'hue' | 'saturation' | 'brightness';
+  type AnimKey = 'fps' | 'turn' | 'move' | 'movePx' | 'size' | 'curve' | 'hue' | 'saturation' | 'brightness';
   const animRow = (key: AnimKey, label: string, min: number, max: number, step: number, format: (v: number) => string, title: string, scale = 1) => {
     const scrub = scrubNumber({
       value: anim[key] * scale, min, max, step, reset: defaultAnimation[key] * scale, label, format,
@@ -674,7 +674,24 @@ function build() {
   };
   animRow('fps', 'Speed', 1, 24, 1, (v) => `${v} fps`, 'Steps per second: each step, every stroke gets new random changes. Low is a slow, hand-drawn boil, high a fast shimmer');
   animRow('turn', 'Turn', 0, 30, 0.5, (v) => `±${v}°`, 'Each step a stroke is turned by a random angle up to this, either way');
-  animRow('move', 'Move', 0, 100, 1, (v) => `±${v}% width`, 'Each step a stroke is moved by up to this share of its own width, along it and across it', 100);
+  // Move by: a share of each stroke's width (big strokes move more) or screen pixels (all alike).
+  const moveByButtons = (['width', 'screen'] as const).map((by) => {
+    const b = el('button', { type: 'button', role: 'radio', textContent: by === 'width' ? 'Stroke width' : 'Screen px',
+      title: by === 'width' ? 'Move each stroke by a share of its own width: big strokes move more, small ones less' : 'Move every stroke by the same number of pixels on screen, whatever its size' });
+    b.onclick = () => { anim.moveBy = by; moveBy(); animate(); };
+    return b;
+  });
+  const moveByRow = el('div', { className: 'row wide', title: 'What Move is measured in' },
+    el('label', { textContent: 'Move by' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Move by' }, ...moveByButtons));
+  animRows.push(moveByRow);
+  const moveRow = animRow('move', 'Move', 0, 100, 1, (v) => `±${v}% width`, 'Each step a stroke is moved by up to this share of its own width, along it and across it', 100);
+  const movePxRow = animRow('movePx', 'Move', 0, 40, 0.5, (v) => `±${v} px`, 'Each step a stroke is moved by up to this many pixels on screen, along it and across it, whatever its size');
+  const moveBy = () => {
+    moveByButtons.forEach((b, i) => b.setAttribute('aria-checked', String((i === 0 ? 'width' : 'screen') === anim.moveBy)));
+    moveRow.hidden = anim.moveBy === 'screen';
+    movePxRow.hidden = anim.moveBy !== 'screen';
+  };
+  moveBy();
   animRow('size', 'Size', 0, 50, 1, (v) => `±${v}%`, 'Each step a stroke is drawn up to this much bigger or smaller', 100);
   animRow('curve', 'Curve', 0, 100, 1, (v) => `±${v}% width`, 'Each step a stroke bends more or less, by up to this share of its width at its middle (brushes that bend only)', 100);
   animRow('hue', 'Hue', 0, 60, 1, (v) => `±${v}°`, 'Each step a stroke\'s colour is turned round the colour wheel by up to this, either way');

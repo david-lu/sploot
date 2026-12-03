@@ -212,7 +212,7 @@ export interface FrameParams {
    * Animation: on each `step`, every stroke changes by a random amount up to
    * these (see `AnimationOptions`), differently on each step.
    */
-  boil?: { step: number; turn: number; move: number; size: number; curve: number; hue: number; saturation: number; brightness: number } | null;
+  boil?: { step: number; turn: number; move: number; moveBy?: 'width' | 'screen'; movePx?: number; size: number; curve: number; hue: number; saturation: number; brightness: number } | null;
   /**
    * Weight of this frame's occlusion (how much of each stroke the Gaussian
    * render shows, and the colour sampled from it) against last frame's, 0-1
@@ -1032,8 +1032,11 @@ export class StrokeRenderer {
     gl.uniform1f(u.uJitterByColour, this.jitterByColour ? 1 : 0);
     const bo = f.boil;
     const pos = (v: number, max: number) => Math.min(Math.max(v || 0, 0), max);
-    if (bo) gl.uniform4f(u.uBoil, (pos(bo.turn, 90) * Math.PI) / 180, pos(bo.move, 2), pos(bo.size, 0.95), pos(bo.curve, 2));
+    // Move: a share of each stroke's width, or render pixels (from CSS px).
+    const byScreen = bo?.moveBy === 'screen';
+    if (bo) gl.uniform4f(u.uBoil, (pos(bo.turn, 90) * Math.PI) / 180, byScreen ? 0 : pos(bo.move, 2), pos(bo.size, 0.95), pos(bo.curve, 2));
     else gl.uniform4f(u.uBoil, 0, 0, 0, 0);
+    gl.uniform1f(u.uBoilPx, bo && byScreen ? pos(bo.movePx ?? 0, 200) * f.pxScale : 0);
     if (bo) gl.uniform3f(u.uBoilColour, (pos(bo.hue, 180) * Math.PI) / 180, pos(bo.saturation, 1), pos(bo.brightness, 1));
     else gl.uniform3f(u.uBoilColour, 0, 0, 0);
     gl.uniform1ui(u.uBoilStep, f.boil ? f.boil.step >>> 0 : 0);
