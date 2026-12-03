@@ -351,6 +351,25 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
    * longest, blots for the roundest. (The defaults.)
    */
   mixed: {},
+  /**
+   * Impressionist: splatter strokes, one brush throughout, with charcoal
+   * grain, bristles and relief, strong opacity and half the colour from the
+   * splats' own; fewer tiny splats thinned out, and a lighter, wider gap
+   * fill. Its look: saturation up 0.3 and lightness up 0.12.
+   */
+  impressionist: {
+    ...single,
+    shape: 'splatter',
+    effects: [effect('hueSaturation', { ranges: { master: { hue: 0, saturation: 0.3, lightness: 0.12 } } })],
+    thinning: 0.25,
+    fillGaps: 11,
+    fillOpacity: 0.76,
+    fillSpread: 1.55,
+    tip: {
+      width: 0.85, length: 1.05, bend: 0.47, sizeJitter: 0, colorJitter: 0.36, sampleColor: 0.37, opacity: 1.44,
+      bristles: 0.51, impasto: 0.7, texture: 'charcoal',
+    },
+  },
   oil: { ...single },
   splatter: { ...single, shape: 'splatter', tip: { width: 1.1 } },
   /** The procedural mix: oil strokes, watercolour splotches, pencil lines. */
@@ -381,25 +400,6 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
     tip: {
       width: 0.7, length: 1.27, sizeJitter: 0.5, bend: 0.35, opacityGamma: 0.6, colorJitter: 0.15,
       bristles: 0, roughness: 0.2, dryness: 0, impasto: 0, softness: 0.05,
-    },
-  },
-  /**
-   * Impressionist: splatter strokes, one brush throughout, with charcoal
-   * grain, bristles and relief, strong opacity and half the colour from the
-   * splats' own; fewer tiny splats thinned out, and a lighter, wider gap
-   * fill. Its look: saturation up 0.3 and lightness up 0.12.
-   */
-  impressionist: {
-    ...single,
-    shape: 'splatter',
-    effects: [effect('hueSaturation', { ranges: { master: { hue: 0, saturation: 0.3, lightness: 0.12 } } })],
-    thinning: 0.25,
-    fillGaps: 11,
-    fillOpacity: 0.76,
-    fillSpread: 1.55,
-    tip: {
-      width: 0.85, length: 1.05, bend: 0.47, sizeJitter: 0, colorJitter: 0.36, sampleColor: 0.37, opacity: 1.44,
-      bristles: 0.51, impasto: 0.7, texture: 'charcoal',
     },
   },
   /** Streaky dry brush, with charcoal grain cut out of the strokes. */
