@@ -19,6 +19,7 @@ const INFO: Record<string, [string, string]> = {
   sketchbook: ['Sketchbook', 'Watercolour washes under dark pencil'],
   impressionist: ['Impressionist', 'Short, thick dabs of broken colour'],
   ink: ['Ink', 'Tapering brush-pen strokes'],
+  cool: ['Cool', 'Charcoal-grained splatter strokes, one brush throughout'],
   dryBrush: ['Dry brush', 'Streaky dry brush with charcoal grain'],
   graphic: ['Graphic', 'Upright cut-out squares, with halftone'],
   marker: ['Marker', 'Flat felt-tip strokes in two widths'],

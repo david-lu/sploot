@@ -83,7 +83,7 @@ export function scenePicker(opts: {
     opts.onOpen(f);
     fileInput.value = '';
   };
-  const urlInput = el('input', { type: 'url', placeholder: '…or paste a URL', title: 'A .ply, .splat, or a SuperSplat lod-meta.json', className: 'scene-url' });
+  const urlInput = el('input', { type: 'url', placeholder: '…or paste a URL', title: 'A .ply or .splat, a superspl.at scene link, or a SuperSplat meta.json / lod-meta.json', className: 'scene-url' });
   const urlForm = el('form', { className: 'scene-urlform' }, urlInput, el('button', { type: 'submit', className: 'small-button', textContent: 'Load' }));
   urlForm.onsubmit = (e) => {
     e.preventDefault();

@@ -394,6 +394,23 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
       bristles: 0, roughness: 0.2, dryness: 0, impasto: 0, softness: 0.05,
     },
   },
+  /**
+   * Splatter strokes, one brush throughout, with charcoal grain, bristles and
+   * relief, strong opacity and half the colour from the splats' own; fewer
+   * tiny splats thinned out, and a lighter, wider gap fill.
+   */
+  cool: {
+    ...single,
+    shape: 'splatter',
+    thinning: 0.25,
+    fillGaps: 11,
+    fillOpacity: 0.76,
+    fillSpread: 1.55,
+    tip: {
+      width: 0.85, length: 1.05, bend: 0.47, sizeJitter: 0, colorJitter: 0.36, sampleColor: 0.37, opacity: 1.44,
+      bristles: 0.51, impasto: 0.7, texture: 'charcoal',
+    },
+  },
   /** Streaky dry brush, with charcoal grain cut out of the strokes. */
   dryBrush: { ...single, shape: 'dry', tip: { width: 1.3, texture: 'charcoal', textureMode: 'subtract', textureDepth: 0.35 } },
   /**

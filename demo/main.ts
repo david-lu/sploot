@@ -182,24 +182,35 @@ function levelCounts(url: string) {
   return p;
 }
 
-/** A file or URL of the user's own: no levels to pick (the viewer's default). */
-function openOwn(src: string | File) {
-  const name = typeof src === 'string' ? decodeURIComponent(src.split(/[?#]/)[0].split('/').filter(Boolean).pop() ?? src) : src.name;
-  picker.own(name);
-  picker.setLevels(null, 0, () => {});
-  load(src, undefined, name);
+// SuperSplat links (superspl.at/scene/<id>, /view?id=<id>, /s?id=<id>).
+// The site's pages can't be read from here (no CORS), but its CDN can, and
+// every scene is one of two files there: a streamed lod-meta.json or a
+// single meta.json. Both are tried, in that order.
+const SUPERSPLAT_CDN = 'https://d28zzqy0iyovbz.cloudfront.net';
+function superSplatId(url: string): string | null {
+  let u: URL;
+  try { u = new URL(url); } catch { return null; }
+  if (!/(^|\.)superspl\.at$/i.test(u.hostname)) return null;
+  const id = u.pathname.match(/\/scene\/([0-9a-z]+)/i)?.[1] ?? u.searchParams.get('id');
+  return id && /^[0-9a-z]+$/i.test(id) ? id : null;
+}
+async function superSplatContent(id: string): Promise<string> {
+  for (const file of ['lod-meta.json', 'meta.json']) {
+    const url = `${SUPERSPLAT_CDN}/${id}/v1/${file}`;
+    try {
+      if ((await fetch(url, { method: 'HEAD' })).ok) return url;
+    } catch { /* try the next */ }
+  }
+  throw new Error(`couldn't find SuperSplat scene ${id}'s files`);
 }
 
-async function showScene(id: string) {
-  const sc = scenes.find((x) => x.id === id) ?? scenes[0];
-  picker.select(sc.id);
-  flip.checked = true;
-  viewer.controls.fov = ((sc.fov ?? 50) * Math.PI) / 180;
-  const counts = await levelCounts(sc.url);
-  if (picker.current() !== sc.id) return;  // switched away meanwhile
+/** A streamed scene's levels as chips (the finest with at most 1.5M splats by default), then load it. */
+async function loadWithLevels(url: string, title: string, camera?: SceneInfo['camera'], isCurrent = () => true) {
+  const counts = await levelCounts(url);
+  if (!isCurrent()) return;  // switched away meanwhile
   if (!counts) {
     picker.setLevels(null, 0, () => {});
-    load(sc.url, sc.camera, sc.title);
+    load(url, camera, title);
     return;
   }
   const auto = Math.max(counts.findIndex((n) => n <= DEFAULT_MAX_SPLATS), 0);
@@ -207,8 +218,45 @@ async function showScene(id: string) {
   lodParam = null;  // only for the first scene
   // Another level keeps the current view.
   picker.setLevels(counts.map((count, i) => ({ count, auto: i === auto })), lod,
-    (i) => load(sc.url, undefined, sc.title, { lod: i, fit: false }));
-  load(sc.url, sc.camera, sc.title, { lod });
+    (i) => load(url, undefined, title, { lod: i, fit: false }));
+  load(url, camera, title, { lod });
+}
+
+/** A file or URL of the user's own (or a superspl.at link). */
+async function openOwn(src: string | File) {
+  const ssId = typeof src === 'string' ? superSplatId(src) : null;
+  if (ssId) {
+    const name = `SuperSplat ${ssId}`;
+    picker.own(name);
+    picker.setLevels(null, 0, () => {});
+    flip.checked = true;  // SuperSplat scenes are Y-down, like the samples
+    status(`Finding SuperSplat scene ${ssId}…`);
+    let url: string;
+    try {
+      url = await superSplatContent(ssId);
+    } catch (e) {
+      status(`Couldn't open ${src}: ${(e as Error).message}`);
+      return;
+    }
+    const token = ++ownToken;
+    await loadWithLevels(url, name, undefined, () => token === ownToken);
+    return;
+  }
+  ownToken++;
+  const name = typeof src === 'string' ? decodeURIComponent(src.split(/[?#]/)[0].split('/').filter(Boolean).pop() ?? src) : src.name;
+  picker.own(name);
+  picker.setLevels(null, 0, () => {});
+  load(src, undefined, name);
+}
+let ownToken = 0;
+
+async function showScene(id: string) {
+  const sc = scenes.find((x) => x.id === id) ?? scenes[0];
+  picker.select(sc.id);
+  flip.checked = true;
+  viewer.controls.fov = ((sc.fov ?? 50) * Math.PI) / 180;
+  ownToken++;
+  await loadWithLevels(sc.url, sc.title, sc.camera, () => picker.current() === sc.id);
 }
 
 // ---------- Controls ----------
@@ -397,8 +445,9 @@ function build() {
   buildBackgroundUI(paper, el('div', { className: 'row wide' }, el('label', { textContent: 'Colour' }), bg));
   paper.append(
     el('div', { className: 'row wide', title: 'Paper texture and vignette, over the colour or the sky' }, el('label', { textContent: 'Grain' }), grain.el),
-    fillGroup,
   );
+  // Fill gaps is part of the brush (and so of presets): it goes with them.
+  style.append(el('div', { className: 'sub-head', textContent: 'Fill gaps' }), fillGroup);
   section('Rendering', false, false).append(
     el('label', { className: 'check', title: 'On high-DPI screens, render at 1× while the camera moves and sharpen when it stops. Faster on big scenes.' },
       motion, 'Lower resolution while moving'),
