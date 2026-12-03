@@ -445,9 +445,12 @@ summary.tip-head:hover { color: #6b6156; }
 .about p { margin: 0 0 8px; }
 .about p:last-child { margin: 0; }
 .about a { color: #8a5a2b; font-weight: 600; }
-.menu { display: grid; }
-.menu .preset-list { max-height: none; }
-.menu-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+/* A menu's list scrolls, under its search field (which stays put); the popup itself
+   doesn't, or the list would swallow the wheel without scrolling (overscroll: contain). */
+.popup.menu-pop { display: flex; flex-direction: column; overflow: hidden; }
+.menu { display: flex; flex-direction: column; gap: 2px; min-height: 0; }
+.menu .preset-list, .menu .menu-grid { max-height: none; min-height: 0; flex: 1 1 auto; overflow-y: auto; overscroll-behavior: contain; }
+.menu-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; align-content: start; }
 .brush-tile.active { border-color: #0004; }
 .add-effect, .menu-button {
   flex: 1; min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px;

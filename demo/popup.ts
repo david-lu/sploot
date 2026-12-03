@@ -29,7 +29,10 @@ function place(anchor: HTMLElement, box: HTMLElement) {
   const w = Math.min(box.offsetWidth, innerWidth - 2 * m);
   const left = Math.max(m, Math.min(r.left, innerWidth - m - w));
   const below = innerHeight - r.bottom - m - 6, above = r.top - m - 6;
-  const down = below >= Math.min(box.scrollHeight, 320) || below >= above;
+  // Its full height, unlimited (a menu scrolls its list inside, so it's no taller than its limit).
+  box.style.maxHeight = '';
+  const full = box.offsetHeight;
+  const down = below >= Math.min(full, 320) || below >= above;
   box.style.left = `${left}px`;
   box.style.maxHeight = `${Math.max(120, down ? below : above)}px`;
   if (down) { box.style.top = `${r.bottom + 6}px`; box.style.bottom = ''; }
@@ -148,7 +151,7 @@ export function searchMenu(anchor: HTMLElement, items: MenuItem[], onPick: (valu
     }
   };
   const box = el('div', { className: 'menu' }, search, list, empty);
-  if (togglePopup(anchor, box, { width: opts.width ?? 260, className: opts.className })) {
+  if (togglePopup(anchor, box, { width: opts.width ?? 260, className: `menu-pop ${opts.className ?? ''}` })) {
     render();
     repositionPopup();
     search.focus();
