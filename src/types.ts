@@ -51,7 +51,9 @@ export interface SplatData {
 export type BrushShape =
   | 'oil' | 'sweep' | 'dry' | 'dab' | 'splatter'
   | 'flat' | 'round' | 'comet' | 'watercolor' | 'pencil' | 'crosshatch' | 'scratch'
-  | 'circle' | 'square' | 'cluster' | 'blob' | 'splat';
+  | 'circle' | 'square' | 'cluster' | 'blob' | 'splat'
+  /** No brush: the splats it is for aren't painted at all. */
+  | 'none';
 
 /**
  * One entry of `BrushSettings.rules`: a brush, and the splats it is for.

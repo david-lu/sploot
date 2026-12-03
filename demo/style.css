@@ -262,13 +262,13 @@ input.bad { border-color: #c0392b; background: #fff3f1; }
 .brush-picker { min-width: 0; }
 .brush-pick { display: flex; align-items: center; gap: 6px; width: 100%; padding: 2px 6px 2px 2px; border: 1px solid #0002; border-radius: 6px; background: #fff; cursor: pointer; text-align: left; }
 .brush-pick:hover { background: #f6f1e8; }
-.brush-pick img { width: 70px; height: 28px; border-radius: 4px; object-fit: cover; background: #f3ede2; }
+.brush-pick img { width: 86px; height: 24px; border-radius: 4px; object-fit: cover; background: #fffdf9; border: 1px solid #0000000f; }
 .brush-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-top: 4px; }
 .brush-grid[hidden] { display: none; }
 .brush-tile { display: grid; gap: 1px; padding: 3px; border: 1px solid #0001; border-radius: 6px; background: #fff; cursor: pointer; font-size: 11px; color: var(--ink-2); }
 .brush-tile:hover { border-color: #0003; }
 .brush-tile.on { border-color: #8a5a2b; box-shadow: 0 0 0 1px #8a5a2b; }
-.brush-tile img { width: 100%; aspect-ratio: 160 / 64; border-radius: 4px; background: #f3ede2; }
+.brush-tile img { width: 100%; aspect-ratio: 200 / 56; border-radius: 4px; background: #fffdf9; border: 1px solid #0000000f; }
 .brush-tip > summary { cursor: pointer; color: #6b6156; font-size: 12px; }
 .brush-tip > summary .hint { margin-left: 6px; color: #9a8f82; }
 .tip-top { display: grid; grid-template-columns: 80px 1fr; gap: 8px; align-items: center; margin: 4px 0; }

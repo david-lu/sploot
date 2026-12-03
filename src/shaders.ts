@@ -247,6 +247,8 @@ void main() {
           lum > D.x && lum < D.y) { style = uRuleShape[k]; slot = uRuleSlot[k]; break; }
     }
   }
+  // The 'none' brush: not painted at all.
+  if (style == 14) { cull(); return; }
 
   vec4 paint = uPaint[slot];
   vec4 jit = uJitter[slot];

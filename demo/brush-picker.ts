@@ -21,18 +21,20 @@ export const BRUSHES: { shape: BrushShape; label: string }[] = [
   { shape: 'cluster', label: 'cluster' },
   { shape: 'blob', label: 'blob' },
   { shape: 'splat', label: 'splat' },
+  { shape: 'none', label: 'none (hidden)' },
 ];
 
 // Preview images, rendered by the real renderer (see renderPreviews).
 const previews = new Map<BrushShape, string>();
+const PREVIEW_W = 200, PREVIEW_H = 56;
 
+/**
+ * A stroke sample like Photoshop's brush preview: an S-curve across the
+ * frame, drawn as a run of overlapping splats that swell in the middle and
+ * taper at both ends, so each brush shows how it lays down a stroke.
+ */
 function previewSplats(): SplatData {
-  // A round splat and a long, tilted one: how each brush paints both kinds.
-  const s: [number, number, number, number, number][] = [
-    [-0.72, 0, 0.19, 0.17, 0.4],
-    [0.5, 0, 0.55, 0.075, 0.35],
-  ];
-  const n = s.length;
+  const n = 28;
   const d: SplatData = {
     count: n,
     positions: new Float32Array(n * 3),
@@ -40,28 +42,59 @@ function previewSplats(): SplatData {
     rotations: new Float32Array(n * 4),
     colors: new Uint8Array(n * 4),
   };
-  s.forEach(([x, y, sx, sy, a], i) => {
-    d.positions.set([x, y, -i * 0.01], i * 3);
-    d.scales.set([sx, sy, 0.005], i * 3);
+  const x0 = -1.55, x1 = 1.55, amp = 0.17;
+  const y = (x: number) => amp * Math.sin((x / x1) * Math.PI);
+  for (let i = 0; i < n; i++) {
+    const t = (i + 0.5) / n;
+    const x = x0 + (x1 - x0) * t;
+    const slope = (amp * Math.PI / x1) * Math.cos((x / x1) * Math.PI);
+    const a = Math.atan(slope);
+    const step = ((x1 - x0) / n) * Math.hypot(1, slope);
+    const width = 0.014 + 0.05 * Math.sin(Math.PI * t) ** 0.7;
+    d.positions.set([x, y(x), -i * 0.0005], i * 3);
+    d.scales.set([step * 1.1, width, 0.005], i * 3);
     d.rotations.set([Math.cos(a / 2), 0, 0, Math.sin(a / 2)], i * 4);
-    d.colors.set([58, 86, 128, 255], i * 4);
-  });
+    d.colors.set([34, 31, 28, 235], i * 4);
+  }
   return d;
+}
+
+/** The 'none' brush's preview: blank paper, struck through. */
+function nonePreview() {
+  const c = document.createElement('canvas');
+  c.width = PREVIEW_W * 2; c.height = PREVIEW_H * 2;
+  const g = c.getContext('2d')!;
+  g.fillStyle = '#fffdf9';
+  g.fillRect(0, 0, c.width, c.height);
+  g.strokeStyle = '#c9bfb2';
+  g.lineWidth = 3;
+  g.setLineDash([10, 8]);
+  g.beginPath();
+  g.moveTo(c.width * 0.12, c.height * 0.5);
+  g.bezierCurveTo(c.width * 0.35, c.height * 0.15, c.width * 0.65, c.height * 0.85, c.width * 0.88, c.height * 0.5);
+  g.stroke();
+  return c.toDataURL();
 }
 
 /** Renders every brush once in a hidden viewer and fills in the pickers' images. */
 export async function renderPreviews() {
+  const none = nonePreview();
+  previews.set('none', none);
+  for (const img of document.querySelectorAll<HTMLImageElement>('img[data-brush="none"]')) img.src = none;
   const host = document.createElement('div');
-  Object.assign(host.style, { position: 'fixed', left: '-10000px', top: '0', width: '160px', height: '64px' });
+  Object.assign(host.style, { position: 'fixed', left: '-10000px', top: '0', width: `${PREVIEW_W}px`, height: `${PREVIEW_H}px` });
   document.body.append(host);
-  const viewer = new SplootViewer({ container: host, pixelRatio: 2, grain: 0.5, up: [0, 1, 0] });
+  const viewer = new SplootViewer({ container: host, pixelRatio: 2, grain: 0.15, up: [0, 1, 0] });
+  viewer.setBackground('#fffdf9', 0.15);
   try {
     await viewer.setSplats(previewSplats(), { fit: false });
-    viewer.controls.set({ target: [0, 0, 0], distance: 1.15, yaw: 0, pitch: 0 });
+    viewer.controls.set({ target: [0, 0, 0], distance: 1.25, yaw: 0, pitch: 0 });
     for (const b of BRUSHES) {
+      if (b.shape === 'none') continue;
       viewer.setBrush({
-        shape: b.shape, rules: [],
-        tip: { sampleColor: 0, colorJitter: 0, sizeJitter: 0, angleJitter: 0, texture: CUT_OUTS.has(b.shape) ? 'dots' : 'none' },
+        shape: b.shape, rules: [], thinning: 0, fillGaps: 0, brushSizes: [],
+        // Paint detail on, like Photoshop's previews: bristles, dry brush, tooth.
+        tip: { sampleColor: 0, colorJitter: 0, sizeJitter: 0, angleJitter: 0, detail: true, texture: CUT_OUTS.has(b.shape) ? 'dots' : 'none' },
       });
       const url = await viewer.snapshot();
       previews.set(b.shape, url);

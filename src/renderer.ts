@@ -63,6 +63,7 @@ const SHAPES: Record<string, number> = {
   flat: 0, round: 1, comet: 2, splat: 3, watercolor: 4, pencil: 5,
   oil: 6, sweep: 7, dry: 8, dab: 9, splatter: 10, crosshatch: 11, scratch: 12,
   circle: 13, square: 13, cluster: 13, blob: 13,
+  none: 14,
 };
 /** The cut-out brushes share a style; which shape each brush slot cuts. */
 const CUTOUTS: Record<string, number> = { circle: 1, square: 2, cluster: 3, blob: 4 };
