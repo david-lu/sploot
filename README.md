@@ -166,16 +166,16 @@ viewer.effects;                   // the current stack
 - drops near-invisible splats,
 - splits off the far background shell,
 - finds faint sky-coloured "bleed" splats on silhouettes,
-- removes floaters: pieces of the scene's occupancy grid far smaller than the main one,
+- removes floaters, by one of several methods (`floaterMethod`): `components` (default; small pieces floating free of the main body), `local` (see-through splats far sparser than the splats around them: haze over the ground), `combined` (both), `support` (splat-transform's `--filter-floaters`), `statistical` and `radius` (the classic point-cloud outlier filters),
 - draws the background and bleed in a back layer, so foreground strokes always paint over the sky; seen from outside, the near side of the sky dome is cut away.
 
 ```ts
-await viewer.load(url, { cleanup: { bleed: 0.7, floaters: 'remove' } });  // or cleanup: false
+await viewer.load(url, { cleanup: { bleed: 0.7, floaters: 'remove', floaterMethod: 'combined' } });  // or cleanup: false
 await viewer.setCleanup(false);   // re-run or disable on the loaded scene
 viewer.cleanupStats;              // what it did
 ```
 
-See [docs/cleanup.md](docs/cleanup.md) for how it works and a survey of other cleanup methods.
+See [docs/cleanup.md](docs/cleanup.md) for how it works, how the floater methods compare on the sample scenes, and a survey of other cleanup methods. In the demo, **Cleanup & simplify → Find by** picks the floater method, with a strictness setting for the chosen one.
 
 ## Simplify (merge similar splats)
 

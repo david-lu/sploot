@@ -3,7 +3,9 @@ import {
   brushPresets,
   defaultBrush,
   defaultAnimation,
+  defaultCleanup,
   type BrushSettings,
+  type FloaterMethod,
   type Vec3,
 } from '../src';
 import { renderPreviews } from './brush-picker';
@@ -221,7 +223,16 @@ async function load(
 let cleanupOn = true;
 let bleed = 0.5;
 let floaters: 'keep' | 'background' | 'remove' = 'remove';
-const cleanupOpts = () => (cleanupOn ? { bleed, floaters } : false);
+// How floaters are found, and each method's own strictness.
+let floaterMethod: FloaterMethod = defaultCleanup.floaterMethod;
+const floaterKnobs = {
+  floaterSize: defaultCleanup.floaterSize,
+  floaterSupport: defaultCleanup.floaterSupport,
+  floaterStd: defaultCleanup.floaterStd,
+  floaterRadius: defaultCleanup.floaterRadius,
+  floaterLocal: defaultCleanup.floaterLocal,
+};
+const cleanupOpts = () => (cleanupOn ? { bleed, floaters, floaterMethod, ...floaterKnobs } : false);
 // Merge splats and Smooth colour are each on or off by a checkbox; their
 // amounts are kept while off (?simplify= and ?smooth= turn them on).
 let simplifyAmount = Number(params.get('simplify') ?? 0);
@@ -585,7 +596,48 @@ function build() {
   const bleedIn = scrubNumber({ value: bleed, min: 0, max: 1, step: 0.05, live: false, label: 'Sky bleed', format: (v) => v.toFixed(2), onChange: (v) => { bleed = v; recleanup(); } });
   const floatSel = el('select');
   for (const f of ['remove', 'background', 'keep']) floatSel.append(el('option', { value: f, textContent: f === 'background' ? 'push behind' : f }));
-  floatSel.onchange = () => { floaters = floatSel.value as typeof floaters; recleanup(); };
+  // Floater method, and a strictness row per method (only the chosen one's show).
+  const methods: [FloaterMethod, string, string][] = [
+    ['components', 'Free pieces', 'Pieces of the scene that float free of the main body (a coarse grid of where the scene is solid, split into connected pieces). Fast. Catches clumps, faint or solid, but not haze that touches the scene.'],
+    ['local', 'Local density', 'See-through splats far sparser than the splats around them, like the local outlier factor. Finds haze hanging over the ground, and leaves far, naturally sparse parts of the scene alone. Misses dense clumps.'],
+    ['combined', 'Free pieces + local density', 'Both: free-floating clumps and haze that touches the scene. Takes a second or two longer to load.'],
+    ['support', 'Solid support', 'Splats that add next to nothing to any solid part of the scene (splat-transform\'s filter-floaters): the opacity of every splat is summed into a fine voxel grid, and a splat that doesn\'t add to a solid voxel goes. Only catches very faint ones.'],
+    ['statistical', 'Statistical outliers', 'Splats much farther from their 20 nearest neighbours than the scene\'s average (statistical outlier removal, as in Open3D). One threshold for the whole scene, so it also takes far, sparse parts.'],
+    ['radius', 'Radius outliers', 'Splats with fewer than 8 others within a radius (radius outlier removal, as in Open3D). One radius for the whole scene, so it also takes far, sparse parts.'],
+  ];
+  const methodSel = el('select');
+  for (const [m, label] of methods) methodSel.append(el('option', { value: m, textContent: label }));
+  methodSel.value = floaterMethod;
+  type Knob = keyof typeof floaterKnobs;
+  const knobRows: [Knob, HTMLElement][] = [];
+  const knob = (key: Knob, label: string, min: number, max: number, step: number, format: (v: number) => string, title: string) => {
+    const scrub = scrubNumber({ value: floaterKnobs[key], min, max, step, reset: defaultCleanup[key], live: false, label, format, onChange: (v) => { floaterKnobs[key] = v; recleanup(); } });
+    const row = el('div', { className: 'row wide', title }, el('label', { textContent: label }), scrub.el);
+    knobRows.push([key, row]);
+    return row;
+  };
+  const knobs = [
+    knob('floaterSize', 'Smallest piece', 0.001, 0.2, 0.001, (v) => `${+(v * 100).toFixed(1)}%`, 'Pieces lighter than this share of the biggest piece are floaters. Higher removes more'),
+    knob('floaterLocal', 'Times sparser', 1.5, 10, 0.1, (v) => `${v.toFixed(1)}×`, 'How many times sparser than the splats around it a see-through splat must be to be a floater. Lower removes more'),
+    knob('floaterSupport', 'Solid at', 0.02, 0.95, 0.01, (v) => v.toFixed(2), 'Opacity a voxel needs to count as solid. Higher removes more'),
+    knob('floaterStd', 'Std devs', 0.5, 5, 0.1, (v) => v.toFixed(1), 'Standard deviations past the average neighbour distance that make a floater. Lower removes more'),
+    knob('floaterRadius', 'Radius', 1, 10, 0.1, (v) => `${v.toFixed(1)}× spacing`, 'The search radius, in multiples of the scene\'s typical spacing between splats. Lower removes more'),
+  ];
+  const methodRow = el('div', { className: 'row wide' }, el('label', { textContent: 'Find by' }), methodSel);
+  const methodHelp = withHelp(methodRow, '');
+  const methodNote = methodHelp[1];
+  const syncFloaters = () => {
+    const off = floaters === 'keep';
+    methodRow.hidden = off;
+    if (off) methodNote.hidden = true;
+    methodNote.textContent = methods.find(([m]) => m === floaterMethod)![2];
+    const shown: Knob[] = floaterMethod === 'combined' ? ['floaterSize', 'floaterLocal']
+      : [({ components: 'floaterSize', local: 'floaterLocal', support: 'floaterSupport', statistical: 'floaterStd', radius: 'floaterRadius' } as const)[floaterMethod]];
+    for (const [k, row] of knobRows) row.hidden = off || !shown.includes(k);
+  };
+  methodSel.onchange = () => { floaterMethod = methodSel.value as FloaterMethod; syncFloaters(); recleanup(); };
+  floatSel.onchange = () => { floaters = floatSel.value as typeof floaters; syncFloaters(); recleanup(); };
+  syncFloaters();
   // Merge splats and Smooth colour: a checkbox each, with its amount and
   // colour tolerance (greyed while off).
   const mergeBox = el('input', { type: 'checkbox', checked: mergeOn });
@@ -771,7 +823,9 @@ function build() {
     ...withHelp(el('div', { className: 'row wide' }, el('label', { textContent: 'Sky bleed' }), bleedIn.el),
       'Faint splats inside the scene that have the colour of the sky: training leaves them along edges seen against the sky, and as strokes they smear sky over the foreground. They are drawn behind it. Higher finds more of them; 0 is off.'),
     ...withHelp(el('div', { className: 'row wide' }, el('label', { textContent: 'Floaters' }), floatSel),
-      'Small clumps of splats floating free of the scene (training noise). Remove drops them, push behind draws them behind the foreground, keep leaves them as they are.'),
+      'Training noise hanging in the air: clumps floating free of the scene, and haze. Remove drops them, push behind draws them behind the foreground, keep leaves them as they are.'),
+    ...methodHelp,
+    ...knobs,
   );
 
   statsEl = el('dl', { className: 'stats' });

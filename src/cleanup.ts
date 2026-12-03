@@ -13,13 +13,46 @@ import type { SplatData } from './types';
  *   background far better than the solid splats around them. 3DGS leaves
  *   these along silhouettes (sky seen past a roof edge from a training
  *   camera); painted as strokes they smear sky over the foreground.
- * - **floater**: splats in small pieces of the scene that float free of the
- *   main body (connected components of an opacity occupancy grid), whether
- *   faint or opaque, single or in clumps.
+ * - **floater**: training noise hanging in the air, found by one of
+ *   several methods (`floaterMethod`): small pieces that float free of the
+ *   main body (the default), splats that add nothing to any solid part of
+ *   the scene, or splats far from their neighbours (two classic point-cloud
+ *   outlier filters).
  *
  * Background, bleed and floater splats can then be drawn in a back layer, so
  * the foreground always paints over them, or dropped.
  */
+/**
+ * How floaters are found:
+ * - `components`: small pieces of the scene that float free of the main body
+ *   (connected components of a coarse opacity grid; the idea behind
+ *   splat-transform's `--filter-cluster`). Catches clumps, faint or opaque,
+ *   but not haze that touches the scene.
+ * - `support`: splats that add next to nothing to any solid part of the
+ *   scene (splat-transform's `--filter-floaters`): the opacity of all splats
+ *   is summed into a fine voxel grid, voxels past `floaterSupport` are solid,
+ *   and a splat is kept if its centre is in a solid voxel or it adds at least
+ *   1/255 to one.
+ * - `statistical`: statistical outlier removal (as in PCL / Open3D): a
+ *   splat's mean distance to its 20 nearest neighbours, against the scene's
+ *   mean and spread of it; past mean + `floaterStd` standard deviations is a
+ *   floater.
+ * - `radius`: radius outlier removal (as in PCL / Open3D): a splat with
+ *   fewer than 8 others within `floaterRadius` times the scene's typical
+ *   spacing is a floater.
+ * - `local`: local density, in the spirit of the local outlier factor (LOF):
+ *   a splat's mean distance to its 10 nearest neighbours against the typical
+ *   one of the splats around it (a few metres, in a room- or street-sized
+ *   scene); a see-through splat (under half opacity) `floaterLocal` times
+ *   sparser is a floater. Unlike the two global
+ *   filters it leaves the far, naturally sparser parts of a scene alone, and
+ *   it finds haze hanging over the ground, which touches the scene.
+ * - `combined`: `components` and then `local`: free-floating clumps (which
+ *   look dense from inside, so `local` misses them) and haze that touches
+ *   the scene (which `components` misses).
+ */
+export type FloaterMethod = 'components' | 'support' | 'statistical' | 'radius' | 'local' | 'combined';
+
 export interface CleanupOptions {
   /** Drop splats fainter than this opacity, 0-1. */
   minOpacity: number;
@@ -36,6 +69,20 @@ export interface CleanupOptions {
    * fraction of the largest piece count as floaters.
    */
   floaterSize: number;
+  /** How floaters are found (see `FloaterMethod`). */
+  floaterMethod: FloaterMethod;
+  /** `support`: opacity, 0-1, a voxel needs to count as solid. Higher removes more. */
+  floaterSupport: number;
+  /** `statistical`: standard deviations past the mean neighbour distance that make a floater. Lower removes more. */
+  floaterStd: number;
+  /**
+   * `radius`: the search radius, in multiples of the scene's typical spacing
+   * (the median distance from a splat to its 8th nearest neighbour). Lower
+   * removes more.
+   */
+  floaterRadius: number;
+  /** `local`: how many times sparser than its surroundings a splat must be to be a floater. Lower removes more. */
+  floaterLocal: number;
 }
 
 export const defaultCleanup: CleanupOptions = {
@@ -45,6 +92,11 @@ export const defaultCleanup: CleanupOptions = {
   bleedMode: 'background',
   floaters: 'remove',
   floaterSize: 0.01,
+  floaterMethod: 'components',
+  floaterSupport: 0.1,
+  floaterStd: 2,
+  floaterRadius: 3,
+  floaterLocal: 4,
 };
 
 export interface CleanupStats {
@@ -75,6 +127,8 @@ export interface CleanupResult {
 function classify(
   positions: Float32Array,
   colors: Uint8Array,
+  scales: Float32Array,
+  rotations: Float32Array,
   count: number,
   /** The last this-many splats are the scene's environment: always background, and left out of finding the core. */
   env: number,
@@ -237,7 +291,9 @@ function classify(
     }
   }
 
-  // Floaters, via connected components of the occupancy grid (the idea behind
+  // Floaters, by one of several methods (see FloaterMethod).
+  //
+  // components: connected components of the occupancy grid (the idea behind
   // splat-transform's --filter-cluster): cells holding at least OCC opacity
   // are "occupied"; 26-connected occupied cells form pieces; pieces much
   // lighter than the largest one are floaters. A splat is kept if its cell,
@@ -246,7 +302,9 @@ function classify(
   const floatersOn = opts.floaters !== 'keep';
   const nc = cellList.length;
   const keptCell = new Uint8Array(nc);
-  if (floatersOn && nc) {
+  // (combined: components here, then local below.)
+  const method = opts.floaterMethod === 'combined' ? 'local' : opts.floaterMethod;
+  if (floatersOn && nc && (opts.floaterMethod === 'components' || opts.floaterMethod === 'combined')) {
     const OCC = 0.5;
     const comp = new Int32Array(nc).fill(-1);
     const compMass: number[] = [];
@@ -288,6 +346,312 @@ function classify(
     }
     for (let i = 0; i < count; i++) {
       if (labels[i] !== FG || cellOf[i] < 0 || keptCell[cellOf[i]]) continue;
+      labels[i] = opts.floaters === 'remove' ? 0 : BG;
+      nFloat++;
+      if (!labels[i]) removed++;
+    }
+  }
+  if (floatersOn && method !== 'components') {
+    // The candidates: foreground splats (background ones are behind anyway).
+    let nCand = 0;
+    for (let i = 0; i < count; i++) if (labels[i] === FG) nCand++;
+    const cand = new Int32Array(nCand);
+    for (let i = 0, j = 0; i < count; i++) if (labels[i] === FG) cand[j++] = i;
+    const floater = new Uint8Array(count);
+
+    // Sparse grids keyed by integer cell coordinates (offset to be positive,
+    // under 2^17 per axis) in an open-addressed hash.
+    const OFF = 65536, K2 = 131072, K3 = K2 * K2;
+    const pow2 = (n: number) => { let c = 16; while (c < n) c *= 2; return c; };
+    const slotOf = (keys: Float64Array, mask: number, ix: number, iy: number, iz: number, key: number) => {
+      let s = (Math.imul(ix, 73856093) ^ Math.imul(iy, 19349663) ^ Math.imul(iz, 83492791)) & mask;
+      while (keys[s] !== key && keys[s] !== -1) s = (s + 1) & mask;
+      return s;
+    };
+    const cellCoord = (v: number, c: number, size: number) => Math.floor((v - c) / size) + OFF;
+    const inReach = (ix: number, iy: number, iz: number) => ix > 2 && iy > 2 && iz > 2 && ix < K2 - 3 && iy < K2 - 3 && iz < K2 - 3;
+
+    if (method === 'support') {
+      // splat-transform's --filter-floaters, on the CPU: sum every splat's
+      // density (opacity x Gaussian falloff, at the point of each voxel
+      // nearest its centre) into a sparse voxel grid; voxels whose opacity
+      // (1 - e^-density) reaches floaterSupport are solid. A splat whose
+      // centre is in a solid voxel, or which adds at least 1/255 to one, stays.
+      // The voxel is three times the median splat's largest axis (their 5 cm,
+      // in a scene's own units).
+      const sz: number[] = [];
+      const stp = Math.max(1, Math.floor(nCand / 20000));
+      for (let j = 0; j < nCand; j += stp) {
+        const i = cand[j];
+        sz.push(Math.max(scales[i * 3], scales[i * 3 + 1], scales[i * 3 + 2]));
+      }
+      sz.sort((a, b) => a - b);
+      const v = Math.max(3 * (sz[sz.length >> 1] ?? 0), coreRadius / 20000, 1e-6);
+      const MAXH = 6; // voxels either side of the centre a splat reaches, at most
+      let cap = pow2(nCand * 8), mask = cap - 1, used = 0;
+      let keys = new Float64Array(cap).fill(-1), dens = new Float32Array(cap);
+      const grow = () => {
+        const ok = keys, od = dens;
+        cap *= 2; mask = cap - 1;
+        keys = new Float64Array(cap).fill(-1); dens = new Float32Array(cap);
+        for (let s = 0; s < ok.length; s++) {
+          const key = ok[s];
+          if (key === -1) continue;
+          const iz = Math.floor(key / K3), iy = Math.floor((key - iz * K3) / K2), ix = key - iz * K3 - iy * K2;
+          const t = slotOf(keys, mask, ix, iy, iz, key);
+          keys[t] = key; dens[t] = od[s];
+        }
+      };
+      // Per splat: rotation (local axes as rows), inverse scales, reach.
+      const rot = new Float64Array(9);
+      const setRot = (i: number) => {
+        const w = rotations[i * 4], x = rotations[i * 4 + 1], y = rotations[i * 4 + 2], z = rotations[i * 4 + 3];
+        // Columns of R are the splat's axes; store R transposed (rows = axes).
+        rot[0] = 1 - 2 * (y * y + z * z); rot[1] = 2 * (x * y + w * z); rot[2] = 2 * (x * z - w * y);
+        rot[3] = 2 * (x * y - w * z); rot[4] = 1 - 2 * (x * x + z * z); rot[5] = 2 * (y * z + w * x);
+        rot[6] = 2 * (x * z + w * y); rot[7] = 2 * (y * z - w * x); rot[8] = 1 - 2 * (x * x + y * y);
+      };
+      // Mahalanobis distance squared from splat i's centre to the point of voxel (ix,iy,iz) nearest it.
+      const md2 = (i: number, ix: number, iy: number, iz: number) => {
+        const px = positions[i * 3], py = positions[i * 3 + 1], pz = positions[i * 3 + 2];
+        const x0 = (ix - OFF) * v + center[0], y0 = (iy - OFF) * v + center[1], z0 = (iz - OFF) * v + center[2];
+        const dx = Math.min(Math.max(px, x0), x0 + v) - px;
+        const dy = Math.min(Math.max(py, y0), y0 + v) - py;
+        const dz = Math.min(Math.max(pz, z0), z0 + v) - pz;
+        const sx = Math.max(scales[i * 3], 1e-9), sy = Math.max(scales[i * 3 + 1], 1e-9), sz2 = Math.max(scales[i * 3 + 2], 1e-9);
+        const lx = (rot[0] * dx + rot[1] * dy + rot[2] * dz) / sx;
+        const ly = (rot[3] * dx + rot[4] * dy + rot[5] * dz) / sy;
+        const lz = (rot[6] * dx + rot[7] * dy + rot[8] * dz) / sz2;
+        return lx * lx + ly * ly + lz * lz;
+      };
+      // The splat's 3-sigma box, in voxels (clamped to MAXH either side).
+      const box = new Int32Array(6);
+      const setBox = (i: number) => {
+        const sx = scales[i * 3], sy = scales[i * 3 + 1], sz2 = scales[i * 3 + 2];
+        // World extent per axis: 3 * sqrt(sum over local axes of (R_ak * s_k)^2).
+        for (let a = 0; a < 3; a++) {
+          const e = 3 * Math.sqrt((rot[a] * sx) ** 2 + (rot[3 + a] * sy) ** 2 + (rot[6 + a] * sz2) ** 2);
+          const p = positions[i * 3 + a], c = center[a];
+          const ic = cellCoord(p, c, v);
+          box[a] = Math.max(cellCoord(p - e, c, v), ic - MAXH);
+          box[3 + a] = Math.min(cellCoord(p + e, c, v), ic + MAXH);
+        }
+      };
+      for (let j = 0; j < nCand; j++) {
+        const i = cand[j];
+        const a = alpha(i);
+        setRot(i); setBox(i);
+        if (!inReach(box[0], box[1], box[2]) || !inReach(box[3], box[4], box[5])) continue;
+        for (let iz = box[2]; iz <= box[5]; iz++) for (let iy = box[1]; iy <= box[4]; iy++) for (let ix = box[0]; ix <= box[3]; ix++) {
+          const m = md2(i, ix, iy, iz);
+          if (m > 9) continue;
+          const key = ix + iy * K2 + iz * K3;
+          let s = slotOf(keys, mask, ix, iy, iz, key);
+          if (keys[s] === -1) {
+            if (++used > cap * 0.6) { grow(); s = slotOf(keys, mask, ix, iy, iz, key); }
+            keys[s] = key;
+          }
+          dens[s] += a * Math.exp(-0.5 * m);
+        }
+      }
+      const solidD = -Math.log(1 - Math.min(opts.floaterSupport, 0.999));
+      const solidAt = (ix: number, iy: number, iz: number) => {
+        const key = ix + iy * K2 + iz * K3;
+        const s = slotOf(keys, mask, ix, iy, iz, key);
+        return keys[s] === key && dens[s] >= solidD;
+      };
+      for (let j = 0; j < nCand; j++) {
+        const i = cand[j];
+        setRot(i); setBox(i);
+        if (!inReach(box[0], box[1], box[2]) || !inReach(box[3], box[4], box[5])) continue;
+        const c0 = cellCoord(positions[i * 3], center[0], v), c1 = cellCoord(positions[i * 3 + 1], center[1], v), c2 = cellCoord(positions[i * 3 + 2], center[2], v);
+        if (solidAt(c0, c1, c2)) continue;
+        const a = alpha(i);
+        let kept = false;
+        for (let iz = box[2]; iz <= box[5] && !kept; iz++) for (let iy = box[1]; iy <= box[4] && !kept; iy++) for (let ix = box[0]; ix <= box[3]; ix++) {
+          if (!solidAt(ix, iy, iz)) continue;
+          if (a * Math.exp(-0.5 * md2(i, ix, iy, iz)) >= 1 / 255) { kept = true; break; }
+        }
+        if (!kept) floater[i] = 1;
+      }
+    } else {
+      // Neighbour search for the two point-cloud filters: a stack of sparse
+      // grids over the candidates, the cell doubling per level, so a query
+      // starts fine and climbs until its 3x3x3 cells hold enough splats.
+      const LEVELS = 12;
+      const c0 = coreRadius / 1024;
+      type Level = { size: number; mask: number; keys: Float64Array; ids: Int32Array; start: Int32Array; items: Int32Array };
+      const levels: (Level | null)[] = new Array(LEVELS).fill(null);
+      const level = (l: number): Level => {
+        const have = levels[l];
+        if (have) return have;
+        const size = c0 * 2 ** l;
+        // A level has no more cells than any finer one (or than splats).
+        let bound = nCand;
+        for (let f = l - 1; f >= 0; f--) { const F = levels[f]; if (F) { bound = F.start.length - 1; break; } }
+        const cap = pow2(Math.ceil(bound / 0.6) + 1), mask = cap - 1;
+        const keys = new Float64Array(cap).fill(-1), ids = new Int32Array(cap);
+        const cellOfC = new Int32Array(nCand);
+        const counts: number[] = [];
+        for (let j = 0; j < nCand; j++) {
+          const i = cand[j];
+          const ix = cellCoord(positions[i * 3], center[0], size), iy = cellCoord(positions[i * 3 + 1], center[1], size), iz = cellCoord(positions[i * 3 + 2], center[2], size);
+          if (!inReach(ix, iy, iz)) { cellOfC[j] = -1; continue; }
+          const key = ix + iy * K2 + iz * K3;
+          const s = slotOf(keys, mask, ix, iy, iz, key);
+          if (keys[s] === -1) { keys[s] = key; ids[s] = counts.length; counts.push(0); }
+          cellOfC[j] = ids[s];
+          counts[ids[s]]++;
+        }
+        const nCells = counts.length;
+        const start = new Int32Array(nCells + 1);
+        for (let c = 0; c < nCells; c++) start[c + 1] = start[c] + counts[c];
+        const fill = start.slice(0, nCells);
+        const items = new Int32Array(start[nCells]);
+        for (let j = 0; j < nCand; j++) if (cellOfC[j] >= 0) items[fill[cellOfC[j]]++] = cand[j];
+        return (levels[l] = { size, mask, keys, ids, start, items });
+      };
+      // The cells (ids) of the 3x3x3 block around splat i at a level; returns the splats in them.
+      const block = new Int32Array(27);
+      let blockN = 0;
+      const gather = (i: number, L: Level) => {
+        const ix = cellCoord(positions[i * 3], center[0], L.size), iy = cellCoord(positions[i * 3 + 1], center[1], L.size), iz = cellCoord(positions[i * 3 + 2], center[2], L.size);
+        blockN = 0;
+        let total = 0;
+        for (let dz = -1; dz <= 1; dz++) for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const x = ix + dx, y = iy + dy, z = iz + dz, key = x + y * K2 + z * K3;
+          const s = slotOf(L.keys, L.mask, x, y, z, key);
+          if (L.keys[s] !== key) continue;
+          const c = L.ids[s];
+          block[blockN++] = c;
+          total += L.start[c + 1] - L.start[c];
+        }
+        return total;
+      };
+      // Distances to splat i's k nearest neighbours (squared, ascending) into best; returns how many were found.
+      const best = new Float64Array(32);
+      const knn = (i: number, k: number) => {
+        for (let l = 0; l < LEVELS; l++) {
+          const L = level(l);
+          if (gather(i, L) - 1 < k && l < LEVELS - 1) continue;
+          const px = positions[i * 3], py = positions[i * 3 + 1], pz = positions[i * 3 + 2];
+          let n = 0;
+          for (let b = 0; b < blockN; b++) {
+            const c = block[b];
+            for (let t = L.start[c]; t < L.start[c + 1]; t++) {
+              const o = L.items[t];
+              if (o === i) continue;
+              const d = (positions[o * 3] - px) ** 2 + (positions[o * 3 + 1] - py) ** 2 + (positions[o * 3 + 2] - pz) ** 2;
+              if (n === k && d >= best[k - 1]) continue;
+              let q = n < k ? n++ : k - 1;
+              while (q > 0 && best[q - 1] > d) { best[q] = best[q - 1]; q--; }
+              best[q] = d;
+            }
+          }
+          return n;
+        }
+        return 0;
+      };
+      if (method === 'statistical') {
+        // Statistical outlier removal: mean distance to the K nearest neighbours,
+        // floater if past the scene's mean + floaterStd standard deviations.
+        const K = 20;
+        const md = new Float32Array(nCand);
+        let sum = 0, sum2 = 0, nOk = 0;
+        for (let j = 0; j < nCand; j++) {
+          const i = cand[j];
+          const ix = cellCoord(positions[i * 3], center[0], c0), iy = cellCoord(positions[i * 3 + 1], center[1], c0), iz = cellCoord(positions[i * 3 + 2], center[2], c0);
+          if (!inReach(ix, iy, iz)) { md[j] = -1; continue; }
+          const n = knn(i, K);
+          let m = 0;
+          for (let q = 0; q < n; q++) m += Math.sqrt(best[q]);
+          // Missing neighbours count as twice the farthest search's reach.
+          m = (m + (K - n) * 2 * c0 * 2 ** (LEVELS - 1)) / K;
+          md[j] = m; sum += m; sum2 += m * m; nOk++;
+        }
+        const mean = sum / Math.max(nOk, 1);
+        const sd = Math.sqrt(Math.max(sum2 / Math.max(nOk, 1) - mean * mean, 0));
+        const lim = mean + opts.floaterStd * sd;
+        for (let j = 0; j < nCand; j++) if (md[j] > lim) floater[cand[j]] = 1;
+      } else if (method === 'local') {
+        // Local density: each splat's mean distance to its K nearest
+        // neighbours, against the typical (geometric mean) one over the
+        // 3x3x3 regions around it, weighted by how many splats each holds,
+        // so a few sparse splats over dense ground count against the ground.
+        const K = 10;
+        const RL = 5; // regions are 32 finest cells across
+        const R = level(RL);
+        const nReg = R.start.length - 1;
+        const regSum = new Float64Array(nReg), regN = new Float64Array(nReg);
+        const lmd = new Float32Array(nCand);
+        const regOf = new Int32Array(nCand).fill(-1);
+        for (let j = 0; j < nCand; j++) {
+          const i = cand[j];
+          const ix = cellCoord(positions[i * 3], center[0], R.size), iy = cellCoord(positions[i * 3 + 1], center[1], R.size), iz = cellCoord(positions[i * 3 + 2], center[2], R.size);
+          if (!inReach(ix, iy, iz)) continue;
+          const key = ix + iy * K2 + iz * K3;
+          const s = slotOf(R.keys, R.mask, ix, iy, iz, key);
+          if (R.keys[s] !== key) continue;
+          const n = knn(i, K);
+          if (!n) continue;
+          let m = 0;
+          for (let q = 0; q < n; q++) m += Math.sqrt(best[q]);
+          const l = Math.log(m / n + 1e-12);
+          lmd[j] = l;
+          regOf[j] = R.ids[s];
+          regSum[R.ids[s]] += l; regN[R.ids[s]]++;
+        }
+        const lim = Math.log(Math.max(opts.floaterLocal, 1));
+        for (let j = 0; j < nCand; j++) {
+          if (regOf[j] < 0) continue;
+          const i = cand[j];
+          gather(i, R);
+          let sum = 0, n = 0;
+          for (let b = 0; b < blockN; b++) { sum += regSum[block[b]]; n += regN[block[b]]; }
+          // Only see-through splats: haze is faint, while an opaque splat
+          // with sparse neighbours is a big flat piece of a real surface
+          // (sand, a wall), and opaque clumps afloat are components' to find.
+          if (n && alpha(i) < SOLID && lmd[j] - sum / n > lim) floater[i] = 1;
+        }
+      } else {
+        // Radius outlier removal: fewer than MIN others within floaterRadius
+        // times the typical spacing (median distance to the MIN-th neighbour).
+        const MIN = 8;
+        const d8: number[] = [];
+        const stp = Math.max(1, Math.floor(nCand / 20000));
+        for (let j = 0; j < nCand; j += stp) {
+          const i = cand[j];
+          const ix = cellCoord(positions[i * 3], center[0], c0), iy = cellCoord(positions[i * 3 + 1], center[1], c0), iz = cellCoord(positions[i * 3 + 2], center[2], c0);
+          if (!inReach(ix, iy, iz)) continue;
+          if (knn(i, MIN) === MIN) d8.push(Math.sqrt(best[MIN - 1]));
+        }
+        d8.sort((a, b) => a - b);
+        const r = opts.floaterRadius * (d8[d8.length >> 1] ?? c0);
+        const r2 = r * r;
+        let l = 0;
+        while (l < LEVELS - 1 && c0 * 2 ** l < r) l++;
+        const L = level(l);
+        for (let j = 0; j < nCand; j++) {
+          const i = cand[j];
+          const ix = cellCoord(positions[i * 3], center[0], L.size), iy = cellCoord(positions[i * 3 + 1], center[1], L.size), iz = cellCoord(positions[i * 3 + 2], center[2], L.size);
+          if (!inReach(ix, iy, iz)) continue;
+          if (gather(i, L) - 1 < MIN) { floater[i] = 1; continue; }
+          const px = positions[i * 3], py = positions[i * 3 + 1], pz = positions[i * 3 + 2];
+          let n = 0;
+          for (let b = 0; b < blockN && n < MIN; b++) {
+            const c = block[b];
+            for (let t = L.start[c]; t < L.start[c + 1]; t++) {
+              const o = L.items[t];
+              if (o === i) continue;
+              if ((positions[o * 3] - px) ** 2 + (positions[o * 3 + 1] - py) ** 2 + (positions[o * 3 + 2] - pz) ** 2 <= r2 && ++n >= MIN) break;
+            }
+          }
+          if (n < MIN) floater[i] = 1;
+        }
+      }
+    }
+    for (let i = 0; i < count; i++) {
+      if (!floater[i] || labels[i] !== FG) continue;
       labels[i] = opts.floaters === 'remove' ? 0 : BG;
       nFloat++;
       if (!labels[i]) removed++;
@@ -372,12 +736,12 @@ export async function cleanupSplats(data: SplatData, options: Partial<CleanupOpt
   const opts = { ...defaultCleanup, ...options };
   let res: { labels: Uint8Array; stats: CleanupStats };
   if (typeof Worker === 'undefined') {
-    res = classify(data.positions, data.colors, data.count, data.environment ?? 0, opts);
+    res = classify(data.positions, data.colors, data.scales, data.rotations, data.count, data.environment ?? 0, opts);
   } else {
     const src = `const classify = ${classify.toString()};
       self.onmessage = (e) => {
-        const { positions, colors, count, env, opts } = e.data;
-        const r = classify(positions, colors, count, env, opts);
+        const { positions, colors, scales, rotations, count, env, opts } = e.data;
+        const r = classify(positions, colors, scales, rotations, count, env, opts);
         self.postMessage(r, [r.labels.buffer]);
       };`;
     const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
@@ -386,7 +750,7 @@ export async function cleanupSplats(data: SplatData, options: Partial<CleanupOpt
       res = await new Promise((resolve, reject) => {
         worker.onmessage = (e) => resolve(e.data);
         worker.onerror = (e) => reject(new Error(`sploot: cleanup failed: ${e.message}`));
-        worker.postMessage({ positions: data.positions, colors: data.colors, count: data.count, env: data.environment ?? 0, opts });
+        worker.postMessage({ positions: data.positions, colors: data.colors, scales: data.scales, rotations: data.rotations, count: data.count, env: data.environment ?? 0, opts });
       });
     } finally {
       worker.terminate();
