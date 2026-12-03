@@ -118,7 +118,7 @@ Some streamed SuperSplat scenes (here Calico Tanks) ship their sky and far surro
 | `maxLength` | Clamp on stroke length, CSS px |
 | `effects` | Colour effects that come with the brush, a preset's look (see Effects below). `setBrush` applies them to the viewer rather than keeping them in the brush; switching to a preset without any clears them. The demo saves your presets with the effects on at the time |
 
-Presets (`brushPresets`): `mixed` (default: oil strokes; the faintest splats hidden, pencil for very long ones, watercolour with noise grain for faint ones, dry brush with charcoal grain for the longest, blots for the roundest), `impressionist` (charcoal-grained splatter strokes, one brush throughout, with saturation up 0.3 and lightness up 0.12), `splatter`, `watercolor`, `pencil` (lines for long splats, crosshatching for round ones, scratches between), `dryBrush` (dry brush with charcoal grain), `graphic` (thin upright squares; dotted blobs for the faintest splats, finely lined squares for the roundest), `hatching`.
+Presets (`brushPresets`): `mixed` (default: oil strokes; the faintest splats hidden, pencil for very long ones, watercolour with noise grain for faint ones, dry brush with charcoal grain for the longest, blots for the roundest; saturation up 0.15), `impressionist` (charcoal-grained splatter strokes, one brush throughout, with saturation up 0.3 and lightness up 0.12), `splatter`, `watercolor`, `pencil` (lines for long splats, crosshatching for round ones, scratches between), `dryBrush` (dry brush with charcoal grain), `graphic` (thin upright squares; dotted blobs for the faintest splats, finely lined squares for the roundest), `hatching`.
 
 ### Lower-level pieces
 

@@ -348,9 +348,9 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
   /**
    * Scanned oil strokes; the faintest splats hidden, pencil for very long
    * ones, noisy watercolour for faint ones, charcoal dry brush for the
-   * longest, blots for the roundest. (The defaults.)
+   * longest, blots for the roundest. (The defaults, with saturation up 0.15.)
    */
-  mixed: {},
+  mixed: { effects: [effect('hueSaturation', { ranges: { master: { hue: 0, saturation: 0.15, lightness: 0 } } })] },
   /**
    * Impressionist: splatter strokes, one brush throughout, with charcoal
    * grain, bristles and relief, strong opacity and half the colour from the
