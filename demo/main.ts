@@ -542,16 +542,32 @@ function build() {
   const fillSlider = (key: FillKey, label: string, min: number, max: number, step: number, title: string) => {
     const scrub = scrubNumber({
       value: viewer.brush[key] ?? 0, min, max, step, reset: defaultBrush[key] ?? 0, label, format: fmt,
-      onChange: (v) => { viewer.setBrush({ [key]: v }); fillState(); },
+      onChange: (v) => {
+        if (key === 'fillGaps' && !fillOn.checked) { fillPx = v; return; }  // kept for when it's on
+        viewer.setBrush({ [key]: v });
+        fillState();
+      },
     });
     inputs.set(key, scrub);
     const row = el('div', { className: 'row', title }, el('label', { textContent: label }), scrub.el);
-    if (key !== 'fillGaps') fillRows.push(row);
+    fillRows.push(row);
     return row;
   };
-  const fillState = () => fillRows.forEach((r) => r.classList.toggle('inactive', !(viewer.brush.fillGaps ?? 0)));
+  // On or off by a checkbox: off is a gap size of 0, and the size you had
+  // comes back when it's turned on again.
+  const fillOn = el('input', { type: 'checkbox' });
+  let fillPx = viewer.brush.fillGaps || defaultBrush.fillGaps || 24;
+  const fillState = () => {
+    const px = viewer.brush.fillGaps ?? 0;
+    if (px > 0) fillPx = px;
+    else inputs.get('fillGaps')?.set(fillPx);  // the size it will have, greyed
+    fillOn.checked = px > 0;
+    fillRows.forEach((r) => r.classList.toggle('inactive', !(px > 0)));
+  };
+  fillOn.onchange = () => { viewer.setBrush({ fillGaps: fillOn.checked ? fillPx : 0 }); fillState(); };
   const fillGroup = el('div', { className: 'fill-group' },
-    fillSlider('fillGaps', 'Fill gaps px', 0, 160, 1, 'Fill bare paper between strokes, in gaps up to this many px across, with the average of the colours around it. Larger empty areas stay paper. Sploot mode only.'),
+    el('label', { className: 'check', title: 'Fill bare paper between strokes with the colours around it. Sploot mode only.' }, fillOn, 'Fill gaps'),
+    fillSlider('fillGaps', 'Max gap px', 1, 160, 1, 'Gaps up to this many px across are filled with the average of the colours around them; larger empty areas stay paper'),
     fillSlider('fillOpacity', 'Opacity', 0, 1, 0.01, 'How much the fill covers: below 1 the paper shows through, like a thin wash'),
     fillSlider('fillSpread', 'Colour spread', 0.25, 3, 0.05, 'How far around a gap its colours are averaged, × the gap size: less keeps more local colour, more blends smoother'),
     fillSlider('fillSoftness', 'Soft edge', 0, 1, 0.01, 'Feather where the fill meets bare paper'),
@@ -573,14 +589,24 @@ function build() {
     animRows.forEach((r) => r.classList.toggle('inactive', !animOn.checked));
   };
   animOn.onchange = animate;
-  const fps = scrubNumber({ value: anim.fps, min: 1, max: 24, step: 1, reset: defaultAnimation.fps, label: 'Speed', format: (v) => `${v} fps`, onChange: (v) => { anim.fps = v; animate(); } });
-  const amount = scrubNumber({ value: anim.amount, min: 0, max: 1, step: 0.01, reset: defaultAnimation.amount, label: 'Amount', ...percent, onChange: (v) => { anim.amount = v; animate(); } });
-  animRows.push(
-    el('div', { className: 'row', title: 'New strokes per second: low is a slow, hand-drawn boil, high a fast shimmer' }, el('label', { textContent: 'Speed' }), fps.el),
-    el('div', { className: 'row', title: 'How far each stroke turns, moves and changes size from one frame to the next' }, el('label', { textContent: 'Amount' }), amount.el),
-  );
+  type AnimKey = 'fps' | 'turn' | 'move' | 'size' | 'curve';
+  const animRow = (key: AnimKey, label: string, min: number, max: number, step: number, format: (v: number) => string, title: string, scale = 1) => {
+    const scrub = scrubNumber({
+      value: anim[key] * scale, min, max, step, reset: defaultAnimation[key] * scale, label, format,
+      parse: (t) => { const v = parseFloat(t.replace(/^[\s±+]+/, '')); return Number.isFinite(v) ? v : undefined; },
+      onChange: (v) => { anim[key] = v / scale; animate(); },
+    });
+    const row = el('div', { className: 'row', title }, el('label', { textContent: label }), scrub.el);
+    animRows.push(row);
+    return row;
+  };
+  animRow('fps', 'Speed', 1, 24, 1, (v) => `${v} fps`, 'Steps per second: each step, every stroke gets new random changes. Low is a slow, hand-drawn boil, high a fast shimmer');
+  animRow('turn', 'Turn', 0, 30, 0.5, (v) => `±${v}°`, 'Each step a stroke is turned by a random angle up to this, either way');
+  animRow('move', 'Move', 0, 100, 1, (v) => `±${v}% width`, 'Each step a stroke is moved by up to this share of its own width, along it and across it', 100);
+  animRow('size', 'Size', 0, 50, 1, (v) => `±${v}%`, 'Each step a stroke is drawn up to this much bigger or smaller', 100);
+  animRow('curve', 'Curve', 0, 100, 1, (v) => `±${v}% width`, 'Each step a stroke bends more or less, by up to this share of its width at its middle (brushes that bend only)', 100);
   animSection.append(
-    el('label', { className: 'check', title: 'Redraw every stroke slightly differently a few times a second, like the frames of a hand-drawn animation' }, animOn, 'Animate strokes'),
+    el('label', { className: 'check', title: 'Redraw every stroke slightly differently a few times a second, like the frames of a hand-drawn animation. Every change is random, new each step, and from the stroke\'s own place, so strokes shake in place and never drift.' }, animOn, 'Animate strokes'),
     ...animRows,
   );
   animate();

@@ -15,15 +15,23 @@ const SPLAT_BRUSH: Partial<BrushSettings> = { shape: 'splat', rules: [], tip: { 
 
 /**
  * Strokes redrawn a little differently several times a second, like
- * hand-drawn animation frames ("boiling" lines).
+ * hand-drawn animation frames ("boiling" lines). On each step every stroke
+ * gets new random changes, each anywhere between minus and plus its setting,
+ * always from the stroke's own pose (strokes shake in place, never drift).
  */
 export interface AnimationOptions {
-  /** New strokes per second (default 8). */
+  /** Steps per second (default 8). */
   fps: number;
-  /** How far each stroke turns, moves and changes size, 0-1 (default 0.35). */
-  amount: number;
+  /** Turn, up to ± this many degrees (default 3). */
+  turn: number;
+  /** Move, up to ± this × the stroke's width, along and across it (default 0.08). */
+  move: number;
+  /** Size, up to ± this × itself (default 0.05: 95-105%). */
+  size: number;
+  /** Curve (for brushes that bend), up to ± this × the stroke's width of bow at its middle (default 0.08). */
+  curve: number;
 }
-export const defaultAnimation: AnimationOptions = { fps: 8, amount: 0.35 };
+export const defaultAnimation: AnimationOptions = { fps: 8, turn: 3, move: 0.08, size: 0.05, curve: 0.08 };
 
 export interface ViewerOptions {
   /** Canvas to draw into. If omitted, one is created inside `container`. */
@@ -369,9 +377,10 @@ export class SplootViewer {
   }
 
   /**
-   * Animate the strokes: each one is redrawn slightly turned, moved and
-   * resized `fps` times a second, by up to `amount`. Unset keys keep their
-   * value (or the default); null stops it.
+   * Animate the strokes: `fps` times a second each one is redrawn turned,
+   * moved, resized and curved by a random amount up to the settings (see
+   * `AnimationOptions`). Unset keys keep their value (or the default); null
+   * stops it.
    */
   setAnimation(a: Partial<AnimationOptions> | null) {
     this.animation = a ? { ...defaultAnimation, ...this.animation, ...a } : null;
@@ -497,7 +506,8 @@ export class SplootViewer {
       else if (this.cameraStill()) fade = Math.exp(-Math.min(now - this.lastFrame, 33) / 70);
     }
     // Animating: a new picture at each step.
-    const anim = this.animation && this.mode === 'sploot' && this.animation.amount > 0 ? this.animation : null;
+    const a = this.animation;
+    const anim = a && this.mode === 'sploot' && (a.turn > 0 || a.move > 0 || a.size > 0 || a.curve > 0) ? a : null;
     if (anim) {
       const step = Math.floor((now * Math.min(Math.max(anim.fps, 0.1), 60)) / 1000);
       if (step !== this.boilStep) {
@@ -536,7 +546,7 @@ export class SplootViewer {
         exposure: 2 ** this.skyOptions.exposure,
         turn: this.skyOptions.rotation / 360,
       } : null,
-      boil: anim ? { step: this.boilStep, amount: anim.amount } : null,
+      boil: anim ? { step: this.boilStep, turn: anim.turn, move: anim.move, size: anim.size, curve: anim.curve } : null,
     });
   }
 

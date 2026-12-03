@@ -151,8 +151,11 @@ export interface FrameParams {
   fade?: number;
   /** Draw the sky (see `setSky`) in place of the paper colour, if one is set. */
   sky?: { ray: Float32Array; exposure: number; turn: number } | null;
-  /** Animation: each stroke wobbles by `amount` (0-1), differently on each `step`. */
-  boil?: { step: number; amount: number } | null;
+  /**
+   * Animation: on each `step`, every stroke changes by a random amount up to
+   * these (see `AnimationOptions`), differently on each step.
+   */
+  boil?: { step: number; turn: number; move: number; size: number; curve: number } | null;
 }
 
 export class StrokeRenderer {
@@ -873,7 +876,10 @@ export class StrokeRenderer {
     gl.uniform4fv(u.uPaint, tips.paint);
     gl.uniform1f(u.uThin, Math.min(Math.max(b.thinning ?? 0, 0), 1));
     gl.uniform1f(u.uJitterByColour, this.jitterByColour ? 1 : 0);
-    gl.uniform1f(u.uBoil, f.boil ? Math.min(Math.max(f.boil.amount, 0), 1) : 0);
+    const bo = f.boil;
+    const pos = (v: number, max: number) => Math.min(Math.max(v || 0, 0), max);
+    if (bo) gl.uniform4f(u.uBoil, (pos(bo.turn, 90) * Math.PI) / 180, pos(bo.move, 2), pos(bo.size, 0.95), pos(bo.curve, 2));
+    else gl.uniform4f(u.uBoil, 0, 0, 0, 0);
     gl.uniform1ui(u.uBoilStep, f.boil ? f.boil.step >>> 0 : 0);
 
     gl.bindVertexArray(this.paperVao);
