@@ -112,7 +112,7 @@ Some streamed SuperSplat scenes (here Calico Tanks) ship their sky and far surro
 | `minAspect` | Strokes are at least this many times longer than wide (procedural brushes only) |
 | `maxLength` | Clamp on stroke length, CSS px |
 
-Presets (`brushPresets`): `mixed` (default: oil + dab + dry, watercolour for faint splats), `oil`, `splatter`, `classic` (procedural oil + watercolour + pencil), `watercolor`, `pencil` (lines for long splats, crosshatching for round ones, scratches between), `sketchbook`, `impressionist` (small pointillist dabs), `ink`, `dryBrush` (dry brush with charcoal grain), `graphic` (thin upright squares; dotted blobs for the faintest splats, finely lined squares for the roundest), `graphicHatch` (squares with a line halftone), `marker`, `hatching`.
+Presets (`brushPresets`): `mixed` (default: oil + dab + dry, watercolour for faint splats), `oil`, `splatter`, `classic` (procedural oil + watercolour + pencil), `watercolor`, `pencil` (lines for long splats, crosshatching for round ones, scratches between), `sketchbook`, `impressionist` (short, thick oil strokes of broken colour), `ink`, `dryBrush` (dry brush with charcoal grain), `graphic` (thin upright squares; dotted blobs for the faintest splats, finely lined squares for the roundest), `marker`, `hatching`.
 
 ### Lower-level pieces
 

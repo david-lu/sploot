@@ -361,14 +361,18 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
       { brush: 'pencil', when: [{ on: 'rank', op: '>', value: 0.5 }], tip: { tint: '#3a3d45', tintAmount: 0.75 } },
     ],
   }),
-  /** Small, pointillist dabs in every direction, with lots of colour jitter; more of the tiny splats kept. */
-  impressionist: allTips({ width: 0.45, length: 0.5, sizeJitter: 0.4, angleJitter: 90, bend: 0.2, colorJitter: 0.85 }, {
+  /**
+   * Short, thick oil strokes of broken colour: each takes more of its splat's
+   * own colour, jittered hard, with bristles and relief; blots for the
+   * roundest splats. More of the tiny splats kept.
+   */
+  impressionist: allTips({
+    width: 0.55, length: 0.55, sizeJitter: 0.25, angleJitter: 30, bend: 0.35, colorJitter: 0.9, sampleColor: 0.4,
+    opacityGamma: 0.6, detail: true, bristles: 0.45, impasto: 0.7,
+  }, {
     thinning: 0.25,
-    shape: 'dab',
-    rules: [
-      { brush: 'watercolor', when: [{ on: 'opacity', op: '<', value: 0.2 }] },
-      { brush: 'oil', when: [{ on: 'rank', op: '>', value: 0.6 }] },
-    ],
+    shape: 'oil',
+    rules: [{ brush: 'dab', when: [{ on: 'rank', op: '<', value: 0.3 }] }],
   }),
   ink: {
     ...single,
@@ -381,7 +385,6 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
   },
   /** Streaky dry brush, with charcoal grain cut out of the strokes. */
   dryBrush: { ...single, shape: 'dry', tip: { width: 1.3, texture: 'charcoal', textureMode: 'subtract', textureDepth: 0.35 } },
-  /** Flat cut-out shapes, solid; faint splats as halftone. */
   /**
    * Cut-outs: thin squares, all upright on screen and solid; dotted blobs
    * for the faintest splats; squares with fine lines for the roundest.
@@ -396,8 +399,6 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
         tip: { sizeJitter: 0.2, angleJitter: 4, colorJitter: 0.1, opacityGamma: 1, texture: 'lines', textureMode: 'and', textureScale: 0.06 } },
     ],
   },
-  /** Graphic as square cut-outs, laid straight along their splats, with line halftone: like cut screentone. */
-  graphicHatch: { ...single, shape: 'square', tip: { sizeJitter: 0.2, angleJitter: 0, colorJitter: 0.1, opacityGamma: 1, texture: 'lines' } },
   marker: {
     ...single,
     shape: 'flat',
