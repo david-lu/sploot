@@ -41,8 +41,9 @@ import type { SplatData } from './types';
  *   fewer than 8 others within `floaterRadius` times the scene's typical
  *   spacing is a floater.
  * - `local`: local density, in the spirit of the local outlier factor (LOF):
- *   a splat's density (from its mean distance to its 10 nearest neighbours)
- *   against the typical density of the splats around it (a few metres, in a
+ *   a splat's density (opacity times volume of it and its 10 nearest
+ *   neighbours, over the space they span, so big splats count for more than
+ *   small ones) against the typical density of the splats around it (a few metres, in a
  *   room- or street-sized scene). A see-through splat (under half opacity)
  *   whose density is below `floaterDensity` of its surroundings' is a
  *   floater. Unlike the two global filters it leaves the far, naturally
@@ -100,7 +101,7 @@ export const defaultCleanup: CleanupOptions = {
   floaterSupport: 0.1,
   floaterStd: 2,
   floaterRadius: 3,
-  floaterDensity: 0.015,
+  floaterDensity: 0.05,
 };
 
 export interface CleanupStats {
@@ -142,6 +143,16 @@ function classify(
   const BG = 1, FG = 2;
   const labels = new Uint8Array(count).fill(FG);
   const alpha = (i: number) => colors[i * 4 + 3] / 255;
+  // A splat's size: the radius of the disc it spans, √(largest × middle
+  // scale). (Not its volume: a flat splat on a surface covers as much as a
+  // round one, but has next to no volume.) Its volume, up to a constant, is
+  // this cubed.
+  const size = (i: number) => {
+    const a = scales[i * 3], b = scales[i * 3 + 1], c = scales[i * 3 + 2];
+    const hi = Math.max(a, b, c), lo = Math.min(a, b, c);
+    return Math.max(Math.sqrt(hi * (a + b + c - hi - lo)), 1e-12);
+  };
+  const volume = (i: number) => size(i) ** 3;
   let removed = 0, nBg = 0, nBleed = 0, nFloat = 0;
 
   for (let i = 0; i < count; i++) {
@@ -275,9 +286,7 @@ function classify(
   const reach = (G >> 1) * cell * 0.95;
   const inGrid = (i: number) => Math.abs(positions[i * 3] - center[0]) < reach &&
     Math.abs(positions[i * 3 + 1] - center[1]) < reach && Math.abs(positions[i * 3 + 2] - center[2]) < reach;
-  for (let i = 0; i < count; i++) {
-    if (labels[i] !== FG || !inGrid(i)) continue;
-    const key = keyOf(positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]);
+  const cellAt = (key: number) => {
     let c = cells.get(key);
     if (!c) {
       cells.set(key, (c = new Float64Array(7)));
@@ -285,6 +294,47 @@ function classify(
       cellList.push(c);
       cellKeys.push(key);
     }
+    return c;
+  };
+  // A splat's opacity counts in every cell its Gaussian covers (out to COVER
+  // standard deviations, where it's at least 60% of its peak; at most MAXC
+  // cells either side of its centre), not only the one holding its centre: a
+  // wall of a few big splats is as solid as one of many small ones. (Only
+  // the free-pieces search uses it.) Covered cells' opacity is summed in a
+  // hash table of its own first (keys fit 32 bits, unlike a Map's fast ones);
+  // only cells that end up occupied (OCC) become cells.
+  const COVER = 1, MAXC = 8, OCC = 0.5;
+  let covCap = 1 << 16, covUsed = 0;
+  let covKeys = new Int32Array(covCap).fill(-1), covMass = new Float32Array(covCap);
+  const covSlot = (keys: Int32Array, k: number) => {
+    const m = keys.length - 1;
+    let s = Math.imul(k, 0x9e3779b1) >>> 7 & m;
+    while (keys[s] !== k && keys[s] !== -1) s = (s + 1) & m;
+    return s;
+  };
+  const addCover = (k: number, a: number) => {
+    let s = covSlot(covKeys, k);
+    if (covKeys[s] === -1) {
+      if (++covUsed > covCap >> 1) {
+        const ok = covKeys, om = covMass;
+        covCap <<= 1;
+        covKeys = new Int32Array(covCap).fill(-1); covMass = new Float32Array(covCap);
+        for (let t = 0; t < ok.length; t++) if (ok[t] !== -1) { const u = covSlot(covKeys, ok[t]); covKeys[u] = ok[t]; covMass[u] = om[t]; }
+        s = covSlot(covKeys, k);
+      }
+      covKeys[s] = k;
+    }
+    covMass[s] += a;
+  };
+  const cover = opts.floaters !== 'keep' && (opts.floaterMethod === 'components' || opts.floaterMethod === 'combined');
+  const half = G >> 1;
+  const R = new Float64Array(9);
+  const cLo = [0, 0, 0], cHi = [0, 0, 0];
+  for (let i = 0; i < count; i++) {
+    if (labels[i] !== FG || !inGrid(i)) continue;
+    const px = positions[i * 3], py = positions[i * 3 + 1], pz = positions[i * 3 + 2];
+    const key = keyOf(px, py, pz);
+    const c = cellAt(key);
     cellOf[i] = c[6];
     c[0]++;
     const a = alpha(i);
@@ -293,13 +343,56 @@ function classify(
       c[1] += a;
       c[2] += a * colors[i * 4]; c[3] += a * colors[i * 4 + 1]; c[4] += a * colors[i * 4 + 2];
     }
+    // The cells its COVER-sigma ellipsoid reaches, besides its own.
+    if (!cover) continue;
+    const sx = Math.max(scales[i * 3], 1e-12), sy = Math.max(scales[i * 3 + 1], 1e-12), sz = Math.max(scales[i * 3 + 2], 1e-12);
+    if (COVER * Math.max(sx, sy, sz) < cell * 0.5) continue;  // within its own cell, or nearly
+    const w = rotations[i * 4], x = rotations[i * 4 + 1], y = rotations[i * 4 + 2], z = rotations[i * 4 + 3];
+    // Rows are the splat's axes.
+    R[0] = 1 - 2 * (y * y + z * z); R[1] = 2 * (x * y + w * z); R[2] = 2 * (x * z - w * y);
+    R[3] = 2 * (x * y - w * z); R[4] = 1 - 2 * (x * x + z * z); R[5] = 2 * (y * z + w * x);
+    R[6] = 2 * (x * z + w * y); R[7] = 2 * (y * z - w * x); R[8] = 1 - 2 * (x * x + y * y);
+    const p = [px, py, pz];
+    let one = true;
+    for (let k = 0; k < 3; k++) {
+      const e = COVER * Math.sqrt((R[k] * sx) ** 2 + (R[3 + k] * sy) ** 2 + (R[6 + k] * sz) ** 2);
+      const ic = Math.floor((p[k] - center[k]) / cell);
+      cLo[k] = Math.max(Math.floor((p[k] - e - center[k]) / cell), ic - MAXC, -half + 1);
+      cHi[k] = Math.min(Math.floor((p[k] + e - center[k]) / cell), ic + MAXC, half - 2);
+      if (cLo[k] !== cHi[k]) one = false;
+    }
+    if (one) continue;
+    for (let gx = cLo[0]; gx <= cHi[0]; gx++) for (let gy = cLo[1]; gy <= cHi[1]; gy++) for (let gz = cLo[2]; gz <= cHi[2]; gz++) {
+      const k = ((gx + half) * G + (gy + half)) * G + (gz + half);
+      if (k === key) continue;
+      // The cell's point nearest the centre, in the splat's own units.
+      const x0 = center[0] + gx * cell, y0 = center[1] + gy * cell, z0 = center[2] + gz * cell;
+      const dx = Math.min(Math.max(px, x0), x0 + cell) - px;
+      const dy = Math.min(Math.max(py, y0), y0 + cell) - py;
+      const dz = Math.min(Math.max(pz, z0), z0 + cell) - pz;
+      const lx = (R[0] * dx + R[1] * dy + R[2] * dz) / sx;
+      const ly = (R[3] * dx + R[4] * dy + R[5] * dz) / sy;
+      const lz = (R[6] * dx + R[7] * dy + R[8] * dz) / sz;
+      if (lx * lx + ly * ly + lz * lz > COVER * COVER) continue;
+      addCover(k, a);
+    }
+  }
+  // Occupied cells that hold no splat's centre, for the free-pieces search only.
+  const coverKeys: number[] = [], coverMass: number[] = [];
+  for (let t = 0; t < covCap; t++) {
+    const k = covKeys[t];
+    if (k === -1) continue;
+    const m = covMass[t], c = cells.get(k);
+    if (c) c[5] += m;
+    else if (m >= OCC) { coverKeys.push(k); coverMass.push(m); }
   }
 
   // Floaters, by one of several methods (see FloaterMethod).
   //
   // components: connected components of the occupancy grid (the idea behind
   // splat-transform's --filter-cluster): cells holding at least OCC opacity
-  // are "occupied"; 26-connected occupied cells form pieces; pieces much
+  // (from every splat that covers them, so big splats count for the space
+  // they fill) are "occupied"; 26-connected occupied cells form pieces; pieces much
   // lighter than the largest one are floaters. A splat is kept if its cell,
   // or a neighbouring cell, belongs to a kept piece. This catches clumps of
   // floaters (which support each other) and opaque floaters too.
@@ -309,29 +402,44 @@ function classify(
   // (combined: components here, then local below.)
   const method = opts.floaterMethod === 'combined' ? 'local' : opts.floaterMethod;
   if (floatersOn && nc && (opts.floaterMethod === 'components' || opts.floaterMethod === 'combined')) {
-    const OCC = 0.5;
-    const comp = new Int32Array(nc).fill(-1);
+    // The cells with splats' centres (0 to nc-1), then the occupied ones with none.
+    const na = nc + coverKeys.length;
+    const keyAt = new Int32Array(na), mass5 = new Float64Array(na);
+    for (let c = 0; c < nc; c++) { keyAt[c] = cellKeys[c]; mass5[c] = cellList[c][5]; }
+    for (let c = 0; c < coverKeys.length; c++) { keyAt[nc + c] = coverKeys[c]; mass5[nc + c] = coverMass[c]; }
+    const comp = new Int32Array(na).fill(-1);
     const compMass: number[] = [];
-    const queue = new Int32Array(nc);
+    // Each cell's id by key, in a hash table (far faster than the Map here, with
+    // many cells and 26 lookups each).
+    let idCap = 16;
+    while (idCap < na * 2) idCap *= 2;
+    const idMask = idCap - 1;
+    const idKeys = new Int32Array(idCap).fill(-1), idVals = new Int32Array(idCap);
+    const idSlot = (k: number) => {
+      let s = Math.imul(k, 0x9e3779b1) >>> 7 & idMask;
+      while (idKeys[s] !== k && idKeys[s] !== -1) s = (s + 1) & idMask;
+      return s;
+    };
+    for (let c = 0; c < na; c++) { const t = idSlot(keyAt[c]); idKeys[t] = keyAt[c]; idVals[t] = c; }
+    const idOf = (k: number) => { const t = idSlot(k); return idKeys[t] === k ? idVals[t] : -1; };
+    const queue = new Int32Array(na);
     const offs: number[] = [];
     for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
       if (dx || dy || dz) offs.push((dx * G + dy) * G + dz);
     }
-    for (let c = 0; c < nc; c++) {
-      if (comp[c] >= 0 || cellList[c][5] < OCC) continue;
+    for (let c = 0; c < na; c++) {
+      if (comp[c] >= 0 || mass5[c] < OCC) continue;
       const id = compMass.length;
       let head = 0, tail = 0, mass = 0;
       queue[tail++] = c;
       comp[c] = id;
       while (head < tail) {
         const cc = queue[head++];
-        mass += cellList[cc][5];
-        const k = cellKeys[cc];
+        mass += mass5[cc];
+        const k = keyAt[cc];
         for (const o of offs) {
-          const nb = cells.get(k + o);
-          if (!nb) continue;
-          const nj = nb[6];
-          if (comp[nj] < 0 && nb[5] >= OCC) { comp[nj] = id; queue[tail++] = nj; }
+          const nj = idOf(k + o);
+          if (nj >= 0 && comp[nj] < 0 && mass5[nj] >= OCC) { comp[nj] = id; queue[tail++] = nj; }
         }
       }
       compMass.push(mass);
@@ -344,8 +452,8 @@ function classify(
       // Dilate by one cell so splats on the edge of a kept piece stay.
       const k = cellKeys[c];
       for (const o of offs) {
-        const nb = cells.get(k + o);
-        if (nb && comp[nb[6]] >= 0 && keepComp[comp[nb[6]]]) { keptCell[c] = 2; break; }
+        const nj = idOf(k + o);
+        if (nj >= 0 && comp[nj] >= 0 && keepComp[comp[nj]]) { keptCell[c] = 2; break; }
       }
     }
     for (let i = 0; i < count; i++) {
@@ -532,8 +640,10 @@ function classify(
         }
         return total;
       };
-      // Distances to splat i's k nearest neighbours (squared, ascending) into best; returns how many were found.
+      // Distances to splat i's k nearest neighbours (squared, ascending) into best, and which they are into
+      // bestId; returns how many were found.
       const best = new Float64Array(32);
+      const bestId = new Int32Array(32);
       const knn = (i: number, k: number) => {
         for (let l = 0; l < LEVELS; l++) {
           const L = level(l);
@@ -548,8 +658,9 @@ function classify(
               const d = (positions[o * 3] - px) ** 2 + (positions[o * 3 + 1] - py) ** 2 + (positions[o * 3 + 2] - pz) ** 2;
               if (n === k && d >= best[k - 1]) continue;
               let q = n < k ? n++ : k - 1;
-              while (q > 0 && best[q - 1] > d) { best[q] = best[q - 1]; q--; }
+              while (q > 0 && best[q - 1] > d) { best[q] = best[q - 1]; bestId[q] = bestId[q - 1]; q--; }
               best[q] = d;
+              bestId[q] = o;
             }
           }
           return n;
@@ -578,10 +689,15 @@ function classify(
         const lim = mean + opts.floaterStd * sd;
         for (let j = 0; j < nCand; j++) if (md[j] > lim) floater[cand[j]] = 1;
       } else if (method === 'local') {
-        // Local density: each splat's mean distance to its K nearest
-        // neighbours, against the typical (geometric mean) one over the
-        // 3x3x3 regions around it, weighted by how many splats each holds,
-        // so a few sparse splats over dense ground count against the ground.
+        // Local density: how much Gaussian there is around each splat (the
+        // opacity times the volume of it and its K nearest neighbours, over
+        // the volume of the ball reaching the farthest of them, or the splat's
+        // own extent if that's bigger), against the typical (geometric mean)
+        // density over the 3x3x3 regions around it, weighted by how many
+        // splats each holds, so a few sparse splats over dense ground count
+        // against the ground. Splats count by their size, not one each: a few
+        // big ones fill as much as many small ones, and a big faint one is
+        // as dense as it is opaque.
         const K = 10;
         const RL = 5; // regions are 32 finest cells across
         const R = level(RL);
@@ -598,16 +714,18 @@ function classify(
           if (R.keys[s] !== key) continue;
           const n = knn(i, K);
           if (!n) continue;
-          let m = 0;
-          for (let q = 0; q < n; q++) m += Math.sqrt(best[q]);
-          const l = Math.log(m / n + 1e-12);
+          let mass = alpha(i) * volume(i);  // splat i and its neighbours
+          for (let q = 0; q < n; q++) mass += alpha(bestId[q]) * volume(bestId[q]);
+          // The ball's radius cubed (2σ, so a splat's own reach is twice its size).
+          const reach3 = Math.max(best[n - 1] ** 1.5, 8 * volume(i));
+          // Stored as -log density, so higher is sparser.
+          const l = -Math.log(mass / reach3 + 1e-30);
           lmd[j] = l;
           regOf[j] = R.ids[s];
           regSum[R.ids[s]] += l; regN[R.ids[s]]++;
         }
-        // Density goes as 1 / spacing^3: a share d of the density around is
-        // spacing d^(-1/3) times the typical one, in log terms -ln(d) / 3.
-        const lim = -Math.log(Math.min(Math.max(opts.floaterDensity, 1e-6), 1)) / 3;
+        // A share d of the density around, in log terms -ln(d).
+        const lim = -Math.log(Math.min(Math.max(opts.floaterDensity, 1e-6), 1));
         for (let j = 0; j < nCand; j++) {
           if (regOf[j] < 0) continue;
           const i = cand[j];

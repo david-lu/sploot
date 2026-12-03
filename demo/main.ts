@@ -652,8 +652,8 @@ function build() {
   for (const f of ['remove', 'background', 'keep']) floatSel.append(el('option', { value: f, textContent: f === 'background' ? 'push behind' : f }));
   // Floater method, and a strictness row per method (only the chosen one's show).
   const methods: [FloaterMethod, string, string][] = [
-    ['components', 'Free pieces', 'Pieces of the scene that float free of the main body (a coarse grid of where the scene is solid, split into connected pieces). Fast. Catches clumps, faint or solid, but not haze that touches the scene.'],
-    ['local', 'Local density', 'See-through splats in a neighbourhood far less dense than the splats around them, like the local outlier factor. Finds haze hanging over the ground, and leaves far, naturally sparse parts of the scene alone. Misses dense clumps.'],
+    ['components', 'Free pieces', 'Pieces of the scene that float free of the main body (a coarse grid of where the scene is solid, each splat counting over the space it covers, split into connected pieces). Fast. Catches clumps, faint or solid, but not haze that touches the scene.'],
+    ['local', 'Local density', 'See-through splats in a neighbourhood far less dense than the splats around them, like the local outlier factor. Density counts each splat by its size and opacity, so a few big splats are as dense as many small ones. Finds haze hanging over the ground, and leaves far, naturally sparse parts of the scene alone. Misses dense clumps.'],
     ['combined', 'Free pieces + local density', 'Both: free-floating clumps and haze that touches the scene. Takes a second or two longer to load.'],
     ['support', 'Solid support', 'Splats that add next to nothing to any solid part of the scene (splat-transform\'s filter-floaters): the opacity of every splat is summed into a fine voxel grid, and a splat that doesn\'t add to a solid voxel goes. Only catches very faint ones.'],
     ['statistical', 'Statistical outliers', 'Splats much farther from their 20 nearest neighbours than the scene\'s average (statistical outlier removal, as in Open3D). One threshold for the whole scene, so it also takes far, sparse parts.'],
