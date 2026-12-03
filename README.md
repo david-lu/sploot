@@ -18,7 +18,7 @@ npm install
 npm run dev
 ```
 
-The demo opens on a ginkgo grove from SuperSplat (streamed, ≈1.2M splats by default), on the path between the trees; the scene panel at the top left opens a list with it, the public train-yard capture (33 MB, ≈1M splats) and the Calico Tanks trail in Red Rock Canyon (also from SuperSplat, streamed), each with a thumbnail of how it last looked, and a place to open your own file or URL. You can also drag a file onto the page, or pass `?url=` to load a real capture:
+The demo opens on a ginkgo grove from SuperSplat (streamed, ≈1.2M splats by default), on the path between the trees; the scene panel at the top left opens a list with it, the public train-yard capture (33 MB, ≈1M splats), the Calico Tanks trail in Red Rock Canyon and a sunrise on Ko Yao Yai beach (both also from SuperSplat, streamed), each with a thumbnail of how it last looked, and a place to open your own file or URL. You can also drag a file onto the page, or pass `?url=` to load a real capture:
 
 ```
 http://localhost:5173/?url=https://example.com/scene.ply

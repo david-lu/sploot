@@ -61,6 +61,18 @@ const scenes: SceneInfo[] = [
     camera: { target: [39.386, -0.797, 0.554], distance: 9, yaw: 1.5359, pitch: -0.0243 },
     fov: 60,
   },
+  // "Ko Yao Yai beach" by truefields, on SuperSplat (superspl.at/scene/106d9869): shot
+  // handheld at sunrise. Streamed SOG (v3), in 5 levels of detail (0.6M-10M splats);
+  // 1.2M by default. The camera is where SuperSplat's own viewer starts (its 76°
+  // across, about 55° high on a landscape window).
+  {
+    id: 'beach',
+    title: 'Ko Yao Yai beach',
+    credit: 'truefields · SuperSplat',
+    url: 'https://d28zzqy0iyovbz.cloudfront.net/106d9869/v1/lod-meta.json',
+    camera: { target: [-2.552, -2.8171, -5.4628], distance: 4.8711, yaw: 2.7523, pitch: 0.0185 },
+    fov: 55,
+  },
 ];
 
 const picker = scenePicker({
