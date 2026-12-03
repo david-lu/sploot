@@ -7,6 +7,8 @@ import type { SplatData } from './types';
  * - **background**: the far shell around the scene (sky, distant trees). The
  *   split is an Otsu threshold on opacity-weighted log distance from the
  *   scene's median point, i.e. the valley between "scene" and "surroundings".
+ *   Only a scene that has such a shell gets one: a scan of an object, with
+ *   nothing around it, has no background (and no sky to bleed).
  * - **bleed**: faint splats inside the scene whose colour matches the
  *   background far better than the solid splats around them. 3DGS leaves
  *   these along silhouettes (sky seen past a roof edge from a training
@@ -126,7 +128,26 @@ function classify(
     const v = wB * wF * (sumB / wB - (sumAll - sumB) / wF) ** 2;
     if (v > best) { best = v; th = b; }
   }
-  const coreRadius = Math.exp(lo + ((th + 1) / B) * (hi - lo));
+  // Is there a far shell at all? Otsu always finds a split, but around an
+  // object scan (nothing past it) it cuts the object in two. Where there are
+  // real surroundings they sit about ten times or more as far out as the
+  // scene, on average (opacity-weighted, in log distance); an object's two
+  // halves, two or three. Without a shell, the "core" is the whole scene
+  // (all but its farthest half a percent), nothing is background, and there
+  // is no sky colour for bleed to look for. (Inside the function: it runs
+  // in a worker on its own.)
+  const MIN_SHELL = 4;
+  let w0 = 0, s0 = 0;
+  for (let b = 0; b <= th; b++) { w0 += hist[b]; s0 += b * hist[b]; }
+  const w1 = tot - w0, s1 = sumAll - s0;
+  // (A scene with its own environment keeps the split as before: it only sizes the grid below.)
+  const shell = env > 0 || w0 > 0 && w1 > 0 && Math.exp(((s1 / w1 - s0 / w0) * (hi - lo)) / B) >= MIN_SHELL;
+  let edge = B - 1;
+  for (let b = 0, acc = 0; b < B; b++) {
+    acc += hist[b];
+    if (acc >= 0.995 * tot) { edge = b; break; }
+  }
+  const coreRadius = Math.exp(lo + ((shell ? th : edge) + 1) / B * (hi - lo));
 
   // Background colour palette: k-means (k=8) on a sample of far splats.
   const K = 8;
@@ -141,6 +162,8 @@ function classify(
     } else if (env > 0) {
       // A scene that brings its own environment has its background already:
       // the rest is all scene, however far it reaches (a long trail, say).
+      continue;
+    } else if (!shell) {
       continue;
     } else if (labels[i] && dist[i] > coreRadius && alpha(i) > 0.2) {
       if (opts.background) { labels[i] = BG; nBg++; }

@@ -15,6 +15,7 @@ It needs only the splats: no training cameras, images or segmentation model. It 
    - Robust centre = per-axis median of the splats.
    - The threshold is an Otsu split of the opacity-weighted histogram of log distance from that centre, i.e. the valley between "the scene" and "the surroundings".
    - Everything beyond it is background: about 12% of the train scan (sky, distant trees, far ground).
+   - Only when there is a shell: the far side must sit at least 4× as far out as the near side on average (opacity-weighted, in log distance). Outdoor scans with sky put it 11-17× out; an object scan (a figurine on a phone, nothing around it) splits itself at 2-2.4×, and Otsu would have called most of the object background. Without a shell there's no background, no sky palette (so no bleed), and the floater grid spans the whole scene (all but its farthest 0.5% of opacity).
 3. **Sky bleed:** a faint splat (opacity under 0.5) inside the scene counts as bleed when all three hold:
    - its colour is almost exactly one of 8 background colours (k-means on the background splats),
    - it is clearly unlike the opacity-weighted average of the solid splats in its 3×3×3 grid neighbourhood,
