@@ -285,9 +285,10 @@ export class SplootViewer {
       back = back && back.subarray(0, data.count);
       if (back && !back.some((b) => b === 1)) back = null;
     }
-    const so = typeof this.simplifyOpt === 'number' ? { amount: this.simplifyOpt } : this.simplifyOpt;
-    if ((so.amount ?? 0) > 0) {
-      const res = await simplifySplats(data, back, so);
+    const so: Partial<SimplifyOptions> = typeof this.simplifyOpt === 'number' ? { amount: this.simplifyOpt } : this.simplifyOpt;
+    if ((so.amount ?? 0) > 0 || (so.smoothColor ?? 0) > 0) {
+      // No amount here means no merging (smoothing alone), as it means off.
+      const res = await simplifySplats(data, back, { amount: 0, ...so });
       if (id !== this.setId || this.disposed) return;
       this.simplifyStatsValue = res.stats;
       data = res.data;

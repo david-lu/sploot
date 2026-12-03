@@ -418,3 +418,18 @@ summary.tip-head:hover { color: #6b6156; }
 .sky-note:empty { display: none; }
 .group .row.inactive { opacity: 0.4; }
 .check[hidden] { display: none; }
+
+/* ? buttons that open a note on what a setting does */
+.label-help { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.label-help label { min-width: 0; }
+.help {
+  flex: none; display: grid; place-items: center; width: 15px; height: 15px; padding: 0; border: 1px solid #0000002a; border-radius: 50%;
+  background: transparent; color: var(--muted); font-size: 10px; font-weight: 700; line-height: 1; cursor: pointer;
+}
+.help:hover, .help.on { background: #2b2620; border-color: #2b2620; color: #fff; }
+.help-note { margin: -1px 0 6px; padding: 6px 8px; border-radius: 7px; background: #0000000a; color: var(--ink-2); font-size: 12px; line-height: 1.4; }
+.help-note[hidden] { display: none; }
+.sub-head { margin: 8px 0 2px; font-size: 10.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: #9a8f82; }
+.sub-head:first-child { margin-top: 2px; }
+.row:has(> .label-help) { grid-template-columns: 128px 1fr 38px; }
+.row.wide:has(> .label-help) { grid-template-columns: 128px 1fr; }

@@ -24,6 +24,11 @@ import type { SplatData } from './types';
  *    covariance is split back into scale and rotation with a Jacobi eigen
  *    decomposition. The merged splat keeps its members' (weighted) rank, so
  *    it is painted with their brush even if its own shape is rounder.
+ *
+ * `smoothColor` groups splats the same way (in cells of its own size) but
+ * removes none: each splat takes its group's weighted mean colour, so
+ * similar neighbours become one even colour while every stroke stays. It
+ * runs before merging.
  */
 export interface SimplifyOptions {
   /** 0 = off, 1 = very coarse. Sets the grid cell size relative to the scene. */
@@ -32,18 +37,25 @@ export interface SimplifyOptions {
   colorTolerance: number;
   /** Keep elongated splats from merging across directions. */
   respectOrientation: boolean;
+  /**
+   * Even out colour without removing splats, 0 = off, 1 = widest: nearby
+   * splats within `colorTolerance` of each other (and with the same brush)
+   * all take their average colour. The neighbourhood grows like `amount`'s.
+   */
+  smoothColor: number;
 }
 
 export const defaultSimplify: SimplifyOptions = {
   amount: 0.5,
   colorTolerance: 0.15,
   respectOrientation: true,
+  smoothColor: 0,
 };
 
 export interface SimplifyStats {
   input: number;
   output: number;
-  /** Grid cell size at the scene core, world units. */
+  /** Grid cell size at the scene core, world units (merging's, or smoothing's when only that is on). */
   cell: number;
   ms: number;
 }
@@ -69,7 +81,9 @@ interface Arrays {
 /** Self-contained so it can run in a worker. */
 function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms: number } {
   const t0 = performance.now();
-  const { positions: P, scales: S, rotations: Q, colors: C, rank: RK, back, count: n } = inp;
+  const { positions: P, scales: S, rotations: Q, rank: RK, back, count: n } = inp;
+  // Colours: the input's, or the smoothed ones once smoothing has run.
+  let C = inp.colors;
   // Brush band: tenths of the elongation ranking (brush shares are usually
   // multiples of 0.1, so a merge never straddles a brush boundary).
   const band = (i: number) => Math.min(9, Math.floor(RK[i] * 10));
@@ -84,7 +98,8 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
   };
   const cx = med((i) => P[i * 3]), cy = med((i) => P[i * 3 + 1]), cz = med((i) => P[i * 3 + 2]);
   const R = med((i) => Math.hypot(P[i * 3] - cx, P[i * 3 + 1] - cy, P[i * 3 + 2] - cz)) || 1;
-  const cell = R * 0.004 * Math.pow(2, opts.amount * 5.5);
+  const cellFor = (amount: number) => R * 0.004 * Math.pow(2, amount * 5.5);
+  const cell = cellFor(opts.amount > 0 ? opts.amount : opts.smoothColor);
 
   // Per-splat rotation matrix columns, longest axis and elongation.
   const rot = (i: number, out: Float64Array) => {
@@ -109,18 +124,21 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
   }
 
   // Cell keys: (level, layer, ix, iy, iz). Level = distance octave beyond R.
+  // Splats sorted by cell, heaviest first within one.
   const K = 1 << 14, H = K >> 1;
   const keys = new Float64Array(n);
-  for (let i = 0; i < n; i++) {
-    const dx = P[i * 3] - cx, dy = P[i * 3 + 1] - cy, dz = P[i * 3 + 2] - cz;
-    const level = Math.min(15, Math.max(0, Math.ceil(Math.log2(Math.hypot(dx, dy, dz) / R))));
-    const c = cell * (1 << level);
-    const q = (v: number) => Math.min(K - 1, Math.max(0, Math.floor(v / c) + H));
-    keys[i] = (((level * 2 + (back ? back[i] : 0)) * K + q(dx)) * K + q(dy)) * K + q(dz);
-  }
   const order = new Uint32Array(n);
-  for (let i = 0; i < n; i++) order[i] = i;
-  order.sort((a, b) => keys[a] - keys[b] || weight[b] - weight[a]);
+  const sortCells = (size: number) => {
+    for (let i = 0; i < n; i++) {
+      const dx = P[i * 3] - cx, dy = P[i * 3 + 1] - cy, dz = P[i * 3 + 2] - cz;
+      const level = Math.min(15, Math.max(0, Math.ceil(Math.log2(Math.hypot(dx, dy, dz) / R))));
+      const c = size * (1 << level);
+      const q = (v: number) => Math.min(K - 1, Math.max(0, Math.floor(v / c) + H));
+      keys[i] = (((level * 2 + (back ? back[i] : 0)) * K + q(dx)) * K + q(dy)) * K + q(dz);
+      order[i] = i;
+    }
+    order.sort((a, b) => keys[a] - keys[b] || weight[b] - weight[a]);
+  };
 
   // Output buffers (at most n splats).
   const oP = new Float32Array(n * 3), oS = new Float32Array(n * 3), oQ = new Float32Array(n * 4);
@@ -247,46 +265,75 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
 
   const tol2 = (opts.colorTolerance * 255) ** 2;
   const ELONG = 2;
-  let start = 0;
-  while (start < n) {
-    let end = start + 1;
-    while (end < n && keys[order[end]] === keys[order[start]]) end++;
-    if (end - start === 1) {
-      copy(order[start]);
-    } else {
-      // Leader clustering, heaviest splats first (order is weight-descending within a cell).
-      let ng = 0;
-      for (let t = start; t < end; t++) {
-        const i = order[t];
-        let gi = -1;
-        let bestD = Infinity, bestG = 0;
-        for (let gk = 0; gk < ng; gk++) {
-          const l = gLead[gk];
-          const d = (C[i * 4] - C[l * 4]) ** 2 + (C[i * 4 + 1] - C[l * 4 + 1]) ** 2 + (C[i * 4 + 2] - C[l * 4 + 2]) ** 2;
-          const sameBrush = band(i) === band(l);
-          let ok = sameBrush && d <= tol2;
-          if (ok && opts.respectOrientation && elong[i] > ELONG && elong[l] > ELONG) {
-            const dot = axis[i * 3] * axis[l * 3] + axis[i * 3 + 1] * axis[l * 3 + 1] + axis[i * 3 + 2] * axis[l * 3 + 2];
-            ok = Math.abs(dot) > 0.85;
+  // Groups splats of each cell (sortCells first): leader clustering,
+  // heaviest first, by colour, brush and (optionally) direction. Calls
+  // `group` with each group's members and `alone` for splats left as they are.
+  const cluster = (group: (members: number[]) => void, alone: (i: number) => void) => {
+    let start = 0;
+    while (start < n) {
+      let end = start + 1;
+      while (end < n && keys[order[end]] === keys[order[start]]) end++;
+      if (end - start === 1) {
+        alone(order[start]);
+      } else {
+        let ng = 0;
+        for (let t = start; t < end; t++) {
+          const i = order[t];
+          let gi = -1;
+          let bestD = Infinity, bestG = 0;
+          for (let gk = 0; gk < ng; gk++) {
+            const l = gLead[gk];
+            const d = (C[i * 4] - C[l * 4]) ** 2 + (C[i * 4 + 1] - C[l * 4 + 1]) ** 2 + (C[i * 4 + 2] - C[l * 4 + 2]) ** 2;
+            const sameBrush = band(i) === band(l);
+            let ok = sameBrush && d <= tol2;
+            if (ok && opts.respectOrientation && elong[i] > ELONG && elong[l] > ELONG) {
+              const dot = axis[i * 3] * axis[l * 3] + axis[i * 3 + 1] * axis[l * 3 + 1] + axis[i * 3 + 2] * axis[l * 3 + 2];
+              ok = Math.abs(dot) > 0.85;
+            }
+            if (ok) { gi = gk; break; }
+            if (sameBrush && d < bestD) { bestD = d; bestG = gk; }
           }
-          if (ok) { gi = gk; break; }
-          if (sameBrush && d < bestD) { bestD = d; bestG = gk; }
+          if (gi < 0) {
+            if (ng < MAXG) { gLead[ng] = i; gi = ng++; }
+            else if (bestD < Infinity) gi = bestG; // cell is very busy: join the closest colour with the same brush
+            // else: no group with its brush and no room for one; it stays as it is (gi = -1)
+          }
+          groupOf[t] = gi;
         }
-        if (gi < 0) {
-          if (ng < MAXG) { gLead[ng] = i; gi = ng++; }
-          else if (bestD < Infinity) gi = bestG; // cell is very busy: join the closest colour with the same brush
-          // else: no group with its brush and no room for one; it stays as it is (gi = -1)
+        for (let t = start; t < end; t++) if (groupOf[t] < 0) alone(order[t]);
+        for (let gk = 0; gk < ng; gk++) {
+          const members: number[] = [];
+          for (let t = start; t < end; t++) if (groupOf[t] === gk) members.push(order[t]);
+          group(members);
         }
-        groupOf[t] = gi;
       }
-      for (let t = start; t < end; t++) if (groupOf[t] < 0) copy(order[t]);
-      for (let gk = 0; gk < ng; gk++) {
-        const members: number[] = [];
-        for (let t = start; t < end; t++) if (groupOf[t] === gk) members.push(order[t]);
-        mergeGroup(members);
-      }
+      start = end;
     }
-    start = end;
+  };
+
+  // Smoothing: every member of a group takes the group's mean colour.
+  if (opts.smoothColor > 0) {
+    sortCells(cellFor(opts.smoothColor));
+    const out = new Uint8Array(C);
+    cluster((members) => {
+      let W = 0, r = 0, g = 0, b = 0;
+      for (const i of members) {
+        const w = weight[i];
+        W += w; r += w * C[i * 4]; g += w * C[i * 4 + 1]; b += w * C[i * 4 + 2];
+      }
+      for (const i of members) {
+        out[i * 4] = Math.round(r / W); out[i * 4 + 1] = Math.round(g / W); out[i * 4 + 2] = Math.round(b / W);
+      }
+    }, () => {});
+    C = out;
+  }
+
+  // Merging (or, with only smoothing on, every splat as it is).
+  if (opts.amount > 0) {
+    sortCells(cell);
+    cluster(mergeGroup, copy);
+  } else {
+    for (let i = 0; i < n; i++) copy(i);
   }
 
   return {

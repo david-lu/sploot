@@ -121,7 +121,8 @@ let floaters: 'keep' | 'background' | 'remove' = 'remove';
 const cleanupOpts = () => (cleanupOn ? { bleed, floaters } : false);
 let simplifyAmount = Number(params.get('simplify') ?? 0);
 let colorTolerance = 0.15;
-const simplifyOpts = () => ({ amount: simplifyAmount, colorTolerance });
+let smoothColor = Number(params.get('smooth') ?? 0);
+const simplifyOpts = () => ({ amount: simplifyAmount, colorTolerance, smoothColor });
 
 // What cleanup and simplify did, in the collapsible Stats section.
 let statsEl: HTMLElement | null = null;
@@ -146,7 +147,7 @@ function showStats() {
   } else {
     rows.push(['Cleanup', 'off']);
   }
-  if (m) rows.push(['Merged', `${n(m.input)} → ${n(m.output)}`], ['Merge time', `${m.ms} ms`]);
+  if (m) rows.push(['Merged', `${n(m.input)} → ${n(m.output)}`], ['Simplify time', `${m.ms} ms`]);
   rows.push(['Drawn', n(viewer.splatCount)]);
   statsEl.replaceChildren(...rows.flatMap(([k, v]) => [el('dt', { textContent: k }), el('dd', { textContent: v })]));
 }
@@ -247,6 +248,26 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return e;
 }
 
+// A row with a ? button that shows what it does, in a note under it.
+function withHelp(row: HTMLElement, text: string): HTMLElement[] {
+  const note = el('div', { className: 'help-note', textContent: text, hidden: true });
+  const label = row.querySelector('label');
+  const name = label?.textContent ?? '';
+  const button = el('button', { type: 'button', className: 'help', textContent: '?', title: `What ${name} does`, ariaLabel: `What ${name} does`, ariaExpanded: 'false' });
+  button.onclick = (e) => {
+    e.preventDefault();
+    note.hidden = !note.hidden;
+    button.ariaExpanded = String(!note.hidden);
+    button.classList.toggle('on', !note.hidden);
+  };
+  if (label) {
+    const wrap = el('span', { className: 'label-help' });
+    label.replaceWith(wrap);
+    wrap.append(label, button);
+  }
+  return [row, note];
+}
+
 // Collapsible panel section; which ones are open is remembered across visits.
 const OPEN_KEY = 'sploot.open';
 const openSections: Record<string, boolean> = (() => {
@@ -342,12 +363,13 @@ function build() {
   const floatSel = el('select');
   for (const f of ['remove', 'background', 'keep']) floatSel.append(el('option', { value: f, textContent: f === 'background' ? 'push behind' : f }));
   floatSel.onchange = () => { floaters = floatSel.value as typeof floaters; recleanup(); };
-  const simp = scrubNumber({ value: simplifyAmount, min: 0, max: 1, step: 0.05, live: false, label: 'Simplify', format: (v) => v.toFixed(2), onChange: (v) => { simplifyAmount = v; tolRow.classList.toggle('inactive', !v); resimplify(); } });
-  const tol = scrubNumber({ value: colorTolerance, min: 0.02, max: 0.6, step: 0.01, live: false, label: 'Merge colour tolerance', format: (v) => v.toFixed(2), onChange: (v) => { colorTolerance = v; resimplify(); } });
-  // Only does something while Simplify is on.
-  const tolRow = el('div', { className: 'row', title: 'When Simplify merges splats: how different in colour they may be and still become one (0 merges only near-identical colours). Does nothing while Simplify is 0.' },
-    el('label', { textContent: 'Merge colour tol.' }), tol.el);
-  tolRow.classList.toggle('inactive', !simplifyAmount);
+  // Colour tolerance only does something while merging or smoothing is on.
+  const tolState = () => tolRow.classList.toggle('inactive', !simplifyAmount && !smoothColor);
+  const simp = scrubNumber({ value: simplifyAmount, min: 0, max: 1, step: 0.05, live: false, label: 'Merge splats', format: (v) => v.toFixed(2), onChange: (v) => { simplifyAmount = v; tolState(); resimplify(); } });
+  const smooth = scrubNumber({ value: smoothColor, min: 0, max: 1, step: 0.05, live: false, label: 'Smooth colour', format: (v) => v.toFixed(2), onChange: (v) => { smoothColor = v; tolState(); resimplify(); } });
+  const tol = scrubNumber({ value: colorTolerance, min: 0.02, max: 0.6, step: 0.01, live: false, label: 'Colour tolerance', format: (v) => v.toFixed(2), onChange: (v) => { colorTolerance = v; resimplify(); } });
+  const tolRow = el('div', { className: 'row' }, el('label', { textContent: 'Colour tolerance' }), tol.el);
+  tolState();
   const motion = el('input', { type: 'checkbox', checked: viewer.motionPixelRatio !== null });
   motion.onchange = () => (viewer.motionPixelRatio = motion.checked ? 1 : null);
   // Paper the strokes leave bare in small gaps can be filled with the colours around it.
@@ -382,11 +404,20 @@ function build() {
       motion, 'Lower resolution while moving'),
   );
   scene.append(
-    el('div', { className: 'row', title: 'Merge nearby, similar splats into fewer, bigger ones' }, el('label', { textContent: 'Simplify' }), simp.el),
-    tolRow,
-    el('div', { className: 'row wide' }, el('label', { textContent: 'Cleanup', title: 'Draw sky/background, bleed and floaters behind the foreground' }), clean),
-    el('div', { className: 'row wide' }, el('label', { textContent: 'Sky bleed' }), bleedIn.el),
-    el('div', { className: 'row wide' }, el('label', { textContent: 'Floaters' }), floatSel),
+    el('div', { className: 'sub-head', textContent: 'Simplify' }),
+    ...withHelp(el('div', { className: 'row' }, el('label', { textContent: 'Merge splats' }), simp.el),
+      'Merges nearby splats of similar colour (and the same brush) into fewer, bigger ones, so the painting has fewer, bolder strokes. Higher merges across bigger areas. 0 is off.'),
+    ...withHelp(el('div', { className: 'row' }, el('label', { textContent: 'Smooth colour' }), smooth.el),
+      'Evens out colour without removing any splats: nearby splats of similar colour (and the same brush) all take their average colour, so they paint as one flat patch. Higher reaches across bigger areas. 0 is off. With Merge splats on too, colours are smoothed first.'),
+    ...withHelp(tolRow,
+      'How different in colour splats may be and still count as similar, for Merge splats and Smooth colour. Low keeps colours apart (and detail); high lets quite different colours merge or average together. Does nothing while both are 0.'),
+    el('div', { className: 'sub-head', textContent: 'Cleanup' }),
+    ...withHelp(el('div', { className: 'row wide' }, el('label', { textContent: 'Cleanup' }), clean),
+      'Sorts the scene\'s splats when it loads: drops almost invisible ones, and finds the far surroundings (sky, distant trees), sky bleed and floaters (below), so the foreground always paints over them. Off draws every splat as it was trained.'),
+    ...withHelp(el('div', { className: 'row wide' }, el('label', { textContent: 'Sky bleed' }), bleedIn.el),
+      'Faint splats inside the scene that have the colour of the sky: training leaves them along edges seen against the sky, and as strokes they smear sky over the foreground. They are drawn behind it. Higher finds more of them; 0 is off.'),
+    ...withHelp(el('div', { className: 'row wide' }, el('label', { textContent: 'Floaters' }), floatSel),
+      'Small clumps of splats floating free of the scene (training noise). Remove drops them, push behind draws them behind the foreground, keep leaves them as they are.'),
   );
 
   statsEl = el('dl', { className: 'stats' });
