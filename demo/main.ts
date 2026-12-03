@@ -37,6 +37,34 @@ function status(s: string) {
   statusEl.textContent = s;
 }
 
+/** Frame rate, top right: frames drawn over the last second (the picture only redraws when something changes). */
+const fps = (() => {
+  const box = el('div', { id: 'fps', hidden: true, title: 'Frames drawn per second, and the time between them' });
+  stage.append(box);
+  const times: number[] = [];
+  let timer = 0;
+  const update = () => {
+    const now = performance.now();
+    while (times.length && times[0] < now - 1000) times.shift();
+    if (times.length < 2 || now - times[times.length - 1] > 300) {
+      box.textContent = 'idle';
+      return;
+    }
+    const rate = ((times.length - 1) * 1000) / (times[times.length - 1] - times[0]);
+    box.textContent = `${Math.round(rate)} fps · ${(1000 / rate).toFixed(1)} ms`;
+  };
+  viewer.onDraw = (now) => { if (!box.hidden) times.push(now); };
+  return {
+    show(on: boolean) {
+      box.hidden = !on;
+      times.length = 0;
+      clearInterval(timer);
+      if (on) timer = window.setInterval(update, 250);
+      update();
+    },
+  };
+})();
+
 /** The loading card over the scene: a label and a bar (`frac` null for one that just runs), or hidden. */
 const loading = (() => {
   const label = el('div', { className: 'loading-label' });
@@ -634,23 +662,33 @@ function build() {
   new ResizeObserver(() => setScale(viewer.renderScale)).observe(viewer.canvas);
   const saved = Number(params.get('scale') ?? (() => { try { return localStorage.getItem(SCALE_KEY); } catch { return null; } })() ?? 1);
   setScale(SCALES.find(([v]) => v === saved)?.[0] ?? 1);
-  // Occlusion: the lookups in the plain Gaussian render behind each stroke.
-  const OCC_KEY = 'sploot-occlusion';
-  const occ = el('input', { type: 'checkbox' });
-  occ.checked = (params.get('occlusion') ?? (() => { try { return localStorage.getItem(OCC_KEY); } catch { return null; } })()) !== '0';
-  occ.onchange = () => {
-    viewer.setOcclusion(occ.checked);
-    try { localStorage.setItem(OCC_KEY, occ.checked ? '1' : '0'); } catch { /* private mode */ }
+  // On/off switches kept between visits (or set by ?name=0 / 1).
+  const savedCheck = (key: string, param: string, def: boolean, apply: (on: boolean) => void) => {
+    const box = el('input', { type: 'checkbox' });
+    const v = params.get(param) ?? (() => { try { return localStorage.getItem(key); } catch { return null; } })();
+    box.checked = v === null ? def : v !== '0';
+    box.onchange = () => {
+      apply(box.checked);
+      try { localStorage.setItem(key, box.checked ? '1' : '0'); } catch { /* private mode */ }
+    };
+    apply(box.checked);
+    return box;
   };
-  viewer.setOcclusion(occ.checked);
+  const occ = savedCheck('sploot-occlusion', 'occlusion', true, (on) => viewer.setOcclusion(on));
+  const colourSampling = savedCheck('sploot-color-sampling', 'colorsampling', true, (on) => viewer.setColorSampling(on));
+  const fpsOn = savedCheck('sploot-fps', 'fps', false, (on) => fps.show(on));
   section('Rendering', false, false).append(
     el('div', { className: 'row wide', title: 'Render fewer pixels and scale the picture up: much faster on big or high-DPI screens, a little softer. Brush sizes follow, so the painting keeps its look.' },
       el('label', { textContent: 'Resolution' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Resolution' }, ...scaleButtons)),
     scaleNote,
     el('label', { className: 'check', title: 'On high-DPI screens, render at 1× while the camera moves and sharpen when it stops. Faster on big scenes.' },
       motion, 'Lower resolution while moving'),
-    el('label', { className: 'check', title: 'Render the scene once more as plain Gaussians, at low resolution, and look it up behind each stroke: strokes the surfaces in front hide fade out, colours take the render\'s even colour instead of blotchy splat colours (each brush\'s From Gaussians), and round splats\' strokes follow its edges. Off is a little faster (about 1 ms a frame); strokes get plainer and blotchier.' },
-      occ, 'Occlusion and colour sampling'),
+    el('label', { className: 'check', title: 'Strokes the surfaces in front of them hide fade out, by how much of their splat the plain Gaussian render shows. Off, they paint through wherever the strokes in front leave a gap.' },
+      occ, 'Occlusion'),
+    el('label', { className: 'check', title: 'Strokes take the plain Gaussian render\'s colour where their splat lies (by each brush\'s From Gaussians), which evens out blotchy splat colours. Off, every stroke keeps its splat\'s own colour.\n\nEither one renders the scene once more as Gaussians, at low resolution (which also lets strokes follow edges); with both off that is skipped, about 1 ms a frame faster.' },
+      colourSampling, 'Colour sampling'),
+    el('label', { className: 'check', title: 'Frames drawn per second, top right. The picture is only redrawn when something changes, so it reads "idle" while nothing moves.' },
+      fpsOn, 'Show frame rate'),
   );
   scene.append(
     el('div', { className: 'sub-head', textContent: 'Simplify' }),

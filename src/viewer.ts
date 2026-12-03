@@ -81,13 +81,21 @@ export interface ViewerOptions {
    */
   renderScale?: number;
   /**
-   * Look up the plain Gaussian render behind each stroke (default true): its
-   * opacity there fades strokes the surfaces in front hide, its colour evens
-   * out blotchy splat colours (the brushes' `sampleColor`), and round splats'
-   * strokes follow its edges. It renders the scene once more as Gaussians, at
-   * low resolution. Off is a little faster, the strokes plainer and blotchier.
+   * Occlusion (default true): fade strokes the surfaces in front of them hide,
+   * by how much of their splat the plain Gaussian render shows. Off, they
+   * paint through wherever the strokes in front leave a gap.
    */
   occlusion?: boolean;
+  /**
+   * Colour sampling (default true): strokes take the plain Gaussian render's
+   * colour where their splat lies, by each brush's `sampleColor`, which evens
+   * out blotchy splat colours. Off, every stroke keeps its splat's own colour.
+   *
+   * Either one renders the scene once more as Gaussians, at low resolution
+   * (which also lets round splats' strokes follow edges in the picture); with
+   * both off that pass is skipped, about 1 ms a frame.
+   */
+  colorSampling?: boolean;
 }
 
 /** 'sploot': brush strokes. 'splat': the plain Gaussian splats, for reference. */
@@ -174,6 +182,10 @@ export class SplootViewer {
   renderScale = 1;
   /** See `setOcclusion`. Treat as read-only. */
   occlusion = true;
+  /** See `setColorSampling`. Treat as read-only. */
+  colorSampling = true;
+  /** Called after each frame is drawn (to count the frame rate, say). */
+  onDraw?: (now: number) => void;
   private lastMove = -Infinity;
   /** Keep drawing until then, so the strokes' smoothed occlusion settles. */
   private settleUntil = -Infinity;
@@ -197,6 +209,7 @@ export class SplootViewer {
     this.motionPixelRatio = opts.motionPixelRatio ?? null;
     if (opts.renderScale) this.setRenderScale(opts.renderScale);
     if (opts.occlusion === false) this.setOcclusion(false);
+    if (opts.colorSampling === false) this.setColorSampling(false);
     this.brush = { ...defaultBrush };
     if (opts.brush) this.setBrush(opts.brush);
     this.mode = opts.mode ?? 'sploot';
@@ -422,9 +435,15 @@ export class SplootViewer {
     this.dirty = true;
   }
 
-  /** Turn the lookups in the plain Gaussian render on or off; see `ViewerOptions.occlusion`. */
+  /** Fade strokes the surfaces in front hide, or not; see `ViewerOptions.occlusion`. */
   setOcclusion(on: boolean) {
     this.occlusion = !!on;
+    this.dirty = true;
+  }
+
+  /** Strokes take the Gaussian render's colour, or keep their splat's; see `ViewerOptions.colorSampling`. */
+  setColorSampling(on: boolean) {
+    this.colorSampling = !!on;
     this.dirty = true;
   }
 
@@ -599,7 +618,9 @@ export class SplootViewer {
       boil: anim ? { step: this.boilStep, ...anim } : null,
       settle,
       occlusion: this.occlusion,
+      colorSampling: this.colorSampling,
     });
+    this.onDraw?.(now);
   }
 
   private cameraStill() {

@@ -80,6 +80,8 @@ uniform highp sampler2D uDepth;
 uniform highp sampler2D uGauss;
 uniform vec2 uDepthSize;
 uniform int uOcclude;
+// Fade strokes by how much the surfaces in front let through (occlusion on).
+uniform int uHide;
 // Last frame's occlusion per splat (see below), and the weight of this frame's.
 uniform highp usampler2D uPrevSeen;
 uniform float uSeenK;
@@ -335,25 +337,29 @@ void main() {
     vec2 c = clip.xy / clip.w;
     vec2 e1 = major * sqrt(l1) * k;
     vec2 e2 = vec2(-major.y, major.x) * sqrt(l2) * k;
-    vec4 g0, g1, g2, g3, g4;
-    float v0 = visible(c, z, g0);
-    float v1 = 0.6 * visible(c + e1, z, g1);
-    float v2 = 0.6 * visible(c - e1, z, g2);
-    float v3 = 0.6 * visible(c + e2, z, g3);
-    float v4 = 0.6 * visible(c - e2, z, g4);
-    // Each sample counts by how much of the splat shows there, plus a floor,
-    // so the colour never hinges on one sample flipping between seen and
-    // hidden as the camera moves (strokes would flicker). Normalised by the
-    // render's opacity there, so paper doesn't bleed in; where the render is
-    // nearly empty, the splat keeps its own colour.
-    vec4 g = (v0 + 0.25) * g0 + (v1 + 0.15) * g1 + (v2 + 0.15) * g2 + (v3 + 0.15) * g3 + (v4 + 0.15) * g4;
-    col.rgb = mix(col.rgb, g.rgb / max(g.a, 1e-3), paint.z * smoothstep(0.0, 0.05, g.a));
-    // A stroke is as opaque as the Gaussian render shows its splat: its own
-    // opacity times what the surfaces in front of it let through, over its
-    // footprint. Otherwise a splat the render barely shows (a sky shell
-    // behind thin rock, say) would paint at full strength wherever the
-    // strokes in front leave a gap, or fade past the size limits.
-    float seen = (2.0 * shown(c, z) + shown(c + e1, z) + shown(c - e1, z) + shown(c + e2, z) + shown(c - e2, z)) / 6.0;
+    // Colour sampling (this brush's sampleColor; 0 with it turned off).
+    if (paint.z > 0.0) {
+      vec4 g0, g1, g2, g3, g4;
+      float v0 = visible(c, z, g0);
+      float v1 = 0.6 * visible(c + e1, z, g1);
+      float v2 = 0.6 * visible(c - e1, z, g2);
+      float v3 = 0.6 * visible(c + e2, z, g3);
+      float v4 = 0.6 * visible(c - e2, z, g4);
+      // Each sample counts by how much of the splat shows there, plus a floor,
+      // so the colour never hinges on one sample flipping between seen and
+      // hidden as the camera moves (strokes would flicker). Normalised by the
+      // render's opacity there, so paper doesn't bleed in; where the render is
+      // nearly empty, the splat keeps its own colour.
+      vec4 g = (v0 + 0.25) * g0 + (v1 + 0.15) * g1 + (v2 + 0.15) * g2 + (v3 + 0.15) * g3 + (v4 + 0.15) * g4;
+      col.rgb = mix(col.rgb, g.rgb / max(g.a, 1e-3), paint.z * smoothstep(0.0, 0.05, g.a));
+    }
+    // Occlusion: a stroke is as opaque as the Gaussian render shows its
+    // splat: its own opacity times what the surfaces in front of it let
+    // through, over its footprint. Otherwise a splat the render barely shows
+    // (a sky shell behind thin rock, say) would paint at full strength
+    // wherever the strokes in front leave a gap, or fade past the size limits.
+    float seen = 1.0;
+    if (uHide == 1) seen = (2.0 * shown(c, z) + shown(c + e1, z) + shown(c - e1, z) + shown(c + e2, z) + shown(c - e2, z)) / 6.0;
     // Both eased from last frame's. Five samples can't say exactly how much
     // of a big stroke the surfaces in front leave showing: a splat at or just
     // behind the surface is a hair from in front of it or behind, and as the

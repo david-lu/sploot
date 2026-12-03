@@ -474,8 +474,17 @@ summary.tip-head:hover { color: #6b6156; }
 #fullscreen .exit, #fullscreen[aria-pressed=true] .enter { display: none; }
 #fullscreen[aria-pressed=true] .exit { display: block; }
 
+/* Frame rate, top right of the picture */
+#fps {
+  position: absolute; top: 12px; right: 12px; z-index: 4; padding: 4px 9px;
+  font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; color: var(--ink-2);
+  background: var(--panel); backdrop-filter: blur(10px); border: 1px solid #0001; border-radius: 8px; box-shadow: 0 4px 20px #0002;
+  pointer-events: none;
+}
+#fps[hidden] { display: none; }
+
 /* Full screen: only the picture; the exit button and cursor show while the mouse moves */
-html.fullscreen #panel, html.fullscreen #scene-panel, html.fullscreen #corner-links { display: none; }
+html.fullscreen #panel, html.fullscreen #scene-panel, html.fullscreen #corner-links, html.fullscreen #fps { display: none; }
 html.fullscreen #stage { inset: 0; }
 html.fullscreen #fullscreen { transition: opacity 0.3s; }
 html.fullscreen.idle #fullscreen { opacity: 0; pointer-events: none; }
