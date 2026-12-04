@@ -1,6 +1,6 @@
 import { COV_SCALE, type PackedSplats } from './pack';
 import {
-  gapCompositeFrag, gapFarFrag, gapMaskFrag, gapReachFrag, gapReachInitFrag, gapSeedFrag, gradeFrag, jumpFloodFrag, occludeFrag, occludeVert,
+  aoBlurFrag, aoFrag, gapCompositeFrag, gapFarFrag, gapMaskFrag, gapReachFrag, gapReachInitFrag, gapSeedFrag, gradeFrag, jumpFloodFrag, occludeFrag, occludeVert,
   paperFrag, paperVert, projectFrag, projectVert, strokeFragWith, strokeVert,
 } from './shaders';
 import { defaultBrush, defaultTip, type BrushSettings, type BrushTip, type FillOptions } from './types';
@@ -234,6 +234,11 @@ export interface FrameParams {
   occlusion?: boolean;
   /** Strokes take the Gaussian render's colour, by each brush's `sampleColor` (default true; see `ViewerOptions.colorSampling`). */
   colorSampling?: boolean;
+  /**
+   * Ambient occlusion: creases and corners darken each stroke's colour, by
+   * up to `strength` (0-1), within `radius` world units (see aoFrag).
+   */
+  ao?: { strength: number; radius: number } | null;
 }
 
 export class StrokeRenderer {
@@ -296,6 +301,9 @@ export class StrokeRenderer {
   /** Sorted splat order, 4096 per row (read by the stroke vertex shader). */
   private order: WebGLTexture;
   private orderRows = 0;
+  /** Ambient occlusion, raw and blurred, at the Gaussian render's size (see drawAO). */
+  private aoBufs: [Target, Target] | null = null;
+  private aoProgs: { ao: ReturnType<typeof link>; blur: ReturnType<typeof link> } | null = null;
   /** The GPU sort, made when first used. */
   private gpuSorter: GpuSorter | null = null;
   /** Its last result (pairs: index in .r), drawn instead of `order` until `setOrder`. */
@@ -637,11 +645,13 @@ export class StrokeRenderer {
 
     // The low-resolution Gaussian render is drawn for occlusion or colour sampling (or both).
     const sample = f.colorSampling === false ? 0 : Math.max(...brushTipList(f.brush).map((t) => t.sampleColor));
-    const occlude = (!!f.occlusion || sample > 0) && this.canOcclude && this.drawCount > 0 && f.brush.shape !== 'splat';
+    const ao = !!f.ao && f.ao.strength > 0 && f.ao.radius > 0 && this.canOcclude && this.drawCount > 0 && f.brush.shape !== 'splat';
+    const occlude = (!!f.occlusion || sample > 0 || ao) && this.canOcclude && this.drawCount > 0 && f.brush.shape !== 'splat';
     const gapPx = Math.min((f.fill?.gaps ?? 0) * f.pxScale, 512);
     // Gap filling underpaints holes from the Gaussian render (see gapCompositeFrag).
     const backfill = !!f.fill?.backfill && this.canOcclude && this.drawCount > 0 && gapPx >= 2 && f.brush.shape !== 'splat';
     if (occlude || backfill) this.drawOccluders(f);
+    if (ao) this.drawAO(f);
     if (this.drawCount) this.projectStrokes(f, occlude);
 
     // Paper.
@@ -961,6 +971,52 @@ export class StrokeRenderer {
     gl.activeTexture(gl.TEXTURE0);
   }
 
+  /** Ambient occlusion from the Gaussian render's depth (see aoFrag), into aoBufs[1]. */
+  private drawAO(f: FrameParams) {
+    const gl = this.gl;
+    const d = this.depth!;
+    if (!this.aoBufs || this.aoBufs[0].w !== d.w || this.aoBufs[0].h !== d.h) {
+      for (const t of this.aoBufs ?? []) {
+        gl.deleteFramebuffer(t.fbo);
+        gl.deleteTexture(t.tex);
+      }
+      this.aoBufs = [0, 1].map(() => {
+        const t = { fbo: gl.createFramebuffer()!, tex: gl.createTexture()!, w: d.w, h: d.h };
+        gl.bindTexture(gl.TEXTURE_2D, t.tex);
+        gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R8, d.w, d.h);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t.tex, 0);
+        return t;
+      }) as [Target, Target];
+    }
+    const p = (this.aoProgs ??= { ao: link(gl, paperVert, aoFrag), blur: link(gl, paperVert, aoBlurFrag) });
+    gl.disable(gl.BLEND);
+    gl.viewport(0, 0, d.w, d.h);
+    gl.bindVertexArray(this.paperVao);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.aoBufs[0].fbo);
+    gl.useProgram(p.ao.program);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, d.tex);
+    gl.uniform1i(p.ao.u.uDepth, 0);
+    gl.uniform2f(p.ao.u.uInvFocal, 1 / f.proj[0], 1 / f.proj[5]);
+    gl.uniform1f(p.ao.u.uRadius, f.ao!.radius);
+    gl.uniform2f(p.ao.u.uSize, d.w, d.h);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.aoBufs[1].fbo);
+    gl.useProgram(p.blur.program);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.aoBufs[0].tex);
+    gl.uniform1i(p.blur.u.uDepth, 0);
+    gl.uniform1i(p.blur.u.uAO, 1);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.bindVertexArray(null);
+    gl.activeTexture(gl.TEXTURE0);
+  }
+
   /** The Gaussian render's opacity and depth moments at low resolution (see occludeVert). */
   private drawOccluders(f: FrameParams) {
     const gl = this.gl;
@@ -1055,6 +1111,11 @@ export class StrokeRenderer {
     gl.uniform1i(u.uOcclude, occlude && this.depth ? 1 : 0);
     gl.uniform1i(u.uHide, f.occlusion ? 1 : 0);
     gl.uniform2f(u.uDepthSize, this.depth?.w ?? 1, this.depth?.h ?? 1);
+    const ao = occlude && f.ao && f.ao.strength > 0 && this.aoBufs ? f.ao.strength : 0;
+    gl.activeTexture(gl.TEXTURE4);
+    gl.bindTexture(gl.TEXTURE_2D, ao ? this.aoBufs![1].tex : null);
+    gl.uniform1i(u.uAO, 4);
+    gl.uniform1f(u.uAOStrength, Math.min(ao, 1));
     gl.activeTexture(gl.TEXTURE3);
     gl.bindTexture(gl.TEXTURE_2D, this.seenTex[1]);
     gl.uniform1i(u.uPrevSeen, 3);
@@ -1128,6 +1189,11 @@ export class StrokeRenderer {
     gl.deleteProgram(this.project.program);
     gl.deleteBuffer(this.quadIndices);
     gl.deleteTexture(this.order);
+    for (const t of this.aoBufs ?? []) {
+      gl.deleteFramebuffer(t.fbo);
+      gl.deleteTexture(t.tex);
+    }
+    if (this.aoProgs) for (const pr of Object.values(this.aoProgs)) gl.deleteProgram(pr.program);
     this.gpuSorter?.dispose();
     gl.deleteVertexArray(this.vao);
     gl.deleteVertexArray(this.paperVao);

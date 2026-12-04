@@ -81,6 +81,9 @@ uniform highp sampler2D uDepth;
 uniform highp sampler2D uGauss;
 uniform vec2 uDepthSize;
 uniform int uOcclude;
+// Ambient occlusion (see aoFrag), and how much it darkens (0: off).
+uniform sampler2D uAO;
+uniform float uAOStrength;
 // Fade strokes by how much the surfaces in front let through (occlusion on).
 uniform int uHide;
 // Last frame's occlusion per splat (see below), and the weight of this frame's.
@@ -354,6 +357,8 @@ void main() {
       vec4 g = (v0 + 0.25) * g0 + (v1 + 0.15) * g1 + (v2 + 0.15) * g2 + (v3 + 0.15) * g3 + (v4 + 0.15) * g4;
       col.rgb = mix(col.rgb, g.rgb / max(g.a, 1e-3), paint.z * smoothstep(0.0, 0.05, g.a));
     }
+    // Ambient occlusion at the splat's centre: creases and corners darker.
+    if (uAOStrength > 0.0) col.rgb *= mix(1.0, texture(uAO, c * 0.5 + 0.5).r, uAOStrength);
     // Occlusion: a stroke is as opaque as the Gaussian render shows its
     // splat: its own opacity times what the surfaces in front of it let
     // through, over its footprint. Otherwise a splat the render barely shows
@@ -1245,6 +1250,79 @@ void main() {
   float u = 1.0 / vZ;
   oDepth = vBack == 1 ? vec4(0.0) : vec4(w * u, w * u * u, 0.0, w);
   oColor = vec4(w * vColor, w);
+}
+`;
+
+/**
+ * Ambient occlusion (FrameParams.ao), on the low-resolution Gaussian render's
+ * depth: volumetric obscurance. Of a sphere of radius uRadius round the
+ * point, how much lies behind the surface the render shows, from 12 depths
+ * round it: a flat surface leaves half, a crease or corner more (darker),
+ * an edge less (not lightened). Needs no normals, which splat depth makes
+ * noisy. Depths far in front (another object) and empty pixels count as
+ * flat, so nothing gets a dark halo from what passes in front of it.
+ */
+export const aoFrag = /* glsl */ `#version 300 es
+precision highp float;
+uniform highp sampler2D uDepth;
+uniform vec2 uInvFocal;  // 1 / the projection's x and y scale
+uniform float uRadius;   // world units
+uniform vec2 uSize;      // the buffer, px
+in vec2 vUV;
+out vec4 ao;
+// The depth the render shows at uv (from its mean inverse depth), 0 if empty.
+float depthAt(vec2 uv) {
+  vec4 m = textureLod(uDepth, uv, 0.0);
+  return m.a > 0.05 && m.r > 0.0 ? m.a / m.r : 0.0;
+}
+void main() {
+  float z = depthAt(vUV);
+  if (z <= 0.0) { ao = vec4(1.0); return; }
+  // The radius on screen, px; at most a quarter of the buffer's height.
+  float px = uRadius * 0.5 * uSize.x / (uInvFocal.x * z);
+  if (px < 1.0) { ao = vec4(1.0); return; }
+  px = min(px, 0.25 * uSize.y);
+  float R = px * 2.0 * uInvFocal.x * z / uSize.x;
+  // Samples on a golden-angle spiral, turned per pixel (interleaved gradient
+  // noise; the blur after takes the pattern out).
+  float turn = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  float filled = 0.0, total = 0.0;
+  for (int i = 0; i < 12; i++) {
+    float r = sqrt((float(i) + 0.5) / 12.0);
+    float a = turn + float(i) * 2.3999632;
+    float zs = depthAt(vUV + vec2(cos(a), sin(a)) * r * px / uSize);
+    float h = sqrt(max(1.0 - r * r, 0.0)) * R;  // half the sphere's depth there
+    // Behind the surface counts as solid.
+    float f = zs <= 0.0 || z - zs > 2.0 * R ? h : clamp(z + h - max(zs, z - h), 0.0, 2.0 * h);
+    filled += f;
+    total += 2.0 * h;
+  }
+  ao = vec4(clamp(2.0 - 2.0 * filled / max(total, 1e-9), 0.0, 1.0));
+}
+`;
+
+// The occlusion blurred over 5 x 5 pixels, among those at about the same depth.
+export const aoBlurFrag = /* glsl */ `#version 300 es
+precision highp float;
+uniform sampler2D uAO;
+uniform highp sampler2D uDepth;
+out vec4 ao;
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  ivec2 last = textureSize(uAO, 0) - 1;
+  vec4 m0 = texelFetch(uDepth, p, 0);
+  float u0 = m0.a > 0.05 ? m0.r / m0.a : 0.0;
+  float sum = 0.0, w = 0.0;
+  for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {
+    ivec2 q = clamp(p + ivec2(x, y), ivec2(0), last);
+    vec4 m = texelFetch(uDepth, q, 0);
+    float u = m.a > 0.05 ? m.r / m.a : 0.0;
+    float k = u0 > 0.0 && u > 0.0 ? exp(-abs(u - u0) / (0.05 * u0)) : (u0 > 0.0 || u > 0.0 ? 0.0 : 1.0);
+    k *= float((3 - abs(x)) * (3 - abs(y)));
+    sum += k * texelFetch(uAO, q, 0).r;
+    w += k;
+  }
+  ao = vec4(w > 0.0 ? sum / w : 1.0);
 }
 `;
 

@@ -105,6 +105,8 @@ export interface ViewerOptions {
    * both off that pass is skipped, about 1 ms a frame.
    */
   colorSampling?: boolean;
+  /** Ambient occlusion on the strokes (see `setAmbientOcclusion`); off by default. */
+  ambientOcclusion?: Partial<AmbientOcclusion>;
   /** Filling the small gaps the strokes leave (see `setFill`); off by default. */
   fill?: Partial<FillOptions>;
   /**
@@ -132,6 +134,20 @@ export interface ViewerOptions {
  * half a million splats (about 2 ms), the worker above.
  */
 export type SortMode = 'auto' | 'gpu' | 'cpu';
+
+/**
+ * Ambient occlusion: creases, corners and the ground under things darken the
+ * strokes there. Worked out on the low-resolution Gaussian render's depth (see
+ * aoFrag in shaders.ts), and each stroke takes it at its splat's centre.
+ */
+export interface AmbientOcclusion {
+  /** How much it darkens, 0 (off, the default) to 1. */
+  strength: number;
+  /** How far round each point it looks, as a share of the camera's distance to what it orbits (default 0.1). */
+  radius: number;
+}
+
+export const defaultAmbientOcclusion: AmbientOcclusion = { strength: 0, radius: 0.1 };
 
 /** 'sploot': brush strokes. 'splat': the plain Gaussian splats, for reference. */
 export type RenderMode = 'sploot' | 'splat';
@@ -273,6 +289,7 @@ export class SplootViewer {
     if (opts.occlusion) this.setOcclusion(true);
     if (opts.colorSampling === false) this.setColorSampling(false);
     if (opts.fill) this.setFill(opts.fill);
+    if (opts.ambientOcclusion) this.setAmbientOcclusion(opts.ambientOcclusion);
     if (opts.framePacing === false) this.framePacing = false;
     if (opts.sort) this.sortModeValue = opts.sort;
     this.brush = { ...defaultBrush };
@@ -524,6 +541,15 @@ export class SplootViewer {
   /** Strokes take the Gaussian render's colour, or keep their splat's; see `ViewerOptions.colorSampling`. */
   setColorSampling(on: boolean) {
     this.colorSampling = !!on;
+    this.dirty = true;
+  }
+
+  /** See `AmbientOcclusion`. Treat as read-only. */
+  ambientOcclusion: AmbientOcclusion = { ...defaultAmbientOcclusion };
+
+  /** Darken creases and corners (see `AmbientOcclusion`); unset keys keep their value. */
+  setAmbientOcclusion(ao: Partial<AmbientOcclusion>) {
+    this.ambientOcclusion = { ...this.ambientOcclusion, ...ao };
     this.dirty = true;
   }
 
@@ -829,6 +855,8 @@ export class SplootViewer {
       settle,
       occlusion: this.occlusion,
       colorSampling: this.colorSampling,
+      ao: this.ambientOcclusion.strength > 0
+        ? { strength: this.ambientOcclusion.strength, radius: this.ambientOcclusion.radius * this.controls.distance } : null,
     });
     this.onDraw?.(now);
     return true;

@@ -3,6 +3,7 @@ import {
   brushPresets,
   defaultBrush,
   defaultAnimation,
+  defaultAmbientOcclusion,
   defaultCleanup,
   defaultFill,
   type BrushSettings,
@@ -889,6 +890,26 @@ function build() {
     apply(box.checked);
     return box;
   };
+  // Ambient occlusion: creases and corners darken the strokes there. On or
+  // off by a checkbox; the strength you had comes back when it's turned on again.
+  const AO_STRENGTH = 0.6;
+  let aoAmount = viewer.ambientOcclusion.strength || AO_STRENGTH;
+  const aoOn = el('input', { type: 'checkbox', checked: viewer.ambientOcclusion.strength > 0 });
+  const aoStrength = scrubNumber({ value: aoAmount, min: 0.05, max: 1, step: 0.05, reset: AO_STRENGTH, label: 'Crease shading strength', ...percent,
+    onChange: (v) => { aoAmount = v; if (aoOn.checked) viewer.setAmbientOcclusion({ strength: v }); } });
+  const aoRadius = scrubNumber({ value: viewer.ambientOcclusion.radius, min: 0.02, max: 0.5, step: 0.01, reset: defaultAmbientOcclusion.radius, label: 'Crease shading radius', format: (v) => v.toFixed(2),
+    onChange: (v) => viewer.setAmbientOcclusion({ radius: v }) });
+  const aoSubRows = [
+    el('div', { className: 'row', title: 'How much creases and corners darken' }, el('label', { textContent: 'Strength' }), aoStrength.el),
+    el('div', { className: 'row', title: 'How far round each point it looks for surfaces that close it in, as a share of the camera\'s distance to what it orbits' }, el('label', { textContent: 'Radius' }), aoRadius.el),
+  ];
+  const aoState = () => aoSubRows.forEach((r) => r.classList.toggle('inactive', !aoOn.checked));
+  aoOn.onchange = () => { viewer.setAmbientOcclusion({ strength: aoOn.checked ? aoAmount : 0 }); aoState(); };
+  aoState();
+  const aoRows = [
+    el('label', { className: 'check', title: 'Ambient occlusion: creases, corners and the ground under things darken the strokes there, worked out from the scene\'s depth' }, aoOn, 'Crease shading'),
+    ...aoSubRows,
+  ];
   const occ = savedCheck('sploot-occlusion', 'occlusion', false, (on) => viewer.setOcclusion(on));
   const colourSampling = savedCheck('sploot-color-sampling', 'colorsampling', true, (on) => viewer.setColorSampling(on));
   const fpsOn = savedCheck('sploot-fps', 'fps', false, (on) => fps.show(on));
@@ -905,6 +926,7 @@ function build() {
       occ, 'Occlusion'),
     el('label', { className: 'check', title: 'Strokes take the plain Gaussian render\'s colour where their splat lies (by each brush\'s From Gaussians), which evens out blotchy splat colours. Off, every stroke keeps its splat\'s own colour.\n\nEither one renders the scene once more as Gaussians, at low resolution (which also lets strokes follow edges); with both off that is skipped, about 1 ms a frame faster.' },
       colourSampling, 'Colour sampling'),
+    ...aoRows,
     el('label', { className: 'check', title: 'When frames take longer than the screen\'s refresh, draw them on an even fraction of it (60, 40 or 30 fps on a 120 Hz screen) so each stays on screen equally long. Motion is even, at a somewhat lower frame rate; off, it draws each frame as soon as it can, faster on average but uneven (70 fps on a 120 Hz screen shows frames for one refresh or two at random).' },
       pacing, 'Even frame pacing'),
     el('label', { className: 'check', title: 'Frames drawn per second, top right. The picture is only redrawn when something changes, so it reads "idle" while nothing moves.' },
