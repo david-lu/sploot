@@ -177,8 +177,10 @@ export function buildVolumetricUI(viewer: SplootViewer, body: HTMLElement, el: E
     sync();
     commit();
   };
-  const dist = scrubNumber({ value: 0, min: 0, max: 100, step: 0.01, label: 'Keypoint distance', format: (d) => `${d.toFixed(2)}×`,
-    onChange: (d) => edit((k) => (k.position = Math.min(1, Math.max(0, d / v.range)))) });
+  // Distance: a slider along the gradient, and how far that is.
+  const dist = el('input', { type: 'range', min: 0, max: 1, step: 0.001, ariaLabel: 'Keypoint distance' });
+  const distOut = el('output');
+  dist.oninput = () => edit((k) => (k.position = Number(dist.value)));
   const opOn = el('input', { type: 'checkbox' });
   let lastOpacity = 1;
   const opacity = scrubNumber({ value: 1, min: 0, max: 1, step: 0.01, reset: 1, label: 'Keypoint opacity', ...percent,
@@ -200,7 +202,7 @@ export function buildVolumetricUI(viewer: SplootViewer, body: HTMLElement, el: E
   const amountRow = el('div', { className: 'row', title: 'How far splats here are tinted toward the colour' }, el('label', { textContent: 'Strength' }), amount.el);
   const card = el('div', { className: 'volume-card' },
     el('div', { className: 'volume-head' }, title, el('span', { className: 'volume-buttons' }, prev, next, del)),
-    el('div', { className: 'row', title: 'How far from the camera, as a multiple of its distance to what it orbits (1 is the orbit\'s centre)' }, el('label', { textContent: 'Distance' }), dist.el),
+    el('div', { className: 'row volume-distance', title: 'How far from the camera, as a multiple of its distance to what it orbits (1 is the orbit\'s centre)' }, el('label', { textContent: 'Distance' }), dist, distOut),
     el('label', { className: 'check', title: 'Off, splats here keep their own opacity' }, opOn, 'Opacity'),
     opRow,
     el('label', { className: 'check', title: 'Off, splats here keep their own colour' }, tintOn, 'Tint'),
@@ -242,7 +244,8 @@ export function buildVolumetricUI(viewer: SplootViewer, body: HTMLElement, el: E
     title.textContent = sel ? `Keypoint ${s.indexOf(sel) + 1} of ${s.length}` : 'No keypoint selected';
     del.disabled = !sel || v.keys.length < 2;
     if (sel) {
-      dist.set(sel.position * v.range);
+      dist.value = String(sel.position);
+      distOut.textContent = `${(sel.position * v.range).toFixed(2)}×`;
       opOn.checked = sel.opacity !== null;
       opacity.set(sel.opacity ?? lastOpacity);
       tintOn.checked = !!sel.tint;
