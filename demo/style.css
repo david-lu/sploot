@@ -50,6 +50,8 @@ html.panel-collapsed #collapse svg { transform: rotate(90deg); }
 h1 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -0.02em; }
 #panel > header .title { margin-bottom: 10px; }
 .title-name { display: flex; align-items: center; gap: 6px; }
+.title-name .logo { width: 20px; height: 20px; margin-right: -2px; }
+html.panel-collapsed .title-name { flex-direction: column; }
 .title-name .help { width: 17px; height: 17px; font-size: 11px; }
 html.panel-collapsed .title-name .help { display: none; }
 #collapse {
@@ -164,6 +166,7 @@ select, input[type=text] { width: 100%; font: inherit; padding: 3px 6px; border:
 .check { display: flex; gap: 6px; align-items: center; color: var(--ink-2); }
 #status { padding: 8px 14px 10px; border-top: 1px solid var(--line); color: #6b6156; font-size: 12px; }
 #status:empty { display: none; }
+#status:has(> .help) { display: flex; align-items: center; gap: 6px; }
 
 /* The scene picker's own panel, top left */
 #scene-panel {
@@ -184,6 +187,7 @@ select, input[type=text] { width: 100%; font: inherit; padding: 3px 6px; border:
   html.panel-collapsed #panel { height: 44px; }
   html.panel-collapsed .title { flex-direction: row; padding: 0 12px; }
   html.panel-collapsed h1 { writing-mode: horizontal-tb; }
+  html.panel-collapsed .title-name { flex-direction: row; }
   #panel-resize { display: none; }
   #collapse svg { transform: none; }
   html.panel-collapsed #collapse svg { transform: rotate(180deg); }

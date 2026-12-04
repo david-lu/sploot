@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="431 195 672 672">
+  <clipPath id="drop">
+    <path d="M767 205C700 290 543 470 543 633A224 224 0 0 0 991 633C991 470 834 290 767 205Z"/>
+  </clipPath>
+  <g clip-path="url(#drop)">
+    <rect x="431" y="195" width="672" height="231" fill="#fdd411"/>
+    <rect x="431" y="425" width="672" height="216" fill="#ff8a05"/>
+    <rect x="431" y="640" width="672" height="227" fill="#fc2a28"/>
+  </g>
+</svg>

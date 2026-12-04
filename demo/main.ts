@@ -59,15 +59,20 @@ function sceneStatus(name: string) {
   statusScene = name;
   showSceneStatus();
 }
+const statusText = document.createElement('span');
+const statusHelp = helpButton('the count', () => viewer.mode === 'splat'
+  ? 'Splats drawn this frame, of all the scene\'s splats.\n\nA Gaussian splat is one soft, coloured blob; a scene is made of hundreds of thousands of them. The rest are off screen or too faint to draw.'
+  : 'Sploots drawn this frame, of all the scene\'s splats.\n\nA sploot is a Gaussian splat drawn as a brush stroke: the splat gives the stroke its place, size, angle and colour, and the brush gives its shape and texture.\n\nThe rest are off screen, faded out, thinned, hidden by a rule or merged away.');
 function showSceneStatus() {
   if (statusScene === null) return;
   const total = viewer.splatCount;
   const drawn = viewer.strokesDrawn;
   const kind = viewer.mode === 'splat' ? 'splats' : 'sploots';
-  statusEl.textContent = drawn === null
+  statusText.textContent = drawn === null
     ? `${total.toLocaleString()} splats`
-    : `${Math.min(drawn, total).toLocaleString()} / ${total.toLocaleString()} ${kind}`;
-  statusEl.title = drawn === null ? '' : `${kind === 'sploots' ? 'Strokes' : 'Gaussians'} this frame draws, of the scene's splats: the rest are off screen, faded out, thinned or hidden by a rule`;
+    : `${Math.min(drawn, total).toLocaleString()} / ${total.toLocaleString()} ${kind} `;
+  if (statusText.parentNode !== statusEl) statusEl.replaceChildren(statusText);
+  if (drawn === null) statusHelp.remove(); else if (!statusHelp.isConnected) statusEl.append(statusHelp);
 }
 setInterval(showSceneStatus, 250);
 
@@ -611,7 +616,7 @@ function section(title: string, openByDefault: boolean, brush: boolean) {
 function buildAbout() {
   const p = (...kids: (Node | string)[]) => el('p', {}, ...kids);
   const about = el('div', { className: 'about' },
-    p(el('b', { textContent: 'sploot' }), ' paints Gaussian splats as brush strokes. A splat scene is a 3D capture made of millions of soft, coloured blobs; sploot lays each one down as a stroke, back to front like a painting, live as you move.'),
+    p('A ', el('b', { textContent: 'sploot' }), ' is a Gaussian splat drawn as a brush stroke. A splat scene is a 3D capture made of millions of splats, soft coloured blobs; sploot paints each one as a stroke, which takes the splat\'s place, size, angle and colour, and the brush\'s shape and texture. They\'re laid down back to front like a painting, live as you move.'),
     p('Pick a scene at the top left, or drag a .ply, .splat, .spz or SOG file onto the page (or paste a link to one, or to a scene on SuperSplat, Polycam, Hugging Face or GitHub). A preset sets the look; the Brush and Effects sections change it, and Gaussian splat shows the capture as it is.'),
     p('Drag to look around, W A S D to move, scroll to move forward.'),
     p(el('a', { href: 'https://github.com/david-lu/sploot', target: '_blank', rel: 'noopener', textContent: 'Source on GitHub' })));
