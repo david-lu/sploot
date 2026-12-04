@@ -17,7 +17,7 @@ export interface VolumetricKey {
   /** The colour splats here are tinted toward (CSS hex) and how far (0-1); null: off, the splat's own colour (as amount 0). */
   tint: { color: string; amount: number } | null;
   /**
-   * How blurred the picture is here, 0-1 (1: VOLUMETRIC_MAX_BLUR px across);
+   * How blurred the picture is here, 0-1 (1: a VOLUMETRIC_MAX_BLUR px radius);
    * null or unset: off, sharp (as 0). Each splat's stroke is drawn blurred
    * (by about this, jittered stroke to stroke), so near things blur over
    * what's behind them.

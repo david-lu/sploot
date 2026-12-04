@@ -58,6 +58,33 @@ export function buildCameraUI(viewer: SplootViewer, body: HTMLElement, el: El, r
   };
   setMode(c.mode);
 
+  // Drag: grab (the picture follows the pointer, the default) or look (turn
+  // toward it); kept in this browser while it's Look.
+  const DRAG_KEY = 'sploot-drag';
+  const DRAGS = [
+    ['grab', 'Grab', 'Drag the picture along with the pointer, like Street View'],
+    ['look', 'Look', 'Turn toward the drag, like a mouse in a game: the picture moves against the pointer'],
+  ] as const;
+  const drags = DRAGS.map(([d, label, title]) => {
+    const b = el('button', { type: 'button', textContent: label, title });
+    b.setAttribute('role', 'radio');
+    b.onclick = () => setDrag(d, true);
+    return b;
+  });
+  const setDrag = (d: (typeof DRAGS)[number][0], save = false) => {
+    c.drag = d;
+    drags.forEach((b, i) => b.setAttribute('aria-checked', String(DRAGS[i][0] === d)));
+    if (!save) return;
+    try {
+      if (d === 'grab') localStorage.removeItem(DRAG_KEY);
+      else localStorage.setItem(DRAG_KEY, d);
+    } catch { /* private mode */ }
+  };
+  setDrag((() => { try { return localStorage.getItem(DRAG_KEY); } catch { return null; } })() === 'look' ? 'look' : c.drag);
+  const dragRow = withHelpButton(el('div', { className: 'row wide' }, el('label', { textContent: 'Drag' }),
+    el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Drag' }, ...drags)),
+    'What dragging does to the view.\n\nGrab (the default): the picture moves with the pointer, as if you were dragging it, like Street View.\n\nLook: the camera turns toward the drag, as a mouse does in a game, so the picture moves the other way from the pointer.\n\nRight-drag (or Ctrl- or Cmd-drag) pans either way. Kept in this browser.');
+
   type Show = { format: (v: number) => string; parse?: (t: string) => number | undefined };
   const slider = (label: string, min: number, max: number, step: number, neutral: number, get: () => number, set: (v: number) => void, show: Show, title = '') => {
     const scrub = scrubNumber({ value: get(), min, max, step, reset: neutral, label, ...show, onChange: (v) => set(v) });
@@ -128,6 +155,7 @@ export function buildCameraUI(viewer: SplootViewer, body: HTMLElement, el: El, r
     sub('Navigation'),
     el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Navigation' }, ...modes),
     modeTip,
+    dragRow,
     rotate.row, withHelpButton(move.row),
     sub('Lens'),
     lens.row,

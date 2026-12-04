@@ -107,7 +107,7 @@ export function scenePicker(opts: {
     el('label', { className: 'file' }, 'Open a .ply, .splat or .spz file', fileInput),
     urlForm,
     el('label', { className: 'check', title: 'Captures from the reference 3DGS trainer and COLMAP are usually upside down otherwise' }, flip, 'Scene is Y-down (3DGS / COLMAP)'),
-    el('p', { className: 'tip', textContent: 'You can also drop a file anywhere on the page.' }));
+    el('p', { className: 'tip', textContent: 'You can also drop a file onto the picture.' }));
   const pop = el('div', { className: 'scene-pop', hidden: true }, list, own);
 
   // --- Levels of detail.

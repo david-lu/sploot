@@ -14,8 +14,8 @@ export interface OrbitState {
 /**
  * The camera, driven by pointer, wheel, pinch and keys. Drag to look around
  * from where the camera is; W A S D (or ↑ ↓) to move, ← → to turn, Q and E to
- * go down and up, shift to go faster; the wheel moves forward; right-drag or
- * shift-drag pans. On a touch screen: one finger looks around, a pinch moves
+ * go down and up, shift to go faster; the wheel moves forward; right-drag
+ * (or Ctrl- or Cmd-drag) pans. On a touch screen: one finger looks around, a pinch moves
  * forward and back (as the wheel), two fingers dragged pan.
  * Panning, like the keys, follows the mode.
  * - `'walk'` (default): moving stays level (looking up or down doesn't take
@@ -42,11 +42,19 @@ export class OrbitControls {
   bounds: { center: Vec3; radius: number } | null = null;
   mode: 'fly' | 'walk' = 'walk';
   /**
-   * Turn speed: radians per px dragged, at a 50° field of view. It's scaled
-   * by the field of view, so a drag moves the picture the same share of the
-   * screen whatever the lens (a 10° telephoto turns a fifth as fast).
+   * Turn speed: with `drag: 'look'`, 0.6 × this many radians per px dragged
+   * at a 50° field of view (Grab, and ← →, go by it over its default 0.006).
+   * It's scaled by the field of view, so a drag moves the picture the same
+   * share of the screen whatever the lens (a 10° telephoto turns a fifth as fast).
    */
   rotateSpeed = 0.006;
+  /**
+   * What a drag does: `'grab'` (default) drags the picture along with the
+   * pointer, like Street View (the point under it stays there at the default
+   * `rotateSpeed`); `'look'` turns the camera toward it instead, like a mouse
+   * in a first-person game, so the picture moves against the pointer.
+   */
+  drag: 'look' | 'grab' = 'grab';
   /** Fly speed, in units of the orbit distance per second. */
   moveSpeed = 0.6;
   /**
@@ -75,6 +83,8 @@ export class OrbitControls {
     el.addEventListener('pointermove', this.onMove, o);
     el.addEventListener('pointerup', this.onUp, o);
     el.addEventListener('pointercancel', this.onUp, o);
+    // The drag was taken away (the window lost focus, say) without a pointerup.
+    el.addEventListener('lostpointercapture', this.onUp, o);
     el.addEventListener('wheel', this.onWheel, { ...o, passive: false });
     el.addEventListener('contextmenu', (e) => e.preventDefault(), o);
     window.addEventListener('keydown', this.onKey, o);
@@ -174,13 +184,17 @@ export class OrbitControls {
     if (!this.enabled) return;
     this.el.setPointerCapture(e.pointerId);
     this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    this.panMode = e.button === 2 || e.button === 1 || e.shiftKey || e.ctrlKey || e.metaKey;
+    // Not Shift: it's the key for moving faster, and panning moves the picture
+    // the other way from looking, so a drag while moving fast would turn round.
+    this.panMode = e.button === 2 || e.button === 1 || e.ctrlKey || e.metaKey;
     if (this.pointers.size === 2) this.pinchDist = this.pinch();
   };
 
   private onMove = (e: PointerEvent) => {
     const prev = this.pointers.get(e.pointerId);
     if (!prev || !this.enabled) return;
+    // A mouse with no button held has let go, whether or not its pointerup came.
+    if (e.pointerType === 'mouse' && e.buttons === 0) return this.onUp(e);
     const dx = e.clientX - prev.x;
     const dy = e.clientY - prev.y;
     if (this.pointers.size === 2) {
@@ -197,8 +211,11 @@ export class OrbitControls {
       prev.y = e.clientY;
       if (this.panMode) this.pan(dx, dy);
       else {
-        // Look around from where the camera stands.
-        const k = this.rotateSpeed * 0.6 * this.lensScale();
+        // Look around from where the camera stands. Grabbing turns the other
+        // way, by the angle a pixel spans at the middle of the picture.
+        const k = this.drag === 'grab'
+          ? -(this.rotateSpeed / 0.006) * 2 * Math.tan(this.fov / 2) / Math.max(this.el.clientHeight, 1)
+          : this.rotateSpeed * 0.6 * this.lensScale();
         this.turn(this.yaw - dx * k, this.pitch + dy * k);
         return;
       }
