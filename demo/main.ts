@@ -717,7 +717,7 @@ function build() {
   // around it. Off by default and apart from presets; turned on, gaps up to
   // this many px are filled.
   const FILL_PX = 24;
-  type FillKey = Exclude<keyof FillOptions, 'backfill'>;
+  type FillKey = Exclude<keyof FillOptions, 'backfill' | 'enclosedOnly'>;
   const fillRows: HTMLElement[] = [];
   const fillInputs = new Map<FillKey, ScrubNumber>();
   const fillSlider = (key: FillKey, label: string, min: number, max: number, step: number, title: string) => {
@@ -751,6 +751,11 @@ function build() {
   backfillBox.onchange = () => viewer.setFill({ backfill: backfillBox.checked });
   const backfillRow = el('label', { className: 'check', title: 'Paint the plain Gaussian render under bare paper too big to be a gap, where the scan is thin. It also leaves a solid rim round a subject\'s outline, from the Gaussians\' soft edges' }, backfillBox, 'Underpaint from Gaussians');
   fillRows.push(backfillRow);
+  // Only gaps the paint closes all the way round.
+  const enclosedBox = el('input', { type: 'checkbox', checked: viewer.fill.enclosedOnly });
+  enclosedBox.onchange = () => viewer.setFill({ enclosedOnly: enclosedBox.checked });
+  const enclosedRow = el('label', { className: 'check', title: 'Fill only gaps the strokes close all the way round. Off, notches and bays along an outline fill too; on, paper with a way out to the open paper beyond stays paper' }, enclosedBox, 'Only enclosed gaps');
+  fillRows.push(enclosedRow);
   const fillGroup = el('div', { className: 'fill-group' },
     el('label', { className: 'check', title: 'Fill bare paper between strokes with the colours around it. Sploot mode only; presets don\'t change it.' }, fillOn, 'Fill gaps'),
     fillSlider('gaps', 'Max gap px', 1, 160, 1, 'Gaps up to this many px across are filled with the average of the colours around them; larger empty areas stay paper'),
@@ -758,6 +763,7 @@ function build() {
     fillSlider('spread', 'Colour spread', 0.25, 3, 0.05, 'How far around a gap its colours are averaged, × the gap size: less keeps more local colour, more blends smoother'),
     fillSlider('softness', 'Soft edge', 0, 1, 0.01, 'Feather where the fill meets bare paper'),
     fillSlider('texture', 'Texture', 0, 1, 0.01, 'Break the fill up with a grainy, scumbled texture'),
+    enclosedRow,
     backfillRow);
   fillState();
   buildBackgroundUI(paper, el('div', { className: 'row wide' }, el('label', { textContent: 'Colour' }), bg));

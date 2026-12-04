@@ -1312,12 +1312,62 @@ void main() {
 }
 `;
 
+// Gaps the paint closes all the way round (FillOptions.enclosedOnly): open
+// paper (the far pixels) spreads through bare paper, never through paint; a
+// gap it reaches has a way out and isn't filled. In uReach: 0 paint, 0.5
+// bare paper, 1 reached.
+export const gapReachInitFrag = /* glsl */ `#version 300 es
+precision highp float;
+precision highp isampler2D;
+uniform sampler2D uLayer;
+uniform float uLevel;
+uniform isampler2D uFar;
+in vec2 vUV;
+out vec4 reach;
+void main() {
+  bool painted = textureLod(uLayer, vUV, uLevel).a > 0.5;  // as gapSeedFrag
+  bool far = texelFetch(uFar, ivec2(gl_FragCoord.xy), 0).x >= 0;
+  reach = vec4(painted ? 0.0 : far ? 1.0 : 0.5);
+}
+`;
+
+// One step: bare paper is reached if, up, down, left or right, reached paper
+// lies within uK px with no paint in between (4-connected, so paint touching
+// only at corners still closes a gap).
+export const gapReachFrag = /* glsl */ `#version 300 es
+precision highp float;
+uniform sampler2D uReach;
+uniform int uK;
+out vec4 reach;
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  ivec2 size = textureSize(uReach, 0);
+  float v = texelFetch(uReach, p, 0).r;
+  if (v < 0.25 || v > 0.75) { reach = vec4(v); return; }
+  const ivec2 dirs[4] = ivec2[4](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1));
+  for (int d = 0; d < 4; d++) {
+    for (int s = 1; s <= uK; s++) {
+      ivec2 q = p + dirs[d] * s;
+      if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size))) break;
+      float t = texelFetch(uReach, q, 0).r;
+      if (t < 0.25) break;
+      if (t > 0.75) { reach = vec4(1.0); return; }
+    }
+  }
+  reach = vec4(0.5);
+}
+`;
+
 // The closed area: farther than uR from everything the grown area left
-// out. Soft over a pixel and a half, so it scales up smoothly.
+// out. Soft over a pixel and a half, so it scales up smoothly. With
+// uEnclosed, less what open paper reached (and the pixels round it, so the
+// mask, scaled up, doesn't fringe the paint along it).
 export const gapMaskFrag = /* glsl */ `#version 300 es
 precision highp float;
 precision highp isampler2D;
 uniform isampler2D uSeeds;
+uniform sampler2D uReach;
+uniform bool uEnclosed;
 uniform float uR;
 uniform float uSoft;  // feather, × uR
 out vec4 mask;
@@ -1325,6 +1375,12 @@ void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
   ivec2 s = texelFetch(uSeeds, p, 0).xy;
   float m = s.x < 0 ? 1.0 : smoothstep(uR - 0.5, uR + 1.0 + uSoft * uR, length(vec2(s - p)));
+  if (uEnclosed && m > 0.0) {
+    ivec2 last = textureSize(uReach, 0) - 1;
+    for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+      if (texelFetch(uReach, clamp(p + ivec2(x, y), ivec2(0), last), 0).r > 0.75) m = 0.0;
+    }
+  }
   mask = vec4(m);
 }
 `;

@@ -1,6 +1,6 @@
 import { COV_SCALE, type PackedSplats } from './pack';
 import {
-  gapCompositeFrag, gapFarFrag, gapMaskFrag, gapSeedFrag, gradeFrag, jumpFloodFrag, occludeFrag, occludeVert,
+  gapCompositeFrag, gapFarFrag, gapMaskFrag, gapReachFrag, gapReachInitFrag, gapSeedFrag, gradeFrag, jumpFloodFrag, occludeFrag, occludeVert,
   paperFrag, paperVert, projectFrag, projectVert, strokeFragWith, strokeVert,
 } from './shaders';
 import { defaultBrush, defaultTip, type BrushSettings, type BrushTip, type FillOptions } from './types';
@@ -17,6 +17,11 @@ import layout from './brushes/layout.json';
 const QUADS_PER_INSTANCE = 128;
 /** Gap filling finds gaps at 1/this of the picture's size (they sit under the strokes, so it needn't be sharp). */
 const GAP_SCALE = 4;
+/**
+ * Passes that spread open paper through bare paper (FillOptions.enclosedOnly),
+ * each up to half the gap size in a straight line: about 6 gap sizes in all.
+ */
+const REACH_STEPS = 12;
 
 /** The rules the shaders get: known brushes, at most 8. */
 function activeRules(b: BrushSettings) {
@@ -168,6 +173,8 @@ interface GapBuffers {
   layer: Target;
   flood: [Target, Target];
   mask: Target;
+  /** Where open paper reaches (FillOptions.enclosedOnly), ping-ponged. */
+  reach: [Target, Target];
 }
 
 /**
@@ -246,7 +253,7 @@ export class StrokeRenderer {
   private pollRaf = 0;
   private paper: ReturnType<typeof link>;
   private post: ReturnType<typeof link>;
-  private gapProgs: Record<'seed' | 'flood' | 'far' | 'mask' | 'composite', ReturnType<typeof link>> | null = null;
+  private gapProgs: Record<'seed' | 'flood' | 'far' | 'mask' | 'reachInit' | 'reach' | 'composite', ReturnType<typeof link>> | null = null;
   private gap: GapBuffers | null = null;
   private occlude: ReturnType<typeof link>;
   /** Low-resolution Gaussian render: depth moments and colour (see occludeVert). */
@@ -815,6 +822,10 @@ export class StrokeRenderer {
         gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R8, hw, hh);
         filter(gl.LINEAR, gl.LINEAR);
       }),
+      reach: [0, 1].map(() => make(hw, hh, () => {
+        gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R8, hw, hh);
+        filter(gl.NEAREST, gl.NEAREST);
+      })) as [Target, Target],
     };
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     return this.gap;
@@ -824,7 +835,7 @@ export class StrokeRenderer {
     const gl = this.gl;
     const g = this.gap;
     if (!g) return;
-    for (const t of [g.layer, ...g.flood, g.mask]) {
+    for (const t of [g.layer, ...g.flood, g.mask, ...g.reach]) {
       gl.deleteFramebuffer(t.fbo);
       gl.deleteTexture(t.tex);
     }
@@ -844,6 +855,8 @@ export class StrokeRenderer {
       flood: link(gl, paperVert, jumpFloodFrag),
       far: link(gl, paperVert, gapFarFrag),
       mask: link(gl, paperVert, gapMaskFrag),
+      reachInit: link(gl, paperVert, gapReachInitFrag),
+      reach: link(gl, paperVert, gapReachFrag),
       composite: link(gl, paperVert, gapCompositeFrag),
     });
     gl.disable(gl.BLEND);
@@ -882,14 +895,42 @@ export class StrokeRenderer {
       gl.uniform1i(u.uSeeds, 0);
       gl.uniform1f(u.uR, hr);
     });
+    // Only gaps closed all the way round: spread the open paper (the far
+    // pixels) through bare paper, REACH_STEPS steps of up to k px each.
+    const enclosed = !!b?.enclosedOnly;
+    let reached = g.reach[0];
+    if (enclosed) {
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, g.flood[1].tex);
+      gl.activeTexture(gl.TEXTURE0);  // (pass binds its source to the active unit)
+      pass(p.reachInit, g.reach[0], g.layer.tex, (u) => {
+        gl.uniform1i(u.uLayer, 0);
+        gl.uniform1f(u.uLevel, Math.log2(GAP_SCALE));
+        gl.uniform1i(u.uFar, 1);
+      });
+      gl.activeTexture(gl.TEXTURE0);
+      const k = Math.min(Math.max(Math.ceil(hr / 2), 2), 24);
+      for (let i = 0; i < REACH_STEPS; i++) {
+        pass(p.reach, g.reach[(i + 1) % 2], g.reach[i % 2].tex, (u) => {
+          gl.uniform1i(u.uReach, 0);
+          gl.uniform1i(u.uK, k);
+        });
+      }
+      reached = g.reach[REACH_STEPS % 2];
+    }
     // The far seeds are in flood[1]: copy them to flood[0] through one more step of 0 length.
     pass(p.flood, g.flood[0], g.flood[1].tex, (u) => {
       gl.uniform1i(u.uSeeds, 0);
       gl.uniform1i(u.uStep, 0);
     });
     floodFill();
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, reached.tex);
+    gl.activeTexture(gl.TEXTURE0);
     pass(p.mask, g.mask, g.flood[0].tex, (u) => {
       gl.uniform1i(u.uSeeds, 0);
+      gl.uniform1i(u.uReach, 1);
+      gl.uniform1i(u.uEnclosed, enclosed ? 1 : 0);
       gl.uniform1f(u.uR, hr);
       gl.uniform1f(u.uSoft, clamp(b?.softness, 0, 1, 0));
     });

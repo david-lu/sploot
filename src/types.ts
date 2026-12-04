@@ -341,9 +341,17 @@ export interface FillOptions {
    * strokes, so it also leaves a solid rim round the outline of a subject.
    */
   backfill: boolean;
+  /**
+   * Fill only gaps the paint closes all the way round (default false). Off,
+   * any paper the strokes nearly close is filled, notches and bays along an
+   * outline too; on, paper with a way out to the open paper beyond stays
+   * paper (up to about 6 gap sizes along the way: the far end of a longer
+   * crack still fills).
+   */
+  enclosedOnly: boolean;
 }
 
-export const defaultFill: FillOptions = { gaps: 0, opacity: 1, spread: 1, softness: 0, texture: 0, backfill: false };
+export const defaultFill: FillOptions = { gaps: 0, opacity: 1, spread: 1, softness: 0, texture: 0, backfill: false, enclosedOnly: false };
 
 const single = { rules: [] };
 
