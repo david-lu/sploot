@@ -27,7 +27,7 @@ const FAR = 3;
 const WIDTH = 4096;
 /**
  * The most splats (padded) 'auto' sorts on the GPU. The sort's time comes out
- * of the frame (on an M1-class GPU: 512k 2.3 ms, 1M 4.9 ms, 2M 8 ms), while
+ * of the frame (on an M5 Pro: 512k 2.3 ms, 1M 4.9 ms, 2M 8 ms), while
  * the worker's is on another core; above this, turning the camera loses more
  * frames to it (about 10-15% at 1M) than an order that's always current is
  * worth.

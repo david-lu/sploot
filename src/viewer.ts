@@ -125,7 +125,7 @@ export interface ViewerOptions {
 /**
  * Where the splats are sorted back to front. 'gpu': on the GPU, in the frame
  * (a bitonic sort in shader passes; about 5 ms for a million splats on an
- * M1-class GPU, nothing uploaded), so the order is always current, but its
+ * M5 Pro, nothing uploaded), so the order is always current, but its
  * time is the frame's. 'cpu': in a worker (a radix sort, then the order is
  * uploaded); slower, but on another core, so frames don't wait for it, and
  * the new order arrives a frame or two later. 'auto': the GPU for up to
