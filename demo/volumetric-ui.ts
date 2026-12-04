@@ -1,5 +1,6 @@
 import {
   cloneVolumetric,
+  defaultVolumetric,
   hexToRgb,
   rgbToHex,
   sampleVolumetric,
@@ -27,10 +28,7 @@ const ACCENT = '#b5562e';
  */
 export function buildVolumetricUI(viewer: SplootViewer, body: HTMLElement, el: El) {
   const v = cloneVolumetric(viewer.volumetric);
-  const farthest = () => Math.max(0, ...v.keys.map((k) => k.distance));
-  // How far the bar reaches (the editor's own; past the last keypoint nothing changes).
-  let range = Math.max(3, farthest());
-  const sorted = () => [...v.keys].sort((a, b) => a.distance - b.distance);
+  const sorted = () => [...v.keys].sort((a, b) => a.position - b.position);
   let sel: VolumetricKey | null = sorted()[1] ?? sorted()[0] ?? null;
   const commit = () => viewer.setVolumetric(v);
 
@@ -40,8 +38,9 @@ export function buildVolumetricUI(viewer: SplootViewer, body: HTMLElement, el: E
   canvas.style.height = H + 'px';
   const ctx = canvas.getContext('2d')!;
   let W = 260;
-  const xOf = (d: number) => PX + (d / range) * (W - 2 * PX);
-  const dOf = (x: number) => Math.min(range, Math.max(0, ((x - PX) / (W - 2 * PX)) * range));
+  // Bar x ↔ position along the gradient (0-1).
+  const xOf = (p: number) => PX + p * (W - 2 * PX);
+  const pOf = (x: number) => Math.min(1, Math.max(0, (x - PX) / (W - 2 * PX)));
 
   const draw = () => {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -59,7 +58,7 @@ export function buildVolumetricUI(viewer: SplootViewer, body: HTMLElement, el: E
       }
     }
     for (let x = PX; x < W - PX; x++) {
-      const s = sampleVolumetric(v, dOf(x + 0.5));
+      const s = sampleVolumetric(v, pOf(x + 0.5));
       const c = SAMPLE.map((b, k) => Math.round((b + (s.color[k] - b) * s.amount) * 255));
       ctx.fillStyle = `rgba(${c.join(',')},${s.opacity})`;
       ctx.fillRect(x, BAR_T, 1, BAR_B - BAR_T);
@@ -68,14 +67,17 @@ export function buildVolumetricUI(viewer: SplootViewer, body: HTMLElement, el: E
     ctx.lineWidth = 1;
     ctx.strokeRect(PX + 0.5, BAR_T + 0.5, W - 2 * PX - 1, BAR_B - BAR_T - 1);
     // What the camera orbits.
-    const fx = Math.round(xOf(1)) + 0.5;
-    ctx.setLineDash([2, 2]);
-    ctx.strokeStyle = ACCENT + '99';
-    ctx.beginPath(); ctx.moveTo(fx, BAR_T); ctx.lineTo(fx, BAR_B); ctx.stroke();
-    ctx.setLineDash([]);
+    const focus = 1 / v.range;
+    const fx = Math.round(xOf(focus)) + 0.5;
+    if (focus <= 1) {
+      ctx.setLineDash([2, 2]);
+      ctx.strokeStyle = ACCENT + '99';
+      ctx.beginPath(); ctx.moveTo(fx, BAR_T); ctx.lineTo(fx, BAR_B); ctx.stroke();
+      ctx.setLineDash([]);
+    }
     // Keypoint tabs: filled with their tint, with a bar for their opacity.
     for (const k of sorted()) {
-      const x = xOf(k.distance), on = k === sel;
+      const x = xOf(k.position), on = k === sel;
       ctx.beginPath();
       ctx.moveTo(x, BAR_B + 1); ctx.lineTo(x - 6, BAR_B + 7); ctx.lineTo(x - 6, TAB_B); ctx.lineTo(x + 6, TAB_B); ctx.lineTo(x + 6, BAR_B + 7);
       ctx.closePath();
@@ -96,8 +98,8 @@ export function buildVolumetricUI(viewer: SplootViewer, body: HTMLElement, el: E
     ctx.textBaseline = 'alphabetic';
     ctx.fillStyle = '#8a7d6e';
     ctx.textAlign = 'left'; ctx.fillText('camera', PX, H - 2);
-    ctx.textAlign = 'right'; ctx.fillText(`${+range.toFixed(1)}×`, W - PX, H - 2);
-    if (xOf(1) > PX + 52 && xOf(1) < W - PX - 30) { ctx.textAlign = 'center'; ctx.fillStyle = ACCENT; ctx.fillText('focus', fx, H - 2); }
+    ctx.textAlign = 'right'; ctx.fillText(`${+v.range.toFixed(2)}×`, W - PX, H - 2);
+    if (focus <= 1 && fx > PX + 52 && fx < W - PX - 30) { ctx.textAlign = 'center'; ctx.fillStyle = ACCENT; ctx.fillText('focus', fx, H - 2); }
   };
 
   const at = (ev: PointerEvent | MouseEvent) => {
@@ -105,7 +107,7 @@ export function buildVolumetricUI(viewer: SplootViewer, body: HTMLElement, el: E
     return { x: ev.clientX - r.left, y: ev.clientY - r.top };
   };
   const hit = (x: number, y: number) =>
-    y > BAR_B - 2 && y < TAB_B + 3 ? sorted().reverse().find((k) => Math.abs(xOf(k.distance) - x) < 7) ?? null : null;
+    y > BAR_B - 2 && y < TAB_B + 3 ? sorted().reverse().find((k) => Math.abs(xOf(k.position) - x) < 7) ?? null : null;
   const remove = (k: VolumetricKey) => {
     if (v.keys.length < 2) return;
     v.keys = v.keys.filter((q) => q !== k);
@@ -119,10 +121,10 @@ export function buildVolumetricUI(viewer: SplootViewer, body: HTMLElement, el: E
     let k = hit(x, y);
     if (!k) {
       // A new keypoint, with what's there already: the picture doesn't change until you change it.
-      const d = dOf(x), s = sampleVolumetric(v, d);
-      const tinted = v.keys.some((q) => q.tint);
-      k = { distance: d, opacity: s.opacity, tint: tinted ? { color: rgbToHex(s.color), amount: s.amount } : null };
-      v.keys.push(k);
+      const p = pOf(x), s = sampleVolumetric(v, p);
+      const nk: VolumetricKey = { position: p, opacity: s.opacity, tint: { color: s.amount > 0 ? rgbToHex(s.color) : lastTint.color, amount: s.amount } };
+      v.keys.push(nk);
+      k = nk;
       commit();
     }
     sel = k;
@@ -142,7 +144,7 @@ export function buildVolumetricUI(viewer: SplootViewer, body: HTMLElement, el: E
       remove(k);
       return;
     }
-    drag.distance = dOf(x);
+    drag.position = pOf(x);
     sync();
     commit();
   };
@@ -176,7 +178,7 @@ export function buildVolumetricUI(viewer: SplootViewer, body: HTMLElement, el: E
     commit();
   };
   const dist = scrubNumber({ value: 0, min: 0, max: 100, step: 0.01, label: 'Keypoint distance', format: (d) => `${d.toFixed(2)}×`,
-    onChange: (d) => edit((k) => { k.distance = d; if (d > range) range = d; }) });
+    onChange: (d) => edit((k) => (k.position = Math.min(1, Math.max(0, d / v.range)))) });
   const opOn = el('input', { type: 'checkbox' });
   let lastOpacity = 1;
   const opacity = scrubNumber({ value: 1, min: 0, max: 1, step: 0.01, reset: 1, label: 'Keypoint opacity', ...percent,
@@ -199,16 +201,16 @@ export function buildVolumetricUI(viewer: SplootViewer, body: HTMLElement, el: E
   const card = el('div', { className: 'volume-card' },
     el('div', { className: 'volume-head' }, title, el('span', { className: 'volume-buttons' }, prev, next, del)),
     el('div', { className: 'row', title: 'How far from the camera, as a multiple of its distance to what it orbits (1 is the orbit\'s centre)' }, el('label', { textContent: 'Distance' }), dist.el),
-    el('label', { className: 'check', title: 'This keypoint sets the opacity. Off, opacity here blends between the keypoints around it' }, opOn, 'Opacity'),
+    el('label', { className: 'check', title: 'Off, splats here keep their own opacity' }, opOn, 'Opacity'),
     opRow,
-    el('label', { className: 'check', title: 'This keypoint sets the tint. Off, the tint here blends between the keypoints around it' }, tintOn, 'Tint'),
+    el('label', { className: 'check', title: 'Off, splats here keep their own colour' }, tintOn, 'Tint'),
     colorRow,
     amountRow,
   );
 
   // The whole gradient.
-  const rangeIn = scrubNumber({ value: range, min: 0.5, max: 100, step: 0.1, reset: 3, label: 'Volumetric range', format: (r) => `${+r.toFixed(1)}×`,
-    onChange: (r) => { range = Math.max(r, farthest()); sync(); } });
+  const rangeIn = scrubNumber({ value: v.range, min: 0.1, max: 100, step: 0.05, reset: defaultVolumetric.range, label: 'Volumetric range', format: (r) => `${+r.toFixed(2)}×`,
+    onChange: (r) => { v.range = r; sync(); commit(); } });
   const BLENDS: [VolumetricBlend, string][] = [['smooth', 'Smooth'], ['linear', 'Linear'], ['step', 'Step']];
   const blendButtons = BLENDS.map(([b, label]) => {
     const button = el('button', { type: 'button', role: 'radio', textContent: label });
@@ -222,7 +224,7 @@ export function buildVolumetricUI(viewer: SplootViewer, body: HTMLElement, el: E
     canvas,
     el('div', { className: 'volume-hint', textContent: 'Click the bar to add a keypoint; drag one off it to remove it.' }),
     card,
-    el('div', { className: 'row', title: 'How far the bar reaches, as a multiple of the camera\'s distance to what it orbits. Past the last keypoint nothing changes' }, el('label', { textContent: 'Range' }), rangeIn.el),
+    el('div', { className: 'row', title: 'How far the gradient reaches from the camera, as a multiple of its distance to what it orbits (1 is the orbit\'s centre). Changing it stretches the whole gradient; past its end, splats get what the last keypoint gives' }, el('label', { textContent: 'Range' }), rangeIn.el),
     el('div', { className: 'row wide', title: 'How opacity and tint change between keypoints' },
       el('label', { textContent: 'Blend' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Blend' }, ...blendButtons)),
   );
@@ -234,20 +236,20 @@ export function buildVolumetricUI(viewer: SplootViewer, body: HTMLElement, el: E
   function sync() {
     rows.classList.toggle('inactive', !v.enabled);
     blendButtons.forEach((b, i) => b.setAttribute('aria-checked', String(BLENDS[i][0] === v.blend)));
-    rangeIn.set(range);
+    rangeIn.set(v.range);
     const s = sorted();
     card.classList.toggle('inactive', !sel);
     title.textContent = sel ? `Keypoint ${s.indexOf(sel) + 1} of ${s.length}` : 'No keypoint selected';
     del.disabled = !sel || v.keys.length < 2;
     if (sel) {
-      dist.set(sel.distance);
+      dist.set(sel.position * v.range);
       opOn.checked = sel.opacity !== null;
-      if (sel.opacity !== null) opacity.set(sel.opacity);
+      opacity.set(sel.opacity ?? lastOpacity);
       tintOn.checked = !!sel.tint;
-      if (sel.tint) {
-        color.value = rgbToHex(hexToRgb(sel.tint.color));
-        amount.set(sel.tint.amount);
-      }
+      // Off: what it would come back with.
+      const t = sel.tint ?? lastTint;
+      color.value = rgbToHex(hexToRgb(t.color));
+      amount.set(t.amount);
       opRow.classList.toggle('inactive', sel.opacity === null);
       colorRow.classList.toggle('inactive', !sel.tint);
       amountRow.classList.toggle('inactive', !sel.tint);

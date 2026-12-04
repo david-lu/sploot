@@ -885,7 +885,7 @@ export class SplootViewer {
   private volumetricFrame() {
     if (this.volumetricBake === undefined) this.volumetricBake = bakeVolumetric(this.volumetric);
     const b = this.volumetricBake;
-    return b ? { data: b.data, scale: 1 / (b.span * this.controls.distance) } : null;
+    return b ? { data: b.data, scale: 1 / (b.range * this.controls.distance) } : null;
   }
 
   /** See `ViewerOptions.sort`; can be changed at any time. */
