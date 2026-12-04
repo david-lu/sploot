@@ -239,6 +239,12 @@ export interface FrameParams {
    * up to `strength` (0-1), within `radius` world units (see aoFrag).
    */
   ao?: { strength: number; radius: number } | null;
+  /**
+   * Opacity and tint by distance from the camera (see volumetric.ts): the
+   * lookup texture's data (VOLUMETRIC_SAMPLES × 2 RGBA8; a new array when it
+   * changes), and 1 / the view depth its far end stands for. Null: off.
+   */
+  volumetric?: { data: Uint8Array; scale: number } | null;
 }
 
 export class StrokeRenderer {
@@ -303,6 +309,9 @@ export class StrokeRenderer {
   private orderRows = 0;
   /** Ambient occlusion, raw and blurred, at the Gaussian render's size (see drawAO). */
   private aoBufs: [Target, Target] | null = null;
+  /** Volumetric lookup texture, and the data last uploaded to it. */
+  private volTex: WebGLTexture | null = null;
+  private volData: Uint8Array | null = null;
   private aoProgs: { ao: ReturnType<typeof link>; blur: ReturnType<typeof link> } | null = null;
   /** The GPU sort, made when first used. */
   private gpuSorter: GpuSorter | null = null;
@@ -1060,6 +1069,7 @@ export class StrokeRenderer {
     gl.bindTexture(gl.TEXTURE_2D, this.sorted ?? this.order);
     gl.uniform1i(u.uSplats, 0);
     gl.uniform1i(u.uOrder, 1);
+    this.bindVolumetric(f, u, 2);
     gl.uniform1i(u.uDrawCount, this.drawCount);
     gl.uniformMatrix4fv(u.uView, false, f.view);
     gl.uniformMatrix4fv(u.uProj, false, f.proj);
@@ -1078,6 +1088,33 @@ export class StrokeRenderer {
       Math.ceil(this.drawCount / QUADS_PER_INSTANCE));
     gl.bindVertexArray(null);
     gl.disable(gl.BLEND);
+    gl.activeTexture(gl.TEXTURE0);
+  }
+
+  /**
+   * Binds the volumetric lookup texture (uploaded when it changed) to this
+   * texture unit, and sets uVol and uVolScale (0: off).
+   */
+  private bindVolumetric(f: FrameParams, u: Record<string, WebGLUniformLocation | null>, unit: number) {
+    const gl = this.gl;
+    const v = f.volumetric;
+    gl.activeTexture(gl.TEXTURE0 + unit);
+    if (v && v.data !== this.volData) {
+      if (!this.volTex) {
+        this.volTex = gl.createTexture()!;
+        gl.bindTexture(gl.TEXTURE_2D, this.volTex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      }
+      gl.bindTexture(gl.TEXTURE_2D, this.volTex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, v.data.length / 8, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, v.data);
+      this.volData = v.data;
+    }
+    gl.bindTexture(gl.TEXTURE_2D, v ? this.volTex : null);
+    gl.uniform1i(u.uVol, unit);
+    gl.uniform1f(u.uVolScale, v ? v.scale : 0);
     gl.activeTexture(gl.TEXTURE0);
   }
 
@@ -1116,6 +1153,7 @@ export class StrokeRenderer {
     gl.bindTexture(gl.TEXTURE_2D, ao ? this.aoBufs![1].tex : null);
     gl.uniform1i(u.uAO, 4);
     gl.uniform1f(u.uAOStrength, Math.min(ao, 1));
+    this.bindVolumetric(f, u, 5);
     gl.activeTexture(gl.TEXTURE3);
     gl.bindTexture(gl.TEXTURE_2D, this.seenTex[1]);
     gl.uniform1i(u.uPrevSeen, 3);
@@ -1194,6 +1232,7 @@ export class StrokeRenderer {
       gl.deleteTexture(t.tex);
     }
     if (this.aoProgs) for (const pr of Object.values(this.aoProgs)) gl.deleteProgram(pr.program);
+    if (this.volTex) gl.deleteTexture(this.volTex);
     this.gpuSorter?.dispose();
     gl.deleteVertexArray(this.vao);
     gl.deleteVertexArray(this.paperVao);

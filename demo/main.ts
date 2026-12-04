@@ -16,6 +16,7 @@ import { renderPreviews } from './brush-picker';
 import { percent, scrubNumber, type ScrubNumber } from './scrub-number';
 import { ruleEditor } from './rule-editor';
 import { buildEffectsUI } from './effects-ui';
+import { buildVolumetricUI } from './volumetric-ui';
 import { scenePicker, type SceneInfo } from './scene-picker';
 import { applyViewParam, buildCameraUI } from './camera-ui';
 import { USER, deleteUserPreset, resolvePreset, saveUserPreset, userPresets } from './presets';
@@ -637,6 +638,7 @@ function build() {
   }
 
   syncEffects = buildEffectsUI(viewer, section, el);
+  buildVolumetricUI(viewer, section('Volumetric', false, false), el);
   buildCameraUI(viewer, section('Camera', false, false), el, resetView);
 
   const paper = section('Background', false, false);

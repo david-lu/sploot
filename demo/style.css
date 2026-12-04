@@ -529,3 +529,15 @@ html.fullscreen #stage { inset: 0; }
 html.fullscreen #corner-buttons { transition: opacity 0.3s; }
 html.fullscreen.idle #corner-buttons { opacity: 0; pointer-events: none; }
 html.fullscreen.idle #stage { cursor: none; }
+
+/* Volumetric: the gradient bar, its keypoints, and the selected one's card. */
+canvas.volume-bar { display: block; width: 100%; margin: 4px 0 0; touch-action: none; cursor: copy; }
+.volume-hint { font-size: 11px; color: var(--muted); margin: 0 0 6px; }
+.volume-card { background: #fff; border: 1px solid #0000001a; border-radius: 8px; padding: 6px 8px 4px; margin: 0 0 8px; }
+.volume-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 2px; }
+.volume-title { font-weight: 500; color: var(--ink); white-space: nowrap; }
+.volume-buttons { display: flex; gap: 3px; }
+.volume-buttons .small-button { padding: 1px 7px; }
+.volume-card .check { margin-top: 4px; }
+.volume-body.inactive, .volume-card.inactive { opacity: 0.4; pointer-events: none; }
+.volume-body.inactive .volume-card.inactive { opacity: 1; }

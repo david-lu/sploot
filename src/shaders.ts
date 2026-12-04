@@ -84,6 +84,13 @@ uniform int uOcclude;
 // Ambient occlusion (see aoFrag), and how much it darkens (0: off).
 uniform sampler2D uAO;
 uniform float uAOStrength;
+// Volumetric: opacity and tint by distance from the camera (see
+// volumetric.ts), looked up by view depth × uVolScale (0: off): row 0 the
+// tint colour and amount, row 1 the opacity (multiplying the splat's own).
+uniform sampler2D uVol;
+uniform float uVolScale;
+vec4 volTint(float z) { return texture(uVol, vec2(clamp(z * uVolScale, 0.0, 1.0) * (255.0 / 256.0) + 0.5 / 256.0, 0.25)); }
+float volOpacity(float z) { return texture(uVol, vec2(clamp(z * uVolScale, 0.0, 1.0) * (255.0 / 256.0) + 0.5 / 256.0, 0.75)).r; }
 // Fade strokes by how much the surfaces in front let through (occlusion on).
 uniform int uHide;
 // Last frame's occlusion per splat (see below), and the weight of this frame's.
@@ -297,10 +304,17 @@ void main() {
   }
   // The 'none' brush: not painted at all.
   if (style == 14) { cull(); return; }
+  // Volumetric opacity and tint (after the brush is picked, by the splat's own).
+  float volume = 1.0;
+  if (uVolScale > 0.0) {
+    vec4 vt = volTint(-cam.z);
+    col.rgb = mix(col.rgb, vt.rgb, vt.a);
+    volume = volOpacity(-cam.z);
+  }
 
   vec4 paint = uPaint[slot];
   vec4 jit = uJitter[slot];
-  float alpha = min(pow(col.a, paint.y) * paint.x, 1.0);
+  float alpha = min(pow(col.a, paint.y) * paint.x, 1.0) * volume;
   // Dissolve strokes approaching the near plane instead of cutting them.
   float near = uProj[3][2] / (uProj[2][2] - 1.0);
   alpha *= smoothstep(near, near * 20.0, -cam.z);
@@ -1147,6 +1161,13 @@ uniform float uLength;
 uniform float uMaxWidth;
 uniform float uMaxLength;
 uniform float uBlur;
+// Volumetric: opacity and tint by distance from the camera (see
+// volumetric.ts), looked up by view depth × uVolScale (0: off): row 0 the
+// tint colour and amount, row 1 the opacity (multiplying the splat's own).
+uniform sampler2D uVol;
+uniform float uVolScale;
+vec4 volTint(float z) { return texture(uVol, vec2(clamp(z * uVolScale, 0.0, 1.0) * (255.0 / 256.0) + 0.5 / 256.0, 0.25)); }
+float volOpacity(float z) { return texture(uVol, vec2(clamp(z * uVolScale, 0.0, 1.0) * (255.0 / 256.0) + 0.5 / 256.0, 0.75)).r; }
 
 out vec2 vUV;
 out float vAlpha;
@@ -1174,7 +1195,13 @@ void main() {
   if (clip.w <= 0.0 || clip.z < -clip.w || clip.z > clip.w) return;
   // Same fade toward the near plane as the strokes get.
   float near = uProj[3][2] / (uProj[2][2] - 1.0);
-  float alpha = float(t0.w >> 24) / 255.0 * smoothstep(near, near * 20.0, z);
+  float opacity = float(t0.w >> 24) / 255.0;
+  if (uVolScale > 0.0) {
+    vec4 vt = volTint(z);
+    vColor = mix(vColor, vt.rgb, vt.a);
+    opacity *= volOpacity(z);
+  }
+  float alpha = opacity * smoothstep(near, near * 20.0, z);
 
   vec2 c0 = unpackHalf2x16(t1.x);
   vec2 c1 = unpackHalf2x16(t1.y);
@@ -1211,7 +1238,7 @@ void main() {
   // for underpainting the holes the strokes leave; see gapCompositeFrag.)
   float whole = alpha;
   float over = max(4.0 * sqrt(l2) * uThickness / uMaxWidth, 4.0 * sqrt(l1) * uLength / uMaxLength);
-  if (over > 1.0) alpha /= mix(over * over, 1.0, smoothstep(0.35, 0.75, float(t0.w >> 24) / 255.0));
+  if (over > 1.0) alpha /= mix(over * over, 1.0, smoothstep(0.35, 0.75, opacity));
   if (whole < 1.0 / 255.0) return;
 
   vec2 k = 2.0 / uViewport;

@@ -24,6 +24,7 @@ export {
   type ToneBalance,
 } from './grade';
 export { SplootViewer, defaultAnimation, type ViewerOptions, type LoadOptions, type RenderMode, type AnimationOptions, type SortMode, type AmbientOcclusion, defaultAmbientOcclusion } from './viewer';
+export { defaultVolumetric, cloneVolumetric, sampleVolumetric, bakeVolumetric, hexToRgb, rgbToHex, VOLUMETRIC_SAMPLES, type Volumetric, type VolumetricKey, type VolumetricBlend } from './volumetric';
 export { OrbitControls, type OrbitState } from './controls';
 export { StrokeRenderer, type FrameParams } from './renderer';
 export { DepthSorter } from './sorter';

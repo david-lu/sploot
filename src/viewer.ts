@@ -10,6 +10,7 @@ import { StrokeRenderer } from './renderer';
 import { DepthSorter } from './sorter';
 import { GPU_SORT_MAX, GpuSorter } from './gpusort';
 import { defaultSky, loadSky, skyRayMatrix, type SkyOptions } from './sky';
+import { bakeVolumetric, cloneVolumetric, defaultVolumetric, type Volumetric } from './volumetric';
 import { brushPresets, defaultBrush, defaultFill, type BrushSettings, type FillOptions, type SplatData } from './types';
 
 const SPLAT_BRUSH: Partial<BrushSettings> = { shape: 'splat', rules: [], tip: { opacity: 1, opacityGamma: 1, sampleColor: 0 } };
@@ -107,6 +108,8 @@ export interface ViewerOptions {
   colorSampling?: boolean;
   /** Ambient occlusion on the strokes (see `setAmbientOcclusion`); off by default. */
   ambientOcclusion?: Partial<AmbientOcclusion>;
+  /** Opacity and tint by distance from the camera (see `setVolumetric`); off by default. */
+  volumetric?: Partial<Volumetric>;
   /** Filling the small gaps the strokes leave (see `setFill`); off by default. */
   fill?: Partial<FillOptions>;
   /**
@@ -290,6 +293,7 @@ export class SplootViewer {
     if (opts.colorSampling === false) this.setColorSampling(false);
     if (opts.fill) this.setFill(opts.fill);
     if (opts.ambientOcclusion) this.setAmbientOcclusion(opts.ambientOcclusion);
+    if (opts.volumetric) this.setVolumetric(opts.volumetric);
     if (opts.framePacing === false) this.framePacing = false;
     if (opts.sort) this.sortModeValue = opts.sort;
     this.brush = { ...defaultBrush };
@@ -550,6 +554,21 @@ export class SplootViewer {
   /** Darken creases and corners (see `AmbientOcclusion`); unset keys keep their value. */
   setAmbientOcclusion(ao: Partial<AmbientOcclusion>) {
     this.ambientOcclusion = { ...this.ambientOcclusion, ...ao };
+    this.dirty = true;
+  }
+
+  /** See `Volumetric`. Treat as read-only. */
+  volumetric: Volumetric = cloneVolumetric(defaultVolumetric);
+  /** Its lookup texture, baked when it changes (undefined: not yet). */
+  private volumetricBake: ReturnType<typeof bakeVolumetric> | undefined;
+
+  /**
+   * Splats' opacity and tint by their distance from the camera, set by
+   * keypoints (see `Volumetric`); unset keys keep their value.
+   */
+  setVolumetric(v: Partial<Volumetric>) {
+    this.volumetric = cloneVolumetric({ ...this.volumetric, ...v });
+    this.volumetricBake = undefined;
     this.dirty = true;
   }
 
@@ -857,9 +876,16 @@ export class SplootViewer {
       colorSampling: this.colorSampling,
       ao: this.ambientOcclusion.strength > 0
         ? { strength: this.ambientOcclusion.strength, radius: this.ambientOcclusion.radius * this.controls.distance } : null,
+      volumetric: this.volumetricFrame(),
     });
     this.onDraw?.(now);
     return true;
+  }
+
+  private volumetricFrame() {
+    if (this.volumetricBake === undefined) this.volumetricBake = bakeVolumetric(this.volumetric);
+    const b = this.volumetricBake;
+    return b ? { data: b.data, scale: 1 / (b.span * this.controls.distance) } : null;
   }
 
   /** See `ViewerOptions.sort`; can be changed at any time. */
