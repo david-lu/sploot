@@ -444,6 +444,7 @@ export class SplootViewer {
     const s = this.stats;
     this.sortLayers = back && s ? { back, center: s.center, coreRadius: s.coreRadius } : null;
     this.workerHasSplats = false;
+    this.sorter.cancel();  // (a sort still running is of the splats before)
     this.sorting = false;
     this.pendingOrder = null;
     this.lastSortView = null;

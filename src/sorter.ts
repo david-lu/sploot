@@ -90,7 +90,8 @@ export class DepthSorter {
   private url: string;
   private busy = false;
   private pending: Float32Array | null = null;
-  private nextId = 0;
+  /** Bumped with each `setPositions`, so a sort of the splats before is dropped. */
+  private generation = 0;
   onSorted: (indices: Uint32Array) => void = () => {};
 
   constructor() {
@@ -100,7 +101,8 @@ export class DepthSorter {
     this.worker.onmessage = (e) => {
       if (e.data.type !== 'sorted') return;
       this.busy = false;
-      this.onSorted(e.data.indices);
+      // A sort that was running when new splats came: its order is for those before.
+      if (e.data.id === this.generation) this.onSorted(e.data.indices);
       if (this.pending) {
         const v = this.pending;
         this.pending = null;
@@ -121,10 +123,17 @@ export class DepthSorter {
     const copy = new Float32Array(positions.subarray(0, count * 3));
     const back = layers ? new Uint8Array(layers.back) : null;
     this.pending = null;
+    this.generation++;
     this.worker.postMessage(
       { type: 'init', positions: copy, count, back, center: layers?.center, coreRadius: layers?.coreRadius },
       back ? [copy.buffer, back.buffer] : [copy.buffer],
     );
+  }
+
+  /** Drop the sorts asked for so far: their orders are for splats that are gone. */
+  cancel() {
+    this.pending = null;
+    this.generation++;
   }
 
   /** Request a sort; if one is in flight, only the latest request is kept. */
@@ -134,7 +143,7 @@ export class DepthSorter {
       return;
     }
     this.busy = true;
-    this.worker.postMessage({ type: 'sort', view: new Float32Array(view), id: this.nextId++ });
+    this.worker.postMessage({ type: 'sort', view: new Float32Array(view), id: this.generation });
   }
 
   dispose() {
