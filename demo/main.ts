@@ -6,6 +6,8 @@ import {
   defaultAmbientOcclusion,
   defaultCleanup,
   defaultFill,
+  defaultVolumetric,
+  type AmbientOcclusion,
   type BrushSettings,
   type FillOptions,
   type FloaterMethod,
@@ -18,8 +20,9 @@ import { ruleEditor } from './rule-editor';
 import { buildEffectsUI } from './effects-ui';
 import { buildVolumetricUI } from './volumetric-ui';
 import { scenePicker, type SceneInfo } from './scene-picker';
-import { applyViewParam, buildCameraUI } from './camera-ui';
-import { USER, deleteUserPreset, presetLook, resolvePreset, saveUserPreset, userPresets, type Look } from './presets';
+import { applyViewParam, buildCameraUI, viewParam } from './camera-ui';
+import { decodeLook, diff, encodeLook, merge } from './share';
+import { USER, defaultLook, deleteUserPreset, presetLook, resolvePreset, saveUserPreset, userPresets, type Look } from './presets';
 import { presetPicker } from './preset-picker';
 import { closePopup, helpButton, searchMenu, withHelpButton } from './popup';
 import { fileName, resolveLink, type Link } from './links';
@@ -218,6 +221,10 @@ const flip = picker.flip;
 let loadAbort: AbortController | null = null;
 /** The scene's name, for saved pictures. */
 let sceneName = 'sploot';
+/** Where the open scene came from, for share links: a sample's id or a URL (null: a file of yours, which a link can't carry). */
+let sceneSrc: { scene: string } | { url: string } | null = null;
+/** The open scene's level of detail (streamed scenes), for share links. */
+let sceneLod: number | null = null;
 let camParam = params.get('cam');
 // The current scene's starting view, for Reset view.
 let home: { camera?: Parameters<SplootViewer['controls']['set']>[0]; fov: number } = { fov: viewer.controls.fov };
@@ -235,6 +242,7 @@ async function load(
 ) {
   const name = label ?? (typeof src === 'string' ? src.split('/').pop() : src.name);
   const up: Vec3 = flip.checked ? [0, -1, 0] : [0, 1, 0];
+  sceneLod = more.lod ?? null;
   loadAbort?.abort();
   const abort = (loadAbort = new AbortController());
   status('');
@@ -446,6 +454,7 @@ async function loadWithLevels(url: string, title: string, camera?: SceneInfo['ca
 
 /** A file or URL of the user's own (or a link to a scene on SuperSplat, Polycam, Hugging Face or GitHub). */
 async function openOwn(src: string | File) {
+  sceneSrc = typeof src === 'string' ? { url: src } : null;
   const ssId = typeof src === 'string' ? superSplatId(src) : null;
   if (ssId) {
     const name = `SuperSplat ${ssId}`;
@@ -510,6 +519,7 @@ let flipBySite = false;  // the Y-down box was set by a site (Polycam), not by y
 
 async function showScene(id: string) {
   const sc = scenes.find((x) => x.id === id) ?? scenes[0];
+  sceneSrc = { scene: sc.id };
   picker.select(sc.id);
   flip.checked = true;
   viewer.controls.fov = ((sc.fov ?? 50) * Math.PI) / 180;
@@ -546,6 +556,11 @@ let syncEffects!: (fold?: boolean) => void;
 let syncVolumetric!: () => void;
 let getLook!: () => Look;
 let setLook!: (l: Look) => void;
+/** The settings a share link carries beyond the brush and look (see shareState). */
+interface ShareRender { fill: FillOptions; ao: AmbientOcclusion; occlusion: boolean; colorSampling: boolean; background: { color: string; grain: number } }
+let getShareRender!: () => ShareRender;
+let setShareRender!: (r: ShareRender) => void;
+let setPresetMenu!: (value: string) => void;
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -648,6 +663,7 @@ function build() {
     fillPresets('');
   };
   fillPresets(startPreset.value);
+  setPresetMenu = fillPresets;
   rules = ruleEditor(viewer);
   sizesInput = el('input', { type: 'text', placeholder: 'continuous, e.g. 2, 6, 18' });
   sizesInput.onchange = () => {
@@ -1038,6 +1054,38 @@ function build() {
     if (JSON.stringify(simplifyOpts()) !== simpBefore) resimplify();
   };
 
+  // For share links: what the Rendering section's look settings (not its
+  // speed ones, which suit this device) and the background colour are.
+  getShareRender = () => ({
+    fill: { ...viewer.fill },
+    ao: { ...viewer.ambientOcclusion },
+    occlusion: occ.checked,
+    colorSampling: colourSampling.checked,
+    background: { color: bg.value, grain: viewer.grain },
+  });
+  // Set them and the panel (the checkboxes without keeping them as yours).
+  setShareRender = (r) => {
+    viewer.setFill(r.fill);
+    for (const [k, scrub] of fillInputs) if (k !== 'gaps') scrub.set(viewer.fill[k]);
+    backfillBox.checked = viewer.fill.backfill;
+    enclosedBox.checked = viewer.fill.enclosedOnly;
+    fillState();
+    aoOn.checked = r.ao.strength > 0;
+    if (r.ao.strength > 0) aoAmount = r.ao.strength;
+    aoStrength.set(aoAmount);
+    aoRadius.set(r.ao.radius);
+    viewer.setAmbientOcclusion(r.ao);
+    aoState();
+    occ.checked = r.occlusion;
+    viewer.setOcclusion(r.occlusion);
+    colourSampling.checked = r.colorSampling;
+    viewer.setColorSampling(r.colorSampling);
+    bg.value = r.background.color;
+    viewer.setBackground(bg.value, r.background.grain);
+    document.body.style.background = bg.value;
+    grain.set(r.background.grain);
+  };
+
   statsEl = el('dl', { className: 'stats' });
   section('Stats', false, false).append(statsEl);
 }
@@ -1073,6 +1121,12 @@ const skies = [
 ];
 const skyFile = el('input', { type: 'file', accept: '.hdr,image/*', hidden: true });
 let setSkyFrom: (src: string | File | null, label?: string) => void = () => {};
+/** A background as a share link carries it (an imported sky file can't be). */
+type ShareSky = { kind: 'colour' } | { kind: 'scene' } | { kind: 'hdri'; id: string; exposure: number; rotation: number };
+/** The background a share link gives the first scene, over the one it would have. */
+let sharedSky: ShareSky | undefined;
+/** The background now, for a share link; null for an imported sky file. */
+let shareSky: () => ShareSky | null = () => null;
 /** Offers the scene's own sky (for scenes that have one) and shows which background is on. */
 let refreshSceneSky = () => {};
 /** Gives a newly loaded scene (by its key) the background it had, or its default. */
@@ -1266,7 +1320,8 @@ function buildBackgroundUI(div: HTMLElement, colourRow: HTMLElement) {
         } catch { /* private mode */ }
         saved = undefined;
       }
-      const sky = startSky ? { kind: 'hdri' as const, id: startSky.id, exposure: viewer.skyOptions.exposure, rotation: viewer.skyOptions.rotation } : saved;
+      const sky = sharedSky ?? (startSky ? { kind: 'hdri' as const, id: startSky.id, exposure: viewer.skyOptions.exposure, rotation: viewer.skyOptions.rotation } : saved);
+      sharedSky = undefined;
       startSky = undefined;
       const at = (exposure: number, rotation: number) => {
         viewer.setSkyOptions({ exposure, rotation });
@@ -1301,6 +1356,12 @@ function buildBackgroundUI(div: HTMLElement, colourRow: HTMLElement) {
     skyRows,
     skyFile,
   );
+  shareSky = () => {
+    const s = shown();
+    if (s !== 'hdri') return { kind: s };
+    const id = chosen.src instanceof File ? undefined : skies.find((k) => k.url === chosen.src)?.id;
+    return id ? { kind: 'hdri', id, ...viewer.skyOptions } : null;
+  };
 }
 
 const fmt = (n: number) => (Number.isInteger(n) || Math.abs(n) >= 100 ? n.toFixed(0) : Math.abs(n) >= 10 ? n.toFixed(1) : n.toFixed(2));
@@ -1412,13 +1473,94 @@ stage.addEventListener('drop', (e) => {
 });
 
 
-const url = params.get('url');
-if (url) {
-  flip.checked = params.get('up') !== 'y';
-  openOwn(url);
-} else {
-  showScene(params.get('scene') ?? 'ginkgo');
+// ---------- Share links ----------
+
+// Everything that makes the picture, as differences from the defaults (see
+// share.ts): the brush and its rules, effects, volumetric, animation,
+// cleanup and simplify, Rendering's look settings and the background. Not
+// Rendering's speed settings, which suit the device.
+const defaultRender: ShareRender = {
+  fill: defaultFill, ao: defaultAmbientOcclusion, occlusion: false, colorSampling: true,
+  background: { color: '#f3ede2', grain: 0.6 },
+};
+function shareState() {
+  return {
+    preset: presets.value || undefined,
+    brush: diff(viewer.brush, defaultBrush),
+    effects: diff(viewer.effects, []),
+    volumetric: diff(viewer.volumetric, defaultVolumetric),
+    look: diff(getLook(), defaultLook),
+    render: diff(getShareRender(), defaultRender),
+    sky: shareSky() ?? undefined,
+  };
 }
+function applyShareState(st: Record<string, unknown>) {
+  viewer.setBrush(merge(defaultBrush, st.brush));
+  viewer.setEffects(Array.isArray(st.effects) ? st.effects : null);
+  viewer.setVolumetric(merge(defaultVolumetric, st.volumetric));
+  // The preset it was made from, by name (one of yours only if you have one of that name).
+  const p = typeof st.preset === 'string' ? st.preset : '';
+  setPresetMenu(p.startsWith(USER) ? (p.slice(USER.length) in userPresets() ? p : '') : p in brushPresets ? p : '');
+  sync();
+  syncEffects(true);
+  syncVolumetric();
+  setLook(merge(defaultLook, st.look));
+  setShareRender(merge(defaultRender, st.render));
+  const sky = st.sky as ShareSky | undefined;
+  if (sky && (sky.kind === 'colour' || sky.kind === 'scene' || (sky.kind === 'hdri' && typeof sky.id === 'string'))) sharedSky = sky;
+}
+
+/** A link to this scene, from this view, with every setting: false if the scene is a file of yours (the link has the rest). */
+async function shareLink(): Promise<{ url: string; withScene: boolean }> {
+  const u = new URL(location.pathname, location.origin);
+  const q = u.searchParams;
+  if (sceneSrc && 'scene' in sceneSrc) q.set('scene', sceneSrc.scene);
+  else if (sceneSrc) {
+    q.set('url', sceneSrc.url);
+    if (!flip.checked) q.set('up', 'y');
+  }
+  if (sceneLod !== null) q.set('lod', String(sceneLod));
+  if (viewer.mode === 'splat') q.set('mode', 'splat');
+  q.set('cam', viewParam(viewer));
+  q.set('look', await encodeLook(shareState()));
+  return { url: u.href, withScene: !!sceneSrc };
+}
+
+{
+  const btn = document.getElementById('share') as HTMLButtonElement;
+  const note = el('div', { className: 'corner-note', hidden: true });
+  btn.before(note);
+  let timer = 0;
+  const say = (text: string) => {
+    note.textContent = text;
+    note.hidden = false;
+    clearTimeout(timer);
+    timer = window.setTimeout(() => (note.hidden = true), 2600);
+  };
+  btn.onclick = async () => {
+    const { url, withScene } = await shareLink();
+    history.replaceState(null, '', url);
+    let copied = true;
+    try { await navigator.clipboard.writeText(url); } catch { copied = false; }
+    say((copied ? 'Link copied' : 'Link in the address bar') + (withScene ? '' : ' (without your file: it can\'t go in a link)'));
+  };
+}
+
+// The first scene: a share link's settings first (they're compressed, so
+// read in a moment), then the scene.
+(async () => {
+  const look = params.get('look');
+  const st = look ? await decodeLook(look) : null;
+  if (st) applyShareState(st);
+  else if (look) console.warn('sploot: couldn\'t read the look in this link');
+  const url = params.get('url');
+  if (url) {
+    flip.checked = params.get('up') !== 'y';
+    openOwn(url);
+  } else {
+    showScene(params.get('scene') ?? 'ginkgo');
+  }
+})();
 
 
 // ---------- Full screen ----------

@@ -18,7 +18,7 @@ const LENSES = [16, 24, 35, 50, 85, 135];
 export function viewParam(viewer: SplootViewer) {
   const c = viewer.controls;
   const r = (v: number, d = 3) => String(+v.toFixed(d));
-  return [...c.eye().map((v) => r(v)), r(c.yaw * DEG, 2), r(c.pitch * DEG, 2), r(c.roll * DEG, 2), r(fovToMm(c.fov), 1), r(c.distance)].join(',');
+  return [...c.eye().map((v) => r(v)), r(c.yaw * DEG, 2), r(c.pitch * DEG, 2), r(c.roll * DEG, 2), r(fovToMm(c.fov), 2), r(c.distance)].join(',');
 }
 
 /** Apply a `cam` URL parameter (see viewParam); false if it doesn't parse. */

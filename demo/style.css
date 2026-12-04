@@ -398,6 +398,8 @@ summary.tip-head:hover { color: #6b6156; }
 .lod-chip.slow:not([aria-checked=true]) { color: #a0937f; border-style: dashed; }
 .fill-group { margin-top: 4px; padding-top: 4px; border-top: 1px dashed #0000001a; }
 .fill-group .row.inactive, .row.inactive { opacity: 0.4; }
+/* A checkbox greyed out like a row (its ? beside it too). */
+.check.inactive, .check-help:has(> .check.inactive) > .help { opacity: 0.4; }
 
 /* Camera */
 .vec-row { display: grid; grid-template-columns: 62px repeat(3, 1fr); gap: 4px; align-items: center; margin: 4px 0; }
@@ -515,6 +517,12 @@ summary.tip-head:hover { color: #6b6156; }
 .corner-button:hover { color: var(--ink); background: #fff; }
 .corner-button:disabled { cursor: progress; opacity: 0.6; }
 .corner-button[hidden] { display: none; }
+/* "Link copied", above the corner buttons. */
+.corner-note {
+  position: absolute; right: 0; bottom: calc(100% + 8px); max-width: 260px; padding: 6px 10px; border-radius: 10px;
+  width: max-content; background: #2b2620; color: #fff; font-size: 12.5px; line-height: 1.35; box-shadow: 0 6px 18px #0003;
+}
+.corner-note[hidden] { display: none; }
 #fullscreen .exit, #fullscreen[aria-pressed=true] .enter { display: none; }
 #fullscreen[aria-pressed=true] .exit { display: block; }
 
