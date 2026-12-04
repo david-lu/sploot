@@ -1,6 +1,6 @@
 import { COV_SCALE, type PackedSplats } from './pack';
 import {
-  aoBlurFrag, aoFrag, gapCompositeFrag, gapFarFrag, gapMaskFrag, gapReachFrag, gapReachInitFrag, gapSeedFrag, gradeFrag, jumpFloodFrag, occludeFrag, occludeVert,
+  aoBlurFrag, aoFrag, countFrag, countVert, gapCompositeFrag, gapFarFrag, gapMaskFrag, gapNearFrag, gapReachFrag, gapReachInitFrag, gapSeedFrag, gradeFrag, jumpFloodFrag, occludeFrag, occludeVert,
   paperFrag, paperVert, projectFrag, projectVert, strokeFragWith, strokeVert,
 } from './shaders';
 import { defaultBrush, defaultTip, type BrushSettings, type BrushTip, type FillOptions } from './types';
@@ -174,6 +174,8 @@ interface GapBuffers {
   layer: Target;
   flood: [Target, Target];
   mask: Target;
+  /** How far each pixel is from the paint, 0-1 of the background blend (FillOptions.backgroundBlend). */
+  near: Target;
   /** Where open paper reaches (FillOptions.enclosedOnly), ping-ponged. */
   reach: [Target, Target];
 }
@@ -266,7 +268,7 @@ export class StrokeRenderer {
   private pollRaf = 0;
   private paper: ReturnType<typeof link>;
   private post: ReturnType<typeof link>;
-  private gapProgs: Record<'seed' | 'flood' | 'far' | 'mask' | 'reachInit' | 'reach' | 'composite', ReturnType<typeof link>> | null = null;
+  private gapProgs: Record<'seed' | 'flood' | 'far' | 'mask' | 'near' | 'reachInit' | 'reach' | 'composite', ReturnType<typeof link>> | null = null;
   private gap: GapBuffers | null = null;
   private occlude: ReturnType<typeof link>;
   /** Low-resolution Gaussian render: depth moments and colour (see occludeVert). */
@@ -323,6 +325,19 @@ export class StrokeRenderer {
   private texture: WebGLTexture;
   private count = 0;
   private drawCount = 0;
+  /**
+   * Count the strokes each frame draws, into `strokesDrawn` (off by
+   * default). A small GPU pass, at most four times a second, read back a
+   * frame or two later without waiting on the GPU; call `pollStrokeCount`
+   * every animation frame.
+   */
+  countStrokes = false;
+  /** How many strokes the last frame drew (see `countStrokes`); null until counted. */
+  strokesDrawn: number | null = null;
+  private counter: { prog: ReturnType<typeof link>; fbo: WebGLFramebuffer; tex: WebGLTexture; pbo: WebGLBuffer; vao: WebGLVertexArrayObject } | null = null;
+  private countFence: WebGLSync | null = null;
+  private countDirty = false;
+  private countAt = 0;
   private skyTex: WebGLTexture | null = null;
   /** 1: a picture, shown as it is; 2: linear HDR. */
   private skyMode: 1 | 2 = 1;
@@ -548,6 +563,75 @@ export class StrokeRenderer {
     gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   }
 
+  /**
+   * Counting the strokes drawn (see `countStrokes`): picks up a finished
+   * count, and counts the last frame's strokes if it hasn't yet (they stay
+   * in the stroke textures until the next frame projects new ones).
+   */
+  pollStrokeCount(now = performance.now()) {
+    const gl = this.gl;
+    const c = this.counter;
+    if (this.countFence && c) {
+      const st = gl.clientWaitSync(this.countFence, 0, 0);
+      if (st === gl.TIMEOUT_EXPIRED) return;
+      gl.deleteSync(this.countFence);
+      this.countFence = null;
+      if (st !== gl.WAIT_FAILED) {
+        const px = new Float32Array(64 * 64 * 4);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, c.pbo);
+        gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, px);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+        let n = 0;
+        for (let i = 0; i < px.length; i += 4) n += px[i];
+        this.strokesDrawn = Math.round(n);
+      }
+    }
+    if (!this.countDirty || now - this.countAt < 250 || !this.canOcclude) return;
+    this.countDirty = false;
+    this.countAt = now;
+    if (!this.drawCount) { this.strokesDrawn = 0; return; }
+    const k = (this.counter ??= (() => {
+      const tex = gl.createTexture()!;
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R32F, 64, 64);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      const fbo = gl.createFramebuffer()!;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      const pbo = gl.createBuffer()!;
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
+      gl.bufferData(gl.PIXEL_PACK_BUFFER, 64 * 64 * 16, gl.STREAM_READ);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      return { prog: link(gl, countVert, countFrag), fbo, tex, pbo, vao: gl.createVertexArray()! };
+    })());
+    gl.bindFramebuffer(gl.FRAMEBUFFER, k.fbo);
+    gl.viewport(0, 0, 64, 64);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE);
+    gl.useProgram(k.prog.program);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.strokeTex[1]);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.sorted ?? this.order);
+    gl.uniform1i(k.prog.u.uStroke1, 0);
+    gl.uniform1i(k.prog.u.uOrder, 1);
+    gl.uniform1i(k.prog.u.uDrawCount, this.drawCount);
+    gl.bindVertexArray(k.vao);
+    gl.drawArrays(gl.POINTS, 0, this.drawCount);
+    gl.bindVertexArray(null);
+    gl.disable(gl.BLEND);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, k.pbo);
+    gl.readPixels(0, 0, 64, 64, gl.RGBA, gl.FLOAT, 0);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    this.countFence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+  }
+
   render(frame: FrameParams) {
     const gl = this.gl;
     const k = Math.min(Math.max(frame.resolution ?? 1, 0.1), 1);
@@ -558,6 +642,7 @@ export class StrokeRenderer {
     const target = (this.low = this.ensureTarget(this.low, Math.round(frame.width * k), Math.round(frame.height * k)));
     const f = { ...frame, width: target.w, height: target.h, pxScale: frame.pxScale * (target.w / frame.width) };
     this.draw(f, target.fbo);
+    this.countDirty = this.countStrokes;
 
     const cur = this.presentIndex;
     const sizeChanged = this.present[cur]?.w !== frame.width || this.present[cur]?.h !== frame.height;
@@ -843,6 +928,10 @@ export class StrokeRenderer {
         gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R8, hw, hh);
         filter(gl.LINEAR, gl.LINEAR);
       }),
+      near: make(hw, hh, () => {
+        gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R8, hw, hh);
+        filter(gl.LINEAR, gl.LINEAR);
+      }),
       reach: [0, 1].map(() => make(hw, hh, () => {
         gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R8, hw, hh);
         filter(gl.NEAREST, gl.NEAREST);
@@ -856,7 +945,7 @@ export class StrokeRenderer {
     const gl = this.gl;
     const g = this.gap;
     if (!g) return;
-    for (const t of [g.layer, ...g.flood, g.mask, ...g.reach]) {
+    for (const t of [g.layer, ...g.flood, g.mask, g.near, ...g.reach]) {
       gl.deleteFramebuffer(t.fbo);
       gl.deleteTexture(t.tex);
     }
@@ -876,6 +965,7 @@ export class StrokeRenderer {
       flood: link(gl, paperVert, jumpFloodFrag),
       far: link(gl, paperVert, gapFarFrag),
       mask: link(gl, paperVert, gapMaskFrag),
+      near: link(gl, paperVert, gapNearFrag),
       reachInit: link(gl, paperVert, gapReachInitFrag),
       reach: link(gl, paperVert, gapReachFrag),
       composite: link(gl, paperVert, gapCompositeFrag),
@@ -885,6 +975,9 @@ export class StrokeRenderer {
     gl.generateMipmap(gl.TEXTURE_2D);
     gl.bindVertexArray(this.paperVao);
     const hr = r / GAP_SCALE;  // in the floods' pixels
+    // Background interpolation: how far the paint fades into the background (device px; 0 off).
+    const blend = Math.min(Math.max(b?.backgroundBlend ?? 0, 0) * f.pxScale, 1024);
+    const hb = blend / GAP_SCALE;
     const [hw, hh] = [g.flood[0].w, g.flood[0].h];
     gl.viewport(0, 0, hw, hh);
     gl.activeTexture(gl.TEXTURE0);
@@ -898,7 +991,7 @@ export class StrokeRenderer {
     // Jump flood from flood[0], with steps from the first power of two past
     // the radius down to 1 (and 1 again), ending back in flood[0].
     const steps: number[] = [];
-    for (let s = 2 ** Math.ceil(Math.log2(Math.max(hr, 1))); s >= 1; s /= 2) steps.push(s);
+    for (let s = 2 ** Math.ceil(Math.log2(Math.max(hr, hb, 1))); s >= 1; s /= 2) steps.push(s);
     steps.push(1);
     if (steps.length % 2) steps.push(1);
     const floodFill = () => {
@@ -912,6 +1005,13 @@ export class StrokeRenderer {
       gl.uniform1f(u.uLevel, Math.log2(GAP_SCALE));
     });
     floodFill();
+    // Each pixel's distance from the paint, for the background interpolation.
+    if (blend > 0) {
+      pass(p.near, g.near, g.flood[0].tex, (u) => {
+        gl.uniform1i(u.uSeeds, 0);
+        gl.uniform1f(u.uR, hb);
+      });
+    }
     pass(p.far, g.flood[1], g.flood[0].tex, (u) => {
       gl.uniform1i(u.uSeeds, 0);
       gl.uniform1f(u.uR, hr);
@@ -976,6 +1076,10 @@ export class StrokeRenderer {
     gl.uniform1f(p.composite.u.uOpacity, clamp(b?.opacity, 0, 1, 1));
     gl.uniform1f(p.composite.u.uTexture, clamp(b?.texture, 0, 1, 0));
     gl.uniform1f(p.composite.u.uPx, f.pxScale);
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, g.near.tex);
+    gl.uniform1i(p.composite.u.uNear, 3);
+    gl.uniform1f(p.composite.u.uBlend, blend);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.disable(gl.BLEND);
     gl.bindVertexArray(null);
@@ -1215,6 +1319,14 @@ export class StrokeRenderer {
 
   dispose() {
     const gl = this.gl;
+    if (this.countFence) gl.deleteSync(this.countFence);
+    if (this.counter) {
+      gl.deleteProgram(this.counter.prog.program);
+      gl.deleteFramebuffer(this.counter.fbo);
+      gl.deleteTexture(this.counter.tex);
+      gl.deleteBuffer(this.counter.pbo);
+      gl.deleteVertexArray(this.counter.vao);
+    }
     gl.deleteTexture(this.texture);
     this.strokeTex.forEach((t) => gl.deleteTexture(t));
     this.seenTex.forEach((t) => gl.deleteTexture(t));

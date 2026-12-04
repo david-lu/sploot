@@ -1,3 +1,4 @@
+import { withHelpButton } from './popup';
 import type { SplootViewer, Vec3 } from '../src';
 import { plainParse, scrubNumber, type ScrubNumber } from './scrub-number';
 
@@ -127,7 +128,7 @@ export function buildCameraUI(viewer: SplootViewer, body: HTMLElement, el: El, r
     sub('Navigation'),
     el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Navigation' }, ...modes),
     modeTip,
-    rotate.row, move.row,
+    rotate.row, withHelpButton(move.row),
     sub('Lens'),
     lens.row,
     el('div', { className: 'inline spread lens-line' }, lensChips, fovOut),

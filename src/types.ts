@@ -357,9 +357,17 @@ export interface FillOptions {
    * crack still fills).
    */
   enclosedOnly: boolean;
+  /**
+   * Background interpolation, CSS px (default 0: off). The paper left empty
+   * past the gaps (and the underpaint) fades from the colour of the paint
+   * beside it into the background (the paper colour or the sky) over this
+   * many px out from the paint, so the painting's edges melt into what's
+   * behind instead of stopping.
+   */
+  backgroundBlend: number;
 }
 
-export const defaultFill: FillOptions = { gaps: 0, opacity: 1, spread: 1, softness: 0, texture: 0, backfill: false, enclosedOnly: false };
+export const defaultFill: FillOptions = { gaps: 0, opacity: 1, spread: 1, softness: 0, texture: 0, backfill: false, enclosedOnly: false, backgroundBlend: 0 };
 
 const single = { rules: [] };
 

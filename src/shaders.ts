@@ -1496,6 +1496,22 @@ void main() {
 }
 `;
 
+// How far each pixel is from the paint, as a share of uR (the background
+// interpolation's reach, FillOptions.backgroundBlend), up to 1. Smooth when
+// scaled up, from the floods' quarter resolution.
+export const gapNearFrag = /* glsl */ `#version 300 es
+precision highp float;
+precision highp isampler2D;
+uniform isampler2D uSeeds;
+uniform float uR;
+out vec4 near;
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  ivec2 s = texelFetch(uSeeds, p, 0).xy;
+  near = vec4(s.x < 0 ? 1.0 : min(length(vec2(s - p)) / uR, 1.0));
+}
+`;
+
 // Pixels farther than uR from any paint: what the grown painted area leaves
 // out. They seed the second flood.
 export const gapFarFrag = /* glsl */ `#version 300 es
@@ -1598,6 +1614,11 @@ void main() {
 // by the size limits, or too faint one by one though the scene is solid. It
 // is underpainted with the Gaussian render's own colour, as solid as the
 // render is there, so empty areas (open sky, the scene's edges) stay paper.
+//
+// Background interpolation (uBlend px, 0 off): what's still empty after
+// that fades from the colour of the paint beside it, averaged over about
+// its distance from the paint (so smoother farther out), into whatever is
+// behind (the paper colour or the sky), gone uBlend px out.
 export const gapCompositeFrag = /* glsl */ `#version 300 es
 precision highp float;
 uniform sampler2D uLayer;
@@ -1609,6 +1630,8 @@ uniform float uMaxLevel;
 uniform float uOpacity;
 uniform float uTexture;
 uniform float uPx;       // device px per CSS px
+uniform sampler2D uNear; // distance from the paint, × uBlend
+uniform float uBlend;    // px, the background interpolation's reach (0 off)
 in vec2 vUV;
 out vec4 fragColor;
 
@@ -1623,9 +1646,34 @@ float vnoise(vec2 p) {
   return mix(mix(hash2(i), hash2(i + vec2(1, 0)), f.x), mix(hash2(i + vec2(0, 1)), hash2(i + vec2(1, 1)), f.x), f.y);
 }
 
+// The paint's average colour within about r px (paper doesn't count), from
+// the layer's mip level of that size, 3 x 3 with tent weights so it changes
+// smoothly; where even that finds almost no paint, twice as far (twice
+// more). Premultiplied: alpha 0 where there's none.
+vec4 tent(float r) {
+  vec2 px = 1.0 / vec2(textureSize(uLayer, 0));
+  float level = min(log2(max(r, 1.0)), uMaxLevel);
+  vec4 sum = vec4(0.0);
+  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+    float w = float((2 - abs(x)) * (2 - abs(y)));
+    sum += w * textureLod(uLayer, vUV + vec2(x, y) * r * px, level);
+  }
+  return sum;
+}
+vec4 paintAround(float r) {
+  vec4 sum = vec4(0.0);
+  for (int pass = 0; pass < 3; pass++) {
+    sum = tent(r);
+    if (sum.a > 0.05 * 16.0) break;
+    r *= 2.0;
+  }
+  return sum;
+}
+
 void main() {
   vec4 layer = textureLod(uLayer, vUV, 0.0);
-  float m = texture(uMask, vUV).r * (1.0 - layer.a) * uOpacity;
+  float gap = texture(uMask, vUV).r;
+  float m = gap * (1.0 - layer.a) * uOpacity;
   if (uTexture > 0.0 && m > 0.0) {
     // Dry-brush scumble: streaky grain, stretched a little sideways, that
     // lets more paper through the more texture.
@@ -1636,19 +1684,7 @@ void main() {
   }
   vec4 fill = vec4(0.0);
   if (m > 1.0 / 255.0) {
-    vec2 px = 1.0 / vec2(textureSize(uLayer, 0));
-    float r = uR;
-    vec4 sum = vec4(0.0);
-    for (int pass = 0; pass < 3; pass++) {
-      float level = min(log2(max(r, 1.0)), uMaxLevel);
-      sum = vec4(0.0);
-      for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
-        float w = float((2 - abs(x)) * (2 - abs(y)));
-        sum += w * textureLod(uLayer, vUV + vec2(x, y) * r * px, level);
-      }
-      if (sum.a > 0.05 * 16.0) break;
-      r *= 2.0;
-    }
+    vec4 sum = paintAround(uR);
     if (sum.a > 1e-4) fill = vec4(sum.rgb / sum.a, 1.0) * m;
   }
   vec4 back = vec4(0.0);
@@ -1664,6 +1700,55 @@ void main() {
     float solid = smoothstep(0.02, 0.2, g.a);
     if (left * solid > 1.0 / 255.0) back = vec4(g.rgb / max(g.a, 1e-3), 1.0) * left * solid;
   }
-  fragColor = layer + fill + back;
+  vec4 toBack = vec4(0.0);
+  if (uBlend > 0.0) {
+    // What the paint, gaps and underpaint leave (a gap thinned by Opacity stays a wash).
+    float left = max((1.0 - layer.a) * (1.0 - gap) - back.a, 0.0);
+    float d = texture(uNear, vUV).r;
+    // How much: the paint's coverage blurred over about uBlend (a half at a
+    // long straight edge, falling to none about uBlend out), so it's smooth
+    // everywhere and a lone fleck hardly glows; and nothing past uBlend.
+    float cover = tent(uBlend * 0.5).a / 16.0;
+    float a = smoothstep(0.0, 0.45, cover) * (1.0 - smoothstep(0.85, 1.0, d));
+    if (left * a > 1.0 / 255.0) {
+      vec4 sum = paintAround(max(d * uBlend * 1.5, 4.0 * uPx));
+      if (sum.a > 1e-4) toBack = vec4(sum.rgb / sum.a, 1.0) * left * a;
+    }
+  }
+  fragColor = layer + fill + back + toBack;
 }
+`;
+
+/**
+ * Counting the strokes drawn (StrokeRenderer.countStrokes): a point for
+ * each one strokeVert draws (in the order, not culled), added up in a
+ * 64 x 64 float target, a cell per 4096th of them, so no one cell takes
+ * them all. The CPU sums the cells.
+ */
+export const countVert = /* glsl */ `#version 300 es
+precision highp float;
+precision highp int;
+precision highp usampler2D;
+uniform usampler2D uStroke1;
+uniform usampler2D uOrder;
+uniform int uDrawCount;
+void main() {
+  int slot = gl_VertexID;
+  gl_PointSize = 1.0;
+  gl_Position = vec4(2.0, 2.0, 0.0, 1.0);  // off the target: not counted
+  if (slot >= uDrawCount) return;
+  uvec2 entry = texelFetch(uOrder, ivec2(slot & 4095, slot >> 12), 0).rg;
+  if (entry.g == 0xffffffffu) return;  // left out by the GPU sort
+  uint i = entry.r;
+  uvec4 b = texelFetch(uStroke1, ivec2(int(i & 1023u), int(i >> 10)), 0);
+  if (!(unpackHalf2x16(b.z).y > 0.0)) return;  // culled (as strokeVert)
+  vec2 cell = vec2(float(slot & 63), float((slot >> 6) & 63)) + 0.5;
+  gl_Position = vec4(cell / 32.0 - 1.0, 0.0, 1.0);
+}
+`;
+
+export const countFrag = /* glsl */ `#version 300 es
+precision highp float;
+out vec4 o;
+void main() { o = vec4(1.0); }
 `;

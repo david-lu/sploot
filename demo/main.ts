@@ -21,7 +21,7 @@ import { scenePicker, type SceneInfo } from './scene-picker';
 import { applyViewParam, buildCameraUI } from './camera-ui';
 import { USER, deleteUserPreset, presetLook, resolvePreset, saveUserPreset, userPresets, type Look } from './presets';
 import { presetPicker } from './preset-picker';
-import { closePopup, helpButton, searchMenu } from './popup';
+import { closePopup, helpButton, searchMenu, withHelpButton } from './popup';
 import { fileName, resolveLink, type Link } from './links';
 
 const stage = document.getElementById('stage')!;
@@ -43,8 +43,30 @@ const viewer = new SplootViewer({
 (window as unknown as { viewer: SplootViewer }).viewer = viewer;
 
 function status(s: string) {
+  statusScene = null;
   statusEl.textContent = s;
 }
+
+// The loaded scene's name, then how many strokes the frame draws of all
+// the scene's splats (once counted), kept up to date.
+let statusScene: string | null = null;
+viewer.countStrokes = true;
+function sceneStatus(name: string) {
+  status('');
+  statusScene = name;
+  showSceneStatus();
+}
+function showSceneStatus() {
+  if (statusScene === null) return;
+  const total = viewer.splatCount;
+  const drawn = viewer.strokesDrawn;
+  const kind = viewer.mode === 'splat' ? 'splats' : 'sploots';
+  statusEl.textContent = drawn === null
+    ? `${statusScene} · ${total.toLocaleString()} splats`
+    : `${statusScene} · ${Math.min(drawn, total).toLocaleString()} / ${total.toLocaleString()} ${kind}`;
+  statusEl.title = drawn === null ? '' : `${kind === 'sploots' ? 'Strokes' : 'Gaussians'} this frame draws, of the scene's splats: the rest are off screen, faded out, thinned or hidden by a rule`;
+}
+setInterval(showSceneStatus, 250);
 
 /** Frame rate, top right: frames drawn over the last second (the picture only redraws when something changes). */
 const fps = (() => {
@@ -218,7 +240,7 @@ async function load(
   status('');
   loading.show(`Loading ${name}…`);
   try {
-    const data = await viewer.load(src, {
+    await viewer.load(src, {
       up,
       cleanup: cleanupOpts(),
       simplify: simplifyOpts(),
@@ -239,7 +261,7 @@ async function load(
     // A view from a link (?cam=), for the first scene only.
     if (camParam && applyViewParam(viewer, camParam)) camParam = null;
     loading.hide();
-    status(`${name} · ${data.count.toLocaleString()} splats`);
+    sceneStatus(name ?? 'sploot');
     showStats();
     // The sky goes with the scene: the one it had last time, or its own.
     applySceneSky(picker.current() ?? (typeof src === 'string' ? src : `file:${src.name}`));
@@ -498,7 +520,7 @@ async function showScene(id: string) {
 // ---------- Controls ----------
 
 type NumKey = { [K in keyof BrushSettings]-?: NonNullable<BrushSettings[K]> extends number ? K : never }[keyof BrushSettings];
-interface Slider { key: NumKey; label: string; min: number; max: number; step: number }
+interface Slider { key: NumKey; label: string; min: number; max: number; step: number; help?: string }
 
 const groups: { title: string; sliders: Slider[] }[] = [
   {
@@ -506,11 +528,11 @@ const groups: { title: string; sliders: Slider[] }[] = [
     // settings (Brush section); these hold for every stroke.
     title: 'Stroke limits',
     sliders: [
-      { key: 'minWidth', label: 'Min width px', min: 0.5, max: 20, step: 0.5 },
-      { key: 'maxWidth', label: 'Max width px', min: 2, max: 300, step: 1 },
-      { key: 'maxLength', label: 'Max length px', min: 10, max: 1000, step: 5 },
-      { key: 'minAspect', label: 'Min aspect', min: 1, max: 12, step: 0.1 },
-      { key: 'thinning', label: 'Thin tiny strokes', min: 0, max: 1, step: 0.05 },
+      { key: 'minWidth', label: 'Min width px', min: 0.5, max: 20, step: 0.5, help: 'No stroke is thinner than this, however small its splat: tiny and far-off splats all become strokes this wide.' },
+      { key: 'maxWidth', label: 'Max width px', min: 2, max: 300, step: 1, help: 'No stroke is wider than this, however big its splat looks up close.' },
+      { key: 'maxLength', label: 'Max length px', min: 10, max: 1000, step: 5, help: 'No stroke is longer than this: long, thin splats close to the camera are cut down to it.' },
+      { key: 'minAspect', label: 'Min aspect', min: 1, max: 12, step: 0.1, help: 'Every stroke is at least this many times longer than it is wide, so round splats still become strokes rather than dots. 1 lets them stay round.' },
+      { key: 'thinning', label: 'Thin tiny strokes', min: 0, max: 1, step: 0.05, help: 'Splats smaller than the thinnest stroke still each become a stroke of Min width, which paints far more than the splat did; big scenes are mostly these. This keeps only some of them, at random, so together they paint about 1 / this times the splats\' own area (0.5: twice). Faster, with little visible change. 0 keeps them all.' },
     ],
   },
 ];
@@ -539,14 +561,10 @@ function el<K extends keyof HTMLElementTagNameMap>(
 // A row with a ? button that shows what it does in a popup (the text, or
 // what the function returns when it's opened).
 function withHelp(row: HTMLElement, text: string | (() => string)): HTMLElement[] {
-  const label = row.querySelector('label');
-  if (label) {
-    const wrap = el('span', { className: 'label-help' });
-    label.replaceWith(wrap);
-    wrap.append(label, helpButton(label.textContent ?? '', text));
-  }
-  return [row];
+  return [withHelpButton(row, text)];
 }
+// The same, its note from the row's (or checkbox's) tooltip.
+const help = (node: HTMLElement) => withHelpButton(node);
 
 // Collapsible panel section; which ones are open is remembered across visits.
 const OPEN_KEY = 'sploot.open';
@@ -639,7 +657,8 @@ function build() {
   presetSection.append(el('div', { className: 'preset-line' }, presets.el, savePreset, deletePreset));
   style.append(
     rules.el,
-    el('div', { className: 'row wide' }, el('label', { textContent: 'Brush set px', title: 'Snap every stroke to one of these widths' }), sizesInput),
+    withHelpButton(el('div', { className: 'row wide' }, el('label', { textContent: 'Brush set px' }), sizesInput),
+      'Snap every stroke to the nearest of these widths, in px (up to 8, separated by commas), like painting with a set of brushes instead of a continuum. Empty: any width.'),
   );
 
   for (const g of groups) {
@@ -650,7 +669,8 @@ function build() {
         onChange: (v) => viewer.setBrush({ [s.key]: v }),
       });
       inputs.set(s.key, scrub);
-      div.append(el('div', { className: 'row' }, el('label', { textContent: s.label }), scrub.el));
+      const row = el('div', { className: 'row' }, el('label', { textContent: s.label }), scrub.el);
+      div.append(s.help ? withHelpButton(row, s.help) : row);
     }
   }
 
@@ -779,18 +799,19 @@ function build() {
   const enclosedRow = el('label', { className: 'check', title: 'Fill only gaps the strokes close all the way round. Off, notches and bays along an outline fill too; on, paper with a way out to the open paper beyond stays paper' }, enclosedBox, 'Only enclosed gaps');
   fillRows.push(enclosedRow);
   const fillGroup = el('div', { className: 'fill-group' },
-    el('label', { className: 'check', title: 'Fill bare paper between strokes with the colours around it. Sploot mode only; presets don\'t change it.' }, fillOn, 'Fill gaps'),
-    fillSlider('gaps', 'Max gap px', 1, 160, 1, 'Gaps up to this many px across are filled with the average of the colours around them; larger empty areas stay paper'),
+    help(el('label', { className: 'check', title: 'Fill bare paper between strokes with the colours around it. Sploot mode only; presets don\'t change it.' }, fillOn, 'Fill gaps')),
+    help(fillSlider('gaps', 'Max gap px', 1, 160, 1, 'Gaps up to this many px across are filled with the average of the colours around them; larger empty areas stay paper')),
     fillSlider('opacity', 'Opacity', 0, 1, 0.01, 'How much the fill covers: below 1 the paper shows through, like a thin wash'),
-    fillSlider('spread', 'Colour spread', 0.25, 3, 0.05, 'How far around a gap its colours are averaged, × the gap size: less keeps more local colour, more blends smoother'),
+    help(fillSlider('spread', 'Colour spread', 0.25, 3, 0.05, 'How far around a gap its colours are averaged, × the gap size: less keeps more local colour, more blends smoother')),
     fillSlider('softness', 'Soft edge', 0, 1, 0.01, 'Feather where the fill meets bare paper'),
     fillSlider('texture', 'Texture', 0, 1, 0.01, 'Break the fill up with a grainy, scumbled texture'),
-    enclosedRow,
-    backfillRow);
+    help(fillSlider('backgroundBlend', 'Background px', 0, 400, 1, 'Background interpolation: the paper still empty past the gaps fades from the colour of the paint beside it into the background (the paper colour or the sky) over this many px out from the paint, so the painting\'s edges melt into what\'s behind. 0 is off')),
+    help(enclosedRow),
+    help(backfillRow));
   fillState();
   buildBackgroundUI(paper, el('div', { className: 'row wide' }, el('label', { textContent: 'Colour' }), bg));
   paper.append(
-    el('div', { className: 'row wide', title: 'Paper texture and vignette, over the colour or the sky' }, el('label', { textContent: 'Grain' }), grain.el),
+    help(el('div', { className: 'row wide', title: 'Paper texture and a vignette, over the colour or the sky' }, el('label', { textContent: 'Grain' }), grain.el)),
   );
 
   // Animation: the strokes redrawn a little differently, a few times a second.
@@ -824,8 +845,9 @@ function build() {
     b.onclick = () => { anim.moveBy = by; moveBy(); animate(); };
     return b;
   });
-  const moveByRow = el('div', { className: 'row wide', title: 'What Move is measured in' },
-    el('label', { textContent: 'Move by' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Move by' }, ...moveByButtons));
+  const moveByRow = withHelpButton(el('div', { className: 'row wide' },
+    el('label', { textContent: 'Move by' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Move by' }, ...moveByButtons)),
+    'What Move is measured in. Stroke width: each stroke moves by a share of its own width, so big strokes move more and small ones barely. Screen px: every stroke moves by the same number of pixels, whatever its size.');
   animRows.push(moveByRow);
   const moveRow = animRow('move', 'Move', 0, 100, 1, (v) => `±${v}% width`, 'Each step a stroke is moved by up to this share of its own width, along it and across it', 100);
   const movePxRow = animRow('movePx', 'Move', 0, 40, 0.1, (v) => `±${+v.toFixed(1)} px`, 'Each step a stroke is moved by up to this many pixels on screen, along it and across it, whatever its size');
@@ -841,7 +863,7 @@ function build() {
   animRow('saturation', 'Saturation', 0, 50, 1, (v) => `±${v}%`, 'Each step a stroke\'s colour gets up to this much more or less saturated', 100);
   animRow('brightness', 'Brightness', 0, 50, 1, (v) => `±${v}%`, 'Each step a stroke gets up to this much lighter or darker', 100);
   animSection.append(
-    el('label', { className: 'check', title: 'Redraw every stroke slightly differently a few times a second, like the frames of a hand-drawn animation. Every change is random, new each step, and from the stroke\'s own place, so strokes shake in place and never drift.' }, animOn, 'Animate strokes'),
+    help(el('label', { className: 'check', title: 'Redraw every stroke slightly differently a few times a second, like the frames of a hand-drawn animation. Every change is random, new each step, and from the stroke\'s own place, so strokes shake in place and never drift.' }, animOn, 'Animate strokes')),
     ...animRows,
   );
   animate();
@@ -924,13 +946,13 @@ function build() {
     onChange: (v) => viewer.setAmbientOcclusion({ radius: v }) });
   const aoSubRows = [
     el('div', { className: 'row', title: 'How much creases and corners darken' }, el('label', { textContent: 'Strength' }), aoStrength.el),
-    el('div', { className: 'row', title: 'How far round each point it looks for surfaces that close it in, as a share of the camera\'s distance to what it orbits' }, el('label', { textContent: 'Radius' }), aoRadius.el),
+    help(el('div', { className: 'row', title: 'How far round each point it looks for surfaces that close it in, as a share of the camera\'s distance to what it orbits' }, el('label', { textContent: 'Radius' }), aoRadius.el)),
   ];
   const aoState = () => aoSubRows.forEach((r) => r.classList.toggle('inactive', !aoOn.checked));
   aoOn.onchange = () => { viewer.setAmbientOcclusion({ strength: aoOn.checked ? aoAmount : 0 }); aoState(); };
   aoState();
   const aoRows = [
-    el('label', { className: 'check', title: 'Ambient occlusion: creases, corners and the ground under things darken the strokes there, worked out from the scene\'s depth' }, aoOn, 'Crease shading'),
+    help(el('label', { className: 'check', title: 'Ambient occlusion: creases, corners and the ground under things darken the strokes there, worked out from the scene\'s depth. Each stroke darkens its own colour, so it stays in the painting\'s style. Photographed scenes already have their real shadows in their colours, so this deepens them rather than adding light that wasn\'t there.' }, aoOn, 'Crease shading')),
     ...aoSubRows,
   ];
   const occ = savedCheck('sploot-occlusion', 'occlusion', false, (on) => viewer.setOcclusion(on));
@@ -938,20 +960,20 @@ function build() {
   const fpsOn = savedCheck('sploot-fps', 'fps', false, (on) => fps.show(on));
   const pacing = savedCheck('sploot-pacing', 'pacing', true, (on) => (viewer.framePacing = on));
   section('Rendering', false, false).append(
-    el('div', { className: 'row wide', title: 'Render fewer pixels and scale the picture up: much faster on big or high-DPI screens, a little softer. Brush sizes follow, so the painting keeps its look.' },
-      el('label', { textContent: 'Resolution' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Resolution' }, ...scaleButtons)),
+    help(el('div', { className: 'row wide', title: 'Render fewer pixels and scale the picture up: much faster on big or high-DPI screens, a little softer. Brush sizes follow, so the painting keeps its look.' },
+      el('label', { textContent: 'Resolution' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Resolution' }, ...scaleButtons))),
     scaleNote,
-    el('div', { className: 'row wide', title: 'Where the splats are put in order, back to front, each time the view turns' },
-      el('label', { textContent: 'Sorting' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Sorting' }, ...sortButtons)),
-    el('label', { className: 'check', title: 'On high-DPI screens, render at 1× while the camera moves and sharpen when it stops. Faster on big scenes.' },
-      motion, 'Lower resolution while moving'),
-    el('label', { className: 'check', title: 'Strokes the surfaces in front of them hide fade out, by how much of their splat the plain Gaussian render shows. Off, they paint through wherever the strokes in front leave a gap.' },
-      occ, 'Occlusion'),
-    el('label', { className: 'check', title: 'Strokes take the plain Gaussian render\'s colour where their splat lies (by each brush\'s From Gaussians), which evens out blotchy splat colours. Off, every stroke keeps its splat\'s own colour.\n\nEither one renders the scene once more as Gaussians, at low resolution (which also lets strokes follow edges); with both off that is skipped, about 1 ms a frame faster.' },
-      colourSampling, 'Colour sampling'),
+    help(el('div', { className: 'row wide', title: 'Where the splats are put in order, back to front, each time the view turns' },
+      el('label', { textContent: 'Sorting' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Sorting' }, ...sortButtons))),
+    help(el('label', { className: 'check', title: 'On high-DPI screens, render at 1× while the camera moves and sharpen when it stops. Faster on big scenes.' },
+      motion, 'Lower resolution while moving')),
+    help(el('label', { className: 'check', title: 'Strokes the surfaces in front of them hide fade out, by how much of their splat the plain Gaussian render shows. Off, they paint through wherever the strokes in front leave a gap.' },
+      occ, 'Occlusion')),
+    help(el('label', { className: 'check', title: 'Strokes take the plain Gaussian render\'s colour where their splat lies (by each brush\'s From Gaussians), which evens out blotchy splat colours. Off, every stroke keeps its splat\'s own colour.\n\nThis or Occlusion renders the scene once more as Gaussians, at low resolution (which also lets strokes follow edges); with both off that is skipped, about 1 ms a frame faster.' },
+      colourSampling, 'Colour sampling')),
     ...aoRows,
-    el('label', { className: 'check', title: 'When frames take longer than the screen\'s refresh, draw them on an even fraction of it (60, 40 or 30 fps on a 120 Hz screen) so each stays on screen equally long. Motion is even, at a somewhat lower frame rate; off, it draws each frame as soon as it can, faster on average but uneven (70 fps on a 120 Hz screen shows frames for one refresh or two at random).' },
-      pacing, 'Even frame pacing'),
+    help(el('label', { className: 'check', title: 'When frames take longer than the screen\'s refresh, draw them on an even fraction of it (60, 40 or 30 fps on a 120 Hz screen) so each stays on screen equally long. Motion is even, at a somewhat lower frame rate; off, it draws each frame as soon as it can, faster on average but uneven (70 fps on a 120 Hz screen shows frames for one refresh or two at random).' },
+      pacing, 'Even frame pacing')),
     el('label', { className: 'check', title: 'Frames drawn per second, top right. The picture is only redrawn when something changes, so it reads "idle" while nothing moves.' },
       fpsOn, 'Show frame rate'),
     fillGroup,

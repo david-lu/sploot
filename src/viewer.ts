@@ -736,7 +736,28 @@ export class SplootViewer {
       this.refreshKnown = true;
     }
     this.rafDrew = this.draw(t, false);
+    if (this.renderer.countStrokes) this.renderer.pollStrokeCount(t);
   };
+
+  /**
+   * Count how many strokes (or Gaussians, in splat mode) each frame draws,
+   * into `strokesDrawn`: what's left once those off screen, faded out,
+   * thinned, hidden by a rule or left out are culled. Off by default; a
+   * small GPU pass at most four times a second, read back without waiting.
+   */
+  get countStrokes() {
+    return this.renderer.countStrokes;
+  }
+  set countStrokes(on: boolean) {
+    this.renderer.countStrokes = on;
+    if (!on) this.renderer.strokesDrawn = null;
+    this.dirty = true;
+  }
+
+  /** How many strokes the last frame drew (see `countStrokes`); null while off or not yet counted. */
+  get strokesDrawn() {
+    return this.renderer.strokesDrawn;
+  }
 
   /**
    * Frame pacing: after each frame drawn right after another, how many

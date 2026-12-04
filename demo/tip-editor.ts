@@ -1,6 +1,7 @@
 import { drawTextureSwatch } from './texture-swatches';
 import { defaultTip, type BrushTip } from '../src';
 import { percent, scrubNumber, type ScrubNumber } from './scrub-number';
+import { withHelpButton as help } from './popup';
 
 type Tip = Required<BrushTip>;
 type NumKey = { [K in keyof Tip]: Tip[K] extends number ? K : never }[keyof Tip];
@@ -167,22 +168,22 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
       el('div', { className: 'tip-fields' },
         el('div', { className: 'tip-field' }, el('label', { textContent: 'Angle' }), angle.el),
         reset)),
-    slider('angleLock', 'Lock angle', 0, 1, 0.01, percent, 'How far strokes are locked to the angle on screen. 0%: the angle turns each stroke from its splat\'s own direction (Photoshop\'s angle control set to Direction). 100%: every stroke lies at the angle on screen, like hatching. In between, each turns that share of the way'),
+    help(slider('angleLock', 'Lock angle', 0, 1, 0.01, percent, 'How far strokes are locked to the angle on screen. 0%: the angle turns each stroke from its splat\'s own direction (Photoshop\'s angle control set to Direction). 100%: every stroke lies at the angle on screen, like hatching. In between, each turns that share of the way')),
     slider('width', 'Width', 0.1, 4, 0.05, percent, 'Of the width the splat projects to'),
     slider('length', 'Length', 0.1, 4, 0.05, percent, 'Of the length the splat projects to'),
     slider('bend', 'Bend', 0, 1, 0.01, percent, 'How much strokes curve'),
     head('Jitter'),
     slider('sizeJitter', 'Size', 0, 2, 0.05, percent, 'Random size per stroke'),
     slider('angleJitter', 'Angle', 0, 180, 1, { format: (v) => `±${v}°` }, 'Random rotation per stroke'),
-    slider('colorJitter', 'Colour', 0, 1, 0.01, percent, 'Random hue, saturation and brightness per stroke, and unmixed streaks within one'),
+    help(slider('colorJitter', 'Colour', 0, 1, 0.01, percent, 'Random hue, saturation and brightness per stroke, and unmixed streaks within one')),
     head('Colour'),
-    slider('sampleColor', 'From Gaussians', 0, 1, 0.01, percent, 'How much each stroke takes the colour the Gaussian render has there, instead of its splat\'s own: evens out blotches'),
+    help(slider('sampleColor', 'From Gaussians', 0, 1, 0.01, percent, 'How much each stroke takes the colour the Gaussian render has there, instead of its splat\'s own: evens out blotches')),
     el('div', { className: 'row tip-row' }, el('label', { textContent: 'Tint' }), el('div', { className: 'tip-tint' }, tint, amount.el)),
-    slider('opacity', 'Opacity', 0, 5, 0.01, percent, 'Multiplier on the splat\'s opacity'),
-    slider('opacityGamma', 'Opacity curve', 0.2, 2, 0.01, fixed2, 'Below 1 makes faint splats more solid'),
+    help(slider('opacity', 'Opacity', 0, 5, 0.01, percent, 'Multiplies each splat\'s opacity, up to fully solid: above 100% makes see-through splats paint more solidly, and splats already solid stay as they are')),
+    help(slider('opacityGamma', 'Opacity curve', 0.2, 2, 0.01, fixed2, 'A curve on each splat\'s opacity before the multiplier: below 1 makes faint splats more solid (a gamma, so solid ones stay solid), above 1 fades them further')),
     head('Paint'),
-    el('label', { className: 'check tip-check', title: 'Bristles, dry brush and relief inside oil strokes, blooms and rims in watercolour, paper tooth in pencil. Off paints solid strokes, which stay steady while the camera moves; the dimmed sliders need it.' },
-      detailBox, 'Detail inside strokes'),
+    help(el('label', { className: 'check tip-check', title: 'Bristles, dry brush and relief inside oil strokes, blooms and rims in watercolour, paper tooth in pencil. Off paints solid strokes, which stay steady while the camera moves; the dimmed sliders need it.' },
+      detailBox, 'Detail inside strokes')),
     det(slider('bristles', 'Bristles', 0, 1, 0.01, percent, 'Visibility of bristle streaks')),
     det(slider('bristleDensity', 'Bristle density', 0.05, 1.5, 0.01, fixed2, 'Bristles per px of stroke width')),
     slider('roughness', 'Roughness', 0, 1, 0.01, percent, 'Ragged edges and ends'),
@@ -193,13 +194,13 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
     det(slider('rim', 'Rim', 0, 1, 0.01, percent, 'Darkness of the pigment pooled at a watercolour splotch\'s edge')),
     head('Texture'),
     textureRow,
-    tx(choice('textureMode', 'Mode', [['halftone', 'Halftone'], ['and', 'AND'], ['subtract', 'Subtract'], ['multiply', 'Multiply']],
-      'Halftone: solid wherever the stroke\'s opacity beats the texture, so its marks grow with opacity. AND: only on the texture\'s marks. Subtract: everywhere but on them. Multiply: the texture fades the stroke')),
-    tx(slider('textureScale', 'Scale', 0.05, 0.5, 0.01, percent, 'The texture\'s pitch, of the stroke\'s width: bigger strokes get bigger marks. Strokes too small for a few cells use its average (in halftone, show whole or not at all)')),
+    tx(help(choice('textureMode', 'Mode', [['halftone', 'Halftone'], ['and', 'AND'], ['subtract', 'Subtract'], ['multiply', 'Multiply']],
+      'Halftone: solid wherever the stroke\'s opacity beats the texture, so its marks grow with opacity. AND: only on the texture\'s marks. Subtract: everywhere but on them. Multiply: the texture fades the stroke'))),
+    tx(help(slider('textureScale', 'Scale', 0.05, 0.5, 0.01, percent, 'The texture\'s pitch, of the stroke\'s width: bigger strokes get bigger marks. Strokes too small for a few cells use its average (in halftone, show whole or not at all)'))),
     tx(slider('textureAngle', 'Angle', 0, 90, 1, degrees, 'The texture\'s angle, counter-clockwise')),
-    tx(choice('textureFrom', 'Angle from', [['stroke', 'Stroke'], ['screen', 'Screen']],
-      'Stroke: the texture turns with each stroke. Screen: it runs the same way across the whole picture, like a print (it still moves with its stroke)')),
-    tx(depthRow = slider('textureDepth', 'Depth', 0, 1, 0.01, percent, 'AND and Subtract: how much of each cell the marks cover. Multiply: how strong')));
+    tx(help(choice('textureFrom', 'Angle from', [['stroke', 'Stroke'], ['screen', 'Screen']],
+      'Stroke: the texture turns with each stroke. Screen: it runs the same way across the whole picture, like a print (it still moves with its stroke)'))),
+    tx(help(depthRow = slider('textureDepth', 'Depth', 0, 1, 0.01, percent, 'AND and Subtract: how much of each cell the marks cover. Multiply: how strong'))));
   d.addEventListener('toggle', (e) => { if (e.target === d) opts.onToggle(d.open); });
   // Each heading and the rows under it fold into a section of its own.
   for (const h of [...d.querySelectorAll<HTMLElement>(':scope > .tip-head')]) {

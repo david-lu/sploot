@@ -10,6 +10,7 @@ import {
   VOLUMETRIC_MAX_BLUR,
 } from '../src';
 import { scrubNumber } from './scrub-number';
+import { withHelpButton as help } from './popup';
 
 type El = <K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -212,13 +213,13 @@ export function buildVolumetricUI(viewer: SplootViewer, body: HTMLElement, el: E
   const blurRow = el('div', { className: 'row volume-slider', title: 'How blurred the picture is here: the blur\'s radius' }, el('label', { textContent: 'Amount' }), blur.input, blur.out);
   const card = el('div', { className: 'volume-card' },
     el('div', { className: 'volume-head' }, title, el('span', { className: 'volume-buttons' }, prev, next, del)),
-    el('div', { className: 'row volume-slider', title: 'How far from the camera, as a multiple of its distance to what it orbits (1 is the orbit\'s centre)' }, el('label', { textContent: 'Distance' }), dist.input, dist.out),
+    help(el('div', { className: 'row volume-slider', title: 'How far from the camera, as a multiple of its distance to what it orbits (1 is the orbit\'s centre)' }, el('label', { textContent: 'Distance' }), dist.input, dist.out)),
     el('label', { className: 'check', title: 'Off, splats here keep their own opacity' }, opOn, 'Opacity'),
     opRow,
     el('label', { className: 'check', title: 'Off, splats here keep their own colour' }, tintOn, 'Tint'),
     colorRow,
     amountRow,
-    el('label', { className: 'check', title: 'Off, the picture here is sharp' }, blurOn, 'Blur'),
+    help(el('label', { className: 'check' }, blurOn, 'Blur'), 'Each stroke here is drawn blurred, as if out of focus, so near things blur over what\'s behind them. Off, strokes here are sharp. Each stroke\'s blur varies a little at random, so soft edges don\'t line up into even bars. Blurred strokes cover far more of the screen, so only some are drawn, each stronger; even so, blur costs a few ms a frame on big scenes.'),
     blurRow,
   );
 
@@ -238,12 +239,12 @@ export function buildVolumetricUI(viewer: SplootViewer, body: HTMLElement, el: E
     canvas,
     el('div', { className: 'volume-hint', textContent: 'Click the bar to add a keypoint; drag one off it to remove it.' }),
     card,
-    el('div', { className: 'row', title: 'How far the gradient reaches from the camera, as a multiple of its distance to what it orbits (1 is the orbit\'s centre). Changing it stretches the whole gradient; past its end, splats get what the last keypoint gives' }, el('label', { textContent: 'Range' }), rangeIn.el),
-    el('div', { className: 'row wide', title: 'How opacity, tint and blur change between keypoints' },
-      el('label', { textContent: 'Blend' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Blend' }, ...blendButtons)),
+    help(el('div', { className: 'row', title: 'How far the gradient reaches from the camera, as a multiple of its distance to what it orbits (1 is the orbit\'s centre). Changing it stretches the whole gradient; past its end, splats get what the last keypoint gives' }, el('label', { textContent: 'Range' }), rangeIn.el)),
+    help(el('div', { className: 'row wide', title: 'How opacity, tint and blur change between keypoints. Smooth eases in and out of each keypoint, Linear changes evenly, Step jumps at each keypoint and holds until the next.' },
+      el('label', { textContent: 'Blend' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Blend' }, ...blendButtons))),
   );
   body.append(
-    el('label', { className: 'check', title: 'Splats\' opacity and tint, and the picture\'s blur, by their distance from the camera: fade out what\'s right in front of the lens, tint and blur the far distance into a haze' }, enabled, 'Opacity, tint and blur by distance'),
+    help(el('label', { className: 'check', title: 'Splats\' opacity, tint and blur by their distance from the camera, set by keypoints along a gradient: fade out what\'s right in front of the lens, tint and blur the far distance into a haze. Off, splats keep their own opacity and colour, and nothing is blurred.' }, enabled, 'Opacity, tint and blur by distance')),
     rows,
   );
 

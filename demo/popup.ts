@@ -92,6 +92,30 @@ export function helpButton(name: string, text: string | Node | (() => string)) {
   return button;
 }
 
+/**
+ * Give a setting a ? button that opens a note on what it does: `text`, or
+ * else its tooltip (moved into the note). A row's label gets the ? beside
+ * it; a checkbox (a `.check` label) is wrapped with it, the ? outside the
+ * label so clicking it doesn't tick the box. Returns what goes in the panel.
+ */
+export function withHelpButton(node: HTMLElement, text?: string | Node | (() => string)): HTMLElement {
+  const note = text ?? node.title;
+  if (!note) return node;
+  if (text === undefined) node.removeAttribute('title');
+  if (node.matches('label.check')) {
+    const wrap = el('div', { className: 'check-help' }, node);
+    wrap.append(helpButton(node.textContent?.trim() ?? '', note));
+    return wrap;
+  }
+  const label = node.querySelector(':scope > label');
+  if (label) {
+    const wrap = el('span', { className: 'label-help' });
+    label.replaceWith(wrap);
+    wrap.append(label, helpButton(label.textContent ?? '', note));
+  }
+  return node;
+}
+
 export interface MenuItem { value: string; label: string; note?: string; group?: string; image?: () => HTMLElement }
 
 /**
