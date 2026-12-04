@@ -50,8 +50,8 @@ function status(s: string) {
   statusEl.textContent = s;
 }
 
-// The loaded scene's name, then how many strokes the frame draws of all
-// the scene's splats (once counted), kept up to date.
+// How many strokes the frame draws of all the loaded scene's splats (once
+// counted), kept up to date. (The scene's name is in the picker above.)
 let statusScene: string | null = null;
 viewer.countStrokes = true;
 function sceneStatus(name: string) {
@@ -65,8 +65,8 @@ function showSceneStatus() {
   const drawn = viewer.strokesDrawn;
   const kind = viewer.mode === 'splat' ? 'splats' : 'sploots';
   statusEl.textContent = drawn === null
-    ? `${statusScene} · ${total.toLocaleString()} splats`
-    : `${statusScene} · ${Math.min(drawn, total).toLocaleString()} / ${total.toLocaleString()} ${kind}`;
+    ? `${total.toLocaleString()} splats`
+    : `${Math.min(drawn, total).toLocaleString()} / ${total.toLocaleString()} ${kind}`;
   statusEl.title = drawn === null ? '' : `${kind === 'sploots' ? 'Strokes' : 'Gaussians'} this frame draws, of the scene's splats: the rest are off screen, faded out, thinned or hidden by a rule`;
 }
 setInterval(showSceneStatus, 250);
