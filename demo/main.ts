@@ -19,7 +19,7 @@ import { buildEffectsUI } from './effects-ui';
 import { buildVolumetricUI } from './volumetric-ui';
 import { scenePicker, type SceneInfo } from './scene-picker';
 import { applyViewParam, buildCameraUI } from './camera-ui';
-import { USER, deleteUserPreset, resolvePreset, saveUserPreset, userPresets } from './presets';
+import { USER, deleteUserPreset, presetLook, resolvePreset, saveUserPreset, userPresets, type Look } from './presets';
 import { presetPicker } from './preset-picker';
 import { closePopup, helpButton, searchMenu } from './popup';
 import { fileName, resolveLink, type Link } from './links';
@@ -521,6 +521,9 @@ let presets!: ReturnType<typeof presetPicker>;
 let rules!: ReturnType<typeof ruleEditor>;
 let sizesInput!: HTMLInputElement;
 let syncEffects!: (fold?: boolean) => void;
+let syncVolumetric!: () => void;
+let getLook!: () => Look;
+let setLook!: (l: Look) => void;
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -584,19 +587,19 @@ function buildAbout() {
 
 function build() {
   buildAbout();
-  // Presets first, on their own: a preset is the brush sections below and
-  // the effects (not Fill gaps, under Rendering, which is apart from them).
+  // Presets first, on their own: a preset is every section below but Camera,
+  // Background and Rendering (so not Fill gaps or Crease shading, under Rendering).
   const presetSection = section('Preset', true, false);
   const style = section('Brush', true, true);
   const animSection = section('Animate', true, true);
-  const savePreset = el('button', { type: 'button', className: 'small-button', textContent: 'Save', title: 'Save the brush and effects as they are now into this preset of yours. Built-in presets stay as they are: make a new one from the menu instead' });
+  const savePreset = el('button', { type: 'button', className: 'small-button', textContent: 'Save', title: 'Save everything but the Camera, Background and Rendering sections as it is now into this preset of yours. Built-in presets stay as they are: make a new one from the menu instead' });
   const deletePreset = el('button', { type: 'button', className: 'small-button', textContent: 'Delete', title: 'Delete this preset of yours' });
   // The menu: the built-in presets, then yours.
   const fillPresets = (value: string) => {
     presets.set(value);
     savePreset.disabled = deletePreset.disabled = !value.startsWith(USER);
   };
-  const keep = (name: string) => saveUserPreset(name, { ...viewer.brush, effects: viewer.effects });
+  const keep = (name: string) => saveUserPreset(name, { ...viewer.brush, effects: viewer.effects, volumetric: viewer.volumetric, look: getLook() });
   presets = presetPicker((value) => {
     const b = resolvePreset(value);
     if (!b) return fillPresets('');
@@ -604,6 +607,8 @@ function build() {
     fillPresets(value);
     sync();
     syncEffects(true);
+    syncVolumetric();
+    setLook(presetLook(value));
   }, (name) => {
     if (name in userPresets()) return `You already have a preset named “${name}”`;
     if (!keep(name)) return 'Couldn\'t save: this browser isn\'t keeping data for the page';
@@ -650,7 +655,7 @@ function build() {
   }
 
   syncEffects = buildEffectsUI(viewer, section, el);
-  buildVolumetricUI(viewer, section('Volumetric', false, false), el);
+  syncVolumetric = buildVolumetricUI(viewer, section('Volumetric', false, false), el);
   buildCameraUI(viewer, section('Camera', false, false), el, resetView);
 
   const paper = section('Background', false, false);
@@ -680,9 +685,11 @@ function build() {
   methodSel.value = floaterMethod;
   type Knob = keyof typeof floaterKnobs;
   const knobRows: [Knob, HTMLElement][] = [];
+  const knobInputs: [Knob, ScrubNumber, number][] = [];
   // (scale: shown as value x scale, e.g. a share as a percentage.)
   const knob = (key: Knob, label: string, min: number, max: number, step: number, format: (v: number) => string, title: string, scale = 1) => {
     const scrub = scrubNumber({ value: floaterKnobs[key] * scale, min, max, step, reset: defaultCleanup[key] * scale, live: false, label, format, onChange: (v) => { floaterKnobs[key] = v / scale; recleanup(); } });
+    knobInputs.push([key, scrub, scale]);
     const row = el('div', { className: 'row wide', title }, el('label', { textContent: label }), scrub.el);
     knobRows.push([key, row]);
     return row;
@@ -790,6 +797,7 @@ function build() {
   const anim = { ...defaultAnimation };
   const animOn = el('input', { type: 'checkbox', checked: false });
   const animRows: HTMLElement[] = [];
+  const animInputs: [AnimKey, ScrubNumber, number][] = [];
   const animate = () => {
     viewer.setAnimation(animOn.checked ? anim : null);
     animRows.forEach((r) => r.classList.toggle('inactive', !animOn.checked));
@@ -802,6 +810,7 @@ function build() {
       parse: (t) => { const v = parseFloat(t.replace(/^[\s±+]+/, '')); return Number.isFinite(v) ? v : undefined; },
       onChange: (v) => { anim[key] = v / scale; animate(); },
     });
+    animInputs.push([key, scrub, scale]);
     const row = el('div', { className: 'row', title }, el('label', { textContent: label }), scrub.el);
     animRows.push(row);
     return row;
@@ -969,6 +978,43 @@ function build() {
     ...methodHelp,
     ...knobs,
   );
+
+  // A preset's look beyond the brush (see Look): what these sections are set to.
+  getLook = () => ({
+    animation: animOn.checked ? { ...anim } : null,
+    cleanup: { on: cleanupOn, bleed, floaters, floaterMethod, ...floaterKnobs },
+    simplify: { merge: mergeOn, amount: simplifyAmount, colorTolerance, smooth: smoothOn, smoothColor, smoothTolerance },
+  });
+  // Set them (and the panel); the scene is cleaned up or simplified again only if that changed.
+  setLook = (l) => {
+    Object.assign(anim, defaultAnimation, l.animation);
+    animOn.checked = !!l.animation;
+    for (const [k, scrub, scale] of animInputs) scrub.set((anim[k] as number) * scale);
+    moveBy();
+    animate();
+
+    const cleanBefore = JSON.stringify(cleanupOpts());
+    ({ on: cleanupOn, bleed, floaters, floaterMethod } = l.cleanup);
+    for (const k of Object.keys(floaterKnobs) as Knob[]) floaterKnobs[k] = l.cleanup[k];
+    clean.checked = cleanupOn;
+    bleedIn.set(bleed);
+    floatSel.value = floaters;
+    methodSel.value = floaterMethod;
+    for (const [k, scrub, scale] of knobInputs) scrub.set(floaterKnobs[k] * scale);
+    syncFloaters();
+    if (JSON.stringify(cleanupOpts()) !== cleanBefore) recleanup();
+
+    const simpBefore = JSON.stringify(simplifyOpts());
+    ({ merge: mergeOn, amount: simplifyAmount, colorTolerance, smooth: smoothOn, smoothColor, smoothTolerance } = l.simplify);
+    mergeBox.checked = mergeOn;
+    smoothBox.checked = smoothOn;
+    simp.set(simplifyAmount);
+    smooth.set(smoothColor);
+    tol.set(colorTolerance);
+    smoothTol.set(smoothTolerance);
+    simpState();
+    if (JSON.stringify(simplifyOpts()) !== simpBefore) resimplify();
+  };
 
   statsEl = el('dl', { className: 'stats' });
   section('Stats', false, false).append(statsEl);
@@ -1249,6 +1295,12 @@ function sync() {
 build();
 renderPreviews();
 sync();
+// Opened with a preset of yours: its look too (but ?simplify= and ?smooth= win).
+if (startPreset.value.startsWith(USER)) {
+  const look = presetLook(startPreset.value);
+  if (params.has('simplify') || params.has('smooth')) look.simplify = getLook().simplify;
+  setLook(look);
+}
 
 // ---------- Render mode & panel ----------
 

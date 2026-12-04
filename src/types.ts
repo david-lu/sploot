@@ -1,4 +1,5 @@
 import { effect, type ColorEffect } from './grade';
+import type { Volumetric } from './volumetric';
 
 /**
  * Splats in a flat, renderer-agnostic layout. Every loader produces this,
@@ -295,6 +296,13 @@ export interface BrushSettings {
    * none clears the effects.
    */
   effects?: ColorEffect[];
+  /**
+   * Opacity, tint and blur by distance that come with these settings (see
+   * `SplootViewer.setVolumetric`). Like `effects`, `setBrush` applies it to
+   * the viewer instead of keeping it in the brush; switching to a preset
+   * without it turns volumetric off (its keypoints kept).
+   */
+  volumetric?: Partial<Volumetric>;
 }
 
 export const defaultBrush: BrushSettings = {

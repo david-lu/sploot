@@ -248,6 +248,7 @@ export function buildVolumetricUI(viewer: SplootViewer, body: HTMLElement, el: E
   );
 
   function sync() {
+    enabled.checked = v.enabled;
     rows.classList.toggle('inactive', !v.enabled);
     blendButtons.forEach((b, i) => b.setAttribute('aria-checked', String(BLENDS[i][0] === v.blend)));
     rangeIn.set(v.range);
@@ -274,4 +275,12 @@ export function buildVolumetricUI(viewer: SplootViewer, body: HTMLElement, el: E
     draw();
   }
   sync();
+  // The viewer's changed (a preset): show its volumetric, the same keypoint picked.
+  return function reload() {
+    const at = sel ? sorted().indexOf(sel) : -1;
+    Object.assign(v, cloneVolumetric(viewer.volumetric));
+    const s = sorted();
+    sel = s[at] ?? s[1] ?? s[0] ?? null;
+    sync();
+  };
 }

@@ -295,7 +295,6 @@ export class SplootViewer {
     if (opts.colorSampling === false) this.setColorSampling(false);
     if (opts.fill) this.setFill(opts.fill);
     if (opts.ambientOcclusion) this.setAmbientOcclusion(opts.ambientOcclusion);
-    if (opts.volumetric) this.setVolumetric(opts.volumetric);
     if (opts.framePacing === false) this.framePacing = false;
     if (opts.sort) this.sortModeValue = opts.sort;
     this.brush = { ...defaultBrush };
@@ -307,6 +306,7 @@ export class SplootViewer {
     this.renderer.onChange = () => this.invalidate();
     if (opts.brush) this.setBrush(opts.brush);  // (a preset's effects need the renderer)
     if (opts.effects) this.setEffects(opts.effects);
+    if (opts.volumetric) this.setVolumetric(opts.volumetric);  // (after the brush: a preset may set it)
     if (opts.skyOptions) this.setSkyOptions(opts.skyOptions);
     if (opts.animation) this.setAnimation(opts.animation);
     if (opts.sky) this.setSky(opts.sky).catch((e) => console.error(e));
@@ -476,20 +476,23 @@ export class SplootViewer {
 
   /**
    * Change brush settings, or switch to a preset by name. Unset keys keep
-   * their value. `effects` go to `setEffects` rather than into the brush; a
-   * preset by name without them clears the effects.
+   * their value. `effects` go to `setEffects` and `volumetric` to
+   * `setVolumetric` rather than into the brush; a preset by name without
+   * them clears the effects and turns volumetric off.
    */
   setBrush(b: Partial<BrushSettings> | string) {
     if (typeof b === 'string') {
       const preset = brushPresets[b];
       if (!preset) throw new Error(`sploot: unknown brush preset "${b}"`);
-      const { effects, ...brush } = preset;
+      const { effects, volumetric, ...brush } = preset;
       this.brush = { ...defaultBrush, ...brush };
       this.setEffects(effects ?? null);
+      this.setVolumetric(volumetric ?? { enabled: false });
     } else {
-      const { effects, ...brush } = b;
+      const { effects, volumetric, ...brush } = b;
       this.brush = { ...this.brush, ...brush };
       if (effects) this.setEffects(effects);
+      if (volumetric) this.setVolumetric(volumetric);
     }
     this.dirty = true;
   }
