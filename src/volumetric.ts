@@ -26,7 +26,7 @@ export interface Volumetric {
   enabled: boolean;
   /**
    * How far the gradient reaches from the camera, as a multiple of its
-   * distance to what it orbits (default 3). Changing it stretches the whole
+   * distance to what it orbits (default 4.45). Changing it stretches the whole
    * gradient; past its end, splats get what the last keypoint gives.
    */
   range: number;
@@ -41,12 +41,13 @@ export interface Volumetric {
 
 export const defaultVolumetric: Volumetric = {
   enabled: false,
-  range: 3,
+  range: 4.45,
   blend: 'smooth',
+  // Near the lens, splats fade in; far off, a warm haze, half see-through.
   keys: [
     { position: 0, opacity: 0, tint: null },
     { position: 0.1, opacity: 1, tint: null },
-    { position: 1, opacity: 1, tint: { color: '#c9d4e0', amount: 0.6 } },
+    { position: 1, opacity: 0.55, tint: { color: '#fff1ad', amount: 0.48 } },
   ],
 };
 

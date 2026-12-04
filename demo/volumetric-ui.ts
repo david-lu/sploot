@@ -192,7 +192,7 @@ export function buildVolumetricUI(viewer: SplootViewer, body: HTMLElement, el: E
   const opacity = slider('Keypoint opacity', pct, (o) => edit((k) => { k.opacity = o; lastOpacity = o; }));
   opOn.onchange = () => edit((k) => (k.opacity = opOn.checked ? lastOpacity : null));
   const tintOn = el('input', { type: 'checkbox' });
-  let lastTint = { color: '#c9d4e0', amount: 0.5 };
+  let lastTint = { color: '#fff1ad', amount: 0.5 };
   const color = el('input', { type: 'color' });
   color.oninput = () => edit((k) => {
     k.tint = { color: color.value, amount: k.tint?.amount || lastTint.amount };
