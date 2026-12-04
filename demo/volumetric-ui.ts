@@ -8,7 +8,7 @@ import {
   type VolumetricBlend,
   type VolumetricKey,
 } from '../src';
-import { percent, scrubNumber } from './scrub-number';
+import { scrubNumber } from './scrub-number';
 
 type El = <K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -177,14 +177,19 @@ export function buildVolumetricUI(viewer: SplootViewer, body: HTMLElement, el: E
     sync();
     commit();
   };
-  // Distance: a slider along the gradient, and how far that is.
-  const dist = el('input', { type: 'range', min: 0, max: 1, step: 0.001, ariaLabel: 'Keypoint distance' });
-  const distOut = el('output');
-  dist.oninput = () => edit((k) => (k.position = Number(dist.value)));
+  // A 0-1 slider with its value beside it.
+  const slider = (label: string, show: (x: number) => string, onInput: (x: number) => void) => {
+    const input = el('input', { type: 'range', min: 0, max: 1, step: 0.001, ariaLabel: label });
+    const out = el('output');
+    input.oninput = () => onInput(Number(input.value));
+    return { input, out, set(x: number) { input.value = String(x); out.textContent = show(x); } };
+  };
+  const pct = (x: number) => `${Math.round(x * 100)}%`;
+  // Distance: where it sits along the gradient, shown as how far that is.
+  const dist = slider('Keypoint distance', (p) => `${(p * v.range).toFixed(2)}×`, (p) => edit((k) => (k.position = p)));
   const opOn = el('input', { type: 'checkbox' });
   let lastOpacity = 1;
-  const opacity = scrubNumber({ value: 1, min: 0, max: 1, step: 0.01, reset: 1, label: 'Keypoint opacity', ...percent,
-    onChange: (o) => edit((k) => { k.opacity = o; lastOpacity = o; }) });
+  const opacity = slider('Keypoint opacity', pct, (o) => edit((k) => { k.opacity = o; lastOpacity = o; }));
   opOn.onchange = () => edit((k) => (k.opacity = opOn.checked ? lastOpacity : null));
   const tintOn = el('input', { type: 'checkbox' });
   let lastTint = { color: '#c9d4e0', amount: 0.5 };
@@ -193,16 +198,15 @@ export function buildVolumetricUI(viewer: SplootViewer, body: HTMLElement, el: E
     k.tint = { color: color.value, amount: k.tint?.amount || lastTint.amount };
     lastTint = { ...k.tint };
   });
-  const amount = scrubNumber({ value: 0.5, min: 0, max: 1, step: 0.01, reset: 0.5, label: 'Keypoint tint strength', ...percent,
-    onChange: (a) => edit((k) => { k.tint = { color: k.tint?.color ?? lastTint.color, amount: a }; lastTint = { ...k.tint }; }) });
+  const amount = slider('Keypoint tint strength', pct, (a) => edit((k) => { k.tint = { color: k.tint?.color ?? lastTint.color, amount: a }; lastTint = { ...k.tint }; }));
   tintOn.onchange = () => edit((k) => (k.tint = tintOn.checked ? { ...lastTint } : null));
 
-  const opRow = el('div', { className: 'row', title: 'Opacity here, multiplying each splat\'s own' }, el('label', { textContent: 'Amount' }), opacity.el);
+  const opRow = el('div', { className: 'row volume-slider', title: 'Opacity here, multiplying each splat\'s own' }, el('label', { textContent: 'Amount' }), opacity.input, opacity.out);
   const colorRow = el('div', { className: 'row wide', title: 'The colour splats here are tinted toward' }, el('label', { textContent: 'Colour' }), color);
-  const amountRow = el('div', { className: 'row', title: 'How far splats here are tinted toward the colour' }, el('label', { textContent: 'Strength' }), amount.el);
+  const amountRow = el('div', { className: 'row volume-slider', title: 'How far splats here are tinted toward the colour' }, el('label', { textContent: 'Strength' }), amount.input, amount.out);
   const card = el('div', { className: 'volume-card' },
     el('div', { className: 'volume-head' }, title, el('span', { className: 'volume-buttons' }, prev, next, del)),
-    el('div', { className: 'row volume-distance', title: 'How far from the camera, as a multiple of its distance to what it orbits (1 is the orbit\'s centre)' }, el('label', { textContent: 'Distance' }), dist, distOut),
+    el('div', { className: 'row volume-slider', title: 'How far from the camera, as a multiple of its distance to what it orbits (1 is the orbit\'s centre)' }, el('label', { textContent: 'Distance' }), dist.input, dist.out),
     el('label', { className: 'check', title: 'Off, splats here keep their own opacity' }, opOn, 'Opacity'),
     opRow,
     el('label', { className: 'check', title: 'Off, splats here keep their own colour' }, tintOn, 'Tint'),
@@ -244,8 +248,7 @@ export function buildVolumetricUI(viewer: SplootViewer, body: HTMLElement, el: E
     title.textContent = sel ? `Keypoint ${s.indexOf(sel) + 1} of ${s.length}` : 'No keypoint selected';
     del.disabled = !sel || v.keys.length < 2;
     if (sel) {
-      dist.value = String(sel.position);
-      distOut.textContent = `${(sel.position * v.range).toFixed(2)}×`;
+      dist.set(sel.position);
       opOn.checked = sel.opacity !== null;
       opacity.set(sel.opacity ?? lastOpacity);
       tintOn.checked = !!sel.tint;
