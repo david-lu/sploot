@@ -16,7 +16,17 @@ export interface VolumetricKey {
   opacity: number | null;
   /** The colour splats here are tinted toward (CSS hex) and how far (0-1); null: off, the splat's own colour (as amount 0). */
   tint: { color: string; amount: number } | null;
+  /**
+   * How blurred the picture is here, 0-1 (1: VOLUMETRIC_MAX_BLUR px across);
+   * null or unset: off, sharp (as 0). Each splat's stroke is drawn blurred
+   * (by about this, jittered stroke to stroke), so near things blur over
+   * what's behind them.
+   */
+  blur?: number | null;
 }
+
+/** The blur radius at a keypoint blur of 1, in CSS px. */
+export const VOLUMETRIC_MAX_BLUR = 24;
 
 /** How values change between keypoints. */
 export type VolumetricBlend = 'smooth' | 'linear' | 'step';
@@ -31,8 +41,8 @@ export interface Volumetric {
    */
   range: number;
   /**
-   * Opacity and tint blend between the keypoints; before the first and past
-   * the last, they stay at its value. A keypoint with either one off leaves
+   * Opacity, tint and blur blend between the keypoints; before the first and
+   * past the last, they stay at its value. A keypoint with one off leaves
    * splats their own there (and blends toward that).
    */
   keys: VolumetricKey[];
@@ -94,15 +104,16 @@ const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 
 /**
  * What splats at position p along the gradient (0-1) get: opacity, tint
- * colour (0-1 rgb) and tint amount.
+ * colour (0-1 rgb) and tint amount, and the blur there.
  */
 export function sampleVolumetric(v: Pick<Volumetric, 'keys' | 'blend'>, p: number) {
   const opacity = channel(v.keys, p, v.blend, (k) => k.opacity ?? 1, mix) ?? 1;
   const amount = channel(v.keys, p, v.blend, (k) => k.tint?.amount ?? 0, mix) ?? 0;
+  const blur = channel(v.keys, p, v.blend, (k) => k.blur ?? 0, mix) ?? 0;
   // The colour only matters where some is mixed in: blended between the keypoints with a tint.
   const color = channel(v.keys, p, v.blend, (k) => (k.tint ? hexToRgb(k.tint.color) : null),
     (a, b, t) => a.map((x, i) => mix(x, b[i], t)) as [number, number, number]) ?? [0, 0, 0];
-  return { opacity, color, amount };
+  return { opacity, color, amount, blur };
 }
 
 /** Samples along the lookup texture. */
@@ -110,22 +121,25 @@ export const VOLUMETRIC_SAMPLES = 256;
 
 /**
  * The lookup texture the renderer reads (VOLUMETRIC_SAMPLES × 2 RGBA8): row
- * 0 the tint colour and amount, row 1 the opacity, from the camera out to
- * `range`. Null when it would change nothing.
+ * 0 the tint colour and amount, row 1 the opacity and blur, from the camera
+ * out to `range`; and whether anything is blurred. Null when it would change
+ * nothing.
  */
-export function bakeVolumetric(v: Volumetric): { data: Uint8Array; range: number } | null {
+export function bakeVolumetric(v: Volumetric): { data: Uint8Array; range: number; blur: boolean } | null {
   if (!v.enabled || !v.keys.length || !(v.range > 0)) return null;
   const n = VOLUMETRIC_SAMPLES;
   const data = new Uint8Array(n * 2 * 4);
-  let changes = false;
+  let changes = false, blurs = false;
   for (let i = 0; i < n; i++) {
     const s = sampleVolumetric(v, i / (n - 1));
     const o = Math.round(Math.min(Math.max(s.opacity, 0), 1) * 255);
     const a = Math.round(Math.min(Math.max(s.amount, 0), 1) * 255);
+    const b = Math.round(Math.min(Math.max(s.blur, 0), 1) * 255);
     if (o < 255 || a > 0) changes = true;
+    if (b > 0) blurs = true;
     for (let c = 0; c < 3; c++) data[i * 4 + c] = Math.round(s.color[c] * 255);
     data[i * 4 + 3] = a;
-    data.fill(o, (n + i) * 4, (n + i) * 4 + 4);
+    data.set([o, b, 0, 255], (n + i) * 4);
   }
-  return changes ? { data, range: v.range } : null;
+  return changes || blurs ? { data, range: v.range, blur: blurs } : null;
 }

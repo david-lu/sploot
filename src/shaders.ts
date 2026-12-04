@@ -20,7 +20,7 @@
  * projects it, picks its brush and works out its stroke in screen space,
  * then packs the result into two RGBA32UI textures:
  *   0: centre x, y (NDC, float bits), along-axis and across-axis NDC offsets (2 × half2)
- *   1: colour rgba8, tint rgb8 + style (4 bits) and brush slot (4 bits), size in px (half2), bend (float bits)
+ *   1: colour rgba8, tint rgb8 + style (4 bits) and brush slot (4 bits), size in px (half2), bend and blur radius in px (half2)
  * A size of 0 marks a culled splat.
  */
 export const projectFrag = /* glsl */ `#version 300 es
@@ -84,6 +84,7 @@ uniform int uOcclude;
 // Ambient occlusion (see aoFrag), and how much it darkens (0: off).
 uniform sampler2D uAO;
 uniform float uAOStrength;
+uniform float uVolBlurPx;  // the volumetric blur's radius at 1, px
 // Volumetric: opacity and tint by distance from the camera (see
 // volumetric.ts), looked up by view depth × uVolScale (0: off): row 0 the
 // tint colour and amount, row 1 the opacity (multiplying the splat's own).
@@ -91,6 +92,7 @@ uniform sampler2D uVol;
 uniform float uVolScale;
 vec4 volTint(float z) { return texture(uVol, vec2(clamp(z * uVolScale, 0.0, 1.0) * (255.0 / 256.0) + 0.5 / 256.0, 0.25)); }
 float volOpacity(float z) { return texture(uVol, vec2(clamp(z * uVolScale, 0.0, 1.0) * (255.0 / 256.0) + 0.5 / 256.0, 0.75)).r; }
+float volBlur(float z) { return texture(uVol, vec2(clamp(z * uVolScale, 0.0, 1.0) * (255.0 / 256.0) + 0.5 / 256.0, 0.75)).g; }
 // Fade strokes by how much the surfaces in front let through (occlusion on).
 uniform int uHide;
 // Last frame's occlusion per splat (see below), and the weight of this frame's.
@@ -201,6 +203,18 @@ vec3 colorBlend(vec3 tint, vec3 c) {
 
 vec3 vary(vec3 rgb, vec3 hsv);
 
+// This splat's volumetric blur, px: the stroke is drawn as if blurred by it
+// (see strokeFrag), wider by it all round.
+float gBlur = 0.0;
+// Volumetric blur thins strokes out: blurred by b px, a stroke covers far
+// more pixels, so only this share of them is drawn (by the splat, so always
+// the same ones), each that much stronger (up to fully opaque). Enough still
+// overlap (about four anywhere) to blend into one soft blur, and the pixels
+// drawn stay near what the sharp strokes cover.
+float blurKeep(vec2 size, float b) {
+  return b > 0.0 ? min(1.0, 4.0 * size.x * size.y / ((size.x + 2.0 * b) * (size.y + 2.0 * b))) : 1.0;
+}
+
 void emit(vec4 clip, vec2 alongPx, vec2 acrossPx, vec4 color, vec3 tint, int style, vec2 size, float bend) {
   vec2 k = 2.0 / uViewport;
   vec2 centre = clip.xy / clip.w;
@@ -232,14 +246,25 @@ void emit(vec4 clip, vec2 alongPx, vec2 acrossPx, vec4 color, vec3 tint, int sty
       tint = vary(tint, shift);
     }
   }
+  if (gBlur > 0.0 && style != 3) {
+    uint i = uint(gl_FragCoord.y) * 1024u + uint(gl_FragCoord.x);
+    // Jittered, by the splat (so steady): each stroke blurred by its own
+    // amount, from 0.35× to 1.65× the volumetric blur, and moved by about
+    // half of it in any direction, so neighbours' soft edges don't line up
+    // into one even smear along a shape's outline.
+    gBlur *= 0.35 + 1.3 * rnd(i, 30u);
+    float ang = 6.2831853 * rnd(i, 31u);
+    centre += vec2(cos(ang), sin(ang)) * (rnd(i, 32u) + rnd(i, 33u)) * 0.5 * gBlur * k;
+    if (rnd(i, 29u) >= blurKeep(size, gBlur)) { cull(); return; }
+  }
   // Off screen only if the whole quad is (with room for padding, bend and
   // ragged edges), so big strokes don't pop in at the edges while panning.
-  vec2 ext = (abs(alongPx) * 1.6 + abs(acrossPx) * 3.5 + 4.0) * k;
+  vec2 ext = (abs(alongPx) * 1.6 + abs(acrossPx) * 3.5 + 4.0 + gBlur) * k;
   if (any(greaterThan(abs(centre) - ext, vec2(1.0)))) { cull(); return; }
   o0 = uvec4(floatBitsToUint(centre.x), floatBitsToUint(centre.y),
              packHalf2x16(alongPx * k), packHalf2x16(acrossPx * k));
   o1 = uvec4(pack8(color), pack8(vec4(tint, 0.0)) | (uint(style) << 24) | (uint(slot) << 28),
-             packHalf2x16(size), floatBitsToUint(bend));
+             packHalf2x16(size), packHalf2x16(vec2(bend, gBlur)));
 }
 
 // Shift hue (radians), saturation and value (both relative) in YIQ space.
@@ -310,6 +335,7 @@ void main() {
     vec4 vt = volTint(-cam.z);
     col.rgb = mix(col.rgb, vt.rgb, vt.a);
     volume = volOpacity(-cam.z);
+    gBlur = volBlur(-cam.z) * uVolBlurPx;
   }
 
   vec4 paint = uPaint[slot];
@@ -628,6 +654,16 @@ flat out vec2 vLayer;
 // The texture stage's values that hold over the whole stroke (see textured).
 flat out vec4 vTexture;
 flat out float vWhole;
+flat out float vBlur;  // volumetric blur, px (see strokeFrag)
+flat out float vGain;  // how much stronger, for the blurred strokes thinned out (see blurKeep)
+// Volumetric blur thins strokes out: blurred by b px, a stroke covers far
+// more pixels, so only this share of them is drawn (by the splat, so always
+// the same ones), each that much stronger (up to fully opaque). Enough still
+// overlap (about four anywhere) to blend into one soft blur, and the pixels
+// drawn stay near what the sharp strokes cover.
+float blurKeep(vec2 size, float b) {
+  return b > 0.0 ? min(1.0, 4.0 * size.x * size.y / ((size.x + 2.0 * b) * (size.y + 2.0 * b))) : 1.0;
+}
 
 uint hash(uint x) {
   x ^= x >> 16; x *= 0x7feb352du;
@@ -655,13 +691,19 @@ void main() {
   int style = int((b.y >> 24) & 15u);
   int brushSlot = int(b.y >> 28);
   float uRoughness = uPaintA[brushSlot].z;
-  float bend = uintBitsToFloat(b.w);
-  // Quad padding (room for bends, ragged edges and anti-aliasing), as in pass 1's units.
+  vec2 bendBlur = unpackHalf2x16(b.w);
+  float bend = bendBlur.x;
+  float blur = style == 3 ? 0.0 : bendBlur.y;
+  // Quad padding (room for bends, ragged edges and anti-aliasing, and the
+  // blur all round), as in pass 1's units.
   vec2 pad;
   if (style == 3) pad = vec2(1.0);
   else if (style == 4) pad = vec2(1.0 + uRoughness * 0.39 + 2.0 / size.y);
   else if (style >= 5) pad = vec2(1.0, 1.0 + abs(bend) * 0.7);
   else pad = vec2(1.0 + 1.5 / size.x, 1.0 + abs(bend) * 0.7 + uRoughness * 0.45 + 1.5 / size.y);
+  pad += 2.0 * blur / size;
+  vBlur = blur;
+  vGain = 1.0 / blurKeep(size, blur);
   vec2 centre = uintBitsToFloat(a.xy);
   gl_Position = vec4(centre + aCorner.x * pad.x * unpackHalf2x16(a.z) + aCorner.y * pad.y * unpackHalf2x16(a.w), 0.0, 1.0);
   vColor = unpack8(b.x);
@@ -735,6 +777,11 @@ flat in int vSlot;
 flat in vec2 vLayer;  // scan layers, picked per stroke (see strokeVert)
 flat in vec4 vTexture;  // texture: cos and sin of its angle, pitch in pixels, size fade (see strokeVert)
 flat in float vWhole;  // halftone: whether a small stroke shows, by its opacity (see strokeVert)
+// Volumetric blur, px: each brush draws its stroke as if blurred by about
+// this much (edges widened and softened, scans read from a coarser mip,
+// bristle detail and textures smoothed away).
+flat in float vBlur;
+flat in float vGain;
 
 out vec4 fragColor;
 
@@ -753,6 +800,28 @@ float n2(vec2 p) {
 }
 float vnoise(float x) { return n2(vec2(x, 17.0)); }
 float coverage(float dPx, float soft) { return 1.0 - smoothstep(-soft - 0.5, 0.5, dPx); }
+// The share of [x - b, x + b] inside [-w, w]: across a box w either side of
+// its centre, blurred by b (a box filter that wide either side). Its total
+// stays the box's, however wide the blur.
+float blurredBox(float x, float w, float b) {
+  return clamp((min(x + b, w) - max(x - b, -w)) / (2.0 * b), 0.0, 1.0);
+}
+// A stroke blurred far past its own size: its shape no longer shows, only
+// a soft patch of its paint, the stroke's box blurred (at a typical brush's
+// fill).
+vec4 blob() {
+  vec2 p = vUV * vSize * 0.5;
+  float b = vBlur + 0.5;
+  float a = vColor.a * 0.6 * blurredBox(p.x, vSize.x * 0.5, b) * blurredBox(p.y, vSize.y * 0.5, b);
+  if (a < 1.0 / 255.0) discard;
+  return vec4(vColor.rgb * a, a);
+}
+// For a blurred scan: 1 inside its square (uv within ±1), fading to 0 over
+// the blur outside it.
+float outsideFade(vec2 uv) {
+  vec2 o = max(abs(uv) - 1.0, 0.0) * vSize * 0.5;
+  return 1.0 - smoothstep(0.0, vBlur + 1.0, max(o.x, o.y));
+}
 
 // Transparent wash with a wobbly outline, pigment pooled at the edge,
 // soft blooms inside and granulation from the paper.
@@ -761,14 +830,15 @@ vec4 watercolor() {
   float seed = vSeed * 157.0;
   float d = length(p);
   float px = 2.0 / max(vSize.y, 1.0);
-  if (d > 1.0 + 0.39 * uRoughness + px) discard;  // outside even the most ragged edge
+  float blurUV = vBlur * px;
+  if (d > 1.0 + 0.39 * uRoughness + px + blurUV) discard;  // outside even the most ragged edge
   vec2 dir = d > 1e-4 ? p / d : vec2(1.0, 0.0);
   float edgeR = 1.0 + uRoughness * 0.55 * (n2(dir * 1.6 + seed) - 0.5)
                     + uRoughness * 0.22 * (n2(dir * 4.5 + seed * 1.9) - 0.5);
   // A wide, eased fade (about a third of the radius) instead of a cut edge;
   // the pooled pigment sits just inside it and fades out with it.
-  float feather = px + 0.3 + uSoftness * 0.3;
-  float inside = 1.0 - smoothstep(edgeR - feather, edgeR + px, d);
+  float feather = px + 0.3 + uSoftness * 0.3 + blurUV;
+  float inside = 1.0 - smoothstep(edgeR - feather, edgeR + px + blurUV, d);
   if (inside <= 0.0) discard;
   if (uTexture == 0) {
     float a = vColor.a * inside;
@@ -794,7 +864,11 @@ vec4 scanned() {
   uint h = uint(vSeed * 16777216.0);
   float layer = vLayer.x;
   vec2 uv = vec2((h & 0x100000u) != 0u ? -u : u, (h & 0x200000u) != 0u ? -v : v) * 0.5 + 0.5;
-  float ink = vStyle >= 9 ? texture(uRoundBrush, vec3(uv, layer)).r : texture(uLongBrush, vec3(uv, layer)).r;
+  // Blurred: a coarser mip, about vBlur px a texel; past the scan's edge
+  // (its border texels have ink at coarse mips) faded out over the blur.
+  float bias = log2(1.0 + vBlur);
+  float ink = vStyle >= 9 ? texture(uRoundBrush, vec3(uv, layer), bias).r : texture(uLongBrush, vec3(uv, layer), bias).r;
+  if (vBlur > 0.0) ink *= outsideFade(vec2(u, v));
   float a = vColor.a * ink;
   if (a < 1.0 / 255.0) discard;
   return vec4(vColor.rgb * a, a);
@@ -805,8 +879,9 @@ vec4 scanned() {
 // strokes; crosshatch a bundle along hatchAngle and, on darker colours, a
 // second one across it.
 float pencilInk(vec2 uv, float layer, uint h) {
+  float fade = vBlur > 0.0 ? outsideFade(uv) : 1.0;
   uv = vec2((h & 0x100000u) != 0u ? -uv.x : uv.x, (h & 0x200000u) != 0u ? -uv.y : uv.y);
-  return texture(uPencilBrush, vec3(uv * 0.5 + 0.5, layer)).r;
+  return texture(uPencilBrush, vec3(uv * 0.5 + 0.5, layer), log2(1.0 + vBlur)).r * fade;
 }
 vec4 pencil() {
   float u = vUV.x;
@@ -856,7 +931,9 @@ vec4 cutout() {
     float grain = n2(uv * 2.2 + vSeed * 97.0) + 0.5 * n2(uv * 6.0 + vSeed * 53.0) - 0.75;
     a *= clamp((1.0 - smoothstep(0.15, 1.0, r)) * (1.0 + 0.9 * grain), 0.0, 1.0);
   }
-  float alpha = a * clamp(-f / max(fwidth(f), 1e-5) + 0.5, 0.0, 1.0);
+  // Blurred: the edge spread over twice the blur (f is in half-sizes).
+  float edge = fwidth(f) + 4.0 * vBlur / min(vSize.x, vSize.y);
+  float alpha = a * clamp(-f / max(edge, 1e-5) + 0.5, 0.0, 1.0);
   if (alpha < 1.0 / 255.0) discard;
   return vec4(vColor.rgb * alpha, alpha);
 }
@@ -923,10 +1000,12 @@ vec4 textured(vec4 col) {
   // averages it toward flat grey, and a hard cut against that flips large
   // areas at once, so the cut softens into plain coverage instead.
   float texels = max(length(qx), length(qy)) * (kind == 4 ? 512.0 / 16.0 : kind == 5 ? 256.0 / 40.0 : 2.0);
-  float soft = 0.5 * smoothstep(0.75, 2.5, texels);
+  // Blurred strokes take plain coverage too.
+  float blurred = smoothstep(0.5, 3.0, vBlur);
+  float soft = max(0.5 * smoothstep(0.75, 2.5, texels), 0.5 * blurred);
   // Strokes too small for the texture (under ~2.5 cells across) take it as a
   // whole, blended in over 2-3 cells.
-  float big = vTexture.w;
+  float big = max(vTexture.w, blurred);
   float alpha = a;
 #ifdef M_HALFTONE
   if (mode == 0) {
@@ -986,8 +1065,8 @@ vec4 paint() {
 
   // Quick reject of the quad's padding before any noise: ragged edges reach
   // at most (1 + 0.45 roughness) half-widths, anti-aliasing half a pixel.
-  if (abs(u) * lenPx > lenPx + 1.0 ||
-      (abs(v) - 1.0 - 0.45 * uRoughness) * widPx > 1.0) discard;
+  if (abs(u) * lenPx > lenPx + 1.0 + 2.0 * vBlur ||
+      (abs(v) - 1.0 - 0.45 * uRoughness) * widPx > 1.0 + 2.0 * vBlur) discard;
 
   float prof;
   if (vStyle == 0) {
@@ -1008,13 +1087,19 @@ vec4 paint() {
   float soft = uSoftness * widPx * 0.5;
   float dSide = (abs(v) - hw) * widPx * 0.5;
   float dEnd = (abs(u) - endLimit) * lenPx * 0.5;
-  float shape = coverage(dSide, soft) * coverage(dEnd, soft * 0.5);
+  // Blurred: the outline box-blurred (centred where its soft edge was).
+  float shape = vBlur > 0.0
+    ? blurredBox(abs(v) * widPx * 0.5, hw * widPx * 0.5 - soft * 0.5, vBlur + soft * 0.5 + 0.5) *
+      blurredBox(abs(u) * lenPx * 0.5, endLimit * lenPx * 0.5 - soft * 0.25, vBlur + soft * 0.25 + 0.5)
+    : coverage(dSide, soft) * coverage(dEnd, soft * 0.5);
   if (shape <= 0.0) discard;
 
   // Bristles, dry brush, relief and unmixed tint only show on strokes a few
   // pixels wide; small strokes (most of a large scene) skip their noise.
-  float bristleVis = uBristles * smoothstep(2.5, 8.0, widPx);
-  float dryVis = smoothstep(1.5, 5.0, widPx) * step(0.001, uDryness);
+  // A blur of a few px smooths it all away.
+  float sharp = 1.0 - smoothstep(0.5, 3.0, vBlur);
+  float bristleVis = uBristles * smoothstep(2.5, 8.0, widPx) * sharp;
+  float dryVis = smoothstep(1.5, 5.0, widPx) * step(0.001, uDryness) * sharp;
   float streak = 1.0, paint = 1.0, shade = 1.0;
   vec3 rgb = vColor.rgb;
   if (uTexture == 1 && (bristleVis > 0.0 || dryVis > 0.0 || widPx > 2.0)) {
@@ -1034,12 +1119,12 @@ vec4 paint() {
     // Fake relief: bristle grooves plus a lit ridge along one edge.
     float side = v / max(hw, 1e-3);
     float ridge = 0.2 * smoothstep(0.45, 1.0, abs(side)) * (side > 0.0 ? 1.0 : -0.7);
-    shade = 1.0 + uImpasto * ((br - 0.5) * 0.4 * bristleVis + ridge * smoothstep(3.0, 8.0, widPx));
+    shade = 1.0 + uImpasto * ((br - 0.5) * 0.4 * bristleVis + ridge * smoothstep(3.0, 8.0, widPx) * sharp);
 
     // Unmixed paint: streaks of the stroke's second tint run along the bristles.
     if (widPx > 2.0) {
       float mixN = vnoise(across * 0.6 + seed * 9.1 + u * 0.8);
-      rgb = mix(vColor.rgb, vTint, smoothstep(0.35, 0.75, mixN) * smoothstep(2.0, 6.0, widPx));
+      rgb = mix(vColor.rgb, vTint, smoothstep(0.35, 0.75, mixN) * smoothstep(2.0, 6.0, widPx) * sharp);
     }
   }
 
@@ -1054,7 +1139,16 @@ void main() {
   uBristles = pa.x; uBristleDensity = pa.y; uRoughness = pa.z; uDryness = pa.w;
   uImpasto = pb.x; uSoftness = pb.y; uWash = pb.z; uRim = pb.w;
   uTexture = uDetail[vSlot] > 0.5 ? 1 : 0;
-  fragColor = textured(paint());
+  // Blurred past about its own size, a stroke turns into its blurred box.
+  float toBlob = vBlur > 0.0 ? smoothstep(0.25, 1.0, vBlur / max(min(vSize.x, vSize.y), 1.0)) : 0.0;
+  vec4 c = toBlob > 0.999 ? blob() : paint();
+  if (toBlob > 0.0 && toBlob <= 0.999) c = mix(c, blob(), toBlob);
+  // Thinned out by the blur: stronger.
+  if (vGain > 1.0) {
+    float a = min(c.a * vGain, 1.0);
+    c = vec4(c.rgb / max(c.a, 1e-6) * a, a);
+  }
+  fragColor = textured(c);
 }
 `;
 
@@ -1168,6 +1262,7 @@ uniform sampler2D uVol;
 uniform float uVolScale;
 vec4 volTint(float z) { return texture(uVol, vec2(clamp(z * uVolScale, 0.0, 1.0) * (255.0 / 256.0) + 0.5 / 256.0, 0.25)); }
 float volOpacity(float z) { return texture(uVol, vec2(clamp(z * uVolScale, 0.0, 1.0) * (255.0 / 256.0) + 0.5 / 256.0, 0.75)).r; }
+float volBlur(float z) { return texture(uVol, vec2(clamp(z * uVolScale, 0.0, 1.0) * (255.0 / 256.0) + 0.5 / 256.0, 0.75)).g; }
 
 out vec2 vUV;
 out float vAlpha;

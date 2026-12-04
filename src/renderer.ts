@@ -7,6 +7,7 @@ import { defaultBrush, defaultTip, type BrushSettings, type BrushTip, type FillO
 import { MAX_RULES, ruleBoxes } from './rules';
 import { GpuSorter } from './gpusort';
 import type { SkyImage } from './sky';
+import { VOLUMETRIC_MAX_BLUR } from './volumetric';
 import longUrl from './brushes/long.png?inline';
 import charcoalUrl from './brushes/charcoal.png?inline';
 import grainUrl from './brushes/noise.png?inline';
@@ -242,9 +243,10 @@ export interface FrameParams {
   /**
    * Opacity and tint by distance from the camera (see volumetric.ts): the
    * lookup texture's data (VOLUMETRIC_SAMPLES × 2 RGBA8; a new array when it
-   * changes), and 1 / the view depth its far end stands for. Null: off.
+   * changes), 1 / the view depth its far end stands for, and whether it
+   * blurs anything (a pass over the finished picture). Null: off.
    */
-  volumetric?: { data: Uint8Array; scale: number } | null;
+  volumetric?: { data: Uint8Array; scale: number; blur?: boolean } | null;
 }
 
 export class StrokeRenderer {
@@ -1154,6 +1156,7 @@ export class StrokeRenderer {
     gl.uniform1i(u.uAO, 4);
     gl.uniform1f(u.uAOStrength, Math.min(ao, 1));
     this.bindVolumetric(f, u, 5);
+    gl.uniform1f(u.uVolBlurPx, VOLUMETRIC_MAX_BLUR * s);
     gl.activeTexture(gl.TEXTURE3);
     gl.bindTexture(gl.TEXTURE_2D, this.seenTex[1]);
     gl.uniform1i(u.uPrevSeen, 3);
@@ -1233,6 +1236,7 @@ export class StrokeRenderer {
     }
     if (this.aoProgs) for (const pr of Object.values(this.aoProgs)) gl.deleteProgram(pr.program);
     if (this.volTex) gl.deleteTexture(this.volTex);
+
     this.gpuSorter?.dispose();
     gl.deleteVertexArray(this.vao);
     gl.deleteVertexArray(this.paperVao);

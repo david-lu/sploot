@@ -7,6 +7,7 @@ import {
   type SplootViewer,
   type VolumetricBlend,
   type VolumetricKey,
+  VOLUMETRIC_MAX_BLUR,
 } from '../src';
 import { scrubNumber } from './scrub-number';
 
@@ -122,7 +123,7 @@ export function buildVolumetricUI(viewer: SplootViewer, body: HTMLElement, el: E
     if (!k) {
       // A new keypoint, with what's there already: the picture doesn't change until you change it.
       const p = pOf(x), s = sampleVolumetric(v, p);
-      const nk: VolumetricKey = { position: p, opacity: s.opacity, tint: { color: s.amount > 0 ? rgbToHex(s.color) : lastTint.color, amount: s.amount } };
+      const nk: VolumetricKey = { position: p, opacity: s.opacity, tint: { color: s.amount > 0 ? rgbToHex(s.color) : lastTint.color, amount: s.amount }, blur: s.blur > 0 ? s.blur : null };
       v.keys.push(nk);
       k = nk;
       commit();
@@ -200,10 +201,15 @@ export function buildVolumetricUI(viewer: SplootViewer, body: HTMLElement, el: E
   });
   const amount = slider('Keypoint tint strength', pct, (a) => edit((k) => { k.tint = { color: k.tint?.color ?? lastTint.color, amount: a }; lastTint = { ...k.tint }; }));
   tintOn.onchange = () => edit((k) => (k.tint = tintOn.checked ? { ...lastTint } : null));
+  const blurOn = el('input', { type: 'checkbox' });
+  let lastBlur = 0.25;
+  const blur = slider('Keypoint blur', (b) => `${Math.round(b * VOLUMETRIC_MAX_BLUR)} px`, (b) => edit((k) => { k.blur = b; lastBlur = b; }));
+  blurOn.onchange = () => edit((k) => (k.blur = blurOn.checked ? lastBlur : null));
 
   const opRow = el('div', { className: 'row volume-slider', title: 'Opacity here, multiplying each splat\'s own' }, el('label', { textContent: 'Amount' }), opacity.input, opacity.out);
   const colorRow = el('div', { className: 'row wide', title: 'The colour splats here are tinted toward' }, el('label', { textContent: 'Colour' }), color);
   const amountRow = el('div', { className: 'row volume-slider', title: 'How far splats here are tinted toward the colour' }, el('label', { textContent: 'Strength' }), amount.input, amount.out);
+  const blurRow = el('div', { className: 'row volume-slider', title: 'How blurred the picture is here: the blur\'s radius' }, el('label', { textContent: 'Amount' }), blur.input, blur.out);
   const card = el('div', { className: 'volume-card' },
     el('div', { className: 'volume-head' }, title, el('span', { className: 'volume-buttons' }, prev, next, del)),
     el('div', { className: 'row volume-slider', title: 'How far from the camera, as a multiple of its distance to what it orbits (1 is the orbit\'s centre)' }, el('label', { textContent: 'Distance' }), dist.input, dist.out),
@@ -212,6 +218,8 @@ export function buildVolumetricUI(viewer: SplootViewer, body: HTMLElement, el: E
     el('label', { className: 'check', title: 'Off, splats here keep their own colour' }, tintOn, 'Tint'),
     colorRow,
     amountRow,
+    el('label', { className: 'check', title: 'Off, the picture here is sharp' }, blurOn, 'Blur'),
+    blurRow,
   );
 
   // The whole gradient.
@@ -231,11 +239,11 @@ export function buildVolumetricUI(viewer: SplootViewer, body: HTMLElement, el: E
     el('div', { className: 'volume-hint', textContent: 'Click the bar to add a keypoint; drag one off it to remove it.' }),
     card,
     el('div', { className: 'row', title: 'How far the gradient reaches from the camera, as a multiple of its distance to what it orbits (1 is the orbit\'s centre). Changing it stretches the whole gradient; past its end, splats get what the last keypoint gives' }, el('label', { textContent: 'Range' }), rangeIn.el),
-    el('div', { className: 'row wide', title: 'How opacity and tint change between keypoints' },
+    el('div', { className: 'row wide', title: 'How opacity, tint and blur change between keypoints' },
       el('label', { textContent: 'Blend' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Blend' }, ...blendButtons)),
   );
   body.append(
-    el('label', { className: 'check', title: 'Splats\' opacity and tint by their distance from the camera: fade out what\'s right in front of the lens, tint the far distance toward a haze' }, enabled, 'Opacity and tint by distance'),
+    el('label', { className: 'check', title: 'Splats\' opacity and tint, and the picture\'s blur, by their distance from the camera: fade out what\'s right in front of the lens, tint and blur the far distance into a haze' }, enabled, 'Opacity, tint and blur by distance'),
     rows,
   );
 
@@ -259,6 +267,9 @@ export function buildVolumetricUI(viewer: SplootViewer, body: HTMLElement, el: E
       opRow.classList.toggle('inactive', sel.opacity === null);
       colorRow.classList.toggle('inactive', !sel.tint);
       amountRow.classList.toggle('inactive', !sel.tint);
+      blurOn.checked = sel.blur != null;
+      blur.set(sel.blur ?? lastBlur);
+      blurRow.classList.toggle('inactive', sel.blur == null);
     }
     draw();
   }
