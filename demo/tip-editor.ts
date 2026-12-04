@@ -178,7 +178,7 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
     head('Colour'),
     slider('sampleColor', 'From Gaussians', 0, 1, 0.01, percent, 'How much each stroke takes the colour the Gaussian render has there, instead of its splat\'s own: evens out blotches'),
     el('div', { className: 'row tip-row' }, el('label', { textContent: 'Tint' }), el('div', { className: 'tip-tint' }, tint, amount.el)),
-    slider('opacity', 'Opacity', 0, 2, 0.01, percent, 'Multiplier on the splat\'s opacity'),
+    slider('opacity', 'Opacity', 0, 5, 0.01, percent, 'Multiplier on the splat\'s opacity'),
     slider('opacityGamma', 'Opacity curve', 0.2, 2, 0.01, fixed2, 'Below 1 makes faint splats more solid'),
     head('Paint'),
     el('label', { className: 'check tip-check', title: 'Bristles, dry brush and relief inside oil strokes, blooms and rims in watercolour, paper tooth in pencil. Off paints solid strokes, which stay steady while the camera moves; the dimmed sliders need it.' },
