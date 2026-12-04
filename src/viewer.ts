@@ -210,6 +210,8 @@ export class SplootViewer {
   /** See `setAnimation`. Treat as read-only. */
   animation: AnimationOptions | null = null;
   private boilStep = 0;
+  /** A new animation step not drawn yet (frame pacing held it back). */
+  private stepPending = false;
   private skyId = 0;
 
   private renderer: StrokeRenderer;
@@ -791,9 +793,12 @@ export class SplootViewer {
       // (The gap is capped: with a still camera the last frame may be long ago.)
       else if (this.cameraStill()) fade = Math.exp(-Math.min(now - this.lastFrame, 33) / 70);
     }
-    // Something changed (not just an animation step, which leaves occlusion as is).
+    // Something changed (not just an animation step, which leaves occlusion
+    // as is, or settling). Settling and animation steps redraw without
+    // marking the frame dirty: a frame the pacing holds back would leave the
+    // mark, the next would take it for a change and settle on, never idle.
     const changed = this.dirty;
-    if (!still && now < this.settleUntil) this.dirty = true;
+    const settling = !still && now < this.settleUntil;
     // Animating: a new picture at each step.
     const a = this.animation;
     const anim = a && this.mode === 'sploot' && [a.turn, a.moveBy === 'screen' ? a.movePx : a.move, a.size, a.curve, a.hue, a.saturation, a.brightness].some((v) => v > 0) ? a : null;
@@ -801,10 +806,10 @@ export class SplootViewer {
       const step = Math.floor((now * Math.min(Math.max(anim.fps, 0.1), 60)) / 1000);
       if (step !== this.boilStep) {
         this.boilStep = step;
-        this.dirty = true;
+        this.stepPending = true;
       }
     }
-    if (!this.dirty) return false;
+    if (!this.dirty && !settling && !this.stepPending) return false;
     // Frame pacing: while drawing continuously, wait for the paced refresh
     // (half a refresh early, as frame times are whole refreshes).
     const since = now - this.lastDraw;
@@ -813,6 +818,7 @@ export class SplootViewer {
     if (continuous && this.framePacing) this.paceFrame(Math.round(since / this.refresh), now);
     if (!still) this.lastDraw = now;
     this.dirty = false;
+    this.stepPending = false;
     // Strokes' occlusion eases over ~90 ms (see FrameParams.settle), so draw on
     // for half a second after a change; a still render (snapshot) takes it as is.
     const settle = still ? 1 : 1 - Math.exp(-Math.min(now - this.lastFrame, 100) / 90);
