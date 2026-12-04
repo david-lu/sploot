@@ -19,7 +19,7 @@ npm install
 npm run dev
 ```
 
-The demo opens on a ginkgo grove from SuperSplat (streamed, ≈1.2M splats by default), on the path between the trees; the scene panel at the top left opens a list with it, the public train-yard capture (33 MB, ≈1M splats), the Calico Tanks trail in Red Rock Canyon, a sunrise on Ko Yao Yai beach, the Roman ruins of Jerash in Jordan (all three also from SuperSplat, streamed) and splatmania's Cyborg girl (SuperSplat, one 4.8 MB file, 200k splats), each with a thumbnail of how it last looked, and a place to open your own file or URL. The **?** by the name says what sploot is; every **?** in the panel opens a popup on what its setting does. You can also drag a file onto the page, or pass `?url=` to load a real capture:
+The demo opens on a ginkgo grove from SuperSplat (streamed, ≈1.2M splats by default), on the path between the trees; the scene panel at the top left opens a list with it, the public train-yard capture (33 MB, ≈1M splats), the Calico Tanks trail in Red Rock Canyon, a sunrise on Ko Yao Yai beach, the Roman ruins of Jerash in Jordan (all three also from SuperSplat, streamed) splatmania's Cyborg girl (SuperSplat, one 4.8 MB file, 200k splats) and eggman's Van Gogh sunflowers display in Sydney (SuperSplat, streamed), each with a thumbnail of how it last looked, and a place to open your own file or URL. The **?** by the name says what sploot is; every **?** in the panel opens a popup on what its setting does. You can also drag a file onto the page, or pass `?url=` to load a real capture:
 
 ```
 http://localhost:5173/?url=https://example.com/scene.ply

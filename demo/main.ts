@@ -171,6 +171,18 @@ const scenes: SceneInfo[] = [
     camera: { target: [-0.01391, -0.17542, 0.11347], distance: 0.35267, yaw: -0.05031, pitch: 0.16281 },
     fov: 45,
   },
+  // "Van Gogh Sunflowers Display" by eggman, on SuperSplat (superspl.at/scene/c50ffa62), CC BY
+  // 4.0: at The Grounds, Sydney, April 2026, made with Spirula Studio. Streamed SOG, in 3
+  // levels of detail (0.75M-3M splats); 1.5M by default. The camera is where SuperSplat's
+  // own viewer starts (its 85° across, about 63° high on a landscape window).
+  {
+    id: 'sunflowers',
+    title: 'Van Gogh sunflowers',
+    credit: 'eggman · SuperSplat',
+    url: 'https://d28zzqy0iyovbz.cloudfront.net/c50ffa62/v1/lod-meta.json',
+    camera: { target: [2.2807, -2.4627, -5.4674], distance: 1.4802, yaw: -1.9844, pitch: 0.075 },
+    fov: 63,
+  },
 ];
 
 const picker = scenePicker({
