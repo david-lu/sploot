@@ -12,7 +12,6 @@ const DEG = 180 / Math.PI;
 /** Full-frame equivalent: a 24 mm tall frame. */
 const mmToFov = (mm: number) => 2 * Math.atan(12 / mm);
 const fovToMm = (fov: number) => 12 / Math.tan(fov / 2);
-const LENSES = [16, 24, 35, 50, 85, 135];
 
 /** A view as the `cam` URL parameter: eye x, y, z, yaw, pitch, roll (degrees), focal length (mm), distance to the target. */
 export function viewParam(viewer: SplootViewer) {
@@ -116,12 +115,8 @@ export function buildCameraUI(viewer: SplootViewer, panel: HTMLElement, el: El, 
     (v) => c.set({ fov: mmToFov(Math.exp(v)) }),
     { format: (v) => `${Math.round(Math.exp(v))}mm`, parse: (t) => { const mm = plainParse(t); return mm && mm > 0 ? Math.log(mm) : undefined; } },
     'Full-frame equivalent, in mm: shorter is wider');
-  const lensChips = el('div', { className: 'lens-chips' }, ...LENSES.map((mm) => {
-    const b = el('button', { type: 'button', className: 'lod-chip', textContent: `${mm}`, title: `${mm} mm` });
-    b.onclick = () => c.set({ fov: mmToFov(mm) });
-    return b;
-  }));
   const fovOut = el('span', { className: 'cam-note' });
+  lens.row.append(fovOut);
   const roll = slider('Roll', -45, 45, 0.5, 0, () => c.roll * DEG, (v) => c.turn(c.yaw, c.pitch, v / DEG), { format: (v) => `${Math.round(v)}°` }, 'Tilt the horizon');
 
   // --- Numbers: position and rotation, and the target and distance.
@@ -138,7 +133,8 @@ export function buildCameraUI(viewer: SplootViewer, panel: HTMLElement, el: El, 
       ...scrubs.map((s, k) => el('label', { className: 'vec-field' }, el('span', { textContent: names[k] }), s.el)));
   };
   const position = numbers('Position', ['x', 'y', 'z'], () => c.eye(), (v) => c.setEye(v as Vec3), 3, 'Where the camera is');
-  const rotation = numbers('Rotation', ['yaw', 'pitch', 'roll'], () => [c.yaw * DEG, c.pitch * DEG, c.roll * DEG],
+  const wrapDeg = (d: number) => d - 360 * Math.ceil((d - 180) / 360);
+  const rotation = numbers('Rotation', ['yaw', 'pitch', 'roll'], () => [wrapDeg(c.yaw * DEG), c.pitch * DEG, c.roll * DEG],
     ([y, p, r]) => c.turn(y / DEG, p / DEG, r / DEG), 1, 'Degrees: yaw around the up axis, pitch above the horizon, roll around the view');
   const target = numbers('Target', ['x', 'y', 'z'], () => c.target, (v) => c.set({ target: v as Vec3 }), 3, 'The point the camera looks at');
   const dist = numbers('Distance', ['d'], () => [c.distance], ([d]) => c.set({ distance: Math.max(d, 1e-3) }), 3, 'From the camera to the target; moves and Move speed are measured in it');
@@ -168,7 +164,6 @@ export function buildCameraUI(viewer: SplootViewer, panel: HTMLElement, el: El, 
     rotate.row, withHelpButton(move.row),
     sub('Lens'),
     lens.row,
-    el('div', { className: 'inline spread lens-line' }, lensChips, fovOut),
     roll.row,
     sub('Transform'),
     position, rotation, target, dist,
@@ -210,8 +205,6 @@ export function buildCameraUI(viewer: SplootViewer, panel: HTMLElement, el: El, 
     roll.refresh();
     move.refresh();
     fovOut.textContent = `${Math.round(c.fov * DEG)}° high`;
-    const mm = Math.round(fovToMm(c.fov));
-    for (const b of lensChips.children) b.setAttribute('aria-checked', String(Number(b.textContent) === mm));
   };
   follow();
 }

@@ -425,9 +425,6 @@ summary.tip-head:hover { color: #6b6156; }
 .vec-field input { width: 100%; min-width: 0; border: 0; background: transparent; font: inherit; font-size: 12px; font-variant-numeric: tabular-nums; padding: 3px 2px; -moz-appearance: textfield; }
 .vec-field input::-webkit-inner-spin-button { display: none; }
 .vec-field:focus-within { border-color: #8a5a2b; }
-.lens-chips { display: flex; gap: 3px; flex-wrap: wrap; }
-.lens-chips .lod-chip { padding: 2px 6px; font-size: 11px; }
-.lens-line { margin: 2px 0 4px; }
 .cam-note { font-size: 11px; color: #8a7d6e; white-space: nowrap; }
 .brush-tip .row.inactive { opacity: 0.4; }
 .tip-check { margin: 4px 0 2px; font-size: 12.5px; }
@@ -527,7 +524,18 @@ summary.tip-head:hover { color: #6b6156; }
 }
 #camera-panel:empty { display: none; }
 /* Open: room left at the top for the scene panel. */
-#camera-panel.open { width: 300px; max-height: calc(100% - 130px); }
+#camera-panel.open { width: 340px; max-height: calc(100% - 130px); }
+/* Inside: every label in one column (with or without its ?), the values after it. */
+.cam-body > .tip-head:first-child { margin-top: 8px; }
+.cam-body > .tip { margin-bottom: 6px; }
+.cam-body .row, .cam-body .row:has(> .label-help), .cam-body .row.wide, .cam-body .row.wide:has(> .label-help) {
+  grid-template-columns: 112px auto 1fr; min-height: 28px; margin: 2px 0;
+}
+.cam-body .row > .scrub { grid-column: 2; }
+.cam-body .row > .segmented { grid-column: 2 / -1; margin: 0; }
+.cam-body .row > .cam-note { justify-self: end; }
+.cam-body .vec-row, .cam-body .vec-row.n1 { grid-template-columns: 60px repeat(3, 1fr); gap: 4px; margin: 3px 0; }
+.cam-body .inline.spread { margin-top: 8px; }
 .cam-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 2px 12px 8px; border-bottom: 1px solid var(--line); }
 .cam-body[hidden] { display: none; }
 .cam-bar { flex: none; display: flex; align-items: center; gap: 6px; padding: 4px; }
