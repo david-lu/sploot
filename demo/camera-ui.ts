@@ -33,11 +33,14 @@ export function applyViewParam(viewer: SplootViewer, p: string) {
 }
 
 /**
- * The Camera section: how you move (walk or fly), the lens, and where the
- * camera is and how it's turned, as numbers that follow it as it moves.
+ * The Camera menu, over the picture at the bottom left: a bar with Walk and
+ * Fly that opens upward into the rest (how dragging and moving go, the lens,
+ * and where the camera is and how it's turned, as numbers that follow it).
  */
-export function buildCameraUI(viewer: SplootViewer, body: HTMLElement, el: El, resetView: () => void) {
+export function buildCameraUI(viewer: SplootViewer, panel: HTMLElement, el: El, resetView: () => void,
+  open: boolean, onToggle: (open: boolean) => void) {
   const c = viewer.controls;
+  const body = el('div', { className: 'cam-body', id: 'camera-body' });
 
   // --- Navigation.
   const modeTip = el('p', { className: 'tip' });
@@ -160,7 +163,6 @@ export function buildCameraUI(viewer: SplootViewer, body: HTMLElement, el: El, r
   const sub = (text: string) => el('div', { className: 'tip-head', textContent: text });
   body.append(
     sub('Navigation'),
-    el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Navigation' }, ...modes),
     modeTip,
     dragIdle, dragMoving,
     rotate.row, withHelpButton(move.row),
@@ -173,11 +175,30 @@ export function buildCameraUI(viewer: SplootViewer, body: HTMLElement, el: El, r
     el('div', { className: 'inline spread' }, reset, copy),
   );
 
-  // Follow the camera while the section is open (fields being typed in stay put).
+  // The bar: the button that opens the rest, and Walk and Fly.
+  const toggle = el('button', { type: 'button', className: 'cam-toggle', title: 'More camera settings' },
+    chevron(), el('span', { textContent: 'Camera' }));
+  toggle.setAttribute('aria-controls', body.id);
+  const setOpen = (on: boolean) => {
+    body.hidden = !on;
+    panel.classList.toggle('open', on);
+    toggle.ariaExpanded = String(on);
+    toggle.title = on ? 'Fewer camera settings' : 'More camera settings';
+  };
+  toggle.onclick = () => {
+    const on = !panel.classList.contains('open');
+    setOpen(on);
+    onToggle(on);
+  };
+  setOpen(open);
+  panel.append(body, el('div', { className: 'cam-bar' }, toggle,
+    el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Navigation' }, ...modes)));
+
+  // Follow the camera while the menu is open (fields being typed in stay put).
   let last = '';
   const follow = () => {
     requestAnimationFrame(follow);
-    if (!body.isConnected || !(body.parentElement as HTMLDetailsElement | null)?.open) return;
+    if (!body.isConnected || body.hidden) return;
     const key = `${viewParam(viewer)},${c.speed}`;
     if (key === last) return;
     last = key;
@@ -193,4 +214,15 @@ export function buildCameraUI(viewer: SplootViewer, body: HTMLElement, el: El, r
     for (const b of lensChips.children) b.setAttribute('aria-checked', String(Number(b.textContent) === mm));
   };
   follow();
+}
+
+/** The open/close chevron: pointing up while closed (the menu opens upward), down while open. */
+function chevron() {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('width', '12');
+  svg.setAttribute('height', '12');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.innerHTML = '<path d="M4 10l4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>';
+  return svg;
 }

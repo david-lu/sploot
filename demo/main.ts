@@ -24,7 +24,7 @@ import { applyViewParam, buildCameraUI, viewParam } from './camera-ui';
 import { decodeLook, diff, encodeLook, merge } from './share';
 import { USER, defaultLook, deleteUserPreset, presetLook, resolvePreset, saveUserPreset, userPresets, type Look } from './presets';
 import { presetPicker } from './preset-picker';
-import { closePopup, helpButton, searchMenu, withHelpButton } from './popup';
+import { closePopup, helpButton, searchMenu, togglePopup, withHelpButton } from './popup';
 import { fileName, resolveLink, type Link } from './links';
 
 const stage = document.getElementById('stage')!;
@@ -612,25 +612,32 @@ function section(title: string, openByDefault: boolean, brush: boolean) {
   return body;
 }
 
-// The ? by the name: what sploot is, in a popup.
+// The name (the logo, the word and its ?) opens what sploot is, in a popup,
+// with the links to the source and the author's site at the bottom.
+const GITHUB_ICON = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg>';
 function buildAbout() {
   const p = (...kids: (Node | string)[]) => el('p', {}, ...kids);
+  const link = (href: string, ...kids: (Node | string)[]) => el('a', { href, target: '_blank', rel: 'noopener' }, ...kids);
+  const github = link('https://github.com/david-lu/sploot');
+  github.innerHTML = GITHUB_ICON;
+  github.append('sploot on GitHub');
   const about = el('div', { className: 'about' },
     p('A ', el('b', { textContent: 'sploot' }), ' is a Gaussian splat drawn as a brush stroke. A splat scene is a 3D capture made of millions of splats, soft coloured blobs; sploot paints each one as a stroke, which takes the splat\'s place, size, angle and colour, and the brush\'s shape and texture. They\'re laid down back to front like a painting, live as you move.'),
     p('Pick a scene at the top left, or drag a .ply, .splat, .spz or SOG file onto the page (or paste a link to one, or to a scene on SuperSplat, Polycam, Hugging Face or GitHub). A preset sets the look; the Brush and Effects sections change it, and Gaussian splat shows the capture as it is.'),
-    p('Drag to look around, W A S D to move, scroll to move forward.'),
-    p(el('a', { href: 'https://github.com/david-lu/sploot', target: '_blank', rel: 'noopener', textContent: 'Source on GitHub' })));
-  document.getElementById('about-slot')!.replaceWith(helpButton('sploot', about));
+    p('Drag to look around, W A S D to move, scroll to move forward. The Camera menu at the bottom left switches between walking and flying, and opens for the rest.'),
+    el('div', { className: 'about-links' }, github, link('https://david-lu.com', 'david-lu.com')));
+  const button = document.getElementById('about') as HTMLButtonElement;
+  button.onclick = () => togglePopup(button, el('div', { className: 'help-pop', role: 'dialog', ariaLabel: 'sploot' }, about), { width: 300 });
 }
 
 function build() {
   buildAbout();
-  // Presets first, on their own: a preset is every section below but Camera,
+  // Presets first, on their own: a preset is every section below but
   // Background and Rendering (so not Fill gaps or Crease shading, under Rendering).
   const presetSection = section('Preset', true, false);
   const style = section('Brush', true, true);
   const animSection = section('Animate', true, true);
-  const savePreset = el('button', { type: 'button', className: 'small-button', textContent: 'Save', title: 'Save everything but the Camera, Background and Rendering sections as it is now into this preset of yours. Built-in presets stay as they are: make a new one from the menu instead' });
+  const savePreset = el('button', { type: 'button', className: 'small-button', textContent: 'Save', title: 'Save everything in the panel but the Background and Rendering sections as it is now into this preset of yours. Built-in presets stay as they are: make a new one from the menu instead' });
   const deletePreset = el('button', { type: 'button', className: 'small-button', textContent: 'Delete', title: 'Delete this preset of yours' });
   // The menu: the built-in presets, then yours.
   const fillPresets = (value: string) => {
@@ -697,7 +704,10 @@ function build() {
 
   syncEffects = buildEffectsUI(viewer, section, el);
   syncVolumetric = buildVolumetricUI(viewer, section('Volumetric', false, false), el);
-  buildCameraUI(viewer, section('Camera', false, false), el, resetView);
+  buildCameraUI(viewer, document.getElementById('camera-panel')!, el, resetView, openSections.Camera ?? false, (on) => {
+    openSections.Camera = on;
+    try { localStorage.setItem(OPEN_KEY, JSON.stringify(openSections)); } catch { /* private mode */ }
+  });
 
   const paper = section('Background', false, false);
   const scene = section('Cleanup & simplify', false, false);

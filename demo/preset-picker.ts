@@ -41,7 +41,7 @@ export function presetPicker(onPick: (value: string) => void, onNew: (name: stri
   const list = el('div', { className: 'preset-list', role: 'listbox' });
   const empty = el('div', { className: 'preset-empty', textContent: 'No preset matches' });
   // New preset: a row at the bottom that turns into a name field.
-  const newButton = el('button', { type: 'button', className: 'preset-new', textContent: '+ New preset…', title: 'Keep everything but the Camera, Background and Rendering sections as it is now as a new preset of yours (in this browser)' });
+  const newButton = el('button', { type: 'button', className: 'preset-new', textContent: '+ New preset…', title: 'Keep everything in the panel but the Background and Rendering sections as it is now as a new preset of yours (in this browser)' });
   const newName = el('input', { type: 'text', className: 'preset-search', placeholder: 'Name of the new preset', ariaLabel: 'Name of the new preset', maxLength: 60 });
   const newError = el('div', { className: 'preset-error', hidden: true });
   const newForm = el('form', { className: 'preset-new-form', hidden: true }, newName,

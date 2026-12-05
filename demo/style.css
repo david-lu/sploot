@@ -42,18 +42,27 @@ html.panel-collapsed #panel-resize { display: none; }
 html.panel-collapsed #controls, html.panel-collapsed #status, html.panel-collapsed #mode { display: none; }
 html.panel-collapsed #panel > header { padding: 10px 0; border-bottom: 0; }
 html.panel-collapsed .title { flex-direction: column-reverse; gap: 12px; }
-html.panel-collapsed h1 { writing-mode: vertical-rl; font-size: 15px; color: var(--muted); }
+html.panel-collapsed h1 { font-size: 15px; color: var(--muted); }
+html.panel-collapsed .title-text { writing-mode: vertical-rl; }
 #collapse svg { transform: rotate(-90deg); }
 html.panel-collapsed #collapse svg { transform: rotate(90deg); }
 
 .title { display: flex; align-items: center; justify-content: space-between; }
 h1 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -0.02em; }
 #panel > header .title { margin-bottom: 10px; }
-.title-name { display: flex; align-items: center; gap: 6px; }
-.title-name .logo { width: 20px; height: 20px; margin-right: -2px; }
-html.panel-collapsed .title-name { flex-direction: column; }
-.title-name .help { width: 17px; height: 17px; font-size: 11px; }
-html.panel-collapsed .title-name .help { display: none; }
+.title-name { display: flex; align-items: center; }
+/* The name is one button, the logo, the word and its ?, that opens what sploot is. */
+#about {
+  display: flex; align-items: center; gap: 6px; margin: -3px -5px; padding: 3px 5px; border: 0; border-radius: 8px;
+  background: transparent; font: inherit; color: inherit; letter-spacing: inherit; cursor: pointer;
+}
+#about .logo { width: 20px; height: 20px; margin-right: -2px; }
+.title-text { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 3px; text-decoration-color: #0000003d; }
+#about:hover .title-text, #about.on .title-text { text-decoration-color: currentColor; }
+#about .help { width: 17px; height: 17px; font-size: 11px; }
+#about:hover .help, #about.on .help { background: #2b2620; border-color: #2b2620; color: #fff; }
+html.panel-collapsed #about { flex-direction: column; margin: 0; }
+html.panel-collapsed #about .help { display: none; }
 #collapse {
   display: grid; place-items: center; width: 26px; height: 26px; border: 0; border-radius: 7px;
   background: transparent; color: var(--muted); cursor: pointer;
@@ -186,12 +195,13 @@ select, input[type=text] { width: 100%; font: inherit; padding: 3px 6px; border:
   #panel { width: auto; left: 0; top: auto; height: 50vh; border-left: 0; border-top: 1px solid #0000001f; }
   html.panel-collapsed #panel { height: 44px; }
   html.panel-collapsed .title { flex-direction: row; padding: 0 12px; }
-  html.panel-collapsed h1 { writing-mode: horizontal-tb; }
-  html.panel-collapsed .title-name { flex-direction: row; }
+  html.panel-collapsed .title-text { writing-mode: horizontal-tb; }
+  html.panel-collapsed #about { flex-direction: row; }
   #panel-resize { display: none; }
   #collapse svg { transform: none; }
   html.panel-collapsed #collapse svg { transform: rotate(180deg); }
   #scene-panel { right: 12px; width: auto; }
+  html #camera-panel.open { right: 12px; width: auto; }
 }
 .group:not(.inactive) > summary .hint { display: none; }
 .group:last-child { border-bottom: 0; }
@@ -457,6 +467,10 @@ summary.tip-head:hover { color: #6b6156; }
 .about p { margin: 0 0 8px; }
 .about p:last-child { margin: 0; }
 .about a { color: #8a5a2b; font-weight: 600; }
+/* The source and the author's site, at the bottom. */
+.about-links { display: flex; align-items: center; gap: 16px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+.about-links a { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-2); font-weight: 500; text-decoration: none; }
+.about-links a:hover { color: var(--accent); }
 /* A menu's list scrolls, under its search field (which stays put); the popup itself
    doesn't, or the list would swallow the wheel without scrolling (overscroll: contain). */
 .popup.menu-pop { display: flex; flex-direction: column; overflow: hidden; }
@@ -503,16 +517,28 @@ summary.tip-head:hover { color: #6b6156; }
 @media (prefers-reduced-motion: reduce) { .loading-bar.busy .loading-fill { animation-duration: 3s; } }
 .hint-line { margin: -2px 0 6px; color: var(--muted); font-size: 11px; text-align: right; font-variant-numeric: tabular-nums; }
 
-/* Bottom corners of the picture: GitHub and the site; screenshot and full screen */
-#corner-links, #corner-buttons { position: absolute; bottom: 12px; z-index: 4; }
-#corner-links {
-  left: 12px; display: flex; align-items: center; gap: 10px; padding: 6px 10px 6px 8px;
+/* Bottom corners of the picture: the Camera menu; share, screenshot and full screen */
+#corner-buttons { position: absolute; bottom: 12px; z-index: 4; }
+/* The Camera menu: a bar with Walk and Fly, opening upward into the rest. */
+#camera-panel {
+  position: absolute; left: 12px; bottom: 12px; z-index: 5; display: flex; flex-direction: column;
+  width: max-content; max-width: calc(100% - 24px); max-height: calc(100% - 24px);
   background: var(--panel); backdrop-filter: blur(10px); border: 1px solid #0001; border-radius: 12px; box-shadow: 0 4px 20px #0002;
 }
-.github-link { display: grid; place-items: center; color: var(--ink-2); }
-.github-link:hover { color: var(--ink); }
-.site-link { font-size: 12px; color: var(--ink-2); text-decoration: none; border-bottom: 1px solid #0000002a; }
-.site-link:hover { color: var(--accent); border-bottom-color: currentColor; }
+#camera-panel:empty { display: none; }
+/* Open: room left at the top for the scene panel. */
+#camera-panel.open { width: 300px; max-height: calc(100% - 130px); }
+.cam-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 2px 12px 8px; border-bottom: 1px solid var(--line); }
+.cam-body[hidden] { display: none; }
+.cam-bar { flex: none; display: flex; align-items: center; gap: 6px; padding: 4px; }
+.cam-bar .segmented { flex: 1; margin: 0; }
+.cam-toggle {
+  display: flex; align-items: center; gap: 5px; padding: 5px 7px; border: 0; border-radius: 7px; background: transparent;
+  color: var(--ink-2); font-size: 12px; font-weight: 600; cursor: pointer;
+}
+.cam-toggle:hover { background: #0000000d; color: var(--ink); }
+.cam-toggle svg { transition: transform 0.15s; }
+#camera-panel.open .cam-toggle svg { transform: rotate(180deg); }
 #corner-buttons { right: 12px; display: flex; gap: 8px; }
 .corner-button {
   display: grid; place-items: center; width: 36px; height: 36px; padding: 0; cursor: pointer;
@@ -540,7 +566,7 @@ summary.tip-head:hover { color: #6b6156; }
 #fps[hidden] { display: none; }
 
 /* Full screen: only the picture; the exit button and cursor show while the mouse moves */
-html.fullscreen #panel, html.fullscreen #scene-panel, html.fullscreen #corner-links, html.fullscreen #fps { display: none; }
+html.fullscreen #panel, html.fullscreen #scene-panel, html.fullscreen #camera-panel, html.fullscreen #fps { display: none; }
 html.fullscreen #stage { inset: 0; }
 html.fullscreen #corner-buttons { transition: opacity 0.3s; }
 html.fullscreen.idle #corner-buttons { opacity: 0; pointer-events: none; }
