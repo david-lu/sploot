@@ -94,6 +94,43 @@ export function buildCameraUI(viewer: SplootViewer, panel: HTMLElement, el: El, 
   const dragMoving = dragRow('Drag, moving', 'sploot-drag-moving', 'dragMoving',
     `What dragging does while the keys move or turn the camera (W A S D, the arrows, Q and E).${both}`);
 
+  // --- Physics: walking on the scene's collision, built from its splats; and a debug view of it.
+  const PHYSICS_KEY = 'sploot-physics';
+  const physicsOn = el('input', { type: 'checkbox' });
+  const showOn = el('input', { type: 'checkbox' });
+  const physicsNote = el('p', { className: 'tip' });
+  const fmtUnits = (x: number) => String(+x.toPrecision(2));
+  const notePhysics = () => {
+    const g = viewer.collision, wanted = physicsOn.checked || showOn.checked;
+    if (!wanted) physicsNote.textContent = '';
+    else if (!g) physicsNote.textContent = viewer.splatCount ? 'Building the collision…' : '';
+    else {
+      const h = viewer.physics.eyeHeight;
+      const built = `Collision built in ${(g.stats.ms / 1000).toFixed(1)} s from ${g.stats.splats.toLocaleString()} splats, in voxels ${fmtUnits(g.voxel)} across.`;
+      physicsNote.textContent = !physicsOn.checked ? built
+        : h ? `${built} Eye height ${fmtUnits(h)}.`
+        : `${built} No floor under the camera: move over one, then turn physics off and on.`;
+    }
+  };
+  viewer.onCollision = notePhysics;
+  physicsOn.onchange = () => {
+    viewer.setPhysics(physicsOn.checked);
+    try {
+      if (physicsOn.checked) localStorage.setItem(PHYSICS_KEY, '1'); else localStorage.removeItem(PHYSICS_KEY);
+    } catch { /* private mode */ }
+    notePhysics();
+  };
+  showOn.onchange = () => {
+    viewer.showCollision = showOn.checked;
+    notePhysics();
+  };
+  physicsOn.checked = (() => { try { return localStorage.getItem(PHYSICS_KEY) === '1'; } catch { return false; } })();
+  if (physicsOn.checked) viewer.setPhysics(true);
+  const physicsRow = withHelpButton(el('label', { className: 'check' }, physicsOn, 'Physics'),
+    'Walk on the scene: walls and trees stop you (you slide along them), and you float over the floor at the height the camera was when physics came on, rising up steps and stairs and falling off edges. Flying, walls still stop you, with no falling.\n\nThe collision is built from the splats the first time it\'s needed, in the background: about a second per million splats. Where the scene has no floor (past its edge, a hole in the capture) you stay level.\n\nKept in this browser.');
+  const showRow = withHelpButton(el('label', { className: 'check' }, showOn, 'Show collision'),
+    'Draw the collision over the picture, as the voxels it\'s made of: floors green, ceilings blue, walls grey. For seeing what physics walks on: gaps in a floor, or haze that came out solid.');
+
   type Show = { format: (v: number) => string; parse?: (t: string) => number | undefined };
   const slider = (label: string, min: number, max: number, step: number, neutral: number, get: () => number, set: (v: number) => void, show: Show, title = '') => {
     const scrub = scrubNumber({ value: get(), min, max, step, reset: neutral, label, ...show, onChange: (v) => set(v) });
@@ -162,6 +199,8 @@ export function buildCameraUI(viewer: SplootViewer, panel: HTMLElement, el: El, 
     modeTip,
     dragIdle, dragMoving,
     rotate.row, withHelpButton(move.row),
+    sub('Physics'),
+    physicsRow, showRow, physicsNote,
     sub('Lens'),
     lens.row,
     roll.row,

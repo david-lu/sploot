@@ -1,0 +1,406 @@
+import type { SplatData } from './types';
+import type { Vec3 } from './math';
+
+/**
+ * World collision from the splats themselves, for walking around a scene
+ * (see physics.ts): the way splat-transform builds SuperSplat's walk
+ * collision, on the CPU in a worker. Every splat's density (opacity times
+ * its Gaussian falloff, at the point of each voxel nearest the splat) is
+ * summed into a voxel grid, and a voxel whose opacity (1 - e^-density)
+ * reaches `threshold` is solid. The grid is built a region of 32³ voxels at
+ * a time, so memory stays small, and kept as the solid 4×4×4 blocks, each a
+ * 64-bit mask, in a hash.
+ */
+export interface CollisionOptions {
+  /**
+   * Voxel size in world units. By default three times the median splat's
+   * largest axis (about SuperSplat's 5 cm in a scene in metres), made
+   * coarser if the scene would need more than 16384 voxels along an axis.
+   */
+  voxel?: number;
+  /** Opacity, 0-1, a voxel needs to be solid (default 0.35). Lower fills more. */
+  threshold?: number;
+}
+
+export interface CollisionStats {
+  /** Time to build, in ms (in the worker), and of that, finding the faces. */
+  ms: number;
+  msFaces: number;
+  /** Voxel size, world units. */
+  voxel: number;
+  /** Solid voxels, and the 4×4×4 blocks that hold them. */
+  solid: number;
+  blocks: number;
+  /** Voxel faces between solid and empty (what `showCollision` draws). */
+  faces: number;
+  /** Splats it was built from. */
+  splats: number;
+}
+
+/** What the worker sends back. */
+interface Voxels {
+  voxel: number;
+  origin: [number, number, number];
+  dims: [number, number, number];
+  /** Per solid block: x, y, z in blocks, and its mask (bit lx + 4 ly + 16 lz), low and high 32 bits. */
+  bx: Uint16Array; by: Uint16Array; bz: Uint16Array; lo: Uint32Array; hi: Uint32Array;
+  /** Exposed faces, two words each: x | y << 16, z | face << 16 (face: 0 -x, 1 +x, 2 -y, 3 +y, 4 -z, 5 +z). */
+  faces: Uint32Array;
+  stats: CollisionStats;
+}
+
+/**
+ * The voxelizer, self-contained (it's run as a worker from its source).
+ * `use[i]` = 1 for the splats to build from.
+ */
+function voxelize(positions: Float32Array, scales: Float32Array, rotations: Float32Array, colors: Uint8Array,
+  use: Uint8Array, count: number, voxelOpt: number, threshold: number): Voxels {
+  const t0 = performance.now();
+  // Bounds: 0.1% to 99.9% of the splats' centres per axis (a stray splat
+  // far out would make the grid huge); splats outside are left out.
+  let n = 0;
+  for (let i = 0; i < count; i++) if (use[i]) n++;
+  const stride = Math.max(1, Math.floor(n / 50000));
+  const sample: number[][] = [[], [], []];
+  const sizes: number[] = [];
+  for (let i = 0, k = 0; i < count; i++) {
+    if (!use[i]) continue;
+    if (k++ % stride) continue;
+    for (let a = 0; a < 3; a++) sample[a].push(positions[i * 3 + a]);
+    sizes.push(Math.max(scales[i * 3], scales[i * 3 + 1], scales[i * 3 + 2]));
+  }
+  const lo3 = [0, 0, 0], hi3 = [0, 0, 0];
+  for (let a = 0; a < 3; a++) {
+    const s = sample[a].sort((x, y) => x - y);
+    lo3[a] = s[Math.floor(s.length * 0.001)] ?? 0;
+    hi3[a] = s[Math.min(s.length - 1, Math.ceil(s.length * 0.999))] ?? 0;
+  }
+  sizes.sort((x, y) => x - y);
+  const extent = Math.max(hi3[0] - lo3[0], hi3[1] - lo3[1], hi3[2] - lo3[2], 1e-6);
+  let v = voxelOpt > 0 ? voxelOpt : 3 * (sizes[sizes.length >> 1] ?? extent / 1000);
+  v = Math.max(v, extent / 16000, 1e-6);
+  const MAXH = 8;  // voxels either side of its centre a splat reaches, at most
+  const margin = 2 * v;
+  const origin: [number, number, number] = [lo3[0] - margin, lo3[1] - margin, lo3[2] - margin];
+  const R = 32;  // region size, voxels
+  const RX = Math.ceil((hi3[0] - lo3[0] + 2 * margin) / v / R) || 1;
+  const RY = Math.ceil((hi3[1] - lo3[1] + 2 * margin) / v / R) || 1;
+  const RZ = Math.ceil((hi3[2] - lo3[2] + 2 * margin) / v / R) || 1;
+  const dims: [number, number, number] = [RX * R, RY * R, RZ * R];
+
+  // Per splat: its rotation (local axes as rows) and its box in voxels.
+  const rot = new Float64Array(9);
+  const setRot = (i: number) => {
+    const w = rotations[i * 4], x = rotations[i * 4 + 1], y = rotations[i * 4 + 2], z = rotations[i * 4 + 3];
+    rot[0] = 1 - 2 * (y * y + z * z); rot[1] = 2 * (x * y + w * z); rot[2] = 2 * (x * z - w * y);
+    rot[3] = 2 * (x * y - w * z); rot[4] = 1 - 2 * (x * x + z * z); rot[5] = 2 * (y * z + w * x);
+    rot[6] = 2 * (x * z + w * y); rot[7] = 2 * (y * z - w * x); rot[8] = 1 - 2 * (x * x + y * y);
+  };
+  const box = new Int32Array(6);
+  const setBox = (i: number) => {
+    const sx = scales[i * 3], sy = scales[i * 3 + 1], sz = scales[i * 3 + 2];
+    for (let a = 0; a < 3; a++) {
+      const e = 3 * Math.sqrt((rot[a] * sx) ** 2 + (rot[3 + a] * sy) ** 2 + (rot[6 + a] * sz) ** 2);
+      const p = (positions[i * 3 + a] - origin[a]) / v;
+      const c = Math.floor(p);
+      box[a] = Math.max(Math.floor(p - e / v), c - MAXH, 0);
+      box[3 + a] = Math.min(Math.floor(p + e / v), c + MAXH, dims[a] - 1);
+    }
+    return box[0] <= box[3] && box[1] <= box[4] && box[2] <= box[5];
+  };
+  const inside = (i: number) => {
+    for (let a = 0; a < 3; a++) {
+      const p = positions[i * 3 + a];
+      if (!(p >= lo3[a] && p <= hi3[a])) return false;
+    }
+    return true;
+  };
+
+  // Bucket the splats by the regions their boxes touch (count, then fill).
+  const nRegions = RX * RY * RZ;
+  const start = new Int32Array(nRegions + 1);
+  for (let i = 0; i < count; i++) {
+    if (!use[i] || !inside(i)) continue;
+    setRot(i);
+    if (!setBox(i)) continue;
+    for (let rz = box[2] >> 5; rz <= box[5] >> 5; rz++) for (let ry = box[1] >> 5; ry <= box[4] >> 5; ry++)
+      for (let rx = box[0] >> 5; rx <= box[3] >> 5; rx++) start[rx + RX * (ry + RY * rz) + 1]++;
+  }
+  for (let r = 0; r < nRegions; r++) start[r + 1] += start[r];
+  const items = new Int32Array(start[nRegions]);
+  const fill = start.slice(0, nRegions);
+  let splats = 0;
+  for (let i = 0; i < count; i++) {
+    if (!use[i] || !inside(i)) continue;
+    setRot(i);
+    if (!setBox(i)) continue;
+    splats++;
+    for (let rz = box[2] >> 5; rz <= box[5] >> 5; rz++) for (let ry = box[1] >> 5; ry <= box[4] >> 5; ry++)
+      for (let rx = box[0] >> 5; rx <= box[3] >> 5; rx++) items[fill[rx + RX * (ry + RY * rz)]++] = i;
+  }
+
+  // Region by region: sum the densities, then keep the solid blocks.
+  const solidD = -Math.log(1 - Math.min(Math.max(threshold, 0.001), 0.999));
+  const dens = new Float32Array(R * R * R);
+  let cap = 1024, nb = 0;
+  let bx = new Uint16Array(cap), by = new Uint16Array(cap), bz = new Uint16Array(cap), blo = new Uint32Array(cap), bhi = new Uint32Array(cap);
+  let solid = 0;
+  for (let rz = 0; rz < RZ; rz++) for (let ry = 0; ry < RY; ry++) for (let rx = 0; rx < RX; rx++) {
+    const r = rx + RX * (ry + RY * rz);
+    if (start[r] === start[r + 1]) continue;
+    dens.fill(0);
+    const ox = rx * R, oy = ry * R, oz = rz * R;
+    for (let k = start[r]; k < start[r + 1]; k++) {
+      const i = items[k];
+      setRot(i);
+      setBox(i);
+      const a = colors[i * 4 + 3] / 255;
+      const px = (positions[i * 3] - origin[0]) / v, py = (positions[i * 3 + 1] - origin[1]) / v, pz = (positions[i * 3 + 2] - origin[2]) / v;
+      const isx = v / Math.max(scales[i * 3], 1e-9), isy = v / Math.max(scales[i * 3 + 1], 1e-9), isz = v / Math.max(scales[i * 3 + 2], 1e-9);
+      const x0 = Math.max(box[0], ox), x1 = Math.min(box[3], ox + R - 1);
+      const y0 = Math.max(box[1], oy), y1 = Math.min(box[4], oy + R - 1);
+      const z0 = Math.max(box[2], oz), z1 = Math.min(box[5], oz + R - 1);
+      for (let iz = z0; iz <= z1; iz++) {
+        const dz = Math.min(Math.max(pz, iz), iz + 1) - pz;
+        for (let iy = y0; iy <= y1; iy++) {
+          const dy = Math.min(Math.max(py, iy), iy + 1) - py;
+          const row = ((iz - oz) * R + (iy - oy)) * R - ox;
+          for (let ix = x0; ix <= x1; ix++) {
+            // The point of the voxel nearest the splat's centre, in its own axes, in sigmas.
+            const dx = Math.min(Math.max(px, ix), ix + 1) - px;
+            const lx = (rot[0] * dx + rot[1] * dy + rot[2] * dz) * isx;
+            const ly = (rot[3] * dx + rot[4] * dy + rot[5] * dz) * isy;
+            const lz = (rot[6] * dx + rot[7] * dy + rot[8] * dz) * isz;
+            const m = lx * lx + ly * ly + lz * lz;
+            if (m < 9) dens[row + ix] += a * Math.exp(-0.5 * m);
+          }
+        }
+      }
+    }
+    for (let qz = 0; qz < R; qz += 4) for (let qy = 0; qy < R; qy += 4) for (let qx = 0; qx < R; qx += 4) {
+      let mlo = 0, mhi = 0;
+      for (let b = 0; b < 64; b++) {
+        const lx = b & 3, ly = (b >> 2) & 3, lz = b >> 4;
+        if (dens[((qz + lz) * R + qy + ly) * R + qx + lx] < solidD) continue;
+        if (b < 32) mlo |= 1 << b; else mhi |= 1 << (b - 32);
+        solid++;
+      }
+      if (!mlo && !mhi) continue;
+      if (nb === cap) {
+        cap *= 2;
+        const g16 = (o: Uint16Array) => { const t = new Uint16Array(cap); t.set(o); return t; };
+        const g32 = (o: Uint32Array) => { const t = new Uint32Array(cap); t.set(o); return t; };
+        bx = g16(bx); by = g16(by); bz = g16(bz); blo = g32(blo); bhi = g32(bhi);
+      }
+      bx[nb] = (ox + qx) >> 2; by[nb] = (oy + qy) >> 2; bz[nb] = (oz + qz) >> 2;
+      blo[nb] = mlo >>> 0; bhi[nb] = mhi >>> 0;
+      nb++;
+    }
+  }
+
+  // The faces between solid and empty voxels, for the debug view.
+  const tFaces = performance.now();
+  let hcap = 16;
+  while (hcap < nb * 2) hcap *= 2;
+  const hmask = hcap - 1;
+  const hkey = new Float64Array(hcap).fill(-1), hval = new Int32Array(hcap);
+  const BK = 65536;
+  const slot = (x: number, y: number, z: number, key: number) => {
+    let s = (Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791)) & hmask;
+    while (hkey[s] !== key && hkey[s] !== -1) s = (s + 1) & hmask;
+    return s;
+  };
+  for (let b = 0; b < nb; b++) {
+    const key = bx[b] + BK * (by[b] + BK * bz[b]);
+    const s = slot(bx[b], by[b], bz[b], key);
+    hkey[s] = key; hval[s] = b;
+  }
+  const solidAt = (x: number, y: number, z: number) => {
+    if (x < 0 || y < 0 || z < 0) return false;
+    const cx = x >> 2, cy = y >> 2, cz = z >> 2;
+    const key = cx + BK * (cy + BK * cz);
+    const s = slot(cx, cy, cz, key);
+    if (hkey[s] !== key) return false;
+    const bit = (x & 3) + 4 * (y & 3) + 16 * (z & 3);
+    return bit < 32 ? (blo[hval[s]] >>> bit) & 1 : (bhi[hval[s]] >>> (bit - 32)) & 1;
+  };
+  let fcap = 1024, nf = 0;
+  let faces = new Uint32Array(fcap * 2);
+  const D = [[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1]];
+  for (let b = 0; b < nb; b++) {
+    for (let bit = 0; bit < 64; bit++) {
+      const on = bit < 32 ? (blo[b] >>> bit) & 1 : (bhi[b] >>> (bit - 32)) & 1;
+      if (!on) continue;
+      const x = bx[b] * 4 + (bit & 3), y = by[b] * 4 + ((bit >> 2) & 3), z = bz[b] * 4 + (bit >> 4);
+      for (let f = 0; f < 6; f++) {
+        if (solidAt(x + D[f][0], y + D[f][1], z + D[f][2])) continue;
+        if (nf === fcap) { fcap *= 2; const t = new Uint32Array(fcap * 2); t.set(faces); faces = t; }
+        faces[nf * 2] = (x | (y << 16)) >>> 0;
+        faces[nf * 2 + 1] = (z | (f << 16)) >>> 0;
+        nf++;
+      }
+    }
+  }
+  return {
+    voxel: v, origin, dims,
+    bx: bx.slice(0, nb), by: by.slice(0, nb), bz: bz.slice(0, nb), lo: blo.slice(0, nb), hi: bhi.slice(0, nb),
+    faces: faces.slice(0, nf * 2),
+    stats: { ms: performance.now() - t0, msFaces: performance.now() - tFaces, voxel: v, solid, blocks: nb, faces: nf, splats },
+  };
+}
+
+/** The solid voxels, for queries (see physics.ts) and the debug view. */
+export class CollisionGrid {
+  readonly voxel: number;
+  readonly origin: Vec3;
+  readonly dims: [number, number, number];
+  readonly faces: Uint32Array;
+  readonly stats: CollisionStats;
+  private keys: Float64Array;
+  private vals: Int32Array;
+  private mask: number;
+  private lo: Uint32Array;
+  private hi: Uint32Array;
+
+  constructor(r: Voxels) {
+    this.voxel = r.voxel;
+    this.origin = r.origin;
+    this.dims = r.dims;
+    this.faces = r.faces;
+    this.stats = r.stats;
+    this.lo = r.lo;
+    this.hi = r.hi;
+    let cap = 16;
+    while (cap < r.bx.length * 2) cap *= 2;
+    this.mask = cap - 1;
+    this.keys = new Float64Array(cap).fill(-1);
+    this.vals = new Int32Array(cap);
+    for (let b = 0; b < r.bx.length; b++) {
+      const s = this.slot(r.bx[b], r.by[b], r.bz[b]);
+      this.keys[s] = this.key(r.bx[b], r.by[b], r.bz[b]);
+      this.vals[s] = b;
+    }
+  }
+
+  private key(x: number, y: number, z: number) {
+    return x + 65536 * (y + 65536 * z);
+  }
+  private slot(x: number, y: number, z: number) {
+    const key = this.key(x, y, z), keys = this.keys, mask = this.mask;
+    let s = (Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791)) & mask;
+    while (keys[s] !== key && keys[s] !== -1) s = (s + 1) & mask;
+    return s;
+  }
+
+  /** Whether voxel (x, y, z) is solid. */
+  solid(x: number, y: number, z: number): boolean {
+    if (x < 0 || y < 0 || z < 0 || x >= this.dims[0] || y >= this.dims[1] || z >= this.dims[2]) return false;
+    const cx = x >> 2, cy = y >> 2, cz = z >> 2;
+    const s = this.slot(cx, cy, cz);
+    if (this.keys[s] === -1) return false;
+    const bit = (x & 3) + 4 * (y & 3) + 16 * (z & 3);
+    const b = this.vals[s];
+    return (bit < 32 ? (this.lo[b] >>> bit) & 1 : (this.hi[b] >>> (bit - 32)) & 1) === 1;
+  }
+
+  /** Whether the voxel holding world point p is solid. */
+  solidAt(p: Vec3): boolean {
+    const v = this.voxel, o = this.origin;
+    return this.solid(Math.floor((p[0] - o[0]) / v), Math.floor((p[1] - o[1]) / v), Math.floor((p[2] - o[2]) / v));
+  }
+
+  /**
+   * How far along `dir` (a unit vector) from `p` the first solid voxel is,
+   * up to `max`; null if none, or if p is in one.
+   */
+  raycast(p: Vec3, dir: Vec3, max: number): number | null {
+    const v = this.voxel, o = this.origin;
+    const g = [(p[0] - o[0]) / v, (p[1] - o[1]) / v, (p[2] - o[2]) / v];
+    const c = g.map(Math.floor);
+    if (this.solid(c[0], c[1], c[2])) return null;
+    const step = [0, 0, 0], tMax = [Infinity, Infinity, Infinity], tDelta = [Infinity, Infinity, Infinity];
+    for (let a = 0; a < 3; a++) {
+      if (dir[a] > 1e-12) { step[a] = 1; tDelta[a] = v / dir[a]; tMax[a] = (c[a] + 1 - g[a]) * tDelta[a]; }
+      else if (dir[a] < -1e-12) { step[a] = -1; tDelta[a] = -v / dir[a]; tMax[a] = (g[a] - c[a]) * tDelta[a]; }
+    }
+    for (;;) {
+      const a = tMax[0] < tMax[1] ? (tMax[0] < tMax[2] ? 0 : 2) : (tMax[1] < tMax[2] ? 1 : 2);
+      const t = tMax[a];
+      if (t > max) return null;
+      c[a] += step[a];
+      tMax[a] += tDelta[a];
+      if (c[a] < -1 || c[a] > this.dims[a]) return null;
+      if (this.solid(c[0], c[1], c[2])) return t;
+    }
+  }
+
+  /**
+   * Whether a sphere overlaps a solid voxel. With `push`, also adds into it
+   * the way out (from the solid voxels toward the centre, weighted by how
+   * deep each is).
+   */
+  sphere(c: Vec3, r: number, push?: Vec3): boolean {
+    const v = this.voxel, o = this.origin;
+    const lo = [0, 1, 2].map((a) => Math.floor((c[a] - r - o[a]) / v));
+    const hi = [0, 1, 2].map((a) => Math.floor((c[a] + r - o[a]) / v));
+    const r2 = r * r;
+    let hit = false;
+    for (let z = lo[2]; z <= hi[2]; z++) {
+      const z0 = o[2] + z * v;
+      const dz = Math.min(Math.max(c[2], z0), z0 + v) - c[2];
+      for (let y = lo[1]; y <= hi[1]; y++) {
+        const y0 = o[1] + y * v;
+        const dy = Math.min(Math.max(c[1], y0), y0 + v) - c[1];
+        if (dy * dy + dz * dz > r2) continue;
+        for (let x = lo[0]; x <= hi[0]; x++) {
+          const x0 = o[0] + x * v;
+          const dx = Math.min(Math.max(c[0], x0), x0 + v) - c[0];
+          const d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 > r2 || !this.solid(x, y, z)) continue;
+          if (!push) return true;
+          hit = true;
+          const d = Math.sqrt(d2);
+          if (d > 1e-9) {
+            const w = (r - d) / d;
+            push[0] -= dx * w; push[1] -= dy * w; push[2] -= dz * w;
+          } else {
+            // The centre is in the voxel: out from the voxel's centre.
+            push[0] += c[0] - (x0 + v / 2); push[1] += c[1] - (y0 + v / 2); push[2] += c[2] - (z0 + v / 2);
+          }
+        }
+      }
+    }
+    return hit;
+  }
+}
+
+/**
+ * Build the collision grid from a scene's splats (all of them, or those
+ * `use` marks), in a Web Worker (on the main thread if there are none).
+ */
+export async function buildCollision(data: SplatData, use: Uint8Array | null = null, opts: CollisionOptions = {}): Promise<CollisionGrid> {
+  const u = use ?? new Uint8Array(data.count).fill(1);
+  const voxel = opts.voxel ?? 0, threshold = opts.threshold ?? 0.35;
+  if (typeof Worker === 'undefined') {
+    return new CollisionGrid(voxelize(data.positions, data.scales, data.rotations, data.colors, u, data.count, voxel, threshold));
+  }
+  const src = `const voxelize = ${voxelize.toString()};
+    self.onmessage = (e) => {
+      const d = e.data;
+      const r = voxelize(d.positions, d.scales, d.rotations, d.colors, d.use, d.count, d.voxel, d.threshold);
+      self.postMessage(r, [r.bx.buffer, r.by.buffer, r.bz.buffer, r.lo.buffer, r.hi.buffer, r.faces.buffer]);
+    };`;
+  const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
+  const worker = new Worker(url);
+  try {
+    const r: Voxels = await new Promise((resolve, reject) => {
+      worker.onmessage = (e) => resolve(e.data);
+      worker.onerror = (e) => reject(new Error(`sploot: collision failed: ${e.message}`));
+      worker.postMessage({ positions: data.positions, scales: data.scales, rotations: data.rotations, colors: data.colors, use: u, count: data.count, voxel, threshold });
+    });
+    return new CollisionGrid(r);
+  } finally {
+    worker.terminate();
+    URL.revokeObjectURL(url);
+  }
+}

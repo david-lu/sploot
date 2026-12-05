@@ -70,6 +70,12 @@ export class OrbitControls {
    */
   speed = 1;
   enabled = true;
+  /**
+   * Where a move of the eye from `from` toward `to` may go (the viewer sets
+   * it to its physics, see physics.ts); null moves freely. Turning, and
+   * setting the camera with `set` or `setEye`, aren't moves.
+   */
+  collide: ((from: Vec3, to: Vec3) => Vec3) | null = null;
   onChange: () => void = () => {};
   private keys = new Set<string>();
   private flyRaf = 0;
@@ -259,7 +265,13 @@ export class OrbitControls {
       right = cross(fwd, y);
       upv = y;
     }
-    for (let i = 0; i < 3; i++) this.target[i] += r * right[i] + u * upv[i] + f * fwd[i];
+    let d: Vec3 = [0, 1, 2].map((i) => r * right[i] + u * upv[i] + f * fwd[i]) as Vec3;
+    if (this.collide) {
+      const e = this.eye();
+      const got = this.collide(e, [e[0] + d[0], e[1] + d[1], e[2] + d[2]]);
+      d = [got[0] - e[0], got[1] - e[1], got[2] - e[2]];
+    }
+    for (let i = 0; i < 3; i++) this.target[i] += d[i];
   }
 
   private static FLY_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'ShiftLeft', 'ShiftRight',

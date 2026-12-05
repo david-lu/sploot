@@ -1,4 +1,6 @@
 import { cleanupSplats, type CleanupOptions, type CleanupStats } from './cleanup';
+import { buildCollision, type CollisionGrid } from './collision';
+import { Physics } from './physics';
 import { bakeEffectsLUT, effectPresets, isIdentity, type ColorEffect } from './grade';
 import { OrbitControls } from './controls';
 import { simplifySplats, type SimplifyOptions, type SimplifyStats } from './simplify';
@@ -226,6 +228,16 @@ export class SplootViewer {
   private cleanupOpt: Partial<CleanupOptions> | boolean = false;
   private simplifyOpt: Partial<SimplifyOptions> | number = 0;
   private cleaned: { data: SplatData; back: Uint8Array | null } | null = null;
+  /** Walking on the scene (see `setPhysics`). */
+  readonly physics: Physics;
+  private collisionGrid: CollisionGrid | null = null;
+  /** The cleaned splats the collision is (being) built from. */
+  private collisionFrom: object | null = null;
+  private collisionShown = false;
+  private snapshotting = false;
+  private lastPhysics = 0;
+  /** Called when the scene's collision starts building (null) and when it's ready. */
+  onCollision?: (grid: CollisionGrid | null) => void;
   private ownsCanvas: boolean;
   private resizeObserver: ResizeObserver;
   private raf = 0;
@@ -330,6 +342,8 @@ export class SplootViewer {
       this.dirty = true;
       this.lastMove = performance.now();
     };
+    this.physics = new Physics(this.controls);
+    this.controls.collide = (from, to) => this.physics.resolve(from, to);
 
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(this.canvas);
@@ -472,6 +486,58 @@ export class SplootViewer {
     this.pendingOrder = null;
     this.lastSortView = null;
     this.dirty = true;
+    this.ensureCollision();
+  }
+
+  /**
+   * Physics: walking on the scene, stopped by walls and floating over the
+   * floor at the eye height the camera has when it comes on (see Physics);
+   * flying, only stopped by walls. The scene's collision is built from its
+   * splats the first time it's needed, in a worker (about a second per
+   * million splats); `onCollision` says when it's ready.
+   */
+  setPhysics(on: boolean) {
+    this.physics.enabled = on;
+    if (on && this.collisionGrid) this.physics.measure();
+    this.ensureCollision();
+  }
+
+  /** Draw the collision voxels over the picture (for debugging): floors green, ceilings blue, walls grey. */
+  get showCollision() {
+    return this.collisionShown;
+  }
+  set showCollision(on: boolean) {
+    this.collisionShown = on;
+    this.dirty = true;
+    this.ensureCollision();
+  }
+
+  /** The scene's collision, once built (see `setPhysics`). */
+  get collision(): CollisionGrid | null {
+    return this.collisionGrid;
+  }
+
+  /** Build the collision for the current scene if physics or the debug view wants it and it isn't built. */
+  private ensureCollision() {
+    const src = this.cleaned;
+    if (!src || !(this.physics.enabled || this.collisionShown) || this.collisionFrom === src) return;
+    this.collisionFrom = src;
+    this.collisionGrid = this.physics.grid = null;
+    this.renderer.setVoxels(null);
+    this.onCollision?.(null);
+    // The scene itself: not its environment or far background layer.
+    const { data, back } = src;
+    const use = new Uint8Array(data.count);
+    const end = data.count - (data.environment ?? 0);
+    for (let i = 0; i < end; i++) use[i] = back && back[i] === 1 ? 0 : 1;
+    buildCollision(data, use).then((grid) => {
+      if (this.disposed || this.collisionFrom !== src) return;
+      this.collisionGrid = this.physics.grid = grid;
+      this.renderer.setVoxels(grid);
+      if (this.physics.enabled) this.physics.measure();
+      this.dirty = true;
+      this.onCollision?.(grid);
+    }, (e) => console.error(e));
   }
 
   /**
@@ -715,8 +781,15 @@ export class SplootViewer {
     }
     this.fading = false;
     this.dirty = true;
-    this.draw(performance.now(), true);
-    return this.canvas.toDataURL(type);
+    // (Without the collision voxels: they're for looking at, not keeping.)
+    this.snapshotting = true;
+    try {
+      this.draw(performance.now(), true);
+      return this.canvas.toDataURL(type);
+    } finally {
+      this.snapshotting = false;
+      if (this.collisionShown) this.dirty = true;
+    }
   }
 
   /** Frame pacing now: frames are drawn every `every` refreshes of a `refreshRate` Hz display. */
@@ -735,6 +808,9 @@ export class SplootViewer {
       this.refresh = this.refreshKnown ? this.refresh + (dt - this.refresh) * 0.1 : dt;
       this.refreshKnown = true;
     }
+    const pdt = Math.min(Math.max(t - this.lastPhysics, 0), 50) / 1000;
+    this.lastPhysics = t;
+    this.physics.step(pdt);
     this.rafDrew = this.draw(t, false);
     if (this.renderer.countStrokes) this.renderer.pollStrokeCount(t);
   };
@@ -907,6 +983,7 @@ export class SplootViewer {
       ao: this.ambientOcclusion.strength > 0
         ? { strength: this.ambientOcclusion.strength, radius: this.ambientOcclusion.radius * this.controls.distance } : null,
       volumetric: this.volumetricFrame(),
+      collision: this.collisionShown && !this.snapshotting ? { up: this.controls.up } : null,
     });
     this.onDraw?.(now);
     return true;

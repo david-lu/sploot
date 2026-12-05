@@ -219,6 +219,11 @@ export interface FrameParams {
    * order. Only meaningful while the camera is still.
    */
   fade?: number;
+  /**
+   * Draw the collision voxels (see `setVoxels`) over the picture, for
+   * debugging: faces turned up (floors) green, the rest grey, by `up`.
+   */
+  collision?: { up: [number, number, number] } | null;
   /** Draw the sky (see `setSky`) in place of the paper colour, if one is set. */
   sky?: { ray: Float32Array; exposure: number; turn: number } | null;
   /**
@@ -676,8 +681,63 @@ export class StrokeRenderer {
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
     gl.blitFramebuffer(0, 0, out.w, out.h, 0, 0, out.w, out.h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    if (frame.collision && this.voxels?.count) this.drawVoxels(frame, frame.collision.up);
     this.presentIndex = 1 - cur;
     this.havePrev = true;
+  }
+
+  // --- Collision voxels, drawn over the picture for debugging.
+  private voxels: { vao: WebGLVertexArrayObject; buf: WebGLBuffer; count: number; origin: [number, number, number]; size: number } | null = null;
+  private voxelProg: ReturnType<typeof linked> | null = null;
+
+  /**
+   * Upload the collision's exposed voxel faces (two words each, as
+   * CollisionGrid.faces), or null to drop them.
+   */
+  setVoxels(v: { faces: Uint32Array; origin: [number, number, number]; voxel: number } | null) {
+    const gl = this.gl;
+    if (this.voxels) {
+      gl.deleteBuffer(this.voxels.buf);
+      gl.deleteVertexArray(this.voxels.vao);
+      this.voxels = null;
+    }
+    if (!v || !v.faces.length) return;
+    const vao = gl.createVertexArray()!, buf = gl.createBuffer()!;
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, v.faces, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribIPointer(1, 2, gl.UNSIGNED_INT, 0, 0);
+    gl.vertexAttribDivisor(1, 1);
+    gl.bindVertexArray(null);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    this.voxels = { vao, buf, count: v.faces.length / 2, origin: v.origin, size: v.voxel };
+  }
+
+  private drawVoxels(frame: FrameParams, up: [number, number, number]) {
+    const gl = this.gl, v = this.voxels!;
+    this.voxelProg ??= link(gl, voxelVert, voxelFrag);
+    const { program, u } = this.voxelProg;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, frame.width, frame.height);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LESS);
+    gl.depthMask(true);
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.useProgram(program);
+    gl.uniformMatrix4fv(u.uView, false, frame.view);
+    gl.uniformMatrix4fv(u.uProj, false, frame.proj);
+    gl.uniform3fv(u.uOrigin, v.origin);
+    gl.uniform1f(u.uVoxel, v.size);
+    const l = Math.hypot(...up) || 1;
+    gl.uniform3f(u.uUp, up[0] / l, up[1] / l, up[2] / l);
+    gl.bindVertexArray(v.vao);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, v.count);
+    gl.bindVertexArray(null);
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.BLEND);
   }
 
   /** Widest sky texture this GPU takes (at most 4096). */
@@ -1369,5 +1429,39 @@ export class StrokeRenderer {
       gl.deleteTexture(this.depth.whole);
     }
     gl.deleteTexture(this.lut);
+    this.setVoxels(null);
+    if (this.voxelProg) gl.deleteProgram(this.voxelProg.program);
   }
 }
+
+// One voxel face per instance: aIndex = (x | y << 16, z | face << 16), face
+// 0 -x, 1 +x, 2 -y, 3 +y, 4 -z, 5 +z; the quad's corner from gl_VertexID.
+const voxelVert = `#version 300 es
+layout(location = 1) in uvec2 aIndex;
+uniform mat4 uView, uProj;
+uniform vec3 uOrigin, uUp;
+uniform float uVoxel;
+out vec3 vColor;
+void main() {
+  uvec3 c = uvec3(aIndex.x & 0xffffu, aIndex.x >> 16, aIndex.y & 0xffffu);
+  int face = int(aIndex.y >> 16), axis = face / 2;
+  float side = float(face - axis * 2);
+  vec2 q = vec2(gl_VertexID & 1, gl_VertexID >> 1);
+  vec3 p = axis == 0 ? vec3(side, q) : axis == 1 ? vec3(q.y, side, q.x) : vec3(q, side);
+  vec3 n = vec3(0.0);
+  n[axis] = side * 2.0 - 1.0;
+  gl_Position = uProj * uView * vec4(uOrigin + (vec3(c) + p) * uVoxel, 1.0);
+  float facing = dot(n, uUp);
+  // Floors (turned up) green, ceilings blue, walls grey shaded by their side;
+  // every other voxel a touch darker, so the grid reads.
+  vec3 col = facing > 0.5 ? vec3(0.35, 0.78, 0.42) : facing < -0.5 ? vec3(0.38, 0.5, 0.8) : vec3(0.72, 0.68, 0.62) * (0.8 + 0.2 * abs(n.x));
+  float parity = float((c.x + c.y + c.z) & 1u);
+  vColor = col * (0.88 + 0.12 * parity);
+}`;
+const voxelFrag = `#version 300 es
+precision mediump float;
+in vec3 vColor;
+out vec4 outColor;
+void main() {
+  outColor = vec4(vColor * 0.8, 0.8);
+}`;
