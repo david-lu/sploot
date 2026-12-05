@@ -82,6 +82,7 @@ uniform vec2 uTexWobble;
 uniform uint uStep;
 uniform float uRough;  // how rough, paint-like, the light's edges and the silhouette are (0: smooth)
 uniform vec2 uEdge;    // how far the light's edges wobble (in the light's cosine), and its waves per model unit
+uniform vec2 uRagged;  // how deep the silhouette's ragged band is (pixels; 0: smooth), and pixels a model unit
 uniform vec4 uJitter;   // how much each dab varies: brightness, saturation, hue (radians), warmth
 uniform vec3 uDab;      // how far the dabs push the light's edges, how strong the bristles, how long a dab is (× its width)
 uniform vec3 uDiffuse;    // the light's colour on the lit side
@@ -140,6 +141,12 @@ vec3 hueRotate(vec3 c, float a) {
 }
 
 void main() {
+  // How far in from the silhouette this pixel is, roughly (pixels): how
+  // edge-on the surface is over how fast that changes across the picture
+  // (near the outline it goes as the root of the distance). (Before any
+  // discard, for the derivatives.)
+  float edgeOn = abs(dot(normalize(vNormal), normalize(vPos)));
+  float inPx = edgeOn / max(2.0 * length(vec2(dFdx(edgeOn), dFdy(edgeOn))), 1e-4);
   // The texture's colour; where it's less opaque than its cutoff (hair
   // cards), nothing, the outline included.
   vec3 tex = vec3(1.0);
@@ -167,6 +174,16 @@ void main() {
     vec3 sq = vBind * uPaint.x * 2.5 + float(uStep % 251u) * vec3(1.7, 2.3, 0.9);
     float gap = 0.65 * fnoise(sq) + 0.35 * fnoise(sq * 2.7 + 5.0);
     if (graze < (min(rough, 1.0) * 0.32 + max(rough - 1.0, 0.0) * 0.16) * gap) discard;
+  }
+  // Ragged: the outline bitten into, as a dry brush leaves a painted
+  // shape's edge, across a band uRagged.x pixels deep: big notches and
+  // fine frayed hairs, noise on the body (redrawn at each step when the
+  // textures wobble). Less on soft materials, a face.
+  if (uRagged.x > 0.0 && inPx < uRagged.x) {
+    vec3 rq = vBind * uRagged.y / max(uRagged.x, 0.5) + float(uStep % 251u) * vec3(2.1, 0.7, 1.9);
+    float bite = 0.55 * fnoise(rq * 0.35) + 0.3 * fnoise(rq * 1.1 + 3.0) + 0.15 * fnoise(rq * 3.2 + 8.0);
+    float reach = smoothstep(0.3, 0.75, bite) * (1.0 - 0.6 * soft);
+    if (inPx < uRagged.x * reach) discard;
   }
   if (uEdgePass) {
     vec3 nv = normalize(vNormal);
@@ -289,14 +306,14 @@ export class SkinnedLayer implements Layer {
    * the bristle streaks are (1: the default), and how long a dab is,
    * times its width.
    */
-  paint = { dabs: 48, amount: 0.85, brightness: 0.13, saturation: 0.03, hue: 5, warmth: 0, shade: 0.21, bristles: 1.5, stretch: 2.4 };
+  paint = { dabs: 48, amount: 0.6, brightness: 0.13, saturation: 0.03, hue: 5, warmth: 0, shade: 0.21, bristles: 2.05, stretch: 2.7 };
   /**
    * Wobble the surface, as the lines wobble: the textures' lookup pushed
    * about by noise on the body (`amount`, uv units), and while the strokes
    * are animated (the viewer's setAnimation), redrawn at each of their
    * steps, the paint dabs shaking in place with it, in time with them.
    */
-  wobble = { textures: true, amount: 0.015, waves: 30 };
+  wobble = { textures: true, amount: 0.01, waves: 30 };
   /**
    * How rough, paint-like, the changes between the three values are (0:
    * smooth; 1: rough; up to 2): the shadow into the base and the base into the
@@ -304,7 +321,7 @@ export class SkinnedLayer implements Layer {
    * each dab, not blended; and the silhouette broken where the surface
    * turns away. Half as much on soft materials, a face.
    */
-  rough = 0.6;
+  rough = 0.7;
   /**
    * The light's edges wobbled: pushed about by big ragged patches, so the
    * change from shadow to light isn't a line but tongues and islands of
@@ -312,7 +329,14 @@ export class SkinnedLayer implements Layer {
    * a face), `waves` of them along the figure's height. Their texture is
    * also what the rough edges drag along.
    */
-  edge = { amount: 0.18, waves: 55 };
+  edge = { amount: 0.1, waves: 55 };
+  /**
+   * The silhouette ragged, as a dry brush leaves a painted shape's edge:
+   * bitten into, in notches and frayed hairs, across a band this many
+   * pixels deep (for a 1000-pixel-high picture; 0: smooth), fixed to the
+   * body. Less on soft materials, a face.
+   */
+  ragged = 4;
   /**
    * The lines, as strokes (see strokes.ts): the mesh's contours, where the
    * surface turns away, kept where another part of the figure is behind
@@ -330,7 +354,7 @@ export class SkinnedLayer implements Layer {
    * the lines boil in time with them; otherwise it stays put on the body.
    */
   outline: { width: number; darken: number; gap: number; crease: number; brush: Brush; wobble: number; wave: number } =
-    { width: 3, darken: 0.65, gap: 0.003, crease: 0, brush: 'pencil', wobble: 3, wave: 40 };
+    { width: 3, darken: 0.65, gap: 0.003, crease: 0, brush: 'pencil', wobble: 2, wave: 50 };
   /**
    * The shading's colours (CSS hex): the light's on the lit side, the
    * shadow's, and the highlight's, with how bright it is (0: none); and
@@ -339,7 +363,7 @@ export class SkinnedLayer implements Layer {
    * shadow, the lit side's colour; 1: the shadow's colour; 2: as much
    * deeper again, the same hue).
    */
-  colors = { diffuse: '#ffecd1', shadow: '#a18c87', specular: '#fffbe1', shine: 0.25, lightStrength: 1, shadowStrength: 1 };
+  colors = { diffuse: '#ffecd1', shadow: '#bcada9', specular: '#fffbe1', shine: 0.25, lightStrength: 1, shadowStrength: 0.65 };
   /**
    * How it's shaded: painted (toon bands, painted over in dabs: see
    * paint), toon (the bands alone), or smooth (plain diffuse light).
@@ -466,6 +490,7 @@ export class SkinnedLayer implements Layer {
     gl.uniform3f(g.u.uDab, Math.max(pt.shade, 0), Math.max(pt.bristles, 0), Math.max(pt.stretch, 0.2));
     gl.uniform1f(g.u.uRough, Math.min(Math.max(this.rough, 0), 2));
     gl.uniform2f(g.u.uEdge, Math.max(this.edge.amount, 0), Math.max(this.edge.waves, 1) / this.height);
+    gl.uniform2f(g.u.uRagged, Math.max(this.ragged, 0) * ctx.height / 1000, this.pxPerUnit(gl, ctx));
     const wob = this.wobble.textures;
     gl.uniform2f(g.u.uTexWobble, wob ? Math.max(this.wobble.amount, 0) : 0, this.wobble.waves / this.height);
     gl.uniform1ui(g.u.uStep, wob && ctx.boil !== null ? (ctx.boil % 65521) + 1 : 0);
@@ -515,6 +540,16 @@ export class SkinnedLayer implements Layer {
     gl.bindVertexArray(null);
   }
 
+  /** Pixels a model unit, at the figure's middle. */
+  private pxPerUnit(gl: WebGL2RenderingContext, ctx: LayerDrawContext) {
+    const m = this.matrix, v = ctx.view;
+    const scale = Math.hypot(m[4], m[5], m[6]);
+    const wx = m[4] * this.mid + m[12], wy = m[5] * this.mid + m[13], wz = m[6] * this.mid + m[14];
+    const vz = v[2] * wx + v[6] * wy + v[10] * wz + v[14];
+    const vp = gl.getParameter(gl.VIEWPORT) as Int32Array;
+    return (ctx.proj[5] * vp[3] / 2 / Math.max(-vz, 1e-4)) * scale;
+  }
+
   /** This frame's strokes: found on the mesh as it's posed, drawn into their texture. */
   private drawStrokes(gl: WebGL2RenderingContext, ctx: LayerDrawContext, g: NonNullable<SkinnedLayer['gpu']>, line: number) {
     const model = this.model!, o = this.outline, m = this.matrix;
@@ -529,10 +564,8 @@ export class SkinnedLayer implements Layer {
     this.contours.update(this.joints, eye, crease > 0 ? Math.cos(1.3 + (0.35 - 1.3) * crease) : NaN);
     // Pixels a model unit, at the figure's middle; and the gap and tolerance in view units.
     const scale = Math.hypot(m[4], m[5], m[6]);
-    const wx = m[4] * this.mid + m[12], wy = m[5] * this.mid + m[13], wz = m[6] * this.mid + m[14];
-    const vz = v[2] * wx + v[6] * wy + v[10] * wz + v[14];
     const vp = gl.getParameter(gl.VIEWPORT) as Int32Array;
-    const pxPerUnit = (ctx.proj[5] * vp[3] / 2 / Math.max(-vz, 1e-4)) * scale;
+    const pxPerUnit = this.pxPerUnit(gl, ctx);
     this.strokes.draw(this.contours, {
       model: m, view: ctx.view as Float32Array, proj: ctx.proj as Float32Array, viewport: vp,
       edges: this.edges!.tex, textures: g.textures, cutoffs: g.cutoffs, softs: g.softs, useTex: this.textures, style: o,
@@ -795,7 +828,7 @@ function splitParts(m: SkinnedModel, max = 24): Part[] {
 function link(gl: WebGL2RenderingContext) {
   const p = linkProgram(gl, vert, frag, 'skinned');
   const u: Record<string, WebGLUniformLocation | null> = {};
-  for (const name of ['uModel', 'uView', 'uProj', 'uJoints', 'uLight', 'uUp', 'uFlat', 'uPaint', 'uTexWobble', 'uStep', 'uRough', 'uEdge', 'uJitter', 'uDab', 'uTextures', 'uCutoff', 'uSoft', 'uEdgePass', 'uSmooth', 'uUseTex', 'uDiffuse', 'uShadowCol', 'uSpec', 'uStrokes', 'uStrokesOn']) u[name] = gl.getUniformLocation(p, name);
+  for (const name of ['uModel', 'uView', 'uProj', 'uJoints', 'uLight', 'uUp', 'uFlat', 'uPaint', 'uTexWobble', 'uStep', 'uRough', 'uEdge', 'uRagged', 'uJitter', 'uDab', 'uTextures', 'uCutoff', 'uSoft', 'uEdgePass', 'uSmooth', 'uUseTex', 'uDiffuse', 'uShadowCol', 'uSpec', 'uStrokes', 'uStrokesOn']) u[name] = gl.getUniformLocation(p, name);
   return { prog: p, u };
 }
 

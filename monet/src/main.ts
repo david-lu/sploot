@@ -90,7 +90,7 @@ function characterSection(section: Section) {
   if ((saved.v ?? 1) < 2) { delete saved.wobbleTextures; delete saved.textureWobble; saved.v = 2; }
   const look = {
     v: 2, shading: layer.shading, textures: layer.textures, lines: true,
-    lineWidth: layer.outline.width, darken: layer.outline.darken, gap: layer.outline.gap, crease: layer.outline.crease, paint: layer.paint.amount, textureSize: 0.7, rough: layer.rough, edgeWobble: layer.edge.amount, edgeWaves: layer.edge.waves, wobbleTextures: layer.wobble.textures, textureWobble: layer.wobble.amount,
+    lineWidth: layer.outline.width, darken: layer.outline.darken, gap: layer.outline.gap, crease: layer.outline.crease, paint: layer.paint.amount, textureSize: 0.8, rough: layer.rough, ragged: layer.ragged, edgeWobble: layer.edge.amount, edgeWaves: layer.edge.waves, wobbleTextures: layer.wobble.textures, textureWobble: layer.wobble.amount,
     brush: layer.outline.brush, wobble: layer.outline.wobble, wave: layer.outline.wave,
     ...layer.colors,
     ...saved,
@@ -114,6 +114,7 @@ function characterSection(section: Section) {
     layer.colors = { diffuse: look.diffuse, shadow: look.shadow, specular: look.specular, shine: look.shine, lightStrength: look.lightStrength, shadowStrength: look.shadowStrength };
     layer.paint.amount = look.paint;
     layer.rough = look.rough;
+    layer.ragged = look.ragged;
     layer.edge = { amount: look.edgeWobble, waves: look.edgeWaves };
     Object.assign(layer.paint, dab);
     // (The dabs, and the brush streaks and broken edges made from them: 48 across the figure at 100%.)
@@ -152,9 +153,9 @@ function characterSection(section: Section) {
   for (const b of BRUSHES) brush.append(el('option', { value: b, textContent: brushNames[b] }));
   brush.value = look.brush;
   brush.onchange = () => { look.brush = brush.value as Brush; apply(); };
-  const wobble = scrubNumber({ value: look.wobble, min: 0, max: 12, step: 0.25, reset: 3, label: 'Line wobble', format: (v) => v.toFixed(2),
+  const wobble = scrubNumber({ value: look.wobble, min: 0, max: 12, step: 0.25, reset: 2, label: 'Line wobble', format: (v) => v.toFixed(2),
     onChange: (v) => { look.wobble = v; apply(); } });
-  const wave = scrubNumber({ value: look.wave, min: 1, max: 60, step: 1, reset: 40, label: 'Line waves', format: (v) => v.toFixed(0),
+  const wave = scrubNumber({ value: look.wave, min: 1, max: 60, step: 1, reset: 50, label: 'Line waves', format: (v) => v.toFixed(0),
     onChange: (v) => { look.wave = v; apply(); } });
   const colour = (label: string, key: 'diffuse' | 'shadow' | 'specular', title: string) => {
     const input = el('input', { type: 'color', value: look[key] });
@@ -165,16 +166,20 @@ function characterSection(section: Section) {
     onChange: (v) => { look.shine = v; apply(); } });
   const lightStrength = scrubNumber({ value: look.lightStrength, min: 0, max: 2, step: 0.05, reset: 1, label: 'Light strength', ...percent,
     onChange: (v) => { look.lightStrength = v; apply(); } });
-  const shadowStrength = scrubNumber({ value: look.shadowStrength, min: 0, max: 2, step: 0.05, reset: 1, label: 'Shadow strength', ...percent,
+  const shadowStrength = scrubNumber({ value: look.shadowStrength, min: 0, max: 2, step: 0.05, reset: 0.65, label: 'Shadow strength', ...percent,
     onChange: (v) => { look.shadowStrength = v; apply(); } });
-  const rough = scrubNumber({ value: look.rough, min: 0, max: 2, step: 0.05, reset: 0.6, label: 'Roughness', ...percent,
+  const rough = scrubNumber({ value: look.rough, min: 0, max: 2, step: 0.05, reset: 0.7, label: 'Roughness', ...percent,
     onChange: (v) => { look.rough = v; apply(); } });
-  const texSize = scrubNumber({ value: look.textureSize, min: 0.25, max: 4, step: 0.05, reset: 0.7, label: 'Texture size', ...percent,
+  const texSize = scrubNumber({ value: look.textureSize, min: 0.25, max: 4, step: 0.05, reset: 0.8, label: 'Texture size', ...percent,
     onChange: (v) => { look.textureSize = v; apply(); } });
   const texSizeRow = withHelpButton(el('div', { className: 'row', title: 'How big the paint\'s texture is: the dabs, and the dry-brush streaks and broken silhouette made from them (the edge wobble has its own size, Edge waves). 100% is 48 dabs across the character\'s height.' },
     el('label', { textContent: 'Texture size' }), texSize.el));
   const roughRow = withHelpButton(el('div', { className: 'row', title: 'How rough and paint-like the changes between shadow, base and highlight are: dragged on in dry-brush streaks instead of blended, and the silhouette broken where the surface turns away. 0 for smooth.' },
     el('label', { textContent: 'Roughness' }), rough.el));
+  const ragged = scrubNumber({ value: look.ragged, min: 0, max: 20, step: 0.5, reset: layer.ragged, label: 'Ragged outline', format: (v) => v.toFixed(1),
+    onChange: (v) => { look.ragged = v; apply(); } });
+  const raggedRow = withHelpButton(el('div', { className: 'row', title: 'How ragged the character\'s outline is, as a dry brush leaves a painted shape\'s edge: bitten into in notches and frayed hairs, across a band this many pixels deep (in a 1000-pixel-high picture). 0 for a clean edge.' },
+    el('label', { textContent: 'Ragged outline' }), ragged.el));
   const edgeWobble = scrubNumber({ value: look.edgeWobble, min: 0, max: 0.6, step: 0.01, reset: layer.edge.amount, label: 'Edge wobble', ...percent,
     onChange: (v) => { look.edgeWobble = v; apply(); } });
   const edgeWaves = scrubNumber({ value: look.edgeWaves, min: 5, max: 200, step: 1, reset: layer.edge.waves, label: 'Edge waves', format: (v) => v.toFixed(0),
@@ -185,7 +190,7 @@ function characterSection(section: Section) {
     el('div', { className: 'row', title: 'How many of the edge wobble\'s patches fit along the character\'s height: more for smaller ones (its own size, apart from Texture size)' },
       el('label', { textContent: 'Edge waves' }), edgeWaves.el),
   ];
-  const paint = scrubNumber({ value: look.paint, min: 0, max: 2, step: 0.05, reset: 0.85, label: 'Paint', ...percent,
+  const paint = scrubNumber({ value: look.paint, min: 0, max: 2, step: 0.05, reset: 0.6, label: 'Paint', ...percent,
     onChange: (v) => { look.paint = v; apply(); } });
   const texOn = el('input', { type: 'checkbox', checked: look.textures });
   texOn.onchange = () => { look.textures = texOn.checked; apply(); };
@@ -219,7 +224,7 @@ function characterSection(section: Section) {
     el('label', { textContent: 'Paint' }), paint.el));
   const texWobble = el('input', { type: 'checkbox', checked: look.wobbleTextures });
   texWobble.onchange = () => { look.wobbleTextures = texWobble.checked; sync(); apply(); };
-  const texAmount = scrubNumber({ value: look.textureWobble, min: 0, max: 0.03, step: 0.001, reset: 0.015, label: 'Texture wobble', format: (v) => `${(v * 100).toFixed(1)}%`,
+  const texAmount = scrubNumber({ value: look.textureWobble, min: 0, max: 0.03, step: 0.001, reset: 0.01, label: 'Texture wobble', format: (v) => `${(v * 100).toFixed(1)}%`,
     parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; },
     onChange: (v) => { look.textureWobble = v; apply(); } });
   const texAmountRow = el('div', { className: 'row', title: 'How far the textures are pushed about, a share of their width' }, el('label', { textContent: 'Amount' }), texAmount.el);
@@ -253,6 +258,7 @@ function characterSection(section: Section) {
     paintRow,
     ...dabRows,
     roughRow,
+    raggedRow,
     ...edgeRows,
     texSizeRow,
     sub('Lines'),

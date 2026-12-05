@@ -516,11 +516,16 @@ void main() {
   vec2 px = gl_FragCoord.xy;
   float cov;
   if (uBrush == 0) {
-    // Pencil: graphite caught on the paper's tooth (a fine, slanted grain on the picture).
+    // Pencil: graphite caught on the paper's tooth (a coarse, slanted grain
+    // on the picture), its edges ragged where the lead wanders, and gaps
+    // where it skips over the paper.
     vec2 slant = vec2(px.x * 0.94 + px.y * 0.34, px.y * 0.94 - px.x * 0.34);
-    float tooth = 0.6 * fnoise(vec3(slant * vec2(0.9, 0.22), 3.0)) + 0.4 * fnoise(vec3(px * 0.55, 9.0));
-    float body = clamp(inside / max(vHalf * 0.6, 0.75), 0.0, 1.0);
-    cov = smoothstep(tooth - 0.1, tooth + 0.1, body * 0.85) * (0.6 + 0.4 * tooth);
+    float tooth = 0.55 * fnoise(vec3(slant * vec2(0.7, 0.16), 3.0)) + 0.3 * fnoise(vec3(px * 0.45, 9.0)) + 0.15 * fnoise(vec3(px * 1.3, 4.0));
+    float side = vAcross > 0.0 ? 1.0 : -1.0;
+    float frayed = inside - vHalf * 0.8 * fnoise(vec3(vAlong * 0.3, side * 5.0, 21.0)) - 0.6 * fnoise(vec3(vAlong * 1.1, side * 3.0, 17.0));
+    float body = clamp(frayed / max(vHalf * 0.5, 0.75), 0.0, 1.0);
+    float skip = smoothstep(0.25, 0.5, fnoise(vec3(vAlong * 0.05, 1.0, 23.0)));
+    cov = smoothstep(tooth - 0.05, tooth + 0.05, body * 0.8) * (0.45 + 0.55 * tooth) * mix(0.35, 1.0, skip);
   } else if (uBrush == 1) {
     // Ink: solid, crisp.
     cov = clamp(inside + 0.5, 0.0, 1.0);
