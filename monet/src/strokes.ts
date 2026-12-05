@@ -467,7 +467,7 @@ void main() {
     }
   }
   float soft = aTex >= 0.0 ? uSoft[int(aTex + 0.5)] : 0.0;
-  // Pressure and wobble: noise on the body (moving with it), reseeded a few times a second when boiling.
+  // Pressure and wobble: noise on the body (moving with it), reseeded at each step while the strokes are animated.
   vec3 q = aBind * uA.w + uB.z * vec3(3.7, 1.3, 2.9);
   float press = mix(1.0, 0.4 + 1.2 * fnoise(q * 0.7 + 31.0), uB.w);
   float sPx = aMisc.y * uB.x, lPx = aMisc.z * uB.x;
@@ -552,7 +552,6 @@ export interface StrokeStyle {
   brush: Brush;
   wobble: number;
   wave: number;
-  boil: number;
 }
 
 /** Draws a Contours' strokes into a texture the size of the target (premultiplied colour), for the figure to lay over itself. */

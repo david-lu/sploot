@@ -229,11 +229,12 @@ export class SkinnedLayer implements Layer {
    * parts nearly touch, a sleeve on a coat); creases, how sharp a fold
    * draws one (0: none; 1: the gentlest); the brush; how far the strokes
    * wobble off the true line (pixels for a 1000-pixel picture) and how many
-   * waves along the figure's height; and boil, how many times a second the
-   * wobble is redrawn, as in hand-drawn animation (0: it stays put).
+   * waves along the figure's height. While the strokes are animated (the
+   * viewer's setAnimation), the wobble is redrawn at each of their steps, so
+   * the lines boil in time with them; otherwise it stays put on the body.
    */
-  outline: { width: number; darken: number; gap: number; crease: number; brush: Brush; wobble: number; wave: number; boil: number } =
-    { width: 3, darken: 0.65, gap: 0.003, crease: 0, brush: 'pencil', wobble: 3, wave: 40, boil: 0 };
+  outline: { width: number; darken: number; gap: number; crease: number; brush: Brush; wobble: number; wave: number } =
+    { width: 3, darken: 0.65, gap: 0.003, crease: 0, brush: 'pencil', wobble: 3, wave: 40 };
   /**
    * The shading's colours (CSS hex): the light's on the lit side, the
    * shadow's, and the highlight's, with how bright it is (0: none).
@@ -420,13 +421,12 @@ export class SkinnedLayer implements Layer {
     const vz = v[2] * wx + v[6] * wy + v[10] * wz + v[14];
     const vp = gl.getParameter(gl.VIEWPORT) as Int32Array;
     const pxPerUnit = (ctx.proj[5] * vp[3] / 2 / Math.max(-vz, 1e-4)) * scale;
-    const boil = Math.max(o.boil, 0);
     this.strokes.draw(this.contours, {
       model: m, view: ctx.view as Float32Array, proj: ctx.proj as Float32Array, viewport: vp,
       edges: this.edges!.tex, textures: g.textures, cutoffs: g.cutoffs, softs: g.softs, useTex: this.textures, style: o,
       width: line, gap: Math.max(o.gap, 1e-4) * this.height * scale, tol: 0.015 * this.height * scale,
       wobble: Math.max(o.wobble, 0) * ctx.height / 1000, waves: Math.max(o.wave, 0) / this.height, pxPerUnit,
-      seed: boil > 0 ? Math.floor((performance.now() / 1000) * boil) % 251 : 0,
+      seed: ctx.boil === null ? 0 : (ctx.boil % 251) + 1,
     });
   }
 

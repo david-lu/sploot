@@ -30,6 +30,12 @@ export interface LayerDrawContext {
   height: number;
   /** 'depth': the depth pre-pass (colour writes are off); 'color': the part's colour. Draw the same triangles either way. */
   pass: 'depth' | 'color';
+  /**
+   * While the strokes are animated (see Viewer.setAnimation), this frame's
+   * step, a new one `fps` times a second, for a layer to boil in time with
+   * them; null when they're still.
+   */
+  boil: number | null;
 }
 
 /**

@@ -89,7 +89,7 @@ function characterSection(section: Section) {
   const look = {
     shading: layer.shading, textures: layer.textures, lines: true,
     lineWidth: layer.outline.width, darken: layer.outline.darken, gap: layer.outline.gap, crease: layer.outline.crease, paint: layer.paint.amount,
-    brush: layer.outline.brush, wobble: layer.outline.wobble, wave: layer.outline.wave, boil: layer.outline.boil,
+    brush: layer.outline.brush, wobble: layer.outline.wobble, wave: layer.outline.wave,
     ...layer.colors,
     ...saved,
   };
@@ -103,7 +103,6 @@ function characterSection(section: Section) {
     layer.outline.brush = (BRUSHES as readonly string[]).includes(look.brush) ? look.brush : 'pencil';
     layer.outline.wobble = look.wobble;
     layer.outline.wave = look.wave;
-    layer.outline.boil = look.boil;
     layer.colors = { diffuse: look.diffuse, shadow: look.shadow, specular: look.specular, shine: look.shine };
     layer.paint.amount = look.paint;
     try { localStorage.setItem(KEY, JSON.stringify(look)); } catch { /* private mode */ }
@@ -142,8 +141,6 @@ function characterSection(section: Section) {
     onChange: (v) => { look.wobble = v; apply(); } });
   const wave = scrubNumber({ value: look.wave, min: 1, max: 60, step: 1, reset: 40, label: 'Line waves', format: (v) => v.toFixed(0),
     onChange: (v) => { look.wave = v; apply(); } });
-  const boil = scrubNumber({ value: look.boil, min: 0, max: 24, step: 1, reset: 0, label: 'Line boil', format: (v) => (v ? `${v.toFixed(0)}/s` : 'off'),
-    onChange: (v) => { look.boil = v; apply(); } });
   const colour = (label: string, key: 'diffuse' | 'shadow' | 'specular', title: string) => {
     const input = el('input', { type: 'color', value: look[key] });
     input.oninput = () => { look[key] = input.value; apply(); };
@@ -165,8 +162,6 @@ function characterSection(section: Section) {
     el('div', { className: 'row wide', title: 'What the lines are drawn with' }, el('label', { textContent: 'Brush' }), brush),
     el('div', { className: 'row', title: 'How far the lines wander off the true edge, pixels in a 1000-pixel-high picture' }, el('label', { textContent: 'Wobble' }), wobble.el),
     el('div', { className: 'row', title: 'How many waves the wobble (and the brush\'s pressure) makes along the character\'s height' }, el('label', { textContent: 'Waves' }), wave.el),
-    withHelpButton(el('div', { className: 'row', title: 'Redraw the wobble this many times a second, as hand-drawn animation\'s lines boil; off, they stay put on the body' },
-      el('label', { textContent: 'Boil' }), boil.el)),
   ];
   const paintRow = withHelpButton(el('div', { className: 'row', title: 'How much the paint dabs vary the colour and break up the light\'s bands (Painted shading)' },
     el('label', { textContent: 'Paint' }), paint.el));

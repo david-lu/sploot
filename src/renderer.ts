@@ -1157,7 +1157,7 @@ export class StrokeRenderer {
   private drawLayerParts(f: FrameParams, parts: LayerPart[], pass: 'depth' | 'color') {
     const gl = this.gl;
     gl.depthRange(0.5, 1);
-    const ctx = { gl, view: f.view, proj: f.proj, width: f.width, height: f.height, pass };
+    const ctx = { gl, view: f.view, proj: f.proj, width: f.width, height: f.height, pass, boil: f.boil ? f.boil.step : null };
     for (const p of parts) {
       try {
         p.layer.draw(p.part, ctx);
