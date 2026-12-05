@@ -128,7 +128,7 @@ function characterSection(section: Section) {
     onChange: (v) => { look.lineWidth = v; apply(); } });
   const darken = scrubNumber({ value: look.darken, min: 0, max: 1, step: 0.05, reset: 0.7, label: 'Line darkness', ...percent,
     onChange: (v) => { look.darken = v; apply(); } });
-  const gap = scrubNumber({ value: look.gap, min: 0, max: 0.3, step: 0.005, reset: 0.005, label: 'Line threshold', format: (v) => `${(v * 100).toFixed(1)}%`,
+  const gap = scrubNumber({ value: look.gap, min: 0, max: 0.1, step: 0.001, reset: 0.005, label: 'Line threshold', format: (v) => `${(v * 100).toFixed(1)}%`,
     parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; },
     onChange: (v) => { look.gap = v; apply(); } });
   const crease = scrubNumber({ value: look.crease, min: 0, max: 1, step: 0.05, reset: 0, label: 'Creases', ...percent,
