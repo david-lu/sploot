@@ -940,7 +940,7 @@ export class SplootViewer {
     return this.renderer.timer.supported;
   }
 
-  /** GPU time per pass over the last second of frames drawn (see `gpuTiming`); null until measured. */
+  /** GPU time per pass, from its samples over the last few seconds (see `gpuTiming`); null until measured. */
   get gpuTimes() {
     return this.renderer.timer.times;
   }

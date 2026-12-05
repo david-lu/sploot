@@ -428,7 +428,7 @@ export class StrokeRenderer {
     if (!gl) throw new Error('sploot: WebGL2 is not available');
     this.gl = gl;
     // (The sort last: it runs only when the view has turned enough.)
-    this.timer = new GpuTimer(gl, ['gaussians', 'ao', 'stroke setup', 'paper', 'strokes', 'mark opaque', 'gaps', 'grade', 'to canvas', 'voxels', 'sort', 'order upload']);
+    this.timer = new GpuTimer(gl, ['gaussians', 'ao', 'stroke setup', 'paper', 'strokes', 'gaps', 'grade', 'to canvas', 'voxels', 'sort', 'order upload']);
     this.project = link(gl, projectVert, projectFrag);
     this.parallelCompile = gl.getExtension('KHR_parallel_shader_compile');
     this.strokeAll = link(gl, strokeVert, strokeFragWith(STROKE_FEATURES));
@@ -1050,6 +1050,7 @@ export class StrokeRenderer {
   private drawStrokes(f: FrameParams, into: Target) {
     const gl = this.gl;
     const ftb = this.strokesFrontToBack;
+    this.timer.begin('strokes');  // (every batch, and the marking between them)
     gl.viewport(0, 0, into.w, into.h);
     gl.enable(gl.BLEND);
     if (ftb) gl.blendFuncSeparate(gl.ONE_MINUS_DST_ALPHA, gl.ONE, gl.ONE_MINUS_DST_ALPHA, gl.ONE);
@@ -1116,7 +1117,6 @@ export class StrokeRenderer {
       const first = i ? ends[i - 1] : 0;
       const last = ends[i];
       if (depth && i > 0) {
-        this.timer.begin('mark opaque');
         this.markOpaque(depth, into.tex);
         gl.bindFramebuffer(gl.FRAMEBUFFER, into.fbo);
         gl.useProgram(program);
@@ -1125,8 +1125,6 @@ export class StrokeRenderer {
         gl.depthFunc(gl.LESS);
         gl.depthMask(false);
       }
-      // Each batch on its own: later ones should cost less, the pixels already opaque turned away.
-      this.timer.begin(batches > 1 ? `strokes ${i + 1}/${batches}` : 'strokes');
       gl.uniform1i(u.uFirst, first);
       gl.uniform1i(u.uLast, last);
       gl.drawElementsInstanced(gl.TRIANGLES, QUADS_PER_INSTANCE * 6, gl.UNSIGNED_SHORT, 0,
