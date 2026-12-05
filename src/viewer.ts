@@ -555,6 +555,21 @@ export class SplootViewer {
     this.ensureCollision();
   }
 
+  /**
+   * How big you are, walking with physics: a multiple of the height the
+   * camera was at when physics came on (default 1). Eye height, width, step
+   * height, walking pace and jumps all scale with it; the camera rises or
+   * sinks to the new height. Very small bodies are limited by the
+   * collision's voxels (no narrower than about one and a half).
+   */
+  get bodySize() {
+    return this.physics.size;
+  }
+  set bodySize(s: number) {
+    this.physics.size = Math.min(Math.max(s, 0.01), 100);
+    this.dirty = true;
+  }
+
   /** Draw the collision voxels over the picture (for debugging): floors green, ceilings blue, walls grey. */
   get showCollision() {
     return this.collisionShown;

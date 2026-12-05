@@ -14,7 +14,8 @@ import { normalize, cross, type Vec3 } from './math';
  * height: how high the camera was over the floor when physics came on (or
  * the scene's collision was ready). The body's radius and the step height
  * are 0.13 of it, as SuperSplat's 0.2 m for 1.5 m, and walking speed, jump
- * height and gravity scale with it too.
+ * height and gravity scale with it too. `size` scales the body from there:
+ * 2 is twice as tall (and as wide, and strides and jumps twice as far).
  *
  * Walking, physics moves the camera itself, once a frame (`step`): the keys
  * set a velocity it eases toward (so it starts and stops in a tenth of a
@@ -24,8 +25,18 @@ import { normalize, cross, type Vec3 } from './math';
 export class Physics {
   enabled = false;
   grid: CollisionGrid | null = null;
-  /** Eye height over the floor, world units; null until measured (no floor under the camera). */
-  eyeHeight: number | null = null;
+  /**
+   * How big the body is: a multiple of the height it was measured at
+   * (default 1). Everything follows: eye height, width, step height,
+   * walking pace, jump and gravity.
+   */
+  size = 1;
+  /** The eye height measured (at size 1), world units; null until measured (no floor under the camera). */
+  private measured: number | null = null;
+  /** Eye height over the floor, world units (the measured one times `size`); null until measured. */
+  get eyeHeight() {
+    return this.measured === null ? null : this.measured * this.size;
+  }
   /** Walking speed, a multiple of the eye height a second (Shift: RUN times faster). */
   walkSpeed = 2.2;
   /** Jump height, a multiple of the eye height. */
@@ -110,7 +121,9 @@ export class Physics {
   measure() {
     const b = this.controls.bounds;
     const reach = b ? b.radius * 2 : 1e3;
-    this.eyeHeight = this.floorBelow(this.controls.eye(), reach);
+    // (At the size the body is now: its height at size 1.)
+    const h = this.floorBelow(this.controls.eye(), reach);
+    this.measured = h === null ? null : h / this.size;
     this.vel = 0;
     return this.eyeHeight;
   }

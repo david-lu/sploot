@@ -147,6 +147,14 @@ export function buildCameraUI(viewer: SplootViewer, panel: HTMLElement, el: El, 
   // Speed: a multiplier on every move (keys, scroll, pan), on a log scale since
   // scenes differ in scale by 100× and more.
   const fmtSpeed = (x: number) => `${x < 1 ? +x.toFixed(2) : x < 10 ? +x.toFixed(1) : Math.round(x)}×`;
+  // Size: how big you are walking, on a log scale; kept in this browser.
+  const SIZE_KEY = 'sploot-body-size';
+  const storedSize = (() => { try { return Number(localStorage.getItem(SIZE_KEY)) || 1; } catch { return 1; } })();
+  viewer.bodySize = storedSize;
+  const size = slider('Size', Math.log(0.1), Math.log(10), 0.005, 0, () => Math.log(viewer.bodySize), (v) => {
+    viewer.bodySize = Math.exp(v);
+    try { localStorage.setItem(SIZE_KEY, String(viewer.bodySize)); } catch { /* private mode */ }
+  }, { format: (v) => fmtSpeed(Math.exp(v)), parse: (t) => { const x = plainParse(t.replace(/×|x/gi, '')); return x && x > 0 ? Math.log(x) : undefined; } });
   const move = slider('Move speed', Math.log(0.1), Math.log(100), 0.005, 0, () => Math.log(c.speed), (v) => (c.speed = Math.exp(v)),
     { format: (v) => fmtSpeed(Math.exp(v)), parse: (t) => { const x = plainParse(t.replace(/×|x/gi, '')); return x && x > 0 ? Math.log(x) : undefined; } },
     'How fast keys, scroll, right-drag and pinching move you (walking with physics, the keys go at a walking pace instead). Each scene starts at a speed set from how far away it is from the start view');
@@ -211,7 +219,9 @@ export function buildCameraUI(viewer: SplootViewer, panel: HTMLElement, el: El, 
     dragIdle, dragMoving,
     rotate.row, withHelpButton(move.row),
     sub('Physics'),
-    physicsRow, showRow,
+    physicsRow,
+    withHelpButton(size.row, 'How big you are, walking with physics: 1× is the height the camera was at when Physics came on, 2× twice as tall. Your width, the steps you can climb, your pace and your jumps all grow or shrink with you, and the camera rises or sinks to the new height. Very small, the collision\'s voxels are coarse for you: you can\'t get narrower than about one and a half of them.\n\nKept in this browser.'),
+    showRow,
     sub('Lens'),
     lens.row,
     roll.row,
@@ -244,7 +254,7 @@ export function buildCameraUI(viewer: SplootViewer, panel: HTMLElement, el: El, 
   const follow = () => {
     requestAnimationFrame(follow);
     if (!body.isConnected || body.hidden) return;
-    const key = `${viewParam(viewer)},${c.speed}`;
+    const key = `${viewParam(viewer)},${c.speed},${viewer.bodySize}`;
     if (key === last) return;
     last = key;
     for (const f of fields) {
@@ -254,6 +264,7 @@ export function buildCameraUI(viewer: SplootViewer, panel: HTMLElement, el: El, 
     lens.refresh();
     roll.refresh();
     move.refresh();
+    size.refresh();
     fovOut.textContent = `${Math.round(c.fov * DEG)}° high`;
   };
   follow();
