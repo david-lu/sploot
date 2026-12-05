@@ -2,7 +2,7 @@
  * The monet game: walk (and run, and jump) a character through a painted
  * scene, from behind it or through its eyes.
  */
-import { MonetViewer, type CameraView } from './viewer';
+import { MonetViewer, type CameraView, type MoveKind } from './viewer';
 import { buildVisualPanel, dockPanel, el, frameRate, startPreset, type Section } from '../../demo/visual-panel';
 import { percent, scrubNumber } from '../../demo/scrub-number';
 import { withHelpButton } from '../../demo/popup';
@@ -224,23 +224,56 @@ function characterSection(section: Section) {
     colour('Highlight', 'specular', 'The colour of the light\'s reflection, a small toon highlight'),
     el('div', { className: 'row', title: 'How bright the highlight is (0: none)' }, el('label', { textContent: 'Shine' }), shine.el),
   ];
+  const sub = (title: string) => el('div', { className: 'sub-head', textContent: title });
   section('Character', false, false).append(
+    sub('Animation'),
+    ...moveRows(),
+    sub('Shading'),
     withHelpButton(el('div', { className: 'row wide', title: 'How the character is shaded' },
       el('label', { textContent: 'Shading' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Shading' }, ...buttons))),
+    ...colourRows,
+    sub('Paint'),
     paintRow,
     ...dabRows,
     roughRow,
     texSizeRow,
-    ...colourRows,
+    sub('Lines'),
     withHelpButton(el('label', { className: 'check', title: 'Lines where the character\'s parts overlap (an arm\'s edge over its coat), never round it against the scene' },
       linesOn, 'Lines')),
     ...lineRows,
+    sub('Textures'),
     withHelpButton(el('label', { className: 'check', title: 'The model\'s own textures; off, its colours alone' }, texOn, 'Textures')),
     texWobbleRow,
     texAmountRow,
   );
 }
 
+/**
+ * Which hand-keyed idle, walk, run and jump the character uses, each from
+ * any library (remembered between visits; see MonetViewer.MOVES).
+ */
+function moveRows() {
+  const kinds: [MoveKind, string, string][] = [
+    ['idle', 'Idle', 'How the character stands still'],
+    ['walk', 'Walk', 'How the character walks'],
+    ['run', 'Run', 'How the character runs (Shift)'],
+    ['jump', 'Jump', 'How the character jumps (Space) and lands'],
+  ];
+  return kinds.map(([kind, label, title]) => {
+    const KEY = `monet.move.${kind}`;
+    const choices = MonetViewer.MOVES[kind];
+    const saved = (() => { try { return localStorage.getItem(KEY); } catch { return null; } })();
+    if (saved && saved in choices) viewer.setMove(kind, saved);
+    const select = el('select', { title: `${title}: each an animator's hand-keyed clip, retargeted onto it. (Not the hiker, whose clips are its own.)` });
+    for (const [key, m] of Object.entries(choices)) select.append(el('option', { value: key, textContent: m.label, title: m.title }));
+    select.value = viewer.getMove(kind);
+    select.onchange = () => {
+      viewer.setMove(kind, select.value);
+      try { localStorage.setItem(KEY, select.value); } catch { /* private mode */ }
+    };
+    return withHelpButton(el('div', { className: 'row wide', title }, el('label', { textContent: label }), select));
+  });
+}
 
 // --- Status: the collision building, or no floor to stand on.
 const toast = $('toast');

@@ -15,10 +15,16 @@ import { buildCollision, defaultCollision, type CollisionGrid, type CollisionSet
 import { Physics } from './physics';
 import { Character } from './character';
 import { hikerClips } from './humanoid';
+import { ANIMATION_SETS, retargetClips, type ClipPick } from './retarget';
+import type { Clip, SkinnedModel } from './rig';
 import { loadGltf } from './gltf';
 import { VoxelOverlay } from './voxels';
 
 export type CameraView = 'first' | 'third';
+/** What a retargeted character does that's picked from MonetViewer.MOVES. */
+export type MoveKind = 'idle' | 'walk' | 'run' | 'jump';
+/** One of MonetViewer.MOVES: a library's clips (as ClipPicks), and how much faster than keyed it plays (a walk or a run). */
+export interface Move { set: keyof typeof ANIMATION_SETS; picks: ClipPick[]; playback?: number; label: string; title: string }
 
 export interface MonetOptions extends ViewerOptions {
   /** First or third person to start (default 'third'). */
@@ -173,15 +179,145 @@ export class MonetViewer extends SplootViewer {
    * Swap the character for a rigged glTF model (.glb or .gltf): its clips
    * are found by name (idle, walk, run, jump), and it's sized to the body.
    * One with no clips, rigged to the hiker's skeleton (its joint names),
-   * gets the hiker's, fitted to it (see hikerClips).
+   * gets hand-keyed ones, retargeted onto it (see retarget.ts): an idle,
+   * walk, run and jump picked from MOVES (`setMove`): Unity-chan's, Kevin
+   * Iglesias's (both where they've been baked into public/animations; they
+   * aren't in the repository) or Quaternius's. If none can be had, the
+   * hiker's, fitted to it (see hikerClips). A model animated
+   * by hand walks and runs at the pace its clips were keyed at.
    */
   async loadCharacter(url: string) {
     const model = await loadGltf(url);
     if (this.disposed) return;
-    // No clips of its own, but rigged to the hiker's skeleton: the hiker's, fitted to it.
-    if (!model.clips.length) model.clips = hikerClips(model) ?? [];
+    let keyed = model.clips.length > 0;
+    this.retargeted = null;
+    this.walkPlayback = 1;
+    if (!keyed) {
+      const clips = await this.keyedClips(model);
+      if (this.disposed) return;
+      if (clips?.length) { model.clips = clips; keyed = true; this.retargeted = model; }
+      else model.clips = hikerClips(model) ?? [];
+    }
     this.character.setModel(model);
+    this.paceTo(keyed);
     this.layerChanged();
+  }
+
+  /**
+   * The hand-keyed moves to choose from, for each of standing, walking,
+   * running and jumping: which library, which of its clips (as retargeted,
+   * see ClipPick), and how much faster than keyed a walk or run plays
+   * (Unity-chan's as her own sample plays them, 1.5 times: her walk is
+   * keyed at a step and a half a second; Quaternius's easy stroll, the
+   * same, a little faster, to a walk's usual 1.8). The defaults are in
+   * `moves`; where one's library isn't there, the first of its kind whose
+   * library is.
+   */
+  static readonly MOVES: Record<MoveKind, Record<string, Move>> = {
+    idle: {
+      'unitychan-0': { set: 'unitychan', picks: [{ name: 'idle', from: 'WAIT00' }], label: 'Unity-chan', title: 'Unity-chan\'s idle: standing easy, swaying a little' },
+      'unitychan-1': { set: 'unitychan', picks: [{ name: 'idle', from: 'WAIT01' }], label: 'Unity-chan 2', title: 'Unity-chan\'s WAIT01 (played as a loop)' },
+      'unitychan-2': { set: 'unitychan', picks: [{ name: 'idle', from: 'WAIT02' }], label: 'Unity-chan 3', title: 'Unity-chan\'s WAIT02 (played as a loop)' },
+      'unitychan-3': { set: 'unitychan', picks: [{ name: 'idle', from: 'WAIT03' }], label: 'Unity-chan 4', title: 'Unity-chan\'s WAIT03 (played as a loop)' },
+      'unitychan-4': { set: 'unitychan', picks: [{ name: 'idle', from: 'WAIT04' }], label: 'Unity-chan 5', title: 'Unity-chan\'s WAIT04 (played as a loop)' },
+      'iglesias-1': { set: 'iglesias', picks: [{ name: 'idle', from: 'Idle01', straighten: 0.7 }], label: 'Iglesias', title: 'Kevin Iglesias\'s Idle01, its soft knees straightened a little' },
+      'iglesias-2': { set: 'iglesias', picks: [{ name: 'idle', from: 'Idle02', straighten: 0.7 }], label: 'Iglesias 2', title: 'Kevin Iglesias\'s Idle02, its soft knees straightened a little' },
+      ual: { set: 'ual', picks: [{ name: 'idle', from: 'Idle_Loop' }], label: 'Quaternius', title: 'Quaternius\'s idle' },
+    },
+    walk: {
+      unitychan: { set: 'unitychan', picks: [{ name: 'walk', from: 'WALK00_F', gait: true }], playback: 1.5, label: 'Unity-chan', title: 'Unity-chan\'s light, girlish walk' },
+      iglesias: { set: 'iglesias', picks: [{ name: 'walk', from: 'Walk01', gait: true }], label: 'Iglesias', title: 'Kevin Iglesias\'s feminine walk' },
+      ual: { set: 'ual', picks: [{ name: 'walk', from: 'Walk_Loop', gait: true }], playback: 1.2, label: 'Quaternius', title: 'Quaternius\'s easy stroll' },
+    },
+    run: {
+      unitychan: { set: 'unitychan', picks: [{ name: 'run', from: 'RUN00_F', gait: true }], playback: 1.5, label: 'Unity-chan', title: 'Unity-chan\'s light, girlish run' },
+      'iglesias-run': { set: 'iglesias', picks: [{ name: 'run', from: 'Run01', gait: true, arms: 0.7 }], label: 'Iglesias run', title: 'Kevin Iglesias\'s easy, even run, its arms swinging 30% less' },
+      'iglesias-sprint': { set: 'iglesias', picks: [{ name: 'run', from: 'Sprint01', gait: true }], label: 'Iglesias sprint', title: 'Kevin Iglesias\'s fast, driving sprint' },
+      'ual-jog': { set: 'ual', picks: [{ name: 'run', from: 'Jog_Fwd_Loop', gait: true }], label: 'Quaternius jog', title: 'Quaternius\'s upright jog' },
+      'ual-sprint': { set: 'ual', picks: [{ name: 'run', from: 'Sprint_Loop', gait: true }], label: 'Quaternius sprint', title: 'Quaternius\'s full sprint' },
+    },
+    jump: {
+      unitychan: { set: 'unitychan', picks: [{ name: 'jump', from: 'JUMP01', once: true }, { name: 'land', from: 'JUMP01', once: true }], label: 'Unity-chan hop', title: 'Unity-chan\'s little hop, arms thrown up, and its landing' },
+      'unitychan-big': { set: 'unitychan', picks: [{ name: 'jump', from: 'JUMP00', once: true }, { name: 'land', from: 'JUMP00', once: true }], label: 'Unity-chan jump', title: 'Unity-chan\'s big tucked jump, and its landing' },
+      iglesias: { set: 'iglesias', picks: [{ name: 'jump', from: 'Jump01', once: true }, { name: 'land', from: 'Land01', once: true }], label: 'Iglesias', title: 'Kevin Iglesias\'s tuck jump and landing' },
+      ual: { set: 'ual', picks: [{ name: 'air', from: 'Jump_Loop' }, { name: 'land', from: 'Jump_Land', lowest: true }], label: 'Quaternius', title: 'Quaternius\'s jump loop and landing crouch' },
+    },
+  };
+  /** The moves picked: by default Iglesias's idle, Unity-chan's walk, Quaternius's jog and Unity-chan's hop. */
+  private moves: Record<MoveKind, string> = { idle: 'iglesias-1', walk: 'unitychan', run: 'ual-jog', jump: 'unitychan' };
+  /** Which of MOVES a retargeted character stands, walks, runs or jumps with. */
+  getMove(kind: MoveKind) {
+    return this.moves[kind];
+  }
+  setMove(kind: MoveKind, key: string) {
+    if (key === this.moves[kind] || !MonetViewer.MOVES[kind][key]) return;
+    this.moves[kind] = key;
+    const model = this.retargeted;
+    if (!model) return;
+    const want = { ...this.moves };
+    this.keyedClips(model).then((clips) => {
+      const same = (Object.keys(want) as MoveKind[]).every((k) => want[k] === this.moves[k]);
+      if (this.disposed || this.retargeted !== model || !same || !clips?.length) return;
+      model.clips = clips;
+      this.character.setModel(model);
+      this.paceTo(true);
+      this.layerChanged();
+    });
+  }
+  /** The model whose clips were retargeted here (and are again when a move changes). */
+  private retargeted: SkinnedModel | null = null;
+
+  /**
+   * The hand-keyed clips, retargeted onto `model` (null if it isn't rigged
+   * to monet's joint names, or there are none to be had): each move as
+   * picked, or where its library isn't there (Iglesias's and Unity-chan's
+   * aren't in the repository), the first of its kind whose library is.
+   */
+  private async keyedClips(model: SkinnedModel): Promise<Clip[] | null> {
+    const clips: Clip[] = [];
+    this.walkPlayback = this.runPlayback = 1;
+    for (const kind of ['idle', 'walk', 'run', 'jump'] as MoveKind[]) {
+      const choices = MonetViewer.MOVES[kind];
+      for (const key of [this.moves[kind], ...Object.keys(choices)]) {
+        const move = choices[key], lib = await this.animationLibrary(move.set);
+        const got = lib && retargetClips(lib, model, move.picks, ANIMATION_SETS[move.set].bones);
+        if (!got?.length) continue;
+        clips.push(...got);
+        if (kind === 'walk') this.walkPlayback = move.playback ?? 1;
+        if (kind === 'run') this.runPlayback = move.playback ?? 1;
+        break;
+      }
+    }
+    return clips.some((c) => c.name === 'walk') ? clips : null;
+  }
+
+  /** The libraries of clips monet retargets, loaded once each (null where there's none). */
+  private libraries = new Map<string, Promise<SkinnedModel | null>>();
+  private animationLibrary(name: keyof typeof ANIMATION_SETS) {
+    let lib = this.libraries.get(name);
+    if (!lib) {
+      const url = ANIMATION_SETS[name].url;
+      lib = loadGltf(url).catch(() => null);
+      this.libraries.set(name, lib);
+    }
+    return lib;
+  }
+
+  /** How much faster than they were keyed the walk and the run play (see PLAYBACK). */
+  walkPlayback = 1;
+  runPlayback = 1;
+
+  /** Walking and running speeds: the clips' own paces (keyed), or the hiker's. */
+  private paceTo(keyed: boolean) {
+    const { walk, run } = this.character.pace, eye = this.character.eye;
+    if (keyed && walk > 0 && run > walk) {
+      // (Paces are figure heights a second; physics' speeds, eye heights.)
+      this.physics.walkSpeed = (walk * this.walkPlayback) / eye;
+      this.physics.runFactor = Math.max((run * this.runPlayback) / (walk * this.walkPlayback), 1.2);
+    } else {
+      this.physics.walkSpeed = 1.2;
+      this.physics.runFactor = 2.6;
+    }
   }
 
   // --- Physics and the collision.
