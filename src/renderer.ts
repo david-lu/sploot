@@ -271,6 +271,14 @@ export interface FrameParams {
    * blurs anything (a pass over the finished picture). Null: off.
    */
   volumetric?: { data: Uint8Array; scale: number; blur?: boolean } | null;
+  /**
+   * See-through: the splats between the camera and a point (a character,
+   * say) fade, so nothing hides it. Those in the cone from the camera to a
+   * circle round `to` (`radius` world units, facing the camera), short of
+   * `to` by `stop` world units (so what's round it stays), are drawn at
+   * `opacity` (0-1) of theirs. Null: off.
+   */
+  seeThrough?: { to: [number, number, number]; radius: number; stop: number; opacity: number } | null;
 }
 
 export class StrokeRenderer {
@@ -1674,6 +1682,17 @@ export class StrokeRenderer {
     gl.uniform1i(u.uVol, unit);
     gl.uniform1f(u.uVolScale, v ? v.scale : 0);
     gl.activeTexture(gl.TEXTURE0);
+    // (With it, as both passes that read the splats bind this.)
+    const st = f.seeThrough, m = f.view;
+    if (st && st.radius > 0) {
+      const [x, y, z] = st.to;
+      const c = [0, 1, 2].map((r) => m[r] * x + m[4 + r] * y + m[8 + r] * z + m[12 + r]);
+      const len = Math.hypot(c[0], c[1], c[2]);
+      gl.uniform4f(u.uSee, c[0], c[1], c[2], st.radius);
+      gl.uniform2f(u.uSeeEnd, len > 0 ? Math.max(1 - st.stop / len, 0) : 0, Math.min(Math.max(st.opacity, 0), 1));
+    } else {
+      gl.uniform4f(u.uSee, 0, 0, 0, 0);
+    }
   }
 
   /** Pass 1: project every splat once and work out its stroke (see projectFrag). */

@@ -12,21 +12,40 @@
     <header id="hud-top" class="hud">
       <span class="brand">monet</span>
       <label class="pick">Scene <select id="scene"></select></label>
-      <label class="pick">Style <select id="style"></select></label>
     </header>
-    <section id="hud-controls" class="hud" aria-label="Camera and physics">
-      <div class="segmented" role="radiogroup" aria-label="Camera">
-        <button type="button" role="radio" data-view="first" title="See through the character's eyes (V)">First person</button>
-        <button type="button" role="radio" data-view="third" title="Follow the character from behind (V)">Third person</button>
-      </div>
-      <label class="check"><input id="physics" type="checkbox" checked /> Physics</label>
-      <label class="check"><input id="show-collision" type="checkbox" /> Show collision</label>
-      <label class="range">Size <input id="size" type="range" min="-1.5" max="1.5" step="0.01" value="0" /><output id="size-out">1.0×</output></label>
-    </section>
-    <div id="keys" class="hud">W A S D move · Shift run · Space jump · drag to look · V first/third person · Tab mouse look</div>
+    <!-- Bottom left of the picture: the key hints over the camera and physics controls. -->
+    <div id="hud-bottom">
+      <div id="keys" class="hud">W A S D move · Shift run · Space jump · drag to look · V first/third person · Tab mouse look</div>
+      <section id="hud-controls" class="hud" aria-label="Camera and physics">
+        <div class="segmented" role="radiogroup" aria-label="Camera">
+          <button type="button" role="radio" data-view="first" title="See through the character's eyes (V)">First person</button>
+          <button type="button" role="radio" data-view="third" title="Follow the character from behind (V)">Third person</button>
+        </div>
+        <label class="check"><input id="physics" type="checkbox" checked /> Physics</label>
+        <label class="check"><input id="show-collision" type="checkbox" /> Show collision</label>
+        <label class="range">Size <input id="size" type="range" min="-1.5" max="1.5" step="0.01" value="0" /><output id="size-out">1.0×</output></label>
+      </section>
+    </div>
     <div id="blend" class="hud" title="The character's pose blend: standing, walking and running by speed, and the air pose while jumping or falling"></div>
     <div id="toast" class="hud" role="status" hidden></div>
     <div id="loading" class="hud" hidden></div>
+    <!-- The style: the sploot demo's side panel of visual settings (see ../demo/visual-panel.ts). -->
+    <aside id="panel" aria-label="Style">
+      <div id="panel-resize" role="separator" aria-orientation="vertical" aria-label="Resize the panel" tabindex="0" title="Drag to resize; double-click for the default width"></div>
+      <header>
+        <div class="title">
+          <h1 class="title-name"><span class="title-text">Style</span></h1>
+          <button id="collapse" type="button" title="Hide the panel" aria-label="Hide the panel" aria-expanded="true">
+            <svg viewBox="0 0 16 16" width="14" height="14"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
+          </button>
+        </div>
+        <div id="mode" class="segmented" role="radiogroup" aria-label="Render as">
+          <button type="button" role="radio" data-mode="splat" title="The plain Gaussian splats">Gaussian splat</button>
+          <button type="button" role="radio" data-mode="sploot" title="Brush strokes">Gaussian sploot</button>
+        </div>
+      </header>
+      <div id="controls"></div>
+    </aside>
     <script type="module" src="./src/main.ts"></script>
   </body>
 </html>

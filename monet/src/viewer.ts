@@ -6,8 +6,9 @@
  * Physics walks the controls' camera as before: it's the character's eyes.
  * In first person the picture is drawn from there. In third person it's
  * drawn from a camera on a boom behind and above the head, turned as the
- * controls turn (drag or move the mouse to swing it round), pulled in where
- * the collision is in the way; the character stands under the eyes.
+ * controls turn (drag or move the mouse to swing it round); whatever's
+ * between it and the character fades (see seeThrough) rather than the camera
+ * coming in past it. The character stands under the eyes.
  */
 import { SplootViewer, lookAt, normalize, type ViewerOptions, type Vec3 } from 'sploot';
 import { buildCollision, defaultCollision, type CollisionGrid, type CollisionSettings } from './collision';
@@ -34,6 +35,8 @@ export class MonetViewer extends SplootViewer {
   boom = 3;
   boomRise = 0.3;
   boomTilt = 0.12;
+  /** How much of their opacity what's between the camera and the character keeps (third person). */
+  seeThroughOpacity = 0.12;
 
   private viewMode: CameraView;
   private collisionGrid: CollisionGrid | null = null;
@@ -44,13 +47,16 @@ export class MonetViewer extends SplootViewer {
   private collisionSettingsValue: CollisionSettings = { ...defaultCollision };
   private collisionShown = false;
   private overlay: VoxelOverlay;
-  /** The boom's length now (eased: in at once where something's in the way, out slowly), world units. */
-  private boomNow: number | null = null;
   /** The view the last frame was drawn from. */
   private lastView: Float32Array | null = null;
+  /** The character's CPU time in the frames of the last second (its animation and bones): when, and ms. */
+  private characterTimes: { at: number; ms: number }[] = [];
 
   constructor(opts: MonetOptions = {}) {
-    super(opts);
+    // Sorted on the GPU, in the frame: the order is always the frame's own,
+    // so turning fast never puts strokes from behind the character over it
+    // (the worker's order comes a sort later).
+    super({ sort: 'gpu', ...opts });
     this.viewMode = opts.view ?? 'third';
     this.physics = new Physics(this.controls);
     // A walk the legs can keep up with (sploot's was nearer a jog), and a run.
@@ -72,7 +78,6 @@ export class MonetViewer extends SplootViewer {
     if (v === this.viewMode) return;
     this.viewMode = v;
     this.character.layer.visible = v === 'third';
-    this.boomNow = null;
     this.layerChanged();
   }
 
@@ -87,6 +92,7 @@ export class MonetViewer extends SplootViewer {
     const eye = c.eye();
     const { forward } = c.levelAxes();
     const run = this.physics.walkSpeed * h;
+    const t0 = performance.now();
     const moved = this.character.update(dt, {
       feet: [eye[0] - up[0] * h, eye[1] - up[1] * h, eye[2] - up[2] * h],
       up,
@@ -95,16 +101,28 @@ export class MonetViewer extends SplootViewer {
       runSpeed: run * this.physics.runFactor,
       inAir: this.physics.inAir,
     }, forward);
+    const t1 = performance.now();
+    const times = this.characterTimes;
+    times.push({ at: t1, ms: t1 - t0 });
+    while (times[0].at < t1 - 1000) times.shift();
     if (moved && this.viewMode === 'third') this.layerChanged();
-    // The boom easing out again needs frames of its own.
-    if (this.viewMode === 'third' && this.boomNow !== null && this.boomNow < this.boom * h * 0.999) this.invalidate();
+    // Whatever's between the camera and the character fades: in the cone
+    // from the camera to a circle round its middle, the whole figure wide,
+    // up to a little short of it (what it stands on and next to stays).
+    const H = h / this.character.eye, m = h - H / 2;
+    const mid: Vec3 = [eye[0] - up[0] * m, eye[1] - up[1] * m, eye[2] - up[2] * m];
+    this.seeThrough = this.viewMode === 'third' ? { to: mid, radius: H * 0.6, stop: H * 0.55, opacity: this.seeThroughOpacity } : null;
     void now;
   }
 
+  /** The character's CPU time per frame (its animation and bones), ms, averaged over the last second; null before a frame. */
+  get characterMs(): number | null {
+    const t = this.characterTimes;
+    return t.length ? t.reduce((a, s) => a + s.ms, 0) / t.length : null;
+  }
+
   protected viewMatrix(): Float32Array {
-    const view = this.viewMode === 'third' ? this.thirdPerson() : this.controls.view();
-    this.lastView = view;
-    return view;
+    return (this.lastView = this.viewMode === 'third' ? this.thirdPerson() : this.controls.view());
   }
 
   /** The third-person view: from the boom behind the eyes, looking the way the controls look. */
@@ -115,16 +133,7 @@ export class MonetViewer extends SplootViewer {
     const fwd: Vec3 = [-v[2], -v[6], -v[10]];
     const lift = this.boomRise * h;
     const pivot: Vec3 = [eye[0] + up[0] * lift, eye[1] + up[1] * lift, eye[2] + up[2] * lift];
-    // As long as nothing's in the way (less a little, so the near plane doesn't clip into it).
-    let want = this.boom * h;
-    const g = this.collisionGrid;
-    if (g) {
-      const hit = g.raycast(pivot, [-fwd[0], -fwd[1], -fwd[2]], want);
-      if (hit !== null) want = Math.max(hit - g.voxel * 1.5, h * 0.3);
-    }
-    const now = this.boomNow;
-    this.boomNow = now === null || want < now ? want : now + (want - now) * 0.08;
-    const b = this.boomNow;
+    const b = this.boom * h;
     const at: Vec3 = [pivot[0] - fwd[0] * b, pivot[1] - fwd[1] * b, pivot[2] - fwd[2] * b];
     // Tipped down a little, so the whole figure is in the picture, in its lower half.
     const t = Math.tan(this.boomTilt);
@@ -139,7 +148,6 @@ export class MonetViewer extends SplootViewer {
 
   protected splatsChanged() {
     this.character.reset();
-    this.boomNow = null;
     this.ensureCollision();
   }
 

@@ -12,7 +12,7 @@ It uses sploot's source directly: `sploot` is aliased to `../src/index.ts` (in `
 
 ## Playing
 
-W A S D to walk, Shift to run, Space to jump, drag (or Tab for the mouse, as in a game) to look around, ← → to turn. **V** or the buttons at the bottom switch between first and third person. **Size** scales you from about a fifth to four and a half times as big; **Show collision** draws what you walk on. The panel at the bottom right shows the pose blend (standing, walking, running, in the air) and the speed. Pick a scene and a brush style at the top. The link keeps them: `?scene=beach&style=impressionist&view=first`.
+W A S D to walk, Shift to run, Space to jump, drag (or Tab for the mouse, as in a game) to look around, ← → to turn. **V** or the buttons at the bottom switch between first and third person. **Size** scales you from about a fifth to four and a half times as big; **Show collision** draws what you walk on. The box at the bottom right of the picture shows the pose blend (standing, walking, running, in the air) and the speed. Pick a scene at the top; the panel at the right has all of sploot's demo's visual settings (preset, brush, animation, effects, volumetric, background, rendering, the frame rate). The link keeps the scene, a preset and the view: `?scene=beach&style=impressionist&view=first`.
 
 ## Code
 
@@ -38,7 +38,7 @@ await viewer.loadCharacter('/robot.glb'); // a rigged glTF character instead of 
 
 ### The third-person camera
 
-Physics walks the controls' camera, as in sploot's first person: it's the character's eyes, and the character stands under them, facing where it's going. In third person the picture is drawn from a boom behind and above the head instead (`viewer.boom`, 3 eye heights; `boomRise`, 0.3 over the eyes; `boomTilt`, 0.12 radians down, so the whole figure is in the lower half of the picture). It turns as the controls turn. Where the collision is in the way (a trunk behind you), the boom pulls in at once to just in front of it, and it eases back out when the way is clear.
+Physics walks the controls' camera, as in sploot's first person: it's the character's eyes, and the character stands under them, facing where it's going. In third person the picture is drawn from a boom behind and above the head instead (`viewer.boom`, 3 eye heights; `boomRise`, 0.3 over the eyes; `boomTilt`, 0.12 radians down, so the whole figure is in the lower half of the picture). It turns as the controls turn. monet sorts on the GPU (`sort: 'gpu'`), in the frame, so the order is always the frame's own and turning fast never puts strokes from behind the character over it. The boom never pulls in: whatever's between the camera and the character (a trunk behind you) fades instead, to `viewer.seeThroughOpacity` (0.12) of its opacity, in the cone from the camera to a circle round the figure's middle as wide as the figure, up to a little short of it, so what it stands on and next to stays (sploot's `seeThrough`).
 
 ### The character
 

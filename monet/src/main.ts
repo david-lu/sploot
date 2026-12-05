@@ -2,8 +2,9 @@
  * The monet game: walk (and run, and jump) a character through a painted
  * scene, from behind it or through its eyes.
  */
-import { brushPresets } from 'sploot';
 import { MonetViewer, type CameraView } from './viewer';
+import { buildVisualPanel, dockPanel, frameRate, startPreset } from '../../demo/visual-panel';
+import { USER, presetLook } from '../../demo/presets';
 
 interface Scene {
   id: string;
@@ -40,9 +41,11 @@ const scenes: Scene[] = [
 const params = new URLSearchParams(location.search);
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
+// The starting preset: ?style=, a built-in preset's name or one of yours (user:name).
+const start = startPreset(params.get('style'));
 const viewer = new MonetViewer({
   container: $('stage'),
-  brush: params.get('style') ?? 'impressionist',
+  brush: start.brush,
   view: params.get('view') === 'first' ? 'first' : 'third',
 });
 (window as unknown as { viewer: MonetViewer }).viewer = viewer;
@@ -50,6 +53,19 @@ viewer.setPhysics(true);
 // A rigged glTF character instead of the hiker: ?model=/path/to/model.glb
 const modelUrl = params.get('model');
 if (modelUrl) viewer.loadCharacter(modelUrl).catch((e) => console.error(`monet: couldn't load ${modelUrl}:`, e));
+
+// --- The style: the sploot demo's panel of visual settings (see
+// demo/visual-panel.ts), the same sections doing the same, docked at the right.
+const panel = buildVisualPanel({
+  viewer,
+  controls: $('controls'),
+  modeButtons: [...document.querySelectorAll<HTMLButtonElement>('#mode button')],
+  fps: frameRate(viewer, $('stage'), () => [{ name: 'character (animation, bones)', ms: viewer.characterMs }]),
+  preset: start.value,
+  params,
+});
+if (start.value.startsWith(USER)) panel.setLook(presetLook(start.value));
+dockPanel($('collapse'), $('panel-resize'));
 
 // --- Status: the collision building, or no floor to stand on.
 const toast = $('toast');
@@ -66,7 +82,7 @@ viewer.onCollision = (g) => {
   else showToast(`Collision ready in ${(g.stats.ms / 1000).toFixed(1)} s`, 2000);
 };
 
-// --- Scenes and styles.
+// --- Scenes.
 const loading = $('loading');
 const scenePick = $<HTMLSelectElement>('scene');
 for (const s of scenes) scenePick.append(new Option(s.title, s.id));
@@ -89,6 +105,10 @@ async function showScene(id: string) {
     viewer.controls.set({ ...s.camera, roll: 0 });
     viewer.controls.speed = viewer.suggestedSpeed();
     loading.hidden = true;
+    // The panel's rule shares for this scene, and the background it had last
+    // time (or its own sky), as in the demo.
+    panel.refresh();
+    panel.applySceneSky(s.id);
   } catch (e) {
     if (my !== loadId) return;
     loading.textContent = `Couldn't load ${s.title}: ${(e as Error).message}`;
@@ -100,11 +120,6 @@ scenePick.onchange = () => {
   history.replaceState(null, '', url);
   void showScene(scenePick.value);
 };
-
-const stylePick = $<HTMLSelectElement>('style');
-for (const name of Object.keys(brushPresets)) stylePick.append(new Option(name.replace(/([A-Z])/g, ' $1').toLowerCase(), name));
-stylePick.value = params.get('style') ?? 'impressionist';
-stylePick.onchange = () => viewer.setBrush(stylePick.value);
 
 // --- Camera and physics.
 const viewButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-view]')];
@@ -138,6 +153,17 @@ for (const el of document.querySelectorAll<HTMLElement>('#hud-controls button, #
   el.addEventListener('change', () => el.blur());
   el.addEventListener('click', () => { if (el.tagName === 'BUTTON') el.blur(); });
 }
+// In the panel too, after a click or drag: but not from a field you're typing
+// in (the controls and V leave keys from fields alone), a number clicked to
+// type in, or a menu or colour picker still open (a menu lets go once picked).
+// The keyboard's own focus stays where it is.
+const panelEl = $('panel');
+const typing = (el: Element) => el.matches('select, textarea, input[type=color], input[type=text]:not(.scrub), input[type=search], .scrub[data-editing]');
+panelEl.addEventListener('pointerup', () => setTimeout(() => {
+  const a = document.activeElement;
+  if (a instanceof HTMLElement && panelEl.contains(a) && !typing(a)) a.blur();
+}));
+panelEl.addEventListener('change', (e) => { if (e.target instanceof HTMLSelectElement) e.target.blur(); });
 
 // --- The pose blend, for watching the mechanics.
 const blendEl = $('blend');

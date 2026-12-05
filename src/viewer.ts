@@ -6,7 +6,7 @@ import { loadSplatUrl, parseSplatBuffer } from './loaders';
 import type { Vec3 } from './math';
 import { packSplats } from './pack';
 import { MAX_RULES, ruleShares } from './rules';
-import { StrokeRenderer } from './renderer';
+import { StrokeRenderer, type FrameParams } from './renderer';
 import type { Layer } from './layers';
 import { DepthSorter, type NearView } from './sorter';
 import { GPU_SORT_MAX, GpuSorter } from './gpusort';
@@ -296,6 +296,12 @@ export class SplootViewer {
   colorSampling = true;
   /** See `setFill`. Treat as read-only. */
   fill: FillOptions = { ...defaultFill };
+  /**
+   * Fade the splats between the camera and a point, so they don't hide it
+   * (see FrameParams.seeThrough; null: off). Set it each frame it changes
+   * (from `step`, say); it takes effect in the next frame drawn.
+   */
+  seeThrough: FrameParams['seeThrough'] = null;
   /** Called after each frame is drawn (to count the frame rate, say). */
   onDraw?: (now: number) => void;
   /**
@@ -1119,6 +1125,7 @@ export class SplootViewer {
       ao: this.ambientOcclusion.strength > 0
         ? { strength: this.ambientOcclusion.strength, radius: this.ambientOcclusion.radius * this.controls.distance } : null,
       volumetric: this.volumetricFrame(),
+      seeThrough: this.seeThrough,
     });
     this.afterDraw(now);
     this.onDraw?.(now);

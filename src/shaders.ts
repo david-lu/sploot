@@ -93,6 +93,21 @@ uniform float uVolScale;
 vec4 volTint(float z) { return texture(uVol, vec2(clamp(z * uVolScale, 0.0, 1.0) * (255.0 / 256.0) + 0.5 / 256.0, 0.25)); }
 float volOpacity(float z) { return texture(uVol, vec2(clamp(z * uVolScale, 0.0, 1.0) * (255.0 / 256.0) + 0.5 / 256.0, 0.75)).r; }
 float volBlur(float z) { return texture(uVol, vec2(clamp(z * uVolScale, 0.0, 1.0) * (255.0 / 256.0) + 0.5 / 256.0, 0.75)).g; }
+// See-through (see FrameParams.seeThrough): splats reaching into the cone
+// from the camera to a point (view space; w: the cone's radius there, 0:
+// off) fade to opacity uSeeEnd.y, up to uSeeEnd.x of the way there. "reach":
+// how far the splat reaches from its centre (its strokes are as long), so a
+// long one centred just outside (a trunk) fades too.
+uniform vec4 uSee;
+uniform vec2 uSeeEnd;
+float seeThrough(vec3 c, float reach) {
+  if (uSee.w <= 0.0) return 1.0;
+  float t = dot(c, uSee.xyz) / dot(uSee.xyz, uSee.xyz);
+  if (t <= 0.0 || t >= uSeeEnd.x) return 1.0;
+  float r = uSee.w * t, d = max(length(c - t * uSee.xyz) - reach, 0.0);
+  float inside = (1.0 - smoothstep(0.6 * r, r, d)) * (1.0 - smoothstep(0.8 * uSeeEnd.x, uSeeEnd.x, t));
+  return 1.0 - (1.0 - uSeeEnd.y) * inside;
+}
 // Fade strokes by how much the surfaces in front let through (occlusion on).
 uniform int uHide;
 // Last frame's occlusion per splat (see below), and the weight of this frame's.
@@ -353,6 +368,10 @@ void main() {
   mat3 Vrk = mat3(c0.x, c0.y, c1.x,
                   c0.y, c1.y, c2.x,
                   c1.x, c2.x, c2.y) * uCovScale;
+  // (Reaching about two of its longest spreads: the trace is near its square.)
+  float see = seeThrough(cam.xyz, 2.0 * sqrt(max(Vrk[0][0] + Vrk[1][1] + Vrk[2][2], 0.0)));
+  alpha *= see;
+  if (alpha < 1.0 / 255.0) { cull(); return; }
   float z = -cam.z;
   mat3 J = mat3(uFocal.x / z, 0.0, 0.0,
                 0.0, uFocal.y / z, 0.0,
@@ -445,7 +464,7 @@ void main() {
     // Reference mode: the plain Gaussian splat, 3 sigma quad, original colour.
     float s1 = min(3.0 * sqrt(l1), 1024.0);
     float s2 = min(3.0 * sqrt(l2), 1024.0);
-    emit(clip, s1 * major, s2 * minor, col, col.rgb, 3, vec2(2.0 * s1, 2.0 * s2), 0.0);
+    emit(clip, s1 * major, s2 * minor, vec4(col.rgb, col.a * see), col.rgb, 3, vec2(2.0 * s1, 2.0 * s2), 0.0);
     return;
   }
 
@@ -1411,6 +1430,21 @@ uniform float uVolScale;
 vec4 volTint(float z) { return texture(uVol, vec2(clamp(z * uVolScale, 0.0, 1.0) * (255.0 / 256.0) + 0.5 / 256.0, 0.25)); }
 float volOpacity(float z) { return texture(uVol, vec2(clamp(z * uVolScale, 0.0, 1.0) * (255.0 / 256.0) + 0.5 / 256.0, 0.75)).r; }
 float volBlur(float z) { return texture(uVol, vec2(clamp(z * uVolScale, 0.0, 1.0) * (255.0 / 256.0) + 0.5 / 256.0, 0.75)).g; }
+// See-through (see FrameParams.seeThrough): splats reaching into the cone
+// from the camera to a point (view space; w: the cone's radius there, 0:
+// off) fade to opacity uSeeEnd.y, up to uSeeEnd.x of the way there. "reach":
+// how far the splat reaches from its centre (its strokes are as long), so a
+// long one centred just outside (a trunk) fades too.
+uniform vec4 uSee;
+uniform vec2 uSeeEnd;
+float seeThrough(vec3 c, float reach) {
+  if (uSee.w <= 0.0) return 1.0;
+  float t = dot(c, uSee.xyz) / dot(uSee.xyz, uSee.xyz);
+  if (t <= 0.0 || t >= uSeeEnd.x) return 1.0;
+  float r = uSee.w * t, d = max(length(c - t * uSee.xyz) - reach, 0.0);
+  float inside = (1.0 - smoothstep(0.6 * r, r, d)) * (1.0 - smoothstep(0.8 * uSeeEnd.x, uSeeEnd.x, t));
+  return 1.0 - (1.0 - uSeeEnd.y) * inside;
+}
 
 out vec2 vUV;
 out float vAlpha;
@@ -1453,6 +1487,7 @@ void main() {
   mat3 Vrk = mat3(c0.x, c0.y, c1.x,
                   c0.y, c1.y, c2.x,
                   c1.x, c2.x, c2.y) * uCovScale;
+  alpha *= seeThrough(cam.xyz, 2.0 * sqrt(max(Vrk[0][0] + Vrk[1][1] + Vrk[2][2], 0.0)));
   mat3 J = mat3(uFocal.x / z, 0.0, 0.0,
                 0.0, uFocal.y / z, 0.0,
                 uFocal.x * cam.x / (z * z), uFocal.y * cam.y / (z * z), 0.0);
