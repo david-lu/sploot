@@ -78,7 +78,7 @@ setInterval(showSceneStatus, 250);
 
 /** Frame rate, top right: frames drawn over the last second (the picture only redraws when something changes). */
 const fps = (() => {
-  const box = el('div', { id: 'fps', hidden: true, title: 'Frames drawn per second, the average time between them and the longest gap in the last second. Paced: frames take longer than the screen\'s refresh, so they are drawn on an even fraction of it (every frame on screen equally long).\n\nBelow: the GPU\'s time for each render pass, ms per frame. One frame every half second is timed, with the GPU made to finish each pass before the next starts (so it holds that frame up a little), and the last two seconds\' are averaged; a pass that runs only on some frames, like the sort, counts toward the average of all of them. And the slowest timed frame\'s total.\n\nsort: the splats put in depth order. gaussians: the scene drawn small as plain Gaussians, for what\'s in brackets (colour sampling, occlusion…). stroke setup: each splat made into its stroke. paper: the background. strokes n/8: front to back, in eight batches (later ones should cost less: pixels already covered are skipped); mark opaque: noting those pixels between batches. gaps (…): gap filling\'s steps. grade: scaled up to the screen, colour graded and cross-faded with the last frame. to canvas: copied to the screen.' });
+  const box = el('div', { id: 'fps', hidden: true, title: 'Frames drawn per second, the average time between them and the longest gap in the last second. Paced: frames take longer than the screen\'s refresh, so they are drawn on an even fraction of it (every frame on screen equally long).\n\nBelow: the GPU\'s time for each render pass, ms per frame. One frame every half second is timed, with the GPU made to finish each pass before the next starts (so it holds that frame up a little), and the last two seconds\' are averaged; a pass that runs only on some frames, like the sort, counts toward the average of all of them. And the slowest timed frame\'s total.\n\ngaussians: the scene drawn small as plain Gaussians, for what\'s in brackets (colour sampling, occlusion…). stroke setup: each splat made into its stroke. paper: the background. strokes n/8: front to back, in eight batches (later ones should cost less: pixels already covered are skipped); mark opaque: noting those pixels between batches. gaps (…): gap filling\'s steps. grade: scaled up to the screen, colour graded and cross-faded with the last frame. to canvas: copied to the screen. sort (GPU): the splats put in depth order on the GPU, when the view has turned enough (scenes up to about 500k splats); order upload: bigger scenes are sorted on the CPU instead, and this is the new order sent to the GPU. Both only on some frames, averaged over all. Below, CPU sort: that sort\'s own time, in a worker on another core, so it holds up no frame, only how soon the order catches up with the view.' });
   stage.append(box);
   const times: number[] = [];
   let timer = 0;
@@ -103,8 +103,10 @@ const fps = (() => {
     const g = viewer.gpuTimes;
     if (!g) return '';
     const w = Math.max(...g.passes.map((p) => p.pass.length));
+    const cpu = viewer.cpuSortMs;
     return `\nGPU ${g.total.toFixed(2)} ms · worst ${g.worst.toFixed(1)} ms`
-      + g.passes.map((p) => `\n  ${p.pass.padEnd(w)}  ${p.ms.toFixed(2).padStart(6)}`).join('');
+      + g.passes.map((p) => `\n  ${p.pass.padEnd(w)}  ${p.ms.toFixed(2).padStart(6)}`).join('')
+      + (cpu === null ? '' : `\nCPU, in a worker (off the frame)\n  ${'sort'.padEnd(w)}  ${cpu.toFixed(2).padStart(6)}`);
   };
   viewer.onDraw = (now) => { if (!box.hidden) times.push(now); };
   return {
@@ -1001,6 +1003,7 @@ function build() {
   const fpsOn = savedCheck('sploot-fps', 'fps', false, (on) => fps.show(on));
   const pacing = savedCheck('sploot-pacing', 'pacing', true, (on) => (viewer.framePacing = on));
   const frontToBack = savedCheck('sploot-front-to-back', 'fronttoback', true, (on) => (viewer.frontToBack = on));
+  const gaussiansFrontToBack = savedCheck('sploot-gaussians-front-to-back', 'gaussiansfronttoback', true, (on) => (viewer.gaussiansFrontToBack = on));
   const slimVaryings = savedCheck('sploot-slim-varyings', 'slimvaryings', false, (on) => (viewer.slimVaryings = on));
   const textureDerivatives = savedCheck('sploot-texture-derivatives', 'texturederivatives', true, (on) => (viewer.textureDerivatives = on));
   section('Rendering', false, false).append(
@@ -1020,6 +1023,8 @@ function build() {
       pacing, 'Even frame pacing')),
     help(el('label', { className: 'check', title: 'Draw the strokes nearest first, and skip the pixels they already cover. On big scenes most pixels are painted over many times and only the front few strokes show, so this shades far fewer of them, for a few small passes more. The picture looks the same either way; off, every stroke is drawn in full, back to front. Compare the frame rate with it on and off.' },
       frontToBack, 'Front-to-back strokes')),
+    help(el('label', { className: 'check', title: 'The same for the small Gaussian render behind colour sampling, occlusion and crease shading: nearest splats first, skipping the pixels they already cover. The result is the same either way. Compare its GPU time (Show frame rate) with it on and off.' },
+      gaussiansFrontToBack, 'Front-to-back Gaussians')),
     help(el('label', { className: 'check', title: 'Hand each pixel of a stroke only which stroke it is, and have it look up the stroke\'s colour, size and the rest itself, instead of handing every pixel a dozen values. The picture looks the same either way. Compare the strokes\' GPU time with it on and off (Show frame rate).' },
       slimVaryings, 'Slim stroke varyings')),
     help(el('label', { className: 'check', title: 'Textured brushes work out how their texture is scaled and turned once per stroke, instead of at every pixel. The picture looks the same either way. Compare the strokes\' GPU time with it on and off (Show frame rate).' },

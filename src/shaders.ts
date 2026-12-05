@@ -1371,7 +1371,7 @@ void main() {
 
 /**
  * Occluder pass, before pass 1: the plain Gaussian render at low resolution,
- * back to front. Besides the colour, it accumulates where along each pixel's
+ * back to front (or front to back, "under": the same sums). Besides the colour, it accumulates where along each pixel's
  * ray the opacity sits: premultiplied (w·u, w·u², 0, w), where u = 1/depth
  * and w is each splat's visible share (opacity × what's left in front of
  * it). That gives the pixel's total opacity and the mean and spread of the
@@ -1388,6 +1388,11 @@ precision highp usampler2D;
 uniform usampler2D uSplats;
 uniform usampler2D uOrder;
 uniform int uDrawCount;
+// This draw's share of the order (see drawOccluders), and whether it's
+// taken from the back (front to back).
+uniform int uFirst;
+uniform int uLast;
+uniform bool uReverse;
 uniform mat4 uView;
 uniform mat4 uProj;
 uniform vec2 uFocal;
@@ -1416,8 +1421,9 @@ flat out int vBack;
 
 void main() {
   gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
-  int slot = gl_InstanceID * 128 + (gl_VertexID >> 2);
-  if (slot >= uDrawCount) return;
+  int nth = uFirst + gl_InstanceID * 128 + (gl_VertexID >> 2);
+  if (nth >= uLast) return;
+  int slot = uReverse ? uDrawCount - 1 - nth : nth;
   uvec2 entry = texelFetch(uOrder, ivec2(slot & 4095, slot >> 12), 0).rg;
   if (entry.g == 0xffffffffu) return;  // left out by the GPU sort
   uint i = entry.r;

@@ -17,6 +17,7 @@ import pencilUrl from './brushes/pencil.png?inline';
 import layout from './brushes/layout.json';
 
 const QUADS_PER_INSTANCE = 128;
+type OpaqueDepth = { rb: WebGLRenderbuffer; fbo: WebGLFramebuffer; w: number; h: number };
 /** Gap filling finds gaps at 1/this of the picture's size (they sit under the strokes, so it needn't be sharp). */
 const GAP_SCALE = 4;
 /**
@@ -25,14 +26,20 @@ const GAP_SCALE = 4;
  */
 const REACH_STEPS = 12;
 /**
- * Front-to-back strokes (see drawStrokes): how many batches they're drawn
- * in, with a pass after each but the last that marks the pixels already
- * opaque, so later batches skip them. On a 1.2M-splat scene 8 skip about 38%
- * of the stroke fragments (4: 28%, 16: 44%). Below STROKE_BATCH_MIN strokes,
- * one batch.
+ * Front-to-back strokes (see drawStrokes): where their batches end, as
+ * shares of the strokes in front of the camera, nearest first. After each
+ * but the last, a pass marks the pixels already opaque, so later batches
+ * skip them. Below STROKE_BATCH_MIN strokes, one batch.
  */
-const STROKE_BATCHES = 8;
+const STROKE_SPLITS = [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1];
 const STROKE_BATCH_MIN = 65536;
+/**
+ * Where the front-to-back Gaussian render's batches end, as shares of the
+ * splats in front of the camera (see drawOccluders). Each break stores and
+ * reloads its three float targets, so fewer than the strokes: on an M5 Pro
+ * 4 beat 2, 8 and uneven splits (beach 3.3 → 2.3 ms, forest 6.4 → 4.0).
+ */
+const GAUSSIAN_SPLITS = [0.25, 0.5, 0.75, 1];
 /** Alpha from which a pixel counts as opaque: what's behind it would change it by at most 1/255. */
 const OPAQUE_ALPHA = 254 / 255;
 
@@ -353,13 +360,27 @@ export class StrokeRenderer {
    */
   textureDerivatives = true;
   /**
+   * Draw the low-resolution Gaussian render (for colour sampling, occlusion
+   * and the rest) front to back, skipping pixels already opaque (default
+   * true; see drawOccluders). The same picture either way.
+   */
+  gaussiansFrontToBack = true;
+  /** Where its batches end, as shares of the splats, nearest first (between them, the pixels already opaque are marked). */
+  private gaussianSplits = GAUSSIAN_SPLITS;
+  /** The front-to-back strokes' batches (see STROKE_SPLITS). */
+  private strokeSplits = STROKE_SPLITS;
+  /**
    * The strokes are drawn into RGBA16F targets. Front to back ("under") in
    * RGBA8, the faint strokes behind nearly opaque paint round off in 1/255
    * steps: off by up to 8 levels, where back to front ("over") stays within 3.
    */
   private halfTargets: boolean;
-  /** Front-to-back strokes' depth buffer (marks opaque pixels), the framebuffer that marks it, and its program. */
-  private strokeDepth: { rb: WebGLRenderbuffer; fbo: WebGLFramebuffer; w: number; h: number } | null = null;
+  /**
+   * Front-to-back drawing's depth buffers (they mark the pixels already
+   * opaque), each with the framebuffer that marks it: for the strokes and
+   * for the low-resolution Gaussians. And the marking program.
+   */
+  private opaqueDepth: Partial<Record<'strokes' | 'gaussians', OpaqueDepth>> = {};
   private markProg: ReturnType<typeof link> | null = null;
   /** Sorted splat order, 4096 per row (read by the stroke vertex shader). */
   private order: WebGLTexture;
@@ -378,6 +399,13 @@ export class StrokeRenderer {
   private texture: WebGLTexture;
   private count = 0;
   private drawCount = 0;
+  /**
+   * How many splats at the end of the order were behind the camera when it
+   * was sorted (they sort as the nearest). Front-to-back batches count from
+   * past them: else the first batches, meant for the nearest splats, would
+   * be the ones behind, all culled, and mark nothing.
+   */
+  private behind = 0;
   /**
    * Count the strokes each frame draws, into `strokesDrawn` (off by
    * default). A small GPU pass, at most four times a second, read back a
@@ -399,7 +427,8 @@ export class StrokeRenderer {
     const gl = canvas.getContext('webgl2', { antialias: false, premultipliedAlpha: true, alpha: true });
     if (!gl) throw new Error('sploot: WebGL2 is not available');
     this.gl = gl;
-    this.timer = new GpuTimer(gl, ['sort', 'order upload', 'gaussians', 'ao', 'stroke setup', 'paper', 'strokes', 'mark opaque', 'gaps', 'grade', 'to canvas', 'voxels']);
+    // (The sort last: it runs only when the view has turned enough.)
+    this.timer = new GpuTimer(gl, ['gaussians', 'ao', 'stroke setup', 'paper', 'strokes', 'mark opaque', 'gaps', 'grade', 'to canvas', 'voxels', 'sort', 'order upload']);
     this.project = link(gl, projectVert, projectFrag);
     this.parallelCompile = gl.getExtension('KHR_parallel_shader_compile');
     this.strokeAll = link(gl, strokeVert, strokeFragWith(STROKE_FEATURES));
@@ -568,11 +597,11 @@ export class StrokeRenderer {
     this.setOrder(identity);
   }
 
-  setOrder(indices: Uint32Array) {
+  setOrder(indices: Uint32Array, behind = 0) {
     const gl = this.gl;
     const n = Math.min(indices.length, this.count);
     const rows = Math.max(1, Math.ceil(this.count / 4096));
-    this.timer.begin('order upload');
+    this.timer.begin('order upload (CPU sort → GPU)');
     gl.bindTexture(gl.TEXTURE_2D, this.order);
     if (rows !== this.orderRows) {
       this.orderRows = rows;
@@ -584,6 +613,7 @@ export class StrokeRenderer {
     if (rest) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, full, rest, 1, gl.RED_INTEGER, gl.UNSIGNED_INT, indices, full * 4096);
     this.timer.end();
     this.drawCount = n;
+    this.behind = Math.min(behind, n);
     this.sorted = null;
   }
 
@@ -599,10 +629,11 @@ export class StrokeRenderer {
   sortOnGPU(view: Float32Array, layers: { center: [number, number, number]; coreRadius: number } | null) {
     if (!this.count) return;
     this.gpuSorter ??= new GpuSorter(this.gl, (vs, fs) => link(this.gl, vs, fs));
-    this.timer.begin('sort');
+    this.timer.begin('sort (GPU)');
     this.sorted = this.gpuSorter.sort(this.texture, this.count, view, this.paperVao, layers);
     this.timer.end();
     this.drawCount = this.count;
+    this.behind = 0;  // (not known: the batches start at the very end)
   }
 
   /**
@@ -1069,8 +1100,9 @@ export class StrokeRenderer {
     gl.uniform1i(u.uReverse, ftb ? 1 : 0);
 
     const n = this.drawCount;
-    const batches = ftb && n >= STROKE_BATCH_MIN ? STROKE_BATCHES : 1;
-    const depth = batches > 1 ? this.ensureStrokeDepth(into) : null;
+    const ends = this.batchEnds(n, ftb && n >= STROKE_BATCH_MIN ? this.strokeSplits : [1]);
+    const batches = ends.length;
+    const depth = batches > 1 ? this.ensureOpaqueDepth('strokes', into) : null;
     if (depth) {
       gl.depthMask(true);
       gl.clearDepth(1);
@@ -1081,11 +1113,11 @@ export class StrokeRenderer {
     }
     gl.bindVertexArray(this.vao);
     for (let i = 0; i < batches; i++) {
-      const first = Math.floor((n * i) / batches);
-      const last = Math.floor((n * (i + 1)) / batches);
+      const first = i ? ends[i - 1] : 0;
+      const last = ends[i];
       if (depth && i > 0) {
         this.timer.begin('mark opaque');
-        this.markOpaque(depth, into);
+        this.markOpaque(depth, into.tex);
         gl.bindFramebuffer(gl.FRAMEBUFFER, into.fbo);
         gl.useProgram(program);
         gl.bindVertexArray(this.vao);
@@ -1116,12 +1148,22 @@ export class StrokeRenderer {
   }
 
   /**
-   * The front-to-back strokes' depth buffer at `into`'s size, attached to it
+   * Where front-to-back batches of `n` splats end, counted from the front
+   * (the end of the order): `splits` are shares of the splats in front of
+   * the camera, nearest first; the first batch also takes those behind it.
+   */
+  private batchEnds(n: number, splits: number[]) {
+    const behind = Math.min(this.behind, n), front = n - behind;
+    return splits.map((s, i) => (i === splits.length - 1 ? n : behind + Math.floor(front * s)));
+  }
+
+  /**
+   * A front-to-back depth buffer (`which`) at `into`'s size, attached to it
    * (and to the framebuffer markOpaque draws into).
    */
-  private ensureStrokeDepth(into: Target) {
+  private ensureOpaqueDepth(which: 'strokes' | 'gaussians', into: { fbo: WebGLFramebuffer; w: number; h: number }) {
     const gl = this.gl;
-    let d = this.strokeDepth;
+    let d = this.opaqueDepth[which];
     if (!d || d.w !== into.w || d.h !== into.h) {
       d ??= { rb: gl.createRenderbuffer()!, fbo: gl.createFramebuffer()!, w: 0, h: 0 };
       d.w = into.w;
@@ -1132,7 +1174,7 @@ export class StrokeRenderer {
       gl.bindFramebuffer(gl.FRAMEBUFFER, d.fbo);
       gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, d.rb);
       gl.drawBuffers([gl.NONE]);
-      this.strokeDepth = d;
+      this.opaqueDepth[which] = d;
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, into.fbo);
     gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, d.rb);
@@ -1140,11 +1182,11 @@ export class StrokeRenderer {
   }
 
   /**
-   * Marks the depth buffer where `into` is already opaque (at the strokes'
-   * depth, which the depth test then turns them away at). It reads `into`
-   * from texture unit 9, which the stroke shaders leave free.
+   * Marks the depth buffer where `tex` is already opaque (at the strokes'
+   * and Gaussians' depth, which the depth test then turns them away at). It
+   * reads `tex` from texture unit 9, which their shaders leave free.
    */
-  private markOpaque(d: NonNullable<StrokeRenderer['strokeDepth']>, into: Target) {
+  private markOpaque(d: OpaqueDepth, tex: WebGLTexture) {
     const gl = this.gl;
     const p = (this.markProg ??= link(gl, paperVert, markOpaqueFrag));
     gl.bindFramebuffer(gl.FRAMEBUFFER, d.fbo);
@@ -1153,7 +1195,7 @@ export class StrokeRenderer {
     gl.depthMask(true);
     gl.useProgram(p.program);
     gl.activeTexture(gl.TEXTURE9);
-    gl.bindTexture(gl.TEXTURE_2D, into.tex);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.uniform1i(p.u.uLayer, 9);
     gl.uniform1f(p.u.uOpaque, OPAQUE_ALPHA);
     gl.bindVertexArray(this.paperVao);
@@ -1431,12 +1473,21 @@ export class StrokeRenderer {
       gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1, gl.COLOR_ATTACHMENT2]);
       this.depth = d;
     }
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.depth.fbo);
+    const d = this.depth;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, d.fbo);
     gl.viewport(0, 0, w, h);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.enable(gl.BLEND);
-    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    // Front to back ("under"), as the strokes can be: the same sums in each
+    // target, and once a pixel's colour is opaque nothing behind it adds
+    // more than a level (a splat's colour alpha is never over its whole
+    // alpha, so the whole render is opaque there too), so the depth test
+    // turns the rest away. Most splats here are behind others: on the
+    // beach, about 380 fragments a pixel.
+    const ftb = this.gaussiansFrontToBack;
+    if (ftb) gl.blendFunc(gl.ONE_MINUS_DST_ALPHA, gl.ONE);
+    else gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
     const { u, program } = this.occlude;
     const b = f.brush;
@@ -1462,10 +1513,44 @@ export class StrokeRenderer {
     gl.uniform1f(u.uLength, tip0[1]);
     gl.uniform1f(u.uMaxWidth, Math.max(b.maxWidth, b.minWidth) * px);
     gl.uniform1f(u.uMaxLength, b.maxLength * px);
+    gl.uniform1i(u.uReverse, ftb ? 1 : 0);
+    const n = this.drawCount;
+    const ends = this.batchEnds(n, ftb && n >= STROKE_BATCH_MIN ? this.gaussianSplits : [1]);
+    const batches = ends.length;
+    const marks = batches > 1 ? this.ensureOpaqueDepth('gaussians', d) : null;
+    if (marks) {
+      gl.depthMask(true);
+      gl.clearDepth(1);
+      gl.clear(gl.DEPTH_BUFFER_BIT);
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthFunc(gl.LESS);
+      gl.depthMask(false);
+    }
     gl.bindVertexArray(this.vao);
-    gl.drawElementsInstanced(gl.TRIANGLES, QUADS_PER_INSTANCE * 6, gl.UNSIGNED_SHORT, 0,
-      Math.ceil(this.drawCount / QUADS_PER_INSTANCE));
+    for (let i = 0; i < batches; i++) {
+      const first = i ? ends[i - 1] : 0;
+      const last = ends[i];
+      if (marks && i > 0) {
+        this.markOpaque(marks, d.color);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, d.fbo);
+        gl.useProgram(program);
+        gl.bindVertexArray(this.vao);
+        gl.enable(gl.BLEND);
+        gl.depthFunc(gl.LESS);
+        gl.depthMask(false);
+      }
+      gl.uniform1i(u.uFirst, first);
+      gl.uniform1i(u.uLast, last);
+      gl.drawElementsInstanced(gl.TRIANGLES, QUADS_PER_INSTANCE * 6, gl.UNSIGNED_SHORT, 0,
+        Math.ceil((last - first) / QUADS_PER_INSTANCE));
+    }
     gl.bindVertexArray(null);
+    if (marks) {
+      gl.disable(gl.DEPTH_TEST);
+      gl.depthMask(true);
+      gl.activeTexture(gl.TEXTURE9);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+    }
     gl.disable(gl.BLEND);
     gl.activeTexture(gl.TEXTURE0);
   }
@@ -1624,9 +1709,9 @@ export class StrokeRenderer {
 
     this.gpuSorter?.dispose();
     this.timer.dispose();
-    if (this.strokeDepth) {
-      gl.deleteRenderbuffer(this.strokeDepth.rb);
-      gl.deleteFramebuffer(this.strokeDepth.fbo);
+    for (const d of Object.values(this.opaqueDepth)) {
+      gl.deleteRenderbuffer(d.rb);
+      gl.deleteFramebuffer(d.fbo);
     }
     if (this.markProg) gl.deleteProgram(this.markProg.program);
     gl.deleteVertexArray(this.vao);

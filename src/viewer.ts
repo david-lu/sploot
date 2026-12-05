@@ -143,6 +143,13 @@ export interface ViewerOptions {
    */
   textureDerivatives?: boolean;
   /**
+   * Draw the low-resolution Gaussian render (behind colour sampling,
+   * occlusion, crease shading and backfill) front to back, skipping pixels
+   * already covered (default true). The same result either way; much less
+   * to draw where splats pile up behind each other.
+   */
+  gaussiansFrontToBack?: boolean;
+  /**
    * Where the splats are sorted back to front (see `SortMode`; default
    * 'auto').
    */
@@ -296,6 +303,7 @@ export class SplootViewer {
   private lastDraw = -Infinity;
   /** A new draw order from the sorter, uploaded at the start of the next frame. */
   private pendingOrder: Uint32Array | null = null;
+  private pendingBehind = 0;
   private lastMove = -Infinity;
   /** Keep drawing until then, so the strokes' smoothed occlusion settles. */
   private settleUntil = -Infinity;
@@ -338,6 +346,7 @@ export class SplootViewer {
     if (opts.frontToBack === false) this.renderer.frontToBack = false;
     if (opts.slimVaryings) this.renderer.slimVaryings = true;
     if (opts.textureDerivatives === false) this.renderer.textureDerivatives = false;
+    if (opts.gaussiansFrontToBack === false) this.renderer.gaussiansFrontToBack = false;
     this.renderer.onChange = () => this.invalidate();
     if (opts.brush) this.setBrush(opts.brush);  // (a preset's effects need the renderer)
     if (opts.effects) this.setEffects(opts.effects);
@@ -346,13 +355,14 @@ export class SplootViewer {
     if (opts.animation) this.setAnimation(opts.animation);
     if (opts.sky) this.setSky(opts.sky).catch((e) => console.error(e));
     this.sorter = new DepthSorter();
-    this.sorter.onSorted = (indices) => {
+    this.sorter.onSorted = (indices, behind) => {
       if (this.disposed) return;
       this.sorting = false;
       if (this.sortsOnGPU) return;  // switched since
       // Uploaded when the next frame starts: uploading now, while the GPU is
       // still drawing with the old order, can block the page until it's done.
       this.pendingOrder = indices;
+      this.pendingBehind = behind;
       this.dirty = true;
       // A new order swaps overlapping strokes; with the camera still, fade it in.
       if (this.cameraStill()) this.startFade();
@@ -876,6 +886,16 @@ export class SplootViewer {
     this.dirty = true;
   }
 
+  /** See `ViewerOptions.gaussiansFrontToBack`; can be changed at any time. */
+  get gaussiansFrontToBack() {
+    return this.renderer.gaussiansFrontToBack;
+  }
+  set gaussiansFrontToBack(on: boolean) {
+    if (this.renderer.gaussiansFrontToBack === on) return;
+    this.renderer.gaussiansFrontToBack = on;
+    this.dirty = true;
+  }
+
   /** See `ViewerOptions.textureDerivatives`; can be changed at any time (the stroke shaders recompile). */
   get textureDerivatives() {
     return this.renderer.textureDerivatives;
@@ -1036,7 +1056,7 @@ export class SplootViewer {
       }
     }
     if (this.pendingOrder) {
-      this.renderer.setOrder(this.pendingOrder);
+      this.renderer.setOrder(this.pendingOrder, this.pendingBehind);
       this.pendingOrder = null;
     }
     const proj = this.controls.projection(width / height);
@@ -1092,6 +1112,15 @@ export class SplootViewer {
     const n = this.data?.count ?? 0;
     if (this.sortMode === 'cpu' || !this.renderer.canSortOnGPU(n)) return false;
     return this.sortMode === 'gpu' || GpuSorter.padded(n) <= GPU_SORT_MAX;
+  }
+
+  /**
+   * The last CPU sort's time, ms: in a worker, on another core, so it holds
+   * up no frame, only how soon a new order comes. Null while sorting on the
+   * GPU (its time is in `gpuTimes`) or before the first.
+   */
+  get cpuSortMs() {
+    return this.sortsOnGPU ? null : this.sorter.lastMs;
   }
 
   private cameraStill() {

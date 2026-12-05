@@ -38,6 +38,7 @@ function workerMain() {
       return;
     }
     if (msg.type !== 'sort') return;
+    const t0 = performance.now();
     const v: Float32Array = msg.view;
     // View-space -z (distance in front of the camera).
     const ax = -v[2], ay = -v[6], az = -v[10], aw = -v[14];
@@ -47,10 +48,11 @@ function workerMain() {
     const coreNear = back ? ax * center[0] + ay * center[1] + az * center[2] + aw - coreRadius : -Infinity;
     // Splats behind the camera stay in the list (the shader culls them for
     // free), so turning quickly never waits on a sort for them to appear.
-    let n = 0, min = Infinity, max = -Infinity;
+    let n = 0, min = Infinity, max = -Infinity, behind = 0;
     for (let i = 0; i < count; i++) {
       const d = ax * positions[i * 3] + ay * positions[i * 3 + 1] + az * positions[i * 3 + 2] + aw;
       if (back && back[i] && d < coreNear) continue;
+      if (d <= 0) behind++;
       // The range is taken from the stored (float32) depths: from the
       // unrounded ones, the farthest splat could round past the max, its key
       // wrap around, and it would be drawn last, on top of everything.
@@ -81,7 +83,8 @@ function workerMain() {
     }
     const indices = new Uint32Array(n);
     for (let k = 0; k < n; k++) indices[hi[keys2[k] >>> 16]++] = idx2[k];
-    ctx.postMessage({ type: 'sorted', indices, id: msg.id }, [indices.buffer]);
+    // (How many at the end are behind the camera: front-to-back drawing starts past them.)
+    ctx.postMessage({ type: 'sorted', indices, behind, ms: performance.now() - t0, id: msg.id }, [indices.buffer]);
   };
 }
 
@@ -92,7 +95,10 @@ export class DepthSorter {
   private pending: Float32Array | null = null;
   /** Bumped with each `setPositions`, so a sort of the splats before is dropped. */
   private generation = 0;
-  onSorted: (indices: Uint32Array) => void = () => {};
+  /** A finished sort: the order, back to front, and how many at its end were behind the camera (as it was then). */
+  onSorted: (indices: Uint32Array, behind: number) => void = () => {};
+  /** The last sort's time in the worker, ms (on its own core: it doesn't hold up frames). */
+  lastMs: number | null = null;
 
   constructor() {
     const src = `(${workerMain.toString()})()`;
@@ -101,8 +107,9 @@ export class DepthSorter {
     this.worker.onmessage = (e) => {
       if (e.data.type !== 'sorted') return;
       this.busy = false;
+      this.lastMs = e.data.ms ?? null;
       // A sort that was running when new splats came: its order is for those before.
-      if (e.data.id === this.generation) this.onSorted(e.data.indices);
+      if (e.data.id === this.generation) this.onSorted(e.data.indices, e.data.behind ?? 0);
       if (this.pending) {
         const v = this.pending;
         this.pending = null;
