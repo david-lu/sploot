@@ -610,6 +610,8 @@ let setLook!: (l: Look) => void;
 interface ShareRender { fill: FillOptions; ao: AmbientOcclusion; occlusion: boolean; colorSampling: boolean; background: { color: string; grain: number } }
 let getShareRender!: () => ShareRender;
 let setShareRender!: (r: ShareRender) => void;
+/** Refreshes the gap filling controls from `viewer.fill`, if it changed. */
+let syncFill!: () => void;
 let setPresetMenu!: (value: string) => void;
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -884,7 +886,20 @@ function build() {
     help(fillSlider('backgroundBlend', 'Background px', 0, 400, 1, 'Background interpolation: the paper still empty past the gaps fades from the colour of the paint beside it into the background (the paper colour or the sky) over this many px out from the paint, so the painting\'s edges melt into what\'s behind. 0 is off')),
     help(enclosedRow),
     help(backfillRow));
-  fillState();
+  // The panel shows the viewer's fill however it was set (here, a share
+  // link, or code calling setFill): checked each frame, refreshed on a change.
+  let shownFill = '';
+  syncFill = () => {
+    const key = JSON.stringify(viewer.fill);
+    if (key === shownFill) return;
+    shownFill = key;
+    for (const [k, scrub] of fillInputs) if (k !== 'gaps') scrub.set(viewer.fill[k]);
+    backfillBox.checked = viewer.fill.backfill;
+    enclosedBox.checked = viewer.fill.enclosedOnly;
+    fillState();
+  };
+  const followFill = () => { requestAnimationFrame(followFill); syncFill(); };
+  followFill();
   buildBackgroundUI(paper, el('div', { className: 'row wide' }, el('label', { textContent: 'Colour' }), bg));
   paper.append(
     help(el('div', { className: 'row wide', title: 'Paper texture and a vignette, over the colour or the sky' }, el('label', { textContent: 'Grain' }), grain.el)),
@@ -1141,10 +1156,7 @@ function build() {
   // Set them and the panel (the checkboxes without keeping them as yours).
   setShareRender = (r) => {
     viewer.setFill(r.fill);
-    for (const [k, scrub] of fillInputs) if (k !== 'gaps') scrub.set(viewer.fill[k]);
-    backfillBox.checked = viewer.fill.backfill;
-    enclosedBox.checked = viewer.fill.enclosedOnly;
-    fillState();
+    syncFill();
     aoOn.checked = r.ao.strength > 0;
     if (r.ao.strength > 0) aoAmount = r.ao.strength;
     aoStrength.set(aoAmount);
