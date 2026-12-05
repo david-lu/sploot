@@ -78,9 +78,12 @@ setInterval(showSceneStatus, 250);
 
 /** Frame rate, top right: frames drawn over the last second (the picture only redraws when something changes). */
 const fps = (() => {
-  const box = el('div', { id: 'fps', hidden: true, title: 'Frames drawn per second, the average time between them and the longest gap in the last second. Paced: frames take longer than the screen\'s refresh, so they are drawn on an even fraction of it (every frame on screen equally long).\n\nBelow: the GPU\'s time for each render pass, ms per frame. One frame every half second is timed, with the GPU made to finish each pass before the next starts (so it holds that frame up a little), and the last two seconds\' are averaged; a pass that runs only on some frames, like the sort, counts toward the average of all of them. And the slowest timed frame\'s total.\n\ngaussians: the scene drawn small as plain Gaussians, for what\'s in brackets (colour sampling, occlusion…). stroke setup: each splat made into its stroke. paper: the background. strokes n/8: front to back, in eight batches (later ones should cost less: pixels already covered are skipped); mark opaque: noting those pixels between batches. gaps (…): gap filling\'s steps. grade: scaled up to the screen, colour graded and cross-faded with the last frame. to canvas: copied to the screen. sort (GPU): the splats put in depth order on the GPU, when the view has turned enough (scenes up to about 500k splats); order upload: bigger scenes are sorted on the CPU instead, and this is the new order sent to the GPU. Both only on some frames, averaged over all. Below, CPU sort: that sort\'s own time, in a worker on another core, so it holds up no frame, only how soon the order catches up with the view.' });
+  const box = el('div', { id: 'fps', hidden: true, title: 'Frames drawn per second, the average time between them and the longest gap in the last second (leaving out the gaps after the frames timed for the GPU figures below, which the timing itself holds up by tens of ms). Paced: frames take longer than the screen\'s refresh, so they are drawn on an even fraction of it (every frame on screen equally long).\n\nBelow: the GPU\'s time for each render pass, ms per frame. One frame every half second is timed, with the GPU made to finish each pass before the next starts (so it holds that frame up a little), and the last two seconds\' are averaged; a pass that runs only on some frames, like the sort, counts toward the average of all of them. And the slowest timed frame\'s total.\n\ngaussians: the scene drawn small as plain Gaussians, for what\'s in brackets (colour sampling, occlusion…). stroke setup: each splat made into its stroke. paper: the background. strokes n/8: front to back, in eight batches (later ones should cost less: pixels already covered are skipped); mark opaque: noting those pixels between batches. gaps (…): gap filling\'s steps. grade: scaled up to the screen, colour graded and cross-faded with the last frame. to canvas: copied to the screen. sort (GPU): the splats put in depth order on the GPU, when the view has turned enough (scenes up to about 500k splats); order upload: bigger scenes are sorted on the CPU instead, and this is the new order sent to the GPU. Both only on some frames, averaged over all. Below, CPU sort: that sort\'s own time, in a worker on another core, so it holds up no frame, only how soon the order catches up with the view.' });
   stage.append(box);
   const times: number[] = [];
+  // Which frames the GPU timer timed: they wait on the GPU before every pass
+  // (tens of ms), so the gap after one isn't the renderer's own hitch.
+  const timed: boolean[] = [];
   let timer = 0;
   // A fixed layout, so nothing jumps while it's read: every line padded to
   // one width, numbers in fixed columns, and every pass seen since it was
@@ -95,15 +98,16 @@ const fps = (() => {
   };
   const update = () => {
     const now = performance.now();
-    while (times.length && times[0] < now - 1000) times.shift();
+    while (times.length && times[0] < now - 1000) { times.shift(); timed.shift(); }
     const lines: string[] = [];
     if (times.length < 2 || now - times[times.length - 1] > 300) {
       lines.push(line('idle'), line(''));
     } else {
       const rate = ((times.length - 1) * 1000) / (times[times.length - 1] - times[0]);
-      // The longest gap between frames: a hitch the average hides.
+      // The longest gap between frames: a hitch the average hides (not
+      // counting the frames the GPU timer held up).
       let worst = 0;
-      for (let i = 1; i < times.length; i++) worst = Math.max(worst, times[i] - times[i - 1]);
+      for (let i = 1; i < times.length; i++) if (!timed[i - 1]) worst = Math.max(worst, times[i] - times[i - 1]);
       const pace = viewer.framePace;
       lines.push(line(`${String(Math.round(rate)).padStart(3)} fps ${(1000 / rate).toFixed(1).padStart(6)} ms   worst ${String(Math.round(worst)).padStart(4)} ms`));
       lines.push(line(pace.every > 1 ? `paced to ${Math.round(pace.refreshRate / pace.every)} fps` : 'not paced'));
@@ -135,12 +139,13 @@ const fps = (() => {
       row(viewer.sortsOnGPU ? 'sort (sorted on the GPU)' : 'sort', viewer.sortsOnGPU ? null : cpu),
     ];
   };
-  viewer.onDraw = (now) => { if (!box.hidden) times.push(now); };
+  viewer.onDraw = (now) => { if (!box.hidden) { times.push(now); timed.push(viewer.gpuTimedLastFrame); } };
   return {
     show(on: boolean) {
       box.hidden = !on;
       viewer.gpuTiming = on;
       times.length = 0;
+      timed.length = 0;
       rows.length = 0;
       clearInterval(timer);
       if (on) timer = window.setInterval(update, 250);

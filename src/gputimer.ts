@@ -51,6 +51,11 @@ export class GpuTimer {
   /** A 1×1 target to clear and read back, which makes the GPU finish what's queued. */
   private drainTarget: { fbo: WebGLFramebuffer; tex: WebGLTexture } | null = null;
   private pixel = new Uint8Array(4);
+  /**
+   * Whether the last frame was timed: it waited on the GPU before each pass,
+   * so it took longer than it would have (tens of ms on a big scene).
+   */
+  lastFrameTimed = false;
   /** The latest averages (see GpuTimes); null until a frame is measured. */
   times: GpuTimes | null = null;
 
@@ -96,6 +101,7 @@ export class GpuTimer {
   endFrame(now = performance.now()) {
     this.end();
     this.timing = null;
+    this.lastFrameTimed = this.frame.length > 0;
     if (!this.frame.length) return;
     this.pending.push({ at: now, passes: this.frame });
     this.frame = [];

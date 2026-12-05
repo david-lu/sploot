@@ -926,6 +926,15 @@ export class SplootViewer {
     this.dirty = true;
   }
 
+  /**
+   * Whether the last frame drawn was one `gpuTiming` timed: those wait on
+   * the GPU before every pass, so they take far longer than the rest; leave
+   * them out of frame-time figures.
+   */
+  get gpuTimedLastFrame() {
+    return this.renderer.timer.lastFrameTimed;
+  }
+
   /** Whether this browser can time GPU passes (see `gpuTiming`). */
   get gpuTimingSupported() {
     return this.renderer.timer.supported;
