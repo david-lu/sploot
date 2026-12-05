@@ -78,7 +78,7 @@ setInterval(showSceneStatus, 250);
 
 /** Frame rate, top right: frames drawn over the last second (the picture only redraws when something changes). */
 const fps = (() => {
-  const box = el('div', { id: 'fps', hidden: true, title: 'Frames drawn per second, the average time between them and the longest gap in the last second. Paced: frames take longer than the screen\'s refresh, so they are drawn on an even fraction of it (every frame on screen equally long).' });
+  const box = el('div', { id: 'fps', hidden: true, title: 'Frames drawn per second, the average time between them and the longest gap in the last second. Paced: frames take longer than the screen\'s refresh, so they are drawn on an even fraction of it (every frame on screen equally long).\n\nBelow: the GPU\'s time for each render pass, ms per frame averaged over the last second of frames drawn (a pass that runs only on some frames, like the sort, counts toward the average of all of them), and the slowest frame\'s total.' });
   stage.append(box);
   const times: number[] = [];
   let timer = 0;
@@ -86,7 +86,7 @@ const fps = (() => {
     const now = performance.now();
     while (times.length && times[0] < now - 1000) times.shift();
     if (times.length < 2 || now - times[times.length - 1] > 300) {
-      box.textContent = 'idle';
+      box.textContent = `idle${gpuLines()}`;
       return;
     }
     const rate = ((times.length - 1) * 1000) / (times[times.length - 1] - times[0]);
@@ -95,12 +95,22 @@ const fps = (() => {
     for (let i = 1; i < times.length; i++) worst = Math.max(worst, times[i] - times[i - 1]);
     const pace = viewer.framePace;
     const paced = pace.every > 1 ? ` · paced to ${Math.round(pace.refreshRate / pace.every)}` : '';
-    box.textContent = `${Math.round(rate)} fps · ${(1000 / rate).toFixed(1)} ms · worst ${Math.round(worst)} ms${paced}`;
+    box.textContent = `${Math.round(rate)} fps · ${(1000 / rate).toFixed(1)} ms · worst ${Math.round(worst)} ms${paced}${gpuLines()}`;
+  };
+  // GPU time per pass (from the last frames drawn, so they stay up while idle).
+  const gpuLines = () => {
+    if (!viewer.gpuTimingSupported) return '\nGPU timing: not in this browser';
+    const g = viewer.gpuTimes;
+    if (!g) return '';
+    const w = Math.max(...g.passes.map((p) => p.pass.length));
+    return `\nGPU ${g.total.toFixed(2)} ms · worst ${g.worst.toFixed(1)} ms`
+      + g.passes.map((p) => `\n  ${p.pass.padEnd(w)}  ${p.ms.toFixed(2).padStart(6)}`).join('');
   };
   viewer.onDraw = (now) => { if (!box.hidden) times.push(now); };
   return {
     show(on: boolean) {
       box.hidden = !on;
+      viewer.gpuTiming = on;
       times.length = 0;
       clearInterval(timer);
       if (on) timer = window.setInterval(update, 250);
@@ -624,7 +634,7 @@ function buildAbout() {
   const about = el('div', { className: 'about' },
     p('A ', el('b', { textContent: 'sploot' }), ' is a Gaussian splat drawn as a brush stroke. A splat scene is a 3D capture made of millions of splats, soft coloured blobs; sploot paints each one as a stroke, which takes the splat\'s place, size, angle and colour, and the brush\'s shape and texture. They\'re laid down back to front like a painting, live as you move.'),
     p('Pick a scene at the top left, or drag a .ply, .splat, .spz or SOG file onto the page (or paste a link to one, or to a scene on SuperSplat, Polycam, Hugging Face or GitHub). A preset sets the look; the Brush and Effects sections change it, and Gaussian splat shows the capture as it is.'),
-    p('Drag to look around, W A S D to move, scroll to move forward. The Camera menu at the bottom left switches between walking and flying, and opens for the rest.'),
+    p('Drag to look around (or press Tab or double-click, and the mouse looks around without dragging), W A S D to move, Space to jump, scroll to move forward. The Camera menu at the bottom left switches between walking and flying, and opens for the rest.'),
     el('div', { className: 'about-links' }, github, link('https://david-lu.com', 'david-lu.com')));
   const button = document.getElementById('about') as HTMLButtonElement;
   button.onclick = () => togglePopup(button, el('div', { className: 'help-pop', role: 'dialog', ariaLabel: 'sploot' }, about), { width: 300 });
@@ -1005,7 +1015,7 @@ function build() {
     ...aoRows,
     help(el('label', { className: 'check', title: 'When frames take longer than the screen\'s refresh, draw them on an even fraction of it (60, 40 or 30 fps on a 120 Hz screen) so each stays on screen equally long. Motion is even, at a somewhat lower frame rate; off, it draws each frame as soon as it can, faster on average but uneven (70 fps on a 120 Hz screen shows frames for one refresh or two at random).' },
       pacing, 'Even frame pacing')),
-    el('label', { className: 'check', title: 'Frames drawn per second, top right. The picture is only redrawn when something changes, so it reads "idle" while nothing moves.' },
+    el('label', { className: 'check', title: 'Frames drawn per second, top right, and the GPU\'s time for each render pass (where the browser can measure it). The picture is only redrawn when something changes, so it reads "idle" while nothing moves.' },
       fpsOn, 'Show frame rate'),
     fillGroup,
   );

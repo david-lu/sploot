@@ -1,4 +1,4 @@
-import { withHelpButton } from './popup';
+import { helpButton, withHelpButton } from './popup';
 import type { DragMode, SplootViewer, Vec3 } from '../src';
 import { plainParse, scrubNumber, type ScrubNumber } from './scrub-number';
 
@@ -54,8 +54,8 @@ export function buildCameraUI(viewer: SplootViewer, panel: HTMLElement, el: El, 
     c.mode = m;
     modes.forEach((b, i) => b.setAttribute('aria-checked', String(MODES[i] === m)));
     modeTip.textContent = {
-      walk: 'Drag to look around · W A S D or arrows to move, staying level, ← → to turn · Q down, E up · shift for faster · scroll to move forward · right-drag to pan. On a touch screen: drag to look around, spread or pinch two fingers to move forward or back, drag two fingers to slide.',
-      fly: 'Like walk, but you move the way you look: looking up and moving forward takes you up.',
+      walk: 'Drag to look · W A S D to move · Space to jump · Tab for first person',
+      fly: 'As Walk, but you move the way you look, up and down too',
     }[m];
   };
   setMode(c.mode);
@@ -98,36 +98,41 @@ export function buildCameraUI(viewer: SplootViewer, panel: HTMLElement, el: El, 
   const PHYSICS_KEY = 'sploot-physics';
   const physicsOn = el('input', { type: 'checkbox' });
   const showOn = el('input', { type: 'checkbox' });
-  const physicsNote = el('p', { className: 'tip' });
-  const fmtUnits = (x: number) => String(+x.toPrecision(2));
-  const notePhysics = () => {
-    const g = viewer.collision, wanted = physicsOn.checked || showOn.checked;
-    if (!wanted) physicsNote.textContent = '';
-    else if (!g) physicsNote.textContent = viewer.splatCount ? 'Building the collision…' : '';
-    else {
-      const h = viewer.physics.eyeHeight;
-      const built = `Collision built in ${(g.stats.ms / 1000).toFixed(1)} s from ${g.stats.splats.toLocaleString()} splats, in voxels ${fmtUnits(g.voxel)} across.`;
-      physicsNote.textContent = !physicsOn.checked ? built
-        : h ? `${built} Eye height ${fmtUnits(h)}.`
-        : `${built} No floor under the camera: move over one, then turn physics off and on.`;
-    }
+  // What the collision is doing, in a toast over the menu.
+  const toast = el('div', { className: 'cam-toast', role: 'status', hidden: true });
+  panel.append(toast);
+  let toastTimer = 0;
+  const showToast = (text: string, ms = 0) => {
+    toast.textContent = text;
+    toast.hidden = false;
+    clearTimeout(toastTimer);
+    if (ms) toastTimer = window.setTimeout(() => (toast.hidden = true), ms);
   };
-  viewer.onCollision = notePhysics;
+  const NO_FLOOR = 'No floor under the camera: move over one, then turn Physics off and on';
+  const notePhysics = (event?: 'built' | 'toggled') => {
+    const g = viewer.collision;
+    if (!physicsOn.checked && !showOn.checked) return void (toast.hidden = true);
+    if (!g) return void (viewer.splatCount && showToast('Building the collision…'));
+    if (physicsOn.checked && !viewer.physics.eyeHeight) showToast(NO_FLOOR, 6000);
+    else if (event === 'built') showToast(`Collision ready in ${(g.stats.ms / 1000).toFixed(1)} s`, 2500);
+    else if (!toast.hidden && toast.textContent !== NO_FLOOR) toast.hidden = true;
+  };
+  viewer.onCollision = (g) => notePhysics(g ? 'built' : undefined);
   physicsOn.onchange = () => {
     viewer.setPhysics(physicsOn.checked);
     try {
       if (physicsOn.checked) localStorage.setItem(PHYSICS_KEY, '1'); else localStorage.removeItem(PHYSICS_KEY);
     } catch { /* private mode */ }
-    notePhysics();
+    notePhysics('toggled');
   };
   showOn.onchange = () => {
     viewer.showCollision = showOn.checked;
-    notePhysics();
+    notePhysics('toggled');
   };
   physicsOn.checked = (() => { try { return localStorage.getItem(PHYSICS_KEY) === '1'; } catch { return false; } })();
   if (physicsOn.checked) viewer.setPhysics(true);
   const physicsRow = withHelpButton(el('label', { className: 'check' }, physicsOn, 'Physics'),
-    'Walk on the scene: walls and trees stop you (you slide along them), and you float over the floor at the height the camera was when physics came on, rising up steps and stairs and falling off edges. Flying, walls still stop you, with no falling.\n\nThe collision is built from the splats the first time it\'s needed, in the background: about a second per million splats. Where the scene has no floor (past its edge, a hole in the capture) you stay level.\n\nKept in this browser.');
+    'Walk on the scene: walls and trees stop you (you slide along them), and you float over the floor at the height the camera was when physics came on, rising up steps and stairs and falling off edges. You walk at a pace for that height (Shift runs, Space jumps), speeding up and slowing down over a tenth of a second; Move speed is for moving without physics. Flying, walls still stop you, with no falling.\n\nThe collision is built from the splats the first time it\'s needed, in the background: about a second per million splats. Where the scene has no floor (past its edge, a hole in the capture) you stay level.\n\nKept in this browser.');
   const showRow = withHelpButton(el('label', { className: 'check' }, showOn, 'Show collision'),
     'Draw the collision over the picture, as the voxels it\'s made of: floors green, ceilings blue, walls grey. For seeing what physics walks on: gaps in a floor, or haze that came out solid.');
 
@@ -144,7 +149,7 @@ export function buildCameraUI(viewer: SplootViewer, panel: HTMLElement, el: El, 
   const fmtSpeed = (x: number) => `${x < 1 ? +x.toFixed(2) : x < 10 ? +x.toFixed(1) : Math.round(x)}×`;
   const move = slider('Move speed', Math.log(0.1), Math.log(100), 0.005, 0, () => Math.log(c.speed), (v) => (c.speed = Math.exp(v)),
     { format: (v) => fmtSpeed(Math.exp(v)), parse: (t) => { const x = plainParse(t.replace(/×|x/gi, '')); return x && x > 0 ? Math.log(x) : undefined; } },
-    'How fast keys, scroll, right-drag and pinching move you. Each scene starts at a speed set from how far away it is from the start view');
+    'How fast keys, scroll, right-drag and pinching move you (walking with physics, the keys go at a walking pace instead). Each scene starts at a speed set from how far away it is from the start view');
 
   // --- Lens: focal length as a full-frame equivalent, kept as a log-scale slider.
   const lens = slider('Focal length', Math.log(10), Math.log(300), 0.005, Math.log(fovToMm((50 * Math.PI) / 180)),
@@ -194,13 +199,19 @@ export function buildCameraUI(viewer: SplootViewer, panel: HTMLElement, el: El, 
   };
 
   const sub = (text: string) => el('div', { className: 'tip-head', textContent: text });
+  const navHead = el('div', { className: 'tip-head head-help' }, 'Navigation', helpButton('navigation',
+    'Mouse: drag to look around, right-drag (or Ctrl- or Cmd-drag) to pan, scroll to move forward.\n\n'
+    + 'First person: Tab or double-click, and the mouse looks around without dragging. Again, or Esc, to leave.\n\n'
+    + 'Keys: W A S D or ↑ ↓ to move, ← → to turn, Q down and E up, Shift for faster, Space to jump.\n\n'
+    + 'Touch: drag to look around, spread or pinch two fingers to move forward or back, drag two fingers to slide.\n\n'
+    + 'Walk keeps you level (looking up or down doesn\'t take you up or down); Fly moves you the way you look.'));
   body.append(
-    sub('Navigation'),
+    navHead,
     modeTip,
     dragIdle, dragMoving,
     rotate.row, withHelpButton(move.row),
     sub('Physics'),
-    physicsRow, showRow, physicsNote,
+    physicsRow, showRow,
     sub('Lens'),
     lens.row,
     roll.row,

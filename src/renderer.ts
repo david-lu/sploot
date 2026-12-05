@@ -6,6 +6,7 @@ import {
 import { defaultBrush, defaultTip, type BrushSettings, type BrushTip, type FillOptions } from './types';
 import { MAX_RULES, ruleBoxes } from './rules';
 import { GpuSorter } from './gpusort';
+import { GpuTimer } from './gputimer';
 import type { SkyImage } from './sky';
 import { VOLUMETRIC_MAX_BLUR } from './volumetric';
 import longUrl from './brushes/long.png?inline';
@@ -258,6 +259,8 @@ export interface FrameParams {
 
 export class StrokeRenderer {
   readonly gl: WebGL2RenderingContext;
+  /** GPU time per pass (off by default; see GpuTimer). */
+  readonly timer: GpuTimer;
   private project: ReturnType<typeof link>;
   /**
    * The stroke shader with every brush and texture: drawn with whenever the
@@ -351,6 +354,7 @@ export class StrokeRenderer {
     const gl = canvas.getContext('webgl2', { antialias: false, premultipliedAlpha: true, alpha: true });
     if (!gl) throw new Error('sploot: WebGL2 is not available');
     this.gl = gl;
+    this.timer = new GpuTimer(gl, ['sort', 'order upload', 'occluders', 'ao', 'project', 'paper', 'strokes', 'gaps', 'grade', 'to canvas', 'voxels']);
     this.project = link(gl, projectVert, projectFrag);
     this.parallelCompile = gl.getExtension('KHR_parallel_shader_compile');
     this.strokeAll = link(gl, strokeVert, strokeFragWith(STROKE_FEATURES));
@@ -522,6 +526,7 @@ export class StrokeRenderer {
     const gl = this.gl;
     const n = Math.min(indices.length, this.count);
     const rows = Math.max(1, Math.ceil(this.count / 4096));
+    this.timer.begin('order upload');
     gl.bindTexture(gl.TEXTURE_2D, this.order);
     if (rows !== this.orderRows) {
       this.orderRows = rows;
@@ -531,6 +536,7 @@ export class StrokeRenderer {
     if (full) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 4096, full, gl.RED_INTEGER, gl.UNSIGNED_INT, indices, 0);
     const rest = n - full * 4096;
     if (rest) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, full, rest, 1, gl.RED_INTEGER, gl.UNSIGNED_INT, indices, full * 4096);
+    this.timer.end();
     this.drawCount = n;
     this.sorted = null;
   }
@@ -547,7 +553,9 @@ export class StrokeRenderer {
   sortOnGPU(view: Float32Array, layers: { center: [number, number, number]; coreRadius: number } | null) {
     if (!this.count) return;
     this.gpuSorter ??= new GpuSorter(this.gl, (vs, fs) => link(this.gl, vs, fs));
+    this.timer.begin('sort');
     this.sorted = this.gpuSorter.sort(this.texture, this.count, view, this.paperVao, layers);
+    this.timer.end();
     this.drawCount = this.count;
   }
 
@@ -653,6 +661,7 @@ export class StrokeRenderer {
     const sizeChanged = this.present[cur]?.w !== frame.width || this.present[cur]?.h !== frame.height;
     const out = (this.present[cur] = this.ensureTarget(this.present[cur], frame.width, frame.height));
     const prev = this.present[1 - cur];
+    this.timer.begin('grade');
     const fade = this.havePrev && !sizeChanged && prev && prev.w === out.w && prev.h === out.h
       ? Math.min(Math.max(frame.fade ?? 0, 0), 1) : 0;
     gl.bindFramebuffer(gl.FRAMEBUFFER, out.fbo);
@@ -677,11 +686,16 @@ export class StrokeRenderer {
     gl.bindVertexArray(null);
     gl.activeTexture(gl.TEXTURE0);
 
+    this.timer.begin('to canvas');
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, out.fbo);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
     gl.blitFramebuffer(0, 0, out.w, out.h, 0, 0, out.w, out.h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    if (frame.collision && this.voxels?.count) this.drawVoxels(frame, frame.collision.up);
+    if (frame.collision && this.voxels?.count) {
+      this.timer.begin('voxels');
+      this.drawVoxels(frame, frame.collision.up);
+    }
+    this.timer.endFrame();
     this.presentIndex = 1 - cur;
     this.havePrev = true;
   }
@@ -806,11 +820,21 @@ export class StrokeRenderer {
     const gapPx = Math.min((f.fill?.gaps ?? 0) * f.pxScale, 512);
     // Gap filling underpaints holes from the Gaussian render (see gapCompositeFrag).
     const backfill = !!f.fill?.backfill && this.canOcclude && this.drawCount > 0 && gapPx >= 2 && f.brush.shape !== 'splat';
-    if (occlude || backfill) this.drawOccluders(f);
-    if (ao) this.drawAO(f);
-    if (this.drawCount) this.projectStrokes(f, occlude);
+    if (occlude || backfill) {
+      this.timer.begin('occluders');
+      this.drawOccluders(f);
+    }
+    if (ao) {
+      this.timer.begin('ao');
+      this.drawAO(f);
+    }
+    if (this.drawCount) {
+      this.timer.begin('project');
+      this.projectStrokes(f, occlude);
+    }
 
     // Paper.
+    this.timer.begin('paper');
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
     gl.viewport(0, 0, f.width, f.height);
     gl.useProgram(this.paper.program);
@@ -834,20 +858,28 @@ export class StrokeRenderer {
     gl.bindVertexArray(this.paperVao);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
-    if (!this.drawCount) return;
+    if (!this.drawCount) {
+      this.timer.end();
+      return;
+    }
 
     // Gap filling: the strokes go on a clear layer first, which is then laid
     // over the paper with its small gaps filled.
     if (gapPx >= 2) {
+      this.timer.begin('strokes');
       const g = this.ensureGap(f.width, f.height);
       gl.bindFramebuffer(gl.FRAMEBUFFER, g.layer.fbo);
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
       this.drawStrokes(f);
+      this.timer.begin('gaps');
       this.fillGaps(g, gapPx, f, fbo, backfill);
+      this.timer.end();
       return;
     }
+    this.timer.begin('strokes');
     this.drawStrokes(f);
+    this.timer.end();
   }
 
   /**
@@ -1410,6 +1442,7 @@ export class StrokeRenderer {
     if (this.volTex) gl.deleteTexture(this.volTex);
 
     this.gpuSorter?.dispose();
+    this.timer.dispose();
     gl.deleteVertexArray(this.vao);
     gl.deleteVertexArray(this.paperVao);
     if (this.skyTex) gl.deleteTexture(this.skyTex);

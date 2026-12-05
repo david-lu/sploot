@@ -808,12 +808,40 @@ export class SplootViewer {
       this.refresh = this.refreshKnown ? this.refresh + (dt - this.refresh) * 0.1 : dt;
       this.refreshKnown = true;
     }
-    const pdt = Math.min(Math.max(t - this.lastPhysics, 0), 50) / 1000;
+    // Up to a quarter second a frame (physics substeps it), so walking keeps its pace on slow frames.
+    const pdt = Math.min(Math.max(t - this.lastPhysics, 0), 250) / 1000;
     this.lastPhysics = t;
     this.physics.step(pdt);
     this.rafDrew = this.draw(t, false);
     if (this.renderer.countStrokes) this.renderer.pollStrokeCount(t);
+    if (this.renderer.timer.enabled) this.renderer.timer.poll();
   };
+
+  /**
+   * Time each render pass on the GPU (sort, occluders, strokes, gap
+   * filling…) into `gpuTimes`. Off by default; needs the browser's
+   * EXT_disjoint_timer_query_webgl2 (see `gpuTimingSupported`).
+   */
+  get gpuTiming() {
+    return this.renderer.timer.enabled;
+  }
+  set gpuTiming(on: boolean) {
+    const t = this.renderer.timer;
+    if (t.enabled === on) return;
+    t.enabled = on;
+    if (!on) t.reset();
+    this.dirty = true;
+  }
+
+  /** Whether this browser can time GPU passes (see `gpuTiming`). */
+  get gpuTimingSupported() {
+    return this.renderer.timer.supported;
+  }
+
+  /** GPU time per pass over the last second of frames drawn (see `gpuTiming`); null until measured. */
+  get gpuTimes() {
+    return this.renderer.timer.times;
+  }
 
   /**
    * Count how many strokes (or Gaussians, in splat mode) each frame draws,

@@ -31,6 +31,7 @@ export { DepthSorter } from './sorter';
 export { buildCollision, CollisionGrid, type CollisionOptions, type CollisionStats } from './collision';
 export { Physics } from './physics';
 export { GpuSorter } from './gpusort';
+export { GpuTimer, type GpuTimes } from './gputimer';
 export { loadSky, parseHdr, defaultSky, type SkyImage, type SkyOptions } from './sky';
 export { packSplats, elongationRanks, type PackedSplats } from './pack';
 export { conditionGroups, ruleShares, COLOR_CHANNELS, MAX_RULES, MAX_RULE_GROUPS } from './rules';

@@ -76,6 +76,8 @@ export class OrbitControls {
    * setting the camera with `set` or `setEye`, aren't moves.
    */
   collide: ((from: Vec3, to: Vec3) => Vec3) | null = null;
+  /** The key (a KeyboardEvent code) that goes in and out of first person, as does a double-click (see `firstPerson`); null for neither. */
+  firstPersonKey: string | null = 'Tab';
   onChange: () => void = () => {};
   private keys = new Set<string>();
   private flyRaf = 0;
@@ -102,6 +104,14 @@ export class OrbitControls {
     window.addEventListener('keydown', this.onKey, o);
     window.addEventListener('keyup', this.onKey, o);
     window.addEventListener('blur', () => this.keys.clear(), o);
+    document.addEventListener('pointerlockchange', this.onLockChange, o);
+    el.addEventListener('pointerleave', () => (this.hoverAt = null), o);
+    // Double-click: first person in and out, as Tab.
+    el.addEventListener('dblclick', (e) => {
+      if (!this.enabled || !this.firstPersonKey) return;
+      e.preventDefault();
+      this.firstPerson = !this.firstPerson;
+    }, o);
   }
 
   /** Unit vector from the target to the eye. */
@@ -203,6 +213,17 @@ export class OrbitControls {
   };
 
   private onMove = (e: PointerEvent) => {
+    // First person: the mouse looks around as if dragging, with no button held.
+    if (this.fp === 'locked') {
+      if (this.enabled && (e.movementX || e.movementY)) this.look(e.movementX, e.movementY);
+      return;
+    }
+    if (this.fp === 'hover' && e.pointerType === 'mouse') {
+      const h = this.hoverAt;
+      this.hoverAt = { x: e.clientX, y: e.clientY };
+      if (h && this.enabled) this.look(e.clientX - h.x, e.clientY - h.y);
+      return;
+    }
     const prev = this.pointers.get(e.pointerId);
     if (!prev || !this.enabled) return;
     // A mouse with no button held has let go, whether or not its pointerup came.
@@ -222,17 +243,64 @@ export class OrbitControls {
       prev.x = e.clientX;
       prev.y = e.clientY;
       if (this.panMode) this.pan(dx, dy);
-      else {
-        // Look around from where the camera stands. Grabbing turns the other
-        // way, by the angle a pixel spans at the middle of the picture.
-        const k = (this.keyMoving() ? this.dragMoving : this.drag) === 'grab'
-          ? -(this.rotateSpeed / 0.006) * 2 * Math.tan(this.fov / 2) / Math.max(this.el.clientHeight, 1)
-          : this.rotateSpeed * 0.6 * this.lensScale();
-        this.turn(this.yaw - dx * k, this.pitch + dy * k);
-        return;
-      }
+      else return this.look(dx, dy);
     }
     this.onChange();
+  };
+
+  /**
+   * Look around from where the camera stands, for a drag of (dx, dy) px.
+   * Grabbing turns the other way, by the angle a pixel spans at the middle
+   * of the picture.
+   */
+  private look(dx: number, dy: number) {
+    const k = (this.keyMoving() ? this.dragMoving : this.drag) === 'grab'
+      ? -(this.rotateSpeed / 0.006) * 2 * Math.tan(this.fov / 2) / Math.max(this.el.clientHeight, 1)
+      : this.rotateSpeed * 0.6 * this.lensScale();
+    this.turn(this.yaw - dx * k, this.pitch + dy * k);
+  }
+
+  /**
+   * First person: the pointer is locked to the picture and hidden, and
+   * moving the mouse looks around as dragging does, with no button held.
+   * `firstPersonKey` (Tab by default) or a double-click goes in and out;
+   * Escape leaves too. Where
+   * the browser won't lock the pointer (a page in a frame without leave to),
+   * the mouse still looks around unheld, the pointer left showing.
+   */
+  get firstPerson() {
+    return this.fp !== 'off';
+  }
+  set firstPerson(on: boolean) {
+    if (on === this.firstPerson) return;
+    if (!on) {
+      const locked = this.fp === 'locked';
+      this.fp = 'off';
+      if (locked && document.pointerLockElement === this.el) document.exitPointerLock();
+      this.onFirstPerson?.(false);
+      return;
+    }
+    this.fp = 'hover';
+    this.hoverAt = null;
+    this.onFirstPerson?.(true);
+    try {
+      const r = (this.el.requestPointerLock as () => Promise<void> | void)();
+      if (r instanceof Promise) r.catch(() => {});
+    } catch { /* no pointer lock: stay unlocked */ }
+  }
+  /** Called when first person starts or ends. */
+  onFirstPerson?: (on: boolean) => void;
+  private fp: 'off' | 'hover' | 'locked' = 'off';
+  private hoverAt: { x: number; y: number } | null = null;
+  private onLockChange = () => {
+    if (document.pointerLockElement === this.el) {
+      if (this.fp !== 'off') this.fp = 'locked';
+      else document.exitPointerLock();
+    } else if (this.fp === 'locked') {
+      // Left by the browser (Escape, or the window losing focus).
+      this.fp = 'off';
+      this.onFirstPerson?.(false);
+    }
   };
 
   private onUp = (e: PointerEvent) => {
@@ -284,6 +352,28 @@ export class OrbitControls {
     if (!this.enabled || e.metaKey || e.ctrlKey || e.altKey) return;
     const t = e.target as HTMLElement | null;
     if (t?.closest?.('input, select, textarea, [contenteditable]')) return;
+    if (e.code === 'Escape' && this.fp === 'hover') {
+      this.firstPerson = false;
+      return;
+    }
+    // First person in and out. Only from the picture (nothing else has the
+    // focus): Tab still moves through the page's controls.
+    if (this.firstPersonKey && e.code === this.firstPersonKey && !e.shiftKey && !e.repeat) {
+      if (this.firstPerson || t === document.body || t === document.documentElement || t === this.el) {
+        e.preventDefault();
+        this.firstPerson = !this.firstPerson;
+      }
+      return;
+    }
+    // Space: a jump, for physics to take (see takeJump). Only from the
+    // picture, like Tab: on a focused button it presses the button.
+    if (e.code === 'Space') {
+      if (this.firstPerson || t === document.body || t === document.documentElement || t === this.el) {
+        e.preventDefault();
+        if (!e.repeat) this.jumpAt = performance.now();
+      }
+      return;
+    }
     if (!OrbitControls.FLY_KEYS.has(e.code)) return;
     if (e.code.startsWith('Arrow')) e.preventDefault();  // not scroll the page
     this.keys.add(e.code);
@@ -302,6 +392,38 @@ export class OrbitControls {
     ];
     return { dir, spin: (k.has('ArrowLeft') ? 1 : 0) - (k.has('ArrowRight') ? 1 : 0) };
   }
+  /**
+   * The keys held: `move` right, up and forward (each -1, 0 or 1), and
+   * whether Shift (faster) is. For physics, which moves the camera itself
+   * while `driven` is set.
+   */
+  input() {
+    const k = this.keys;
+    return { move: this.keyDir().dir, fast: k.has('ShiftLeft') || k.has('ShiftRight') };
+  }
+
+  /** When Space was last pressed (performance.now), once: then null until it's pressed again. For jumping. */
+  takeJump(): number | null {
+    const at = this.jumpAt;
+    this.jumpAt = -Infinity;
+    return at === -Infinity ? null : at;
+  }
+  private jumpAt = -Infinity;
+
+  /**
+   * Set while physics walks the camera (see physics.ts): the keys still turn
+   * it (← →), but moving with them is left to physics, which reads `input`.
+   */
+  driven = false;
+
+  /** The camera's level right and forward, walking (unit vectors). */
+  levelAxes(): { right: Vec3; forward: Vec3 } {
+    const { y } = this.frame();
+    const b = this.back(this.yaw, 0);
+    const forward: Vec3 = [-b[0], -b[1], -b[2]];
+    return { right: cross(forward, y), forward };
+  }
+
   /** Whether held keys are moving or turning the camera (for `dragMoving`). */
   private keyMoving() {
     const { dir, spin } = this.keyDir();
@@ -314,13 +436,13 @@ export class OrbitControls {
       this.flyRaf = 0;
       return;
     }
-    const dt = Math.min(now - this.flyLast, 100) / 1000;
+    const dt = Math.min(now - this.flyLast, 250) / 1000;
     this.flyLast = now;
     const fast = k.has('ShiftLeft') || k.has('ShiftRight') ? 3 : 1;
     // Turn at about 90° a second (scaled with the turn speed).
     if (spin) this.turn(this.yaw + spin * dt * 1.6 * fast * (this.rotateSpeed / 0.006) * this.lensScale(), this.pitch);
     const step = this.distance * this.moveSpeed * this.speed * dt * fast;
-    if (dir[0] || dir[1] || dir[2]) this.move([dir[0] * step, dir[1] * step, dir[2] * step]);
+    if ((dir[0] || dir[1] || dir[2]) && !this.driven) this.move([dir[0] * step, dir[1] * step, dir[2] * step]);
     this.onChange();
     this.flyRaf = requestAnimationFrame(this.fly);
   };

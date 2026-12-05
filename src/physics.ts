@@ -13,14 +13,34 @@ import { normalize, cross, type Vec3 } from './math';
  * A scene has no units the viewer knows, so the body is sized from the eye
  * height: how high the camera was over the floor when physics came on (or
  * the scene's collision was ready). The body's radius and the step height
- * are 0.13 of it, as SuperSplat's 0.2 m for 1.5 m.
+ * are 0.13 of it, as SuperSplat's 0.2 m for 1.5 m, and walking speed, jump
+ * height and gravity scale with it too.
+ *
+ * Walking, physics moves the camera itself, once a frame (`step`): the keys
+ * set a velocity it eases toward (so it starts and stops in a tenth of a
+ * second rather than at once, and with little say in the air), Space jumps,
+ * and the moves go through the walls.
  */
 export class Physics {
   enabled = false;
   grid: CollisionGrid | null = null;
   /** Eye height over the floor, world units; null until measured (no floor under the camera). */
   eyeHeight: number | null = null;
+  /** Walking speed, a multiple of the eye height a second (Shift: RUN times faster). */
+  walkSpeed = 2.2;
+  /** Jump height, a multiple of the eye height. */
+  jumpHeight = 0.3;
+  /** How long the last `step` took, and an average over recent ones (ms). */
+  lastMs = 0;
+  avgMs = 0;
+  /** Vertical speed (up), and horizontal velocity (world units a second). */
   private vel = 0;
+  private hvel: Vec3 = [0, 0, 0];
+  private airborne = false;
+  /** A hop without physics: how far up it is, its speed and gravity. */
+  private hop: { z: number; v: number; g: number } | null = null;
+  private jumpAt = -Infinity;
+  private lastStepAt = -Infinity;
 
   constructor(private controls: OrbitControls) {}
 
@@ -118,16 +138,34 @@ export class Physics {
     return hit;
   }
 
+  /** How deep the body is in solid voxels around an eye (0: clear). */
+  private depth(eye: Vec3) {
+    const w: Vec3 = [0, 0, 0];
+    return this.hits(eye, w) ? Math.hypot(...w) : 0;
+  }
+
   /** Where a move of the eye from `from` to `to` ends up: stopped by walls, sliding along them. */
   resolve(from: Vec3, to: Vec3): Vec3 {
     if (!this.active) return to;
     const d: Vec3 = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
     const len = Math.hypot(...d);
     if (len < 1e-12) return to;
-    // Already in something (just turned on, or a gap in the collision): let it out.
-    if (this.hits(from)) return to;
     const r = this.radius();
     const n = Math.min(Math.ceil(len / (r * 0.5)), 64);
+    // Already in something (just turned on, or a bump the floor's average
+    // let it settle onto): it may move in any way that doesn't go deeper.
+    let deep = this.depth(from);
+    if (deep > 0) {
+      let p = from;
+      for (let i = 0; i < n; i++) {
+        const q: Vec3 = [p[0] + d[0] / n, p[1] + d[1] / n, p[2] + d[2] / n];
+        const dq = this.depth(q);
+        if (dq > deep + r * 1e-3) break;
+        p = q;
+        deep = dq;
+      }
+      return p;
+    }
     const walking = this.controls.mode === 'walk' && !!this.eyeHeight;
     const up = this.up();
     let p = from;
@@ -155,52 +193,147 @@ export class Physics {
   }
 
   /**
-   * Walking: float the eye at its height over the floor. Small changes (up
-   * to a step either way) follow a critically damped spring, which smooths
-   * over the voxels and eases onto steps and landings; a floor further below
-   * than that is a drop, and the body falls under gravity until it's near.
-   * Returns whether it moved the camera.
+   * Walking, once a frame: move the body by the keys and gravity. Its
+   * horizontal velocity eases toward where the keys point (quickly on the
+   * ground, slowly in the air) and goes through `resolve`, so walls stop it
+   * and it slides along them. Its height floats at the eye height over the
+   * floor on a critically damped spring (smoothing over the voxels, easing
+   * onto steps); a floor more than a step below, or a jump, makes it
+   * airborne, falling under gravity until it's back at the eye height, where
+   * the spring takes it, with a small dip, as a landing. Returns whether it
+   * moved the camera.
    */
   step(dt: number): boolean {
-    if (!this.active || this.controls.mode !== 'walk' || !this.eyeHeight) {
-      this.vel = 0;
+    const t0 = performance.now();
+    const moved = this.walk(dt);
+    this.lastMs = performance.now() - t0;
+    this.avgMs += (this.lastMs - this.avgMs) * 0.05;
+    return moved;
+  }
+
+  /**
+   * Without physics, Space still jumps: a hop straight up and back down to
+   * where it started, `jumpHeight` of the eye height (or, never measured,
+   * of the distance to the target), in HOP_TIME.
+   */
+  private hopStep(dt: number): boolean {
+    const c = this.controls;
+    if (c.takeJump() !== null && !this.hop && c.enabled) {
+      const height = this.jumpHeight * (this.eyeHeight ?? c.distance);
+      this.hop = { z: 0, v: (4 * height) / HOP_TIME, g: (8 * height) / HOP_TIME ** 2 };
+    }
+    const h = this.hop;
+    if (!h || dt <= 0) return false;
+    h.v -= h.g * dt;
+    let dz = h.v * dt;
+    if (h.z + dz <= 0) {
+      dz = -h.z;
+      this.hop = null;
+    } else h.z += dz;
+    const up = this.up(), eye = c.eye();
+    c.setEye([eye[0] + up[0] * dz, eye[1] + up[1] * dz, eye[2] + up[2] * dz]);
+    return true;
+  }
+
+  private walk(dt: number): boolean {
+    const c = this.controls;
+    const walking = this.active && c.mode === 'walk' && !!this.eyeHeight;
+    c.driven = walking;
+    if (!walking || dt <= 0) {
+      if (!walking) {
+        this.vel = 0; this.hvel = [0, 0, 0]; this.airborne = false;
+        this.lastStepAt = performance.now();
+        return this.hopStep(dt);
+      }
       return false;
     }
-    const h = this.eyeHeight;
-    const eye = this.controls.eye();
-    const floor = this.floorBelow(eye, h * 4);
-    if (floor === null) {
-      this.vel = 0;
-      return false;
-    }
-    const r = this.radius();
+    this.hop = null;
+    const h = this.eyeHeight!, r = this.radius(), up = this.up();
     const gravity = 9.8 * (h / 1.5);  // 9.8 m/s² for a 1.5 m eye height
-    // How far under the eye height the eye is (negative: over it), moved in short steps.
-    let e = h - floor, moved = 0;
+    const eye = c.eye();
+    const floor = this.floorBelow(eye, h * 4);
+    // How far under the eye height the eye is (negative: over it).
+    let e = floor === null ? 0 : h - floor;
+    if (floor === null) { this.vel = 0; this.airborne = false; }
+    // A jump: pressed since the last step, or up to 150 ms before landing.
+    const now = performance.now();
+    const pressed = c.takeJump();
+    if (pressed !== null) this.jumpAt = pressed;
+    const fresh = this.jumpAt >= this.lastStepAt || now - this.jumpAt < 150;
+    if (fresh && floor !== null && !this.airborne && Math.abs(e) < r) {
+      this.vel = Math.sqrt(2 * gravity * this.jumpHeight * h);
+      this.airborne = true;
+      this.jumpAt = -Infinity;
+    }
+    this.lastStepAt = now;
+    if (floor !== null && !this.airborne && -e > r) this.airborne = true;  // off an edge
+
+    // Where the keys want to go, along the ground.
+    const { move, fast } = c.input();
+    const { right, forward } = c.levelAxes();
+    const wish: Vec3 = [0, 1, 2].map((i) => move[0] * right[i] + move[2] * forward[i]) as Vec3;
+    const wl = Math.hypot(...wish);
+    const speed = this.walkSpeed * h * (fast ? RUN : 1);
+    if (wl > 0) for (let i = 0; i < 3; i++) wish[i] *= speed / wl;
+
     const n = Math.max(1, Math.ceil(dt * 240));
     const sdt = dt / n;
-    for (let i = 0; i < n; i++) {
-      let dz: number;
-      if (-e > r) {
-        this.vel -= gravity * sdt;
-        dz = Math.max(this.vel * sdt, e);
-      } else {
-        this.vel += (SPRING * SPRING * e - 2 * SPRING * this.vel) * sdt;
-        dz = this.vel * sdt;
+    const shift: Vec3 = [0, 0, 0];
+    let dz = 0;
+    for (let k = 0; k < n; k++) {
+      const a = 1 - Math.exp(-(this.airborne ? AIR_ACCEL : GROUND_ACCEL) * sdt);
+      for (let i = 0; i < 3; i++) {
+        this.hvel[i] += (wish[i] - this.hvel[i]) * a;
+        shift[i] += this.hvel[i] * sdt;
       }
-      moved += dz;
-      e -= dz;
+      let z = 0;
+      if (this.airborne) {
+        this.vel -= gravity * sdt;
+        z = this.vel * sdt;
+        if (this.vel < 0 && e - z >= 0) this.airborne = false;  // landed: the spring takes over
+      } else if (floor !== null) {
+        this.vel += (SPRING * SPRING * e - 2 * SPRING * this.vel) * sdt;
+        z = this.vel * sdt;
+      }
+      e -= z;
+      dz += z;
     }
-    if (Math.abs(moved) < h * 1e-6) return false;
-    const up = this.up();
-    this.controls.setEye([eye[0] + up[0] * moved, eye[1] + up[1] * moved, eye[2] + up[2] * moved]);
+
+    // Across: through the walls, sliding along them (and keeping only the speed that's left).
+    let at = eye;
+    if (Math.hypot(...shift) > h * 1e-6) {
+      const to: Vec3 = [eye[0] + shift[0], eye[1] + shift[1], eye[2] + shift[2]];
+      at = this.resolve(eye, to);
+      const done: Vec3 = [at[0] - eye[0], at[1] - eye[1], at[2] - eye[2]];
+      if (Math.hypot(...done) < Math.hypot(...shift) * 0.999) this.hvel = done.map((x) => x / dt) as Vec3;
+    }
+    // Up and down, not into anything: a head hitting a ceiling stops rising,
+    // and the body settles onto a bump rather than into it.
+    const clear = (z: number) => !this.hits([at[0] + up[0] * z, at[1] + up[1] * z, at[2] + up[2] * z]);
+    if (dz !== 0 && !clear(dz) && clear(0)) {
+      let ok = 0;
+      for (let k = 1; k <= 4; k++) if (clear(dz * (1 - 2 ** -k))) ok = dz * (1 - 2 ** -k); else break;
+      dz = ok;
+      this.vel = dz > 0 ? Math.min(this.vel, 0) : Math.max(this.vel, 0);
+    }
+    const out: Vec3 = [at[0] + up[0] * dz, at[1] + up[1] * dz, at[2] + up[2] * dz];
+    if (Math.hypot(out[0] - eye[0], out[1] - eye[1], out[2] - eye[2]) < h * 1e-6) return false;
+    c.setEye(out);
     return true;
   }
 }
+
+/** How long a hop without physics lasts (s). */
+const HOP_TIME = 0.6;
 
 /** The footprint the floor is averaged over: rings (as a share of the body's radius) and rays on each. */
 const FOOTPRINT: [number, number][] = [[0, 1], [0.5, 6], [1, 12]];
 /** The share of the footprint's weight a level needs to hold the body up. */
 const SUPPORT = 0.3;
+/** How quickly walking speeds up and slows down, on the ground and in the air (1/s). */
+const GROUND_ACCEL = 10;
+const AIR_ACCEL = 1.5;
+/** Shift's speed-up, walking. */
+const RUN = 2;
 /** How quickly the eye follows the floor (critically damped, rad/s): about 0.4 s to settle. */
 const SPRING = 10;

@@ -26,6 +26,9 @@ export interface CollisionStats {
   /** Time to build, in ms (in the worker), and of that, finding the faces. */
   ms: number;
   msFaces: number;
+  /** Time spent finding small pieces, and the solid voxels they held (dropped). */
+  msPieces: number;
+  dropped: number;
   /** Voxel size, world units. */
   voxel: number;
   /** Solid voxels, and the 4×4×4 blocks that hold them. */
@@ -224,9 +227,55 @@ function voxelize(positions: Float32Array, scales: Float32Array, rotations: Floa
     const bit = (x & 3) + 4 * (y & 3) + 16 * (z & 3);
     return bit < 32 ? (blo[hval[s]] >>> bit) & 1 : (bhi[hval[s]] >>> (bit - 32)) & 1;
   };
+  const D = [[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1]];
+  const bitOn = (b: number, bit: number) => (bit < 32 ? (blo[b] >>> bit) & 1 : (bhi[b] >>> (bit - 32)) & 1) === 1;
+  const blockAt = (cx: number, cy: number, cz: number) => {
+    if (cx < 0 || cy < 0 || cz < 0) return -1;
+    const key = cx + BK * (cy + BK * cz);
+    const s = slot(cx, cy, cz, key);
+    return hkey[s] === key ? hval[s] : -1;
+  };
+
+  // Small pieces: solid voxels joined (face to face) to fewer than MIN_PIECE
+  // others are haze or stray splats, not something to bump into: dropped.
+  const tPieces = performance.now();
+  const MIN_PIECE = 24;
+  const seenLo = new Uint32Array(nb), seenHi = new Uint32Array(nb);
+  const seen = (b: number, bit: number) => (bit < 32 ? (seenLo[b] >>> bit) & 1 : (seenHi[b] >>> (bit - 32)) & 1) === 1;
+  const mark = (b: number, bit: number) => { if (bit < 32) seenLo[b] |= 1 << bit; else seenHi[b] |= 1 << (bit - 32); };
+  let queue = new Int32Array(1024);
+  let dropped = 0;
+  for (let b0 = 0; b0 < nb; b0++) for (let bit0 = 0; bit0 < 64; bit0++) {
+    if (!bitOn(b0, bit0) || seen(b0, bit0)) continue;
+    let head = 0, tail = 0;
+    queue[tail++] = b0 * 64 + bit0;
+    mark(b0, bit0);
+    while (head < tail) {
+      const id = queue[head++], b = (id / 64) | 0, bit = id & 63;
+      const x = bx[b] * 4 + (bit & 3), y = by[b] * 4 + ((bit >> 2) & 3), z = bz[b] * 4 + (bit >> 4);
+      for (let f = 0; f < 6; f++) {
+        const nx = x + D[f][0], ny = y + D[f][1], nz = z + D[f][2];
+        const nbk = (nx >> 2) === bx[b] && (ny >> 2) === by[b] && (nz >> 2) === bz[b] ? b : blockAt(nx >> 2, ny >> 2, nz >> 2);
+        if (nbk < 0) continue;
+        const nbit = (nx & 3) + 4 * (ny & 3) + 16 * (nz & 3);
+        if (!bitOn(nbk, nbit) || seen(nbk, nbit)) continue;
+        mark(nbk, nbit);
+        if (tail === queue.length) { const t = new Int32Array(queue.length * 2); t.set(queue); queue = t; }
+        queue[tail++] = nbk * 64 + nbit;
+      }
+    }
+    if (tail >= MIN_PIECE) continue;
+    for (let i = 0; i < tail; i++) {
+      const b = (queue[i] / 64) | 0, bit = queue[i] & 63;
+      if (bit < 32) blo[b] &= ~(1 << bit); else bhi[b] &= ~(1 << (bit - 32));
+    }
+    dropped += tail;
+  }
+  solid -= dropped;
+  const msPieces = performance.now() - tPieces;
+
   let fcap = 1024, nf = 0;
   let faces = new Uint32Array(fcap * 2);
-  const D = [[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1]];
   for (let b = 0; b < nb; b++) {
     for (let bit = 0; bit < 64; bit++) {
       const on = bit < 32 ? (blo[b] >>> bit) & 1 : (bhi[b] >>> (bit - 32)) & 1;
@@ -245,7 +294,7 @@ function voxelize(positions: Float32Array, scales: Float32Array, rotations: Floa
     voxel: v, origin, dims,
     bx: bx.slice(0, nb), by: by.slice(0, nb), bz: bz.slice(0, nb), lo: blo.slice(0, nb), hi: bhi.slice(0, nb),
     faces: faces.slice(0, nf * 2),
-    stats: { ms: performance.now() - t0, msFaces: performance.now() - tFaces, voxel: v, solid, blocks: nb, faces: nf, splats },
+    stats: { ms: performance.now() - t0, msFaces: performance.now() - tFaces - msPieces, msPieces, dropped, voxel: v, solid, blocks: nb, faces: nf, splats },
   };
 }
 

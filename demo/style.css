@@ -545,6 +545,13 @@ summary.tip-head:hover { color: #6b6156; }
   color: var(--ink-2); font-size: 12px; font-weight: 600; cursor: pointer;
 }
 .cam-toggle:hover { background: #0000000d; color: var(--ink); }
+.tip-head.head-help { display: flex; align-items: center; gap: 6px; }
+/* The collision's progress, above the menu. */
+.cam-toast {
+  position: absolute; left: 0; bottom: calc(100% + 8px); max-width: min(300px, calc(100vw - 24px)); width: max-content; padding: 6px 10px;
+  border-radius: 10px; background: #2b2620; color: #fff; font-size: 12.5px; line-height: 1.35; box-shadow: 0 6px 18px #0003; pointer-events: none;
+}
+.cam-toast[hidden] { display: none; }
 .cam-toggle svg { transition: transform 0.15s; }
 #camera-panel.open .cam-toggle svg { transform: rotate(180deg); }
 #corner-buttons { right: 12px; display: flex; gap: 8px; }
@@ -569,7 +576,7 @@ summary.tip-head:hover { color: #6b6156; }
   position: absolute; top: 12px; right: 12px; z-index: 4; padding: 4px 9px;
   font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; color: var(--ink-2);
   background: var(--panel); backdrop-filter: blur(10px); border: 1px solid #0001; border-radius: 8px; box-shadow: 0 4px 20px #0002;
-  pointer-events: none;
+  pointer-events: none; white-space: pre;
 }
 #fps[hidden] { display: none; }
 
