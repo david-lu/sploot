@@ -332,13 +332,17 @@ export const defaultBrush: BrushSettings = {
  * presets don't change it. Sploot mode only.
  */
 export interface FillOptions {
-  /** Fill gaps up to this many CSS px across (0 = off, the default; 24 is a good start). Larger empty areas stay paper. */
+  /**
+   * Fill gaps up to about this many CSS px across (0 = off, the default; 24
+   * is a good start). Larger empty areas stay paper, the fill fading out
+   * into them along the paint's outline.
+   */
   gaps: number;
   /** How much the fill covers, 0-1 (default 1); below 1 the paper shows through, like a thin wash. */
   opacity: number;
   /** How far around a gap its colours are averaged, × the gap size, 0.25-3 (default 1): less keeps more local colour, more blends smoother. */
   spread: number;
-  /** Feather where the fill meets bare paper, 0-1 of the gap size (default 0: a clean edge). */
+  /** Feather where the fill meets bare paper, 0-1 (default 0: the narrowest, about a quarter of the gap size). */
   softness: number;
   /** Break the fill up with a grainy, scumbled texture, 0-1 (default 0: flat). */
   texture: number;

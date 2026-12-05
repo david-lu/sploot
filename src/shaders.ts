@@ -1599,12 +1599,12 @@ void main() {
 
 /**
  * Gap filling (BrushSettings.fillGaps), on the painted layer before it goes
- * over the paper. A gap is a patch of paper the strokes leave, at most
- * uR px across: a morphological closing of the painted area (grow it by uR,
- * then shrink it back by uR) covers exactly those, while larger empty areas
- * stay paper. Growing and shrinking are distance tests, each done with a
- * jump flood at a quarter of the resolution. The gaps are filled with the average of the colours
- * around them, from the layer's mipmaps, under the strokes.
+ * over the paper: the paper between strokes, up to about the gap size
+ * across, is filled with the paint's average colour round it, under the
+ * strokes. How much is gap, and the colour, both come from the layer's
+ * mipmaps (see gapCompositeFrag). Two options need distances, from a jump
+ * flood at a quarter of the resolution: only gaps closed all the way round
+ * (enclosedOnly), and the background interpolation.
  */
 
 // Seeds: each painted pixel (mostly covered at the flood's mip level) is its own seed.
@@ -1723,46 +1723,42 @@ void main() {
 }
 `;
 
-// The closed area: farther than uR from everything the grown area left
-// out. Soft over a pixel and a half, so it scales up smoothly. With
-// uEnclosed, less what open paper reached (and the pixels round it, so the
-// mask, scaled up, doesn't fringe the paint along it).
+// Only gaps the paint closes all the way round (FillOptions.enclosedOnly):
+// none where open paper reached, or next to it (so the mask, scaled up,
+// doesn't fringe the paint along it), softly over the 3 x 3 round each pixel.
 export const gapMaskFrag = /* glsl */ `#version 300 es
 precision highp float;
-precision highp isampler2D;
-uniform isampler2D uSeeds;
 uniform sampler2D uReach;
-uniform bool uEnclosed;
-uniform float uR;
-uniform float uSoft;  // feather, × uR
 out vec4 mask;
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
-  ivec2 s = texelFetch(uSeeds, p, 0).xy;
-  float m = s.x < 0 ? 1.0 : smoothstep(uR - 0.5, uR + 1.0 + uSoft * uR, length(vec2(s - p)));
-  if (uEnclosed && m > 0.0) {
-    ivec2 last = textureSize(uReach, 0) - 1;
-    for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
-      if (texelFetch(uReach, clamp(p + ivec2(x, y), ivec2(0), last), 0).r > 0.75) m = 0.0;
-    }
+  ivec2 last = textureSize(uReach, 0) - 1;
+  float open = 0.0;
+  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+    if (texelFetch(uReach, clamp(p + ivec2(x, y), ivec2(0), last), 0).r > 0.75) open += 1.0;
   }
-  mask = vec4(m);
+  mask = vec4(1.0 - smoothstep(0.0, 3.0, open));
 }
 `;
 
-// The painted layer over the paper, with its gaps filled by the average of
-// the colours around them: the paint within about uR px (paper doesn't
-// count), from the layer's mip level of that size, sampled 3 x 3 with tent
-// weights so the average changes smoothly. Where even that finds almost no
-// paint, twice as far. Then thinned (uOpacity) and broken up by a grainy
-// texture (uTexture).
+// The painted layer over the paper, with its gaps filled.
+//
+// How much of a pixel is gap comes from how covered the paper is round it:
+// the paint's coverage averaged over about uGap px (from the layer's mip
+// level of that size, sampled 3 x 3 with tent weights, so it changes
+// smoothly). Paper between strokes up to about uGap px apart is mostly
+// covered round about, so it's filled; open paper isn't, so it stays
+// paper; between the two the fill fades out (over more with uSoft), along
+// the paint's own outline rather than in round-edged patches. The fill is
+// the paint's average colour over about uR px (the same samples, when uR
+// is uGap), thinned (uOpacity) and broken up by a grainy texture (uTexture).
 //
 // Paper left beyond the gaps, where the Gaussian render (uGauss, the
-// occluders' unfaded one) shows a
-// solid surface, is a hole: the strokes there were hidden by a rule, faded
-// by the size limits, or too faint one by one though the scene is solid. It
-// is underpainted with the Gaussian render's own colour, as solid as the
-// render is there, so empty areas (open sky, the scene's edges) stay paper.
+// occluders' unfaded one) shows a solid surface, is a hole: the strokes
+// there were hidden by a rule, faded by the size limits, or too faint one
+// by one though the scene is solid. It is underpainted with the Gaussian
+// render's own colour, as solid as the render is there, so empty areas
+// (open sky, the scene's edges) stay paper.
 //
 // Background interpolation (uBlend px, 0 off): what's still empty after
 // that fades from the colour of the paint beside it, averaged over about
@@ -1771,9 +1767,12 @@ void main() {
 export const gapCompositeFrag = /* glsl */ `#version 300 es
 precision highp float;
 uniform sampler2D uLayer;
-uniform sampler2D uMask;
+uniform sampler2D uMask;  // with uEnclosed: what enclosedOnly allows (see gapMaskFrag)
+uniform bool uEnclosed;
 uniform sampler2D uGauss;
 uniform int uBackfill;
+uniform float uGap;      // px, the gap size
+uniform float uSoft;     // FillOptions.softness
 uniform float uR;        // px, how far to average colours
 uniform float uMaxLevel;
 uniform float uOpacity;
@@ -1795,10 +1794,9 @@ float vnoise(vec2 p) {
   return mix(mix(hash2(i), hash2(i + vec2(1, 0)), f.x), mix(hash2(i + vec2(0, 1)), hash2(i + vec2(1, 1)), f.x), f.y);
 }
 
-// The paint's average colour within about r px (paper doesn't count), from
-// the layer's mip level of that size, 3 x 3 with tent weights so it changes
-// smoothly; where even that finds almost no paint, twice as far (twice
-// more). Premultiplied: alpha 0 where there's none.
+// The paint within about r px, from the layer's mip level of that size,
+// 3 x 3 with tent weights (summing to 16) so it changes smoothly.
+// Premultiplied: its alpha / 16 is how covered the paper is round about.
 vec4 tent(float r) {
   vec2 px = 1.0 / vec2(textureSize(uLayer, 0));
   float level = min(log2(max(r, 1.0)), uMaxLevel);
@@ -1809,6 +1807,8 @@ vec4 tent(float r) {
   }
   return sum;
 }
+// The paint's average colour within about r px; where that finds almost
+// none, twice as far (twice more).
 vec4 paintAround(float r) {
   vec4 sum = vec4(0.0);
   for (int pass = 0; pass < 3; pass++) {
@@ -1821,7 +1821,14 @@ vec4 paintAround(float r) {
 
 void main() {
   vec4 layer = textureLod(uLayer, vUV, 0.0);
-  float gap = texture(uMask, vUV).r;
+  // Covered: nothing to fill.
+  if (layer.a > 254.5 / 255.0) { fragColor = layer; return; }
+  vec4 round = tent(uGap);
+  float cover = round.a / 16.0;
+  // (A gap uGap across, between solid paint, is about 0.55 covered; open
+  // paper at the paint's straight edge 0.5, half uGap out 0.28.)
+  float gap = smoothstep(mix(0.3, 0.12, uSoft), 0.44, cover);
+  if (uEnclosed) gap *= texture(uMask, vUV).r;
   float m = gap * (1.0 - layer.a) * uOpacity;
   if (uTexture > 0.0 && m > 0.0) {
     // Dry-brush scumble: streaky grain, stretched a little sideways, that
@@ -1833,15 +1840,16 @@ void main() {
   }
   vec4 fill = vec4(0.0);
   if (m > 1.0 / 255.0) {
-    vec4 sum = paintAround(uR);
-    if (sum.a > 1e-4) fill = vec4(sum.rgb / sum.a, 1.0) * m;
+    vec4 sum = uR == uGap ? round : tent(uR);
+    if (sum.a < 0.02 * 16.0) sum = round;  // (closer than the gap: little paint that near)
+    fill = vec4(sum.rgb / sum.a, 1.0) * m;
   }
   vec4 back = vec4(0.0);
   if (uBackfill == 1) {
     vec4 g = texture(uGauss, vUV);
     // Where gap and hole meet, the gap fill (at uOpacity) fades out as this
     // fades in: their sum steps evenly from uOpacity to whole, no paler seam.
-    float left = (1.0 - layer.a) * (1.0 - texture(uMask, vUV).r);
+    float left = (1.0 - layer.a) * (1.0 - gap);
     // Wholly from a fifth covered up: scans are often thin right in front of
     // and under the capture path (a road the camera walked down, say), and
     // over paper that reads as a hole where a dark backdrop hid it. Next to
@@ -1857,8 +1865,8 @@ void main() {
     // How much: the paint's coverage blurred over about uBlend (a half at a
     // long straight edge, falling to none about uBlend out), so it's smooth
     // everywhere and a lone fleck hardly glows; and nothing past uBlend.
-    float cover = tent(uBlend * 0.5).a / 16.0;
-    float a = smoothstep(0.0, 0.45, cover) * (1.0 - smoothstep(0.85, 1.0, d));
+    float c = tent(uBlend * 0.5).a / 16.0;
+    float a = smoothstep(0.0, 0.45, c) * (1.0 - smoothstep(0.85, 1.0, d));
     if (left * a > 1.0 / 255.0) {
       vec4 sum = paintAround(max(d * uBlend * 1.5, 4.0 * uPx));
       if (sum.a > 1e-4) toBack = vec4(sum.rgb / sum.a, 1.0) * left * a;

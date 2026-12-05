@@ -1277,96 +1277,79 @@ export class StrokeRenderer {
       reach: link(gl, paperVert, gapReachFrag),
       composite: link(gl, paperVert, gapCompositeFrag),
     });
-    this.timer.begin('gaps (seed)');
     gl.disable(gl.BLEND);
-    gl.bindTexture(gl.TEXTURE_2D, g.layer.tex);
-    gl.generateMipmap(gl.TEXTURE_2D);
     gl.bindVertexArray(this.paperVao);
     const hr = r / GAP_SCALE;  // in the floods' pixels
     // Background interpolation: how far the paint fades into the background (device px; 0 off).
     const blend = Math.min(Math.max(b?.backgroundBlend ?? 0, 0) * f.pxScale, 1024);
     const hb = blend / GAP_SCALE;
-    const [hw, hh] = [g.flood[0].w, g.flood[0].h];
-    gl.viewport(0, 0, hw, hh);
+    const enclosed = !!b?.enclosedOnly;
+    this.timer.begin('gaps (mipmaps)');
     gl.activeTexture(gl.TEXTURE0);
-    const pass = (prog: ReturnType<typeof link>, to: Target, from: WebGLTexture | null, set: (u: Record<string, WebGLUniformLocation | null>) => void) => {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, to.fbo);
-      gl.useProgram(prog.program);
-      gl.bindTexture(gl.TEXTURE_2D, from);
-      set(prog.u);
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-    };
-    // Jump flood from flood[0], with steps from the first power of two past
-    // the radius down to 1 (and 1 again), ending back in flood[0].
-    const steps: number[] = [];
-    for (let s = 2 ** Math.ceil(Math.log2(Math.max(hr, hb, 1))); s >= 1; s /= 2) steps.push(s);
-    steps.push(1);
-    if (steps.length % 2) steps.push(1);
-    const floodFill = () => {
+    gl.bindTexture(gl.TEXTURE_2D, g.layer.tex);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    // Distances, only for the options that need them.
+    if (enclosed || blend > 0) {
+      const [hw, hh] = [g.flood[0].w, g.flood[0].h];
+      gl.viewport(0, 0, hw, hh);
+      const pass = (prog: ReturnType<typeof link>, to: Target, from: WebGLTexture | null, set: (u: Record<string, WebGLUniformLocation | null>) => void) => {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, to.fbo);
+        gl.useProgram(prog.program);
+        gl.bindTexture(gl.TEXTURE_2D, from);
+        set(prog.u);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      };
       this.timer.begin('gaps (jump flood)');
+      // Each painted pixel seeds a jump flood from flood[0], with steps from
+      // the first power of two past the reach down to 1 (and 1 again), ending
+      // back in flood[0].
+      pass(p.seed, g.flood[0], g.layer.tex, (u) => {
+        gl.uniform1i(u.uLayer, 0);
+        gl.uniform1f(u.uLevel, Math.log2(GAP_SCALE));
+      });
+      const steps: number[] = [];
+      for (let s = 2 ** Math.ceil(Math.log2(Math.max(enclosed ? hr : 0, hb, 1))); s >= 1; s /= 2) steps.push(s);
+      steps.push(1);
+      if (steps.length % 2) steps.push(1);
       steps.forEach((s, i) => pass(p.flood, g.flood[(i + 1) % 2], g.flood[i % 2].tex, (u) => {
         gl.uniform1i(u.uSeeds, 0);
         gl.uniform1i(u.uStep, s);
       }));
-    };
-    pass(p.seed, g.flood[0], g.layer.tex, (u) => {
-      gl.uniform1i(u.uLayer, 0);
-      gl.uniform1f(u.uLevel, Math.log2(GAP_SCALE));
-    });
-    floodFill();
-    this.timer.begin('gaps (distance)');
-    // Each pixel's distance from the paint, for the background interpolation.
-    if (blend > 0) {
-      pass(p.near, g.near, g.flood[0].tex, (u) => {
-        gl.uniform1i(u.uSeeds, 0);
-        gl.uniform1f(u.uR, hb);
-      });
-    }
-    pass(p.far, g.flood[1], g.flood[0].tex, (u) => {
-      gl.uniform1i(u.uSeeds, 0);
-      gl.uniform1f(u.uR, hr);
-    });
-    // Only gaps closed all the way round: spread the open paper (the far
-    // pixels) through bare paper, REACH_STEPS steps of up to k px each.
-    const enclosed = !!b?.enclosedOnly;
-    let reached = g.reach[0];
-    if (enclosed) {
-      this.timer.begin('gaps (enclosed)');
-      gl.activeTexture(gl.TEXTURE1);
-      gl.bindTexture(gl.TEXTURE_2D, g.flood[1].tex);
-      gl.activeTexture(gl.TEXTURE0);  // (pass binds its source to the active unit)
-      pass(p.reachInit, g.reach[0], g.layer.tex, (u) => {
-        gl.uniform1i(u.uLayer, 0);
-        gl.uniform1f(u.uLevel, Math.log2(GAP_SCALE));
-        gl.uniform1i(u.uFar, 1);
-      });
-      gl.activeTexture(gl.TEXTURE0);
-      const k = Math.min(Math.max(Math.ceil(hr / 2), 2), 24);
-      for (let i = 0; i < REACH_STEPS; i++) {
-        pass(p.reach, g.reach[(i + 1) % 2], g.reach[i % 2].tex, (u) => {
-          gl.uniform1i(u.uReach, 0);
-          gl.uniform1i(u.uK, k);
+      // Each pixel's distance from the paint, for the background interpolation.
+      if (blend > 0) {
+        this.timer.begin('gaps (distance)');
+        pass(p.near, g.near, g.flood[0].tex, (u) => {
+          gl.uniform1i(u.uSeeds, 0);
+          gl.uniform1f(u.uR, hb);
         });
       }
-      reached = g.reach[REACH_STEPS % 2];
+      // Only gaps closed all the way round: the open paper (farther than the
+      // gap size from paint) spreads through bare paper, REACH_STEPS steps of
+      // up to k px each; the mask is what it didn't reach.
+      if (enclosed) {
+        this.timer.begin('gaps (enclosed)');
+        pass(p.far, g.flood[1], g.flood[0].tex, (u) => {
+          gl.uniform1i(u.uSeeds, 0);
+          gl.uniform1f(u.uR, hr);
+        });
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, g.flood[1].tex);
+        gl.activeTexture(gl.TEXTURE0);  // (pass binds its source to the active unit)
+        pass(p.reachInit, g.reach[0], g.layer.tex, (u) => {
+          gl.uniform1i(u.uLayer, 0);
+          gl.uniform1f(u.uLevel, Math.log2(GAP_SCALE));
+          gl.uniform1i(u.uFar, 1);
+        });
+        const k = Math.min(Math.max(Math.ceil(hr / 2), 2), 24);
+        for (let i = 0; i < REACH_STEPS; i++) {
+          pass(p.reach, g.reach[(i + 1) % 2], g.reach[i % 2].tex, (u) => {
+            gl.uniform1i(u.uReach, 0);
+            gl.uniform1i(u.uK, k);
+          });
+        }
+        pass(p.mask, g.mask, g.reach[REACH_STEPS % 2].tex, (u) => gl.uniform1i(u.uReach, 0));
+      }
     }
-    // The far seeds are in flood[1]: copy them to flood[0] through one more step of 0 length.
-    pass(p.flood, g.flood[0], g.flood[1].tex, (u) => {
-      gl.uniform1i(u.uSeeds, 0);
-      gl.uniform1i(u.uStep, 0);
-    });
-    floodFill();
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, reached.tex);
-    gl.activeTexture(gl.TEXTURE0);
-    this.timer.begin('gaps (mask)');
-    pass(p.mask, g.mask, g.flood[0].tex, (u) => {
-      gl.uniform1i(u.uSeeds, 0);
-      gl.uniform1i(u.uReach, 1);
-      gl.uniform1i(u.uEnclosed, enclosed ? 1 : 0);
-      gl.uniform1f(u.uR, hr);
-      gl.uniform1f(u.uSoft, clamp(b?.softness, 0, 1, 0));
-    });
 
     this.timer.begin('gaps (composite)');
     gl.bindFramebuffer(gl.FRAMEBUFFER, out);
@@ -1384,6 +1367,9 @@ export class StrokeRenderer {
     gl.bindTexture(gl.TEXTURE_2D, backfill && this.depth ? this.depth.whole : null);
     gl.uniform1i(p.composite.u.uGauss, 2);
     gl.uniform1i(p.composite.u.uBackfill, backfill && this.depth ? 1 : 0);
+    gl.uniform1i(p.composite.u.uEnclosed, enclosed ? 1 : 0);
+    gl.uniform1f(p.composite.u.uGap, r);
+    gl.uniform1f(p.composite.u.uSoft, clamp(b?.softness, 0, 1, 0));
     gl.uniform1f(p.composite.u.uR, r * clamp(b?.spread, 0.25, 3, 1));
     gl.uniform1f(p.composite.u.uMaxLevel, g.levels - 1);
     gl.uniform1f(p.composite.u.uOpacity, clamp(b?.opacity, 0, 1, 1));
