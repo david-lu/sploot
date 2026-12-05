@@ -1,7 +1,8 @@
 /**
  * A skinned mesh as a sploot layer: skinned on the GPU (each vertex by up to
- * four bones, their matrices in a float texture), lit softly, faceted for a
- * low-poly model.
+ * four bones, their matrices in a float texture), toon shaded in soft bands,
+ * outlined in ink (see `outline`) and painted in dabs to sit among the
+ * strokes (see `paint`); faceted for a low-poly model.
  *
  * Sploot sorts a layer's parts among the splats each by its centre, a part
  * all in front of or all behind each splat. So the mesh is split by bone:
@@ -21,9 +22,13 @@ layout(location = 3) in uvec4 aBones;
 layout(location = 4) in vec4 aWeights;
 uniform mat4 uModel, uView, uProj;
 uniform highp sampler2D uJoints;
+uniform float uOutline;  // > 0: the outline's hull, this many target pixels wide
+uniform float uPxScale;  // a target pixel at view distance 1, view units
 out vec3 vPos;
 out vec3 vNormal;
 out vec3 vColor;
+out vec3 vBind;   // where it is on the body (bind space): the paint stays put as it moves
+out vec3 vBindN;
 flat out vec3 vFlatColor;  // (one colour a triangle, for low poly)
 mat4 joint(uint i) {
   int x = int(i) * 4;
@@ -35,36 +40,115 @@ void main() {
             + joint(aBones.z) * aWeights.z + joint(aBones.w) * aWeights.w;
   mat4 mv = uView * uModel * skin;
   vec4 p = mv * vec4(aPos, 1.0);
-  vPos = p.xyz;
   vNormal = mat3(mv) * aNormal;
+  if (uOutline > 0.0) {
+    // The outline: an inverted hull, the surface pushed out along its
+    // normal (the same pixels wide near or far, and a little wider or
+    // narrower along it, as an inked line is), then pushed back behind the
+    // surface so only what sticks out past the silhouette shows.
+    uint h = uint(int(floor(aPos.x * 61.0)) * 73856093 ^ int(floor(aPos.y * 61.0)) * 19349663 ^ int(floor(aPos.z * 61.0)) * 83492791);
+    h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
+    float w = uOutline * uPxScale * -p.z * (0.8 + 0.4 * float(h & 255u) / 255.0);
+    p.xyz += normalize(vNormal) * w;
+    p.xyz += normalize(p.xyz) * w * 4.0;
+  }
+  vPos = p.xyz;
   vColor = aColor;
   vFlatColor = aColor;
+  vBind = aPos;
+  vBindN = aNormal;
   gl_Position = uProj * p;
 }`;
 
+// Toon shaded, in soft-edged bands (shadow, half light, light, and a rim),
+// and painted: the surface is covered in dabs (stretched cells of a
+// Voronoi pattern on the body, each laid its own way), each a little
+// lighter or darker, warmer or cooler, with bristle streaks along it; the
+// light's bands break along them, as a painter's would.
 const frag = /* glsl */ `#version 300 es
 precision highp float;
 in vec3 vPos;
 in vec3 vNormal;
 in vec3 vColor;
+in vec3 vBind;
+in vec3 vBindN;
 flat in vec3 vFlatColor;
 uniform vec3 uLight;   // toward the key light, view space
 uniform vec3 uUp;      // the world's up, view space
 uniform bool uFlat;
+uniform vec2 uPaint;   // dabs per model unit, and how much paint (0: plain toon)
+uniform vec4 uLine;    // the outline's colour; a = 1 while drawing it
 out vec4 o;
+
+uint hash(uint x) {
+  x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+  return x;
+}
+uint cellHash(ivec3 c) {
+  return hash(uint(c.x) * 73856093u ^ uint(c.y) * 19349663u ^ uint(c.z) * 83492791u);
+}
+vec3 rand3(uint h) {
+  return vec3(float(h & 1023u), float((h >> 10) & 1023u), float((h >> 20) & 1023u)) / 1023.0;
+}
+// Smooth 1D value noise (for the bristles).
+float noise1(float x, float seed) {
+  float i = floor(x), f = fract(x);
+  float a = float(hash(uint(int(i) + 4096) ^ uint(seed * 65535.0)) & 1023u) / 1023.0;
+  float b = float(hash(uint(int(i) + 4097) ^ uint(seed * 65535.0)) & 1023u) / 1023.0;
+  return mix(a, b, f * f * (3.0 - 2.0 * f));
+}
+// A step at t, softened over w either side: a band's edge, rounded.
+float band(float x, float t, float w) { return smoothstep(t - w, t + w, x); }
+
 void main() {
+  if (uLine.a > 0.0) { o = vec4(uLine.rgb, 1.0); return; }
   vec3 v = normalize(-vPos);
-  // Faceted: the triangle's own normal, from how the position changes across the pixel.
+  // Faceted (low-poly models): the triangle's own normal; else the smooth one.
   vec3 n = uFlat ? normalize(cross(dFdx(vPos), dFdy(vPos))) : normalize(vNormal);
   n = faceforward(n, -v, n);
-  float key = max(dot(n, uLight), 0.0);
-  // Sky above, warm bounce from the ground below, a warm key and a soft rim.
-  vec3 sky = mix(vec3(0.5, 0.45, 0.42), vec3(0.78, 0.82, 0.9), 0.5 + 0.5 * dot(n, uUp));
-  vec3 lit = sky * 0.62 + vec3(1.0, 0.95, 0.86) * (0.55 * key);
-  float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0);
   vec3 col = uFlat ? vFlatColor : vColor;
-  vec3 c = col * lit + rim * 0.18 * mix(col, vec3(1.0), 0.5);
-  o = vec4(c, 1.0);
+
+  // The dab this pixel is in: the nearest of a jittered point a cell, each
+  // dab stretched along its own direction on the surface (so they're
+  // strokes, overlapping one way and another, not round cells).
+  float paint = uPaint.y;
+  vec3 dab = vec3(0.5), q = vBind * uPaint.x;
+  float bristle = 0.5;
+  if (paint > 0.0) {
+    vec3 bn = normalize(vBindN);
+    ivec3 c0 = ivec3(floor(q));
+    float f1 = 1e9;
+    uint best = 0u;
+    vec3 at = vec3(0.0), dir = vec3(1.0, 0.0, 0.0);
+    for (int z = -1; z <= 1; z++) for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+      ivec3 c = c0 + ivec3(x, y, z);
+      uint h = cellHash(c);
+      vec3 pt = vec3(c) + 0.15 + 0.7 * rand3(h);
+      vec3 r = rand3(hash(h ^ 0x5bd1e995u)) - 0.5;
+      vec3 d = normalize(r - dot(r, bn) * bn + 1e-4);
+      vec3 e = q - pt;
+      float along = dot(e, d);
+      float dist = length(vec2(along / 2.6, length(e - along * d)));
+      if (dist < f1) { f1 = dist; best = h; at = pt; dir = d; }
+    }
+    dab = rand3(hash(best));
+    // Bristle streaks along the dab, varying across it.
+    float across = dot(q - at, cross(bn, dir));
+    bristle = 0.6 * noise1(across * 16.0, dab.z) + 0.4 * noise1(across * 37.0, dab.x);
+  }
+
+  // The light, in bands whose edges the dabs and bristles push about.
+  float key = dot(n, uLight) + paint * (0.28 * (dab.x - 0.5) + 0.14 * (bristle - 0.5));
+  float lit = 0.5 * band(key, -0.05, 0.06) + 0.5 * band(key, 0.45, 0.06);
+  // Cool shadows, warm light; the sky's blue on what faces up.
+  vec3 shade = mix(vec3(0.6, 0.6, 0.74), vec3(1.08, 1.02, 0.92), lit);
+  shade *= mix(1.0, 1.06, band(dot(n, uUp), 0.4, 0.15));
+  float rim = band(1.0 - max(dot(n, v), 0.0) + 0.1 * paint * (bristle - 0.5), 0.72, 0.05);
+  // Each dab's paint a little different: lighter or darker, warmer or cooler.
+  vec3 pc = col * (1.0 + paint * (0.14 * (dab.y - 0.5) + 0.08 * (bristle - 0.5)));
+  pc += paint * 0.035 * (dab.z - 0.5) * vec3(1.0, 0.2, -0.8);
+  vec3 c = pc * shade + rim * 0.22 * mix(pc, vec3(1.0, 0.97, 0.9), 0.6);
+  o = vec4(max(c, 0.0), 1.0);
 }`;
 
 interface Part {
@@ -82,6 +166,19 @@ export class SkinnedLayer implements Layer {
   light: Vec3 = [-0.45, 0.7, 0.55];
   /** The world's up, for the sky light (set each frame). */
   up: Vec3 = [0, 1, 0];
+  /**
+   * The paint over the toon shading: how many dabs span the figure's
+   * height, and how much they vary it (0: plain toon; 1: the default).
+   */
+  paint = { dabs: 48, amount: 1 };
+  /**
+   * The ink line round the figure and where its parts overlap: its width,
+   * pixels for a 1000-pixel-high picture (scaled with the picture; 0 for
+   * none), and its colour.
+   */
+  outline = { width: 2.4, color: [0.05, 0.04, 0.04] as Vec3 };
+  /** The model's height, model units (for the dabs' size). */
+  private height = 1;
   /** Column-major: the model's space to the world's. */
   readonly matrix = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
   private model: SkinnedModel | null = null;
@@ -101,6 +198,9 @@ export class SkinnedLayer implements Layer {
   setModel(model: SkinnedModel) {
     this.disposeGpu();
     this.model = model;
+    let lo = Infinity, hi = -Infinity;
+    for (let i = 1; i < model.positions.length; i += 3) { lo = Math.min(lo, model.positions[i]); hi = Math.max(hi, model.positions[i]); }
+    this.height = hi > lo ? hi - lo : 1;
     this.parts = splitParts(model);
     (this as { near: Float32Array }).near = new Float32Array(this.parts.length);
     this.joints = new Float32Array(model.slots.length * 16);
@@ -173,7 +273,21 @@ export class SkinnedLayer implements Layer {
     const vl = Math.hypot(vx, vy, vz) || 1;
     gl.uniform3f(g.u.uUp, vx / vl, vy / vl, vz / vl);
     gl.uniform1i(g.u.uFlat, model.flat ? 1 : 0);
+    gl.uniform2f(g.u.uPaint, this.paint.dabs / this.height, Math.max(this.paint.amount, 0));
     gl.bindVertexArray(g.vao);
+    // The outline first, in the colour pass only (it's behind the surface,
+    // so it never hides it, and the depth pre-pass doesn't need it).
+    const line = ctx.pass === 'color' ? this.outline.width * ctx.height / 1000 : 0;
+    if (line > 0) {
+      // (A pixel at view distance 1: the projection's vertical scale over half the height.)
+      gl.uniform1f(g.u.uPxScale, 2 / (ctx.proj[5] * ctx.height));
+      gl.uniform1f(g.u.uOutline, line);
+      const [r, gg, b] = this.outline.color;
+      gl.uniform4f(g.u.uLine, r, gg, b, 1);
+      gl.drawElements(gl.TRIANGLES, p.count, gl.UNSIGNED_INT, p.start * 4);
+    }
+    gl.uniform1f(g.u.uOutline, 0);
+    gl.uniform4f(g.u.uLine, 0, 0, 0, 0);
     gl.drawElements(gl.TRIANGLES, p.count, gl.UNSIGNED_INT, p.start * 4);
     gl.bindVertexArray(null);
   }
@@ -325,6 +439,6 @@ function link(gl: WebGL2RenderingContext) {
   gl.linkProgram(p);
   if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(`monet: skinned program: ${gl.getProgramInfoLog(p)}`);
   const u: Record<string, WebGLUniformLocation | null> = {};
-  for (const name of ['uModel', 'uView', 'uProj', 'uJoints', 'uLight', 'uUp', 'uFlat']) u[name] = gl.getUniformLocation(p, name);
+  for (const name of ['uModel', 'uView', 'uProj', 'uJoints', 'uLight', 'uUp', 'uFlat', 'uPaint', 'uOutline', 'uPxScale', 'uLine']) u[name] = gl.getUniformLocation(p, name);
   return { prog: p, u };
 }

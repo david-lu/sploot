@@ -31,8 +31,15 @@ export class MonetViewer extends SplootViewer {
   readonly character = new Character();
   /** Called when the scene's collision starts building (null) and when it's ready. */
   onCollision?: (grid: CollisionGrid | null) => void;
-  /** The boom's length, in eye heights, its height over the eyes, and how far the camera tips down from where the controls look (radians). */
+  /**
+   * The boom's length, in eye heights (the wheel, a trackpad's pinch or
+   * scroll, or a touch pinch change it in third person, between boomMin and
+   * boomMax), its height over the eyes, and how far the camera tips down
+   * from where the controls look (radians).
+   */
   boom = 3;
+  boomMin = 1.2;
+  boomMax = 12;
   boomRise = 0.3;
   boomTilt = 0.12;
   /** How much of their opacity what's between the camera and the character keeps (third person). */
@@ -66,6 +73,15 @@ export class MonetViewer extends SplootViewer {
     this.overlay = new VoxelOverlay(this.renderer.gl);
     this.character.layer.visible = this.viewMode === 'third';
     this.addLayer(this.character.layer);
+    this.setZoom();
+  }
+
+  /** In third person the wheel and pinch change the boom's length (in first person they move, as in sploot). */
+  private setZoom() {
+    this.controls.zoom = this.viewMode === 'third' ? (by) => {
+      this.boom = Math.min(Math.max(this.boom * Math.exp(-by), this.boomMin), this.boomMax);
+      this.dirty = true;
+    } : null;
   }
 
   // --- The camera.
@@ -78,6 +94,7 @@ export class MonetViewer extends SplootViewer {
     if (v === this.viewMode) return;
     this.viewMode = v;
     this.character.layer.visible = v === 'third';
+    this.setZoom();
     this.layerChanged();
   }
 

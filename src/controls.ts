@@ -76,6 +76,13 @@ export class OrbitControls {
    * setting the camera with `set` or `setEye`, aren't moves.
    */
   collide: ((from: Vec3, to: Vec3) => Vec3) | null = null;
+  /**
+   * What the wheel, a trackpad's pinch or scroll and a touch pinch do
+   * instead of moving forward and back (a game's camera distance): called
+   * with how far in (positive) or out, about 1 for doubling the spread of
+   * the fingers; null moves.
+   */
+  zoom: ((by: number) => void) | null = null;
   /** The key (a KeyboardEvent code) that goes in and out of first person, as does a double-click (see `firstPerson`); null for neither. */
   firstPersonKey: string | null = 'Tab';
   onChange: () => void = () => {};
@@ -236,7 +243,11 @@ export class OrbitControls {
       // Spreading the fingers moves forward (doubling their spread, about
       // three-quarters of the distance to the target), pinching moves back.
       const d = this.pinch();
-      if (this.pinchDist > 0 && d > 0) this.move([0, 0, Math.log(d / this.pinchDist) * this.distance * this.speed]);
+      if (this.pinchDist > 0 && d > 0) {
+        const by = Math.log(d / this.pinchDist);
+        if (this.zoom) this.zoom(by);
+        else this.move([0, 0, by * this.distance * this.speed]);
+      }
       this.pinchDist = d;
       this.pan(dx / 2, dy / 2);
     } else {
@@ -312,6 +323,12 @@ export class OrbitControls {
     if (!this.enabled) return;
     e.preventDefault();
     const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+    if (this.zoom) {
+      // (A trackpad's pinch comes as the wheel with Ctrl held, in smaller steps.)
+      this.zoom(Math.max(Math.min(-delta * (e.ctrlKey ? 0.01 : 0.002), 0.5), -0.5));
+      this.onChange();
+      return;
+    }
     this.move([0, 0, Math.max(Math.min(-delta * 0.002, 0.5), -0.5) * this.distance * this.speed]);
     this.onChange();
   };

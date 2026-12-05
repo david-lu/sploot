@@ -3,7 +3,8 @@
  * (no files to fetch), skinned to a 22-joint skeleton, with idle, walk, run,
  * air and landing clips authored as joint curves. Adult proportions (about
  * seven and a half heads tall, slim limbs), muted outdoor colours, a small
- * daypack; faceted shading.
+ * daypack; bright colours, shaded round (each vertex's normal the average of
+ * the triangles round it).
  *
  * Model space: y up, facing +z, the character's left along +x, feet at y 0,
  * about 1 tall. A rest pose with no rotations, so each clip's angles are
@@ -46,11 +47,11 @@ const J_INDEX = new Map(skeleton.map((j, i) => [j.name, i]));
 const ji = (name: string) => J_INDEX.get(name)!;
 const posOf = (name: string) => skeleton[ji(name)].at;
 
-// --- Colours: muted, as outdoor clothes are.
+// --- Colours: bright, as a hiker's are, so the figure stands out from the scene.
 const C = {
-  skin: [0.84, 0.66, 0.55], hair: [0.2, 0.14, 0.1], lip: [0.7, 0.5, 0.45], eye: [0.12, 0.1, 0.1],
-  jacket: [0.24, 0.43, 0.47], jacketDark: [0.18, 0.33, 0.37], trousers: [0.24, 0.25, 0.29],
-  boot: [0.36, 0.25, 0.17], sole: [0.16, 0.14, 0.12], pack: [0.55, 0.42, 0.25], packDark: [0.42, 0.31, 0.18],
+  skin: [0.96, 0.76, 0.62], hair: [0.36, 0.22, 0.13], lip: [0.86, 0.5, 0.45], eye: [0.14, 0.11, 0.1],
+  jacket: [0.93, 0.34, 0.2], jacketDark: [0.78, 0.25, 0.15], trousers: [0.3, 0.42, 0.66],
+  boot: [0.58, 0.37, 0.2], sole: [0.22, 0.18, 0.15], pack: [0.98, 0.78, 0.26], packDark: [0.86, 0.6, 0.17],
 } satisfies Record<string, number[]>;
 type Rgb = number[];
 
@@ -150,6 +151,28 @@ class Mesh {
       }
     }
   }
+}
+
+/**
+ * Each vertex's normal for round shading: the triangles round it, weighted
+ * by their area (a box's corner leans out evenly, a ring of a tube points
+ * out of it, tilted as the tube narrows).
+ */
+function smoothNormals(pos: number[], idx: number[]): Float32Array {
+  const n = new Float32Array(pos.length);
+  for (let t = 0; t < idx.length; t += 3) {
+    const [a, b, c] = [idx[t] * 3, idx[t + 1] * 3, idx[t + 2] * 3];
+    const e1 = [pos[b] - pos[a], pos[b + 1] - pos[a + 1], pos[b + 2] - pos[a + 2]];
+    const e2 = [pos[c] - pos[a], pos[c + 1] - pos[a + 1], pos[c + 2] - pos[a + 2]];
+    // (The cross product's length is twice the area: weighted by it.)
+    const f = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+    for (const v of [a, b, c]) for (let k = 0; k < 3; k++) n[v + k] += f[k];
+  }
+  for (let v = 0; v < n.length; v += 3) {
+    const l = Math.hypot(n[v], n[v + 1], n[v + 2]) || 1;
+    n[v] /= l; n[v + 1] /= l; n[v + 2] /= l;
+  }
+  return n;
 }
 
 function norm(v: Vec3): Vec3 {
@@ -397,7 +420,7 @@ export function hiker(): SkinnedModel {
   const slots = skeleton.map((j, i) => ({ joint: i, ibm: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -j.at[0], -j.at[1], -j.at[2], 1]) }));
   return {
     joints, slots,
-    positions: new Float32Array(m.pos), normals: new Float32Array(m.nrm), colors: new Float32Array(m.col),
+    positions: new Float32Array(m.pos), normals: smoothNormals(m.pos, m.idx), colors: new Float32Array(m.col),
     bones: new Uint16Array(m.bones), weights: new Float32Array(m.wts), indices: new Uint32Array(m.idx),
     clips: [
       clip('idle', 5, idleFrame, 40),
@@ -408,7 +431,6 @@ export function hiker(): SkinnedModel {
     ],
     // (The eyes' height over the top of the head.)
     eye: EYE_Y / Math.max(...m.pos.filter((_, i) => i % 3 === 1)),
-    flat: true,
     feet: ['footL', 'footR', 'toeL', 'toeR'],
   };
 }
