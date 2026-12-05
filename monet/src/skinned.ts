@@ -1,7 +1,7 @@
 /**
  * A skinned mesh as a sploot layer: skinned on the GPU (each vertex by up to
- * four bones, their matrices in a float texture), toon shaded in soft bands,
- * outlined in ink (see `outline`) and painted in dabs to sit among the
+ * four bones, their matrices in a float texture), shaded in three values
+ * (shadow, base, highlight) dragged one into the next, outlined in strokes (see `outline`) and painted in dabs to sit among the
  * strokes (see `paint`); faceted for a low-poly model.
  *
  * Sploot sorts a layer's parts among the splats each by its centre, a part
@@ -54,11 +54,11 @@ void main() {
   gl_Position = uProj * p;
 }`;
 
-// Toon shaded, in soft-edged bands (shadow, half light, light, and a rim),
-// and painted: the surface is covered in dabs (stretched cells of a
+// Shaded in three values (shadow, base and a highlight), each change
+// between them dragged on with a dry brush's texture (see `rough`), and painted: the surface is covered in dabs (stretched cells of a
 // Voronoi pattern on the body, each laid its own way), each a little
 // lighter or darker, warmer or cooler, with bristle streaks along it; the
-// light's bands break along them, as a painter's would.
+// changes between the values break along them, as a painter's would.
 const frag = /* glsl */ `#version 300 es
 precision highp float;
 in vec3 vPos;
@@ -80,6 +80,9 @@ uniform vec2 uPaint;   // dabs per model unit, and how much paint (0: plain toon
 // noise's frequency (a model unit), and while the strokes are animated, their step (0: still).
 uniform vec2 uTexWobble;
 uniform uint uStep;
+uniform float uRough;  // how rough, paint-like, the light's edges and the silhouette are (0: smooth)
+uniform vec4 uJitter;   // how much each dab varies: brightness, saturation, hue (radians), warmth
+uniform vec3 uDab;      // how far the dabs push the light's edges, how strong the bristles, how long a dab is (× its width)
 uniform vec3 uDiffuse;    // the light's colour on the lit side
 uniform vec3 uShadowCol;  // and the shadow's
 uniform vec4 uSpec;       // the highlight: colour, and how bright (0: none)
@@ -115,8 +118,24 @@ float fnoise(vec3 q) {
   return mix(mix(mix(r[0], r[1], f.x), mix(r[2], r[3], f.x), f.y),
              mix(mix(r[4], r[5], f.x), mix(r[6], r[7], f.x), f.y), f.z);
 }
-// A step at t, softened over w either side: a band's edge, rounded.
-float band(float x, float t, float w) { return smoothstep(t - w, t + w, x); }
+// A step from one value to the next across [t - w, t + w], textured: a
+// pixel takes the next value where the way across is past the brush's
+// texture there (tex, 0-1), so the change is dragged on in dry-brush
+// streaks rather than blended. (rough 0: a plain smooth step.)
+float brushStep(float x, float t, float w, float tex, float rough) {
+  float c = smoothstep(t - w, t + w, x);
+  return mix(c, smoothstep(tex - 0.08, tex + 0.08, c), rough);
+}
+
+// Turned round the colour wheel by a radians (in YIQ, keeping its brightness).
+vec3 hueRotate(vec3 c, float a) {
+  const mat3 toYIQ = mat3(0.299, 0.596, 0.211, 0.587, -0.274, -0.523, 0.114, -0.322, 0.312);
+  const mat3 toRGB = mat3(1.0, 1.0, 1.0, 0.956, -0.272, -1.106, 0.621, -0.647, 1.703);
+  vec3 y = toYIQ * c;
+  float cs = cos(a), sn = sin(a);
+  y.yz = vec2(y.y * cs - y.z * sn, y.y * sn + y.z * cs);
+  return toRGB * y;
+}
 
 void main() {
   // The texture's colour; where it's less opaque than its cutoff (hair
@@ -137,6 +156,16 @@ void main() {
     soft = uSoft[k];
   }
   vec3 col = (uFlat ? vFlatColor : vColor) * tex;
+  // Rough: the silhouette broken, as a brush leaves it: where the surface
+  // turns away, gaps by noise on the body (redrawn at each step when the
+  // textures wobble). (Before the depth and edge passes, so they match.)
+  float rough = uRough * (1.0 - 0.6 * soft);
+  if (rough > 0.0) {
+    float graze = abs(dot(normalize(vNormal), normalize(vPos)));
+    vec3 sq = vBind * uPaint.x * 2.5 + float(uStep % 251u) * vec3(1.7, 2.3, 0.9);
+    float gap = 0.65 * fnoise(sq) + 0.35 * fnoise(sq * 2.7 + 5.0);
+    if (graze < rough * 0.32 * gap) discard;
+  }
   if (uEdgePass) {
     vec3 nv = normalize(vNormal);
     o = vec4(-vPos.z, faceforward(nv, vPos, nv));
@@ -152,9 +181,9 @@ void main() {
   // strokes, overlapping one way and another, not round cells).
   // (Soft surfaces, a face: hardly any dabs, so no patches of colour.)
   float paint = uSmooth ? 0.0 : uPaint.y * (1.0 - 0.85 * soft);
-  vec3 dab = vec3(0.5), q = vBind * uPaint.x;
-  float bristle = 0.5;
-  if (paint > 0.0) {
+  vec3 dab = vec3(0.5), dab2 = vec3(0.5), q = vBind * uPaint.x;
+  float bristle = 0.5, ragged = 0.5, streak = 0.5;
+  if (paint > 0.0 || rough > 0.0) {
     vec3 bn = normalize(vBindN);
     ivec3 c0 = ivec3(floor(q));
     float f1 = 1e9;
@@ -174,37 +203,45 @@ void main() {
       vec3 d = normalize(r - dot(r, bn) * bn + 1e-4);
       vec3 e = q - pt;
       float along = dot(e, d);
-      float dist = length(vec2(along / 2.6, length(e - along * d)));
+      float dist = length(vec2(along / max(uDab.z, 0.2), length(e - along * d)));
       if (dist < f1) { f1 = dist; best = h; at = pt; dir = d; }
     }
     dab = rand3(hash(best));
+    dab2 = rand3(hash(best ^ 0x27d4eb2du));
     // (And its paint a little different each step.)
     if (uStep != 0u) dab = mix(dab, rand3(hash(best ^ (uStep * 0x85ebca6bu))), 0.3);
     // Bristle streaks along the dab, varying across it.
     float across = dot(q - at, cross(bn, dir));
     bristle = 0.6 * noise1(across * 16.0, dab.z) + 0.4 * noise1(across * 37.0, dab.x);
+    // Rough: streaks dragged along the dab, a dry brush's, for the light's edges to break along.
+    streak = fnoise(vec3(dot(q - at, dir) * 1.5, across * 14.0, dab.z * 50.0));
+    ragged = 0.55 * bristle + 0.45 * streak;
   }
 
-  // The light, in bands whose edges the dabs and bristles push about.
-  float key = dot(n, uLight) + paint * (0.28 * (dab.x - 0.5) + 0.14 * (bristle - 0.5));
-  // (Soft: the bands' edges blurred into a gradient, the shadow lighter and less blue.)
-  float bw = mix(0.06, 0.3, soft);
-  float lit = 0.5 * band(key, -0.05, bw) + 0.5 * band(key, 0.45, bw);
+  // Three values: shadow, base and the highlight, each change between them
+  // dragged on with the brush's texture (rough), across a zone the dabs
+  // push about. (Soft surfaces, a face: a wider change, a warmer shadow.)
+  float tex1 = clamp((ragged - 0.25) * 2.0, 0.0, 1.0) * 0.9 + 0.05;
+  float tex2 = clamp((streak - 0.25) * 2.0, 0.0, 1.0) * 0.9 + 0.05;
+  float key = dot(n, uLight) + paint * (uDab.x * (dab.x - 0.5) + 0.14 * uDab.y * (bristle - 0.5));
+  float lit = brushStep(key, 0.1, mix(0.04, 0.22, rough) + 0.15 * soft, tex1, rough);
   // (Smooth: plain diffuse, the light falling off with its angle, wrapped a little round the shadow side.)
   if (uSmooth) lit = clamp((dot(n, uLight) + 0.2) / 1.2, 0.0, 1.0);
-  // Cool shadows, warm light; the sky's blue on what faces up.
   vec3 shade = mix(mix(uShadowCol, vec3(1.0, 0.88, 0.78), 0.5 * soft), uDiffuse, lit);
-  shade *= mix(1.0, 1.06, band(dot(n, uUp), 0.4, 0.15));
-  float rim = uSmooth ? 0.0 : band(1.0 - max(dot(n, v), 0.0) + 0.1 * paint * (bristle - 0.5), 0.72, 0.05);
   // Each dab's paint a little different: lighter or darker, warmer or cooler.
-  vec3 pc = col * (1.0 + paint * (0.14 * (dab.y - 0.5) + 0.08 * (bristle - 0.5)));
-  pc += paint * 0.035 * (dab.z - 0.5) * vec3(1.0, 0.2, -0.8);
-  vec3 c = pc * shade + rim * 0.22 * mix(pc, vec3(1.0, 0.97, 0.9), 0.6);
-  // A highlight: the key light's reflection, a toon spot (smooth: a soft
-  // one), wider, softer and fainter on soft surfaces.
+  // (Brightness, warmth, saturation and hue, each by up to its jitter, either way.)
+  vec3 pc = col * (1.0 + paint * (uJitter.x * (dab.y - 0.5) + 0.08 * uDab.y * (bristle - 0.5)));
+  pc += paint * uJitter.w * (dab.z - 0.5) * vec3(1.0, 0.2, -0.8);
+  if (uJitter.y > 0.0) {
+    float lum = dot(pc, vec3(0.299, 0.587, 0.114));
+    pc = max(mix(vec3(lum), pc, 1.0 + paint * uJitter.y * (dab2.x - 0.5) * 2.0), 0.0);
+  }
+  if (uJitter.z > 0.0) pc = max(hueRotate(pc, paint * uJitter.z * (dab2.y - 0.5) * 2.0), 0.0);
+  vec3 c = pc * shade;
+  // The highlight: the key light's reflection (smooth: a soft one), fainter on soft surfaces.
   if (uSpec.a > 0.0) {
     float sp = pow(max(dot(n, normalize(uLight + v)), 0.0), mix(60.0, 20.0, soft));
-    float hl = uSmooth ? sp : band(sp + 0.15 * paint * (bristle - 0.5), 0.5, mix(0.06, 0.3, soft));
+    float hl = uSmooth ? sp : brushStep(sp + 0.15 * paint * (bristle - 0.5), 0.45, mix(0.04, 0.3, rough) + 0.2 * soft, tex2, rough);
     c += uSpec.rgb * uSpec.a * hl * mix(1.0, 0.3, soft);
   }
   // The lines (strokes, drawn once a frame: see strokes.ts), over it.
@@ -232,9 +269,15 @@ export class SkinnedLayer implements Layer {
   up: Vec3 = [0, 1, 0];
   /**
    * The paint over the toon shading: how many dabs span the figure's
-   * height, and how much they vary it (0: plain toon; 1: the default).
+   * height, and how much they vary it (0: plain toon; 1: the default);
+   * and, scaled by that, how much each dab varies the colour, up to so
+   * much either way: brightness (a share), saturation (a share), hue
+   * (degrees) and warmth (toward orange or blue); how far the dabs push
+   * the light's edges about (shade, in the light's cosine), how strong
+   * the bristle streaks are (1: the default), and how long a dab is,
+   * times its width.
    */
-  paint = { dabs: 48, amount: 1 };
+  paint = { dabs: 48, amount: 1, brightness: 0.14, saturation: 0, hue: 0, warmth: 0.035, shade: 0.28, bristles: 1, stretch: 2.6 };
   /**
    * Wobble the surface, as the lines wobble: the textures' lookup pushed
    * about by noise on the body (`amount`, uv units), and while the strokes
@@ -242,6 +285,14 @@ export class SkinnedLayer implements Layer {
    * steps, the paint dabs shaking in place with it, in time with them.
    */
   wobble = { textures: true, amount: 0.006, waves: 30 };
+  /**
+   * How rough, paint-like, the changes between the three values are (0:
+   * smooth; 1: rough): the shadow into the base and the base into the
+   * highlight dragged on across a wider zone, in dry-brush streaks along
+   * each dab, not blended; and the silhouette broken where the surface
+   * turns away. Half as much on soft materials, a face.
+   */
+  rough = 0.6;
   /**
    * The lines, as strokes (see strokes.ts): the mesh's contours, where the
    * surface turns away, kept where another part of the figure is behind
@@ -385,7 +436,11 @@ export class SkinnedLayer implements Layer {
     const vl = Math.hypot(vx, vy, vz) || 1;
     gl.uniform3f(g.u.uUp, vx / vl, vy / vl, vz / vl);
     gl.uniform1i(g.u.uFlat, model.flat ? 1 : 0);
-    gl.uniform2f(g.u.uPaint, this.paint.dabs / this.height, this.shading === 'painted' ? Math.max(this.paint.amount, 0) : 0);
+    const pt = this.paint;
+    gl.uniform2f(g.u.uPaint, pt.dabs / this.height, this.shading === 'painted' ? Math.max(pt.amount, 0) : 0);
+    gl.uniform4f(g.u.uJitter, Math.max(pt.brightness, 0), Math.max(pt.saturation, 0), (Math.max(pt.hue, 0) * Math.PI) / 180, Math.max(pt.warmth, 0));
+    gl.uniform3f(g.u.uDab, Math.max(pt.shade, 0), Math.max(pt.bristles, 0), Math.max(pt.stretch, 0.2));
+    gl.uniform1f(g.u.uRough, Math.min(Math.max(this.rough, 0), 1));
     const wob = this.wobble.textures;
     gl.uniform2f(g.u.uTexWobble, wob ? Math.max(this.wobble.amount, 0) : 0, this.wobble.waves / this.height);
     gl.uniform1ui(g.u.uStep, wob && ctx.boil !== null ? (ctx.boil % 65521) + 1 : 0);
@@ -711,7 +766,7 @@ function splitParts(m: SkinnedModel, max = 24): Part[] {
 function link(gl: WebGL2RenderingContext) {
   const p = linkProgram(gl, vert, frag, 'skinned');
   const u: Record<string, WebGLUniformLocation | null> = {};
-  for (const name of ['uModel', 'uView', 'uProj', 'uJoints', 'uLight', 'uUp', 'uFlat', 'uPaint', 'uTexWobble', 'uStep', 'uTextures', 'uCutoff', 'uSoft', 'uEdgePass', 'uSmooth', 'uUseTex', 'uDiffuse', 'uShadowCol', 'uSpec', 'uStrokes', 'uStrokesOn']) u[name] = gl.getUniformLocation(p, name);
+  for (const name of ['uModel', 'uView', 'uProj', 'uJoints', 'uLight', 'uUp', 'uFlat', 'uPaint', 'uTexWobble', 'uStep', 'uRough', 'uJitter', 'uDab', 'uTextures', 'uCutoff', 'uSoft', 'uEdgePass', 'uSmooth', 'uUseTex', 'uDiffuse', 'uShadowCol', 'uSpec', 'uStrokes', 'uStrokesOn']) u[name] = gl.getUniformLocation(p, name);
   return { prog: p, u };
 }
 

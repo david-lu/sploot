@@ -90,11 +90,17 @@ function characterSection(section: Section) {
   if ((saved.v ?? 1) < 2) { delete saved.wobbleTextures; delete saved.textureWobble; saved.v = 2; }
   const look = {
     v: 2, shading: layer.shading, textures: layer.textures, lines: true,
-    lineWidth: layer.outline.width, darken: layer.outline.darken, gap: layer.outline.gap, crease: layer.outline.crease, paint: layer.paint.amount, wobbleTextures: layer.wobble.textures, textureWobble: layer.wobble.amount,
+    lineWidth: layer.outline.width, darken: layer.outline.darken, gap: layer.outline.gap, crease: layer.outline.crease, paint: layer.paint.amount, textureSize: 1, rough: layer.rough, wobbleTextures: layer.wobble.textures, textureWobble: layer.wobble.amount,
     brush: layer.outline.brush, wobble: layer.outline.wobble, wave: layer.outline.wave,
     ...layer.colors,
     ...saved,
   };
+  // The paint dabs' jitter and shape (saved together; new knobs take their defaults).
+  const DAB_KEYS = ['brightness', 'saturation', 'hue', 'warmth', 'shade', 'bristles', 'stretch'] as const;
+  type DabKey = (typeof DAB_KEYS)[number];
+  const dabDefaults = Object.fromEntries(DAB_KEYS.map((k) => [k, layer.paint[k]])) as Record<DabKey, number>;
+  const dab: Record<DabKey, number> = { ...dabDefaults, ...((saved.dab as Partial<Record<DabKey, number>>) ?? {}) };
+  Object.assign(look, { dab });
   const apply = () => {
     layer.shading = look.shading;
     layer.textures = look.textures;
@@ -107,6 +113,10 @@ function characterSection(section: Section) {
     layer.outline.wave = look.wave;
     layer.colors = { diffuse: look.diffuse, shadow: look.shadow, specular: look.specular, shine: look.shine };
     layer.paint.amount = look.paint;
+    layer.rough = look.rough;
+    Object.assign(layer.paint, dab);
+    // (The dabs, and the brush streaks and broken edges made from them: 48 across the figure at 100%.)
+    layer.paint.dabs = 48 / Math.max(look.textureSize, 0.05);
     layer.wobble.textures = look.wobbleTextures;
     layer.wobble.amount = look.textureWobble;
     try { localStorage.setItem(KEY, JSON.stringify(look)); } catch { /* private mode */ }
@@ -152,6 +162,14 @@ function characterSection(section: Section) {
   };
   const shine = scrubNumber({ value: look.shine, min: 0, max: 1, step: 0.05, reset: 0.25, label: 'Highlight', ...percent,
     onChange: (v) => { look.shine = v; apply(); } });
+  const rough = scrubNumber({ value: look.rough, min: 0, max: 1, step: 0.05, reset: 0.6, label: 'Roughness', ...percent,
+    onChange: (v) => { look.rough = v; apply(); } });
+  const texSize = scrubNumber({ value: look.textureSize, min: 0.25, max: 4, step: 0.05, reset: 1, label: 'Texture size', ...percent,
+    onChange: (v) => { look.textureSize = v; apply(); } });
+  const texSizeRow = withHelpButton(el('div', { className: 'row', title: 'How big the paint\'s texture is: the dabs, and the dry-brush streaks and broken edges made from them. 100% is 48 dabs across the character\'s height.' },
+    el('label', { textContent: 'Texture size' }), texSize.el));
+  const roughRow = withHelpButton(el('div', { className: 'row', title: 'How rough and paint-like the changes between shadow, base and highlight are: dragged on in dry-brush streaks instead of blended, and the silhouette broken where the surface turns away. 0 for smooth.' },
+    el('label', { textContent: 'Roughness' }), rough.el));
   const paint = scrubNumber({ value: look.paint, min: 0, max: 2, step: 0.05, reset: 1, label: 'Paint', ...percent,
     onChange: (v) => { look.paint = v; apply(); } });
   const texOn = el('input', { type: 'checkbox', checked: look.textures });
@@ -167,6 +185,21 @@ function characterSection(section: Section) {
     el('div', { className: 'row', title: 'How far the lines wander off the true edge, pixels in a 1000-pixel-high picture' }, el('label', { textContent: 'Wobble' }), wobble.el),
     el('div', { className: 'row', title: 'How many waves the wobble (and the brush\'s pressure) makes along the character\'s height' }, el('label', { textContent: 'Waves' }), wave.el),
   ];
+  const pct1 = { format: (v: number) => `${(v * 100).toFixed(1)}%`, parse: percent.parse };
+  const dabKnobs: [DabKey, string, number, number, number, Partial<{ format: (v: number) => string; parse: (t: string) => number | undefined }>, string][] = [
+    ['brightness', 'Brightness', 0, 0.6, 0.01, percent, 'How much lighter or darker each dab may be than the surface, either way'],
+    ['saturation', 'Saturation', 0, 1, 0.01, percent, 'How much more or less saturated each dab may be, either way'],
+    ['hue', 'Hue', 0, 60, 1, { format: (v) => `±${v.toFixed(0)}°` }, 'How far round the colour wheel each dab\'s colour may turn, either way'],
+    ['warmth', 'Warmth', 0, 0.2, 0.005, pct1, 'How much warmer (toward orange) or cooler (toward blue) each dab may be'],
+    ['shade', 'Shade', 0, 1, 0.01, percent, 'How far the dabs push the edges between shadow, base and highlight about'],
+    ['bristles', 'Bristles', 0, 3, 0.05, percent, 'How strong the bristle streaks along each dab are'],
+    ['stretch', 'Stretch', 1, 6, 0.1, { format: (v) => `${v.toFixed(1)}×` }, 'How long each dab is, times its width'],
+  ];
+  const dabRows = dabKnobs.map(([key, label, min, max, step, fmt, title]) => {
+    const s = scrubNumber({ value: dab[key], min, max, step, reset: dabDefaults[key], label: `Paint ${label.toLowerCase()}`, ...fmt,
+      onChange: (v) => { dab[key] = v; apply(); } });
+    return el('div', { className: 'row', title }, el('label', { textContent: label }), s.el);
+  });
   const paintRow = withHelpButton(el('div', { className: 'row', title: 'How much the paint dabs vary the colour and break up the light\'s bands (Painted shading)' },
     el('label', { textContent: 'Paint' }), paint.el));
   const texWobble = el('input', { type: 'checkbox', checked: look.wobbleTextures });
@@ -181,6 +214,7 @@ function characterSection(section: Section) {
     buttons.forEach((b, i) => b.setAttribute('aria-checked', String(shadings[i][0] === look.shading)));
     for (const r of lineRows) r.hidden = !look.lines;
     paintRow.hidden = look.shading !== 'painted';
+    for (const r of dabRows) r.hidden = look.shading !== 'painted';
     texAmountRow.hidden = !look.wobbleTextures;
   };
   sync();
@@ -194,6 +228,9 @@ function characterSection(section: Section) {
     withHelpButton(el('div', { className: 'row wide', title: 'How the character is shaded' },
       el('label', { textContent: 'Shading' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Shading' }, ...buttons))),
     paintRow,
+    ...dabRows,
+    roughRow,
+    texSizeRow,
     ...colourRows,
     withHelpButton(el('label', { className: 'check', title: 'Lines where the character\'s parts overlap (an arm\'s edge over its coat), never round it against the scene' },
       linesOn, 'Lines')),
