@@ -1,5 +1,5 @@
 import { withHelpButton } from './popup';
-import type { SplootViewer, Vec3 } from '../src';
+import type { DragMode, SplootViewer, Vec3 } from '../src';
 import { plainParse, scrubNumber, type ScrubNumber } from './scrub-number';
 
 type El = <K extends keyof HTMLElementTagNameMap>(
@@ -58,32 +58,39 @@ export function buildCameraUI(viewer: SplootViewer, body: HTMLElement, el: El, r
   };
   setMode(c.mode);
 
-  // Drag: grab (the picture follows the pointer, the default) or look (turn
-  // toward it); kept in this browser while it's Look.
-  const DRAG_KEY = 'sploot-drag';
+  // Drag, standing still and while keys move the camera: look (turn toward
+  // it, the default) or grab (the picture follows the pointer). Each is kept
+  // in this browser while it isn't the default.
   const DRAGS = [
-    ['grab', 'Grab', 'Drag the picture along with the pointer, like Street View'],
     ['look', 'Look', 'Turn toward the drag, like a mouse in a game: the picture moves against the pointer'],
+    ['grab', 'Grab', 'Drag the picture along with the pointer, like Street View'],
   ] as const;
-  const drags = DRAGS.map(([d, label, title]) => {
-    const b = el('button', { type: 'button', textContent: label, title });
-    b.setAttribute('role', 'radio');
-    b.onclick = () => setDrag(d, true);
-    return b;
-  });
-  const setDrag = (d: (typeof DRAGS)[number][0], save = false) => {
-    c.drag = d;
-    drags.forEach((b, i) => b.setAttribute('aria-checked', String(DRAGS[i][0] === d)));
-    if (!save) return;
-    try {
-      if (d === 'grab') localStorage.removeItem(DRAG_KEY);
-      else localStorage.setItem(DRAG_KEY, d);
-    } catch { /* private mode */ }
+  const dragRow = (label: string, key: string, prop: 'drag' | 'dragMoving', help: string) => {
+    const fallback = c[prop];
+    const buttons = DRAGS.map(([d, text, title]) => {
+      const b = el('button', { type: 'button', textContent: text, title });
+      b.setAttribute('role', 'radio');
+      b.onclick = () => set(d, true);
+      return b;
+    });
+    const set = (d: DragMode, save = false) => {
+      c[prop] = d;
+      buttons.forEach((b, i) => b.setAttribute('aria-checked', String(DRAGS[i][0] === d)));
+      if (!save) return;
+      try {
+        if (d === fallback) localStorage.removeItem(key);
+        else localStorage.setItem(key, d);
+      } catch { /* private mode */ }
+    };
+    const saved = (() => { try { return localStorage.getItem(key); } catch { return null; } })();
+    set(saved === 'look' || saved === 'grab' ? saved : fallback);
+    return withHelpButton(el('div', { className: 'row wide' }, el('label', { textContent: label }),
+      el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: label }, ...buttons)), help);
   };
-  setDrag((() => { try { return localStorage.getItem(DRAG_KEY); } catch { return null; } })() === 'look' ? 'look' : c.drag);
-  const dragRow = withHelpButton(el('div', { className: 'row wide' }, el('label', { textContent: 'Drag' }),
-    el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Drag' }, ...drags)),
-    'What dragging does to the view.\n\nGrab (the default): the picture moves with the pointer, as if you were dragging it, like Street View.\n\nLook: the camera turns toward the drag, as a mouse does in a game, so the picture moves the other way from the pointer.\n\nRight-drag (or Ctrl- or Cmd-drag) pans either way. Kept in this browser.');
+  const both = '\n\nLook (the default): the camera turns toward the drag, as a mouse does in a game, so the picture moves the other way from the pointer.\n\nGrab: the picture moves with the pointer, as if you were dragging it, like Street View.\n\nRight-drag (or Ctrl- or Cmd-drag) pans either way. Kept in this browser.';
+  const dragIdle = dragRow('Drag, idle', 'sploot-drag', 'drag', `What dragging does while the camera stands still.${both}`);
+  const dragMoving = dragRow('Drag, moving', 'sploot-drag-moving', 'dragMoving',
+    `What dragging does while the keys move or turn the camera (W A S D, the arrows, Q and E).${both}`);
 
   type Show = { format: (v: number) => string; parse?: (t: string) => number | undefined };
   const slider = (label: string, min: number, max: number, step: number, neutral: number, get: () => number, set: (v: number) => void, show: Show, title = '') => {
@@ -155,7 +162,7 @@ export function buildCameraUI(viewer: SplootViewer, body: HTMLElement, el: El, r
     sub('Navigation'),
     el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Navigation' }, ...modes),
     modeTip,
-    dragRow,
+    dragIdle, dragMoving,
     rotate.row, withHelpButton(move.row),
     sub('Lens'),
     lens.row,

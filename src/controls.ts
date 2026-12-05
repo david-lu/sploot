@@ -24,6 +24,9 @@ export interface OrbitState {
  * The camera looks at `target` from `distance` away; the distance sets how
  * far a move goes and the clipping planes.
  */
+/** What a drag does: `'look'` turns toward it, `'grab'` drags the picture along. */
+export type DragMode = 'look' | 'grab';
+
 export class OrbitControls {
   target: Vec3 = [0, 0, 0];
   distance = 5;
@@ -49,12 +52,15 @@ export class OrbitControls {
    */
   rotateSpeed = 0.006;
   /**
-   * What a drag does: `'grab'` (default) drags the picture along with the
-   * pointer, like Street View (the point under it stays there at the default
-   * `rotateSpeed`); `'look'` turns the camera toward it instead, like a mouse
-   * in a first-person game, so the picture moves against the pointer.
+   * What a drag does while the camera stands still: `'look'` (default) turns
+   * the camera toward it, like a mouse in a first-person game, so the picture
+   * moves against the pointer; `'grab'` drags the picture along with the
+   * pointer instead, like Street View (the point under it stays there at the
+   * default `rotateSpeed`).
    */
-  drag: 'look' | 'grab' = 'grab';
+  drag: DragMode = 'look';
+  /** What a drag does while keys move or turn the camera: as `drag` (default `'look'`). */
+  dragMoving: DragMode = 'look';
   /** Fly speed, in units of the orbit distance per second. */
   moveSpeed = 0.6;
   /**
@@ -213,7 +219,7 @@ export class OrbitControls {
       else {
         // Look around from where the camera stands. Grabbing turns the other
         // way, by the angle a pixel spans at the middle of the picture.
-        const k = this.drag === 'grab'
+        const k = (this.keyMoving() ? this.dragMoving : this.drag) === 'grab'
           ? -(this.rotateSpeed / 0.006) * 2 * Math.tan(this.fov / 2) / Math.max(this.el.clientHeight, 1)
           : this.rotateSpeed * 0.6 * this.lensScale();
         this.turn(this.yaw - dx * k, this.pitch + dy * k);
@@ -274,14 +280,24 @@ export class OrbitControls {
       this.flyRaf = requestAnimationFrame(this.fly);
     }
   };
-  private fly = (now: number) => {
+  /** Where the held keys move (right, up, forward) and turn (left) the camera. */
+  private keyDir() {
     const k = this.keys;
     const dir: Vec3 = [
       (k.has('KeyD') ? 1 : 0) - (k.has('KeyA') ? 1 : 0),
       (k.has('KeyE') ? 1 : 0) - (k.has('KeyQ') ? 1 : 0),
       (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0) - (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0),
     ];
-    const spin = (k.has('ArrowLeft') ? 1 : 0) - (k.has('ArrowRight') ? 1 : 0);
+    return { dir, spin: (k.has('ArrowLeft') ? 1 : 0) - (k.has('ArrowRight') ? 1 : 0) };
+  }
+  /** Whether held keys are moving or turning the camera (for `dragMoving`). */
+  private keyMoving() {
+    const { dir, spin } = this.keyDir();
+    return !!(dir[0] || dir[1] || dir[2] || spin);
+  }
+  private fly = (now: number) => {
+    const k = this.keys;
+    const { dir, spin } = this.keyDir();
     if ((!dir[0] && !dir[1] && !dir[2] && !spin)) {
       this.flyRaf = 0;
       return;
