@@ -126,9 +126,9 @@ function characterSection(section: Section) {
   linesOn.onchange = () => { look.lines = linesOn.checked; sync(); apply(); };
   const width = scrubNumber({ value: look.lineWidth, min: 0.5, max: 12, step: 0.5, reset: 3, label: 'Line width', format: (v) => v.toFixed(1),
     onChange: (v) => { look.lineWidth = v; apply(); } });
-  const darken = scrubNumber({ value: look.darken, min: 0, max: 1, step: 0.05, reset: 0.7, label: 'Line darkness', ...percent,
+  const darken = scrubNumber({ value: look.darken, min: 0, max: 1, step: 0.05, reset: 0.65, label: 'Line darkness', ...percent,
     onChange: (v) => { look.darken = v; apply(); } });
-  const gap = scrubNumber({ value: look.gap, min: 0, max: 0.1, step: 0.001, reset: 0.005, label: 'Line threshold', format: (v) => `${(v * 100).toFixed(1)}%`,
+  const gap = scrubNumber({ value: look.gap, min: 0, max: 0.1, step: 0.001, reset: 0.003, label: 'Line threshold', format: (v) => `${(v * 100).toFixed(1)}%`,
     parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; },
     onChange: (v) => { look.gap = v; apply(); } });
   const crease = scrubNumber({ value: look.crease, min: 0, max: 1, step: 0.05, reset: 0, label: 'Creases', ...percent,
@@ -138,9 +138,9 @@ function characterSection(section: Section) {
   for (const b of BRUSHES) brush.append(el('option', { value: b, textContent: brushNames[b] }));
   brush.value = look.brush;
   brush.onchange = () => { look.brush = brush.value as Brush; apply(); };
-  const wobble = scrubNumber({ value: look.wobble, min: 0, max: 12, step: 0.25, reset: 1, label: 'Line wobble', format: (v) => v.toFixed(2),
+  const wobble = scrubNumber({ value: look.wobble, min: 0, max: 12, step: 0.25, reset: 3, label: 'Line wobble', format: (v) => v.toFixed(2),
     onChange: (v) => { look.wobble = v; apply(); } });
-  const wave = scrubNumber({ value: look.wave, min: 1, max: 60, step: 1, reset: 12, label: 'Line waves', format: (v) => v.toFixed(0),
+  const wave = scrubNumber({ value: look.wave, min: 1, max: 60, step: 1, reset: 40, label: 'Line waves', format: (v) => v.toFixed(0),
     onChange: (v) => { look.wave = v; apply(); } });
   const boil = scrubNumber({ value: look.boil, min: 0, max: 24, step: 1, reset: 0, label: 'Line boil', format: (v) => (v ? `${v.toFixed(0)}/s` : 'off'),
     onChange: (v) => { look.boil = v; apply(); } });

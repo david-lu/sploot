@@ -225,7 +225,7 @@ export class SkinnedLayer implements Layer {
    * picture (scaled with the picture; 0 for none), swelling and thinning
    * with the brush's pressure and tapering at the ends; how much darker
    * than the surface's own colour; how far behind a contour the part behind
-   * must be for a line, a share of the figure's height (0.5%; less: lines where
+   * must be for a line, a share of the figure's height (0.3%; less: lines where
    * parts nearly touch, a sleeve on a coat); creases, how sharp a fold
    * draws one (0: none; 1: the gentlest); the brush; how far the strokes
    * wobble off the true line (pixels for a 1000-pixel picture) and how many
@@ -233,12 +233,12 @@ export class SkinnedLayer implements Layer {
    * wobble is redrawn, as in hand-drawn animation (0: it stays put).
    */
   outline: { width: number; darken: number; gap: number; crease: number; brush: Brush; wobble: number; wave: number; boil: number } =
-    { width: 3, darken: 0.7, gap: 0.005, crease: 0, brush: 'pencil', wobble: 1, wave: 12, boil: 0 };
+    { width: 3, darken: 0.65, gap: 0.003, crease: 0, brush: 'pencil', wobble: 3, wave: 40, boil: 0 };
   /**
    * The shading's colours (CSS hex): the light's on the lit side, the
    * shadow's, and the highlight's, with how bright it is (0: none).
    */
-  colors = { diffuse: '#fff0d9', shadow: '#9999bd', specular: '#ffffff', shine: 0.25 };
+  colors = { diffuse: '#fff0d9', shadow: '#9999bd', specular: '#fffbe1', shine: 0.25 };
   /**
    * How it's shaded: painted (toon bands, painted over in dabs: see
    * paint), toon (the bands alone), or smooth (plain diffuse light).
