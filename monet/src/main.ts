@@ -2,7 +2,7 @@
  * The monet game: walk (and run, and jump) a character through a painted
  * scene, from behind it or through its eyes.
  */
-import { MonetViewer, type CameraView, type RunStyle } from './viewer';
+import { MonetViewer, type CameraView } from './viewer';
 import { buildVisualPanel, dockPanel, el, frameRate, startPreset, type Section } from '../../demo/visual-panel';
 import { percent, scrubNumber } from '../../demo/scrub-number';
 import { withHelpButton } from '../../demo/popup';
@@ -193,7 +193,6 @@ function characterSection(section: Section) {
   section('Character', false, false).append(
     withHelpButton(el('div', { className: 'row wide', title: 'How the character is shaded' },
       el('label', { textContent: 'Shading' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Shading' }, ...buttons))),
-    runRow(),
     paintRow,
     ...colourRows,
     withHelpButton(el('label', { className: 'check', title: 'Lines where the character\'s parts overlap (an arm\'s edge over its coat), never round it against the scene' },
@@ -205,27 +204,6 @@ function characterSection(section: Section) {
   );
 }
 
-/** Which hand-keyed run the character uses (remembered between visits; see MonetViewer.RUNS). */
-function runRow() {
-  const KEY = 'monet.run';
-  const runs = Object.entries(MonetViewer.RUNS) as [RunStyle, (typeof MonetViewer.RUNS)[RunStyle]][];
-  const saved = (() => { try { return localStorage.getItem(KEY); } catch { return null; } })();
-  if (saved && saved in MonetViewer.RUNS) viewer.runStyle = saved as RunStyle;
-  const buttons = runs.map(([v, r]) => {
-    const b = el('button', { type: 'button', textContent: r.label, title: r.title });
-    b.setAttribute('role', 'radio');
-    b.onclick = () => {
-      viewer.runStyle = v;
-      try { localStorage.setItem(KEY, v); } catch { /* private mode */ }
-      sync();
-    };
-    return b;
-  });
-  const sync = () => buttons.forEach((b, i) => b.setAttribute('aria-checked', String(runs[i][0] === viewer.runStyle)));
-  sync();
-  return withHelpButton(el('div', { className: 'row wide', title: 'How the character runs (Shift): each an animator\'s hand-keyed loop, retargeted onto it. (Not the hiker, whose clips are its own.)' },
-    el('label', { textContent: 'Run' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Run' }, ...buttons)));
-}
 
 // --- Status: the collision building, or no floor to stand on.
 const toast = $('toast');
