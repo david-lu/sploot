@@ -2,7 +2,7 @@
  * The monet game: walk (and run, and jump) a character through a painted
  * scene, from behind it or through its eyes.
  */
-import { MonetViewer, type CameraView } from './viewer';
+import { MonetViewer, type CameraView, type RunStyle } from './viewer';
 import { buildVisualPanel, dockPanel, el, frameRate, startPreset, type Section } from '../../demo/visual-panel';
 import { percent, scrubNumber } from '../../demo/scrub-number';
 import { withHelpButton } from '../../demo/popup';
@@ -86,9 +86,11 @@ function characterSection(section: Section) {
   const saved = (() => { try { return JSON.parse(localStorage.getItem(KEY) ?? '{}'); } catch { return {}; } })();
   // (Saved before the lines were strokes, its threshold meant something else.)
   if (saved.gap !== undefined && saved.brush === undefined) delete saved.gap;
+  // (Saved before the texture wobble was on by default, at 1.5%: the new defaults.)
+  if ((saved.v ?? 1) < 2) { delete saved.wobbleTextures; delete saved.textureWobble; saved.v = 2; }
   const look = {
-    shading: layer.shading, textures: layer.textures, lines: true,
-    lineWidth: layer.outline.width, darken: layer.outline.darken, gap: layer.outline.gap, crease: layer.outline.crease, paint: layer.paint.amount,
+    v: 2, shading: layer.shading, textures: layer.textures, lines: true,
+    lineWidth: layer.outline.width, darken: layer.outline.darken, gap: layer.outline.gap, crease: layer.outline.crease, paint: layer.paint.amount, wobbleTextures: layer.wobble.textures, textureWobble: layer.wobble.amount,
     brush: layer.outline.brush, wobble: layer.outline.wobble, wave: layer.outline.wave,
     ...layer.colors,
     ...saved,
@@ -105,6 +107,8 @@ function characterSection(section: Section) {
     layer.outline.wave = look.wave;
     layer.colors = { diffuse: look.diffuse, shadow: look.shadow, specular: look.specular, shine: look.shine };
     layer.paint.amount = look.paint;
+    layer.wobble.textures = look.wobbleTextures;
+    layer.wobble.amount = look.textureWobble;
     try { localStorage.setItem(KEY, JSON.stringify(look)); } catch { /* private mode */ }
     viewer.layerChanged();
   };
@@ -165,10 +169,19 @@ function characterSection(section: Section) {
   ];
   const paintRow = withHelpButton(el('div', { className: 'row', title: 'How much the paint dabs vary the colour and break up the light\'s bands (Painted shading)' },
     el('label', { textContent: 'Paint' }), paint.el));
+  const texWobble = el('input', { type: 'checkbox', checked: look.wobbleTextures });
+  texWobble.onchange = () => { look.wobbleTextures = texWobble.checked; sync(); apply(); };
+  const texAmount = scrubNumber({ value: look.textureWobble, min: 0, max: 0.03, step: 0.001, reset: 0.015, label: 'Texture wobble', format: (v) => `${(v * 100).toFixed(1)}%`,
+    parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; },
+    onChange: (v) => { look.textureWobble = v; apply(); } });
+  const texAmountRow = el('div', { className: 'row', title: 'How far the textures are pushed about, a share of their width' }, el('label', { textContent: 'Amount' }), texAmount.el);
+  const texWobbleRow = withHelpButton(el('label', { className: 'check', title: 'Wobble the character\'s textures as its lines wobble; while Animate strokes is on, redrawn at each of its steps (the paint dabs shaking with them), in time with the strokes' },
+    texWobble, 'Wobble textures'));
   const sync = () => {
     buttons.forEach((b, i) => b.setAttribute('aria-checked', String(shadings[i][0] === look.shading)));
     for (const r of lineRows) r.hidden = !look.lines;
     paintRow.hidden = look.shading !== 'painted';
+    texAmountRow.hidden = !look.wobbleTextures;
   };
   sync();
   const colourRows = [
@@ -180,13 +193,38 @@ function characterSection(section: Section) {
   section('Character', false, false).append(
     withHelpButton(el('div', { className: 'row wide', title: 'How the character is shaded' },
       el('label', { textContent: 'Shading' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Shading' }, ...buttons))),
+    runRow(),
     paintRow,
     ...colourRows,
     withHelpButton(el('label', { className: 'check', title: 'Lines where the character\'s parts overlap (an arm\'s edge over its coat), never round it against the scene' },
       linesOn, 'Lines')),
     ...lineRows,
     withHelpButton(el('label', { className: 'check', title: 'The model\'s own textures; off, its colours alone' }, texOn, 'Textures')),
+    texWobbleRow,
+    texAmountRow,
   );
+}
+
+/** Which hand-keyed run the character uses (remembered between visits; see MonetViewer.RUNS). */
+function runRow() {
+  const KEY = 'monet.run';
+  const runs = Object.entries(MonetViewer.RUNS) as [RunStyle, (typeof MonetViewer.RUNS)[RunStyle]][];
+  const saved = (() => { try { return localStorage.getItem(KEY); } catch { return null; } })();
+  if (saved && saved in MonetViewer.RUNS) viewer.runStyle = saved as RunStyle;
+  const buttons = runs.map(([v, r]) => {
+    const b = el('button', { type: 'button', textContent: r.label, title: r.title });
+    b.setAttribute('role', 'radio');
+    b.onclick = () => {
+      viewer.runStyle = v;
+      try { localStorage.setItem(KEY, v); } catch { /* private mode */ }
+      sync();
+    };
+    return b;
+  });
+  const sync = () => buttons.forEach((b, i) => b.setAttribute('aria-checked', String(runs[i][0] === viewer.runStyle)));
+  sync();
+  return withHelpButton(el('div', { className: 'row wide', title: 'How the character runs (Shift): each an animator\'s hand-keyed loop, retargeted onto it. (Not the hiker, whose clips are its own.)' },
+    el('label', { textContent: 'Run' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Run' }, ...buttons)));
 }
 
 // --- Status: the collision building, or no floor to stand on.

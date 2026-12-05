@@ -76,6 +76,10 @@ uniform vec3 uLight;   // toward the key light, view space
 uniform vec3 uUp;      // the world's up, view space
 uniform bool uFlat;
 uniform vec2 uPaint;   // dabs per model unit, and how much paint (0: plain toon)
+// Wobbling the textures: how far their lookup is pushed about (uv units; 0: none), its
+// noise's frequency (a model unit), and while the strokes are animated, their step (0: still).
+uniform vec2 uTexWobble;
+uniform uint uStep;
 uniform vec3 uDiffuse;    // the light's colour on the lit side
 uniform vec3 uShadowCol;  // and the shadow's
 uniform vec4 uSpec;       // the highlight: colour, and how bright (0: none)
@@ -121,7 +125,13 @@ void main() {
   float soft = 0.0;
   if (vTexture >= 0.0) {
     int k = int(vTexture + 0.5);
-    vec4 t = texture(uTextures, vec3(vUV, vTexture));
+    // (Wobbled: pushed about by noise on the body, redrawn at each step.)
+    vec2 uv = vUV;
+    if (uTexWobble.x > 0.0) {
+      vec3 wq = vBind * uTexWobble.y + float(uStep % 251u) * vec3(3.7, 1.3, 2.9);
+      uv += (vec2(fnoise(wq), fnoise(wq + 17.0)) - 0.5) * 2.0 * uTexWobble.x;
+    }
+    vec4 t = texture(uTextures, vec3(uv, vTexture));
     if (t.a < uCutoff[k]) discard;
     if (uUseTex) tex = t.rgb;
     soft = uSoft[k];
@@ -155,6 +165,12 @@ void main() {
       uint h = cellHash(c);
       vec3 pt = vec3(c) + 0.15 + 0.7 * rand3(h);
       vec3 r = rand3(hash(h ^ 0x5bd1e995u)) - 0.5;
+      // (Animated: each step the dab shakes in place, moved and turned a little.)
+      if (uStep != 0u) {
+        uint s = hash(h ^ (uStep * 0x9e3779b9u));
+        pt += (rand3(s) - 0.5) * 0.3;
+        r += (rand3(hash(s ^ 0x68e31da4u)) - 0.5) * 0.5;
+      }
       vec3 d = normalize(r - dot(r, bn) * bn + 1e-4);
       vec3 e = q - pt;
       float along = dot(e, d);
@@ -162,6 +178,8 @@ void main() {
       if (dist < f1) { f1 = dist; best = h; at = pt; dir = d; }
     }
     dab = rand3(hash(best));
+    // (And its paint a little different each step.)
+    if (uStep != 0u) dab = mix(dab, rand3(hash(best ^ (uStep * 0x85ebca6bu))), 0.3);
     // Bristle streaks along the dab, varying across it.
     float across = dot(q - at, cross(bn, dir));
     bristle = 0.6 * noise1(across * 16.0, dab.z) + 0.4 * noise1(across * 37.0, dab.x);
@@ -217,6 +235,13 @@ export class SkinnedLayer implements Layer {
    * height, and how much they vary it (0: plain toon; 1: the default).
    */
   paint = { dabs: 48, amount: 1 };
+  /**
+   * Wobble the surface, as the lines wobble: the textures' lookup pushed
+   * about by noise on the body (`amount`, uv units), and while the strokes
+   * are animated (the viewer's setAnimation), redrawn at each of their
+   * steps, the paint dabs shaking in place with it, in time with them.
+   */
+  wobble = { textures: true, amount: 0.015, waves: 30 };
   /**
    * The lines, as strokes (see strokes.ts): the mesh's contours, where the
    * surface turns away, kept where another part of the figure is behind
@@ -361,6 +386,9 @@ export class SkinnedLayer implements Layer {
     gl.uniform3f(g.u.uUp, vx / vl, vy / vl, vz / vl);
     gl.uniform1i(g.u.uFlat, model.flat ? 1 : 0);
     gl.uniform2f(g.u.uPaint, this.paint.dabs / this.height, this.shading === 'painted' ? Math.max(this.paint.amount, 0) : 0);
+    const wob = this.wobble.textures;
+    gl.uniform2f(g.u.uTexWobble, wob ? Math.max(this.wobble.amount, 0) : 0, this.wobble.waves / this.height);
+    gl.uniform1ui(g.u.uStep, wob && ctx.boil !== null ? (ctx.boil % 65521) + 1 : 0);
     gl.uniform1i(g.u.uSmooth, this.shading === 'smooth' ? 1 : 0);
     gl.uniform1i(g.u.uUseTex, this.textures ? 1 : 0);
     const col = this.colors, [dr, dg, db] = hex(col.diffuse), [sr, sg, sb] = hex(col.shadow), [hr, hg, hb] = hex(col.specular);
@@ -683,7 +711,7 @@ function splitParts(m: SkinnedModel, max = 24): Part[] {
 function link(gl: WebGL2RenderingContext) {
   const p = linkProgram(gl, vert, frag, 'skinned');
   const u: Record<string, WebGLUniformLocation | null> = {};
-  for (const name of ['uModel', 'uView', 'uProj', 'uJoints', 'uLight', 'uUp', 'uFlat', 'uPaint', 'uTextures', 'uCutoff', 'uSoft', 'uEdgePass', 'uSmooth', 'uUseTex', 'uDiffuse', 'uShadowCol', 'uSpec', 'uStrokes', 'uStrokesOn']) u[name] = gl.getUniformLocation(p, name);
+  for (const name of ['uModel', 'uView', 'uProj', 'uJoints', 'uLight', 'uUp', 'uFlat', 'uPaint', 'uTexWobble', 'uStep', 'uTextures', 'uCutoff', 'uSoft', 'uEdgePass', 'uSmooth', 'uUseTex', 'uDiffuse', 'uShadowCol', 'uSpec', 'uStrokes', 'uStrokesOn']) u[name] = gl.getUniformLocation(p, name);
   return { prog: p, u };
 }
 
