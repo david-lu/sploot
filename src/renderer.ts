@@ -337,16 +337,19 @@ export class StrokeRenderer {
   /**
    * The stroke vertex shader hands the fragment shader only the stroke's
    * index and quad position, and the fragment shader reads the rest of the
-   * stroke itself (default true; V_SLIM in strokeVert). Every value handed
-   * on per vertex costs every pixel the stroke covers. Changing it compiles
-   * new stroke programs.
+   * stroke itself (default false; V_SLIM in strokeVert). Every value handed
+   * on per vertex costs every pixel the stroke covers, but so does reading
+   * and unpacking the stroke at every pixel: on an M5 Pro it's the slower
+   * of the two, by up to 2 ms a frame. Changing it compiles new stroke
+   * programs.
    */
-  slimVaryings = true;
+  slimVaryings = false;
   /**
    * Textured brushes take their texture's change per pixel, and how coarse
    * it is, once per stroke in the vertex shader instead of from dFdx/dFdy at
    * every pixel (default true; T_DERIV in strokeVert). The same picture:
-   * a quad's texture coordinates are an affine map of the screen.
+   * a quad's texture coordinates are an affine map of the screen. 0.3-1.4 ms
+   * a frame faster on textured brushes (M5 Pro).
    */
   textureDerivatives = true;
   /**

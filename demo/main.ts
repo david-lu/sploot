@@ -1001,7 +1001,7 @@ function build() {
   const fpsOn = savedCheck('sploot-fps', 'fps', false, (on) => fps.show(on));
   const pacing = savedCheck('sploot-pacing', 'pacing', true, (on) => (viewer.framePacing = on));
   const frontToBack = savedCheck('sploot-front-to-back', 'fronttoback', true, (on) => (viewer.frontToBack = on));
-  const slimVaryings = savedCheck('sploot-slim-varyings', 'slimvaryings', true, (on) => (viewer.slimVaryings = on));
+  const slimVaryings = savedCheck('sploot-slim-varyings', 'slimvaryings', false, (on) => (viewer.slimVaryings = on));
   const textureDerivatives = savedCheck('sploot-texture-derivatives', 'texturederivatives', true, (on) => (viewer.textureDerivatives = on));
   section('Rendering', false, false).append(
     help(el('div', { className: 'row wide', title: 'Render fewer pixels and scale the picture up: much faster on big or high-DPI screens, a little softer. Brush sizes follow, so the painting keeps its look.' },

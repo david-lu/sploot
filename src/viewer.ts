@@ -133,8 +133,8 @@ export interface ViewerOptions {
   /**
    * The stroke shaders hand each pixel only the stroke's index, and each
    * pixel reads the stroke's colour, size and the rest itself (default
-   * true): cheaper than handing a dozen values to every pixel. The picture
-   * is the same either way.
+   * false), instead of handing a dozen values to every pixel. The picture
+   * is the same either way; on Apple GPUs it's slower.
    */
   slimVaryings?: boolean;
   /**
@@ -336,7 +336,7 @@ export class SplootViewer {
 
     this.renderer = new StrokeRenderer(this.canvas);
     if (opts.frontToBack === false) this.renderer.frontToBack = false;
-    if (opts.slimVaryings === false) this.renderer.slimVaryings = false;
+    if (opts.slimVaryings) this.renderer.slimVaryings = true;
     if (opts.textureDerivatives === false) this.renderer.textureDerivatives = false;
     this.renderer.onChange = () => this.invalidate();
     if (opts.brush) this.setBrush(opts.brush);  // (a preset's effects need the renderer)
