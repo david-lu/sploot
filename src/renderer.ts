@@ -399,7 +399,7 @@ export class StrokeRenderer {
     const gl = canvas.getContext('webgl2', { antialias: false, premultipliedAlpha: true, alpha: true });
     if (!gl) throw new Error('sploot: WebGL2 is not available');
     this.gl = gl;
-    this.timer = new GpuTimer(gl, ['sort', 'order upload', 'occluders', 'ao', 'project', 'paper', 'strokes', 'gaps', 'grade', 'to canvas', 'voxels']);
+    this.timer = new GpuTimer(gl, ['sort', 'order upload', 'gaussians', 'ao', 'stroke setup', 'paper', 'strokes', 'mark opaque', 'gaps', 'grade', 'to canvas', 'voxels']);
     this.project = link(gl, projectVert, projectFrag);
     this.parallelCompile = gl.getExtension('KHR_parallel_shader_compile');
     this.strokeAll = link(gl, strokeVert, strokeFragWith(STROKE_FEATURES));
@@ -870,7 +870,9 @@ export class StrokeRenderer {
     // Gap filling underpaints holes from the Gaussian render (see gapCompositeFrag).
     const backfill = !!f.fill?.backfill && this.canOcclude && this.drawCount > 0 && gapPx >= 2 && f.brush.shape !== 'splat';
     if (occlude || backfill) {
-      this.timer.begin('occluders');
+      // One low-resolution Gaussian render serves all of these: named for those on.
+      const uses = [f.occlusion && 'occlusion', sample > 0 && 'colour sampling', ao && 'crease shading', backfill && 'backfill'].filter(Boolean);
+      this.timer.begin(`gaussians (${uses.join(', ')})`);
       this.drawOccluders(f);
     }
     if (ao) {
@@ -878,7 +880,7 @@ export class StrokeRenderer {
       this.drawAO(f);
     }
     if (this.drawCount) {
-      this.timer.begin('project');
+      this.timer.begin('stroke setup');
       this.projectStrokes(f, occlude);
     }
 
@@ -894,20 +896,17 @@ export class StrokeRenderer {
     if (gapPx >= 2) {
       this.timer.begin('paper');
       this.drawPaper(f, fbo, false);
-      this.timer.begin('strokes');
       const g = this.ensureGap(f.width, f.height);
       gl.bindFramebuffer(gl.FRAMEBUFFER, g.layer.fbo);
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
       this.drawStrokes(f, g.layer);
-      this.timer.begin('gaps');
       this.fillGaps(g, gapPx, f, fbo, backfill);
       this.timer.end();
       return;
     }
     // Front to back, the strokes go first on clear paper and the paper under them.
     if (this.strokesFrontToBack) {
-      this.timer.begin('strokes');
       gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
@@ -919,7 +918,6 @@ export class StrokeRenderer {
     }
     this.timer.begin('paper');
     this.drawPaper(f, fbo, false);
-    this.timer.begin('strokes');
     this.drawStrokes(f, target);
     this.timer.end();
   }
@@ -1086,6 +1084,7 @@ export class StrokeRenderer {
       const first = Math.floor((n * i) / batches);
       const last = Math.floor((n * (i + 1)) / batches);
       if (depth && i > 0) {
+        this.timer.begin('mark opaque');
         this.markOpaque(depth, into);
         gl.bindFramebuffer(gl.FRAMEBUFFER, into.fbo);
         gl.useProgram(program);
@@ -1094,6 +1093,8 @@ export class StrokeRenderer {
         gl.depthFunc(gl.LESS);
         gl.depthMask(false);
       }
+      // Each batch on its own: later ones should cost less, the pixels already opaque turned away.
+      this.timer.begin(batches > 1 ? `strokes ${i + 1}/${batches}` : 'strokes');
       gl.uniform1i(u.uFirst, first);
       gl.uniform1i(u.uLast, last);
       gl.drawElementsInstanced(gl.TRIANGLES, QUADS_PER_INSTANCE * 6, gl.UNSIGNED_SHORT, 0,
@@ -1236,6 +1237,7 @@ export class StrokeRenderer {
       reach: link(gl, paperVert, gapReachFrag),
       composite: link(gl, paperVert, gapCompositeFrag),
     });
+    this.timer.begin('gaps (seed)');
     gl.disable(gl.BLEND);
     gl.bindTexture(gl.TEXTURE_2D, g.layer.tex);
     gl.generateMipmap(gl.TEXTURE_2D);
@@ -1261,6 +1263,7 @@ export class StrokeRenderer {
     steps.push(1);
     if (steps.length % 2) steps.push(1);
     const floodFill = () => {
+      this.timer.begin('gaps (jump flood)');
       steps.forEach((s, i) => pass(p.flood, g.flood[(i + 1) % 2], g.flood[i % 2].tex, (u) => {
         gl.uniform1i(u.uSeeds, 0);
         gl.uniform1i(u.uStep, s);
@@ -1271,6 +1274,7 @@ export class StrokeRenderer {
       gl.uniform1f(u.uLevel, Math.log2(GAP_SCALE));
     });
     floodFill();
+    this.timer.begin('gaps (distance)');
     // Each pixel's distance from the paint, for the background interpolation.
     if (blend > 0) {
       pass(p.near, g.near, g.flood[0].tex, (u) => {
@@ -1287,6 +1291,7 @@ export class StrokeRenderer {
     const enclosed = !!b?.enclosedOnly;
     let reached = g.reach[0];
     if (enclosed) {
+      this.timer.begin('gaps (enclosed)');
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, g.flood[1].tex);
       gl.activeTexture(gl.TEXTURE0);  // (pass binds its source to the active unit)
@@ -1314,6 +1319,7 @@ export class StrokeRenderer {
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, reached.tex);
     gl.activeTexture(gl.TEXTURE0);
+    this.timer.begin('gaps (mask)');
     pass(p.mask, g.mask, g.flood[0].tex, (u) => {
       gl.uniform1i(u.uSeeds, 0);
       gl.uniform1i(u.uReach, 1);
@@ -1322,6 +1328,7 @@ export class StrokeRenderer {
       gl.uniform1f(u.uSoft, clamp(b?.softness, 0, 1, 0));
     });
 
+    this.timer.begin('gaps (composite)');
     gl.bindFramebuffer(gl.FRAMEBUFFER, out);
     gl.viewport(0, 0, g.w, g.h);
     gl.enable(gl.BLEND);

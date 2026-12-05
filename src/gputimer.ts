@@ -176,7 +176,8 @@ export class GpuTimer {
       worst = Math.max(worst, t);
     }
     const n = this.done.length;
-    const rank = (p: string) => { const i = this.order.indexOf(p); return i < 0 ? this.order.length : i; };
+    // By name, ignoring what follows it ("strokes 3/8", "gaps (mask)"); those keep the order drawn.
+    const rank = (p: string) => { const i = this.order.indexOf(p.replace(/ (\(.*\)|\d+\/\d+)$/, '')); return i < 0 ? this.order.length : i; };
     const passes = [...sums].map(([pass, ms]) => ({ pass, ms: ms / n })).sort((a, b) => rank(a.pass) - rank(b.pass));
     this.times = { passes, total: passes.reduce((a, p) => a + p.ms, 0), worst, frames: n };
   }

@@ -841,7 +841,7 @@ export class SplootViewer {
   };
 
   /**
-   * Time each render pass on the GPU (sort, occluders, strokes, gap
+   * Time each render pass on the GPU (sort, Gaussians, strokes, gap
    * filling…) into `gpuTimes`. Off by default; needs the browser's
    * EXT_disjoint_timer_query_webgl2 (see `gpuTimingSupported`).
    */
