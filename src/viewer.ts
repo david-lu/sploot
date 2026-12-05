@@ -9,7 +9,7 @@ import type { Vec3 } from './math';
 import { packSplats } from './pack';
 import { MAX_RULES, ruleShares } from './rules';
 import { StrokeRenderer } from './renderer';
-import { DepthSorter } from './sorter';
+import { DepthSorter, type NearView } from './sorter';
 import { GPU_SORT_MAX, GpuSorter } from './gpusort';
 import { defaultSky, loadSky, skyRayMatrix, type SkyOptions } from './sky';
 import { bakeVolumetric, cloneVolumetric, defaultVolumetric, type Volumetric } from './volumetric';
@@ -50,6 +50,11 @@ export interface AnimationOptions {
   brightness: number;
 }
 export const defaultAnimation: AnimationOptions = { fps: 6, turn: 1, move: 0.04, moveBy: 'screen', movePx: 0.4, size: 0.02, curve: 0.08, hue: 3, saturation: 0.05, brightness: 0 };
+
+/** Sorting only near the view (see ViewerOptions.sortNearViewOnly): how far past the screen's edges it reaches, radians. */
+const NEAR_VIEW_ANGLE = (20 * Math.PI) / 180;
+/** And its margin in world units, as a share of the orbit distance. */
+const NEAR_VIEW_MARGIN = 0.15;
 
 export interface ViewerOptions {
   /** Canvas to draw into. If omitted, one is created inside `container`. */
@@ -149,6 +154,16 @@ export interface ViewerOptions {
    * to draw where splats pile up behind each other.
    */
   gaussiansFrontToBack?: boolean;
+  /**
+   * Sort only the splats in or near the view (default false): the CPU sort
+   * leaves out those well off screen or behind the camera, so they're
+   * neither sorted, uploaded nor drawn. Less work for each sort and each
+   * frame, but turning or moving far between two sorts (a fast flick) can
+   * show a gap at the edge for a frame or so, and moving re-sorts too (which
+   * splats are near the view depends on where the camera is). Big scenes
+   * only: those sorted on the GPU sort everything.
+   */
+  sortNearViewOnly?: boolean;
   /**
    * Where the splats are sorted back to front (see `SortMode`; default
    * 'auto').
@@ -270,6 +285,10 @@ export class SplootViewer {
   private raf = 0;
   private dirty = true;
   private lastSortView: Float32Array | null = null;
+  /** See `ViewerOptions.sortNearViewOnly`. */
+  private nearViewOnly = false;
+  /** The last CPU sort's near-view bounds (see NearView), and where the camera was; null if it sorted everything. */
+  private lastSortNear: (NearView & { at: [number, number, number] }) | null = null;
   private pixelRatio: number | undefined;
   /** See `ViewerOptions.motionPixelRatio`; can be changed at any time. */
   motionPixelRatio: number | null;
@@ -347,6 +366,7 @@ export class SplootViewer {
     if (opts.slimVaryings) this.renderer.slimVaryings = true;
     if (opts.textureDerivatives === false) this.renderer.textureDerivatives = false;
     if (opts.gaussiansFrontToBack === false) this.renderer.gaussiansFrontToBack = false;
+    this.nearViewOnly = !!opts.sortNearViewOnly;
     this.renderer.onChange = () => this.invalidate();
     if (opts.brush) this.setBrush(opts.brush);  // (a preset's effects need the renderer)
     if (opts.effects) this.setEffects(opts.effects);
@@ -1033,11 +1053,13 @@ export class SplootViewer {
     const resolution = moving && this.motionPixelRatio ? Math.min(scale, this.motionPixelRatio / cssPx) : scale;
     this.lowRes = resolution < scale;
     const view = this.controls.view();
-    if (this.data && this.needsSort(view)) {
+    const near = this.nearViewOnly && !this.sortsOnGPU ? this.nearView(view, width / height) : null;
+    if (this.data && this.needsSort(view, near)) {
       const resort = !!this.lastSortView;
       this.lastSortView = view;
       if (this.sortsOnGPU) {
         this.renderer.sortOnGPU(view, this.sortLayers);
+        this.lastSortNear = null;
         this.pendingOrder = null;  // (one from the worker, before a switch)
         this.sorting = false;
         // A new order swaps overlapping strokes; with the camera still, fade it in.
@@ -1052,7 +1074,8 @@ export class SplootViewer {
           this.workerHasSplats = true;
         }
         this.sorting = true;
-        this.sorter.sort(view);
+        this.lastSortNear = near;
+        this.sorter.sort(view, near && { tx: near.tx, ty: near.ty, margin: near.margin });
       }
     }
     if (this.pendingOrder) {
@@ -1107,6 +1130,35 @@ export class SplootViewer {
     this.invalidate();
   }
 
+  /**
+   * The bounds of "near the view" for this view and aspect (see NearView):
+   * the field of view widened by NEAR_VIEW_ANGLE each way, and a margin of
+   * NEAR_VIEW_MARGIN of the orbit distance, which also covers big splats
+   * whose centres are just off screen. And the camera's position.
+   */
+  private nearView(view: Float32Array, aspect: number): NearView & { at: [number, number, number] } {
+    const proj = this.controls.projection(aspect);
+    const widen = (t: number) => Math.tan(Math.min(Math.atan(t) + NEAR_VIEW_ANGLE, Math.PI / 2 - 0.01));
+    const v = view;
+    return {
+      tx: widen(1 / proj[0]),
+      ty: widen(1 / proj[5]),
+      margin: this.controls.distance * NEAR_VIEW_MARGIN,
+      at: [-(v[12] * v[0] + v[13] * v[1] + v[14] * v[2]), -(v[12] * v[4] + v[13] * v[5] + v[14] * v[6]), -(v[12] * v[8] + v[13] * v[9] + v[14] * v[10])],
+    };
+  }
+
+  /** See `ViewerOptions.sortNearViewOnly`; can be changed at any time (it re-sorts). */
+  get sortNearViewOnly() {
+    return this.nearViewOnly;
+  }
+  set sortNearViewOnly(on: boolean) {
+    if (this.nearViewOnly === on) return;
+    this.nearViewOnly = on;
+    this.lastSortView = null;
+    this.dirty = true;
+  }
+
   /** Whether the splats are sorted on the GPU now (see `sortMode`). */
   get sortsOnGPU() {
     const n = this.data?.count ?? 0;
@@ -1137,9 +1189,17 @@ export class SplootViewer {
    * direction, so panning and zooming never need a re-sort. With a back
    * layer, which splats go in it also depends on where the camera is.
    */
-  private needsSort(v: Float32Array) {
+  private needsSort(v: Float32Array, near: (NearView & { at: [number, number, number] }) | null) {
     const l = this.lastSortView;
     if (!l) return true;
+    // Sorting only near the view: again once the camera has moved a third of
+    // the margin, or the view's shape changed (a resize, the field of view).
+    const ln = this.lastSortNear;
+    if (!near !== !ln) return true;
+    if (near && ln) {
+      if (Math.abs(near.tx - ln.tx) > 1e-4 || Math.abs(near.ty - ln.ty) > 1e-4) return true;
+      if (Math.hypot(near.at[0] - ln.at[0], near.at[1] - ln.at[1], near.at[2] - ln.at[2]) > ln.margin / 3) return true;
+    }
     // Re-sort after ~0.5° of turning. The sort runs in a worker and only the
     // latest request is queued, so while the camera moves it just keeps
     // sorting back to back; small, frequent reorders flicker far less than

@@ -48,11 +48,23 @@ function workerMain() {
     const coreNear = back ? ax * center[0] + ay * center[1] + az * center[2] + aw - coreRadius : -Infinity;
     // Splats behind the camera stay in the list (the shader culls them for
     // free), so turning quickly never waits on a sort for them to appear.
+    // Unless asked to keep only the splats in or near the view (`near`: the
+    // view's half-width and half-height per unit of depth, widened, and a
+    // margin in world units): the rest are left out, neither sorted nor drawn.
+    const near: { tx: number; ty: number; margin: number } | null = msg.near ?? null;
+    const bx = v[0], by = v[4], bz = v[8], bw = v[12];  // view-space x
+    const cx = v[1], cy = v[5], cz = v[9], cw = v[13];  // view-space y
     let n = 0, min = Infinity, max = -Infinity, behind = 0;
     for (let i = 0; i < count; i++) {
-      const d = ax * positions[i * 3] + ay * positions[i * 3 + 1] + az * positions[i * 3 + 2] + aw;
+      const px = positions[i * 3], py = positions[i * 3 + 1], pz = positions[i * 3 + 2];
+      const d = ax * px + ay * py + az * pz + aw;
       if (back && back[i] && d < coreNear) continue;
-      if (d <= 0) behind++;
+      if (near) {
+        const m = near.margin, x = bx * px + by * py + bz * pz + bw, y = cx * px + cy * py + cz * pz + cw;
+        if (d < -m || Math.abs(x) > Math.max(d, 0) * near.tx + m || Math.abs(y) > Math.max(d, 0) * near.ty + m) continue;
+      }
+      // (The back layer sorts first, whatever its depth: not at the end with these.)
+      if (d <= 0 && !(back && back[i])) behind++;
       // The range is taken from the stored (float32) depths: from the
       // unrounded ones, the farthest splat could round past the max, its key
       // wrap around, and it would be drawn last, on top of everything.
@@ -88,11 +100,19 @@ function workerMain() {
   };
 }
 
+/**
+ * Which splats count as near the view: those whose centre is within the
+ * view's half-width `tx` and half-height `ty` per unit of depth (already
+ * widened past the screen's edges), plus `margin` world units, sideways
+ * and behind.
+ */
+export interface NearView { tx: number; ty: number; margin: number }
+
 export class DepthSorter {
   private worker: Worker;
   private url: string;
   private busy = false;
-  private pending: Float32Array | null = null;
+  private pending: { view: Float32Array; near: NearView | null } | null = null;
   /** Bumped with each `setPositions`, so a sort of the splats before is dropped. */
   private generation = 0;
   /** A finished sort: the order, back to front, and how many at its end were behind the camera (as it was then). */
@@ -111,9 +131,9 @@ export class DepthSorter {
       // A sort that was running when new splats came: its order is for those before.
       if (e.data.id === this.generation) this.onSorted(e.data.indices, e.data.behind ?? 0);
       if (this.pending) {
-        const v = this.pending;
+        const p = this.pending;
         this.pending = null;
-        this.sort(v);
+        this.sort(p.view, p.near);
       }
     };
   }
@@ -143,14 +163,18 @@ export class DepthSorter {
     this.generation++;
   }
 
-  /** Request a sort; if one is in flight, only the latest request is kept. */
-  sort(view: Float32Array) {
+  /**
+   * Request a sort; if one is in flight, only the latest request is kept.
+   * With `near`, only the splats in or near the view are sorted (see
+   * `NearView`); the order leaves the rest out.
+   */
+  sort(view: Float32Array, near: NearView | null = null) {
     if (this.busy) {
-      this.pending = new Float32Array(view);
+      this.pending = { view: new Float32Array(view), near };
       return;
     }
     this.busy = true;
-    this.worker.postMessage({ type: 'sort', view: new Float32Array(view), id: this.generation });
+    this.worker.postMessage({ type: 'sort', view: new Float32Array(view), near, id: this.generation });
   }
 
   dispose() {

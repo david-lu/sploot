@@ -1004,6 +1004,7 @@ function build() {
   const pacing = savedCheck('sploot-pacing', 'pacing', true, (on) => (viewer.framePacing = on));
   const frontToBack = savedCheck('sploot-front-to-back', 'fronttoback', true, (on) => (viewer.frontToBack = on));
   const gaussiansFrontToBack = savedCheck('sploot-gaussians-front-to-back', 'gaussiansfronttoback', true, (on) => (viewer.gaussiansFrontToBack = on));
+  const nearViewSort = savedCheck('sploot-near-view-sort', 'nearviewsort', false, (on) => (viewer.sortNearViewOnly = on));
   const slimVaryings = savedCheck('sploot-slim-varyings', 'slimvaryings', false, (on) => (viewer.slimVaryings = on));
   const textureDerivatives = savedCheck('sploot-texture-derivatives', 'texturederivatives', true, (on) => (viewer.textureDerivatives = on));
   section('Rendering', false, false).append(
@@ -1014,6 +1015,8 @@ function build() {
       el('label', { textContent: 'Sorting' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Sorting' }, ...sortButtons))),
     help(el('label', { className: 'check', title: 'On high-DPI screens, render at 1× while the camera moves and sharpen when it stops. Faster on big scenes.' },
       motion, 'Lower resolution while moving')),
+    help(el('label', { className: 'check', title: 'Big scenes (sorted on the CPU): sort only the splats on screen or near it, and leave out the rest (behind the camera or well off to the side) until the view comes round to them. Less to sort, to send to the GPU and to draw. But a fast flick can show a gap at the edge for a frame or so, and moving re-sorts too. Compare the sort time and frame rate (Show frame rate) with it on and off.' },
+      nearViewSort, 'Sort only near the view')),
     help(el('label', { className: 'check', title: 'Strokes the surfaces in front of them hide fade out, by how much of their splat the plain Gaussian render shows. Off, they paint through wherever the strokes in front leave a gap.' },
       occ, 'Occlusion')),
     help(el('label', { className: 'check', title: 'Strokes take the plain Gaussian render\'s colour where their splat lies (by each brush\'s From Gaussians), which evens out blotchy splat colours. Off, every stroke keeps its splat\'s own colour.\n\nThis or Occlusion renders the scene once more as Gaussians, at low resolution (which also lets strokes follow edges); with both off that is skipped, about 1 ms a frame faster.' },
