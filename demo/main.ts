@@ -82,31 +82,58 @@ const fps = (() => {
   stage.append(box);
   const times: number[] = [];
   let timer = 0;
+  // A fixed layout, so nothing jumps while it's read: every line padded to
+  // one width, numbers in fixed columns, and every pass seen since it was
+  // turned on keeps its row (a dash when it didn't run lately, like the sort).
+  const NAME = 30, NUM = 7;
+  const WIDTH = 2 + NAME + NUM + 3;
+  const rows: string[] = [];
+  const line = (text: string) => (text.length > WIDTH ? text.slice(0, WIDTH - 1) + '…' : text.padEnd(WIDTH));
+  const row = (name: string, ms: number | null) => {
+    const n = name.length > NAME ? name.slice(0, NAME - 1) + '…' : name.padEnd(NAME);
+    return line(`  ${n}${(ms === null ? '–' : ms.toFixed(2)).padStart(NUM)} ms`);
+  };
   const update = () => {
     const now = performance.now();
     while (times.length && times[0] < now - 1000) times.shift();
+    const lines: string[] = [];
     if (times.length < 2 || now - times[times.length - 1] > 300) {
-      box.textContent = `idle${gpuLines()}`;
-      return;
+      lines.push(line('idle'), line(''));
+    } else {
+      const rate = ((times.length - 1) * 1000) / (times[times.length - 1] - times[0]);
+      // The longest gap between frames: a hitch the average hides.
+      let worst = 0;
+      for (let i = 1; i < times.length; i++) worst = Math.max(worst, times[i] - times[i - 1]);
+      const pace = viewer.framePace;
+      lines.push(line(`${String(Math.round(rate)).padStart(3)} fps ${(1000 / rate).toFixed(1).padStart(6)} ms   worst ${String(Math.round(worst)).padStart(4)} ms`));
+      lines.push(line(pace.every > 1 ? `paced to ${Math.round(pace.refreshRate / pace.every)} fps` : 'not paced'));
     }
-    const rate = ((times.length - 1) * 1000) / (times[times.length - 1] - times[0]);
-    // The longest gap between frames: a hitch the average hides.
-    let worst = 0;
-    for (let i = 1; i < times.length; i++) worst = Math.max(worst, times[i] - times[i - 1]);
-    const pace = viewer.framePace;
-    const paced = pace.every > 1 ? ` · paced to ${Math.round(pace.refreshRate / pace.every)}` : '';
-    box.textContent = `${Math.round(rate)} fps · ${(1000 / rate).toFixed(1)} ms · worst ${Math.round(worst)} ms${paced}${gpuLines()}`;
+    lines.push(...gpuLines());
+    box.textContent = lines.join('\n');
   };
   // GPU time per pass (from the last frames drawn, so they stay up while idle).
-  const gpuLines = () => {
-    if (!viewer.gpuTimingSupported) return '\nGPU timing: not in this browser';
+  const gpuLines = (): string[] => {
+    if (!viewer.gpuTimingSupported) return [line(''), line('GPU timing: not in this browser')];
     const g = viewer.gpuTimes;
-    if (!g) return '';
-    const w = Math.max(...g.passes.map((p) => p.pass.length));
+    if (!g) return [line(''), line('GPU: measuring…')];
+    // New passes go in after the one before them in draw order.
+    let after = -1;
+    for (const p of g.passes) {
+      const i = rows.indexOf(p.pass);
+      if (i >= 0) after = i;
+      else rows.splice(++after, 0, p.pass);
+    }
+    const ms = new Map(g.passes.map((p) => [p.pass, p.ms]));
     const cpu = viewer.cpuSortMs;
-    return `\nGPU ${g.total.toFixed(2)} ms · worst ${g.worst.toFixed(1)} ms`
-      + g.passes.map((p) => `\n  ${p.pass.padEnd(w)}  ${p.ms.toFixed(2).padStart(6)}`).join('')
-      + (cpu === null ? '' : `\nCPU, in a worker (off the frame)\n  ${'sort'.padEnd(w)}  ${cpu.toFixed(2).padStart(6)}`);
+    return [
+      line(''),
+      line(`${'GPU, per frame'.padEnd(2 + NAME)}${g.total.toFixed(2).padStart(NUM)} ms`),
+      row('slowest timed frame', g.worst),
+      ...rows.map((r) => row(r, ms.get(r) ?? null)),
+      line(''),
+      line('CPU, in a worker (off the frame)'),
+      row(viewer.sortsOnGPU ? 'sort (sorted on the GPU)' : 'sort', viewer.sortsOnGPU ? null : cpu),
+    ];
   };
   viewer.onDraw = (now) => { if (!box.hidden) times.push(now); };
   return {
@@ -114,6 +141,7 @@ const fps = (() => {
       box.hidden = !on;
       viewer.gpuTiming = on;
       times.length = 0;
+      rows.length = 0;
       clearInterval(timer);
       if (on) timer = window.setInterval(update, 250);
       update();
