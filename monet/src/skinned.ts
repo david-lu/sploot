@@ -81,6 +81,7 @@ uniform vec2 uPaint;   // dabs per model unit, and how much paint (0: plain toon
 uniform vec2 uTexWobble;
 uniform uint uStep;
 uniform float uRough;  // how rough, paint-like, the light's edges and the silhouette are (0: smooth)
+uniform vec2 uEdge;    // how far the light's edges wobble (in the light's cosine), and its waves per model unit
 uniform vec4 uJitter;   // how much each dab varies: brightness, saturation, hue (radians), warmth
 uniform vec3 uDab;      // how far the dabs push the light's edges, how strong the bristles, how long a dab is (× its width)
 uniform vec3 uDiffuse;    // the light's colour on the lit side
@@ -121,10 +122,11 @@ float fnoise(vec3 q) {
 // A step from one value to the next across [t - w, t + w], textured: a
 // pixel takes the next value where the way across is past the brush's
 // texture there (tex, 0-1), so the change is dragged on in dry-brush
-// streaks rather than blended. (rough 0: a plain smooth step.)
+// streaks rather than blended, hard-edged. (rough 0: a plain smooth step;
+// fully dragged from 0.4 up, wider beyond.)
 float brushStep(float x, float t, float w, float tex, float rough) {
   float c = smoothstep(t - w, t + w, x);
-  return mix(c, smoothstep(tex - 0.08, tex + 0.08, c), rough);
+  return mix(c, smoothstep(tex - 0.03, tex + 0.03, c), clamp(rough * 2.5, 0.0, 1.0));
 }
 
 // Turned round the colour wheel by a radians (in YIQ, keeping its brightness).
@@ -164,7 +166,7 @@ void main() {
     float graze = abs(dot(normalize(vNormal), normalize(vPos)));
     vec3 sq = vBind * uPaint.x * 2.5 + float(uStep % 251u) * vec3(1.7, 2.3, 0.9);
     float gap = 0.65 * fnoise(sq) + 0.35 * fnoise(sq * 2.7 + 5.0);
-    if (graze < rough * 0.32 * gap) discard;
+    if (graze < (min(rough, 1.0) * 0.32 + max(rough - 1.0, 0.0) * 0.16) * gap) discard;
   }
   if (uEdgePass) {
     vec3 nv = normalize(vNormal);
@@ -221,10 +223,20 @@ void main() {
   // Three values: shadow, base and the highlight, each change between them
   // dragged on with the brush's texture (rough), across a zone the dabs
   // push about. (Soft surfaces, a face: a wider change, a warmer shadow.)
-  float tex1 = clamp((ragged - 0.25) * 2.0, 0.0, 1.0) * 0.9 + 0.05;
-  float tex2 = clamp((streak - 0.25) * 2.0, 0.0, 1.0) * 0.9 + 0.05;
-  float key = dot(n, uLight) + paint * (uDab.x * (dab.x - 0.5) + 0.14 * uDab.y * (bristle - 0.5));
-  float lit = brushStep(key, 0.1, mix(0.04, 0.22, rough) + 0.15 * soft, tex1, rough);
+  // (Rough: big ragged patches too, a little larger than the dabs, so the
+  // change's edge isn't a line but tongues and islands of the next value.)
+  // (Their size and how far they push the edge: the edge wobble, uEdge.)
+  float coarse = 0.5;
+  float edge = uSmooth ? 0.0 : uEdge.x * (1.0 - 0.6 * soft);
+  if (rough > 0.0 || edge > 0.0) {
+    vec3 cq = vBind * uEdge.y + float(uStep % 251u) * vec3(0.7, 1.1, 0.5);
+    coarse = 0.6 * fnoise(cq) + 0.4 * fnoise(cq * 2.3 + 9.0);
+  }
+  float tex1 = clamp(0.5 + (0.6 * ragged + 0.4 * coarse - 0.5) * 3.0, 0.03, 0.97);
+  float tex2 = clamp(0.5 + (0.6 * streak + 0.4 * coarse - 0.5) * 3.0, 0.03, 0.97);
+  float key = dot(n, uLight) + paint * (uDab.x * (dab.x - 0.5) + 0.14 * uDab.y * (bristle - 0.5))
+            + edge * (coarse - 0.5);
+  float lit = brushStep(key, 0.1, mix(0.04, 0.45, rough) + 0.15 * soft, tex1, rough);
   // (Smooth: plain diffuse, the light falling off with its angle, wrapped a little round the shadow side.)
   if (uSmooth) lit = clamp((dot(n, uLight) + 0.2) / 1.2, 0.0, 1.0);
   vec3 shade = mix(mix(uShadowCol, vec3(1.0, 0.88, 0.78), 0.5 * soft), uDiffuse, lit);
@@ -241,7 +253,7 @@ void main() {
   // The highlight: the key light's reflection (smooth: a soft one), fainter on soft surfaces.
   if (uSpec.a > 0.0) {
     float sp = pow(max(dot(n, normalize(uLight + v)), 0.0), mix(60.0, 20.0, soft));
-    float hl = uSmooth ? sp : brushStep(sp + 0.15 * paint * (bristle - 0.5), 0.45, mix(0.04, 0.3, rough) + 0.2 * soft, tex2, rough);
+    float hl = uSmooth ? sp : brushStep(sp + 0.15 * paint * (bristle - 0.5), 0.45, mix(0.04, 0.45, rough) + 0.2 * soft, tex2, rough);
     c += uSpec.rgb * uSpec.a * hl * mix(1.0, 0.3, soft);
   }
   // The lines (strokes, drawn once a frame: see strokes.ts), over it.
@@ -287,12 +299,20 @@ export class SkinnedLayer implements Layer {
   wobble = { textures: true, amount: 0.015, waves: 30 };
   /**
    * How rough, paint-like, the changes between the three values are (0:
-   * smooth; 1: rough): the shadow into the base and the base into the
+   * smooth; 1: rough; up to 2): the shadow into the base and the base into the
    * highlight dragged on across a wider zone, in dry-brush streaks along
    * each dab, not blended; and the silhouette broken where the surface
    * turns away. Half as much on soft materials, a face.
    */
   rough = 0.6;
+  /**
+   * The light's edges wobbled: pushed about by big ragged patches, so the
+   * change from shadow to light isn't a line but tongues and islands of
+   * each (`amount`, in the light's cosine, 0: none; less on soft materials,
+   * a face), `waves` of them along the figure's height. Their texture is
+   * also what the rough edges drag along.
+   */
+  edge = { amount: 0.18, waves: 55 };
   /**
    * The lines, as strokes (see strokes.ts): the mesh's contours, where the
    * surface turns away, kept where another part of the figure is behind
@@ -313,9 +333,13 @@ export class SkinnedLayer implements Layer {
     { width: 3, darken: 0.65, gap: 0.003, crease: 0, brush: 'pencil', wobble: 3, wave: 40 };
   /**
    * The shading's colours (CSS hex): the light's on the lit side, the
-   * shadow's, and the highlight's, with how bright it is (0: none).
+   * shadow's, and the highlight's, with how bright it is (0: none); and
+   * how strong the light and the shadow are: the lit side's brightness,
+   * times its colour (1: as it is), and how deep the shadow is (0: no
+   * shadow, the lit side's colour; 1: the shadow's colour; 2: as much
+   * deeper again, the same hue).
    */
-  colors = { diffuse: '#ffecd1', shadow: '#a18c87', specular: '#fffbe1', shine: 0.25 };
+  colors = { diffuse: '#ffecd1', shadow: '#a18c87', specular: '#fffbe1', shine: 0.25, lightStrength: 1, shadowStrength: 1 };
   /**
    * How it's shaded: painted (toon bands, painted over in dabs: see
    * paint), toon (the bands alone), or smooth (plain diffuse light).
@@ -440,15 +464,20 @@ export class SkinnedLayer implements Layer {
     gl.uniform2f(g.u.uPaint, pt.dabs / this.height, this.shading === 'painted' ? Math.max(pt.amount, 0) : 0);
     gl.uniform4f(g.u.uJitter, Math.max(pt.brightness, 0), Math.max(pt.saturation, 0), (Math.max(pt.hue, 0) * Math.PI) / 180, Math.max(pt.warmth, 0));
     gl.uniform3f(g.u.uDab, Math.max(pt.shade, 0), Math.max(pt.bristles, 0), Math.max(pt.stretch, 0.2));
-    gl.uniform1f(g.u.uRough, Math.min(Math.max(this.rough, 0), 1));
+    gl.uniform1f(g.u.uRough, Math.min(Math.max(this.rough, 0), 2));
+    gl.uniform2f(g.u.uEdge, Math.max(this.edge.amount, 0), Math.max(this.edge.waves, 1) / this.height);
     const wob = this.wobble.textures;
     gl.uniform2f(g.u.uTexWobble, wob ? Math.max(this.wobble.amount, 0) : 0, this.wobble.waves / this.height);
     gl.uniform1ui(g.u.uStep, wob && ctx.boil !== null ? (ctx.boil % 65521) + 1 : 0);
     gl.uniform1i(g.u.uSmooth, this.shading === 'smooth' ? 1 : 0);
     gl.uniform1i(g.u.uUseTex, this.textures ? 1 : 0);
     const col = this.colors, [dr, dg, db] = hex(col.diffuse), [sr, sg, sb] = hex(col.shadow), [hr, hg, hb] = hex(col.specular);
-    gl.uniform3f(g.u.uDiffuse, dr * 1.08, dg * 1.08, db * 1.08);
-    gl.uniform3f(g.u.uShadowCol, sr, sg, sb);
+    // The lit side, as bright as asked; the shadow, the base light's colour
+    // times its own share of it, raised to the strength (0: none; 1: its colour).
+    const light = Math.max(col.lightStrength ?? 1, 0), depth = Math.max(col.shadowStrength ?? 1, 0);
+    const dark = (s: number, d: number) => d * Math.pow(Math.min(s / Math.max(d, 1e-3), 4), depth);
+    gl.uniform3f(g.u.uDiffuse, dr * 1.08 * light, dg * 1.08 * light, db * 1.08 * light);
+    gl.uniform3f(g.u.uShadowCol, dark(sr, dr * 1.08), dark(sg, dg * 1.08), dark(sb, db * 1.08));
     gl.uniform4f(g.u.uSpec, hr, hg, hb, Math.max(col.shine, 0));
     gl.bindVertexArray(g.vao);
     gl.uniform1i(g.u.uEdgePass, 0);
@@ -766,7 +795,7 @@ function splitParts(m: SkinnedModel, max = 24): Part[] {
 function link(gl: WebGL2RenderingContext) {
   const p = linkProgram(gl, vert, frag, 'skinned');
   const u: Record<string, WebGLUniformLocation | null> = {};
-  for (const name of ['uModel', 'uView', 'uProj', 'uJoints', 'uLight', 'uUp', 'uFlat', 'uPaint', 'uTexWobble', 'uStep', 'uRough', 'uJitter', 'uDab', 'uTextures', 'uCutoff', 'uSoft', 'uEdgePass', 'uSmooth', 'uUseTex', 'uDiffuse', 'uShadowCol', 'uSpec', 'uStrokes', 'uStrokesOn']) u[name] = gl.getUniformLocation(p, name);
+  for (const name of ['uModel', 'uView', 'uProj', 'uJoints', 'uLight', 'uUp', 'uFlat', 'uPaint', 'uTexWobble', 'uStep', 'uRough', 'uEdge', 'uJitter', 'uDab', 'uTextures', 'uCutoff', 'uSoft', 'uEdgePass', 'uSmooth', 'uUseTex', 'uDiffuse', 'uShadowCol', 'uSpec', 'uStrokes', 'uStrokesOn']) u[name] = gl.getUniformLocation(p, name);
   return { prog: p, u };
 }
 

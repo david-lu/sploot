@@ -90,7 +90,7 @@ function characterSection(section: Section) {
   if ((saved.v ?? 1) < 2) { delete saved.wobbleTextures; delete saved.textureWobble; saved.v = 2; }
   const look = {
     v: 2, shading: layer.shading, textures: layer.textures, lines: true,
-    lineWidth: layer.outline.width, darken: layer.outline.darken, gap: layer.outline.gap, crease: layer.outline.crease, paint: layer.paint.amount, textureSize: 0.7, rough: layer.rough, wobbleTextures: layer.wobble.textures, textureWobble: layer.wobble.amount,
+    lineWidth: layer.outline.width, darken: layer.outline.darken, gap: layer.outline.gap, crease: layer.outline.crease, paint: layer.paint.amount, textureSize: 0.7, rough: layer.rough, edgeWobble: layer.edge.amount, edgeWaves: layer.edge.waves, wobbleTextures: layer.wobble.textures, textureWobble: layer.wobble.amount,
     brush: layer.outline.brush, wobble: layer.outline.wobble, wave: layer.outline.wave,
     ...layer.colors,
     ...saved,
@@ -111,9 +111,10 @@ function characterSection(section: Section) {
     layer.outline.brush = (BRUSHES as readonly string[]).includes(look.brush) ? look.brush : 'pencil';
     layer.outline.wobble = look.wobble;
     layer.outline.wave = look.wave;
-    layer.colors = { diffuse: look.diffuse, shadow: look.shadow, specular: look.specular, shine: look.shine };
+    layer.colors = { diffuse: look.diffuse, shadow: look.shadow, specular: look.specular, shine: look.shine, lightStrength: look.lightStrength, shadowStrength: look.shadowStrength };
     layer.paint.amount = look.paint;
     layer.rough = look.rough;
+    layer.edge = { amount: look.edgeWobble, waves: look.edgeWaves };
     Object.assign(layer.paint, dab);
     // (The dabs, and the brush streaks and broken edges made from them: 48 across the figure at 100%.)
     layer.paint.dabs = 48 / Math.max(look.textureSize, 0.05);
@@ -162,14 +163,28 @@ function characterSection(section: Section) {
   };
   const shine = scrubNumber({ value: look.shine, min: 0, max: 1, step: 0.05, reset: 0.25, label: 'Highlight', ...percent,
     onChange: (v) => { look.shine = v; apply(); } });
-  const rough = scrubNumber({ value: look.rough, min: 0, max: 1, step: 0.05, reset: 0.6, label: 'Roughness', ...percent,
+  const lightStrength = scrubNumber({ value: look.lightStrength, min: 0, max: 2, step: 0.05, reset: 1, label: 'Light strength', ...percent,
+    onChange: (v) => { look.lightStrength = v; apply(); } });
+  const shadowStrength = scrubNumber({ value: look.shadowStrength, min: 0, max: 2, step: 0.05, reset: 1, label: 'Shadow strength', ...percent,
+    onChange: (v) => { look.shadowStrength = v; apply(); } });
+  const rough = scrubNumber({ value: look.rough, min: 0, max: 2, step: 0.05, reset: 0.6, label: 'Roughness', ...percent,
     onChange: (v) => { look.rough = v; apply(); } });
   const texSize = scrubNumber({ value: look.textureSize, min: 0.25, max: 4, step: 0.05, reset: 0.7, label: 'Texture size', ...percent,
     onChange: (v) => { look.textureSize = v; apply(); } });
-  const texSizeRow = withHelpButton(el('div', { className: 'row', title: 'How big the paint\'s texture is: the dabs, and the dry-brush streaks and broken edges made from them. 100% is 48 dabs across the character\'s height.' },
+  const texSizeRow = withHelpButton(el('div', { className: 'row', title: 'How big the paint\'s texture is: the dabs, and the dry-brush streaks and broken silhouette made from them (the edge wobble has its own size, Edge waves). 100% is 48 dabs across the character\'s height.' },
     el('label', { textContent: 'Texture size' }), texSize.el));
   const roughRow = withHelpButton(el('div', { className: 'row', title: 'How rough and paint-like the changes between shadow, base and highlight are: dragged on in dry-brush streaks instead of blended, and the silhouette broken where the surface turns away. 0 for smooth.' },
     el('label', { textContent: 'Roughness' }), rough.el));
+  const edgeWobble = scrubNumber({ value: look.edgeWobble, min: 0, max: 0.6, step: 0.01, reset: layer.edge.amount, label: 'Edge wobble', ...percent,
+    onChange: (v) => { look.edgeWobble = v; apply(); } });
+  const edgeWaves = scrubNumber({ value: look.edgeWaves, min: 5, max: 200, step: 1, reset: layer.edge.waves, label: 'Edge waves', format: (v) => v.toFixed(0),
+    onChange: (v) => { look.edgeWaves = v; apply(); } });
+  const edgeRows = [
+    withHelpButton(el('div', { className: 'row', title: 'How far the edge between shadow and light wobbles, in big ragged patches, tongues and islands of each, instead of following the form (0 for none)' },
+      el('label', { textContent: 'Edge wobble' }), edgeWobble.el)),
+    el('div', { className: 'row', title: 'How many of the edge wobble\'s patches fit along the character\'s height: more for smaller ones (its own size, apart from Texture size)' },
+      el('label', { textContent: 'Edge waves' }), edgeWaves.el),
+  ];
   const paint = scrubNumber({ value: look.paint, min: 0, max: 2, step: 0.05, reset: 0.85, label: 'Paint', ...percent,
     onChange: (v) => { look.paint = v; apply(); } });
   const texOn = el('input', { type: 'checkbox', checked: look.textures });
@@ -220,7 +235,9 @@ function characterSection(section: Section) {
   sync();
   const colourRows = [
     colour('Light', 'diffuse', 'The colour of the light on the lit side'),
+    el('div', { className: 'row', title: 'How bright the lit side is, times the light\'s colour (100%: as it is)' }, el('label', { textContent: 'Light strength' }), lightStrength.el),
     colour('Shadow', 'shadow', 'The colour of the shadow side'),
+    el('div', { className: 'row', title: 'How deep the shadow is: 0 for none (the lit side\'s colour), 100% for the shadow\'s colour, more for deeper still in the same hue' }, el('label', { textContent: 'Shadow strength' }), shadowStrength.el),
     colour('Highlight', 'specular', 'The colour of the light\'s reflection, a small toon highlight'),
     el('div', { className: 'row', title: 'How bright the highlight is (0: none)' }, el('label', { textContent: 'Shine' }), shine.el),
   ];
@@ -236,6 +253,7 @@ function characterSection(section: Section) {
     paintRow,
     ...dabRows,
     roughRow,
+    ...edgeRows,
     texSizeRow,
     sub('Lines'),
     withHelpButton(el('label', { className: 'check', title: 'Lines where the character\'s parts overlap (an arm\'s edge over its coat), never round it against the scene' },
