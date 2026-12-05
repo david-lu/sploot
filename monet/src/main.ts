@@ -3,7 +3,10 @@
  * scene, from behind it or through its eyes.
  */
 import { MonetViewer, type CameraView } from './viewer';
-import { buildVisualPanel, dockPanel, frameRate, startPreset } from '../../demo/visual-panel';
+import { buildVisualPanel, dockPanel, el, frameRate, startPreset, type Section } from '../../demo/visual-panel';
+import { percent, scrubNumber } from '../../demo/scrub-number';
+import { withHelpButton } from '../../demo/popup';
+import { BRUSHES, type Brush } from './strokes';
 import { USER, presetLook } from '../../demo/presets';
 
 interface Scene {
@@ -50,9 +53,16 @@ const viewer = new MonetViewer({
 });
 (window as unknown as { viewer: MonetViewer }).viewer = viewer;
 viewer.setPhysics(true);
-// A rigged glTF character instead of the hiker: ?model=/path/to/model.glb
-const modelUrl = params.get('model');
-if (modelUrl) viewer.loadCharacter(modelUrl).catch((e) => console.error(`monet: couldn't load ${modelUrl}:`, e));
+// A rigged glTF character instead of the hiker: ?model=/path/to/model.glb, or
+// else Emma where she's been put in public/characters (she isn't in the
+// repository; ?model=hiker for the hiker).
+const DEFAULT_MODEL = '/characters/emma.glb';
+const modelUrl = params.get('model') ?? DEFAULT_MODEL;
+if (modelUrl !== 'hiker') {
+  viewer.loadCharacter(modelUrl).catch((e) => {
+    if (modelUrl !== DEFAULT_MODEL) console.error(`monet: couldn't load ${modelUrl}:`, e);
+  });
+}
 
 // --- The style: the sploot demo's panel of visual settings (see
 // demo/visual-panel.ts), the same sections doing the same, docked at the right.
@@ -63,9 +73,126 @@ const panel = buildVisualPanel({
   fps: frameRate(viewer, $('stage'), () => [{ name: 'character (animation, bones)', ms: viewer.characterMs }]),
   preset: start.value,
   params,
+  afterBackground: (section) => characterSection(section),
 });
 if (start.value.startsWith(USER)) panel.setLook(presetLook(start.value));
 dockPanel($('collapse'), $('panel-resize'));
+
+// --- The character's look: how it's shaded, its pencil lines, its paint and
+// textures (remembered between visits).
+function characterSection(section: Section) {
+  const KEY = 'monet.character';
+  const layer = viewer.character.layer;
+  const saved = (() => { try { return JSON.parse(localStorage.getItem(KEY) ?? '{}'); } catch { return {}; } })();
+  // (Saved before the lines were strokes, its threshold meant something else.)
+  if (saved.gap !== undefined && saved.brush === undefined) delete saved.gap;
+  const look = {
+    shading: layer.shading, textures: layer.textures, lines: true,
+    lineWidth: layer.outline.width, darken: layer.outline.darken, gap: layer.outline.gap, crease: layer.outline.crease, paint: layer.paint.amount,
+    brush: layer.outline.brush, wobble: layer.outline.wobble, wave: layer.outline.wave, boil: layer.outline.boil,
+    ...layer.colors,
+    ...saved,
+  };
+  const apply = () => {
+    layer.shading = look.shading;
+    layer.textures = look.textures;
+    layer.outline.width = look.lines ? look.lineWidth : 0;
+    layer.outline.darken = look.darken;
+    layer.outline.gap = look.gap;
+    layer.outline.crease = look.crease;
+    layer.outline.brush = (BRUSHES as readonly string[]).includes(look.brush) ? look.brush : 'pencil';
+    layer.outline.wobble = look.wobble;
+    layer.outline.wave = look.wave;
+    layer.outline.boil = look.boil;
+    layer.colors = { diffuse: look.diffuse, shadow: look.shadow, specular: look.specular, shine: look.shine };
+    layer.paint.amount = look.paint;
+    try { localStorage.setItem(KEY, JSON.stringify(look)); } catch { /* private mode */ }
+    viewer.layerChanged();
+  };
+  apply();
+
+  const shadings: [typeof look.shading, string, string][] = [
+    ['painted', 'Painted', 'Toon bands, painted over in dabs that sit among the strokes'],
+    ['toon', 'Toon', 'Toon bands of light and shadow, plain'],
+    ['smooth', 'Smooth', 'Plain diffuse light, no bands or paint'],
+  ];
+  const buttons = shadings.map(([v, label, title]) => {
+    const b = el('button', { type: 'button', textContent: label, title });
+    b.setAttribute('role', 'radio');
+    b.onclick = () => { look.shading = v; sync(); apply(); };
+    return b;
+  });
+  const linesOn = el('input', { type: 'checkbox', checked: look.lines });
+  linesOn.onchange = () => { look.lines = linesOn.checked; sync(); apply(); };
+  const width = scrubNumber({ value: look.lineWidth, min: 0.5, max: 12, step: 0.5, reset: 3, label: 'Line width', format: (v) => v.toFixed(1),
+    onChange: (v) => { look.lineWidth = v; apply(); } });
+  const darken = scrubNumber({ value: look.darken, min: 0, max: 1, step: 0.05, reset: 0.7, label: 'Line darkness', ...percent,
+    onChange: (v) => { look.darken = v; apply(); } });
+  const gap = scrubNumber({ value: look.gap, min: 0, max: 0.3, step: 0.005, reset: 0.005, label: 'Line threshold', format: (v) => `${(v * 100).toFixed(1)}%`,
+    parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; },
+    onChange: (v) => { look.gap = v; apply(); } });
+  const crease = scrubNumber({ value: look.crease, min: 0, max: 1, step: 0.05, reset: 0, label: 'Creases', ...percent,
+    onChange: (v) => { look.crease = v; apply(); } });
+  const brush = el('select', { title: 'What the lines are drawn with' });
+  const brushNames: Record<Brush, string> = { pencil: 'Pencil', ink: 'Ink', brush: 'Dry brush', charcoal: 'Charcoal', marker: 'Marker' };
+  for (const b of BRUSHES) brush.append(el('option', { value: b, textContent: brushNames[b] }));
+  brush.value = look.brush;
+  brush.onchange = () => { look.brush = brush.value as Brush; apply(); };
+  const wobble = scrubNumber({ value: look.wobble, min: 0, max: 12, step: 0.25, reset: 1, label: 'Line wobble', format: (v) => v.toFixed(2),
+    onChange: (v) => { look.wobble = v; apply(); } });
+  const wave = scrubNumber({ value: look.wave, min: 1, max: 60, step: 1, reset: 12, label: 'Line waves', format: (v) => v.toFixed(0),
+    onChange: (v) => { look.wave = v; apply(); } });
+  const boil = scrubNumber({ value: look.boil, min: 0, max: 24, step: 1, reset: 0, label: 'Line boil', format: (v) => (v ? `${v.toFixed(0)}/s` : 'off'),
+    onChange: (v) => { look.boil = v; apply(); } });
+  const colour = (label: string, key: 'diffuse' | 'shadow' | 'specular', title: string) => {
+    const input = el('input', { type: 'color', value: look[key] });
+    input.oninput = () => { look[key] = input.value; apply(); };
+    return el('div', { className: 'row wide', title }, el('label', { textContent: label }), input);
+  };
+  const shine = scrubNumber({ value: look.shine, min: 0, max: 1, step: 0.05, reset: 0.25, label: 'Highlight', ...percent,
+    onChange: (v) => { look.shine = v; apply(); } });
+  const paint = scrubNumber({ value: look.paint, min: 0, max: 2, step: 0.05, reset: 1, label: 'Paint', ...percent,
+    onChange: (v) => { look.paint = v; apply(); } });
+  const texOn = el('input', { type: 'checkbox', checked: look.textures });
+  texOn.onchange = () => { look.textures = texOn.checked; apply(); };
+  const lineRows = [
+    el('div', { className: 'row', title: 'How wide the lines are, pixels in a 1000-pixel-high picture' }, el('label', { textContent: 'Width' }), width.el),
+    el('div', { className: 'row', title: 'How much darker than the surface they\'re drawn on the lines are' }, el('label', { textContent: 'Darker' }), darken.el),
+    withHelpButton(el('div', { className: 'row', title: 'How far in front of what\'s behind it an edge must be to get a line, as a share of the character\'s height. Lower draws lines where parts nearly touch (a sleeve resting on the coat); higher, only where they\'re well apart (an arm swung across the body).' },
+      el('label', { textContent: 'Threshold' }), gap.el)),
+    withHelpButton(el('div', { className: 'row', title: 'Lines where the surface turns sharply (a collar\'s fold, the hem of a coat) as well as along edges: 0 for none, more for gentler turns too.' },
+      el('label', { textContent: 'Creases' }), crease.el)),
+    el('div', { className: 'row wide', title: 'What the lines are drawn with' }, el('label', { textContent: 'Brush' }), brush),
+    el('div', { className: 'row', title: 'How far the lines wander off the true edge, pixels in a 1000-pixel-high picture' }, el('label', { textContent: 'Wobble' }), wobble.el),
+    el('div', { className: 'row', title: 'How many waves the wobble (and the brush\'s pressure) makes along the character\'s height' }, el('label', { textContent: 'Waves' }), wave.el),
+    withHelpButton(el('div', { className: 'row', title: 'Redraw the wobble this many times a second, as hand-drawn animation\'s lines boil; off, they stay put on the body' },
+      el('label', { textContent: 'Boil' }), boil.el)),
+  ];
+  const paintRow = withHelpButton(el('div', { className: 'row', title: 'How much the paint dabs vary the colour and break up the light\'s bands (Painted shading)' },
+    el('label', { textContent: 'Paint' }), paint.el));
+  const sync = () => {
+    buttons.forEach((b, i) => b.setAttribute('aria-checked', String(shadings[i][0] === look.shading)));
+    for (const r of lineRows) r.hidden = !look.lines;
+    paintRow.hidden = look.shading !== 'painted';
+  };
+  sync();
+  const colourRows = [
+    colour('Light', 'diffuse', 'The colour of the light on the lit side'),
+    colour('Shadow', 'shadow', 'The colour of the shadow side'),
+    colour('Highlight', 'specular', 'The colour of the light\'s reflection, a small toon highlight'),
+    el('div', { className: 'row', title: 'How bright the highlight is (0: none)' }, el('label', { textContent: 'Shine' }), shine.el),
+  ];
+  section('Character', false, false).append(
+    withHelpButton(el('div', { className: 'row wide', title: 'How the character is shaded' },
+      el('label', { textContent: 'Shading' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Shading' }, ...buttons))),
+    paintRow,
+    ...colourRows,
+    withHelpButton(el('label', { className: 'check', title: 'Lines where the character\'s parts overlap (an arm\'s edge over its coat), never round it against the scene' },
+      linesOn, 'Lines')),
+    ...lineRows,
+    withHelpButton(el('label', { className: 'check', title: 'The model\'s own textures; off, its colours alone' }, texOn, 'Textures')),
+  );
+}
 
 // --- Status: the collision building, or no floor to stand on.
 const toast = $('toast');

@@ -13,6 +13,7 @@
  */
 import type { Layer, LayerDrawContext, Vec3 } from 'sploot';
 import type { SkinnedModel } from './rig';
+import { Contours, StrokeRenderer, linkProgram, type Brush } from './strokes';
 
 const vert = /* glsl */ `#version 300 es
 layout(location = 0) in vec3 aPos;
@@ -20,15 +21,17 @@ layout(location = 1) in vec3 aNormal;
 layout(location = 2) in vec3 aColor;
 layout(location = 3) in uvec4 aBones;
 layout(location = 4) in vec4 aWeights;
+layout(location = 5) in vec2 aUV;
+layout(location = 6) in float aTexture;  // which texture (-1 none)
 uniform mat4 uModel, uView, uProj;
 uniform highp sampler2D uJoints;
-uniform float uOutline;  // > 0: the outline's hull, this many target pixels wide
-uniform float uPxScale;  // a target pixel at view distance 1, view units
 out vec3 vPos;
 out vec3 vNormal;
 out vec3 vColor;
 out vec3 vBind;   // where it is on the body (bind space): the paint stays put as it moves
 out vec3 vBindN;
+out vec2 vUV;
+flat out float vTexture;
 flat out vec3 vFlatColor;  // (one colour a triangle, for low poly)
 mat4 joint(uint i) {
   int x = int(i) * 4;
@@ -41,22 +44,13 @@ void main() {
   mat4 mv = uView * uModel * skin;
   vec4 p = mv * vec4(aPos, 1.0);
   vNormal = mat3(mv) * aNormal;
-  if (uOutline > 0.0) {
-    // The outline: an inverted hull, the surface pushed out along its
-    // normal (the same pixels wide near or far, and a little wider or
-    // narrower along it, as an inked line is), then pushed back behind the
-    // surface so only what sticks out past the silhouette shows.
-    uint h = uint(int(floor(aPos.x * 61.0)) * 73856093 ^ int(floor(aPos.y * 61.0)) * 19349663 ^ int(floor(aPos.z * 61.0)) * 83492791);
-    h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
-    float w = uOutline * uPxScale * -p.z * (0.8 + 0.4 * float(h & 255u) / 255.0);
-    p.xyz += normalize(vNormal) * w;
-    p.xyz += normalize(p.xyz) * w * 4.0;
-  }
   vPos = p.xyz;
   vColor = aColor;
   vFlatColor = aColor;
   vBind = aPos;
   vBindN = aNormal;
+  vUV = aUV;
+  vTexture = aTexture;
   gl_Position = uProj * p;
 }`;
 
@@ -72,12 +66,24 @@ in vec3 vNormal;
 in vec3 vColor;
 in vec3 vBind;
 in vec3 vBindN;
+in vec2 vUV;
+flat in float vTexture;
 flat in vec3 vFlatColor;
+uniform highp sampler2DArray uTextures;
+uniform float uCutoff[8];  // each texture's alpha cutoff
+uniform float uSoft[8];    // and how soft it's painted (skin, a face: 1)
 uniform vec3 uLight;   // toward the key light, view space
 uniform vec3 uUp;      // the world's up, view space
 uniform bool uFlat;
 uniform vec2 uPaint;   // dabs per model unit, and how much paint (0: plain toon)
-uniform vec4 uLine;    // the outline's colour; a = 1 while drawing it
+uniform vec3 uDiffuse;    // the light's colour on the lit side
+uniform vec3 uShadowCol;  // and the shadow's
+uniform vec4 uSpec;       // the highlight: colour, and how bright (0: none)
+uniform highp sampler2D uStrokes;  // the lines, drawn once a frame (strokes.ts): premultiplied colour
+uniform bool uStrokesOn;
+uniform bool uEdgePass;  // drawing that
+uniform bool uSmooth;    // plain diffuse shading: no bands, no paint
+uniform bool uUseTex;    // the model's textures (off: its colours alone)
 out vec4 o;
 
 uint hash(uint x) {
@@ -97,21 +103,45 @@ float noise1(float x, float seed) {
   float b = float(hash(uint(int(i) + 4097) ^ uint(seed * 65535.0)) & 1023u) / 1023.0;
   return mix(a, b, f * f * (3.0 - 2.0 * f));
 }
+float fnoise(vec3 q) {
+  ivec3 i = ivec3(floor(q));
+  vec3 f = fract(q); f = f * f * (3.0 - 2.0 * f);
+  float r[8];
+  for (int k = 0; k < 8; k++) r[k] = float(cellHash(i + ivec3(k & 1, (k >> 1) & 1, k >> 2)) & 1023u) / 1023.0;
+  return mix(mix(mix(r[0], r[1], f.x), mix(r[2], r[3], f.x), f.y),
+             mix(mix(r[4], r[5], f.x), mix(r[6], r[7], f.x), f.y), f.z);
+}
 // A step at t, softened over w either side: a band's edge, rounded.
 float band(float x, float t, float w) { return smoothstep(t - w, t + w, x); }
 
 void main() {
-  if (uLine.a > 0.0) { o = vec4(uLine.rgb, 1.0); return; }
+  // The texture's colour; where it's less opaque than its cutoff (hair
+  // cards), nothing, the outline included.
+  vec3 tex = vec3(1.0);
+  float soft = 0.0;
+  if (vTexture >= 0.0) {
+    int k = int(vTexture + 0.5);
+    vec4 t = texture(uTextures, vec3(vUV, vTexture));
+    if (t.a < uCutoff[k]) discard;
+    if (uUseTex) tex = t.rgb;
+    soft = uSoft[k];
+  }
+  vec3 col = (uFlat ? vFlatColor : vColor) * tex;
+  if (uEdgePass) {
+    vec3 nv = normalize(vNormal);
+    o = vec4(-vPos.z, faceforward(nv, vPos, nv));
+    return;
+  }
   vec3 v = normalize(-vPos);
   // Faceted (low-poly models): the triangle's own normal; else the smooth one.
   vec3 n = uFlat ? normalize(cross(dFdx(vPos), dFdy(vPos))) : normalize(vNormal);
   n = faceforward(n, -v, n);
-  vec3 col = uFlat ? vFlatColor : vColor;
 
   // The dab this pixel is in: the nearest of a jittered point a cell, each
   // dab stretched along its own direction on the surface (so they're
   // strokes, overlapping one way and another, not round cells).
-  float paint = uPaint.y;
+  // (Soft surfaces, a face: hardly any dabs, so no patches of colour.)
+  float paint = uSmooth ? 0.0 : uPaint.y * (1.0 - 0.85 * soft);
   vec3 dab = vec3(0.5), q = vBind * uPaint.x;
   float bristle = 0.5;
   if (paint > 0.0) {
@@ -139,15 +169,31 @@ void main() {
 
   // The light, in bands whose edges the dabs and bristles push about.
   float key = dot(n, uLight) + paint * (0.28 * (dab.x - 0.5) + 0.14 * (bristle - 0.5));
-  float lit = 0.5 * band(key, -0.05, 0.06) + 0.5 * band(key, 0.45, 0.06);
+  // (Soft: the bands' edges blurred into a gradient, the shadow lighter and less blue.)
+  float bw = mix(0.06, 0.3, soft);
+  float lit = 0.5 * band(key, -0.05, bw) + 0.5 * band(key, 0.45, bw);
+  // (Smooth: plain diffuse, the light falling off with its angle, wrapped a little round the shadow side.)
+  if (uSmooth) lit = clamp((dot(n, uLight) + 0.2) / 1.2, 0.0, 1.0);
   // Cool shadows, warm light; the sky's blue on what faces up.
-  vec3 shade = mix(vec3(0.6, 0.6, 0.74), vec3(1.08, 1.02, 0.92), lit);
+  vec3 shade = mix(mix(uShadowCol, vec3(1.0, 0.88, 0.78), 0.5 * soft), uDiffuse, lit);
   shade *= mix(1.0, 1.06, band(dot(n, uUp), 0.4, 0.15));
-  float rim = band(1.0 - max(dot(n, v), 0.0) + 0.1 * paint * (bristle - 0.5), 0.72, 0.05);
+  float rim = uSmooth ? 0.0 : band(1.0 - max(dot(n, v), 0.0) + 0.1 * paint * (bristle - 0.5), 0.72, 0.05);
   // Each dab's paint a little different: lighter or darker, warmer or cooler.
   vec3 pc = col * (1.0 + paint * (0.14 * (dab.y - 0.5) + 0.08 * (bristle - 0.5)));
   pc += paint * 0.035 * (dab.z - 0.5) * vec3(1.0, 0.2, -0.8);
   vec3 c = pc * shade + rim * 0.22 * mix(pc, vec3(1.0, 0.97, 0.9), 0.6);
+  // A highlight: the key light's reflection, a toon spot (smooth: a soft
+  // one), wider, softer and fainter on soft surfaces.
+  if (uSpec.a > 0.0) {
+    float sp = pow(max(dot(n, normalize(uLight + v)), 0.0), mix(60.0, 20.0, soft));
+    float hl = uSmooth ? sp : band(sp + 0.15 * paint * (bristle - 0.5), 0.5, mix(0.06, 0.3, soft));
+    c += uSpec.rgb * uSpec.a * hl * mix(1.0, 0.3, soft);
+  }
+  // The lines (strokes, drawn once a frame: see strokes.ts), over it.
+  if (uStrokesOn) {
+    vec4 sk = texelFetch(uStrokes, ivec2(gl_FragCoord.xy), 0);
+    c = c * (1.0 - sk.a) + sk.rgb;
+  }
   o = vec4(max(c, 0.0), 1.0);
 }`;
 
@@ -172,13 +218,42 @@ export class SkinnedLayer implements Layer {
    */
   paint = { dabs: 48, amount: 1 };
   /**
-   * The ink line round the figure and where its parts overlap: its width,
-   * pixels for a 1000-pixel-high picture (scaled with the picture; 0 for
-   * none), and its colour.
+   * The lines, as strokes (see strokes.ts): the mesh's contours, where the
+   * surface turns away, kept where another part of the figure is behind
+   * them (an arm over the coat), never round it against the scene; and,
+   * optionally, its creases. Their width, pixels for a 1000-pixel-high
+   * picture (scaled with the picture; 0 for none), swelling and thinning
+   * with the brush's pressure and tapering at the ends; how much darker
+   * than the surface's own colour; how far behind a contour the part behind
+   * must be for a line, a share of the figure's height (0.5%; less: lines where
+   * parts nearly touch, a sleeve on a coat); creases, how sharp a fold
+   * draws one (0: none; 1: the gentlest); the brush; how far the strokes
+   * wobble off the true line (pixels for a 1000-pixel picture) and how many
+   * waves along the figure's height; and boil, how many times a second the
+   * wobble is redrawn, as in hand-drawn animation (0: it stays put).
    */
-  outline = { width: 2.4, color: [0.05, 0.04, 0.04] as Vec3 };
-  /** The model's height, model units (for the dabs' size). */
+  outline: { width: number; darken: number; gap: number; crease: number; brush: Brush; wobble: number; wave: number; boil: number } =
+    { width: 3, darken: 0.7, gap: 0.005, crease: 0, brush: 'pencil', wobble: 1, wave: 12, boil: 0 };
+  /**
+   * The shading's colours (CSS hex): the light's on the lit side, the
+   * shadow's, and the highlight's, with how bright it is (0: none).
+   */
+  colors = { diffuse: '#fff0d9', shadow: '#9999bd', specular: '#ffffff', shine: 0.25 };
+  /**
+   * How it's shaded: painted (toon bands, painted over in dabs: see
+   * paint), toon (the bands alone), or smooth (plain diffuse light).
+   */
+  shading: 'painted' | 'toon' | 'smooth' = 'painted';
+  /** Its textures (off: the model's colours alone). */
+  textures = true;
+  /** The figure's depth and normals this frame, for the lines (drawn once, before the first part's colour). */
+  private edges: { tex: WebGLTexture; depth: WebGLRenderbuffer; fbo: WebGLFramebuffer; w: number; h: number; ok: boolean } | null = null;
+  private edgesStale = true;
+  /** The model's height, model units (for the dabs' size), and its middle's height. */
   private height = 1;
+  private mid = 0;
+  private contours: Contours | null = null;
+  private strokes: StrokeRenderer | null = null;
   /** Column-major: the model's space to the world's. */
   readonly matrix = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
   private model: SkinnedModel | null = null;
@@ -191,7 +266,8 @@ export class SkinnedLayer implements Layer {
   private gl: WebGL2RenderingContext | null = null;
   private gpu: {
     prog: WebGLProgram; u: Record<string, WebGLUniformLocation | null>;
-    vao: WebGLVertexArrayObject; bufs: WebGLBuffer[]; tex: WebGLTexture; uploaded: number; slots: number;
+    vao: WebGLVertexArrayObject; bufs: WebGLBuffer[]; tex: WebGLTexture; uploaded: number; slots: number; count: number;
+    textures: WebGLTexture | null; cutoffs: Float32Array; softs: Float32Array;
   } | null = null;
 
   /** Draw this model (its parts are worked out here). */
@@ -201,6 +277,8 @@ export class SkinnedLayer implements Layer {
     let lo = Infinity, hi = -Infinity;
     for (let i = 1; i < model.positions.length; i += 3) { lo = Math.min(lo, model.positions[i]); hi = Math.max(hi, model.positions[i]); }
     this.height = hi > lo ? hi - lo : 1;
+    this.mid = (lo + hi) / 2;
+    this.contours = null;
     this.parts = splitParts(model);
     (this as { near: Float32Array }).near = new Float32Array(this.parts.length);
     this.joints = new Float32Array(model.slots.length * 16);
@@ -262,6 +340,14 @@ export class SkinnedLayer implements Layer {
       g.uploaded = this.version;
     }
     gl.uniform1i(g.u.uJoints, 0);
+    if (g.textures) {
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, g.textures);
+      gl.uniform1i(g.u.uTextures, 1);
+      gl.uniform1fv(g.u.uCutoff, g.cutoffs);
+      gl.uniform1fv(g.u.uSoft, g.softs);
+      gl.activeTexture(gl.TEXTURE0);
+    }
     gl.uniformMatrix4fv(g.u.uModel, false, this.matrix);
     gl.uniformMatrix4fv(g.u.uView, false, ctx.view);
     gl.uniformMatrix4fv(g.u.uProj, false, ctx.proj);
@@ -273,23 +359,137 @@ export class SkinnedLayer implements Layer {
     const vl = Math.hypot(vx, vy, vz) || 1;
     gl.uniform3f(g.u.uUp, vx / vl, vy / vl, vz / vl);
     gl.uniform1i(g.u.uFlat, model.flat ? 1 : 0);
-    gl.uniform2f(g.u.uPaint, this.paint.dabs / this.height, Math.max(this.paint.amount, 0));
+    gl.uniform2f(g.u.uPaint, this.paint.dabs / this.height, this.shading === 'painted' ? Math.max(this.paint.amount, 0) : 0);
+    gl.uniform1i(g.u.uSmooth, this.shading === 'smooth' ? 1 : 0);
+    gl.uniform1i(g.u.uUseTex, this.textures ? 1 : 0);
+    const col = this.colors, [dr, dg, db] = hex(col.diffuse), [sr, sg, sb] = hex(col.shadow), [hr, hg, hb] = hex(col.specular);
+    gl.uniform3f(g.u.uDiffuse, dr * 1.08, dg * 1.08, db * 1.08);
+    gl.uniform3f(g.u.uShadowCol, sr, sg, sb);
+    gl.uniform4f(g.u.uSpec, hr, hg, hb, Math.max(col.shine, 0));
     gl.bindVertexArray(g.vao);
-    // The outline first, in the colour pass only (it's behind the surface,
-    // so it never hides it, and the depth pre-pass doesn't need it).
+    gl.uniform1i(g.u.uEdgePass, 0);
+    // (The strokes' sampler always on a texture of its type: theirs, or the joints'.)
+    const bindStrokes = () => {
+      const t = this.strokes?.tex;
+      if (t) {
+        gl.activeTexture(gl.TEXTURE3);
+        gl.bindTexture(gl.TEXTURE_2D, t);
+        gl.activeTexture(gl.TEXTURE0);
+      }
+      gl.uniform1i(g.u.uStrokes, t ? 3 : 0);
+    };
+    bindStrokes();
+    // The lines, in the colour pass, once a frame (before any part's
+    // colour): the figure's depth and normals, then the strokes, checked
+    // against them.
     const line = ctx.pass === 'color' ? this.outline.width * ctx.height / 1000 : 0;
-    if (line > 0) {
-      // (A pixel at view distance 1: the projection's vertical scale over half the height.)
-      gl.uniform1f(g.u.uPxScale, 2 / (ctx.proj[5] * ctx.height));
-      gl.uniform1f(g.u.uOutline, line);
-      const [r, gg, b] = this.outline.color;
-      gl.uniform4f(g.u.uLine, r, gg, b, 1);
-      gl.drawElements(gl.TRIANGLES, p.count, gl.UNSIGNED_INT, p.start * 4);
+    if (ctx.pass === 'depth') this.edgesStale = true;
+    else if (line > 0 && this.edgesStale) {
+      this.edgesStale = false;
+      this.drawEdges(gl, g.count);
+      if (this.edges?.ok) {
+        this.drawStrokes(gl, ctx, g, line);
+        gl.useProgram(g.prog);
+        gl.bindVertexArray(g.vao);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY, g.textures);
+        gl.activeTexture(gl.TEXTURE0);
+      }
     }
-    gl.uniform1f(g.u.uOutline, 0);
-    gl.uniform4f(g.u.uLine, 0, 0, 0, 0);
+    bindStrokes();
+    gl.uniform1i(g.u.uStrokesOn, line > 0 && this.edges?.ok && this.strokes?.tex ? 1 : 0);
     gl.drawElements(gl.TRIANGLES, p.count, gl.UNSIGNED_INT, p.start * 4);
     gl.bindVertexArray(null);
+  }
+
+  /** This frame's strokes: found on the mesh as it's posed, drawn into their texture. */
+  private drawStrokes(gl: WebGL2RenderingContext, ctx: LayerDrawContext, g: NonNullable<SkinnedLayer['gpu']>, line: number) {
+    const model = this.model!, o = this.outline, m = this.matrix;
+    this.contours ??= new Contours(model);
+    this.strokes ??= new StrokeRenderer(gl);
+    // The eye in model space.
+    const v = ctx.view;
+    const cam = [0, 1, 2].map((i) => -(v[i * 4] * v[12] + v[i * 4 + 1] * v[13] + v[i * 4 + 2] * v[14]));
+    const inv = invert(m);
+    const eye = [0, 1, 2].map((i) => inv[i] * cam[0] + inv[4 + i] * cam[1] + inv[8 + i] * cam[2] + inv[12 + i]);
+    const crease = Math.min(Math.max(o.crease, 0), 1);
+    this.contours.update(this.joints, eye, crease > 0 ? Math.cos(1.3 + (0.35 - 1.3) * crease) : NaN);
+    // Pixels a model unit, at the figure's middle; and the gap and tolerance in view units.
+    const scale = Math.hypot(m[4], m[5], m[6]);
+    const wx = m[4] * this.mid + m[12], wy = m[5] * this.mid + m[13], wz = m[6] * this.mid + m[14];
+    const vz = v[2] * wx + v[6] * wy + v[10] * wz + v[14];
+    const vp = gl.getParameter(gl.VIEWPORT) as Int32Array;
+    const pxPerUnit = (ctx.proj[5] * vp[3] / 2 / Math.max(-vz, 1e-4)) * scale;
+    const boil = Math.max(o.boil, 0);
+    this.strokes.draw(this.contours, {
+      model: m, view: ctx.view as Float32Array, proj: ctx.proj as Float32Array, viewport: vp,
+      edges: this.edges!.tex, textures: g.textures, cutoffs: g.cutoffs, softs: g.softs, useTex: this.textures, style: o,
+      width: line, gap: Math.max(o.gap, 1e-4) * this.height * scale, tol: 0.015 * this.height * scale,
+      wobble: Math.max(o.wobble, 0) * ctx.height / 1000, waves: Math.max(o.wave, 0) / this.height, pxPerUnit,
+      seed: boil > 0 ? Math.floor((performance.now() / 1000) * boil) % 251 : 0,
+    });
+  }
+
+  /**
+   * The whole figure's view depth and normals (into a half-float texture
+   * the size of the target, its front surfaces only), the GL state put back
+   * after (with the program and the figure's vertices still bound).
+   */
+  private drawEdges(gl: WebGL2RenderingContext, count: number) {
+    const fbo = gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
+    const vp = gl.getParameter(gl.VIEWPORT) as Int32Array;
+    const blend = gl.isEnabled(gl.BLEND), depth = gl.isEnabled(gl.DEPTH_TEST);
+    const mask = gl.getParameter(gl.DEPTH_WRITEMASK) as boolean, func = gl.getParameter(gl.DEPTH_FUNC) as number;
+    const w = vp[0] + vp[2], h = vp[1] + vp[3];
+    let e = this.edges;
+    if (!e || e.w !== w || e.h !== h) {
+      if (e) { gl.deleteTexture(e.tex); gl.deleteRenderbuffer(e.depth); gl.deleteFramebuffer(e.fbo); }
+      gl.getExtension('EXT_color_buffer_float');
+      const tex = gl.createTexture()!;
+      // (Made on unit 2, not 0: the joints are there.)
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA16F, w, h);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.activeTexture(gl.TEXTURE0);
+      const rb = gl.createRenderbuffer()!;
+      gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
+      gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+      const f = gl.createFramebuffer()!;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, f);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, rb);
+      // (Without half-float targets, no lines.)
+      const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+      e = this.edges = { tex, depth: rb, fbo: f, w, h, ok };
+    }
+    if (e.ok) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, e.fbo);
+      gl.viewport(vp[0], vp[1], vp[2], vp[3]);
+      gl.disable(gl.BLEND);
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthFunc(gl.LESS);
+      gl.depthMask(true);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clearDepth(1);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      // (Its texture isn't bound for reading while it's drawn into.)
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.activeTexture(gl.TEXTURE0);
+      const u = this.gpu!.u;
+      gl.uniform1i(u.uEdgePass, 1);
+      gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, 0);
+      gl.uniform1i(u.uEdgePass, 0);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.viewport(vp[0], vp[1], vp[2], vp[3]);
+    gl.depthMask(mask);
+    gl.depthFunc(func);
+    if (blend) gl.enable(gl.BLEND);
+    if (!depth) gl.disable(gl.DEPTH_TEST);
   }
 
   private upload(gl: WebGL2RenderingContext, m: SkinnedModel) {
@@ -311,6 +511,14 @@ export class SkinnedLayer implements Layer {
     attr(2, m.colors, 3);
     attr(3, m.bones, 4, true);
     attr(4, m.weights, 4);
+    // Textures: u v and which one per vertex; without, none (a constant -1).
+    if (m.uvs && m.textureOf && m.textures?.length) {
+      attr(5, m.uvs, 2);
+      attr(6, m.textureOf, 1);
+    } else {
+      gl.vertexAttrib2f(5, 0, 0);
+      gl.vertexAttrib1f(6, -1);
+    }
     // The indices, reordered part by part.
     const ib = gl.createBuffer()!;
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib);
@@ -324,7 +532,8 @@ export class SkinnedLayer implements Layer {
     gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, slots * 4, 1);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    return { ...prog, vao, bufs, tex, uploaded: -1, slots };
+    const { textures, cutoffs, softs } = uploadTextures(gl, m);
+    return { ...prog, vao, bufs, tex, uploaded: -1, slots, count: m.indices.length, textures, cutoffs, softs };
   }
 
   private disposeGpu() {
@@ -334,7 +543,17 @@ export class SkinnedLayer implements Layer {
       gl.deleteVertexArray(g.vao);
       for (const b of g.bufs) gl.deleteBuffer(b);
       gl.deleteTexture(g.tex);
+      if (g.textures) gl.deleteTexture(g.textures);
     }
+    this.strokes?.dispose();
+    this.strokes = null;
+    if (gl && this.edges) {
+      gl.deleteTexture(this.edges.tex);
+      gl.deleteRenderbuffer(this.edges.depth);
+      gl.deleteFramebuffer(this.edges.fbo);
+    }
+    this.edges = null;
+    this.edgesStale = true;
     this.gpu = null;
   }
 
@@ -342,6 +561,41 @@ export class SkinnedLayer implements Layer {
     this.disposeGpu();
     this.gl = null;
   }
+}
+
+/** The most textures a model draws from (more are left untextured). */
+const MAX_TEXTURES = 8;
+
+/**
+ * A model's textures as one texture array, all at the size of the biggest
+ * (at most 1024), mipmapped; and their alpha cutoffs.
+ */
+function uploadTextures(gl: WebGL2RenderingContext, m: SkinnedModel) {
+  const cutoffs = new Float32Array(MAX_TEXTURES), softs = new Float32Array(MAX_TEXTURES);
+  const list = (m.textures ?? []).slice(0, MAX_TEXTURES);
+  if (!list.length) return { textures: null, cutoffs, softs };
+  const size = Math.min(1024, Math.max(...list.map((t) => Math.max(t.image.width, t.image.height))));
+  const tex = gl.createTexture()!;
+  gl.activeTexture(gl.TEXTURE1);
+  gl.bindTexture(gl.TEXTURE_2D_ARRAY, tex);
+  gl.texStorage3D(gl.TEXTURE_2D_ARRAY, Math.floor(Math.log2(size)) + 1, gl.RGBA8, size, size, list.length);
+  const canvas = new OffscreenCanvas(size, size);
+  const c2 = canvas.getContext('2d')!;
+  list.forEach((t, i) => {
+    c2.clearRect(0, 0, size, size);
+    c2.drawImage(t.image, 0, 0, size, size);
+    gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, i, size, size, 1, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
+    cutoffs[i] = t.cutoff;
+    softs[i] = t.soft ?? 0;
+  });
+  gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.REPEAT);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.REPEAT);
+  gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
+  gl.activeTexture(gl.TEXTURE0);
+  return { textures: tex, cutoffs, softs };
 }
 
 /** Each model's indices in part order (worked out with the parts). */
@@ -427,18 +681,32 @@ function splitParts(m: SkinnedModel, max = 24): Part[] {
 }
 
 function link(gl: WebGL2RenderingContext) {
-  const p = gl.createProgram()!;
-  for (const [type, src] of [[gl.VERTEX_SHADER, vert], [gl.FRAGMENT_SHADER, frag]] as const) {
-    const s = gl.createShader(type)!;
-    gl.shaderSource(s, src);
-    gl.compileShader(s);
-    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(`monet: skinned shader: ${gl.getShaderInfoLog(s)}`);
-    gl.attachShader(p, s);
-    gl.deleteShader(s);
-  }
-  gl.linkProgram(p);
-  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(`monet: skinned program: ${gl.getProgramInfoLog(p)}`);
+  const p = linkProgram(gl, vert, frag, 'skinned');
   const u: Record<string, WebGLUniformLocation | null> = {};
-  for (const name of ['uModel', 'uView', 'uProj', 'uJoints', 'uLight', 'uUp', 'uFlat', 'uPaint', 'uOutline', 'uPxScale', 'uLine']) u[name] = gl.getUniformLocation(p, name);
+  for (const name of ['uModel', 'uView', 'uProj', 'uJoints', 'uLight', 'uUp', 'uFlat', 'uPaint', 'uTextures', 'uCutoff', 'uSoft', 'uEdgePass', 'uSmooth', 'uUseTex', 'uDiffuse', 'uShadowCol', 'uSpec', 'uStrokes', 'uStrokesOn']) u[name] = gl.getUniformLocation(p, name);
   return { prog: p, u };
+}
+
+/** A CSS hex colour (#rgb or #rrggbb) as 0-1 r g b (black if it isn't one). */
+function hex(c: string): [number, number, number] {
+  let h = c.replace('#', '');
+  if (h.length === 3) h = [...h].map((x) => x + x).join('');
+  const n = parseInt(h, 16);
+  return /^[0-9a-f]{6}$/i.test(h) ? [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255] : [0, 0, 0];
+}
+
+/** A 4x4 matrix's inverse (column-major). */
+function invert(m: ArrayLike<number>): Float32Array {
+  const [a00, a01, a02, a03, a10, a11, a12, a13, a20, a21, a22, a23, a30, a31, a32, a33] = Array.from(m);
+  const b00 = a00 * a11 - a01 * a10, b01 = a00 * a12 - a02 * a10, b02 = a00 * a13 - a03 * a10, b03 = a01 * a12 - a02 * a11;
+  const b04 = a01 * a13 - a03 * a11, b05 = a02 * a13 - a03 * a12, b06 = a20 * a31 - a21 * a30, b07 = a20 * a32 - a22 * a30;
+  const b08 = a20 * a33 - a23 * a30, b09 = a21 * a32 - a22 * a31, b10 = a21 * a33 - a23 * a31, b11 = a22 * a33 - a23 * a32;
+  const det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
+  const d = det ? 1 / det : 0;
+  return new Float32Array([
+    (a11 * b11 - a12 * b10 + a13 * b09) * d, (a02 * b10 - a01 * b11 - a03 * b09) * d, (a31 * b05 - a32 * b04 + a33 * b03) * d, (a22 * b04 - a21 * b05 - a23 * b03) * d,
+    (a12 * b08 - a10 * b11 - a13 * b07) * d, (a00 * b11 - a02 * b08 + a03 * b07) * d, (a32 * b02 - a30 * b05 - a33 * b01) * d, (a20 * b05 - a22 * b02 + a23 * b01) * d,
+    (a10 * b10 - a11 * b08 + a13 * b06) * d, (a01 * b08 - a00 * b10 - a03 * b06) * d, (a30 * b04 - a31 * b02 + a33 * b00) * d, (a21 * b02 - a20 * b04 - a23 * b00) * d,
+    (a11 * b07 - a10 * b09 - a12 * b06) * d, (a00 * b09 - a01 * b07 + a02 * b06) * d, (a31 * b01 - a30 * b03 - a32 * b00) * d, (a20 * b03 - a21 * b01 + a22 * b00) * d,
+  ]);
 }

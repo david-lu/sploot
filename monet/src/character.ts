@@ -270,10 +270,11 @@ export class Character {
     worldMatrices(J, P.out, this.world);
     slotMatrices(this.model, this.world, this.skin);
 
-    // On the floor: the lowest foot to where it is at rest (less so running, which leaves the ground between strides).
+    // On the floor: the lowest foot to where it is at rest (running, only
+    // if it's below: a run leaves the ground between strides).
     let drop = Infinity;
     for (const f of this.feet) drop = Math.min(drop, this.heightOf(f.joint) - f.rest);
-    const ground = drop === Infinity ? 0 : drop * (1 - st.air) * (1 - 0.6 * st.run);
+    const ground = drop === Infinity ? 0 : (drop < 0 ? drop : drop * (1 - st.run)) * (1 - st.air);
 
     // Tilting into it: toward how it speeds up, slows down and turns (its acceleration across the ground, in heights a second²).
     let accel: Vec3 = [0, 0, 0];

@@ -3,7 +3,8 @@
  * a SkinnedModel: its skeleton (every node of the scene, parents first),
  * its triangles (skinned ones bound to their skin's joints, rigid ones to
  * the node they hang from), their colours (vertex colours times the
- * material's base colour; textures aren't read), and its animations.
+ * material's base colour, and its base colour texture where it has one,
+ * alpha tested for MASK materials), and its animations.
  *
  * Clips that walk off (root motion) are made to walk on the spot: the
  * character's own speed sets where it goes, the clip only how it moves.
@@ -38,7 +39,18 @@ export async function loadGltf(url: string): Promise<SkinnedModel> {
     const r = await fetch(new URL(uri, new URL(url, location.href)).href);
     buffers[i] = new Uint8Array(await r.arrayBuffer());
   }
-  return build(json, buffers);
+  // The images, decoded (in the file, or beside it).
+  const images = await Promise.all((json.images ?? []).map(async (im: any) => {
+    let blob: Blob;
+    if (im.bufferView !== undefined) {
+      const v = json.bufferViews[im.bufferView], b = buffers[v.buffer];
+      blob = new Blob([b.slice(v.byteOffset ?? 0, (v.byteOffset ?? 0) + v.byteLength)], { type: im.mimeType ?? 'image/png' });
+    } else {
+      blob = await (await fetch(new URL(im.uri, new URL(url, location.href)).href)).blob();
+    }
+    return createImageBitmap(blob);
+  }));
+  return build(json, buffers, images);
 }
 
 const COUNT: Record<string, number> = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 };
@@ -71,7 +83,7 @@ function read(g: Gltf, buffers: Uint8Array[], index: number): { data: Float32Arr
   return { data: out, size };
 }
 
-function build(g: Gltf, buffers: Uint8Array[]): SkinnedModel {
+function build(g: Gltf, buffers: Uint8Array[], images: ImageBitmap[] = []): SkinnedModel {
   const nodes: any[] = g.nodes ?? [];
   // The joints: every node under the scene, parents first.
   const scene = g.scenes?.[g.scene ?? 0];
@@ -103,6 +115,21 @@ function build(g: Gltf, buffers: Uint8Array[]): SkinnedModel {
   };
 
   const pos: number[] = [], nrm: number[] = [], col: number[] = [], bones: number[] = [], wts: number[] = [], idx: number[] = [];
+  const uvs: number[] = [], texOf: number[] = [];
+  // The textures drawn from: an image and an alpha cutoff each.
+  // (Soft: skin, a face, eyes: painted smoother; see SkinnedModel.textures.)
+  const textures: { image: ImageBitmap; cutoff: number; soft: number }[] = [];
+  const texKey = new Map<string, number>();
+  const textureFor = (mat: any): number => {
+    const t = mat?.pbrMetallicRoughness?.baseColorTexture?.index;
+    const image = t !== undefined ? images[g.textures?.[t]?.source] : undefined;
+    if (!image) return -1;
+    const cutoff = mat.alphaMode === 'MASK' ? mat.alphaCutoff ?? 0.5 : 0;
+    const soft = typeof mat.extras?.soft === 'number' ? mat.extras.soft : /face|skin|eye|brow|mouth/i.test(mat.name ?? '') ? 1 : 0;
+    const key = `${g.textures[t].source}:${cutoff}:${soft}`;
+    if (!texKey.has(key)) { texKey.set(key, textures.length); textures.push({ image, cutoff, soft }); }
+    return texKey.get(key)!;
+  };
   nodes.forEach((node, n) => {
     if (node.mesh === undefined || !jointOf.has(n)) return;
     const skin = node.skin !== undefined ? g.skins[node.skin] : null;
@@ -116,6 +143,8 @@ function build(g: Gltf, buffers: Uint8Array[]): SkinnedModel {
       const CO = at.COLOR_0 !== undefined ? read(g, buffers, at.COLOR_0) : null;
       const mat = prim.material !== undefined ? g.materials[prim.material] : null;
       const f: number[] = mat?.pbrMetallicRoughness?.baseColorFactor ?? [0.8, 0.8, 0.8, 1];
+      const tex = textureFor(mat);
+      const UV = tex >= 0 && at.TEXCOORD_0 !== undefined ? read(g, buffers, at.TEXCOORD_0).data : null;
       const JN = skin && at.JOINTS_0 !== undefined ? read(g, buffers, at.JOINTS_0).data : null;
       const WT = skin && at.WEIGHTS_0 !== undefined ? read(g, buffers, at.WEIGHTS_0).data : null;
       const rigid = slot(jointOf.get(n)!, null, `node${n}`);
@@ -125,6 +154,8 @@ function build(g: Gltf, buffers: Uint8Array[]): SkinnedModel {
         const c = CO ? [CO.data[i * CO.size], CO.data[i * CO.size + 1], CO.data[i * CO.size + 2]] : [1, 1, 1];
         // (Base colours are linear; the picture isn't: brought to sRGB-ish.)
         col.push(...c.map((x, k) => Math.pow(x * f[k], 1 / 2.2)));
+        uvs.push(UV ? UV[i * 2] : 0, UV ? UV[i * 2 + 1] : 0);
+        texOf.push(UV ? tex : -1);
         if (JN && WT) {
           let total = 0;
           for (let k = 0; k < 4; k++) total += WT[i * 4 + k];
@@ -164,8 +195,12 @@ function build(g: Gltf, buffers: Uint8Array[]): SkinnedModel {
     joints, slots,
     positions: new Float32Array(pos), normals: new Float32Array(nrm), colors: new Float32Array(col),
     bones: new Uint16Array(bones), weights: new Float32Array(wts), indices: new Uint32Array(idx),
+    ...(textures.length ? { uvs: new Float32Array(uvs), textureOf: new Float32Array(texOf), textures } : {}),
     clips,
     feet: joints.map((j) => j.name).filter((n) => /foot|ankle|toe/i.test(n)),
+    // (Hints a model can carry for monet: its eye height, a share of its height, and armOut.)
+    ...(typeof g.asset?.extras?.eye === 'number' ? { eye: g.asset.extras.eye } : {}),
+    ...(typeof g.asset?.extras?.armOut === 'number' ? { armOut: g.asset.extras.armOut } : {}),
   };
 }
 

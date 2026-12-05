@@ -14,6 +14,7 @@ import { SplootViewer, lookAt, normalize, type ViewerOptions, type Vec3 } from '
 import { buildCollision, defaultCollision, type CollisionGrid, type CollisionSettings } from './collision';
 import { Physics } from './physics';
 import { Character } from './character';
+import { hikerClips } from './humanoid';
 import { loadGltf } from './gltf';
 import { VoxelOverlay } from './voxels';
 
@@ -171,10 +172,14 @@ export class MonetViewer extends SplootViewer {
   /**
    * Swap the character for a rigged glTF model (.glb or .gltf): its clips
    * are found by name (idle, walk, run, jump), and it's sized to the body.
+   * One with no clips, rigged to the hiker's skeleton (its joint names),
+   * gets the hiker's, fitted to it (see hikerClips).
    */
   async loadCharacter(url: string) {
     const model = await loadGltf(url);
     if (this.disposed) return;
+    // No clips of its own, but rigged to the hiker's skeleton: the hiker's, fitted to it.
+    if (!model.clips.length) model.clips = hikerClips(model) ?? [];
     this.character.setModel(model);
     this.layerChanged();
   }

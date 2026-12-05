@@ -53,6 +53,15 @@ export interface SkinnedModel {
   normals: Float32Array;
   /** r g b per vertex, 0-1. */
   colors: Float32Array;
+  /**
+   * Base colour textures (optional): u v per vertex, and which of `textures`
+   * each vertex takes its colour from (-1 none); the colour is the vertex's
+   * times the texture's. A texture's `cutoff` (alpha-tested hair, say):
+   * pixels less opaque than it aren't drawn (0 for all).
+   */
+  uvs?: Float32Array;
+  textureOf?: Float32Array;
+  textures?: { image: ImageBitmap; cutoff: number; soft?: number }[];
   /** 4 slot indices and 4 weights (summing to 1) per vertex. */
   bones: Uint16Array;
   weights: Float32Array;
@@ -65,6 +74,12 @@ export interface SkinnedModel {
   flat?: boolean;
   /** The joints the feet are (and the toes, for keeping them on the floor), by name. */
   feet?: string[];
+  /**
+   * For the hiker's clips on another body rigged to its skeleton (see
+   * hikerClips): how much further out from the sides than the hiker's its
+   * arms hang, radians (default 0), for a body wider at the hips.
+   */
+  armOut?: number;
 }
 
 export class Pose {
