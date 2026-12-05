@@ -244,7 +244,7 @@ export class MonetViewer extends SplootViewer {
     },
   };
   /** The moves picked: by default Iglesias's idle, Unity-chan's walk, Quaternius's jog and Unity-chan's hop. */
-  private moves: Record<MoveKind, string> = { idle: 'iglesias-1', walk: 'unitychan', run: 'ual-jog', jump: 'unitychan' };
+  private moves: Record<MoveKind, string> = { idle: 'iglesias-1', walk: 'unitychan', run: 'iglesias-run', jump: 'unitychan' };
   /** Which of MOVES a retargeted character stands, walks, runs or jumps with. */
   getMove(kind: MoveKind) {
     return this.moves[kind];

@@ -277,14 +277,14 @@ export class SkinnedLayer implements Layer {
    * the bristle streaks are (1: the default), and how long a dab is,
    * times its width.
    */
-  paint = { dabs: 48, amount: 1, brightness: 0.14, saturation: 0, hue: 0, warmth: 0.035, shade: 0.28, bristles: 1, stretch: 2.6 };
+  paint = { dabs: 48, amount: 0.85, brightness: 0.13, saturation: 0.03, hue: 5, warmth: 0, shade: 0.21, bristles: 1.5, stretch: 2.4 };
   /**
    * Wobble the surface, as the lines wobble: the textures' lookup pushed
    * about by noise on the body (`amount`, uv units), and while the strokes
    * are animated (the viewer's setAnimation), redrawn at each of their
    * steps, the paint dabs shaking in place with it, in time with them.
    */
-  wobble = { textures: true, amount: 0.006, waves: 30 };
+  wobble = { textures: true, amount: 0.015, waves: 30 };
   /**
    * How rough, paint-like, the changes between the three values are (0:
    * smooth; 1: rough): the shadow into the base and the base into the
@@ -301,7 +301,7 @@ export class SkinnedLayer implements Layer {
    * picture (scaled with the picture; 0 for none), swelling and thinning
    * with the brush's pressure and tapering at the ends; how much darker
    * than the surface's own colour; how far behind a contour the part behind
-   * must be for a line, a share of the figure's height (0.1%; less: lines where
+   * must be for a line, a share of the figure's height (0.3%; less: lines where
    * parts nearly touch, a sleeve on a coat); creases, how sharp a fold
    * draws one (0: none; 1: the gentlest); the brush; how far the strokes
    * wobble off the true line (pixels for a 1000-pixel picture) and how many
@@ -310,12 +310,12 @@ export class SkinnedLayer implements Layer {
    * the lines boil in time with them; otherwise it stays put on the body.
    */
   outline: { width: number; darken: number; gap: number; crease: number; brush: Brush; wobble: number; wave: number } =
-    { width: 3, darken: 0.65, gap: 0.001, crease: 0, brush: 'pencil', wobble: 1.5, wave: 4 };
+    { width: 3, darken: 0.65, gap: 0.003, crease: 0, brush: 'pencil', wobble: 3, wave: 40 };
   /**
    * The shading's colours (CSS hex): the light's on the lit side, the
    * shadow's, and the highlight's, with how bright it is (0: none).
    */
-  colors = { diffuse: '#fdf5de', shadow: '#decfb1', specular: '#fffbe1', shine: 0.25 };
+  colors = { diffuse: '#ffecd1', shadow: '#a18c87', specular: '#fffbe1', shine: 0.25 };
   /**
    * How it's shaded: painted (toon bands, painted over in dabs: see
    * paint), toon (the bands alone), or smooth (plain diffuse light).
