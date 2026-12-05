@@ -1,6 +1,6 @@
 import { COV_SCALE, type PackedSplats } from './pack';
 import {
-  aoBlurFrag, aoFrag, countFrag, countVert, gapCompositeFrag, gapFarFrag, gapMaskFrag, gapNearFrag, gapReachFrag, gapReachInitFrag, gapSeedFrag, gradeFrag, jumpFloodFrag, occludeFrag, occludeVert,
+  aoBlurFrag, aoFrag, countFrag, countVert, gapCompositeFrag, gapFarFrag, gapMaskFrag, gapNearFrag, gapReachFrag, gapReachInitFrag, gapSeedFrag, gradeFrag, jumpFloodFrag, markOpaqueFrag, occludeFrag, occludeVert,
   paperFrag, paperVert, projectFrag, projectVert, strokeFragWith, strokeVert,
 } from './shaders';
 import { defaultBrush, defaultTip, type BrushSettings, type BrushTip, type FillOptions } from './types';
@@ -24,6 +24,17 @@ const GAP_SCALE = 4;
  * each up to half the gap size in a straight line: about 6 gap sizes in all.
  */
 const REACH_STEPS = 12;
+/**
+ * Front-to-back strokes (see drawStrokes): how many batches they're drawn
+ * in, with a pass after each but the last that marks the pixels already
+ * opaque, so later batches skip them. On a 1.2M-splat scene 8 skip about 38%
+ * of the stroke fragments (4: 28%, 16: 44%). Below STROKE_BATCH_MIN strokes,
+ * one batch.
+ */
+const STROKE_BATCHES = 8;
+const STROKE_BATCH_MIN = 65536;
+/** Alpha from which a pixel counts as opaque: what's behind it would change it by at most 1/255. */
+const OPAQUE_ALPHA = 254 / 255;
 
 /** The rules the shaders get: known brushes, at most 8. */
 function activeRules(b: BrushSettings) {
@@ -316,6 +327,22 @@ export class StrokeRenderer {
   private havePrev = false;
   private vao: WebGLVertexArrayObject;
   private paperVao: WebGLVertexArrayObject;
+  /**
+   * Draw the strokes front to back, skipping pixels already opaque (default
+   * true; see drawStrokes). The picture is the same either way, within a
+   * level or two of 255. Needs half-float targets (see halfTargets); without
+   * them, back to front.
+   */
+  frontToBack = true;
+  /**
+   * The strokes are drawn into RGBA16F targets. Front to back ("under") in
+   * RGBA8, the faint strokes behind nearly opaque paint round off in 1/255
+   * steps: off by up to 8 levels, where back to front ("over") stays within 3.
+   */
+  private halfTargets: boolean;
+  /** Front-to-back strokes' depth buffer (marks opaque pixels), the framebuffer that marks it, and its program. */
+  private strokeDepth: { rb: WebGLRenderbuffer; fbo: WebGLFramebuffer; w: number; h: number } | null = null;
+  private markProg: ReturnType<typeof link> | null = null;
   /** Sorted splat order, 4096 per row (read by the stroke vertex shader). */
   private order: WebGLTexture;
   private orderRows = 0;
@@ -364,6 +391,7 @@ export class StrokeRenderer {
     this.occlude = link(gl, occludeVert, occludeFrag);
     this.canOcclude = !!gl.getExtension('EXT_color_buffer_float') && !!gl.getExtension('EXT_float_blend');
     this.floatLinear = !!gl.getExtension('OES_texture_float_linear');
+    this.halfTargets = !!gl.getExtension('EXT_color_buffer_float');
     this.lut = gl.createTexture()!;
 
     const corners = new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]);
@@ -652,9 +680,9 @@ export class StrokeRenderer {
     const grading = this.lutSize > 0 && frame.brush.shape !== 'splat';
     // The scene is drawn offscreen, then presented through a final pass that
     // scales it up, grades it and cross-fades it with the previous frame.
-    const target = (this.low = this.ensureTarget(this.low, Math.round(frame.width * k), Math.round(frame.height * k)));
+    const target = (this.low = this.ensureTarget(this.low, Math.round(frame.width * k), Math.round(frame.height * k), this.halfTargets));
     const f = { ...frame, width: target.w, height: target.h, pxScale: frame.pxScale * (target.w / frame.width) };
-    this.draw(f, target.fbo);
+    this.draw(f, target);
     this.countDirty = this.countStrokes;
 
     const cur = this.presentIndex;
@@ -789,7 +817,8 @@ export class StrokeRenderer {
     this.onChange?.();
   }
 
-  private ensureTarget(t: Target | null, w: number, h: number): Target {
+  /** `t` at w × h (made if null); RGBA8, or RGBA16F if `half`. */
+  private ensureTarget(t: Target | null, w: number, h: number, half = false): Target {
     const gl = this.gl;
     w = Math.max(w, 1);
     h = Math.max(h, 1);
@@ -798,7 +827,8 @@ export class StrokeRenderer {
     low.w = w;
     low.h = h;
     gl.bindTexture(gl.TEXTURE_2D, low.tex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    if (half) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+    else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.bindFramebuffer(gl.FRAMEBUFFER, low.fbo);
@@ -807,8 +837,9 @@ export class StrokeRenderer {
     return low;
   }
 
-  private draw(f: FrameParams, fbo: WebGLFramebuffer | null) {
+  private draw(f: FrameParams, target: Target) {
     const gl = this.gl;
+    const fbo = target.fbo;
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.CULL_FACE);
     gl.disable(gl.BLEND);
@@ -833,10 +864,59 @@ export class StrokeRenderer {
       this.projectStrokes(f, occlude);
     }
 
-    // Paper.
+    if (!this.drawCount) {
+      this.timer.begin('paper');
+      this.drawPaper(f, fbo, false);
+      this.timer.end();
+      return;
+    }
+
+    // Gap filling: the strokes go on a clear layer first, which is then laid
+    // over the paper with its small gaps filled.
+    if (gapPx >= 2) {
+      this.timer.begin('paper');
+      this.drawPaper(f, fbo, false);
+      this.timer.begin('strokes');
+      const g = this.ensureGap(f.width, f.height);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, g.layer.fbo);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      this.drawStrokes(f, g.layer);
+      this.timer.begin('gaps');
+      this.fillGaps(g, gapPx, f, fbo, backfill);
+      this.timer.end();
+      return;
+    }
+    // Front to back, the strokes go first on clear paper and the paper under them.
+    if (this.strokesFrontToBack) {
+      this.timer.begin('strokes');
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      this.drawStrokes(f, target);
+      this.timer.begin('paper');
+      this.drawPaper(f, fbo, true);
+      this.timer.end();
+      return;
+    }
     this.timer.begin('paper');
+    this.drawPaper(f, fbo, false);
+    this.timer.begin('strokes');
+    this.drawStrokes(f, target);
+    this.timer.end();
+  }
+
+  /** The paper (or sky) into `fbo`: over whatever is there, or under it ("under" blending, for front-to-back strokes). */
+  private drawPaper(f: FrameParams, fbo: WebGLFramebuffer | null, under: boolean) {
+    const gl = this.gl;
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
     gl.viewport(0, 0, f.width, f.height);
+    if (under) {
+      gl.enable(gl.BLEND);
+      gl.blendFuncSeparate(gl.ONE_MINUS_DST_ALPHA, gl.ONE, gl.ONE_MINUS_DST_ALPHA, gl.ONE);
+    } else {
+      gl.disable(gl.BLEND);
+    }
     gl.useProgram(this.paper.program);
     const pu = this.paper.u;
     gl.uniform3fv(pu.uColor, f.background);
@@ -857,29 +937,8 @@ export class StrokeRenderer {
     }
     gl.bindVertexArray(this.paperVao);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-
-    if (!this.drawCount) {
-      this.timer.end();
-      return;
-    }
-
-    // Gap filling: the strokes go on a clear layer first, which is then laid
-    // over the paper with its small gaps filled.
-    if (gapPx >= 2) {
-      this.timer.begin('strokes');
-      const g = this.ensureGap(f.width, f.height);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, g.layer.fbo);
-      gl.clearColor(0, 0, 0, 0);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-      this.drawStrokes(f);
-      this.timer.begin('gaps');
-      this.fillGaps(g, gapPx, f, fbo, backfill);
-      this.timer.end();
-      return;
-    }
-    this.timer.begin('strokes');
-    this.drawStrokes(f);
-    this.timer.end();
+    gl.bindVertexArray(null);
+    gl.disable(gl.BLEND);
   }
 
   /**
@@ -930,11 +989,22 @@ export class StrokeRenderer {
     if (done) this.onChange?.();
   };
 
-  /** Strokes, back to front, premultiplied "over", into the bound framebuffer. */
-  private drawStrokes(f: FrameParams) {
+  /**
+   * Strokes, premultiplied, into `into` (bound). Back to front, "over" what's
+   * there; or (frontToBack, into a clear target) front to back, "under" it:
+   * the same picture, but drawn in batches, and after each the pixels already
+   * opaque are marked in a depth buffer so the depth test turns away the
+   * strokes behind them before they're shaded. On a big scene most pixels
+   * are covered many times over (about 27 stroke fragments a pixel, at 1.2M
+   * splats) and only the front few show.
+   */
+  private drawStrokes(f: FrameParams, into: Target) {
     const gl = this.gl;
+    const ftb = this.strokesFrontToBack;
+    gl.viewport(0, 0, into.w, into.h);
     gl.enable(gl.BLEND);
-    gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    if (ftb) gl.blendFuncSeparate(gl.ONE_MINUS_DST_ALPHA, gl.ONE, gl.ONE_MINUS_DST_ALPHA, gl.ONE);
+    else gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     const { u, program } = this.strokeProgram(f.brush);
     const b = f.brush;
     gl.useProgram(program);
@@ -978,11 +1048,95 @@ export class StrokeRenderer {
     gl.uniform4fv(u.uTextureB, tips.textureB);
     gl.uniform2f(u.uViewport, f.width / 2, f.height / 2);
 
+    gl.uniform1i(u.uReverse, ftb ? 1 : 0);
+
+    const n = this.drawCount;
+    const batches = ftb && n >= STROKE_BATCH_MIN ? STROKE_BATCHES : 1;
+    const depth = batches > 1 ? this.ensureStrokeDepth(into) : null;
+    if (depth) {
+      gl.depthMask(true);
+      gl.clearDepth(1);
+      gl.clear(gl.DEPTH_BUFFER_BIT);
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthFunc(gl.LESS);
+      gl.depthMask(false);
+    }
     gl.bindVertexArray(this.vao);
-    gl.drawElementsInstanced(gl.TRIANGLES, QUADS_PER_INSTANCE * 6, gl.UNSIGNED_SHORT, 0,
-      Math.ceil(this.drawCount / QUADS_PER_INSTANCE));
+    for (let i = 0; i < batches; i++) {
+      const first = Math.floor((n * i) / batches);
+      const last = Math.floor((n * (i + 1)) / batches);
+      if (depth && i > 0) {
+        this.markOpaque(depth, into);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, into.fbo);
+        gl.useProgram(program);
+        gl.bindVertexArray(this.vao);
+        gl.enable(gl.BLEND);
+        gl.depthFunc(gl.LESS);
+        gl.depthMask(false);
+      }
+      gl.uniform1i(u.uFirst, first);
+      gl.uniform1i(u.uLast, last);
+      gl.drawElementsInstanced(gl.TRIANGLES, QUADS_PER_INSTANCE * 6, gl.UNSIGNED_SHORT, 0,
+        Math.ceil((last - first) / QUADS_PER_INSTANCE));
+    }
     gl.bindVertexArray(null);
+    if (depth) {
+      gl.disable(gl.DEPTH_TEST);
+      gl.depthMask(true);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, null);
+      gl.activeTexture(gl.TEXTURE9);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+    }
     gl.activeTexture(gl.TEXTURE0);
+  }
+
+  private get strokesFrontToBack() {
+    return this.frontToBack && this.halfTargets;
+  }
+
+  /**
+   * The front-to-back strokes' depth buffer at `into`'s size, attached to it
+   * (and to the framebuffer markOpaque draws into).
+   */
+  private ensureStrokeDepth(into: Target) {
+    const gl = this.gl;
+    let d = this.strokeDepth;
+    if (!d || d.w !== into.w || d.h !== into.h) {
+      d ??= { rb: gl.createRenderbuffer()!, fbo: gl.createFramebuffer()!, w: 0, h: 0 };
+      d.w = into.w;
+      d.h = into.h;
+      gl.bindRenderbuffer(gl.RENDERBUFFER, d.rb);
+      gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, d.w, d.h);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, d.fbo);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, d.rb);
+      gl.drawBuffers([gl.NONE]);
+      this.strokeDepth = d;
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, into.fbo);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, d.rb);
+    return d;
+  }
+
+  /**
+   * Marks the depth buffer where `into` is already opaque (at the strokes'
+   * depth, which the depth test then turns them away at). It reads `into`
+   * from texture unit 9, which the stroke shaders leave free.
+   */
+  private markOpaque(d: NonNullable<StrokeRenderer['strokeDepth']>, into: Target) {
+    const gl = this.gl;
+    const p = (this.markProg ??= link(gl, paperVert, markOpaqueFrag));
+    gl.bindFramebuffer(gl.FRAMEBUFFER, d.fbo);
+    gl.disable(gl.BLEND);
+    gl.depthFunc(gl.ALWAYS);
+    gl.depthMask(true);
+    gl.useProgram(p.program);
+    gl.activeTexture(gl.TEXTURE9);
+    gl.bindTexture(gl.TEXTURE_2D, into.tex);
+    gl.uniform1i(p.u.uLayer, 9);
+    gl.uniform1f(p.u.uOpaque, OPAQUE_ALPHA);
+    gl.bindVertexArray(this.paperVao);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
 
   private ensureGap(w: number, h: number): GapBuffers {
@@ -1012,7 +1166,7 @@ export class StrokeRenderer {
     this.gap = {
       w, h, levels,
       layer: make(w, h, () => {
-        gl.texStorage2D(gl.TEXTURE_2D, levels, gl.RGBA8, w, h);
+        gl.texStorage2D(gl.TEXTURE_2D, levels, this.halfTargets ? gl.RGBA16F : gl.RGBA8, w, h);
         filter(gl.LINEAR_MIPMAP_LINEAR, gl.LINEAR);
       }),
       flood: [flood(), flood()],
@@ -1443,6 +1597,11 @@ export class StrokeRenderer {
 
     this.gpuSorter?.dispose();
     this.timer.dispose();
+    if (this.strokeDepth) {
+      gl.deleteRenderbuffer(this.strokeDepth.rb);
+      gl.deleteFramebuffer(this.strokeDepth.fbo);
+    }
+    if (this.markProg) gl.deleteProgram(this.markProg.program);
     gl.deleteVertexArray(this.vao);
     gl.deleteVertexArray(this.paperVao);
     if (this.skyTex) gl.deleteTexture(this.skyTex);

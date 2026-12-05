@@ -123,6 +123,14 @@ export interface ViewerOptions {
    */
   framePacing?: boolean;
   /**
+   * Draw the strokes front to back (default true), skipping the pixels
+   * they've already covered: on big scenes, where most pixels are covered
+   * many times over, far fewer stroke fragments to shade, for a few small
+   * passes more. The picture is the same either way. False: back to front,
+   * every stroke drawn in full.
+   */
+  frontToBack?: boolean;
+  /**
    * Where the splats are sorted back to front (see `SortMode`; default
    * 'auto').
    */
@@ -315,6 +323,7 @@ export class SplootViewer {
     this.grain = opts.grain ?? 0.6;
 
     this.renderer = new StrokeRenderer(this.canvas);
+    if (opts.frontToBack === false) this.renderer.frontToBack = false;
     this.renderer.onChange = () => this.invalidate();
     if (opts.brush) this.setBrush(opts.brush);  // (a preset's effects need the renderer)
     if (opts.effects) this.setEffects(opts.effects);
@@ -830,6 +839,16 @@ export class SplootViewer {
     if (t.enabled === on) return;
     t.enabled = on;
     if (!on) t.reset();
+    this.dirty = true;
+  }
+
+  /** See `ViewerOptions.frontToBack`; can be changed at any time. */
+  get frontToBack() {
+    return this.renderer.frontToBack;
+  }
+  set frontToBack(on: boolean) {
+    if (this.renderer.frontToBack === on) return;
+    this.renderer.frontToBack = on;
     this.dirty = true;
   }
 

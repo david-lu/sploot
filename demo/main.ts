@@ -78,7 +78,7 @@ setInterval(showSceneStatus, 250);
 
 /** Frame rate, top right: frames drawn over the last second (the picture only redraws when something changes). */
 const fps = (() => {
-  const box = el('div', { id: 'fps', hidden: true, title: 'Frames drawn per second, the average time between them and the longest gap in the last second. Paced: frames take longer than the screen\'s refresh, so they are drawn on an even fraction of it (every frame on screen equally long).\n\nBelow: the GPU\'s time for each render pass, ms per frame averaged over the last second of frames drawn (a pass that runs only on some frames, like the sort, counts toward the average of all of them), and the slowest frame\'s total.' });
+  const box = el('div', { id: 'fps', hidden: true, title: 'Frames drawn per second, the average time between them and the longest gap in the last second. Paced: frames take longer than the screen\'s refresh, so they are drawn on an even fraction of it (every frame on screen equally long).\n\nBelow: the GPU\'s time for each render pass, ms per frame. One frame every half second is timed, with the GPU made to finish each pass before the next starts (so it holds that frame up a little), and the last two seconds\' are averaged; a pass that runs only on some frames, like the sort, counts toward the average of all of them. And the slowest timed frame\'s total.' });
   stage.append(box);
   const times: number[] = [];
   let timer = 0;
@@ -1000,6 +1000,7 @@ function build() {
   const colourSampling = savedCheck('sploot-color-sampling', 'colorsampling', true, (on) => viewer.setColorSampling(on));
   const fpsOn = savedCheck('sploot-fps', 'fps', false, (on) => fps.show(on));
   const pacing = savedCheck('sploot-pacing', 'pacing', true, (on) => (viewer.framePacing = on));
+  const frontToBack = savedCheck('sploot-front-to-back', 'fronttoback', true, (on) => (viewer.frontToBack = on));
   section('Rendering', false, false).append(
     help(el('div', { className: 'row wide', title: 'Render fewer pixels and scale the picture up: much faster on big or high-DPI screens, a little softer. Brush sizes follow, so the painting keeps its look.' },
       el('label', { textContent: 'Resolution' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Resolution' }, ...scaleButtons))),
@@ -1015,6 +1016,8 @@ function build() {
     ...aoRows,
     help(el('label', { className: 'check', title: 'When frames take longer than the screen\'s refresh, draw them on an even fraction of it (60, 40 or 30 fps on a 120 Hz screen) so each stays on screen equally long. Motion is even, at a somewhat lower frame rate; off, it draws each frame as soon as it can, faster on average but uneven (70 fps on a 120 Hz screen shows frames for one refresh or two at random).' },
       pacing, 'Even frame pacing')),
+    help(el('label', { className: 'check', title: 'Draw the strokes nearest first, and skip the pixels they already cover. On big scenes most pixels are painted over many times and only the front few strokes show, so this shades far fewer of them, for a few small passes more. The picture looks the same either way; off, every stroke is drawn in full, back to front. Compare the frame rate with it on and off.' },
+      frontToBack, 'Front-to-back strokes')),
     el('label', { className: 'check', title: 'Frames drawn per second, top right, and the GPU\'s time for each render pass (where the browser can measure it). The picture is only redrawn when something changes, so it reads "idle" while nothing moves.' },
       fpsOn, 'Show frame rate'),
     fillGroup,

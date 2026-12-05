@@ -633,6 +633,11 @@ uniform usampler2D uStroke0;
 uniform usampler2D uStroke1;
 uniform usampler2D uOrder;
 uniform int uDrawCount;
+// This draw's share of the strokes, [uFirst, uLast) in drawing order; with
+// uReverse that order is front to back (the sorted order backwards).
+uniform int uFirst;
+uniform int uLast;
+uniform bool uReverse;
 uniform vec4 uPaintA[9];  // per brush slot: bristles, bristle density, roughness, dryness
 uniform ivec2 uBrushSet[5];  // first layer and count: oil, sweep, dry (long); dab, splatter (round)
 uniform ivec2 uPencilSet[2];  // first layer and count: single lines, bundles
@@ -677,8 +682,9 @@ vec4 unpack8(uint u) {
 }
 
 void main() {
-  int slot = gl_InstanceID * 128 + (gl_VertexID >> 2);
-  if (slot >= uDrawCount) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; }
+  int k = uFirst + gl_InstanceID * 128 + (gl_VertexID >> 2);
+  if (k >= uLast) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; }
+  int slot = uReverse ? uDrawCount - 1 - k : k;
   vec2 aCorner = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1)) * 2.0 - 1.0;
   uvec2 entry = texelFetch(uOrder, ivec2(slot & 4095, slot >> 12), 0).rg;
   if (entry.g == 0xffffffffu) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; }  // left out by the GPU sort
@@ -1173,6 +1179,21 @@ void main() {
   if (uUseLut == 1) c.rgb = texture(uLut, c.rgb * ((uLutSize - 1.0) / uLutSize) + 0.5 / uLutSize).rgb;
   if (uFade > 0.0) c = mix(c, texture(uPrev, vUV), uFade);
   fragColor = c;
+}
+`;
+
+/**
+ * Front-to-back strokes (see drawStrokes in renderer.ts): marks the depth
+ * buffer wherever the strokes drawn so far are already opaque, so the depth
+ * test turns away every stroke fragment behind them before it's shaded.
+ * Drawn at the strokes' depth, into a framebuffer with only the depth buffer.
+ */
+export const markOpaqueFrag = /* glsl */ `#version 300 es
+precision highp float;
+uniform highp sampler2D uLayer;
+uniform float uOpaque;
+void main() {
+  if (texelFetch(uLayer, ivec2(gl_FragCoord.xy), 0).a < uOpaque) discard;
 }
 `;
 
