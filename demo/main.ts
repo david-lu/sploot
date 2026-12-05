@@ -1001,6 +1001,8 @@ function build() {
   const fpsOn = savedCheck('sploot-fps', 'fps', false, (on) => fps.show(on));
   const pacing = savedCheck('sploot-pacing', 'pacing', true, (on) => (viewer.framePacing = on));
   const frontToBack = savedCheck('sploot-front-to-back', 'fronttoback', true, (on) => (viewer.frontToBack = on));
+  const slimVaryings = savedCheck('sploot-slim-varyings', 'slimvaryings', true, (on) => (viewer.slimVaryings = on));
+  const textureDerivatives = savedCheck('sploot-texture-derivatives', 'texturederivatives', true, (on) => (viewer.textureDerivatives = on));
   section('Rendering', false, false).append(
     help(el('div', { className: 'row wide', title: 'Render fewer pixels and scale the picture up: much faster on big or high-DPI screens, a little softer. Brush sizes follow, so the painting keeps its look.' },
       el('label', { textContent: 'Resolution' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Resolution' }, ...scaleButtons))),
@@ -1018,6 +1020,10 @@ function build() {
       pacing, 'Even frame pacing')),
     help(el('label', { className: 'check', title: 'Draw the strokes nearest first, and skip the pixels they already cover. On big scenes most pixels are painted over many times and only the front few strokes show, so this shades far fewer of them, for a few small passes more. The picture looks the same either way; off, every stroke is drawn in full, back to front. Compare the frame rate with it on and off.' },
       frontToBack, 'Front-to-back strokes')),
+    help(el('label', { className: 'check', title: 'Hand each pixel of a stroke only which stroke it is, and have it look up the stroke\'s colour, size and the rest itself, instead of handing every pixel a dozen values. The picture looks the same either way. Compare the strokes\' GPU time with it on and off (Show frame rate).' },
+      slimVaryings, 'Slim stroke varyings')),
+    help(el('label', { className: 'check', title: 'Textured brushes work out how their texture is scaled and turned once per stroke, instead of at every pixel. The picture looks the same either way. Compare the strokes\' GPU time with it on and off (Show frame rate).' },
+      textureDerivatives, 'Per-stroke texture scale')),
     el('label', { className: 'check', title: 'Frames drawn per second, top right, and the GPU\'s time for each render pass (where the browser can measure it). The picture is only redrawn when something changes, so it reads "idle" while nothing moves.' },
       fpsOn, 'Show frame rate'),
     fillGroup,

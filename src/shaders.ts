@@ -645,22 +645,40 @@ uniform vec4 uTextureA[9];  // per brush slot: texture kind, mode, scale, angle 
 uniform vec4 uTextureB[9];  // per brush slot: texture depth, angle from the screen
 uniform vec2 uViewport;
 
+out vec2 vUV;
+#ifdef V_SLIM
+// The stroke's index: the fragment shader reads its colour, size, style and
+// the rest from pass 1's output itself (see unpackStroke in strokeFrag), as
+// every value handed on per vertex costs every pixel of the stroke.
+flat out uint vIdx;
+#else
 out vec4 vColor;
 out vec3 vTint;
-out vec2 vUV;
 out vec2 vSize;
 out float vSeed;
 out float vBend;
 flat out int vStyle;
 flat out int vSlot;
-// The scan layers this stroke draws (see scanned and pencil): picked once a
-// stroke here rather than at every pixel, as the pick (a modulo) is slow there.
-flat out vec2 vLayer;
-// The texture stage's values that hold over the whole stroke (see textured).
-flat out vec4 vTexture;
 flat out float vWhole;
 flat out float vBlur;  // volumetric blur, px (see strokeFrag)
 flat out float vGain;  // how much stronger, for the blurred strokes thinned out (see blurKeep)
+#endif
+#if !defined(V_SLIM) || defined(S_SCANNED) || defined(S_PENCIL)
+// The scan layers this stroke draws (see scanned and pencil): picked once a
+// stroke here rather than at every pixel, as the pick (a modulo) is slow there.
+flat out vec2 vLayer;
+#endif
+#if !defined(V_SLIM) || defined(T_ANY)
+// The texture stage's values that hold over the whole stroke (see textured):
+// cos and sin of its angle, pitch in pixels, size fade; with T_DERIV, cos and
+// sin over the pitch, how much of it is plain coverage (big) and its softness.
+flat out vec4 vTexture;
+#endif
+#if defined(T_DERIV) && defined(T_ANY)
+// The texture coordinates' change per pixel across and up the screen (in
+// pitches): the quad is flat on screen, so they're the same all over it.
+flat out vec4 vTexGrad;
+#endif
 // Volumetric blur thins strokes out: blurred by b px, a stroke covers far
 // more pixels, so only this share of them is drawn (by the splat, so always
 // the same ones), each that much stronger (up to fully opaque). Enough still
@@ -708,45 +726,79 @@ void main() {
   else if (style >= 5) pad = vec2(1.0, 1.0 + abs(bend) * 0.7);
   else pad = vec2(1.0 + 1.5 / size.x, 1.0 + abs(bend) * 0.7 + uRoughness * 0.45 + 1.5 / size.y);
   pad += 2.0 * blur / size;
+  vec2 centre = uintBitsToFloat(a.xy);
+  vec2 axisX = unpackHalf2x16(a.z), axisY = unpackHalf2x16(a.w);
+  gl_Position = vec4(centre + aCorner.x * pad.x * axisX + aCorner.y * pad.y * axisY, 0.0, 1.0);
+  vUV = style == 3 ? aCorner * 3.0 : aCorner * pad;
+  float seed = float(hash(aIndex ^ hash(10u * 0x9e3779b9u + 0x85ebca6bu)) & 0xffffffu) / 16777216.0;
+  uint h = uint(seed * 16777216.0);
+#ifdef V_SLIM
+  vIdx = aIndex;
+#else
   vBlur = blur;
   vGain = 1.0 / blurKeep(size, blur);
-  vec2 centre = uintBitsToFloat(a.xy);
-  gl_Position = vec4(centre + aCorner.x * pad.x * unpackHalf2x16(a.z) + aCorner.y * pad.y * unpackHalf2x16(a.w), 0.0, 1.0);
   vColor = unpack8(b.x);
   vTint = unpack8(b.y).rgb;
-  vUV = style == 3 ? aCorner * 3.0 : aCorner * pad;
   vSize = size;
-  vSeed = float(hash(aIndex ^ hash(10u * 0x9e3779b9u + 0x85ebca6bu)) & 0xffffffu) / 16777216.0;
+  vSeed = seed;
   vBend = bend;
   vStyle = style;
   vSlot = brushSlot;
-  uint h = uint(vSeed * 16777216.0);
+  // Halftone, small: the whole stroke or nothing, by its opacity against a
+  // number of its own, faded over a range of opacity so it never blinks.
+  float hu = float(hash(h ^ 0x68e31da4u) & 0xffffu) / 65536.0;
+  vWhole = smoothstep(hu - 0.12, hu + 0.12, float(b.x >> 24) / 255.0);
+#endif
+#if !defined(V_SLIM) || defined(S_SCANNED) || defined(S_PENCIL)
   ivec2 set = style >= 6 && style <= 10 ? uBrushSet[style - 6] : uPencilSet[style == 5 ? 0 : 1];
   vLayer = vec2(float(set.x + int(h % uint(set.y))), float(set.x + int((h * 747796405u + 2891336453u) % uint(set.y))));
+#endif
+#if !defined(V_SLIM) || defined(T_ANY)
   // The texture's angle, from the stroke or from the screen. From the screen
   // it's turned back by the angle the stroke's p.x grows in, on screen: the
   // gradient of the quad's x corner coordinate, from the inverse of its axes in pixels.
   vec4 ta = uTextureA[brushSlot];
   float angle = ta.w;
-  if (uTextureB[brushSlot].y > 0.5) {
-    vec2 ax = unpackHalf2x16(a.z) * uViewport, ay = unpackHalf2x16(a.w) * uViewport;
-    float det = ax.x * ay.y - ay.x * ax.y;
-    angle -= atan(-ay.x * sign(det), ay.y * sign(det));
-  }
+  vec2 ax = axisX * uViewport, ay = axisY * uViewport;
+  float det = ax.x * ay.y - ay.x * ax.y;
+  if (uTextureB[brushSlot].y > 0.5) angle -= atan(-ay.x * sign(det), ay.y * sign(det));
   float pitch = max(ta.z * size.y, 3.0);
   // Strokes too small for the texture (under ~2.5 cells across) take it as a whole.
-  vTexture = vec4(cos(angle), sin(angle), pitch, smoothstep(2.0 * pitch, 3.0 * pitch, size.y));
-  // Halftone, small: the whole stroke or nothing, by its opacity against a
-  // number of its own, faded over a range of opacity so it never blinks.
-  float hu = float(hash(h ^ 0x68e31da4u) & 0xffffu) / 65536.0;
-  vWhole = smoothstep(hu - 0.12, hu + 0.12, vColor.a);
+  float sizeFade = smoothstep(2.0 * pitch, 3.0 * pitch, size.y);
+  float co = cos(angle), si = sin(angle);
+#if defined(T_DERIV) && defined(T_ANY)
+  // What textured() would take from dFdx and dFdy of its texture coordinates
+  // at every pixel, once for the stroke: vUV over the quad is an affine map
+  // of the screen, so its change per pixel is the inverse of the quad's axes
+  // in pixels (per unit of vUV).
+  float uvPx = style == 3 ? 1.0 / 3.0 : 1.0;  // vUV is 3× the corner coordinate for the Gaussians
+  mat2 toUV = inverse(mat2(ax, ay) * uvPx);
+  vec2 toP = size * (style == 3 ? 1.0 / 6.0 : 0.5);  // p = vUV * toP
+  vec2 px = toUV[0] * toP, py = toUV[1] * toP;  // stroke pixels (p in textured) per screen pixel
+  vec2 qx = vec2(co * px.x + si * px.y, -si * px.x + co * px.y) / pitch;
+  vec2 qy = vec2(co * py.x + si * py.y, -si * py.x + co * py.y) / pitch;
+  vTexGrad = vec4(qx, qy);
+  int kind = int(ta.x + 0.5);
+  float texels = max(length(qx), length(qy)) * (kind == 4 ? 512.0 / 16.0 : kind == 5 ? 256.0 / 40.0 : 2.0);
+  float blurred = smoothstep(0.5, 3.0, blur);
+  vTexture = vec4(co / pitch, si / pitch, max(sizeFade, blurred), max(0.5 * smoothstep(0.75, 2.5, texels), 0.5 * blurred));
+#else
+  vTexture = vec4(co, si, pitch, sizeFade);
+#endif
+#endif
 }
 `;
+
+/** The stroke vertex shader with these defines (see strokeFragWith). */
+export function strokeVertWith(defines: string[]) {
+  return strokeVert.replace('#version 300 es\n', `#version 300 es\n${defines.map((d) => `#define ${d}\n`).join('')}`);
+}
 
 /**
  * The stroke fragment shader with only the brushes and textures in use
  * compiled in (see strokeFeatures in renderer.ts): one shader holding every
- * brush is slower for all of them, the paths it never takes included.
+ * brush is slower for all of them, the paths it never takes included. And
+ * V_SLIM (see vIdx in strokeVert) and T_DERIV (see vTexGrad).
  */
 export function strokeFragWith(defines: string[]) {
   return strokeFrag.replace('#version 300 es\n', `#version 300 es\n${defines.map((d) => `#define ${d}\n`).join('')}`);
@@ -772,22 +824,51 @@ uniform mediump sampler2DArray uPencilBrush;
 uniform mediump sampler2D uCharcoal;  // scanned threshold maps for the textures
 uniform mediump sampler2D uGrain;
 
+in vec2 vUV;
+#ifdef V_SLIM
+// The stroke's own values, read from pass 1's output by its index (see
+// unpackStroke) instead of handed on by the vertex shader.
+precision highp usampler2D;
+uniform usampler2D uStroke1;
+flat in uint vIdx;
+vec4 vColor;
+vec3 vTint;
+vec2 vSize;
+float vSeed;
+float vBend;
+int vStyle;
+int vSlot;
+float vWhole;
+float vBlur;
+float vGain;
+#else
 in vec4 vColor;
 in vec3 vTint;
-in vec2 vUV;
 in vec2 vSize;
 in float vSeed;
 in float vBend;
 flat in int vStyle;
 flat in int vSlot;
-flat in vec2 vLayer;  // scan layers, picked per stroke (see strokeVert)
-flat in vec4 vTexture;  // texture: cos and sin of its angle, pitch in pixels, size fade (see strokeVert)
 flat in float vWhole;  // halftone: whether a small stroke shows, by its opacity (see strokeVert)
 // Volumetric blur, px: each brush draws its stroke as if blurred by about
 // this much (edges widened and softened, scans read from a coarser mip,
 // bristle detail and textures smoothed away).
 flat in float vBlur;
 flat in float vGain;
+#endif
+#if !defined(V_SLIM) || defined(S_SCANNED) || defined(S_PENCIL)
+flat in vec2 vLayer;  // scan layers, picked per stroke (see strokeVert)
+#else
+const vec2 vLayer = vec2(0.0);
+#endif
+#if !defined(V_SLIM) || defined(T_ANY)
+flat in vec4 vTexture;  // texture values for the whole stroke (see strokeVert)
+#else
+const vec4 vTexture = vec4(0.0);
+#endif
+#if defined(T_DERIV) && defined(T_ANY)
+flat in vec4 vTexGrad;  // texture coordinates' change per pixel (see strokeVert)
+#endif
 
 out vec4 fragColor;
 
@@ -798,6 +879,33 @@ uint hash(uint x) {
   x ^= x >> 16;
   return x;
 }
+#ifdef V_SLIM
+float blurKeep(vec2 size, float b) {
+  return b > 0.0 ? min(1.0, 4.0 * size.x * size.y / ((size.x + 2.0 * b) * (size.y + 2.0 * b))) : 1.0;
+}
+vec4 unpack8(uint u) {
+  return vec4(float(u & 0xffu), float((u >> 8) & 0xffu), float((u >> 16) & 0xffu), float(u >> 24)) / 255.0;
+}
+// The stroke's values as strokeVert works them out (every fragment of the
+// stroke reads the same texel, so it's a cache hit).
+void unpackStroke() {
+  uint i = vIdx;
+  uvec4 b = texelFetch(uStroke1, ivec2(int(i & 1023u), int(i >> 10)), 0);
+  vSize = unpackHalf2x16(b.z);
+  vStyle = int((b.y >> 24) & 15u);
+  vSlot = int(b.y >> 28);
+  vec2 bendBlur = unpackHalf2x16(b.w);
+  vBend = bendBlur.x;
+  vBlur = vStyle == 3 ? 0.0 : bendBlur.y;
+  vGain = 1.0 / blurKeep(vSize, vBlur);
+  vColor = unpack8(b.x);
+  vTint = unpack8(b.y).rgb;
+  vSeed = float(hash(i ^ hash(10u * 0x9e3779b9u + 0x85ebca6bu)) & 0xffffffu) / 16777216.0;
+  uint h = uint(vSeed * 16777216.0);
+  float hu = float(hash(h ^ 0x68e31da4u) & 0xffffu) / 65536.0;
+  vWhole = smoothstep(hu - 0.12, hu + 0.12, vColor.a);
+}
+#endif
 // Value noise with smoothstep interpolation from one lookup into a 256²
 // table of random values (hardware-filtered at the smoothed coordinate).
 float n2(vec2 p) {
@@ -989,13 +1097,22 @@ vec4 textured(vec4 col) {
   // Pixels in the stroke's own frame, turned to the texture's angle (worked
   // out once a stroke, see strokeVert).
   vec2 p = vUV * vSize * (vStyle == 3 ? 1.0 / 6.0 : 0.5);
-  float pitch = vTexture.z;
   float a = col.a;
   vec3 rgb = col.rgb / a;
-  float c = vTexture.x, s = vTexture.y;
   // Scanned maps start at a place of the stroke's own, so neighbours differ.
-  vec2 q = vec2(c * p.x + s * p.y, -s * p.x + c * p.y) / pitch + (kind >= 4 ? vec2(fract(vSeed * 7.31), fract(vSeed * 3.17)) * 128.0 : vec2(0.0));
+  vec2 start = kind >= 4 ? vec2(fract(vSeed * 7.31), fract(vSeed * 3.17)) * 128.0 : vec2(0.0);
+#ifdef T_DERIV
+  // Worked out once for the stroke (see vTexGrad in strokeVert).
+  float c = vTexture.x, s = vTexture.y;  // over the pitch
+  vec2 q = vec2(c * p.x + s * p.y, -s * p.x + c * p.y) + start;
+  vec2 qx = vTexGrad.xy, qy = vTexGrad.zw;
+  float big = vTexture.z, soft = vTexture.w;
+#else
+  float pitch = vTexture.z;
+  float c = vTexture.x, s = vTexture.y;
+  vec2 q = vec2(c * p.x + s * p.y, -s * p.x + c * p.y) / pitch + start;
   vec2 qx = dFdx(q), qy = dFdy(q);
+#endif
   float t = textureAt(q, qx, qy, kind);
   // Everything here changes gradually with the stroke's size and opacity,
   // which shift as the camera moves: a hard switch would make strokes or
@@ -1005,6 +1122,7 @@ vec4 textured(vec4 col) {
   // a tile, the procedural ones two a cell). Past about one, mipmapping
   // averages it toward flat grey, and a hard cut against that flips large
   // areas at once, so the cut softens into plain coverage instead.
+#ifndef T_DERIV
   float texels = max(length(qx), length(qy)) * (kind == 4 ? 512.0 / 16.0 : kind == 5 ? 256.0 / 40.0 : 2.0);
   // Blurred strokes take plain coverage too.
   float blurred = smoothstep(0.5, 3.0, vBlur);
@@ -1012,6 +1130,7 @@ vec4 textured(vec4 col) {
   // Strokes too small for the texture (under ~2.5 cells across) take it as a
   // whole, blended in over 2-3 cells.
   float big = max(vTexture.w, blurred);
+#endif
   float alpha = a;
 #ifdef M_HALFTONE
   if (mode == 0) {
@@ -1141,6 +1260,9 @@ vec4 paint() {
 }
 
 void main() {
+#ifdef V_SLIM
+  unpackStroke();
+#endif
   vec4 pa = uPaintA[vSlot], pb = uPaintB[vSlot];
   uBristles = pa.x; uBristleDensity = pa.y; uRoughness = pa.z; uDryness = pa.w;
   uImpasto = pb.x; uSoftness = pb.y; uWash = pb.z; uRim = pb.w;

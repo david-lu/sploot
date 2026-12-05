@@ -131,6 +131,18 @@ export interface ViewerOptions {
    */
   frontToBack?: boolean;
   /**
+   * The stroke shaders hand each pixel only the stroke's index, and each
+   * pixel reads the stroke's colour, size and the rest itself (default
+   * true): cheaper than handing a dozen values to every pixel. The picture
+   * is the same either way.
+   */
+  slimVaryings?: boolean;
+  /**
+   * Textured brushes work out their texture's scale once per stroke instead
+   * of at every pixel (default true). The picture is the same either way.
+   */
+  textureDerivatives?: boolean;
+  /**
    * Where the splats are sorted back to front (see `SortMode`; default
    * 'auto').
    */
@@ -324,6 +336,8 @@ export class SplootViewer {
 
     this.renderer = new StrokeRenderer(this.canvas);
     if (opts.frontToBack === false) this.renderer.frontToBack = false;
+    if (opts.slimVaryings === false) this.renderer.slimVaryings = false;
+    if (opts.textureDerivatives === false) this.renderer.textureDerivatives = false;
     this.renderer.onChange = () => this.invalidate();
     if (opts.brush) this.setBrush(opts.brush);  // (a preset's effects need the renderer)
     if (opts.effects) this.setEffects(opts.effects);
@@ -849,6 +863,26 @@ export class SplootViewer {
   set frontToBack(on: boolean) {
     if (this.renderer.frontToBack === on) return;
     this.renderer.frontToBack = on;
+    this.dirty = true;
+  }
+
+  /** See `ViewerOptions.slimVaryings`; can be changed at any time (the stroke shaders recompile). */
+  get slimVaryings() {
+    return this.renderer.slimVaryings;
+  }
+  set slimVaryings(on: boolean) {
+    if (this.renderer.slimVaryings === on) return;
+    this.renderer.slimVaryings = on;
+    this.dirty = true;
+  }
+
+  /** See `ViewerOptions.textureDerivatives`; can be changed at any time (the stroke shaders recompile). */
+  get textureDerivatives() {
+    return this.renderer.textureDerivatives;
+  }
+  set textureDerivatives(on: boolean) {
+    if (this.renderer.textureDerivatives === on) return;
+    this.renderer.textureDerivatives = on;
     this.dirty = true;
   }
 

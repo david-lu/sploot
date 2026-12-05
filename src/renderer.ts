@@ -1,7 +1,7 @@
 import { COV_SCALE, type PackedSplats } from './pack';
 import {
   aoBlurFrag, aoFrag, countFrag, countVert, gapCompositeFrag, gapFarFrag, gapMaskFrag, gapNearFrag, gapReachFrag, gapReachInitFrag, gapSeedFrag, gradeFrag, jumpFloodFrag, markOpaqueFrag, occludeFrag, occludeVert,
-  paperFrag, paperVert, projectFrag, projectVert, strokeFragWith, strokeVert,
+  paperFrag, paperVert, projectFrag, projectVert, strokeFragWith, strokeVert, strokeVertWith,
 } from './shaders';
 import { defaultBrush, defaultTip, type BrushSettings, type BrushTip, type FillOptions } from './types';
 import { MAX_RULES, ruleBoxes } from './rules';
@@ -334,6 +334,21 @@ export class StrokeRenderer {
    * them, back to front.
    */
   frontToBack = true;
+  /**
+   * The stroke vertex shader hands the fragment shader only the stroke's
+   * index and quad position, and the fragment shader reads the rest of the
+   * stroke itself (default true; V_SLIM in strokeVert). Every value handed
+   * on per vertex costs every pixel the stroke covers. Changing it compiles
+   * new stroke programs.
+   */
+  slimVaryings = true;
+  /**
+   * Textured brushes take their texture's change per pixel, and how coarse
+   * it is, once per stroke in the vertex shader instead of from dFdx/dFdy at
+   * every pixel (default true; T_DERIV in strokeVert). The same picture:
+   * a quad's texture coordinates are an affine map of the screen.
+   */
+  textureDerivatives = true;
   /**
    * The strokes are drawn into RGBA16F targets. Front to back ("under") in
    * RGBA8, the faint strokes behind nearly opaque paint round off in 1/255
@@ -948,6 +963,8 @@ export class StrokeRenderer {
    */
   private strokeProgram(b: BrushSettings) {
     const defines = strokeFeatures(b);
+    if (this.slimVaryings) defines.push('V_SLIM');
+    if (this.textureDerivatives && defines.includes('T_ANY')) defines.push('T_DERIV');
     const key = defines.join(' ');
     const p = this.strokePrograms.get(key);
     if (p !== undefined) {
@@ -957,7 +974,7 @@ export class StrokeRenderer {
       return p ?? this.strokeAll;
     }
     if (!this.strokePending.has(key)) {
-      this.strokePending.set(key, linkStart(this.gl, strokeVert, strokeFragWith(defines)));
+      this.strokePending.set(key, linkStart(this.gl, strokeVertWith(defines), strokeFragWith(defines)));
       this.pollRaf ||= requestAnimationFrame(this.pollPrograms);
     }
     return this.strokeAll;
