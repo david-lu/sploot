@@ -1909,3 +1909,43 @@ precision highp float;
 out vec4 o;
 void main() { o = vec4(1.0); }
 `;
+
+/**
+ * Where each layer part goes in the splats' order (see layers.ts): one pixel
+ * per part, the count of splats drawn before it back to front, found by a
+ * binary search of the current order. A splat comes first if it's in the
+ * back layer (sorted first) or farther than the part; one the GPU sort left
+ * out (key 0xffffffff, at the end) comes after. The order is sorted that way,
+ * so the search needs only its depths at the probes, taken from the packed
+ * splats as the sorts take them.
+ */
+export const layerSplitFrag = /* glsl */ `#version 300 es
+precision highp float;
+precision highp int;
+precision highp usampler2D;
+uniform usampler2D uOrder;   // R32UI (worker) or RG32UI (GPU sort: key in .g)
+uniform usampler2D uSplats;
+uniform int uDrawCount;
+uniform vec4 uAxis;          // view-space -z: depth = dot(uAxis.xyz, p) + uAxis.w
+uniform bool uLayered;
+uniform vec4 uDepths[64];    // each part's depth, four to a vec4
+out uvec4 o;
+bool before(int slot, float d) {
+  uvec2 entry = texelFetch(uOrder, ivec2(slot & 4095, slot >> 12), 0).rg;
+  if (entry.g == 0xffffffffu) return false;
+  int i = int(entry.r);
+  ivec2 tc = ivec2((i & 1023) << 1, i >> 10);
+  if (uLayered && (texelFetch(uSplats, tc + ivec2(1, 0), 0).w & 0x8000u) != 0u) return true;
+  return dot(uAxis.xyz, uintBitsToFloat(texelFetch(uSplats, tc, 0).xyz)) + uAxis.w > d;
+}
+void main() {
+  int part = int(gl_FragCoord.x);
+  float d = uDepths[part >> 2][part & 3];
+  int lo = 0, hi = uDrawCount;
+  for (int n = 0; n < 32 && lo < hi; n++) {
+    int mid = (lo + hi) >> 1;
+    if (before(mid, d)) lo = mid + 1; else hi = mid;
+  }
+  o = uvec4(uint(lo), 0u, 0u, 1u);
+}
+`;

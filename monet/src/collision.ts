@@ -1,5 +1,4 @@
-import type { SplatData } from './types';
-import type { Vec3 } from './math';
+import type { SplatData, Vec3 } from 'sploot';
 
 /**
  * World collision from the splats themselves, for walking around a scene
@@ -30,7 +29,7 @@ export interface CollisionOptions {
   signal?: AbortSignal;
 }
 
-/** How the viewer builds a scene's collision (see `SplootViewer.setCollision`). */
+/** How the viewer builds a scene's collision (see `MonetViewer.setCollision`). */
 export interface CollisionSettings {
   /** Opacity, 0-1, a voxel needs to be solid (default 0.35): lower turns fainter splats (haze, thin leaves) solid too. */
   threshold: number;

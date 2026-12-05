@@ -1,0 +1,28 @@
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #f3ede2; }
+body { font: 13px/1.4 ui-sans-serif, system-ui, -apple-system, sans-serif; color: #2b2620; }
+button, select, input { font: inherit; color: inherit; }
+#stage { position: fixed; inset: 0; }
+
+.hud {
+  position: fixed; z-index: 2;
+  background: #fffaf2e8; border: 1px solid #0000001a; border-radius: 10px;
+  box-shadow: 0 2px 10px #0000001a; backdrop-filter: blur(6px);
+}
+#hud-top { top: 12px; left: 12px; display: flex; gap: 14px; align-items: center; padding: 7px 12px; }
+.brand { font-weight: 700; letter-spacing: 0.02em; color: #b5562e; font-size: 15px; }
+.pick { display: flex; gap: 6px; align-items: center; color: #4a4238; }
+.pick select { border: 1px solid #0000002a; border-radius: 6px; background: #fff; padding: 2px 4px; }
+
+#hud-controls { left: 12px; bottom: 12px; display: flex; gap: 14px; align-items: center; padding: 7px 10px; }
+.segmented { display: flex; background: #0000000d; border-radius: 7px; padding: 2px; }
+.segmented button { border: 0; background: transparent; padding: 3px 9px; border-radius: 5px; cursor: pointer; color: #4a4238; }
+.segmented button[aria-checked='true'] { background: #fff; color: #2b2620; box-shadow: 0 1px 2px #0000002a; }
+.check, .range { display: flex; gap: 5px; align-items: center; color: #4a4238; white-space: nowrap; }
+.range input { width: 90px; accent-color: #b5562e; }
+.range output { width: 3.2em; font-variant-numeric: tabular-nums; }
+
+#keys { left: 50%; transform: translateX(-50%); bottom: 64px; padding: 4px 12px; color: #4a4238; font-size: 12px; white-space: nowrap; }
+#blend { right: 12px; bottom: 12px; padding: 6px 10px; font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: #4a4238; white-space: pre; }
+#toast { left: 50%; transform: translateX(-50%); top: 14px; padding: 6px 14px; }
+#loading { left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 12px 18px; font-size: 14px; }

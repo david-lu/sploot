@@ -28,8 +28,7 @@ export { defaultVolumetric, cloneVolumetric, sampleVolumetric, bakeVolumetric, h
 export { OrbitControls, type OrbitState, type DragMode } from './controls';
 export { StrokeRenderer, type FrameParams } from './renderer';
 export { DepthSorter } from './sorter';
-export { buildCollision, CollisionGrid, defaultCollision, type CollisionOptions, type CollisionSettings, type CollisionStats } from './collision';
-export { Physics } from './physics';
+export { MeshLayer, boxGeometry, sphereGeometry, MAX_LAYER_PARTS, type Layer, type LayerDrawContext, type MeshGeometry } from './layers';
 export { GpuSorter } from './gpusort';
 export { GpuTimer, type GpuTimes } from './gputimer';
 export { loadSky, parseHdr, defaultSky, type SkyImage, type SkyOptions } from './sky';
@@ -69,4 +68,4 @@ export {
   type BrushShape,
   type SplatData,
 } from './types';
-export type { Vec3 } from './math';
+export { perspective, lookAt, normalize, cross, rotateAround, type Vec3 } from './math';

@@ -1,0 +1,16 @@
+{
+  "name": "monet",
+  "private": true,
+  "version": "0.1.0",
+  "description": "A third-person walk through sploot's painted Gaussian splat scenes: sploot's viewer, with physics and a character.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0"
+  }
+}

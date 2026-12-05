@@ -1,6 +1,5 @@
 import type { CollisionGrid } from './collision';
-import type { OrbitControls } from './controls';
-import { normalize, cross, type Vec3 } from './math';
+import { normalize, cross, type OrbitControls, type Vec3 } from 'sploot';
 
 /**
  * Walking on the scene's collision (see collision.ts), the way SuperSplat's
@@ -37,8 +36,10 @@ export class Physics {
   get eyeHeight() {
     return this.measured === null ? null : this.measured * this.size;
   }
-  /** Walking speed, a multiple of the eye height a second (Shift: RUN times faster). */
+  /** Walking speed, a multiple of the eye height a second. */
   walkSpeed = 2.2;
+  /** Running (Shift) is this many times walking speed. */
+  runFactor = 2;
   /** Jump height, a multiple of the eye height. */
   jumpHeight = 0.3;
   /** How long the last `step` took, and an average over recent ones (ms). */
@@ -57,6 +58,16 @@ export class Physics {
 
   get active() {
     return this.enabled && !!this.grid;
+  }
+
+  /** Whether the body is in the air, walking: jumping or falling. */
+  get inAir() {
+    return this.airborne;
+  }
+
+  /** The body's horizontal velocity walking, world units a second (zero otherwise). */
+  get velocity(): Vec3 {
+    return [this.hvel[0], this.hvel[1], this.hvel[2]];
   }
 
   private up(): Vec3 {
@@ -286,7 +297,7 @@ export class Physics {
     const { right, forward } = c.levelAxes();
     const wish: Vec3 = [0, 1, 2].map((i) => move[0] * right[i] + move[2] * forward[i]) as Vec3;
     const wl = Math.hypot(...wish);
-    const speed = this.walkSpeed * h * (fast ? RUN : 1);
+    const speed = this.walkSpeed * h * (fast ? this.runFactor : 1);
     if (wl > 0) for (let i = 0; i < 3; i++) wish[i] *= speed / wl;
 
     const n = Math.max(1, Math.ceil(dt * 240));
@@ -346,7 +357,5 @@ const SUPPORT = 0.3;
 /** How quickly walking speeds up and slows down, on the ground and in the air (1/s). */
 const GROUND_ACCEL = 10;
 const AIR_ACCEL = 1.5;
-/** Shift's speed-up, walking. */
-const RUN = 2;
 /** How quickly the eye follows the floor (critically damped, rad/s): about 0.4 s to settle. */
 const SPRING = 10;

@@ -71,8 +71,8 @@ export class OrbitControls {
   speed = 1;
   enabled = true;
   /**
-   * Where a move of the eye from `from` toward `to` may go (the viewer sets
-   * it to its physics, see physics.ts); null moves freely. Turning, and
+   * Where a move of the eye from `from` toward `to` may go (a game sets it to
+   * its physics: see monet/src/physics.ts); null moves freely. Turning, and
    * setting the camera with `set` or `setEye`, aren't moves.
    */
   collide: ((from: Vec3, to: Vec3) => Vec3) | null = null;
@@ -411,7 +411,7 @@ export class OrbitControls {
   private jumpAt = -Infinity;
 
   /**
-   * Set while physics walks the camera (see physics.ts): the keys still turn
+   * Set while physics walks the camera (monet's physics): the keys still turn
    * it (← →), but moving with them is left to physics, which reads `input`.
    */
   driven = false;

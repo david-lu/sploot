@@ -1,8 +1,9 @@
 import { COV_SCALE, type PackedSplats } from './pack';
 import {
   aoBlurFrag, aoFrag, countFrag, countVert, gapCompositeFrag, gapFarFrag, gapMaskFrag, gapNearFrag, gapReachFrag, gapReachInitFrag, gapSeedFrag, gradeFrag, jumpFloodFrag, markOpaqueFrag, occludeFrag, occludeVert,
-  paperFrag, paperVert, projectFrag, projectVert, strokeFragWith, strokeVert, strokeVertWith,
+  layerSplitFrag, paperFrag, paperVert, projectFrag, projectVert, strokeFragWith, strokeVert, strokeVertWith,
 } from './shaders';
+import { MAX_LAYER_PARTS, type Layer } from './layers';
 import { defaultBrush, defaultTip, type BrushSettings, type BrushTip, type FillOptions } from './types';
 import { MAX_RULES, ruleBoxes } from './rules';
 import { GpuSorter } from './gpusort';
@@ -17,7 +18,9 @@ import pencilUrl from './brushes/pencil.png?inline';
 import layout from './brushes/layout.json';
 
 const QUADS_PER_INSTANCE = 128;
-type OpaqueDepth = { rb: WebGLRenderbuffer; fbo: WebGLFramebuffer; w: number; h: number };
+type OpaqueDepth = { rb: WebGLRenderbuffer; fbo: WebGLFramebuffer; w: number; h: number; format: number };
+/** A layer's part this frame: its depth (view-space -z of its centre) and how many splats are drawn before it back to front. */
+interface LayerPart { layer: Layer; part: number; depth: number; slot: number }
 /** Gap filling finds gaps at 1/this of the picture's size (they sit under the strokes, so it needn't be sharp). */
 const GAP_SCALE = 4;
 /**
@@ -238,11 +241,6 @@ export interface FrameParams {
    * order. Only meaningful while the camera is still.
    */
   fade?: number;
-  /**
-   * Draw the collision voxels (see `setVoxels`) over the picture, for
-   * debugging: faces turned up (floors) green, the rest grey, by `up`.
-   */
-  collision?: { up: [number, number, number] } | null;
   /** Draw the sky (see `setSky`) in place of the paper colour, if one is set. */
   sky?: { ray: Float32Array; exposure: number; turn: number } | null;
   /**
@@ -422,13 +420,27 @@ export class StrokeRenderer {
   private skyTex: WebGLTexture | null = null;
   /** 1: a picture, shown as it is; 2: linear HDR. */
   private skyMode: 1 | 2 = 1;
+  /** Layers drawn in among the strokes (see layers.ts). */
+  layers: Layer[] = [];
+  /** The splats were sorted with a back layer first (see layerSplitFrag). */
+  sortLayered = false;
+  /**
+   * Finding where the layers' parts go in the order on the GPU (see
+   * layerSplitFrag), for the GPU sort, whose order is only there: the
+   * search's target, read back at once.
+   */
+  private split: { prog: ReturnType<typeof link>; tex: WebGLTexture; fbo: WebGLFramebuffer; depths: Float32Array } | null = null;
+  /** The worker's order (as uploaded), and the splats' centres and back-layer flags: for finding where the parts go on the CPU. */
+  private cpuOrder: Uint32Array | null = null;
+  private centers: Float32Array | null = null;
+  private backFlags: Uint8Array | null = null;
 
   constructor(canvas: HTMLCanvasElement) {
     const gl = canvas.getContext('webgl2', { antialias: false, premultipliedAlpha: true, alpha: true });
     if (!gl) throw new Error('sploot: WebGL2 is not available');
     this.gl = gl;
     // (The sort last: it runs only when the view has turned enough.)
-    this.timer = new GpuTimer(gl, ['gaussians', 'ao', 'stroke setup', 'paper', 'strokes', 'gaps', 'grade', 'to canvas', 'voxels', 'sort', 'order upload']);
+    this.timer = new GpuTimer(gl, ['gaussians', 'ao', 'stroke setup', 'layer split', 'paper', 'strokes', 'layers', 'gaps', 'grade', 'to canvas', 'sort', 'order upload']);
     this.project = link(gl, projectVert, projectFrag);
     this.parallelCompile = gl.getExtension('KHR_parallel_shader_compile');
     this.strokeAll = link(gl, strokeVert, strokeFragWith(STROKE_FEATURES));
@@ -561,10 +573,14 @@ export class StrokeRenderer {
 
   /**
    * Upload packed splats. `back` flags back-layer splats (sky, background),
-   * which are not treated as surfaces that hide other splats.
+   * which are not treated as surfaces that hide other splats. `positions`
+   * (x y z per splat, as packed; kept, not copied) lets layers find their
+   * place in the order on the CPU, in the frame they're drawn.
    */
-  setSplats(packed: PackedSplats, count: number, back?: Uint8Array | null) {
+  setSplats(packed: PackedSplats, count: number, back?: Uint8Array | null, positions?: Float32Array) {
     const gl = this.gl;
+    this.centers = positions ?? null;
+    this.backFlags = back ?? null;
     // Flag the back layer in the sign bit of the (always positive) elongation.
     if (back) for (let i = 0; i < count; i++) if (back[i]) packed.data[i * 8 + 7] |= 0x8000;
     gl.bindTexture(gl.TEXTURE_2D, this.texture);
@@ -615,6 +631,7 @@ export class StrokeRenderer {
     this.drawCount = n;
     this.behind = Math.min(behind, n);
     this.sorted = null;
+    this.cpuOrder = n === indices.length ? indices : indices.subarray(0, n);
   }
 
   /** Whether `sortOnGPU` can sort `count` splats (its buffers fit in a texture). */
@@ -634,6 +651,7 @@ export class StrokeRenderer {
     this.timer.end();
     this.drawCount = this.count;
     this.behind = 0;  // (not known: the batches start at the very end)
+    this.cpuOrder = null;
   }
 
   /**
@@ -768,67 +786,9 @@ export class StrokeRenderer {
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
     gl.blitFramebuffer(0, 0, out.w, out.h, 0, 0, out.w, out.h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    if (frame.collision && this.voxels?.count) {
-      this.timer.begin('voxels');
-      this.drawVoxels(frame, frame.collision.up);
-    }
     this.timer.endFrame();
     this.presentIndex = 1 - cur;
     this.havePrev = true;
-  }
-
-  // --- Collision voxels, drawn over the picture for debugging.
-  private voxels: { vao: WebGLVertexArrayObject; buf: WebGLBuffer; count: number; origin: [number, number, number]; size: number } | null = null;
-  private voxelProg: ReturnType<typeof linked> | null = null;
-
-  /**
-   * Upload the collision's exposed voxel faces (two words each, as
-   * CollisionGrid.faces), or null to drop them.
-   */
-  setVoxels(v: { faces: Uint32Array; origin: [number, number, number]; voxel: number } | null) {
-    const gl = this.gl;
-    if (this.voxels) {
-      gl.deleteBuffer(this.voxels.buf);
-      gl.deleteVertexArray(this.voxels.vao);
-      this.voxels = null;
-    }
-    if (!v || !v.faces.length) return;
-    const vao = gl.createVertexArray()!, buf = gl.createBuffer()!;
-    gl.bindVertexArray(vao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-    gl.bufferData(gl.ARRAY_BUFFER, v.faces, gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(1);
-    gl.vertexAttribIPointer(1, 2, gl.UNSIGNED_INT, 0, 0);
-    gl.vertexAttribDivisor(1, 1);
-    gl.bindVertexArray(null);
-    gl.bindBuffer(gl.ARRAY_BUFFER, null);
-    this.voxels = { vao, buf, count: v.faces.length / 2, origin: v.origin, size: v.voxel };
-  }
-
-  private drawVoxels(frame: FrameParams, up: [number, number, number]) {
-    const gl = this.gl, v = this.voxels!;
-    this.voxelProg ??= link(gl, voxelVert, voxelFrag);
-    const { program, u } = this.voxelProg;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, frame.width, frame.height);
-    gl.enable(gl.DEPTH_TEST);
-    gl.depthFunc(gl.LESS);
-    gl.depthMask(true);
-    gl.clear(gl.DEPTH_BUFFER_BIT);
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    gl.useProgram(program);
-    gl.uniformMatrix4fv(u.uView, false, frame.view);
-    gl.uniformMatrix4fv(u.uProj, false, frame.proj);
-    gl.uniform3fv(u.uOrigin, v.origin);
-    gl.uniform1f(u.uVoxel, v.size);
-    const l = Math.hypot(...up) || 1;
-    gl.uniform3f(u.uUp, up[0] / l, up[1] / l, up[2] / l);
-    gl.bindVertexArray(v.vao);
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, v.count);
-    gl.bindVertexArray(null);
-    gl.disable(gl.DEPTH_TEST);
-    gl.disable(gl.BLEND);
   }
 
   /** Widest sky texture this GPU takes (at most 4096). */
@@ -914,8 +874,9 @@ export class StrokeRenderer {
       this.timer.begin('stroke setup');
       this.projectStrokes(f, occlude);
     }
+    const parts = this.layerParts(f);
 
-    if (!this.drawCount) {
+    if (!this.drawCount && !parts.length) {
       this.timer.begin('paper');
       this.drawPaper(f, fbo, false);
       this.timer.end();
@@ -931,7 +892,7 @@ export class StrokeRenderer {
       gl.bindFramebuffer(gl.FRAMEBUFFER, g.layer.fbo);
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
-      this.drawStrokes(f, g.layer);
+      this.drawStrokes(f, g.layer, parts);
       this.fillGaps(g, gapPx, f, fbo, backfill);
       this.timer.end();
       return;
@@ -941,7 +902,7 @@ export class StrokeRenderer {
       gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
-      this.drawStrokes(f, target);
+      this.drawStrokes(f, target, parts);
       this.timer.begin('paper');
       this.drawPaper(f, fbo, true);
       this.timer.end();
@@ -949,7 +910,7 @@ export class StrokeRenderer {
     }
     this.timer.begin('paper');
     this.drawPaper(f, fbo, false);
-    this.drawStrokes(f, target);
+    this.drawStrokes(f, target, parts);
     this.timer.end();
   }
 
@@ -1047,7 +1008,7 @@ export class StrokeRenderer {
    * are covered many times over (about 27 stroke fragments a pixel, at 1.2M
    * splats) and only the front few show.
    */
-  private drawStrokes(f: FrameParams, into: Target) {
+  private drawStrokes(f: FrameParams, into: Target, parts: LayerPart[] = []) {
     const gl = this.gl;
     const ftb = this.strokesFrontToBack;
     this.timer.begin('strokes');  // (every batch, and the marking between them)
@@ -1057,33 +1018,29 @@ export class StrokeRenderer {
     else gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     const { u, program } = this.strokeProgram(f.brush);
     const b = f.brush;
-    gl.useProgram(program);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.strokeTex[0]);
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, this.strokeTex[1]);
-    gl.activeTexture(gl.TEXTURE2);
-    gl.bindTexture(gl.TEXTURE_2D, this.noise);
-    gl.activeTexture(gl.TEXTURE3);
-    gl.bindTexture(gl.TEXTURE_2D, this.sorted ?? this.order);
+    // The stroke program and its textures (bound again after a layer draws: it may bind its own).
+    const bindStrokes = () => {
+      gl.useProgram(program);
+      const units: [number, WebGLTexture][] = [
+        [gl.TEXTURE_2D, this.strokeTex[0]], [gl.TEXTURE_2D, this.strokeTex[1]], [gl.TEXTURE_2D, this.noise],
+        [gl.TEXTURE_2D, this.sorted ?? this.order], [gl.TEXTURE_2D_ARRAY, this.brushTex[0]], [gl.TEXTURE_2D_ARRAY, this.brushTex[1]],
+        [gl.TEXTURE_2D_ARRAY, this.brushTex[2]], [gl.TEXTURE_2D, this.mapTex[0]], [gl.TEXTURE_2D, this.mapTex[1]],
+      ];
+      units.forEach(([target, t], k) => {
+        gl.activeTexture(gl.TEXTURE0 + k);
+        gl.bindTexture(target, t);
+      });
+      gl.bindVertexArray(this.vao);
+    };
+    bindStrokes();
     gl.uniform1i(u.uStroke0, 0);
     gl.uniform1i(u.uStroke1, 1);
     gl.uniform1i(u.uNoise, 2);
     gl.uniform1i(u.uOrder, 3);
-    gl.activeTexture(gl.TEXTURE4);
-    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.brushTex[0]);
-    gl.activeTexture(gl.TEXTURE5);
-    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.brushTex[1]);
     gl.uniform1i(u.uLongBrush, 4);
     gl.uniform1i(u.uRoundBrush, 5);
-    gl.activeTexture(gl.TEXTURE6);
-    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.brushTex[2]);
     gl.uniform1i(u.uPencilBrush, 6);
-    gl.activeTexture(gl.TEXTURE7);
-    gl.bindTexture(gl.TEXTURE_2D, this.mapTex[0]);
     gl.uniform1i(u.uCharcoal, 7);
-    gl.activeTexture(gl.TEXTURE8);
-    gl.bindTexture(gl.TEXTURE_2D, this.mapTex[1]);
     gl.uniform1i(u.uGrain, 8);
     gl.uniform2iv(u.uPencilSet, [layout.pencil.families.line, layout.pencil.families.scratch].flat());
     const sets = { ...layout.long.families, ...layout.round.families };
@@ -1101,9 +1058,18 @@ export class StrokeRenderer {
     gl.uniform1i(u.uReverse, ftb ? 1 : 0);
 
     const n = this.drawCount;
-    const ends = this.batchEnds(n, ftb && n >= STROKE_BATCH_MIN ? this.strokeSplits : [1]);
-    const batches = ends.length;
-    const depth = batches > 1 ? this.ensureOpaqueDepth('strokes', into) : null;
+    const ends = n ? this.batchEnds(n, ftb && n >= STROKE_BATCH_MIN ? this.strokeSplits : [1]) : [];
+    // Between batches, the pixels already opaque are marked.
+    const marks = ends.slice(0, -1);
+    // The layers' parts, each at its place in drawing order (see layers.ts):
+    // back to front, after the splats farther than it; front to back, before
+    // them. Parts at the same place go in depth order too.
+    const placed = parts.map((p) => ({ ...p, k: ftb ? n - p.slot : p.slot }))
+      .sort((a, c) => a.k - c.k || (ftb ? a.depth - c.depth : c.depth - a.depth));
+    const depth = marks.length || placed.length ? this.ensureOpaqueDepth('strokes', into, placed.length > 0) : null;
+    // The strokes test depth only against the opaque marks: with none, they
+    // draw without (testing every stroke pixel for nothing costs ms).
+    const strokesTest = () => (marks.length ? gl.enable(gl.DEPTH_TEST) : gl.disable(gl.DEPTH_TEST));
     if (depth) {
       gl.depthMask(true);
       gl.clearDepth(1);
@@ -1112,24 +1078,57 @@ export class StrokeRenderer {
       gl.depthFunc(gl.LESS);
       gl.depthMask(false);
     }
-    gl.bindVertexArray(this.vao);
-    for (let i = 0; i < batches; i++) {
-      const first = i ? ends[i - 1] : 0;
-      const last = ends[i];
-      if (depth && i > 0) {
-        this.markOpaque(depth, into.tex);
+    if (placed.length) {
+      // The parts' depth first, all of them, so each draws its colour only where it's the front one.
+      this.timer.begin('layers');
+      gl.disable(gl.BLEND);
+      gl.colorMask(false, false, false, false);
+      gl.depthMask(true);
+      this.drawLayerParts(f, placed, 'depth');
+      gl.colorMask(true, true, true, true);
+      gl.depthMask(false);
+      gl.enable(gl.BLEND);
+      gl.depthFunc(gl.LESS);
+      strokesTest();
+      bindStrokes();
+      this.timer.begin('strokes');
+    }
+    let first = 0;
+    const strokesTo = (last: number) => {
+      if (last > first) {
+        gl.uniform1i(u.uFirst, first);
+        gl.uniform1i(u.uLast, last);
+        gl.drawElementsInstanced(gl.TRIANGLES, QUADS_PER_INSTANCE * 6, gl.UNSIGNED_SHORT, 0,
+          Math.ceil((last - first) / QUADS_PER_INSTANCE));
+      }
+      first = Math.max(first, last);
+    };
+    for (let m = 0, p = 0; m < marks.length || p < placed.length;) {
+      if (p >= placed.length || (m < marks.length && marks[m] <= placed[p].k)) {
+        strokesTo(marks[m++]);
+        this.markOpaque(depth!, into.tex);
         gl.bindFramebuffer(gl.FRAMEBUFFER, into.fbo);
-        gl.useProgram(program);
-        gl.bindVertexArray(this.vao);
         gl.enable(gl.BLEND);
         gl.depthFunc(gl.LESS);
         gl.depthMask(false);
+        bindStrokes();
+      } else {
+        // A part (and any others at the same place), blended as the strokes are.
+        const k = placed[p].k;
+        strokesTo(k);
+        this.timer.begin('layers');
+        const here: LayerPart[] = [];
+        while (p < placed.length && placed[p].k === k) here.push(placed[p++]);
+        gl.enable(gl.DEPTH_TEST);
+        gl.depthFunc(gl.LEQUAL);
+        this.drawLayerParts(f, here, 'color');
+        gl.depthFunc(gl.LESS);
+        strokesTest();
+        bindStrokes();
+        this.timer.begin('strokes');
       }
-      gl.uniform1i(u.uFirst, first);
-      gl.uniform1i(u.uLast, last);
-      gl.drawElementsInstanced(gl.TRIANGLES, QUADS_PER_INSTANCE * 6, gl.UNSIGNED_SHORT, 0,
-        Math.ceil((last - first) / QUADS_PER_INSTANCE));
     }
+    strokesTo(n);
     gl.bindVertexArray(null);
     if (depth) {
       gl.disable(gl.DEPTH_TEST);
@@ -1139,6 +1138,113 @@ export class StrokeRenderer {
       gl.bindTexture(gl.TEXTURE_2D, null);
     }
     gl.activeTexture(gl.TEXTURE0);
+  }
+
+  /**
+   * Draw layer parts (`pass` as LayerDrawContext's) into the bound target,
+   * with the blending, depth test and mask as set. Their depth goes in the
+   * far half of the depth range: the strokes and the opaque marks sit at its
+   * middle (z 0), so a part never hides a stroke, and a mark hides a part.
+   */
+  private drawLayerParts(f: FrameParams, parts: LayerPart[], pass: 'depth' | 'color') {
+    const gl = this.gl;
+    gl.depthRange(0.5, 1);
+    const ctx = { gl, view: f.view, proj: f.proj, width: f.width, height: f.height, pass };
+    for (const p of parts) {
+      try {
+        p.layer.draw(p.part, ctx);
+      } catch (e) {
+        console.error('sploot: a layer failed to draw', e);
+      }
+    }
+    gl.depthRange(0, 1);
+    gl.bindVertexArray(null);
+  }
+
+  /**
+   * This frame's layer parts (at most MAX_LAYER_PARTS), each placed by the
+   * last search that was for as many parts (until there is one, in front of
+   * every splat), and a new search started for them.
+   */
+  /**
+   * The layers' parts this frame, each with its depth and its place in the
+   * order (`slot`: drawn after the strokes before it), found now: on the
+   * CPU from the worker's order, or on the GPU for the GPU sort's.
+   */
+  private layerParts(f: FrameParams): LayerPart[] {
+    const out: LayerPart[] = [];
+    if (!this.layers.length) return out;
+    const v = f.view, ax = -v[2], ay = -v[6], az = -v[10], aw = -v[14];
+    for (const layer of this.layers) {
+      if (layer.visible === false) continue;
+      const c = layer.centers(), near = layer.nearer?.();
+      for (let i = 0; i + 2 < c.length && out.length < MAX_LAYER_PARTS; i += 3) {
+        const d = ax * c[i] + ay * c[i + 1] + az * c[i + 2] + aw - (near?.[i / 3] ?? 0);
+        out.push({ layer, part: i / 3, depth: d, slot: this.drawCount });
+      }
+    }
+    if (!out.length || !this.drawCount) return out;
+    const order = this.sorted ? null : this.cpuOrder, p = this.centers;
+    if (order && p && order.length >= this.drawCount) {
+      // Binary search: the first slot whose splat is no farther than the part (back to front).
+      const back = this.sortLayered ? this.backFlags : null;
+      const before = (slot: number, d: number) => {
+        const i = order[slot];
+        if (back && back[i]) return true;
+        return ax * p[i * 3] + ay * p[i * 3 + 1] + az * p[i * 3 + 2] + aw > d;
+      };
+      for (const part of out) {
+        let lo = 0, hi = this.drawCount;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (before(mid, part.depth)) lo = mid + 1; else hi = mid;
+        }
+        part.slot = lo;
+      }
+    } else this.searchSplits(out, v);
+    return out;
+  }
+
+  /** Where `parts` go in the GPU sort's order (see layerSplitFrag), read back at once. */
+  private searchSplits(parts: LayerPart[], v: Float32Array) {
+    const gl = this.gl;
+    const s = (this.split ??= (() => {
+      const tex = gl.createTexture()!;
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32UI, MAX_LAYER_PARTS, 1);
+      const fbo = gl.createFramebuffer()!;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      return { prog: link(gl, paperVert, layerSplitFrag), tex, fbo, depths: new Float32Array(MAX_LAYER_PARTS) };
+    })());
+    this.timer.begin('layer split');
+    gl.bindFramebuffer(gl.FRAMEBUFFER, s.fbo);
+    gl.viewport(0, 0, parts.length, 1);
+    gl.disable(gl.BLEND);
+    gl.disable(gl.DEPTH_TEST);
+    const { program, u } = s.prog;
+    gl.useProgram(program);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.sorted ?? this.order);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.texture);
+    gl.uniform1i(u.uOrder, 0);
+    gl.uniform1i(u.uSplats, 1);
+    gl.uniform1i(u.uDrawCount, this.drawCount);
+    gl.uniform4f(u.uAxis, -v[2], -v[6], -v[10], -v[14]);
+    gl.uniform1i(u.uLayered, this.sortLayered ? 1 : 0);
+    parts.forEach((p, i) => (s.depths[i] = p.depth));
+    gl.uniform4fv(u.uDepths, s.depths);
+    gl.bindVertexArray(this.paperVao);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.bindVertexArray(null);
+    gl.activeTexture(gl.TEXTURE0);
+    // (At once: the GPU finishes what's queued first, a short wait, but read back later the parts would trail the splats.)
+    const px = new Uint32Array(parts.length * 4);
+    gl.readPixels(0, 0, parts.length, 1, gl.RGBA_INTEGER, gl.UNSIGNED_INT, px);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    parts.forEach((p, i) => (p.slot = Math.min(px[i * 4], this.drawCount)));
+    this.timer.end();
   }
 
   private get strokesFrontToBack() {
@@ -1157,17 +1263,21 @@ export class StrokeRenderer {
 
   /**
    * A front-to-back depth buffer (`which`) at `into`'s size, attached to it
-   * (and to the framebuffer markOpaque draws into).
+   * (and to the framebuffer markOpaque draws into). 16-bit is enough to mark
+   * the pixels already opaque; layers' parts (`deep`) need 24 to hide each
+   * other.
    */
-  private ensureOpaqueDepth(which: 'strokes' | 'gaussians', into: { fbo: WebGLFramebuffer; w: number; h: number }) {
+  private ensureOpaqueDepth(which: 'strokes' | 'gaussians', into: { fbo: WebGLFramebuffer; w: number; h: number }, deep = false) {
     const gl = this.gl;
     let d = this.opaqueDepth[which];
-    if (!d || d.w !== into.w || d.h !== into.h) {
-      d ??= { rb: gl.createRenderbuffer()!, fbo: gl.createFramebuffer()!, w: 0, h: 0 };
+    const format = deep ? gl.DEPTH_COMPONENT24 : gl.DEPTH_COMPONENT16;
+    if (!d || d.w !== into.w || d.h !== into.h || d.format !== format) {
+      d ??= { rb: gl.createRenderbuffer()!, fbo: gl.createFramebuffer()!, w: 0, h: 0, format };
       d.w = into.w;
       d.h = into.h;
+      d.format = format;
       gl.bindRenderbuffer(gl.RENDERBUFFER, d.rb);
-      gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, d.w, d.h);
+      gl.renderbufferStorage(gl.RENDERBUFFER, format, d.w, d.h);
       gl.bindRenderbuffer(gl.RENDERBUFFER, null);
       gl.bindFramebuffer(gl.FRAMEBUFFER, d.fbo);
       gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, d.rb);
@@ -1669,6 +1779,12 @@ export class StrokeRenderer {
       gl.deleteBuffer(this.counter.pbo);
       gl.deleteVertexArray(this.counter.vao);
     }
+    if (this.split) {
+      gl.deleteProgram(this.split.prog.program);
+      gl.deleteFramebuffer(this.split.fbo);
+      gl.deleteTexture(this.split.tex);
+      this.split = null;
+    }
     gl.deleteTexture(this.texture);
     this.strokeTex.forEach((t) => gl.deleteTexture(t));
     this.seenTex.forEach((t) => gl.deleteTexture(t));
@@ -1717,39 +1833,5 @@ export class StrokeRenderer {
       gl.deleteTexture(this.depth.whole);
     }
     gl.deleteTexture(this.lut);
-    this.setVoxels(null);
-    if (this.voxelProg) gl.deleteProgram(this.voxelProg.program);
   }
 }
-
-// One voxel face per instance: aIndex = (x | y << 16, z | face << 16), face
-// 0 -x, 1 +x, 2 -y, 3 +y, 4 -z, 5 +z; the quad's corner from gl_VertexID.
-const voxelVert = `#version 300 es
-layout(location = 1) in uvec2 aIndex;
-uniform mat4 uView, uProj;
-uniform vec3 uOrigin, uUp;
-uniform float uVoxel;
-out vec3 vColor;
-void main() {
-  uvec3 c = uvec3(aIndex.x & 0xffffu, aIndex.x >> 16, aIndex.y & 0xffffu);
-  int face = int(aIndex.y >> 16), axis = face / 2;
-  float side = float(face - axis * 2);
-  vec2 q = vec2(gl_VertexID & 1, gl_VertexID >> 1);
-  vec3 p = axis == 0 ? vec3(side, q) : axis == 1 ? vec3(q.y, side, q.x) : vec3(q, side);
-  vec3 n = vec3(0.0);
-  n[axis] = side * 2.0 - 1.0;
-  gl_Position = uProj * uView * vec4(uOrigin + (vec3(c) + p) * uVoxel, 1.0);
-  float facing = dot(n, uUp);
-  // Floors (turned up) green, ceilings blue, walls grey shaded by their side;
-  // every other voxel a touch darker, so the grid reads.
-  vec3 col = facing > 0.5 ? vec3(0.35, 0.78, 0.42) : facing < -0.5 ? vec3(0.38, 0.5, 0.8) : vec3(0.72, 0.68, 0.62) * (0.8 + 0.2 * abs(n.x));
-  float parity = float((c.x + c.y + c.z) & 1u);
-  vColor = col * (0.88 + 0.12 * parity);
-}`;
-const voxelFrag = `#version 300 es
-precision mediump float;
-in vec3 vColor;
-out vec4 outColor;
-void main() {
-  outColor = vec4(vColor * 0.8, 0.8);
-}`;

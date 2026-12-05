@@ -1,6 +1,4 @@
 import { cleanupSplats, type CleanupOptions, type CleanupStats } from './cleanup';
-import { buildCollision, defaultCollision, type CollisionGrid, type CollisionSettings } from './collision';
-import { Physics } from './physics';
 import { bakeEffectsLUT, effectPresets, isIdentity, type ColorEffect } from './grade';
 import { OrbitControls } from './controls';
 import { simplifySplats, type SimplifyOptions, type SimplifyStats } from './simplify';
@@ -9,6 +7,7 @@ import type { Vec3 } from './math';
 import { packSplats } from './pack';
 import { MAX_RULES, ruleShares } from './rules';
 import { StrokeRenderer } from './renderer';
+import type { Layer } from './layers';
 import { DepthSorter, type NearView } from './sorter';
 import { GPU_SORT_MAX, GpuSorter } from './gpusort';
 import { defaultSky, loadSky, skyRayMatrix, type SkyOptions } from './sky';
@@ -258,35 +257,29 @@ export class SplootViewer {
   private stepPending = false;
   private skyId = 0;
 
-  private renderer: StrokeRenderer;
+  /** The stroke renderer (for subclasses: layers and overlays draw with its `gl`). */
+  protected renderer: StrokeRenderer;
   private sorter: DepthSorter;
   private data: SplatData | null = null;
   private raw: SplatData | null = null;
   private envShown = true;
   private layered = false;
   private setId = 0;
-  private stats: CleanupStats | null = null;
+  /** The last cleanup's stats (the scene's core: centre and radius), null without cleanup. */
+  protected stats: CleanupStats | null = null;
   private simplifyStatsValue: SimplifyStats | null = null;
   private cleanupOpt: Partial<CleanupOptions> | boolean = false;
   private simplifyOpt: Partial<SimplifyOptions> | number = 0;
-  private cleaned: { data: SplatData; back: Uint8Array | null } | null = null;
-  /** Walking on the scene (see `setPhysics`). */
-  readonly physics: Physics;
-  private collisionGrid: CollisionGrid | null = null;
-  /** The cleaned splats the collision is (being) built from. */
-  private collisionFrom: object | null = null;
-  /** Stops the build in progress (when another replaces it). */
-  private collisionAbort: AbortController | null = null;
-  private collisionSettingsValue: CollisionSettings = { ...defaultCollision };
-  private collisionShown = false;
-  private snapshotting = false;
-  private lastPhysics = 0;
-  /** Called when the scene's collision starts building (null) and when it's ready. */
-  onCollision?: (grid: CollisionGrid | null) => void;
+  /** The scene's splats after cleanup (and its back layer), before simplifying; a new object for each new scene. */
+  protected cleaned: { data: SplatData; back: Uint8Array | null } | null = null;
+  /** Drawing a snapshot (see `snapshot`): overlays drawn in `afterDraw` leave it out. */
+  protected snapshotting = false;
+  private lastTick = 0;
   private ownsCanvas: boolean;
   private resizeObserver: ResizeObserver;
   private raf = 0;
-  private dirty = true;
+  /** Something changed: draw the next frame. */
+  protected dirty = true;
   private lastSortView: Float32Array | null = null;
   /** See `ViewerOptions.sortNearViewOnly`. */
   private nearViewOnly = false;
@@ -305,6 +298,16 @@ export class SplootViewer {
   fill: FillOptions = { ...defaultFill };
   /** Called after each frame is drawn (to count the frame rate, say). */
   onDraw?: (now: number) => void;
+  /**
+   * Called every animation frame before it's drawn (or not), with the time
+   * since the last, seconds: the place to move layers (then call
+   * `layerChanged`).
+   */
+  onFrame?: (dt: number, now: number) => void;
+  /** Layers drawn among the splats (see `addLayer`). */
+  private layers: Layer[] = [];
+  /** When a layer last changed (see `layerChanged`). */
+  private layerChangedAt = -Infinity;
   /** See `ViewerOptions.framePacing`; can be changed at any time. */
   framePacing = true;
   /** The display's refresh interval, ms, measured from frames that draw nothing. */
@@ -334,7 +337,7 @@ export class SplootViewer {
   private fadeUntil = 0;
   private fading = false;
   private lastFrame = 0;
-  private disposed = false;
+  protected disposed = false;
   /** A sort was requested and hasn't come back yet. */
   private sorting = false;
   private sortModeValue: SortMode = 'auto';
@@ -365,6 +368,7 @@ export class SplootViewer {
     this.grain = opts.grain ?? 0.6;
 
     this.renderer = new StrokeRenderer(this.canvas);
+    this.renderer.layers = this.layers;
     if (opts.frontToBack === false) this.renderer.frontToBack = false;
     if (opts.slimVaryings) this.renderer.slimVaryings = true;
     if (opts.textureDerivatives === false) this.renderer.textureDerivatives = false;
@@ -398,8 +402,6 @@ export class SplootViewer {
       this.dirty = true;
       this.lastMove = performance.now();
     };
-    this.physics = new Physics(this.controls);
-    this.controls.collide = (from, to) => this.physics.resolve(from, to);
 
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(this.canvas);
@@ -533,137 +535,34 @@ export class SplootViewer {
     this.data = data;
     this.controls.bounds = boundingSphere(data);
     this.layered = !!back;
-    this.renderer.setSplats(packSplats(data), data.count, back);
+    this.renderer.setSplats(packSplats(data), data.count, back, data.positions);
     const s = this.stats;
     this.sortLayers = back && s ? { back, center: s.center, coreRadius: s.coreRadius } : null;
+    this.renderer.sortLayered = !!this.sortLayers;
     this.workerHasSplats = false;
     this.sorter.cancel();  // (a sort still running is of the splats before)
     this.sorting = false;
     this.pendingOrder = null;
     this.lastSortView = null;
     this.dirty = true;
-    this.ensureCollision();
+    this.splatsChanged();
   }
 
-  /**
-   * Physics: walking on the scene, stopped by walls and floating over the
-   * floor at the eye height the camera has when it comes on (see Physics);
-   * flying, only stopped by walls. The scene's collision is built from its
-   * splats the first time it's needed, in a worker (about a second per
-   * million splats); `onCollision` says when it's ready.
-   */
-  setPhysics(on: boolean) {
-    this.physics.enabled = on;
-    if (on && this.collisionGrid) this.physics.measure();
-    this.ensureCollision();
+  // --- For subclasses (monet's viewer adds physics and a third-person camera with these).
+
+  /** A new scene's splats are shown (`cleaned` and `stats` are its). */
+  protected splatsChanged() {}
+
+  /** Every animation frame, before it's drawn (or not): `dt` seconds since the last (at most a quarter second). */
+  protected step(_dt: number, _now: number) {}
+
+  /** The view the picture is drawn (and sorted) from: the controls' camera. */
+  protected viewMatrix(): Float32Array {
+    return this.controls.view();
   }
 
-  /**
-   * How big you are, walking with physics: a multiple of the height the
-   * camera was at when physics came on (default 1). Eye height, width, step
-   * height, walking pace and jumps all scale with it; the camera rises or
-   * sinks to the new height. Very small bodies are limited by the
-   * collision's voxels (no narrower than about one and a half).
-   */
-  get bodySize() {
-    return this.physics.size;
-  }
-  set bodySize(s: number) {
-    this.physics.size = Math.min(Math.max(s, 0.01), 100);
-    this.dirty = true;
-  }
-
-  /** Draw the collision voxels over the picture (for debugging): floors green, ceilings blue, walls grey. */
-  get showCollision() {
-    return this.collisionShown;
-  }
-  set showCollision(on: boolean) {
-    this.collisionShown = on;
-    this.dirty = true;
-    this.ensureCollision();
-  }
-
-  /** The scene's collision, once built (see `setPhysics`). */
-  get collision(): CollisionGrid | null {
-    return this.collisionGrid;
-  }
-
-  /**
-   * How the collision is built (see CollisionSettings). Changing it
-   * rebuilds the collision if it's built or being built; the one there is
-   * kept until the new one is ready.
-   */
-  get collisionSettings(): CollisionSettings {
-    return { ...this.collisionSettingsValue };
-  }
-  setCollision(s: Partial<CollisionSettings>) {
-    const next = { ...this.collisionSettingsValue, ...s };
-    next.threshold = Math.min(Math.max(next.threshold, 0.01), 0.99);
-    next.reach = Math.max(next.reach, 1);
-    const was = this.collisionSettingsValue;
-    if (next.threshold === was.threshold && next.reach === was.reach) return;
-    this.collisionSettingsValue = next;
-    if (this.collisionFrom) {
-      this.collisionFrom = null;
-      this.ensureCollision(true);
-    }
-  }
-
-  /** Whether the collision is being built (or rebuilt: `collision` may still be the one before). */
-  get collisionBuilding() {
-    return !!this.collisionAbort;
-  }
-
-  /**
-   * Build the collision for the current scene if physics or the debug view
-   * wants it and it isn't built. `keep`: the settings changed, not the
-   * scene; the collision there stays until the new one is ready.
-   */
-  private ensureCollision(keep = false) {
-    const src = this.cleaned;
-    if (!src || !(this.physics.enabled || this.collisionShown) || this.collisionFrom === src) return;
-    this.collisionFrom = src;
-    this.collisionAbort?.abort();
-    const abort = (this.collisionAbort = new AbortController());
-    if (!keep) {
-      this.collisionGrid = this.physics.grid = null;
-      this.renderer.setVoxels(null);
-    }
-    this.onCollision?.(null);
-    // The scene itself: not its environment, nor its back layer, but for
-    // the far surroundings out to `reach` times the scene's core (the
-    // back layer within the core is haze and floaters).
-    const { data, back } = src;
-    const use = new Uint8Array(data.count);
-    const end = data.count - (data.environment ?? 0);
-    const { threshold, reach } = this.collisionSettingsValue;
-    const st = this.stats;
-    const c = st?.center ?? [0, 0, 0], r0 = st?.coreRadius ?? Infinity, r1 = r0 * reach;
-    const p = data.positions;
-    let far = 0;
-    for (let i = 0; i < end; i++) {
-      if (!back || back[i] !== 1) { use[i] = 1; continue; }
-      const d = Math.hypot(p[i * 3] - c[0], p[i * 3 + 1] - c[1], p[i * 3 + 2] - c[2]);
-      use[i] = d > r0 && d <= r1 ? 1 : 0;
-      far += use[i];
-    }
-    // The surroundings count only joined to the scene: the ground running
-    // out to the hills, not the clouds.
-    const core = far && st ? { center: st.center, radius: r0 } : undefined;
-    buildCollision(data, use, { threshold, core, signal: abort.signal }).then((grid) => {
-      if (this.disposed || this.collisionFrom !== src || this.collisionAbort !== abort) return;
-      this.collisionAbort = null;
-      this.collisionGrid = this.physics.grid = grid;
-      this.renderer.setVoxels(grid);
-      // (A rebuild keeps the height the body was measured at.)
-      if (this.physics.enabled && (!keep || this.physics.eyeHeight === null)) this.physics.measure();
-      this.dirty = true;
-      this.onCollision?.(grid);
-    }, (e) => {
-      if (this.collisionAbort === abort) this.collisionAbort = null;
-      if ((e as Error).name !== 'AbortError') console.error(e);
-    });
-  }
+  /** After each frame is drawn, with the picture on the canvas and its framebuffer bound: for overlays. */
+  protected afterDraw(_now: number) {}
 
   /**
    * Change brush settings, or switch to a preset by name. Unset keys keep
@@ -846,6 +745,34 @@ export class SplootViewer {
     this.dirty = true;
   }
 
+  /**
+   * Draw `layer`'s triangles among the splats (see layers.ts): a character,
+   * a prop. Each of its parts is placed in the splats' depth order by its
+   * centre, and the parts hide each other by depth.
+   */
+  addLayer(layer: Layer) {
+    if (!this.layers.includes(layer)) this.layers.push(layer);
+    this.layerChanged();
+  }
+
+  /** Stop drawing `layer`, and free its GL resources. */
+  removeLayer(layer: Layer) {
+    const i = this.layers.indexOf(layer);
+    if (i < 0) return;
+    this.layers.splice(i, 1);
+    layer.dispose?.();
+    this.dirty = true;
+  }
+
+  /**
+   * A layer moved or changed: redraw, and don't cross-fade from the last
+   * frame for a moment (it would leave a trail behind what moves).
+   */
+  layerChanged() {
+    this.dirty = true;
+    this.layerChangedAt = performance.now();
+  }
+
   private resize() {
     const dpr = this.pixelRatio ?? Math.min(window.devicePixelRatio || 1, 2);
     const w = Math.max(1, Math.round(this.canvas.clientWidth * dpr));
@@ -906,14 +833,15 @@ export class SplootViewer {
     }
     this.fading = false;
     this.dirty = true;
-    // (Without the collision voxels: they're for looking at, not keeping.)
+    // (Without overlays: they're for looking at, not keeping.)
     this.snapshotting = true;
     try {
       this.draw(performance.now(), true);
       return this.canvas.toDataURL(type);
     } finally {
       this.snapshotting = false;
-      if (this.collisionShown) this.dirty = true;
+      // (Again, with any overlay the snapshot left out.)
+      this.dirty = true;
     }
   }
 
@@ -933,10 +861,11 @@ export class SplootViewer {
       this.refresh = this.refreshKnown ? this.refresh + (dt - this.refresh) * 0.1 : dt;
       this.refreshKnown = true;
     }
-    // Up to a quarter second a frame (physics substeps it), so walking keeps its pace on slow frames.
-    const pdt = Math.min(Math.max(t - this.lastPhysics, 0), 250) / 1000;
-    this.lastPhysics = t;
-    this.physics.step(pdt);
+    // Up to a quarter second a frame, so what moves keeps its pace on slow frames.
+    const since = Math.min(Math.max(t - this.lastTick, 0), 250) / 1000;
+    this.lastTick = t;
+    this.step(since, t);
+    this.onFrame?.(since, t);
     this.rafDrew = this.draw(t, false);
     if (this.renderer.countStrokes) this.renderer.pollStrokeCount(t);
     if (this.renderer.timer.enabled) this.renderer.timer.poll();
@@ -1095,6 +1024,8 @@ export class SplootViewer {
       // (The gap is capped: with a still camera the last frame may be long ago.)
       else if (this.cameraStill()) fade = Math.exp(-Math.min(now - this.lastFrame, 33) / 70);
     }
+    // Layers moving: no cross-fade (see layerChanged).
+    const layersMoving = now - this.layerChangedAt < 200;
     // Something changed (not just an animation step, which leaves occlusion
     // as is, or settling). Settling and animation steps redraw without
     // marking the frame dirty: a frame the pacing holds back would leave the
@@ -1133,7 +1064,7 @@ export class SplootViewer {
     const scale = this.renderScale;
     const resolution = moving && this.motionPixelRatio ? Math.min(scale, this.motionPixelRatio / cssPx) : scale;
     this.lowRes = resolution < scale;
-    const view = this.controls.view();
+    const view = this.viewMatrix();
     const near = this.nearViewOnly && !this.sortsOnGPU ? this.nearView(view, width / height) : null;
     if (this.data && this.needsSort(view, near)) {
       const resort = !!this.lastSortView;
@@ -1144,7 +1075,7 @@ export class SplootViewer {
         this.pendingOrder = null;  // (one from the worker, before a switch)
         this.sorting = false;
         // A new order swaps overlapping strokes; with the camera still, fade it in.
-        if (resort && this.cameraStill()) {
+        if (resort && this.cameraStill() && !layersMoving) {
           this.startFade();
           fade = Math.exp(-Math.min(now - this.lastFrame, 33) / 70);
         }
@@ -1175,7 +1106,7 @@ export class SplootViewer {
       background: this.background,
       grain: this.grain,
       resolution,
-      fade,
+      fade: layersMoving ? 0 : fade,
       sky: this.hasSky ? {
         ray: skyRayMatrix(view, proj, this.controls.up),
         exposure: 2 ** this.skyOptions.exposure,
@@ -1188,8 +1119,8 @@ export class SplootViewer {
       ao: this.ambientOcclusion.strength > 0
         ? { strength: this.ambientOcclusion.strength, radius: this.ambientOcclusion.radius * this.controls.distance } : null,
       volumetric: this.volumetricFrame(),
-      collision: this.collisionShown && !this.snapshotting ? { up: this.controls.up } : null,
     });
+    this.afterDraw(now);
     this.onDraw?.(now);
     return true;
   }
@@ -1290,12 +1221,12 @@ export class SplootViewer {
   }
 
   dispose() {
-    this.collisionAbort?.abort();
     this.disposed = true;
     cancelAnimationFrame(this.raf);
     this.resizeObserver.disconnect();
     this.controls.dispose();
     this.sorter.dispose();
+    for (const l of this.layers.splice(0)) l.dispose?.();
     this.renderer.dispose();
     if (this.ownsCanvas) this.canvas.remove();
   }
