@@ -1,5 +1,5 @@
 import { cleanupSplats, type CleanupOptions, type CleanupStats } from './cleanup';
-import { buildCollision, type CollisionGrid } from './collision';
+import { buildCollision, defaultCollision, type CollisionGrid, type CollisionSettings } from './collision';
 import { Physics } from './physics';
 import { bakeEffectsLUT, effectPresets, isIdentity, type ColorEffect } from './grade';
 import { OrbitControls } from './controls';
@@ -275,6 +275,9 @@ export class SplootViewer {
   private collisionGrid: CollisionGrid | null = null;
   /** The cleaned splats the collision is (being) built from. */
   private collisionFrom: object | null = null;
+  /** Stops the build in progress (when another replaces it). */
+  private collisionAbort: AbortController | null = null;
+  private collisionSettingsValue: CollisionSettings = { ...defaultCollision };
   private collisionShown = false;
   private snapshotting = false;
   private lastPhysics = 0;
@@ -585,27 +588,81 @@ export class SplootViewer {
     return this.collisionGrid;
   }
 
-  /** Build the collision for the current scene if physics or the debug view wants it and it isn't built. */
-  private ensureCollision() {
+  /**
+   * How the collision is built (see CollisionSettings). Changing it
+   * rebuilds the collision if it's built or being built; the one there is
+   * kept until the new one is ready.
+   */
+  get collisionSettings(): CollisionSettings {
+    return { ...this.collisionSettingsValue };
+  }
+  setCollision(s: Partial<CollisionSettings>) {
+    const next = { ...this.collisionSettingsValue, ...s };
+    next.threshold = Math.min(Math.max(next.threshold, 0.01), 0.99);
+    next.reach = Math.max(next.reach, 1);
+    const was = this.collisionSettingsValue;
+    if (next.threshold === was.threshold && next.reach === was.reach) return;
+    this.collisionSettingsValue = next;
+    if (this.collisionFrom) {
+      this.collisionFrom = null;
+      this.ensureCollision(true);
+    }
+  }
+
+  /** Whether the collision is being built (or rebuilt: `collision` may still be the one before). */
+  get collisionBuilding() {
+    return !!this.collisionAbort;
+  }
+
+  /**
+   * Build the collision for the current scene if physics or the debug view
+   * wants it and it isn't built. `keep`: the settings changed, not the
+   * scene; the collision there stays until the new one is ready.
+   */
+  private ensureCollision(keep = false) {
     const src = this.cleaned;
     if (!src || !(this.physics.enabled || this.collisionShown) || this.collisionFrom === src) return;
     this.collisionFrom = src;
-    this.collisionGrid = this.physics.grid = null;
-    this.renderer.setVoxels(null);
+    this.collisionAbort?.abort();
+    const abort = (this.collisionAbort = new AbortController());
+    if (!keep) {
+      this.collisionGrid = this.physics.grid = null;
+      this.renderer.setVoxels(null);
+    }
     this.onCollision?.(null);
-    // The scene itself: not its environment or far background layer.
+    // The scene itself: not its environment, nor its back layer, but for
+    // the far surroundings out to `reach` times the scene's core (the
+    // back layer within the core is haze and floaters).
     const { data, back } = src;
     const use = new Uint8Array(data.count);
     const end = data.count - (data.environment ?? 0);
-    for (let i = 0; i < end; i++) use[i] = back && back[i] === 1 ? 0 : 1;
-    buildCollision(data, use).then((grid) => {
-      if (this.disposed || this.collisionFrom !== src) return;
+    const { threshold, reach } = this.collisionSettingsValue;
+    const st = this.stats;
+    const c = st?.center ?? [0, 0, 0], r0 = st?.coreRadius ?? Infinity, r1 = r0 * reach;
+    const p = data.positions;
+    let far = 0;
+    for (let i = 0; i < end; i++) {
+      if (!back || back[i] !== 1) { use[i] = 1; continue; }
+      const d = Math.hypot(p[i * 3] - c[0], p[i * 3 + 1] - c[1], p[i * 3 + 2] - c[2]);
+      use[i] = d > r0 && d <= r1 ? 1 : 0;
+      far += use[i];
+    }
+    // The surroundings count only joined to the scene: the ground running
+    // out to the hills, not the clouds.
+    const core = far && st ? { center: st.center, radius: r0 } : undefined;
+    buildCollision(data, use, { threshold, core, signal: abort.signal }).then((grid) => {
+      if (this.disposed || this.collisionFrom !== src || this.collisionAbort !== abort) return;
+      this.collisionAbort = null;
       this.collisionGrid = this.physics.grid = grid;
       this.renderer.setVoxels(grid);
-      if (this.physics.enabled) this.physics.measure();
+      // (A rebuild keeps the height the body was measured at.)
+      if (this.physics.enabled && (!keep || this.physics.eyeHeight === null)) this.physics.measure();
       this.dirty = true;
       this.onCollision?.(grid);
-    }, (e) => console.error(e));
+    }, (e) => {
+      if (this.collisionAbort === abort) this.collisionAbort = null;
+      if ((e as Error).name !== 'AbortError') console.error(e);
+    });
   }
 
   /**
@@ -1233,6 +1290,7 @@ export class SplootViewer {
   }
 
   dispose() {
+    this.collisionAbort?.abort();
     this.disposed = true;
     cancelAnimationFrame(this.raf);
     this.resizeObserver.disconnect();

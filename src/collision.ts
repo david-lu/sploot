@@ -20,7 +20,31 @@ export interface CollisionOptions {
   voxel?: number;
   /** Opacity, 0-1, a voxel needs to be solid (default 0.35). Lower fills more. */
   threshold?: number;
+  /**
+   * Keep only the pieces (solid voxels joined face to face) that reach into
+   * this sphere, the scene's core: what's past it counts only joined to the
+   * scene (the ground running out to the hills), not floating free (clouds).
+   */
+  core?: { center: [number, number, number]; radius: number };
+  /** Stops the build (its worker is ended, and the promise rejects with an AbortError). */
+  signal?: AbortSignal;
 }
+
+/** How the viewer builds a scene's collision (see `SplootViewer.setCollision`). */
+export interface CollisionSettings {
+  /** Opacity, 0-1, a voxel needs to be solid (default 0.35): lower turns fainter splats (haze, thin leaves) solid too. */
+  threshold: number;
+  /**
+   * How far out the collision reaches, × the radius of the scene's core
+   * (default 2): splats that cleanup put in the far background (past the
+   * core) count up to this far from its centre. 1 leaves the background out.
+   * A scene that brings its own environment has no far background: all of
+   * it counts, whatever this is.
+   */
+  reach: number;
+}
+
+export const defaultCollision: CollisionSettings = { threshold: 0.35, reach: 2 };
 
 export interface CollisionStats {
   /** Time to build, in ms (in the worker), and of that, finding the faces. */
@@ -57,7 +81,8 @@ interface Voxels {
  * `use[i]` = 1 for the splats to build from.
  */
 function voxelize(positions: Float32Array, scales: Float32Array, rotations: Float32Array, colors: Uint8Array,
-  use: Uint8Array, count: number, voxelOpt: number, threshold: number): Voxels {
+  use: Uint8Array, count: number, voxelOpt: number, threshold: number,
+  core: { center: [number, number, number]; radius: number } | null = null): Voxels {
   const t0 = performance.now();
   // Bounds: 0.1% to 99.9% of the splats' centres per axis (a stray splat
   // far out would make the grid huge); splats outside are left out.
@@ -66,11 +91,15 @@ function voxelize(positions: Float32Array, scales: Float32Array, rotations: Floa
   const stride = Math.max(1, Math.floor(n / 50000));
   const sample: number[][] = [[], [], []];
   const sizes: number[] = [];
+  // (With `core`, the voxel size is from the splats in it: those past it,
+  // far off, are bigger, and would make the scene's own collision coarser.)
+  const inCoreSplat = (i: number) => !core || (positions[i * 3] - core.center[0]) ** 2 + (positions[i * 3 + 1] - core.center[1]) ** 2
+    + (positions[i * 3 + 2] - core.center[2]) ** 2 <= core.radius ** 2;
   for (let i = 0, k = 0; i < count; i++) {
     if (!use[i]) continue;
     if (k++ % stride) continue;
     for (let a = 0; a < 3; a++) sample[a].push(positions[i * 3 + a]);
-    sizes.push(Math.max(scales[i * 3], scales[i * 3 + 1], scales[i * 3 + 2]));
+    if (inCoreSplat(i)) sizes.push(Math.max(scales[i * 3], scales[i * 3 + 1], scales[i * 3 + 2]));
   }
   const lo3 = [0, 0, 0], hi3 = [0, 0, 0];
   for (let a = 0; a < 3; a++) {
@@ -82,7 +111,11 @@ function voxelize(positions: Float32Array, scales: Float32Array, rotations: Floa
   const extent = Math.max(hi3[0] - lo3[0], hi3[1] - lo3[1], hi3[2] - lo3[2], 1e-6);
   let v = voxelOpt > 0 ? voxelOpt : 3 * (sizes[sizes.length >> 1] ?? extent / 1000);
   v = Math.max(v, extent / 16000, 1e-6);
-  const MAXH = 8;  // voxels either side of its centre a splat reaches, at most
+  // How many voxels a splat's box may hold, at most: a big one is cut down
+  // to it (all axes alike), so a flat one (a patch of ground) still reaches
+  // far along the ground, and a big round one doesn't take forever.
+  const MAX_BOX = 24 ** 3;
+  const MAXH = 64;  // voxels either side of its centre a splat reaches, at most
   const margin = 2 * v;
   const origin: [number, number, number] = [lo3[0] - margin, lo3[1] - margin, lo3[2] - margin];
   const R = 32;  // region size, voxels
@@ -100,14 +133,19 @@ function voxelize(positions: Float32Array, scales: Float32Array, rotations: Floa
     rot[6] = 2 * (x * z + w * y); rot[7] = 2 * (y * z - w * x); rot[8] = 1 - 2 * (x * x + y * y);
   };
   const box = new Int32Array(6);
+  const half = new Float64Array(3);
   const setBox = (i: number) => {
     const sx = scales[i * 3], sy = scales[i * 3 + 1], sz = scales[i * 3 + 2];
+    let vol = 1;
     for (let a = 0; a < 3; a++) {
-      const e = 3 * Math.sqrt((rot[a] * sx) ** 2 + (rot[3 + a] * sy) ** 2 + (rot[6 + a] * sz) ** 2);
+      half[a] = Math.min(3 * Math.sqrt((rot[a] * sx) ** 2 + (rot[3 + a] * sy) ** 2 + (rot[6 + a] * sz) ** 2) / v, MAXH);
+      vol *= 2 * half[a] + 1;
+    }
+    const k = vol > MAX_BOX ? Math.cbrt(MAX_BOX / vol) : 1;
+    for (let a = 0; a < 3; a++) {
       const p = (positions[i * 3 + a] - origin[a]) / v;
-      const c = Math.floor(p);
-      box[a] = Math.max(Math.floor(p - e / v), c - MAXH, 0);
-      box[3 + a] = Math.min(Math.floor(p + e / v), c + MAXH, dims[a] - 1);
+      box[a] = Math.max(Math.floor(p - half[a] * k), 0);
+      box[3 + a] = Math.min(Math.floor(p + half[a] * k), dims[a] - 1);
     }
     return box[0] <= box[3] && box[1] <= box[4] && box[2] <= box[5];
   };
@@ -238,6 +276,10 @@ function voxelize(positions: Float32Array, scales: Float32Array, rotations: Floa
 
   // Small pieces: solid voxels joined (face to face) to fewer than MIN_PIECE
   // others are haze or stray splats, not something to bump into: dropped.
+  // With `core`, so is any piece that doesn't reach into it (in voxels,
+  // from the voxels' corners: near enough).
+  const cc = core ? core.center.map((x, a) => (x - origin[a]) / v) : null;
+  const cr2 = core ? (core.radius / v) ** 2 : 0;
   const tPieces = performance.now();
   const MIN_PIECE = 24;
   const seenLo = new Uint32Array(nb), seenHi = new Uint32Array(nb);
@@ -247,12 +289,13 @@ function voxelize(positions: Float32Array, scales: Float32Array, rotations: Floa
   let dropped = 0;
   for (let b0 = 0; b0 < nb; b0++) for (let bit0 = 0; bit0 < 64; bit0++) {
     if (!bitOn(b0, bit0) || seen(b0, bit0)) continue;
-    let head = 0, tail = 0;
+    let head = 0, tail = 0, inCore = !cc;
     queue[tail++] = b0 * 64 + bit0;
     mark(b0, bit0);
     while (head < tail) {
       const id = queue[head++], b = (id / 64) | 0, bit = id & 63;
       const x = bx[b] * 4 + (bit & 3), y = by[b] * 4 + ((bit >> 2) & 3), z = bz[b] * 4 + (bit >> 4);
+      if (!inCore && (x - cc![0]) ** 2 + (y - cc![1]) ** 2 + (z - cc![2]) ** 2 <= cr2) inCore = true;
       for (let f = 0; f < 6; f++) {
         const nx = x + D[f][0], ny = y + D[f][1], nz = z + D[f][2];
         const nbk = (nx >> 2) === bx[b] && (ny >> 2) === by[b] && (nz >> 2) === bz[b] ? b : blockAt(nx >> 2, ny >> 2, nz >> 2);
@@ -264,7 +307,7 @@ function voxelize(positions: Float32Array, scales: Float32Array, rotations: Floa
         queue[tail++] = nbk * 64 + nbit;
       }
     }
-    if (tail >= MIN_PIECE) continue;
+    if (tail >= MIN_PIECE && inCore) continue;
     for (let i = 0; i < tail; i++) {
       const b = (queue[i] / 64) | 0, bit = queue[i] & 63;
       if (bit < 32) blo[b] &= ~(1 << bit); else bhi[b] &= ~(1 << (bit - 32));
@@ -431,24 +474,30 @@ export async function buildCollision(data: SplatData, use: Uint8Array | null = n
   const u = use ?? new Uint8Array(data.count).fill(1);
   const voxel = opts.voxel ?? 0, threshold = opts.threshold ?? 0.35;
   if (typeof Worker === 'undefined') {
-    return new CollisionGrid(voxelize(data.positions, data.scales, data.rotations, data.colors, u, data.count, voxel, threshold));
+    return new CollisionGrid(voxelize(data.positions, data.scales, data.rotations, data.colors, u, data.count, voxel, threshold, opts.core ?? null));
   }
   const src = `const voxelize = ${voxelize.toString()};
     self.onmessage = (e) => {
       const d = e.data;
-      const r = voxelize(d.positions, d.scales, d.rotations, d.colors, d.use, d.count, d.voxel, d.threshold);
+      const r = voxelize(d.positions, d.scales, d.rotations, d.colors, d.use, d.count, d.voxel, d.threshold, d.core);
       self.postMessage(r, [r.bx.buffer, r.by.buffer, r.bz.buffer, r.lo.buffer, r.hi.buffer, r.faces.buffer]);
     };`;
   const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
   const worker = new Worker(url);
+  const signal = opts.signal;
+  let onAbort = () => {};
   try {
     const r: Voxels = await new Promise((resolve, reject) => {
+      onAbort = () => reject(new DOMException('Collision build stopped', 'AbortError'));
+      if (signal?.aborted) return onAbort();
+      signal?.addEventListener('abort', onAbort);
       worker.onmessage = (e) => resolve(e.data);
       worker.onerror = (e) => reject(new Error(`sploot: collision failed: ${e.message}`));
-      worker.postMessage({ positions: data.positions, scales: data.scales, rotations: data.rotations, colors: data.colors, use: u, count: data.count, voxel, threshold });
+      worker.postMessage({ positions: data.positions, scales: data.scales, rotations: data.rotations, colors: data.colors, use: u, count: data.count, voxel, threshold, core: opts.core ?? null });
     });
     return new CollisionGrid(r);
   } finally {
+    signal?.removeEventListener('abort', onAbort);
     worker.terminate();
     URL.revokeObjectURL(url);
   }

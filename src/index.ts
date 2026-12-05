@@ -28,7 +28,7 @@ export { defaultVolumetric, cloneVolumetric, sampleVolumetric, bakeVolumetric, h
 export { OrbitControls, type OrbitState, type DragMode } from './controls';
 export { StrokeRenderer, type FrameParams } from './renderer';
 export { DepthSorter } from './sorter';
-export { buildCollision, CollisionGrid, type CollisionOptions, type CollisionStats } from './collision';
+export { buildCollision, CollisionGrid, defaultCollision, type CollisionOptions, type CollisionSettings, type CollisionStats } from './collision';
 export { Physics } from './physics';
 export { GpuSorter } from './gpusort';
 export { GpuTimer, type GpuTimes } from './gputimer';

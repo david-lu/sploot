@@ -526,8 +526,9 @@ summary.tip-head:hover { color: #6b6156; }
 /* Open: room left at the top for the scene panel. */
 #camera-panel.open { width: 340px; max-height: calc(100% - 130px); }
 /* Inside: every label in one column (with or without its ?), the values after it. */
-.cam-body > .tip-head:first-child { margin-top: 8px; }
-.cam-body > .tip { margin-bottom: 6px; }
+.cam-body > .tip-group:first-child > .tip-head { margin-top: 8px; }
+.cam-body .tip { margin-bottom: 6px; }
+.cam-body > .tip-group[open] { padding-bottom: 4px; }
 .cam-body .row, .cam-body .row:has(> .label-help), .cam-body .row.wide, .cam-body .row.wide:has(> .label-help) {
   grid-template-columns: 112px auto 1fr; min-height: 28px; margin: 2px 0;
 }
