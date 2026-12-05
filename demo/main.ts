@@ -669,9 +669,9 @@ function buildAbout() {
   github.innerHTML = GITHUB_ICON;
   github.append('sploot on GitHub');
   const about = el('div', { className: 'about' },
-    p('A ', el('b', { textContent: 'sploot' }), ' is a Gaussian splat drawn as a brush stroke. A splat scene is a 3D capture made of millions of splats, soft coloured blobs; sploot paints each one as a stroke, which takes the splat\'s place, size, angle and colour, and the brush\'s shape and texture. They\'re laid down back to front like a painting, live as you move.'),
-    p('Pick a scene at the top left, or drag a .ply, .splat, .spz or SOG file onto the page (or paste a link to one, or to a scene on SuperSplat, Polycam, Hugging Face or GitHub). A preset sets the look; the Brush and Effects sections change it, and Gaussian splat shows the capture as it is.'),
-    p('Drag to look around (or press Tab or double-click, and the mouse looks around without dragging), W A S D to move, Space to jump, scroll to move forward. The Camera menu at the bottom left switches between walking and flying, and opens for the rest.'),
+    p('A ', el('b', { textContent: 'sploot' }), ' is a Gaussian splat painted as a brush stroke, with the splat\'s place, size, angle and colour. Millions of them make a 3D scene a painting, live as you move.'),
+    p('Pick a scene at the top left or drop in a .ply, .splat, .spz or SOG file. A preset sets the look; the sections below change it.'),
+    p('Drag to look, W A S D to move, Space to jump. The Camera menu at the bottom left has the rest.'),
     el('div', { className: 'about-links' }, github, link('https://david-lu.com', 'david-lu.com')));
   const button = document.getElementById('about') as HTMLButtonElement;
   button.onclick = () => togglePopup(button, el('div', { className: 'help-pop', role: 'dialog', ariaLabel: 'sploot' }, about), { width: 300 });
