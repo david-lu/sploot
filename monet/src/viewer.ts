@@ -10,7 +10,7 @@
  * between it and the character fades (see seeThrough) rather than the camera
  * coming in past it. The character stands under the eyes.
  */
-import { SplootViewer, lookAt, normalize, type CastShadowBlend, type ViewerOptions, type Vec3 } from 'sploot';
+import { SplootViewer, cross, lookAt, normalize, type CastShadow, type CastShadowBlend, type ViewerOptions, type Vec3 } from 'sploot';
 import { buildCollision, defaultCollision, type CollisionGrid, type CollisionSettings } from './collision';
 import { Physics } from './physics';
 import { Character } from './character';
@@ -20,6 +20,7 @@ import type { Clip, SkinnedModel } from './rig';
 import { dropPieces, loadGltf } from './gltf';
 import { VoxelOverlay } from './voxels';
 import { ColourVolume, PictureSides } from './sidelight';
+import { SHADOW_MAP_SIZE } from './skinned';
 
 export type CameraView = 'first' | 'third';
 /** What a retargeted character does that's picked from MonetViewer.MOVES. */
@@ -28,32 +29,27 @@ export type MoveKind = 'idle' | 'walk' | 'run' | 'jump';
 export interface Move { set: keyof typeof ANIMATION_SETS; picks: ClipPick[]; playback?: number; label: string; title: string }
 
 /**
- * The character's pseudo-cast shadow (see MonetViewer.shadow): the scene's
- * splats round its feet tinted, sizes in its heights.
+ * The shadow the character casts on the scene (see MonetViewer.shadow), from
+ * a light far off (a sun) wherever it's put; sizes in its heights.
  */
 export interface ShadowStyle {
   on: boolean;
   /** Its colour, '#rrggbb'. */
   color: string;
   blend: CastShadowBlend;
-  /** How strong it is under the feet, and at its edge (0-1). */
+  /** How strong it is (0-1). */
   strength: number;
-  edgeStrength: number;
-  /** How far round the feet it reaches, in the character's heights. */
-  radius: number;
-  /** How far past the radius its edge fades out, a share of the radius (0: a hard edge). */
-  softness: number;
-  /** How far below the feet it reaches (down a slope, a step), in the character's heights. */
-  depth: number;
-  /** How far its edge wobbles in and out, a share of the radius (0: a circle), in how many lumps round it, and whether they boil with the strokes. */
-  wobble: number;
-  waves: number;
-  boil: boolean;
+  /** Where the light is: which way round the up, degrees (fixed in the scene), and how high over the horizon, degrees. */
+  direction: number;
+  elevation: number;
+  /** How wide the light looks, degrees across: 0 for a point, a hard edge; wider, softer the further the shadow falls from her. */
+  lightSize: number;
+  /** How far past her it reaches, in her heights (it fades out over the second half). */
+  reach: number;
 }
 
 export const defaultShadow: ShadowStyle = {
-  on: true, color: '#3e3a5c', blend: 'multiply', strength: 0.75, edgeStrength: 0.3, radius: 0.22, softness: 0.6, depth: 0.35,
-  wobble: 0.2, waves: 6, boil: true,
+  on: true, color: '#3e3a5c', blend: 'multiply', strength: 0.75, direction: 320, elevation: 45, lightSize: 8, reach: 3,
 };
 
 export interface MonetOptions extends ViewerOptions {
@@ -81,7 +77,7 @@ export class MonetViewer extends SplootViewer {
   boomTilt = 0.04;
   /** How much of their opacity what's between the camera and the character keeps (third person). */
   seeThroughOpacity = 0.12;
-  /** The character's pseudo-cast shadow on the splats round its feet (third person). */
+  /** The shadow the character casts on the scene's splats (third person). */
   shadow: ShadowStyle = { ...defaultShadow };
 
   private viewMode: CameraView;
@@ -173,7 +169,7 @@ export class MonetViewer extends SplootViewer {
     const H = h / this.character.eye, m = h - H / 2;
     const mid: Vec3 = [eye[0] - up[0] * m, eye[1] - up[1] * m, eye[2] - up[2] * m];
     this.seeThrough = this.viewMode === 'third' ? { to: mid, radius: H * 0.6, stop: H * 0.55, opacity: this.seeThroughOpacity } : null;
-    this.castShadow = this.viewMode === 'third' && this.characterLoaded ? this.shadowUnder(eye, up, h, H) : null;
+    this.castShadow = this.viewMode === 'third' && this.characterLoaded ? this.shadowFrom(mid, up, H) : null;
     if (this.viewMode === 'third' && this.characterLoaded) this.lightSides(dt, mid, up, H);
     void now;
   }
@@ -243,33 +239,49 @@ export class MonetViewer extends SplootViewer {
   }
 
   /**
-   * The pseudo-cast shadow for this frame: on the floor under the feet,
-   * fainter and wider the higher they are over it (null: off).
+   * The shadow the character casts this frame: her depth drawn from the
+   * light (see SkinnedLayer.shadowMap) in a box round her middle `mid`,
+   * wide enough for her arms out, and deep enough to reach `reach` of her
+   * heights past her; the scene's splats behind her in it are shaded.
+   * Null when it's off, or until the map's first drawn.
    */
-  private shadowUnder(eye: Vec3, up: Vec3, h: number, H: number) {
-    const sh = this.shadow;
-    if (!sh.on || !(sh.radius > 0)) return null;
-    // On physics' floor under the eyes (the feet where there's none), so it
-    // stays on the ground in a jump and as the landing dips the feet below it.
-    const floor = this.physics.active ? this.physics.floorBelow(eye, h + H * 2) : null;
-    const d = floor ?? h;
-    const lift = Math.max(d - h, 0);  // how high the feet are over it
-    const fade = 1 / (1 + 1.5 * lift / H);
+  private shadowFrom(mid: Vec3, up: Vec3, H: number): CastShadow | null {
+    const sh = this.shadow, layer = this.character.layer;
+    if (!sh.on || !(sh.strength > 0)) {
+      layer.shadowMatrix = null;
+      return null;
+    }
+    // Toward the light: round the up in a frame fixed in the scene, and up over the horizon.
+    const e1 = normalize(cross(up, Math.abs(up[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]));
+    const e2 = cross(up, e1);
+    const az = (sh.direction * Math.PI) / 180, el = (Math.min(Math.max(sh.elevation, 1), 90) * Math.PI) / 180;
+    const ca = Math.cos(az) * Math.cos(el), sa = Math.sin(az) * Math.cos(el), se = Math.sin(el);
+    const L: Vec3 = [ca * e1[0] + sa * e2[0] + se * up[0], ca * e1[1] + sa * e2[1] + se * up[1], ca * e1[2] + sa * e2[2] + se * up[2]];
+    // Looking along the light from a height in front of her middle, out to
+    // past her by the reach; half a height and a bit each way across.
+    const half = 0.7 * H, far = H * (2 + Math.max(sh.reach, 0.05));
+    const from: Vec3 = [mid[0] + L[0] * H, mid[1] + L[1] * H, mid[2] + L[2] * H];
+    const view = lookAt(from, mid, Math.abs(L[0] * up[0] + L[1] * up[1] + L[2] * up[2]) > 0.99 ? e1 : up);
+    const proj = new Float32Array(16);
+    proj[0] = 1 / half; proj[5] = 1 / half; proj[10] = -2 / far; proj[14] = -1; proj[15] = 1;
+    const matrix = multiply(proj, view);
+    layer.shadowMatrix = matrix;
+    const map = layer.shadowMap;
+    // (Drawn with the next frame; then it's cast.)
+    if (!map) { this.layerChanged(); return null; }
     const hex = parseInt(sh.color.slice(1), 16) || 0;
     return {
-      at: [eye[0] - up[0] * d, eye[1] - up[1] * d, eye[2] - up[2] * d] as Vec3,
-      up,
-      radius: sh.radius * H * (1 + 0.5 * lift / H),
-      color: [((hex >> 16) & 255) / 255, ((hex >> 8) & 255) / 255, (hex & 255) / 255] as Vec3,
+      map, matrix, depth: far, width: 2 * half,
+      color: [((hex >> 16) & 255) / 255, ((hex >> 8) & 255) / 255, (hex & 255) / 255],
       blend: sh.blend,
-      strength: sh.strength * fade,
-      edgeStrength: sh.edgeStrength * fade,
-      softness: sh.softness,
-      below: Math.max(sh.depth, 0.01) * H,
-      above: 0.12 * H,
-      wobble: { amount: sh.wobble, waves: sh.waves, boil: sh.boil },
+      strength: sh.strength,
+      softness: Math.tan((Math.min(Math.max(sh.lightSize, 0), 120) * Math.PI) / 360),
+      reach: Math.max(sh.reach, 0.05) * H,
+      // (Two texels' worth: the depth's steps across a slope of her.)
+      bias: (4 * half) / SHADOW_MAP_SIZE,
     };
   }
+
 
   /** The character's CPU time per frame (its animation and bones), ms, averaged over the last second; null before a frame. */
   get characterMs(): number | null {
@@ -585,4 +597,15 @@ export class MonetViewer extends SplootViewer {
     this.sides?.dispose();
     super.dispose();
   }
+}
+
+/** a × b, 4 × 4 column-major. */
+function multiply(a: ArrayLike<number>, b: ArrayLike<number>): Float32Array {
+  const m = new Float32Array(16);
+  for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) {
+    let v = 0;
+    for (let k = 0; k < 4; k++) v += a[k * 4 + r] * b[c * 4 + k];
+    m[c * 4 + r] = v;
+  }
+  return m;
 }

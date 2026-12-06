@@ -359,6 +359,24 @@ interface Part {
  * shake in place a few times a second (at the strokes' steps while they're
  * animated, else 6 times a second of its own).
  */
+/**
+ * The cast shadow's map (see SkinnedLayer.shadowMatrix): the figure's depth
+ * from the light, skinned as she's drawn; nothing where a texture is less
+ * opaque than its cutoff (hair cards), as when she's drawn.
+ */
+const shadowFrag = /* glsl */ `#version 300 es
+precision highp float;
+in vec2 vUV;
+flat in float vTexture;
+uniform highp sampler2DArray uTextures;
+uniform float uCutoff[8];
+void main() {
+  if (vTexture >= 0.0 && texture(uTextures, vec3(vUV, vTexture)).a < uCutoff[int(vTexture + 0.5)]) discard;
+}`;
+
+/** The cast shadow's map's size, texels a side. */
+export const SHADOW_MAP_SIZE = 1024;
+
 export interface PaintTexture {
   dabs: number;
   amount: number;
@@ -408,6 +426,12 @@ export class SkinnedLayer implements Layer {
   light: Vec3 = [-0.45, 0.7, 0.55];
   /** The world's up, for the sky light (set each frame). */
   up: Vec3 = [0, 1, 0];
+  /**
+   * The shadow she casts on the scene (see shadowMap): the world to the
+   * map's clip space (column-major), an orthographic projection looking
+   * along the light, set each frame she casts one; null: none.
+   */
+  shadowMatrix: Float32Array | null = null;
   /**
    * The paint over the toon shading ('painted'): two textures of dabs,
    * the second overlaid on the first (see PaintTexture), so a large still
@@ -526,6 +550,8 @@ export class SkinnedLayer implements Layer {
   private pseudo: PseudoSplats | null = null;
   /** The figure's depth and normals, for the lines and the splats (drawn once a frame, for the pose and view `edgesKey`). */
   private edges: { tex: WebGLTexture; depth: WebGLRenderbuffer; fbo: WebGLFramebuffer; w: number; h: number; ok: boolean } | null = null;
+  /** The cast shadow's map, its program, and the pose and light it was drawn for. */
+  private shadowGpu: { tex: WebGLTexture; fbo: WebGLFramebuffer; prog: WebGLProgram; u: Record<string, WebGLUniformLocation | null>; key: string } | null = null;
   private edgesKey = '';
   /** The lines are to be drawn again (once a frame, before the first part's colour). */
   private strokesStale = true;
@@ -610,6 +636,8 @@ export class SkinnedLayer implements Layer {
    */
   splats(ctx: LayerFrameContext): LayerSplats | null {
     const ps = this.pseudoSplat, model = this.model;
+    // (Her shadow's map first, before the scene's splats read it.)
+    if (model && model.indices.length && this.shadowMatrix) this.drawShadow(ctx.gl, model, this.shadowMatrix);
     if (!model || !model.indices.length || ((!ps.fill.on || ps.fill.amount <= 0) && (!ps.outline.on || ps.outline.amount <= 0))) return null;
     const g = this.prepare(ctx.gl, model);
     const { diffuse, shadow, spec, sideDir, sideCol, sideMode } = this.setUniforms(ctx.gl, g, model, ctx);
@@ -671,6 +699,88 @@ export class SkinnedLayer implements Layer {
     }
     gl.bindVertexArray(null);
     this.strokes?.overlay();
+  }
+
+  /**
+   * The cast shadow's map: a depth texture of her from the light (see
+   * shadowMatrix), drawn once each pose and light; null until it's first
+   * drawn. For sploot's CastShadow.
+   */
+  get shadowMap(): WebGLTexture | null {
+    return this.shadowGpu?.tex ?? null;
+  }
+
+  /** Her depth from the light into the shadow's map (see shadowMap), if the pose or the light moved. */
+  private drawShadow(gl: WebGL2RenderingContext, model: SkinnedModel, matrix: Float32Array) {
+    const g = this.prepare(gl, model);
+    let s = this.shadowGpu;
+    if (!s) {
+      const prog = linkProgram(gl, vert, shadowFrag, 'skinned shadow');
+      const u: Record<string, WebGLUniformLocation | null> = {};
+      for (const name of ['uModel', 'uView', 'uProj', 'uJoints', 'uTextures', 'uCutoff']) u[name] = gl.getUniformLocation(prog, name);
+      const tex = gl.createTexture()!;
+      // (Made on unit 2, not 0: the joints are there.)
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.activeTexture(gl.TEXTURE0);
+      const fbo = gl.createFramebuffer()!;
+      const prev = gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, tex, 0);
+      gl.drawBuffers([gl.NONE]);
+      gl.readBuffer(gl.NONE);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, prev);
+      s = this.shadowGpu = { tex, fbo, prog, u, key: '' };
+    }
+    const key = `${this.version} ${Array.prototype.join.call(this.matrix, ',')} ${Array.prototype.join.call(matrix, ',')}`;
+    if (key === s.key) return;
+    s.key = key;
+    const fbo = gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
+    const vp = gl.getParameter(gl.VIEWPORT) as Int32Array;
+    const blend = gl.isEnabled(gl.BLEND), depth = gl.isEnabled(gl.DEPTH_TEST), cull = gl.isEnabled(gl.CULL_FACE);
+    const mask = gl.getParameter(gl.DEPTH_WRITEMASK) as boolean, func = gl.getParameter(gl.DEPTH_FUNC) as number;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, s.fbo);
+    gl.viewport(0, 0, SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
+    gl.disable(gl.BLEND);
+    gl.disable(gl.CULL_FACE);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LESS);
+    gl.depthMask(true);
+    gl.clearDepth(1);
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.useProgram(s.prog);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, g.tex);
+    if (g.uploaded !== this.version) {
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, g.slots * 4, 1, gl.RGBA, gl.FLOAT, this.joints);
+      g.uploaded = this.version;
+    }
+    gl.uniform1i(s.u.uJoints, 0);
+    // (Unit 1 for the textures whether or not there are any: left on 0, they'd clash with the joints.)
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, g.textures);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.uniform1i(s.u.uTextures, 1);
+    gl.uniform1fv(s.u.uCutoff, g.cutoffs);
+    gl.uniformMatrix4fv(s.u.uModel, false, this.matrix);
+    gl.uniformMatrix4fv(s.u.uView, false, IDENTITY);
+    gl.uniformMatrix4fv(s.u.uProj, false, matrix);
+    gl.bindVertexArray(g.vao);
+    gl.drawElements(gl.TRIANGLES, g.count, gl.UNSIGNED_INT, 0);
+    gl.bindVertexArray(null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.viewport(vp[0], vp[1], vp[2], vp[3]);
+    gl.depthMask(mask);
+    gl.depthFunc(func);
+    if (blend) gl.enable(gl.BLEND);
+    if (!depth) gl.disable(gl.DEPTH_TEST);
+    if (cull) gl.enable(gl.CULL_FACE);
   }
 
   /** The model on the GPU, for this context (made again for a new one). */
@@ -972,6 +1082,12 @@ export class SkinnedLayer implements Layer {
     }
     this.edges = null;
     this.edgesKey = '';
+    if (gl && this.shadowGpu) {
+      gl.deleteTexture(this.shadowGpu.tex);
+      gl.deleteFramebuffer(this.shadowGpu.fbo);
+      gl.deleteProgram(this.shadowGpu.prog);
+    }
+    this.shadowGpu = null;
     this.strokesStale = true;
     this.gpu = null;
   }
@@ -981,6 +1097,8 @@ export class SkinnedLayer implements Layer {
     this.gl = null;
   }
 }
+
+const IDENTITY = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 
 /** The most textures a model draws from (more are left untextured). */
 const MAX_TEXTURES = 8;

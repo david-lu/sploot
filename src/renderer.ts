@@ -298,45 +298,46 @@ export interface FrameParams {
    * `opacity` (0-1) of theirs. Null: off.
    */
   seeThrough?: { to: [number, number, number]; radius: number; stop: number; opacity: number } | null;
-  /** A pseudo-cast shadow on the scene's splats under a point (a character's feet, say; see CastShadow). Null: off. */
+  /** A shadow cast on the scene's splats (by a character, say) from a shadow map (see CastShadow). Null: off. */
   castShadow?: CastShadow | null;
 }
 
-/** How a pseudo-cast shadow's colour goes over the splats under it, as in Photoshop. */
+/** The texture unit the cast shadow's map is bound to in the passes that read it (clear of every pass's own, 0-9). */
+const CAST_SHADOW_UNIT = 10;
+
+/** How a cast shadow's colour goes over the splats under it, as in Photoshop. */
 export const CAST_SHADOW_BLENDS = ['normal', 'multiply', 'darken', 'color-burn', 'linear-burn', 'overlay', 'soft-light', 'color', 'luminosity', 'screen', 'lighten'] as const;
 export type CastShadowBlend = typeof CAST_SHADOW_BLENDS[number];
 
 /**
- * A pseudo-cast shadow: the scene's splats whose centres are within `radius`
- * of `at` (world units, measured across `up`), down to `below` under it and
- * up to `above` over it, have `color` blended over them by `blend`, as
- * strong as `strength` (0-1) at `at`, easing to `edgeStrength` at the
- * radius, then fading out over `softness` × the radius past it (0: a hard
- * edge), the radius wobbling round it if you like (`wobble`). It's by the
- * splats' positions in the world, so it lies on the ground and stays put as
- * the camera moves; layers' own splats (a character's) aren't touched.
+ * A shadow cast on the scene's splats from a shadow map: what casts it (a
+ * character, say) drawn from the light into `map`, a depth texture
+ * (DEPTH_COMPONENT, NEAREST filtered), by `matrix`, an orthographic
+ * projection looking along the light. The splats behind it, seen from the
+ * light, have `color` blended over them by `blend`, as strong as `strength`
+ * (0-1). Its edge is as soft as the light is wide: `softness` world units
+ * wider for each world unit past the caster, so sharp where it touches
+ * (feet on the ground), softer further off; and it fades out over the
+ * second half of `reach` past the caster. Layers' own splats (a
+ * character's) aren't touched.
  */
 export interface CastShadow {
-  at: [number, number, number];
-  /** The scene's up (normalized here). */
-  up: [number, number, number];
-  radius: number;
+  map: WebGLTexture;
+  /** World to the map's clip space, column-major. */
+  matrix: Float32Array;
+  /** World units the map's depth spans (its far plane less its near), and across it (its width; it's square). */
+  depth: number;
+  width: number;
   /** RGB, 0-1, as the splats' colours are (a hex colour over 255). */
   color: [number, number, number];
   blend: CastShadowBlend;
   strength: number;
-  edgeStrength: number;
+  /** How much wider the soft edge gets per world unit past the caster (the light's size: the tangent of its angular radius; 0: hard). */
   softness: number;
-  below: number;
-  above: number;
-  /**
-   * The edge wobbled, so it isn't a circle: the radius pushed in and out by
-   * up to `amount` of itself, in `waves` lumps round it (and smaller ones
-   * over them), fixed in the world. With `boil`, they're drawn afresh at
-   * each of the strokes' animation steps (while they're animated), in time
-   * with them. Absent or 0: a circle.
-   */
-  wobble?: { amount: number; waves: number; boil?: boolean };
+  /** How far past the caster it reaches, world units. */
+  reach: number;
+  /** How much nearer the light a splat must be than the caster to be lit, world units (for the depth's precision). */
+  bias: number;
 }
 
 export class StrokeRenderer {
@@ -1896,24 +1897,26 @@ export class StrokeRenderer {
     }
   }
 
-  /** Sets the pseudo-cast shadow's uniforms (see castShadowGlsl); off unless `on` (the scene's splats, not a layer's). */
+  /** Sets the cast shadow's uniforms and binds its map (see castShadowGlsl); off unless `on` (the scene's splats, not a layer's). */
   private bindCastShadow(f: FrameParams, u: Record<string, WebGLUniformLocation | null>, on: boolean) {
     const gl = this.gl;
-    const c = f.castShadow;
-    const n = c ? Math.hypot(c.up[0], c.up[1], c.up[2]) : 0;
-    if (!on || !c || !(c.radius > 0) || !(n > 0)) {
-      gl.uniform4f(u.uShadowAt, 0, 0, 0, 0);
+    const c = on ? f.castShadow : null;
+    // (Its own unit, always: a sampler left on unit 0 would clash with the splats' integer texture there.)
+    gl.activeTexture(gl.TEXTURE0 + CAST_SHADOW_UNIT);
+    gl.bindTexture(gl.TEXTURE_2D, c ? c.map : null);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.uniform1i(u.uShadowMap, CAST_SHADOW_UNIT);
+    const clamp01 = (v: number) => Math.min(Math.max(v || 0, 0), 1);
+    if (!c || !(c.depth > 0) || !(c.width > 0) || !(c.strength > 0)) {
+      gl.uniform4f(u.uShadowColor, 0, 0, 0, 0);
       return;
     }
-    const clamp01 = (v: number) => Math.min(Math.max(v || 0, 0), 1);
-    gl.uniform4f(u.uShadowAt, c.at[0], c.at[1], c.at[2], c.radius);
-    gl.uniform4f(u.uShadowUp, c.up[0] / n, c.up[1] / n, c.up[2] / n, Math.max(c.softness || 0, 0));
+    gl.uniformMatrix4fv(u.uShadowMat, false, c.matrix);
     gl.uniform4f(u.uShadowColor, clamp01(c.color[0]), clamp01(c.color[1]), clamp01(c.color[2]), clamp01(c.strength));
-    gl.uniform4f(u.uShadowB, clamp01(c.edgeStrength), Math.max(c.below, 1e-6), Math.max(c.above, 1e-6), Math.max(CAST_SHADOW_BLENDS.indexOf(c.blend), 0));
-    const w = c.wobble;
-    const seed = w?.boil && f.boil ? (f.boil.step % 997) + 1 : 0;
-    gl.uniform4f(u.uShadowW, w ? Math.min(Math.max(w.amount || 0, 0), 0.9) : 0, Math.max(Math.round(w?.waves || 0), 2), seed * 0.618, 0);
+    gl.uniform4f(u.uShadowB, c.depth, c.width, Math.max(c.bias || 0, 0), Math.max(CAST_SHADOW_BLENDS.indexOf(c.blend), 0));
+    gl.uniform2f(u.uShadowC, Math.max(c.softness || 0, 0), Math.max(c.reach, 1e-6));
   }
+
 
   /** Pass 1: project every splat once and work out its stroke (see projectFrag). */
   private projectStrokes(f: FrameParams, occlude: boolean, set?: SplatSet) {

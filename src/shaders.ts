@@ -16,39 +16,34 @@
  */
 
 /**
- * Pseudo-cast shadow (see FrameParams.castShadow), in both passes that read
- * the splats' colours (the strokes' and the Gaussian render's, which the
- * strokes take colour from), so it's the same in both. A splat whose centre
- * is within the radius of a point, measured across the scene's up, and not
- * too far below it or above it, has a colour blended over it: as strong as
- * uShadowColor.a at the point, uShadowB.x at the radius, and fading out past
- * it over uShadowUp.w of the radius; the radius wobbles round it in lumps
- * (uShadowW). By world position: it stays put on the ground as the camera
- * moves. The modes are CAST_SHADOW_BLENDS' (renderer.ts).
+ * Cast shadow (see FrameParams.castShadow), in both passes that read the
+ * splats' colours (the strokes' and the Gaussian render's, which the strokes
+ * take colour from), so it's the same in both. A shadow map: what casts it
+ * (a character) drawn from the light into a depth texture, uShadowMat taking
+ * the world into it. A splat whose centre is behind it, seen from the light,
+ * has the colour blended over it.
+ *
+ * Soft as the light is wide, by the gap between the caster and the splat
+ * (the blockers found round it first, their depth averaged), sharp where
+ * they touch (the feet), softer further off; and never sharper than the
+ * splat itself is wide, seen from the light, so a big splat on the edge is
+ * shaded by how much of it is in the shadow, not all or nothing by its
+ * centre. It fades out over the second half of its reach past the caster.
+ * The modes are CAST_SHADOW_BLENDS' (renderer.ts).
  */
 const castShadowGlsl = /* glsl */ `
-uniform vec4 uShadowAt;     // the point (world), and the radius (0: off)
-uniform vec4 uShadowUp;     // the scene's up (unit), and the feather past the radius (a share of it)
-uniform vec4 uShadowColor;  // the colour, and the strength at the point
-uniform vec4 uShadowB;      // the strength at the radius, how far below the point it reaches, how far above, the blend mode
-uniform vec4 uShadowW;      // the edge's wobble: how far (a share of the radius; 0: a circle), how many lumps round it, its seed
-// The wobble round the edge, -1 to 1 at a turn a (0-1): lumps of value noise
-// round the circle, so it closes on itself, and smaller ones over them.
-float shadowHash(float n) { return fract(sin(n * 12.9898 + uShadowW.z * 78.233) * 43758.5453); }
-float shadowLumps(float a, float cells, float salt) {
-  float x = a * cells, i = floor(x), f = x - i;
-  float u = f * f * (3.0 - 2.0 * f);
-  return mix(shadowHash(mod(i, cells) + salt), shadowHash(mod(i + 1.0, cells) + salt), u) * 2.0 - 1.0;
-}
-float shadowWobble(vec3 across) {
-  if (uShadowW.x <= 0.0) return 0.0;
-  // A frame fixed in the world round the up, so the lumps don't turn with the camera.
-  vec3 up = uShadowUp.xyz;
-  vec3 e1 = normalize(cross(up, abs(up.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
-  vec3 e2 = cross(up, e1);
-  float a = atan(dot(across, e2), dot(across, e1)) * 0.15915494 + 0.5;
-  return uShadowW.x * (0.7 * shadowLumps(a, uShadowW.y, 0.0) + 0.3 * shadowLumps(a, 2.0 * uShadowW.y + 1.0, 101.0));
-}
+uniform highp sampler2D uShadowMap;  // the caster's depth from the light (0-1)
+uniform mat4 uShadowMat;    // world to the map's clip space (orthographic)
+uniform vec4 uShadowColor;  // the colour, and its strength (0: off)
+uniform vec4 uShadowB;      // world units the map's depth spans, and across it; the depth bias (world); the blend mode
+uniform vec2 uShadowC;      // how much wider the soft edge gets per world unit past the caster; how far past it it reaches (world)
+// A disc of taps (the centre, then two rings), turned a different way for
+// each splat so the steps between them don't line up from one to the next.
+const vec2 SHADOW_TAPS[13] = vec2[13](
+  vec2(0.0, 0.0),
+  vec2(0.5, 0.0), vec2(-0.25, 0.433), vec2(-0.25, -0.433),
+  vec2(0.866, 0.5), vec2(0.0, 1.0), vec2(-0.866, 0.5), vec2(-0.866, -0.5), vec2(0.0, -1.0), vec2(0.866, -0.5),
+  vec2(0.4, 0.69), vec2(-0.8, 0.0), vec2(0.4, -0.69));
 // Photoshop's Color blend: a's hue and saturation at b's lightness.
 vec3 shadowHueSat(vec3 a, vec3 b) {
   const vec3 W = vec3(0.3, 0.59, 0.11);
@@ -75,17 +70,34 @@ vec3 shadowBlend(vec3 b, vec3 s, int mode) {
   if (mode == 10) return max(b, s);                                         // lighten
   return s;                                                                 // normal
 }
-vec3 castShadow(vec3 p, vec3 c) {
-  if (uShadowAt.w <= 0.0) return c;
-  vec3 d = p - uShadowAt.xyz;
-  float h = dot(d, uShadowUp.xyz);  // above the point (+) or below it (-)
-  vec3 across = d - h * uShadowUp.xyz;
-  // (Measured against the wobbled radius in this direction.)
-  float t = length(across) / (uShadowAt.w * max(1.0 + shadowWobble(across), 0.05));
-  float feather = max(uShadowUp.w, 1e-3);
-  if (t >= 1.0 + feather || -h >= uShadowB.y || h >= uShadowB.z) return c;
-  float k = mix(uShadowColor.a, uShadowB.x, smoothstep(0.0, 1.0, t)) * (1.0 - smoothstep(1.0, 1.0 + feather, t));
-  k *= (1.0 - smoothstep(0.5 * uShadowB.y, uShadowB.y, -h)) * (1.0 - smoothstep(0.0, uShadowB.z, h));
+// The splat at p, its 3D covariance packed in t1 (as the splats are), coloured c.
+vec3 castShadow(vec3 p, uvec4 t1, vec3 c) {
+  if (uShadowColor.a <= 0.0) return c;
+  vec3 q = (uShadowMat * vec4(p, 1.0)).xyz * 0.5 + 0.5;
+  if (any(lessThan(q, vec3(0.0))) || any(greaterThan(q, vec3(1.0)))) return c;
+  float range = uShadowB.x, across = uShadowB.y;
+  float z = q.z - uShadowB.z / range;
+  float texel = 1.0 / float(textureSize(uShadowMap, 0).x);
+  // How wide the splat is (about its longest spread: the trace is near its square), in the map.
+  vec2 c0 = unpackHalf2x16(t1.x), c1 = unpackHalf2x16(t1.y), c2 = unpackHalf2x16(t1.z);
+  float own = sqrt(max(c0.x + c1.y + c2.y, 0.0) * uCovScale) / across;
+  float ang = 6.2831853 * fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+  mat2 turn = mat2(cos(ang), sin(ang), -sin(ang), cos(ang));
+  // The blockers: anything in front of the splat as wide round it as the
+  // soft edge could be, their depth averaged.
+  float search = min(max(own + uShadowC.x * uShadowC.y / across, 2.0 * texel), 0.25);
+  float sum = 0.0, n = 0.0;
+  for (int i = 0; i < 13; i++) {
+    float d = textureLod(uShadowMap, q.xy + turn * SHADOW_TAPS[i] * search, 0.0).r;
+    if (d < z) { sum += d; n += 1.0; }
+  }
+  if (n == 0.0) return c;
+  float gap = (q.z - sum / n) * range;  // from the caster to the splat, world units
+  // The soft edge as wide as the light makes it that far off, and at least the splat.
+  float r = min(max(own + uShadowC.x * gap / across, 1.5 * texel), 0.25);
+  float shade = 0.0;
+  for (int i = 0; i < 13; i++) shade += step(textureLod(uShadowMap, q.xy + turn * SHADOW_TAPS[i] * r, 0.0).r, z);
+  float k = uShadowColor.a * shade / 13.0 * (1.0 - smoothstep(0.5 * uShadowC.y, uShadowC.y, gap));
   if (k <= 0.0) return c;
   return mix(c, clamp(shadowBlend(c, uShadowColor.rgb, int(uShadowB.w + 0.5)), 0.0, 1.0), min(k, 1.0));
 }
@@ -421,9 +433,9 @@ void main() {
   }
   // The 'none' brush: not painted at all.
   if (style == 14) { cull(); return; }
-  // The pseudo-cast shadow (after the brush is picked, by the splat's own
-  // colour, so a splat keeps its brush as the shadow passes over it).
-  col.rgb = castShadow(p, col.rgb);
+  // The cast shadow (after the brush is picked, by the splat's own colour,
+  // so a splat keeps its brush as the shadow passes over it).
+  col.rgb = castShadow(p, t1, col.rgb);
   // Volumetric opacity and tint (after the brush is picked, by the splat's own).
   float volume = 1.0;
   if (uVolScale > 0.0) {
@@ -1554,7 +1566,7 @@ void main() {
   if (clip.w <= 0.0 || clip.z < -clip.w || clip.z > clip.w) return;
   // Same fade toward the near plane as the strokes get.
   float near = uProj[3][2] / (uProj[2][2] - 1.0);
-  vColor = castShadow(uintBitsToFloat(t0.xyz), vColor);
+  vColor = castShadow(uintBitsToFloat(t0.xyz), t1, vColor);
   float opacity = float(t0.w >> 24) / 255.0;
   if (uVolScale > 0.0) {
     vec4 vt = volTint(z);

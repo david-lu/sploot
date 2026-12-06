@@ -546,14 +546,16 @@ function bodyRows() {
 }
 
 /**
- * The character's pseudo-cast shadow: the scene's splats round its feet
- * tinted, its colour, blend, strength (under the feet and at the edge), size,
- * soft edge and depth (remembered between visits; see MonetViewer.shadow).
+ * The shadow the character casts on the scene: its colour, blend and
+ * strength, where the light is and how wide, and how far it reaches
+ * (remembered between visits; see MonetViewer.shadow).
  */
 function shadowRows() {
   const KEY = 'monet.shadow';
   const saved = (() => { try { return JSON.parse(localStorage.getItem(KEY) ?? '{}'); } catch { return {}; } })();
-  const sh: ShadowStyle = { ...defaultShadow, ...saved };
+  // (Only what's still a knob: an older visit's circle's sizes are dropped.)
+  const sh: ShadowStyle = { ...defaultShadow };
+  for (const k of Object.keys(defaultShadow) as (keyof ShadowStyle)[]) if (typeof saved[k] === typeof defaultShadow[k]) (sh as unknown as Record<string, unknown>)[k] = saved[k];
   if (!(CAST_SHADOW_BLENDS as readonly string[]).includes(sh.blend)) sh.blend = defaultShadow.blend;
   const apply = () => {
     Object.assign(viewer.shadow, sh);
@@ -575,41 +577,31 @@ function shadowRows() {
   blend.onchange = () => { sh.blend = blend.value as CastShadowBlend; apply(); };
   type Num = { [K in keyof ShadowStyle]: ShadowStyle[K] extends number ? K : never }[keyof ShadowStyle];
   const heights = { format: (v: number) => `${v.toFixed(2)}×` };
+  const degrees = { format: (v: number) => `${v.toFixed(0)}°` };
   const knobs: [Num, string, number, number, number, Partial<typeof percent> | typeof heights, string][] = [
-    ['strength', 'Strength', 0, 1, 0.01, percent, 'How strong the shadow is under the feet: 0 for none, 100% the blend at full'],
-    ['edgeStrength', 'Edge strength', 0, 1, 0.01, percent, 'How strong the shadow still is at its edge (the radius), easing there from Strength under the feet; past it, it fades out over Softness'],
-    ['radius', 'Radius', 0.02, 1.5, 0.01, heights, 'How far round the feet the shadow reaches, times the character\'s height'],
-    ['softness', 'Softness', 0, 2, 0.05, percent, 'How far past the radius the edge fades out, a share of the radius: 0 for a hard edge'],
-    ['depth', 'Depth', 0.02, 2, 0.01, heights, 'How far below the feet splats are still shadowed (down a slope or a step), times the character\'s height'],
-    ['wobble', 'Wobble', 0, 0.9, 0.01, percent, 'How far the shadow\'s edge wobbles in and out, a share of the radius, so it isn\'t a circle: 0 for a circle'],
-    ['waves', 'Waves', 2, 24, 1, { format: (v: number) => v.toFixed(0) }, 'How many lumps the wobble makes round the edge (and smaller ones over them)'],
+    ['strength', 'Strength', 0, 1, 0.01, percent, 'How strong the shadow is: 0 for none, 100% the blend at full'],
+    ['direction', 'Direction', 0, 360, 1, degrees, 'Which way round the light is, fixed in the scene (not turning with the camera): the shadow falls the other way'],
+    ['elevation', 'Height', 1, 90, 1, degrees, 'How high the light is over the horizon: low for a long shadow, 90° for straight down, a pool round her feet'],
+    ['lightSize', 'Light size', 0, 60, 0.5, degrees, 'How wide the light looks, degrees across: 0 for a point and a hard edge; wider, a softer edge, sharp at her feet and softer the further the shadow falls from her'],
+    ['reach', 'Reach', 0.1, 8, 0.05, heights, 'How far past her the shadow reaches, times her height: it fades out over the second half'],
   ];
-  let waveRow: HTMLElement | null = null;
-  const boil = el('input', { type: 'checkbox', checked: sh.boil });
-  boil.onchange = () => { sh.boil = boil.checked; apply(); };
-  const boilRow = withHelpButton(el('label', { className: 'check', title: 'The wobble\'s lumps drawn afresh at each of the strokes\' steps while Animate strokes is on, so the edge boils in time with the painting and her lines' },
-    boil, 'Boil with the strokes')) as HTMLElement;
   const rows: HTMLElement[] = [
     el('div', { className: 'row wide', title: 'The shadow\'s colour' }, el('label', { textContent: 'Colour' }), colour),
     withHelpButton(el('div', { className: 'row wide', title: 'How the shadow\'s colour goes over the splats under it, as Photoshop\'s blend modes do: Multiply darkens by it, Colour gives them its hue at their own lightness, Normal paints it over them' },
       el('label', { textContent: 'Blend' }), blend)) as HTMLElement,
     ...knobs.map(([key, label, min, max, step, fmt, title]) => {
       const sc = scrubNumber({ value: sh[key], min, max, step, reset: defaultShadow[key], label: `Shadow ${label.toLowerCase()}`, ...fmt,
-        onChange: (v) => { sh[key] = v; if (key === 'wobble') sync(); apply(); } });
-      const row = withHelpButton(el('div', { className: 'row', title }, el('label', { textContent: label }), sc.el)) as HTMLElement;
-      if (key === 'waves') waveRow = row;
-      return row;
+        onChange: (v) => { sh[key] = v; apply(); } });
+      return withHelpButton(el('div', { className: 'row', title }, el('label', { textContent: label }), sc.el)) as HTMLElement;
     }),
-    boilRow,
   ];
-  // (Off, its knobs are grayed out, never hidden; Waves and boiling too while there's no wobble.)
+  // (Off, its knobs are grayed out, never hidden.)
   const sync = () => {
     for (const r of rows) r.classList.toggle('inactive', !sh.on);
-    for (const r of [waveRow, boilRow]) if (r && sh.on) r.classList.toggle('inactive', !(sh.wobble > 0));
   };
   sync();
   return [
-    withHelpButton(el('label', { className: 'check', title: 'A pseudo-cast shadow: the scene\'s splats round the character\'s feet have a colour blended over them, strongest under the feet. In the air it stays on the floor under them, fainter and wider the higher they are.' },
+    withHelpButton(el('label', { className: 'check', title: 'The shadow the character casts on the scene: her shape drawn from a light far off (a sun), and the splats behind her, seen from it, have a colour blended over them. It falls over steps and slopes as they are, and leaves her feet when she jumps.' },
       on, 'Cast shadow')) as HTMLElement,
     ...rows,
   ];
