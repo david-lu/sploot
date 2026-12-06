@@ -105,6 +105,13 @@ export interface ClipPick {
    * difference, so the head moves as the animator keyed it.
    */
   torso?: number;
+  /**
+   * The thumbs brought in toward the fingers (0-1): this share of how far
+   * each thumb spreads from its hand's fingers taken back, the thumb turned
+   * at its root. A thumb held out stiff reads as tense on a hand hanging at
+   * rest.
+   */
+  thumbs?: number;
 }
 
 /** The arms' joints (what `ClipPick.arms` scales the swing of). */
@@ -119,7 +126,7 @@ export const UAL_CLIPS: ClipPick[] = [
 ];
 
 export const IGLESIAS_CLIPS: ClipPick[] = [
-  { name: 'idle', from: 'Idle01', straighten: 0.7 },
+  { name: 'idle', from: 'Idle01', straighten: 0.7, thumbs: 0.4 },
   { name: 'walk', from: 'Walk01', gait: true },
   { name: 'run', from: 'Run01', gait: true },
   { name: 'jump', from: 'Jump01', once: true },
@@ -287,6 +294,7 @@ export function retargetClips(source: SkinnedModel, target: SkinnedModel, picks 
     if (pick.straighten) for (const f of frames) straightenLegs(T, f, hips, ti, bt.up, tRest, pick.straighten);
     if (pick.torso !== undefined && pick.torso !== 1) scaleTorso(frames, ti, pick.torso);
     if (pick.arms !== undefined && pick.arms !== 1) scaleSwing(frames, ARMS.map(ti).filter((j) => j !== undefined), pick.arms);
+    if (pick.thumbs) for (const f of frames) bringInThumbs(T, f, hips, tIndex, pick.thumbs);
     let keys = frames;
     if (pick.gait) {
       // Started where the left foot lands: the first frame it's down (its
@@ -396,6 +404,25 @@ function straightenLegs(T: Joint[], f: { q: Quat[]; hips: Vec3 }, hips: number, 
     f.q[a] = qnorm(qmul(conj(parent >= 0 ? w.q[parent] : [0, 0, 0, 1]), thigh));
     f.q[b] = qnorm(qmul(conj(thigh), shin));
     f.q[c] = qnorm(qmul(conj(shin), w.q[c]));
+  }
+}
+
+/**
+ * A frame's thumbs brought in toward their fingers (`ClipPick.thumbs`):
+ * each thumb's root turned, toward the way its hand's fingers point, by
+ * `share` of the angle between them (the thumb's own bend kept).
+ */
+function bringInThumbs(T: Joint[], f: { q: Quat[]; hips: Vec3 }, hips: number, at: Map<string, number>, share: number) {
+  const w = poseFrame(T, f, hips);
+  for (const side of ['L', 'R']) {
+    const [hand, mid, t1, t3] = ['hand', 'middle1', 'thumb1', 'thumb3'].map((n) => at.get(n + side));
+    if (hand === undefined || mid === undefined || t1 === undefined || t3 === undefined) continue;
+    const thumb = vnorm(sub(w.p[t3], w.p[t1])), fingers = vnorm(sub(w.p[mid], w.p[hand]));
+    const axis = cross(thumb, fingers), sn = Math.hypot(...axis);
+    if (sn < 1e-6) continue;
+    const turn = axisAngle(scale(axis, 1 / sn), share * Math.atan2(sn, dot(thumb, fingers)));
+    const parent = T[t1].parent;
+    f.q[t1] = qnorm(qmul(conj(parent >= 0 ? w.q[parent] : [0, 0, 0, 1]), qmul(turn, w.q[t1])));
   }
 }
 

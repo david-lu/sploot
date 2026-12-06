@@ -284,7 +284,7 @@ export class MonetViewer extends SplootViewer {
       'unitychan-2': { set: 'unitychan', picks: [{ name: 'idle', from: 'WAIT02' }], label: 'Unity-chan 3', title: 'Unity-chan\'s WAIT02 (played as a loop)' },
       'unitychan-3': { set: 'unitychan', picks: [{ name: 'idle', from: 'WAIT03' }], label: 'Unity-chan 4', title: 'Unity-chan\'s WAIT03 (played as a loop)' },
       'unitychan-4': { set: 'unitychan', picks: [{ name: 'idle', from: 'WAIT04' }], label: 'Unity-chan 5', title: 'Unity-chan\'s WAIT04 (played as a loop)' },
-      'iglesias-1': { set: 'iglesias', picks: [{ name: 'idle', from: 'Idle01', straighten: 0.7 }], label: 'Iglesias', title: 'Kevin Iglesias\'s Idle01, its soft knees straightened a little' },
+      'iglesias-1': { set: 'iglesias', picks: [{ name: 'idle', from: 'Idle01', straighten: 0.7, thumbs: 0.4 }], label: 'Iglesias', title: 'Kevin Iglesias\'s Idle01, its soft knees straightened a little and its thumbs brought in' },
       'iglesias-2': { set: 'iglesias', picks: [{ name: 'idle', from: 'Idle02', straighten: 0.7 }], label: 'Iglesias 2', title: 'Kevin Iglesias\'s Idle02, its soft knees straightened a little' },
       ual: { set: 'ual', picks: [{ name: 'idle', from: 'Idle_Loop' }], label: 'Quaternius', title: 'Quaternius\'s idle' },
     },
