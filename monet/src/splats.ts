@@ -83,8 +83,8 @@ export interface PseudoSplatStyle {
 
 export const defaultSplatStyle: PseudoSplatStyle = {
   shading: 'lit',
-  fill: { on: true, amount: 0.25, size: 0.006, minSize: 4, maxSize: 7, sizeJitter: 0.4, stretch: 2, opacity: 0.8, lift: 0.3, brightness: 0.08, hue: 4, flow: 0.3, facing: 'surface' },
-  outline: { on: true, amount: 0.5, size: 0.005, minSize: 3, maxSize: 5, sizeJitter: 0.4, stretch: 3, opacity: 0.85, lift: 0.5, brightness: 0.08, hue: 4, band: 0.3 },
+  fill: { on: false, amount: 0.25, size: 0.006, minSize: 4, maxSize: 7, sizeJitter: 0.4, stretch: 2, opacity: 0.8, lift: 0.3, brightness: 0.08, hue: 4, flow: 0.3, facing: 'surface' },
+  outline: { on: false, amount: 0.5, size: 0.005, minSize: 3, maxSize: 5, sizeJitter: 0.4, stretch: 3, opacity: 0.85, lift: 0.5, brightness: 0.08, hue: 4, band: 0.3 },
 };
 
 /** A copy of a style, every knob there (an older or partial one filled in from the defaults). */

@@ -106,9 +106,11 @@ function characterPanel(container: HTMLElement) {
   if (saved.gap !== undefined && saved.brush === undefined) delete saved.gap;
   // (Saved before the texture wobble was on by default: the new default.)
   if ((saved.v ?? 1) < 2) { delete saved.wobbleTextures; delete saved.textureWobble; saved.v = 2; }
+  // (Saved before her side lights and pseudo-splats were off by default: the new defaults.)
+  if (saved.v < 3) { delete saved.sideOn; if (saved.splat) { delete saved.splat.on; delete saved.splat.fill?.on; delete saved.splat.outline?.on; } saved.v = 3; }
   const look = {
-    v: 2, shading: layer.shading, textures: layer.textures, lines: true,
-    lineWidth: layer.outline.width, darken: layer.outline.darken, gap: layer.outline.gap, crease: layer.outline.crease, folds: layer.outline.folds, outer: layer.outline.outer, rough: layer.rough, ragged: layer.ragged, edgeWobble: layer.edge.amount, edgeWaves: layer.edge.waves, wobbleTextures: layer.wobble.textures, textureWobble: layer.wobble.amount,
+    v: 3, shading: layer.shading, textures: layer.textures, lines: true,
+    lineWidth: layer.outline.width, darken: layer.outline.darken, gap: layer.outline.gap, crease: layer.outline.crease, folds: layer.outline.folds, outer: layer.outline.outer, rough: layer.rough, ragged: layer.ragged, raggedLines: layer.raggedLines, edgeWobble: layer.edge.amount, edgeWaves: layer.edge.waves, wobbleTextures: layer.wobble.textures, textureWobble: layer.wobble.amount,
     brush: layer.outline.brush, wobble: layer.outline.wobble, wave: layer.outline.wave,
     ...layer.colors,
     effects: [] as ColorEffect[],
@@ -156,6 +158,7 @@ function characterPanel(container: HTMLElement) {
     layer.colors = { diffuse: look.diffuse, shadow: look.shadow, specular: look.specular, shine: look.shine, lightStrength: look.lightStrength, shadowStrength: look.shadowStrength };
     layer.rough = look.rough;
     layer.ragged = look.ragged;
+    layer.raggedLines = look.raggedLines;
     layer.edge = { amount: look.edgeWobble, waves: look.edgeWaves };
     // (Each texture's dabs: 48 across the figure at 100%.)
     paints.forEach(({ size, ...p }, i) => Object.assign(layer.paint[i], p, { dabs: 48 / Math.max(size, 0.05) }));
@@ -236,7 +239,7 @@ function characterPanel(container: HTMLElement) {
     parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; },
     onChange: (v) => { look.gap = v; apply(); } });
   const outer = scrubNumber({ value: look.outer, min: 0, max: 1, step: 0.05, reset: 0.7, label: 'Outer edge', ...percent,
-    onChange: (v) => { look.outer = v; apply(); } });
+    onChange: (v) => { look.outer = v; sync(); apply(); } });
   const crease = scrubNumber({ value: look.crease, min: 0, max: 1, step: 0.05, reset: 0, label: 'Creases', ...percent,
     onChange: (v) => { look.crease = v; apply(); } });
   const folds = scrubNumber({ value: look.folds, min: 0, max: 1, step: 0.05, reset: 0.5, label: 'Folds', ...percent,
@@ -266,9 +269,13 @@ function characterPanel(container: HTMLElement) {
   const roughRow = withHelpButton(el('div', { className: 'row', title: 'How rough and paint-like the changes between shadow, base and highlight are: dragged on in dry-brush streaks instead of blended, and the silhouette broken where the surface turns away. 0 for smooth.' },
     el('label', { textContent: 'Roughness' }), rough.el));
   const ragged = scrubNumber({ value: look.ragged, min: 0, max: 20, step: 0.5, reset: layer.ragged, label: 'Ragged outline', format: (v) => v.toFixed(1),
-    onChange: (v) => { look.ragged = v; apply(); } });
+    onChange: (v) => { look.ragged = v; sync(); apply(); } });
   const raggedRow = withHelpButton(el('div', { className: 'row', title: 'How ragged the character\'s outline is, as a dry brush leaves a painted shape\'s edge: bitten into in notches and frayed hairs, across a band this many pixels deep (in a 1000-pixel-high picture). 0 for a clean edge.' },
     el('label', { textContent: 'Ragged outline' }), ragged.el));
+  const raggedLines = scrubNumber({ value: look.raggedLines, min: 0, max: 1, step: 0.05, reset: layer.raggedLines, label: 'Bites the line', ...percent,
+    onChange: (v) => { look.raggedLines = v; apply(); } });
+  const raggedLinesRow = withHelpButton(el('div', { className: 'row', title: 'How far the ragged outline\'s bites eat into the line round the character\'s outer edge, in from its outer side: 0 to draw the line whole over them, 100% as deep as each bite goes into the paint. Grayed out without a Ragged outline, Lines or an Outer edge.' },
+    el('label', { textContent: 'Bites the line' }), raggedLines.el));
   const edgeWobble = scrubNumber({ value: look.edgeWobble, min: 0, max: 0.6, step: 0.01, reset: layer.edge.amount, label: 'Edge wobble', ...percent,
     onChange: (v) => { look.edgeWobble = v; apply(); } });
   const edgeWaves = scrubNumber({ value: look.edgeWaves, min: 5, max: 200, step: 1, reset: layer.edge.waves, label: 'Edge waves', format: (v) => v.toFixed(0),
@@ -401,6 +408,7 @@ function characterPanel(container: HTMLElement) {
     dim(colourRow, !splat.fill.on && !splat.outline.on);
     buttons.forEach((b, i) => b.setAttribute('aria-checked', String(shadings[i][0] === look.shading)));
     for (const r of lineRows) dim(r, !look.lines);
+    dim(raggedLinesRow, !(look.ragged > 0) || !look.lines || !(look.outer > 0));
     for (const r of sideRows) dim(r, !look.sideOn);
     if (look.sideOn) { dim(sideSpreadRow, look.sideSource !== 'picture'); dim(sideReachRow, look.sideSource !== 'scene'); }
     for (const b of lightBlocks) {
@@ -438,7 +446,7 @@ function characterPanel(container: HTMLElement) {
       withHelpButton(el('div', { className: 'row wide', title: 'How the character is shaded' },
         el('label', { textContent: 'Shading' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Shading' }, ...buttons))),
       ...colourRows),
-    group('Paint', false, roughRow, raggedRow, ...edgeRows, ...paintRows),
+    group('Paint', false, roughRow, raggedRow, raggedLinesRow, ...edgeRows, ...paintRows),
     group('Pseudo-splat', true, ...splatRows),
     group('Lights', true,
       withHelpButton(el('label', { className: 'check', title: 'Light from her left, her right and overhead, each the colour seen that way (Source), as she moves; each light with its own blend, strength and opacity below' },

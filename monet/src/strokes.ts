@@ -521,6 +521,9 @@ out vec3 vBody;  // where on her body, at the picture's scale (px): the noise al
 out float vAlpha;
 out float vHalf;
 out float vPress;
+out float vOutward;  // px out from the line's middle, toward the scene beside it (where there is)
+out float vScene;    // how much of the line is the outer edge's, against the scene (0-1)
+flat out float vSoft;
 ${NOISE}
 ${EDGE_GLSL}
 vec2 toPx(vec4 c) { return (c.xy / c.w * 0.5 + 0.5) * uViewport.zw + uViewport.xy; }
@@ -529,7 +532,7 @@ void main() {
   vec4 v = mv * vec4(aPos, 1.0);
   vec4 c = uProj * v;
   vUV = aUV; vTex = aTex; vColor = aColor;
-  vAlpha = 0.0; vAcross = 0.0; vBody = vec3(0.0); vHalf = 0.0; vPress = 1.0;
+  vAlpha = 0.0; vAcross = 0.0; vBody = vec3(0.0); vHalf = 0.0; vPress = 1.0; vOutward = 0.0; vScene = 0.0; vSoft = 0.0;
   if (c.w <= 1e-4) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
   float depth = -v.z;
   vec2 s = toPx(c);
@@ -580,6 +583,8 @@ void main() {
   float gap = uA.y * mix(1.0, 5.0, soft0);
   float line = uInner;
   float firm = 0.0;  // how clear an overlap it is: a soft material's line drawn full where it's well marked
+  float scene = 0.0;  // how much of the line is the outer edge's, and toward which side
+  vec2 outward = out2;
   if (aMisc.w < 0.5 || aMisc.w > 1.5) {
     line = 0.0;
     bool border = aMisc.w > 1.5;
@@ -595,7 +600,7 @@ void main() {
     for (int dirs = 0; dirs < 2; dirs++) {
       if (dirs == 1 && !border) break;
       vec2 dir = border ? (dirs == 0 ? side : -side) : out2;
-      float left = 1.0, got = 0.0;
+      float left = 1.0, got = 0.0, sc = 0.0;
       for (int k = 0; k < 6; k++) {
         vec2 at = s + dir * (1.5 + uReach * float(k) / 5.0) - 0.5;
         ivec2 j0 = ivec2(floor(at));
@@ -620,6 +625,7 @@ void main() {
           // inside of the head, and the painted mouth is the mouth, not the
           // mesh's slit just above it.)
           float inner = border ? uInner * (1.0 - soft0) : uInner;
+          if (nb.r <= 0.0) sc += left * wt * su;
           sure += wt * su;
           val += wt * su * (nb.r <= 0.0 ? uOuter : inner);
           fv += wt * su * (nb.r <= 0.0 ? 1.0 : (border ? 1.0 - soft0 : 1.0) * smoothstep(gap * 2.0, gap * 5.0, nb.r - depth));
@@ -630,6 +636,7 @@ void main() {
         if (left < 0.01) break;
       }
       line = max(line, got);
+      if (sc > scene) { scene = sc; outward = dir; }
     }
   }
   // (A face's lines finer and lighter, its little folds; but where it
@@ -650,6 +657,9 @@ void main() {
   float halfw = 0.5 * w + 1.0;  // (a pixel more, for the edge's antialiasing)
   vec2 p = s + side * (wob + aMisc.x * halfw);
   vAcross = aMisc.x * halfw / max(0.5 * w, 1e-3);
+  vOutward = aMisc.x * halfw * (dot(outward, side) < 0.0 ? -1.0 : 1.0);
+  vScene = min(scene * uOuter / max(line, 1e-3), 1.0);  // (the share of its strength that's the outer edge's)
+  vSoft = soft0;
   vHalf = 0.5 * w;
   vBody = aBind * uB.x;
   vPress = press;
@@ -668,7 +678,11 @@ in vec3 vBody;
 in float vAlpha;
 in float vHalf;
 in float vPress;
+in float vOutward;
+in float vScene;
+flat in float vSoft;
 uniform highp sampler2DArray uTextures;
+uniform vec3 uBite;  // the silhouette's bites (see SkinnedLayer.ragged): how deep (px), how far into the lines (0-1), the paint's step
 uniform bool uHasTex;
 uniform bool uUseTex;
 uniform float uCutoff[8];
@@ -723,6 +737,15 @@ void main() {
   } else {
     // A marker: even, a little see-through.
     cov = clamp(inside + 0.5, 0.0, 1.0) * 0.7;
+  }
+  // The outline's bites (the figure's own, the same noise on the body)
+  // eating into its line against the scene, in from the line's outer side.
+  if (uBite.x > 0.0 && uBite.y > 0.0 && vScene > 0.0) {
+    vec3 rq = vBody / max(uBite.x, 0.5) + uBite.z * vec3(2.1, 0.7, 1.9);
+    float bite = 0.55 * fnoise(rq * 0.35) + 0.3 * fnoise(rq * 1.1 + 3.0) + 0.15 * fnoise(rq * 3.2 + 8.0);
+    float deep = uBite.x * smoothstep(0.3, 0.75, bite) * (1.0 - 0.9 * vSoft) * uBite.y;
+    float fromOut = vHalf - vOutward;  // px in from the line's outer side
+    cov *= 1.0 - min(vScene, 1.0) * smoothstep(fromOut - 0.5, fromOut + 0.5, deep);
   }
   float a = cov * vAlpha;
   o = vec4(grade(col * (1.0 - uDarken)) * a, a);
@@ -845,7 +868,7 @@ export class StrokeRenderer {
     CharacterEffects.link(gl, this.foldProg);
     for (const name of ['uEdges', 'uPix', 'uK', 'uM', 'uStrength', 'uBrush', 'uGradeSize']) this.fu[name] = gl.getUniformLocation(this.foldProg, name);
     this.emptyVao = gl.createVertexArray()!;
-    for (const name of ['uModel', 'uView', 'uProj', 'uViewport', 'uEdges', 'uSoft', 'uA', 'uB', 'uTol', 'uReach', 'uOuter', 'uInner', 'uTextures', 'uHasTex', 'uUseTex', 'uCutoff', 'uBrush', 'uDarken', 'uGradeSize'])
+    for (const name of ['uModel', 'uView', 'uProj', 'uViewport', 'uEdges', 'uSoft', 'uA', 'uB', 'uTol', 'uReach', 'uOuter', 'uInner', 'uTextures', 'uHasTex', 'uUseTex', 'uCutoff', 'uBrush', 'uDarken', 'uGradeSize', 'uBite'])
       this.u[name] = gl.getUniformLocation(this.prog, name);
     this.vao = gl.createVertexArray()!;
     this.vb = gl.createBuffer()!;
@@ -874,6 +897,8 @@ export class StrokeRenderer {
     inner?: number;
     /** Her effects' table's size, on its unit (see CharacterEffects.bind; 0 or unset: none). */
     grade?: number;
+    /** The silhouette's bites (see SkinnedLayer.ragged): how deep, px; how far into the outer lines, 0-1; the paint's step (0-250). Unset: none. */
+    bite?: { depth: number; eat: number; step: number };
   }) {
     const gl = this.gl, vp = o.viewport;
     const w = vp[0] + vp[2], h = vp[1] + vp[3];
@@ -954,6 +979,7 @@ export class StrokeRenderer {
       gl.uniform1f(u.uReach, o.reach);
       gl.uniform1f(u.uOuter, Math.min(Math.max(s.outer ?? 0, 0), 1));
       gl.uniform1f(u.uInner, Math.min(Math.max(o.inner ?? 1, 0), 1));
+      gl.uniform3f(u.uBite, o.bite?.depth ?? 0, o.bite?.eat ?? 0, o.bite?.step ?? 0);
       gl.uniform1f(u.uGradeSize, o.grade ?? 0);
       gl.uniform1i(u.uBrush, Math.max(0, BRUSHES.indexOf(s.brush)));
       gl.uniform1f(u.uDarken, Math.min(Math.max(s.darken, 0), 1));

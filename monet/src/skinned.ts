@@ -386,7 +386,7 @@ export interface SideLights {
 /** The three lights in the shaders' order. */
 export const LIGHT_NAMES = ['left', 'right', 'overhead'] as const;
 export const defaultSideLights = (): SideLights => ({
-  on: true, source: 'picture', spread: 1, reach: 2,
+  on: false, source: 'picture', spread: 1, reach: 2,
   lights: {
     left: { on: true, strength: 1.3, opacity: 1, blend: 'lighten' },
     right: { on: true, strength: 1.3, opacity: 1, blend: 'lighten' },
@@ -447,6 +447,12 @@ export class SkinnedLayer implements Layer {
    * body. Less on soft materials, a face.
    */
   ragged = 4;
+  /**
+   * How far those bites eat into the outline's lines, against the scene: 0
+   * not at all (the line drawn whole over them), 1 as deep as each bite is,
+   * in from the line's outer side.
+   */
+  raggedLines = 0.5;
   /**
    * The lines, as strokes (see strokes.ts): the mesh's contours, where the
    * surface turns away, kept where another part of the figure is behind
@@ -822,6 +828,9 @@ export class SkinnedLayer implements Layer {
       width, reach: Math.max(2 * width, 8, 0.006 * tall), gap: Math.max(o.gap, 1e-4) * this.height * scale, tol: 0.001 * this.height * scale,
       wobble: Math.max(o.wobble, 0) * fine * ctx.height / 1000, waves: Math.max(o.wave, 0) / this.height, pxPerUnit,
       seed: ctx.boil === null ? 0 : (ctx.boil % 251) + 1, grade: this.grade.bind(gl),
+      // (The silhouette's bites, as the figure's shader makes them, there.)
+      bite: { depth: Math.max(this.ragged, 0) * ctx.height / 1000, eat: Math.min(Math.max(this.raggedLines, 0), 1),
+        step: this.wobble.textures && ctx.boil !== null ? ((ctx.boil % 65521) + 1) % 251 : 0 },
     });
   }
 
