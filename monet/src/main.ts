@@ -2,7 +2,8 @@
  * The monet game: walk (and run, and jump) a character through a painted
  * scene, from behind it or through its eyes.
  */
-import { MonetViewer, type CameraView, type MoveKind } from './viewer';
+import { MonetViewer, defaultShadow, type CameraView, type MoveKind, type ShadowStyle } from './viewer';
+import { CAST_SHADOW_BLENDS, type CastShadowBlend } from 'sploot';
 import { buildVisualPanel, dockPanel, el, frameRate, startPreset } from '../../demo/visual-panel';
 import { stackPanels } from './panel-stack';
 import { percent, scrubNumber } from '../../demo/scrub-number';
@@ -346,6 +347,7 @@ function characterPanel(container: HTMLElement) {
       ...colourRows),
     group('Paint', false, paintRow, ...dabRows, roughRow, raggedRow, ...edgeRows, texSizeRow),
     group('Pseudo-splat', true, ...splatRows),
+    group('Cast shadow', true, ...shadowRows()),
     group('Lines', false,
       withHelpButton(el('label', { className: 'check', title: 'Lines where the character\'s parts overlap (an arm\'s edge over its coat), never round it against the scene' },
         linesOn, 'Lines')),
@@ -383,6 +385,63 @@ function characterRow() {
     }).catch(() => { option.disabled = true; });
   }
   return withHelpButton(el('div', { className: 'row wide', title: 'Who the character is' }, el('label', { textContent: 'Character' }), select));
+}
+
+/**
+ * The character's pseudo-cast shadow: the scene's splats round its feet
+ * tinted, its colour, blend, strength (under the feet and at the edge), size,
+ * soft edge and depth (remembered between visits; see MonetViewer.shadow).
+ */
+function shadowRows() {
+  const KEY = 'monet.shadow';
+  const saved = (() => { try { return JSON.parse(localStorage.getItem(KEY) ?? '{}'); } catch { return {}; } })();
+  const sh: ShadowStyle = { ...defaultShadow, ...saved };
+  if (!(CAST_SHADOW_BLENDS as readonly string[]).includes(sh.blend)) sh.blend = defaultShadow.blend;
+  const apply = () => {
+    Object.assign(viewer.shadow, sh);
+    try { localStorage.setItem(KEY, JSON.stringify(sh)); } catch { /* private mode */ }
+    viewer.layerChanged();
+  };
+  apply();
+  const on = el('input', { type: 'checkbox', checked: sh.on });
+  on.onchange = () => { sh.on = on.checked; sync(); apply(); };
+  const colour = el('input', { type: 'color', value: sh.color });
+  colour.oninput = () => { sh.color = colour.value; apply(); };
+  const names: Record<CastShadowBlend, string> = {
+    normal: 'Normal', multiply: 'Multiply', darken: 'Darken', 'color-burn': 'Colour burn', 'linear-burn': 'Linear burn',
+    overlay: 'Overlay', 'soft-light': 'Soft light', color: 'Colour', luminosity: 'Luminosity', screen: 'Screen', lighten: 'Lighten',
+  };
+  const blend = el('select', { title: 'How the shadow\'s colour goes over the splats under it, as Photoshop\'s blend modes do' });
+  for (const b of CAST_SHADOW_BLENDS) blend.append(el('option', { value: b, textContent: names[b] }));
+  blend.value = sh.blend;
+  blend.onchange = () => { sh.blend = blend.value as CastShadowBlend; apply(); };
+  type Num = { [K in keyof ShadowStyle]: ShadowStyle[K] extends number ? K : never }[keyof ShadowStyle];
+  const heights = { format: (v: number) => `${v.toFixed(2)}×` };
+  const knobs: [Num, string, number, number, number, Partial<typeof percent> | typeof heights, string][] = [
+    ['strength', 'Strength', 0, 1, 0.01, percent, 'How strong the shadow is under the feet: 0 for none, 100% the blend at full'],
+    ['edgeStrength', 'Edge strength', 0, 1, 0.01, percent, 'How strong the shadow still is at its edge (the radius), easing there from Strength under the feet; past it, it fades out over Softness'],
+    ['radius', 'Radius', 0.02, 1.5, 0.01, heights, 'How far round the feet the shadow reaches, times the character\'s height'],
+    ['softness', 'Softness', 0, 2, 0.05, percent, 'How far past the radius the edge fades out, a share of the radius: 0 for a hard edge'],
+    ['depth', 'Depth', 0.02, 2, 0.01, heights, 'How far below the feet splats are still shadowed (down a slope or a step), times the character\'s height'],
+  ];
+  const rows: HTMLElement[] = [
+    el('div', { className: 'row wide', title: 'The shadow\'s colour' }, el('label', { textContent: 'Colour' }), colour),
+    withHelpButton(el('div', { className: 'row wide', title: 'How the shadow\'s colour goes over the splats under it, as Photoshop\'s blend modes do: Multiply darkens by it, Colour gives them its hue at their own lightness, Normal paints it over them' },
+      el('label', { textContent: 'Blend' }), blend)) as HTMLElement,
+    ...knobs.map(([key, label, min, max, step, fmt, title]) => {
+      const sc = scrubNumber({ value: sh[key], min, max, step, reset: defaultShadow[key], label: `Shadow ${label.toLowerCase()}`, ...fmt,
+        onChange: (v) => { sh[key] = v; apply(); } });
+      return withHelpButton(el('div', { className: 'row', title }, el('label', { textContent: label }), sc.el)) as HTMLElement;
+    }),
+  ];
+  // (Off, its knobs are grayed out, never hidden.)
+  const sync = () => { for (const r of rows) r.classList.toggle('inactive', !sh.on); };
+  sync();
+  return [
+    withHelpButton(el('label', { className: 'check', title: 'A pseudo-cast shadow: the scene\'s splats round the character\'s feet have a colour blended over them, strongest under the feet. In the air it stays on the floor under them, fainter and wider the higher they are.' },
+      on, 'Cast shadow')) as HTMLElement,
+    ...rows,
+  ];
 }
 
 /**

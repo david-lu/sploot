@@ -217,6 +217,8 @@ Presets (`brushPresets`): `mixed` (`defaultBrush`, the settings a new viewer sta
 
 `viewer.seeThrough = { to, radius, stop, opacity }` fades what's between the camera and a point, so it never hides a character: the splats reaching into the cone from the camera to a circle of `radius` round `to` (facing the camera), up to `stop` short of it, keep `opacity` of theirs (each splat's reach counted, about two of its longest spreads, so a long trunk stroke centred just outside fades too). Both the strokes and the Gaussian render (occlusion, gap filling) fade, so what's behind shows through. `null` turns it off.
 
+`viewer.castShadow = { at, up, radius, color, blend, strength, edgeStrength, softness, below, above }` lays a pseudo-cast shadow on the splats under a point (a character's feet): those whose centres are within `radius` of `at`, measured across `up`, from `below` under it to `above` over it, get `color` (RGB, 0-1) blended over them by `blend` (`CAST_SHADOW_BLENDS`: `'normal'`, `'multiply'`, `'darken'`, `'color-burn'`, `'linear-burn'`, `'overlay'`, `'soft-light'`, `'color'`, `'luminosity'`, `'screen'`, `'lighten'`, as Photoshop's), as strong as `strength` at `at`, easing to `edgeStrength` at the radius, then fading out over `softness` times the radius past it (0: a hard edge). It goes by the splats' places in the world, so it stays on the ground as the camera moves, and over both the strokes and the Gaussian render they take colour from; a brush is still picked by the splat's own colour, and layers' own splats (a character's pseudo-splats) aren't touched. `null` turns it off.
+
 ```ts
 import { MeshLayer, boxGeometry } from 'sploot';
 

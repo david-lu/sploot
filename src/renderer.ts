@@ -298,6 +298,37 @@ export interface FrameParams {
    * `opacity` (0-1) of theirs. Null: off.
    */
   seeThrough?: { to: [number, number, number]; radius: number; stop: number; opacity: number } | null;
+  /** A pseudo-cast shadow on the scene's splats under a point (a character's feet, say; see CastShadow). Null: off. */
+  castShadow?: CastShadow | null;
+}
+
+/** How a pseudo-cast shadow's colour goes over the splats under it, as in Photoshop. */
+export const CAST_SHADOW_BLENDS = ['normal', 'multiply', 'darken', 'color-burn', 'linear-burn', 'overlay', 'soft-light', 'color', 'luminosity', 'screen', 'lighten'] as const;
+export type CastShadowBlend = typeof CAST_SHADOW_BLENDS[number];
+
+/**
+ * A pseudo-cast shadow: the scene's splats whose centres are within `radius`
+ * of `at` (world units, measured across `up`), down to `below` under it and
+ * up to `above` over it, have `color` blended over them by `blend`, as
+ * strong as `strength` (0-1) at `at`, easing to `edgeStrength` at the
+ * radius, then fading out over `softness` × the radius past it (0: a hard
+ * edge). It's by the splats' positions in the world, so it lies on the
+ * ground and stays put as the camera moves; layers' own splats (a
+ * character's) aren't touched.
+ */
+export interface CastShadow {
+  at: [number, number, number];
+  /** The scene's up (normalized here). */
+  up: [number, number, number];
+  radius: number;
+  /** RGB, 0-1, as the splats' colours are (a hex colour over 255). */
+  color: [number, number, number];
+  blend: CastShadowBlend;
+  strength: number;
+  edgeStrength: number;
+  softness: number;
+  below: number;
+  above: number;
 }
 
 export class StrokeRenderer {
@@ -1763,6 +1794,7 @@ export class StrokeRenderer {
     gl.uniform1i(u.uSplats, 0);
     gl.uniform1i(u.uOrder, 1);
     this.bindVolumetric(f, u, 2);
+    this.bindCastShadow(f, u, true);
     gl.uniform1i(u.uDrawCount, this.drawCount);
     gl.uniformMatrix4fv(u.uView, false, f.view);
     gl.uniformMatrix4fv(u.uProj, false, f.proj);
@@ -1856,6 +1888,22 @@ export class StrokeRenderer {
     }
   }
 
+  /** Sets the pseudo-cast shadow's uniforms (see castShadowGlsl); off unless `on` (the scene's splats, not a layer's). */
+  private bindCastShadow(f: FrameParams, u: Record<string, WebGLUniformLocation | null>, on: boolean) {
+    const gl = this.gl;
+    const c = f.castShadow;
+    const n = c ? Math.hypot(c.up[0], c.up[1], c.up[2]) : 0;
+    if (!on || !c || !(c.radius > 0) || !(n > 0)) {
+      gl.uniform4f(u.uShadowAt, 0, 0, 0, 0);
+      return;
+    }
+    const clamp01 = (v: number) => Math.min(Math.max(v || 0, 0), 1);
+    gl.uniform4f(u.uShadowAt, c.at[0], c.at[1], c.at[2], c.radius);
+    gl.uniform4f(u.uShadowUp, c.up[0] / n, c.up[1] / n, c.up[2] / n, Math.max(c.softness || 0, 0));
+    gl.uniform4f(u.uShadowColor, clamp01(c.color[0]), clamp01(c.color[1]), clamp01(c.color[2]), clamp01(c.strength));
+    gl.uniform4f(u.uShadowB, clamp01(c.edgeStrength), Math.max(c.below, 1e-6), Math.max(c.above, 1e-6), Math.max(CAST_SHADOW_BLENDS.indexOf(c.blend), 0));
+  }
+
   /** Pass 1: project every splat once and work out its stroke (see projectFrag). */
   private projectStrokes(f: FrameParams, occlude: boolean, set?: SplatSet) {
     const gl = this.gl;
@@ -1895,6 +1943,7 @@ export class StrokeRenderer {
     gl.uniform1i(u.uAO, 4);
     gl.uniform1f(u.uAOStrength, Math.min(ao, 1));
     this.bindVolumetric(f, u, 5);
+    this.bindCastShadow(f, u, !set);
     gl.uniform1f(u.uVolBlurPx, VOLUMETRIC_MAX_BLUR * s);
     gl.activeTexture(gl.TEXTURE3);
     gl.bindTexture(gl.TEXTURE_2D, st.seenTex[1]);

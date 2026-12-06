@@ -10,7 +10,7 @@
  * between it and the character fades (see seeThrough) rather than the camera
  * coming in past it. The character stands under the eyes.
  */
-import { SplootViewer, lookAt, normalize, type ViewerOptions, type Vec3 } from 'sploot';
+import { SplootViewer, lookAt, normalize, type CastShadowBlend, type ViewerOptions, type Vec3 } from 'sploot';
 import { buildCollision, defaultCollision, type CollisionGrid, type CollisionSettings } from './collision';
 import { Physics } from './physics';
 import { Character } from './character';
@@ -25,6 +25,30 @@ export type CameraView = 'first' | 'third';
 export type MoveKind = 'idle' | 'walk' | 'run' | 'jump';
 /** One of MonetViewer.MOVES: a library's clips (as ClipPicks), and how much faster than keyed it plays (a walk or a run). */
 export interface Move { set: keyof typeof ANIMATION_SETS; picks: ClipPick[]; playback?: number; label: string; title: string }
+
+/**
+ * The character's pseudo-cast shadow (see MonetViewer.shadow): the scene's
+ * splats round its feet tinted, sizes in its heights.
+ */
+export interface ShadowStyle {
+  on: boolean;
+  /** Its colour, '#rrggbb'. */
+  color: string;
+  blend: CastShadowBlend;
+  /** How strong it is under the feet, and at its edge (0-1). */
+  strength: number;
+  edgeStrength: number;
+  /** How far round the feet it reaches, in the character's heights. */
+  radius: number;
+  /** How far past the radius its edge fades out, a share of the radius (0: a hard edge). */
+  softness: number;
+  /** How far below the feet it reaches (down a slope, a step), in the character's heights. */
+  depth: number;
+}
+
+export const defaultShadow: ShadowStyle = {
+  on: true, color: '#3e3a5c', blend: 'multiply', strength: 0.85, edgeStrength: 0.5, radius: 0.3, softness: 0.5, depth: 0.35,
+};
 
 export interface MonetOptions extends ViewerOptions {
   /** First or third person to start (default 'third'). */
@@ -51,6 +75,8 @@ export class MonetViewer extends SplootViewer {
   boomTilt = 0.04;
   /** How much of their opacity what's between the camera and the character keeps (third person). */
   seeThroughOpacity = 0.12;
+  /** The character's pseudo-cast shadow on the splats round its feet (third person). */
+  shadow: ShadowStyle = { ...defaultShadow };
 
   private viewMode: CameraView;
   private collisionGrid: CollisionGrid | null = null;
@@ -136,7 +162,36 @@ export class MonetViewer extends SplootViewer {
     const H = h / this.character.eye, m = h - H / 2;
     const mid: Vec3 = [eye[0] - up[0] * m, eye[1] - up[1] * m, eye[2] - up[2] * m];
     this.seeThrough = this.viewMode === 'third' ? { to: mid, radius: H * 0.6, stop: H * 0.55, opacity: this.seeThroughOpacity } : null;
+    this.castShadow = this.viewMode === 'third' && this.characterLoaded ? this.shadowUnder(eye, up, h, H) : null;
     void now;
+  }
+
+  /**
+   * The pseudo-cast shadow for this frame: on the floor under the feet,
+   * fainter and wider the higher they are over it (null: off).
+   */
+  private shadowUnder(eye: Vec3, up: Vec3, h: number, H: number) {
+    const sh = this.shadow;
+    if (!sh.on || !(sh.radius > 0)) return null;
+    // On physics' floor under the eyes (the feet where there's none), so it
+    // stays on the ground in a jump and as the landing dips the feet below it.
+    const floor = this.physics.active ? this.physics.floorBelow(eye, h + H * 2) : null;
+    const d = floor ?? h;
+    const lift = Math.max(d - h, 0);  // how high the feet are over it
+    const fade = 1 / (1 + 1.5 * lift / H);
+    const hex = parseInt(sh.color.slice(1), 16) || 0;
+    return {
+      at: [eye[0] - up[0] * d, eye[1] - up[1] * d, eye[2] - up[2] * d] as Vec3,
+      up,
+      radius: sh.radius * H * (1 + 0.5 * lift / H),
+      color: [((hex >> 16) & 255) / 255, ((hex >> 8) & 255) / 255, (hex & 255) / 255] as Vec3,
+      blend: sh.blend,
+      strength: sh.strength * fade,
+      edgeStrength: sh.edgeStrength * fade,
+      softness: sh.softness,
+      below: Math.max(sh.depth, 0.01) * H,
+      above: 0.12 * H,
+    };
   }
 
   /** The character's CPU time per frame (its animation and bones), ms, averaged over the last second; null before a frame. */
@@ -201,6 +256,7 @@ export class MonetViewer extends SplootViewer {
       else model.clips = hikerClips(model) ?? [];
     }
     this.character.setModel(model);
+    this.characterLoaded = true;
     this.paceTo(keyed);
     this.layerChanged();
   }
@@ -270,6 +326,8 @@ export class MonetViewer extends SplootViewer {
   private retargeted: SkinnedModel | null = null;
   /** How many characters have been asked for (loadCharacter): only the latest is put on. */
   private characterAsked = 0;
+  /** Whether a character's been put on (until then none is drawn, so it casts no shadow). */
+  private characterLoaded = false;
 
   /** How much of the character's resting arch every move straightens out (`retargetClips`' `back`): Ema rests with her spine and chest leaning back. */
   straightenBack = 0.4;

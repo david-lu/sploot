@@ -302,6 +302,12 @@ export class SplootViewer {
    * (from `step`, say); it takes effect in the next frame drawn.
    */
   seeThrough: FrameParams['seeThrough'] = null;
+  /**
+   * A pseudo-cast shadow on the splats under a point (see
+   * FrameParams.castShadow; null: off). Set it each frame it changes (from
+   * `step`, say); it takes effect in the next frame drawn.
+   */
+  castShadow: FrameParams['castShadow'] = null;
   /** Called after each frame is drawn (to count the frame rate, say). */
   onDraw?: (now: number) => void;
   /**
@@ -1126,6 +1132,7 @@ export class SplootViewer {
         ? { strength: this.ambientOcclusion.strength, radius: this.ambientOcclusion.radius * this.controls.distance } : null,
       volumetric: this.volumetricFrame(),
       seeThrough: this.seeThrough,
+      castShadow: this.castShadow,
     });
     this.afterDraw(now);
     this.onDraw?.(now);

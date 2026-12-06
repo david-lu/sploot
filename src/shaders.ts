@@ -16,6 +16,61 @@
  */
 
 /**
+ * Pseudo-cast shadow (see FrameParams.castShadow), in both passes that read
+ * the splats' colours (the strokes' and the Gaussian render's, which the
+ * strokes take colour from), so it's the same in both. A splat whose centre
+ * is within the radius of a point, measured across the scene's up, and not
+ * too far below it or above it, has a colour blended over it: as strong as
+ * uShadowColor.a at the point, uShadowB.x at the radius, and fading out past
+ * it over uShadowUp.w of the radius. By world position: it stays put on the
+ * ground as the camera moves. The modes are CAST_SHADOW_BLENDS' (renderer.ts).
+ */
+const castShadowGlsl = /* glsl */ `
+uniform vec4 uShadowAt;     // the point (world), and the radius (0: off)
+uniform vec4 uShadowUp;     // the scene's up (unit), and the feather past the radius (a share of it)
+uniform vec4 uShadowColor;  // the colour, and the strength at the point
+uniform vec4 uShadowB;      // the strength at the radius, how far below the point it reaches, how far above, the blend mode
+// Photoshop's Color blend: a's hue and saturation at b's lightness.
+vec3 shadowHueSat(vec3 a, vec3 b) {
+  const vec3 W = vec3(0.3, 0.59, 0.11);
+  float l = dot(b, W);
+  vec3 r = a + (l - dot(a, W));
+  float lo = min(r.r, min(r.g, r.b)), hi = max(r.r, max(r.g, r.b));
+  if (lo < 0.0) r = l + (r - l) * l / max(l - lo, 1e-5);
+  if (hi > 1.0) r = l + (r - l) * (1.0 - l) / max(hi - l, 1e-5);
+  return r;
+}
+vec3 shadowBlend(vec3 b, vec3 s, int mode) {
+  if (mode == 1) return b * s;                                              // multiply
+  if (mode == 2) return min(b, s);                                          // darken
+  if (mode == 3) return 1.0 - min(vec3(1.0), (1.0 - b) / max(s, vec3(1e-3)));  // colour burn
+  if (mode == 4) return max(b + s - 1.0, 0.0);                              // linear burn
+  if (mode == 5) return mix(2.0 * b * s, 1.0 - 2.0 * (1.0 - b) * (1.0 - s), step(0.5, b));  // overlay
+  if (mode == 6) {                                                          // soft light (W3C)
+    vec3 d = mix(((16.0 * b - 12.0) * b + 4.0) * b, sqrt(b), step(0.25, b));
+    return mix(b - (1.0 - 2.0 * s) * b * (1.0 - b), b + (2.0 * s - 1.0) * (d - b), step(0.5, s));
+  }
+  if (mode == 7) return shadowHueSat(s, b);                                 // colour
+  if (mode == 8) return shadowHueSat(b, s);                                 // luminosity
+  if (mode == 9) return 1.0 - (1.0 - b) * (1.0 - s);                        // screen
+  if (mode == 10) return max(b, s);                                         // lighten
+  return s;                                                                 // normal
+}
+vec3 castShadow(vec3 p, vec3 c) {
+  if (uShadowAt.w <= 0.0) return c;
+  vec3 d = p - uShadowAt.xyz;
+  float h = dot(d, uShadowUp.xyz);  // above the point (+) or below it (-)
+  float t = length(d - h * uShadowUp.xyz) / uShadowAt.w;
+  float feather = max(uShadowUp.w, 1e-3);
+  if (t >= 1.0 + feather || -h >= uShadowB.y || h >= uShadowB.z) return c;
+  float k = mix(uShadowColor.a, uShadowB.x, smoothstep(0.0, 1.0, t)) * (1.0 - smoothstep(1.0, 1.0 + feather, t));
+  k *= (1.0 - smoothstep(0.5 * uShadowB.y, uShadowB.y, -h)) * (1.0 - smoothstep(0.0, uShadowB.z, h));
+  if (k <= 0.0) return c;
+  return mix(c, clamp(shadowBlend(c, uShadowColor.rgb, int(uShadowB.w + 0.5)), 0.0, 1.0), min(k, 1.0));
+}
+`;
+
+/**
  * Pass 1, once per splat per frame: a fragment per splat (1024 per row)
  * projects it, picks its brush and works out its stroke in screen space,
  * then packs the result into two RGBA32UI textures:
@@ -108,6 +163,7 @@ float seeThrough(vec3 c, float reach) {
   float inside = (1.0 - smoothstep(0.6 * r, r, d)) * (1.0 - smoothstep(0.8 * uSeeEnd.x, uSeeEnd.x, t));
   return 1.0 - (1.0 - uSeeEnd.y) * inside;
 }
+${castShadowGlsl}
 // Fade strokes by how much the surfaces in front let through (occlusion on).
 uniform int uHide;
 // Last frame's occlusion per splat (see below), and the weight of this frame's.
@@ -344,6 +400,9 @@ void main() {
   }
   // The 'none' brush: not painted at all.
   if (style == 14) { cull(); return; }
+  // The pseudo-cast shadow (after the brush is picked, by the splat's own
+  // colour, so a splat keeps its brush as the shadow passes over it).
+  col.rgb = castShadow(p, col.rgb);
   // Volumetric opacity and tint (after the brush is picked, by the splat's own).
   float volume = 1.0;
   if (uVolScale > 0.0) {
@@ -1445,6 +1504,7 @@ float seeThrough(vec3 c, float reach) {
   float inside = (1.0 - smoothstep(0.6 * r, r, d)) * (1.0 - smoothstep(0.8 * uSeeEnd.x, uSeeEnd.x, t));
   return 1.0 - (1.0 - uSeeEnd.y) * inside;
 }
+${castShadowGlsl}
 
 out vec2 vUV;
 out float vAlpha;
@@ -1473,6 +1533,7 @@ void main() {
   if (clip.w <= 0.0 || clip.z < -clip.w || clip.z > clip.w) return;
   // Same fade toward the near plane as the strokes get.
   float near = uProj[3][2] / (uProj[2][2] - 1.0);
+  vColor = castShadow(uintBitsToFloat(t0.xyz), vColor);
   float opacity = float(t0.w >> 24) / 255.0;
   if (uVolScale > 0.0) {
     vec4 vt = volTint(z);

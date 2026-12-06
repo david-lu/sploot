@@ -26,7 +26,7 @@ export {
 export { SplootViewer, defaultAnimation, type ViewerOptions, type LoadOptions, type RenderMode, type AnimationOptions, type SortMode, type AmbientOcclusion, defaultAmbientOcclusion } from './viewer';
 export { defaultVolumetric, cloneVolumetric, sampleVolumetric, bakeVolumetric, hexToRgb, rgbToHex, VOLUMETRIC_SAMPLES, VOLUMETRIC_MAX_BLUR, type Volumetric, type VolumetricKey, type VolumetricBlend } from './volumetric';
 export { OrbitControls, type OrbitState, type DragMode } from './controls';
-export { StrokeRenderer, type FrameParams } from './renderer';
+export { StrokeRenderer, CAST_SHADOW_BLENDS, type FrameParams, type CastShadow, type CastShadowBlend } from './renderer';
 export { DepthSorter } from './sorter';
 export { MeshLayer, boxGeometry, sphereGeometry, MAX_LAYER_PARTS, RANK_TABLE, type Layer, type LayerDrawContext, type LayerFrameContext, type LayerSplats, type MeshGeometry } from './layers';
 export { GpuSorter } from './gpusort';
