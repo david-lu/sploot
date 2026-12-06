@@ -17,7 +17,7 @@ import { Character } from './character';
 import { hikerClips } from './humanoid';
 import { ANIMATION_SETS, retargetClips, type ClipPick } from './retarget';
 import type { Clip, SkinnedModel } from './rig';
-import { loadGltf } from './gltf';
+import { dropPieces, loadGltf } from './gltf';
 import { VoxelOverlay } from './voxels';
 
 export type CameraView = 'first' | 'third';
@@ -247,10 +247,10 @@ export class MonetViewer extends SplootViewer {
    * own, fitted to it (see hikerClips). A model animated
    * by hand walks and runs at the pace its clips were keyed at.
    */
-  async loadCharacter(url: string, { cloth = true } = {}) {
+  async loadCharacter(url: string, { cloth = true, drop = [] as number[][] } = {}) {
     // (Only the latest asked for is put on: one switched to quickly isn't overtaken by one still loading.)
     const asked = ++this.characterAsked;
-    const model = await loadGltf(url);
+    const model = dropPieces(await loadGltf(url), drop);
     if (this.disposed || asked !== this.characterAsked) return;
     let keyed = model.clips.length > 0;
     this.retargeted = null;

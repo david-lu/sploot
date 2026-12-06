@@ -240,3 +240,51 @@ function stayOnTheSpot(clip: Clip, joints: Joint[]) {
   }
 }
 
+
+/**
+ * Takes off a model the pieces that lie wholly inside any of `boxes` (x y z
+ * low, then x y z high, in bind space): a bag or a watch a character came
+ * with. A piece is what its triangles join up, through shared corners or
+ * corners in the same place (a seam), so a box round a bag takes the bag
+ * and none of the body it touches. Its vertices go too.
+ */
+export function dropPieces(model: SkinnedModel, boxes: number[][]) {
+  const P = model.positions, T = model.indices, nv = P.length / 3;
+  const parent = Int32Array.from({ length: nv }, (_, i) => i);
+  const root = (x: number) => { while (parent[x] !== x) x = parent[x] = parent[parent[x]]; return x; };
+  const join = (a: number, b: number) => { a = root(a); b = root(b); if (a !== b) parent[a] = b; };
+  const at = new Map<string, number>();
+  for (let v = 0; v < nv; v++) {
+    const k = `${P[v * 3].toFixed(5)},${P[v * 3 + 1].toFixed(5)},${P[v * 3 + 2].toFixed(5)}`, w = at.get(k);
+    if (w === undefined) at.set(k, v); else join(v, w);
+  }
+  for (let t = 0; t < T.length; t += 3) { join(T[t], T[t + 1]); join(T[t + 1], T[t + 2]); }
+  // (Each piece is in a box while every vertex of it is in that one.)
+  const inBox = new Map<number, boolean[]>();
+  for (let v = 0; v < nv; v++) {
+    const r = root(v), ins = boxes.map((b) => [0, 1, 2].every((c) => P[v * 3 + c] >= b[c] && P[v * 3 + c] <= b[c + 3]));
+    const was = inBox.get(r);
+    inBox.set(r, was ? was.map((x, i) => x && ins[i]) : ins);
+  }
+  const keep = Array.from({ length: nv }, (_, v) => !inBox.get(root(v))!.some(Boolean));
+  if (keep.every(Boolean)) return model;
+  const to = new Int32Array(nv).fill(-1);
+  let n = 0;
+  for (let v = 0; v < nv; v++) if (keep[v]) to[v] = n++;
+  const pick = <A extends Float32Array | Uint16Array>(a: A, per: number) => {
+    const out = new (a.constructor as new (n: number) => A)(n * per);
+    for (let v = 0; v < nv; v++) if (keep[v]) out.set(a.subarray(v * per, v * per + per), to[v] * per);
+    return out;
+  };
+  const tris: number[] = [];
+  for (let t = 0; t < T.length; t += 3) if (keep[T[t]]) tris.push(to[T[t]], to[T[t + 1]], to[T[t + 2]]);
+  model.positions = pick(P, 3);
+  model.normals = pick(model.normals, 3);
+  model.colors = pick(model.colors, 3);
+  model.bones = pick(model.bones, 4);
+  model.weights = pick(model.weights, 4);
+  if (model.uvs) model.uvs = pick(model.uvs, 2);
+  if (model.textureOf) model.textureOf = pick(model.textureOf, 1);
+  model.indices = new Uint32Array(tris);
+  return model;
+}
