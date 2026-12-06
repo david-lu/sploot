@@ -1,9 +1,14 @@
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
+import { readFileSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 // monet uses sploot from its source next door (../src), so a change there
 // shows here at once, with no build of sploot in between.
-export default defineConfig({
+//
+// `--mode site` builds it as a page of sploot's demo site, at /monet/ beside
+// it (into ../demo-dist/monet: see the root's build:demo), leaving out what
+// isn't in the repository (see leaveOutIgnored).
+export default defineConfig(({ mode }) => ({
   resolve: { alias: { sploot: resolve(__dirname, '../src/index.ts') } },
   server: {
     port: 5180,
@@ -11,5 +16,28 @@ export default defineConfig({
     // (sploot's source is outside this folder.)
     fs: { allow: [resolve(__dirname, '..')] },
   },
-  build: { outDir: 'dist' },
-});
+  ...(mode === 'site'
+    ? { base: '/monet/', build: { outDir: '../demo-dist/monet', emptyOutDir: true }, plugins: [leaveOutIgnored(resolve(__dirname, '../demo-dist/monet'))] }
+    : { build: { outDir: 'dist' } }),
+}));
+
+/**
+ * What's in public/ but ignored by git (the characters, the animation bakes
+ * whose licenses don't allow handing them on) taken back out of the build,
+ * so a build made here, where they are, publishes no more than one made from
+ * the repository. Each `public/…` line of .gitignore is a plain path (a
+ * pattern with a wildcard stops the build rather than leaking what it misses).
+ */
+function leaveOutIgnored(outDir: string): Plugin {
+  return {
+    name: 'monet-leave-out-ignored',
+    apply: 'build',
+    closeBundle() {
+      const ignored = readFileSync(resolve(__dirname, '.gitignore'), 'utf8').split('\n').map((l) => l.trim()).filter((l) => l.startsWith('public/'));
+      for (const line of ignored) {
+        if (/[*?[\]!]/.test(line)) throw new Error(`monet: .gitignore's "${line}" is a pattern; leaveOutIgnored takes plain paths`);
+        rmSync(resolve(outDir, line.slice('public/'.length)), { recursive: true, force: true });
+      }
+    },
+  };
+}

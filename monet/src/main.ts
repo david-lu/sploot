@@ -67,12 +67,12 @@ viewer.setPhysics(true);
 // swings. `drop`: boxes, in the model's own space, whose pieces are taken off
 // it, see dropPieces: the assistant's bag, and the wrist computer both wear.)
 const CHARACTERS: { key: string; label: string; url: string; title: string; cloth?: boolean; drop?: number[][] }[] = [
-  { key: 'emma', label: 'Ema', url: '/characters/emma.glb', title: 'Emma, the detective', cloth: false },
-  { key: 'lass', label: 'Lass', url: '/characters/lass.glb', title: 'A lass, in a sailor top and skirt' },
-  { key: 'nessa', label: 'Nessa', url: '/characters/nessa.glb', title: 'Nessa, in her gym uniform' },
-  { key: 'sonia', label: 'Sonia', url: '/characters/sonia.glb', title: 'Sonia, in her professor\'s coat', drop: [[-1.4, 3.08, -0.17, -1.1, 3.37, 0.12]] },
-  { key: 'sonia-assistant', label: 'Sonia (assistant)', url: '/characters/sonia-assistant.glb', title: 'Sonia, as the professor\'s assistant', drop: [[-0.62, 1.76, -0.18, 0.18, 3.4, 0.37], [-1.4, 3.08, -0.17, -1.1, 3.37, 0.12]] },
-  { key: 'bea', label: 'Bea', url: '/characters/bea.glb', title: 'Bea, in her gym uniform' },
+  { key: 'emma', label: 'Ema', url: `${import.meta.env.BASE_URL}characters/emma.glb`, title: 'Emma, the detective', cloth: false },
+  { key: 'lass', label: 'Lass', url: `${import.meta.env.BASE_URL}characters/lass.glb`, title: 'A lass, in a sailor top and skirt' },
+  { key: 'nessa', label: 'Nessa', url: `${import.meta.env.BASE_URL}characters/nessa.glb`, title: 'Nessa, in her gym uniform' },
+  { key: 'sonia', label: 'Sonia', url: `${import.meta.env.BASE_URL}characters/sonia.glb`, title: 'Sonia, in her professor\'s coat', drop: [[-1.4, 3.08, -0.17, -1.1, 3.37, 0.12]] },
+  { key: 'sonia-assistant', label: 'Sonia (assistant)', url: `${import.meta.env.BASE_URL}characters/sonia-assistant.glb`, title: 'Sonia, as the professor\'s assistant', drop: [[-0.62, 1.76, -0.18, 0.18, 3.4, 0.37], [-1.4, 3.08, -0.17, -1.1, 3.37, 0.12]] },
+  { key: 'bea', label: 'Bea', url: `${import.meta.env.BASE_URL}characters/bea.glb`, title: 'Bea, in her gym uniform' },
 ];
 const CHARACTER_KEY = 'monet.who';
 const savedWho = (() => { try { return localStorage.getItem(CHARACTER_KEY); } catch { return null; } })();

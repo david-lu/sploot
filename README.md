@@ -360,7 +360,7 @@ For more speed, raise `thinning` toward 1, set `simplify` when loading, or lower
 
 ### Deploying the demo to Vercel
 
-`vercel.json` builds the demo (`npm run build:demo`) and serves `demo-dist/`, so importing the repository into Vercel (or running `vercel` here) needs no settings. Scenes and skies load from their own hosts at run time; the site itself is static.
+`vercel.json` builds the demo (`npm run build:demo`) and serves `demo-dist/`, so importing the repository into Vercel (or running `vercel` here) needs no settings. The same build puts [monet](monet/) beside it, at `/monet/` (linked from the demo's About), without what monet's `.gitignore` leaves out of the repository. Scenes and skies load from their own hosts at run time; the site itself is static.
 
 ## Credits
 

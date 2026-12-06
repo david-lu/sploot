@@ -133,9 +133,9 @@ export interface AnimationSet {
   clips: ClipPick[];
 }
 export const ANIMATION_SETS: Record<string, AnimationSet> = {
-  ual: { url: '/animations/ual.glb', bones: UAL_BONES, clips: UAL_CLIPS },
+  ual: { url: `${import.meta.env.BASE_URL}animations/ual.glb`, bones: UAL_BONES, clips: UAL_CLIPS },
   // (Baked from the pack's .blend by scripts/bake-blender-animations.py; not in the repository.)
-  iglesias: { url: '/animations/iglesias.glb', bones: IGLESIAS_BONES, clips: IGLESIAS_CLIPS },
+  iglesias: { url: `${import.meta.env.BASE_URL}animations/iglesias.glb`, bones: IGLESIAS_BONES, clips: IGLESIAS_CLIPS },
 };
 
 const FPS = 30;
