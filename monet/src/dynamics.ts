@@ -21,10 +21,14 @@
  * pass between them. The top row is pinned where the animation puts it. The
  * mesh is carried by the grid's points, each a skinning slot of its own.
  *
- * It's stepped every frame (at up to 60 Hz: a frame with no step would leave
- * the hair aimed where the body was), and what's shown eases after it over a
- * few hundredths of a second, so a contact flickering on and off as a limb
- * swings past reads as a steady push, not a shudder.
+ * It's stepped in steps of a fixed length (STEP), however long the frames
+ * are, the animation slid to each step's own time: steps of a frame's length
+ * would make the collisions and lengths stiffer at a frame cut in two than at
+ * one stepped whole, so uneven frames would shake it. What's shown is the
+ * last two steps' offsets from the animation blended to the frame's time
+ * (one step behind), on the animation as it is now, then eased over a few
+ * hundredths of a second, so a contact flickering on and off as a limb swings
+ * past reads as a steady push, not a shudder.
  */
 import { buildCloth, type ClothGrid } from './cloth';
 import { invert, mul, slotMatrices, type SkinnedModel } from './rig';
@@ -39,6 +43,9 @@ export const dynamicsKnobs = {
   /** How long what's shown takes to follow the simulation (seconds): flicker from contacts smoothed away. */
   smooth: 0.035,
 };
+
+/** How long each step is (seconds), and the most a frame takes. */
+const STEP = 1 / 120, MAX_STEPS = 8;
 
 /** The body's capsules: joint to joint (the second may be the same joint, offset: a ball). */
 const CAPSULES: [string, string][] = [
@@ -63,7 +70,7 @@ export class Dynamics {
   /** Rest length to the point above, model units. */
   private length: Float32Array;
   /** Capsules: two (joint, offset in its rest frame) ends and a radius (and the radius of nearly all the limb's mesh, that cloth is kept outside of), model units. */
-  private caps: { a: number; oa: number[]; b: number; ob: number[]; r: number; rv: number }[] = [];
+  private caps: { a: number; oa: number[]; b: number; ob: number[]; r: number; rv: number; reach: number }[] = [];
   /** How near each chain point may come to each capsule (0: not tested), model units. */
   private near: Float32Array;
   /** The cloth's grid (see cloth.ts): its points come after the chains' (from `chains` on). */
@@ -99,8 +106,10 @@ export class Dynamics {
   private depth = new Float32Array(0);
   /** The figure's height at rest (its highest joint), model units. */
   private size = 1;
-  /** The last step's length, seconds (0: none yet). */
-  private lastH = 0;
+  /** Time not yet stepped (seconds, under a STEP), and each point's place at the last two steps. */
+  private due = 0;
+  private posLast = new Float32Array(0);
+  private posBefore = new Float32Array(0);
   /** Where the animation put the points and the capsules last frame, and where they are this step (slid between). */
   private goal0 = new Float32Array(0);
   /** Each point's offset from the animation, eased (see dynamicsKnobs.smooth), and where it's shown. */
@@ -157,8 +166,8 @@ export class Dynamics {
       // mesh; the limbs are round. Cloth is kept off a limb's outside, as wide
       // as nearly all of it.)
       const ds = vertsOf(new Set([ja])).map((p) => segDist(p, A, Bp));
-      const r = quantile(ds, TRUNK.has(a) ? 0.35 : 0.6), rv = TRUNK.has(a) ? r : quantile(ds, 0.9);
-      if (r > 0) this.caps.push({ a: ja, oa: [0, 0, 0], b: jb, ob: [0, 0, 0], r, rv });
+      const r = quantile(ds, TRUNK.has(a) ? 0.35 : 0.6), rv = TRUNK.has(a) ? r : quantile(ds, 0.9), reach = TRUNK.has(a) ? r : quantile(ds, 1);
+      if (r > 0) this.caps.push({ a: ja, oa: [0, 0, 0], b: jb, ob: [0, 0, 0], r, rv, reach });
       if (r > 0 && LEGS.has(a)) legWidth = Math.min(legWidth, 2 * r);
     }
     const head = index.get('head');
@@ -168,7 +177,7 @@ export class Dynamics {
         const c = [0, 1, 2].map((k) => vs.reduce((s, p) => s + p[k], 0) / vs.length);
         const r = quantile(vs.map((p) => Math.hypot(...sub(p, c))), 0.4);
         const o = local(head, c);
-        this.caps.push({ a: head, oa: o, b: head, ob: o, r, rv: r });
+        this.caps.push({ a: head, oa: o, b: head, ob: o, r, rv: r, reach: r });
       }
     }
     const nc = this.caps.length;
@@ -186,7 +195,7 @@ export class Dynamics {
     pts.forEach((_, i) => { if (this.above[i] >= 0 && this.aim[this.above[i]] < 0) this.aim[this.above[i]] = i; });
     this.cloth = Uint8Array.from(pts, (j) => (J[j].name.startsWith('cloth_') ? 1 : 0));
     this.length = Float32Array.from(pts, (j, i) => (this.above[i] < 0 ? 0 : Math.hypot(...sub(at(j), at(J[j].parent)))));
-    for (const a of ['pos', 'prev', 'goal', 'goal0', 'off', 'shown', 'g'] as const) this[a] = new Float32Array(all * 3);
+    for (const a of ['pos', 'prev', 'goal', 'goal0', 'off', 'posLast', 'posBefore', 'shown', 'g'] as const) this[a] = new Float32Array(all * 3);
     this.ends = new Float32Array(nc * 6);
     this.ends0 = new Float32Array(this.ends.length);
     this.endsNow = new Float32Array(this.ends.length);
@@ -219,7 +228,14 @@ export class Dynamics {
     });
     if (!grid) return;
 
-    // The grid's points and edges likewise, kept off each limb's outside (or as near as they rest, if nearer).
+    // The grid's points and edges likewise, kept off each limb's outside (or
+    // as near as they rest, if nearer); off a leg, far enough that the flat
+    // cells between them clear all of it: a straight line between two points
+    // a spacing apart on a circle cuts inside it, so the points go round a
+    // circle as much wider as that line's half-length, by Pythagoras (a shin
+    // narrower than the spacing would otherwise poke through a cell's middle).
+    // (Only the legs, which the sheet wraps: an arm that big swung against
+    // the coat would press it into the thigh.)
     this.model = grid.model;
     const R = grid.rest, E = grid.edges, ne = E.length / 2;
     const rp = (i: number) => [R[i * 3], R[i * 3 + 1], R[i * 3 + 2]];
@@ -227,13 +243,15 @@ export class Dynamics {
     this.edgeNear = new Float32Array(ne * nc);
     this.caps.forEach((c, k) => {
       const [A, Bp] = capEnds(c);
-      const keep = (d: number) => (d < 0.15 * c.r ? 0 : Math.min(c.rv, d * 0.98));
+      const clear = LEGS.has(J[c.a].name) ? Math.hypot(c.reach, grid.spacing / 2) : c.rv;
+      const keep = (d: number) => (d < 0.15 * c.r ? 0 : Math.min(clear, d * 0.98));
       for (let i = 0; i < gn; i++) if (grid.row[i] > 0) this.gridNear[i * nc + k] = keep(segDist(rp(i), A, Bp));
       for (let e = 0; e < ne; e++) if (grid.row[E[e * 2]] > 0 || grid.row[E[e * 2 + 1]] > 0) this.edgeNear[e * nc + k] = keep(segSeg(rp(E[e * 2]), rp(E[e * 2 + 1]), A, Bp, scratch));
     });
     // Inside and outside: from the trunk's middle line (hips to spine). A
-    // capsule nearer that line than the sheet where they're nearest is inside
-    // it (a leg in a skirt), else outside (a hand by it); each point's normal
+    // capsule nearer that line than the sheet where they're nearest, and no
+    // higher up it than the sheet's top, is inside it (a leg in a skirt, a
+    // foot under it), else outside (a hand by it, an arm above it); each point's normal
     // is turned to point away from the line. (Only what's inside is kept on
     // its side: a hand swung in against the hip pushes the coat the nearest
     // way, not on through to the hand's far side, into the thigh.)
@@ -246,13 +264,18 @@ export class Dynamics {
       const [T0, T1] = capEnds(this.caps[this.trunk]), ax = sub(T1, T0), al = Math.hypot(ax[0], ax[1], ax[2]);
       const off = (p: number[]) => { const q = sub(p, T0), t = (q[0] * ax[0] + q[1] * ax[1] + q[2] * ax[2]) / (al * al); return [q[0] - ax[0] * t, q[1] - ax[1] * t, q[2] - ax[2] * t]; };
       const radius = (p: number[]) => Math.hypot(...off(p));
+      const along = (p: number[]) => { const q = sub(p, T0); return (q[0] * ax[0] + q[1] * ax[1] + q[2] * ax[2]) / al; };
+      let top = -Infinity;
+      for (let i = 0; i < gn; i++) top = Math.max(top, along(rp(i)));
       const n = [0, 0, 0];
       for (let i = 0; i < gn; i++) if (gridNormal(grid, R, i, n)) { const o = off(rp(i)); this.outward[i] = n[0] * o[0] + n[1] * o[1] + n[2] * o[2] < 0 ? -1 : 1; }
+      // (Not at an open edge, the front of a coat: a leg can come out past it, so it's pushed aside, the nearest way.)
+      const open = (i: number) => grid.left[i] < 0 || grid.right[i] < 0;
       this.caps.forEach((c, k) => {
         const [A, Bp] = capEnds(c);
-        const side = (p: number[]) => { segSeg(p, p, A, Bp, scratch); const q = [p[0] - scratch[1], p[1] - scratch[2], p[2] - scratch[3]]; return radius(q) < radius(p) ? 1 : 0; };
-        for (let i = 0; i < gn; i++) if (this.gridNear[i * nc + k]) this.gridSide[i * nc + k] = side(rp(i));
-        for (let e = 0; e < ne; e++) if (this.edgeNear[e * nc + k]) { const a = rp(E[e * 2]), b = rp(E[e * 2 + 1]); segSeg(a, b, A, Bp, scratch); const t = scratch[0]; this.edgeSide[e * nc + k] = side(a.map((x, q) => x + (b[q] - x) * t)); }
+        const side = (p: number[]) => { segSeg(p, p, A, Bp, scratch); const q = [p[0] - scratch[1], p[1] - scratch[2], p[2] - scratch[3]]; const t = along(q); return radius(q) < radius(p) && t <= top ? 1 : 0; };
+        for (let i = 0; i < gn; i++) if (this.gridNear[i * nc + k] && !open(i)) this.gridSide[i * nc + k] = side(rp(i));
+        for (let e = 0; e < ne; e++) if (this.edgeNear[e * nc + k] && !open(E[e * 2]) && !open(E[e * 2 + 1])) { const a = rp(E[e * 2]), b = rp(E[e * 2 + 1]); segSeg(a, b, A, Bp, scratch); const t = scratch[0]; this.edgeSide[e * nc + k] = side(a.map((x, q) => x + (b[q] - x) * t)); }
       });
     }
     this.gridAnim = new Float32Array(gn * 16);
@@ -304,31 +327,29 @@ export class Dynamics {
     // Fresh, or moved further than a stride in a frame (put somewhere else): from the animation.
     let jump = !this.ready;
     for (let i = 0; i < n && !jump; i++) if (this.pinned(i)) jump = dist3(pos, i * 3, goal, i * 3) > 0.3 * this.size * scale;
-    if (jump) { pos.set(goal); prev.set(goal); this.goal0.set(goal); this.ends0.set(ends); this.off.fill(0); this.shown.set(goal); this.ready = true; this.lastH = 0; }
+    if (jump) { pos.set(goal); prev.set(goal); this.goal0.set(goal); this.ends0.set(ends); this.off.fill(0); this.posLast.set(goal); this.posBefore.set(goal); this.shown.set(goal); this.ready = true; this.due = 0; }
 
-    // Every frame stepped, in as many equal steps of at most a 60th of a
-    // second as it takes (at most 4), the animation's places slid from last
-    // frame's to this one's across them: a frame with no step would leave the
-    // hair aimed where the body was (a shudder at a run, every other frame at 120 Hz).
-    const span = Math.min(Math.max(dt, 0), 1 / 15);
-    if (span <= 0) { for (let k = 0; k < goal.length; k++) this.shown[k] = goal[k] + this.off[k]; this.aimJoints(world, M, O); this.frameGrid(M); return; }
-    const steps = Math.min(Math.ceil(span * 60 - 1e-6), 4), h = span / steps;
+    // As many steps of STEP as fit in the time not yet stepped (at most
+    // MAX_STEPS; a longer frame's rest is dropped), each with the animation
+    // slid from last frame's places to this one's as far as its time is
+    // between them.
+    const span = Math.min(Math.max(dt, 0), 1 / 15), h = STEP;
+    this.due += span;
     const nc = this.caps.length, near = this.near, cp = this.cp, from = this.from, g = this.g, g0 = this.goal0, e0 = this.ends0, E = this.endsNow;
-    for (let s = 1; s <= steps; s++) {
-      const f = s / steps;
+    for (let s = 0; this.due >= h; s++) {
+      if (s === MAX_STEPS) { this.due = 0; break; }
+      this.due -= h;
+      const f = span > 0 ? 1 - this.due / span : 1;
       for (let k = 0; k < g.length; k++) g[k] = g0[k] + (goal[k] - g0[k]) * f;
       for (let k = 0; k < E.length; k++) E[k] = e0[k] + (ends[k] - e0[k]) * f;
       if (this.grid) this.gridNormals(g.subarray(gs * 3));
-      // (Its speed carried over as a step this long would: a velocity, whatever the steps' lengths.)
-      const carry = this.lastH > 0 ? h / this.lastH : 1;
-      this.lastH = h;
       for (let i = 0; i < n; i++) {
         const o = i * 3;
         if (this.pinned(i)) { for (let c = 0; c < 3; c++) prev[o + c] = pos[o + c] = g[o + c]; continue; }
         const kind = i >= gs || this.cloth[i] ? dynamicsKnobs.cloth : dynamicsKnobs.hair;
         const depth = i >= gs ? this.grid!.row[i - gs] : this.depth[i];
         const pull = 1 - Math.exp(-kind.follow * (1 + 1.5 / depth) * h);
-        const keep = Math.pow(kind.keep, h * 60) * carry;
+        const keep = Math.pow(kind.keep, h * 60);
         for (let c = 0; c < 3; c++) {
           const v = (pos[o + c] - prev[o + c]) * keep;
           prev[o + c] = pos[o + c];
@@ -366,8 +387,7 @@ export class Dynamics {
           if (hits) {
             // (Moved out without gaining speed from it: slid along the body, not bounced off it.)
             const f = 1 / Math.sqrt(hits);
-            pos[o] += px * f; pos[o + 1] += py * f; pos[o + 2] += pz * f;
-            prev[o] += px * f; prev[o + 1] += py * f; prev[o + 2] += pz * f;
+            contact(pos, prev, o, px * f, py * f, pz * f);
             dx = pos[o] - pos[ou]; dy = pos[o + 1] - pos[ou + 1]; dz = pos[o + 2] - pos[ou + 2];
             const d2 = Math.hypot(dx, dy, dz);
             if (d2 > 1e-9) { const f = L / d2; pos[o] = pos[ou] + dx * f; pos[o + 1] = pos[ou + 1] + dy * f; pos[o + 2] = pos[ou + 2] + dz * f; }
@@ -375,6 +395,8 @@ export class Dynamics {
         }
         if (this.grid) this.solveGrid(scale);
       }
+      this.posBefore.set(this.posLast);
+      this.posLast.set(pos);
     }
 
     // What's shown: each point's offset from where the animation puts it,
@@ -383,9 +405,10 @@ export class Dynamics {
     // a steady push; eased as an offset, not a place, it doesn't trail behind
     // a running body).
     const ease = dynamicsKnobs.smooth > 0 ? 1 - Math.exp(-span / dynamicsKnobs.smooth) : 1;
-    const off = this.off, shown = this.shown;
+    const off = this.off, shown = this.shown, last = this.posLast, before = this.posBefore, t = this.due / h;
     for (let k = 0; k < off.length; k++) {
-      off[k] += (pos[k] - goal[k] - off[k]) * ease;
+      const at = this.pinned((k / 3) | 0) ? goal[k] : before[k] + (last[k] - before[k]) * t;
+      off[k] += (at - goal[k] - off[k]) * ease;
       shown[k] = goal[k] + off[k];
     }
     this.aimJoints(world, M, O);
@@ -417,20 +440,15 @@ export class Dynamics {
       pos[oa] += dx * f * ia; pos[oa + 1] += dy * f * ia; pos[oa + 2] += dz * f * ia;
       pos[ob] -= dx * f * ib; pos[ob + 1] -= dy * f * ib; pos[ob + 2] -= dz * f * ib;
     }
-    // Out of the body: each point (and each edge's nearest point) that's in
-    // a capsule inside the sheet, or on the wrong side of it (a shin through
-    // the sheet), moved out along the sheet's normal to the capsule's far
-    // side. (The nearest way out of a limb through the sheet runs along the
-    // sheet, and would only widen the hole round it.) Out of one outside it,
-    // a hand, the nearest way.
+    // Out of the body: each point (and each edge's nearest point) in a
+    // capsule, the nearest way out; but one on the wrong side of a capsule
+    // inside the sheet (a shin through it), along the sheet's normal to the
+    // capsule's far side. (The nearest way out of a limb through the sheet
+    // runs along the sheet, and would only widen the hole round it.)
     const nc = this.caps.length, E = this.endsNow, cp = this.cp, N = this.normal;
     const gn = G.count, u = [0, 0, 0];
-    // (Each moved at once, and taken from where it was too: moved out, not sped up.)
-    const move = (i: number, x: number, y: number, z: number) => {
-      const o = (gs + i) * 3;
-      pos[o] += x; pos[o + 1] += y; pos[o + 2] += z;
-      prev[o] += x; prev[o + 1] += y; prev[o + 2] += z;
-    };
+    // (Each moved at once, and its speed into the body dropped: moved out, not sped up, and not on back in.)
+    const move = (i: number, x: number, y: number, z: number) => contact(pos, prev, (gs + i) * 3, x, y, z);
     for (let i = 0; i < gn; i++) {
       if (!G.row[i]) continue;
       const o = (gs + i) * 3;
@@ -440,14 +458,15 @@ export class Dynamics {
         const want = this.gridNear[i * nc + k] * scale;
         if (!want) continue;
         const side = this.gridSide[i * nc + k];
-        if (side && (N[i * 3] || N[i * 3 + 1] || N[i * 3 + 2])) {
-          for (let c = 0; c < 3; c++) u[c] = N[i * 3 + c] * side;
+        const r = segSegAt(pos, o, o, E, k * 6, cp);
+        // (The limb's nearest point outward of it: through the sheet.)
+        if (side && cp[1] * N[i * 3] + cp[2] * N[i * 3 + 1] + cp[3] * N[i * 3 + 2] < 0) {
+          for (let c = 0; c < 3; c++) u[c] = N[i * 3 + c];
           const t = exitAlong(pos, o, u, E, k * 6, want);
           if (t <= 0) continue;
           px += u[0] * t; py += u[1] * t; pz += u[2] * t; hits++;
           continue;
         }
-        const r = segSegAt(pos, o, o, E, k * 6, cp);
         if (r >= want || r < 1e-9) continue;
         const f = (want - r) / r;
         px += cp[1] * f; py += cp[2] * f; pz += cp[3] * f; hits++;
@@ -466,7 +485,7 @@ export class Dynamics {
         let px = cp[1], py = cp[2], pz = cp[3], f = (want - r) / r;
         for (let c = 0; c < 3; c++) u[c] = (N[a * 3 + c] * (1 - s) + N[b * 3 + c] * s) * side;
         const ul = Math.hypot(u[0], u[1], u[2]);
-        if (side && ul > 1e-9) {
+        if (side && ul > 1e-9 && px * u[0] + py * u[1] + pz * u[2] < 0) {
           for (let c = 0; c < 3; c++) { u[c] /= ul; q[c] = pos[(gs + a) * 3 + c] * (1 - s) + pos[(gs + b) * 3 + c] * s; }
           f = exitAlong(q, 0, u, E, k * 6, want);
           if (f <= 0) continue;
@@ -704,4 +723,17 @@ function exitAlong(p: ArrayLike<number>, o: number, u: number[], e: Float32Array
     }
   }
   return out > 0 ? out : 0;
+}
+/**
+ * Point o of `pos` moved out of the body by (x, y, z), and its speed (from
+ * `prev`) into the body along that way dropped, the rest kept: moved out, not
+ * sped up by the move (it would bounce), and not still heading back in (it
+ * would go in again next step, and out, a chatter).
+ */
+function contact(pos: Float32Array, prev: Float32Array, o: number, x: number, y: number, z: number) {
+  const l = Math.hypot(x, y, z);
+  const vn = l > 1e-12 ? ((pos[o] - prev[o]) * x + (pos[o + 1] - prev[o + 1]) * y + (pos[o + 2] - prev[o + 2]) * z) / l : 0;
+  const drop = vn < 0 ? vn / l : 0;
+  pos[o] += x; pos[o + 1] += y; pos[o + 2] += z;
+  prev[o] += x + x * drop; prev[o + 1] += y + y * drop; prev[o + 2] += z + z * drop;
 }
