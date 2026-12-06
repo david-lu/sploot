@@ -21,6 +21,7 @@
  */
 import type { Vec3 } from 'sploot';
 import { noFigure } from './humanoid';
+import { Dynamics } from './dynamics';
 import { Pose, blendPoses, mul, sampleClip, slotMatrices, worldMatrices, type Clip, type SkinnedModel } from './rig';
 import { SkinnedLayer } from './skinned';
 
@@ -93,6 +94,8 @@ export class Character {
   private last: Vec3 | null = null;
   private lastUp: number | null = null;
   private lastSkin: Float32Array | null = null;
+  /** Its hair and cloth, swinging (see dynamics.ts). */
+  private dynamics!: Dynamics;
 
   constructor(model: SkinnedModel = noFigure()) {
     this.setModel(model);
@@ -110,6 +113,7 @@ export class Character {
     // Its size and where its feet are, from the mesh skinned to the rest pose.
     const rest = new Pose(n).rest(model.joints);
     slotMatrices(model, worldMatrices(model.joints, rest, this.world), this.skin);
+    this.dynamics = new Dynamics(model, this.world, this.skin);
     const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
     const p = model.positions, b = model.bones, w = model.weights, s = this.skin;
     for (let v = 0; v < p.length / 3; v++) {
@@ -188,6 +192,7 @@ export class Character {
     this.fwdBefore = null;
     this.tilt = [0, 0, 0];
     this.lastSkin = null;
+    this.dynamics.reset();
   }
 
   /** A joint's height (in `world`, by default this frame's), figure heights. */
@@ -390,7 +395,6 @@ export class Character {
       blendPoses(P.out, [[P.ground, 1 - st.air], [P.air, st.air]]);
     } else P.out.copy(P.ground);
     worldMatrices(J, P.out, this.world);
-    slotMatrices(this.model, this.world, this.skin);
 
     // On the floor: the lowest foot to where it is at rest (running, only
     // if it's below: a run leaves the ground between strides). In the air,
@@ -425,6 +429,9 @@ export class Character {
       k.feet[0], k.feet[1], k.feet[2], 1,
     ]);
     const matrix = mul(mul(place, new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -ground, 0, 1])), this.norm);
+    // The hair and cloth swung where it is in the world, then the mesh skinned.
+    this.dynamics.step(dt, this.world, matrix);
+    slotMatrices(this.model, this.world, this.skin);
     this.layer.up = up;
     // Sorted nearer than they are, the parts near the ground most: the
     // strokes of the ground round and under a foot stay behind it, where

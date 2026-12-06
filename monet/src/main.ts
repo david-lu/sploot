@@ -11,6 +11,7 @@ import { withHelpButton } from '../../demo/popup';
 import { buildEffectsUI } from '../../demo/effects-ui';
 import { BRUSHES, type Brush } from './strokes';
 import { defaultPaint, type PaintTexture } from './skinned';
+import { dynamicsKnobs } from './dynamics';
 import { defaultSplatStyle, splatStyle, type FillSplats, type OutlineSplats, type PseudoSplatStyle, type SplatKnobs } from './splats';
 import { USER, presetLook } from '../../demo/presets';
 
@@ -362,7 +363,7 @@ function characterPanel(container: HTMLElement) {
   };
   container.append(
     group('Body', true, characterRow(), ...bodyRows()),
-    group('Animation', true, ...moveRows()),
+    group('Animation', true, ...moveRows(), swingRow()),
     group('Shading', true,
       withHelpButton(el('div', { className: 'row wide', title: 'How the character is shaded' },
         el('label', { textContent: 'Shading' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Shading' }, ...buttons))),
@@ -394,6 +395,19 @@ function characterPanel(container: HTMLElement) {
     container.append(groupOf(title, openByDefault, body));
     return body;
   }, el);
+}
+
+/** Whether the hair and cloth swing (see dynamics.ts; remembered between visits). */
+function swingRow() {
+  const KEY = 'monet.swing';
+  const saved = (() => { try { return localStorage.getItem(KEY); } catch { return null; } })();
+  if (saved !== null) dynamicsKnobs.on = saved === '1';
+  const box = el('input', { type: 'checkbox', checked: dynamicsKnobs.on });
+  box.onchange = () => {
+    dynamicsKnobs.on = box.checked;
+    try { localStorage.setItem(KEY, box.checked ? '1' : '0'); } catch { /* private mode */ }
+  };
+  return withHelpButton(el('label', { className: 'check', title: 'Hair and cloth (skirts, a coat) swing as she moves, kept out of her body and limbs; off, they move stiffly with her' }, box, 'Hair and cloth swing'));
 }
 
 /**
