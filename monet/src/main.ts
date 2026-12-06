@@ -62,8 +62,9 @@ viewer.setPhysics(true);
 // The character: a rigged glTF model, ?model=/path/to/model.glb, or else
 // the one picked in the panel (CHARACTERS), Emma at first, where they've
 // been put in public/characters (they aren't in the repository).
-const CHARACTERS: { key: string; label: string; url: string; title: string }[] = [
-  { key: 'emma', label: 'Ema', url: '/characters/emma.glb', title: 'Emma, the detective' },
+// (`cloth: false`: its cloth is carried as skinned, not swung; only its hair swings.)
+const CHARACTERS: { key: string; label: string; url: string; title: string; cloth?: boolean }[] = [
+  { key: 'emma', label: 'Ema', url: '/characters/emma.glb', title: 'Emma, the detective', cloth: false },
   { key: 'lass', label: 'Lass', url: '/characters/lass.glb', title: 'A lass, in a sailor top and skirt' },
   { key: 'nessa', label: 'Nessa', url: '/characters/nessa.glb', title: 'Nessa, in her gym uniform' },
   { key: 'sonia', label: 'Sonia', url: '/characters/sonia.glb', title: 'Sonia, in her professor\'s coat' },
@@ -73,8 +74,8 @@ const CHARACTERS: { key: string; label: string; url: string; title: string }[] =
 const CHARACTER_KEY = 'monet.who';
 const savedWho = (() => { try { return localStorage.getItem(CHARACTER_KEY); } catch { return null; } })();
 let who = CHARACTERS.find((c) => c.key === savedWho) ?? CHARACTERS[0];
-const loadCharacter = (url: string) => viewer.loadCharacter(url).catch((e) => console.error(`monet: couldn't load ${url}:`, e));
-loadCharacter(params.get('model') ?? who.url);
+const loadCharacter = (url: string, cloth?: boolean) => viewer.loadCharacter(url, { cloth }).catch((e) => console.error(`monet: couldn't load ${url}:`, e));
+loadCharacter(params.get('model') ?? who.url, params.get('model') ? undefined : who.cloth);
 
 // --- The dock at the right: its panels stacked (see panel-stack.ts). The
 // style: the sploot demo's panel of visual settings (see demo/visual-panel.ts),
@@ -430,7 +431,7 @@ function characterRow() {
     const c = CHARACTERS.find((x) => x.key === select.value);
     if (!c) return;
     who = c;
-    loadCharacter(c.url);
+    loadCharacter(c.url, c.cloth);
     try { localStorage.setItem(CHARACTER_KEY, c.key); } catch { /* private mode */ }
   };
   // (Grayed out where its model isn't there: the dev server answers a missing file with the page.)

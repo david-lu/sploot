@@ -96,6 +96,8 @@ export class Character {
   private lastSkin: Float32Array | null = null;
   /** Its hair and cloth, swinging (see dynamics.ts). */
   private dynamics!: Dynamics;
+  /** Whether its cloth swings (setModel; false: carried as skinned, only its hair swings). */
+  cloth = true;
 
   constructor(model: SkinnedModel = noFigure()) {
     this.setModel(model);
@@ -111,7 +113,7 @@ export class Character {
     // Its hair and cloth (the cloth carried by a grid of slots of its own: the model drawn is a copy with them, see cloth.ts).
     const rest = new Pose(n).rest(model.joints);
     worldMatrices(model.joints, rest, this.world);
-    this.dynamics = new Dynamics(model, this.world);
+    this.dynamics = new Dynamics(model, this.world, this.cloth);
     model = this.model = this.dynamics.model;
     this.skin = new Float32Array(model.slots.length * 16);
 
