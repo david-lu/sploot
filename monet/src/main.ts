@@ -61,8 +61,8 @@ const viewer = new MonetViewer({
 (window as unknown as { viewer: MonetViewer }).viewer = viewer;
 viewer.setPhysics(true);
 // The character: a rigged glTF model, ?model=/path/to/model.glb, or else
-// the one picked in the panel (CHARACTERS), Emma at first, where they've
-// been put in public/characters (they aren't in the repository).
+// the one picked in the panel (CHARACTERS), Emma at first, from
+// public/characters (in the repository, licensed from their owners).
 // (`cloth: false`: its cloth is carried as skinned, not swung; only its hair
 // swings. `drop`: boxes, in the model's own space, whose pieces are taken off
 // it, see dropPieces: the assistant's bag, and the wrist computer both wear.)

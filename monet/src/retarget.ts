@@ -134,7 +134,7 @@ export interface AnimationSet {
 }
 export const ANIMATION_SETS: Record<string, AnimationSet> = {
   ual: { url: `${import.meta.env.BASE_URL}animations/ual.glb`, bones: UAL_BONES, clips: UAL_CLIPS },
-  // (Baked from the pack's .blend by scripts/bake-blender-animations.py; not in the repository.)
+  // (Baked from the pack's .blend by scripts/bake-blender-animations.py; licensed from its owner.)
   iglesias: { url: `${import.meta.env.BASE_URL}animations/iglesias.glb`, bones: IGLESIAS_BONES, clips: IGLESIAS_CLIPS },
 };
 

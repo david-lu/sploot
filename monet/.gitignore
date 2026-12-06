@@ -1,7 +1,4 @@
 node_modules
 dist
-public/characters/
-# Kevin Iglesias's animations, baked (licensed for use in a game, not as extractable files)
-public/animations/iglesias.glb
 # Unity-chan's motions, baked (© Unity Technologies Japan/UCL; licensed for use in a game, not as extractable files)
 public/animations/unitychan.glb
