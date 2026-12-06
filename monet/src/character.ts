@@ -103,17 +103,21 @@ export class Character {
 
   /** Animate and draw this model instead (clips found by name: idle, walk, run, jump or air, land). */
   setModel(model: SkinnedModel) {
-    this.model = model;
     const n = model.joints.length;
     this.pose = { idle: new Pose(n), walk: new Pose(n), run: new Pose(n), air: new Pose(n), land: new Pose(n), ground: new Pose(n), out: new Pose(n) };
     this.world = new Float32Array(n * 16);
-    this.skin = new Float32Array(model.slots.length * 16);
     this.lastSkin = null;
 
-    // Its size and where its feet are, from the mesh skinned to the rest pose.
+    // Its hair and cloth (the cloth carried by a grid of slots of its own: the model drawn is a copy with them, see cloth.ts).
     const rest = new Pose(n).rest(model.joints);
-    slotMatrices(model, worldMatrices(model.joints, rest, this.world), this.skin);
-    this.dynamics = new Dynamics(model, this.world, this.skin);
+    worldMatrices(model.joints, rest, this.world);
+    this.dynamics = new Dynamics(model, this.world);
+    model = this.model = this.dynamics.model;
+    this.skin = new Float32Array(model.slots.length * 16);
+
+    // Its size and where its feet are, from the mesh skinned to the rest pose.
+    slotMatrices(model, this.world, this.skin);
+    this.dynamics.writeSlots(this.skin);
     const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
     const p = model.positions, b = model.bones, w = model.weights, s = this.skin;
     for (let v = 0; v < p.length / 3; v++) {
@@ -432,6 +436,7 @@ export class Character {
     // The hair and cloth swung where it is in the world, then the mesh skinned.
     this.dynamics.step(dt, this.world, matrix);
     slotMatrices(this.model, this.world, this.skin);
+    this.dynamics.writeSlots(this.skin);
     this.layer.up = up;
     // Sorted nearer than they are, the parts near the ground most: the
     // strokes of the ground round and under a foot stay behind it, where
