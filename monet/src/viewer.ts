@@ -575,7 +575,7 @@ export class MonetViewer extends SplootViewer {
     // The surroundings count only joined to the scene: the ground running
     // out to the hills, not the clouds.
     const core = far && st ? { center: st.center, radius: r0 } : undefined;
-    buildCollision(data, use, { threshold, core, signal: abort.signal }).then((grid) => {
+    buildCollision(data, use, { threshold, core, up: normalize(this.controls.up), signal: abort.signal }).then((grid) => {
       if (this.disposed || this.collisionFrom !== src || this.collisionAbort !== abort) return;
       this.collisionAbort = null;
       this.collisionGrid = this.physics.grid = grid;
