@@ -187,14 +187,16 @@ export class MonetViewer extends SplootViewer {
    * by hand walks and runs at the pace its clips were keyed at.
    */
   async loadCharacter(url: string) {
+    // (Only the latest asked for is put on: one switched to quickly isn't overtaken by one still loading.)
+    const asked = ++this.characterAsked;
     const model = await loadGltf(url);
-    if (this.disposed) return;
+    if (this.disposed || asked !== this.characterAsked) return;
     let keyed = model.clips.length > 0;
     this.retargeted = null;
     this.walkPlayback = 1;
     if (!keyed) {
       const clips = await this.keyedClips(model);
-      if (this.disposed) return;
+      if (this.disposed || asked !== this.characterAsked) return;
       if (clips?.length) { model.clips = clips; keyed = true; this.retargeted = model; }
       else model.clips = hikerClips(model) ?? [];
     }
@@ -266,6 +268,8 @@ export class MonetViewer extends SplootViewer {
   }
   /** The model whose clips were retargeted here (and are again when a move changes). */
   private retargeted: SkinnedModel | null = null;
+  /** How many characters have been asked for (loadCharacter): only the latest is put on. */
+  private characterAsked = 0;
 
   /** How much of the character's resting arch every move straightens out (`retargetClips`' `back`): Ema rests with her spine and chest leaning back. */
   straightenBack = 0.4;
