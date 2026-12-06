@@ -16,6 +16,7 @@ import type { SkinnedModel } from './rig';
 import { Contours, StrokeRenderer, linkProgram, partsOf, type Brush } from './strokes';
 import { PseudoSplats, splatStyle, type PseudoSplatStyle } from './splats';
 import { CharacterEffects, GRADE_GLSL } from './effects';
+import { LIGHT_BLENDS, LIGHT_BLEND_GLSL, type LightBlend } from './sidelight';
 import type { ColorEffect } from 'sploot';
 
 const vert = /* glsl */ `#version 300 es
@@ -97,11 +98,15 @@ uniform uint uDabStep[2]; // the step its dabs are shaken to (0: still)
 uniform vec3 uDiffuse;    // the light's colour on the lit side
 uniform vec3 uShadowCol;  // and the shadow's
 uniform vec4 uSpec;       // the highlight: colour, and how bright (0: none)
+uniform vec3 uSideDir[3];  // toward the lights from her left, right and overhead, view space (see sideLight)
+uniform vec4 uSideCol[3];  // each's colour times how bright, and how opaque its blend (0: off)
+uniform int uSideMode[3];  // and its blend (see LIGHT_BLENDS)
 uniform bool uEdgePass;  // drawing that
 uniform bool uSmooth;    // plain diffuse shading: no bands, no paint
 uniform bool uUseTex;    // the model's textures (off: its colours alone)
 out vec4 o;
 ${GRADE_GLSL}
+${LIGHT_BLEND_GLSL}
 
 uint hash(uint x) {
   x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
@@ -310,6 +315,20 @@ void main() {
     if (j.z > 0.0) pc = max(hueRotate(pc, paint[i] * j.z * (d.b.y - 0.5) * 2.0), 0.0);
   }
   vec3 c = pc * shade;
+  // Light from either side and from overhead, the colour seen there (see
+  // sidelight.ts), on what's turned well toward it (not what faces the
+  // camera: a rim down her sides, over her head and shoulders), its edge
+  // dragged as the key light's is, a narrower drag.
+  // Each blended over her colour by its own mode (Lighten by default:
+  // each channel the lighter of hers and the light's), as opaque as asked.
+  for (int i = 0; i < 3; i++) {
+    if (uSideCol[i].a <= 0.0) continue;
+    float s = dot(n, uSideDir[i]);
+    float w = uSmooth ? smoothstep(0.3, 0.6, s) : brushStep(s + 0.1 * bristle, 0.4, mix(0.04, 0.2, rough) + 0.1 * soft, tex1, rough);
+    // (None where she faces the camera: an eye's normal leans with the head's curve.)
+    w *= 1.0 - smoothstep(0.7, 0.9, n.z);
+    c = mix(c, lightBlend(clamp(c, 0.0, 1.0), uSideCol[i].rgb, uSideMode[i]), w * uSideCol[i].a);
+  }
   // The highlight: the key light's reflection (smooth: a soft one), fainter on soft surfaces.
   if (uSpec.a > 0.0) {
     float sp = pow(max(dot(n, normalize(uLight + v)), 0.0), mix(60.0, 20.0, soft));
@@ -354,6 +373,27 @@ export interface PaintTexture {
 }
 
 /** The two textures' defaults: a large one, still, and a small one over it, animated. */
+/** One of her three lights: on, how bright (times the colour seen that way), how opaque its blend, and the blend. */
+export interface OneLight { on: boolean; strength: number; opacity: number; blend: LightBlend }
+/** Her three lights, from her left, her right and overhead (see SkinnedLayer.sideLight). */
+export interface SideLights {
+  on: boolean;
+  source: 'picture' | 'scene';
+  spread: number;
+  reach: number;
+  lights: { left: OneLight; right: OneLight; overhead: OneLight };
+}
+/** The three lights in the shaders' order. */
+export const LIGHT_NAMES = ['left', 'right', 'overhead'] as const;
+export const defaultSideLights = (): SideLights => ({
+  on: true, source: 'picture', spread: 1, reach: 2,
+  lights: {
+    left: { on: true, strength: 1.3, opacity: 1, blend: 'lighten' },
+    right: { on: true, strength: 1.3, opacity: 1, blend: 'lighten' },
+    overhead: { on: true, strength: 1, opacity: 1, blend: 'lighten' },
+  },
+});
+
 export const defaultPaint: [PaintTexture, PaintTexture] = [
   { dabs: 48, amount: 1, brightness: 0.14, saturation: 0, hue: 0, warmth: 0.035, shade: 0.28, bristles: 1, stretch: 2.6, animated: false },
   { dabs: 140, amount: 0.35, brightness: 0.08, saturation: 0.03, hue: 4, warmth: 0, shade: 0.1, bristles: 1.5, stretch: 2.5, animated: true },
@@ -449,6 +489,18 @@ export class SkinnedLayer implements Layer {
    * pseudo-splats and her lines as they're made, under the picture's own.
    */
   readonly grade = new CharacterEffects();
+  /**
+   * Light from her left, her right and overhead, each coloured by what's
+   * seen that way (see sidelight.ts): all on or off; where the colour's
+   * found (`source`: `'picture'`, the picture beside her, or `'scene'`,
+   * the scene's splats beside her in 3D); how far out to look, `spread`
+   * for the picture (its Gaussian a quarter of her height on it, times
+   * this) and `reach` for the scene (times her height); and each light's
+   * own settings (`lights`). The viewer finds the colours each frame (`sideLit`).
+   */
+  sideLight: SideLights = defaultSideLights();
+  /** This frame's lights, left, right and overhead: toward each (world), and the colour seen there (set by the viewer). */
+  sideLit: { dirs: [Vec3, Vec3, Vec3]; colors: [Vec3, Vec3, Vec3] } = { dirs: [[-1, 0, 0], [1, 0, 0], [0, 1, 0]], colors: [[0, 0, 0], [0, 0, 0], [0, 0, 0]] };
   /** Her effects (see `setEffects`). Treat as read-only. */
   get effects(): ColorEffect[] { return this.grade.effects; }
   /** Her effects, top first, or a name from sploot's `effectPresets`; null clears them. */
@@ -554,14 +606,14 @@ export class SkinnedLayer implements Layer {
     const ps = this.pseudoSplat, model = this.model;
     if (!model || !model.indices.length || ((!ps.fill.on || ps.fill.amount <= 0) && (!ps.outline.on || ps.outline.amount <= 0))) return null;
     const g = this.prepare(ctx.gl, model);
-    const { diffuse, shadow, spec } = this.setUniforms(ctx.gl, g, model, ctx);
+    const { diffuse, shadow, spec, sideDir, sideCol, sideMode } = this.setUniforms(ctx.gl, g, model, ctx);
     this.ensureEdges(ctx.gl, ctx.view, g.count);
     ctx.gl.bindVertexArray(null);
     if (!this.edges?.ok) return null;
     this.pseudo ??= new PseudoSplats(ctx.gl, model);
     const count = this.pseudo.write({
       ctx, model: this.matrix, joints: g.tex, textures: g.textures, cutoffs: g.cutoffs, softs: g.softs, useTex: this.textures, edges: this.edges.tex,
-      style: ps, height: this.height, light: this.light, diffuse, shadow, spec,
+      style: ps, height: this.height, light: this.light, diffuse, shadow, spec, sideDir, sideCol, sideMode,
       fine: this.fineness(ctx.gl, ctx), grade: this.grade.bind(ctx.gl),
     });
     return count ? { texture: this.pseudo.texture, count } : null;
@@ -682,9 +734,23 @@ export class SkinnedLayer implements Layer {
     gl.uniform3fv(g.u.uDiffuse, diffuse);
     gl.uniform3fv(g.u.uShadowCol, shadow);
     gl.uniform4fv(g.u.uSpec, spec);
+    // The three lights: their directions into view space, their colours times how bright, how opaque and their blends.
+    const sl = this.sideLight, sideDir = new Float32Array(9), sideCol = new Float32Array(12), sideMode = new Int32Array(3);
+    for (let i = 0; i < 3; i++) {
+      const one = sl.lights[LIGHT_NAMES[i]], on = sl.on && one.on, k = Math.max(one.strength, 0);
+      sideMode[i] = Math.max(0, LIGHT_BLENDS.indexOf(one.blend));
+      const [x, y, z] = this.sideLit.dirs[i], c = this.sideLit.colors[i];
+      const dx = v[0] * x + v[4] * y + v[8] * z, dy = v[1] * x + v[5] * y + v[9] * z, dz = v[2] * x + v[6] * y + v[10] * z;
+      const dl = Math.hypot(dx, dy, dz) || 1;
+      sideDir.set([dx / dl, dy / dl, dz / dl], i * 3);
+      sideCol.set([c[0] * k, c[1] * k, c[2] * k, on ? Math.min(Math.max(one.opacity, 0), 1) : 0], i * 4);
+    }
+    gl.uniform3fv(g.u.uSideDir, sideDir);
+    gl.uniform4fv(g.u.uSideCol, sideCol);
+    gl.uniform1iv(g.u.uSideMode, sideMode);
     gl.bindVertexArray(g.vao);
     gl.uniform1i(g.u.uEdgePass, 0);
-    return { diffuse, shadow, spec };
+    return { diffuse, shadow, spec, sideDir, sideCol, sideMode };
   }
 
   /** The figure's depth and normals for this pose, view and target (drawn once for them: see drawEdges). */
@@ -1027,7 +1093,7 @@ function splitParts(m: SkinnedModel, max = 24): Part[] {
 function link(gl: WebGL2RenderingContext) {
   const p = linkProgram(gl, vert, frag, 'skinned');
   const u: Record<string, WebGLUniformLocation | null> = {};
-  for (const name of ['uModel', 'uView', 'uProj', 'uJoints', 'uLight', 'uUp', 'uFlat', 'uPaint', 'uTexWobble', 'uStep', 'uRough', 'uEdge', 'uRagged', 'uJitter', 'uDab', 'uDabStep', 'uTextures', 'uCutoff', 'uSoft', 'uEdgePass', 'uSmooth', 'uUseTex', 'uDiffuse', 'uShadowCol', 'uSpec', 'uGradeSize']) u[name] = gl.getUniformLocation(p, name);
+  for (const name of ['uModel', 'uView', 'uProj', 'uJoints', 'uLight', 'uUp', 'uFlat', 'uPaint', 'uTexWobble', 'uStep', 'uRough', 'uEdge', 'uRagged', 'uJitter', 'uDab', 'uDabStep', 'uTextures', 'uCutoff', 'uSoft', 'uEdgePass', 'uSmooth', 'uUseTex', 'uDiffuse', 'uShadowCol', 'uSpec', 'uGradeSize', 'uSideDir', 'uSideCol', 'uSideMode']) u[name] = gl.getUniformLocation(p, name);
   CharacterEffects.link(gl, p);
   return { prog: p, u };
 }

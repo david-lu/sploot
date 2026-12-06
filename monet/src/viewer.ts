@@ -19,6 +19,7 @@ import { ANIMATION_SETS, retargetClips, type ClipPick } from './retarget';
 import type { Clip, SkinnedModel } from './rig';
 import { dropPieces, loadGltf } from './gltf';
 import { VoxelOverlay } from './voxels';
+import { ColourVolume, PictureSides } from './sidelight';
 
 export type CameraView = 'first' | 'third';
 /** What a retargeted character does that's picked from MonetViewer.MOVES. */
@@ -96,6 +97,11 @@ export class MonetViewer extends SplootViewer {
   private lastView: Float32Array | null = null;
   /** The character's CPU time in the frames of the last second (its animation and bones): when, and ms. */
   private characterTimes: { at: number; ms: number }[] = [];
+  /** The scene's colours, binned, for the character's side lights (see sidelight.ts), and the splats it was built from. */
+  private colours: ColourVolume | null = null;
+  /** The picture, shrunk and read back, for the side lights' other source (see sidelight.ts). */
+  private sides: PictureSides | null = null;
+  private coloursFrom: object | null = null;
 
   constructor(opts: MonetOptions = {}) {
     // Sorted on the GPU, in the frame: the order is always the frame's own,
@@ -168,7 +174,72 @@ export class MonetViewer extends SplootViewer {
     const mid: Vec3 = [eye[0] - up[0] * m, eye[1] - up[1] * m, eye[2] - up[2] * m];
     this.seeThrough = this.viewMode === 'third' ? { to: mid, radius: H * 0.6, stop: H * 0.55, opacity: this.seeThroughOpacity } : null;
     this.castShadow = this.viewMode === 'third' && this.characterLoaded ? this.shadowUnder(eye, up, h, H) : null;
+    if (this.viewMode === 'third' && this.characterLoaded) this.lightSides(dt, mid, up, H);
     void now;
+  }
+
+  /**
+   * The character's side lights this frame (see SkinnedLayer.sideLight):
+   * the colour seen to her left and to her right, as the camera faces,
+   * level, and above her: on the picture beside her (`'picture'`), or in the scene's
+   * splats from her middle out to `reach` times her height (`'scene'`);
+   * eased toward over a quarter of a second, so walking past a tree
+   * brightens her side rather than flashing it. Redrawn while they change.
+   */
+  private lightSides(dt: number, mid: Vec3, up: Vec3, H: number) {
+    const layer = this.character.layer, sl = layer.sideLight;
+    if (!sl.on) return;
+    const over = sl.lights.overhead.on;
+    const { right } = this.controls.levelAxes();
+    const r = normalize(right), l: Vec3 = [-r[0], -r[1], -r[2]];
+    let seen: (Vec3 | null)[];
+    if (sl.source === 'picture') {
+      const sides = this.sides, view = this.lastView;
+      if (!sides || !view) return;
+      sides.poll();
+      // Her middle and height on the picture, as shares of its height (x from its left, y from its top).
+      const { width, height } = this.canvas, aspect = width / height, proj = this.controls.projection(aspect);
+      const onPicture = (p: Vec3): [number, number] | null => {
+        const v = [0, 1, 2, 3].map((i) => view[i] * p[0] + view[4 + i] * p[1] + view[8 + i] * p[2] + view[12 + i]);
+        const c = [0, 1, 3].map((i) => proj[i] * v[0] + proj[4 + i] * v[1] + proj[8 + i] * v[2] + proj[12 + i] * v[3]);
+        if (c[2] <= 1e-6) return null;
+        return [(c[0] / c[2] * 0.5 + 0.5) * aspect, 0.5 - (c[1] / c[2]) * 0.5];
+      };
+      const m = onPicture(mid), top = onPicture([mid[0] + up[0] * H / 2, mid[1] + up[1] * H / 2, mid[2] + up[2] * H / 2]);
+      if (!m || !top) return;
+      const tall = 2 * Math.hypot(top[0] - m[0], top[1] - m[1]), sigma = tall * 0.25 * Math.max(sl.spread, 0.05);
+      // (Her half-width about a fifth of her height: her shoulders, her coat's sleeves.)
+      seen = [sides.side(m[0], m[1], tall * 0.2, sigma, -1), sides.side(m[0], m[1], tall * 0.2, sigma, 1),
+        over ? sides.above(m[0], m[1] - tall / 2, sigma) : null];
+    } else {
+      const src = this.cleaned;
+      if (!src) return;
+      if (this.coloursFrom !== src) {
+        this.coloursFrom = src;
+        const { data } = src, st = this.stats;
+        this.colours = new ColourVolume(data, data.count - (data.environment ?? 0), st ? { center: st.center, radius: st.coreRadius } : undefined);
+      }
+      const vol = this.colours!;
+      const reach = Math.max(sl.reach, 0.1) * H;
+      // (From a little out from her middle, past her own width.)
+      const out = (d: Vec3): Vec3 => [mid[0] + d[0] * H * 0.15, mid[1] + d[1] * H * 0.15, mid[2] + d[2] * H * 0.15];
+      seen = [vol.side(out(l), l, up, reach), vol.side(out(r), r, up, reach),
+        // (Overhead: from the top of her head, up.)
+        over ? vol.side([mid[0] + up[0] * H * 0.55, mid[1] + up[1] * H * 0.55, mid[2] + up[2] * H * 0.55], up, r, reach) : null];
+    }
+    const lit = layer.sideLit, k = 1 - Math.exp(-dt / 0.25);
+    let change = 0;
+    for (let i = 0; i < 3; i++) {
+      const c = lit.colors[i], to = seen[i];
+      if (!to) continue;
+      for (let j = 0; j < 3; j++) {
+        const next = c[j] + (to[j] - c[j]) * k;
+        change = Math.max(change, Math.abs(next - c[j]));
+        c[j] = next;
+      }
+    }
+    lit.dirs = [l, r, [...up]];
+    if (change > 0.002) this.layerChanged();
   }
 
   /**
@@ -226,6 +297,10 @@ export class MonetViewer extends SplootViewer {
   }
 
   protected afterDraw() {
+    // (The picture for the side lights, before any overlay goes on it.)
+    const sl = this.character.layer.sideLight;
+    if (sl.on && sl.source === 'picture' && this.viewMode === 'third' && this.characterLoaded && !this.snapshotting)
+      (this.sides ??= new PictureSides(this.renderer.gl)).capture(this.canvas.width, this.canvas.height);
     if (!this.collisionShown || this.snapshotting || !this.lastView) return;
     const { width, height } = this.canvas;
     this.overlay.draw(this.lastView, this.controls.projection(width / height), width, height, this.controls.up);
@@ -507,6 +582,7 @@ export class MonetViewer extends SplootViewer {
   dispose() {
     this.collisionAbort?.abort();
     this.overlay.dispose();
+    this.sides?.dispose();
     super.dispose();
   }
 }

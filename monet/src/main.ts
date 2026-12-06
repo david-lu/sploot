@@ -10,7 +10,8 @@ import { percent, scrubNumber } from '../../demo/scrub-number';
 import { withHelpButton } from '../../demo/popup';
 import { buildEffectsUI } from '../../demo/effects-ui';
 import { BRUSHES, type Brush } from './strokes';
-import { defaultPaint, type PaintTexture } from './skinned';
+import { defaultPaint, defaultSideLights, LIGHT_NAMES, type PaintTexture, type SideLights } from './skinned';
+import { LIGHT_BLENDS, LIGHT_BLEND_NAMES, type LightBlend } from './sidelight';
 import { dynamicsKnobs } from './dynamics';
 import { defaultSplatStyle, splatStyle, type FillSplats, type OutlineSplats, type PseudoSplatStyle, type SplatKnobs } from './splats';
 import { USER, presetLook } from '../../demo/presets';
@@ -111,8 +112,19 @@ function characterPanel(container: HTMLElement) {
     brush: layer.outline.brush, wobble: layer.outline.wobble, wave: layer.outline.wave,
     ...layer.colors,
     effects: [] as ColorEffect[],
+    sideOn: layer.sideLight.on, sideSource: layer.sideLight.source, sideSpread: layer.sideLight.spread, sideReach: layer.sideLight.reach,
     ...saved,
   };
+  // Her three lights' own settings (saved together; new ones take their
+  // defaults; a blend that isn't one of them, Lighten). (Saved before there
+  // were three: those knobs are dropped.)
+  const lights: SideLights['lights'] = structuredClone(layer.sideLight.lights);
+  for (const name of LIGHT_NAMES) {
+    const l = Object.assign(lights[name], saved.lights?.[name] ?? {});
+    if (!(LIGHT_BLENDS as readonly string[]).includes(l.blend)) l.blend = 'lighten';
+  }
+  for (const k of ['sideStrength', 'sideOverhead', 'sideOverheadStrength'] as const) delete (look as Record<string, unknown>)[k];
+  Object.assign(look, { lights });
   // The paint's two textures, the second overlaid on the first, each with
   // its own knobs (saved together; new knobs take their defaults). Its size
   // is a share of 48 dabs across the figure. (Saved before there were two:
@@ -136,6 +148,7 @@ function characterPanel(container: HTMLElement) {
     layer.outline.gap = look.gap;
     layer.outline.crease = look.crease;
     layer.outline.folds = look.folds;
+    layer.sideLight = { on: look.sideOn, source: look.sideSource === 'scene' ? 'scene' : 'picture', spread: look.sideSpread, reach: look.sideReach, lights: structuredClone(lights) };
     layer.outline.outer = look.outer;
     layer.outline.brush = (BRUSHES as readonly string[]).includes(look.brush) ? look.brush : 'pencil';
     layer.outline.wobble = look.wobble;
@@ -167,6 +180,54 @@ function characterPanel(container: HTMLElement) {
   });
   const linesOn = el('input', { type: 'checkbox', checked: look.lines });
   linesOn.onchange = () => { look.lines = linesOn.checked; sync(); apply(); };
+  // Her three lights, left, right and overhead, each coloured by what's seen that way (see sidelight.ts).
+  const sideOn = el('input', { type: 'checkbox', checked: look.sideOn });
+  sideOn.onchange = () => { look.sideOn = sideOn.checked; sync(); apply(); };
+  const sideSource = el('select', { title: 'Where each light\'s colour is found' });
+  for (const [v, name] of [['picture', 'Picture'], ['scene', 'Scene (3D)']]) sideSource.append(el('option', { value: v, textContent: name }));
+  sideSource.value = look.sideSource;
+  sideSource.onchange = () => { look.sideSource = sideSource.value as 'picture' | 'scene'; sync(); apply(); };
+  const sideSpread = scrubNumber({ value: look.sideSpread, min: 0.25, max: 3, step: 0.05, reset: 1, label: 'Light spread', format: (v) => `${v.toFixed(2)}×`,
+    onChange: (v) => { look.sideSpread = v; apply(); } });
+  const sideReach = scrubNumber({ value: look.sideReach, min: 0.5, max: 6, step: 0.25, reset: 2, label: 'Light reach', format: (v) => `${v.toFixed(2)}×`,
+    onChange: (v) => { look.sideReach = v; apply(); } });
+  const sideSpreadRow = withHelpButton(el('div', { className: 'row', title: 'Picture: how wide a patch beside her (or above her) is averaged (a Gaussian a quarter of her height on the picture, times this): wider takes in more of what\'s round her' },
+    el('label', { textContent: 'Spread' }), sideSpread.el));
+  const sideReachRow = withHelpButton(el('div', { className: 'row', title: 'Scene: how far out the scene\'s splats are looked through, times her height: further takes in more of what\'s round her' },
+    el('label', { textContent: 'Reach' }), sideReach.el));
+  const sideRows = [
+    withHelpButton(el('div', { className: 'row wide', title: 'Where each light\'s colour is found. Picture: the picture beside her (or above her), as it\'s shown, Gaussian-weighted. Scene (3D): the scene\'s splats round her in 3D, rays marched through them, whether they\'re on the picture or not' },
+      el('label', { textContent: 'Source' }), sideSource)),
+    sideSpreadRow,
+    sideReachRow,
+  ];
+  // Each light: on, its blend, how bright and how opaque.
+  const lightDefaults = defaultSideLights().lights;
+  const lightWhere = { left: 'her left (as the camera faces)', right: 'her right (as the camera faces)', overhead: 'above her' };
+  const lightBlocks = LIGHT_NAMES.map((name) => {
+    const l = lights[name], d = lightDefaults[name];
+    const on = el('input', { type: 'checkbox', checked: l.on });
+    on.onchange = () => { l.on = on.checked; sync(); apply(); };
+    const blend = el('select', { title: 'How this light\'s colour goes over hers, as Photoshop\'s blend modes do' });
+    for (const b of LIGHT_BLENDS) blend.append(el('option', { value: b, textContent: LIGHT_BLEND_NAMES[b] }));
+    blend.value = l.blend;
+    blend.onchange = () => { l.blend = blend.value as LightBlend; apply(); };
+    const strength = scrubNumber({ value: l.strength, min: 0, max: 2, step: 0.05, reset: d.strength, label: `${name} light strength`, ...percent,
+      onChange: (v) => { l.strength = v; apply(); } });
+    const opacity = scrubNumber({ value: l.opacity, min: 0, max: 1, step: 0.01, reset: d.opacity, label: `${name} light opacity`, ...percent,
+      onChange: (v) => { l.opacity = v; apply(); } });
+    const title = name[0].toUpperCase() + name.slice(1);
+    const head = withHelpButton(el('label', { className: 'check', title: `Light from ${lightWhere[name]}, the colour seen that way (Source), on what of her faces it` }, on, `${title} light`));
+    const rows = [
+      withHelpButton(el('div', { className: 'row wide', title: 'How this light\'s colour goes over hers, as Photoshop\'s blend modes do: Lighten keeps the lighter of the two in each channel; Screen and Add brighten more; Overlay and Soft light tint by it' },
+        el('label', { textContent: 'Blend' }), blend)),
+      withHelpButton(el('div', { className: 'row', title: 'How bright the light is: the colour seen that way, times this, before it\'s blended' },
+        el('label', { textContent: 'Strength' }), strength.el)),
+      withHelpButton(el('div', { className: 'row', title: 'How opaque the blend is where she faces the light: 0 for none, 100% the blend in full' },
+        el('label', { textContent: 'Opacity' }), opacity.el)),
+    ];
+    return { name, head, rows };
+  });
   const width = scrubNumber({ value: look.lineWidth, min: 0.5, max: 12, step: 0.5, reset: 3, label: 'Line width', format: (v) => v.toFixed(1),
     onChange: (v) => { look.lineWidth = v; apply(); } });
   const darken = scrubNumber({ value: look.darken, min: 0, max: 1, step: 0.05, reset: 0.65, label: 'Line darkness', ...percent,
@@ -340,6 +401,12 @@ function characterPanel(container: HTMLElement) {
     dim(colourRow, !splat.fill.on && !splat.outline.on);
     buttons.forEach((b, i) => b.setAttribute('aria-checked', String(shadings[i][0] === look.shading)));
     for (const r of lineRows) dim(r, !look.lines);
+    for (const r of sideRows) dim(r, !look.sideOn);
+    if (look.sideOn) { dim(sideSpreadRow, look.sideSource !== 'picture'); dim(sideReachRow, look.sideSource !== 'scene'); }
+    for (const b of lightBlocks) {
+      dim(b.head, !look.sideOn);
+      for (const r of b.rows) dim(r, !look.sideOn || !lights[b.name].on);
+    }
     for (const r of paintRows) dim(r, look.shading !== 'painted');
     dim(texAmountRow, !look.wobbleTextures);
   };
@@ -373,6 +440,11 @@ function characterPanel(container: HTMLElement) {
       ...colourRows),
     group('Paint', false, roughRow, raggedRow, ...edgeRows, ...paintRows),
     group('Pseudo-splat', true, ...splatRows),
+    group('Lights', true,
+      withHelpButton(el('label', { className: 'check', title: 'Light from her left, her right and overhead, each the colour seen that way (Source), as she moves; each light with its own blend, strength and opacity below' },
+        sideOn, 'Lights')),
+      ...sideRows,
+      ...lightBlocks.flatMap((b) => [b.head, ...b.rows])),
     group('Cast shadow', true, ...shadowRows()),
     group('Lines', false,
       withHelpButton(el('label', { className: 'check', title: 'Lines where the character\'s parts overlap (an arm\'s edge over its coat), where its cloth ends (a hem, a cuff), and round its outer edge (Outer edge)' },

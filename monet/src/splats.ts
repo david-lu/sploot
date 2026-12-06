@@ -31,6 +31,7 @@ import { COV_SCALE, RANK_TABLE, TEX_WIDTH, type LayerFrameContext } from 'sploot
 import type { SkinnedModel } from './rig';
 import { EDGE_GLSL } from './strokes';
 import { CharacterEffects, GRADE_GLSL } from './effects';
+import { LIGHT_BLEND_GLSL } from './sidelight';
 
 /** One kind of pseudo-splat's knobs: the fill's or the outline's. */
 export interface SplatKnobs {
@@ -135,6 +136,9 @@ uniform bool uFacing;    // facing the camera (else lying in the surface)
 uniform bool uOutline;   // the outline's splats (else the fill's)
 uniform float uBand;     // the outline's: how far from edge-on, the cosine toward the camera
 uniform bool uLit;
+uniform vec3 uSideDir[3];  // the lights, left, right and overhead: toward each, view space (see SkinnedLayer.sideLight)
+uniform vec4 uSideCol[3];  // each's colour times how bright, and how opaque its blend (0: off)
+uniform int uSideMode[3];  // and its blend (see LIGHT_BLENDS)
 uniform vec2 uViewport;  // the target's size, px
 uniform float uPixel;    // a pixel's size at a view depth of 1
 uniform vec4 uShape;     // size (σ, model units), its jitter, stretch, lift (× size)
@@ -167,6 +171,7 @@ mat4 joint(uint i) {
 }
 ${EDGE_GLSL}
 ${GRADE_GLSL}
+${LIGHT_BLEND_GLSL}
 vec3 hueRotate(vec3 c, float a) {
   const mat3 toYIQ = mat3(0.299, 0.596, 0.211, 0.587, -0.274, -0.523, 0.114, -0.322, 0.312);
   const mat3 toRGB = mat3(1.0, 1.0, 1.0, 0.956, -0.272, -1.106, 0.621, -0.647, 1.703);
@@ -324,6 +329,12 @@ void main() {
   if (uLit) {
     float lit = smoothstep(0.04, 0.16, dot(n, uLight) + 0.16 * (h2.x - 0.5));
     col *= mix(uShadowCol, uDiffuse, lit);
+    // (And the three lights, as the figure has them, on what faces them, each by its blend.)
+    for (int i = 0; i < 3; i++) {
+      if (uSideCol[i].a <= 0.0) continue;
+      float w = smoothstep(0.34, 0.46, dot(n, uSideDir[i]) + 0.16 * (h2.x - 0.5)) * (1.0 - smoothstep(0.7, 0.9, n.z));
+      col = mix(col, lightBlend(clamp(col, 0.0, 1.0), uSideCol[i].rgb, uSideMode[i]), w * uSideCol[i].a);
+    }
     // (The highlight only a soft tint: a whole stroke of it would be a blob, where the figure's own is a glint.)
     float sp = pow(max(dot(n, normalize(uLight + v)), 0.0), 30.0);
     col += uSpec.rgb * uSpec.a * 0.4 * smoothstep(0.2, 0.8, sp + 0.2 * (h2.y - 0.5));
@@ -376,6 +387,8 @@ export interface SplatFrame {
   diffuse: [number, number, number]; shadow: [number, number, number]; spec: [number, number, number, number];
   /** Her effects' table's size, on its unit (see CharacterEffects.bind; 0: none). */
   grade: number;
+  /** The side lights and the overhead one: toward each (view space), and each's colour times how bright (see SkinnedLayer.sideLight). */
+  sideDir: Float32Array; sideCol: Float32Array; sideMode: Int32Array;
 }
 
 /** A model's pseudo-splats: sampled once from the mesh, written each frame (packed, for sploot to paint). */
@@ -394,7 +407,7 @@ export class PseudoSplats {
   constructor(private gl: WebGL2RenderingContext, m: SkinnedModel) {
     this.prog = linkFeedback(gl);
     for (const name of ['uModel', 'uView', 'uViewInv', 'uProj', 'uJoints', 'uEdges', 'uTextures', 'uHasTex', 'uUseTex', 'uCutoff', 'uFacing', 'uOutline', 'uBand', 'uLit', 'uViewport', 'uPixel',
-      'uShape', 'uSizePx', 'uCount', 'uSoft', 'uFlow', 'uOpacity', 'uLod', 'uLight', 'uDiffuse', 'uShadowCol', 'uSpec', 'uJit', 'uStep', 'uRanks', 'uGradeSize'])
+      'uShape', 'uSizePx', 'uCount', 'uSoft', 'uFlow', 'uOpacity', 'uLod', 'uLight', 'uDiffuse', 'uShadowCol', 'uSpec', 'uJit', 'uStep', 'uRanks', 'uGradeSize', 'uSideDir', 'uSideCol', 'uSideMode'])
       this.u[name] = gl.getUniformLocation(this.prog, name);
     CharacterEffects.link(gl, this.prog);
     const { samples, bones, weights } = sampleSurface(m, MAX_SPLATS);
@@ -472,6 +485,9 @@ export class PseudoSplats {
     gl.uniform1fv(u.uSoft, eight(o.softs));
     gl.uniform1i(u.uLit, s.shading === 'lit' ? 1 : 0);
     gl.uniform1f(u.uGradeSize, o.grade);
+    gl.uniform3fv(u.uSideDir, o.sideDir);
+    gl.uniform4fv(u.uSideCol, o.sideCol);
+    gl.uniform1iv(u.uSideMode, o.sideMode);
     const [lx, ly, lz] = o.light, l = Math.hypot(lx, ly, lz) || 1;
     gl.uniform3f(u.uLight, lx / l, ly / l, lz / l);
     gl.uniform3fv(u.uDiffuse, o.diffuse);
