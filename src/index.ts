@@ -5,6 +5,7 @@ export {
   effect,
   hueRanges,
   bakeEffectsLUT,
+  isIdentity,
   sampleCurve,
   type ColorEffect,
   type ColorEffectType,

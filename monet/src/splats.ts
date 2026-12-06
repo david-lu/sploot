@@ -30,6 +30,7 @@
 import { COV_SCALE, RANK_TABLE, TEX_WIDTH, type LayerFrameContext } from 'sploot';
 import type { SkinnedModel } from './rig';
 import { EDGE_GLSL } from './strokes';
+import { CharacterEffects, GRADE_GLSL } from './effects';
 
 /** One kind of pseudo-splat's knobs: the fill's or the outline's. */
 export interface SplatKnobs {
@@ -165,6 +166,7 @@ mat4 joint(uint i) {
               texelFetch(uJoints, ivec2(x + 2, 0), 0), texelFetch(uJoints, ivec2(x + 3, 0), 0));
 }
 ${EDGE_GLSL}
+${GRADE_GLSL}
 vec3 hueRotate(vec3 c, float a) {
   const mat3 toYIQ = mat3(0.299, 0.596, 0.211, 0.587, -0.274, -0.523, 0.114, -0.322, 0.312);
   const mat3 toRGB = mat3(1.0, 1.0, 1.0, 0.956, -0.272, -1.106, 0.621, -0.647, 1.703);
@@ -328,6 +330,7 @@ void main() {
   }
   col *= 1.0 + uJit.x * (h2.z * 2.0 - 1.0);
   if (uJit.y > 0.0) col = hueRotate(col, uJit.y * (h.z * 2.0 - 1.0));
+  col = grade(clamp(col, 0.0, 1.0));  // (her own effects: see effects.ts)
   float alpha = uOpacity * seen;
   uvec4 rgba = uvec4(clamp(vec4(col, alpha), 0.0, 1.0) * 255.0 + 0.5);
 
@@ -371,6 +374,8 @@ export interface SplatFrame {
   fine: number;
   light: [number, number, number];
   diffuse: [number, number, number]; shadow: [number, number, number]; spec: [number, number, number, number];
+  /** Her effects' table's size, on its unit (see CharacterEffects.bind; 0: none). */
+  grade: number;
 }
 
 /** A model's pseudo-splats: sampled once from the mesh, written each frame (packed, for sploot to paint). */
@@ -389,8 +394,9 @@ export class PseudoSplats {
   constructor(private gl: WebGL2RenderingContext, m: SkinnedModel) {
     this.prog = linkFeedback(gl);
     for (const name of ['uModel', 'uView', 'uViewInv', 'uProj', 'uJoints', 'uEdges', 'uTextures', 'uHasTex', 'uUseTex', 'uCutoff', 'uFacing', 'uOutline', 'uBand', 'uLit', 'uViewport', 'uPixel',
-      'uShape', 'uSizePx', 'uCount', 'uSoft', 'uFlow', 'uOpacity', 'uLod', 'uLight', 'uDiffuse', 'uShadowCol', 'uSpec', 'uJit', 'uStep', 'uRanks'])
+      'uShape', 'uSizePx', 'uCount', 'uSoft', 'uFlow', 'uOpacity', 'uLod', 'uLight', 'uDiffuse', 'uShadowCol', 'uSpec', 'uJit', 'uStep', 'uRanks', 'uGradeSize'])
       this.u[name] = gl.getUniformLocation(this.prog, name);
+    CharacterEffects.link(gl, this.prog);
     const { samples, bones, weights } = sampleSurface(m, MAX_SPLATS);
     this.sampleCount = samples.length / F;
     this.vao = gl.createVertexArray()!;
@@ -465,6 +471,7 @@ export class PseudoSplats {
     gl.uniform1fv(u.uCutoff, eight(o.cutoffs));
     gl.uniform1fv(u.uSoft, eight(o.softs));
     gl.uniform1i(u.uLit, s.shading === 'lit' ? 1 : 0);
+    gl.uniform1f(u.uGradeSize, o.grade);
     const [lx, ly, lz] = o.light, l = Math.hypot(lx, ly, lz) || 1;
     gl.uniform3f(u.uLight, lx / l, ly / l, lz / l);
     gl.uniform3fv(u.uDiffuse, o.diffuse);

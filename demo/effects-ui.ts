@@ -43,9 +43,11 @@ const EFFECT_NOTES: Record<ColorEffect['type'], string> = {
  * colour effects as a stack of cards, applied top first. Each card has an
  * fx switch, folds open, resets, and is removed with ×; drag its grip to
  * reorder. Effects are added from a menu, any number of each. Returns a
- * function that redraws it from `viewer.effects`.
+ * function that redraws it from `viewer.effects`. (Anything with a stack
+ * of effects and a way to set them will do: the viewer's, for the whole
+ * picture, or a layer's, for it alone.)
  */
-export function buildEffectsUI(viewer: SplootViewer, section: Section, el: El) {
+export function buildEffectsUI(viewer: Pick<SplootViewer, 'effects' | 'setEffects'>, section: Section, el: El) {
   // The panel edits a local copy; changes go to the viewer at most once per frame.
   let effects: ColorEffect[] = structuredClone(viewer.effects);
   let open: boolean[] = effects.map(() => false);

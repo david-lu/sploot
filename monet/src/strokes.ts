@@ -22,6 +22,7 @@
  * don't swim. The fragment shader paints the ribbon with a brush.
  */
 import type { SkinnedModel } from './rig';
+import { CharacterEffects, GRADE_GLSL } from './effects';
 
 /** The brushes a stroke can be drawn with. */
 export const BRUSHES = ['pencil', 'ink', 'brush', 'charcoal', 'marker'] as const;
@@ -675,6 +676,7 @@ uniform int uBrush;
 uniform float uDarken;
 out vec4 o;
 ${NOISE}
+${GRADE_GLSL}
 void main() {
   if (vAlpha <= 0.002) discard;
   // The surface's colour, darker; none where its texture is cut away (hair cards).
@@ -723,7 +725,7 @@ void main() {
     cov = clamp(inside + 0.5, 0.0, 1.0) * 0.7;
   }
   float a = cov * vAlpha;
-  o = vec4(col * (1.0 - uDarken) * a, a);
+  o = vec4(grade(col * (1.0 - uDarken)) * a, a);
 }`;
 
 /** How the strokes look (see SkinnedLayer.outline). */
@@ -787,6 +789,7 @@ uniform float uStrength; // how dark (its alpha)
 uniform int uBrush;
 out vec4 o;
 ${NOISE}
+${GRADE_GLSL}
 ${EDGE_GLSL}
 vec4 at(ivec2 p) { return texelFetch(uEdges, clamp(p, ivec2(0), textureSize(uEdges, 0) - 1), 0); }
 void main() {
@@ -813,7 +816,9 @@ void main() {
     float tooth = 0.55 * fnoise(vec3(slant * vec2(0.7, 0.16), 3.0)) + 0.3 * fnoise(vec3(q * 0.45, 9.0)) + 0.15 * fnoise(vec3(q * 1.3, 4.0));
     cov = mix(0.45, 1.0, smoothstep(0.2, 0.8, tooth));
   } else if (uBrush == 4) cov = 0.7;
-  o = vec4(0.0, 0.0, 0.0, best * cov * uStrength);
+  // (Black, through her effects: what her lines' darkest is.)
+  float a = best * cov * uStrength;
+  o = vec4(grade(vec3(0.0)) * a, a);
 }`;
 
 /** Draws a Contours' strokes into a texture the size of the target (premultiplied colour), for the figure to lay over itself. */
@@ -836,9 +841,11 @@ export class StrokeRenderer {
     this.prog = linkProgram(gl, strokeVert, strokeFrag, 'stroke');
     this.overlayProg = linkProgram(gl, overlayVert, overlayFrag, 'stroke overlay');
     this.foldProg = linkProgram(gl, overlayVert, foldFrag, 'folds');
-    for (const name of ['uEdges', 'uPix', 'uK', 'uM', 'uStrength', 'uBrush']) this.fu[name] = gl.getUniformLocation(this.foldProg, name);
+    CharacterEffects.link(gl, this.prog);
+    CharacterEffects.link(gl, this.foldProg);
+    for (const name of ['uEdges', 'uPix', 'uK', 'uM', 'uStrength', 'uBrush', 'uGradeSize']) this.fu[name] = gl.getUniformLocation(this.foldProg, name);
     this.emptyVao = gl.createVertexArray()!;
-    for (const name of ['uModel', 'uView', 'uProj', 'uViewport', 'uEdges', 'uSoft', 'uA', 'uB', 'uTol', 'uReach', 'uOuter', 'uInner', 'uTextures', 'uHasTex', 'uUseTex', 'uCutoff', 'uBrush', 'uDarken'])
+    for (const name of ['uModel', 'uView', 'uProj', 'uViewport', 'uEdges', 'uSoft', 'uA', 'uB', 'uTol', 'uReach', 'uOuter', 'uInner', 'uTextures', 'uHasTex', 'uUseTex', 'uCutoff', 'uBrush', 'uDarken', 'uGradeSize'])
       this.u[name] = gl.getUniformLocation(this.prog, name);
     this.vao = gl.createVertexArray()!;
     this.vb = gl.createBuffer()!;
@@ -865,6 +872,8 @@ export class StrokeRenderer {
     style: StrokeStyle; width: number; reach: number; gap: number; tol: number; wobble: number; waves: number; pxPerUnit: number; seed: number;
     /** How strong the lines inside the figure are, 0-1 (default 1); its outer edge's are style.outer. */
     inner?: number;
+    /** Her effects' table's size, on its unit (see CharacterEffects.bind; 0 or unset: none). */
+    grade?: number;
   }) {
     const gl = this.gl, vp = o.viewport;
     const w = vp[0] + vp[2], h = vp[1] + vp[3];
@@ -907,6 +916,7 @@ export class StrokeRenderer {
       gl.uniform1f(fu.uK, Math.max(o.width, 1.5));
       gl.uniform1f(fu.uM, Math.tan(((75 - 45 * folds) * Math.PI) / 360));
       gl.uniform1f(fu.uStrength, Math.min(Math.max(o.style.darken, 0), 1) * Math.min(Math.max(o.inner ?? 1, 0), 1));
+      gl.uniform1f(fu.uGradeSize, o.grade ?? 0);
       gl.uniform1i(fu.uBrush, Math.max(0, BRUSHES.indexOf(o.style.brush)));
       gl.disable(gl.DEPTH_TEST);
       gl.enable(gl.BLEND);
@@ -944,6 +954,7 @@ export class StrokeRenderer {
       gl.uniform1f(u.uReach, o.reach);
       gl.uniform1f(u.uOuter, Math.min(Math.max(s.outer ?? 0, 0), 1));
       gl.uniform1f(u.uInner, Math.min(Math.max(o.inner ?? 1, 0), 1));
+      gl.uniform1f(u.uGradeSize, o.grade ?? 0);
       gl.uniform1i(u.uBrush, Math.max(0, BRUSHES.indexOf(s.brush)));
       gl.uniform1f(u.uDarken, Math.min(Math.max(s.darken, 0), 1));
       gl.disable(gl.DEPTH_TEST);

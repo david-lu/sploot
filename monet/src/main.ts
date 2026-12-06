@@ -3,11 +3,12 @@
  * scene, from behind it or through its eyes.
  */
 import { MonetViewer, defaultShadow, type CameraView, type MoveKind, type ShadowStyle } from './viewer';
-import { CAST_SHADOW_BLENDS, type CastShadowBlend } from 'sploot';
+import { CAST_SHADOW_BLENDS, type CastShadowBlend, type ColorEffect } from 'sploot';
 import { buildVisualPanel, dockPanel, el, frameRate, startPreset } from '../../demo/visual-panel';
 import { stackPanels } from './panel-stack';
 import { percent, scrubNumber } from '../../demo/scrub-number';
 import { withHelpButton } from '../../demo/popup';
+import { buildEffectsUI } from '../../demo/effects-ui';
 import { BRUSHES, type Brush } from './strokes';
 import { defaultPaint, type PaintTexture } from './skinned';
 import { defaultSplatStyle, splatStyle, type FillSplats, type OutlineSplats, type PseudoSplatStyle, type SplatKnobs } from './splats';
@@ -105,6 +106,7 @@ function characterPanel(container: HTMLElement) {
     lineWidth: layer.outline.width, darken: layer.outline.darken, gap: layer.outline.gap, crease: layer.outline.crease, folds: layer.outline.folds, outer: layer.outline.outer, rough: layer.rough, ragged: layer.ragged, edgeWobble: layer.edge.amount, edgeWaves: layer.edge.waves, wobbleTextures: layer.wobble.textures, textureWobble: layer.wobble.amount,
     brush: layer.outline.brush, wobble: layer.outline.wobble, wave: layer.outline.wave,
     ...layer.colors,
+    effects: [] as ColorEffect[],
     ...saved,
   };
   // The paint's two textures, the second overlaid on the first, each with
@@ -349,8 +351,9 @@ function characterPanel(container: HTMLElement) {
   // Its groups, folded or open as they were left.
   const OPEN_KEY = 'monet.character.open';
   const openGroups: Record<string, boolean> = (() => { try { return JSON.parse(localStorage.getItem(OPEN_KEY) ?? '{}'); } catch { return {}; } })();
-  const group = (title: string, open: boolean, ...rows: HTMLElement[]) => {
-    const d = el('details', { className: 'group', open: openGroups[title] ?? open }, el('summary', {}, title), el('div', { className: 'body' }, ...rows));
+  const group = (title: string, open: boolean, ...rows: HTMLElement[]) => groupOf(title, open, el('div', { className: 'body' }, ...rows));
+  const groupOf = (title: string, open: boolean, body: HTMLElement) => {
+    const d = el('details', { className: 'group', open: openGroups[title] ?? open }, el('summary', {}, title), body);
     d.addEventListener('toggle', () => {
       openGroups[title] = d.open;
       try { localStorage.setItem(OPEN_KEY, JSON.stringify(openGroups)); } catch { /* private mode */ }
@@ -376,6 +379,21 @@ function characterPanel(container: HTMLElement) {
       texWobbleRow,
       texAmountRow),
   );
+  // Her own colour effects (see effects.ts): the picture's Effects panel,
+  // the same cards and presets, for her alone (saved with the rest).
+  try { layer.setEffects(look.effects); } catch { look.effects = []; layer.setEffects(null); }
+  buildEffectsUI({
+    get effects() { return layer.effects; },
+    setEffects(e: ColorEffect[] | string | null) {
+      layer.setEffects(e);
+      look.effects = structuredClone(layer.effects);
+      apply();
+    },
+  }, (title, openByDefault) => {
+    const body = el('div', { className: 'body' });
+    container.append(groupOf(title, openByDefault, body));
+    return body;
+  }, el);
 }
 
 /**

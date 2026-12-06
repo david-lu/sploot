@@ -15,6 +15,8 @@ import type { Layer, LayerDrawContext, LayerFrameContext, LayerSplats, Vec3 } fr
 import type { SkinnedModel } from './rig';
 import { Contours, StrokeRenderer, linkProgram, partsOf, type Brush } from './strokes';
 import { PseudoSplats, splatStyle, type PseudoSplatStyle } from './splats';
+import { CharacterEffects, GRADE_GLSL } from './effects';
+import type { ColorEffect } from 'sploot';
 
 const vert = /* glsl */ `#version 300 es
 layout(location = 0) in vec3 aPos;
@@ -99,6 +101,7 @@ uniform bool uEdgePass;  // drawing that
 uniform bool uSmooth;    // plain diffuse shading: no bands, no paint
 uniform bool uUseTex;    // the model's textures (off: its colours alone)
 out vec4 o;
+${GRADE_GLSL}
 
 uint hash(uint x) {
   x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
@@ -314,7 +317,7 @@ void main() {
     c += uSpec.rgb * uSpec.a * hl * mix(1.0, 0.3, soft);
   }
   // (The lines go over it and its splats: see SkinnedLayer.over.)
-  o = vec4(max(c, 0.0), 1.0);
+  o = vec4(grade(max(c, 0.0)), 1.0);
 }`;
 
 interface Part {
@@ -440,6 +443,19 @@ export class SkinnedLayer implements Layer {
    * paint), toon (the bands alone), or smooth (plain diffuse light).
    */
   shading: 'painted' | 'toon' | 'smooth' = 'painted';
+  /**
+   * Her own colour effects (see effects.ts): sploot's stack of colour
+   * effects, for her alone, applied to her painted surface, her
+   * pseudo-splats and her lines as they're made, under the picture's own.
+   */
+  readonly grade = new CharacterEffects();
+  /** Her effects (see `setEffects`). Treat as read-only. */
+  get effects(): ColorEffect[] { return this.grade.effects; }
+  /** Her effects, top first, or a name from sploot's `effectPresets`; null clears them. */
+  setEffects(effects: ColorEffect[] | string | null) {
+    this.grade.set(effects);
+    this.strokesStale = true;
+  }
   /** Its textures (off: the model's colours alone). */
   textures = true;
   /**
@@ -546,7 +562,7 @@ export class SkinnedLayer implements Layer {
     const count = this.pseudo.write({
       ctx, model: this.matrix, joints: g.tex, textures: g.textures, cutoffs: g.cutoffs, softs: g.softs, useTex: this.textures, edges: this.edges.tex,
       style: ps, height: this.height, light: this.light, diffuse, shadow, spec,
-      fine: this.fineness(ctx.gl, ctx),
+      fine: this.fineness(ctx.gl, ctx), grade: this.grade.bind(ctx.gl),
     });
     return count ? { texture: this.pseudo.texture, count } : null;
   }
@@ -640,6 +656,7 @@ export class SkinnedLayer implements Layer {
     const vx = v[0] * ux + v[4] * uy + v[8] * uz, vy = v[1] * ux + v[5] * uy + v[9] * uz, vz = v[2] * ux + v[6] * uy + v[10] * uz;
     const vl = Math.hypot(vx, vy, vz) || 1;
     gl.uniform3f(g.u.uUp, vx / vl, vy / vl, vz / vl);
+    gl.uniform1f(g.u.uGradeSize, this.grade.bind(gl));
     gl.uniform1i(g.u.uFlat, model.flat ? 1 : 0);
     const pt = this.paint, painted = this.shading === 'painted';
     gl.uniform2fv(g.u.uPaint, pt.flatMap((p) => [Math.max(p.dabs, 1) / this.height, painted ? Math.max(p.amount, 0) : 0]));
@@ -738,7 +755,7 @@ export class SkinnedLayer implements Layer {
       inner: 0.4 + 0.6 * Math.min(Math.max((fine - 0.3) / 0.45, 0), 1),
       width, reach: Math.max(2 * width, 8, 0.006 * tall), gap: Math.max(o.gap, 1e-4) * this.height * scale, tol: 0.001 * this.height * scale,
       wobble: Math.max(o.wobble, 0) * fine * ctx.height / 1000, waves: Math.max(o.wave, 0) / this.height, pxPerUnit,
-      seed: ctx.boil === null ? 0 : (ctx.boil % 251) + 1,
+      seed: ctx.boil === null ? 0 : (ctx.boil % 251) + 1, grade: this.grade.bind(gl),
     });
   }
 
@@ -1010,7 +1027,8 @@ function splitParts(m: SkinnedModel, max = 24): Part[] {
 function link(gl: WebGL2RenderingContext) {
   const p = linkProgram(gl, vert, frag, 'skinned');
   const u: Record<string, WebGLUniformLocation | null> = {};
-  for (const name of ['uModel', 'uView', 'uProj', 'uJoints', 'uLight', 'uUp', 'uFlat', 'uPaint', 'uTexWobble', 'uStep', 'uRough', 'uEdge', 'uRagged', 'uJitter', 'uDab', 'uDabStep', 'uTextures', 'uCutoff', 'uSoft', 'uEdgePass', 'uSmooth', 'uUseTex', 'uDiffuse', 'uShadowCol', 'uSpec']) u[name] = gl.getUniformLocation(p, name);
+  for (const name of ['uModel', 'uView', 'uProj', 'uJoints', 'uLight', 'uUp', 'uFlat', 'uPaint', 'uTexWobble', 'uStep', 'uRough', 'uEdge', 'uRagged', 'uJitter', 'uDab', 'uDabStep', 'uTextures', 'uCutoff', 'uSoft', 'uEdgePass', 'uSmooth', 'uUseTex', 'uDiffuse', 'uShadowCol', 'uSpec', 'uGradeSize']) u[name] = gl.getUniformLocation(p, name);
+  CharacterEffects.link(gl, p);
   return { prog: p, u };
 }
 
