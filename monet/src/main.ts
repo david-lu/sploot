@@ -64,6 +64,7 @@ const CHARACTERS: { key: string; label: string; url: string; title: string }[] =
   { key: 'nessa', label: 'Nessa', url: '/characters/nessa.glb', title: 'Nessa, in her gym uniform' },
   { key: 'sonia', label: 'Sonia', url: '/characters/sonia.glb', title: 'Sonia, in her professor\'s coat' },
   { key: 'sonia-assistant', label: 'Sonia (assistant)', url: '/characters/sonia-assistant.glb', title: 'Sonia, as the professor\'s assistant' },
+  { key: 'bea', label: 'Bea', url: '/characters/bea.glb', title: 'Bea, in her gym uniform' },
 ];
 const CHARACTER_KEY = 'monet.who';
 const savedWho = (() => { try { return localStorage.getItem(CHARACTER_KEY); } catch { return null; } })();
