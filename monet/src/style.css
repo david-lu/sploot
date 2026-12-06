@@ -79,3 +79,7 @@ html.panel-collapsed #stack { display: none; }
 .stack-divider::after { content: ''; position: absolute; left: 0; right: 0; top: 2px; height: 2px; background: transparent; transition: background 0.15s; }
 .stack-divider:hover::after, .stack-divider.dragging::after { background: #8a5a2b; }
 .stack-insert { position: absolute; left: 0; right: 0; height: 2px; background: var(--accent); box-shadow: 0 0 6px var(--accent); pointer-events: none; z-index: 4; }
+
+/* A kind of pseudo-splat switched by its heading; while it's off its knobs stay, grayed out. */
+.sub-check { display: flex; gap: 5px; align-items: center; cursor: pointer; }
+.sub-check input { margin: 0; }

@@ -1227,6 +1227,31 @@ export class StrokeRenderer {
       bindStrokes();
       this.timer.begin('strokes');
     };
+    // And what goes over each layer (see Layer.over), with its splats: after
+    // them back to front, before them front to back, so it's on top of both.
+    const overDue = new Set(placed.filter((p) => p.layer.over).map((p) => p.layer));
+    const drawOver = (layer: Layer) => {
+      if (!overDue.delete(layer)) return;
+      this.timer.begin('layers');
+      gl.enable(gl.BLEND);
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthFunc(gl.LEQUAL);
+      gl.depthRange(0.5, 1);
+      try {
+        layer.over!({ gl, view: f.view, proj: f.proj, width: f.width, height: f.height, pass: 'over', boil: f.boil ? f.boil.step : null });
+      } catch (e) {
+        console.error('sploot: a layer failed to draw over itself', e);
+      }
+      gl.depthRange(0, 1);
+      gl.bindVertexArray(null);
+      gl.depthFunc(gl.LESS);
+      strokesTest();
+      bindStrokes();
+      this.timer.begin('strokes');
+    };
+    const drawOwn = (layer: Layer) => {
+      if (ftb) { drawOver(layer); drawSet(layer); } else { drawSet(layer); drawOver(layer); }
+    };
     let first = 0;
     const strokesTo = (last: number) => {
       if (last > first) {
@@ -1253,7 +1278,7 @@ export class StrokeRenderer {
         this.timer.begin('layers');
         const here: LayerPart[] = [];
         while (p < placed.length && placed[p].k === k) here.push(placed[p++]);
-        if (ftb) for (const h of here) drawSet(h.layer);
+        if (ftb) for (const h of here) drawOwn(h.layer);
         this.timer.begin('layers');
         gl.enable(gl.DEPTH_TEST);
         gl.depthFunc(gl.LEQUAL);
@@ -1265,7 +1290,7 @@ export class StrokeRenderer {
           for (const h of here) {
             const left = partsLeft.get(h.layer)! - 1;
             partsLeft.set(h.layer, left);
-            if (left === 0) drawSet(h.layer);
+            if (left === 0) drawOwn(h.layer);
           }
         }
         this.timer.begin('strokes');

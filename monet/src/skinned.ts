@@ -92,6 +92,7 @@ uniform vec4 uSpec;       // the highlight: colour, and how bright (0: none)
 uniform highp sampler2D uStrokes;  // the lines, drawn once a frame (strokes.ts): premultiplied colour
 uniform bool uStrokesOn;
 uniform bool uEdgePass;  // drawing that
+uniform bool uLinesOnly; // drawing the lines alone, over the figure and its splats (see SkinnedLayer.over)
 uniform bool uSmooth;    // plain diffuse shading: no bands, no paint
 uniform bool uUseTex;    // the model's textures (off: its colours alone)
 out vec4 o;
@@ -125,10 +126,14 @@ float fnoise(vec3 q) {
 // pixel takes the next value where the way across is past the brush's
 // texture there (tex, 0-1), so the change is dragged on in dry-brush
 // streaks rather than blended, hard-edged. (rough 0: a plain smooth step;
-// fully dragged from 0.4 up, wider beyond.)
+// fully dragged from 0.4 up, wider beyond.) Each edge at least about a
+// pixel wide, however fast x changes across the picture (a highlight's
+// does, sharply): narrower, it would shimmer as the figure moves.
 float brushStep(float x, float t, float w, float tex, float rough) {
-  float c = smoothstep(t - w, t + w, x);
-  return mix(c, smoothstep(tex - 0.03, tex + 0.03, c), clamp(rough * 2.5, 0.0, 1.0));
+  float wx = w + fwidth(x);
+  float c = smoothstep(t - wx, t + wx, x);
+  float wt = 0.03 + 0.75 * fwidth(c - tex);
+  return mix(c, smoothstep(tex - wt, tex + wt, c), clamp(rough * 2.5, 0.0, 1.0));
 }
 
 // Turned round the colour wheel by a radians (in YIQ, keeping its brightness).
@@ -189,6 +194,10 @@ void main() {
   if (uEdgePass) {
     vec3 nv = normalize(vNormal);
     o = vec4(-vPos.z, faceforward(nv, vPos, nv));
+    return;
+  }
+  if (uLinesOnly) {
+    o = uStrokesOn ? texelFetch(uStrokes, ivec2(gl_FragCoord.xy), 0) : vec4(0.0);
     return;
   }
   vec3 v = normalize(-vPos);
@@ -274,11 +283,7 @@ void main() {
     float hl = uSmooth ? sp : brushStep(sp + 0.15 * paint * (bristle - 0.5), 0.45, mix(0.04, 0.45, rough) + 0.2 * soft, tex2, rough);
     c += uSpec.rgb * uSpec.a * hl * mix(1.0, 0.3, soft);
   }
-  // The lines (strokes, drawn once a frame: see strokes.ts), over it.
-  if (uStrokesOn) {
-    vec4 sk = texelFetch(uStrokes, ivec2(gl_FragCoord.xy), 0);
-    c = c * (1.0 - sk.a) + sk.rgb;
-  }
+  // (The lines go over it and its splats: see SkinnedLayer.over.)
   o = vec4(max(c, 0.0), 1.0);
 }`;
 
@@ -466,7 +471,7 @@ export class SkinnedLayer implements Layer {
    */
   splats(ctx: LayerFrameContext): LayerSplats | null {
     const ps = this.pseudoSplat, model = this.model;
-    if (!model || !model.indices.length || !ps.on || (ps.fill.amount <= 0 && ps.outline.amount <= 0)) return null;
+    if (!model || !model.indices.length || ((!ps.fill.on || ps.fill.amount <= 0) && (!ps.outline.on || ps.outline.amount <= 0))) return null;
     const g = this.prepare(ctx.gl, model);
     const { diffuse, shadow, spec } = this.setUniforms(ctx.gl, g, model, ctx);
     this.ensureEdges(ctx.gl, ctx.view, g.count);
@@ -474,7 +479,7 @@ export class SkinnedLayer implements Layer {
     if (!this.edges?.ok) return null;
     this.pseudo ??= new PseudoSplats(ctx.gl, model);
     const count = this.pseudo.write({
-      ctx, model: this.matrix, joints: g.tex, textures: g.textures, useTex: this.textures, edges: this.edges.tex,
+      ctx, model: this.matrix, joints: g.tex, textures: g.textures, cutoffs: g.cutoffs, softs: g.softs, useTex: this.textures, edges: this.edges.tex,
       style: ps, height: this.height, light: this.light, diffuse, shadow, spec,
     });
     return count ? { texture: this.pseudo.texture, count } : null;
@@ -486,40 +491,51 @@ export class SkinnedLayer implements Layer {
     const gl = ctx.gl;
     const g = this.prepare(gl, model);
     this.setUniforms(gl, g, model, ctx);
-    // (The strokes' sampler always on a texture of its type: theirs, or the joints'.)
-    const bindStrokes = () => {
-      const t = this.strokes?.tex;
-      if (t) {
-        gl.activeTexture(gl.TEXTURE3);
-        gl.bindTexture(gl.TEXTURE_2D, t);
-        gl.activeTexture(gl.TEXTURE0);
-      }
-      gl.uniform1i(g.u.uStrokes, t ? 3 : 0);
-    };
-    bindStrokes();
-    // The lines, in the colour pass, once a frame (before any part's
-    // colour): the figure's depth and normals, then this frame's contours
-    // and the strokes, checked against them.
-    const line = ctx.pass === 'color' ? this.outline.width * ctx.height / 1000 : 0;
+    // (This frame's lines are drawn again once its depth is.)
     if (ctx.pass === 'depth') this.strokesStale = true;
-    else if (line > 0 && this.strokesStale) {
+    gl.drawElements(gl.TRIANGLES, p.count, gl.UNSIGNED_INT, p.start * 4);
+    gl.bindVertexArray(null);
+  }
+
+  /**
+   * The lines, over the figure and its pseudo-splats both (see Layer.over):
+   * once a frame, the figure's depth and normals, then this frame's
+   * contours and the strokes, checked against them, drawn into their
+   * texture; then the figure drawn again, at its front surface, the lines
+   * alone.
+   */
+  over(ctx: LayerDrawContext) {
+    const model = this.model;
+    const line = this.outline.width * ctx.height / 1000;
+    if (!model || !model.indices.length || line <= 0) return;
+    const gl = ctx.gl;
+    const g = this.prepare(gl, model);
+    this.setUniforms(gl, g, model, ctx);
+    if (this.strokesStale || !this.strokes?.tex) {
       this.strokesStale = false;
       this.ensureEdges(gl, ctx.view, g.count);
-      if (this.edges?.ok) {
-        this.updateContours(ctx);
-        this.drawStrokes(gl, ctx, g, line);
-        gl.useProgram(g.prog);
-        gl.bindVertexArray(g.vao);
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, g.tex);
-        gl.activeTexture(gl.TEXTURE1);
-        gl.bindTexture(gl.TEXTURE_2D_ARRAY, g.textures);
-        gl.activeTexture(gl.TEXTURE0);
-      }
+      if (!this.edges?.ok) return;
+      this.updateContours(ctx);
+      this.drawStrokes(gl, ctx, g, line);
+      gl.useProgram(g.prog);
+      gl.bindVertexArray(g.vao);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, g.tex);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, g.textures);
     }
-    bindStrokes();
-    gl.uniform1i(g.u.uStrokesOn, line > 0 && this.edges?.ok && this.strokes?.tex ? 1 : 0);
-    gl.drawElements(gl.TRIANGLES, p.count, gl.UNSIGNED_INT, p.start * 4);
+    const t = this.strokes?.tex;
+    if (!t) return;
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.uniform1i(g.u.uStrokes, 3);
+    gl.uniform1i(g.u.uStrokesOn, 1);
+    gl.uniform1i(g.u.uLinesOnly, 1);
+    gl.drawElements(gl.TRIANGLES, g.count, gl.UNSIGNED_INT, 0);
+    gl.uniform1i(g.u.uLinesOnly, 0);
+    gl.uniform1i(g.u.uStrokesOn, 0);
+    gl.uniform1i(g.u.uStrokes, 0);
     gl.bindVertexArray(null);
   }
 
@@ -900,7 +916,7 @@ function splitParts(m: SkinnedModel, max = 24): Part[] {
 function link(gl: WebGL2RenderingContext) {
   const p = linkProgram(gl, vert, frag, 'skinned');
   const u: Record<string, WebGLUniformLocation | null> = {};
-  for (const name of ['uModel', 'uView', 'uProj', 'uJoints', 'uLight', 'uUp', 'uFlat', 'uPaint', 'uTexWobble', 'uStep', 'uRough', 'uEdge', 'uRagged', 'uJitter', 'uDab', 'uTextures', 'uCutoff', 'uSoft', 'uEdgePass', 'uSmooth', 'uUseTex', 'uDiffuse', 'uShadowCol', 'uSpec', 'uStrokes', 'uStrokesOn']) u[name] = gl.getUniformLocation(p, name);
+  for (const name of ['uModel', 'uView', 'uProj', 'uJoints', 'uLight', 'uUp', 'uFlat', 'uPaint', 'uTexWobble', 'uStep', 'uRough', 'uEdge', 'uRagged', 'uJitter', 'uDab', 'uTextures', 'uCutoff', 'uSoft', 'uEdgePass', 'uSmooth', 'uUseTex', 'uDiffuse', 'uShadowCol', 'uSpec', 'uStrokes', 'uStrokesOn', 'uLinesOnly']) u[name] = gl.getUniformLocation(p, name);
   return { prog: p, u };
 }
 

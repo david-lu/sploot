@@ -557,11 +557,11 @@ function buildCleanupUI(body: HTMLElement) {
   const methodHelp = withHelp(methodRow, () => methods.find(([m]) => m === floaterMethod)![2]);
   const syncFloaters = () => {
     const off = floaters === 'keep';
-    methodRow.hidden = off;
+    methodRow.classList.toggle('inactive', off);
     if (off) closePopup();
     const shown: Knob[] = floaterMethod === 'combined' ? ['floaterSize', 'floaterDensity']
       : [({ components: 'floaterSize', local: 'floaterDensity', support: 'floaterSupport', statistical: 'floaterStd', radius: 'floaterRadius' } as const)[floaterMethod]];
-    for (const [k, row] of knobRows) row.hidden = off || !shown.includes(k);
+    for (const [k, row] of knobRows) row.classList.toggle('inactive', off || !shown.includes(k));
   };
   methodSel.onchange = () => { floaterMethod = methodSel.value as FloaterMethod; syncFloaters(); recleanup(); };
   floatSel.onchange = () => { floaters = floatSel.value as typeof floaters; syncFloaters(); recleanup(); };

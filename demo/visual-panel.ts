@@ -304,9 +304,12 @@ export function buildVisualPanel(o: VisualPanelOptions) {
   const animOn = el('input', { type: 'checkbox', checked: false });
   const animRows: HTMLElement[] = [];
   const animInputs: [AnimKey, ScrubNumber, number][] = [];
+  // (The Move row not in use stays grayed out with them: see moveBy.)
+  let syncMove = () => {};
   const animate = () => {
     viewer.setAnimation(animOn.checked ? anim : null);
     animRows.forEach((r) => r.classList.toggle('inactive', !animOn.checked));
+    syncMove();
   };
   animOn.onchange = animate;
   type AnimKey = 'fps' | 'turn' | 'move' | 'movePx' | 'size' | 'curve' | 'hue' | 'saturation' | 'brightness';
@@ -338,9 +341,10 @@ export function buildVisualPanel(o: VisualPanelOptions) {
   const movePxRow = animRow('movePx', 'Move', 0, 40, 0.1, (v) => `±${+v.toFixed(1)} px`, 'Each step a stroke is moved by up to this many pixels on screen, along it and across it, whatever its size');
   const moveBy = () => {
     moveByButtons.forEach((b, i) => b.setAttribute('aria-checked', String((i === 0 ? 'width' : 'screen') === anim.moveBy)));
-    moveRow.hidden = anim.moveBy === 'screen';
-    movePxRow.hidden = anim.moveBy !== 'screen';
+    moveRow.classList.toggle('inactive', !animOn.checked || anim.moveBy === 'screen');
+    movePxRow.classList.toggle('inactive', !animOn.checked || anim.moveBy !== 'screen');
   };
+  syncMove = moveBy;
   moveBy();
   animRow('size', 'Size', 0, 50, 1, (v) => `±${v}%`, 'Each step a stroke is drawn up to this much bigger or smaller', 100);
   animRow('curve', 'Curve', 0, 100, 1, (v) => `±${v}% width`, 'Each step a stroke bends more or less, by up to this share of its width at its middle (brushes that bend only)', 100);
@@ -745,9 +749,9 @@ function buildBackgroundUI(viewer: SplootViewer, params: URLSearchParams, div: H
     const s = shown();
     const kind = s === 'colour' ? 'colour' : 'sky';
     kindButtons.forEach((b, i) => b.setAttribute('aria-checked', String(kinds[i][0] === kind)));
-    colourRow.hidden = kind !== 'colour';
-    skyRows.hidden = kind !== 'sky';
-    hdriRows.hidden = s !== 'hdri';
+    colourRow.classList.toggle('inactive', kind !== 'colour');
+    skyRows.classList.toggle('inactive', kind !== 'sky');
+    hdriRows.classList.toggle('inactive', s !== 'hdri');
     if (s === 'scene') setPick('scene');
   };
   // The scene's own sky is drawn only when it's the background.

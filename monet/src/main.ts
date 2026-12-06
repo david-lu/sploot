@@ -234,8 +234,6 @@ function characterPanel(container: HTMLElement) {
   const texWobbleRow = withHelpButton(el('label', { className: 'check', title: 'Wobble the character\'s textures as its lines wobble; while Animate strokes is on, redrawn at each of its steps (the paint dabs shaking with them), in time with the strokes' },
     texWobble, 'Wobble textures'));
   // Pseudo-splat: Gaussian splats made from the mesh.
-  const splatOn = el('input', { type: 'checkbox', checked: splat.on });
-  splatOn.onchange = () => { splat.on = splatOn.checked; sync(); apply(); };
   type Fmt = Partial<{ format: (v: number) => string; parse: (t: string) => number | undefined }>;
   type Knob<T> = [{ [K in keyof T]: T[K] extends number ? K : never }[keyof T], string, number, number, number, Fmt, string];
   const times = { format: (v: number) => `${v.toFixed(2)}×` };
@@ -243,6 +241,8 @@ function characterPanel(container: HTMLElement) {
   // Each kind's knobs, the same but for what's its own.
   const common = (what: string): Knob<SplatKnobs>[] => [
     ['size', 'Size', 0.0005, 0.03, 0.0005, sizeFmt, `How big each ${what} splat is (its spread across), a share of the character's height`],
+    ['minSize', 'Min size', 0, 20, 0.25, { format: (v) => `${v.toFixed(2)} px` }, `The smallest each ${what} splat is drawn on the screen (its spread across), pixels in a 1000-pixel-high picture: further off they grow to it, and fewer are drawn, so they're strokes, not dots`],
+    ['maxSize', 'Max size', 0.5, 40, 0.25, { format: (v) => `${v.toFixed(2)} px` }, `The largest each ${what} splat is drawn on the screen, pixels in a 1000-pixel-high picture: close up they stay touches of the brush, the painted figure showing through`],
     ['sizeJitter', 'Size jitter', 0, 1, 0.01, percent, `How much each ${what} splat's size varies, either way`],
     ['stretch', 'Stretch', 1, 8, 0.1, { format: (v) => `${v.toFixed(1)}×` }, `How long each ${what} splat is, times its width (1: round): its elongation, which the Brush rules pick its brush by`],
     ['opacity', 'Opacity', 0, 1, 0.01, percent, `How opaque each ${what} splat is: its stroke's opacity, as the Brush rules take it`],
@@ -250,7 +250,7 @@ function characterPanel(container: HTMLElement) {
     ['hue', 'Hue', 0, 60, 1, { format: (v) => `±${v.toFixed(0)}°` }, `How far round the colour wheel each ${what} splat's colour may turn, either way`],
   ];
   const fillKnobs: Knob<FillSplats>[] = [
-    ['amount', 'Fill', 0, 1, 0.01, percent, 'How filled the surface is with splats: the share of 60,000 points scattered over it by area, each drawn only where the camera sees it'],
+    ['amount', 'Amount', 0, 1, 0.01, percent, 'How filled the surface is with splats: the share of 60,000 points scattered over it by area, each drawn only where the camera sees it'],
     ...common('fill'),
     ['flow', 'Flow', 0, 1, 0.01, percent, 'Which way the long fill splats lie: 0 any way, 100% down the body'],
     ['lift', 'Lift', 0, 4, 0.05, times, 'How far off the surface the fill splats may float, times their size: fuzz'],
@@ -259,7 +259,7 @@ function characterPanel(container: HTMLElement) {
     ['amount', 'Amount', 0, 1, 0.01, percent, 'How filled the outline is with splats: the share of 60,000 points tried, each drawn where the surface turns edge-on and the camera sees it'],
     ['band', 'Width', 0.02, 1, 0.01, percent, 'How wide the outline\'s band is: how far from edge-on the surface may face and still get outline splats (fading in from its inner side)'],
     ...common('outline'),
-    ['lift', 'Spill', 0, 4, 0.05, times, 'How far out past the edge the outline splats may reach, times their size'],
+    ['lift', 'Spill', 0, 2, 0.05, times, 'How far out the outline splats may reach: 0 keeps them hugging the edge, just inside it; 1 lets them reach about their own width past it'],
   ];
   const knobRows = <T extends SplatKnobs>(target: T, defaults: T, knobs: Knob<T>[], what: string) => knobs.map(([key, label, min, max, step, fmt, title]) => {
     const sc = scrubNumber({ value: target[key] as number, min, max, step, reset: defaults[key] as number, label: `Splat ${what} ${label.toLowerCase()}`, ...fmt,
@@ -273,24 +273,38 @@ function characterPanel(container: HTMLElement) {
     sel.onchange = () => { set(sel.value as T); apply(); };
     return el('div', { className: 'row wide', title }, el('label', { textContent: label }), sel) as HTMLElement;
   };
-  const sub = (title: string) => el('div', { className: 'sub-head', textContent: title }) as HTMLElement;
-  const splatRows: HTMLElement[] = [
-    select<PseudoSplatStyle['shading']>(splat.shading, (v) => (splat.shading = v), 'Colour', 'Whether the splats are lit in the character\'s shadow, light and highlight, or the mesh\'s colour as it is',
-      [['lit', 'Lit'], ['flat', 'Unlit']]),
-    sub('Fill'),
+  // Each kind switched on and off by its own heading; its knobs stay, grayed out, while it's off.
+  const kindSwitch = (kind: SplatKnobs, label: string, title: string) => {
+    const box = el('input', { type: 'checkbox', checked: kind.on });
+    box.onchange = () => { kind.on = box.checked; sync(); apply(); };
+    return withHelpButton(el('label', { className: 'check sub-head sub-check', title }, box, label)) as HTMLElement;
+  };
+  const colourRow = select<PseudoSplatStyle['shading']>(splat.shading, (v) => (splat.shading = v), 'Colour', 'Whether the splats are lit in the character\'s shadow, light and highlight, or the mesh\'s colour as it is',
+    [['lit', 'Lit'], ['flat', 'Unlit']]);
+  const fillRows: HTMLElement[] = [
     ...knobRows(splat.fill, defaultSplatStyle.fill, fillKnobs, 'fill'),
     select<FillSplats['facing']>(splat.fill.facing, (v) => (splat.fill.facing = v), 'Facing', 'Whether the fill splats lie flat on the surface, turning with it, or face the camera',
       [['surface', 'Flat on the surface'], ['camera', 'The camera']]),
-    sub('Outline'),
-    ...knobRows(splat.outline, defaultSplatStyle.outline, outlineKnobs, 'outline'),
   ];
+  const outlineRows = knobRows(splat.outline, defaultSplatStyle.outline, outlineKnobs, 'outline');
+  const splatRows: HTMLElement[] = [
+    colourRow,
+    kindSwitch(splat.fill, 'Fill', 'Pseudo-splats over the surface: points scattered over the mesh by area, each kept only where the camera sees it, coloured from the mesh, and painted by the Brush rules among the scene\'s splats'),
+    ...fillRows,
+    kindSwitch(splat.outline, 'Outline', 'Pseudo-splats round the silhouette: the same points, kept only where the surface turns edge-on to the camera, long along the edge'),
+    ...outlineRows,
+  ];
+  // (What a switch turns off is grayed out, never hidden: see panel.css's .inactive.)
+  const dim = (r: HTMLElement, off: boolean) => r.classList.toggle('inactive', off);
   const sync = () => {
-    for (const r of splatRows) r.hidden = !splat.on;
+    for (const r of fillRows) dim(r, !splat.fill.on);
+    for (const r of outlineRows) dim(r, !splat.outline.on);
+    dim(colourRow, !splat.fill.on && !splat.outline.on);
     buttons.forEach((b, i) => b.setAttribute('aria-checked', String(shadings[i][0] === look.shading)));
-    for (const r of lineRows) r.hidden = !look.lines;
-    paintRow.hidden = look.shading !== 'painted';
-    for (const r of dabRows) r.hidden = look.shading !== 'painted';
-    texAmountRow.hidden = !look.wobbleTextures;
+    for (const r of lineRows) dim(r, !look.lines);
+    dim(paintRow, look.shading !== 'painted');
+    for (const r of dabRows) dim(r, look.shading !== 'painted');
+    dim(texAmountRow, !look.wobbleTextures);
   };
   sync();
   const colourRows = [
@@ -319,10 +333,7 @@ function characterPanel(container: HTMLElement) {
         el('label', { textContent: 'Shading' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Shading' }, ...buttons))),
       ...colourRows),
     group('Paint', false, paintRow, ...dabRows, roughRow, raggedRow, ...edgeRows, texSizeRow),
-    group('Pseudo-splat', true,
-      withHelpButton(el('label', { className: 'check', title: 'The character partly re-made as Gaussian splats: points scattered over its mesh by area, each kept only where the camera sees it, coloured from the mesh, and painted by the Brush rules among the scene\'s splats' },
-        splatOn, 'Pseudo-splat')),
-      ...splatRows),
+    group('Pseudo-splat', true, ...splatRows),
     group('Lines', false,
       withHelpButton(el('label', { className: 'check', title: 'Lines where the character\'s parts overlap (an arm\'s edge over its coat), never round it against the scene' },
         linesOn, 'Lines')),

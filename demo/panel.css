@@ -417,4 +417,7 @@ canvas.volume-bar { display: block; width: 100%; margin: 4px 0 0; touch-action: 
 .volume-card .check { margin-top: 4px; }
 .row.volume-slider { grid-template-columns: 100px 1fr 46px; }
 .volume-body.inactive, .volume-card.inactive { opacity: 0.4; pointer-events: none; }
+/* What a choice or switch turns off is grayed out, never hidden. */
+.sky-rows.inactive { opacity: 0.4; }
+.sky-rows.inactive .sky-rows.inactive { opacity: 1; }
 .volume-body.inactive .volume-card.inactive { opacity: 1; }

@@ -28,8 +28,12 @@ export interface LayerDrawContext {
   /** The target's size, px (the render resolution, not always the canvas's). */
   width: number;
   height: number;
-  /** 'depth': the depth pre-pass (colour writes are off); 'color': the part's colour. Draw the same triangles either way. */
-  pass: 'depth' | 'color';
+  /**
+   * 'depth': the depth pre-pass (colour writes are off); 'color': the part's
+   * colour. Draw the same triangles either way. 'over': what goes over the
+   * whole layer (see Layer.over).
+   */
+  pass: 'depth' | 'color' | 'over';
   /**
    * While the strokes are animated (see Viewer.setAnimation), this frame's
    * step, a new one `fps` times a second, for a layer to boil in time with
@@ -107,6 +111,15 @@ export interface Layer {
    * take the Gaussian render's (colour sampling) or its crease shading.
    */
   splats?(ctx: LayerFrameContext): LayerSplats | null;
+  /**
+   * What goes over the whole layer (optional), its parts and its own splats
+   * both: lines, say. Drawn once a frame, at the layer's nearest part's
+   * place, just after its splats (front to back, just before them), with
+   * its parts' depth test (less or equal, in the same depth range: see
+   * draw), so drawing its triangles again lands on its front surface.
+   * Premultiplied colour, blended as the parts are.
+   */
+  over?(ctx: LayerDrawContext): void;
   /** Free GL resources (called by the viewer when the layer is removed or the viewer disposed). */
   dispose?(): void;
 }

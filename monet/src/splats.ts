@@ -5,10 +5,12 @@
  * Points are scattered over the mesh by area (the same ones always, in a
  * random order, so a fill of 30% is the first 30% of them, spread evenly),
  * each skinned as the mesh is (its triangle's corners' bones, blended) so it
- * rides the body. Each frame, on the GPU, each is kept only if the camera
- * sees it: its depth against the figure's front surface where it falls
- * (drawn first: see SkinnedLayer.splats), so only the outermost layer is
- * ever drawn, never a lining or what's under a coat. Each stays where it is
+ * rides the body. Each frame, on the GPU, each is drawn as much as the
+ * camera sees it: a cylinder as wide as it, from it to the camera, tested
+ * against the figure's front surface (drawn first: see
+ * SkinnedLayer.splats), its opacity the share that's clear, so only the
+ * outermost layer is ever drawn, never a lining or what's under a coat, and
+ * one partly covered thins out rather than flickering. Each stays where it is
  * on the mesh, with its own normal and colour (its texture there, lit in
  * the figure's three values, or not, jittered a little), so they're the same
  * from frame to frame. The outline's splats are a second set from the same
@@ -30,17 +32,23 @@ import type { SkinnedModel } from './rig';
 
 /** One kind of pseudo-splat's knobs: the fill's or the outline's. */
 export interface SplatKnobs {
+  /** Drawn at all (off: none of this kind, its knobs kept). */
+  on: boolean;
   /** How many: the share of the MAX_SPLATS points tried (0-1); those the camera sees (and, for the outline, at the edge) are drawn. */
   amount: number;
   /** Each splat's size (its spread across), a share of the figure's height. */
   size: number;
+  /** The smallest it's drawn on the screen (its spread across), pixels in a 1000-pixel-high picture: further off, fewer and bigger, not dots. */
+  minSize: number;
+  /** And the largest: close up, no bigger, so they stay touches of the brush. */
+  maxSize: number;
   /** How much each one's size varies, either way (0-1). */
   sizeJitter: number;
   /** How long each is, times its width (1: round); its elongation, for the rules. */
   stretch: number;
   /** How opaque each is (0-1): its opacity, for the brushes and the rules. */
   opacity: number;
-  /** How far off the surface they may float, times their size: fuzz; for the outline, out past the edge. */
+  /** How far off the surface they may float, times their size: fuzz; for the outline, how far out from hugging the edge (0: just inside it, 1: about their width past it). */
   lift: number;
   /** How much each one's brightness varies, either way (a share). */
   brightness: number;
@@ -64,8 +72,6 @@ export interface OutlineSplats extends SplatKnobs {
 
 /** How the pseudo-splats look (see SkinnedLayer.pseudoSplat). */
 export interface PseudoSplatStyle {
-  /** Drawn at all. */
-  on: boolean;
   /** Lit in the figure's three values ('lit'), or the mesh's colour as it is ('flat'). */
   shading: 'lit' | 'flat';
   fill: FillSplats;
@@ -73,24 +79,30 @@ export interface PseudoSplatStyle {
 }
 
 export const defaultSplatStyle: PseudoSplatStyle = {
-  on: true, shading: 'lit',
-  fill: { amount: 0.25, size: 0.006, sizeJitter: 0.4, stretch: 2, opacity: 0.8, lift: 0.3, brightness: 0.08, hue: 4, flow: 0.3, facing: 'surface' },
-  outline: { amount: 0.5, size: 0.005, sizeJitter: 0.4, stretch: 3, opacity: 0.85, lift: 0.5, brightness: 0.08, hue: 4, band: 0.3 },
+  shading: 'lit',
+  fill: { on: true, amount: 0.25, size: 0.006, minSize: 4, maxSize: 7, sizeJitter: 0.4, stretch: 2, opacity: 0.8, lift: 0.3, brightness: 0.08, hue: 4, flow: 0.3, facing: 'surface' },
+  outline: { on: true, amount: 0.5, size: 0.004, minSize: 3, maxSize: 5, sizeJitter: 0.4, stretch: 3, opacity: 0.85, lift: 0.3, brightness: 0.08, hue: 4, band: 0.3 },
 };
 
 /** A copy of a style, every knob there (an older or partial one filled in from the defaults). */
-export function splatStyle(saved: Partial<Record<keyof PseudoSplatStyle, unknown>> = {}): PseudoSplatStyle {
+export function splatStyle(saved: Partial<Record<keyof PseudoSplatStyle | 'on', unknown>> = {}): PseudoSplatStyle {
   const pick = <T extends object>(d: T, v: unknown): T => {
     const out = { ...d } as Record<string, unknown>;
     if (v && typeof v === 'object') for (const k of Object.keys(d)) if ((v as Record<string, unknown>)[k] !== undefined) out[k] = (v as Record<string, unknown>)[k];
     return out as T;
   };
   const d = defaultSplatStyle;
+  // (Before each kind had its own, one switch turned both off.)
+  const kind = <T extends SplatKnobs>(dk: T, v: unknown): T => {
+    const k = pick(dk, v);
+    if (typeof k.on !== 'boolean') k.on = dk.on;
+    if (saved.on === false && !(v && typeof v === 'object' && 'on' in v)) k.on = false;
+    return k;
+  };
   return {
-    on: typeof saved.on === 'boolean' ? saved.on : d.on,
     shading: saved.shading === 'flat' ? 'flat' : 'lit',
-    fill: pick(d.fill, saved.fill),
-    outline: pick(d.outline, saved.outline),
+    fill: kind(d.fill, saved.fill),
+    outline: kind(d.outline, saved.outline),
   };
 }
 
@@ -115,6 +127,8 @@ uniform highp sampler2D uJoints;
 uniform highp sampler2D uEdges;  // the figure's front surface: view depth (x; 0: not the figure) and normal (yzw, view space)
 uniform highp sampler2DArray uTextures;
 uniform bool uHasTex, uUseTex;
+uniform float uSoft[8];    // how soft each texture's material is (a face, skin: none of them there)
+uniform float uCutoff[8];  // each texture's alpha cutoff (cut-out hair cards: less opaque isn't drawn)
 uniform bool uFacing;    // facing the camera (else lying in the surface)
 uniform bool uOutline;   // the outline's splats (else the fill's)
 uniform float uBand;     // the outline's: how far from edge-on, the cosine toward the camera
@@ -122,6 +136,8 @@ uniform bool uLit;
 uniform vec2 uViewport;  // the target's size, px
 uniform float uPixel;    // a pixel's size at a view depth of 1
 uniform vec4 uShape;     // size (σ, model units), its jitter, stretch, lift (× size)
+uniform vec2 uSizePx;    // the smallest and largest σ on the screen, pixels
+uniform int uCount;      // how many points this pass tries
 uniform float uFlow;
 uniform float uOpacity;
 uniform float uLod;
@@ -187,48 +203,105 @@ void main() {
   if (zz < 1e-3) { none(world); return; }
   vec3 nv = mat3(mv) * n0;
   float scale = length(nv);
-  // (Turned away from the camera: none; the front surface has its own.)
-  if (dot(nv, -c.xyz) < -0.05 * scale * zz) { none(world); return; }
+  // (Turned well away from the camera: none; the front surface has its own.)
+  if (dot(nv, -c.xyz) < -0.15 * scale * zz) { none(world); return; }
+  // Their size on the screen kept between uSizePx's (as brush strokes are):
+  // from far off grown to the smallest, and fewer of them, so they cover
+  // as much and are strokes, not dots (the first of them in their random
+  // order kept, the rest faded out past a share that falls as they grow,
+  // as 1 over the growth squared, so zooming thins them smoothly); close
+  // up no bigger than the largest, so they stay touches of the brush and
+  // the painted figure shows through them.
+  float onScreen = uShape.x * scale / (uPixel * zz);
+  float grow = clamp(onScreen, uSizePx.x, max(uSizePx.y, uSizePx.x)) / onScreen;
+  size *= grow;
+  float keep = min(1.0 / (grow * grow), 1.0);
+  float lod = clamp((keep - (float(gl_VertexID) + 0.5) / float(uCount)) / (0.25 * keep) + 0.5, 0.0, 1.0);
+  if (lod <= 0.0) { none(world); return; }
 
-  // Seen from the camera, or none: its own depth against the figure's
-  // front surface where it falls (with some slack for the slope there and
-  // the pixel's width), so only the outermost layer is ever drawn, never the
-  // coat's lining or what's under it. Each stays where it is on the mesh,
-  // so they're the same from frame to frame.
+  // How much of it the camera sees: not along one line of sight but a
+  // cylinder as wide as the splat, from it to the camera, sampled at 16
+  // points across it (the same pattern every frame) against the figure's
+  // front surface there. Where something of the figure is nearer than the
+  // splat's own surface would be there (its slope allowed for), that part
+  // is blocked; off the figure, at its silhouette, it's clear. So only the
+  // outermost layer is drawn, never the coat's lining or what's under it,
+  // and a splat partly covered is partly seen: it thins out as a part
+  // passes in front, rather than flickering on and off as the figure sways.
+  // Each stays where it is on the mesh, so they're the same frame to frame.
   vec4 p0 = uProj * c;
-  ivec2 at = ivec2(floor((p0.xy / p0.w * 0.5 + 0.5) * uViewport));
-  if (any(lessThan(at, ivec2(0))) || any(greaterThanEqual(at, ivec2(uViewport)))) { none(world); return; }
-  float front = texelFetch(uEdges, at, 0).x;
+  vec2 atf = (p0.xy / p0.w * 0.5 + 0.5) * uViewport;
+  if (any(lessThan(atf, vec2(0.0))) || any(greaterThanEqual(atf, uViewport))) { none(world); return; }
   vec3 n = normalize(nv);
   vec3 v = normalize(-c.xyz);
   float cosv = dot(n, v);
-  float facing = max(cosv, 0.05);
-  float slack = uPixel * zz * (1.0 + 1.5 * sqrt(1.0 - facing * facing) / facing) + 0.002 * zz;
-  bool seen = zz <= front + min(slack, 0.03 * zz);
-  // The outline's: only where the surface turns edge-on (and, there, where
-  // it falls just off the figure's pixels, nothing of it is in front).
+  float px = uPixel * zz;                       // a pixel's size here, view units
+  float radius = clamp(size * scale / px, 1.5, 24.0);  // the cylinder's, pixels
+  ivec2 hi = ivec2(uViewport) - 1;
+  float seen = 0.0;
+  for (int i = 0; i < 16; i++) {
+    // (A sunflower spiral over the disc, evenly spread.)
+    float r = sqrt((float(i) + 0.5) / 16.0) * radius, a = float(i) * 2.39996;
+    vec2 off = r * vec2(cos(a), sin(a));
+    vec4 e = texelFetch(uEdges, clamp(ivec2(floor(atf + off)), ivec2(0), hi), 0);
+    // The front surface there, carried along its own slope back to the
+    // splat's line of sight: how near the figure is in front of it. (Not
+    // the splat's own slope, which let a lining or the shirt under a coat
+    // through wherever the coat is steep: only a few millimetres between
+    // them.) Allowed a pixel, a little for the depth's precision, and the
+    // curve of a body over the offset (a convex one falls away from the
+    // plane, as 1/(2R), R about 4 cm at least).
+    float nz = max(e.w, 0.25);
+    float f = e.x - dot(e.yz, off) * uPixel * e.x / nz;
+    float d = r * px;
+    float give = px + 0.0015 * zz + 12.0 * d * d;
+    seen += e.x > 0.0 ? 1.0 - smoothstep(give, 2.0 * give, zz - f) : 1.0;
+  }
+  seen *= lod / 16.0;
+  // (And faded as it turns away; the outline's only where the surface turns
+  // edge-on, faded all the way across the band. Wide fades: a part turning
+  // quickly moves its splats in and out of them over a few frames, not one.)
+  if (uOutline) seen *= smoothstep(-0.3, 0.05, cosv) * smoothstep(uBand, 0.0, cosv);
+  else seen *= smoothstep(-0.15, 0.15, cosv);
+  if (seen < 0.02) { none(world); return; }
+  // (Lifted off it, a little, for fuzz. The outline's sit on the edge: in
+  // from it by about their half-width across it, so they hug the figure,
+  // and Spill lets them reach out from there.)
   if (uOutline) {
-    if (cosv > uBand || (front > 0.0 && !seen)) { none(world); return; }
-  } else if (front <= 0.0 || !seen) { none(world); return; }
-  // (Lifted off it, a little, for fuzz; the outline's out past the edge.)
-  vec3 lift = n;
-  if (uOutline) { vec3 o = n - v * cosv; lift = dot(o, o) > 1e-8 ? normalize(o) : n; }
-  c.xyz += lift * uShape.w * size * scale * h.y;
+    vec3 o = n - v * cosv;
+    vec3 outward = dot(o, o) > 1e-8 ? normalize(o) : n;
+    float across = size * scale / sqrt(max(uShape.z, 1.0));
+    c.xyz += outward * across * (2.0 * uShape.w * h.y - 1.5);
+  } else c.xyz += n * uShape.w * size * scale * h.y;
   world = (uViewInv * vec4(c.xyz, 1.0)).xyz;
 
   // Its colour: the mesh's there (lit as the figure is), jittered.
   vec3 col = aColor;
-  if (uHasTex && uUseTex && aUV.z >= 0.0) col *= textureLod(uTextures, aUV, uLod).rgb;
+  if (uHasTex && aUV.z >= 0.0) {
+    // (Where its texture is cut out, a hair card's see-through part, there's
+    // nothing there to splat: faded out by the texture's opacity round it.)
+    int tex = clamp(int(aUV.z + 0.5), 0, 7);
+    // (None on soft materials, a face, skin, eyes: their painting's features are kept as they are.)
+    seen *= 1.0 - uSoft[tex];
+    if (seen < 0.02) { none(world); return; }
+    float cut = uCutoff[tex];
+    if (cut > 0.0) {
+      float a = textureLod(uTextures, aUV, max(uLod - 1.0, 0.0)).a;
+      seen *= smoothstep(cut * 0.6, cut * 1.2, a);
+      if (seen < 0.02) { none(world); return; }
+    }
+    if (uUseTex) col *= textureLod(uTextures, aUV, uLod).rgb;
+  }
   if (uLit) {
     float lit = smoothstep(0.04, 0.16, dot(n, uLight) + 0.16 * (h2.x - 0.5));
     col *= mix(uShadowCol, uDiffuse, lit);
-    float sp = pow(max(dot(n, normalize(uLight + v)), 0.0), 60.0);
-    col += uSpec.rgb * uSpec.a * smoothstep(0.4, 0.5, sp + 0.2 * (h2.y - 0.5));
+    // (The highlight only a soft tint: a whole stroke of it would be a blob, where the figure's own is a glint.)
+    float sp = pow(max(dot(n, normalize(uLight + v)), 0.0), 30.0);
+    col += uSpec.rgb * uSpec.a * 0.4 * smoothstep(0.2, 0.8, sp + 0.2 * (h2.y - 0.5));
   }
   col *= 1.0 + uJit.x * (h2.z * 2.0 - 1.0);
   if (uJit.y > 0.0) col = hueRotate(col, uJit.y * (h.z * 2.0 - 1.0));
-  // (The outline's fade in from the band's inner side.)
-  float alpha = uOutline ? uOpacity * smoothstep(uBand, uBand * 0.4, cosv) : uOpacity;
+  float alpha = uOpacity * seen;
   uvec4 rgba = uvec4(clamp(vec4(col, alpha), 0.0, 1.0) * 255.0 + 0.5);
 
   // Its axes (view space): long along its direction, short across, thin out of its plane; into the world.
@@ -260,6 +333,8 @@ export interface SplatFrame {
   ctx: LayerFrameContext;
   model: Float32Array;
   joints: WebGLTexture; textures: WebGLTexture | null; useTex: boolean;
+  /** Each texture's alpha cutoff (0: not cut out), and how soft its material is (a face, skin: 1; none there). */
+  cutoffs: Float32Array; softs: Float32Array;
   /** The figure's front surface this frame: view depth and normal (for which splats are seen). */
   edges: WebGLTexture;
   style: PseudoSplatStyle;
@@ -284,8 +359,8 @@ export class PseudoSplats {
 
   constructor(private gl: WebGL2RenderingContext, m: SkinnedModel) {
     this.prog = linkFeedback(gl);
-    for (const name of ['uModel', 'uView', 'uViewInv', 'uProj', 'uJoints', 'uEdges', 'uTextures', 'uHasTex', 'uUseTex', 'uFacing', 'uOutline', 'uBand', 'uLit', 'uViewport', 'uPixel',
-      'uShape', 'uFlow', 'uOpacity', 'uLod', 'uLight', 'uDiffuse', 'uShadowCol', 'uSpec', 'uJit', 'uStep', 'uRanks'])
+    for (const name of ['uModel', 'uView', 'uViewInv', 'uProj', 'uJoints', 'uEdges', 'uTextures', 'uHasTex', 'uUseTex', 'uCutoff', 'uFacing', 'uOutline', 'uBand', 'uLit', 'uViewport', 'uPixel',
+      'uShape', 'uSizePx', 'uCount', 'uSoft', 'uFlow', 'uOpacity', 'uLod', 'uLight', 'uDiffuse', 'uShadowCol', 'uSpec', 'uJit', 'uStep', 'uRanks'])
       this.u[name] = gl.getUniformLocation(this.prog, name);
     const { samples, bones, weights } = sampleSurface(m, MAX_SPLATS);
     this.sampleCount = samples.length / F;
@@ -334,7 +409,7 @@ export class PseudoSplats {
    */
   write(o: SplatFrame): number {
     const gl = this.gl, s = o.style, ctx = o.ctx;
-    const share = (k: SplatKnobs) => Math.round(Math.min(Math.max(k.amount, 0), 1) * this.sampleCount);
+    const share = (k: SplatKnobs) => !k.on ? 0 : Math.round(Math.min(Math.max(k.amount, 0), 1) * this.sampleCount);
     const nFill = share(s.fill), nOutline = share(s.outline);
     if (!nFill && !nOutline) return 0;
     const u = this.u;
@@ -357,6 +432,9 @@ export class PseudoSplats {
     gl.activeTexture(gl.TEXTURE0);
     gl.uniform1i(u.uHasTex, o.textures ? 1 : 0);
     gl.uniform1i(u.uUseTex, o.useTex ? 1 : 0);
+    const eight = (a: Float32Array) => { const b = new Float32Array(8); b.set(a.subarray(0, 8)); return b; };
+    gl.uniform1fv(u.uCutoff, eight(o.cutoffs));
+    gl.uniform1fv(u.uSoft, eight(o.softs));
     gl.uniform1i(u.uLit, s.shading === 'lit' ? 1 : 0);
     const [lx, ly, lz] = o.light, l = Math.hypot(lx, ly, lz) || 1;
     gl.uniform3f(u.uLight, lx / l, ly / l, lz / l);
@@ -377,6 +455,8 @@ export class PseudoSplats {
       gl.uniform1f(u.uBand, Math.min(Math.max(s.outline.band, 0.01), 1));
       gl.uniform4f(u.uShape, Math.max(k.size, 1e-4) * o.height, Math.min(Math.max(k.sizeJitter, 0), 1), Math.max(k.stretch, 1), Math.max(k.lift, 0));
       gl.uniform1f(u.uFlow, outline ? 0 : Math.min(Math.max(s.fill.flow, 0), 1));
+      gl.uniform2f(u.uSizePx, (Math.max(k.minSize, 0.1) * ctx.height) / 1000, (Math.max(k.maxSize, 0.1) * ctx.height) / 1000);
+      gl.uniform1i(u.uCount, count);
       gl.uniform1f(u.uOpacity, Math.min(Math.max(k.opacity, 0), 1));
       // (The texture's colour averaged over about a splat: as if the uv spanned the figure's height.)
       gl.uniform1f(u.uLod, Math.max(Math.log2(Math.max(k.size, 1e-4) * 1024) - 1, 0));
