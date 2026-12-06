@@ -5,8 +5,8 @@
  * Quaternius's Universal Animation Library
  * (CC0; https://quaternius.com/packs/universalanimationlibrary.html, the
  * standard edition's AnimationLibrary_Godot_Standard.gltf + .bin) into a
- * small .glb for monet: the skeleton (no mesh, no skin), the body's bones
- * only (no fingers), and the clips monet's characters use.
+ * small .glb for monet: the skeleton (no mesh, no skin), the body's and
+ * fingers' bones, and the clips monet's characters use.
  *
  *   node scripts/extract-animations.mjs path/to/AnimationLibrary_Godot_Standard.gltf public/animations/ual.glb
  *
@@ -49,13 +49,13 @@ const read = (i) => {
   return { data: outv, type: a.type };
 };
 
-// The skeleton: every node from 'root' down, fingers and thumbs left out.
-const finger = (n) => /f_(index|middle|ring|pinky)|thumb|IK|control-|slot/.test(n.name ?? '');
+// The skeleton: every node from 'root' down, the rig's controls left out.
+const control = (n) => /IK|control-|slot/.test(n.name ?? '');
 const rootIndex = g.nodes.findIndex((n) => n.name === 'root' && n.mesh === undefined);
 const keep = [];
 const visit = (i) => {
   keep.push(i);
-  for (const c of g.nodes[i].children ?? []) if (!finger(g.nodes[c])) visit(c);
+  for (const c of g.nodes[i].children ?? []) if (!control(g.nodes[c])) visit(c);
 };
 visit(rootIndex);
 const newIndex = new Map(keep.map((i, k) => [i, k]));

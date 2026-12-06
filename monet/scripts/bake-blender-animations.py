@@ -1,6 +1,6 @@
 """
 Bakes a rigged .blend's actions into a small .glb for monet: the deform
-bones' skeleton (no mesh, no fingers) and, for each action asked for, the
+bones' skeleton (no mesh; the fingers too) and, for each action asked for, the
 bones' poses frame by frame as the rig evaluates them (IK, foot roll and
 all), cut to one loop where it loops.
 
@@ -23,12 +23,13 @@ from mathutils import Matrix
 
 args = sys.argv[sys.argv.index('--') + 1:]
 out, prefix, specs = args[0], args[1], args[2:]
-FINGER = ('Finger', 'thumb', 'pinky', 'Thumb', 'Index', 'Middle', 'Ring', 'Pinky', 'Prop', 'jaw', 'spineProxy')
+# (Not a body's: a held prop's, the jaw's, a proxy's.)
+SKIP = ('Prop', 'jaw', 'spineProxy')
 
 arm = next(o for o in bpy.data.objects if o.type == 'ARMATURE')
 scene = bpy.context.scene
 fps = scene.render.fps / scene.render.fps_base
-bones = [b for b in arm.data.bones if b.name.startswith(prefix) and not any(k in b.name for k in FINGER)]
+bones = [b for b in arm.data.bones if b.name.startswith(prefix) and not any(k in b.name for k in SKIP)]
 names = {b.name for b in bones}
 def parent_of(b):
     p = b.parent

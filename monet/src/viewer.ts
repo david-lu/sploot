@@ -226,7 +226,7 @@ export class MonetViewer extends SplootViewer {
     },
     walk: {
       unitychan: { set: 'unitychan', picks: [{ name: 'walk', from: 'WALK00_F', gait: true }], playback: 1.5, label: 'Unity-chan', title: 'Unity-chan\'s light, girlish walk' },
-      iglesias: { set: 'iglesias', picks: [{ name: 'walk', from: 'Walk01', gait: true }], label: 'Iglesias', title: 'Kevin Iglesias\'s feminine walk' },
+      iglesias: { set: 'iglesias', picks: [{ name: 'walk', from: 'Walk01', gait: true, arms: 0.45, torso: 0.45 }], label: 'Iglesias', title: 'Kevin Iglesias\'s feminine walk, its shoulders turning and arms swinging 55% less' },
       ual: { set: 'ual', picks: [{ name: 'walk', from: 'Walk_Loop', gait: true }], playback: 1.2, label: 'Quaternius', title: 'Quaternius\'s easy stroll' },
     },
     run: {
@@ -267,6 +267,9 @@ export class MonetViewer extends SplootViewer {
   /** The model whose clips were retargeted here (and are again when a move changes). */
   private retargeted: SkinnedModel | null = null;
 
+  /** How much of the character's resting arch every move straightens out (`retargetClips`' `back`): Ema rests with her spine and chest leaning back. */
+  straightenBack = 0.4;
+
   /**
    * The hand-keyed clips, retargeted onto `model` (null if it isn't rigged
    * to monet's joint names, or there are none to be had): each move as
@@ -280,7 +283,7 @@ export class MonetViewer extends SplootViewer {
       const choices = MonetViewer.MOVES[kind];
       for (const key of [this.moves[kind], ...Object.keys(choices)]) {
         const move = choices[key], lib = await this.animationLibrary(move.set);
-        const got = lib && retargetClips(lib, model, move.picks, ANIMATION_SETS[move.set].bones);
+        const got = lib && retargetClips(lib, model, move.picks, ANIMATION_SETS[move.set].bones, this.straightenBack);
         if (!got?.length) continue;
         clips.push(...got);
         if (kind === 'walk') this.walkPlayback = move.playback ?? 1;

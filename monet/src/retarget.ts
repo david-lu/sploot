@@ -21,8 +21,15 @@
 import type { Vec3 } from 'sploot';
 import { Pose, decompose, qmul, sampleClip, worldMatrices, type Clip, type Joint, type Quat, type SkinnedModel, type Track } from './rig';
 
+/** The fingers' joints, by monet's names: thumb1L … pinky3R, three to a finger, knuckle first. */
+const FINGERS = ['thumb', 'index', 'middle', 'ring', 'pinky'] as const;
+const fingerBones = (source: (finger: (typeof FINGERS)[number], k: 1 | 2 | 3, side: 'L' | 'R') => string) =>
+  Object.fromEntries((['L', 'R'] as const).flatMap((s) => FINGERS.flatMap((f) => ([1, 2, 3] as const).map((k) => [`${f}${k}${s}`, source(f, k, s)]))));
+const FINGER_JOINTS = new Set(Object.keys(fingerBones(() => '')));
+
 /** monet's skeleton (the hiker's joint names) → the Universal Animation Library's bones (Rigify's DEF- deform bones). */
 export const UAL_BONES: Record<string, string> = {
+  ...fingerBones((f, k, s) => (f === 'thumb' ? `DEF-thumb.0${k}.${s}` : `DEF-f_${f}.0${k}.${s}`)),
   hips: 'DEF-hips', spine: 'DEF-spine.001', chest: 'DEF-spine.003', neck: 'DEF-neck', head: 'DEF-head',
   ...Object.fromEntries((['L', 'R'] as const).flatMap((s) => [
     [`shoulder${s}`, `DEF-shoulder.${s}`], [`upperArm${s}`, `DEF-upper_arm.${s}`], [`lowerArm${s}`, `DEF-forearm.${s}`], [`hand${s}`, `DEF-hand.${s}`],
@@ -32,6 +39,7 @@ export const UAL_BONES: Record<string, string> = {
 
 /** … → Kevin Iglesias's Human Basic Motions rig's deform bones (B-…). */
 export const IGLESIAS_BONES: Record<string, string> = {
+  ...fingerBones((f, k, s) => (f === 'thumb' || f === 'pinky' ? `B-${f}0${k}.${s}` : `B-${f}Finger0${k}.${s}`)),
   hips: 'B-hips', spine: 'B-spine', chest: 'B-chest', neck: 'B-neck', head: 'B-head',
   ...Object.fromEntries((['L', 'R'] as const).flatMap((s) => [
     [`shoulder${s}`, `B-shoulder.${s}`], [`upperArm${s}`, `B-upperArm.${s}`], [`lowerArm${s}`, `B-forearm.${s}`], [`hand${s}`, `B-hand.${s}`],
@@ -41,6 +49,7 @@ export const IGLESIAS_BONES: Record<string, string> = {
 
 /** … → Unity-chan's (Unity Technologies Japan's) HumanIK skeleton (Character1_…). */
 export const UNITYCHAN_BONES: Record<string, string> = {
+  ...fingerBones((f, k, s) => `Character1_${s === 'L' ? 'Left' : 'Right'}Hand${f[0].toUpperCase()}${f.slice(1)}${k}`),
   hips: 'Character1_Hips', spine: 'Character1_Spine', chest: 'Character1_Spine2', neck: 'Character1_Neck', head: 'Character1_Head',
   ...Object.fromEntries((['L', 'R'] as const).flatMap((s) => {
     const side = s === 'L' ? 'Left' : 'Right';
@@ -60,6 +69,7 @@ const NEXT: Record<string, string> = {
   ...Object.fromEntries((['L', 'R'] as const).flatMap((s) => [
     [`shoulder${s}`, `upperArm${s}`], [`upperArm${s}`, `lowerArm${s}`], [`lowerArm${s}`, `hand${s}`],
     [`upperLeg${s}`, `lowerLeg${s}`], [`lowerLeg${s}`, `foot${s}`], [`foot${s}`, `toe${s}`],
+    ...FINGERS.flatMap((f) => [[`${f}1${s}`, `${f}2${s}`], [`${f}2${s}`, `${f}3${s}`]]),
   ])),
 };
 
@@ -88,6 +98,13 @@ export interface ClipPick {
    * keep where they hang on average and swing less (or more) about it.
    */
   arms?: number;
+  /**
+   * How much of the torso's twist and sway to keep (1, the default: all of
+   * it): the spine's and chest's turns about their averages, scaled as
+   * `arms`, so the shoulders' line turns less; the neck takes back the
+   * difference, so the head moves as the animator keyed it.
+   */
+  torso?: number;
 }
 
 /** The arms' joints (what `ClipPick.arms` scales the swing of). */
@@ -139,10 +156,20 @@ const FPS = 30;
  * `map`'s keys, the source's as its values). Null if either is missing a
  * bone the map needs.
  */
-export function retargetClips(source: SkinnedModel, target: SkinnedModel, picks = UAL_CLIPS, map = UAL_BONES): Clip[] | null {
+/**
+ * `back`: how much of the target's resting arch to take out (0-1): its spine
+ * and chest bones each lean back from upright at rest by this share less,
+ * turned forward about the body's side, the neck keeping its own turn in the
+ * world (so the head stays as upright as it rests). Every move then stands
+ * on the straighter back.
+ */
+export function retargetClips(source: SkinnedModel, target: SkinnedModel, picks = UAL_CLIPS, map = UAL_BONES, back = 0): Clip[] | null {
   const S = source.joints, T = target.joints;
   const sIndex = new Map(S.map((j, i) => [j.name, i])), tIndex = new Map(T.map((j, i) => [j.name, i]));
-  const pairs = Object.entries(map).map(([t, s]) => [tIndex.get(t), sIndex.get(s)] as const);
+  // (The fingers only where both have them: a model with none, or a library baked without them, keeps its hands as they rest.)
+  const pairs = Object.entries(map)
+    .filter(([t, s]) => !FINGER_JOINTS.has(t) || (tIndex.has(t) && sIndex.has(s)))
+    .map(([t, s]) => [tIndex.get(t), sIndex.get(s)] as const);
   if (pairs.some(([t, s]) => t === undefined || s === undefined)) return null;
   const srcOf = new Map<number, number>(pairs as [number, number][]);
   const ti = (n: string) => tIndex.get(n)!, si = (n: string) => sIndex.get(map[n])!;
@@ -171,13 +198,23 @@ export function retargetClips(source: SkinnedModel, target: SkinnedModel, picks 
   // source's does: straightening a spine that rests leaning back, as an
   // anime figure's neck sits behind its hips, would tip the whole figure
   // forward in every pose.)
+  // (Bar the back's arch, taken out by `back`: the spine and chest bones
+  // each turned forward, in the world, to lean back that share less.)
+  const lean = (from: string, to: string) => {
+    const d = sub(tRest.p[ti(to)], tRest.p[ti(from)]);
+    return Math.atan2(dot(d, bt.fwd), dot(d, bt.up));
+  };
+  const straighten = new Map<string, Quat>();
+  if (back) for (const [bone, to] of [['spine', 'chest'], ['chest', 'neck']]) {
+    if (tIndex.has(bone) && tIndex.has(to)) straighten.set(bone, axisAngle(bt.side, -back * lean(bone, to)));
+  }
   const align = new Map<number, Quat>();
   const order = T.map((_, i) => i);  // (parents first)
   for (const j of order) {
     if (!srcOf.has(j)) continue;
     const name = T[j].name, next = nextOf(name);
     if (TRUNK.has(name)) {
-      align.set(j, [0, 0, 0, 1]);
+      align.set(j, straighten.get(name) ?? [0, 0, 0, 1]);
     } else if (next) {
       const dt = vnorm(sub(tRest.p[ti(next)], tRest.p[j]));
       const ds = vnorm(sub(s0.p[si(next)], s0.p[srcOf.get(j)!]));
@@ -187,6 +224,25 @@ export function retargetClips(source: SkinnedModel, target: SkinnedModel, picks 
       align.set(j, align.get(T[j].parent) ?? [0, 0, 0, 1]);
     }
   }
+
+  // The fingers move in their hand's own frame, not the world's: rigs rest
+  // their hands twisted differently (palms down, palms in), and a finger's
+  // curl must stay a curl toward the palm. Each hand's frame from its
+  // knuckles (along the fingers, across the knuckles, out of the palm);
+  // C takes the source hand's (in its own terms) to the target's.
+  const hand = new Map<string, { t: number; s: number; C: Quat }>();
+  for (const side of ['L', 'R'] as const) {
+    const fingers = ['index1', 'middle1', 'pinky1'].map((f) => f + side);
+    if (!fingers.every((f) => srcOf.has(tIndex.get(f) ?? -1))) continue;
+    const frame = (f: Frame, at: (n: string) => number) => {
+      const z = vnorm(sub(f.p[at('middle1' + side)], f.p[at('hand' + side)]));
+      const a = sub(f.p[at('pinky1' + side)], f.p[at('index1' + side)]);
+      const x = vnorm(sub(a, scale(z, dot(a, z))));
+      return qmul(conj(f.q[at('hand' + side)]), qBasis(x, cross(z, x), z));
+    };
+    hand.set(side, { t: ti('hand' + side), s: si('hand' + side), C: qmul(frame(tRest, ti), conj(frame(s0, si))) });
+  }
+  const handOf = (name: string) => (FINGER_JOINTS.has(name) ? hand.get(name.slice(-1)) : undefined);
 
   // How much further the target's hips move: the length of its legs over the source's.
   const legOf = (f: Frame, at: (n: string) => number, up: Vec3) => dot(sub(f.p[at('hips')], f.p[at('footL')]), up);
@@ -214,13 +270,22 @@ export function retargetClips(source: SkinnedModel, target: SkinnedModel, picks 
           local[j] = T[j].r;
           continue;
         }
-        world[j] = qmul(qmul(qmul(s.q[sj], conj(s0.q[sj])), align.get(j)!), tRest.q[j]);
+        const h = handOf(T[j].name);
+        if (h) {
+          // (A finger: its turn under its hand since rest, from the source's hand's terms into the target's.)
+          const turn = qmul(qmul(conj(s.q[h.s]), s.q[sj]), conj(qmul(conj(s0.q[h.s]), s0.q[sj])));
+          const moved = qmul(qmul(h.C, turn), conj(h.C));
+          world[j] = qmul(world[h.t], qmul(moved, qmul(conj(tRest.q[h.t]), tRest.q[j])));
+        } else {
+          world[j] = qmul(qmul(qmul(s.q[sj], conj(s0.q[sj])), align.get(j)!), tRest.q[j]);
+        }
         local[j] = qnorm(qmul(conj(pw), world[j]));
       }
       const move = scale(sub(s.p[sHips], s0.p[sHips]), hipScale);
       frames.push({ q: local, hips: add(tRest.p[hips], move) });
     }
     if (pick.straighten) for (const f of frames) straightenLegs(T, f, hips, ti, bt.up, tRest, pick.straighten);
+    if (pick.torso !== undefined && pick.torso !== 1) scaleTorso(frames, ti, pick.torso);
     if (pick.arms !== undefined && pick.arms !== 1) scaleSwing(frames, ARMS.map(ti).filter((j) => j !== undefined), pick.arms);
     let keys = frames;
     if (pick.gait) {
@@ -347,6 +412,22 @@ function scaleSwing(frames: { q: Quat[] }[], joints: number[], k: number) {
     const mean = qnorm(sum);
     for (const f of frames) f.q[j] = qnorm(qmul(mean, power(qmul(conj(mean), f.q[j]), k)));
   }
+}
+
+/** The spine's and chest's swing scaled by `k` (scaleSwing), the neck's world turn kept. */
+function scaleTorso(frames: { q: Quat[] }[], ti: (name: string) => number | undefined, k: number) {
+  const spine = ti('spine'), chest = ti('chest'), neck = ti('neck');
+  if (spine === undefined || chest === undefined) return;
+  const under = (f: { q: Quat[] }) => qmul(f.q[spine], f.q[chest]);
+  const neckWas = neck === undefined ? [] : frames.map((f) => qmul(under(f), f.q[neck]));
+  scaleSwing(frames, [spine, chest], k);
+  if (neck !== undefined) frames.forEach((f, i) => { f.q[neck] = qnorm(qmul(conj(under(f)), neckWas[i])); });
+}
+
+/** A turn of `angle` (radians) about the unit `axis`. */
+function axisAngle(axis: Vec3, angle: number): Quat {
+  const s = Math.sin(angle / 2);
+  return [axis[0] * s, axis[1] * s, axis[2] * s, Math.cos(angle / 2)];
 }
 
 /** A turn `k` times as far (about the same axis). */
