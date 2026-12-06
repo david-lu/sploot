@@ -1,6 +1,6 @@
 /**
- * The third-person character: a skinned model (monet's own low-poly hiker,
- * or one loaded from glTF) animated by how it moves.
+ * The third-person character: a skinned model loaded from glTF, animated by
+ * how it moves (nothing drawn until it's in).
  *
  * Standing, walking and running are blended by speed (a 1D blend space):
  * below walking pace it's mostly standing, between walking and running pace
@@ -20,7 +20,7 @@
  * whatever the blend made of the legs.
  */
 import type { Vec3 } from 'sploot';
-import { hiker } from './humanoid';
+import { noFigure } from './humanoid';
 import { Pose, blendPoses, mul, sampleClip, slotMatrices, worldMatrices, type Clip, type SkinnedModel } from './rig';
 import { SkinnedLayer } from './skinned';
 
@@ -94,7 +94,7 @@ export class Character {
   private lastUp: number | null = null;
   private lastSkin: Float32Array | null = null;
 
-  constructor(model: SkinnedModel = hiker()) {
+  constructor(model: SkinnedModel = noFigure()) {
     this.setModel(model);
   }
 
@@ -122,7 +122,9 @@ export class Character {
       }
       for (let c = 0; c < 3; c++) { lo[c] = Math.min(lo[c], q[c]); hi[c] = Math.max(hi[c], q[c]); }
     }
-    const h = hi[1] - lo[1] || 1;
+    // (No mesh yet: a figure 1 tall, its feet at the origin.)
+    if (!(hi[1] > lo[1])) { lo.splice(0, 3, 0, 0, 0); hi.splice(0, 3, 0, 1, 0); }
+    const h = hi[1] - lo[1];
     this.norm = mul(
       new Float32Array([1 / h, 0, 0, 0, 0, 1 / h, 0, 0, 0, 0, 1 / h, 0, 0, 0, 0, 1]),
       new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -(lo[0] + hi[0]) / 2, -lo[1], -(lo[2] + hi[2]) / 2, 1]),

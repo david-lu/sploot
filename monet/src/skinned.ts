@@ -11,9 +11,10 @@
  * centre follows its bone, so a leg can pass behind a trunk while the arm
  * on the near side stays in front of it.
  */
-import type { Layer, LayerDrawContext, Vec3 } from 'sploot';
+import type { Layer, LayerDrawContext, LayerFrameContext, LayerSplats, Vec3 } from 'sploot';
 import type { SkinnedModel } from './rig';
 import { Contours, StrokeRenderer, linkProgram, type Brush } from './strokes';
+import { PseudoSplats, splatStyle, type PseudoSplatStyle } from './splats';
 
 const vert = /* glsl */ `#version 300 es
 layout(location = 0) in vec3 aPos;
@@ -371,9 +372,19 @@ export class SkinnedLayer implements Layer {
   shading: 'painted' | 'toon' | 'smooth' = 'painted';
   /** Its textures (off: the model's colours alone). */
   textures = true;
-  /** The figure's depth and normals this frame, for the lines (drawn once, before the first part's colour). */
+  /**
+   * Pseudo-splat (see splats.ts): the figure partly re-made as Gaussian
+   * splats taken from its mesh (where the camera sees it), painted by the
+   * scene's rules among its splats: how filled the surface is, and the
+   * splats' size, shape, opacity, colour and so on.
+   */
+  pseudoSplat: PseudoSplatStyle = splatStyle();
+  private pseudo: PseudoSplats | null = null;
+  /** The figure's depth and normals, for the lines and the splats (drawn once a frame, for the pose and view `edgesKey`). */
   private edges: { tex: WebGLTexture; depth: WebGLRenderbuffer; fbo: WebGLFramebuffer; w: number; h: number; ok: boolean } | null = null;
-  private edgesStale = true;
+  private edgesKey = '';
+  /** The lines are to be drawn again (once a frame, before the first part's colour). */
+  private strokesStale = true;
   /** The model's height, model units (for the dabs' size), and its middle's height. */
   private height = 1;
   private mid = 0;
@@ -448,15 +459,85 @@ export class SkinnedLayer implements Layer {
     return c;
   }
 
+  /**
+   * This frame's pseudo-splats (see splats.ts): the figure's front surface
+   * drawn, then the splats seen from the camera written, packed, for the
+   * renderer to paint among the scene's.
+   */
+  splats(ctx: LayerFrameContext): LayerSplats | null {
+    const ps = this.pseudoSplat, model = this.model;
+    if (!model || !model.indices.length || !ps.on || (ps.fill.amount <= 0 && ps.outline.amount <= 0)) return null;
+    const g = this.prepare(ctx.gl, model);
+    const { diffuse, shadow, spec } = this.setUniforms(ctx.gl, g, model, ctx);
+    this.ensureEdges(ctx.gl, ctx.view, g.count);
+    ctx.gl.bindVertexArray(null);
+    if (!this.edges?.ok) return null;
+    this.pseudo ??= new PseudoSplats(ctx.gl, model);
+    const count = this.pseudo.write({
+      ctx, model: this.matrix, joints: g.tex, textures: g.textures, useTex: this.textures, edges: this.edges.tex,
+      style: ps, height: this.height, light: this.light, diffuse, shadow, spec,
+    });
+    return count ? { texture: this.pseudo.texture, count } : null;
+  }
+
   draw(part: number, ctx: LayerDrawContext) {
     const p = this.parts[part], model = this.model;
     if (!p || !model) return;
     const gl = ctx.gl;
+    const g = this.prepare(gl, model);
+    this.setUniforms(gl, g, model, ctx);
+    // (The strokes' sampler always on a texture of its type: theirs, or the joints'.)
+    const bindStrokes = () => {
+      const t = this.strokes?.tex;
+      if (t) {
+        gl.activeTexture(gl.TEXTURE3);
+        gl.bindTexture(gl.TEXTURE_2D, t);
+        gl.activeTexture(gl.TEXTURE0);
+      }
+      gl.uniform1i(g.u.uStrokes, t ? 3 : 0);
+    };
+    bindStrokes();
+    // The lines, in the colour pass, once a frame (before any part's
+    // colour): the figure's depth and normals, then this frame's contours
+    // and the strokes, checked against them.
+    const line = ctx.pass === 'color' ? this.outline.width * ctx.height / 1000 : 0;
+    if (ctx.pass === 'depth') this.strokesStale = true;
+    else if (line > 0 && this.strokesStale) {
+      this.strokesStale = false;
+      this.ensureEdges(gl, ctx.view, g.count);
+      if (this.edges?.ok) {
+        this.updateContours(ctx);
+        this.drawStrokes(gl, ctx, g, line);
+        gl.useProgram(g.prog);
+        gl.bindVertexArray(g.vao);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, g.tex);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY, g.textures);
+        gl.activeTexture(gl.TEXTURE0);
+      }
+    }
+    bindStrokes();
+    gl.uniform1i(g.u.uStrokesOn, line > 0 && this.edges?.ok && this.strokes?.tex ? 1 : 0);
+    gl.drawElements(gl.TRIANGLES, p.count, gl.UNSIGNED_INT, p.start * 4);
+    gl.bindVertexArray(null);
+  }
+
+  /** The model on the GPU, for this context (made again for a new one). */
+  private prepare(gl: WebGL2RenderingContext, model: SkinnedModel) {
     if (this.gl !== gl) {
       this.disposeGpu();
       this.gl = gl;
     }
-    const g = (this.gpu ??= this.upload(gl, model));
+    return (this.gpu ??= this.upload(gl, model));
+  }
+
+  /**
+   * The figure's program in use, its uniforms set for this view, its
+   * vertices bound; and the three values' colours it's lit in.
+   */
+  private setUniforms(gl: WebGL2RenderingContext, g: NonNullable<SkinnedLayer['gpu']>, model: SkinnedModel,
+    ctx: { view: ArrayLike<number>; proj: ArrayLike<number>; height: number; boil: number | null }) {
     gl.useProgram(g.prog);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, g.tex);
@@ -465,6 +546,8 @@ export class SkinnedLayer implements Layer {
       g.uploaded = this.version;
     }
     gl.uniform1i(g.u.uJoints, 0);
+    // (The strokes' sampler on a texture of its type, the joints', until they're bound: see draw.)
+    gl.uniform1i(g.u.uStrokes, 0);
     if (g.textures) {
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D_ARRAY, g.textures);
@@ -474,8 +557,8 @@ export class SkinnedLayer implements Layer {
       gl.activeTexture(gl.TEXTURE0);
     }
     gl.uniformMatrix4fv(g.u.uModel, false, this.matrix);
-    gl.uniformMatrix4fv(g.u.uView, false, ctx.view);
-    gl.uniformMatrix4fv(g.u.uProj, false, ctx.proj);
+    gl.uniformMatrix4fv(g.u.uView, false, ctx.view as Float32Array);
+    gl.uniformMatrix4fv(g.u.uProj, false, ctx.proj as Float32Array);
     const [lx, ly, lz] = this.light, l = Math.hypot(lx, ly, lz) || 1;
     gl.uniform3f(g.u.uLight, lx / l, ly / l, lz / l);
     // The world's up in view space.
@@ -501,47 +584,28 @@ export class SkinnedLayer implements Layer {
     // times its own share of it, raised to the strength (0: none; 1: its colour).
     const light = Math.max(col.lightStrength ?? 1, 0), depth = Math.max(col.shadowStrength ?? 1, 0);
     const dark = (s: number, d: number) => d * Math.pow(Math.min(s / Math.max(d, 1e-3), 4), depth);
-    gl.uniform3f(g.u.uDiffuse, dr * 1.08 * light, dg * 1.08 * light, db * 1.08 * light);
-    gl.uniform3f(g.u.uShadowCol, dark(sr, dr * 1.08), dark(sg, dg * 1.08), dark(sb, db * 1.08));
-    gl.uniform4f(g.u.uSpec, hr, hg, hb, Math.max(col.shine, 0));
+    const diffuse: [number, number, number] = [dr * 1.08 * light, dg * 1.08 * light, db * 1.08 * light];
+    const shadow: [number, number, number] = [dark(sr, dr * 1.08), dark(sg, dg * 1.08), dark(sb, db * 1.08)];
+    const spec: [number, number, number, number] = [hr, hg, hb, Math.max(col.shine, 0)];
+    gl.uniform3fv(g.u.uDiffuse, diffuse);
+    gl.uniform3fv(g.u.uShadowCol, shadow);
+    gl.uniform4fv(g.u.uSpec, spec);
     gl.bindVertexArray(g.vao);
     gl.uniform1i(g.u.uEdgePass, 0);
-    // (The strokes' sampler always on a texture of its type: theirs, or the joints'.)
-    const bindStrokes = () => {
-      const t = this.strokes?.tex;
-      if (t) {
-        gl.activeTexture(gl.TEXTURE3);
-        gl.bindTexture(gl.TEXTURE_2D, t);
-        gl.activeTexture(gl.TEXTURE0);
-      }
-      gl.uniform1i(g.u.uStrokes, t ? 3 : 0);
-    };
-    bindStrokes();
-    // The lines, in the colour pass, once a frame (before any part's
-    // colour): the figure's depth and normals, then the strokes, checked
-    // against them.
-    const line = ctx.pass === 'color' ? this.outline.width * ctx.height / 1000 : 0;
-    if (ctx.pass === 'depth') this.edgesStale = true;
-    else if (line > 0 && this.edgesStale) {
-      this.edgesStale = false;
-      this.drawEdges(gl, g.count);
-      if (this.edges?.ok) {
-        this.drawStrokes(gl, ctx, g, line);
-        gl.useProgram(g.prog);
-        gl.bindVertexArray(g.vao);
-        gl.activeTexture(gl.TEXTURE1);
-        gl.bindTexture(gl.TEXTURE_2D_ARRAY, g.textures);
-        gl.activeTexture(gl.TEXTURE0);
-      }
-    }
-    bindStrokes();
-    gl.uniform1i(g.u.uStrokesOn, line > 0 && this.edges?.ok && this.strokes?.tex ? 1 : 0);
-    gl.drawElements(gl.TRIANGLES, p.count, gl.UNSIGNED_INT, p.start * 4);
-    gl.bindVertexArray(null);
+    return { diffuse, shadow, spec };
+  }
+
+  /** The figure's depth and normals for this pose, view and target (drawn once for them: see drawEdges). */
+  private ensureEdges(gl: WebGL2RenderingContext, view: ArrayLike<number>, count: number) {
+    const vp = gl.getParameter(gl.VIEWPORT) as Int32Array;
+    const key = `${this.version} ${vp[0] + vp[2]}x${vp[1] + vp[3]} ${Array.prototype.join.call(view, ',')}`;
+    if (key === this.edgesKey && this.edges) return;
+    this.edgesKey = key;
+    this.drawEdges(gl, count);
   }
 
   /** Pixels a model unit, at the figure's middle. */
-  private pxPerUnit(gl: WebGL2RenderingContext, ctx: LayerDrawContext) {
+  private pxPerUnit(gl: WebGL2RenderingContext, ctx: { view: ArrayLike<number>; proj: ArrayLike<number> }) {
     const m = this.matrix, v = ctx.view;
     const scale = Math.hypot(m[4], m[5], m[6]);
     const wx = m[4] * this.mid + m[12], wy = m[5] * this.mid + m[13], wz = m[6] * this.mid + m[14];
@@ -550,11 +614,10 @@ export class SkinnedLayer implements Layer {
     return (ctx.proj[5] * vp[3] / 2 / Math.max(-vz, 1e-4)) * scale;
   }
 
-  /** This frame's strokes: found on the mesh as it's posed, drawn into their texture. */
-  private drawStrokes(gl: WebGL2RenderingContext, ctx: LayerDrawContext, g: NonNullable<SkinnedLayer['gpu']>, line: number) {
-    const model = this.model!, o = this.outline, m = this.matrix;
-    this.contours ??= new Contours(model);
-    this.strokes ??= new StrokeRenderer(gl);
+  /** This frame's contours and creases, found on the mesh as it's posed (for the lines). */
+  private updateContours(ctx: LayerDrawContext) {
+    const o = this.outline, m = this.matrix;
+    this.contours ??= new Contours(this.model!);
     // The eye in model space.
     const v = ctx.view;
     const cam = [0, 1, 2].map((i) => -(v[i * 4] * v[12] + v[i * 4 + 1] * v[13] + v[i * 4 + 2] * v[14]));
@@ -562,11 +625,17 @@ export class SkinnedLayer implements Layer {
     const eye = [0, 1, 2].map((i) => inv[i] * cam[0] + inv[4 + i] * cam[1] + inv[8 + i] * cam[2] + inv[12 + i]);
     const crease = Math.min(Math.max(o.crease, 0), 1);
     this.contours.update(this.joints, eye, crease > 0 ? Math.cos(1.3 + (0.35 - 1.3) * crease) : NaN);
+  }
+
+  /** This frame's strokes, drawn into their texture (the contours found first: see updateContours). */
+  private drawStrokes(gl: WebGL2RenderingContext, ctx: LayerDrawContext, g: NonNullable<SkinnedLayer['gpu']>, line: number) {
+    const o = this.outline, m = this.matrix;
+    this.strokes ??= new StrokeRenderer(gl);
     // Pixels a model unit, at the figure's middle; and the gap and tolerance in view units.
     const scale = Math.hypot(m[4], m[5], m[6]);
     const vp = gl.getParameter(gl.VIEWPORT) as Int32Array;
     const pxPerUnit = this.pxPerUnit(gl, ctx);
-    this.strokes.draw(this.contours, {
+    this.strokes.draw(this.contours!, {
       model: m, view: ctx.view as Float32Array, proj: ctx.proj as Float32Array, viewport: vp,
       edges: this.edges!.tex, textures: g.textures, cutoffs: g.cutoffs, softs: g.softs, useTex: this.textures, style: o,
       width: line, gap: Math.max(o.gap, 1e-4) * this.height * scale, tol: 0.015 * this.height * scale,
@@ -692,13 +761,16 @@ export class SkinnedLayer implements Layer {
     }
     this.strokes?.dispose();
     this.strokes = null;
+    this.pseudo?.dispose();
+    this.pseudo = null;
     if (gl && this.edges) {
       gl.deleteTexture(this.edges.tex);
       gl.deleteRenderbuffer(this.edges.depth);
       gl.deleteFramebuffer(this.edges.fbo);
     }
     this.edges = null;
-    this.edgesStale = true;
+    this.edgesKey = '';
+    this.strokesStale = true;
     this.gpu = null;
   }
 

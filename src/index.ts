@@ -28,11 +28,11 @@ export { defaultVolumetric, cloneVolumetric, sampleVolumetric, bakeVolumetric, h
 export { OrbitControls, type OrbitState, type DragMode } from './controls';
 export { StrokeRenderer, type FrameParams } from './renderer';
 export { DepthSorter } from './sorter';
-export { MeshLayer, boxGeometry, sphereGeometry, MAX_LAYER_PARTS, type Layer, type LayerDrawContext, type MeshGeometry } from './layers';
+export { MeshLayer, boxGeometry, sphereGeometry, MAX_LAYER_PARTS, RANK_TABLE, type Layer, type LayerDrawContext, type LayerFrameContext, type LayerSplats, type MeshGeometry } from './layers';
 export { GpuSorter } from './gpusort';
 export { GpuTimer, type GpuTimes } from './gputimer';
 export { loadSky, parseHdr, defaultSky, type SkyImage, type SkyOptions } from './sky';
-export { packSplats, elongationRanks, type PackedSplats } from './pack';
+export { packSplats, elongationRanks, TEX_WIDTH, COV_SCALE, type PackedSplats } from './pack';
 export { conditionGroups, ruleShares, COLOR_CHANNELS, MAX_RULES, MAX_RULE_GROUPS } from './rules';
 export { parsePly, parseSplat, parseSpz, parseSplatFile, parseSplatBuffer, loadSplatUrl, loadSogUrl, type SogOptions } from './loaders';
 export { createDemoScene } from './procedural';

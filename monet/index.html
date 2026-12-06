@@ -29,22 +29,41 @@
     <div id="blend" class="hud" title="The character's pose blend: standing, walking and running by speed, and the air pose while jumping or falling"></div>
     <div id="toast" class="hud" role="status" hidden></div>
     <div id="loading" class="hud" hidden></div>
-    <!-- The style: the sploot demo's side panel of visual settings (see ../demo/visual-panel.ts). -->
-    <aside id="panel" aria-label="Style">
+    <!-- The dock: its panels stacked (see src/panel-stack.ts), each folded, moved and resized on its own. -->
+    <aside id="panel" aria-label="Panels">
       <div id="panel-resize" role="separator" aria-orientation="vertical" aria-label="Resize the panel" tabindex="0" title="Drag to resize; double-click for the default width"></div>
       <header>
         <div class="title">
-          <h1 class="title-name"><span class="title-text">Style</span></h1>
+          <h1 class="title-name"><span class="title-text">Panels</span></h1>
           <button id="collapse" type="button" title="Hide the panel" aria-label="Hide the panel" aria-expanded="true">
             <svg viewBox="0 0 16 16" width="14" height="14"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
           </button>
         </div>
-        <div id="mode" class="segmented" role="radiogroup" aria-label="Render as">
-          <button type="button" role="radio" data-mode="splat" title="The plain Gaussian splats">Gaussian splat</button>
-          <button type="button" role="radio" data-mode="sploot" title="Brush strokes">Gaussian sploot</button>
-        </div>
       </header>
-      <div id="controls"></div>
+      <div id="stack">
+        <!-- The style: the sploot demo's panel of visual settings (see ../demo/visual-panel.ts). -->
+        <section class="stack-panel" data-panel="style" data-title="Style">
+          <div class="stack-head">
+            <button type="button" class="stack-chevron" aria-label="Fold Style"><svg viewBox="0 0 16 16" width="12" height="12"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg></button>
+            <span class="stack-title">Style</span>
+          </div>
+          <div class="stack-body">
+            <div id="mode" class="segmented" role="radiogroup" aria-label="Render as">
+              <button type="button" role="radio" data-mode="splat" title="The plain Gaussian splats">Gaussian splat</button>
+              <button type="button" role="radio" data-mode="sploot" title="Brush strokes">Gaussian sploot</button>
+            </div>
+            <div id="controls"></div>
+          </div>
+        </section>
+        <!-- The character: its moves, shading, paint, pseudo-splats, lines and textures (see characterPanel in src/main.ts). -->
+        <section class="stack-panel" data-panel="character" data-title="Character">
+          <div class="stack-head">
+            <button type="button" class="stack-chevron" aria-label="Fold Character"><svg viewBox="0 0 16 16" width="12" height="12"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg></button>
+            <span class="stack-title">Character</span>
+          </div>
+          <div class="stack-body" id="character-controls"></div>
+        </section>
+      </div>
     </aside>
     <script type="module" src="./src/main.ts"></script>
   </body>

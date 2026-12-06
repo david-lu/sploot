@@ -46,3 +46,36 @@
 /* (Under the top bar, which a long one would run into on a narrow picture.) */
 #toast { left: calc((100% - var(--stage-right)) / 2); transform: translateX(-50%); top: 60px; padding: 6px 14px; }
 #loading { left: calc((100% - var(--stage-right)) / 2); top: calc((100% - var(--stage-bottom)) / 2); transform: translate(-50%, -50%); padding: 12px 18px; font-size: 14px; }
+
+/* The dock's panels, stacked (see panel-stack.ts): each a header to fold it
+   and drag it by, over its own scrolling body; the open ones share the
+   height, split at the dividers between them. */
+#panel > header .title { margin-bottom: 0; }
+#stack { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden; }
+html.panel-collapsed #stack { display: none; }
+.stack-panel { display: flex; flex-direction: column; min-height: 0; border-bottom: 1px solid #0000001a; }
+.stack-panel.collapsed { flex: 0 0 auto !important; }
+.stack-panel.moving { opacity: 0.55; }
+.stack-head {
+  display: flex; align-items: center; gap: 4px; padding: 0 10px 0 6px; height: 32px; flex: none;
+  background: #f4eee4; border-bottom: 1px solid var(--line);
+  font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-2);
+  cursor: grab; touch-action: none; user-select: none;
+}
+.stack-head:active { cursor: grabbing; }
+.stack-head:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.stack-panel.collapsed .stack-head { border-bottom: 0; }
+.stack-chevron { display: grid; place-items: center; width: 22px; height: 22px; border: 0; border-radius: 5px; background: transparent; color: var(--muted); cursor: pointer; }
+.stack-chevron:hover { background: #0000000c; color: var(--ink); }
+.stack-chevron svg { transition: transform 0.15s; }
+.stack-chevron[aria-expanded='true'] svg { transform: rotate(90deg); }
+.stack-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stack-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.stack-panel.collapsed .stack-body { display: none; }
+.stack-body > #mode { margin: 10px 14px 4px; }
+/* (The Style panel's sections scroll with its body, not on their own.) */
+.stack-body > #controls { overflow: visible; flex: none; }
+.stack-divider { height: 6px; margin: -3px 0; position: relative; z-index: 3; flex: none; cursor: row-resize; touch-action: none; }
+.stack-divider::after { content: ''; position: absolute; left: 0; right: 0; top: 2px; height: 2px; background: transparent; transition: background 0.15s; }
+.stack-divider:hover::after, .stack-divider.dragging::after { background: #8a5a2b; }
+.stack-insert { position: absolute; left: 0; right: 0; height: 2px; background: var(--accent); box-shadow: 0 0 6px var(--accent); pointer-events: none; z-index: 4; }

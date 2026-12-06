@@ -38,6 +38,39 @@ export interface LayerDrawContext {
   boil: number | null;
 }
 
+/** What a layer is handed before anything of the frame is drawn (see Layer.splats). */
+export interface LayerFrameContext {
+  gl: WebGL2RenderingContext;
+  /** Column-major view and projection matrices, as the splats are drawn with. */
+  view: Float32Array;
+  proj: Float32Array;
+  /** The target's size, px (the render resolution, not always the canvas's). */
+  width: number;
+  height: number;
+  /** The strokes' animation step, as LayerDrawContext's (null while still). */
+  boil: number | null;
+  /**
+   * The scene's elongation ranks: entry k is the share of the scene's
+   * splats whose elongation (largest / middle axis) is below
+   * 1000^((k + 0.5) / RANK_TABLE), for a layer's splats to rank theirs
+   * against (rules on rank pick the same brushes for them as for the scene's).
+   */
+  ranks: Float32Array;
+}
+
+/** Entries in LayerFrameContext.ranks. */
+export const RANK_TABLE = 64;
+
+/**
+ * Splats of a layer's own (see Layer.splats): packed as the scene's are
+ * (see packSplats: RGBA32UI, TEX_WIDTH texels a row, two a splat, world
+ * space), `count` of them.
+ */
+export interface LayerSplats {
+  texture: WebGLTexture;
+  count: number;
+}
+
 /**
  * Triangles to draw among the splats. The renderer binds the framebuffer and
  * sets the viewport, blending, depth test and colour mask before each `draw`;
@@ -62,6 +95,18 @@ export interface Layer {
   nearer?(): ArrayLike<number>;
   /** Draw part `part`'s triangles. */
   draw(part: number, ctx: LayerDrawContext): void;
+  /**
+   * Splats of its own (optional), painted as the scene's are: picked a
+   * brush by the same rules, sized, jittered and animated the same, drawn
+   * as plain Gaussians in splat mode. They're sorted among themselves and
+   * drawn together at the layer's place among the strokes, in front of its
+   * parts (at its nearest part's place). Called once a frame before
+   * anything is drawn; the layer may draw offscreen to make them (it binds
+   * its own framebuffer, viewport and state; the renderer sets them again
+   * after). Null: none this frame. Their colour is their own: they don't
+   * take the Gaussian render's (colour sampling) or its crease shading.
+   */
+  splats?(ctx: LayerFrameContext): LayerSplats | null;
   /** Free GL resources (called by the viewer when the layer is removed or the viewer disposed). */
   dispose?(): void;
 }

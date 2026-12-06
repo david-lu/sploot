@@ -5,7 +5,7 @@
  *
  * Physics walks the controls' camera as before: it's the character's eyes.
  * In first person the picture is drawn from there. In third person it's
- * drawn from a camera on a boom behind and above the head, turned as the
+ * drawn from a camera on a boom behind the head, at about its height, turned as the
  * controls turn (drag or move the mouse to swing it round); whatever's
  * between it and the character fades (see seeThrough) rather than the camera
  * coming in past it. The character stands under the eyes.
@@ -45,10 +45,10 @@ export class MonetViewer extends SplootViewer {
    * from where the controls look (radians).
    */
   boom = 3;
-  boomMin = 1.2;
+  boomMin = 0.3;
   boomMax = 12;
-  boomRise = 0.3;
-  boomTilt = 0.12;
+  boomRise = 0.05;
+  boomTilt = 0.04;
   /** How much of their opacity what's between the camera and the character keeps (third person). */
   seeThroughOpacity = 0.12;
 
@@ -159,7 +159,7 @@ export class MonetViewer extends SplootViewer {
     const pivot: Vec3 = [eye[0] + up[0] * lift, eye[1] + up[1] * lift, eye[2] + up[2] * lift];
     const b = this.boom * h;
     const at: Vec3 = [pivot[0] - fwd[0] * b, pivot[1] - fwd[1] * b, pivot[2] - fwd[2] * b];
-    // Tipped down a little, so the whole figure is in the picture, in its lower half.
+    // Tipped down a touch, the head about level with it (the figure in the picture's lower half).
     const t = Math.tan(this.boomTilt);
     return lookAt(at, [0, 1, 2].map((i) => at[i] + fwd[i] - up[i] * t) as Vec3, up);
   }
@@ -178,12 +178,12 @@ export class MonetViewer extends SplootViewer {
   /**
    * Swap the character for a rigged glTF model (.glb or .gltf): its clips
    * are found by name (idle, walk, run, jump), and it's sized to the body.
-   * One with no clips, rigged to the hiker's skeleton (its joint names),
+   * One with no clips, rigged to monet's skeleton (its joint names),
    * gets hand-keyed ones, retargeted onto it (see retarget.ts): an idle,
    * walk, run and jump picked from MOVES (`setMove`): Unity-chan's, Kevin
    * Iglesias's (both where they've been baked into public/animations; they
-   * aren't in the repository) or Quaternius's. If none can be had, the
-   * hiker's, fitted to it (see hikerClips). A model animated
+   * aren't in the repository) or Quaternius's. If none can be had, monet's
+   * own, fitted to it (see hikerClips). A model animated
    * by hand walks and runs at the pace its clips were keyed at.
    */
   async loadCharacter(url: string) {

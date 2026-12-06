@@ -3,10 +3,12 @@
  * scene, from behind it or through its eyes.
  */
 import { MonetViewer, type CameraView, type MoveKind } from './viewer';
-import { buildVisualPanel, dockPanel, el, frameRate, startPreset, type Section } from '../../demo/visual-panel';
+import { buildVisualPanel, dockPanel, el, frameRate, startPreset } from '../../demo/visual-panel';
+import { stackPanels } from './panel-stack';
 import { percent, scrubNumber } from '../../demo/scrub-number';
 import { withHelpButton } from '../../demo/popup';
 import { BRUSHES, type Brush } from './strokes';
+import { defaultSplatStyle, splatStyle, type FillSplats, type OutlineSplats, type PseudoSplatStyle, type SplatKnobs } from './splats';
 import { USER, presetLook } from '../../demo/presets';
 
 interface Scene {
@@ -53,19 +55,14 @@ const viewer = new MonetViewer({
 });
 (window as unknown as { viewer: MonetViewer }).viewer = viewer;
 viewer.setPhysics(true);
-// A rigged glTF character instead of the hiker: ?model=/path/to/model.glb, or
-// else Emma where she's been put in public/characters (she isn't in the
-// repository; ?model=hiker for the hiker).
-const DEFAULT_MODEL = '/characters/emma.glb';
-const modelUrl = params.get('model') ?? DEFAULT_MODEL;
-if (modelUrl !== 'hiker') {
-  viewer.loadCharacter(modelUrl).catch((e) => {
-    if (modelUrl !== DEFAULT_MODEL) console.error(`monet: couldn't load ${modelUrl}:`, e);
-  });
-}
+// The character: a rigged glTF model, ?model=/path/to/model.glb, or else Emma
+// where she's been put in public/characters (she isn't in the repository).
+const modelUrl = params.get('model') ?? '/characters/emma.glb';
+viewer.loadCharacter(modelUrl).catch((e) => console.error(`monet: couldn't load ${modelUrl}:`, e));
 
-// --- The style: the sploot demo's panel of visual settings (see
-// demo/visual-panel.ts), the same sections doing the same, docked at the right.
+// --- The dock at the right: its panels stacked (see panel-stack.ts). The
+// style: the sploot demo's panel of visual settings (see demo/visual-panel.ts),
+// the same sections doing the same; and the character's own.
 const panel = buildVisualPanel({
   viewer,
   controls: $('controls'),
@@ -73,14 +70,15 @@ const panel = buildVisualPanel({
   fps: frameRate(viewer, $('stage'), () => [{ name: 'character (animation, bones)', ms: viewer.characterMs }]),
   preset: start.value,
   params,
-  afterBackground: (section) => characterSection(section),
 });
 if (start.value.startsWith(USER)) panel.setLook(presetLook(start.value));
+characterPanel($('character-controls'));
 dockPanel($('collapse'), $('panel-resize'));
+stackPanels($('stack'));
 
-// --- The character's look: how it's shaded, its pencil lines, its paint and
-// textures (remembered between visits).
-function characterSection(section: Section) {
+// --- The character's panel: its moves, and its look: how it's shaded, its
+// paint, pseudo-splats, pencil lines and textures (remembered between visits).
+function characterPanel(container: HTMLElement) {
   const KEY = 'monet.character';
   const layer = viewer.character.layer;
   const saved = (() => { try { return JSON.parse(localStorage.getItem(KEY) ?? '{}'); } catch { return {}; } })();
@@ -101,6 +99,10 @@ function characterSection(section: Section) {
   const dabDefaults = Object.fromEntries(DAB_KEYS.map((k) => [k, layer.paint[k]])) as Record<DabKey, number>;
   const dab: Record<DabKey, number> = { ...dabDefaults, ...((saved.dab as Partial<Record<DabKey, number>>) ?? {}) };
   Object.assign(look, { dab });
+  // The pseudo-splats' settings, the fill's and the outline's (saved together;
+  // new ones take their defaults, ones an older version saved are dropped).
+  const splat: PseudoSplatStyle = splatStyle(saved.splat);
+  Object.assign(look, { splat });
   const apply = () => {
     layer.shading = look.shading;
     layer.textures = look.textures;
@@ -121,6 +123,7 @@ function characterSection(section: Section) {
     layer.paint.dabs = 48 / Math.max(look.textureSize, 0.05);
     layer.wobble.textures = look.wobbleTextures;
     layer.wobble.amount = look.textureWobble;
+    layer.pseudoSplat = { ...splat, fill: { ...splat.fill }, outline: { ...splat.outline } };
     try { localStorage.setItem(KEY, JSON.stringify(look)); } catch { /* private mode */ }
     viewer.layerChanged();
   };
@@ -230,7 +233,59 @@ function characterSection(section: Section) {
   const texAmountRow = el('div', { className: 'row', title: 'How far the textures are pushed about, a share of their width' }, el('label', { textContent: 'Amount' }), texAmount.el);
   const texWobbleRow = withHelpButton(el('label', { className: 'check', title: 'Wobble the character\'s textures as its lines wobble; while Animate strokes is on, redrawn at each of its steps (the paint dabs shaking with them), in time with the strokes' },
     texWobble, 'Wobble textures'));
+  // Pseudo-splat: Gaussian splats made from the mesh.
+  const splatOn = el('input', { type: 'checkbox', checked: splat.on });
+  splatOn.onchange = () => { splat.on = splatOn.checked; sync(); apply(); };
+  type Fmt = Partial<{ format: (v: number) => string; parse: (t: string) => number | undefined }>;
+  type Knob<T> = [{ [K in keyof T]: T[K] extends number ? K : never }[keyof T], string, number, number, number, Fmt, string];
+  const times = { format: (v: number) => `${v.toFixed(2)}×` };
+  const sizeFmt = { format: (v: number) => `${(v * 100).toFixed(2)}%`, parse: percent.parse };
+  // Each kind's knobs, the same but for what's its own.
+  const common = (what: string): Knob<SplatKnobs>[] => [
+    ['size', 'Size', 0.0005, 0.03, 0.0005, sizeFmt, `How big each ${what} splat is (its spread across), a share of the character's height`],
+    ['sizeJitter', 'Size jitter', 0, 1, 0.01, percent, `How much each ${what} splat's size varies, either way`],
+    ['stretch', 'Stretch', 1, 8, 0.1, { format: (v) => `${v.toFixed(1)}×` }, `How long each ${what} splat is, times its width (1: round): its elongation, which the Brush rules pick its brush by`],
+    ['opacity', 'Opacity', 0, 1, 0.01, percent, `How opaque each ${what} splat is: its stroke's opacity, as the Brush rules take it`],
+    ['brightness', 'Brightness', 0, 0.5, 0.01, percent, `How much lighter or darker each ${what} splat may be, either way`],
+    ['hue', 'Hue', 0, 60, 1, { format: (v) => `±${v.toFixed(0)}°` }, `How far round the colour wheel each ${what} splat's colour may turn, either way`],
+  ];
+  const fillKnobs: Knob<FillSplats>[] = [
+    ['amount', 'Fill', 0, 1, 0.01, percent, 'How filled the surface is with splats: the share of 60,000 points scattered over it by area, each drawn only where the camera sees it'],
+    ...common('fill'),
+    ['flow', 'Flow', 0, 1, 0.01, percent, 'Which way the long fill splats lie: 0 any way, 100% down the body'],
+    ['lift', 'Lift', 0, 4, 0.05, times, 'How far off the surface the fill splats may float, times their size: fuzz'],
+  ];
+  const outlineKnobs: Knob<OutlineSplats>[] = [
+    ['amount', 'Amount', 0, 1, 0.01, percent, 'How filled the outline is with splats: the share of 60,000 points tried, each drawn where the surface turns edge-on and the camera sees it'],
+    ['band', 'Width', 0.02, 1, 0.01, percent, 'How wide the outline\'s band is: how far from edge-on the surface may face and still get outline splats (fading in from its inner side)'],
+    ...common('outline'),
+    ['lift', 'Spill', 0, 4, 0.05, times, 'How far out past the edge the outline splats may reach, times their size'],
+  ];
+  const knobRows = <T extends SplatKnobs>(target: T, defaults: T, knobs: Knob<T>[], what: string) => knobs.map(([key, label, min, max, step, fmt, title]) => {
+    const sc = scrubNumber({ value: target[key] as number, min, max, step, reset: defaults[key] as number, label: `Splat ${what} ${label.toLowerCase()}`, ...fmt,
+      onChange: (v) => { (target as Record<string, unknown>)[key as string] = v; apply(); } });
+    return el('div', { className: 'row', title }, el('label', { textContent: label }), sc.el) as HTMLElement;
+  });
+  const select = <T,>(value: T, set: (v: T) => void, label: string, title: string, options: [T, string][]) => {
+    const sel = el('select', { title });
+    for (const [v, name] of options) sel.append(el('option', { value: String(v), textContent: name }));
+    sel.value = String(value);
+    sel.onchange = () => { set(sel.value as T); apply(); };
+    return el('div', { className: 'row wide', title }, el('label', { textContent: label }), sel) as HTMLElement;
+  };
+  const sub = (title: string) => el('div', { className: 'sub-head', textContent: title }) as HTMLElement;
+  const splatRows: HTMLElement[] = [
+    select<PseudoSplatStyle['shading']>(splat.shading, (v) => (splat.shading = v), 'Colour', 'Whether the splats are lit in the character\'s shadow, light and highlight, or the mesh\'s colour as it is',
+      [['lit', 'Lit'], ['flat', 'Unlit']]),
+    sub('Fill'),
+    ...knobRows(splat.fill, defaultSplatStyle.fill, fillKnobs, 'fill'),
+    select<FillSplats['facing']>(splat.fill.facing, (v) => (splat.fill.facing = v), 'Facing', 'Whether the fill splats lie flat on the surface, turning with it, or face the camera',
+      [['surface', 'Flat on the surface'], ['camera', 'The camera']]),
+    sub('Outline'),
+    ...knobRows(splat.outline, defaultSplatStyle.outline, outlineKnobs, 'outline'),
+  ];
   const sync = () => {
+    for (const r of splatRows) r.hidden = !splat.on;
     buttons.forEach((b, i) => b.setAttribute('aria-checked', String(shadings[i][0] === look.shading)));
     for (const r of lineRows) r.hidden = !look.lines;
     paintRow.hidden = look.shading !== 'painted';
@@ -246,29 +301,36 @@ function characterSection(section: Section) {
     colour('Highlight', 'specular', 'The colour of the light\'s reflection, a small toon highlight'),
     el('div', { className: 'row', title: 'How bright the highlight is (0: none)' }, el('label', { textContent: 'Shine' }), shine.el),
   ];
-  const sub = (title: string) => el('div', { className: 'sub-head', textContent: title });
-  section('Character', false, false).append(
-    sub('Animation'),
-    ...moveRows(),
-    sub('Shading'),
-    withHelpButton(el('div', { className: 'row wide', title: 'How the character is shaded' },
-      el('label', { textContent: 'Shading' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Shading' }, ...buttons))),
-    ...colourRows,
-    sub('Paint'),
-    paintRow,
-    ...dabRows,
-    roughRow,
-    raggedRow,
-    ...edgeRows,
-    texSizeRow,
-    sub('Lines'),
-    withHelpButton(el('label', { className: 'check', title: 'Lines where the character\'s parts overlap (an arm\'s edge over its coat), never round it against the scene' },
-      linesOn, 'Lines')),
-    ...lineRows,
-    sub('Textures'),
-    withHelpButton(el('label', { className: 'check', title: 'The model\'s own textures; off, its colours alone' }, texOn, 'Textures')),
-    texWobbleRow,
-    texAmountRow,
+  // Its groups, folded or open as they were left.
+  const OPEN_KEY = 'monet.character.open';
+  const openGroups: Record<string, boolean> = (() => { try { return JSON.parse(localStorage.getItem(OPEN_KEY) ?? '{}'); } catch { return {}; } })();
+  const group = (title: string, open: boolean, ...rows: HTMLElement[]) => {
+    const d = el('details', { className: 'group', open: openGroups[title] ?? open }, el('summary', {}, title), el('div', { className: 'body' }, ...rows));
+    d.addEventListener('toggle', () => {
+      openGroups[title] = d.open;
+      try { localStorage.setItem(OPEN_KEY, JSON.stringify(openGroups)); } catch { /* private mode */ }
+    });
+    return d;
+  };
+  container.append(
+    group('Animation', true, ...moveRows()),
+    group('Shading', true,
+      withHelpButton(el('div', { className: 'row wide', title: 'How the character is shaded' },
+        el('label', { textContent: 'Shading' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Shading' }, ...buttons))),
+      ...colourRows),
+    group('Paint', false, paintRow, ...dabRows, roughRow, raggedRow, ...edgeRows, texSizeRow),
+    group('Pseudo-splat', true,
+      withHelpButton(el('label', { className: 'check', title: 'The character partly re-made as Gaussian splats: points scattered over its mesh by area, each kept only where the camera sees it, coloured from the mesh, and painted by the Brush rules among the scene\'s splats' },
+        splatOn, 'Pseudo-splat')),
+      ...splatRows),
+    group('Lines', false,
+      withHelpButton(el('label', { className: 'check', title: 'Lines where the character\'s parts overlap (an arm\'s edge over its coat), never round it against the scene' },
+        linesOn, 'Lines')),
+      ...lineRows),
+    group('Textures', false,
+      withHelpButton(el('label', { className: 'check', title: 'The model\'s own textures; off, its colours alone' }, texOn, 'Textures')),
+      texWobbleRow,
+      texAmountRow),
   );
 }
 
@@ -288,7 +350,7 @@ function moveRows() {
     const choices = MonetViewer.MOVES[kind];
     const saved = (() => { try { return localStorage.getItem(KEY); } catch { return null; } })();
     if (saved && saved in choices) viewer.setMove(kind, saved);
-    const select = el('select', { title: `${title}: each an animator's hand-keyed clip, retargeted onto it. (Not the hiker, whose clips are its own.)` });
+    const select = el('select', { title: `${title}: each an animator's hand-keyed clip, retargeted onto it` });
     for (const [key, m] of Object.entries(choices)) select.append(el('option', { value: key, textContent: m.label, title: m.title }));
     select.value = viewer.getMove(kind);
     select.onchange = () => {
