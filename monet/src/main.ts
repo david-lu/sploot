@@ -423,19 +423,32 @@ function shadowRows() {
     ['radius', 'Radius', 0.02, 1.5, 0.01, heights, 'How far round the feet the shadow reaches, times the character\'s height'],
     ['softness', 'Softness', 0, 2, 0.05, percent, 'How far past the radius the edge fades out, a share of the radius: 0 for a hard edge'],
     ['depth', 'Depth', 0.02, 2, 0.01, heights, 'How far below the feet splats are still shadowed (down a slope or a step), times the character\'s height'],
+    ['wobble', 'Wobble', 0, 0.9, 0.01, percent, 'How far the shadow\'s edge wobbles in and out, a share of the radius, so it isn\'t a circle: 0 for a circle'],
+    ['waves', 'Waves', 2, 24, 1, { format: (v: number) => v.toFixed(0) }, 'How many lumps the wobble makes round the edge (and smaller ones over them)'],
   ];
+  let waveRow: HTMLElement | null = null;
+  const boil = el('input', { type: 'checkbox', checked: sh.boil });
+  boil.onchange = () => { sh.boil = boil.checked; apply(); };
+  const boilRow = withHelpButton(el('label', { className: 'check', title: 'The wobble\'s lumps drawn afresh at each of the strokes\' steps while Animate strokes is on, so the edge boils in time with the painting and her lines' },
+    boil, 'Boil with the strokes')) as HTMLElement;
   const rows: HTMLElement[] = [
     el('div', { className: 'row wide', title: 'The shadow\'s colour' }, el('label', { textContent: 'Colour' }), colour),
     withHelpButton(el('div', { className: 'row wide', title: 'How the shadow\'s colour goes over the splats under it, as Photoshop\'s blend modes do: Multiply darkens by it, Colour gives them its hue at their own lightness, Normal paints it over them' },
       el('label', { textContent: 'Blend' }), blend)) as HTMLElement,
     ...knobs.map(([key, label, min, max, step, fmt, title]) => {
       const sc = scrubNumber({ value: sh[key], min, max, step, reset: defaultShadow[key], label: `Shadow ${label.toLowerCase()}`, ...fmt,
-        onChange: (v) => { sh[key] = v; apply(); } });
-      return withHelpButton(el('div', { className: 'row', title }, el('label', { textContent: label }), sc.el)) as HTMLElement;
+        onChange: (v) => { sh[key] = v; if (key === 'wobble') sync(); apply(); } });
+      const row = withHelpButton(el('div', { className: 'row', title }, el('label', { textContent: label }), sc.el)) as HTMLElement;
+      if (key === 'waves') waveRow = row;
+      return row;
     }),
+    boilRow,
   ];
-  // (Off, its knobs are grayed out, never hidden.)
-  const sync = () => { for (const r of rows) r.classList.toggle('inactive', !sh.on); };
+  // (Off, its knobs are grayed out, never hidden; Waves and boiling too while there's no wobble.)
+  const sync = () => {
+    for (const r of rows) r.classList.toggle('inactive', !sh.on);
+    for (const r of [waveRow, boilRow]) if (r && sh.on) r.classList.toggle('inactive', !(sh.wobble > 0));
+  };
   sync();
   return [
     withHelpButton(el('label', { className: 'check', title: 'A pseudo-cast shadow: the scene\'s splats round the character\'s feet have a colour blended over them, strongest under the feet. In the air it stays on the floor under them, fainter and wider the higher they are.' },

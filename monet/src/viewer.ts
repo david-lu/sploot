@@ -44,10 +44,15 @@ export interface ShadowStyle {
   softness: number;
   /** How far below the feet it reaches (down a slope, a step), in the character's heights. */
   depth: number;
+  /** How far its edge wobbles in and out, a share of the radius (0: a circle), in how many lumps round it, and whether they boil with the strokes. */
+  wobble: number;
+  waves: number;
+  boil: boolean;
 }
 
 export const defaultShadow: ShadowStyle = {
   on: true, color: '#3e3a5c', blend: 'multiply', strength: 0.85, edgeStrength: 0.5, radius: 0.3, softness: 0.5, depth: 0.35,
+  wobble: 0.2, waves: 6, boil: true,
 };
 
 export interface MonetOptions extends ViewerOptions {
@@ -191,6 +196,7 @@ export class MonetViewer extends SplootViewer {
       softness: sh.softness,
       below: Math.max(sh.depth, 0.01) * H,
       above: 0.12 * H,
+      wobble: { amount: sh.wobble, waves: sh.waves, boil: sh.boil },
     };
   }
 

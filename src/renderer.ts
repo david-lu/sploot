@@ -312,9 +312,9 @@ export type CastShadowBlend = typeof CAST_SHADOW_BLENDS[number];
  * up to `above` over it, have `color` blended over them by `blend`, as
  * strong as `strength` (0-1) at `at`, easing to `edgeStrength` at the
  * radius, then fading out over `softness` × the radius past it (0: a hard
- * edge). It's by the splats' positions in the world, so it lies on the
- * ground and stays put as the camera moves; layers' own splats (a
- * character's) aren't touched.
+ * edge), the radius wobbling round it if you like (`wobble`). It's by the
+ * splats' positions in the world, so it lies on the ground and stays put as
+ * the camera moves; layers' own splats (a character's) aren't touched.
  */
 export interface CastShadow {
   at: [number, number, number];
@@ -329,6 +329,14 @@ export interface CastShadow {
   softness: number;
   below: number;
   above: number;
+  /**
+   * The edge wobbled, so it isn't a circle: the radius pushed in and out by
+   * up to `amount` of itself, in `waves` lumps round it (and smaller ones
+   * over them), fixed in the world. With `boil`, they're drawn afresh at
+   * each of the strokes' animation steps (while they're animated), in time
+   * with them. Absent or 0: a circle.
+   */
+  wobble?: { amount: number; waves: number; boil?: boolean };
 }
 
 export class StrokeRenderer {
@@ -1902,6 +1910,9 @@ export class StrokeRenderer {
     gl.uniform4f(u.uShadowUp, c.up[0] / n, c.up[1] / n, c.up[2] / n, Math.max(c.softness || 0, 0));
     gl.uniform4f(u.uShadowColor, clamp01(c.color[0]), clamp01(c.color[1]), clamp01(c.color[2]), clamp01(c.strength));
     gl.uniform4f(u.uShadowB, clamp01(c.edgeStrength), Math.max(c.below, 1e-6), Math.max(c.above, 1e-6), Math.max(CAST_SHADOW_BLENDS.indexOf(c.blend), 0));
+    const w = c.wobble;
+    const seed = w?.boil && f.boil ? (f.boil.step % 997) + 1 : 0;
+    gl.uniform4f(u.uShadowW, w ? Math.min(Math.max(w.amount || 0, 0), 0.9) : 0, Math.max(Math.round(w?.waves || 0), 2), seed * 0.618, 0);
   }
 
   /** Pass 1: project every splat once and work out its stroke (see projectFrag). */

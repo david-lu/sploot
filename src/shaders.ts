@@ -22,14 +22,33 @@
  * is within the radius of a point, measured across the scene's up, and not
  * too far below it or above it, has a colour blended over it: as strong as
  * uShadowColor.a at the point, uShadowB.x at the radius, and fading out past
- * it over uShadowUp.w of the radius. By world position: it stays put on the
- * ground as the camera moves. The modes are CAST_SHADOW_BLENDS' (renderer.ts).
+ * it over uShadowUp.w of the radius; the radius wobbles round it in lumps
+ * (uShadowW). By world position: it stays put on the ground as the camera
+ * moves. The modes are CAST_SHADOW_BLENDS' (renderer.ts).
  */
 const castShadowGlsl = /* glsl */ `
 uniform vec4 uShadowAt;     // the point (world), and the radius (0: off)
 uniform vec4 uShadowUp;     // the scene's up (unit), and the feather past the radius (a share of it)
 uniform vec4 uShadowColor;  // the colour, and the strength at the point
 uniform vec4 uShadowB;      // the strength at the radius, how far below the point it reaches, how far above, the blend mode
+uniform vec4 uShadowW;      // the edge's wobble: how far (a share of the radius; 0: a circle), how many lumps round it, its seed
+// The wobble round the edge, -1 to 1 at a turn a (0-1): lumps of value noise
+// round the circle, so it closes on itself, and smaller ones over them.
+float shadowHash(float n) { return fract(sin(n * 12.9898 + uShadowW.z * 78.233) * 43758.5453); }
+float shadowLumps(float a, float cells, float salt) {
+  float x = a * cells, i = floor(x), f = x - i;
+  float u = f * f * (3.0 - 2.0 * f);
+  return mix(shadowHash(mod(i, cells) + salt), shadowHash(mod(i + 1.0, cells) + salt), u) * 2.0 - 1.0;
+}
+float shadowWobble(vec3 across) {
+  if (uShadowW.x <= 0.0) return 0.0;
+  // A frame fixed in the world round the up, so the lumps don't turn with the camera.
+  vec3 up = uShadowUp.xyz;
+  vec3 e1 = normalize(cross(up, abs(up.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
+  vec3 e2 = cross(up, e1);
+  float a = atan(dot(across, e2), dot(across, e1)) * 0.15915494 + 0.5;
+  return uShadowW.x * (0.7 * shadowLumps(a, uShadowW.y, 0.0) + 0.3 * shadowLumps(a, 2.0 * uShadowW.y + 1.0, 101.0));
+}
 // Photoshop's Color blend: a's hue and saturation at b's lightness.
 vec3 shadowHueSat(vec3 a, vec3 b) {
   const vec3 W = vec3(0.3, 0.59, 0.11);
@@ -60,7 +79,9 @@ vec3 castShadow(vec3 p, vec3 c) {
   if (uShadowAt.w <= 0.0) return c;
   vec3 d = p - uShadowAt.xyz;
   float h = dot(d, uShadowUp.xyz);  // above the point (+) or below it (-)
-  float t = length(d - h * uShadowUp.xyz) / uShadowAt.w;
+  vec3 across = d - h * uShadowUp.xyz;
+  // (Measured against the wobbled radius in this direction.)
+  float t = length(across) / (uShadowAt.w * max(1.0 + shadowWobble(across), 0.05));
   float feather = max(uShadowUp.w, 1e-3);
   if (t >= 1.0 + feather || -h >= uShadowB.y || h >= uShadowB.z) return c;
   float k = mix(uShadowColor.a, uShadowB.x, smoothstep(0.0, 1.0, t)) * (1.0 - smoothstep(1.0, 1.0 + feather, t));
