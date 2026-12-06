@@ -47,19 +47,6 @@ export const IGLESIAS_BONES: Record<string, string> = {
   ])),
 };
 
-/** … → Unity-chan's (Unity Technologies Japan's) HumanIK skeleton (Character1_…). */
-export const UNITYCHAN_BONES: Record<string, string> = {
-  ...fingerBones((f, k, s) => `Character1_${s === 'L' ? 'Left' : 'Right'}Hand${f[0].toUpperCase()}${f.slice(1)}${k}`),
-  hips: 'Character1_Hips', spine: 'Character1_Spine', chest: 'Character1_Spine2', neck: 'Character1_Neck', head: 'Character1_Head',
-  ...Object.fromEntries((['L', 'R'] as const).flatMap((s) => {
-    const side = s === 'L' ? 'Left' : 'Right';
-    return [
-      [`shoulder${s}`, `Character1_${side}Shoulder`], [`upperArm${s}`, `Character1_${side}Arm`], [`lowerArm${s}`, `Character1_${side}ForeArm`], [`hand${s}`, `Character1_${side}Hand`],
-      [`upperLeg${s}`, `Character1_${side}UpLeg`], [`lowerLeg${s}`, `Character1_${side}Leg`], [`foot${s}`, `Character1_${side}Foot`], [`toe${s}`, `Character1_${side}ToeBase`],
-    ];
-  })),
-};
-
 /** The trunk's joints: moved as the source's are, from their own rest (not turned to point as the source's rest). */
 const TRUNK = new Set(['hips', 'spine', 'chest', 'neck', 'head']);
 
@@ -112,6 +99,12 @@ export interface ClipPick {
    * rest.
    */
   thumbs?: number;
+  /**
+   * The feet lined up: each foot moved, front to back, to where the two are
+   * level (as far apart side to side, and turned, as they were), the knees
+   * bent to reach them. A stance with one foot back reads as off balance.
+   */
+  lineUpFeet?: boolean;
 }
 
 /** The arms' joints (what `ClipPick.arms` scales the swing of). */
@@ -126,20 +119,11 @@ export const UAL_CLIPS: ClipPick[] = [
 ];
 
 export const IGLESIAS_CLIPS: ClipPick[] = [
-  { name: 'idle', from: 'Idle01', straighten: 0.7, thumbs: 0.4 },
+  { name: 'idle', from: 'Idle01', straighten: 0.7, thumbs: 0.4, lineUpFeet: true },
   { name: 'walk', from: 'Walk01', gait: true },
   { name: 'run', from: 'Run01', gait: true },
   { name: 'jump', from: 'Jump01', once: true },
   { name: 'land', from: 'Land01', once: true },
-];
-
-/** Unity-chan's: her idle, walk and run, and her light hop (its landing too, played from where her feet touch). */
-export const UNITYCHAN_CLIPS: ClipPick[] = [
-  { name: 'idle', from: 'WAIT00' },
-  { name: 'walk', from: 'WALK00_F', gait: true },
-  { name: 'run', from: 'RUN00_F', gait: true },
-  { name: 'jump', from: 'JUMP01', once: true },
-  { name: 'land', from: 'JUMP01', once: true },
 ];
 
 /** A library of hand-keyed clips to retarget: where it is, its bones, and which clips are which. */
@@ -152,8 +136,6 @@ export const ANIMATION_SETS: Record<string, AnimationSet> = {
   ual: { url: '/animations/ual.glb', bones: UAL_BONES, clips: UAL_CLIPS },
   // (Baked from the pack's .blend by scripts/bake-blender-animations.py; not in the repository.)
   iglesias: { url: '/animations/iglesias.glb', bones: IGLESIAS_BONES, clips: IGLESIAS_CLIPS },
-  // (Unity-chan's motions, © Unity Technologies Japan/UCL, baked the same way from the FBXs in her package; not in the repository.)
-  unitychan: { url: '/animations/unitychan.glb', bones: UNITYCHAN_BONES, clips: UNITYCHAN_CLIPS },
 };
 
 const FPS = 30;
@@ -295,6 +277,7 @@ export function retargetClips(source: SkinnedModel, target: SkinnedModel, picks 
     if (pick.torso !== undefined && pick.torso !== 1) scaleTorso(frames, ti, pick.torso);
     if (pick.arms !== undefined && pick.arms !== 1) scaleSwing(frames, ARMS.map(ti).filter((j) => j !== undefined), pick.arms);
     if (pick.thumbs) for (const f of frames) bringInThumbs(T, f, hips, tIndex, pick.thumbs);
+    if (pick.lineUpFeet) for (const f of frames) lineUpFeet(T, f, hips, ti, bt.fwd);
     let keys = frames;
     if (pick.gait) {
       // Started where the left foot lands: the first frame it's down (its
@@ -390,21 +373,46 @@ function straightenLegs(T: Joint[], f: { q: Quat[]; hips: Vec3 }, hips: number, 
   for (let i = 0; i < 20 && !reach(lift); i++) lift *= 0.8;
   if (!reach(lift)) return;
   f.hips = add(f.hips, scale(up, lift));
-  for (const { a, b, c, l1, l2 } of legs) {
-    const A = add(w.p[a], scale(up, lift)), B = w.p[b], C = w.p[c];
-    const toC = sub(C, A), d = Math.hypot(...toC), u = scale(toC, 1 / d);
-    // The way the knee bends: the knee off the hip-to-ankle line, as it was.
-    const off = sub(B, w.p[a]), along = sub(C, w.p[a]), al = vnorm(along);
-    const n = vnorm(sub(off, scale(al, dot(off, al))));
-    const x = (l1 * l1 - l2 * l2 + d * d) / (2 * d), h = Math.sqrt(Math.max(l1 * l1 - x * x, 0));
-    const B2 = add(add(A, scale(u, x)), scale(n, h));
-    const thigh = qmul(fromTo(vnorm(sub(B, w.p[a])), vnorm(sub(B2, A))), w.q[a]);
-    const shin = qmul(fromTo(vnorm(sub(C, B)), vnorm(sub(C, B2))), w.q[b]);
-    const parent = T[a].parent;
-    f.q[a] = qnorm(qmul(conj(parent >= 0 ? w.q[parent] : [0, 0, 0, 1]), thigh));
-    f.q[b] = qnorm(qmul(conj(thigh), shin));
-    f.q[c] = qnorm(qmul(conj(shin), w.q[c]));
-  }
+  for (const { a, b, c, l1, l2 } of legs) reachLeg(T, f, w, a, b, c, l1, l2, add(w.p[a], scale(up, lift)), w.p[c]);
+}
+
+/**
+ * A frame's feet lined up front to back (`ClipPick.lineUpFeet`): each moved
+ * along `fwd` to where the two are level, on average, and each leg bent by
+ * two-bone IK to reach it, the foot turned as it was.
+ */
+function lineUpFeet(T: Joint[], f: { q: Quat[]; hips: Vec3 }, hips: number, ti: (n: string) => number, fwd: Vec3) {
+  const w = poseFrame(T, f, hips);
+  const legs = (['L', 'R'] as const).map((s) => {
+    const [a, b, c] = [`upperLeg${s}`, `lowerLeg${s}`, `foot${s}`].map(ti);
+    return { a, b, c, l1: Math.hypot(...sub(w.p[b], w.p[a])), l2: Math.hypot(...sub(w.p[c], w.p[b])) };
+  });
+  const ahead = legs.map((l) => dot(w.p[l.c], fwd)), level = (ahead[0] + ahead[1]) / 2;
+  legs.forEach((l, i) => {
+    const C = add(w.p[l.c], scale(fwd, level - ahead[i]));
+    if (Math.hypot(...sub(C, w.p[l.a])) < (l.l1 + l.l2) * 0.998) reachLeg(T, f, w, l.a, l.b, l.c, l.l1, l.l2, w.p[l.a], C);
+  });
+}
+
+/**
+ * Leg a-b-c (hip, knee, ankle; lengths l1, l2) of frame `f` (as posed in
+ * `w`) bent by two-bone IK so its hip is at A and its ankle at C, the knee
+ * off the hip-to-ankle line the way it was, the foot turned as it was.
+ */
+function reachLeg(T: Joint[], f: { q: Quat[] }, w: Frame, a: number, b: number, c: number, l1: number, l2: number, A: Vec3, C: Vec3) {
+  const B = w.p[b];
+  const toC = sub(C, A), d = Math.hypot(...toC), u = scale(toC, 1 / d);
+  // The way the knee bends: the knee off the hip-to-ankle line, as it was.
+  const off = sub(B, w.p[a]), along = sub(w.p[c], w.p[a]), al = vnorm(along);
+  const n = vnorm(sub(off, scale(al, dot(off, al))));
+  const x = (l1 * l1 - l2 * l2 + d * d) / (2 * d), h = Math.sqrt(Math.max(l1 * l1 - x * x, 0));
+  const B2 = add(add(A, scale(u, x)), scale(n, h));
+  const thigh = qmul(fromTo(vnorm(sub(B, w.p[a])), vnorm(sub(B2, A))), w.q[a]);
+  const shin = qmul(fromTo(vnorm(sub(w.p[c], B)), vnorm(sub(C, B2))), w.q[b]);
+  const parent = T[a].parent;
+  f.q[a] = qnorm(qmul(conj(parent >= 0 ? w.q[parent] : [0, 0, 0, 1]), thigh));
+  f.q[b] = qnorm(qmul(conj(thigh), shin));
+  f.q[c] = qnorm(qmul(conj(shin), w.q[c]));
 }
 
 /**
