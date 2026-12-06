@@ -51,7 +51,7 @@ export interface ShadowStyle {
 }
 
 export const defaultShadow: ShadowStyle = {
-  on: true, color: '#3e3a5c', blend: 'multiply', strength: 0.85, edgeStrength: 0.5, radius: 0.3, softness: 0.5, depth: 0.35,
+  on: true, color: '#3e3a5c', blend: 'multiply', strength: 0.75, edgeStrength: 0.3, radius: 0.22, softness: 0.6, depth: 0.35,
   wobble: 0.2, waves: 6, boil: true,
 };
 
@@ -75,7 +75,7 @@ export class MonetViewer extends SplootViewer {
    */
   boom = 3;
   boomMin = 0.3;
-  boomMax = 12;
+  boomMax = 8.4;
   boomRise = 0.05;
   boomTilt = 0.04;
   /** How much of their opacity what's between the camera and the character keeps (third person). */
@@ -307,8 +307,8 @@ export class MonetViewer extends SplootViewer {
       ual: { set: 'ual', picks: [{ name: 'air', from: 'Jump_Loop' }, { name: 'land', from: 'Jump_Land', lowest: true }], label: 'Quaternius', title: 'Quaternius\'s jump loop and landing crouch' },
     },
   };
-  /** The moves picked: by default Iglesias's idle, Unity-chan's walk, Quaternius's jog and Unity-chan's hop. */
-  private moves: Record<MoveKind, string> = { idle: 'iglesias-1', walk: 'unitychan', run: 'iglesias-run', jump: 'unitychan' };
+  /** The moves picked: by default Iglesias's idle, Iglesias's walk, Quaternius's jog and Unity-chan's hop. */
+  private moves: Record<MoveKind, string> = { idle: 'iglesias-1', walk: 'iglesias', run: 'iglesias-run', jump: 'unitychan' };
   /** Which of MOVES a retargeted character stands, walks, runs or jumps with. */
   getMove(kind: MoveKind) {
     return this.moves[kind];

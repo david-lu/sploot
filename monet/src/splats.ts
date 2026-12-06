@@ -29,6 +29,7 @@
  */
 import { COV_SCALE, RANK_TABLE, TEX_WIDTH, type LayerFrameContext } from 'sploot';
 import type { SkinnedModel } from './rig';
+import { EDGE_GLSL } from './strokes';
 
 /** One kind of pseudo-splat's knobs: the fill's or the outline's. */
 export interface SplatKnobs {
@@ -81,7 +82,7 @@ export interface PseudoSplatStyle {
 export const defaultSplatStyle: PseudoSplatStyle = {
   shading: 'lit',
   fill: { on: true, amount: 0.25, size: 0.006, minSize: 4, maxSize: 7, sizeJitter: 0.4, stretch: 2, opacity: 0.8, lift: 0.3, brightness: 0.08, hue: 4, flow: 0.3, facing: 'surface' },
-  outline: { on: true, amount: 0.5, size: 0.004, minSize: 3, maxSize: 5, sizeJitter: 0.4, stretch: 3, opacity: 0.85, lift: 0.3, brightness: 0.08, hue: 4, band: 0.3 },
+  outline: { on: true, amount: 0.5, size: 0.005, minSize: 3, maxSize: 5, sizeJitter: 0.4, stretch: 3, opacity: 0.85, lift: 0.5, brightness: 0.08, hue: 4, band: 0.3 },
 };
 
 /** A copy of a style, every knob there (an older or partial one filled in from the defaults). */
@@ -163,6 +164,7 @@ mat4 joint(uint i) {
   return mat4(texelFetch(uJoints, ivec2(x, 0), 0), texelFetch(uJoints, ivec2(x + 1, 0), 0),
               texelFetch(uJoints, ivec2(x + 2, 0), 0), texelFetch(uJoints, ivec2(x + 3, 0), 0));
 }
+${EDGE_GLSL}
 vec3 hueRotate(vec3 c, float a) {
   const mat3 toYIQ = mat3(0.299, 0.596, 0.211, 0.587, -0.274, -0.523, 0.114, -0.322, 0.312);
   const mat3 toRGB = mat3(1.0, 1.0, 1.0, 0.956, -0.272, -1.106, 0.621, -0.647, 1.703);
@@ -236,33 +238,58 @@ void main() {
   vec3 v = normalize(-c.xyz);
   float cosv = dot(n, v);
   float px = uPixel * zz;                       // a pixel's size here, view units
-  float radius = clamp(size * scale / px, 1.5, 24.0);  // the cylinder's, pixels
+  // (Twice its spread along its long axis: as painted, with its brush, it
+  // reaches about that far, so all of it is judged, not just its middle.)
+  float radius = clamp(2.0 * sqrt(max(uShape.z, 1.0)) * size * scale / px, 1.5, 48.0);  // the cylinder's, pixels
   ivec2 hi = ivec2(uViewport) - 1;
-  float seen = 0.0;
+  float seen = 0.0, own = 0.0;
   for (int i = 0; i < 16; i++) {
     // (A sunflower spiral over the disc, evenly spread.)
     float r = sqrt((float(i) + 0.5) / 16.0) * radius, a = float(i) * 2.39996;
     vec2 off = r * vec2(cos(a), sin(a));
-    vec4 e = texelFetch(uEdges, clamp(ivec2(floor(atf + off)), ivec2(0), hi), 0);
-    // The front surface there, carried along its own slope back to the
-    // splat's line of sight: how near the figure is in front of it. (Not
-    // the splat's own slope, which let a lining or the shirt under a coat
-    // through wherever the coat is steep: only a few millimetres between
-    // them.) Allowed a pixel, a little for the depth's precision, and the
-    // curve of a body over the offset (a convex one falls away from the
-    // plane, as 1/(2R), R about 4 cm at least).
-    float nz = max(e.w, 0.25);
-    float f = e.x - dot(e.yz, off) * uPixel * e.x / nz;
-    float d = r * px;
-    float give = px + 0.0015 * zz + 12.0 * d * d;
-    seen += e.x > 0.0 ? 1.0 - smoothstep(give, 2.0 * give, zz - f) : 1.0;
+    // (Judged at the four pixels round the point, weighed by how near it
+    // is to each, so as the splat slides across the picture with her
+    // breathing, each answer passes smoothly to the next pixel's.)
+    vec2 at = atf + off - 0.5;
+    ivec2 j0 = ivec2(floor(at));
+    vec2 fr = at - floor(at);
+    for (int t = 0; t < 4; t++) {
+      ivec2 o = ivec2(t & 1, t >> 1);
+      float wt = (o.x == 1 ? fr.x : 1.0 - fr.x) * (o.y == 1 ? fr.y : 1.0 - fr.y);
+      vec4 e = texelFetch(uEdges, clamp(j0 + o, ivec2(0), hi), 0);
+      // The front surface there, carried along its own slope back to the
+      // splat's line of sight: how near the figure is in front of it. (Not
+      // the splat's own slope, which let a lining or the shirt under a coat
+      // through wherever the coat is steep: only a few millimetres between
+      // them.) Allowed a pixel, a little more, and the curve of a body over
+      // the offset (a convex one falls away from the plane, as 1/(2R), R
+      // about 4 cm at least).
+      float nz = max(edgeNz(e), 0.25);
+      vec2 to = vec2(j0 + o) + 0.5 - atf;
+      float f = e.x - dot(e.yz, to) * uPixel * e.x / nz;
+      float d = r * px;
+      float give = px + 0.0015 * zz + 12.0 * d * d;
+      seen += wt * (e.x > 0.0 ? 1.0 - smoothstep(give, 2.0 * give, zz - f) : 1.0);
+      // (And whether it's still its own part there: not the scene, past the
+      // silhouette, nor a part well behind it, the face behind a fringe.)
+      own += wt * (e.x > 0.0 ? 1.0 - smoothstep(2.0 * give, 4.0 * give, f - zz) : 0.0);
+    }
   }
-  seen *= lod / 16.0;
+  // (Mostly clear, or it fades out quickly: one half covered, the chin
+  // over the neck, would paint over what covers it, a beard of the top's
+  // splats on her chin.)
+  seen = smoothstep(0.5, 0.95, seen / 16.0) * lod;
   // (And faded as it turns away; the outline's only where the surface turns
   // edge-on, faded all the way across the band. Wide fades: a part turning
   // quickly moves its splats in and out of them over a few frames, not one.)
   if (uOutline) seen *= smoothstep(-0.3, 0.05, cosv) * smoothstep(uBand, 0.0, cosv);
-  else seen *= smoothstep(-0.15, 0.15, cosv);
+  // The fill's kept inside its own part, as a painter fills a shape up to
+  // its edges and not over them: one whose touch would reach much past the
+  // part's edge, onto the scene or a part behind (a fringe's onto the face,
+  // a collar's up the chin), fades out, and the painted figure shows there,
+  // its edges and the lines on them clean. (Spilling over the silhouette is
+  // the outline's.)
+  else seen *= smoothstep(-0.15, 0.15, cosv) * smoothstep(0.6, 0.85, own / 16.0);
   if (seen < 0.02) { none(world); return; }
   // (Lifted off it, a little, for fuzz. The outline's sit on the edge: in
   // from it by about their half-width across it, so they hug the figure,
@@ -340,6 +367,8 @@ export interface SplatFrame {
   style: PseudoSplatStyle;
   /** The figure's height, model units. */
   height: number;
+  /** How fine her touches are, as she's sized on the picture (1: about 0.6 of its height; less, smaller): their sizes on the screen scaled by it. */
+  fine: number;
   light: [number, number, number];
   diffuse: [number, number, number]; shadow: [number, number, number]; spec: [number, number, number, number];
 }
@@ -455,7 +484,11 @@ export class PseudoSplats {
       gl.uniform1f(u.uBand, Math.min(Math.max(s.outline.band, 0.01), 1));
       gl.uniform4f(u.uShape, Math.max(k.size, 1e-4) * o.height, Math.min(Math.max(k.sizeJitter, 0), 1), Math.max(k.stretch, 1), Math.max(k.lift, 0));
       gl.uniform1f(u.uFlow, outline ? 0 : Math.min(Math.max(s.fill.flow, 0), 1));
-      gl.uniform2f(u.uSizePx, (Math.max(k.minSize, 0.1) * ctx.height) / 1000, (Math.max(k.maxSize, 0.1) * ctx.height) / 1000);
+      // (Their sizes on the screen as fine as she is: far off, a hand a few
+      // pixels across, a fixed smallest size would be a stroke as long as
+      // her arm sticking off her.)
+      const px = (o.fine * ctx.height) / 1000;
+      gl.uniform2f(u.uSizePx, Math.max(k.minSize, 0.1) * px, Math.max(k.maxSize, 0.1) * px);
       gl.uniform1i(u.uCount, count);
       gl.uniform1f(u.uOpacity, Math.min(Math.max(k.opacity, 0), 1));
       // (The texture's colour averaged over about a splat: as if the uv spanned the figure's height.)
