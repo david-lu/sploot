@@ -105,6 +105,7 @@ viewer.setPhysics(physicsLink?.on ?? true);
 // it, see dropPieces: the assistant's bag, and the wrist computer both wear.)
 const CHARACTERS: { key: string; label: string; url: string; title: string; cloth?: boolean; drop?: number[][] }[] = [
   { key: 'emma', label: 'Ema', url: `${import.meta.env.BASE_URL}characters/emma.glb`, title: 'Emma, the detective', cloth: false },
+  { key: 'emma-trench', label: 'Ema (trench coat)', url: `${import.meta.env.BASE_URL}characters/emma-trench.glb`, title: 'Emma with a bob, in a trench coat to above the knee, belted in at the waist and open, over a turtleneck and baggy dark jeans, black gloves and Lass\'s shoes' },
   { key: 'lass', label: 'Lass', url: `${import.meta.env.BASE_URL}characters/lass.glb`, title: 'A lass, in a sailor top and skirt' },
   { key: 'nessa', label: 'Nessa', url: `${import.meta.env.BASE_URL}characters/nessa.glb`, title: 'Nessa, in her gym uniform' },
   { key: 'sonia', label: 'Sonia', url: `${import.meta.env.BASE_URL}characters/sonia.glb`, title: 'Sonia, in her professor\'s coat', drop: [[-1.4, 3.08, -0.17, -1.1, 3.37, 0.12]] },

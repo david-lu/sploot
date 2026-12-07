@@ -25,10 +25,14 @@
  * are, the animation slid to each step's own time: steps of a frame's length
  * would make the collisions and lengths stiffer at a frame cut in two than at
  * one stepped whole, so uneven frames would shake it. What's shown is the
- * last two steps' offsets from the animation blended to the frame's time
- * (one step behind), on the animation as it is now, then eased over a few
- * hundredths of a second, so a contact flickering on and off as a limb swings
- * past reads as a steady push, not a shudder.
+ * last two steps' offsets from the animation (each from the animation as it
+ * was at its step) blended to the frame's time (one step behind), on the
+ * animation as it is now, then eased over a few hundredths of a second in
+ * the figure's own frame (so it turns with her), so a contact flickering on
+ * and off as a limb swings past reads as a steady push, not a shudder; and
+ * the grid's points, so shown, are kept out of the limbs as they are now,
+ * as the steps keep them (a step behind, or eased, a coat would show inside
+ * a leg swinging into it).
  */
 import { buildCloth, type ClothGrid } from './cloth';
 import { invert, mul, slotMatrices, type SkinnedModel } from './rig';
@@ -106,13 +110,15 @@ export class Dynamics {
   private depth = new Float32Array(0);
   /** The figure's height at rest (its highest joint), model units. */
   private size = 1;
-  /** Time not yet stepped (seconds, under a STEP), and each point's place at the last two steps. */
+  /** Time not yet stepped (seconds, under a STEP), and each point's place at the last two steps, and the animation's then. */
   private due = 0;
   private posLast = new Float32Array(0);
+  private goalLast = new Float32Array(0);
   private posBefore = new Float32Array(0);
+  private goalBefore = new Float32Array(0);
   /** Where the animation put the points and the capsules last frame, and where they are this step (slid between). */
   private goal0 = new Float32Array(0);
-  /** Each point's offset from the animation, eased (see dynamicsKnobs.smooth), and where it's shown. */
+  /** Each point's offset from the animation, eased (see dynamicsKnobs.smooth; the model's space), and where it's shown. */
   private off = new Float32Array(0);
   private shown = new Float32Array(0);
   private g = new Float32Array(0);
@@ -202,7 +208,7 @@ export class Dynamics {
     pts.forEach((_, i) => { if (this.above[i] >= 0 && this.aim[this.above[i]] < 0) this.aim[this.above[i]] = i; });
     this.cloth = Uint8Array.from(pts, (j) => (J[j].name.startsWith('cloth_') ? 1 : 0));
     this.length = Float32Array.from(pts, (j, i) => (this.above[i] < 0 ? 0 : Math.hypot(...sub(at(j), at(J[j].parent)))));
-    for (const a of ['pos', 'prev', 'goal', 'goal0', 'off', 'posLast', 'posBefore', 'shown', 'g'] as const) this[a] = new Float32Array(all * 3);
+    for (const a of ['pos', 'prev', 'goal', 'goal0', 'off', 'posLast', 'goalLast', 'posBefore', 'goalBefore', 'shown', 'g'] as const) this[a] = new Float32Array(all * 3);
     this.ends = new Float32Array(nc * 6);
     this.ends0 = new Float32Array(this.ends.length);
     this.endsNow = new Float32Array(this.ends.length);
@@ -336,7 +342,7 @@ export class Dynamics {
     // Fresh, or moved further than a stride in a frame (put somewhere else): from the animation.
     let jump = !this.ready;
     for (let i = 0; i < n && !jump; i++) if (this.pinned(i)) jump = dist3(pos, i * 3, goal, i * 3) > 0.3 * this.size * scale;
-    if (jump) { pos.set(goal); prev.set(goal); this.goal0.set(goal); this.ends0.set(ends); this.endsNow.set(ends); this.endsStep.set(ends); this.off.fill(0); this.posLast.set(goal); this.posBefore.set(goal); this.shown.set(goal); this.ready = true; this.due = 0; }
+    if (jump) { pos.set(goal); prev.set(goal); this.goal0.set(goal); this.ends0.set(ends); this.endsNow.set(ends); this.endsStep.set(ends); this.off.fill(0); this.posLast.set(goal); this.goalLast.set(goal); this.posBefore.set(goal); this.goalBefore.set(goal); this.shown.set(goal); this.ready = true; this.due = 0; }
 
     // As many steps of STEP as fit in the time not yet stepped (at most
     // MAX_STEPS; a longer frame's rest is dropped), each with the animation
@@ -412,21 +418,61 @@ export class Dynamics {
         }
         if (this.grid) this.solveGrid(scale);
       }
-      this.posBefore.set(this.posLast);
-      this.posLast.set(pos);
+      this.posBefore.set(this.posLast); this.goalBefore.set(this.goalLast);
+      this.posLast.set(pos); this.goalLast.set(g);
     }
 
     // What's shown: each point's offset from where the animation puts it,
-    // eased over `smooth` seconds (a contact that flickers on and off from
-    // step to step, a lock between a swinging arm and the chest, shows as
-    // a steady push; eased as an offset, not a place, it doesn't trail behind
-    // a running body).
+    // the last two steps' (each from the animation as it was at its step)
+    // blended to the frame's time, one step behind, on the animation as it
+    // is now; eased over `smooth` seconds as the figure has it (turned with
+    // it: an offset from a moment ago, in the world, would be the wrong way
+    // round a figure turning on the spot), so a contact that flickers on and
+    // off from step to step, a lock between a swinging arm and the chest,
+    // shows as a steady push. Then the grid's points out of the body as it is
+    // now, as the steps keep them (see below).
     const ease = dynamicsKnobs.smooth > 0 ? 1 - Math.exp(-span / dynamicsKnobs.smooth) : 1;
-    const off = this.off, shown = this.shown, last = this.posLast, before = this.posBefore, t = this.due / h;
-    for (let k = 0; k < off.length; k++) {
-      const at = this.pinned((k / 3) | 0) ? goal[k] : before[k] + (last[k] - before[k]) * t;
-      off[k] += (at - goal[k] - off[k]) * ease;
-      shown[k] = goal[k] + off[k];
+    const off = this.off, shown = this.shown, inv = invert(M), t = this.due / h;
+    const last = this.posLast, lastGoal = this.goalLast, before = this.posBefore, beforeGoal = this.goalBefore;
+    const N = this.normal, u = [0, 0, 0], mid = this.capMid;
+    // (The capsules' middles and half-lengths as they are now, for `far`.)
+    for (let k = 0; k < nc; k++) {
+      const b = k * 6;
+      for (let c = 0; c < 3; c++) mid[k * 4 + c] = (ends[b + c] + ends[b + 3 + c]) / 2;
+      mid[k * 4 + 3] = Math.hypot(ends[b + 3] - ends[b], ends[b + 4] - ends[b + 1], ends[b + 5] - ends[b + 2]) / 2;
+    }
+    for (let i = 0; i < n; i++) {
+      const o = i * 3;
+      if (this.pinned(i)) { off[o] = off[o + 1] = off[o + 2] = 0; for (let c = 0; c < 3; c++) shown[o + c] = goal[o + c]; continue; }
+      // (In the world, then the model's space.)
+      const bx = before[o] - beforeGoal[o], by = before[o + 1] - beforeGoal[o + 1], bz = before[o + 2] - beforeGoal[o + 2];
+      const wx = bx + (last[o] - lastGoal[o] - bx) * t, wy = by + (last[o + 1] - lastGoal[o + 1] - by) * t, wz = bz + (last[o + 2] - lastGoal[o + 2] - bz) * t;
+      for (let c = 0; c < 3; c++) off[o + c] += (inv[c] * wx + inv[4 + c] * wy + inv[8 + c] * wz - off[o + c]) * ease;
+      for (let c = 0; c < 3; c++) shown[o + c] = goal[o + c] + M[c] * off[o] + M[4 + c] * off[o + 1] + M[8 + c] * off[o + 2];
+      // (A grid point shown in a limb as it is now, out of it as the steps
+      // put it out, and its offset with it: a step behind, or eased from
+      // offsets either side of a swinging leg, it could be in the leg.)
+      if (i < gs) continue;
+      const g = i - gs;
+      let moved = false;
+      for (let k = 0; k < nc; k++) {
+        const want = this.gridNear[g * nc + k] * scale, side = this.gridSide[g * nc + k];
+        if (!want || (!side && far(shown, o, k, want))) continue;
+        const r = segSegAt(shown, o, o, ends, k * 6, cp);
+        if (side && cp[1] * N[g * 3] + cp[2] * N[g * 3 + 1] + cp[3] * N[g * 3 + 2] < 0) {
+          for (let c = 0; c < 3; c++) u[c] = N[g * 3 + c];
+          const x = exitAlong(shown, o, u, ends, k * 6, want);
+          if (x > 0) { for (let c = 0; c < 3; c++) shown[o + c] += u[c] * x; moved = true; }
+        } else if (r < want && r > 1e-9) {
+          const f = (want - r) / r;
+          for (let c = 0; c < 3; c++) shown[o + c] += cp[1 + c] * f;
+          moved = true;
+        }
+      }
+      if (moved) {
+        const dx = shown[o] - goal[o], dy = shown[o + 1] - goal[o + 1], dz = shown[o + 2] - goal[o + 2];
+        for (let c = 0; c < 3; c++) off[o + c] = inv[c] * dx + inv[4 + c] * dy + inv[8 + c] * dz;
+      }
     }
     this.aimJoints(world, M, O);
     this.frameGrid(M);
