@@ -12,80 +12,92 @@
   :root { --stage-right: 0px; --stage-bottom: 50vh; }
   html.panel-collapsed { --stage-bottom: 44px; }
 }
-.hud select, .hud input { font: inherit; color: inherit; }
 /* The panel's name isn't a button here (the demo's opens what sploot is). */
 #panel .title-text { text-decoration: none; }
+.brand { font-weight: 700; letter-spacing: 0.02em; color: var(--accent); }
 
-.hud {
-  position: fixed; z-index: 2;
-  background: #fffaf2e8; border: 1px solid #0000001a; border-radius: 10px;
-  box-shadow: 0 2px 10px #0000001a; backdrop-filter: blur(6px);
+/* Over the picture, in the sploot demo's cards: the scene at the top left,
+   the camera and physics at the bottom left, the pose blend over the corner
+   buttons at the bottom right; each kept to the picture (left of the dock,
+   or above it on narrow screens). */
+.card {
+  background: var(--panel); backdrop-filter: blur(10px); border: 1px solid #0001; border-radius: 12px;
+  box-shadow: 0 4px 20px #0002;
 }
-#hud-top { z-index: 3; top: 12px; left: 12px; display: flex; gap: 10px; align-items: flex-start; padding: 6px 8px 6px 12px; max-width: calc(100% - var(--stage-right) - 24px); }
-#hud-top > .brand { align-self: center; }
-#hud-top > button { align-self: center; }
-/* The demo's scene picker, as in its own panel at the top left. */
-#hud-top .scene-picker { width: 250px; min-width: 0; }
-#hud-top .scene-card { border-color: transparent; background: transparent; padding: 3px 6px 3px 3px; }
-#hud-top .scene-card:hover { background: #fff; border-color: #0000001a; }
-#hud-top .scene-thumb { width: 52px; height: 32px; }
-#hud-top .lod-row { margin: 4px 4px 2px; }
-#hud-top .scene-pop { left: -6px; right: -6px; top: calc(100% + 10px); }
-.hud-icon {
-  display: grid; place-items: center; width: 28px; height: 26px; padding: 0; cursor: pointer; color: #4a4238;
-  border: 1px solid #0000002a; border-radius: 6px; background: #fff;
-}
-.hud-icon:hover { color: #2b2620; border-color: #00000045; }
-.hud-icon:disabled { cursor: progress; opacity: 0.6; }
-.hud-icon[hidden] { display: none; }
-.brand { font-weight: 700; letter-spacing: 0.02em; color: #b5562e; font-size: 15px; }
-.pick { display: flex; gap: 6px; align-items: center; color: #4a4238; }
-.pick select { width: auto; border: 1px solid #0000002a; border-radius: 6px; background: #fff; padding: 2px 4px; }
-.share {
-  display: flex; gap: 5px; align-items: center; font: inherit; color: #4a4238; cursor: pointer;
-  border: 1px solid #0000002a; border-radius: 6px; background: #fff; padding: 2px 8px 2px 6px;
-}
-.share:hover { color: #2b2620; border-color: #00000045; }
+#scene-panel { position: fixed; z-index: 5; top: 12px; left: 12px; width: 280px; padding: 8px; border-radius: 14px; }
+#scene-panel .scene-card { border-color: transparent; background: transparent; }
+#scene-panel .scene-card:hover { background: #fff; border-color: #0000001a; }
+#scene-panel .lod-row { margin: 6px 4px 2px; }
+#scene-panel .scene-pop { left: -8px; right: -8px; top: calc(100% + 14px); }
 
-/* Bottom left: the key hints over the controls, both wrapping short of the
-   pose blend at the bottom right. */
-#hud-bottom {
-  position: fixed; z-index: 2; left: 12px; bottom: calc(var(--stage-bottom) + 12px);
-  max-width: calc(100% - var(--stage-right) - 190px);
-  display: flex; flex-direction: column; align-items: flex-start; gap: 8px; pointer-events: none;
+/* The demo's Camera menu, with monet's row and the keys under its bar. */
+#camera-panel {
+  position: fixed; z-index: 4; left: 12px; bottom: calc(var(--stage-bottom) + 12px);
+  max-width: calc(100% - var(--stage-right) - 24px); max-height: calc(100% - var(--stage-bottom) - 120px);
 }
-#hud-bottom > .hud, #hud-bottom > #camera-panel { position: static; pointer-events: auto; }
-/* The demo's Camera menu, over the key hints; open, it has room up to the top bar. */
-#hud-bottom > #camera-panel { max-height: calc(100vh - var(--stage-bottom) - 200px); }
-#camera-panel.open { width: 340px; }
-#hud-controls { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; padding: 7px 10px; }
-/* (The panel's toggles are .segmented too: these are the HUD's own.) */
-.hud .segmented { display: flex; gap: 0; margin: 0; background: #0000000d; border-radius: 7px; padding: 2px; }
-.hud .segmented button { border: 0; background: transparent; padding: 3px 9px; border-radius: 5px; cursor: pointer; color: #4a4238; font-weight: inherit; }
-.hud .segmented button[aria-checked='true'] { background: #fff; color: #2b2620; box-shadow: 0 1px 2px #0000002a; }
-.hud .check, .range { display: flex; gap: 5px; align-items: center; color: #4a4238; white-space: nowrap; }
-.range input { width: 90px; accent-color: #b5562e; }
-.range output { width: 3.2em; font-variant-numeric: tabular-nums; }
+#camera-panel.open { width: 360px; }
+.view-bar { padding: 0 4px 4px; gap: 6px 10px; flex-wrap: wrap; }
+.view-bar .segmented { flex: 1; margin: 0; }
+.view-bar .check { font-size: 12px; white-space: nowrap; padding-right: 4px; }
+/* (The keys wrap to the card's width rather than widening it.) */
+#keys { width: 0; min-width: 100%; box-sizing: border-box; margin: 0; padding: 6px 10px 8px; border-top: 1px solid var(--line); font-size: 11px; line-height: 1.45; color: var(--muted); }
 
-#keys { padding: 4px 12px; color: #4a4238; font-size: 12px; }
-#blend { right: calc(var(--stage-right) + 12px); bottom: calc(var(--stage-bottom) + 12px); padding: 6px 10px; font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: #4a4238; white-space: pre; }
-/* (Under the top bar, which a long one would run into on a narrow picture.) */
-#toast { left: calc((100% - var(--stage-right)) / 2); transform: translateX(-50%); top: 60px; padding: 6px 14px; }
-#loading { left: calc((100% - var(--stage-right)) / 2); top: calc((100% - var(--stage-bottom)) / 2); transform: translate(-50%, -50%); padding: 12px 16px; font-size: 13px; width: min(340px, 80vw); transition: opacity 0.4s; }
-#loading.done { opacity: 0.75; }
-#loading .load-title { font-size: 14px; font-weight: 600; margin-bottom: 8px; color: #2b2620; }
-#loading .load-row { display: grid; grid-template-columns: 1.2em auto 1fr; align-items: baseline; gap: 2px 10px; padding: 2px 0; color: #4a4238; }
-#loading .load-row .detail { text-align: right; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#loading .load-row .what { white-space: nowrap; }
-#loading .load-row.loading .icon { display: inline-block; animation: load-spin 1s linear infinite; color: #b5562e; }
-#loading .load-row.ready .icon { color: #4d7a3a; }
-#loading .load-row.failed { color: #a33a2a; }
-#loading .load-row.failed .detail { white-space: normal; text-align: left; grid-column: 2 / 4; }
-#loading .load-row.waiting, #loading .load-row.off { color: #4a423888; }
-#loading .bar { grid-column: 2 / 4; height: 3px; border-radius: 2px; background: linear-gradient(to right, #b5562e var(--done, 0%), #0000001a var(--done, 0%)); }
-#loading .load-foot { margin-top: 6px; font-size: 11px; color: #4a423899; }
-#loading .load-foot:empty { display: none; }
+#corner {
+  position: fixed; z-index: 4; right: calc(var(--stage-right) + 12px); bottom: calc(var(--stage-bottom) + 12px);
+  display: flex; flex-direction: column; align-items: flex-end; gap: 8px; pointer-events: none;
+}
+#corner > * { pointer-events: auto; }
+#corner-buttons { position: relative; display: flex; gap: 8px; }
+#blend { padding: 7px 10px; font: 10.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--ink-2); white-space: pre; }
+
+/* (Under the scene card's height, centred over the picture.) */
+#toast { position: fixed; z-index: 4; left: calc((100% - var(--stage-right)) / 2); transform: translateX(-50%); top: 12px; padding: 7px 14px; font-size: 12.5px; }
+#toast[hidden] { display: none; }
+
+/* The loading card: the scene, the character and the collision, each with
+   where it is (see showLoading in main.ts), centred over the picture. */
+#loading {
+  position: fixed; z-index: 4; left: calc((100% - var(--stage-right)) / 2); top: calc((100% - var(--stage-bottom)) / 2);
+  transform: translate(-50%, -50%); width: min(340px, calc(100% - var(--stage-right) - 48px)); padding: 14px 16px 12px;
+  border-radius: 14px; transition: opacity 0.4s;
+}
+#loading[hidden] { display: none; }
+#loading.done { opacity: 0.8; }
+.load-title { font-weight: 600; margin-bottom: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.load-row { display: grid; grid-template-columns: 16px auto 1fr; align-items: center; column-gap: 8px; min-height: 24px; color: var(--ink-2); }
+.load-row .what { white-space: nowrap; }
+.load-row .detail { justify-self: end; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.load-row .bar { grid-column: 2 / 4; height: 4px; margin: 1px 0 4px; border-radius: 2px; background: #0000000f; overflow: hidden; }
+.load-row .bar > div { height: 100%; width: 0; border-radius: inherit; background: var(--accent); transition: width 0.2s ease-out; }
+.load-row .bar[hidden] { display: none; }
+.load-row.failed { color: #9b2c1c; }
+.load-row.failed .detail { grid-column: 2 / 4; justify-self: start; white-space: normal; color: #9b2c1c; }
+.load-row.waiting .what, .load-row.off .what { color: var(--muted); }
+/* Each part's mark: a ring spinning while it loads, a tick once it's in, a
+   cross if it failed, an empty ring waiting, a dash when it's off. */
+.load-icon { position: relative; display: block; width: 12px; height: 12px; justify-self: center; box-sizing: border-box; }
+.loading .load-icon { border: 2px solid #0000001a; border-top-color: var(--accent); border-radius: 50%; animation: load-spin 0.8s linear infinite; }
+.waiting .load-icon { border: 1.5px solid #0000002a; border-radius: 50%; }
+.ready .load-icon::before { content: ''; position: absolute; left: 3.5px; top: 0.5px; width: 4px; height: 8px; border: solid #4d7a3a; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.failed .load-icon::before, .failed .load-icon::after { content: ''; position: absolute; left: 5px; top: 0; width: 2px; height: 12px; border-radius: 1px; background: #9b2c1c; transform: rotate(45deg); }
+.failed .load-icon::after { transform: rotate(-45deg); }
+.off .load-icon::before { content: ''; position: absolute; left: 2px; top: 5px; width: 8px; height: 2px; border-radius: 1px; background: #0000003a; }
+.load-foot { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 11.5px; color: var(--muted); }
+.load-foot:empty { display: none; }
 @keyframes load-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .loading .load-icon { animation-duration: 2.4s; } }
+
+/* Narrow screens (the dock along the bottom): the scene card across the top,
+   the pose blend left out for room. */
+@media (max-width: 640px) {
+  #scene-panel { right: 12px; width: auto; }
+  #blend { display: none; }
+  /* (The corner buttons stacked at the right, the camera card beside them;
+     no keys on a touch screen.) */
+  #corner-buttons { flex-direction: column; }
+  #camera-panel { max-width: calc(100% - 24px - 52px); }
+  #keys { display: none; }
+}
 
 /* The dock's panels, stacked (see panel-stack.ts): each a header to fold it
    and drag it by, over its own scrolling body; the open ones share the
@@ -129,13 +141,12 @@ html.panel-collapsed #stack { display: none; }
 #status:empty { display: none; }
 #status:has(> .help) { display: flex; align-items: center; gap: 6px; }
 
-/* Full screen: only the picture, and the top bar's buttons while the mouse moves. */
+/* Full screen: only the picture, and the corner buttons while the mouse moves. */
 #fullscreen .exit, #fullscreen[aria-pressed=true] .enter { display: none; }
 #fullscreen[aria-pressed=true] .exit { display: block; }
 html.fullscreen { --stage-right: 0px; --stage-bottom: 0px; }
-html.fullscreen #panel, html.fullscreen #hud-bottom, html.fullscreen #blend, html.fullscreen #fps,
-html.fullscreen #hud-top > :not(#fullscreen) { display: none; }
-html.fullscreen #hud-top { transition: opacity 0.3s; }
-html.fullscreen.idle #hud-top { opacity: 0; pointer-events: none; }
-html.fullscreen.idle #stage { cursor: none; }
+html.fullscreen #panel, html.fullscreen #scene-panel, html.fullscreen #camera-panel, html.fullscreen #blend, html.fullscreen #fps { display: none; }
 html.fullscreen #stage { inset: 0; }
+html.fullscreen #corner-buttons { transition: opacity 0.3s; }
+html.fullscreen.idle #corner-buttons { opacity: 0; pointer-events: none; }
+html.fullscreen.idle #stage { cursor: none; }

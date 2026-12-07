@@ -707,26 +707,39 @@ let sceneTitle = '';
 let loadingHide = 0;
 let loadingTick = 0;
 const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
-const loadRow = (label: string, p: LoadPart, doing: string, who = '') => {
-  const icon = { waiting: '○', loading: '◌', ready: '✓', failed: '✕', off: '–' }[p.state];
-  const now = performance.now();
-  let detail: string;
-  if (p.state === 'loading') {
-    detail = p.progress !== undefined && p.progress < 1 ? `${Math.round(p.progress * 100)}%` : p.note ?? doing;
-    if (p.since) detail += ` · ${seconds(now - p.since)}`;
-  } else if (p.state === 'ready') detail = p.ms ? `ready · ${seconds(p.ms)}` : 'ready';
-  else if (p.state === 'failed') detail = `failed: ${p.note ?? 'unknown error'}`;
-  else if (p.state === 'waiting') detail = p.note ? `waiting ${p.note}` : 'waiting';
-  else detail = p.note ?? 'off';
-  const bar = el('div', { className: 'bar' });
-  if (p.state === 'loading' && p.progress !== undefined) bar.style.setProperty('--done', `${p.progress * 100}%`);
-  else bar.hidden = true;
-  return el('div', { className: `load-row ${p.state}` },
-    el('span', { className: 'icon', textContent: icon }),
-    el('span', { className: 'what', textContent: who ? `${label} · ${who}` : label }),
-    el('span', { className: 'detail', textContent: detail, title: detail }),
-    bar);
+// (Built once and updated in place, so the spinners keep turning: each part's
+// mark is drawn in CSS from its state, see .load-icon in style.css.)
+const loadRow = (label: string, doing: string) => {
+  const what = el('span', { className: 'what', textContent: label });
+  const detail = el('span', { className: 'detail' });
+  const fill = el('div');
+  const bar = el('div', { className: 'bar' }, fill);
+  const row = el('div', { className: 'load-row waiting' }, el('span', { className: 'load-icon', ariaHidden: 'true' }), what, detail, bar);
+  loading.append(row);
+  return (p: LoadPart, who = '') => {
+    const now = performance.now();
+    let text: string;
+    if (p.state === 'loading') {
+      text = p.progress !== undefined && p.progress < 1 ? `${Math.round(p.progress * 100)}%` : p.note ?? doing;
+      if (p.since) text += ` · ${seconds(now - p.since)}`;
+    } else if (p.state === 'ready') text = p.ms ? `ready · ${seconds(p.ms)}` : 'ready';
+    else if (p.state === 'failed') text = `failed: ${p.note ?? 'unknown error'}`;
+    else if (p.state === 'waiting') text = p.note ? `waiting ${p.note}` : 'waiting';
+    else text = p.note ?? 'off';
+    row.className = `load-row ${p.state}`;
+    what.textContent = who ? `${label} · ${who}` : label;
+    detail.textContent = detail.title = text;
+    bar.hidden = !(p.state === 'loading' && p.progress !== undefined && p.progress < 1);
+    fill.style.width = `${(p.progress ?? 0) * 100}%`;
+  };
 };
+const loadTitle = el('div', { className: 'load-title' });
+loading.append(loadTitle);
+const sceneRow = loadRow('Scene', 'loading');
+const charRow = loadRow('Character', 'loading');
+const collisionRow = loadRow('Collision', 'building');
+const loadFoot = el('div', { className: 'load-foot' });
+loading.append(loadFoot);
 const showLoading = (parts = viewer.loading, ready = viewer.ready) => {
   const failed = Object.values(parts).some((p) => p.state === 'failed');
   // (Nothing to say: physics turned off, say, with all else in.)
@@ -734,13 +747,12 @@ const showLoading = (parts = viewer.loading, ready = viewer.ready) => {
   clearTimeout(loadingHide);
   loading.hidden = false;
   loading.classList.toggle('done', ready && !failed);
-  loading.replaceChildren(
-    el('div', { className: 'load-title', textContent: ready ? (failed ? sceneTitle : `${sceneTitle} · ready`) : `Loading ${sceneTitle}…` }),
-    loadRow('Scene', parts.scene, 'loading'),
-    loadRow('Character', parts.character, 'loading', characterName),
-    loadRow('Collision', parts.collision, 'building'),
-    el('div', { className: 'load-foot', textContent: ready ? (failed ? 'Some of it failed: the rest works' : '') : 'Moving starts once all three are in' }),
-  );
+  loadTitle.textContent = ready ? (failed ? sceneTitle : `${sceneTitle} · ready`) : `Loading ${sceneTitle}…`;
+  loadTitle.title = sceneTitle;
+  sceneRow(parts.scene);
+  charRow(parts.character, characterName);
+  collisionRow(parts.collision);
+  loadFoot.textContent = ready ? (failed ? 'Some of it failed: the rest works' : '') : 'Moving starts once all three are in';
   // (The times count up while anything loads; the card goes a moment after all's in.)
   const busy = Object.values(parts).some((p) => p.state === 'loading');
   if (busy && !loadingTick) loadingTick = window.setInterval(() => showLoading(), 100);
@@ -925,7 +937,10 @@ stage.addEventListener('drop', (e) => {
 // physics: walls stop you, no falling), how dragging goes, the lens, the
 // move speed (flying) and where the camera is.
 buildCameraUI(viewer, $('camera-panel'), el, resetView, openSections.Camera ?? false, (on) => rememberOpen('Camera', on));
-// Full screen (F) and a saved picture, at the top left (see stage-buttons.ts).
+// Monet's own under its bar: first or third person, physics, the collision
+// shown, and the keys.
+$('camera-panel').append($('view-bar'), $('keys'));
+// Full screen (F) and a saved picture, at the bottom right (see stage-buttons.ts).
 fullscreenButton($<HTMLButtonElement>('fullscreen'));
 screenshotButton($<HTMLButtonElement>('screenshot'), viewer, () => sceneName);
 
@@ -954,7 +969,7 @@ const showCollision = $<HTMLInputElement>('show-collision');
 showCollision.checked = viewer.showCollision;
 showCollision.onchange = () => (viewer.showCollision = showCollision.checked);
 // (Keys go to the picture, not to whichever control was last clicked.)
-for (const el of document.querySelectorAll<HTMLElement>('#hud-controls button, #hud-controls input, #hud-top > button')) {
+for (const el of document.querySelectorAll<HTMLElement>('#view-bar button, #view-bar input, #corner-buttons button')) {
   el.addEventListener('change', () => el.blur());
   el.addEventListener('click', () => { if (el.tagName === 'BUTTON') el.blur(); });
 }
