@@ -75,7 +75,7 @@ export class Physics {
   }
 
   /** Body radius (and step height). */
-  private radius() {
+  radius() {
     const v = this.grid!.voxel;
     return Math.max(this.eyeHeight ? this.eyeHeight * 0.13 : 3 * v, 1.5 * v);
   }

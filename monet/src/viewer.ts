@@ -46,10 +46,12 @@ export interface ShadowStyle {
   lightSize: number;
   /** How far past her it reaches, in her heights (it fades out over the second half). */
   reach: number;
+  /** How much lighter it gets the further it falls from her, by where her head's shadow falls (0-1): darkest at her feet. */
+  fade: number;
 }
 
 export const defaultShadow: ShadowStyle = {
-  on: true, color: '#3e3a5c', blend: 'multiply', strength: 0.75, direction: 320, elevation: 45, lightSize: 8, reach: 3,
+  on: true, color: '#7b6863', blend: 'multiply', strength: 0.63, direction: 157, elevation: 45, lightSize: 0, reach: 1.8, fade: 0.6,
 };
 
 export interface MonetOptions extends ViewerOptions {
@@ -77,6 +79,13 @@ export class MonetViewer extends SplootViewer {
   boomTilt = 0.04;
   /** How much of their opacity what's between the camera and the character keeps (third person). */
   seeThroughOpacity = 0.12;
+  /**
+   * The boom as it's drawn, world units: the boom's length, or shorter
+   * where the ground's in the way (see boomClear), easing back out when
+   * it's clear; and when it was last set (ms).
+   */
+  private boomShown: number | null = null;
+  private boomAt = 0;
   /** The shadow the character casts on the scene's splats (third person). */
   shadow: ShadowStyle = { ...defaultShadow };
 
@@ -277,6 +286,9 @@ export class MonetViewer extends SplootViewer {
       strength: sh.strength,
       softness: Math.tan((Math.min(Math.max(sh.lightSize, 0), 120) * Math.PI) / 360),
       reach: Math.max(sh.reach, 0.05) * H,
+      fade: sh.fade,
+      // Lightest under her head: its gap down the light to the ground.
+      fadeOver: H / Math.sin(el),
       // (Two texels' worth: the depth's steps across a slope of her.)
       bias: (4 * half) / SHADOW_MAP_SIZE,
     };
@@ -301,11 +313,74 @@ export class MonetViewer extends SplootViewer {
     const fwd: Vec3 = [-v[2], -v[6], -v[10]];
     const lift = this.boomRise * h;
     const pivot: Vec3 = [eye[0] + up[0] * lift, eye[1] + up[1] * lift, eye[2] + up[2] * lift];
-    const b = this.boom * h;
+    // Pulled in at once where the ground's in the way, eased back out (a
+    // quarter of a second or so) when it's clear, so it doesn't pop.
+    const want = this.boomClear(pivot, fwd, up, this.boom * h);
+    const now = performance.now(), dt = Math.min((now - this.boomAt) / 1000, 0.1);
+    this.boomAt = now;
+    let b = this.boomShown === null || want <= this.boomShown ? want : this.boomShown + (want - this.boomShown) * (1 - Math.exp(-dt / 0.25));
+    if (want - b > 1e-4 * h) this.dirty = true;
+    else b = want;
+    this.boomShown = b;
     const at: Vec3 = [pivot[0] - fwd[0] * b, pivot[1] - fwd[1] * b, pivot[2] - fwd[2] * b];
     // Tipped down a touch, the head about level with it (the figure in the picture's lower half).
     const t = Math.tan(this.boomTilt);
     return lookAt(at, [0, 1, 2].map((i) => at[i] + fwd[i] - up[i] * t) as Vec3, up);
+  }
+
+  /**
+   * How long the boom from `pivot` (back along `fwd`) can be, up to `max`,
+   * before the camera, as round as the body (see Physics.radius), would
+   * be in the ground: the first point along it, under the pivot (swung
+   * down toward the ground), that's nearer the ground under it than that,
+   * or under it (see CollisionGrid.groundBelow, the middle of nine columns
+   * round it). Only the ground: a branch
+   * round the camera, or a tree in the way, is seen through (see
+   * seeThrough), not dodged.
+   */
+  private boomClear(pivot: Vec3, fwd: Vec3, up: Vec3, max: number): number {
+    const g = this.collisionGrid, h = this.physics.eyeHeight;
+    if (!g || !h) return max;
+    const r = this.physics.radius();
+    // Two directions across the up, for the columns round each point.
+    const side = normalize(cross(up, Math.abs(up[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]));
+    const ahead = cross(up, side);
+    const blocked = (s: number) => {
+      const p: Vec3 = [pivot[0] - fwd[0] * s, pivot[1] - fwd[1] * s, pivot[2] - fwd[2] * s];
+      // How far under the pivot it is (over it, the ground's further off than her feet are).
+      const below = (pivot[0] - p[0]) * up[0] + (pivot[1] - p[1]) * up[1] + (pivot[2] - p[2]) * up[2];
+      if (below <= 0) return false;
+      // The ground under it, from the pivot's height down past it (by her
+      // height and more, to see under a branch to the ground): too near
+      // over it, or under it. The middle of nine columns' (it and eight
+      // round it, two radii out), as a body stands on what holds up most of
+      // it: a trunk takes only a few; the ground, or a hill rising behind
+      // her, most. (A column solid at her eyes, a trunk or a cliff, is a
+      // wall: seen through.)
+      const ds: number[] = [];
+      for (let k = 0; k < 9; k++) {
+        const t = (k * Math.PI) / 4, o = k === 8 ? 0 : 2 * r;
+        const x = Math.cos(t) * o, y = Math.sin(t) * o;
+        const from: Vec3 = [0, 1, 2].map((i) => p[i] + up[i] * below + side[i] * x + ahead[i] * y) as Vec3;
+        ds.push(g.groundBelow(from, below + 2.5 * h) ?? Infinity);
+      }
+      ds.sort((a, b) => a - b);
+      return ds[4] - below < r;
+    };
+    // Out along it a radius at a time to the first point too near, then halved down to a twentieth of one.
+    let ok = 0;
+    for (let s = Math.min(r, max); ; s = Math.min(s + r, max)) {
+      if (blocked(s)) {
+        let bad = s;
+        while (bad - ok > r / 20) {
+          const m = (ok + bad) / 2;
+          if (blocked(m)) bad = m; else ok = m;
+        }
+        return ok;
+      }
+      ok = s;
+      if (s >= max) return max;
+    }
   }
 
   protected afterDraw() {

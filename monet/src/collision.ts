@@ -475,6 +475,31 @@ export class CollisionGrid {
     return i < 0 ? 0 : (this.top[i] / 255) * this.voxel;
   }
 
+  /**
+   * The ground under `p`: how far under it (world units, along the up's
+   * axis) the top of the lowest solid run in the column of voxels from p
+   * down `max` is, at the ground's surface in it (see floorDepth). The
+   * lowest, as there's nothing under the ground: a branch or a canopy over
+   * it isn't it. A run already solid at p is something p's in (a trunk, a
+   * cliff), not ground under it. Null if there's none.
+   */
+  groundBelow(p: Vec3, max: number): number | null {
+    const a = this.upAxis, us = this.upSign, v = this.voxel, o = this.origin;
+    const c = [0, 1, 2].map((i) => Math.floor((p[i] - o[i]) / v));
+    const hp = (us * (p[a] - o[a])) / v;  // p's height, voxels
+    let top = -1, inside = false;
+    for (let k = 0; k <= Math.ceil(max / v) + 1; k++) {
+      const solid = this.solid(c[0], c[1], c[2]);
+      if (solid && !inside && k > 0) top = c[a];
+      inside = solid;
+      c[a] -= us;
+    }
+    if (top < 0) return null;
+    c[a] = top;
+    const surface = (us > 0 ? top + 1 : -top) - this.floorDepth(c[0], c[1], c[2]) / v;
+    return (hp - surface) * v;
+  }
+
   /** Whether the voxel holding world point p is solid. */
   solidAt(p: Vec3): boolean {
     const v = this.voxel, o = this.origin;

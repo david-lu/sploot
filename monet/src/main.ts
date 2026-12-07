@@ -584,6 +584,7 @@ function shadowRows() {
     ['elevation', 'Height', 1, 90, 1, degrees, 'How high the light is over the horizon: low for a long shadow, 90° for straight down, a pool round her feet'],
     ['lightSize', 'Light size', 0, 60, 0.5, degrees, 'How wide the light looks, degrees across: 0 for a point and a hard edge; wider, a softer edge, sharp at her feet and softer the further the shadow falls from her'],
     ['reach', 'Reach', 0.1, 8, 0.05, heights, 'How far past her the shadow reaches, times her height: it fades out over the second half'],
+    ['fade', 'Fade', 0, 1, 0.01, percent, 'How much lighter the shadow gets the further it falls from her: full at her feet, this much lighter where her head\'s shadow falls. 0 for even'],
   ];
   const rows: HTMLElement[] = [
     el('div', { className: 'row wide', title: 'The shadow\'s colour' }, el('label', { textContent: 'Colour' }), colour),

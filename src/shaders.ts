@@ -28,7 +28,9 @@
  * they touch (the feet), softer further off; and never sharper than the
  * splat itself is wide, seen from the light, so a big splat on the edge is
  * shaded by how much of it is in the shadow, not all or nothing by its
- * centre. It fades out over the second half of its reach past the caster.
+ * centre. It gets lighter the further it falls from the caster, by as much
+ * as asked by the length of the caster's own shadow (her head's), and fades
+ * out over the second half of its reach past it.
  * The modes are CAST_SHADOW_BLENDS' (renderer.ts).
  */
 const castShadowGlsl = /* glsl */ `
@@ -36,7 +38,7 @@ uniform highp sampler2D uShadowMap;  // the caster's depth from the light (0-1)
 uniform mat4 uShadowMat;    // world to the map's clip space (orthographic)
 uniform vec4 uShadowColor;  // the colour, and its strength (0: off)
 uniform vec4 uShadowB;      // world units the map's depth spans, and across it; the depth bias (world); the blend mode
-uniform vec2 uShadowC;      // how much wider the soft edge gets per world unit past the caster; how far past it it reaches (world)
+uniform vec4 uShadowC;      // how much wider the soft edge gets per world unit past the caster; how far past it it reaches (world); how much lighter it gets (0-1); how far past it that's reached (world)
 // A disc of taps (the centre, then two rings), turned a different way for
 // each splat so the steps between them don't line up from one to the next.
 const vec2 SHADOW_TAPS[13] = vec2[13](
@@ -97,7 +99,11 @@ vec3 castShadow(vec3 p, uvec4 t1, vec3 c) {
   float r = min(max(own + uShadowC.x * gap / across, 1.5 * texel), 0.25);
   float shade = 0.0;
   for (int i = 0; i < 13; i++) shade += step(textureLod(uShadowMap, q.xy + turn * SHADOW_TAPS[i] * r, 0.0).r, z);
-  float k = uShadowColor.a * shade / 13.0 * (1.0 - smoothstep(0.5 * uShadowC.y, uShadowC.y, gap));
+  // Lighter the further it falls from the caster (darkest where they touch),
+  // by uShadowC.z of its strength at uShadowC.w past it (her head's shadow);
+  // gone over the second half of the reach.
+  float t = min(gap / uShadowC.y, 1.0);
+  float k = uShadowColor.a * shade / 13.0 * (1.0 - uShadowC.z * min(gap / uShadowC.w, 1.0)) * (1.0 - smoothstep(0.5, 1.0, t));
   if (k <= 0.0) return c;
   return mix(c, clamp(shadowBlend(c, uShadowColor.rgb, int(uShadowB.w + 0.5)), 0.0, 1.0), min(k, 1.0));
 }

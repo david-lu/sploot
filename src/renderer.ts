@@ -336,6 +336,19 @@ export interface CastShadow {
   softness: number;
   /** How far past the caster it reaches, world units. */
   reach: number;
+  /**
+   * How much lighter it gets the further it falls from the caster: its
+   * strength eases from `strength` where they touch (feet on the ground) to
+   * (1 - fade) of it at `fadeOver` past it (0, the default: even, but for the
+   * fade out over the second half of the reach).
+   */
+  fade?: number;
+  /**
+   * How far past the caster, world units along the light, the fade is done:
+   * the gap between the top of the caster and its shadow, so the shadow of
+   * its far end is the lightest (default: `reach`).
+   */
+  fadeOver?: number;
   /** How much nearer the light a splat must be than the caster to be lit, world units (for the depth's precision). */
   bias: number;
 }
@@ -1914,7 +1927,7 @@ export class StrokeRenderer {
     gl.uniformMatrix4fv(u.uShadowMat, false, c.matrix);
     gl.uniform4f(u.uShadowColor, clamp01(c.color[0]), clamp01(c.color[1]), clamp01(c.color[2]), clamp01(c.strength));
     gl.uniform4f(u.uShadowB, c.depth, c.width, Math.max(c.bias || 0, 0), Math.max(CAST_SHADOW_BLENDS.indexOf(c.blend), 0));
-    gl.uniform2f(u.uShadowC, Math.max(c.softness || 0, 0), Math.max(c.reach, 1e-6));
+    gl.uniform4f(u.uShadowC, Math.max(c.softness || 0, 0), Math.max(c.reach, 1e-6), Math.min(Math.max(c.fade || 0, 0), 1), Math.max(c.fadeOver ?? c.reach, 1e-6));
   }
 
 
