@@ -15,6 +15,9 @@ import { LIGHT_BLENDS, LIGHT_BLEND_NAMES, type LightBlend } from './sidelight';
 import { dynamicsKnobs } from './dynamics';
 import { defaultSplatStyle, splatStyle, type FillSplats, type OutlineSplats, type PseudoSplatStyle, type SplatKnobs } from './splats';
 import { USER, presetLook } from '../../demo/presets';
+import { decodeLook, encodeLook } from '../../demo/share';
+import { applyViewParam, viewParam } from '../../demo/camera-ui';
+import { linked, openLink, shareState as monetShareState } from './share';
 
 interface Scene {
   id: string;
@@ -51,6 +54,21 @@ const scenes: Scene[] = [
 const params = new URLSearchParams(location.search);
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
+// A share link (see share.ts): its settings read first (they're compressed,
+// so read in a moment), as everything below starts from them; its view once
+// the scene's loaded. They're yours from then on (saved as you change them),
+// so they leave the address bar: a reload keeps your changes.
+const lookParam = params.get('look');
+const shared = lookParam ? await decodeLook(lookParam) : null;
+if (lookParam && !shared) console.warn('monet: couldn\'t read the settings in this link');
+openLink(shared);
+let camParam = params.get('cam');
+{
+  const u = new URL(location.href);
+  for (const k of ['look', 'cam', 'mode']) u.searchParams.delete(k);
+  history.replaceState(null, '', u);
+}
+
 // The starting preset: ?style=, a built-in preset's name or one of yours (user:name).
 const start = startPreset(params.get('style'));
 const viewer = new MonetViewer({
@@ -59,7 +77,21 @@ const viewer = new MonetViewer({
   view: params.get('view') === 'first' ? 'first' : 'third',
 });
 (window as unknown as { viewer: MonetViewer }).viewer = viewer;
-viewer.setPhysics(true);
+// The physics and the camera: on or off, the collision shown and how it's
+// built, the boom's length, and her hair and cloth's swing (a link's; not
+// saved between visits). How fast she walks and runs is her moves' own pace.
+const physicsLink = linked('physics', {
+  on: true, showCollision: false, collision: viewer.collisionSettings, boom: viewer.boom, swing: dynamicsKnobs,
+}, () => ({
+  on: viewer.physics.enabled, showCollision: viewer.showCollision, collision: viewer.collisionSettings, boom: viewer.boom, swing: dynamicsKnobs,
+}));
+if (physicsLink) {
+  viewer.setCollision(physicsLink.collision);
+  viewer.boom = Math.min(Math.max(physicsLink.boom, viewer.boomMin), viewer.boomMax);
+  Object.assign(dynamicsKnobs, structuredClone(physicsLink.swing));
+  viewer.showCollision = physicsLink.showCollision;
+}
+viewer.setPhysics(physicsLink?.on ?? true);
 // The character: a rigged glTF model, ?model=/path/to/model.glb, or else
 // the one picked in the panel (CHARACTERS), Emma at first, from
 // public/characters (in the repository, licensed from their owners).
@@ -76,7 +108,9 @@ const CHARACTERS: { key: string; label: string; url: string; title: string; clot
 ];
 const CHARACTER_KEY = 'monet.who';
 const savedWho = (() => { try { return localStorage.getItem(CHARACTER_KEY); } catch { return null; } })();
-let who = CHARACTERS.find((c) => c.key === savedWho) ?? CHARACTERS[0];
+const linkedWho = linked('who', CHARACTERS[0].key, (): unknown => who.key);
+let who = CHARACTERS.find((c) => c.key === (linkedWho ?? savedWho)) ?? CHARACTERS[0];
+if (linkedWho) { try { localStorage.setItem(CHARACTER_KEY, who.key); } catch { /* private mode */ } }
 const loadCharacter = (url: string, c?: { cloth?: boolean; drop?: number[][] }) => viewer.loadCharacter(url, { cloth: c?.cloth, drop: c?.drop }).catch((e) => console.error(`monet: couldn't load ${url}:`, e));
 loadCharacter(params.get('model') ?? who.url, params.get('model') ? undefined : who);
 
@@ -92,6 +126,8 @@ const panel = buildVisualPanel({
   params,
 });
 if (start.value.startsWith(USER)) panel.setLook(presetLook(start.value));
+if (shared) panel.applyShareState(shared);
+if (params.get('mode') === 'splat') ($('mode').querySelector('[data-mode=splat]') as HTMLButtonElement | null)?.click();
 characterPanel($('character-controls'));
 dockPanel($('collapse'), $('panel-resize'));
 stackPanels($('stack'));
@@ -101,47 +137,59 @@ stackPanels($('stack'));
 function characterPanel(container: HTMLElement) {
   const KEY = 'monet.character';
   const layer = viewer.character.layer;
-  const saved = (() => { try { return JSON.parse(localStorage.getItem(KEY) ?? '{}'); } catch { return {}; } })();
-  // (Saved before the lines were strokes, its threshold meant something else.)
-  if (saved.gap !== undefined && saved.brush === undefined) delete saved.gap;
-  // (Saved before the texture wobble was on by default: the new default.)
-  if ((saved.v ?? 1) < 2) { delete saved.wobbleTextures; delete saved.textureWobble; saved.v = 2; }
-  // (Saved before her side lights and pseudo-splats were off by default: the new defaults.)
-  if (saved.v < 3) { delete saved.sideOn; if (saved.splat) { delete saved.splat.on; delete saved.splat.fill?.on; delete saved.splat.outline?.on; } saved.v = 3; }
-  const look = {
-    v: 3, shading: layer.shading, textures: layer.textures, lines: true,
-    lineWidth: layer.outline.width, darken: layer.outline.darken, gap: layer.outline.gap, crease: layer.outline.crease, folds: layer.outline.folds, outer: layer.outline.outer, rough: layer.rough, ragged: layer.ragged, raggedLines: layer.raggedLines, edgeWobble: layer.edge.amount, edgeWaves: layer.edge.waves, wobbleTextures: layer.wobble.textures, textureWobble: layer.wobble.amount,
-    brush: layer.outline.brush, wobble: layer.outline.wobble, wave: layer.outline.wave,
-    ...layer.colors,
-    effects: [] as ColorEffect[],
-    sideOn: layer.sideLight.on, sideSource: layer.sideLight.source, sideSpread: layer.sideLight.spread, sideReach: layer.sideLight.reach,
-    ...saved,
-  };
-  // Her three lights' own settings (saved together; new ones take their
-  // defaults; a blend that isn't one of them, Lighten). (Saved before there
-  // were three: those knobs are dropped.)
-  const lights: SideLights['lights'] = structuredClone(layer.sideLight.lights);
-  for (const name of LIGHT_NAMES) {
-    const l = Object.assign(lights[name], saved.lights?.[name] ?? {});
-    if (!(LIGHT_BLENDS as readonly string[]).includes(l.blend)) l.blend = 'lighten';
-  }
-  for (const k of ['sideStrength', 'sideOverhead', 'sideOverheadStrength'] as const) delete (look as Record<string, unknown>)[k];
-  Object.assign(look, { lights });
-  // The paint's two textures, the second overlaid on the first, each with
-  // its own knobs (saved together; new knobs take their defaults). Its size
-  // is a share of 48 dabs across the figure. (Saved before there were two:
-  // that one's the first, and the second takes its defaults.)
+  // The paint's two textures' knobs, as the panel has them (see below).
   type PaintKnobs = Omit<PaintTexture, 'dabs'> & { size: number };
   const paintDefaults = defaultPaint.map(({ dabs, ...p }) => ({ ...p, size: 48 / dabs })) as PaintKnobs[];
-  const savedPaints = (saved.paints as Partial<PaintKnobs>[] | undefined)
-    ?? [{ ...(saved.dab ?? {}), ...(saved.paint !== undefined ? { amount: saved.paint } : {}), ...(saved.textureSize !== undefined ? { size: saved.textureSize } : {}) }];
-  const paints: PaintKnobs[] = paintDefaults.map((d, i) => ({ ...d, ...(savedPaints[i] ?? {}) }));
-  for (const k of ['paint', 'textureSize', 'dab'] as const) delete (look as Record<string, unknown>)[k];
-  Object.assign(look, { paints });
-  // The pseudo-splats' settings, the fill's and the outline's (saved together;
-  // new ones take their defaults, ones an older version saved are dropped).
-  const splat: PseudoSplatStyle = splatStyle(saved.splat);
-  Object.assign(look, { splat });
+  // Her look from what was saved (or a link's): new settings take their
+  // defaults, ones an older version saved are moved or dropped.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const make = (saved: any) => {
+    // (Saved before the lines were strokes, its threshold meant something else.)
+    if (saved.gap !== undefined && saved.brush === undefined) delete saved.gap;
+    // (Saved before the texture wobble was on by default: the new default.)
+    if ((saved.v ?? 1) < 2) { delete saved.wobbleTextures; delete saved.textureWobble; saved.v = 2; }
+    // (Saved before her side lights and pseudo-splats were off by default: the new defaults.)
+    if (saved.v < 3) { delete saved.sideOn; if (saved.splat) { delete saved.splat.on; delete saved.splat.fill?.on; delete saved.splat.outline?.on; } saved.v = 3; }
+    const look = {
+      v: 3, shading: layer.shading, textures: layer.textures, lines: true,
+      lineWidth: layer.outline.width, darken: layer.outline.darken, gap: layer.outline.gap, crease: layer.outline.crease, folds: layer.outline.folds, outer: layer.outline.outer, rough: layer.rough, ragged: layer.ragged, raggedLines: layer.raggedLines, edgeWobble: layer.edge.amount, edgeWaves: layer.edge.waves, wobbleTextures: layer.wobble.textures, textureWobble: layer.wobble.amount,
+      brush: layer.outline.brush, wobble: layer.outline.wobble, wave: layer.outline.wave,
+      ...layer.colors,
+      effects: [] as ColorEffect[],
+      sideOn: layer.sideLight.on, sideSource: layer.sideLight.source, sideSpread: layer.sideLight.spread, sideReach: layer.sideLight.reach,
+      ...saved,
+    };
+    // Her three lights' own settings (saved together; new ones take their
+    // defaults; a blend that isn't one of them, Lighten). (Saved before there
+    // were three: those knobs are dropped.)
+    const lights: SideLights['lights'] = structuredClone(layer.sideLight.lights);
+    for (const name of LIGHT_NAMES) {
+      const l = Object.assign(lights[name], saved.lights?.[name] ?? {});
+      if (!(LIGHT_BLENDS as readonly string[]).includes(l.blend)) l.blend = 'lighten';
+    }
+    for (const k of ['sideStrength', 'sideOverhead', 'sideOverheadStrength'] as const) delete (look as Record<string, unknown>)[k];
+    Object.assign(look, { lights });
+    // The paint's two textures, the second overlaid on the first, each with
+    // its own knobs (saved together; new knobs take their defaults). Its size
+    // is a share of 48 dabs across the figure. (Saved before there were two:
+    // that one's the first, and the second takes its defaults.)
+    const savedPaints = (saved.paints as Partial<PaintKnobs>[] | undefined)
+      ?? [{ ...(saved.dab ?? {}), ...(saved.paint !== undefined ? { amount: saved.paint } : {}), ...(saved.textureSize !== undefined ? { size: saved.textureSize } : {}) }];
+    const paints: PaintKnobs[] = paintDefaults.map((d, i) => ({ ...d, ...(savedPaints[i] ?? {}) }));
+    for (const k of ['paint', 'textureSize', 'dab'] as const) delete (look as Record<string, unknown>)[k];
+    Object.assign(look, { paints });
+    // The pseudo-splats' settings, the fill's and the outline's (saved together;
+    // new ones take their defaults, ones an older version saved are dropped).
+    const splat: PseudoSplatStyle = splatStyle(saved.splat);
+    Object.assign(look, { splat });
+    return look as typeof look & { lights: SideLights['lights']; paints: PaintKnobs[]; splat: PseudoSplatStyle };
+  };
+  // Its defaults (built from nothing, before apply sets the layer), for a
+  // link to carry only what's changed; then as a link has it, or as saved.
+  const base = make({});
+  const fromLink = linked('character', base, () => look);
+  const look = make(fromLink ?? (() => { try { return JSON.parse(localStorage.getItem(KEY) ?? '{}'); } catch { return {}; } })());
+  const { lights, paints, splat }: { lights: SideLights['lights']; paints: PaintKnobs[]; splat: PseudoSplatStyle } = look;
   const apply = () => {
     layer.shading = look.shading;
     layer.textures = look.textures;
@@ -484,7 +532,9 @@ function characterPanel(container: HTMLElement) {
 function swingRow() {
   const KEY = 'monet.swing';
   const saved = (() => { try { return localStorage.getItem(KEY); } catch { return null; } })();
-  if (saved !== null) dynamicsKnobs.on = saved === '1';
+  // (A link's, set with the rest of the physics, wins: and is saved.)
+  if (physicsLink) { try { localStorage.setItem(KEY, dynamicsKnobs.on ? '1' : '0'); } catch { /* private mode */ } }
+  else if (saved !== null) dynamicsKnobs.on = saved === '1';
   const box = el('input', { type: 'checkbox', checked: dynamicsKnobs.on });
   box.onchange = () => {
     dynamicsKnobs.on = box.checked;
@@ -529,8 +579,11 @@ function characterRow() {
 function bodyRows() {
   const KEY = 'monet.body';
   const saved = (() => { try { return JSON.parse(localStorage.getItem(KEY) ?? '{}'); } catch { return {}; } })();
-  const body = { size: 1, jump: viewer.physics.jumpHeight, ...saved };
+  const base = { size: 1, jump: viewer.physics.jumpHeight };
+  const fromLink = linked('body', base, (): unknown => body);
+  const body = { ...base, ...(fromLink ?? saved) };
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(body)); } catch { /* private mode */ } };
+  if (fromLink) save();
   viewer.bodySize = body.size;
   viewer.physics.jumpHeight = body.jump;
   const size = scrubNumber({ value: body.size, min: 0.25, max: 4.5, step: 0.05, reset: 1, label: 'Size', format: (v) => `${v.toFixed(2)}×`,
@@ -552,7 +605,8 @@ function bodyRows() {
  */
 function shadowRows() {
   const KEY = 'monet.shadow';
-  const saved = (() => { try { return JSON.parse(localStorage.getItem(KEY) ?? '{}'); } catch { return {}; } })();
+  const fromLink = linked('shadow', defaultShadow, () => sh);
+  const saved = fromLink ?? (() => { try { return JSON.parse(localStorage.getItem(KEY) ?? '{}'); } catch { return {}; } })();
   // (Only what's still a knob: an older visit's circle's sizes are dropped.)
   const sh: ShadowStyle = { ...defaultShadow };
   for (const k of Object.keys(defaultShadow) as (keyof ShadowStyle)[]) if (typeof saved[k] === typeof defaultShadow[k]) (sh as unknown as Record<string, unknown>)[k] = saved[k];
@@ -622,8 +676,10 @@ function moveRows() {
   return kinds.map(([kind, label, title]) => {
     const KEY = `monet.move.${kind}`;
     const choices = MonetViewer.MOVES[kind];
-    const saved = (() => { try { return localStorage.getItem(KEY); } catch { return null; } })();
+    const fromLink = linked(`move.${kind}`, viewer.getMove(kind), () => viewer.getMove(kind));
+    const saved = fromLink ?? (() => { try { return localStorage.getItem(KEY); } catch { return null; } })();
     if (saved && saved in choices) viewer.setMove(kind, saved);
+    if (fromLink) { try { localStorage.setItem(KEY, viewer.getMove(kind)); } catch { /* private mode */ } }
     const select = el('select', { title: `${title}: each an animator's hand-keyed clip, retargeted onto it` });
     for (const [key, m] of Object.entries(choices)) select.append(el('option', { value: key, textContent: m.label, title: m.title }));
     select.value = viewer.getMove(kind);
@@ -672,6 +728,8 @@ async function showScene(id: string) {
     if (my !== loadId) return;
     viewer.controls.set({ ...s.camera, roll: 0 });
     viewer.controls.speed = viewer.suggestedSpeed();
+    // A link's view (where she stands and which way she looks), for the first scene only.
+    if (camParam && applyViewParam(viewer, camParam)) camParam = null;
     loading.hidden = true;
     // The panel's rule shares for this scene, and the background it had last
     // time (or its own sky), as in the demo.
@@ -704,12 +762,14 @@ window.addEventListener('keydown', (e) => {
 });
 
 const physicsOn = $<HTMLInputElement>('physics');
+physicsOn.checked = viewer.physics.enabled;
 physicsOn.onchange = () => {
   viewer.setPhysics(physicsOn.checked);
   if (!physicsOn.checked) showToast(null);
   else if (viewer.collision && !viewer.physics.eyeHeight) showToast('No floor under the camera: move over one, then turn Physics off and on', 6000);
 };
 const showCollision = $<HTMLInputElement>('show-collision');
+showCollision.checked = viewer.showCollision;
 showCollision.onchange = () => (viewer.showCollision = showCollision.checked);
 // (Keys go to the picture, not to whichever control was last clicked.)
 for (const el of document.querySelectorAll<HTMLElement>('#hud-controls button, #hud-controls input, #hud-top select')) {
@@ -727,6 +787,27 @@ panelEl.addEventListener('pointerup', () => setTimeout(() => {
   if (a instanceof HTMLElement && panelEl.contains(a) && !typing(a)) a.blur();
 }));
 panelEl.addEventListener('change', (e) => { if (e.target instanceof HTMLSelectElement) e.target.blur(); });
+
+// --- Share: a link to this scene, from here, with every setting (see share.ts).
+async function shareLink() {
+  const u = new URL(location.pathname, location.origin);
+  const q = u.searchParams;
+  q.set('scene', scenePick.value);
+  const model = params.get('model');
+  if (model) q.set('model', model);
+  if (viewer.view === 'first') q.set('view', 'first');
+  if (viewer.mode === 'splat') q.set('mode', 'splat');
+  q.set('cam', viewParam(viewer));
+  q.set('look', await encodeLook({ ...panel.shareState(), monet: monetShareState() }));
+  return u.href;
+}
+$('share').onclick = async () => {
+  const url = await shareLink();
+  let copied = true;
+  try { await navigator.clipboard.writeText(url); } catch { copied = false; }
+  if (!copied) history.replaceState(null, '', url);
+  showToast(copied ? 'Link copied: this scene, from here, with every setting' : 'The link\'s in the address bar', 3000);
+};
 
 // --- The pose blend, for watching the mechanics.
 const blendEl = $('blend');

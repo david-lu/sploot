@@ -23,6 +23,11 @@
 .brand { font-weight: 700; letter-spacing: 0.02em; color: #b5562e; font-size: 15px; }
 .pick { display: flex; gap: 6px; align-items: center; color: #4a4238; }
 .pick select { width: auto; border: 1px solid #0000002a; border-radius: 6px; background: #fff; padding: 2px 4px; }
+.share {
+  display: flex; gap: 5px; align-items: center; font: inherit; color: #4a4238; cursor: pointer;
+  border: 1px solid #0000002a; border-radius: 6px; background: #fff; padding: 2px 8px 2px 6px;
+}
+.share:hover { color: #2b2620; border-color: #00000045; }
 
 /* Bottom left: the key hints over the controls, both wrapping short of the
    pose blend at the bottom right. */
