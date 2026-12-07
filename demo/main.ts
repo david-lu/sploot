@@ -344,8 +344,8 @@ function levelCounts(url: string) {
 
 // SuperSplat links (superspl.at/scene/<id>, /view?id=<id>, /s?id=<id>).
 // The site's pages can't be read from here (no CORS), but its CDN can, and
-// every scene is one of two files in its folder there: a streamed lod-meta.json or a
-// single meta.json. Both are tried, in that order.
+// every scene is one of three files in its folder there: a streamed lod-meta.json, a
+// single meta.json, or (uploaded before SOG) a scene.compressed.ply. They're tried in that order.
 const SUPERSPLAT_CDN = 'https://d28zzqy0iyovbz.cloudfront.net';
 function superSplatId(url: string): string | null {
   let u: URL;
@@ -364,7 +364,7 @@ async function superSplatContent(id: string): Promise<{ url: string; base: strin
   const exists = (url: string) => fetch(url, { method: 'HEAD' }).then((r) => r.ok, () => false);
   const found = await Promise.all(Array.from({ length: SUPERSPLAT_VERSIONS }, async (_, i) => {
     const base = `${SUPERSPLAT_CDN}/${id}/v${i + 1}/`;
-    for (const file of ['lod-meta.json', 'meta.json']) if (await exists(base + file)) return { url: base + file, base };
+    for (const file of ['lod-meta.json', 'meta.json', 'scene.compressed.ply']) if (await exists(base + file)) return { url: base + file, base };
     return null;
   }));
   const hit = found.filter((f) => f !== null).pop();
@@ -383,7 +383,9 @@ async function superSplatCamera(base: string): Promise<{ camera: SceneInfo['came
   try {
     const res = await fetch(`${base}settings.json`);
     if (!res.ok) return null;
-    const cam = (await res.json())?.cameras?.[0]?.initial;
+    const json = await res.json();
+    // Older scenes have one camera, not a list of them.
+    const cam = json?.cameras?.[0]?.initial ?? json?.camera;
     const ok = (v: unknown): v is number[] => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite);
     if (!cam || !ok(cam.position) || !ok(cam.target)) return null;
     const flip = (v: number[]): Vec3 => [-v[0], -v[1], v[2]];
