@@ -10,7 +10,7 @@
  * between it and the character fades (see seeThrough) rather than the camera
  * coming in past it. The character stands under the eyes.
  */
-import { SplootViewer, cross, lookAt, normalize, type CastShadow, type CastShadowBlend, type ViewerOptions, type Vec3 } from 'sploot';
+import { SplootViewer, cross, lookAt, normalize, type CastShadow, type CastShadowBlend, type LoadOptions, type SplatData, type ViewerOptions, type Vec3 } from 'sploot';
 import { buildCollision, defaultCollision, type CollisionGrid, type CollisionSettings } from './collision';
 import { Physics } from './physics';
 import { Character } from './character';
@@ -54,6 +54,28 @@ export const defaultShadow: ShadowStyle = {
   on: true, color: '#7b6863', blend: 'multiply', strength: 0.63, direction: 157, elevation: 45, lightSize: 0, reach: 1.8, fade: 0.6,
 };
 
+/**
+ * Where one of the things a scene needs is (see MonetViewer.loading):
+ * waiting on another, loading (with how much, 0-1, where that's known),
+ * ready, failed (with why), or off (the collision, without physics).
+ */
+export interface LoadPart {
+  state: 'waiting' | 'loading' | 'ready' | 'failed' | 'off';
+  progress?: number;
+  /** Why it failed, or what it's doing (the scene, preparing its splats once they're in). */
+  note?: string;
+  /** When it started loading, and how long it took (ms). */
+  since?: number;
+  ms?: number;
+}
+
+/** The scene's splats, the character and the collision physics walks on. */
+export interface LoadParts {
+  scene: LoadPart;
+  character: LoadPart;
+  collision: LoadPart;
+}
+
 export interface MonetOptions extends ViewerOptions {
   /** First or third person to start (default 'third'). */
   view?: CameraView;
@@ -66,6 +88,12 @@ export class MonetViewer extends SplootViewer {
   readonly character = new Character();
   /** Called when the scene's collision starts building (null) and when it's ready. */
   onCollision?: (grid: CollisionGrid | null) => void;
+  /**
+   * Called whenever the scene, the character or the collision starts
+   * loading, gets further, is ready or fails (see `loading`); `ready`: all
+   * three are in, so the camera moves (see `ready`).
+   */
+  onLoading?: (parts: LoadParts, ready: boolean) => void;
   /**
    * The boom's length, in eye heights (the wheel, a trackpad's pinch or
    * scroll, or a touch pinch change it in third person, between boomMin and
@@ -109,6 +137,15 @@ export class MonetViewer extends SplootViewer {
   /** The picture, shrunk and read back, for the side lights' other source (see sidelight.ts). */
   private sides: PictureSides | null = null;
   private coloursFrom: object | null = null;
+  /** The scene's and the character's loads (the collision's is read off the build, see `loading`). */
+  private sceneLoad: LoadPart = { state: 'waiting' };
+  private characterLoad: LoadPart = { state: 'waiting' };
+  /** How many scenes have been asked for (`load`): only the latest says how it went. */
+  private sceneAsked = 0;
+  /** When the collision being built started, how long the last took, and why the last failed. */
+  private collisionSince = 0;
+  private collisionMs = 0;
+  private collisionError: string | null = null;
 
   constructor(opts: MonetOptions = {}) {
     // Sorted on the GPU, in the frame: the order is always the frame's own,
@@ -125,6 +162,75 @@ export class MonetViewer extends SplootViewer {
     this.character.layer.visible = this.viewMode === 'third';
     this.addLayer(this.character.layer);
     this.setZoom();
+    this.loadChanged();
+  }
+
+  /**
+   * Where the scene, the character and the collision are. The camera
+   * doesn't move (nor look, jump or zoom) until all three are in: walking
+   * before the floor's there would drop her through it, and the body is
+   * measured where the camera stands when the collision's ready. One that
+   * failed doesn't hold it up; nor does a character or collision being
+   * swapped for another while the one before is still there.
+   */
+  get loading(): LoadParts {
+    const scene = { ...this.sceneLoad };
+    let collision: LoadPart;
+    if (scene.state !== 'ready') collision = { state: scene.state === 'failed' ? 'off' : 'waiting', note: 'for the scene' };
+    else if (this.collisionAbort) collision = { state: 'loading', since: this.collisionSince, note: this.collisionGrid ? 'rebuilding' : undefined };
+    else if (this.collisionGrid) collision = { state: 'ready', ms: this.collisionMs };
+    else if (this.collisionError) collision = { state: 'failed', note: this.collisionError };
+    else if (!this.physics.enabled) collision = { state: 'off', note: 'physics is off' };
+    else collision = { state: 'waiting', note: 'for the scene' };
+    if (!this.physics.enabled && collision.state !== 'failed') collision = { ...collision, state: 'off', note: 'physics is off' };
+    return { scene, character: { ...this.characterLoad }, collision };
+  }
+
+  /** Whether the scene, the character and the collision are in, so the camera can move (see `loading`). */
+  get ready(): boolean {
+    const { scene, character, collision } = this.loading;
+    const pending = (p: LoadPart) => p.state === 'waiting' || p.state === 'loading';
+    return !pending(scene) && !(pending(character) && !this.characterLoaded) && !(pending(collision) && !this.collisionGrid);
+  }
+
+  /** Let the camera move or not by `ready`, and say where everything is. */
+  private loadChanged() {
+    const ready = this.ready;
+    if (this.controls.enabled !== ready) this.controls.enabled = ready;
+    this.onLoading?.(this.loading, ready);
+  }
+
+  /** Load the scene's splats (see SplootViewer.load); the camera's held until it, the character and the collision are in. */
+  async load(src: string | Blob | ArrayBuffer, opts: LoadOptions = {}): Promise<SplatData> {
+    const asked = ++this.sceneAsked;
+    const since = performance.now();
+    this.sceneLoad = { state: 'loading', progress: 0, since };
+    this.loadChanged();
+    const mine = () => asked === this.sceneAsked && !this.disposed;
+    try {
+      const data = await super.load(src, {
+        ...opts,
+        onProgress: (l, t) => {
+          opts.onProgress?.(l, t);
+          if (!mine()) return;
+          // (Once it's all in, it's cleaned up and put on the GPU.)
+          const progress = t ? Math.min(l / t, 1) : undefined;
+          this.sceneLoad = { state: 'loading', progress, since, note: progress === 1 ? 'preparing' : undefined };
+          this.loadChanged();
+        },
+      });
+      if (mine()) {
+        this.sceneLoad = { state: 'ready', ms: performance.now() - since };
+        this.loadChanged();
+      }
+      return data;
+    } catch (e) {
+      if (mine()) {
+        this.sceneLoad = { state: 'failed', note: (e as Error).message };
+        this.loadChanged();
+      }
+      throw e;
+    }
   }
 
   /** In third person the wheel and pinch change the boom's length (in first person they move, as in sploot). */
@@ -414,6 +520,23 @@ export class MonetViewer extends SplootViewer {
   async loadCharacter(url: string, { cloth = true, drop = [] as number[][] } = {}) {
     // (Only the latest asked for is put on: one switched to quickly isn't overtaken by one still loading.)
     const asked = ++this.characterAsked;
+    const since = performance.now();
+    this.characterLoad = { state: 'loading', since };
+    this.loadChanged();
+    try {
+      await this.putOnCharacter(url, cloth, drop, asked);
+    } catch (e) {
+      if (!this.disposed && asked === this.characterAsked) {
+        this.characterLoad = { state: 'failed', note: (e as Error).message };
+        this.loadChanged();
+      }
+      throw e;
+    }
+    if (this.disposed || asked !== this.characterAsked) return;
+    this.characterLoad = { state: 'ready', ms: performance.now() - since };
+    this.loadChanged();
+  }
+  private async putOnCharacter(url: string, cloth: boolean, drop: number[][], asked: number) {
     const model = dropPieces(await loadGltf(url), drop);
     if (this.disposed || asked !== this.characterAsked) return;
     let keyed = model.clips.length > 0;
@@ -559,6 +682,7 @@ export class MonetViewer extends SplootViewer {
     this.physics.enabled = on;
     if (on && this.collisionGrid) this.physics.measure();
     this.ensureCollision();
+    this.loadChanged();
   }
 
   /**
@@ -640,7 +764,10 @@ export class MonetViewer extends SplootViewer {
       this.collisionGrid = this.physics.grid = null;
       this.overlay.set(null);
     }
+    this.collisionSince = performance.now();
+    this.collisionError = null;
     this.onCollision?.(null);
+    this.loadChanged();
     // The scene itself: not its environment, nor its back layer, but for
     // the far surroundings out to `reach` times the scene's core (the
     // back layer within the core is haze and floaters).
@@ -671,10 +798,18 @@ export class MonetViewer extends SplootViewer {
       if (this.physics.enabled && (!keep || this.physics.eyeHeight === null)) this.physics.measure();
       this.character.reset();
       this.dirty = true;
+      this.collisionMs = performance.now() - this.collisionSince;
       this.onCollision?.(grid);
+      this.loadChanged();
     }, (e) => {
-      if (this.collisionAbort === abort) this.collisionAbort = null;
-      if ((e as Error).name !== 'AbortError') console.error(e);
+      if (this.collisionAbort !== abort) return;
+      this.collisionAbort = null;
+      if ((e as Error).name === 'AbortError') return;
+      console.error(e);
+      this.collisionError = (e as Error).message;
+      // (Built again the next time it's asked for: the scene, physics or a setting changing.)
+      this.collisionFrom = null;
+      this.loadChanged();
     });
   }
 

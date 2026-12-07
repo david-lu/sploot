@@ -2,7 +2,7 @@
  * The monet game: walk (and run, and jump) a character through a painted
  * scene, from behind it or through its eyes.
  */
-import { MonetViewer, defaultShadow, type CameraView, type MoveKind, type ShadowStyle } from './viewer';
+import { MonetViewer, defaultShadow, type CameraView, type LoadPart, type MoveKind, type ShadowStyle } from './viewer';
 import { CAST_SHADOW_BLENDS, type CastShadowBlend, type ColorEffect } from 'sploot';
 import { buildVisualPanel, dockPanel, el, frameRate, startPreset } from '../../demo/visual-panel';
 import { stackPanels } from './panel-stack';
@@ -116,7 +116,12 @@ const savedWho = (() => { try { return localStorage.getItem(CHARACTER_KEY); } ca
 const linkedWho = linked('who', CHARACTERS[0].key, (): unknown => who.key);
 let who = CHARACTERS.find((c) => c.key === (linkedWho ?? savedWho)) ?? CHARACTERS[0];
 if (linkedWho) { try { localStorage.setItem(CHARACTER_KEY, who.key); } catch { /* private mode */ } }
-const loadCharacter = (url: string, c?: { cloth?: boolean; drop?: number[][] }) => viewer.loadCharacter(url, { cloth: c?.cloth, drop: c?.drop }).catch((e) => console.error(`monet: couldn't load ${url}:`, e));
+/** Who's being put on (for the loading card). */
+let characterName = '';
+const loadCharacter = (url: string, c?: { label?: string; cloth?: boolean; drop?: number[][] }) => {
+  characterName = c?.label ?? url.split('/').pop() ?? url;
+  viewer.loadCharacter(url, { cloth: c?.cloth, drop: c?.drop }).catch((e) => console.error(`monet: couldn't load ${url}:`, e));
+};
 loadCharacter(params.get('model') ?? who.url, params.get('model') ? undefined : who);
 
 // --- The dock at the right: its panels stacked (see panel-stack.ts). The
@@ -705,14 +710,63 @@ const showToast = (text: string | null, ms = 0) => {
   toast.textContent = text ?? '';
   if (text && ms) toastTimer = window.setTimeout(() => (toast.hidden = true), ms);
 };
+// (The collision building and ready are on the loading card.)
 viewer.onCollision = (g) => {
-  if (!g) return showToast('Building the collision…');
-  if (viewer.physics.enabled && !viewer.physics.eyeHeight) showToast('No floor under the camera: move over one, then turn Physics off and on', 6000);
-  else showToast(`Collision ready in ${(g.stats.ms / 1000).toFixed(1)} s`, 2000);
+  if (g && viewer.physics.enabled && !viewer.physics.eyeHeight) showToast('No floor under the camera: move over one, then turn Physics off and on', 6000);
 };
 
-// --- Scenes.
+// --- Loading: the scene, the character and the collision, each with where
+// it is. The camera's held until all three are in (see MonetViewer.loading);
+// the card goes once they are, and stays to say what failed.
 const loading = $('loading');
+let sceneTitle = '';
+let loadingHide = 0;
+let loadingTick = 0;
+const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
+const loadRow = (label: string, p: LoadPart, doing: string, who = '') => {
+  const icon = { waiting: '○', loading: '◌', ready: '✓', failed: '✕', off: '–' }[p.state];
+  const now = performance.now();
+  let detail: string;
+  if (p.state === 'loading') {
+    detail = p.progress !== undefined && p.progress < 1 ? `${Math.round(p.progress * 100)}%` : p.note ?? doing;
+    if (p.since) detail += ` · ${seconds(now - p.since)}`;
+  } else if (p.state === 'ready') detail = p.ms ? `ready · ${seconds(p.ms)}` : 'ready';
+  else if (p.state === 'failed') detail = `failed: ${p.note ?? 'unknown error'}`;
+  else if (p.state === 'waiting') detail = p.note ? `waiting ${p.note}` : 'waiting';
+  else detail = p.note ?? 'off';
+  const bar = el('div', { className: 'bar' });
+  if (p.state === 'loading' && p.progress !== undefined) bar.style.setProperty('--done', `${p.progress * 100}%`);
+  else bar.hidden = true;
+  return el('div', { className: `load-row ${p.state}` },
+    el('span', { className: 'icon', textContent: icon }),
+    el('span', { className: 'what', textContent: who ? `${label} · ${who}` : label }),
+    el('span', { className: 'detail', textContent: detail, title: detail }),
+    bar);
+};
+const showLoading = (parts = viewer.loading, ready = viewer.ready) => {
+  const failed = Object.values(parts).some((p) => p.state === 'failed');
+  // (Nothing to say: physics turned off, say, with all else in.)
+  if (ready && !failed && loading.hidden) return;
+  clearTimeout(loadingHide);
+  loading.hidden = false;
+  loading.classList.toggle('done', ready && !failed);
+  loading.replaceChildren(
+    el('div', { className: 'load-title', textContent: ready ? (failed ? sceneTitle : `${sceneTitle} · ready`) : `Loading ${sceneTitle}…` }),
+    loadRow('Scene', parts.scene, 'loading'),
+    loadRow('Character', parts.character, 'loading', characterName),
+    loadRow('Collision', parts.collision, 'building'),
+    el('div', { className: 'load-foot', textContent: ready ? (failed ? 'Some of it failed: the rest works' : '') : 'Moving starts once all three are in' }),
+  );
+  // (The times count up while anything loads; the card goes a moment after all's in.)
+  const busy = Object.values(parts).some((p) => p.state === 'loading');
+  if (busy && !loadingTick) loadingTick = window.setInterval(() => showLoading(), 100);
+  if (!busy && loadingTick) { clearInterval(loadingTick); loadingTick = 0; }
+  // (What failed stays a while; a scene that failed, until another's picked.)
+  if (ready && parts.scene.state !== 'failed') loadingHide = window.setTimeout(() => (loading.hidden = true), failed ? 8000 : 1200);
+};
+viewer.onLoading = (parts, ready) => showLoading(parts, ready);
+
+// --- Scenes.
 const scenePick = $<HTMLSelectElement>('scene');
 for (const s of scenes) scenePick.append(new Option(s.title, s.id));
 let loadId = 0;
@@ -721,28 +775,21 @@ async function showScene(id: string) {
   scenePick.value = s.id;
   const my = ++loadId;
   viewer.controls.fov = ((s.fov ?? 50) * Math.PI) / 180;
-  loading.hidden = false;
-  loading.textContent = `Loading ${s.title}…`;
+  sceneTitle = s.title;
   try {
-    await viewer.load(s.url, {
-      up: [0, -1, 0],
-      onProgress: (l, t) => {
-        if (my === loadId) loading.textContent = t ? `Loading ${s.title}… ${Math.round((l / t) * 100)}%` : `Loading ${s.title}…`;
-      },
-    });
+    await viewer.load(s.url, { up: [0, -1, 0] });
     if (my !== loadId) return;
     viewer.controls.set({ ...s.camera, roll: 0 });
     viewer.controls.speed = viewer.suggestedSpeed();
     // A link's view (where she stands and which way she looks), for the first scene only.
     if (camParam && applyViewParam(viewer, camParam)) camParam = null;
-    loading.hidden = true;
     // The panel's rule shares for this scene, and the background it had last
     // time (or its own sky), as in the demo.
     panel.refresh();
     panel.applySceneSky(s.id);
   } catch (e) {
-    if (my !== loadId) return;
-    loading.textContent = `Couldn't load ${s.title}: ${(e as Error).message}`;
+    // (The loading card says why.)
+    if (my === loadId) console.error(`monet: couldn't load ${s.title}:`, e);
   }
 }
 scenePick.onchange = () => {

@@ -69,7 +69,21 @@ export class OrbitControls {
    * just in front of the camera moves slowly; turn this up for it.
    */
   speed = 1;
-  enabled = true;
+  /**
+   * Whether the pointer, wheel and keys move the camera. Turning it off
+   * also lets go of the keys held (a key down then would keep moving it).
+   */
+  get enabled() {
+    return this.enabledValue;
+  }
+  set enabled(on: boolean) {
+    this.enabledValue = on;
+    if (!on) {
+      this.keys.clear();
+      this.jumpAt = -Infinity;
+    }
+  }
+  private enabledValue = true;
   /**
    * Where a move of the eye from `from` toward `to` may go (a game sets it to
    * its physics: see monet/src/physics.ts); null moves freely. Turning, and

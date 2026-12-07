@@ -50,7 +50,21 @@
 #blend { right: calc(var(--stage-right) + 12px); bottom: calc(var(--stage-bottom) + 12px); padding: 6px 10px; font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: #4a4238; white-space: pre; }
 /* (Under the top bar, which a long one would run into on a narrow picture.) */
 #toast { left: calc((100% - var(--stage-right)) / 2); transform: translateX(-50%); top: 60px; padding: 6px 14px; }
-#loading { left: calc((100% - var(--stage-right)) / 2); top: calc((100% - var(--stage-bottom)) / 2); transform: translate(-50%, -50%); padding: 12px 18px; font-size: 14px; }
+#loading { left: calc((100% - var(--stage-right)) / 2); top: calc((100% - var(--stage-bottom)) / 2); transform: translate(-50%, -50%); padding: 12px 16px; font-size: 13px; width: min(340px, 80vw); transition: opacity 0.4s; }
+#loading.done { opacity: 0.75; }
+#loading .load-title { font-size: 14px; font-weight: 600; margin-bottom: 8px; color: #2b2620; }
+#loading .load-row { display: grid; grid-template-columns: 1.2em auto 1fr; align-items: baseline; gap: 2px 10px; padding: 2px 0; color: #4a4238; }
+#loading .load-row .detail { text-align: right; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#loading .load-row .what { white-space: nowrap; }
+#loading .load-row.loading .icon { display: inline-block; animation: load-spin 1s linear infinite; color: #b5562e; }
+#loading .load-row.ready .icon { color: #4d7a3a; }
+#loading .load-row.failed { color: #a33a2a; }
+#loading .load-row.failed .detail { white-space: normal; text-align: left; grid-column: 2 / 4; }
+#loading .load-row.waiting, #loading .load-row.off { color: #4a423888; }
+#loading .bar { grid-column: 2 / 4; height: 3px; border-radius: 2px; background: linear-gradient(to right, #b5562e var(--done, 0%), #0000001a var(--done, 0%)); }
+#loading .load-foot { margin-top: 6px; font-size: 11px; color: #4a423899; }
+#loading .load-foot:empty { display: none; }
+@keyframes load-spin { to { transform: rotate(360deg); } }
 
 /* The dock's panels, stacked (see panel-stack.ts): each a header to fold it
    and drag it by, over its own scrolling body; the open ones share the
