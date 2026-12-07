@@ -8,7 +8,9 @@ import type { SplatData, Vec3 } from 'sploot';
  * summed into a voxel grid, and a voxel whose opacity (1 - e^-density)
  * reaches `threshold` is solid. The grid is built a region of 32³ voxels at
  * a time, so memory stays small, and kept as the solid 4×4×4 blocks, each a
- * 64-bit mask, in a hash.
+ * 64-bit mask, in a hash. What's walked on isn't the voxels' boxes but a
+ * smooth surface through them (see CollisionGrid.field): ramps for their
+ * stairs, rounded edges, and floors where the ground is in their voxels.
  */
 export interface CollisionOptions {
   /**
@@ -30,6 +32,8 @@ export interface CollisionOptions {
    * the axis nearest it (see CollisionGrid.raycast). Default +y.
    */
   up?: [number, number, number];
+  /** Make the smooth surface's mesh too, for the debug view (`faces`; it takes about a third as long again). */
+  mesh?: boolean;
   /** Stops the build (its worker is ended, and the promise rejects with an AbortError). */
   signal?: AbortSignal;
 }
@@ -51,7 +55,7 @@ export interface CollisionSettings {
 export const defaultCollision: CollisionSettings = { threshold: 0.35, reach: 2 };
 
 export interface CollisionStats {
-  /** Time to build, in ms (in the worker), and of that, finding the faces. */
+  /** Time to build, in ms (in the worker), and of that, making the surface's mesh (`faces`). */
   ms: number;
   msFaces: number;
   /** Time spent finding small pieces, and the solid voxels they held (dropped). */
@@ -62,7 +66,7 @@ export interface CollisionStats {
   /** Solid voxels, and the 4×4×4 blocks that hold them. */
   solid: number;
   blocks: number;
-  /** Voxel faces between solid and empty (what `showCollision` draws). */
+  /** Quads in the smooth surface's mesh (what `showCollision` draws). */
   faces: number;
   /** Splats it was built from. */
   splats: number;
@@ -84,10 +88,16 @@ interface Voxels {
   /** The axis nearest the scene's up (0 x, 1 y, 2 z), and which way along it up is (1 or -1). */
   upAxis: number;
   upSign: number;
+  /** Whether `faces` was made (see CollisionOptions.mesh). */
+  meshed: boolean;
   /**
-   * Exposed faces, two words each: x | y << 16, z | face << 16 | depth << 24
-   * (face: 0 -x, 1 +x, 2 -y, 3 +y, 4 -z, 5 +z; depth: its voxel's `top`,
-   * where the floor's surface is under its top).
+   * The smooth surface (see CollisionGrid.field) as quads, four words each,
+   * for the debug view: the voxel edge it crosses, from voxel x | y << 16,
+   * z | axis << 16 | out << 18 (out: 1 if that lower voxel's the solid one,
+   * so the surface faces along +axis); then the vertices in the four cells round
+   * the edge (a step back along the next axis and the one after: -,-; 0,-;
+   * 0,0; -,0), each 12 bits (4 per axis, 0-15 of the cell from a voxel's
+   * centre to the next), two to a word.
    */
   faces: Uint32Array;
   stats: CollisionStats;
@@ -99,7 +109,7 @@ interface Voxels {
  */
 function voxelize(positions: Float32Array, scales: Float32Array, rotations: Float32Array, colors: Uint8Array,
   use: Uint8Array, count: number, voxelOpt: number, threshold: number,
-  core: { center: [number, number, number]; radius: number } | null = null, up: [number, number, number] | null = null): Voxels {
+  core: { center: [number, number, number]; radius: number } | null = null, up: [number, number, number] | null = null, mesh = false): Voxels {
   const t0 = performance.now();
   // Bounds: 0.1% to 99.9% of the splats' centres per axis (a stray splat
   // far out would make the grid huge); splats outside are left out.
@@ -295,7 +305,7 @@ function voxelize(positions: Float32Array, scales: Float32Array, rotations: Floa
     }
   }
 
-  // The faces between solid and empty voxels, for the debug view.
+  // The blocks by where they are, for finding pieces and the surface.
   const tFaces = performance.now();
   let hcap = 16;
   while (hcap < nb * 2) hcap *= 2;
@@ -312,15 +322,6 @@ function voxelize(positions: Float32Array, scales: Float32Array, rotations: Floa
     const s = slot(bx[b], by[b], bz[b], key);
     hkey[s] = key; hval[s] = b;
   }
-  const solidAt = (x: number, y: number, z: number) => {
-    if (x < 0 || y < 0 || z < 0) return false;
-    const cx = x >> 2, cy = y >> 2, cz = z >> 2;
-    const key = cx + BK * (cy + BK * cz);
-    const s = slot(cx, cy, cz, key);
-    if (hkey[s] !== key) return false;
-    const bit = (x & 3) + 4 * (y & 3) + 16 * (z & 3);
-    return bit < 32 ? (blo[hval[s]] >>> bit) & 1 : (bhi[hval[s]] >>> (bit - 32)) & 1;
-  };
   const D = [[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1]];
   const bitOn = (b: number, bit: number) => (bit < 32 ? (blo[b] >>> bit) & 1 : (bhi[b] >>> (bit - 32)) & 1) === 1;
   const blockAt = (cx: number, cy: number, cz: number) => {
@@ -373,18 +374,84 @@ function voxelize(positions: Float32Array, scales: Float32Array, rotations: Floa
   solid -= dropped;
   const msPieces = performance.now() - tPieces;
 
+  // The smooth surface the collision is (see CollisionGrid.field), for the
+  // debug view, by surface nets: a vertex in each cell (between voxel
+  // centres) the surface passes through, at the middle of where it crosses
+  // the cell's edges, and a quad of the four cells round each edge it
+  // crosses (between a voxel in the solid and its neighbour out of it).
+  // (The field's value of a voxel, and its floors': CollisionGrid.value and
+  // floorValue, which this can't share.)
+  const ISO = 0.5;
+  const values = new Float32Array(nb * 64);
+  for (let b = 0; b < nb; b++) for (let bit = 0; bit < 64; bit++) {
+    if (!bitOn(b, bit)) continue;
+    const t = btop[b * 64 + bit], f = 1 - t / 255;
+    values[b * 64 + bit] = !t ? 1 : f >= 0.5 ? 0.5 / (1.5 - f) : 1 - 0.5 / (f + 0.5);
+  }
+  // (The last block looked up, kept: most lookups are in the same one.)
+  let lastKey = -1, lastBlock = -1;
+  const valueAt = (x: number, y: number, z: number) => {
+    if (x < 0 || y < 0 || z < 0) return 0;
+    const cx = x >> 2, cy = y >> 2, cz = z >> 2, key = cx + BK * (cy + BK * cz);
+    if (key !== lastKey) { lastKey = key; lastBlock = blockAt(cx, cy, cz); }
+    return lastBlock < 0 ? 0 : values[lastBlock * 64 + (x & 3) + 4 * (y & 3) + 16 * (z & 3)];
+  };
+  const cv = new Float64Array(8);
+  // A cell's vertex (the cell from voxel x, y, z's centre), each axis 0-15
+  // of the cell, packed in 12 bits (kept: a cell is in up to 12 quads).
+  const cellVerts = new Map<number, number>();
+  const cellVertex = (x: number, y: number, z: number) => {
+    const key = x + 65536 * (y + 65536 * z);
+    const had = cellVerts.get(key);
+    if (had !== undefined) return had;
+    const out = cellVertexOf(x, y, z);
+    cellVerts.set(key, out);
+    return out;
+  };
+  const cellVertexOf = (x: number, y: number, z: number) => {
+    for (let k = 0; k < 8; k++) cv[k] = valueAt(x + (k & 1), y + ((k >> 1) & 1), z + (k >> 2));
+    let sx = 0, sy = 0, sz = 0, n = 0;
+    for (let k = 0; k < 8; k++) for (let a = 0; a < 3; a++) {
+      const bitA = 1 << a;
+      if (k & bitA) continue;
+      const j = k | bitA, ik = cv[k] >= ISO, ij = cv[j] >= ISO;
+      if (ik === ij) continue;
+      const t = (ISO - cv[k]) / (cv[j] - cv[k]);
+      sx += a === 0 ? t : k & 1; sy += a === 1 ? t : (k >> 1) & 1; sz += a === 2 ? t : k >> 2;
+      n++;
+    }
+    if (!n) return 7 | (7 << 4) | (7 << 8);
+    return Math.round((sx / n) * 15) | (Math.round((sy / n) * 15) << 4) | (Math.round((sz / n) * 15) << 8);
+  };
   let fcap = 1024, nf = 0;
-  let faces = new Uint32Array(fcap * 2);
-  for (let b = 0; b < nb; b++) {
+  let faces = new Uint32Array(fcap * 4);
+  const cell = [0, 0, 0];
+  for (let b = 0; mesh && b < nb; b++) {
     for (let bit = 0; bit < 64; bit++) {
-      const on = bit < 32 ? (blo[b] >>> bit) & 1 : (bhi[b] >>> (bit - 32)) & 1;
-      if (!on) continue;
+      if (!bitOn(b, bit)) continue;
       const x = bx[b] * 4 + (bit & 3), y = by[b] * 4 + ((bit >> 2) & 3), z = bz[b] * 4 + (bit >> 4);
+      if (valueAt(x, y, z) < ISO) continue;
       for (let f = 0; f < 6; f++) {
-        if (solidAt(x + D[f][0], y + D[f][1], z + D[f][2])) continue;
-        if (nf === fcap) { fcap *= 2; const t = new Uint32Array(fcap * 2); t.set(faces); faces = t; }
-        faces[nf * 2] = (x | (y << 16)) >>> 0;
-        faces[nf * 2 + 1] = (z | (f << 16) | (btop[b * 64 + bit] << 24)) >>> 0;
+        const ax = f >> 1, pos = f & 1;
+        const qx = x + D[f][0], qy = y + D[f][1], qz = z + D[f][2];
+        if (valueAt(qx, qy, qz) >= ISO) continue;
+        // The edge from the lower of the two voxels' centres, along ax; the
+        // cells round it, a step back or not along the other two axes, in turn.
+        const base = pos ? [x, y, z] : [qx, qy, qz];
+        if (base[0] < 1 || base[1] < 1 || base[2] < 1) continue;
+        const ab = (ax + 1) % 3, ac = (ax + 2) % 3;
+        const vs = [0, 0, 0, 0];
+        const ring = [[-1, -1], [0, -1], [0, 0], [-1, 0]];
+        for (let j = 0; j < 4; j++) {
+          cell[0] = base[0]; cell[1] = base[1]; cell[2] = base[2];
+          cell[ab] += ring[j][0]; cell[ac] += ring[j][1];
+          vs[j] = cellVertex(cell[0], cell[1], cell[2]);
+        }
+        if (nf === fcap) { fcap *= 2; const t = new Uint32Array(fcap * 4); t.set(faces); faces = t; }
+        faces[nf * 4] = (base[0] | (base[1] << 16)) >>> 0;
+        faces[nf * 4 + 1] = (base[2] | (ax << 16) | (pos << 18)) >>> 0;
+        faces[nf * 4 + 2] = (vs[0] | (vs[1] << 12)) >>> 0;
+        faces[nf * 4 + 3] = (vs[2] | (vs[3] << 12)) >>> 0;
         nf++;
       }
     }
@@ -392,8 +459,8 @@ function voxelize(positions: Float32Array, scales: Float32Array, rotations: Floa
   return {
     voxel: v, origin, dims,
     bx: bx.slice(0, nb), by: by.slice(0, nb), bz: bz.slice(0, nb), lo: blo.slice(0, nb), hi: bhi.slice(0, nb),
-    top: btop.slice(0, nb * 64), upAxis: ua, upSign: us,
-    faces: faces.slice(0, nf * 2),
+    top: btop.slice(0, nb * 64), upAxis: ua, upSign: us, meshed: mesh,
+    faces: faces.slice(0, nf * 4),
     stats: { ms: performance.now() - t0, msFaces: performance.now() - tFaces - msPieces, msPieces, dropped, voxel: v, solid, blocks: nb, faces: nf, splats },
   };
 }
@@ -404,6 +471,8 @@ export class CollisionGrid {
   readonly origin: Vec3;
   readonly dims: [number, number, number];
   readonly faces: Uint32Array;
+  /** Whether `faces` was made (see CollisionOptions.mesh). */
+  readonly meshed: boolean;
   readonly stats: CollisionStats;
   /** The axis nearest the scene's up when it was built (0 x, 1 y, 2 z), and which way along it up is (1 or -1). */
   readonly upAxis: number;
@@ -420,6 +489,7 @@ export class CollisionGrid {
     this.origin = r.origin;
     this.dims = r.dims;
     this.faces = r.faces;
+    this.meshed = r.meshed;
     this.stats = r.stats;
     this.lo = r.lo;
     this.hi = r.hi;
@@ -507,72 +577,170 @@ export class CollisionGrid {
   }
 
   /**
-   * How far along `dir` (a unit vector) from `p` the first solid voxel is,
-   * up to `max`; null if none, or if p is in one. Coming down onto a floor
-   * (into a voxel through its top, along the up's axis), as far as the
-   * ground's surface in it (see floorDepth), not its top.
+   * Voxel (x, y, z)'s value in the smooth field (see field): 1 solid, 0
+   * empty. A floor's is set so that, blended with the solid one under it or
+   * the empty one over it, the surface falls where the ground is in it (see
+   * floorDepth), as the voxels have it.
    */
-  raycast(p: Vec3, dir: Vec3, max: number): number | null {
+  private value(x: number, y: number, z: number): number {
+    const i = this.index(x, y, z);
+    if (i < 0) return 0;
+    const t = this.top[i];
+    return t ? floorValue(1 - t / 255) : 1;
+  }
+
+  /** The values of the 8 voxels round the cell from voxel (x, y, z)'s centre to (x+1, y+1, z+1)'s, into `out` (bit 0 x, 1 y, 2 z). */
+  private corners(x: number, y: number, z: number, out: Float64Array) {
+    for (let k = 0; k < 8; k++) out[k] = this.value(x + (k & 1), y + ((k >> 1) & 1), z + (k >> 2));
+    return out;
+  }
+  private cv = new Float64Array(8);
+
+  /**
+   * The smooth field the collision is (0-1): the voxels' values (see
+   * value) blended between their centres (trilinear), its surface where it's
+   * ISO. So a flat floor is where the ground is, a wall is on its voxels'
+   * faces, but a staircase of voxels is a ramp, a box's edges and corners
+   * are rounded, and a lone voxel is a rounded nub. With `grad`, its
+   * gradient there (per world unit: into the solid) too.
+   */
+  field(p: Vec3, grad?: Vec3): number {
     const v = this.voxel, o = this.origin;
-    const g = [(p[0] - o[0]) / v, (p[1] - o[1]) / v, (p[2] - o[2]) / v];
-    const c = g.map(Math.floor);
-    if (this.solid(c[0], c[1], c[2])) return null;
-    const step = [0, 0, 0], tMax = [Infinity, Infinity, Infinity], tDelta = [Infinity, Infinity, Infinity];
-    for (let a = 0; a < 3; a++) {
-      if (dir[a] > 1e-12) { step[a] = 1; tDelta[a] = v / dir[a]; tMax[a] = (c[a] + 1 - g[a]) * tDelta[a]; }
-      else if (dir[a] < -1e-12) { step[a] = -1; tDelta[a] = -v / dir[a]; tMax[a] = (g[a] - c[a]) * tDelta[a]; }
-    }
-    for (;;) {
-      const a = tMax[0] < tMax[1] ? (tMax[0] < tMax[2] ? 0 : 2) : (tMax[1] < tMax[2] ? 1 : 2);
-      const t = tMax[a];
-      if (t > max) return null;
-      c[a] += step[a];
-      tMax[a] += tDelta[a];
-      if (c[a] < -1 || c[a] > this.dims[a]) return null;
-      if (this.solid(c[0], c[1], c[2])) {
-        return a === this.upAxis && step[a] === -this.upSign ? t + this.floorDepth(c[0], c[1], c[2]) / Math.abs(dir[a]) : t;
-      }
-    }
+    const gx = (p[0] - o[0]) / v - 0.5, gy = (p[1] - o[1]) / v - 0.5, gz = (p[2] - o[2]) / v - 0.5;
+    const x = Math.floor(gx), y = Math.floor(gy), z = Math.floor(gz);
+    return trilinear(this.corners(x, y, z, this.cv), gx - x, gy - y, gz - z, v, grad);
   }
 
   /**
-   * Whether a sphere overlaps a solid voxel. With `push`, also adds into it
-   * the way out (from the solid voxels toward the centre, weighted by how
-   * deep each is).
+   * How far along `dir` (a unit vector) from `p` the smooth surface is (see
+   * field), up to `max`; null if none, or if p is in the solid. Marched a
+   * quarter of a voxel at a time (the smallest thing, a lone voxel, is one
+   * across), then found to a few thousandths of one.
+   */
+  raycast(p: Vec3, dir: Vec3, max: number): number | null {
+    if (this.field(p) >= ISO) return null;
+    const at = this.rayPoint;
+    const f = (t: number) => {
+      at[0] = p[0] + dir[0] * t; at[1] = p[1] + dir[1] * t; at[2] = p[2] + dir[2] * t;
+      return this.field(at);
+    };
+    const step = this.voxel / 4;
+    for (let t0 = 0; t0 < max;) {
+      const t1 = Math.min(t0 + step, max);
+      if (f(t1) >= ISO) {
+        let a = t0, b = t1;
+        for (let k = 0; k < 8; k++) {
+          const m = (a + b) / 2;
+          if (f(m) >= ISO) b = m; else a = m;
+        }
+        return (a + b) / 2;
+      }
+      t0 = t1;
+    }
+    return null;
+  }
+  private rayPoint: Vec3 = [0, 0, 0];
+
+  /**
+   * Whether a sphere reaches into the smooth solid (see field). With `push`,
+   * also adds into it the way out, weighted by how deep it is: per cell
+   * (between voxel centres) it reaches, out from where the cell's solid is,
+   * through the field's surface there, as the plane it has at the cell's
+   * point nearest the centre. So a slope or a rounded edge pushes along its
+   * own slant, not straight out of a voxel's face.
    */
   sphere(c: Vec3, r: number, push?: Vec3): boolean {
     const v = this.voxel, o = this.origin;
-    const lo = [0, 1, 2].map((a) => Math.floor((c[a] - r - o[a]) / v));
-    const hi = [0, 1, 2].map((a) => Math.floor((c[a] + r - o[a]) / v));
-    const r2 = r * r;
+    // The voxels round the cells it reaches, and their values.
+    const lo = [0, 1, 2].map((a) => Math.floor((c[a] - r - o[a]) / v - 0.5));
+    const hi = [0, 1, 2].map((a) => Math.floor((c[a] + r - o[a]) / v - 0.5));
+    const nx = hi[0] - lo[0] + 2, ny = hi[1] - lo[1] + 2, nz = hi[2] - lo[2] + 2;
+    if (this.around.length < nx * ny * nz) this.around = new Float64Array(nx * ny * nz * 2);
+    const vals = this.around;
+    let any = false;
+    for (let z = 0, k = 0; z < nz; z++) for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++, k++) {
+      vals[k] = this.value(lo[0] + x, lo[1] + y, lo[2] + z);
+      if (vals[k] > 0) any = true;
+    }
+    if (!any) return false;
+    const cv = this.cv, g: Vec3 = [0, 0, 0];
     let hit = false;
-    for (let z = lo[2]; z <= hi[2]; z++) {
-      const z0 = o[2] + z * v;
-      const dz = Math.min(Math.max(c[2], z0), z0 + v) - c[2];
-      for (let y = lo[1]; y <= hi[1]; y++) {
-        const y0 = o[1] + y * v;
-        const dy = Math.min(Math.max(c[1], y0), y0 + v) - c[1];
-        if (dy * dy + dz * dz > r2) continue;
-        for (let x = lo[0]; x <= hi[0]; x++) {
-          const x0 = o[0] + x * v;
-          const dx = Math.min(Math.max(c[0], x0), x0 + v) - c[0];
-          const d2 = dx * dx + dy * dy + dz * dz;
-          if (d2 > r2 || !this.solid(x, y, z)) continue;
-          if (!push) return true;
-          hit = true;
-          const d = Math.sqrt(d2);
-          if (d > 1e-9) {
-            const w = (r - d) / d;
-            push[0] -= dx * w; push[1] -= dy * w; push[2] -= dz * w;
-          } else {
-            // The centre is in the voxel: out from the voxel's centre.
-            push[0] += c[0] - (x0 + v / 2); push[1] += c[1] - (y0 + v / 2); push[2] += c[2] - (z0 + v / 2);
-          }
+    for (let z = 0; z < nz - 1; z++) for (let y = 0; y < ny - 1; y++) for (let x = 0; x < nx - 1; x++) {
+      let mx = 0, mn = 1;
+      for (let k = 0; k < 8; k++) {
+        const val = vals[x + (k & 1) + nx * (y + ((k >> 1) & 1) + ny * (z + (k >> 2)))];
+        cv[k] = val;
+        if (val > mx) mx = val;
+        if (val < mn) mn = val;
+      }
+      if (mx < ISO) continue;
+      // The cell's point nearest the centre.
+      const b0x = o[0] + (lo[0] + x + 0.5) * v, b0y = o[1] + (lo[1] + y + 0.5) * v, b0z = o[2] + (lo[2] + z + 0.5) * v;
+      const qx = Math.min(Math.max(c[0], b0x), b0x + v), qy = Math.min(Math.max(c[1], b0y), b0y + v), qz = Math.min(Math.max(c[2], b0z), b0z + v);
+      const dx = c[0] - qx, dy = c[1] - qy, dz = c[2] - qz;
+      const dbox = Math.hypot(dx, dy, dz);
+      if (dbox > r) continue;
+      let d = dbox, nxv = 0, nyv = 0, nzv = 0, haveN = false;
+      if (mn < ISO) {
+        // Part solid: how far the centre is past the surface, on the open side.
+        const f = trilinear(cv, (qx - b0x) / v, (qy - b0y) / v, (qz - b0z) / v, v, g);
+        const gl = Math.hypot(g[0], g[1], g[2]);
+        if (gl < 1e-12) continue;
+        const dp = (ISO - (f + g[0] * dx + g[1] * dy + g[2] * dz)) / gl;
+        if (dp > r) continue;
+        if (dp > d || dbox < 1e-9) {
+          if (dp > d) d = dp;
+          nxv = -g[0] / gl; nyv = -g[1] / gl; nzv = -g[2] / gl; haveN = true;
         }
       }
+      if (!push) return true;
+      hit = true;
+      if (!haveN) {
+        if (dbox > 1e-9) { nxv = dx / dbox; nyv = dy / dbox; nzv = dz / dbox; }
+        else {
+          // In a solid cell: out from its middle.
+          const mx2 = c[0] - (b0x + v / 2), my2 = c[1] - (b0y + v / 2), mz2 = c[2] - (b0z + v / 2);
+          const ml = Math.hypot(mx2, my2, mz2) || 1;
+          nxv = mx2 / ml; nyv = my2 / ml; nzv = mz2 / ml;
+        }
+      }
+      const w = r - Math.max(d, 0);
+      push[0] += nxv * w; push[1] += nyv * w; push[2] += nzv * w;
     }
     return hit;
   }
+  private around = new Float64Array(512);
+}
+
+/** The smooth field's level at the surface (see CollisionGrid.field). */
+const ISO = 0.5;
+
+/**
+ * A floor voxel's value in the smooth field, from how much of it is under
+ * the ground's surface (`f`, 0-1): blended with the solid voxel under it
+ * (1) or the empty one over it (0), the field crosses ISO exactly there.
+ * (Its twin is in voxelize, which can't share it.)
+ */
+function floorValue(f: number) {
+  return f >= 0.5 ? 0.5 / (1.5 - f) : 1 - 0.5 / (f + 0.5);
+}
+
+/**
+ * Trilinear interpolation of a cell's 8 corner values (bit 0 x, 1 y, 2 z)
+ * at (fx, fy, fz) in it (0-1); with `grad`, the gradient too, per world
+ * unit for a cell `size` across.
+ */
+function trilinear(c: Float64Array, fx: number, fy: number, fz: number, size: number, grad?: Vec3) {
+  const a00 = c[0] + (c[1] - c[0]) * fx, a10 = c[2] + (c[3] - c[2]) * fx;
+  const a01 = c[4] + (c[5] - c[4]) * fx, a11 = c[6] + (c[7] - c[6]) * fx;
+  const b0 = a00 + (a10 - a00) * fy, b1 = a01 + (a11 - a01) * fy;
+  if (grad) {
+    const gy = 1 - fy, gz = 1 - fz;
+    grad[0] = ((c[1] - c[0]) * gy * gz + (c[3] - c[2]) * fy * gz + (c[5] - c[4]) * gy * fz + (c[7] - c[6]) * fy * fz) / size;
+    grad[1] = ((a10 - a00) * gz + (a11 - a01) * fz) / size;
+    grad[2] = (b1 - b0) / size;
+  }
+  return b0 + (b1 - b0) * fz;
 }
 
 /**
@@ -583,12 +751,12 @@ export async function buildCollision(data: SplatData, use: Uint8Array | null = n
   const u = use ?? new Uint8Array(data.count).fill(1);
   const voxel = opts.voxel ?? 0, threshold = opts.threshold ?? 0.35;
   if (typeof Worker === 'undefined') {
-    return new CollisionGrid(voxelize(data.positions, data.scales, data.rotations, data.colors, u, data.count, voxel, threshold, opts.core ?? null, opts.up ?? null));
+    return new CollisionGrid(voxelize(data.positions, data.scales, data.rotations, data.colors, u, data.count, voxel, threshold, opts.core ?? null, opts.up ?? null, !!opts.mesh));
   }
   const src = `const voxelize = ${voxelize.toString()};
     self.onmessage = (e) => {
       const d = e.data;
-      const r = voxelize(d.positions, d.scales, d.rotations, d.colors, d.use, d.count, d.voxel, d.threshold, d.core, d.up);
+      const r = voxelize(d.positions, d.scales, d.rotations, d.colors, d.use, d.count, d.voxel, d.threshold, d.core, d.up, d.mesh);
       self.postMessage(r, [r.bx.buffer, r.by.buffer, r.bz.buffer, r.lo.buffer, r.hi.buffer, r.top.buffer, r.faces.buffer]);
     };`;
   const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
@@ -602,7 +770,7 @@ export async function buildCollision(data: SplatData, use: Uint8Array | null = n
       signal?.addEventListener('abort', onAbort);
       worker.onmessage = (e) => resolve(e.data);
       worker.onerror = (e) => reject(new Error(`sploot: collision failed: ${e.message}`));
-      worker.postMessage({ positions: data.positions, scales: data.scales, rotations: data.rotations, colors: data.colors, use: u, count: data.count, voxel, threshold, core: opts.core ?? null, up: opts.up ?? null });
+      worker.postMessage({ positions: data.positions, scales: data.scales, rotations: data.rotations, colors: data.colors, use: u, count: data.count, voxel, threshold, core: opts.core ?? null, up: opts.up ?? null, mesh: !!opts.mesh });
     });
     return new CollisionGrid(r);
   } finally {

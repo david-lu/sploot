@@ -49,6 +49,8 @@ export class Physics {
   private vel = 0;
   private hvel: Vec3 = [0, 0, 0];
   private airborne = false;
+  /** Standing on something under the body that the floor's footprint doesn't count (a post, a lip's flat top): see walk. */
+  private perched = false;
   /** A hop without physics: how far up it is, its speed and gravity. */
   private hop: { z: number; v: number; g: number } | null = null;
   private jumpAt = -Infinity;
@@ -284,7 +286,7 @@ export class Physics {
     const pressed = c.takeJump();
     if (pressed !== null) this.jumpAt = pressed;
     const fresh = this.jumpAt >= this.lastStepAt || now - this.jumpAt < 150;
-    if (fresh && floor !== null && !this.airborne && Math.abs(e) < r) {
+    if (fresh && floor !== null && !this.airborne && (Math.abs(e) < r || this.perched)) {
       this.vel = Math.sqrt(2 * gravity * this.jumpHeight * h);
       this.airborne = true;
       this.jumpAt = -Infinity;
@@ -333,12 +335,44 @@ export class Physics {
     }
     // Up and down, not into anything: a head hitting a ceiling stops rising,
     // and the body settles onto a bump rather than into it.
-    const clear = (z: number) => !this.hits([at[0] + up[0] * z, at[1] + up[1] * z, at[2] + up[2] * z]);
+    const along = (p: Vec3, z: number): Vec3 => [p[0] + up[0] * z, p[1] + up[1] * z, p[2] + up[2] * z];
+    const clear = (z: number) => !this.hits(along(at, z));
+    this.perched = false;
     if (dz !== 0 && !clear(dz) && clear(0)) {
       let ok = 0;
       for (let k = 1; k <= 4; k++) if (clear(dz * (1 - 2 ** -k))) ok = dz * (1 - 2 ** -k); else break;
+      const rest = dz - ok;
       dz = ok;
-      this.vel = dz > 0 ? Math.min(this.vel, 0) : Math.max(this.vel, 0);
+      if (rest >= 0) this.vel = Math.min(this.vel, 0);
+      else {
+        // Coming down onto something the floor doesn't count, as it holds
+        // up too little of the footprint (a rock's lip, a post): the body's
+        // spheres rest on it, so without this it would hang there in the
+        // air, its fall stopped and never landing. A ball on an edge rolls
+        // off it: the rest of the move slides along the contact, out and
+        // down, gravity still pulling. On something flat (or wedged), it
+        // stands on it, and can jump from it.
+        const base = along(at, ok);
+        const w: Vec3 = [0, 0, 0];
+        this.hits(along(base, rest), w);
+        const wl = Math.hypot(...w);
+        let slid = false;
+        if (wl > 1e-12) {
+          const n: Vec3 = [w[0] / wl, w[1] / wl, w[2] / wl];
+          const k = n[0] * up[0] + n[1] * up[1] + n[2] * up[2];
+          if (Math.sqrt(Math.max(1 - k * k, 0)) > SLIP) {
+            const into = rest * k;  // (the move, rest × up, along n)
+            const t: Vec3 = [0, 1, 2].map((i) => up[i] * rest - into * n[i]) as Vec3;
+            const to: Vec3 = [base[0] + t[0], base[1] + t[1], base[2] + t[2]];
+            if (!this.hits(to)) { at = to; slid = true; }
+          }
+        }
+        if (!slid) {
+          this.vel = 0;
+          this.airborne = false;
+          this.perched = true;
+        }
+      }
     }
     const out: Vec3 = [at[0] + up[0] * dz, at[1] + up[1] * dz, at[2] + up[2] * dz];
     if (Math.hypot(out[0] - eye[0], out[1] - eye[1], out[2] - eye[2]) < h * 1e-6) return false;
@@ -354,6 +388,8 @@ const HOP_TIME = 0.6;
 const FOOTPRINT: [number, number][] = [[0, 1], [0.5, 6], [1, 12]];
 /** The share of the footprint's weight a level needs to hold the body up. */
 const SUPPORT = 0.3;
+/** How far from flat (the sine of its tilt) what the body comes down on is to be slid off, not stood on: about 10°. */
+const SLIP = 0.17;
 /** How quickly walking speeds up and slows down, on the ground and in the air (1/s). */
 const GROUND_ACCEL = 10;
 const AIR_ACCEL = 1.5;

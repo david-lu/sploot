@@ -1,50 +1,59 @@
 import type { CollisionGrid } from './collision';
 
 /**
- * The collision's voxels drawn over the finished picture, for debugging:
- * floors (turned up) green, ceilings blue, walls grey. One exposed face per
- * instance, from CollisionGrid.faces: aIndex = (x | y << 16, z | face << 16 |
- * depth << 24), face 0 -x, 1 +x, 2 -y, 3 +y, 4 -z, 5 +z; the quad's corner
- * from gl_VertexID. A floor's voxel is drawn down to the ground's surface in
- * it (depth, 0-255 of a voxel under its top: see CollisionGrid.floorDepth),
- * as the body stands on it: its top lowered, and its sides' top edges.
+ * The collision's smooth surface (see CollisionGrid.field) drawn over the
+ * finished picture, for debugging: what faces up green, down blue, the rest
+ * grey, as the light falls on it. One quad per instance, from
+ * CollisionGrid.faces: the voxel edge it crosses (aEdge: x | y << 16, z |
+ * axis << 16 | out << 18), and its four vertices, one in each cell round
+ * the edge (aVerts: 12 bits each, 4 per axis of the cell), the corner from
+ * gl_VertexID. Shaded flat, its normal from the picture's derivatives.
  */
 const voxelVert = /* glsl */ `#version 300 es
-layout(location = 1) in uvec2 aIndex;
+layout(location = 1) in uvec4 aQuad;
 uniform mat4 uView, uProj;
-uniform vec3 uOrigin, uUp;
+uniform vec3 uOrigin;
 uniform float uVoxel;
-uniform int uUpAxis;     // the axis the floors' depths are along
-uniform float uUpSign;   // and which way up is along it
-out vec3 vColor;
+out vec3 vWorld;
+flat out vec3 vOut;
 void main() {
-  uvec3 c = uvec3(aIndex.x & 0xffffu, aIndex.x >> 16, aIndex.y & 0xffffu);
-  int face = int((aIndex.y >> 16) & 0xffu), axis = face / 2;
-  float depth = float(aIndex.y >> 24) / 255.0;
-  float side = float(face - axis * 2);
-  vec2 q = vec2(gl_VertexID & 1, gl_VertexID >> 1);
-  vec3 p = axis == 0 ? vec3(side, q) : axis == 1 ? vec3(q.y, side, q.x) : vec3(q, side);
-  if (p[uUpAxis] == (uUpSign > 0.0 ? 1.0 : 0.0)) p[uUpAxis] -= uUpSign * depth;
-  vec3 n = vec3(0.0);
-  n[axis] = side * 2.0 - 1.0;
-  // Seen from behind, a face is inside the solid: not drawn (else a thin
-  // floor's lowered top fights with its own underside).
-  vec3 eye = -transpose(mat3(uView)) * uView[3].xyz;
-  vec3 centre = uOrigin + (vec3(c) + 0.5 + 0.5 * n) * uVoxel;
-  if (dot(n, eye - centre) <= 0.0) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; }
-  gl_Position = uProj * uView * vec4(uOrigin + (vec3(c) + p) * uVoxel, 1.0);
-  float facing = dot(n, uUp);
-  // Every other voxel a touch darker, so the grid reads.
-  vec3 col = facing > 0.5 ? vec3(0.35, 0.78, 0.42) : facing < -0.5 ? vec3(0.38, 0.5, 0.8) : vec3(0.72, 0.68, 0.62) * (0.8 + 0.2 * abs(n.x));
-  float parity = float((c.x + c.y + c.z) & 1u);
-  vColor = col * (0.88 + 0.12 * parity);
+  uvec3 e = uvec3(aQuad.x & 0xffffu, aQuad.x >> 16, aQuad.y & 0xffffu);
+  int axis = int((aQuad.y >> 16) & 3u);
+  float out_ = ((aQuad.y >> 18) & 1u) == 1u ? 1.0 : -1.0;
+  // The strip's corners round the edge, in turn: 0, 1, 3, 2.
+  int j = gl_VertexID == 2 ? 3 : gl_VertexID == 3 ? 2 : gl_VertexID;
+  uint packed = j < 2 ? (aQuad.z >> (12 * j)) : (aQuad.w >> (12 * (j - 2)));
+  vec3 off = vec3(float(packed & 15u), float((packed >> 4) & 15u), float((packed >> 8) & 15u)) / 15.0;
+  int ab = (axis + 1) % 3, ac = (axis + 2) % 3;
+  vec3 cell = vec3(e);
+  cell[ab] -= (j == 0 || j == 3) ? 1.0 : 0.0;
+  cell[ac] -= (j == 0 || j == 1) ? 1.0 : 0.0;
+  vec3 world = uOrigin + (cell + 0.5 + off) * uVoxel;
+  vWorld = world;
+  vec3 o = vec3(0.0);
+  o[axis] = out_;
+  vOut = o;
+  gl_Position = uProj * uView * vec4(world, 1.0);
 }`;
 const voxelFrag = /* glsl */ `#version 300 es
-precision mediump float;
-in vec3 vColor;
+precision highp float;
+in vec3 vWorld;
+flat in vec3 vOut;
+uniform mat4 uView;
+uniform vec3 uUp;
 out vec4 outColor;
 void main() {
-  outColor = vec4(vColor * 0.8, 0.8);
+  vec3 n = normalize(cross(dFdx(vWorld), dFdy(vWorld)));
+  if (dot(n, vOut) < 0.0) n = -n;
+  // Seen from behind, it's inside the solid: not drawn.
+  vec3 eye = -transpose(mat3(uView)) * uView[3].xyz;
+  if (dot(n, eye - vWorld) <= 0.0) discard;
+  float facing = dot(n, uUp);
+  vec3 col = facing > 0.5 ? vec3(0.35, 0.78, 0.42) : facing < -0.5 ? vec3(0.38, 0.5, 0.8) : vec3(0.72, 0.68, 0.62);
+  // A little light from over one shoulder, so its shape reads.
+  vec3 side = normalize(cross(uUp, vec3(0.31, 0.47, 0.83)));
+  float lit = 0.72 + 0.28 * dot(n, normalize(uUp + 0.6 * side));
+  outColor = vec4(col * lit * 0.8, 0.8);
 }`;
 
 export class VoxelOverlay {
@@ -71,11 +80,11 @@ export class VoxelOverlay {
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.bufferData(gl.ARRAY_BUFFER, grid.faces, gl.STATIC_DRAW);
     gl.enableVertexAttribArray(1);
-    gl.vertexAttribIPointer(1, 2, gl.UNSIGNED_INT, 0, 0);
+    gl.vertexAttribIPointer(1, 4, gl.UNSIGNED_INT, 0, 0);
     gl.vertexAttribDivisor(1, 1);
     gl.bindVertexArray(null);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
-    this.mesh = { vao, buf, count: grid.faces.length / 2, grid };
+    this.mesh = { vao, buf, count: grid.faces.length / 4, grid };
   }
 
   /** Over the canvas (its framebuffer), with its own depth. */
@@ -96,8 +105,6 @@ export class VoxelOverlay {
     gl.uniformMatrix4fv(u.uProj, false, proj);
     gl.uniform3fv(u.uOrigin, m.grid.origin);
     gl.uniform1f(u.uVoxel, m.grid.voxel);
-    gl.uniform1i(u.uUpAxis, m.grid.upAxis);
-    gl.uniform1f(u.uUpSign, m.grid.upSign);
     const l = Math.hypot(...up) || 1;
     gl.uniform3f(u.uUp, up[0] / l, up[1] / l, up[2] / l);
     gl.bindVertexArray(m.vao);
@@ -127,6 +134,6 @@ function link(gl: WebGL2RenderingContext) {
   gl.linkProgram(p);
   if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(`monet: voxel program: ${gl.getProgramInfoLog(p)}`);
   const u: Record<string, WebGLUniformLocation | null> = {};
-  for (const name of ['uView', 'uProj', 'uOrigin', 'uUp', 'uVoxel', 'uUpAxis', 'uUpSign']) u[name] = gl.getUniformLocation(p, name);
+  for (const name of ['uView', 'uProj', 'uOrigin', 'uUp', 'uVoxel']) u[name] = gl.getUniformLocation(p, name);
   return { program: p, u };
 }

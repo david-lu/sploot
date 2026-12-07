@@ -97,6 +97,8 @@ export class MonetViewer extends SplootViewer {
   private collisionAbort: AbortController | null = null;
   private collisionSettingsValue: CollisionSettings = { ...defaultCollision };
   private collisionShown = false;
+  /** Whether the collision being built makes its mesh (see showCollision). */
+  private collisionMeshing = false;
   private overlay: VoxelOverlay;
   /** The view the last frame was drawn from. */
   private lastView: Float32Array | null = null;
@@ -573,14 +575,23 @@ export class MonetViewer extends SplootViewer {
     this.dirty = true;
   }
 
-  /** Draw the collision voxels over the picture (for debugging): floors green, ceilings blue, walls grey. */
+  /**
+   * Draw the collision's smooth surface over the picture (for debugging):
+   * what faces up green, down blue, the rest grey. Its mesh is made only
+   * for this: a collision built without it is built again with it (the one
+   * there kept meanwhile).
+   */
   get showCollision() {
     return this.collisionShown;
   }
   set showCollision(on: boolean) {
     this.collisionShown = on;
     this.dirty = true;
-    this.ensureCollision();
+    const meshed = this.collisionAbort ? this.collisionMeshing : !!this.collisionGrid?.meshed;
+    if (on && this.collisionFrom && !meshed) {
+      this.collisionFrom = null;
+      this.ensureCollision(true);
+    } else this.ensureCollision();
   }
 
   /** The scene's collision, once built (see `setPhysics`). */
@@ -650,7 +661,8 @@ export class MonetViewer extends SplootViewer {
     // The surroundings count only joined to the scene: the ground running
     // out to the hills, not the clouds.
     const core = far && st ? { center: st.center, radius: r0 } : undefined;
-    buildCollision(data, use, { threshold, core, up: normalize(this.controls.up), signal: abort.signal }).then((grid) => {
+    this.collisionMeshing = this.collisionShown;
+    buildCollision(data, use, { threshold, core, up: normalize(this.controls.up), mesh: this.collisionShown, signal: abort.signal }).then((grid) => {
       if (this.disposed || this.collisionFrom !== src || this.collisionAbort !== abort) return;
       this.collisionAbort = null;
       this.collisionGrid = this.physics.grid = grid;
