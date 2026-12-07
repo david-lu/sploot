@@ -104,7 +104,31 @@ interface Voxels {
 }
 
 /**
- * The voxelizer, self-contained (it's run as a worker from its source).
+ * The median splat's largest axis, from up to 50,000 of those `use` marks
+ * (null if none): the voxels are three times it. With `core`, only the
+ * splats in it count: those past it, far off, are bigger, and would make the
+ * scene's own collision coarser. (Self-contained: it goes to the worker with
+ * the voxelizer.)
+ */
+export function splatSize(positions: Float32Array, scales: Float32Array, use: Uint8Array, count: number,
+  core: { center: [number, number, number]; radius: number } | null = null): number | null {
+  let n = 0;
+  for (let i = 0; i < count; i++) if (use[i]) n++;
+  const stride = Math.max(1, Math.floor(n / 50000));
+  const sizes: number[] = [];
+  for (let i = 0, k = 0; i < count; i++) {
+    if (!use[i]) continue;
+    if (k++ % stride) continue;
+    if (core && (positions[i * 3] - core.center[0]) ** 2 + (positions[i * 3 + 1] - core.center[1]) ** 2
+      + (positions[i * 3 + 2] - core.center[2]) ** 2 > core.radius ** 2) continue;
+    sizes.push(Math.max(scales[i * 3], scales[i * 3 + 1], scales[i * 3 + 2]));
+  }
+  sizes.sort((x, y) => x - y);
+  return sizes.length ? sizes[sizes.length >> 1] : null;
+}
+
+/**
+ * The voxelizer, self-contained but for splatSize (it's run as a worker from their source).
  * `use[i]` = 1 for the splats to build from.
  */
 function voxelize(positions: Float32Array, scales: Float32Array, rotations: Float32Array, colors: Uint8Array,
@@ -117,16 +141,10 @@ function voxelize(positions: Float32Array, scales: Float32Array, rotations: Floa
   for (let i = 0; i < count; i++) if (use[i]) n++;
   const stride = Math.max(1, Math.floor(n / 50000));
   const sample: number[][] = [[], [], []];
-  const sizes: number[] = [];
-  // (With `core`, the voxel size is from the splats in it: those past it,
-  // far off, are bigger, and would make the scene's own collision coarser.)
-  const inCoreSplat = (i: number) => !core || (positions[i * 3] - core.center[0]) ** 2 + (positions[i * 3 + 1] - core.center[1]) ** 2
-    + (positions[i * 3 + 2] - core.center[2]) ** 2 <= core.radius ** 2;
   for (let i = 0, k = 0; i < count; i++) {
     if (!use[i]) continue;
     if (k++ % stride) continue;
     for (let a = 0; a < 3; a++) sample[a].push(positions[i * 3 + a]);
-    if (inCoreSplat(i)) sizes.push(Math.max(scales[i * 3], scales[i * 3 + 1], scales[i * 3 + 2]));
   }
   const lo3 = [0, 0, 0], hi3 = [0, 0, 0];
   for (let a = 0; a < 3; a++) {
@@ -134,9 +152,8 @@ function voxelize(positions: Float32Array, scales: Float32Array, rotations: Floa
     lo3[a] = s[Math.floor(s.length * 0.001)] ?? 0;
     hi3[a] = s[Math.min(s.length - 1, Math.ceil(s.length * 0.999))] ?? 0;
   }
-  sizes.sort((x, y) => x - y);
   const extent = Math.max(hi3[0] - lo3[0], hi3[1] - lo3[1], hi3[2] - lo3[2], 1e-6);
-  let v = voxelOpt > 0 ? voxelOpt : 3 * (sizes[sizes.length >> 1] ?? extent / 1000);
+  let v = voxelOpt > 0 ? voxelOpt : 3 * (splatSize(positions, scales, use, count, core) ?? extent / 1000);
   v = Math.max(v, extent / 16000, 1e-6);
   // How many voxels a splat's box may hold, at most: a big one is cut down
   // to it (all axes alike), so a flat one (a patch of ground) still reaches
@@ -753,7 +770,10 @@ export async function buildCollision(data: SplatData, use: Uint8Array | null = n
   if (typeof Worker === 'undefined') {
     return new CollisionGrid(voxelize(data.positions, data.scales, data.rotations, data.colors, u, data.count, voxel, threshold, opts.core ?? null, opts.up ?? null, !!opts.mesh));
   }
-  const src = `const voxelize = ${voxelize.toString()};
+  // (splatSize goes in as the declaration it is, under the name the bundle
+  // gave it, as that's the name the voxelizer calls it by.)
+  const src = `${splatSize.toString()}
+    const voxelize = ${voxelize.toString()};
     self.onmessage = (e) => {
       const d = e.data;
       const r = voxelize(d.positions, d.scales, d.rotations, d.colors, d.use, d.count, d.voxel, d.threshold, d.core, d.up, d.mesh);

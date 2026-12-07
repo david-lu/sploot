@@ -760,7 +760,16 @@ const showLoading = (parts = viewer.loading, ready = viewer.ready) => {
   // (What failed stays a while; a scene that failed, until another's picked.)
   if (ready && parts.scene.state !== 'failed') loadingHide = window.setTimeout(() => (loading.hidden = true), failed ? 8000 : 1200);
 };
-viewer.onLoading = (parts, ready) => showLoading(parts, ready);
+// The picture's held back (the page's paper) until the view's where it'll
+// stay: the scene in and the floor under the camera found (see
+// MonetViewer.viewSettled), so it's never seen from somewhere it then jumps
+// from; she's put in once all's in.
+const stageEl = $('stage');
+viewer.onLoading = (parts, ready) => {
+  stageEl.classList.toggle('holding', !viewer.viewSettled);
+  showLoading(parts, ready);
+};
+stageEl.classList.toggle('holding', !viewer.viewSettled);
 
 // --- Scenes: the sploot demo's picker at the top left (its samples, a file
 // or URL of your own, a streamed scene's levels of detail), and a file

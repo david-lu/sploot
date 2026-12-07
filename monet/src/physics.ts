@@ -76,9 +76,9 @@ export class Physics {
     return normalize(this.controls.up);
   }
 
-  /** Body radius (and step height). */
-  radius() {
-    const v = this.grid!.voxel;
+  /** Body radius (and step height), at least a voxel and a half of `grid` (the one walked on, by default). */
+  radius(grid = this.grid) {
+    const v = grid!.voxel;
     return Math.max(this.eyeHeight ? this.eyeHeight * 0.13 : 3 * v, 1.5 * v);
   }
 

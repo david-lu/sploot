@@ -11,7 +11,7 @@
  * coming in past it. The character stands under the eyes.
  */
 import { SplootViewer, cross, lookAt, normalize, type CastShadow, type CastShadowBlend, type LoadOptions, type SplatData, type ViewerOptions, type Vec3 } from 'sploot';
-import { buildCollision, defaultCollision, type CollisionGrid, type CollisionSettings } from './collision';
+import { buildCollision, defaultCollision, splatSize, type CollisionGrid, type CollisionSettings } from './collision';
 import { Physics } from './physics';
 import { Character } from './character';
 import { hikerClips } from './humanoid';
@@ -146,6 +146,15 @@ export class MonetViewer extends SplootViewer {
   private collisionSince = 0;
   private collisionMs = 0;
   private collisionError: string | null = null;
+  /**
+   * The collision of just the splats round the camera, built first to
+   * measure the floor under it (see measureFirst), for the view until the
+   * whole scene's is in; and the cleaned splats the floor's been looked for
+   * in (so the view's known), and measured in.
+   */
+  private nearGrid: CollisionGrid | null = null;
+  private floorFrom: object | null = null;
+  private measuredIn: object | null = null;
 
   constructor(opts: MonetOptions = {}) {
     // Sorted on the GPU, in the frame: the order is always the frame's own,
@@ -159,7 +168,7 @@ export class MonetViewer extends SplootViewer {
     this.physics.runFactor = 2.6;
     this.controls.collide = (from, to) => this.physics.resolve(from, to);
     this.overlay = new VoxelOverlay(this.renderer.gl);
-    this.character.layer.visible = this.viewMode === 'third';
+    this.character.layer.visible = false;
     this.addLayer(this.character.layer);
     this.setZoom();
     this.loadChanged();
@@ -193,11 +202,33 @@ export class MonetViewer extends SplootViewer {
     return !pending(scene) && !(pending(character) && !this.characterLoaded) && !(pending(collision) && !this.collisionGrid);
   }
 
-  /** Let the camera move or not by `ready`, and say where everything is. */
+  /**
+   * Whether the view's where it will be once all's in: the scene's loaded,
+   * and (with physics) the floor under the camera found, so the boom behind
+   * her is as long as it'll be (see measureFirst). Until then there's
+   * nothing right to show (the page holds the picture back).
+   */
+  get viewSettled(): boolean {
+    const s = this.sceneLoad.state;
+    if (s === 'waiting' || s === 'loading') return false;
+    if (s === 'failed' || !this.physics.enabled) return true;
+    return !!this.collisionGrid || !!this.collisionError || (!!this.cleaned && this.floorFrom === this.cleaned);
+  }
+
+  /** Let the camera move or not by `ready`, show her once it can, and say where everything is. */
   private loadChanged() {
     const ready = this.ready;
     if (this.controls.enabled !== ready) this.controls.enabled = ready;
+    this.showCharacter();
     this.onLoading?.(this.loading, ready);
+  }
+
+  /** The character's in the picture in third person, once all's in (not dropped in while the floor's still being built). */
+  private showCharacter() {
+    const on = this.viewMode === 'third' && this.characterLoaded && this.ready;
+    if (this.character.layer.visible === on) return;
+    this.character.layer.visible = on;
+    this.layerChanged();
   }
 
   /**
@@ -262,7 +293,7 @@ export class MonetViewer extends SplootViewer {
   set view(v: CameraView) {
     if (v === this.viewMode) return;
     this.viewMode = v;
-    this.character.layer.visible = v === 'third';
+    this.showCharacter();
     this.setZoom();
     this.layerChanged();
   }
@@ -297,9 +328,10 @@ export class MonetViewer extends SplootViewer {
     // up to a little short of it (what it stands on and next to stays).
     const H = h / this.character.eye, m = h - H / 2;
     const mid: Vec3 = [eye[0] - up[0] * m, eye[1] - up[1] * m, eye[2] - up[2] * m];
-    this.seeThrough = this.viewMode === 'third' ? { to: mid, radius: H * 0.6, stop: H * 0.55, opacity: this.seeThroughOpacity } : null;
-    this.castShadow = this.viewMode === 'third' && this.characterLoaded ? this.shadowFrom(mid, up, H) : null;
-    if (this.viewMode === 'third' && this.characterLoaded) this.lightSides(dt, mid, up, H);
+    const shown = this.character.layer.visible;
+    this.seeThrough = shown ? { to: mid, radius: H * 0.6, stop: H * 0.55, opacity: this.seeThroughOpacity } : null;
+    this.castShadow = shown ? this.shadowFrom(mid, up, H) : null;
+    if (shown) this.lightSides(dt, mid, up, H);
     void now;
   }
 
@@ -459,9 +491,9 @@ export class MonetViewer extends SplootViewer {
    * seeThrough), not dodged.
    */
   private boomClear(pivot: Vec3, fwd: Vec3, up: Vec3, max: number): number {
-    const g = this.collisionGrid, h = this.physics.eyeHeight;
+    const g = this.collisionGrid ?? this.nearGrid, h = this.physics.eyeHeight;
     if (!g || !h) return max;
-    const r = this.physics.radius();
+    const r = this.physics.radius(g);
     // Two directions across the up, for the columns round each point.
     const side = normalize(cross(up, Math.abs(up[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]));
     const ahead = cross(up, side);
@@ -506,7 +538,7 @@ export class MonetViewer extends SplootViewer {
   protected afterDraw() {
     // (The picture for the side lights, before any overlay goes on it.)
     const sl = this.character.layer.sideLight;
-    if (sl.on && sl.source === 'picture' && this.viewMode === 'third' && this.characterLoaded && !this.snapshotting)
+    if (sl.on && sl.source === 'picture' && this.character.layer.visible && !this.snapshotting)
       (this.sides ??= new PictureSides(this.renderer.gl)).capture(this.canvas.width, this.canvas.height);
     if (!this.collisionShown || this.snapshotting || !this.lastView) return;
     const { width, height } = this.canvas;
@@ -564,6 +596,7 @@ export class MonetViewer extends SplootViewer {
     this.character.setModel(model);
     this.characterLoaded = true;
     this.paceTo(keyed);
+    this.showCharacter();
     this.layerChanged();
   }
 
@@ -773,7 +806,7 @@ export class MonetViewer extends SplootViewer {
     this.collisionAbort?.abort();
     const abort = (this.collisionAbort = new AbortController());
     if (!keep) {
-      this.collisionGrid = this.physics.grid = null;
+      this.collisionGrid = this.physics.grid = this.nearGrid = null;
       this.overlay.set(null);
     }
     this.collisionSince = performance.now();
@@ -800,14 +833,32 @@ export class MonetViewer extends SplootViewer {
     // The surroundings count only joined to the scene: the ground running
     // out to the hills, not the clouds.
     const core = far && st ? { center: st.center, radius: r0 } : undefined;
+    // (One voxel size for the whole scene's and the near one, so the floor's
+    // found at the same height in both.)
+    const voxel = 3 * (splatSize(data.positions, data.scales, use, data.count, core ?? null) ?? 0);
+    const up = normalize(this.controls.up);
     this.collisionMeshing = this.collisionShown;
-    buildCollision(data, use, { threshold, core, up: normalize(this.controls.up), mesh: this.collisionShown, signal: abort.signal }).then((grid) => {
+    // A new scene's floor under the camera first, on its own (two builds at
+    // once, while the page is busy with the scene, can starve the small one).
+    const first = !keep && this.physics.enabled ? this.measureFirst(src, use, { threshold, voxel, up }, abort.signal) : Promise.resolve();
+    void first.then(() => {
+      if (this.disposed || abort.signal.aborted || this.collisionAbort !== abort) return;
+      this.buildAll(src, keep, abort, buildCollision(data, use, { threshold, core, voxel, up, mesh: this.collisionShown, signal: abort.signal }));
+    });
+  }
+
+  /** The whole scene's collision, once it's built (see ensureCollision). */
+  private buildAll(src: object, keep: boolean, abort: AbortController, built: Promise<CollisionGrid>) {
+    built.then((grid) => {
       if (this.disposed || this.collisionFrom !== src || this.collisionAbort !== abort) return;
       this.collisionAbort = null;
       this.collisionGrid = this.physics.grid = grid;
+      this.nearGrid = null;
       this.overlay.set(grid);
-      // (A rebuild keeps the height the body was measured at.)
-      if (this.physics.enabled && (!keep || this.physics.eyeHeight === null)) this.physics.measure();
+      // (A rebuild keeps the height the body was measured at, as does the
+      // scene's first build the height measured round the camera, so the
+      // view doesn't move as it comes in.)
+      if (this.physics.enabled && ((!keep && this.measuredIn !== src) || this.physics.eyeHeight === null)) this.physics.measure();
       this.character.reset();
       this.dirty = true;
       this.collisionMs = performance.now() - this.collisionSince;
@@ -823,6 +874,63 @@ export class MonetViewer extends SplootViewer {
       this.collisionFrom = null;
       this.loadChanged();
     });
+  }
+
+  /**
+   * The floor under the camera, found before the whole scene's collision is
+   * in: the collision of just the splats in a column round the camera (wide
+   * enough for the boom behind her and the body round it) is built, a
+   * fraction of the scene, and the body measured on it. So the view's where
+   * it'll stay from the first frame of the scene drawn (the boom's length is
+   * in eye heights), not moved once the rest comes in. The column's round
+   * where the camera is once its load's placed it (a moment after the
+   * splats are in), and built again wider, or round where the camera's
+   * moved to, if that's not inside it.
+   */
+  private async measureFirst(src: object, use: Uint8Array, opts: { threshold: number; voxel: number; up: Vec3 }, signal: AbortSignal) {
+    const { data } = this.cleaned!;
+    // (Whoever loaded the scene places the camera once the load's resolved.)
+    await new Promise((r) => setTimeout(r, 0));
+    const up = opts.up, p = data.positions;
+    const flat = (d: Vec3) => {
+      const a = d[0] * up[0] + d[1] * up[1] + d[2] * up[2];
+      return Math.hypot(d[0] - up[0] * a, d[1] - up[1] * a, d[2] - up[2] * a);
+    };
+    // A tenth of the scene across to start with.
+    let reach = 0.1 * (this.stats?.coreRadius ?? this.controls.bounds?.radius ?? 10);
+    try {
+      for (let tries = 0; tries < 4; tries++) {
+        if (signal.aborted || this.collisionFrom !== src || this.collisionGrid) return;
+        const at = this.controls.eye();
+        const near = new Uint8Array(data.count);
+        for (let i = 0; i < data.count; i++) {
+          if (use[i] && flat([p[i * 3] - at[0], p[i * 3 + 1] - at[1], p[i * 3 + 2] - at[2]]) <= reach) near[i] = 1;
+        }
+        const grid = await buildCollision(data, near, { ...opts, signal });
+        if (this.disposed || signal.aborted || this.collisionFrom !== src || this.collisionGrid) return;
+        this.physics.grid = grid;
+        const h = this.physics.measure();
+        this.physics.grid = null;
+        this.nearGrid = grid;
+        if (h === null) break;
+        this.measuredIn = src;
+        // (From where the camera is now to past the end of the boom.)
+        const e = this.controls.eye();
+        const need = flat([e[0] - at[0], e[1] - at[1], e[2] - at[2]]) + (this.boom + 0.5) * h + 3 * this.physics.radius(grid);
+        if (need <= reach) break;
+        reach = need * 1.25;
+      }
+    } catch (e) {
+      if ((e as Error).name === 'AbortError') return;
+      console.warn('monet: couldn\'t find the floor ahead of the collision:', e);
+    }
+    this.floorFrom = src;
+    // (The boom as it'll be from the first frame shown, not eased out from
+    // where the frames held back had it.)
+    this.boomShown = null;
+    this.character.reset();
+    this.dirty = true;
+    this.loadChanged();
   }
 
   dispose() {

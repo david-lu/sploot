@@ -16,6 +16,10 @@
 #panel .title-text { text-decoration: none; }
 .brand { font-weight: 700; letter-spacing: 0.02em; color: var(--accent); }
 
+/* The picture held back while the view's not where it'll stay (see main.ts), faded in once it is. */
+#stage canvas { transition: opacity 0.35s; }
+#stage.holding canvas { opacity: 0; transition: none; }
+
 /* Over the picture, in the sploot demo's cards: the scene at the top left,
    the camera and physics at the bottom left, the pose blend over the corner
    buttons at the bottom right; each kept to the picture (left of the dock,
