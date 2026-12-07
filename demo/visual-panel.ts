@@ -217,11 +217,13 @@ export function buildVisualPanel(o: VisualPanelOptions) {
   const paper = section('Background', false, false);
   o.afterBackground?.(section);
   const bg = el('input', { type: 'color', value: '#f3ede2' });
+  // (Through the background's refresh: a scene's own colour stays while it's the sky.)
   bg.oninput = () => {
     viewer.setBackground(bg.value);
+    background.refresh();
     document.body.style.background = bg.value;
   };
-  const grain = scrubNumber({ value: viewer.grain, min: 0, max: 1, step: 0.01, label: 'Grain', ...percent, onChange: (v) => viewer.setBackground(bg.value, v) });
+  const grain = scrubNumber({ value: viewer.grain, min: 0, max: 1, step: 0.01, label: 'Grain', ...percent, onChange: (v) => { viewer.setBackground(bg.value, v); background.refresh(); } });
   const motion = el('input', { type: 'checkbox', checked: viewer.motionPixelRatio !== null });
   motion.onchange = () => (viewer.motionPixelRatio = motion.checked ? 1 : null);
   // Paper the strokes leave bare in small gaps can be filled with the colours
@@ -291,7 +293,7 @@ export function buildVisualPanel(o: VisualPanelOptions) {
   };
   const followFill = () => { requestAnimationFrame(followFill); syncFill(); };
   followFill();
-  const background = buildBackgroundUI(viewer, params, paper, el('div', { className: 'row wide' }, el('label', { textContent: 'Colour' }), bg), () => {
+  const background = buildBackgroundUI(viewer, params, paper, el('div', { className: 'row wide' }, el('label', { textContent: 'Colour' }), bg), () => bg.value, () => {
     refresh();
     o.onSplatsChanged?.();
   });
@@ -526,6 +528,7 @@ export function buildVisualPanel(o: VisualPanelOptions) {
     viewer.setColorSampling(r.colorSampling);
     bg.value = r.background.color;
     viewer.setBackground(bg.value, r.background.grain);
+    background.refresh();
     document.body.style.background = bg.value;
     grain.set(r.background.grain);
   };
@@ -644,10 +647,12 @@ const skies = [
 
 /**
  * Paper colour or sky, then what each needs. A sky is the scene's own (its
- * environment splats, for scenes that have one) or an HDRI. `changed` is
- * called after the scene's own sky is shown or hidden.
+ * environment splats, for scenes that have one, or else the colour its own
+ * viewer shows behind it, for a SuperSplat scene with no sky splats) or an
+ * HDRI. `paper`: the paper colour picked. `changed` is called after the
+ * scene's own sky is shown or hidden.
  */
-function buildBackgroundUI(viewer: SplootViewer, params: URLSearchParams, div: HTMLElement, colourRow: HTMLElement, changed: () => void) {
+function buildBackgroundUI(viewer: SplootViewer, params: URLSearchParams, div: HTMLElement, colourRow: HTMLElement, paper: () => string, changed: () => void) {
   const skyFile = el('input', { type: 'file', accept: '.hdr,image/*', hidden: true });
   /** The background a share link gives the first scene, over the one it would have. */
   let sharedSky: ShareSky | undefined;
@@ -663,7 +668,12 @@ function buildBackgroundUI(viewer: SplootViewer, params: URLSearchParams, div: H
     pickLabel.textContent = v === 'scene' ? "Scene's own" : v === 'own' ? ownName : skies.find((k) => k.id === v)?.title ?? '';
   };
   pick.onclick = () => searchMenu(pick, [
-    ...(hasOwn() ? [{ value: 'scene', label: "Scene's own", note: `The sky and far surroundings this scene comes with: ${viewer.environmentCount.toLocaleString()} splats`, group: 'This scene' }] : []),
+    ...(hasOwn() ? [{
+      value: 'scene', label: "Scene's own", group: 'This scene',
+      note: viewer.environmentCount > 0
+        ? `The sky and far surroundings this scene comes with: ${viewer.environmentCount.toLocaleString()} splats`
+        : `The colour its own viewer shows behind it (${sceneColour}): it has no sky of its own`,
+    }] : []),
     ...skies.map((k) => ({ value: k.id, label: k.title, group: k.group })),
     ...(ownName ? [{ value: 'own', label: ownName, group: 'Imported' }] : []),
   ], (v) => {
@@ -736,7 +746,14 @@ function buildBackgroundUI(viewer: SplootViewer, params: URLSearchParams, div: H
       else localStorage.removeItem(SKY_KEY);
     } catch { /* full or private mode */ }
   };
-  const hasOwn = () => viewer.environmentCount > 0;
+  /** The colour the scene's own viewer shows behind it (see applySceneSky), for one with no sky splats. */
+  let sceneColour: string | null = null;
+  const hasOwn = () => viewer.environmentCount > 0 || sceneColour !== null;
+  /** Behind the strokes: the scene's colour while its own sky is that, else the paper colour. */
+  const showColour = () => {
+    const own = shown() === 'scene' && viewer.environmentCount === 0 && sceneColour;
+    viewer.setBackground(own || paper());
+  };
   const shown = (): Choice => (choice === 'scene' && !hasOwn() ? 'colour' : choice);
   const kinds: ['colour' | 'sky', string][] = [['colour', 'Colour'], ['sky', 'Sky']];
   const kindButtons = kinds.map(([k, label]) => {
@@ -753,6 +770,7 @@ function buildBackgroundUI(viewer: SplootViewer, params: URLSearchParams, div: H
     skyRows.classList.toggle('inactive', kind !== 'sky');
     hdriRows.classList.toggle('inactive', s !== 'hdri');
     if (s === 'scene') setPick('scene');
+    showColour();
   };
   // The scene's own sky is drawn only when it's the background.
   const useSceneSky = async (on: boolean) => {
@@ -815,8 +833,9 @@ function buildBackgroundUI(viewer: SplootViewer, params: URLSearchParams, div: H
   showChoice();
   // ?sky= picks the first scene's sky (without keeping it for that scene).
   let startSky = skies.find((k) => k.id === params.get('sky'));
-  const applySceneSky = (key: string) => {
+  const applySceneSky = (key: string, colour: string | null = null) => {
     if (key === sceneKey) return;  // the same scene again (another level of detail)
+    sceneColour = colour;
     sceneKey = key;
     applying = true;
     try {

@@ -821,16 +821,37 @@ export class SplootViewer {
   }
 
   /**
+   * Put the orbit target on the scene in front of the camera (at
+   * `sceneDepth`), the eye where it is, when it's far short of it: less
+   * than `share` of the way (default 1%). Moves, panning, the wheel and the
+   * clipping planes are all measured in the distance to the target, so one
+   * just in front of the eye (SuperSplat's fly cameras put it 0.0001 away)
+   * makes them crawl and turning orbit nothing. Returns whether it moved.
+   */
+  targetScene(share = 0.01): boolean {
+    const depth = this.sceneDepth();
+    const c = this.controls;
+    if (!depth || c.distance >= depth * share) return false;
+    const e = c.eye(), t = c.target, n = c.distance;
+    const f = [(t[0] - e[0]) / n, (t[1] - e[1]) / n, (t[2] - e[2]) / n];
+    c.set({ target: [e[0] + f[0] * depth, e[1] + f[1] * depth, e[2] + f[2] * depth], distance: depth });
+    return true;
+  }
+
+  /**
    * A move speed (`controls.speed`) for the scene from the current view.
    * Moves are measured in the distance to the target, so a target just in
    * front of the camera, far short of the scene (as some SuperSplat start
    * views have), makes them crawl: this is half the scene's depth (see
-   * `sceneDepth`) over that distance, at least 1 and at most 100.
+   * `sceneDepth`) over that distance, at least 0.1 and at most 100, so
+   * every scene's keys move 0.3 of its depth a second (with the default
+   * `moveSpeed`). A target just in front of the eye is better moved out
+   * first (see `targetScene`).
    */
   suggestedSpeed(): number {
     const depth = this.sceneDepth();
     if (!depth) return 1;
-    return Math.min(Math.max((0.5 * depth) / this.controls.distance, 1), 100);
+    return Math.min(Math.max((0.5 * depth) / this.controls.distance, 0.1), 100);
   }
 
   /**

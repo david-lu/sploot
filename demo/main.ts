@@ -202,6 +202,8 @@ let loadAbort: AbortController | null = null;
 let sceneName = 'sploot';
 /** Where the open scene came from, for share links: a sample's id or a URL (null: a file of yours, which a link can't carry). */
 let sceneSrc: { scene: string } | { url: string } | null = null;
+/** The colour the scene's own viewer shows behind it (SuperSplat's settings), its sky where it has no sky splats. */
+let sceneBackground: string | null = null;
 /** The open scene's level of detail (streamed scenes), for share links. */
 let sceneLod: number | null = null;
 let camParam = params.get('cam');
@@ -243,15 +245,19 @@ async function load(
     sceneName = name ?? 'sploot';
     if (camera) viewer.controls.set({ ...camera, roll: 0 });
     else viewer.controls.set({ roll: 0 });
-    // Move speed to suit the scene, from its start view (not for another level of detail).
-    if (more.fit !== false) viewer.controls.speed = viewer.suggestedSpeed();
+    // Move speed to suit the scene, from its start view (not for another level of
+    // detail): the target out on the scene first, if it's just in front of the eye.
+    if (more.fit !== false) {
+      viewer.targetScene();
+      viewer.controls.speed = viewer.suggestedSpeed();
+    }
     // A view from a link (?cam=), for the first scene only.
     if (camParam && applyViewParam(viewer, camParam)) camParam = null;
     loading.hide();
     sceneStatus(name ?? 'sploot');
     showStats();
     // The sky goes with the scene: the one it had last time, or its own.
-    panel.applySceneSky(picker.current() ?? (typeof src === 'string' ? src : `file:${src.name}`));
+    panel.applySceneSky(picker.current() ?? (typeof src === 'string' ? src : `file:${src.name}`), sceneBackground);
     // A picture of a sample scene for the scene list, once it has settled.
     const id = picker.current();
     if (id && typeof src === 'string') {
@@ -384,17 +390,37 @@ async function superSplatContent(id: string): Promise<{ url: string; base: strin
 }
 
 /**
- * Where SuperSplat's own viewer starts on a scene, from the settings.json
- * beside its files, as our camera (target, distance, yaw, pitch) and vertical field of view. SuperSplat
+ * From the settings.json beside a SuperSplat scene's files: where its viewer
+ * starts (see superSplatCamera) and the colour it shows behind the scene
+ * ('#rrggbb'; a scene with no sky splats has only that for a sky).
+ */
+async function superSplatSettings(base: string): Promise<{ start: { camera: SceneInfo['camera']; fov: number } | null; background: string | null }> {
+  try {
+    const res = await fetch(`${base}settings.json`);
+    if (!res.ok) return { start: null, background: null };
+    const json = await res.json();
+    return { start: superSplatCamera(json), background: superSplatBackground(json) };
+  } catch {
+    return { start: null, background: null };
+  }
+}
+
+/** SuperSplat's background colour: three numbers 0-1 (sRGB, as its colour picker shows them). */
+function superSplatBackground(json: any): string | null {
+  const c = json?.background?.color;
+  if (!Array.isArray(c) || c.length < 3 || !c.slice(0, 3).every(Number.isFinite)) return null;
+  return '#' + c.slice(0, 3).map((v: number) => Math.round(Math.min(Math.max(v, 0), 1) * 255).toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Where SuperSplat's own viewer starts on a scene (its settings.json), as
+ * our camera (target, distance, yaw, pitch) and vertical field of view. SuperSplat
  * shows the data turned 180° about z (x and y negated) with y up; we show it
  * with -y up, so its points map to ours by negating x and y. Its fov spans the
  * longer side of the view (horizontal on a landscape window).
  */
-async function superSplatCamera(base: string): Promise<{ camera: SceneInfo['camera']; fov: number } | null> {
+function superSplatCamera(json: any): { camera: SceneInfo['camera']; fov: number } | null {
   try {
-    const res = await fetch(`${base}settings.json`);
-    if (!res.ok) return null;
-    const json = await res.json();
     // Older scenes have one camera, not a list of them.
     const cam = json?.cameras?.[0]?.initial ?? json?.camera;
     const ok = (v: unknown): v is number[] => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite);
@@ -439,6 +465,7 @@ async function loadWithLevels(url: string, title: string, camera?: SceneInfo['ca
 /** A file or URL of the user's own (or a link to a scene on SuperSplat, Polycam, Hugging Face or GitHub). */
 async function openOwn(src: string | File) {
   sceneSrc = typeof src === 'string' ? { url: src } : null;
+  sceneBackground = null;
   const ssId = typeof src === 'string' ? superSplatId(src) : null;
   if (ssId) {
     const name = `SuperSplat ${ssId}`;
@@ -449,20 +476,21 @@ async function openOwn(src: string | File) {
     loading.show(`Finding SuperSplat scene ${ssId}…`);
     const token = ++ownToken;
     let url: string;
-    let view: ReturnType<typeof superSplatCamera>;
+    let settings: ReturnType<typeof superSplatSettings>;
     try {
       const found = await superSplatContent(ssId);
       url = found.url;
-      view = superSplatCamera(found.base);
+      settings = superSplatSettings(found.base);
     } catch (e) {
       if (token !== ownToken) return;
       status(`Couldn't open ${src}: ${(e as Error).message}`);
       loading.error(`Couldn't open ${src}: ${(e as Error).message}`);
       return;
     }
-    const start = await view;
+    const { start, background } = await settings;
     if (token !== ownToken) return;
     if (start) viewer.controls.fov = start.fov;
+    sceneBackground = background;
     await loadWithLevels(url, name, start?.camera, () => token === ownToken);
     return;
   }
@@ -513,6 +541,7 @@ async function showScene(id: string, ownLook = false) {
   flip.checked = true;
   viewer.controls.fov = ((sc.fov ?? 50) * Math.PI) / 180;
   ownToken++;
+  sceneBackground = null;
   await loadWithLevels(sc.url, sc.title, sc.camera, () => picker.current() === sc.id);
 }
 
