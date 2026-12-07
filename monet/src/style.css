@@ -2,6 +2,8 @@
    ../../demo/panel.css): docked at the right, with the picture beside it.
    Here, the HUD over the picture. */
 @import '../../demo/panel.css';
+/* The demo's scene picker, Camera menu, Stats and drop target (see ../../demo/shared.css). */
+@import '../../demo/shared.css';
 
 /* Where the picture is: left of the panel, or above it on narrow screens
    (where the panel docks along the bottom). The HUD keeps to it. */
@@ -19,7 +21,23 @@
   background: #fffaf2e8; border: 1px solid #0000001a; border-radius: 10px;
   box-shadow: 0 2px 10px #0000001a; backdrop-filter: blur(6px);
 }
-#hud-top { top: 12px; left: 12px; display: flex; gap: 14px; align-items: center; padding: 7px 12px; }
+#hud-top { z-index: 3; top: 12px; left: 12px; display: flex; gap: 10px; align-items: flex-start; padding: 6px 8px 6px 12px; max-width: calc(100% - var(--stage-right) - 24px); }
+#hud-top > .brand { align-self: center; }
+#hud-top > button { align-self: center; }
+/* The demo's scene picker, as in its own panel at the top left. */
+#hud-top .scene-picker { width: 250px; min-width: 0; }
+#hud-top .scene-card { border-color: transparent; background: transparent; padding: 3px 6px 3px 3px; }
+#hud-top .scene-card:hover { background: #fff; border-color: #0000001a; }
+#hud-top .scene-thumb { width: 52px; height: 32px; }
+#hud-top .lod-row { margin: 4px 4px 2px; }
+#hud-top .scene-pop { left: -6px; right: -6px; top: calc(100% + 10px); }
+.hud-icon {
+  display: grid; place-items: center; width: 28px; height: 26px; padding: 0; cursor: pointer; color: #4a4238;
+  border: 1px solid #0000002a; border-radius: 6px; background: #fff;
+}
+.hud-icon:hover { color: #2b2620; border-color: #00000045; }
+.hud-icon:disabled { cursor: progress; opacity: 0.6; }
+.hud-icon[hidden] { display: none; }
 .brand { font-weight: 700; letter-spacing: 0.02em; color: #b5562e; font-size: 15px; }
 .pick { display: flex; gap: 6px; align-items: center; color: #4a4238; }
 .pick select { width: auto; border: 1px solid #0000002a; border-radius: 6px; background: #fff; padding: 2px 4px; }
@@ -36,7 +54,10 @@
   max-width: calc(100% - var(--stage-right) - 190px);
   display: flex; flex-direction: column; align-items: flex-start; gap: 8px; pointer-events: none;
 }
-#hud-bottom > .hud { position: static; pointer-events: auto; }
+#hud-bottom > .hud, #hud-bottom > #camera-panel { position: static; pointer-events: auto; }
+/* The demo's Camera menu, over the key hints; open, it has room up to the top bar. */
+#hud-bottom > #camera-panel { max-height: calc(100vh - var(--stage-bottom) - 200px); }
+#camera-panel.open { width: 340px; }
 #hud-controls { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; padding: 7px 10px; }
 /* (The panel's toggles are .segmented too: these are the HUD's own.) */
 .hud .segmented { display: flex; gap: 0; margin: 0; background: #0000000d; border-radius: 7px; padding: 2px; }
@@ -102,3 +123,19 @@ html.panel-collapsed #stack { display: none; }
 /* A kind of pseudo-splat switched by its heading; while it's off its knobs stay, grayed out. */
 .sub-check { display: flex; gap: 5px; align-items: center; cursor: pointer; }
 .sub-check input { margin: 0; }
+
+/* The strokes drawn of the scene's splats, under the dock (as the demo's). */
+#status { padding: 8px 14px 10px; border-top: 1px solid var(--line); color: #6b6156; font-size: 12px; }
+#status:empty { display: none; }
+#status:has(> .help) { display: flex; align-items: center; gap: 6px; }
+
+/* Full screen: only the picture, and the top bar's buttons while the mouse moves. */
+#fullscreen .exit, #fullscreen[aria-pressed=true] .enter { display: none; }
+#fullscreen[aria-pressed=true] .exit { display: block; }
+html.fullscreen { --stage-right: 0px; --stage-bottom: 0px; }
+html.fullscreen #panel, html.fullscreen #hud-bottom, html.fullscreen #blend, html.fullscreen #fps,
+html.fullscreen #hud-top > :not(#fullscreen) { display: none; }
+html.fullscreen #hud-top { transition: opacity 0.3s; }
+html.fullscreen.idle #hud-top { opacity: 0; pointer-events: none; }
+html.fullscreen.idle #stage { cursor: none; }
+html.fullscreen #stage { inset: 0; }

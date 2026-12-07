@@ -200,6 +200,18 @@ export class MonetViewer extends SplootViewer {
     this.onLoading?.(this.loading, ready);
   }
 
+  /**
+   * Say where the next scene is before its splats start loading: finding
+   * it (`note` saying what's being done: a SuperSplat scene's files, say),
+   * or failed there (`error`). The camera's held as for a load, and a load
+   * still going for the scene before no longer says how it went.
+   */
+  findingScene(note: string, error?: string) {
+    ++this.sceneAsked;
+    this.sceneLoad = error ? { state: 'failed', note: error } : { state: 'loading', note, since: performance.now() };
+    this.loadChanged();
+  }
+
   /** Load the scene's splats (see SplootViewer.load); the camera's held until it, the character and the collision are in. */
   async load(src: string | Blob | ArrayBuffer, opts: LoadOptions = {}): Promise<SplatData> {
     const asked = ++this.sceneAsked;

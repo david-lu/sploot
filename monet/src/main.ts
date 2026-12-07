@@ -4,7 +4,12 @@
  */
 import { MonetViewer, defaultShadow, type CameraView, type LoadPart, type MoveKind, type ShadowStyle } from './viewer';
 import { CAST_SHADOW_BLENDS, type CastShadowBlend, type ColorEffect } from 'sploot';
-import { buildVisualPanel, dockPanel, el, frameRate, startPreset } from '../../demo/visual-panel';
+import { buildVisualPanel, dockPanel, el, frameRate, isSkyFile, openSections, rememberOpen, startPreset } from '../../demo/visual-panel';
+import { scenePicker } from '../../demo/scene-picker';
+import { sampleScenes } from '../../demo/scenes';
+import { DEFAULT_MAX_SPLATS, levelCounts, openSource, sourceName, type Source } from '../../demo/open-scene';
+import { cleanupSettings } from '../../demo/cleanup-ui';
+import { fullscreenButton, screenshotButton, statusLine } from '../../demo/stage-buttons';
 import { stackPanels } from './panel-stack';
 import { percent, scrubNumber } from '../../demo/scrub-number';
 import { withHelpButton } from '../../demo/popup';
@@ -16,45 +21,13 @@ import { dynamicsKnobs } from './dynamics';
 import { defaultSplatStyle, splatStyle, type FillSplats, type OutlineSplats, type PseudoSplatStyle, type SplatKnobs } from './splats';
 import { USER, presetLook } from '../../demo/presets';
 import { decodeLook, encodeLook } from '../../demo/share';
-import { applyViewParam, viewParam } from '../../demo/camera-ui';
+import { applyViewParam, buildCameraUI, viewParam } from '../../demo/camera-ui';
 import { linked, openLink, shareState as monetShareState } from './share';
 
-interface Scene {
-  id: string;
-  title: string;
-  url: string;
-  camera: { target: [number, number, number]; distance: number; yaw: number; pitch: number };
-  fov?: number;
-}
-
-// The sploot demo's sample scenes that are good to walk in (all Y-down).
-const scenes: Scene[] = [
-  {
-    id: 'ginkgo', title: 'Ginkgo grove',
-    url: 'https://d28zzqy0iyovbz.cloudfront.net/3c4333c9/v1/lod-meta.json',
-    camera: { target: [5.6717, -2.2739, -7.9189], distance: 8.1215, yaw: 0.224, pitch: -0.01552 },
-  },
-  {
-    id: 'utrecht', title: 'Utrecht canal',
-    url: 'https://d28zzqy0iyovbz.cloudfront.net/dda0fc0c/v1/lod-meta.json',
-    camera: { target: [5.2354, -2.3483, -3.1951], distance: 1.48, yaw: 1.8019, pitch: -0.0171 }, fov: 61,
-  },
-  {
-    id: 'calico', title: 'Calico Tanks trail',
-    url: 'https://d28zzqy0iyovbz.cloudfront.net/19312f07/v1/lod-meta.json',
-    camera: { target: [39.386, -0.797, 0.554], distance: 9, yaw: 1.5359, pitch: -0.0243 }, fov: 60,
-  },
-  {
-    id: 'beach', title: 'Ko Yao Yai beach',
-    url: 'https://d28zzqy0iyovbz.cloudfront.net/106d9869/v1/lod-meta.json',
-    camera: { target: [-2.552, -2.8171, -5.4628], distance: 4.8711, yaw: 2.7523, pitch: 0.0185 }, fov: 55,
-  },
-  {
-    id: 'jerash', title: 'Jerash forum',
-    url: 'https://d28zzqy0iyovbz.cloudfront.net/8e2a4194/v1/lod-meta.json',
-    camera: { target: [-41.3916, -4.5502, -65.8402], distance: 3.4641, yaw: 0.2083, pitch: -0.3517 }, fov: 70,
-  },
-];
+// The sploot demo's sample scenes (all Y-down), with its thumbnails (served
+// beside monet on the site, and by the dev server: see vite.config.ts); and
+// any scene of your own, as in the demo (see openOwn).
+const scenes = sampleScenes('/thumbs/');
 
 const params = new URLSearchParams(location.search);
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -129,6 +102,10 @@ loadCharacter(params.get('model') ?? who.url, params.get('model') ? undefined : 
 // --- The dock at the right: its panels stacked (see panel-stack.ts). The
 // style: the sploot demo's panel of visual settings (see demo/visual-panel.ts),
 // the same sections doing the same; and the character's own.
+// Cleanup and simplify as scenes load, as in the demo; after they change the
+// splats, the panel's rule shares follow (and the collision's built again).
+const settings = cleanupSettings(viewer, params, () => panel.refresh());
+let cleanup!: ReturnType<typeof settings.build>;
 const panel = buildVisualPanel({
   viewer,
   controls: $('controls'),
@@ -136,7 +113,12 @@ const panel = buildVisualPanel({
   fps: frameRate(viewer, $('stage'), () => [{ name: 'character (animation, bones)', ms: viewer.characterMs }]),
   preset: start.value,
   params,
+  // The demo's Cleanup & simplify, between Background and Rendering (see cleanup-ui.ts).
+  afterBackground: (section) => { cleanup = settings.build(section('Cleanup & simplify', false, false)); },
+  look: { get: () => cleanup.get(), set: (l) => cleanup.set(l) },
+  onSplatsChanged: () => settings.drawStats(),
 });
+panel.section('Stats', false, false).append(settings.stats);
 if (start.value.startsWith(USER)) panel.setLook(presetLook(start.value));
 if (shared) panel.applyShareState(shared);
 if (params.get('mode') === 'splat') ($('mode').querySelector('[data-mode=splat]') as HTMLButtonElement | null)?.click();
@@ -768,38 +750,184 @@ const showLoading = (parts = viewer.loading, ready = viewer.ready) => {
 };
 viewer.onLoading = (parts, ready) => showLoading(parts, ready);
 
-// --- Scenes.
-const scenePick = $<HTMLSelectElement>('scene');
-for (const s of scenes) scenePick.append(new Option(s.title, s.id));
-let loadId = 0;
-async function showScene(id: string) {
-  const s = scenes.find((x) => x.id === id) ?? scenes[0];
-  scenePick.value = s.id;
-  const my = ++loadId;
-  viewer.controls.fov = ((s.fov ?? 50) * Math.PI) / 180;
-  sceneTitle = s.title;
+// --- Scenes: the sploot demo's picker at the top left (its samples, a file
+// or URL of your own, a streamed scene's levels of detail), and a file
+// dropped on the picture (a scene, or a sky), opened as the demo opens them
+// (see ../../demo/open-scene.ts). The address bar keeps the scene (?scene=
+// or ?url=), for a reload or the Camera menu's link.
+const picker = scenePicker({
+  scenes,
+  onScene: (id) => { setSceneParam('scene', id); void showScene(id); },
+  onOpen: (src) => { setSceneParam('url', typeof src === 'string' ? src : null); void openOwn(src); },
+});
+$('scene-slot').replaceWith(picker.el);
+const flip = picker.flip;
+function setSceneParam(key: 'scene' | 'url', value: string | null) {
+  const u = new URL(location.href);
+  for (const k of ['scene', 'url', 'up', 'lod']) u.searchParams.delete(k);
+  if (value !== null) u.searchParams.set(key, value);
+  history.replaceState(null, '', u);
+}
+/** Where the open scene came from, for share links: a sample's id or a URL (null: a file of yours, which a link can't carry). */
+let sceneSrc: { scene: string } | { url: string } | null = null;
+/** The colour the scene's own viewer shows behind it (SuperSplat's), its sky where it has no sky splats. */
+let sceneBackground: string | null = null;
+/** The open scene's level of detail (streamed scenes), for share links; a link's, for the first scene. */
+let sceneLod: number | null = null;
+let lodParam = params.has('lod') ? Number(params.get('lod')) : null;
+/** The scene's name, for saved pictures. */
+let sceneName = 'monet';
+// The scene's starting view, for the Camera menu's Reset view.
+let home: { camera?: Parameters<typeof viewer.controls.set>[0]; fov: number } = { fov: viewer.controls.fov };
+function resetView() {
+  viewer.controls.set({ fov: home.fov, roll: 0 });
+  if (home.camera) viewer.controls.set(home.camera);
+  else viewer.fit();
+}
+const status = statusLine(viewer, $('status'));
+
+let loadAbort: AbortController | null = null;
+/** The last scene loaded, to load again the other way up. */
+let last: { src: string | File; camera?: Source['camera']; title: string; lod?: number } | null = null;
+/**
+ * Load `src` (a level of detail `lod` of a streamed one; `fit: false`, from
+ * where the camera is, as for another level), the way up the Y-down box
+ * says, cleaned up and simplified as the panel says. The loading card says
+ * how it's going (see showLoading).
+ */
+async function load(src: string | File, camera: Source['camera'], title: string, more: { lod?: number; fit?: boolean } = {}) {
+  loadAbort?.abort();
+  const abort = (loadAbort = new AbortController());
+  sceneTitle = title;
+  sceneLod = more.lod ?? null;
+  last = { src, camera, title, lod: more.lod };
+  status.message('');
   try {
-    await viewer.load(s.url, { up: [0, -1, 0] });
-    if (my !== loadId) return;
-    viewer.controls.set({ ...s.camera, roll: 0 });
-    viewer.controls.speed = viewer.suggestedSpeed();
+    await viewer.load(src, {
+      up: flip.checked ? [0, -1, 0] : [0, 1, 0],
+      cleanup: settings.cleanup(),
+      simplify: settings.simplify(),
+      signal: abort.signal,
+      ...more,
+    });
+    if (abort.signal.aborted) return;
+    sceneName = title;
+    if (more.fit !== false) {
+      home = { camera, fov: viewer.controls.fov };
+      viewer.controls.set({ ...(camera ?? {}), roll: 0 });
+      // Move speed (flying) to suit the scene, its target out on it first (see the demo's load).
+      viewer.targetScene();
+      viewer.controls.speed = viewer.suggestedSpeed();
+    }
     // A link's view (where she stands and which way she looks), for the first scene only.
     if (camParam && applyViewParam(viewer, camParam)) camParam = null;
-    // The panel's rule shares for this scene, and the background it had last
+    status.count();
+    // The panel's rule shares and the Stats, and the background it had last
     // time (or its own sky), as in the demo.
-    panel.refresh();
-    panel.applySceneSky(s.id);
+    settings.showStats();
+    panel.applySceneSky(picker.current() ?? (typeof src === 'string' ? src : `file:${src.name}`), sceneBackground);
   } catch (e) {
     // (The loading card says why.)
-    if (my === loadId) console.error(`monet: couldn't load ${s.title}:`, e);
+    if (!abort.signal.aborted) console.error(`monet: couldn't load ${title}:`, e);
   }
 }
-scenePick.onchange = () => {
-  const url = new URL(location.href);
-  url.searchParams.set('scene', scenePick.value);
-  history.replaceState(null, '', url);
-  void showScene(scenePick.value);
+
+/** A streamed scene's levels as chips (the finest with at most 1.5M splats by default), then load it. */
+async function loadWithLevels(url: string, title: string, camera: Source['camera'], isCurrent = () => true) {
+  const counts = await levelCounts(url);
+  if (!isCurrent()) return;  // switched away meanwhile
+  if (!counts) {
+    picker.setLevels(null, 0, () => {});
+    return load(url, camera, title);
+  }
+  const auto = Math.max(counts.findIndex((n) => n <= DEFAULT_MAX_SPLATS), 0);
+  const lod = lodParam !== null && lodParam >= 0 && lodParam < counts.length ? lodParam : auto;
+  lodParam = null;  // only for the first scene
+  // Another level keeps the current view.
+  picker.setLevels(counts.map((count, i) => ({ count, auto: i === auto })), lod, (i) => load(url, undefined, title, { lod: i, fit: false }));
+  return load(url, camera, title, { lod });
+}
+
+let ownToken = 0;
+let flipBySite = false;  // the Y-down box was set by a site (SuperSplat, Polycam), not by you
+/** A file or URL of your own (or a link to a scene on SuperSplat, Polycam, Hugging Face or GitHub), as the demo opens it. */
+async function openOwn(src: string | File) {
+  sceneSrc = typeof src === 'string' ? { url: src } : null;
+  sceneBackground = null;
+  const token = ++ownToken;
+  const name = sourceName(src);
+  picker.own(name);
+  picker.setLevels(null, 0, () => {});
+  sceneTitle = name;
+  loadAbort?.abort();
+  viewer.findingScene(typeof src === 'string' ? 'finding it' : 'opening it');
+  let found: Source;
+  try {
+    found = await openSource(src, viewer.canvas.clientWidth / Math.max(viewer.canvas.clientHeight, 1));
+  } catch (e) {
+    if (token === ownToken) viewer.findingScene('', (e as Error).message);
+    return;
+  }
+  if (token !== ownToken) return;
+  // A site that says which way is up sets it for its scene only.
+  if (found.up) {
+    flip.checked = found.up === '-y';
+    flipBySite = true;
+  } else if (flipBySite) {
+    flip.checked = true;
+    flipBySite = false;
+  }
+  if (found.fov) viewer.controls.fov = found.fov;
+  sceneBackground = found.background;
+  picker.own(found.name);
+  if (typeof found.src === 'string') await loadWithLevels(found.src, found.name, found.camera, () => token === ownToken);
+  else await load(found.src, undefined, found.name);
+}
+
+/** Show a sample scene, in the look it comes with (if it has one) unless `ownLook` (a link's look wins). */
+async function showScene(id: string, ownLook = false) {
+  const sc = scenes.find((x) => x.id === id) ?? scenes[0];
+  sceneSrc = { scene: sc.id };
+  if (sc.look && !ownLook) {
+    const st = await decodeLook(sc.look);
+    if (st) panel.applyShareState(st);
+  }
+  picker.select(sc.id);
+  flip.checked = true;
+  flipBySite = false;
+  viewer.controls.fov = ((sc.fov ?? 50) * Math.PI) / 180;
+  ownToken++;
+  sceneBackground = null;
+  await loadWithLevels(sc.url, sc.title, sc.camera, () => picker.current() === sc.id);
+}
+
+// The Y-down box: the scene loaded again the other way up (the collision's
+// built for the way up it's loaded with).
+flip.onchange = () => {
+  flipBySite = false;
+  if (last) void load(last.src, last.camera, last.title, { lod: last.lod });
 };
+const stage = $('stage');
+stage.addEventListener('dragover', (e) => {
+  e.preventDefault();
+  stage.classList.add('drop');
+});
+stage.addEventListener('dragleave', () => stage.classList.remove('drop'));
+stage.addEventListener('drop', (e) => {
+  e.preventDefault();
+  stage.classList.remove('drop');
+  const f = e.dataTransfer?.files[0];
+  if (f && isSkyFile(f)) panel.setSkyFrom(f);
+  else if (f) { setSceneParam('url', null); void openOwn(f); }
+});
+
+// The demo's Camera menu, at the bottom left: Walk or Fly (flying with
+// physics: walls stop you, no falling), how dragging goes, the lens, the
+// move speed (flying) and where the camera is.
+buildCameraUI(viewer, $('camera-panel'), el, resetView, openSections.Camera ?? false, (on) => rememberOpen('Camera', on));
+// Full screen (F) and a saved picture, at the top left (see stage-buttons.ts).
+fullscreenButton($<HTMLButtonElement>('fullscreen'));
+screenshotButton($<HTMLButtonElement>('screenshot'), viewer, () => sceneName);
 
 // --- Camera and physics.
 const viewButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-view]')];
@@ -826,7 +954,7 @@ const showCollision = $<HTMLInputElement>('show-collision');
 showCollision.checked = viewer.showCollision;
 showCollision.onchange = () => (viewer.showCollision = showCollision.checked);
 // (Keys go to the picture, not to whichever control was last clicked.)
-for (const el of document.querySelectorAll<HTMLElement>('#hud-controls button, #hud-controls input, #hud-top select')) {
+for (const el of document.querySelectorAll<HTMLElement>('#hud-controls button, #hud-controls input, #hud-top > button')) {
   el.addEventListener('change', () => el.blur());
   el.addEventListener('click', () => { if (el.tagName === 'BUTTON') el.blur(); });
 }
@@ -846,7 +974,12 @@ panelEl.addEventListener('change', (e) => { if (e.target instanceof HTMLSelectEl
 async function shareLink() {
   const u = new URL(location.pathname, location.origin);
   const q = u.searchParams;
-  q.set('scene', scenePick.value);
+  if (sceneSrc && 'scene' in sceneSrc) q.set('scene', sceneSrc.scene);
+  else if (sceneSrc) {
+    q.set('url', sceneSrc.url);
+    if (!flip.checked) q.set('up', 'y');
+  }
+  if (sceneLod !== null) q.set('lod', String(sceneLod));
   const model = params.get('model');
   if (model) q.set('model', model);
   if (viewer.view === 'first') q.set('view', 'first');
@@ -860,7 +993,8 @@ $('share').onclick = async () => {
   let copied = true;
   try { await navigator.clipboard.writeText(url); } catch { copied = false; }
   if (!copied) history.replaceState(null, '', url);
-  showToast(copied ? 'Link copied: this scene, from here, with every setting' : 'The link\'s in the address bar', 3000);
+  const without = sceneSrc ? '' : ' (without your file: it can\'t go in a link)';
+  showToast((copied ? 'Link copied: this scene, from here, with every setting' : 'The link\'s in the address bar') + without, 3000);
 };
 
 // --- The pose blend, for watching the mechanics.
@@ -878,4 +1012,13 @@ setInterval(() => {
   ].join('\n');
 }, 100);
 
-void showScene(params.get('scene') ?? 'ginkgo');
+// The first scene: a link's own (?url=, the way up ?up= says), or a sample.
+{
+  const url = params.get('url');
+  if (url) {
+    flip.checked = params.get('up') !== 'y';
+    void openOwn(url);
+  } else {
+    void showScene(params.get('scene') ?? 'ginkgo', !!shared);
+  }
+}
