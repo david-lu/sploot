@@ -242,13 +242,13 @@ function parseCompressed(chunkView: DataView, chunk: Element, view: DataView, ve
     const d = ((rot & 1023) / 1023 - 0.5) * 2 * SQRT1_2;
     const m = Math.sqrt(Math.max(0, 1 - (a * a + b * b + d * d)));
     const largest = rot >>> 30;
-    // In x, y, z, w order, as PlayCanvas packs them.
+    // In w, x, y, z order (rot_0..rot_3) as PlayCanvas packs them, the same as ours.
     let j = 0;
     for (let k = 0; k < 4; k++) q[k] = k === largest ? m : [a, b, d][j++];
-    rotations[i * 4 + 0] = q[3];
-    rotations[i * 4 + 1] = q[0];
-    rotations[i * 4 + 2] = q[1];
-    rotations[i * 4 + 3] = q[2];
+    rotations[i * 4 + 0] = q[0];
+    rotations[i * 4 + 1] = q[1];
+    rotations[i * 4 + 2] = q[2];
+    rotations[i * 4 + 3] = q[3];
   }
   return { count, positions, scales, rotations, colors };
 }
