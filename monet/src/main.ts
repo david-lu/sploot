@@ -35,6 +35,11 @@ const scenes: Scene[] = [
     camera: { target: [5.6717, -2.2739, -7.9189], distance: 8.1215, yaw: 0.224, pitch: -0.01552 },
   },
   {
+    id: 'utrecht', title: 'Utrecht canal',
+    url: 'https://d28zzqy0iyovbz.cloudfront.net/dda0fc0c/v1/lod-meta.json',
+    camera: { target: [5.2354, -2.3483, -3.1951], distance: 1.48, yaw: 1.8019, pitch: -0.0171 }, fov: 61,
+  },
+  {
     id: 'calico', title: 'Calico Tanks trail',
     url: 'https://d28zzqy0iyovbz.cloudfront.net/19312f07/v1/lod-meta.json',
     camera: { target: [39.386, -0.797, 0.554], distance: 9, yaw: 1.5359, pitch: -0.0243 }, fov: 60,

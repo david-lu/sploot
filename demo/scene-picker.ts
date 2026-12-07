@@ -13,6 +13,8 @@ export interface SceneInfo {
   fov?: number;
   /** The look it comes with, as a share link's `look` parameter (see share.ts): set when it's picked. */
   look?: string;
+  /** A picture of it from where it's published (its SuperSplat thumbnail, say), for the list. */
+  thumb?: string;
 }
 
 /** A level of detail to offer: its splat count, and whether it's the default. */
@@ -33,9 +35,9 @@ const fmtCount = (n: number) => (n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) 
 
 /**
  * The scene picker at the top of the panel: a card with the current scene
- * that opens a list of the sample scenes (each with a thumbnail of how it
- * last looked here) and a place to open your own; then the scene's levels
- * of detail, as chips.
+ * that opens a list of the sample scenes (each with its published thumbnail,
+ * or else a picture of how it last looked here) and a place to open your
+ * own; then the scene's levels of detail, as chips.
  */
 export function scenePicker(opts: {
   scenes: SceneInfo[];
@@ -45,11 +47,21 @@ export function scenePicker(opts: {
   const thumbs: Record<string, string> = (() => {
     try { return JSON.parse(localStorage.getItem(THUMBS_KEY) ?? '{}'); } catch { return {}; }
   })();
+  // Its published thumbnail first (there from the first visit, and the
+  // scene as its author shows it), else how it last looked here, else its
+  // initial; one that won't load falls back to the next.
   const thumb = (id: string | null, title: string) => {
     const box = el('span', { className: 'scene-thumb' });
-    const url = id ? thumbs[id] : undefined;
-    if (url) box.append(el('img', { src: url, alt: '' }));
-    else box.append(el('span', { className: 'scene-initial', textContent: title.trim()[0]?.toUpperCase() ?? '?' }));
+    const initial = () => box.replaceChildren(el('span', { className: 'scene-initial', textContent: title.trim()[0]?.toUpperCase() ?? '?' }));
+    const urls = [opts.scenes.find((s) => s.id === id)?.thumb, id ? thumbs[id] : undefined].filter((u): u is string => !!u);
+    const next = () => {
+      const url = urls.shift();
+      if (!url) return initial();
+      const img = el('img', { src: url, alt: '', loading: 'lazy', decoding: 'async' });
+      img.onerror = next;
+      box.replaceChildren(img);
+    };
+    next();
     return box;
   };
 
@@ -189,8 +201,9 @@ export function scenePicker(opts: {
       });
       levels.replaceChildren(...chips);
     },
-    /** Keep a small picture of a sample scene for the list (from a full-size data URL). */
+    /** Keep a small picture of a sample scene for the list (from a full-size data URL), for one with no published thumbnail. */
     async saveThumb(id: string, dataUrl: string) {
+      if (opts.scenes.find((s) => s.id === id)?.thumb) return;
       const img = new Image();
       img.src = dataUrl;
       await img.decode();
