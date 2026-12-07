@@ -155,6 +155,11 @@ export class MonetViewer extends SplootViewer {
   private nearGrid: CollisionGrid | null = null;
   private floorFrom: object | null = null;
   private measuredIn: object | null = null;
+  /**
+   * Settles a moment after the latest `load` is done: whoever loaded the
+   * scene has placed the camera at its start by then (see measureFirst).
+   */
+  private placed: Promise<void> = Promise.resolve();
 
   constructor(opts: MonetOptions = {}) {
     // Sorted on the GPU, in the frame: the order is always the frame's own,
@@ -247,6 +252,8 @@ export class MonetViewer extends SplootViewer {
   async load(src: string | Blob | ArrayBuffer, opts: LoadOptions = {}): Promise<SplatData> {
     const asked = ++this.sceneAsked;
     const since = performance.now();
+    let place = () => {};
+    this.placed = new Promise((r) => (place = () => setTimeout(r, 0)));
     this.sceneLoad = { state: 'loading', progress: 0, since };
     this.loadChanged();
     const mine = () => asked === this.sceneAsked && !this.disposed;
@@ -273,6 +280,8 @@ export class MonetViewer extends SplootViewer {
         this.loadChanged();
       }
       throw e;
+    } finally {
+      place();
     }
   }
 
@@ -883,14 +892,14 @@ export class MonetViewer extends SplootViewer {
    * fraction of the scene, and the body measured on it. So the view's where
    * it'll stay from the first frame of the scene drawn (the boom's length is
    * in eye heights), not moved once the rest comes in. The column's round
-   * where the camera is once its load's placed it (a moment after the
-   * splats are in), and built again wider, or round where the camera's
-   * moved to, if that's not inside it.
+   * where the camera is once its load's placed it (see `placed`), and built
+   * again wider, or round where the camera's moved to, if that's not inside it.
    */
   private async measureFirst(src: object, use: Uint8Array, opts: { threshold: number; voxel: number; up: Vec3 }, signal: AbortSignal) {
     const { data } = this.cleaned!;
-    // (Whoever loaded the scene places the camera once the load's resolved.)
-    await new Promise((r) => setTimeout(r, 0));
+    // (Whoever loaded the scene places the camera once the load's resolved,
+    // which may be a frame or more after the splats are in.)
+    await this.placed;
     const up = opts.up, p = data.positions;
     const flat = (d: Vec3) => {
       const a = d[0] * up[0] + d[1] * up[1] + d[2] * up[2];

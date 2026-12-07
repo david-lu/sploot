@@ -313,8 +313,16 @@ function voxelize(positions: Float32Array, scales: Float32Array, rotations: Floa
         const over = dens[k + upStep];
         if (over >= solidD) continue;
         const lnOver = Math.log(Math.max(over, cut));
-        const f = (lnSolid - lnOver) / Math.max(Math.log(dens[k]) - lnOver, 1e-6);
-        btop[nb * 64 + b] = Math.round(Math.min(Math.max(f, 0), 1) * 255);
+        let f = Math.min(Math.max((lnSolid - lnOver) / Math.max(Math.log(dens[k]) - lnOver, 1e-6), 0), 1);
+        // A floor with nothing solid under it (ground a voxel thick: a layer
+        // of big flat splats, a lip): the smooth field has it only blended
+        // with the empty voxels over and under it, so it reaches the surface
+        // (see floorValue) only if the surface is no lower than a third of
+        // the way down it. Else the field passes it by, and the ground's
+        // full of holes to anything that looks for it (the floor under the
+        // body, the camera's boom).
+        if (dens[k - upStep] < solidD) f = Math.min(f, 1 / 3);
+        btop[nb * 64 + b] = Math.round(f * 255);
       }
       bx[nb] = (ox + qx) >> 2; by[nb] = (oy + qy) >> 2; bz[nb] = (oz + qz) >> 2;
       blo[nb] = mlo >>> 0; bhi[nb] = mhi >>> 0;
@@ -632,17 +640,34 @@ export class CollisionGrid {
    * How far along `dir` (a unit vector) from `p` the smooth surface is (see
    * field), up to `max`; null if none, or if p is in the solid. Marched a
    * quarter of a voxel at a time (the smallest thing, a lone voxel, is one
-   * across), then found to a few thousandths of one.
+   * across), then found to a few thousandths of one. Only where the ray's in
+   * the grid's box (a voxel round it, where the smooth solid can reach):
+   * there's nothing outside it, however far `max` is (a scene's bounds, with
+   * splats far out, can be millions of voxels across).
    */
   raycast(p: Vec3, dir: Vec3, max: number): number | null {
     if (this.field(p) >= ISO) return null;
+    const v = this.voxel, o = this.origin;
+    let from = 0;
+    for (let a = 0; a < 3; a++) {
+      const lo = o[a] - v, hi = o[a] + (this.dims[a] + 1) * v;
+      if (Math.abs(dir[a]) < 1e-12) {
+        if (p[a] < lo || p[a] > hi) return null;
+        continue;
+      }
+      let t0 = (lo - p[a]) / dir[a], t1 = (hi - p[a]) / dir[a];
+      if (t0 > t1) [t0, t1] = [t1, t0];
+      from = Math.max(from, t0);
+      max = Math.min(max, t1);
+    }
+    if (from >= max) return null;
     const at = this.rayPoint;
     const f = (t: number) => {
       at[0] = p[0] + dir[0] * t; at[1] = p[1] + dir[1] * t; at[2] = p[2] + dir[2] * t;
       return this.field(at);
     };
-    const step = this.voxel / 4;
-    for (let t0 = 0; t0 < max;) {
+    const step = v / 4;
+    for (let t0 = from; t0 < max;) {
       const t1 = Math.min(t0 + step, max);
       if (f(t1) >= ISO) {
         let a = t0, b = t1;
