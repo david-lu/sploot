@@ -51,7 +51,8 @@ export async function loadSplatUrl(
     if (done) break;
     chunks.push(value);
     loaded += value.byteLength;
-    onProgress(loaded, total);
+    // A gzipped response's length is its compressed size, and passes; from there it's not known.
+    onProgress(loaded, loaded > total ? 0 : total);
   }
   const all = new Uint8Array(loaded);
   let o = 0;
