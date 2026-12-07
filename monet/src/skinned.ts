@@ -89,7 +89,7 @@ uniform vec2 uPaint[2];   // dabs per model unit, and how much paint (0: none)
 // noise's frequency (a model unit), and while the strokes are animated, their step (0: still).
 uniform vec2 uTexWobble;
 uniform uint uStep;
-uniform float uRough;  // how rough, paint-like, the light's edges and the silhouette are (0: smooth)
+uniform vec2 uRough;   // how rough, paint-like, the light's edges and the silhouette are (0: smooth); and her roundest part's radius, pixels
 uniform vec2 uEdge;    // how far the light's edges wobble (in the light's cosine), and its waves per model unit
 uniform vec2 uRagged;  // how deep the silhouette's ragged band is (pixels; 0: smooth), and pixels a model unit
 uniform vec4 uJitter[2];  // how much each dab varies: brightness, saturation, hue (radians), warmth
@@ -226,12 +226,17 @@ void main() {
   // Rough: the silhouette broken, as a brush leaves it: where the surface
   // turns away, gaps by noise on the body (redrawn at each step when the
   // textures wobble). (Before the depth and edge passes, so they match.)
-  float rough = uRough * (1.0 - 0.6 * soft);
+  // (Only as near the outline as a part as round as hers would be: a
+  // rounded part's graze g is about √(2d/r) d pixels in from its outline, so
+  // there d is about g²r/2. A flat part seen edge-on, a hat's brim from her
+  // eye's height, grazes all across, far in from any outline: left whole,
+  // not broken up into a lattice.)
+  float rough = uRough.x * (1.0 - 0.6 * soft);
   if (rough > 0.0) {
     float graze = abs(dot(normalize(vNormal), normalize(vPos)));
     vec3 sq = vBind * uPaint[0].x * 2.5 + float(uStep % 251u) * vec3(1.7, 2.3, 0.9);
     float gap = 0.65 * fnoise(sq) + 0.35 * fnoise(sq * 2.7 + 5.0);
-    if (graze < (min(rough, 1.0) * 0.32 + max(rough - 1.0, 0.0) * 0.16) * gap) discard;
+    if (graze < (min(rough, 1.0) * 0.32 + max(rough - 1.0, 0.0) * 0.16) * gap && inPx < graze * graze * uRough.y * 0.5) discard;
   }
   // Ragged: the outline bitten into, as a dry brush leaves a painted
   // shape's edge, across a band uRagged.x pixels deep: big notches and
@@ -831,7 +836,8 @@ export class SkinnedLayer implements Layer {
     gl.uniform4fv(g.u.uJitter, pt.flatMap((p) => [Math.max(p.brightness, 0), Math.max(p.saturation, 0), (Math.max(p.hue, 0) * Math.PI) / 180, Math.max(p.warmth, 0)]));
     gl.uniform3fv(g.u.uDab, pt.flatMap((p) => [Math.max(p.shade, 0), Math.max(p.bristles, 0), Math.max(p.stretch, 0.2)]));
     gl.uniform1uiv(g.u.uDabStep, pt.map((p) => (p.animated ? this.paintStep : 0)));
-    gl.uniform1f(g.u.uRough, Math.min(Math.max(this.rough, 0), 2));
+    // (Her roundest part, her middle: about an eighth of her height across, as a radius.)
+    gl.uniform2f(g.u.uRough, Math.min(Math.max(this.rough, 0), 2), 0.12 * this.height * this.pxPerUnit(gl, ctx));
     gl.uniform2f(g.u.uEdge, Math.max(this.edge.amount, 0), Math.max(this.edge.waves, 1) / this.height);
     gl.uniform2f(g.u.uRagged, Math.max(this.ragged, 0) * ctx.height / 1000, this.pxPerUnit(gl, ctx));
     const wob = this.wobble.textures;

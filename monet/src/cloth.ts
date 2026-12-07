@@ -191,6 +191,7 @@ export function buildCloth(model: SkinnedModel, restWorld: Float32Array, restSki
   const slot = new Int32Array(count * 4), weight = new Float32Array(count * 4);
   const owner = new Int32Array(count), garmentOf = new Int32Array(count);
   const sums = new Map<number, number>();
+  const triBox = boxes(T.length / 3, (t, c) => vx(T[t * 3 + c]), 3);
   columns.forEach((col, ci) => {
     // (The triangles it may sit on: those with a corner on its chains, or on either side's.)
     const tris: number[] = [];
@@ -219,7 +220,9 @@ export function buildCloth(model: SkinnedModel, restWorld: Float32Array, restSki
         }
       }
       let bestD = sums.size ? -1 : Infinity, bestT = -1, bestB = [1, 0, 0];
+      // (A triangle whose box is further off than the nearest found so far can't be nearer: skipped, unmeasured.)
       if (!sums.size) for (const t of tris) {
+        if (boxDist(triBox, t, p) > bestD + 1e-9) continue;
         const b = closestOnTriangle(p, vx(T[t * 3]), vx(T[t * 3 + 1]), vx(T[t * 3 + 2]));
         if (b.d < bestD) { bestD = b.d; bestT = t; bestB = b.bary; }
       }
@@ -258,12 +261,20 @@ export function buildCloth(model: SkinnedModel, restWorld: Float32Array, restSki
   const base = model.slots.length;
   const bones = new Uint16Array(B), weights = new Float32Array(W);
   const corner = [0, 0, 0, 0], cw = [0, 0, 0, 0];
+  // (A cell lies inside the box round its corners, so one whose box is further off than a cell already fitted can't be the nearest:
+  // skipped, unfitted. The bound is the cell with the nearest box, fitted first; then they're tried in order as ever, so a tie goes to the
+  // same one. With a fine mesh, tens of thousands of vertices, fitting each to every cell took seconds.)
+  const cellBox = boxes(cells.length / 4, (q, c) => pt(rest, cells[q * 4 + c]), 4);
   for (let v = 0; v < nv; v++) {
     if (!(cloth[v] > 0)) continue;
     const p = vx(v), g = find(dom[v]);
+    let bound = Infinity, nearest = -1, nearestBox = Infinity;
+    for (let q = 0; q < cells.length; q += 4) if (garmentOf[cells[q]] === g) { const b = boxDist(cellBox, q / 4, p); if (b < nearestBox) { nearestBox = b; nearest = q; } }
+    if (nearest >= 0) bound = inCell(rest, cells[nearest], cells[nearest + 1], cells[nearest + 2], cells[nearest + 3], p).d;
     let bestD = Infinity;
     for (let q = 0; q < cells.length; q += 4) {
       if (garmentOf[cells[q]] !== g) continue;
+      if (boxDist(cellBox, q / 4, p) > Math.min(bound, bestD) + 1e-9) continue;
       const r = inCell(rest, cells[q], cells[q + 1], cells[q + 2], cells[q + 3], p);
       if (r.d < bestD) {
         bestD = r.d;
@@ -300,6 +311,21 @@ function dot(a: number[], b: number[]) {
 }
 function mean(ps: number[][]) {
   return ps.length ? [0, 1, 2].map((k) => ps.reduce((s, p) => s + p[k], 0) / ps.length) : [0, 0, 0];
+}
+/** Boxes round `n` shapes of `k` corners each (min x y z, max x y z). */
+function boxes(n: number, corner: (i: number, c: number) => number[], k: number) {
+  const out = new Float32Array(n * 6);
+  for (let i = 0; i < n; i++) {
+    for (let a = 0; a < 3; a++) { out[i * 6 + a] = Infinity; out[i * 6 + 3 + a] = -Infinity; }
+    for (let c = 0; c < k; c++) { const q = corner(i, c); for (let a = 0; a < 3; a++) { out[i * 6 + a] = Math.min(out[i * 6 + a], q[a]); out[i * 6 + 3 + a] = Math.max(out[i * 6 + 3 + a], q[a]); } }
+  }
+  return out;
+}
+/** How far `p` is from box `i` (0 inside it). */
+function boxDist(b: Float32Array, i: number, p: number[]) {
+  let d = 0;
+  for (let a = 0; a < 3; a++) { const e = Math.max(b[i * 6 + a] - p[a], 0, p[a] - b[i * 6 + 3 + a]); d += e * e; }
+  return Math.sqrt(d);
 }
 function pt(a: Float32Array, i: number) {
   return [a[i * 3], a[i * 3 + 1], a[i * 3 + 2]];

@@ -108,6 +108,7 @@ const CHARACTERS: { key: string; label: string; url: string; title: string; clot
   { key: 'emma-trench', label: 'Ema (trench coat)', url: `${import.meta.env.BASE_URL}characters/emma-trench.glb`, title: 'Emma with a bob, in a trench coat to above the knee, belted in at the waist and open, over a turtleneck and baggy dark jeans, black gloves and Lass\'s shoes' },
   { key: 'lass', label: 'Lass', url: `${import.meta.env.BASE_URL}characters/lass.glb`, title: 'A lass, in a sailor top and skirt' },
   { key: 'nessa', label: 'Nessa', url: `${import.meta.env.BASE_URL}characters/nessa.glb`, title: 'Nessa, in her gym uniform' },
+  { key: 'nessa-dress', label: 'Nessa (pinafore)', url: `${import.meta.env.BASE_URL}characters/nessa-dress.glb`, title: 'Nessa in a brown check pinafore over a white blouse with a big bow at the neck, a black boater on wavy shoulder-length hair' },
   { key: 'sonia', label: 'Sonia', url: `${import.meta.env.BASE_URL}characters/sonia.glb`, title: 'Sonia, in her professor\'s coat', drop: [[-1.4, 3.08, -0.17, -1.1, 3.37, 0.12]] },
   { key: 'sonia-assistant', label: 'Sonia (assistant)', url: `${import.meta.env.BASE_URL}characters/sonia-assistant.glb`, title: 'Sonia, as the professor\'s assistant', drop: [[-0.62, 1.76, -0.18, 0.18, 3.4, 0.37], [-1.4, 3.08, -0.17, -1.1, 3.37, 0.12]] },
   { key: 'bea', label: 'Bea', url: `${import.meta.env.BASE_URL}characters/bea.glb`, title: 'Bea, in her gym uniform' },
