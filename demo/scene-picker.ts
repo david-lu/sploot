@@ -13,7 +13,7 @@ export interface SceneInfo {
   fov?: number;
   /** The look it comes with, as a share link's `look` parameter (see share.ts): set when it's picked. */
   look?: string;
-  /** A picture of it from where it's published (its SuperSplat thumbnail, say), for the list. */
+  /** A picture of it for the list, shipped with the page (painted by sploot: see the demo's scenes). */
   thumb?: string;
 }
 
@@ -35,8 +35,8 @@ const fmtCount = (n: number) => (n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) 
 
 /**
  * The scene picker at the top of the panel: a card with the current scene
- * that opens a list of the sample scenes (each with its published thumbnail,
- * or else a picture of how it last looked here) and a place to open your
+ * that opens a list of the sample scenes (each with its thumbnail, painted
+ * by sploot, or else a picture of how it last looked here) and a place to open your
  * own; then the scene's levels of detail, as chips.
  */
 export function scenePicker(opts: {
@@ -47,9 +47,8 @@ export function scenePicker(opts: {
   const thumbs: Record<string, string> = (() => {
     try { return JSON.parse(localStorage.getItem(THUMBS_KEY) ?? '{}'); } catch { return {}; }
   })();
-  // Its published thumbnail first (there from the first visit, and the
-  // scene as its author shows it), else how it last looked here, else its
-  // initial; one that won't load falls back to the next.
+  // Its shipped thumbnail first (there from the first visit), else how it
+  // last looked here, else its initial; one that won't load falls back to the next.
   const thumb = (id: string | null, title: string) => {
     const box = el('span', { className: 'scene-thumb' });
     const initial = () => box.replaceChildren(el('span', { className: 'scene-initial', textContent: title.trim()[0]?.toUpperCase() ?? '?' }));
@@ -201,7 +200,7 @@ export function scenePicker(opts: {
       });
       levels.replaceChildren(...chips);
     },
-    /** Keep a small picture of a sample scene for the list (from a full-size data URL), for one with no published thumbnail. */
+    /** Keep a small picture of a sample scene for the list (from a full-size data URL), for one with no thumbnail of its own. */
     async saveThumb(id: string, dataUrl: string) {
       if (opts.scenes.find((s) => s.id === id)?.thumb) return;
       const img = new Image();
