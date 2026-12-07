@@ -92,8 +92,7 @@ const loading = (() => {
   };
 })();
 
-// Public captures. The train yard is from the antimatter15/splat sample set; all are Y-down.
-const HF = 'https://huggingface.co/cakewalk/splat-data/resolve/main/';
+// Public captures, all Y-down.
 const scenes: SceneInfo[] = [
   // "[SeoulForest] Ginkgo Tree" by Hyungbok Lee, on SuperSplat (superspl.at/scene/3c4333c9).
   // Streamed SOG, in 4 levels of detail (0.6M-5M splats); 1.25M by default.
@@ -105,7 +104,19 @@ const scenes: SceneInfo[] = [
     url: 'https://d28zzqy0iyovbz.cloudfront.net/3c4333c9/v1/lod-meta.json',
     camera: { target: [5.6717, -2.2739, -7.9189], distance: 8.1215, yaw: 0.224, pitch: -0.01552 },
   },
-  { id: 'train', title: 'Train yard', credit: 'antimatter15', size: '33 MB', url: HF + 'train.splat', camera: { target: [0, 0, 0], distance: 5, yaw: 0.7, pitch: 0.05 } },
+  // "Utrecht Canal" by eggman, on SuperSplat (superspl.at/scene/dda0fc0c), made with Spirula
+  // Studio. Streamed SOG, in 3 levels of detail (0.75M-3M splats); 1.5M by default. It
+  // starts on the canal's wharf, looking along it, in its own look: Impressionist with
+  // charcoal tips, warmed and lifted, a warm haze far off, gaps filled, grainy paper.
+  {
+    id: 'utrecht',
+    title: 'Utrecht canal',
+    credit: 'eggman · SuperSplat',
+    url: 'https://d28zzqy0iyovbz.cloudfront.net/dda0fc0c/v1/lod-meta.json',
+    camera: { target: [5.2354, -2.3483, -3.1951], distance: 1.48, yaw: 1.8019, pitch: -0.0171 },
+    fov: 61,
+    look: 'z3VQ9j9swDP0vrytrxI5zOXhst04FOhYZFJuxhciSoY_cuYb_e0E7uOCuLdC0202SyPeIR4rkhAuqnDB4DhxRQfdyDdpZHSIIR59Ch2pC6NTAqBAGo2JkD4JPhgOq7wdC7LS12raoNlmxI0Q9COlJN7ET2-OOYNi28sqzzY5wZNuIp9wTgv7BX_QStdoQamecf3ln2wdCUP1g-LM4FtOe4AZV6zhKvLIUoTrERc8m2-UkiagQnTz3hMjPMXnRX3fK104ZzDOBTyeuo-QwIY5Lfl3ibyomr6J2VpJUtpWoE3oVFkWTYBah4QYUUQSj2y5aDouKvJgJnpvwR8prwkwY2Rj3dAeh9cz2Dnw9qnvgR5P4DnivWrZR_TVjnun_6_6Lindc8o_SVW_arNj-U-UPhIszqefodS00tupouEEVfeJr_VHlj1lBOPO4Dsnggn6JeJtAGXgbUdlkjPzpDZb_DjatI44KH06nplANCKp3SXybLN-W83yYCca5s4CV1f01jwmnIaB6IMTk1_C9u0i-2aZc759G2VK1_BJWy9fnZdGse2aBFoQ6-SvvkdaSbd8O9LKm_KuySXfZZu3GkzZGzlaJpFKm_ajqc-tdktU2ofVKL4H2hTDDeRTrWYt3qUDymOef',
+  },
   // "Calico Tanks Trail, Red Rock Canyon, Las Vegas NV" on SuperSplat (superspl.at/scene/19312f07),
   // captured with an XGRIDS PortalCam. Streamed SOG, in 7 levels of detail (0.3M-19M splats);
   // 1.2M by default. It starts up the trail, among the boulders.
@@ -477,9 +488,14 @@ async function openOwn(src: string | File) {
 let ownToken = 0;
 let flipBySite = false;  // the Y-down box was set by a site (Polycam), not by you
 
-async function showScene(id: string) {
+/** Show a sample scene, in the look it comes with (if it has one) unless `ownLook` (a link's look wins). */
+async function showScene(id: string, ownLook = false) {
   const sc = scenes.find((x) => x.id === id) ?? scenes[0];
   sceneSrc = { scene: sc.id };
+  if (sc.look && !ownLook) {
+    const st = await decodeLook(sc.look);
+    if (st) panel.applyShareState(st);
+  }
   picker.select(sc.id);
   flip.checked = true;
   viewer.controls.fov = ((sc.fov ?? 50) * Math.PI) / 180;
@@ -746,7 +762,7 @@ async function shareLink(): Promise<{ url: string; withScene: boolean }> {
     flip.checked = params.get('up') !== 'y';
     openOwn(url);
   } else {
-    showScene(params.get('scene') ?? 'ginkgo');
+    showScene(params.get('scene') ?? 'ginkgo', !!st);
   }
 })();
 

@@ -11,6 +11,8 @@ export interface SceneInfo {
   url: string;
   camera?: Parameters<SplootViewer['controls']['set']>[0];
   fov?: number;
+  /** The look it comes with, as a share link's `look` parameter (see share.ts): set when it's picked. */
+  look?: string;
 }
 
 /** A level of detail to offer: its splat count, and whether it's the default. */
