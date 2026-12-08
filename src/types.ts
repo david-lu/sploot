@@ -387,7 +387,7 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
    * ones, noisy watercolour for faint ones, charcoal dry brush for the
    * longest, blots for the roundest. (The defaults, with saturation up 0.15.)
    */
-  mixed: { effects: [effect('hueSaturation', { ranges: { master: { hue: 0, saturation: 0.15, lightness: 0 } } })] },
+  mixed: { effects: [effect('hueSaturation', { saturation: 0.15 })] },
   /**
    * Impressionist: splatter strokes, one brush throughout, with charcoal
    * grain, bristles and relief, strong opacity and half the colour from the
@@ -397,7 +397,7 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
   impressionist: {
     ...single,
     shape: 'splatter',
-    effects: [effect('hueSaturation', { ranges: { master: { hue: 0, saturation: 0.3, lightness: 0.12 } } })],
+    effects: [effect('hueSaturation', { saturation: 0.3, lightness: 0.12 })],
     thinning: 0.25,
     tip: {
       width: 0.85, length: 1.05, bend: 0.47, sizeJitter: 0, colorJitter: 0.36, sampleColor: 0.37, opacity: 1.44,

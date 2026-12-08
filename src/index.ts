@@ -4,6 +4,10 @@ export {
   defaultEffect,
   effect,
   hueRanges,
+  hueSpan,
+  hueSpanWeight,
+  namedHueRange,
+  upgradeEffects,
   bakeEffectsLUT,
   isIdentity,
   sampleCurve,
@@ -22,6 +26,7 @@ export {
   type CurvePoint,
   type HueAdjust,
   type HueRange,
+  type HueSpan,
   type ToneBalance,
 } from './grade';
 export { SplootViewer, defaultAnimation, type ViewerOptions, type LoadOptions, type RenderMode, type AnimationOptions, type SortMode, type AmbientOcclusion, defaultAmbientOcclusion } from './viewer';

@@ -8,7 +8,7 @@
  * still go over the lot after, as an adjustment layer goes over a layer's
  * own effects.
  */
-import { bakeEffectsLUT, effectPresets, isIdentity, type ColorEffect } from 'sploot';
+import { bakeEffectsLUT, effectPresets, isIdentity, upgradeEffects, type ColorEffect } from 'sploot';
 
 /** The texture unit the table's on, in each of her programs (none of them uses it otherwise). */
 export const GRADE_UNIT = 7;
@@ -39,7 +39,7 @@ export class CharacterEffects {
       const preset = effectPresets[effects];
       if (!preset) throw new Error(`monet: unknown effects preset "${effects}"`);
       this.effects = preset();
-    } else this.effects = structuredClone(effects);
+    } else this.effects = upgradeEffects(structuredClone(effects));
     this.lut = isIdentity(this.effects) ? null : bakeEffectsLUT(this.effects, SIZE);
     this.version++;
   }

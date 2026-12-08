@@ -2,12 +2,15 @@ import {
   defaultEffect,
   effectPresets,
   effectTypes,
-  hueRanges,
+  hueSpan,
+  hueSpanWeight,
+  namedHueRange,
   sampleCurve,
   type ColorEffect,
   type CurvePoint,
   type CurvesEffect,
   type HueRange,
+  type HueSaturationEffect,
   type SplootViewer,
   type ToneBalance,
 } from '../src';
@@ -24,6 +27,20 @@ type Section = (title: string, openByDefault: boolean, brush: boolean) => HTMLEl
 
 const NAMES = Object.fromEntries(effectTypes.map((t) => [t.type, t.name])) as Record<ColorEffect['type'], string>;
 
+/** Hue / saturation's colour ranges, as its picker shows them (one at a time). */
+const HUE_CHIPS: [HueRange | 'custom', string][] = [
+  ['master', 'All'], ['reds', 'Reds'], ['yellows', 'Yellows'], ['greens', 'Greens'],
+  ['cyans', 'Cyans'], ['blues', 'Blues'], ['magentas', 'Magentas'], ['custom', 'Custom'],
+];
+const HUE_RANGE_NAMES: Record<HueRange | 'custom', string> = {
+  master: 'All colours', reds: 'Reds', yellows: 'Yellows', greens: 'Greens', cyans: 'Cyans', blues: 'Blues', magentas: 'Magentas', custom: 'Custom',
+};
+
+/** A card's title: the effect's name, and for Hue / saturation the range it changes. */
+function cardTitle(e: ColorEffect) {
+  return e.type === 'hueSaturation' ? `${NAMES[e.type]} · ${HUE_RANGE_NAMES[namedHueRange(e.range) ?? 'custom']}` : NAMES[e.type];
+}
+
 /** What each effect does, in the Add effect menu (searched too). */
 const EFFECT_NOTES: Record<ColorEffect['type'], string> = {
   exposure: 'Lighter or darker by stops, and gamma',
@@ -33,7 +50,7 @@ const EFFECT_NOTES: Record<ColorEffect['type'], string> = {
   levels: 'Black and white points, midtones and output range',
   curves: 'Tone curves, overall or per channel',
   colorBalance: 'Shift shadows, midtones and highlights toward a colour',
-  hueSaturation: 'Hue, saturation and lightness, overall or per hue',
+  hueSaturation: 'Hue, saturation and lightness, of all colours or one range of hues',
   tint: 'Map darks and lights to two colours',
   posterize: 'Fewer levels per channel, flat bands of colour',
 };
@@ -100,7 +117,7 @@ export function buildEffectsUI(viewer: Pick<SplootViewer, 'effects' | 'setEffect
       commit();
     };
     const fxLabel = el('label', { className: 'fx-toggle' }, on, el('span', { textContent: 'fx' }));
-    const twirl = el('button', { type: 'button', className: 'fx-name', textContent: NAMES[e.type], ariaExpanded: String(open[k]) });
+    const twirl = el('button', { type: 'button', className: 'fx-name', textContent: cardTitle(e), ariaExpanded: String(open[k]) });
     twirl.onclick = () => {
       open[k] = !open[k];
       node.classList.toggle('open', open[k]);
@@ -108,7 +125,8 @@ export function buildEffectsUI(viewer: Pick<SplootViewer, 'effects' | 'setEffect
     };
     const reset = el('button', { type: 'button', className: 'icon-button', textContent: '↺', title: 'Reset this effect' });
     reset.onclick = () => {
-      effects[k] = { ...defaultEffect(e.type), enabled: e.enabled };
+      // (Hue / saturation keeps its colour range: reset is for the sliders.)
+      effects[k] = { ...defaultEffect(e.type), ...(e.type === 'hueSaturation' ? { range: e.range } : {}), enabled: e.enabled };
       commit();
       render();
     };
@@ -210,21 +228,8 @@ export function buildEffectsUI(viewer: Pick<SplootViewer, 'effects' | 'setEffect
           el('label', { className: 'check' }, keep, 'Preserve luminosity'),
         ];
       }
-      case 'hueSaturation': {
-        let range: HueRange = 'master';
-        const pick = el('select');
-        for (const r of hueRanges) pick.append(el('option', { value: r, textContent: r === 'master' ? 'All colours' : r[0].toUpperCase() + r.slice(1) }));
-        const sliders = [
-          slider('Hue', -180, 180, 1, 0, () => e.ranges[range].hue, (v) => (e.ranges[range].hue = v)),
-          slider('Saturation', -1, 1, 0.01, 0, () => e.ranges[range].saturation, (v) => (e.ranges[range].saturation = v)),
-          slider('Lightness', -1, 1, 0.01, 0, () => e.ranges[range].lightness, (v) => (e.ranges[range].lightness = v)),
-        ];
-        pick.onchange = () => {
-          range = pick.value as HueRange;
-          sliders.forEach((s) => s.show());
-        };
-        return [el('div', { className: 'row wide' }, el('label', { textContent: 'Colours' }), pick), ...sliders];
-      }
+      case 'hueSaturation':
+        return hueSaturationControls(e);
       case 'tint': {
         const colour = (label: string, key: 'black' | 'white') => {
           const input = el('input', { type: 'color', value: e[key] });
@@ -367,6 +372,135 @@ export function buildEffectsUI(viewer: Pick<SplootViewer, 'effects' | 'setEffect
       el('div', { className: 'curve-wrap' }, canvas),
       el('div', { className: 'inline spread' },
         el('span', { className: 'tip', textContent: 'Click to add · drag off or double-click to remove' }), resetCurve),
+    ];
+  }
+
+  /**
+   * Hue / saturation: one colour range, picked from the named ones (or
+   * Custom), and a bar to fine-tune it as Photoshop's: the hues going in on
+   * top and coming out underneath, with handles for the range (bars) and
+   * how far it fades (triangles); drag between them to move it along the
+   * hues. The bar is centred on the range, so it never wraps.
+   */
+  function hueSaturationControls(e: HueSaturationEffect): Node[] {
+    let picked: HueRange | 'custom' = namedHueRange(e.range) ?? 'custom';
+    const chips = HUE_CHIPS.map(([id, label]) => {
+      const dot = el('span', { className: 'hs-dot' });
+      dot.setAttribute('aria-hidden', 'true');
+      const c = hueSpan(id === 'custom' ? 'master' : id)?.center;
+      if (id === 'master') dot.style.background = 'conic-gradient(red, yellow, lime, cyan, blue, magenta, red)';
+      else if (c !== undefined) dot.style.background = `hsl(${c} 80% 50%)`;
+      else dot.classList.add('custom');
+      const b = el('button', { type: 'button', className: 'hs-chip', title: id === 'custom' ? 'Your own range: drag the handles under the hues' : HUE_RANGE_NAMES[id] }, dot, label);
+      b.setAttribute('role', 'radio');
+      b.onclick = () => {
+        if (id === 'custom') e.range ??= { center: 0, width: 30, fade: 30 };
+        else e.range = hueSpan(id);
+        picked = id;
+        draw();
+        commit();
+      };
+      return { id, b, dot };
+    });
+    const grid = el('div', { className: 'hs-chips' }, ...chips.map((c) => c.b));
+    grid.setAttribute('role', 'radiogroup');
+    grid.setAttribute('aria-label', 'Colour range');
+
+    const before = el('div', { className: 'hs-strip' });
+    const after = el('div', { className: 'hs-strip after' });
+    const track = el('div', { className: 'hs-track', title: 'Drag to move the range along the hues' });
+    const handle = (kind: 'outerL' | 'innerL' | 'innerR' | 'outerR', label: string) => {
+      const h = el('button', { type: 'button', className: `hs-handle ${kind.startsWith('outer') ? 'fade' : 'edge'}`, title: label });
+      h.setAttribute('aria-label', label);
+      drag(h, kind);
+      return h;
+    };
+    const handles = {
+      outerL: handle('outerL', 'Fade start'), innerL: handle('innerL', 'Range start'),
+      innerR: handle('innerR', 'Range end'), outerR: handle('outerR', 'Fade end'),
+    };
+    drag(track, 'move');
+    const bar = el('div', { className: 'hs-bar' }, before, track, ...Object.values(handles), after);
+    const span = el('span');
+    const fade = el('span');
+    const readout = el('div', { className: 'hs-readout' }, span, fade);
+
+    function drag(target: HTMLElement, kind: 'move' | keyof typeof handles) {
+      target.onpointerdown = (ev) => {
+        const r0 = e.range;
+        if (!r0 || ev.button !== 0) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        target.setPointerCapture(ev.pointerId);
+        const x0 = ev.clientX, width = bar.getBoundingClientRect().width || 1, s0 = { ...r0 };
+        const clamp = (v: number, hi: number) => Math.round(Math.min(Math.max(v, 0), hi));
+        target.onpointermove = (m) => {
+          const d = ((m.clientX - x0) / width) * 360;
+          const r = { ...s0 };
+          if (kind === 'move') r.center = Math.round((((s0.center - d) % 360) + 360) % 360);
+          else if (kind === 'innerR' || kind === 'innerL') r.width = clamp(s0.width + (kind === 'innerR' ? d : -d), 180 - s0.fade);
+          else r.fade = clamp(s0.fade + (kind === 'outerR' ? d : -d), 180 - s0.width);
+          e.range = r;
+          picked = namedHueRange(r) ?? 'custom';
+          draw();
+          commit();
+        };
+        target.onpointerup = target.onpointercancel = () => { target.onpointermove = null; };
+      };
+    }
+
+    function draw() {
+      const r = e.range;
+      if (r === null) picked = 'master';
+      else if (picked === 'master') picked = namedHueRange(r) ?? 'custom';
+      for (const c of chips) {
+        c.b.setAttribute('aria-checked', String(c.id === picked));
+        if (c.id === 'custom' && r) c.dot.style.background = `hsl(${r.center} 80% 50%)`;
+      }
+      const name = grid.closest('.fx')?.querySelector('.fx-name');
+      if (name) name.textContent = `${NAMES.hueSaturation} · ${HUE_RANGE_NAMES[picked]}`;
+      // The strips span the range's centre ±180°.
+      const c = r?.center ?? 0;
+      const pct = (off: number) => 50 + (off / 360) * 100;
+      const ins: string[] = [], outs: string[] = [];
+      for (let i = 0; i <= 48; i++) {
+        const off = -180 + i * 7.5, h = c + off, w = hueSpanWeight(r, h), at = `${((i / 48) * 100).toFixed(2)}%`;
+        ins.push(`hsl(${h} 85% 52%) ${at}`);
+        // As the effect does it, roughly, for a fully saturated colour.
+        const ds = w * e.saturation, dl = w * e.lightness;
+        const sat = ds < 0 ? 85 * (1 + ds) : 85 + 15 * ds, light = dl < 0 ? 52 * (1 + dl) : 52 + 48 * dl;
+        outs.push(`hsl(${h + w * e.hue} ${sat.toFixed(1)}% ${light.toFixed(1)}%) ${at}`);
+      }
+      before.style.background = `linear-gradient(to right, ${ins.join(', ')})`;
+      after.style.background = `linear-gradient(to right, ${outs.join(', ')})`;
+      const w = r ? r.width : 180, f = r ? r.fade : 0;
+      track.style.setProperty('--a', `${pct(-(w + f))}%`);
+      track.style.setProperty('--b', `${pct(-w)}%`);
+      track.style.setProperty('--c', `${pct(w)}%`);
+      track.style.setProperty('--d', `${pct(w + f)}%`);
+      track.classList.toggle('all', !r);
+      const at = { outerL: -(w + f), innerL: -w, innerR: w, outerR: w + f };
+      for (const [k, h] of Object.entries(handles)) {
+        h.hidden = !r;
+        h.style.left = `${pct(at[k as keyof typeof at])}%`;
+      }
+      const deg = (v: number) => `${Math.round(((v % 360) + 360) % 360)}°`;
+      span.textContent = r ? `${deg(c - w)} – ${deg(c + w)}` : 'Every hue';
+      fade.textContent = r ? `fades out by ${deg(c - w - f)} / ${deg(c + w + f)}` : 'Top: before · bottom: after';
+    }
+
+    const redraw = (set: (v: number) => void) => (v: number) => { set(v); draw(); };
+    const sliders = [
+      slider('Hue', -180, 180, 1, 0, () => e.hue, redraw((v) => (e.hue = v))),
+      slider('Saturation', -1, 1, 0.01, 0, () => e.saturation, redraw((v) => (e.saturation = v))),
+      slider('Lightness', -1, 1, 0.01, 0, () => e.lightness, redraw((v) => (e.lightness = v))),
+    ];
+    // (Drawn once the card is in the page, for its title; the bar now.)
+    draw();
+    requestAnimationFrame(draw);
+    return [
+      grid, bar, readout, ...sliders,
+      el('p', { className: 'tip', textContent: 'One range per effect: to change another too, add another Hue / saturation.' }),
     ];
   }
 

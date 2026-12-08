@@ -29,8 +29,37 @@ export interface HueAdjust {
   lightness: number;
 }
 
+/**
+ * Which hues a Hue / saturation effect changes: the full effect within
+ * `width` degrees either side of `center`, fading out over the next `fade`
+ * degrees. Greys have no hue, so they're in no range.
+ */
+export interface HueSpan {
+  /** The middle of the range, degrees (0 red, 60 yellow, 120 green, 180 cyan, 240 blue, 300 magenta). */
+  center: number;
+  /** Half the range's width at full strength, degrees (0-180). */
+  width: number;
+  /** How far past that it fades out, degrees (0-180). */
+  fade: number;
+}
+
+/** The named colour ranges, as Photoshop's: `master` is all colours. */
 export type HueRange = 'master' | 'reds' | 'yellows' | 'greens' | 'cyans' | 'blues' | 'magentas';
 export const hueRanges: HueRange[] = ['master', 'reds', 'yellows', 'greens', 'cyans', 'blues', 'magentas'];
+/** Each named range as a span (null for `master`, all colours): ±15° at full strength, gone by ±45°. */
+export function hueSpan(range: HueRange): HueSpan | null {
+  const centres: Record<HueRange, number | null> = { master: null, reds: 0, yellows: 60, greens: 120, cyans: 180, blues: 240, magentas: 300 };
+  const c = centres[range];
+  return c === null ? null : { center: c, width: 15, fade: 30 };
+}
+/** The named range a span is exactly (`master` for null), or null for a custom one. */
+export function namedHueRange(span: HueSpan | null): HueRange | null {
+  for (const r of hueRanges) {
+    const n = hueSpan(r);
+    if (n === span || (n && span && n.center === ((span.center % 360) + 360) % 360 && n.width === span.width && n.fade === span.fade)) return r;
+  }
+  return null;
+}
 
 interface EffectBase {
   /** Off leaves it in the stack but skips it. Default on. */
@@ -64,8 +93,11 @@ export interface ColorBalanceEffect extends EffectBase {
   highlights: ToneBalance;
   preserveLuminosity: boolean;
 }
-/** Hue, saturation and lightness for all colours (`master`) and per colour range. */
-export interface HueSaturationEffect extends EffectBase { type: 'hueSaturation'; ranges: Record<HueRange, HueAdjust> }
+/**
+ * Hue, saturation and lightness for one colour range: all colours (`range`
+ * null) or the hues in `range`. For another range, add another effect.
+ */
+export interface HueSaturationEffect extends EffectBase, HueAdjust { type: 'hueSaturation'; range: HueSpan | null }
 /** Maps black to one colour and white to another by lightness (CSS hex), mixed in by `amount` (0-1). */
 export interface TintEffect extends EffectBase { type: 'tint'; black: string; white: string; amount: number }
 /** Limit each channel to `levels` values (2-32), for a flat, poster-like palette. */
@@ -91,7 +123,6 @@ export const effectTypes: { type: ColorEffectType; name: string }[] = [
 ];
 
 const tone = (): ToneBalance => ({ cyanRed: 0, magentaGreen: 0, yellowBlue: 0 });
-const hue = (): HueAdjust => ({ hue: 0, saturation: 0, lightness: 0 });
 const line = (): CurvePoint[] => [[0, 0], [1, 1]];
 
 /** A fresh effect of this type that changes nothing yet. */
@@ -104,7 +135,7 @@ export function defaultEffect<T extends ColorEffectType>(type: T): Extract<Color
     levels: { type: 'levels', inBlack: 0, inWhite: 1, gamma: 1, outBlack: 0, outWhite: 1 },
     curves: { type: 'curves', rgb: line(), r: line(), g: line(), b: line() },
     colorBalance: { type: 'colorBalance', shadows: tone(), midtones: tone(), highlights: tone(), preserveLuminosity: true },
-    hueSaturation: { type: 'hueSaturation', ranges: Object.fromEntries(hueRanges.map((r) => [r, hue()])) as Record<HueRange, HueAdjust> },
+    hueSaturation: { type: 'hueSaturation', range: null, hue: 0, saturation: 0, lightness: 0 },
     tint: { type: 'tint', black: '#1d2433', white: '#f4e6c8', amount: 1 },
     posterize: { type: 'posterize', levels: 6 },
   };
@@ -165,12 +196,34 @@ export const effectPresets: Record<string, () => ColorEffect[]> = {
   ],
 };
 
+/**
+ * Effects as saved before Hue / saturation had one range: one of those
+ * (`ranges`, a setting for all colours and each named range) becomes one
+ * effect per range it changed, the named ranges first, so each still
+ * picks its hues before any are turned. Anything else is kept as it is.
+ */
+export function upgradeEffects(effects: ColorEffect[]): ColorEffect[] {
+  return effects.flatMap((e): ColorEffect[] => {
+    const old = (e as { ranges?: Partial<Record<HueRange, Partial<HueAdjust>>> }).ranges;
+    if (e.type !== 'hueSaturation' || !old || typeof old !== 'object') return [e];
+    const out: HueSaturationEffect[] = [];
+    for (const r of [...hueRanges.slice(1), 'master' as const]) {
+      const a = old[r];
+      const v = { hue: +(a?.hue ?? 0) || 0, saturation: +(a?.saturation ?? 0) || 0, lightness: +(a?.lightness ?? 0) || 0 };
+      if (!v.hue && !v.saturation && !v.lightness) continue;
+      out.push({ type: 'hueSaturation', ...(e.enabled === false ? { enabled: false } : {}), range: hueSpan(r), ...v });
+    }
+    return out.length ? out : [{ ...defaultEffect('hueSaturation'), ...(e.enabled === false ? { enabled: false } : {}) }];
+  });
+}
+
 /** Whether the stack changes nothing (empty, all off, or all neutral). */
 export function isIdentity(effects: ColorEffect[]) {
   // Tint and Posterize change the picture at their defaults; the rest are neutral there.
-  return effects.every((e) =>
+  return upgradeEffects(effects).every((e) =>
     e.enabled === false ||
-    (e.type === 'tint' ? e.amount <= 0 :
+    (e.type === 'hueSaturation' ? !e.hue && !e.saturation && !e.lightness :
+    e.type === 'tint' ? e.amount <= 0 :
       e.type !== 'posterize' && JSON.stringify({ ...e, enabled: undefined }) === JSON.stringify(defaultEffect(e.type))));
 }
 
@@ -246,7 +299,16 @@ const toneW = (v: number) => {
   ];
 };
 
-const RANGE_CENTRES: [HueRange, number][] = [['reds', 0], ['yellows', 60], ['greens', 120], ['cyans', 180], ['blues', 240], ['magentas', 300]];
+/** How much of a Hue / saturation effect a hue gets: 1 inside the span, easing to 0 across its fade (1 everywhere for null). */
+export function hueSpanWeight(span: HueSpan | null, h: number): number {
+  if (!span) return 1;
+  let dist = Math.abs(h - span.center) % 360;
+  if (dist > 180) dist = 360 - dist;
+  const w = Math.max(span.width, 0), f = Math.max(span.fade, 0);
+  if (dist <= w) return 1;
+  if (dist >= w + f) return 0;
+  return 0.5 + 0.5 * Math.cos(((dist - w) / f) * Math.PI);
+}
 
 /** Saturation change, -1 (grey) to 1, as Photoshop's Hue/Saturation. */
 const saturate = (s: number, ds: number) => (ds < 0 ? s * (1 + Math.max(ds, -1)) : clamp01(s + (1 - s) * s * ds * 1.5 + s * ds * 0.5));
@@ -310,18 +372,10 @@ function compile(e: ColorEffect): (c: RGB) => RGB {
     case 'hueSaturation':
       return ([r, g, b]) => {
         let [h, s, l] = rgbToHsl(r, g, b);
-        const M = e.ranges.master;
-        let dh = M.hue, ds = M.saturation, dl = M.lightness;
-        const chroma = Math.min(1, s * 8); // greys have no hue
-        for (const [name, centre] of RANGE_CENTRES) {
-          const a = e.ranges[name];
-          if (!a.hue && !a.saturation && !a.lightness) continue;
-          let dist = Math.abs(h - centre) % 360;
-          if (dist > 180) dist = 360 - dist;
-          // Full effect within 15° of the range's centre, fading out by 45°.
-          const w = chroma * (dist <= 15 ? 1 : dist >= 45 ? 0 : 0.5 + 0.5 * Math.cos(((dist - 15) / 30) * Math.PI));
-          dh += w * a.hue; ds += w * a.saturation; dl += w * a.lightness;
-        }
+        // All colours, or the span's hues (greys have no hue, so they're left out).
+        const w = e.range ? Math.min(1, s * 8) * hueSpanWeight(e.range, h) : 1;
+        if (w <= 0) return [r, g, b];
+        const dh = w * e.hue, ds = w * e.saturation, dl = w * e.lightness;
         h = (h + dh + 360) % 360;
         s = saturate(s, ds);
         l = dl < 0 ? l * (1 + Math.max(dl, -1)) : l + (1 - l) * Math.min(dl, 1);
@@ -343,7 +397,7 @@ function compile(e: ColorEffect): (c: RGB) => RGB {
 
 /** Bake the effects, top first, into an RGBA8 3D lookup table of `size`³ entries (red fastest). */
 export function bakeEffectsLUT(effects: ColorEffect[], size = 33): Uint8Array {
-  const steps = effects.filter((e) => e.enabled !== false).map(compile);
+  const steps = upgradeEffects(effects).filter((e) => e.enabled !== false).map(compile);
   const out = new Uint8Array(size * size * size * 4);
   let o = 0;
   for (let bi = 0; bi < size; bi++) for (let gi = 0; gi < size; gi++) for (let ri = 0; ri < size; ri++) {
