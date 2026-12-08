@@ -174,6 +174,7 @@ async function loadWithLevels(url: string, title: string, camera?: SceneInfo['ca
 
 /** A file or URL of the user's own (or a link to a scene on SuperSplat, Polycam, Hugging Face or GitHub: see open-scene.ts). */
 async function openOwn(src: string | File) {
+  panel.sceneLoading();
   sceneSrc = typeof src === 'string' ? { url: src } : null;
   sceneBackground = null;
   const token = ++ownToken;
@@ -211,6 +212,7 @@ let flipBySite = false;  // the Y-down box was set by a site (SuperSplat, Polyca
 
 /** Show a sample scene, in the look it comes with (if it has one) unless `ownLook` (a link's look wins). */
 async function showScene(id: string, ownLook = false) {
+  panel.sceneLoading();
   const sc = scenes.find((x) => x.id === id) ?? scenes[0];
   sceneSrc = { scene: sc.id };
   if (sc.look && !ownLook) {

@@ -893,6 +893,7 @@ let ownToken = 0;
 let flipBySite = false;  // the Y-down box was set by a site (SuperSplat, Polycam), not by you
 /** A file or URL of your own (or a link to a scene on SuperSplat, Polycam, Hugging Face or GitHub), as the demo opens it. */
 async function openOwn(src: string | File) {
+  panel.sceneLoading();
   sceneSrc = typeof src === 'string' ? { url: src } : null;
   sceneBackground = null;
   const token = ++ownToken;
@@ -927,6 +928,7 @@ async function openOwn(src: string | File) {
 
 /** Show a sample scene, in the look it comes with (if it has one) unless `ownLook` (a link's look wins). */
 async function showScene(id: string, ownLook = false) {
+  panel.sceneLoading();
   const sc = scenes.find((x) => x.id === id) ?? scenes[0];
   sceneSrc = { scene: sc.id };
   if (sc.look && !ownLook) {
