@@ -1,5 +1,5 @@
 import { cleanupSplats, type CleanupOptions, type CleanupStats } from './cleanup';
-import { bakeEffectsLUT, effectPresets, isIdentity, type ColorEffect } from './grade';
+import { bakeEffectsLUT, effectPresets, isIdentity, upgradeEffects, type ColorEffect } from './grade';
 import { OrbitControls } from './controls';
 import { simplifySplats, type SimplifyOptions, type SimplifyStats } from './simplify';
 import { loadSplatUrl, parseSplatBuffer } from './loaders';
@@ -621,7 +621,7 @@ export class SplootViewer {
       const preset = effectPresets[effects];
       if (!preset) throw new Error(`sploot: unknown effects preset "${effects}"`);
       this.effects = preset();
-    } else this.effects = structuredClone(effects);
+    } else this.effects = upgradeEffects(structuredClone(effects));
     this.renderer.setGradeLUT(isIdentity(this.effects) ? null : bakeEffectsLUT(this.effects));
     this.dirty = true;
   }
