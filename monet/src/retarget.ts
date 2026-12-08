@@ -100,6 +100,14 @@ export interface ClipPick {
    */
   thumbs?: number;
   /**
+   * The wrists straightened (0-1): this share of how far each hand bends
+   * from its forearm's line taken back, the hand turned at the wrist toward
+   * it (its twist, and the fingers' curl, kept). A wrist cocked in, the
+   * fingers pointing at the thigh, reads as stiff on a hand hanging or
+   * swinging at the side.
+   */
+  wrists?: number;
+  /**
    * The feet lined up: each foot moved, front to back, to where the two are
    * level (as far apart side to side, and turned, as they were), the knees
    * bent to reach them. A stance with one foot back reads as off balance.
@@ -119,9 +127,9 @@ export const UAL_CLIPS: ClipPick[] = [
 ];
 
 export const IGLESIAS_CLIPS: ClipPick[] = [
-  { name: 'idle', from: 'Idle01', straighten: 0.7, thumbs: 0.4, lineUpFeet: true },
-  { name: 'walk', from: 'Walk01', gait: true },
-  { name: 'run', from: 'Run01', gait: true },
+  { name: 'idle', from: 'Idle01', straighten: 0.7, thumbs: 0.4, wrists: 0.6, lineUpFeet: true },
+  { name: 'walk', from: 'Walk01', gait: true, wrists: 0.6 },
+  { name: 'run', from: 'Run01', gait: true, wrists: 0.6 },
   { name: 'jump', from: 'Jump01', once: true },
   { name: 'land', from: 'Land01', once: true },
 ];
@@ -276,6 +284,7 @@ export function retargetClips(source: SkinnedModel, target: SkinnedModel, picks 
     if (pick.straighten) for (const f of frames) straightenLegs(T, f, hips, ti, bt.up, tRest, pick.straighten);
     if (pick.torso !== undefined && pick.torso !== 1) scaleTorso(frames, ti, pick.torso);
     if (pick.arms !== undefined && pick.arms !== 1) scaleSwing(frames, ARMS.map(ti).filter((j) => j !== undefined), pick.arms);
+    if (pick.wrists) for (const f of frames) straightenWrists(T, f, hips, tIndex, pick.wrists);
     if (pick.thumbs) for (const f of frames) bringInThumbs(T, f, hips, tIndex, pick.thumbs);
     if (pick.lineUpFeet) for (const f of frames) lineUpFeet(T, f, hips, ti, bt.fwd);
     let keys = frames;
@@ -431,6 +440,26 @@ function bringInThumbs(T: Joint[], f: { q: Quat[]; hips: Vec3 }, hips: number, a
     const turn = axisAngle(scale(axis, 1 / sn), share * Math.atan2(sn, dot(thumb, fingers)));
     const parent = T[t1].parent;
     f.q[t1] = qnorm(qmul(conj(parent >= 0 ? w.q[parent] : [0, 0, 0, 1]), qmul(turn, w.q[t1])));
+  }
+}
+
+/**
+ * A frame's wrists straightened (`ClipPick.wrists`): each hand turned at
+ * the wrist, toward the line of its forearm, by `share` of the angle
+ * between the two (the shortest turn, so the hand's twist is kept; its
+ * fingers turn with it, curled as they were).
+ */
+function straightenWrists(T: Joint[], f: { q: Quat[]; hips: Vec3 }, hips: number, at: Map<string, number>, share: number) {
+  const w = poseFrame(T, f, hips);
+  for (const side of ['L', 'R']) {
+    const [fore, hand, mid] = ['lowerArm', 'hand', 'middle1'].map((n) => at.get(n + side));
+    if (fore === undefined || hand === undefined || mid === undefined) continue;
+    const arm = vnorm(sub(w.p[hand], w.p[fore])), points = vnorm(sub(w.p[mid], w.p[hand]));
+    const axis = cross(points, arm), sn = Math.hypot(...axis);
+    if (sn < 1e-6) continue;
+    const turn = axisAngle(scale(axis, 1 / sn), share * Math.atan2(sn, dot(points, arm)));
+    const parent = T[hand].parent;
+    f.q[hand] = qnorm(qmul(conj(parent >= 0 ? w.q[parent] : [0, 0, 0, 1]), qmul(turn, w.q[hand])));
   }
 }
 

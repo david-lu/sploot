@@ -620,17 +620,17 @@ export class MonetViewer extends SplootViewer {
    */
   static readonly MOVES: Record<MoveKind, Record<string, Move>> = {
     idle: {
-      'iglesias-1': { set: 'iglesias', picks: [{ name: 'idle', from: 'Idle01', straighten: 0.7, thumbs: 0.4, lineUpFeet: true }], label: 'Iglesias', title: 'Kevin Iglesias\'s Idle01, its soft knees straightened a little, its feet lined up and its thumbs brought in' },
-      'iglesias-2': { set: 'iglesias', picks: [{ name: 'idle', from: 'Idle02', straighten: 0.7 }], label: 'Iglesias 2', title: 'Kevin Iglesias\'s Idle02, its soft knees straightened a little' },
+      'iglesias-1': { set: 'iglesias', picks: [{ name: 'idle', from: 'Idle01', straighten: 0.7, thumbs: 0.4, wrists: 0.6, lineUpFeet: true }], label: 'Iglesias', title: 'Kevin Iglesias\'s Idle01, its soft knees straightened a little, its feet lined up and its thumbs brought in' },
+      'iglesias-2': { set: 'iglesias', picks: [{ name: 'idle', from: 'Idle02', straighten: 0.7, wrists: 0.6 }], label: 'Iglesias 2', title: 'Kevin Iglesias\'s Idle02, its soft knees straightened a little' },
       ual: { set: 'ual', picks: [{ name: 'idle', from: 'Idle_Loop' }], label: 'Quaternius', title: 'Quaternius\'s idle' },
     },
     walk: {
-      iglesias: { set: 'iglesias', picks: [{ name: 'walk', from: 'Walk01', gait: true, arms: 0.45, torso: 0.45 }], label: 'Iglesias', title: 'Kevin Iglesias\'s feminine walk, its shoulders turning and arms swinging 55% less' },
+      iglesias: { set: 'iglesias', picks: [{ name: 'walk', from: 'Walk01', gait: true, arms: 0.45, torso: 0.45, wrists: 0.6 }], label: 'Iglesias', title: 'Kevin Iglesias\'s feminine walk, its shoulders turning and arms swinging 55% less' },
       ual: { set: 'ual', picks: [{ name: 'walk', from: 'Walk_Loop', gait: true }], playback: 1.2, label: 'Quaternius', title: 'Quaternius\'s easy stroll' },
     },
     run: {
-      'iglesias-run': { set: 'iglesias', picks: [{ name: 'run', from: 'Run01', gait: true, arms: 0.7 }], label: 'Iglesias run', title: 'Kevin Iglesias\'s easy, even run, its arms swinging 30% less' },
-      'iglesias-sprint': { set: 'iglesias', picks: [{ name: 'run', from: 'Sprint01', gait: true }], label: 'Iglesias sprint', title: 'Kevin Iglesias\'s fast, driving sprint' },
+      'iglesias-run': { set: 'iglesias', picks: [{ name: 'run', from: 'Run01', gait: true, arms: 0.7, wrists: 0.6 }], label: 'Iglesias run', title: 'Kevin Iglesias\'s easy, even run, its arms swinging 30% less' },
+      'iglesias-sprint': { set: 'iglesias', picks: [{ name: 'run', from: 'Sprint01', gait: true, wrists: 0.6 }], label: 'Iglesias sprint', title: 'Kevin Iglesias\'s fast, driving sprint' },
       'ual-jog': { set: 'ual', picks: [{ name: 'run', from: 'Jog_Fwd_Loop', gait: true }], label: 'Quaternius jog', title: 'Quaternius\'s upright jog' },
       'ual-sprint': { set: 'ual', picks: [{ name: 'run', from: 'Sprint_Loop', gait: true }], label: 'Quaternius sprint', title: 'Quaternius\'s full sprint' },
     },
