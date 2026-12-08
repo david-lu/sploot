@@ -7,7 +7,7 @@ import { CAST_SHADOW_BLENDS, type CastShadowBlend, type ColorEffect } from 'splo
 import { buildVisualPanel, dockPanel, el, frameRate, isSkyFile, openSections, rememberOpen, startPreset } from '../../demo/visual-panel';
 import { scenePicker } from '../../demo/scene-picker';
 import { sampleScenes } from '../../demo/scenes';
-import { DEFAULT_MAX_SPLATS, levelCounts, openSource, sourceName, type Source } from '../../demo/open-scene';
+import { defaultLevel, levelCounts, openSource, sourceName, type Source } from '../../demo/open-scene';
 import { cleanupSettings } from '../../demo/cleanup-ui';
 import { fullscreenButton, screenshotButton, statusLine } from '../../demo/stage-buttons';
 import { stackPanels } from './panel-stack';
@@ -881,11 +881,13 @@ async function loadWithLevels(url: string, title: string, camera: Source['camera
     picker.setLevels(null, 0, () => {});
     return load(url, camera, title);
   }
-  const auto = Math.max(counts.findIndex((n) => n <= DEFAULT_MAX_SPLATS), 0);
-  const lod = lodParam !== null && lodParam >= 0 && lodParam < counts.length ? lodParam : auto;
+  // The finest of at most 1.5M splats, else the coarsest; one the GPU can't draw isn't offered.
+  const max = viewer.gpuMaxSplats;
+  const auto = defaultLevel(counts, max);
+  const lod = lodParam !== null && lodParam >= 0 && lodParam < counts.length && counts[lodParam] <= max ? lodParam : auto;
   lodParam = null;  // only for the first scene
   // Another level keeps the current view.
-  picker.setLevels(counts.map((count, i) => ({ count, auto: i === auto })), lod, (i) => load(url, undefined, title, { lod: i, fit: false }));
+  picker.setLevels(counts.map((count, i) => ({ count, auto: i === auto, tooMany: count > max })), lod, (i) => load(url, undefined, title, { lod: i, fit: false }));
   return load(url, camera, title, { lod });
 }
 
@@ -893,6 +895,7 @@ let ownToken = 0;
 let flipBySite = false;  // the Y-down box was set by a site (SuperSplat, Polycam), not by you
 /** A file or URL of your own (or a link to a scene on SuperSplat, Polycam, Hugging Face or GitHub), as the demo opens it. */
 async function openOwn(src: string | File) {
+  panel.sceneLoading();
   sceneSrc = typeof src === 'string' ? { url: src } : null;
   sceneBackground = null;
   const token = ++ownToken;
@@ -927,6 +930,7 @@ async function openOwn(src: string | File) {
 
 /** Show a sample scene, in the look it comes with (if it has one) unless `ownLook` (a link's look wins). */
 async function showScene(id: string, ownLook = false) {
+  panel.sceneLoading();
   const sc = scenes.find((x) => x.id === id) ?? scenes[0];
   sceneSrc = { scene: sc.id };
   if (sc.look && !ownLook) {

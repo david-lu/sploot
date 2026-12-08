@@ -653,6 +653,8 @@ export function buildVisualPanel(o: VisualPanelOptions) {
     importSettings: importFile,
     /** Gives a newly loaded scene (by a key of its own) the background it had, or its default. */
     applySceneSky: background.applySceneSky,
+    /** Call as another scene starts loading (before applySceneSky once it's in): a background picked meanwhile is kept for it. */
+    sceneLoading: background.sceneLoading,
     /** Shows a sky from a URL or file (one dropped on the picture, say). */
     setSkyFrom: background.setSkyFrom,
   };
@@ -722,6 +724,7 @@ function buildBackgroundUI(viewer: SplootViewer, params: URLSearchParams, div: H
     ...skies.map((k) => ({ value: k.id, label: k.title, group: k.group })),
     ...(ownName ? [{ value: 'own', label: ownName, group: 'Imported' }] : []),
   ], (v) => {
+    picked = true;
     if (v === 'own') return chosenFile && setSkyFrom(chosenFile);
     if (v === 'scene') return pickSceneSky();
     const k = skies.find((x) => x.id === v)!;
@@ -731,18 +734,18 @@ function buildBackgroundUI(viewer: SplootViewer, params: URLSearchParams, div: H
   importBtn.onclick = () => skyFile.click();
   skyFile.onchange = () => {
     const f = skyFile.files?.[0];
-    if (f) setSkyFrom(f);
+    if (f) { picked = true; setSkyFrom(f); }
     skyFile.value = '';
   };
   const note = el('div', { className: 'hint sky-note' });
   const exposureIn = scrubNumber({
     value: viewer.skyOptions.exposure, min: -8, max: 8, step: 0.1, reset: 0, label: 'Exposure',
     format: (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)} EV`,
-    onChange: (v) => { viewer.setSkyOptions({ exposure: v }); remember(); },
+    onChange: (v) => { picked = true; viewer.setSkyOptions({ exposure: v }); remember(); },
   });
   const rotationIn = scrubNumber({
     value: viewer.skyOptions.rotation, min: -180, max: 180, step: 1, reset: 0, label: 'Rotation', format: (v) => `${v}°`,
-    onChange: (v) => { viewer.setSkyOptions({ rotation: v }); remember(); },
+    onChange: (v) => { picked = true; viewer.setSkyOptions({ rotation: v }); remember(); },
   });
   const hdriRows = el('div', { className: 'sky-rows' },
     note,
@@ -773,6 +776,11 @@ function buildBackgroundUI(viewer: SplootViewer, params: URLSearchParams, div: H
   const fileSkies = new Map<string, { file: File; exposure: number; rotation: number }>();
   let sceneKey = '';
   let applying = false;
+  // A background picked while a scene loads (sceneLoading to applySceneSky) is
+  // for that scene: it stays when the scene's in, rather than its saved or
+  // own background replacing it, and is kept for it. (Until then there's no
+  // scene to keep it for: not the one before, which you've left.)
+  let picked = false;
   const remember = () => {
     if (!sceneKey || applying) return;
     const { exposure, rotation } = viewer.skyOptions;
@@ -804,7 +812,7 @@ function buildBackgroundUI(viewer: SplootViewer, params: URLSearchParams, div: H
   const kindButtons = kinds.map(([k, label]) => {
     const b = el('button', { type: 'button', textContent: label });
     b.setAttribute('role', 'radio');
-    b.onclick = () => setKind(k);
+    b.onclick = () => { picked = true; setKind(k); };
     return b;
   });
   const showChoice = () => {
@@ -882,6 +890,18 @@ function buildBackgroundUI(viewer: SplootViewer, params: URLSearchParams, div: H
     if (key === sceneKey) return;  // the same scene again (another level of detail)
     sceneColour = colour;
     sceneKey = key;
+    if (picked) {
+      // Picked while it loaded: that, kept for this scene.
+      picked = false;
+      sharedSky = undefined;
+      startSky = undefined;
+      if (choice === 'scene' && hasOwn()) return pickSceneSky();
+      if (choice !== 'hdri') choice = 'colour';
+      showChoice();
+      useSceneSky(false);
+      remember();
+      return;
+    }
     applying = true;
     try {
       const file = fileSkies.get(key);
@@ -933,8 +953,11 @@ function buildBackgroundUI(viewer: SplootViewer, params: URLSearchParams, div: H
     skyFile,
   );
   return {
-    setSkyFrom,
+    /** A sky from a URL or file you gave (one dropped on the picture, say). */
+    setSkyFrom: (src: string | File | null, label?: string) => { picked = true; return setSkyFrom(src, label); },
     applySceneSky,
+    /** Another scene starts loading: a background picked from now on is for it (see applySceneSky). */
+    sceneLoading: () => { sceneKey = ''; picked = false; },
     /** Offers the scene's own sky (for scenes that have one) and shows which background is on. */
     refresh: showChoice,
     /** The background now, for a share link; null for an imported sky file. */
