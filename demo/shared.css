@@ -57,6 +57,7 @@
 .lod-chip[aria-checked=true] { background: var(--ink); border-color: var(--ink); color: #fffaf2; }
 .lod-chip.auto::after { content: ''; position: absolute; top: 2px; right: 2px; width: 4px; height: 4px; border-radius: 50%; background: var(--accent); }
 .lod-chip.slow:not([aria-checked=true]) { color: #a0937f; border-style: dashed; }
+.lod-chip:disabled { opacity: 0.4; cursor: not-allowed; text-decoration: line-through; }
 
 /* Camera */
 .vec-row { display: grid; grid-template-columns: 62px repeat(3, 1fr); gap: 4px; align-items: center; margin: 4px 0; }

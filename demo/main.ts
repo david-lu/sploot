@@ -7,7 +7,7 @@ import { USER, presetLook } from './presets';
 import { cleanupSettings } from './cleanup-ui';
 import { fullscreenButton, screenshotButton, statusLine } from './stage-buttons';
 import { togglePopup } from './popup';
-import { DEFAULT_MAX_SPLATS, levelCounts, openSource, sourceName, type Source } from './open-scene';
+import { defaultLevel, levelCounts, openSource, sourceName, type Source } from './open-scene';
 import { buildVisualPanel, dockPanel, el, frameRate, isSkyFile, openSections, rememberOpen, startPreset } from './visual-panel';
 
 const stage = document.getElementById('stage')!;
@@ -163,11 +163,13 @@ async function loadWithLevels(url: string, title: string, camera?: SceneInfo['ca
     load(url, camera, title);
     return;
   }
-  const auto = Math.max(counts.findIndex((n) => n <= DEFAULT_MAX_SPLATS), 0);
-  const lod = lodParam !== null && lodParam >= 0 && lodParam < counts.length ? lodParam : auto;
+  // The finest of at most 1.5M splats, else the coarsest; one the GPU can't draw isn't offered.
+  const max = viewer.gpuMaxSplats;
+  const auto = defaultLevel(counts, max);
+  const lod = lodParam !== null && lodParam >= 0 && lodParam < counts.length && counts[lodParam] <= max ? lodParam : auto;
   lodParam = null;  // only for the first scene
   // Another level keeps the current view.
-  picker.setLevels(counts.map((count, i) => ({ count, auto: i === auto })), lod,
+  picker.setLevels(counts.map((count, i) => ({ count, auto: i === auto, tooMany: count > max })), lod,
     (i) => load(url, undefined, title, { lod: i, fit: false }));
   load(url, camera, title, { lod });
 }

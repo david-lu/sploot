@@ -468,8 +468,20 @@ export class SplootViewer {
     return data;
   }
 
-  /** Display splats you built or parsed yourself. Resolves once they are on screen. */
+  /** The most splats this GPU can draw at once (see `setSplats`). */
+  get gpuMaxSplats() {
+    return this.renderer.maxSplats;
+  }
+
+  /**
+   * Display splats you built or parsed yourself. Resolves once they are on
+   * screen. Throws if they're more than this GPU can draw (`gpuMaxSplats`).
+   */
   async setSplats(data: SplatData, opts: Pick<LoadOptions, 'fit' | 'up' | 'cleanup' | 'simplify'> = {}) {
+    const max = this.gpuMaxSplats;
+    if (data.count > max) {
+      throw new Error(`sploot: ${data.count.toLocaleString()} splats are more than this GPU can draw (${max.toLocaleString()} at most): try a lower level of detail`);
+    }
     const id = ++this.setId;
     this.raw = data;
     this.cleaned = null;

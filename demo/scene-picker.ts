@@ -18,7 +18,8 @@ export interface SceneInfo {
 }
 
 /** A level of detail to offer: its splat count, and whether it's the default. */
-export interface Level { count: number; auto: boolean }
+/** A level of detail: its splats, whether it's the default, and whether it's more than the GPU can draw (shown, but not picked). */
+export interface Level { count: number; auto: boolean; tooMany?: boolean }
 
 const THUMBS_KEY = 'sploot.thumbs';
 const THUMB_W = 192, THUMB_H = 120;
@@ -188,7 +189,8 @@ export function scenePicker(opts: {
         const b = el('button', {
           type: 'button', className: `lod-chip${l.auto ? ' auto' : ''}${l.count > 3e6 ? ' slow' : ''}`,
           textContent: fmtCount(l.count),
-          title: `${l.count.toLocaleString()} splats${l.auto ? ' (default)' : ''}${l.count > 3e6 ? ': slow' : ''}`,
+          title: `${l.count.toLocaleString()} splats${l.auto ? ' (default)' : ''}${l.tooMany ? ': more than this GPU can draw' : l.count > 3e6 ? ': slow' : ''}`,
+          disabled: !!l.tooMany,
         });
         b.setAttribute('role', 'radio');
         b.setAttribute('aria-checked', String(i === selected));

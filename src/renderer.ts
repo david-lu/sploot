@@ -935,6 +935,15 @@ export class StrokeRenderer {
     this.havePrev = true;
   }
 
+  /**
+   * The most splats this GPU can draw: each splat's stroke is a texel of
+   * pass 1's targets, 1024 to a row, and their rows can't be more than its
+   * largest texture is tall (16,384 on most: 16.7M splats).
+   */
+  get maxSplats() {
+    return 1024 * (this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE) as number);
+  }
+
   /** Widest sky texture this GPU takes (at most 4096). */
   get maxSkyWidth() {
     return Math.min(4096, this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE) as number);
