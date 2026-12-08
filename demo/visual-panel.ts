@@ -25,7 +25,7 @@ import { percent, scrubNumber, type ScrubNumber } from './scrub-number';
 import { ruleEditor } from './rule-editor';
 import { buildEffectsUI } from './effects-ui';
 import { buildVolumetricUI } from './volumetric-ui';
-import { diff, merge } from './share';
+import { diff, merge, readSettings, settingsJson } from './share';
 import { USER, defaultLook, deleteUserPreset, presetLook, resolvePreset, saveUserPreset, userPresets, type Look } from './presets';
 import { presetPicker } from './preset-picker';
 import { searchMenu, withHelpButton } from './popup';
@@ -96,6 +96,12 @@ export interface VisualPanelOptions {
   look?: { get(): Omit<Look, 'animation'>; set(l: Look): void };
   /** After the scene's own sky was shown or hidden, which changes the splats drawn (the demo's Stats). */
   onSplatsChanged?: () => void;
+  /**
+   * The page's own settings beyond the panel's, in an exported settings file
+   * (monet's): `get` what to add to the file, `apply` an imported file's
+   * settings (after the panel's own are applied).
+   */
+  settings?: { get(): Record<string, unknown>; apply(st: Record<string, unknown>): void };
 }
 
 type NumKey = { [K in keyof BrushSettings]-?: NonNullable<BrushSettings[K]> extends number ? K : never }[keyof BrushSettings];
@@ -191,6 +197,43 @@ export function buildVisualPanel(o: VisualPanelOptions) {
     viewer.setBrush({ brushSizes: sizes });
   };
   presetSection.append(el('div', { className: 'preset-line' }, presets.el, savePreset, deletePreset));
+  // Settings files: everything a share link carries of the picture (see
+  // shareState), saved as a .json file to keep or pass on, and read back.
+  const exportSettings = el('button', { type: 'button', className: 'small-button', textContent: 'Export settings', title: 'Save every setting that makes the picture (the brush, effects, look, background and rendering) as a .json file, to keep or pass on. Not the scene or the view' });
+  const importSettings = el('button', { type: 'button', className: 'small-button', textContent: 'Import settings', title: 'Load the settings from a .json file made with Export settings onto this scene (or drop one on the picture)' });
+  const settingsInput = el('input', { type: 'file', accept: '.json,application/json', hidden: true });
+  const flash = (btn: HTMLButtonElement, text: string, back: string) => {
+    btn.textContent = text;
+    setTimeout(() => (btn.textContent = back), 1200);
+  };
+  exportSettings.onclick = () => {
+    const json = settingsJson({ ...shareState(), ...o.settings?.get() });
+    const name = (presets.value.startsWith(USER) ? presets.value.slice(USER.length) : presets.value)
+      .replace(/[^\w-]+/g, '-').replace(/^-+|-+$/g, '').toLowerCase();
+    const a = el('a', { href: URL.createObjectURL(new Blob([json], { type: 'application/json' })), download: `sploot-settings${name ? '-' + name : ''}.json` });
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    flash(exportSettings, 'Exported', 'Export settings');
+  };
+  importSettings.onclick = () => settingsInput.click();
+  settingsInput.onchange = () => {
+    const f = settingsInput.files?.[0];
+    settingsInput.value = '';  // the same file again still loads
+    if (f) void importFile(f);
+  };
+  /** Applies a settings file (Export settings'): false if it isn't one. */
+  async function importFile(f: File) {
+    const st = readSettings(await f.text());
+    if (!st) {
+      alert(`Couldn't read the settings in ${f.name}: it isn't a sploot settings file (made with Export settings), or it's from a newer version.`);
+      return false;
+    }
+    applyShareState(st);
+    o.settings?.apply(st);
+    flash(importSettings, 'Imported', 'Import settings');
+    return true;
+  }
+  presetSection.append(el('div', { className: 'settings-file' }, exportSettings, importSettings, settingsInput));
   style.append(
     rules.el,
     withHelpButton(el('div', { className: 'row wide' }, el('label', { textContent: 'Brush set px' }), sizesInput),
@@ -606,6 +649,8 @@ export function buildVisualPanel(o: VisualPanelOptions) {
     refresh,
     shareState,
     applyShareState,
+    /** Applies a settings file (see Export settings), one dropped on the picture, say: false if it isn't one. */
+    importSettings: importFile,
     /** Gives a newly loaded scene (by a key of its own) the background it had, or its default. */
     applySceneSky: background.applySceneSky,
     /** Shows a sky from a URL or file (one dropped on the picture, say). */

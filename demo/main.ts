@@ -292,7 +292,8 @@ stage.addEventListener('drop', (e) => {
   e.preventDefault();
   stage.classList.remove('drop');
   const f = e.dataTransfer?.files[0];
-  if (f && isSkyFile(f)) panel.setSkyFrom(f);
+  if (f && /\.json$/i.test(f.name)) void panel.importSettings(f);  // a settings file (Export settings)
+  else if (f && isSkyFile(f)) panel.setSkyFrom(f);
   else if (f) openOwn(f);
 });
 

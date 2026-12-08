@@ -117,6 +117,21 @@ const panel = buildVisualPanel({
   afterBackground: (section) => { cleanup = settings.build(section('Cleanup & simplify', false, false)); },
   look: { get: () => cleanup.get(), set: (l) => cleanup.set(l) },
   onSplatsChanged: () => settings.drawStats(),
+  // A settings file (Export settings) carries hers and the physics' too, as a
+  // link does. They're read as the page starts, so a file that changes them
+  // opens this scene and view again with its settings, as its link would.
+  settings: {
+    get: () => ({ monet: monetShareState() }),
+    apply: (st) => {
+      const mine = st.monet && typeof st.monet === 'object' ? st.monet : {};
+      if (JSON.stringify(mine) === JSON.stringify(monetShareState())) return;
+      void (async () => {
+        const u = new URL(await shareLink());
+        u.searchParams.set('look', await encodeLook({ ...panel.shareState(), monet: mine as Record<string, never> }));
+        location.assign(u.href);
+      })();
+    },
+  },
 });
 panel.section('Stats', false, false).append(settings.stats);
 if (start.value.startsWith(USER)) panel.setLook(presetLook(start.value));

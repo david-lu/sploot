@@ -67,3 +67,22 @@ export async function decodeLook(param: string): Promise<Record<string, unknown>
     return null;
   }
 }
+
+// Settings files: the same settings a link carries, as readable JSON to keep
+// or pass on (the panel's Export and Import, see visual-panel.ts). Not the
+// scene or the view: they load onto whatever scene is open.
+
+/** Settings (shareState's) as a settings file's text. */
+export function settingsJson(state: Record<string, unknown>): string {
+  return JSON.stringify({ sploot: 'settings', v: VERSION, ...state }, null, 2) + '\n';
+}
+
+/** A settings file's text (settingsJson's) back to settings; null if it isn't one, or is from a newer page. */
+export function readSettings(text: string): Record<string, unknown> | null {
+  try {
+    const v = JSON.parse(text);
+    return isObject(v) && v.sploot === 'settings' && typeof v.v === 'number' && v.v <= VERSION ? v : null;
+  } catch {
+    return null;
+  }
+}

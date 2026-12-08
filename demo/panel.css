@@ -95,6 +95,10 @@ h1 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -0.02em; }
 .row.wide { grid-template-columns: 100px 1fr; }
 .preset-line { position: relative; display: grid; grid-template-columns: 1fr auto auto; gap: 4px; min-width: 0; margin: 4px 0 8px; align-items: stretch; }
 
+/* Export and Import settings, under the preset menu: half the line each. */
+.settings-file { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin: 0 0 8px; }
+.settings-file .small-button { padding: 4px 8px; }
+
 /* The list opens across the whole line, Save and Delete included. */
 .preset-line .preset-picker { min-width: 0; position: static; }
 
