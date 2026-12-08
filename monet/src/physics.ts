@@ -42,6 +42,12 @@ export class Physics {
   runFactor = 2;
   /** Jump height, a multiple of the eye height. */
   jumpHeight = 0.3;
+  /**
+   * Gravity, a multiple of Earth's (9.8 m/s² for a 1.5 m eye height, so it
+   * scales with the body too). Jumps still reach `jumpHeight`; lower is
+   * floatier (0.17 is the Moon's), higher falls faster.
+   */
+  gravity = 1;
   /** How long the last `step` took, and an average over recent ones (ms). */
   lastMs = 0;
   avgMs = 0;
@@ -275,7 +281,7 @@ export class Physics {
     }
     this.hop = null;
     const h = this.eyeHeight!, r = this.radius(), up = this.up();
-    const gravity = 9.8 * (h / 1.5);  // 9.8 m/s² for a 1.5 m eye height
+    const gravity = 9.8 * (h / 1.5) * Math.max(this.gravity, 0.01);  // 9.8 m/s² for a 1.5 m eye height, times `gravity`
     const eye = c.eye();
     const floor = this.floorBelow(eye, h * 4);
     // How far under the eye height the eye is (negative: over it).
