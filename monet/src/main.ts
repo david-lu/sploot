@@ -588,22 +588,27 @@ function characterRow() {
 function bodyRows() {
   const KEY = 'monet.body';
   const saved = (() => { try { return JSON.parse(localStorage.getItem(KEY) ?? '{}'); } catch { return {}; } })();
-  const base = { size: 1, jump: viewer.physics.jumpHeight };
+  const base = { size: 1, jump: viewer.physics.jumpHeight, gravity: viewer.physics.gravity };
   const fromLink = linked('body', base, (): unknown => body);
   const body = { ...base, ...(fromLink ?? saved) };
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(body)); } catch { /* private mode */ } };
   if (fromLink) save();
   viewer.bodySize = body.size;
   viewer.physics.jumpHeight = body.jump;
+  viewer.physics.gravity = body.gravity;
   const size = scrubNumber({ value: body.size, min: 0.25, max: 4.5, step: 0.05, reset: 1, label: 'Size', format: (v) => `${v.toFixed(2)}×`,
     onChange: (v) => { body.size = v; viewer.bodySize = v; save(); } });
   const jump = scrubNumber({ value: body.jump, min: 0, max: 2, step: 0.05, reset: 0.3, label: 'Jump height', format: (v) => `${v.toFixed(2)}×`,
     onChange: (v) => { body.jump = v; viewer.physics.jumpHeight = v; save(); } });
+  const gravity = scrubNumber({ value: body.gravity, min: 0.05, max: 4, step: 0.05, reset: 1, label: 'Gravity', format: (v) => `${v.toFixed(2)}g`,
+    onChange: (v) => { body.gravity = v; viewer.physics.gravity = v; save(); } });
   return [
     withHelpButton(el('div', { className: 'row', title: 'How big the character is, times the height the camera was at when physics came on: its eye height, width, stride, walking pace and jumps all scale with it' },
       el('label', { textContent: 'Size' }), size.el)),
     withHelpButton(el('div', { className: 'row', title: 'How high the character jumps (Space), times its eye height, so it scales with Size' },
       el('label', { textContent: 'Jump height' }), jump.el)),
+    withHelpButton(el('div', { className: 'row', title: 'How hard the character falls, times Earth\'s gravity (scaled to its size): lower is floatier (0.17 is the Moon), higher drops faster. Jumps still reach Jump height' },
+      el('label', { textContent: 'Gravity' }), gravity.el)),
   ];
 }
 
