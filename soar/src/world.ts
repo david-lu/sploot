@@ -214,33 +214,34 @@ function across(u: Updraft, r: number) {
 /** The most the air in an updraft rises (m/s), bands and lobes and all. */
 export function peakLift(u: Updraft) { return u.strength * (1 + u.bands) * (1 + u.lobeAmp); }
 
-export interface Wind {
-  /** The air's velocity (m/s). */
-  v: Vec3;
-  /** The updraft whose lines are carrying her (the nearest), how strong its lift is there (0-1 of its peak), and how near a line she is (0-1). */
+/** What the updraft lines do to a body at a point, moving at a velocity. */
+export interface Stream {
+  /** Its acceleration (m/s²): dragged toward moving with the lines' streams, and drawn toward their cores. */
+  accel: Vec3;
+  /** The updraft whose lines these are (the nearest), how strong its lift is there (0-1 of its peak), how near a line (0-1), and how fast the streams there rise (m/s). */
   updraft: Updraft | null;
   share: number;
   line: number;
-  /** The lines' pull toward their cores (m/s², across them), and the way they run there (unit, weighted), for the flyer. */
-  pull: Vec3;
-  along: Vec3;
+  lift: number;
 }
 
 /**
- * The air at a point: still, except near updrafts' lines. Each line acts
- * three ways, fading away from it as exp(-(distance / width)²): its air rises
- * (the lift there) and runs along it (a push the way it goes), and it draws
- * a flyer in toward its core (pull, across it). Between and outside the
- * lines there's next to nothing: the lines drawn are the forces felt.
+ * The updrafts' lines as forces: each line is a stream, air running along
+ * it (up it and round its corkscrew) at its speed. A body near one is
+ * dragged toward moving with the stream (LINE_GRIP per second times the
+ * difference) and drawn toward its core (LINE_PULL), both fading away from
+ * the line as exp(-(distance / width)²). The air everywhere else is still.
+ * Nothing here knows which way the body faces: what it does to her, her
+ * velocity and so her heading and pitch, follows from these forces.
  */
-export function windAt(world: World, x: number, y: number, z: number): Wind {
-  const v: Vec3 = [0, 0, 0], pull: Vec3 = [0, 0, 0], along: Vec3 = [0, 0, 0];
-  let best: Updraft | null = null, share = 0, line = 0;
+export function streamAt(world: World, x: number, y: number, z: number, vel: Vec3): Stream {
+  const accel: Vec3 = [0, 0, 0];
+  let best: Updraft | null = null, share = 0, line = 0, lift = 0;
   for (const u of world.updrafts) {
-    if (y < 0 || y > u.height + 10) continue;
-    const width = lineWidth(u), [cx, cz] = updraftCentre(u, y);
+    if (y < -10 || y > u.height + 10) continue;
+    const width = lineWidth(u), [cx, cz] = updraftCentre(u, Math.max(0, Math.min(y, u.height)));
     if (Math.hypot(x - cx, z - cz) > u.radius * 1.3 + width * 3) continue;
-    let sum = 0, heat = 0;
+    let sum = 0, heat = 0, rise = 0;
     const got: Vec3 = [0, 0, 0];
     for (const l of u.lines) {
       // The nearest point on the line, among the segments near this height.
@@ -258,30 +259,27 @@ export function windAt(world: World, x: number, y: number, z: number): Wind {
       if (f < 1e-3) continue;
       const a = l.pts[bi], b = l.pts[bi + 1];
       const q: Vec3 = [a[0] + (b[0] - a[0]) * bt, a[1] + (b[1] - a[1]) * bt, a[2] + (b[2] - a[2]) * bt];
-      const el = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) || 1;
-      const T: Vec3 = [(b[0] - a[0]) / el, (b[1] - a[1]) / el, (b[2] - a[2]) / el];
       const fa = l.flow[bi], fb = l.flow[bi + 1];
-      for (let k = 0; k < 3; k++) { got[k] += f * (fa[k] + (fb[k] - fa[k]) * bt); along[k] += f * T[k]; }
-      // Drawn in toward its core: strongest a little off it, easing to nothing on it.
-      if (bestD > 1e-3) {
-        const k = (-LINE_PULL * f * Math.min(1, bestD / 3)) / bestD;
-        pull[0] += (x - q[0]) * k; pull[1] += (y - q[1]) * k; pull[2] += (z - q[2]) * k;
-      }
+      const stream: Vec3 = [fa[0] + (fb[0] - fa[0]) * bt, fa[1] + (fb[1] - fa[1]) * bt, fa[2] + (fb[2] - fa[2]) * bt];
+      // Dragged toward the stream's velocity, and drawn toward its core (strongest a little off it, easing to nothing on it).
+      const k = bestD > 1e-3 ? (-LINE_PULL * Math.min(1, bestD / 3)) / bestD : 0;
+      for (let c = 0; c < 3; c++) got[c] += f * (LINE_GRIP * (stream[c] - vel[c]) + ([x, y, z][c] - q[c]) * k);
       heat = Math.max(heat, f * (l.heat[bi] + (l.heat[bi + 1] - l.heat[bi]) * bt));
+      rise += f * stream[1];
       sum += f;
     }
     if (sum < 1e-3) continue;
-    // (Where lines cross, their air's averaged, not stacked.)
+    // (Where lines overlap, their pulls are averaged, not stacked.)
     const n = Math.max(1, sum);
-    for (let k = 0; k < 3; k++) v[k] += got[k] / n;
-    if (Math.min(1, sum) > line) { line = Math.min(1, sum); best = u; share = heat; }
+    for (let c = 0; c < 3; c++) accel[c] += got[c] / n;
+    if (Math.min(1, sum) > line) { line = Math.min(1, sum); best = u; share = heat; lift = rise / n; }
   }
-  const al = Math.hypot(...along);
-  if (al > 1e-6) for (let k = 0; k < 3; k++) along[k] /= al;
-  return { v, updraft: best, share, line, pull, along };
+  return { accel, updraft: best, share, line, lift };
 }
 
-/** How hard a line draws a flyer toward its core (m/s², right by it). */
+/** How fast a line's stream drags a body toward moving with it (per second, right by it). */
+export const LINE_GRIP = 1;
+/** How hard a line draws a body toward its core (m/s², right by it). */
 export const LINE_PULL = 22;
 
 /** One updraft's air as its lines are traced through it: how fast it rises and swirls round its middle at a point. */
@@ -302,9 +300,12 @@ function profile(u: Updraft, x: number, y: number, z: number): { w: number; swir
  * Its lines: corkscrews you can fly along. Each winds round the updraft's
  * middle at a radius of its own, the way its air swirls, climbing at its
  * kind's angle (gentle round a thermal, steep up a jet) and carried with the
- * middle's corkscrew (or along a rail's slant). Its air rises at the lift
- * there and runs along it at up to 25 m/s.
+ * middle's corkscrew (or along a rail's slant). Its stream runs along it.
  */
+/** How fast each kind's streams run along their lines (m/s). */
+const STREAM_SPEED: Record<UpdraftKind, number> = {
+  thermal: 70, column: 75, pulse: 75, ribbon: 75, staircase: 70, twister: 90, jet: 140, rail: 80,
+};
 const CLIMB_ANGLE: Record<UpdraftKind, number> = {
   thermal: 0.38, column: 0.45, pulse: 0.42, ribbon: 0.4, staircase: 0.3, twister: 0.55, jet: 0.95, rail: 0.5,
 };
@@ -327,28 +328,22 @@ function traceLines(u: Updraft, rnd: () => number): Line[] {
       if (u.kind !== 'rail') theta += dTheta;
     }
     if (pts.length < 4) continue;
-    // Its air: rising enough that flying along it at a glide's pace (55 m/s)
-    // keeps her on it (its climb at that pace, plus the suit's 16 m/s sink),
-    // more where the updraft's own lift is stronger, varied by its bands and
-    // lobes; and running along it (its level direction) at up to 25 m/s.
-    const ride = 55 * Math.tan(angle) + 16;
+    // Its stream: air running along it at its kind's speed (stronger where
+    // the updraft's own lift is, varied by its bands and lobes, eased in at its
+    // foot and out at its top).
     const flow = pts.map((p, i) => {
       const q = pts[Math.min(i + 1, pts.length - 1)], o = pts[Math.max(i - 1, 0)];
+      const tx = q[0] - o[0], ty = q[1] - o[1], tz = q[2] - o[2], tl = Math.hypot(tx, ty, tz) || 1;
       const prof = lift[i] / Math.max(u.strength, 1);
-      const fade = Math.min(1, (u.height - p[1]) / (u.height * 0.12), 0.6 + p[1] / 60);
-      const w = Math.max(lift[i], ride * (0.75 + 0.5 * prof)) * Math.max(0, fade);
-      lift[i] = w;
-      const hx = q[0] - o[0], hz = q[2] - o[2], h = Math.hypot(hx, hz) || 1, run = Math.min(25, 0.35 * w);
-      return [(hx / h) * run, w, (hz / h) * run] as Vec3;
+      const fade = Math.max(0, Math.min(1, (u.height - p[1]) / (u.height * 0.12), 0.6 + p[1] / 60));
+      const speed = STREAM_SPEED[u.kind] * (0.8 + 0.4 * Math.min(1.5, prof)) * fade;
+      lift[i] = speed * (ty / tl);
+      return [(tx / tl) * speed, (ty / tl) * speed, (tz / tl) * speed] as Vec3;
     });
-    lines.push({ pts, flow, heat: lift.map((w) => Math.min(1, w / Math.max(u.strength, ride * 1.25))), dy: LINE_STEP });
+    const top = Math.max(...lift, 1);
+    lines.push({ pts, flow, heat: lift.map((w) => Math.min(1, w / top)), dy: LINE_STEP });
   }
   return lines;
-}
-
-/** How fast the air rises at a point (m/s). */
-export function liftAt(world: World, x: number, y: number, z: number): number {
-  return windAt(world, x, y, z).v[1];
 }
 
 /** The height of the ground or a block top under a point (0 for the ground), looking down from y. */

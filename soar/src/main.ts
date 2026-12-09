@@ -52,7 +52,7 @@ streaks.frustumCulled = false;
 scene.add(streaks);
 const streakAt: THREE.Vector3[] = [];
 function updateStreaks() {
-  const v = new THREE.Vector3(flyer.vel[0] - flyer.wind[0], flyer.vel[1] - flyer.wind[1], flyer.vel[2] - flyer.wind[2]);
+  const v = new THREE.Vector3(flyer.vel[0], flyer.vel[1], flyer.vel[2]);
   const speed = v.length();
   const show = flyer.mode === 'flying' ? Math.min(1, Math.max(0, (speed - 25) / 40)) : 0;
   (streaks.material as THREE.LineBasicMaterial).opacity = 0.55 * show;

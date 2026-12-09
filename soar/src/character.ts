@@ -325,7 +325,7 @@ export class Character {
     const want = upright.clone().slerp(lying, this.lay);
     if (this.lastMode === '') this.bodyQ.copy(want);
     // (A touch of lag: she rolls into a bank, not snaps.)
-    this.bodyQ.slerp(want, 1 - Math.exp(-(flying ? 7 : 14) * dt));
+    this.bodyQ.slerp(want, 1 - Math.exp(-(flying ? 12 : 14) * dt));
     this.lastMode = f.mode;
     // Never quite still in the air: a slow sway and roll, shaken by the buffeting.
     {
