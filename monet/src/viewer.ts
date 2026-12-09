@@ -108,6 +108,13 @@ export class MonetViewer extends SplootViewer {
   /** How much of their opacity what's between the camera and the character keeps (third person). */
   seeThroughOpacity = 0.12;
   /**
+   * Walls stop the third-person camera (see wallClear): a broad, steep, flat
+   * surface between her and the camera (a wall, a cliff face, a hedge, a
+   * house) brings it in in front of it. A trunk, branches and leaves don't:
+   * they're faded (seeThrough). Default on.
+   */
+  wallCollision = true;
+  /**
    * The boom as it's drawn, world units: the boom's length, or shorter
    * where the ground's in the way (see boomClear), easing back out when
    * it's clear; and when it was last set (ms).
@@ -495,14 +502,82 @@ export class MonetViewer extends SplootViewer {
    * be in the ground: the first point along it, under the pivot (swung
    * down toward the ground), that's nearer the ground under it than that,
    * or under it (see CollisionGrid.groundBelow, the middle of nine columns
-   * round it). Only the ground: a branch
-   * round the camera, or a tree in the way, is seen through (see
+   * round it); and with wallCollision, before a wall (see wallClear). A
+   * branch round the camera, or a tree in the way, is seen through (see
    * seeThrough), not dodged.
    */
   private boomClear(pivot: Vec3, fwd: Vec3, up: Vec3, max: number): number {
     const g = this.collisionGrid ?? this.nearGrid, h = this.physics.eyeHeight;
     if (!g || !h) return max;
     const r = this.physics.radius(g);
+    const ground = this.groundClear(g, pivot, fwd, up, max, h, r);
+    return this.wallCollision ? Math.min(ground, this.wallClear(g, pivot, fwd, up, ground, h, r)) : ground;
+  }
+
+  /**
+   * How far back along the boom (from `pivot`, against `fwd`, up to `max`)
+   * the camera can go before a wall: the first thing the boom's ray meets
+   * that is one, less the camera's radius `r`. A wall is told from a tree
+   * by the surface round the hit: eight rays alongside the boom's, half the
+   * eye height `h` out (across and up, and on the diagonals), must all meet
+   * it (or start inside it) on one flat plane, and that plane must be steep.
+   * A trunk lets the rays beside it through, leaves scatter them, and a
+   * floor or a slope is too flat (that's groundClear's); each is passed
+   * through to look for a wall behind it, up to a few things along the way.
+   */
+  private wallClear(g: CollisionGrid, pivot: Vec3, fwd: Vec3, up: Vec3, max: number, h: number, r: number): number {
+    const dir: Vec3 = [-fwd[0], -fwd[1], -fwd[2]];
+    const across = cross(dir, up);
+    if (Math.hypot(...across) < 1e-3) return max;  // straight up or down: no walls that way
+    const side = normalize(across), rise = cross(side, dir);
+    const w = 0.45 * h, flat = 0.2 * w, step = g.voxel / 2;
+    const at = (o: Vec3, t: number): Vec3 => [o[0] + dir[0] * t, o[1] + dir[1] * t, o[2] + dir[2] * t];
+    const inside = (p: Vec3) => g.sphere(p, 1e-4 * g.voxel);
+    const OFFSETS = [[1, 0], [-1, 0], [0, 1], [0, -1], [0.71, 0.71], [-0.71, 0.71], [0.71, -0.71], [-0.71, -0.71]];
+    let from = 0;
+    for (let tries = 0; tries < 4; tries++) {
+      const hit = g.raycast(at(pivot, from), dir, max + r - from);
+      if (hit === null) return max;
+      const t = from + hit, c = at(pivot, t);
+      // Where the rays beside it meet a surface, looked for from a width and a
+      // half in front of the hit to two widths past it (a wall at up to 63°
+      // off square), so what's in front (a trunk the boom passed) isn't in
+      // the way. Starting in the solid at her head counts as meeting it (a
+      // wall she's beside); further out, it's something passed, gone through.
+      const start = Math.max(0, t - 1.5 * w);
+      const pts = OFFSETS.map(([a, b]) => {
+        const s: Vec3 = [0, 1, 2].map((i) => pivot[i] + side[i] * a * w + rise[i] * b * w) as Vec3;
+        if (start === 0 && inside(s)) return s;
+        let u0 = start;
+        while (u0 < t + 2 * w && inside(at(s, u0))) u0 += step;
+        const u = g.raycast(at(s, u0), dir, t + 2 * w - u0);
+        return u === null ? null : at(s, u0 + u);
+      });
+      const [rt, lt, hi, lo] = pts;
+      let wall = false;
+      if (rt && lt && hi && lo) {
+        const sub = (p: Vec3, q: Vec3): Vec3 => [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+        const n = cross(sub(rt, lt), sub(hi, lo)), nl = Math.hypot(...n);
+        if (nl > 1e-9) {
+          const nn: Vec3 = [n[0] / nl, n[1] / nl, n[2] / nl];
+          const off = (p: Vec3) => Math.abs((p[0] - c[0]) * nn[0] + (p[1] - c[1]) * nn[1] + (p[2] - c[2]) * nn[2]);
+          const steep = Math.abs(nn[0] * up[0] + nn[1] * up[1] + nn[2] * up[2]) < 0.6;
+          const square = pts.slice(0, 4).every((p) => off(p!) <= flat);
+          const corners = pts.slice(4).filter((p) => p && off(p) <= flat).length;
+          wall = steep && square && corners >= 3;
+        }
+      }
+      if (wall) return Math.max(0, Math.min(max, t - r));
+      // Not a wall: on through it, to whatever's behind.
+      from = t + step;
+      while (from < max + r && inside(at(pivot, from))) from += step;
+      if (from >= max + r) return max;
+    }
+    return max;
+  }
+
+  /** How far back the boom can go before the ground (see boomClear). */
+  private groundClear(g: CollisionGrid, pivot: Vec3, fwd: Vec3, up: Vec3, max: number, h: number, r: number): number {
     // Two directions across the up, for the columns round each point.
     const side = normalize(cross(up, Math.abs(up[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]));
     const ahead = cross(up, side);
