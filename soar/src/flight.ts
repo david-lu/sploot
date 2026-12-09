@@ -58,9 +58,11 @@ const AIR_BRAKE = 1.3;
 /** Touching down slower than this (m/s) she lands in a crouch; slower than LAND_RUN she runs it out; faster, she rolls. */
 const LAND_SOFT = 30, LAND_RUN = 52;
 /** Coming down faster than this (m/s) without the speed to roll: a parachute landing fall. */
-const PLF_DROP = 13;
+const PLF_DROP = 11;
 /** How long a roll and a parachute landing fall take (s), her feet out of her control meanwhile. */
-export const LANDING_TIME = { roll: 0.95, plf: 1.8, getup: 2.6 };
+export const LANDING_TIME = { roll: 0.95, plf: 4.0, getup: 5.2 };
+/** How long she takes to come round in the air after a tumble (s): limbs gathered in, the suit spread again. */
+export const RECOVER_TIME = 1.8;
 /** How hard she brakes on her feet (m/s²). */
 const BRAKE = 6.5;
 /** How fast a full bank turns her, beyond the lift's turn (radians a second). */
@@ -151,9 +153,13 @@ export class Flyer {
   message = '';
   /** How long she's been tumbling. */
   crashTimer = 0;
+  /** How long she's lain still, tumbling over (s). */
+  stillFor = 0;
   /** The ragdoll while she's tumbling (built by the character, from where her joints are), and how fast she was going when she hit. */
   ragdoll: Ragdoll | null = null;
   crashVel: Vec3 = [0, 0, 0];
+  /** Coming round in the air after a tumble: from 1 (just woken, still limp) down to 0 (flying again). */
+  recover = 0;
   /** Just come round on the ground (the character plays her getting up). */
   getUp = false;
 
@@ -205,7 +211,9 @@ export class Flyer {
       case 'crashed': this.tumble(dt); break;
     }
     // (On her feet the suit's pose is gone in a moment: arms spread while she runs would read as a T-pose.)
-    this.suit = ease(this.suit, this.mode === 'flying' ? 1 : 0, this.mode === 'flying' ? 6 : this.mode === 'ground' ? 16 : 4, dt);
+    // (Coming round after a tumble, it opens slowly: she gathers herself first.)
+    this.recover = this.mode === 'flying' ? Math.max(0, this.recover - dt / RECOVER_TIME) : 0;
+    this.suit = ease(this.suit, this.mode === 'flying' ? 1 : 0, this.mode === 'flying' ? (this.recover > 0 ? 6 * (1 - this.recover) ** 2 : 6) : this.mode === 'ground' ? 16 : 4, dt);
   }
 
   /** In the middle of a roll or a parachute landing fall (her feet not hers to steer). */
@@ -501,7 +509,7 @@ export class Flyer {
     this.message = why;
     this.crashVel = [...this.vel];
     this.ragdoll = null;
-    this.crashTimer = 0;
+    this.crashTimer = 0; this.stillFor = 0;
     this.setMode('crashed');
   }
 
@@ -519,18 +527,27 @@ export class Flyer {
     this.pos = r.centre;
     this.vel = [(this.pos[0] - was[0]) / dt, (this.pos[1] - was[1]) / dt, (this.pos[2] - was[2]) / dt];
     const speed = r.speed(dt), high = this.altitude > 15;
-    // Coming round: in the air after a second's tumble (the suit opens again
-    // and she flies on); on the ground once she's (nearly) stopped, or after
-    // six seconds whatever.
-    if (high && this.crashTimer > 1.6) this.wake('flying');
-    else if (!high && this.crashTimer > 1.5 && (speed < 1.5 || this.crashTimer > 6)) this.wake('ground');
+    // Coming round: in the air after a couple of seconds' tumble (she gathers
+    // herself, the suit opens again and she flies on: recover); on the ground
+    // once she's lain still a moment, or after nine seconds whatever.
+    if (high && this.crashTimer > 2.2) this.wake('flying');
+    else if (!high && speed < 0.6) { this.stillFor += dt; if (this.stillFor > 1.2) this.wake('ground'); }
+    else { this.stillFor = 0; if (!high && this.crashTimer > 9) this.wake('ground'); }
   }
 
   private wake(to: 'flying' | 'ground') {
-    this.ragdoll = null;
     this.message = '';
     const v = this.vel, hs = Math.hypot(v[0], v[2]);
     if (hs > 1) this.yaw = Math.atan2(v[0], v[2]);
+    if (to === 'ground' && this.ragdoll) {
+      // She gets up facing the way that's least far to turn: face down, where
+      // her head points; on her back, toward her feet (she sits up); upright, her front.
+      const P = this.ragdoll.points, d = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+      const up = norm(d(P.chest.p, P.hips.p)), l0 = d(P.upperArmL.p, P.upperArmR.p), l1 = d(P.upperLegL.p, P.upperLegR.p);
+      const front = norm(cross([l0[0] + l1[0], l0[1] + l1[1], l0[2] + l1[2]], up));
+      const h: Vec3 = [front[0] * up[1] - up[0] * front[1], 0, front[2] * up[1] - up[2] * front[1]];
+      if (Math.hypot(h[0], h[2]) > 0.2) this.yaw = Math.atan2(h[0], h[2]);
+    }
     if (to === 'flying') {
       // (Still against what she hit: pushed clear of it, facing away, so she doesn't fly straight back in.)
       const p = this.pos, near = hitBlock(this.world, p[0], p[1], p[2], 5);
@@ -544,9 +561,12 @@ export class Flyer {
         this.yaw = Math.atan2(n[0], n[1]);
       }
       this.aoa = AOA_GLIDE; this.suit = 0; this.tuckArmed = false; this.settle();
+      this.ragdoll = null;
       this.setMode('flying');
+      this.recover = 1;
       return;
     }
+    this.ragdoll = null;
     const floor = floorBelow(this.world, this.pos[0], this.pos[1] + 0.5, this.pos[2]);
     this.pos = [this.pos[0], floor + this.hip, this.pos[2]];
     this.prevPos = [...this.pos];
