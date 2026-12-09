@@ -22,14 +22,39 @@ import { VoxelOverlay } from './voxels';
 import { ColourVolume, PictureSides } from './sidelight';
 import { SHADOW_MAP_SIZE } from './skinned';
 
-/** The wall beam's rays (see wallClear): the boom's, then eight round it, across and up, in half eye heights. */
-const WALL_BEAM = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [0.71, 0.71], [-0.71, 0.71], [0.71, -0.71], [-0.71, -0.71]] as const;
-/** How many of them must meet one plane for it to be a wall. */
+/**
+ * The wall beam's rays (see wallClear), across and up, in units of 0.45 eye
+ * heights: the boom's, eight round it, and a pair twice as far out to each
+ * side (the last four), which a wall must reach and a column, however thick, doesn't.
+ */
+const WALL_BEAM = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [0.71, 0.71], [-0.71, 0.71], [0.71, -0.71], [-0.71, -0.71],
+  [1.8, 0.4], [2.2, -0.4], [-1.8, 0.4], [-2.2, -0.4]] as const;
+/** The far side rays' places in WALL_BEAM, a pair each side, staggered across and up (either will do: one may find a gap between blocks). */
+const WALL_FAR = [[9, 10], [11, 12]];
+/** How many of the inner nine must meet one plane for it to be a wall (and one of each far pair). */
 const WALL_RAYS = 7;
 /** How many things in front of a wall the beam goes through, the nearest each time (leaves take a few). */
 const WALL_LAYERS = 12;
 /** How long (ms) the boom stays pulled in after what pulled it in is gone, before easing back out: so rough stone and gaps don't make it dart in and out. */
 const BOOM_RELEASE_MS = 300;
+/** How long (s, roughly) the boom takes to come in to a wall or the ground, and to go back out. */
+const BOOM_IN = 0.12;
+const BOOM_OUT = 0.35;
+
+/**
+ * One step of a critically damped spring from `x` toward `target` (with
+ * velocity `v`) over `dt` seconds, settling in about `time`: as Unity's
+ * SmoothDamp (Game Programming Gems 4, 1.10). Returns the new value and velocity.
+ */
+function smoothDamp(x: number, target: number, v: number, time: number, dt: number): [number, number] {
+  const omega = 2 / Math.max(time, 1e-4), k = omega * dt;
+  const e = 1 / (1 + k + 0.48 * k * k + 0.235 * k * k * k);
+  const change = x - target, temp = (v + omega * change) * dt;
+  let nv = (v - omega * temp) * e, nx = target + (change + temp) * e;
+  // No overshooting the target.
+  if ((target - x > 0) === (nx > target)) { nx = target; nv = 0; }
+  return [nx, nv];
+}
 
 export type CameraView = 'first' | 'third';
 /** What a retargeted character does that's picked from MonetViewer.MOVES. */
@@ -132,6 +157,8 @@ export class MonetViewer extends SplootViewer {
   private boomAt = 0;
   /** Since when (ms) the boom has been free to go further out than it's shown (see BOOM_RELEASE_MS). */
   private boomClearSince: number | null = null;
+  /** How fast the boom's shown length is changing (world units a second; see smoothDamp). */
+  private boomVel = 0;
   /** The shadow the character casts on the scene's splats (third person). */
   shadow: ShadowStyle = { ...defaultShadow };
 
@@ -498,18 +525,23 @@ export class MonetViewer extends SplootViewer {
     const want = this.boomClear(pivot, fwd, up, this.boom * h);
     const now = performance.now(), dt = Math.min((now - this.boomAt) / 1000, 0.1);
     this.boomAt = now;
-    // In at once; out only once it has been clear for a moment (BOOM_RELEASE_MS), then eased.
-    const shown = this.boomShown;
-    let b: number;
-    if (shown === null || want <= shown) {
+    // Smoothly, in and out: a critically damped spring (no jumps, no sudden
+    // starts or stops), quick coming in (BOOM_IN) and slower going out
+    // (BOOM_OUT), which waits until it's been clear a moment (BOOM_RELEASE_MS),
+    // so rough stone and gaps don't make it dart in and out.
+    let b = this.boomShown;
+    if (b === null) {
       b = want;
-      this.boomClearSince = null;
+      this.boomVel = 0;
     } else {
-      this.boomClearSince ??= now;
-      b = now - this.boomClearSince < BOOM_RELEASE_MS ? shown : shown + (want - shown) * (1 - Math.exp(-dt / 0.25));
+      if (want <= b) this.boomClearSince = null;
+      else this.boomClearSince ??= now;
+      const hold = want > b && now - this.boomClearSince! < BOOM_RELEASE_MS;
+      const target = hold ? b : want;
+      [b, this.boomVel] = smoothDamp(b, target, this.boomVel, target < b ? BOOM_IN : BOOM_OUT, dt);
     }
-    if (want - b > 1e-4 * h) this.dirty = true;
-    else b = want;
+    if (Math.abs(want - b) > 1e-4 * h || Math.abs(this.boomVel) > 1e-3 * h) this.dirty = true;
+    else { b = want; this.boomVel = 0; }
     this.boomShown = b;
     const at: Vec3 = [pivot[0] - fwd[0] * b, pivot[1] - fwd[1] * b, pivot[2] - fwd[2] * b];
     // Tipped down a touch, the head about level with it (the figure in the picture's lower half).
@@ -539,13 +571,14 @@ export class MonetViewer extends SplootViewer {
    * How far back along the boom (from `pivot`, against `fwd`, up to `max`)
    * the camera can go before a wall, less the camera's radius `r`.
    *
-   * Nine rays go back together, the boom's and eight round it half the eye
-   * height `h` out (across, up and down, and on the diagonals): a beam the
-   * camera's way. The nearest surface they meet (the hits from its depth to
+   * Thirteen rays go back together, the boom's, eight round it 0.45 eye
+   * heights `h` out (across, up and down, and on the diagonals), and a pair
+   * twice as far out to each side: a beam the camera's way. The nearest surface they meet (the hits from its depth to
    * two widths past it, so a wall up to 63° off square) is a wall if at
-   * least seven of the rays meet it on one flat plane (to a voxel or so:
-   * old stone is rough), spread across and up and down, and the plane is
-   * steep. Then the camera stops where the boom's own line meets that plane,
+   * least seven of the inner nine meet it on one flat plane (to a voxel or
+   * so: old stone is rough), spread across and up and down, one of each
+   * far pair does too (a wall is wider than a column, which would otherwise count where
+   * the boom meets its middle and not its sides), and the plane is steep. Then the camera stops where the boom's own line meets that plane,
    * through a gap in it (a window, a gap between blocks) as well as on it,
    * so it doesn't dart out through every gap. A trunk or column lets most
    * rays past, leaves scatter them, and a floor or slope is too flat (that's
@@ -558,7 +591,7 @@ export class MonetViewer extends SplootViewer {
     if (Math.hypot(...across) < 1e-3) return max;  // straight up or down: no walls that way
     const side = normalize(across), rise = cross(side, dir);
     const w = 0.45 * h, tol = Math.max(0.15 * w, 1.25 * g.voxel), step = g.voxel / 2;
-    const reach = max + r + 2 * w;
+    const reach = max + r + 5 * w;
     const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
     const at = (o: Vec3, t: number): Vec3 => [o[0] + dir[0] * t, o[1] + dir[1] * t, o[2] + dir[2] * t];
@@ -580,8 +613,8 @@ export class MonetViewer extends SplootViewer {
       if (!live.length) return max;
       const t0 = Math.min(...live.map((k) => hits[k]!.t));
       if (t0 > max + r) return max;
-      const group = live.filter((k) => hits[k]!.t <= t0 + 2 * w);
-      if (group.length >= WALL_RAYS) {
+      const group = live.filter((k) => hits[k]!.t <= t0 + 5 * w);
+      if (group.length >= WALL_RAYS + 2) {
         // The plane through them (least squares: the direction they spread
         // least in), fitted again to those near it, so a leaf in front of
         // the wall doesn't tip it; and the rays on it.
@@ -608,7 +641,10 @@ export class MonetViewer extends SplootViewer {
         const { m, n, on } = plane;
         const has = (f: (o: readonly [number, number]) => boolean) => on.some((k) => f(WALL_BEAM[k]));
         const spread = has((o) => o[0] > 0.5) && has((o) => o[0] < -0.5) && has((o) => o[1] > 0.5) && has((o) => o[1] < -0.5);
-        if (on.length >= WALL_RAYS && spread && Math.abs(dot(n, up)) < 0.6) {
+        // Wide enough to be a wall, not a column: both far side rays on it too.
+        const wide = WALL_FAR.every((pair) => pair.some((k) => on.includes(k)));
+        const inner = on.filter((k) => k < 9).length;
+        if (inner >= WALL_RAYS && wide && spread && Math.abs(dot(n, up)) < 0.6) {
           // Where the boom's own line meets it (through a gap too), or its own hit if that's nearer.
           const dn = dot(dir, n);
           let tc = Math.abs(dn) > 1e-6 ? dot(sub(m, pivot), n) / dn : t0;
@@ -1061,6 +1097,7 @@ export class MonetViewer extends SplootViewer {
     // where the frames held back had it.)
     this.boomShown = null;
     this.boomClearSince = null;
+    this.boomVel = 0;
     this.character.reset();
     this.dirty = true;
     this.loadChanged();
