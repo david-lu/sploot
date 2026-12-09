@@ -123,8 +123,9 @@ const panel = buildVisualPanel({
   // link does. They're read as the page starts, so a file that changes them
   // opens this scene and view again with its settings, as its link would.
   settings: {
-    get: () => ({ monet: monetShareState() }),
+    get: () => ({ camera: cameraUI.getSettings(), monet: monetShareState() }),
     apply: (st) => {
+      cameraUI.applySettings(st.camera);
       const mine = st.monet && typeof st.monet === 'object' ? st.monet : {};
       if (JSON.stringify(mine) === JSON.stringify(monetShareState())) return;
       void (async () => {
@@ -971,7 +972,7 @@ stage.addEventListener('drop', (e) => {
 // The demo's Camera menu, at the bottom left: Walk or Fly (flying with
 // physics: walls stop you, no falling), how dragging goes, the lens, the
 // move speed (flying) and where the camera is.
-buildCameraUI(viewer, $('camera-panel'), el, resetView, openSections.Camera ?? false, (on) => rememberOpen('Camera', on));
+const cameraUI = buildCameraUI(viewer, $('camera-panel'), el, resetView, openSections.Camera ?? false, (on) => rememberOpen('Camera', on));
 // Monet's own under its bar: first or third person, physics, the collision
 // shown, and the keys.
 $('camera-panel').append($('view-bar'), $('keys'));

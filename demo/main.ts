@@ -264,8 +264,10 @@ const panel = buildVisualPanel({
   afterBackground: (section) => { cleanup = settings.build(section('Cleanup & simplify', false, false)); },
   look: { get: () => cleanup.get(), set: (l) => cleanup.set(l) },
   onSplatsChanged: settings.drawStats,
+  // A settings file carries the Camera menu's settings too (see camera-ui.ts).
+  settings: { get: () => ({ camera: cameraUI.getSettings() }), apply: (st) => cameraUI.applySettings(st.camera) },
 });
-buildCameraUI(viewer, document.getElementById('camera-panel')!, el, resetView, openSections.Camera ?? false, (on) => rememberOpen('Camera', on));
+const cameraUI = buildCameraUI(viewer, document.getElementById('camera-panel')!, el, resetView, openSections.Camera ?? false, (on) => rememberOpen('Camera', on));
 panel.section('Stats', false, false).append(settings.stats);
 // Opened with a preset of yours: its look too (but ?simplify= and ?smooth= win).
 if (start.value.startsWith(USER)) {
