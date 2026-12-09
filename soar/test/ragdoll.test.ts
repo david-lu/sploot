@@ -66,7 +66,7 @@ describe('ragdoll', () => {
     const c0 = middle();
     // (Its middle's own speed to begin with: the spin is about her hips, not her middle.)
     let m = 0; const v0 = [0, 0, 0];
-    for (const n of RAG_POINTS) { const pt = r.points[n]; m += 1 / pt.w; for (let i = 0; i < 3; i++) v0[i] += (pt.p[i] - pt.prev[i]) / DT / pt.w; }
+    for (const n of RAG_POINTS) { const pt = r.points[n]; m += 1 / pt.w; for (let i = 0; i < 3; i++) v0[i] += (pt.p[i] - pt.prev[i]) / r.h / pt.w; }
     step(r, 1);
     const c1 = middle();
     // (Carried on at that, less a little for the air: not kicked about.)
@@ -106,5 +106,66 @@ describe('ragdoll', () => {
     step(r, 2.5);
     const h = r.points.hips.p[1];
     expect((r.points.handL.p[1] + r.points.handR.p[1]) / 2).toBeGreaterThan(h + 0.2);
+  });
+
+  /** How far two bones' capsules overlap (m; 0 if apart): the closest approach of the segments, against their radii. */
+  const overlap = (r: Ragdoll, A: [RagName, RagName, number], B: [RagName, RagName, number]) => {
+    let least = Infinity;
+    const a0 = r.points[A[0]].p, a1 = r.points[A[1]].p, b0 = r.points[B[0]].p, b1 = r.points[B[1]].p;
+    for (let i = 0; i <= 10; i++) for (let j = 0; j <= 10; j++) {
+      const s = i / 10, t = j / 10;
+      least = Math.min(least, Math.hypot(a0[0] + (a1[0] - a0[0]) * s - b0[0] - (b1[0] - b0[0]) * t, a0[1] + (a1[1] - a0[1]) * s - b0[1] - (b1[1] - b0[1]) * t, a0[2] + (a1[2] - a0[2]) * s - b0[2] - (b1[2] - b0[2]) * t));
+    }
+    return Math.max(0, A[2] + B[2] - least);
+  };
+  const TRUNK: [RagName, RagName, number] = ['hips', 'chest', 0.125], HEAD: [RagName, RagName, number] = ['head', 'crown', 0.105];
+  const LIMBS = (['L', 'R'] as const).flatMap((s) => [
+    [`lowerArm${s}`, `hand${s}`, 0.042], [`lowerLeg${s}`, `foot${s}`, 0.055], [`upperLeg${s}`, `lowerLeg${s}`, 0.068], [`upperArm${s}`, `lowerArm${s}`, 0.05],
+  ] as [RagName, RagName, number][]);
+
+  it('her limbs do not pass through her trunk, her head, or each other', () => {
+    for (const [vel, spin] of [[[0, -5, 30], [6, 0, 0]], [[10, -20, 5], [0, 2, 5]], [[0, 0, 45], [3, 3, 0]]] as [Vec3, Vec3][]) {
+      const r = new Ragdoll(wall, standing([0, 6, 0]), vel, DT, spin);
+      let worst = 0, sum = 0, n = 0;
+      step(r, 6, () => {
+        for (let i = 0; i < LIMBS.length; i++) {
+          const o = [overlap(r, LIMBS[i], TRUNK), overlap(r, LIMBS[i], HEAD), ...LIMBS.slice(i + 1).filter((b) => b[0] !== LIMBS[i][1] && b[1] !== LIMBS[i][0] && b[0] !== LIMBS[i][0]).map((b) => overlap(r, LIMBS[i], b))];
+          // (A thigh and an upper arm start at the trunk: only their far halves could be said to pass through it.)
+          const m = Math.max(...(LIMBS[i][0].startsWith('upper') ? o.slice(1) : o));
+          worst = Math.max(worst, m); sum += m; n++;
+        }
+      });
+      // (Never deep, and hardly ever at all.)
+      expect(worst).toBeLessThan(0.07);
+      expect(sum / n).toBeLessThan(0.004);
+    }
+  });
+
+  it('a fall has a shape: flung loose, then tucked while she tumbles, then let go', () => {
+    const r = new Ragdoll(flat, standing([0, 3, 0]), [0, -4, 28], DT, [5, 0, 0]);
+    const knees = () => (dist(r, 'chest', 'lowerLegL') + dist(r, 'chest', 'lowerLegR')) / 2;
+    const hands = () => (dist(r, 'head', 'handL') + dist(r, 'head', 'handR')) / 2;
+    const open = knees(), reach = hands();
+    step(r, 0.1);
+    expect(r.tuck).toBe(0);
+    let most = 0, tight = Infinity, near = Infinity;
+    step(r, 1.6, () => { most = Math.max(most, r.tuck); tight = Math.min(tight, knees()); near = Math.min(near, hands()); });
+    expect(most).toBeGreaterThan(0.8);
+    expect(tight).toBeLessThan(open * 0.7);
+    expect(near).toBeLessThan(reach * 0.6);
+    step(r, 9);
+    expect(r.tuck).toBeLessThan(0.05);
+    expect(r.speed(DT)).toBeLessThan(0.6);
+  });
+
+  it('tucking is her own doing: it does not move her middle', () => {
+    const r = new Ragdoll(flat, standing([0, 900, 0]), [0, 0, 0], DT);
+    r.tuck = 1;
+    const mid = () => { let m = 0, x = 0, z = 0; for (const n of RAG_POINTS) { const pt = r.points[n]; m += 1 / pt.w; x += pt.p[0] / pt.w; z += pt.p[2] / pt.w; } return [x / m, z / m]; };
+    const a = mid();
+    step(r, 1.2, () => { r.tuck = 1; });
+    const b = mid();
+    expect(Math.hypot(b[0] - a[0], b[1] - a[1])).toBeLessThan(0.03);
+    expect(dist(r, 'chest', 'lowerLegL')).toBeLessThan(0.6);
   });
 });

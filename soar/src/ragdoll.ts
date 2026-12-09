@@ -8,11 +8,21 @@
  * hands and feet), so nothing she does to herself moves her as a whole or
  * adds energy: she can't twitch herself across the ground. Her joints resist
  * being moved, as a limp body's do (damped, not floppy), and where she
- * touches, friction goes by how hard she's pressed there. No renderer in it:
- * the character reads the points and turns her bones to them.
+ * touches, friction goes by how hard she's pressed there. Her limbs and
+ * trunk are solid to each other (capsules round her bones), so nothing of
+ * her passes through the rest of her.
+ *
+ * And a fall has a shape, as a person's does, because she isn't a sack: for
+ * a moment after the hit she's flung loose; then she tucks (knees to her
+ * chest, heels in, forearms up round her head) while she's tumbling fast or
+ * about to hit the ground, which is what rolls her and keeps her head off
+ * it; as she slows she lets go, and ends sprawled and limp. The tuck is
+ * muscles: pulls between pairs of her own points, equal and opposite like
+ * everything else here. No renderer in it: the character reads the points
+ * and turns her bones to them.
  */
 
-import type { Vec3, World } from './world';
+import { floorBelow, type Vec3, type World } from './world';
 
 export interface RagPoint { p: Vec3; prev: Vec3; r: number; /** One over its mass. */ w: number; /** How hard it was pressed into a surface this step (m), and that surface's normal. */ press: number; n: Vec3 }
 
@@ -51,6 +61,35 @@ const REACH: [RagName, RagName, number][] = [
   ['lowerLegL', 'toeL', 0.6], ['lowerLegR', 'toeR', 0.6],
 ];
 
+/**
+ * The solid parts of her: a capsule round each bone (its radius, m), and her
+ * trunk as three (down each side, and her spine).
+ */
+const SOLIDS: [RagName, RagName, number][] = [
+  ['hips', 'chest', 0.125], ['upperLegL', 'upperArmL', 0.09], ['upperLegR', 'upperArmR', 0.09], ['head', 'crown', 0.105],
+  ...(['L', 'R'] as const).flatMap((s) => [
+    [`upperArm${s}`, `lowerArm${s}`, 0.05], [`lowerArm${s}`, `hand${s}`, 0.042], [`hand${s}`, `middle1${s}`, 0.035],
+    [`upperLeg${s}`, `lowerLeg${s}`, 0.068], [`lowerLeg${s}`, `foot${s}`, 0.055], [`foot${s}`, `toe${s}`, 0.045],
+  ] as [RagName, RagName, number][]),
+];
+/** Pairs of those that sit against each other anyway (a limb and the trunk it grows from), left alone. */
+const JOINED = (a: [RagName, RagName, number], b: [RagName, RagName, number]) => {
+  if (a[0] === b[0] || a[0] === b[1] || a[1] === b[0] || a[1] === b[1]) return true;
+  const trunk = (x: [RagName, RagName, number]) => x[0] === 'hips' || x[1].startsWith('upperArm') && x[0].startsWith('upperLeg');
+  const root = (x: [RagName, RagName, number]) => x[0].startsWith('upperLeg') || x[0].startsWith('upperArm');
+  return (trunk(a) && (trunk(b) || root(b))) || (trunk(b) && root(a)) || (a[0] === 'head' && trunk(b)) || (b[0] === 'head' && trunk(a));
+};
+/**
+ * The tuck: pairs of her points her muscles draw together (to this far
+ * apart, m), and how hard (the share of what's left closed each step, at a
+ * full tuck). Knees to chest, heels to her seat, hands to her head, elbows
+ * in front of her chest.
+ */
+const TUCK: [RagName, RagName, number, number][] = (['L', 'R'] as const).flatMap((s) => [
+  ['chest', `lowerLeg${s}`, 0.3, 0.05], ['hips', `foot${s}`, 0.36, 0.04],
+  ['head', `hand${s}`, 0.17, 0.06], ['chest', `lowerArm${s}`, 0.24, 0.05],
+] as [RagName, RagName, number, number][]);
+
 /** Each point's mass (kg, roughly a body's share: trunk heavy, hands and feet light). */
 const MASS: Record<string, number> = {
   hips: 13, chest: 15, neck: 3, head: 3.5, crown: 1.5,
@@ -71,11 +110,22 @@ const TONE: [RagName, RagName, number][] = [
 ];
 
 const G = 9.81;
+const SUBSTEPS = 2;
 const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const len = (a: Vec3) => Math.hypot(a[0], a[1], a[2]);
 const unit = (a: Vec3): Vec3 => { const l = len(a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+/** v turned by the shortest turn that takes direction a to direction b (unit vectors). */
+export function carried(a: Vec3, b: Vec3, v: Vec3): Vec3 {
+  const c = dot(a, b);
+  if (c > 0.99999) return v;
+  // (Opposite: half a turn about any axis square to a; about v's own part square to a keeps it simplest.)
+  let k = cross(a, b), s = len(k);
+  if (s < 1e-5) { k = unit(cross(a, Math.abs(a[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0])); s = 0; } else k = [k[0] / s, k[1] / s, k[2] / s];
+  const kv = cross(k, v), kd = dot(k, v) * (1 - c);
+  return [v[0] * c + kv[0] * s + k[0] * kd, v[1] * c + kv[1] * s + k[1] * kd, v[2] * c + kv[2] * s + k[2] * kd];
+}
 const move = (pt: RagPoint, d: Vec3, k: number) => { pt.p[0] += d[0] * k; pt.p[1] += d[1] * k; pt.p[2] += d[2] * k; };
 
 export class Ragdoll {
@@ -83,6 +133,16 @@ export class Ragdoll {
   private all: RagPoint[];
   private sticks: { a: RagPoint; b: RagPoint; len: number; min?: boolean }[] = [];
   private tone: { a: RagPoint; b: RagPoint; k: number }[] = [];
+  private solids: { a: RagPoint; b: RagPoint; r: number }[] = [];
+  private pairs: [number, number][] = [];
+  private pulls: { a: RagPoint; b: RagPoint; len: number; k: number }[] = [];
+  /** How tucked she is (0 limp to 1), how long since the hit (s), and since she last touched anything. */
+  tuck = 0;
+  /** The time between a point's `prev` and its `p` (s): its velocity is their difference over this. */
+  h = 0;
+  private age = 0;
+  private quiet = 0;
+  private sinceTouch = 9;
   private world: World;
 
   /**
@@ -90,8 +150,11 @@ export class Ragdoll {
    * turning about her hips at spin (radians a second about each axis): the
    * tumble she goes into.
    */
-  constructor(world: World, at: Record<RagName, Vec3>, vel: Vec3, dt: number, spin: Vec3 = [0, 0, 0]) {
+  constructor(world: World, at: Record<RagName, Vec3>, vel: Vec3, frame: number, spin: Vec3 = [0, 0, 0]) {
     this.world = world;
+    // (Stepped twice a frame: a hard hit is too much for one.)
+    const dt = frame / SUBSTEPS;
+    this.h = dt;
     const radius = (n: string) => (n === 'head' || n === 'crown' ? 0.1 : n === 'hips' || n === 'chest' ? 0.13 : 0.06);
     this.points = Object.fromEntries(RAG_POINTS.map((n) => {
       const p = [...at[n]] as Vec3, v = cross(spin, sub(p, at.hips));
@@ -106,28 +169,40 @@ export class Ragdoll {
       this.sticks.push({ a: this.points[a], b: this.points[b], len: (d(this.points[a], mid) + d(mid, this.points[b])) * k, min: true });
     }
     for (const [a, b, k] of TONE) this.tone.push({ a: this.points[a], b: this.points[b], k });
+    for (const [a, b, r] of SOLIDS) this.solids.push({ a: this.points[a], b: this.points[b], r });
+    SOLIDS.forEach((x, i) => SOLIDS.forEach((y, j) => { if (j > i && !JOINED(x, y)) this.pairs.push([i, j]); }));
+    for (const [a, b, l, k] of TUCK) this.pulls.push({ a: this.points[a], b: this.points[b], len: l, k });
     // (Started out of anything it's in, without that becoming speed.)
     for (const pt of this.all) { const was = [...pt.p]; this.collide(pt); for (let i = 0; i < 3; i++) pt.prev[i] += pt.p[i] - was[i]; pt.press = 0; }
   }
 
-  step(dt: number) {
+  step(frame: number) {
+    // (Once she's lain all but still for half a second she's left so: no trembling where parts of her rest on each other.)
+    if (this.quiet > 0.5) return;
+    for (let k = 0; k < SUBSTEPS; k++) this.substep(frame / SUBSTEPS);
+    this.quiet = this.speed(frame) < 0.35 && this.all.some((pt) => pt.press > 0) ? this.quiet + frame : 0;
+    if (this.quiet > 0.5) for (const pt of this.all) pt.prev = [...pt.p];
+  }
+
+  private substep(dt: number) {
     const drag = 0.004;
+    this.shape(dt);
     // Her joints' resistance: the rate each pair is closing or opening at, some of it taken off, shared by mass.
     for (const { a, b, k } of this.tone) {
       const d = unit(sub(b.p, a.p));
-      const rate = dot(sub(sub(b.p, b.prev), sub(a.p, a.prev)), d) * k / (a.w + b.w);
+      const rate = dot(sub(sub(b.p, b.prev), sub(a.p, a.prev)), d) * (k / SUBSTEPS) / (a.w + b.w);
       for (let i = 0; i < 3; i++) { a.prev[i] -= d[i] * rate * a.w; b.prev[i] += d[i] * rate * b.w; }
     }
     for (const pt of this.all) {
       const { p, prev } = pt;
       const v: Vec3 = [p[0] - prev[0], p[1] - prev[1], p[2] - prev[2]];
       // (The air slows her light parts more than her heavy ones: falling, her hands and feet trail above her trunk.)
-      const keep = 1 - Math.min(0.5, drag * len(v) * Math.min(6, pt.w * 13));
+      const keep = 1 - Math.min(0.5, drag * len(v) * Math.min(3, pt.w * 6));
       pt.prev = [...p];
       p[0] += v[0] * keep; p[1] += v[1] * keep - G * dt * dt; p[2] += v[2] * keep;
       pt.press = 0;
     }
-    for (let it = 0; it < 12; it++) {
+    for (let it = 0; it < 9; it++) {
       for (const s of this.sticks) {
         const { a, b } = s;
         const d = sub(b.p, a.p), l = len(d) || 1e-6;
@@ -136,7 +211,14 @@ export class Ragdoll {
         move(a, d, k * a.w); move(b, d, -k * b.w);
       }
       this.joints();
+      if (it % 3 === 2) this.apart();
       for (const pt of this.all) this.collide(pt);
+    }
+    // (Her bones have the last word: whatever else gave, they're their length.)
+    for (let it = 0; it < 3; it++) for (const s of this.sticks) {
+      if (s.min) continue;
+      const { a, b } = s, d = sub(b.p, a.p), l = len(d) || 1e-6, k = (l - s.len) / l / (a.w + b.w);
+      move(a, d, k * a.w); move(b, d, -k * b.w);
     }
     // Friction where she touches: the slide along the surface cut by up to
     // what the press there can hold (Coulomb's), and a little always, so she
@@ -148,6 +230,69 @@ export class Ragdoll {
       if (tl < 1e-9) continue;
       const cut = Math.min(1, (0.5 * pt.press + 0.02 * tl + 2e-5) / tl);
       for (let i = 0; i < 3; i++) pt.prev[i] += t[i] * cut;
+    }
+  }
+
+  /**
+   * The shape of the fall: how tucked she should be now, and her muscles
+   * drawing her toward it. Flung loose for the first moments after the hit;
+   * tucked while she's tumbling fast against things, or coming down on the
+   * ground within half a second; loosely gathered falling through open air;
+   * letting go as she slows, to limp.
+   */
+  private shape(dt: number) {
+    this.age += dt;
+    const touching = this.all.some((pt) => pt.press > 0);
+    this.sinceTouch = touching ? 0 : this.sinceTouch + dt;
+    const h = this.points.hips, v = sub(h.p, h.prev), speed = len(v) / dt, vy = v[1] / dt;
+    const floor = floorBelow(this.world, h.p[0], h.p[1] + 0.5, h.p[2]);
+    const landing = vy < -3 && (h.p[1] - floor) / -vy < 0.5;
+    const fast = Math.min(1, Math.max(0, (speed - 2.5) / 4));
+    const want = this.age < 0.18 ? 0 : landing ? 1 : this.sinceTouch < 0.5 ? fast : 0.35 * fast;
+    // (Quick to tuck, slow to let go.)
+    this.tuck += (want - this.tuck) * (1 - Math.exp(-dt * (want > this.tuck ? 9 : 1.6)));
+    if (this.tuck < 0.01) return;
+    for (const { a, b, len: l, k } of this.pulls) {
+      const d = sub(b.p, a.p), now = len(d);
+      if (now < 1e-6) continue;
+      // A muscle, not a spring: it closes the pair at a speed that goes with
+      // how far there is to go (and no faster than 3 m/s), by nudging their
+      // closing speed toward that. So it can't whip her limbs or bounce her:
+      // once they're closing as fast as it wants, it does nothing, and at its
+      // length it holds.
+      const u: Vec3 = [d[0] / now, d[1] / now, d[2] / now];
+      const want = -Math.min(3, Math.max(0, now - l) * 7) * dt;
+      const closing = dot(sub(sub(b.p, b.prev), sub(a.p, a.prev)), u);
+      if (now <= l && closing <= 0) continue;
+      const by = (want - closing) * Math.min(1, k * 4 * this.tuck) / (a.w + b.w);
+      for (let i = 0; i < 3; i++) { a.prev[i] += u[i] * by * a.w; b.prev[i] -= u[i] * by * b.w; }
+    }
+  }
+
+  /** Her solid parts kept out of each other: where two capsules overlap, pushed apart along the shortest way between their bones, each end by its share and its mass. */
+  private apart() {
+    const S = this.solids;
+    for (const [i, j] of this.pairs) {
+      const A = S[i], B = S[j], reach = A.r + B.r;
+      const p1 = A.a.p, q1 = B.a.p;
+      const d1 = sub(A.b.p, p1), d2 = sub(B.b.p, q1), r = sub(p1, q1);
+      // The closest points of the two segments (s along A, t along B).
+      const a = dot(d1, d1), e = dot(d2, d2), f = dot(d2, r), c = dot(d1, r), b = dot(d1, d2), den = a * e - b * b;
+      let s = den > 1e-9 ? Math.min(1, Math.max(0, (b * f - c * e) / den)) : 0.5;
+      let t = e > 1e-9 ? (b * s + f) / e : 0;
+      if (t < 0) { t = 0; s = Math.min(1, Math.max(0, -c / (a || 1))); } else if (t > 1) { t = 1; s = Math.min(1, Math.max(0, (b - c) / (a || 1))); }
+      const n: Vec3 = [p1[0] + d1[0] * s - q1[0] - d2[0] * t, p1[1] + d1[1] * s - q1[1] - d2[1] * t, p1[2] + d1[2] * s - q1[2] - d2[2] * t];
+      const dist = len(n);
+      if (dist >= reach || dist < 1e-6) continue;
+      // (Each end takes the push by how near the touch is to it; the sum of what's given either side is the same.)
+      const wa = [(1 - s), s], wb = [(1 - t), t];
+      const W = wa[0] * wa[0] * A.a.w + wa[1] * wa[1] * A.b.w + wb[0] * wb[0] * B.a.w + wb[1] * wb[1] * B.b.w;
+      const k = (reach - dist) / dist / W * 0.8;
+      // (Moved apart, mostly without that becoming speed: parts of her resting on each other don't bounce.)
+      for (const [pt, by] of [[A.a, k * wa[0] * A.a.w], [A.b, k * wa[1] * A.b.w], [B.a, -k * wb[0] * B.a.w], [B.b, -k * wb[1] * B.b.w]] as [RagPoint, number][]) {
+        move(pt, n, by);
+        for (let c = 0; c < 3; c++) pt.prev[c] += n[c] * by * 0.7;
+      }
     }
   }
 
@@ -197,20 +342,18 @@ export class Ragdoll {
       cone(hip, knee, mixed(down, 0.75, front, 0.65), 1.25);
       cone(hip, knee, mixed(down, 0.9, left, 0.25 * side), 1.75);
       // Knees: in front of the hip-to-ankle line, in the leg's own plane.
+      // (Which way is "in front" goes with the leg: her front, turned as the leg's line is from hanging straight down. So a knee drawn up to her chest points up, not through it.)
       const leg = unit(sub(ankle.p, hip.p));
-      const kf = sub(front, [leg[0] * dot(front, leg), leg[1] * dot(front, leg), leg[2] * dot(front, leg)]);
-      if (len(kf) > 0.3) hinge(hip, knee, ankle, unit(kf), 0.004, left);
+      hinge(hip, knee, ankle, carried(down, leg, front), 0.004, carried(down, leg, left));
       // Ankles: the foot within 60° of square to the shin, toes forward.
       const shin = unit(sub(ankle.p, knee.p));
-      const tf = sub(front, [shin[0] * dot(front, shin), shin[1] * dot(front, shin), shin[2] * dot(front, shin)]);
-      if (len(tf) > 0.3) cone(ankle, toe, unit(tf), 1.05);
+      cone(ankle, toe, carried(down, shin, front), 1.05);
       // Shoulders: the upper arm anywhere but far behind her back or across her chest.
       cone(shoulder, elbow, mixed(front, 0.45, left, 0.6 * side), 2.0);
       // Elbows: behind the shoulder-to-wrist line (the forearm folds forward).
+      // (Behind goes with the arm the same way, from hanging at her side: raised in front of her, her elbow points down.)
       const arm = unit(sub(wrist.p, shoulder.p));
-      const back: Vec3 = [-front[0] - down[0] * 0.3, -front[1] - down[1] * 0.3, -front[2] - down[2] * 0.3];
-      const eb = sub(back, [arm[0] * dot(back, arm), arm[1] * dot(back, arm), arm[2] * dot(back, arm)]);
-      if (len(eb) > 0.4) hinge(shoulder, elbow, wrist, unit(eb), 0.003, null);
+      hinge(shoulder, elbow, wrist, carried(down, arm, [-front[0], -front[1], -front[2]]), 0.003, null);
       // Wrists: the hand within 70° of the line of the forearm.
       cone(wrist, P[`middle1${s}`], unit(sub(wrist.p, elbow.p)), 1.2);
     }
@@ -237,6 +380,6 @@ export class Ragdoll {
   /** Where it is (its hips), and how fast it's still moving (m/s; its fastest point). */
   get centre(): Vec3 { return [...this.points.hips.p]; }
   speed(dt: number) {
-    return Math.max(...this.all.map((pt) => len(sub(pt.p, pt.prev)))) / dt;
+    return Math.max(...this.all.map((pt) => len(sub(pt.p, pt.prev)))) / (dt / SUBSTEPS);
   }
 }

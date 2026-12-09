@@ -30,7 +30,7 @@ import { loadGltf } from '../../monet/src/gltf';
 import { IGLESIAS_BONES, retargetClips, type ClipPick } from '../../monet/src/retarget';
 import { Pose, blendPoses, sampleClip, worldMatrices, type Clip, type Joint, type Quat } from '../../monet/src/rig';
 import type { Flyer } from './flight';
-import { RAG_POINTS, Ragdoll, type RagName } from './ragdoll';
+import { RAG_POINTS, Ragdoll, carried, type RagName } from './ragdoll';
 import type { Vec3 } from './world';
 
 const HEIGHT = 1.7;
@@ -484,21 +484,57 @@ export class Character {
       frames.set(j, r);
       return r;
     };
-    const aim = (name: string, child: string, from: RagName, to: RagName) => {
+    const local = (from: RagName, to: RagName) => P(to).sub(P(from)).applyQuaternion(inv);
+    /**
+     * A bone turned to point from one ragdoll point to another. With a pole
+     * (where the joint at its end should face, in her trunk's frame, and
+     * where that is at rest), it's also twisted about its length to face it:
+     * without, a thigh or an upper arm keeps whatever twist the shortest
+     * turn gives it, and the skin at the knee or elbow wrings.
+     */
+    const aim = (name: string, child: string, from: RagName, to: RagName, pole?: THREE.Vector3, restPole?: V3) => {
       const j = this.index.get(name)!, c = this.index.get(child)!;
-      const d = P(to).sub(P(from)).applyQuaternion(inv);
-      const world = fromTo(norm(this.J[c].t as unknown as V3), norm([d.x, d.y, d.z]));
+      const d = local(from, to).normalize(), rest = norm(this.J[c].t as unknown as V3);
+      let world = fromTo(rest, [d.x, d.y, d.z]);
+      if (pole && restPole) {
+        const q1 = new THREE.Quaternion(...world);
+        const r0 = new THREE.Vector3(...rest), was = new THREE.Vector3(...restPole);
+        was.addScaledVector(r0, -was.dot(r0)).applyQuaternion(q1);
+        const to2 = pole.clone().addScaledVector(d, -pole.dot(d));
+        if (was.lengthSq() > 1e-6 && to2.lengthSq() > 1e-6) {
+          was.normalize(); to2.normalize();
+          const twist = new THREE.Quaternion().setFromAxisAngle(d, Math.atan2(new THREE.Vector3().crossVectors(was, to2).dot(d), was.dot(to2)));
+          const q = twist.multiply(q1);
+          world = [q.x, q.y, q.z, q.w];
+        }
+      }
       pose.r.set(qnormal(qmul(conj(frameOf(this.J[j].parent)), world)), j * 4);
       frames.set(j, world);
+    };
+    /**
+     * Where a knee or elbow faces: out from the line between the joints
+     * either side of it, when it's bent; and straight, where it would bend
+     * to (her front for a knee, behind her for an elbow, carried round with
+     * the limb from hanging straight down). Eased between, so it never flips.
+     */
+    const facing = (a: RagName, b: RagName, c: RagName, straight: V3) => {
+      const line = local(a, c), apex = local(a, b).addScaledVector(line, -0.5);
+      const l = line.clone().normalize();
+      apex.addScaledVector(l, -apex.dot(l));
+      const g = new THREE.Vector3(...carried([0, -1, 0], [l.x, l.y, l.z], straight));
+      const bent = Math.min(1, apex.length() / 0.06);
+      return g.multiplyScalar(1 - bent).addScaledVector(apex.normalize(), bent);
     };
     aim('neck', 'head', 'neck', 'head');
     aim('head', 'head', 'head', 'crown');
     for (const s of ['L', 'R'] as const) {
-      aim('upperArm' + s, 'lowerArm' + s, `upperArm${s}`, `lowerArm${s}`);
-      aim('lowerArm' + s, 'hand' + s, `lowerArm${s}`, `hand${s}`);
+      const elbow = facing(`upperArm${s}`, `lowerArm${s}`, `hand${s}`, [0, 0, -1]);
+      const knee = facing(`upperLeg${s}`, `lowerLeg${s}`, `foot${s}`, [0, 0, 1]);
+      aim('upperArm' + s, 'lowerArm' + s, `upperArm${s}`, `lowerArm${s}`, elbow, [0, 0, -1]);
+      aim('lowerArm' + s, 'hand' + s, `lowerArm${s}`, `hand${s}`, elbow, [0, 0, -1]);
       aim('hand' + s, 'middle1' + s, `hand${s}`, `middle1${s}`);
-      aim('upperLeg' + s, 'lowerLeg' + s, `upperLeg${s}`, `lowerLeg${s}`);
-      aim('lowerLeg' + s, 'foot' + s, `lowerLeg${s}`, `foot${s}`);
+      aim('upperLeg' + s, 'lowerLeg' + s, `upperLeg${s}`, `lowerLeg${s}`, knee, [0, 0, 1]);
+      aim('lowerLeg' + s, 'foot' + s, `lowerLeg${s}`, `foot${s}`, knee, [0, 0, 1]);
       aim('foot' + s, 'toe' + s, `foot${s}`, `toe${s}`);
     }
     this.write(pose);
