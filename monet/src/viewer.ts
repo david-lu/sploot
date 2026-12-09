@@ -40,6 +40,9 @@ const BOOM_RELEASE_MS = 300;
 /** How long (s, roughly) the boom takes to come in to a wall or the ground, and to go back out. */
 const BOOM_IN = 0.12;
 const BOOM_OUT = 0.35;
+/** How long (s, roughly) the camera's pivot takes to catch up with her: across, and up and down (see followPivot). */
+const PIVOT_ACROSS = 0.08;
+const PIVOT_UP = 0.2;
 
 /**
  * One step of a critically damped spring from `x` toward `target` (with
@@ -159,6 +162,9 @@ export class MonetViewer extends SplootViewer {
   private boomClearSince: number | null = null;
   /** How fast the boom's shown length is changing (world units a second; see smoothDamp). */
   private boomVel = 0;
+  /** Where the third-person camera's pivot is, and how fast it's moving (see followPivot). */
+  private pivotShown: Vec3 | null = null;
+  private pivotVel: Vec3 = [0, 0, 0];
   /** The shadow the character casts on the scene's splats (third person). */
   shadow: ShadowStyle = { ...defaultShadow };
 
@@ -347,6 +353,11 @@ export class MonetViewer extends SplootViewer {
   set view(v: CameraView) {
     if (v === this.viewMode) return;
     this.viewMode = v;
+    // Into third person: the camera starts where it belongs, not gliding from where it was last.
+    this.pivotShown = null;
+    this.boomShown = null;
+    this.boomVel = 0;
+    this.boomClearSince = null;
     this.showCharacter();
     this.setZoom();
     this.layerChanged();
@@ -518,13 +529,12 @@ export class MonetViewer extends SplootViewer {
     const eye = c.eye();
     const fwd: Vec3 = [-v[2], -v[6], -v[10]];
     const lift = this.boomRise * h;
-    const pivot: Vec3 = [eye[0] + up[0] * lift, eye[1] + up[1] * lift, eye[2] + up[2] * lift];
-    // Pulled in at once where the ground or a wall is in the way, eased back
-    // out (a quarter of a second or so) once it has been clear a moment, so
-    // it neither pops nor darts in and out on rough stone.
-    const want = this.boomClear(pivot, fwd, up, this.boom * h);
     const now = performance.now(), dt = Math.min((now - this.boomAt) / 1000, 0.1);
     this.boomAt = now;
+    // What the camera turns round: over her eyes, following her on a spring
+    // (see followPivot), so her steps, landings and stops don't jolt it.
+    const pivot = this.followPivot([eye[0] + up[0] * lift, eye[1] + up[1] * lift, eye[2] + up[2] * lift], up, h, dt);
+    const want = this.boomClear(pivot, fwd, up, this.boom * h);
     // Smoothly, in and out: a critically damped spring (no jumps, no sudden
     // starts or stops), quick coming in (BOOM_IN) and slower going out
     // (BOOM_OUT), which waits until it's been clear a moment (BOOM_RELEASE_MS),
@@ -547,6 +557,39 @@ export class MonetViewer extends SplootViewer {
     // Tipped down a touch, the head about level with it (the figure in the picture's lower half).
     const t = Math.tan(this.boomTilt);
     return lookAt(at, [0, 1, 2].map((i) => at[i] + fwd[i] - up[i] * t) as Vec3, up);
+  }
+
+  /**
+   * The third-person camera's pivot, following `target` (over her eyes) on
+   * critically damped springs: across, quickly (PIVOT_ACROSS), so it keeps
+   * close but starts and stops with her gently; up and down more slowly
+   * (PIVOT_UP), so steps, landings and the bumps of rough ground don't jolt
+   * the view. A jump of more than a few heights (a new scene, a reset) is
+   * followed at once.
+   */
+  private followPivot(target: Vec3, up: Vec3, h: number, dt: number): Vec3 {
+    const p = this.pivotShown;
+    const far = p && Math.hypot(target[0] - p[0], target[1] - p[1], target[2] - p[2]) > 3 * h;
+    if (!p || far || dt <= 0) {
+      this.pivotShown = [...target] as Vec3;
+      this.pivotVel = [0, 0, 0];
+      return target;
+    }
+    // Up and down: along `up`; across: the rest.
+    const along = (a: Vec3) => a[0] * up[0] + a[1] * up[1] + a[2] * up[2];
+    const vNow = along(p), vWant = along(target), vVel = along(this.pivotVel);
+    const [vNext, vNextVel] = smoothDamp(vNow, vWant, vVel, PIVOT_UP, dt);
+    const out: Vec3 = [0, 0, 0], vel: Vec3 = [0, 0, 0];
+    for (let i = 0; i < 3; i++) {
+      const a = p[i] - up[i] * vNow, b = target[i] - up[i] * vWant, va = this.pivotVel[i] - up[i] * vVel;
+      const [x, vx] = smoothDamp(a, b, va, PIVOT_ACROSS, dt);
+      out[i] = x + up[i] * vNext;
+      vel[i] = vx + up[i] * vNextVel;
+    }
+    this.pivotShown = out;
+    this.pivotVel = vel;
+    if (Math.hypot(target[0] - out[0], target[1] - out[1], target[2] - out[2]) > 1e-4 * h) this.dirty = true;
+    return out;
   }
 
   /**
@@ -1135,6 +1178,7 @@ export class MonetViewer extends SplootViewer {
     this.boomShown = null;
     this.boomClearSince = null;
     this.boomVel = 0;
+    this.pivotShown = null;
     this.character.reset();
     this.dirty = true;
     this.loadChanged();
