@@ -225,7 +225,7 @@ function frame(now: number) {
   const a = acc / STEP, pp = flyer.prevPos, p = flyer.pos;
   flyer.renderPos = [pp[0] + (p[0] - pp[0]) * a, pp[1] + (p[1] - pp[1]) * a, pp[2] + (p[2] - pp[2]) * a];
   emma.update(flyer, dt);
-  view.update(dt);
+  view.update(dt, camera.position);
   view.markLanded(flyer.landed);
   updateStreaks();
   const rp = flyer.renderPos;
@@ -244,7 +244,7 @@ function frame(now: number) {
 requestAnimationFrame(frame);
 
 // For poking at in the console.
-Object.assign(window, { soar: { flyer, world, camera, cam, emma, get timeScale() { return timeScale.value; }, set timeScale(v: number) { timeScale.value = v; } } });
+Object.assign(window, { soar: { flyer, world, camera, cam, emma, view, renderer, get timeScale() { return timeScale.value; }, set timeScale(v: number) { timeScale.value = v; } } });
 
 // --- The animation's state, as monet shows its pose blend, for watching the mechanics.
 const animEl = $('anim');

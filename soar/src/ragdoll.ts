@@ -154,6 +154,10 @@ export class Ragdoll {
   private sinceTouch = 9;
   private limpFor = 0;
   private dragging = false;
+  private touching = false;
+  private tick = 0;
+  /** What her muscles were last set to (so they're only set again when it's changed). */
+  private set = { tuck: -1, easing: -1 };
 
   /**
    * Built from where her joints are (world), all moving at vel (m/s) and
@@ -170,8 +174,16 @@ export class Ragdoll {
     const still = (hx: number, hy: number, hz: number, x: number, y: number, z: number) =>
       R.createCollider(RAPIER.ColliderDesc.cuboid(hx, hy, hz).setTranslation(x, y, z).setFriction(0.8).setRestitution(0));
     still(1e5, 10, 1e5, 0, -10, 0);
-    for (const b of world.blocks) still((b.max[0] - b.min[0]) / 2, (b.max[1] - b.min[1]) / 2, (b.max[2] - b.min[2]) / 2, (b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2);
+    // (Only what's near enough to reach: she doesn't tumble more than a few hundred metres.)
+    const c0 = at.hips, REACH = 400;
+    for (const b of world.blocks) if (b.min[0] < c0[0] + REACH && b.max[0] > c0[0] - REACH && b.min[2] < c0[2] + REACH && b.max[2] > c0[2] - REACH) still((b.max[0] - b.min[0]) / 2, (b.max[1] - b.min[1]) / 2, (b.max[2] - b.min[2]) / 2, (b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2);
 
+    // (Started clear of the floor under her: built with a foot or a hand in it, the engine would throw her out of it, and up.)
+    {
+      const floor = floorBelow(world, at.hips[0], at.hips[1] + 1, at.hips[2]);
+      const low = Math.min(...RAG_POINTS.map((n) => at[n][1])) - 0.07 - floor;
+      if (low < 0) at = Object.fromEntries(RAG_POINTS.map((n) => [n, [at[n][0], at[n][1] - low, at[n][2]] as Vec3])) as Record<RagName, Vec3>;
+    }
     // Her trunk's frame, and each part's from it.
     const up = unit(sub(at.chest, at.hips));
     const l0 = sub(at.upperArmL, at.upperArmR), l1 = sub(at.upperLegL, at.upperLegR);
@@ -309,10 +321,16 @@ export class Ragdoll {
    */
   private shape(dt: number) {
     this.age += dt;
-    let touching = false;
-    for (const part of RAG_PARTS) {
-      const b = this.body[part];
-      for (let i = 0; i < b.numColliders() && !touching; i++) this.rapier.contactPairsWith(b.collider(i), (other) => { if (!this.mine.has(other.handle)) touching = true; });
+    // (Whether she's touching anything but herself: asked every other step, which is often enough.)
+    let touching = this.touching;
+    if (this.tick++ % 2 === 0) {
+      touching = false;
+      for (const part of RAG_PARTS) {
+        const b = this.body[part];
+        for (let i = 0; i < b.numColliders() && !touching; i++) this.rapier.contactPairsWith(b.collider(i), (other) => { if (!this.mine.has(other.handle)) touching = true; });
+        if (touching) break;
+      }
+      this.touching = touching;
     }
     this.sinceTouch = touching ? 0 : this.sinceTouch + dt;
     // (Rough ground: sliding or rolling along it she loses speed faster than its friction alone takes, and doesn't skid for half a kilometre.)
@@ -324,6 +342,8 @@ export class Ragdoll {
     const want = this.age < 0.18 ? 0 : landing ? 1 : this.sinceTouch < 0.5 ? fast : 0.35 * fast;
     // (Quick to tuck, slow to let go.)
     this.tuck += (want - this.tuck) * (1 - Math.exp(-dt * (want > this.tuck ? 9 : 1.6)));
+    // (Let go is let go: no last trace of a pull left on, creeping her along.)
+    if (want === 0 && this.tuck < 0.01) this.tuck = 0;
     this.limpFor = this.tuck < 0.3 && this.sinceTouch < 0.5 ? this.limpFor + dt : 0;
     this.muscles();
   }
@@ -338,6 +358,9 @@ export class Ragdoll {
   private muscles() {
     const t = this.tuck, tone = TONE + (TONE_TUCKED - TONE) * t;
     const easing = (1 - t) ** 2 * Math.max(0, 1 - this.limpFor / 2.5) * (this.sinceTouch < 0.5 ? 1 : 0);
+    // (Setting a motor wakes the bodies it joins: left alone unless it's really changed, she can come to rest and sleep.)
+    if (Math.abs(t - this.set.tuck) < 0.01 && Math.abs(easing - this.set.easing) < 0.01 && !(t === 0 && this.set.tuck !== 0) && !(easing === 0 && this.set.easing !== 0)) return;
+    this.set = { tuck: t, easing };
     for (const { joint, kind } of this.hinges) {
       const [to, k] = TUCK[kind];
       const ease = kind === 'ankle' ? 0 : 14 * easing;

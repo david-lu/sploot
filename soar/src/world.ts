@@ -240,13 +240,36 @@ export interface Stream {
  * Nothing here knows which way the body faces: what it does to her, her
  * velocity and so her heading and pitch, follows from these forces.
  */
+/** A grid over the world (cells CELL metres square) of which updrafts could reach each cell, per world. */
+const CELL = 250, NONE: Updraft[] = [];
+const grids = new WeakMap<Updraft[], Map<number, Updraft[]>>();
+function near(world: World, x: number, z: number): Updraft[] {
+  let grid = grids.get(world.updrafts);
+  if (!grid) {
+    grids.set(world.updrafts, (grid = new Map()));
+    for (const u of world.updrafts) {
+      // (Everywhere its lines' reach could be, at any height: its middle leans and wobbles as it climbs.)
+      const r = u.radius * 1.3 + lineWidth(u) * 3 + Math.abs(u.wobble), tx = u.tilt[0] * u.height, tz = u.tilt[1] * u.height;
+      const x0 = Math.floor((u.x + Math.min(0, tx) - r) / CELL), x1 = Math.floor((u.x + Math.max(0, tx) + r) / CELL);
+      const z0 = Math.floor((u.z + Math.min(0, tz) - r) / CELL), z1 = Math.floor((u.z + Math.max(0, tz) + r) / CELL);
+      for (let i = x0; i <= x1; i++) for (let j = z0; j <= z1; j++) {
+        const k = i * 100003 + j, cell = grid.get(k);
+        if (cell) cell.push(u); else grid.set(k, [u]);
+      }
+    }
+  }
+  return grid.get(Math.floor(x / CELL) * 100003 + Math.floor(z / CELL)) ?? NONE;
+}
+
 export function streamAt(world: World, x: number, y: number, z: number, vel: Vec3): Stream {
   const accel: Vec3 = [0, 0, 0];
   let best: Updraft | null = null, share = 0, line = 0, lift = 0;
-  for (const u of world.updrafts) {
+  // (Only the updrafts that could reach here: looked up from a grid over the world, built once.)
+  for (const u of near(world, x, z)) {
     if (y < -10 || y > u.height + 40) continue;
-    const width = lineWidth(u), [cx, cz] = updraftCentre(u, Math.max(0, Math.min(y, u.height)));
-    if (Math.hypot(x - cx, z - cz) > u.radius * 1.3 + width * 3) continue;
+    const width = lineWidth(u), cy = Math.max(0, Math.min(y, u.height)), a = (cy / u.pitch) * Math.PI * 2 + u.turn;
+    const dx = x - (u.x + u.wobble * Math.cos(a) + u.tilt[0] * cy), dz = z - (u.z + u.wobble * Math.sin(a) + u.tilt[1] * cy), reach = u.radius * 1.3 + width * 3;
+    if (dx * dx + dz * dz > reach * reach) continue;
     let sum = 0, heat = 0, rise = 0;
     const got: Vec3 = [0, 0, 0];
     for (const l of u.lines) {

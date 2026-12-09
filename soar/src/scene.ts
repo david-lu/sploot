@@ -17,6 +17,7 @@ export class WorldView {
   private flows: { tex: THREE.Texture; along: number; round: number }[] = [];
   private strands: { u: Updraft; pts: THREE.Vector3[]; lengths: number[]; cols: number[] }[] = [];
   private arrows!: THREE.InstancedMesh;
+  private arrowsOf: { u: Updraft; from: number; to: number }[] = [];
   private arrowSlots: { strand: number; at: number }[] = [];
   private time = 0;
   private beacons!: THREE.InstancedMesh;
@@ -158,7 +159,7 @@ export class WorldView {
         const tex = hatch.clone();
         tex.repeat.set(Math.round(along / cell), Math.round((round * r) / u.radius / cell));
         const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, opacity, side: THREE.DoubleSide, depthWrite: false });
-        const wall = new THREE.Mesh(new THREE.TubeGeometry(curve, spine.length, r, 32, false), mat);
+        const wall = new THREE.Mesh(new THREE.TubeGeometry(curve, spine.length, r, 24, false), mat);
         wall.renderOrder = 1;
         this.group.add(wall);
         this.flows.push({ tex, along: (u.strength * 0.12) / cell, round: (-u.swirl * 0.5) / cell });
@@ -174,11 +175,15 @@ export class WorldView {
         const cols = line.heat.flatMap((h) => heat(h));
         if (pts.length < 4) continue;
         const path = new THREE.CatmullRomCurve3(pts);
-        const radial = 5;
-        const geo = new THREE.TubeGeometry(path, pts.length - 1, Math.max(1.8, lineWidth(u) * 0.12), radial, false);
-        // (Each ring of the tube coloured as its point.)
+        // (A square tube with a ring every other point: seen from where they're flown, as round and as smooth as more.)
+        const radial = 4, rings = Math.max(2, Math.ceil((pts.length - 1) / 2));
+        const geo = new THREE.TubeGeometry(path, rings, Math.max(1.8, lineWidth(u) * 0.12), radial, false);
+        // (Each ring of the tube coloured as the point it's at.)
         const colors = new Float32Array(geo.getAttribute('position').count * 3);
-        for (let i = 0; i < pts.length; i++) for (let j = 0; j <= radial; j++) colors.set(cols.slice(i * 3, i * 3 + 3), (i * (radial + 1) + j) * 3);
+        for (let i = 0; i <= rings; i++) {
+          const k = Math.min(pts.length - 1, Math.round((i / rings) * (pts.length - 1))) * 3;
+          for (let j = 0; j <= radial; j++) { const o = (i * (radial + 1) + j) * 3; colors[o] = cols[k]; colors[o + 1] = cols[k + 1]; colors[o + 2] = cols[k + 2]; }
+        }
         geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
         // (u along the tube in metres over the dash length, so dashes are the same size on every strand.)
         const uv = geo.getAttribute('uv') as THREE.BufferAttribute;
@@ -206,47 +211,73 @@ export class WorldView {
     }
 
     // Arrows riding the streamlines: a shaft and a head, 1 long, pointing along +y.
-    const shaft = new THREE.CylinderGeometry(0.06, 0.06, 0.6, 8).translate(0, 0.3, 0);
-    const head = new THREE.ConeGeometry(0.2, 0.4, 12).translate(0, 0.8, 0);
+    const shaft = new THREE.CylinderGeometry(0.06, 0.06, 0.6, 5, 1, true).translate(0, 0.3, 0);
+    const head = new THREE.ConeGeometry(0.2, 0.4, 7).translate(0, 0.8, 0);
     const arrow = mergeGeometries([shaft, head])!;
     this.strands.forEach((st, i) => {
       const n = Math.max(2, Math.round(st.lengths[st.lengths.length - 1] / 160));
       for (let k = 0; k < n; k++) this.arrowSlots.push({ strand: i, at: (k + rnd() * 0.5) / n });
     });
+    // (Each updraft's arrows, together: only the updrafts near the camera have theirs drawn.)
+    let from = 0;
+    for (const u of this.world.updrafts) {
+      let to = from;
+      while (to < this.arrowSlots.length && this.strands[this.arrowSlots[to].strand].u === u) to++;
+      this.arrowsOf.push({ u, from, to });
+      from = to;
+    }
     this.arrows = new THREE.InstancedMesh(arrow, new THREE.MeshBasicMaterial({ color: 0xffffff }), this.arrowSlots.length);
     this.arrows.frustumCulled = false;
     this.group.add(this.arrows);
     this.update(0);
   }
 
-  update(dt: number) {
+  /**
+   * The flow, moved on: the hatching and dashes drifting, and the arrows
+   * riding up their lines. Only the arrows of updrafts within ARROW_RANGE
+   * of `eye` (the camera) are placed and drawn; where the rest are isn't
+   * worked out until they're near (it goes by the time alone).
+   */
+  update(dt: number, eye?: THREE.Vector3) {
     this.time += dt;
     for (const f of this.flows) { f.tex.offset.x = this.time * f.along; f.tex.offset.y = this.time * f.round; }
-    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), dir = new THREE.Vector3(), col = new THREE.Color();
-    const scale = new THREE.Vector3(), pos = new THREE.Vector3();
-    this.arrowSlots.forEach((a, i) => {
-      const st = this.strands[a.strand], L = st.lengths[st.lengths.length - 1];
-      // Riding at a third of how fast the air rises, round the loop of the strand.
-      a.at = (a.at + (dt * st.u.strength * 0.3) / L) % 1;
-      const s = a.at * L;
-      let k = 1;
-      while (k < st.lengths.length - 1 && st.lengths[k] < s) k++;
-      const f = (s - st.lengths[k - 1]) / Math.max(st.lengths[k] - st.lengths[k - 1], 1e-6);
-      pos.copy(st.pts[k - 1]).lerp(st.pts[k], f);
-      dir.subVectors(st.pts[k], st.pts[k - 1]).normalize();
-      q.setFromUnitVectors(up, dir);
-      // Growing in at the bottom and shrinking out at the top.
-      const size = Math.min(24, st.u.radius * 0.18) * Math.max(0, Math.min(1, s / 40, (L - s) / 60));
-      m.compose(pos, q, scale.set(size, size, size));
-      this.arrows.setMatrixAt(i, m);
-      this.arrows.setColorAt(i, col.setRGB(st.cols[k * 3], st.cols[k * 3 + 1], st.cols[k * 3 + 2]));
-    });
+    const { m, q, up, dir, col, scale, pos } = TMP;
+    let n = 0;
+    for (const { u, from, to } of this.arrowsOf) {
+      if (eye) {
+        // (From the camera to its middle at the camera's height, less its radius.)
+        const [cx, cz] = updraftCentre(u, Math.max(0, Math.min(eye.y, u.height)));
+        if (Math.hypot(eye.x - cx, eye.z - cz) - u.radius > ARROW_RANGE) continue;
+      }
+      for (let i = from; i < to; i++) {
+        const a = this.arrowSlots[i], st = this.strands[a.strand], lengths = st.lengths, L = lengths[lengths.length - 1];
+        // Riding at a third of how fast the air rises, round the loop of the strand.
+        const s = ((a.at + (this.time * st.u.strength * 0.3) / L) % 1) * L;
+        // (Which stretch of the line that's on: found by halving.)
+        let lo = 1, hi = lengths.length - 1;
+        while (lo < hi) { const mid = (lo + hi) >> 1; if (lengths[mid] < s) lo = mid + 1; else hi = mid; }
+        const k = lo, f = (s - lengths[k - 1]) / Math.max(lengths[k] - lengths[k - 1], 1e-6);
+        pos.copy(st.pts[k - 1]).lerp(st.pts[k], f);
+        dir.subVectors(st.pts[k], st.pts[k - 1]).normalize();
+        q.setFromUnitVectors(up, dir);
+        // Growing in at the bottom and shrinking out at the top.
+        const size = Math.min(24, st.u.radius * 0.18) * Math.max(0, Math.min(1, s / 40, (L - s) / 60));
+        m.compose(pos, q, scale.set(size, size, size));
+        this.arrows.setMatrixAt(n, m);
+        this.arrows.setColorAt(n, col.setRGB(st.cols[k * 3], st.cols[k * 3 + 1], st.cols[k * 3 + 2]));
+        n++;
+      }
+    }
+    this.arrows.count = n;
     this.arrows.instanceMatrix.needsUpdate = true;
     if (this.arrows.instanceColor) this.arrows.instanceColor.needsUpdate = true;
   }
 }
 
-/** How hard the air rises (0-1) as a colour: pale where it's weak, through yellow, to red where it's strongest. */
+/** How near (m, from its edge) an updraft has to be for its arrows to be drawn. */
+const ARROW_RANGE = 1500;
+const TMP = { m: new THREE.Matrix4(), q: new THREE.Quaternion(), up: new THREE.Vector3(0, 1, 0), dir: new THREE.Vector3(), col: new THREE.Color(), scale: new THREE.Vector3(), pos: new THREE.Vector3() };
+
 function heat(share: number): [number, number, number] {
   const t = Math.max(0, Math.min(1, share));
   if (t < 0.5) { const k = t / 0.5; return [1, 0.97 - 0.12 * k, 0.8 - 0.6 * k]; }
