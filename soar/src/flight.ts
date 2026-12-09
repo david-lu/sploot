@@ -531,7 +531,7 @@ export class Flyer {
     // herself, the suit opens again and she flies on: recover); on the ground
     // once she's lain still a moment, or after nine seconds whatever.
     if (high && this.crashTimer > 2.2) this.wake('flying');
-    else if (!high && speed < 0.6) { this.stillFor += dt; if (this.stillFor > 1.2) this.wake('ground'); }
+    else if (!high && speed < 0.4) { this.stillFor += dt; if (this.stillFor > 1.0) this.wake('ground'); }
     else { this.stillFor = 0; if (!high && this.crashTimer > 9) this.wake('ground'); }
   }
 

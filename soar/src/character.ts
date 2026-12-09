@@ -30,7 +30,7 @@ import { loadGltf } from '../../monet/src/gltf';
 import { IGLESIAS_BONES, retargetClips, type ClipPick } from '../../monet/src/retarget';
 import { Pose, blendPoses, sampleClip, worldMatrices, type Clip, type Joint, type Quat } from '../../monet/src/rig';
 import type { Flyer } from './flight';
-import { RAG_POINTS, Ragdoll, carried, type RagName } from './ragdoll';
+import { RAG_POINTS, Ragdoll, type RagName } from './ragdoll';
 import type { Vec3 } from './world';
 
 const HEIGHT = 1.7;
@@ -511,25 +511,12 @@ export class Character {
       pose.r.set(qnormal(qmul(conj(frameOf(this.J[j].parent)), world)), j * 4);
       frames.set(j, world);
     };
-    /**
-     * Where a knee or elbow faces: out from the line between the joints
-     * either side of it, when it's bent; and straight, where it would bend
-     * to (her front for a knee, behind her for an elbow, carried round with
-     * the limb from hanging straight down). Eased between, so it never flips.
-     */
-    const facing = (a: RagName, b: RagName, c: RagName, straight: V3) => {
-      const line = local(a, c), apex = local(a, b).addScaledVector(line, -0.5);
-      const l = line.clone().normalize();
-      apex.addScaledVector(l, -apex.dot(l));
-      const g = new THREE.Vector3(...carried([0, -1, 0], [l.x, l.y, l.z], straight));
-      const bent = Math.min(1, apex.length() / 0.06);
-      return g.multiplyScalar(1 - bent).addScaledVector(apex.normalize(), bent);
-    };
+    // (Which way each knee and elbow faces is the ragdoll's own: its hinges' axes.)
+    const turned = (v: Vec3) => new THREE.Vector3(...v).applyQuaternion(inv);
     aim('neck', 'head', 'neck', 'head');
     aim('head', 'head', 'head', 'crown');
     for (const s of ['L', 'R'] as const) {
-      const elbow = facing(`upperArm${s}`, `lowerArm${s}`, `hand${s}`, [0, 0, -1]);
-      const knee = facing(`upperLeg${s}`, `lowerLeg${s}`, `foot${s}`, [0, 0, 1]);
+      const elbow = turned(f.ragdoll.elbowBack(s)), knee = turned(f.ragdoll.kneeFront(s));
       aim('upperArm' + s, 'lowerArm' + s, `upperArm${s}`, `lowerArm${s}`, elbow, [0, 0, -1]);
       aim('lowerArm' + s, 'hand' + s, `lowerArm${s}`, `hand${s}`, elbow, [0, 0, -1]);
       aim('hand' + s, 'middle1' + s, `hand${s}`, `middle1${s}`);

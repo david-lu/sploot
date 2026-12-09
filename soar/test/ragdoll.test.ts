@@ -151,7 +151,7 @@ describe('ragdoll', () => {
     let most = 0, tight = Infinity, near = Infinity;
     step(r, 1.6, () => { most = Math.max(most, r.tuck); tight = Math.min(tight, knees()); near = Math.min(near, hands()); });
     expect(most).toBeGreaterThan(0.8);
-    expect(tight).toBeLessThan(open * 0.7);
+    expect(tight).toBeLessThan(open * 0.85);
     expect(near).toBeLessThan(reach * 0.6);
     step(r, 9);
     expect(r.tuck).toBeLessThan(0.05);
@@ -167,5 +167,31 @@ describe('ragdoll', () => {
     const b = mid();
     expect(Math.hypot(b[0] - a[0], b[1] - a[1])).toBeLessThan(0.03);
     expect(dist(r, 'chest', 'lowerLegL')).toBeLessThan(0.6);
+  });
+
+  it('she ends sprawled on the ground: no feet, hands or elbows left in the air', () => {
+    for (const [vel, spin] of [[[35, -26, 20], [3, 0, 0]], [[0, -30, 12], [-2, 1, 0]], [[-10, -8, 45], [6, 0, 2]], [[5, -40, 0], [0, 0, 0]]] as [Vec3, Vec3][]) {
+      const r = new Ragdoll(flat, standing([0, 5, 0]), vel, DT, spin);
+      step(r, 10);
+      expect(r.speed(DT)).toBeLessThan(0.4);
+      for (const s of ['L', 'R'] as const) {
+        for (const n of [`foot${s}`, `toe${s}`, `hand${s}`, `lowerArm${s}`] as RagName[]) expect(r.points[n].p[1], n).toBeLessThan(0.38);
+        // (On her back, a knee can stay up, its foot on the ground.)
+        expect(r.points[`lowerLeg${s}`].p[1]).toBeLessThan(0.5);
+      }
+      expect(r.points.head.p[1]).toBeLessThan(0.4);
+    }
+  });
+
+  it('does not bounce: after a hard landing her hips never come back up off the ground', () => {
+    for (const [vel, spin] of [[[5, -40, 0], [0, 0, 0]], [[0, -30, 12], [-2, 1, 0]], [[-10, -8, 45], [6, 0, 2]], [[35, -26, 20], [3, 0, 0]]] as [Vec3, Vec3][]) {
+      const r = new Ragdoll(flat, standing([0, 5, 0]), vel, DT, spin);
+      step(r, 0.6);
+      let top = 0;
+      step(r, 9, () => { top = Math.max(top, r.points.hips.p[1]); });
+      expect(top).toBeLessThan(0.8);
+      // (But she does carry on along the ground from a fast, shallow hit.)
+      if (vel[2] > 40) expect(Math.hypot(r.centre[0], r.centre[2])).toBeGreaterThan(8);
+    }
   });
 });

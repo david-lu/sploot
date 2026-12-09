@@ -466,10 +466,10 @@ describe('crashing', () => {
     expect(f.mode).toBe('crashed');
     body(f);
     let still = 0;
-    const t = run(f, 12, keys(), (g) => { if (g.ragdoll && g.ragdoll.speed(DT) < 0.6) still += DT; return g.mode === 'ground'; });
+    const t = run(f, 12, keys(), (g) => { if (g.ragdoll && g.ragdoll.speed(DT) < 0.4) still += DT; return g.mode === 'ground'; });
     expect(f.mode).toBe('ground');
     expect(t).toBeLessThan(11);
-    expect(still).toBeGreaterThan(1);
+    expect(still).toBeGreaterThan(0.9);
     expect(f.landing).toBe('getup');
     expect(f.busy).toBe(true);
     expect(len(f.vel)).toBe(0);
