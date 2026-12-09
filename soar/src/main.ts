@@ -264,6 +264,7 @@ function frame(now: number) {
   }
   // Drawn between the last two steps, by how far the clock is into the next: smooth at any frame rate.
   const a = acc / STEP, pp = flyer.prevPos, p = flyer.pos;
+  flyer.renderAlpha = a;
   flyer.renderPos = [pp[0] + (p[0] - pp[0]) * a, pp[1] + (p[1] - pp[1]) * a, pp[2] + (p[2] - pp[2]) * a];
   emma.update(flyer, dt);
   view.update(dt, camera.position);

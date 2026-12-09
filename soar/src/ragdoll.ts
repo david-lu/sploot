@@ -156,6 +156,8 @@ export class Ragdoll {
   private dragging = false;
   private touching = false;
   private tick = 0;
+  private was = {} as Partial<Record<RagPart, Quat>>;
+  private wasAt: Vec3 | null = null;
   /** What her muscles were last set to (so they're only set again when it's changed). */
   private set = { tuck: -1, easing: -1 };
 
@@ -308,6 +310,13 @@ export class Ragdoll {
   step(frame: number) {
     this.shape(frame);
     this.rapier.timestep = frame;
+    // (Where every part was before the step: she's drawn between that and now, like everything else.)
+    for (const k in this.body) {
+      const b = this.body[k as RagPart], r = b.rotation(), w = this.was[k as RagPart] ?? (this.was[k as RagPart] = [0, 0, 0, 1]);
+      w[0] = r.x; w[1] = r.y; w[2] = r.z; w[3] = r.w;
+    }
+    const t = this.body.pelvis.translation();
+    this.wasAt = [t.x, t.y, t.z];
     this.rapier.step();
     this.cache = null;
   }
@@ -397,6 +406,21 @@ export class Ragdoll {
   elbowBack(s: 'L' | 'R'): Vec3 { return qrot(this.turn(`upperArm${s}`), [0, 0, -1]); }
 
   /** Where it is (its hips), its centre of mass, and how fast it's still moving (m/s; its fastest part; 0 once it's come to rest). */
+  /** A part's turn since the crash, drawn a share `a` of the way from the step before to the last one. */
+  turnedAt(part: RagPart, a: number): Quat {
+    const w = this.was[part], n = this.turn(part);
+    if (!w || a >= 1) return this.turned(part);
+    // (Short way round, then a straight blend: a 120th of a second's turn is too small to need a slerp.)
+    const s = w[0] * n[0] + w[1] * n[1] + w[2] * n[2] + w[3] * n[3] < 0 ? -1 : 1, b = 1 - a;
+    const q: Quat = [w[0] * b + n[0] * a * s, w[1] * b + n[1] * a * s, w[2] * b + n[2] * a * s, w[3] * b + n[3] * a * s];
+    const l = Math.hypot(...q) || 1;
+    return qmul([q[0] / l, q[1] / l, q[2] / l, q[3] / l], qinv(this.q0[part]));
+  }
+  /** The hips, drawn the same way. */
+  centreAt(a: number): Vec3 {
+    const n = this.centre, w = this.wasAt;
+    return w ? [w[0] + (n[0] - w[0]) * a, w[1] + (n[1] - w[1]) * a, w[2] + (n[2] - w[2]) * a] : n;
+  }
   get centre(): Vec3 { const t = this.body.pelvis.translation(); return [t.x, t.y, t.z]; }
   get middle(): Vec3 {
     let m = 0; const c: Vec3 = [0, 0, 0];
@@ -411,4 +435,19 @@ export class Ragdoll {
 
   /** Done with: the engine's memory given back. */
   dispose() { this.rapier.free(); }
+}
+
+/**
+ * A throwaway fall, run once while the game loads: the engine's code is
+ * compiled and warm by the time she first crashes, instead of on that frame.
+ */
+export function warmRagdoll() {
+  const p: Partial<Record<RagName, Vec3>> = { hips: [0, 3, 0], chest: [0, 3.3, 0], neck: [0, 3.5, 0], head: [0, 3.6, 0], crown: [0, 3.75, 0] };
+  for (const [s, x] of [['L', 1], ['R', -1]] as const) {
+    p[`upperArm${s}`] = [0.18 * x, 3.45, 0]; p[`lowerArm${s}`] = [0.45 * x, 3.45, -0.02]; p[`hand${s}`] = [0.7 * x, 3.45, 0]; p[`middle1${s}`] = [0.78 * x, 3.45, 0];
+    p[`upperLeg${s}`] = [0.1 * x, 2.95, 0]; p[`lowerLeg${s}`] = [0.1 * x, 2.52, 0.02]; p[`foot${s}`] = [0.1 * x, 2.1, 0]; p[`toe${s}`] = [0.1 * x, 2.07, 0.14];
+  }
+  const r = new Ragdoll({ blocks: [], updrafts: [] } as unknown as World, p as Record<RagName, Vec3>, [6, 0, 3], 1 / 120, [2, 0, 1]);
+  for (let i = 0; i < 240; i++) { r.step(1 / 120); r.turnedAt('pelvis', 0.5); r.centreAt(0.5); }
+  r.dispose();
 }

@@ -270,8 +270,10 @@ export class WorldView {
       }
     }
     this.arrows.count = n;
-    this.arrows.instanceMatrix.needsUpdate = true;
-    if (this.arrows.instanceColor) this.arrows.instanceColor.needsUpdate = true;
+    // (Only the arrows placed go to the graphics card, not the whole world's.)
+    const im = this.arrows.instanceMatrix, ic = this.arrows.instanceColor;
+    im.clearUpdateRanges(); im.addUpdateRange(0, n * 16); im.needsUpdate = n > 0;
+    if (ic) { ic.clearUpdateRanges(); ic.addUpdateRange(0, n * 3); ic.needsUpdate = n > 0; }
   }
 }
 

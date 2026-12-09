@@ -147,3 +147,35 @@ describe('ragdoll', () => {
     }
   });
 });
+
+describe('drawn between steps', () => {
+  beforeAll(() => ragdollReady);
+  it('is where the last step left her at 1, where the one before did at 0, and between them between', () => {
+    const r = new Ragdoll(flat, standing([0, 40, 0]), [30, 0, 0], DT, [0, 0, 4]);
+    for (let i = 0; i < 30; i++) r.step(DT);
+    const before = r.centre, turnBefore = r.turned('chest');
+    r.step(DT);
+    const after = r.centre;
+    expect(r.centreAt(1)).toEqual(after);
+    r.centreAt(0).forEach((v, i) => expect(v).toBeCloseTo(before[i], 5));
+    r.centreAt(0.5).forEach((v, i) => expect(v).toBeCloseTo((before[i] + after[i]) / 2, 5));
+    r.turnedAt('chest', 0).forEach((v, i) => expect(v).toBeCloseTo(turnBefore[i], 5));
+    expect(r.turnedAt('chest', 1)).toEqual(r.turned('chest'));
+    expect(Math.hypot(...r.turnedAt('chest', 0.5))).toBeCloseTo(1, 6);
+    r.dispose();
+  });
+  it('moves evenly however the frames fall across the steps', () => {
+    // (Frames at 50 a second over steps at 120: a different number of steps each frame.)
+    const r = new Ragdoll(flat, standing([0, 300, 0]), [40, 0, 0], DT);
+    let acc = 0; const xs: number[] = [];
+    for (let f = 0; f < 60; f++) {
+      acc += 1 / 50;
+      while (acc >= DT) { r.step(DT); acc -= DT; }
+      xs.push(r.centreAt(acc / DT)[0]);
+    }
+    // (Undrawn-between, she'd move 2 steps' worth one frame and 3 the next: a third of a metre's judder at this speed.)
+    const moved = xs.slice(1).map((x, i) => x - xs[i]);
+    for (let i = 5; i + 1 < moved.length; i++) expect(Math.abs(moved[i + 1] - moved[i])).toBeLessThan(0.03);
+    r.dispose();
+  });
+});

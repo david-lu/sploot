@@ -31,7 +31,7 @@ import { IGLESIAS_BONES, retargetClips, type ClipPick } from '../../monet/src/re
 import { Pose, blendPoses, sampleClip, worldMatrices, type Clip, type Joint, type Quat } from '../../monet/src/rig';
 import { GETUP_RATE, GETUP_SETTLE, GETUP_WAIT, LANDING_TIME, PLF_LIES, type Flyer } from './flight';
 import { UAL2_BONES } from './clips';
-import { RAG_POINTS, Ragdoll, ragdollReady, type RagName, type RagPart } from './ragdoll';
+import { RAG_POINTS, Ragdoll, ragdollReady, warmRagdoll, type RagName, type RagPart } from './ragdoll';
 import type { Vec3 } from './world';
 
 const HEIGHT = 1.7;
@@ -125,6 +125,7 @@ export class Character {
 
   async load(modelUrl: string, animationsUrl: string, moreUrl: string) {
     const [gltf, target, source, more] = await Promise.all([new GLTFLoader().loadAsync(modelUrl), loadGltf(modelUrl, { images: false }), loadGltf(animationsUrl), loadGltf(moreUrl), ragdollReady]);
+    try { warmRagdoll(); } catch { /* (She'll crash without it, a frame slower the first time.) */ }
     const model = gltf.scene;
     model.traverse((o) => {
       if ((o as THREE.Bone).isBone) this.bones.set(o.name, o as THREE.Bone);
@@ -516,6 +517,9 @@ export class Character {
         this.bones.get(n)!.getWorldPosition(v);
         at[n] = [v.x, v.y, v.z];
       }
+      // (Her bones are where she was drawn last frame: moved on to where she is now, so nothing jumps back as she goes limp.)
+      const here = f.renderPos ?? f.pos, d = sub3(here, at.hips);
+      if (Math.hypot(...d) < 6) for (const n in at) { const p = at[n as RagName]; at[n as RagName] = [p[0] + d[0], p[1] + d[1], p[2] + d[2]]; }
       const up = sub3(at.head, at.neck), ul = Math.hypot(...up) || 1;
       at.crown = [at.head[0] + (up[0] / ul) * 0.2, at.head[1] + (up[1] / ul) * 0.2, at.head[2] + (up[2] / ul) * 0.2];
       // (Some of the speed goes into the hit.)
@@ -538,7 +542,7 @@ export class Character {
     const turns = new Map<RagPart, THREE.Quaternion>();
     const turned = (part: RagPart) => {
       let q = turns.get(part);
-      if (!q) turns.set(part, (q = new THREE.Quaternion(...r.turned(part))));
+      if (!q) turns.set(part, (q = new THREE.Quaternion(...r.turnedAt(part, f.renderAlpha))));
       return q;
     };
     const world: (THREE.Quaternion | null)[] = this.boneOf.map(() => null);
@@ -564,7 +568,7 @@ export class Character {
     this.lay = 0;
     this.limpQ.copy(q);
     this.root.quaternion.copy(q);
-    this.root.position.set(...r.centre);
+    this.root.position.set(...r.centreAt(f.renderAlpha));
     this.root.updateMatrixWorld(true);
     this.wings.visible = false;
     this.lastMode = f.mode;

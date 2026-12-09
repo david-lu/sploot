@@ -151,6 +151,8 @@ export class Flyer {
   /** Where the hips were before the last step: the picture's drawn between that and pos (renderPos), so it doesn't stutter at the frame rate. */
   prevPos: Vec3 = [0, 0, 0];
   renderPos: Vec3 | null = null;
+  /** How far the picture is from the step before (0) to the last one (1). */
+  renderAlpha = 1;
   /** How the last touchdown went (by its speed): a crouch, running it out, or a roll; and its speed (m/s). */
   landing: Landing = 'soft';
   landSpeed = 0;
