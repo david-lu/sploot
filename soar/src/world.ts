@@ -350,7 +350,9 @@ function traceLines(u: Updraft, rnd: () => number): Line[] {
     // there is eases in at its foot and away to nothing at its top: the
     // stream doesn't slow there, it thins out, so what it carried leaves at
     // speed and nothing is held where it ends.
-    const power = pts.map((p) => Math.max(0, Math.min(1, (u.height - p[1]) / (u.height * 0.12), 0.6 + p[1] / 60)));
+    // (Eased, both ends: smoothly from nothing at its first point, over 50 m, and smoothly to nothing at its last, over the top eighth of it or 80 m.)
+    const y0 = pts[0][1], y1 = pts[pts.length - 1][1], out = Math.max(80, (y1 - y0) * 0.125);
+    const power = pts.map((p) => smooth(0, 50, p[1] - y0) * smooth(0, out, y1 - p[1]));
     const flow = pts.map((_, i) => {
       const q = pts[Math.min(i + 1, pts.length - 1)], o = pts[Math.max(i - 1, 0)];
       const tx = q[0] - o[0], ty = q[1] - o[1], tz = q[2] - o[2], tl = Math.hypot(tx, ty, tz) || 1;

@@ -122,12 +122,43 @@ describe('streamAt', () => {
     expect(dot(a, toCore) / len(toCore)).toBeLessThanOrEqual(LINE_PULL);
   });
 
-  it('thins out to nothing at the top of a line, without slowing: what it carried leaves at speed', () => {
+  it('eases in at the foot of a line and out at its top, to nothing at both ends, without slowing', () => {
     for (const u of world.updrafts) for (const l of u.lines) {
       const n = l.pts.length;
-      expect(l.power[n - 1], u.kind).toBeLessThan(0.15);
-      expect(Math.max(...l.power), u.kind).toBe(1);
+      expect(l.power[0], u.kind).toBe(0);
+      expect(l.power[n - 1], u.kind).toBe(0);
+      expect(Math.max(...l.power), u.kind).toBeGreaterThan(0.99);
       expect(len(l.flow[n - 1]), u.kind).toBeGreaterThan(40);
+      // (No step anywhere along it, and none in how fast it changes either: gentlest right at the ends.)
+      for (let i = 1; i < n; i++) expect(Math.abs(l.power[i] - l.power[i - 1]), u.kind).toBeLessThan(0.36);
+      expect(l.power[1], u.kind).toBeLessThan(0.2);
+      expect(l.power[n - 2], u.kind).toBeLessThan(0.08);
+    }
+  });
+
+  it('what a line does to her changes smoothly as she flies out of its top', () => {
+    for (const kind of KINDS) {
+      const u = world.updrafts.find((x) => x.kind === kind)!, l = u.lines[0], n = l.pts.length;
+      const only = { ...world, updrafts: [{ ...u, lines: [l] }] };
+      // (Along the line and on out past its end, a metre at a time, moving slower than it.)
+      const end = l.pts[n - 1], t = l.flow[n - 1], tl = len(t);
+      let before: Vec3 | null = null, jump = 0, most = 0;
+      for (let d = -800; d <= 30; d += 1) {
+        let p: Vec3;
+        if (d > 0) p = [end[0] + (t[0] / tl) * d, end[1] + (t[1] / tl) * d, end[2] + (t[2] / tl) * d];
+        else {
+          const back = -d / Math.hypot(...([0, 1, 2].map((c) => l.pts[n - 1][c] - l.pts[n - 2][c]))), i = Math.max(0, n - 1 - Math.ceil(back)), k = Math.ceil(back) - back;
+          const a = l.pts[i], b = l.pts[Math.min(n - 1, i + 1)];
+          p = [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
+        }
+        const acc = streamAt(only, p[0], p[1], p[2], [t[0] * 0.5, t[1] * 0.5, t[2] * 0.5]).accel;
+        if (before) jump = Math.max(jump, len([acc[0] - before[0], acc[1] - before[1], acc[2] - before[2]]));
+        most = Math.max(most, len(acc));
+        before = acc;
+      }
+      expect(most, kind).toBeGreaterThan(5);
+      expect(before, kind).toEqual([0, 0, 0]);
+      expect(jump, kind).toBeLessThan(most * 0.08);
     }
   });
 
