@@ -14,7 +14,11 @@ import { decompose, type Clip, type Joint, type SkinnedModel, type Track } from 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Gltf = any;
 
-export async function loadGltf(url: string): Promise<SkinnedModel> {
+/**
+ * `images: false` leaves the textures undecoded (the model then has none):
+ * for a caller that only wants the skeleton and the clips.
+ */
+export async function loadGltf(url: string, { images: wanted = true }: { images?: boolean } = {}): Promise<SkinnedModel> {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`monet: ${url}: ${res.status}`);
   const bytes = new Uint8Array(await res.arrayBuffer());
@@ -40,7 +44,7 @@ export async function loadGltf(url: string): Promise<SkinnedModel> {
     buffers[i] = new Uint8Array(await r.arrayBuffer());
   }
   // The images, decoded (in the file, or beside it).
-  const images = await Promise.all((json.images ?? []).map(async (im: any) => {
+  const images = await Promise.all((wanted ? json.images ?? [] : []).map(async (im: any) => {
     let blob: Blob;
     if (im.bufferView !== undefined) {
       const v = json.bufferViews[im.bufferView], b = buffers[v.buffer];

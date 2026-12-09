@@ -124,7 +124,7 @@ export class Character {
   }
 
   async load(modelUrl: string, animationsUrl: string, moreUrl: string) {
-    const [gltf, target, source, more] = await Promise.all([new GLTFLoader().loadAsync(modelUrl), loadGltf(modelUrl), loadGltf(animationsUrl), loadGltf(moreUrl), ragdollReady]);
+    const [gltf, target, source, more] = await Promise.all([new GLTFLoader().loadAsync(modelUrl), loadGltf(modelUrl, { images: false }), loadGltf(animationsUrl), loadGltf(moreUrl), ragdollReady]);
     const model = gltf.scene;
     model.traverse((o) => {
       if ((o as THREE.Bone).isBone) this.bones.set(o.name, o as THREE.Bone);

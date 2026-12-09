@@ -152,16 +152,30 @@ export class WorldView {
       const curve = new THREE.CatmullRomCurve3(spine);
       const along = u.height, round = 2 * Math.PI * u.radius;
 
-      // Its wall (hatched, the hatching drifting round with the swirl and up), and its soft edge, fainter, at 1.6 radii.
-      const cell = 16;
+      // Drawn in more or less detail by how far off it is (three.js's LOD,
+      // about its middle): most updrafts are far away at any moment, and
+      // from there a coarse one looks the same.
+      const [mx, mz] = updraftCentre(u, u.height / 2), origin = new THREE.Vector3(mx, u.height / 2, mz);
+      const detail = (order: number, levels: [THREE.BufferGeometry, number][], mat: THREE.Material) => {
+        const lod = new THREE.LOD();
+        lod.position.copy(origin);
+        for (const [geo, from] of levels) {
+          geo.translate(-origin.x, -origin.y, -origin.z);
+          const mesh = new THREE.Mesh(geo, mat);
+          mesh.renderOrder = order;
+          lod.addLevel(mesh, from);
+        }
+        this.group.add(lod);
+      };
+
+      // Its wall (hatched, the hatching drifting round with the swirl and up).
       // (Just an outline of where its lines are: the air moves only along the lines.)
-      for (const [r, opacity] of [[u.radius, 0.1]] as const) {
+      const cell = 16;
+      {
         const tex = hatch.clone();
-        tex.repeat.set(Math.round(along / cell), Math.round((round * r) / u.radius / cell));
-        const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, opacity, side: THREE.DoubleSide, depthWrite: false });
-        const wall = new THREE.Mesh(new THREE.TubeGeometry(curve, spine.length, r, 24, false), mat);
-        wall.renderOrder = 1;
-        this.group.add(wall);
+        tex.repeat.set(Math.round(along / cell), Math.round(round / cell));
+        const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, opacity: 0.1, side: THREE.DoubleSide, depthWrite: false });
+        detail(1, [[new THREE.TubeGeometry(curve, spine.length, u.radius, 24, false), 0], [new THREE.TubeGeometry(curve, Math.ceil(spine.length / 2), u.radius, 12, false), FAR]], mat);
         this.flows.push({ tex, along: (u.strength * 0.12) / cell, round: (-u.swirl * 0.5) / cell });
       }
 
@@ -169,37 +183,24 @@ export class WorldView {
       // air flows along: the only force it has), coloured by how hard the air
       // rises there (pale where it's weak, through yellow, to red where it's
       // strongest), dashes flowing up them.
-      const geos: THREE.BufferGeometry[] = [];
+      const near: THREE.BufferGeometry[] = [], mid: THREE.BufferGeometry[] = [], far: THREE.BufferGeometry[] = [];
+      const radius = Math.max(1.8, lineWidth(u) * 0.12);
       for (const line of u.lines) {
-        const pts = line.pts.map((p) => new THREE.Vector3(...p));
+        if (line.pts.length < 4) continue;
         const cols = line.heat.flatMap((h) => heat(h));
-        if (pts.length < 4) continue;
-        const path = new THREE.CatmullRomCurve3(pts);
-        // (A square tube with a ring every other point: seen from where they're flown, as round and as smooth as more.)
-        const radial = 4, rings = Math.max(2, Math.ceil((pts.length - 1) / 2));
-        const geo = new THREE.TubeGeometry(path, rings, Math.max(1.8, lineWidth(u) * 0.12), radial, false);
-        // (Each ring of the tube coloured as the point it's at.)
-        const colors = new Float32Array(geo.getAttribute('position').count * 3);
-        for (let i = 0; i <= rings; i++) {
-          const k = Math.min(pts.length - 1, Math.round((i / rings) * (pts.length - 1))) * 3;
-          for (let j = 0; j <= radial; j++) { const o = (i * (radial + 1) + j) * 3; colors[o] = cols[k]; colors[o + 1] = cols[k + 1]; colors[o + 2] = cols[k + 2]; }
-        }
-        geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-        // (u along the tube in metres over the dash length, so dashes are the same size on every strand.)
-        const uv = geo.getAttribute('uv') as THREE.BufferAttribute;
-        const len = path.getLength();
-        for (let i = 0; i < uv.count; i++) uv.setX(i, (uv.getX(i) * len) / 40);
-        geos.push(geo);
-        // Its points and lengths along it, for the arrows riding it.
+        // Its lengths along it (for the dashes, and for the arrows riding it).
+        const pts = line.pts.map((p) => new THREE.Vector3(...p));
         const lengths = [0];
         for (let i = 1; i < pts.length; i++) lengths.push(lengths[i - 1] + pts[i].distanceTo(pts[i - 1]));
+        // (A square tube with a ring every other point, near; a three-sided one with fewer rings, further off.)
+        near.push(tube(line.pts, lengths, cols, radius, 4, 2));
+        mid.push(tube(line.pts, lengths, cols, radius, 3, 3));
+        far.push(tube(line.pts, lengths, cols, radius * 1.3, 3, 5));
         this.strands.push({ u, pts, lengths, cols });
       }
       const tex = dash.clone();
       const mat = new THREE.MeshBasicMaterial({ vertexColors: true, alphaMap: tex, transparent: true, opacity: 0.95, depthWrite: false });
-      const lines = new THREE.Mesh(mergeGeometries(geos)!, mat);
-      lines.renderOrder = 2;
-      this.group.add(lines);
+      detail(2, [[mergeGeometries(near)!, 0], [mergeGeometries(mid)!, NEAR], [mergeGeometries(far)!, FAR]], mat);
       this.flows.push({ tex, along: -(u.strength * 0.3) / 40, round: 0 });
 
       // A ring on the ground where it starts.
@@ -272,6 +273,57 @@ export class WorldView {
     this.arrows.instanceMatrix.needsUpdate = true;
     if (this.arrows.instanceColor) this.arrows.instanceColor.needsUpdate = true;
   }
+}
+
+/** How far off (m, from an updraft's middle) it's drawn in less detail, and in least. */
+const NEAR = 900, FAR = 2000;
+
+/**
+ * A tube along a line's points, built directly (three.js's own tube fits a
+ * spline through them first and measures along it, which is most of the
+ * time it takes to load): a ring of `sides` every `stride` points, each
+ * ring square to the line there, its frame carried along from the last so
+ * it doesn't twist. Coloured as its points are (cols, three a point); u is
+ * metres along the line over the dash's length (40 m), v round it.
+ */
+function tube(pts: readonly (readonly number[])[], lengths: number[], cols: number[], radius: number, sides: number, stride: number): THREE.BufferGeometry {
+  const at: number[] = [];
+  for (let i = 0; i < pts.length - 1; i += stride) at.push(i);
+  at.push(pts.length - 1);
+  const rings = at.length, per = sides + 1;
+  const position = new Float32Array(rings * per * 3), color = new Float32Array(rings * per * 3), uv = new Float32Array(rings * per * 2);
+  let nx = 1, ny = 0, nz = 0;
+  for (let k = 0; k < rings; k++) {
+    const i = at[k], a = pts[at[Math.max(0, k - 1)]], b = pts[at[Math.min(rings - 1, k + 1)]], p = pts[i];
+    let tx = b[0] - a[0], ty = b[1] - a[1], tz = b[2] - a[2];
+    const tl = Math.hypot(tx, ty, tz) || 1;
+    tx /= tl; ty /= tl; tz /= tl;
+    // (The last ring's normal, made square to this one's direction.)
+    const d = nx * tx + ny * ty + nz * tz;
+    nx -= tx * d; ny -= ty * d; nz -= tz * d;
+    let nl = Math.hypot(nx, ny, nz);
+    if (nl < 1e-4) { nx = -tz; ny = 0; nz = tx; nl = Math.hypot(nx, nz) || 1; }
+    nx /= nl; ny /= nl; nz /= nl;
+    const bx = ty * nz - tz * ny, by = tz * nx - tx * nz, bz = tx * ny - ty * nx;
+    for (let j = 0; j < per; j++) {
+      const ang = (j / sides) * Math.PI * 2, c = Math.cos(ang) * radius, sn = Math.sin(ang) * radius, o = (k * per + j) * 3;
+      position[o] = p[0] + nx * c + bx * sn; position[o + 1] = p[1] + ny * c + by * sn; position[o + 2] = p[2] + nz * c + bz * sn;
+      color[o] = cols[i * 3]; color[o + 1] = cols[i * 3 + 1]; color[o + 2] = cols[i * 3 + 2];
+      uv[(k * per + j) * 2] = lengths[i] / 40; uv[(k * per + j) * 2 + 1] = j / sides;
+    }
+  }
+  const index = new Uint32Array((rings - 1) * sides * 6);
+  let w = 0;
+  for (let k = 0; k < rings - 1; k++) for (let j = 0; j < sides; j++) {
+    const a = k * per + j, b = a + per;
+    index[w++] = a; index[w++] = b; index[w++] = a + 1; index[w++] = b; index[w++] = b + 1; index[w++] = a + 1;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(position, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(color, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  geo.setIndex(new THREE.BufferAttribute(index, 1));
+  return geo;
 }
 
 /** How near (m, from its edge) an updraft has to be for its arrows to be drawn. */

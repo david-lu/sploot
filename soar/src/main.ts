@@ -16,7 +16,33 @@ const flyer = new Flyer(world);
 
 // --- Rendering ---
 const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+const MAX_RATIO = Math.min(devicePixelRatio, 2);
+renderer.setPixelRatio(MAX_RATIO);
+/**
+ * The resolution it's drawn at, turned down when frames run late and back up
+ * when there's room: sharp on a machine that keeps up, smooth on one that
+ * doesn't. Judged every half second by how long frames took against the
+ * quickest the display has shown it can go. A step back up that doesn't
+ * hold isn't tried again for half a minute.
+ */
+const pace = { ratio: MAX_RATIO, best: 1 / 30, sum: 0, n: 0, clock: 0, raisedAt: -1e9, holdUntil: 0, now: 0 };
+function keepPace(real: number) {
+  if (real <= 0 || real > 0.25) return;
+  pace.now += real; pace.sum += real; pace.n++; pace.clock += real;
+  if (pace.clock < 0.5) return;
+  const mean = pace.sum / pace.n;
+  // (The display's own interval: the quickest half second seen, never taken as slower than 30 a second.)
+  pace.best = Math.min(pace.best, mean);
+  pace.sum = pace.n = pace.clock = 0;
+  const late = mean > pace.best * 1.3, set = (r: number) => { pace.ratio = r; renderer.setPixelRatio(r); };
+  if (late && pace.ratio > 1) {
+    if (pace.now - pace.raisedAt < 4) pace.holdUntil = pace.now + 30;
+    set(Math.max(1, pace.ratio - 0.25));
+  } else if (!late && mean < pace.best * 1.08 && pace.ratio < MAX_RATIO && pace.now > pace.holdUntil && pace.now - pace.raisedAt > 3) {
+    pace.raisedAt = pace.now;
+    set(Math.min(MAX_RATIO, pace.ratio + 0.25));
+  }
+}
 document.getElementById('app')!.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(SKY);
@@ -184,12 +210,20 @@ let lastMode = flyer.mode;
 function updateHud(dt: number) {
   const v = flyer.vel;
   const hs = Math.hypot(v[0], v[2]);
+  // (The numbers ten times a second: writing them every frame is the page laid out again every frame.)
+  if ((hudClock += dt / Math.max(timeScale.value, 1e-3)) >= 0.1 || flyer.mode !== lastMode) { hudClock = 0; hudNumbers(v, hs); }
+  hudEvents(dt);
+}
+let hudClock = 1;
+function hudNumbers(v: readonly number[], hs: number) {
   hud.alt.textContent = Math.max(0, flyer.pos[1] - 1).toFixed(0);
   hud.spd.textContent = (Math.hypot(v[0], v[1], v[2]) * 3.6).toFixed(0);
   hud.vs.textContent = (v[1] >= 0 ? '+' : '') + v[1].toFixed(1);
   hud.glide.textContent = flyer.mode === 'flying' && v[1] < -0.5 ? `${(hs / -v[1]).toFixed(1)} : 1` : flyer.mode === 'flying' ? 'climbing' : '–';
   hud.plat.textContent = `${flyer.landed.size} / ${platformCount}`;
   hud.state.textContent = flyer.mode === 'flying' && flyer.airBrake > 0.3 ? 'Air brake' : flyer.mode === 'flying' && flyer.updraft && flyer.lift > 2 ? `${UPDRAFT_NAMES[flyer.updraft.kind]}  +${flyer.lift.toFixed(0)} m/s` : flyer.mode === 'flying' && flyer.updraft ? `Drawn into a ${UPDRAFT_NAMES[flyer.updraft.kind].toLowerCase()}…` : STATE[flyer.mode];
+}
+function hudEvents(dt: number) {
   if (flyer.mode !== lastMode) {
     if (flyer.mode === 'crashed') banner(flyer.message);
     if (lastMode === 'crashed' && flyer.mode === 'flying') banner('Came round — flying again', 1.5);
@@ -210,6 +244,7 @@ const timeScale = { value: 1 };
 let clock = 0, acc = 0, last = performance.now();
 function frame(now: number) {
   // (soar.timeScale slows everything down, to watch an animation: soar.timeScale = 0.1 in the console.)
+  keepPace((now - last) / 1000);
   const dt = paused ? 0 : Math.min(0.1, (now - last) / 1000) * timeScale.value;
   last = now;
   clock += dt;
