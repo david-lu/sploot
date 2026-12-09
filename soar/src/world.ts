@@ -1,0 +1,264 @@
+/**
+ * soar's world as plain data, with no renderer in it: the ground (y = 0),
+ * blocks you can stand on and crash into, clouds (blocks you fly through)
+ * and updrafts (columns of rising air). The renderer draws it; flight.ts
+ * flies in it. Metres, y up.
+ */
+
+export type Vec3 = [number, number, number];
+
+/** An axis-aligned box. */
+export interface Box { min: Vec3; max: Vec3 }
+
+export interface Block extends Box { kind: 'rock' | 'tower' | 'platform' }
+
+/**
+ * A corkscrew of rising air. Its middle isn't straight up: it spirals round
+ * its base (`wobble` out, once every `pitch` metres up), and the air swirls
+ * round that middle as it rises (`swirl`, m/s at its edge; + one way, - the
+ * other). Its edge is soft: the lift fades out past `radius`, gone by 1.6
+ * times it. And it's stronger in places, by its kind's `profile` across it
+ * and its hot `bands` up it and `lobes` round it (ribbons of stronger air
+ * that wind up with the corkscrew).
+ */
+export type UpdraftKind = 'thermal' | 'twister' | 'column' | 'pulse' | 'ribbon';
+
+export interface Updraft {
+  kind: UpdraftKind;
+  /** Centre of its base, on the ground. */
+  x: number; z: number;
+  radius: number;
+  /** Its top, above the ground: the air stops rising there. */
+  height: number;
+  /** How fast the air rises at its strongest (m/s), before bands and lobes. */
+  strength: number;
+  /** Across it: 'bell' strongest in the middle, 'ring' strongest in a ring near its wall (a twister's eye calmer), 'flat' even to a soft edge. */
+  profile: 'bell' | 'ring' | 'flat';
+  /** How fast the air swirls round its middle at its edge (m/s); the sign is which way. */
+  swirl: number;
+  /** Its middle's spiral: how far out (m), how many metres up per turn, and where it starts. */
+  wobble: number; pitch: number; turn: number;
+  /** Hot bands up it: how much stronger (0-1) and how far apart (m). */
+  bands: number; bandGap: number;
+  /** Hot ribbons round it, winding up with it: how many (0 none) and how much stronger (0-1). */
+  lobes: number; lobeAmp: number;
+}
+
+/** Each kind's name, for the HUD. */
+export const UPDRAFT_NAMES: Record<UpdraftKind, string> = {
+  thermal: 'Thermal', twister: 'Twister', column: 'Column', pulse: 'Pulse', ribbon: 'Ribbons',
+};
+
+export interface World {
+  size: number;
+  blocks: Block[];
+  clouds: Box[];
+  updrafts: Updraft[];
+  /** Where you start, on top of the tower, and which way you face (radians about y; 0 faces +z). */
+  spawn: { pos: Vec3; yaw: number };
+}
+
+/** Mulberry32: a small seeded random, so the world is the same every time. */
+export function random(seed: number) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export function makeWorld(seed = 7): World {
+  const rnd = random(seed);
+  const range = (a: number, b: number) => a + (b - a) * rnd();
+  const size = 8000;
+  const half = size / 2 - 300;
+
+  const blocks: Block[] = [];
+  // The launch tower: 20 m square, 600 m tall, at the origin.
+  const towerH = 600;
+  blocks.push({ kind: 'tower', min: [-10, 0, -10], max: [10, towerH, 10] });
+  // A ledge to run off, sticking out the +z side.
+  blocks.push({ kind: 'tower', min: [-4, towerH - 2, 10], max: [4, towerH, 22] });
+
+  const clear = (x: number, z: number, r: number) => Math.hypot(x, z) > r;
+
+  // Mesas and pillars: blocks of rock to fly round (and land on).
+  for (let i = 0; i < 260; i++) {
+    const x = range(-half, half), z = range(-half, half);
+    if (!clear(x, z, 260)) continue;
+    const w = range(20, 140), d = range(20, 140);
+    const tall = rnd() < 0.3;
+    const h = tall ? range(150, 1000) : range(15, 120);
+    blocks.push({ kind: 'rock', min: [x - w / 2, 0, z - d / 2], max: [x + w / 2, h, z + d / 2] });
+    // Some get a step on top.
+    if (rnd() < 0.35) {
+      const w2 = w * range(0.3, 0.7), d2 = d * range(0.3, 0.7);
+      const ox = range(-0.2, 0.2) * w, oz = range(-0.2, 0.2) * d;
+      blocks.push({ kind: 'rock', min: [x + ox - w2 / 2, h, z + oz - d2 / 2], max: [x + ox + w2 / 2, h + range(15, 60), z + oz + d2 / 2] });
+    }
+  }
+
+  // Updrafts: the first few in a line out from the tower, so you meet one
+  // straight away, then scattered; each a kind of corkscrew.
+  const updrafts: Updraft[] = [];
+  const kinds: UpdraftKind[] = ['thermal', 'twister', 'column', 'pulse', 'ribbon'];
+  const updraft = (kind: UpdraftKind, x: number, z: number, big = false): Updraft => {
+    const spin = rnd() < 0.5 ? 1 : -1;
+    const base = { kind, x, z, turn: rnd() * Math.PI * 2, bands: 0, bandGap: 150, lobes: 0, lobeAmp: 0 };
+    const height = big ? range(1600, 2200) : range(900, 3200);
+    switch (kind) {
+      // A broad, gentle corkscrew, strongest in the middle, a little banded.
+      case 'thermal': return { ...base, height, radius: range(140, 200), strength: range(60, 72), profile: 'bell', swirl: spin * range(8, 14), wobble: range(40, 90), pitch: range(500, 800), bands: 0.25, bandGap: range(180, 260) };
+      // Narrow and fast-spinning, a wide spiral; strongest in a ring round a calmer eye.
+      case 'twister': return { ...base, height, radius: range(90, 130), strength: range(80, 95), profile: 'ring', swirl: spin * range(22, 32), wobble: range(80, 140), pitch: range(260, 420) };
+      // Wide and steady, nearly straight, even across to a soft edge.
+      case 'column': return { ...base, height, radius: range(160, 230), strength: range(55, 65), profile: 'flat', swirl: spin * range(3, 7), wobble: range(15, 35), pitch: range(700, 1000), bands: 0.1, bandGap: 300 };
+      // Strong bands one above another: surge, lull, surge.
+      case 'pulse': return { ...base, height, radius: range(130, 180), strength: range(60, 75), profile: 'bell', swirl: spin * range(10, 16), wobble: range(40, 80), pitch: range(450, 650), bands: 0.65, bandGap: range(110, 170) };
+      // Hot ribbons winding up it, the air between them weaker.
+      case 'ribbon': return { ...base, height, radius: range(140, 190), strength: range(65, 78), profile: 'bell', swirl: spin * range(12, 20), wobble: range(50, 100), pitch: range(350, 550), lobes: 2 + Math.floor(rnd() * 2), lobeAmp: 0.6 };
+    }
+  };
+  const first: [number, number, UpdraftKind][] = [[0, 700, 'thermal'], [260, 1900, 'twister'], [-320, 3200, 'ribbon']];
+  for (const [x, z, k] of first) updrafts.push(updraft(k, x, z, true));
+  for (let i = 0; i < 46; i++) {
+    const x = range(-half, half), z = range(-half, half);
+    if (!clear(x, z, 300)) continue;
+    if (updrafts.some((u) => Math.hypot(u.x - x, u.z - z) < u.radius * 1.6 + u.wobble + 320)) continue;
+    updrafts.push(updraft(kinds[Math.floor(rnd() * kinds.length)], x, z));
+  }
+
+  // Sky platforms to land on: one beside each updraft, high up (ride it up,
+  // then glide across), and a few more out on their own. Landing on one makes
+  // it where you start again.
+  const platform = (x: number, y: number, z: number, w: number) => {
+    // (Not in an updraft's column, nor over a rock that reaches it.)
+    if (updrafts.some((u) => Math.hypot(u.x - x, u.z - z) < u.radius * 1.6 + u.wobble + w)) return;
+    if (blocks.some((r) => x + w > r.min[0] && x - w < r.max[0] && z + w > r.min[2] && z - w < r.max[2] && r.max[1] > y - 60)) return;
+    blocks.push({ kind: 'platform', min: [x - w / 2, y - 6, z - w / 2], max: [x + w / 2, y, z + w / 2] });
+  };
+  for (const u of updrafts) {
+    const a = rnd() * Math.PI * 2, d = u.radius * 1.6 + u.wobble + range(60, 200);
+    platform(u.x + Math.cos(a) * d, u.height * range(0.3, 0.9), u.z + Math.sin(a) * d, range(26, 40));
+  }
+  // The first: straight ahead of the tower, past the first updraft, lower than its top.
+  const u0 = updrafts[0];
+  platform(u0.x + 40, 520, u0.z + u0.radius * 1.6 + u0.wobble + 200, 40);
+  for (let i = 0; i < 45; i++) platform(range(-half, half), range(250, 2800), range(-half, half), range(24, 44));
+
+  // Clouds: a cumulus of blocks capping each updraft, and more scattered.
+  const clouds: Box[] = [];
+  const puff = (cx: number, cy: number, cz: number, spread: number, n: number) => {
+    for (let k = 0; k < n; k++) {
+      const w = range(0.35, 0.8) * spread, d = range(0.35, 0.8) * spread, h = range(0.15, 0.4) * spread;
+      const x = cx + range(-0.5, 0.5) * spread, z = cz + range(-0.5, 0.5) * spread, y = cy + range(0, 0.35) * spread;
+      clouds.push({ min: [x - w / 2, y, z - d / 2], max: [x + w / 2, y + h, z + d / 2] });
+    }
+  };
+  for (const u of updrafts) { const [cx, cz] = updraftCentre(u, u.height); puff(cx, u.height + 10, cz, u.radius * 2.6, 5 + Math.floor(rnd() * 5)); }
+  for (let i = 0; i < 110; i++) puff(range(-half, half), range(500, 3600), range(-half, half), range(80, 320), 3 + Math.floor(rnd() * 5));
+
+  return { size, blocks, clouds, updrafts, spawn: { pos: [0, towerH, 0], yaw: 0 } };
+}
+
+/** Where an updraft's middle is at a height (its corkscrew round its base). */
+export function updraftCentre(u: Updraft, y: number): [number, number] {
+  const a = (y / u.pitch) * Math.PI * 2 + u.turn;
+  return [u.x + u.wobble * Math.cos(a), u.z + u.wobble * Math.sin(a)];
+}
+
+const smooth = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+
+/** How strong an updraft's lift is across it, at r radii from its middle (0-1, soft past its edge). */
+function across(u: Updraft, r: number) {
+  switch (u.profile) {
+    case 'bell': return Math.exp(-r * r * 1.8);
+    case 'flat': return 1 - smooth(0.65, 1.45, r);
+    case 'ring': return Math.exp(-(((r - 0.62) / 0.32) ** 2)) * (1 - smooth(1.1, 1.6, r)) + 0.3 * Math.exp(-r * r * 5);
+  }
+}
+
+/** The most the air in an updraft rises (m/s), bands and lobes and all. */
+export function peakLift(u: Updraft) { return u.strength * (1 + u.bands) * (1 + u.lobeAmp); }
+
+export interface Wind {
+  /** The air's velocity (m/s). */
+  v: Vec3;
+  /** The updraft it's in (the strongest there), and how strong it is there for it (0-1 of its peak). */
+  updraft: Updraft | null;
+  share: number;
+}
+
+/**
+ * The air's velocity at a point: still, except in updrafts, where it rises
+ * (by the updraft's profile, bands and lobes, faded in near the ground and
+ * out near its top) and swirls round the updraft's middle, which itself
+ * winds round as it goes up: a corkscrew.
+ */
+export function windAt(world: World, x: number, y: number, z: number): Wind {
+  const v: Vec3 = [0, 0, 0];
+  let best: Updraft | null = null, share = 0;
+  for (const u of world.updrafts) {
+    const a = updraftAir(u, x, y, z);
+    if (!a) continue;
+    v[0] += a.v[0]; v[1] += a.v[1]; v[2] += a.v[2];
+    const sh = a.v[1] / peakLift(u);
+    if (sh > share) { share = sh; best = u; }
+  }
+  return { v, updraft: best, share };
+}
+
+/** One updraft's air at a point: its velocity (rising and swirling), or null outside it. */
+export function updraftAir(u: Updraft, x: number, y: number, z: number): { v: Vec3; swirl: number } | null {
+  if (y < 0 || y > u.height) return null;
+  const [cx, cz] = updraftCentre(u, y);
+  const dx = x - cx, dz = z - cz, d = Math.hypot(dx, dz), r = d / u.radius;
+  if (r > 1.6) return null;
+  const top = smooth(0, u.height * 0.15, u.height - y), bottom = Math.min(1, 0.6 + y / 60);
+  const fade = top * bottom;
+  const band = 1 + u.bands * Math.sin((y / u.bandGap) * Math.PI * 2 + u.turn * 3);
+  const theta = Math.atan2(dz, dx);
+  // (Lobes wind up with the swirl: round the way it turns, a turn every pitch.)
+  const lobe = u.lobes ? 1 + u.lobeAmp * Math.cos(u.lobes * (theta - Math.sign(u.swirl) * (y / u.pitch) * Math.PI * 2 - u.turn)) : 1;
+  const w = Math.max(0, u.strength * across(u, r) * band * lobe * fade);
+  // The swirl: like a vortex, rising from the middle to its edge, then falling away outside it.
+  const vt = (u.swirl * 2 * r) / (1 + r * r) * fade * (1 - smooth(1.2, 1.6, r));
+  const tx = d > 1e-3 ? -dz / d : 0, tz = d > 1e-3 ? dx / d : 0;
+  return { v: [tx * vt, w, tz * vt], swirl: vt };
+}
+
+/** How fast the air rises at a point (m/s). */
+export function liftAt(world: World, x: number, y: number, z: number): number {
+  return windAt(world, x, y, z).v[1];
+}
+
+/** The height of the ground or a block top under a point (0 for the ground), looking down from y. */
+export function floorBelow(world: World, x: number, y: number, z: number, r = 0): number {
+  let best = 0;
+  for (const b of world.blocks) {
+    if (x < b.min[0] - r || x > b.max[0] + r || z < b.min[2] - r || z > b.max[2] + r) continue;
+    if (b.max[1] <= y + 0.01 && b.max[1] > best) best = b.max[1];
+  }
+  return best;
+}
+
+/** The block a sphere at p of radius r is inside, if any. */
+export function hitBlock(world: World, x: number, y: number, z: number, r: number): Block | null {
+  for (const b of world.blocks) {
+    if (x > b.min[0] - r && x < b.max[0] + r && y > b.min[1] - r && y < b.max[1] + r && z > b.min[2] - r && z < b.max[2] + r) return b;
+  }
+  return null;
+}
+
+/** The block whose top is the floor under a point (null: the ground). */
+export function blockBelow(world: World, x: number, y: number, z: number): Block | null {
+  let best: Block | null = null;
+  for (const b of world.blocks) {
+    if (x < b.min[0] || x > b.max[0] || z < b.min[2] || z > b.max[2]) continue;
+    if (b.max[1] <= y + 0.01 && (!best || b.max[1] > best.max[1])) best = b;
+  }
+  return best;
+}

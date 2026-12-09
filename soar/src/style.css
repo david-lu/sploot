@@ -1,0 +1,18 @@
+html, body { margin: 0; height: 100%; overflow: hidden; background: #9cc8ea; font: 13px/1.4 ui-monospace, Menlo, monospace; color: #fff; }
+#app, #app canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+#hud { position: fixed; top: 12px; left: 12px; padding: 8px 12px; background: rgba(0, 0, 0, 0.35); border-radius: 6px; min-width: 170px; pointer-events: none; }
+#hud .row { display: flex; gap: 6px; }
+#hud .row span { flex: 1; opacity: 0.75; }
+#hud .row b { min-width: 48px; text-align: right; }
+#hud .state { margin-top: 4px; opacity: 0.9; justify-content: center; }
+#help { position: fixed; bottom: 12px; left: 12px; padding: 8px 12px; background: rgba(0, 0, 0, 0.35); border-radius: 6px; pointer-events: none; }
+#help.hidden { display: none; }
+#banner { position: fixed; top: 38%; left: 0; right: 0; text-align: center; font-size: 28px; font-weight: bold; text-shadow: 0 2px 6px rgba(0, 0, 0, 0.5); pointer-events: none; opacity: 0; transition: opacity 0.3s; }
+#banner.show { opacity: 1; }
+#anim { position: fixed; bottom: 12px; right: 12px; margin: 0; padding: 8px 12px; background: rgba(0, 0, 0, 0.35); border-radius: 6px; font: 12px/1.35 ui-monospace, Menlo, monospace; pointer-events: none; white-space: pre; }
+#anim.hidden { display: none; }
+@media (max-width: 700px) { #anim { display: none; } }
+#paused { position: fixed; inset: 0; display: none; flex-direction: column; align-items: center; justify-content: center; gap: 8px; background: rgba(20, 30, 45, 0.45); pointer-events: none; }
+#paused.show { display: flex; }
+#paused b { font-size: 34px; letter-spacing: 0.05em; }
+#paused span { opacity: 0.8; }

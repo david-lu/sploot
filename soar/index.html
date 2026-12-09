@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>soar</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="app"></div>
+    <div id="hud">
+      <div class="row"><span>Altitude</span><b id="alt">0</b> m</div>
+      <div class="row"><span>Airspeed</span><b id="spd">0</b> km/h</div>
+      <div class="row"><span>Vertical</span><b id="vs">0</b> m/s</div>
+      <div class="row"><span>Glide</span><b id="glide">–</b></div>
+      <div class="row"><span>Platforms</span><b id="plat">0</b></div>
+      <div class="row state" id="state"></div>
+    </div>
+    <div id="help">
+      <b>On foot</b> WASD run · Shift sprint · hold C to walk · Space jump · drag to look<br />
+      <b>In the air</b> Space opens the wingsuit<br />
+      <b>Flying</b> W dive · S flare · A D bank · Shift tuck · hold Space to brake · drag to look<br />
+      Ride the hatched updrafts up, land on the sky platforms · Esc pauses<br />
+      Hit something and you tumble, then come round · R back to the last platform · T back to the tower · G animation state · H hide this
+    </div>
+    <div id="banner"></div>
+    <div id="paused"><b>Paused</b><span>Esc to carry on</span></div>
+    <pre id="anim" title="The animation's blend (G hides it)"></pre>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

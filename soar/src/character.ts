@@ -1,0 +1,737 @@
+/**
+ * Emma, animated. On foot and in a jump she moves as monet's Emma does: Kevin
+ * Iglesias's hand-keyed idle, walk, run, jump, fall and landing, retargeted
+ * onto her by monet's own code (../monet/src/retarget.ts, rig.ts). Flying,
+ * she's posed by hand each frame, spread in the suit, and the two are blended
+ * by how open the suit is, so it sweeps open out of the jump and folds back
+ * into the landing.
+ *
+ * Standing, walking and running are blended by speed, walk and run sharing
+ * one phase advanced by the ground covered over the clips' own stride, so the
+ * feet keep pace with the ground. In the air the jump clip is held at the
+ * moment that matches how fast she's rising or falling (pushing off, tucked
+ * at the top, reaching down), crossing to the fall loop if the fall goes on.
+ * Landing plays the landing clip from where its feet touch, deeper the longer
+ * the fall. Her lowest foot is kept on the floor whatever the blend makes of
+ * the legs.
+ *
+ * Flying (`flyPose`): arms out a little ahead of the shoulders, elbows soft,
+ * hands flat; legs apart, knees soft, toes pointed; back arched and head up
+ * looking ahead. Diving sweeps the arms back into a delta and brings the legs
+ * together; flaring pushes the arms forward and down, arches harder and
+ * bends the knees; banking dips the inside arm, lifts the outside one and
+ * turns the head into the turn; tucking pulls it all in. The suit's fabric
+ * buffets more the faster she goes, and an updraft lifts the wings.
+ */
+
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { loadGltf } from '../../monet/src/gltf';
+import { IGLESIAS_BONES, retargetClips, type ClipPick } from '../../monet/src/retarget';
+import { Pose, blendPoses, sampleClip, worldMatrices, type Clip, type Joint, type Quat } from '../../monet/src/rig';
+import type { Flyer } from './flight';
+import { RAG_POINTS, Ragdoll, type RagName } from './ragdoll';
+import type { Vec3 } from './world';
+
+const HEIGHT = 1.7;
+
+/** The clips she uses, as monet's Character panel picks them by default. */
+const PICKS: ClipPick[] = [
+  { name: 'idle', from: 'Idle01', straighten: 0.7, thumbs: 0.4, wrists: 0.6, lineUpFeet: true },
+  { name: 'walk', from: 'Walk01', gait: true, arms: 0.45, torso: 0.45, wrists: 0.6 },
+  { name: 'run', from: 'Run01', gait: true, arms: 0.7, wrists: 0.6 },
+  { name: 'sprint', from: 'Sprint01', gait: true, wrists: 0.6 },
+  { name: 'jump', from: 'Jump01', once: true },
+  { name: 'fall', from: 'Fall01' },
+  { name: 'land', from: 'Land01', once: true },
+];
+
+/** The blend now, for the HUD: each part's weight (0-1), and what the flight pose is doing. */
+export interface AnimState {
+  idle: number; walk: number; run: number; sprint: number; jump: number; roll: number; brake: number; fall: number; land: number; suit: number;
+  /** The ground speed the gait is for (m/s), and the gait's phase (0-1). */
+  speed: number; phase: number;
+  /** Flight: sweep (-1 diving … 1 flaring), bank (-1 … 1), tuck, fabric buffet and updraft lift (0-1). */
+  sweep: number; bank: number; tuck: number; buffet: number; gust: number;
+}
+
+export class Character {
+  readonly root = new THREE.Group();
+  /** The wings, in the world. */
+  readonly wings: THREE.Mesh;
+  readonly state: AnimState = { idle: 1, walk: 0, run: 0, sprint: 0, jump: 0, roll: 0, brake: 0, fall: 0, land: 0, suit: 0, speed: 0, phase: 0, sweep: 0, bank: 0, tuck: 0, buffet: 0, gust: 0 };
+  /** The pace (m/s) her walk, run and sprint were keyed at, once loaded. */
+  readonly pace = { walk: 1.7, run: 3.6, sprint: 6 };
+  ready = false;
+
+  private bones = new Map<string, THREE.Bone>();
+  /** Joint index → the three.js bone it drives. */
+  private boneOf: (THREE.Bone | null)[] = [];
+  private J: Joint[] = [];
+  private index = new Map<string, number>();
+  private clips: Record<string, Clip | null> = {};
+  private P!: Record<'idle' | 'walk' | 'run' | 'sprint' | 'ground' | 'jump' | 'fall' | 'air' | 'land' | 'fly' | 'out' | 'tmp', Pose>;
+  private world = new Float32Array(0);
+  /** Model units: the figure's height, the feet's and hips' rest heights; the scale to metres. */
+  private unit = { height: 1, foot: 0, hips: 0, scale: 1 };
+  private stride = { walk: 1, run: 2, sprint: 3 };
+  private jumpMarks: { rise: number; top: number; touch: number } | null = null;
+  private landAt = 0;
+  private landDip = 0;
+
+  private time = 0;
+  private idleTime = 0;
+  private airTime = 0;
+  private airT = 0;
+  private riseSpeed = 0;
+  private landClock = Infinity;
+  private landDepth = 0;
+  private lastMode = '';
+  private lay = 0;
+  /** Time since the suit opened (the deploy plays over its first second), and how far into reaching for a landing (0-1). */
+  private flyClock = 0;
+  private prep = 0;
+  private bodyQ = new THREE.Quaternion();
+  private lean = 0;
+  private speedBefore = 0;
+  private gust = 0;
+  /** The flight pose's springs (each limb's aim, and the head's look). */
+  private springs = new Map<string, { p: V3; v: V3 }>();
+  /** Each hand's axes in its own frame: along the fingers, the line they curl about, out of the palm, and the thumb's curl. */
+  private handAxes = new Map<string, { curl: V3; normal: V3; thumb: V3 }>();
+
+  constructor() {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(WING_TRIS * 9), 3));
+    this.wings = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ color: 0xff6a1a, side: THREE.DoubleSide }));
+    this.wings.frustumCulled = false;
+    this.wings.visible = false;
+  }
+
+  async load(modelUrl: string, animationsUrl: string) {
+    const [gltf, target, source] = await Promise.all([new GLTFLoader().loadAsync(modelUrl), loadGltf(modelUrl), loadGltf(animationsUrl)]);
+    const model = gltf.scene;
+    model.traverse((o) => {
+      if ((o as THREE.Bone).isBone) this.bones.set(o.name, o as THREE.Bone);
+      const mesh = o as THREE.SkinnedMesh;
+      if (mesh.isSkinnedMesh) {
+        mesh.frustumCulled = false;
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        const flat = mats.map((m) => {
+          const s = m as THREE.MeshStandardMaterial;
+          return new THREE.MeshLambertMaterial({ map: s.map, color: s.color, alphaTest: s.alphaTest, side: s.side });
+        });
+        mesh.material = Array.isArray(mesh.material) ? flat : flat[0];
+      }
+    });
+
+    // The clips, retargeted onto her skeleton as monet does (her arched back straightened by 40%, as monet's straightenBack).
+    const J = (this.J = target.joints);
+    J.forEach((j, i) => this.index.set(j.name, i));
+    this.boneOf = J.map((j) => this.bones.get(j.name) ?? null);
+    const clips = retargetClips(source, target, PICKS, IGLESIAS_BONES, 0.4);
+    if (!clips) throw new Error('soar: Emma or the animations are missing a bone');
+    for (const c of clips) this.clips[c.name] = c;
+    const n = J.length;
+    this.P = { idle: new Pose(n), walk: new Pose(n), run: new Pose(n), sprint: new Pose(n), ground: new Pose(n), jump: new Pose(n), fall: new Pose(n), air: new Pose(n), land: new Pose(n), fly: new Pose(n), out: new Pose(n), tmp: new Pose(n) };
+    this.world = new Float32Array(n * 16);
+
+    // Each hand's axes (her joints rest unturned, so they're the same in the hand's frame as in hers).
+    for (const side of ['L', 'R']) {
+      const t = (n: string) => this.J[this.index.get(n + side)!].t as unknown as V3;
+      const along = norm(t('middle1'));
+      const a = sub3(t('index1'), t('pinky1'));
+      const across = norm(sub3(a, scale3(along, dot3(a, along))));
+      // (Curling bends a finger toward the palm: about the knuckle line, the way that turns it toward the palm's side, down at rest.)
+      let curl = across, normal = norm(cross3(along, across));
+      if (normal[1] > 0) normal = scale3(normal, -1);
+      if (dot3(cross3(curl, along), normal) < 0) curl = scale3(curl, -1);
+      const thumbDir = norm(t('thumb2'));
+      let thumb = norm(cross3(thumbDir, normal));
+      if (dot3(cross3(thumb, thumbDir), along) < 0) thumb = scale3(thumb, -1);
+      this.handAxes.set(side, { curl, normal, thumb });
+    }
+
+    // Her size, from the mesh; scaled to 1.7 m, her hips at the root's origin.
+    model.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(model);
+    const height = box.max.y - box.min.y;
+    const scale = HEIGHT / height;
+    worldMatrices(J, new Pose(n).rest(J), this.world);
+    this.unit = { height, scale, foot: this.lowestFoot(), hips: this.y('hips') };
+    model.scale.setScalar(scale);
+    model.position.set(0, -this.unit.hips * scale, 0);
+    this.root.add(model);
+
+    // What the clips are like: their strides, the jump's moments, where the landing touches down.
+    this.stride.walk = this.measureStride(this.clips.walk!) ?? 0.8;
+    this.stride.run = this.measureStride(this.clips.run!) ?? 1.5;
+    this.pace.walk = (this.stride.walk * HEIGHT) / this.clips.walk!.duration;
+    this.pace.run = (this.stride.run * HEIGHT) / this.clips.run!.duration;
+    this.stride.sprint = this.measureStride(this.clips.sprint!) ?? 2.2;
+    this.pace.sprint = (this.stride.sprint * HEIGHT) / this.clips.sprint!.duration;
+    this.jumpMarks = this.measureJump(this.clips.jump!);
+    const land = this.clips.land!;
+    this.landAt = this.measureTouch(land);
+    const lh = this.heights(land).slice(Math.round(this.landAt * 30));
+    this.landDip = lh.length ? Math.max(this.unit.hips - Math.min(...lh.map((x) => x.hips)), 0) / height : 0;
+    this.ready = true;
+  }
+
+  /** Her hips' height over her soles, standing (m). */
+  get hipHeight() { return (this.unit.hips - this.unit.foot) * this.unit.scale + SOLE; }
+
+  update(f: Flyer, dt: number) {
+    if (!this.ready) return;
+    this.time += dt;
+    if (f.mode === 'crashed') return this.limp(f);
+    if (f.getUp) {
+      // Come round on the ground: up out of a deep crouch.
+      f.getUp = false;
+      this.landDepth = 1; this.landClock = 0; this.airTime = 0;
+    }
+    const st = this.state, C = this.clips, P = this.P, J = this.J;
+    const flying = f.mode === 'flying';
+    const inAir = f.mode === 'air' || flying;
+
+    // --- On foot: the blend space by speed (stand → walk → run → sprint), one phase for all three gaits.
+    const hs = Math.hypot(f.vel[0], f.vel[2]);
+    // (A landing's skid at flying speed: the legs no faster than a sprint.)
+    const target = f.mode === 'ground' ? Math.min(hs, this.pace.sprint * 1.7) : 0;
+    st.speed += (target - st.speed) * (1 - Math.exp(-dt * 10));
+    const pc = this.pace, clamp = (x: number) => Math.min(Math.max(x, 0), 1);
+    const w = Math.min(st.speed / pc.walk, 1);
+    const r = clamp((st.speed - pc.walk) / (pc.run - pc.walk));
+    const sp = clamp((st.speed - pc.run) / (pc.sprint - pc.run));
+    st.idle = 1 - w; st.walk = w * (1 - r); st.run = w * r * (1 - sp); st.sprint = w * r * sp;
+    const run = st.run + st.sprint;
+    const stride = w > 1e-3 ? ((this.stride.walk * st.walk + this.stride.run * st.run + this.stride.sprint * st.sprint) / w) * HEIGHT : this.stride.walk * HEIGHT;
+    st.phase = (st.phase + (st.speed * dt) / stride) % 1;
+    this.idleTime += dt;
+    sampleClip(C.idle!, this.idleTime, J, P.idle);
+    sampleClip(C.walk!, st.phase * C.walk!.duration, J, P.walk);
+    sampleClip(C.run!, st.phase * C.run!.duration, J, P.run);
+    sampleClip(C.sprint!, st.phase * C.sprint!.duration, J, P.sprint);
+    blendPoses(P.ground, [[P.idle, st.idle], [P.walk, st.walk], [P.run, st.run], [P.sprint, st.sprint]]);
+
+    // --- In the air, and landing.
+    if (inAir) {
+      if (this.airTime === 0) this.riseSpeed = 0;
+      this.airTime += dt;
+      this.riseSpeed = Math.max(this.riseSpeed, Math.min(f.vel[1], 8));
+    } else {
+      if (this.airTime > 0.15) {
+        // Deeper the longer the fall (all of it after a 0.6 s hop), the hips
+        // dropping no more than 12% of her height, half as deep on the move.
+        // Off a flight it goes by how fast she came in: a full crouch slow, a
+        // light one as she runs it out, none for a roll (she tucks instead).
+        const moving = Math.min(1, st.speed / this.pace.walk);
+        // (And deeper the harder she came down.)
+        const kind = f.landing === 'roll' ? 0 : f.landing === 'run' ? 0.5 : 1;
+        const hard = Math.min(1, 0.35 + f.landDrop / 12);
+        this.landDepth = Math.min(this.airTime / 0.6, 1) * Math.min(1, 0.12 / Math.max(this.landDip, 1e-3)) * (1 - 0.4 * moving) * kind * hard;
+        this.landClock = 0;
+      }
+      this.airTime = 0;
+    }
+    const land = C.land!;
+    this.landClock += dt;
+    const left = land.duration - this.landAt, x = this.landClock / left;
+    st.land = x >= 1 ? 0 : this.landDepth * (x < 0.6 ? 1 : 0.5 + 0.5 * Math.cos(((x - 0.6) / 0.4) * Math.PI));
+    if (st.land > 0) {
+      sampleClip(land, Math.min(this.landAt + this.landClock, land.duration), J, P.land, false);
+      blendPoses(P.tmp, [[P.ground, 1 - st.land], [P.land, st.land]]);
+      P.ground.copy(P.tmp);
+    }
+    const air = inAir && this.airTime > 0.06 ? 1 : 0;
+    const airW = (st.jump + st.fall) + (air - (st.jump + st.fall)) * (1 - Math.exp(-dt * 12));
+    // The jump by how fast she's rising or falling; the fall loop once she's been falling a while.
+    const J0 = this.jumpMarks;
+    if (J0 && inAir) {
+      const ref = Math.max(this.riseSpeed, 3);
+      const s = Math.max(-1, Math.min(f.vel[1] / ref, 1));
+      const want = s > 0 ? J0.top + (J0.rise - J0.top) * s : J0.top + (J0.touch - J0.top) * Math.min(-s * 1.4, 1);
+      this.airT = this.airTime <= dt ? want : this.airT + (want - this.airT) * (1 - Math.exp(-dt * 14));
+    }
+    const falling = inAir ? Math.min(1, Math.max(0, (-f.vel[1] - 6) / 6)) : 0;
+    st.fall = airW * falling;
+    st.jump = airW - st.fall;
+    sampleClip(C.jump!, J0 ? this.airT : 0, J, P.jump, false);
+    sampleClip(C.fall!, this.time, J, P.fall);
+    blendPoses(P.air, [[P.jump, 1 - falling], [P.fall, falling]]);
+    blendPoses(P.out, [[P.ground, 1 - airW], [P.air, airW]]);
+
+    // --- Flying: the suit pose, blended in as the suit opens.
+    this.flyClock = flying ? this.flyClock + dt : 0;
+    // Low and coming down: reaching her legs down under her for the landing.
+    const reach = flying && f.vel[1] < -1 ? 1 - Math.min(1, Math.max(0, (f.altitude - 4) / 20)) : 0;
+    this.prep += (reach - this.prep) * (1 - Math.exp(-dt * 6));
+    st.suit = f.suit;
+    if (f.suit > 1e-3) {
+      this.flyPose(f, dt);
+      blendPoses(P.tmp, [[P.out, 1 - f.suit], [P.fly, f.suit]]);
+      P.out.copy(P.tmp);
+    } else { this.gust = 0; this.springs.clear(); }
+    // A fast landing: tucked into a ball, rolling forward once over, then up and running.
+    const rollT = f.mode === 'ground' && f.landing === 'roll' ? f.modeTime : Infinity;
+    const ROLL = 0.75;
+    st.roll = rollT < ROLL + 0.25 ? Math.min(1, rollT / 0.08, (ROLL + 0.25 - rollT) / 0.3) : 0;
+    if (st.roll > 0 && J0) {
+      sampleClip(C.jump!, J0.top, J, P.tmp, false);
+      // (Chin tucked to the chest, as a roll's taught.)
+      for (const [name, a] of [['neck', 0.5], ['head', 0.35], ['spine', 0.3], ['chest', 0.3]] as const) {
+        const j = this.index.get(name)!;
+        P.tmp.r.set(qmul([P.tmp.r[j * 4], P.tmp.r[j * 4 + 1], P.tmp.r[j * 4 + 2], P.tmp.r[j * 4 + 3]], axisAngle([1, 0, 0], a)), j * 4);
+      }
+      blendPoses(P.land, [[P.out, 1 - st.roll], [P.tmp, st.roll]]);
+      P.out.copy(P.land);
+    }
+    // Braking off a landing's speed: arms out for balance (and leaning back, below).
+    st.brake += ((f.mode === 'ground' && f.braking ? 1 : 0) - st.brake) * (1 - Math.exp(-dt * 8));
+    if (st.brake > 1e-3) for (const [s, side] of [['L', 1], ['R', -1]] as const) {
+      const j = this.index.get('upperArm' + s)!;
+      const raise = axisAngle([0, 0, 1], side * 0.85 * st.brake), back = axisAngle([1, 0, 0], -0.35 * st.brake);
+      P.out.r.set(qnormal(qmul(qmul(back, raise), [P.out.r[j * 4], P.out.r[j * 4 + 1], P.out.r[j * 4 + 2], P.out.r[j * 4 + 3]])), j * 4);
+    }
+    this.write(P.out);
+
+    // --- Where she is: the root at her hips, the lowest foot kept on the floor.
+    worldMatrices(J, P.out, this.world);
+    const onFoot = (1 - airW) * (1 - f.suit);
+    const drop = this.lowestFoot() - this.unit.foot;
+    const rise = Math.max(this.y('hips') - this.unit.hips, 0);
+    const ground = ((drop < 0 ? drop : drop * (1 - run)) * onFoot + rise * airW * (1 - f.suit)) * this.unit.scale;
+
+    // Which way she faces and lies: upright (leaning into speeding up or a run), or along her flight.
+    const accel = dt > 0 ? (st.speed - this.speedBefore) / dt : 0;
+    this.speedBefore = st.speed;
+    this.lean += ((Math.max(-0.2, Math.min(0.2, accel * 0.03)) - 0.15 * st.brake) * (1 - airW) - this.lean) * (1 - Math.exp(-dt * 6));
+    // (Lying along her flight, but pitching up toward upright as she reaches for a landing.)
+    this.lay += ((flying ? 1 - 0.6 * this.prep : 0) - this.lay) * (1 - Math.exp(-(flying ? 5 : 6) * dt));
+    const upright = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), f.yaw)
+      .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), this.lean));
+    const fwd = new THREE.Vector3(...f.bodyForward);
+    const z = new THREE.Vector3(...f.bodyUp).negate(); // her front faces the ground
+    const xa = new THREE.Vector3().crossVectors(fwd, z).normalize();
+    const lying = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(xa, fwd, z));
+    const want = upright.clone().slerp(lying, this.lay);
+    if (this.lastMode === '') this.bodyQ.copy(want);
+    // (A touch of lag: she rolls into a bank, not snaps.)
+    this.bodyQ.slerp(want, 1 - Math.exp(-(flying ? 7 : 14) * dt));
+    this.lastMode = f.mode;
+    // Never quite still in the air: a slow sway and roll, shaken by the buffeting.
+    {
+      const t = this.time, b = st.buffet, k = this.lay * f.suit;
+      const roll = k * (Math.sin(t * 0.9) * 0.035 + Math.sin(t * 2.3 + 1) * 0.015 + b * Math.sin(t * 9.7) * 0.02);
+      const pitch = k * (Math.sin(t * 0.7 + 2) * 0.025 + b * Math.sin(t * 8.3 + 1) * 0.015);
+      this.root.quaternion.copy(this.bodyQ).multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch, roll, 0)));
+    }
+    // (Her hips are at the root; standing, the flyer's hips are HIP_HEIGHT over the floor, hers hipHeight.)
+    const at = f.renderPos ?? f.pos;
+    // (Rolling: turned forward once over about her hips, brought down to a ball's height.)
+    let ball = 0;
+    if (rollT < ROLL) {
+      const k = Math.min(1, Math.max(0, rollT / ROLL));
+      const turnK = k * k * (3 - 2 * k);
+      // (Over one shoulder, diagonally, not straight over the head.)
+      this.root.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0.45).normalize(), turnK * Math.PI * 2));
+      ball = Math.sin(Math.PI * k) * 0.5;
+    }
+    this.root.position.set(at[0], at[1] - ground - ball, at[2]);
+    this.root.updateMatrixWorld(true);
+    this.updateWings(f);
+  }
+
+  /**
+   * Limp: a ragdoll (built from where her joints are now, the first time),
+   * her trunk turned as its points lie and each limb aimed down its points.
+   */
+  private limp(f: Flyer) {
+    if (!f.ragdoll) {
+      const at = {} as Record<RagName, Vec3>;
+      const v = new THREE.Vector3();
+      for (const n of RAG_POINTS) {
+        if (n === 'crown') continue;
+        this.bones.get(n)!.getWorldPosition(v);
+        at[n] = [v.x, v.y, v.z];
+      }
+      const up = sub3(at.head, at.neck), ul = Math.hypot(...up) || 1;
+      at.crown = [at.head[0] + (up[0] / ul) * 0.2, at.head[1] + (up[1] / ul) * 0.2, at.head[2] + (up[2] / ul) * 0.2];
+      // (Some of the speed goes into the hit.)
+      const k = 0.6;
+      f.ragdoll = new Ragdoll(f.world, at, [f.crashVel[0] * k, f.crashVel[1] * k + 2, f.crashVel[2] * k], 1 / 120);
+      this.springs.clear();
+    }
+    const R = f.ragdoll.points, P = (n: RagName) => new THREE.Vector3(...R[n].p);
+    // Her trunk: up from hips to chest, her left from right shoulder and hip to left.
+    const y = P('chest').sub(P('hips')).normalize();
+    const side = P('upperArmL').sub(P('upperArmR')).add(P('upperLegL').sub(P('upperLegR')));
+    const x = side.sub(y.clone().multiplyScalar(side.dot(y))).normalize();
+    const z = new THREE.Vector3().crossVectors(x, y);
+    const q = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
+    const inv = q.clone().invert();
+    const pose = this.P.fly.rest(this.J);
+    const frames = new Map<number, Quat>();
+    const frameOf = (j: number): Quat => {
+      const have = frames.get(j);
+      if (have) return have;
+      const parent = this.J[j].parent;
+      const r = qmul(parent >= 0 ? frameOf(parent) : [0, 0, 0, 1], [pose.r[j * 4], pose.r[j * 4 + 1], pose.r[j * 4 + 2], pose.r[j * 4 + 3]]);
+      frames.set(j, r);
+      return r;
+    };
+    const aim = (name: string, child: string, from: RagName, to: RagName) => {
+      const j = this.index.get(name)!, c = this.index.get(child)!;
+      const d = P(to).sub(P(from)).applyQuaternion(inv);
+      const world = fromTo(norm(this.J[c].t as unknown as V3), norm([d.x, d.y, d.z]));
+      pose.r.set(qnormal(qmul(conj(frameOf(this.J[j].parent)), world)), j * 4);
+      frames.set(j, world);
+    };
+    aim('neck', 'head', 'neck', 'head');
+    aim('head', 'head', 'head', 'crown');
+    for (const s of ['L', 'R'] as const) {
+      aim('upperArm' + s, 'lowerArm' + s, `upperArm${s}`, `lowerArm${s}`);
+      aim('lowerArm' + s, 'hand' + s, `lowerArm${s}`, `hand${s}`);
+      aim('hand' + s, 'middle1' + s, `hand${s}`, `middle1${s}`);
+      aim('upperLeg' + s, 'lowerLeg' + s, `upperLeg${s}`, `lowerLeg${s}`);
+      aim('lowerLeg' + s, 'foot' + s, `lowerLeg${s}`, `foot${s}`);
+      aim('foot' + s, 'toe' + s, `foot${s}`, `toe${s}`);
+    }
+    this.write(pose);
+    this.bodyQ.copy(q);
+    this.lay = 0;
+    this.root.quaternion.copy(q);
+    this.root.position.copy(P('hips'));
+    this.root.updateMatrixWorld(true);
+    this.wings.visible = false;
+    this.lastMode = f.mode;
+    Object.assign(this.state, { jump: 0, fall: 0, suit: 0, land: 0, roll: 0, brake: 0 });
+  }
+
+  /** A pose onto her bones. */
+  private write(p: Pose) {
+    this.boneOf.forEach((b, j) => {
+      if (!b) return;
+      b.quaternion.fromArray(p.r, j * 4);
+      b.position.fromArray(p.t, j * 3);
+    });
+  }
+
+  // --- The flying pose.
+
+  /**
+   * The suit pose into P.fly: each limb aimed in her frame (+y head, +z
+   * front, +x her left), from the hips out. Where each limb is meant to
+   * point is followed by a spring (underdamped, softer further out along the
+   * limb), so the forearms trail the upper arms, the hands the forearms, and
+   * a change of shape overshoots a little and settles: follow-through, not a
+   * snap. On top of that she's never quite still: breathing, small
+   * corrections in each arm, a slow scissor of the legs, her head looking
+   * about, the fabric buffeting with speed, and her hands working the air.
+   */
+  private flyPose(f: Flyer, dt: number) {
+    const st = this.state;
+    const sweep = Math.max(-1, Math.min(1, (f.aoa - 0.22) / 0.38));
+    const dive = Math.max(0, -sweep), flare = Math.max(0, sweep);
+    const bank = f.bank / 1.0, tuck = f.tuck;
+    // Buffeting: the fabric shakes more the faster the air; an updraft lifts the wings (eased).
+    const v = f.airspeed;
+    // (The air brake: spread flat into the wind, shaking with it.)
+    const brake = f.airBrake;
+    const buffet = Math.min(1, (v / 60) ** 2 + 0.5 * brake) * f.suit;
+    this.gust += (Math.min(1, f.lift / 30) - this.gust) * (1 - Math.exp(-dt * 3));
+    Object.assign(st, { sweep, bank, tuck, buffet, gust: this.gust });
+    const t = this.time;
+    // (Slow enough to read at 60 frames a second, not a jitter.)
+    const shake = (k: number) => buffet * (Math.sin(t * 7.1 + k) * 0.6 + Math.sin(t * 11.3 + k * 2.1) * 0.4);
+    // Slow, uneven drift: three sines that never line up.
+    const drift = (k: number) => Math.sin(t * 0.53 + k) * 0.5 + Math.sin(t * 0.91 + k * 2.3) * 0.3 + Math.sin(t * 1.67 + k * 4.1) * 0.2;
+    const breath = Math.sin(t * 1.6);
+    // Near the ground she looks down at it.
+    const low = Math.max(0, 1 - f.altitude / 80);
+    // Opening the suit: gathering in (arms to her chest, knees up), then
+    // flinging everything out past the flight pose, the springs settling it.
+    const ft = this.flyClock;
+    const bump = (a: number, b: number, c: number) => (ft < a || ft > c ? 0 : ft < b ? (ft - a) / (b - a) : 1 - (ft - b) / (c - b));
+    const gather = bump(-0.01, 0.1, 0.3), fling = bump(0.18, 0.4, 0.8);
+    const prep = this.prep;
+
+    const p = this.P.fly.rest(this.J);
+    const frames = new Map<number, Quat>();
+    const frameOf = (j: number): Quat => {
+      const have = frames.get(j);
+      if (have) return have;
+      const parent = this.J[j].parent;
+      const q = qmul(parent >= 0 ? frameOf(parent) : [0, 0, 0, 1], [p.r[j * 4], p.r[j * 4 + 1], p.r[j * 4 + 2], p.r[j * 4 + 3]]);
+      frames.set(j, q);
+      return q;
+    };
+    const turn = (name: string, x: number, y: number, z: number) => {
+      const j = this.index.get(name)!;
+      p.r.set(euler(x, y, z), j * 4);
+    };
+    // (The springs start where the pose is the first time, and again after a landing.)
+    const fresh = this.springs.size === 0;
+    const spring = (name: string, target: V3, k: number): V3 => {
+      let sp = this.springs.get(name);
+      if (!sp || fresh) { sp = { p: [...target], v: [0, 0, 0] }; this.springs.set(name, sp); }
+      const c = 2 * 0.42 * Math.sqrt(k), n = Math.max(1, Math.ceil(dt / 0.008)), h = dt / n;
+      for (let i = 0; i < n; i++) for (let a = 0; a < 3; a++) {
+        sp.v[a] += (k * (target[a] - sp.p[a]) - c * sp.v[a]) * h;
+        sp.p[a] += sp.v[a] * h;
+      }
+      return sp.p;
+    };
+    /** A bone aimed along dir (followed by a spring of stiffness k), then twisted about it. */
+    const aim = (name: string, child: string, dir: V3, k: number, twist = 0) => {
+      const j = this.index.get(name)!, c = this.index.get(child)!;
+      const rest = norm(this.J[c].t as unknown as V3);
+      const want = norm(spring(name, norm(dir), k));
+      let world = fromTo(rest, want);
+      if (twist) world = qmul(axisAngle(want, twist), world);
+      p.r.set(qnormal(qmul(conj(frameOf(this.J[j].parent)), world)), j * 4);
+      frames.set(j, world);
+    };
+    const tucked = (x: V3, at: V3): V3 => x.map((c, i) => c + (at[i] - c) * tuck) as V3;
+    /**
+     * A hand aimed fully, not the shortest way: its fingers along dir, its
+     * palm facing the ground (her front, in flight), rolled by roll; so the
+     * palm never ends up facing wherever a shortest turn happened to leave it.
+     */
+    const aimHand = (s: string, dir: V3, roll: number) => {
+      const j = this.index.get('hand' + s)!, axes = this.handAxes.get(s)!;
+      const along = norm(spring('hand' + s, norm(dir), 38));
+      const palm = norm(sub3([0, 0, 1], scale3(along, along[2])));
+      const basis = (x: V3, y: V3) => new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3(...x), new THREE.Vector3(...y), new THREE.Vector3(...cross3(x, y))));
+      const restAlong = norm(this.J[this.index.get('middle1' + s)!].t as unknown as V3);
+      const q = basis(along, palm).multiply(basis(restAlong, axes.normal).invert());
+      let world: Quat = [q.x, q.y, q.z, q.w];
+      if (roll) world = qmul(axisAngle(along, roll), world);
+      p.r.set(qnormal(qmul(conj(frameOf(this.J[j].parent)), world)), j * 4);
+      frames.set(j, world);
+    };
+
+    // The trunk: back arched (more in a flare, less in a dive), breathing,
+    // the hips rolling a little against the bank; the head up to look ahead,
+    // into the turn, about, and down at the ground when it's near.
+    const arch = 0.14 + 0.12 * flare - 0.08 * dive - 0.05 * tuck + 0.025 * breath + 0.18 * fling - 0.25 * gather - 0.1 * prep + 0.25 * brake;
+    const look = spring('look', [-bank * 0.4 + drift(7) * 0.22, drift(8) * 0.1 + low * 0.35 - 0.25 * fling + 0.2 * prep - 0.15 * brake, 0], 12);
+    // (The spine bends into a turn and twists with it, the hips leaning the other way.)
+    turn('hips', -0.06 * flare + 0.25 * gather, drift(13) * 0.03, bank * 0.1);
+    turn('spine', -arch * 0.5, bank * 0.1 + drift(14) * 0.04, -bank * 0.1);
+    turn('chest', -arch * 0.5 + 0.02 * breath, bank * 0.12 + drift(9) * 0.05, -bank * 0.18);
+    turn('neck', -0.45 - 0.1 * flare + 0.1 * dive + look[1] * 0.4, look[0] * 0.4, 0);
+    turn('head', -0.5 - 0.1 * flare + 0.15 * dive + look[1] * 0.6, look[0] * 0.6, -look[0] * 0.15);
+    for (const s of ['L', 'R']) turn('shoulder' + s, 0, 0, (s === 'L' ? 1 : -1) * (0.12 - 0.1 * tuck + 0.02 * breath));
+
+    // The arms: out to the sides a little ahead of the shoulders, swept back
+    // diving, pushed forward and down flaring; the inside arm of a turn
+    // dipped and back, the outside lifted and forward; an updraft lifts them.
+    for (const side of [1, -1] as const) {
+      const s = side === 1 ? 'L' : 'R';
+      const inside = Math.max(0, -side * bank), outside = Math.max(0, side * bank);
+      // (Straight out from the shoulders, a touch back, as a wingsuit's arm wing is flown.)
+      const ahead = -0.06 + 0.25 * flare - 0.85 * dive - 0.15 * inside + 0.08 * outside + drift(side * 2) * 0.08 - 0.7 * gather + 0.35 * fling + 0.3 * prep + 0.55 * brake;
+      const down = 0.08 + 0.25 * flare + 0.3 * inside - 0.18 * outside - 0.25 * this.gust + drift(side * 3) * 0.1 + 0.6 * gather - 0.3 * fling - 0.45 * prep + 0.45 * brake;
+      const out = 1 - 0.3 * dive - 0.65 * gather;
+      const upper: V3 = [side * out, ahead, down + shake(side) * 0.05];
+      // (The forearm bends a touch at the elbow, more as she works it in a flare or a turn.)
+      const elbow = 0.06 + 0.15 * flare + 0.1 * inside + drift(side * 5) * 0.06 + 1.1 * gather + 0.15 * brake;
+      const fore: V3 = [side * (out - 0.05 - 0.6 * gather), ahead - 0.05 + 0.1 * flare + 0.4 * gather, down + elbow + shake(side + 1) * 0.06];
+      // The hand flat, angled into the air, rolled with the bank (palm down, catching it).
+      // (Braking, the fingers tip up so the palm faces into the wind.)
+      const hand: V3 = [fore[0], fore[1] + 0.03 * flare, fore[2] + 0.04 + 0.12 * flare - 0.9 * brake + shake(side + 2) * 0.08];
+      const roll = side * bank * 0.35 + drift(side * 6) * 0.12 + shake(side + 4) * 0.1;
+      aim('upperArm' + s, 'lowerArm' + s, tucked(upper, [side * 0.22, -1, -0.12]), 70);
+      aim('lowerArm' + s, 'hand' + s, tucked(fore, [side * 0.14, -1, -0.08]), 50);
+      aimHand(s, tucked(hand, [side * 0.1, -1, 0]), roll * (1 - tuck));
+      this.fingers(p, s, side, {
+        // Flat and together diving; a soft curl gliding; spread to catch the air flaring; the inside hand of a turn cupped.
+        curl: Math.max(0, 0.05 + 0.1 * flare - 0.05 * dive + 0.15 * inside + 0.35 * tuck + drift(side * 10) * 0.03 + 0.5 * gather),
+        spread: Math.max(0, 0.03 + 0.12 * flare - 0.03 * dive - 0.03 * tuck + drift(side * 11) * 0.02 + 0.3 * fling + 0.15 * prep + 0.45 * brake),
+        // (Fingers fluttering in the wind at speed.)
+        flutter: buffet * (1 - tuck),
+        time: t,
+      });
+
+      // The legs: apart, knees soft, toes pointed; together diving, wider and
+      // bent flaring; a slow scissor, the knees working with it.
+      const spread = (0.3 + 0.14 * flare - 0.2 * dive) * (1 - 0.8 * tuck) * (1 - 0.7 * gather) + 0.22 * fling + 0.25 * brake;
+      const scissor = Math.sin(t * 0.8 + (side === 1 ? 0 : Math.PI)) * 0.05 + drift(side * 12) * 0.03;
+      const knee = 0.12 + 0.3 * flare - 0.08 * dive + 0.1 * tuck + Math.max(0, scissor) * 1.2 + 1.2 * gather + 0.6 * brake;
+      const kick = shake(side * 3) * 0.04 + scissor;
+      // (Gathering, the knees come up under her; reaching for a landing, the legs swing down under her, feet flat.)
+      const thigh: V3 = [side * spread, -1, 0.1 * flare - 0.05 + side * bank * 0.06 + kick + 0.9 * gather + 0.35 * brake];
+      const shin: V3 = [side * (spread + 0.04), -1, -knee + kick + 0.9 * gather];
+      const foot: V3 = [side * 0.06, -0.9, -0.3 + shake(side * 5) * 0.08];
+      const toward = (a: V3, b: V3, k: number): V3 => a.map((c, i) => c + (b[i] - c) * k) as V3;
+      aim('upperLeg' + s, 'lowerLeg' + s, toward(thigh, [side * 0.16, -0.6, 0.8], prep), 24);
+      aim('lowerLeg' + s, 'foot' + s, toward(shin, [side * 0.12, -0.95, 0.25], prep), 16);
+      aim('foot' + s, 'toe' + s, toward(foot, [side * 0.04, -0.45, 0.9], prep), 12);
+    }
+  }
+
+  /** Her fingers in flight: each finger curled (about its hand's knuckle line) and spread (about the palm), fluttering a little. */
+  private fingers(p: Pose, s: string, side: 1 | -1, h: { curl: number; spread: number; flutter: number; time: number }) {
+    const axes = this.handAxes.get(s);
+    if (!axes) return;
+    FINGERS.forEach((f, fi) => {
+      for (let k = 1; k <= 3; k++) {
+        const j = this.index.get(`${f}${k}${s}`);
+        if (j === undefined) continue;
+        const flutter = h.flutter * 0.03 * Math.sin(h.time * (6.3 + fi * 0.9) + k + fi * 1.7);
+        let q: Quat;
+        if (f === 'thumb') {
+          // The thumb along the hand's side, curling in across the palm.
+          // (Laid along the side of the hand, not sticking out.)
+          q = axisAngle(axes.thumb, (0.3 + h.curl * 0.5) * (k === 1 ? 0.7 : 0.6) + flutter * 0.5);
+        } else {
+          // Curled more at the middle joint, a little less at the tip; fanned out from the middle finger at the knuckle.
+          const curl = (h.curl + flutter) * (k === 1 ? 0.8 : k === 2 ? 1.2 : 0.9);
+          q = axisAngle(axes.curl, curl);
+          if (k === 1) q = qmul(axisAngle(axes.normal, h.spread * FAN[f] * side), q);
+        }
+        p.r.set(q, j * 4);
+      }
+    });
+  }
+
+  // --- Measuring the clips (model units, figure heights).
+
+  private y(name: string, m = this.world) { return m[this.index.get(name)! * 16 + 13]; }
+  private lowestFoot(m = this.world) { return Math.min(this.y('footL', m), this.y('footR', m)); }
+
+  private heights(clip: Clip) {
+    const pose = new Pose(this.J.length), m = new Float32Array(this.world.length), out: { hips: number; foot: number }[] = [];
+    for (let k = 0, n = Math.round(clip.duration * 30); k < n; k++) {
+      worldMatrices(this.J, sampleClip(clip, k / 30, this.J, pose, false), m);
+      out.push({ hips: this.y('hips', m), foot: this.lowestFoot(m) });
+    }
+    return out;
+  }
+
+  /** The frames a clip's feet are off the floor (over where they end up), or null. */
+  private airborne(h: { foot: number }[]) {
+    const floor = h[h.length - 1].foot, lift = 0.02 * this.unit.height;
+    const off = h.map((x, k) => (x.foot > floor + lift ? k : -1)).filter((k) => k >= 0);
+    return off.length >= 3 ? { first: off[0], last: off[off.length - 1] } : null;
+  }
+
+  private measureJump(clip: Clip) {
+    const h = this.heights(clip), air = this.airborne(h);
+    if (!air) return null;
+    let top = air.first;
+    for (let k = air.first; k <= air.last; k++) if (h[k].foot > h[top].foot) top = k;
+    return { rise: air.first / 30, top: top / 30, touch: air.last / 30 };
+  }
+
+  private measureTouch(clip: Clip) {
+    const h = this.heights(clip);
+    const air = this.airborne(h);
+    if (air) return Math.min(air.last + 1, h.length - 1) / 30;
+    const k = h.findIndex((x) => x.hips < h[0].hips - 0.01 * this.unit.height);
+    return k > 0 ? (k - 1) / 30 : 0;
+  }
+
+  /** How far a gait clip goes in one cycle, figure heights: how fast a planted foot slides back, times the cycle. */
+  private measureStride(clip: Clip): number | null {
+    const N = 96, d = clip.duration, pose = new Pose(this.J.length), m = new Float32Array(this.world.length);
+    const feet = ['footL', 'footR'].map((n) => this.index.get(n)!);
+    const track = feet.map(() => [] as [number, number][]);
+    for (let i = 0; i < N; i++) {
+      worldMatrices(this.J, sampleClip(clip, (i / N) * d, this.J, pose), m);
+      feet.forEach((j, k) => track[k].push([m[j * 16 + 13], m[j * 16 + 14]]));
+    }
+    let sum = 0, count = 0;
+    const near = 0.012 * this.unit.height;
+    for (const t of track) {
+      const low = Math.min(...t.map(([y]) => y));
+      for (let i = 0; i < N; i++) {
+        const a = t[i], b = t[(i + 1) % N];
+        if (a[0] > low + near || b[0] > low + near) continue;
+        sum += Math.abs(b[1] - a[1]);
+        count++;
+      }
+    }
+    return count < 3 || !sum ? null : ((sum / count) * N) / this.unit.height;
+  }
+
+  // --- The wings.
+
+  private pos(name: string, out = new THREE.Vector3()) { return this.bones.get(name)!.getWorldPosition(out); }
+
+  /** The wings' triangles, between her wrists, elbows, shoulders, hips and knees, and between her legs. */
+  private updateWings(f: Flyer) {
+    const open = f.suit * (1 - 0.6 * f.tuck);
+    this.wings.visible = open > 0.08 && f.mode !== 'crashed';
+    if (!this.wings.visible) return;
+    const P = (n: string) => this.pos(n);
+    const mid = (a: THREE.Vector3, b: THREE.Vector3, t: number) => a.clone().lerp(b, t);
+    // The fabric billows a little toward her back (the air pushing it up between the bones).
+    const back = new THREE.Vector3(...f.bodyUp).multiplyScalar(0.06 * open);
+    // (Rippling with the buffeting, each wing its own way.)
+    const ripple = (k: number) => back.clone().multiplyScalar(1 + 1.2 * f.airBrake + this.state.buffet * 0.9 * Math.sin(this.time * 13 + k) + 0.3 * Math.sin(this.time * 2.1 + k * 2));
+    const tris: THREE.Vector3[] = [];
+    for (const s of ['L', 'R']) {
+      const shoulder = P('upperArm' + s), elbow = P('lowerArm' + s), wrist = P('hand' + s);
+      const hip = P('upperLeg' + s), knee = P('lowerLeg' + s);
+      const thigh = mid(hip, knee, 0.55);
+      const chest = mid(shoulder, hip, 0.35);
+      const trail = mid(chest, thigh, open);
+      const belly = mid(mid(elbow, chest, 0.5), trail, 0.3).add(ripple(s === 'L' ? 0 : 2));
+      tris.push(
+        chest, shoulder, elbow,
+        chest, elbow, belly,
+        belly, elbow, wrist,
+        belly, wrist, trail,
+        chest, belly, trail,
+        trail, hip, chest,
+      );
+    }
+    const kneeL = P('lowerLegL'), kneeR = P('lowerLegR'), ankleL = P('footL'), ankleR = P('footR');
+    const crotch = mid(P('upperLegL'), P('upperLegR'), 0.5);
+    const tail = mid(mid(kneeL, kneeR, 0.5), mid(ankleL, ankleR, 0.5), 0.5).add(ripple(4));
+    tris.push(crotch, kneeL, tail, crotch, tail, kneeR, kneeL, ankleL, tail, tail, ankleR, kneeR, tail, ankleL, ankleR);
+    const attr = this.wings.geometry.getAttribute('position') as THREE.BufferAttribute;
+    tris.forEach((p, i) => attr.setXYZ(i, p.x, p.y, p.z));
+    attr.needsUpdate = true;
+    this.wings.geometry.computeVertexNormals();
+  }
+}
+
+/** The soles are a little below the ankles (m). */
+const SOLE = 0.07;
+const WING_TRIS = 6 * 2 + 5;
+
+// --- Quaternions ([x, y, z, w]).
+type V3 = [number, number, number];
+const FINGERS = ['thumb', 'index', 'middle', 'ring', 'pinky'] as const;
+/** How far each finger fans out from the middle one as the hand spreads. */
+const FAN: Record<string, number> = { thumb: 0, index: 1, middle: 0.15, ring: -0.6, pinky: -1.2 };
+const sub3 = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const scale3 = (a: V3, k: number): V3 => [a[0] * k, a[1] * k, a[2] * k];
+const dot3 = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross3 = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const axisAngle = (axis: V3, angle: number): Quat => { const h = Math.sin(angle / 2); return [axis[0] * h, axis[1] * h, axis[2] * h, Math.cos(angle / 2)]; };
+const norm = (v: V3): V3 => { const l = Math.hypot(...v) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
+const conj = (q: Quat): Quat => [-q[0], -q[1], -q[2], q[3]];
+const qnormal = (q: Quat): Quat => { const l = Math.hypot(...q) || 1; return [q[0] / l, q[1] / l, q[2] / l, q[3] / l]; };
+function qmul(a: Quat, b: Quat): Quat {
+  return [
+    a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+    a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+    a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+    a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+  ];
+}
+function fromTo(a: V3, b: V3): Quat {
+  const c: V3 = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const w = 1 + a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  if (w < 1e-6) return [1, 0, 0, 0];
+  return qnormal([c[0], c[1], c[2], w]);
+}
+/** Turns about x, then y, then z (each about the joint's own axes, as three.js's 'XYZ'). */
+function euler(x: number, y: number, z: number): Quat {
+  const ax: Quat = [Math.sin(x / 2), 0, 0, Math.cos(x / 2)], ay: Quat = [0, Math.sin(y / 2), 0, Math.cos(y / 2)], az: Quat = [0, 0, Math.sin(z / 2), Math.cos(z / 2)];
+  return qmul(qmul(ax, ay), az);
+}

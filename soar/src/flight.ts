@@ -1,0 +1,438 @@
+/**
+ * The wingsuit flyer: walking, jumping, and flying, with no renderer in it
+ * (so it can move to sploot's engine as it is). Metres, seconds, y up.
+ *
+ * Flight is a point mass with lift and drag. The flyer always lies along the
+ * air flowing past it (its airflow, its velocity less the wind), pitched up
+ * from it by its angle of attack, which the keys set: W dives (a small angle,
+ * little lift, fast), S flares (a big one, lots of lift and drag, slow), and
+ * left alone it eases back to the angle that glides furthest. A and D bank:
+ * the lift tilts with it and turns you. In an updraft the air itself rises
+ * and swirls round (riding the updraft's corkscrew): the suit glides in that
+ * moving air, so it climbs as fast as the air rises less its own sink,
+ * so the airflow comes from further below, and you're carried up with it.
+ */
+
+import type { Ragdoll } from './ragdoll';
+import { type Block, type Updraft, type Vec3, type World, blockBelow, floorBelow, hitBlock, windAt } from './world';
+
+export type Mode = 'ground' | 'air' | 'flying' | 'crashed';
+
+export interface Controls {
+  forward: boolean; back: boolean; left: boolean; right: boolean;
+  /** Sprint on foot, tuck in the air. */
+  shift: boolean;
+  /** Walk on foot (held). */
+  walk?: boolean;
+  /** Pressed this step (an edge, not held). */
+  jump: boolean;
+  /** Space held: flying, the air brake. */
+  brake?: boolean;
+  /** Which way the camera looks (radians about y; 0 looks along +z), for walking. */
+  cameraYaw: number;
+}
+
+const G = 9.81;
+const BODY_RADIUS = 0.35;
+
+// Aerodynamics, per unit mass: 0.5 · air density · wing area / mass.
+const K_AREA = 0.0045;
+const CL_SLOPE = 2.6; // per radian
+const CD0 = 0.07;
+const CD_INDUCED = 0.33;
+const AOA_DIVE = 0.04, AOA_GLIDE = 0.22, AOA_FLARE = 0.6;
+const BANK_MAX = 1.15;
+/** The air brake's extra drag coefficient. */
+const AIR_BRAKE = 1.3;
+/** Touching down slower than this (m/s) she lands in a crouch; slower than LAND_RUN she runs it out; faster, she rolls. */
+const LAND_SOFT = 30, LAND_RUN = 52;
+/** How hard she brakes on her feet (m/s²). */
+const BRAKE = 6.5;
+/** How fast a full bank turns you, beyond the lift's turn (radians a second). */
+const TURN_RATE = 0.9;
+
+const len = (v: Vec3) => Math.hypot(v[0], v[1], v[2]);
+const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const norm = (v: Vec3): Vec3 => { const l = len(v) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
+const mix = (a: Vec3, sa: number, b: Vec3, sb: number): Vec3 => [a[0] * sa + b[0] * sb, a[1] * sa + b[1] * sb, a[2] * sa + b[2] * sb];
+const ease = (x: number, to: number, rate: number, dt: number) => x + (to - x) * (1 - Math.exp(-rate * dt));
+
+export class Flyer {
+  mode: Mode = 'ground';
+  /** The hips. */
+  pos: Vec3 = [0, 0, 0];
+  vel: Vec3 = [0, 0, 0];
+  /** Heading about y (0 faces +z). */
+  yaw = 0;
+  /** Angle of attack and bank, flying. */
+  aoa = AOA_GLIDE;
+  bank = 0;
+  tuck = 0;
+  /** The air brake, 0 (off) to 1 (spread full into the wind), eased. */
+  airBrake = 0;
+  /** The wingsuit's spread, 0 (closed) to 1 (open), eased. */
+  suit = 0;
+  /** The body's axes in the world while flying: where its head points and where its back faces. */
+  bodyForward: Vec3 = [0, 0, 1];
+  bodyUp: Vec3 = [0, 1, 0];
+  /** The air rising where you are (m/s), and the airflow's speed. */
+  lift = 0;
+  /** The air's velocity where you are (m/s; updrafts rise and swirl), the updraft you're in and how strong it is there (0-1). */
+  wind: Vec3 = [0, 0, 0];
+  updraft: Updraft | null = null;
+  updraftShare = 0;
+  airspeed = 0;
+  /** Walk cycle phase (in strides), and how long in the current mode. */
+  stride = 0;
+  modeTime = 0;
+  /** Hips over the soles, standing (m; set from the character once it's loaded). */
+  hip = 0.95;
+  /** Walking, running and sprinting pace (m/s; set from the character's clips). */
+  walkSpeed = 1.8;
+  runSpeed = 3.6;
+  sprintSpeed = 6;
+  /** Where the hips were before the last step: the picture's drawn between that and pos (renderPos), so it doesn't stutter at the frame rate. */
+  prevPos: Vec3 = [0, 0, 0];
+  renderPos: Vec3 | null = null;
+  /** How the last touchdown went (by its speed): a crouch, running it out, or a roll; and its speed (m/s). */
+  landing: 'soft' | 'run' | 'roll' = 'soft';
+  landSpeed = 0;
+  /** Braking on her feet (a landing's speed being shed). */
+  braking = false;
+  /** How hard she came down at the last touchdown (m/s, down). */
+  landDrop = 0;
+  /** Why the last flight ended, for the HUD. */
+  message = '';
+  /** How long she's been tumbling. */
+  crashTimer = 0;
+  /** The ragdoll while she's tumbling (built by the character, from where her joints are), and how fast she was going when she hit. */
+  ragdoll: Ragdoll | null = null;
+  crashVel: Vec3 = [0, 0, 0];
+  /** Just come round on the ground (the character plays her getting up). */
+  getUp = false;
+
+  constructor(readonly world: World) {
+    this.checkpoint = world.spawn;
+    this.respawn();
+  }
+
+  /** Where you start again after a crash or R: the tower, or the last sky platform you landed on. */
+  checkpoint: { pos: Vec3; yaw: number };
+  /** The sky platforms landed on so far (indices into world.blocks). */
+  readonly landed = new Set<number>();
+  /** The platform just landed on, for the HUD (cleared once it's shown). */
+  justLanded: Block | null = null;
+
+  /** Back to the tower, the checkpoint too. */
+  toTower() {
+    this.checkpoint = this.world.spawn;
+    this.respawn();
+  }
+
+  respawn() {
+    const s = this.checkpoint;
+    this.pos = [s.pos[0], s.pos[1] + this.hip, s.pos[2]];
+    this.vel = [0, 0, 0];
+    this.yaw = s.yaw;
+    this.bank = 0; this.aoa = AOA_GLIDE; this.suit = 0; this.tuck = 0;
+    this.bodyForward = [Math.sin(this.yaw), 0, Math.cos(this.yaw)];
+    this.bodyUp = [0, 1, 0];
+    this.prevPos = [...this.pos];
+    this.ragdoll = null;
+    this.setMode('ground');
+  }
+
+  private setMode(m: Mode) { if (m !== this.mode) { this.mode = m; this.modeTime = 0; } }
+
+  /** Height of the hips above whatever is under them. */
+  get altitude() { return this.pos[1] - floorBelow(this.world, this.pos[0], this.pos[1], this.pos[2]); }
+
+  step(c: Controls, dt: number) {
+    this.prevPos = [...this.pos];
+    this.modeTime += dt;
+    const wind = windAt(this.world, this.pos[0], this.pos[1], this.pos[2]);
+    this.wind = wind.v; this.lift = wind.v[1]; this.updraft = wind.updraft; this.updraftShare = wind.share;
+    switch (this.mode) {
+      case 'ground': this.walk(c, dt); break;
+      case 'air': this.fall(c, dt); break;
+      case 'flying': this.fly(c, dt); break;
+      case 'crashed': this.tumble(dt); break;
+    }
+    this.suit = ease(this.suit, this.mode === 'flying' ? 1 : 0, this.mode === 'flying' ? 6 : 4, dt);
+  }
+
+  private walk(c: Controls, dt: number) {
+    const fx = (c.forward ? 1 : 0) - (c.back ? 1 : 0);
+    const sx = (c.right ? 1 : 0) - (c.left ? 1 : 0);
+    // Forward is the camera's, right its right (its right is -x when it looks along +z).
+    const cy = c.cameraYaw;
+    let wx = Math.sin(cy) * fx - Math.cos(cy) * sx;
+    let wz = Math.cos(cy) * fx + Math.sin(cy) * sx;
+    const wl = Math.hypot(wx, wz);
+    const speed = c.shift ? this.sprintSpeed : c.walk ? this.walkSpeed : this.runSpeed;
+    if (wl > 0) { wx = (wx / wl) * speed; wz = (wz / wl) * speed; }
+    // Coming in faster than she can run (a landing), she brakes over a few
+    // strides, steering a little, rather than stopping dead.
+    const hs = Math.hypot(this.vel[0], this.vel[2]);
+    this.braking = hs > this.sprintSpeed + 0.3 || (this.braking && hs > Math.max(Math.hypot(wx, wz), 1) + 0.3);
+    if (this.braking) {
+      const k = Math.max(0, hs - BRAKE * dt) / hs;
+      this.vel[0] *= k; this.vel[2] *= k;
+      if (wl > 0) {
+        // (A little steering: the velocity turned toward the keys, at most 0.6 radians a second.)
+        const want = Math.atan2(wx, wz), now = Math.atan2(this.vel[0], this.vel[2]);
+        let d = want - now; d = Math.atan2(Math.sin(d), Math.cos(d));
+        const t = Math.max(-0.6 * dt, Math.min(0.6 * dt, d)), n = Math.hypot(this.vel[0], this.vel[2]);
+        this.vel[0] = Math.sin(now + t) * n; this.vel[2] = Math.cos(now + t) * n;
+      }
+    } else {
+      this.vel[0] = ease(this.vel[0], wx, 10, dt);
+      this.vel[2] = ease(this.vel[2], wz, 10, dt);
+    }
+    const nhs = Math.hypot(this.vel[0], this.vel[2]);
+    if (nhs > 0.3) {
+      const want = Math.atan2(this.vel[0], this.vel[2]);
+      let d = want - this.yaw; d = Math.atan2(Math.sin(d), Math.cos(d));
+      this.yaw += d * (1 - Math.exp(-12 * dt));
+    }
+    // Stride length grows with pace: about 1.4 m walking, 2.6 running.
+    this.stride += (nhs * dt) / (1.1 + nhs * 0.23);
+    this.moveFeet(dt);
+    if (c.jump) {
+      this.vel[1] = 5.2;
+      this.pos[1] += 0.05;
+      this.setMode('air');
+    }
+  }
+
+  /** Moves along the ground, kept out of the blocks' sides, falling off an edge. */
+  private moveFeet(dt: number) {
+    const p = this.pos;
+    p[0] += this.vel[0] * dt; p[2] += this.vel[2] * dt;
+    this.pushOut();
+    const feet = p[1] - this.hip;
+    const floor = floorBelow(this.world, p[0], feet + 0.4, p[2], -0.05);
+    if (floor < feet - 0.25) { this.vel[1] = 0; this.setMode('air'); }
+    else { p[1] = floor + this.hip; this.vel[1] = 0; }
+  }
+
+  /** Out of any block whose side we're in (sideways only: tops are floors). */
+  private pushOut() {
+    const p = this.pos, r = BODY_RADIUS;
+    for (const b of this.world.blocks) {
+      const feet = p[1] - this.hip;
+      if (feet >= b.max[1] - 0.3 || p[1] + 0.8 <= b.min[1]) continue;
+      if (p[0] <= b.min[0] - r || p[0] >= b.max[0] + r || p[2] <= b.min[2] - r || p[2] >= b.max[2] + r) continue;
+      const pen = [p[0] - (b.min[0] - r), b.max[0] + r - p[0], p[2] - (b.min[2] - r), b.max[2] + r - p[2]];
+      const i = pen.indexOf(Math.min(...pen));
+      if (i === 0) { p[0] = b.min[0] - r; this.vel[0] = Math.min(0, this.vel[0]); }
+      if (i === 1) { p[0] = b.max[0] + r; this.vel[0] = Math.max(0, this.vel[0]); }
+      if (i === 2) { p[2] = b.min[2] - r; this.vel[2] = Math.min(0, this.vel[2]); }
+      if (i === 3) { p[2] = b.max[2] + r; this.vel[2] = Math.max(0, this.vel[2]); }
+    }
+  }
+
+  /** In the air with the suit shut: a jump or a fall. Space opens it; it opens by itself once you're falling fast. */
+  private fall(c: Controls, dt: number) {
+    const v = this.vel;
+    const W = this.wind;
+    const rel: Vec3 = [v[0] - W[0], v[1] - W[1], v[2] - W[2]];
+    const drag = 0.0032 * len(rel);
+    v[0] -= rel[0] * drag * dt; v[1] -= (G + rel[1] * drag) * dt; v[2] -= rel[2] * drag * dt;
+    // A little steering.
+    const fx = (c.forward ? 1 : 0) - (c.back ? 1 : 0);
+    v[0] += Math.sin(this.yaw) * fx * 2 * dt; v[2] += Math.cos(this.yaw) * fx * 2 * dt;
+    this.pos[1] += v[1] * dt;
+    this.moveFeet2(dt);
+    if (this.mode !== 'air') return;
+    const high = this.altitude > 6;
+    if ((c.jump && high) || (v[1] < -9 && high)) this.openSuit();
+  }
+
+  /** The air's horizontal move and landing, for a jump or a fall. */
+  private moveFeet2(dt: number) {
+    const p = this.pos;
+    p[0] += this.vel[0] * dt; p[2] += this.vel[2] * dt;
+    this.pushOut();
+    const feet = p[1] - this.hip;
+    const floor = floorBelow(this.world, p[0], feet + Math.max(0.3, -this.vel[1] * dt * 2), p[2], -0.05);
+    if (this.vel[1] <= 0 && feet <= floor) {
+      if (this.vel[1] < -22) return this.crash('Hit the ground too hard');
+      this.landing = 'soft'; this.landSpeed = 0; this.landDrop = -this.vel[1];
+      p[1] = floor + this.hip; this.vel[1] = 0;
+      this.setMode('ground');
+      this.touchedDown();
+    }
+  }
+
+  /** On the ground again: a sky platform becomes the checkpoint. */
+  private touchedDown() {
+    const p = this.pos;
+    const b = blockBelow(this.world, p[0], p[1] - this.hip + 0.05, p[2]);
+    if (!b || b.kind !== 'platform') return;
+    const i = this.world.blocks.indexOf(b);
+    if (!this.landed.has(i)) { this.landed.add(i); this.justLanded = b; }
+    this.checkpoint = { pos: [(b.min[0] + b.max[0]) / 2, b.max[1], (b.min[2] + b.max[2]) / 2], yaw: this.yaw };
+  }
+
+  private tuckArmed = false;
+  private brakeArmed = false;
+
+  private openSuit() {
+    this.tuckArmed = false;
+    this.brakeArmed = false;
+    this.aoa = AOA_GLIDE; this.bank = 0;
+    this.setMode('flying');
+  }
+
+  private fly(c: Controls, dt: number) {
+    const v = this.vel;
+    // Steering: the angle of attack and the bank ease toward where the keys hold them.
+    // Left alone in a steep dive (just jumped, say), it pulls out by itself.
+    const W = this.wind;
+    const vAir = [v[0] - W[0], v[1] - W[1], v[2] - W[2]];
+    const steep = Math.max(0, -vAir[1] / Math.max(len(vAir as Vec3), 0.5) - 0.45) / 0.55;
+    const glide = AOA_GLIDE + (AOA_FLARE - AOA_GLIDE) * Math.min(1, steep);
+    const bankTo = ((c.right ? 1 : 0) - (c.left ? 1 : 0)) * BANK_MAX;
+    this.bank = ease(this.bank, bankTo, 3.5, dt);
+    // Banked, it pulls harder too, so the turn is tight rather than a slide.
+    const pull = 0.3 * Math.abs(Math.sin(this.bank));
+    const aoaTo = c.forward && !c.back ? AOA_DIVE : c.back && !c.forward ? AOA_FLARE : Math.min(AOA_FLARE, glide + pull + 0.25 * this.airBrake);
+    this.aoa = ease(this.aoa, aoaTo, 4, dt);
+    // (Shift still held from a sprint off the edge doesn't tuck as the suit opens.)
+    if (!c.shift) this.tuckArmed = true;
+    this.tuck = ease(this.tuck, c.shift && this.tuckArmed ? 1 : 0, 4, dt);
+    // (Space held, once it's been let go after opening the suit.)
+    if (!c.brake) this.brakeArmed = true;
+    this.airBrake = ease(this.airBrake, c.brake && this.brakeArmed ? 1 : 0, 5, dt);
+
+    // The airflow, and the heading it goes (kept while it's near vertical).
+    const air: Vec3 = [v[0] - W[0], v[1] - W[1], v[2] - W[2]];
+    const s = Math.max(len(air), 0.5);
+    const d: Vec3 = [air[0] / s, air[1] / s, air[2] / s];
+    if (Math.hypot(d[0], d[2]) > 0.25) this.yaw = Math.atan2(d[0], d[2]);
+    const right: Vec3 = [-Math.cos(this.yaw), 0, Math.sin(this.yaw)];
+    const up0 = norm(cross(right, d));
+    const liftDir = mix(up0, Math.cos(this.bank), right, Math.sin(this.bank));
+
+    // Lift and drag, the suit's area shrunk as it opens and as you tuck.
+    const area = K_AREA * this.suit * (1 - 0.55 * this.tuck);
+    const cl = this.aoa < 0.6 ? CL_SLOPE * this.aoa : Math.max(0.4, CL_SLOPE * 0.6 - (this.aoa - 0.6) * 3);
+    // (The air brake: everything spread flat into the wind, a lot more drag.)
+    const cd = CD0 * (1 - 0.4 * this.tuck) + CD_INDUCED * cl * cl + AIR_BRAKE * this.airBrake;
+    const q = area * s * s;
+    // The body's own drag, falling before the suit's open.
+    const body = 0.0032 * s * s * (1 - this.suit);
+    const L = q * cl, D = q * cd + body;
+    v[0] += (liftDir[0] * L - d[0] * D) * dt;
+    v[1] += (liftDir[1] * L - d[1] * D - G) * dt;
+    v[2] += (liftDir[2] * L - d[2] * D) * dt;
+
+    // Banking turns you round too, more than the lift alone would (an arcade
+    // turn: tight enough to circle in an updraft, with no speed lost).
+    const yawRate = -TURN_RATE * Math.sin(this.bank) / Math.sin(BANK_MAX) * this.suit;
+    if (yawRate) {
+      const ca = Math.cos(yawRate * dt), sa = Math.sin(yawRate * dt);
+      const ax = v[0] - W[0], az = v[2] - W[2];
+      v[0] = W[0] + ax * ca + az * sa;
+      v[2] = W[2] - ax * sa + az * ca;
+    }
+
+    this.bodyForward = norm(mix(d, Math.cos(this.aoa), liftDir, Math.sin(this.aoa)));
+    this.bodyUp = norm(mix(liftDir, Math.cos(this.aoa), d, -Math.sin(this.aoa)));
+    this.airspeed = s;
+
+    const p = this.pos;
+    p[0] += v[0] * dt; p[1] += v[1] * dt; p[2] += v[2] * dt;
+
+    // Touching down: a block's top or the ground under the belly.
+    const floor = floorBelow(this.world, p[0], p[1] + 1, p[2]);
+    if (p[1] - floor < 0.6) {
+      const speed = len(v);
+      // Forgiving: anything not coming down steeply, nor flat out, lands, the
+      // speed shed into a short skid (so a platform's long enough to stop on).
+      // How she lands goes by how fast she comes in: slow, a crouch; faster, she
+      // runs it out; fast, she tucks and rolls.
+      if (speed < 95 && v[1] > -25) {
+        this.landDrop = -v[1];
+        p[1] = floor + this.hip; v[1] = 0;
+        this.landing = speed < LAND_SOFT ? 'soft' : speed < LAND_RUN ? 'run' : 'roll';
+        this.landSpeed = speed;
+        // (What she keeps of the speed, to brake off on her feet.)
+        const out = this.landing === 'soft' ? 5 : this.landing === 'run' ? 12 : 13;
+        const hs = Math.hypot(v[0], v[2]), keep = Math.min(1, out / Math.max(hs, 1e-3));
+        v[0] *= keep; v[2] *= keep;
+        this.message = '';
+        this.setMode('ground');
+        this.touchedDown();
+      } else this.crash(v[1] <= -25 ? `Came down too steeply (${Math.round(-v[1])} m/s)` : `Hit the ground at ${Math.round(speed * 3.6)} km/h`);
+      return;
+    }
+    const hit = hitBlock(this.world, p[0], p[1], p[2], 0.5);
+    if (hit) this.crash(hit.kind === 'platform' ? 'Flew into the side of a platform' : hit.kind === 'tower' ? 'Flew into the tower' : 'Flew into a rock');
+  }
+
+  /**
+   * Hitting something: she goes limp, a ragdoll (the character builds it
+   * from where her joints are, carrying this velocity: `ragdoll`), tumbles,
+   * and comes round (wake).
+   */
+  private crash(why: string) {
+    this.message = why;
+    this.crashVel = [...this.vel];
+    this.ragdoll = null;
+    this.crashTimer = 0;
+    this.setMode('crashed');
+  }
+
+  /** Ragdolling: the body stepped, followed; then up again, on her feet or flying. */
+  private tumble(dt: number) {
+    this.crashTimer += dt;
+    const r = this.ragdoll;
+    if (!r) {
+      // (No body yet, or no character to build one from: a short pause, then back to the checkpoint.)
+      if (this.crashTimer > 2) this.respawn();
+      return;
+    }
+    r.step(dt);
+    const was = this.pos;
+    this.pos = r.centre;
+    this.vel = [(this.pos[0] - was[0]) / dt, (this.pos[1] - was[1]) / dt, (this.pos[2] - was[2]) / dt];
+    const speed = r.speed(dt), high = this.altitude > 15;
+    // Coming round: in the air after a second's tumble (the suit opens again
+    // and she flies on); on the ground once she's (nearly) stopped, or after
+    // six seconds whatever.
+    if (high && this.crashTimer > 1.1) this.wake('flying');
+    else if (!high && this.crashTimer > 1.5 && (speed < 1.5 || this.crashTimer > 6)) this.wake('ground');
+  }
+
+  private wake(to: 'flying' | 'ground') {
+    this.ragdoll = null;
+    this.message = '';
+    const v = this.vel, hs = Math.hypot(v[0], v[2]);
+    if (hs > 1) this.yaw = Math.atan2(v[0], v[2]);
+    if (to === 'flying') {
+      // (Still against what she hit: pushed clear of it, facing away, so she doesn't fly straight back in.)
+      const p = this.pos, near = hitBlock(this.world, p[0], p[1], p[2], 5);
+      if (near) {
+        const pen = [p[0] - near.min[0], near.max[0] - p[0], p[2] - near.min[2], near.max[2] - p[2]].map((d) => Math.abs(d));
+        const i = pen.indexOf(Math.min(...pen));
+        const n: [number, number] = i === 0 ? [-1, 0] : i === 1 ? [1, 0] : i === 2 ? [0, -1] : [0, 1];
+        if (i === 0) p[0] = near.min[0] - 6; else if (i === 1) p[0] = near.max[0] + 6; else if (i === 2) p[2] = near.min[2] - 6; else p[2] = near.max[2] + 6;
+        this.prevPos = [...p];
+        v[0] = n[0] * 14; v[2] = n[1] * 14;
+        this.yaw = Math.atan2(n[0], n[1]);
+      }
+      this.aoa = AOA_GLIDE; this.bank = 0; this.suit = 0; this.tuckArmed = false;
+      this.setMode('flying');
+      return;
+    }
+    const floor = floorBelow(this.world, this.pos[0], this.pos[1] + 0.5, this.pos[2]);
+    this.pos = [this.pos[0], floor + this.hip, this.pos[2]];
+    this.prevPos = [...this.pos];
+    this.vel = [0, 0, 0];
+    this.landing = 'soft'; this.landDrop = 6;
+    this.setMode('ground');
+    this.getUp = true;
+  }
+}
