@@ -72,6 +72,8 @@ const K_SIDE = 0.03;
 /** Her attitude's stiffness (1/s²) in pitch (toward the angle of attack held), yaw (into the airflow) and roll (toward the bank held), and its damping (1/s). */
 const K_PITCH = 70, K_YAW = 55, K_ROLL = 45, TURN_DAMP = 13;
 /** The most the sideways load of a stream leans her (m/s² of it counted). */
+/** The most turning force on her (rad/s²; it saturates toward this), and the turning rate (rad/s) past which the air's resistance to it grows steeply. */
+const TORQUE_MAX = 60, TURN_SOFT = 5;
 const LEAN_LOAD = 1.2 * G;
 /** The steepest she'll bank, the keys and a stream's lean together. */
 const BANK_LIMIT = 1.3;
@@ -421,13 +423,21 @@ export class Flyer {
     this.visualBank = this.bank;
     const push = dot(S, rH);
     this.ride = Math.atan((LEAN_LOAD * Math.tanh(push / LEAN_LOAD)) / G);
-    const hold = BANK_LIMIT * Math.tanh((this.lean + this.ride) / BANK_LIMIT);
+    // (The keys' bank in full; a stream's lean fills what room that leaves.)
+    const hold = this.lean + this.ride * (1 - Math.abs(this.lean) / BANK_LIMIT);
     const uTo = mix(uH, Math.cos(hold), rH, Math.sin(hold));
     const rollErr = Math.atan2(dot(cross(u, uTo), f), dot(u, uTo));
     for (let i = 0; i < 3; i++) tq[i] += f[i] * K_ROLL * rollErr * Math.min(1, flat * 3);
     // Turning against the air damps out.
-    const w = this.omega, damp = TURN_DAMP * Math.max(0.5, air);
-    for (let i = 0; i < 3; i++) w[i] += (tq[i] - w[i] * damp) * dt;
+    // Both with diminishing returns. The turning force saturates: far from
+    // where the air and the pilot want her, it pushes no harder than
+    // TORQUE_MAX (tanh: all of it when small, levelling off). And the air's
+    // resistance grows with the square of her turning rate past TURN_SOFT, so
+    // each bit more force buys less rate. Together they cap how fast she can
+    // be spun, by anything, without a hard limit anywhere.
+    const tl = len(tq), sat = tl > 1e-6 ? (TORQUE_MAX * Math.tanh(tl / TORQUE_MAX)) / tl : 1;
+    const w = this.omega, damp = TURN_DAMP * Math.max(0.5, air) * (1 + len(w) / TURN_SOFT);
+    for (let i = 0; i < 3; i++) w[i] += (tq[i] * sat - w[i] * damp) * dt;
     const wl = len(w);
     if (wl > 1e-6) {
       const ax: Vec3 = [w[0] / wl, w[1] / wl, w[2] / wl], ang = wl * dt;
