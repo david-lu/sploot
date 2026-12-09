@@ -461,6 +461,59 @@ describe('crashing', () => {
     expect(f.mode).toBe('flying');
   });
 
+  it('the player chooses which way she comes round: the way the keys pointed while she tumbled', () => {
+    for (const [held, cameraYaw, to] of [[{ forward: true }, 1.2, 1.2], [{ back: true }, 0, Math.PI], [{ left: true }, 0, Math.PI / 2], [{ right: true }, -0.5, -0.5 - Math.PI / 2]] as [object, number, number][]) {
+      const f = flying({ ...world, updrafts: [], blocks: [] }, [0, 1000, 0], [0, -10, 55]);
+      (f as unknown as { crash(why: string): void }).crash('test');
+      body(f, [3, 0, 0]);
+      // (Tapped early in the tumble, then let go: it's remembered.)
+      run(f, 0.5, keys({ ...held, cameraYaw }));
+      run(f, 6, keys({ cameraYaw }), (g) => g.mode === 'flying');
+      expect(f.mode).toBe('flying');
+      expect(wrap(heading(f.vel) - to)).toBeCloseTo(0, 2);
+      expect(wrap(f.yaw - to)).toBeCloseTo(0, 2);
+      expect(Math.hypot(f.vel[0], f.vel[2])).toBeGreaterThanOrEqual(15.9);
+      // (And she does fly off that way.)
+      run(f, RECOVER_TIME + 1.5);
+      expect(Math.abs(wrap(heading(f.vel) - to))).toBeLessThan(0.3);
+    }
+  });
+
+  it('asked to come round into the wall she hit, she goes along it instead of back into it', () => {
+    const f = flying(wall, [0, 1000, 0], [0, -10, 55]);
+    run(f, 5, keys(), (g) => g.mode === 'crashed');
+    body(f, [3, 0, 0]);
+    // (The wall is ahead, at +z; W with the camera looking that way asks for it. D as well: to her right, -x.)
+    run(f, 6, keys({ forward: true, right: true }), (g) => g.mode === 'flying');
+    expect(f.vel[2]).toBeLessThan(0);
+    expect(f.vel[0]).toBeLessThan(-5);
+    run(f, 4);
+    expect(f.mode).toBe('flying');
+  });
+
+  it('with no key touched, she comes round the way she was going, or out from the wall', () => {
+    const f = flying(wall, [0, 1000, 0], [0, -10, 55]);
+    run(f, 5, keys(), (g) => g.mode === 'crashed');
+    body(f, [3, 0, 0]);
+    run(f, 6, keys(), (g) => g.mode === 'flying');
+    expect(f.comeRound).toBeNull();
+    expect(f.vel[2]).toBeLessThan(0);
+    run(f, 4);
+    expect(f.mode).toBe('flying');
+  });
+
+  it('getting up, she turns to the keys as she comes to her feet, not while she lies', () => {
+    const f = flying({ ...world, updrafts: [], blocks: [] }, [0, 12, 0], [0, -45, 30]);
+    run(f, 3, keys(), (g) => g.mode === 'crashed');
+    body(f);
+    run(f, 12, keys(), (g) => g.mode === 'ground');
+    const lay = f.yaw, to = lay + 2;
+    run(f, 1.2, keys({ forward: true, cameraYaw: to }));
+    expect(f.yaw).toBe(lay);
+    run(f, LANDING_TIME.getup, keys({ forward: true, cameraYaw: to }));
+    expect(wrap(f.yaw - to)).toBeCloseTo(0, 1);
+  });
+
   it('on the ground, she lies still a moment before getting up, facing a way that makes sense', () => {
     const f = flying({ ...world, updrafts: [], blocks: [] }, [0, 12, 0], [0, -45, 30]);
     run(f, 3, keys(), (g) => g.mode === 'crashed');

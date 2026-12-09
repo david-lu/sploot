@@ -67,6 +67,8 @@ const PLF_DROP = 11;
  * parachute landing fall leaves her lying before she starts.
  */
 export const GETUP_CLIP = 1.53, GETUP_RATE = 0.6, GETUP_SETTLE = 1.1, GETUP_WAIT = 0.5, PLF_LIES = 1.6;
+/** How fast she can turn to the keys as she gets to her feet (radians a second). */
+const GETUP_TURN = 1.6;
 export const LANDING_TIME = { roll: 0.95, plf: PLF_LIES + GETUP_SETTLE + GETUP_CLIP / GETUP_RATE + 0.2, getup: GETUP_WAIT + GETUP_SETTLE + GETUP_CLIP / GETUP_RATE + 0.2 };
 /** How long she takes to come round in the air after a tumble (s): limbs gathered in, the suit spread again. */
 export const RECOVER_TIME = 1.8;
@@ -160,6 +162,8 @@ export class Flyer {
   message = '';
   /** How long she's been tumbling. */
   crashTimer = 0;
+  /** The heading the player's asked her to come round on (the keys, while she tumbles), if any; and, getting up, the one to turn to as she stands. */
+  comeRound: number | null = null;
   /** How long she's lain still, tumbling over (s). */
   stillFor = 0;
   /** The ragdoll while she's tumbling (built by the character, from where her joints are), and how fast she was going when she hit. */
@@ -215,7 +219,7 @@ export class Flyer {
       case 'ground': this.walk(c, dt); break;
       case 'air': this.fall(c, dt); break;
       case 'flying': this.fly(c, dt); break;
-      case 'crashed': this.tumble(dt); break;
+      case 'crashed': this.tumble(c, dt); break;
     }
     // (On her feet the suit's pose is gone in a moment: arms spread while she runs would read as a T-pose.)
     // (Coming round after a tumble, it opens slowly: she gathers herself first.)
@@ -234,6 +238,15 @@ export class Flyer {
       const hs = Math.hypot(this.vel[0], this.vel[2]), k = Math.max(0, hs - BRAKE * 1.3 * dt) / Math.max(hs, 1e-6);
       this.vel[0] *= k; this.vel[2] *= k;
       this.braking = false;
+      // Getting up, she turns to face the way the keys point as she comes to
+      // her feet (once she's off her back: lying, she lies as she fell), so
+      // she's up facing where the player wants to go.
+      const lies = this.landing === 'getup' ? GETUP_WAIT + GETUP_SETTLE : this.landing === 'plf' ? PLF_LIES + GETUP_SETTLE : Infinity;
+      const want = this.keyed(c);
+      if (want !== null && this.modeTime > lies + 0.5) {
+        let d = want - this.yaw; d = Math.atan2(Math.sin(d), Math.cos(d));
+        this.yaw += Math.max(-GETUP_TURN * dt, Math.min(GETUP_TURN * dt, d));
+      }
       this.moveFeet(dt);
       return;
     }
@@ -516,13 +529,25 @@ export class Flyer {
     this.message = why;
     this.crashVel = [...this.vel];
     this.ragdoll?.dispose(); this.ragdoll = null;
-    this.crashTimer = 0; this.stillFor = 0;
+    this.crashTimer = 0; this.stillFor = 0; this.comeRound = null;
     this.setMode('crashed');
   }
 
   /** Ragdolling: the body stepped, followed; then up again, on her feet or flying. */
-  private tumble(dt: number) {
+  /** The way the keys point (a heading: W along the camera's look, S back toward it, A and D to its sides), or null with none held. */
+  private keyed(c: Controls): number | null {
+    const fx = (c.forward ? 1 : 0) - (c.back ? 1 : 0), sx = (c.right ? 1 : 0) - (c.left ? 1 : 0);
+    if (!fx && !sx) return null;
+    const cy = c.cameraYaw;
+    return Math.atan2(Math.sin(cy) * fx - Math.cos(cy) * sx, Math.cos(cy) * fx + Math.sin(cy) * sx);
+  }
+
+  private tumble(c: Controls, dt: number) {
     this.crashTimer += dt;
+    // Which way she comes round is the player's to choose: the way the keys
+    // last pointed while she tumbled (by the camera, as on foot). With no
+    // key touched, she picks for herself.
+    this.comeRound = this.keyed(c) ?? this.comeRound;
     const r = this.ragdoll;
     if (!r) {
       // (No body yet, or no character to build one from: a short pause, then back to the checkpoint.)
@@ -558,14 +583,38 @@ export class Flyer {
       if (Math.hypot(h[0], h[2]) > 0.2) this.yaw = Math.atan2(h[0], h[2]);
     }
     if (to === 'flying') {
-      // (Still against what she hit: pushed clear of it, facing away, so she doesn't fly straight back in.)
-      const p = this.pos, near = hitBlock(this.world, p[0], p[1], p[2], 5);
+      // Still against what she hit, she's pushed clear of it.
+      const p = this.pos, touching = hitBlock(this.world, p[0], p[1], p[2], 5);
+      // (Or with one just ahead, the way she'd set off: within a second and a half's flying.)
+      const ahead = this.comeRound ?? (hs > 1 ? Math.atan2(v[0], v[2]) : this.yaw);
+      let near = touching;
+      for (let d = 8; !near && d <= 32; d += 8) near = hitBlock(this.world, p[0] + Math.sin(ahead) * d, p[1] - d * 0.3, p[2] + Math.cos(ahead) * d, 4);
+      let n: [number, number] | null = null;
       if (near) {
+        // (Its nearest side, of those she's outside of or closest to.)
         const pen = [p[0] - near.min[0], near.max[0] - p[0], p[2] - near.min[2], near.max[2] - p[2]].map((d) => Math.abs(d));
         const i = pen.indexOf(Math.min(...pen));
-        const n: [number, number] = i === 0 ? [-1, 0] : i === 1 ? [1, 0] : i === 2 ? [0, -1] : [0, 1];
-        if (i === 0) p[0] = near.min[0] - 6; else if (i === 1) p[0] = near.max[0] + 6; else if (i === 2) p[2] = near.min[2] - 6; else p[2] = near.max[2] + 6;
-        this.prevPos = [...p];
+        n = i === 0 ? [-1, 0] : i === 1 ? [1, 0] : i === 2 ? [0, -1] : [0, 1];
+        if (touching) {
+          if (i === 0) p[0] = near.min[0] - 6; else if (i === 1) p[0] = near.max[0] + 6; else if (i === 2) p[2] = near.min[2] - 6; else p[2] = near.max[2] + 6;
+          this.prevPos = [...p];
+        }
+      }
+      // And she flies on the way the player asked (the keys, while she
+      // tumbled), setting off at a glide's pace at least. Asked to go into
+      // the wall she's just come off, she goes along it instead. Not asked,
+      // she carries on the way she was falling, or straight out from the wall.
+      if (this.comeRound !== null) {
+        let dx = Math.sin(this.comeRound), dz = Math.cos(this.comeRound);
+        if (n) {
+          const into = Math.min(0, dx * n[0] + dz * n[1]);
+          dx += n[0] * (0.25 - into); dz += n[1] * (0.25 - into);
+          const l = Math.hypot(dx, dz); dx /= l; dz /= l;
+        }
+        const go = Math.max(hs, 16);
+        v[0] = dx * go; v[2] = dz * go;
+        this.yaw = Math.atan2(dx, dz);
+      } else if (n) {
         v[0] = n[0] * 14; v[2] = n[1] * 14;
         this.yaw = Math.atan2(n[0], n[1]);
       }
@@ -580,7 +629,6 @@ export class Flyer {
     this.pos = [this.pos[0], floor + this.hip, this.pos[2]];
     this.prevPos = [...this.pos];
     this.vel = [0, 0, 0];
-    // (She gets up slowly: from lying, knees under her, up on one knee, then standing.)
     this.landing = 'getup'; this.landDrop = 0;
     this.setMode('ground');
   }

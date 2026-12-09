@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import emmaUrl from '../../monet/public/characters/emma.glb?url';
 import animationsUrl from '../../monet/public/animations/iglesias.glb?url';
 import { Character } from './character';
-import { type Controls, Flyer } from './flight';
+import { type Controls, Flyer, LANDING_TIME } from './flight';
 import { SKY, WorldView } from './scene';
 import { UPDRAFT_NAMES, floorBelow, makeWorld } from './world';
 
@@ -162,7 +162,12 @@ const controls = (): Controls => ({
 const eased = { pos: new THREE.Vector3(), roll: 0, dist: 5, init: false };
 function placeCamera(dt: number) {
   const flying = flyer.mode === 'flying';
-  const k = (rate: number) => 1 - Math.exp(-rate * dt);
+  // Coming round from a tumble, it follows her gently at first and catches up
+  // as she does: no swinging round to her new heading, or jumping to where
+  // she's been set down, the instant she wakes.
+  const coming = flying ? flyer.recover : flyer.mode === 'ground' && flyer.landing === 'getup' && flyer.busy ? 1 - flyer.modeTime / LANDING_TIME.getup : 0;
+  const gentle = 1 - 0.92 * coming * coming * (3 - 2 * coming);
+  const k = (rate: number) => 1 - Math.exp(-rate * gentle * dt);
   if (flying) {
     // Behind her heading, looking a little down along her path; a drag looks
     // round and eases back a second after you let go.
@@ -187,7 +192,8 @@ function placeCamera(dt: number) {
   want.y = Math.max(want.y, floor + 0.4);
   if (!eased.init) { eased.pos.copy(want); eased.init = true; }
   // Close behind, tracked tightly; the follow lags only a little at speed.
-  eased.pos.lerp(want, k(flying ? 12 : 20));
+  // (In the air it keeps up with her all the same: only where it looks from eases. On the ground she isn't going anywhere.)
+  eased.pos.lerp(want, flying ? 1 - Math.exp(-12 * dt) : k(20));
   camera.position.copy(eased.pos);
   camera.up.set(0, 1, 0);
   eased.roll += ((flying ? flyer.bank * 0.35 : 0) - eased.roll) * k(3);
