@@ -30,7 +30,7 @@ import { loadGltf } from '../../monet/src/gltf';
 import { IGLESIAS_BONES, retargetClips, type ClipPick } from '../../monet/src/retarget';
 import { Pose, blendPoses, sampleClip, worldMatrices, type Clip, type Joint, type Quat } from '../../monet/src/rig';
 import type { Flyer } from './flight';
-import { RAG_POINTS, Ragdoll, type RagName } from './ragdoll';
+import { RAG_POINTS, Ragdoll, ragdollReady, type RagName, type RagPart } from './ragdoll';
 import type { Vec3 } from './world';
 
 const HEIGHT = 1.7;
@@ -97,6 +97,9 @@ export class Character {
   private gust = 0;
   /** How the ragdoll left her lying (its trunk's turn), and that turn as seen from standing upright, for getting up. */
   private limpQ = new THREE.Quaternion();
+  /** Her root's and every bone's world turn at the moment of the crash (and each bone's parent's). */
+  private limp0: { root: THREE.Quaternion; bones: (THREE.Quaternion | null)[]; parents: (THREE.Quaternion | null)[] } | null = null;
+  private parts: (RagPart | undefined)[] = [];
   private wakeTurn = new THREE.Quaternion();
   /** The flight pose's springs (each limb's aim, and the head's look). */
   private springs = new Map<string, { p: V3; v: V3 }>();
@@ -112,7 +115,7 @@ export class Character {
   }
 
   async load(modelUrl: string, animationsUrl: string) {
-    const [gltf, target, source] = await Promise.all([new GLTFLoader().loadAsync(modelUrl), loadGltf(modelUrl), loadGltf(animationsUrl)]);
+    const [gltf, target, source] = await Promise.all([new GLTFLoader().loadAsync(modelUrl), loadGltf(modelUrl), loadGltf(animationsUrl), ragdollReady]);
     const model = gltf.scene;
     model.traverse((o) => {
       if ((o as THREE.Bone).isBone) this.bones.set(o.name, o as THREE.Bone);
@@ -465,76 +468,61 @@ export class Character {
       const cv = f.crashVel, hs = Math.hypot(cv[0], cv[2]), turn = Math.min(5, Math.hypot(...cv) / 9) / Math.max(hs, 1e-3);
       f.ragdoll = new Ragdoll(f.world, at, [cv[0] * k, cv[1] * k + 2, cv[2] * k], 1 / 120, hs > 1 ? [cv[2] * turn, 0, -cv[0] * turn] : [0, 0, 0]);
       this.springs.clear();
+      // How every bone's turned (world) at this moment: the ragdoll's parts turn from here, and her bones with them.
+      this.root.updateMatrixWorld(true);
+      this.limp0 = {
+        root: this.root.quaternion.clone(),
+        bones: this.boneOf.map((b) => (b ? b.getWorldQuaternion(new THREE.Quaternion()) : null)),
+        parents: this.boneOf.map((b) => (b?.parent ? b.parent.getWorldQuaternion(new THREE.Quaternion()) : null)),
+      };
     }
-    const R = f.ragdoll.points, P = (n: RagName) => new THREE.Vector3(...R[n].p);
-    // Her trunk: up from hips to chest, her left from right shoulder and hip to left.
-    const y = P('chest').sub(P('hips')).normalize();
-    const side = P('upperArmL').sub(P('upperArmR')).add(P('upperLegL').sub(P('upperLegR')));
-    const x = side.sub(y.clone().multiplyScalar(side.dot(y))).normalize();
-    const z = new THREE.Vector3().crossVectors(x, y);
-    const q = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
-    const inv = q.clone().invert();
+    // Each bone rides on one of the ragdoll's parts (its own, or the nearest one up from it), turned as that part has
+    // turned since the crash. So every bone has its full turn, twist and all, straight from the physics.
+    const r = f.ragdoll, was = this.limp0!;
+    const turns = new Map<RagPart, THREE.Quaternion>();
+    const turned = (part: RagPart) => {
+      let q = turns.get(part);
+      if (!q) turns.set(part, (q = new THREE.Quaternion(...r.turned(part))));
+      return q;
+    };
+    const world: (THREE.Quaternion | null)[] = this.boneOf.map(() => null);
+    const place = (j: number): THREE.Quaternion | null => {
+      const b = this.boneOf[j];
+      if (!b) return null;
+      if (world[j]) return world[j];
+      const w = turned(this.partOf(j)).clone().multiply(was.bones[j]!);
+      const pj = this.J[j].parent;
+      const above = (pj >= 0 && this.boneOf[pj] === b.parent ? place(pj) : null) ?? turned('pelvis').clone().multiply(was.parents[j]!);
+      b.quaternion.copy(above.clone().invert().multiply(w));
+      return (world[j] = w);
+    };
     const pose = this.P.fly.rest(this.J);
-    const frames = new Map<number, Quat>();
-    const frameOf = (j: number): Quat => {
-      const have = frames.get(j);
-      if (have) return have;
-      const parent = this.J[j].parent;
-      const r = qmul(parent >= 0 ? frameOf(parent) : [0, 0, 0, 1], [pose.r[j * 4], pose.r[j * 4 + 1], pose.r[j * 4 + 2], pose.r[j * 4 + 3]]);
-      frames.set(j, r);
-      return r;
-    };
-    const local = (from: RagName, to: RagName) => P(to).sub(P(from)).applyQuaternion(inv);
-    /**
-     * A bone turned to point from one ragdoll point to another. With a pole
-     * (where the joint at its end should face, in her trunk's frame, and
-     * where that is at rest), it's also twisted about its length to face it:
-     * without, a thigh or an upper arm keeps whatever twist the shortest
-     * turn gives it, and the skin at the knee or elbow wrings.
-     */
-    const aim = (name: string, child: string, from: RagName, to: RagName, pole?: THREE.Vector3, restPole?: V3) => {
-      const j = this.index.get(name)!, c = this.index.get(child)!;
-      const d = local(from, to).normalize(), rest = norm(this.J[c].t as unknown as V3);
-      let world = fromTo(rest, [d.x, d.y, d.z]);
-      if (pole && restPole) {
-        const q1 = new THREE.Quaternion(...world);
-        const r0 = new THREE.Vector3(...rest), was = new THREE.Vector3(...restPole);
-        was.addScaledVector(r0, -was.dot(r0)).applyQuaternion(q1);
-        const to2 = pole.clone().addScaledVector(d, -pole.dot(d));
-        if (was.lengthSq() > 1e-6 && to2.lengthSq() > 1e-6) {
-          was.normalize(); to2.normalize();
-          const twist = new THREE.Quaternion().setFromAxisAngle(d, Math.atan2(new THREE.Vector3().crossVectors(was, to2).dot(d), was.dot(to2)));
-          const q = twist.multiply(q1);
-          world = [q.x, q.y, q.z, q.w];
-        }
-      }
-      pose.r.set(qnormal(qmul(conj(frameOf(this.J[j].parent)), world)), j * 4);
-      frames.set(j, world);
-    };
-    // (Which way each knee and elbow faces is the ragdoll's own: its hinges' axes.)
-    const turned = (v: Vec3) => new THREE.Vector3(...v).applyQuaternion(inv);
-    aim('neck', 'head', 'neck', 'head');
-    aim('head', 'head', 'head', 'crown');
-    for (const s of ['L', 'R'] as const) {
-      const elbow = turned(f.ragdoll.elbowBack(s)), knee = turned(f.ragdoll.kneeFront(s));
-      aim('upperArm' + s, 'lowerArm' + s, `upperArm${s}`, `lowerArm${s}`, elbow, [0, 0, -1]);
-      aim('lowerArm' + s, 'hand' + s, `lowerArm${s}`, `hand${s}`, elbow, [0, 0, -1]);
-      aim('hand' + s, 'middle1' + s, `hand${s}`, `middle1${s}`);
-      aim('upperLeg' + s, 'lowerLeg' + s, `upperLeg${s}`, `lowerLeg${s}`, knee, [0, 0, 1]);
-      aim('lowerLeg' + s, 'foot' + s, `lowerLeg${s}`, `foot${s}`, knee, [0, 0, 1]);
-      aim('foot' + s, 'toe' + s, `foot${s}`, `toe${s}`);
-    }
-    this.write(pose);
+    this.boneOf.forEach((b, j) => {
+      if (!b) return;
+      place(j);
+      pose.r.set([b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w], j * 4);
+    });
+    const q = turned('pelvis').clone().multiply(was.root);
     this.P.limp.copy(pose);
     this.bodyQ.copy(q);
     this.lay = 0;
     this.limpQ.copy(q);
     this.root.quaternion.copy(q);
-    this.root.position.copy(P('hips'));
+    this.root.position.set(...r.centre);
     this.root.updateMatrixWorld(true);
     this.wings.visible = false;
     this.lastMode = f.mode;
     Object.assign(this.state, { jump: 0, fall: 0, suit: 0, land: 0, roll: 0, brake: 0 });
+  }
+
+  /** Which of the ragdoll's parts a bone rides on: its own, or its nearest ancestor's. */
+  private partOf(j: number): RagPart {
+    let part = this.parts[j];
+    if (!part) {
+      const own = BONE_PARTS[this.J[j].name], up = this.J[j].parent;
+      part = this.parts[j] = own ?? (up >= 0 ? this.partOf(up) : 'pelvis');
+    }
+    return part;
   }
 
   /** A pose onto her bones. */
@@ -829,6 +817,12 @@ export class Character {
 }
 
 /** The soles are a little below the ankles (m). */
+/** The ragdoll's part each of her bones is (the rest ride on their nearest ancestor's). */
+const BONE_PARTS: Record<string, RagPart> = {
+  hips: 'pelvis', chest: 'chest', neck: 'head', head: 'head',
+  upperArmL: 'upperArmL', lowerArmL: 'forearmL', upperArmR: 'upperArmR', lowerArmR: 'forearmR',
+  upperLegL: 'thighL', lowerLegL: 'shinL', footL: 'footL', upperLegR: 'thighR', lowerLegR: 'shinR', footR: 'footR',
+};
 const SOLE = 0.07;
 /** The parts of her that can rest on the floor, and how thick she is there (m). */
 const RESTS: [string, number][] = [

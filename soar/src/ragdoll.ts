@@ -1,38 +1,40 @@
 /**
- * A ragdoll for crashes: the body as points (her joints) held together by
- * sticks (her bones, and braces across her trunk so it keeps its shape),
- * stepped with Verlet integration: gravity, a little air drag, then the
- * sticks and her joints' limits satisfied and the points pushed out of the
- * ground and the blocks a few times over. Every correction between her own
- * points is equal and opposite, shared by their masses (a heavy trunk, light
- * hands and feet), so nothing she does to herself moves her as a whole or
- * adds energy: she can't twitch herself across the ground. Her joints resist
- * being moved, as a limp body's do (damped, not floppy), and where she
- * touches, friction goes by how hard she's pressed there.
+ * A ragdoll for crashes, built the way ragdolls are: a rigid body for each
+ * part of her (pelvis, chest, head, upper arms, forearms, thighs, shins,
+ * feet), joined at her joints, in a physics engine (Rapier). Each body has a
+ * full orientation, so a limb has a twist of its own; knees, elbows and
+ * ankles are hinges with a range; hips, shoulders, her waist and her neck
+ * are ball-and-socket joints limited about each of their three axes. The
+ * ranges are a person's (see JOINTS).
  *
- * Her knees and elbows are true hinges: each thigh and upper arm carries one
- * more point, off to the side of its knee or elbow and held rigidly to the
- * bone, which is that joint's axis. So the limb has a twist of its own, the
- * joint bends about that axis and no other way, and how far the limb is
- * twisted in its hip or shoulder has a limit too. Her limbs and trunk are
- * solid to each other (capsules round her bones), so nothing of her passes
- * through the rest of her.
+ * Every body's own frame is its part's anatomical one: +x her left (the axis
+ * its hinge turns about), +y toward the joint it hangs from (up, standing),
+ * +z her front. Standing straight with her arms at her sides, every part's
+ * frame lines up with her trunk's, so a joint's angles are simply how far
+ * the part's turned from that: about x is bending forward or back, about z
+ * out to the side or across, about y its twist.
+ *
+ * Her parts are solid to each other (capsules), except across a joint. She
+ * doesn't bounce, and where she touches there's friction.
  *
  * And a fall has a shape, as a person's does, because she isn't a sack: for
- * a moment after the hit she's flung loose; then she tucks (knees to her
- * chest, heels in, forearms up round her head) while she's tumbling fast or
- * about to hit the ground, which is what rolls her and keeps her head off
- * it; as she slows she lets go, and ends sprawled and limp. The tuck is
- * muscles: pulls between pairs of her own points, equal and opposite like
- * everything else here. No renderer in it: the character reads the points
- * and turns her bones to them.
+ * a moment after the hit she's flung loose; then she tucks (knees up, heels
+ * in, arms up in front of her, chin down, back curled) while she's tumbling
+ * fast or about to hit the ground; as she slows she lets go and ends
+ * sprawled and limp. The tuck is muscles: motors in her joints, turned up
+ * and down. Her joints always resist a little, as a limp body's do.
+ *
+ * No renderer in it: the character reads each part's turn since the crash
+ * and turns her bones by it.
  */
 
+import RAPIER from '@dimforge/rapier3d-compat';
 import { floorBelow, type Vec3, type World } from './world';
 
-export interface RagPoint { p: Vec3; prev: Vec3; r: number; /** One over its mass. */ w: number; /** How hard it was pressed into a surface this step (m), and that surface's normal. */ press: number; n: Vec3 }
+/** Resolves once the physics engine's loaded: wait for it before building a ragdoll. */
+export const ragdollReady: Promise<void> = RAPIER.init();
 
-/** The points, by her joints' names (plus the crown of her head). */
+/** The points she's built from, by her joints' names (plus the crown of her head). */
 export const RAG_POINTS = [
   'hips', 'chest', 'neck', 'head', 'crown',
   'upperArmL', 'lowerArmL', 'handL', 'middle1L',
@@ -42,466 +44,348 @@ export const RAG_POINTS = [
 ] as const;
 export type RagName = (typeof RAG_POINTS)[number];
 
-/** The bones (held at their length). */
-const BONES: [RagName, RagName][] = [
-  ['hips', 'chest'], ['chest', 'neck'], ['neck', 'head'], ['head', 'crown'],
-  ...(['L', 'R'] as const).flatMap((s) => [
-    ['chest', `upperArm${s}`], [`upperArm${s}`, `lowerArm${s}`], [`lowerArm${s}`, `hand${s}`], [`hand${s}`, `middle1${s}`],
-    ['hips', `upperLeg${s}`], [`upperLeg${s}`, `lowerLeg${s}`], [`lowerLeg${s}`, `foot${s}`], [`foot${s}`, `toe${s}`],
-  ] as [RagName, RagName][]),
-];
+/** Her parts: the rigid bodies. */
+export const RAG_PARTS = [
+  'pelvis', 'chest', 'head',
+  'upperArmL', 'forearmL', 'upperArmR', 'forearmR',
+  'thighL', 'shinL', 'footL', 'thighR', 'shinR', 'footR',
+] as const;
+export type RagPart = (typeof RAG_PARTS)[number];
+export type Quat = [number, number, number, number];
 
-/** Braces: the trunk held as a box (shoulders, hips and the chest between), the head kept on the shoulders. */
-const BRACES: [RagName, RagName][] = [
-  ['upperArmL', 'upperArmR'], ['upperLegL', 'upperLegR'],
-  ['upperArmL', 'upperLegL'], ['upperArmR', 'upperLegR'], ['upperArmL', 'upperLegR'], ['upperArmR', 'upperLegL'],
-  ['chest', 'upperLegL'], ['chest', 'upperLegR'], ['hips', 'upperArmL'], ['hips', 'upperArmR'],
-  ['neck', 'upperArmL'], ['neck', 'upperArmR'], ['crown', 'upperArmL'], ['crown', 'upperArmR'], ['crown', 'chest'],
-  ['hips', 'neck'],
-];
-
-/** Limbs that mustn't fold flat (an elbow or knee bent right back on itself): kept at least this share of their full reach. */
-const REACH: [RagName, RagName, number][] = [
-  ['upperArmL', 'handL', 0.35], ['upperArmR', 'handR', 0.35],
-  ['upperLegL', 'footL', 0.45], ['upperLegR', 'footR', 0.45],
-  ['lowerLegL', 'toeL', 0.6], ['lowerLegR', 'toeR', 0.6],
-];
+/** Each part's mass (kg), about a body's share. */
+const MASS: Record<string, number> = { pelvis: 11, chest: 17, head: 4.5, upperArm: 2, forearm: 1.6, thigh: 7, shin: 3.2, foot: 1 };
 
 /**
- * The solid parts of her: a capsule round each bone (its radius, m), and her
- * trunk as three (down each side, and her spine).
+ * Her joints' ranges (radians), about each axis of the part's frame from
+ * standing straight: x is forward (-) and back (+) for a limb hanging down
+ * (so a knee, folding back, is +; an elbow, folding forward, -), z is out
+ * to her left (+) or right (-), y the twist. Hinges have x only.
+ * Left-side values; the right side's z and y are mirrored.
  */
-const SOLIDS: [RagName, RagName, number][] = [
-  ['hips', 'chest', 0.125], ['upperLegL', 'upperArmL', 0.09], ['upperLegR', 'upperArmR', 0.09], ['head', 'crown', 0.105],
-  ...(['L', 'R'] as const).flatMap((s) => [
-    [`upperArm${s}`, `lowerArm${s}`, 0.05], [`lowerArm${s}`, `hand${s}`, 0.042], [`hand${s}`, `middle1${s}`, 0.035],
-    [`upperLeg${s}`, `lowerLeg${s}`, 0.068], [`lowerLeg${s}`, `foot${s}`, 0.055], [`foot${s}`, `toe${s}`, 0.045],
-  ] as [RagName, RagName, number][]),
-];
-/** Pairs of those that sit against each other anyway (a limb and the trunk it grows from), left alone. */
-const JOINED = (a: [RagName, RagName, number], b: [RagName, RagName, number]) => {
-  if (a[0] === b[0] || a[0] === b[1] || a[1] === b[0] || a[1] === b[1]) return true;
-  const trunk = (x: [RagName, RagName, number]) => x[0] === 'hips' || x[1].startsWith('upperArm') && x[0].startsWith('upperLeg');
-  const root = (x: [RagName, RagName, number]) => x[0].startsWith('upperLeg') || x[0].startsWith('upperArm');
-  return (trunk(a) && (trunk(b) || root(b))) || (trunk(b) && root(a)) || (a[0] === 'head' && trunk(b)) || (b[0] === 'head' && trunk(a));
-};
-/**
- * The tuck: pairs of her points her muscles draw together (to this far
- * apart, m), and how hard (the share of what's left closed each step, at a
- * full tuck). Knees to chest, heels to her seat, hands to her head, elbows
- * in front of her chest.
- */
-const TUCK: [RagName, RagName, number, number][] = (['L', 'R'] as const).flatMap((s) => [
-  ['chest', `lowerLeg${s}`, 0.3, 0.05], ['hips', `foot${s}`, 0.36, 0.04],
-  ['head', `hand${s}`, 0.17, 0.06], ['chest', `lowerArm${s}`, 0.24, 0.05],
-] as [RagName, RagName, number, number][]);
+const JOINTS = {
+  waist: { x: [-0.2, 0.6], y: [-0.3, 0.3], z: [-0.3, 0.3] },
+  neck: { x: [-0.5, 0.6], y: [-0.7, 0.7], z: [-0.4, 0.4] },
+  // Arms: forward and up overhead, a little behind; out to the side and up, a little across; a twist.
+  shoulder: { x: [-2.8, 0.7], y: [-1.2, 1.2], z: [-0.4, 2.4] },
+  elbow: { x: [-2.5, 0] },
+  // Thighs: forward 120°, back 20°; out 40°, across 12°; a twist of 30°.
+  hip: { x: [-2.1, 0.35], y: [-0.5, 0.5], z: [-0.2, 0.7] },
+  knee: { x: [0, 2.4] },
+  // Feet: toes up 25°, pointed 50°.
+  ankle: { x: [-0.45, 0.9] },
+} as const;
 
-/** Each point's mass (kg, roughly a body's share: trunk heavy, hands and feet light). */
-const MASS: Record<string, number> = {
-  hips: 13, chest: 15, neck: 3, head: 3.5, crown: 1.5,
-  upperArm: 3.5, lowerArm: 1.8, hand: 0.8, middle1: 0.4,
-  upperLeg: 7, lowerLeg: 4.5, foot: 1.6, toe: 0.6,
-};
 /**
- * Joints that resist moving (pairs either side of a joint; the share of the
- * rate they're closing or opening at that's taken off each step): a limp
- * body's passive stiffness, so limbs swing and settle and don't whip.
+ * What her muscles do when she tucks: the angle each joint's drawn to
+ * (about x; left side, as JOINTS), and how hard (a stiffness, per second
+ * squared, at a full tuck).
  */
-const TONE: [RagName, RagName, number][] = [
-  ...(['L', 'R'] as const).flatMap((s) => [
-    [`upperLeg${s}`, `foot${s}`, 0.1], [`lowerLeg${s}`, `toe${s}`, 0.15], ['hips', `lowerLeg${s}`, 0.08], ['chest', `lowerLeg${s}`, 0.06],
-    [`upperArm${s}`, `hand${s}`, 0.1], [`lowerArm${s}`, `middle1${s}`, 0.2], ['chest', `lowerArm${s}`, 0.08], ['hips', `lowerArm${s}`, 0.05],
-  ] as [RagName, RagName, number][]),
-  ['lowerLegL', 'lowerLegR', 0.05], ['chest', 'head', 0.15], ['lowerArmL', 'lowerArmR', 0.03],
-];
+const TUCK = {
+  waist: [0.45, 80], neck: [0.45, 60], shoulder: [-1.3, 60], elbow: [-2.0, 80], hip: [-1.7, 110], knee: [2.0, 100], ankle: [0, 20],
+} as const;
+/** How much her joints resist turning at all (a damping, per second): limp, and tucked. */
+const TONE = 5, TONE_TUCKED = 12;
 
-const G = 9.81;
-const SUBSTEPS = 2;
-/** How far out along its axis a hinge's extra point sits (m). */
-const AXIS = 0.15;
 const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const len = (a: Vec3) => Math.hypot(a[0], a[1], a[2]);
 const unit = (a: Vec3): Vec3 => { const l = len(a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+const mid = (a: Vec3, b: Vec3): Vec3 => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
+/** a with its part along the unit vector n taken off, made unit. */
+const square = (a: Vec3, n: Vec3): Vec3 => { const k = dot(a, n); return unit([a[0] - n[0] * k, a[1] - n[1] * k, a[2] - n[2] * k]); };
+
 /** v turned by the shortest turn that takes direction a to direction b (unit vectors). */
 export function carried(a: Vec3, b: Vec3, v: Vec3): Vec3 {
   const c = dot(a, b);
   if (c > 0.99999) return v;
-  // (Opposite: half a turn about any axis square to a; about v's own part square to a keeps it simplest.)
   let k = cross(a, b), s = len(k);
   if (s < 1e-5) { k = unit(cross(a, Math.abs(a[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0])); s = 0; } else k = [k[0] / s, k[1] / s, k[2] / s];
   const kv = cross(k, v), kd = dot(k, v) * (1 - c);
   return [v[0] * c + kv[0] * s + k[0] * kd, v[1] * c + kv[1] * s + k[1] * kd, v[2] * c + kv[2] * s + k[2] * kd];
 }
-const move = (pt: RagPoint, d: Vec3, k: number) => { pt.p[0] += d[0] * k; pt.p[1] += d[1] * k; pt.p[2] += d[2] * k; };
+
+/** The turn whose axes are x, y, z (unit, square to each other, right-handed). */
+function frameQuat(x: Vec3, y: Vec3, z: Vec3): Quat {
+  const t = x[0] + y[1] + z[2];
+  let q: Quat;
+  if (t > 0) { const s = Math.sqrt(t + 1) * 2; q = [(y[2] - z[1]) / s, (z[0] - x[2]) / s, (x[1] - y[0]) / s, s / 4]; }
+  else if (x[0] > y[1] && x[0] > z[2]) { const s = Math.sqrt(1 + x[0] - y[1] - z[2]) * 2; q = [s / 4, (y[0] + x[1]) / s, (z[0] + x[2]) / s, (y[2] - z[1]) / s]; }
+  else if (y[1] > z[2]) { const s = Math.sqrt(1 + y[1] - x[0] - z[2]) * 2; q = [(y[0] + x[1]) / s, s / 4, (z[1] + y[2]) / s, (z[0] - x[2]) / s]; }
+  else { const s = Math.sqrt(1 + z[2] - x[0] - y[1]) * 2; q = [(z[0] + x[2]) / s, (z[1] + y[2]) / s, s / 4, (x[1] - y[0]) / s]; }
+  const l = Math.hypot(...q);
+  return [q[0] / l, q[1] / l, q[2] / l, q[3] / l];
+}
+const qmul = (a: Quat, b: Quat): Quat => [
+  a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+  a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+  a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+  a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+];
+const qinv = (q: Quat): Quat => [-q[0], -q[1], -q[2], q[3]];
+const qrot = (q: Quat, v: Vec3): Vec3 => {
+  const u: Vec3 = [q[0], q[1], q[2]], t = cross(u, v), tt = cross(u, t);
+  return [v[0] + 2 * (q[3] * t[0] + tt[0]), v[1] + 2 * (q[3] * t[1] + tt[1]), v[2] + 2 * (q[3] * t[2] + tt[2])];
+};
+
+/** The engine's own joint set, for what its typed joints don't offer for every kind (limits and motors about any axis). */
+interface RawJoints { jointSetLimits(h: number, axis: number, lo: number, hi: number): void; jointConfigureMotorPosition(h: number, axis: number, target: number, stiffness: number, damping: number): void }
+const raw = (j: RAPIER.ImpulseJoint) => (j as unknown as { rawSet: RawJoints }).rawSet;
+const motor = (j: RAPIER.ImpulseJoint, axis: number, target: number, stiffness: number, damping: number) => raw(j).jointConfigureMotorPosition(j.handle, axis, target, stiffness, damping);
+interface Hinge { joint: RAPIER.RevoluteImpulseJoint; kind: 'elbow' | 'knee' | 'ankle' }
+interface Ball { joint: RAPIER.SphericalImpulseJoint; kind: 'waist' | 'neck' | 'shoulder' | 'hip' }
 
 export class Ragdoll {
-  readonly points: Record<RagName, RagPoint>;
-  private all: RagPoint[];
-  /** Each knee's and elbow's hinge axis, as a point out along it from the joint, rigid with the bone above. */
-  private axes = {} as Record<'kneeL' | 'kneeR' | 'elbowL' | 'elbowR', RagPoint>;
-  /** Every point stepped: hers and those. */
-  private every: RagPoint[] = [];
-  private sticks: { a: RagPoint; b: RagPoint; len: number; min?: boolean }[] = [];
-  private tone: { a: RagPoint; b: RagPoint; k: number }[] = [];
-  private solids: { a: RagPoint; b: RagPoint; r: number }[] = [];
-  private pairs: [number, number][] = [];
-  private pulls: { a: RagPoint; b: RagPoint; len: number; k: number }[] = [];
-  private eases: { a: RagPoint; b: RagPoint; len: number }[] = [];
+  private rapier: RAPIER.World;
+  private world: World;
+  private body = {} as Record<RagPart, RAPIER.RigidBody>;
+  /** Each part's turn when she was built (its anatomical frame then). */
+  private q0 = {} as Record<RagPart, Quat>;
+  /** Each of her points: the part it rides on, and where on it. */
+  private at = {} as Record<RagName, { part: RagPart; local: Vec3 }>;
+  private hinges: Hinge[] = [];
+  private balls: Ball[] = [];
+  private mine = new Set<number>();
+  private cache: Record<RagName, { p: Vec3 }> | null = null;
   /** How tucked she is (0 limp to 1), how long since the hit (s), and since she last touched anything. */
   tuck = 0;
-  /** The time between a point's `prev` and its `p` (s): its velocity is their difference over this. */
-  h = 0;
   private age = 0;
-  private quiet = 0;
-  private limpFor = 0;
   private sinceTouch = 9;
-  private world: World;
+  private limpFor = 0;
+  private dragging = false;
 
   /**
    * Built from where her joints are (world), all moving at vel (m/s) and
    * turning about her hips at spin (radians a second about each axis): the
-   * tumble she goes into.
+   * tumble she goes into. (Wait for ragdollReady first.)
    */
   constructor(world: World, at: Record<RagName, Vec3>, vel: Vec3, frame: number, spin: Vec3 = [0, 0, 0]) {
     this.world = world;
-    // (Stepped twice a frame: a hard hit is too much for one.)
-    const dt = frame / SUBSTEPS;
-    this.h = dt;
-    const radius = (n: string) => (n === 'head' || n === 'crown' ? 0.1 : n === 'hips' || n === 'chest' ? 0.13 : 0.06);
-    this.points = Object.fromEntries(RAG_POINTS.map((n) => {
-      const p = [...at[n]] as Vec3, v = cross(spin, sub(p, at.hips));
-      return [n, { p, prev: [p[0] - (vel[0] + v[0]) * dt, p[1] - (vel[1] + v[1]) * dt, p[2] - (vel[2] + v[2]) * dt], r: radius(n), w: 1 / MASS[n.replace(/[LR]$/, '')], press: 0, n: [0, 1, 0] }];
-    })) as Record<RagName, RagPoint>;
-    this.all = Object.values(this.points);
-    const d = (a: RagPoint, b: RagPoint) => len(sub(a.p, b.p));
-    for (const [a, b] of [...BONES, ...BRACES]) this.sticks.push({ a: this.points[a], b: this.points[b], len: d(this.points[a], this.points[b]) });
-    for (const [a, b, k] of REACH) {
-      // (Of the limb's full reach, its two bones end to end.)
-      const mid = this.points[BONES.find(([x, y]) => x === a && BONES.some(([u, v]) => u === y && v === b))![1]];
-      this.sticks.push({ a: this.points[a], b: this.points[b], len: (d(this.points[a], mid) + d(mid, this.points[b])) * k, min: true });
-    }
-    // The hinge axes. A knee's is her left carried round with the thigh (so
-    // the shin folds back); an elbow's the same with the upper arm (so the
-    // forearm folds forward). If the joint's bent as she's found, its axis is
-    // the one it's bent about.
-    const { down, left } = this.frame();
-    for (const s of ['L', 'R'] as const) for (const [name, a, b, c, sign] of [[`knee${s}`, `upperLeg${s}`, `lowerLeg${s}`, `foot${s}`, 1], [`elbow${s}`, `upperArm${s}`, `lowerArm${s}`, `hand${s}`, -1]] as ['kneeL', RagName, RagName, RagName, number][]) {
-      const A = this.points[a], B = this.points[b], C = this.points[c];
-      const bone = unit(sub(B.p, A.p)), next = unit(sub(C.p, B.p));
-      const usual = carried(down, bone, left), bend = cross(bone, next), bent = len(bend);
-      const about: Vec3 = [bend[0] * sign / (bent || 1), bend[1] * sign / (bent || 1), bend[2] * sign / (bent || 1)];
+    const R = (this.rapier = new RAPIER.World({ x: 0, y: -9.81, z: 0 }));
+    R.timestep = frame;
+    R.integrationParameters.numSolverIterations = 8;
+
+    // What she can hit: the ground and the blocks.
+    const still = (hx: number, hy: number, hz: number, x: number, y: number, z: number) =>
+      R.createCollider(RAPIER.ColliderDesc.cuboid(hx, hy, hz).setTranslation(x, y, z).setFriction(0.8).setRestitution(0));
+    still(1e5, 10, 1e5, 0, -10, 0);
+    for (const b of world.blocks) still((b.max[0] - b.min[0]) / 2, (b.max[1] - b.min[1]) / 2, (b.max[2] - b.min[2]) / 2, (b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2);
+
+    // Her trunk's frame, and each part's from it.
+    const up = unit(sub(at.chest, at.hips));
+    const l0 = sub(at.upperArmL, at.upperArmR), l1 = sub(at.upperLegL, at.upperLegR);
+    const left = square([l0[0] + l1[0], l0[1] + l1[1], l0[2] + l1[2]], up);
+    const front = cross(left, up), down: Vec3 = [-up[0], -up[1], -up[2]];
+    /** A limb's two bones' frames: the hinge between them is its x. If it's bent as she's found, that's the axis it's bent about; straight, her left carried round with the limb from hanging down. */
+    const limb = (a: Vec3, b: Vec3, c: Vec3, foldsBack: boolean): [Quat, Quat, Vec3] => {
+      const upper = unit(sub(b, a)), lower = unit(sub(c, b));
+      const usual = carried(down, upper, left), bend = cross(upper, lower), bent = len(bend), sign = foldsBack ? 1 : -1;
+      const about: Vec3 = [(bend[0] * sign) / (bent || 1), (bend[1] * sign) / (bent || 1), (bend[2] * sign) / (bent || 1)];
       const k = dot(about, usual) > -0.2 ? Math.min(1, bent / 0.3) : 0;
-      let axis: Vec3 = [usual[0] * (1 - k) + about[0] * k, usual[1] * (1 - k) + about[1] * k, usual[2] * (1 - k) + about[2] * k];
-      const along = dot(axis, bone);
-      axis = unit([axis[0] - bone[0] * along, axis[1] - bone[1] * along, axis[2] - bone[2] * along]);
-      const p: Vec3 = [B.p[0] + axis[0] * AXIS, B.p[1] + axis[1] * AXIS, B.p[2] + axis[2] * AXIS], v = cross(spin, sub(p, at.hips));
-      const pt: RagPoint = { p, prev: [p[0] - (vel[0] + v[0]) * dt, p[1] - (vel[1] + v[1]) * dt, p[2] - (vel[2] + v[2]) * dt], r: 0, w: 1 / 0.8, press: 0, n: [0, 1, 0] };
-      this.axes[name] = pt;
-      this.sticks.push({ a: B, b: pt, len: AXIS }, { a: A, b: pt, len: d(A, pt) });
+      const x = square([usual[0] * (1 - k) + about[0] * k, usual[1] * (1 - k) + about[1] * k, usual[2] * (1 - k) + about[2] * k], upper);
+      const y1: Vec3 = [-upper[0], -upper[1], -upper[2]];
+      // (The lower bone's own, about the same hinge as near as it lies.)
+      const y2: Vec3 = [-lower[0], -lower[1], -lower[2]], x2 = square(x, y2);
+      return [frameQuat(x, y1, cross(x, y1)), frameQuat(x2, y2, cross(x2, y2)), x2];
+    };
+    const trunk = frameQuat(left, up, front);
+    const headUp = unit(sub(at.crown, at.neck)), headLeft = square(left, headUp);
+
+    /** A body for a part: at `origin`, turned to its frame q, moving as the whole of her is. */
+    const make = (part: RagPart, origin: Vec3, q: Quat, centre: Vec3) => {
+      const v = cross(spin, sub(centre, at.hips));
+      const b = R.createRigidBody(RAPIER.RigidBodyDesc.dynamic()
+        .setTranslation(origin[0], origin[1], origin[2]).setRotation({ x: q[0], y: q[1], z: q[2], w: q[3] })
+        .setLinvel(vel[0] + v[0], vel[1] + v[1], vel[2] + v[2]).setAngvel({ x: spin[0], y: spin[1], z: spin[2] })
+        .setLinearDamping(0.05).setAngularDamping(0.6).setCcdEnabled(true));
+      this.body[part] = b; this.q0[part] = q;
+      return b;
+    };
+    /** A capsule on a body, from one point to another (in the body's own frame), of a mass. */
+    const capsule = (b: RAPIER.RigidBody, p: Vec3, q: Vec3, r: number, mass: number) => {
+      const d = sub(q, p), l = len(d), c = mid(p, q);
+      // (Rapier's capsules lie along y: turned to lie along d.)
+      const y: Vec3 = l > 1e-6 ? [d[0] / l, d[1] / l, d[2] / l] : [0, 1, 0];
+      const x = square(Math.abs(y[0]) < 0.9 ? [1, 0, 0] : [0, 0, 1], y), rot = frameQuat(x, y, cross(x, y));
+      const col = R.createCollider(RAPIER.ColliderDesc.capsule(Math.max(0.005, l / 2), r)
+        .setTranslation(c[0], c[1], c[2]).setRotation({ x: rot[0], y: rot[1], z: rot[2], w: rot[3] })
+        .setMass(mass).setFriction(0.8).setRestitution(0), b);
+      this.mine.add(col.handle);
+    };
+    /** A world point in a body's own frame. */
+    const into = (part: RagPart, origin: Vec3, p: Vec3): Vec3 => qrot(qinv(this.q0[part]), sub(p, origin));
+    const ride = (n: RagName, part: RagPart, origin: Vec3) => { this.at[n] = { part, local: into(part, origin, at[n]) }; };
+
+    // Her trunk: a pelvis and a chest, jointed at her waist; her head on her neck.
+    const hipGap = len(l1), shoulderGap = len(l0);
+    const pelvis = make('pelvis', at.hips, trunk, mid(at.hips, at.chest));
+    capsule(pelvis, [0, 0, 0], into('pelvis', at.hips, at.chest), 0.11, MASS.pelvis * 0.5);
+    capsule(pelvis, into('pelvis', at.hips, at.upperLegL), into('pelvis', at.hips, at.upperLegR), 0.1, MASS.pelvis * 0.5);
+    const chest = make('chest', at.chest, trunk, mid(at.chest, at.neck));
+    capsule(chest, [0, 0, 0], into('chest', at.chest, at.neck), 0.115, MASS.chest * 0.5);
+    {
+      // (Across her shoulders, just inside the joints.)
+      const a = into('chest', at.chest, at.upperArmL), b = into('chest', at.chest, at.upperArmR), k = Math.max(0, 1 - 0.14 / shoulderGap) / 2;
+      capsule(chest, [a[0] * (0.5 + k) + b[0] * (0.5 - k), a[1] - 0.03, a[2]], [b[0] * (0.5 + k) + a[0] * (0.5 - k), b[1] - 0.03, b[2]], 0.09, MASS.chest * 0.5);
     }
-    this.every = [...this.all, ...Object.values(this.axes)];
-    for (const [a, b, k] of TONE) this.tone.push({ a: this.points[a], b: this.points[b], k });
-    for (const [a, b, r] of SOLIDS) this.solids.push({ a: this.points[a], b: this.points[b], r });
-    SOLIDS.forEach((x, i) => SOLIDS.forEach((y, j) => { if (j > i && !JOINED(x, y)) this.pairs.push([i, j]); }));
-    for (const [a, b, l, k] of TUCK) this.pulls.push({ a: this.points[a], b: this.points[b], len: l, k });
-    // (Loosely extended: a leg to nine tenths of its reach, an arm to three quarters.)
-    for (const s of ['L', 'R'] as const) for (const [a, m, b, k] of [[`upperLeg${s}`, `lowerLeg${s}`, `foot${s}`, 0.9], [`upperArm${s}`, `lowerArm${s}`, `hand${s}`, 0.75]] as [RagName, RagName, RagName, number][]) {
-      this.eases.push({ a: this.points[a], b: this.points[b], len: (d(this.points[a], this.points[m]) + d(this.points[m], this.points[b])) * k });
+    const head = make('head', at.neck, frameQuat(headLeft, headUp, cross(headLeft, headUp)), at.head);
+    {
+      const h = into('head', at.neck, at.head), c = into('head', at.neck, at.crown);
+      capsule(head, h, mid(h, c), Math.max(0.09, len(sub(c, h)) * 0.55), MASS.head);
     }
-    // (Started out of anything it's in, without that becoming speed.)
-    for (const pt of this.all) { const was = [...pt.p]; this.collide(pt); for (let i = 0; i < 3; i++) pt.prev[i] += pt.p[i] - was[i]; pt.press = 0; }
+    for (const n of ['hips', 'upperLegL', 'upperLegR'] as const) ride(n, 'pelvis', at.hips);
+    for (const n of ['chest', 'neck', 'upperArmL', 'upperArmR'] as const) ride(n, 'chest', at.chest);
+    for (const n of ['head', 'crown'] as const) ride(n, 'head', at.neck);
+
+    /** A joint between two parts at a world point: a hinge about their shared x, or a ball. No touching between the two it joins. */
+    const join = <K extends 'hinge' | 'ball'>(type: K, a: RagPart, b: RagPart, p: Vec3): K extends 'hinge' ? RAPIER.RevoluteImpulseJoint : RAPIER.SphericalImpulseJoint => {
+      const pa = this.body[a].translation(), pb = this.body[b].translation();
+      const l1 = qrot(qinv(this.q0[a]), sub(p, [pa.x, pa.y, pa.z])), l2 = qrot(qinv(this.q0[b]), sub(p, [pb.x, pb.y, pb.z]));
+      const a1 = { x: l1[0], y: l1[1], z: l1[2] }, a2 = { x: l2[0], y: l2[1], z: l2[2] };
+      const data = type === 'hinge' ? RAPIER.JointData.revolute(a1, a2, { x: 1, y: 0, z: 0 }) : RAPIER.JointData.spherical(a1, a2);
+      const j = R.createImpulseJoint(data, this.body[a], this.body[b], true);
+      j.setContactsEnabled(false);
+      return j as never;
+    };
+    this.balls.push({ joint: join('ball', 'pelvis', 'chest', at.chest), kind: 'waist' }, { joint: join('ball', 'chest', 'head', at.neck), kind: 'neck' });
+
+    // Her limbs.
+    for (const s of ['L', 'R'] as const) {
+      const [qu, qf] = limb(at[`upperArm${s}`], at[`lowerArm${s}`], at[`hand${s}`], false);
+      const upper = make(`upperArm${s}`, at[`upperArm${s}`], qu, mid(at[`upperArm${s}`], at[`lowerArm${s}`]));
+      capsule(upper, [0, 0, 0], into(`upperArm${s}`, at[`upperArm${s}`], at[`lowerArm${s}`]), 0.048, MASS.upperArm);
+      const fore = make(`forearm${s}`, at[`lowerArm${s}`], qf, mid(at[`lowerArm${s}`], at[`hand${s}`]));
+      // (Her forearm and hand as one: to her fingers' roots.)
+      capsule(fore, [0, 0, 0], into(`forearm${s}`, at[`lowerArm${s}`], at[`middle1${s}`]), 0.042, MASS.forearm);
+      ride(`lowerArm${s}`, `upperArm${s}`, at[`upperArm${s}`]);
+      ride(`hand${s}`, `forearm${s}`, at[`lowerArm${s}`]); ride(`middle1${s}`, `forearm${s}`, at[`lowerArm${s}`]);
+      this.balls.push({ joint: join('ball', 'chest', `upperArm${s}`, at[`upperArm${s}`]), kind: 'shoulder' });
+      this.hinges.push({ joint: join('hinge', `upperArm${s}`, `forearm${s}`, at[`lowerArm${s}`]), kind: 'elbow' });
+
+      const [qt, qs, kneeAxis] = limb(at[`upperLeg${s}`], at[`lowerLeg${s}`], at[`foot${s}`], true);
+      const thigh = make(`thigh${s}`, at[`upperLeg${s}`], qt, mid(at[`upperLeg${s}`], at[`lowerLeg${s}`]));
+      // (No thicker than leaves her thighs clear of each other at the hips.)
+      capsule(thigh, [0, 0, 0], into(`thigh${s}`, at[`upperLeg${s}`], at[`lowerLeg${s}`]), Math.min(0.07, hipGap * 0.42), MASS.thigh);
+      const shin = make(`shin${s}`, at[`lowerLeg${s}`], qs, mid(at[`lowerLeg${s}`], at[`foot${s}`]));
+      capsule(shin, [0, 0, 0], into(`shin${s}`, at[`lowerLeg${s}`], at[`foot${s}`]), 0.055, MASS.shin);
+      // Her foot: toes along its z, hinged at the ankle about the knee's axis.
+      const toes = unit(sub(at[`toe${s}`], at[`foot${s}`])), fx = square(kneeAxis, toes);
+      const foot = make(`foot${s}`, at[`foot${s}`], frameQuat(fx, cross(toes, fx), toes), mid(at[`foot${s}`], at[`toe${s}`]));
+      capsule(foot, [0, 0, 0], into(`foot${s}`, at[`foot${s}`], at[`toe${s}`]), 0.05, MASS.foot);
+      ride(`lowerLeg${s}`, `thigh${s}`, at[`upperLeg${s}`]); ride(`foot${s}`, `shin${s}`, at[`lowerLeg${s}`]); ride(`toe${s}`, `foot${s}`, at[`foot${s}`]);
+      this.balls.push({ joint: join('ball', 'pelvis', `thigh${s}`, at[`upperLeg${s}`]), kind: 'hip' });
+      this.hinges.push({ joint: join('hinge', `thigh${s}`, `shin${s}`, at[`lowerLeg${s}`]), kind: 'knee' }, { joint: join('hinge', `shin${s}`, `foot${s}`, at[`foot${s}`]), kind: 'ankle' });
+    }
+
+    // Their ranges. (A ball's, about each of its axes; the right side's out-and-across and twist mirrored.)
+    const limit = (j: RAPIER.ImpulseJoint, axis: number, lo: number, hi: number) => raw(j).jointSetLimits(j.handle, axis, lo, hi);
+    for (const h of this.hinges) limit(h.joint, RAPIER.JointAxis.AngX, JOINTS[h.kind].x[0], JOINTS[h.kind].x[1]);
+    this.balls.forEach((b, i) => {
+      const r = JOINTS[b.kind], right = (b.kind === 'shoulder' || b.kind === 'hip') && this.sideOf(i) === 'R';
+      limit(b.joint, RAPIER.JointAxis.AngX, r.x[0], r.x[1]);
+      limit(b.joint, RAPIER.JointAxis.AngY, right ? -r.y[1] : r.y[0], right ? -r.y[0] : r.y[1]);
+      limit(b.joint, RAPIER.JointAxis.AngZ, right ? -r.z[1] : r.z[0], right ? -r.z[0] : r.z[1]);
+    });
+    this.muscles();
   }
+
+  /** Which side a ball joint is on (they're made waist, neck, then left shoulder, left hip, right shoulder, right hip). */
+  private sideOf(i: number): 'L' | 'R' { return i < 4 ? 'L' : 'R'; }
 
   step(frame: number) {
-    // (Once she's lain all but still for half a second she's left so: no trembling where parts of her rest on each other.)
-    if (this.quiet > 0.7) return;
-    for (let k = 0; k < SUBSTEPS; k++) this.substep(frame / SUBSTEPS);
-    this.quiet = this.speed(frame) < 0.15 && this.tuck < 0.03 && this.all.some((pt) => pt.press > 0) ? this.quiet + frame : 0;
-    if (this.quiet > 0.7) for (const pt of this.every) pt.prev = [...pt.p];
-  }
-
-  private substep(dt: number) {
-    const drag = 0.004;
-    this.shape(dt);
-    // Her joints' resistance: the rate each pair is closing or opening at, some of it taken off, shared by mass.
-    for (const { a, b, k } of this.tone) {
-      const d = unit(sub(b.p, a.p));
-      const rate = dot(sub(sub(b.p, b.prev), sub(a.p, a.prev)), d) * (k / SUBSTEPS) / (a.w + b.w);
-      for (let i = 0; i < 3; i++) { a.prev[i] -= d[i] * rate * a.w; b.prev[i] += d[i] * rate * b.w; }
-    }
-    for (const pt of this.every) {
-      const { p, prev } = pt;
-      const v: Vec3 = [p[0] - prev[0], p[1] - prev[1], p[2] - prev[2]];
-      // (The air slows her light parts more than her heavy ones: falling, her hands and feet trail above her trunk.)
-      const keep = pt.r ? 1 - Math.min(0.5, drag * len(v) * Math.min(3, pt.w * 6)) : 1;
-      pt.prev = [...p];
-      p[0] += v[0] * keep; p[1] += v[1] * keep - G * dt * dt; p[2] += v[2] * keep;
-      pt.press = 0;
-    }
-    for (let it = 0; it < 9; it++) {
-      for (const s of this.sticks) {
-        const { a, b } = s;
-        const d = sub(b.p, a.p), l = len(d) || 1e-6;
-        if (s.min && l >= s.len) continue;
-        const k = (l - s.len) / l / (a.w + b.w);
-        move(a, d, k * a.w); move(b, d, -k * b.w);
-      }
-      this.joints();
-      if (it % 3 === 2) this.apart();
-      for (const pt of this.all) this.collide(pt);
-    }
-    // (Her bones and joints have the last word: whatever else gave, her bones are their length and her joints in their range.)
-    for (let it = 0; it < 4; it++) {
-      if ((it === 1 || it === 2)) this.joints();
-      for (const s of this.sticks) {
-        if (s.min) continue;
-        const { a, b } = s, d = sub(b.p, a.p), l = len(d) || 1e-6, k = (l - s.len) / l / (a.w + b.w);
-        move(a, d, k * a.w); move(b, d, -k * b.w);
-      }
-    }
-    // Friction where she touches: the slide along the surface cut by up to
-    // what the press there can hold (Coulomb's), and a little always, so she
-    // comes to rest.
-    for (const pt of this.all) {
-      if (!pt.press) continue;
-      const v = sub(pt.p, pt.prev), vn = dot(v, pt.n);
-      const t: Vec3 = [v[0] - pt.n[0] * vn, v[1] - pt.n[1] * vn, v[2] - pt.n[2] * vn], tl = len(t);
-      if (tl < 1e-9) continue;
-      const cut = Math.min(1, (0.5 * pt.press + 0.02 * tl + 2e-5) / tl);
-      for (let i = 0; i < 3; i++) pt.prev[i] += t[i] * cut;
-    }
-    // A body doesn't bounce. Her bones are sticks, and a hard landing leaves
-    // them a little compressed, which the next steps give back as a spring
-    // would; in flesh that's lost. So while she's pressed against something,
-    // what her middle (her whole mass) has of speed away from it goes, most
-    // of it each step, taken off every point alike (her tumbling isn't
-    // touched, nor her slide along it).
-    const away: Vec3 = [0, 0, 0];
-    for (const pt of this.all) if (pt.press) for (let i = 0; i < 3; i++) away[i] += pt.n[i] * pt.press;
-    if (len(away) > 1e-9) {
-      const n = unit(away);
-      let m = 0, vn = 0;
-      for (const pt of this.every) { m += 1 / pt.w; vn += dot(sub(pt.p, pt.prev), n) / pt.w; }
-      vn /= m;
-      if (vn > 0) for (const pt of this.every) for (let i = 0; i < 3; i++) pt.prev[i] += n[i] * vn * 0.6;
-    }
+    this.shape(frame);
+    this.rapier.timestep = frame;
+    this.rapier.step();
+    this.cache = null;
   }
 
   /**
-   * The shape of the fall: how tucked she should be now, and her muscles
-   * drawing her toward it. Flung loose for the first moments after the hit;
-   * tucked while she's tumbling fast against things, or coming down on the
-   * ground within half a second; loosely gathered falling through open air;
-   * letting go as she slows, to limp.
+   * The shape of the fall: how tucked she should be now, and her muscles set
+   * to it. Flung loose for the first moments after the hit; tucked while
+   * she's tumbling fast against things, or coming down on the ground within
+   * half a second; loosely gathered falling through open air; letting go as
+   * she slows, to limp.
    */
   private shape(dt: number) {
     this.age += dt;
-    const touching = this.all.some((pt) => pt.press > 0);
+    let touching = false;
+    for (const part of RAG_PARTS) {
+      const b = this.body[part];
+      for (let i = 0; i < b.numColliders() && !touching; i++) this.rapier.contactPairsWith(b.collider(i), (other) => { if (!this.mine.has(other.handle)) touching = true; });
+    }
     this.sinceTouch = touching ? 0 : this.sinceTouch + dt;
-    const h = this.points.hips, v = sub(h.p, h.prev), speed = len(v) / dt, vy = v[1] / dt;
-    const floor = floorBelow(this.world, h.p[0], h.p[1] + 0.5, h.p[2]);
-    const landing = vy < -3 && (h.p[1] - floor) / -vy < 0.5;
+    // (Rough ground: sliding or rolling along it she loses speed faster than its friction alone takes, and doesn't skid for half a kilometre.)
+    if (touching !== this.dragging) { this.dragging = touching; for (const part of RAG_PARTS) this.body[part].setLinearDamping(touching ? 0.9 : 0.05); }
+    const h = this.body.pelvis, p = h.translation(), v = h.linvel(), speed = Math.hypot(v.x, v.y, v.z);
+    const floor = floorBelow(this.world, p.x, p.y + 0.5, p.z);
+    const landing = v.y < -3 && (p.y - floor) / -v.y < 0.5;
     const fast = Math.min(1, Math.max(0, (speed - 2.5) / 4));
     const want = this.age < 0.18 ? 0 : landing ? 1 : this.sinceTouch < 0.5 ? fast : 0.35 * fast;
     // (Quick to tuck, slow to let go.)
     this.tuck += (want - this.tuck) * (1 - Math.exp(-dt * (want > this.tuck ? 9 : 1.6)));
-    // Her muscles. Not springs: each closes (or opens) its pair at a speed
-    // that goes with how far there is to go, and no faster than its top
-    // speed, by nudging the pair's closing speed toward that. So it can't
-    // whip her limbs or bounce her: once they're moving as fast as it wants,
-    // it does nothing, and at its length it holds.
-    const muscle = (a: RagPoint, b: RagPoint, l: number, gain: number, top: number, opens: boolean) => {
-      const d = sub(b.p, a.p), now = len(d);
-      if (now < 1e-6 || gain <= 0) return;
-      const u: Vec3 = [d[0] / now, d[1] / now, d[2] / now];
-      const closing = dot(sub(sub(b.p, b.prev), sub(a.p, a.prev)), u);
-      // (One that closes does nothing once it's closed; one that opens, once it's open.)
-      if (opens ? now >= l && closing >= 0 : now <= l && closing <= 0) return;
-      const want = Math.max(-top, Math.min(top, (l - now) * 7)) * dt;
-      const by = (want - closing) * Math.min(1, gain) / (a.w + b.w);
-      for (let i = 0; i < 3; i++) { a.prev[i] += u[i] * by * a.w; b.prev[i] -= u[i] * by * b.w; }
-    };
-    for (const { a, b, len: l, k } of this.pulls) muscle(a, b, l, k * 4 * this.tuck, 3, false);
-    // Let go, a limp limb doesn't stay folded: what was drawn in eases out
-    // again, slowly, to lie loosely extended. (So she ends sprawled, not
-    // with her heels in the air.)
-    // (For a couple of seconds after she's let go on the ground: then she's simply limp, and whatever's pinned stays folded.)
     this.limpFor = this.tuck < 0.3 && this.sinceTouch < 0.5 ? this.limpFor + dt : 0;
-    const easing = 0.12 * (1 - this.tuck) ** 2 * Math.max(0, 1 - this.limpFor / 2.5);
-    for (const { a, b, len: l } of this.eases) muscle(a, b, l, easing, 0.9, true);
-  }
-
-  /** Her solid parts kept out of each other: where two capsules overlap, pushed apart along the shortest way between their bones, each end by its share and its mass. */
-  private apart() {
-    const S = this.solids;
-    for (const [i, j] of this.pairs) {
-      const A = S[i], B = S[j], reach = A.r + B.r;
-      const p1 = A.a.p, q1 = B.a.p;
-      const d1 = sub(A.b.p, p1), d2 = sub(B.b.p, q1), r = sub(p1, q1);
-      // The closest points of the two segments (s along A, t along B).
-      const a = dot(d1, d1), e = dot(d2, d2), f = dot(d2, r), c = dot(d1, r), b = dot(d1, d2), den = a * e - b * b;
-      let s = den > 1e-9 ? Math.min(1, Math.max(0, (b * f - c * e) / den)) : 0.5;
-      let t = e > 1e-9 ? (b * s + f) / e : 0;
-      if (t < 0) { t = 0; s = Math.min(1, Math.max(0, -c / (a || 1))); } else if (t > 1) { t = 1; s = Math.min(1, Math.max(0, (b - c) / (a || 1))); }
-      const n: Vec3 = [p1[0] + d1[0] * s - q1[0] - d2[0] * t, p1[1] + d1[1] * s - q1[1] - d2[1] * t, p1[2] + d1[2] * s - q1[2] - d2[2] * t];
-      const dist = len(n);
-      if (dist >= reach || dist < 1e-6) continue;
-      // (Each end takes the push by how near the touch is to it; the sum of what's given either side is the same.)
-      const wa = [(1 - s), s], wb = [(1 - t), t];
-      const W = wa[0] * wa[0] * A.a.w + wa[1] * wa[1] * A.b.w + wb[0] * wb[0] * B.a.w + wb[1] * wb[1] * B.b.w;
-      const k = (reach - dist) / dist / W * 0.8;
-      // (Moved apart, mostly without that becoming speed: parts of her resting on each other don't bounce.)
-      for (const [pt, by] of [[A.a, k * wa[0] * A.a.w], [A.b, k * wa[1] * A.b.w], [B.a, -k * wb[0] * B.a.w], [B.b, -k * wb[1] * B.b.w]] as [RagPoint, number][]) {
-        move(pt, n, by);
-        for (let c = 0; c < 3; c++) pt.prev[c] += n[c] * by * 0.7;
-      }
-    }
-  }
-
-  /** Her trunk's frame: up (hips to chest), her left, her front, and down. */
-  private frame() {
-    const P = this.points;
-    const up = unit(sub(P.chest.p, P.hips.p));
-    const l0 = sub(P.upperArmL.p, P.upperArmR.p), l1 = sub(P.upperLegL.p, P.upperLegR.p);
-    let left: Vec3 = [l0[0] + l1[0], l0[1] + l1[1], l0[2] + l1[2]];
-    const lu = dot(left, up);
-    left = unit([left[0] - up[0] * lu, left[1] - up[1] * lu, left[2] - up[2] * lu]);
-    return { up, left, front: cross(left, up), down: [-up[0], -up[1], -up[2]] as Vec3 };
-  }
-
-  /** Which way a knee faces (the side its shin can't fold to), and which way the point of an elbow faces (the side its forearm can't fold to). World, unit. */
-  kneeFront(s: 'L' | 'R'): Vec3 {
-    const knee = this.points[`lowerLeg${s}`];
-    return unit(cross(sub(knee.p, this.points[`upperLeg${s}`].p), sub(this.axes[`knee${s}`].p, knee.p)));
-  }
-  elbowBack(s: 'L' | 'R'): Vec3 {
-    const elbow = this.points[`lowerArm${s}`];
-    return unit(cross(sub(this.axes[`elbow${s}`].p, elbow.p), sub(elbow.p, this.points[`upperArm${s}`].p)));
+    this.muscles();
   }
 
   /**
-   * Her joints' range.
-   *
-   * Knees and elbows are hinges about their own axes (the extra point each
-   * thigh and upper arm carries): the shin stays square to its knee's axis
-   * and folds back only, to 150° or so; the forearm likewise, folding forward.
-   *
-   * Hips: the thigh swings forward to 125° and back 25°, out to the side 50°
-   * and across 20°, and twists 45° either way. Shoulders: the upper arm goes
-   * anywhere but far behind her back or across her chest, and twists a
-   * quarter turn either way. Ankles: toes to the knee's front, the foot
-   * from 35° up to 75° pointed. Wrists within 70° of the forearm's line;
-   * her neck and head near the line of her back.
-   *
-   * Each limit moves the points either side of the joint in opposite ways,
-   * shared by mass.
+   * Her muscles, as motors in her joints: each draws its joint toward its
+   * tucked angle, as hard as she's tucked, and always resists turning a
+   * little (her tone). Let go on the ground, her knees and elbows ease
+   * nearly straight for a couple of seconds, so she ends sprawled and not
+   * folded up; then she's simply limp.
    */
-  private joints() {
-    const P = this.points;
-    const { up, left, front, down } = this.frame();
-    /** A hinge at b, between a and c, about the axis b-to-ax: c kept square to the axis, and b on the +g side of the line a-c (by at least `least`), so it folds one way only. */
-    const hinge = (a: RagPoint, b: RagPoint, c: RagPoint, g: Vec3, least: number, ax: RagPoint) => {
-      const W = b.w + (a.w + c.w) / 4;
-      const push = (dir: Vec3, by: number) => { move(b, dir, (by * b.w) / W); move(a, dir, (-by * a.w) / (2 * W)); move(c, dir, (-by * c.w) / (2 * W)); };
-      const mid = (): Vec3 => [(a.p[0] + c.p[0]) / 2, (a.p[1] + c.p[1]) / 2, (a.p[2] + c.p[2]) / 2];
-      // Square to the axis: the far end c brought into the plane through b
-      // that the axis is square to. Exactly (each of the three points moved
-      // along how the measure changes with it, by its mass), so it adds no
-      // spin or speed of its own.
-      {
-        const A = sub(ax.p, b.p), S = sub(c.p, b.p), C = dot(S, A) / AXIS;
-        const gb: Vec3 = [-(A[0] + S[0]) / AXIS, -(A[1] + S[1]) / AXIS, -(A[2] + S[2]) / AXIS];
-        const lam = -C / (c.w * dot(A, A) / (AXIS * AXIS) + ax.w * dot(S, S) / (AXIS * AXIS) + b.w * dot(gb, gb));
-        move(c, A, (lam * c.w) / AXIS); move(ax, S, (lam * ax.w) / AXIS); move(b, gb, lam * b.w);
-      }
-      const off = dot(sub(b.p, mid()), g);
-      if (off < least) push(g, least - off);
-    };
-    /** The bone from base to tip turned to point along `to` (a unit vector), the two ends moved oppositely. */
-    const point = (base: RagPoint, tip: RagPoint, to: Vec3) => {
-      const d = sub(tip.p, base.p), l = len(d);
-      const fix: Vec3 = [to[0] * l - d[0], to[1] * l - d[1], to[2] * l - d[2]], W = base.w + tip.w;
-      move(tip, fix, tip.w / W); move(base, fix, -base.w / W);
-    };
-    /** Kept within `max` radians of `axis` (from base out to tip). */
-    const cone = (base: RagPoint, tip: RagPoint, axis: Vec3, max: number) => {
-      const d = sub(tip.p, base.p), l = len(d), c = dot(d, axis) / (l || 1);
-      if (c >= Math.cos(max)) return;
-      let perp: Vec3 = [d[0] / l - axis[0] * c, d[1] / l - axis[1] * c, d[2] / l - axis[2] * c];
-      perp = len(perp) > 1e-6 ? unit(perp) : front;
-      point(base, tip, [axis[0] * Math.cos(max) + perp[0] * Math.sin(max), axis[1] * Math.cos(max) + perp[1] * Math.sin(max), axis[2] * Math.cos(max) + perp[2] * Math.sin(max)]);
-    };
-    /** A limb's twist (its hinge axis against where that would be untwisted), kept within `max` radians: the axis point turned about the bone, against the joint it hangs off. */
-    const twist = (root: RagPoint, joint: RagPoint, axis: RagPoint, max: number) => {
-      const bone = unit(sub(joint.p, root.p));
-      if (dot(bone, down) < -0.75) return;
-      const now = sub(axis.p, joint.p), usual = carried(down, bone, left);
-      const angle = Math.atan2(dot(cross(usual, now), bone), dot(usual, now));
-      if (Math.abs(angle) <= max) return;
-      const to = Math.sign(angle) * max, c = Math.cos(to), sn = Math.sin(to), side = cross(bone, usual);
-      const want: Vec3 = [(usual[0] * c + side[0] * sn) * AXIS, (usual[1] * c + side[1] * sn) * AXIS, (usual[2] * c + side[2] * sn) * AXIS];
-      const fix = sub(want, now), W = axis.w + joint.w;
-      move(axis, fix, axis.w / W); move(joint, fix, -joint.w / W);
-    };
-    const mixed = (a: Vec3, ka: number, b: Vec3, kb: number): Vec3 => unit([a[0] * ka + b[0] * kb, a[1] * ka + b[1] * kb, a[2] * ka + b[2] * kb]);
-    const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
-    for (const s of ['L', 'R'] as const) {
-      const side = s === 'L' ? 1 : -1;
-      const hip = P[`upperLeg${s}`], knee = P[`lowerLeg${s}`], ankle = P[`foot${s}`], toe = P[`toe${s}`];
-      const shoulder = P[`upperArm${s}`], elbow = P[`lowerArm${s}`], wrist = P[`hand${s}`];
-      // Hips: forward and back, and out and across, each within its range.
-      {
-        const t = unit(sub(knee.p, hip.p));
-        const out = Math.asin(clamp(dot(t, left) * side, -1, 1)), fwd = Math.atan2(dot(t, front), dot(t, down));
-        const o2 = clamp(out, -0.35, 0.87), f2 = clamp(fwd, -0.44, 2.18);
-        if ((o2 !== out || f2 !== fwd)) {
-          const c = Math.cos(o2), l = Math.sin(o2) * side;
-          point(hip, knee, [down[0] * c * Math.cos(f2) + front[0] * c * Math.sin(f2) + left[0] * l, down[1] * c * Math.cos(f2) + front[1] * c * Math.sin(f2) + left[1] * l, down[2] * c * Math.cos(f2) + front[2] * c * Math.sin(f2) + left[2] * l]);
-        }
-        twist(hip, knee, this.axes[`knee${s}`], 0.8);
-      }
-      // Knees: about their axis only, the shin folding back.
-      const kAxis = unit(sub(this.axes[`knee${s}`].p, knee.p));
-      hinge(hip, knee, ankle, unit(cross(sub(knee.p, hip.p), kAxis)), 0.004, this.axes[`knee${s}`]);
-      // Ankles: toes the way the knee faces, the foot from 35° up toward the
-      // shin to 75° pointed away along it (so lying face down her feet lie
-      // flat, not propped on their toes), and 55° to either side.
-      const shin = unit(sub(ankle.p, knee.p));
-      cone(ankle, toe, mixed(unit(cross(shin, kAxis)), Math.cos(0.35), shin, Math.sin(0.35)), 0.96);
-      // Shoulders: the upper arm anywhere but far behind her back or across her chest.
-      cone(shoulder, elbow, mixed(front, 0.45, left, 0.6 * side), 2.0);
-      twist(shoulder, elbow, this.axes[`elbow${s}`], 1.5);
-      // Elbows: about their axis only, the forearm folding forward.
-      const eAxis = unit(sub(this.axes[`elbow${s}`].p, elbow.p));
-      hinge(shoulder, elbow, wrist, unit(cross(eAxis, sub(elbow.p, shoulder.p))), 0.003, this.axes[`elbow${s}`]);
-      // Wrists: the hand within 70° of the line of the forearm.
-      cone(wrist, P[`middle1${s}`], unit(sub(wrist.p, elbow.p)), 1.2);
+  private muscles() {
+    const t = this.tuck, tone = TONE + (TONE_TUCKED - TONE) * t;
+    const easing = (1 - t) ** 2 * Math.max(0, 1 - this.limpFor / 2.5) * (this.sinceTouch < 0.5 ? 1 : 0);
+    for (const { joint, kind } of this.hinges) {
+      const [to, k] = TUCK[kind];
+      const ease = kind === 'ankle' ? 0 : 14 * easing;
+      // (Tucked, toward the fold; let go, toward a slight bend.)
+      const stiff = k * t + ease, target = stiff > 1e-6 ? (to * k * t + (kind === 'knee' ? 0.15 : -0.25) * ease) / stiff : 0;
+      motor(joint, RAPIER.JointAxis.AngX, target, stiff, tone);
     }
-    // Neck and head: near the line of her back.
-    cone(P.chest, P.neck, up, 0.5);
-    cone(P.neck, P.crown, up, 0.9);
-  }
-
-  /** Out of the ground and any block, along the shortest way, noting how hard it was pressed there. */
-  private collide(pt: RagPoint) {
-    const { p, r } = pt;
-    if (p[1] < r) { pt.press += r - p[1]; p[1] = r; pt.n = [0, 1, 0]; }
-    for (const b of this.world.blocks) {
-      if (p[0] <= b.min[0] - r || p[0] >= b.max[0] + r || p[1] <= b.min[1] - r || p[1] >= b.max[1] + r || p[2] <= b.min[2] - r || p[2] >= b.max[2] + r) continue;
-      const pen = [p[0] - (b.min[0] - r), b.max[0] + r - p[0], p[1] - (b.min[1] - r), b.max[1] + r - p[1], p[2] - (b.min[2] - r), b.max[2] + r - p[2]];
-      const i = pen.indexOf(Math.min(...pen));
-      const axis = i >> 1, sign = i & 1 ? 1 : -1;
-      pt.press += pen[i];
-      p[axis] = sign > 0 ? b.max[axis] + r : b.min[axis] - r;
-      pt.n = [0, 0, 0]; pt.n[axis] = sign;
+    for (const { joint, kind } of this.balls) {
+      const [to, k] = TUCK[kind];
+      motor(joint, RAPIER.JointAxis.AngX, to, k * t, tone);
+      motor(joint, RAPIER.JointAxis.AngY, 0, 0, tone);
+      motor(joint, RAPIER.JointAxis.AngZ, 0, kind === 'hip' || kind === 'shoulder' ? 0 : k * t, tone);
     }
   }
 
-  /** Where it is (its hips), and how fast it's still moving (m/s; its fastest point). */
-  get centre(): Vec3 { return [...this.points.hips.p]; }
-  speed(dt: number) {
-    return Math.max(...this.all.map((pt) => len(sub(pt.p, pt.prev)))) / (dt / SUBSTEPS);
+  /** Where each of her points is now (world). */
+  get points(): Record<RagName, { p: Vec3 }> {
+    if (this.cache) return this.cache;
+    const out = {} as Record<RagName, { p: Vec3 }>;
+    for (const n of RAG_POINTS) {
+      const { part, local } = this.at[n], b = this.body[part], t = b.translation(), r = b.rotation();
+      const w = qrot([r.x, r.y, r.z, r.w], local);
+      out[n] = { p: [t.x + w[0], t.y + w[1], t.z + w[2]] };
+    }
+    return (this.cache = out);
   }
+
+  /** A part's turn now, and how it's turned since she was built (world: apply it to how a bone was turned then). */
+  turn(part: RagPart): Quat { const r = this.body[part].rotation(); return [r.x, r.y, r.z, r.w]; }
+  turned(part: RagPart): Quat { return qmul(this.turn(part), qinv(this.q0[part])); }
+
+  /** Which way a knee faces (the side its shin can't fold to), and which way the point of an elbow faces. World, unit. */
+  kneeFront(s: 'L' | 'R'): Vec3 { return qrot(this.turn(`thigh${s}`), [0, 0, 1]); }
+  elbowBack(s: 'L' | 'R'): Vec3 { return qrot(this.turn(`upperArm${s}`), [0, 0, -1]); }
+
+  /** Where it is (its hips), its centre of mass, and how fast it's still moving (m/s; its fastest part; 0 once it's come to rest). */
+  get centre(): Vec3 { const t = this.body.pelvis.translation(); return [t.x, t.y, t.z]; }
+  get middle(): Vec3 {
+    let m = 0; const c: Vec3 = [0, 0, 0];
+    for (const part of RAG_PARTS) { const b = this.body[part], k = b.mass(), w = b.worldCom(); m += k; c[0] += w.x * k; c[1] += w.y * k; c[2] += w.z * k; }
+    return [c[0] / m, c[1] / m, c[2] / m];
+  }
+  speed(_frame?: number) {
+    let most = 0;
+    for (const part of RAG_PARTS) { const b = this.body[part]; if (b.isSleeping()) continue; const v = b.linvel(), w = b.angvel(); most = Math.max(most, Math.hypot(v.x, v.y, v.z) + 0.3 * Math.hypot(w.x, w.y, w.z)); }
+    return most;
+  }
+
+  /** Done with: the engine's memory given back. */
+  dispose() { this.rapier.free(); }
 }

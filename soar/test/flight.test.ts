@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { Flyer, LANDING_TIME, RECOVER_TIME } from '../src/flight';
-import { RAG_POINTS, Ragdoll, type RagName } from '../src/ragdoll';
+import { RAG_POINTS, Ragdoll, ragdollReady, type RagName } from '../src/ragdoll';
 import { streamAt, type Vec3, type World } from '../src/world';
 import { DT, STANCE, openSky, climb, deg, dot, empty, flying, gliding, heading, keys, len, onLine, run, tallest, world, wrap } from './helpers';
 
@@ -422,6 +422,7 @@ describe('a parachute landing fall and getting up', () => {
 });
 
 describe('crashing', () => {
+  beforeAll(() => ragdollReady);
   const wall: World = { ...world, updrafts: [], blocks: [{ kind: 'rock', min: [-50, 0, 100], max: [50, 2000, 120] }] };
 
   it('flying into a rock knocks her out, keeping the speed she hit at', () => {
@@ -466,7 +467,7 @@ describe('crashing', () => {
     expect(f.mode).toBe('crashed');
     body(f);
     let still = 0;
-    const t = run(f, 12, keys(), (g) => { if (g.ragdoll && g.ragdoll.speed(DT) < 0.4) still += DT; return g.mode === 'ground'; });
+    const t = run(f, 12, keys(), (g) => { if (g.ragdoll && g.ragdoll.speed() < 0.4) still += DT; return g.mode === 'ground'; });
     expect(f.mode).toBe('ground');
     expect(t).toBeLessThan(11);
     expect(still).toBeGreaterThan(0.9);

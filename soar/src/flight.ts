@@ -190,7 +190,7 @@ export class Flyer {
     this.bodyForward = [Math.sin(this.yaw), 0, Math.cos(this.yaw)];
     this.bodyUp = [0, 1, 0];
     this.prevPos = [...this.pos];
-    this.ragdoll = null;
+    this.ragdoll?.dispose(); this.ragdoll = null;
     this.setMode('ground');
   }
 
@@ -508,7 +508,7 @@ export class Flyer {
   private crash(why: string) {
     this.message = why;
     this.crashVel = [...this.vel];
-    this.ragdoll = null;
+    this.ragdoll?.dispose(); this.ragdoll = null;
     this.crashTimer = 0; this.stillFor = 0;
     this.setMode('crashed');
   }
@@ -561,12 +561,12 @@ export class Flyer {
         this.yaw = Math.atan2(n[0], n[1]);
       }
       this.aoa = AOA_GLIDE; this.suit = 0; this.tuckArmed = false; this.settle();
-      this.ragdoll = null;
+      this.ragdoll?.dispose(); this.ragdoll = null;
       this.setMode('flying');
       this.recover = 1;
       return;
     }
-    this.ragdoll = null;
+    this.ragdoll?.dispose(); this.ragdoll = null;
     const floor = floorBelow(this.world, this.pos[0], this.pos[1] + 0.5, this.pos[2]);
     this.pos = [this.pos[0], floor + this.hip, this.pos[2]];
     this.prevPos = [...this.pos];
