@@ -38,7 +38,7 @@ const WALL_LAYERS = 12;
 /** How long (ms) the boom stays pulled in after what pulled it in is gone, before easing back out: so rough stone and gaps don't make it dart in and out. */
 const BOOM_RELEASE_MS = 300;
 /** How long (s, roughly) the boom takes to come in to a wall or the ground, and to go back out. */
-const BOOM_IN = 0.12;
+const BOOM_IN = 0.08;
 const BOOM_OUT = 0.35;
 
 /**
@@ -570,38 +570,40 @@ export class MonetViewer extends SplootViewer {
   }
 
   /**
-   * The boom `max` long, unless that puts the camera inside a broad mass of
-   * the scene (a rubble heap, a raised platform, a hillside rising past her
-   * head): rough and sloping, they're neither the ground under the boom
-   * (groundClear) nor a flat steep wall (wallClear), so the camera would end
-   * up buried in them. Then it comes back along the boom to just in front of
-   * the mass. Broad: solid on most of a ring round the camera, half an eye
-   * height `h` out; a column or a post is solid only close by, and the
-   * camera passes through it (it's faded, see seeThrough).
+   * The boom `max` long, unless a broad mass of the scene is in the way: a
+   * rubble heap, a raised platform, a rise reaching past her head. Rough and
+   * sloping, they're neither the ground under the boom (groundClear) nor a
+   * flat steep wall (wallClear), so the camera would go into or past them.
+   * The first one along the boom brings it in to just in front of it.
+   * Broad: solid on most of a ring round the point just inside it, half an
+   * eye height `h` out; a column or a post is solid only close by, and the
+   * boom passes through it (it's faded, see seeThrough).
    */
   private massClear(g: CollisionGrid, pivot: Vec3, fwd: Vec3, up: Vec3, max: number, h: number, r: number): number {
-    const at = (s: number): Vec3 => [pivot[0] - fwd[0] * s, pivot[1] - fwd[1] * s, pivot[2] - fwd[2] * s];
-    const end = at(max);
-    if (!g.inSmoothSolid(end)) return max;
+    const dir: Vec3 = [-fwd[0], -fwd[1], -fwd[2]];
+    const at = (s: number): Vec3 => [pivot[0] + dir[0] * s, pivot[1] + dir[1] * s, pivot[2] + dir[2] * s];
     const side = normalize(cross(up, Math.abs(up[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0])), ahead = cross(up, side);
-    let solid = 0;
-    for (let k = 0; k < 12; k++) {
-      const t = (k * Math.PI) / 6, o = 0.5 * h;
-      const p: Vec3 = [0, 1, 2].map((i) => end[i] + (side[i] * Math.cos(t) + ahead[i] * Math.sin(t)) * o) as Vec3;
-      if (g.inSmoothSolid(p)) solid++;
+    const broad = (c: Vec3) => {
+      let solid = 0;
+      for (let k = 0; k < 12; k++) {
+        const t = (k * Math.PI) / 6, o = 0.5 * h;
+        if (g.inSmoothSolid([0, 1, 2].map((i) => c[i] + (side[i] * Math.cos(t) + ahead[i] * Math.sin(t)) * o) as Vec3)) solid++;
+      }
+      return solid >= 7;
+    };
+    const step = g.voxel / 2, end = max + r;
+    let from = 0;
+    if (g.inSmoothSolid(pivot)) return max;  // her head's in it: nothing to say
+    for (let k = 0; k < 8 && from < end; k++) {
+      const t = g.raycast(at(from), dir, end - from);
+      if (t === null) return max;
+      const hit = from + t;
+      if (broad(at(hit + step))) return Math.max(0, Math.min(max, hit - r));
+      // Narrow: on through it.
+      from = hit + step;
+      while (from < end && g.inSmoothSolid(at(from))) from += step;
     }
-    if (solid < 7) return max;
-    // Back toward her to where the mass begins (a voxel at a time, then halved), less the camera's radius.
-    const step = g.voxel;
-    let s = max;
-    while (s > 0 && g.inSmoothSolid(at(s))) s -= step;
-    if (s <= 0) return 0;
-    let inside = Math.min(max, s + step);
-    for (let k = 0; k < 6; k++) {
-      const m = (s + inside) / 2;
-      if (g.inSmoothSolid(at(m))) inside = m; else s = m;
-    }
-    return Math.max(0, s - r);
+    return max;
   }
 
   /**
