@@ -14,7 +14,7 @@
  */
 
 import type { Ragdoll } from './ragdoll';
-import { type Block, type Updraft, type Vec3, type World, blockBelow, floorBelow, hitBlock, updraftAir, updraftCentre, windAt, catchOf } from './world';
+import { type Block, type Updraft, type Vec3, type World, blockBelow, floorBelow, hitBlock, windAt } from './world';
 
 export type Mode = 'ground' | 'air' | 'flying' | 'crashed';
 /**
@@ -62,14 +62,10 @@ const BRAKE = 6.5;
 /** How fast a full bank turns you, beyond the lift's turn (radians a second). */
 const TURN_RATE = 0.9;
 /** How fast an updraft turns her round with it, gripping fully (radians a second). */
-/** The most an updraft curves her path along its spiral (radians a second): her own full bank turns her faster. */
-const ASSIST_RATE = 0.8;
-/** How much of an updraft's swirl turns her with it (0-1). */
-const SWEEP = 0.85;
 /** How long her turn rate takes to follow what's asked of it (s): the momentum in a turn. */
 const SPIN_LAG = 0.35;
-/** In an updraft she climbs as fast as the air rises less this (m/s), up to CLIMB_MAX. */
-const CLIMB_SINK = 8, CLIMB_MAX = 110;
+/** How quickly a line eases out her drift across it (per second, right on it). */
+const LINE_DAMP = 0.8;
 
 const len = (v: Vec3) => Math.hypot(v[0], v[1], v[2]);
 const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -91,9 +87,16 @@ export class Flyer {
   guideBank = 0;
   /** How fast she's turning (radians a second): eased toward what's asked, so a turn has momentum. */
   spin = 0;
+  /** How fast a line's rising air is carrying her up (m/s, eased), on top of her glide. */
+  rise = 0;
   visualBank = 0;
-  /** How far she's inside an updraft (0-1): its swirl acts only along her path there. */
+  /** How near an updraft's line she is (0-1; eased): she lies along the way it carries her. */
   inAlong = 0;
+  nearLine = 0;
+  /** The lines' pull toward their cores (m/s²) and the way they run (unit), where she is. */
+  linePull: Vec3 = [0, 0, 0];
+  lineAlong: Vec3 = [0, 0, 0];
+  private lastHeading: number | null = null;
   tuck = 0;
   /** The air brake, 0 (off) to 1 (spread full into the wind), eased. */
   airBrake = 0;
@@ -169,7 +172,7 @@ export class Flyer {
     this.setMode('ground');
   }
 
-  private setMode(m: Mode) { if (m !== this.mode) { this.mode = m; this.modeTime = 0; } }
+  private setMode(m: Mode) { if (m !== this.mode) { this.mode = m; this.modeTime = 0; if (m !== 'flying') this.rise = 0; } }
 
   /** Height of the hips above whatever is under them. */
   get altitude() { return this.pos[1] - floorBelow(this.world, this.pos[0], this.pos[1], this.pos[2]); }
@@ -178,7 +181,7 @@ export class Flyer {
     this.prevPos = [...this.pos];
     this.modeTime += dt;
     const wind = windAt(this.world, this.pos[0], this.pos[1], this.pos[2]);
-    this.wind = wind.v; this.lift = wind.v[1]; this.updraft = wind.updraft; this.updraftShare = wind.share;
+    this.wind = wind.v; this.lift = wind.v[1]; this.updraft = wind.updraft; this.updraftShare = wind.share; this.nearLine = wind.line; this.linePull = wind.pull; this.lineAlong = wind.along;
     switch (this.mode) {
       case 'ground': this.walk(c, dt); break;
       case 'air': this.fall(c, dt); break;
@@ -307,69 +310,22 @@ export class Flyer {
   }
 
   /**
-   * An updraft helps; it never takes over. Inside it, its swirl only acts
-   * along her path (a tailwind flying with it, a headwind against), never
-   * across it, so she turns exactly where she steers and carries her
-   * momentum through the turn (inAlong). It curves her gently along its
-   * spiral and in toward its riding radius, a turn her own bank always
-   * overpowers; she climbs as the air rises; and she's carried with its
-   * corkscrew. None of it depends on her keys: steering never costs her lift
-   * or speed. Out in its catch, the air drawn in toward it just drifts her
-   * that way and curves her gently toward it (half the help at most, fading
- * out by its catch: three radii, or 260 m past its wall). She banks into the curve it adds, so the help shows.
+   * Near an updraft's line, the air's carrying her along it; she lies along
+   * the way it carries her (inAlong, how near a line she is), and banks into
+   * the curve it takes her round. No other help: the lines are the force.
    */
   private guide(_c: Controls, dt: number): number {
-    const u = this.updraft;
-    let turnRate = 0;
-    if (u && this.suit >= 0.1) turnRate = this.assist(u, dt);
-    else this.inAlong = ease(this.inAlong, 0, 6, dt);
-    // (Banked as the curve it adds needs, at this speed: tan(bank) = speed × turn rate / g.)
-    const want = Math.max(-1.1, Math.min(1.1, Math.atan((-turnRate * this.airspeed) / G)));
-    this.guideBank = ease(this.guideBank, want, 4, dt);
-    return turnRate;
-  }
-
-  /** Updraft u's help this step; returns the turn it asks of her (radians a second), added to her own. */
-  private assist(u: Updraft, dt: number) {
-    const p = this.pos, v = this.vel;
-    const [cx, cz] = updraftCentre(u, p[1]);
-    const dx = p[0] - cx, dz = p[2] - cz, d = Math.max(Math.hypot(dx, dz), 1e-3), r = d / u.radius;
-    // How far in she is: fully inside its wall, fading out past it.
-    const k = (1 - Math.min(1, Math.max(0, (r - 1) / 0.35))) * this.suit;
-    this.inAlong = ease(this.inAlong, k, 6, dt);
-    // Out in its catch, a gentler curve toward it (half at most, fading to nothing CATCH radii out).
-    const near = Math.max(k, 0.5 * Math.pow(1 - Math.min(1, Math.max(0, (r - 1) / (catchOf(u) - 1))), 0.7) * this.suit);
-    if (near < 0.01) return 0;
-    // Climbing as the air rises, less what the suit sinks through it.
-    const climb = Math.min(CLIMB_MAX, this.wind[1] - CLIMB_SINK);
-    if (k > 0 && climb > v[1]) v[1] += (climb - v[1]) * (1 - Math.exp(-3 * k * dt));
-    // Carried along with its corkscrew as she climbs it.
-    if (v[1] > 0 && u.kind !== 'rail') {
-      const [nx, nz] = updraftCentre(u, p[1] + v[1] * dt);
-      p[0] += (nx - cx) * k; p[2] += (nz - cz) * k;
-    }
-    // The curve it adds: toward its spiral (or up a rail's line) and the riding radius, at most ASSIST_RATE.
-    const hs = Math.hypot(v[0], v[2]);
-    if (hs < 1) return 0;
-    let wx: number, wz: number;
-    if (u.kind === 'rail') {
-      const tl = Math.hypot(u.tilt[0], u.tilt[1]) || 1, ux = u.tilt[0] / tl, uz = u.tilt[1] / tl;
-      const along = dx * ux + dz * uz, ox = dx - ux * along, oz = dz - uz * along;
-      wx = ux - ox / u.radius; wz = uz - oz / u.radius;
-    } else {
-      const sign = u.swirl >= 0 ? 1 : -1, off = (d - u.ride * u.radius) / u.radius;
-      wx = sign * (-dz / d) - (dx / d) * off * 1.5; wz = sign * (dx / d) - (dz / d) * off * 1.5;
-    }
-    const heading = Math.atan2(v[0], v[2]);
-    let turn = Math.atan2(wx, wz) - heading;
-    turn = Math.atan2(Math.sin(turn), Math.cos(turn));
-    // (Asking to close the gap in about half a second, at most ASSIST_RATE.)
-    const curve = Math.max(-ASSIST_RATE * near, Math.min(ASSIST_RATE * near, turn * 2));
-    // And swept round with its swirl: the air's turn round its middle passed to her
-    // (moving with it, her heading turns at -swirl speed ÷ distance), inside it.
-    const air = updraftAir(u, p[0], p[1], p[2]);
-    const sweep = air && k > 0 ? (-air.swirl / d) * SWEEP * k : 0;
-    return curve + sweep;
+    this.inAlong = ease(this.inAlong, this.suit >= 0.1 ? this.nearLine : 0, 6, dt);
+    // (Banked as the curve she's being carried round needs: tan(bank) = speed × turn rate / g.)
+    const hs = Math.hypot(this.vel[0], this.vel[2]);
+    const heading = Math.atan2(this.vel[0], this.vel[2]);
+    let turn = hs > 1 && this.lastHeading !== null ? heading - this.lastHeading : 0;
+    turn = Math.atan2(Math.sin(turn), Math.cos(turn)) / dt;
+    this.lastHeading = hs > 1 ? heading : null;
+    const carried = turn - this.spin;
+    const want = this.inAlong * Math.max(-1.1, Math.min(1.1, Math.atan((-carried * this.airspeed) / G)));
+    this.guideBank = ease(this.guideBank, want, 3, dt);
+    return 0;
   }
 
   /** On the ground again: a sky platform becomes the checkpoint. */
@@ -388,23 +344,20 @@ export class Flyer {
   private openSuit() {
     this.tuckArmed = false;
     this.brakeArmed = false;
-    this.aoa = AOA_GLIDE; this.bank = 0; this.spin = 0;
+    this.aoa = AOA_GLIDE; this.bank = 0; this.spin = 0; this.rise = 0;
     this.setMode('flying');
   }
 
   private fly(c: Controls, dt: number) {
     const v = this.vel;
+    // A line's rise lifts her bodily (rise), on top of her glide: the suit flies
+    // in the air's level motion only, so a steep line's rush from below doesn't
+    // fling her off it. Taken out here, put back (eased toward the line's
+    // rise where she is) once her glide's worked out.
+    v[1] -= this.rise;
     // Steering: the angle of attack and the bank ease toward where the keys hold them.
     // Left alone in a steep dive (just jumped, say), it pulls out by itself.
-    // (Inside an updraft its swirl acts only along her path, a tailwind or a headwind, never pushing her across it.)
-    const W: Vec3 = [...this.wind];
-    if (this.inAlong > 0) {
-      const hs = Math.hypot(v[0], v[2]);
-      if (hs > 1) {
-        const ux = v[0] / hs, uz = v[2] / hs, along = W[0] * ux + W[2] * uz, g = this.inAlong;
-        W[0] = W[0] * (1 - g) + ux * along * g; W[2] = W[2] * (1 - g) + uz * along * g;
-      }
-    }
+    const W: Vec3 = [this.wind[0], 0, this.wind[2]];
     const vAir = [v[0] - W[0], v[1] - W[1], v[2] - W[2]];
     const steep = Math.max(0, -vAir[1] / Math.max(len(vAir as Vec3), 0.5) - 0.45) / 0.55;
     const glide = AOA_GLIDE + (AOA_FLARE - AOA_GLIDE) * Math.min(1, steep);
@@ -450,6 +403,15 @@ export class Flyer {
     // and unwinds as she levels out, and a rotation built riding round an
     // updraft carries on a moment after she leaves it.
     const assist = this.guide(c, dt);
+    // A line's pull toward its core, and her drift across it eased out, so it
+    // steadies her along it; a hard bank still takes her off.
+    if (this.nearLine > 0.01) {
+      const P = this.linePull, A = this.lineAlong;
+      v[0] += P[0] * dt * this.suit; v[1] += P[1] * dt * this.suit; v[2] += P[2] * dt * this.suit;
+      const rx = v[0] - W[0], ry = v[1] - W[1], rz = v[2] - W[2], ra = rx * A[0] + ry * A[1] + rz * A[2];
+      const k = 1 - Math.exp(-LINE_DAMP * this.nearLine * this.suit * dt);
+      v[0] -= (rx - A[0] * ra) * k * 0.5; v[2] -= (rz - A[2] * ra) * k * 0.5; v[1] -= (ry - A[1] * ra) * k * 0.25;
+    }
     const ask = -TURN_RATE * Math.sin(this.bank) / Math.sin(BANK_MAX) * this.suit + assist;
     this.spin += (ask - this.spin) * (1 - Math.exp(-dt / SPIN_LAG));
     if (this.spin) {
@@ -476,6 +438,9 @@ export class Flyer {
       this.bodyUp = norm([shown[0] - f[0] * k, shown[1] - f[1] * k, shown[2] - f[2] * k]);
     }
     this.airspeed = s;
+
+    this.rise = ease(this.rise, this.wind[1] * this.suit, 4, dt);
+    v[1] += this.rise;
 
     const p = this.pos;
     p[0] += v[0] * dt; p[1] += v[1] * dt; p[2] += v[2] * dt;
@@ -559,7 +524,7 @@ export class Flyer {
         v[0] = n[0] * 14; v[2] = n[1] * 14;
         this.yaw = Math.atan2(n[0], n[1]);
       }
-      this.aoa = AOA_GLIDE; this.bank = 0; this.suit = 0; this.tuckArmed = false; this.spin = 0;
+      this.aoa = AOA_GLIDE; this.bank = 0; this.suit = 0; this.tuckArmed = false; this.spin = 0; this.rise = 0;
       this.setMode('flying');
       return;
     }

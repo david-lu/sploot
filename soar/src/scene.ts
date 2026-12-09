@@ -1,14 +1,13 @@
 /**
  * The world drawn as plainly as can be: a checked ground, blocks of rock,
- * clouds of white blocks, and each updraft a hatched see-through corkscrew
- * (with a fainter wall at its soft edge), the air's own paths winding up
- * inside it as coloured streamlines (redder where it rises harder), arrows
- * riding them.
+ * clouds of white blocks, and each updraft its lines: the air's paths
+ * winding up it, the only places its air moves (redder where it rises
+ * harder), arrows riding them, inside a faint hatched outline.
  */
 
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { type Updraft, type World, random, updraftAir, updraftCentre } from './world';
+import { type Updraft, type World, lineWidth, random, updraftCentre } from './world';
 
 export const SKY = 0x9cc8ea;
 
@@ -154,7 +153,8 @@ export class WorldView {
 
       // Its wall (hatched, the hatching drifting round with the swirl and up), and its soft edge, fainter, at 1.6 radii.
       const cell = 16;
-      for (const [r, opacity] of [[u.radius, 0.26], [u.radius * 1.6, 0.07]] as const) {
+      // (Just an outline of where its lines are: the air moves only along the lines.)
+      for (const [r, opacity] of [[u.radius, 0.1]] as const) {
         const tex = hatch.clone();
         tex.repeat.set(Math.round(along / cell), Math.round((round * r) / u.radius / cell));
         const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, opacity, side: THREE.DoubleSide, depthWrite: false });
@@ -164,31 +164,18 @@ export class WorldView {
         this.flows.push({ tex, along: (u.strength * 0.12) / cell, round: (-u.swirl * 0.5) / cell });
       }
 
-      // Streamlines: the air's own paths up it, traced through its wind,
-      // round its corkscrewing middle; coloured by how hard the air rises
-      // there (pale where it's weak, through yellow, to red where it's
+      // Its lines: the air's paths up it (traced in world.ts, the very lines its
+      // air flows along: the only force it has), coloured by how hard the air
+      // rises there (pale where it's weak, through yellow, to red where it's
       // strongest), dashes flowing up them.
-      const strands = u.kind === 'twister' ? 8 : 6;
       const geos: THREE.BufferGeometry[] = [];
-      for (let k = 0; k < strands; k++) {
-        const rho = u.radius * (u.profile === 'ring' ? 0.45 + 0.35 * rnd() : 0.2 + 0.75 * rnd());
-        let theta = (k / strands) * Math.PI * 2 + rnd() * 0.5;
-        const pts: THREE.Vector3[] = [], cols: number[] = [];
-        for (let y = 2; y <= u.height - 4; y += 12) {
-          const [cx, cz] = updraftCentre(u, y);
-          const p = new THREE.Vector3(cx + rho * Math.cos(theta), y, cz + rho * Math.sin(theta));
-          const air = updraftAir(u, p.x, y, p.z);
-          const w = air ? air.v[1] : 0, vt = air ? air.swirl : 0;
-          pts.push(p);
-          const share = Math.min(1, w / (u.strength * 0.95));
-          cols.push(...heat(share));
-          // Round by the swirl over the time the air takes to rise to the next point.
-          theta += (vt / rho) * (12 / Math.max(w, 6));
-        }
+      for (const line of u.lines) {
+        const pts = line.pts.map((p) => new THREE.Vector3(...p));
+        const cols = line.heat.flatMap((h) => heat(h));
         if (pts.length < 4) continue;
         const path = new THREE.CatmullRomCurve3(pts);
         const radial = 5;
-        const geo = new THREE.TubeGeometry(path, pts.length - 1, u.kind === 'twister' ? 1.6 : 1.3, radial, false);
+        const geo = new THREE.TubeGeometry(path, pts.length - 1, Math.max(1.8, lineWidth(u) * 0.12), radial, false);
         // (Each ring of the tube coloured as its point.)
         const colors = new Float32Array(geo.getAttribute('position').count * 3);
         for (let i = 0; i < pts.length; i++) for (let j = 0; j <= radial; j++) colors.set(cols.slice(i * 3, i * 3 + 3), (i * (radial + 1) + j) * 3);

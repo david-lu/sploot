@@ -44,9 +44,22 @@ export interface Updraft {
   lobes: number; lobeAmp: number;
   /** A rail's slant: how far its middle moves sideways per metre up (x, z); the air flows along it. */
   tilt: [number, number];
-  /** How it carries a flyer round (guide): where in it (radii from its middle) it holds her. */
+  /** Where in it (radii from its middle) it's best ridden. */
   ride: number;
+  /**
+   * Its lines: the air's paths up it (corkscrewing round its middle), the
+   * only places its air moves. Each a point every LINE_STEP metres up, the
+   * air's velocity along the line there, and how hard it rises there (0-1).
+   */
+  lines: Line[];
 }
+
+export interface Line { pts: Vec3[]; flow: Vec3[]; heat: number[]; dy: number }
+
+/** Lines are traced a point every this many metres up. */
+export const LINE_STEP = 12;
+/** How far from a line its air reaches (m): the push along it fades as exp(-(distance / width)²). */
+export const lineWidth = (u: Updraft) => Math.max(16, 0.11 * u.radius);
 
 /** Each kind's name, for the HUD. */
 export const UPDRAFT_NAMES: Record<UpdraftKind, string> = {
@@ -111,7 +124,7 @@ export function makeWorld(seed = 7): World {
   const kinds: UpdraftKind[] = ['thermal', 'twister', 'column', 'pulse', 'ribbon', 'jet', 'jet', 'rail', 'rail', 'staircase', 'staircase'];
   const updraft = (kind: UpdraftKind, x: number, z: number, big = false): Updraft => {
     const spin = rnd() < 0.5 ? 1 : -1;
-    const base = { kind, x, z, turn: rnd() * Math.PI * 2, bands: 0, bandGap: 150, lobes: 0, lobeAmp: 0, tilt: [0, 0] as [number, number], ride: 0.45 };
+    const base = { kind, x, z, turn: rnd() * Math.PI * 2, bands: 0, bandGap: 150, lobes: 0, lobeAmp: 0, tilt: [0, 0] as [number, number], ride: 0.45, lines: [] as Line[] };
     const height = big ? range(1600, 2200) : range(900, 3200);
     switch (kind) {
       // A broad, gentle corkscrew, strongest in the middle, a little banded.
@@ -175,12 +188,11 @@ export function makeWorld(seed = 7): World {
   for (const u of updrafts) { const [cx, cz] = updraftCentre(u, u.height); puff(cx, u.height + 10, cz, u.radius * 2.6, 5 + Math.floor(rnd() * 5)); }
   for (let i = 0; i < 110; i++) puff(range(-half, half), range(500, 3600), range(-half, half), range(80, 320), 3 + Math.floor(rnd() * 5));
 
+  // (Each updraft's lines, from a random of its own, so the rest of the world's layout doesn't depend on them.)
+  for (const u of updrafts) u.lines = traceLines(u, random(Math.floor(u.x * 13 + u.z * 7) >>> 0));
+
   return { size, blocks, clouds, updrafts, spawn: { pos: [0, towerH, 0], yaw: 0 } };
 }
-
-/** How far out (in radii) an updraft draws air in and starts carrying a flyer into it: three radii, but no more than 260 m past its wall. */
-export const CATCH = 3;
-export const catchOf = (u: Updraft) => Math.min(CATCH, 1 + 260 / u.radius);
 
 /** Where an updraft's middle is at a height (its corkscrew round its base). */
 export function updraftCentre(u: Updraft, y: number): [number, number] {
@@ -205,54 +217,133 @@ export function peakLift(u: Updraft) { return u.strength * (1 + u.bands) * (1 + 
 export interface Wind {
   /** The air's velocity (m/s). */
   v: Vec3;
-  /** The updraft it's in (the strongest there), and how strong it is there for it (0-1 of its peak). */
+  /** The updraft whose lines are carrying her (the nearest), how strong its lift is there (0-1 of its peak), and how near a line she is (0-1). */
   updraft: Updraft | null;
   share: number;
+  line: number;
+  /** The lines' pull toward their cores (m/s², across them), and the way they run there (unit, weighted), for the flyer. */
+  pull: Vec3;
+  along: Vec3;
 }
 
 /**
- * The air's velocity at a point: still, except in updrafts, where it rises
- * (by the updraft's profile, bands and lobes, faded in near the ground and
- * out near its top) and swirls round the updraft's middle, which itself
- * winds round as it goes up: a corkscrew; and round it, out to CATCH radii,
- * the air's drawn in toward it.
+ * The air at a point: still, except near updrafts' lines. Each line acts
+ * three ways, fading away from it as exp(-(distance / width)²): its air rises
+ * (the lift there) and runs along it (a push the way it goes), and it draws
+ * a flyer in toward its core (pull, across it). Between and outside the
+ * lines there's next to nothing: the lines drawn are the forces felt.
  */
 export function windAt(world: World, x: number, y: number, z: number): Wind {
-  const v: Vec3 = [0, 0, 0];
-  let best: Updraft | null = null, share = 0;
-  let pick = -1;
+  const v: Vec3 = [0, 0, 0], pull: Vec3 = [0, 0, 0], along: Vec3 = [0, 0, 0];
+  let best: Updraft | null = null, share = 0, line = 0;
   for (const u of world.updrafts) {
-    const a = updraftAir(u, x, y, z);
-    if (!a) continue;
-    v[0] += a.v[0]; v[1] += a.v[1]; v[2] += a.v[2];
-    // (The one she's in, or being drawn into: the strongest lift there, else the nearest by its catch.)
-    const sh = a.v[1] / peakLift(u), score = sh + 0.3 * (1 - a.r / catchOf(u));
-    if (score > pick) { pick = score; share = sh; best = u; }
+    if (y < 0 || y > u.height + 10) continue;
+    const width = lineWidth(u), [cx, cz] = updraftCentre(u, y);
+    if (Math.hypot(x - cx, z - cz) > u.radius * 1.3 + width * 3) continue;
+    let sum = 0, heat = 0;
+    const got: Vec3 = [0, 0, 0];
+    for (const l of u.lines) {
+      // The nearest point on the line, among the segments near this height.
+      const i0 = Math.round((y - l.pts[0][1]) / l.dy);
+      let bestD = Infinity, bi = -1, bt = 0;
+      for (let i = Math.max(0, i0 - 3); i < Math.min(l.pts.length - 1, i0 + 3); i++) {
+        const a = l.pts[i], b = l.pts[i + 1];
+        const ex = b[0] - a[0], ey = b[1] - a[1], ez = b[2] - a[2];
+        const t = Math.min(1, Math.max(0, ((x - a[0]) * ex + (y - a[1]) * ey + (z - a[2]) * ez) / (ex * ex + ey * ey + ez * ez)));
+        const d = Math.hypot(x - a[0] - ex * t, y - a[1] - ey * t, z - a[2] - ez * t);
+        if (d < bestD) { bestD = d; bi = i; bt = t; }
+      }
+      if (bi < 0) continue;
+      const f = Math.exp(-((bestD / width) ** 2));
+      if (f < 1e-3) continue;
+      const a = l.pts[bi], b = l.pts[bi + 1];
+      const q: Vec3 = [a[0] + (b[0] - a[0]) * bt, a[1] + (b[1] - a[1]) * bt, a[2] + (b[2] - a[2]) * bt];
+      const el = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) || 1;
+      const T: Vec3 = [(b[0] - a[0]) / el, (b[1] - a[1]) / el, (b[2] - a[2]) / el];
+      const fa = l.flow[bi], fb = l.flow[bi + 1];
+      for (let k = 0; k < 3; k++) { got[k] += f * (fa[k] + (fb[k] - fa[k]) * bt); along[k] += f * T[k]; }
+      // Drawn in toward its core: strongest a little off it, easing to nothing on it.
+      if (bestD > 1e-3) {
+        const k = (-LINE_PULL * f * Math.min(1, bestD / 3)) / bestD;
+        pull[0] += (x - q[0]) * k; pull[1] += (y - q[1]) * k; pull[2] += (z - q[2]) * k;
+      }
+      heat = Math.max(heat, f * (l.heat[bi] + (l.heat[bi + 1] - l.heat[bi]) * bt));
+      sum += f;
+    }
+    if (sum < 1e-3) continue;
+    // (Where lines cross, their air's averaged, not stacked.)
+    const n = Math.max(1, sum);
+    for (let k = 0; k < 3; k++) v[k] += got[k] / n;
+    if (Math.min(1, sum) > line) { line = Math.min(1, sum); best = u; share = heat; }
   }
-  return { v, updraft: best, share };
+  const al = Math.hypot(...along);
+  if (al > 1e-6) for (let k = 0; k < 3; k++) along[k] /= al;
+  return { v, updraft: best, share, line, pull, along };
 }
 
-/** One updraft's air at a point: its velocity (rising and swirling), or null outside it. */
-export function updraftAir(u: Updraft, x: number, y: number, z: number): { v: Vec3; swirl: number; r: number } | null {
-  if (y < 0 || y > u.height) return null;
+/** How hard a line draws a flyer toward its core (m/s², right by it). */
+export const LINE_PULL = 22;
+
+/** One updraft's air as its lines are traced through it: how fast it rises and swirls round its middle at a point. */
+function profile(u: Updraft, x: number, y: number, z: number): { w: number; swirl: number } {
   const [cx, cz] = updraftCentre(u, y);
-  const dx = x - cx, dz = z - cz, d = Math.hypot(dx, dz), r = d / u.radius;
-  if (r > catchOf(u)) return null;
+  const dx = x - cx, dz = z - cz, r = Math.hypot(dx, dz) / u.radius;
   const top = smooth(0, u.height * 0.15, u.height - y), bottom = Math.min(1, 0.6 + y / 60);
   const fade = top * bottom;
   const band = 1 + u.bands * Math.sin((y / u.bandGap) * Math.PI * 2 + u.turn * 3);
   const theta = Math.atan2(dz, dx);
-  // (Lobes wind up with the swirl: round the way it turns, a turn every pitch.)
   const lobe = u.lobes ? 1 + u.lobeAmp * Math.cos(u.lobes * (theta - Math.sign(u.swirl) * (y / u.pitch) * Math.PI * 2 - u.turn)) : 1;
   const w = Math.max(0, u.strength * across(u, r) * band * lobe * fade);
-  // The swirl: like a vortex, rising from the middle to its edge, then falling away outside it.
-  const vt = (u.swirl * 2 * r) / (1 + r * r) * fade * (1 - smooth(1.2, 1.6, r));
-  const tx = d > 1e-3 ? -dz / d : 0, tz = d > 1e-3 ? dx / d : 0;
-  // Drawn in: the air round it flows in toward it, from as far as CATCH radii out, as a thermal pulls in the air round its foot.
-  const vin = Math.min(16, 0.2 * u.strength) * fade * smooth(0.4, 1, r) * (1 - smooth(1.3, catchOf(u), r));
-  const rx = d > 1e-3 ? dx / d : 0, rz = d > 1e-3 ? dz / d : 0;
-  // (A rail's air runs up along its slant.)
-  return { v: [tx * vt - rx * vin + u.tilt[0] * w * 0.35, w, tz * vt - rz * vin + u.tilt[1] * w * 0.35], swirl: vt, r };
+  const swirl = (u.swirl * 2 * r) / (1 + r * r) * fade;
+  return { w, swirl };
+}
+
+/**
+ * Its lines: corkscrews you can fly along. Each winds round the updraft's
+ * middle at a radius of its own, the way its air swirls, climbing at its
+ * kind's angle (gentle round a thermal, steep up a jet) and carried with the
+ * middle's corkscrew (or along a rail's slant). Its air rises at the lift
+ * there and runs along it at up to 25 m/s.
+ */
+const CLIMB_ANGLE: Record<UpdraftKind, number> = {
+  thermal: 0.38, column: 0.45, pulse: 0.42, ribbon: 0.4, staircase: 0.3, twister: 0.55, jet: 0.95, rail: 0.5,
+};
+function traceLines(u: Updraft, rnd: () => number): Line[] {
+  const count = u.kind === 'twister' ? 8 : u.kind === 'jet' ? 5 : 6;
+  const sign = u.swirl >= 0 ? 1 : -1;
+  const lines: Line[] = [];
+  for (let k = 0; k < count; k++) {
+    const rho = u.radius * (u.profile === 'ring' ? 0.5 + 0.3 * rnd() : 0.3 + 0.6 * rnd());
+    const angle = CLIMB_ANGLE[u.kind] * (0.85 + 0.3 * rnd());
+    // (Each step LINE_STEP up, round by the arc that climb angle takes.)
+    const dTheta = sign * (LINE_STEP / Math.tan(angle)) / rho;
+    let theta = (k / count) * Math.PI * 2 + rnd() * 0.5;
+    const pts: Vec3[] = [], lift: number[] = [];
+    for (let y = 2; y <= u.height - 4; y += LINE_STEP) {
+      const [cx, cz] = updraftCentre(u, y);
+      const p: Vec3 = u.kind === 'rail' ? [cx + rho * 0.3 * Math.cos(theta), y, cz + rho * 0.3 * Math.sin(theta)] : [cx + rho * Math.cos(theta), y, cz + rho * Math.sin(theta)];
+      pts.push(p);
+      lift.push(profile(u, p[0], y, p[2]).w);
+      if (u.kind !== 'rail') theta += dTheta;
+    }
+    if (pts.length < 4) continue;
+    // Its air: rising enough that flying along it at a glide's pace (55 m/s)
+    // keeps her on it (its climb at that pace, plus the suit's 16 m/s sink),
+    // more where the updraft's own lift is stronger, varied by its bands and
+    // lobes; and running along it (its level direction) at up to 25 m/s.
+    const ride = 55 * Math.tan(angle) + 16;
+    const flow = pts.map((p, i) => {
+      const q = pts[Math.min(i + 1, pts.length - 1)], o = pts[Math.max(i - 1, 0)];
+      const prof = lift[i] / Math.max(u.strength, 1);
+      const fade = Math.min(1, (u.height - p[1]) / (u.height * 0.12), 0.6 + p[1] / 60);
+      const w = Math.max(lift[i], ride * (0.75 + 0.5 * prof)) * Math.max(0, fade);
+      lift[i] = w;
+      const hx = q[0] - o[0], hz = q[2] - o[2], h = Math.hypot(hx, hz) || 1, run = Math.min(25, 0.35 * w);
+      return [(hx / h) * run, w, (hz / h) * run] as Vec3;
+    });
+    lines.push({ pts, flow, heat: lift.map((w) => Math.min(1, w / Math.max(u.strength, ride * 1.25))), dy: LINE_STEP });
+  }
+  return lines;
 }
 
 /** How fast the air rises at a point (m/s). */
