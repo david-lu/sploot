@@ -60,7 +60,14 @@ const LAND_SOFT = 30, LAND_RUN = 52;
 /** Coming down faster than this (m/s) without the speed to roll: a parachute landing fall. */
 const PLF_DROP = 11;
 /** How long a roll and a parachute landing fall take (s), her feet out of her control meanwhile. */
-export const LANDING_TIME = { roll: 0.95, plf: 4.0, getup: 5.2 };
+/**
+ * Getting up off the ground is an animator's clip (lying on her back to
+ * standing): how long it is as made (s), how fast it's played, how long she
+ * takes first to settle onto her back from however she lay, and how long a
+ * parachute landing fall leaves her lying before she starts.
+ */
+export const GETUP_CLIP = 1.53, GETUP_RATE = 0.6, GETUP_SETTLE = 1.1, GETUP_WAIT = 0.5, PLF_LIES = 1.6;
+export const LANDING_TIME = { roll: 0.95, plf: PLF_LIES + GETUP_SETTLE + GETUP_CLIP / GETUP_RATE + 0.2, getup: GETUP_WAIT + GETUP_SETTLE + GETUP_CLIP / GETUP_RATE + 0.2 };
 /** How long she takes to come round in the air after a tumble (s): limbs gathered in, the suit spread again. */
 export const RECOVER_TIME = 1.8;
 /** How hard she brakes on her feet (m/s²). */
@@ -540,12 +547,14 @@ export class Flyer {
     const v = this.vel, hs = Math.hypot(v[0], v[2]);
     if (hs > 1) this.yaw = Math.atan2(v[0], v[2]);
     if (to === 'ground' && this.ragdoll) {
-      // She gets up facing the way that's least far to turn: face down, where
-      // her head points; on her back, toward her feet (she sits up); upright, her front.
+      // The way she'll face once she's up. The get-up starts lying on her
+      // back, her head away from the way she'll face: so lying down (either
+      // way up), she faces along her body toward her feet; more upright
+      // than not, the way her front faces.
       const P = this.ragdoll.points, d = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
       const up = norm(d(P.chest.p, P.hips.p)), l0 = d(P.upperArmL.p, P.upperArmR.p), l1 = d(P.upperLegL.p, P.upperLegR.p);
       const front = norm(cross([l0[0] + l1[0], l0[1] + l1[1], l0[2] + l1[2]], up));
-      const h: Vec3 = [front[0] * up[1] - up[0] * front[1], 0, front[2] * up[1] - up[2] * front[1]];
+      const h: Vec3 = Math.abs(up[1]) < 0.7 ? [-up[0], 0, -up[2]] : [front[0], 0, front[2]];
       if (Math.hypot(h[0], h[2]) > 0.2) this.yaw = Math.atan2(h[0], h[2]);
     }
     if (to === 'flying') {

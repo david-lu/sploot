@@ -29,7 +29,8 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { loadGltf } from '../../monet/src/gltf';
 import { IGLESIAS_BONES, retargetClips, type ClipPick } from '../../monet/src/retarget';
 import { Pose, blendPoses, sampleClip, worldMatrices, type Clip, type Joint, type Quat } from '../../monet/src/rig';
-import type { Flyer } from './flight';
+import { GETUP_RATE, GETUP_SETTLE, GETUP_WAIT, LANDING_TIME, PLF_LIES, type Flyer } from './flight';
+import { UAL2_BONES } from './clips';
 import { RAG_POINTS, Ragdoll, ragdollReady, type RagName, type RagPart } from './ragdoll';
 import type { Vec3 } from './world';
 
@@ -46,9 +47,13 @@ const PICKS: ClipPick[] = [
   { name: 'land', from: 'Land01', once: true },
 ];
 
+/** A running jump's stride in the air: how much of her pose it is at a full run, and how fast it's played (strides a second; a run's is about three times that). */
+const LEAP_SHARE = 0.85, LEAP_PACE = 0.55;
+const MORE_PICKS: ClipPick[] = [{ name: 'getup', from: 'LayToIdle', once: true }];
+
 /** The blend now, for the HUD: each part's weight (0-1), and what the flight pose is doing. */
 export interface AnimState {
-  idle: number; walk: number; run: number; sprint: number; jump: number; roll: number; brake: number; fall: number; land: number; suit: number;
+  idle: number; walk: number; run: number; sprint: number; jump: number; /** How much of a running jump's stride is in the jump. */ leap: number; roll: number; brake: number; fall: number; land: number; suit: number;
   /** The ground speed the gait is for (m/s), and the gait's phase (0-1). */
   speed: number; phase: number;
   /** Flight: sweep (-1 diving … 1 flaring), bank (-1 … 1), tuck, fabric buffet and updraft lift (0-1). */
@@ -59,7 +64,7 @@ export class Character {
   readonly root = new THREE.Group();
   /** The wings, in the world. */
   readonly wings: THREE.Mesh;
-  readonly state: AnimState = { idle: 1, walk: 0, run: 0, sprint: 0, jump: 0, roll: 0, brake: 0, fall: 0, land: 0, suit: 0, speed: 0, phase: 0, sweep: 0, bank: 0, tuck: 0, buffet: 0, gust: 0 };
+  readonly state: AnimState = { idle: 1, walk: 0, run: 0, sprint: 0, jump: 0, leap: 0, roll: 0, brake: 0, fall: 0, land: 0, suit: 0, speed: 0, phase: 0, sweep: 0, bank: 0, tuck: 0, buffet: 0, gust: 0 };
   /** The pace (m/s) her walk, run and sprint were keyed at, once loaded. */
   readonly pace = { walk: 1.7, run: 3.6, sprint: 6 };
   ready = false;
@@ -101,6 +106,9 @@ export class Character {
   private limp0: { root: THREE.Quaternion; bones: (THREE.Quaternion | null)[]; parents: (THREE.Quaternion | null)[] } | null = null;
   private parts: (RagPart | undefined)[] = [];
   private noRagdoll = false;
+  /** A running jump: how much of the stride's carried through the air (0-1), and where in the stride she is. */
+  private leap = 0;
+  private leapPhase = 0;
   private wakeTurn = new THREE.Quaternion();
   /** The flight pose's springs (each limb's aim, and the head's look). */
   private springs = new Map<string, { p: V3; v: V3 }>();
@@ -115,8 +123,8 @@ export class Character {
     this.wings.visible = false;
   }
 
-  async load(modelUrl: string, animationsUrl: string) {
-    const [gltf, target, source] = await Promise.all([new GLTFLoader().loadAsync(modelUrl), loadGltf(modelUrl), loadGltf(animationsUrl), ragdollReady]);
+  async load(modelUrl: string, animationsUrl: string, moreUrl: string) {
+    const [gltf, target, source, more] = await Promise.all([new GLTFLoader().loadAsync(modelUrl), loadGltf(modelUrl), loadGltf(animationsUrl), loadGltf(moreUrl), ragdollReady]);
     const model = gltf.scene;
     model.traverse((o) => {
       if ((o as THREE.Bone).isBone) this.bones.set(o.name, o as THREE.Bone);
@@ -139,6 +147,10 @@ export class Character {
     const clips = retargetClips(source, target, PICKS, IGLESIAS_BONES, 0.4);
     if (!clips) throw new Error('soar: Emma or the animations are missing a bone');
     for (const c of clips) this.clips[c.name] = c;
+    // Getting up off the ground: an animator's clip too (Quaternius's Universal Animation Library 2, CC0), from lying on her back to standing.
+    const extra = retargetClips(more, target, MORE_PICKS, UAL2_BONES, 0.4);
+    if (!extra) throw new Error('soar: Emma or the get-up animation is missing a bone');
+    for (const c of extra) this.clips[c.name] = c;
     const n = J.length;
     this.P = { idle: new Pose(n), walk: new Pose(n), run: new Pose(n), sprint: new Pose(n), ground: new Pose(n), jump: new Pose(n), fall: new Pose(n), air: new Pose(n), land: new Pose(n), fly: new Pose(n), out: new Pose(n), tmp: new Pose(n), key: new Pose(n), limp: new Pose(n) };
     this.world = new Float32Array(n * 16);
@@ -283,6 +295,26 @@ export class Character {
     sampleClip(C.jump!, J0 ? this.airT : 0, J, P.jump, false);
     sampleClip(C.fall!, this.time, J, P.fall);
     blendPoses(P.air, [[P.jump, 1 - falling], [P.fall, falling]]);
+    // A running jump. Off a run she doesn't gather both legs under her as
+    // from a standstill: she leaves the ground mid-stride and carries the
+    // stride through the air, one knee driving forward and the other leg
+    // trailing, arms still pumping, slowed (a long jumper's stride). It's
+    // her own run or sprint clip, from the step she took off on, played at
+    // a third of its pace while she's up. The faster she's going, the more
+    // of it; and none of it once she's falling a long way.
+    const across = Math.hypot(f.vel[0], f.vel[2]);
+    const leapTo = f.mode === 'air' ? smooth01((across - this.pace.walk) / Math.max(0.5, this.pace.run - this.pace.walk)) * (1 - falling) : 0;
+    this.leap += (leapTo - this.leap) * (1 - Math.exp(-dt * (leapTo > this.leap ? 14 : 7)));
+    if (inAir) this.leapPhase = (this.leapPhase + dt * LEAP_PACE) % 1; else this.leapPhase = st.phase;
+    st.leap = this.leap * airW;
+    if (this.leap > 1e-3) {
+      const fast = clamp((across - this.pace.run) / Math.max(0.5, this.pace.sprint - this.pace.run));
+      sampleClip(C.run!, this.leapPhase * C.run!.duration, J, P.key);
+      sampleClip(C.sprint!, this.leapPhase * C.sprint!.duration, J, P.tmp);
+      blendPoses(P.land, [[P.key, 1 - fast], [P.tmp, fast]]);
+      blendPoses(P.tmp, [[P.air, 1 - LEAP_SHARE * this.leap], [P.land, LEAP_SHARE * this.leap]]);
+      P.air.copy(P.tmp);
+    }
     blendPoses(P.out, [[P.ground, 1 - airW], [P.air, airW]]);
 
     // --- Flying: the suit pose, blended in as the suit opens.
@@ -386,50 +418,63 @@ export class Character {
     const t = f.modeTime;
     const smooth = (a: number, b: number) => { const k = Math.min(1, Math.max(0, (t - a) / (b - a))); return k * k * (3 - 2 * k); };
     // Keyframes (time, pose); the pose between the two around t, eased.
-    const keys = f.landing === 'roll' ? ROLL_KEYS : f.landing === 'plf' ? PLF_KEYS : GETUP_KEYS;
-    const end = keys[keys.length - 1][0];
+    const getup = this.clips.getup!, one = new THREE.Quaternion();
+    const end = LANDING_TIME[f.landing];
     if (t >= end) return none;
-    let i = 0;
-    while (i < keys.length - 2 && t > keys[i + 1][0]) i++;
-    const [t0, a] = keys[i], [t1, b] = keys[i + 1];
-    const k = Math.min(1, Math.max(0, (t - t0) / (t1 - t0))), e = k * k * (3 - 2 * k);
-    this.aimInto(this.P.key, a);
-    this.aimInto(this.P.tmp, b);
-    blendPoses(this.P.land, [[this.P.key, 1 - e], [this.P.tmp, e]]);
     // In from the landing over the first 0.1 s, out to the run or stand over the last part.
     // (Getting up starts from where the ragdoll left her, so it's in at once.)
-    const weight = Math.min(1, f.landing === 'getup' ? 1 : t / 0.1, (end - t) / (f.landing === 'roll' ? 0.22 : 0.45));
-    let turn: THREE.Quaternion, drop = 0;
+    const weight = Math.min(1, f.landing === 'getup' ? 1 : t / 0.1, (end - t) / (f.landing === 'roll' ? 0.22 : 0.4));
+    /** The keyed pose at t, into P.land. */
+    const keyed = (keys: [number, KeyPose][]) => {
+      let i = 0;
+      while (i < keys.length - 2 && t > keys[i + 1][0]) i++;
+      const [t0, a] = keys[i], [t1, b] = keys[i + 1];
+      const k = Math.min(1, Math.max(0, (t - t0) / (t1 - t0))), e = k * k * (3 - 2 * k);
+      this.aimInto(this.P.key, a);
+      this.aimInto(this.P.tmp, b);
+      blendPoses(this.P.land, [[this.P.key, 1 - e], [this.P.tmp, e]]);
+    };
+    /**
+     * Getting up, from `from` (a pose, and the turn of her whole body that
+     * goes with it) starting at t0: she settles onto her back, into the
+     * clip's first pose, and then the clip plays: an animator's get-up.
+     */
+    const rise = (from: Pose, lay: THREE.Quaternion, t0: number) => {
+      const settle = smooth(t0, t0 + GETUP_SETTLE);
+      sampleClip(getup, Math.max(0, t - t0 - GETUP_SETTLE) * GETUP_RATE, this.J, this.P.key, false);
+      blendPoses(this.P.tmp, [[from, 1 - settle], [this.P.key, settle]]);
+      this.P.land.copy(this.P.tmp);
+      return lay.clone().slerp(one, settle);
+    };
     if (f.landing === 'roll') {
+      keyed(ROLL_KEYS);
       // Once over, forward and over the right shoulder (about her left-and-forward axis), low to the ground.
-      turn = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0.45).normalize(), Math.PI * 2 * smooth(0.1, 0.7));
-      drop = 0.38 * smooth(0, 0.12) + 0.14 * smooth(0.12, 0.25) - 0.52 * smooth(0.62, 0.95);
+      const turn = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0.45).normalize(), Math.PI * 2 * smooth(0.1, 0.7));
+      const drop = 0.38 * smooth(0, 0.12) + 0.14 * smooth(0.12, 0.25) - 0.52 * smooth(0.62, 0.95);
       return { weight, turn, drop };
     }
-    if (f.landing === 'getup') {
-      // She lies a moment as the ragdoll left her, limbs and all, then
-      // gathers them under her, and from however she lay she's turned
-      // upright as she pushes up.
-      const gather = smooth(0.7, 1.9);
-      blendPoses(this.P.tmp, [[this.P.limp, 1 - gather], [this.P.land, gather]]);
-      this.P.land.copy(this.P.tmp);
-      turn = this.wakeTurn.clone().slerp(new THREE.Quaternion(), smooth(0.9, 2.6));
-    } else {
-      // Down onto her right side and onto her back; she lies there a moment; then up again.
-      const down = smooth(0.08, 0.5) - smooth(1.5, 2.3);
-      turn = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), 1.35 * down)
-        .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -0.5 * (smooth(0.4, 0.75) - smooth(1.5, 2.2))));
-    }
-    return { weight, turn, drop, rest: true };
+    if (f.landing === 'getup') return { weight, turn: rise(this.P.limp, this.wakeTurn, GETUP_WAIT), drop: 0, rest: true };
+    // A parachute landing fall: down onto her right side and onto her back; she lies there a moment; then up.
+    keyed(PLF_KEYS);
+    const down = smooth(0.08, 0.5);
+    const lay = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), 1.35 * down)
+      .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -0.5 * smooth(0.4, 0.75)));
+    if (t < PLF_LIES) return { weight, turn: lay, drop: 0, rest: true };
+    // (She fell to her side, so she lies across the way she faces, and the clip gets up along it: she's turned a
+    // quarter round to lie as the clip does, and turns back to face her way as she stands.)
+    this.P.limp.copy(this.P.land);
+    const quarter = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), (Math.PI / 2) * (1 - smooth(PLF_LIES + GETUP_SETTLE * 0.6, end - 0.5)));
+    return { weight, turn: quarter.multiply(rise(this.P.limp, quarter.clone().invert().multiply(lay), PLF_LIES)), drop: 0, rest: true };
   }
 
-  /** How far below her hips her lowest part is (m, negative), her body turned by q: feet, knees, hands, elbows, hips, chest or head. */
+  /** How far below her root her lowest part is (m, negative), her body turned by q: feet, knees, hands, elbows, hips, chest or head. */
   private lowest(q: THREE.Quaternion) {
-    const m = this.world, h = this.index.get('hips')! * 16, v = new THREE.Vector3();
+    // (From her root: where her hips rest, which a clip may move them from.)
+    const m = this.world, v = new THREE.Vector3();
     let low = Infinity;
     for (const [name, r] of RESTS) {
       const j = this.index.get(name)! * 16;
-      v.set(m[j + 12] - m[h + 12], m[j + 13] - m[h + 13], m[j + 14] - m[h + 14]).applyQuaternion(q);
+      v.set(m[j + 12], m[j + 13] - this.unit.hips, m[j + 14]).applyQuaternion(q);
       low = Math.min(low, v.y * this.unit.scale - r);
     }
     return low;
@@ -523,7 +568,7 @@ export class Character {
     this.root.updateMatrixWorld(true);
     this.wings.visible = false;
     this.lastMode = f.mode;
-    Object.assign(this.state, { jump: 0, fall: 0, suit: 0, land: 0, roll: 0, brake: 0 });
+    Object.assign(this.state, { jump: 0, leap: 0, fall: 0, suit: 0, land: 0, roll: 0, brake: 0 });
   }
 
   /** Which of the ragdoll's parts a bone rides on: its own, or its nearest ancestor's. */
@@ -888,33 +933,6 @@ interface KeyPose { aim: Record<string, V3>; turn: Record<string, V3> }
 const both = (name: string, left: V3, right?: V3): Record<string, V3> => ({ [name + 'L']: left, [name + 'R']: right ?? [-left[0], left[1], left[2]] });
 const pose = (parts: Record<string, V3>[], turn: Record<string, V3>): KeyPose => ({ aim: Object.assign({}, ...parts), turn });
 
-/** Knees drawn under her, hands down on the ground, head hanging. */
-const GATHERED = pose([
-  both('upperLeg', [0.15, -0.3, 0.95]), both('lowerLeg', [0.08, -0.9, -0.42]), both('foot', [0, -0.3, -0.95]),
-  both('upperArm', [0.2, -0.65, 0.75]), both('lowerArm', [0.15, -0.8, 0.55]), both('hand', [0.1, -0.85, 0.5]),
-], { spine: [0.45, 0, 0], chest: [0.3, 0, 0], neck: [0.25, 0, 0] });
-/** Up onto one knee: the left knee and toes on the ground under her, the right foot planted ahead, a hand on that knee, looking up. */
-const ONE_KNEE = pose([
-  both('upperLeg', [0.08, -0.97, 0.2], [-0.14, -0.05, 0.99]), both('lowerLeg', [0.03, -0.12, -0.99], [-0.04, -1, 0.05]),
-  both('foot', [0, -0.9, -0.4], [0, -0.47, 0.88]),
-  both('upperArm', [0.25, -0.9, 0.3], [-0.15, -0.55, 0.82]), both('lowerArm', [0.2, -0.95, 0.2], [-0.05, -0.6, 0.8]), both('hand', [0.15, -0.95, 0.2], [-0.05, -0.8, 0.6]),
-], { spine: [0.22, 0, 0], chest: [0.15, 0, 0], neck: [-0.05, 0, 0] });
-/** Pushing up off that knee: weight forward over the planted foot, the back leg unfolding. */
-const PUSHING = pose([
-  both('upperLeg', [0.1, -0.85, 0.3], [-0.12, -0.6, 0.8]), both('lowerLeg', [0.05, -0.8, -0.6], [-0.06, -0.99, -0.05]),
-  both('foot', [0, -0.6, 0.6], [0, -0.47, 0.88]),
-  both('upperArm', [0.25, -0.9, 0.3], [-0.15, -0.7, 0.7]), both('lowerArm', [0.2, -0.85, 0.45], [-0.05, -0.9, 0.4]), both('hand', [0.15, -0.9, 0.4], [-0.05, -0.92, 0.35]),
-], { spine: [0.4, 0, 0], chest: [0.25, 0, 0], neck: [-0.1, 0, 0] });
-/** Standing, still hunched, hands toward her knees, catching her breath. */
-const HUNCHED = pose([
-  both('upperLeg', [0.07, -0.95, 0.25]), both('lowerLeg', [0.04, -0.98, -0.18]), both('foot', [0, -0.47, 0.88]),
-  both('upperArm', [0.2, -0.9, 0.35]), both('lowerArm', [0.12, -0.92, 0.3]), both('hand', [0.1, -0.92, 0.3]),
-], { spine: [0.3, 0, 0], chest: [0.2, 0, 0], neck: [0.15, 0, 0] });
-const STOOD = pose([
-  both('upperLeg', [0.06, -1, 0.05]), both('lowerLeg', [0.03, -1, -0.03]), both('foot', [0, -0.47, 0.88]),
-  both('upperArm', [0.22, -1, 0.02]), both('lowerArm', [0.14, -1, 0.12]), both('hand', [0.1, -1, 0.1]),
-], {});
-
 /** The shoulder roll, over the right shoulder (s). */
 const ROLL_KEYS: [number, KeyPose][] = [
   // Absorbing it: a deep squat, arms reaching forward and down.
@@ -978,11 +996,5 @@ const PLF_KEYS: [number, KeyPose][] = [
     both('upperLeg', [0.07, -0.4, 0.92]), both('lowerLeg', [0.04, -0.97, -0.2]), both('foot', [0, -0.9, 0.4]),
     both('upperArm', [0.4, -0.75, 0.5]), both('lowerArm', [0.2, -0.5, 0.85]), both('hand', [0.15, -0.5, 0.85]),
   ], { spine: [0.3, 0, 0], chest: [0.2, 0, 0], neck: [0.15, 0, 0] })],
-  // Then up: knees under her and hands down, onto one knee, a hunched stand, upright.
-  [2.25, GATHERED], [2.95, ONE_KNEE], [3.45, HUNCHED], [4.0, STOOD],
 ];
 
-/** Getting up after being knocked out: she lies as she fell (the ragdoll's pose, blended out of), gathers her knees under her, comes up onto one knee, pushes off it to a hunched stand, and straightens. Slowly. */
-const GETUP_KEYS: [number, KeyPose][] = [
-  [0, GATHERED], [1.9, GATHERED], [2.9, ONE_KNEE], [3.5, PUSHING], [4.4, HUNCHED], [5.2, STOOD],
-];

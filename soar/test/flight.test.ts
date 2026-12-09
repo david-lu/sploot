@@ -415,7 +415,7 @@ describe('a parachute landing fall and getting up', () => {
   });
 
   it('getting up takes its time: slower than the fall, a few seconds', () => {
-    expect(LANDING_TIME.getup).toBeGreaterThanOrEqual(4.5);
+    expect(LANDING_TIME.getup).toBeGreaterThanOrEqual(4);
     expect(LANDING_TIME.plf).toBeGreaterThanOrEqual(3.5);
     expect(RECOVER_TIME).toBeGreaterThanOrEqual(1.5);
   });

@@ -32,7 +32,7 @@ scene.add(view.group);
 
 const emma = new Character();
 scene.add(emma.root, emma.wings);
-emma.load(emmaUrl, animationsUrl).then(() => {
+emma.load(emmaUrl, animationsUrl, `${import.meta.env.BASE_URL}animations/ual2.glb`).then(() => {
   // Her real hip height, and the paces her walk and run were keyed at (so the feet don't skate).
   const was = flyer.hip;
   flyer.hip = emma.hipHeight;
@@ -261,6 +261,7 @@ setInterval(() => {
     `run   ${bar(s.run * (1 - s.jump - s.fall) * (1 - s.suit))} ${s.run.toFixed(2)}`,
     `sprint${bar(s.sprint * (1 - s.jump - s.fall) * (1 - s.suit))} ${s.sprint.toFixed(2)}`,
     `jump  ${bar(s.jump * (1 - s.suit))} ${s.jump.toFixed(2)}`,
+    `leap  ${bar(s.leap * (1 - s.suit))} ${s.leap.toFixed(2)}`,
     `fall  ${bar(s.fall * (1 - s.suit))} ${s.fall.toFixed(2)}`,
     `land  ${bar(s.land)} ${s.land.toFixed(2)}  ${flyer.landing}${flyer.landSpeed ? ' ' + Math.round(flyer.landSpeed * 3.6) + ' km/h' : ''}`,
     `roll  ${bar(s.roll)} ${s.roll.toFixed(2)}`,
