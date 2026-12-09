@@ -59,15 +59,16 @@ const viewer = new MonetViewer({
 // built, the boom's length, and her hair and cloth's swing (a link's; not
 // saved between visits). How fast she walks and runs is her moves' own pace.
 const physicsLink = linked('physics', {
-  on: true, showCollision: false, collision: viewer.collisionSettings, boom: viewer.boom, swing: dynamicsKnobs,
+  on: true, showCollision: false, collision: viewer.collisionSettings, boom: viewer.boom, walls: true, swing: dynamicsKnobs,
 }, () => ({
-  on: viewer.physics.enabled, showCollision: viewer.showCollision, collision: viewer.collisionSettings, boom: viewer.boom, swing: dynamicsKnobs,
+  on: viewer.physics.enabled, showCollision: viewer.showCollision, collision: viewer.collisionSettings, boom: viewer.boom, walls: viewer.wallCollision, swing: dynamicsKnobs,
 }));
 if (physicsLink) {
   viewer.setCollision(physicsLink.collision);
   viewer.boom = Math.min(Math.max(physicsLink.boom, viewer.boomMin), viewer.boomMax);
   Object.assign(dynamicsKnobs, structuredClone(physicsLink.swing));
   viewer.showCollision = physicsLink.showCollision;
+  viewer.wallCollision = physicsLink.walls;
 }
 viewer.setPhysics(physicsLink?.on ?? true);
 // The character: a rigged glTF model, ?model=/path/to/model.glb, or else
@@ -1001,6 +1002,9 @@ physicsOn.onchange = () => {
 const showCollision = $<HTMLInputElement>('show-collision');
 showCollision.checked = viewer.showCollision;
 showCollision.onchange = () => (viewer.showCollision = showCollision.checked);
+const wallCamera = $<HTMLInputElement>('wall-camera');
+wallCamera.checked = viewer.wallCollision;
+wallCamera.onchange = () => (viewer.wallCollision = wallCamera.checked);
 // (Keys go to the picture, not to whichever control was last clicked.)
 for (const el of document.querySelectorAll<HTMLElement>('#view-bar button, #view-bar input, #corner-buttons button')) {
   el.addEventListener('change', () => el.blur());

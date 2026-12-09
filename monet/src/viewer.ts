@@ -22,6 +22,43 @@ import { VoxelOverlay } from './voxels';
 import { ColourVolume, PictureSides } from './sidelight';
 import { SHADOW_MAP_SIZE } from './skinned';
 
+/**
+ * The wall beam's rays (see wallClear), across and up, in units of 0.45 eye
+ * heights: the boom's, eight round it, and a pair twice as far out to each
+ * side (the last four), which a wall must reach and a column, however thick, doesn't.
+ */
+const WALL_BEAM = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [0.71, 0.71], [-0.71, 0.71], [0.71, -0.71], [-0.71, -0.71],
+  [1.8, 0.4], [2.2, -0.4], [-1.8, 0.4], [-2.2, -0.4]] as const;
+/** The far side rays' places in WALL_BEAM, a pair each side, staggered across and up (either will do: one may find a gap between blocks). */
+const WALL_FAR = [[9, 10], [11, 12]];
+/** How many of the inner nine must meet one plane for it to be a wall (and one of each far pair). */
+const WALL_RAYS = 7;
+/** How many things in front of a wall the beam goes through, the nearest each time (leaves take a few). */
+const WALL_LAYERS = 12;
+/** How long (ms) the boom stays pulled in after what pulled it in is gone, before easing back out: so rough stone and gaps don't make it dart in and out. */
+const BOOM_RELEASE_MS = 300;
+/** How long (s, roughly) the boom takes to come in to a wall or the ground, and to go back out. */
+const BOOM_IN = 0.12;
+const BOOM_OUT = 0.35;
+/** How long (s, roughly) the camera's pivot takes to catch up with her: across, and up and down (see followPivot). */
+const PIVOT_ACROSS = 0.08;
+const PIVOT_UP = 0.2;
+
+/**
+ * One step of a critically damped spring from `x` toward `target` (with
+ * velocity `v`) over `dt` seconds, settling in about `time`: as Unity's
+ * SmoothDamp (Game Programming Gems 4, 1.10). Returns the new value and velocity.
+ */
+function smoothDamp(x: number, target: number, v: number, time: number, dt: number): [number, number] {
+  const omega = 2 / Math.max(time, 1e-4), k = omega * dt;
+  const e = 1 / (1 + k + 0.48 * k * k + 0.235 * k * k * k);
+  const change = x - target, temp = (v + omega * change) * dt;
+  let nv = (v - omega * temp) * e, nx = target + (change + temp) * e;
+  // No overshooting the target.
+  if ((target - x > 0) === (nx > target)) { nx = target; nv = 0; }
+  return [nx, nv];
+}
+
 export type CameraView = 'first' | 'third';
 /** What a retargeted character does that's picked from MonetViewer.MOVES. */
 export type MoveKind = 'idle' | 'walk' | 'run' | 'jump';
@@ -108,12 +145,26 @@ export class MonetViewer extends SplootViewer {
   /** How much of their opacity what's between the camera and the character keeps (third person). */
   seeThroughOpacity = 0.12;
   /**
+   * Walls stop the third-person camera (see wallClear): a broad, steep, flat
+   * surface between her and the camera (a wall, a cliff face, a hedge, a
+   * house) brings it in in front of it. A trunk, branches and leaves don't:
+   * they're faded (seeThrough). Default on.
+   */
+  wallCollision = true;
+  /**
    * The boom as it's drawn, world units: the boom's length, or shorter
    * where the ground's in the way (see boomClear), easing back out when
    * it's clear; and when it was last set (ms).
    */
   private boomShown: number | null = null;
   private boomAt = 0;
+  /** Since when (ms) the boom has been free to go further out than it's shown (see BOOM_RELEASE_MS). */
+  private boomClearSince: number | null = null;
+  /** How fast the boom's shown length is changing (world units a second; see smoothDamp). */
+  private boomVel = 0;
+  /** Where the third-person camera's pivot is, and how fast it's moving (see followPivot). */
+  private pivotShown: Vec3 | null = null;
+  private pivotVel: Vec3 = [0, 0, 0];
   /** The shadow the character casts on the scene's splats (third person). */
   shadow: ShadowStyle = { ...defaultShadow };
 
@@ -302,6 +353,11 @@ export class MonetViewer extends SplootViewer {
   set view(v: CameraView) {
     if (v === this.viewMode) return;
     this.viewMode = v;
+    // Into third person: the camera starts where it belongs, not gliding from where it was last.
+    this.pivotShown = null;
+    this.boomShown = null;
+    this.boomVel = 0;
+    this.boomClearSince = null;
     this.showCharacter();
     this.setZoom();
     this.layerChanged();
@@ -473,15 +529,29 @@ export class MonetViewer extends SplootViewer {
     const eye = c.eye();
     const fwd: Vec3 = [-v[2], -v[6], -v[10]];
     const lift = this.boomRise * h;
-    const pivot: Vec3 = [eye[0] + up[0] * lift, eye[1] + up[1] * lift, eye[2] + up[2] * lift];
-    // Pulled in at once where the ground's in the way, eased back out (a
-    // quarter of a second or so) when it's clear, so it doesn't pop.
-    const want = this.boomClear(pivot, fwd, up, this.boom * h);
     const now = performance.now(), dt = Math.min((now - this.boomAt) / 1000, 0.1);
     this.boomAt = now;
-    let b = this.boomShown === null || want <= this.boomShown ? want : this.boomShown + (want - this.boomShown) * (1 - Math.exp(-dt / 0.25));
-    if (want - b > 1e-4 * h) this.dirty = true;
-    else b = want;
+    // What the camera turns round: over her eyes, following her on a spring
+    // (see followPivot), so her steps, landings and stops don't jolt it.
+    const pivot = this.followPivot([eye[0] + up[0] * lift, eye[1] + up[1] * lift, eye[2] + up[2] * lift], up, h, dt);
+    const want = this.boomClear(pivot, fwd, up, this.boom * h);
+    // Smoothly, in and out: a critically damped spring (no jumps, no sudden
+    // starts or stops), quick coming in (BOOM_IN) and slower going out
+    // (BOOM_OUT), which waits until it's been clear a moment (BOOM_RELEASE_MS),
+    // so rough stone and gaps don't make it dart in and out.
+    let b = this.boomShown;
+    if (b === null) {
+      b = want;
+      this.boomVel = 0;
+    } else {
+      if (want <= b) this.boomClearSince = null;
+      else this.boomClearSince ??= now;
+      const hold = want > b && now - this.boomClearSince! < BOOM_RELEASE_MS;
+      const target = hold ? b : want;
+      [b, this.boomVel] = smoothDamp(b, target, this.boomVel, target < b ? BOOM_IN : BOOM_OUT, dt);
+    }
+    if (Math.abs(want - b) > 1e-4 * h || Math.abs(this.boomVel) > 1e-3 * h) this.dirty = true;
+    else { b = want; this.boomVel = 0; }
     this.boomShown = b;
     const at: Vec3 = [pivot[0] - fwd[0] * b, pivot[1] - fwd[1] * b, pivot[2] - fwd[2] * b];
     // Tipped down a touch, the head about level with it (the figure in the picture's lower half).
@@ -490,19 +560,188 @@ export class MonetViewer extends SplootViewer {
   }
 
   /**
+   * The third-person camera's pivot, following `target` (over her eyes) on
+   * critically damped springs: across, quickly (PIVOT_ACROSS), so it keeps
+   * close but starts and stops with her gently; up and down more slowly
+   * (PIVOT_UP), so steps, landings and the bumps of rough ground don't jolt
+   * the view. A jump of more than a few heights (a new scene, a reset) is
+   * followed at once.
+   */
+  private followPivot(target: Vec3, up: Vec3, h: number, dt: number): Vec3 {
+    const p = this.pivotShown;
+    const far = p && Math.hypot(target[0] - p[0], target[1] - p[1], target[2] - p[2]) > 3 * h;
+    if (!p || far || dt <= 0) {
+      this.pivotShown = [...target] as Vec3;
+      this.pivotVel = [0, 0, 0];
+      return target;
+    }
+    // Up and down: along `up`; across: the rest.
+    const along = (a: Vec3) => a[0] * up[0] + a[1] * up[1] + a[2] * up[2];
+    const vNow = along(p), vWant = along(target), vVel = along(this.pivotVel);
+    const [vNext, vNextVel] = smoothDamp(vNow, vWant, vVel, PIVOT_UP, dt);
+    const out: Vec3 = [0, 0, 0], vel: Vec3 = [0, 0, 0];
+    for (let i = 0; i < 3; i++) {
+      const a = p[i] - up[i] * vNow, b = target[i] - up[i] * vWant, va = this.pivotVel[i] - up[i] * vVel;
+      const [x, vx] = smoothDamp(a, b, va, PIVOT_ACROSS, dt);
+      out[i] = x + up[i] * vNext;
+      vel[i] = vx + up[i] * vNextVel;
+    }
+    this.pivotShown = out;
+    this.pivotVel = vel;
+    if (Math.hypot(target[0] - out[0], target[1] - out[1], target[2] - out[2]) > 1e-4 * h) this.dirty = true;
+    return out;
+  }
+
+  /**
    * How long the boom from `pivot` (back along `fwd`) can be, up to `max`,
    * before the camera, as round as the body (see Physics.radius), would
    * be in the ground: the first point along it, under the pivot (swung
    * down toward the ground), that's nearer the ground under it than that,
    * or under it (see CollisionGrid.groundBelow, the middle of nine columns
-   * round it). Only the ground: a branch
-   * round the camera, or a tree in the way, is seen through (see
+   * round it); and with wallCollision, before a wall (see wallClear). A
+   * branch round the camera, or a tree in the way, is seen through (see
    * seeThrough), not dodged.
    */
   private boomClear(pivot: Vec3, fwd: Vec3, up: Vec3, max: number): number {
     const g = this.collisionGrid ?? this.nearGrid, h = this.physics.eyeHeight;
     if (!g || !h) return max;
     const r = this.physics.radius(g);
+    const ground = this.groundClear(g, pivot, fwd, up, max, h, r);
+    if (!this.wallCollision) return ground;
+    const wall = Math.min(ground, this.wallClear(g, pivot, fwd, up, ground, h, r));
+    return this.massClear(g, pivot, fwd, up, wall, h, r);
+  }
+
+  /**
+   * The boom `max` long, unless that puts the camera inside a broad mass of
+   * the scene (a rubble heap, a raised platform, a hillside rising past her
+   * head): rough and sloping, they're neither the ground under the boom
+   * (groundClear) nor a flat steep wall (wallClear), so the camera would end
+   * up buried in them. Then it comes back along the boom to just in front of
+   * the mass. Broad: solid on most of a ring round the camera, half an eye
+   * height `h` out; a column or a post is solid only close by, and the
+   * camera passes through it (it's faded, see seeThrough).
+   */
+  private massClear(g: CollisionGrid, pivot: Vec3, fwd: Vec3, up: Vec3, max: number, h: number, r: number): number {
+    const at = (s: number): Vec3 => [pivot[0] - fwd[0] * s, pivot[1] - fwd[1] * s, pivot[2] - fwd[2] * s];
+    const end = at(max);
+    if (!g.inSmoothSolid(end)) return max;
+    const side = normalize(cross(up, Math.abs(up[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0])), ahead = cross(up, side);
+    let solid = 0;
+    for (let k = 0; k < 12; k++) {
+      const t = (k * Math.PI) / 6, o = 0.5 * h;
+      const p: Vec3 = [0, 1, 2].map((i) => end[i] + (side[i] * Math.cos(t) + ahead[i] * Math.sin(t)) * o) as Vec3;
+      if (g.inSmoothSolid(p)) solid++;
+    }
+    if (solid < 7) return max;
+    // Back toward her to where the mass begins (a voxel at a time, then halved), less the camera's radius.
+    const step = g.voxel;
+    let s = max;
+    while (s > 0 && g.inSmoothSolid(at(s))) s -= step;
+    if (s <= 0) return 0;
+    let inside = Math.min(max, s + step);
+    for (let k = 0; k < 6; k++) {
+      const m = (s + inside) / 2;
+      if (g.inSmoothSolid(at(m))) inside = m; else s = m;
+    }
+    return Math.max(0, s - r);
+  }
+
+  /**
+   * How far back along the boom (from `pivot`, against `fwd`, up to `max`)
+   * the camera can go before a wall, less the camera's radius `r`.
+   *
+   * Thirteen rays go back together, the boom's, eight round it 0.45 eye
+   * heights `h` out (across, up and down, and on the diagonals), and a pair
+   * twice as far out to each side: a beam the camera's way. The nearest surface they meet (the hits from its depth to
+   * two widths past it, so a wall up to 63° off square) is a wall if at
+   * least seven of the inner nine meet it on one flat plane (to a voxel or
+   * so: old stone is rough), spread across and up and down, one of each
+   * far pair does too (a wall is wider than a column, which would otherwise count where
+   * the boom meets its middle and not its sides), and the plane is steep. Then the camera stops where the boom's own line meets that plane,
+   * through a gap in it (a window, a gap between blocks) as well as on it,
+   * so it doesn't dart out through every gap. A trunk or column lets most
+   * rays past, leaves scatter them, and a floor or slope is too flat (that's
+   * groundClear's): the rays that met it go on through, to look for a wall
+   * behind (up to WALL_LAYERS times).
+   */
+  private wallClear(g: CollisionGrid, pivot: Vec3, fwd: Vec3, up: Vec3, max: number, h: number, r: number): number {
+    const dir: Vec3 = [-fwd[0], -fwd[1], -fwd[2]];
+    const across = cross(dir, up);
+    if (Math.hypot(...across) < 1e-3) return max;  // straight up or down: no walls that way
+    const side = normalize(across), rise = cross(side, dir);
+    const w = 0.45 * h, tol = Math.max(0.15 * w, 1.25 * g.voxel), step = g.voxel / 2;
+    const reach = max + r + 5 * w;
+    const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    const at = (o: Vec3, t: number): Vec3 => [o[0] + dir[0] * t, o[1] + dir[1] * t, o[2] + dir[2] * t];
+    const inside = (p: Vec3) => g.inSmoothSolid(p);
+    const starts = WALL_BEAM.map(([a, b]) => [0, 1, 2].map((i) => pivot[i] + side[i] * a * w + rise[i] * b * w) as Vec3);
+    type Hit = { t: number; p: Vec3 } | null;
+    // A ray's next surface from depth u on. Starting in the solid at her head meets it there (a wall she's beside).
+    const cast = (k: number, u: number): Hit => {
+      const s = starts[k];
+      if (u === 0 && inside(s)) return { t: 0, p: s };
+      while (u < reach && inside(at(s, u))) u += step;
+      if (u >= reach) return null;
+      const t = g.raycast(at(s, u), dir, reach - u);
+      return t === null ? null : { t: u + t, p: at(s, u + t) };
+    };
+    let hits: Hit[] = starts.map((_, k) => cast(k, 0));
+    for (let layer = 0; layer < WALL_LAYERS; layer++) {
+      const live = hits.flatMap((hit, k) => (hit ? [k] : []));
+      if (!live.length) return max;
+      const t0 = Math.min(...live.map((k) => hits[k]!.t));
+      if (t0 > max + r) return max;
+      const group = live.filter((k) => hits[k]!.t <= t0 + 5 * w);
+      if (group.length >= WALL_RAYS + 2) {
+        // The plane through them (least squares: the direction they spread
+        // least in), fitted again to those near it, so a leaf in front of
+        // the wall doesn't tip it; and the rays on it.
+        const fit = (ks: number[]) => {
+          const pts = ks.map((k) => hits[k]!.p);
+          const m: Vec3 = [0, 1, 2].map((i) => pts.reduce((sum, p) => sum + p[i], 0) / pts.length) as Vec3;
+          const c = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+          for (const p of pts) {
+            const d = sub(p, m);
+            for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) c[i][j] += d[i] * d[j];
+          }
+          const tr = c[0][0] + c[1][1] + c[2][2];
+          let n: Vec3 = dir;
+          for (let k = 0; k < 40; k++) n = normalize([0, 1, 2].map((i) => tr * n[i] - (c[i][0] * n[0] + c[i][1] * n[1] + c[i][2] * n[2])) as Vec3);
+          const on = group.filter((k) => Math.abs(dot(sub(hits[k]!.p, m), n)) <= tol);
+          return { m, n, on };
+        };
+        let plane = fit(group);
+        for (let again = 0; again < 2 && plane.on.length >= 3 && plane.on.length < group.length; again++) {
+          const next = fit(plane.on);
+          if (next.on.length < plane.on.length) break;
+          plane = next;
+        }
+        const { m, n, on } = plane;
+        const has = (f: (o: readonly [number, number]) => boolean) => on.some((k) => f(WALL_BEAM[k]));
+        const spread = has((o) => o[0] > 0.5) && has((o) => o[0] < -0.5) && has((o) => o[1] > 0.5) && has((o) => o[1] < -0.5);
+        // Wide enough to be a wall, not a column: both far side rays on it too.
+        const wide = WALL_FAR.every((pair) => pair.some((k) => on.includes(k)));
+        const inner = on.filter((k) => k < 9).length;
+        if (inner >= WALL_RAYS && wide && spread && Math.abs(dot(n, up)) < 0.6) {
+          // Where the boom's own line meets it (through a gap too), or its own hit if that's nearer.
+          const dn = dot(dir, n);
+          let tc = Math.abs(dn) > 1e-6 ? dot(sub(m, pivot), n) / dn : t0;
+          if (hits[0]) tc = Math.min(tc, hits[0].t);
+          return Math.max(0, Math.min(max, tc - r));
+        }
+      }
+      // Not a wall: the rays that met the nearest thing go on through it, to
+      // what's behind; those already on something further back keep it.
+      const near = t0 + 2 * tol;
+      hits = hits.map((hit, k) => (hit && hit.t <= near ? cast(k, hit.t + step) : hit));
+    }
+    return max;
+  }
+
+  /** How far back the boom can go before the ground (see boomClear). */
+  private groundClear(g: CollisionGrid, pivot: Vec3, fwd: Vec3, up: Vec3, max: number, h: number, r: number): number {
     // Two directions across the up, for the columns round each point.
     const side = normalize(cross(up, Math.abs(up[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]));
     const ahead = cross(up, side);
@@ -937,6 +1176,9 @@ export class MonetViewer extends SplootViewer {
     // (The boom as it'll be from the first frame shown, not eased out from
     // where the frames held back had it.)
     this.boomShown = null;
+    this.boomClearSince = null;
+    this.boomVel = 0;
+    this.pivotShown = null;
     this.character.reset();
     this.dirty = true;
     this.loadChanged();
