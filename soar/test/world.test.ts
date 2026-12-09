@@ -35,6 +35,7 @@ describe('updraft lines', () => {
       for (const l of u.lines) {
         expect(l.pts.length).toBe(l.flow.length);
         expect(l.pts.length).toBe(l.heat.length);
+        expect(l.pts.length).toBe(l.power.length);
         for (let i = 1; i < l.pts.length; i++) expect(l.pts[i][1]).toBeGreaterThan(l.pts[i - 1][1]);
         for (const p of l.pts) {
           const [cx, cz] = updraftCentre(u, p[1]);
@@ -119,6 +120,28 @@ describe('streamAt', () => {
     const toCore: Vec3 = [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
     expect(dot(a, toCore)).toBeGreaterThan(0);
     expect(dot(a, toCore) / len(toCore)).toBeLessThanOrEqual(LINE_PULL);
+  });
+
+  it('thins out to nothing at the top of a line, without slowing: what it carried leaves at speed', () => {
+    for (const u of world.updrafts) for (const l of u.lines) {
+      const n = l.pts.length;
+      expect(l.power[n - 1], u.kind).toBeLessThan(0.15);
+      expect(Math.max(...l.power), u.kind).toBe(1);
+      expect(len(l.flow[n - 1]), u.kind).toBeGreaterThan(40);
+    }
+  });
+
+  it('is a line, not a point: nothing past its ends, and its draw is square to it', () => {
+    const u = world.updrafts.find((x) => x.kind === 'column')!, l = u.lines[0], n = l.pts.length;
+    const only = { ...world, updrafts: [{ ...u, lines: [l] }] };
+    const end = l.pts[n - 1], t = l.flow[n - 1], tl = len(t);
+    const past: Vec3 = [end[0] + (t[0] / tl) * 8, end[1] + (t[1] / tl) * 8, end[2] + (t[2] / tl) * 8];
+    expect(streamAt(only, past[0], past[1], past[2], still).accel).toEqual([0, 0, 0]);
+    // (Beside the middle of it, moving with it: what's left is the draw, with nothing of it along the line.)
+    const i = Math.floor(n / 2), p = l.pts[i], fl = l.flow[i];
+    const a = streamAt(only, p[0] + 6, p[1], p[2] + 6, fl).accel;
+    expect(len(a)).toBeGreaterThan(1);
+    expect(Math.abs(dot(a, fl)) / (len(a) * len(fl))).toBeLessThan(0.2);
   });
 
   it('fades quickly away from a line', () => {

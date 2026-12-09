@@ -54,7 +54,13 @@ export interface Updraft {
   lines: Line[];
 }
 
-export interface Line { pts: Vec3[]; flow: Vec3[]; heat: number[]; dy: number }
+/**
+ * One line of an updraft: the points along it, the air's velocity along it at
+ * each (its stream, m/s), how much of a stream there is there (power, 0 to 1:
+ * it eases in at the line's foot and away to nothing at its top), how hot it's
+ * drawn, and the height between points.
+ */
+export interface Line { pts: Vec3[]; flow: Vec3[]; power: number[]; heat: number[]; dy: number }
 
 /** Lines are traced a point every this many metres up. */
 export const LINE_STEP = 12;
@@ -238,32 +244,43 @@ export function streamAt(world: World, x: number, y: number, z: number, vel: Vec
   const accel: Vec3 = [0, 0, 0];
   let best: Updraft | null = null, share = 0, line = 0, lift = 0;
   for (const u of world.updrafts) {
-    if (y < -10 || y > u.height + 10) continue;
+    if (y < -10 || y > u.height + 40) continue;
     const width = lineWidth(u), [cx, cz] = updraftCentre(u, Math.max(0, Math.min(y, u.height)));
     if (Math.hypot(x - cx, z - cz) > u.radius * 1.3 + width * 3) continue;
     let sum = 0, heat = 0, rise = 0;
     const got: Vec3 = [0, 0, 0];
     for (const l of u.lines) {
-      // The nearest point on the line, among the segments near this height.
-      const i0 = Math.round((y - l.pts[0][1]) / l.dy);
+      // The nearest point on the line, among the segments near this height
+      // (and nothing past either end of it: a line is not a point to hang from).
+      const i0 = Math.round((y - l.pts[0][1]) / l.dy), last = l.pts.length - 2;
       let bestD = Infinity, bi = -1, bt = 0;
-      for (let i = Math.max(0, i0 - 3); i < Math.min(l.pts.length - 1, i0 + 3); i++) {
+      for (let i = Math.max(0, i0 - 3); i <= Math.min(last, i0 + 3); i++) {
         const a = l.pts[i], b = l.pts[i + 1];
         const ex = b[0] - a[0], ey = b[1] - a[1], ez = b[2] - a[2];
-        const t = Math.min(1, Math.max(0, ((x - a[0]) * ex + (y - a[1]) * ey + (z - a[2]) * ez) / (ex * ex + ey * ey + ez * ez)));
+        const raw = ((x - a[0]) * ex + (y - a[1]) * ey + (z - a[2]) * ez) / (ex * ex + ey * ey + ez * ez);
+        // (Beyond the line's last point, or before its first: out of it altogether.)
+        if ((i === 0 && raw < 0) || (i === last && raw > 1)) { bi = -1; break; }
+        const t = Math.min(1, Math.max(0, raw));
         const d = Math.hypot(x - a[0] - ex * t, y - a[1] - ey * t, z - a[2] - ez * t);
         if (d < bestD) { bestD = d; bi = i; bt = t; }
       }
       if (bi < 0) continue;
-      const f = Math.exp(-((bestD / width) ** 2));
+      // How much of a stream reaches here: all of it on the line, fading away from it, and by how much there is at this point along it.
+      const f = Math.exp(-((bestD / width) ** 2)) * (l.power[bi] + (l.power[bi + 1] - l.power[bi]) * bt);
       if (f < 1e-3) continue;
       const a = l.pts[bi], b = l.pts[bi + 1];
       const q: Vec3 = [a[0] + (b[0] - a[0]) * bt, a[1] + (b[1] - a[1]) * bt, a[2] + (b[2] - a[2]) * bt];
       const fa = l.flow[bi], fb = l.flow[bi + 1];
       const stream: Vec3 = [fa[0] + (fb[0] - fa[0]) * bt, fa[1] + (fb[1] - fa[1]) * bt, fa[2] + (fb[2] - fa[2]) * bt];
-      // Dragged toward the stream's velocity, and drawn toward its core (strongest a little off it, easing to nothing on it).
-      const k = bestD > 1e-3 ? (-LINE_PULL * Math.min(1, bestD / 3)) / bestD : 0;
-      for (let c = 0; c < 3; c++) got[c] += f * (LINE_GRIP * (stream[c] - vel[c]) + ([x, y, z][c] - q[c]) * k);
+      // Dragged toward the stream's velocity, and drawn in toward its core:
+      // across the stream only (never along it), strongest a little off the
+      // core and easing to nothing on it.
+      const sl = Math.hypot(stream[0], stream[1], stream[2]) || 1;
+      const off: Vec3 = [x - q[0], y - q[1], z - q[2]], along = (off[0] * stream[0] + off[1] * stream[1] + off[2] * stream[2]) / sl;
+      for (let c = 0; c < 3; c++) off[c] -= (stream[c] / sl) * along;
+      const od = Math.hypot(off[0], off[1], off[2]);
+      const k = od > 1e-3 ? (-LINE_PULL * Math.min(1, od / 3)) / od : 0;
+      for (let c = 0; c < 3; c++) got[c] += f * (LINE_GRIP * (stream[c] - vel[c]) + off[c] * k);
       heat = Math.max(heat, f * (l.heat[bi] + (l.heat[bi + 1] - l.heat[bi]) * bt));
       rise += f * stream[1];
       sum += f;
@@ -328,20 +345,22 @@ function traceLines(u: Updraft, rnd: () => number): Line[] {
       if (u.kind !== 'rail') theta += dTheta;
     }
     if (pts.length < 4) continue;
-    // Its stream: air running along it at its kind's speed (stronger where
-    // the updraft's own lift is, varied by its bands and lobes, eased in at its
-    // foot and out at its top).
-    const flow = pts.map((p, i) => {
+    // Its stream: air running along it at its kind's speed (faster where the
+    // updraft's own lift is, varied by its bands and lobes). How much of it
+    // there is eases in at its foot and away to nothing at its top: the
+    // stream doesn't slow there, it thins out, so what it carried leaves at
+    // speed and nothing is held where it ends.
+    const power = pts.map((p) => Math.max(0, Math.min(1, (u.height - p[1]) / (u.height * 0.12), 0.6 + p[1] / 60)));
+    const flow = pts.map((_, i) => {
       const q = pts[Math.min(i + 1, pts.length - 1)], o = pts[Math.max(i - 1, 0)];
       const tx = q[0] - o[0], ty = q[1] - o[1], tz = q[2] - o[2], tl = Math.hypot(tx, ty, tz) || 1;
       const prof = lift[i] / Math.max(u.strength, 1);
-      const fade = Math.max(0, Math.min(1, (u.height - p[1]) / (u.height * 0.12), 0.6 + p[1] / 60));
-      const speed = STREAM_SPEED[u.kind] * (0.8 + 0.4 * Math.min(1.5, prof)) * fade;
-      lift[i] = speed * (ty / tl);
+      const speed = STREAM_SPEED[u.kind] * (0.8 + 0.4 * Math.min(1.5, prof));
+      lift[i] = speed * (ty / tl) * power[i];
       return [(tx / tl) * speed, (ty / tl) * speed, (tz / tl) * speed] as Vec3;
     });
     const top = Math.max(...lift, 1);
-    lines.push({ pts, flow, heat: lift.map((w) => Math.min(1, w / top)), dy: LINE_STEP });
+    lines.push({ pts, flow, power, heat: lift.map((w) => Math.min(1, w / top)), dy: LINE_STEP });
   }
   return lines;
 }

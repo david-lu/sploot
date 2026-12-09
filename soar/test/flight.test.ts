@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { Flyer, LANDING_TIME, RECOVER_TIME } from '../src/flight';
 import { RAG_POINTS, Ragdoll, type RagName } from '../src/ragdoll';
-import type { Vec3, World } from '../src/world';
-import { DT, STANCE, climb, deg, dot, empty, flying, gliding, heading, keys, len, onLine, run, tallest, world, wrap } from './helpers';
+import { streamAt, type Vec3, type World } from '../src/world';
+import { DT, STANCE, openSky, climb, deg, dot, empty, flying, gliding, heading, keys, len, onLine, run, tallest, world, wrap } from './helpers';
 
 const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 /** A flat field with one big platform over it. */
@@ -307,6 +307,32 @@ describe('riding updraft lines', () => {
       let worst = 0;
       run(f, 10, keys(), (g) => { worst = Math.max(worst, len(g.omega)); return g.mode !== 'flying'; });
       expect(worst, kind).toBeLessThan(3);
+    }
+  });
+
+  it('nothing holds her: let go anywhere on any updraft, she is never left hanging in the air', () => {
+    // (Every updraft, two of its lines, from low on the line and from just under its top, hands off for 40 s.)
+    let runs = 0;
+    for (const u of world.updrafts) for (const l of u.lines.slice(0, 2)) for (const at of [8, l.pts.length - 12]) {
+      if (at < 0 || at >= l.pts.length) continue;
+      const fl = l.flow[at], h = len(fl);
+      const f = flying(openSky, l.pts[at], [(fl[0] / h) * 55, (fl[1] / h) * 55, (fl[2] / h) * 55]);
+      let slow = 0, worst = 0;
+      run(f, 40, keys(), (g) => { slow = g.airspeed < 6 ? slow + DT : 0; worst = Math.max(worst, slow); return g.mode !== 'flying'; });
+      // (Thrown up out of a jet she stalls at the top of her arc for a second; that's all.)
+      expect(worst, `${u.kind} at ${Math.round(u.x)},${Math.round(u.z)}`).toBeLessThan(2);
+      runs++;
+    }
+    expect(runs).toBeGreaterThan(300);
+  }, 60000);
+
+  it('at rest at the top of a line, it does not hold her up', () => {
+    for (const u of world.updrafts) for (const l of u.lines) {
+      const p = l.pts[l.pts.length - 1];
+      for (const dy of [0, 6, 20]) {
+        const up = streamAt({ ...world, updrafts: [{ ...u, lines: [l] }] }, p[0], p[1] + dy, p[2], [0, 0, 0]).accel[1];
+        expect(up, u.kind).toBeLessThan(9.81 * 0.8);
+      }
     }
   });
 
