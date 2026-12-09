@@ -117,7 +117,8 @@ export function makeWorld(seed = 7): World {
       // A broad, gentle corkscrew, strongest in the middle, a little banded.
       case 'thermal': return { ...base, height, radius: range(140, 200), strength: range(60, 72), profile: 'bell', swirl: spin * range(8, 14), wobble: range(40, 90), pitch: range(500, 800), bands: 0.25, bandGap: range(180, 260) };
       // Narrow and fast-spinning, a wide spiral; strongest in a ring round a calmer eye.
-      case 'twister': return { ...base, height, radius: range(90, 130), strength: range(80, 95), profile: 'ring', swirl: spin * range(22, 32), wobble: range(80, 140), pitch: range(260, 420), ride: 0.62 };
+      // (Wide enough to fly round inside, fierce as it is.)
+      case 'twister': return { ...base, height, radius: range(190, 260), strength: range(80, 95), profile: 'ring', swirl: spin * range(22, 32), wobble: range(150, 240), pitch: range(420, 640), ride: 0.62 };
       // Wide and steady, nearly straight, even across to a soft edge.
       case 'column': return { ...base, height, radius: range(160, 230), strength: range(55, 65), profile: 'flat', swirl: spin * range(3, 7), wobble: range(15, 35), pitch: range(700, 1000), bands: 0.1, bandGap: 300 };
       // Strong bands one above another: surge, lull, surge.
@@ -125,14 +126,14 @@ export function makeWorld(seed = 7): World {
       // Hot ribbons winding up it, the air between them weaker.
       case 'ribbon': return { ...base, height, radius: range(140, 190), strength: range(65, 78), profile: 'bell', swirl: spin * range(12, 20), wobble: range(50, 100), pitch: range(350, 550), lobes: 2 + Math.floor(rnd() * 2), lobeAmp: 0.6 };
       // Narrow and fierce: it shoots you up (150 m/s at its core), held tight in its middle.
-      case 'jet': return { ...base, height: range(1500, 3400), radius: range(45, 70), strength: range(130, 170), profile: 'bell', swirl: spin * range(6, 12), wobble: range(5, 20), pitch: range(800, 1200), ride: 0.35 };
+      case 'jet': return { ...base, height: range(1500, 3400), radius: range(95, 140), strength: range(130, 170), profile: 'bell', swirl: spin * range(6, 12), wobble: range(5, 20), pitch: range(800, 1200), ride: 0.35 };
       // A slanted column: the air runs up it like a rail, carrying you along as you climb.
       case 'rail': {
         const a = rnd() * Math.PI * 2, k = range(0.6, 1.3);
         return { ...base, height: range(800, 1700), radius: range(80, 120), strength: range(55, 70), profile: 'flat', swirl: spin * range(2, 5), wobble: 0, pitch: 1000, tilt: [Math.cos(a) * k, Math.sin(a) * k], ride: 0.15 };
       }
       // A wide, slow corkscrew to spiral up, a staircase round the sky.
-      case 'staircase': return { ...base, height, radius: range(110, 150), strength: range(72, 86), profile: 'bell', swirl: spin * range(14, 22), wobble: range(220, 360), pitch: range(500, 800), bands: 0.2, bandGap: 200 };
+      case 'staircase': return { ...base, height, radius: range(170, 230), strength: range(72, 86), profile: 'bell', swirl: spin * range(14, 22), wobble: range(220, 360), pitch: range(500, 800), bands: 0.2, bandGap: 200 };
     }
   };
   const first: [number, number, UpdraftKind][] = [[0, 700, 'thermal'], [260, 1900, 'twister'], [-320, 3200, 'ribbon']];
@@ -177,8 +178,9 @@ export function makeWorld(seed = 7): World {
   return { size, blocks, clouds, updrafts, spawn: { pos: [0, towerH, 0], yaw: 0 } };
 }
 
-/** How far out (in radii) an updraft draws air in and starts carrying a flyer into it. */
+/** How far out (in radii) an updraft draws air in and starts carrying a flyer into it: three radii, but no more than 260 m past its wall. */
 export const CATCH = 3;
+export const catchOf = (u: Updraft) => Math.min(CATCH, 1 + 260 / u.radius);
 
 /** Where an updraft's middle is at a height (its corkscrew round its base). */
 export function updraftCentre(u: Updraft, y: number): [number, number] {
@@ -224,7 +226,7 @@ export function windAt(world: World, x: number, y: number, z: number): Wind {
     if (!a) continue;
     v[0] += a.v[0]; v[1] += a.v[1]; v[2] += a.v[2];
     // (The one she's in, or being drawn into: the strongest lift there, else the nearest by its catch.)
-    const sh = a.v[1] / peakLift(u), score = sh + 0.3 * (1 - a.r / CATCH);
+    const sh = a.v[1] / peakLift(u), score = sh + 0.3 * (1 - a.r / catchOf(u));
     if (score > pick) { pick = score; share = sh; best = u; }
   }
   return { v, updraft: best, share };
@@ -235,7 +237,7 @@ export function updraftAir(u: Updraft, x: number, y: number, z: number): { v: Ve
   if (y < 0 || y > u.height) return null;
   const [cx, cz] = updraftCentre(u, y);
   const dx = x - cx, dz = z - cz, d = Math.hypot(dx, dz), r = d / u.radius;
-  if (r > CATCH) return null;
+  if (r > catchOf(u)) return null;
   const top = smooth(0, u.height * 0.15, u.height - y), bottom = Math.min(1, 0.6 + y / 60);
   const fade = top * bottom;
   const band = 1 + u.bands * Math.sin((y / u.bandGap) * Math.PI * 2 + u.turn * 3);
@@ -247,7 +249,7 @@ export function updraftAir(u: Updraft, x: number, y: number, z: number): { v: Ve
   const vt = (u.swirl * 2 * r) / (1 + r * r) * fade * (1 - smooth(1.2, 1.6, r));
   const tx = d > 1e-3 ? -dz / d : 0, tz = d > 1e-3 ? dx / d : 0;
   // Drawn in: the air round it flows in toward it, from as far as CATCH radii out, as a thermal pulls in the air round its foot.
-  const vin = Math.min(16, 0.2 * u.strength) * fade * smooth(0.4, 1, r) * (1 - smooth(1.3, CATCH, r));
+  const vin = Math.min(16, 0.2 * u.strength) * fade * smooth(0.4, 1, r) * (1 - smooth(1.3, catchOf(u), r));
   const rx = d > 1e-3 ? dx / d : 0, rz = d > 1e-3 ? dz / d : 0;
   // (A rail's air runs up along its slant.)
   return { v: [tx * vt - rx * vin + u.tilt[0] * w * 0.35, w, tz * vt - rz * vin + u.tilt[1] * w * 0.35], swirl: vt, r };

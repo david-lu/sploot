@@ -14,7 +14,7 @@
  */
 
 import type { Ragdoll } from './ragdoll';
-import { type Block, type Updraft, type Vec3, type World, blockBelow, floorBelow, hitBlock, updraftCentre, windAt, CATCH } from './world';
+import { type Block, type Updraft, type Vec3, type World, blockBelow, floorBelow, hitBlock, updraftAir, updraftCentre, windAt, catchOf } from './world';
 
 export type Mode = 'ground' | 'air' | 'flying' | 'crashed';
 /**
@@ -64,6 +64,10 @@ const TURN_RATE = 0.9;
 /** How fast an updraft turns her round with it, gripping fully (radians a second). */
 /** The most an updraft curves her path along its spiral (radians a second): her own full bank turns her faster. */
 const ASSIST_RATE = 0.8;
+/** How much of an updraft's swirl turns her with it (0-1). */
+const SWEEP = 0.85;
+/** How long her turn rate takes to follow what's asked of it (s): the momentum in a turn. */
+const SPIN_LAG = 0.35;
 /** In an updraft she climbs as fast as the air rises less this (m/s), up to CLIMB_MAX. */
 const CLIMB_SINK = 8, CLIMB_MAX = 110;
 
@@ -85,6 +89,8 @@ export class Flyer {
   bank = 0;
   /** The bank an updraft's steering puts her in (shown, not flown), and the bank shown: hers and that together. */
   guideBank = 0;
+  /** How fast she's turning (radians a second): eased toward what's asked, so a turn has momentum. */
+  spin = 0;
   visualBank = 0;
   /** How far she's inside an updraft (0-1): its swirl acts only along her path there. */
   inAlong = 0;
@@ -310,9 +316,9 @@ export class Flyer {
    * corkscrew. None of it depends on her keys: steering never costs her lift
    * or speed. Out in its catch, the air drawn in toward it just drifts her
    * that way and curves her gently toward it (half the help at most, fading
- * out by CATCH radii). She banks into the curve it adds, so the help shows.
+ * out by its catch: three radii, or 260 m past its wall). She banks into the curve it adds, so the help shows.
    */
-  private guide(_c: Controls, dt: number) {
+  private guide(_c: Controls, dt: number): number {
     const u = this.updraft;
     let turnRate = 0;
     if (u && this.suit >= 0.1) turnRate = this.assist(u, dt);
@@ -320,9 +326,10 @@ export class Flyer {
     // (Banked as the curve it adds needs, at this speed: tan(bank) = speed × turn rate / g.)
     const want = Math.max(-1.1, Math.min(1.1, Math.atan((-turnRate * this.airspeed) / G)));
     this.guideBank = ease(this.guideBank, want, 4, dt);
+    return turnRate;
   }
 
-  /** Updraft u's help this step; returns how fast it curved her (radians a second). */
+  /** Updraft u's help this step; returns the turn it asks of her (radians a second), added to her own. */
   private assist(u: Updraft, dt: number) {
     const p = this.pos, v = this.vel;
     const [cx, cz] = updraftCentre(u, p[1]);
@@ -331,7 +338,7 @@ export class Flyer {
     const k = (1 - Math.min(1, Math.max(0, (r - 1) / 0.35))) * this.suit;
     this.inAlong = ease(this.inAlong, k, 6, dt);
     // Out in its catch, a gentler curve toward it (half at most, fading to nothing CATCH radii out).
-    const near = Math.max(k, 0.5 * Math.pow(1 - Math.min(1, Math.max(0, (r - 1) / (CATCH - 1))), 0.7) * this.suit);
+    const near = Math.max(k, 0.5 * Math.pow(1 - Math.min(1, Math.max(0, (r - 1) / (catchOf(u) - 1))), 0.7) * this.suit);
     if (near < 0.01) return 0;
     // Climbing as the air rises, less what the suit sinks through it.
     const climb = Math.min(CLIMB_MAX, this.wind[1] - CLIMB_SINK);
@@ -356,9 +363,13 @@ export class Flyer {
     const heading = Math.atan2(v[0], v[2]);
     let turn = Math.atan2(wx, wz) - heading;
     turn = Math.atan2(Math.sin(turn), Math.cos(turn));
-    const step = Math.max(-ASSIST_RATE * near * dt, Math.min(ASSIST_RATE * near * dt, turn)), a = heading + step;
-    v[0] = Math.sin(a) * hs; v[2] = Math.cos(a) * hs;
-    return step / dt;
+    // (Asking to close the gap in about half a second, at most ASSIST_RATE.)
+    const curve = Math.max(-ASSIST_RATE * near, Math.min(ASSIST_RATE * near, turn * 2));
+    // And swept round with its swirl: the air's turn round its middle passed to her
+    // (moving with it, her heading turns at -swirl speed ÷ distance), inside it.
+    const air = updraftAir(u, p[0], p[1], p[2]);
+    const sweep = air && k > 0 ? (-air.swirl / d) * SWEEP * k : 0;
+    return curve + sweep;
   }
 
   /** On the ground again: a sky platform becomes the checkpoint. */
@@ -377,7 +388,7 @@ export class Flyer {
   private openSuit() {
     this.tuckArmed = false;
     this.brakeArmed = false;
-    this.aoa = AOA_GLIDE; this.bank = 0;
+    this.aoa = AOA_GLIDE; this.bank = 0; this.spin = 0;
     this.setMode('flying');
   }
 
@@ -434,21 +445,31 @@ export class Flyer {
 
     // Banking turns you round too, more than the lift alone would (an arcade
     // turn: tight enough to circle in an updraft, with no speed lost).
-    const yawRate = -TURN_RATE * Math.sin(this.bank) / Math.sin(BANK_MAX) * this.suit;
-    if (yawRate) {
-      const ca = Math.cos(yawRate * dt), sa = Math.sin(yawRate * dt);
+    // Her turn has momentum: the rate she's turning at (spin) eases toward what
+    // her bank and an updraft's curve ask for, so a turn builds as she banks
+    // and unwinds as she levels out, and a rotation built riding round an
+    // updraft carries on a moment after she leaves it.
+    const assist = this.guide(c, dt);
+    const ask = -TURN_RATE * Math.sin(this.bank) / Math.sin(BANK_MAX) * this.suit + assist;
+    this.spin += (ask - this.spin) * (1 - Math.exp(-dt / SPIN_LAG));
+    if (this.spin) {
+      const ca = Math.cos(this.spin * dt), sa = Math.sin(this.spin * dt);
       const ax = v[0] - W[0], az = v[2] - W[2];
       v[0] = W[0] + ax * ca + az * sa;
       v[2] = W[2] - ax * sa + az * ca;
     }
-
-    this.guide(c, dt);
 
     // (Her body banked as she banks, and into the turns an updraft makes too.)
     this.visualBank = Math.max(-1.25, Math.min(1.25, this.bank + this.guideBank * (1 - Math.abs(this.bank) / BANK_MAX)));
     const shown = mix(up0, Math.cos(this.visualBank), right, Math.sin(this.visualBank));
     // (Her nose pitched up from the airflow by the angle of attack but not swung into the bank: she faces where she's going.)
     this.bodyForward = norm(mix(d, Math.cos(this.aoa), up0, Math.sin(this.aoa)));
+    // Inside an updraft she lies along the way it's carrying her (up its spiral,
+    // steeply up a jet), not along the air rushing up past her.
+    if (this.inAlong > 0.01) {
+      const vl = len(v);
+      if (vl > 1) this.bodyForward = norm(mix(this.bodyForward, 1 - 0.85 * this.inAlong, [v[0] / vl, v[1] / vl, v[2] / vl], 0.85 * this.inAlong));
+    }
     {
       // (Her back faces the banked lift's way, square to where she faces.)
       const f = this.bodyForward, k = shown[0] * f[0] + shown[1] * f[1] + shown[2] * f[2];
@@ -538,7 +559,7 @@ export class Flyer {
         v[0] = n[0] * 14; v[2] = n[1] * 14;
         this.yaw = Math.atan2(n[0], n[1]);
       }
-      this.aoa = AOA_GLIDE; this.bank = 0; this.suit = 0; this.tuckArmed = false;
+      this.aoa = AOA_GLIDE; this.bank = 0; this.suit = 0; this.tuckArmed = false; this.spin = 0;
       this.setMode('flying');
       return;
     }
