@@ -86,8 +86,9 @@ export function buildCameraUI(viewer: SplootViewer, panel: HTMLElement, el: El, 
     };
     const saved = (() => { try { return localStorage.getItem(key); } catch { return null; } })();
     set(saved === 'look' || saved === 'grab' ? saved : fallback);
-    return withHelpButton(el('div', { className: 'row wide' }, el('label', { textContent: label }),
+    const row = withHelpButton(el('div', { className: 'row wide' }, el('label', { textContent: label }),
       el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: label }, ...buttons)), help);
+    return { row, set };
   };
   const both = '\n\nLook (the default): the camera turns toward the drag, as a mouse does in a game, so the picture moves the other way from the pointer.\n\nGrab: the picture moves with the pointer, as if you were dragging it, like Street View.\n\nRight-drag (or Ctrl- or Cmd-drag) pans either way. Kept in this browser.';
   const dragIdle = dragRow('Drag, idle', 'sploot-drag', 'drag', `What dragging does while the camera stands still.${both}`);
@@ -175,7 +176,7 @@ export function buildCameraUI(viewer: SplootViewer, panel: HTMLElement, el: El, 
       + 'Touch: drag to look around, spread or pinch two fingers to move forward or back, drag two fingers to slide.\n\n'
       + 'Walk keeps you level (looking up or down doesn\'t take you up or down); Fly moves you the way you look.')],
     modeTip,
-    dragIdle, dragMoving,
+    dragIdle.row, dragMoving.row,
     rotate.row, withHelpButton(move.row)),
     group('Lens', ['Lens'],
       lens.row,
@@ -222,7 +223,29 @@ export function buildCameraUI(viewer: SplootViewer, panel: HTMLElement, el: El, 
     fovOut.textContent = `${Math.round(c.fov * DEG)}° high`;
   };
   follow();
+
+  // For settings files (see visual-panel.ts): how the camera's driven, not
+  // where it is (that's the scene's, and a link's). Move speed and the lens
+  // are left out too: each scene sets its own.
+  return {
+    getSettings: (): CameraSettings => ({ mode: c.mode, drag: c.drag, dragMoving: c.dragMoving, turnSpeed: rotateK }),
+    applySettings: (s: unknown) => {
+      if (!s || typeof s !== 'object') return;
+      const o = s as Partial<CameraSettings>;
+      if (o.mode === 'walk' || o.mode === 'fly') setMode(o.mode);
+      if (o.drag === 'look' || o.drag === 'grab') dragIdle.set(o.drag, true);
+      if (o.dragMoving === 'look' || o.dragMoving === 'grab') dragMoving.set(o.dragMoving, true);
+      if (typeof o.turnSpeed === 'number' && Number.isFinite(o.turnSpeed)) {
+        rotateK = Math.min(Math.max(o.turnSpeed, 0.2), 3);
+        c.rotateSpeed = 0.006 * rotateK;
+        rotate.refresh();
+      }
+    },
+  };
 }
+
+/** The Camera menu's own settings, as a settings file carries them. */
+export interface CameraSettings { mode: 'walk' | 'fly'; drag: DragMode; dragMoving: DragMode; turnSpeed: number }
 
 /** The open/close chevron: pointing up while closed (the menu opens upward), down while open. */
 function chevron() {

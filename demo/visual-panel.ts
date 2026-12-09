@@ -199,7 +199,7 @@ export function buildVisualPanel(o: VisualPanelOptions) {
   presetSection.append(el('div', { className: 'preset-line' }, presets.el, savePreset, deletePreset));
   // Settings files: everything a share link carries of the picture (see
   // shareState), saved as a .json file to keep or pass on, and read back.
-  const exportSettings = el('button', { type: 'button', className: 'small-button', textContent: 'Export settings', title: 'Save every setting that makes the picture (the brush, effects, look, background and rendering) as a .json file, to keep or pass on. Not the scene or the view' });
+  const exportSettings = el('button', { type: 'button', className: 'small-button', textContent: 'Export settings', title: 'Save every setting as a .json file, to keep or pass on: the brush, effects, look, background, every Rendering setting, Gaussian splat or sploot, and the Camera menu\'s (Walk or Fly, dragging, turn speed). Not the scene or the view' });
   const importSettings = el('button', { type: 'button', className: 'small-button', textContent: 'Import settings', title: 'Load the settings from a .json file made with Export settings onto this scene (or drop one on the picture)' });
   const settingsInput = el('input', { type: 'file', accept: '.json,application/json', hidden: true });
   const flash = (btn: HTMLButtonElement, text: string, back: string) => {
@@ -207,7 +207,7 @@ export function buildVisualPanel(o: VisualPanelOptions) {
     setTimeout(() => (btn.textContent = back), 1200);
   };
   exportSettings.onclick = () => {
-    const json = settingsJson({ ...shareState(), ...o.settings?.get() });
+    const json = settingsJson({ ...shareState(), mode: viewer.mode, device: getDeviceRender(), ...o.settings?.get() });
     const name = (presets.value.startsWith(USER) ? presets.value.slice(USER.length) : presets.value)
       .replace(/[^\w-]+/g, '-').replace(/^-+|-+$/g, '').toLowerCase();
     const a = el('a', { href: URL.createObjectURL(new Blob([json], { type: 'application/json' })), download: `sploot-settings${name ? '-' + name : ''}.json` });
@@ -229,6 +229,8 @@ export function buildVisualPanel(o: VisualPanelOptions) {
       return false;
     }
     applyShareState(st);
+    if (st.mode === 'splat' || st.mode === 'sploot') setMode(st.mode);
+    setDeviceRender(st.device);
     o.settings?.apply(st);
     flash(importSettings, 'Imported', 'Import settings');
     return true;
@@ -544,6 +546,31 @@ export function buildVisualPanel(o: VisualPanelOptions) {
     moveBy();
     animate();
     o.look?.set(l);
+  };
+
+  // For settings files: the rest of the Rendering section, the settings that
+  // suit a device (a share link leaves them out, as the link's opener has
+  // their own). Setting them keeps them, as picking them does.
+  const deviceChecks = { motion, nearViewSort, pacing, frontToBack, gaussiansFrontToBack, slimVaryings, textureDerivatives, showFrameRate: fpsOn };
+  type DeviceRender = { resolution: number; sorting: SortMode } & Record<keyof typeof deviceChecks, boolean>;
+  const getDeviceRender = (): DeviceRender => ({
+    resolution: viewer.renderScale,
+    sorting: viewer.sortMode,
+    ...(Object.fromEntries(Object.entries(deviceChecks).map(([k, box]) => [k, box.checked])) as Record<keyof typeof deviceChecks, boolean>),
+  });
+  const setDeviceRender = (d: unknown) => {
+    if (!d || typeof d !== 'object') return;
+    const r = d as Partial<DeviceRender>;
+    const scale = SCALES.find(([v]) => v === r.resolution)?.[0];
+    if (scale !== undefined) setScale(scale, true);
+    const sort = SORTS.find(([m]) => m === r.sorting)?.[0];
+    if (sort) setSort(sort, true);
+    for (const [k, box] of Object.entries(deviceChecks)) {
+      const v = (r as Record<string, unknown>)[k];
+      if (typeof v !== 'boolean' || v === box.checked) continue;
+      box.checked = v;
+      box.dispatchEvent(new Event('change'));
+    }
   };
 
   // For share links: what the Rendering section's look settings (not its
