@@ -142,7 +142,7 @@ export class WorldView {
     const rnd = random(11);
     for (const u of this.world.updrafts) {
       // Its middle, a corkscrew up from the ground.
-      const step = 12;
+      const step = 20;
       const spine: THREE.Vector3[] = [];
       for (let y = 0; y <= u.height + 1e-6; y += Math.min(step, u.height - y || step)) {
         const [cx, cz] = updraftCentre(u, y);
@@ -158,7 +158,7 @@ export class WorldView {
         const tex = hatch.clone();
         tex.repeat.set(Math.round(along / cell), Math.round((round * r) / u.radius / cell));
         const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, opacity, side: THREE.DoubleSide, depthWrite: false });
-        const wall = new THREE.Mesh(new THREE.TubeGeometry(curve, spine.length, r, 48, false), mat);
+        const wall = new THREE.Mesh(new THREE.TubeGeometry(curve, spine.length, r, 32, false), mat);
         wall.renderOrder = 1;
         this.group.add(wall);
         this.flows.push({ tex, along: (u.strength * 0.12) / cell, round: (-u.swirl * 0.5) / cell });
@@ -174,7 +174,7 @@ export class WorldView {
         const rho = u.radius * (u.profile === 'ring' ? 0.45 + 0.35 * rnd() : 0.2 + 0.75 * rnd());
         let theta = (k / strands) * Math.PI * 2 + rnd() * 0.5;
         const pts: THREE.Vector3[] = [], cols: number[] = [];
-        for (let y = 2; y <= u.height - 4; y += 8) {
+        for (let y = 2; y <= u.height - 4; y += 12) {
           const [cx, cz] = updraftCentre(u, y);
           const p = new THREE.Vector3(cx + rho * Math.cos(theta), y, cz + rho * Math.sin(theta));
           const air = updraftAir(u, p.x, y, p.z);
@@ -183,7 +183,7 @@ export class WorldView {
           const share = Math.min(1, w / (u.strength * 0.95));
           cols.push(...heat(share));
           // Round by the swirl over the time the air takes to rise to the next point.
-          theta += (vt / rho) * (8 / Math.max(w, 6));
+          theta += (vt / rho) * (12 / Math.max(w, 6));
         }
         if (pts.length < 4) continue;
         const path = new THREE.CatmullRomCurve3(pts);

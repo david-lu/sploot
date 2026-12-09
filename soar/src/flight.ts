@@ -14,9 +14,16 @@
  */
 
 import type { Ragdoll } from './ragdoll';
-import { type Block, type Updraft, type Vec3, type World, blockBelow, floorBelow, hitBlock, windAt } from './world';
+import { type Block, type Updraft, type Vec3, type World, blockBelow, floorBelow, hitBlock, updraftCentre, windAt } from './world';
 
 export type Mode = 'ground' | 'air' | 'flying' | 'crashed';
+/**
+ * How she lands: a step (slow), a run-out (faster), a diagonal shoulder
+ * roll (fast), or a parachute landing fall (dropping hard without the speed
+ * to roll: feet, calf, thigh, hip, back); or, after being knocked out, getting
+ * up off the ground.
+ */
+export type Landing = 'soft' | 'run' | 'roll' | 'plf' | 'getup';
 
 export interface Controls {
   forward: boolean; back: boolean; left: boolean; right: boolean;
@@ -46,10 +53,16 @@ const BANK_MAX = 1.15;
 const AIR_BRAKE = 1.3;
 /** Touching down slower than this (m/s) she lands in a crouch; slower than LAND_RUN she runs it out; faster, she rolls. */
 const LAND_SOFT = 30, LAND_RUN = 52;
+/** Coming down faster than this (m/s) without the speed to roll: a parachute landing fall. */
+const PLF_DROP = 13;
+/** How long a roll and a parachute landing fall take (s), her feet out of her control meanwhile. */
+export const LANDING_TIME = { roll: 0.95, plf: 1.8, getup: 2.6 };
 /** How hard she brakes on her feet (m/s²). */
 const BRAKE = 6.5;
 /** How fast a full bank turns you, beyond the lift's turn (radians a second). */
 const TURN_RATE = 0.9;
+/** How fast an updraft turns her round with it, gripping fully (radians a second). */
+const GUIDE_RATE = 2.2;
 
 const len = (v: Vec3) => Math.hypot(v[0], v[1], v[2]);
 const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -95,7 +108,7 @@ export class Flyer {
   prevPos: Vec3 = [0, 0, 0];
   renderPos: Vec3 | null = null;
   /** How the last touchdown went (by its speed): a crouch, running it out, or a roll; and its speed (m/s). */
-  landing: 'soft' | 'run' | 'roll' = 'soft';
+  landing: Landing = 'soft';
   landSpeed = 0;
   /** Braking on her feet (a landing's speed being shed). */
   braking = false;
@@ -158,10 +171,24 @@ export class Flyer {
       case 'flying': this.fly(c, dt); break;
       case 'crashed': this.tumble(dt); break;
     }
-    this.suit = ease(this.suit, this.mode === 'flying' ? 1 : 0, this.mode === 'flying' ? 6 : 4, dt);
+    // (On her feet the suit's pose is gone in a moment: arms spread while she runs would read as a T-pose.)
+    this.suit = ease(this.suit, this.mode === 'flying' ? 1 : 0, this.mode === 'flying' ? 6 : this.mode === 'ground' ? 16 : 4, dt);
+  }
+
+  /** In the middle of a roll or a parachute landing fall (her feet not hers to steer). */
+  get busy() {
+    return (this.landing === 'roll' || this.landing === 'plf' || this.landing === 'getup') && this.mode === 'ground' && this.modeTime < LANDING_TIME[this.landing];
   }
 
   private walk(c: Controls, dt: number) {
+    if (this.busy) {
+      // (Carried on by the speed she landed with, slowing; no keys, no jumping.)
+      const hs = Math.hypot(this.vel[0], this.vel[2]), k = Math.max(0, hs - BRAKE * 1.3 * dt) / Math.max(hs, 1e-6);
+      this.vel[0] *= k; this.vel[2] *= k;
+      this.braking = false;
+      this.moveFeet(dt);
+      return;
+    }
     const fx = (c.forward ? 1 : 0) - (c.back ? 1 : 0);
     const sx = (c.right ? 1 : 0) - (c.left ? 1 : 0);
     // Forward is the camera's, right its right (its right is -x when it looks along +z).
@@ -258,11 +285,54 @@ export class Flyer {
     const floor = floorBelow(this.world, p[0], feet + Math.max(0.3, -this.vel[1] * dt * 2), p[2], -0.05);
     if (this.vel[1] <= 0 && feet <= floor) {
       if (this.vel[1] < -22) return this.crash('Hit the ground too hard');
-      this.landing = 'soft'; this.landSpeed = 0; this.landDrop = -this.vel[1];
+      this.landDrop = -this.vel[1]; this.landing = this.landDrop > PLF_DROP ? 'plf' : 'soft'; this.landSpeed = 0;
       p[1] = floor + this.hip; this.vel[1] = 0;
       this.setMode('ground');
       this.touchedDown();
     }
+  }
+
+  /**
+   * Inside an updraft the air carries her round it: her heading's turned
+   * along its swirl (or up a rail's slant) and in or out toward the radius it
+   * holds riders at, and her speed's held to what fits that circle, so she
+   * stays in with no effort. The grip fades out at its soft edge, and to a
+   * third while she steers or dives herself, so she can leave when she means to.
+   */
+  private guide(c: Controls, dt: number) {
+    const u = this.updraft;
+    if (!u || this.suit < 0.1) return;
+    const p = this.pos, v = this.vel, W = this.wind;
+    const [cx, cz] = updraftCentre(u, p[1]);
+    const dx = p[0] - cx, dz = p[2] - cz, d = Math.max(Math.hypot(dx, dz), 1e-3), r = d / u.radius;
+    const edge = 1 - Math.min(1, Math.max(0, (r - 1) / 0.6));
+    const grip = edge * this.suit * (c.left || c.right || c.forward ? 0.3 : 1);
+    if (grip < 0.01) return;
+    // Where the air would take her: along the rail, or round the swirl and toward the riding radius.
+    let hx: number, hz: number;
+    const pull = (r - u.ride) * 2.5;
+    if (u.kind === 'rail') {
+      hx = u.tilt[0] - (dx / d) * pull * 0.6; hz = u.tilt[1] - (dz / d) * pull * 0.6;
+    } else {
+      const sign = u.swirl >= 0 ? 1 : -1;
+      hx = sign * (-dz / d) - (dx / d) * pull; hz = sign * (dx / d) - (dz / d) * pull;
+    }
+    // Carried along with the corkscrew as she climbs it: her middle-relative place kept as its middle winds round.
+    if (v[1] > 0) {
+      const [nx, nz] = updraftCentre(u, p[1] + v[1] * dt);
+      p[0] += (nx - cx) * grip; p[2] += (nz - cz) * grip;
+    }
+    const ax = v[0] - W[0], az = v[2] - W[2], hs = Math.hypot(ax, az);
+    if (hs < 1e-3) return;
+    let turn = Math.atan2(hx, hz) - Math.atan2(ax, az);
+    turn = Math.atan2(Math.sin(turn), Math.cos(turn));
+    const step = Math.max(-GUIDE_RATE * grip * dt, Math.min(GUIDE_RATE * grip * dt, turn));
+    // (Her speed held to what fits the circle she's carried round.)
+    const fits = u.kind === 'rail' ? Infinity : Math.max(32, 0.6 * GUIDE_RATE * u.radius * Math.max(u.ride, 0.3));
+    const speed = hs > fits ? hs - (hs - fits) * (1 - Math.exp(-3 * grip * dt)) : hs;
+    const a = Math.atan2(ax, az) + step;
+    v[0] = W[0] + Math.sin(a) * speed;
+    v[2] = W[2] + Math.cos(a) * speed;
   }
 
   /** On the ground again: a sky platform becomes the checkpoint. */
@@ -338,6 +408,8 @@ export class Flyer {
       v[2] = W[2] - ax * sa + az * ca;
     }
 
+    this.guide(c, dt);
+
     this.bodyForward = norm(mix(d, Math.cos(this.aoa), liftDir, Math.sin(this.aoa)));
     this.bodyUp = norm(mix(liftDir, Math.cos(this.aoa), d, -Math.sin(this.aoa)));
     this.airspeed = s;
@@ -356,10 +428,11 @@ export class Flyer {
       if (speed < 95 && v[1] > -25) {
         this.landDrop = -v[1];
         p[1] = floor + this.hip; v[1] = 0;
-        this.landing = speed < LAND_SOFT ? 'soft' : speed < LAND_RUN ? 'run' : 'roll';
+        // (Fast, a shoulder roll; a hard drop that isn't fast enough to roll, a parachute landing fall; else a step or a run-out.)
+        this.landing = speed >= LAND_RUN ? 'roll' : this.landDrop > PLF_DROP ? 'plf' : speed < LAND_SOFT ? 'soft' : 'run';
         this.landSpeed = speed;
         // (What she keeps of the speed, to brake off on her feet.)
-        const out = this.landing === 'soft' ? 5 : this.landing === 'run' ? 12 : 13;
+        const out = this.landing === 'soft' ? 5 : this.landing === 'run' ? 12 : this.landing === 'plf' ? 4 : 11;
         const hs = Math.hypot(v[0], v[2]), keep = Math.min(1, out / Math.max(hs, 1e-3));
         v[0] *= keep; v[2] *= keep;
         this.message = '';
@@ -402,7 +475,7 @@ export class Flyer {
     // Coming round: in the air after a second's tumble (the suit opens again
     // and she flies on); on the ground once she's (nearly) stopped, or after
     // six seconds whatever.
-    if (high && this.crashTimer > 1.1) this.wake('flying');
+    if (high && this.crashTimer > 1.6) this.wake('flying');
     else if (!high && this.crashTimer > 1.5 && (speed < 1.5 || this.crashTimer > 6)) this.wake('ground');
   }
 
@@ -431,8 +504,8 @@ export class Flyer {
     this.pos = [this.pos[0], floor + this.hip, this.pos[2]];
     this.prevPos = [...this.pos];
     this.vel = [0, 0, 0];
-    this.landing = 'soft'; this.landDrop = 6;
+    // (She gets up slowly: from lying, knees under her, up on one knee, then standing.)
+    this.landing = 'getup'; this.landDrop = 0;
     this.setMode('ground');
-    this.getUp = true;
   }
 }

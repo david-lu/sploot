@@ -21,7 +21,7 @@ export interface Block extends Box { kind: 'rock' | 'tower' | 'platform' }
  * and its hot `bands` up it and `lobes` round it (ribbons of stronger air
  * that wind up with the corkscrew).
  */
-export type UpdraftKind = 'thermal' | 'twister' | 'column' | 'pulse' | 'ribbon';
+export type UpdraftKind = 'thermal' | 'twister' | 'column' | 'pulse' | 'ribbon' | 'jet' | 'rail' | 'staircase';
 
 export interface Updraft {
   kind: UpdraftKind;
@@ -42,11 +42,15 @@ export interface Updraft {
   bands: number; bandGap: number;
   /** Hot ribbons round it, winding up with it: how many (0 none) and how much stronger (0-1). */
   lobes: number; lobeAmp: number;
+  /** A rail's slant: how far its middle moves sideways per metre up (x, z); the air flows along it. */
+  tilt: [number, number];
+  /** How it carries a flyer round (guide): where in it (radii from its middle) it holds her. */
+  ride: number;
 }
 
 /** Each kind's name, for the HUD. */
 export const UPDRAFT_NAMES: Record<UpdraftKind, string> = {
-  thermal: 'Thermal', twister: 'Twister', column: 'Column', pulse: 'Pulse', ribbon: 'Ribbons',
+  thermal: 'Thermal', twister: 'Twister', column: 'Column', pulse: 'Pulse', ribbon: 'Ribbons', jet: 'Jet', rail: 'Rail', staircase: 'Staircase',
 };
 
 export interface World {
@@ -104,30 +108,39 @@ export function makeWorld(seed = 7): World {
   // Updrafts: the first few in a line out from the tower, so you meet one
   // straight away, then scattered; each a kind of corkscrew.
   const updrafts: Updraft[] = [];
-  const kinds: UpdraftKind[] = ['thermal', 'twister', 'column', 'pulse', 'ribbon'];
+  const kinds: UpdraftKind[] = ['thermal', 'twister', 'column', 'pulse', 'ribbon', 'jet', 'jet', 'rail', 'rail', 'staircase', 'staircase'];
   const updraft = (kind: UpdraftKind, x: number, z: number, big = false): Updraft => {
     const spin = rnd() < 0.5 ? 1 : -1;
-    const base = { kind, x, z, turn: rnd() * Math.PI * 2, bands: 0, bandGap: 150, lobes: 0, lobeAmp: 0 };
+    const base = { kind, x, z, turn: rnd() * Math.PI * 2, bands: 0, bandGap: 150, lobes: 0, lobeAmp: 0, tilt: [0, 0] as [number, number], ride: 0.45 };
     const height = big ? range(1600, 2200) : range(900, 3200);
     switch (kind) {
       // A broad, gentle corkscrew, strongest in the middle, a little banded.
       case 'thermal': return { ...base, height, radius: range(140, 200), strength: range(60, 72), profile: 'bell', swirl: spin * range(8, 14), wobble: range(40, 90), pitch: range(500, 800), bands: 0.25, bandGap: range(180, 260) };
       // Narrow and fast-spinning, a wide spiral; strongest in a ring round a calmer eye.
-      case 'twister': return { ...base, height, radius: range(90, 130), strength: range(80, 95), profile: 'ring', swirl: spin * range(22, 32), wobble: range(80, 140), pitch: range(260, 420) };
+      case 'twister': return { ...base, height, radius: range(90, 130), strength: range(80, 95), profile: 'ring', swirl: spin * range(22, 32), wobble: range(80, 140), pitch: range(260, 420), ride: 0.62 };
       // Wide and steady, nearly straight, even across to a soft edge.
       case 'column': return { ...base, height, radius: range(160, 230), strength: range(55, 65), profile: 'flat', swirl: spin * range(3, 7), wobble: range(15, 35), pitch: range(700, 1000), bands: 0.1, bandGap: 300 };
       // Strong bands one above another: surge, lull, surge.
       case 'pulse': return { ...base, height, radius: range(130, 180), strength: range(60, 75), profile: 'bell', swirl: spin * range(10, 16), wobble: range(40, 80), pitch: range(450, 650), bands: 0.65, bandGap: range(110, 170) };
       // Hot ribbons winding up it, the air between them weaker.
       case 'ribbon': return { ...base, height, radius: range(140, 190), strength: range(65, 78), profile: 'bell', swirl: spin * range(12, 20), wobble: range(50, 100), pitch: range(350, 550), lobes: 2 + Math.floor(rnd() * 2), lobeAmp: 0.6 };
+      // Narrow and fierce: it shoots you up (150 m/s at its core), held tight in its middle.
+      case 'jet': return { ...base, height: range(1500, 3400), radius: range(45, 70), strength: range(130, 170), profile: 'bell', swirl: spin * range(6, 12), wobble: range(5, 20), pitch: range(800, 1200), ride: 0.35 };
+      // A slanted column: the air runs up it like a rail, carrying you along as you climb.
+      case 'rail': {
+        const a = rnd() * Math.PI * 2, k = range(0.6, 1.3);
+        return { ...base, height: range(800, 1700), radius: range(80, 120), strength: range(55, 70), profile: 'flat', swirl: spin * range(2, 5), wobble: 0, pitch: 1000, tilt: [Math.cos(a) * k, Math.sin(a) * k], ride: 0.15 };
+      }
+      // A wide, slow corkscrew to spiral up, a staircase round the sky.
+      case 'staircase': return { ...base, height, radius: range(110, 150), strength: range(72, 86), profile: 'bell', swirl: spin * range(14, 22), wobble: range(220, 360), pitch: range(500, 800), bands: 0.2, bandGap: 200 };
     }
   };
   const first: [number, number, UpdraftKind][] = [[0, 700, 'thermal'], [260, 1900, 'twister'], [-320, 3200, 'ribbon']];
   for (const [x, z, k] of first) updrafts.push(updraft(k, x, z, true));
-  for (let i = 0; i < 46; i++) {
+  for (let i = 0; i < 260; i++) {
     const x = range(-half, half), z = range(-half, half);
     if (!clear(x, z, 300)) continue;
-    if (updrafts.some((u) => Math.hypot(u.x - x, u.z - z) < u.radius * 1.6 + u.wobble + 320)) continue;
+    if (updrafts.some((u) => Math.hypot(u.x - x, u.z - z) < u.radius * 1.6 + u.wobble + 130)) continue;
     updrafts.push(updraft(kinds[Math.floor(rnd() * kinds.length)], x, z));
   }
 
@@ -167,7 +180,7 @@ export function makeWorld(seed = 7): World {
 /** Where an updraft's middle is at a height (its corkscrew round its base). */
 export function updraftCentre(u: Updraft, y: number): [number, number] {
   const a = (y / u.pitch) * Math.PI * 2 + u.turn;
-  return [u.x + u.wobble * Math.cos(a), u.z + u.wobble * Math.sin(a)];
+  return [u.x + u.wobble * Math.cos(a) + u.tilt[0] * y, u.z + u.wobble * Math.sin(a) + u.tilt[1] * y];
 }
 
 const smooth = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
@@ -227,7 +240,8 @@ export function updraftAir(u: Updraft, x: number, y: number, z: number): { v: Ve
   // The swirl: like a vortex, rising from the middle to its edge, then falling away outside it.
   const vt = (u.swirl * 2 * r) / (1 + r * r) * fade * (1 - smooth(1.2, 1.6, r));
   const tx = d > 1e-3 ? -dz / d : 0, tz = d > 1e-3 ? dx / d : 0;
-  return { v: [tx * vt, w, tz * vt], swirl: vt };
+  // (A rail's air runs up along its slant.)
+  return { v: [tx * vt + u.tilt[0] * w * 0.35, w, tz * vt + u.tilt[1] * w * 0.35], swirl: vt };
 }
 
 /** How fast the air rises at a point (m/s). */

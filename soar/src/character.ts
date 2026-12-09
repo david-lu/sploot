@@ -70,7 +70,7 @@ export class Character {
   private J: Joint[] = [];
   private index = new Map<string, number>();
   private clips: Record<string, Clip | null> = {};
-  private P!: Record<'idle' | 'walk' | 'run' | 'sprint' | 'ground' | 'jump' | 'fall' | 'air' | 'land' | 'fly' | 'out' | 'tmp', Pose>;
+  private P!: Record<'idle' | 'walk' | 'run' | 'sprint' | 'ground' | 'jump' | 'fall' | 'air' | 'land' | 'fly' | 'out' | 'tmp' | 'key', Pose>;
   private world = new Float32Array(0);
   /** Model units: the figure's height, the feet's and hips' rest heights; the scale to metres. */
   private unit = { height: 1, foot: 0, hips: 0, scale: 1 };
@@ -95,6 +95,11 @@ export class Character {
   private lean = 0;
   private speedBefore = 0;
   private gust = 0;
+  /** Where the ragdoll left her (its trunk's turn and its hips' height), and that turn as seen from standing upright, for getting up. */
+  private limpQ = new THREE.Quaternion();
+  private limpHips = 0;
+  private wakeTurn = new THREE.Quaternion();
+  private wakeDrop = 0;
   /** The flight pose's springs (each limb's aim, and the head's look). */
   private springs = new Map<string, { p: V3; v: V3 }>();
   /** Each hand's axes in its own frame: along the fingers, the line they curl about, out of the palm, and the thumb's curl. */
@@ -133,7 +138,7 @@ export class Character {
     if (!clips) throw new Error('soar: Emma or the animations are missing a bone');
     for (const c of clips) this.clips[c.name] = c;
     const n = J.length;
-    this.P = { idle: new Pose(n), walk: new Pose(n), run: new Pose(n), sprint: new Pose(n), ground: new Pose(n), jump: new Pose(n), fall: new Pose(n), air: new Pose(n), land: new Pose(n), fly: new Pose(n), out: new Pose(n), tmp: new Pose(n) };
+    this.P = { idle: new Pose(n), walk: new Pose(n), run: new Pose(n), sprint: new Pose(n), ground: new Pose(n), jump: new Pose(n), fall: new Pose(n), air: new Pose(n), land: new Pose(n), fly: new Pose(n), out: new Pose(n), tmp: new Pose(n), key: new Pose(n) };
     this.world = new Float32Array(n * 16);
 
     // Each hand's axes (her joints rest unturned, so they're the same in the hand's frame as in hers).
@@ -185,6 +190,14 @@ export class Character {
     if (!this.ready) return;
     this.time += dt;
     if (f.mode === 'crashed') return this.limp(f);
+    if (this.lastMode === 'crashed' && f.mode === 'ground' && f.landing === 'getup') {
+      // Getting up: her standing frame now, the ragdoll's lie as a turn from it, and how far below standing her hips are.
+      const upright = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), f.yaw);
+      this.bodyQ.copy(upright);
+      this.wakeTurn.copy(upright.clone().invert().multiply(this.limpQ));
+      this.wakeDrop = Math.max(0, f.pos[1] - this.limpHips);
+      this.lean = 0;
+    }
     if (f.getUp) {
       // Come round on the ground: up out of a deep crouch.
       f.getUp = false;
@@ -227,7 +240,7 @@ export class Character {
         // light one as she runs it out, none for a roll (she tucks instead).
         const moving = Math.min(1, st.speed / this.pace.walk);
         // (And deeper the harder she came down.)
-        const kind = f.landing === 'roll' ? 0 : f.landing === 'run' ? 0.5 : 1;
+        const kind = f.landing === 'roll' || f.landing === 'plf' ? 0 : f.landing === 'run' ? 0.5 : 1;
         const hard = Math.min(1, 0.35 + f.landDrop / 12);
         this.landDepth = Math.min(this.airTime / 0.6, 1) * Math.min(1, 0.12 / Math.max(this.landDip, 1e-3)) * (1 - 0.4 * moving) * kind * hard;
         this.landClock = 0;
@@ -272,26 +285,20 @@ export class Character {
       blendPoses(P.tmp, [[P.out, 1 - f.suit], [P.fly, f.suit]]);
       P.out.copy(P.tmp);
     } else { this.gust = 0; this.springs.clear(); }
-    // A fast landing: tucked into a ball, rolling forward once over, then up and running.
-    const rollT = f.mode === 'ground' && f.landing === 'roll' ? f.modeTime : Infinity;
-    const ROLL = 0.75;
-    st.roll = rollT < ROLL + 0.25 ? Math.min(1, rollT / 0.08, (ROLL + 0.25 - rollT) / 0.3) : 0;
-    if (st.roll > 0 && J0) {
-      sampleClip(C.jump!, J0.top, J, P.tmp, false);
-      // (Chin tucked to the chest, as a roll's taught.)
-      for (const [name, a] of [['neck', 0.5], ['head', 0.35], ['spine', 0.3], ['chest', 0.3]] as const) {
-        const j = this.index.get(name)!;
-        P.tmp.r.set(qmul([P.tmp.r[j * 4], P.tmp.r[j * 4 + 1], P.tmp.r[j * 4 + 2], P.tmp.r[j * 4 + 3]], axisAngle([1, 0, 0], a)), j * 4);
-      }
-      blendPoses(P.land, [[P.out, 1 - st.roll], [P.tmp, st.roll]]);
-      P.out.copy(P.land);
+    // A roll or a parachute landing fall: keyframed poses over the clips, and her body turned through it (below).
+    const move = this.landingMove(f);
+    st.roll = move.weight;
+    if (move.weight > 0) {
+      blendPoses(P.tmp, [[P.out, 1 - move.weight], [P.land, move.weight]]);
+      P.out.copy(P.tmp);
     }
-    // Braking off a landing's speed: arms out for balance (and leaning back, below).
+    // Braking off a landing's speed: arms a little out and forward, low, for
+    // balance (and leaning back, below), the run's own swing kept.
     st.brake += ((f.mode === 'ground' && f.braking ? 1 : 0) - st.brake) * (1 - Math.exp(-dt * 8));
     if (st.brake > 1e-3) for (const [s, side] of [['L', 1], ['R', -1]] as const) {
       const j = this.index.get('upperArm' + s)!;
-      const raise = axisAngle([0, 0, 1], side * 0.85 * st.brake), back = axisAngle([1, 0, 0], -0.35 * st.brake);
-      P.out.r.set(qnormal(qmul(qmul(back, raise), [P.out.r[j * 4], P.out.r[j * 4 + 1], P.out.r[j * 4 + 2], P.out.r[j * 4 + 3]])), j * 4);
+      const out = axisAngle([0, 0, 1], side * 0.22 * st.brake), fwd = axisAngle([1, 0, 0], 0.3 * st.brake);
+      P.out.r.set(qnormal(qmul(qmul(fwd, out), [P.out.r[j * 4], P.out.r[j * 4 + 1], P.out.r[j * 4 + 2], P.out.r[j * 4 + 3]])), j * 4);
     }
     this.write(P.out);
 
@@ -300,7 +307,8 @@ export class Character {
     const onFoot = (1 - airW) * (1 - f.suit);
     const drop = this.lowestFoot() - this.unit.foot;
     const rise = Math.max(this.y('hips') - this.unit.hips, 0);
-    const ground = ((drop < 0 ? drop : drop * (1 - run)) * onFoot + rise * airW * (1 - f.suit)) * this.unit.scale;
+    // (Not under a roll, a fall or getting up: those place her themselves.)
+    const ground = ((drop < 0 ? drop : drop * (1 - run)) * onFoot + rise * airW * (1 - f.suit)) * this.unit.scale * (1 - move.weight);
 
     // Which way she faces and lies: upright (leaning into speeding up or a run), or along her flight.
     const accel = dt > 0 ? (st.speed - this.speedBefore) / dt : 0;
@@ -328,18 +336,89 @@ export class Character {
     }
     // (Her hips are at the root; standing, the flyer's hips are HIP_HEIGHT over the floor, hers hipHeight.)
     const at = f.renderPos ?? f.pos;
-    // (Rolling: turned forward once over about her hips, brought down to a ball's height.)
-    let ball = 0;
-    if (rollT < ROLL) {
-      const k = Math.min(1, Math.max(0, rollT / ROLL));
-      const turnK = k * k * (3 - 2 * k);
-      // (Over one shoulder, diagonally, not straight over the head.)
-      this.root.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0.45).normalize(), turnK * Math.PI * 2));
-      ball = Math.sin(Math.PI * k) * 0.5;
-    }
-    this.root.position.set(at[0], at[1] - ground - ball, at[2]);
+    // (A roll or a fall: her body turned through it about her hips, brought down toward the ground.)
+    if (move.turn) this.root.quaternion.multiply(move.turn);
+    this.root.position.set(at[0], at[1] - ground - move.drop, at[2]);
     this.root.updateMatrixWorld(true);
     this.updateWings(f);
+  }
+
+  /**
+   * A roll or a parachute landing fall, as keyframed poses (into P.land), how
+   * much of the pose they take (weight), and how her body's turned and
+   * lowered through it. From how they're taught:
+   *
+   * The shoulder roll (parkour's): she absorbs the landing in a deep squat,
+   * reaches both arms diagonally down to her right, drops her right shoulder
+   * with her chin tucked toward her left armpit, rolls diagonally across her
+   * back from the right shoulder to the left hip, tucked, and comes up with
+   * her left foot tucked under her and the right planted, running on.
+   *
+   * The parachute landing fall (the five points of contact): feet and knees
+   * together and bent, chin tucked, elbows in and hands up by her face; the
+   * balls of her feet strike, and she collapses sideways down the side of
+   * her calf, thigh, hip and onto her back, then gets up out of a crouch.
+   */
+  private landingMove(f: Flyer): { weight: number; turn: THREE.Quaternion | null; drop: number } {
+    const none = { weight: 0, turn: null, drop: 0 };
+    if (f.mode !== 'ground' || (f.landing !== 'roll' && f.landing !== 'plf' && f.landing !== 'getup')) return none;
+    const t = f.modeTime;
+    const smooth = (a: number, b: number) => { const k = Math.min(1, Math.max(0, (t - a) / (b - a))); return k * k * (3 - 2 * k); };
+    // Keyframes (time, pose); the pose between the two around t, eased.
+    const keys = f.landing === 'roll' ? ROLL_KEYS : f.landing === 'plf' ? PLF_KEYS : GETUP_KEYS;
+    const end = keys[keys.length - 1][0];
+    if (t >= end) return none;
+    let i = 0;
+    while (i < keys.length - 2 && t > keys[i + 1][0]) i++;
+    const [t0, a] = keys[i], [t1, b] = keys[i + 1];
+    const k = Math.min(1, Math.max(0, (t - t0) / (t1 - t0))), e = k * k * (3 - 2 * k);
+    this.aimInto(this.P.key, a);
+    this.aimInto(this.P.tmp, b);
+    blendPoses(this.P.land, [[this.P.key, 1 - e], [this.P.tmp, e]]);
+    // In from the landing over the first 0.1 s, out to the run or stand over the last part.
+    // (Getting up starts from where the ragdoll left her, so it's in at once.)
+    const weight = Math.min(1, f.landing === 'getup' ? 1 : t / 0.1, (end - t) / (f.landing === 'roll' ? 0.22 : 0.45));
+    let turn: THREE.Quaternion, drop: number;
+    if (f.landing === 'roll') {
+      // Once over, forward and over the right shoulder (about her left-and-forward axis), low to the ground.
+      turn = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0.45).normalize(), Math.PI * 2 * smooth(0.1, 0.7));
+      drop = 0.38 * smooth(0, 0.12) + 0.14 * smooth(0.12, 0.25) - 0.52 * smooth(0.62, 0.95);
+    } else if (f.landing === 'getup') {
+      // From however the ragdoll left her lying, turned upright as she comes up, and raised from the ground.
+      const up = smooth(0.25, 1.9);
+      turn = this.wakeTurn.clone().slerp(new THREE.Quaternion(), up);
+      drop = this.wakeDrop * (1 - smooth(0.3, 2.3));
+    } else {
+      // Down onto her right side and onto her back, a pause, and up again.
+      const down = smooth(0.08, 0.5) - smooth(1.05, 1.65);
+      turn = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), 1.35 * down)
+        .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -0.5 * (smooth(0.4, 0.75) - smooth(1.05, 1.5))));
+      drop = 0.72 * down;
+    }
+    return { weight, turn, drop };
+  }
+
+  /** A pose from limb directions and trunk turns (her frame: +x her left, +y up, +z in front), aimed from the hips out. */
+  private aimInto(out: Pose, k: KeyPose) {
+    out.rest(this.J);
+    const frames = new Map<number, Quat>();
+    const frameOf = (j: number): Quat => {
+      const have = frames.get(j);
+      if (have) return have;
+      const parent = this.J[j].parent;
+      const r = qmul(parent >= 0 ? frameOf(parent) : [0, 0, 0, 1], [out.r[j * 4], out.r[j * 4 + 1], out.r[j * 4 + 2], out.r[j * 4 + 3]]);
+      frames.set(j, r);
+      return r;
+    };
+    for (const [name, e] of Object.entries(k.turn)) out.r.set(euler(...e), this.index.get(name)! * 4);
+    for (const [name, child] of LIMBS) {
+      const dir = k.aim[name];
+      if (!dir) continue;
+      const j = this.index.get(name)!, c = this.index.get(child)!;
+      const world = fromTo(norm(this.J[c].t as unknown as V3), norm(dir));
+      out.r.set(qnormal(qmul(conj(frameOf(this.J[j].parent)), world)), j * 4);
+      frames.set(j, world);
+    }
   }
 
   /**
@@ -400,6 +479,8 @@ export class Character {
     this.write(pose);
     this.bodyQ.copy(q);
     this.lay = 0;
+    this.limpQ.copy(q);
+    this.limpHips = R.hips.p[1];
     this.root.quaternion.copy(q);
     this.root.position.copy(P('hips'));
     this.root.updateMatrixWorld(true);
@@ -735,3 +816,116 @@ function euler(x: number, y: number, z: number): Quat {
   const ax: Quat = [Math.sin(x / 2), 0, 0, Math.cos(x / 2)], ay: Quat = [0, Math.sin(y / 2), 0, Math.cos(y / 2)], az: Quat = [0, 0, Math.sin(z / 2), Math.cos(z / 2)];
   return qmul(qmul(ax, ay), az);
 }
+
+// --- Landing keyframes (her frame: +x her left, +y up, +z in front).
+
+/** Each limb bone and the joint it points at, from the hips out. */
+const LIMBS: [string, string][] = (['L', 'R'] as const).flatMap((s) => [
+  [`upperArm${s}`, `lowerArm${s}`], [`lowerArm${s}`, `hand${s}`], [`hand${s}`, `middle1${s}`],
+  [`upperLeg${s}`, `lowerLeg${s}`], [`lowerLeg${s}`, `foot${s}`], [`foot${s}`, `toe${s}`],
+] as [string, string][]);
+
+interface KeyPose { aim: Record<string, V3>; turn: Record<string, V3> }
+const both = (name: string, left: V3, right?: V3): Record<string, V3> => ({ [name + 'L']: left, [name + 'R']: right ?? [-left[0], left[1], left[2]] });
+const pose = (parts: Record<string, V3>[], turn: Record<string, V3>): KeyPose => ({ aim: Object.assign({}, ...parts), turn });
+
+/** The shoulder roll, over the right shoulder (s). */
+const ROLL_KEYS: [number, KeyPose][] = [
+  // Absorbing it: a deep squat, arms reaching forward and down.
+  [0.1, pose([
+    both('upperLeg', [0.15, -0.35, 0.95]), both('lowerLeg', [0.08, -0.95, -0.25]), both('foot', [0, -0.47, 0.88]),
+    both('upperArm', [0.2, -0.5, 0.85]), both('lowerArm', [0.15, -0.45, 0.9]), both('hand', [0.1, -0.5, 0.86]),
+  ], { spine: [0.3, 0, 0], chest: [0.25, 0, 0], neck: [0.15, 0, 0] })],
+  // Reaching both arms diagonally down to her right; pushing off the left foot; chin to the left armpit.
+  [0.22, pose([
+    both('upperLeg', [0.12, -0.85, -0.25], [-0.12, -0.4, 0.9]), both('lowerLeg', [0.06, -0.85, -0.5], [-0.08, -0.95, -0.2]),
+    both('foot', [0, -0.75, 0.6]),
+    both('upperArm', [-0.05, -0.6, 0.8], [-0.35, -0.6, 0.7]), both('lowerArm', [-0.15, -0.55, 0.8], [-0.3, -0.6, 0.72]),
+    both('hand', [-0.15, -0.6, 0.78], [-0.3, -0.65, 0.7]),
+  ], { spine: [0.45, 0, -0.15], chest: [0.4, 0.1, -0.15], neck: [0.4, 0.35, 0], head: [0.25, 0.3, 0] })],
+  // Tucked, rolling: knees to her chest, arms in round them, chin tucked.
+  [0.42, pose([
+    both('upperLeg', [0.15, 0.3, 0.93]), both('lowerLeg', [0.1, -0.85, -0.5]), both('foot', [0, -0.95, 0.3]),
+    both('upperArm', [0.25, -0.4, 0.85]), both('lowerArm', [-0.3, 0.05, 0.95]), both('hand', [-0.4, 0.1, 0.9]),
+  ], { spine: [0.55, 0, 0], chest: [0.45, 0, 0], neck: [0.5, 0.35, 0], head: [0.3, 0.3, 0] })],
+  [0.58, pose([
+    both('upperLeg', [0.15, 0.25, 0.95]), both('lowerLeg', [0.1, -0.85, -0.5]), both('foot', [0, -0.95, 0.3]),
+    both('upperArm', [0.3, -0.5, 0.8]), both('lowerArm', [0.1, -0.3, 0.95]), both('hand', [0.05, -0.3, 0.95]),
+  ], { spine: [0.5, 0, 0], chest: [0.4, 0, 0], neck: [0.35, 0.2, 0], head: [0.2, 0.15, 0] })],
+  // Coming up: left foot tucked under her, right foot planted ahead, arms forward and low.
+  [0.75, pose([
+    both('upperLeg', [0.12, -0.45, 0.88], [-0.12, -0.35, 0.93]), both('lowerLeg', [0.05, -0.6, -0.8], [-0.08, -0.98, 0.1]),
+    both('foot', [0, -0.3, -0.95], [0, -0.47, 0.88]),
+    both('upperArm', [0.25, -0.75, 0.6]), both('lowerArm', [0.2, -0.5, 0.85]), both('hand', [0.15, -0.5, 0.85]),
+  ], { spine: [0.35, 0, 0], chest: [0.25, 0, 0], neck: [0.1, 0, 0] })],
+  // Up and away, into the run.
+  [0.95, pose([
+    both('upperLeg', [0.08, -0.9, 0.4], [-0.08, -0.95, -0.25]), both('lowerLeg', [0.05, -0.95, -0.2], [-0.05, -0.8, -0.55]),
+    both('foot', [0, -0.47, 0.88]),
+    both('upperArm', [0.2, -0.9, 0.3]), both('lowerArm', [0.15, -0.6, 0.75]), both('hand', [0.1, -0.6, 0.75]),
+  ], { spine: [0.2, 0, 0], chest: [0.1, 0, 0] })],
+];
+
+/** The parachute landing fall, to her right. */
+const PLF_KEYS: [number, KeyPose][] = [
+  // Feet and knees together and bent, chin tucked, elbows in, hands up by her face.
+  [0.06, pose([
+    both('upperLeg', [0.03, -0.92, 0.38]), both('lowerLeg', [0.02, -0.95, -0.3]), both('foot', [0, -0.6, 0.8]),
+    both('upperArm', [0.25, -0.45, 0.85]), both('lowerArm', [0.05, 0.65, 0.6]), both('hand', [0.05, 0.75, 0.5]),
+  ], { spine: [0.2, 0, 0], chest: [0.15, 0, 0], neck: [0.45, 0, 0], head: [0.2, 0, 0] })],
+  // The balls of her feet, then down the side of her calf and thigh: knees folding, turning away.
+  [0.3, pose([
+    both('upperLeg', [0.05, -0.6, 0.78]), both('lowerLeg', [0.03, -0.9, -0.42]), both('foot', [0, -0.7, 0.7]),
+    both('upperArm', [0.28, -0.4, 0.86]), both('lowerArm', [0.05, 0.7, 0.6]), both('hand', [0.05, 0.8, 0.5]),
+  ], { spine: [0.35, -0.2, 0], chest: [0.25, -0.15, 0], neck: [0.5, 0, 0], head: [0.25, 0, 0] })],
+  // Hip and back: curled on the ground, legs together, chin in.
+  [0.75, pose([
+    both('upperLeg', [0.05, -0.2, 0.98]), both('lowerLeg', [0.04, -0.95, -0.3]), both('foot', [0, -0.9, 0.4]),
+    both('upperArm', [0.25, -0.3, 0.9]), both('lowerArm', [0.05, 0.75, 0.6]), both('hand', [0.05, 0.85, 0.5]),
+  ], { spine: [0.45, 0, 0], chest: [0.35, 0, 0], neck: [0.5, 0, 0], head: [0.25, 0, 0] })],
+  [1.05, pose([
+    both('upperLeg', [0.06, -0.25, 0.97]), both('lowerLeg', [0.04, -0.95, -0.3]), both('foot', [0, -0.9, 0.4]),
+    both('upperArm', [0.3, -0.6, 0.75]), both('lowerArm', [0.1, -0.2, 0.97]), both('hand', [0.1, -0.3, 0.95]),
+  ], { spine: [0.4, 0, 0], chest: [0.3, 0, 0], neck: [0.3, 0, 0] })],
+  // Getting up: a crouch, a hand down, then standing.
+  [1.45, pose([
+    both('upperLeg', [0.15, -0.35, 0.95]), both('lowerLeg', [0.08, -0.95, -0.25]), both('foot', [0, -0.47, 0.88]),
+    both('upperArm', [0.25, -0.85, 0.45]), both('lowerArm', [0.15, -0.9, 0.35]), both('hand', [0.1, -0.95, 0.3]),
+  ], { spine: [0.35, 0, 0], chest: [0.25, 0, 0], neck: [0.1, 0, 0] })],
+  [1.8, pose([
+    both('upperLeg', [0.06, -1, 0.05]), both('lowerLeg', [0.03, -1, -0.03]), both('foot', [0, -0.47, 0.88]),
+    both('upperArm', [0.22, -1, 0.02]), both('lowerArm', [0.14, -1, 0.12]), both('hand', [0.1, -1, 0.1]),
+  ], {})],
+];
+
+/** Getting up after being knocked out: from lying, knees under her, up onto one knee, a hunched stand, then upright. */
+const GETUP_KEYS: [number, KeyPose][] = [
+  [0, pose([
+    both('upperLeg', [0.08, -1, 0.05]), both('lowerLeg', [0.06, -1, -0.05]), both('foot', [0, -0.6, 0.8]),
+    both('upperArm', [0.35, -0.9, 0.2]), both('lowerArm', [0.25, -0.9, 0.3]), both('hand', [0.2, -0.9, 0.3]),
+  ], { neck: [0.1, 0, 0] })],
+  [0.25, pose([
+    both('upperLeg', [0.1, -0.9, 0.3]), both('lowerLeg', [0.06, -0.95, -0.25]), both('foot', [0, -0.6, 0.8]),
+    both('upperArm', [0.3, -0.7, 0.6]), both('lowerArm', [0.2, -0.6, 0.75]), both('hand', [0.15, -0.6, 0.75]),
+  ], { spine: [0.15, 0, 0], neck: [0.2, 0, 0] })],
+  // Knees drawn under her, hands down, pushing up.
+  [0.85, pose([
+    both('upperLeg', [0.15, -0.3, 0.95]), both('lowerLeg', [0.08, -0.9, -0.42]), both('foot', [0, -0.3, -0.95]),
+    both('upperArm', [0.2, -0.65, 0.75]), both('lowerArm', [0.15, -0.8, 0.55]), both('hand', [0.1, -0.85, 0.5]),
+  ], { spine: [0.45, 0, 0], chest: [0.3, 0, 0], neck: [-0.1, 0, 0] })],
+  // Up onto one knee (the left), the right foot planted, a hand on that knee.
+  [1.45, pose([
+    both('upperLeg', [0.12, -0.45, 0.88], [-0.12, -0.35, 0.93]), both('lowerLeg', [0.05, -0.6, -0.8], [-0.08, -0.98, 0.1]),
+    both('foot', [0, -0.3, -0.95], [0, -0.47, 0.88]),
+    both('upperArm', [0.25, -0.85, 0.45], [-0.15, -0.6, 0.8]), both('lowerArm', [0.2, -0.9, 0.3], [-0.05, -0.85, 0.5]), both('hand', [0.15, -0.9, 0.3], [-0.05, -0.9, 0.4]),
+  ], { spine: [0.3, 0, 0], chest: [0.2, 0, 0], neck: [0.05, 0, 0] })],
+  // Standing, still a little hunched, catching her breath.
+  [2.1, pose([
+    both('upperLeg', [0.07, -0.97, 0.18]), both('lowerLeg', [0.04, -0.99, -0.12]), both('foot', [0, -0.47, 0.88]),
+    both('upperArm', [0.2, -0.95, 0.2]), both('lowerArm', [0.12, -0.9, 0.35]), both('hand', [0.1, -0.9, 0.35]),
+  ], { spine: [0.2, 0, 0], chest: [0.12, 0, 0], neck: [0.1, 0, 0] })],
+  [2.6, pose([
+    both('upperLeg', [0.06, -1, 0.05]), both('lowerLeg', [0.03, -1, -0.03]), both('foot', [0, -0.47, 0.88]),
+    both('upperArm', [0.22, -1, 0.02]), both('lowerArm', [0.14, -1, 0.12]), both('hand', [0.1, -1, 0.1]),
+  ], {})],
+];

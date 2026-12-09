@@ -91,8 +91,81 @@ export class Ragdoll {
         a.p[0] += dx * k; a.p[1] += dy * k; a.p[2] += dz * k;
         b.p[0] -= dx * k; b.p[1] -= dy * k; b.p[2] -= dz * k;
       }
+      this.joints();
       for (const pt of Object.values(this.points)) this.collide(pt, it === 7 ? 0.35 : 0);
     }
+  }
+
+  /**
+   * Her joints' range: knees and elbows hinge one way only (a knee folds the
+   * shin back behind the thigh, an elbow the forearm in front), and not
+   * sideways; hips and shoulders don't swing far behind her; her head stays
+   * within 65 degrees of the line of her back. Each limit moves only the far
+   * point, back inside the range.
+   */
+  private joints() {
+    const P = this.points;
+    const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    const len = (a: Vec3) => Math.hypot(a[0], a[1], a[2]);
+    const unit = (a: Vec3): Vec3 => { const l = len(a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+    // Her trunk's frame: up (hips to chest), left, and front.
+    const up = unit(sub(P.chest.p, P.hips.p));
+    const l0 = sub(P.upperArmL.p, P.upperArmR.p), l1 = sub(P.upperLegL.p, P.upperLegR.p);
+    let left: Vec3 = [l0[0] + l1[0], l0[1] + l1[1], l0[2] + l1[2]];
+    const lu = dot(left, up);
+    left = unit([left[0] - up[0] * lu, left[1] - up[1] * lu, left[2] - up[2] * lu]);
+    const front = cross(left, up);
+    const place = (from: RagPoint, to: RagPoint, dir: Vec3) => {
+      const l = len(sub(to.p, from.p)), d = unit(dir);
+      to.p = [from.p[0] + d[0] * l, from.p[1] + d[1] * l, from.p[2] + d[2] * l];
+    };
+    /**
+     * A hinge at b (a-b-c): the bend's sign about `axis` kept to `sign`, folded
+     * no further than `max` radians, and most of any sideways bend taken out.
+     */
+    const hinge = (a: RagPoint, b: RagPoint, c: RagPoint, axis: Vec3, sign: 1 | -1, max: number) => {
+      const t = unit(sub(b.p, a.p));
+      let s = sub(c.p, b.p);
+      // (Out of the hinge's plane, mostly.)
+      const off = dot(s, axis);
+      s = [s[0] - axis[0] * off * 0.8, s[1] - axis[1] * off * 0.8, s[2] - axis[2] * off * 0.8];
+      const bend = Math.atan2(dot(cross(t, unit(s)), axis), dot(t, unit(s)));
+      const want = sign > 0 ? Math.min(Math.max(bend, 0), max) : Math.max(Math.min(bend, 0), -max);
+      if (want !== bend || off) {
+        // (The far part turned about the axis to the allowed bend.)
+        const perp = cross(axis, t);
+        const d: Vec3 = [t[0] * Math.cos(want) + perp[0] * Math.sin(want), t[1] * Math.cos(want) + perp[1] * Math.sin(want), t[2] * Math.cos(want) + perp[2] * Math.sin(want)];
+        place(b, c, want === bend ? s : d);
+      }
+    };
+    /** Kept within `max` radians of `axis` (from base out to tip). */
+    const cone = (base: RagPoint, tip: RagPoint, axis: Vec3, max: number) => {
+      const d = unit(sub(tip.p, base.p)), c = dot(d, axis);
+      if (c >= Math.cos(max)) return;
+      let perp: Vec3 = [d[0] - axis[0] * c, d[1] - axis[1] * c, d[2] - axis[2] * c];
+      perp = len(perp) > 1e-6 ? unit(perp) : front;
+      place(base, tip, [axis[0] * Math.cos(max) + perp[0] * Math.sin(max), axis[1] * Math.cos(max) + perp[1] * Math.sin(max), axis[2] * Math.cos(max) + perp[2] * Math.sin(max)]);
+    };
+    const down: Vec3 = [-up[0], -up[1], -up[2]];
+    for (const s of ['L', 'R'] as const) {
+      const side = s === 'L' ? 1 : -1;
+      const hip = P[`upperLeg${s}`], knee = P[`lowerLeg${s}`], ankle = P[`foot${s}`];
+      const shoulder = P[`upperArm${s}`], elbow = P[`lowerArm${s}`], wrist = P[`hand${s}`];
+      // Hips: the thigh within 125° of straight down, leaning more to the front than the back (40° behind at most).
+      cone(hip, knee, unit([down[0] * 0.55 + front[0] * 0.45, down[1] * 0.55 + front[1] * 0.45, down[2] * 0.55 + front[2] * 0.45]), 1.4);
+      // Knees: the shin folds back behind the thigh, up to 150°.
+      hinge(hip, knee, ankle, left, 1, 2.6);
+      // Shoulders: the upper arm anywhere but far behind her back.
+      cone(shoulder, elbow, unit([front[0] * 0.5 + left[0] * side * 0.5, front[1] * 0.5 + left[1] * side * 0.5, front[2] * 0.5 + left[2] * side * 0.5]), 2.3);
+      // Elbows: the forearm folds in front of the upper arm, up to 145°, about the axis across her upper arm.
+      const ua = unit(sub(elbow.p, shoulder.p)), ax = cross(ua, front);
+      if (len(ax) > 0.3) hinge(shoulder, elbow, wrist, unit(ax), 1, 2.5);
+    }
+    // Neck and head: within 65° of the line of her back.
+    cone(P.chest, P.neck, up, 0.6);
+    cone(P.neck, P.crown, up, 1.15);
   }
 
   /** Out of the ground and any block, along the shortest way; friction (a share of its slide taken off) where it touches. */

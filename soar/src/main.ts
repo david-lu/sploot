@@ -194,7 +194,7 @@ function updateHud(dt: number) {
     if (flyer.mode === 'crashed') banner(flyer.message);
     if (lastMode === 'crashed' && flyer.mode === 'flying') banner('Came round — flying again', 1.5);
     if (lastMode === 'crashed' && flyer.mode === 'ground') banner('Back on her feet', 1.5);
-    if (flyer.mode === 'ground' && lastMode === 'flying') banner(flyer.landing === 'roll' ? 'Landed — rolled out' : flyer.landing === 'run' ? 'Landed — ran it out' : 'Landed');
+    if (flyer.mode === 'ground' && (lastMode === 'flying' || (lastMode === 'air' && flyer.landing === 'plf'))) banner({ roll: 'Landed — shoulder roll', plf: 'Landed — parachute landing fall', run: 'Landed — ran it out', soft: 'Landed', getup: 'Back on her feet' }[flyer.landing]);
     if (flyer.justLanded) {
       banner(`Platform ${flyer.landed.size} of ${platformCount} — checkpoint`, 2.5);
       flyer.justLanded = null;
