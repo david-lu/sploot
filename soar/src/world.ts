@@ -177,6 +177,9 @@ export function makeWorld(seed = 7): World {
   return { size, blocks, clouds, updrafts, spawn: { pos: [0, towerH, 0], yaw: 0 } };
 }
 
+/** How far out (in radii) an updraft draws air in and starts carrying a flyer into it. */
+export const CATCH = 3;
+
 /** Where an updraft's middle is at a height (its corkscrew round its base). */
 export function updraftCentre(u: Updraft, y: number): [number, number] {
   const a = (y / u.pitch) * Math.PI * 2 + u.turn;
@@ -209,27 +212,30 @@ export interface Wind {
  * The air's velocity at a point: still, except in updrafts, where it rises
  * (by the updraft's profile, bands and lobes, faded in near the ground and
  * out near its top) and swirls round the updraft's middle, which itself
- * winds round as it goes up: a corkscrew.
+ * winds round as it goes up: a corkscrew; and round it, out to CATCH radii,
+ * the air's drawn in toward it.
  */
 export function windAt(world: World, x: number, y: number, z: number): Wind {
   const v: Vec3 = [0, 0, 0];
   let best: Updraft | null = null, share = 0;
+  let pick = -1;
   for (const u of world.updrafts) {
     const a = updraftAir(u, x, y, z);
     if (!a) continue;
     v[0] += a.v[0]; v[1] += a.v[1]; v[2] += a.v[2];
-    const sh = a.v[1] / peakLift(u);
-    if (sh > share) { share = sh; best = u; }
+    // (The one she's in, or being drawn into: the strongest lift there, else the nearest by its catch.)
+    const sh = a.v[1] / peakLift(u), score = sh + 0.3 * (1 - a.r / CATCH);
+    if (score > pick) { pick = score; share = sh; best = u; }
   }
   return { v, updraft: best, share };
 }
 
 /** One updraft's air at a point: its velocity (rising and swirling), or null outside it. */
-export function updraftAir(u: Updraft, x: number, y: number, z: number): { v: Vec3; swirl: number } | null {
+export function updraftAir(u: Updraft, x: number, y: number, z: number): { v: Vec3; swirl: number; r: number } | null {
   if (y < 0 || y > u.height) return null;
   const [cx, cz] = updraftCentre(u, y);
   const dx = x - cx, dz = z - cz, d = Math.hypot(dx, dz), r = d / u.radius;
-  if (r > 1.6) return null;
+  if (r > CATCH) return null;
   const top = smooth(0, u.height * 0.15, u.height - y), bottom = Math.min(1, 0.6 + y / 60);
   const fade = top * bottom;
   const band = 1 + u.bands * Math.sin((y / u.bandGap) * Math.PI * 2 + u.turn * 3);
@@ -240,8 +246,11 @@ export function updraftAir(u: Updraft, x: number, y: number, z: number): { v: Ve
   // The swirl: like a vortex, rising from the middle to its edge, then falling away outside it.
   const vt = (u.swirl * 2 * r) / (1 + r * r) * fade * (1 - smooth(1.2, 1.6, r));
   const tx = d > 1e-3 ? -dz / d : 0, tz = d > 1e-3 ? dx / d : 0;
+  // Drawn in: the air round it flows in toward it, from as far as CATCH radii out, as a thermal pulls in the air round its foot.
+  const vin = Math.min(16, 0.2 * u.strength) * fade * smooth(0.4, 1, r) * (1 - smooth(1.3, CATCH, r));
+  const rx = d > 1e-3 ? dx / d : 0, rz = d > 1e-3 ? dz / d : 0;
   // (A rail's air runs up along its slant.)
-  return { v: [tx * vt + u.tilt[0] * w * 0.35, w, tz * vt + u.tilt[1] * w * 0.35], swirl: vt };
+  return { v: [tx * vt - rx * vin + u.tilt[0] * w * 0.35, w, tz * vt - rz * vin + u.tilt[1] * w * 0.35], swirl: vt, r };
 }
 
 /** How fast the air rises at a point (m/s). */

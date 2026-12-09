@@ -189,7 +189,7 @@ function updateHud(dt: number) {
   hud.vs.textContent = (v[1] >= 0 ? '+' : '') + v[1].toFixed(1);
   hud.glide.textContent = flyer.mode === 'flying' && v[1] < -0.5 ? `${(hs / -v[1]).toFixed(1)} : 1` : flyer.mode === 'flying' ? 'climbing' : '–';
   hud.plat.textContent = `${flyer.landed.size} / ${platformCount}`;
-  hud.state.textContent = flyer.mode === 'flying' && flyer.airBrake > 0.3 ? 'Air brake' : flyer.mode === 'flying' && flyer.updraft && flyer.lift > 2 ? `${UPDRAFT_NAMES[flyer.updraft.kind]}  +${flyer.lift.toFixed(0)} m/s` : STATE[flyer.mode];
+  hud.state.textContent = flyer.mode === 'flying' && flyer.airBrake > 0.3 ? 'Air brake' : flyer.mode === 'flying' && flyer.updraft && flyer.lift > 2 ? `${UPDRAFT_NAMES[flyer.updraft.kind]}  +${flyer.lift.toFixed(0)} m/s` : flyer.mode === 'flying' && flyer.updraft ? `Drawn into a ${UPDRAFT_NAMES[flyer.updraft.kind].toLowerCase()}…` : STATE[flyer.mode];
   if (flyer.mode !== lastMode) {
     if (flyer.mode === 'crashed') banner(flyer.message);
     if (lastMode === 'crashed' && flyer.mode === 'flying') banner('Came round — flying again', 1.5);

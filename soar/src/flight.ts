@@ -14,7 +14,7 @@
  */
 
 import type { Ragdoll } from './ragdoll';
-import { type Block, type Updraft, type Vec3, type World, blockBelow, floorBelow, hitBlock, updraftCentre, windAt } from './world';
+import { type Block, type Updraft, type Vec3, type World, blockBelow, floorBelow, hitBlock, updraftCentre, windAt, CATCH } from './world';
 
 export type Mode = 'ground' | 'air' | 'flying' | 'crashed';
 /**
@@ -62,7 +62,7 @@ const BRAKE = 6.5;
 /** How fast a full bank turns you, beyond the lift's turn (radians a second). */
 const TURN_RATE = 0.9;
 /** How fast an updraft turns her round with it, gripping fully (radians a second). */
-const GUIDE_RATE = 2.2;
+const GUIDE_RATE = 2.6;
 
 const len = (v: Vec3) => Math.hypot(v[0], v[1], v[2]);
 const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -80,6 +80,9 @@ export class Flyer {
   /** Angle of attack and bank, flying. */
   aoa = AOA_GLIDE;
   bank = 0;
+  /** The bank an updraft's steering puts her in (shown, not flown), and the bank shown: hers and that together. */
+  guideBank = 0;
+  visualBank = 0;
   tuck = 0;
   /** The air brake, 0 (off) to 1 (spread full into the wind), eased. */
   airBrake = 0;
@@ -293,21 +296,33 @@ export class Flyer {
   }
 
   /**
-   * Inside an updraft the air carries her round it: her heading's turned
-   * along its swirl (or up a rail's slant) and in or out toward the radius it
-   * holds riders at, and her speed's held to what fits that circle, so she
-   * stays in with no effort. The grip fades out at its soft edge, and to a
-   * third while she steers or dives herself, so she can leave when she means to.
+   * An updraft steers her. From as far as CATCH radii out it draws her in,
+   * turning her toward it; inside, it carries her round it: her heading's
+   * turned along its swirl (or up a rail's slant) and in or out toward the
+   * radius it holds riders at, and her speed's held to what fits that
+   * circle, so she stays in with no effort. Its grip is full inside and
+   * fades out to its catch, and drops to a third while she steers or dives
+   * herself, so she can leave when she means to. She banks into the turns
+   * it makes (guideBank), so being steered shows.
    */
   private guide(c: Controls, dt: number) {
     const u = this.updraft;
-    if (!u || this.suit < 0.1) return;
+    let turnRate = 0;
+    if (u && this.suit >= 0.1) turnRate = this.steerBy(u, c, dt);
+    // (Banked as a turn that fast needs, at this speed: tan(bank) = speed × turn rate / g.)
+    const want = Math.max(-1.1, Math.min(1.1, Math.atan((-turnRate * this.airspeed) / G)));
+    this.guideBank = ease(this.guideBank, want, 4, dt);
+  }
+
+  /** Steers her by updraft u; returns how fast it turned her (radians a second). */
+  private steerBy(u: Updraft, c: Controls, dt: number) {
     const p = this.pos, v = this.vel, W = this.wind;
     const [cx, cz] = updraftCentre(u, p[1]);
     const dx = p[0] - cx, dz = p[2] - cz, d = Math.max(Math.hypot(dx, dz), 1e-3), r = d / u.radius;
-    const edge = 1 - Math.min(1, Math.max(0, (r - 1) / 0.6));
+    const inside = r < 1.2;
+    const edge = inside ? 1 : 0.85 * Math.pow(1 - Math.min(1, (r - 1.2) / (CATCH - 1.2)), 0.6);
     const grip = edge * this.suit * (c.left || c.right || c.forward ? 0.3 : 1);
-    if (grip < 0.01) return;
+    if (grip < 0.01) return 0;
     // Where the air would take her: along the rail, or round the swirl and toward the riding radius.
     let hx: number, hz: number;
     const pull = (r - u.ride) * 2.5;
@@ -318,21 +333,22 @@ export class Flyer {
       hx = sign * (-dz / d) - (dx / d) * pull; hz = sign * (dx / d) - (dz / d) * pull;
     }
     // Carried along with the corkscrew as she climbs it: her middle-relative place kept as its middle winds round.
-    if (v[1] > 0) {
+    if (inside && v[1] > 0) {
       const [nx, nz] = updraftCentre(u, p[1] + v[1] * dt);
       p[0] += (nx - cx) * grip; p[2] += (nz - cz) * grip;
     }
     const ax = v[0] - W[0], az = v[2] - W[2], hs = Math.hypot(ax, az);
-    if (hs < 1e-3) return;
+    if (hs < 1e-3) return 0;
     let turn = Math.atan2(hx, hz) - Math.atan2(ax, az);
     turn = Math.atan2(Math.sin(turn), Math.cos(turn));
     const step = Math.max(-GUIDE_RATE * grip * dt, Math.min(GUIDE_RATE * grip * dt, turn));
-    // (Her speed held to what fits the circle she's carried round.)
-    const fits = u.kind === 'rail' ? Infinity : Math.max(32, 0.6 * GUIDE_RATE * u.radius * Math.max(u.ride, 0.3));
+    // (Inside, her speed held to what fits the circle she's carried round.)
+    const fits = u.kind === 'rail' || !inside ? Infinity : Math.max(32, 0.6 * GUIDE_RATE * u.radius * Math.max(u.ride, 0.3));
     const speed = hs > fits ? hs - (hs - fits) * (1 - Math.exp(-3 * grip * dt)) : hs;
     const a = Math.atan2(ax, az) + step;
     v[0] = W[0] + Math.sin(a) * speed;
     v[2] = W[2] + Math.cos(a) * speed;
+    return step / dt;
   }
 
   /** On the ground again: a sky platform becomes the checkpoint. */
@@ -410,8 +426,11 @@ export class Flyer {
 
     this.guide(c, dt);
 
-    this.bodyForward = norm(mix(d, Math.cos(this.aoa), liftDir, Math.sin(this.aoa)));
-    this.bodyUp = norm(mix(liftDir, Math.cos(this.aoa), d, -Math.sin(this.aoa)));
+    // (Her body banked as she banks, and into the turns an updraft makes too.)
+    this.visualBank = Math.max(-1.25, Math.min(1.25, this.bank + this.guideBank * (1 - Math.abs(this.bank) / BANK_MAX)));
+    const shown = mix(up0, Math.cos(this.visualBank), right, Math.sin(this.visualBank));
+    this.bodyForward = norm(mix(d, Math.cos(this.aoa), shown, Math.sin(this.aoa)));
+    this.bodyUp = norm(mix(shown, Math.cos(this.aoa), d, -Math.sin(this.aoa)));
     this.airspeed = s;
 
     const p = this.pos;

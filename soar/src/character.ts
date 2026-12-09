@@ -514,7 +514,7 @@ export class Character {
     const st = this.state;
     const sweep = Math.max(-1, Math.min(1, (f.aoa - 0.22) / 0.38));
     const dive = Math.max(0, -sweep), flare = Math.max(0, sweep);
-    const bank = f.bank / 1.0, tuck = f.tuck;
+    const bank = f.visualBank, tuck = f.tuck;
     // Buffeting: the fabric shakes more the faster the air; an updraft lifts the wings (eased).
     const v = f.airspeed;
     // (The air brake: spread flat into the wind, shaking with it.)
