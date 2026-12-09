@@ -22,6 +22,15 @@ import { VoxelOverlay } from './voxels';
 import { ColourVolume, PictureSides } from './sidelight';
 import { SHADOW_MAP_SIZE } from './skinned';
 
+/** The wall beam's rays (see wallClear): the boom's, then eight round it, across and up, in half eye heights. */
+const WALL_BEAM = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [0.71, 0.71], [-0.71, 0.71], [0.71, -0.71], [-0.71, -0.71]] as const;
+/** How many of them must meet one plane for it to be a wall. */
+const WALL_RAYS = 7;
+/** How many things in front of a wall the beam goes through, the nearest each time (leaves take a few). */
+const WALL_LAYERS = 12;
+/** How long (ms) the boom stays pulled in after what pulled it in is gone, before easing back out: so rough stone and gaps don't make it dart in and out. */
+const BOOM_RELEASE_MS = 300;
+
 export type CameraView = 'first' | 'third';
 /** What a retargeted character does that's picked from MonetViewer.MOVES. */
 export type MoveKind = 'idle' | 'walk' | 'run' | 'jump';
@@ -121,6 +130,8 @@ export class MonetViewer extends SplootViewer {
    */
   private boomShown: number | null = null;
   private boomAt = 0;
+  /** Since when (ms) the boom has been free to go further out than it's shown (see BOOM_RELEASE_MS). */
+  private boomClearSince: number | null = null;
   /** The shadow the character casts on the scene's splats (third person). */
   shadow: ShadowStyle = { ...defaultShadow };
 
@@ -481,12 +492,22 @@ export class MonetViewer extends SplootViewer {
     const fwd: Vec3 = [-v[2], -v[6], -v[10]];
     const lift = this.boomRise * h;
     const pivot: Vec3 = [eye[0] + up[0] * lift, eye[1] + up[1] * lift, eye[2] + up[2] * lift];
-    // Pulled in at once where the ground's in the way, eased back out (a
-    // quarter of a second or so) when it's clear, so it doesn't pop.
+    // Pulled in at once where the ground or a wall is in the way, eased back
+    // out (a quarter of a second or so) once it has been clear a moment, so
+    // it neither pops nor darts in and out on rough stone.
     const want = this.boomClear(pivot, fwd, up, this.boom * h);
     const now = performance.now(), dt = Math.min((now - this.boomAt) / 1000, 0.1);
     this.boomAt = now;
-    let b = this.boomShown === null || want <= this.boomShown ? want : this.boomShown + (want - this.boomShown) * (1 - Math.exp(-dt / 0.25));
+    // In at once; out only once it has been clear for a moment (BOOM_RELEASE_MS), then eased.
+    const shown = this.boomShown;
+    let b: number;
+    if (shown === null || want <= shown) {
+      b = want;
+      this.boomClearSince = null;
+    } else {
+      this.boomClearSince ??= now;
+      b = now - this.boomClearSince < BOOM_RELEASE_MS ? shown : shown + (want - shown) * (1 - Math.exp(-dt / 0.25));
+    }
     if (want - b > 1e-4 * h) this.dirty = true;
     else b = want;
     this.boomShown = b;
@@ -516,62 +537,89 @@ export class MonetViewer extends SplootViewer {
 
   /**
    * How far back along the boom (from `pivot`, against `fwd`, up to `max`)
-   * the camera can go before a wall: the first thing the boom's ray meets
-   * that is one, less the camera's radius `r`. A wall is told from a tree
-   * by the surface round the hit: eight rays alongside the boom's, half the
-   * eye height `h` out (across and up, and on the diagonals), must all meet
-   * it (or start inside it) on one flat plane, and that plane must be steep.
-   * A trunk lets the rays beside it through, leaves scatter them, and a
-   * floor or a slope is too flat (that's groundClear's); each is passed
-   * through to look for a wall behind it, up to a few things along the way.
+   * the camera can go before a wall, less the camera's radius `r`.
+   *
+   * Nine rays go back together, the boom's and eight round it half the eye
+   * height `h` out (across, up and down, and on the diagonals): a beam the
+   * camera's way. The nearest surface they meet (the hits from its depth to
+   * two widths past it, so a wall up to 63° off square) is a wall if at
+   * least seven of the rays meet it on one flat plane (to a voxel or so:
+   * old stone is rough), spread across and up and down, and the plane is
+   * steep. Then the camera stops where the boom's own line meets that plane,
+   * through a gap in it (a window, a gap between blocks) as well as on it,
+   * so it doesn't dart out through every gap. A trunk or column lets most
+   * rays past, leaves scatter them, and a floor or slope is too flat (that's
+   * groundClear's): the rays that met it go on through, to look for a wall
+   * behind (up to WALL_LAYERS times).
    */
   private wallClear(g: CollisionGrid, pivot: Vec3, fwd: Vec3, up: Vec3, max: number, h: number, r: number): number {
     const dir: Vec3 = [-fwd[0], -fwd[1], -fwd[2]];
     const across = cross(dir, up);
     if (Math.hypot(...across) < 1e-3) return max;  // straight up or down: no walls that way
     const side = normalize(across), rise = cross(side, dir);
-    const w = 0.45 * h, flat = 0.2 * w, step = g.voxel / 2;
+    const w = 0.45 * h, tol = Math.max(0.15 * w, 1.25 * g.voxel), step = g.voxel / 2;
+    const reach = max + r + 2 * w;
+    const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
     const at = (o: Vec3, t: number): Vec3 => [o[0] + dir[0] * t, o[1] + dir[1] * t, o[2] + dir[2] * t];
-    const inside = (p: Vec3) => g.sphere(p, 1e-4 * g.voxel);
-    const OFFSETS = [[1, 0], [-1, 0], [0, 1], [0, -1], [0.71, 0.71], [-0.71, 0.71], [0.71, -0.71], [-0.71, -0.71]];
-    let from = 0;
-    for (let tries = 0; tries < 4; tries++) {
-      const hit = g.raycast(at(pivot, from), dir, max + r - from);
-      if (hit === null) return max;
-      const t = from + hit, c = at(pivot, t);
-      // Where the rays beside it meet a surface, looked for from a width and a
-      // half in front of the hit to two widths past it (a wall at up to 63°
-      // off square), so what's in front (a trunk the boom passed) isn't in
-      // the way. Starting in the solid at her head counts as meeting it (a
-      // wall she's beside); further out, it's something passed, gone through.
-      const start = Math.max(0, t - 1.5 * w);
-      const pts = OFFSETS.map(([a, b]) => {
-        const s: Vec3 = [0, 1, 2].map((i) => pivot[i] + side[i] * a * w + rise[i] * b * w) as Vec3;
-        if (start === 0 && inside(s)) return s;
-        let u0 = start;
-        while (u0 < t + 2 * w && inside(at(s, u0))) u0 += step;
-        const u = g.raycast(at(s, u0), dir, t + 2 * w - u0);
-        return u === null ? null : at(s, u0 + u);
-      });
-      const [rt, lt, hi, lo] = pts;
-      let wall = false;
-      if (rt && lt && hi && lo) {
-        const sub = (p: Vec3, q: Vec3): Vec3 => [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
-        const n = cross(sub(rt, lt), sub(hi, lo)), nl = Math.hypot(...n);
-        if (nl > 1e-9) {
-          const nn: Vec3 = [n[0] / nl, n[1] / nl, n[2] / nl];
-          const off = (p: Vec3) => Math.abs((p[0] - c[0]) * nn[0] + (p[1] - c[1]) * nn[1] + (p[2] - c[2]) * nn[2]);
-          const steep = Math.abs(nn[0] * up[0] + nn[1] * up[1] + nn[2] * up[2]) < 0.6;
-          const square = pts.slice(0, 4).every((p) => off(p!) <= flat);
-          const corners = pts.slice(4).filter((p) => p && off(p) <= flat).length;
-          wall = steep && square && corners >= 3;
+    const inside = (p: Vec3) => g.inSmoothSolid(p);
+    const starts = WALL_BEAM.map(([a, b]) => [0, 1, 2].map((i) => pivot[i] + side[i] * a * w + rise[i] * b * w) as Vec3);
+    type Hit = { t: number; p: Vec3 } | null;
+    // A ray's next surface from depth u on. Starting in the solid at her head meets it there (a wall she's beside).
+    const cast = (k: number, u: number): Hit => {
+      const s = starts[k];
+      if (u === 0 && inside(s)) return { t: 0, p: s };
+      while (u < reach && inside(at(s, u))) u += step;
+      if (u >= reach) return null;
+      const t = g.raycast(at(s, u), dir, reach - u);
+      return t === null ? null : { t: u + t, p: at(s, u + t) };
+    };
+    let hits: Hit[] = starts.map((_, k) => cast(k, 0));
+    for (let layer = 0; layer < WALL_LAYERS; layer++) {
+      const live = hits.flatMap((hit, k) => (hit ? [k] : []));
+      if (!live.length) return max;
+      const t0 = Math.min(...live.map((k) => hits[k]!.t));
+      if (t0 > max + r) return max;
+      const group = live.filter((k) => hits[k]!.t <= t0 + 2 * w);
+      if (group.length >= WALL_RAYS) {
+        // The plane through them (least squares: the direction they spread
+        // least in), fitted again to those near it, so a leaf in front of
+        // the wall doesn't tip it; and the rays on it.
+        const fit = (ks: number[]) => {
+          const pts = ks.map((k) => hits[k]!.p);
+          const m: Vec3 = [0, 1, 2].map((i) => pts.reduce((sum, p) => sum + p[i], 0) / pts.length) as Vec3;
+          const c = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+          for (const p of pts) {
+            const d = sub(p, m);
+            for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) c[i][j] += d[i] * d[j];
+          }
+          const tr = c[0][0] + c[1][1] + c[2][2];
+          let n: Vec3 = dir;
+          for (let k = 0; k < 40; k++) n = normalize([0, 1, 2].map((i) => tr * n[i] - (c[i][0] * n[0] + c[i][1] * n[1] + c[i][2] * n[2])) as Vec3);
+          const on = group.filter((k) => Math.abs(dot(sub(hits[k]!.p, m), n)) <= tol);
+          return { m, n, on };
+        };
+        let plane = fit(group);
+        for (let again = 0; again < 2 && plane.on.length >= 3 && plane.on.length < group.length; again++) {
+          const next = fit(plane.on);
+          if (next.on.length < plane.on.length) break;
+          plane = next;
+        }
+        const { m, n, on } = plane;
+        const has = (f: (o: readonly [number, number]) => boolean) => on.some((k) => f(WALL_BEAM[k]));
+        const spread = has((o) => o[0] > 0.5) && has((o) => o[0] < -0.5) && has((o) => o[1] > 0.5) && has((o) => o[1] < -0.5);
+        if (on.length >= WALL_RAYS && spread && Math.abs(dot(n, up)) < 0.6) {
+          // Where the boom's own line meets it (through a gap too), or its own hit if that's nearer.
+          const dn = dot(dir, n);
+          let tc = Math.abs(dn) > 1e-6 ? dot(sub(m, pivot), n) / dn : t0;
+          if (hits[0]) tc = Math.min(tc, hits[0].t);
+          return Math.max(0, Math.min(max, tc - r));
         }
       }
-      if (wall) return Math.max(0, Math.min(max, t - r));
-      // Not a wall: on through it, to whatever's behind.
-      from = t + step;
-      while (from < max + r && inside(at(pivot, from))) from += step;
-      if (from >= max + r) return max;
+      // Not a wall: the rays that met the nearest thing go on through it, to
+      // what's behind; those already on something further back keep it.
+      const near = t0 + 2 * tol;
+      hits = hits.map((hit, k) => (hit && hit.t <= near ? cast(k, hit.t + step) : hit));
     }
     return max;
   }
@@ -1012,6 +1060,7 @@ export class MonetViewer extends SplootViewer {
     // (The boom as it'll be from the first frame shown, not eased out from
     // where the frames held back had it.)
     this.boomShown = null;
+    this.boomClearSince = null;
     this.character.reset();
     this.dirty = true;
     this.loadChanged();

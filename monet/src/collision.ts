@@ -636,6 +636,11 @@ export class CollisionGrid {
     return trilinear(this.corners(x, y, z, this.cv), gx - x, gy - y, gz - z, v, grad);
   }
 
+  /** Whether `p` is inside the smooth surface (see field), where raycast won't start from. */
+  inSmoothSolid(p: Vec3): boolean {
+    return this.field(p) >= ISO;
+  }
+
   /**
    * How far along `dir` (a unit vector) from `p` the smooth surface is (see
    * field), up to `max`; null if none, or if p is in the solid. Marched a
