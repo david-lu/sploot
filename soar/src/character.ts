@@ -100,6 +100,7 @@ export class Character {
   /** Her root's and every bone's world turn at the moment of the crash (and each bone's parent's). */
   private limp0: { root: THREE.Quaternion; bones: (THREE.Quaternion | null)[]; parents: (THREE.Quaternion | null)[] } | null = null;
   private parts: (RagPart | undefined)[] = [];
+  private noRagdoll = false;
   private wakeTurn = new THREE.Quaternion();
   /** The flight pose's springs (each limb's aim, and the head's look). */
   private springs = new Map<string, { p: V3; v: V3 }>();
@@ -190,7 +191,17 @@ export class Character {
   update(f: Flyer, dt: number) {
     if (!this.ready) return;
     this.time += dt;
-    if (f.mode === 'crashed') return this.limp(f);
+    if (f.mode === 'crashed') {
+      // (If her ragdoll can't be built or stepped, say why once and carry on without it: the flyer then puts her back at
+      // the checkpoint after a moment, instead of the whole game stopping on the error.)
+      if (this.noRagdoll) return;
+      try { return this.limp(f); } catch (e) {
+        this.noRagdoll = true;
+        f.ragdoll = null;
+        console.error('soar: the ragdoll failed, so crashes go straight back to the checkpoint. Is @dimforge/rapier3d-compat the version in package.json? Run npm install.', e);
+        return;
+      }
+    }
     if (this.lastMode === 'crashed' && f.mode === 'ground' && f.landing === 'getup') {
       // Getting up: her standing frame now, the ragdoll's lie as a turn from it, and how far below standing her hips are.
       const upright = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), f.yaw);
