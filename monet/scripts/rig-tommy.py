@@ -1,6 +1,12 @@
-"""Leon (Zeebo RE4 OBJ, T-pose, y up, facing +z) -> a glb rigged to monet's 22 joints.
+"""
+Tommy Vercetti (GTA Vice City's .obj, from ZModeler: T-pose, y up, facing +z,
+feet at y -0.983) -> a glb rigged to monet's 22 joints: joints placed for
+him, each vertex weighted by its distance to the bones (each limb kept to its
+own side), and each small separate piece held rigid to its nearest bone.
 
-Usage: python3 scripts/rig-leon.py path/to/Leon.obj public/characters/leon.glb (ch_leon.png beside the .obj; needs numpy)."""
+Usage: python3 scripts/rig-tommy.py "Tommy Vercetti.obj" public/characters/tommy.glb
+(its texture, named in its .mtl, beside it; needs numpy).
+"""
 import json, struct, sys, numpy as np
 from collections import defaultdict
 src, out = sys.argv[1], sys.argv[2]
@@ -20,28 +26,31 @@ for l in open(src):
             cs.append((int(q[0]) - 1, int(q[1]) - 1 if len(q) > 1 and q[1] else -1))
         for k in range(1, len(cs) - 1): faces.append((mat, [cs[0], cs[k], cs[k + 1]]))
 V, VT = np.array(V), np.array(VT) if VT else np.zeros((1, 2))
+V[:, 1] -= V[:, 1].min()  # feet at 0
 H = V[:, 1].max()
-S = 1.0 / H  # about 1 tall, feet at 0
+S = 1.0 / H  # about 1 tall
+FOOT = 0.983  # where his feet were: the joints below are in his own coordinates
 
-# --- monet's skeleton, placed on Leon (in his units, then scaled).
-def sk(L):
-    J = [('root', None, (0, 0, 0)), ('hips', 'root', (0, 9.7, 0)), ('spine', 'hips', (0, 11.3, 0)),
-         ('chest', 'spine', (0, 12.9, 0)), ('neck', 'chest', (0, 15.8, -0.05)), ('head', 'neck', (0, 16.6, 0.05))]
+# --- monet's skeleton, placed on Tommy (in his own coordinates, then moved and scaled).
+def sk():
+    up = lambda x, y, z: (x, y + FOOT, z)
+    J = [('root', None, (0, 0, 0)), ('hips', 'root', up(0, 0.0, -0.05)), ('spine', 'hips', up(0, 0.15, -0.05)),
+         ('chest', 'spine', up(0, 0.32, -0.05)), ('neck', 'chest', up(0, 0.61, -0.06)), ('head', 'neck', up(0, 0.69, -0.03))]
     for s, sx in (('L', 1), ('R', -1)):
-        J += [(f'upperLeg{s}', 'hips', (sx * 0.95, 9.3, 0)), (f'lowerLeg{s}', f'upperLeg{s}', (sx * 1.0, 5.4, 0.1)),
-              (f'foot{s}', f'lowerLeg{s}', (sx * 1.05, 1.05, -0.2)), (f'toe{s}', f'foot{s}', (sx * 1.1, 0.3, 1.35)),
-              (f'shoulder{s}', 'chest', (sx * 0.6, 15.1, -0.1)), (f'upperArm{s}', f'shoulder{s}', (sx * 2.4, 15.15, -0.15)),
-              (f'lowerArm{s}', f'upperArm{s}', (sx * 4.8, 15.15, -0.2)), (f'hand{s}', f'lowerArm{s}', (sx * 6.85, 15.05, -0.2))]
+        J += [(f'upperLeg{s}', 'hips', up(sx * 0.1, -0.05, -0.04)), (f'lowerLeg{s}', f'upperLeg{s}', up(sx * 0.1, -0.53, -0.03)),
+              (f'foot{s}', f'lowerLeg{s}', up(sx * 0.1, -0.88, -0.06)), (f'toe{s}', f'foot{s}', up(sx * 0.1, -0.955, 0.09)),
+              (f'shoulder{s}', 'chest', up(sx * 0.07, 0.55, -0.07)), (f'upperArm{s}', f'shoulder{s}', up(sx * 0.22, 0.54, -0.08)),
+              (f'lowerArm{s}', f'upperArm{s}', up(sx * 0.49, 0.53, -0.08)), (f'hand{s}', f'lowerArm{s}', up(sx * 0.76, 0.51, -0.09))]
     return J
-J = sk(None)
+J = sk()
 names = [j[0] for j in J]
 P = {n: np.array(at, float) for n, _, at in J}
 # Bone segments for weighting: joint -> where it points (its child, or an end).
-ends = {'hips': P['spine'], 'spine': P['chest'], 'chest': P['neck'], 'neck': P['head'], 'head': np.array([0, 18.3, 0.1])}
+ends = {'hips': P['spine'], 'spine': P['chest'], 'chest': P['neck'], 'neck': P['head'], 'head': np.array([0, H, -0.03])}
 for s, sx in (('L', 1), ('R', -1)):
     ends.update({f'upperLeg{s}': P[f'lowerLeg{s}'], f'lowerLeg{s}': P[f'foot{s}'], f'foot{s}': P[f'toe{s}'],
-                 f'toe{s}': P[f'toe{s}'] + [0, 0, 0.7], f'shoulder{s}': P[f'upperArm{s}'], f'upperArm{s}': P[f'lowerArm{s}'],
-                 f'lowerArm{s}': P[f'hand{s}'], f'hand{s}': P[f'hand{s}'] + [sx * 1.9, -0.1, 0]})
+                 f'toe{s}': P[f'toe{s}'] + [0, 0, 0.07], f'shoulder{s}': P[f'upperArm{s}'], f'upperArm{s}': P[f'lowerArm{s}'],
+                 f'lowerArm{s}': P[f'hand{s}'], f'hand{s}': P[f'hand{s}'] + [sx * 0.12, -0.01, 0]})
 bones = [n for n in names if n in ends]
 A = np.array([P[n] for n in bones]); B = np.array([ends[n] for n in bones])
 
@@ -56,7 +65,7 @@ def weights(X):
     # Keep each side's limbs to its own side of the body (an arm never takes the other leg).
     for k, n in enumerate(bones):
         s = side(n)
-        if s: D[(X[:, 0] * s) < -0.3, k] = 1e9
+        if s: D[(X[:, 0] * s) < -0.016 * H, k] = 1e9
     w = D ** -6
     top = np.argsort(-w, axis=1)[:, :4]
     tw = np.take_along_axis(w, top, 1)
@@ -81,7 +90,7 @@ top, tw = weights(V)
 rigid = 0
 for g in groups.values():
     pts = V[g]
-    if np.linalg.norm(pts.max(0) - pts.min(0)) < 3.2:
+    if np.linalg.norm(pts.max(0) - pts.min(0)) < 0.17 * H:
         t1, w1 = weights(pts.mean(0, keepdims=True))
         top[g] = t1[0]; tw[g] = 0; tw[g, 0] = 1; rigid += 1
 print('vertices', len(V), 'tris', len(faces), 'pieces', len(groups), 'rigid', rigid)
@@ -119,7 +128,8 @@ ibm = np.zeros((len(names), 16), '<f4')
 for k, n in enumerate(names):
     m = np.eye(4); m[:3, 3] = -P[n] * S; ibm[k] = m.T.reshape(-1)
 a_ibm = add(ibm, componentType=5126, type='MAT4')
-png = open(f'{d}/ch_leon.png', 'rb').read()
+tex = next(l.split(None, 1)[1].strip() for l in open(src[:-4] + '.mtl') if l.startswith('map_Kd'))
+png = open(f'{d}/{tex}', 'rb').read()
 while len(blob) % 4: blob.append(0)
 views.append({'buffer': 0, 'byteOffset': len(blob), 'byteLength': len(png)}); blob.extend(png)
 img_view = len(views) - 1
@@ -129,15 +139,14 @@ for k, (n, par, at) in enumerate(J):
     nodes.append({'name': n, 'translation': (t * S).tolist(), 'children': [c for c, j in enumerate(J) if j[1] == n] or None})
 for nd in nodes:
     if nd['children'] is None: del nd['children']
-nodes.append({'name': 'Leon', 'mesh': 0, 'skin': 0})
+nodes.append({'name': 'Tommy', 'mesh': 0, 'skin': 0})
 materials = []
 for m in mats:
-    mm = {'name': f'leon_{m}', 'pbrMetallicRoughness': {'baseColorTexture': {'index': 0}, 'metallicFactor': 0, 'roughnessFactor': 1}}
-    if m == 'mat_8': mm.update(alphaMode='MASK', alphaCutoff=0.5)   # its map_d: the see-through parts
+    mm = {'name': f'tommy_{m}', 'pbrMetallicRoughness': {'baseColorTexture': {'index': 0}, 'metallicFactor': 0, 'roughnessFactor': 1}}
     materials.append(mm)
-g = {'asset': {'version': '2.0', 'generator': 'monet rig_leon.py', 'extras': {'eye': round(17.3 * S, 3)}},
+g = {'asset': {'version': '2.0', 'generator': 'monet rig-tommy.py', 'extras': {'eye': round((0.76 + FOOT) * S, 3)}},
      'scene': 0, 'scenes': [{'nodes': [0, len(nodes) - 1]}], 'nodes': nodes,
-     'meshes': [{'name': 'Leon', 'primitives': prim_list}],
+     'meshes': [{'name': 'Tommy', 'primitives': prim_list}],
      'skins': [{'joints': list(range(len(names))), 'inverseBindMatrices': a_ibm, 'skeleton': 0}],
      'materials': materials, 'textures': [{'source': 0, 'sampler': 0}],
      'samplers': [{'magFilter': 9729, 'minFilter': 9987}], 'images': [{'bufferView': img_view, 'mimeType': 'image/png'}],
