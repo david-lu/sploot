@@ -86,6 +86,7 @@ const CHARACTERS: { key: string; label: string; url: string; title: string; clot
   { key: 'sonia', label: 'Sonia', url: `${import.meta.env.BASE_URL}characters/sonia.glb`, title: 'Sonia, in her professor\'s coat', drop: [[-1.4, 3.08, -0.17, -1.1, 3.37, 0.12]] },
   { key: 'sonia-assistant', label: 'Sonia (assistant)', url: `${import.meta.env.BASE_URL}characters/sonia-assistant.glb`, title: 'Sonia, as the professor\'s assistant', drop: [[-0.62, 1.76, -0.18, 0.18, 3.4, 0.37], [-1.4, 3.08, -0.17, -1.1, 3.37, 0.12]] },
   { key: 'bea', label: 'Bea', url: `${import.meta.env.BASE_URL}characters/bea.glb`, title: 'Bea, in her gym uniform' },
+  { key: 'tommy', label: 'Tommy', url: `${import.meta.env.BASE_URL}characters/tommy.glb`, title: 'Tommy Vercetti, from Grand Theft Auto: Vice City, rigged to monet\'s skeleton', cloth: false },
 ];
 const CHARACTER_KEY = 'monet.who';
 const savedWho = (() => { try { return localStorage.getItem(CHARACTER_KEY); } catch { return null; } })();
