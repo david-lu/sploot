@@ -550,11 +550,12 @@ export function buildVisualPanel(o: VisualPanelOptions) {
   );
   detailRows.classList.toggle('inactive', !detail.enabled);
   if (detail.enabled || JSON.stringify(detail) !== JSON.stringify(defaultDetail)) void viewer.setDetail(detail).then(showDetailNote);
-  const detailGroup = el('div', {},
+  // Its own section, after Rendering (its checkbox on the title line).
+  const detailRowsAll = [
     help(el('label', { className: 'check', title: 'Draw the scene\'s own splats near the camera and a coarser copy of them (fewer, bigger splats) further off, as games do with levels of detail. Decided region by region (the scene is cut into a grid of cells), not splat by splat, and faded between over a band, so there\'s no hard cut. Far off only the coarse copy is sorted and drawn: faster on big scenes. Making the copy takes a moment when it\'s turned on or the scene changes.' },
-      detailOn, 'Distance detail')),
+      detailOn, 'Draw distance')),
     detailRows,
-  );
+  ];
   section('Rendering', false, false).append(
     help(el('div', { className: 'row wide', title: 'Render fewer pixels and scale the picture up: much faster on big or high-DPI screens, a little softer. Brush sizes follow, so the painting keeps its look.' },
       el('label', { textContent: 'Resolution' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Resolution' }, ...scaleButtons))),
@@ -565,7 +566,6 @@ export function buildVisualPanel(o: VisualPanelOptions) {
       motion, 'Lower resolution while moving')),
     help(el('label', { className: 'check', title: 'Big scenes (sorted on the CPU): sort only the splats on screen or near it, and leave out the rest (behind the camera or well off to the side) until the view comes round to them. Less to sort, to send to the GPU and to draw. But a fast flick can show a gap at the edge for a frame or so, and moving re-sorts too. Compare the sort time and frame rate (Show frame rate) with it on and off.' },
       nearViewSort, 'Sort only near the view')),
-    detailGroup,
     help(el('label', { className: 'check', title: 'Strokes the surfaces in front of them hide fade out, by how much of their splat the plain Gaussian render shows. Off, they paint through wherever the strokes in front leave a gap.' },
       occ, 'Occlusion')),
     help(el('label', { className: 'check', title: 'Strokes take the plain Gaussian render\'s colour where their splat lies (by each brush\'s From Gaussians), which evens out blotchy splat colours. Off, every stroke keeps its splat\'s own colour.\n\nThis or Occlusion renders the scene once more as Gaussians, at low resolution (which also lets strokes follow edges); with both off that is skipped, about 1 ms a frame faster.' },
@@ -585,6 +585,7 @@ export function buildVisualPanel(o: VisualPanelOptions) {
       fpsOn, 'Show frame rate'),
     fillGroup,
   );
+  section('Draw distance', false, false).append(...detailRowsAll);
 
   // A preset's look beyond the brush (see Look): Animate, and the page's
   // own part (the demo's Cleanup & simplify), or the defaults for that.
