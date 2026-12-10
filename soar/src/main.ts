@@ -189,7 +189,9 @@ const controls = (): Controls => ({
 const CAMERA_TURNS = 5, CAMERA_ABOVE = 0.2;
 /** … and, following her path, how fast (1/s) it levels to the horizon when she's flying level. */
 const CAMERA_LEVELS = 2.5;
-const eased = { pos: new THREE.Vector3(), q: new THREE.Quaternion(), hers: false, settle: 0, roll: 0, dist: 5, lift: 0.55, follow: 20, init: false };
+/** How long (s) after she takes off the flight camera takes to come up to its full turning rate. */
+const CAMERA_SETTLES = 1.2;
+const eased = { pos: new THREE.Vector3(), q: new THREE.Quaternion(), hers: false, since: 0, settle: 0, roll: 0, dist: 5, lift: 0.55, follow: 20, init: false };
 function placeCamera(dt: number) {
   const flying = flyer.mode === 'flying';
   // Coming round from a tumble, it follows her gently at first and catches up
@@ -208,13 +210,21 @@ function placeCamera(dt: number) {
     // Flying, the camera has a frame of its own (a turn in space, not a compass heading and a pitch about the
     // upright), so there's no pole for it to flip at when she points straight up or goes over the top.
     // (Picked up from wherever it's looking as she takes off.)
-    if (!eased.hers) { eased.q.copy(camera.quaternion); eased.hers = true; }
+    // (Exactly: its frame is set so that, with the tilt it's about to have put on it, the view is the one it has now.
+    // And it starts turning from rest, coming up to its full rate over a second: no lurch as she takes off.)
+    if (!eased.hers) {
+      cam.offYaw = 0; cam.offPitch = 0;
+      eased.q.copy(camera.quaternion).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), CAMERA_ABOVE));
+      eased.hers = true; eased.since = 0;
+    }
+    eased.since += dt;
+    const into = Math.min(1, eased.since / CAMERA_SETTLES), turns = CAMERA_TURNS * into * into * (3 - 2 * into);
     if (cam.mode === 'body') {
       // Hers: behind and above her by her own nose and back, turning as she turns, roll and all. The world
       // spins when she does.
       const f = new THREE.Vector3(...flyer.bodyForward), u = new THREE.Vector3(...flyer.bodyUp);
       const hers = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(f, u), u, f.clone().negate()));
-      eased.q.slerp(hers, k(CAMERA_TURNS));
+      eased.q.slerp(hers, k(turns));
     } else {
       // Her path's: it looks the way she's going, and nothing else of hers turns it. Each frame it's swung the
       // shortest way from where it looks to where she's heading, which carries its own up along with it (no
@@ -222,16 +232,18 @@ function placeCamera(dt: number) {
       // on her, not on the world). Then it's levelled toward the horizon, gently, and only as far as there is
       // a horizon to level to: looking straight up or down it keeps whatever up it has.
       const v = new THREE.Vector3(...flyer.vel);
-      const way = v.length() > 4 ? v.normalize() : new THREE.Vector3(...flyer.bodyForward);
+      // (The way she's going; slow, where that's hardly a direction, the way she's pointing, one easing into the other.)
+      const speed = v.length(), sure = Math.max(0, Math.min(1, (speed - 3) / 9));
+      const way = new THREE.Vector3(...flyer.bodyForward).multiplyScalar(1 - sure).addScaledVector(v, sure / Math.max(speed, 1e-3)).normalize();
       const looks = new THREE.Vector3(0, 0, -1).applyQuaternion(eased.q);
       const swung = new THREE.Quaternion().setFromUnitVectors(looks, way).multiply(eased.q);
-      eased.q.slerp(swung, k(CAMERA_TURNS));
+      eased.q.slerp(swung, k(turns));
       const ahead = new THREE.Vector3(0, 0, -1).applyQuaternion(eased.q), up = new THREE.Vector3(0, 1, 0).applyQuaternion(eased.q);
       const flat = 1 - ahead.y * ahead.y;
       if (flat > 1e-4) {
         const level = new THREE.Vector3(0, 1, 0).addScaledVector(ahead, -ahead.y).normalize(), side = new THREE.Vector3().crossVectors(ahead, level);
         const tilt = Math.atan2(up.dot(side), up.dot(level));
-        eased.q.premultiply(new THREE.Quaternion().setFromAxisAngle(ahead, -tilt * k(CAMERA_LEVELS) * flat * flat));
+        eased.q.premultiply(new THREE.Quaternion().setFromAxisAngle(ahead, -tilt * k(CAMERA_LEVELS * into) * flat * flat));
       }
       eased.q.normalize();
     }
