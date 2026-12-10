@@ -76,3 +76,18 @@ html.panel-collapsed #collapse svg { transform: rotate(90deg); }
 #panel input[type=text].scrub[data-dragging] { background-color: #b5562e2e; border-color: var(--accent); }
 #panel input[type=text].scrub[data-editing] { cursor: text; user-select: text; background: #fff; padding-right: 5px; border-color: var(--accent); color: var(--ink); }
 #panel input[type=text].scrub:focus-visible { outline: 1px solid var(--accent); outline-offset: 0; }
+#panel input[type=color]:disabled { opacity: 0.35; cursor: default; }
+#panel select { width: 100%; max-width: 160px; font: inherit; padding: 3px 6px; border: 1px solid #0002; border-radius: 6px; background: #fff; color: var(--ink); }
+/* A gradient with its colours' keypoints under it (panel.ts: gradient), after sploot's volumetric bar. */
+#panel .grad { margin: 6px 0 8px; }
+#panel .grad-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+#panel .grad-head label { color: var(--ink-2); }
+#panel .grad-pick { display: flex; align-items: center; gap: 6px; }
+#panel .grad-pick input[type=color] { width: 56px; }
+#panel .grad-where { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); }
+#panel .grad-bar { height: 26px; border-radius: 6px; border: 1px solid #0002; cursor: copy; }
+#panel .grad-keys { position: relative; height: 18px; margin: 2px 7px 0; }
+#panel .grad-key { position: absolute; top: 0; width: 14px; height: 14px; margin-left: -7px; border-radius: 3px 3px 7px 7px; border: 2px solid #fff; box-shadow: 0 0 0 1px #0005; cursor: ew-resize; touch-action: none; }
+#panel .grad-key.picked { box-shadow: 0 0 0 2px var(--accent); }
+#panel .grad-key.going { opacity: 0.3; }
+#panel .grad-ends { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }

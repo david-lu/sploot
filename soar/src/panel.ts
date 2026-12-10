@@ -20,11 +20,15 @@ const read = <T>(key: string, or: T): T => { try { return { ...or, ...JSON.parse
 const write = (key: string, v: unknown) => { try { localStorage.setItem(key, JSON.stringify(v)); } catch { /* (not kept, then) */ } };
 
 export interface NumberOption extends Omit<ScrubOptions, 'value' | 'onChange'> { label: string; tip: string; value: number; set: (v: number) => void }
+/** A colour at a place along a gradient (0-1). */
+export interface GradientStop { at: number; colour: string }
 export interface SwitchOption { label: string; tip: string; value: boolean; set: (v: boolean) => void }
 
 export class Panel {
   private controls = el('div', { id: 'controls' });
   private open: Record<string, boolean> = read(KEY + '.open', {});
+  /** Each control by its label: how to show a value in it that was set from elsewhere (a preset). */
+  private shows = new Map<string, (v: never) => void>();
 
   constructor() {
     const collapse = el('button', { id: 'collapse', type: 'button' });
@@ -55,6 +59,7 @@ export class Panel {
   number(into: HTMLElement, o: NumberOption) {
     const scrub = scrubNumber({ ...o, reset: o.reset ?? o.value, title: undefined, onChange: o.set });
     into.append(el('div', { className: 'row', title: o.tip }, el('label', { textContent: o.label }), scrub.el));
+    this.shows.set(o.label, ((v: number) => scrub.set(v)) as (v: never) => void);
     return scrub;
   }
 
@@ -65,6 +70,7 @@ export class Panel {
     const label = el('label', { textContent: o.label });
     label.addEventListener('click', () => box.click());
     into.append(el('div', { className: 'row', title: o.tip }, label, box));
+    this.shows.set(o.label, ((v: boolean) => { box.checked = v; }) as (v: never) => void);
     return box;
   }
 
@@ -74,7 +80,94 @@ export class Panel {
     pick.addEventListener('input', () => o.set(pick.value));
     pick.addEventListener('change', () => pick.blur());
     into.append(el('div', { className: 'row', title: o.tip }, el('label', { textContent: o.label }), pick));
+    this.shows.set(o.label, ((v: string) => { pick.value = v; }) as (v: never) => void);
     return pick;
+  }
+
+  /** One of a few to pick from (`value` '': none of them, shown as `none`). */
+  choice(into: HTMLElement, o: { label: string; tip: string; value: string; choices: string[]; none?: string; set: (v: string) => void }) {
+    const pick = el('select', {}, el('option', { value: '', textContent: o.none ?? 'Custom' }), ...o.choices.map((c) => el('option', { value: c, textContent: c })));
+    pick.value = o.value;
+    pick.addEventListener('change', () => { if (pick.value) o.set(pick.value); pick.blur(); });
+    into.append(el('div', { className: 'row', title: o.tip }, el('label', { textContent: o.label }), pick));
+    this.shows.set(o.label, ((v: string) => { pick.value = v; }) as (v: never) => void);
+    return pick;
+  }
+
+  /**
+   * A gradient to set by its colours (as sploot's volumetric bar is): a bar of it with a keypoint under each colour.
+   * Click the bar to add one, drag one along to move it or down off the bar to remove it (two are always left),
+   * and the one that's picked has its colour beside the bar. `ends` names the bar's two ends.
+   */
+  gradient(into: HTMLElement, o: { label: string; tip: string; value: GradientStop[]; ends: [string, string]; set: (v: GradientStop[]) => void }) {
+    let stops = o.value.map((k) => ({ ...k })), picked = stops[stops.length - 1];
+    const bar = el('div', { className: 'grad-bar' }), keys = el('div', { className: 'grad-keys' });
+    const colour = el('input', { type: 'color' }), where = el('span', { className: 'grad-where' });
+    const mixed = (at: number) => {
+      const k = [...stops].sort((a, b) => a.at - b.at);
+      if (at <= k[0].at) return k[0].colour;
+      for (let i = 1; i < k.length; i++) if (at <= k[i].at) {
+        const t = (at - k[i - 1].at) / Math.max(k[i].at - k[i - 1].at, 1e-6), a = parseInt(k[i - 1].colour.slice(1), 16), b = parseInt(k[i].colour.slice(1), 16);
+        const ch = (sh: number) => Math.round(((a >> sh) & 255) * (1 - t) + ((b >> sh) & 255) * t);
+        return `#${((ch(16) << 16) | (ch(8) << 8) | ch(0)).toString(16).padStart(6, '0')}`;
+      }
+      return k[k.length - 1].colour;
+    };
+    const draw = () => {
+      const k = [...stops].sort((a, b) => a.at - b.at);
+      bar.style.background = `linear-gradient(to right, ${k.map((x) => `${x.colour} ${(x.at * 100).toFixed(1)}%`).join(', ')})`;
+      keys.replaceChildren(...stops.map((x) => {
+        const key = el('div', { className: `grad-key${x === picked ? ' picked' : ''}`, title: 'Drag to move; drag down off the bar (or double-click) to remove' });
+        key.style.left = `${x.at * 100}%`;
+        key.style.background = x.colour;
+        const drop = () => { if (stops.length <= 2) return; stops = stops.filter((y) => y !== x); if (picked === x) picked = stops[stops.length - 1]; draw(); o.set(stops.map((y) => ({ ...y }))); };
+        key.addEventListener('pointerdown', (e) => {
+          e.preventDefault(); e.stopPropagation();
+          picked = x;
+          key.setPointerCapture(e.pointerId);
+          const box = bar.getBoundingClientRect();
+          let off = false;
+          const move = (m: PointerEvent) => {
+            off = m.clientY > box.bottom + 46 && stops.length > 2;
+            key.classList.toggle('going', off);
+            x.at = Math.min(1, Math.max(0, (m.clientX - box.left) / box.width));
+            key.style.left = `${x.at * 100}%`;
+            const k2 = [...stops].sort((a, b) => a.at - b.at);
+            bar.style.background = `linear-gradient(to right, ${k2.map((y) => `${y.colour} ${(y.at * 100).toFixed(1)}%`).join(', ')})`;
+            where.textContent = `${Math.round(x.at * 100)}%`;
+            o.set(stops.map((y) => ({ ...y })));
+          };
+          const up = () => { key.removeEventListener('pointermove', move); if (off) drop(); else draw(); };
+          key.addEventListener('pointermove', move);
+          key.addEventListener('pointerup', up, { once: true });
+          key.addEventListener('pointercancel', up, { once: true });
+          draw();
+        });
+        key.addEventListener('dblclick', (e) => { e.stopPropagation(); drop(); });
+        return key;
+      }));
+      colour.value = picked.colour;
+      where.textContent = `${Math.round(picked.at * 100)}%`;
+    };
+    bar.addEventListener('click', (e) => {
+      const box = bar.getBoundingClientRect(), at = Math.min(1, Math.max(0, (e.clientX - box.left) / box.width));
+      picked = { at, colour: mixed(at) };
+      stops.push(picked);
+      draw(); o.set(stops.map((y) => ({ ...y })));
+    });
+    colour.addEventListener('input', () => { picked.colour = colour.value; draw(); o.set(stops.map((y) => ({ ...y }))); });
+    colour.addEventListener('change', () => colour.blur());
+    into.append(el('div', { className: 'grad', title: o.tip },
+      el('div', { className: 'grad-head' }, el('label', { textContent: o.label }), el('span', { className: 'grad-pick' }, where, colour)),
+      bar, keys,
+      el('div', { className: 'grad-ends' }, el('span', { textContent: o.ends[0] }), el('span', { textContent: o.ends[1] }))));
+    draw();
+    this.shows.set(o.label, ((v: GradientStop[]) => { stops = v.map((k) => ({ ...k })); picked = stops[stops.length - 1]; draw(); }) as (v: never) => void);
+  }
+
+  /** A control (by its label) made to show a value that was set from elsewhere; what it sets isn't called. */
+  show(label: string, value: number | boolean | string | GradientStop[]) {
+    (this.shows.get(label) as ((v: number | boolean | string | GradientStop[]) => void) | undefined)?.(value);
   }
 
   tip(into: HTMLElement, text: string) { into.append(el('p', { className: 'tip', textContent: text })); }

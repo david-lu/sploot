@@ -32,6 +32,8 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { floorBelow, type Vec3, type World } from './world';
 
 /** Resolves once the physics engine's loaded: wait for it before building a ragdoll. */
+/** How much speed (m/s) a part has to lose in a step, against something, to be heard hitting it. */
+const IMPACT = 2.2;
 export const ragdollReady: Promise<void> = RAPIER.init();
 
 /** The points she's built from, by her joints' names (plus the crown of her head). */
@@ -140,6 +142,8 @@ export class Ragdoll {
   private rapier: RAPIER.World;
   private world: World;
   private body = {} as Record<RagPart, RAPIER.RigidBody>;
+  /** Whether the physics world is hers alone (to free when she's done with it). */
+  private owned = true;
   /** Each part's turn when she was built (its anatomical frame then). */
   private q0 = {} as Record<RagPart, Quat>;
   /** Each of her points: the part it rides on, and where on it. */
@@ -158,6 +162,15 @@ export class Ragdoll {
   private tick = 0;
   private was = {} as Partial<Record<RagPart, Quat>>;
   private wasAt: Vec3 | null = null;
+  /**
+   * What she hit in the last step: for each part that lost more than IMPACT
+   * m/s of its speed in it while touching anything but herself, where, and how
+   * much it lost (for the sound of it). A part that's just hit something is
+   * quiet for a moment after, so rolling or sliding along isn't a clatter.
+   */
+  impacts: { at: Vec3; part: RagPart; loss: number }[] = [];
+  private quietUntil = {} as Partial<Record<RagPart, number>>;
+  private lastSpeed = {} as Partial<Record<RagPart, number>>;
   /** What her muscles were last set to (so they're only set again when it's changed). */
   private set = { tuck: -1, easing: -1 };
 
@@ -168,17 +181,20 @@ export class Ragdoll {
    */
   constructor(world: World, at: Record<RagName, Vec3>, vel: Vec3, frame: number, spin: Vec3 = [0, 0, 0]) {
     this.world = world;
-    const R = (this.rapier = new RAPIER.World({ x: 0, y: -9.81, z: 0 }));
+    // (Where the buildings' walls are in the physics already (solid.ts), she tumbles in that world, against them.)
+    const shared = world.solid?.rapier as RAPIER.World | undefined;
+    this.owned = !shared;
+    const R = (this.rapier = shared ?? new RAPIER.World({ x: 0, y: -9.81, z: 0 }));
     R.timestep = frame;
     R.integrationParameters.numSolverIterations = 8;
 
     // What she can hit: the ground and the blocks.
     const still = (hx: number, hy: number, hz: number, x: number, y: number, z: number) =>
       R.createCollider(RAPIER.ColliderDesc.cuboid(hx, hy, hz).setTranslation(x, y, z).setFriction(0.8).setRestitution(0));
-    if (world.bottom === undefined) still(1e5, 10, 1e5, 0, -10, 0);
+    if (world.bottom === undefined && !shared) still(1e5, 10, 1e5, 0, -10, 0);
     // (Only what's near enough to reach: she doesn't tumble more than a few hundred metres.)
     const c0 = at.hips, REACH = 400;
-    for (const b of world.blocks) if (b.min[0] < c0[0] + REACH && b.max[0] > c0[0] - REACH && b.min[2] < c0[2] + REACH && b.max[2] > c0[2] - REACH) still((b.max[0] - b.min[0]) / 2, (b.max[1] - b.min[1]) / 2, (b.max[2] - b.min[2]) / 2, (b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2);
+    if (!shared) for (const b of world.blocks) if (b.min[0] < c0[0] + REACH && b.max[0] > c0[0] - REACH && b.min[2] < c0[2] + REACH && b.max[2] > c0[2] - REACH) still((b.max[0] - b.min[0]) / 2, (b.max[1] - b.min[1]) / 2, (b.max[2] - b.min[2]) / 2, (b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2);
 
     // (Started clear of the floor under her: built with a foot or a hand in it, the engine would throw her out of it, and up.)
     {
@@ -319,6 +335,23 @@ export class Ragdoll {
     this.wasAt = [t.x, t.y, t.z];
     this.rapier.step();
     this.cache = null;
+    this.listenForImpacts();
+  }
+
+  private listenForImpacts() {
+    this.impacts.length = 0;
+    for (const part of RAG_PARTS) {
+      const b = this.body[part], v = b.linvel(), speed = Math.hypot(v.x, v.y, v.z);
+      const before = this.lastSpeed[part] ?? speed, loss = before - speed;
+      this.lastSpeed[part] = speed;
+      if (loss < IMPACT || this.age < (this.quietUntil[part] ?? 0)) continue;
+      let against = false;
+      for (let i = 0; i < b.numColliders() && !against; i++) this.rapier.contactPairsWith(b.collider(i), (other) => { if (!this.mine.has(other.handle)) against = true; });
+      if (!against) continue;
+      const t = b.translation();
+      this.impacts.push({ at: [t.x, t.y, t.z], part, loss });
+      this.quietUntil[part] = this.age + 0.15;
+    }
   }
 
   /**
@@ -434,7 +467,11 @@ export class Ragdoll {
   }
 
   /** Done with: the engine's memory given back. */
-  dispose() { this.rapier.free(); }
+  dispose() {
+    if (this.owned) return this.rapier.free();
+    // (In the buildings' world: only her own parts go, and what joins them with them.)
+    for (const b of Object.values(this.body)) this.rapier.removeRigidBody(b);
+  }
 }
 
 /**

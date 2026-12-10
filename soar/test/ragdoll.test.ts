@@ -22,6 +22,21 @@ describe('ragdoll', () => {
     expect(r.centre[0]).toBeGreaterThan(4);
   });
 
+  it('says what she hits, for the sound of it: a hard hit and a few knocks as she comes down, not a clatter, and nothing in open air', () => {
+    // Into the wall at 45 m/s, then down it to the ground.
+    const r = new Ragdoll(wall, standing([0, 3, 0]), [0, 0, 45], DT);
+    const losses: number[] = [];
+    step(r, 4, () => losses.push(...r.impacts.map((h) => h.loss)));
+    expect(Math.max(...losses)).toBeGreaterThan(15);
+    expect(losses.length).toBeGreaterThan(3);
+    expect(losses.length).toBeLessThan(80);
+    // Falling through open air, nothing.
+    const free = new Ragdoll(flat, standing([0, 500, 0]), [6, 0, 0], DT);
+    let heard = 0;
+    step(free, 2, () => { heard += free.impacts.length; });
+    expect(heard).toBe(0);
+  });
+
   it('holds together through a hard hit: her joints stay joined', () => {
     const r = new Ragdoll(wall, standing([0, 50, 0]), [0, 0, 45], DT);
     const before = BONES.map(([a, b]) => dist(r, a, b));

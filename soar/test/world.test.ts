@@ -134,6 +134,27 @@ describe('streamAt', () => {
     expect(len(streamAt(world, p[0], p[1], p[2], l.flow[i]).accel)).toBeLessThan(1.5);
   });
 
+  it('is continuous along a line: neither the force nor the bend steps at the line\'s points', () => {
+    // (Walked up a line in steps a tenth of the way between its points, a little off it, moving as its stream does at the middle:
+    // each step's change no bigger than a few times the typical one, as it would be with a jump at every point.)
+    for (const kind of ['staircase', 'twister', 'jet'] as const) {
+      const u = world.updrafts.find((x) => x.kind === kind)!, l = u.lines[0], mid = Math.floor(l.pts.length / 2);
+      const only = { ...world, updrafts: [{ ...u, lines: [l] }] };
+      const accel: Vec3[] = [], bend: Vec3[] = [];
+      for (let i = mid - 3; i < mid + 3; i++) for (let k = 0; k < 10; k++) {
+        const a = l.pts[i], b = l.pts[i + 1], t = k / 10;
+        const p: Vec3 = [a[0] + (b[0] - a[0]) * t + 2, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+        const s = streamAt(only, p[0], p[1], p[2], l.flow[mid]);
+        accel.push(s.accel); bend.push(s.bend);
+      }
+      for (const series of [accel, bend]) {
+        const steps = series.slice(1).map((v, j) => Math.hypot(v[0] - series[j][0], v[1] - series[j][1], v[2] - series[j][2]));
+        const typical = [...steps].sort((x, y) => x - y)[Math.floor(steps.length / 2)];
+        expect(Math.max(...steps)).toBeLessThan(Math.max(typical * 4, 0.05));
+      }
+    }
+  });
+
   it('drags a body faster than the current back toward it (no runaway)', () => {
     const u = world.updrafts.find((x) => x.kind === 'jet')!, l = u.lines[0], i = Math.floor(l.pts.length / 2);
     const p = l.pts[i], fl = l.flow[i], fast: Vec3 = [fl[0] * 2, fl[1] * 2, fl[2] * 2];

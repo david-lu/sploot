@@ -100,6 +100,9 @@ function gridOf(world: World): BlockGrid {
 
 /** Whether anything's in the way between two points (a block, or the ground). Only the blocks in the grid cells the line passes over are tried. */
 export function blocked(world: World, a: Vec3, b: Vec3): boolean {
+  // (Where the buildings' own walls are what's solid, it's those that are in the way or aren't: a gunner doesn't
+  // see her, and a bolt doesn't pass, through a wall that's there to look at.)
+  if (world.solid) return a[1] < (world.bottom ?? 0) || b[1] < (world.bottom ?? 0) || world.solid.blocked(a, b);
   if (a[1] < 0 || b[1] < 0) return true;
   const g = gridOf(world), d = sub(b, a), stamp = ++g.stamp;
   const i0 = Math.floor(Math.min(a[0], b[0]) / g.cell), i1 = Math.floor(Math.max(a[0], b[0]) / g.cell);
@@ -126,6 +129,8 @@ export function blocked(world: World, a: Vec3, b: Vec3): boolean {
 export class Gunners {
   readonly gunners: Gunner[] = [];
   readonly bolts: Bolt[] = [];
+  /** The gunners that have been put on top of their buildings (where the buildings' own walls are what's solid). */
+  private topped = new WeakSet<Gunner>();
   /** The gunners thought about last step: the ones in the grid cells round her. */
   awake: Gunner[] = [];
   /** Shots fired, and shots that found her. */
@@ -188,6 +193,28 @@ export class Gunners {
     for (const g of awake) {
       g.cool = Math.max(0, g.cool - dt);
       g.since += dt;
+      // Where the buildings' own walls are what's solid, it's on top of its building: put there once the walls are
+      // in the physics (the highest place on it with level footing), and its feet kept on what's under them after.
+      if (this.world.solid) {
+        const solid = this.world.solid;
+        if (!this.topped.has(g)) {
+          const b = g.block, over = b.max[1] + 250, lowest = b.max[1] - 40;
+          let best: Vec3 | null = null, score = -Infinity;
+          for (let i = 1; i <= 5; i++) for (let j = 1; j <= 5; j++) {
+            const x = b.min[0] + ((b.max[0] - b.min[0]) * i) / 6, z = b.min[2] + ((b.max[2] - b.min[2]) * j) / 6;
+            const y = solid.floorBelow(x, over, z);
+            if (y === null || y < lowest) continue;
+            // (Level: what's a stride away each way is at about the same height. A level place beats a higher point.)
+            const level = [[1, 0], [-1, 0], [0, 1], [0, -1]].every(([u, v]) => Math.abs((solid.floorBelow(x + u, over, z + v) ?? -1e9) - y) < 0.5);
+            const k = y + (level ? 1000 : 0);
+            if (k > score) { score = k; best = [x, y, z]; }
+          }
+          if (best) { g.pos = best; g.goal = null; g.post = null; g.speed = 0; this.topped.add(g); }
+        } else {
+          const floor = solid.floorBelow(g.pos[0], g.pos[1] + 1.5, g.pos[2]);
+          if (floor !== null && Math.abs(floor - g.pos[1]) < 3) g.pos[1] += (floor - g.pos[1]) * Math.min(1, dt * 12);
+        }
+      }
       // Down, it does nothing till it's up again (whole); reeling from a blow, it can't aim or fire.
       if (g.down > 0) { if ((g.down -= dt) <= 0) { g.down = 0; g.hp = GUNNER_HP; } g.sees = false; g.aim = 0; g.burst = 0; g.goal = null; g.speed = 0; continue; }
       if (g.reel > 0) { g.reel -= dt; g.sees = false; g.aim = 0; g.burst = 0; g.speed = 0; continue; }
@@ -227,8 +254,14 @@ export class Gunners {
         if (left <= go) { g.pos = [g.goal[0], g.pos[1], g.goal[1]]; g.goal = null; g.speed = 0; }
         else {
           const [x, z] = this.onRoof(g, g.pos[0] + (dx / left) * go, g.pos[2] + (dz / left) * go);
-          g.pos = [x, g.pos[1], z];
-          g.yaw = Math.atan2(dx, dz);
+          // (On a ruin's top it keeps to the level it's on: no further that way if a pace on is a drop, a wall or
+          // nothing at all.)
+          const ahead = this.world.solid ? this.world.solid.floorBelow(g.pos[0] + (dx / left) * 0.8, g.pos[1] + 1.5, g.pos[2] + (dz / left) * 0.8) : g.pos[1];
+          if (ahead === null || Math.abs(ahead - g.pos[1]) > 0.7 || (this.world.solid && this.world.solid.touches(g.pos[0] + (dx / left) * 0.8, g.pos[1] + 1.1, g.pos[2] + (dz / left) * 0.8, 0.3))) { g.goal = null; g.speed = 0; g.wait = 1 + this.rnd() * 3; }
+          else {
+            g.pos = [x, g.pos[1], z];
+            g.yaw = Math.atan2(dx, dz);
+          }
         }
       } else g.speed = 0;
 

@@ -18,6 +18,21 @@ describe('on foot', () => {
     expect(f.pos[1]).toBeCloseTo(world.spawn.pos[1] + f.hip, 3);
   });
 
+  it('runs across the seam between two roofs side by side, and down a small step, without leaving her feet', () => {
+    // Two roofs meeting at x = 0, the second with a step down 0.4 m along it, and the last a 3 m drop.
+    const roofs: World = { ...world, updrafts: [], spawn: { pos: [-20, 100, 0], yaw: Math.PI / 2 }, blocks: [
+      { kind: 'rock', min: [-40, 90, -10], max: [0, 100, 10] },
+      { kind: 'rock', min: [0, 90, -10], max: [20, 100, 10] },
+      { kind: 'rock', min: [20, 90, -10], max: [40, 99.6, 10] },
+      { kind: 'rock', min: [40, 90, -10], max: [80, 96.6, 10] },
+    ] };
+    const f = new Flyer(roofs);
+    let left = Infinity;
+    // (Sprinting along +x, over the seam at 0 and the step at 20: on her feet all the way, until the drop at 40.)
+    run(f, 8, keys({ forward: true, shift: true, cameraYaw: Math.PI / 2 }), (g) => { if (g.mode !== 'ground') { left = g.pos[0]; return true; } return false; });
+    expect(left).toBeGreaterThan(39);
+  });
+
   it('walks where the camera looks, and turns to face it', () => {
     for (const yaw of [0, 1.2, -2.5]) {
       const f = new Flyer(field);

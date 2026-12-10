@@ -256,6 +256,9 @@ export class Character {
   /** Her hips' height over her soles, standing (m). */
   get hipHeight() { return (this.unit.hips - this.unit.foot) * this.unit.scale + SOLE; }
 
+  /** How much higher her left foot is than her right, in the pose just drawn (figure heights): it changes sign as each foot comes down. */
+  get feet() { return this.ready ? (this.y('footL') - this.y('footR')) / this.unit.height : 0; }
+
   update(f: Flyer, dt: number) {
     if (!this.ready) return;
     this.time += dt;

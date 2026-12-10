@@ -53,6 +53,10 @@ export interface Controls {
 
 const G = 9.81;
 const BODY_RADIUS = 0.35;
+/** On foot: how far (m) past a block's edge she still stands on it, and the most she steps down without falling. */
+const SEAM = 0.12, STEP_DOWN = 0.6;
+/** How fast (m/s) she rises onto a step or settles down one, at least (faster when she's moving fast). */
+const STEP_RATE = 3;
 
 // Aerodynamics, per unit mass: 0.5 · air density · wing area / mass.
 const K_AREA = 0.0045;
@@ -367,14 +371,32 @@ export class Flyer {
     p[0] += this.vel[0] * dt; p[2] += this.vel[2] * dt;
     this.pushOut();
     const feet = p[1] - this.hip;
-    const floor = floorBelow(this.world, p[0], feet + 0.4, p[2], -0.05);
-    if (floor < feet - 0.25) { this.vel[1] = 0; this.setMode('air'); }
-    else { p[1] = floor + this.hip; this.vel[1] = 0; }
+    // (Across the seam between two blocks side by side she's on one or the other: a little past a block's edge
+    // still counts as on it. Shrunk instead, the seam was a gap she dropped into for an instant, running.)
+    const floor = floorBelow(this.world, p[0], feet + 0.4, p[2], SEAM);
+    // A drop she can step down (a step on a roof, a kerb) she steps down, running on; only more than that is a fall.
+    if (floor < feet - STEP_DOWN) { this.vel[1] = 0; this.setMode('air'); }
+    else {
+      // (Onto a step up or down she rises or settles over a moment, quicker the faster she's going: not all at
+      // once, which jolted her and the camera with her.)
+      const to = floor + this.hip, by = Math.max(STEP_RATE, Math.hypot(this.vel[0], this.vel[2]) * 1.2) * dt;
+      p[1] = Math.abs(to - p[1]) <= by ? to : p[1] + Math.sign(to - p[1]) * by;
+      this.vel[1] = 0;
+    }
   }
 
   /** Out of any block whose side we're in (sideways only: tops are floors). */
   private pushOut() {
     const p = this.pos, r = BODY_RADIUS;
+    if (this.world.solid) {
+      // (The buildings' own walls: out of the one her middle's in, sideways, and no faster into it.)
+      const out = this.world.solid.pushOut(p[0], p[1], p[2], r);
+      if (!out) return;
+      p[0] += out[0]; p[2] += out[1];
+      const l = Math.hypot(out[0], out[1]) || 1, into = (this.vel[0] * out[0] + this.vel[2] * out[1]) / l;
+      if (into < 0) { this.vel[0] -= (into * out[0]) / l; this.vel[2] -= (into * out[1]) / l; }
+      return;
+    }
     for (const b of this.world.blocks) {
       const feet = p[1] - this.hip;
       if (feet >= b.max[1] - 0.3 || p[1] + 0.8 <= b.min[1]) continue;
