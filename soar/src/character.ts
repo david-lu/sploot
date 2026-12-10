@@ -50,8 +50,6 @@ const PICKS: ClipPick[] = [
 
 /** When in the captured jump (s) she leaves the ground, and when she's in the middle of its flight, at full stride. */
 const LEAP_OFF = 0.19, LEAP_MID = 0.38;
-/** How long (s) the captured push-off plays before her stride takes over, and the stride's pace in the air (strides a second; about 1.6 on the ground). */
-const LEAP_PUSH = LEAP_MID - LEAP_OFF, LEAP_PACE = 1.05;
 const MORE_PICKS: ClipPick[] = [
   { name: 'getup', from: 'LayToIdle', once: true },
 ];
@@ -118,12 +116,10 @@ export class Character {
   private lastBank = 0;
   private bankRate = 0;
   /** How long (s) the running jump she's in will be in the air. */
-  private leapPhase = 0;
-  private wasUp = 0;
-  /** The phase of her run that's nearest the push-off's last pose, by which leg leads. */
-  private leapFrom = { L: 0.9, R: 0.4 };
   private leapLead: 'L' | 'R' = 'R';
-  private leapDown = false;
+  private leapAmount = 0;
+  private leapT = 0;
+  private flew = false;
   private wakeTurn = new THREE.Quaternion();
   /** The flight pose's springs (each limb's aim, and the head's look). */
   private springs = new Map<string, { p: V3; v: V3 }>();
@@ -133,6 +129,8 @@ export class Character {
   constructor() {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(WING_TRIS * 9), 3));
+    // (With its normals from the start: gaining them the first time the suit opens would mean a new shader, built on that frame.)
+    geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(WING_TRIS * 9), 3));
     this.wings = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ color: 0xff6a1a, side: THREE.DoubleSide }));
     this.wings.frustumCulled = false;
     this.wings.visible = false;
@@ -173,20 +171,6 @@ export class Character {
     const n = J.length;
     this.P = { idle: new Pose(n), walk: new Pose(n), run: new Pose(n), sprint: new Pose(n), ground: new Pose(n), jump: new Pose(n), fall: new Pose(n), air: new Pose(n), land: new Pose(n), fly: new Pose(n), out: new Pose(n), tmp: new Pose(n), key: new Pose(n), limp: new Pose(n) };
     this.world = new Float32Array(n * 16);
-    // Where in her run her legs are nearest the push-off's last pose (for each leading leg): the stride in the air starts there.
-    {
-      const legs = ['upperLeg', 'lowerLeg'].flatMap((b) => [this.index.get(b + 'L')!, this.index.get(b + 'R')!]);
-      for (const lead of ['L', 'R'] as const) {
-        sampleClip(this.clips[`leap${lead}`]!, LEAP_MID, J, this.P.key, false);
-        let best = -Infinity;
-        for (let k = 0; k < 48; k++) {
-          sampleClip(this.clips.sprint!, (k / 48) * this.clips.sprint!.duration, J, this.P.tmp);
-          let like = 0;
-          for (const j of legs) { const a = this.P.key.r, b = this.P.tmp.r, o = j * 4; like += Math.abs(a[o] * b[o] + a[o + 1] * b[o + 1] + a[o + 2] * b[o + 2] + a[o + 3] * b[o + 3]); }
-          if (like > best) { best = like; this.leapFrom[lead] = k / 48; }
-        }
-      }
-    }
 
     // Each hand's axes (her joints rest unturned, so they're the same in the hand's frame as in hers).
     for (const side of ['L', 'R']) {
@@ -314,7 +298,7 @@ export class Character {
     }
     const air = inAir && this.airTime > 0.06 ? 1 : 0;
     // (Out of a leap she takes a little longer to be running again: its landing stride plays out under the blend.)
-    const airW = (st.jump + st.fall) + (air - (st.jump + st.fall)) * (1 - Math.exp(-dt * (air || this.leap < 0.3 ? 12 : 7)));
+    const airW = (st.jump + st.fall) + (air - (st.jump + st.fall)) * (1 - Math.exp(-dt * 12));
     // The jump by how fast she's rising or falling; the fall loop once she's been falling a while.
     const J0 = this.jumpMarks;
     if (J0 && inAir) {
@@ -329,50 +313,30 @@ export class Character {
     sampleClip(C.jump!, J0 ? this.airT : 0, J, P.jump, false);
     sampleClip(C.fall!, this.time, J, P.fall);
     blendPoses(P.air, [[P.jump, 1 - falling], [P.fall, falling]]);
-    // A running jump. Off a run she doesn't gather both legs under her as
-    // from a standstill: she drives off the foot that's down, the other knee
-    // coming through (the push-off of a captured run and jump, from the CMU
-    // Graphics Lab Motion Capture Database's action takes, at the pace it
-    // was captured), and then keeps running in the air, as a long jumper
-    // does: her own run's stride, picked up from where the push-off leaves
-    // her legs and a little slower than on the ground. So she's never held
-    // in one pose, however long she's up; the suit opens out of a moving
-    // stride, and landing, the run simply carries on from the step she's
-    // at. The faster she's going, the more of it; and none of it once she's
-    // falling a long way.
-    const across = Math.hypot(f.vel[0], f.vel[2]);
-    // (Opening the suit, she keeps the stride going under it until it's open: not dropped for a held pose on the way.)
-    const leapTo = f.mode === 'air' ? smooth01((across - this.pace.walk) / Math.max(0.5, this.pace.run - this.pace.walk)) * (1 - falling) : flying ? this.leap : 0;
-    this.leap += (leapTo - this.leap) * (1 - Math.exp(-dt * (leapTo > this.leap ? 18 : inAir ? 11 : 3)));
-    st.leap = this.leap * airW;
+    // A running jump: one captured take (a run and jump from the CMU
+    // Graphics Lab Motion Capture Database's action takes), played once at
+    // the pace it was captured, from her push-off to the middle of its
+    // flight, and kept there: off the foot that's down in her run, into a
+    // long stride. How much of it is settled as she leaves the ground (by
+    // how fast she's running; none from a standstill) and doesn't change
+    // in the air, bar a long fall taking over. Opening the suit changes
+    // nothing here: the flight pose comes in over it by the suit's own blend.
     if (inAir && this.airTime <= dt * 1.5) {
-      // (Off whichever foot's on the ground in her run: the other leg leads.)
+      const across = Math.hypot(f.vel[0], f.vel[2]);
+      this.leapAmount = f.mode === 'air' ? smooth01((across - this.pace.walk) / Math.max(0.5, this.pace.run - this.pace.walk)) : 0;
       this.leapLead = st.phase < 0.5 ? 'R' : 'L';
-      this.leapDown = false;
+      this.flew = false;
     }
-    if (inAir) {
-      // The stride in the air, from the push-off's last pose.
-      const since = Math.max(0, this.airTime - LEAP_PUSH);
-      this.leapPhase = (this.leapFrom[this.leapLead] + since * LEAP_PACE) % 1;
-    } else if (!this.leapDown) {
-      // Down: the run carries on from the step she was at in the air.
-      this.leapDown = true;
-      if (this.leap > 0.3 && this.wasUp > 0.2) st.phase = this.leapPhase;
-    }
-    if (inAir) this.wasUp = this.airTime; else this.leapPhase = st.phase;
-    // (Just down, what's left of the jump's blend is the same stride as the run under it: nothing to pop.)
+    if (flying) this.flew = true;
+    // Landing is one question: did she fly? If she did, the flight's landing has it (above). If not, she's
+    // back in her run on the foot she led with.
+    if (!inAir && this.leap > 0.3 && !this.flew) { st.phase = this.leapLead === 'R' ? 0.5 : 0; this.flew = true; }
+    const leapTo = inAir ? this.leapAmount * (flying ? 1 : 1 - falling) : 0;
+    this.leap += (leapTo - this.leap) * (1 - Math.exp(-dt * (leapTo > this.leap ? 18 : 9)));
+    st.leap = this.leap * airW;
     if (this.leap > 1e-3) {
-      const fast = clamp((across - this.pace.run) / Math.max(0.5, this.pace.sprint - this.pace.run));
-      sampleClip(C.run!, this.leapPhase * C.run!.duration, J, P.tmp);
-      sampleClip(C.sprint!, this.leapPhase * C.sprint!.duration, J, P.land);
-      blendPoses(P.key, [[P.tmp, 1 - fast], [P.land, fast]]);
-      // (The push-off first, crossing into the stride as it ends.)
-      const push = inAir ? 1 - smooth01((this.airTime - LEAP_PUSH * 0.6) / (LEAP_PUSH * 0.8)) : 0;
-      if (push > 1e-3) {
-        sampleClip(C[`leap${this.leapLead}`]!, Math.min(LEAP_OFF + this.airTime, LEAP_MID), J, P.tmp, false);
-        blendPoses(P.land, [[P.key, 1 - push], [P.tmp, push]]);
-        P.key.copy(P.land);
-      }
+      if (inAir) this.leapT = Math.min(LEAP_OFF + this.airTime, LEAP_MID);
+      sampleClip(C[`leap${this.leapLead}`]!, this.leapT, J, P.key, false);
       blendPoses(P.tmp, [[P.air, 1 - this.leap], [P.key, this.leap]]);
       P.air.copy(P.tmp);
     }

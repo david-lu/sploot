@@ -66,6 +66,12 @@ emma.load(emmaUrl, animationsUrl, `${import.meta.env.BASE_URL}animations/ual2.gl
   flyer.walkSpeed = emma.pace.walk;
   flyer.runSpeed = emma.pace.run;
   flyer.sprintSpeed = emma.pace.sprint;
+  // Everything that first shows mid-game (her wings as the suit opens, the speed streaks) has its shader built now:
+  // built on the frame it first appears, the picture stops for that frame.
+  const hidden = [emma.wings, streaks].filter((o) => !o.visible);
+  for (const o of hidden) o.visible = true;
+  renderer.compile(scene, camera);
+  for (const o of hidden) o.visible = false;
 }).catch((e) => { console.error(e); banner('Couldn\'t load Emma'); });
 
 // Wind streaks: short lines hanging in the air round the camera, drawn
