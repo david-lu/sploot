@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { AIM_TIME, BOLT_SPEED, BURST, DOWN, GIRTH, GUNNER_HP, GUNNER_RANGE, Gunners, RUN, WALK, blocked, type Target } from '../src/npcs';
 import type { Block, Vec3, World } from '../src/world';
-import { ATTACKS, DODGE_AGAIN, DODGE_TIME, Flyer, HEAL_AFTER, HEAL_TIME, HIT_COST, REACH } from '../src/flight';
+import { ATTACKS, Flyer, HEAL_AFTER, HEAL_TIME, HIT_COST, REACH } from '../src/flight';
 
 /** How many bolts it takes to knock her down. */
 const SHOTS = Math.ceil(1 / HIT_COST - 1e-6);
@@ -324,45 +324,6 @@ describe('her melee', () => {
     }
     expect(moves).toEqual(ATTACKS.map((_, i) => i));
     expect(landed).toBe(ATTACKS.length);
-  });
-
-  it('a dodge is a quick dart the way the keys point, facing as she was, with no bolt finding her through it; and not again at once', () => {
-    const f = standing();
-    // (Facing +z, the camera along +z: D is to her right, -x.)
-    f.step(keys({ dodge: true, right: true }), DT);
-    expect(f.dodging).not.toBeNull();
-    expect(f.shot([BOLT_SPEED, 0, 0])).toBe(false);
-    expect(f.health).toBe(1);
-    const from = [...f.pos];
-    let t = 0;
-    for (; f.dodging; t += DT) f.step(keys({ dodge: true }), DT);
-    expect(t).toBeCloseTo(DODGE_TIME, 1);
-    expect(from[0] - f.pos[0]).toBeGreaterThan(2);
-    expect(from[0] - f.pos[0]).toBeLessThan(3.5);
-    expect(Math.abs(f.pos[2] - from[2])).toBeLessThan(0.2);
-    expect(f.yaw).toBeCloseTo(0, 5);
-    // (Straight after, a press does nothing yet; a moment later it does.)
-    f.step(keys({ dodge: true }), DT);
-    expect(f.dodging).toBeNull();
-    for (let k = 0; k < 120 * DODGE_AGAIN + 2; k++) f.step(keys(), DT);
-    f.step(keys({ dodge: true }), DT);
-    expect(f.dodging).not.toBeNull();
-  });
-
-  it('with no key held she darts back from the way she faces', () => {
-    const f = standing(), from = [...f.pos];
-    f.step(keys({ dodge: true }), DT);
-    for (; f.dodging;) f.step(keys(), DT);
-    expect(from[2] - f.pos[2]).toBeGreaterThan(2);
-  });
-
-  it('a dodge breaks off a strike', () => {
-    const f = standing();
-    f.step(keys({ melee: true }), DT);
-    f.step(keys({ dodge: true }), DT);
-    f.step(keys(), DT);
-    expect(f.attack).toBeNull();
-    expect(f.dodging).not.toBeNull();
   });
 
   it('three blows put a gunner down; down, it neither shoots nor stands in the way; and it gets up again whole', () => {

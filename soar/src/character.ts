@@ -29,7 +29,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { loadGltf } from '../../monet/src/gltf';
 import { IGLESIAS_BONES, retargetClips, type ClipPick } from '../../monet/src/retarget';
 import { Pose, blendPoses, sampleClip, worldMatrices, type Clip, type Joint, type Quat } from '../../monet/src/rig';
-import { GETUP_CLIP, GETUP_RATE, GETUP_SETTLE, GETUP_WAIT, LANDING_TIME, PLF_LIES, ATTACKS, DODGE_TIME, type Flyer } from './flight';
+import { GETUP_CLIP, GETUP_RATE, GETUP_SETTLE, GETUP_WAIT, LANDING_TIME, PLF_LIES, ATTACKS, type Flyer } from './flight';
 
 import { CMU_BONES, UAL2_BONES } from './clips';
 import { RAG_POINTS, Ragdoll, ragdollReady, warmRagdoll, type RagName, type RagPart } from './ragdoll';
@@ -125,8 +125,6 @@ export class Character {
   private strikeT = 0;
   private strikeW = 0;
   private strikeMix = 1;
-  private dodgeW = 0;
-  private dodgeT = 0;
   private wasFlying = false;
   private airClock = 0;
   private airLife = 0;
@@ -198,7 +196,7 @@ export class Character {
     // her punches and kicks, a flinch. Without them she rolls by hand-keyed poses, gets up one way and has no melee.
     if (movesUrl) {
       try {
-        const moves = retargetClips(await loadGltf(movesUrl, { travels: ['standUp', 'standUpFront'] }), target, ['roll', 'dodge', 'standUp', 'standUpFront', 'punch1', 'punch2', 'punch3', 'kick1', 'kick2', 'hit'].map((n) => ({ name: n, from: n, once: true })), IGLESIAS_BONES, 0.4);
+        const moves = retargetClips(await loadGltf(movesUrl, { travels: ['standUp', 'standUpFront'] }), target, ['roll', 'standUp', 'standUpFront', 'punch1', 'punch2', 'punch3', 'kick1', 'kick2', 'hit'].map((n) => ({ name: n, from: n, once: true })), IGLESIAS_BONES, 0.4);
         if (moves) for (const c of moves) this.clips[c.name] = c;
       } catch { /* (none: she does without) */ }
     }
@@ -479,14 +477,6 @@ export class Character {
         blendPoses(P.tmp, [[P.out, 1 - this.strikeW], [P.strike, this.strikeW]]);
         P.out.copy(P.tmp);
       } else this.strikeMix = 1;
-      // A dodge: the pack's, over the time hers takes.
-      this.dodgeW += ((f.dodging ? 1 : 0) - this.dodgeW) * (1 - Math.exp(-dt * (f.dodging ? 30 : 12)));
-      if (f.dodging) this.dodgeT = f.dodging.time; else this.dodgeT += dt;
-      if (this.clips.dodge && this.dodgeW > 1e-3) {
-        sampleClip(this.clips.dodge, Math.min(this.dodgeT / (DODGE_TIME + 0.15), 1) * this.clips.dodge.duration, J, P.key, false);
-        blendPoses(P.tmp, [[P.out, 1 - this.dodgeW], [P.key, this.dodgeW]]);
-        P.out.copy(P.tmp);
-      }
       const flinch = this.clips.hit && f.mode === 'ground' && !f.busy && f.health < 1 ? Math.max(0, 1 - f.hurt / this.clips.hit.duration) : 0;
       if (flinch > 1e-3) {
         sampleClip(this.clips.hit!, f.hurt, J, P.key, false);

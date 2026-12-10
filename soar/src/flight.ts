@@ -43,8 +43,6 @@ export interface Controls {
   cameraYaw: number;
   /** Melee pressed this step (an edge): on her feet, a strike, and the next of the combo if pressed again in time. */
   melee?: boolean;
-  /** Dodge pressed this step (an edge): on her feet, a quick dart the way the keys point (or back from the way she faces), still facing as she was, no bolt finding her through it. */
-  dodge?: boolean;
   /**
    * Flying: the camera's right and up (world, unit). With these she's flown by the picture: its up is the up she
    * banks from and turns about, in place of the world's, so A and D turn her path to the left and right of the
@@ -96,8 +94,6 @@ export const ATTACKS = [
 ] as const;
 /** How far (m) a strike reaches in front of her. */
 export const REACH = 1.5;
-/** A dodge: the speed (m/s) she darts off at (easing off: it carries her nearly 3 m), how long it takes (s), and how long after one before the next. */
-export const DODGE_SPEED = 9, DODGE_TIME = 0.45, DODGE_AGAIN = 0.35;
 export const GETUP_CLIP = 1.53, GETUP_RATE = 0.6, GETUP_SETTLE = 1.1, GETUP_WAIT = 0.5, PLF_LIES = 1.6;
 /** How fast she can turn to the keys as she gets to her feet (radians a second). */
 const GETUP_TURN = 1.6;
@@ -147,10 +143,6 @@ export class Flyer {
   /** The strike she's making (which of the combo, how far into it, whether it's landed), whether the next is asked for, and, on the step one lands, where and which way. */
   attack: { move: number; time: number; landed: boolean } | null = null;
   private attackNext = false;
-  /** The dodge she's in the middle of: how far into it (s), and which way (a yaw) she's darting. */
-  dodging: { time: number; way: number } | null = null;
-  /** Time (s) until she can dodge again. */
-  private dodgeWait = 0;
   strike: { at: Vec3; dir: Vec3; move: number } | null = null;
   /** Her health (0-1): what a bolt takes some of, and what's left before one knocks her down. And how long (s) since she was last hit. */
   health = 1;
@@ -270,9 +262,7 @@ export class Flyer {
     this.hurt += dt;
     if (this.hurt > HEAL_AFTER && this.mode !== 'crashed') this.health = Math.min(1, this.health + dt / HEAL_TIME);
     if (this.mode !== 'ground' || this.busy) { this.attack = null; this.strike = null; }
-    if (this.mode !== 'ground' || this.busy) this.dodging = null;
     this.modeTime += dt;
-    this.dodgeWait = Math.max(0, this.dodgeWait - dt);
     const st = streamAt(this.world, this.pos[0], this.pos[1], this.pos[2], this.vel);
     this.stream = st.accel; this.bend = st.bend; this.lift = st.lift; this.updraft = st.updraft; this.updraftShare = st.share; this.nearLine = st.line;
     switch (this.mode) {
@@ -307,21 +297,6 @@ export class Flyer {
         let d = want - this.yaw; d = Math.atan2(Math.sin(d), Math.cos(d));
         this.yaw += Math.max(-GETUP_TURN * dt, Math.min(GETUP_TURN * dt, d));
       }
-      this.moveFeet(dt);
-      return;
-    }
-    // A dodge: a quick dart the way the keys point (back, with none held), facing as she was. No keys, strikes or
-    // jumps through it, and no bolt finds her.
-    if (c.dodge && !this.dodging && this.dodgeWait <= 0) {
-      this.dodging = { time: 0, way: this.keyed(c) ?? this.yaw + Math.PI };
-      this.attack = null; this.attackNext = false; this.strike = null;
-      this.braking = false;
-      this.dodgeWait = DODGE_TIME + DODGE_AGAIN;
-    }
-    if (this.dodging) {
-      const d = this.dodging, go = DODGE_SPEED * (1 - (d.time / DODGE_TIME) ** 2);
-      this.vel[0] = Math.sin(d.way) * go; this.vel[2] = Math.cos(d.way) * go;
-      if ((d.time += dt) >= DODGE_TIME) this.dodging = null;
       this.moveFeet(dt);
       return;
     }
@@ -645,7 +620,7 @@ export class Flyer {
    * getting up.) Returns whether it knocked her down.
    */
   shot(by: Vec3): boolean {
-    if (this.mode === 'crashed' || (this.mode === 'ground' && (this.busy || this.dodging))) return false;
+    if (this.mode === 'crashed' || (this.mode === 'ground' && this.busy)) return false;
     const l = len(by) || 1;
     this.health = Math.max(0, this.health - HIT_COST);
     this.hurt = 0;

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Bakes the clips soar takes from Kevin Iglesias's paid packs (Human Basic Motions, Human Melee Animations, Human
 # Soldier Animations; https://www.keviniglesias.com) into two small .glb files of skeleton and clips:
-#   public/animations/moves.glb    her landing roll, her dodge, getting up (off her back, off her front), punches and kicks, a flinch
+#   public/animations/moves.glb    her landing roll, getting up (off her back, off her front), punches and kicks, a flinch
 #   public/animations/soldier.glb  the gunners' rifle idle, aim, shot, reload, walk, run, flinch, knockdown and stand-up
 # Both are optional (the game runs without them). The packs are paid and aren't in the repository: to bake the
 # files again, unzip each pack into a folder and run:
@@ -16,7 +16,6 @@ one() { "$BIN" -b -i "$1" -o "$TMP/$2" >/dev/null 2>&1; echo "$2=$TMP/$2.glb"; }
 F=Animations/Female; M=Animations/Male
 python3 "$HERE/scripts/merge-clips.py" "$HERE/public/animations/moves.glb" \
   "$(one "$BASIC/$F/Movement/HumanF@Roll01.fbx" roll)" \
-  "$(one "$MELEE/$F/Combat/HumanF@Dodge01.fbx" dodge)" \
   "$(one "$BASIC/$F/Combat/HumanF@Knockdown01 - StandUp.fbx" standUp)" \
   "$(one "$SOLDIER/$F/Movement/Prone/HumanF@Prone01-End.fbx" standUpFront)" \
   "$(one "$BASIC/$F/Combat/HumanF@Stun01.fbx" stun)" \

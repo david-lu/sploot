@@ -142,7 +142,7 @@ resize();
 const keys = new Set<string>();
 /** Esc pauses: nothing moves (the picture still draws) until it's pressed again. */
 let paused = false;
-let jumpPressed = false, meleePressed = false, dodgePressed = false;
+let jumpPressed = false, meleePressed = false;
 window.addEventListener('keydown', (e) => {
   if (e.repeat) return;
   if (e.code === 'Tab') { e.preventDefault(); if (!paused) mouseMode(!cam.free); return; }
@@ -151,7 +151,6 @@ window.addEventListener('keydown', (e) => {
   keys.add(e.code);
   if (e.code === 'Space') { jumpPressed = true; e.preventDefault(); }
   if (e.code === 'KeyF' && !e.repeat) meleePressed = true;
-  if (e.code === 'KeyQ' && !e.repeat) dodgePressed = true;
   if (e.code === 'KeyR') flyer.respawn();
   if (e.code === 'KeyT') flyer.toTower();
   if (e.code === 'KeyG') document.getElementById('anim')!.classList.toggle('hidden');
@@ -403,8 +402,7 @@ function frame(now: number) {
     c.jump = jumpPressed;
     jumpPressed = false;
     c.melee = meleePressed;
-    c.dodge = dodgePressed;
-    meleePressed = false; dodgePressed = false;
+    meleePressed = false;
     flyer.step(c, STEP);
     // (The gunners on the rooftops: aiming, firing, and a bolt finding her.)
     // (Down, or getting up, she's left alone.)
