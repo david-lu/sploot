@@ -1,8 +1,38 @@
 import { describe, expect, it } from 'vitest';
-import { LINE_PULL, TURN_LOAD, bendRadius, blockBelow, floorBelow, hitBlock, lineWidth, makeWorld, streamAt, updraftCentre, type UpdraftKind, type Vec3 } from '../src/world';
-import { dot, len, world } from './helpers';
+import { BOTTOM, LINE_PULL, TURN_LOAD, bendRadius, blockBelow, floorBelow, hitBlock, lineWidth, makeWorld, streamAt, updraftCentre, type UpdraftKind, type Vec3 } from '../src/world';
+import { Flyer } from '../src/flight';
+import { DT, dot, keys, len, world } from './helpers';
 
 const KINDS: UpdraftKind[] = ['thermal', 'twister', 'column', 'pulse', 'ribbon', 'jet', 'rail', 'staircase'];
+
+describe('no ground', () => {
+  const sky = makeWorld();
+  it('the world has a bottom in place of ground, and nothing under her there but a block is a floor', () => {
+    expect(sky.bottom).toBe(BOTTOM);
+    expect(floorBelow(sky, 3000.5, 500, 3000.5)).toBeLessThan(BOTTOM - 100);
+    expect(floorBelow(sky, 0, 700, 0)).toBeCloseTo(600, 3);
+    // (The rocks and the tower go down past it: no feet showing over the cloud.)
+    expect(sky.blocks.some((b) => b.min[1] > BOTTOM && b.min[1] < 10)).toBe(false);
+    expect(sky.blocks.filter((b) => b.min[1] < BOTTOM).length).toBeGreaterThan(100);
+  });
+  it('cloud lies over the whole bottom of it', () => {
+    const low = sky.clouds.filter((c) => c.max[1] < 120);
+    expect(low.length).toBeGreaterThan(2500);
+    // (No stretch of it bare: a cloud within a couple of hundred metres of anywhere.)
+    for (let x = -3900; x <= 3900; x += 650) for (let z = -3900; z <= 3900; z += 650) {
+      expect(low.some((c) => x > c.min[0] - 150 && x < c.max[0] + 150 && z > c.min[2] - 150 && z < c.max[2] + 150), `${x},${z}`).toBe(true);
+    }
+  });
+  it('fallen through it, she is lost: back where she last started, whole, and counted', () => {
+    const f = new Flyer(sky);
+    f.pos = [1500.5, BOTTOM + 30, 1500.5]; f.prevPos = [...f.pos]; f.vel = [0, -40, 0];
+    (f as unknown as { mode: string }).mode = 'air';
+    for (let k = 0; k < 240 && f.lost === 0; k++) f.step(keys(), DT);
+    expect(f.lost).toBe(1);
+    expect(f.mode).toBe('ground');
+    expect(f.pos[1]).toBeCloseTo(sky.spawn.pos[1] + f.hip, 3);
+  });
+});
 
 describe('makeWorld', () => {
   it('is the same world for the same seed, a different one for another', () => {
@@ -12,10 +42,10 @@ describe('makeWorld', () => {
     expect(JSON.stringify(a.blocks)).not.toBe(JSON.stringify(c.blocks));
   });
 
-  it('has every kind of updraft, a tower to start on, and platforms to land on', () => {
+  it('has every kind of updraft, a tower to start on, and no sky platforms', () => {
     for (const k of KINDS) expect(world.updrafts.some((u) => u.kind === k), k).toBe(true);
     expect(world.blocks.some((b) => b.kind === 'tower')).toBe(true);
-    expect(world.blocks.filter((b) => b.kind === 'platform').length).toBeGreaterThan(20);
+    expect(world.blocks.filter((b) => b.kind === 'platform').length).toBe(0);
     // (The spawn stands on something.)
     const s = world.spawn.pos;
     expect(floorBelow(world, s[0], s[1] + 0.5, s[2])).toBeCloseTo(s[1], 3);
@@ -102,6 +132,27 @@ describe('streamAt', () => {
     const u = world.updrafts.find((x) => x.kind === 'column')!, l = u.lines[0], i = Math.floor(l.pts.length / 2);
     const p = l.pts[i];
     expect(len(streamAt(world, p[0], p[1], p[2], l.flow[i]).accel)).toBeLessThan(1.5);
+  });
+
+  it('is continuous along a line: neither the force nor the bend steps at the line\'s points', () => {
+    // (Walked up a line in steps a tenth of the way between its points, a little off it, moving as its stream does at the middle:
+    // each step's change no bigger than a few times the typical one, as it would be with a jump at every point.)
+    for (const kind of ['staircase', 'twister', 'jet'] as const) {
+      const u = world.updrafts.find((x) => x.kind === kind)!, l = u.lines[0], mid = Math.floor(l.pts.length / 2);
+      const only = { ...world, updrafts: [{ ...u, lines: [l] }] };
+      const accel: Vec3[] = [], bend: Vec3[] = [];
+      for (let i = mid - 3; i < mid + 3; i++) for (let k = 0; k < 10; k++) {
+        const a = l.pts[i], b = l.pts[i + 1], t = k / 10;
+        const p: Vec3 = [a[0] + (b[0] - a[0]) * t + 2, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+        const s = streamAt(only, p[0], p[1], p[2], l.flow[mid]);
+        accel.push(s.accel); bend.push(s.bend);
+      }
+      for (const series of [accel, bend]) {
+        const steps = series.slice(1).map((v, j) => Math.hypot(v[0] - series[j][0], v[1] - series[j][1], v[2] - series[j][2]));
+        const typical = [...steps].sort((x, y) => x - y)[Math.floor(steps.length / 2)];
+        expect(Math.max(...steps)).toBeLessThan(Math.max(typical * 4, 0.05));
+      }
+    }
   });
 
   it('drags a body faster than the current back toward it (no runaway)', () => {

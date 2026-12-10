@@ -1,0 +1,139 @@
+import { beforeAll, describe, expect, it } from 'vitest';
+import { CitySolid, type SolidPiece } from '../src/solid';
+import { Flyer } from '../src/flight';
+import { Ragdoll, ragdollReady } from '../src/ragdoll';
+import { Gunners, blocked as sightBlocked } from '../src/npcs';
+import { floorBelow, hitBlock, type Vec3, type World } from '../src/world';
+import { DT, STANCE, keys, world } from './helpers';
+
+/** A hollow box of walls (two triangles a face), as a storey's would be: 20 m square, from y0 to y1, at (cx, cz). */
+function box(cx: number, cz: number, y0: number, y1: number, half = 10): SolidPiece {
+  const v: number[] = [], idx: number[] = [];
+  for (const y of [y0, y1]) for (const [x, z] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) v.push(cx + x * half, y, cz + z * half);
+  for (const [a, b, c, d] of [[0, 1, 2, 3], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]]) idx.push(a, b, c, a, c, d);
+  return { centre: [cx, (y0 + y1) / 2, cz], reach: Math.hypot(half, half, (y1 - y0) / 2), mesh: () => ({ vertices: new Float32Array(v), indices: new Uint32Array(idx) }) };
+}
+
+describe('the buildings as what is solid', () => {
+  beforeAll(async () => { await CitySolid.ready; await ragdollReady; });
+
+  it('only the walls near her are in the physics: put in as she comes, taken out when she has gone', () => {
+    const s = new CitySolid([box(0, 0, 0, 100), box(2000, 0, 0, 100), box(0, 3000, 0, 100)]);
+    s.focus([0, 120, 0], true);
+    expect(s.count).toBe(1);
+    expect(s.floorBelow(0, 200, 0)).toBeCloseTo(100, 3);
+    expect(s.floorBelow(2000, 200, 0)).toBeNull();
+    s.focus([2000, 120, 0], true);
+    expect(s.count).toBe(1);
+    expect(s.floorBelow(2000, 200, 0)).toBeCloseTo(100, 3);
+    expect(s.floorBelow(0, 200, 0)).toBeNull();
+  });
+
+  it('a few at a time as she goes, nearest first; all at once when asked', () => {
+    const many = Array.from({ length: 9 }, (_, i) => box(i * 30, 0, 0, 50));
+    const s = new CitySolid(many);
+    s.focus([0, 60, 0]);
+    expect(s.count).toBe(1);
+    expect(s.floorBelow(0, 80, 0)).toBeCloseTo(50, 3);
+    for (let k = 0; k < 10; k++) s.focus([0, 60, 0]);
+    expect(s.count).toBe(9);
+  });
+
+  it('answers what the boxes did: the floor under a point, what a ball touches, the way out of a wall', () => {
+    const s = new CitySolid([box(0, 0, 0, 100)]);
+    s.focus([0, 100, 0], true);
+    // (The top from above, the bottom face from inside, nothing beside it.)
+    expect(s.floorBelow(3, 150, -4)).toBeCloseTo(100, 3);
+    expect(s.floorBelow(3, 50, -4)).toBeCloseTo(0, 3);
+    expect(s.floorBelow(30, 150, 0)).toBeNull();
+    expect(s.touches(10.3, 50, 0, 0.5)).toBe(true);
+    expect(s.touches(11, 50, 0, 0.5)).toBe(false);
+    expect(s.touches(0, 50, 0, 0.5)).toBe(false);
+    // (Against the +x wall from outside: pushed out along +x, to a radius off it. Standing on the roof: no push.)
+    const out = s.pushOut(10.2, 50, 0, 0.35)!;
+    expect(out[0]).toBeCloseTo(0.15, 3);
+    expect(Math.abs(out[1])).toBeLessThan(1e-6);
+    expect(s.pushOut(0, 100.2, 0, 0.35)).toBeNull();
+  });
+
+  it('says what is in the way between two points: a wall is, open air is not, and so the gunners find', () => {
+    const s = new CitySolid([box(0, 0, 0, 100)]);
+    s.focus([0, 100, 0], true);
+    expect(s.blocked([-30, 50, 0], [30, 50, 0])).toBe(true);
+    expect(s.blocked([-30, 150, 0], [30, 150, 0])).toBe(false);
+    expect(s.blocked([-30, 50, 0], [-12, 50, 0])).toBe(false);
+    // (From inside it, out: its wall is in the way.)
+    expect(s.blocked([0, 50, 0], [30, 50, 0])).toBe(true);
+    const w: World = { ...world, blocks: [], updrafts: [], bottom: -90, solid: s };
+    expect(sightBlocked(w, [-30, 50, 0], [30, 50, 0])).toBe(true);
+    expect(sightBlocked(w, [-30, 150, 0], [30, 150, 0])).toBe(false);
+    expect(sightBlocked(w, [-30, 150, 0], [30, -200, 0])).toBe(true);
+  });
+
+  it('the gunners are on top of their buildings: on the walls\' own top, not the box\'s, and they keep to it', () => {
+    // (The building stands 10 m past its box's top, as a ruin's broken walls do.)
+    const s = new CitySolid([box(0, 0, 0, 100)]);
+    s.focus([0, 100, 0], true);
+    const w: World = { ...world, blocks: [{ kind: 'rock', min: [-10, 0, -10], max: [10, 90, 10] }], updrafts: [], bottom: -90, solid: s, spawn: { pos: [5000, 0, 5000], yaw: 0 } };
+    const g = new Gunners(w), n = g.gunners[0];
+    expect(n.pos[1]).toBe(90);
+    const her = { pos: [60, 130, 0] as Vec3, vel: [0, 0, 0] as Vec3, mode: 'flying' };
+    for (let k = 0; k < 120 * 20; k++) g.step(her, DT);
+    expect(n.pos[1]).toBeCloseTo(100, 1);
+    expect(Math.abs(n.pos[0])).toBeLessThanOrEqual(10);
+    expect(Math.abs(n.pos[2])).toBeLessThanOrEqual(10);
+    // (And from up there, with nothing between, it sees her and shoots.)
+    expect(g.fired).toBeGreaterThan(0);
+  });
+
+  it('she steps up and down a small rise smoothly: no jump in her height from one step of the clock to the next', () => {
+    // (A roof at 100 with a 0.3 m higher part beyond x = 3.)
+    const s = new CitySolid([box(0, 0, 0, 100), box(13, 0, 99, 100.3, 10)]);
+    s.focus([0, 100, 0], true);
+    const w: World = { ...world, blocks: [], updrafts: [], bottom: -90, solid: s };
+    const f = new Flyer(w);
+    f.pos = [0, 100 + f.hip, 0]; f.prevPos = [...f.pos]; f.vel = [0, 0, 0]; f.yaw = Math.PI / 2;
+    (f as unknown as { mode: string }).mode = 'ground';
+    let most = 0, before = f.pos[1];
+    for (let k = 0; k < 120 * 3; k++) { f.step(keys({ forward: true, cameraYaw: Math.PI / 2 }), DT); most = Math.max(most, Math.abs(f.pos[1] - before)); before = f.pos[1]; }
+    expect(f.mode).toBe('ground');
+    expect(f.pos[0]).toBeGreaterThan(5);
+    expect(f.pos[1]).toBeCloseTo(100.3 + f.hip, 2);
+    expect(most).toBeLessThan(0.06);
+  });
+
+  it('a world with one asks it, not its blocks: she stands on the walls, walks into them, crashes into them', () => {
+    const s = new CitySolid([box(0, 0, 0, 100), box(14, 0, 100, 110, 4)]);
+    s.focus([0, 100, 0], true);
+    const w: World = { ...world, blocks: [], updrafts: [], bottom: -90, solid: s };
+    expect(floorBelow(w, 0, 150, 0)).toBeCloseTo(100, 3);
+    expect(floorBelow(w, 500, 150, 0)).toBeLessThan(-1000);
+    expect(hitBlock(w, 0, 100.2, 0, 0.5)?.kind).toBe('rock');
+    const f = new Flyer(w);
+    f.pos = [0, 100 + f.hip, 0]; f.prevPos = [...f.pos]; f.vel = [0, 0, 0]; f.yaw = Math.PI / 2;
+    (f as unknown as { mode: string }).mode = 'ground';
+    // (Running +x along the roof into the little block that stands at its edge: stopped at its wall.)
+    for (let k = 0; k < 120 * 6; k++) f.step(keys({ forward: true, cameraYaw: Math.PI / 2 }), DT);
+    expect(f.mode).toBe('ground');
+    expect(f.pos[1]).toBeCloseTo(100 + f.hip, 2);
+    expect(f.pos[0]).toBeGreaterThan(9);
+    expect(f.pos[0]).toBeLessThan(10);
+  });
+
+  it('the ragdoll tumbles in the same physics world, against the same walls, and leaves it as it was', () => {
+    const s = new CitySolid([box(0, 0, 0, 100)]);
+    s.focus([0, 100, 0], true);
+    const w: World = { ...world, blocks: [], updrafts: [], bottom: -90, solid: s };
+    const bodies = () => (s.rapier as unknown as { bodies: { len(): number } }).bodies.len();
+    const at = Object.fromEntries(Object.entries(STANCE).map(([n, p]) => [n, [p[0], p[1] + 103, p[2]] as Vec3])) as typeof STANCE;
+    const r = new Ragdoll(w, at, [2, 0, 0], DT);
+    expect(bodies()).toBeGreaterThan(5);
+    for (let k = 0; k < 120 * 5; k++) r.step(DT);
+    // (Come to rest on the roof, not through it.)
+    expect(r.centre[1]).toBeGreaterThan(100);
+    expect(r.centre[1]).toBeLessThan(101.5);
+    r.dispose();
+    expect(bodies()).toBe(0);
+    expect(s.floorBelow(0, 150, 0)).toBeCloseTo(100, 3);
+  });
+});

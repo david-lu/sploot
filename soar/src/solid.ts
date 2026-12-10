@@ -1,0 +1,106 @@
+/**
+ * soar: what's solid, from the buildings' own walls. Each storey of each building (city.ts) is a triangle mesh in
+ * the physics engine (Rapier, the ragdoll's), and the game asks the engine what she'd hit and what's under her
+ * feet, in place of the world's plain boxes (world.ts hands its questions on here when a world has a `solid`).
+ * The ragdoll tumbles in this same physics world, against these same meshes.
+ *
+ * Most of the city is nowhere near her, so only the storeys round her are in the engine at all: the ones within
+ * REACH of where she is are put in (one a frame, nearest first, so flying into a new part of town never
+ * stalls a frame), and taken out again once she's well away. The engine sorts those by where they are, so a
+ * question costs the same however many there are.
+ */
+import RAPIER from '@dimforge/rapier3d-compat';
+import type { Solid, Vec3 } from './world';
+
+/** A storey's walls: where it is and how far it reaches (m), and its triangles (world space) when they're wanted. */
+export interface SolidPiece { centre: Vec3; reach: number; mesh: () => { vertices: Float32Array; indices: Uint32Array } }
+
+/** How near her (m, to its nearest side) a storey is put in the engine, and how far before it's taken out. */
+const REACH = 320, LET_GO = 420;
+/** How many are put in in one go (each takes some tens of milliseconds to sort its triangles). */
+const AT_ONCE = 1;
+
+export class CitySolid implements Solid {
+  /** The physics world: the buildings' walls, and the ragdoll when there is one. */
+  readonly rapier: RAPIER.World;
+  private pieces: SolidPiece[];
+  private held = new Map<number, RAPIER.Collider>();
+  private ray = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
+  private sight = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
+  private ball = new RAPIER.Ball(1);
+  private level = { x: 0, y: 0, z: 0, w: 1 };
+  private stale = false;
+
+  /** (Wait for the engine first: `await CitySolid.ready`.) */
+  static ready: Promise<void> = RAPIER.init();
+
+  constructor(pieces: SolidPiece[]) {
+    this.pieces = pieces;
+    this.rapier = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
+  }
+
+  /** How many storeys are in the engine now. */
+  get count() { return this.held.size; }
+
+  /**
+   * Where she is: the storeys round there are put in, the ones left behind taken out. `all`: every one within
+   * reach at once (starting, or put somewhere new), however long it takes.
+   */
+  focus(at: Vec3, all = false) {
+    const wanted: [number, number][] = [];
+    this.pieces.forEach((p, i) => {
+      const d = Math.hypot(p.centre[0] - at[0], p.centre[1] - at[1], p.centre[2] - at[2]) - p.reach;
+      const has = this.held.get(i);
+      if (has && d > LET_GO) { this.rapier.removeCollider(has, false); this.held.delete(i); }
+      else if (!has && d < REACH) wanted.push([d, i]);
+    });
+    wanted.sort((a, b) => a[0] - b[0]);
+    for (const [, i] of all ? wanted : wanted.slice(0, AT_ONCE)) {
+      const { vertices, indices } = this.pieces[i].mesh();
+      this.held.set(i, this.rapier.createCollider(RAPIER.ColliderDesc.trimesh(vertices, indices).setFriction(0.8).setRestitution(0)));
+      this.stale = true;
+    }
+    this.settle();
+    return wanted.length;
+  }
+
+  /** (The engine only knows of new walls once it's stepped: a step of no time at all, which moves nothing.) */
+  private settle() {
+    if (!this.stale) return;
+    this.stale = false;
+    const dt = this.rapier.timestep;
+    this.rapier.timestep = 1e-9;
+    this.rapier.step();
+    this.rapier.timestep = dt;
+  }
+
+  floorBelow(x: number, y: number, z: number): number | null {
+    this.ray.origin.x = x; this.ray.origin.y = y + 0.01; this.ray.origin.z = z;
+    const hit = this.rapier.castRay(this.ray, 4000, true, RAPIER.QueryFilterFlags.ONLY_FIXED);
+    return hit ? y + 0.01 - hit.timeOfImpact : null;
+  }
+
+  blocked(a: Vec3, b: Vec3): boolean {
+    const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], l = Math.hypot(dx, dy, dz);
+    if (l < 1e-6) return false;
+    this.sight.origin.x = a[0]; this.sight.origin.y = a[1]; this.sight.origin.z = a[2];
+    this.sight.dir.x = dx / l; this.sight.dir.y = dy / l; this.sight.dir.z = dz / l;
+    return this.rapier.castRay(this.sight, l, true, RAPIER.QueryFilterFlags.ONLY_FIXED) !== null;
+  }
+
+  touches(x: number, y: number, z: number, r: number): boolean {
+    this.ball.radius = r;
+    return this.rapier.intersectionWithShape({ x, y, z }, this.level, this.ball, RAPIER.QueryFilterFlags.ONLY_FIXED) !== null;
+  }
+
+  pushOut(x: number, y: number, z: number, r: number): [number, number] | null {
+    const near = this.rapier.projectPoint({ x, y, z }, false, RAPIER.QueryFilterFlags.ONLY_FIXED);
+    if (!near) return null;
+    const dx = x - near.point.x, dy = y - near.point.y, dz = z - near.point.z, d = Math.hypot(dx, dy, dz);
+    // (A wall, not the floor she's on or a ceiling: what's nearest is off to the side of her.)
+    const flat = Math.hypot(dx, dz);
+    if (d >= r || d < 1e-6 || flat < Math.abs(dy)) return null;
+    const out = (r - d) / flat;
+    return [dx * out, dz * out];
+  }
+}

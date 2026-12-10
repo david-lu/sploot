@@ -11,6 +11,8 @@ export type Vec3 = [number, number, number];
 export interface Box { min: Vec3; max: Vec3 }
 
 export interface Block extends Box { kind: 'rock' | 'tower' | 'platform' }
+/** A cloud: a heap (a cumulus, flat-based and rounded up over its box: the usual), or a lens (flat above and below: lenticulars, anvils' tops). (Shaped ones are the big formations' own, never the sea's, however low.) */
+export interface Cloud extends Box { shape?: 'heap' | 'lens' }
 
 /**
  * A corkscrew of rising air. Its middle isn't straight up: it spirals round
@@ -60,7 +62,7 @@ export interface Updraft {
  * it eases in at the line's foot and away to nothing at its top), how hot it's
  * drawn, and the height between points.
  */
-export interface Line { pts: Vec3[]; flow: Vec3[]; power: number[]; heat: number[]; dy: number }
+export interface Line { pts: Vec3[]; flow: Vec3[]; power: number[]; heat: number[]; dy: number; /** The stream's speed at each point (m/s). */ speed: number[] }
 
 /** Lines are traced a point every this many metres up. */
 export const LINE_STEP = 12;
@@ -75,11 +77,38 @@ export const UPDRAFT_NAMES: Record<UpdraftKind, string> = {
 export interface World {
   size: number;
   blocks: Block[];
-  clouds: Box[];
+  clouds: Cloud[];
   updrafts: Updraft[];
   /** Where you start, on top of the tower, and which way you face (radians about y; 0 faces +z). */
   spawn: { pos: Vec3; yaw: number };
+  /**
+   * With no ground: the height below which she's lost (down in the cloud that lies over the bottom of the world),
+   * and back where she last started from. Without it there's ground at y = 0.
+   */
+  bottom?: number;
+  /**
+   * What's solid, when it isn't the blocks: the buildings' own walls, in the physics engine (solid.ts). With one,
+   * floorBelow and hitBlock ask it, and the blocks are only where things are (which roofs the gunners keep to).
+   */
+  solid?: Solid;
 }
+
+/** What's solid, asked of something other than the blocks. */
+export interface Solid {
+  /** The height of the highest surface at or under y, straight down from (x, z); null with none. */
+  floorBelow(x: number, y: number, z: number): number | null;
+  /** Whether a ball of radius r at a point touches anything. */
+  touches(x: number, y: number, z: number, r: number): boolean;
+  /** How far (x, z) a ball of radius r has to move sideways to be out of the wall it's in; null if it's in none. */
+  pushOut(x: number, y: number, z: number, r: number): [number, number] | null;
+  /** Whether anything's in the way between two points. */
+  blocked(a: Vec3, b: Vec3): boolean;
+  /** The physics world it's all in (the engine's own; the ragdoll tumbles in it). */
+  readonly rapier?: unknown;
+}
+
+/** How far down the world goes (m): below it, in the cloud, she's lost. */
+export const BOTTOM = -90;
 
 /** Mulberry32: a small seeded random, so the world is the same every time. */
 export function random(seed: number) {
@@ -102,7 +131,8 @@ export function makeWorld(seed = 7): World {
   const blocks: Block[] = [];
   // The launch tower: 20 m square, 600 m tall, at the origin.
   const towerH = 600;
-  blocks.push({ kind: 'tower', min: [-10, 0, -10], max: [10, towerH, 10] });
+  // (No ground: the tower and the rocks stand up out of the cloud that lies over the bottom of the world.)
+  blocks.push({ kind: 'tower', min: [-10, BOTTOM - 200, -10], max: [10, towerH, 10] });
   // A ledge to run off, sticking out the +z side.
   blocks.push({ kind: 'tower', min: [-4, towerH - 2, 10], max: [4, towerH, 22] });
 
@@ -115,7 +145,7 @@ export function makeWorld(seed = 7): World {
     const w = range(20, 140), d = range(20, 140);
     const tall = rnd() < 0.3;
     const h = tall ? range(150, 1000) : range(15, 120);
-    blocks.push({ kind: 'rock', min: [x - w / 2, 0, z - d / 2], max: [x + w / 2, h, z + d / 2] });
+    blocks.push({ kind: 'rock', min: [x - w / 2, BOTTOM - 200, z - d / 2], max: [x + w / 2, h, z + d / 2] });
     // Some get a step on top.
     if (rnd() < 0.35) {
       const w2 = w * range(0.3, 0.7), d2 = d * range(0.3, 0.7);
@@ -164,15 +194,9 @@ export function makeWorld(seed = 7): World {
     updrafts.push(updraft(kinds[Math.floor(rnd() * kinds.length)], x, z));
   }
 
-  // Sky platforms to land on: one beside each updraft, high up (ride it up,
-  // then glide across), and a few more out on their own. Landing on one makes
-  // it where you start again.
-  const platform = (x: number, y: number, z: number, w: number) => {
-    // (Not in an updraft's column, nor over a rock that reaches it.)
-    if (updrafts.some((u) => Math.hypot(u.x - x, u.z - z) < u.radius * 1.6 + u.wobble + w)) return;
-    if (blocks.some((r) => x + w > r.min[0] && x - w < r.max[0] && z + w > r.min[2] && z - w < r.max[2] && r.max[1] > y - 60)) return;
-    blocks.push({ kind: 'platform', min: [x - w / 2, y - 6, z - w / 2], max: [x + w / 2, y, z + w / 2] });
-  };
+  // There were sky platforms to land on here, one beside each updraft and a few on their own; there are none now.
+  // (Where they'd have gone is still drawn from the random, so the rest of the world lies as it did.)
+  const platform = (..._where: number[]) => {};
   for (const u of updrafts) {
     const a = rnd() * Math.PI * 2, d = u.radius * 1.6 + u.wobble + range(60, 200);
     platform(u.x + Math.cos(a) * d, u.height * range(0.3, 0.9), u.z + Math.sin(a) * d, range(26, 40));
@@ -182,8 +206,8 @@ export function makeWorld(seed = 7): World {
   platform(u0.x + 40, 520, u0.z + u0.radius * 1.6 + u0.wobble + 200, 40);
   for (let i = 0; i < 45; i++) platform(range(-half, half), range(250, 2800), range(-half, half), range(24, 44));
 
-  // Clouds: a cumulus of blocks capping each updraft, and more scattered.
-  const clouds: Box[] = [];
+  // Clouds: a cumulus of blocks capping each updraft, and more scattered (each up to twice as big as they first were).
+  const clouds: Cloud[] = [];
   const puff = (cx: number, cy: number, cz: number, spread: number, n: number) => {
     for (let k = 0; k < n; k++) {
       const w = range(0.35, 0.8) * spread, d = range(0.35, 0.8) * spread, h = range(0.15, 0.4) * spread;
@@ -191,13 +215,25 @@ export function makeWorld(seed = 7): World {
       clouds.push({ min: [x - w / 2, y, z - d / 2], max: [x + w / 2, y + h, z + d / 2] });
     }
   };
-  for (const u of updrafts) { const [cx, cz] = updraftCentre(u, u.height); puff(cx, u.height + 10, cz, u.radius * 2.6, 5 + Math.floor(rnd() * 5)); }
-  for (let i = 0; i < 110; i++) puff(range(-half, half), range(500, 3600), range(-half, half), range(80, 320), 3 + Math.floor(rnd() * 5));
+  for (const u of updrafts) { const [cx, cz] = updraftCentre(u, u.height); puff(cx, u.height + 10, cz, u.radius * range(2.6, 5.2), 5 + Math.floor(rnd() * 5)); }
+  for (let i = 0; i < 110; i++) puff(range(-half, half), range(500, 3600), range(-half, half), range(80, 640) * (rnd() < 0.2 ? 2 : 1), 3 + Math.floor(rnd() * 5));
+  clouds.push(...formations(random(seed * 31 + 5), half));
+
+  // And a sea of it over the bottom of the world, where the ground would be: puffs shoulder to shoulder, from below
+  // where she's lost up to a little over where the rocks' feet were.
+  for (let x = -size / 2 - 600; x <= size / 2 + 600; x += 240) for (let z = -size / 2 - 600; z <= size / 2 + 600; z += 240) {
+    // (Low and wide: its tops stay under where the rocks' feet were, with the odd one heaped higher.)
+    for (let k = 0; k < 3; k++) {
+      const w = range(200, 420), d = range(200, 420), h = range(30, 90) * (rnd() < 0.1 ? 2 : 1);
+      const cx = x + range(-140, 140), cz = z + range(-140, 140), y = BOTTOM - 50 + range(0, 60);
+      clouds.push({ min: [cx - w / 2, y, cz - d / 2], max: [cx + w / 2, y + h, cz + d / 2] });
+    }
+  }
 
   // (Each updraft's lines, from a random of its own, so the rest of the world's layout doesn't depend on them.)
   for (const u of updrafts) u.lines = traceLines(u, random(Math.floor(u.x * 13 + u.z * 7) >>> 0));
 
-  return { size, blocks, clouds, updrafts, spawn: { pos: [0, towerH, 0], yaw: 0 } };
+  return { size, blocks, clouds, updrafts, spawn: { pos: [0, towerH, 0], yaw: 0 }, bottom: BOTTOM };
 }
 
 /** Where an updraft's middle is at a height (its corkscrew round its base). */
@@ -275,9 +311,10 @@ export function streamAt(world: World, x: number, y: number, z: number, vel: Vec
     let sum = 0, heat = 0, rise = 0;
     const got: Vec3 = [0, 0, 0], round: Vec3 = [0, 0, 0];
     for (const l of u.lines) {
-      // The nearest point on the line, among the segments near this height
+      // The nearest point on the line: the line as one smooth curve through its points (lineCurve), found
+      // among the stretches near this height by sliding along each to where it's square to the line
       // (and nothing past either end of it: a line is not a point to hang from).
-      const i0 = Math.round((y - l.pts[0][1]) / l.dy), last = l.pts.length - 2;
+      const i0 = Math.round((y - l.pts[0][1]) / l.dy), last = l.pts.length - 2, ctrl = lineCtrl(l);
       let bestD = Infinity, bi = -1, bt = 0;
       for (let i = Math.max(0, i0 - 3); i <= Math.min(last, i0 + 3); i++) {
         const a = l.pts[i], b = l.pts[i + 1];
@@ -285,33 +322,45 @@ export function streamAt(world: World, x: number, y: number, z: number, vel: Vec
         const raw = ((x - a[0]) * ex + (y - a[1]) * ey + (z - a[2]) * ez) / (ex * ex + ey * ey + ez * ez);
         // (Beyond the line's last point, or before its first: out of it altogether.)
         if ((i === 0 && raw < 0) || (i === last && raw > 1)) { bi = -1; break; }
-        const t = Math.min(1, Math.max(0, raw));
-        const d = Math.hypot(x - a[0] - ex * t, y - a[1] - ey * t, z - a[2] - ez * t);
+        let t = Math.min(1, Math.max(0, raw));
+        for (let it = 0; it < 3; it++) {
+          lineCurve(ctrl, i, t, CP);
+          const ox = CP.p[0] - x, oy = CP.p[1] - y, oz = CP.p[2] - z;
+          const g = ox * CP.d[0] + oy * CP.d[1] + oz * CP.d[2];
+          const gg = CP.d[0] ** 2 + CP.d[1] ** 2 + CP.d[2] ** 2 + ox * CP.dd[0] + oy * CP.dd[1] + oz * CP.dd[2];
+          if (gg <= 1e-9) break;
+          t = Math.min(1, Math.max(0, t - g / gg));
+        }
+        lineCurve(ctrl, i, t, CP);
+        const d = Math.hypot(x - CP.p[0], y - CP.p[1], z - CP.p[2]);
         if (d < bestD) { bestD = d; bi = i; bt = t; }
       }
       if (bi < 0) continue;
       // How much of a stream reaches here: all of it on the line, fading away from it, and by how much there is at this point along it.
-      const f = Math.exp(-((bestD / width) ** 2)) * (l.power[bi] + (l.power[bi + 1] - l.power[bi]) * bt);
+      const f = Math.exp(-((bestD / width) ** 2)) * Math.max(0, lineValue(l.power, bi, bt));
       if (f < 1e-3) continue;
-      const a = l.pts[bi], b = l.pts[bi + 1];
-      const q: Vec3 = [a[0] + (b[0] - a[0]) * bt, a[1] + (b[1] - a[1]) * bt, a[2] + (b[2] - a[2]) * bt];
-      const fa = l.flow[bi], fb = l.flow[bi + 1];
-      const stream: Vec3 = [fa[0] + (fb[0] - fa[0]) * bt, fa[1] + (fb[1] - fa[1]) * bt, fa[2] + (fb[2] - fa[2]) * bt];
+      // The point on it, the stream there (along the curve, at its speed there) and how sharply it bends.
+      lineCurve(ctrl, bi, bt, CP);
+      const q: Vec3 = [CP.p[0], CP.p[1], CP.p[2]];
+      const dl = Math.hypot(CP.d[0], CP.d[1], CP.d[2]) || 1;
+      const sl = Math.max(1e-3, lineValue(l.speed, bi, bt));
+      const dir: Vec3 = [CP.d[0] / dl, CP.d[1] / dl, CP.d[2] / dl];
+      const stream: Vec3 = [dir[0] * sl, dir[1] * sl, dir[2] * sl];
       // Dragged toward the stream's velocity, and drawn in toward its core:
       // across the stream only (never along it), strongest a little off the
       // core and easing to nothing on it.
-      const sl = Math.hypot(stream[0], stream[1], stream[2]) || 1;
-      const off: Vec3 = [x - q[0], y - q[1], z - q[2]], along = (off[0] * stream[0] + off[1] * stream[1] + off[2] * stream[2]) / sl;
-      for (let c = 0; c < 3; c++) off[c] -= (stream[c] / sl) * along;
+      const off: Vec3 = [x - q[0], y - q[1], z - q[2]], along = off[0] * dir[0] + off[1] * dir[1] + off[2] * dir[2];
+      for (let c = 0; c < 3; c++) off[c] -= dir[c] * along;
       const od = Math.hypot(off[0], off[1], off[2]);
       const k = od > 1e-3 ? (-LINE_PULL * Math.min(1, od / 3)) / od : 0;
       for (let c = 0; c < 3; c++) got[c] += f * (LINE_GRIP * (stream[c] - vel[c]) + off[c] * k);
-      // (And the bend it's carrying her round: how fast its current turns here, speed² over the bend's radius, toward the inside.)
+      // (And the bend it's carrying her round: the curve's own curvature there, speed² times it, toward the inside.
+      // Continuous along the line, as its direction and its stream are: nothing steps from one point to the next.)
       {
-        const la = Math.hypot(fa[0], fa[1], fa[2]) || 1, lb = Math.hypot(fb[0], fb[1], fb[2]) || 1, seg = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) || 1;
-        for (let c = 0; c < 3; c++) round[c] += f * ((fb[c] / lb - fa[c] / la) / seg) * sl * sl;
+        const dd = CP.dd, td = dd[0] * dir[0] + dd[1] * dir[1] + dd[2] * dir[2];
+        for (let c = 0; c < 3; c++) round[c] += f * ((dd[c] - dir[c] * td) / (dl * dl)) * sl * sl;
       }
-      heat = Math.max(heat, f * (l.heat[bi] + (l.heat[bi + 1] - l.heat[bi]) * bt));
+      heat = Math.max(heat, f * Math.min(1, Math.max(0, lineValue(l.heat, bi, bt))));
       rise += f * stream[1];
       sum += f;
     }
@@ -322,6 +371,173 @@ export function streamAt(world: World, x: number, y: number, z: number, vel: Vec
     if (Math.min(1, sum) > line) { line = Math.min(1, sum); best = u; share = heat; lift = rise / n; }
   }
   return { accel, bend, updraft: best, share, line, lift };
+}
+
+/**
+ * A line as one smooth curve: a cubic B-spline through its points (over the
+ * control points lineCtrl solves for, each end held by a mirrored one past it).
+ * Its place, direction and bend all change smoothly along it, with no corner
+ * at any point. Stretch i (from point i to i + 1) at t (0-1) of control points pts: its point, and
+ * its first and second derivatives (per unit of t), into out.
+ */
+export interface CurvePoint { p: Vec3; d: Vec3; dd: Vec3 }
+const CP: CurvePoint = { p: [0, 0, 0], d: [0, 0, 0], dd: [0, 0, 0] };
+export function lineCurve(pts: readonly Vec3[], i: number, t: number, out: CurvePoint): CurvePoint {
+  const n = pts.length;
+  const at = (j: number, c: number) => (j < 0 ? 2 * pts[0][c] - pts[Math.min(n - 1, -j)][c] : j >= n ? 2 * pts[n - 1][c] - pts[Math.max(0, 2 * (n - 1) - j)][c] : pts[j][c]);
+  const u = 1 - t, t2 = t * t, t3 = t2 * t;
+  const b0 = (u * u * u) / 6, b1 = (3 * t3 - 6 * t2 + 4) / 6, b2 = (-3 * t3 + 3 * t2 + 3 * t + 1) / 6, b3 = t3 / 6;
+  const d0 = -(u * u) / 2, d1 = (3 * t2 - 4 * t) / 2, d2 = (-3 * t2 + 2 * t + 1) / 2, d3 = t2 / 2;
+  const e0 = u, e1 = 3 * t - 2, e2 = -3 * t + 1, e3 = t;
+  for (let c = 0; c < 3; c++) {
+    const p0 = at(i - 1, c), p1 = at(i, c), p2 = at(i + 1, c), p3 = at(i + 2, c);
+    out.p[c] = b0 * p0 + b1 * p1 + b2 * p2 + b3 * p3;
+    out.d[c] = d0 * p0 + d1 * p1 + d2 * p2 + d3 * p3;
+    out.dd[c] = e0 * p0 + e1 * p1 + e2 * p2 + e3 * p3;
+  }
+  return out;
+}
+/**
+ * The control points that make a line's curve pass exactly through its
+ * points (so it is the line, not a curve near it): solved once per line, for
+ * (c[i-1] + 4c[i] + c[i+1]) / 6 = p[i], each end held on its point.
+ */
+const ctrls = new WeakMap<Line, Vec3[]>();
+export function lineCtrl(l: Line): Vec3[] {
+  let c = ctrls.get(l);
+  if (c) return c;
+  const p = l.pts, n = p.length;
+  c = p.map((q) => [q[0], q[1], q[2]] as Vec3);
+  if (n > 2) {
+    // (Tridiagonal, ends fixed: Thomas's algorithm, over the inner points.)
+    const m = n - 2, cp = new Float64Array(m);
+    const d = Array.from({ length: m }, () => [0, 0, 0]);
+    for (let k = 0; k < m; k++) {
+      const i = k + 1;
+      for (let ax = 0; ax < 3; ax++) {
+        let r = 6 * p[i][ax];
+        if (k === 0) r -= p[0][ax];
+        if (k === m - 1) r -= p[n - 1][ax];
+        d[k][ax] = r;
+      }
+    }
+    let b = 4;
+    cp[0] = 1 / b;
+    for (let ax = 0; ax < 3; ax++) d[0][ax] /= b;
+    for (let k = 1; k < m; k++) {
+      b = 4 - cp[k - 1];
+      cp[k] = 1 / b;
+      for (let ax = 0; ax < 3; ax++) d[k][ax] = (d[k][ax] - d[k - 1][ax]) / b;
+    }
+    for (let k = m - 2; k >= 0; k--) for (let ax = 0; ax < 3; ax++) d[k][ax] -= cp[k] * d[k + 1][ax];
+    for (let k = 0; k < m; k++) c[k + 1] = [d[k][0], d[k][1], d[k][2]];
+  }
+  ctrls.set(l, c);
+  return c;
+}
+/** A value along a line (its power, heat, speed), smoothly as the curve is: the same B-spline over its values at the points. */
+export function lineValue(v: readonly number[], i: number, t: number): number {
+  const n = v.length;
+  const at = (j: number) => (j < 0 ? 2 * v[0] - v[Math.min(n - 1, -j)] : j >= n ? 2 * v[n - 1] - v[Math.max(0, 2 * (n - 1) - j)] : v[j]);
+  const u = 1 - t, t2 = t * t, t3 = t2 * t;
+  return ((u * u * u) * at(i - 1) + (3 * t3 - 6 * t2 + 4) * at(i) + (-3 * t3 + 3 * t2 + 3 * t + 1) * at(i + 1) + t3 * at(i + 2)) / 6;
+}
+/** A line's curve sampled `sub` times a stretch (its points, and its values at them), for drawing it. */
+export function sampleLine(l: Line, sub: number): { pts: Vec3[]; heat: number[] } {
+  const ctrl = lineCtrl(l), pts: Vec3[] = [], heat: number[] = [], out: CurvePoint = { p: [0, 0, 0], d: [0, 0, 0], dd: [0, 0, 0] };
+  for (let i = 0; i < l.pts.length - 1; i++) for (let k = 0; k < sub; k++) {
+    lineCurve(ctrl, i, k / sub, out);
+    pts.push([out.p[0], out.p[1], out.p[2]]);
+    heat.push(Math.min(1, Math.max(0, lineValue(l.heat, i, k / sub))));
+  }
+  pts.push([...l.pts[l.pts.length - 1]] as Vec3);
+  heat.push(l.heat[l.heat.length - 1]);
+  return { pts, heat };
+}
+
+/**
+ * The big clouds, in shapes of their own (from a random of their own, so the rest of the world's layout
+ * doesn't depend on them), none over the tower where she starts:
+ * - towering cumulus: heaps of puffs stacked up, leaning and bulging as they climb, a few rising straight
+ *   out of the sea of cloud at the bottom, a couple of kilometres tall;
+ * - anvils: towers whose tops spread out flat and wide;
+ * - banks: broad, lumpy heaps billowing up off the sea, among the rocks' feet;
+ * - rolls: long low ropes of cloud lying just over the sea;
+ * - lenticulars: smooth lenses, high up.
+ */
+function formations(rnd: () => number, half: number): Cloud[] {
+  const range = (a: number, b: number) => a + (b - a) * rnd();
+  const out: Cloud[] = [];
+  const box = (x: number, y: number, z: number, w: number, h: number, d: number, shape?: Cloud['shape']) =>
+    out.push({ min: [x - w / 2, y, z - d / 2], max: [x + w / 2, y + h, z + d / 2], shape: shape ?? 'heap' });
+  // (Somewhere clear of the tower and the way off it.)
+  const spot = (clear: number): [number, number] => {
+    for (;;) { const x = range(-half, half), z = range(-half, half); if (Math.hypot(x, z - 600) > clear) return [x, z]; }
+  };
+  // A towering cumulus: broad and flat-based, heaped up into rounded domes as it climbs, narrowing to a
+  // cauliflower top: layer on layer of overlapping domes round a middle that leans a little.
+  const tower = (x: number, z: number, base: number, width: number, height: number, top = 0.4) => {
+    const layers = Math.max(3, Math.round(height / (width * 0.22)));
+    const lean = [range(-0.12, 0.12) * width, range(-0.12, 0.12) * width];
+    for (let k = 0; k < layers; k++) {
+      const f = k / (layers - 1), y = base + f * height * 0.8;
+      // (Broadest at its base, narrowing smoothly up it.)
+      const r = width * 0.5 * (1 - (1 - top) * f ** 1.2) * range(0.92, 1.06);
+      const cx = x + lean[0] * f, cz = z + lean[1] * f;
+      box(cx, y, cz, r * 1.6, r * 0.7, r * 1.6);
+      // (Domes round its rim, overlapping each other, most of them within its outline.)
+      const domes = 5 + Math.floor(rnd() * 3);
+      for (let j = 0; j < domes; j++) {
+        const a = (j / domes) * Math.PI * 2 + range(-0.3, 0.3), o = r * range(0.35, 0.55), s = r * range(0.7, 0.95);
+        box(cx + Math.cos(a) * o, y + range(0, 0.18) * r, cz + Math.sin(a) * o, s, s * 0.7, s);
+      }
+    }
+    return { x: x + lean[0], z: z + lean[1], y: base + height * 0.8 };
+  };
+  // Towering cumulus: five from the sea, the rest from the middle heights.
+  for (let i = 0; i < 10; i++) {
+    const [x, z] = spot(1300), fromSea = i < 5, w = range(1000, 1800);
+    tower(x, z, fromSea ? BOTTOM - 40 : range(400, 1300), w, w * range(0.8, 1.25));
+  }
+  // Anvils: a tower, then its top spread out flat (a wide lens, and puffs under its edge).
+  for (let i = 0; i < 4; i++) {
+    const [x, z] = spot(1500), w = range(1000, 1400), t = tower(x, z, rnd() < 0.5 ? BOTTOM - 40 : range(200, 600), w, w * range(1.3, 1.7), 0.6);
+    const sw = w * range(1.8, 2.4), sd = w * range(1.3, 1.7), drift = [range(-0.4, 0.4) * w, range(-0.4, 0.4) * w];
+    box(t.x + drift[0], t.y, t.z + drift[1], sw, range(150, 220), sd, 'lens');
+    for (let j = 0; j < 6; j++) {
+      const a = (j / 6) * Math.PI * 2, s = w * range(0.5, 0.8);
+      box(t.x + drift[0] + Math.cos(a) * sw * 0.32, t.y - s * 0.25, t.z + drift[1] + Math.sin(a) * sd * 0.32, s, s * 0.45, s);
+    }
+  }
+  // Banks: broad, lumpy heaps billowing up off the sea.
+  for (let i = 0; i < 9; i++) {
+    const [x, z] = spot(1000), w = range(900, 1700), d = w * range(0.5, 0.9), a = range(0, Math.PI);
+    const n = 8 + Math.floor(rnd() * 6);
+    for (let j = 0; j < n; j++) {
+      const u = range(-0.5, 0.5) * w, v = range(-0.5, 0.5) * d, s = range(250, 520) * (1 - Math.abs(u / w));
+      const h = range(200, 650) * (1.2 - Math.hypot(u / w, v / d));
+      box(x + u * Math.cos(a) - v * Math.sin(a), BOTTOM - 30, z + u * Math.sin(a) + v * Math.cos(a), s + 150, Math.max(260, h), s + 150);
+    }
+  }
+  // Rolls: long ropes of cloud just over the sea, each a chain of puffs, swelling and thinning along it.
+  for (let i = 0; i < 7; i++) {
+    const [x, z] = spot(800), len = range(1500, 3200), a = range(0, Math.PI), y = range(80, 180);
+    const n = Math.round(len / 110);
+    for (let j = 0; j <= n; j++) {
+      const f = j / n, s = range(150, 220) * (0.55 + 0.45 * Math.sin(f * Math.PI)) * (1 + 0.25 * Math.sin(f * 11 + i));
+      const bend = Math.sin(f * Math.PI * range(0.8, 1.6)) * 180, u = (f - 0.5) * len;
+      box(x + u * Math.cos(a) - bend * Math.sin(a), y + range(-15, 15), z + u * Math.sin(a) + bend * Math.cos(a), s, s * 0.75, s);
+    }
+  }
+  // Lenticulars: smooth lenses, high up.
+  for (let i = 0; i < 6; i++) {
+    const [x, z] = spot(1200), w = range(600, 1200), d = w * range(0.45, 0.7);
+    // (One smooth lens, or now and then a smaller one resting just on it: not a stack of plates.)
+    const y = range(2300, 3100);
+    box(x, y, z, w, range(160, 220), d, 'lens');
+    if (rnd() < 0.35) box(x + range(-80, 80), y + range(110, 150), z + range(-60, 60), w * 0.6, range(120, 160), d * 0.6, 'lens');
+  }
+  return out;
 }
 
 /** How fast a line's stream drags a body toward moving with it (per second, right by it). */
@@ -426,14 +642,16 @@ function traceLines(u: Updraft, rnd: () => number): Line[] {
       return [(tx / tl) * speed, (ty / tl) * speed, (tz / tl) * speed] as Vec3;
     });
     const top = Math.max(...lift, 1);
-    lines.push({ pts, flow, power, heat: lift.map((w) => Math.min(1, w / top)), dy: LINE_STEP });
+    lines.push({ pts, flow, power, heat: lift.map((w) => Math.min(1, w / top)), dy: LINE_STEP, speed: flow.map((v) => Math.hypot(v[0], v[1], v[2])) });
   }
   return lines;
 }
 
-/** The height of the ground or a block top under a point (0 for the ground), looking down from y. */
+/** The height of the ground or a block top under a point (0 for the ground; where there's none, far below the world's bottom), looking down from y. */
 export function floorBelow(world: World, x: number, y: number, z: number, r = 0): number {
-  let best = 0;
+  // (With no ground, nothing under her but a block is a floor: far below where she's lost.)
+  if (world.solid) return world.solid.floorBelow(x, y, z) ?? (world.bottom ?? 0) - 1000;
+  let best = world.bottom === undefined ? 0 : world.bottom - 1000;
   for (const b of world.blocks) {
     if (x < b.min[0] - r || x > b.max[0] + r || z < b.min[2] - r || z > b.max[2] + r) continue;
     if (b.max[1] <= y + 0.01 && b.max[1] > best) best = b.max[1];
@@ -443,6 +661,8 @@ export function floorBelow(world: World, x: number, y: number, z: number, r = 0)
 
 /** The block a sphere at p of radius r is inside, if any. */
 export function hitBlock(world: World, x: number, y: number, z: number, r: number): Block | null {
+  // (A building's wall: no block of its own to name, so a rock where it is.)
+  if (world.solid) return world.solid.touches(x, y, z, r) ? { kind: 'rock', min: [x - r, y - r, z - r], max: [x + r, y + r, z + r] } : null;
   for (const b of world.blocks) {
     if (x > b.min[0] - r && x < b.max[0] + r && y > b.min[1] - r && y < b.max[1] + r && z > b.min[2] - r && z < b.max[2] + r) return b;
   }
@@ -451,6 +671,7 @@ export function hitBlock(world: World, x: number, y: number, z: number, r: numbe
 
 /** The block whose top is the floor under a point (null: the ground). */
 export function blockBelow(world: World, x: number, y: number, z: number): Block | null {
+  if (world.solid) return null;
   let best: Block | null = null;
   for (const b of world.blocks) {
     if (x < b.min[0] || x > b.max[0] || z < b.min[2] || z > b.max[2]) continue;

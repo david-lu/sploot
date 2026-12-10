@@ -29,7 +29,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { loadGltf } from '../../monet/src/gltf';
 import { IGLESIAS_BONES, retargetClips, type ClipPick } from '../../monet/src/retarget';
 import { Pose, blendPoses, sampleClip, worldMatrices, type Clip, type Joint, type Quat } from '../../monet/src/rig';
-import { GETUP_RATE, GETUP_SETTLE, GETUP_WAIT, LANDING_TIME, PLF_LIES, type Flyer } from './flight';
+import { GETUP_CLIP, GETUP_RATE, GETUP_SETTLE, GETUP_WAIT, LANDING_TIME, PLF_LIES, ATTACKS, type Flyer } from './flight';
 
 import { CMU_BONES, UAL2_BONES } from './clips';
 import { RAG_POINTS, Ragdoll, ragdollReady, warmRagdoll, type RagName, type RagPart } from './ragdoll';
@@ -48,6 +48,8 @@ const PICKS: ClipPick[] = [
   { name: 'land', from: 'Land01', once: true },
 ];
 
+/** How fast the pack's get-ups play, of the pace they were keyed at. */
+const RISE_PACE = 0.8;
 /** The air loop's movement over a jump: how much of it (1: as the animator keyed it), and how fast it's played. */
 const AIR_LIFE = 1.7, AIR_PACE = 1.25;
 /** How long (s) she takes to go into the flight pose as the suit opens, and out of it. */
@@ -86,7 +88,7 @@ export class Character {
   private J: Joint[] = [];
   private index = new Map<string, number>();
   private clips: Record<string, Clip | null> = {};
-  private P!: Record<'idle' | 'walk' | 'run' | 'sprint' | 'ground' | 'jump' | 'fall' | 'air' | 'land' | 'fly' | 'out' | 'tmp' | 'key' | 'limp', Pose>;
+  private P!: Record<'idle' | 'walk' | 'run' | 'sprint' | 'ground' | 'jump' | 'fall' | 'air' | 'land' | 'fly' | 'out' | 'tmp' | 'key' | 'limp' | 'strike' | 'from', Pose>;
   private world = new Float32Array(0);
   /** Model units: the figure's height, the feet's and hips' rest heights; the scale to metres. */
   private unit = { height: 1, foot: 0, hips: 0, scale: 1 };
@@ -119,6 +121,10 @@ export class Character {
   private noRagdoll = false;
   /** A running jump: how much of the stride's carried through the air (0-1), and where in the stride she is. */
   private leap = 0;
+  private striking = 0;
+  private strikeT = 0;
+  private strikeW = 0;
+  private strikeMix = 1;
   private wasFlying = false;
   private airClock = 0;
   private airLife = 0;
@@ -136,6 +142,9 @@ export class Character {
   private leapT = 0;
   private flew = false;
   private wakeTurn = new THREE.Quaternion();
+  /** The clip she's getting up by (off her back, or off her front). */
+  private rising: Clip | null = null;
+  private restWorld!: Float32Array;
   /** The flight pose's springs (each limb's aim, and the head's look). */
   private springs = new Map<string, { p: V3; v: V3 }>();
   /** Each hand's axes in its own frame: along the fingers, the line they curl about, out of the palm, and the thumb's curl. */
@@ -151,7 +160,7 @@ export class Character {
     this.wings.visible = false;
   }
 
-  async load(modelUrl: string, animationsUrl: string, moreUrl: string, leapUrl: string, airUrl: string) {
+  async load(modelUrl: string, animationsUrl: string, moreUrl: string, leapUrl: string, airUrl: string, movesUrl?: string) {
     const [gltf, target, source, more, leaps, airs] = await Promise.all([new GLTFLoader().loadAsync(modelUrl), loadGltf(modelUrl, { images: false }), loadGltf(animationsUrl), loadGltf(moreUrl), loadGltf(leapUrl), loadGltf(airUrl), ragdollReady]);
     try { warmRagdoll(); } catch { /* (She'll crash without it, a frame slower the first time.) */ }
     const model = gltf.scene;
@@ -182,6 +191,15 @@ export class Character {
     if (!air) throw new Error('soar: Emma or the air loop is missing a bone');
     for (const c of air) this.clips[c.name] = c;
     this.airRef = sampleClip(this.clips.airIdle!, 0, J, new Pose(J.length));
+    // More of Kevin Iglesias's moves, if they're there (public/animations/moves.glb, baked from his Human Basic
+    // Motions and Human Melee Animations packs): a landing roll, getting up off her back and off her front,
+    // her punches and kicks, a flinch. Without them she rolls by hand-keyed poses, gets up one way and has no melee.
+    if (movesUrl) {
+      try {
+        const moves = retargetClips(await loadGltf(movesUrl, { travels: ['standUp', 'standUpFront'] }), target, ['roll', 'standUp', 'standUpFront', 'punch1', 'punch2', 'punch3', 'kick1', 'kick2', 'hit'].map((n) => ({ name: n, from: n, once: true })), IGLESIAS_BONES, 0.4);
+        if (moves) for (const c of moves) this.clips[c.name] = c;
+      } catch { /* (none: she does without) */ }
+    }
     const mocap = retargetClips(leaps, target, ['leapL', 'leapR'].map((n) => ({ name: n, from: n, once: true })), CMU_BONES, 0.4);
     if (!mocap) throw new Error('soar: Emma or the leap is missing a bone');
     for (const c of mocap) this.clips[c.name] = c;
@@ -189,7 +207,7 @@ export class Character {
     if (!extra) throw new Error('soar: Emma or the get-up animation is missing a bone');
     for (const c of extra) this.clips[c.name] = c;
     const n = J.length;
-    this.P = { idle: new Pose(n), walk: new Pose(n), run: new Pose(n), sprint: new Pose(n), ground: new Pose(n), jump: new Pose(n), fall: new Pose(n), air: new Pose(n), land: new Pose(n), fly: new Pose(n), out: new Pose(n), tmp: new Pose(n), key: new Pose(n), limp: new Pose(n) };
+    this.P = { idle: new Pose(n), walk: new Pose(n), run: new Pose(n), sprint: new Pose(n), ground: new Pose(n), jump: new Pose(n), fall: new Pose(n), air: new Pose(n), land: new Pose(n), fly: new Pose(n), out: new Pose(n), tmp: new Pose(n), key: new Pose(n), limp: new Pose(n), strike: new Pose(n), from: new Pose(n) };
     this.world = new Float32Array(n * 16);
 
     // Each hand's axes (her joints rest unturned, so they're the same in the hand's frame as in hers).
@@ -214,6 +232,7 @@ export class Character {
     const height = box.max.y - box.min.y;
     const scale = HEIGHT / height;
     worldMatrices(J, new Pose(n).rest(J), this.world);
+    this.restWorld = this.world.slice();
     this.unit = { height, scale, foot: this.lowestFoot(), hips: this.y('hips') };
     model.scale.setScalar(scale);
     model.position.set(0, -this.unit.hips * scale, 0);
@@ -237,6 +256,9 @@ export class Character {
   /** Her hips' height over her soles, standing (m). */
   get hipHeight() { return (this.unit.hips - this.unit.foot) * this.unit.scale + SOLE; }
 
+  /** How much higher her left foot is than her right, in the pose just drawn (figure heights): it changes sign as each foot comes down. */
+  get feet() { return this.ready ? (this.y('footL') - this.y('footR')) / this.unit.height : 0; }
+
   update(f: Flyer, dt: number) {
     if (!this.ready) return;
     this.time += dt;
@@ -253,6 +275,14 @@ export class Character {
     }
     if (this.lastMode === 'crashed' && f.mode === 'ground' && f.landing === 'getup') {
       // Getting up: her standing frame now, the ragdoll's lie as a turn from it, and how far below standing her hips are.
+      // Which get-up: off her back or off her front, as she lies; and she gets up along the way she lies (her head
+      // where the clip's is), not swung round on the floor to wherever she happened to be heading.
+      const lie = this.lieOf(this.P.limp, this.limpQ);
+      this.rising = (lie.up ? this.clips.standUp : this.clips.standUpFront ?? this.clips.standUp) ?? this.clips.getup!;
+      if (this.rising !== this.clips.getup && lie.flat) {
+        const first = this.lieOf(sampleClip(this.rising, 0, this.J, this.P.key, false), new THREE.Quaternion());
+        f.yaw = lie.head - first.head;
+      }
       const upright = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), f.yaw);
       this.bodyQ.copy(upright);
       this.wakeTurn.copy(upright.clone().invert().multiply(this.limpQ));
@@ -432,6 +462,32 @@ export class Character {
       const out = axisAngle([0, 0, 1], side * 0.22 * st.brake), fwd = axisAngle([1, 0, 0], 0.3 * st.brake);
       P.out.r.set(qnormal(qmul(qmul(fwd, out), [P.out.r[j * 4], P.out.r[j * 4 + 1], P.out.r[j * 4 + 2], P.out.r[j * 4 + 3]])), j * 4);
     }
+    // A strike of her combo: its clip over the time the strike takes, in quickly and out as it ends (one running
+    // into the next keeps its hold). And a flinch when a bolt finds her on her feet.
+    {
+      const a = f.mode === 'ground' && !f.busy ? f.attack : null;
+      // (One strike into the next: from the pose the last had reached, eased over, not cut.)
+      if (a && this.strikeW > 0.05 && a.move !== this.striking) { P.from.copy(P.strike); this.strikeMix = 0; }
+      if (a) { this.striking = a.move; this.strikeT = a.time; }
+      this.strikeMix = Math.min(1, this.strikeMix + dt / 0.12);
+      this.strikeW += ((a ? 1 : 0) - this.strikeW) * (1 - Math.exp(-dt * (a ? 22 : 9)));
+      const move = ATTACKS[this.striking], clip = this.clips[move.clip];
+      if (clip && this.strikeW > 1e-3) {
+        if (!a) this.strikeT += dt;
+        sampleClip(clip, Math.min(this.strikeT / move.time, 1) * clip.duration, J, P.key, false);
+        const mix = this.strikeMix * this.strikeMix * (3 - 2 * this.strikeMix);
+        if (mix < 1) { blendPoses(P.strike, [[P.from, 1 - mix], [P.key, mix]]); } else P.strike.copy(P.key);
+        blendPoses(P.tmp, [[P.out, 1 - this.strikeW], [P.strike, this.strikeW]]);
+        P.out.copy(P.tmp);
+      } else this.strikeMix = 1;
+      const flinch = this.clips.hit && f.mode === 'ground' && !f.busy && f.health < 1 ? Math.max(0, 1 - f.hurt / this.clips.hit.duration) : 0;
+      if (flinch > 1e-3) {
+        sampleClip(this.clips.hit!, f.hurt, J, P.key, false);
+        const w = Math.min(1, flinch * 4) * 0.85 * (1 - this.strikeW);
+        blendPoses(P.tmp, [[P.out, 1 - w], [P.key, w]]);
+        P.out.copy(P.tmp);
+      }
+    }
     if (this.preview && this.clips[this.preview.clip]) sampleClip(this.clips[this.preview.clip]!, this.preview.t, J, P.out, false);
     this.write(P.out);
 
@@ -524,13 +580,20 @@ export class Character {
      * goes with it) starting at t0: she settles onto her back, into the
      * clip's first pose, and then the clip plays: an animator's get-up.
      */
-    const rise = (from: Pose, lay: THREE.Quaternion, t0: number) => {
+    const rise = (from: Pose, lay: THREE.Quaternion, t0: number, clip = getup) => {
       const settle = smooth(t0, t0 + GETUP_SETTLE);
-      sampleClip(getup, Math.max(0, t - t0 - GETUP_SETTLE) * GETUP_RATE, this.J, this.P.key, false);
+      // (An animator's quicker get-up keeps nearer its own pace: she lies a moment longer first, and is up in the same time.)
+      const since = Math.max(0, t - t0 - GETUP_SETTLE), whole = GETUP_CLIP / GETUP_RATE, takes = Math.min(whole, clip.duration / RISE_PACE);
+      sampleClip(clip, clip === getup ? since * GETUP_RATE : (Math.max(0, since - (whole - takes)) / takes) * clip.duration, this.J, this.P.key, false);
       blendPoses(this.P.tmp, [[from, 1 - settle], [this.P.key, settle]]);
       this.P.land.copy(this.P.tmp);
       return lay.clone().slerp(one, settle);
     };
+    if (f.landing === 'roll' && this.clips.roll) {
+      // An animator's roll, over the time the landing takes: down, over and up onto her feet, whatever of her is lowest on the ground.
+      sampleClip(this.clips.roll, (t / end) * this.clips.roll.duration, this.J, this.P.land, false);
+      return { weight, turn: null, drop: 0, rest: true };
+    }
     if (f.landing === 'roll') {
       keyed(ROLL_KEYS);
       // Once over, forward and over the right shoulder (about her left-and-forward axis), low to the ground.
@@ -538,7 +601,7 @@ export class Character {
       const drop = 0.38 * smooth(0, 0.12) + 0.14 * smooth(0.12, 0.25) - 0.52 * smooth(0.62, 0.95);
       return { weight, turn, drop };
     }
-    if (f.landing === 'getup') return { weight, turn: rise(this.P.limp, this.wakeTurn, GETUP_WAIT), drop: 0, rest: true };
+    if (f.landing === 'getup') return { weight, turn: rise(this.P.limp, this.wakeTurn, GETUP_WAIT, this.rising ?? getup), drop: 0, rest: true };
     // A parachute landing fall: down onto her right side and onto her back; she lies there a moment; then up.
     keyed(PLF_KEYS);
     const down = smooth(0.08, 0.5);
@@ -550,6 +613,21 @@ export class Character {
     this.P.limp.copy(this.P.land);
     const quarter = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), (Math.PI / 2) * (1 - smooth(PLF_LIES + GETUP_SETTLE * 0.6, end - 0.5)));
     return { weight, turn: quarter.multiply(rise(this.P.limp, quarter.clone().invert().multiply(lay), PLF_LIES)), drop: 0, rest: true };
+  }
+
+  /**
+   * How she lies in a pose, her body turned by q: whether her front is up (on her back), which way (a yaw) her head
+   * is from her hips, and whether she's lying at all (her head well out from over her hips).
+   */
+  private lieOf(pose: Pose, q: THREE.Quaternion) {
+    const m = worldMatrices(this.J, pose, new Float32Array(this.world.length)), r = this.restWorld;
+    const h = this.index.get('hips')! * 16, hd = this.index.get('head')! * 16;
+    // (Her front: forward at rest, turned as her hips have turned since.)
+    const now = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().fromArray(m, h));
+    const rest = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().fromArray(r, h));
+    const front = new THREE.Vector3(0, 0, 1).applyQuaternion(rest.invert()).applyQuaternion(now).applyQuaternion(q);
+    const head = new THREE.Vector3(m[hd + 12] - m[h + 12], m[hd + 13] - m[h + 13], m[hd + 14] - m[h + 14]).applyQuaternion(q);
+    return { up: front.y > 0, head: Math.atan2(head.x, head.z), flat: Math.hypot(head.x, head.z) > 0.25 * head.length() };
   }
 
   /** How far below her root her lowest part is (m, negative), her body turned by q: feet, knees, hands, elbows, hips, chest or head. */

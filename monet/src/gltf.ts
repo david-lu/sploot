@@ -16,9 +16,11 @@ type Gltf = any;
 
 /**
  * `images: false` leaves the textures undecoded (the model then has none):
- * for a caller that only wants the skeleton and the clips.
+ * for a caller that only wants the skeleton and the clips. `travels` names
+ * clips to leave as they are, not walked on the spot: one that's meant to
+ * end somewhere else than it starts (a fall to the floor).
  */
-export async function loadGltf(url: string, { images: wanted = true }: { images?: boolean } = {}): Promise<SkinnedModel> {
+export async function loadGltf(url: string, { images: wanted = true, travels = [] }: { images?: boolean; travels?: string[] } = {}): Promise<SkinnedModel> {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`monet: ${url}: ${res.status}`);
   const bytes = new Uint8Array(await res.arrayBuffer());
@@ -54,7 +56,7 @@ export async function loadGltf(url: string, { images: wanted = true }: { images?
     }
     return createImageBitmap(blob);
   }));
-  return build(json, buffers, images);
+  return build(json, buffers, images, travels);
 }
 
 const COUNT: Record<string, number> = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 };
@@ -87,7 +89,7 @@ function read(g: Gltf, buffers: Uint8Array[], index: number): { data: Float32Arr
   return { data: out, size };
 }
 
-function build(g: Gltf, buffers: Uint8Array[], images: ImageBitmap[] = []): SkinnedModel {
+function build(g: Gltf, buffers: Uint8Array[], images: ImageBitmap[] = [], travels: string[] = []): SkinnedModel {
   const nodes: any[] = g.nodes ?? [];
   // The joints: every node under the scene, parents first.
   const scene = g.scenes?.[g.scene ?? 0];
@@ -193,7 +195,7 @@ function build(g: Gltf, buffers: Uint8Array[], images: ImageBitmap[] = []): Skin
     }
     return { name: a.name ?? `clip${i}`, duration, tracks };
   });
-  for (const c of clips) stayOnTheSpot(c, joints);
+  for (const c of clips) if (!travels.includes(c.name)) stayOnTheSpot(c, joints);
 
   return {
     joints, slots,

@@ -41,6 +41,8 @@ export interface Controls {
   brake?: boolean;
   /** Which way the camera looks (radians about y; 0 looks along +z), for walking. */
   cameraYaw: number;
+  /** Melee pressed this step (an edge): on her feet, a strike, and the next of the combo if pressed again in time. */
+  melee?: boolean;
   /**
    * Flying: the camera's right and up (world, unit). With these she's flown by the picture: its up is the up she
    * banks from and turns about, in place of the world's, so A and D turn her path to the left and right of the
@@ -51,6 +53,10 @@ export interface Controls {
 
 const G = 9.81;
 const BODY_RADIUS = 0.35;
+/** On foot: how far (m) past a block's edge she still stands on it, and the most she steps down without falling. */
+const SEAM = 0.12, STEP_DOWN = 0.6;
+/** How fast (m/s) she rises onto a step or settles down one, at least (faster when she's moving fast). */
+const STEP_RATE = 3;
 
 // Aerodynamics, per unit mass: 0.5 · air density · wing area / mass.
 const K_AREA = 0.0045;
@@ -76,8 +82,22 @@ const PLF_DROP = 11;
  * takes first to settle onto her back from however she lay, and how long a
  * parachute landing fall leaves her lying before she starts.
  */
-/** What a bolt costs her (of a health of 1: the third knocks her down), how long (s) she has to be left alone before it starts coming back, and how long (s) it takes to come all the way back. */
-export const HIT_COST = 0.34, HEAL_AFTER = 2.5, HEAL_TIME = 4;
+/** What a bolt costs her (of a health of 1: the sixth knocks her down), how long (s) she has to be left alone before it starts coming back, and how long (s) it takes to come all the way back. */
+export const HIT_COST = 0.17, HEAL_AFTER = 2.5, HEAL_TIME = 4;
+/**
+ * Her combo, a strike after another: each one's clip, how long it takes (s; the clip a little quicker than it
+ * was keyed), when in it the blow lands, and from when the next can cut in if it's been asked for. A lunging
+ * right, a lunging left, a front kick, a spinning kick, and a leaping uppercut to finish.
+ */
+export const ATTACKS = [
+  { clip: 'punch1', time: 0.78, hits: 0.26, chain: 0.42 },
+  { clip: 'punch2', time: 0.78, hits: 0.26, chain: 0.42 },
+  { clip: 'kick1', time: 0.74, hits: 0.27, chain: 0.44 },
+  { clip: 'kick2', time: 0.66, hits: 0.32, chain: 0.48 },
+  { clip: 'punch3', time: 0.74, hits: 0.28, chain: 0.74 },
+] as const;
+/** How far (m) a strike reaches in front of her. */
+export const REACH = 1.5;
 export const GETUP_CLIP = 1.53, GETUP_RATE = 0.6, GETUP_SETTLE = 1.1, GETUP_WAIT = 0.5, PLF_LIES = 1.6;
 /** How fast she can turn to the keys as she gets to her feet (radians a second). */
 const GETUP_TURN = 1.6;
@@ -124,6 +144,10 @@ export class Flyer {
   aoa = AOA_GLIDE;
   /** How hard she's working the suit to pitch (0-1): its extra lift. */
   work = 0;
+  /** The strike she's making (which of the combo, how far into it, whether it's landed), whether the next is asked for, and, on the step one lands, where and which way. */
+  attack: { move: number; time: number; landed: boolean } | null = null;
+  private attackNext = false;
+  strike: { at: Vec3; dir: Vec3; move: number } | null = null;
   /** Her health (0-1): what a bolt takes some of, and what's left before one knocks her down. And how long (s) since she was last hit. */
   health = 1;
   hurt = 99;
@@ -185,6 +209,8 @@ export class Flyer {
   crashTimer = 0;
   /** The heading the player's asked her to come round on (the keys, while she tumbles), if any; and, getting up, the one to turn to as she stands. */
   comeRound: number | null = null;
+  /** How many times she's been lost below the world's bottom (and put back). */
+  lost = 0;
   /** How long she's lain still, tumbling over (s). */
   stillFor = 0;
   /** The ragdoll while she's tumbling (built by the character, from where her joints are), and how fast she was going when she hit. */
@@ -233,10 +259,13 @@ export class Flyer {
   get altitude() { return this.pos[1] - floorBelow(this.world, this.pos[0], this.pos[1], this.pos[2]); }
 
   step(c: Controls, dt: number) {
+    // Down through the cloud at the bottom of the world, she's lost: back where she last started from.
+    if (this.world.bottom !== undefined && this.pos[1] < this.world.bottom) { this.lost++; this.respawn(); }
     this.prevPos = [...this.pos];
     // (Her health, coming back once she's been left alone a moment.)
     this.hurt += dt;
     if (this.hurt > HEAL_AFTER && this.mode !== 'crashed') this.health = Math.min(1, this.health + dt / HEAL_TIME);
+    if (this.mode !== 'ground' || this.busy) { this.attack = null; this.strike = null; }
     this.modeTime += dt;
     const st = streamAt(this.world, this.pos[0], this.pos[1], this.pos[2], this.vel);
     this.stream = st.accel; this.bend = st.bend; this.lift = st.lift; this.updraft = st.updraft; this.updraftShare = st.share; this.nearLine = st.line;
@@ -268,7 +297,7 @@ export class Flyer {
       // she's up facing where the player wants to go.
       const lies = this.landing === 'getup' ? GETUP_WAIT + GETUP_SETTLE : this.landing === 'plf' ? PLF_LIES + GETUP_SETTLE : Infinity;
       const want = this.keyed(c);
-      if (want !== null && this.modeTime > lies + 0.5) {
+      if (want !== null && this.modeTime > lies + (this.landing === 'getup' ? 1.3 : 0.5)) {
         let d = want - this.yaw; d = Math.atan2(Math.sin(d), Math.cos(d));
         this.yaw += Math.max(-GETUP_TURN * dt, Math.min(GETUP_TURN * dt, d));
       }
@@ -282,7 +311,25 @@ export class Flyer {
     let wx = Math.sin(cy) * fx - Math.cos(cy) * sx;
     let wz = Math.cos(cy) * fx + Math.sin(cy) * sx;
     const wl = Math.hypot(wx, wz);
-    const speed = c.shift ? this.sprintSpeed : c.walk ? this.walkSpeed : this.runSpeed;
+    // Melee: a strike, and pressed again while one's under way, the next of the combo as soon as this one's landed.
+    if (c.melee) {
+      if (!this.attack) this.attack = { move: 0, time: 0, landed: false };
+      else this.attackNext = true;
+    }
+    this.strike = null;
+    if (this.attack) {
+      const a = this.attack, m = ATTACKS[a.move];
+      a.time += dt;
+      if (!a.landed && a.time >= m.hits) {
+        a.landed = true;
+        // (Where it lands: in front of her, at chest height.)
+        this.strike = { at: [this.pos[0], this.pos[1] + 0.25, this.pos[2]], dir: [Math.sin(this.yaw), 0, Math.cos(this.yaw)], move: a.move };
+      }
+      if (this.attackNext && a.time >= m.chain && a.move + 1 < ATTACKS.length) { this.attack = { move: a.move + 1, time: 0, landed: false }; this.attackNext = false; }
+      else if (a.time >= m.time) { this.attack = null; this.attackNext = false; }
+    }
+    // (Striking, she all but stands: a step into it, no more.)
+    const speed = (c.shift ? this.sprintSpeed : c.walk ? this.walkSpeed : this.runSpeed) * (this.attack ? 0.22 : 1);
     if (wl > 0) { wx = (wx / wl) * speed; wz = (wz / wl) * speed; }
     // Coming in faster than she can run (a landing), she brakes over a few
     // strides, steering a little, rather than stopping dead.
@@ -311,7 +358,7 @@ export class Flyer {
     // Stride length grows with pace: about 1.4 m walking, 2.6 running.
     this.stride += (nhs * dt) / (1.1 + nhs * 0.23);
     this.moveFeet(dt);
-    if (c.jump) {
+    if (c.jump && !this.attack) {
       this.vel[1] = 5.2;
       this.pos[1] += 0.05;
       this.setMode('air');
@@ -324,14 +371,32 @@ export class Flyer {
     p[0] += this.vel[0] * dt; p[2] += this.vel[2] * dt;
     this.pushOut();
     const feet = p[1] - this.hip;
-    const floor = floorBelow(this.world, p[0], feet + 0.4, p[2], -0.05);
-    if (floor < feet - 0.25) { this.vel[1] = 0; this.setMode('air'); }
-    else { p[1] = floor + this.hip; this.vel[1] = 0; }
+    // (Across the seam between two blocks side by side she's on one or the other: a little past a block's edge
+    // still counts as on it. Shrunk instead, the seam was a gap she dropped into for an instant, running.)
+    const floor = floorBelow(this.world, p[0], feet + 0.4, p[2], SEAM);
+    // A drop she can step down (a step on a roof, a kerb) she steps down, running on; only more than that is a fall.
+    if (floor < feet - STEP_DOWN) { this.vel[1] = 0; this.setMode('air'); }
+    else {
+      // (Onto a step up or down she rises or settles over a moment, quicker the faster she's going: not all at
+      // once, which jolted her and the camera with her.)
+      const to = floor + this.hip, by = Math.max(STEP_RATE, Math.hypot(this.vel[0], this.vel[2]) * 1.2) * dt;
+      p[1] = Math.abs(to - p[1]) <= by ? to : p[1] + Math.sign(to - p[1]) * by;
+      this.vel[1] = 0;
+    }
   }
 
   /** Out of any block whose side we're in (sideways only: tops are floors). */
   private pushOut() {
     const p = this.pos, r = BODY_RADIUS;
+    if (this.world.solid) {
+      // (The buildings' own walls: out of the one her middle's in, sideways, and no faster into it.)
+      const out = this.world.solid.pushOut(p[0], p[1], p[2], r);
+      if (!out) return;
+      p[0] += out[0]; p[2] += out[1];
+      const l = Math.hypot(out[0], out[1]) || 1, into = (this.vel[0] * out[0] + this.vel[2] * out[1]) / l;
+      if (into < 0) { this.vel[0] -= (into * out[0]) / l; this.vel[2] -= (into * out[1]) / l; }
+      return;
+    }
     for (const b of this.world.blocks) {
       const feet = p[1] - this.hip;
       if (feet >= b.max[1] - 0.3 || p[1] + 0.8 <= b.min[1]) continue;
@@ -595,6 +660,7 @@ export class Flyer {
   knock(why: string) { if (this.mode === 'flying') this.crash(why); }
 
   private crash(why: string) {
+    this.attack = null; this.strike = null;
     this.message = why;
     this.crashVel = [...this.vel];
     this.ragdoll?.dispose(); this.ragdoll = null;
