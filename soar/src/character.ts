@@ -50,9 +50,9 @@ const PICKS: ClipPick[] = [
 ];
 
 /** When in the leap clip (s) she leaves the ground, and when she comes down on it again. */
-const LEAP_OFF = 0.17, LEAP_DOWN = 0.57;
-/** How much of her arms in a leap is her own run's swing, not the dancer's reach forward. */
-const LEAP_ARMS = 0.55;
+const LEAP_OFF = 0.19, LEAP_DOWN = 0.57;
+/** How much the middle of the leap is slowed and its ends quickened (0: evenly stretched over the jump). */
+const LEAP_HANG = 0.6;
 const MORE_PICKS: ClipPick[] = [
   { name: 'getup', from: 'LayToIdle', once: true },
 ];
@@ -121,7 +121,6 @@ export class Character {
   private leapLead: 'L' | 'R' = 'R';
   private leapT = 0;
   private leapDown = false;
-  private armJoints: number[] = [];
   private wakeTurn = new THREE.Quaternion();
   /** The flight pose's springs (each limb's aim, and the head's look). */
   private springs = new Map<string, { p: V3; v: V3 }>();
@@ -165,7 +164,6 @@ export class Character {
     const mocap = retargetClips(leaps, target, ['leapL', 'leapR'].map((n) => ({ name: n, from: n, once: true })), CMU_BONES, 0.4);
     if (!mocap) throw new Error('soar: Emma or the leap is missing a bone');
     for (const c of mocap) this.clips[c.name] = c;
-    this.armJoints = ['shoulder', 'upperArm', 'lowerArm', 'hand'].flatMap((n) => [this.index.get(n + 'L')!, this.index.get(n + 'R')!]).filter((i) => i !== undefined);
     const extra = retargetClips(more, target, MORE_PICKS, UAL2_BONES, 0.4);
     if (!extra) throw new Error('soar: Emma or the get-up animation is missing a bone');
     for (const c of extra) this.clips[c.name] = c;
@@ -314,16 +312,14 @@ export class Character {
     sampleClip(C.jump!, J0 ? this.airT : 0, J, P.jump, false);
     sampleClip(C.fall!, this.time, J, P.fall);
     blendPoses(P.air, [[P.jump, 1 - falling], [P.fall, falling]]);
-    // A running jump: a leap for distance, motion-captured (a dancer's run
-    // and leap, from the CMU Graphics Lab Motion Capture Database). Off a
-    // run she doesn't gather both legs under her as from a standstill: she
-    // drives off one foot and goes through the air in a long split, the
-    // front leg reaching ahead and the back one trailing, arms thrown
-    // forward, and brings the front foot down to meet the ground. The clip's
-    // flight is stretched over however long this jump will be in the air
-    // (from how fast she left the ground), so she's at its take-off as she
-    // leaves and at its touchdown as she lands. The faster she's going, the
-    // more of it; and none of it once she's falling a long way.
+    // A running jump, motion-captured (a run, jump and stop from the CMU
+    // Graphics Lab Motion Capture Database's action takes). Off a run she
+    // doesn't gather both legs under her as from a standstill: she drives
+    // off the foot that's down, the other knee coming through, and crosses
+    // the air in a long running stride, leaning into it with her arms still
+    // working as they do in her run, then reaches the front foot down and
+    // lands on it. The faster she's going, the more of it; and none of it
+    // once she's falling a long way.
     const across = Math.hypot(f.vel[0], f.vel[2]);
     const leapTo = f.mode === 'air' ? smooth01((across - this.pace.walk) / Math.max(0.5, this.pace.run - this.pace.walk)) * (1 - falling) : 0;
     this.leap += (leapTo - this.leap) * (1 - Math.exp(-dt * (leapTo > this.leap ? 18 : inAir ? 11 : 3)));
@@ -336,7 +332,9 @@ export class Character {
       }
       const clip = C[`leap${this.leapLead}`]!;
       if (inAir) {
-        this.leapT = LEAP_OFF + (LEAP_DOWN - LEAP_OFF) * Math.min(this.airTime / this.leapSpan, 1);
+        // (Her push-off and her reach for the ground at nearly the pace they were captured at; the hang between them, longer than a real jump's, takes up the rest.)
+        const u = Math.min(this.airTime / this.leapSpan, 1);
+        this.leapT = LEAP_OFF + (LEAP_DOWN - LEAP_OFF) * (u + (LEAP_HANG * Math.sin(2 * Math.PI * u)) / (2 * Math.PI));
         this.leapDown = false;
       } else {
         // Down: the clip's own landing stride plays on as the run takes over, and the run picks up from the foot she landed on.
@@ -344,21 +342,6 @@ export class Character {
         this.leapT = Math.min(this.leapT + dt, clip.duration);
       }
       sampleClip(clip, this.leapT, J, P.key, false);
-      // Her arms: half the dancer's reach, half her own run's swing (the arm opposite the leading leg forward).
-      const fast = clamp((across - this.pace.run) / Math.max(0.5, this.pace.sprint - this.pace.run));
-      const stridePhase = this.leapLead === 'R' ? 0.4 : 0.9;
-      sampleClip(C.run!, stridePhase * C.run!.duration, J, P.tmp);
-      sampleClip(C.sprint!, stridePhase * C.sprint!.duration, J, P.land);
-      for (const j of this.armJoints) {
-        const o = j * 4, k = P.key.r, a = P.tmp.r, b = P.land.r;
-        let q: [number, number, number, number] = [0, 0, 0, 0];
-        for (const [src, w] of [[k, 1 - LEAP_ARMS], [a, LEAP_ARMS * (1 - fast)], [b, LEAP_ARMS * fast]] as const) {
-          const sgn = src[o] * k[o] + src[o + 1] * k[o + 1] + src[o + 2] * k[o + 2] + src[o + 3] * k[o + 3] < 0 ? -1 : 1;
-          for (let c = 0; c < 4; c++) q[c] += src[o + c] * w * sgn;
-        }
-        const l = Math.hypot(...q) || 1;
-        k.set([q[0] / l, q[1] / l, q[2] / l, q[3] / l], o);
-      }
       blendPoses(P.tmp, [[P.air, 1 - this.leap], [P.key, this.leap]]);
       P.air.copy(P.tmp);
     }
