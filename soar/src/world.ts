@@ -224,6 +224,8 @@ export function peakLift(u: Updraft) { return u.strength * (1 + u.bands) * (1 + 
 export interface Stream {
   /** Its acceleration (m/s²): dragged toward moving with the lines' streams, and drawn toward their cores. */
   accel: Vec3;
+  /** The bend the streams here are carrying a body round (m/s², toward the inside of the curve): what a rider leans into. */
+  bend: Vec3;
   /** The updraft whose lines these are (the nearest), how strong its lift is there (0-1 of its peak), how near a line (0-1), and how fast the streams there rise (m/s). */
   updraft: Updraft | null;
   share: number;
@@ -262,7 +264,7 @@ function near(world: World, x: number, z: number): Updraft[] {
 }
 
 export function streamAt(world: World, x: number, y: number, z: number, vel: Vec3): Stream {
-  const accel: Vec3 = [0, 0, 0];
+  const accel: Vec3 = [0, 0, 0], bend: Vec3 = [0, 0, 0];
   let best: Updraft | null = null, share = 0, line = 0, lift = 0;
   // (Only the updrafts that could reach here: looked up from a grid over the world, built once.)
   for (const u of near(world, x, z)) {
@@ -271,7 +273,7 @@ export function streamAt(world: World, x: number, y: number, z: number, vel: Vec
     const dx = x - (u.x + u.wobble * Math.cos(a) + u.tilt[0] * cy), dz = z - (u.z + u.wobble * Math.sin(a) + u.tilt[1] * cy), reach = u.radius * 1.3 + width * 3;
     if (dx * dx + dz * dz > reach * reach) continue;
     let sum = 0, heat = 0, rise = 0;
-    const got: Vec3 = [0, 0, 0];
+    const got: Vec3 = [0, 0, 0], round: Vec3 = [0, 0, 0];
     for (const l of u.lines) {
       // The nearest point on the line, among the segments near this height
       // (and nothing past either end of it: a line is not a point to hang from).
@@ -304,6 +306,11 @@ export function streamAt(world: World, x: number, y: number, z: number, vel: Vec
       const od = Math.hypot(off[0], off[1], off[2]);
       const k = od > 1e-3 ? (-LINE_PULL * Math.min(1, od / 3)) / od : 0;
       for (let c = 0; c < 3; c++) got[c] += f * (LINE_GRIP * (stream[c] - vel[c]) + off[c] * k);
+      // (And the bend it's carrying her round: how fast its current turns here, speed² over the bend's radius, toward the inside.)
+      {
+        const la = Math.hypot(fa[0], fa[1], fa[2]) || 1, lb = Math.hypot(fb[0], fb[1], fb[2]) || 1, seg = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) || 1;
+        for (let c = 0; c < 3; c++) round[c] += f * ((fb[c] / lb - fa[c] / la) / seg) * sl * sl;
+      }
       heat = Math.max(heat, f * (l.heat[bi] + (l.heat[bi + 1] - l.heat[bi]) * bt));
       rise += f * stream[1];
       sum += f;
@@ -311,10 +318,10 @@ export function streamAt(world: World, x: number, y: number, z: number, vel: Vec
     if (sum < 1e-3) continue;
     // (Where lines overlap, their pulls are averaged, not stacked.)
     const n = Math.max(1, sum);
-    for (let c = 0; c < 3; c++) accel[c] += got[c] / n;
+    for (let c = 0; c < 3; c++) { accel[c] += got[c] / n; bend[c] += round[c] / n; }
     if (Math.min(1, sum) > line) { line = Math.min(1, sum); best = u; share = heat; lift = rise / n; }
   }
-  return { accel, updraft: best, share, line, lift };
+  return { accel, bend, updraft: best, share, line, lift };
 }
 
 /** How fast a line's stream drags a body toward moving with it (per second, right by it). */
@@ -346,18 +353,32 @@ function profile(u: Updraft, x: number, y: number, z: number): { w: number; swir
 const STREAM_SPEED: Record<UpdraftKind, number> = {
   thermal: 70, column: 75, pulse: 75, ribbon: 75, staircase: 70, twister: 90, jet: 140, rail: 80,
 };
-const CLIMB_ANGLE: Record<UpdraftKind, number> = {
-  thermal: 0.38, column: 0.45, pulse: 0.42, ribbon: 0.4, staircase: 0.3, twister: 0.55, jet: 0.95, rail: 0.5,
-};
+/** The sideways load (m/s²) a line may ask of a flyer carried along it at its stream's speed: its bends are no tighter than that. */
+export const TURN_LOAD = 40;
+/** The steepest a line climbs (radians), bar a jet's. */
+const STEEPEST = 0.5;
+/** The radius of the circle through three points (how tight the bend at the middle one is). */
+export function bendRadius(a: Vec3, b: Vec3, c: Vec3): number {
+  const ab = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]), bc = Math.hypot(c[0] - b[0], c[1] - b[1], c[2] - b[2]), ca = Math.hypot(c[0] - a[0], c[1] - a[1], c[2] - a[2]);
+  const s = (ab + bc + ca) / 2, area = Math.sqrt(Math.max(0, s * (s - ab) * (s - bc) * (s - ca)));
+  return area > 1e-9 ? (ab * bc * ca) / (4 * area) : Infinity;
+}
 function traceLines(u: Updraft, rnd: () => number): Line[] {
   const count = u.kind === 'twister' ? 8 : u.kind === 'jet' ? 5 : 6;
   const sign = u.swirl >= 0 ? 1 : -1;
   const lines: Line[] = [];
+  // No tight corners: nothing on a line turns tighter than a flyer carried at its stream's speed can follow
+  // (TURN_LOAD across her path). A corkscrew winding w radians a metre of climb bends at most w/2, whatever
+  // its radius: so it winds no faster than 2 over the tightest radius allowed.
+  const tightest = STREAM_SPEED[u.kind] ** 2 / TURN_LOAD;
+  const wind = (1.9 / tightest) * (0.75 + 0.25 * rnd());
   for (let k = 0; k < count; k++) {
-    const rho = u.radius * (u.profile === 'ring' ? 0.5 + 0.3 * rnd() : 0.3 + 0.6 * rnd());
-    const angle = CLIMB_ANGLE[u.kind] * (0.85 + 0.3 * rnd());
-    // (Each step LINE_STEP up, round by the arc that climb angle takes.)
-    const dTheta = sign * (LINE_STEP / Math.tan(angle)) / rho;
+    // Each a strand of the same corkscrew: all the lines of an updraft wind at one rate (so they never cross
+    // each other), at their own distances out; the ones further out climb more gently.
+    // (Not so near the middle that it'd be too steep to fly up, where the updraft has the room.)
+    const inmost = Math.min(u.radius * 0.9, 1 / (wind * Math.tan(u.kind === 'jet' ? 1.1 : STEEPEST)));
+    const rho = Math.max(inmost, u.radius * (u.profile === 'ring' ? 0.5 + 0.3 * rnd() : 0.3 + 0.6 * rnd()));
+    const dTheta = sign * wind * LINE_STEP;
     let theta = (k / count) * Math.PI * 2 + rnd() * 0.5;
     const pts: Vec3[] = [], lift: number[] = [];
     for (let y = 2; y <= u.height - 4; y += LINE_STEP) {
@@ -368,6 +389,26 @@ function traceLines(u: Updraft, rnd: () => number): Line[] {
       if (u.kind !== 'rail') theta += dTheta;
     }
     if (pts.length < 4) continue;
+    // (And where the corkscrew and the wander of the updraft's own middle add up to a corner all the same, the
+    // line's drawn in toward the middle there: how far out it is averaged along it, over the shortest stretch
+    // that leaves no bend too tight. So it stays inside its updraft, and at worst follows the middle.)
+    const tight = (q: Vec3[]) => { for (let i = 1; i + 1 < q.length; i++) if (bendRadius(q[i - 1], q[i], q[i + 1]) < tightest) return true; return false; };
+    if (u.kind !== 'rail' && tight(pts)) {
+      const n = pts.length, mid = pts.map((p) => updraftCentre(u, p[1]));
+      const raw = pts.map((p, i) => [p[0] - mid[i][0], p[2] - mid[i][1]] as [number, number]);
+      const blur = (src: [number, number][], w: number): [number, number][] => {
+        // (A running mean over w points either side, the ends held.)
+        const sx = [0], sz = [0];
+        for (let i = -w; i < n + w; i++) { const p = src[Math.min(n - 1, Math.max(0, i))]; sx.push(sx[sx.length - 1] + p[0]); sz.push(sz[sz.length - 1] + p[1]); }
+        return src.map((_, i) => [(sx[i + 2 * w + 1] - sx[i]) / (2 * w + 1), (sz[i + 2 * w + 1] - sz[i]) / (2 * w + 1)]);
+      };
+      for (let w = 1; w <= n; w = Math.ceil(w * 1.5)) {
+        const o = blur(blur(blur(raw, w), w), w);
+        for (let i = 0; i < n; i++) pts[i] = [mid[i][0] + o[i][0], pts[i][1], mid[i][1] + o[i][1]];
+        if (!tight(pts)) break;
+      }
+    }
+    for (let i = 0; i < pts.length; i++) lift[i] = profile(u, pts[i][0], pts[i][1], pts[i][2]).w;
     // Its stream: air running along it at its kind's speed (faster where the
     // updraft's own lift is, varied by its bands and lobes). How much of it
     // there is eases in at its foot and away to nothing at its top: the

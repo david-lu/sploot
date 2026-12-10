@@ -51,7 +51,11 @@ const K_AREA = 0.0045;
 const CL_SLOPE = 2.6; // per radian
 const CD0 = 0.07;
 const CD_INDUCED = 0.33;
-const AOA_DIVE = 0.04, AOA_GLIDE = 0.22, AOA_FLARE = 0.6;
+const AOA_DIVE = -0.2, AOA_GLIDE = 0.22, AOA_FLARE = 0.6;
+/** How much more the suit lifts when she works it (0-1 of full stick, up or down): arched and cupped to pull up, bowed the other way to push over. */
+const CAMBER = 1;
+/** How fast (1/s) the angle of attack she holds follows the stick. */
+const STICK = 7;
 const BANK_MAX = 1.15;
 /** The air brake's extra drag coefficient. */
 const AIR_BRAKE = 1.3;
@@ -110,6 +114,10 @@ export class Flyer {
   yaw = 0;
   /** The angle of attack and the bank the pilot's holding (the keys, eased). */
   aoa = AOA_GLIDE;
+  /** How hard she's working the suit to pitch (0-1): its extra lift. */
+  work = 0;
+  /** The bend the streams are carrying her round (m/s², toward its inside): what she leans into. */
+  bend: Vec3 = [0, 0, 0];
   lean = 0;
   /** Her bank as it is (about her own length, from the horizon), and the angle of attack and sideslip she's actually at. */
   bank = 0;
@@ -216,7 +224,7 @@ export class Flyer {
     this.prevPos = [...this.pos];
     this.modeTime += dt;
     const st = streamAt(this.world, this.pos[0], this.pos[1], this.pos[2], this.vel);
-    this.stream = st.accel; this.lift = st.lift; this.updraft = st.updraft; this.updraftShare = st.share; this.nearLine = st.line;
+    this.stream = st.accel; this.bend = st.bend; this.lift = st.lift; this.updraft = st.updraft; this.updraftShare = st.share; this.nearLine = st.line;
     switch (this.mode) {
       case 'ground': this.walk(c, dt); break;
       case 'air': this.fall(c, dt); break;
@@ -394,9 +402,13 @@ export class Flyer {
     // Banked, she pulls harder too, so the turn is tight rather than a slide.
     // (Round the horizon, that is: climbing or diving steeply there's no turn to pull into.)
     const level = this.bodyForward[0] ** 2 + this.bodyForward[2] ** 2;
-    const pull = 0.3 * Math.abs(Math.sin(this.lean)) * level;
+    // (Leant into a line's bend as much as into a turn of her own: either way she's banked, and pulls.)
+    const pull = 0.3 * Math.abs(Math.sin(this.lean + this.ride * (1 - Math.abs(this.lean) / BANK_LIMIT))) * level;
     const aoaTo = c.forward && !c.back ? AOA_DIVE : c.back && !c.forward ? AOA_FLARE : Math.min(AOA_FLARE, glide + pull + 0.25 * this.airBrake);
-    this.aoa = ease(this.aoa, aoaTo, 4, dt);
+    this.aoa = ease(this.aoa, aoaTo, STICK, dt);
+    // (How hard she's working the suit: 0 holding the glide, 1 at the stick's end either way.)
+    const work = Math.min(1, this.aoa > glide ? (this.aoa - glide) / Math.max(0.05, AOA_FLARE - glide) : (glide - this.aoa) / (glide - AOA_DIVE)) * (c.forward !== c.back ? 1 : 0);
+    this.work = ease(this.work, work, STICK, dt);
     // (Shift still held from a sprint off the edge doesn't tuck as the suit opens.)
     if (!c.shift) this.tuckArmed = true;
     this.tuck = ease(this.tuck, c.shift && this.tuckArmed ? 1 : 0, 4, dt);
@@ -426,7 +438,8 @@ export class Flyer {
     const q = K_AREA * open * s * s;
     // The body's own drag, falling before the suit's open.
     const body = 0.0032 * s * s * (1 - this.suit);
-    const L = q * cl, D = q * cd + body, side = -K_SIDE * (0.3 + 0.7 * this.suit) * s * s * Math.sin(slip);
+    // (Working the suit, it lifts more for the same drag: that's what the arch is for.)
+    const L = q * cl * (1 + CAMBER * this.work), D = q * cd + body, side = -K_SIDE * (0.3 + 0.7 * this.suit) * s * s * Math.sin(slip);
     const kl = dot(u, d), liftDir = norm([u[0] - d[0] * kl, u[1] - d[1] * kl, u[2] - d[2] * kl]);
     const ks = dot(r, d), sideDir = norm([r[0] - d[0] * ks, r[1] - d[1] * ks, r[2] - d[2] * ks]);
     // And the streams: each updraft line a current that drags her toward its
@@ -451,7 +464,9 @@ export class Flyer {
     const uH = norm([-f[0] * f[1], 1 - f[1] * f[1], -f[2] * f[1]]), rH = cross(f, uH);
     this.bank = Math.atan2(dot(cross(uH, u), f), dot(uH, u)) * Math.min(1, flat * 3);
     this.visualBank = this.bank;
-    const push = dot(S, rH);
+    // (The bend's own pull, that is: not each nudge back toward the line's middle as she drifts a metre either
+    // side of it. Leaning to every one of those, she weaves across the line, wider each time, and off it.)
+    const push = dot(this.bend, rH);
     this.ride = Math.atan((LEAN_LOAD * Math.tanh(push / LEAN_LOAD)) / G);
     // (The keys' bank in full; a stream's lean fills what room that leaves.)
     const hold = this.lean + this.ride * (1 - Math.abs(this.lean) / BANK_LIMIT);

@@ -222,11 +222,15 @@ describe('riding updraft lines', () => {
   it('a line carries her up it', () => {
     for (const kind of ['rail', 'staircase', 'column'] as const) {
       const f = onLine(tallest(kind)), y0 = f.pos[1];
-      run(f, 6);
+      // (Hands off, it has her for the first few seconds; round a bend it's hers to stay on after that, by steering.)
+      run(f, 3);
       expect(f.mode, kind).toBe('flying');
       expect(f.pos[1] - y0, kind).toBeGreaterThan(60);
       expect(f.lift, kind).toBeGreaterThan(5);
       expect(f.updraft?.kind, kind).toBe(kind);
+      run(f, 3);
+      expect(f.mode, kind).toBe('flying');
+      expect(f.pos[1] - y0, kind).toBeGreaterThan(120);
     }
   });
 
@@ -540,5 +544,41 @@ describe('crashing', () => {
     expect(f.mode).not.toBe('crashed');
     expect(f.pos[0]).toBeCloseTo(wall.spawn.pos[0], 3);
     expect(f.pos[2]).toBeCloseTo(wall.spawn.pos[2], 3);
+  });
+});
+
+describe('leaning into a bend', () => {
+  it('she holds one lean round a line\'s bend: no weaving from side to side across it', () => {
+    for (const kind of ['column', 'staircase', 'thermal'] as const) {
+      const f = onLine(tallest(kind));
+      run(f, 0.8);
+      const side = Math.sign(f.bank);
+      let flips = 0, last = side;
+      run(f, 2.5, (g) => { const s = Math.abs(g.bank) > 0.2 ? Math.sign(g.bank) : last; if (s !== last) { flips++; last = s; } return keys(); });
+      expect(flips, kind).toBe(0);
+    }
+  });
+});
+
+describe('pitching', () => {
+  it('pulls her path up fast: from a glide to climbing inside two seconds of holding back', () => {
+    const f = gliding();
+    const before = climb(f.vel);
+    run(f, 2, keys({ back: true }));
+    expect(deg(climb(f.vel) - before)).toBeGreaterThan(30);
+    expect(climb(f.vel)).toBeGreaterThan(0);
+  });
+  it('pushes her over as fast: a good 25° steeper after two seconds of holding forward', () => {
+    const f = gliding();
+    const before = climb(f.vel);
+    run(f, 2, keys({ forward: true }));
+    expect(deg(before - climb(f.vel))).toBeGreaterThan(25);
+  });
+  it('lets go back to the glide: the extra lift is only while she works the stick', () => {
+    const f = gliding();
+    run(f, 1.5, keys({ back: true }));
+    run(f, 6);
+    expect(f.work).toBeLessThan(0.01);
+    expect(deg(climb(f.vel))).toBeLessThan(0);
   });
 });

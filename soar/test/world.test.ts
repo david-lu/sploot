@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { LINE_PULL, blockBelow, floorBelow, hitBlock, lineWidth, makeWorld, streamAt, updraftCentre, type UpdraftKind, type Vec3 } from '../src/world';
+import { LINE_PULL, TURN_LOAD, bendRadius, blockBelow, floorBelow, hitBlock, lineWidth, makeWorld, streamAt, updraftCentre, type UpdraftKind, type Vec3 } from '../src/world';
 import { dot, len, world } from './helpers';
 
 const KINDS: UpdraftKind[] = ['thermal', 'twister', 'column', 'pulse', 'ribbon', 'jet', 'rail', 'staircase'];
@@ -206,5 +206,28 @@ describe('blocks', () => {
   it('blockBelow names the block stood on', () => {
     expect(blockBelow(w, 0, 100, 0)?.kind).toBe('platform');
     expect(blockBelow(w, 30, 100, 0)).toBeNull();
+  });
+});
+
+describe('no tight corners', () => {
+  it('no line bends tighter than a flyer at its stream speed can be carried round', () => {
+    for (const u of world.updrafts) for (const l of u.lines) {
+      const speed = Math.max(...l.flow.map((f) => Math.hypot(f[0], f[1], f[2])));
+      // (Its stream's nominal speed is at most 1/1.4 of its fastest point.)
+      const tightest = (speed / 1.4) ** 2 / TURN_LOAD;
+      for (let i = 1; i + 1 < l.pts.length; i++) expect(bendRadius(l.pts[i - 1], l.pts[i], l.pts[i + 1])).toBeGreaterThan(tightest * 0.95);
+    }
+  });
+  it('still corkscrews: most lines go at least once round on the way up', () => {
+    let round = 0, all = 0;
+    for (const u of world.updrafts) if (u.kind !== 'rail' && u.kind !== 'jet') for (const l of u.lines) {
+      let turned = 0;
+      for (let i = 2; i < l.pts.length; i++) {
+        const a = Math.atan2(l.pts[i - 1][0] - l.pts[i - 2][0], l.pts[i - 1][2] - l.pts[i - 2][2]), b = Math.atan2(l.pts[i][0] - l.pts[i - 1][0], l.pts[i][2] - l.pts[i - 1][2]);
+        turned += Math.atan2(Math.sin(b - a), Math.cos(b - a));
+      }
+      all++; if (Math.abs(turned) > Math.PI * 2) round++;
+    }
+    expect(round / all).toBeGreaterThan(0.7);
   });
 });
