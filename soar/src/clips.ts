@@ -18,3 +18,18 @@ export const UAL2_BONES: Record<string, string> = {
     ];
   })),
 };
+
+/**
+ * … → the CMU motion capture database's skeleton (public/animations/leap.glb,
+ * made by scripts/bvh-to-glb.mjs from its .bvh files). It has no fingers.
+ */
+export const CMU_BONES: Record<string, string> = {
+  hips: 'Hips', spine: 'Spine', chest: 'Spine1', neck: 'Neck1', head: 'Head',
+  ...Object.fromEntries((['L', 'R'] as const).flatMap((s) => {
+    const x = s === 'L' ? 'Left' : 'Right';
+    return [
+      [`shoulder${s}`, `${x}Shoulder`], [`upperArm${s}`, `${x}Arm`], [`lowerArm${s}`, `${x}ForeArm`], [`hand${s}`, `${x}Hand`],
+      [`upperLeg${s}`, `${x}UpLeg`], [`lowerLeg${s}`, `${x}Leg`], [`foot${s}`, `${x}Foot`], [`toe${s}`, `${x}ToeBase`],
+    ];
+  })),
+};

@@ -30,7 +30,9 @@ import { loadGltf } from '../../monet/src/gltf';
 import { IGLESIAS_BONES, retargetClips, type ClipPick } from '../../monet/src/retarget';
 import { Pose, blendPoses, sampleClip, worldMatrices, type Clip, type Joint, type Quat } from '../../monet/src/rig';
 import { GETUP_RATE, GETUP_SETTLE, GETUP_WAIT, LANDING_TIME, PLF_LIES, type Flyer } from './flight';
-import { UAL2_BONES } from './clips';
+
+const G = 9.81;
+import { CMU_BONES, UAL2_BONES } from './clips';
 import { RAG_POINTS, Ragdoll, ragdollReady, warmRagdoll, type RagName, type RagPart } from './ragdoll';
 import type { Vec3 } from './world';
 
@@ -47,13 +49,10 @@ const PICKS: ClipPick[] = [
   { name: 'land', from: 'Land01', once: true },
 ];
 
-/** Where in the leap's take-off clip (s) she leaves the ground: it's played from there. */
-const LEAP_FROM = 0.08;
+/** When in the leap clip (s) she leaves the ground, and when she comes down on it again. */
+const LEAP_OFF = 0.17, LEAP_DOWN = 0.57;
 const MORE_PICKS: ClipPick[] = [
   { name: 'getup', from: 'LayToIdle', once: true },
-  { name: 'leapStart', from: 'NinjaJump_Start', once: true },
-  { name: 'leapAir', from: 'NinjaJump_Idle_Loop' },
-  { name: 'leapLand', from: 'NinjaJump_Land', once: true },
 ];
 
 /** The blend now, for the HUD: each part's weight (0-1), and what the flight pose is doing. */
@@ -115,6 +114,8 @@ export class Character {
   private noRagdoll = false;
   /** A running jump: how much of the stride's carried through the air (0-1), and where in the stride she is. */
   private leap = 0;
+  /** How long (s) the running jump she's in will be in the air. */
+  private leapSpan = 0.7;
   private wakeTurn = new THREE.Quaternion();
   /** The flight pose's springs (each limb's aim, and the head's look). */
   private springs = new Map<string, { p: V3; v: V3 }>();
@@ -129,8 +130,8 @@ export class Character {
     this.wings.visible = false;
   }
 
-  async load(modelUrl: string, animationsUrl: string, moreUrl: string) {
-    const [gltf, target, source, more] = await Promise.all([new GLTFLoader().loadAsync(modelUrl), loadGltf(modelUrl, { images: false }), loadGltf(animationsUrl), loadGltf(moreUrl), ragdollReady]);
+  async load(modelUrl: string, animationsUrl: string, moreUrl: string, leapUrl: string) {
+    const [gltf, target, source, more, leaps] = await Promise.all([new GLTFLoader().loadAsync(modelUrl), loadGltf(modelUrl, { images: false }), loadGltf(animationsUrl), loadGltf(moreUrl), loadGltf(leapUrl), ragdollReady]);
     try { warmRagdoll(); } catch { /* (She'll crash without it, a frame slower the first time.) */ }
     const model = gltf.scene;
     model.traverse((o) => {
@@ -155,6 +156,9 @@ export class Character {
     if (!clips) throw new Error('soar: Emma or the animations are missing a bone');
     for (const c of clips) this.clips[c.name] = c;
     // Getting up off the ground: an animator's clip too (Quaternius's Universal Animation Library 2, CC0), from lying on her back to standing.
+    const mocap = retargetClips(leaps, target, [{ name: 'leap', from: 'leap', once: true }], CMU_BONES, 0.4);
+    if (!mocap) throw new Error('soar: Emma or the leap is missing a bone');
+    for (const c of mocap) this.clips[c.name] = c;
     const extra = retargetClips(more, target, MORE_PICKS, UAL2_BONES, 0.4);
     if (!extra) throw new Error('soar: Emma or the get-up animation is missing a bone');
     for (const c of extra) this.clips[c.name] = c;
@@ -302,23 +306,24 @@ export class Character {
     sampleClip(C.jump!, J0 ? this.airT : 0, J, P.jump, false);
     sampleClip(C.fall!, this.time, J, P.fall);
     blendPoses(P.air, [[P.jump, 1 - falling], [P.fall, falling]]);
-    // A running jump: an animator's leap (Quaternius's Universal Animation
-    // Library 2, CC0). Off a run she doesn't gather both legs under her as
-    // from a standstill: she drives off one foot and goes through the air
-    // with a knee tucked under her, the other leg reaching ahead and her
-    // arms swept back, held until she lands or the suit opens. The clip's
-    // played from her push-off (its crouch before that is the run she's
-    // already done). The faster she's going, the more of it; and none of
-    // it once she's falling a long way.
+    // A running jump: a leap for distance, motion-captured (a dancer's run
+    // and leap, from the CMU Graphics Lab Motion Capture Database). Off a
+    // run she doesn't gather both legs under her as from a standstill: she
+    // drives off one foot and goes through the air in a long split, the
+    // front leg reaching ahead and the back one trailing, arms thrown
+    // forward, and brings the front foot down to meet the ground. The clip's
+    // flight is stretched over however long this jump will be in the air
+    // (from how fast she left the ground), so she's at its take-off as she
+    // leaves and at its touchdown as she lands. The faster she's going, the
+    // more of it; and none of it once she's falling a long way.
     const across = Math.hypot(f.vel[0], f.vel[2]);
-    // (Coming down onto the ground she lets her legs out of the tuck to meet it.)
-    const legsOut = f.vel[1] < 0 ? smooth01((f.altitude - f.hip - 0.1) / 0.7) : 1;
-    const leapTo = f.mode === 'air' ? smooth01((across - this.pace.walk) / Math.max(0.5, this.pace.run - this.pace.walk)) * (1 - falling) * legsOut : 0;
+    const leapTo = f.mode === 'air' ? smooth01((across - this.pace.walk) / Math.max(0.5, this.pace.run - this.pace.walk)) * (1 - falling) : 0;
     this.leap += (leapTo - this.leap) * (1 - Math.exp(-dt * (leapTo > this.leap ? 18 : 11)));
     st.leap = this.leap * airW;
     if (this.leap > 1e-3) {
-      const S = C.leapStart!, L = C.leapAir!, t = LEAP_FROM + this.airTime;
-      if (t < S.duration) sampleClip(S, t, J, P.key, false); else sampleClip(L, (t - S.duration) % L.duration, J, P.key);
+      if (this.airTime <= dt * 1.5) this.leapSpan = Math.max(0.45, (2 * Math.max(f.vel[1], 0)) / G);
+      const u = Math.min(this.airTime / this.leapSpan, 1);
+      sampleClip(C.leap!, LEAP_OFF + (LEAP_DOWN - LEAP_OFF) * u, J, P.key, false);
       blendPoses(P.tmp, [[P.air, 1 - this.leap], [P.key, this.leap]]);
       P.air.copy(P.tmp);
     }
