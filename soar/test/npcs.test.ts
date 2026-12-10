@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { AIM_TIME, BOLT_SPEED, GUNNER_RANGE, Gunners, blocked, type Target } from '../src/npcs';
-import type { Vec3, World } from '../src/world';
-import { DT, empty, flying, keys, run, world } from './helpers';
+import { AIM_TIME, BOLT_SPEED, BURST, GIRTH, GUNNER_RANGE, Gunners, RUN, WALK, blocked, type Target } from '../src/npcs';
+import type { Block, Vec3, World } from '../src/world';
+import { DT, empty, flying, run, world } from './helpers';
 
 /** One building with a flat roof, in an empty world. */
-const town: World = { ...empty, blocks: [{ kind: 'rock', min: [-10, 0, -10], max: [10, 60, 10] }], spawn: { pos: [5000, 0, 5000], yaw: 0 } };
+const roof: Block = { kind: 'rock', min: [-15, 0, -15], max: [15, 60, 15] };
+const town: World = { ...empty, blocks: [roof], spawn: { pos: [5000, 0, 5000], yaw: 0 } };
 const steps = (g: Gunners, t: Target, seconds: number, move = true) => {
   let hit: Vec3 | null = null;
   for (let k = 0; k < Math.round(seconds / DT); k++) {
@@ -13,34 +14,87 @@ const steps = (g: Gunners, t: Target, seconds: number, move = true) => {
   }
   return hit;
 };
+const still = (pos: Vec3, mode = 'flying'): Target => ({ pos, vel: [0, 0, 0], mode });
 
 describe('the gunners', () => {
-  it('stand on rooftops: each on top of a building that is not a platform, away from where she starts, never in the air', () => {
+  it('there are plenty, each on top of a building that is not a platform, away from where she starts', () => {
     const g = new Gunners(world);
-    expect(g.gunners.length).toBeGreaterThan(20);
+    expect(g.gunners.length).toBeGreaterThan(80);
     for (const n of g.gunners) {
       expect(n.block.kind).not.toBe('platform');
       expect(n.pos[1]).toBe(n.block.max[1]);
-      expect(n.pos[0]).toBeGreaterThan(n.block.min[0]); expect(n.pos[0]).toBeLessThan(n.block.max[0]);
       expect(Math.hypot(n.pos[0] - world.spawn.pos[0], n.pos[2] - world.spawn.pos[2])).toBeGreaterThan(300);
     }
   });
 
-  it('cannot fly, or move at all: after a long chase each is where it started', () => {
-    const g = new Gunners(town), was = g.gunners.map((n) => [...n.pos]);
-    steps(g, { pos: [100, 120, 0], vel: [0, 0, 40], mode: 'flying' }, 8);
-    expect(g.gunners.map((n) => [...n.pos])).toEqual(was);
+  it('cannot fly, or leave their roofs: patrolling, or chasing a shot at her all round the building, each stays on top of its own', () => {
+    const g = new Gunners(world);
+    const n = g.gunners[0], c = n.pos, t: Target = { pos: [c[0] + 150, c[1] + 40, c[2]], vel: [0, 0, 0], mode: 'flying' };
+    let moved = 0;
+    for (let k = 0; k < 120 * 40; k++) {
+      // (Round and round it, in sight.)
+      const a = k * DT * 0.5;
+      // (And up over its roof and down beside its walls: in sight, then hidden, so it has to run for a look.)
+      t.pos = [c[0] + Math.cos(a) * 60, c[1] - 30 + 70 * Math.sin(a * 0.7), c[2] + Math.sin(a) * 60]; t.vel = [-Math.sin(a) * 30, 0, Math.cos(a) * 30];
+      if (t.pos[1] < 2) t.pos[1] = 2;
+      const was = [...n.pos];
+      g.step(t, DT);
+      moved += Math.hypot(n.pos[0] - was[0], n.pos[2] - was[2]);
+      for (const x of g.awake) {
+        expect(x.pos[1]).toBe(x.block.max[1]);
+        expect(x.pos[0]).toBeGreaterThanOrEqual(x.block.min[0]); expect(x.pos[0]).toBeLessThanOrEqual(x.block.max[0]);
+        expect(x.pos[2]).toBeGreaterThanOrEqual(x.block.min[2]); expect(x.pos[2]).toBeLessThanOrEqual(x.block.max[2]);
+      }
+    }
+    expect(moved).toBeGreaterThan(5);
   });
 
-  it('take aim first: nothing is fired until she has been in sight for the whole charge', () => {
-    const g = new Gunners(town);
-    for (const n of g.gunners) n.cool = 0;
-    const t: Target = { pos: [120, 100, 0], vel: [0, 0, 0], mode: 'flying' };
+  it('walk on patrol when there is nothing to shoot at', () => {
+    const g = new Gunners(town), n = g.gunners[0], was = [...n.pos];
+    let fastest = 0, walked = 0;
+    for (let k = 0; k < 120 * 30; k++) {
+      const p = [...n.pos];
+      g.step(still([700, 200, 0]), DT);   // (out of range, near enough to be awake)
+      const v = Math.hypot(n.pos[0] - p[0], n.pos[2] - p[2]) / DT;
+      fastest = Math.max(fastest, v); walked += v * DT;
+    }
+    expect(walked).toBeGreaterThan(8);
+    expect(fastest).toBeCloseTo(WALK, 1);
+    expect(g.fired).toBe(0);
+    void was;
+  });
+
+  it('run to the edge of the roof nearest her when she is hidden from where they stand, then stand and fire', () => {
+    const g = new Gunners(town), n = g.gunners[0];
+    // (Low, beside the building: under the roof's edge from its middle.)
+    const t = still([60, 20, 0]);
+    expect(blocked(town, g.muzzle(n), t.pos)).toBe(true);
+    let fastest = 0, firedMoving = false;
+    for (let k = 0; k < 120 * 8; k++) {
+      const p = [...n.pos], f = g.fired;
+      g.step(t, DT);
+      const v = Math.hypot(n.pos[0] - p[0], n.pos[2] - p[2]) / DT;
+      fastest = Math.max(fastest, v);
+      if (g.fired > f && v > 0.01) firedMoving = true;
+    }
+    expect(fastest).toBeCloseTo(RUN, 1);
+    expect(n.pos[0]).toBeGreaterThan(roof.max[0] - 2);   // (at the east edge, toward her)
+    expect(g.fired).toBeGreaterThan(0);
+    expect(firedMoving).toBe(false);
+  });
+
+  it('take aim first, then fire a burst', () => {
+    const g = new Gunners(town), n = g.gunners[0];
+    n.pos = [13.8, 60, 0]; n.cool = 0;
+    const t = still([200, 90, 0]);
     steps(g, t, AIM_TIME * 0.8, false);
     expect(g.fired).toBe(0);
-    expect(g.gunners[0].aim).toBeGreaterThan(0.5);
-    steps(g, t, AIM_TIME * 0.5, false);
-    expect(g.fired).toBe(1);
+    expect(n.aim).toBeGreaterThan(0.5);
+    steps(g, t, AIM_TIME * 0.4 + 1, false);
+    expect(g.fired).toBe(BURST);
+    // (And goes on: burst after burst while she's there.)
+    steps(g, t, 6, false);
+    expect(g.fired).toBeGreaterThanOrEqual(BURST * 3);
   });
 
   it('hit her if she holds her course', () => {
@@ -50,60 +104,134 @@ describe('the gunners', () => {
     expect(Math.hypot(...hit!)).toBeCloseTo(BOLT_SPEED, 3);
   });
 
-  it('miss her if she turns while the bolt is on its way', () => {
+  it('mostly miss her if she keeps turning', () => {
     const g = new Gunners(town);
-    const t: Target = { pos: [260, 110, -200], vel: [0, 0, 45], mode: 'flying' };
-    let hits = 0, shots = 0;
-    for (let k = 0; k < 120 * 12; k++) {
+    const t: Target = { pos: [260, 140, 0], vel: [0, 0, 50], mode: 'flying' };
+    let hits = 0;
+    for (let k = 0; k < 120 * 30; k++) {
       if (g.step(t, DT)) hits++;
-      // (Each time one's fired, she breaks: a hard turn across her course.)
-      if (g.fired > shots) { shots = g.fired; t.vel = [t.vel[2] * 0.9, t.vel[1] + (shots % 2 ? 14 : -14), -t.vel[0] * 0.9 + 6]; }
+      // (Weaving: a hard turn one way then the other, and up and down, every second or so.)
+      const a = k * DT, turn = 1.3 * Math.sign(Math.sin(a * 2.6)), c = Math.cos(turn * DT), s = Math.sin(turn * DT);
+      t.vel = [t.vel[0] * c - t.vel[2] * s, 22 * Math.sin(a * 3.1), t.vel[0] * s + t.vel[2] * c];
       t.pos = [t.pos[0] + t.vel[0] * DT, t.pos[1] + t.vel[1] * DT, t.pos[2] + t.vel[2] * DT];
-      if (Math.hypot(t.pos[0], t.pos[2]) > GUNNER_RANGE * 0.9) t.vel = [-t.vel[0], t.vel[1], -t.vel[2]];
-      if (t.pos[1] < 80 || t.pos[1] > 300) t.vel[1] = -t.vel[1];
+      // (Kept within reach of it.)
+      const d = Math.hypot(t.pos[0], t.pos[2]);
+      if (d > 330) { const k2 = 330 / d; t.pos = [t.pos[0] * k2, t.pos[1], t.pos[2] * k2]; }
     }
-    expect(shots).toBeGreaterThan(1);
-    expect(hits).toBe(0);
+    expect(g.fired).toBeGreaterThan(BURST * 6);
+    expect(hits / g.fired).toBeLessThan(0.05);
   });
 
-  it('do not shoot what they cannot see, or out of range, or her on her feet or tumbling', () => {
-    // (Behind a wall.)
-    const walled: World = { ...town, blocks: [...town.blocks, { kind: 'rock', min: [40, 0, -80], max: [50, 400, 80] }] };
+  it('shoot at her on her feet too, but not while she is down', () => {
+    const onFoot = new Gunners(town);
+    const hit = steps(onFoot, still([120, 1, 0], 'ground'), 6, false);
+    expect(onFoot.fired).toBeGreaterThan(0);
+    expect(hit).not.toBeNull();
+    const down = new Gunners(town);
+    steps(down, still([120, 1, 0], 'crashed'), 6, false);
+    expect(down.fired).toBe(0);
+  });
+
+  it('do not shoot what they cannot see, or out of range', () => {
+    const walled: World = { ...town, blocks: [...town.blocks, { kind: 'rock', min: [40, 0, -200], max: [50, 400, 200] }] };
     const g = new Gunners(walled, 1);
-    expect(blocked(walled, g.muzzle(g.gunners[0]), [120, 100, 0])).toBe(true);
-    steps(g, { pos: [120, 100, 0], vel: [0, 0, 0], mode: 'flying' }, 6, false);
+    steps(g, still([120, 100, 0]), 6, false);
     expect(g.fired).toBe(0);
     const far = new Gunners(town);
-    steps(far, { pos: [GUNNER_RANGE + 60, 100, 0], vel: [0, 0, 0], mode: 'flying' }, 6, false);
+    steps(far, still([GUNNER_RANGE + 60, 100, 0]), 6, false);
     expect(far.fired).toBe(0);
-    for (const mode of ['ground', 'crashed']) {
-      const h = new Gunners(town);
-      steps(h, { pos: [120, 100, 0], vel: [0, 0, 0], mode }, 6, false);
-      expect(h.fired, mode).toBe(0);
-    }
   });
 
   it('a bolt stops at a building', () => {
     const walled: World = { ...town, blocks: [...town.blocks, { kind: 'rock', min: [140, 0, -80], max: [150, 400, 80] }] };
     const g = new Gunners(walled, 1);
     g.bolts.push({ pos: [20, 100, 0], vel: [BOLT_SPEED, 0, 0], life: 2 });
-    const hit = steps(g, { pos: [200, 100, 0], vel: [0, 0, 0], mode: 'flying' }, 1.5, false);
+    const hit = steps(g, still([200, 100, 0], 'crashed'), 1.5, false);
     expect(hit).toBeNull();
     expect(g.bolts.length).toBe(0);
   });
 
-  it('a bolt that finds her knocks her out of the sky, and she comes round', () => {
+  it('a bolt that finds her knocks her down, in the air or on her feet, and not twice', () => {
     const f = flying(empty, [0, 3000, 0], [0, -10, 50]);
     run(f, 1);
     f.shot([BOLT_SPEED, 0, 0]);
     expect(f.mode).toBe('crashed');
     expect(f.message).toBe('Shot down');
     expect(f.vel[0]).toBeGreaterThan(5);
-    // (On her feet she's left alone.)
-    const g = flying(empty, [0, 3000, 0], [0, -10, 50]);
+    const was = [...f.vel];
+    f.shot([0, 0, BOLT_SPEED]);
+    expect(f.vel).toEqual(was);
+    const g = flying(empty, [0, 3000, 0], [0, 0, 0]);
     (g as unknown as { mode: string }).mode = 'ground';
     g.shot([BOLT_SPEED, 0, 0]);
-    expect(g.mode).toBe('ground');
-    void keys;
+    expect(g.mode).toBe('crashed');
+    expect(g.message).toBe('Shot');
+  });
+});
+
+describe('they are solid', () => {
+  it('something inside one is pushed out of it, the short way', () => {
+    const g = new Gunners(town), n = g.gunners[0];
+    const hit = g.touching([n.pos[0] + 0.3, n.pos[1] + 0.9, n.pos[2]], 0.35, n.pos[1], 1.7)!;
+    expect(hit.gunner).toBe(n);
+    expect(hit.push[0]).toBeCloseTo(0.35 + GIRTH - 0.3, 5);
+    expect(hit.push[1]).toBeCloseTo(0, 5);
+    expect(g.touching([n.pos[0] + 2, n.pos[1] + 0.9, n.pos[2]], 0.35, n.pos[1], 1.7)).toBeNull();
+    // (Over its head, or under its roof: not touching.)
+    expect(g.touching([n.pos[0], n.pos[1] + 6, n.pos[2]], 0.35, n.pos[1] + 5, 1.7)).toBeNull();
+    expect(g.touching([n.pos[0], n.pos[1] - 10, n.pos[2]], 0.35, n.pos[1] - 11, 1.7)).toBeNull();
+  });
+
+  it('flying into one knocks her down', () => {
+    const f = flying(empty, [0, 3000, 0], [0, -10, 50]);
+    f.knock('Flew into a gunner');
+    expect(f.mode).toBe('crashed');
+    expect(f.message).toBe('Flew into a gunner');
+  });
+});
+
+describe('built to scale', () => {
+  it('sight lines through the grid agree with trying every block', () => {
+    const every = (a: Vec3, b: Vec3) => {
+      if (a[1] < 0 || b[1] < 0) return true;
+      const d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+      return world.blocks.some((k) => {
+        let t0 = 0, t1 = 1;
+        for (let c = 0; c < 3 && t0 <= t1; c++) {
+          if (Math.abs(d[c]) < 1e-9) { if (a[c] < k.min[c] || a[c] > k.max[c]) t0 = 2; continue; }
+          const u = (k.min[c] - a[c]) / d[c], v = (k.max[c] - a[c]) / d[c];
+          t0 = Math.max(t0, Math.min(u, v)); t1 = Math.min(t1, Math.max(u, v));
+        }
+        return t0 <= t1;
+      });
+    };
+    let s = 5; const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
+    let yes = 0;
+    for (let i = 0; i < 3000; i++) {
+      const a: Vec3 = [(rnd() - 0.5) * 6000, rnd() * 600, (rnd() - 0.5) * 6000];
+      const b: Vec3 = [a[0] + (rnd() - 0.5) * 900, rnd() * 600, a[2] + (rnd() - 0.5) * 900];
+      const want = every(a, b);
+      expect(blocked(world, a, b)).toBe(want);
+      if (want) yes++;
+    }
+    expect(yes).toBeGreaterThan(50);
+  });
+
+  it('with thousands of them over a huge city, a step only thinks about the few near her', () => {
+    // (A city 30 km across: 10,000 buildings, a gunner on each.)
+    const blocks: Block[] = [];
+    for (let i = 0; i < 100; i++) for (let j = 0; j < 100; j++) blocks.push({ kind: 'rock', min: [i * 300 - 15000, 0, j * 300 - 15000], max: [i * 300 - 15000 + 20, 80, j * 300 - 15000 + 20] });
+    const city: World = { ...empty, blocks, spawn: { pos: [1e6, 0, 1e6], yaw: 0 } };
+    const g = new Gunners(city, 20000, 7, 10);
+    expect(g.gunners.length).toBe(10000);
+    const t: Target = { pos: [100, 150, 100], vel: [40, 0, 0], mode: 'flying' };
+    g.step(t, DT);
+    expect(g.awake.length).toBeLessThan(40);
+    const t0 = performance.now();
+    steps(g, t, 5);
+    const each = (performance.now() - t0) / (5 / DT);
+    // (A step, bolts and all, in well under a tenth of a millisecond... allowing for a slow machine.)
+    expect(each).toBeLessThan(0.5);
+    expect(g.fired).toBeGreaterThan(0);
   });
 });

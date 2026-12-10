@@ -559,13 +559,16 @@ export class Flyer {
    * from where her joints are, carrying this velocity: `ragdoll`), tumbles,
    * and comes round (wake).
    */
-  /** Hit by something in the air (a gunner's bolt, going at `by` m/s): knocked out of the sky, tumbling with some of its push. */
+  /** Hit by a gunner's bolt (going at `by` m/s): knocked down, wherever she is. In the air she tumbles out of the sky; on her feet she's bowled over. (Not while she's already down, or getting up.) */
   shot(by: Vec3) {
-    if (this.mode !== 'flying' && this.mode !== 'air') return;
-    const l = len(by) || 1;
-    for (let i = 0; i < 3; i++) this.vel[i] += (by[i] / l) * 9;
-    this.crash('Shot down');
+    if (this.mode === 'crashed' || (this.mode === 'ground' && this.busy)) return;
+    const l = len(by) || 1, push = this.mode === 'ground' ? 5 : 9;
+    for (let i = 0; i < 3; i++) this.vel[i] += (by[i] / l) * push;
+    if (this.mode === 'ground') this.vel[1] = Math.max(this.vel[1], 2.5);
+    this.crash(this.mode === 'ground' ? 'Shot' : 'Shot down');
   }
+  /** Flown into something that isn't part of the world (a gunner): down she goes. */
+  knock(why: string) { if (this.mode === 'flying') this.crash(why); }
 
   private crash(why: string) {
     this.message = why;

@@ -389,8 +389,15 @@ function frame(now: number) {
     jumpPressed = false;
     flyer.step(c, STEP);
     // (The gunners on the rooftops: aiming, firing, and a bolt finding her.)
-    const struck = gunners.step(flyer, STEP);
+    // (Down, or getting up, she's left alone.)
+    const struck = gunners.step({ pos: flyer.pos, vel: flyer.vel, mode: flyer.mode === 'ground' && flyer.busy ? 'crashed' : flyer.mode }, STEP);
     if (struck) flyer.shot(struck);
+    // And they're solid: on her feet she's stopped by one (walked round, not through); flying into one knocks her down.
+    if (flyer.mode !== 'crashed') {
+      const inWay = gunners.touching(flyer.pos, 0.35, flyer.pos[1] - flyer.hip, 1.7);
+      if (inWay && flyer.mode === 'flying') flyer.knock('Flew into a gunner');
+      else if (inWay) { flyer.pos[0] += inWay.push[0]; flyer.pos[2] += inWay.push[1]; }
+    }
     acc -= STEP;
   }
   // Drawn between the last two steps, by how far the clock is into the next: smooth at any frame rate.

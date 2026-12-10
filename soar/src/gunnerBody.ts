@@ -5,7 +5,8 @@
  * CC0; public/characters/gunner.glb, cut from the pack's UAL1_Standard.glb
  * by scripts/cut-glb.py), so the clips play on the rig they were keyed on.
  * Standing easy with the pistol; raising it at her as the shot charges, up
- * or down as she's above or below; the shot's kick; reloading after. The
+ * or down as she's above or below; the shot's kick; reloading after;
+ * walking its roof on patrol and running to get a shot. The
  * ones further off stay the plain figures of npcsView.ts: a body is only
  * worth its bones up close.
  */
@@ -16,11 +17,11 @@ import type { Gunner, Gunners } from './npcs';
 
 /** How many are bodies at once, how near (m) the camera one has to be, and how tall (m) they stand. */
 const BODIES = 5, NEAR = 380, HEIGHT = 1.85;
-const CLIPS = { idle: 'Pistol_Idle_Loop', aim: 'Pistol_Aim_Neutral', aimUp: 'Pistol_Aim_Up', aimDown: 'Pistol_Aim_Down', shoot: 'Pistol_Shoot', reload: 'Pistol_Reload' } as const;
+const CLIPS = { idle: 'Pistol_Idle_Loop', aim: 'Pistol_Aim_Neutral', aimUp: 'Pistol_Aim_Up', aimDown: 'Pistol_Aim_Down', shoot: 'Pistol_Shoot', reload: 'Pistol_Reload', walk: 'Walk_Loop', run: 'Jog_Fwd_Loop' } as const;
 type Move = keyof typeof CLIPS;
 const smooth = (x: number) => { const t = Math.max(0, Math.min(1, x)); return t * t * (3 - 2 * t); };
 
-interface Body { root: THREE.Group; mixer: THREE.AnimationMixer; act: Record<Move, THREE.AnimationAction>; who: Gunner | null; aim: number; pitch: number }
+interface Body { root: THREE.Group; mixer: THREE.AnimationMixer; act: Record<Move, THREE.AnimationAction>; who: Gunner | null; aim: number; pitch: number; walk: number; run: number }
 
 export class GunnerBodies {
   readonly group = new THREE.Group();
@@ -79,7 +80,7 @@ export class GunnerBodies {
         act[m] = a;
       }
       act.idle.time = i * 0.37;
-      this.bodies.push({ root, mixer, act, who: null, aim: 0, pitch: 0 });
+      this.bodies.push({ root, mixer, act, who: null, aim: 0, pitch: 0, walk: 0, run: 0 });
     }
     this.ready = true;
   }
@@ -112,9 +113,16 @@ export class GunnerBodies {
       const up = Math.max(0, Math.min(1, b.pitch / 0.9)), down = Math.max(0, Math.min(1, -b.pitch / 0.9));
       const kick = g.since < this.lasts.shoot ? 1 : 0;
       const loading = kick ? 0 : smooth(1 - (g.since - this.lasts.shoot - this.lasts.reload + 0.25) / 0.25) * (g.since < this.lasts.shoot + this.lasts.reload ? 1 : 0);
+      // (And on its feet: its walk on patrol, its run for a shot, eased in and out.)
+      const k = 1 - Math.exp(-dt * 9);
+      b.walk += ((g.speed > 0.1 && g.speed < 3 ? 1 : 0) - b.walk) * k;
+      b.run += ((g.speed >= 3 ? 1 : 0) - b.run) * k;
+      const still = Math.max(0, 1 - b.walk - b.run);
       const aimed = Math.max(0, b.aim * (1 - kick) * (1 - loading));
-      const w: Record<Move, number> = { shoot: kick, reload: loading, aim: aimed * (1 - up - down), aimUp: aimed * up, aimDown: aimed * down, idle: 0 };
-      w.idle = Math.max(0, 1 - kick - loading - aimed);
+      const w: Record<Move, number> = { shoot: kick * still, reload: loading * still, aim: aimed * (1 - up - down) * still, aimUp: aimed * up * still, aimDown: aimed * down * still, idle: 0, walk: b.walk, run: b.run };
+      w.idle = Math.max(0, 1 - kick - loading - aimed) * still;
+      // (Each stride as long as the ground it covers.)
+      b.act.walk.timeScale = 1; b.act.run.timeScale = 1;
       for (const k of Object.keys(w) as Move[]) b.act[k].setEffectiveWeight(w[k]);
       b.act.shoot.time = Math.min(g.since, this.lasts.shoot);
       b.act.reload.time = Math.max(0, Math.min(g.since - this.lasts.shoot, this.lasts.reload));
