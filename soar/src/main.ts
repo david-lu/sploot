@@ -217,7 +217,7 @@ function applyOptions() {
   const display = panel.section('Display');
   shown.help = panel.toggle(display, { label: 'Instructions', tip: 'The keys, at the bottom left (H)', value: options.help, set: (v) => show('help', v) });
   shown.hud = panel.toggle(display, { label: 'Flight readout', tip: 'Altitude, airspeed, climb, glide and health, at the top left', value: options.hud, set: (v) => show('hud', v) });
-  shown.anim = panel.toggle(display, { label: 'Animation state', tip: 'How her animation is blended at the moment, at the bottom right (G)', value: options.anim, set: (v) => show('anim', v) });
+  shown.anim = panel.toggle(display, { label: 'Animation state', tip: 'How her animation is blended at the moment, at the top right (G)', value: options.anim, set: (v) => show('anim', v) });
   applyOptions();
   resize();
 }

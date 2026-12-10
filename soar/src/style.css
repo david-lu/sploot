@@ -12,7 +12,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #9cc8ea; fon
 #hud.hidden { display: none; }
 #banner { position: fixed; top: 38%; left: 0; right: var(--panel-w, 0px); text-align: center; font-size: 28px; font-weight: bold; text-shadow: 0 2px 6px rgba(0, 0, 0, 0.5); pointer-events: none; opacity: 0; transition: opacity 0.3s; }
 #banner.show { opacity: 1; }
-#anim { position: fixed; bottom: 12px; right: calc(var(--panel-w, 0px) + 12px); margin: 0; padding: 8px 12px; background: rgba(0, 0, 0, 0.35); border-radius: 6px; font: 12px/1.35 ui-monospace, Menlo, monospace; pointer-events: none; white-space: pre; }
+#anim { position: fixed; top: 12px; right: calc(var(--panel-w, 0px) + 12px); margin: 0; padding: 8px 12px; background: rgba(0, 0, 0, 0.35); border-radius: 6px; font: 12px/1.35 ui-monospace, Menlo, monospace; pointer-events: none; white-space: pre; }
 #anim.hidden { display: none; }
 @media (max-width: 700px) { #anim { display: none; } }
 #paused { position: fixed; inset: 0 var(--panel-w, 0px) 0 0; display: none; flex-direction: column; align-items: center; justify-content: center; gap: 8px; background: rgba(20, 30, 45, 0.45); }
