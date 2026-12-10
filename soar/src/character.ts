@@ -47,9 +47,14 @@ const PICKS: ClipPick[] = [
   { name: 'land', from: 'Land01', once: true },
 ];
 
-/** A running jump's stride in the air: how much of her pose it is at a full run, and how fast it's played (strides a second; a run's is about three times that). */
-const LEAP_SHARE = 0.85, LEAP_PACE = 0.55;
-const MORE_PICKS: ClipPick[] = [{ name: 'getup', from: 'LayToIdle', once: true }];
+/** Where in the leap's take-off clip (s) she leaves the ground: it's played from there. */
+const LEAP_FROM = 0.08;
+const MORE_PICKS: ClipPick[] = [
+  { name: 'getup', from: 'LayToIdle', once: true },
+  { name: 'leapStart', from: 'NinjaJump_Start', once: true },
+  { name: 'leapAir', from: 'NinjaJump_Idle_Loop' },
+  { name: 'leapLand', from: 'NinjaJump_Land', once: true },
+];
 
 /** The blend now, for the HUD: each part's weight (0-1), and what the flight pose is doing. */
 export interface AnimState {
@@ -68,6 +73,8 @@ export class Character {
   /** The pace (m/s) her walk, run and sprint were keyed at, once loaded. */
   readonly pace = { walk: 1.7, run: 3.6, sprint: 6 };
   ready = false;
+  /** For looking at a clip on her (from the console: soar.emma.preview = { clip: 'leapAir', t: 0.5 }). */
+  preview: { clip: string; t: number } | null = null;
 
   private bones = new Map<string, THREE.Bone>();
   /** Joint index → the three.js bone it drives. */
@@ -108,7 +115,6 @@ export class Character {
   private noRagdoll = false;
   /** A running jump: how much of the stride's carried through the air (0-1), and where in the stride she is. */
   private leap = 0;
-  private leapPhase = 0;
   private wakeTurn = new THREE.Quaternion();
   /** The flight pose's springs (each limb's aim, and the head's look). */
   private springs = new Map<string, { p: V3; v: V3 }>();
@@ -296,24 +302,24 @@ export class Character {
     sampleClip(C.jump!, J0 ? this.airT : 0, J, P.jump, false);
     sampleClip(C.fall!, this.time, J, P.fall);
     blendPoses(P.air, [[P.jump, 1 - falling], [P.fall, falling]]);
-    // A running jump. Off a run she doesn't gather both legs under her as
-    // from a standstill: she leaves the ground mid-stride and carries the
-    // stride through the air, one knee driving forward and the other leg
-    // trailing, arms still pumping, slowed (a long jumper's stride). It's
-    // her own run or sprint clip, from the step she took off on, played at
-    // a third of its pace while she's up. The faster she's going, the more
-    // of it; and none of it once she's falling a long way.
+    // A running jump: an animator's leap (Quaternius's Universal Animation
+    // Library 2, CC0). Off a run she doesn't gather both legs under her as
+    // from a standstill: she drives off one foot and goes through the air
+    // with a knee tucked under her, the other leg reaching ahead and her
+    // arms swept back, held until she lands or the suit opens. The clip's
+    // played from her push-off (its crouch before that is the run she's
+    // already done). The faster she's going, the more of it; and none of
+    // it once she's falling a long way.
     const across = Math.hypot(f.vel[0], f.vel[2]);
-    const leapTo = f.mode === 'air' ? smooth01((across - this.pace.walk) / Math.max(0.5, this.pace.run - this.pace.walk)) * (1 - falling) : 0;
-    this.leap += (leapTo - this.leap) * (1 - Math.exp(-dt * (leapTo > this.leap ? 14 : 7)));
-    if (inAir) this.leapPhase = (this.leapPhase + dt * LEAP_PACE) % 1; else this.leapPhase = st.phase;
+    // (Coming down onto the ground she lets her legs out of the tuck to meet it.)
+    const legsOut = f.vel[1] < 0 ? smooth01((f.altitude - f.hip - 0.1) / 0.7) : 1;
+    const leapTo = f.mode === 'air' ? smooth01((across - this.pace.walk) / Math.max(0.5, this.pace.run - this.pace.walk)) * (1 - falling) * legsOut : 0;
+    this.leap += (leapTo - this.leap) * (1 - Math.exp(-dt * (leapTo > this.leap ? 18 : 11)));
     st.leap = this.leap * airW;
     if (this.leap > 1e-3) {
-      const fast = clamp((across - this.pace.run) / Math.max(0.5, this.pace.sprint - this.pace.run));
-      sampleClip(C.run!, this.leapPhase * C.run!.duration, J, P.key);
-      sampleClip(C.sprint!, this.leapPhase * C.sprint!.duration, J, P.tmp);
-      blendPoses(P.land, [[P.key, 1 - fast], [P.tmp, fast]]);
-      blendPoses(P.tmp, [[P.air, 1 - LEAP_SHARE * this.leap], [P.land, LEAP_SHARE * this.leap]]);
+      const S = C.leapStart!, L = C.leapAir!, t = LEAP_FROM + this.airTime;
+      if (t < S.duration) sampleClip(S, t, J, P.key, false); else sampleClip(L, (t - S.duration) % L.duration, J, P.key);
+      blendPoses(P.tmp, [[P.air, 1 - this.leap], [P.key, this.leap]]);
       P.air.copy(P.tmp);
     }
     blendPoses(P.out, [[P.ground, 1 - airW], [P.air, airW]]);
@@ -351,6 +357,7 @@ export class Character {
       const out = axisAngle([0, 0, 1], side * 0.22 * st.brake), fwd = axisAngle([1, 0, 0], 0.3 * st.brake);
       P.out.r.set(qnormal(qmul(qmul(fwd, out), [P.out.r[j * 4], P.out.r[j * 4 + 1], P.out.r[j * 4 + 2], P.out.r[j * 4 + 3]])), j * 4);
     }
+    if (this.preview && this.clips[this.preview.clip]) sampleClip(this.clips[this.preview.clip]!, this.preview.t, J, P.out, false);
     this.write(P.out);
 
     // --- Where she is: the root at her hips, the lowest foot kept on the floor.
