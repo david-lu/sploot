@@ -134,12 +134,13 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyT') flyer.toTower();
   if (e.code === 'KeyG') document.getElementById('anim')!.classList.toggle('hidden');
   if (e.code === 'KeyH') document.getElementById('help')!.classList.toggle('hidden');
+  if (e.code === 'KeyV' && !e.repeat) { cam.mode = cam.mode === 'path' ? 'body' : 'path'; banner(cam.mode === 'path' ? 'Camera: follows your path' : 'Camera: motion sickness mode', 1.5); }
 });
 window.addEventListener('keyup', (e) => keys.delete(e.code));
 window.addEventListener('blur', () => keys.clear());
 
 // The camera: orbited by dragging, zoomed by the wheel.
-const cam = { yaw: world.spawn.yaw, pitch: 0.25, offYaw: 0, offPitch: 0, zoom: 1, dragging: false, lastDrag: -10 };
+const cam = { /** Flying: 'path' follows the way she's going and stays level where it can; 'body' is motion sickness mode: locked to her, roll and all. (V switches.) */ mode: 'path' as 'path' | 'body', yaw: world.spawn.yaw, pitch: 0.25, offYaw: 0, offPitch: 0, zoom: 1, dragging: false, lastDrag: -10 };
 const canvas = renderer.domElement;
 canvas.addEventListener('pointerdown', (e) => { cam.dragging = true; canvas.setPointerCapture(e.pointerId); });
 canvas.addEventListener('pointerup', () => { cam.dragging = false; });
@@ -167,6 +168,8 @@ const controls = (): Controls => ({
 // --- The chase camera ---
 /** Flying: how fast (1/s) the camera turns to stay behind her, and how far above her line it sits (radians). */
 const CAMERA_TURNS = 5, CAMERA_ABOVE = 0.2;
+/** … and, following her path, how fast (1/s) it levels to the horizon when she's flying level. */
+const CAMERA_LEVELS = 2.5;
 const eased = { pos: new THREE.Vector3(), q: new THREE.Quaternion(), hers: false, settle: 0, roll: 0, dist: 5, lift: 0.55, follow: 20, init: false };
 function placeCamera(dt: number) {
   const flying = flyer.mode === 'flying';
@@ -183,17 +186,37 @@ function placeCamera(dt: number) {
   eased.dist += ((flying ? 4.2 : 4.5) * cam.zoom - eased.dist) * k(2);
   let target: THREE.Vector3, look: THREE.Vector3;
   if (flying) {
-    // Flying, the camera is hers: it rides behind and above her in her own
-    // frame (her nose ahead, her back up) and turns as she turns, by the
-    // shortest way round each time. There's no compass heading or horizon in
-    // it, so nothing to lose when she points straight up, goes over the top
-    // or rolls: it simply stays behind her. A drag looks round her, and
-    // eases back a second after you let go.
-    const f = new THREE.Vector3(...flyer.bodyForward), u = new THREE.Vector3(...flyer.bodyUp);
-    const hers = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(f, u), u, f.clone().negate()));
+    // Flying, the camera has a frame of its own (a turn in space, not a compass heading and a pitch about the
+    // upright), so there's no pole for it to flip at when she points straight up or goes over the top.
     // (Picked up from wherever it's looking as she takes off.)
     if (!eased.hers) { eased.q.copy(camera.quaternion); eased.hers = true; }
-    eased.q.slerp(hers, k(CAMERA_TURNS));
+    if (cam.mode === 'body') {
+      // Hers: behind and above her by her own nose and back, turning as she turns, roll and all. The world
+      // spins when she does.
+      const f = new THREE.Vector3(...flyer.bodyForward), u = new THREE.Vector3(...flyer.bodyUp);
+      const hers = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(f, u), u, f.clone().negate()));
+      eased.q.slerp(hers, k(CAMERA_TURNS));
+    } else {
+      // Her path's: it looks the way she's going, and nothing else of hers turns it. Each frame it's swung the
+      // shortest way from where it looks to where she's heading, which carries its own up along with it (no
+      // roll comes in from the turn, and none from her rolling or spinning about her own length: that shows
+      // on her, not on the world). Then it's levelled toward the horizon, gently, and only as far as there is
+      // a horizon to level to: looking straight up or down it keeps whatever up it has.
+      const v = new THREE.Vector3(...flyer.vel);
+      const way = v.length() > 4 ? v.normalize() : new THREE.Vector3(...flyer.bodyForward);
+      const looks = new THREE.Vector3(0, 0, -1).applyQuaternion(eased.q);
+      const swung = new THREE.Quaternion().setFromUnitVectors(looks, way).multiply(eased.q);
+      eased.q.slerp(swung, k(CAMERA_TURNS));
+      const ahead = new THREE.Vector3(0, 0, -1).applyQuaternion(eased.q), up = new THREE.Vector3(0, 1, 0).applyQuaternion(eased.q);
+      const flat = 1 - ahead.y * ahead.y;
+      if (flat > 1e-4) {
+        // (Level, with a little of her bank in it.)
+        const level = new THREE.Vector3(0, 1, 0).addScaledVector(ahead, -ahead.y).normalize(), side = new THREE.Vector3().crossVectors(ahead, level);
+        const tilt = Math.atan2(up.dot(side), up.dot(level)) - flyer.bank * 0.3;
+        eased.q.premultiply(new THREE.Quaternion().setFromAxisAngle(ahead, -tilt * k(CAMERA_LEVELS) * flat * flat));
+      }
+      eased.q.normalize();
+    }
     if (!cam.dragging && clock - cam.lastDrag > 1) { cam.offYaw *= 1 - k(2); cam.offPitch *= 1 - k(2); }
     const q = eased.q.clone()
       .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), cam.offYaw))
