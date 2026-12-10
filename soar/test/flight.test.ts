@@ -582,3 +582,63 @@ describe('pitching', () => {
     expect(deg(climb(f.vel))).toBeLessThan(0);
   });
 });
+
+describe('steering by the camera', () => {
+  const turned = (f: Flyer, held: object, t = 2) => { const h0 = heading(f.vel); run(f, t, keys(held)); return wrap(heading(f.vel) - h0); };
+  /** A camera level behind her: its right and up. */
+  const behind = (f: Flyer): [Vec3, Vec3] => { const h = heading(f.vel); return [[-Math.cos(h), 0, Math.sin(h)], [0, 1, 0]]; };
+
+  it('level and behind her, it is the same as the keys alone', () => {
+    const a = gliding(), b = gliding();
+    const plain = turned(a, { right: true }), by = turned(b, { right: true, steer: behind(b) });
+    expect(plain).not.toBe(0);
+    expect(by).toBeCloseTo(plain, 1);
+    const c = gliding(), d = gliding();
+    run(c, 1.5, keys({ back: true })); run(d, 1.5, keys({ back: true, steer: behind(d) }));
+    expect(climb(d.vel)).toBeCloseTo(climb(c.vel), 1);
+  });
+
+  it('goes by the picture, not by her: with the camera the other way up, right on the screen is her left', () => {
+    const f = gliding(), [r, u] = behind(f);
+    const flipped: [Vec3, Vec3] = [[-r[0], -r[1], -r[2]], [-u[0], -u[1], -u[2]]];
+    const plain = turned(gliding(), { right: true });
+    expect(Math.sign(turned(f, { right: true, steer: flipped }))).toBe(-Math.sign(plain));
+  });
+
+  it('straight up, where the world has no horizon to bank from, she banks and turns by the picture', () => {
+    // (The camera under her, looking up: its right is +x, its up +z.)
+    const steer: [Vec3, Vec3] = [[1, 0, 0], [0, 0, 1]];
+    for (const back of [[0, 0, 1], [0, 0, -1], [1, 0, 0]] as Vec3[]) {
+      const f = flying(empty, [0, 5000, 0], [0, 70, 0]);
+      f.bodyForward = [0, 1, 0]; f.bodyUp = back;
+      run(f, 2.2, keys({ right: true, steer }));
+      expect(f.vel[0], `back to ${back}`).toBeGreaterThan(4);
+      expect(Math.abs(f.vel[2]), `back to ${back}`).toBeLessThan(f.vel[0]);
+    }
+    // (Started with her back turned right away from it, she has to roll round first: it takes longer, and she gets there.)
+    const f = flying(empty, [0, 5000, 0], [0, 70, 0]);
+    f.bodyForward = [0, 1, 0]; f.bodyUp = [-1, 0, 0];
+    const before = f.vel[0];
+    run(f, 1.5, keys({ right: true, steer }));
+    const mid = f.vel[0];
+    run(f, 2, keys({ right: true, steer }));
+    expect(f.vel[0]).toBeGreaterThan(mid);
+    expect(before).toBe(0);
+  });
+
+  it('over the top of a loop nothing swaps: her bank stays what it was, by the picture', () => {
+    // (Nose through the vertical and onto her back, the camera's up carried round with her: by the world's up her bank would jump half a turn.)
+    const tip = (pitch: number): [Vec3, Vec3] => [[Math.sin(pitch), Math.cos(pitch), 0], [-Math.cos(pitch), Math.sin(pitch), 0]]; // [nose, back], pitching up about z
+    let last = 0, worst = 0;
+    for (let p = 1.2; p < 1.95; p += 0.02) {
+      const f = flying(empty, [0, 5000, 0], [60, 0, 0]);
+      const [nose, back] = tip(p);
+      f.bodyForward = nose; f.bodyUp = back; f.vel = [nose[0] * 60, nose[1] * 60, nose[2] * 60];
+      f.step(keys({ steer: [[0, 0, 1], back] }), DT);
+      if (p > 1.2) worst = Math.max(worst, Math.abs(f.bank - last));
+      last = f.bank;
+    }
+    expect(worst).toBeLessThan(0.1);
+  });
+
+});

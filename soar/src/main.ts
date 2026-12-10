@@ -9,7 +9,7 @@ import animationsUrl from '../../monet/public/animations/iglesias.glb?url';
 import { Character } from './character';
 import { type Controls, Flyer, LANDING_TIME } from './flight';
 import { SKY, WorldView } from './scene';
-import { UPDRAFT_NAMES, floorBelow, makeWorld } from './world';
+import { UPDRAFT_NAMES, floorBelow, makeWorld, type Vec3 } from './world';
 
 const world = makeWorld();
 const flyer = new Flyer(world);
@@ -142,6 +142,12 @@ window.addEventListener('blur', () => keys.clear());
 const cam = { /** Flying: 'path' follows the way she's going and stays level where it can; 'body' is motion sickness mode: locked to her, roll and all. (A tick box on the pause screen.) */ mode: 'path' as 'path' | 'body', yaw: world.spawn.yaw, pitch: 0.25, offYaw: 0, offPitch: 0, zoom: 1, dragging: false, lastDrag: -10 };
 const canvas = renderer.domElement;
 
+/** The flight camera's own right and up, in the world (its frame before any look-round or tilt is put on it). */
+function steerAxes(): [Vec3, Vec3] {
+  const r = new THREE.Vector3(1, 0, 0).applyQuaternion(eased.q), u = new THREE.Vector3(0, 1, 0).applyQuaternion(eased.q);
+  return [[r.x, r.y, r.z], [u.x, u.y, u.z]];
+}
+
 // The options, on the pause screen. (Kept between visits where the browser lets it.)
 {
   const sick = document.getElementById('opt-sick') as HTMLInputElement;
@@ -174,6 +180,8 @@ const controls = (): Controls => ({
   brake: keys.has('Space'),
   jump: false,
   cameraYaw: cam.yaw,
+  // (Following her path, the keys steer by the picture: its right and its up.)
+  steer: flyer.mode === 'flying' && cam.mode === 'path' && eased.hers ? steerAxes() : undefined,
 });
 
 // --- The chase camera ---
@@ -221,9 +229,8 @@ function placeCamera(dt: number) {
       const ahead = new THREE.Vector3(0, 0, -1).applyQuaternion(eased.q), up = new THREE.Vector3(0, 1, 0).applyQuaternion(eased.q);
       const flat = 1 - ahead.y * ahead.y;
       if (flat > 1e-4) {
-        // (Level, with a little of her bank in it.)
         const level = new THREE.Vector3(0, 1, 0).addScaledVector(ahead, -ahead.y).normalize(), side = new THREE.Vector3().crossVectors(ahead, level);
-        const tilt = Math.atan2(up.dot(side), up.dot(level)) - flyer.bank * 0.3;
+        const tilt = Math.atan2(up.dot(side), up.dot(level));
         eased.q.premultiply(new THREE.Quaternion().setFromAxisAngle(ahead, -tilt * k(CAMERA_LEVELS) * flat * flat));
       }
       eased.q.normalize();
@@ -235,7 +242,8 @@ function placeCamera(dt: number) {
     look = new THREE.Vector3(0, 0, -1).applyQuaternion(q);
     camera.up.set(0, 1, 0).applyQuaternion(q);
     target = new THREE.Vector3(at[0], at[1], at[2]).addScaledVector(new THREE.Vector3(0, 1, 0).applyQuaternion(eased.q), eased.lift);
-    eased.roll = 0;
+    // (A little of her bank in the picture, on top: not part of the frame she's flown by.)
+    eased.roll += ((cam.mode === 'path' ? flyer.bank * 0.3 : 0) - eased.roll) * k(3);
   } else {
     if (eased.hers) {
       // Back on her feet (or falling without the suit): the camera goes back to turning about the upright, from where it's looking now.
@@ -263,6 +271,7 @@ function placeCamera(dt: number) {
   camera.position.copy(eased.pos);
   if (flying) {
     camera.lookAt(target);
+    camera.rotateZ(-eased.roll);
   } else {
     // (Whatever tilt the flight left it with is levelled off over a moment, not dropped.)
     const tilted = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion);

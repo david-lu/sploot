@@ -41,6 +41,12 @@ export interface Controls {
   brake?: boolean;
   /** Which way the camera looks (radians about y; 0 looks along +z), for walking. */
   cameraYaw: number;
+  /**
+   * Flying: the camera's right and up (world, unit). With these she's flown by the picture: its up is the up she
+   * banks from and turns about, in place of the world's, so A and D turn her path to the left and right of the
+   * screen and S and W up and down it, whichever way up or round she is. Without them, up is the world's.
+   */
+  steer?: [Vec3, Vec3];
 }
 
 const G = 9.81;
@@ -398,16 +404,26 @@ export class Flyer {
     // Left alone in a steep dive (just jumped, say), she pulls out by herself.
     const steep = Math.max(0, -v[1] / Math.max(len(v), 0.5) - 0.45) / 0.55;
     const glide = AOA_GLIDE + (AOA_FLARE - AOA_GLIDE) * Math.min(1, steep);
-    this.lean = ease(this.lean, ((c.right ? 1 : 0) - (c.left ? 1 : 0)) * BANK_MAX, 3.5, dt);
+    // The stick: across (right +) and up (pull +).
+    const sx = (c.right ? 1 : 0) - (c.left ? 1 : 0), sy = (c.back ? 1 : 0) - (c.forward ? 1 : 0);
+    // Which way is up, for banking and turning. By herself it's the world's: she banks from the horizon and
+    // turns about the vertical. But that one fixed axis is a pole: nose straight up there's no horizon to bank
+    // from, and tipping over the top the horizon's "up" swaps sides under her, so she half-rolls to find it
+    // and everything hung on it (her bank, her turn) swaps with it. Flown by the camera, up is the picture's
+    // instead: carried round with her path through a climb or a loop, never swapping, and level with the
+    // world's whenever she's flying level. So she banks and turns by the screen, whichever way up she is.
+    const A: Vec3 = c.steer ? c.steer[1] : [0, 1, 0];
+    this.lean = ease(this.lean, sx * BANK_MAX, 3.5, dt);
     // Banked, she pulls harder too, so the turn is tight rather than a slide.
     // (Round the horizon, that is: climbing or diving steeply there's no turn to pull into.)
-    const level = this.bodyForward[0] ** 2 + this.bodyForward[2] ** 2;
+    const along0 = dot(this.bodyForward, A), level = Math.max(0, 1 - along0 * along0);
     // (Leant into a line's bend as much as into a turn of her own: either way she's banked, and pulls.)
     const pull = 0.3 * Math.abs(Math.sin(this.lean + this.ride * (1 - Math.abs(this.lean) / BANK_LIMIT))) * level;
-    const aoaTo = c.forward && !c.back ? AOA_DIVE : c.back && !c.forward ? AOA_FLARE : Math.min(AOA_FLARE, glide + pull + 0.25 * this.airBrake);
+    const held = Math.min(AOA_FLARE, glide + pull + 0.25 * this.airBrake);
+    const aoaTo = sy > 0 ? held + (AOA_FLARE - held) * sy : sy < 0 ? held + (held - AOA_DIVE) * sy : held;
     this.aoa = ease(this.aoa, aoaTo, STICK, dt);
     // (How hard she's working the suit: 0 holding the glide, 1 at the stick's end either way.)
-    const work = Math.min(1, this.aoa > glide ? (this.aoa - glide) / Math.max(0.05, AOA_FLARE - glide) : (glide - this.aoa) / (glide - AOA_DIVE)) * (c.forward !== c.back ? 1 : 0);
+    const work = Math.min(1, this.aoa > glide ? (this.aoa - glide) / Math.max(0.05, AOA_FLARE - glide) : (glide - this.aoa) / (glide - AOA_DIVE)) * Math.min(1, Math.abs(sy) * 4);
     this.work = ease(this.work, work, STICK, dt);
     // (Shift still held from a sprint off the edge doesn't tuck as the suit opens.)
     if (!c.shift) this.tuckArmed = true;
@@ -460,8 +476,9 @@ export class Flyer {
     // carrying her round its curve), she leans to where gravity and that push
     // together feel straight down her front, atan(push / g). (Nose straight
     // up or down there's no horizon to bank from: the hold fades with it.)
-    const flat = Math.hypot(f[0], f[2]);
-    const uH = norm([-f[0] * f[1], 1 - f[1] * f[1], -f[2] * f[1]]), rH = cross(f, uH);
+    const fa = dot(f, A), across: Vec3 = [A[0] - f[0] * fa, A[1] - f[1] * fa, A[2] - f[2] * fa];
+    const flat = len(across);
+    const uH = norm(across), rH = cross(f, uH);
     this.bank = Math.atan2(dot(cross(uH, u), f), dot(uH, u)) * Math.min(1, flat * 3);
     this.visualBank = this.bank;
     // (The bend's own pull, that is: not each nudge back toward the line's middle as she drifts a metre either
@@ -498,7 +515,7 @@ export class Flyer {
     // rate eases toward what the bank asks.
     const ask = (-TURN_RATE * Math.sin(this.bank) / Math.sin(BANK_MAX)) * this.suit * Math.min(1, flat * 2);
     this.spin += (ask - this.spin) * (1 - Math.exp(-dt / SPIN_LAG));
-    const Y: Vec3 = [0, 1, 0], turned = this.spin * dt;
+    const Y = A, turned = this.spin * dt;
     f = spun(f, Y, turned); u = spun(u, Y, turned);
     { const t = spun(v, Y, turned); v[0] = t[0]; v[1] = t[1]; v[2] = t[2]; } this.omega = spun(w, Y, turned);
     this.bodyForward = f; this.bodyUp = u;
