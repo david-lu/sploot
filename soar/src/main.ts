@@ -909,7 +909,7 @@ function frame(now: number) {
   listen();
   collisions();
   BUILDING_SATURATION.value = options.buildingSat;
-  city.update(camera.position, options.draw, dt || 1 / 60, options.detail);
+  if (city.update(camera.position, options.draw, dt || 1 / 60, options.detail, camera, sun.castShadow ? SHADOW_REACH : 0)) cloudRenderer.shadowsStale = true;
   sky.follow(camera, sun.position);
   shadows();
   glare.update(camera, sun.position, dt || 1 / 60);
@@ -968,9 +968,16 @@ function followShadows() {
   const dir = SHADOW_TMP.dir.copy(sun.position).normalize();
   const rot = SHADOW_TMP.rot.lookAt(dir, SHADOW_TMP.zero, Math.abs(dir.y) > 0.99 ? SHADOW_TMP.north : SHADOW_TMP.up);
   const p = SHADOW_TMP.p.copy(camera.position).applyMatrix4(SHADOW_TMP.inv.copy(rot).transpose());
-  const texel = (2 * SHADOW_REACH) / SHADOW_MAP;
-  p.set(Math.round(p.x / texel) * texel, Math.round(p.y / texel) * texel, Math.round(p.z / texel) * texel).applyMatrix4(rot);
+  // (In steps of an eighth of its reach, a whole number of texels: what casts the shadows stands still, so between
+  // steps the map made last time is still right and isn't made again. clouds.ts: shadowsKept.)
+  const step = ((2 * SHADOW_REACH) / SHADOW_MAP) * (SHADOW_MAP / 16);
+  p.set(Math.round(p.x / step) * step, Math.round(p.y / step) * step, Math.round(p.z / step) * step).applyMatrix4(rot);
+  const key = `${p.x.toFixed(1)},${p.y.toFixed(1)},${p.z.toFixed(1)},${dir.x.toFixed(4)},${dir.y.toFixed(4)},${dir.z.toFixed(4)},${SHADOW_REACH},${sun.castShadow}`;
+  if (key !== shadowKey) { shadowKey = key; cloudRenderer.shadowsStale = true; }
+  cloudRenderer.shadowsKept = true;
   sunRig.position.copy(p);
-  for (const root of [emma.root, emma.wings, gunnerBodies.group, gunnersView.group]) root.traverse((o) => { o.receiveShadow = true; });
+  // (Her and the gunners' meshes come and go as they load: looked over now and then, not every frame.)
+  if (shadowLook++ % 30 === 0) for (const root of [emma.root, emma.wings, gunnerBodies.group, gunnersView.group]) root.traverse((o) => { o.receiveShadow = true; });
 }
+let shadowKey = '', shadowLook = 0;
 const SHADOW_TMP = { dir: new THREE.Vector3(), zero: new THREE.Vector3(), up: new THREE.Vector3(0, 1, 0), north: new THREE.Vector3(0, 0, 1), rot: new THREE.Matrix4(), inv: new THREE.Matrix4(), p: new THREE.Vector3() };

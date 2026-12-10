@@ -45,6 +45,8 @@ export class City {
   /** Each building's walls for the physics: positions (as the file packs them) and triangles, and the matrix that unpacks them. */
   private walls: { at: THREE.BufferAttribute; index: Uint32Array; unpack: THREE.Matrix4 }[] = [];
   private clock = 1;
+  /** A tally of what's near enough to cast shadows, and as which version (see update). */
+  private casters = 0;
   /** The buildings' materials (their concrete's colour is the texture's, times a brightness and a tint: setTone). */
   private materials: THREE.MeshLambertMaterial[] = [];
   private tone = new THREE.Color(LIFT, LIFT, LIFT);
@@ -205,8 +207,14 @@ export class City {
    * Which version each storey's drawn as by how far it is (none at all past `far`, m; `detail` scales how far the
    * better ones reach), one dissolving into the next where that's changed.
    */
-  update(eye: THREE.Vector3, far: number, dt: number, detail = 1) {
-    if (!this.ready) return;
+  update(eye: THREE.Vector3, far: number, dt: number, detail = 1, camera?: THREE.Camera, shadowReach = Infinity): boolean {
+    if (!this.ready) return false;
+    // What the camera can't see isn't drawn at all: most of the city, most of the time. But for what's near enough to
+    // throw its shadow into the picture (within the shadows' reach of the eye), which is drawn wherever it is; and
+    // only the versions that near cast shadows, so the sun's shadow map isn't filled with the far city each time.
+    if (camera) FRUSTUM.setFromProjectionMatrix(VIEW.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    const casts = shadowReach * 1.5 + 100;
+    let casters = 0;
     const look = (this.clock += dt) >= 0.2;
     if (look) this.clock = 0;
     const n = this.kinds.map(() => [0, 0, 0]);
@@ -228,6 +236,9 @@ export class City {
         if (want !== s.lod) { s.from = want < 0 || s.lod < 0 ? -1 : s.lod; s.lod = want; s.t = s.from < 0 ? 1 : 0; }
       }
       if (s.lod < 0) continue;
+      const d = s.centre.distanceTo(eye) - s.reach;
+      if (d < casts) casters = (casters * 31 + (s.lod + 1) * 7 + (s.t < 1 ? s.from + 2 : 0) + s.centre.x) | 0;
+      else if (camera && !FRUSTUM.intersectsSphere(BALL.set(s.centre, s.reach * 1.1 + 20))) { if (s.t < 1) s.t = Math.min(1, s.t + dt / DISSOLVE); continue; }
       if (s.t < 1) {
         s.t = Math.min(1, s.t + dt / DISSOLVE);
         // (The new one through the holes in the old: `fade` positive keeps that share of its dots, negative all but.)
@@ -238,13 +249,20 @@ export class City {
     this.kinds.forEach((k, i) => k.lods.forEach((list, lod) => {
       for (const mesh of list) {
         mesh.count = n[i][lod];
+        // (The near version always casts; a further one only where the shadows reach as far as it starts.)
+        mesh.castShadow = lod === 0 || shadowReach > (lod === 1 ? NEAR : MID) * detail * (1 - SLACK);
         mesh.instanceMatrix.needsUpdate = true;
         if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
         (mesh.geometry.getAttribute('fade') as THREE.InstancedBufferAttribute).needsUpdate = true;
       }
     }));
+    // (Whether what casts shadows has changed since last time: the sun's shadow map need only be made again then.)
+    const changed = casters !== this.casters;
+    this.casters = casters;
+    return changed;
   }
 }
+const FRUSTUM = new THREE.Frustum(), VIEW = new THREE.Matrix4(), BALL = new THREE.Sphere();
 
 /** How much brighter than its texture a building's drawn. */
 const LIFT = 1.7;
