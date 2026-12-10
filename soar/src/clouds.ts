@@ -63,6 +63,13 @@ export class CloudRenderer {
 
   /** The light whose shadows (the buildings') fall on the clouds too, once it has some. */
   private shadowLight?: THREE.DirectionalLight;
+  /**
+   * The sun's shadow map is made again each frame, unless `shadowsKept`: then only on a frame `shadowsStale` has been
+   * set for (what casts them stands still, so main.ts sets it when the shadow box moves, the sun does, or a building
+   * near enough to cast changes).
+   */
+  shadowsKept = false;
+  shadowsStale = true;
   /** Her own shadow (see playerShadow): her meshes, where she is, whether it's on, how dark (the sun's share of the light). */
   private player?: { roots: THREE.Object3D[]; at: THREE.Vector3; on: boolean };
   playerShadowStrength = 0.6;
@@ -275,7 +282,7 @@ export class CloudRenderer {
     const autoClear = r.autoClear, target = r.getRenderTarget();
 
     // 1. The solid world, to a target with its depth. (Its shadows made once a frame, here, not again for the see-through things.)
-    if (r.shadowMap.enabled) { r.shadowMap.autoUpdate = false; r.shadowMap.needsUpdate = true; }
+    if (r.shadowMap.enabled) { r.shadowMap.autoUpdate = false; r.shadowMap.needsUpdate = this.shadowsStale; this.shadowsStale = !this.shadowsKept; }
     // (Without three's flat fog: the haze is put on afterwards, by distance and by how lit each thing is, in step 4.)
     const fog = scene.fog;
     scene.fog = null;
