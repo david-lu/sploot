@@ -21,3 +21,5 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #9cc8ea; fon
 #options label { display: flex; align-items: baseline; gap: 8px; cursor: pointer; }
 #options i { opacity: 0.65; font-style: normal; font-size: 0.85em; }
 #options input { accent-color: #ff6a1a; transform: translateY(1px); }
+
+body.mouse canvas { cursor: none; }

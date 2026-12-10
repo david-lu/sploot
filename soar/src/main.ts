@@ -126,7 +126,8 @@ let paused = false;
 let jumpPressed = false;
 window.addEventListener('keydown', (e) => {
   if (e.repeat) return;
-  if (e.code === 'Escape') { paused = !paused; document.getElementById('paused')!.classList.toggle('show', paused); keys.clear(); return; }
+  if (e.code === 'Tab') { e.preventDefault(); if (!paused) mouseMode(!cam.free); return; }
+  if (e.code === 'Escape') { paused = !paused; if (paused) mouseMode(false); document.getElementById('paused')!.classList.toggle('show', paused); keys.clear(); return; }
   if (paused) return;
   keys.add(e.code);
   if (e.code === 'Space') { jumpPressed = true; e.preventDefault(); }
@@ -139,7 +140,7 @@ window.addEventListener('keyup', (e) => keys.delete(e.code));
 window.addEventListener('blur', () => keys.clear());
 
 // The camera: orbited by dragging, zoomed by the wheel.
-const cam = { /** Flying: 'path' follows the way she's going and stays level where it can; 'body' is motion sickness mode: locked to her, roll and all. (A tick box on the pause screen.) */ mode: 'path' as 'path' | 'body', yaw: world.spawn.yaw, pitch: 0.25, offYaw: 0, offPitch: 0, zoom: 1, dragging: false, lastDrag: -10 };
+const cam = { /** Flying: 'path' follows the way she's going and stays level where it can; 'body' is motion sickness mode: locked to her, roll and all. (A tick box on the pause screen.) */ mode: 'path' as 'path' | 'body', yaw: world.spawn.yaw, pitch: 0.25, offYaw: 0, offPitch: 0, zoom: 1, dragging: false, /** Mouse mode: the mouse looks round without a button held. */ free: false, lastDrag: -10 };
 const canvas = renderer.domElement;
 
 /** The flight camera's own right and up, in the world (its frame before any look-round or tilt is put on it). */
@@ -161,8 +162,22 @@ function steerAxes(): [Vec3, Vec3] {
 }
 canvas.addEventListener('pointerdown', (e) => { cam.dragging = true; canvas.setPointerCapture(e.pointerId); });
 canvas.addEventListener('pointerup', () => { cam.dragging = false; });
+// Mouse mode (Tab, or a double-click, in and out; as sploot's own viewer has it): the pointer is locked to the
+// picture and hidden, and the mouse looks round without a button held. Escape leaves it too. (Where the browser
+// won't lock the pointer, the mouse still looks round unheld, the pointer left showing.)
+function mouseMode(on: boolean) {
+  if (on === cam.free) return;
+  cam.free = on;
+  if (on) {
+    try { const r = (canvas.requestPointerLock as () => Promise<void> | void)(); if (r instanceof Promise) r.catch(() => {}); } catch { /* (no pointer lock: unlocked, then) */ }
+  } else if (document.pointerLockElement === canvas) document.exitPointerLock();
+  document.body.classList.toggle('mouse', on);
+}
+// (Left by the browser: Escape, or the window losing focus.)
+document.addEventListener('pointerlockchange', () => { if (document.pointerLockElement !== canvas && cam.free) mouseMode(false); });
+canvas.addEventListener('dblclick', (e) => { e.preventDefault(); if (!paused) mouseMode(!cam.free); });
 canvas.addEventListener('pointermove', (e) => {
-  if (!cam.dragging) return;
+  if (!cam.dragging && !cam.free) return;
   const k = 0.005;
   if (flyer.mode === 'flying') { cam.offYaw -= e.movementX * k; cam.offPitch += e.movementY * k; }
   else { cam.yaw -= e.movementX * k; cam.pitch += e.movementY * k; }
@@ -247,7 +262,8 @@ function placeCamera(dt: number) {
       }
       eased.q.normalize();
     }
-    if (!cam.dragging && clock - cam.lastDrag > 1) { cam.offYaw *= 1 - k(2); cam.offPitch *= 1 - k(2); }
+    // (In mouse mode the view stays where the mouse put it.)
+    if (!cam.dragging && !cam.free && clock - cam.lastDrag > 1) { cam.offYaw *= 1 - k(2); cam.offPitch *= 1 - k(2); }
     const q = eased.q.clone()
       .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), cam.offYaw))
       .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -(CAMERA_ABOVE + cam.offPitch)));
