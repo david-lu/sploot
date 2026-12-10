@@ -786,13 +786,16 @@ export class Character {
     // The arms: out to the sides a little ahead of the shoulders, swept back
     // diving, pushed forward and down flaring; the inside arm of a turn
     // dipped and back, the outside lifted and forward; an updraft lifts them.
+    // Going fast she sweeps them back along her sides, hands by her hips, a dart: whichever way she's going, up
+    // as much as down. (Not while she's flaring or braking: then she wants all the suit she has.)
+    const fast = smooth01((v - 38) / 40) * (1 - flare) * (1 - brake) * (1 - gather);
     for (const side of [1, -1] as const) {
       const s = side === 1 ? 'L' : 'R';
       const inside = Math.max(0, -side * bank), outside = Math.max(0, side * bank);
       // (Straight out from the shoulders, a touch back, as a wingsuit's arm wing is flown.)
-      const ahead = -0.06 + 0.25 * flare - 0.85 * dive - 0.32 * inside + 0.2 * outside + drift(side * 2) * 0.08 - 0.7 * gather + 0.35 * fling + 0.3 * prep + 0.55 * brake;
+      const ahead = -0.06 + 0.25 * flare - 0.85 * dive - 1.15 * fast * (1 - 0.5 * dive) - 0.32 * inside + 0.2 * outside + drift(side * 2) * 0.08 - 0.7 * gather + 0.35 * fling + 0.3 * prep + 0.55 * brake;
       const down = 0.08 + 0.25 * flare + 0.55 * inside - 0.34 * outside - 0.25 * this.gust + drift(side * 3) * 0.1 + 0.6 * gather - 0.3 * fling - 0.45 * prep + 0.45 * brake;
-      const out = 1 - 0.3 * dive - 0.65 * gather;
+      const out = 1 - 0.3 * dive - 0.65 * gather - 0.45 * fast * (1 - 0.3 * dive);
       const upper: V3 = [side * out, ahead, down + shake(side) * 0.05];
       // (The forearm bends a touch at the elbow, more as she works it in a flare or a turn.)
       const elbow = 0.06 + 0.15 * flare + 0.28 * inside + drift(side * 5) * 0.06 + 1.1 * gather + 0.15 * brake;
@@ -817,7 +820,7 @@ export class Character {
       // bent flaring; a slow scissor, the knees working with it.
       // (Her legs steer too: the inside one drops and bends, a rudder in the air; the outside one stretches out wide.)
       const inner = Math.max(0, -side * bank), outer = Math.max(0, side * bank);
-      const spread = 0.1 * outer + (0.3 + 0.14 * flare - 0.2 * dive) * (1 - 0.8 * tuck) * (1 - 0.7 * gather) + 0.22 * fling + 0.25 * brake;
+      const spread = 0.1 * outer + (0.3 + 0.14 * flare - 0.2 * dive - 0.1 * fast) * (1 - 0.8 * tuck) * (1 - 0.7 * gather) + 0.22 * fling + 0.25 * brake;
       const scissor = Math.sin(t * 0.8 + (side === 1 ? 0 : Math.PI)) * 0.05 + drift(side * 12) * 0.03;
       const knee = 0.12 + 0.3 * flare - 0.08 * dive + 0.1 * tuck + Math.max(0, scissor) * 1.2 + 1.2 * gather + 0.6 * brake + 0.3 * inner;
       const kick = shake(side * 3) * 0.04 + scissor;
