@@ -33,6 +33,23 @@
  * out over the second half of its reach past it.
  * The modes are CAST_SHADOW_BLENDS' (renderer.ts).
  */
+/**
+ * Distance detail (see detail.ts): each splat's region and set (near or
+ * far), and each region's weight for each set this frame; a splat's opacity
+ * is scaled by its weight. 1 everywhere with it off.
+ */
+const detailGlsl = /* glsl */ `
+uniform highp usampler2D uDetail;
+uniform highp sampler2D uDetailW;
+uniform bool uDetailOn;
+float detailWeight(uint i) {
+  if (!uDetailOn) return 1.0;
+  uint e = texelFetch(uDetail, ivec2(int(i & 4095u), int(i >> 12)), 0).r;
+  uint k = (e & 0x7fffu) * 2u + (e >> 15);
+  return texelFetch(uDetailW, ivec2(int(k & 4095u), int(k >> 12)), 0).r;
+}
+`;
+
 const castShadowGlsl = /* glsl */ `
 uniform highp sampler2D uShadowMap;  // the caster's depth from the light (0-1)
 uniform mat4 uShadowMat;    // world to the map's clip space (orthographic)
@@ -203,6 +220,7 @@ float seeThrough(vec3 c, float reach) {
   return 1.0 - (1.0 - uSeeEnd.y) * inside;
 }
 ${castShadowGlsl}
+${detailGlsl}
 // Fade strokes by how much the surfaces in front let through (occlusion on).
 uniform int uHide;
 // Last frame's occlusion per splat (see below), and the weight of this frame's.
@@ -393,6 +411,9 @@ void main() {
   o2 = uvec4(packHalf2x16(vec2(-1.0, 0.0)), 0u, 0u, 0u);  // no occlusion this frame
   uint i = uint(gl_FragCoord.y) * 1024u + uint(gl_FragCoord.x);
   if (i >= uint(uCount)) { cull(); return; }
+  // Distance detail: this splat's share this frame (none: not drawn at all).
+  float detail = detailWeight(i);
+  if (detail <= 0.0) { cull(); return; }
   ivec2 tc = ivec2(int((i & 1023u) << 1), int(i >> 10));
   uvec4 t0 = texelFetch(uSplats, tc, 0);
   uvec4 t1 = texelFetch(uSplats, tc + ivec2(1, 0), 0);
@@ -453,7 +474,7 @@ void main() {
 
   vec4 paint = uPaint[slot];
   vec4 jit = uJitter[slot];
-  float alpha = min(pow(col.a, paint.y) * paint.x, 1.0) * volume;
+  float alpha = min(pow(col.a, paint.y) * paint.x, 1.0) * volume * detail;
   // Dissolve strokes approaching the near plane instead of cutting them.
   float near = uProj[3][2] / (uProj[2][2] - 1.0);
   alpha *= smoothstep(near, near * 20.0, -cam.z);
@@ -1544,6 +1565,7 @@ float seeThrough(vec3 c, float reach) {
   return 1.0 - (1.0 - uSeeEnd.y) * inside;
 }
 ${castShadowGlsl}
+${detailGlsl}
 
 out vec2 vUV;
 out float vAlpha;
@@ -1560,6 +1582,8 @@ void main() {
   uvec2 entry = texelFetch(uOrder, ivec2(slot & 4095, slot >> 12), 0).rg;
   if (entry.g == 0xffffffffu) return;  // left out by the GPU sort
   uint i = entry.r;
+  float detail = detailWeight(i);
+  if (detail <= 0.0) return;
   ivec2 tc = ivec2(int((i & 1023u) << 1), int(i >> 10));
   uvec4 t0 = texelFetch(uSplats, tc, 0);
   uvec4 t1 = texelFetch(uSplats, tc + ivec2(1, 0), 0);
@@ -1573,7 +1597,7 @@ void main() {
   // Same fade toward the near plane as the strokes get.
   float near = uProj[3][2] / (uProj[2][2] - 1.0);
   vColor = castShadow(uintBitsToFloat(t0.xyz), t1, vColor);
-  float opacity = float(t0.w >> 24) / 255.0;
+  float opacity = float(t0.w >> 24) / 255.0 * detail;
   if (uVolScale > 0.0) {
     vec4 vt = volTint(z);
     vColor = mix(vColor, vt.rgb, vt.a);

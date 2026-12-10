@@ -236,6 +236,17 @@ const OCCLUDE_SCALE = 0.5;
  */
 const OCCLUDE_BLUR = 1;
 
+/** An empty texture read with texelFetch: nearest, clamped. */
+function nearestTexture(gl: WebGL2RenderingContext) {
+  const t = gl.createTexture()!;
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return t;
+}
+
 export interface FrameParams {
   view: Float32Array;
   proj: Float32Array;
@@ -304,6 +315,9 @@ export interface FrameParams {
 
 /** The texture unit the cast shadow's map is bound to in the passes that read it (clear of every pass's own, 0-9). */
 const CAST_SHADOW_UNIT = 10;
+/** Texture units for distance detail's per-splat region ids and per-region weights. */
+const DETAIL_UNIT = 12;
+const DETAIL_WEIGHT_UNIT = 13;
 
 /** How a cast shadow's colour goes over the splats under it, as in Photoshop. */
 export const CAST_SHADOW_BLENDS = ['normal', 'multiply', 'darken', 'color-burn', 'linear-burn', 'overlay', 'soft-light', 'color', 'luminosity', 'screen', 'lighten'] as const;
@@ -467,6 +481,9 @@ export class StrokeRenderer {
   private aoBufs: [Target, Target] | null = null;
   /** Volumetric lookup texture, and the data last uploaded to it. */
   private volTex: WebGLTexture | null = null;
+  /** Distance detail (see detail.ts): each splat's region and set, and each region's weight per set; null with it off. */
+  private detailTex: WebGLTexture | null = null;
+  private detailWTex: WebGLTexture | null = null;
   private volData: Uint8Array | null = null;
   private aoProgs: { ao: ReturnType<typeof link>; blur: ReturnType<typeof link> } | null = null;
   /** The GPU sort, made when first used. */
@@ -665,6 +682,52 @@ export class StrokeRenderer {
    * (x y z per splat, as packed; kept, not copied) lets layers find their
    * place in the order on the CPU, in the frame they're drawn.
    */
+  /**
+   * Distance detail (see detail.ts): `splat` is each splat's region (low 15
+   * bits) and set (top bit: far), for the splats given to `setSplats`;
+   * null turns it off. Weights then come from `setDetailWeights`.
+   */
+  setDetailSplats(splat: Uint16Array | null) {
+    const gl = this.gl;
+    if (!splat) {
+      if (this.detailTex) gl.deleteTexture(this.detailTex);
+      if (this.detailWTex) gl.deleteTexture(this.detailWTex);
+      this.detailTex = this.detailWTex = null;
+      return;
+    }
+    this.detailTex ??= nearestTexture(gl);
+    gl.bindTexture(gl.TEXTURE_2D, this.detailTex);
+    const rows = Math.max(1, Math.ceil(splat.length / 4096));
+    const padded = new Uint16Array(rows * 4096);
+    padded.set(splat);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16UI, 4096, rows, 0, gl.RED_INTEGER, gl.UNSIGNED_SHORT, padded);
+  }
+
+  /** Each region's weight for each set this frame (`2 × region + set`; see detail.ts). */
+  setDetailWeights(w: Float32Array) {
+    const gl = this.gl;
+    this.detailWTex ??= nearestTexture(gl);
+    gl.bindTexture(gl.TEXTURE_2D, this.detailWTex);
+    const rows = Math.max(1, Math.ceil(w.length / 4096));
+    const padded = new Float32Array(rows * 4096);
+    padded.set(w);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, 4096, rows, 0, gl.RED, gl.FLOAT, padded);
+  }
+
+  /** Binds distance detail's textures for a pass reading the scene's splats (`on`), or turns it off. */
+  private bindDetail(u: Record<string, WebGLUniformLocation | null>, on: boolean) {
+    const gl = this.gl;
+    const live = on && !!this.detailTex && !!this.detailWTex;
+    gl.activeTexture(gl.TEXTURE0 + DETAIL_UNIT);
+    gl.bindTexture(gl.TEXTURE_2D, live ? this.detailTex : null);
+    gl.uniform1i(u.uDetail, DETAIL_UNIT);
+    gl.activeTexture(gl.TEXTURE0 + DETAIL_WEIGHT_UNIT);
+    gl.bindTexture(gl.TEXTURE_2D, live ? this.detailWTex : null);
+    gl.uniform1i(u.uDetailW, DETAIL_WEIGHT_UNIT);
+    gl.uniform1i(u.uDetailOn, live ? 1 : 0);
+    gl.activeTexture(gl.TEXTURE0);
+  }
+
   setSplats(packed: PackedSplats, count: number, back?: Uint8Array | null, positions?: Float32Array) {
     const gl = this.gl;
     this.centers = positions ?? null;
@@ -1825,6 +1888,7 @@ export class StrokeRenderer {
     gl.uniform1i(u.uSplats, 0);
     gl.uniform1i(u.uOrder, 1);
     this.bindVolumetric(f, u, 2);
+    this.bindDetail(u, true);
     this.bindCastShadow(f, u, true);
     gl.uniform1i(u.uDrawCount, this.drawCount);
     gl.uniformMatrix4fv(u.uView, false, f.view);
@@ -1979,6 +2043,7 @@ export class StrokeRenderer {
     gl.uniform1i(u.uAO, 4);
     gl.uniform1f(u.uAOStrength, Math.min(ao, 1));
     this.bindVolumetric(f, u, 5);
+    this.bindDetail(u, !set);
     this.bindCastShadow(f, u, !set);
     gl.uniform1f(u.uVolBlurPx, VOLUMETRIC_MAX_BLUR * s);
     gl.activeTexture(gl.TEXTURE3);
@@ -2055,6 +2120,7 @@ export class StrokeRenderer {
       this.split = null;
     }
     gl.deleteTexture(this.texture);
+    this.setDetailSplats(null);
     for (const set of this.layerSets.values()) this.freeSet(set);
     this.layerSets.clear();
     this.frameSets.clear();

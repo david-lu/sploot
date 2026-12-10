@@ -9,6 +9,7 @@ import { MAX_RULES, ruleShares } from './rules';
 import { StrokeRenderer, type FrameParams } from './renderer';
 import type { Layer } from './layers';
 import { DepthSorter, type NearView } from './sorter';
+import { buildDetail, defaultDetail, detailInclude, detailWeights, type DetailChunks, type DetailOptions } from './detail';
 import { GPU_SORT_MAX, GpuSorter } from './gpusort';
 import { defaultSky, loadSky, skyRayMatrix, type SkyOptions } from './sky';
 import { bakeVolumetric, cloneVolumetric, defaultVolumetric, type Volumetric } from './volumetric';
@@ -261,6 +262,19 @@ export class SplootViewer {
   protected renderer: StrokeRenderer;
   private sorter: DepthSorter;
   private data: SplatData | null = null;
+  /**
+   * Distance detail (see detail.ts): its options; the scene as drawn (the
+   * near set and the far one, bucketed into regions) and its regions, or
+   * null with it off (then `data` is drawn as it is); each region's weights
+   * this frame; and which regions' sets the sort takes, and the last sent.
+   */
+  private detailOpts: DetailOptions = { ...defaultDetail };
+  private drawn: SplatData | null = null;
+  private detail: DetailChunks | null = null;
+  private detailW = new Float32Array(0);
+  private detailInc = new Uint8Array(0);
+  private detailIncSent: Uint8Array | null = null;
+  private detailRadius = 0;
   private raw: SplatData | null = null;
   private envShown = true;
   private layered = false;
@@ -515,6 +529,33 @@ export class SplootViewer {
     await this.rebuild(++this.setId);
   }
 
+  /**
+   * Distance detail: near the camera the scene's own splats, further off a
+   * coarser copy, faded between by region (see detail.ts). Turning it on or
+   * off, or a new coarseness, builds the scene again (the copy takes a
+   * moment); the distance and band take effect at once. Unset keys keep
+   * their value.
+   */
+  async setDetail(opts: Partial<DetailOptions>) {
+    const before = this.detailOpts;
+    this.detailOpts = { ...before, ...opts };
+    const d = this.detailOpts;
+    const rebuild = d.enabled !== before.enabled || (d.enabled && d.coarseness !== before.coarseness);
+    this.detailIncSent = null;
+    this.dirty = true;
+    if (rebuild) await this.rebuild(++this.setId);
+  }
+
+  /** Distance detail's options (see `setDetail`). Treat as read-only. */
+  get detailOptions(): DetailOptions {
+    return this.detailOpts;
+  }
+
+  /** How many splats distance detail's far set has (0 with it off): to compare with `splatCount`. */
+  get detailFarCount() {
+    return this.detail ? this.detail.splat.length - this.detail.near : 0;
+  }
+
   /** raw → cleanup (cached) → simplify → GPU. Stale results (an older id) are dropped. */
   private async rebuild(id: number) {
     const raw = this.raw;
@@ -552,16 +593,38 @@ export class SplootViewer {
       this.simplifyStatsValue = null;
     }
     this.renderer.jitterByColour = (so.smoothColor ?? 0) > 0;
-    this.show(data, back);
+    // Distance detail: a coarser copy for far off, both bucketed into regions.
+    let detail: ReturnType<typeof buildDetail> | null = null;
+    if (this.detailOpts.enabled && data.count > 0) {
+      const far = await simplifySplats(data, back, { amount: this.detailOpts.coarseness });
+      if (id !== this.setId || this.disposed) return;
+      if (data.count + far.data.count <= this.gpuMaxSplats) detail = buildDetail(data, back, far.data, far.backLayer);
+      else console.warn('sploot: distance detail is off for this scene: with its far copy, it is more splats than this GPU can draw');
+    }
+    this.show(data, back, detail);
   }
 
-  private show(data: SplatData, back: Uint8Array | null) {
+  private show(data: SplatData, back: Uint8Array | null, detail: ReturnType<typeof buildDetail> | null = null) {
     this.data = data;
     this.controls.bounds = boundingSphere(data);
-    this.layered = !!back;
-    this.renderer.setSplats(packSplats(data), data.count, back, data.positions);
+    // Drawn: the scene, or with distance detail its near and far sets together.
+    const drawn = detail ? detail.data : data;
+    const drawnBack = detail ? detail.back : back;
+    this.drawn = drawn;
+    this.detail = detail ? detail.chunks : null;
+    this.detailW = new Float32Array(detail ? detail.chunks.count * 2 : 0);
+    this.detailInc = new Uint8Array(detail ? detail.chunks.count * 2 : 0);
+    this.detailIncSent = null;
+    this.detailRadius = detail ? detail.chunks.radius : 1;
+    this.layered = !!drawnBack;
+    this.renderer.setSplats(packSplats(drawn), drawn.count, drawnBack, drawn.positions);
+    this.renderer.setDetailSplats(this.detail ? this.detail.splat : null);
+    if (this.detail) {
+      // Weights for where the camera is now (from then on, each frame).
+      this.updateDetail(this.viewMatrix(), true);
+    }
     const s = this.stats;
-    this.sortLayers = back && s ? { back, center: s.center, coreRadius: s.coreRadius } : null;
+    this.sortLayers = drawnBack && s ? { back: drawnBack, center: s.center, coreRadius: s.coreRadius } : null;
     this.renderer.sortLayered = !!this.sortLayers;
     this.workerHasSplats = false;
     this.sorter.cancel();  // (a sort still running is of the splats before)
@@ -1111,7 +1174,10 @@ export class SplootViewer {
     this.lowRes = resolution < scale;
     const view = this.viewMatrix();
     const near = this.nearViewOnly && !this.sortsOnGPU ? this.nearView(view, width / height) : null;
-    if (this.data && this.needsSort(view, near)) {
+    // Distance detail: each region's weights from where the camera is; a
+    // region coming into or leaving its fade is sorted again (see needsSort).
+    const detailMoved = this.detail ? this.updateDetail(view) : false;
+    if (this.data && (detailMoved || this.needsSort(view, near))) {
       const resort = !!this.lastSortView;
       this.lastSortView = view;
       if (this.sortsOnGPU) {
@@ -1127,12 +1193,14 @@ export class SplootViewer {
       } else {
         if (!this.workerHasSplats) {
           const l = this.sortLayers;
-          this.sorter.setPositions(this.data.positions, this.data.count, l ?? undefined);
+          const d = this.drawn ?? this.data;
+          this.sorter.setPositions(d.positions, d.count, l ?? undefined, this.detail?.splat ?? null);
           this.workerHasSplats = true;
         }
         this.sorting = true;
         this.lastSortNear = near;
-        this.sorter.sort(view, near && { tx: near.tx, ty: near.ty, margin: near.margin });
+        this.sorter.sort(view, near && { tx: near.tx, ty: near.ty, margin: near.margin }, this.detail ? this.detailInc : null);
+        if (this.detail) this.detailIncSent = new Uint8Array(this.detailInc);
       }
     }
     if (this.pendingOrder) {
@@ -1248,6 +1316,27 @@ export class SplootViewer {
    * direction, so panning and zooming never need a re-sort. With a back
    * layer, which splats go in it also depends on where the camera is.
    */
+  /**
+   * Distance detail's weights (to the renderer, if they changed) and which
+   * regions' sets to sort, for the camera of view matrix `v`. Returns
+   * whether the sort's set changed from the last one sent (the order then
+   * needs sorting again).
+   */
+  private updateDetail(v: Float32Array, force = false): boolean {
+    const chunks = this.detail;
+    if (!chunks) return false;
+    // The camera's position: the view matrix's inverse translation.
+    const eye = [0, 1, 2].map((i) => -(v[i * 4] * v[12] + v[i * 4 + 1] * v[13] + v[i * 4 + 2] * v[14]));
+    const o = this.detailOpts;
+    const at = o.distance * this.detailRadius, band = Math.max(o.band, 0.01) * at;
+    if (detailWeights(chunks, eye, at, band, this.detailW) || force) this.renderer.setDetailWeights(this.detailW);
+    detailInclude(chunks, eye, at, band, 0.1 * at, this.detailInc);
+    const sent = this.detailIncSent;
+    if (!sent || this.sortsOnGPU) return false;
+    for (let k = 0; k < sent.length; k++) if (sent[k] !== this.detailInc[k]) return true;
+    return false;
+  }
+
   private needsSort(v: Float32Array, near: (NearView & { at: [number, number, number] }) | null) {
     const l = this.lastSortView;
     if (!l) return true;

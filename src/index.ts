@@ -34,6 +34,7 @@ export { defaultVolumetric, cloneVolumetric, sampleVolumetric, bakeVolumetric, h
 export { OrbitControls, type OrbitState, type DragMode } from './controls';
 export { StrokeRenderer, CAST_SHADOW_BLENDS, type FrameParams, type CastShadow, type CastShadowBlend } from './renderer';
 export { DepthSorter } from './sorter';
+export { buildDetail, detailWeights, detailInclude, defaultDetail, type DetailOptions, type DetailChunks } from './detail';
 export { MeshLayer, boxGeometry, sphereGeometry, MAX_LAYER_PARTS, RANK_TABLE, type Layer, type LayerDrawContext, type LayerFrameContext, type LayerSplats, type MeshGeometry } from './layers';
 export { GpuSorter } from './gpusort';
 export { GpuTimer, type GpuTimes } from './gputimer';

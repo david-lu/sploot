@@ -7,6 +7,8 @@ function workerMain() {
   let positions: Float32Array = new Float32Array(0);
   let count = 0;
   let back: Uint8Array | null = null;
+  // Distance detail (see detail.ts): each splat's region and set.
+  let detail: Uint16Array | null = null;
   let center = [0, 0, 0];
   let coreRadius = 0;
   // Exact back-to-front order: 32-bit keys (band bit + 31 bits of depth),
@@ -30,6 +32,7 @@ function workerMain() {
       positions = msg.positions;
       count = msg.count;
       back = msg.back ?? null;
+      detail = msg.detail ?? null;
       center = msg.center ?? [0, 0, 0];
       coreRadius = msg.coreRadius ?? 0;
       keys = new Uint32Array(count); keys2 = new Uint32Array(count);
@@ -52,6 +55,9 @@ function workerMain() {
     // view's half-width and half-height per unit of depth, widened, and a
     // margin in world units): the rest are left out, neither sorted nor drawn.
     const near: { tx: number; ty: number; margin: number } | null = msg.near ?? null;
+    // Distance detail: which regions' sets to sort (1) or leave out (0), by
+    // 2 × region + set; the splats of the rest are faded out, not drawn.
+    const include: Uint8Array | null = detail ? msg.include ?? null : null;
     const bx = v[0], by = v[4], bz = v[8], bw = v[12];  // view-space x
     const cx = v[1], cy = v[5], cz = v[9], cw = v[13];  // view-space y
     let n = 0, min = Infinity, max = -Infinity, behind = 0;
@@ -59,6 +65,10 @@ function workerMain() {
       const px = positions[i * 3], py = positions[i * 3 + 1], pz = positions[i * 3 + 2];
       const d = ax * px + ay * py + az * pz + aw;
       if (back && back[i] && d < coreNear) continue;
+      if (include) {
+        const e = detail![i];
+        if (!include[(e & 0x7fff) * 2 + (e >> 15)]) continue;
+      }
       if (near) {
         const m = near.margin, x = bx * px + by * py + bz * pz + bw, y = cx * px + cy * py + cz * pz + cw;
         if (d < -m || Math.abs(x) > Math.max(d, 0) * near.tx + m || Math.abs(y) > Math.max(d, 0) * near.ty + m) continue;
@@ -112,7 +122,7 @@ export class DepthSorter {
   private worker: Worker;
   private url: string;
   private busy = false;
-  private pending: { view: Float32Array; near: NearView | null } | null = null;
+  private pending: { view: Float32Array; near: NearView | null; include: Uint8Array | null } | null = null;
   /** Bumped with each `setPositions`, so a sort of the splats before is dropped. */
   private generation = 0;
   /** A finished sort: the order, back to front, and how many at its end were behind the camera (as it was then). */
@@ -133,7 +143,7 @@ export class DepthSorter {
       if (this.pending) {
         const p = this.pending;
         this.pending = null;
-        this.sort(p.view, p.near);
+        this.sort(p.view, p.near, p.include);
       }
     };
   }
@@ -141,19 +151,26 @@ export class DepthSorter {
   /**
    * `back` marks splats to draw in the back layer (before everything else)
    * whenever they are behind the front of the sphere at `center` / `coreRadius`.
+   * `detail` is each splat's region and set for distance detail (see
+   * detail.ts), for leaving out the ones `sort`'s `include` says to.
    */
   setPositions(
     positions: Float32Array,
     count: number,
     layers?: { back: Uint8Array; center: [number, number, number]; coreRadius: number },
+    detail?: Uint16Array | null,
   ) {
     const copy = new Float32Array(positions.subarray(0, count * 3));
     const back = layers ? new Uint8Array(layers.back) : null;
+    const det = detail ? new Uint16Array(detail.subarray(0, count)) : null;
     this.pending = null;
     this.generation++;
+    const transfer: Transferable[] = [copy.buffer];
+    if (back) transfer.push(back.buffer);
+    if (det) transfer.push(det.buffer);
     this.worker.postMessage(
-      { type: 'init', positions: copy, count, back, center: layers?.center, coreRadius: layers?.coreRadius },
-      back ? [copy.buffer, back.buffer] : [copy.buffer],
+      { type: 'init', positions: copy, count, back, detail: det, center: layers?.center, coreRadius: layers?.coreRadius },
+      transfer,
     );
   }
 
@@ -166,15 +183,17 @@ export class DepthSorter {
   /**
    * Request a sort; if one is in flight, only the latest request is kept.
    * With `near`, only the splats in or near the view are sorted (see
-   * `NearView`); the order leaves the rest out.
+   * `NearView`); the order leaves the rest out. With `include` (distance
+   * detail, 2 × region + set), only those regions' sets are.
    */
-  sort(view: Float32Array, near: NearView | null = null) {
+  sort(view: Float32Array, near: NearView | null = null, include: Uint8Array | null = null) {
+    const inc = include && new Uint8Array(include);
     if (this.busy) {
-      this.pending = { view: new Float32Array(view), near };
+      this.pending = { view: new Float32Array(view), near, include: inc };
       return;
     }
     this.busy = true;
-    this.worker.postMessage({ type: 'sort', view: new Float32Array(view), near, id: this.generation });
+    this.worker.postMessage({ type: 'sort', view: new Float32Array(view), near, include: inc, id: this.generation });
   }
 
   dispose() {
