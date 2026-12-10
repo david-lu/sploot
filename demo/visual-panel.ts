@@ -12,10 +12,12 @@ import {
   defaultAmbientOcclusion,
   defaultAnimation,
   defaultBrush,
+  defaultDetail,
   defaultFill,
   defaultVolumetric,
   type AmbientOcclusion,
   type BrushSettings,
+  type DetailOptions,
   type FillOptions,
   type SortMode,
   type SplootViewer,
@@ -28,7 +30,7 @@ import { buildVolumetricUI } from './volumetric-ui';
 import { diff, merge, readSettings, settingsJson } from './share';
 import { USER, defaultLook, deleteUserPreset, presetLook, resolvePreset, saveUserPreset, userPresets, type Look } from './presets';
 import { presetPicker } from './preset-picker';
-import { searchMenu, withHelpButton } from './popup';
+import { checksIntoTitles, searchMenu, withHelpButton } from './popup';
 
 export function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -502,6 +504,58 @@ export function buildVisualPanel(o: VisualPanelOptions) {
   const nearViewSort = savedCheck('sploot-near-view-sort', 'nearviewsort', false, (on) => (viewer.sortNearViewOnly = on));
   const slimVaryings = savedCheck('sploot-slim-varyings', 'slimvaryings', false, (on) => (viewer.slimVaryings = on));
   const textureDerivatives = savedCheck('sploot-texture-derivatives', 'texturederivatives', true, (on) => (viewer.textureDerivatives = on));
+
+  // Distance detail (see detail.ts): the scene's own splats near the camera,
+  // a coarser copy of them further off, faded between region by region.
+  // Kept in this browser, as the other Rendering settings that suit a device are.
+  const DETAIL_KEY = 'sploot-detail';
+  const detail: DetailOptions = { ...defaultDetail };
+  try { Object.assign(detail, JSON.parse(localStorage.getItem(DETAIL_KEY) ?? '{}')); } catch { /* none kept */ }
+  if (params.has('detail')) detail.enabled = params.get('detail') !== '0';
+  const keepDetail = () => {
+    try {
+      if (JSON.stringify(detail) === JSON.stringify(defaultDetail)) localStorage.removeItem(DETAIL_KEY);
+      else localStorage.setItem(DETAIL_KEY, JSON.stringify(detail));
+    } catch { /* private mode */ }
+  };
+  const detailNote = el('div', { className: 'hint' });
+  const showDetailNote = () => {
+    const far = viewer.detailFarCount, near = viewer.splatCount;
+    detailNote.textContent = detail.enabled && far ? `Far copy: ${far.toLocaleString()} splats for the scene's ${near.toLocaleString()}` : '';
+  };
+  const applyDetail = async (o: Partial<DetailOptions>) => {
+    Object.assign(detail, o);
+    keepDetail();
+    detailRows.classList.toggle('inactive', !detail.enabled);
+    if (detail.enabled && ('enabled' in o || 'coarseness' in o)) detailNote.textContent = 'Making the far copy…';
+    await viewer.setDetail(o);
+    showDetailNote();
+  };
+  const detailOn = el('input', { type: 'checkbox', checked: detail.enabled });
+  detailOn.onchange = () => void applyDetail({ enabled: detailOn.checked });
+  const detailAt = scrubNumber({ value: detail.distance, min: 0.05, max: 2, step: 0.05, reset: defaultDetail.distance, label: 'Switch at',
+    format: (v) => `${v.toFixed(2)}×`, onChange: (v) => void applyDetail({ distance: v }) });
+  const detailBand = scrubNumber({ value: detail.band, min: 0.05, max: 1, step: 0.05, reset: defaultDetail.band, label: 'Blend', ...percent,
+    onChange: (v) => void applyDetail({ band: v }) });
+  const detailCoarse = scrubNumber({ value: detail.coarseness, min: 0.2, max: 1, step: 0.05, reset: defaultDetail.coarseness, label: 'Far coarseness', live: false,
+    format: (v) => v.toFixed(2), onChange: (v) => void applyDetail({ coarseness: v }) });
+  const detailRows = el('div', { className: 'sky-rows' },
+    help(el('div', { className: 'row', title: 'How far from the camera the coarse copy takes over, as a share of the size of the scene (half its width, leaving out far stragglers and the sky). Lower: more of the scene is coarse, and faster.' },
+      el('label', { textContent: 'Switch at' }), detailAt.el)),
+    help(el('div', { className: 'row', title: 'How gradually it changes over: the width of the cross-fade, as a share of the switch distance. Over it the near splats fade out as the coarse ones fade in, both fully there at the switch distance, so there\'s no hard edge or see-through band.' },
+      el('label', { textContent: 'Blend' }), detailBand.el)),
+    help(el('div', { className: 'row', title: 'How coarse the far copy is: the scene merged into fewer, bigger splats, as Cleanup & simplify\'s Merge splats does. Higher: fewer splats far off (faster), blotchier there. Changing it makes the copy again.' },
+      el('label', { textContent: 'Far coarseness' }), detailCoarse.el)),
+    detailNote,
+  );
+  detailRows.classList.toggle('inactive', !detail.enabled);
+  if (detail.enabled || JSON.stringify(detail) !== JSON.stringify(defaultDetail)) void viewer.setDetail(detail).then(showDetailNote);
+  // Its own section, after Rendering (its checkbox on the title line).
+  const detailRowsAll = [
+    help(el('label', { className: 'check', title: 'Draw the scene\'s own splats near the camera and a coarser copy of them (fewer, bigger splats) further off, as games do with levels of detail. Decided region by region (the scene is cut into a grid of cells), not splat by splat, and faded between over a band, so there\'s no hard cut. Far off only the coarse copy is sorted and drawn: faster on big scenes. Making the copy takes a moment when it\'s turned on or the scene changes.' },
+      detailOn, 'Draw distance')),
+    detailRows,
+  ];
   section('Rendering', false, false).append(
     help(el('div', { className: 'row wide', title: 'Render fewer pixels and scale the picture up: much faster on big or high-DPI screens, a little softer. Brush sizes follow, so the painting keeps its look.' },
       el('label', { textContent: 'Resolution' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Resolution' }, ...scaleButtons))),
@@ -531,6 +585,7 @@ export function buildVisualPanel(o: VisualPanelOptions) {
       fpsOn, 'Show frame rate'),
     fillGroup,
   );
+  section('Draw distance', false, false).append(...detailRowsAll);
 
   // A preset's look beyond the brush (see Look): Animate, and the page's
   // own part (the demo's Cleanup & simplify), or the defaults for that.
@@ -552,10 +607,11 @@ export function buildVisualPanel(o: VisualPanelOptions) {
   // suit a device (a share link leaves them out, as the link's opener has
   // their own). Setting them keeps them, as picking them does.
   const deviceChecks = { motion, nearViewSort, pacing, frontToBack, gaussiansFrontToBack, slimVaryings, textureDerivatives, showFrameRate: fpsOn };
-  type DeviceRender = { resolution: number; sorting: SortMode } & Record<keyof typeof deviceChecks, boolean>;
+  type DeviceRender = { resolution: number; sorting: SortMode; detail: DetailOptions } & Record<keyof typeof deviceChecks, boolean>;
   const getDeviceRender = (): DeviceRender => ({
     resolution: viewer.renderScale,
     sorting: viewer.sortMode,
+    detail: { ...detail },
     ...(Object.fromEntries(Object.entries(deviceChecks).map(([k, box]) => [k, box.checked])) as Record<keyof typeof deviceChecks, boolean>),
   });
   const setDeviceRender = (d: unknown) => {
@@ -565,6 +621,17 @@ export function buildVisualPanel(o: VisualPanelOptions) {
     if (scale !== undefined) setScale(scale, true);
     const sort = SORTS.find(([m]) => m === r.sorting)?.[0];
     if (sort) setSort(sort, true);
+    // Distance detail: what the file has of it, the rest as it is.
+    if (r.detail && typeof r.detail === 'object') {
+      const o: Partial<DetailOptions> = {};
+      for (const k of ['distance', 'band', 'coarseness'] as const) if (typeof r.detail[k] === 'number' && Number.isFinite(r.detail[k])) o[k] = r.detail[k];
+      if (typeof r.detail.enabled === 'boolean') o.enabled = r.detail.enabled;
+      detailOn.checked = o.enabled ?? detail.enabled;
+      if (o.distance !== undefined) detailAt.set(o.distance);
+      if (o.band !== undefined) detailBand.set(o.band);
+      if (o.coarseness !== undefined) detailCoarse.set(o.coarseness);
+      void applyDetail(o);
+    }
     for (const [k, box] of Object.entries(deviceChecks)) {
       const v = (r as Record<string, unknown>)[k];
       if (typeof v !== 'boolean' || v === box.checked) continue;
@@ -621,6 +688,7 @@ export function buildVisualPanel(o: VisualPanelOptions) {
   function refresh() {
     rules.refreshShares();
     background.refresh();
+    showDetailNote();
   }
 
   // Everything that makes the picture, as differences from the defaults (see
@@ -665,6 +733,8 @@ export function buildVisualPanel(o: VisualPanelOptions) {
   for (const b of o.modeButtons) b.onclick = () => setMode(b.dataset.mode as 'splat' | 'sploot');
   setMode(viewer.mode);
 
+  // Sections turned on and off as a whole: their checkbox on the title line.
+  checksIntoTitles(o.controls);
   return {
     /** Adds a section after the others (the demo's Stats). */
     section,
