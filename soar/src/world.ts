@@ -79,7 +79,15 @@ export interface World {
   updrafts: Updraft[];
   /** Where you start, on top of the tower, and which way you face (radians about y; 0 faces +z). */
   spawn: { pos: Vec3; yaw: number };
+  /**
+   * With no ground: the height below which she's lost (down in the cloud that lies over the bottom of the world),
+   * and back where she last started from. Without it there's ground at y = 0.
+   */
+  bottom?: number;
 }
+
+/** How far down the world goes (m): below it, in the cloud, she's lost. */
+export const BOTTOM = -90;
 
 /** Mulberry32: a small seeded random, so the world is the same every time. */
 export function random(seed: number) {
@@ -102,7 +110,8 @@ export function makeWorld(seed = 7): World {
   const blocks: Block[] = [];
   // The launch tower: 20 m square, 600 m tall, at the origin.
   const towerH = 600;
-  blocks.push({ kind: 'tower', min: [-10, 0, -10], max: [10, towerH, 10] });
+  // (No ground: the tower and the rocks stand up out of the cloud that lies over the bottom of the world.)
+  blocks.push({ kind: 'tower', min: [-10, BOTTOM - 200, -10], max: [10, towerH, 10] });
   // A ledge to run off, sticking out the +z side.
   blocks.push({ kind: 'tower', min: [-4, towerH - 2, 10], max: [4, towerH, 22] });
 
@@ -115,7 +124,7 @@ export function makeWorld(seed = 7): World {
     const w = range(20, 140), d = range(20, 140);
     const tall = rnd() < 0.3;
     const h = tall ? range(150, 1000) : range(15, 120);
-    blocks.push({ kind: 'rock', min: [x - w / 2, 0, z - d / 2], max: [x + w / 2, h, z + d / 2] });
+    blocks.push({ kind: 'rock', min: [x - w / 2, BOTTOM - 200, z - d / 2], max: [x + w / 2, h, z + d / 2] });
     // Some get a step on top.
     if (rnd() < 0.35) {
       const w2 = w * range(0.3, 0.7), d2 = d * range(0.3, 0.7);
@@ -194,10 +203,21 @@ export function makeWorld(seed = 7): World {
   for (const u of updrafts) { const [cx, cz] = updraftCentre(u, u.height); puff(cx, u.height + 10, cz, u.radius * 2.6, 5 + Math.floor(rnd() * 5)); }
   for (let i = 0; i < 110; i++) puff(range(-half, half), range(500, 3600), range(-half, half), range(80, 320), 3 + Math.floor(rnd() * 5));
 
+  // And a sea of it over the bottom of the world, where the ground would be: puffs shoulder to shoulder, from below
+  // where she's lost up to a little over where the rocks' feet were.
+  for (let x = -size / 2 - 600; x <= size / 2 + 600; x += 240) for (let z = -size / 2 - 600; z <= size / 2 + 600; z += 240) {
+    // (Low and wide: its tops stay under where the rocks' feet were, with the odd one heaped higher.)
+    for (let k = 0; k < 3; k++) {
+      const w = range(200, 420), d = range(200, 420), h = range(30, 90) * (rnd() < 0.1 ? 2 : 1);
+      const cx = x + range(-140, 140), cz = z + range(-140, 140), y = BOTTOM - 50 + range(0, 60);
+      clouds.push({ min: [cx - w / 2, y, cz - d / 2], max: [cx + w / 2, y + h, cz + d / 2] });
+    }
+  }
+
   // (Each updraft's lines, from a random of its own, so the rest of the world's layout doesn't depend on them.)
   for (const u of updrafts) u.lines = traceLines(u, random(Math.floor(u.x * 13 + u.z * 7) >>> 0));
 
-  return { size, blocks, clouds, updrafts, spawn: { pos: [0, towerH, 0], yaw: 0 } };
+  return { size, blocks, clouds, updrafts, spawn: { pos: [0, towerH, 0], yaw: 0 }, bottom: BOTTOM };
 }
 
 /** Where an updraft's middle is at a height (its corkscrew round its base). */
@@ -431,9 +451,10 @@ function traceLines(u: Updraft, rnd: () => number): Line[] {
   return lines;
 }
 
-/** The height of the ground or a block top under a point (0 for the ground), looking down from y. */
+/** The height of the ground or a block top under a point (0 for the ground; where there's none, far below the world's bottom), looking down from y. */
 export function floorBelow(world: World, x: number, y: number, z: number, r = 0): number {
-  let best = 0;
+  // (With no ground, nothing under her but a block is a floor: far below where she's lost.)
+  let best = world.bottom === undefined ? 0 : world.bottom - 1000;
   for (const b of world.blocks) {
     if (x < b.min[0] - r || x > b.max[0] + r || z < b.min[2] - r || z > b.max[2] + r) continue;
     if (b.max[1] <= y + 0.01 && b.max[1] > best) best = b.max[1];

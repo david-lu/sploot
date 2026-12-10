@@ -25,7 +25,7 @@ export class WorldView {
   private landedShown = 0;
 
   constructor(readonly world: World) {
-    this.addGround();
+    if (world.bottom === undefined) this.addGround(); else this.addCloudSea(world.bottom);
     this.addBlocks();
     this.addClouds();
     this.addUpdrafts();
@@ -47,6 +47,14 @@ export class WorldView {
     const ground = new THREE.Mesh(new THREE.PlaneGeometry(this.world.size, this.world.size), new THREE.MeshLambertMaterial({ map: tex }));
     ground.rotation.x = -Math.PI / 2;
     this.group.add(ground);
+  }
+
+  /** No ground: under the clouds that lie over the bottom of the world, a white floor of it, so no gap shows the drop. */
+  private addCloudSea(bottom: number) {
+    const sea = new THREE.Mesh(new THREE.PlaneGeometry(this.world.size * 12, this.world.size * 12), new THREE.MeshBasicMaterial({ color: 0xeef2f6 }));
+    sea.rotation.x = -Math.PI / 2;
+    sea.position.y = bottom - 30;
+    this.group.add(sea);
   }
 
   private addBlocks() {
@@ -203,12 +211,14 @@ export class WorldView {
       detail(2, [[mergeGeometries(near)!, 0], [mergeGeometries(mid)!, NEAR], [mergeGeometries(far)!, FAR]], mat);
       this.flows.push({ tex, along: -(u.strength * 0.3) / 40, round: 0 });
 
-      // A ring on the ground where it starts.
-      const ring = new THREE.Mesh(new THREE.RingGeometry(u.radius * 0.97, u.radius, 64), new THREE.MeshBasicMaterial({ color: 0xfff2a8, side: THREE.DoubleSide }));
-      ring.rotation.x = -Math.PI / 2;
-      const [bx, bz] = updraftCentre(u, 0);
-      ring.position.set(bx, 0.2, bz);
-      this.group.add(ring);
+      // A ring on the ground where it starts (when there is ground).
+      if (this.world.bottom === undefined) {
+        const ring = new THREE.Mesh(new THREE.RingGeometry(u.radius * 0.97, u.radius, 64), new THREE.MeshBasicMaterial({ color: 0xfff2a8, side: THREE.DoubleSide }));
+        ring.rotation.x = -Math.PI / 2;
+        const [bx, bz] = updraftCentre(u, 0);
+        ring.position.set(bx, 0.2, bz);
+        this.group.add(ring);
+      }
     }
 
     // Arrows riding the streamlines: a shaft and a head, 1 long, pointing along +y.

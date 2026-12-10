@@ -43,7 +43,7 @@ export interface Controls {
   cameraYaw: number;
   /** Melee pressed this step (an edge): on her feet, a strike, and the next of the combo if pressed again in time. */
   melee?: boolean;
-  /** Dodge pressed this step (an edge): on her feet, a roll the way the keys point (or the way she faces), nothing touching her through it. */
+  /** Dodge pressed this step (an edge): on her feet, a quick dart the way the keys point (or back from the way she faces), still facing as she was, no bolt finding her through it. */
   dodge?: boolean;
   /**
    * Flying: the camera's right and up (world, unit). With these she's flown by the picture: its up is the up she
@@ -96,8 +96,8 @@ export const ATTACKS = [
 ] as const;
 /** How far (m) a strike reaches in front of her. */
 export const REACH = 1.5;
-/** A dodge: the speed (m/s) she rolls away at (it carries her about 3 m), and how long (s) after one before the next. */
-export const DODGE_SPEED = 7.5, DODGE_AGAIN = 0.35;
+/** A dodge: the speed (m/s) she darts off at (easing off: it carries her nearly 3 m), how long it takes (s), and how long after one before the next. */
+export const DODGE_SPEED = 9, DODGE_TIME = 0.45, DODGE_AGAIN = 0.35;
 export const GETUP_CLIP = 1.53, GETUP_RATE = 0.6, GETUP_SETTLE = 1.1, GETUP_WAIT = 0.5, PLF_LIES = 1.6;
 /** How fast she can turn to the keys as she gets to her feet (radians a second). */
 const GETUP_TURN = 1.6;
@@ -147,6 +147,8 @@ export class Flyer {
   /** The strike she's making (which of the combo, how far into it, whether it's landed), whether the next is asked for, and, on the step one lands, where and which way. */
   attack: { move: number; time: number; landed: boolean } | null = null;
   private attackNext = false;
+  /** The dodge she's in the middle of: how far into it (s), and which way (a yaw) she's darting. */
+  dodging: { time: number; way: number } | null = null;
   /** Time (s) until she can dodge again. */
   private dodgeWait = 0;
   strike: { at: Vec3; dir: Vec3; move: number } | null = null;
@@ -211,6 +213,8 @@ export class Flyer {
   crashTimer = 0;
   /** The heading the player's asked her to come round on (the keys, while she tumbles), if any; and, getting up, the one to turn to as she stands. */
   comeRound: number | null = null;
+  /** How many times she's been lost below the world's bottom (and put back). */
+  lost = 0;
   /** How long she's lain still, tumbling over (s). */
   stillFor = 0;
   /** The ragdoll while she's tumbling (built by the character, from where her joints are), and how fast she was going when she hit. */
@@ -259,11 +263,14 @@ export class Flyer {
   get altitude() { return this.pos[1] - floorBelow(this.world, this.pos[0], this.pos[1], this.pos[2]); }
 
   step(c: Controls, dt: number) {
+    // Down through the cloud at the bottom of the world, she's lost: back where she last started from.
+    if (this.world.bottom !== undefined && this.pos[1] < this.world.bottom) { this.lost++; this.respawn(); }
     this.prevPos = [...this.pos];
     // (Her health, coming back once she's been left alone a moment.)
     this.hurt += dt;
     if (this.hurt > HEAL_AFTER && this.mode !== 'crashed') this.health = Math.min(1, this.health + dt / HEAL_TIME);
     if (this.mode !== 'ground' || this.busy) { this.attack = null; this.strike = null; }
+    if (this.mode !== 'ground' || this.busy) this.dodging = null;
     this.modeTime += dt;
     this.dodgeWait = Math.max(0, this.dodgeWait - dt);
     const st = streamAt(this.world, this.pos[0], this.pos[1], this.pos[2], this.vel);
@@ -300,6 +307,21 @@ export class Flyer {
         let d = want - this.yaw; d = Math.atan2(Math.sin(d), Math.cos(d));
         this.yaw += Math.max(-GETUP_TURN * dt, Math.min(GETUP_TURN * dt, d));
       }
+      this.moveFeet(dt);
+      return;
+    }
+    // A dodge: a quick dart the way the keys point (back, with none held), facing as she was. No keys, strikes or
+    // jumps through it, and no bolt finds her.
+    if (c.dodge && !this.dodging && this.dodgeWait <= 0) {
+      this.dodging = { time: 0, way: this.keyed(c) ?? this.yaw + Math.PI };
+      this.attack = null; this.attackNext = false; this.strike = null;
+      this.braking = false;
+      this.dodgeWait = DODGE_TIME + DODGE_AGAIN;
+    }
+    if (this.dodging) {
+      const d = this.dodging, go = DODGE_SPEED * (1 - (d.time / DODGE_TIME) ** 2);
+      this.vel[0] = Math.sin(d.way) * go; this.vel[2] = Math.cos(d.way) * go;
+      if ((d.time += dt) >= DODGE_TIME) this.dodging = null;
       this.moveFeet(dt);
       return;
     }
@@ -357,17 +379,6 @@ export class Flyer {
     // Stride length grows with pace: about 1.4 m walking, 2.6 running.
     this.stride += (nhs * dt) / (1.1 + nhs * 0.23);
     this.moveFeet(dt);
-    // A dodge: the landing's roll, set off by hand, the way the keys point. (Rolling, she's busy: no bolt finds her.)
-    if (c.dodge && this.dodgeWait <= 0) {
-      const way = this.keyed(c) ?? this.yaw;
-      this.yaw = way;
-      this.vel[0] = Math.sin(way) * DODGE_SPEED; this.vel[2] = Math.cos(way) * DODGE_SPEED;
-      this.attack = null; this.attackNext = false; this.strike = null;
-      this.braking = false;
-      this.landing = 'roll'; this.modeTime = 0;
-      this.dodgeWait = LANDING_TIME.roll + DODGE_AGAIN;
-      return;
-    }
     if (c.jump && !this.attack) {
       this.vel[1] = 5.2;
       this.pos[1] += 0.05;
@@ -634,7 +645,7 @@ export class Flyer {
    * getting up.) Returns whether it knocked her down.
    */
   shot(by: Vec3): boolean {
-    if (this.mode === 'crashed' || (this.mode === 'ground' && this.busy)) return false;
+    if (this.mode === 'crashed' || (this.mode === 'ground' && (this.busy || this.dodging))) return false;
     const l = len(by) || 1;
     this.health = Math.max(0, this.health - HIT_COST);
     this.hurt = 0;

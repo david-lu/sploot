@@ -175,7 +175,7 @@ export class Ragdoll {
     // What she can hit: the ground and the blocks.
     const still = (hx: number, hy: number, hz: number, x: number, y: number, z: number) =>
       R.createCollider(RAPIER.ColliderDesc.cuboid(hx, hy, hz).setTranslation(x, y, z).setFriction(0.8).setRestitution(0));
-    still(1e5, 10, 1e5, 0, -10, 0);
+    if (world.bottom === undefined) still(1e5, 10, 1e5, 0, -10, 0);
     // (Only what's near enough to reach: she doesn't tumble more than a few hundred metres.)
     const c0 = at.hips, REACH = 400;
     for (const b of world.blocks) if (b.min[0] < c0[0] + REACH && b.max[0] > c0[0] - REACH && b.min[2] < c0[2] + REACH && b.max[2] > c0[2] - REACH) still((b.max[0] - b.min[0]) / 2, (b.max[1] - b.min[1]) / 2, (b.max[2] - b.min[2]) / 2, (b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2);

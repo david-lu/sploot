@@ -1,8 +1,38 @@
 import { describe, expect, it } from 'vitest';
-import { LINE_PULL, TURN_LOAD, bendRadius, blockBelow, floorBelow, hitBlock, lineWidth, makeWorld, streamAt, updraftCentre, type UpdraftKind, type Vec3 } from '../src/world';
-import { dot, len, world } from './helpers';
+import { BOTTOM, LINE_PULL, TURN_LOAD, bendRadius, blockBelow, floorBelow, hitBlock, lineWidth, makeWorld, streamAt, updraftCentre, type UpdraftKind, type Vec3 } from '../src/world';
+import { Flyer } from '../src/flight';
+import { DT, dot, keys, len, world } from './helpers';
 
 const KINDS: UpdraftKind[] = ['thermal', 'twister', 'column', 'pulse', 'ribbon', 'jet', 'rail', 'staircase'];
+
+describe('no ground', () => {
+  const sky = makeWorld();
+  it('the world has a bottom in place of ground, and nothing under her there but a block is a floor', () => {
+    expect(sky.bottom).toBe(BOTTOM);
+    expect(floorBelow(sky, 3000.5, 500, 3000.5)).toBeLessThan(BOTTOM - 100);
+    expect(floorBelow(sky, 0, 700, 0)).toBeCloseTo(600, 3);
+    // (The rocks and the tower go down past it: no feet showing over the cloud.)
+    expect(sky.blocks.some((b) => b.min[1] > BOTTOM && b.min[1] < 10)).toBe(false);
+    expect(sky.blocks.filter((b) => b.min[1] < BOTTOM).length).toBeGreaterThan(100);
+  });
+  it('cloud lies over the whole bottom of it', () => {
+    const low = sky.clouds.filter((c) => c.max[1] < 120);
+    expect(low.length).toBeGreaterThan(2500);
+    // (No stretch of it bare: a cloud within a couple of hundred metres of anywhere.)
+    for (let x = -3900; x <= 3900; x += 650) for (let z = -3900; z <= 3900; z += 650) {
+      expect(low.some((c) => x > c.min[0] - 150 && x < c.max[0] + 150 && z > c.min[2] - 150 && z < c.max[2] + 150), `${x},${z}`).toBe(true);
+    }
+  });
+  it('fallen through it, she is lost: back where she last started, whole, and counted', () => {
+    const f = new Flyer(sky);
+    f.pos = [1500.5, BOTTOM + 30, 1500.5]; f.prevPos = [...f.pos]; f.vel = [0, -40, 0];
+    (f as unknown as { mode: string }).mode = 'air';
+    for (let k = 0; k < 240 && f.lost === 0; k++) f.step(keys(), DT);
+    expect(f.lost).toBe(1);
+    expect(f.mode).toBe('ground');
+    expect(f.pos[1]).toBeCloseTo(sky.spawn.pos[1] + f.hip, 3);
+  });
+});
 
 describe('makeWorld', () => {
   it('is the same world for the same seed, a different one for another', () => {

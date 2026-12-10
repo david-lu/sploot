@@ -12,6 +12,7 @@ import { SKY, WorldView } from './scene';
 import { Gunners } from './npcs';
 import { GunnersView } from './npcsView';
 import { GunnerBodies } from './gunnerBody';
+import { Sky } from './sky';
 import { UPDRAFT_NAMES, floorBelow, makeWorld, type Vec3 } from './world';
 
 const world = makeWorld();
@@ -55,6 +56,10 @@ scene.add(new THREE.HemisphereLight(0xdfefff, 0x5d7048, 1.6));
 const sun = new THREE.DirectionalLight(0xffffff, 1.9);
 sun.position.set(0.5, 1, 0.3);
 scene.add(sun);
+// (The sky's a photograph when there is one: public/sky.jpg.)
+const sky = new Sky();
+scene.add(sky.mesh);
+void sky.load(`${import.meta.env.BASE_URL}sky.jpg`, renderer, scene, sun);
 
 const view = new WorldView(world);
 scene.add(view.group);
@@ -341,6 +346,7 @@ let hurtFlash = 0;
 const hud = { alt: $('alt'), spd: $('spd'), vs: $('vs'), glide: $('glide'), plat: $('plat'), state: $('state') };
 const bannerEl = $('banner');
 let bannerTimer = 0;
+let lostBefore = 0;
 function banner(text: string, seconds = 2) { bannerEl.textContent = text; bannerEl.classList.add('show'); bannerTimer = seconds; }
 const platformCount = world.blocks.filter((b) => b.kind === 'platform').length;
 const STATE: Record<string, string> = { ground: 'On foot', air: 'In the air — Space for the wingsuit', flying: 'Wingsuit', crashed: 'Out cold…' };
@@ -365,6 +371,8 @@ function hudNumbers(v: readonly number[], hs: number) {
   hud.state.textContent = flyer.mode === 'flying' && flyer.airBrake > 0.3 ? 'Air brake' : flyer.mode === 'flying' && flyer.updraft && flyer.lift > 2 ? `${UPDRAFT_NAMES[flyer.updraft.kind]}  +${flyer.lift.toFixed(0)} m/s` : flyer.mode === 'flying' && flyer.updraft ? `Drawn into a ${UPDRAFT_NAMES[flyer.updraft.kind].toLowerCase()}…` : STATE[flyer.mode];
 }
 function hudEvents(dt: number) {
+  // (Lost below the clouds and put back: said, and not as a landing or a getting-up.)
+  if (flyer.lost !== lostBefore) { lostBefore = flyer.lost; lastMode = flyer.mode; banner('Lost in the clouds', 2); }
   if (flyer.mode !== lastMode) {
     if (flyer.mode === 'crashed') banner(flyer.message);
     if (lastMode === 'crashed' && flyer.mode === 'flying') banner('Came round — flying again', 1.5);
@@ -432,6 +440,7 @@ function frame(now: number) {
   // (The camera keeps real time, so it still follows in slow motion.)
   placeCamera(dt / Math.max(timeScale.value, 1e-3));
   updateHud(dt);
+  sky.follow(camera);
   renderer.render(scene, camera);
   requestAnimationFrame(frame);
 }

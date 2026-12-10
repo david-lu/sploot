@@ -3,7 +3,8 @@ import { RAG_POINTS, type RagName } from '../src/ragdoll';
 import { makeWorld, type Updraft, type UpdraftKind, type Vec3, type World } from '../src/world';
 
 export const DT = 1 / 120;
-export const world = makeWorld();
+/** The game's world, but with ground at y = 0 (the game's has none: test/world.test.ts tries that), as the tests of landing, crashing and the ragdoll want. */
+export const world: World = { ...makeWorld(), bottom: undefined };
 /** Nothing in it: no blocks, no updrafts, the ground far below wherever you start. */
 export const empty: World = { ...world, blocks: [], updrafts: [] };
 /** The updrafts with nothing to fly into. */
