@@ -3,8 +3,8 @@
 # Soldier Animations; https://www.keviniglesias.com) into two small .glb files of skeleton and clips:
 #   public/animations/moves.glb    her landing roll, punches and kicks, and a flinch
 #   public/animations/soldier.glb  the gunners' rifle idle, aim, shot, reload, walk, run, flinch and fall
-# Both are optional (the game runs without them) and are NOT in the repository: the packs' licence forbids
-# redistributing them. Buy the packs, unzip each into a folder, and run:
+# Both are optional (the game runs without them). The packs are paid and aren't in the repository: to bake the
+# files again, unzip each pack into a folder and run:
 #   sh scripts/bake-moves.sh path/to/basic path/to/melee path/to/soldier
 # Needs FBX2glTF (npm i fbx2gltf, then FBX2GLTF=node_modules/fbx2gltf/bin/<Linux|Darwin>/FBX2glTF) and python3.
 set -e

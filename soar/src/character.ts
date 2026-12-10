@@ -186,7 +186,7 @@ export class Character {
     for (const c of air) this.clips[c.name] = c;
     this.airRef = sampleClip(this.clips.airIdle!, 0, J, new Pose(J.length));
     // More of Kevin Iglesias's moves, if they're there (public/animations/moves.glb, baked from his Human Basic
-    // Motions and Human Melee Animations packs; not in the repository): a landing roll, her punches and kicks, a
+    // Motions and Human Melee Animations packs): a landing roll, her punches and kicks, a
     // flinch. Without them she rolls by hand-keyed poses and has no melee.
     if (movesUrl) {
       try {

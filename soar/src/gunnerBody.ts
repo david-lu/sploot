@@ -26,7 +26,7 @@ type Move = keyof typeof CLIPS;
 const smooth = (x: number) => { const t = Math.max(0, Math.min(1, x)); return t * t * (3 - 2 * t); };
 
 interface Body { root: THREE.Group; mixer: THREE.AnimationMixer; act: Record<Move, THREE.AnimationAction>; bones: (THREE.Object3D | null)[]; who: Gunner | null; aim: number; pitch: number; walk: number; run: number; clock: number; fallen: number }
-/** A soldier's moves, when they're there: Kevin Iglesias's (public/animations/soldier.glb, baked from his Human Soldier Animations pack; not in the repository), laid on the mannequin by monet's retarget.ts. */
+/** A soldier's moves, when they're there: Kevin Iglesias's (public/animations/soldier.glb, baked from his Human Soldier Animations pack), laid on the mannequin by monet's retarget.ts. */
 const KIT = ['idle', 'aim', 'shoot', 'reload', 'walk', 'run', 'hit', 'death'] as const;
 type KitMove = (typeof KIT)[number];
 
