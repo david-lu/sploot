@@ -1,0 +1,584 @@
+import { beforeAll, describe, expect, it } from 'vitest';
+import { Flyer, LANDING_TIME, RECOVER_TIME } from '../src/flight';
+import { RAG_POINTS, Ragdoll, ragdollReady, type RagName } from '../src/ragdoll';
+import { streamAt, type Vec3, type World } from '../src/world';
+import { DT, STANCE, openSky, climb, deg, dot, empty, flying, gliding, heading, keys, len, onLine, run, tallest, world, wrap } from './helpers';
+
+const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+/** A flat field with one big platform over it. */
+const field: World = { ...world, updrafts: [], blocks: [{ kind: 'platform', min: [-200, 94, -200], max: [200, 100, 200] }], spawn: { pos: [0, 100, 0], yaw: 0 } };
+
+describe('on foot', () => {
+  it('starts standing on the tower', () => {
+    const f = new Flyer(world);
+    expect(f.mode).toBe('ground');
+    run(f, 1);
+    expect(f.mode).toBe('ground');
+    expect(len(f.vel)).toBeLessThan(0.01);
+    expect(f.pos[1]).toBeCloseTo(world.spawn.pos[1] + f.hip, 3);
+  });
+
+  it('walks where the camera looks, and turns to face it', () => {
+    for (const yaw of [0, 1.2, -2.5]) {
+      const f = new Flyer(field);
+      run(f, 1.5, keys({ forward: true, cameraYaw: yaw }));
+      expect(wrap(heading(f.vel) - yaw)).toBeCloseTo(0, 2);
+      expect(wrap(f.yaw - yaw)).toBeCloseTo(0, 1);
+    }
+  });
+
+  it('walks slower than it runs, runs slower than it sprints', () => {
+    const pace = (held: object) => { const f = new Flyer(field); run(f, 1.5, keys({ forward: true, ...held })); return Math.hypot(f.vel[0], f.vel[2]); };
+    const walk = pace({ walk: true }), jog = pace({}), sprint = pace({ shift: true });
+    expect(walk).toBeGreaterThan(0.5);
+    expect(jog).toBeGreaterThan(walk + 0.5);
+    expect(sprint).toBeGreaterThan(jog + 0.5);
+  });
+
+  it('jumps and comes down where it stood', () => {
+    const f = new Flyer(field), y0 = f.pos[1];
+    f.step(keys({ jump: true }), DT);
+    expect(f.mode).toBe('air');
+    let top = y0;
+    const t = run(f, 3, keys(), (g) => { top = Math.max(top, g.pos[1]); return g.mode === 'ground'; });
+    expect(t).toBeLessThan(1.5);
+    expect(top - y0).toBeGreaterThan(0.8);
+    expect(f.pos[1]).toBeCloseTo(y0, 2);
+    expect(f.landing).toBe('soft');
+  });
+
+  it('runs off the tower, falls, and the suit opens by itself', () => {
+    const f = new Flyer(world);
+    const t = run(f, 15, keys({ forward: true, shift: true, cameraYaw: world.spawn.yaw }), (g) => g.mode === 'flying');
+    expect(f.mode).toBe('flying');
+    expect(t).toBeLessThan(15);
+    run(f, 0.5);
+    expect(f.suit).toBeGreaterThan(0.9);
+  });
+});
+
+describe('gliding in still air', () => {
+  it('settles into a steady glide', () => {
+    const f = gliding();
+    const before = [...f.vel];
+    run(f, 2);
+    expect(Math.abs(len(f.vel) - len(before as Vec3))).toBeLessThan(0.5);
+    const ratio = Math.hypot(f.vel[0], f.vel[2]) / -f.vel[1];
+    expect(ratio).toBeGreaterThan(3);
+    expect(ratio).toBeLessThan(5.5);
+    expect(f.airspeed * 3.6).toBeGreaterThan(170);
+    expect(f.airspeed * 3.6).toBeLessThan(260);
+  });
+
+  it('flies straight with no keys held', () => {
+    const f = gliding();
+    expect(Math.abs(f.pos[0])).toBeLessThan(1);
+    expect(Math.abs(f.bank)).toBeLessThan(0.01);
+    expect(Math.abs(f.slip)).toBeLessThan(0.01);
+    expect(len(f.omega)).toBeLessThan(0.02);
+  });
+
+  it('her nose sits above her path by the angle of attack she holds', () => {
+    const f = gliding();
+    expect(f.alpha).toBeCloseTo(f.aoa, 2);
+    expect(Math.asin(f.bodyForward[1]) - climb(f.vel)).toBeCloseTo(f.aoa, 2);
+  });
+
+  it('W dives faster, S flares slower, Space brakes', () => {
+    const base = gliding().airspeed;
+    const dive = gliding(); run(dive, 8, keys({ forward: true }));
+    const flare = gliding(); run(flare, 8, keys({ back: true }));
+    const brake = gliding(); run(brake, 5, keys({ brake: true }));
+    expect(dive.airspeed).toBeGreaterThan(base * 1.35);
+    expect(dive.vel[1]).toBeLessThan(-60);
+    expect(flare.airspeed).toBeLessThan(base * 0.75);
+    expect(brake.airspeed).toBeLessThan(base * 0.6);
+    expect(brake.airBrake).toBeGreaterThan(0.95);
+  });
+
+  it('Shift tucks: less drag, less lift, faster', () => {
+    const base = gliding().airspeed;
+    const f = gliding(); run(f, 6, keys({ shift: true }));
+    expect(f.tuck).toBeGreaterThan(0.95);
+    expect(f.airspeed).toBeGreaterThan(base * 1.15);
+  });
+
+  it('pulls out of a vertical dive by itself', () => {
+    const f = flying(empty, [0, 5000, 0], [0, -50, 2]);
+    run(f, 10);
+    expect(deg(climb(f.vel))).toBeGreaterThan(-25);
+  });
+});
+
+describe('turning', () => {
+  const turn = (key: 'left' | 'right') => {
+    const f = gliding(), h0 = heading(f.vel);
+    let turned = 0, last = h0, slip = 0;
+    run(f, 4, (g) => { const h = heading(g.vel); turned += wrap(h - last); last = h; slip = Math.max(slip, Math.abs(g.slip)); return keys({ [key]: true }); });
+    return { f, turned, slip };
+  };
+
+  it('D banks and turns right, A left, the same amount', () => {
+    const r = turn('right'), l = turn('left');
+    expect(r.f.bank).toBeGreaterThan(0.8);
+    expect(l.f.bank).toBeLessThan(-0.8);
+    // (Looking along +z, right is -x: the heading falls.)
+    expect(r.turned).toBeLessThan(-2);
+    expect(l.turned).toBeGreaterThan(2);
+    expect(r.turned).toBeCloseTo(-l.turned, 3);
+    expect(r.f.bank).toBeCloseTo(-l.f.bank, 3);
+  });
+
+  it('she goes where she points: hardly any sideslip in a turn', () => {
+    expect(deg(turn('right').slip)).toBeLessThan(8);
+  });
+
+  it('levels out when the key is let go', () => {
+    const { f } = turn('right');
+    run(f, 3);
+    expect(Math.abs(f.bank)).toBeLessThan(0.05);
+    expect(Math.abs(f.spin)).toBeLessThan(0.02);
+    const h = heading(f.vel);
+    run(f, 1);
+    expect(Math.abs(wrap(heading(f.vel) - h))).toBeLessThan(0.02);
+  });
+
+  it('a turn has momentum: it builds, it does not start at full rate', () => {
+    const f = gliding();
+    run(f, 0.15, keys({ right: true }));
+    const early = Math.abs(f.spin);
+    run(f, 2, keys({ right: true }));
+    expect(early).toBeLessThan(Math.abs(f.spin) * 0.35);
+  });
+});
+
+describe('her attitude', () => {
+  it('stays a proper frame through anything the keys can do', () => {
+    const f = gliding();
+    let seed = 1;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    let held = keys();
+    run(f, 60, (g, t) => {
+      if (Math.round(t / DT) % 40 === 0) held = keys({ forward: rnd() < 0.3, back: rnd() < 0.3, left: rnd() < 0.4, right: rnd() < 0.4, shift: rnd() < 0.2, brake: rnd() < 0.2 });
+      expect(len(g.bodyForward)).toBeCloseTo(1, 6);
+      expect(len(g.bodyUp)).toBeCloseTo(1, 6);
+      expect(Math.abs(dot(g.bodyForward, g.bodyUp))).toBeLessThan(1e-6);
+      return held;
+    }, (g) => g.mode !== 'flying');
+    expect([...f.pos, ...f.vel, ...f.omega, f.bank, f.alpha, f.slip].every(Number.isFinite)).toBe(true);
+  });
+
+  it('weathervanes: knocked sideways to her motion, she comes round to face it', () => {
+    const f = gliding();
+    // (Her nose swung 80° off to one side.)
+    const a = 1.4, [x, , z] = f.bodyForward, c = Math.cos(a), s = Math.sin(a);
+    f.bodyForward = [x * c + z * s, f.bodyForward[1], -x * s + z * c];
+    const k = dot(f.bodyUp, f.bodyForward);
+    const u: Vec3 = [f.bodyUp[0] - f.bodyForward[0] * k, f.bodyUp[1] - f.bodyForward[1] * k, f.bodyUp[2] - f.bodyForward[2] * k], ul = len(u), fl = len(f.bodyForward);
+    f.bodyUp = [u[0] / ul, u[1] / ul, u[2] / ul]; f.bodyForward = [f.bodyForward[0] / fl, f.bodyForward[1] / fl, f.bodyForward[2] / fl];
+    run(f, DT);
+    expect(Math.abs(f.slip)).toBeGreaterThan(1);
+    run(f, 3);
+    expect(Math.abs(f.slip)).toBeLessThan(0.05);
+    expect(Math.abs(f.bank)).toBeLessThan(0.1);
+  });
+
+  it('rights herself from upside down', () => {
+    const f = gliding();
+    f.bodyUp = [-f.bodyUp[0], -f.bodyUp[1], -f.bodyUp[2]];
+    run(f, 4);
+    expect(f.bodyUp[1]).toBeGreaterThan(0.8);
+    expect(f.alpha).toBeCloseTo(f.aoa, 1);
+  });
+
+  it('rotation has diminishing returns: however far out she is, she is never whipped round', () => {
+    let worst = 0;
+    for (const flip of [[1, 0, 0], [0, 0, -1], [0, 1, 0], [0, -1, 0]] as Vec3[]) {
+      const f = gliding();
+      const up: Vec3 = Math.abs(flip[1]) > 0.9 ? [1, 0, 0] : [0, -1, 0];
+      f.bodyForward = flip; f.bodyUp = cross(cross(flip, up), flip);
+      run(f, 3, keys({ left: true, back: true }), (g) => { worst = Math.max(worst, len(g.omega)); return false; });
+    }
+    expect(worst).toBeGreaterThan(1);
+    expect(worst).toBeLessThan(4.5);
+  });
+
+  it('a small push turns her in proportion, a huge one not much more', () => {
+    // (Twice the error near level gives about twice the rate; far out it levels off.)
+    const rate = (a: number) => {
+      const f = gliding(), r = cross(f.bodyForward, f.bodyUp), c = Math.cos(a), s = Math.sin(a);
+      f.bodyUp = [f.bodyUp[0] * c + r[0] * s, f.bodyUp[1] * c + r[1] * s, f.bodyUp[2] * c + r[2] * s];
+      let w = 0;
+      run(f, 0.6, keys(), (g) => { w = Math.max(w, len(g.omega)); return false; });
+      return w;
+    };
+    const small = rate(0.1), twice = rate(0.2), big = rate(1.4), bigger = rate(2.8);
+    expect(twice / small).toBeGreaterThan(1.7);
+    expect(bigger / big).toBeLessThan(1.4);
+  });
+});
+
+describe('riding updraft lines', () => {
+  it('a line carries her up it', () => {
+    for (const kind of ['rail', 'staircase', 'column'] as const) {
+      const f = onLine(tallest(kind)), y0 = f.pos[1];
+      // (Hands off, it has her for the first few seconds; round a bend it's hers to stay on after that, by steering.)
+      run(f, 3);
+      expect(f.mode, kind).toBe('flying');
+      expect(f.pos[1] - y0, kind).toBeGreaterThan(60);
+      expect(f.lift, kind).toBeGreaterThan(5);
+      expect(f.updraft?.kind, kind).toBe(kind);
+      run(f, 3);
+      expect(f.mode, kind).toBe('flying');
+      expect(f.pos[1] - y0, kind).toBeGreaterThan(120);
+    }
+  });
+
+  it('her nose comes up with her path: carried up, she points up', () => {
+    for (const kind of ['rail', 'staircase', 'column'] as const) {
+      const f = onLine(tallest(kind));
+      run(f, 2);
+      run(f, 4, keys(), (g) => {
+        if (g.nearLine < 0.5) return false;
+        const nose = Math.asin(g.bodyForward[1]), path = climb(g.vel);
+        expect(path, kind).toBeGreaterThan(0);
+        expect(nose, kind).toBeGreaterThan(path);
+        expect(deg(nose - path), kind).toBeLessThan(25);
+        return false;
+      });
+    }
+    const f = onLine(tallest('rail'));
+    run(f, 4);
+    expect(deg(Math.asin(f.bodyForward[1]))).toBeGreaterThan(50);
+  });
+
+  it('she leans into the curve a line carries her round, and not in still air', () => {
+    const f = onLine(tallest('staircase'));
+    let lean = 0, n = 0;
+    run(f, 8, keys(), (g) => {
+      if (Math.abs(g.ride) > 0.15) { lean += Math.sign(g.ride) === Math.sign(g.bank) ? 1 : 0; n++; }
+      return false;
+    });
+    expect(n).toBeGreaterThan(100);
+    expect(lean / n).toBeGreaterThan(0.7);
+    expect(Math.abs(gliding().ride)).toBe(0);
+  });
+
+  it('the player keeps control: on any line, a held bank turns her that way from where the line would take her', () => {
+    const turned = (f: Flyer, held: object) => {
+      let sum = 0, last = heading(f.vel);
+      run(f, 2, (g) => { const h = heading(g.vel); sum += wrap(h - last); last = h; return keys(held); });
+      return sum;
+    };
+    const still = Math.abs(turned(gliding(), { left: true }));
+    for (const kind of ['rail', 'staircase', 'column', 'ribbon', 'twister', 'thermal', 'pulse'] as const) {
+      const start = () => { const f = onLine(tallest(kind)); run(f, 1); return f; };
+      const free = turned(start(), {});
+      // (A low bar, and known: a line drags her back toward its own way hard, so against its curve she gets as little as a tenth of her still-air turn in the first two seconds.)
+      const share = 0.08;
+      expect(turned(start(), { left: true }) - free, `${kind} left`).toBeGreaterThan(still * share);
+      expect(turned(start(), { right: true }) - free, `${kind} right`).toBeLessThan(-still * share);
+    }
+  });
+
+  it('and takes her off the line she was on', () => {
+    for (const kind of ['rail', 'staircase', 'jet'] as const) {
+      const u = tallest(kind), l = u.lines[0], f = onLine(u);
+      run(f, 1.5);
+      const away = (g: Flyer) => Math.min(...l.pts.map((p) => Math.hypot(p[0] - g.pos[0], p[1] - g.pos[1], p[2] - g.pos[2])));
+      const t = run(f, 8, keys({ right: true }), (g) => away(g) > 60);
+      expect(t, kind).toBeLessThan(8);
+    }
+  });
+
+  it('holding nothing is never faster than flying it: no reward for letting go', () => {
+    // (Steering along the line gains at least as much height as hands off, within a little.)
+    const u = tallest('column'), l = u.lines[0];
+    const along = (g: Flyer) => {
+      let best = Infinity, bi = 0;
+      for (let j = 0; j < l.pts.length; j++) { const p = l.pts[j], d = Math.hypot(p[0] - g.pos[0], p[1] - g.pos[1], p[2] - g.pos[2]); if (d < best) { best = d; bi = j; } }
+      const a = l.pts[Math.min(l.pts.length - 1, bi + 4)], e = wrap(Math.atan2(a[0] - g.pos[0], a[2] - g.pos[2]) - heading(g.vel));
+      return keys({ left: e > 0.08, right: e < -0.08 });
+    };
+    const steered = onLine(u), free = onLine(u), y0 = free.pos[1];
+    run(steered, 12, along); run(free, 12);
+    expect(steered.pos[1] - y0).toBeGreaterThan((free.pos[1] - y0) * 0.9);
+  });
+
+  it('she is not flung about: a line never spins her fast', () => {
+    for (const kind of ['rail', 'staircase', 'column', 'ribbon', 'twister', 'thermal', 'pulse'] as const) {
+      const f = onLine(tallest(kind));
+      let worst = 0;
+      run(f, 10, keys(), (g) => { worst = Math.max(worst, len(g.omega)); return g.mode !== 'flying'; });
+      expect(worst, kind).toBeLessThan(3);
+    }
+  });
+
+  it('nothing holds her: let go anywhere on any updraft, she is never left hanging in the air', () => {
+    // (Every updraft, two of its lines, from low on the line and from just under its top, hands off for 40 s.)
+    let runs = 0;
+    for (const u of world.updrafts) for (const l of u.lines.slice(0, 2)) for (const at of [8, l.pts.length - 12]) {
+      if (at < 0 || at >= l.pts.length) continue;
+      const fl = l.flow[at], h = len(fl);
+      const f = flying(openSky, l.pts[at], [(fl[0] / h) * 55, (fl[1] / h) * 55, (fl[2] / h) * 55]);
+      let slow = 0, worst = 0;
+      run(f, 40, keys(), (g) => { slow = g.airspeed < 6 ? slow + DT : 0; worst = Math.max(worst, slow); return g.mode !== 'flying'; });
+      // (Thrown up out of a jet she stalls at the top of her arc for a second; that's all.)
+      expect(worst, `${u.kind} at ${Math.round(u.x)},${Math.round(u.z)}`).toBeLessThan(2);
+      runs++;
+    }
+    expect(runs).toBeGreaterThan(300);
+  }, 60000);
+
+  it('at rest at the top of a line, it does not hold her up', () => {
+    for (const u of world.updrafts) for (const l of u.lines) {
+      const p = l.pts[l.pts.length - 1];
+      for (const dy of [0, 6, 20]) {
+        const up = streamAt({ ...world, updrafts: [{ ...u, lines: [l] }] }, p[0], p[1] + dy, p[2], [0, 0, 0]).accel[1];
+        expect(up, u.kind).toBeLessThan(9.81 * 0.8);
+      }
+    }
+  });
+
+  it('outside the lines there is nothing: she glides as in still air', () => {
+    const u = tallest('column'), a = flying({ ...world, blocks: [] }, [u.x + u.radius * 3, u.height / 2, u.z], [0, -14, 58]);
+    const b = flying(empty, [u.x + u.radius * 3, u.height / 2, u.z], [0, -14, 58]);
+    // (Flying away from it.)
+    a.vel = [58, -14, 0]; b.vel = [58, -14, 0]; a.bodyForward = [...b.bodyForward]; a.bodyUp = [...b.bodyUp];
+    for (let k = 0; k < 120; k++) { a.step(keys(), DT); b.step(keys(), DT); if (a.nearLine > 0) break; }
+    if (a.nearLine === 0) expect(a.pos).toEqual(b.pos);
+  });
+});
+
+describe('landing', () => {
+  const land = (vel: Vec3, w: World = field) => {
+    const f = flying(w, [0, 103, 0], vel);
+    run(f, 3, keys(), (g) => g.mode !== 'flying');
+    return f;
+  };
+
+  it('slow, she steps down; faster, she runs it out; fast, she rolls', () => {
+    expect(land([0, -3, 22]).landing).toBe('soft');
+    expect(land([0, -4, 42]).landing).toBe('run');
+    expect(land([0, -5, 70]).landing).toBe('roll');
+    for (const v of [[0, -3, 22], [0, -4, 42], [0, -5, 70]] as Vec3[]) expect(land(v).mode).toBe('ground');
+  });
+
+  it('dropping hard without the speed to roll is a parachute landing fall', () => {
+    const f = new Flyer(field);
+    f.pos = [0, 100 + f.hip + 7.5, 0]; f.vel = [0, 0, 0];
+    (f as unknown as { mode: string }).mode = 'air';
+    run(f, 4, keys(), (g) => g.mode !== 'air');
+    expect(f.mode).toBe('ground');
+    expect(f.landing).toBe('plf');
+  });
+
+  it('too steep or flat out, she crashes', () => {
+    expect(land([0, -45, 20]).mode).toBe('crashed');
+    expect(land([0, -6, 110]).mode).toBe('crashed');
+    expect(land([0, -45, 20]).message).toMatch(/steep/i);
+  });
+
+  it('she cannot steer while she rolls, and sheds her speed', () => {
+    const f = land([0, -5, 70]);
+    expect(f.busy).toBe(true);
+    const h = heading(f.vel);
+    run(f, 0.5, keys({ left: true, forward: true, cameraYaw: 1.5 }));
+    expect(wrap(heading(f.vel) - h)).toBeCloseTo(0, 3);
+    run(f, 4);
+    expect(f.busy).toBe(false);
+    expect(len(f.vel)).toBeLessThan(0.5);
+  });
+
+  it('landing on a platform makes it the checkpoint', () => {
+    const f = land([0, -3, 22]);
+    expect(f.landed.size).toBe(1);
+    expect(f.justLanded?.kind).toBe('platform');
+    expect(f.checkpoint.pos[1]).toBe(100);
+    f.pos = [500, 400, 500];
+    f.respawn();
+    expect(f.pos[1]).toBeCloseTo(100 + f.hip, 3);
+    f.toTower();
+    expect(f.checkpoint).toBe(field.spawn);
+  });
+});
+
+describe('a parachute landing fall and getting up', () => {
+  it('she is down, then up, for LANDING_TIME, and cannot walk off meanwhile', () => {
+    const f = new Flyer(field);
+    f.pos = [0, 100 + f.hip + 7.5, 0]; f.vel = [0, 0, 0];
+    (f as unknown as { mode: string }).mode = 'air';
+    run(f, 4, keys(), (g) => g.mode !== 'air');
+    const at = [...f.pos];
+    run(f, LANDING_TIME.plf - 0.2, keys({ forward: true }));
+    expect(f.busy).toBe(true);
+    expect(Math.hypot(f.pos[0] - at[0], f.pos[2] - at[2])).toBeLessThan(0.5);
+    run(f, 1.5, keys({ forward: true }));
+    expect(f.busy).toBe(false);
+    expect(Math.hypot(f.vel[0], f.vel[2])).toBeGreaterThan(1);
+  });
+
+  it('getting up takes its time: slower than the fall, a few seconds', () => {
+    expect(LANDING_TIME.getup).toBeGreaterThanOrEqual(4);
+    expect(LANDING_TIME.plf).toBeGreaterThanOrEqual(3.5);
+    expect(RECOVER_TIME).toBeGreaterThanOrEqual(1.5);
+  });
+});
+
+describe('crashing', () => {
+  beforeAll(() => ragdollReady);
+  const wall: World = { ...world, updrafts: [], blocks: [{ kind: 'rock', min: [-50, 0, 100], max: [50, 2000, 120] }] };
+
+  it('flying into a rock knocks her out, keeping the speed she hit at', () => {
+    const f = flying(wall, [0, 1000, 0], [0, -10, 55]);
+    run(f, 5, keys(), (g) => g.mode === 'crashed');
+    expect(f.mode).toBe('crashed');
+    expect(f.message).toMatch(/rock/);
+    expect(len(f.crashVel)).toBeGreaterThan(30);
+  });
+
+  /** A body for her, as the character would build: a few points about her hips. */
+  const body = (f: Flyer, spin: Vec3 = [0, 0, 0]) => {
+    const at = Object.fromEntries(RAG_POINTS.map((n, i) => [n, [f.pos[0] + STANCE[n][0], f.pos[1] + STANCE[n][1], f.pos[2] + STANCE[n][2] + i * 0] as Vec3])) as Record<RagName, Vec3>;
+    f.ragdoll = new Ragdoll(f.world, at, f.crashVel, DT, spin);
+  };
+
+  it('high up, she tumbles a while, comes round, and flies on', () => {
+    const f = flying(wall, [0, 1000, 0], [0, -10, 55]);
+    run(f, 5, keys(), (g) => g.mode === 'crashed');
+    body(f, [3, 0, 0]);
+    const t = run(f, 6, keys(), (g) => g.mode === 'flying');
+    expect(t).toBeGreaterThan(1.5);
+    expect(t).toBeLessThan(4);
+    // (Just woken: still limp, the suit shut, clear of the wall.)
+    expect(f.recover).toBeGreaterThan(0.9);
+    expect(f.suit).toBeLessThan(0.1);
+    expect(f.ragdoll).toBeNull();
+    // She gathers herself slowly: the suit opens over the recovery, not at once.
+    run(f, RECOVER_TIME * 0.4);
+    expect(f.suit).toBeLessThan(0.5);
+    run(f, RECOVER_TIME * 0.6 + 1);
+    expect(f.recover).toBe(0);
+    expect(f.suit).toBeGreaterThan(0.9);
+    // And she does not fly straight back into it.
+    run(f, 4);
+    expect(f.mode).toBe('flying');
+  });
+
+  it('the player chooses which way she comes round: the way the keys pointed while she tumbled', () => {
+    for (const [held, cameraYaw, to] of [[{ forward: true }, 1.2, 1.2], [{ back: true }, 0, Math.PI], [{ left: true }, 0, Math.PI / 2], [{ right: true }, -0.5, -0.5 - Math.PI / 2]] as [object, number, number][]) {
+      const f = flying({ ...world, updrafts: [], blocks: [] }, [0, 1000, 0], [0, -10, 55]);
+      (f as unknown as { crash(why: string): void }).crash('test');
+      body(f, [3, 0, 0]);
+      // (Tapped early in the tumble, then let go: it's remembered.)
+      run(f, 0.5, keys({ ...held, cameraYaw }));
+      run(f, 6, keys({ cameraYaw }), (g) => g.mode === 'flying');
+      expect(f.mode).toBe('flying');
+      expect(wrap(heading(f.vel) - to)).toBeCloseTo(0, 2);
+      expect(wrap(f.yaw - to)).toBeCloseTo(0, 2);
+      expect(Math.hypot(f.vel[0], f.vel[2])).toBeGreaterThanOrEqual(15.9);
+      // (And she does fly off that way.)
+      run(f, RECOVER_TIME + 1.5);
+      expect(Math.abs(wrap(heading(f.vel) - to))).toBeLessThan(0.3);
+    }
+  });
+
+  it('asked to come round into the wall she hit, she goes along it instead of back into it', () => {
+    const f = flying(wall, [0, 1000, 0], [0, -10, 55]);
+    run(f, 5, keys(), (g) => g.mode === 'crashed');
+    body(f, [3, 0, 0]);
+    // (The wall is ahead, at +z; W with the camera looking that way asks for it. D as well: to her right, -x.)
+    run(f, 6, keys({ forward: true, right: true }), (g) => g.mode === 'flying');
+    expect(f.vel[2]).toBeLessThan(0);
+    expect(f.vel[0]).toBeLessThan(-5);
+    run(f, 4);
+    expect(f.mode).toBe('flying');
+  });
+
+  it('with no key touched, she comes round the way she was going, or out from the wall', () => {
+    const f = flying(wall, [0, 1000, 0], [0, -10, 55]);
+    run(f, 5, keys(), (g) => g.mode === 'crashed');
+    body(f, [3, 0, 0]);
+    run(f, 6, keys(), (g) => g.mode === 'flying');
+    expect(f.comeRound).toBeNull();
+    expect(f.vel[2]).toBeLessThan(0);
+    run(f, 4);
+    expect(f.mode).toBe('flying');
+  });
+
+  it('getting up, she turns to the keys as she comes to her feet, not while she lies', () => {
+    const f = flying({ ...world, updrafts: [], blocks: [] }, [0, 12, 0], [0, -45, 30]);
+    run(f, 3, keys(), (g) => g.mode === 'crashed');
+    body(f);
+    run(f, 12, keys(), (g) => g.mode === 'ground');
+    const lay = f.yaw, to = lay + 2;
+    run(f, 1.2, keys({ forward: true, cameraYaw: to }));
+    expect(f.yaw).toBe(lay);
+    run(f, LANDING_TIME.getup, keys({ forward: true, cameraYaw: to }));
+    expect(wrap(f.yaw - to)).toBeCloseTo(0, 1);
+  });
+
+  it('on the ground, she lies still a moment before getting up, facing a way that makes sense', () => {
+    const f = flying({ ...world, updrafts: [], blocks: [] }, [0, 12, 0], [0, -45, 30]);
+    run(f, 3, keys(), (g) => g.mode === 'crashed');
+    expect(f.mode).toBe('crashed');
+    body(f);
+    let still = 0;
+    const t = run(f, 12, keys(), (g) => { if (g.ragdoll && g.ragdoll.speed() < 0.4) still += DT; return g.mode === 'ground'; });
+    expect(f.mode).toBe('ground');
+    expect(t).toBeLessThan(11);
+    expect(still).toBeGreaterThan(0.9);
+    expect(f.landing).toBe('getup');
+    expect(f.busy).toBe(true);
+    expect(len(f.vel)).toBe(0);
+    expect(f.pos[1]).toBeCloseTo(f.hip, 3);
+    expect(Number.isFinite(f.yaw)).toBe(true);
+    run(f, LANDING_TIME.getup + 0.1);
+    expect(f.busy).toBe(false);
+  });
+
+  it('with no body to tumble, she is back at the checkpoint in a moment', () => {
+    const f = flying(wall, [0, 1000, 0], [0, -10, 55]);
+    run(f, 5, keys(), (g) => g.mode === 'crashed');
+    run(f, 2.5);
+    expect(f.mode).not.toBe('crashed');
+    expect(f.pos[0]).toBeCloseTo(wall.spawn.pos[0], 3);
+    expect(f.pos[2]).toBeCloseTo(wall.spawn.pos[2], 3);
+  });
+});
+
+describe('leaning into a bend', () => {
+  it('she holds one lean round a line\'s bend: no weaving from side to side across it', () => {
+    for (const kind of ['column', 'staircase', 'thermal'] as const) {
+      const f = onLine(tallest(kind));
+      run(f, 0.8);
+      const side = Math.sign(f.bank);
+      let flips = 0, last = side;
+      run(f, 2.5, (g) => { const s = Math.abs(g.bank) > 0.2 ? Math.sign(g.bank) : last; if (s !== last) { flips++; last = s; } return keys(); });
+      expect(flips, kind).toBe(0);
+    }
+  });
+});
+
+describe('pitching', () => {
+  it('pulls her path up fast: from a glide to climbing inside two seconds of holding back', () => {
+    const f = gliding();
+    const before = climb(f.vel);
+    run(f, 2, keys({ back: true }));
+    expect(deg(climb(f.vel) - before)).toBeGreaterThan(30);
+    expect(climb(f.vel)).toBeGreaterThan(0);
+  });
+  it('pushes her over as fast: a good 25° steeper after two seconds of holding forward', () => {
+    const f = gliding();
+    const before = climb(f.vel);
+    run(f, 2, keys({ forward: true }));
+    expect(deg(before - climb(f.vel))).toBeGreaterThan(25);
+  });
+  it('lets go back to the glide: the extra lift is only while she works the stick', () => {
+    const f = gliding();
+    run(f, 1.5, keys({ back: true }));
+    run(f, 6);
+    expect(f.work).toBeLessThan(0.01);
+    expect(deg(climb(f.vel))).toBeLessThan(0);
+  });
+});

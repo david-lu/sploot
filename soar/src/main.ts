@@ -1,0 +1,333 @@
+/**
+ * soar: the page. Input, the loop (the flight stepped at a fixed 120 Hz), the
+ * chase camera and the HUD.
+ */
+
+import * as THREE from 'three';
+import emmaUrl from '../../monet/public/characters/emma.glb?url';
+import animationsUrl from '../../monet/public/animations/iglesias.glb?url';
+import { Character } from './character';
+import { type Controls, Flyer, LANDING_TIME } from './flight';
+import { SKY, WorldView } from './scene';
+import { UPDRAFT_NAMES, floorBelow, makeWorld } from './world';
+
+const world = makeWorld();
+const flyer = new Flyer(world);
+
+// --- Rendering ---
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+const MAX_RATIO = Math.min(devicePixelRatio, 2);
+renderer.setPixelRatio(MAX_RATIO);
+/**
+ * The resolution it's drawn at, turned down when frames run late and back up
+ * when there's room: sharp on a machine that keeps up, smooth on one that
+ * doesn't. Judged every half second by how long frames took against the
+ * quickest the display has shown it can go. A step back up that doesn't
+ * hold isn't tried again for half a minute.
+ */
+const pace = { ratio: MAX_RATIO, best: 1 / 30, sum: 0, n: 0, clock: 0, raisedAt: -1e9, holdUntil: 0, now: 0 };
+function keepPace(real: number) {
+  if (real <= 0 || real > 0.25) return;
+  pace.now += real; pace.sum += real; pace.n++; pace.clock += real;
+  if (pace.clock < 0.5) return;
+  const mean = pace.sum / pace.n;
+  // (The display's own interval: the quickest half second seen, never taken as slower than 30 a second.)
+  pace.best = Math.min(pace.best, mean);
+  pace.sum = pace.n = pace.clock = 0;
+  const late = mean > pace.best * 1.3, set = (r: number) => { pace.ratio = r; renderer.setPixelRatio(r); };
+  if (late && pace.ratio > 1) {
+    if (pace.now - pace.raisedAt < 4) pace.holdUntil = pace.now + 30;
+    set(Math.max(1, pace.ratio - 0.25));
+  } else if (!late && mean < pace.best * 1.08 && pace.ratio < MAX_RATIO && pace.now > pace.holdUntil && pace.now - pace.raisedAt > 3) {
+    pace.raisedAt = pace.now;
+    set(Math.min(MAX_RATIO, pace.ratio + 0.25));
+  }
+}
+document.getElementById('app')!.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(SKY);
+scene.fog = new THREE.Fog(SKY, 1500, 7000);
+const camera = new THREE.PerspectiveCamera(65, 1, 0.1, 16000);
+scene.add(new THREE.HemisphereLight(0xdfefff, 0x5d7048, 1.6));
+const sun = new THREE.DirectionalLight(0xffffff, 1.9);
+sun.position.set(0.5, 1, 0.3);
+scene.add(sun);
+
+const view = new WorldView(world);
+scene.add(view.group);
+
+const emma = new Character();
+scene.add(emma.root, emma.wings);
+emma.load(emmaUrl, animationsUrl, `${import.meta.env.BASE_URL}animations/ual2.glb`, `${import.meta.env.BASE_URL}animations/leap.glb`, `${import.meta.env.BASE_URL}animations/ual1.glb`).then(() => {
+  // Her real hip height, and the paces her walk and run were keyed at (so the feet don't skate).
+  const was = flyer.hip;
+  flyer.hip = emma.hipHeight;
+  if (flyer.mode === 'ground') flyer.pos[1] += flyer.hip - was;
+  flyer.walkSpeed = emma.pace.walk;
+  flyer.runSpeed = emma.pace.run;
+  flyer.sprintSpeed = emma.pace.sprint;
+  // Everything that first shows mid-game (her wings as the suit opens, the speed streaks) has its shader built now:
+  // built on the frame it first appears, the picture stops for that frame.
+  const hidden = [emma.wings, streaks].filter((o) => !o.visible);
+  for (const o of hidden) o.visible = true;
+  renderer.compile(scene, camera);
+  for (const o of hidden) o.visible = false;
+}).catch((e) => { console.error(e); banner('Couldn\'t load Emma'); });
+
+// Wind streaks: short lines hanging in the air round the camera, drawn
+// along her airflow, longer and plainer the faster she goes.
+const STREAKS = 160;
+const streakGeo = new THREE.BufferGeometry();
+streakGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(STREAKS * 6), 3));
+const streaks = new THREE.LineSegments(streakGeo, new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, depthWrite: false }));
+streaks.frustumCulled = false;
+scene.add(streaks);
+const streakAt: THREE.Vector3[] = [];
+function updateStreaks() {
+  const v = new THREE.Vector3(flyer.vel[0], flyer.vel[1], flyer.vel[2]);
+  const speed = v.length();
+  const show = flyer.mode === 'flying' ? Math.min(1, Math.max(0, (speed - 25) / 40)) : 0;
+  (streaks.material as THREE.LineBasicMaterial).opacity = 0.55 * show;
+  streaks.visible = show > 0.01;
+  if (!streaks.visible) { streakAt.length = 0; return; }
+  const around = 40, c = camera.position;
+  const dir = v.clone().normalize();
+  const attr = streakGeo.getAttribute('position') as THREE.BufferAttribute;
+  for (let i = 0; i < STREAKS; i++) {
+    let p = streakAt[i];
+    // (Spread through a box round the camera, put back ahead of it once it's passed or strayed.)
+    if (!p || p.distanceTo(c) > around || p.clone().sub(c).dot(dir) < -around * 0.3) {
+      p = streakAt[i] = c.clone().add(new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(around * 1.6)).addScaledVector(dir, around * (0.2 + Math.random() * 0.6));
+    }
+    const len = Math.min(6, speed * 0.05);
+    attr.setXYZ(i * 2, p.x, p.y, p.z);
+    attr.setXYZ(i * 2 + 1, p.x - dir.x * len, p.y - dir.y * len, p.z - dir.z * len);
+  }
+  attr.needsUpdate = true;
+}
+
+// A dark spot on whatever's under her, so the ground's distance reads.
+const shadow = new THREE.Mesh(new THREE.CircleGeometry(0.6, 24), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.3, depthWrite: false }));
+shadow.rotation.x = -Math.PI / 2;
+scene.add(shadow);
+
+function resize() {
+  renderer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+}
+window.addEventListener('resize', resize);
+resize();
+
+// --- Input ---
+const keys = new Set<string>();
+/** Esc pauses: nothing moves (the picture still draws) until it's pressed again. */
+let paused = false;
+let jumpPressed = false;
+window.addEventListener('keydown', (e) => {
+  if (e.repeat) return;
+  if (e.code === 'Escape') { paused = !paused; document.getElementById('paused')!.classList.toggle('show', paused); keys.clear(); return; }
+  if (paused) return;
+  keys.add(e.code);
+  if (e.code === 'Space') { jumpPressed = true; e.preventDefault(); }
+  if (e.code === 'KeyR') flyer.respawn();
+  if (e.code === 'KeyT') flyer.toTower();
+  if (e.code === 'KeyG') document.getElementById('anim')!.classList.toggle('hidden');
+  if (e.code === 'KeyH') document.getElementById('help')!.classList.toggle('hidden');
+});
+window.addEventListener('keyup', (e) => keys.delete(e.code));
+window.addEventListener('blur', () => keys.clear());
+
+// The camera: orbited by dragging, zoomed by the wheel.
+const cam = { yaw: world.spawn.yaw, pitch: 0.25, offYaw: 0, offPitch: 0, zoom: 1, dragging: false, lastDrag: -10 };
+const canvas = renderer.domElement;
+canvas.addEventListener('pointerdown', (e) => { cam.dragging = true; canvas.setPointerCapture(e.pointerId); });
+canvas.addEventListener('pointerup', () => { cam.dragging = false; });
+canvas.addEventListener('pointermove', (e) => {
+  if (!cam.dragging) return;
+  const k = 0.005;
+  if (flyer.mode === 'flying') { cam.offYaw -= e.movementX * k; cam.offPitch += e.movementY * k; }
+  else { cam.yaw -= e.movementX * k; cam.pitch += e.movementY * k; }
+  cam.lastDrag = clock;
+});
+canvas.addEventListener('wheel', (e) => { cam.zoom = Math.min(4, Math.max(0.4, cam.zoom * Math.exp(e.deltaY * 0.001))); e.preventDefault(); }, { passive: false });
+
+const controls = (): Controls => ({
+  forward: keys.has('KeyW') || keys.has('ArrowUp'),
+  back: keys.has('KeyS') || keys.has('ArrowDown'),
+  left: keys.has('KeyA') || keys.has('ArrowLeft'),
+  right: keys.has('KeyD') || keys.has('ArrowRight'),
+  shift: keys.has('ShiftLeft') || keys.has('ShiftRight'),
+  walk: keys.has('KeyC'),
+  brake: keys.has('Space'),
+  jump: false,
+  cameraYaw: cam.yaw,
+});
+
+// --- The chase camera ---
+const eased = { pos: new THREE.Vector3(), roll: 0, dist: 5, lift: 0.55, follow: 20, init: false };
+function placeCamera(dt: number) {
+  const flying = flyer.mode === 'flying';
+  // Coming round from a tumble, it follows her gently at first and catches up
+  // as she does: no swinging round to her new heading, or jumping to where
+  // she's been set down, the instant she wakes.
+  const coming = flying ? flyer.recover : flyer.mode === 'ground' && flyer.landing === 'getup' && flyer.busy ? 1 - flyer.modeTime / LANDING_TIME.getup : 0;
+  const gentle = 1 - 0.92 * coming * coming * (3 - 2 * coming);
+  const k = (rate: number) => 1 - Math.exp(-rate * gentle * dt);
+  if (flying) {
+    // Behind her heading, looking a little down along her path; a drag looks
+    // round and eases back a second after you let go.
+    let d = flyer.yaw - cam.yaw; d = Math.atan2(Math.sin(d), Math.cos(d));
+    cam.yaw += d * k(2.5);
+    const vy = flyer.vel[1], vh = Math.hypot(flyer.vel[0], flyer.vel[2]);
+    const path = Math.atan2(-vy, Math.max(vh, 1));
+    cam.pitch += (0.12 + 0.35 * path - cam.pitch) * k(2);
+    if (!cam.dragging && clock - cam.lastDrag > 1) { cam.offYaw *= 1 - k(2); cam.offPitch *= 1 - k(2); }
+  } else {
+    cam.offYaw *= 1 - k(4); cam.offPitch *= 1 - k(4);
+  }
+  const yaw = cam.yaw + cam.offYaw;
+  const pitch = Math.max(-1.2, Math.min(1.4, cam.pitch + cam.offPitch));
+  cam.pitch = Math.max(-1.2, Math.min(1.4, cam.pitch));
+  eased.dist += ((flying ? 4.2 : 4.5) * cam.zoom - eased.dist) * k(2);
+  const look = new THREE.Vector3(Math.sin(yaw) * Math.cos(pitch), -Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch));
+  const at = flyer.renderPos ?? flyer.pos;
+  // (What changes between on foot and flying is eased across, not switched: where it looks on her, and how closely it follows.)
+  eased.lift += ((flying ? 0.6 : 0.55) - eased.lift) * k(3);
+  eased.follow += ((flying ? 12 : 20) - eased.follow) * k(3);
+  const target = new THREE.Vector3(at[0], at[1] + eased.lift, at[2]);
+  const want = target.clone().addScaledVector(look, -eased.dist);
+  const floor = floorBelow(world, want.x, want.y + 2, want.z);
+  want.y = Math.max(want.y, floor + 0.4);
+  if (!eased.init) { eased.pos.copy(want); eased.init = true; }
+  // Close behind, tracked tightly; the follow lags only a little at speed.
+  // (In the air it keeps up with her all the same: only where it looks from eases. On the ground she isn't going anywhere.)
+  eased.pos.lerp(want, flying ? 1 - Math.exp(-eased.follow * dt) : k(eased.follow));
+  camera.position.copy(eased.pos);
+  camera.up.set(0, 1, 0);
+  eased.roll += ((flying ? flyer.bank * 0.35 : 0) - eased.roll) * k(3);
+  camera.lookAt(target);
+  camera.rotateZ(-eased.roll);
+  camera.fov += ((flying ? 62 + Math.min(22, flyer.airspeed * 0.25) : 62) - camera.fov) * k(2);
+  camera.updateProjectionMatrix();
+}
+
+// --- HUD ---
+const $ = (id: string) => document.getElementById(id)!;
+const hud = { alt: $('alt'), spd: $('spd'), vs: $('vs'), glide: $('glide'), plat: $('plat'), state: $('state') };
+const bannerEl = $('banner');
+let bannerTimer = 0;
+function banner(text: string, seconds = 2) { bannerEl.textContent = text; bannerEl.classList.add('show'); bannerTimer = seconds; }
+const platformCount = world.blocks.filter((b) => b.kind === 'platform').length;
+const STATE: Record<string, string> = { ground: 'On foot', air: 'In the air — Space for the wingsuit', flying: 'Wingsuit', crashed: 'Out cold…' };
+let lastMode = flyer.mode;
+
+function updateHud(dt: number) {
+  const v = flyer.vel;
+  const hs = Math.hypot(v[0], v[2]);
+  // (The numbers ten times a second: writing them every frame is the page laid out again every frame.)
+  if ((hudClock += dt / Math.max(timeScale.value, 1e-3)) >= 0.1 || flyer.mode !== lastMode) { hudClock = 0; hudNumbers(v, hs); }
+  hudEvents(dt);
+}
+let hudClock = 1;
+function hudNumbers(v: readonly number[], hs: number) {
+  hud.alt.textContent = Math.max(0, flyer.pos[1] - 1).toFixed(0);
+  hud.spd.textContent = (Math.hypot(v[0], v[1], v[2]) * 3.6).toFixed(0);
+  hud.vs.textContent = (v[1] >= 0 ? '+' : '') + v[1].toFixed(1);
+  hud.glide.textContent = flyer.mode === 'flying' && v[1] < -0.5 ? `${(hs / -v[1]).toFixed(1)} : 1` : flyer.mode === 'flying' ? 'climbing' : '–';
+  hud.plat.textContent = `${flyer.landed.size} / ${platformCount}`;
+  hud.state.textContent = flyer.mode === 'flying' && flyer.airBrake > 0.3 ? 'Air brake' : flyer.mode === 'flying' && flyer.updraft && flyer.lift > 2 ? `${UPDRAFT_NAMES[flyer.updraft.kind]}  +${flyer.lift.toFixed(0)} m/s` : flyer.mode === 'flying' && flyer.updraft ? `Drawn into a ${UPDRAFT_NAMES[flyer.updraft.kind].toLowerCase()}…` : STATE[flyer.mode];
+}
+function hudEvents(dt: number) {
+  if (flyer.mode !== lastMode) {
+    if (flyer.mode === 'crashed') banner(flyer.message);
+    if (lastMode === 'crashed' && flyer.mode === 'flying') banner('Came round — flying again', 1.5);
+    if (lastMode === 'crashed' && flyer.mode === 'ground') banner('Back on her feet', 1.5);
+    if (flyer.mode === 'ground' && (lastMode === 'flying' || (lastMode === 'air' && flyer.landing === 'plf'))) banner({ roll: 'Landed — shoulder roll', plf: 'Landed — parachute landing fall', run: 'Landed — ran it out', soft: 'Landed', getup: 'Back on her feet' }[flyer.landing]);
+    if (flyer.justLanded) {
+      banner(`Platform ${flyer.landed.size} of ${platformCount} — checkpoint`, 2.5);
+      flyer.justLanded = null;
+    }
+    lastMode = flyer.mode;
+  }
+  if (bannerTimer > 0 && (bannerTimer -= dt) <= 0) bannerEl.classList.remove('show');
+}
+
+// --- The loop ---
+const STEP = 1 / 120;
+const timeScale = { value: 1 };
+let clock = 0, acc = 0, last = performance.now();
+function frame(now: number) {
+  // (soar.timeScale slows everything down, to watch an animation: soar.timeScale = 0.1 in the console.)
+  keepPace((now - last) / 1000);
+  const dt = paused ? 0 : Math.min(0.1, (now - last) / 1000) * timeScale.value;
+  last = now;
+  clock += dt;
+  acc += dt;
+  while (acc >= STEP) {
+    const c = controls();
+    c.jump = jumpPressed;
+    jumpPressed = false;
+    flyer.step(c, STEP);
+    acc -= STEP;
+  }
+  // Drawn between the last two steps, by how far the clock is into the next: smooth at any frame rate.
+  const a = acc / STEP, pp = flyer.prevPos, p = flyer.pos;
+  flyer.renderAlpha = a;
+  flyer.renderPos = [pp[0] + (p[0] - pp[0]) * a, pp[1] + (p[1] - pp[1]) * a, pp[2] + (p[2] - pp[2]) * a];
+  emma.update(flyer, dt);
+  view.update(dt, camera.position);
+  view.markLanded(flyer.landed);
+  updateStreaks();
+  const rp = flyer.renderPos;
+  const fl = floorBelow(world, rp[0], rp[1], rp[2]);
+  const h = rp[1] - fl;
+  shadow.position.set(rp[0], fl + 0.05, rp[2]);
+  shadow.visible = h < 60;
+  shadow.scale.setScalar(1 + h * 0.03);
+  (shadow.material as THREE.MeshBasicMaterial).opacity = 0.3 * Math.max(0, 1 - h / 60);
+  // (The camera keeps real time, so it still follows in slow motion.)
+  placeCamera(dt / Math.max(timeScale.value, 1e-3));
+  updateHud(dt);
+  renderer.render(scene, camera);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// For poking at in the console.
+Object.assign(window, { soar: { flyer, world, camera, cam, emma, view, renderer, get timeScale() { return timeScale.value; }, set timeScale(v: number) { timeScale.value = v; } } });
+
+// --- The animation's state, as monet shows its pose blend, for watching the mechanics.
+const animEl = $('anim');
+const bar = (w: number) => '█'.repeat(Math.round(Math.max(0, Math.min(1, w)) * 10)).padEnd(10, '·');
+const signed = (w: number) => {
+  const n = Math.round(Math.max(-1, Math.min(1, w)) * 5);
+  return '·····'.slice(0, 5 + Math.min(n, 0)) + '█'.repeat(-Math.min(n, 0)) + '|' + '█'.repeat(Math.max(n, 0)) + '·····'.slice(Math.max(n, 0));
+};
+setInterval(() => {
+  const s = emma.state;
+  const lines = [
+    `stand ${bar(s.idle * (1 - s.jump - s.fall) * (1 - s.suit))} ${s.idle.toFixed(2)}`,
+    `walk  ${bar(s.walk * (1 - s.jump - s.fall) * (1 - s.suit))} ${s.walk.toFixed(2)}`,
+    `run   ${bar(s.run * (1 - s.jump - s.fall) * (1 - s.suit))} ${s.run.toFixed(2)}`,
+    `sprint${bar(s.sprint * (1 - s.jump - s.fall) * (1 - s.suit))} ${s.sprint.toFixed(2)}`,
+    `jump  ${bar(s.jump * (1 - s.suit))} ${s.jump.toFixed(2)}`,
+    `leap  ${bar(s.leap * (1 - s.suit))} ${s.leap.toFixed(2)}`,
+    `fall  ${bar(s.fall * (1 - s.suit))} ${s.fall.toFixed(2)}`,
+    `land  ${bar(s.land)} ${s.land.toFixed(2)}  ${flyer.landing}${flyer.landSpeed ? ' ' + Math.round(flyer.landSpeed * 3.6) + ' km/h' : ''}`,
+    `roll  ${bar(s.roll)} ${s.roll.toFixed(2)}`,
+    `brake ${bar(s.brake)} ${s.brake.toFixed(2)}`,
+    `suit  ${bar(s.suit)} ${s.suit.toFixed(2)}`,
+    `gait  ${s.speed.toFixed(1)} m/s · phase ${s.phase.toFixed(2)}`,
+  ];
+  if (s.suit > 0.05) lines.push(
+    '',
+    `dive/flare ${signed(s.sweep)}`,
+    `bank       ${signed(s.bank)}`,
+    `tuck  ${bar(s.tuck)} ${s.tuck.toFixed(2)}`,
+    `brake ${bar(flyer.airBrake)} ${flyer.airBrake.toFixed(2)}`,
+    `buffet${bar(s.buffet)} ${s.buffet.toFixed(2)}`,
+    `updraft ${bar(s.gust)} ${(flyer.lift).toFixed(0)} m/s`,
+  );
+  animEl.textContent = lines.join('\n');
+}, 100);
