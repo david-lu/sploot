@@ -4,7 +4,7 @@
  * http://mocap.cs.cmu.edu, free to use) → a small .glb of the skeleton and
  * clips, for monet's retarget.ts to lay on a character.
  *
- *   node scripts/bvh-to-glb.mjs out.glb name=file.bvh:from-to [name=file.bvh:from-to ...]
+ *   node scripts/bvh-to-glb.mjs out.glb name=file.bvh:from-to[:mirror] [name=file.bvh:from-to ...]
  *   node scripts/bvh-to-glb.mjs --look file.bvh      (prints when each foot's off the ground)
  *
  * from-to are frames of the capture. Each clip is made to play on the spot,
@@ -67,6 +67,7 @@ if (args[0] === '--look') {
   process.exit(0);
 }
 
+const other = (n) => (n.startsWith('Left') ? 'Right' + n.slice(4) : n.startsWith('Right') ? 'Left' + n.slice(5) : /^L[A-Z]/.test(n) ? 'R' + n.slice(1) : /^R[A-Z]/.test(n) ? 'L' + n.slice(1) : n);
 const out = args[0];
 let skeleton = null;
 const g = { asset: { version: '2.0', generator: 'soar bvh-to-glb' }, scene: 0, scenes: [{ nodes: [0] }], nodes: [], animations: [], accessors: [], bufferViews: [], buffers: [{ byteLength: 0 }] };
@@ -78,7 +79,7 @@ const add = (typed, type, extra = {}) => {
   return g.accessors.length - 1;
 };
 for (const a of args.slice(1)) {
-  const [, name, file, from, to] = a.match(/^(\w+)=(.+):(\d+)-(\d+)$/);
+  const [, name, file, from, to, flip] = a.match(/^(\w+)=(.+):(\d+)-(\d+)(:mirror)?$/);
   const b = parse(file), f0 = Number(from), f1 = Number(to), STEP = 2;
   if (!skeleton) {
     skeleton = b;
@@ -97,6 +98,8 @@ for (const a of args.slice(1)) {
     const p = pose(b, f);
     times.push((f - f0) * b.dt);
     p.q[0] = qmul(turn, p.q[0]);
+    // (Mirrored: left for right, each turn reflected in the plane between them.)
+    if (flip) p.q = b.joints.map((j, i) => { const o = b.joints.findIndex((k) => k.name === other(j.name)), q = p.q[o < 0 ? i : o]; return [q[0], -q[1], -q[2], q[3]]; });
     p.q.forEach((q, i) => { const last = rots[i].slice(-4); if (last.length && last[0] * q[0] + last[1] * q[1] + last[2] * q[2] + last[3] * q[3] < 0) q = q.map((v) => -v); rots[i].push(...q); });
   }
   const input = add(Float32Array.from(times), 'SCALAR', { min: [0], max: [times[times.length - 1]] });
@@ -107,6 +110,7 @@ for (const a of args.slice(1)) {
     anim.channels.push({ sampler: anim.samplers.length - 1, target: { node, path: 'rotation' } });
   });
   g.animations.push(anim);
+  { const mid = pose(b, Math.round((f0 + f1) / 2)); mid.q[0] = qmul(turn, mid.q[0]); const P = world(b, mid), ix = (n) => b.joints.findIndex((j) => j.name === n); console.log(`  (${(P[ix('LeftFoot')][2] > P[ix('RightFoot')][2]) !== !!flip ? 'left' : 'right'} leg ahead mid-clip)`); }
   console.log(`${name}: frames ${f0}-${f1} of ${file}, ${times[times.length - 1].toFixed(2)} s`);
 }
 g.buffers[0].byteLength = length;
