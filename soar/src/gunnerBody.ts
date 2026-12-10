@@ -16,7 +16,7 @@ import { clone as cloneRigged } from 'three/examples/jsm/utils/SkeletonUtils.js'
 import type { Gunner, Gunners } from './npcs';
 
 /** How many are bodies at once, how near (m) the camera one has to be, and how tall (m) they stand. */
-const BODIES = 5, NEAR = 380, HEIGHT = 1.85;
+const BODIES = 5, NEAR = 320, HEIGHT = 1.85;
 const CLIPS = { idle: 'Pistol_Idle_Loop', aim: 'Pistol_Aim_Neutral', aimUp: 'Pistol_Aim_Up', aimDown: 'Pistol_Aim_Down', shoot: 'Pistol_Shoot', reload: 'Pistol_Reload', walk: 'Walk_Loop', run: 'Jog_Fwd_Loop' } as const;
 type Move = keyof typeof CLIPS;
 const smooth = (x: number) => { const t = Math.max(0, Math.min(1, x)); return t * t * (3 - 2 * t); };

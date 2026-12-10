@@ -55,7 +55,7 @@ describe('the gunners', () => {
     let fastest = 0, walked = 0;
     for (let k = 0; k < 120 * 30; k++) {
       const p = [...n.pos];
-      g.step(still([700, 200, 0]), DT);   // (out of range, near enough to be awake)
+      g.step(still([GUNNER_RANGE + 80, 200, 0]), DT);   // (out of range, near enough to be awake)
       const v = Math.hypot(n.pos[0] - p[0], n.pos[2] - p[2]) / DT;
       fastest = Math.max(fastest, v); walked += v * DT;
     }
@@ -100,14 +100,14 @@ describe('the gunners', () => {
 
   it('hit her if she holds her course', () => {
     const g = new Gunners(town);
-    const hit = steps(g, { pos: [150, 110, -200], vel: [0, 0, 45], mode: 'flying' }, 8);
+    const hit = steps(g, { pos: [120, 110, -160], vel: [0, 0, 45], mode: 'flying' }, 8);
     expect(hit).not.toBeNull();
     expect(Math.hypot(...hit!)).toBeCloseTo(BOLT_SPEED, 3);
   });
 
   it('mostly miss her if she keeps turning', () => {
     const g = new Gunners(town);
-    const t: Target = { pos: [260, 140, 0], vel: [0, 0, 50], mode: 'flying' };
+    const t: Target = { pos: [180, 140, 0], vel: [0, 0, 50], mode: 'flying' };
     let hits = 0;
     for (let k = 0; k < 120 * 30; k++) {
       if (g.step(t, DT)) hits++;
@@ -117,7 +117,7 @@ describe('the gunners', () => {
       t.pos = [t.pos[0] + t.vel[0] * DT, t.pos[1] + t.vel[1] * DT, t.pos[2] + t.vel[2] * DT];
       // (Kept within reach of it.)
       const d = Math.hypot(t.pos[0], t.pos[2]);
-      if (d > 330) { const k2 = 330 / d; t.pos = [t.pos[0] * k2, t.pos[1], t.pos[2] * k2]; }
+      if (d > GUNNER_RANGE * 0.8) { const k2 = (GUNNER_RANGE * 0.8) / d; t.pos = [t.pos[0] * k2, t.pos[1], t.pos[2] * k2]; }
     }
     expect(g.fired).toBeGreaterThan(BURST * 6);
     expect(hits / g.fired).toBeLessThan(0.05);

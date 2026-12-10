@@ -24,11 +24,11 @@
 import type { Block, Vec3, World } from './world';
 
 /** How far (m) a gunner can see and shoot. */
-export const GUNNER_RANGE = 420;
+export const GUNNER_RANGE = 280;
 /** How long (s) a burst takes to charge, with her in sight the whole time. */
 export const AIM_TIME = 0.9;
 /** How fast (m/s) a bolt flies, and how long (s) it lasts. */
-export const BOLT_SPEED = 168, BOLT_LIFE = 3.2;
+export const BOLT_SPEED = 168, BOLT_LIFE = 2.2;
 /** How near (m) her a bolt has to pass to hit. */
 export const HIT_RADIUS = 1.4;
 /** A burst: how many bolts, and the time (s) between them. Then the wait (s) before it can start another. */
