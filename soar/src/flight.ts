@@ -43,6 +43,8 @@ export interface Controls {
   cameraYaw: number;
   /** Melee pressed this step (an edge): on her feet, a strike, and the next of the combo if pressed again in time. */
   melee?: boolean;
+  /** Dodge pressed this step (an edge): on her feet, a roll the way the keys point (or the way she faces), nothing touching her through it. */
+  dodge?: boolean;
   /**
    * Flying: the camera's right and up (world, unit). With these she's flown by the picture: its up is the up she
    * banks from and turns about, in place of the world's, so A and D turn her path to the left and right of the
@@ -78,20 +80,24 @@ const PLF_DROP = 11;
  * takes first to settle onto her back from however she lay, and how long a
  * parachute landing fall leaves her lying before she starts.
  */
-/** What a bolt costs her (of a health of 1: the third knocks her down), how long (s) she has to be left alone before it starts coming back, and how long (s) it takes to come all the way back. */
-export const HIT_COST = 0.34, HEAL_AFTER = 2.5, HEAL_TIME = 4;
+/** What a bolt costs her (of a health of 1: the sixth knocks her down), how long (s) she has to be left alone before it starts coming back, and how long (s) it takes to come all the way back. */
+export const HIT_COST = 0.17, HEAL_AFTER = 2.5, HEAL_TIME = 4;
 /**
- * Her combo, a strike after another: each one's clip, how long it takes (s), when in it the blow lands, and from
- * when the next can cut in if it's been asked for. Right, left, a kick, a bigger kick.
+ * Her combo, a strike after another: each one's clip, how long it takes (s; the clip a little quicker than it
+ * was keyed), when in it the blow lands, and from when the next can cut in if it's been asked for. A lunging
+ * right, a lunging left, a front kick, a spinning kick, and a leaping uppercut to finish.
  */
 export const ATTACKS = [
-  { clip: 'punch1', time: 0.62, hits: 0.2, chain: 0.34 },
-  { clip: 'punch2', time: 0.46, hits: 0.16, chain: 0.3 },
-  { clip: 'kick1', time: 0.7, hits: 0.26, chain: 0.44 },
-  { clip: 'kick2', time: 0.79, hits: 0.3, chain: 0.6 },
+  { clip: 'punch1', time: 0.78, hits: 0.26, chain: 0.42 },
+  { clip: 'punch2', time: 0.78, hits: 0.26, chain: 0.42 },
+  { clip: 'kick1', time: 0.74, hits: 0.27, chain: 0.44 },
+  { clip: 'kick2', time: 0.66, hits: 0.32, chain: 0.48 },
+  { clip: 'punch3', time: 0.74, hits: 0.28, chain: 0.74 },
 ] as const;
 /** How far (m) a strike reaches in front of her. */
 export const REACH = 1.5;
+/** A dodge: the speed (m/s) she rolls away at (it carries her about 3 m), and how long (s) after one before the next. */
+export const DODGE_SPEED = 7.5, DODGE_AGAIN = 0.35;
 export const GETUP_CLIP = 1.53, GETUP_RATE = 0.6, GETUP_SETTLE = 1.1, GETUP_WAIT = 0.5, PLF_LIES = 1.6;
 /** How fast she can turn to the keys as she gets to her feet (radians a second). */
 const GETUP_TURN = 1.6;
@@ -141,6 +147,8 @@ export class Flyer {
   /** The strike she's making (which of the combo, how far into it, whether it's landed), whether the next is asked for, and, on the step one lands, where and which way. */
   attack: { move: number; time: number; landed: boolean } | null = null;
   private attackNext = false;
+  /** Time (s) until she can dodge again. */
+  private dodgeWait = 0;
   strike: { at: Vec3; dir: Vec3; move: number } | null = null;
   /** Her health (0-1): what a bolt takes some of, and what's left before one knocks her down. And how long (s) since she was last hit. */
   health = 1;
@@ -257,6 +265,7 @@ export class Flyer {
     if (this.hurt > HEAL_AFTER && this.mode !== 'crashed') this.health = Math.min(1, this.health + dt / HEAL_TIME);
     if (this.mode !== 'ground' || this.busy) { this.attack = null; this.strike = null; }
     this.modeTime += dt;
+    this.dodgeWait = Math.max(0, this.dodgeWait - dt);
     const st = streamAt(this.world, this.pos[0], this.pos[1], this.pos[2], this.vel);
     this.stream = st.accel; this.bend = st.bend; this.lift = st.lift; this.updraft = st.updraft; this.updraftShare = st.share; this.nearLine = st.line;
     switch (this.mode) {
@@ -348,6 +357,17 @@ export class Flyer {
     // Stride length grows with pace: about 1.4 m walking, 2.6 running.
     this.stride += (nhs * dt) / (1.1 + nhs * 0.23);
     this.moveFeet(dt);
+    // A dodge: the landing's roll, set off by hand, the way the keys point. (Rolling, she's busy: no bolt finds her.)
+    if (c.dodge && this.dodgeWait <= 0) {
+      const way = this.keyed(c) ?? this.yaw;
+      this.yaw = way;
+      this.vel[0] = Math.sin(way) * DODGE_SPEED; this.vel[2] = Math.cos(way) * DODGE_SPEED;
+      this.attack = null; this.attackNext = false; this.strike = null;
+      this.braking = false;
+      this.landing = 'roll'; this.modeTime = 0;
+      this.dodgeWait = LANDING_TIME.roll + DODGE_AGAIN;
+      return;
+    }
     if (c.jump && !this.attack) {
       this.vel[1] = 5.2;
       this.pos[1] += 0.05;

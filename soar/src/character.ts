@@ -86,7 +86,7 @@ export class Character {
   private J: Joint[] = [];
   private index = new Map<string, number>();
   private clips: Record<string, Clip | null> = {};
-  private P!: Record<'idle' | 'walk' | 'run' | 'sprint' | 'ground' | 'jump' | 'fall' | 'air' | 'land' | 'fly' | 'out' | 'tmp' | 'key' | 'limp', Pose>;
+  private P!: Record<'idle' | 'walk' | 'run' | 'sprint' | 'ground' | 'jump' | 'fall' | 'air' | 'land' | 'fly' | 'out' | 'tmp' | 'key' | 'limp' | 'strike' | 'from', Pose>;
   private world = new Float32Array(0);
   /** Model units: the figure's height, the feet's and hips' rest heights; the scale to metres. */
   private unit = { height: 1, foot: 0, hips: 0, scale: 1 };
@@ -122,6 +122,7 @@ export class Character {
   private striking = 0;
   private strikeT = 0;
   private strikeW = 0;
+  private strikeMix = 1;
   private wasFlying = false;
   private airClock = 0;
   private airLife = 0;
@@ -190,7 +191,7 @@ export class Character {
     // flinch. Without them she rolls by hand-keyed poses and has no melee.
     if (movesUrl) {
       try {
-        const moves = retargetClips(await loadGltf(movesUrl), target, ['roll', 'punch1', 'punch2', 'kick1', 'kick2', 'hit'].map((n) => ({ name: n, from: n, once: true })), IGLESIAS_BONES, 0.4);
+        const moves = retargetClips(await loadGltf(movesUrl), target, ['roll', 'punch1', 'punch2', 'punch3', 'kick1', 'kick2', 'hit'].map((n) => ({ name: n, from: n, once: true })), IGLESIAS_BONES, 0.4);
         if (moves) for (const c of moves) this.clips[c.name] = c;
       } catch { /* (none: she does without) */ }
     }
@@ -201,7 +202,7 @@ export class Character {
     if (!extra) throw new Error('soar: Emma or the get-up animation is missing a bone');
     for (const c of extra) this.clips[c.name] = c;
     const n = J.length;
-    this.P = { idle: new Pose(n), walk: new Pose(n), run: new Pose(n), sprint: new Pose(n), ground: new Pose(n), jump: new Pose(n), fall: new Pose(n), air: new Pose(n), land: new Pose(n), fly: new Pose(n), out: new Pose(n), tmp: new Pose(n), key: new Pose(n), limp: new Pose(n) };
+    this.P = { idle: new Pose(n), walk: new Pose(n), run: new Pose(n), sprint: new Pose(n), ground: new Pose(n), jump: new Pose(n), fall: new Pose(n), air: new Pose(n), land: new Pose(n), fly: new Pose(n), out: new Pose(n), tmp: new Pose(n), key: new Pose(n), limp: new Pose(n), strike: new Pose(n), from: new Pose(n) };
     this.world = new Float32Array(n * 16);
 
     // Each hand's axes (her joints rest unturned, so they're the same in the hand's frame as in hers).
@@ -447,16 +448,21 @@ export class Character {
     // A strike of her combo: its clip over the time the strike takes, in quickly and out as it ends (one running
     // into the next keeps its hold). And a flinch when a bolt finds her on her feet.
     {
-      const a = f.mode === 'ground' ? f.attack : null;
+      const a = f.mode === 'ground' && !f.busy ? f.attack : null;
+      // (One strike into the next: from the pose the last had reached, eased over, not cut.)
+      if (a && this.strikeW > 0.05 && a.move !== this.striking) { P.from.copy(P.strike); this.strikeMix = 0; }
       if (a) { this.striking = a.move; this.strikeT = a.time; }
-      this.strikeW += ((a ? 1 : 0) - this.strikeW) * (1 - Math.exp(-dt * (a ? 26 : 11)));
+      this.strikeMix = Math.min(1, this.strikeMix + dt / 0.12);
+      this.strikeW += ((a ? 1 : 0) - this.strikeW) * (1 - Math.exp(-dt * (a ? 22 : 9)));
       const move = ATTACKS[this.striking], clip = this.clips[move.clip];
       if (clip && this.strikeW > 1e-3) {
         if (!a) this.strikeT += dt;
         sampleClip(clip, Math.min(this.strikeT / move.time, 1) * clip.duration, J, P.key, false);
-        blendPoses(P.tmp, [[P.out, 1 - this.strikeW], [P.key, this.strikeW]]);
+        const mix = this.strikeMix * this.strikeMix * (3 - 2 * this.strikeMix);
+        if (mix < 1) { blendPoses(P.strike, [[P.from, 1 - mix], [P.key, mix]]); } else P.strike.copy(P.key);
+        blendPoses(P.tmp, [[P.out, 1 - this.strikeW], [P.strike, this.strikeW]]);
         P.out.copy(P.tmp);
-      }
+      } else this.strikeMix = 1;
       const flinch = this.clips.hit && f.mode === 'ground' && !f.busy && f.health < 1 ? Math.max(0, 1 - f.hurt / this.clips.hit.duration) : 0;
       if (flinch > 1e-3) {
         sampleClip(this.clips.hit!, f.hurt, J, P.key, false);

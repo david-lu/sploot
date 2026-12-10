@@ -35,6 +35,8 @@ export const HIT_RADIUS = 1.4;
 export const BURST = 4, BURST_GAP = 0.16, RELOAD = 1.5;
 /** How far (radians) a bolt can be off the aim: they're not marksmen. */
 export const SPREAD = 0.013;
+/** Further off they're worse shots: the scatter as much again for every FAR metres, and her speed misjudged by up to MISLEAD of it at SIGHTED metres and beyond (so the lead's off). */
+export const FAR = 100, MISLEAD = 0.35, SIGHTED = 200;
 /** How high (m) above its feet a gunner's weapon is. */
 export const MUZZLE = 1.5;
 /** How fast (m/s) they walk on patrol and run to get a shot, and how wide (m) one is. */
@@ -242,12 +244,14 @@ export class Gunners {
       }
       if (g.burst > 0 && (g.gap -= dt) <= 0) {
         // Each bolt at where she'll be when it gets there, if she holds her course (and a touch off, as a burst is).
+        // (From far off, less surely: her speed misjudged, and the scatter wider.)
+        const judged = 1 + (this.rnd() - 0.5) * 2 * MISLEAD * Math.min(1, d / SIGHTED);
         let t = d / BOLT_SPEED, lead: Vec3 = to;
         for (let i = 0; i < 3; i++) {
-          lead = [to[0] + target.vel[0] * t, to[1] + target.vel[1] * t, to[2] + target.vel[2] * t];
+          lead = [to[0] + target.vel[0] * judged * t, to[1] + target.vel[1] * judged * t, to[2] + target.vel[2] * judged * t];
           t = len(lead) / BOLT_SPEED;
         }
-        const l = len(lead) || 1, off = SPREAD * l;
+        const l = len(lead) || 1, off = SPREAD * (1 + l / FAR) * l;
         const aim: Vec3 = [lead[0] + (this.rnd() - 0.5) * 2 * off, lead[1] + (this.rnd() - 0.5) * 2 * off, lead[2] + (this.rnd() - 0.5) * 2 * off], al = len(aim) || 1;
         this.bolts.push({ pos: m, vel: [(aim[0] / al) * BOLT_SPEED, (aim[1] / al) * BOLT_SPEED, (aim[2] / al) * BOLT_SPEED], life: BOLT_LIFE });
         this.fired++;

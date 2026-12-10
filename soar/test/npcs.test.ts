@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { AIM_TIME, BOLT_SPEED, BURST, DOWN, GIRTH, GUNNER_HP, GUNNER_RANGE, Gunners, RUN, WALK, blocked, type Target } from '../src/npcs';
 import type { Block, Vec3, World } from '../src/world';
-import { ATTACKS, Flyer, HEAL_AFTER, HEAL_TIME, HIT_COST, REACH } from '../src/flight';
+import { ATTACKS, DODGE_AGAIN, Flyer, HEAL_AFTER, HEAL_TIME, HIT_COST, LANDING_TIME, REACH } from '../src/flight';
+
+/** How many bolts it takes to knock her down. */
+const SHOTS = Math.ceil(1 / HIT_COST - 1e-6);
 import { DT, empty, flying, keys, run, world } from './helpers';
 
 /** One building with a flat roof, in an empty world. */
@@ -152,14 +155,14 @@ describe('the gunners', () => {
     expect(g.bolts.length).toBe(0);
   });
 
-  it('she can take a couple: the third bolt is the one that knocks her down, in the air or on her feet', () => {
+  it('she can take a few: the bolt that takes the last of her health is the one that knocks her down', () => {
     const f = flying(empty, [0, 3000, 0], [0, -10, 50]);
     run(f, 1);
     expect(f.health).toBe(1);
     expect(f.shot([BOLT_SPEED, 0, 0])).toBe(false);
     expect(f.mode).toBe('flying');
     expect(f.health).toBeCloseTo(1 - HIT_COST, 6);
-    expect(f.shot([BOLT_SPEED, 0, 0])).toBe(false);
+    for (let k = 2; k < SHOTS; k++) expect(f.shot([BOLT_SPEED, 0, 0])).toBe(false);
     expect(f.shot([BOLT_SPEED, 0, 0])).toBe(true);
     expect(f.mode).toBe('crashed');
     expect(f.message).toBe('Shot down');
@@ -169,7 +172,7 @@ describe('the gunners', () => {
     expect(f.vel).toEqual(was);
     const g = flying(empty, [0, 3000, 0], [0, 0, 0]);
     (g as unknown as { mode: string }).mode = 'ground';
-    g.shot([BOLT_SPEED, 0, 0]); g.shot([BOLT_SPEED, 0, 0]); g.shot([BOLT_SPEED, 0, 0]);
+    for (let k = 0; k < SHOTS; k++) g.shot([BOLT_SPEED, 0, 0]);
     expect(g.mode).toBe('crashed');
     expect(g.message).toBe('Shot');
   });
@@ -195,7 +198,7 @@ describe('the gunners', () => {
 
   it('and is whole again once she has come round from being knocked down', () => {
     const f = flying(empty, [0, 5000, 0], [0, -10, 50]);
-    f.shot([BOLT_SPEED, 0, 0]); f.shot([BOLT_SPEED, 0, 0]); f.shot([BOLT_SPEED, 0, 0]);
+    for (let k = 0; k < SHOTS; k++) f.shot([BOLT_SPEED, 0, 0]);
     expect(f.health).toBe(0);
     // (No body to tumble in a test: she's put back on her feet at the checkpoint.)
     run(f, 3);
@@ -215,6 +218,25 @@ describe('they are solid', () => {
     // (Over its head, or under its roof: not touching.)
     expect(g.touching([n.pos[0], n.pos[1] + 6, n.pos[2]], 0.35, n.pos[1] + 5, 1.7)).toBeNull();
     expect(g.touching([n.pos[0], n.pos[1] - 10, n.pos[2]], 0.35, n.pos[1] - 11, 1.7)).toBeNull();
+  });
+
+  it('from far off they are worse shots: the bolts scatter wider about her', () => {
+    // (How far off the line to her, in radians, the bolts of a few bursts leave: near, and far.)
+    const scatter = (far: number) => {
+      const g = new Gunners(town), n = g.gunners[0], t = still([n.pos[0], n.pos[1] + 40, n.pos[2] + far]);
+      let sum = 0, count = 0, seen = new Set<object>();
+      for (let k = 0; k < 120 * 12; k++) {
+        g.step(t, DT);
+        for (const b of g.bolts) if (!seen.has(b)) {
+          seen.add(b);
+          const m = g.muzzle(n), to = [t.pos[0] - m[0], t.pos[1] - m[1], t.pos[2] - m[2]], l = Math.hypot(...to), v = Math.hypot(...b.vel);
+          sum += Math.acos(Math.min(1, (to[0] * b.vel[0] + to[1] * b.vel[1] + to[2] * b.vel[2]) / (l * v))); count++;
+        }
+      }
+      expect(count).toBeGreaterThan(8);
+      return sum / count;
+    };
+    expect(scatter(250)).toBeGreaterThan(scatter(40) * 2);
   });
 
   it('flying into one knocks her down', () => {
@@ -289,19 +311,51 @@ describe('her melee', () => {
     expect(t).toBeCloseTo(ATTACKS[0].time, 1);
   });
 
-  it('pressed again and again, the strikes run into one another: a combo of four, each landing', () => {
+  it('pressed again and again, the strikes run into one another: the whole combo, each landing', () => {
     const f = standing();
     const moves: number[] = [];
     let landed = 0;
-    for (let k = 0; k < 120 * 4; k++) {
+    for (let k = 0; k < 120 * 6; k++) {
       // (Mashing: a press every fifth of a second.)
       f.step(keys({ melee: k % 24 === 0 }), DT);
       if (f.attack && moves[moves.length - 1] !== f.attack.move) moves.push(f.attack.move);
       if (f.strike) landed++;
-      if (moves.length >= 4 && !f.attack) break;
+      if (moves.length >= ATTACKS.length && !f.attack) break;
     }
-    expect(moves.slice(0, 4)).toEqual([0, 1, 2, 3]);
-    expect(landed).toBeGreaterThanOrEqual(4);
+    expect(moves).toEqual(ATTACKS.map((_, i) => i));
+    expect(landed).toBe(ATTACKS.length);
+  });
+
+  it('a dodge is a roll the way the keys point, a few metres, with no bolt finding her through it; and not again at once', () => {
+    const f = standing();
+    // (Facing +z, the camera along +z: D is to her right, -x.)
+    f.step(keys({ dodge: true, right: true }), DT);
+    expect(f.busy).toBe(true);
+    expect(f.landing).toBe('roll');
+    expect(f.shot([BOLT_SPEED, 0, 0])).toBe(false);
+    expect(f.health).toBe(1);
+    const from = [...f.pos];
+    let t = 0;
+    for (; f.busy; t += DT) f.step(keys({ dodge: true }), DT);
+    expect(t).toBeCloseTo(LANDING_TIME.roll, 1);
+    expect(from[0] - f.pos[0]).toBeGreaterThan(2.5);
+    expect(from[0] - f.pos[0]).toBeLessThan(4.5);
+    expect(Math.abs(f.pos[2] - from[2])).toBeLessThan(0.2);
+    // (Straight after, a press does nothing yet; a moment later it does.)
+    f.step(keys({ dodge: true }), DT);
+    expect(f.busy).toBe(false);
+    for (let k = 0; k < 120 * DODGE_AGAIN + 2; k++) f.step(keys(), DT);
+    f.step(keys({ dodge: true }), DT);
+    expect(f.busy).toBe(true);
+  });
+
+  it('a dodge breaks off a strike', () => {
+    const f = standing();
+    f.step(keys({ melee: true }), DT);
+    f.step(keys({ dodge: true }), DT);
+    f.step(keys(), DT);
+    expect(f.attack).toBeNull();
+    expect(f.busy).toBe(true);
   });
 
   it('three blows put a gunner down; down, it neither shoots nor stands in the way; and it gets up again whole', () => {

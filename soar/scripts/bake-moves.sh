@@ -1,7 +1,7 @@
 #!/bin/sh
 # Bakes the clips soar takes from Kevin Iglesias's paid packs (Human Basic Motions, Human Melee Animations, Human
 # Soldier Animations; https://www.keviniglesias.com) into two small .glb files of skeleton and clips:
-#   public/animations/moves.glb    her landing roll, punches and kicks, and a flinch
+#   public/animations/moves.glb    her roll (a fast landing's, and her dodge), punches and kicks, and a flinch
 #   public/animations/soldier.glb  the gunners' rifle idle, aim, shot, reload, walk, run, flinch and fall
 # Both are optional (the game runs without them). The packs are paid and aren't in the repository: to bake the
 # files again, unzip each pack into a folder and run:
@@ -19,7 +19,8 @@ python3 "$HERE/scripts/merge-clips.py" "$HERE/public/animations/moves.glb" \
   "$(one "$BASIC/$F/Combat/HumanF@Knockdown01 - StandUp.fbx" standUp)" \
   "$(one "$BASIC/$F/Combat/HumanF@Stun01.fbx" stun)" \
   "$(one "$MELEE/$F/Combat/Unarmed/HumanF@AttackPunch01_R.fbx" punch1)" \
-  "$(one "$MELEE/$F/Combat/Unarmed/HumanF@AttackPunch02_L.fbx" punch2)" \
+  "$(one "$MELEE/$F/Combat/Unarmed/HumanF@AttackPunch01_L.fbx" punch2)" \
+  "$(one "$MELEE/$F/Combat/Unarmed/HumanF@AttackPunch03_R.fbx" punch3)" \
   "$(one "$MELEE/$F/Combat/Unarmed/HumanF@AttackKick01_R.fbx" kick1)" \
   "$(one "$MELEE/$F/Combat/Unarmed/HumanF@AttackKick02_L.fbx" kick2)" \
   "$(one "$SOLDIER/$F/Combat/HumanF@Damage01.fbx" hit)"
