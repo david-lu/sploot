@@ -19,12 +19,18 @@
     <div id="help">
       <b>On foot</b> WASD run · Shift sprint · hold C to walk · Space jump · drag to look<br />
       <b>In the air</b> Space opens the wingsuit<br />
-      <b>Flying</b> W dive · S flare · A D bank · Shift tuck · hold Space to brake · drag to look · V for motion sickness mode<br />
-      Ride the hatched updrafts up, land on the sky platforms · Esc pauses<br />
+      <b>Flying</b> W dive · S flare · A D bank · Shift tuck · hold Space to brake · drag to look<br />
+      Ride the hatched updrafts up, land on the sky platforms · Esc pauses (options there)<br />
       Hit something and you tumble, then come round (hold a direction to choose which way) · R back to the last platform · T back to the tower · G animation state · H hide this
     </div>
     <div id="banner"></div>
-    <div id="paused"><b>Paused</b><span>Esc to carry on</span></div>
+    <div id="paused">
+      <b>Paused</b>
+      <div id="options">
+        <label><input type="checkbox" id="opt-sick" /> Motion sickness mode <i>the flight camera locked to her, roll and all</i></label>
+      </div>
+      <span>Esc to carry on</span>
+    </div>
     <pre id="anim" title="The animation's blend (G hides it)"></pre>
     <script type="module" src="/src/main.ts"></script>
   </body>

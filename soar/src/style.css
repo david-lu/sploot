@@ -12,7 +12,12 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #9cc8ea; fon
 #anim { position: fixed; bottom: 12px; right: 12px; margin: 0; padding: 8px 12px; background: rgba(0, 0, 0, 0.35); border-radius: 6px; font: 12px/1.35 ui-monospace, Menlo, monospace; pointer-events: none; white-space: pre; }
 #anim.hidden { display: none; }
 @media (max-width: 700px) { #anim { display: none; } }
-#paused { position: fixed; inset: 0; display: none; flex-direction: column; align-items: center; justify-content: center; gap: 8px; background: rgba(20, 30, 45, 0.45); pointer-events: none; }
+#paused { position: fixed; inset: 0; display: none; flex-direction: column; align-items: center; justify-content: center; gap: 8px; background: rgba(20, 30, 45, 0.45); }
 #paused.show { display: flex; }
 #paused b { font-size: 34px; letter-spacing: 0.05em; }
 #paused span { opacity: 0.8; }
+
+#options { margin: 10px 0 6px; padding: 12px 16px; border-radius: 8px; background: rgba(20, 30, 45, 0.6); display: flex; flex-direction: column; gap: 8px; }
+#options label { display: flex; align-items: baseline; gap: 8px; cursor: pointer; }
+#options i { opacity: 0.65; font-style: normal; font-size: 0.85em; }
+#options input { accent-color: #ff6a1a; transform: translateY(1px); }

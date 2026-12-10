@@ -134,14 +134,25 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyT') flyer.toTower();
   if (e.code === 'KeyG') document.getElementById('anim')!.classList.toggle('hidden');
   if (e.code === 'KeyH') document.getElementById('help')!.classList.toggle('hidden');
-  if (e.code === 'KeyV' && !e.repeat) { cam.mode = cam.mode === 'path' ? 'body' : 'path'; banner(cam.mode === 'path' ? 'Camera: follows your path' : 'Camera: motion sickness mode', 1.5); }
 });
 window.addEventListener('keyup', (e) => keys.delete(e.code));
 window.addEventListener('blur', () => keys.clear());
 
 // The camera: orbited by dragging, zoomed by the wheel.
-const cam = { /** Flying: 'path' follows the way she's going and stays level where it can; 'body' is motion sickness mode: locked to her, roll and all. (V switches.) */ mode: 'path' as 'path' | 'body', yaw: world.spawn.yaw, pitch: 0.25, offYaw: 0, offPitch: 0, zoom: 1, dragging: false, lastDrag: -10 };
+const cam = { /** Flying: 'path' follows the way she's going and stays level where it can; 'body' is motion sickness mode: locked to her, roll and all. (A tick box on the pause screen.) */ mode: 'path' as 'path' | 'body', yaw: world.spawn.yaw, pitch: 0.25, offYaw: 0, offPitch: 0, zoom: 1, dragging: false, lastDrag: -10 };
 const canvas = renderer.domElement;
+
+// The options, on the pause screen. (Kept between visits where the browser lets it.)
+{
+  const sick = document.getElementById('opt-sick') as HTMLInputElement;
+  try { if (localStorage.getItem('soar.camera') === 'body') cam.mode = 'body'; } catch { /* (no storage: it starts off) */ }
+  sick.checked = cam.mode === 'body';
+  sick.addEventListener('change', () => {
+    cam.mode = sick.checked ? 'body' : 'path';
+    try { localStorage.setItem('soar.camera', cam.mode); } catch { /* (not kept, then) */ }
+    sick.blur();
+  });
+}
 canvas.addEventListener('pointerdown', (e) => { cam.dragging = true; canvas.setPointerCapture(e.pointerId); });
 canvas.addEventListener('pointerup', () => { cam.dragging = false; });
 canvas.addEventListener('pointermove', (e) => {
