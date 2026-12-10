@@ -1,30 +1,27 @@
 html, body { margin: 0; height: 100%; overflow: hidden; background: #9cc8ea; font: 13px/1.4 ui-monospace, Menlo, monospace; color: #fff; }
-#app, #app canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+/* (The picture and what's laid over it keep to the left of the options' panel: see panel.css for --panel-w.) */
+#app { position: fixed; inset: 0 var(--panel-w, 0px) 0 0; }
+#app canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 #hud { position: fixed; top: 12px; left: 12px; padding: 8px 12px; background: rgba(0, 0, 0, 0.35); border-radius: 6px; min-width: 170px; pointer-events: none; }
 #hud .row { display: flex; gap: 6px; }
 #hud .row span { flex: 1; opacity: 0.75; }
 #hud .row b { min-width: 48px; text-align: right; }
 #hud .state { margin-top: 4px; opacity: 0.9; justify-content: center; }
-#help { position: fixed; bottom: 12px; left: 12px; padding: 8px 12px; background: rgba(0, 0, 0, 0.35); border-radius: 6px; pointer-events: none; }
+#help { position: fixed; bottom: 12px; left: 12px; max-width: calc(100vw - var(--panel-w, 0px) - 24px); box-sizing: border-box; padding: 8px 12px; background: rgba(0, 0, 0, 0.35); border-radius: 6px; pointer-events: none; }
 #help.hidden { display: none; }
-#banner { position: fixed; top: 38%; left: 0; right: 0; text-align: center; font-size: 28px; font-weight: bold; text-shadow: 0 2px 6px rgba(0, 0, 0, 0.5); pointer-events: none; opacity: 0; transition: opacity 0.3s; }
+#banner { position: fixed; top: 38%; left: 0; right: var(--panel-w, 0px); text-align: center; font-size: 28px; font-weight: bold; text-shadow: 0 2px 6px rgba(0, 0, 0, 0.5); pointer-events: none; opacity: 0; transition: opacity 0.3s; }
 #banner.show { opacity: 1; }
-#anim { position: fixed; bottom: 12px; right: 12px; margin: 0; padding: 8px 12px; background: rgba(0, 0, 0, 0.35); border-radius: 6px; font: 12px/1.35 ui-monospace, Menlo, monospace; pointer-events: none; white-space: pre; }
+#anim { position: fixed; bottom: 12px; right: calc(var(--panel-w, 0px) + 12px); margin: 0; padding: 8px 12px; background: rgba(0, 0, 0, 0.35); border-radius: 6px; font: 12px/1.35 ui-monospace, Menlo, monospace; pointer-events: none; white-space: pre; }
 #anim.hidden { display: none; }
 @media (max-width: 700px) { #anim { display: none; } }
-#paused { position: fixed; inset: 0; display: none; flex-direction: column; align-items: center; justify-content: center; gap: 8px; background: rgba(20, 30, 45, 0.45); }
+#paused { position: fixed; inset: 0 var(--panel-w, 0px) 0 0; display: none; flex-direction: column; align-items: center; justify-content: center; gap: 8px; background: rgba(20, 30, 45, 0.45); }
 #paused.show { display: flex; }
 #paused b { font-size: 34px; letter-spacing: 0.05em; }
 #paused span { opacity: 0.8; }
-
-#options { margin: 10px 0 6px; padding: 12px 16px; border-radius: 8px; background: rgba(20, 30, 45, 0.6); display: flex; flex-direction: column; gap: 8px; }
-#options label { display: flex; align-items: baseline; gap: 8px; cursor: pointer; }
-#options i { opacity: 0.65; font-style: normal; font-size: 0.85em; }
-#options input { accent-color: #ff6a1a; transform: translateY(1px); }
 
 body.mouse canvas { cursor: none; }
 
 #hud .health i { flex: 0 0 84px; height: 8px; align-self: center; background: rgba(255, 255, 255, 0.18); border-radius: 4px; overflow: hidden; }
 #hud .health u { display: block; height: 100%; width: 100%; background: #7be08a; border-radius: 4px; transition: width 0.12s linear, background 0.2s; }
 #hud .health.low u { background: #ff5a3c; }
-#hurt { position: fixed; inset: 0; pointer-events: none; opacity: 0; background: radial-gradient(ellipse at center, rgba(255, 40, 20, 0) 45%, rgba(255, 40, 20, 0.55) 100%); }
+#hurt { position: fixed; inset: 0 var(--panel-w, 0px) 0 0; pointer-events: none; opacity: 0; background: radial-gradient(ellipse at center, rgba(255, 40, 20, 0) 45%, rgba(255, 40, 20, 0.55) 100%); }

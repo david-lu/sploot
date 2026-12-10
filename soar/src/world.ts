@@ -173,15 +173,9 @@ export function makeWorld(seed = 7): World {
     updrafts.push(updraft(kinds[Math.floor(rnd() * kinds.length)], x, z));
   }
 
-  // Sky platforms to land on: one beside each updraft, high up (ride it up,
-  // then glide across), and a few more out on their own. Landing on one makes
-  // it where you start again.
-  const platform = (x: number, y: number, z: number, w: number) => {
-    // (Not in an updraft's column, nor over a rock that reaches it.)
-    if (updrafts.some((u) => Math.hypot(u.x - x, u.z - z) < u.radius * 1.6 + u.wobble + w)) return;
-    if (blocks.some((r) => x + w > r.min[0] && x - w < r.max[0] && z + w > r.min[2] && z - w < r.max[2] && r.max[1] > y - 60)) return;
-    blocks.push({ kind: 'platform', min: [x - w / 2, y - 6, z - w / 2], max: [x + w / 2, y, z + w / 2] });
-  };
+  // There were sky platforms to land on here, one beside each updraft and a few on their own; there are none now.
+  // (Where they'd have gone is still drawn from the random, so the rest of the world lies as it did.)
+  const platform = (..._where: number[]) => {};
   for (const u of updrafts) {
     const a = rnd() * Math.PI * 2, d = u.radius * 1.6 + u.wobble + range(60, 200);
     platform(u.x + Math.cos(a) * d, u.height * range(0.3, 0.9), u.z + Math.sin(a) * d, range(26, 40));

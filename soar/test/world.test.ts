@@ -42,10 +42,10 @@ describe('makeWorld', () => {
     expect(JSON.stringify(a.blocks)).not.toBe(JSON.stringify(c.blocks));
   });
 
-  it('has every kind of updraft, a tower to start on, and platforms to land on', () => {
+  it('has every kind of updraft, a tower to start on, and no sky platforms', () => {
     for (const k of KINDS) expect(world.updrafts.some((u) => u.kind === k), k).toBe(true);
     expect(world.blocks.some((b) => b.kind === 'tower')).toBe(true);
-    expect(world.blocks.filter((b) => b.kind === 'platform').length).toBeGreaterThan(20);
+    expect(world.blocks.filter((b) => b.kind === 'platform').length).toBe(0);
     // (The spawn stands on something.)
     const s = world.spawn.pos;
     expect(floorBelow(world, s[0], s[1] + 0.5, s[2])).toBeCloseTo(s[1], 3);

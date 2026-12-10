@@ -10,8 +10,16 @@ import * as THREE from 'three';
 export class Sky {
   readonly mesh: THREE.Mesh;
   private material = new THREE.MeshBasicMaterial({ side: THREE.BackSide, fog: false, depthWrite: false, depthTest: false });
+  /** How rich its colours are drawn (1: as photographed; more, more so). */
+  readonly saturation = { value: 1.35 };
 
   constructor() {
+    this.material.onBeforeCompile = (shader) => {
+      shader.uniforms.saturation = this.saturation;
+      shader.fragmentShader = shader.fragmentShader
+        .replace('void main() {', 'uniform float saturation;\nvoid main() {')
+        .replace('#include <map_fragment>', '#include <map_fragment>\n\tdiffuseColor.rgb = max(mix(vec3(dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722))), diffuseColor.rgb, saturation), 0.0);');
+    };
     this.mesh = new THREE.Mesh(new THREE.SphereGeometry(1, 64, 32), this.material);
     this.mesh.renderOrder = -1000;
     this.mesh.frustumCulled = false;

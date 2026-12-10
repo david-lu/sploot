@@ -13,6 +13,7 @@ import { Gunners } from './npcs';
 import { GunnersView } from './npcsView';
 import { GunnerBodies } from './gunnerBody';
 import { Sky } from './sky';
+import { Panel } from './panel';
 import { UPDRAFT_NAMES, floorBelow, makeWorld, type Vec3 } from './world';
 
 const world = makeWorld();
@@ -20,7 +21,9 @@ const flyer = new Flyer(world);
 
 // --- Rendering ---
 const renderer = new THREE.WebGLRenderer({ antialias: true });
-const MAX_RATIO = Math.min(devicePixelRatio, 2);
+/** The sharpest it's drawn (device pixels to a page pixel): the display's own, up to 2, or less if the options say. */
+const FULL_RATIO = Math.min(devicePixelRatio, 2);
+let MAX_RATIO = FULL_RATIO;
 renderer.setPixelRatio(MAX_RATIO);
 /**
  * The resolution it's drawn at, turned down when frames run late and back up
@@ -131,8 +134,10 @@ shadow.rotation.x = -Math.PI / 2;
 scene.add(shadow);
 
 function resize() {
-  renderer.setSize(innerWidth, innerHeight);
-  camera.aspect = innerWidth / innerHeight;
+  // (The picture has the page but for the options' panel at the right.)
+  const app = document.getElementById('app')!, w = Math.max(1, app.clientWidth), h = Math.max(1, app.clientHeight);
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
   camera.updateProjectionMatrix();
 }
 window.addEventListener('resize', resize);
@@ -160,7 +165,7 @@ window.addEventListener('keyup', (e) => keys.delete(e.code));
 window.addEventListener('blur', () => keys.clear());
 
 // The camera: orbited by dragging, zoomed by the wheel.
-const cam = { /** Flying: 'path' follows the way she's going and stays level where it can; 'body' is motion sickness mode: locked to her, roll and all. (A tick box on the pause screen.) */ mode: 'path' as 'path' | 'body', yaw: world.spawn.yaw, pitch: 0.25, offYaw: 0, offPitch: 0, zoom: 1, dragging: false, /** Mouse mode: the mouse looks round without a button held. */ free: false, lastDrag: -10 };
+const cam = { /** Flying: 'path' follows the way she's going and stays level where it can; 'body' is motion sickness mode: locked to her, roll and all. (A switch in the options' panel.) */ mode: 'path' as 'path' | 'body', yaw: world.spawn.yaw, pitch: 0.25, offYaw: 0, offPitch: 0, zoom: 1, dragging: false, /** Mouse mode: the mouse looks round without a button held. */ free: false, lastDrag: -10 };
 const canvas = renderer.domElement;
 
 /** The flight camera's own right and up, in the world (its frame before any look-round or tilt is put on it). */
@@ -169,16 +174,39 @@ function steerAxes(): [Vec3, Vec3] {
   return [[r.x, r.y, r.z], [u.x, u.y, u.z]];
 }
 
-// The options, on the pause screen. (Kept between visits where the browser lets it.)
+// The options, in the panel at the right (panel.ts). Kept between visits where the browser lets it.
+const options = (() => {
+  const o = { sick: false, draw: 7000, fov: 62, sharp: FULL_RATIO, sky: 1.35 };
+  try {
+    if (localStorage.getItem('soar.camera') === 'body') o.sick = true;
+    Object.assign(o, JSON.parse(localStorage.getItem('soar.options') ?? '{}'));
+  } catch { /* (no storage: as they come) */ }
+  return o;
+})();
+/** The options as they stand, put to work (and kept). */
+function applyOptions() {
+  cam.mode = options.sick ? 'body' : 'path';
+  // Draw distance: where the haze has swallowed everything, with nothing drawn past it.
+  const fog = scene.fog as THREE.Fog;
+  fog.far = options.draw; fog.near = options.draw * 0.21;
+  camera.far = options.draw * 1.1;
+  camera.updateProjectionMatrix();
+  sky.saturation.value = options.sky;
+  MAX_RATIO = Math.min(FULL_RATIO, options.sharp);
+  if (pace.ratio > MAX_RATIO) { pace.ratio = MAX_RATIO; renderer.setPixelRatio(MAX_RATIO); }
+  try { localStorage.setItem('soar.options', JSON.stringify(options)); } catch { /* (not kept, then) */ }
+}
 {
-  const sick = document.getElementById('opt-sick') as HTMLInputElement;
-  try { if (localStorage.getItem('soar.camera') === 'body') cam.mode = 'body'; } catch { /* (no storage: it starts off) */ }
-  sick.checked = cam.mode === 'body';
-  sick.addEventListener('change', () => {
-    cam.mode = sick.checked ? 'body' : 'path';
-    try { localStorage.setItem('soar.camera', cam.mode); } catch { /* (not kept, then) */ }
-    sick.blur();
-  });
+  const panel = new Panel();
+  const picture = panel.section('Picture');
+  panel.number(picture, { label: 'Draw distance', tip: 'How far you can see (m): past it everything is lost in the haze, and isn\'t drawn. Lower is quicker.', value: options.draw, min: 1500, max: 16000, step: 250, reset: 7000, format: (v) => `${Math.round(v)} m`, set: (v) => { options.draw = v; applyOptions(); } });
+  panel.number(picture, { label: 'Sharpness', tip: 'The most device pixels drawn to a page pixel. It\'s turned down by itself when frames run late; this is as high as it goes.', value: options.sharp, min: 0.5, max: FULL_RATIO, step: 0.25, reset: FULL_RATIO, format: (v) => `${v.toFixed(2)}×`, set: (v) => { options.sharp = v; applyOptions(); } });
+  panel.number(picture, { label: 'Sky saturation', tip: 'How rich the sky photograph\'s colours are drawn (100%: as photographed)', value: options.sky, min: 0, max: 2.5, step: 0.05, reset: 1.35, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.sky = v; applyOptions(); } });
+  const view = panel.section('Camera');
+  panel.number(view, { label: 'Field of view', tip: 'How wide the camera sees, top to bottom (degrees). It widens with speed in flight, from this.', value: options.fov, min: 45, max: 90, step: 1, reset: 62, format: (v) => `${Math.round(v)}°`, set: (v) => { options.fov = v; applyOptions(); } });
+  panel.toggle(view, { label: 'Motion sickness mode', tip: 'The flight camera locked to her, roll and all (off: it follows her path and stays level where it can)', value: options.sick, set: (v) => { options.sick = v; applyOptions(); } });
+  applyOptions();
+  resize();
 }
 canvas.addEventListener('pointerdown', (e) => { cam.dragging = true; canvas.setPointerCapture(e.pointerId); });
 canvas.addEventListener('pointerup', () => { cam.dragging = false; });
@@ -333,7 +361,7 @@ function placeCamera(dt: number) {
     eased.roll += (0 - eased.roll) * k(3);
     camera.rotateZ(-eased.roll);
   }
-  camera.fov += ((flying ? 62 + Math.min(22, flyer.airspeed * 0.25) : 62) - camera.fov) * k(2);
+  camera.fov += ((flying ? options.fov + Math.min(22, flyer.airspeed * 0.25) : options.fov) - camera.fov) * k(2);
   camera.updateProjectionMatrix();
 }
 
@@ -348,6 +376,8 @@ let bannerTimer = 0;
 let lostBefore = 0;
 function banner(text: string, seconds = 2) { bannerEl.textContent = text; bannerEl.classList.add('show'); bannerTimer = seconds; }
 const platformCount = world.blocks.filter((b) => b.kind === 'platform').length;
+// (A world with none has no count of them to show.)
+if (!platformCount) document.getElementById('plat')!.parentElement!.style.display = 'none';
 const STATE: Record<string, string> = { ground: 'On foot', air: 'In the air — Space for the wingsuit', flying: 'Wingsuit', crashed: 'Out cold…' };
 let lastMode = flyer.mode;
 
