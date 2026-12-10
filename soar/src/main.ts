@@ -165,7 +165,9 @@ const controls = (): Controls => ({
 });
 
 // --- The chase camera ---
-const eased = { pos: new THREE.Vector3(), roll: 0, dist: 5, lift: 0.55, follow: 20, init: false };
+/** Flying: how fast (1/s) the camera turns to stay behind her, and how far above her line it sits (radians). */
+const CAMERA_TURNS = 5, CAMERA_ABOVE = 0.2;
+const eased = { pos: new THREE.Vector3(), q: new THREE.Quaternion(), hers: false, settle: 0, roll: 0, dist: 5, lift: 0.55, follow: 20, init: false };
 function placeCamera(dt: number) {
   const flying = flyer.mode === 'flying';
   // Coming round from a tumble, it follows her gently at first and catches up
@@ -174,28 +176,49 @@ function placeCamera(dt: number) {
   const coming = flying ? flyer.recover : flyer.mode === 'ground' && flyer.landing === 'getup' && flyer.busy ? 1 - flyer.modeTime / LANDING_TIME.getup : 0;
   const gentle = 1 - 0.92 * coming * coming * (3 - 2 * coming);
   const k = (rate: number) => 1 - Math.exp(-rate * gentle * dt);
-  if (flying) {
-    // Behind her heading, looking a little down along her path; a drag looks
-    // round and eases back a second after you let go.
-    let d = flyer.yaw - cam.yaw; d = Math.atan2(Math.sin(d), Math.cos(d));
-    cam.yaw += d * k(2.5);
-    const vy = flyer.vel[1], vh = Math.hypot(flyer.vel[0], flyer.vel[2]);
-    const path = Math.atan2(-vy, Math.max(vh, 1));
-    cam.pitch += (0.12 + 0.35 * path - cam.pitch) * k(2);
-    if (!cam.dragging && clock - cam.lastDrag > 1) { cam.offYaw *= 1 - k(2); cam.offPitch *= 1 - k(2); }
-  } else {
-    cam.offYaw *= 1 - k(4); cam.offPitch *= 1 - k(4);
-  }
-  const yaw = cam.yaw + cam.offYaw;
-  const pitch = Math.max(-1.2, Math.min(1.4, cam.pitch + cam.offPitch));
-  cam.pitch = Math.max(-1.2, Math.min(1.4, cam.pitch));
-  eased.dist += ((flying ? 4.2 : 4.5) * cam.zoom - eased.dist) * k(2);
-  const look = new THREE.Vector3(Math.sin(yaw) * Math.cos(pitch), -Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch));
   const at = flyer.renderPos ?? flyer.pos;
   // (What changes between on foot and flying is eased across, not switched: where it looks on her, and how closely it follows.)
   eased.lift += ((flying ? 0.6 : 0.55) - eased.lift) * k(3);
   eased.follow += ((flying ? 12 : 20) - eased.follow) * k(3);
-  const target = new THREE.Vector3(at[0], at[1] + eased.lift, at[2]);
+  eased.dist += ((flying ? 4.2 : 4.5) * cam.zoom - eased.dist) * k(2);
+  let target: THREE.Vector3, look: THREE.Vector3;
+  if (flying) {
+    // Flying, the camera is hers: it rides behind and above her in her own
+    // frame (her nose ahead, her back up) and turns as she turns, by the
+    // shortest way round each time. There's no compass heading or horizon in
+    // it, so nothing to lose when she points straight up, goes over the top
+    // or rolls: it simply stays behind her. A drag looks round her, and
+    // eases back a second after you let go.
+    const f = new THREE.Vector3(...flyer.bodyForward), u = new THREE.Vector3(...flyer.bodyUp);
+    const hers = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(f, u), u, f.clone().negate()));
+    // (Picked up from wherever it's looking as she takes off.)
+    if (!eased.hers) { eased.q.copy(camera.quaternion); eased.hers = true; }
+    eased.q.slerp(hers, k(CAMERA_TURNS));
+    if (!cam.dragging && clock - cam.lastDrag > 1) { cam.offYaw *= 1 - k(2); cam.offPitch *= 1 - k(2); }
+    const q = eased.q.clone()
+      .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), cam.offYaw))
+      .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -(CAMERA_ABOVE + cam.offPitch)));
+    look = new THREE.Vector3(0, 0, -1).applyQuaternion(q);
+    camera.up.set(0, 1, 0).applyQuaternion(q);
+    target = new THREE.Vector3(at[0], at[1], at[2]).addScaledVector(new THREE.Vector3(0, 1, 0).applyQuaternion(eased.q), eased.lift);
+    eased.roll = 0;
+  } else {
+    if (eased.hers) {
+      // Back on her feet (or falling without the suit): the camera goes back to turning about the upright, from where it's looking now.
+      const now = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+      cam.yaw = Math.atan2(now.x, now.z); cam.pitch = Math.asin(Math.max(-1, Math.min(1, -now.y)));
+      cam.offYaw = 0; cam.offPitch = 0; eased.settle = 2;
+    }
+    cam.offYaw *= 1 - k(4); cam.offPitch *= 1 - k(4);
+    const yaw = cam.yaw + cam.offYaw;
+    const pitch = Math.max(-1.2, Math.min(1.4, cam.pitch + cam.offPitch));
+    cam.pitch = Math.max(-1.2, Math.min(1.4, cam.pitch));
+    // (For a couple of seconds after a flight it comes back to looking a little down on her, from however the flight left it.)
+    eased.settle = Math.max(0, eased.settle - dt);
+    if (eased.settle > 0 && !cam.dragging) cam.pitch += (0.25 - cam.pitch) * k(3);
+    look = new THREE.Vector3(Math.sin(yaw) * Math.cos(pitch), -Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch));
+    target = new THREE.Vector3(at[0], at[1] + eased.lift, at[2]);
+  }
   const want = target.clone().addScaledVector(look, -eased.dist);
   const floor = floorBelow(world, want.x, want.y + 2, want.z);
   want.y = Math.max(want.y, floor + 0.4);
@@ -204,10 +227,21 @@ function placeCamera(dt: number) {
   // (In the air it keeps up with her all the same: only where it looks from eases. On the ground she isn't going anywhere.)
   eased.pos.lerp(want, flying ? 1 - Math.exp(-eased.follow * dt) : k(eased.follow));
   camera.position.copy(eased.pos);
-  camera.up.set(0, 1, 0);
-  eased.roll += ((flying ? flyer.bank * 0.35 : 0) - eased.roll) * k(3);
-  camera.lookAt(target);
-  camera.rotateZ(-eased.roll);
+  if (flying) {
+    camera.lookAt(target);
+  } else {
+    // (Whatever tilt the flight left it with is levelled off over a moment, not dropped.)
+    const tilted = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion);
+    camera.up.set(0, 1, 0);
+    camera.lookAt(target);
+    if (eased.hers) {
+      const level = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion), right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+      eased.roll = Math.atan2(tilted.dot(right), tilted.dot(level));
+      eased.hers = false;
+    }
+    eased.roll += (0 - eased.roll) * k(3);
+    camera.rotateZ(-eased.roll);
+  }
   camera.fov += ((flying ? 62 + Math.min(22, flyer.airspeed * 0.25) : 62) - camera.fov) * k(2);
   camera.updateProjectionMatrix();
 }
