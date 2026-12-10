@@ -5,7 +5,7 @@
  */
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { MUZZLE, type Gunners } from './npcs';
+import { MUZZLE, type Gunner, type Gunners } from './npcs';
 
 const MAX_BOLTS = 96;
 /** How big the figures are drawn (1: her size), and how far above the weapon's real height that puts it. */
@@ -29,7 +29,7 @@ export class GunnersView {
       part(new THREE.BoxGeometry(0.12, 0.14, 1.3), 0.22, MUZZLE, 0.55),
     ])!;
     this.figures = new THREE.InstancedMesh(figure, new THREE.MeshLambertMaterial({ color: 0x23262e }), n);
-    this.lamps = new THREE.InstancedMesh(new THREE.SphereGeometry(0.6, 8, 6), new THREE.MeshBasicMaterial({ color: 0xff3020 }), n);
+    this.lamps = new THREE.InstancedMesh(new THREE.SphereGeometry(0.4, 8, 6), new THREE.MeshBasicMaterial({ color: 0xff3020 }), n);
     this.figures.frustumCulled = false; this.lamps.frustumCulled = false;
     // (Twice her size: guards, and easier to pick out on a roof.)
     const m = new THREE.Matrix4();
@@ -46,15 +46,17 @@ export class GunnersView {
     this.update();
   }
 
-  update() {
-    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(SIZE, SIZE, SIZE), p = new THREE.Vector3(), Y = new THREE.Vector3(0, 1, 0);
+  /** (`bodies`: the gunners drawn as rigged characters this frame, so not as plain figures too.) */
+  update(bodies?: Set<Gunner>) {
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(SIZE, SIZE, SIZE), none = new THREE.Vector3(0, 0, 0), p = new THREE.Vector3(), Y = new THREE.Vector3(0, 1, 0);
     const pos = this.beams.geometry.getAttribute('position') as THREE.BufferAttribute;
     const blink = Math.floor(performance.now() / 55) % 2 === 0;
     this.npcs.gunners.forEach((g, i) => {
-      this.figures.setMatrixAt(i, m.compose(p.set(g.pos[0], g.pos[1], g.pos[2]), q.setFromAxisAngle(Y, g.yaw), s));
+      const body = bodies?.has(g);
+      this.figures.setMatrixAt(i, m.compose(p.set(g.pos[0], g.pos[1], g.pos[2]), q.setFromAxisAngle(Y, g.yaw), body ? none : s));
       // The aiming beam: from the weapon to her while the shot charges, steady at first and flickering as it's about to fire.
       const a = this.npcs.muzzle(g), on = g.sees ? g.aim : 0, b = on > 0.02 && (on < 0.65 || blink) ? g.at : a;
-      pos.setXYZ(i * 2, a[0], a[1] + LIFT, a[2]); pos.setXYZ(i * 2 + 1, b[0], b[1], b[2]);
+      pos.setXYZ(i * 2, a[0], a[1] + (body ? 0 : LIFT), a[2]); pos.setXYZ(i * 2 + 1, b[0], b[1], b[2]);
     });
     this.figures.instanceMatrix.needsUpdate = true; pos.needsUpdate = true;
     const n = Math.min(this.npcs.bolts.length, MAX_BOLTS), Z = new THREE.Vector3(0, 0, 1), d = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1);

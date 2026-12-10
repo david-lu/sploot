@@ -11,6 +11,7 @@ import { type Controls, Flyer, LANDING_TIME } from './flight';
 import { SKY, WorldView } from './scene';
 import { Gunners } from './npcs';
 import { GunnersView } from './npcsView';
+import { GunnerBodies } from './gunnerBody';
 import { UPDRAFT_NAMES, floorBelow, makeWorld, type Vec3 } from './world';
 
 const world = makeWorld();
@@ -60,6 +61,8 @@ scene.add(view.group);
 const gunners = new Gunners(world);
 const gunnersView = new GunnersView(gunners);
 scene.add(gunnersView.group);
+const gunnerBodies = new GunnerBodies();
+scene.add(gunnerBodies.group);
 
 const emma = new Character();
 scene.add(emma.root, emma.wings);
@@ -78,6 +81,12 @@ emma.load(emmaUrl, animationsUrl, `${import.meta.env.BASE_URL}animations/ual2.gl
   renderer.compile(scene, camera);
   for (const o of hidden) o.visible = false;
 }).catch((e) => { console.error(e); banner('Couldn\'t load Emma'); });
+// The gunners' bodies (the plain figures stand in until they're loaded, and if they don't).
+gunnerBodies.load(`${import.meta.env.BASE_URL}characters/gunner.glb`).then(() => {
+  gunnerBodies.reveal(true);
+  renderer.compile(scene, camera);
+  gunnerBodies.reveal(false);
+}).catch((e) => console.error(e));
 
 // Wind streaks: short lines hanging in the air round the camera, drawn
 // along her airflow, longer and plainer the faster she goes.
@@ -390,7 +399,7 @@ function frame(now: number) {
   flyer.renderPos = [pp[0] + (p[0] - pp[0]) * a, pp[1] + (p[1] - pp[1]) * a, pp[2] + (p[2] - pp[2]) * a];
   emma.update(flyer, dt);
   view.update(dt, camera.position);
-  gunnersView.update();
+  gunnersView.update(gunnerBodies.update(gunners, camera.position, dt));
   view.markLanded(flyer.landed);
   updateStreaks();
   const rp = flyer.renderPos;

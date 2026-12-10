@@ -38,6 +38,8 @@ export interface Gunner {
   sees: boolean; at: Vec3;
   /** (Until it looks again, s.) */
   look: number;
+  /** How long ago (s) it last fired. */
+  since: number;
 }
 export interface Bolt { pos: Vec3; vel: Vec3; life: number }
 /** What they shoot at. */
@@ -88,7 +90,7 @@ export class Gunners {
       if (this.gunners.length >= count) break;
       const pos: Vec3 = [(b.min[0] + b.max[0]) / 2, b.max[1], (b.min[2] + b.max[2]) / 2];
       if (this.gunners.some((g) => Math.hypot(g.pos[0] - pos[0], g.pos[2] - pos[2]) < 260)) continue;
-      this.gunners.push({ pos, block: b, yaw: rnd() * Math.PI * 2, aim: 0, cool: rnd() * RELOAD, sees: false, at: [pos[0], pos[1] + MUZZLE, pos[2] + 1], look: rnd() * 0.2 });
+      this.gunners.push({ pos, block: b, yaw: rnd() * Math.PI * 2, aim: 0, cool: rnd() * RELOAD, sees: false, at: [pos[0], pos[1] + MUZZLE, pos[2] + 1], look: rnd() * 0.2, since: 99 });
     }
   }
 
@@ -103,6 +105,7 @@ export class Gunners {
     const fair = target.mode === 'flying' || target.mode === 'air';
     for (const g of this.gunners) {
       g.cool = Math.max(0, g.cool - dt);
+      g.since += dt;
       const m = this.muzzle(g), to = sub(target.pos, m), d = len(to);
       if (!fair || d > GUNNER_RANGE) { g.sees = false; g.aim = Math.max(0, g.aim - dt * 2); continue; }
       // (A look every fifth of a second is plenty.)
@@ -121,7 +124,7 @@ export class Gunners {
         const l = len(lead) || 1;
         this.bolts.push({ pos: m, vel: [(lead[0] / l) * BOLT_SPEED, (lead[1] / l) * BOLT_SPEED, (lead[2] / l) * BOLT_SPEED], life: BOLT_LIFE });
         this.fired++;
-        g.cool = RELOAD; g.aim = 0;
+        g.cool = RELOAD; g.aim = 0; g.since = 0;
       }
     }
     // The bolts: straight on, until they find her, hit something or fade.
