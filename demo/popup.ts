@@ -183,3 +183,37 @@ export function searchMenu(anchor: HTMLElement, items: MenuItem[], onPick: (valu
     search.focus();
   }
 }
+
+/**
+ * In each collapsible section (`details.group`) under `root` whose first
+ * setting is a checkbox turning the whole section on or off, put that
+ * checkbox (and its ? button) on the section's title line, before the
+ * title, so the section is one line shorter. Its own label text becomes
+ * the box's tooltip and accessible name. Ticking it doesn't fold or unfold
+ * the section; clicking the title still does.
+ */
+export function checksIntoTitles(root: ParentNode) {
+  for (const d of root.querySelectorAll<HTMLDetailsElement>('details.group')) {
+    const summary = d.querySelector<HTMLElement>(':scope > summary');
+    const body = summary?.nextElementSibling;
+    const first = body?.firstElementChild as HTMLElement | null | undefined;
+    if (!summary || !first || summary.querySelector('.title-check')) continue;
+    const label = first.matches('label.check') ? first : first.matches('.check-help') ? first.querySelector<HTMLElement>(':scope > label.check') : null;
+    const box = label?.querySelector<HTMLInputElement>('input[type=checkbox]');
+    if (!label || !box) continue;
+    const name = label.textContent?.trim() ?? '';
+    box.classList.add('title-check');
+    box.setAttribute('aria-label', name);
+    box.title = name;
+    // A click on the box ticks it, without the summary folding the section.
+    box.addEventListener('click', (e) => e.stopPropagation());
+    summary.insertBefore(box, summary.firstChild);
+    const help = first.matches('.check-help') ? first.querySelector<HTMLElement>(':scope > .help') : null;
+    if (help) {
+      help.classList.add('title-help');  // (its click doesn't fold the section: it prevents the default)
+      const hint = summary.querySelector(':scope > .hint');
+      summary.insertBefore(help, hint);
+    }
+    first.remove();
+  }
+}

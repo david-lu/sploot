@@ -12,7 +12,7 @@ import { cleanupSettings } from '../../demo/cleanup-ui';
 import { fullscreenButton, screenshotButton, statusLine } from '../../demo/stage-buttons';
 import { stackPanels } from './panel-stack';
 import { percent, scrubNumber } from '../../demo/scrub-number';
-import { withHelpButton } from '../../demo/popup';
+import { checksIntoTitles, withHelpButton } from '../../demo/popup';
 import { buildEffectsUI } from '../../demo/effects-ui';
 import { BRUSHES, type Brush } from './strokes';
 import { defaultPaint, defaultSideLights, LIGHT_NAMES, type PaintTexture, type SideLights } from './skinned';
@@ -523,6 +523,8 @@ function characterPanel(container: HTMLElement) {
       texWobbleRow,
       texAmountRow),
   );
+  // Groups turned on and off as a whole: their checkbox on the title line.
+  checksIntoTitles(container);
   // Her own colour effects (see effects.ts): the picture's Effects panel,
   // the same cards and presets, for her alone (saved with the rest).
   try { layer.setEffects(look.effects); } catch { look.effects = []; layer.setEffects(null); }

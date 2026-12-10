@@ -30,7 +30,7 @@ import { buildVolumetricUI } from './volumetric-ui';
 import { diff, merge, readSettings, settingsJson } from './share';
 import { USER, defaultLook, deleteUserPreset, presetLook, resolvePreset, saveUserPreset, userPresets, type Look } from './presets';
 import { presetPicker } from './preset-picker';
-import { searchMenu, withHelpButton } from './popup';
+import { checksIntoTitles, searchMenu, withHelpButton } from './popup';
 
 export function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -732,6 +732,8 @@ export function buildVisualPanel(o: VisualPanelOptions) {
   for (const b of o.modeButtons) b.onclick = () => setMode(b.dataset.mode as 'splat' | 'sploot');
   setMode(viewer.mode);
 
+  // Sections turned on and off as a whole: their checkbox on the title line.
+  checksIntoTitles(o.controls);
   return {
     /** Adds a section after the others (the demo's Stats). */
     section,
