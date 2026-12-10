@@ -165,7 +165,7 @@ const controls = (): Controls => ({
 });
 
 // --- The chase camera ---
-const eased = { pos: new THREE.Vector3(), roll: 0, dist: 5, init: false };
+const eased = { pos: new THREE.Vector3(), roll: 0, dist: 5, lift: 0.55, follow: 20, init: false };
 function placeCamera(dt: number) {
   const flying = flyer.mode === 'flying';
   // Coming round from a tumble, it follows her gently at first and catches up
@@ -192,14 +192,17 @@ function placeCamera(dt: number) {
   eased.dist += ((flying ? 4.2 : 4.5) * cam.zoom - eased.dist) * k(2);
   const look = new THREE.Vector3(Math.sin(yaw) * Math.cos(pitch), -Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch));
   const at = flyer.renderPos ?? flyer.pos;
-  const target = new THREE.Vector3(at[0], at[1] + (flying ? 0.6 : 0.55), at[2]);
+  // (What changes between on foot and flying is eased across, not switched: where it looks on her, and how closely it follows.)
+  eased.lift += ((flying ? 0.6 : 0.55) - eased.lift) * k(3);
+  eased.follow += ((flying ? 12 : 20) - eased.follow) * k(3);
+  const target = new THREE.Vector3(at[0], at[1] + eased.lift, at[2]);
   const want = target.clone().addScaledVector(look, -eased.dist);
   const floor = floorBelow(world, want.x, want.y + 2, want.z);
   want.y = Math.max(want.y, floor + 0.4);
   if (!eased.init) { eased.pos.copy(want); eased.init = true; }
   // Close behind, tracked tightly; the follow lags only a little at speed.
   // (In the air it keeps up with her all the same: only where it looks from eases. On the ground she isn't going anywhere.)
-  eased.pos.lerp(want, flying ? 1 - Math.exp(-12 * dt) : k(20));
+  eased.pos.lerp(want, flying ? 1 - Math.exp(-eased.follow * dt) : k(eased.follow));
   camera.position.copy(eased.pos);
   camera.up.set(0, 1, 0);
   eased.roll += ((flying ? flyer.bank * 0.35 : 0) - eased.roll) * k(3);

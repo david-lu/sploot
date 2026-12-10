@@ -84,7 +84,7 @@ export class Character {
   private J: Joint[] = [];
   private index = new Map<string, number>();
   private clips: Record<string, Clip | null> = {};
-  private P!: Record<'idle' | 'walk' | 'run' | 'sprint' | 'ground' | 'jump' | 'fall' | 'air' | 'land' | 'fly' | 'out' | 'tmp' | 'key' | 'limp' | 'from', Pose>;
+  private P!: Record<'idle' | 'walk' | 'run' | 'sprint' | 'ground' | 'jump' | 'fall' | 'air' | 'land' | 'fly' | 'out' | 'tmp' | 'key' | 'limp', Pose>;
   private world = new Float32Array(0);
   /** Model units: the figure's height, the feet's and hips' rest heights; the scale to metres. */
   private unit = { height: 1, foot: 0, hips: 0, scale: 1 };
@@ -186,7 +186,7 @@ export class Character {
     if (!extra) throw new Error('soar: Emma or the get-up animation is missing a bone');
     for (const c of extra) this.clips[c.name] = c;
     const n = J.length;
-    this.P = { idle: new Pose(n), walk: new Pose(n), run: new Pose(n), sprint: new Pose(n), ground: new Pose(n), jump: new Pose(n), fall: new Pose(n), air: new Pose(n), land: new Pose(n), fly: new Pose(n), out: new Pose(n), tmp: new Pose(n), key: new Pose(n), limp: new Pose(n), from: new Pose(n) };
+    this.P = { idle: new Pose(n), walk: new Pose(n), run: new Pose(n), sprint: new Pose(n), ground: new Pose(n), jump: new Pose(n), fall: new Pose(n), air: new Pose(n), land: new Pose(n), fly: new Pose(n), out: new Pose(n), tmp: new Pose(n), key: new Pose(n), limp: new Pose(n) };
     this.world = new Float32Array(n * 16);
 
     // Each hand's axes (her joints rest unturned, so they're the same in the hand's frame as in hers).
@@ -351,7 +351,9 @@ export class Character {
     // Landing is one question: did she fly? If she did, the flight's landing has it (above). If not, she's
     // back in her run on the foot she led with.
     if (!inAir && this.leap > 0.3 && !this.flew) { st.phase = this.leapLead === 'R' ? 0.5 : 0; this.flew = true; }
-    const leapTo = inAir ? this.leapAmount * (flying ? 1 : 1 - falling) : 0;
+    // (Once the suit's opening nothing in the jump changes: what she's doing stays as it is, going on as it was, under the
+    // flight pose easing in over it. A share of it coming back, or going, as she switches is what looked like the jump run backwards.)
+    const leapTo = flying ? this.leap : inAir ? this.leapAmount * (1 - falling) : 0;
     this.leap += (leapTo - this.leap) * (1 - Math.exp(-dt * (leapTo > this.leap ? 18 : 9)));
     st.leap = this.leap * airW;
     if (this.leap > 1e-3) {
@@ -393,13 +395,12 @@ export class Character {
     const eased = this.opening ** 3 * (this.opening * (this.opening * 6 - 15) + 10);
     const sw = this.opened = f.recover > 0 ? f.suit : Math.min(eased, f.mode === 'ground' ? f.suit : 1);
     st.suit = sw;
-    // From the pose she's in the moment the suit opens, kept as it is, to the flight pose: nothing of the jump goes on
-    // changing underneath the blend.
-    if (flying && !this.wasFlying) P.from.copy(P.out);
+    // (Each flight's pose starts from where its limbs are aimed now, not from where the last flight left them.)
+    if (flying && !this.wasFlying) this.springs.clear();
     this.wasFlying = flying;
     if (sw > 1e-3) {
       this.flyPose(f, dt);
-      blendPoses(P.tmp, [[flying ? P.from : P.out, 1 - sw], [P.fly, sw]]);
+      blendPoses(P.tmp, [[P.out, 1 - sw], [P.fly, sw]]);
       P.out.copy(P.tmp);
     } else { this.gust = 0; this.springs.clear(); }
     // A roll or a parachute landing fall: keyframed poses over the clips, and her body turned through it (below).
