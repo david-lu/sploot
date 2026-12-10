@@ -51,8 +51,10 @@ const PICKS: ClipPick[] = [
 
 /** When in the leap clip (s) she leaves the ground, and when she comes down on it again. */
 const LEAP_OFF = 0.19, LEAP_DOWN = 0.57;
+/** The middle of its flight (s): the full stride. */
+const LEAP_MID = 0.38;
 /** How much the middle of the leap is slowed and its ends quickened (0: evenly stretched over the jump). */
-const LEAP_HANG = 0.6;
+const LEAP_HANG = 0.35;
 const MORE_PICKS: ClipPick[] = [
   { name: 'getup', from: 'LayToIdle', once: true },
 ];
@@ -116,6 +118,8 @@ export class Character {
   private noRagdoll = false;
   /** A running jump: how much of the stride's carried through the air (0-1), and where in the stride she is. */
   private leap = 0;
+  private lastBank = 0;
+  private bankRate = 0;
   /** How long (s) the running jump she's in will be in the air. */
   private leapSpan = 0.7;
   private leapLead: 'L' | 'R' = 'R';
@@ -321,7 +325,10 @@ export class Character {
     // lands on it. The faster she's going, the more of it; and none of it
     // once she's falling a long way.
     const across = Math.hypot(f.vel[0], f.vel[2]);
-    const leapTo = f.mode === 'air' ? smooth01((across - this.pace.walk) / Math.max(0.5, this.pace.run - this.pace.walk)) * (1 - falling) : 0;
+    // (And none once she's been up longer than the jump should have taken: she's gone off an edge, there's no
+    // ground coming to land the stride on, and held at its last frame she'd hang there frozen. She lets it go into the fall.)
+    const overdue = inAir ? smooth01((this.airTime / this.leapSpan - 0.9) / 0.25) * (1 - smooth01((f.altitude - f.hip - 1.6) / 2)) : 0;
+    const leapTo = f.mode === 'air' ? smooth01((across - this.pace.walk) / Math.max(0.5, this.pace.run - this.pace.walk)) * (1 - falling) * (1 - overdue) : 0;
     this.leap += (leapTo - this.leap) * (1 - Math.exp(-dt * (leapTo > this.leap ? 18 : inAir ? 11 : 3)));
     st.leap = this.leap * airW;
     if (this.leap > 1e-3) {
@@ -334,7 +341,12 @@ export class Character {
       if (inAir) {
         // (Her push-off and her reach for the ground at nearly the pace they were captured at; the hang between them, longer than a real jump's, takes up the rest.)
         const u = Math.min(this.airTime / this.leapSpan, 1);
-        this.leapT = LEAP_OFF + (LEAP_DOWN - LEAP_OFF) * (u + (LEAP_HANG * Math.sin(2 * Math.PI * u)) / (2 * Math.PI));
+        const landing = LEAP_OFF + (LEAP_DOWN - LEAP_OFF) * (u + (LEAP_HANG * Math.sin(2 * Math.PI * u)) / (2 * Math.PI));
+        // Out over a drop there's no ground to reach for: she stays in the stride's middle, her legs and arms
+        // still working a little, until she's falling or the suit opens (not held stiff at its last frame).
+        const drop = smooth01((f.altitude - f.hip - 1.6) / 2);
+        const over = Math.min(landing, LEAP_MID) + 0.04 * Math.sin(this.airTime * 7) * smooth01(this.airTime / 0.4);
+        this.leapT = landing + (over - landing) * drop;
         this.leapDown = false;
       } else {
         // Down: the clip's own landing stride plays on as the run takes over, and the run picks up from the foot she landed on.
@@ -640,7 +652,12 @@ export class Character {
     const st = this.state;
     const sweep = Math.max(-1, Math.min(1, (f.aoa - 0.22) / 0.38));
     const dive = Math.max(0, -sweep), flare = Math.max(0, sweep);
-    const bank = f.visualBank, tuck = f.tuck;
+    // Steering shows before the turn's built: her pose goes by the bank she has and how fast she's rolling into more
+    // (the arm's already dipped and her head turned as she starts to roll), so every push on the stick reads at once.
+    const rolling = (f.visualBank - this.lastBank) / Math.max(dt, 1e-3);
+    this.lastBank = f.visualBank;
+    this.bankRate += (Math.max(-3, Math.min(3, rolling)) - this.bankRate) * (1 - Math.exp(-dt * 10));
+    const bank = Math.max(-1.5, Math.min(1.5, f.visualBank + 0.3 * this.bankRate)), tuck = f.tuck;
     // Buffeting: the fabric shakes more the faster the air; an updraft lifts the wings (eased).
     const v = f.airspeed;
     // (The air brake: spread flat into the wind, shaking with it.)
@@ -722,11 +739,11 @@ export class Character {
     // the hips rolling a little against the bank; the head up to look ahead,
     // into the turn, about, and down at the ground when it's near.
     const arch = 0.14 + 0.12 * flare - 0.08 * dive - 0.05 * tuck + 0.025 * breath + 0.18 * fling - 0.25 * gather - 0.1 * prep + 0.25 * brake;
-    const look = spring('look', [-bank * 0.4 + drift(7) * 0.22, drift(8) * 0.1 + low * 0.35 - 0.25 * fling + 0.2 * prep - 0.15 * brake, 0], 12);
+    const look = spring('look', [-bank * 0.65 + drift(7) * 0.22, drift(8) * 0.1 + low * 0.35 - 0.25 * fling + 0.2 * prep - 0.15 * brake, 0], 12);
     // (The spine bends into a turn and twists with it, the hips leaning the other way.)
-    turn('hips', -0.06 * flare + 0.25 * gather, drift(13) * 0.03, bank * 0.1);
-    turn('spine', -arch * 0.5, bank * 0.1 + drift(14) * 0.04, -bank * 0.1);
-    turn('chest', -arch * 0.5 + 0.02 * breath, bank * 0.12 + drift(9) * 0.05, -bank * 0.18);
+    turn('hips', -0.06 * flare + 0.25 * gather, drift(13) * 0.03, bank * 0.18);
+    turn('spine', -arch * 0.5, bank * 0.18 + drift(14) * 0.04, -bank * 0.17);
+    turn('chest', -arch * 0.5 + 0.02 * breath, bank * 0.22 + drift(9) * 0.05, -bank * 0.28);
     turn('neck', -0.45 - 0.1 * flare + 0.1 * dive + look[1] * 0.4, look[0] * 0.4, 0);
     turn('head', -0.5 - 0.1 * flare + 0.15 * dive + look[1] * 0.6, look[0] * 0.6, -look[0] * 0.15);
     for (const s of ['L', 'R']) turn('shoulder' + s, 0, 0, (s === 'L' ? 1 : -1) * (0.12 - 0.1 * tuck + 0.02 * breath));
@@ -738,17 +755,17 @@ export class Character {
       const s = side === 1 ? 'L' : 'R';
       const inside = Math.max(0, -side * bank), outside = Math.max(0, side * bank);
       // (Straight out from the shoulders, a touch back, as a wingsuit's arm wing is flown.)
-      const ahead = -0.06 + 0.25 * flare - 0.85 * dive - 0.15 * inside + 0.08 * outside + drift(side * 2) * 0.08 - 0.7 * gather + 0.35 * fling + 0.3 * prep + 0.55 * brake;
-      const down = 0.08 + 0.25 * flare + 0.3 * inside - 0.18 * outside - 0.25 * this.gust + drift(side * 3) * 0.1 + 0.6 * gather - 0.3 * fling - 0.45 * prep + 0.45 * brake;
+      const ahead = -0.06 + 0.25 * flare - 0.85 * dive - 0.32 * inside + 0.2 * outside + drift(side * 2) * 0.08 - 0.7 * gather + 0.35 * fling + 0.3 * prep + 0.55 * brake;
+      const down = 0.08 + 0.25 * flare + 0.55 * inside - 0.34 * outside - 0.25 * this.gust + drift(side * 3) * 0.1 + 0.6 * gather - 0.3 * fling - 0.45 * prep + 0.45 * brake;
       const out = 1 - 0.3 * dive - 0.65 * gather;
       const upper: V3 = [side * out, ahead, down + shake(side) * 0.05];
       // (The forearm bends a touch at the elbow, more as she works it in a flare or a turn.)
-      const elbow = 0.06 + 0.15 * flare + 0.1 * inside + drift(side * 5) * 0.06 + 1.1 * gather + 0.15 * brake;
+      const elbow = 0.06 + 0.15 * flare + 0.28 * inside + drift(side * 5) * 0.06 + 1.1 * gather + 0.15 * brake;
       const fore: V3 = [side * (out - 0.05 - 0.6 * gather), ahead - 0.05 + 0.1 * flare + 0.4 * gather, down + elbow + shake(side + 1) * 0.06];
       // The hand flat, angled into the air, rolled with the bank (palm down, catching it).
       // (Braking, the fingers tip up so the palm faces into the wind.)
       const hand: V3 = [fore[0], fore[1] + 0.03 * flare, fore[2] + 0.04 + 0.12 * flare - 0.9 * brake + shake(side + 2) * 0.08];
-      const roll = side * bank * 0.35 + drift(side * 6) * 0.12 + shake(side + 4) * 0.1;
+      const roll = side * bank * 0.5 + drift(side * 6) * 0.12 + shake(side + 4) * 0.1;
       aim('upperArm' + s, 'lowerArm' + s, tucked(upper, [side * 0.22, -1, -0.12]), 70);
       aim('lowerArm' + s, 'hand' + s, tucked(fore, [side * 0.14, -1, -0.08]), 50);
       aimHand(s, tucked(hand, [side * 0.1, -1, 0]), roll * (1 - tuck));
@@ -763,12 +780,14 @@ export class Character {
 
       // The legs: apart, knees soft, toes pointed; together diving, wider and
       // bent flaring; a slow scissor, the knees working with it.
-      const spread = (0.3 + 0.14 * flare - 0.2 * dive) * (1 - 0.8 * tuck) * (1 - 0.7 * gather) + 0.22 * fling + 0.25 * brake;
+      // (Her legs steer too: the inside one drops and bends, a rudder in the air; the outside one stretches out wide.)
+      const inner = Math.max(0, -side * bank), outer = Math.max(0, side * bank);
+      const spread = 0.1 * outer + (0.3 + 0.14 * flare - 0.2 * dive) * (1 - 0.8 * tuck) * (1 - 0.7 * gather) + 0.22 * fling + 0.25 * brake;
       const scissor = Math.sin(t * 0.8 + (side === 1 ? 0 : Math.PI)) * 0.05 + drift(side * 12) * 0.03;
-      const knee = 0.12 + 0.3 * flare - 0.08 * dive + 0.1 * tuck + Math.max(0, scissor) * 1.2 + 1.2 * gather + 0.6 * brake;
+      const knee = 0.12 + 0.3 * flare - 0.08 * dive + 0.1 * tuck + Math.max(0, scissor) * 1.2 + 1.2 * gather + 0.6 * brake + 0.3 * inner;
       const kick = shake(side * 3) * 0.04 + scissor;
       // (Gathering, the knees come up under her; reaching for a landing, the legs swing down under her, feet flat.)
-      const thigh: V3 = [side * spread, -1, 0.1 * flare - 0.05 + side * bank * 0.06 + kick + 0.9 * gather + 0.35 * brake];
+      const thigh: V3 = [side * spread, -1, 0.1 * flare - 0.05 + 0.2 * inner - 0.08 * outer + kick + 0.9 * gather + 0.35 * brake];
       const shin: V3 = [side * (spread + 0.04), -1, -knee + kick + 0.9 * gather];
       const foot: V3 = [side * 0.06, -0.9, -0.3 + shake(side * 5) * 0.08];
       const toward = (a: V3, b: V3, k: number): V3 => a.map((c, i) => c + (b[i] - c) * k) as V3;
