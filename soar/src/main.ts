@@ -158,8 +158,9 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyF' && !e.repeat) meleePressed = true;
   if (e.code === 'KeyR') flyer.respawn();
   if (e.code === 'KeyT') flyer.toTower();
-  if (e.code === 'KeyG') document.getElementById('anim')!.classList.toggle('hidden');
-  if (e.code === 'KeyH') document.getElementById('help')!.classList.toggle('hidden');
+  // (G and H: the animation state and the instructions, shown or hidden, as their switches in the options' panel.)
+  if (e.code === 'KeyG') show('anim', !options.anim);
+  if (e.code === 'KeyH') show('help', !options.help);
 });
 window.addEventListener('keyup', (e) => keys.delete(e.code));
 window.addEventListener('blur', () => keys.clear());
@@ -176,16 +177,24 @@ function steerAxes(): [Vec3, Vec3] {
 
 // The options, in the panel at the right (panel.ts). Kept between visits where the browser lets it.
 const options = (() => {
-  const o = { sick: false, draw: 7000, fov: 62, sharp: FULL_RATIO, sky: 1.35 };
+  const o = { sick: false, help: true, anim: true, hud: true, draw: 7000, fov: 62, sharp: FULL_RATIO, sky: 1.35 };
   try {
     if (localStorage.getItem('soar.camera') === 'body') o.sick = true;
     Object.assign(o, JSON.parse(localStorage.getItem('soar.options') ?? '{}'));
   } catch { /* (no storage: as they come) */ }
   return o;
 })();
+/** The switches for what's laid over the picture, and one of them set (from its key: its switch follows). */
+const shown: Partial<Record<'help' | 'anim' | 'hud', HTMLInputElement>> = {};
+function show(what: 'help' | 'anim' | 'hud', on: boolean) {
+  options[what] = on;
+  if (shown[what]) shown[what]!.checked = on;
+  applyOptions();
+}
 /** The options as they stand, put to work (and kept). */
 function applyOptions() {
   cam.mode = options.sick ? 'body' : 'path';
+  for (const id of ['help', 'anim', 'hud'] as const) document.getElementById(id)!.classList.toggle('hidden', !options[id]);
   // Draw distance: where the haze has swallowed everything, with nothing drawn past it.
   const fog = scene.fog as THREE.Fog;
   fog.far = options.draw; fog.near = options.draw * 0.21;
@@ -205,6 +214,10 @@ function applyOptions() {
   const view = panel.section('Camera');
   panel.number(view, { label: 'Field of view', tip: 'How wide the camera sees, top to bottom (degrees). It widens with speed in flight, from this.', value: options.fov, min: 45, max: 90, step: 1, reset: 62, format: (v) => `${Math.round(v)}°`, set: (v) => { options.fov = v; applyOptions(); } });
   panel.toggle(view, { label: 'Motion sickness mode', tip: 'The flight camera locked to her, roll and all (off: it follows her path and stays level where it can)', value: options.sick, set: (v) => { options.sick = v; applyOptions(); } });
+  const display = panel.section('Display');
+  shown.help = panel.toggle(display, { label: 'Instructions', tip: 'The keys, at the bottom left (H)', value: options.help, set: (v) => show('help', v) });
+  shown.hud = panel.toggle(display, { label: 'Flight readout', tip: 'Altitude, airspeed, climb, glide and health, at the top left', value: options.hud, set: (v) => show('hud', v) });
+  shown.anim = panel.toggle(display, { label: 'Animation state', tip: 'How her animation is blended at the moment, at the bottom right (G)', value: options.anim, set: (v) => show('anim', v) });
   applyOptions();
   resize();
 }
