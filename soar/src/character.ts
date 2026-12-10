@@ -48,6 +48,8 @@ const PICKS: ClipPick[] = [
   { name: 'land', from: 'Land01', once: true },
 ];
 
+/** The air loop's movement over a jump: how much of it (1: as the animator keyed it), and how fast it's played. */
+const AIR_LIFE = 1.7, AIR_PACE = 1.25;
 /** How long (s) she takes to go into the flight pose as the suit opens, and out of it. */
 const SUIT_OPENS = 0.6, SUIT_SHUTS = 0.3;
 /** When in the captured jump (s) she leaves the ground, and when she's in the middle of its flight, at full stride. */
@@ -119,6 +121,7 @@ export class Character {
   private leap = 0;
   private wasFlying = false;
   private airClock = 0;
+  private airLife = 0;
   /** The air loop's first frame: its movement is measured from here. */
   private airRef!: Pose;
   /** The suit's opening as she shows it: a clock (0-1) and its eased value. */
@@ -365,22 +368,26 @@ export class Character {
         this.leapT = a < 0 ? LEAP_MID + a : LEAP_MID + (hang - LEAP_MID) * (1 - Math.exp(-a / (hang - LEAP_MID)));
       }
       sampleClip(C[`leap${this.leapLead}`]!, this.leapT, J, P.key, false);
-      // And kept alive up there by the air loop's own movement (how each joint moves about where the loop starts),
-      // laid over the stride: the same sway and settling, without leaving the stride for the loop's upright pose.
-      const live = (inAir ? smooth01((this.airTime - 0.1) / 0.5) : 1) * 0.6;
-      if (live > 1e-3) {
-        sampleClip(C.airIdle!, this.airClock, J, P.tmp);
-        const k = P.key.r, l = P.tmp.r, r0 = this.airRef.r;
-        for (let j = 0; j < J.length; j++) {
-          const o = j * 4;
-          const d = qmul(conj([r0[o], r0[o + 1], r0[o + 2], r0[o + 3]]), [l[o], l[o + 1], l[o + 2], l[o + 3]]);
-          const sgn = d[3] < 0 ? -1 : 1;
-          const part = qnormal([d[0] * sgn * live, d[1] * sgn * live, d[2] * sgn * live, 1 - live + d[3] * sgn * live]);
-          k.set(qmul([k[o], k[o + 1], k[o + 2], k[o + 3]], part), o);
-        }
-      }
       blendPoses(P.tmp, [[P.air, 1 - this.leap], [P.key, this.leap]]);
       P.air.copy(P.tmp);
+    }
+    // Alive up there, any jump: the movement of an animator's air loop (how each joint moves about where the loop
+    // starts: the arms riding and settling, the legs working, the trunk swaying) laid over the pose she's in, and
+    // played up a little so it reads. Only the movement: she doesn't leave her jump for the loop's own pose. It
+    // comes in as she leaves the ground, and a long fall's own clip takes over from it.
+    if (inAir) this.airLife = smooth01((this.airTime - 0.08) / 0.4) * (1 - falling);
+    if (this.airLife > 1e-3 && airW > 1e-3) {
+      sampleClip(C.airIdle!, this.airClock * AIR_PACE, J, P.tmp);
+      const k = P.air.r, l = P.tmp.r, r0 = this.airRef.r, much = AIR_LIFE * this.airLife;
+      for (let j = 0; j < J.length; j++) {
+        const o = j * 4;
+        const d = qmul(conj([r0[o], r0[o + 1], r0[o + 2], r0[o + 3]]), [l[o], l[o + 1], l[o + 2], l[o + 3]]);
+        // (Its turn, by `much`: the same axis, that share of the angle.)
+        const sgn = d[3] < 0 ? -1 : 1, sn = Math.hypot(d[0], d[1], d[2]);
+        if (sn < 1e-6) continue;
+        const half = Math.atan2(sn, d[3] * sgn) * much, f2 = (Math.sin(half) / sn) * sgn;
+        k.set(qnormal(qmul([k[o], k[o + 1], k[o + 2], k[o + 3]], [d[0] * f2, d[1] * f2, d[2] * f2, Math.cos(half)])), o);
+      }
     }
     blendPoses(P.out, [[P.ground, 1 - airW], [P.air, airW]]);
 
@@ -786,13 +793,16 @@ export class Character {
     // The arms: out to the sides a little ahead of the shoulders, swept back
     // diving, pushed forward and down flaring; the inside arm of a turn
     // dipped and back, the outside lifted and forward; an updraft lifts them.
+    // Going fast she sweeps them back along her sides, hands by her hips, a dart: whichever way she's going, up
+    // as much as down. (Not while she's flaring or braking: then she wants all the suit she has.)
+    const fast = smooth01((v - 38) / 40) * (1 - flare) * (1 - brake) * (1 - gather);
     for (const side of [1, -1] as const) {
       const s = side === 1 ? 'L' : 'R';
       const inside = Math.max(0, -side * bank), outside = Math.max(0, side * bank);
       // (Straight out from the shoulders, a touch back, as a wingsuit's arm wing is flown.)
-      const ahead = -0.06 + 0.25 * flare - 0.85 * dive - 0.32 * inside + 0.2 * outside + drift(side * 2) * 0.08 - 0.7 * gather + 0.35 * fling + 0.3 * prep + 0.55 * brake;
+      const ahead = -0.06 + 0.25 * flare - 0.85 * dive - 1.15 * fast * (1 - 0.5 * dive) - 0.32 * inside + 0.2 * outside + drift(side * 2) * 0.08 - 0.7 * gather + 0.35 * fling + 0.3 * prep + 0.55 * brake;
       const down = 0.08 + 0.25 * flare + 0.55 * inside - 0.34 * outside - 0.25 * this.gust + drift(side * 3) * 0.1 + 0.6 * gather - 0.3 * fling - 0.45 * prep + 0.45 * brake;
-      const out = 1 - 0.3 * dive - 0.65 * gather;
+      const out = 1 - 0.3 * dive - 0.65 * gather - 0.45 * fast * (1 - 0.3 * dive);
       const upper: V3 = [side * out, ahead, down + shake(side) * 0.05];
       // (The forearm bends a touch at the elbow, more as she works it in a flare or a turn.)
       const elbow = 0.06 + 0.15 * flare + 0.28 * inside + drift(side * 5) * 0.06 + 1.1 * gather + 0.15 * brake;
@@ -817,7 +827,7 @@ export class Character {
       // bent flaring; a slow scissor, the knees working with it.
       // (Her legs steer too: the inside one drops and bends, a rudder in the air; the outside one stretches out wide.)
       const inner = Math.max(0, -side * bank), outer = Math.max(0, side * bank);
-      const spread = 0.1 * outer + (0.3 + 0.14 * flare - 0.2 * dive) * (1 - 0.8 * tuck) * (1 - 0.7 * gather) + 0.22 * fling + 0.25 * brake;
+      const spread = 0.1 * outer + (0.3 + 0.14 * flare - 0.2 * dive - 0.1 * fast) * (1 - 0.8 * tuck) * (1 - 0.7 * gather) + 0.22 * fling + 0.25 * brake;
       const scissor = Math.sin(t * 0.8 + (side === 1 ? 0 : Math.PI)) * 0.05 + drift(side * 12) * 0.03;
       const knee = 0.12 + 0.3 * flare - 0.08 * dive + 0.1 * tuck + Math.max(0, scissor) * 1.2 + 1.2 * gather + 0.6 * brake + 0.3 * inner;
       const kick = shake(side * 3) * 0.04 + scissor;

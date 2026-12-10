@@ -14,17 +14,26 @@
       <div class="row"><span>Vertical</span><b id="vs">0</b> m/s</div>
       <div class="row"><span>Glide</span><b id="glide">–</b></div>
       <div class="row"><span>Platforms</span><b id="plat">0</b></div>
+      <div class="row health"><span>Health</span><i id="health"><u></u></i></div>
       <div class="row state" id="state"></div>
     </div>
     <div id="help">
       <b>On foot</b> WASD run · Shift sprint · hold C to walk · Space jump · drag to look<br />
       <b>In the air</b> Space opens the wingsuit<br />
       <b>Flying</b> W dive · S flare · A D bank · Shift tuck · hold Space to brake · drag to look<br />
-      Ride the hatched updrafts up, land on the sky platforms · Esc pauses<br />
+      Ride the hatched updrafts up, land on the sky platforms · Tab or double-click for mouse look · Esc pauses (options there)<br />
+      Gunners on the rooftops (red lamps) shoot when they can see you, in the air or on foot: a red beam means one is aiming, so move before the burst arrives<br />
       Hit something and you tumble, then come round (hold a direction to choose which way) · R back to the last platform · T back to the tower · G animation state · H hide this
     </div>
+    <div id="hurt"></div>
     <div id="banner"></div>
-    <div id="paused"><b>Paused</b><span>Esc to carry on</span></div>
+    <div id="paused">
+      <b>Paused</b>
+      <div id="options">
+        <label><input type="checkbox" id="opt-sick" /> Motion sickness mode <i>the flight camera locked to her, roll and all</i></label>
+      </div>
+      <span>Esc to carry on</span>
+    </div>
     <pre id="anim" title="The animation's blend (G hides it)"></pre>
     <script type="module" src="/src/main.ts"></script>
   </body>

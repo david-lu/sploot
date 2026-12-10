@@ -9,7 +9,10 @@ import animationsUrl from '../../monet/public/animations/iglesias.glb?url';
 import { Character } from './character';
 import { type Controls, Flyer, LANDING_TIME } from './flight';
 import { SKY, WorldView } from './scene';
-import { UPDRAFT_NAMES, floorBelow, makeWorld } from './world';
+import { Gunners } from './npcs';
+import { GunnersView } from './npcsView';
+import { GunnerBodies } from './gunnerBody';
+import { UPDRAFT_NAMES, floorBelow, makeWorld, type Vec3 } from './world';
 
 const world = makeWorld();
 const flyer = new Flyer(world);
@@ -55,6 +58,11 @@ scene.add(sun);
 
 const view = new WorldView(world);
 scene.add(view.group);
+const gunners = new Gunners(world);
+const gunnersView = new GunnersView(gunners);
+scene.add(gunnersView.group);
+const gunnerBodies = new GunnerBodies();
+scene.add(gunnerBodies.group);
 
 const emma = new Character();
 scene.add(emma.root, emma.wings);
@@ -73,6 +81,12 @@ emma.load(emmaUrl, animationsUrl, `${import.meta.env.BASE_URL}animations/ual2.gl
   renderer.compile(scene, camera);
   for (const o of hidden) o.visible = false;
 }).catch((e) => { console.error(e); banner('Couldn\'t load Emma'); });
+// The gunners' bodies (the plain figures stand in until they're loaded, and if they don't).
+gunnerBodies.load(`${import.meta.env.BASE_URL}characters/gunner.glb`).then(() => {
+  gunnerBodies.reveal(true);
+  renderer.compile(scene, camera);
+  gunnerBodies.reveal(false);
+}).catch((e) => console.error(e));
 
 // Wind streaks: short lines hanging in the air round the camera, drawn
 // along her airflow, longer and plainer the faster she goes.
@@ -126,7 +140,8 @@ let paused = false;
 let jumpPressed = false;
 window.addEventListener('keydown', (e) => {
   if (e.repeat) return;
-  if (e.code === 'Escape') { paused = !paused; document.getElementById('paused')!.classList.toggle('show', paused); keys.clear(); return; }
+  if (e.code === 'Tab') { e.preventDefault(); if (!paused) mouseMode(!cam.free); return; }
+  if (e.code === 'Escape') { paused = !paused; if (paused) mouseMode(false); document.getElementById('paused')!.classList.toggle('show', paused); keys.clear(); return; }
   if (paused) return;
   keys.add(e.code);
   if (e.code === 'Space') { jumpPressed = true; e.preventDefault(); }
@@ -139,12 +154,44 @@ window.addEventListener('keyup', (e) => keys.delete(e.code));
 window.addEventListener('blur', () => keys.clear());
 
 // The camera: orbited by dragging, zoomed by the wheel.
-const cam = { yaw: world.spawn.yaw, pitch: 0.25, offYaw: 0, offPitch: 0, zoom: 1, dragging: false, lastDrag: -10 };
+const cam = { /** Flying: 'path' follows the way she's going and stays level where it can; 'body' is motion sickness mode: locked to her, roll and all. (A tick box on the pause screen.) */ mode: 'path' as 'path' | 'body', yaw: world.spawn.yaw, pitch: 0.25, offYaw: 0, offPitch: 0, zoom: 1, dragging: false, /** Mouse mode: the mouse looks round without a button held. */ free: false, lastDrag: -10 };
 const canvas = renderer.domElement;
+
+/** The flight camera's own right and up, in the world (its frame before any look-round or tilt is put on it). */
+function steerAxes(): [Vec3, Vec3] {
+  const r = new THREE.Vector3(1, 0, 0).applyQuaternion(eased.q), u = new THREE.Vector3(0, 1, 0).applyQuaternion(eased.q);
+  return [[r.x, r.y, r.z], [u.x, u.y, u.z]];
+}
+
+// The options, on the pause screen. (Kept between visits where the browser lets it.)
+{
+  const sick = document.getElementById('opt-sick') as HTMLInputElement;
+  try { if (localStorage.getItem('soar.camera') === 'body') cam.mode = 'body'; } catch { /* (no storage: it starts off) */ }
+  sick.checked = cam.mode === 'body';
+  sick.addEventListener('change', () => {
+    cam.mode = sick.checked ? 'body' : 'path';
+    try { localStorage.setItem('soar.camera', cam.mode); } catch { /* (not kept, then) */ }
+    sick.blur();
+  });
+}
 canvas.addEventListener('pointerdown', (e) => { cam.dragging = true; canvas.setPointerCapture(e.pointerId); });
 canvas.addEventListener('pointerup', () => { cam.dragging = false; });
+// Mouse mode (Tab, or a double-click, in and out; as sploot's own viewer has it): the pointer is locked to the
+// picture and hidden, and the mouse looks round without a button held. Escape leaves it too. (Where the browser
+// won't lock the pointer, the mouse still looks round unheld, the pointer left showing.)
+function mouseMode(on: boolean) {
+  if (on === cam.free) return;
+  cam.free = on;
+  if (on) {
+    try { const r = (canvas.requestPointerLock as () => Promise<void> | void)(); if (r instanceof Promise) r.catch(() => {}); } catch { /* (no pointer lock: unlocked, then) */ }
+  } else if (document.pointerLockElement === canvas) document.exitPointerLock();
+  document.body.classList.toggle('mouse', on);
+}
+// (Left by the browser: Escape, or the window losing focus.)
+document.addEventListener('pointerlockchange', () => { if (document.pointerLockElement !== canvas && cam.free) mouseMode(false); });
+canvas.addEventListener('dblclick', (e) => { e.preventDefault(); if (!paused) mouseMode(!cam.free); });
 canvas.addEventListener('pointermove', (e) => {
-  if (!cam.dragging) return;
+  if (!cam.dragging && !cam.free) return;
   const k = 0.005;
   if (flyer.mode === 'flying') { cam.offYaw -= e.movementX * k; cam.offPitch += e.movementY * k; }
   else { cam.yaw -= e.movementX * k; cam.pitch += e.movementY * k; }
@@ -162,10 +209,18 @@ const controls = (): Controls => ({
   brake: keys.has('Space'),
   jump: false,
   cameraYaw: cam.yaw,
+  // (Following her path, the keys steer by the picture: its right and its up.)
+  steer: flyer.mode === 'flying' && cam.mode === 'path' && eased.hers ? steerAxes() : undefined,
 });
 
 // --- The chase camera ---
-const eased = { pos: new THREE.Vector3(), roll: 0, dist: 5, lift: 0.55, follow: 20, init: false };
+/** Flying: how fast (1/s) the camera turns to stay behind her, and how far above her line it sits (radians). */
+const CAMERA_TURNS = 5, CAMERA_ABOVE = 0.2;
+/** … and, following her path, how fast (1/s) it levels to the horizon when she's flying level. */
+const CAMERA_LEVELS = 2.5;
+/** How long (s) after she takes off the flight camera takes to come up to its full turning rate. */
+const CAMERA_SETTLES = 1.2;
+const eased = { pos: new THREE.Vector3(), q: new THREE.Quaternion(), hers: false, since: 0, settle: 0, roll: 0, dist: 5, lift: 0.55, follow: 20, init: false };
 function placeCamera(dt: number) {
   const flying = flyer.mode === 'flying';
   // Coming round from a tumble, it follows her gently at first and catches up
@@ -174,28 +229,80 @@ function placeCamera(dt: number) {
   const coming = flying ? flyer.recover : flyer.mode === 'ground' && flyer.landing === 'getup' && flyer.busy ? 1 - flyer.modeTime / LANDING_TIME.getup : 0;
   const gentle = 1 - 0.92 * coming * coming * (3 - 2 * coming);
   const k = (rate: number) => 1 - Math.exp(-rate * gentle * dt);
-  if (flying) {
-    // Behind her heading, looking a little down along her path; a drag looks
-    // round and eases back a second after you let go.
-    let d = flyer.yaw - cam.yaw; d = Math.atan2(Math.sin(d), Math.cos(d));
-    cam.yaw += d * k(2.5);
-    const vy = flyer.vel[1], vh = Math.hypot(flyer.vel[0], flyer.vel[2]);
-    const path = Math.atan2(-vy, Math.max(vh, 1));
-    cam.pitch += (0.12 + 0.35 * path - cam.pitch) * k(2);
-    if (!cam.dragging && clock - cam.lastDrag > 1) { cam.offYaw *= 1 - k(2); cam.offPitch *= 1 - k(2); }
-  } else {
-    cam.offYaw *= 1 - k(4); cam.offPitch *= 1 - k(4);
-  }
-  const yaw = cam.yaw + cam.offYaw;
-  const pitch = Math.max(-1.2, Math.min(1.4, cam.pitch + cam.offPitch));
-  cam.pitch = Math.max(-1.2, Math.min(1.4, cam.pitch));
-  eased.dist += ((flying ? 4.2 : 4.5) * cam.zoom - eased.dist) * k(2);
-  const look = new THREE.Vector3(Math.sin(yaw) * Math.cos(pitch), -Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch));
   const at = flyer.renderPos ?? flyer.pos;
   // (What changes between on foot and flying is eased across, not switched: where it looks on her, and how closely it follows.)
   eased.lift += ((flying ? 0.6 : 0.55) - eased.lift) * k(3);
   eased.follow += ((flying ? 12 : 20) - eased.follow) * k(3);
-  const target = new THREE.Vector3(at[0], at[1] + eased.lift, at[2]);
+  eased.dist += ((flying ? 4.2 : 4.5) * cam.zoom - eased.dist) * k(2);
+  let target: THREE.Vector3, look: THREE.Vector3;
+  if (flying) {
+    // Flying, the camera has a frame of its own (a turn in space, not a compass heading and a pitch about the
+    // upright), so there's no pole for it to flip at when she points straight up or goes over the top.
+    // (Picked up from wherever it's looking as she takes off.)
+    // (Exactly: its frame is set so that, with the tilt it's about to have put on it, the view is the one it has now.
+    // And it starts turning from rest, coming up to its full rate over a second: no lurch as she takes off.)
+    if (!eased.hers) {
+      cam.offYaw = 0; cam.offPitch = 0;
+      eased.q.copy(camera.quaternion).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), CAMERA_ABOVE));
+      eased.hers = true; eased.since = 0;
+    }
+    eased.since += dt;
+    const into = Math.min(1, eased.since / CAMERA_SETTLES), turns = CAMERA_TURNS * into * into * (3 - 2 * into);
+    if (cam.mode === 'body') {
+      // Hers: behind and above her by her own nose and back, turning as she turns, roll and all. The world
+      // spins when she does.
+      const f = new THREE.Vector3(...flyer.bodyForward), u = new THREE.Vector3(...flyer.bodyUp);
+      const hers = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(f, u), u, f.clone().negate()));
+      eased.q.slerp(hers, k(turns));
+    } else {
+      // Her path's: it looks the way she's going, and nothing else of hers turns it. Each frame it's swung the
+      // shortest way from where it looks to where she's heading, which carries its own up along with it (no
+      // roll comes in from the turn, and none from her rolling or spinning about her own length: that shows
+      // on her, not on the world). Then it's levelled toward the horizon, gently, and only as far as there is
+      // a horizon to level to: looking straight up or down it keeps whatever up it has.
+      const v = new THREE.Vector3(...flyer.vel);
+      // (The way she's going; slow, where that's hardly a direction, the way she's pointing, one easing into the other.)
+      const speed = v.length(), sure = Math.max(0, Math.min(1, (speed - 3) / 9));
+      const way = new THREE.Vector3(...flyer.bodyForward).multiplyScalar(1 - sure).addScaledVector(v, sure / Math.max(speed, 1e-3)).normalize();
+      const looks = new THREE.Vector3(0, 0, -1).applyQuaternion(eased.q);
+      const swung = new THREE.Quaternion().setFromUnitVectors(looks, way).multiply(eased.q);
+      eased.q.slerp(swung, k(turns));
+      const ahead = new THREE.Vector3(0, 0, -1).applyQuaternion(eased.q), up = new THREE.Vector3(0, 1, 0).applyQuaternion(eased.q);
+      const flat = 1 - ahead.y * ahead.y;
+      if (flat > 1e-4) {
+        const level = new THREE.Vector3(0, 1, 0).addScaledVector(ahead, -ahead.y).normalize(), side = new THREE.Vector3().crossVectors(ahead, level);
+        const tilt = Math.atan2(up.dot(side), up.dot(level));
+        eased.q.premultiply(new THREE.Quaternion().setFromAxisAngle(ahead, -tilt * k(CAMERA_LEVELS * into) * flat * flat));
+      }
+      eased.q.normalize();
+    }
+    // (In mouse mode the view stays where the mouse put it.)
+    if (!cam.dragging && !cam.free && clock - cam.lastDrag > 1) { cam.offYaw *= 1 - k(2); cam.offPitch *= 1 - k(2); }
+    const q = eased.q.clone()
+      .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), cam.offYaw))
+      .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -(CAMERA_ABOVE + cam.offPitch)));
+    look = new THREE.Vector3(0, 0, -1).applyQuaternion(q);
+    camera.up.set(0, 1, 0).applyQuaternion(q);
+    target = new THREE.Vector3(at[0], at[1], at[2]).addScaledVector(new THREE.Vector3(0, 1, 0).applyQuaternion(eased.q), eased.lift);
+    // (A little of her bank in the picture, on top: not part of the frame she's flown by.)
+    eased.roll += ((cam.mode === 'path' ? flyer.bank * 0.3 : 0) - eased.roll) * k(3);
+  } else {
+    if (eased.hers) {
+      // Back on her feet (or falling without the suit): the camera goes back to turning about the upright, from where it's looking now.
+      const now = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+      cam.yaw = Math.atan2(now.x, now.z); cam.pitch = Math.asin(Math.max(-1, Math.min(1, -now.y)));
+      cam.offYaw = 0; cam.offPitch = 0; eased.settle = 2;
+    }
+    cam.offYaw *= 1 - k(4); cam.offPitch *= 1 - k(4);
+    const yaw = cam.yaw + cam.offYaw;
+    const pitch = Math.max(-1.2, Math.min(1.4, cam.pitch + cam.offPitch));
+    cam.pitch = Math.max(-1.2, Math.min(1.4, cam.pitch));
+    // (For a couple of seconds after a flight it comes back to looking a little down on her, from however the flight left it.)
+    eased.settle = Math.max(0, eased.settle - dt);
+    if (eased.settle > 0 && !cam.dragging) cam.pitch += (0.25 - cam.pitch) * k(3);
+    look = new THREE.Vector3(Math.sin(yaw) * Math.cos(pitch), -Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch));
+    target = new THREE.Vector3(at[0], at[1] + eased.lift, at[2]);
+  }
   const want = target.clone().addScaledVector(look, -eased.dist);
   const floor = floorBelow(world, want.x, want.y + 2, want.z);
   want.y = Math.max(want.y, floor + 0.4);
@@ -204,16 +311,31 @@ function placeCamera(dt: number) {
   // (In the air it keeps up with her all the same: only where it looks from eases. On the ground she isn't going anywhere.)
   eased.pos.lerp(want, flying ? 1 - Math.exp(-eased.follow * dt) : k(eased.follow));
   camera.position.copy(eased.pos);
-  camera.up.set(0, 1, 0);
-  eased.roll += ((flying ? flyer.bank * 0.35 : 0) - eased.roll) * k(3);
-  camera.lookAt(target);
-  camera.rotateZ(-eased.roll);
+  if (flying) {
+    camera.lookAt(target);
+    camera.rotateZ(-eased.roll);
+  } else {
+    // (Whatever tilt the flight left it with is levelled off over a moment, not dropped.)
+    const tilted = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion);
+    camera.up.set(0, 1, 0);
+    camera.lookAt(target);
+    if (eased.hers) {
+      const level = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion), right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+      eased.roll = Math.atan2(tilted.dot(right), tilted.dot(level));
+      eased.hers = false;
+    }
+    eased.roll += (0 - eased.roll) * k(3);
+    camera.rotateZ(-eased.roll);
+  }
   camera.fov += ((flying ? 62 + Math.min(22, flyer.airspeed * 0.25) : 62) - camera.fov) * k(2);
   camera.updateProjectionMatrix();
 }
 
 // --- HUD ---
 const $ = (id: string) => document.getElementById(id)!;
+// (Her health, and the red at the edges of the picture when a bolt finds her.)
+const healthBar = document.querySelector('#health u') as HTMLElement, hurtEl = $('hurt');
+let hurtFlash = 0;
 const hud = { alt: $('alt'), spd: $('spd'), vs: $('vs'), glide: $('glide'), plat: $('plat'), state: $('state') };
 const bannerEl = $('banner');
 let bannerTimer = 0;
@@ -236,6 +358,8 @@ function hudNumbers(v: readonly number[], hs: number) {
   hud.vs.textContent = (v[1] >= 0 ? '+' : '') + v[1].toFixed(1);
   hud.glide.textContent = flyer.mode === 'flying' && v[1] < -0.5 ? `${(hs / -v[1]).toFixed(1)} : 1` : flyer.mode === 'flying' ? 'climbing' : '–';
   hud.plat.textContent = `${flyer.landed.size} / ${platformCount}`;
+  healthBar.style.width = `${Math.round(flyer.health * 100)}%`;
+  healthBar.parentElement!.parentElement!.classList.toggle('low', flyer.health < 0.4);
   hud.state.textContent = flyer.mode === 'flying' && flyer.airBrake > 0.3 ? 'Air brake' : flyer.mode === 'flying' && flyer.updraft && flyer.lift > 2 ? `${UPDRAFT_NAMES[flyer.updraft.kind]}  +${flyer.lift.toFixed(0)} m/s` : flyer.mode === 'flying' && flyer.updraft ? `Drawn into a ${UPDRAFT_NAMES[flyer.updraft.kind].toLowerCase()}…` : STATE[flyer.mode];
 }
 function hudEvents(dt: number) {
@@ -269,6 +393,16 @@ function frame(now: number) {
     c.jump = jumpPressed;
     jumpPressed = false;
     flyer.step(c, STEP);
+    // (The gunners on the rooftops: aiming, firing, and a bolt finding her.)
+    // (Down, or getting up, she's left alone.)
+    const struck = gunners.step({ pos: flyer.pos, vel: flyer.vel, mode: flyer.mode === 'ground' && flyer.busy ? 'crashed' : flyer.mode }, STEP);
+    if (struck) { flyer.shot(struck); hurtFlash = 1; }
+    // And they're solid: on her feet she's stopped by one (walked round, not through); flying into one knocks her down.
+    if (flyer.mode !== 'crashed') {
+      const inWay = gunners.touching(flyer.pos, 0.35, flyer.pos[1] - flyer.hip, 1.7);
+      if (inWay && flyer.mode === 'flying') flyer.knock('Flew into a gunner');
+      else if (inWay) { flyer.pos[0] += inWay.push[0]; flyer.pos[2] += inWay.push[1]; }
+    }
     acc -= STEP;
   }
   // Drawn between the last two steps, by how far the clock is into the next: smooth at any frame rate.
@@ -277,6 +411,8 @@ function frame(now: number) {
   flyer.renderPos = [pp[0] + (p[0] - pp[0]) * a, pp[1] + (p[1] - pp[1]) * a, pp[2] + (p[2] - pp[2]) * a];
   emma.update(flyer, dt);
   view.update(dt, camera.position);
+  if (hurtFlash > 0) { hurtFlash = Math.max(0, hurtFlash - dt * 2.2); hurtEl.style.opacity = String(hurtFlash * hurtFlash); }
+  gunnersView.update(gunnerBodies.update(gunners, camera.position, dt));
   view.markLanded(flyer.landed);
   updateStreaks();
   const rp = flyer.renderPos;
@@ -295,7 +431,7 @@ function frame(now: number) {
 requestAnimationFrame(frame);
 
 // For poking at in the console.
-Object.assign(window, { soar: { flyer, world, camera, cam, emma, view, renderer, get timeScale() { return timeScale.value; }, set timeScale(v: number) { timeScale.value = v; } } });
+Object.assign(window, { soar: { flyer, world, camera, cam, emma, view, gunners, renderer, get timeScale() { return timeScale.value; }, set timeScale(v: number) { timeScale.value = v; } } });
 
 // --- The animation's state, as monet shows its pose blend, for watching the mechanics.
 const animEl = $('anim');
