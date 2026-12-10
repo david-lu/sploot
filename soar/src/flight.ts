@@ -296,7 +296,7 @@ export class Flyer {
       // she's up facing where the player wants to go.
       const lies = this.landing === 'getup' ? GETUP_WAIT + GETUP_SETTLE : this.landing === 'plf' ? PLF_LIES + GETUP_SETTLE : Infinity;
       const want = this.keyed(c);
-      if (want !== null && this.modeTime > lies + 0.5) {
+      if (want !== null && this.modeTime > lies + (this.landing === 'getup' ? 1.3 : 0.5)) {
         let d = want - this.yaw; d = Math.atan2(Math.sin(d), Math.cos(d));
         this.yaw += Math.max(-GETUP_TURN * dt, Math.min(GETUP_TURN * dt, d));
       }
