@@ -1,0 +1,35 @@
+#!/bin/sh
+# Bakes the clips soar takes from Kevin Iglesias's paid packs (Human Basic Motions, Human Melee Animations, Human
+# Soldier Animations; https://www.keviniglesias.com) into two small .glb files of skeleton and clips:
+#   public/animations/moves.glb    her landing roll, punches and kicks, and a flinch
+#   public/animations/soldier.glb  the gunners' rifle idle, aim, shot, reload, walk, run, flinch and fall
+# Both are optional (the game runs without them) and are NOT in the repository: the packs' licence forbids
+# redistributing them. Buy the packs, unzip each into a folder, and run:
+#   sh scripts/bake-moves.sh path/to/basic path/to/melee path/to/soldier
+# Needs FBX2glTF (npm i fbx2gltf, then FBX2GLTF=node_modules/fbx2gltf/bin/<Linux|Darwin>/FBX2glTF) and python3.
+set -e
+BASIC=$1; MELEE=$2; SOLDIER=$3
+BIN=${FBX2GLTF:-FBX2glTF}
+HERE=$(cd "$(dirname "$0")/.." && pwd)
+TMP=$(mktemp -d)
+one() { "$BIN" -b -i "$1" -o "$TMP/$2" >/dev/null 2>&1; echo "$2=$TMP/$2.glb"; }
+F=Animations/Female; M=Animations/Male
+python3 "$HERE/scripts/merge-clips.py" "$HERE/public/animations/moves.glb" \
+  "$(one "$BASIC/$F/Movement/HumanF@Roll01.fbx" roll)" \
+  "$(one "$BASIC/$F/Combat/HumanF@Knockdown01 - StandUp.fbx" standUp)" \
+  "$(one "$BASIC/$F/Combat/HumanF@Stun01.fbx" stun)" \
+  "$(one "$MELEE/$F/Combat/Unarmed/HumanF@AttackPunch01_R.fbx" punch1)" \
+  "$(one "$MELEE/$F/Combat/Unarmed/HumanF@AttackPunch02_L.fbx" punch2)" \
+  "$(one "$MELEE/$F/Combat/Unarmed/HumanF@AttackKick01_R.fbx" kick1)" \
+  "$(one "$MELEE/$F/Combat/Unarmed/HumanF@AttackKick02_L.fbx" kick2)" \
+  "$(one "$SOLDIER/$F/Combat/HumanF@Damage01.fbx" hit)"
+python3 "$HERE/scripts/merge-clips.py" "$HERE/public/animations/soldier.glb" \
+  "$(one "$SOLDIER/$M/Idles/HumanM@MilitaryIdle01.fbx" idle)" \
+  "$(one "$SOLDIER/$M/Combat/AssaultRifle/HumanM@AssaultRifle_Aim01.fbx" aim)" \
+  "$(one "$SOLDIER/$M/Combat/AssaultRifle/HumanM@AssaultRifle_Aim01_Shoot01.fbx" shoot)" \
+  "$(one "$SOLDIER/$M/Combat/AssaultRifle/HumanM@AssaultRifle_Reload01.fbx" reload)" \
+  "$(one "$SOLDIER/$M/Movement/Walk/HumanM@Walk01_Forward.fbx" walk)" \
+  "$(one "$SOLDIER/$M/Movement/Run/HumanM@Run01_Forward.fbx" run)" \
+  "$(one "$SOLDIER/$M/Combat/HumanM@Damage01.fbx" hit)" \
+  "$(one "$SOLDIER/$M/Combat/HumanM@Death01.fbx" death)"
+rm -rf "$TMP"

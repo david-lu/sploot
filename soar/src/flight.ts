@@ -41,6 +41,8 @@ export interface Controls {
   brake?: boolean;
   /** Which way the camera looks (radians about y; 0 looks along +z), for walking. */
   cameraYaw: number;
+  /** Melee pressed this step (an edge): on her feet, a strike, and the next of the combo if pressed again in time. */
+  melee?: boolean;
   /**
    * Flying: the camera's right and up (world, unit). With these she's flown by the picture: its up is the up she
    * banks from and turns about, in place of the world's, so A and D turn her path to the left and right of the
@@ -78,6 +80,18 @@ const PLF_DROP = 11;
  */
 /** What a bolt costs her (of a health of 1: the third knocks her down), how long (s) she has to be left alone before it starts coming back, and how long (s) it takes to come all the way back. */
 export const HIT_COST = 0.34, HEAL_AFTER = 2.5, HEAL_TIME = 4;
+/**
+ * Her combo, a strike after another: each one's clip, how long it takes (s), when in it the blow lands, and from
+ * when the next can cut in if it's been asked for. Right, left, a kick, a bigger kick.
+ */
+export const ATTACKS = [
+  { clip: 'punch1', time: 0.62, hits: 0.2, chain: 0.34 },
+  { clip: 'punch2', time: 0.46, hits: 0.16, chain: 0.3 },
+  { clip: 'kick1', time: 0.7, hits: 0.26, chain: 0.44 },
+  { clip: 'kick2', time: 0.79, hits: 0.3, chain: 0.6 },
+] as const;
+/** How far (m) a strike reaches in front of her. */
+export const REACH = 1.5;
 export const GETUP_CLIP = 1.53, GETUP_RATE = 0.6, GETUP_SETTLE = 1.1, GETUP_WAIT = 0.5, PLF_LIES = 1.6;
 /** How fast she can turn to the keys as she gets to her feet (radians a second). */
 const GETUP_TURN = 1.6;
@@ -124,6 +138,10 @@ export class Flyer {
   aoa = AOA_GLIDE;
   /** How hard she's working the suit to pitch (0-1): its extra lift. */
   work = 0;
+  /** The strike she's making (which of the combo, how far into it, whether it's landed), whether the next is asked for, and, on the step one lands, where and which way. */
+  attack: { move: number; time: number; landed: boolean } | null = null;
+  private attackNext = false;
+  strike: { at: Vec3; dir: Vec3; move: number } | null = null;
   /** Her health (0-1): what a bolt takes some of, and what's left before one knocks her down. And how long (s) since she was last hit. */
   health = 1;
   hurt = 99;
@@ -237,6 +255,7 @@ export class Flyer {
     // (Her health, coming back once she's been left alone a moment.)
     this.hurt += dt;
     if (this.hurt > HEAL_AFTER && this.mode !== 'crashed') this.health = Math.min(1, this.health + dt / HEAL_TIME);
+    if (this.mode !== 'ground' || this.busy) { this.attack = null; this.strike = null; }
     this.modeTime += dt;
     const st = streamAt(this.world, this.pos[0], this.pos[1], this.pos[2], this.vel);
     this.stream = st.accel; this.bend = st.bend; this.lift = st.lift; this.updraft = st.updraft; this.updraftShare = st.share; this.nearLine = st.line;
@@ -282,7 +301,25 @@ export class Flyer {
     let wx = Math.sin(cy) * fx - Math.cos(cy) * sx;
     let wz = Math.cos(cy) * fx + Math.sin(cy) * sx;
     const wl = Math.hypot(wx, wz);
-    const speed = c.shift ? this.sprintSpeed : c.walk ? this.walkSpeed : this.runSpeed;
+    // Melee: a strike, and pressed again while one's under way, the next of the combo as soon as this one's landed.
+    if (c.melee) {
+      if (!this.attack) this.attack = { move: 0, time: 0, landed: false };
+      else this.attackNext = true;
+    }
+    this.strike = null;
+    if (this.attack) {
+      const a = this.attack, m = ATTACKS[a.move];
+      a.time += dt;
+      if (!a.landed && a.time >= m.hits) {
+        a.landed = true;
+        // (Where it lands: in front of her, at chest height.)
+        this.strike = { at: [this.pos[0], this.pos[1] + 0.25, this.pos[2]], dir: [Math.sin(this.yaw), 0, Math.cos(this.yaw)], move: a.move };
+      }
+      if (this.attackNext && a.time >= m.chain && a.move + 1 < ATTACKS.length) { this.attack = { move: a.move + 1, time: 0, landed: false }; this.attackNext = false; }
+      else if (a.time >= m.time) { this.attack = null; this.attackNext = false; }
+    }
+    // (Striking, she all but stands: a step into it, no more.)
+    const speed = (c.shift ? this.sprintSpeed : c.walk ? this.walkSpeed : this.runSpeed) * (this.attack ? 0.22 : 1);
     if (wl > 0) { wx = (wx / wl) * speed; wz = (wz / wl) * speed; }
     // Coming in faster than she can run (a landing), she brakes over a few
     // strides, steering a little, rather than stopping dead.
@@ -311,7 +348,7 @@ export class Flyer {
     // Stride length grows with pace: about 1.4 m walking, 2.6 running.
     this.stride += (nhs * dt) / (1.1 + nhs * 0.23);
     this.moveFeet(dt);
-    if (c.jump) {
+    if (c.jump && !this.attack) {
       this.vel[1] = 5.2;
       this.pos[1] += 0.05;
       this.setMode('air');
@@ -595,6 +632,7 @@ export class Flyer {
   knock(why: string) { if (this.mode === 'flying') this.crash(why); }
 
   private crash(why: string) {
+    this.attack = null; this.strike = null;
     this.message = why;
     this.crashVel = [...this.vel];
     this.ragdoll?.dispose(); this.ragdoll = null;

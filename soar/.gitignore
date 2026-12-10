@@ -1,2 +1,5 @@
 node_modules
 dist
+# Baked from paid animation packs (scripts/bake-moves.sh): not to be redistributed.
+public/animations/moves.glb
+public/animations/soldier.glb

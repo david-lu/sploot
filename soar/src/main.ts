@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import emmaUrl from '../../monet/public/characters/emma.glb?url';
 import animationsUrl from '../../monet/public/animations/iglesias.glb?url';
 import { Character } from './character';
-import { type Controls, Flyer, LANDING_TIME } from './flight';
+import { type Controls, Flyer, LANDING_TIME, REACH } from './flight';
 import { SKY, WorldView } from './scene';
 import { Gunners } from './npcs';
 import { GunnersView } from './npcsView';
@@ -66,7 +66,7 @@ scene.add(gunnerBodies.group);
 
 const emma = new Character();
 scene.add(emma.root, emma.wings);
-emma.load(emmaUrl, animationsUrl, `${import.meta.env.BASE_URL}animations/ual2.glb`, `${import.meta.env.BASE_URL}animations/leap.glb`, `${import.meta.env.BASE_URL}animations/ual1.glb`).then(() => {
+emma.load(emmaUrl, animationsUrl, `${import.meta.env.BASE_URL}animations/ual2.glb`, `${import.meta.env.BASE_URL}animations/leap.glb`, `${import.meta.env.BASE_URL}animations/ual1.glb`, `${import.meta.env.BASE_URL}animations/moves.glb`).then(() => {
   // Her real hip height, and the paces her walk and run were keyed at (so the feet don't skate).
   const was = flyer.hip;
   flyer.hip = emma.hipHeight;
@@ -82,7 +82,7 @@ emma.load(emmaUrl, animationsUrl, `${import.meta.env.BASE_URL}animations/ual2.gl
   for (const o of hidden) o.visible = false;
 }).catch((e) => { console.error(e); banner('Couldn\'t load Emma'); });
 // The gunners' bodies (the plain figures stand in until they're loaded, and if they don't).
-gunnerBodies.load(`${import.meta.env.BASE_URL}characters/gunner.glb`).then(() => {
+gunnerBodies.load(`${import.meta.env.BASE_URL}characters/gunner.glb`, `${import.meta.env.BASE_URL}animations/soldier.glb`).then(() => {
   gunnerBodies.reveal(true);
   renderer.compile(scene, camera);
   gunnerBodies.reveal(false);
@@ -137,7 +137,7 @@ resize();
 const keys = new Set<string>();
 /** Esc pauses: nothing moves (the picture still draws) until it's pressed again. */
 let paused = false;
-let jumpPressed = false;
+let jumpPressed = false, meleePressed = false;
 window.addEventListener('keydown', (e) => {
   if (e.repeat) return;
   if (e.code === 'Tab') { e.preventDefault(); if (!paused) mouseMode(!cam.free); return; }
@@ -145,6 +145,7 @@ window.addEventListener('keydown', (e) => {
   if (paused) return;
   keys.add(e.code);
   if (e.code === 'Space') { jumpPressed = true; e.preventDefault(); }
+  if (e.code === 'KeyF') meleePressed = true;
   if (e.code === 'KeyR') flyer.respawn();
   if (e.code === 'KeyT') flyer.toTower();
   if (e.code === 'KeyG') document.getElementById('anim')!.classList.toggle('hidden');
@@ -392,11 +393,15 @@ function frame(now: number) {
     const c = controls();
     c.jump = jumpPressed;
     jumpPressed = false;
+    c.melee = meleePressed;
+    meleePressed = false;
     flyer.step(c, STEP);
     // (The gunners on the rooftops: aiming, firing, and a bolt finding her.)
     // (Down, or getting up, she's left alone.)
     const struck = gunners.step({ pos: flyer.pos, vel: flyer.vel, mode: flyer.mode === 'ground' && flyer.busy ? 'crashed' : flyer.mode }, STEP);
     if (struck) { flyer.shot(struck); hurtFlash = 1; }
+    // (Her own blows, on any gunner in reach.)
+    if (flyer.strike) gunners.hit(flyer.strike.at, flyer.strike.dir, REACH);
     // And they're solid: on her feet she's stopped by one (walked round, not through); flying into one knocks her down.
     if (flyer.mode !== 'crashed') {
       const inWay = gunners.touching(flyer.pos, 0.35, flyer.pos[1] - flyer.hip, 1.7);
@@ -431,7 +436,7 @@ function frame(now: number) {
 requestAnimationFrame(frame);
 
 // For poking at in the console.
-Object.assign(window, { soar: { flyer, world, camera, cam, emma, view, gunners, renderer, get timeScale() { return timeScale.value; }, set timeScale(v: number) { timeScale.value = v; } } });
+Object.assign(window, { soar: { flyer, world, camera, cam, emma, view, gunners, gunnerBodies, renderer, get timeScale() { return timeScale.value; }, set timeScale(v: number) { timeScale.value = v; } } });
 
 // --- The animation's state, as monet shows its pose blend, for watching the mechanics.
 const animEl = $('anim');

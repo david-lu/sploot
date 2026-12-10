@@ -29,7 +29,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { loadGltf } from '../../monet/src/gltf';
 import { IGLESIAS_BONES, retargetClips, type ClipPick } from '../../monet/src/retarget';
 import { Pose, blendPoses, sampleClip, worldMatrices, type Clip, type Joint, type Quat } from '../../monet/src/rig';
-import { GETUP_RATE, GETUP_SETTLE, GETUP_WAIT, LANDING_TIME, PLF_LIES, type Flyer } from './flight';
+import { GETUP_RATE, GETUP_SETTLE, GETUP_WAIT, LANDING_TIME, PLF_LIES, ATTACKS, type Flyer } from './flight';
 
 import { CMU_BONES, UAL2_BONES } from './clips';
 import { RAG_POINTS, Ragdoll, ragdollReady, warmRagdoll, type RagName, type RagPart } from './ragdoll';
@@ -119,6 +119,9 @@ export class Character {
   private noRagdoll = false;
   /** A running jump: how much of the stride's carried through the air (0-1), and where in the stride she is. */
   private leap = 0;
+  private striking = 0;
+  private strikeT = 0;
+  private strikeW = 0;
   private wasFlying = false;
   private airClock = 0;
   private airLife = 0;
@@ -151,7 +154,7 @@ export class Character {
     this.wings.visible = false;
   }
 
-  async load(modelUrl: string, animationsUrl: string, moreUrl: string, leapUrl: string, airUrl: string) {
+  async load(modelUrl: string, animationsUrl: string, moreUrl: string, leapUrl: string, airUrl: string, movesUrl?: string) {
     const [gltf, target, source, more, leaps, airs] = await Promise.all([new GLTFLoader().loadAsync(modelUrl), loadGltf(modelUrl, { images: false }), loadGltf(animationsUrl), loadGltf(moreUrl), loadGltf(leapUrl), loadGltf(airUrl), ragdollReady]);
     try { warmRagdoll(); } catch { /* (She'll crash without it, a frame slower the first time.) */ }
     const model = gltf.scene;
@@ -182,6 +185,15 @@ export class Character {
     if (!air) throw new Error('soar: Emma or the air loop is missing a bone');
     for (const c of air) this.clips[c.name] = c;
     this.airRef = sampleClip(this.clips.airIdle!, 0, J, new Pose(J.length));
+    // More of Kevin Iglesias's moves, if they're there (public/animations/moves.glb, baked from his Human Basic
+    // Motions and Human Melee Animations packs; not in the repository): a landing roll, her punches and kicks, a
+    // flinch. Without them she rolls by hand-keyed poses and has no melee.
+    if (movesUrl) {
+      try {
+        const moves = retargetClips(await loadGltf(movesUrl), target, ['roll', 'punch1', 'punch2', 'kick1', 'kick2', 'hit'].map((n) => ({ name: n, from: n, once: true })), IGLESIAS_BONES, 0.4);
+        if (moves) for (const c of moves) this.clips[c.name] = c;
+      } catch { /* (none: she does without) */ }
+    }
     const mocap = retargetClips(leaps, target, ['leapL', 'leapR'].map((n) => ({ name: n, from: n, once: true })), CMU_BONES, 0.4);
     if (!mocap) throw new Error('soar: Emma or the leap is missing a bone');
     for (const c of mocap) this.clips[c.name] = c;
@@ -432,6 +444,27 @@ export class Character {
       const out = axisAngle([0, 0, 1], side * 0.22 * st.brake), fwd = axisAngle([1, 0, 0], 0.3 * st.brake);
       P.out.r.set(qnormal(qmul(qmul(fwd, out), [P.out.r[j * 4], P.out.r[j * 4 + 1], P.out.r[j * 4 + 2], P.out.r[j * 4 + 3]])), j * 4);
     }
+    // A strike of her combo: its clip over the time the strike takes, in quickly and out as it ends (one running
+    // into the next keeps its hold). And a flinch when a bolt finds her on her feet.
+    {
+      const a = f.mode === 'ground' ? f.attack : null;
+      if (a) { this.striking = a.move; this.strikeT = a.time; }
+      this.strikeW += ((a ? 1 : 0) - this.strikeW) * (1 - Math.exp(-dt * (a ? 26 : 11)));
+      const move = ATTACKS[this.striking], clip = this.clips[move.clip];
+      if (clip && this.strikeW > 1e-3) {
+        if (!a) this.strikeT += dt;
+        sampleClip(clip, Math.min(this.strikeT / move.time, 1) * clip.duration, J, P.key, false);
+        blendPoses(P.tmp, [[P.out, 1 - this.strikeW], [P.key, this.strikeW]]);
+        P.out.copy(P.tmp);
+      }
+      const flinch = this.clips.hit && f.mode === 'ground' && !f.busy && f.health < 1 ? Math.max(0, 1 - f.hurt / this.clips.hit.duration) : 0;
+      if (flinch > 1e-3) {
+        sampleClip(this.clips.hit!, f.hurt, J, P.key, false);
+        const w = Math.min(1, flinch * 4) * 0.85 * (1 - this.strikeW);
+        blendPoses(P.tmp, [[P.out, 1 - w], [P.key, w]]);
+        P.out.copy(P.tmp);
+      }
+    }
     if (this.preview && this.clips[this.preview.clip]) sampleClip(this.clips[this.preview.clip]!, this.preview.t, J, P.out, false);
     this.write(P.out);
 
@@ -531,6 +564,11 @@ export class Character {
       this.P.land.copy(this.P.tmp);
       return lay.clone().slerp(one, settle);
     };
+    if (f.landing === 'roll' && this.clips.roll) {
+      // An animator's roll, over the time the landing takes: down, over and up onto her feet, whatever of her is lowest on the ground.
+      sampleClip(this.clips.roll, (t / end) * this.clips.roll.duration, this.J, this.P.land, false);
+      return { weight, turn: null, drop: 0, rest: true };
+    }
     if (f.landing === 'roll') {
       keyed(ROLL_KEYS);
       // Once over, forward and over the right shoulder (about her left-and-forward axis), low to the ground.

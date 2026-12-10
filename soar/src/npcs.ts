@@ -39,8 +39,12 @@ export const SPREAD = 0.013;
 export const MUZZLE = 1.5;
 /** How fast (m/s) they walk on patrol and run to get a shot, and how wide (m) one is. */
 export const WALK = 1.4, RUN = 4.6, GIRTH = 0.45;
+/** How fast (m/s) one backs away from her on its own roof: slower than she runs, so she can close with it and strike. */
+export const BACK_OFF = 2.4;
 /** How far (m) in from its roof's edge a gunner keeps. */
 const EDGE = 1.2;
+/** How many blows a gunner takes before it goes down, how long (s) one staggers it, and how long (s) it stays down. */
+export const GUNNER_HP = 3, REEL = 0.7, DOWN = 12;
 /** The grid they're kept in (m to a cell): the ones in the cells round her are awake. */
 const CELL = GUNNER_RANGE;
 
@@ -64,6 +68,8 @@ export interface Gunner {
   post: [number, number] | null;
   /** Bolts left in the burst it's firing, and the time (s) to the next. */
   burst: number; gap: number;
+  /** What it can take (blows), how long (s) it's still reeling from the last one, and how long (s) it's down for (0: on its feet). */
+  hp: number; reel: number; down: number;
 }
 export interface Bolt { pos: Vec3; vel: Vec3; life: number }
 /** What they shoot at: where it is, how it's moving, and what it's doing ('crashed': down, and left alone). */
@@ -145,7 +151,7 @@ export class Gunners {
       if (this.gunners.length >= count) break;
       const pos: Vec3 = [(b.min[0] + b.max[0]) / 2, b.max[1], (b.min[2] + b.max[2]) / 2];
       if (this.gunners.some((g) => Math.hypot(g.pos[0] - pos[0], g.pos[2] - pos[2]) < apart)) continue;
-      const g: Gunner = { pos, block: b, yaw: rnd() * Math.PI * 2, aim: 0, cool: rnd() * RELOAD, sees: false, at: [pos[0], pos[1] + MUZZLE, pos[2] + 1], look: rnd() * 0.2, since: 99, goal: null, speed: 0, wait: rnd() * 4, post: null, burst: 0, gap: 0 };
+      const g: Gunner = { pos, block: b, yaw: rnd() * Math.PI * 2, aim: 0, cool: rnd() * RELOAD, sees: false, at: [pos[0], pos[1] + MUZZLE, pos[2] + 1], look: rnd() * 0.2, since: 99, goal: null, speed: 0, wait: rnd() * 4, post: null, burst: 0, gap: 0, hp: GUNNER_HP, reel: 0, down: 0 };
       this.gunners.push(g);
       // (Filed by its roof's middle: it never leaves the roof, so it never changes cell.)
       const k = key(Math.floor(pos[0] / CELL), Math.floor(pos[2] / CELL)), at = this.cells.get(k);
@@ -180,6 +186,9 @@ export class Gunners {
     for (const g of awake) {
       g.cool = Math.max(0, g.cool - dt);
       g.since += dt;
+      // Down, it does nothing till it's up again (whole); reeling from a blow, it can't aim or fire.
+      if (g.down > 0) { if ((g.down -= dt) <= 0) { g.down = 0; g.hp = GUNNER_HP; } g.sees = false; g.aim = 0; g.burst = 0; g.goal = null; g.speed = 0; continue; }
+      if (g.reel > 0) { g.reel -= dt; g.sees = false; g.aim = 0; g.burst = 0; g.speed = 0; continue; }
       const m = this.muzzle(g), to = sub(target.pos, m), d = len(to);
       const inRange = fair && d <= GUNNER_RANGE;
       // (A look every fifth of a second is plenty.)
@@ -195,7 +204,7 @@ export class Gunners {
         if (here && g.burst === 0) {
           const ax = g.pos[0] - target.pos[0], az = g.pos[2] - target.pos[2], al = Math.hypot(ax, az) || 1;
           const [x, z] = this.onRoof(g, target.pos[0] + (ax / al) * 6, target.pos[2] + (az / al) * 6);
-          if (Math.hypot(x - g.pos[0], z - g.pos[2]) > 0.5) { g.goal = [x, z]; g.speed = RUN; }
+          if (Math.hypot(x - g.pos[0], z - g.pos[2]) > 0.5) { g.goal = [x, z]; g.speed = BACK_OFF; }
         } else if (g.goal && !here) { g.goal = null; g.speed = 0; }
         g.post = null;
       } else if (inRange) {
@@ -274,6 +283,7 @@ export class Gunners {
    */
   touching(pos: Vec3, radius: number, foot: number, tall: number): { gunner: Gunner; push: [number, number] } | null {
     for (const g of this.near(pos[0], pos[2])) {
+      if (g.down > 0) continue;
       if (foot > g.pos[1] + 1.9 || foot + tall < g.pos[1]) continue;
       const dx = pos[0] - g.pos[0], dz = pos[2] - g.pos[2], d = Math.hypot(dx, dz), reach = radius + GIRTH;
       if (d >= reach) continue;
@@ -281,5 +291,27 @@ export class Gunners {
       return { gunner: g, push: d > 1e-4 ? [dx * k, dz * k] : [reach, 0] };
     }
     return null;
+  }
+
+  /**
+   * A blow: struck from `at`, the way `dir` points, reaching `reach` metres.
+   * The nearest gunner on its feet in front of it takes it: staggered, and
+   * down for a while on the one that's its last. Returns the gunner hit.
+   */
+  hit(at: Vec3, dir: Vec3, reach: number): Gunner | null {
+    let best: Gunner | null = null, near = Infinity;
+    for (const g of this.near(at[0], at[2])) {
+      if (g.down > 0 || Math.abs(at[1] - (g.pos[1] + 1)) > 1.6) continue;
+      const dx = g.pos[0] - at[0], dz = g.pos[2] - at[2], d = Math.hypot(dx, dz);
+      if (d > reach + GIRTH || d >= near) continue;
+      // (In front of her: within about 70 degrees of where she's facing. Right on top of her counts.)
+      if (d > 0.3 && (dx * dir[0] + dz * dir[2]) / d < 0.35) continue;
+      best = g; near = d;
+    }
+    if (!best) return null;
+    best.hp--; best.reel = REEL; best.aim = 0; best.burst = 0; best.goal = null;
+    best.yaw = Math.atan2(at[0] - best.pos[0], at[2] - best.pos[2]);
+    if (best.hp <= 0) { best.down = DOWN; best.reel = 0; }
+    return best;
   }
 }

@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { AIM_TIME, BOLT_SPEED, BURST, GIRTH, GUNNER_RANGE, Gunners, RUN, WALK, blocked, type Target } from '../src/npcs';
+import { AIM_TIME, BOLT_SPEED, BURST, DOWN, GIRTH, GUNNER_HP, GUNNER_RANGE, Gunners, RUN, WALK, blocked, type Target } from '../src/npcs';
 import type { Block, Vec3, World } from '../src/world';
-import { HEAL_AFTER, HEAL_TIME, HIT_COST } from '../src/flight';
-import { DT, empty, flying, run, world } from './helpers';
+import { ATTACKS, Flyer, HEAL_AFTER, HEAL_TIME, HIT_COST, REACH } from '../src/flight';
+import { DT, empty, flying, keys, run, world } from './helpers';
 
 /** One building with a flat roof, in an empty world. */
 const roof: Block = { kind: 'rock', min: [-15, 0, -15], max: [15, 60, 15] };
@@ -268,5 +268,71 @@ describe('built to scale', () => {
     // (A step, bolts and all, in well under a tenth of a millisecond... allowing for a slow machine.)
     expect(each).toBeLessThan(0.5);
     expect(g.fired).toBeGreaterThan(0);
+  });
+});
+
+describe('her melee', () => {
+  const standing = () => {
+    const f = new Flyer(town);
+    f.pos = [0, 60 + f.hip, 0]; f.prevPos = [...f.pos]; f.vel = [0, 0, 0]; f.yaw = 0;
+    (f as unknown as { mode: string }).mode = 'ground';
+    return f;
+  };
+  it('a press is a strike that lands once, part-way through, in front of her', () => {
+    const f = standing();
+    f.step(keys({ melee: true }), DT);
+    expect(f.attack?.move).toBe(0);
+    let landed = 0, when = 0, t = DT;
+    for (; f.attack; t += DT) { f.step(keys(), DT); if (f.strike) { landed++; when = t; expect(f.strike.dir[2]).toBeCloseTo(1, 5); } }
+    expect(landed).toBe(1);
+    expect(when).toBeCloseTo(ATTACKS[0].hits, 1);
+    expect(t).toBeCloseTo(ATTACKS[0].time, 1);
+  });
+
+  it('pressed again and again, the strikes run into one another: a combo of four, each landing', () => {
+    const f = standing();
+    const moves: number[] = [];
+    let landed = 0;
+    for (let k = 0; k < 120 * 4; k++) {
+      // (Mashing: a press every fifth of a second.)
+      f.step(keys({ melee: k % 24 === 0 }), DT);
+      if (f.attack && moves[moves.length - 1] !== f.attack.move) moves.push(f.attack.move);
+      if (f.strike) landed++;
+      if (moves.length >= 4 && !f.attack) break;
+    }
+    expect(moves.slice(0, 4)).toEqual([0, 1, 2, 3]);
+    expect(landed).toBeGreaterThanOrEqual(4);
+  });
+
+  it('three blows put a gunner down; down, it neither shoots nor stands in the way; and it gets up again whole', () => {
+    const g = new Gunners(town), n = g.gunners[0];
+    const at: Vec3 = [n.pos[0], n.pos[1] + 1, n.pos[2] - 1.2], toward: Vec3 = [0, 0, 1];
+    // (Not from behind her, or out of reach.)
+    expect(g.hit(at, [0, 0, -1], REACH)).toBeNull();
+    expect(g.hit([at[0], at[1], at[2] - 3], toward, REACH)).toBeNull();
+    expect(g.hit(at, toward, REACH)).toBe(n);
+    expect(n.hp).toBe(GUNNER_HP - 1);
+    expect(n.reel).toBeGreaterThan(0);
+    g.hit(at, toward, REACH); g.hit(at, toward, REACH);
+    expect(n.down).toBeGreaterThan(0);
+    expect(g.touching([n.pos[0], n.pos[1] + 0.9, n.pos[2]], 0.35, n.pos[1], 1.7)).toBeNull();
+    expect(g.hit(at, toward, REACH)).toBeNull();
+    steps(g, still([120, 100, 0]), 6, false);
+    expect(g.fired).toBe(0);
+    steps(g, still([120, 100, 0]), DOWN, false);
+    expect(n.down).toBe(0);
+    expect(n.hp).toBe(GUNNER_HP);
+    expect(g.fired).toBeGreaterThan(0);
+  });
+
+  it('a blow staggers it out of its aim', () => {
+    const g = new Gunners(town), n = g.gunners[0];
+    n.pos = [13.8, 60, 0];
+    steps(g, still([200, 90, 0]), 0.6, false);
+    expect(n.aim).toBeGreaterThan(0.3);
+    g.hit([n.pos[0], n.pos[1] + 1, n.pos[2] - 1], [0, 0, 1], REACH);
+    g.step(still([200, 90, 0]), DT);
+    expect(n.aim).toBe(0);
+    expect(g.fired).toBe(0);
   });
 });
