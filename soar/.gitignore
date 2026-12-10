@@ -1,10 +1,2 @@
 node_modules
 dist
-# The buildings, baked from a pack that isn't ours to pass on (scripts/bake-city.mjs).
-public/city/
-# Sounds that are not ours to pass on (Valve's, Mixkit's): scripts/fetch-sounds.sh fetches them; public/audio/CREDITS.md.
-public/audio/hl2-*.mp3
-public/audio/suit-open.mp3
-public/audio/dive.mp3
-public/audio/updraft.mp3
-public/audio/jump.mp3
