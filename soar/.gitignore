@@ -1,2 +1,4 @@
 node_modules
 dist
+# The buildings, baked from a pack that isn't ours to pass on (scripts/bake-city.mjs).
+public/city/

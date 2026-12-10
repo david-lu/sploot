@@ -14,6 +14,7 @@ import { GunnersView } from './npcsView';
 import { GunnerBodies } from './gunnerBody';
 import { Sky } from './sky';
 import { Panel } from './panel';
+import { City } from './city';
 import { UPDRAFT_NAMES, floorBelow, makeWorld, type Vec3 } from './world';
 
 const world = makeWorld();
@@ -66,6 +67,10 @@ void sky.load(`${import.meta.env.BASE_URL}sky.jpg`, renderer, scene, sun);
 
 const view = new WorldView(world);
 scene.add(view.group);
+// The buildings, in place of the plain boxes, when their file's there (city.ts).
+const city = new City();
+scene.add(city.group);
+void city.load(`${import.meta.env.BASE_URL}city/buildings.glb`, world).then((there) => { if (there) view.blocks.visible = false; });
 const gunners = new Gunners(world);
 const gunnersView = new GunnersView(gunners);
 scene.add(gunnersView.group);
@@ -481,6 +486,7 @@ function frame(now: number) {
   // (The camera keeps real time, so it still follows in slow motion.)
   placeCamera(dt / Math.max(timeScale.value, 1e-3));
   updateHud(dt);
+  city.update(camera.position, options.draw, dt || 1 / 60);
   sky.follow(camera);
   renderer.render(scene, camera);
   requestAnimationFrame(frame);

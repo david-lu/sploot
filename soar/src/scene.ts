@@ -20,6 +20,8 @@ export class WorldView {
   private arrowsOf: { u: Updraft; from: number; to: number }[] = [];
   private arrowSlots: { strand: number; at: number }[] = [];
   private time = 0;
+  /** The world's blocks as plain boxes (hidden once the buildings are drawn in their place: city.ts). */
+  blocks!: THREE.InstancedMesh;
   private beacons!: THREE.InstancedMesh;
   private beaconOf: number[] = [];
   private landedShown = 0;
@@ -61,6 +63,7 @@ export class WorldView {
     const blocks = this.world.blocks;
     const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial(), blocks.length);
     const rnd = random(3);
+    this.blocks = mesh;
     const m = new THREE.Matrix4(), col = new THREE.Color();
     blocks.forEach((b, i) => {
       const sx = b.max[0] - b.min[0], sy = b.max[1] - b.min[1], sz = b.max[2] - b.min[2];
