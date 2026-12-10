@@ -58,7 +58,7 @@ scene.add(view.group);
 
 const emma = new Character();
 scene.add(emma.root, emma.wings);
-emma.load(emmaUrl, animationsUrl, `${import.meta.env.BASE_URL}animations/ual2.glb`, `${import.meta.env.BASE_URL}animations/leap.glb`).then(() => {
+emma.load(emmaUrl, animationsUrl, `${import.meta.env.BASE_URL}animations/ual2.glb`, `${import.meta.env.BASE_URL}animations/leap.glb`, `${import.meta.env.BASE_URL}animations/ual1.glb`).then(() => {
   // Her real hip height, and the paces her walk and run were keyed at (so the feet don't skate).
   const was = flyer.hip;
   flyer.hip = emma.hipHeight;

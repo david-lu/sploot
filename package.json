@@ -19,7 +19,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build && tsc -p tsconfig.build.json",
-    "build:demo": "vite build --mode demo && vite build monet --mode site",
+    "build:demo": "vite build --mode demo && vite build monet --mode site && npm ci --prefix soar && npm run build --prefix soar -- --mode site",
     "typecheck": "tsc --noEmit"
   },
   "keywords": [

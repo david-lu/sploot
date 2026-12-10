@@ -48,8 +48,10 @@ const PICKS: ClipPick[] = [
   { name: 'land', from: 'Land01', once: true },
 ];
 
+/** How long (s) she takes to go into the flight pose as the suit opens, and out of it. */
+const SUIT_OPENS = 0.6, SUIT_SHUTS = 0.3;
 /** When in the captured jump (s) she leaves the ground, and when she's in the middle of its flight, at full stride. */
-const LEAP_OFF = 0.19, LEAP_MID = 0.38;
+const LEAP_OFF = 0.19, LEAP_MID = 0.38, LEAP_PUSH = LEAP_MID - LEAP_OFF;
 const MORE_PICKS: ClipPick[] = [
   { name: 'getup', from: 'LayToIdle', once: true },
 ];
@@ -113,6 +115,11 @@ export class Character {
   private noRagdoll = false;
   /** A running jump: how much of the stride's carried through the air (0-1), and where in the stride she is. */
   private leap = 0;
+  private airIdle = 0;
+  private airClock = 0;
+  /** The suit's opening as she shows it: a clock (0-1) and its eased value. */
+  private opening = 0;
+  private opened = 0;
   private lastBank = 0;
   private bankRate = 0;
   /** How long (s) the running jump she's in will be in the air. */
@@ -136,8 +143,8 @@ export class Character {
     this.wings.visible = false;
   }
 
-  async load(modelUrl: string, animationsUrl: string, moreUrl: string, leapUrl: string) {
-    const [gltf, target, source, more, leaps] = await Promise.all([new GLTFLoader().loadAsync(modelUrl), loadGltf(modelUrl, { images: false }), loadGltf(animationsUrl), loadGltf(moreUrl), loadGltf(leapUrl), ragdollReady]);
+  async load(modelUrl: string, animationsUrl: string, moreUrl: string, leapUrl: string, airUrl: string) {
+    const [gltf, target, source, more, leaps, airs] = await Promise.all([new GLTFLoader().loadAsync(modelUrl), loadGltf(modelUrl, { images: false }), loadGltf(animationsUrl), loadGltf(moreUrl), loadGltf(leapUrl), loadGltf(airUrl), ragdollReady]);
     try { warmRagdoll(); } catch { /* (She'll crash without it, a frame slower the first time.) */ }
     const model = gltf.scene;
     model.traverse((o) => {
@@ -162,6 +169,10 @@ export class Character {
     if (!clips) throw new Error('soar: Emma or the animations are missing a bone');
     for (const c of clips) this.clips[c.name] = c;
     // Getting up off the ground: an animator's clip too (Quaternius's Universal Animation Library 2, CC0), from lying on her back to standing.
+    // In the air: an animator's loop for it (Quaternius's Universal Animation Library, CC0), so she's alive up there, not held on a frame.
+    const air = retargetClips(airs, target, [{ name: 'airIdle', from: 'Jump_Loop' }], UAL2_BONES, 0.4);
+    if (!air) throw new Error('soar: Emma or the air loop is missing a bone');
+    for (const c of air) this.clips[c.name] = c;
     const mocap = retargetClips(leaps, target, ['leapL', 'leapR'].map((n) => ({ name: n, from: n, once: true })), CMU_BONES, 0.4);
     if (!mocap) throw new Error('soar: Emma or the leap is missing a bone');
     for (const c of mocap) this.clips[c.name] = c;
@@ -311,6 +322,20 @@ export class Character {
     st.fall = airW * falling;
     st.jump = airW - st.fall;
     sampleClip(C.jump!, J0 ? this.airT : 0, J, P.jump, false);
+    // Up there she's in an air loop (an animator's, looping: a knee up, arms out for balance, never a held frame):
+    // it takes over from the take-off a moment after she leaves the ground, and gives way to the jump's reach
+    // for the ground as she comes down onto it.
+    // (Off a run she lands running, straight out of the loop; and just down, what's left of the air in the blend is still the loop.)
+    if (inAir) {
+      const down = f.vel[1] < 0 ? smooth01((f.altitude - f.hip - 0.15) / 0.7) : 1;
+      this.airIdle = smooth01((this.airTime - 0.12) / 0.35) * (1 - (1 - down) * (1 - this.leapAmount));
+      this.airClock += dt;
+    }
+    if (this.airIdle > 1e-3 && airW > 1e-3) {
+      sampleClip(C.airIdle!, this.airClock, J, P.tmp);
+      blendPoses(P.key, [[P.jump, 1 - this.airIdle], [P.tmp, this.airIdle]]);
+      P.jump.copy(P.key);
+    }
     sampleClip(C.fall!, this.time, J, P.fall);
     blendPoses(P.air, [[P.jump, 1 - falling], [P.fall, falling]]);
     // A running jump: one captured take (a run and jump from the CMU
@@ -337,7 +362,9 @@ export class Character {
     if (this.leap > 1e-3) {
       if (inAir) this.leapT = Math.min(LEAP_OFF + this.airTime, LEAP_MID);
       sampleClip(C[`leap${this.leapLead}`]!, this.leapT, J, P.key, false);
-      blendPoses(P.tmp, [[P.air, 1 - this.leap], [P.key, this.leap]]);
+      // (Its push-off, then the same air loop as any jump.)
+      const push = this.leap * (inAir ? 1 - smooth01((this.airTime - LEAP_PUSH * 0.6) / 0.3) : 1);
+      blendPoses(P.tmp, [[P.air, 1 - push], [P.key, push]]);
       P.air.copy(P.tmp);
     }
     blendPoses(P.out, [[P.ground, 1 - airW], [P.air, airW]]);
@@ -347,10 +374,15 @@ export class Character {
     // Low and coming down: reaching her legs down under her for the landing.
     const reach = flying && f.vel[1] < -1 ? 1 - Math.min(1, Math.max(0, (f.altitude - 4) / 20)) : 0;
     this.prep += (reach - this.prep) * (1 - Math.exp(-dt * 6));
-    st.suit = f.suit;
-    if (f.suit > 1e-3) {
+    // Into the flight pose, and out of it, eased at both ends: a set time over a smooth curve (slow away, slow in),
+    // not a rush at the start that trails off. (Coming round from a tumble, the suit's own slower opening leads.)
+    this.opening = Math.max(0, Math.min(1, this.opening + (flying ? dt / SUIT_OPENS : -dt / SUIT_SHUTS)));
+    const eased = this.opening ** 3 * (this.opening * (this.opening * 6 - 15) + 10);
+    const sw = this.opened = f.recover > 0 ? f.suit : Math.min(eased, f.mode === 'ground' ? f.suit : 1);
+    st.suit = sw;
+    if (sw > 1e-3) {
       this.flyPose(f, dt);
-      blendPoses(P.tmp, [[P.out, 1 - f.suit], [P.fly, f.suit]]);
+      blendPoses(P.tmp, [[P.out, 1 - sw], [P.fly, sw]]);
       P.out.copy(P.tmp);
     } else { this.gust = 0; this.springs.clear(); }
     // A roll or a parachute landing fall: keyframed poses over the clips, and her body turned through it (below).
@@ -380,18 +412,19 @@ export class Character {
 
     // --- Where she is: the root at her hips, the lowest foot kept on the floor.
     worldMatrices(J, P.out, this.world);
-    const onFoot = (1 - airW) * (1 - f.suit);
+    const onFoot = (1 - airW) * (1 - sw);
     const drop = this.lowestFoot() - this.unit.foot;
     const rise = Math.max(this.y('hips') - this.unit.hips, 0);
     // (Not under a roll, a fall or getting up: those place her themselves.)
-    const ground = ((drop < 0 ? drop : drop * (1 - run)) * onFoot + rise * airW * (1 - f.suit)) * this.unit.scale * (1 - move.weight);
+    const ground = ((drop < 0 ? drop : drop * (1 - run)) * onFoot + rise * airW * (1 - sw)) * this.unit.scale * (1 - move.weight);
 
     // Which way she faces and lies: upright (leaning into speeding up or a run), or along her flight.
     const accel = dt > 0 ? (st.speed - this.speedBefore) / dt : 0;
     this.speedBefore = st.speed;
     this.lean += ((Math.max(-0.2, Math.min(0.2, accel * 0.03)) - 0.15 * st.brake) * (1 - airW) - this.lean) * (1 - Math.exp(-dt * 6));
     // (Lying along her flight, but pitching up toward upright as she reaches for a landing.)
-    this.lay += ((flying ? 1 - 0.6 * this.prep : 0) - this.lay) * (1 - Math.exp(-(flying ? 5 : 6) * dt));
+    // (Tipping forward onto the air with the same easing as the pose.)
+    this.lay += ((flying ? sw * (1 - 0.6 * this.prep) : 0) - this.lay) * (1 - Math.exp(-(flying ? 14 : 6) * dt));
     const upright = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), f.yaw)
       .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), this.lean));
     const fwd = new THREE.Vector3(...f.bodyForward);
@@ -406,7 +439,7 @@ export class Character {
     this.lastMode = f.mode;
     // Never quite still in the air: a slow sway and roll, shaken by the buffeting.
     {
-      const t = this.time, b = st.buffet, k = this.lay * f.suit;
+      const t = this.time, b = st.buffet, k = this.lay * sw;
       const roll = k * (Math.sin(t * 0.9) * 0.035 + Math.sin(t * 2.3 + 1) * 0.015 + b * Math.sin(t * 9.7) * 0.02);
       const pitch = k * (Math.sin(t * 0.7 + 2) * 0.025 + b * Math.sin(t * 8.3 + 1) * 0.015);
       this.root.quaternion.copy(this.bodyQ).multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch, roll, 0)));
@@ -871,7 +904,7 @@ export class Character {
 
   /** The wings' triangles, between her wrists, elbows, shoulders, hips and knees, and between her legs. */
   private updateWings(f: Flyer) {
-    const open = f.suit * (1 - 0.6 * f.tuck);
+    const open = this.opened * (1 - 0.6 * f.tuck);
     this.wings.visible = open > 0.08 && f.mode !== 'crashed';
     if (!this.wings.visible) return;
     const P = (n: string) => this.pos(n);
