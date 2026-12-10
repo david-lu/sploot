@@ -9,6 +9,8 @@ import animationsUrl from '../../monet/public/animations/iglesias.glb?url';
 import { Character } from './character';
 import { type Controls, Flyer, LANDING_TIME } from './flight';
 import { SKY, WorldView } from './scene';
+import { Gunners } from './npcs';
+import { GunnersView } from './npcsView';
 import { UPDRAFT_NAMES, floorBelow, makeWorld, type Vec3 } from './world';
 
 const world = makeWorld();
@@ -55,6 +57,9 @@ scene.add(sun);
 
 const view = new WorldView(world);
 scene.add(view.group);
+const gunners = new Gunners(world);
+const gunnersView = new GunnersView(gunners);
+scene.add(gunnersView.group);
 
 const emma = new Character();
 scene.add(emma.root, emma.wings);
@@ -374,6 +379,9 @@ function frame(now: number) {
     c.jump = jumpPressed;
     jumpPressed = false;
     flyer.step(c, STEP);
+    // (The gunners on the rooftops: aiming, firing, and a bolt finding her.)
+    const struck = gunners.step(flyer, STEP);
+    if (struck) flyer.shot(struck);
     acc -= STEP;
   }
   // Drawn between the last two steps, by how far the clock is into the next: smooth at any frame rate.
@@ -382,6 +390,7 @@ function frame(now: number) {
   flyer.renderPos = [pp[0] + (p[0] - pp[0]) * a, pp[1] + (p[1] - pp[1]) * a, pp[2] + (p[2] - pp[2]) * a];
   emma.update(flyer, dt);
   view.update(dt, camera.position);
+  gunnersView.update();
   view.markLanded(flyer.landed);
   updateStreaks();
   const rp = flyer.renderPos;
@@ -400,7 +409,7 @@ function frame(now: number) {
 requestAnimationFrame(frame);
 
 // For poking at in the console.
-Object.assign(window, { soar: { flyer, world, camera, cam, emma, view, renderer, get timeScale() { return timeScale.value; }, set timeScale(v: number) { timeScale.value = v; } } });
+Object.assign(window, { soar: { flyer, world, camera, cam, emma, view, gunners, renderer, get timeScale() { return timeScale.value; }, set timeScale(v: number) { timeScale.value = v; } } });
 
 // --- The animation's state, as monet shows its pose blend, for watching the mechanics.
 const animEl = $('anim');
