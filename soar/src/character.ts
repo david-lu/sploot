@@ -48,6 +48,8 @@ const PICKS: ClipPick[] = [
   { name: 'land', from: 'Land01', once: true },
 ];
 
+/** The air loop's movement over a jump: how much of it (1: as the animator keyed it), and how fast it's played. */
+const AIR_LIFE = 1.7, AIR_PACE = 1.25;
 /** How long (s) she takes to go into the flight pose as the suit opens, and out of it. */
 const SUIT_OPENS = 0.6, SUIT_SHUTS = 0.3;
 /** When in the captured jump (s) she leaves the ground, and when she's in the middle of its flight, at full stride. */
@@ -119,6 +121,7 @@ export class Character {
   private leap = 0;
   private wasFlying = false;
   private airClock = 0;
+  private airLife = 0;
   /** The air loop's first frame: its movement is measured from here. */
   private airRef!: Pose;
   /** The suit's opening as she shows it: a clock (0-1) and its eased value. */
@@ -365,22 +368,26 @@ export class Character {
         this.leapT = a < 0 ? LEAP_MID + a : LEAP_MID + (hang - LEAP_MID) * (1 - Math.exp(-a / (hang - LEAP_MID)));
       }
       sampleClip(C[`leap${this.leapLead}`]!, this.leapT, J, P.key, false);
-      // And kept alive up there by the air loop's own movement (how each joint moves about where the loop starts),
-      // laid over the stride: the same sway and settling, without leaving the stride for the loop's upright pose.
-      const live = (inAir ? smooth01((this.airTime - 0.1) / 0.5) : 1) * 0.6;
-      if (live > 1e-3) {
-        sampleClip(C.airIdle!, this.airClock, J, P.tmp);
-        const k = P.key.r, l = P.tmp.r, r0 = this.airRef.r;
-        for (let j = 0; j < J.length; j++) {
-          const o = j * 4;
-          const d = qmul(conj([r0[o], r0[o + 1], r0[o + 2], r0[o + 3]]), [l[o], l[o + 1], l[o + 2], l[o + 3]]);
-          const sgn = d[3] < 0 ? -1 : 1;
-          const part = qnormal([d[0] * sgn * live, d[1] * sgn * live, d[2] * sgn * live, 1 - live + d[3] * sgn * live]);
-          k.set(qmul([k[o], k[o + 1], k[o + 2], k[o + 3]], part), o);
-        }
-      }
       blendPoses(P.tmp, [[P.air, 1 - this.leap], [P.key, this.leap]]);
       P.air.copy(P.tmp);
+    }
+    // Alive up there, any jump: the movement of an animator's air loop (how each joint moves about where the loop
+    // starts: the arms riding and settling, the legs working, the trunk swaying) laid over the pose she's in, and
+    // played up a little so it reads. Only the movement: she doesn't leave her jump for the loop's own pose. It
+    // comes in as she leaves the ground, and a long fall's own clip takes over from it.
+    if (inAir) this.airLife = smooth01((this.airTime - 0.08) / 0.4) * (1 - falling);
+    if (this.airLife > 1e-3 && airW > 1e-3) {
+      sampleClip(C.airIdle!, this.airClock * AIR_PACE, J, P.tmp);
+      const k = P.air.r, l = P.tmp.r, r0 = this.airRef.r, much = AIR_LIFE * this.airLife;
+      for (let j = 0; j < J.length; j++) {
+        const o = j * 4;
+        const d = qmul(conj([r0[o], r0[o + 1], r0[o + 2], r0[o + 3]]), [l[o], l[o + 1], l[o + 2], l[o + 3]]);
+        // (Its turn, by `much`: the same axis, that share of the angle.)
+        const sgn = d[3] < 0 ? -1 : 1, sn = Math.hypot(d[0], d[1], d[2]);
+        if (sn < 1e-6) continue;
+        const half = Math.atan2(sn, d[3] * sgn) * much, f2 = (Math.sin(half) / sn) * sgn;
+        k.set(qnormal(qmul([k[o], k[o + 1], k[o + 2], k[o + 3]], [d[0] * f2, d[1] * f2, d[2] * f2, Math.cos(half)])), o);
+      }
     }
     blendPoses(P.out, [[P.ground, 1 - airW], [P.air, airW]]);
 
