@@ -127,6 +127,8 @@ export class City {
         for (let j = 0; j < counts[i]; j++) inst.setColorAt(j, WHITE);
         inst.count = 0;
         inst.frustumCulled = false;
+        // (Where the sun's shadows are on, the buildings cast them and take them.)
+        inst.castShadow = inst.receiveShadow = true;
         inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
         this.group.add(inst);
         return [inst];
@@ -136,6 +138,7 @@ export class City {
     const roof = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial({ color: 0x8d8a83, emissive: 0x1c1b19 }), slabs.length);
     slabs.forEach((m, i) => roof.setMatrixAt(i, m));
     roof.frustumCulled = false;
+    roof.castShadow = roof.receiveShadow = true;
     this.group.add(roof);
     this.ready = true;
     return true;
