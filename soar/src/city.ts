@@ -3,7 +3,9 @@
  * (public/city/buildings.glb, baked from a pack of them by scripts/bake-city.mjs), fitted to its box's footprint,
  * and where one building isn't as tall as the box, one stood on another to the top: each storey of the stack
  * picked afresh from the buildings nearest the box's shape, turned about and tinted a little differently, so no
- * tower is one building repeated. A flat roof slab caps each (what she and the gunners stand on is the box's top).
+ * tower is one building repeated. They're ruins, broken off unevenly at the top, so each sits on the one below
+ * where that one's walls still stand most of the way round (its "seat"), not on the tips of what's left. A flat
+ * roof slab caps each at the box's top (what she and the gunners stand on), the top building's seat under it.
  *
  * There are a thousand or so storeys, so each building is kept twice: nearly as modelled for the ones near the
  * camera, and cut right down for the rest, each drawn as instances. Which is which is sorted out a few times a
@@ -64,12 +66,22 @@ export class City {
       if (!found.has(+m[1])) found.set(+m[1], {});
       found.get(+m[1])![`${m[2]}${m[3]}`] = mesh;
     });
-    const made: { size: THREE.Vector3; parts: Partial<Record<string, THREE.Mesh>> }[] = [];
+    const made: { size: THREE.Vector3; /** How far up it (0-1) its outer walls still stand most of the way round: where the next can sit. */ seat: number; parts: Partial<Record<string, THREE.Mesh>> }[] = [];
     for (const parts of found.values()) {
       const body = parts.building0;
       if (!body) continue;
       body.geometry.computeBoundingBox();
-      made.push({ size: body.geometry.boundingBox!.clone().applyMatrix4(body.matrixWorld).getSize(new THREE.Vector3()), parts });
+      const box = body.geometry.boundingBox!.clone().applyMatrix4(body.matrixWorld), size = box.getSize(new THREE.Vector3());
+      // These are ruins, their tops broken off unevenly. How high the outer walls still stand: the highest point in
+      // each cell round the edge of the foot (an 8 by 8 grid over it), and the height seven in ten of them reach.
+      const N = 8, tops = new Float32Array(N * N), at = body.geometry.getAttribute('position'), v = new THREE.Vector3();
+      for (let j = 0; j < at.count; j++) {
+        v.fromBufferAttribute(at, j).applyMatrix4(body.matrixWorld);
+        const cx = Math.min(N - 1, Math.floor(((v.x - box.min.x) / size.x) * N)), cz = Math.min(N - 1, Math.floor(((v.z - box.min.z) / size.z) * N));
+        tops[cz * N + cx] = Math.max(tops[cz * N + cx], (v.y - box.min.y) / size.y);
+      }
+      const ring = [...tops].filter((_, c) => c % N === 0 || c % N === N - 1 || c < N || c >= N * (N - 1)).sort((a, c) => a - c);
+      made.push({ size, seat: Math.min(1, Math.max(0.5, ring[Math.floor(ring.length * 0.3)])), parts });
     }
     if (!made.length) return false;
 
@@ -89,31 +101,42 @@ export class City {
       }).sort((a, c) => a.off - c.off).slice(0, 3);
       // (A box much lower than any building that fits its foot, such as a step on a roof or the tower's ledge, is
       // plain concrete: a building squashed flat into it would be a smear.)
-      const least = Math.min(...fits.map((f) => made[f.i].size.y * Math.sqrt(((f.turned ? d : w) / made[f.i].size.x) * ((f.turned ? w : d) / made[f.i].size.z))));
+      const least = Math.min(...fits.map((f) => made[f.i].seat * made[f.i].size.y * Math.sqrt(((f.turned ? d : w) / made[f.i].size.x) * ((f.turned ? w : d) / made[f.i].size.z))));
       if (tall < least * 0.4) { slabs.push(new THREE.Matrix4().makeScale(w, tall, d).setPosition(cx, y0 + tall / 2, cz)); continue; }
-      // One on another until they reach the top, then all stretched or squeezed a little to end exactly there.
-      const stack: { fit: (typeof fits)[number]; sx: number; sz: number; sy: number }[] = [];
-      let sum = 0;
+      // One on another until they reach the top, then all stretched or squeezed a little to end exactly there. Each
+      // sits on the one below at its seat, where that one's walls still stand most of the way round, not on the
+      // tips of what's left above (it would hang in the air): the broken top of the lower is inside the upper. The
+      // top one's seat is the box's top, under the roof slab, its broken walls standing up past it; and it's the
+      // most whole of the three, so they don't stand far.
+      const scaleOf = (fit: (typeof fits)[number]) => {
+        const k = made[fit.i], sx = (fit.turned ? d : w) / k.size.x, sz = (fit.turned ? w : d) / k.size.z, sy = Math.sqrt(sx * sz);
+        return { fit, sx, sz, sy, rise: k.size.y * sy * k.seat };
+      };
+      const top = scaleOf(fits.reduce((a, c) => (made[c.i].seat > made[a.i].seat ? c : a)));
+      const stack: ReturnType<typeof scaleOf>[] = [];
+      let sum = top.rise;
       while (sum < tall * 0.999) {
-        const fit = fits[Math.floor(rnd() * fits.length)], k = made[fit.i];
-        const sx = (fit.turned ? d : w) / k.size.x, sz = (fit.turned ? w : d) / k.size.z, sy = Math.sqrt(sx * sz);
+        const s = scaleOf(fits[Math.floor(rnd() * fits.length)]);
         // (The last isn't begun for a sliver: the rest take it up between them.)
-        if (stack.length && tall - sum < k.size.y * sy * 0.45) break;
-        stack.push({ fit, sx, sz, sy });
-        sum += k.size.y * sy;
+        if (tall - sum < s.rise * 0.45) break;
+        stack.push(s);
+        sum += s.rise;
       }
+      stack.push(top);
       const stretch = tall / sum;
       let y = y0;
-      for (const s of stack) {
+      stack.forEach((s, level) => {
         const k = made[s.fit.i], sy = s.sy * stretch;
-        // (Turned to fit, and half the time right about; a shade lighter or darker, warmer or cooler.)
+        // (Turned to fit, and half the time right about; a shade lighter or darker, warmer or cooler; and every
+        // other one a touch narrower, so walls that share a face where two overlap don't flicker.)
         q.setFromAxisAngle(up, (s.fit.turned ? Math.PI / 2 : 0) + (rnd() < 0.5 ? Math.PI : 0));
-        const matrix = new THREE.Matrix4().compose(new THREE.Vector3(cx, y, cz), q, new THREE.Vector3(s.sx, sy, s.sz));
+        const inset = level % 2 ? 0.985 : 1;
+        const matrix = new THREE.Matrix4().compose(new THREE.Vector3(cx, y, cz), q, new THREE.Vector3(s.sx * inset, sy, s.sz * inset));
         const h = k.size.y * sy, light = 0.82 + rnd() * 0.3;
         this.storeys.push({ kind: s.fit.i, matrix, centre: new THREE.Vector3(cx, y + h / 2, cz), reach: Math.hypot(w, h, d) / 2, tint: new THREE.Color(light * (0.97 + rnd() * 0.06), light, light * (0.97 + rnd() * 0.06)) });
         counts[s.fit.i]++;
-        y += h;
-      }
+        y += h * k.seat;
+      });
       slabs.push(new THREE.Matrix4().makeScale(w, SLAB, d).setPosition(cx, b.max[1] - SLAB / 2, cz));
     }
 
