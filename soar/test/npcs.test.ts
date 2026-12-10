@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { AIM_TIME, BOLT_SPEED, BURST, GIRTH, GUNNER_RANGE, Gunners, RUN, WALK, blocked, type Target } from '../src/npcs';
 import type { Block, Vec3, World } from '../src/world';
+import { HEAL_AFTER, HEAL_TIME, HIT_COST } from '../src/flight';
 import { DT, empty, flying, run, world } from './helpers';
 
 /** One building with a flat roof, in an empty world. */
@@ -151,21 +152,55 @@ describe('the gunners', () => {
     expect(g.bolts.length).toBe(0);
   });
 
-  it('a bolt that finds her knocks her down, in the air or on her feet, and not twice', () => {
+  it('she can take a couple: the third bolt is the one that knocks her down, in the air or on her feet', () => {
     const f = flying(empty, [0, 3000, 0], [0, -10, 50]);
     run(f, 1);
-    f.shot([BOLT_SPEED, 0, 0]);
+    expect(f.health).toBe(1);
+    expect(f.shot([BOLT_SPEED, 0, 0])).toBe(false);
+    expect(f.mode).toBe('flying');
+    expect(f.health).toBeCloseTo(1 - HIT_COST, 6);
+    expect(f.shot([BOLT_SPEED, 0, 0])).toBe(false);
+    expect(f.shot([BOLT_SPEED, 0, 0])).toBe(true);
     expect(f.mode).toBe('crashed');
     expect(f.message).toBe('Shot down');
-    expect(f.vel[0]).toBeGreaterThan(5);
+    // (Down, she isn't hit again.)
     const was = [...f.vel];
-    f.shot([0, 0, BOLT_SPEED]);
+    expect(f.shot([0, 0, BOLT_SPEED])).toBe(false);
     expect(f.vel).toEqual(was);
     const g = flying(empty, [0, 3000, 0], [0, 0, 0]);
     (g as unknown as { mode: string }).mode = 'ground';
-    g.shot([BOLT_SPEED, 0, 0]);
+    g.shot([BOLT_SPEED, 0, 0]); g.shot([BOLT_SPEED, 0, 0]); g.shot([BOLT_SPEED, 0, 0]);
     expect(g.mode).toBe('crashed');
     expect(g.message).toBe('Shot');
+  });
+
+  it('her health comes back when she is left alone a moment', () => {
+    const f = flying(empty, [0, 5000, 0], [0, -10, 50]);
+    f.shot([BOLT_SPEED, 0, 0]); f.shot([BOLT_SPEED, 0, 0]);
+    const low = f.health;
+    run(f, HEAL_AFTER * 0.8);
+    expect(f.health).toBe(low);
+    run(f, HEAL_AFTER * 0.2 + HEAL_TIME * 0.5);
+    expect(f.health).toBeGreaterThan(low + 0.3);
+    run(f, HEAL_TIME);
+    expect(f.health).toBe(1);
+    expect(f.mode).toBe('flying');
+    // (And each hit starts the wait again.)
+    f.shot([BOLT_SPEED, 0, 0]);
+    run(f, HEAL_AFTER * 0.5);
+    f.shot([BOLT_SPEED, 0, 0]);
+    run(f, HEAL_AFTER * 0.8);
+    expect(f.health).toBeCloseTo(1 - 2 * HIT_COST, 6);
+  });
+
+  it('and is whole again once she has come round from being knocked down', () => {
+    const f = flying(empty, [0, 5000, 0], [0, -10, 50]);
+    f.shot([BOLT_SPEED, 0, 0]); f.shot([BOLT_SPEED, 0, 0]); f.shot([BOLT_SPEED, 0, 0]);
+    expect(f.health).toBe(0);
+    // (No body to tumble in a test: she's put back on her feet at the checkpoint.)
+    run(f, 3);
+    expect(f.mode).not.toBe('crashed');
+    expect(f.health).toBe(1);
   });
 });
 

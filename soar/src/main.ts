@@ -333,6 +333,9 @@ function placeCamera(dt: number) {
 
 // --- HUD ---
 const $ = (id: string) => document.getElementById(id)!;
+// (Her health, and the red at the edges of the picture when a bolt finds her.)
+const healthBar = document.querySelector('#health u') as HTMLElement, hurtEl = $('hurt');
+let hurtFlash = 0;
 const hud = { alt: $('alt'), spd: $('spd'), vs: $('vs'), glide: $('glide'), plat: $('plat'), state: $('state') };
 const bannerEl = $('banner');
 let bannerTimer = 0;
@@ -355,6 +358,8 @@ function hudNumbers(v: readonly number[], hs: number) {
   hud.vs.textContent = (v[1] >= 0 ? '+' : '') + v[1].toFixed(1);
   hud.glide.textContent = flyer.mode === 'flying' && v[1] < -0.5 ? `${(hs / -v[1]).toFixed(1)} : 1` : flyer.mode === 'flying' ? 'climbing' : '–';
   hud.plat.textContent = `${flyer.landed.size} / ${platformCount}`;
+  healthBar.style.width = `${Math.round(flyer.health * 100)}%`;
+  healthBar.parentElement!.parentElement!.classList.toggle('low', flyer.health < 0.4);
   hud.state.textContent = flyer.mode === 'flying' && flyer.airBrake > 0.3 ? 'Air brake' : flyer.mode === 'flying' && flyer.updraft && flyer.lift > 2 ? `${UPDRAFT_NAMES[flyer.updraft.kind]}  +${flyer.lift.toFixed(0)} m/s` : flyer.mode === 'flying' && flyer.updraft ? `Drawn into a ${UPDRAFT_NAMES[flyer.updraft.kind].toLowerCase()}…` : STATE[flyer.mode];
 }
 function hudEvents(dt: number) {
@@ -391,7 +396,7 @@ function frame(now: number) {
     // (The gunners on the rooftops: aiming, firing, and a bolt finding her.)
     // (Down, or getting up, she's left alone.)
     const struck = gunners.step({ pos: flyer.pos, vel: flyer.vel, mode: flyer.mode === 'ground' && flyer.busy ? 'crashed' : flyer.mode }, STEP);
-    if (struck) flyer.shot(struck);
+    if (struck) { flyer.shot(struck); hurtFlash = 1; }
     // And they're solid: on her feet she's stopped by one (walked round, not through); flying into one knocks her down.
     if (flyer.mode !== 'crashed') {
       const inWay = gunners.touching(flyer.pos, 0.35, flyer.pos[1] - flyer.hip, 1.7);
@@ -406,6 +411,7 @@ function frame(now: number) {
   flyer.renderPos = [pp[0] + (p[0] - pp[0]) * a, pp[1] + (p[1] - pp[1]) * a, pp[2] + (p[2] - pp[2]) * a];
   emma.update(flyer, dt);
   view.update(dt, camera.position);
+  if (hurtFlash > 0) { hurtFlash = Math.max(0, hurtFlash - dt * 2.2); hurtEl.style.opacity = String(hurtFlash * hurtFlash); }
   gunnersView.update(gunnerBodies.update(gunners, camera.position, dt));
   view.markLanded(flyer.landed);
   updateStreaks();

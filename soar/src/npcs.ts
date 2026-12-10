@@ -7,8 +7,8 @@
  * A gunner in range that can't see her runs to the edge of its roof nearest
  * her for a look. One that can stands and takes aim: a thin beam tracks her while the shot
  * charges, so she knows she's being lined up. Then it fires a burst of
- * bolts, each at where she'll be if she holds her course. A bolt takes a
- * second or so to arrive, so turning, diving or pulling up while they're on
+ * bolts, each roughly at where she'll be if she holds her course. A bolt takes a
+ * second or two to arrive, so turning, diving or pulling up while they're on
  * their way makes them miss: the answer to being aimed at is to move, not
  * to wait. A bolt that finds her knocks her down (in the air she tumbles
  * out of the sky; on her feet she's bowled over), and she comes round as
@@ -28,13 +28,13 @@ export const GUNNER_RANGE = 420;
 /** How long (s) a burst takes to charge, with her in sight the whole time. */
 export const AIM_TIME = 0.9;
 /** How fast (m/s) a bolt flies, and how long (s) it lasts. */
-export const BOLT_SPEED = 240, BOLT_LIFE = 2.4;
+export const BOLT_SPEED = 168, BOLT_LIFE = 3.2;
 /** How near (m) her a bolt has to pass to hit. */
 export const HIT_RADIUS = 1.4;
 /** A burst: how many bolts, and the time (s) between them. Then the wait (s) before it can start another. */
 export const BURST = 4, BURST_GAP = 0.16, RELOAD = 1.5;
-/** How far (radians) a bolt of a burst can be off the aim. */
-const SPREAD = 0.012;
+/** How far (radians) a bolt can be off the aim: they're not marksmen. */
+export const SPREAD = 0.013;
 /** How high (m) above its feet a gunner's weapon is. */
 export const MUZZLE = 1.5;
 /** How fast (m/s) they walk on patrol and run to get a shot, and how wide (m) one is. */
@@ -238,7 +238,7 @@ export class Gunners {
           lead = [to[0] + target.vel[0] * t, to[1] + target.vel[1] * t, to[2] + target.vel[2] * t];
           t = len(lead) / BOLT_SPEED;
         }
-        const l = len(lead) || 1, off = g.burst === BURST ? 0 : SPREAD * l;
+        const l = len(lead) || 1, off = SPREAD * l;
         const aim: Vec3 = [lead[0] + (this.rnd() - 0.5) * 2 * off, lead[1] + (this.rnd() - 0.5) * 2 * off, lead[2] + (this.rnd() - 0.5) * 2 * off], al = len(aim) || 1;
         this.bolts.push({ pos: m, vel: [(aim[0] / al) * BOLT_SPEED, (aim[1] / al) * BOLT_SPEED, (aim[2] / al) * BOLT_SPEED], life: BOLT_LIFE });
         this.fired++;

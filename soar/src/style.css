@@ -23,3 +23,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #9cc8ea; fon
 #options input { accent-color: #ff6a1a; transform: translateY(1px); }
 
 body.mouse canvas { cursor: none; }
+
+#hud .health i { flex: 0 0 84px; height: 8px; align-self: center; background: rgba(255, 255, 255, 0.18); border-radius: 4px; overflow: hidden; }
+#hud .health u { display: block; height: 100%; width: 100%; background: #7be08a; border-radius: 4px; transition: width 0.12s linear, background 0.2s; }
+#hud .health.low u { background: #ff5a3c; }
+#hurt { position: fixed; inset: 0; pointer-events: none; opacity: 0; background: radial-gradient(ellipse at center, rgba(255, 40, 20, 0) 45%, rgba(255, 40, 20, 0.55) 100%); }

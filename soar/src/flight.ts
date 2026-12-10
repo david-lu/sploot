@@ -76,6 +76,8 @@ const PLF_DROP = 11;
  * takes first to settle onto her back from however she lay, and how long a
  * parachute landing fall leaves her lying before she starts.
  */
+/** What a bolt costs her (of a health of 1: the third knocks her down), how long (s) she has to be left alone before it starts coming back, and how long (s) it takes to come all the way back. */
+export const HIT_COST = 0.34, HEAL_AFTER = 2.5, HEAL_TIME = 4;
 export const GETUP_CLIP = 1.53, GETUP_RATE = 0.6, GETUP_SETTLE = 1.1, GETUP_WAIT = 0.5, PLF_LIES = 1.6;
 /** How fast she can turn to the keys as she gets to her feet (radians a second). */
 const GETUP_TURN = 1.6;
@@ -122,6 +124,9 @@ export class Flyer {
   aoa = AOA_GLIDE;
   /** How hard she's working the suit to pitch (0-1): its extra lift. */
   work = 0;
+  /** Her health (0-1): what a bolt takes some of, and what's left before one knocks her down. And how long (s) since she was last hit. */
+  health = 1;
+  hurt = 99;
   /** The bend the streams are carrying her round (m/s², toward its inside): what she leans into. */
   bend: Vec3 = [0, 0, 0];
   lean = 0;
@@ -209,6 +214,7 @@ export class Flyer {
   }
 
   respawn() {
+    this.health = 1; this.hurt = 99;
     const s = this.checkpoint;
     this.pos = [s.pos[0], s.pos[1] + this.hip, s.pos[2]];
     this.vel = [0, 0, 0];
@@ -228,6 +234,9 @@ export class Flyer {
 
   step(c: Controls, dt: number) {
     this.prevPos = [...this.pos];
+    // (Her health, coming back once she's been left alone a moment.)
+    this.hurt += dt;
+    if (this.hurt > HEAL_AFTER && this.mode !== 'crashed') this.health = Math.min(1, this.health + dt / HEAL_TIME);
     this.modeTime += dt;
     const st = streamAt(this.world, this.pos[0], this.pos[1], this.pos[2], this.vel);
     this.stream = st.accel; this.bend = st.bend; this.lift = st.lift; this.updraft = st.updraft; this.updraftShare = st.share; this.nearLine = st.line;
@@ -559,13 +568,28 @@ export class Flyer {
    * from where her joints are, carrying this velocity: `ragdoll`), tumbles,
    * and comes round (wake).
    */
-  /** Hit by a gunner's bolt (going at `by` m/s): knocked down, wherever she is. In the air she tumbles out of the sky; on her feet she's bowled over. (Not while she's already down, or getting up.) */
-  shot(by: Vec3) {
-    if (this.mode === 'crashed' || (this.mode === 'ground' && this.busy)) return;
-    const l = len(by) || 1, push = this.mode === 'ground' ? 5 : 9;
+  /**
+   * Hit by a gunner's bolt (going at `by` m/s). She can take a few: each
+   * costs her some health (HIT_COST of it) and a shove, and it comes back by
+   * itself when she's been left alone a moment. One that takes the last of
+   * it knocks her down, wherever she is: in the air she tumbles out of the
+   * sky, on her feet she's bowled over. (Not while she's already down, or
+   * getting up.) Returns whether it knocked her down.
+   */
+  shot(by: Vec3): boolean {
+    if (this.mode === 'crashed' || (this.mode === 'ground' && this.busy)) return false;
+    const l = len(by) || 1;
+    this.health = Math.max(0, this.health - HIT_COST);
+    this.hurt = 0;
+    if (this.health > 1e-6) {
+      for (let i = 0; i < 3; i++) this.vel[i] += (by[i] / l) * 2.5;
+      return false;
+    }
+    const push = this.mode === 'ground' ? 5 : 9;
     for (let i = 0; i < 3; i++) this.vel[i] += (by[i] / l) * push;
     if (this.mode === 'ground') this.vel[1] = Math.max(this.vel[1], 2.5);
     this.crash(this.mode === 'ground' ? 'Shot' : 'Shot down');
+    return true;
   }
   /** Flown into something that isn't part of the world (a gunner): down she goes. */
   knock(why: string) { if (this.mode === 'flying') this.crash(why); }
@@ -613,6 +637,8 @@ export class Flyer {
   }
 
   private wake(to: 'flying' | 'ground') {
+    // (Up again, she's whole again.)
+    this.health = 1;
     this.message = '';
     const v = this.vel, hs = Math.hypot(v[0], v[2]);
     if (hs > 1) this.yaw = Math.atan2(v[0], v[2]);
