@@ -52,6 +52,8 @@ const PICKS: ClipPick[] = [
 const SUIT_OPENS = 0.6, SUIT_SHUTS = 0.3;
 /** When in the captured jump (s) she leaves the ground, and when she's in the middle of its flight, at full stride. */
 const LEAP_OFF = 0.19, LEAP_MID = 0.38, LEAP_PUSH = LEAP_MID - LEAP_OFF;
+/** Where in the take's flight (s) she eases to a stop, and how far (radians) she leans into the jump: each off a run, and off a sprint. */
+const LEAP_HANG = [0.42, 0.5], LEAP_LEAN = [0.12, 0.4];
 const MORE_PICKS: ClipPick[] = [
   { name: 'getup', from: 'LayToIdle', once: true },
 ];
@@ -115,8 +117,9 @@ export class Character {
   private noRagdoll = false;
   /** A running jump: how much of the stride's carried through the air (0-1), and where in the stride she is. */
   private leap = 0;
-  private airIdle = 0;
   private airClock = 0;
+  /** The air loop's first frame: its movement is measured from here. */
+  private airRef!: Pose;
   /** The suit's opening as she shows it: a clock (0-1) and its eased value. */
   private opening = 0;
   private opened = 0;
@@ -125,6 +128,7 @@ export class Character {
   /** How long (s) the running jump she's in will be in the air. */
   private leapLead: 'L' | 'R' = 'R';
   private leapAmount = 0;
+  private leapFast = 0;
   private leapT = 0;
   private flew = false;
   private wakeTurn = new THREE.Quaternion();
@@ -169,10 +173,11 @@ export class Character {
     if (!clips) throw new Error('soar: Emma or the animations are missing a bone');
     for (const c of clips) this.clips[c.name] = c;
     // Getting up off the ground: an animator's clip too (Quaternius's Universal Animation Library 2, CC0), from lying on her back to standing.
-    // In the air: an animator's loop for it (Quaternius's Universal Animation Library, CC0), so she's alive up there, not held on a frame.
+    // An animator's air loop (Quaternius's Universal Animation Library, CC0): only its movement is used, laid over a running jump's stride.
     const air = retargetClips(airs, target, [{ name: 'airIdle', from: 'Jump_Loop' }], UAL2_BONES, 0.4);
     if (!air) throw new Error('soar: Emma or the air loop is missing a bone');
     for (const c of air) this.clips[c.name] = c;
+    this.airRef = sampleClip(this.clips.airIdle!, 0, J, new Pose(J.length));
     const mocap = retargetClips(leaps, target, ['leapL', 'leapR'].map((n) => ({ name: n, from: n, once: true })), CMU_BONES, 0.4);
     if (!mocap) throw new Error('soar: Emma or the leap is missing a bone');
     for (const c of mocap) this.clips[c.name] = c;
@@ -322,20 +327,7 @@ export class Character {
     st.fall = airW * falling;
     st.jump = airW - st.fall;
     sampleClip(C.jump!, J0 ? this.airT : 0, J, P.jump, false);
-    // Up there she's in an air loop (an animator's, looping: a knee up, arms out for balance, never a held frame):
-    // it takes over from the take-off a moment after she leaves the ground, and gives way to the jump's reach
-    // for the ground as she comes down onto it.
-    // (Off a run she lands running, straight out of the loop; and just down, what's left of the air in the blend is still the loop.)
-    if (inAir) {
-      const down = f.vel[1] < 0 ? smooth01((f.altitude - f.hip - 0.15) / 0.7) : 1;
-      this.airIdle = smooth01((this.airTime - 0.12) / 0.35) * (1 - (1 - down) * (1 - this.leapAmount));
-      this.airClock += dt;
-    }
-    if (this.airIdle > 1e-3 && airW > 1e-3) {
-      sampleClip(C.airIdle!, this.airClock, J, P.tmp);
-      blendPoses(P.key, [[P.jump, 1 - this.airIdle], [P.tmp, this.airIdle]]);
-      P.jump.copy(P.key);
-    }
+    if (inAir) this.airClock += dt;
     sampleClip(C.fall!, this.time, J, P.fall);
     blendPoses(P.air, [[P.jump, 1 - falling], [P.fall, falling]]);
     // A running jump: one captured take (a run and jump from the CMU
@@ -350,6 +342,8 @@ export class Character {
       const across = Math.hypot(f.vel[0], f.vel[2]);
       this.leapAmount = f.mode === 'air' ? smooth01((across - this.pace.walk) / Math.max(0.5, this.pace.run - this.pace.walk)) : 0;
       this.leapLead = st.phase < 0.5 ? 'R' : 'L';
+      // (And how hard a jump it is: a run's, or a sprint's, flung further out and leant into more.)
+      this.leapFast = clamp((across - this.pace.run) / Math.max(0.5, this.pace.sprint - this.pace.run));
       this.flew = false;
     }
     if (flying) this.flew = true;
@@ -360,11 +354,29 @@ export class Character {
     this.leap += (leapTo - this.leap) * (1 - Math.exp(-dt * (leapTo > this.leap ? 18 : 9)));
     st.leap = this.leap * airW;
     if (this.leap > 1e-3) {
-      if (inAir) this.leapT = Math.min(LEAP_OFF + this.airTime, LEAP_MID);
+      // The push-off at the pace it was captured, then on through the take's flight ever more slowly (easing to a
+      // stop a little short of its reach for the ground): one move, slowing, not one clip cut to another.
+      if (inAir) {
+        const a = this.airTime - LEAP_PUSH;
+        const hang = LEAP_HANG[0] + (LEAP_HANG[1] - LEAP_HANG[0]) * this.leapFast;
+        this.leapT = a < 0 ? LEAP_MID + a : LEAP_MID + (hang - LEAP_MID) * (1 - Math.exp(-a / (hang - LEAP_MID)));
+      }
       sampleClip(C[`leap${this.leapLead}`]!, this.leapT, J, P.key, false);
-      // (Its push-off, then the same air loop as any jump.)
-      const push = this.leap * (inAir ? 1 - smooth01((this.airTime - LEAP_PUSH * 0.6) / 0.3) : 1);
-      blendPoses(P.tmp, [[P.air, 1 - push], [P.key, push]]);
+      // And kept alive up there by the air loop's own movement (how each joint moves about where the loop starts),
+      // laid over the stride: the same sway and settling, without leaving the stride for the loop's upright pose.
+      const live = (inAir ? smooth01((this.airTime - 0.1) / 0.5) : 1) * 0.6;
+      if (live > 1e-3) {
+        sampleClip(C.airIdle!, this.airClock, J, P.tmp);
+        const k = P.key.r, l = P.tmp.r, r0 = this.airRef.r;
+        for (let j = 0; j < J.length; j++) {
+          const o = j * 4;
+          const d = qmul(conj([r0[o], r0[o + 1], r0[o + 2], r0[o + 3]]), [l[o], l[o + 1], l[o + 2], l[o + 3]]);
+          const sgn = d[3] < 0 ? -1 : 1;
+          const part = qnormal([d[0] * sgn * live, d[1] * sgn * live, d[2] * sgn * live, 1 - live + d[3] * sgn * live]);
+          k.set(qmul([k[o], k[o + 1], k[o + 2], k[o + 3]], part), o);
+        }
+      }
+      blendPoses(P.tmp, [[P.air, 1 - this.leap], [P.key, this.leap]]);
       P.air.copy(P.tmp);
     }
     blendPoses(P.out, [[P.ground, 1 - airW], [P.air, airW]]);
@@ -421,7 +433,8 @@ export class Character {
     // Which way she faces and lies: upright (leaning into speeding up or a run), or along her flight.
     const accel = dt > 0 ? (st.speed - this.speedBefore) / dt : 0;
     this.speedBefore = st.speed;
-    this.lean += ((Math.max(-0.2, Math.min(0.2, accel * 0.03)) - 0.15 * st.brake) * (1 - airW) - this.lean) * (1 - Math.exp(-dt * 6));
+    // (And into a running jump: her weight ahead of her, going somewhere.)
+    this.lean += ((Math.max(-0.2, Math.min(0.2, accel * 0.03)) - 0.15 * st.brake) * (1 - airW) + (LEAP_LEAN[0] + (LEAP_LEAN[1] - LEAP_LEAN[0]) * this.leapFast) * this.leap * airW * (1 - sw) - this.lean) * (1 - Math.exp(-dt * 6));
     // (Lying along her flight, but pitching up toward upright as she reaches for a landing.)
     // (Tipping forward onto the air with the same easing as the pose.)
     this.lay += ((flying ? sw * (1 - 0.6 * this.prep) : 0) - this.lay) * (1 - Math.exp(-(flying ? 14 : 6) * dt));
