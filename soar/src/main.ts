@@ -106,6 +106,7 @@ view.drawWispsAfterClouds(SEE_THROUGH_LAYER, picture.wisps.uniforms);
 scene.add(view.group);
 // The buildings, in place of the plain boxes, when their file's there (city.ts).
 const city = new City();
+const EDGE_RED = new THREE.Color(0.85, 0.01, 0.01), edgeScene = new THREE.Color();
 scene.add(city.group);
 /** What's solid, once the buildings are in: their own walls, in the physics (solid.ts). Till then, the boxes. */
 let solid: CitySolid | null = null;
@@ -487,8 +488,6 @@ function applyOptions() {
   panel.number(picture, { label: 'Building brightness', tip: 'How bright the buildings\' concrete is drawn (100%: as the textures are, which is dark)', value: options.buildingLight, min: 0.1, max: 3, step: 0.05, reset: 1.35, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.buildingLight = v; applyOptions(); } });
   panel.colour(picture, { label: 'Building tint', tip: 'A colour over the buildings\' concrete (white: none)', value: options.buildingTint, set: (v) => { options.buildingTint = v; applyOptions(); } });
   panel.number(picture, { label: 'Building saturation', tip: 'How rich the buildings\' colours are drawn (100%: as their textures are, moss and rust at full strength)', value: options.buildingSat, min: 0, max: 1.5, step: 0.05, reset: 0.75, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.buildingSat = v; applyOptions(); } });
-  panel.toggle(picture, { label: 'Building edges', tip: 'The buildings\' hard edges picked out with a red line (a stand-in for bevels), on the ones near the camera', value: options.edges, set: (v) => { options.edges = v; applyOptions(); } });
-  panel.number(picture, { label: 'Edge distance', tip: 'How far from the camera (m) the buildings\' edges are drawn: they fade out over the last third of it. Never past where buildings are drawn in full.', value: options.edgeReach, min: 50, max: 900, step: 10, reset: 300, format: (v) => `${Math.round(v)} m`, set: (v) => { options.edgeReach = v; applyOptions(); } });
   panel.number(picture, { label: 'Exposure compensation', tip: 'Brighter or darker than the meter has it (EV: each step doubles or halves)', value: options.exposureComp, min: -6, max: 6, step: 0.1, reset: 0, format: (v) => `${v.toFixed(1)} EV`, set: (v) => { options.exposureComp = v; applyOptions(); } });
   panel.toggle(picture, { label: 'Auto exposure', tip: 'Metered off the light where the camera is (the sun\'s and the sky\'s on level ground), adapting over a second or so; dusk is left a little dark, as the eye has it. Off: the fixed exposure below', value: options.autoExposure, set: (v) => { options.autoExposure = v; applyOptions(); } });
   panel.number(picture, { label: 'Fixed exposure', tip: 'The exposure with auto exposure off (8 suits a clear day)', value: options.manualExposure, min: 0.1, max: 1000, step: 0.1, reset: 8, format: (v) => v.toFixed(1), set: (v) => { options.manualExposure = v; applyOptions(); } });
@@ -498,6 +497,9 @@ function applyOptions() {
   panel.number(picture, { label: 'Ambient occlusion', tip: 'How dark the corners, the floors under the slabs and the gaps between buildings go, in the sky\'s light (100%); above it, in the sun\'s too. 0: off', value: options.ao, min: 0, max: 2, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.ao = v; applyOptions(); } });
   panel.number(picture, { label: 'Occlusion radius', tip: 'How far the occlusion reaches from what casts it (m)', value: options.aoRadius, min: 0.5, max: 20, step: 0.5, reset: 2, format: (v) => `${v.toFixed(1)} m`, set: (v) => { options.aoRadius = v; applyOptions(); } });
   panel.number(picture, { label: 'Sharpness', tip: 'The most device pixels drawn to a page pixel. It\'s turned down by itself when frames run late; this is as high as it goes.', value: options.sharp, min: 0.5, max: FULL_RATIO, step: 0.25, reset: FULL_RATIO, format: (v) => `${v.toFixed(2)}×`, set: (v) => { options.sharp = v; applyOptions(); } });
+  const edgePanel = panel.section('Edges');
+  panel.toggle(edgePanel, { label: 'Building edges', tip: 'The buildings\' hard edges picked out with a red line (a stand-in for bevels), on the ones near the camera', value: options.edges, set: (v) => { options.edges = v; applyOptions(); } });
+  panel.number(edgePanel, { label: 'Edge distance', tip: 'How far from the camera (m) the buildings\' edges are drawn: they fade out over the last third of it. Never past where buildings are drawn in full.', value: options.edgeReach, min: 50, max: 900, step: 10, reset: 300, format: (v) => `${Math.round(v)} m`, set: (v) => { options.edgeReach = v; applyOptions(); } });
   const grade = panel.section('Grade');
   panel.number(grade, { label: 'Contrast', tip: 'The finished picture\'s contrast', value: options.gradeContrast, min: 0.5, max: 2, step: 0.01, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.gradeContrast = v; applyOptions(); } });
   panel.number(grade, { label: 'Colour', tip: 'The finished picture\'s saturation: how rich all its colours are', value: options.gradeSat, min: 0, max: 2.5, step: 0.01, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.gradeSat = v; applyOptions(); } });
@@ -941,6 +943,9 @@ function frame(now: number) {
   glare.update(camera, sun.position, dt || 1 / 60);
   followShadows();
   const shaking = shakeOn(dt);
+  // (The buildings' edge lines bright red on the screen, whatever the exposure: solved back through the tone curve.)
+  city.setEdgeColour(picture.screenColour(EDGE_RED, edgeScene));
+  { const r = renderer.getPixelRatio(); city.setEdgeWidth(2 * r, renderer.domElement.width, renderer.domElement.height); }
   picture.render(dt || 1 / 60);
   if (shaking) camera.quaternion.copy(shake.saved);
   requestAnimationFrame(frame);

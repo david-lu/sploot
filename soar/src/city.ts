@@ -30,7 +30,7 @@ const DISSOLVE = 0.6, SLACK = 0.08;
 const PARTS = ['building', 'rebar', 'window'] as const;
 const WHITE = new THREE.Color(1, 1, 1), M = new THREE.Matrix4();
 
-interface Kind { size: THREE.Vector3; lods: THREE.InstancedMesh[][]; /** Its creases as lines (see `edges`), and their instances' matrices. */ edges?: { lines: THREE.LineSegments; matrices: THREE.InstancedInterleavedBuffer } }
+interface Kind { size: THREE.Vector3; lods: THREE.InstancedMesh[][]; /** Its creases as lines (see `edges`), and their instances' matrices. */ edges?: { lines: THREE.Mesh; matrices: THREE.InstancedInterleavedBuffer } }
 interface Storey {
   kind: number; matrix: THREE.Matrix4; centre: THREE.Vector3; reach: number; tint: THREE.Color;
   /** Which version it's drawn as (-1: not at all), which it's dissolving from (-1: none), and how far through (0-1). */
@@ -193,12 +193,11 @@ export class City {
       // four columns of an interleaved buffer, the lines already unpacked.)
       let edges: Kind['edges'];
       if (counts[i] && k.creases.length) {
-        const geo = new THREE.InstancedBufferGeometry();
-        geo.setAttribute('position', new THREE.BufferAttribute(k.creases, 3));
+        const geo = ribbons(k.creases);
         const matrices = new THREE.InstancedInterleavedBuffer(new Float32Array(counts[i] * 16), 16).setUsage(THREE.DynamicDrawUsage);
         for (let c = 0; c < 4; c++) geo.setAttribute(`m${c}`, new THREE.InterleavedBufferAttribute(matrices, 4, c * 4));
         geo.instanceCount = 0;
-        const lines = new THREE.LineSegments(geo, this.edges.material);
+        const lines = new THREE.Mesh(geo, this.edges.material);
         lines.frustumCulled = false;
         lines.visible = this.edges.on;
         this.group.add(lines);
@@ -216,12 +215,22 @@ export class City {
     for (const m of this.materials) m.color.copy(this.tone);
   }
 
+  /** The edge lines' colour, as a scene value (main.ts gives the one that comes out bright red on the screen). */
+  setEdgeColour(c: THREE.Color) { this.edges.material.uniforms.colour.value.copy(c); }
+
   /** The edge lines (see `edges`): on or off, and how far from the camera (m) they're drawn. */
   setEdges(on: boolean, reach: number) {
     this.edges.on = on;
     this.edges.reach = reach;
     this.edges.material.uniforms.reach.value = reach;
     for (const k of this.kinds) if (k.edges) k.edges.lines.visible = on;
+  }
+
+  /** How wide the edge lines are drawn (device pixels; main.ts keeps it at about two page pixels). */
+  setEdgeWidth(pixels: number, bufferWidth: number, bufferHeight: number) {
+    const u = this.edges.material.uniforms;
+    u.width.value = pixels;
+    u.resolution.value.set(bufferWidth, bufferHeight);
   }
 
   /** Every storey's walls, for the physics: where it is and how far it reaches, and its triangles when asked for. */
@@ -402,30 +411,76 @@ function creases(mesh: THREE.Mesh): Float32Array {
 }
 
 /**
- * The edge lines' material: for now plain bright red, unlit and not in the haze, so they're easy to see; fading out
- * over the last third of `reach` from the camera so they don't pop. Each line is drawn a little toward the camera, so
- * the faces it lies on don't hide it (the further off, the more, as the depth buffer coarsens).
+ * Each segment as a ribbon of two triangles (four corners, each knowing both ends of its segment, which end it's at
+ * and which side), so the shader can widen it across the screen: WebGL's own lines are one device pixel wide, half a
+ * page pixel on a sharp screen. As three.js's fat lines (LineSegments2) do it, but instanced per storey.
+ */
+function ribbons(segments: Float32Array): THREE.InstancedBufferGeometry {
+  const n = segments.length / 6, a = new Float32Array(n * 12), b = new Float32Array(n * 12), corner = new Float32Array(n * 8), index = new Uint32Array(n * 6);
+  for (let i = 0; i < n; i++) {
+    for (let c = 0; c < 4; c++) {
+      for (let k = 0; k < 3; k++) { a[(i * 4 + c) * 3 + k] = segments[i * 6 + k]; b[(i * 4 + c) * 3 + k] = segments[i * 6 + 3 + k]; }
+      corner[(i * 4 + c) * 2] = c >> 1; corner[(i * 4 + c) * 2 + 1] = c & 1 ? 1 : -1;
+    }
+    index.set([i * 4, i * 4 + 1, i * 4 + 2, i * 4 + 2, i * 4 + 1, i * 4 + 3], i * 6);
+  }
+  const geo = new THREE.InstancedBufferGeometry();
+  // ('position' is the start too, so three.js has one to count by.)
+  geo.setAttribute('position', new THREE.BufferAttribute(a, 3));
+  geo.setAttribute('b', new THREE.BufferAttribute(b, 3));
+  geo.setAttribute('corner', new THREE.BufferAttribute(corner, 2));
+  geo.setIndex(new THREE.BufferAttribute(index, 1));
+  return geo;
+}
+
+/**
+ * The edge lines' material: for now plain bright red, unlit (`setEdgeColour` is given the scene value that the tone
+ * curve turns into it), so they're easy to see, about two page pixels wide (`setEdgeWidth`); fading out over the
+ * last third of `reach` from the camera so they don't pop. Each end is drawn a little toward the camera, so the faces
+ * it lies on don't hide it (the further off, the more, as the depth buffer coarsens), and an end behind the camera is
+ * brought forward along its segment to just in front of it.
  */
 function edgeMaterial() {
   return new THREE.ShaderMaterial({
-    uniforms: { reach: { value: 300 } },
+    uniforms: { reach: { value: 300 }, colour: { value: new THREE.Color(1, 0, 0) }, width: { value: 3 }, resolution: { value: new THREE.Vector2(1, 1) } },
     vertexShader: /* glsl */ `
       attribute vec4 m0, m1, m2, m3;
-      uniform float reach;
+      attribute vec3 b;
+      attribute vec2 corner;
+      uniform float reach, width;
+      uniform vec2 resolution;
       varying float vFade;
+      vec4 pulled(vec4 v) {
+        float far = length(v.xyz);
+        v.xyz -= v.xyz / max(far, 1e-3) * (0.04 + far * 0.0015);
+        return v;
+      }
       void main() {
-        vec4 mvPosition = modelViewMatrix * mat4(m0, m1, m2, m3) * vec4(position, 1.0);
-        float far = length(mvPosition.xyz);
-        vFade = 1.0 - smoothstep(reach * 0.66, reach, far);
-        mvPosition.xyz -= mvPosition.xyz / max(far, 1e-3) * (0.04 + far * 0.0015);
-        gl_Position = projectionMatrix * mvPosition;
+        mat4 mv = modelViewMatrix * mat4(m0, m1, m2, m3);
+        vec4 va = mv * vec4(position, 1.0), vb = mv * vec4(b, 1.0);
+        // (Clipped to just in front of the camera: an end behind it would throw the ribbon across the screen.)
+        float near = -0.05;
+        if (va.z > near && vb.z > near) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vFade = 0.0; return; }
+        if (va.z > near) va = mix(va, vb, (va.z - near) / (va.z - vb.z));
+        if (vb.z > near) vb = mix(vb, va, (vb.z - near) / (vb.z - va.z));
+        vec4 me = corner.x < 0.5 ? va : vb;
+        vFade = 1.0 - smoothstep(reach * 0.66, reach, length(me.xyz));
+        vec4 ca = projectionMatrix * pulled(va), cb = projectionMatrix * pulled(vb);
+        vec2 sa = ca.xy / ca.w * resolution, sb = cb.xy / cb.w * resolution;
+        vec2 dir = sb - sa;
+        dir = length(dir) < 1e-4 ? vec2(1.0, 0.0) : normalize(dir);
+        vec2 across = vec2(-dir.y, dir.x) * corner.y * width / resolution;
+        vec4 c = corner.x < 0.5 ? ca : cb;
+        c.xy += across * c.w;
+        gl_Position = c;
       }`,
     fragmentShader: /* glsl */ `
+      uniform vec3 colour;
       varying float vFade;
       void main() {
         if (vFade <= 0.0) discard;
-        gl_FragColor = vec4(1.0, 0.0, 0.0, vFade);
+        gl_FragColor = vec4(colour, vFade);
       }`,
-    transparent: true, depthWrite: false,
+    transparent: true, depthWrite: false, side: THREE.DoubleSide,
   });
 }

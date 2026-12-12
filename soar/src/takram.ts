@@ -286,6 +286,11 @@ export class Picture {
    * the tone curve (AgX and its look, at the exposure in use) for the scene value that comes out as it: so the
    * clouds are its painted colours whatever the exposure.
    */
+  /** The scene colour that comes out on the screen as `target` (linear) through the tone curve at the exposure in use. */
+  screenColour(target: THREE.Color, out: THREE.Color) {
+    return solveAgx(target, this.exposure / Math.pow(2, this.exposureSettings.compensation), this.tone.power, this.tone.sat, out);
+  }
+
   private ghibliPalette() {
     const t = this.clouds.toon;
     if (!t.on) { this.painted.update(false, 0, 0, () => {}); return; }
