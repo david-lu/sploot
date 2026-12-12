@@ -306,7 +306,7 @@ export class CloudsEffect extends Effect {
         ccProjInv: new THREE.Uniform(new THREE.Matrix4()), ccViewInv: new THREE.Uniform(new THREE.Matrix4()),
         hazeColour: new THREE.Uniform(new THREE.Color()), hazeBeta: new THREE.Uniform(4e-5), hazeFar: new THREE.Uniform(7000),
         sunWorld: new THREE.Uniform(new THREE.Vector3(0, 1, 0)), inCloud: new THREE.Uniform(0), cloudFog: new THREE.Uniform(new THREE.Color()),
-        softEdge: new THREE.Uniform(0), softSeam: new THREE.Uniform(0), olWidth: new THREE.Uniform(0), olByDist: new THREE.Uniform(0.7), olDark: new THREE.Uniform(0.35), olGrain: new THREE.Uniform(0.5), olRatio: new THREE.Uniform(1), tOlBrush: new THREE.Uniform(null),
+        softEdge: new THREE.Uniform(0), softSeam: new THREE.Uniform(0), seamDebug: new THREE.Uniform(0), seamJump: new THREE.Uniform(new THREE.Vector2(0.03, 0.1)), seamCrease: new THREE.Uniform(new THREE.Vector2(0.03, 0.06)), olWidth: new THREE.Uniform(0), olByDist: new THREE.Uniform(0.7), olDark: new THREE.Uniform(0.35), olGrain: new THREE.Uniform(0.5), olRatio: new THREE.Uniform(1), tOlBrush: new THREE.Uniform(null),
       })),
     });
     for (const t of this.out.textures) { t.minFilter = THREE.LinearFilter; t.magFilter = THREE.LinearFilter; t.generateMipmaps = false; }
@@ -728,8 +728,13 @@ const BALL_FRAG = /* glsl */ `
     // (Close to: its fine texture faded out, the brush's grain and the small noise, which up close is just busy.)
     float far_ = smoothstep(80.0, 500.0, fragD), fine = mix(0.35, 1.0, far_);
     vec3 V = toEye / fragD, Ns = normalize(vNs);
-    float nz = texture(tDetail, vWorld / (vR * 0.9 + 30.0)).r;
-    float nf = texture(tDetail, vWorld / (vR * 0.22 + 9.0)).r;
+    // (Each noise faded out where its features would be finer than a few pixels, far off or seen edge-on: there it
+    // only shimmers and streaks. Filtering by the footprint, as Quilez's "filtering procedurals": world metres per
+    // pixel, the larger way across, against the noise's tile.)
+    float foot = max(max(length(dFdx(vWorld)), length(dFdy(vWorld))), 1e-3);
+    float sz = vR * 0.9 + 30.0, sf = vR * 0.22 + 9.0;
+    float nz = mix(0.5, texture(tDetail, vWorld / sz).r, smoothstep(12.0, 40.0, sz / foot));
+    float nf = mix(0.5, texture(tDetail, vWorld / sf).r, smoothstep(12.0, 40.0, sf / foot));
     // Its rim let through (raggedly, by the noise), so a cloud's edge is soft and broken, not a row of discs.
     float rim = dot(Ns, V) + (nz - 0.5) * 0.34 + (nf - 0.5) * 0.3;
     // (How gradually it fades out toward its rim: Edge softness widens it, 0 as it was.)
@@ -803,14 +808,16 @@ const BALL_FRAG = /* glsl */ `
     // all; so the shadow's not one flat tone but modelled, in the shadow's own colours.
     float ndv = clamp(dot(Ns, V), 0.0, 1.0);
     // (Billow by billow, with the noise over it lightly: enough to break the smoothness, not so much it mottles.)
-    float amb = 0.5 + 0.45 * Ns.y + (0.26 * (nz - 0.5) + 0.12 * (nf - 0.5)) * fine - 0.26 * smoothstep(0.5, 0.1, ndv) * (0.5 - 0.5 * Ns.y) + 0.22 * pow(1.0 - ndv, 3.0) * max(Ns.y, 0.0);
+    float amb = 0.5 + 0.45 * Ns.y + (0.26 * (nz - 0.5) + 0.12 * (nf - 0.5)) * fine * litNoise - 0.26 * smoothstep(0.5, 0.1, ndv) * (0.5 - 0.5 * Ns.y) + 0.22 * pow(1.0 - ndv, 3.0) * max(Ns.y, 0.0);
     // Ambient occlusion between the clouds: darker where other cloud crowds round, into the crevices and under the heaps.
     if (cloudAO > 0.0) {
       float occ = smoothstep(0.05, 0.6, occlusion(vWorld, Ns, vR)) * cloudAO;
       amb -= 0.55 * occ;
       light -= 0.35 * occ;
     }
-    float deep = smoothstep(-0.95, -0.15, light);
+    // (The shadow's own gradient, deep to shadow, from the light without most of its noise, as within the light: the
+    // noise is for moving the edges between tones, not for a pattern across them.)
+    float deep = smoothstep(-0.95, -0.15, light - noiseL * (1.0 - litNoise));
     float dark = clamp(mix(deep, amb, 0.55), 0.0, 1.0), sun = smoothstep(-0.09, 0.11, light);
     // Brushed (monet's rough changes): the dark into the shadow, and the shadow into the light, dragged on in the
     // brush's streaks across a wider band rather than blended: each pixel one value or the other, by the grain.
@@ -873,7 +880,8 @@ const COMPOSITE_GLSL = /* glsl */ `
   uniform vec3 hazeColour, sunWorld;
   uniform float hazeBeta, hazeFar, inCloud;
   uniform vec3 cloudFog;
-  uniform float olWidth, olByDist, olDark, olGrain, olRatio, softEdge, softSeam;
+  uniform float olWidth, olByDist, olDark, olGrain, olRatio, softEdge, softSeam, seamDebug;
+  uniform vec2 seamJump, seamCrease;
   uniform sampler2D tOlBrush;
   ${PAINTED_SKY_GLSL}
 
@@ -1035,26 +1043,30 @@ const COMPOSITE_GLSL = /* glsl */ `
     float rr = softSeam * olRatio;
     float d0 = texture(tCloudDist, uv).x;
     if (here < d0 * 1.02) return cl;
-    float l0 = dot(cl.rgb / cl.a, vec3(0.2126, 0.7152, 0.0722));
-    float lo = l0, hi = l0, jump = 0.0;
     vec4 ring = vec4(0.0);
+    float dr[8];
     for (int k = 0; k < 8; k++) {
-      float ang = float(k) * 0.7853982 + 0.39;
+      float ang = float(k) * 0.7853982;
       vec2 o = vec2(cos(ang), sin(ang)) * rr * texelSize;
       vec4 c = texture(tClouds, uv + o);
-      ring += c;
-      float l = dot(c.rgb / max(c.a, 1e-3), vec3(0.2126, 0.7152, 0.0722));
-      lo = min(lo, l); hi = max(hi, l);
+      // (Touching the sky: the outer edge, Edge softness's job, not a seam.)
+      if (c.a < 0.9) return cl;
       float dn = texture(tCloudDist, uv + o).x;
-      jump = max(jump, abs(dn - d0) / max(min(dn, d0), 1.0));
-      if (distAt(uv + o, readDepth(uv + o)) < min(dn, d0) * 1.02) return cl;
+      if (distAt(uv + o, readDepth(uv + o)) < dn * 1.02) return cl;
+      dr[k] = dn; ring += c;
     }
-    // (Sharp: a big change in brightness over just this little ring, or a jump in distance.)
-    float seamy = max(smoothstep(0.2, 0.4, (hi - lo) / max(hi, 1e-3)), smoothstep(0.04, 0.12, jump));
+    // Overlap: the distance jumps. Intersection: no jump, but a crease (the slope changes all at once), the
+    // second difference across opposite taps. (Within a ball the surface is smooth, so both stay small.)
+    float jump = 0.0, crease = 0.0;
+    for (int k = 0; k < 8; k++) jump = max(jump, abs(dr[k] - d0));
+    for (int k = 0; k < 4; k++) crease = max(crease, abs(dr[k] + dr[k + 4] - 2.0 * d0));
+    jump /= d0; crease /= d0;
+    float seamy = max(smoothstep(seamJump.x, seamJump.y, jump), smoothstep(seamCrease.x, seamCrease.y, crease));
+    if (seamDebug > 0.5) return vec4(mix(cl.rgb, vec3(cl.a, 0.0, 0.0), seamy), cl.a);
     if (seamy <= 0.0) return cl;
     vec4 inner = vec4(0.0);
     for (int k = 0; k < 8; k++) {
-      float ang = float(k) * 0.7853982;
+      float ang = float(k) * 0.7853982 + 0.39;
       inner += texture(tClouds, uv + vec2(cos(ang), sin(ang)) * rr * 0.5 * texelSize);
     }
     vec4 blur = (cl + inner * 0.7 + ring * 0.35) / (1.0 + 8.0 * 0.7 + 8.0 * 0.35);
