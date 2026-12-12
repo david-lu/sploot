@@ -17,12 +17,10 @@
  * Her parts are solid to each other (capsules), except across a joint. She
  * doesn't bounce, and where she touches there's friction.
  *
- * And a fall has a shape, as a person's does, because she isn't a sack: for
- * a moment after the hit she's flung loose; then she tucks (knees up, heels
- * in, arms up in front of her, chin down, back curled) while she's tumbling
- * fast or about to hit the ground; as she slows she lets go and ends
- * sprawled and limp. The tuck is muscles: motors in her joints, turned up
- * and down. Her joints always resist a little, as a limp body's do.
+ * She's limp: no tuck, no bracing, she tumbles as she's thrown. Her joints
+ * always resist a little, as a limp body's do (motors in them, damping), and
+ * once she's down her knees and elbows ease nearly straight, so she ends
+ * sprawled rather than folded up.
  *
  * No renderer in it: the character reads each part's turn since the crash
  * and turns her bones by it.
@@ -78,16 +76,7 @@ const JOINTS = {
   ankle: { x: [-0.45, 0.9] },
 } as const;
 
-/**
- * What her muscles do when she tucks: the angle each joint's drawn to
- * (about x; left side, as JOINTS), and how hard (a stiffness, per second
- * squared, at a full tuck).
- */
-const TUCK = {
-  waist: [0.45, 80], neck: [0.45, 60], shoulder: [-1.3, 60], elbow: [-2.0, 80], hip: [-1.7, 110], knee: [2.0, 100], ankle: [0, 20],
-} as const;
-/** How much her joints resist turning at all (a damping, per second): limp, and tucked. */
-const TONE = 5, TONE_TUCKED = 12;
+const TONE = 12;
 
 const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -140,7 +129,6 @@ interface Ball { joint: RAPIER.SphericalImpulseJoint; kind: 'waist' | 'neck' | '
 
 export class Ragdoll {
   private rapier: RAPIER.World;
-  private world: World;
   private body = {} as Record<RagPart, RAPIER.RigidBody>;
   /** Whether the physics world is hers alone (to free when she's done with it). */
   private owned = true;
@@ -152,8 +140,7 @@ export class Ragdoll {
   private balls: Ball[] = [];
   private mine = new Set<number>();
   private cache: Record<RagName, { p: Vec3 }> | null = null;
-  /** How tucked she is (0 limp to 1), how long since the hit (s), and since she last touched anything. */
-  tuck = 0;
+  /** How long since the hit (s), and since she last touched anything. */
   private age = 0;
   private sinceTouch = 9;
   private limpFor = 0;
@@ -172,7 +159,7 @@ export class Ragdoll {
   private quietUntil = {} as Partial<Record<RagPart, number>>;
   private lastSpeed = {} as Partial<Record<RagPart, number>>;
   /** What her muscles were last set to (so they're only set again when it's changed). */
-  private set = { tuck: -1, easing: -1 };
+  private set = { easing: -1 };
 
   /**
    * Built from where her joints are (world), all moving at vel (m/s) and
@@ -180,7 +167,6 @@ export class Ragdoll {
    * tumble she goes into. (Wait for ragdollReady first.)
    */
   constructor(world: World, at: Record<RagName, Vec3>, vel: Vec3, frame: number, spin: Vec3 = [0, 0, 0]) {
-    this.world = world;
     // (Where the buildings' walls are in the physics already (solid.ts), she tumbles in that world, against them.)
     const shared = world.solid?.rapier as RAPIER.World | undefined;
     this.owned = !shared;
@@ -354,13 +340,7 @@ export class Ragdoll {
     }
   }
 
-  /**
-   * The shape of the fall: how tucked she should be now, and her muscles set
-   * to it. Flung loose for the first moments after the hit; tucked while
-   * she's tumbling fast against things, or coming down on the ground within
-   * half a second; loosely gathered falling through open air; letting go as
-   * she slows, to limp.
-   */
+  /** Whether she's touching anything, and her joints set to suit (limp, easing straight once she's down). */
   private shape(dt: number) {
     this.age += dt;
     // (Whether she's touching anything but herself: asked every other step, which is often enough.)
@@ -377,45 +357,26 @@ export class Ragdoll {
     this.sinceTouch = touching ? 0 : this.sinceTouch + dt;
     // (Rough ground: sliding or rolling along it she loses speed faster than its friction alone takes, and doesn't skid for half a kilometre.)
     if (touching !== this.dragging) { this.dragging = touching; for (const part of RAG_PARTS) this.body[part].setLinearDamping(touching ? 0.9 : 0.05); }
-    const h = this.body.pelvis, p = h.translation(), v = h.linvel(), speed = Math.hypot(v.x, v.y, v.z);
-    const floor = floorBelow(this.world, p.x, p.y + 0.5, p.z);
-    const landing = v.y < -3 && (p.y - floor) / -v.y < 0.5;
-    const fast = Math.min(1, Math.max(0, (speed - 2.5) / 4));
-    const want = this.age < 0.18 ? 0 : landing ? 1 : this.sinceTouch < 0.5 ? fast : 0.35 * fast;
-    // (Quick to tuck, slow to let go.)
-    this.tuck += (want - this.tuck) * (1 - Math.exp(-dt * (want > this.tuck ? 9 : 1.6)));
-    // (Let go is let go: no last trace of a pull left on, creeping her along.)
-    if (want === 0 && this.tuck < 0.01) this.tuck = 0;
-    this.limpFor = this.tuck < 0.3 && this.sinceTouch < 0.5 ? this.limpFor + dt : 0;
+    this.limpFor = this.sinceTouch < 0.5 ? this.limpFor + dt : 0;
     this.muscles();
   }
 
   /**
-   * Her muscles, as motors in her joints: each draws its joint toward its
-   * tucked angle, as hard as she's tucked, and always resists turning a
-   * little (her tone). Let go on the ground, her knees and elbows ease
-   * nearly straight for a couple of seconds, so she ends sprawled and not
-   * folded up; then she's simply limp.
+   * Her joints, as motors: always resisting turning a little (her tone), and
+   * on the ground, for a couple of seconds, her knees and elbows easing
+   * nearly straight, so she ends sprawled and not folded up; then she's
+   * simply limp.
    */
   private muscles() {
-    const t = this.tuck, tone = TONE + (TONE_TUCKED - TONE) * t;
-    const easing = (1 - t) ** 2 * Math.max(0, 1 - this.limpFor / 2.5) * (this.sinceTouch < 0.5 ? 1 : 0);
+    const easing = Math.max(0, 1 - this.limpFor / 2.5) * (this.sinceTouch < 0.5 ? 1 : 0);
     // (Setting a motor wakes the bodies it joins: left alone unless it's really changed, she can come to rest and sleep.)
-    if (Math.abs(t - this.set.tuck) < 0.01 && Math.abs(easing - this.set.easing) < 0.01 && !(t === 0 && this.set.tuck !== 0) && !(easing === 0 && this.set.easing !== 0)) return;
-    this.set = { tuck: t, easing };
+    if (Math.abs(easing - this.set.easing) < 0.01 && !(easing === 0 && this.set.easing !== 0)) return;
+    this.set = { easing };
     for (const { joint, kind } of this.hinges) {
-      const [to, k] = TUCK[kind];
       const ease = kind === 'ankle' ? 0 : 14 * easing;
-      // (Tucked, toward the fold; let go, toward a slight bend.)
-      const stiff = k * t + ease, target = stiff > 1e-6 ? (to * k * t + (kind === 'knee' ? 0.15 : -0.25) * ease) / stiff : 0;
-      motor(joint, RAPIER.JointAxis.AngX, target, stiff, tone);
+      motor(joint, RAPIER.JointAxis.AngX, ease > 1e-6 ? (kind === 'knee' ? 0.15 : -0.25) : 0, ease, TONE);
     }
-    for (const { joint, kind } of this.balls) {
-      const [to, k] = TUCK[kind];
-      motor(joint, RAPIER.JointAxis.AngX, to, k * t, tone);
-      motor(joint, RAPIER.JointAxis.AngY, 0, 0, tone);
-      motor(joint, RAPIER.JointAxis.AngZ, 0, kind === 'hip' || kind === 'shoulder' ? 0 : k * t, tone);
-    }
+    for (const { joint } of this.balls) for (const axis of [RAPIER.JointAxis.AngX, RAPIER.JointAxis.AngY, RAPIER.JointAxis.AngZ]) motor(joint, axis, 0, 0, TONE);
   }
 
   /** Where each of her points is now (world). */

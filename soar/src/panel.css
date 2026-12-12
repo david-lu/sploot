@@ -91,3 +91,6 @@ html.panel-collapsed #collapse svg { transform: rotate(90deg); }
 #panel .grad-key.picked { box-shadow: 0 0 0 2px var(--accent); }
 #panel .grad-key.going { opacity: 0.3; }
 #panel .grad-ends { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
+
+#panel button.action { display: block; width: 100%; margin: 6px 0; padding: 5px 8px; border: 1px solid var(--line, rgba(127, 127, 127, 0.35)); border-radius: 6px; background: transparent; cursor: pointer; }
+#panel button.action:hover { background: rgba(127, 127, 127, 0.12); }

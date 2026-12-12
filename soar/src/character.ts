@@ -30,7 +30,7 @@ import { Dynamics } from '../../monet/src/dynamics';
 import { loadGltf } from '../../monet/src/gltf';
 import { IGLESIAS_BONES, retargetClips, type ClipPick } from '../../monet/src/retarget';
 import { Pose, blendPoses, sampleClip, worldMatrices, type Clip, type Joint, type Quat } from '../../monet/src/rig';
-import { GETUP_CLIP, GETUP_RATE, GETUP_SETTLE, GETUP_WAIT, LANDING_TIME, PLF_LIES, ATTACKS, type Flyer } from './flight';
+import { GETUP_CLIP, GETUP_RATE, GETUP_SETTLE, GETUP_WAIT, LANDING_TIME, ATTACKS, type Flyer } from './flight';
 
 import { CMU_BONES, UAL2_BONES } from './clips';
 import { RAG_POINTS, Ragdoll, ragdollReady, warmRagdoll, type RagName, type RagPart } from './ragdoll';
@@ -391,7 +391,8 @@ export class Character {
         // light one as she runs it out, none for a roll (she tucks instead).
         const moving = Math.min(1, st.speed / this.pace.walk);
         // (And deeper the harder she came down.)
-        const kind = f.landing === 'roll' || f.landing === 'plf' ? 0 : f.landing === 'run' ? 0.5 : 1;
+        // (The keyed landings, a roll, the four-point landing, a fall, take it themselves.)
+        const kind = f.landing === 'soft' ? 1 : f.landing === 'run' ? 0.5 : 0;
         const hard = Math.min(1, 0.35 + f.landDrop / 12);
         this.landDepth = Math.min(this.airTime / 0.6, 1) * Math.min(1, 0.12 / Math.max(this.landDip, 1e-3)) * (1 - 0.4 * moving) * kind * hard;
         this.landClock = 0;
@@ -484,8 +485,10 @@ export class Character {
 
     // --- Flying: the suit pose, blended in as the suit opens.
     this.flyClock = flying ? this.flyClock + dt : 0;
-    // Low and coming down: reaching her legs down under her for the landing.
-    const reach = flying && f.vel[1] < -1 ? 1 - Math.min(1, Math.max(0, (f.altitude - 4) / 20)) : 0;
+    // Low and coming down: reaching her legs down under her for the landing. (And with the auto-lander working,
+    // Space held coming in, she's getting ready from the moment it takes her: most of the way there, then all of it
+    // as she comes in low.)
+    const reach = flying ? Math.max(f.vel[1] < -1 ? 1 - Math.min(1, Math.max(0, (f.altitude - 4) / 20)) : 0, f.landAssist * (0.55 + 0.45 * Math.min(1, Math.max(0, 1 - (f.landHeight - 4) / 20)))) : 0;
     this.prep += (reach - this.prep) * (1 - Math.exp(-dt * 6));
     // Into the flight pose, and out of it, eased at both ends: a set time over a smooth curve (slow away, slow in),
     // not a rush at the start that trails off. (Coming round from a tumble, the suit's own slower opening leads.)
@@ -501,7 +504,7 @@ export class Character {
       blendPoses(P.tmp, [[P.out, 1 - sw], [P.fly, sw]]);
       P.out.copy(P.tmp);
     } else { this.gust = 0; this.springs.clear(); }
-    // A roll or a parachute landing fall: keyframed poses over the clips, and her body turned through it (below).
+    // A roll, a four-point landing or getting up: keyframed poses or clips over the rest, and her body turned through it (below).
     const move = this.landingMove(f);
     st.roll = move.weight;
     if (move.weight > 0) {
@@ -643,7 +646,7 @@ export class Character {
   }
 
   /**
-   * A roll or a parachute landing fall, as keyframed poses (into P.land), how
+   * A roll, a four-point landing or getting up, as poses (into P.land), how
    * much of the pose they take (weight), and how her body's turned and
    * lowered through it. From how they're taught:
    *
@@ -652,15 +655,11 @@ export class Character {
    * with her chin tucked toward her left armpit, rolls diagonally across her
    * back from the right shoulder to the left hip, tucked, and comes up with
    * her left foot tucked under her and the right planted, running on.
-   *
-   * The parachute landing fall (the five points of contact): feet and knees
-   * together and bent, chin tucked, elbows in and hands up by her face; the
-   * balls of her feet strike, and she collapses sideways down the side of
-   * her calf, thigh, hip and onto her back, then gets up out of a crouch.
+   * (A crash landing is no move of hers: she's limp, a ragdoll, and gets up.)
    */
   private landingMove(f: Flyer): { weight: number; turn: THREE.Quaternion | null; drop: number; rest?: boolean } {
     const none = { weight: 0, turn: null, drop: 0 };
-    if (f.mode !== 'ground' || (f.landing !== 'roll' && f.landing !== 'plf' && f.landing !== 'getup')) return none;
+    if (f.mode !== 'ground' || f.landing === 'soft' || f.landing === 'run') return none;
     const t = f.modeTime;
     const smooth = (a: number, b: number) => { const k = Math.min(1, Math.max(0, (t - a) / (b - a))); return k * k * (3 - 2 * k); };
     // Keyframes (time, pose); the pose between the two around t, eased.
@@ -669,7 +668,7 @@ export class Character {
     if (t >= end) return none;
     // In from the landing over the first 0.1 s, out to the run or stand over the last part.
     // (Getting up starts from where the ragdoll left her, so it's in at once.)
-    const weight = Math.min(1, f.landing === 'getup' ? 1 : t / 0.1, (end - t) / (f.landing === 'roll' ? 0.22 : 0.4));
+    const weight = Math.min(1, f.landing === 'getup' ? 1 : t / 0.1, (end - t) / (f.landing === 'roll' || f.landing === 'fourpoint' ? 0.25 : 0.4));
     /** The keyed pose at t, into P.land. */
     const keyed = (keys: [number, KeyPose][]) => {
       let i = 0;
@@ -706,18 +705,13 @@ export class Character {
       const drop = 0.38 * smooth(0, 0.12) + 0.14 * smooth(0.12, 0.25) - 0.52 * smooth(0.62, 0.95);
       return { weight, turn, drop };
     }
+    if (f.landing === 'fourpoint') {
+      // Feet first, then both hands down in front of them as she sinks into a deep squat, head up; then up.
+      keyed(FOURPOINT_KEYS);
+      return { weight, turn: null, drop: 0, rest: true };
+    }
     if (f.landing === 'getup') return { weight, turn: rise(this.P.limp, this.wakeTurn, GETUP_WAIT, this.rising ?? getup), drop: 0, rest: true };
-    // A parachute landing fall: down onto her right side and onto her back; she lies there a moment; then up.
-    keyed(PLF_KEYS);
-    const down = smooth(0.08, 0.5);
-    const lay = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), 1.35 * down)
-      .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -0.5 * smooth(0.4, 0.75)));
-    if (t < PLF_LIES) return { weight, turn: lay, drop: 0, rest: true };
-    // (She fell to her side, so she lies across the way she faces, and the clip gets up along it: she's turned a
-    // quarter round to lie as the clip does, and turns back to face her way as she stands.)
-    this.P.limp.copy(this.P.land);
-    const quarter = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), (Math.PI / 2) * (1 - smooth(PLF_LIES + GETUP_SETTLE * 0.6, end - 0.5)));
-    return { weight, turn: quarter.multiply(rise(this.P.limp, quarter.clone().invert().multiply(lay), PLF_LIES)), drop: 0, rest: true };
+    return none;
   }
 
   /**
@@ -1592,31 +1586,41 @@ const ROLL_KEYS: [number, KeyPose][] = [
   ], { spine: [0.2, 0, 0], chest: [0.1, 0, 0] })],
 ];
 
-/** The parachute landing fall, to her right. */
-const PLF_KEYS: [number, KeyPose][] = [
-  // Feet and knees together and bent, chin tucked, elbows in, hands up by her face.
-  [0.06, pose([
-    both('upperLeg', [0.03, -0.92, 0.38]), both('lowerLeg', [0.02, -0.95, -0.3]), both('foot', [0, -0.6, 0.8]),
-    both('upperArm', [0.25, -0.45, 0.85]), both('lowerArm', [0.05, 0.65, 0.6]), both('hand', [0.05, 0.75, 0.5]),
-  ], { spine: [0.2, 0, 0], chest: [0.15, 0, 0], neck: [0.45, 0, 0], head: [0.2, 0, 0] })],
-  // The balls of her feet, then down the side of her calf and thigh: knees folding, turning away.
-  [0.3, pose([
-    both('upperLeg', [0.05, -0.6, 0.78]), both('lowerLeg', [0.03, -0.9, -0.42]), both('foot', [0, -0.7, 0.7]),
-    both('upperArm', [0.28, -0.4, 0.86]), both('lowerArm', [0.05, 0.7, 0.6]), both('hand', [0.05, 0.8, 0.5]),
-  ], { spine: [0.35, -0.2, 0], chest: [0.25, -0.15, 0], neck: [0.5, 0, 0], head: [0.25, 0, 0] })],
-  // Hip and back: curled on the ground, legs together, chin in.
-  [0.75, pose([
-    both('upperLeg', [0.05, -0.2, 0.98]), both('lowerLeg', [0.04, -0.95, -0.3]), both('foot', [0, -0.9, 0.4]),
-    both('upperArm', [0.25, -0.3, 0.9]), both('lowerArm', [0.05, 0.75, 0.6]), both('hand', [0.05, 0.85, 0.5]),
-  ], { spine: [0.45, 0, 0], chest: [0.35, 0, 0], neck: [0.5, 0, 0], head: [0.25, 0, 0] })],
-  [1.05, pose([
-    both('upperLeg', [0.06, -0.25, 0.97]), both('lowerLeg', [0.04, -0.95, -0.3]), both('foot', [0, -0.9, 0.4]),
-    both('upperArm', [0.3, -0.6, 0.75]), both('lowerArm', [0.1, -0.2, 0.97]), both('hand', [0.1, -0.3, 0.95]),
-  ], { spine: [0.4, 0, 0], chest: [0.3, 0, 0], neck: [0.3, 0, 0] })],
-  // She lies there a moment.
-  [1.5, pose([
-    both('upperLeg', [0.07, -0.4, 0.92]), both('lowerLeg', [0.04, -0.97, -0.2]), both('foot', [0, -0.9, 0.4]),
-    both('upperArm', [0.4, -0.75, 0.5]), both('lowerArm', [0.2, -0.5, 0.85]), both('hand', [0.15, -0.5, 0.85]),
-  ], { spine: [0.3, 0, 0], chest: [0.2, 0, 0], neck: [0.15, 0, 0] })],
+/**
+ * Parkour's four-point landing, for a steep drop without much speed along
+ * (LANDING_TIME.fourpoint): onto the balls of her feet, knees folding into a
+ * deep squat as both hands go down to the ground in front of her feet to take
+ * the rest, chest over her knees, head up; then up.
+ */
+const FOURPOINT_KEYS: [number, KeyPose][] = [
+  // The balls of her feet, knees bending, arms coming forward and down.
+  [0.05, pose([
+    both('upperLeg', [0.15, -0.72, 0.68]), both('lowerLeg', [0.08, -0.95, -0.3]), both('foot', [0, -0.5, 0.86]),
+    both('upperArm', [0.25, -0.7, 0.65]), both('lowerArm', [0.2, -0.65, 0.73]), both('hand', [0.15, -0.65, 0.74]),
+  ], { spine: [0.2, 0, 0], chest: [0.15, 0, 0], neck: [-0.05, 0, 0] })],
+  // Down: a deep squat, knees a little apart, both hands flat on the ground in front of her feet (the right a touch
+  // further ahead), chest over her knees, head up, looking ahead.
+  [0.2, pose([
+    both('upperLeg', [0.3, -0.15, 0.94]), both('lowerLeg', [0.1, -0.95, -0.3]), both('foot', [0, -0.45, 0.89]),
+    both('upperArm', [0.12, -0.9, 0.42], [-0.12, -0.88, 0.47]), both('lowerArm', [0.08, -0.95, 0.3], [-0.08, -0.93, 0.36]),
+    both('hand', [0.05, -0.3, 0.95]),
+  ], { spine: [1.45, 0, 0], chest: [0.35, 0, 0], neck: [-0.9, 0, 0], head: [-0.4, 0, 0] })],
+  // Held a moment, sinking a little further.
+  [0.42, pose([
+    both('upperLeg', [0.3, -0.1, 0.95]), both('lowerLeg', [0.1, -0.96, -0.27]), both('foot', [0, -0.45, 0.89]),
+    both('upperArm', [0.12, -0.92, 0.38], [-0.12, -0.9, 0.43]), both('lowerArm', [0.08, -0.96, 0.27], [-0.08, -0.94, 0.33]),
+    both('hand', [0.05, -0.3, 0.95]),
+  ], { spine: [1.5, 0, 0], chest: [0.38, 0, 0], neck: [-0.95, 0, 0], head: [-0.4, 0, 0] })],
+  // Pushing up off the hands, rising.
+  [0.7, pose([
+    both('upperLeg', [0.15, -0.7, 0.7]), both('lowerLeg', [0.08, -0.95, -0.3]), both('foot', [0, -0.47, 0.88]),
+    both('upperArm', [0.25, -0.85, 0.45]), both('lowerArm', [0.2, -0.6, 0.77]), both('hand', [0.15, -0.6, 0.78]),
+  ], { spine: [0.6, 0, 0], chest: [0.2, 0, 0], neck: [-0.3, 0, 0] })],
+  // Up.
+  [0.95, pose([
+    both('upperLeg', [0.08, -0.98, 0.15]), both('lowerLeg', [0.05, -0.98, -0.15]), both('foot', [0, -0.47, 0.88]),
+    both('upperArm', [0.2, -0.95, 0.2]), both('lowerArm', [0.15, -0.8, 0.55]), both('hand', [0.1, -0.8, 0.55]),
+  ], { spine: [0.1, 0, 0], chest: [0.05, 0, 0] })],
 ];
+
 

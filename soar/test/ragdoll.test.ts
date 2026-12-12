@@ -81,17 +81,16 @@ describe('ragdoll', () => {
     }
   });
 
-  it('nothing she does to herself moves her: tucking in the air, her middle falls as a stone would', () => {
+  it('limp in the air, her middle falls as a stone would', () => {
     const r = new Ragdoll(flat, standing([0, 900, 0]), [0, 0, 0], DT, [1, 1, 0.5]);
     const a = r.middle;
     let was = r.middle, v0: Vec3 = [0, 0, 0];
     step(r, DT * 1.5, () => { const m = r.middle; v0 = [(m[0] - was[0]) / DT, 0, (m[2] - was[2]) / DT]; was = m; });
-    step(r, 1.2, () => { r.tuck = 1; });
+    step(r, 1.2);
     const b = r.middle;
     // (Carried on at the speed its middle began with, nothing more.)
     expect(Math.hypot(b[0] - a[0] - v0[0] * 1.2, b[2] - a[2] - v0[2] * 1.2)).toBeLessThan(0.12);
     expect(a[1] - b[1]).toBeGreaterThan(6);
-    expect(dist(r, 'chest', 'lowerLegL')).toBeLessThan(0.68);
   });
 
   it('given a spin, she tumbles', () => {
@@ -134,18 +133,15 @@ describe('ragdoll', () => {
     }
   });
 
-  it('a fall has a shape: flung loose, then tucked while she tumbles, then let go', () => {
+  it('a crash is limp: she never curls up, and comes to rest', () => {
     const r = new Ragdoll(flat, standing([0, 3, 0]), [0, -4, 28], DT, [5, 0, 0]);
     const knees = () => (dist(r, 'chest', 'lowerLegL') + dist(r, 'chest', 'lowerLegR')) / 2;
     const open = knees();
-    step(r, 0.1);
-    expect(r.tuck).toBe(0);
-    let most = 0, tight = Infinity;
-    step(r, 1.6, () => { most = Math.max(most, r.tuck); tight = Math.min(tight, knees()); });
-    expect(most).toBeGreaterThan(0.8);
-    expect(tight).toBeLessThan(open * 0.85);
+    let tight = Infinity;
+    step(r, 1.6, () => { tight = Math.min(tight, knees()); });
+    // (Not drawn in: no knees pulled up to her chest.)
+    expect(tight).toBeGreaterThan(open * 0.75);
     step(r, 9);
-    expect(r.tuck).toBeLessThan(0.05);
     expect(r.speed()).toBeLessThan(0.3);
   });
 

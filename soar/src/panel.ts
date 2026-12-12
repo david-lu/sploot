@@ -63,6 +63,14 @@ export class Panel {
     return scrub;
   }
 
+  /** A button. */
+  button(into: HTMLElement, o: { label: string; tip: string; click: (b: HTMLButtonElement) => void }) {
+    const b = el('button', { type: 'button', className: 'action', textContent: o.label, title: o.tip });
+    b.addEventListener('click', () => { o.click(b); b.blur(); });
+    into.append(b);
+    return b;
+  }
+
   /** A switch. */
   toggle(into: HTMLElement, o: SwitchOption) {
     const box = el('input', { type: 'checkbox', checked: o.value });

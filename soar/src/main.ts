@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import nessaUrl from '../../monet/public/characters/nessa-glider.glb?url';
 import animationsUrl from '../../monet/public/animations/iglesias.glb?url';
 import { Character } from './character';
-import { type Controls, Flyer, LANDING_TIME, REACH } from './flight';
+import { type Controls, Flyer, LAND_FROM, LAND_LOOK, LANDING_TIME, REACH } from './flight';
 import { HAZE, SKY, WorldView } from './scene';
 import { CHAIN_RANGE, Gunners, HIT_RADIUS, type Gunner } from './npcs';
 import { GunnersView } from './npcsView';
@@ -25,6 +25,38 @@ import { UPDRAFT_NAMES, floorBelow, makeWorld, type Vec3 } from './world';
 
 const world = makeWorld();
 const flyer = new Flyer(world);
+
+// --- A link to here: where she is (flying or on her feet, and how fast) and the camera, as sploot's and monet's
+// links carry their view. `at` is her x, y, z, heading (degrees), f(lying) or g(round), and her velocity; `cam`
+// the camera's yaw and pitch (degrees) and zoom. Opened, she's put there and holds still till the buildings are
+// in (what she'd stand on or fly past), then carries on.
+const DEG = 180 / Math.PI;
+const linked = (() => {
+  const q = new URLSearchParams(location.search), at = q.get('at')?.split(',') ?? [], c = (q.get('cam') ?? '').split(',').map(Number);
+  const n = at.map(Number);
+  const place = n.length >= 5 && [0, 1, 2, 3].every((i) => Number.isFinite(n[i]))
+    ? { pos: [n[0], n[1], n[2]] as Vec3, yaw: n[3] / DEG, flying: at[4] === 'f', vel: (n.length >= 8 && n.slice(5, 8).every(Number.isFinite) ? n.slice(5, 8) : [0, 0, 0]) as Vec3 }
+    : null;
+  const view = c.length >= 3 && c.every(Number.isFinite) ? { yaw: c[0] / DEG, pitch: c[1] / DEG, zoom: c[2] } : null;
+  return place || view ? { place, view } : null;
+})();
+/** Held still, opened from a link, till the buildings are in. */
+let waitingForCity = !!linked?.place;
+function placeLinked() {
+  if (linked?.place) flyer.placeAt(linked.place.pos, linked.place.yaw, linked.place.flying, linked.place.vel);
+  if (linked?.view) { cam.yaw = linked.view.yaw; cam.pitch = Math.max(-1.2, Math.min(1.4, linked.view.pitch)); cam.zoom = Math.min(4, Math.max(0.4, linked.view.zoom)); }
+}
+/** This place and view as a link (the page's other parameters kept), in the address bar and copied. */
+async function copyLink() {
+  const r = (v: number, d = 2) => String(+v.toFixed(d));
+  const url = new URL(location.href), p = flyer.pos, v = flyer.vel;
+  url.searchParams.set('at', [r(p[0]), r(p[1]), r(p[2]), r(flyer.yaw * DEG, 1), flyer.mode === 'flying' ? 'f' : 'g', r(v[0], 1), r(v[1], 1), r(v[2], 1)].join(','));
+  url.searchParams.set('cam', [r(cam.yaw * DEG, 1), r(cam.pitch * DEG, 1), r(cam.zoom)].join(','));
+  history.replaceState(null, '', url);
+  let copied = true;
+  try { await navigator.clipboard.writeText(url.href); } catch { copied = false; }
+  banner(copied ? 'Link copied: here, from this view' : 'The link\'s in the address bar');
+}
 // The sound (sound.ts): started on the first key or click, as browsers ask.
 const sound = new Sound(import.meta.env.BASE_URL);
 for (const type of ['pointerdown', 'keydown'] as const) window.addEventListener(type, () => sound.unlock(), { capture: true });
@@ -174,9 +206,10 @@ void city.load(`${import.meta.env.BASE_URL}city/buildings.glb`, world).then(asyn
   gunners.onWalls = true;
   gunnersView.placeAll();
   if (best) world.spawn = { pos: best, yaw };
-  // (She's put there if she's still where she started; and that's where she starts again.)
-  if (moved || !best) flyer.toTower(); else flyer.checkpoint = world.spawn;
-});
+  // (She's put there if she's still where she started; and that's where she starts again. Opened from a link, she's
+  // put back where the link says, now there's something there to stand on.)
+  if (linked?.place) { placeLinked(); flyer.checkpoint = world.spawn; } else if (moved || !best) flyer.toTower(); else flyer.checkpoint = world.spawn;
+}).finally(() => { waitingForCity = false; });
 const gunners = new Gunners(world);
 const gunnersView = new GunnersView(gunners);
 scene.add(gunnersView.group);
@@ -271,6 +304,28 @@ scene.add(streaks);
 Object.assign(streakMat.uniforms, { tSceneDepth: picture.wisps.uniforms.tSceneDepth, uRes: picture.wisps.uniforms.uRes, uProjInv: picture.wisps.uniforms.uProjInv });
 streaks.layers.set(SEE_THROUGH_LAYER);
 const streakAt: THREE.Vector3[] = [];
+
+// --- Where she'll come down ---
+// Flying, a ring on the roof or ground her path meets next: faint while she's only heading for it, brighter and
+// green once she's holding Space and the auto-lander has her (flight.ts), its centre where she's coming in.
+const touchdownMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+const touchdownRing = new THREE.Group();
+touchdownRing.add(new THREE.Mesh(new THREE.RingGeometry(0.8, 1, 48).rotateX(-Math.PI / 2), touchdownMat), new THREE.Mesh(new THREE.CircleGeometry(0.12, 16).rotateX(-Math.PI / 2), touchdownMat));
+touchdownRing.renderOrder = 3;
+touchdownRing.visible = false;
+scene.add(touchdownRing);
+const TOUCHDOWN_HEADED = new THREE.Color(0xffffff), TOUCHDOWN_LANDING = new THREE.Color(0x6ff0a0);
+function placeTouchdown() {
+  const t = flyer.touchdown, la = flyer.landAssist;
+  const headed = !!t && flyer.mode === 'flying' && flyer.landIn < LAND_LOOK && flyer.landHeight < LAND_FROM;
+  touchdownRing.visible = !!t && flyer.mode === 'flying' && (la > 0.02 || headed);
+  if (!touchdownRing.visible) return;
+  touchdownRing.position.set(t![0], t![1] + 0.05, t![2]);
+  // (Bigger the higher she is over it, so it reads from up there.)
+  touchdownRing.scale.setScalar(1.6 + 0.05 * Math.max(0, flyer.landHeight));
+  touchdownMat.color.copy(TOUCHDOWN_HEADED).lerp(TOUCHDOWN_LANDING, la);
+  touchdownMat.opacity = 0.35 + 0.5 * la;
+}
 /** Each streak's own length and width (shares of the longest and widest), so they're not all alike. */
 const streakLen = Array.from({ length: STREAKS }, () => 0.3 + Math.random() * 0.7);
 const streakWide = Array.from({ length: STREAKS }, () => 0.5 + Math.random() * 0.5);
@@ -369,12 +424,14 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyF' && !e.repeat) meleePressed = true;
   if (e.code === 'KeyR') flyer.respawn();
   if (e.code === 'KeyT') flyer.toTower();
+  if (e.code === 'KeyL') void copyLink();
 });
 window.addEventListener('keyup', (e) => keys.delete(e.code));
 window.addEventListener('blur', () => keys.clear());
 
 // The camera: orbited by dragging, zoomed by the wheel.
 const cam = { /** Flying: 'path' follows the way she's going and stays level where it can; 'body' is motion sickness mode: locked to her, roll and all. (A switch in the options' panel.) */ mode: 'path' as 'path' | 'body', yaw: world.spawn.yaw, pitch: 0.25, offYaw: 0, offPitch: 0, zoom: 1, dragging: false, /** Mouse mode: the mouse looks round without a button held. */ free: false, lastDrag: -10 };
+placeLinked();
 const canvas = renderer.domElement;
 
 /** The flight camera's own right and up, in the world (its frame before any look-round or tilt is put on it). */
@@ -545,6 +602,8 @@ function applyOptions() {
     for (const k of SKY_KEYS) panel.show(SKY_KNOBS[k], SKIES[name][k]);
     applyOptions();
   } });
+  const share = panel.section('Share');
+  panel.button(share, { label: 'Copy link to here', tip: 'A link that opens soar with her exactly here (flying or on her feet, going as she is) and the camera as it is. L does it too.', click: () => void copyLink() });
   const picture = panel.section('Picture');
   panel.number(picture, { label: 'Draw distance', tip: 'How far you can see (m): past it everything is lost in the haze, and isn\'t drawn. Lower is quicker.', value: options.draw, min: 1500, max: 16000, step: 250, reset: 7000, format: (v) => `${Math.round(v)} m`, set: (v) => { options.draw = v; applyOptions(); } });
   panel.toggle(picture, { label: 'Painted buildings', tip: 'The buildings’ concrete repainted: flat touches of paint with their edges kept (scripts/paint_textures.py), rather than the pack’s photographs', value: options.paintedWalls, set: (v) => { options.paintedWalls = v; applyOptions(); } });
@@ -837,7 +896,13 @@ function hudNumbers(v: readonly number[], hs: number) {
   hud.plat.textContent = `${flyer.landed.size} / ${platformCount}`;
   healthBar.style.width = `${Math.round(flyer.health * 100)}%`;
   healthBar.parentElement!.parentElement!.classList.toggle('low', flyer.health < 0.4);
-  hud.state.textContent = flyer.mode === 'flying' && flyer.airBrake > 0.3 ? 'Air brake' : flyer.mode === 'flying' && flyer.updraft && flyer.lift > 2 ? `${UPDRAFT_NAMES[flyer.updraft.kind]}  +${flyer.lift.toFixed(0)} m/s` : flyer.mode === 'flying' && flyer.updraft ? `Drawn into a ${UPDRAFT_NAMES[flyer.updraft.kind].toLowerCase()}…` : STATE[flyer.mode];
+  hud.state.textContent = flyer.mode === 'flying' && flyer.landAssist > 0.05 ? landingText() : flyer.mode === 'flying' && flyer.airBrake > 0.3 ? 'Air brake' : flyer.mode === 'flying' && flyer.updraft && flyer.lift > 2 ? `${UPDRAFT_NAMES[flyer.updraft.kind]}  +${flyer.lift.toFixed(0)} m/s` : flyer.mode === 'flying' && flyer.updraft ? `Drawn into a ${UPDRAFT_NAMES[flyer.updraft.kind].toLowerCase()}…` : flyer.mode === 'flying' && flyer.touchdown && flyer.landIn < LAND_LOOK && flyer.landHeight < LAND_FROM ? 'Wingsuit — hold Space to land' : STATE[flyer.mode];
+}
+/** The auto-lander at work: how far she's still to come down, and close in, how she'll land. */
+const LANDS_AS = { soft: 'step down', run: 'run it out', roll: 'roll', fourpoint: 'hands down', crash: 'crash landing!' } as const;
+function landingText() {
+  const h = flyer.landHeight;
+  return h > 12 ? `Landing  ${Math.round(h)} m` : `Landing — ${LANDS_AS[flyer.landAs]}`;
 }
 function hudEvents(dt: number) {
   // (Lost below the clouds and put back: said, and not as a landing or a getting-up.)
@@ -846,13 +911,15 @@ function hudEvents(dt: number) {
     if (flyer.mode === 'crashed') banner(flyer.message);
     if (lastMode === 'crashed' && flyer.mode === 'flying') banner('Came round — flying again', 1.5);
     if (lastMode === 'crashed' && flyer.mode === 'ground') banner('Back on her feet', 1.5);
-    if (flyer.mode === 'ground' && (lastMode === 'flying' || (lastMode === 'air' && flyer.landing === 'plf'))) banner({ roll: 'Landed — shoulder roll', plf: 'Landed — parachute landing fall', run: 'Landed — ran it out', soft: 'Landed', getup: 'Back on her feet' }[flyer.landing]);
+    if (flyer.mode === 'ground' && (lastMode === 'flying' || (lastMode === 'air' && flyer.landing === 'fourpoint'))) banner({ roll: 'Landed — shoulder roll', fourpoint: 'Landed — four-point', run: 'Landed — ran it out', soft: 'Landed', getup: 'Back on her feet' }[flyer.landing]);
     if (flyer.justLanded) {
       banner(`Platform ${flyer.landed.size} of ${platformCount} — checkpoint`, 2.5);
       flyer.justLanded = null;
     }
     lastMode = flyer.mode;
   }
+  // (Opened from a link, held still till the buildings are in: saying so, so it doesn't look stuck.)
+  if (waitingForCity && !bannerEl.classList.contains('show')) banner('Loading the city, to put her where the link says…', 0.6);
   if (bannerTimer > 0 && (bannerTimer -= dt) <= 0) bannerEl.classList.remove('show');
 }
 
@@ -903,14 +970,15 @@ function listen() {
       sound.play('push', 0.75 + 0.25 * running);
       sound.play('jump', 0.6 + 0.6 * running, { delay: 0.03 });
     }
-    // Landing: her footsteps, both feet (harder the harder she comes in), and a roll or a fall across the roof where she takes one.
+    // Landing: her footsteps, both feet (harder the harder she comes in), and a roll across the roof where she takes one.
     if (mode === 'ground' && (heard.mode === 'flying' || heard.mode === 'air')) {
       const hard = Math.min(1, 0.4 + (flyer.landSpeed + flyer.landDrop) / 35);
       // (Her footstep, both feet just apart, louder and lower the harder she comes in.)
       sound.play('step', 1.2 + 0.8 * hard, { rate: 0.92 - 0.1 * hard });
       sound.play('step', 1 + 0.7 * hard, { rate: 0.9 - 0.1 * hard, delay: 0.022 + Math.random() * 0.015 });
       if (flyer.landing === 'roll') sound.play('roll', 1, { delay: 0.12 });
-      if (flyer.landing === 'plf') sound.play('roll', 0.7, { delay: 0.1, rate: 0.85 });
+      // (The four-point landing, her hands slapping down.)
+      if (flyer.landing === 'fourpoint') sound.play('step', 1.1, { delay: 0.12, rate: 1.15 });
     }
     heard.mode = mode;
   }
@@ -1008,7 +1076,7 @@ function frame(now: number) {
   keepPace((now - last) / 1000);
   // (An execution's blow landing: a moment of slow motion, the hit felt. Counted in real time.)
   if (hitStop > 0) hitStop = Math.max(0, hitStop - Math.min(0.1, (now - last) / 1000));
-  const dt = paused ? 0 : Math.min(0.1, (now - last) / 1000) * timeScale.value * (hitStop > 0 ? HIT_STOP_PACE : 1);
+  const dt = paused || waitingForCity ? 0 : Math.min(0.1, (now - last) / 1000) * timeScale.value * (hitStop > 0 ? HIT_STOP_PACE : 1);
   last = now;
   clock += dt;
   // (The buildings' walls round where she is, into the physics: one a frame as she goes, all of them at once
@@ -1111,6 +1179,7 @@ function frame(now: number) {
   if (dt > 0) for (const m of gunners.missiles) effects.missile(m, dt);
   effects.update(dt, camera.position);
   view.markLanded(flyer.landed);
+  placeTouchdown();
   updateStreaks();
   const rp = flyer.renderPos;
   // Her shadow, from the sun (clouds.ts draws it: sharp, close about her), with the rest of the shadows.

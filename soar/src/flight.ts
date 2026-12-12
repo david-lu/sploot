@@ -22,12 +22,13 @@ import { type Block, type Updraft, type Vec3, type World, blockBelow, floorBelow
 
 export type Mode = 'ground' | 'air' | 'flying' | 'crashed';
 /**
- * How she lands: a step (slow), a run-out (faster), a diagonal shoulder
- * roll (fast), or a parachute landing fall (dropping hard without the speed
- * to roll: feet, calf, thigh, hip, back); or, after being knocked out, getting
- * up off the ground.
+ * How she lands, by how fast she comes in and how steeply (landingFor): a
+ * step (slow), a run-out (faster), a diagonal shoulder roll (any quick
+ * landing, or coming down hard with speed on), or a four-point landing
+ * (dropping steeply, slow: feet and both hands down); or, after being knocked
+ * out (a crash landing is a crash: she goes limp), getting up off the ground.
  */
-export type Landing = 'soft' | 'run' | 'roll' | 'plf' | 'getup';
+export type Landing = 'soft' | 'run' | 'roll' | 'fourpoint' | 'getup';
 
 export interface Controls {
   forward: boolean; back: boolean; left: boolean; right: boolean;
@@ -73,14 +74,28 @@ const BANK_MAX = 1.15;
 const AIR_BRAKE = 1.3;
 /** Touching down slower than this (m/s) she lands in a crouch; slower than LAND_RUN she runs it out; faster, she rolls. */
 const LAND_SOFT = 30, LAND_RUN = 52;
-/** Coming down faster than this (m/s) without the speed to roll: a parachute landing fall. */
-const PLF_DROP = 11;
-/** How long a roll and a parachute landing fall take (s), her feet out of her control meanwhile. */
+/** Coming down faster than this (m/s) without the speed to roll: a crash landing (she goes limp, and gets up). */
+const HARD_DROP = 11;
+/**
+ * Dropping faster than HANDS_DROP (m/s) without a roll's speed, she rolls if
+ * she comes in flatter than HANDS_ANGLE (radians: speed on, parkour's roll)
+ * and puts her hands down if steeper (parkour's four-point landing).
+ */
+const HANDS_DROP = 8, HANDS_ANGLE = 0.45;
+/**
+ * What she can land at all with speed on (anything hard short of these is a
+ * roll; without the speed to roll, past HARD_DROP, it's a crash landing):
+ * touching down faster than
+ * CRASH_SPEED (m/s, about 500 km/h), or dropping faster than CRASH_DROP (m/s),
+ * she crashes. And how far (m) above
+ * her hips a roof's edge she clips can stand and still be got onto (she
+ * lands on it, rather than flying into its side).
+ */
+const CRASH_SPEED = 140, CRASH_DROP = 50, EDGE_GRAB = 4;
 /**
  * Getting up off the ground is an animator's clip (lying on her back to
  * standing): how long it is as made (s), how fast it's played, how long she
- * takes first to settle onto her back from however she lay, and how long a
- * parachute landing fall leaves her lying before she starts.
+ * takes first to settle onto her back from however she lay.
  */
 /** What a bolt costs her (of a health of 1: the sixth knocks her down), how long (s) she has to be left alone before it starts coming back, and how long (s) it takes to come all the way back. */
 export const HIT_COST = 0.17, HEAL_AFTER = 2.5, HEAL_TIME = 4;
@@ -111,10 +126,10 @@ export const EXECUTE_REBOUND = [3.5, 3.2] as const;
 export const CHAIN_WINDOW = 0.9, CHAIN_SPEED = 32, CHAIN_LEAP = [12, 9] as const;
 /** How far (m) a strike reaches in front of her. */
 export const REACH = 1.5;
-export const GETUP_CLIP = 1.53, GETUP_RATE = 0.6, GETUP_SETTLE = 1.1, GETUP_WAIT = 0.5, PLF_LIES = 1.6;
+export const GETUP_CLIP = 1.53, GETUP_RATE = 0.6, GETUP_SETTLE = 1.1, GETUP_WAIT = 0.5;
 /** How fast she can turn to the keys as she gets to her feet (radians a second). */
 const GETUP_TURN = 1.6;
-export const LANDING_TIME = { roll: 0.95, plf: PLF_LIES + GETUP_SETTLE + GETUP_CLIP / GETUP_RATE + 0.2, getup: GETUP_WAIT + GETUP_SETTLE + GETUP_CLIP / GETUP_RATE + 0.2 };
+export const LANDING_TIME = { roll: 0.95, fourpoint: 0.95, getup: GETUP_WAIT + GETUP_SETTLE + GETUP_CLIP / GETUP_RATE + 0.2 };
 /** How long she takes to come round in the air after a tumble (s): limbs gathered in, the suit spread again. */
 export const RECOVER_TIME = 1.8;
 /** How hard she brakes on her feet (m/s²). */
@@ -133,6 +148,43 @@ const TORQUE_MAX = 60, TURN_SOFT = 5;
 const LEAN_LOAD = 1.2 * G;
 /** The steepest she'll bank, the keys and a stream's lean together. */
 const BANK_LIMIT = 1.3;
+/**
+ * The auto-lander (Space held with somewhere to land coming up). How high (m)
+ * above it she starts getting ready and from how high it has her fully; how
+ * far ahead (s) along her path she looks for it, and in what steps; the most
+ * (m) a roof's edge can stand above her path and still be cleared onto rather
+ * than flown into; the sink (m/s) she's brought down to at touchdown, and how
+ * much more (m/s per m) she's let sink for each metre still to go; how high
+ * (m) the last of it (the flare, with the speed traded for lift) starts; and
+ * the most it can hold her up (m/s²).
+ */
+export const LAND_FROM = 70, LAND_LOOK = 4;
+const LAND_FULL = 25, LAND_EVERY = 0.25, LEDGE = 4.5, LAND_SINK = 3, SINK_PER_M = 0.35, CUSHION = 30, CUSHION_MAX = 2.5 * G;
+/** … how far (m) above the spot she's coming in on she aims to cross its edge; how low (m) over the surface she's settled onto it rather than left to float; and the most she's pressed down onto it (m/s²). */
+const CLEAR = 1.5, SETTLE = 10, SETTLE_MAX = 2 * G;
+
+/**
+ * How a touchdown at this speed (m/s) and this drop (m/s, down) goes, by how
+ * fast she's coming in and how steeply (the angle of her path below level):
+ *
+ *            flat        steep
+ *   slow     step        four-point;  dropping very hard, a crash landing
+ *   middling run-out     roll
+ *   fast     roll        roll
+ *
+ * Any quick landing is a roll. Past CRASH_SPEED or dropping at CRASH_DROP, a
+ * crash; and dropping past HARD_DROP without a roll's speed, a crash landing. (Parkour's precision landing gives way to its roll as the drop and
+ * the speed along grow, and to the four-point landing as the drop grows with
+ * little speed along; a canopy pilot steps or runs by speed.)
+ */
+export function landingFor(speed: number, drop: number): Exclude<Landing, 'getup'> | 'crash' {
+  if (speed >= CRASH_SPEED || drop >= CRASH_DROP) return 'crash';
+  const angle = Math.atan2(drop, Math.sqrt(Math.max(0, speed * speed - drop * drop)));
+  if (speed >= LAND_RUN) return 'roll';
+  if (drop > HARD_DROP) return speed >= LAND_SOFT ? 'roll' : 'crash';
+  if (drop > HANDS_DROP) return angle > HANDS_ANGLE ? 'fourpoint' : 'roll';
+  return speed < LAND_SOFT ? 'soft' : 'run';
+}
 
 const len = (v: Vec3) => Math.hypot(v[0], v[1], v[2]);
 const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -189,6 +241,21 @@ export class Flyer {
   airBrake = 0;
   /** The wingsuit's spread, 0 (closed) to 1 (open), eased. */
   suit = 0;
+  /**
+   * The auto-lander (Space held, coming in): how much it has her, 0 to 1,
+   * eased. And, flying, where she'll come down if she holds her path (the
+   * first roof or ground it meets within LAND_LOOK seconds, or else what's
+   * under her; null over nothing), how high above it she is (m), how soon
+   * she'll be there (s; Infinity if her path doesn't meet it yet), and how
+   * she'd land touching down as she is now.
+   */
+  landAssist = 0;
+  touchdown: Vec3 | null = null;
+  landHeight = Infinity;
+  landIn = Infinity;
+  landAs: ReturnType<typeof landingFor> = 'soft';
+  /** The spot she's coming in on, once the auto-lander's found it on her path: held to while Space is. */
+  private landLock: Vec3 | null = null;
   /** The body's axes in the world while flying: where its head points and where its back faces. */
   bodyForward: Vec3 = [0, 0, 1];
   bodyUp: Vec3 = [0, 1, 0];
@@ -262,6 +329,21 @@ export class Flyer {
   readonly landed = new Set<number>();
   /** The platform just landed on, for the HUD (cleared once it's shown). */
   justLanded: Block | null = null;
+
+  /**
+   * Put her here, as she was (a shared link's place): flying, going this fast
+   * this way (at a glide's speed if she wasn't moving), or on her feet.
+   */
+  placeAt(pos: Vec3, yaw: number, flying: boolean, vel: Vec3) {
+    this.respawn();
+    this.pos = [...pos]; this.prevPos = [...pos];
+    this.yaw = yaw;
+    this.bodyForward = [Math.sin(yaw), 0, Math.cos(yaw)];
+    if (!flying) return;
+    this.vel = len(vel) > 5 ? [...vel] : [Math.sin(yaw) * 58, -14, Math.cos(yaw) * 58];
+    this.openSuit();
+    this.suit = 1;
+  }
 
   /** Back to the tower, the checkpoint too. */
   toTower() {
@@ -391,15 +473,16 @@ export class Flyer {
       case 'flying': this.fly(c, dt); break;
       case 'crashed': this.tumble(c, dt); break;
     }
+    if (this.mode !== 'flying') { this.landAssist = 0; this.touchdown = this.landLock = null; this.landHeight = this.landIn = Infinity; }
     // (On her feet the suit's pose is gone in a moment: arms spread while she runs would read as a T-pose.)
     // (Coming round after a tumble, it opens slowly: she gathers herself first.)
     this.recover = this.mode === 'flying' ? Math.max(0, this.recover - dt / RECOVER_TIME) : 0;
     this.suit = ease(this.suit, this.mode === 'flying' ? 1 : 0, this.mode === 'flying' ? (this.recover > 0 ? 6 * (1 - this.recover) ** 2 : 6) : this.mode === 'ground' ? 16 : 4, dt);
   }
 
-  /** In the middle of a roll or a parachute landing fall (her feet not hers to steer). */
+  /** In the middle of a roll, a four-point landing or getting up (her feet not hers to steer). */
   get busy() {
-    return (this.landing === 'roll' || this.landing === 'plf' || this.landing === 'getup') && this.mode === 'ground' && this.modeTime < LANDING_TIME[this.landing];
+    return this.landing !== 'soft' && this.landing !== 'run' && this.mode === 'ground' && this.modeTime < LANDING_TIME[this.landing];
   }
 
   private walk(c: Controls, dt: number) {
@@ -411,7 +494,7 @@ export class Flyer {
       // Getting up, she turns to face the way the keys point as she comes to
       // her feet (once she's off her back: lying, she lies as she fell), so
       // she's up facing where the player wants to go.
-      const lies = this.landing === 'getup' ? GETUP_WAIT + GETUP_SETTLE : this.landing === 'plf' ? PLF_LIES + GETUP_SETTLE : Infinity;
+      const lies = this.landing === 'getup' ? GETUP_WAIT + GETUP_SETTLE : Infinity;
       const want = this.keyed(c);
       if (want !== null && this.modeTime > lies + (this.landing === 'getup' ? 1.3 : 0.5)) {
         let d = want - this.yaw; d = Math.atan2(Math.sin(d), Math.cos(d));
@@ -549,18 +632,20 @@ export class Flyer {
     const feet = p[1] - this.hip;
     const floor = floorBelow(this.world, p[0], feet + Math.max(0.3, -this.vel[1] * dt * 2), p[2], -0.05);
     if (this.vel[1] <= 0 && feet <= floor) {
-      if (this.vel[1] < -22) return this.crash('Hit the ground too hard');
-      this.landDrop = -this.vel[1]; this.landing = this.landDrop > PLF_DROP ? 'plf' : 'soft'; this.landSpeed = 0;
+      // (A jump or a fall: a crouch, the four-point landing off a big drop, a crash landing off a bigger, as flying.)
+      const how = landingFor(len(this.vel), -this.vel[1]);
+      if (how === 'crash') { this.touchedDown(floor); return this.crash('Crash landing'); }
+      this.landDrop = -this.vel[1]; this.landing = how === 'run' || how === 'roll' ? how : this.landDrop > HANDS_DROP ? 'fourpoint' : 'soft'; this.landSpeed = 0;
       p[1] = floor + this.hip; this.vel[1] = 0;
       this.setMode('ground');
       this.touchedDown();
     }
   }
 
-  /** On the ground again: a sky platform becomes the checkpoint. */
-  private touchedDown() {
+  /** On the ground again (or down on it in a crash landing, its floor at this height): a sky platform becomes the checkpoint. */
+  private touchedDown(floor = this.pos[1] - this.hip) {
     const p = this.pos;
-    const b = blockBelow(this.world, p[0], p[1] - this.hip + 0.05, p[2]);
+    const b = blockBelow(this.world, p[0], floor + 0.05, p[2]);
     if (!b || b.kind !== 'platform') return;
     const i = this.world.blocks.indexOf(b);
     if (!this.landed.has(i)) { this.landed.add(i); this.justLanded = b; }
@@ -588,8 +673,72 @@ export class Flyer {
     this.omega = [0, 0, 0]; this.spin = 0; this.lean = 0; this.bank = 0;
   }
 
+  /**
+   * Where she'll come down: along her path as it is (straight on, at her
+   * speed), the first place it meets a roof or the ground, or a roof whose
+   * edge stands a little above it (one she'd clip, LEDGE). A wall taller than
+   * that isn't somewhere to land, so the looking stops there. With nothing
+   * met within LAND_LOOK seconds, whatever's under her. Over the sea of cloud
+   * at the world's bottom, nowhere.
+   */
+  private aimLanding() {
+    const p = this.pos, v = this.vel, w = this.world, none = w.bottom ?? -Infinity;
+    this.touchdown = null; this.landHeight = this.landIn = Infinity;
+    // (Looking down from above the higher end of each step along her path, so a steep path doesn't step through a
+    // roof between one look and the next.)
+    let was = p[1];
+    for (let t = LAND_EVERY; t <= LAND_LOOK + 1e-6; t += LAND_EVERY) {
+      const x = p[0] + v[0] * t, y = p[1] + v[1] * t, z = p[2] + v[2] * t, top = Math.max(y, was) + LEDGE;
+      was = y;
+      const fl = floorBelow(w, x, top, z);
+      if (fl >= top - 0.05) break;
+      if (fl > y - 0.6) {
+        if (fl > none) { this.touchdown = [x, fl, z]; this.landHeight = p[1] - fl; this.landIn = t; }
+        return;
+      }
+      if (hitBlock(w, x, y, z, 0.5)) break;
+    }
+    const fl = floorBelow(w, p[0], p[1] + 1, p[2]);
+    if (fl > none) { this.touchdown = [p[0], fl, p[2]]; this.landHeight = p[1] - fl; }
+  }
+
   private fly(c: Controls, dt: number) {
     const v = this.vel;
+    // The auto-lander. Holding Space with somewhere to land coming up (low
+    // over it, or about to meet it), she gets ready to land: wings level,
+    // the sink brought down the nearer she gets, and at the last a flare that
+    // trades her speed for lift, so she touches down on her feet, gently. Only
+    // while Space is held: let go and she's flying as before.
+    this.aimLanding();
+    const braking = !!c.brake && this.brakeArmed;
+    // Once there's somewhere on her path to come down on, that's the spot she's landing on, held to: braking
+    // floats her, and left to her path she'd float past it (off the far side of a small platform, say). Let go
+    // of Space, turn away from it, or get there, and it's let go (and the next found).
+    const p0 = this.pos, hs0 = Math.max(Math.hypot(v[0], v[2]), 1e-3);
+    const ahead = (q: Vec3) => ((q[0] - p0[0]) * v[0] + (q[2] - p0[2]) * v[2]) / hs0;
+    const aside = (q: Vec3) => Math.abs((q[0] - p0[0]) * v[2] - (q[2] - p0[2]) * v[0]) / hs0;
+    if (this.landLock && (!braking || hs0 < 1 || ahead(this.landLock) < 3 || aside(this.landLock) > 4 + 0.2 * ahead(this.landLock))) this.landLock = null;
+    if (!this.landLock && braking && this.touchdown && Number.isFinite(this.landIn)) this.landLock = [...this.touchdown];
+    const lock = this.landLock;
+    if (lock) { this.touchdown = lock; this.landHeight = p0[1] - lock[1]; this.landIn = ahead(lock) / hs0; }
+    const h = this.landHeight;
+    const low = Math.min(1, Math.max(0, (LAND_FROM - h) / (LAND_FROM - LAND_FULL)));
+    const soon = Math.min(1, Math.max(0, (LAND_LOOK - this.landIn) / (LAND_LOOK - 1.5)));
+    this.landAssist = ease(this.landAssist, braking && this.touchdown ? Math.max(low, soon) : 0, 4, dt);
+    const la = this.landAssist;
+    // (The sink she's let have here: LAND_SINK at the surface, more the higher she is.)
+    const sinkTo = -(LAND_SINK + SINK_PER_M * Math.max(0, h));
+    // The sink she's flown to. Coming in on a spot, the slope onto it, crossing its edge CLEAR over it (up over
+    // it, if it's a roof whose edge stands above her path), unless that's steeper than she's let sink; she's held
+    // to it both ways, pressed down if she floats above it. Over the surface, in its last few metres, what she's
+    // let sink, both ways too: settled onto it, not left to float.
+    let want = sinkTo, both = 0;
+    if (lock) {
+      // (Over it already, there's no edge left to clear: down onto it.)
+      const over = floorBelow(this.world, p0[0], p0[1] + 0.5, p0[2]) >= lock[1] - 0.1, clear = over ? 0 : CLEAR;
+      want = Math.max(sinkTo, (clear - h) / Math.max(this.landIn - LAND_EVERY, 0.3)); both = h > clear ? 1 : 0;
+    }
+    if (h > 0.6 && h < SETTLE) both = Math.max(both, 1 - h / SETTLE);
     // The pilot: the angle of attack and the bank held ease toward the keys.
     // Left alone in a steep dive (just jumped, say), she pulls out by herself.
     const steep = Math.max(0, -v[1] / Math.max(len(v), 0.5) - 0.45) / 0.55;
@@ -609,7 +758,11 @@ export class Flyer {
     const along0 = dot(this.bodyForward, A), level = Math.max(0, 1 - along0 * along0);
     // (Leant into a line's bend as much as into a turn of her own: either way she's banked, and pulls.)
     const pull = 0.3 * Math.abs(Math.sin(this.lean + this.ride * (1 - Math.abs(this.lean) / BANK_LIMIT))) * level;
-    const held = Math.min(AOA_FLARE, glide + pull + 0.25 * this.airBrake);
+    let held = Math.min(AOA_FLARE, glide + pull + 0.25 * this.airBrake);
+    // (Landing, she raises her nose as far as it takes to hold her sink to what it's let be. The keys still
+    // work on top: W pushes over, S flares further.)
+    held += (AOA_FLARE - held) * la * Math.min(1, Math.max(0, (want - v[1]) / 6));
+    held -= (held - AOA_GLIDE * 0.3) * la * both * Math.min(1, Math.max(0, (v[1] - want) / 6));
     const aoaTo = sy > 0 ? held + (AOA_FLARE - held) * sy : sy < 0 ? held + (held - AOA_DIVE) * sy : held;
     this.aoa = ease(this.aoa, aoaTo, STICK, dt);
     // (How hard she's working the suit: 0 holding the glide, 1 at the stick's end either way.)
@@ -640,7 +793,9 @@ export class Flyer {
     const aa = Math.abs(alpha);
     const cl = Math.sign(alpha) * (aa < 0.6 ? CL_SLOPE * aa : Math.max(0.4, CL_SLOPE * 0.6 - (aa - 0.6) * 3)) * Math.max(0, Math.cos(alpha));
     // (The air brake: everything spread flat into the wind, a lot more drag.)
-    const cd = CD0 * (1 - 0.4 * this.tuck) + CD_INDUCED * cl * cl + AIR_BRAKE * this.airBrake + 1.1 * Math.max(0, Math.sin(alpha) ** 2 - Math.sin(0.6) ** 2);
+    // (Landing and sinking faster than she's let, she eases the brake off: the speed's kept to flare with.)
+    const sinking = Math.min(1, Math.max(0, (want - v[1]) / 6));
+    const cd = CD0 * (1 - 0.4 * this.tuck) + CD_INDUCED * cl * cl + AIR_BRAKE * this.airBrake * (1 - 0.6 * la * sinking) + 1.1 * Math.max(0, Math.sin(alpha) ** 2 - Math.sin(0.6) ** 2);
     const q = K_AREA * open * s * s;
     // The body's own drag, falling before the suit's open.
     const body = 0.0032 * s * s * (1 - this.suit);
@@ -652,6 +807,16 @@ export class Flyer {
     // speed and draws her to its core (world.streamAt). Only a force.
     const S = this.stream;
     for (let i = 0; i < 3; i++) v[i] += (liftDir[i] * L - d[i] * D + sideDir[i] * side + S[i] - (i === 1 ? G : 0)) * dt;
+    // The landing's last flare: close in, sinking faster than she's let, the
+    // suit's held up by the speed she sheds for it (a flare's trade: speed for
+    // lift). Or lifted over a roof's edge she'd otherwise clip.
+    const close = la * Math.min(1, Math.max(0, 1 - h / CUSHION));
+    if (close > 0 && v[1] < want) {
+      const up = Math.min(CUSHION_MAX, (want - v[1]) * 6) * close;
+      const hs = Math.hypot(v[0], v[2]), shed = Math.max(0, hs - up * 0.6 * dt) / Math.max(hs, 1e-6);
+      v[1] += up * dt;
+      if (hs > 12) { v[0] *= shed; v[2] *= shed; }
+    } else if (both > 0 && v[1] > want + 0.5) v[1] -= Math.min(SETTLE_MAX, (v[1] - want) * 2) * la * both * dt;
 
     // Her attitude. The air turns her to meet it at the angle of attack she
     // holds (about her right) and with no slip (about her back): the faster
@@ -676,7 +841,8 @@ export class Flyer {
     const push = dot(this.bend, rH);
     this.ride = Math.atan((LEAN_LOAD * Math.tanh(push / LEAN_LOAD)) / G);
     // (The keys' bank in full; a stream's lean fills what room that leaves.)
-    const hold = this.lean + this.ride * (1 - Math.abs(this.lean) / BANK_LIMIT);
+    // (Landing, she holds her wings level to the horizon: only the keys bank her.)
+    const hold = this.lean + this.ride * (1 - Math.abs(this.lean) / BANK_LIMIT) * (1 - la);
     const uTo = mix(uH, Math.cos(hold), rH, Math.sin(hold));
     const rollErr = Math.atan2(dot(cross(u, uTo), f), dot(u, uTo));
     for (let i = 0; i < 3; i++) tq[i] += f[i] * K_ROLL * rollErr * Math.min(1, flat * 3);
@@ -712,36 +878,54 @@ export class Flyer {
     // (Her heading, for the camera and for when she's on her feet again.)
     if (Math.hypot(f[0], f[2]) > 0.25) this.yaw = Math.atan2(f[0], f[2]);
     this.airspeed = s;
+    this.landAs = landingFor(len(v), -v[1]);
 
     const p = this.pos;
     p[0] += v[0] * dt; p[1] += v[1] * dt; p[2] += v[2] * dt;
 
     // Touching down: a block's top or the ground under the belly.
     const floor = floorBelow(this.world, p[0], p[1] + 1, p[2]);
-    if (p[1] - floor < 0.6) {
-      const speed = len(v);
-      // Forgiving: anything not coming down steeply, nor flat out, lands, the
-      // speed shed into a short skid (so a platform's long enough to stop on).
-      // How she lands goes by how fast she comes in: slow, a crouch; faster, she
-      // runs it out; fast, she tucks and rolls.
-      if (speed < 95 && v[1] > -25) {
-        this.landDrop = -v[1];
-        p[1] = floor + this.hip; v[1] = 0;
-        // (Fast, a shoulder roll; a hard drop that isn't fast enough to roll, a parachute landing fall; else a step or a run-out.)
-        this.landing = speed >= LAND_RUN ? 'roll' : this.landDrop > PLF_DROP ? 'plf' : speed < LAND_SOFT ? 'soft' : 'run';
-        this.landSpeed = speed;
-        // (What she keeps of the speed, to brake off on her feet.)
-        const out = this.landing === 'soft' ? 5 : this.landing === 'run' ? 12 : this.landing === 'plf' ? 4 : 11;
-        const hs = Math.hypot(v[0], v[2]), keep = Math.min(1, out / Math.max(hs, 1e-3));
-        v[0] *= keep; v[2] *= keep;
-        this.message = '';
-        this.setMode('ground');
-        this.touchedDown();
-      } else this.crash(v[1] <= -25 ? `Came down too steeply (${Math.round(-v[1])} m/s)` : `Hit the ground at ${Math.round(speed * 3.6)} km/h`);
-      return;
-    }
+    // (With the auto-lander working, her legs are already down under her: she reaches the floor from higher.)
+    if (p[1] - floor < 0.6 + 0.5 * this.landAssist) { this.touchDownFlying(floor); return; }
     const hit = hitBlock(this.world, p[0], p[1], p[2], 0.5);
-    if (hit) this.crash(hit.kind === 'platform' ? 'Flew into the side of a platform' : hit.kind === 'tower' ? 'Flew into the tower' : 'Flew into a rock');
+    if (!hit) return;
+    // Clipping a roof's edge (its top no more than EDGE_GRAB above her hips, with room over it), she's got onto it
+    // and lands there, rather than flying into its side: just past the edge, the way she's going.
+    const hs = Math.hypot(v[0], v[2]);
+    if (hs > 1) {
+      const x = p[0] + (v[0] / hs) * 0.9, z = p[2] + (v[2] / hs) * 0.9;
+      const top = floorBelow(this.world, x, p[1] + EDGE_GRAB, z);
+      if (top > p[1] - 0.6 && top < p[1] + EDGE_GRAB - 0.05 && !hitBlock(this.world, x, top + this.hip + 0.2, z, 0.3)) {
+        p[0] = x; p[2] = z; this.prevPos = [...p];
+        this.touchDownFlying(top);
+        return;
+      }
+    }
+    this.crash(hit.kind === 'platform' ? 'Flew into the side of a platform' : hit.kind === 'tower' ? 'Flew into the tower' : 'Flew into a rock');
+  }
+
+  /**
+   * Down from flying onto a floor at this height. Forgiving: anything not
+   * coming down too steeply, nor flat out, lands, the speed shed into a short
+   * skid (so a platform's long enough to stop on). How she lands goes by how
+   * fast she comes in and how steeply (landingFor).
+   */
+  private touchDownFlying(floor: number) {
+    const p = this.pos, v = this.vel, speed = len(v);
+    const how = landingFor(speed, -v[1]);
+    // (A crash landing on a platform still counts as getting there: she comes round on it.)
+    if (how === 'crash') { this.touchedDown(floor); this.crash(speed >= CRASH_SPEED ? `Hit the ground at ${Math.round(speed * 3.6)} km/h` : 'Crash landing'); return; }
+    this.landDrop = Math.max(0, -v[1]);
+    p[1] = floor + this.hip; v[1] = 0;
+    this.landing = how;
+    this.landSpeed = speed;
+    // (What she keeps of the speed, to brake off on her feet.)
+    const out = { soft: 5, run: 12, roll: 11, fourpoint: 3 }[how];
+    const hs = Math.hypot(v[0], v[2]), keep = Math.min(1, out / Math.max(hs, 1e-3));
+    v[0] *= keep; v[2] *= keep;
+    this.message = '';
+    this.setMode('ground');
+    this.touchedDown();
   }
 
   /**
