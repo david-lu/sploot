@@ -42,6 +42,22 @@ describe('makeWorld', () => {
     expect(JSON.stringify(a.blocks)).not.toBe(JSON.stringify(c.blocks));
   });
 
+  it('leaves gaps for the low sun over the starting district', () => {
+    // Project cloud boxes towards -x onto a 2 km square at launch height. Even with
+    // these conservative bounds, most of the square should still see the sun.
+    const slope = Math.tan(8 * Math.PI / 180);
+    const height = world.spawn.pos[1];
+    let covered = 0, samples = 0;
+    for (let x = -1000; x <= 1000; x += 250) for (let z = -1000; z <= 1000; z += 250) {
+      samples++;
+      if (world.clouds.some(({ min, max }) =>
+        min[2] <= z && z <= max[2] && max[0] >= x &&
+        min[1] <= height + (max[0] - x) * slope && max[1] >= height + Math.max(0, min[0] - x) * slope
+      )) covered++;
+    }
+    expect(covered).toBeLessThan(samples / 2);
+  });
+
   it('has every kind of updraft, a tower to start on, and no sky platforms', () => {
     for (const k of KINDS) expect(world.updrafts.some((u) => u.kind === k), k).toBe(true);
     expect(world.blocks.some((b) => b.kind === 'tower')).toBe(true);
