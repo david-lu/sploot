@@ -54,7 +54,7 @@ export class City {
    * A stand-in for bevelled edges, the low-poly buildings' hard corners picked out (see `creases`): for now just a
    * line along each, on the storeys near the camera, fading out before `reach` (m). Off, none are drawn.
    */
-  private edges = { on: true, reach: 300, materials: [] as THREE.MeshLambertMaterial[] };
+  private edges = { on: true, reach: 300, materials: [] as THREE.MeshLambertMaterial[], layer: -1 };
 
   /** The buildings, if the file's there: fitted to the world's boxes. Says whether it was. */
   async load(url: string, world: World): Promise<boolean> {
@@ -202,6 +202,7 @@ export class City {
         this.edges.materials.push(material);
         const lines = new THREE.Mesh(geo, material);
         lines.receiveShadow = true;
+        if (this.edges.layer >= 0) { lines.layers.set(this.edges.layer); material.depthTest = false; }
         lines.frustumCulled = false;
         lines.visible = this.edges.on;
         this.group.add(lines);
@@ -242,6 +243,19 @@ export class City {
     this.edges.reach = reach;
     EDGE_UNIFORMS.reach.value = reach;
     for (const k of this.kinds) if (k.edges) k.edges.lines.visible = on;
+  }
+
+  /**
+   * Draw the edges after the world, on `layer` (takram.ts's pass for what's drawn after it, whose `uniforms` give the
+   * world's depth and the clouds), rather than with it. With it, the depth test hides whatever of a stroke lies over a
+   * face nearer the camera than its edge, so they're cut off along the silhouettes. After it, each is drawn whole
+   * where its edge is seen (see edgeMaterial: the spine test).
+   */
+  drawEdgesAfterWorld(layer: number, uniforms: Record<string, THREE.IUniform>) {
+    this.edges.layer = layer;
+    for (const k of ['tSceneDepth', 'tCloudCol', 'tCloudDist', 'uRes', 'uProjInv'] as const) (EDGE_UNIFORMS as Record<string, THREE.IUniform>)[k] = uniforms[k];
+    EDGE_UNIFORMS.after.value = 1;
+    for (const k of this.kinds) if (k.edges) { k.edges.lines.layers.set(layer); (k.edges.lines.material as THREE.Material).depthTest = false; }
   }
 
   /** The pencil strokes the edges are drawn with (an image of four, one to a row: see scripts/make_pencil_texture.py). */
@@ -513,6 +527,10 @@ const EDGE_UNIFORMS = {
   debug: { value: 0 }, debugColour: { value: new THREE.Color(1, 0, 0) },
   /** The pencil strokes (public/edges/pencil.png): four rows, each a stroke along it, white, its darkness in the alpha. */
   strokeMap: { value: null as THREE.Texture | null },
+  /** Drawn after the world (1), seen through its depth (see drawEdgesAfterWorld), or with it (0). */
+  after: { value: 0 },
+  tSceneDepth: { value: null as THREE.Texture | null }, tCloudCol: { value: null as THREE.Texture | null }, tCloudDist: { value: null as THREE.Texture | null },
+  uRes: { value: new THREE.Vector2(1, 1) }, uProjInv: { value: new THREE.Matrix4() },
 };
 
 /**
@@ -549,6 +567,9 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color) {
         varying vec3 vSway;
         // (Screen-straight values, kept from perspective's interpolation: each times w, and w.)
         varying vec4 vScreen;
+        // (The edge's own place here, from the camera, and the way across it on the screen: for the spine test.)
+        varying vec3 vSpine;
+        varying vec2 vSide;
         vec4 pulled(vec4 v) {
           float far = length(v.xyz);
           v.xyz -= v.xyz / max(far, 1e-3) * (0.04 + far * 0.0015);
@@ -566,7 +587,7 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color) {
           vAlong = corner.x * worldLength;
           float near = -0.05;
           vec4 mvPosition;
-          if (va.z > near && vb.z > near) { mvPosition = va; gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vFade = 0.0; vScreen = vec4(0.0); vSway = vec3(0.0); }
+          if (va.z > near && vb.z > near) { mvPosition = va; gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vFade = 0.0; vScreen = vec4(0.0); vSway = vec3(0.0); vSpine = vec3(0.0); vSide = vec2(0.0); }
           else {
             if (va.z > near) va = mix(va, vb, (va.z - near) / (va.z - vb.z));
             if (vb.z > near) vb = mix(vb, va, (vb.z - near) / (vb.z - va.z));
@@ -594,6 +615,8 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color) {
             // (Across from the edge, along it from its start, and its length: pixels.)
             vScreen = vec4(corner.y * hw, corner.x < 0.5 ? -over : px + over, px, 1.0) * c.w;
             vSway = vec3(s1, s2, 1.0) * c.w;
+            vSpine = mvPosition.xyz;
+            vSide = side;
           }`)
       .replace('#include <worldpos_vertex>', /* glsl */ `
           vec4 worldPosition = modelMatrix * inst * vec4(corner.x < 0.5 ? position : b, 1.0);`);
@@ -602,9 +625,48 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color) {
         uniform float width, ratio, debug, sketch, wobble, saturation;
         uniform vec3 debugColour;
         uniform sampler2D strokeMap;
-        varying float vFade, vAlong, vSeed;
         varying vec4 vScreen;
         varying vec3 vSway;
+        uniform float after;
+        uniform sampler2D tSceneDepth, tCloudCol, tCloudDist;
+        uniform vec2 uRes;
+        uniform mat4 uProjInv;
+        varying vec3 vSpine;
+        varying vec2 vSide;
+        /** How far off the world is at a place on the screen (pixels; very far where there's nothing). */
+        float worldAt(vec2 px) {
+          vec2 suv = px / uRes;
+          float sd = texture2D(tSceneDepth, suv).r;
+          if (sd >= 1.0) return 1e9;
+          vec4 vp = uProjInv * vec4(suv * 2.0 - 1.0, sd * 2.0 - 1.0, 1.0);
+          return length(vp.xyz / vp.w);
+        }
+        /**
+         * Whether the edge is seen here: the spine test (Cole and Finkelstein's, for stylized lines). Not this pixel's
+         * own depth, which belongs to whatever face the stroke lies over, but the edge's: at the place on the edge
+         * across from it, and a pixel or two either side (one side of an edge is its own face, the other may be
+         * further), is the world at least as far off as the edge? Then the whole width of the stroke is drawn.
+         */
+        float seen() {
+          if (after < 0.5) return 1.0;
+          vec3 s = vScreen.xyz / vScreen.w;
+          vec2 spine = gl_FragCoord.xy - vSide * s.x;
+          // (The edge's own place, between its ends in the world, and how far that is: exact all along, where the
+          // distances of its ends blended wouldn't be on a long edge passing close.)
+          float edge = length(vSpine), t = 0.15 + edge * 0.006, far = 0.0;
+          for (int i = -1; i <= 1; i++) far = max(far, worldAt(spine + vSide * float(i) * 1.5 * ratio));
+          return step(edge - t, far);
+        }
+        /** How much of it the clouds in front leave showing (as the updrafts' wisps and the gunners' bolts). */
+        float throughClouds() {
+          if (after < 0.5) return 1.0;
+          vec2 suv = gl_FragCoord.xy / uRes;
+          float ca = texture2D(tCloudCol, suv).a;
+          if (ca <= 0.01) return 1.0;
+          float front = (texture2D(tCloudDist, suv).x - 6e4 * (1.0 - ca)) / ca;
+          return 1.0 - ca * smoothstep(front - 10.0, front + 10.0, length(vSpine));
+        }
+        varying float vFade, vAlong, vSeed;
         #define STROKE_LENGTH 6.0
         float hash1(float x) { return fract(sin(x * 127.1) * 43758.5453); }
         float noise1(float x) { float i = floor(x), f = fract(x); return mix(hash1(i), hash1(i + 1.0), f * f * (3.0 - 2.0 * f)); }
@@ -648,7 +710,7 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color) {
         }
         void main() {
           if (vFade <= 0.0) discard;
-          float coverage = stroke() * vFade;
+          float coverage = stroke() * vFade * seen() * throughClouds();
           if (coverage < 0.01) discard;`)
       .replace('#include <map_fragment>', /* glsl */ `
           #include <map_fragment>

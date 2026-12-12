@@ -157,6 +157,11 @@ const gunners = new Gunners(world);
 const gunnersView = new GunnersView(gunners);
 scene.add(gunnersView.group);
 gunnersView.drawBoltsAfterClouds(SEE_THROUGH_LAYER, picture.wisps.uniforms);
+// (The buildings' edge strokes too: drawn whole wherever their edge is seen, not cut off by the faces they lie over.)
+city.drawEdgesAfterWorld(SEE_THROUGH_LAYER, picture.wisps.uniforms);
+// (Lit there as the walls are: three.js only lights a pass with the lights on its layers.)
+sun.layers.enable(SEE_THROUGH_LAYER);
+skyLight.layers.enable(SEE_THROUGH_LAYER);
 const gunnerBodies = new GunnerBodies();
 scene.add(gunnerBodies.group);
 
