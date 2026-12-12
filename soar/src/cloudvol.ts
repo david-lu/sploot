@@ -485,6 +485,12 @@ export class CloudsEffect extends Effect {
     this.uniforms.get('olRatio')!.value = ratio;
   }
 
+  /**
+   * Draw the clouds at the screen's own resolution rather than the page's (on a sharp screen, twice as fine each way:
+   * no blocky edges against the sky, at the cost of up to four times the clouds' work).
+   */
+  sharp = false;
+
   /** How soft the clouds' edges are (0: as they were; 1: their rims fade out over about twice as wide). */
   setEdgeSoftness(soft: number) { this.ballMat.uniforms.edgeSoft.value = Math.min(Math.max(soft, 0), 1.5); }
 
@@ -615,10 +621,11 @@ export class CloudsEffect extends Effect {
   override setSize(w: number, h: number) { this.size.set(w, h); }
 
   override update(r: THREE.WebGLRenderer, _input: THREE.WebGLRenderTarget, dt = 0) {
-    // (The cards at the page's full resolution: they're cheap, and crisp-edged.)
+    // (The cards at the page's full resolution: they're cheap, and crisp-edged. With \`sharp\`, at the screen's own:
+    // on a sharp screen, two by two of its pixels to each of the page's, a page pixel's cloud shows as a block.)
     const cards = this.cardsOn && this.toon.on && (this.ballsOn || !!this.cardMat.uniforms.tCard.value);
     this.cardsDrawn = cards;
-    const cam = this.cam, k = (cards ? 1 : this.scale) / r.getPixelRatio();
+    const cam = this.cam, k = (cards ? 1 : this.scale) / (this.sharp ? 1 : r.getPixelRatio());
     const cw = Math.max(1, Math.round(this.size.x * k)), ch = Math.max(1, Math.round(this.size.y * k));
     if (this.cloudRT.width !== cw || this.cloudRT.height !== ch) {
       this.cloudRT.setSize(cw, ch);
