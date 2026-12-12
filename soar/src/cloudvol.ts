@@ -337,7 +337,7 @@ export class CloudsEffect extends Effect {
         projInv: uniforms.projInv, camPos: uniforms.camPos, sunDir: uniforms.sunDir, cloudSize: cardUniforms.cloudSize,
         daylight: cardUniforms.daylight, fogFar: uniforms.fogFar, cardShade: cardUniforms.cardShade,
         tShadow: uniforms.tShadow, shadowMatrix: uniforms.shadowMatrix, toonRamp: uniforms.toonRamp,
-        tBrush: { value: null }, roughEdge: { value: 0 }, brushShadow: { value: 0 }, cloudAO: { value: 0 }, brushSoft: { value: 1 }, edgeSoft: { value: 0.5 }, litNoise: { value: 0.15 }, puffBlend: { value: 0.85 }, cloudBounce: { value: 0 }, bounceColour: { value: new THREE.Color(1, 0.9, 0.8) },
+        tBrush: { value: null }, roughEdge: { value: 0 }, brushShadow: { value: 0 }, cloudAO: { value: 0 }, brushSoft: { value: 1 }, edgeSoft: { value: 0.5 }, litNoise: { value: 0.15 }, puffBlend: { value: 0.85 }, hazeColour: this.uniforms.get('hazeColour')!, hazeBeta: this.uniforms.get('hazeBeta')!, shadowHaze: this.uniforms.get('shadowHaze')!, cloudBounce: { value: 0 }, bounceColour: { value: new THREE.Color(1, 0.9, 0.8) },
       },
     });
     // (The brush's grain, tiled: see `paint`.)
@@ -491,7 +491,7 @@ export class CloudsEffect extends Effect {
   /** The clouds' look: how dense (thicker, darker in their shade). */
   setLook(o: CloudLook) { this.shared.densityScale.value = o.density; }
   /** The haze: how thick (per metre) and where everything's gone into it (the draw distance). */
-  /** How much more the haze takes the shadows than the lights (0: evenly; 1: about twice as thick over the darks). */
+  /** How much more the haze takes the shadows than the lights (0: evenly; 1: about four times as thick over the clouds' shadows, and more over the world's darks). */
   setShadowHaze(v: number) { this.u('shadowHaze').value = Math.max(v, 0); }
 
   setHaze(beta: number, far: number) { this.u('hazeBeta').value = beta; this.u('hazeFar').value = far; this.shared.fogFar.value = far; }
@@ -646,6 +646,9 @@ const BALL_FRAG = /* glsl */ `
   uniform vec3 toonRamp[4];
   uniform sampler2D tBrush;
   uniform float roughEdge, brushShadow, cloudAO, brushSoft, cloudBounce, focal, edgeSoft, litNoise, puffBlend;
+
+  uniform vec3 hazeColour;
+  uniform float hazeBeta, shadowHaze;
   /**
    * The facing of the puffs' smooth union here (xyz), and how sure it is (w: the field's slope; ~0 well outside or
    * well inside its band): the field's gradient, by central differences \`h\` metres either way, read a little coarse
@@ -920,6 +923,10 @@ const BALL_FRAG = /* glsl */ `
     // The light within the light: the noise makes the edge between shadow and light wander, which is good; but
     // laid over the lit side too, a cloud in full sun shows it as a pattern. So only a little of it there.
     vec3 lit = mix(toonRamp[2], toonRamp[3], smoothstep(0.15, 0.92, light - noiseL * (1.0 - litNoise)));
+    // Atmospheric perspective as painted: the darks lift toward the haze's colour sooner than the lights, which hold
+    // through it. So the shadow side takes more of the haze with distance (over the even haze laid on after), the
+    // lit side none of this.
+    shadow = mix(hazeColour, shadow, exp(-hazeBeta * fragD * shadowHaze * 3.0));
     vec3 c = mix(shadow, lit, sun);
     // (Alpha to coverage: the colour as it is, on as many of the pixel's samples as its alpha.)
     outColour = vec4(c, a);
@@ -1132,11 +1139,8 @@ const COMPOSITE_GLSL = /* glsl */ `
     if (cl.a > 0.001) {
       float cd = front < 5e4 ? front : here;
       cl *= 1.0 - smoothstep(hazeFar * ${FADE_FROM.toFixed(3)}, hazeFar * ${FADE_TO.toFixed(3)}, cd);
-      // (Atmospheric perspective as painted: the darks lift toward the sky's colour sooner than the lights, which
-      // hold through the haze. So the haze thicker over the cloud's shadow, by how dark it is against the sky, and a
-      // little thinner over its light.)
-      float rel = dot(cl.rgb / max(cl.a, 1e-3), vec3(0.2126, 0.7152, 0.0722)) / max(dot(skyCol, vec3(0.2126, 0.7152, 0.0722)), 1e-3);
-      float T = exp(-hazeBeta * cd * max(1.0 + shadowHaze * mix(1.0, -0.3, smoothstep(0.7, 1.5, rel)), 0.0));
+      // (Evenly here: the shadows' greater share of the haze is put in where the cloud's shaded, which knows its shadow.)
+      float T = exp(-hazeBeta * cd);
       scene = scene * (1.0 - cl.a) + cl.rgb * T + skyCol * cl.a * (1.0 - T);
     } else if (d < 1.0 && shadowHaze > 0.0) {
       // (The world's the same: over the aerial perspective's even haze, more of it on what's dark against the sky.)
