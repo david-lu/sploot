@@ -336,7 +336,7 @@ export class CloudsEffect extends Effect {
         ccProjInv: new THREE.Uniform(new THREE.Matrix4()), ccViewInv: new THREE.Uniform(new THREE.Matrix4()),
         hazeColour: new THREE.Uniform(new THREE.Color()), hazeBeta: new THREE.Uniform(4e-5), hazeFar: new THREE.Uniform(7000),
         sunWorld: new THREE.Uniform(new THREE.Vector3(0, 1, 0)), inCloud: new THREE.Uniform(0), cloudFog: new THREE.Uniform(new THREE.Color()),
-        olWidth: new THREE.Uniform(0), olDark: new THREE.Uniform(0.35), olGrain: new THREE.Uniform(0.5), olRatio: new THREE.Uniform(1), tOlBrush: new THREE.Uniform(null),
+        olWidth: new THREE.Uniform(0), olByDist: new THREE.Uniform(0.7), olDark: new THREE.Uniform(0.35), olGrain: new THREE.Uniform(0.5), olRatio: new THREE.Uniform(1), tOlBrush: new THREE.Uniform(null),
       })),
     });
     for (const t of [...this.cloudRT.textures, ...this.history.flatMap((h) => h.textures)]) { t.minFilter = THREE.LinearFilter; t.magFilter = THREE.LinearFilter; t.generateMipmaps = false; }
@@ -474,10 +474,12 @@ export class CloudsEffect extends Effect {
    * The clouds outlined, as monet outlines her: a line drawn round each heap where it meets the sky (or what's behind
    * it) and along the edge of a nearer heap over a farther, \`width\` page pixels (0: none), the cloud's own colour there
    * darkened by \`darken\` (0-1), broken by the paper's grain by \`grain\` (0-1; sploot's charcoal grain), its width
-   * wandering a little as a hand's does. \`ratio\`: device pixels to a page pixel.
+   * wandering a little as a hand's does; \`byDistance\` (0-1), how much thinner it's drawn on a cloud further off (and
+   * thicker on a near one: 1500 m is as set). \`ratio\`: device pixels to a page pixel.
    */
-  outline(width: number, darken: number, grain: number, ratio: number) {
+  outline(width: number, darken: number, grain: number, ratio: number, byDistance = 0.7) {
     this.uniforms.get('olWidth')!.value = Math.max(width, 0);
+    this.uniforms.get('olByDist')!.value = Math.min(Math.max(byDistance, 0), 1);
     this.uniforms.get('olDark')!.value = Math.min(Math.max(darken, 0), 1);
     this.uniforms.get('olGrain')!.value = Math.min(Math.max(grain, 0), 1);
     this.uniforms.get('olRatio')!.value = ratio;
@@ -1463,7 +1465,7 @@ const COMPOSITE_GLSL = /* glsl */ `
   uniform vec3 hazeColour, sunWorld;
   uniform float hazeBeta, hazeFar, inCloud;
   uniform vec3 cloudFog;
-  uniform float olWidth, olDark, olGrain, olRatio;
+  uniform float olWidth, olByDist, olDark, olGrain, olRatio;
   uniform sampler2D tOlBrush;
   ${PAINTED_SKY_GLSL}
 
@@ -1518,25 +1520,32 @@ const COMPOSITE_GLSL = /* glsl */ `
   float olFront(vec4 dd, float a) { return a > 0.01 ? dd.x : 6e4; }
   vec4 outlined(vec4 cl, vec2 uv, float here, inout float front) {
     vec2 res = 1.0 / texelSize, px = uv * cloudSize;
-    float wob = olNoise(uv * res / (60.0 * olRatio)) - 0.5;
-    float r = max(olWidth * olRatio * cloudSize.x / res.x * (1.0 + 0.6 * wob), 0.7);
     ivec2 c0 = ivec2(clamp(px, vec2(0.0), cloudSize - 1.0));
-    vec4 cc = texelFetch(tClouds, c0, 0), dc = texelFetch(tCloudDist, c0, 0);
-    // (The cloud's own coverage, not cut by the world in front.)
+    vec4 dc = texelFetch(tCloudDist, c0, 0);
+    // (Its width wanders a little as a hand's does: slowly over the screen, so it doesn't crawl along the line.)
+    float wob = olNoise(uv * res / (90.0 * olRatio)) - 0.5;
+    // (Thinner on a cloud further off, thicker on a near one, as a draughtsman weights a line for depth.)
+    float d0 = dc.x < 5e4 ? dc.x : here;
+    float byD = mix(1.0, clamp(pow(1500.0 / max(d0, 1.0), 0.7), 0.3, 2.5), olByDist);
+    float r = max(olWidth * byD * olRatio * cloudSize.x / res.x * (1.0 + 0.4 * wob), 0.6);
+    // (The clouds' picture read smoothly, not texel by texel, so the line slides with the cloud as it moves rather
+    // than jumping from texel to texel.)
+    vec4 cc = texture(tClouds, uv);
     float ac = cc.a;
     float sil = 0.0, over = 0.0, inkFront = 6e4, worldNear = here;
     vec4 ink = cc;
     for (int k = 0; k < 8; k++) {
-      float ang = float(k) * 0.7853982 + wob;
+      float ang = float(k) * 0.7853982 + 0.3927;
       vec2 dir = vec2(cos(ang), sin(ang));
       ivec2 q = ivec2(clamp(px + dir * r, vec2(0.0), cloudSize - 1.0));
-      vec4 cn = texelFetch(tClouds, q, 0), dn = texelFetch(tCloudDist, q, 0);
+      vec4 cn = texture(tClouds, (px + dir * r) / cloudSize), dn = texelFetch(tCloudDist, q, 0);
       float an = cn.a;
       // (The world, full size, a little beyond the line's reach this way: nearest of all of it.)
       vec2 wuv = uv + dir * (r * res.x / cloudSize.x + 2.0 * olRatio) * texelSize;
       worldNear = min(worldNear, distAt(wuv, readDepth(wuv)));
-      // A heap's silhouette: cloud on one side, none on the other, as its half-way mark has it (its rim fades softly).
-      float e = abs(step(0.5, an) - step(0.5, ac));
+      // A heap's silhouette: cloud on one side, none on the other, about its half-way mark (its rim fades softly),
+      // antialiased so it doesn't flicker.
+      float e = abs(smoothstep(0.35, 0.65, an) - smoothstep(0.35, 0.65, ac));
       // A nearer heap's edge over a farther: this side the near one.
       float o = (an > 0.5 && ac > 0.5) ? smoothstep(0.1, 0.25, (dn.x - dc.x) / max(dc.x, 1.0)) : 0.0;
       bool there = an > ac;
