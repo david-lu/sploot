@@ -225,7 +225,7 @@ export class City {
   setEdgeColour(c: THREE.Color) { EDGE_UNIFORMS.debugColour.value.copy(c); }
 
   /**
-   * The red debug line (plain and straight) in place of the pencil; how wide either is drawn (page pixels); how
+   * The pencil in red for debugging (sketchy, but not wobbling off the edge); how wide either is drawn (page pixels); how
    * sketchy the pencil is (its passes, pressure, run-on past the corners, breaks and grain: 1 as tuned, 0 none); and
    * how far it wobbles off the edge (m, in the world).
    */
@@ -506,7 +506,7 @@ const EDGE_UNIFORMS = {
 /**
  * The edges' material: a pencil stroke along each, lit as the buildings are (three.js's Lambert, by the sun, the sky's
  * light and the sun's shadows) but facing its bevel's way, so each comes out the colour a rounded corner there would
- * be. Or, for debugging, a plain straight red line (`debug`: a scene value the tone curve turns bright red, from
+ * be. Or, for debugging, the same stroke in red, sketchy but on the edge (`debug`: a scene value the tone curve turns bright red, from
  * main.ts). Both `width` page pixels wide, and fading out over the last third of `reach` from the camera so they
  * don't pop.
  *
@@ -575,7 +575,7 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color) {
             float s1 = dot(p1.xy / p1.w * resolution * 0.5 - se, side), s2 = dot(p2.xy / p2.w * resolution * 0.5 - se, side);
             // The ribbon: wide enough for the stroke and its wobble, run on past each end for the overshoot (pixels).
             float w = width * ratio, sway = debug > 0.5 ? 0.0 : wobble * 1.3 * (abs(s1) + abs(s2)), hw = 0.5 * w + min(sway, 200.0 * ratio) + 1.5;
-            float over = debug > 0.5 ? 0.0 : min(sketch * (2.5 * w + 5.0 * ratio), 0.35 * px);
+            float over = min(sketch * (2.5 * w + 5.0 * ratio), 0.35 * px);
             vec4 c = corner.x < 0.5 ? ca : cb;
             c.xy += (vec2(-dir.y, dir.x) * corner.y * hw + dir * (corner.x < 0.5 ? -over : over)) * 2.0 / resolution * c.w;
             gl_Position = c;
@@ -606,7 +606,7 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color) {
         }
         float pass(float across, float seed, float w) {
           vec2 sway = vSway.xy / vSway.z;
-          float off = wobble * (wander(seed) * sway.x + wander(seed + 0.5) * sway.y);
+          float off = (1.0 - debug) * wobble * (wander(seed) * sway.x + wander(seed + 0.5) * sway.y);
           float pressure = 1.0 - sketch * 0.6 * (1.0 - noise1(vAlong * 0.9 + seed * 37.0));
           float hw = 0.5 * w * (0.6 + 0.4 * pressure);
           return (1.0 - smoothstep(hw - 0.6 * ratio, hw + 0.6 * ratio, abs(across - off))) * pressure;
@@ -615,7 +615,6 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color) {
         float stroke() {
           vec3 s = vScreen.xyz / vScreen.w;
           float w = width * ratio, end = min(s.y, s.z - s.y);
-          if (debug > 0.5) return (1.0 - smoothstep(0.5 * w - 0.6 * ratio, 0.5 * w + 0.6 * ratio, abs(s.x))) * step(0.0, end);
           // (Three passes of the pencil, each its own way, each started and stopped a little differently.)
           float a = 0.0;
           for (int k = 0; k < 3; k++) {
