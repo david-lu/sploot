@@ -4,7 +4,7 @@
  */
 
 import * as THREE from 'three';
-import emmaUrl from '../../monet/public/characters/emma.glb?url';
+import nessaUrl from '../../monet/public/characters/nessa.glb?url';
 import animationsUrl from '../../monet/public/animations/iglesias.glb?url';
 import { Character } from './character';
 import { type Controls, Flyer, LANDING_TIME, REACH } from './flight';
@@ -165,25 +165,25 @@ skyLight.layers.enable(SEE_THROUGH_LAYER);
 const gunnerBodies = new GunnerBodies();
 scene.add(gunnerBodies.group);
 
-const emma = new Character();
-scene.add(emma.root, emma.wings);
+const nessa = new Character();
+scene.add(nessa.root, nessa.wings);
 // (Her own shadow: in place of the dark spot she had under her.)
-picture.playerShadow([emma.root, emma.wings]);
-emma.load(emmaUrl, animationsUrl, `${import.meta.env.BASE_URL}animations/ual2.glb`, `${import.meta.env.BASE_URL}animations/leap.glb`, `${import.meta.env.BASE_URL}animations/ual1.glb`, `${import.meta.env.BASE_URL}animations/moves.glb`).then(() => {
+picture.playerShadow([nessa.root, nessa.wings]);
+nessa.load(nessaUrl, animationsUrl, `${import.meta.env.BASE_URL}animations/ual2.glb`, `${import.meta.env.BASE_URL}animations/leap.glb`, `${import.meta.env.BASE_URL}animations/ual1.glb`, `${import.meta.env.BASE_URL}animations/moves.glb`).then(() => {
   // Her real hip height, and the paces her walk and run were keyed at (so the feet don't skate).
   const was = flyer.hip;
-  flyer.hip = emma.hipHeight;
+  flyer.hip = nessa.hipHeight;
   if (flyer.mode === 'ground') flyer.pos[1] += flyer.hip - was;
-  flyer.walkSpeed = emma.pace.walk;
-  flyer.runSpeed = emma.pace.run;
-  flyer.sprintSpeed = emma.pace.sprint;
+  flyer.walkSpeed = nessa.pace.walk;
+  flyer.runSpeed = nessa.pace.run;
+  flyer.sprintSpeed = nessa.pace.sprint;
   // Everything that first shows mid-game (her wings as the suit opens, the speed streaks) has its shader built now:
   // built on the frame it first appears, the picture stops for that frame.
-  const hidden = [emma.wings, streaks].filter((o) => !o.visible);
+  const hidden = [nessa.wings, streaks].filter((o) => !o.visible);
   for (const o of hidden) o.visible = true;
   renderer.compile(scene, camera);
   for (const o of hidden) o.visible = false;
-}).catch((e) => { console.error(e); banner('Couldn\'t load Emma'); });
+}).catch((e) => { console.error(e); banner('Couldn\'t load Nessa'); });
 // The gunners' bodies (the plain figures stand in until they're loaded, and if they don't).
 gunnerBodies.load(`${import.meta.env.BASE_URL}characters/gunner.glb`, `${import.meta.env.BASE_URL}animations/soldier.glb`).then(() => {
   gunnerBodies.reveal(true);
@@ -356,7 +356,7 @@ function steerAxes(): [Vec3, Vec3] {
 /** The settings that aren't the look: kept across the renderer's changes. */
 const KEPT_ACROSS = new Set(['sick', 'help', 'anim', 'hud', 'fps', 'detail', 'draw', 'fov', 'sharp', 'cloudWind', 'shadows', 'shadowReach', 'sound', 'volume', 'shake', 'arrows', 'wispDraw', 'outlines']);
 const options = (() => {
-  const o = { sick: false, help: true, anim: true, hud: true, fps: true, glare: false, autoExposure: true, exposureComp: 0, manualExposure: 8, bloom: 0.1, punch: 1, skyFill: 2.2, ao: 1, aoRadius: 2, glareBloom: 1, glareWash: 1, glareGhosts: 1, cloudStyle: 'Ghibli', cloudDensity: 1, cloudBillow: 430, cloudWisps: 0.55, cloudLining: 0.6, haze: 8, cloudRes: 0.75, cloudSteps: 1, cloudSmooth: 0.9, cloudWind: 1, buildingLight: 1.35, buildingTint: '#ffffff', gradeContrast: 1, gradeSat: 1, gradeBright: 1, gradeTint: '#ffffff', gradeTintAmount: 0, detail: 1, buildingSat: 0.75, draw: 7000, fov: 62, sharp: FULL_RATIO, sunHeight: 60, sunTurn: 0, shadows: true, shadowReach: 1000, sound: false, volume: 0.8, shake: true, arrows: false, wispDraw: 2500, outlines: false, air: 12, edges: true, edgeReach: 300, edgeDebug: false, edgeWidth: 2, edgeSketch: 1, edgeWobble: 0.3, cloudRough: true, cloudRoughAmount: 1, cloudBrush: true, cloudBrushAmount: 1, cloudAO: true, cloudAOAmount: 1 };
+  const o = { sick: false, help: true, anim: true, hud: true, fps: true, glare: false, autoExposure: true, exposureComp: 0, manualExposure: 8, bloom: 0.1, punch: 1, skyFill: 2.2, ao: 1, aoRadius: 2, glareBloom: 1, glareWash: 1, glareGhosts: 1, cloudStyle: 'Ghibli', cloudDensity: 1, cloudBillow: 430, cloudWisps: 0.55, cloudLining: 0.6, haze: 8, cloudRes: 0.75, cloudSteps: 1, cloudSmooth: 0.9, cloudWind: 1, buildingLight: 1.35, buildingTint: '#ffffff', gradeContrast: 1, gradeSat: 1, gradeBright: 1, gradeTint: '#ffffff', gradeTintAmount: 0, detail: 1, buildingSat: 0.75, draw: 7000, fov: 62, sharp: FULL_RATIO, sunHeight: 60, sunTurn: 0, shadows: true, shadowReach: 1000, sound: false, volume: 0.8, shake: true, arrows: false, wispDraw: 2500, outlines: false, air: 12, edges: true, edgeReach: 300, edgeDebug: false, edgeWidth: 2, edgeSketch: 1, edgeWobble: 0.3, cloudRough: true, cloudRoughAmount: 1, cloudBrush: true, cloudBrushAmount: 1, cloudAO: true, cloudAOAmount: 1, cloudBrushSoft: 0.6, cloudBounce: true, cloudBounceAmount: 1 };
   try {
     if (localStorage.getItem('soar.camera') === 'body') o.sick = true;
     const saved = JSON.parse(localStorage.getItem('soar.options') ?? '{}') as Record<string, unknown>;
@@ -464,7 +464,7 @@ function applyOptions() {
   picture.clouds.toon.on = options.cloudStyle !== 'Realistic';
   picture.clouds.cardsOn = options.cloudStyle === 'Ghibli' || options.cloudStyle === 'Ghibli cards';
   picture.clouds.ballsOn = options.cloudStyle === 'Ghibli';
-  picture.clouds.paint(options.cloudRough ? options.cloudRoughAmount : 0, options.cloudBrush ? options.cloudBrushAmount : 0, options.cloudAO ? options.cloudAOAmount : 0);
+  picture.clouds.paint(options.cloudRough ? options.cloudRoughAmount : 0, options.cloudBrush ? options.cloudBrushAmount : 0, options.cloudAO ? options.cloudAOAmount : 0, options.cloudBrushSoft, options.cloudBounce ? options.cloudBounceAmount : 0);
   // The updrafts' lines: wisps of cloud (in the clouds' colours: lightWorld), or the orange lines and arrows.
   view.setArrows(options.arrows);
   view.setWispRange(options.wispDraw);
@@ -530,10 +530,13 @@ function applyOptions() {
   panel.choice(clouds, { label: 'Style', tip: 'Ghibli: every puff of a cloud a real ball in the world, roughened by noise, lit by the whole cloud\'s smooth form through a ramp from shadow to light, soft at its rim. Ghibli cards: the Ghibli Cloud blend\'s painted card, turned to the camera, one to each heap of a cloud. Ghibli puffs: the look on round volumes. Realistic: billowy volumes lit physically by the sun and sky, under the real sky', value: options.cloudStyle, choices: ['Ghibli', 'Ghibli cards', 'Ghibli puffs', 'Realistic'], set: (v) => { options.cloudStyle = v; applyOptions(); } });
   panel.toggle(clouds, { label: 'Rough edges', tip: 'Ghibli style: each cloud\'s edge cut rough, as monet paints her outline: bitten into in notches and frayed, along sploot\'s dry-brush grain, instead of fading out smoothly', value: options.cloudRough, set: (v) => { options.cloudRough = v; applyOptions(); } });
   panel.number(clouds, { label: 'Edge roughness', tip: 'How rough the clouds\' edges are cut (100%: as tuned)', value: options.cloudRoughAmount, min: 0, max: 2, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudRoughAmount = v; applyOptions(); } });
-  panel.toggle(clouds, { label: 'Brushed shadows', tip: 'Ghibli style: the clouds\' dark into shadow, and shadow into light, dragged on in dry-brush streaks (sploot\'s charcoal grain, as monet\'s rough changes are), each pixel one or the other, instead of a smooth gradient', value: options.cloudBrush, set: (v) => { options.cloudBrush = v; applyOptions(); } });
+  panel.toggle(clouds, { label: 'Brushed shadows', tip: 'Ghibli style: the clouds\' dark into shadow, and shadow into light, dragged on in brush streaks along sploot\'s charcoal grain (as monet\'s rough changes are), soft-edged as Brush softness says, instead of a smooth gradient', value: options.cloudBrush, set: (v) => { options.cloudBrush = v; applyOptions(); } });
   panel.number(clouds, { label: 'Brush width', tip: 'How wide a band the brushed change between shadow and light is dragged across (100%: as tuned)', value: options.cloudBrushAmount, min: 0, max: 2, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudBrushAmount = v; applyOptions(); } });
+  panel.number(clouds, { label: 'Brush softness', tip: 'How soft each brushed streak\'s edge is: 0, hard (each pixel shadow or light, posterized); 100%, soft as a wet brush, the tones blended along the grain', value: options.cloudBrushSoft, min: 0, max: 1, step: 0.05, reset: 0.6, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudBrushSoft = v; applyOptions(); } });
   panel.toggle(clouds, { label: 'Cloud occlusion', tip: 'Ghibli style: ambient occlusion between the clouds, darker where other cloud crowds close round, in the crevices between billows and under overhanging heaps', value: options.cloudAO, set: (v) => { options.cloudAO = v; applyOptions(); } });
   panel.number(clouds, { label: 'Occlusion strength', tip: 'How dark the occlusion between the clouds goes (100%: as tuned)', value: options.cloudAOAmount, min: 0, max: 2, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudAOAmount = v; applyOptions(); } });
+  panel.toggle(clouds, { label: 'Bounce light', tip: 'Ghibli style: light thrown back into the darkest of the clouds\' shadow side, off the sunlit cloud below and the lit heaps round about, so the shadow isn\'t dead: most on the undersides and the sides turned away', value: options.cloudBounce, set: (v) => { options.cloudBounce = v; applyOptions(); } });
+  panel.number(clouds, { label: 'Bounce strength', tip: 'How much light is thrown back into the darkest shadow (100%: as tuned)', value: options.cloudBounceAmount, min: 0, max: 2, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudBounceAmount = v; applyOptions(); } });
   panel.number(clouds, { label: 'Density', tip: 'How thick the clouds are: denser, more solid and darker in their shade', value: options.cloudDensity, min: 0.2, max: 3, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudDensity = v; applyOptions(); } });
   panel.number(clouds, { label: 'Billow size', tip: 'How big the billows the clouds are heaped from are (m): smaller, lumpier clouds', value: options.cloudBillow, min: 150, max: 1500, step: 10, reset: 430, format: (v) => `${Math.round(v)} m`, set: (v) => { options.cloudBillow = v; applyOptions(); } });
   panel.number(clouds, { label: 'Wisps', tip: 'How much the clouds\' edges are frayed into wisps', value: options.cloudWisps, min: 0, max: 1, step: 0.05, reset: 0.55, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudWisps = v; applyOptions(); } });
@@ -809,7 +812,7 @@ function listen() {
   if (diving && !heard.dive && clock - heard.diveAt > 1.5) { sound.play('dive'); heard.diveAt = clock; }
   heard.dive = diving;
   // Footsteps: as each foot comes down (the lower foot changes over), on her feet and going somewhere. Harder at a run.
-  const st = emma.state, feet = emma.feet;
+  const st = nessa.state, feet = nessa.feet;
   if (mode === 'ground' && !flyer.busy && st.speed > 0.4 && st.jump + st.fall < 0.3) {
     const lower = feet < -0.008 ? 'L' : feet > 0.008 ? 'R' : heard.foot;
     if (heard.foot && lower !== heard.foot) sound.play('step', 0.45 + 0.55 * Math.min(1, st.speed / 7), { rate: 0.95 + Math.min(0.12, st.speed * 0.015) });
@@ -940,7 +943,7 @@ function frame(now: number) {
   const a = acc / STEP, pp = flyer.prevPos, p = flyer.pos;
   flyer.renderAlpha = a;
   flyer.renderPos = [pp[0] + (p[0] - pp[0]) * a, pp[1] + (p[1] - pp[1]) * a, pp[2] + (p[2] - pp[2]) * a];
-  emma.update(flyer, dt);
+  nessa.update(flyer, dt);
   view.update(dt, camera.position);
   if (hurtFlash > 0) { hurtFlash = Math.max(0, hurtFlash - dt * 2.2); hurtEl.style.opacity = String(hurtFlash * hurtFlash); }
   gunnersView.update(gunnerBodies.update(gunners, camera.position, dt));
@@ -971,7 +974,7 @@ function frame(now: number) {
 requestAnimationFrame(frame);
 
 // For poking at in the console.
-Object.assign(window, { soar: { picture, flyer, world, camera, cam, emma, view, gunners, gunnerBodies, renderer, get timeScale() { return timeScale.value; }, set timeScale(v: number) { timeScale.value = v; } } });
+Object.assign(window, { soar: { picture, flyer, world, camera, cam, nessa, view, gunners, gunnerBodies, renderer, get timeScale() { return timeScale.value; }, set timeScale(v: number) { timeScale.value = v; } } });
 
 // --- The animation's state, as monet shows its pose blend, for watching the mechanics.
 const animEl = $('anim');
@@ -981,7 +984,7 @@ const signed = (w: number) => {
   return '·····'.slice(0, 5 + Math.min(n, 0)) + '█'.repeat(-Math.min(n, 0)) + '|' + '█'.repeat(Math.max(n, 0)) + '·····'.slice(Math.max(n, 0));
 };
 setInterval(() => {
-  const s = emma.state;
+  const s = nessa.state;
   const lines = [
     `stand ${bar(s.idle * (1 - s.jump - s.fall) * (1 - s.suit))} ${s.idle.toFixed(2)}`,
     `walk  ${bar(s.walk * (1 - s.jump - s.fall) * (1 - s.suit))} ${s.walk.toFixed(2)}`,
@@ -1026,7 +1029,7 @@ function followShadows() {
   picture.shadowsKept = true;
   sunRig.position.copy(p);
   // (Her and the gunners' meshes come and go as they load: looked over now and then, not every frame.)
-  if (shadowLook++ % 30 === 0) for (const root of [emma.root, emma.wings, gunnerBodies.group, gunnersView.group]) root.traverse((o) => { o.receiveShadow = true; });
+  if (shadowLook++ % 30 === 0) for (const root of [nessa.root, nessa.wings, gunnerBodies.group, gunnersView.group]) root.traverse((o) => { o.receiveShadow = true; });
 }
 let shadowKey = '', shadowLook = 0;
 const SHADOW_TMP = { dir: new THREE.Vector3(), zero: new THREE.Vector3(), up: new THREE.Vector3(0, 1, 0), north: new THREE.Vector3(0, 0, 1), rot: new THREE.Matrix4(), inv: new THREE.Matrix4(), p: new THREE.Vector3() };
