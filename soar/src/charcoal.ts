@@ -26,7 +26,8 @@ const vertex = /* glsl */ `
 
 const marks = /* glsl */ `
   uniform sampler2D tCharcoal;
-  uniform float portrait;
+  uniform float skin;
+  uniform float hair;
 
   // Blend along the three planes, including on the foreshortened sides
   // of the face. The same stroke can cross a seam in the colour atlas.
@@ -44,31 +45,36 @@ const marks = /* glsl */ `
 // Retain Soar's directional light, sky irradiance and shadow maps. Break
 // the boundaries of the light and half-tone with the same dry grain.
 const shade = /* glsl */ `
-  float tooth = charcoal(vPaper * 0.83) - 0.5;
-  float smudge = charcoal(vPaper * 0.21 + 0.14) - 0.5;
-  float stroke = charcoal(vPaper * vec3(0.46, 0.092, 0.42) + 0.32) - 0.5;
-  float grain = tooth * 0.68 + smudge * 0.35 + stroke * 0.33;
+  float tooth = charcoal(vPaper * 1.17) - 0.5;
+  float smudge = charcoal(vPaper * 0.29 + 0.14) - 0.5;
+  vec3 drag = vPaper;
+  drag.x += drag.y * (0.52 - 0.45 * hair);
+  drag.z -= drag.y * (0.46 - 0.4 * hair);
+  float stroke = charcoal(drag * vec3(0.77, 0.083, 0.71) + 0.32) - 0.5;
+  float grain = tooth * 0.58 + smudge * 0.2 + stroke * 0.43;
   float light = 0.4;
   #if NUM_DIR_LIGHTS > 0
     light = dot(normal, directionalLights[0].direction);
   #endif
   float facing = abs(dot(normal, geometryViewDir));
-  float edge = 1.0 - smoothstep(0.06, 0.29, facing + 0.16 * grain);
-  float rubbed = light + 0.33 * grain;
-  float halfTone = smoothstep(-0.25, -0.13, rubbed);
-  float lit = smoothstep(0.32, 0.43, rubbed);
-  vec3 shadow = vec3(0.49, 0.36, 0.42) + halfTone * vec3(0.30, 0.31, 0.27);
-  vec3 tone = mix(shadow, vec3(1.12, 1.025, 0.94), lit);
-  float strength = 1.0 - 0.27 * portrait;
-  tone *= 1.0 + (0.65 + 0.34 * (1.0 - lit)) * grain;
-  tone *= 1.0 - 0.83 * edge;
-  outgoingLight *= mix(vec3(1.0), max(vec3(0.035), tone), strength);
+  float edge = 1.0 - smoothstep(0.086, 0.236, facing + 0.13 * grain);
+  float rubbed = light + (0.28 - 0.16 * skin) * grain;
+  float halfTone = smoothstep(-0.17, -0.06, rubbed);
+  float lit = smoothstep(0.285, 0.37, rubbed);
+  vec3 shadow = vec3(0.44, 0.32, 0.38) + halfTone * vec3(0.37, 0.38, 0.33);
+  vec3 tone = mix(shadow, vec3(1.14, 1.035, 0.92), lit);
+  float pressure = (0.42 + 0.53 * (1.0 - lit)) * (1.0 - 0.63 * skin);
+  tone = mix(tone, vec3(1.12, 1.055, 1.0), 0.31 * skin);
+  tone *= 1.0 + pressure * grain;
+  tone *= 1.0 - 0.93 * edge;
+  outgoingLight *= max(vec3(0.035), tone);
 `;
 
-export function charcoalMaterial(material: THREE.MeshLambertMaterial, grain: THREE.Texture, face = false) {
+export function charcoalMaterial(material: THREE.MeshLambertMaterial, grain: THREE.Texture, name = '') {
   material.onBeforeCompile = (shader) => {
     shader.uniforms.tCharcoal = { value: grain };
-    shader.uniforms.portrait = { value: face ? 1 : 0 };
+    shader.uniforms.skin = { value: name === 'portrait' ? 1 : /^(skin|feet|face)$/.test(name) ? 0.72 : 0 };
+    shader.uniforms.hair = { value: name === 'hair' ? 1 : 0 };
     shader.vertexShader = coordinates + shader.vertexShader.replace('#include <begin_vertex>', vertex + '\n#include <begin_vertex>');
     shader.fragmentShader = coordinates + marks + shader.fragmentShader.replace('#include <opaque_fragment>', shade + '\n#include <opaque_fragment>');
   };

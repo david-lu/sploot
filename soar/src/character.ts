@@ -185,7 +185,7 @@ export class Character {
           const s = m as THREE.MeshStandardMaterial;
           if (s.map) s.map.anisotropy = 8;
           const material = new THREE.MeshLambertMaterial({ map: s.map, color: s.color, alphaTest: s.alphaTest, side: s.side });
-          return charcoalMaterial(material, grain, s.name === 'portrait');
+          return charcoalMaterial(material, grain, s.name);
         });
         mesh.material = Array.isArray(mesh.material) ? flat : flat[0];
       }

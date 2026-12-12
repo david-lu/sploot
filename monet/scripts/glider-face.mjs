@@ -59,7 +59,7 @@ const ink = [36, 22, 22], umber = [96, 46, 33], sienna = [135, 63, 44];
 // Half a portrait, mirrored across the bridge. Coordinates below are in
 // thousandths of a model unit, relative to the line through the eyes.
 function pigment(x, y) {
-  const colour = [165, 117, 93];
+  const colour = [172, 115, 80];
   const wash = (rgb, amount) => {
     const a = clamp(amount);
     for (let k = 0; k < 3; k++) colour[k] += (rgb[k] - colour[k]) * a;
@@ -72,40 +72,49 @@ function pigment(x, y) {
 
   // A little reflected colour under the lower lid and a warm socket wash.
   const u = (x - 52) / 155, t = clamp(u), arc = 4 * t * (1 - t);
-  const corner = 14 * u - 9;
-  const lid = corner + 26 * arc + tooth, lower = corner - 32 * arc;
+  const corner = 7 * u - 3;
+  const lid = corner + 28 * arc + tooth, lower = corner - 34 * arc ** 0.87;
   wash(umber, 0.44 * bell((x - 117) / 104, (y - lid - 9) / 38));
   wash(sienna, 0.36 * bell((x - 104) / 72, (y - lower + 5) / 14));
   if (u >= 0 && u <= 1) {
     if (y <= lid && y >= lower) {
-      wash([255, 241, 204], 1);
+      wash([255, 249, 224], 1);
       wash([177, 130, 97], 0.6 * clamp((y - lid + 10) / 9));
-      const r = Math.hypot(x - 125, y - 6);
-      wash([99, 63, 34], 36 - r);
-      wash([136, 83, 42], 0.78 * clamp((5 - y) / 28) * clamp(32 - r));
+      const r = Math.hypot(x - 125, y - 7);
+      wash([91, 58, 30], 36 - r);
+      wash([128, 80, 39], 0.78 * clamp((5 - y) / 28) * clamp(32 - r));
       line([66, 38, 24], r - 34, 1.1);
-      wash([25, 17, 15], 12.5 - r);
+      wash([25, 17, 15], 11.2 - r);
     }
     line(umber, y - lower + tooth, 0.65 + 1.2 * arc);
     line(umber, y - lid - 15 - 3 * arc, 0.9 * arc, 0.85);
     if (u < 0.82) line(umber, y - lower + 13 + 4 * arc, 0.7, 0.52 * arc);
   }
   if (u >= 0 && u < 1.15) {
-    const flick = u > 1 ? 5 + 48 * (u - 1) : lid;
-    const width = (1.2 + 3.3 * t + 1.2 * arc) * clamp((1.15 - u) / 0.17);
+    const flick = u > 1 ? 4 + 32 * (u - 1) : lid;
+    const width = (1.4 + 3.7 * t + 1.2 * arc) * clamp((1.15 - u) / 0.17);
     line(ink, y - flick - 0.7 * width, width);
   }
   // The brow rises gently above the inside corner and tapers at the temple.
   const b = (x - 39) / 174;
   if (b > 0 && b < 1) {
-    const rise = 40 + 31 * 4 * b * (1 - b) + 9 * b;
-    const pressure = (8 - 5 * b) * clamp(b * 9) * clamp((1 - b) * 5);
+    const rise = 39 + 42 * 4 * b * (1 - b) + 9 * b;
+    const pressure = (9 - 5.5 * b) * clamp(b * 9) * clamp((1 - b) * 5);
     line(ink, y - rise + tooth, pressure);
     line(umber, y - rise - pressure - 2 + 2 * tooth, 0.65, 0.65);
   }
 
   // Fine nostril and lip accents survive the flatter light on the face.
-  if (x < 34) line(umber, y + 117 - 8 * Math.sin(x * 0.094), 1.8 * Math.sin(x * 0.093));
+  if (x < 36) {
+    const a = Math.sin(x * 0.087);
+    line(umber, y + 118 - 9 * a, 2.8 * a);
+    wash(umber, 0.15 * bell((x - 22) / 18, (y + 112) / 5));
+  }
+  if (y > -105 && y < 56) {
+    const k = (y + 105) / 161;
+    const bridge = 25 + 19 * k ** 3 - 19 * Math.sin(k * 3.1);
+    wash(umber, 0.32 * bell((x - bridge - 12) / 12, (y + 8) / 62));
+  }
   const lip = y + 185 - 3 * (x / 66) ** 2;
   if (x < 68) {
     const f = 1 - (x / 68) ** 2;
