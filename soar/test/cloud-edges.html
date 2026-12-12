@@ -29,7 +29,8 @@
   backdrop.position.set(0, 400, -500);
   scene.add(wall, backdrop);
   await loaded;
-  picture.light(sun, new THREE.LightProbe(), 1);
+  const sky = new THREE.LightProbe();
+  picture.light(sun, sky, 1);
   picture.setPaint(2.5, 45);
   picture.clouds.setEdgeSoftness(0.6);
 
@@ -37,6 +38,26 @@
   // left, and only darken them on the right. Allow small variations from the paint filter and SMAA.
   const output = document.querySelector('#results');
   output.textContent = '';
+  // The strength slider only changes cast shadows. Softness redistributes light
+  // between sun and sky without changing the meter or flattening the cloud edge.
+  function sampleLight(strength, softness) {
+    sun.shadow.intensity = strength;
+    picture.lightSoftness = softness;
+    picture.light(sun, sky, 10);
+    const fill = sky.sh.getIrradianceAt(new THREE.Vector3(0, 1, 0), new THREE.Vector3());
+    return {
+      cast: picture.cloudShadows.u('sunShare').value.clone(), fill: fill.length(),
+      direct: sun.color.g * sun.intensity, exposure: renderer.toneMappingExposure,
+      ao: picture.ao.uniforms.get('skyShare').value,
+    };
+  }
+  const hard = sampleLight(1, 0), soft = sampleLight(1, 1);
+  const half = sampleLight(0.5, 1), off = sampleLight(0, 1);
+  const lightOK = soft.fill > hard.fill && soft.direct < hard.direct && soft.cast.x > soft.cast.z
+    && Math.abs(soft.exposure - hard.exposure) < 1e-5 && soft.ao === off.ao
+    && soft.cast.distanceTo(half.cast.multiplyScalar(2)) < 1e-6 && off.cast.length() === 0;
+  output.textContent += `lighting controls  ${lightOK ? 'PASS' : 'FAIL'}\n`;
+  sampleLight(0.62, 0.56);
   const metresPerPixel = 2 * 80 * Math.tan(camera.fov * Math.PI / 360) / 160;
   function checkWall(stacked, ratio, sharp) {
     picture.setBloom(stacked);

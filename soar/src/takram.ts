@@ -148,6 +148,8 @@ export class Picture {
    * blue). An artistic fill, kept the sky's colour.
    */
   skyLightScale = 3.2;
+  /** Diffuse light in the shade and the breadth of the clouds’ transition into sun (0–1). */
+  lightSoftness = 0;
   /** How rich the sky's light on the world is drawn (1: as it measures; more: bluer, a little violet: the shadows' colour). */
   shadowColour = 1.5;
   /** How far the sky's light is the same on every face (1: one colour of shadow, a wall's and a cast one's alike; 0: by the way each faces, as it measures). */
@@ -181,8 +183,6 @@ export class Picture {
   /** What's see-through and belongs among the clouds (the updrafts' wisps): drawn after them (see SeeThroughPass). */
   readonly wisps: SeeThroughPass;
   private player?: { roots: THREE.Object3D[]; at: THREE.Vector3; on: boolean };
-  /** The sun's share of the light on the world (main.ts works it out): what a cloud's shadow takes off. */
-  sunShare = 0.7;
   private readonly playerRT = new THREE.WebGLRenderTarget(PLAYER_MAP, PLAYER_MAP, { depthTexture: new THREE.DepthTexture(PLAYER_MAP, PLAYER_MAP, THREE.FloatType) });
   // (Its depth from 3 m sunward of her to 150 m past her: tight, so its bias is centimetres, not tens of them, and
   // her shadow starts at her feet even under a low sun.)
@@ -324,7 +324,8 @@ export class Picture {
     }
     // Metered on the light on level ground (the sun's, by its height, and the sky's from above): but no lower than
     // the sun's on a steep face of a third, as the clouds and the sky stay sunlit when the ground's raked.
-    const up = Math.max(this.sunDir.y / this.sunDir.length(), 0.35 * Math.min(1, Math.max(0, this.sunDir.y / this.sunDir.length() + 0.05) / 0.05));
+    const elevation = this.sunDir.y / Math.max(this.sunDir.length(), 1e-6);
+    const up = Math.max(elevation, 0.35 * THREE.MathUtils.clamp((elevation + 0.05) / 0.05, 0, 1));
     const v = new THREE.Vector3();
     sky.sh.getIrradianceAt(UP, v);
     const lum = (r: number, g: number, b: number) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
@@ -344,11 +345,20 @@ export class Picture {
     // (Under the painted sky, as the sun goes: the world lit by that sky's glow, so the buildings and she aren't cut
     // out black against it, as takram's twilight alone leaves them.)
     {
-      const dusk = 1 - THREE.MathUtils.smoothstep(this.sunDir.y / Math.max(this.sunDir.length(), 1e-6), -0.02, 0.14);
+      const dusk = 1 - THREE.MathUtils.smoothstep(elevation, -0.02, 0.14);
       const mid = this.painted.uniforms.get('paintMid')!.value as THREE.Color, low = this.painted.uniforms.get('paintHorizon')!.value as THREE.Color;
       const c0 = sky.sh.coefficients[0];
       c0.x += (mid.r + low.r) * 1.1 * dusk; c0.y += (mid.g + low.g) * 1.1 * dusk; c0.z += (mid.b + low.b) * 1.1 * dusk;
     }
+    // Shift the balance toward skylight after metering so the eye doesn't darken the
+    // whole picture in response. The fill keeps the chosen shadow colour, even at dusk.
+    sky.sh.scale(1 + 1.8 * this.lightSoftness);
+    sun.intensity = 1 - 0.12 * this.lightSoftness;
+    // Keep the lit planes warm against the extra blue fill. Low sun is already warm.
+    const warmth = this.lightSoftness * THREE.MathUtils.smoothstep(elevation, 0.08, 0.6);
+    sun.color.r *= 1 + 0.22 * warmth;
+    sun.color.b *= 1 - 0.6 * warmth;
+    this.clouds.lightSoftness = this.lightSoftness;
     // The shadows' colour: the sky's light richer than it measures, and turned a little to violet. A painter's
     // shadows are the sky's colour, plainly (cool against the sun's warm light: the split that makes daylight read
     // as daylight), where the measured sky light on warm concrete comes out a neutral grey-green.
@@ -382,6 +392,17 @@ export class Picture {
       c[0].lerp(TMP.multiplyScalar(1 / 0.886227), k);
       for (let i = 1; i < 9; i++) c[i].multiplyScalar(1 - k);
     }
+    // On level ground the cloud and player shadows remove the sun's share of each
+    // channel, leaving cool skylight on a warm roof. AO depends on the fill alone.
+    const direct = sun.intensity * Math.max(elevation, 0);
+    const share = (beam: number, fill: number) => {
+      const d = Math.max(beam * direct, 0);
+      return 0.9 * d / Math.max(d + Math.max(fill, 0), 1e-6);
+    };
+    const { r, g, b } = sun.color, { x, y, z } = sky.sh.getIrradianceAt(UP, TMP);
+    this.ao.skyShare = 1 - share(lum(r, g, b), lum(x, y, z));
+    const cast = this.cloudShadows.u('sunShare').value as THREE.Vector3;
+    cast.set(share(r, x), share(g, y), share(b, z)).multiplyScalar(sun.shadow.intensity);
     // (The world's haze and its fade at the draw distance, in the aerial perspective: from the clouds' settings.)
     const au = this.aerial.uniforms as unknown as Map<string, THREE.Uniform>, cu = this.clouds.uniforms;
     au.get('soarHazeBeta')!.value = cu.get('hazeBeta')!.value;
@@ -476,8 +497,6 @@ export class Picture {
       r.setRenderTarget(null);
       this.scene.background = bg; this.scene.fog = f;
     }
-    this.cloudShadows.uniforms.get('sunShare')!.value = this.sunShare;
-    this.ao.skyShare = 1 - this.sunShare;
     // (The composer's buffers follow the canvas: its size, and the pixel ratio the pace sets.)
     r.getSize(SIZE);
     const ratio = r.getPixelRatio();

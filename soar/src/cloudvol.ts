@@ -164,7 +164,8 @@ export class CloudShadowEffect extends Effect {
       ${SURFACE_DEPTH_GLSL}
       uniform mat4 csProjInv, csViewInv;
       uniform vec3 csSun;
-      uniform float sunShare, csFar, cloudShade;
+      uniform vec3 sunShare;
+      uniform float csFar, cloudShade;
       uniform highp sampler2DShadow tPlayer;
       uniform mat4 playerViewProj;
       uniform float playerOn, playerBias;
@@ -181,7 +182,7 @@ export class CloudShadowEffect extends Effect {
       void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth, out vec4 outputColor) {
         outputColor = inputColor;
         float dSurface = surfaceDepth(uv, depth, inputColor.a);
-        if (dSurface >= 1.0 || sunShare <= 0.0) return;
+        if (dSurface >= 1.0 || all(lessThanEqual(sunShare, vec3(0.0)))) return;
         vec4 v = csProjInv * vec4(uv * 2.0 - 1.0, dSurface * 2.0 - 1.0, 1.0);
         vec3 p = (csViewInv * vec4(v.xyz / v.w, 1.0)).xyz;
         float d = length(v.xyz / v.w);
@@ -189,13 +190,13 @@ export class CloudShadowEffect extends Effect {
         // under them) and past her. One share of the light taken off for both, so under a cloud she casts none.
         float sun = d > csFar ? 1.0 : mix(1.0, sunThrough(p + csSun * 2.0, csSun), cloudShade);
         sun *= pastPlayer(p);
-        outputColor.rgb *= mix(1.0, sun, sunShare);
+        outputColor.rgb *= 1.0 - (1.0 - sun) * sunShare;
       }`, {
       attributes: EffectAttribute.DEPTH,
       uniforms: new Map<string, THREE.Uniform>(Object.entries({
         ...field.uniforms,
         csProjInv: new THREE.Uniform(new THREE.Matrix4()), csViewInv: new THREE.Uniform(new THREE.Matrix4()),
-        csSun: new THREE.Uniform(new THREE.Vector3()), sunShare: new THREE.Uniform(0.7), csFar: new THREE.Uniform(8000), cloudShade: new THREE.Uniform(0.62),
+        csSun: new THREE.Uniform(new THREE.Vector3()), sunShare: new THREE.Uniform(new THREE.Vector3()), csFar: new THREE.Uniform(8000), cloudShade: new THREE.Uniform(0.62),
         tPlayer: new THREE.Uniform(null), playerViewProj: new THREE.Uniform(new THREE.Matrix4()), playerOn: new THREE.Uniform(0), playerBias: new THREE.Uniform(0.0004),
       })),
     });
@@ -283,6 +284,7 @@ export class CloudsEffect extends Effect {
   readonly toon = { ramp: [0, 1, 2, 3].map(() => new THREE.Color()), blue: new THREE.Color(), white: new THREE.Color() };
   /** The buildings' shadows fall on the clouds too (the sun's shadow map), when there is one. */
   shadowLight: THREE.DirectionalLight | null = null;
+  set lightSoftness(value: number) { this.ballMat.uniforms.lightSoftness.value = value; }
   private ballRT: THREE.WebGLRenderTarget | null = null;
   private readonly ballScene = new THREE.Scene();
   private readonly ballMat: THREE.RawShaderMaterial;
@@ -358,6 +360,7 @@ export class CloudsEffect extends Effect {
         viewProj: { value: new THREE.Matrix4() }, focal: { value: 1000 }, shadowFar: { value: 1000 }, tDetail: uniforms.tDetail, tPuff: uniforms.tPuff, puffMin: uniforms.puffMin, puffMax: uniforms.puffMax,
         camPos: uniforms.camPos, sunDir: uniforms.sunDir, cloudSize: cardUniforms.cloudSize,
         daylight: cardUniforms.daylight, cardShade: cardUniforms.cardShade,
+        shadowStrength: { value: 1 }, lightSoftness: { value: 0 },
         tShadow: uniforms.tShadow, shadowMatrix: uniforms.shadowMatrix, toonRamp: uniforms.toonRamp,
         tBrush: { value: null }, roughEdge: { value: 0 }, brushShadow: { value: 0 }, cloudAO: { value: 0 }, brushSoft: { value: 1 }, edgeSoft: { value: 0.5 }, litNoise: { value: 0.15 }, puffBlend: { value: 0.85 }, billows: { value: 1 }, bands: { value: 0 }, cloudBounce: { value: 0 }, bounceColour: { value: new THREE.Color(1, 0.9, 0.8) },
       },
@@ -650,7 +653,10 @@ export class CloudsEffect extends Effect {
     if (this.ballRT.width !== cw || this.ballRT.height !== ch) this.ballRT.setSize(cw, ch);
     const focal = (ch / 2) / Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2);
     this.ballMat.uniforms.focal.value = focal;
-    if (shadow) this.ballMat.uniforms.shadowFar.value = (shadow.camera as THREE.OrthographicCamera).right;
+    if (shadow) {
+      this.ballMat.uniforms.shadowFar.value = (shadow.camera as THREE.OrthographicCamera).right;
+      this.ballMat.uniforms.shadowStrength.value = shadow.intensity;
+    }
     this.placeBalls(cam, cp, focal);
     // (Their own near plane, metres out: the depth buffer's fineness spent on the kilometres the clouds are at.)
     const P = this.ballProj.copy(cam.projectionMatrix), near = 4, farZ = cam.far;
@@ -777,7 +783,7 @@ const BALL_FRAG = /* glsl */ `
   uniform vec3 puffMin, puffMax;
   uniform vec3 camPos, sunDir;
   uniform vec2 cloudSize;
-  uniform float daylight, cardShade, shadowFar;
+  uniform float daylight, cardShade, shadowFar, shadowStrength, lightSoftness;
   uniform vec3 toonRamp[4];
   uniform float bands;
   // The shadow's tones in so many flat bands (bands; under 1, smooth): each step a narrow blend, which the
@@ -1003,7 +1009,7 @@ const BALL_FRAG = /* glsl */ `
     float ndv = clamp(dot(N, V), 0.0, 1.0);
     float beam = sunlight(vWorld);
     #ifdef SHADOWS
-      beam *= pastBuildings(vWorld);
+      beam *= mix(1.0, pastBuildings(vWorld), shadowStrength);
     #endif
 
     // Broad skylight falls off where cloud fills the surrounding 200 m. Local
@@ -1022,7 +1028,9 @@ const BALL_FRAG = /* glsl */ `
     baseLight = mix(baseLight * 0.5 - 0.02, baseLight, daylight);
     float grain = ((nf - 0.5) * 0.04 + (nz - 0.5) * 0.07) * fine;
     float light = baseLight + grain;
-    float sun = smoothstep(-0.42, 0.52, light);
+    // Widen the transition in light space, keeping the brush marks and silhouette fixed.
+    float penumbra = 0.22 * lightSoftness;
+    float sun = smoothstep(-0.42 - penumbra, 0.52 + penumbra, light);
     // Carry the same brush marks through both the shadow break and the highlights.
     float dab = 0.0;
     if (brushShadow > 0.0) {
@@ -1041,20 +1049,21 @@ const BALL_FRAG = /* glsl */ `
         float paint = 1.3 * mix(d1, d2, fr) + 0.7 * mix(d2, d3, fr) - 1.0;
         dab = weight * reach * (paint + 0.06 * (g1 - 0.5) * far_);
         // (Each touch's own edge: Brush softness, from a knife's to a wet brush's.)
-        float es = mix(0.012, 0.11, min(brushSoft * 0.5, 1.0)) + fwl;
+        float es = mix(0.012, 0.11, min(brushSoft * 0.5, 1.0)) + fwl + penumbra;
         sun = mix(sun, smoothstep(-0.068 - es, 0.28 + es, light + dab), weight * min(1.80 * brushShadow, 0.89));
       }
     }
     // The deepest folds receive cool skylight and a little reflected warmth.
     float shade = mix(dark, smoothstep(0.25, 0.70, dark), 0.62);
-    vec3 shadow = mix(toonRamp[0] * vec3(0.45, 0.53, 0.75), toonRamp[1], banded(shade));
+    vec3 fold = mix(vec3(0.45, 0.53, 0.75), vec3(1.0), lightSoftness);
+    vec3 shadow = mix(toonRamp[0] * fold, toonRamp[1], banded(shade));
     shadow = mix(shadow, toonRamp[2], 0.18 * (bands < 0.5 ? smoothstep(0.66, 1.0, exposed) : smoothstep(0.8, 0.86, exposed)));
     // Bounce light: the darkest of the shadow side lifted by light thrown back into it, off the sunlit sea of cloud
     // below and the lit heaps round about, as a painter puts a reflected light into a shadow so it isn't dead: most on
     // the undersides and the sides turned from the eye (where it's caught edge-on), in its own colour (an option).
     if (cloudBounce > 0.0) {
       float darkest = 1.0 - smoothstep(0.0, 0.65, dark);
-      float sunSm = smoothstep(-0.42, 0.52, baseLight);
+      float sunSm = smoothstep(-0.42 - penumbra, 0.52 + penumbra, baseLight);
       float catches = 0.35 + 0.65 * clamp(-0.75 * Nb.y + 0.45 * (1.0 - ndv), 0.0, 1.0);
       float b = cloudBounce * darkest * catches * (1.0 - sunSm);
       shadow = mix(shadow, bounceColour, clamp(0.13 * b, 0.0, 0.45));

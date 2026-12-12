@@ -91,6 +91,10 @@ What makes the picture read as a painting rather than a render, and where each p
 - **Paint filter** (takram.ts `PaintEffect`; *Paint filter*, *Paint from*): the same filter over the finished
   picture, after the tone curve and before the antialiasing, falling away to nothing near the camera so she's a cel
   on a painted background. A far tower's windows go to brush dabs. About 3 ms a frame; 0 turns its pass off.
+- **Lighting** (Options → Lighting). **Shadow strength** controls the shadows cast by buildings, the character
+  and clouds. At 0% the forms still have a shaded side. Raise **Light softness** to fill that side with
+  skylight and broaden the transition into sunlight across the clouds. Each preset sets both controls.
+  Clear day starts at 62% strength and 56% softness. Custom settings persist between visits.
 - **Shadow colour** (takram.ts `shadowColour`): the sky's light on the world drawn richer and a little violet, so
   shadows are the sky's colour against the sun's warm light.
 - **Clouds** (cloudvol.ts, paintsky.ts): lit by the puffs' smooth union (*Blend overlaps*); the shadow's edge laid on
