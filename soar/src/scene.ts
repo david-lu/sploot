@@ -8,6 +8,7 @@
  */
 
 import * as THREE from 'three';
+import { CLOUD_VISIBILITY_GLSL } from './cloudDepth';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { type Updraft, type World, lineWidth, random, sampleLine, updraftCentre } from './world';
 
@@ -509,11 +510,9 @@ function wispMaterial(): THREE.ShaderMaterial {
       uniform float fogFar;
       #ifdef AFTER_CLOUDS
         uniform sampler2D tSceneDepth;
-        uniform sampler2D tCloudCol;
-        uniform sampler2D tCloudDist;
+        ${CLOUD_VISIBILITY_GLSL}
         uniform vec2 uRes;
         uniform mat4 uProjInv;
-        uniform float uCardDist;
       #endif
       varying vec3 vWorld;
       varying vec3 vAlong;
@@ -543,12 +542,7 @@ function wispMaterial(): THREE.ShaderMaterial {
             vec4 vp = uProjInv * vec4(suv * 2.0 - 1.0, sd * 2.0 - 1.0, 1.0);
             if (here > length(vp.xyz / vp.w)) discard;
           }
-          float ca = texture2D(tCloudCol, suv).a;
-          if (ca > 0.01) {
-            float front = texture2D(tCloudDist, suv).x;
-            if (uCardDist > 0.5) front /= ca;
-            a *= 1.0 - ca * smoothstep(front - 30.0, front + 30.0, here);
-          }
+          a *= throughCloud(suv, here, 30.0);
         #endif
         gl_FragColor = vec4(mix(uShade, uSun, 0.35 + 0.65 * x * step(x, 1.0)), a);
         #include <tonemapping_fragment>

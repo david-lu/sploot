@@ -28,7 +28,8 @@ export const PAINTED_SKY_GLSL = /* glsl */ `
   vec3 paintedSky(vec3 d, vec3 up, vec3 sun, bool disc) {
     float h = dot(d, up);
     // (Below the horizon, the sky again, mirrored: soar's world floats in it.)
-    // (Its glow mirrored with it, but not the disc: one sun.)
+    // Use the actual angular distance for the halo so it falls away below the horizon.
+    float mu = clamp(dot(d, sun), 0.0, 1.0);
     if (h < 0.0) { d -= 2.0 * h * up; h = -h; disc = false; }
     vec3 c = mix(paintHorizon, paintMid, smoothstep(0.0, 0.3, h));
     c = mix(c, paintZenith, smoothstep(0.2, 0.95, h));
@@ -40,8 +41,7 @@ export const PAINTED_SKY_GLSL = /* glsl */ `
     c = mix(c, paintGlow, low * pow(0.5 + 0.5 * az, 2.5) * paintAmount.x);
     c = mix(c, paintAnti, low * smoothstep(0.0, 1.0, -az) * paintAmount.y);
     // A glow round the sun, and its disc.
-    float mu = max(dot(d, sun), 0.0);
-    c += paintGlow * (0.25 * pow(mu, 10.0) + 0.5 * pow(mu, 90.0)) * paintAmount.z;
+    c += paintGlow * (0.08 * pow(mu, 24.0) + 0.24 * pow(mu, 150.0)) * paintAmount.z;
     if (disc) c += paintSun * smoothstep(0.99985, 0.99993, mu);
     return c;
   }`;
@@ -142,7 +142,7 @@ export class PaintedSky {
     const m = lerp3(a.amount, b.amount, t);
     (u.get('paintAmount')!.value as THREE.Vector3).set(m[0], m[1], m[2]);
     // (The disc: far brighter than anything, for the bloom to find; as the sun's own light dims, so does it.)
-    (u.get('paintSun')!.value as THREE.Color).copy(u.get('paintGlow')!.value as THREE.Color).multiplyScalar(40 * sunRadiance);
+    (u.get('paintSun')!.value as THREE.Color).copy(u.get('paintGlow')!.value as THREE.Color).multiplyScalar(16 * sunRadiance);
     // (After dark the physical sky's, with its stars and moon.)
     u.get('paintDay')!.value = THREE.MathUtils.smoothstep(elev, -0.16, -0.08);
   }

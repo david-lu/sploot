@@ -1,0 +1,106 @@
+<!doctype html>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<title>Soar cloud edge regression</title>
+<pre id="results">Loading the renderer…</pre>
+<script type="module">
+  // Run at /test/cloud-edges.html on Soar's Vite server. This needs WebGL2 with real MSAA resolves.
+  import * as THREE from 'three';
+  import { Picture } from '../src/takram';
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setSize(256, 160);
+  document.body.append(renderer.domElement);
+  const gl = renderer.getContext();
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(45, 256 / 160, 0.1, 8000);
+  camera.position.set(0, 400, 600);
+  const sun = new THREE.DirectionalLight();
+  sun.position.set(0.2, 0.5, 1);
+  const loaded = new Promise(resolve => { THREE.DefaultLoadingManager.onLoad = resolve; });
+  const picture = new Picture(renderer, scene, camera, sun.position, '/', [
+    { min: [-550, -150, -180], max: [550, 950, 180], shape: 'ball' }
+  ]);
+  const wall = new THREE.Mesh(new THREE.PlaneGeometry(36, 110), new THREE.MeshBasicMaterial({ color: 0 }));
+  wall.rotation.z = 0.2;
+  // The second wall is fully behind the cloud. It fills the other MSAA samples at the silhouette
+  // with a different depth, even though the cloud should completely hide it.
+  const backdrop = new THREE.Mesh(new THREE.PlaneGeometry(1800, 1200), wall.material);
+  backdrop.position.set(0, 400, -500);
+  scene.add(wall, backdrop);
+  await loaded;
+  picture.light(sun, new THREE.LightProbe(), 1);
+  picture.setPaint(2.5, 45);
+  picture.clouds.setEdgeSoftness(0.6);
+
+  // A dark wall moving right across a stationary, bright cloud should only brighten pixels on the
+  // left, and only darken them on the right. Allow small variations from the paint filter and SMAA.
+  const output = document.querySelector('#results');
+  output.textContent = '';
+  const metresPerPixel = 2 * 80 * Math.tan(camera.fov * Math.PI / 360) / 160;
+  function checkWall(stacked, ratio, sharp) {
+    picture.setBloom(stacked);
+    backdrop.visible = stacked;
+    renderer.setPixelRatio(ratio);
+    picture.clouds.sharp = sharp;
+    picture.clouds.outline(2, 0, 0.5, ratio);
+    const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+    let a = new Uint8Array(w * h * 4), b = new Uint8Array(a.length);
+    let reversals = 0, changes = 0, largest = 0;
+    for (let i = 0; i <= 24; i++) {
+      wall.position.set(i / 8 * metresPerPixel, 400, 520);
+      picture.render(0);
+      gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b);
+      if (i > 0) for (let p = 0; p < a.length; p += 4) {
+        const delta = (b[p] - a[p]) * (p / 4 % w < w / 2 ? 1 : -1);
+        largest = Math.max(largest, Math.abs(delta));
+        if (delta > 20) changes++;
+        if (delta < -20) reversals++;
+      }
+      [a, b] = [b, a];
+    }
+    // Now put the wall behind the opaque centre of the cloud. It should disappear entirely.
+    const centre = 4 * (h / 2 * w + w / 2);
+    const foreground = a[centre];
+    wall.position.set(0, 400, -400);
+    picture.render(0);
+    gl.readPixels(w / 2, h / 2, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, b);
+    const occluded = b[0] > foreground + 100;
+    // A full-pixel pop in the right direction is still a failure.
+    const ok = gl.getError() === gl.NO_ERROR && occluded && changes >= h && reversals === 0 && largest < 110;
+    output.textContent += `${stacked ? 'stacked' : 'single'} ${ratio}×${sharp ? ' sharp' : ''}  ${ok ? 'PASS' : 'FAIL'}  ${reversals} reversals in ${changes} forward changes, largest step ${largest}\n`;
+  }
+  for (const stacked of [true, false]) {
+    for (const [ratio, sharp] of [[1, false], [1.5, false], [2, false], [2, true]]) checkWall(stacked, ratio, sharp);
+  }
+
+  // A post thinner than a pixel can miss the resolved depth in an entire column. Compare the light
+  // it removes from a strip with the unobstructed cloud. The post must never disappear.
+  renderer.setPixelRatio(1);
+  picture.clouds.sharp = false;
+  picture.clouds.outline(2, 0, 0.5, 1);
+  wall.rotation.z = 0;
+  wall.scale.x = 0.75 * metresPerPixel / 36;
+  const strip = new Uint8Array(12 * 80 * 4);
+  function brightness() {
+    picture.render(0);
+    gl.readPixels(123, 40, 12, 80, gl.RGBA, gl.UNSIGNED_BYTE, strip);
+    let total = 0;
+    for (let p = 0; p < strip.length; p += 4) total += strip[p];
+    return total / 80;
+  }
+  for (const stacked of [true, false]) {
+    backdrop.visible = stacked;
+    wall.visible = false;
+    const clear = brightness();
+    wall.visible = true;
+    let lost = 0;
+    for (let i = 0; i <= 16; i++) {
+      wall.position.set(i / 8 * metresPerPixel, 400, 520);
+      if (clear - brightness() < 20) lost++;
+    }
+    const ok = gl.getError() === gl.NO_ERROR && lost === 0;
+    output.textContent += `${stacked ? 'stacked' : 'single'} thin post  ${ok ? 'PASS' : 'FAIL'}  ${lost} missing frames\n`;
+  }
+  if (output.textContent.includes('FAIL')) throw new Error(output.textContent);
+</script>

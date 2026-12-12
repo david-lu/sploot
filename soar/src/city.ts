@@ -19,6 +19,7 @@
  * Without the file the boxes stay as they were.
  */
 import * as THREE from 'three';
+import { CLOUD_VISIBILITY_GLSL } from './cloudDepth';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import type { SolidPiece } from './solid';
@@ -292,7 +293,7 @@ export class City {
    */
   drawEdgesAfterWorld(layer: number, uniforms: Record<string, THREE.IUniform>) {
     this.edges.layer = layer;
-    for (const k of ['tSceneDepth', 'tCloudCol', 'tCloudDist', 'uRes', 'uProjInv'] as const) (EDGE_UNIFORMS as Record<string, THREE.IUniform>)[k] = uniforms[k];
+    for (const k of ['tSceneDepth', 'tCloudDist', 'uRes', 'uProjInv'] as const) (EDGE_UNIFORMS as Record<string, THREE.IUniform>)[k] = uniforms[k];
     EDGE_UNIFORMS.after.value = 1;
     for (const k of this.kinds) if (k.edges) { k.edges.lines.layers.set(layer); (k.edges.lines.material as THREE.Material).depthTest = false; }
   }
@@ -625,7 +626,7 @@ const EDGE_UNIFORMS = {
   strokeMap: { value: null as THREE.Texture | null },
   /** Drawn after the world (1), seen through its depth (see drawEdgesAfterWorld), or with it (0). */
   after: { value: 0 },
-  tSceneDepth: { value: null as THREE.Texture | null }, tCloudCol: { value: null as THREE.Texture | null }, tCloudDist: { value: null as THREE.Texture | null },
+  tSceneDepth: { value: null as THREE.Texture | null }, tCloudDist: { value: null as THREE.Texture | null },
   uRes: { value: new THREE.Vector2(1, 1) }, uProjInv: { value: new THREE.Matrix4() },
 };
 
@@ -724,7 +725,8 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color) {
         varying vec4 vScreen;
         varying vec3 vSway;
         uniform float after;
-        uniform sampler2D tSceneDepth, tCloudCol, tCloudDist;
+        uniform sampler2D tSceneDepth;
+        ${CLOUD_VISIBILITY_GLSL}
         uniform vec2 uRes;
         uniform mat4 uProjInv;
         varying vec3 vSpine;
@@ -757,10 +759,7 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color) {
         float throughClouds() {
           if (after < 0.5) return 1.0;
           vec2 suv = gl_FragCoord.xy / uRes;
-          float ca = texture2D(tCloudCol, suv).a;
-          if (ca <= 0.01) return 1.0;
-          float front = (texture2D(tCloudDist, suv).x - 6e4 * (1.0 - ca)) / ca;
-          return 1.0 - ca * smoothstep(front - 10.0, front + 10.0, length(vSpine));
+          return throughCloud(suv, length(vSpine), 10.0);
         }
         varying float vFade, vAlong, vSeed;
         #define STROKE_LENGTH 6.0

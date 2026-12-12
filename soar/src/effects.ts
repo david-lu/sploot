@@ -10,6 +10,7 @@
  * along the way it's going, so it reads as a streak.
  */
 import * as THREE from 'three';
+import { CLOUD_VISIBILITY_GLSL } from './cloudDepth';
 import type { Vec3 } from './world';
 
 type RGB = [number, number, number];
@@ -101,8 +102,7 @@ class Batch {
         uniform float uUnit;
         #ifdef AFTER_CLOUDS
           uniform sampler2D tSceneDepth;
-          uniform sampler2D tCloudCol;
-          uniform sampler2D tCloudDist;
+          ${CLOUD_VISIBILITY_GLSL}
           uniform vec2 uRes;
           uniform mat4 uProjInv;
         #endif
@@ -140,11 +140,7 @@ class Batch {
               seen = smoothstep(0.0, 0.5, length(vp.xyz / vp.w) - here);
               if (seen <= 0.0) discard;
             }
-            float ca = texture2D(tCloudCol, suv).a;
-            if (ca > 0.01) {
-              float front = (texture2D(tCloudDist, suv).x - 6e4 * (1.0 - ca)) / ca;
-              seen *= 1.0 - ca * smoothstep(front - 10.0, front + 10.0, here);
-            }
+            seen *= throughCloud(suv, here, 10.0);
           #endif
           #ifdef GLOW
             float k = (exp(-r * r * 3.0) + 0.5 * smoothstep(0.35, 0.0, r)) * smoothstep(1.0, 0.7, r);
@@ -230,7 +226,7 @@ export class Effects {
   drawAfterClouds(layer: number, uniforms: Record<string, THREE.IUniform>) {
     for (const b of [this.glow, this.smoke]) {
       const m = b.mesh.material as THREE.ShaderMaterial;
-      for (const k of ['tSceneDepth', 'tCloudCol', 'tCloudDist', 'uRes', 'uProjInv']) m.uniforms[k] = uniforms[k];
+      for (const k of ['tSceneDepth', 'tCloudDist', 'uRes', 'uProjInv']) m.uniforms[k] = uniforms[k];
       m.depthTest = false;
       m.defines = { ...m.defines, AFTER_CLOUDS: '' };
       m.needsUpdate = true;

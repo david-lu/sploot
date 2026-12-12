@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { BloomEffect, Effect, EffectAttribute, EffectComposer, EffectPass, Pass, RenderPass, SMAAEffect } from 'postprocessing';
+import { SURFACE_DEPTH_GLSL } from './cloudDepth';
+import { BlendFunction, BloomEffect, Effect, EffectAttribute, EffectComposer, EffectPass, Pass, RenderPass, SMAAEffect } from 'postprocessing';
 import { AerialPerspectiveEffect, PrecomputedTexturesLoader, SkyLightProbe, SunDirectionalLight } from '@takram/three-atmosphere';
 import { Ellipsoid } from '@takram/three-geospatial';
 import type { Cloud } from './world';
@@ -88,8 +89,8 @@ export const SEE_THROUGH_LAYER = 8;
  */
 class SeeThroughPass extends Pass {
   readonly uniforms = {
-    tSceneDepth: { value: null as THREE.Texture | null }, tCloudCol: { value: null as THREE.Texture | null }, tCloudDist: { value: null as THREE.Texture | null },
-    uRes: { value: new THREE.Vector2(1, 1) }, uProjInv: { value: new THREE.Matrix4() }, uCardDist: { value: 0 },
+    tSceneDepth: { value: null as THREE.Texture | null }, tCloudDist: { value: null as THREE.Texture | null },
+    uRes: { value: new THREE.Vector2(1, 1) }, uProjInv: { value: new THREE.Matrix4() },
   };
   constructor(private world: THREE.Scene, private cam: THREE.PerspectiveCamera, private clouds: CloudsEffect) {
     super('SeeThroughPass');
@@ -98,10 +99,8 @@ class SeeThroughPass extends Pass {
   }
   override setDepthTexture(t: THREE.Texture) { this.uniforms.tSceneDepth.value = t; }
   override render(r: THREE.WebGLRenderer, input: THREE.WebGLRenderTarget) {
-    const u = this.uniforms, d = this.clouds.drawn;
-    u.tCloudCol.value = d.colour; u.tCloudDist.value = d.dist;
-    // (The balls' distances are weighted by how much cloud there is, as the cards' were.)
-    u.uCardDist.value = 1;
+    const u = this.uniforms;
+    u.tCloudDist.value = this.clouds.drawn.dist;
     u.uRes.value.set(input.width, input.height);
     u.uProjInv.value.copy(this.cam.projectionMatrixInverse);
     const mask = this.cam.layers.mask, bg = this.world.background, auto = r.autoClear, shadows = r.shadowMap.needsUpdate;
@@ -202,6 +201,7 @@ export class Picture {
 
     const field = new CloudField(clouds);
     this.clouds = new CloudsEffect(camera, field, sunDir);
+    scene.add(this.clouds.makeOccluder());
     this.cloudShadows = new CloudShadowEffect(camera, field, sunDir);
 
     this.ao = new OcclusionEffect(camera);
@@ -209,8 +209,10 @@ export class Picture {
       const t = this.playerRT.depthTexture!;
       t.compareFunction = THREE.LessEqualCompare;
       t.minFilter = t.magFilter = THREE.LinearFilter;
+      // WebGL validates the cloud shadow pass's comparison sampler even when shadows start off.
+      renderer.initRenderTarget(this.playerRT);
     }
-    this.bloom = new BloomEffect({ intensity: 0.1, luminanceThreshold: 4, luminanceSmoothing: 2, mipmapBlur: true, radius: 0.7 });
+    this.bloom = new BloomEffect({ intensity: 0.05, luminanceThreshold: 6, luminanceSmoothing: 2, mipmapBlur: true, radius: 0.35 });
     this.tone = new AgxEffect();
     // (On the lit world: its occlusion, her shadow and the clouds'; then the air over it and the sky behind; then the
     // clouds and the haze over that; then bloom and the tone curve.)
@@ -231,7 +233,12 @@ export class Picture {
     this.paintPass = new EffectPass(camera, this.paint);
     this.paintPass.enabled = false;
     this.composer.addPass(this.paintPass);
-    this.composer.addPass(new EffectPass(camera, new SMAAEffect()));
+    // The silhouettes already have 4x MSAA. Full-strength SMAA can flip the blend direction as a thin
+    // edge moves across a bright cloud, making pixels brighten again while the building covers them.
+    const smaa = new SMAAEffect();
+    smaa.blendMode.blendFunction = BlendFunction.NORMAL;
+    smaa.blendMode.opacity.value = 0.25;
+    this.composer.addPass(new EffectPass(camera, smaa));
   }
 
   /** The picture repainted in touches of paint (PaintEffect). */
@@ -320,6 +327,7 @@ export class Picture {
     this.fresh = false;
     this.renderer.toneMappingExposure = this.exposure;
     this.tone.exposure = this.exposure;
+    this.clouds.uniforms.get('resolveKnee')!.value = 0.25 / this.exposure;
     this.ghibliPalette();
     // (Under the painted sky, as the sun goes: the world lit by that sky's glow, so the buildings and she aren't cut
     // out black against it, as takram's twilight alone leaves them.)
@@ -467,6 +475,12 @@ export class Picture {
       this.sized = { w: SIZE.x, h: SIZE.y, ratio };
       this.composer.setSize(SIZE.x, SIZE.y, false);
     }
+    // Have the cloud mask ready for the world's MSAA pass. The cloud draws must leave any
+    // pending refresh of the directional shadow map to the world.
+    const updateShadows = r.shadowMap.needsUpdate;
+    r.shadowMap.needsUpdate = false;
+    this.clouds.prepare(r, dt);
+    r.shadowMap.needsUpdate = updateShadows;
     this.composer.render(dt);
   }
 
@@ -528,9 +542,9 @@ export class PaintEffect extends Effect {
           vec3 mean = m[k].rgb / max(m[k].w, 1e-5);
           vec3 var = abs(sq[k] / max(m[k].w, 1e-5) - mean * mean);
           float sigma2 = var.r + var.g + var.b;
-          // (Bounded below: across a hard edge every sector's uneven, and weights all gone to nothing left a black
-          // pixel there.)
-          float wk = 1.0 / (1.0 + pow(min(1000.0 * sigma2, 60.0), 4.0));
+          // A gentler falloff keeps neighbouring sectors contributing as a fine edge moves between
+          // them. A minimum weight keeps the result finite even at high contrast.
+          float wk = 1.0 / (1.0 + min(500.0 * sigma2, 100.0));
           acc += vec4(mean * wk, wk);
         }
         vec3 painted = acc.rgb / acc.w;
@@ -617,10 +631,8 @@ export class AgxEffect extends Effect {
  * same blue straight down as straight up), without the sun's or the moon's disc a second time. In the Ghibli look,
  * the painted sky (paintsky.ts) over it by day.
  *
- * What's see-through in front of the sky (the updrafts' wisps and the like, drawn with the world but over no depth) is
- * kept over it rather than painted out: the world's frame is cleared to nothing, so there it holds just them,
- * premultiplied, their coverage in its alpha; which is passed on as 1 + it (for the clouds' pass, which sorts out the
- * world's antialiased edges by it).
+ * At a silhouette, shade the covered samples at their own brightness. Preserve coverage in [0,1] for the
+ * cloud composite (EffectPass clamps alpha). Only pixels with zero coverage become pure sky.
  *
  * And the world goes into that sky with distance: a haze toward the sky's colour along each ray (the low haze that
  * swallows the far city; takram's air is clear over a few kilometres), and at the draw distance lost in it outright,
@@ -630,15 +642,22 @@ function paintTheSky(aerial: AerialPerspectiveEffect) {
   const e = aerial as unknown as { getFragmentShader(): string; setFragmentShader(s: string): void };
   let src = e.getFragmentShader();
   const main = 'void mainImage(const vec4 inputColor, const vec2 uv, out vec4 outputColor) {';
+  const depth = 'float depth = readDepthValue(depthBuffer, uv);';
   const skyFrom = '    #ifdef SKY\n    outputColor.rgb = getSkyRadiance(', skyTo = '    outputColor.a = 1.0;\n    #else // SKY';
   const world = '  outputColor = vec4(radiance, inputColor.a);';
-  if ([main, skyFrom, skyTo, world].some((k) => src.split(k).length !== 2)) { console.warn('soar: takram\'s aerial perspective has changed; its sky is left as it is'); return; }
+  if ([main, depth, skyFrom, skyTo, world].some((k) => src.split(k).length !== 2)) { console.warn('soar: takram\'s aerial perspective has changed; its sky is left as it is'); return; }
   const a = src.indexOf(skyFrom), b = src.indexOf(skyTo) + skyTo.length;
   src = src.slice(0, a) + `    #ifdef SKY
     outputColor.rgb = soarSky(rayDirection, shadowLength, fragmentAngle, true);
-    outputColor.rgb = outputColor.rgb * (1.0 - inputColor.a) + inputColor.rgb;
-    outputColor.a = 1.0 + inputColor.a;
+    outputColor.rgb += inputColor.rgb;
+    outputColor.a = 0.0;
     #else // SKY` + src.slice(b);
+  src = src.replace(depth, `float depth = surfaceDepth(uv, readDepthValue(depthBuffer, uv), inputColor.a);
+  if (inputColor.a > 0.0) {
+    inputColor.rgb /= inputColor.a;
+    // A subpixel bar can miss the depth sample in every neighbouring pixel. Preserve its coverage.
+    if (depth >= 1.0) { outputColor = inputColor; return; }
+  }`);
   src = src.replace(world, `  {
     float dist_ = length(viewPosition);
     vec3 sky_ = soarSky(rayDirection, shadowLength, fragmentAngle, false);
@@ -650,6 +669,7 @@ function paintTheSky(aerial: AerialPerspectiveEffect) {
 uniform float soarFadeFrom;
 uniform float soarFadeTo;
 ${PAINTED_SKY_GLSL}
+${SURFACE_DEPTH_GLSL}
 /** The sky along a ray (ECEF): takram's, mirrored below the horizon; the painted one over it by day. */
 vec3 soarSky(vec3 dir, float shadowLength, float fragmentAngle, bool disc) {
   vec3 up = normalize(vCameraPosition);
@@ -661,7 +681,7 @@ vec3 soarSky(vec3 dir, float shadowLength, float fragmentAngle, bool disc) {
   if (paintOn > 0.5) sky = mix(sky, paintedSky(dir, up, sunDirection, disc), paintDay);
   return sky;
 }
-` + main);
+` + main.replace('inputColor', 'resolved') + '\n  vec4 inputColor = resolved;');
   e.setFragmentShader(src);
 }
 

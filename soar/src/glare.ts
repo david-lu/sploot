@@ -78,11 +78,11 @@ export class SunGlare {
     const p = dir.clone().multiplyScalar(1000).add(camera.position).project(camera);
     const x = (p.x * 0.5 + 0.5) * 100, y = (1 - (p.y * 0.5 + 0.5)) * 100;
     const smooth = (lo: number, hi: number, v: number) => { const t = Math.max(0, Math.min(1, (v - lo) / (hi - lo))); return t * t * (3 - 2 * t); };
-    // The nearer she looks to it, the wider the bloom; straight into it, everything's washed out.
+    // Keep the bright core local to the sun, even looking straight at it.
     const toward = smooth(0.45, 0.995, facing), into = smooth(0.86, 0.999, facing), s = this.seen;
     const k = this.strength, cap = (v: number) => Math.min(1, v);
-    const core = cap((0.55 + 0.45 * toward) * s * k.bloom), wide = cap((0.18 + 0.5 * into) * s * k.bloom), wash = cap(0.52 * into * s * k.wash);
-    const reach = 14 + 50 * toward;
+    const core = cap((0.4 + 0.3 * toward) * s * k.bloom), wide = cap((0.07 + 0.2 * into) * s * k.bloom), wash = cap(0.16 * into * s * k.wash);
+    const reach = 10 + 28 * toward;
     this.bloom.style.opacity = '1';
     this.bloom.style.background = `radial-gradient(circle at ${x.toFixed(2)}% ${y.toFixed(2)}%, rgba(255, 252, 240, ${core.toFixed(3)}) 0, rgba(255, 244, 214, ${(core * 0.7).toFixed(3)}) ${(reach * 0.12).toFixed(1)}%, rgba(255, 232, 186, ${wide.toFixed(3)}) ${(reach * 0.45).toFixed(1)}%, rgba(255, 240, 215, ${wash.toFixed(3)}) ${(reach * 1.6).toFixed(1)}%)`;
     // The ghosts: on the line from the sun through the middle of the picture, clearest when it's well in view.

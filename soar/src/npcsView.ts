@@ -6,6 +6,7 @@
  * its flame and its smoke, effects.ts).
  */
 import * as THREE from 'three';
+import { CLOUD_VISIBILITY_GLSL } from './cloudDepth';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { MUZZLE, type Gunner, type Gunners } from './npcs';
 
@@ -24,7 +25,7 @@ export class GunnersView {
   private boltMat!: THREE.ShaderMaterial;
   /** The bolts drawn after the clouds (a pass of their own, takram.ts: or the clouds would be laid over their glow), testing the world's depth and the clouds' themselves. */
   drawBoltsAfterClouds(layer: number, uniforms: Record<string, THREE.IUniform>) {
-    for (const k of ['tSceneDepth', 'tCloudCol', 'tCloudDist', 'uRes', 'uProjInv']) this.boltMat.uniforms[k] = uniforms[k];
+    for (const k of ['tSceneDepth', 'tCloudDist', 'uRes', 'uProjInv']) this.boltMat.uniforms[k] = uniforms[k];
     this.boltMat.depthTest = false;
     this.boltMat.defines = { ...this.boltMat.defines, AFTER_CLOUDS: '' };
     this.boltMat.needsUpdate = true;
@@ -66,7 +67,7 @@ export class GunnersView {
       transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
       uniforms: {
         uLen: { value: 9 }, uWide: { value: 1.1 }, uColour: { value: new THREE.Color(1, 0.1, 0.04) }, uGlow: { value: 1.6 }, uCore: { value: 4 },
-        tSceneDepth: { value: null }, tCloudCol: { value: null }, tCloudDist: { value: null }, uRes: { value: new THREE.Vector2(1, 1) }, uProjInv: { value: new THREE.Matrix4() },
+        tSceneDepth: { value: null }, tCloudDist: { value: null }, uRes: { value: new THREE.Vector2(1, 1) }, uProjInv: { value: new THREE.Matrix4() },
       },
       vertexShader: /* glsl */ `
         uniform float uLen, uWide;
@@ -102,8 +103,7 @@ export class GunnersView {
         uniform vec3 uColour;
         #ifdef AFTER_CLOUDS
           uniform sampler2D tSceneDepth;
-          uniform sampler2D tCloudCol;
-          uniform sampler2D tCloudDist;
+          ${CLOUD_VISIBILITY_GLSL}
           uniform vec2 uRes;
           uniform mat4 uProjInv;
         #endif
@@ -127,11 +127,7 @@ export class GunnersView {
               vec4 vp = uProjInv * vec4(suv * 2.0 - 1.0, sd * 2.0 - 1.0, 1.0);
               if (here > length(vp.xyz / vp.w)) discard;
             }
-            float ca = texture2D(tCloudCol, suv).a;
-            if (ca > 0.01) {
-              float front = (texture2D(tCloudDist, suv).x - 6e4 * (1.0 - ca)) / ca;
-              c *= 1.0 - ca * smoothstep(front - 10.0, front + 10.0, here);
-            }
+            c *= throughCloud(suv, here, 10.0);
           #endif
           gl_FragColor = vec4(c, 1.0);
         }`,
