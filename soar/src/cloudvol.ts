@@ -850,6 +850,11 @@ const BALL_FRAG = /* glsl */ `
     // noise is for moving the edges between tones, not for a pattern across them.)
     float deep = smoothstep(-0.95, -0.15, light - noiseL * (1.0 - litNoise));
     float dark = clamp(mix(deep, amb, 0.55), 0.0, 1.0), sun = smoothstep(-0.09, 0.11, light);
+    // (The same without the brush's streaks or the noise, for what's laid over the shadow by where it is, the bounce
+    // light: from the streaked values a strong or coloured bounce paints the streaks and blotches on.)
+    float ambSm = amb - (0.26 * (nz - 0.5) + 0.12 * (nf - 0.5)) * fine * litNoise;
+    float lightSm = light - noiseL;
+    float darkSm = clamp(mix(smoothstep(-0.95, -0.15, lightSm), ambSm, 0.55), 0.0, 1.0), sunSm = smoothstep(-0.09, 0.11, lightSm);
     // Brushed (monet's rough changes): the dark into the shadow, and the shadow into the light, dragged on in the
     // brush's streaks across a wider band rather than blended: each pixel one value or the other, by the grain.
     if (brushShadow > 0.0) {
@@ -869,9 +874,9 @@ const BALL_FRAG = /* glsl */ `
     // below and the lit heaps round about, as a painter puts a reflected light into a shadow so it isn't dead: most on
     // the undersides and the sides turned from the eye (where it's caught edge-on), in its own colour (an option).
     if (cloudBounce > 0.0) {
-      float darkest = 1.0 - smoothstep(0.0, 0.65, dark);
+      float darkest = 1.0 - smoothstep(0.0, 0.65, darkSm);
       float catches = 0.35 + 0.65 * clamp(-0.75 * Nb.y + 0.45 * (1.0 - ndv), 0.0, 1.0);
-      float b = cloudBounce * darkest * catches * (1.0 - sun);
+      float b = cloudBounce * darkest * catches * (1.0 - sunSm);
       shadow = mix(shadow, bounceColour, clamp(0.5 * b, 0.0, 0.6));
     }
     // The light within the light: the noise makes the edge between shadow and light wander, which is good; but
