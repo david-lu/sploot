@@ -1,14 +1,14 @@
 <!doctype html>
 <meta charset="utf-8">
 <link rel="icon" href="data:,">
-<title>Soar cloud edge regression</title>
+<title>Soar cloud and building depth regression</title>
 <pre id="results">Loading the renderer…</pre>
 <script type="module">
   // Run at /test/cloud-edges.html on Soar's Vite server. This needs WebGL2 with real MSAA resolves.
   import * as THREE from 'three';
-  import { Picture } from '../src/takram';
+  import { Picture, createRenderer } from '../src/takram';
 
-  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  const renderer = createRenderer();
   renderer.setSize(256, 160);
   document.body.append(renderer.domElement);
   const gl = renderer.getContext();
@@ -102,5 +102,56 @@
     const ok = gl.getError() === gl.NO_ERROR && lost === 0;
     output.textContent += `${stacked ? 'stacked' : 'single'} thin post  ${ok ? 'PASS' : 'FAIL'}  ${lost} missing frames\n`;
   }
+
+  // A draw-distance change must update every pass. Otherwise the postprocessing passes
+  // reconstruct the foreground wall behind the cloud.
+  wall.scale.x = 1;
+  wall.position.set(0, 400, 340);
+  function centre(far) {
+    camera.far = far;
+    camera.updateProjectionMatrix();
+    picture.render(0);
+    gl.readPixels(128, 80, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, strip);
+    return strip[0];
+  }
+  const sameDepth = Math.abs(centre(16000) - centre(2000)) < 5;
+  output.textContent += `draw distance  ${sameDepth ? 'PASS' : 'FAIL'}\n`;
+
+  // A pane 2 cm in front of a wall 2 km away should hide it even when the wall renders last.
+  // Compare the same view with and without the wall as the camera moves.
+  camera.position.set(0, 4000, 600);
+  camera.far = 7700;
+  camera.updateProjectionMatrix();
+  wall.scale.set(40, 10, 1);
+  wall.rotation.set(0, 0.12, 0);
+  wall.position.set(0, 4000, -1400);
+  backdrop.rotation.y = wall.rotation.y;
+  backdrop.position.copy(wall.position);
+  backdrop.translateZ(-0.02);
+  backdrop.material = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  backdrop.renderOrder = 1;
+  const panel = new Uint8Array(80 * 64 * 4);
+  function facade(showWall) {
+    backdrop.visible = showWall;
+    picture.render(0);
+    gl.readPixels(88, 48, 80, 64, gl.RGBA, gl.UNSIGNED_BYTE, panel);
+    return panel[0];
+  }
+  let leaks = 0;
+  wall.visible = false;
+  const white = facade(true);
+  wall.visible = true;
+  const dark = facade(false);
+  for (let i = 0; i < 8; i++) {
+    camera.position.x = i * 0.005;
+    facade(false);
+    const reference = panel.slice();
+    facade(true);
+    for (let p = 0; p < panel.length; p += 4) {
+      if (Math.abs(panel[p] - reference[p]) > 5) leaks++;
+    }
+  }
+  const stable = gl.getError() === gl.NO_ERROR && white > dark + 40 && leaks === 0;
+  output.textContent += `distant facade  ${stable ? 'PASS' : 'FAIL'}  ${leaks} leaked samples\n`;
   if (output.textContent.includes('FAIL')) throw new Error(output.textContent);
 </script>

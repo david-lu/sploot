@@ -101,10 +101,9 @@ class Batch {
         varying vec3 vWorld;
         uniform float uUnit;
         #ifdef AFTER_CLOUDS
-          uniform sampler2D tSceneDepth;
+          #include <logdepthbuf_pars_fragment>
           ${CLOUD_VISIBILITY_GLSL}
           uniform vec2 uRes;
-          uniform mat4 uProjInv;
         #endif
         float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
         float noise(vec2 p) {
@@ -133,13 +132,9 @@ class Batch {
           #ifdef AFTER_CLOUDS
             vec2 suv = gl_FragCoord.xy / uRes;
             float here = length(vWorld - cameraPosition);
-            float sd = texture2D(tSceneDepth, suv).r;
-            if (sd < 1.0) {
-              vec4 vp = uProjInv * vec4(suv * 2.0 - 1.0, sd * 2.0 - 1.0, 1.0);
-              // (Faded out over the last half metre in front of a surface, so a puff against a wall isn't cut off sharp.)
-              seen = smoothstep(0.0, 0.5, length(vp.xyz / vp.w) - here);
-              if (seen <= 0.0) discard;
-            }
+            // Fade across the last half metre in front of a surface.
+            seen = smoothstep(0.0, 0.5, sceneDistance(suv) - here);
+            if (seen <= 0.0) discard;
             seen *= throughCloud(suv, here, 10.0);
           #endif
           #ifdef GLOW

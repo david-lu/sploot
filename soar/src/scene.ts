@@ -509,10 +509,9 @@ function wispMaterial(): THREE.ShaderMaterial {
       uniform float fogNear;
       uniform float fogFar;
       #ifdef AFTER_CLOUDS
-        uniform sampler2D tSceneDepth;
+        #include <logdepthbuf_pars_fragment>
         ${CLOUD_VISIBILITY_GLSL}
         uniform vec2 uRes;
-        uniform mat4 uProjInv;
       #endif
       varying vec3 vWorld;
       varying vec3 vAlong;
@@ -537,11 +536,7 @@ function wispMaterial(): THREE.ShaderMaterial {
           // (Drawn after the clouds: behind the world, nothing; behind a cloud, what the cloud lets through.)
           vec2 suv = gl_FragCoord.xy / uRes;
           float here = length(vWorld - cameraPosition);
-          float sd = texture2D(tSceneDepth, suv).r;
-          if (sd < 1.0) {
-            vec4 vp = uProjInv * vec4(suv * 2.0 - 1.0, sd * 2.0 - 1.0, 1.0);
-            if (here > length(vp.xyz / vp.w)) discard;
-          }
+          if (here > sceneDistance(suv)) discard;
           a *= throughCloud(suv, here, 30.0);
         #endif
         gl_FragColor = vec4(mix(uShade, uSun, 0.35 + 0.65 * x * step(x, 1.0)), a);

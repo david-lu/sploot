@@ -471,7 +471,12 @@ function dissolving<T extends THREE.Material>(m: T, untile = false): T {
         .replace('#include <map_fragment>', THREE.ShaderChunk.map_fragment.replace('texture2D( map, vMapUv )', 'untiled( map, vMapUv )'))
         .replace('#include <normal_fragment_maps>', THREE.ShaderChunk.normal_fragment_maps.replaceAll('texture2D( normalMap, vNormalMapUv )', 'untiledAgain( normalMap, vNormalMapUv )'));
     }
+    // Evaluate logarithmic depth on the covered part of a pixel. At grazing angles the pixel
+    // centre can lie beyond the sill and extrapolate its depth through the wall behind it.
+    const centroid = (s: string) => s.replace('varying float vFragDepth;', 'centroid varying float vFragDepth;');
+    shader.fragmentShader = shader.fragmentShader.replace('#include <logdepthbuf_pars_fragment>', centroid(THREE.ShaderChunk.logdepthbuf_pars_fragment));
     shader.vertexShader = shader.vertexShader
+      .replace('#include <logdepthbuf_pars_vertex>', centroid(THREE.ShaderChunk.logdepthbuf_pars_vertex))
       // (The holes' pattern hung on the storey: on where its centre is on the screen, to a whole pixel. Fixed to the
       // screen instead, the pattern stood still while the building moved under it as the camera turned, so every
       // storey mid-fade crawled and flickered, worst against a bright cloud. The same for both of a storey's versions,
@@ -659,7 +664,9 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color) {
         attribute vec2 corner;
         uniform float reach, width, ratio, debug, sketch, wobble;
         uniform vec2 resolution;
-        varying float vFade, vAlong, vSeed;
+        varying float vFade, vAlong;
+        // The stroke hash must be constant across both triangles of the ribbon.
+        flat varying float vSeed;
         // (How many pixels across the line a metre's wobble one way or the other off the edge comes to, there.)
         varying vec3 vSway;
         // (Screen-straight values, kept from perspective's interpolation: each times w, and w.)
@@ -725,19 +732,14 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color) {
         varying vec4 vScreen;
         varying vec3 vSway;
         uniform float after;
-        uniform sampler2D tSceneDepth;
         ${CLOUD_VISIBILITY_GLSL}
         uniform vec2 uRes;
-        uniform mat4 uProjInv;
         varying vec3 vSpine;
         varying vec2 vSide;
         /** How far off the world is at a place on the screen (pixels; very far where there's nothing). */
         float worldAt(vec2 px) {
           vec2 suv = px / uRes;
-          float sd = texture2D(tSceneDepth, suv).r;
-          if (sd >= 1.0) return 1e9;
-          vec4 vp = uProjInv * vec4(suv * 2.0 - 1.0, sd * 2.0 - 1.0, 1.0);
-          return length(vp.xyz / vp.w);
+          return sceneDistance(suv);
         }
         /**
          * Whether the edge is seen here: the spine test (Cole and Finkelstein's, for stylized lines). Not this pixel's
@@ -753,7 +755,7 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color) {
           // distances of its ends blended wouldn't be on a long edge passing close.)
           float edge = length(vSpine), t = 0.15 + edge * 0.006, far = 0.0;
           for (int i = -1; i <= 1; i++) far = max(far, worldAt(spine + vSide * float(i) * 1.5 * ratio));
-          return step(edge - t, far);
+          return smoothstep(edge - 1.5 * t, edge - 0.5 * t, far);
         }
         /** How much of it the clouds in front leave showing (as the updrafts' wisps and the gunners' bolts). */
         float throughClouds() {
@@ -761,7 +763,8 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color) {
           vec2 suv = gl_FragCoord.xy / uRes;
           return throughCloud(suv, length(vSpine), 10.0);
         }
-        varying float vFade, vAlong, vSeed;
+        varying float vFade, vAlong;
+        flat varying float vSeed;
         #define STROKE_LENGTH 6.0
         float hash1(float x) { return fract(sin(x * 127.1) * 43758.5453); }
         float noise1(float x) { float i = floor(x), f = fract(x); return mix(hash1(i), hash1(i + 1.0), f * f * (3.0 - 2.0 * f)); }
@@ -784,9 +787,9 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color) {
           off = clamp(off, -most, most);
           // (The texture's strokes are about 9 of its row's 64 pixels wide.)
           float v = 0.5 + (across - off) / w * (9.0 / 64.0);
-          if (v < 0.03 || v > 0.97) return 0.0;
           float row = floor(hash1(seed * 17.3) * 4.0);
-          return texture2D(strokeMap, vec2(vAlong / STROKE_LENGTH + hash1(seed * 29.1), (row + v) / 4.0)).a;
+          float ink = texture2D(strokeMap, vec2(vAlong / STROKE_LENGTH + hash1(seed * 29.1), (row + v) / 4.0)).a;
+          return ink * smoothstep(0.03, 0.08, min(v, 1.0 - v));
         }
         /** The line's coverage of this pixel (0-1). */
         float stroke() {
@@ -815,7 +818,8 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color) {
           #include <map_fragment>
           // (Not where the map's a hole, a window's black cut-out: an edge beside one took its black, and was drawn as
           // black dashes on the wall.)
-          if (diffuseColor.a < 0.5 || dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722)) < 0.045) discard;
+          float value = dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722));
+          coverage *= smoothstep(0.25, 0.75, diffuseColor.a) * smoothstep(0.025, 0.065, value);
           // (The concrete's colour where the edge runs, as rich as the buildings' are drawn.)
           diffuseColor.rgb = max(mix(vec3(dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722))), diffuseColor.rgb, saturation), 0.0);`)
       .replace('#include <opaque_fragment>', /* glsl */ `

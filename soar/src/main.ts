@@ -4,6 +4,7 @@
  */
 
 import * as THREE from 'three';
+import { SCENE_DEPTH_GLSL } from './cloudDepth';
 import nessaUrl from '../../monet/public/characters/nessa-glider.glb?url';
 import animationsUrl from '../../monet/public/animations/iglesias.glb?url';
 import { Character } from './character';
@@ -19,7 +20,7 @@ import { Panel } from './panel';
 import { paintedCards } from './paintsky';
 import { City, SATURATION as BUILDING_SATURATION } from './city';
 import { CitySolid } from './solid';
-import { SEE_THROUGH_LAYER, Picture } from './takram';
+import { SEE_THROUGH_LAYER, Picture, createRenderer } from './takram';
 import { Sound } from './sound';
 import { UPDRAFT_NAMES, floorBelow, makeWorld, type Vec3 } from './world';
 
@@ -148,7 +149,7 @@ const sound = new Sound(import.meta.env.BASE_URL);
 for (const type of ['pointerdown', 'keydown'] as const) window.addEventListener(type, () => sound.unlock(), { capture: true });
 
 // --- Rendering ---
-const renderer = new THREE.WebGLRenderer({ antialias: true });
+const renderer = createRenderer();
 renderer.shadowMap.enabled = true;
 /** The sharpest it's drawn (device pixels to a page pixel): the display's own, up to 2, or less if the options say. */
 const FULL_RATIO = Math.min(devicePixelRatio, 2);
@@ -369,18 +370,14 @@ const streakMat = new THREE.ShaderMaterial({
       gl_Position = projectionMatrix * mv;
     }`,
   fragmentShader: /* glsl */ `
-    uniform sampler2D tSceneDepth;
+    #include <logdepthbuf_pars_fragment>
+    ${SCENE_DEPTH_GLSL}
     uniform vec2 uRes;
-    uniform mat4 uProjInv;
     varying vec3 vCol;
     varying float vDepth;
     void main() {
       vec2 suv = gl_FragCoord.xy / uRes;
-      float sd = texture2D(tSceneDepth, suv).r;
-      if (sd < 1.0) {
-        vec4 vp = uProjInv * vec4(suv * 2.0 - 1.0, sd * 2.0 - 1.0, 1.0);
-        if (vDepth > -vp.z / vp.w) discard;
-      }
+      if (vDepth > sceneViewDepth(suv)) discard;
       gl_FragColor = vec4(vCol, 1.0);
     }`,
 });

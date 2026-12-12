@@ -13,8 +13,28 @@ export const SURFACE_DEPTH_GLSL = /* glsl */ `
     return d;
   }`;
 
+/** Depth seen by the strokes, particles and streaks drawn outside the postprocessing passes. */
+export const SCENE_DEPTH_GLSL = /* glsl */ `
+  uniform highp sampler2D tSceneDepth;
+  uniform mat4 uProjInv;
+  float sceneViewDepth(vec2 uv) {
+    float depth = texture2D(tSceneDepth, uv).r;
+    if (depth >= 1.0) return 1e9;
+    #ifdef USE_LOGARITHMIC_DEPTH_BUFFER
+      return exp2(depth * 2.0 / logDepthBufFC) - 1.0;
+    #else
+      vec4 p = uProjInv * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+      return -p.z / p.w;
+    #endif
+  }
+  float sceneDistance(vec2 uv) {
+    vec3 ray = (uProjInv * vec4(uv * 2.0 - 1.0, 0.0, 1.0)).xyz;
+    return sceneViewDepth(uv) * length(ray) / -ray.z;
+  }`;
+
 /** For lines and particles drawn after the clouds. Filter distance and coverage together, then divide once. */
 export const CLOUD_VISIBILITY_GLSL = /* glsl */ `
+  ${SCENE_DEPTH_GLSL}
   uniform highp sampler2D tCloudDist;
   float throughCloud(vec2 uv, float distanceToEye, float softness) {
     vec4 cloud = texture2D(tCloudDist, uv);

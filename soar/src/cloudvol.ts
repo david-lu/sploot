@@ -593,9 +593,10 @@ export class CloudsEffect extends Effect {
    * resolves they have a single depth and full coverage. Clear just the samples behind opaque cloud
    * while the hardware can still test each one, leaving depth alone for the other effects.
    */
-  makeOccluder() {
+  makeOccluder(logDepth: boolean) {
     const mesh = new THREE.Mesh(this.quad.geometry, new THREE.RawShaderMaterial({
       glslVersion: THREE.GLSL3, vertexShader: QUAD_VERT, fragmentShader: OCCLUDER_FRAG,
+      defines: logDepth ? { USE_LOGARITHMIC_DEPTH_BUFFER: 1 } : {},
       depthWrite: false, blending: THREE.NoBlending,
       uniforms: {
         tCloudDist: this.u('tCloudDist'), ccProjInv: this.u('ccProjInv'),
@@ -1296,6 +1297,7 @@ const CLOUD_CONTACT_GLSL = /* glsl */ `
 const OCCLUDER_FRAG = /* glsl */ `
   precision highp float;
   uniform mat4 ccProjInv, proj;
+  uniform float logDepthBufFC;
   in vec2 vUv;
   out vec4 colour;
   ${CLOUD_CONTACT_GLSL}
@@ -1307,7 +1309,11 @@ const OCCLUDER_FRAG = /* glsl */ `
     if (back <= 0.0) discard;
     vec3 ray = normalize((ccProjInv * vec4(vUv * 2.0 - 1.0, 1.0, 1.0)).xyz);
     vec4 clip = proj * vec4(ray * back, 1.0);
-    gl_FragDepth = 0.5 + 0.5 * clip.z / clip.w;
+    #ifdef USE_LOGARITHMIC_DEPTH_BUFFER
+      gl_FragDepth = log2(1.0 + clip.w) * logDepthBufFC * 0.5;
+    #else
+      gl_FragDepth = 0.5 + 0.5 * clip.z / clip.w;
+    #endif
     colour = vec4(0.0);
   }`;
 

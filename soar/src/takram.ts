@@ -7,6 +7,12 @@ import type { Cloud } from './world';
 import { CloudField, CloudShadowEffect, CloudsEffect } from './cloudvol';
 import { FADE_FROM, FADE_TO, PAINTED_SKY_GLSL, PaintedSky, paintedCards } from './paintsky';
 
+// The camera can approach a wall within centimetres while another facade is kilometres away.
+// Logarithmic depth keeps the windows and floor slabs separated across that range.
+export function createRenderer() {
+  return new THREE.WebGLRenderer({ antialias: true, logarithmicDepthBuffer: true });
+}
+
 // The sun's shadows fade out toward the edge of its shadow map, in every lit material: without this a building's
 // shadow appears all at once as the map's edge steps over it. By how far the surface is from the *camera* across
 // the map, not from the map's middle: the map follows the camera in steps (a sixteenth of its width at a time, so
@@ -19,6 +25,11 @@ import { FADE_FROM, FADE_TO, PAINTED_SKY_GLSL, PaintedSky, paintedCards } from '
   const chunk = THREE.ShaderChunk.lights_fragment_begin;
   if (chunk.includes(call) && !chunk.includes('soarShadowEdge')) {
     THREE.ShaderChunk.lights_fragment_begin = chunk.replace(call, `mix( 1.0, ${call}, soarShadowEdge( vDirectionalShadowCoord[ i ], vSoarShadowEye[ i ] ) )`);
+    // Three rotates the directional shadow taps by a per-screen-pixel hash. Without temporal
+    // accumulation that grain crawls over the walls. Keep the five taps fixed in the shadow map.
+    THREE.ShaderChunk.shadowmap_pars_fragment = THREE.ShaderChunk.shadowmap_pars_fragment.replace(
+      'float phi = interleavedGradientNoise( gl_FragCoord.xy ) * PI2;', 'float phi = 0.0;'
+    );
     THREE.ShaderChunk.shadowmap_pars_fragment += `
       #if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
         varying vec2 vSoarShadowEye[ NUM_DIR_LIGHT_SHADOWS ];
@@ -201,7 +212,7 @@ export class Picture {
 
     const field = new CloudField(clouds);
     this.clouds = new CloudsEffect(camera, field, sunDir);
-    scene.add(this.clouds.makeOccluder());
+    scene.add(this.clouds.makeOccluder(renderer.capabilities.logarithmicDepthBuffer));
     this.cloudShadows = new CloudShadowEffect(camera, field, sunDir);
 
     this.ao = new OcclusionEffect(camera);
@@ -259,6 +270,7 @@ export class Picture {
   readonly painted = new PaintedSky();
 
   private sized = { w: 0, h: 0, ratio: 0 };
+  private depthRange = { near: 0, far: 0 };
 
   playerShadow(roots: THREE.Object3D[]) { this.player = { roots, at: new THREE.Vector3(), on: false }; }
   playerAt(x: number, y: number, z: number, on: boolean) {
@@ -475,6 +487,12 @@ export class Picture {
       this.sized = { w: SIZE.x, h: SIZE.y, ratio };
       this.composer.setSize(SIZE.x, SIZE.y, false);
     }
+    // EffectPass copies the clipping planes. Logarithmic depth must be decoded with the same far
+    // plane the world used, including after loading a saved draw distance or changing it in flight.
+    if (this.depthRange.near !== this.camera.near || this.depthRange.far !== this.camera.far) {
+      this.depthRange = { near: this.camera.near, far: this.camera.far };
+      this.composer.setMainCamera(this.camera);
+    }
     // Have the cloud mask ready for the world's MSAA pass. The cloud draws must leave any
     // pending refresh of the directional shadow map to the world.
     const updateShadows = r.shadowMap.needsUpdate;
@@ -643,16 +661,18 @@ function paintTheSky(aerial: AerialPerspectiveEffect) {
   let src = e.getFragmentShader();
   const main = 'void mainImage(const vec4 inputColor, const vec2 uv, out vec4 outputColor) {';
   const depth = 'float depth = readDepthValue(depthBuffer, uv);';
+  const logDepth = 'depth = reverseLogDepth(depth, cameraNear, cameraFar);';
   const skyFrom = '    #ifdef SKY\n    outputColor.rgb = getSkyRadiance(', skyTo = '    outputColor.a = 1.0;\n    #else // SKY';
   const world = '  outputColor = vec4(radiance, inputColor.a);';
-  if ([main, depth, skyFrom, skyTo, world].some((k) => src.split(k).length !== 2)) { console.warn('soar: takram\'s aerial perspective has changed; its sky is left as it is'); return; }
+  if ([main, depth, logDepth, skyFrom, skyTo, world].some((k) => src.split(k).length !== 2)) { console.warn('soar: takram\'s aerial perspective has changed; its sky is left as it is'); return; }
   const a = src.indexOf(skyFrom), b = src.indexOf(skyTo) + skyTo.length;
   src = src.slice(0, a) + `    #ifdef SKY
     outputColor.rgb = soarSky(rayDirection, shadowLength, fragmentAngle, true);
     outputColor.rgb += inputColor.rgb;
     outputColor.a = 0.0;
     #else // SKY` + src.slice(b);
-  src = src.replace(depth, `float depth = surfaceDepth(uv, readDepthValue(depthBuffer, uv), inputColor.a);
+  // postprocessing's readDepth already converts logarithmic depth to projection depth.
+  src = src.replace(logDepth, '').replace(depth, `float depth = surfaceDepth(uv, readDepth(uv), inputColor.a);
   if (inputColor.a > 0.0) {
     inputColor.rgb /= inputColor.a;
     // A subpixel bar can miss the depth sample in every neighbouring pixel. Preserve its coverage.
@@ -752,20 +772,27 @@ export class OcclusionEffect extends Effect {
         vec4 v = aoProjInv * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
         return v.xyz / v.w;
       }
+      // At a window or corner the other lane in a derivative pair can be on a different wall.
+      // Take the slope on the side closest to this surface, independent of pixel parity.
+      vec3 aoSlope(vec2 uv, vec2 stepUV, vec3 centre) {
+        vec3 a = centre - aoViewAt(uv - stepUV, readDepth(uv - stepUV));
+        vec3 b = aoViewAt(uv + stepUV, readDepth(uv + stepUV)) - centre;
+        return abs(a.z) < abs(b.z) ? a : b;
+      }
       void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth, out vec4 outputColor) {
         outputColor = inputColor;
         if (depth >= 1.0 || aoIntensity <= 0.0) return;
         vec3 p = aoViewAt(uv, depth);
         float far = -p.z;
         if (far > 400.0) return;
-        vec3 n = normalize(cross(dFdx(p), dFdy(p)));
         float r = aoRadius * aoProj[1][1] * 0.5 / max(far, 0.1);
         if (r < 1.5 * texelSize.y) return;
-        float spin = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2832;
+        vec3 n = normalize(cross(aoSlope(uv, vec2(texelSize.x, 0.0), p), aoSlope(uv, vec2(0.0, texelSize.y), p)));
+        // Keep the same spiral at every pixel so camera motion doesn't reshuffle the AO samples.
         vec2 aspect = vec2(aoProj[1][1] / aoProj[0][0], 1.0);
         float occ = 0.0;
         for (int i = 0; i < 12; i++) {
-          float t = (float(i) + 0.5) / 12.0, a = spin + float(i) * 2.39996;
+          float t = (float(i) + 0.5) / 12.0, a = float(i) * 2.39996;
           vec2 at = uv + vec2(cos(a), sin(a)) * vec2(1.0 / aspect.x, 1.0) * r * sqrt(t);
           vec3 d = aoViewAt(at, readDepth(at)) - p;
           float l = length(d);

@@ -102,10 +102,9 @@ export class GunnersView {
         uniform float uLen, uWide, uGlow, uCore;
         uniform vec3 uColour;
         #ifdef AFTER_CLOUDS
-          uniform sampler2D tSceneDepth;
+          #include <logdepthbuf_pars_fragment>
           ${CLOUD_VISIBILITY_GLSL}
           uniform vec2 uRes;
-          uniform mat4 uProjInv;
         #endif
         varying vec2 vAt;
         varying vec3 vWorld;
@@ -122,11 +121,7 @@ export class GunnersView {
             // (Drawn after the clouds: behind the world, nothing; behind a cloud, what the cloud lets through.)
             vec2 suv = gl_FragCoord.xy / uRes;
             float here = length(vWorld - cameraPosition);
-            float sd = texture2D(tSceneDepth, suv).r;
-            if (sd < 1.0) {
-              vec4 vp = uProjInv * vec4(suv * 2.0 - 1.0, sd * 2.0 - 1.0, 1.0);
-              if (here > length(vp.xyz / vp.w)) discard;
-            }
+            if (here > sceneDistance(suv)) discard;
             c *= throughCloud(suv, here, 10.0);
           #endif
           gl_FragColor = vec4(c, 1.0);
