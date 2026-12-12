@@ -261,8 +261,9 @@ function ballGeometry(detail: number): { position: Float32Array; index: number[]
   g.dispose();
   return { position: Float32Array.from(position), index };
 }
-/** The balls' four finenesses (their edges' divisions), how many of each can be drawn, and how big on the screen (its radius, in pixels) a ball's to be for each. */
-const BALL_LODS = [{ detail: 0, cap: 220000, px: 2.5 }, { detail: 1, cap: 110000, px: 9 }, { detail: 3, cap: 30000, px: 30 }, { detail: 7, cap: 6000, px: 120 }];
+/** The balls' five finenesses (their edges' divisions), how many of each can be drawn, and how big on the screen (its radius, in pixels) a ball's to be for each. */
+const BALL_LODS = [{ detail: 0, cap: 220000, px: 2.5 }, { detail: 1, cap: 110000, px: 9 }, { detail: 3, cap: 30000, px: 30 }, { detail: 7, cap: 6000, px: 120 }, { detail: 15, cap: 700, px: 330 }];
+const TOP_LOD = BALL_LODS.length - 1;
 
 /** The clouds themselves, marched, averaged and laid over the finished picture with the haze. */
 export class CloudsEffect extends Effect {
@@ -337,7 +338,7 @@ export class CloudsEffect extends Effect {
         projInv: uniforms.projInv, camPos: uniforms.camPos, sunDir: uniforms.sunDir, cloudSize: cardUniforms.cloudSize,
         daylight: cardUniforms.daylight, fogFar: uniforms.fogFar, cardShade: cardUniforms.cardShade,
         tShadow: uniforms.tShadow, shadowMatrix: uniforms.shadowMatrix, toonRamp: uniforms.toonRamp,
-        tBrush: { value: null }, roughEdge: { value: 0 }, brushShadow: { value: 0 }, cloudAO: { value: 0 }, brushSoft: { value: 1 }, edgeSoft: { value: 0.5 }, litNoise: { value: 0.15 }, puffBlend: { value: 0.85 }, hazeColour: this.uniforms.get('hazeColour')!, hazeBeta: this.uniforms.get('hazeBeta')!, shadowHaze: this.uniforms.get('shadowHaze')!, cloudBounce: { value: 0 }, bounceColour: { value: new THREE.Color(1, 0.9, 0.8) },
+        tBrush: { value: null }, roughEdge: { value: 0 }, brushShadow: { value: 0 }, cloudAO: { value: 0 }, brushSoft: { value: 1 }, edgeSoft: { value: 0.5 }, litNoise: { value: 0.15 }, puffBlend: { value: 0.85 }, cloudBounce: { value: 0 }, bounceColour: { value: new THREE.Color(1, 0.9, 0.8) },
       },
     });
     // (The brush's grain, tiled: see `paint`.)
@@ -459,14 +460,14 @@ export class CloudsEffect extends Effect {
       seen[m++] = Math.min(131071, (d * q) | 0) * 32768 + (c & 32767);
     }
     seen.subarray(0, m).sort();
-    const lods = this.ballLods, counts = [0, 0, 0, 0], data = B.data, radius = B.radius;
+    const lods = this.ballLods, counts = BALL_LODS.map(() => 0), data = B.data, radius = B.radius;
     for (let k = 0; k < m; k++) {
       const c = seen[k] % 32768, o = c * 4;
       const dx = at[o] - ex, dy = at[o + 1] - ey, dz = at[o + 2] - ez;
       const D = Math.max(Math.sqrt(dx * dx + dy * dy + dz * dz) - at[o + 3], 30) / focal;
       let i = B.start[c];
       const end = i + B.count[c];
-      for (let l = 3; l >= 0 && i < end; l--) {
+      for (let l = TOP_LOD; l >= 0 && i < end; l--) {
         const cut = BALL_LODS[l].px * D;
         let j = i;
         while (j < end && radius[j] >= cut) j++;
@@ -478,7 +479,7 @@ export class CloudsEffect extends Effect {
         i = j;
       }
     }
-    for (let l = 0; l < 4; l++) {
+    for (let l = 0; l <= TOP_LOD; l++) {
       const L = lods[l];
       L.geo.instanceCount = counts[l]; L.mesh.visible = counts[l] > 0;
       if (counts[l] > 0) { L.buf.clearUpdateRanges(); L.buf.addUpdateRange(0, counts[l] * BALL_STRIDE); L.buf.needsUpdate = true; }
@@ -491,7 +492,7 @@ export class CloudsEffect extends Effect {
   /** The clouds' look: how dense (thicker, darker in their shade). */
   setLook(o: CloudLook) { this.shared.densityScale.value = o.density; }
   /** The haze: how thick (per metre) and where everything's gone into it (the draw distance). */
-  /** How much more the haze takes the shadows than the lights (0: evenly; 1: about four times as thick over the clouds' shadows, and more over the world's darks). */
+  /** How much more the haze takes the shadows than the lights (0: evenly; 1: two and a half times as thick over the clouds' shadows, and more over the world's darks). */
   setShadowHaze(v: number) { this.u('shadowHaze').value = Math.max(v, 0); }
 
   setHaze(beta: number, far: number) { this.u('hazeBeta').value = beta; this.u('hazeFar').value = far; this.shared.fogFar.value = far; }
@@ -646,9 +647,6 @@ const BALL_FRAG = /* glsl */ `
   uniform vec3 toonRamp[4];
   uniform sampler2D tBrush;
   uniform float roughEdge, brushShadow, cloudAO, brushSoft, cloudBounce, focal, edgeSoft, litNoise, puffBlend;
-
-  uniform vec3 hazeColour;
-  uniform float hazeBeta, shadowHaze;
   /**
    * The facing of the puffs' smooth union here (xyz), and how sure it is (w: the field's slope; ~0 well outside or
    * well inside its band): the field's gradient, by central differences \`h\` metres either way, read a little coarse
@@ -723,7 +721,12 @@ const BALL_FRAG = /* glsl */ `
    * dragged through a dry brush's grain.
    */
   float dabs(vec3 p, float size) {
-    vec3 q = p / (size * vec3(1.0, 0.55, 1.0)), ip = floor(q), f = q - ip;
+    vec3 q = p / (size * vec3(1.0, 0.55, 1.0));
+    // (Their sides bent, by noise a little coarser than they are: a brush's touch has no straight edges, and cells
+    // with them read as shards.)
+    q += 0.55 * (vec3(textureLod(tDetail, q * 0.31, 0.0).r, textureLod(tDetail, q.zxy * 0.31 + 0.37, 0.0).r, textureLod(tDetail, q.yzx * 0.31 + 0.71, 0.0).r) - 0.5)
+       + 0.2 * (vec3(textureLod(tDetail, q * 0.9 + 0.13, 0.0).r, textureLod(tDetail, q.zxy * 0.9 + 0.53, 0.0).r, textureLod(tDetail, q.yzx * 0.9 + 0.29, 0.0).r) - 0.5);
+    vec3 ip = floor(q), f = q - ip;
     float best = 1e9; float val = 0.5;
     for (int k = -1; k <= 1; k++) for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
       vec3 g = vec3(i, j, k), h = dabHash(ip + g), d = g + h - f;
@@ -895,7 +898,7 @@ const BALL_FRAG = /* glsl */ `
       // touches twice the size, and the brush's grain only along each touch's own edge, a breath of it. Dabs sized by
       // distance, in octaves (so they neither swim as you move nor go finer than a brush far off), one octave fading
       // into the next. Only where the light's within the dabs' reach of the edge: elsewhere the tone's untouched.
-      float reach = mix(0.12, 0.42, min(brushShadow, 1.0)) * max(brushShadow, 1.0);
+      float reach = mix(0.07, 0.26, min(brushShadow, 1.0)) * max(brushShadow, 1.0);
       // (Derivatives taken outside the branch.)
       float g1 = paintGrain(vWorld / (vR * 0.45 + 12.0), Nb), fwl = fwidth(light);
       if (abs(light - 0.01) < reach + 0.2) {
@@ -922,15 +925,17 @@ const BALL_FRAG = /* glsl */ `
     }
     // The light within the light: the noise makes the edge between shadow and light wander, which is good; but
     // laid over the lit side too, a cloud in full sun shows it as a pattern. So only a little of it there.
-    vec3 lit = mix(toonRamp[2], toonRamp[3], smoothstep(0.15, 0.92, light - noiseL * (1.0 - litNoise)));
-    // Atmospheric perspective as painted: the darks lift toward the haze's colour sooner than the lights, which hold
-    // through it. So the shadow side takes more of the haze with distance (over the even haze laid on after), the
-    // lit side none of this.
-    shadow = mix(hazeColour, shadow, exp(-hazeBeta * fragD * shadowHaze * 3.0));
+    // (The white kept for what squarely faces the sun: the rest of the lit side turns through its half-tone, so the
+    // light has a form of its own and isn't one blank white.)
+    // (And each billow's own turning from the sun, in the light: a sea of cloud seen from above faces the sun all
+    // over as a whole, and without this its lit top is one blank white with no billows in it.)
+    float turned = 1.0 - clamp(dot(Nb, sunDir), 0.0, 1.0);
+    vec3 lit = mix(toonRamp[2], toonRamp[3], smoothstep(0.1, 1.12, light - noiseL * (1.0 - litNoise) - 0.55 * turned));
     vec3 c = mix(shadow, lit, sun);
     // (Alpha to coverage: the colour as it is, on as many of the pixel's samples as its alpha.)
     outColour = vec4(c, a);
-    outDist = vec4(fragD, sceneD, fragD, 1.0);
+    // (z: how much of it is the cloud's shadow side, for the haze laid over it after: the shadows take more.)
+    outDist = vec4(fragD, sceneD, 1.0 - sun, 1.0);
   }`;
 
 /** The balls' picture, its samples averaged, made what the cards' is: how much cloud as its alpha, the sky's distance where there's none. */
@@ -950,7 +955,8 @@ const BALL_FIX_FRAG = /* glsl */ `
     outColour = vec4(c.rgb, cov);
     if (any(isnan(outColour)) || any(isinf(outColour))) outColour = vec4(0.0);
     float far = d.x + 6e4 * (1.0 - cov);
-    outDist = vec4(far, sceneD, far, cov);
+    // (z: the shadow's share of what's covered.)
+    outDist = vec4(far, sceneD, clamp(d.z / max(cov, 1e-3), 0.0, 1.0), cov);
   }`;
 
 const QUAD_VERT = /* glsl */ `
@@ -994,7 +1000,7 @@ const COMPOSITE_GLSL = /* glsl */ `
       float wd = exp(-abs(dd.y - here) / max(min(dd.y, here), 1.0) * 25.0);
       if (dd.y > here * 1.02) {
         float far_ = min(dd.x, dd.y);
-        if (dd.x > here) col *= clamp((here - dd.z) / max(far_ - dd.z, 1.0), 0.0, 1.0);
+        if (dd.x > here) col *= clamp((here - dd.x) / max(far_ - dd.x, 1.0), 0.0, 1.0);
         wd = 1.0;
       }
       float w = wb * wd;
@@ -1139,13 +1145,21 @@ const COMPOSITE_GLSL = /* glsl */ `
     if (cl.a > 0.001) {
       float cd = front < 5e4 ? front : here;
       cl *= 1.0 - smoothstep(hazeFar * ${FADE_FROM.toFixed(3)}, hazeFar * ${FADE_TO.toFixed(3)}, cd);
-      // (Evenly here: the shadows' greater share of the haze is put in where the cloud's shaded, which knows its shadow.)
-      float T = exp(-hazeBeta * cd);
+      // Atmospheric perspective as painted: the darks lift toward the sky behind sooner than the lights, which hold
+      // through the haze. So the haze thicker over the cloud's shadow side (the balls say which that is), up to two
+      // and a half times at 100%.
+      // (Bounded: in the thickest haze the shadow still keeps most of what the light keeps, or the cloud's form
+      // goes: its shadow side dissolved into the sky and only white scraps left.)
+      float more = max(exp(-hazeBeta * cd * 1.5 * shadowHaze), max(1.0 - 0.22 * shadowHaze, 0.1));
+      float T = exp(-hazeBeta * cd) * mix(1.0, more, texture(tCloudDist, uv).z);
       scene = scene * (1.0 - cl.a) + cl.rgb * T + skyCol * cl.a * (1.0 - T);
     } else if (d < 1.0 && shadowHaze > 0.0) {
-      // (The world's the same: over the aerial perspective's even haze, more of it on what's dark against the sky.)
+      // (The world's the same, a little: over the aerial perspective's even haze, more of it on what's really dark
+      // against the sky, its shadowed faces and window holes, and bounded; a lit wall's darker than the sky too, and
+      // taken for shadow the towers went to flat blue ghosts.)
       float rel = dot(scene, vec3(0.2126, 0.7152, 0.0722)) / max(dot(skyCol, vec3(0.2126, 0.7152, 0.0722)), 1e-3);
-      scene = mix(skyCol, scene, exp(-hazeBeta * here * shadowHaze * (1.0 - smoothstep(0.25, 0.9, rel))));
+      float moreW = max(exp(-hazeBeta * here * 0.6 * shadowHaze), max(1.0 - 0.3 * shadowHaze, 0.1));
+      scene = mix(skyCol, scene, mix(1.0, moreW, 1.0 - smoothstep(0.12, 0.42, rel)));
     }
     // (The camera in a cloud, the cards': its fog, what's within a few tens of metres showing through.)
     if (inCloud > 0.0) scene = mix(scene, cloudFog, inCloud * (1.0 - exp(-here / 60.0)));

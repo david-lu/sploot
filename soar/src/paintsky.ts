@@ -83,8 +83,11 @@ const CLOUD_KEYS: CloudKey[] = [
   { at: -0.03, shade: [96, 98, 146], middle: [164, 128, 160], lit: [232, 152, 146], under: [86, 88, 136] },
   { at: 0.03, shade: [136, 132, 170], middle: [222, 172, 172], lit: [255, 196, 156], under: [118, 114, 156] },
   { at: 0.14, shade: [148, 172, 190], middle: [222, 214, 196], lit: [252, 230, 188], under: [136, 162, 188] },
-  { at: 0.4, shade: [176, 196, 230], middle: [222, 232, 246], lit: [253, 251, 244], under: [140, 164, 212] },
-  { at: 0.85, shade: [174, 196, 232], middle: [220, 232, 247], lit: [253, 252, 246], under: [138, 164, 214] },
+  // (By day the shade's a clear step darker and more violet than the pale horizon behind it: at the horizon's own
+  // blue, a far cloud's shadow side is the sky's colour and the cloud's a scatter of white scraps. The lit side a
+  // warm white, its half-tone a grey-blue under that.)
+  { at: 0.4, shade: [156, 172, 216], middle: [216, 222, 240], lit: [255, 250, 236], under: [122, 140, 198] },
+  { at: 0.85, shade: [154, 172, 218], middle: [214, 222, 241], lit: [255, 251, 238], under: [120, 140, 200] },
 ];
 /** The clouds' colours (sRGB 0 to 1) for a sun at sine-height `elev`. */
 export function paintedClouds(elev: number): Record<'shade' | 'middle' | 'lit' | 'under', [number, number, number]> {

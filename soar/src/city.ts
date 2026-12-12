@@ -56,6 +56,18 @@ export class City {
    */
   private edges = { on: true, reach: 300, materials: [] as THREE.MeshLambertMaterial[], layer: -1 };
 
+  /** The colour maps that have a painted version: each as the file has it (a photograph) and repainted. */
+  private readonly paints: { map: THREE.Texture; photo: unknown; paint: HTMLImageElement }[] = [];
+  private painted = true;
+  /** The buildings' colour maps as paint (scripts/paint_textures.py) or as the pack's photographs. */
+  setPainted(on: boolean) {
+    this.painted = on;
+    for (const p of this.paints) {
+      const want = on ? p.paint : p.photo;
+      if (p.map.image !== want) { p.map.image = want; p.map.needsUpdate = true; }
+    }
+  }
+
   /** The buildings, if the file's there: fitted to the world's boxes. Says whether it was. */
   async load(url: string, world: World): Promise<boolean> {
     let scene: THREE.Group;
@@ -64,6 +76,21 @@ export class City {
       if (!res.ok || (res.headers.get('content-type') ?? '').startsWith('text/html')) return false;
       scene = (await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync(url)).scene;
     } catch { return false; }
+
+    // The colour maps repainted (scripts/paint_textures.py: the pack's photographic concrete as flat touches of paint,
+    // public/city/paint/<the map's name>.webp), laid over the file's own where they're there. Before the materials
+    // are made, so the relief's taken from the paint: its strokes catch the light, not the photograph's grain.
+    {
+      const maps = new Set<THREE.Texture>();
+      scene.traverse((o) => { const m = (o as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined; if (m?.map) maps.add(m.map); });
+      await Promise.all([...maps].map((map) => new Promise<void>((done) => {
+        const img = new Image();
+        img.onload = () => { this.paints.push({ map, photo: map.image, paint: img }); done(); };
+        img.onerror = () => done();
+        img.src = url.replace(/[^/]+$/, '') + 'paint/' + map.name.replace(/[^A-Za-z0-9]+/g, '_') + '.webp';
+      })));
+      this.setPainted(this.painted);
+    }
 
     // Each building's meshes by its number and version; its materials lit as plainly as the rest of the world,
     // and able to dissolve (see `dissolving`).
@@ -718,6 +745,9 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color) {
           if (coverage < 0.01) discard;`)
       .replace('#include <map_fragment>', /* glsl */ `
           #include <map_fragment>
+          // (Not where the map's a hole, a window's black cut-out: an edge beside one took its black, and was drawn as
+          // black dashes on the wall.)
+          if (diffuseColor.a < 0.5 || dot(diffuseColor.rgb, vec3(1.0)) < 0.05) discard;
           // (The concrete's colour where the edge runs, as rich as the buildings' are drawn.)
           diffuseColor.rgb = max(mix(vec3(dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722))), diffuseColor.rgb, saturation), 0.0);`)
       .replace('#include <opaque_fragment>', /* glsl */ `
