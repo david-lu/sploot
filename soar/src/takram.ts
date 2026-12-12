@@ -89,6 +89,9 @@ export class Picture {
   readonly cloudShadows: CloudShadowEffect;
   readonly aerial: AerialPerspectiveEffect;
   readonly bloom: BloomEffect;
+  /** The pass the tone curve is in, with the bloom when that's on (see setBloom). */
+  private tonePass: EffectPass;
+  private bloomOn = false;
   /** Ambient occlusion (see OcclusionEffect). */
   readonly ao: OcclusionEffect;
   /** The tone curve: AgX, with its look (see AgxEffect). */
@@ -186,7 +189,9 @@ export class Picture {
     this.composer.addPass(new EffectPass(camera, this.clouds));
     this.wisps = new SeeThroughPass(scene, camera, this.clouds);
     this.composer.addPass(this.wisps);
-    this.composer.addPass(new EffectPass(camera, this.bloom, this.tone));
+    // (Without the bloom by default: it's a good share of the frame for a faint glow round the sun. See setBloom.)
+    this.tonePass = new EffectPass(camera, this.tone);
+    this.composer.addPass(this.tonePass);
     this.composer.addPass(new EffectPass(camera, new SMAAEffect()));
   }
 
@@ -286,6 +291,20 @@ export class Picture {
    * the tone curve (AgX and its look, at the exposure in use) for the scene value that comes out as it: so the
    * clouds are its painted colours whatever the exposure.
    */
+  /**
+   * The bloom on or off. Off, it's taken out of the pass altogether (not just turned down to nothing), so it costs
+   * nothing: its blur over the picture's mipmaps is a good share of the frame.
+   */
+  setBloom(on: boolean) {
+    if (on === this.bloomOn) return;
+    this.bloomOn = on;
+    const passes = this.composer.passes, at = passes.indexOf(this.tonePass);
+    // (Not disposed: that would dispose its effects too, the tone curve and the bloom, which are kept.)
+    this.composer.removePass(this.tonePass);
+    this.tonePass = on ? new EffectPass(this.camera, this.bloom, this.tone) : new EffectPass(this.camera, this.tone);
+    this.composer.addPass(this.tonePass, at);
+  }
+
   /** The scene colour that comes out on the screen as `target` (linear) through the tone curve at the exposure in use. */
   screenColour(target: THREE.Color, out: THREE.Color) {
     return solveAgx(target, this.exposure / Math.pow(2, this.exposureSettings.compensation), this.tone.power, this.tone.sat, out);
