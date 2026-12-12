@@ -11,7 +11,7 @@ export type Vec3 = [number, number, number];
 export interface Box { min: Vec3; max: Vec3 }
 
 export interface Block extends Box { kind: 'rock' | 'tower' | 'platform' }
-/** A cloud: a heap (a cumulus, flat-based and rounded up over its box: the usual), or a lens (flat above and below: lenticulars, anvils' tops). (Shaped ones are the big formations' own, never the sea's, however low.) */
+/** A cloud: a heap (a cumulus, flat-based and rounded up over its box: the usual), or a lens (flat above and below: lenticulars, anvils' tops). */
 export interface Cloud extends Box {
   /** (A ball: one round puff exactly the box's size: what the sculpted formations are built of.) */
   shape?: 'heap' | 'lens' | 'ball';
@@ -224,19 +224,26 @@ export function makeWorld(seed = 7): World {
   for (let i = 0; i < 110; i++) puff(range(-half, half), range(500, 3600), range(-half, half), range(80, 640) * (rnd() < 0.2 ? 2 : 1), 3 + Math.floor(rnd() * 5));
   clouds.push(...formations(random(seed * 31 + 5), half));
 
-  // And a sea of it over the bottom of the world, where the ground would be: puffs shoulder to shoulder, from below
-  // where she's lost up to a little over where the rocks' feet were.
+  // The sea rolls in winding banks. Bend the ridges and break them up across the wind
+  // so that the hollows join up without turning into parallel stripes.
   for (let x = -size / 2 - 600; x <= size / 2 + 600; x += 240) for (let z = -size / 2 - 600; z <= size / 2 + 600; z += 240) {
-    // (Low and wide: its tops stay under where the rocks' feet were, with the odd one heaped higher.)
-    // (Not all one height: it rolls, in broad swells and hollows a kilometre or two across, low heaps in the hollows
-    // and big ones heaped up on the swells, with the odd one towering.)
-    const swell = 0.5 + 0.22 * Math.sin(x * 0.0013 + 1.3) * Math.cos(z * 0.0011 + 0.4) + 0.17 * Math.sin(x * 0.0031 + z * 0.0027) + 0.11 * Math.sin(z * 0.0053 - x * 0.0041 + 2);
-    const lift = swell * swell * swell * 4;
-    for (let k = 0; k < 3; k++) {
-      const tall = rnd() < 0.05 ? 2.2 : 1;
-      const w = range(200, 420) * (1 + 0.25 * lift), d = range(200, 420) * (1 + 0.25 * lift), h = range(30, 90) * (1 + 2.2 * lift) * tall;
-      const cx = x + range(-140, 140), cz = z + range(-140, 140), y = BOTTOM - 50 + range(0, 60);
-      clouds.push({ min: [cx - w / 2, y, cz - d / 2], max: [cx + w / 2, y + h, cz + d / 2] });
+    const cx = x + range(-140, 140), cz = z + range(-140, 140);
+    const bend = 110 * Math.sin(cx * 0.005 + cz * 0.002) + 60 * Math.sin(cz * 0.009 - cx * 0.004);
+    const swell = Math.sin((cz + 0.48 * cx + bend) * 0.007 + 0.85) + 0.7 * Math.cos(cx * 0.007 - cz * 0.003 + 1.4);
+    const bank = smooth(-0.7, 1.3, swell);
+    const y = BOTTOM - range(25, 50);
+    const w = range(300, 440) * (0.78 + 0.45 * bank), d = range(230, 350) * (0.65 + 0.6 * bank);
+    const h = range(38, 83) + bank * range(135, 255);
+
+    // A broad body, a low shoulder and a crest, shaded together as one cloud.
+    const form: Cloud['form'] = { centre: [cx, y + 0.32 * h, cz], extent: [0.6 * w, 0.75 * h, 0.6 * d] };
+    clouds.push({ min: [cx - w / 2, y, cz - d / 2], max: [cx + w / 2, y + h, cz + d / 2], shape: 'ball', form });
+    for (let k = 0; k < 2; k++) {
+      const px = cx + w * range(-0.48, 0.48), pz = cz + d * range(-0.38, 0.38);
+      const a = w * range(0.2, 0.45), b = d * range(0.2, 0.5);
+      const base = y + h * (k === 0 ? range(0.15, 0.35) : range(0.45, 0.73));
+      const top = base + h * range(0.45, 0.8) + range(-8, 8);
+      clouds.push({ min: [px - a, base, pz - b], max: [px + a, top, pz + b], shape: 'ball', form });
     }
   }
   // And under those, so there's no seeing down between them: broad flat ones, edge over edge.
