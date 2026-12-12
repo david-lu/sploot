@@ -19,6 +19,21 @@ import { FADE_FROM, FADE_TO, PAINTED_SKY_GLSL, PaintedSky, paintedCards } from '
       #endif`;
   }
 }
+// Two suns are one sun with two shadow maps (cascaded shadow maps: main.ts's sunNear): near the camera the world's
+// lit by the second, whose map is close about it and fine; further off by the first; between 30 and 39 m, by a share
+// of each. In every lit material, by how far the surface is from the camera.
+{
+  const chunk = THREE.ShaderChunk.lights_fragment_begin;
+  const sunAt = chunk.indexOf('getDirectionalLightInfo( directionalLight, directLight );'), lit = sunAt < 0 ? -1 : chunk.indexOf('RE_Direct(', sunAt);
+  if (lit >= 0 && !chunk.includes('soarCascade')) {
+    THREE.ShaderChunk.lights_fragment_begin = chunk.slice(0, lit) + `
+		#if NUM_DIR_LIGHTS > 1
+		// (soarCascade)
+		directLight.color *= UNROLLED_LOOP_INDEX == 0 ? smoothstep( 30.0, 39.0, length( geometryPosition ) ) : ( UNROLLED_LOOP_INDEX == 1 ? 1.0 - smoothstep( 30.0, 39.0, length( geometryPosition ) ) : 1.0 );
+		#endif
+		` + chunk.slice(lit);
+  }
+}
 
 /**
  * The picture: takram's three-geospatial (Takram Design Engineering, MIT) for the sky and the air: Eric Bruneton's
@@ -102,9 +117,14 @@ export class Picture {
    * sun's at midday, so shadows go near black and muddy; the eye, and painters, read sunlit shade as open and
    * blue). An artistic fill, kept the sky's colour.
    */
-  skyLightScale = 2.2;
+  skyLightScale = 3.2;
   /** How rich the sky's light on the world is drawn (1: as it measures; more: bluer, a little violet: the shadows' colour). */
   shadowColour = 1.5;
+  /** How far the sky's light is the same on every face (1: one colour of shadow, a wall's and a cast one's alike; 0: by the way each faces, as it measures). */
+  shadowEven = 1;
+  /** The colour of the light in the shade (the shadows are this, times the thing's own colour), and how far the sky's light is turned to it (0: the sky's own, as measured). */
+  readonly shadowTint = new THREE.Color('#a6a8f0');
+  shadowTintAmount = 1;
   /** World (soar's) to earth-centred, earth-fixed coordinates. */
   readonly worldToECEF = new THREE.Matrix4();
   private readonly ecefRotation = new THREE.Matrix3();
@@ -298,6 +318,29 @@ export class Picture {
         const l = 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z;
         c.set((l + k * (c.x - l)) * (1 + 0.07 * t), (l + k * (c.y - l)) * (1 - 0.04 * t), (l + k * (c.z - l)) * (1 + 0.09 * t));
       }
+    }
+    // The shadows' own colour, chosen: the sky's light turned to it, as bright as it was (so the hour, the sky
+    // light's strength and the exposure still set how dark the shade is; this only says what colour). After Gurney:
+    // shade is lit by the sky, so it sits in the complement's range of the sunlit side; on warm concrete the
+    // measured blue comes out green, so the light's pushed on to violet for the shade to read as blue.
+    if (this.shadowTintAmount > 0) {
+      const t = this.shadowTint, tl = Math.max(0.2126 * t.r + 0.7152 * t.g + 0.0722 * t.b, 1e-4), k = Math.min(this.shadowTintAmount, 1);
+      for (const c of sky.sh.coefficients) {
+        const l = 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z;
+        c.set(c.x + (l * t.r / tl - c.x) * k, c.y + (l * t.g / tl - c.y) * k, c.z + (l * t.b / tl - c.z) * k);
+      }
+    }
+    // One colour of shadow: the sky's light the same on every face, whichever way it's turned (as the cel painters'
+    // shadow is one tone, whether the thing's turned from the light or something's in its way). The harmonics give
+    // a wall its light from the horizon and the cloud below, a roof its from the blue overhead: so a wall turned
+    // from the sun and a shadow cast across a roof came out two colours. Here they're flattened to the light on
+    // level ground (where most cast shadows fall, so those stay as they were, and the walls come to match).
+    if (this.shadowEven > 0) {
+      const k = Math.min(this.shadowEven, 1), c = sky.sh.coefficients;
+      sky.sh.getIrradianceAt(UP, TMP);
+      // (A constant radiance's irradiance is its first harmonic times pi times 0.282095.)
+      c[0].lerp(TMP.multiplyScalar(1 / 0.886227), k);
+      for (let i = 1; i < 9; i++) c[i].multiplyScalar(1 - k);
     }
     // (The world's haze and its fade at the draw distance, in the aerial perspective: from the clouds' settings.)
     const au = this.aerial.uniforms as unknown as Map<string, THREE.Uniform>, cu = this.clouds.uniforms;

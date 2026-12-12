@@ -186,8 +186,11 @@ export class City {
       }
       stack.push(top);
       const stretch = tall / sum;
-      // (Each building its own shade of concrete, pale to dark; its storeys a little either side of that.)
-      const shade = 0.62 + rnd() * 0.62;
+      // (Every building and every storey the one shade of concrete: the same material everywhere, so a slab in the
+      // sun and one in the shade differ by the light alone. They had each their own, pale to dark, warmer or cooler;
+      // this is the middle of that. The chances are still drawn, so the city's laid out as it was.)
+      const SHADE = 0.93;
+      rnd();
       let y = y0;
       stack.forEach((s, level) => {
         const k = made[s.fit.i], sy = s.sy * stretch;
@@ -196,8 +199,8 @@ export class City {
         q.setFromAxisAngle(up, (s.fit.turned ? Math.PI / 2 : 0) + (rnd() < 0.5 ? Math.PI : 0));
         const inset = level % 2 ? 0.985 : 1;
         const matrix = new THREE.Matrix4().compose(new THREE.Vector3(cx, y, cz), q, new THREE.Vector3(s.sx * inset, sy, s.sz * inset));
-        const h = k.size.y * sy, light = shade * (0.9 + rnd() * 0.2);
-        this.storeys.push({ kind: s.fit.i, matrix, centre: new THREE.Vector3(cx, y + h / 2, cz), reach: Math.hypot(w, h, d) / 2, tint: new THREE.Color(light * (0.97 + rnd() * 0.06), light, light * (0.97 + rnd() * 0.06)), lod: -1, from: -1, t: 1 });
+        const h = k.size.y * sy, light = SHADE + 0 * rnd();
+        this.storeys.push({ kind: s.fit.i, matrix, centre: new THREE.Vector3(cx, y + h / 2, cz), reach: Math.hypot(w, h, d) / 2, tint: new THREE.Color(light + 0 * rnd(), light, light + 0 * rnd()), lod: -1, from: -1, t: 1 });
         counts[s.fit.i]++;
         y += h * k.seat;
       });
