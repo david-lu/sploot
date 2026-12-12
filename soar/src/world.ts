@@ -12,7 +12,12 @@ export interface Box { min: Vec3; max: Vec3 }
 
 export interface Block extends Box { kind: 'rock' | 'tower' | 'platform' }
 /** A cloud: a heap (a cumulus, flat-based and rounded up over its box: the usual), or a lens (flat above and below: lenticulars, anvils' tops). (Shaped ones are the big formations' own, never the sea's, however low.) */
-export interface Cloud extends Box { shape?: 'heap' | 'lens' }
+export interface Cloud extends Box {
+  /** (A ball: one round puff exactly the box's size: what the sculpted formations are built of.) */
+  shape?: 'heap' | 'lens' | 'ball';
+  /** The whole formation it's part of, if it's one sculpted form: its middle and half extents (it's shaded as that one form, its sunward side lit, its far side and base one shadow). */
+  form?: { centre: [number, number, number]; extent: [number, number, number] };
+}
 
 /**
  * A corkscrew of rising air. Its middle isn't straight up: it spirals round
@@ -223,11 +228,21 @@ export function makeWorld(seed = 7): World {
   // where she's lost up to a little over where the rocks' feet were.
   for (let x = -size / 2 - 600; x <= size / 2 + 600; x += 240) for (let z = -size / 2 - 600; z <= size / 2 + 600; z += 240) {
     // (Low and wide: its tops stay under where the rocks' feet were, with the odd one heaped higher.)
+    // (Not all one height: it rolls, in broad swells and hollows a kilometre or two across, low heaps in the hollows
+    // and big ones heaped up on the swells, with the odd one towering.)
+    const swell = 0.5 + 0.22 * Math.sin(x * 0.0013 + 1.3) * Math.cos(z * 0.0011 + 0.4) + 0.17 * Math.sin(x * 0.0031 + z * 0.0027) + 0.11 * Math.sin(z * 0.0053 - x * 0.0041 + 2);
+    const lift = swell * swell * swell * 4;
     for (let k = 0; k < 3; k++) {
-      const w = range(200, 420), d = range(200, 420), h = range(30, 90) * (rnd() < 0.1 ? 2 : 1);
+      const tall = rnd() < 0.05 ? 2.2 : 1;
+      const w = range(200, 420) * (1 + 0.25 * lift), d = range(200, 420) * (1 + 0.25 * lift), h = range(30, 90) * (1 + 2.2 * lift) * tall;
       const cx = x + range(-140, 140), cz = z + range(-140, 140), y = BOTTOM - 50 + range(0, 60);
       clouds.push({ min: [cx - w / 2, y, cz - d / 2], max: [cx + w / 2, y + h, cz + d / 2] });
     }
+  }
+  // And under those, so there's no seeing down between them: broad flat ones, edge over edge.
+  for (let x = -size / 2 - 600; x <= size / 2 + 600; x += 480) for (let z = -size / 2 - 600; z <= size / 2 + 600; z += 480) {
+    const cx = x + range(-80, 80), cz = z + range(-80, 80), w = range(860, 1000), h = range(110, 150), top = BOTTOM - 45 + range(-15, 15);
+    clouds.push({ min: [cx - w / 2, top - h, cz - w / 2], max: [cx + w / 2, top, cz + w / 2], shape: 'ball' });
   }
 
   // (Each updraft's lines, from a random of its own, so the rest of the world's layout doesn't depend on them.)
@@ -474,11 +489,110 @@ function formations(rnd: () => number, half: number): Cloud[] {
   const spot = (clear: number): [number, number] => {
     for (;;) { const x = range(-half, half), z = range(-half, half); if (Math.hypot(x, z - 600) > clear) return [x, z]; }
   };
+  // The sculpted formations: built of balls, big, middling and small, each formation shaded as one form.
+  type Form = NonNullable<Cloud['form']>;
+  const formAt = (x: number, base: number, z: number, a: number, H: number, c: number): Form => ({ centre: [x, base + 0.35 * H, z], extent: [a, 0.65 * H, c] });
+  const ball = (x: number, y: number, z: number, r: number, form?: Form, squash = 1) =>
+    out.push({ min: [x - r, y - r * squash, z - r], max: [x + r, y + r * squash, z + r], shape: 'ball', form });
+  // A cumulonimbus, the summer giant: a trunk of great bulges swelling and narrowing as it climbs kilometres, knobbed
+  // all over, turrets boiling up off its shoulders to their own heights, and its top spread into an anvil with a dome
+  // punched up through the middle.
+  const giant = (x: number, z: number, w: number, h: number) => {
+    const base = BOTTOM - 60, F = formAt(x, base, z, w * 0.8, h * 0.85, w * 0.8);
+    const lx = range(-0.15, 0.15) * w, lz = range(-0.15, 0.15) * w, phase = range(0, 6), levels = 8;
+    for (let k = 0; k < levels; k++) {
+      const f = k / (levels - 1), y = base + f * h * 0.7;
+      const R = w * 0.5 * (1 - 0.42 * f + 0.16 * Math.sin(f * 8 + phase)), cx = x + lx * f, cz = z + lz * f;
+      ball(cx, y + R * 0.5, cz, R * 0.85, F);
+      const n = 6 + Math.floor(rnd() * 3);
+      for (let j = 0; j < n; j++) {
+        const a = (j / n) * Math.PI * 2 + range(-0.3, 0.3), rb = R * range(0.48, 0.66);
+        ball(cx + Math.cos(a) * R * 0.62, y + R * range(0.3, 0.7), cz + Math.sin(a) * R * 0.62, rb, F);
+        // (Knobs on its outside, and smaller ones on those.)
+        const a2 = a + range(-0.25, 0.25), rk = rb * range(0.4, 0.6);
+        ball(cx + Math.cos(a2) * (R * 0.62 + rb * 0.85), y + R * range(0.4, 0.95), cz + Math.sin(a2) * (R * 0.62 + rb * 0.85), rk, F);
+        if (rnd() < 0.6) ball(cx + Math.cos(a2 + 0.2) * (R * 0.62 + rb + rk * 0.7), y + R * range(0.6, 1.1), cz + Math.sin(a2 + 0.2) * (R * 0.62 + rb + rk * 0.7), rk * 0.55, F);
+      }
+    }
+    // Turrets.
+    for (let t = 0; t < 5; t++) {
+      const a = (t / 5) * Math.PI * 2 + range(-0.4, 0.4);
+      let r = w * range(0.16, 0.24), y = base + h * range(0.3, 0.58), o = w * range(0.3, 0.42);
+      for (let k = 0; k < 4; k++) {
+        ball(x + Math.cos(a) * o, y, z + Math.sin(a) * o, r, F);
+        for (let j = 0; j < 3; j++) { const b2 = a + range(-1.4, 1.4); ball(x + Math.cos(a) * o + Math.cos(b2) * r * 0.8, y + r * range(0, 0.6), z + Math.sin(a) * o + Math.sin(b2) * r * 0.8, r * range(0.4, 0.55), F); }
+        y += r * 1.05; o += r * 0.12; r *= 0.8;
+      }
+    }
+    // The anvil: flattened, spread wide of the trunk one way more than the other, ragged-edged; a dome through it.
+    const top = base + h * 0.78, thick = h * 0.07, ax = x + lx + range(-0.3, 0.3) * w, az = z + lz + range(-0.3, 0.3) * w;
+    const FA: Form = { centre: [ax, top, az], extent: [w * 1.4, thick * 1.6, w * 1.1] };
+    ball(ax, top, az, w * 0.8, FA, thick / (w * 0.8));
+    for (let j = 0; j < 12; j++) {
+      const a = (j / 12) * Math.PI * 2 + range(-0.2, 0.2), r = w * range(0.36, 0.52), o = range(0.75, 1.05);
+      ball(ax + Math.cos(a) * w * 0.9 * o, top + range(-0.2, 0.2) * thick, az + Math.sin(a) * w * 0.68 * o, r, FA, thick * range(0.7, 1) / r);
+    }
+    ball(x + lx, top + thick * 0.6, z + lz, w * 0.26, F);
+    ball(x + lx + w * 0.12, top + thick * 0.4, z + lz - w * 0.1, w * 0.17, F);
+  };
+  // Three of them, far off and apart: one each way round the tower's horizon.
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * Math.PI * 2 + range(-0.5, 0.5), o = range(0.62, 0.86) * half;
+    giant(Math.cos(a) * o, Math.sin(a) * o + 600, range(1050, 1450), range(2400, 3000));
+  }
+  // The spiral: a storm's wall wound in on itself round a clear eye, a kilometre high at the eye and falling away
+  // along its arm as it unwinds.
+  {
+    const [sx, sz] = spot(3000), turn = range(0, 6), F = formAt(sx, BOTTOM - 60, sz, 2400, 1250, 2400);
+    for (let t = 0.8; t < 13.5;) {
+      const R = 240 + 155 * t, r = (115 + 13 * t) * range(0.85, 1.15), wall = 260 + 950 * Math.exp(-t / 5);
+      const x = sx + Math.cos(t + turn) * R, z = sz + Math.sin(t + turn) * R;
+      for (let y = BOTTOM - 40 + r * 0.5; y < BOTTOM + wall; y += r * 1.05)
+        ball(x + range(-0.25, 0.25) * r, y, z + range(-0.25, 0.25) * r, r * (y > BOTTOM + wall - r * 1.2 ? 0.75 : 1), F);
+      t += (r * 1.15) / R;
+    }
+  }
+  // Gates: rings of cloud standing on edge, to fly through.
+  for (let i = 0; i < 9; i++) {
+    const [x, z] = spot(500), y = range(650, 2300), R = range(190, 300), r = R * range(0.2, 0.27), yaw = range(0, Math.PI);
+    const F: Form = { centre: [x, y, z], extent: [R + r, R + r, R + r] };
+    const n = Math.round((2 * Math.PI * R) / (r * 1.05));
+    for (let j = 0; j < n; j++) {
+      const a = (j / n) * Math.PI * 2, u = Math.cos(a) * R, rr = r * range(0.85, 1.2);
+      ball(x + u * Math.cos(yaw), y + Math.sin(a) * R, z + u * Math.sin(yaw), rr, F);
+      if (rnd() < 0.5) ball(x + u * Math.cos(yaw) + range(-0.6, 0.6) * r, y + Math.sin(a) * R + range(-0.6, 0.6) * r, z + u * Math.sin(yaw) + range(-0.6, 0.6) * r, rr * 0.55, F);
+    }
+  }
+  // Arches: great bows of cloud springing from the sea and back to it.
+  for (let i = 0; i < 4; i++) {
+    const [x, z] = spot(1400), span = range(1300, 2300), apex = span * range(0.38, 0.55), yaw = range(0, Math.PI);
+    const F = formAt(x, BOTTOM - 40, z, span * 0.55, apex * 1.15, span * 0.2);
+    for (let f = 0; f <= 1.0001;) {
+      const u = (f - 0.5) * span, y = BOTTOM - 20 + apex * Math.sin(f * Math.PI), r = (95 + 90 * Math.pow(Math.abs(2 * f - 1), 1.5)) * range(0.9, 1.15);
+      ball(x + u * Math.cos(yaw), y, z + u * Math.sin(yaw), r, F);
+      for (let j = 0; j < 2; j++) ball(x + u * Math.cos(yaw) + range(-0.7, 0.7) * r, y + range(-0.3, 0.8) * r, z + u * Math.sin(yaw) + range(-0.7, 0.7) * r, r * range(0.45, 0.65), F);
+      f += (r * 0.95) / (span * 1.5);
+    }
+  }
+  // Mackerel skies: high fields of little clouds in rippled rows, each row's puffs nearly touching, the rows apart.
+  for (let i = 0; i < 3; i++) {
+    const [x, z] = spot(800), y = range(3300, 3900), yaw = range(0, Math.PI), rows = 12 + Math.floor(rnd() * 6), len = range(2200, 3400), gap = range(210, 260);
+    for (let k = 0; k < rows; k++) {
+      const v = (k - rows / 2) * gap, ripple = range(0, 6);
+      for (let u = -len / 2; u < len / 2;) {
+        const r = range(58, 92) * (1 - 0.5 * Math.abs(u / (len / 2)) ** 3);
+        const w = v + Math.sin(u / 380 + ripple) * 55 + range(-14, 14);
+        if (rnd() < 0.88) ball(x + u * Math.cos(yaw) - w * Math.sin(yaw), y + range(-12, 12), z + u * Math.sin(yaw) + w * Math.cos(yaw), r, undefined, 0.55);
+        u += r * range(1.5, 2.1);
+      }
+    }
+  }
   // A towering cumulus: broad and flat-based, heaped up into rounded domes as it climbs, narrowing to a
   // cauliflower top: layer on layer of overlapping domes round a middle that leans a little.
   const tower = (x: number, z: number, base: number, width: number, height: number, top = 0.4) => {
     const layers = Math.max(3, Math.round(height / (width * 0.22)));
     const lean = [range(-0.12, 0.12) * width, range(-0.12, 0.12) * width];
+    const from = out.length;
     for (let k = 0; k < layers; k++) {
       const f = k / (layers - 1), y = base + f * height * 0.8;
       // (Broadest at its base, narrowing smoothly up it.)
@@ -492,15 +606,18 @@ function formations(rnd: () => number, half: number): Cloud[] {
         box(cx + Math.cos(a) * o, y + range(0, 0.18) * r, cz + Math.sin(a) * o, s, s * 0.7, s);
       }
     }
+    // (The whole of it one form.)
+    const F = formAt(x + lean[0] * 0.5, base, z + lean[1] * 0.5, width * 0.62, height, width * 0.62);
+    for (let k = from; k < out.length; k++) out[k].form = F;
     return { x: x + lean[0], z: z + lean[1], y: base + height * 0.8 };
   };
   // Towering cumulus: five from the sea, the rest from the middle heights.
-  for (let i = 0; i < 10; i++) {
-    const [x, z] = spot(1300), fromSea = i < 5, w = range(1000, 1800);
+  for (let i = 0; i < 7; i++) {
+    const [x, z] = spot(1300), fromSea = i < 4, w = range(1000, 1800);
     tower(x, z, fromSea ? BOTTOM - 40 : range(400, 1300), w, w * range(0.8, 1.25));
   }
   // Anvils: a tower, then its top spread out flat (a wide lens, and puffs under its edge).
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 2; i++) {
     const [x, z] = spot(1500), w = range(1000, 1400), t = tower(x, z, rnd() < 0.5 ? BOTTOM - 40 : range(200, 600), w, w * range(1.3, 1.7), 0.6);
     const sw = w * range(1.8, 2.4), sd = w * range(1.3, 1.7), drift = [range(-0.4, 0.4) * w, range(-0.4, 0.4) * w];
     box(t.x + drift[0], t.y, t.z + drift[1], sw, range(150, 220), sd, 'lens');

@@ -8,16 +8,16 @@ import emmaUrl from '../../monet/public/characters/emma.glb?url';
 import animationsUrl from '../../monet/public/animations/iglesias.glb?url';
 import { Character } from './character';
 import { type Controls, Flyer, LANDING_TIME, REACH } from './flight';
-import { HAZE, SKY, SKY_FILL, SUN, WorldView } from './scene';
+import { HAZE, SKY, WorldView } from './scene';
 import { Gunners, HIT_RADIUS } from './npcs';
 import { GunnersView } from './npcsView';
 import { GunnerBodies } from './gunnerBody';
 import { Sky } from './sky';
 import { SunGlare } from './glare';
-import { Panel, type GradientStop } from './panel';
+import { Panel } from './panel';
 import { City, SATURATION as BUILDING_SATURATION } from './city';
 import { CitySolid } from './solid';
-import { CloudRenderer } from './clouds';
+import { SEE_THROUGH_LAYER, Picture } from './takram';
 import { Sound } from './sound';
 import { UPDRAFT_NAMES, floorBelow, makeWorld, type Vec3 } from './world';
 
@@ -41,7 +41,7 @@ renderer.setPixelRatio(MAX_RATIO);
  * quickest the display has shown it can go. A step back up that doesn't
  * hold isn't tried again for half a minute.
  */
-const pace = { ratio: MAX_RATIO, best: 1 / 30, sum: 0, n: 0, clock: 0, raisedAt: -1e9, holdUntil: 0, now: 0 };
+const pace = { ratio: MAX_RATIO, best: 1 / 30, sum: 0, n: 0, clock: 0, raisedAt: -1e9, holdUntil: 0, now: 0, lateRuns: 0, goodSince: 0 };
 function keepPace(real: number) {
   if (real <= 0 || real > 0.25) return;
   pace.now += real; pace.sum += real; pace.n++; pace.clock += real;
@@ -50,23 +50,29 @@ function keepPace(real: number) {
   // (The display's own interval: the quickest half second seen, never taken as slower than 30 a second.)
   pace.best = Math.min(pace.best, mean);
   pace.sum = pace.n = pace.clock = 0;
-  const late = mean > pace.best * 1.3, set = (r: number) => { pace.ratio = r; renderer.setPixelRatio(r); };
-  if (late && pace.ratio > 1) {
-    if (pace.now - pace.raisedAt < 4) pace.holdUntil = pace.now + 30;
+  // (Every change of resolution rebuilds the picture's buffers, which starts the clouds' history over: a visible
+  // pop. So it changes rarely: down after a whole second late, up only after eight good ones, and a step up that
+  // doesn't hold isn't tried again for three minutes.)
+  const late = mean > pace.best * 1.3, set = (r: number) => { pace.ratio = r; renderer.setPixelRatio(r); pace.lateRuns = 0; pace.goodSince = pace.now; };
+  pace.lateRuns = late ? pace.lateRuns + 1 : 0;
+  if (!(mean < pace.best * 1.08)) pace.goodSince = pace.now;
+  if (pace.lateRuns >= 2 && pace.ratio > 1) {
+    if (pace.now - pace.raisedAt < 8) pace.holdUntil = pace.now + 180;
     set(Math.max(1, pace.ratio - 0.25));
-  } else if (!late && mean < pace.best * 1.08 && pace.ratio < MAX_RATIO && pace.now > pace.holdUntil && pace.now - pace.raisedAt > 3) {
+  } else if (pace.now - pace.goodSince > 8 && pace.ratio < MAX_RATIO && pace.now > pace.holdUntil) {
     pace.raisedAt = pace.now;
     set(Math.min(MAX_RATIO, pace.ratio + 0.25));
   }
 }
 document.getElementById('app')!.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(HAZE);
-scene.fog = new THREE.Fog(HAZE, 1500, 7000);
+// (No background and no fog: the sky, the air and the haze are drawn over it all after, takram.ts.)
 const camera = new THREE.PerspectiveCamera(65, 1, 0.1, 16000);
-const skyLight = new THREE.HemisphereLight(SKY_FILL, 0x5d7048, 1.1);
+// The sky's light on the world: its irradiance as spherical harmonics, worked out where the camera is from takram's
+// precomputed tables (takram.ts: its SkyLightProbe), on three's light probe.
+const skyLight = new THREE.LightProbe();
 scene.add(skyLight);
-const sun = new THREE.DirectionalLight(SUN, 2.4);
+const sun = new THREE.DirectionalLight(0xffffff, 1);
 sun.position.set(0.5, 1, 0.3);
 // The sun's shadows: the buildings' only (towers, rocks, platforms), falling on each other, on her and the gunners,
 // and on the clouds. Its shadow box follows the camera about (followShadows), the light in a rig moved with it, so
@@ -82,21 +88,25 @@ sun.shadow.mapSize.set(SHADOW_MAP, SHADOW_MAP);
 { const c = sun.shadow.camera; c.left = c.bottom = -SHADOW_REACH; c.right = c.top = SHADOW_REACH; c.near = -4000; c.far = 4000; c.updateProjectionMatrix(); }
 sun.shadow.bias = -0.0001;
 sun.shadow.normalBias = 0.4;
+// (Soft-edged: a few texels' blur, so the long shadows of a low sun don't stair-step.)
+sun.shadow.radius = 3;
 // (The sky's a photograph when there is one: public/sky.jpg.)
+// (The air's own sky is drawn in the last pass, clouds.ts: the old painted one isn't drawn.)
 const sky = new Sky(SKY, HAZE);
-sky.sun.colour.value.set(SUN);
+sky.mesh.visible = false;
 scene.add(sky.mesh);
 // (And what looking at the sun does: its glare over the picture. glare.ts.)
 const glare = new SunGlare(document.getElementById('app')!, world);
-void sky.load(`${import.meta.env.BASE_URL}sky.jpg`, renderer, scene, sun);
-// The clouds: raymarched volumes, laid in with the rest of the picture (clouds.ts).
-const cloudRenderer = new CloudRenderer(renderer, world.clouds, sun.position);
-cloudRenderer.shadowsFrom(sun);
+// The picture (takram.ts): takram's atmosphere and volumetric clouds (soar's own clouds, as its weather), the
+// aerial perspective, bloom and AgX, through pmndrs' postprocessing.
+const picture = new Picture(renderer, scene, camera, sun.position, import.meta.env.BASE_URL, world.clouds);
 
 const view = new WorldView(world);
+view.drawWispsAfterClouds(SEE_THROUGH_LAYER, picture.wisps.uniforms);
 scene.add(view.group);
 // The buildings, in place of the plain boxes, when their file's there (city.ts).
 const city = new City();
+const EDGE_RED = new THREE.Color(0.85, 0.01, 0.01), edgeScene = new THREE.Color();
 scene.add(city.group);
 /** What's solid, once the buildings are in: their own walls, in the physics (solid.ts). Till then, the boxes. */
 let solid: CitySolid | null = null;
@@ -145,13 +155,14 @@ void city.load(`${import.meta.env.BASE_URL}city/buildings.glb`, world).then(asyn
 const gunners = new Gunners(world);
 const gunnersView = new GunnersView(gunners);
 scene.add(gunnersView.group);
+gunnersView.drawBoltsAfterClouds(SEE_THROUGH_LAYER, picture.wisps.uniforms);
 const gunnerBodies = new GunnerBodies();
 scene.add(gunnerBodies.group);
 
 const emma = new Character();
 scene.add(emma.root, emma.wings);
 // (Her own shadow: in place of the dark spot she had under her.)
-cloudRenderer.playerShadow([emma.root, emma.wings]);
+picture.playerShadow([emma.root, emma.wings]);
 emma.load(emmaUrl, animationsUrl, `${import.meta.env.BASE_URL}animations/ual2.glb`, `${import.meta.env.BASE_URL}animations/leap.glb`, `${import.meta.env.BASE_URL}animations/ual1.glb`, `${import.meta.env.BASE_URL}animations/moves.glb`).then(() => {
   // Her real hip height, and the paces her walk and run were keyed at (so the feet don't skate).
   const was = flyer.hip;
@@ -190,9 +201,41 @@ streakGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(STREA
   for (let i = 0; i < STREAKS; i++) index.set([i * 4, i * 4 + 1, i * 4 + 2, i * 4 + 2, i * 4 + 1, i * 4 + 3], i * 6);
   streakGeo.setIndex(new THREE.BufferAttribute(index, 1));
 }
-const streaks = new THREE.Mesh(streakGeo, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, fog: false }));
+// (Drawn after the clouds, takram.ts's SeeThroughPass, or the clouds would be laid over them: so hidden behind the
+// world by the world's depth, read here.)
+const streakMat = new THREE.ShaderMaterial({
+  vertexColors: true, transparent: true, depthWrite: false, depthTest: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+  uniforms: { tSceneDepth: { value: null }, uRes: { value: new THREE.Vector2(1, 1) }, uProjInv: { value: new THREE.Matrix4() } },
+  vertexShader: /* glsl */ `
+    varying vec3 vCol;
+    varying float vDepth;
+    void main() {
+      vCol = color;
+      vec4 mv = modelViewMatrix * vec4(position, 1.0);
+      vDepth = -mv.z;
+      gl_Position = projectionMatrix * mv;
+    }`,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tSceneDepth;
+    uniform vec2 uRes;
+    uniform mat4 uProjInv;
+    varying vec3 vCol;
+    varying float vDepth;
+    void main() {
+      vec2 suv = gl_FragCoord.xy / uRes;
+      float sd = texture2D(tSceneDepth, suv).r;
+      if (sd < 1.0) {
+        vec4 vp = uProjInv * vec4(suv * 2.0 - 1.0, sd * 2.0 - 1.0, 1.0);
+        if (vDepth > -vp.z / vp.w) discard;
+      }
+      gl_FragColor = vec4(vCol, 1.0);
+    }`,
+});
+const streaks = new THREE.Mesh(streakGeo, streakMat);
 streaks.frustumCulled = false;
 scene.add(streaks);
+Object.assign(streakMat.uniforms, { tSceneDepth: picture.wisps.uniforms.tSceneDepth, uRes: picture.wisps.uniforms.uRes, uProjInv: picture.wisps.uniforms.uProjInv });
+streaks.layers.set(SEE_THROUGH_LAYER);
 const streakAt: THREE.Vector3[] = [];
 /** Each streak's own length and width (shares of the longest and widest), so they're not all alike. */
 const streakLen = Array.from({ length: STREAKS }, () => 0.3 + Math.random() * 0.7);
@@ -207,14 +250,14 @@ function updateStreaks() {
   const show = airborne ? clamp((speed - 20) / 20) : 0, fast = clamp((speed - 40) / 80);
   streaks.visible = show > 0.01;
   if (!streaks.visible) { streakAt.length = 0; return; }
-  const count = Math.round(STREAKS * (0.25 + 0.75 * fast));
+  const count = Math.round(STREAKS * (0.2 + 0.5 * fast));
   streakGeo.setDrawRange(0, count * 6);
   // (Closer round the camera the faster she goes, so they sweep across the picture rather than hang in the distance.)
   const around = 36 - 20 * fast, c = camera.position;
   const dir = v.clone().normalize();
   const longest = Math.min(45, speed * (0.08 + 0.22 * fast));
-  const widest = 0.02 + 0.07 * fast;
-  const bright = show * (0.55 + 0.75 * fast);
+  const widest = 0.014 + 0.034 * fast;
+  const bright = show * (0.22 + 0.24 * fast);
   const pos = streakGeo.getAttribute('position') as THREE.BufferAttribute, col = streakGeo.getAttribute('color') as THREE.BufferAttribute;
   const { side, mid, tail } = STREAK_TMP;
   for (let i = 0; i < count; i++) {
@@ -304,143 +347,122 @@ function steerAxes(): [Vec3, Vec3] {
 }
 
 // The options, in the panel at the right (panel.ts). Kept between visits where the browser lets it.
+/** The settings that aren't the look: kept across the renderer's changes. */
+const KEPT_ACROSS = new Set(['sick', 'help', 'anim', 'hud', 'fps', 'detail', 'draw', 'fov', 'sharp', 'cloudWind', 'shadows', 'shadowReach', 'sound', 'volume', 'shake', 'arrows', 'wispDraw', 'outlines']);
 const options = (() => {
-  const o = { sick: false, help: true, anim: true, hud: true, glare: true, glareBloom: 1, glareWash: 1, glareGhosts: 1, skyStops: [{ at: 0, colour: '#d6e0e8' }, { at: 0.3, colour: '#7fb0e8' }, { at: 1, colour: '#668dba' }] as GradientStop[], sunColour: '#fff0dc', sunSize: 3.2, sunGlow: 1, follow: true, hazeColour: '#d6e0e8', hazeAmount: 1, hazeStart: 1500, cloudLit: 1, cloudDim: 1, buildingLight: 1.7, buildingTint: '#ffffff', gradeContrast: 1, gradeSat: 1, gradeBright: 1, gradeTint: '#ffb070', gradeTintAmount: 0, sunHaze: 1, sunHazeReach: 1200, shadeSun: '#b9a6d6', hazeSun: '#f3ead8', detail: 1, buildingSat: 0.35, draw: 7000, fov: 62, sharp: FULL_RATIO, sky: 1, cloudSun: '#fff0dc', cloudShade: '#9cb6e2', cloudRich: 1.15, cloudRes: 0.5, cloudSteps: 1, cloudSmooth: 0.94, cloudDensity: 1, cloudBillow: 430, cloudWisps: 0.55, cloudLining: 0.6, cloudWind: 1, sunHeight: 60, sunTurn: 31, sunStrength: 2.4, skyStrength: 1.1, bounce: 1, hazeShade: 2500, hazeLit: 8000, shadows: true, shadowReach: 1000, sound: true, volume: 0.8, shake: true, arrows: false, wispDraw: 2500, outlines: false };
+  const o = { sick: false, help: true, anim: true, hud: true, fps: true, glare: false, autoExposure: true, exposureComp: 0, manualExposure: 8, bloom: 0.1, punch: 1, skyFill: 2.2, ao: 1, aoRadius: 2, glareBloom: 1, glareWash: 1, glareGhosts: 1, cloudStyle: 'Ghibli', cloudDensity: 1, cloudBillow: 430, cloudWisps: 0.55, cloudLining: 0.6, haze: 8, cloudRes: 0.75, cloudSteps: 1, cloudSmooth: 0.9, cloudWind: 1, buildingLight: 1.35, buildingTint: '#ffffff', gradeContrast: 1, gradeSat: 1, gradeBright: 1, gradeTint: '#ffffff', gradeTintAmount: 0, detail: 1, buildingSat: 0.75, draw: 7000, fov: 62, sharp: FULL_RATIO, sunHeight: 60, sunTurn: 0, shadows: true, shadowReach: 1000, sound: false, volume: 0.8, shake: true, arrows: false, wispDraw: 2500, outlines: false, air: 12, edges: true, edgeReach: 300 };
   try {
     if (localStorage.getItem('soar.camera') === 'body') o.sick = true;
-    Object.assign(o, JSON.parse(localStorage.getItem('soar.options') ?? '{}'));
-    // (The haze's first, too-close distances, kept and never changed: the new ones.)
-    if (o.hazeShade === 1200 && o.hazeLit === 3500) { o.hazeShade = 2500; o.hazeLit = 8000; }
-    // (Kept from before the sun was turned up against the sky, and never changed: the new ones, so shadows show.)
-    if (o.sunStrength === 1.9 && o.skyStrength === 1.6) { o.sunStrength = 2.4; o.skyStrength = 1.1; }
-    // (Kept from before the palette, and never changed: the new ones, so the sun and the clouds' light agree.)
-    if (o.sky === 1.35) o.sky = 1;
-    if (o.cloudSun === '#fff6e4') o.cloudSun = '#fff0dc';
-    if (o.cloudShade === '#6aa6f0') o.cloudShade = '#9cb6e2';
-    if (o.cloudRich === 1.4) o.cloudRich = 1.15;
+    const saved = JSON.parse(localStorage.getItem('soar.options') ?? '{}') as Record<string, unknown>;
+    // (Kept from before the renderer was takram's: only the settings that aren't the look carry over.)
+    if (saved.air !== 12) for (const k of Object.keys(saved)) if (!KEPT_ACROSS.has(k)) delete saved[k];
+    Object.assign(o, saved);
   } catch { /* (no storage: as they come) */ }
   return o;
 })();
+/**
+ * Looks to pick from, each a whole one: where the sun is (takram's sky, sun and light all follow it); the exposure
+ * compensation; the clouds' density, billows and silver lining, and the haze; the buildings; and the grade
+ * (which is all there is for skies there aren't: the air itself is Earth's, takram's precomputed tables).
+ */
+type Look = { sunHeight: number; exposureComp: number; cloudDensity: number; cloudBillow: number; cloudWisps: number; cloudLining: number; haze: number; buildingLight: number; buildingTint: string; gradeContrast: number; gradeSat: number; gradeBright: number; gradeTint: string; gradeTintAmount: number };
+const CLEAR: Look = { sunHeight: 60, exposureComp: 0, cloudDensity: 1, cloudBillow: 430, cloudWisps: 0.55, cloudLining: 0.6, haze: 8, buildingLight: 1.35, buildingTint: '#ffffff', gradeContrast: 1, gradeSat: 1, gradeBright: 1, gradeTint: '#ffffff', gradeTintAmount: 0 };
+const look = (o: Partial<Look>): Look => ({ ...CLEAR, ...o });
+const SKIES: Record<string, Look> = {
+  'Clear day': look({}),
+  'Morning mist': look({ sunHeight: 12, haze: 20, cloudDensity: 0.9, cloudBillow: 520, cloudWisps: 0.7, cloudLining: 0.75, exposureComp: 0.3, gradeContrast: 0.92, gradeSat: 0.9 }),
+  'Golden hour': look({ sunHeight: 8, haze: 11, cloudBillow: 480, cloudLining: 0.85 }),
+  'Sunset fire': look({ sunHeight: 2, haze: 11, cloudDensity: 1.3, cloudBillow: 560, cloudLining: 0.9, exposureComp: 0.3 }),
+  'Violet dusk': look({ sunHeight: -3, exposureComp: 0.5, gradeTint: '#8a5cff', gradeTintAmount: 0.08 }),
+  'Storm light': look({ sunHeight: 25, cloudDensity: 2, cloudBillow: 700, cloudWisps: 0.35, cloudLining: 0.5, haze: 16, exposureComp: -0.8, gradeContrast: 1.15, gradeSat: 0.8, gradeTint: '#4f6f96', gradeTintAmount: 0.2 }),
+  'Dreamscape': look({ sunHeight: 18, exposureComp: 0.2, gradeTint: '#ff9be0', gradeTintAmount: 0.42, gradeSat: 1.15, gradeContrast: 0.95 }),
+  'Emerald world': look({ sunHeight: 16, gradeTint: '#40ff80', gradeTintAmount: 0.3, gradeSat: 1.1 }),
+};
+/** What each of a look's settings is called in the panel (to show a picked one's values in their knobs). */
+const SKY_KNOBS: Record<keyof Look, string> = { sunHeight: 'Sun height', exposureComp: 'Exposure compensation', cloudDensity: 'Density', cloudBillow: 'Billow size', cloudWisps: 'Wisps', cloudLining: 'Silver lining', haze: 'Haze', buildingLight: 'Building brightness', buildingTint: 'Building tint', gradeContrast: 'Contrast', gradeSat: 'Colour', gradeBright: 'Brightness', gradeTint: 'Tint', gradeTintAmount: 'Tint amount' };
+const SKY_KEYS = Object.keys(SKY_KNOBS) as (keyof Look)[];
+/** The look that's set, if it's one of those as it stands ('': none of them). */
+const skyNow = () => Object.keys(SKIES).find((n) => SKY_KEYS.every((k) => options[k] === SKIES[n][k])) ?? '';
+let skyPanel: Panel | null = null;
+
+/**
+ * The light on the world each frame (takram.ts): the sun through the air to the camera and the sky's harmonics, onto
+ * soar's sun and light probe, and the exposure metered off them; her shadow's share (the sun's of the light on level
+ * ground), and the updrafts' wisps lit by the same light.
+ */
+const TMP_A = new THREE.Color(), TMP_B = new THREE.Color(), TMP_V = new THREE.Vector3();
+const UP = new THREE.Vector3(0, 1, 0), DOWN = new THREE.Vector3(0, -1, 0);
+const lum = (c: THREE.Color) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+function lightWorld(dt = 0) {
+  picture.light(sun, skyLight, dt);
+  // (The sky's radiance from above and below: irradiance over pi.)
+  skyLight.sh.getIrradianceAt(UP, TMP_V); TMP_A.setRGB(TMP_V.x, TMP_V.y, TMP_V.z, THREE.LinearSRGBColorSpace).multiplyScalar(1 / Math.PI);
+  skyLight.sh.getIrradianceAt(DOWN, TMP_V); TMP_B.setRGB(Math.max(TMP_V.x, 0), Math.max(TMP_V.y, 0), Math.max(TMP_V.z, 0), THREE.LinearSRGBColorSpace).multiplyScalar(1 / Math.PI);
+  const up = Math.max(sun.position.y / sun.position.length(), 0);
+  const sunFlat = lum(sun.color) * sun.intensity * up, skyFlat = lum(TMP_A) * Math.PI;
+  const sunShare = sunFlat / Math.max(sunFlat + skyFlat, 1e-6);
+  // (And the clouds' shadows on the world: the sun's share of the light taken off where they're over it.)
+  picture.sunShare = 0.9 * sunShare;
+  const lit = sun.color.clone().multiplyScalar(sun.intensity * 1.5 / (4 * Math.PI)).add(TMP_A);
+  const shade = TMP_A.clone().multiplyScalar(1.6).add(TMP_B);
+  // (Under the Ghibli looks, the clouds' own colours for the hour: wisps of the same stuff, and not dark at dusk.)
+  if (picture.clouds.toon.on) view.setWispColours(picture.clouds.toon.ramp[2], picture.clouds.toon.ramp[picture.clouds.cardsOn ? 1 : 0]);
+  else view.setWispColours(lit, shade);
+}
 /** The switches for what's laid over the picture, and one of them set. */
-const shown: Partial<Record<'help' | 'anim' | 'hud', HTMLInputElement>> = {};
-function show(what: 'help' | 'anim' | 'hud', on: boolean) {
+const shown: Partial<Record<'help' | 'anim' | 'hud' | 'fps', HTMLInputElement>> = {};
+function show(what: 'help' | 'anim' | 'hud' | 'fps', on: boolean) {
   options[what] = on;
   if (shown[what]) shown[what]!.checked = on;
   applyOptions();
 }
 /** The options as they stand, put to work (and kept). */
-const BOUNCE_WHITE = new THREE.Color(0xffffff);
-/**
- * Skies to pick from, each a whole look: the sky's colours from the horizon up; the sun in it (colour, size, glow,
- * height) and how bright it and the sky's light are; and the clouds to go with it (how rich, dense, big-billowed
- * and wispy, how much light carries through their edges, the light they throw back up) and how near the haze
- * closes in, in shade and in light. Not all of them are skies there are.
- */
-const look = (colours: [number, string][], sunColour: string, sunSize: number, sunGlow: number, sunHeight: number, sunStrength: number, skyStrength: number, cloudRich: number, cloudDensity: number, cloudBillow: number, cloudWisps: number, cloudLining: number, bounce: number, hazeShade: number, hazeLit: number,
-  more: { hazeColour: string; hazeAmount: number; hazeStart: number; cloudShade: string; cloudLit: number; cloudDim: number; buildingLight: number; buildingTint: string; gradeContrast: number; gradeSat: number; gradeBright: number; gradeTint: string; gradeTintAmount: number; sunHaze?: number; shadeSun: string; hazeSun: string }) =>
-  ({ skyStops: colours.map(([at, colour]) => ({ at, colour })) as GradientStop[], sunColour, sunSize, sunGlow, sunHeight, sunStrength, skyStrength, cloudRich, cloudDensity, cloudBillow, cloudWisps, cloudLining, bounce, hazeShade, hazeLit, sunHaze: 1, ...more });
-const SKIES: Record<string, ReturnType<typeof look>> = {
-  'Clear day': look([[0, '#d6e0e8'], [0.3, '#7fb0e8'], [1, '#668dba']], '#fff0dc', 3.2, 1, 60, 2.4, 1.1, 1.15, 1, 430, 0.55, 0.6, 1, 5000, 12800,
-    { hazeSun: '#f3ead8', hazeColour: '#d6e0e8', hazeAmount: 1, hazeStart: 1500, shadeSun: '#aab4dc', cloudShade: '#9cb6e2', cloudLit: 1, cloudDim: 1, buildingLight: 1.7, buildingTint: '#ffffff', gradeContrast: 1.05, gradeSat: 1.05, gradeBright: 1, gradeTint: '#ffffff', gradeTintAmount: 0 }),
-  'Morning mist': look([[0, '#f6e6d2'], [0.12, '#e9dcd6'], [0.4, '#9cc0e6'], [1, '#6f9bd6']], '#ffe2b8', 3.6, 1.4, 22, 2.3, 1, 1.2, 0.9, 520, 0.7, 0.75, 1.1, 3500, 9000,
-    { hazeSun: '#ffe9c9', hazeColour: '#dfe3ea', hazeAmount: 1.6, hazeStart: 600, shadeSun: '#c9bcd6', cloudShade: '#aebfe0', cloudLit: 1, cloudDim: 1.05, buildingLight: 1.6, buildingTint: '#fff3e6', gradeContrast: 1, gradeSat: 0.95, gradeBright: 1.03, gradeTint: '#ffe9cf', gradeTintAmount: 0.15 }),
-  'Golden hour': look([[0, '#ffcf96'], [0.14, '#f7c9a6'], [0.42, '#8fa9d6'], [1, '#5f7fc0']], '#ffc27a', 4, 1.8, 12, 2.6, 0.85, 1.45, 1.15, 480, 0.6, 0.85, 0.9, 3600, 9600,
-    { hazeSun: '#ffd49a', hazeColour: '#c9c0d6', hazeAmount: 1.1, hazeStart: 1200, shadeSun: '#b98fc0', cloudShade: '#8f8fc8', cloudLit: 1.05, cloudDim: 0.9, buildingLight: 1.5, buildingTint: '#ffe2c2', gradeContrast: 1.1, gradeSat: 1.15, gradeBright: 1, gradeTint: '#ffb86b', gradeTintAmount: 0.18 }),
-  'Sunset fire': look([[0, '#ffb057'], [0.08, '#ff7f4f'], [0.22, '#e0567a'], [0.48, '#6f4fa8'], [1, '#2b2f73']], '#ff7a3d', 5, 2.4, 5, 2.4, 0.7, 1.7, 1.3, 560, 0.5, 0.9, 0.8, 3500, 9000,
-    { hazeSun: '#ff9a5f', hazeColour: '#8f6aa8', hazeAmount: 1, hazeStart: 1400, shadeSun: '#a8558f', cloudShade: '#6a5aa6', cloudLit: 1.1, cloudDim: 0.75, buildingLight: 1, buildingTint: '#ffc9a8', gradeContrast: 1.18, gradeSat: 1.2, gradeBright: 0.97, gradeTint: '#ff7a45', gradeTintAmount: 0.2 }),
-  'Violet dusk': look([[0, '#ff9aa8'], [0.1, '#e07aa8'], [0.3, '#8a5ab0'], [0.6, '#3a3582'], [1, '#17184a']], '#ff8fb0', 5, 1.8, 3, 1.5, 0.7, 1.6, 1.2, 600, 0.65, 0.85, 0.9, 3500, 9000,
-    { hazeSun: '#f08ab0', hazeColour: '#6a4f9a', hazeAmount: 1, hazeStart: 1200, shadeSun: '#7a3f9a', cloudShade: '#4a3f8f', cloudLit: 0.85, cloudDim: 0.6, buildingLight: 0.75, buildingTint: '#e9c4ff', gradeContrast: 1.15, gradeSat: 1.15, gradeBright: 0.95, gradeTint: '#a05ad0', gradeTintAmount: 0.22 }),
-  'Moonlit': look([[0, '#34467a'], [0.25, '#1b2752'], [1, '#070b22']], '#cfdcff', 2.6, 0.8, 42, 0.9, 0.4, 1.1, 1.1, 520, 0.6, 0.8, 0.6, 3600, 9000,
-    { hazeSun: '#4a5f9a', hazeColour: '#1d2a52', hazeAmount: 1.2, hazeStart: 900, shadeSun: '#2a3a72', cloudShade: '#1f2c5c', cloudLit: 0.38, cloudDim: 0.3, buildingLight: 0.45, buildingTint: '#aabfff', gradeContrast: 1.15, gradeSat: 0.8, gradeBright: 0.9, gradeTint: '#3a5ad0', gradeTintAmount: 0.3 }),
-  'Storm light': look([[0, '#d6cba6'], [0.1, '#b9b6a6'], [0.4, '#6f7b8a'], [1, '#48525f']], '#fff1c4', 3.2, 0.6, 30, 2.2, 0.8, 0.9, 2, 700, 0.35, 0.5, 0.7, 3500, 9000,
-    { hazeSun: '#d6cba6', hazeColour: '#7f8a8f', hazeAmount: 1.6, hazeStart: 500, shadeSun: '#5a5a5c', cloudShade: '#3f4854', cloudLit: 0.95, cloudDim: 0.45, buildingLight: 1.1, buildingTint: '#e9e4d2', gradeContrast: 1.25, gradeSat: 0.8, gradeBright: 0.95, gradeTint: '#c9b98a', gradeTintAmount: 0.12 }),
-  'Dreamscape': look([[0, '#fff0b8'], [0.1, '#ffc4e8'], [0.35, '#b9a6f5'], [0.65, '#6fd3e0'], [1, '#3f9fd0']], '#fff2b0', 5.5, 2.2, 18, 2.3, 1, 1.8, 1, 640, 0.75, 0.9, 1.2, 3500, 9000,
-    { hazeSun: '#ffe0c0', hazeColour: '#c9b8f0', hazeAmount: 1, hazeStart: 1300, shadeSun: '#c98fe0', cloudShade: '#8f7fe0', cloudLit: 1.05, cloudDim: 0.95, buildingLight: 1.6, buildingTint: '#ffe6f7', gradeContrast: 1.05, gradeSat: 1.25, gradeBright: 1.02, gradeTint: '#ff9ad8', gradeTintAmount: 0.15 }),
-  'Emerald world': look([[0, '#e6ff9a'], [0.1, '#9dff8a'], [0.35, '#2fae8a'], [0.7, '#0f4f52'], [1, '#062a33']], '#d9ff7a', 7, 2.5, 16, 2, 0.8, 1.7, 1.2, 600, 0.6, 0.9, 1, 3500, 9000,
-    { hazeSun: '#d0ff8a', hazeColour: '#3fae8a', hazeAmount: 1.1, hazeStart: 1000, shadeSun: '#2f8f5a', cloudShade: '#0f5f5a', cloudLit: 1, cloudDim: 0.7, buildingLight: 1, buildingTint: '#d6ffd0', gradeContrast: 1.15, gradeSat: 1.1, gradeBright: 0.97, gradeTint: '#3fd08a', gradeTintAmount: 0.2 }),
-};
-/** What each of a look's settings is called in the panel (to show a picked one's values in their knobs). */
-const SKY_KNOBS: Record<keyof ReturnType<typeof look>, string> = { skyStops: 'Sky colours', sunColour: 'Sun colour', sunSize: 'Sun size', sunGlow: 'Sun glow', sunHeight: 'Sun height', sunStrength: 'Sun strength', skyStrength: 'Sky light', cloudRich: 'Saturation', cloudDensity: 'Density', cloudBillow: 'Billow size', cloudWisps: 'Wisps', cloudLining: 'Silver lining', bounce: 'Cloud bounce', hazeShade: 'Haze in shade', hazeLit: 'Haze in light', hazeColour: 'Haze colour', hazeAmount: 'Haze amount', hazeStart: 'Haze start', cloudShade: 'Shadows, away from sun', shadeSun: 'Shadows, toward sun', cloudLit: 'Lit brightness', cloudDim: 'Shade brightness', buildingLight: 'Building brightness', buildingTint: 'Building tint', gradeContrast: 'Contrast', gradeSat: 'Colour', gradeBright: 'Brightness', gradeTint: 'Tint', gradeTintAmount: 'Tint amount', sunHaze: 'Sun in the haze', hazeSun: 'Haze toward sun' };
-const SKY_KEYS = Object.keys(SKY_KNOBS) as (keyof typeof SKY_KNOBS)[];
-/** The look that's set, if it's one of those as it stands ('': none of them). */
-const skyNow = () => Object.keys(SKIES).find((n) => SKY_KEYS.every((k) => JSON.stringify(options[k]) === JSON.stringify(SKIES[n][k]))) ?? '';
-let skyPanel: Panel | null = null;
-/** The colour knobs that are set for you while the rest follows the sky (the clouds' own two). */
-const followers: HTMLInputElement[] = [];
-/**
- * The shadows' colour, the clouds' and the buildings' alike: one colour looking toward the sun, another looking away
- * from it, and between the two by how far round the camera is turned. It's the clouds' shaded sides and the shadows
- * on them, the light on the buildings' shaded sides (from the sky and thrown up off the clouds), and what their darks
- * are drawn towards.
- */
-const litCloud = new THREE.Color(), shadeNow = new THREE.Color(), shadeAway = new THREE.Color(), lookWay = new THREE.Vector3();
-function shadows() {
-  camera.getWorldDirection(lookWay);
-  const flat = Math.hypot(lookWay.x, lookWay.z) * Math.hypot(sun.position.x, sun.position.z) || 1;
-  const toward = THREE.MathUtils.smoothstep((lookWay.x * sun.position.x + lookWay.z * sun.position.z) / flat, -0.8, 0.8);
-  shadeNow.set(options.shadeSun).lerp(shadeAway.set(options.cloudShade), 1 - toward);
-  skyLight.color.copy(options.follow ? shadeNow : shadeAway.set(SKY_FILL));
-  shadeNow.multiplyScalar(options.cloudDim);
-  cloudRenderer.setColours(litCloud, shadeNow, options.cloudRich);
-  skyLight.groundColor.copy(shadeNow).lerp(BOUNCE_WHITE, 0.15).multiplyScalar(options.bounce);
-}
 /** The grade's tint: a wash of colour over the picture (soft light: it colours the mid-tones, leaving black black and white white). */
-const gradeTint = document.createElement('div');
-Object.assign(gradeTint.style, { position: 'absolute', inset: '0', pointerEvents: 'none', mixBlendMode: 'soft-light', opacity: '0' });
-document.getElementById('app')!.append(gradeTint);
 function applyOptions() {
   cam.mode = options.sick ? 'body' : 'path';
-  for (const id of ['help', 'anim', 'hud'] as const) document.getElementById(id)!.classList.toggle('hidden', !options[id]);
-  // Draw distance: where the haze has swallowed everything, with nothing drawn past it.
-  const fog = scene.fog as THREE.Fog;
-  // (The haze: from where it starts to where it's swallowed everything, which is the draw distance at 100%; more
-  // brings that nearer, less leaves the furthest things showing through it.)
-  fog.near = Math.min(options.hazeStart, options.draw * 0.9); fog.far = fog.near + (options.draw - fog.near) / Math.max(options.hazeAmount, 0.05);
+  for (const id of ['help', 'anim', 'hud', 'fps'] as const) document.getElementById(id)!.classList.toggle('hidden', !options[id]);
+  // Draw distance: nothing's drawn past it (the haze has nearly all of it by then).
   camera.far = options.draw * 1.1;
   camera.updateProjectionMatrix();
-  sky.saturation.value = options.sky;
   glare.on = options.glare;
   glare.strength = { bloom: options.glareBloom, wash: options.glareWash, ghosts: options.glareGhosts };
-  // The sky: its colours from the horizon up to overhead, and the sun in it. And whether the rest follows the sky: with
-  // that on, the haze is the horizon's colour, the sun's light is the sun's, the light in the shade and the clouds'
-  // lit sides are the sun's, and the light in the shade is the clouds' shade colour; off, those keep their own.
-  sky.setGradient(options.skyStops);
-  sky.sun.colour.value.set(options.sunColour); sky.sun.size.value = options.sunSize; sky.glow.value = options.sunGlow;
-  // The clouds' two colours, each as bright as its knob says: the lit side the sun's colour while the rest follows
-  // the sky (its own knob's otherwise), the shaded side always its own. The haze has its own colour too.
-  const cloudSun = new THREE.Color(options.follow ? options.sunColour : options.cloudSun).multiplyScalar(options.cloudLit);
-  (scene.fog as THREE.Fog).color.set(options.hazeColour);
-  sun.color.set(options.follow ? options.sunColour : SUN);
-  for (const pick of followers) pick.disabled = options.follow;
-  // The buildings' concrete, and the finished picture's grade (laid on the canvas: contrast, saturation and
-  // brightness as a filter on it, the tint as a wash of colour over it).
-  city.setTone(options.buildingLight, options.buildingTint);
-  cloudRenderer.setSunHaze(options.hazeSun, options.sunHaze);
-  const graded = options.gradeContrast !== 1 || options.gradeSat !== 1 || options.gradeBright !== 1;
-  renderer.domElement.style.filter = graded ? `brightness(${options.gradeBright}) contrast(${options.gradeContrast}) saturate(${options.gradeSat})` : '';
-  gradeTint.style.background = options.gradeTint;
-  gradeTint.style.opacity = String(options.gradeTintAmount);
-  skyPanel?.show('Look', skyNow());
-  litCloud.copy(cloudSun);
-  cloudRenderer.setVolume({ resolution: options.cloudRes, steps: options.cloudSteps, smoothing: options.cloudSmooth, density: options.cloudDensity, billow: options.cloudBillow, wisps: options.cloudWisps, forward: options.cloudLining, wind: options.cloudWind }); // (clouds)
-  // The updrafts' lines: wisps of cloud (in the clouds' colours), or the orange lines and arrows.
-  view.setWispColours(cloudSun, new THREE.Color(options.cloudShade).multiplyScalar(options.cloudDim));
-  view.setArrows(options.arrows);
-  view.setWispRange(options.wispDraw);
-  view.setOutlines(options.outlines);
-  // Lighting: where the sun is (its height over the horizon, and round from +x towards +z), how bright it and the sky
-  // are, and the buildings' shadows (on or off, and how far from the camera they reach: further, softer-edged).
+  // The exposure (metered off the light where the camera is, or fixed) and bloom (the sun's, mostly).
+  Object.assign(picture.exposureSettings, { auto: options.autoExposure, compensation: options.exposureComp, manual: options.manualExposure });
+  picture.bloom.intensity = options.bloom;
+  // AgX's look (0: its flat base, 1: Punchy) and the sky's light, stronger than takram's (open, blue shade).
+  picture.tone.punch = options.punch;
+  picture.skyLightScale = options.skyFill;
+  // Ambient occlusion (takram.ts: from the depth, on the sky light): how strong, how far it reaches (m).
+  picture.ao.intensity = options.ao;
+  picture.ao.radius = options.aoRadius;
+  // Where the sun is (its height over the horizon, and round from +x towards +z): takram's sky follows it.
   const up = THREE.MathUtils.degToRad(options.sunHeight), round = THREE.MathUtils.degToRad(options.sunTurn);
   sun.position.set(Math.cos(up) * Math.cos(round), Math.sin(up), Math.cos(up) * Math.sin(round));
   view.setWispSun(sun.position);
-  sun.intensity = options.sunStrength;
-  skyLight.intensity = options.skyStrength;
-  // (Her shadow takes off the sun's share of the light, and a little less: it's softened by the light round about.)
-  cloudRenderer.playerShadowStrength = 0.85 * options.sunStrength / Math.max(options.sunStrength + options.skyStrength, 1e-3);
-  cloudRenderer.setHaze(options.hazeShade, options.hazeLit);
-  // Light thrown back up off the clouds below (faked: the sky light's colour from beneath): the clouds' blue, lifted
-  // a little towards white, onto the undersides and shaded sides of things.
-  shadows();
+  // The buildings' concrete, and the finished picture's grade (laid on the canvas: contrast, saturation and
+  // brightness as a filter on it, the tint as a wash of colour over it).
+  city.setTone(options.buildingLight, options.buildingTint);
+  city.setEdges(options.edges, options.edgeReach);
+  // (In the tone curve's pass, on the finished picture: not CSS filters on the canvas, which cost a pass of their own.)
+  picture.tone.setGrade(options.gradeBright, options.gradeContrast, options.gradeSat, options.gradeTint, options.gradeTintAmount);
+  skyPanel?.show('Look', skyNow());
+  // The clouds (takram's: their quality preset first, as it sets much of the rest).
+  // The clouds (cloudvol.ts) and the haze: at 100%, about half of what's 45 km off gone into it.
+  picture.clouds.setLook({ density: options.cloudDensity, billow: options.cloudBillow, wisps: options.cloudWisps, forward: options.cloudLining, wind: options.cloudWind, resolution: options.cloudRes, steps: options.cloudSteps, smoothing: options.cloudSmooth });
+  picture.clouds.setHaze(1.5e-5 * options.haze, options.draw);
+  picture.clouds.shadowLight = sun;
+  // (Ghibli: the Ghibli Cloud blend's toon shading and palette, on the volumes; Realistic: lit physically.)
+  // (Ghibli: balls of triangles lit by the whole cloud's form; Ghibli cards: the Ghibli Cloud blend's own cards;
+  // Ghibli puffs: its look on round volumes; Realistic: lit physically.)
+  picture.clouds.toon.on = options.cloudStyle !== 'Realistic';
+  picture.clouds.cardsOn = options.cloudStyle === 'Ghibli' || options.cloudStyle === 'Ghibli cards';
+  picture.clouds.ballsOn = options.cloudStyle === 'Ghibli';
+  // The updrafts' lines: wisps of cloud (in the clouds' colours: lightWorld), or the orange lines and arrows.
+  view.setArrows(options.arrows);
+  view.setWispRange(options.wispDraw);
+  view.setOutlines(options.outlines);
+  // The light on the world, from the air (and her shadow's and SSAO's shares).
+  lightWorld();
   sun.castShadow = options.shadows;
   SHADOW_REACH = options.shadowReach;
   { const c = sun.shadow.camera; c.left = c.bottom = -SHADOW_REACH; c.right = c.top = SHADOW_REACH; c.updateProjectionMatrix(); }
@@ -456,20 +478,28 @@ function applyOptions() {
   skyPanel = panel;
   panel.choice(preset, { label: 'Look', tip: 'A whole look to start from: the sky\'s colours, its sun, the light, the clouds and the haze, all at once. Change any of them after and it\'s your own.', value: skyNow(), choices: Object.keys(SKIES), set: (name) => {
     // (A look is made with everything following the sky: its clouds and haze in its own colours.)
-    Object.assign(options, SKIES[name], { skyStops: SKIES[name].skyStops.map((k) => ({ ...k })), follow: true });
-    for (const k of SKY_KEYS) panel.show(SKY_KNOBS[k], k === 'skyStops' ? options.skyStops : SKIES[name][k]);
-    panel.show('Everything follows', true);
+    Object.assign(options, SKIES[name]);
+    for (const k of SKY_KEYS) panel.show(SKY_KNOBS[k], SKIES[name][k]);
     applyOptions();
   } });
   const picture = panel.section('Picture');
   panel.number(picture, { label: 'Draw distance', tip: 'How far you can see (m): past it everything is lost in the haze, and isn\'t drawn. Lower is quicker.', value: options.draw, min: 1500, max: 16000, step: 250, reset: 7000, format: (v) => `${Math.round(v)} m`, set: (v) => { options.draw = v; applyOptions(); } });
   panel.number(picture, { label: 'Building detail', tip: 'How far off buildings are drawn in full (900 m at 100%) and at a third (2,600 m); past that they\'re drawn roughly. Lower is quicker.', value: options.detail, min: 0.25, max: 4, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.detail = v; applyOptions(); } });
-  panel.number(picture, { label: 'Building brightness', tip: 'How bright the buildings\' concrete is drawn (100%: as the textures are, which is dark)', value: options.buildingLight, min: 0.1, max: 3, step: 0.05, reset: 1.7, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.buildingLight = v; applyOptions(); } });
+  panel.number(picture, { label: 'Building brightness', tip: 'How bright the buildings\' concrete is drawn (100%: as the textures are, which is dark)', value: options.buildingLight, min: 0.1, max: 3, step: 0.05, reset: 1.35, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.buildingLight = v; applyOptions(); } });
   panel.colour(picture, { label: 'Building tint', tip: 'A colour over the buildings\' concrete (white: none)', value: options.buildingTint, set: (v) => { options.buildingTint = v; applyOptions(); } });
-  panel.number(picture, { label: 'Building saturation', tip: 'How rich the buildings\' colours are drawn (100%: as their textures are, moss and rust at full strength)', value: options.buildingSat, min: 0, max: 1.5, step: 0.05, reset: 0.35, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.buildingSat = v; applyOptions(); } });
-  panel.toggle(picture, { label: 'Sun glare', tip: 'Looking toward the sun: a bloom round it, the picture washed out as you look straight into it, and faint ghosts of it across the picture', value: options.glare, set: (v) => { options.glare = v; applyOptions(); } });
+  panel.number(picture, { label: 'Building saturation', tip: 'How rich the buildings\' colours are drawn (100%: as their textures are, moss and rust at full strength)', value: options.buildingSat, min: 0, max: 1.5, step: 0.05, reset: 0.75, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.buildingSat = v; applyOptions(); } });
+  panel.number(picture, { label: 'Exposure compensation', tip: 'Brighter or darker than the meter has it (EV: each step doubles or halves)', value: options.exposureComp, min: -6, max: 6, step: 0.1, reset: 0, format: (v) => `${v.toFixed(1)} EV`, set: (v) => { options.exposureComp = v; applyOptions(); } });
+  panel.toggle(picture, { label: 'Auto exposure', tip: 'Metered off the light where the camera is (the sun\'s and the sky\'s on level ground), adapting over a second or so; dusk is left a little dark, as the eye has it. Off: the fixed exposure below', value: options.autoExposure, set: (v) => { options.autoExposure = v; applyOptions(); } });
+  panel.number(picture, { label: 'Fixed exposure', tip: 'The exposure with auto exposure off (8 suits a clear day)', value: options.manualExposure, min: 0.1, max: 1000, step: 0.1, reset: 8, format: (v) => v.toFixed(1), set: (v) => { options.manualExposure = v; applyOptions(); } });
+  panel.number(picture, { label: 'Bloom', tip: 'The glow round what\'s far brighter than the rest (the sun, mostly)', value: options.bloom, min: 0, max: 2, step: 0.01, reset: 0.1, format: (v) => v.toFixed(2), set: (v) => { options.bloom = v; applyOptions(); } });
+  panel.number(picture, { label: 'Film look', tip: 'AgX\'s look: 0 is its deliberately flat base, 100% its Punchy look (more contrast and colour, as it\'s meant to be seen)', value: options.punch, min: 0, max: 1.5, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.punch = v; applyOptions(); } });
+  panel.number(picture, { label: 'Sky light', tip: 'How strong the sky\'s blue light in the shade is, against takram\'s (100%: its physical sky alone, which leaves shade nearly black)', value: options.skyFill, min: 0.5, max: 5, step: 0.05, reset: 2.2, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.skyFill = v; applyOptions(); } });
+  panel.number(picture, { label: 'Ambient occlusion', tip: 'How dark the corners, the floors under the slabs and the gaps between buildings go, in the sky\'s light (100%); above it, in the sun\'s too. 0: off', value: options.ao, min: 0, max: 2, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.ao = v; applyOptions(); } });
+  panel.number(picture, { label: 'Occlusion radius', tip: 'How far the occlusion reaches from what casts it (m)', value: options.aoRadius, min: 0.5, max: 20, step: 0.5, reset: 2, format: (v) => `${v.toFixed(1)} m`, set: (v) => { options.aoRadius = v; applyOptions(); } });
   panel.number(picture, { label: 'Sharpness', tip: 'The most device pixels drawn to a page pixel. It\'s turned down by itself when frames run late; this is as high as it goes.', value: options.sharp, min: 0.5, max: FULL_RATIO, step: 0.25, reset: FULL_RATIO, format: (v) => `${v.toFixed(2)}×`, set: (v) => { options.sharp = v; applyOptions(); } });
-  panel.number(picture, { label: 'Sky saturation', tip: 'How rich the sky photograph\'s colours are drawn (100%: as photographed)', value: options.sky, min: 0, max: 2.5, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.sky = v; applyOptions(); } });
+  const edgePanel = panel.section('Edges');
+  panel.toggle(edgePanel, { label: 'Building edges', tip: 'The buildings\' hard edges picked out with a red line (a stand-in for bevels), on the ones near the camera', value: options.edges, set: (v) => { options.edges = v; applyOptions(); } });
+  panel.number(edgePanel, { label: 'Edge distance', tip: 'How far from the camera (m) the buildings\' edges are drawn: they fade out over the last third of it. Never past where buildings are drawn in full.', value: options.edgeReach, min: 50, max: 900, step: 10, reset: 300, format: (v) => `${Math.round(v)} m`, set: (v) => { options.edgeReach = v; applyOptions(); } });
   const grade = panel.section('Grade');
   panel.number(grade, { label: 'Contrast', tip: 'The finished picture\'s contrast', value: options.gradeContrast, min: 0.5, max: 2, step: 0.01, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.gradeContrast = v; applyOptions(); } });
   panel.number(grade, { label: 'Colour', tip: 'The finished picture\'s saturation: how rich all its colours are', value: options.gradeSat, min: 0, max: 2.5, step: 0.01, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.gradeSat = v; applyOptions(); } });
@@ -477,44 +507,28 @@ function applyOptions() {
   panel.colour(grade, { label: 'Tint', tip: 'A colour washed over the finished picture (its mid-tones; black stays black and white white)', value: options.gradeTint, set: (v) => { options.gradeTint = v; applyOptions(); } });
   panel.number(grade, { label: 'Tint amount', tip: 'How strong the tint is', value: options.gradeTintAmount, min: 0, max: 1, step: 0.01, reset: 0, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.gradeTintAmount = v; applyOptions(); } });
   const heavens = panel.section('Sky');
-  panel.gradient(heavens, { label: 'Sky colours', tip: 'The plain sky, from the horizon (left) up to overhead (right). Click the bar to add a colour, drag one to move it, drag it down off the bar to remove it. (A photograph of a sky keeps its own colours.)', value: options.skyStops, ends: ['horizon', 'overhead'], set: (v) => { options.skyStops = v; applyOptions(); } });
-  panel.colour(heavens, { label: 'Sun colour', tip: 'The sun\'s disc and glow in the sky', value: options.sunColour, set: (v) => { options.sunColour = v; applyOptions(); } });
-  panel.number(heavens, { label: 'Sun size', tip: 'How big the sun\'s disc is across (degrees; the real one is half a degree)', value: options.sunSize, min: 0.5, max: 15, step: 0.1, reset: 3.2, format: (v) => `${v.toFixed(1)}°`, set: (v) => { options.sunSize = v; applyOptions(); } });
-  panel.number(heavens, { label: 'Sun glow', tip: 'How strong the glow in the sky round the sun is', value: options.sunGlow, min: 0, max: 4, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.sunGlow = v; applyOptions(); } });
-  panel.toggle(heavens, { label: 'Everything follows', tip: 'The light takes its colours from the sky: the sunlight and the clouds\' lit sides are the sun colour, and the light in the shade is the clouds\' shade colour. Off: those keep their own (the clouds\' lit side from its own knob).', value: options.follow, set: (v) => { options.follow = v; applyOptions(); } });
-  panel.colour(heavens, { label: 'Shadows, away from sun', tip: 'The colour of shadows and shaded sides, the clouds\' and the buildings\' alike, looking away from the sun', value: options.cloudShade, set: (v) => { options.cloudShade = v; applyOptions(); } });
-  panel.colour(heavens, { label: 'Shadows, toward sun', tip: 'The colour of shadows and shaded sides, the clouds\' and the buildings\' alike, looking toward the sun', value: options.shadeSun, set: (v) => { options.shadeSun = v; applyOptions(); } });
-  panel.colour(heavens, { label: 'Haze toward sun', tip: 'What the distance fades to looking toward the sun: the sun\'s light scattered in the air. Far-off shade goes pale and this colour', value: options.hazeSun, set: (v) => { options.hazeSun = v; applyOptions(); } });
-  panel.number(heavens, { label: 'Sun in the haze', tip: 'How much of the haze round the sun takes its toward-sun colour (0%: the haze is one colour all round)', value: options.sunHaze, min: 0, max: 2, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.sunHaze = v; applyOptions(); } });
-  panel.colour(heavens, { label: 'Haze colour', tip: 'What the distance fades to looking away from the sun: far-off shade goes pale and this colour', value: options.hazeColour, set: (v) => { options.hazeColour = v; applyOptions(); } });
-  panel.number(heavens, { label: 'Haze amount', tip: 'How thick the haze is: at 100% it has swallowed everything at the draw distance; more, nearer than that; less, the furthest things still show', value: options.hazeAmount, min: 0.2, max: 4, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.hazeAmount = v; applyOptions(); } });
-  panel.number(heavens, { label: 'Haze start', tip: 'How far off (m) the haze begins', value: options.hazeStart, min: 0, max: 6000, step: 50, reset: 1500, format: (v) => `${Math.round(v)} m`, set: (v) => { options.hazeStart = v; applyOptions(); } });
+  // (takram's atmosphere: Earth's air, precomputed (Bruneton). The sun's place is under Lighting.)
+  panel.number(heavens, { label: 'Haze', tip: 'How thick the haze is: what swallows the far buildings and the far clouds', value: options.haze, min: 0, max: 100, step: 0.5, reset: 3, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.haze = v; applyOptions(); } });
+  panel.toggle(heavens, { label: 'Sun glare', tip: 'soar\'s own glare overlay looking toward the sun (a bloom, a wash-out and lens ghosts)', value: options.glare, set: (v) => { options.glare = v; applyOptions(); } });
   panel.number(heavens, { label: 'Glare bloom', tip: 'Looking toward the sun: how strong the bloom round it over the picture is', value: options.glareBloom, min: 0, max: 3, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.glareBloom = v; applyOptions(); } });
   panel.number(heavens, { label: 'Glare wash-out', tip: 'Looking straight into the sun: how much the whole picture is washed out', value: options.glareWash, min: 0, max: 2, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.glareWash = v; applyOptions(); } });
   panel.number(heavens, { label: 'Lens ghosts', tip: 'How strong the faint rings strung across the picture from the sun are', value: options.glareGhosts, min: 0, max: 4, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.glareGhosts = v; applyOptions(); } });
-  const clouds = panel.section('Clouds'); // (clouds)
-  followers.push(panel.colour(clouds, { label: 'Sunlit', tip: 'The colour of the sun\'s light on the clouds', value: options.cloudSun, set: (v) => { options.cloudSun = v; applyOptions(); } })); // (clouds)
-  panel.number(clouds, { label: 'Lit brightness', tip: 'How bright the clouds\' sunlit sides are', value: options.cloudLit, min: 0, max: 2, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudLit = v; applyOptions(); } }); // (clouds)
-  panel.number(clouds, { label: 'Shade brightness', tip: 'How bright the clouds\' shaded sides and bases are', value: options.cloudDim, min: 0, max: 2, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudDim = v; applyOptions(); } }); // (clouds)
-  panel.number(clouds, { label: 'Saturation', tip: 'How rich the clouds\' colours are drawn (100%: as the light alone makes them)', value: options.cloudRich, min: 0, max: 2.5, step: 0.05, reset: 1.15, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudRich = v; applyOptions(); } }); // (clouds)
-  panel.number(clouds, { label: 'Density', tip: 'How thick the clouds are: denser, more solid and darker in their shade', value: options.cloudDensity, min: 0.2, max: 3, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudDensity = v; applyOptions(); } }); // (clouds)
-  panel.number(clouds, { label: 'Billow size', tip: 'How big the billows the clouds are heaped from are (m): smaller, lumpier clouds', value: options.cloudBillow, min: 150, max: 1500, step: 10, reset: 430, format: (v) => `${Math.round(v)} m`, set: (v) => { options.cloudBillow = v; applyOptions(); } }); // (clouds)
-  panel.number(clouds, { label: 'Wisps', tip: 'How much the clouds\' edges are frayed into wisps', value: options.cloudWisps, min: 0, max: 1, step: 0.05, reset: 0.55, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudWisps = v; applyOptions(); } }); // (clouds)
-  panel.number(clouds, { label: 'Silver lining', tip: 'How strongly light carries on through them forwards: their edges glow when you look towards the sun', value: options.cloudLining, min: 0, max: 0.9, step: 0.05, reset: 0.6, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudLining = v; applyOptions(); } }); // (clouds)
-  panel.number(clouds, { label: 'Wind', tip: 'How fast the clouds\' billows drift', value: options.cloudWind, min: 0, max: 10, step: 0.1, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudWind = v; applyOptions(); } }); // (clouds)
-  panel.number(clouds, { label: 'Resolution', tip: 'How many cloud pixels to a page pixel, each way. Higher: sharper and steadier, but slower.', value: options.cloudRes, min: 0.25, max: 1, step: 0.05, reset: 0.5, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudRes = v; applyOptions(); } }); // (clouds)
-  panel.number(clouds, { label: 'Step quality', tip: 'How finely each ray looks through the clouds (more: smaller steps, less grain, slower)', value: options.cloudSteps, min: 0.5, max: 3, step: 0.1, reset: 1, format: (v) => `${v.toFixed(1)}×`, set: (v) => { options.cloudSteps = v; applyOptions(); } }); // (clouds)
-  panel.number(clouds, { label: 'Smoothing', tip: 'How much each frame is averaged with the ones before: more, steadier but slower to catch up with fast turns', value: options.cloudSmooth, min: 0, max: 0.98, step: 0.01, reset: 0.94, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudSmooth = v; applyOptions(); } }); // (clouds)
+  const clouds = panel.section('Clouds');
+  // (takram's volumetric clouds, shaped by soar's own: the caps over the updrafts, the heaps, the sea below.)
+  panel.choice(clouds, { label: 'Style', tip: 'Ghibli: every puff of a cloud a real ball in the world, roughened by noise, lit by the whole cloud\'s smooth form through a ramp from shadow to light, soft at its rim. Ghibli cards: the Ghibli Cloud blend\'s painted card, turned to the camera, one to each heap of a cloud. Ghibli puffs: the look on round volumes. Realistic: billowy volumes lit physically by the sun and sky, under the real sky', value: options.cloudStyle, choices: ['Ghibli', 'Ghibli cards', 'Ghibli puffs', 'Realistic'], set: (v) => { options.cloudStyle = v; applyOptions(); } });
+  panel.number(clouds, { label: 'Density', tip: 'How thick the clouds are: denser, more solid and darker in their shade', value: options.cloudDensity, min: 0.2, max: 3, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudDensity = v; applyOptions(); } });
+  panel.number(clouds, { label: 'Billow size', tip: 'How big the billows the clouds are heaped from are (m): smaller, lumpier clouds', value: options.cloudBillow, min: 150, max: 1500, step: 10, reset: 430, format: (v) => `${Math.round(v)} m`, set: (v) => { options.cloudBillow = v; applyOptions(); } });
+  panel.number(clouds, { label: 'Wisps', tip: 'How much the clouds\' edges are frayed into wisps', value: options.cloudWisps, min: 0, max: 1, step: 0.05, reset: 0.55, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudWisps = v; applyOptions(); } });
+  panel.number(clouds, { label: 'Silver lining', tip: 'How strongly light carries on through them forwards: their edges glow when you look towards the sun', value: options.cloudLining, min: 0, max: 0.9, step: 0.05, reset: 0.6, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudLining = v; applyOptions(); } });
+  panel.number(clouds, { label: 'Wind', tip: 'How fast the clouds\' billows drift', value: options.cloudWind, min: 0, max: 10, step: 0.1, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudWind = v; applyOptions(); } });
+  panel.number(clouds, { label: 'Resolution', tip: 'How many cloud pixels to a page pixel, each way. Higher: sharper and steadier, but slower.', value: options.cloudRes, min: 0.25, max: 1, step: 0.05, reset: 0.75, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudRes = v; applyOptions(); } });
+  panel.number(clouds, { label: 'Step quality', tip: 'How finely each ray looks through the clouds (more: smaller steps, less grain, slower)', value: options.cloudSteps, min: 0.5, max: 3, step: 0.1, reset: 1, format: (v) => `${v.toFixed(1)}×`, set: (v) => { options.cloudSteps = v; applyOptions(); } });
+  panel.number(clouds, { label: 'Smoothing', tip: 'How much each frame is averaged with the ones before: more, steadier but slower to catch up with fast turns', value: options.cloudSmooth, min: 0, max: 0.98, step: 0.01, reset: 0.9, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudSmooth = v; applyOptions(); } });
   const light = panel.section('Lighting');
   const deg = (v: number) => `${Math.round(v)}°`;
-  panel.number(light, { label: 'Sun height', tip: 'How high the sun stands over the horizon (degrees): lower, longer shadows and more side-lit clouds', value: options.sunHeight, min: 3, max: 90, step: 1, reset: 60, format: deg, set: (v) => { options.sunHeight = v; applyOptions(); } });
-  panel.number(light, { label: 'Sun direction', tip: 'Which way the sun is, round the horizon (degrees)', value: options.sunTurn, min: 0, max: 360, step: 1, reset: 31, format: deg, set: (v) => { options.sunTurn = v; applyOptions(); } });
-  panel.number(light, { label: 'Sun strength', tip: 'How bright the sun\'s light on the world is (the lit sides of things)', value: options.sunStrength, min: 0, max: 5, step: 0.05, reset: 2.4, format: (v) => v.toFixed(2), set: (v) => { options.sunStrength = v; applyOptions(); } });
-  panel.number(light, { label: 'Sky light', tip: 'How bright the sky\'s light on the world is: what fills the shade (lower, darker shadows)', value: options.skyStrength, min: 0, max: 5, step: 0.05, reset: 1.1, format: (v) => v.toFixed(2), set: (v) => { options.skyStrength = v; applyOptions(); } });
-  panel.number(light, { label: 'Cloud bounce', tip: 'Light thrown back up off the clouds below, onto the shaded sides and undersides of things (its colour: the clouds\' shade)', value: options.bounce, min: 0, max: 2, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.bounce = v; applyOptions(); } });
-  panel.number(light, { label: 'Haze in shade', tip: 'How far off (m) the shaded sides of things have gone half to the sky\'s colour. Lower: the air shows sooner.', value: options.hazeShade, min: 200, max: 8000, step: 50, reset: 2500, format: (v) => `${Math.round(v)} m`, set: (v) => { options.hazeShade = v; applyOptions(); } });
-  panel.number(light, { label: 'Haze in light', tip: 'How far off (m) the sunlit sides of things have gone half to the sky\'s colour: further than the shade, so the lit sides hold their value.', value: options.hazeLit, min: 200, max: 12000, step: 50, reset: 8000, format: (v) => `${Math.round(v)} m`, set: (v) => { options.hazeLit = v; applyOptions(); } });
-  panel.toggle(light, { label: 'Shadows', tip: 'The buildings\' shadows from the sun, on each other, on her and the gunners, and on the clouds', value: options.shadows, set: (v) => { options.shadows = v; applyOptions(); } });
+  panel.number(light, { label: 'Sun height', tip: 'How high the sun stands over the horizon (degrees): lower, longer shadows and more side-lit clouds', value: options.sunHeight, min: -8, max: 90, step: 1, reset: 60, format: deg, set: (v) => { options.sunHeight = v; applyOptions(); } });
+  panel.number(light, { label: 'Sun direction', tip: 'Which way the sun is, round the horizon (degrees)', value: options.sunTurn, min: 0, max: 360, step: 1, reset: 0, format: deg, set: (v) => { options.sunTurn = v; applyOptions(); } });
+  panel.toggle(light, { label: 'Shadows', tip: 'The buildings\' shadows from the sun, on each other, on her and the gunners', value: options.shadows, set: (v) => { options.shadows = v; applyOptions(); } });
   panel.number(light, { label: 'Shadow reach', tip: 'How far from the camera shadows are drawn (m). Further reaches more, with softer, blockier edges.', value: options.shadowReach, min: 300, max: 4000, step: 100, reset: 1000, format: (v) => `${Math.round(v)} m`, set: (v) => { options.shadowReach = v; applyOptions(); } });
   const view = panel.section('Camera');
   panel.number(view, { label: 'Field of view', tip: 'How wide the camera sees, top to bottom (degrees). It widens with speed in flight, from this.', value: options.fov, min: 45, max: 90, step: 1, reset: 62, format: (v) => `${Math.round(v)}°`, set: (v) => { options.fov = v; applyOptions(); } });
@@ -526,6 +540,7 @@ function applyOptions() {
   panel.toggle(display, { label: 'Updraft outline', tip: 'A faint hatched tube round each updraft (and a ring on the ground where it starts): where its lines are, with no force of its own', value: options.outlines, set: (v) => { options.outlines = v; applyOptions(); } });
   panel.toggle(display, { label: 'Flow arrows', tip: 'The updrafts\' lines drawn as orange tubes (redder where they lift harder) with arrows riding up them, in place of the wisps of cloud', value: options.arrows, set: (v) => { options.arrows = v; applyOptions(); } });
   shown.hud = panel.toggle(display, { label: 'Flight readout', tip: 'Altitude, airspeed, climb, glide and health, at the top left', value: options.hud, set: (v) => show('hud', v) });
+  shown.fps = panel.toggle(display, { label: 'Frame rate', tip: 'Frames a second and the time a frame takes, at the bottom right', value: options.fps, set: (v) => show('fps', v) });
   const audio = panel.section('Sound');
   panel.toggle(audio, { label: 'Sound', tip: 'The wind and the sound effects, on or off', value: options.sound, set: (v) => { options.sound = v; applyOptions(); } });
   panel.number(audio, { label: 'Volume', tip: 'How loud everything is', value: options.volume, min: 0, max: 1, step: 0.05, reset: 0.8, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.volume = v; applyOptions(); } });
@@ -844,7 +859,20 @@ function collisions() {
 const STEP = 1 / 120;
 const timeScale = { value: 1 };
 let clock = 0, acc = 0, last = performance.now();
+/** The frame rate readout: over each half second, the frames a second, their mean time and the slowest, and the pixel ratio. */
+const fpsEl = document.getElementById('fps')!;
+const rate = { since: performance.now(), frames: 0, worst: 0 };
+function showPace(now: number, took: number) {
+  rate.frames++;
+  rate.worst = Math.max(rate.worst, took);
+  const span = now - rate.since;
+  if (span < 500) return;
+  const ms = span / rate.frames;
+  fpsEl.textContent = `${(1000 / ms).toFixed(0)} fps · ${ms.toFixed(1)} ms (${rate.worst.toFixed(0)}) · ${renderer.getPixelRatio().toFixed(2)}×`;
+  rate.since = now; rate.frames = 0; rate.worst = 0;
+}
 function frame(now: number) {
+  showPace(now, now - last);
   // (soar.timeScale slows everything down, to watch an animation: soar.timeScale = 0.1 in the console.)
   keepPace((now - last) / 1000);
   const dt = paused ? 0 : Math.min(0.1, (now - last) / 1000) * timeScale.value;
@@ -902,27 +930,30 @@ function frame(now: number) {
   updateStreaks();
   const rp = flyer.renderPos;
   // Her shadow, from the sun (clouds.ts draws it: sharp, close about her), with the rest of the shadows.
-  cloudRenderer.playerAt(rp[0], rp[1], rp[2], options.shadows);
+  picture.playerAt(rp[0], rp[1], rp[2], options.shadows);
   // (The camera keeps real time, so it still follows in slow motion.)
   placeCamera(dt / Math.max(timeScale.value, 1e-3));
   updateHud(dt);
   listen();
   collisions();
   BUILDING_SATURATION.value = options.buildingSat;
-  if (city.update(camera.position, options.draw, dt || 1 / 60, options.detail, camera, sun.castShadow ? SHADOW_REACH : 0)) cloudRenderer.shadowsStale = true;
+  if (city.update(camera.position, options.draw, dt || 1 / 60, options.detail, camera, sun.castShadow ? SHADOW_REACH : 0)) picture.shadowsStale = true;
   sky.follow(camera, sun.position);
-  shadows();
+  lightWorld(dt || 1 / 60);
   glare.update(camera, sun.position, dt || 1 / 60);
   followShadows();
   const shaking = shakeOn(dt);
-  cloudRenderer.render(scene, camera, dt);
+  // (The buildings' edge lines bright red on the screen, whatever the exposure: solved back through the tone curve.)
+  city.setEdgeColour(picture.screenColour(EDGE_RED, edgeScene));
+  { const r = renderer.getPixelRatio(); city.setEdgeWidth(2 * r, renderer.domElement.width, renderer.domElement.height); }
+  picture.render(dt || 1 / 60);
   if (shaking) camera.quaternion.copy(shake.saved);
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
 
 // For poking at in the console.
-Object.assign(window, { soar: { flyer, world, camera, cam, emma, view, gunners, gunnerBodies, renderer, get timeScale() { return timeScale.value; }, set timeScale(v: number) { timeScale.value = v; } } });
+Object.assign(window, { soar: { picture, flyer, world, camera, cam, emma, view, gunners, gunnerBodies, renderer, get timeScale() { return timeScale.value; }, set timeScale(v: number) { timeScale.value = v; } } });
 
 // --- The animation's state, as monet shows its pose blend, for watching the mechanics.
 const animEl = $('anim');
@@ -973,8 +1004,8 @@ function followShadows() {
   const step = ((2 * SHADOW_REACH) / SHADOW_MAP) * (SHADOW_MAP / 16);
   p.set(Math.round(p.x / step) * step, Math.round(p.y / step) * step, Math.round(p.z / step) * step).applyMatrix4(rot);
   const key = `${p.x.toFixed(1)},${p.y.toFixed(1)},${p.z.toFixed(1)},${dir.x.toFixed(4)},${dir.y.toFixed(4)},${dir.z.toFixed(4)},${SHADOW_REACH},${sun.castShadow}`;
-  if (key !== shadowKey) { shadowKey = key; cloudRenderer.shadowsStale = true; }
-  cloudRenderer.shadowsKept = true;
+  if (key !== shadowKey) { shadowKey = key; picture.shadowsStale = true; }
+  picture.shadowsKept = true;
   sunRig.position.copy(p);
   // (Her and the gunners' meshes come and go as they load: looked over now and then, not every frame.)
   if (shadowLook++ % 30 === 0) for (const root of [emma.root, emma.wings, gunnerBodies.group, gunnersView.group]) root.traverse((o) => { o.receiveShadow = true; });

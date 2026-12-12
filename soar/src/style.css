@@ -26,3 +26,6 @@ body.mouse canvas { cursor: none; }
 #hud .health u { display: block; height: 100%; width: 100%; background: #7be08a; border-radius: 4px; transition: width 0.12s linear, background 0.2s; }
 #hud .health.low u { background: #ff5a3c; }
 #hurt { position: fixed; inset: 0 var(--panel-w, 0px) 0 0; pointer-events: none; opacity: 0; background: radial-gradient(ellipse at center, rgba(255, 40, 20, 0) 45%, rgba(255, 40, 20, 0.55) 100%); }
+
+#fps { position: fixed; top: 12px; left: 218px; padding: 4px 10px; background: rgba(0, 0, 0, 0.35); border-radius: 6px; font: 12px/1.35 ui-monospace, Menlo, monospace; pointer-events: none; white-space: pre; }
+#fps.hidden { display: none; }
