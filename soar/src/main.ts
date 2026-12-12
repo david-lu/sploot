@@ -106,6 +106,7 @@ view.drawWispsAfterClouds(SEE_THROUGH_LAYER, picture.wisps.uniforms);
 scene.add(view.group);
 // The buildings, in place of the plain boxes, when their file's there (city.ts).
 const city = new City();
+city.loadStrokes(`${import.meta.env.BASE_URL}edges/pencil.png`);
 const EDGE_RED = new THREE.Color(0.85, 0.01, 0.01), edgeScene = new THREE.Color();
 scene.add(city.group);
 /** What's solid, once the buildings are in: their own walls, in the physics (solid.ts). Till then, the boxes. */
@@ -503,7 +504,7 @@ function applyOptions() {
   panel.toggle(edgePanel, { label: 'Red debug lines', tip: 'The pencil in bright red, sketchy as set but without the wobble, to see exactly where the edges are', value: options.edgeDebug, set: (v) => { options.edgeDebug = v; applyOptions(); } });
   panel.number(edgePanel, { label: 'Line width', tip: 'How wide the edge lines are drawn (page pixels)', value: options.edgeWidth, min: 0.5, max: 8, step: 0.1, reset: 2, format: (v) => `${v.toFixed(1)} px`, set: (v) => { options.edgeWidth = v; applyOptions(); } });
   panel.number(edgePanel, { label: 'Wobble', tip: 'How far the pencil wanders off the edge (m, in the world: so it\'s smaller the further off, and stays on the building as you move). 0: on the edge', value: options.edgeWobble, min: 0, max: 2, step: 0.01, reset: 0.3, format: (v) => `${v.toFixed(2)} m`, set: (v) => { options.edgeWobble = v; applyOptions(); } });
-  panel.number(edgePanel, { label: 'Sketchiness', tip: 'How sketchy the pencil is: the extra passes, its pressure varying, running on past the corners, lifting off the paper and the paper\'s grain (0: one clean stroke)', value: options.edgeSketch, min: 0, max: 3, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.edgeSketch = v; applyOptions(); } });
+  panel.number(edgePanel, { label: 'Sketchiness', tip: 'How sketchy the pencil is: the extra passes, running on past the corners and lifting off the paper (0: one stroke, edge to edge)', value: options.edgeSketch, min: 0, max: 3, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.edgeSketch = v; applyOptions(); } });
   panel.number(edgePanel, { label: 'Edge distance', tip: 'How far from the camera (m) the buildings\' edges are drawn: they fade out over the last third of it. Never past where buildings are drawn in full.', value: options.edgeReach, min: 50, max: 900, step: 10, reset: 300, format: (v) => `${Math.round(v)} m`, set: (v) => { options.edgeReach = v; applyOptions(); } });
   const grade = panel.section('Grade');
   panel.number(grade, { label: 'Contrast', tip: 'The finished picture\'s contrast', value: options.gradeContrast, min: 0.5, max: 2, step: 0.01, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.gradeContrast = v; applyOptions(); } });

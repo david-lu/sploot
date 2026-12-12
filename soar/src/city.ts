@@ -244,6 +244,16 @@ export class City {
     for (const k of this.kinds) if (k.edges) k.edges.lines.visible = on;
   }
 
+  /** The pencil strokes the edges are drawn with (an image of four, one to a row: see scripts/make_pencil_texture.py). */
+  loadStrokes(url: string) {
+    new THREE.TextureLoader().load(url, (t) => {
+      t.wrapS = THREE.RepeatWrapping;
+      t.wrapT = THREE.ClampToEdgeWrapping;
+      t.anisotropy = 8;
+      EDGE_UNIFORMS.strokeMap.value = t;
+    });
+  }
+
   /** The drawing buffer's size and its pixels to a page pixel, for the edges' widths (main.ts, each frame). */
   setEdgeScreen(bufferWidth: number, bufferHeight: number, ratio: number) {
     EDGE_UNIFORMS.resolution.value.set(bufferWidth, bufferHeight);
@@ -501,6 +511,8 @@ function ribbons(creases: Creases): THREE.InstancedBufferGeometry {
 const EDGE_UNIFORMS = {
   reach: { value: 300 }, width: { value: 2 }, sketch: { value: 1 }, wobble: { value: 0.3 }, ratio: { value: 1 }, resolution: { value: new THREE.Vector2(1, 1) },
   debug: { value: 0 }, debugColour: { value: new THREE.Color(1, 0, 0) },
+  /** The pencil strokes (public/edges/pencil.png): four rows, each a stroke along it, white, its darkness in the alpha. */
+  strokeMap: { value: null as THREE.Texture | null },
 };
 
 /**
@@ -510,12 +522,12 @@ const EDGE_UNIFORMS = {
  * main.ts). Both `width` page pixels wide, and fading out over the last third of `reach` from the camera so they
  * don't pop.
  *
- * The stroke is drawn as pencil lines are drawn in NPR (Finkelstein's SIGGRAPH 2005 notes; Curtis's loose and sketchy
- * lines; WYSIWYG NPR): it wobbles off the true edge, its pressure (width and darkness) varies along it, it runs on
- * past the corner at each end and tapers there, a second, fainter pass lies a little off the first, it breaks now
- * and then, and the paper's grain shows through. The wobble, pressure and breaks are keyed to the distance along
- * the edge in the world, so they stay on the building as the camera moves rather than crawling; the grain is the
- * paper's, fixed to the screen. All of it is drawn within the ribbon: no extra geometry.
+ * The stroke is a drawn pencil line, a texture laid along the edge, as WYSIWYG NPR draws its strokes (the image's own
+ * graphite streaks, pressure and paper tooth: public/edges/pencil.png, made by scripts/make_pencil_texture.py). It
+ * wobbles off the true edge (`wobble`, m in the world), runs on past the corner at each end and tapers there, a
+ * second and third fainter pass lie a little off the first, and it lifts off now and then (those `sketch`). The
+ * texture, wobble and breaks are keyed to the distance along the edge in the world, so they stay on the building
+ * as the camera moves rather than crawling. All of it is drawn within the ribbon: no extra geometry.
  *
  * Each end is drawn a little toward the camera, so the faces it lies on don't hide it (the further off, the more, as
  * the depth buffer coarsens), and an end behind the camera is brought forward along its segment to just in front.
@@ -574,7 +586,7 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color) {
             vec2 side = vec2(-dir.y, dir.x);
             float s1 = dot(p1.xy / p1.w * resolution * 0.5 - se, side), s2 = dot(p2.xy / p2.w * resolution * 0.5 - se, side);
             // The ribbon: wide enough for the stroke and its wobble, run on past each end for the overshoot (pixels).
-            float w = width * ratio, sway = debug > 0.5 ? 0.0 : wobble * 1.3 * (abs(s1) + abs(s2)), hw = 0.5 * w + min(sway, 200.0 * ratio) + 1.5;
+            float w = width * ratio, sway = debug > 0.5 ? 0.0 : wobble * 1.3 * (abs(s1) + abs(s2)), hw = 1.2 * w + min(sway, 200.0 * ratio) + 1.5;
             float over = min(sketch * (2.5 * w + 5.0 * ratio), 0.35 * px);
             vec4 c = corner.x < 0.5 ? ca : cb;
             c.xy += (vec2(-dir.y, dir.x) * corner.y * hw + dir * (corner.x < 0.5 ? -over : over)) * 2.0 / resolution * c.w;
@@ -589,27 +601,31 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color) {
       .replace('void main() {', /* glsl */ `
         uniform float width, ratio, debug, sketch, wobble, saturation;
         uniform vec3 debugColour;
+        uniform sampler2D strokeMap;
         varying float vFade, vAlong, vSeed;
         varying vec4 vScreen;
         varying vec3 vSway;
+        #define STROKE_LENGTH 6.0
         float hash1(float x) { return fract(sin(x * 127.1) * 43758.5453); }
         float noise1(float x) { float i = floor(x), f = fract(x); return mix(hash1(i), hash1(i + 1.0), f * f * (3.0 - 2.0 * f)); }
-        float hash2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-        float noise2(vec2 p) {
-          vec2 i = floor(p), f = fract(p), u = f * f * (3.0 - 2.0 * f);
-          return mix(mix(hash2(i), hash2(i + vec2(1, 0)), u.x), mix(hash2(i + vec2(0, 1)), hash2(i + vec2(1, 1)), u.x), u.y);
-        }
         /** How much of a pass of the pencil covers this pixel: its centre wobbling off the edge, its pressure varying. */
         /** A loose hand's wander off the edge (m per metre of wobble): a slow swing, a quicker waver and a tremble, along it in the world. */
         float wander(float seed) {
           return (noise1(vAlong * 0.3 + seed * 91.0) - 0.5) * 1.2 + (noise1(vAlong * 1.1 + seed * 13.0) - 0.5) * 0.6 + (noise1(vAlong * 5.0 + seed * 7.0) - 0.5) * 0.2;
         }
+        /**
+         * How much of a pass of the pencil covers this pixel: one of the texture's four strokes (by its seed), laid along
+         * the edge (so many metres to the texture's length, from a point along it of its own), its middle wobbling
+         * off the edge in the world.
+         */
         float pass(float across, float seed, float w) {
           vec2 sway = vSway.xy / vSway.z;
           float off = (1.0 - debug) * wobble * (wander(seed) * sway.x + wander(seed + 0.5) * sway.y);
-          float pressure = 1.0 - sketch * 0.6 * (1.0 - noise1(vAlong * 0.9 + seed * 37.0));
-          float hw = 0.5 * w * (0.6 + 0.4 * pressure);
-          return (1.0 - smoothstep(hw - 0.6 * ratio, hw + 0.6 * ratio, abs(across - off))) * pressure;
+          // (The texture's strokes are about 9 of its row's 64 pixels wide.)
+          float v = 0.5 + (across - off) / w * (9.0 / 64.0);
+          if (v < 0.03 || v > 0.97) return 0.0;
+          float row = floor(hash1(seed * 17.3) * 4.0);
+          return texture2D(strokeMap, vec2(vAlong / STROKE_LENGTH + hash1(seed * 29.1), (row + v) / 4.0)).a;
         }
         /** The line's coverage of this pixel (0-1). */
         float stroke() {
@@ -621,15 +637,13 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color) {
             float seed = vSeed + float(k) * 0.37, gone = noise1(vAlong * 0.18 + seed * 53.0);
             float start = (hash1(seed * 3.1) - 0.3) * sketch * (2.5 * w + 5.0 * ratio), stop = (hash1(seed * 5.7) - 0.3) * sketch * (2.5 * w + 5.0 * ratio);
             float lead = min(s.y + start, s.z - s.y + stop);
-            float p = pass(s.x, seed, w * (1.0 - 0.2 * float(k))) * (k == 0 ? 1.0 : 0.6 * min(sketch, 1.0))
+            float p = pass(s.x, seed, w * (1.0 - 0.15 * float(k))) * (k == 0 ? 1.0 : 0.7 * min(sketch, 1.0))
               * smoothstep(-0.5 * w, 1.5 * w, lead)
               // (Lifted off the paper now and then.)
               * mix(1.0, smoothstep(0.18, 0.38, gone), min(sketch, 1.0));
             a = max(a, p);
           }
           // (The paper's tooth.)
-          float tooth = min(sketch, 1.5);
-          a *= mix(1.0 - 0.55 * tooth, 1.0, noise2(gl_FragCoord.xy / ratio * 0.9)) * mix(1.0 - 0.25 * tooth, 1.0, noise2(gl_FragCoord.xy / ratio * 0.23 + 17.0));
           return a;
         }
         void main() {
