@@ -479,7 +479,10 @@ export class CloudsEffect extends Effect {
           (lods[l].buf.array as Float32Array).set(data.subarray(i * BALL_STRIDE, (i + n) * BALL_STRIDE), counts[l] * BALL_STRIDE);
           counts[l] += n;
         }
-        i = j;
+        // (Those a full list has no room for go on to the next coarser one: left out, as they were, a cloud's
+        // biggest balls were simply not drawn once enough others were as near, and came and went as she moved:
+        // holes in the cloud close below, filling in as she fell toward them.)
+        i += Math.max(n, 0);
       }
     }
     for (let l = 0; l <= TOP_LOD; l++) {
