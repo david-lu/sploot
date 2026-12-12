@@ -9,8 +9,9 @@
  *
  * There are a thousand or so storeys, so each building is kept three times: nearly as modelled for the ones near
  * the camera, at a third of that further off, and cut right down for the rest, each drawn as instances. A storey
- * going from one to the next is dissolved across (both drawn for a moment, each through the holes in the other),
- * and nothing past the draw distance is drawn at all.
+ * goes from one to the next by how far off it is: over a band of distance about each boundary both are drawn, each
+ * through the holes in the other, the better one's share growing as it nears. So detail fades in as she flies
+ * toward it and never arrives all at once. Nothing past the draw distance is drawn at all.
  *
  * The buildings are also what she hits and stands on: `solids` hands each storey's walls (the near version's,
  * what she sees close to) to the physics (solid.ts), in place of the boxes.
@@ -25,15 +26,18 @@ import { random, type World } from './world';
 
 /** How near (m, to its nearest side) a storey is drawn in full, and at a third; `detail` in update scales both. */
 const NEAR = 900, MID = 2600;
-/** How long (s) one version takes to dissolve into the next, and how far past a boundary a storey goes before it turns back (a share of the distance). */
-const DISSOLVE = 0.6, SLACK = 0.08;
+/**
+ * How wide the band is over which one version fades into the next (a share of the boundary's distance, to either
+ * side of it), and how far past the draw distance a storey goes before it's dropped or taken up again (the same).
+ */
+const BAND = 0.16, SLACK = 0.08;
 const PARTS = ['building', 'rebar', 'window'] as const;
 const WHITE = new THREE.Color(1, 1, 1), M = new THREE.Matrix4();
 
 interface Kind { size: THREE.Vector3; lods: THREE.InstancedMesh[][]; /** Its creases as lines (see `edges`), and their instances' matrices. */ edges?: { lines: THREE.Mesh; matrices: THREE.InstancedInterleavedBuffer } }
 interface Storey {
   kind: number; matrix: THREE.Matrix4; centre: THREE.Vector3; reach: number; tint: THREE.Color;
-  /** Which version it's drawn as (-1: not at all), which it's dissolving from (-1: none), and how far through (0-1). */
+  /** The nearest version it's drawn as (-1: not at all, past the draw distance). (`from` and `t` are left from when one dissolved into the next over time.) */
   lod: number; from: number; t: number;
 }
 
@@ -316,7 +320,7 @@ export class City {
 
   /**
    * Which version each storey's drawn as by how far it is (none at all past `far`, m; `detail` scales how far the
-   * better ones reach), one dissolving into the next where that's changed.
+   * better ones reach), one fading into the next across a band of distance.
    */
   update(eye: THREE.Vector3, far: number, dt: number, detail = 1, camera?: THREE.Camera, shadowReach = Infinity): boolean {
     if (!this.ready) return false;
@@ -339,28 +343,36 @@ export class City {
         (mesh.geometry.getAttribute('fade') as THREE.InstancedBufferAttribute).setX(at, fade);
       }
     };
+    // (The nearer version's share at `d` about a boundary: all of it nearer than the band, none past it, eased between.)
+    const share = (d: number, at: number) => {
+      const t = Math.min(Math.max((at * (1 + BAND) - d) / (2 * BAND * at), 0), 1);
+      return t * t * (3 - 2 * t);
+    };
     for (const s of this.storeys) {
-      if (look && s.t >= 1) {
-        const d = s.centre.distanceTo(eye) - s.reach;
-        // (A little past a boundary before it changes, and as far back before it changes again.)
-        const edge = (at: number, inside: boolean) => at * (inside ? 1 + SLACK : 1 - SLACK);
-        const want = d > edge(far, s.lod >= 0) ? -1 : d < edge(NEAR * detail, s.lod === 0) ? 0 : d < edge(MID * detail, s.lod >= 0 && s.lod <= 1) ? 1 : 2;
-        // (Into sight or out of it at the draw distance, the haze has it: no dissolve.)
-        if (want !== s.lod) { s.from = want < 0 || s.lod < 0 ? -1 : s.lod; s.lod = want; s.t = s.from < 0 ? 1 : 0; }
+      const d = s.centre.distanceTo(eye) - s.reach;
+      // (Into sight or out of it at the draw distance, the haze has it: no fade, and a little slack so it isn't
+      // taken up and dropped by turns.)
+      if (look) {
+        const shown = s.lod >= 0, want = d <= far * (shown ? 1 + SLACK : 1 - SLACK);
+        if (want !== shown) s.lod = want ? 2 : -1;
       }
       if (s.lod < 0) continue;
-      const d = s.centre.distanceTo(eye) - s.reach;
+      // By how far off it is, and nothing else: the full version's share against the middle one's, and the middle
+      // one's against the far one's (the two bands are well apart).
+      const full = share(d, NEAR * detail), mid = share(d, MID * detail);
+      s.lod = full > 0 ? 0 : mid > 0 ? 1 : 2;
+      const between = (full > 0 && full < 1) || (mid > 0 && mid < 1);
       const seen = !camera || FRUSTUM.intersectsSphere(BALL.set(s.centre, s.reach * 1.1 + 20));
-      if (d < casts) casters = (casters * 31 + (s.lod + 1) * 7 + (s.t < 1 ? s.from + 2 : 0) + s.centre.x) | 0;
-      else if (!seen) { if (s.t < 1) s.t = Math.min(1, s.t + dt / DISSOLVE); continue; }
+      if (d < casts) casters = (casters * 31 + (s.lod + 1) * 7 + (between ? 3 : 0) + s.centre.x) | 0;
+      else if (!seen) continue;
       const edges = this.kinds[s.kind].edges;
       if (edges && seen && d < edgeReach) s.matrix.toArray(edges.matrices.array as Float32Array, lined[s.kind]++ * 16);
-      if (s.t < 1) {
-        s.t = Math.min(1, s.t + dt / DISSOLVE);
-        // (The new one through the holes in the old: `fade` positive keeps that share of its dots, negative all but.)
-        put(s, s.lod, Math.max(s.t, 1e-3));
-        if (s.t < 1) put(s, s.from, -Math.max(s.t, 1e-3));
-      } else put(s, s.lod, 1);
+      // (The nearer one through the holes in the further: `fade` positive keeps that share of its dots, negative all but.)
+      if (full >= 1) put(s, 0, 1);
+      else if (full > 0) { put(s, 0, Math.max(full, 1e-3)); put(s, 1, -Math.max(full, 1e-3)); }
+      else if (mid >= 1) put(s, 1, 1);
+      else if (mid > 0) { put(s, 1, Math.max(mid, 1e-3)); put(s, 2, -Math.max(mid, 1e-3)); }
+      else put(s, 2, 1);
     }
     this.kinds.forEach((k, i) => {
       if (!k.edges) return;
@@ -372,7 +384,7 @@ export class City {
       for (const mesh of list) {
         mesh.count = n[i][lod];
         // (The near version always casts; a further one only where the shadows reach as far as it starts.)
-        mesh.castShadow = lod === 0 || shadowReach > (lod === 1 ? NEAR : MID) * detail * (1 - SLACK);
+        mesh.castShadow = lod === 0 || shadowReach > (lod === 1 ? NEAR : MID) * detail * (1 - BAND);
         mesh.instanceMatrix.needsUpdate = true;
         if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
         (mesh.geometry.getAttribute('fade') as THREE.InstancedBufferAttribute).needsUpdate = true;
