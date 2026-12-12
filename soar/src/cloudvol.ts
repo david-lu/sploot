@@ -413,7 +413,7 @@ export class CloudsEffect extends Effect {
         projInv: uniforms.projInv, camPos: uniforms.camPos, sunDir: uniforms.sunDir, cloudSize: cardUniforms.cloudSize,
         daylight: cardUniforms.daylight, fogFar: uniforms.fogFar, cardShade: cardUniforms.cardShade,
         tShadow: uniforms.tShadow, shadowMatrix: uniforms.shadowMatrix, toonRamp: uniforms.toonRamp,
-        tBrush: { value: null }, roughEdge: { value: 0 }, brushShadow: { value: 0 }, cloudAO: { value: 0 }, brushSoft: { value: 0.6 }, cloudBounce: { value: 0 },
+        tBrush: { value: null }, roughEdge: { value: 0 }, brushShadow: { value: 0 }, cloudAO: { value: 0 }, brushSoft: { value: 1 }, cloudBounce: { value: 0 }, bounceColour: { value: new THREE.Color(1, 0.9, 0.8) },
       },
     });
     // (The brush's grain, tiled: see `paint`.)
@@ -451,20 +451,25 @@ export class CloudsEffect extends Effect {
 
   /**
    * The Ghibli balls painted rougher, as monet paints her (with sploot's dry-brush grain, src/brushes/charcoal.png):
-   * `edge`, their rims bitten into in notches and frayed, hard-edged, instead of fading out smoothly (0: as they
-   * were; 1 rough; up to 2); `shadow`, the change from the shadow into the light (and the dark into the shadow) dragged
+   * `edge`, their outlines as monet's character's are (SkinnedLayer's rough and ragged): cut hard instead of faded,
+   * broken by dry-brush gaps where they turn edge-on and bitten into in notches a few pixels deep (0: as they were;
+   * 1: as monet's; up to 2); `shadow`, the change from the shadow into the light (and the dark into the shadow) dragged
    * on in the brush's streaks across a wider band instead of a smooth gradient (0: as it was; 1: dragged; up to 2),
-   * each streak's edge as soft as `soft` (0: hard, each pixel one value or the other; 1: soft as a wet brush); `occlusion`, ambient occlusion between them: darker where other cloud crowds close
+   * each streak's edge as soft as `soft` (0: hard, each pixel one value or the other; 1: soft as a wet brush; 2: softer
+   * still, the streaks melting into the plain blend); `occlusion`, ambient occlusion between them: darker where other cloud crowds close
    * round a ball (in the crevices between billows, and where one heap tucks under another; 0: none, 1: as tuned);
    * `bounce`, light thrown back into the darkest of the shadow side (0: none; 1: as tuned).
    */
-  paint(edge: number, shadow: number, occlusion = 0, soft = 0.6, bounce = 0) {
+  paint(edge: number, shadow: number, occlusion = 0, soft = 1, bounce = 0) {
     this.ballMat.uniforms.cloudBounce.value = Math.max(bounce, 0);
-    this.ballMat.uniforms.brushSoft.value = Math.min(Math.max(soft, 0), 1);
+    this.ballMat.uniforms.brushSoft.value = Math.min(Math.max(soft, 0), 2);
     this.ballMat.uniforms.roughEdge.value = Math.max(edge, 0);
     this.ballMat.uniforms.brushShadow.value = Math.max(shadow, 0);
     this.ballMat.uniforms.cloudAO.value = Math.max(occlusion, 0);
   }
+
+  /** The bounce light's colour (a scene value: main.ts solves the picked screen colour through the tone curve). */
+  setBounceColour(c: THREE.Color) { (this.ballMat.uniforms.bounceColour.value as THREE.Color).copy(c); }
 
   /** The clouds as last drawn: their colour (premultiplied, its alpha how much cloud) and their distances. */
   get drawn() { return { colour: this.u('tClouds').value as THREE.Texture | null, dist: this.u('tCloudDist').value as THREE.Texture | null }; }
@@ -968,7 +973,8 @@ const BALL_FRAG = /* glsl */ `
   uniform float daylight, fogFar, cardShade, shadowFar;
   uniform vec3 toonRamp[4];
   uniform sampler2D tBrush;
-  uniform float roughEdge, brushShadow, cloudAO, brushSoft, cloudBounce;
+  uniform float roughEdge, brushShadow, cloudAO, brushSoft, cloudBounce, focal;
+  uniform vec3 bounceColour;
   /** How much cloud is at a point (0-1), from the puffs' field, read as coarsely as \`reach\` (m) calls for. */
   float cloudAt(vec3 p, float reach) {
     vec3 uvw = (p - puffMin) / (puffMax - puffMin);
@@ -1006,8 +1012,8 @@ const BALL_FRAG = /* glsl */ `
     w /= w.x + w.y + w.z;
     mat2 turn = mat2(0.8, 0.6, -0.6, 0.8);
     vec3 q = p * 0.55 + 0.31;
-    float a = texture(tBrush, p.yz, 1.5).r * w.x + texture(tBrush, p.zx, 1.5).r * w.y + texture(tBrush, p.xy, 1.5).r * w.z;
-    float b = texture(tBrush, turn * q.yz, 1.0).r * w.x + texture(tBrush, turn * q.zx, 1.0).r * w.y + texture(tBrush, turn * q.xy, 1.0).r * w.z;
+    float a = texture(tBrush, p.yz, 2.2).r * w.x + texture(tBrush, p.zx, 2.2).r * w.y + texture(tBrush, p.xy, 2.2).r * w.z;
+    float b = texture(tBrush, turn * q.yz, 1.6).r * w.x + texture(tBrush, turn * q.zx, 1.6).r * w.y + texture(tBrush, turn * q.xy, 1.6).r * w.z;
     return 0.6 * a + 0.4 * b;
   }
   /**
@@ -1019,9 +1025,11 @@ const BALL_FRAG = /* glsl */ `
   float paintStep(float x, float t, float w, float tex, float amount, float soft) {
     float wx = w + fwidth(x);
     float c = smoothstep(t - wx, t + wx, x);
-    float wt = mix(0.03 + 0.75 * fwidth(c - tex), 0.42, soft);
+    float wt = mix(0.03 + 0.75 * fwidth(c - tex), 0.5, min(soft, 1.0)) + 0.4 * max(soft - 1.0, 0.0);
     // (Its middle kept where the plain change's is, whatever the grain's average: tex about 0.5.)
     float p = smoothstep(tex - wt, tex + wt, c);
+    // (Past 1, the streaks melting further into the plain blend: the grain only a breath over it.)
+    p = mix(p, c, 0.45 * max(soft - 1.0, 0.0));
     return mix(c, p, clamp(amount * 2.5, 0.0, 1.0));
   }
   /**
@@ -1061,14 +1069,29 @@ const BALL_FRAG = /* glsl */ `
     float a = smoothstep(0.03, 0.34, rim);
     // (The brush's grain, for the rough edge and the shadow: tiled about one to a third of the ball, in the world.)
     float brush = brushAt(vWorld / (vR * 0.35 + 10.0), Ns);
-    // Rough (monet's ragged outline): the rim cut hard, bitten into deeper in big notches and frayed in fine hairs
-    // (noise in the world, three sizes), dragged along the brush's grain; not faded out.
+    // Rough edges, as monet's character's outline (SkinnedLayer: its rough and ragged): not faded out but cut hard
+    // at the rim, then broken as a dry brush leaves a painted shape's edge.
     if (roughEdge > 0.0) {
-      vec3 rq = vWorld / (vR * 0.3 + 8.0);
-      float bite = 0.55 * texture(tDetail, rq * 0.35).r + 0.3 * texture(tDetail, rq * 1.1 + 3.0).r + 0.15 * texture(tDetail, rq * 3.2 + 8.0).r;
-      float cut = 0.06 + roughEdge * (0.26 * smoothstep(0.3, 0.75, bite) + 0.14 * (brush - 0.5));
-      float fw = fwidth(rim) + 0.004;
-      a = mix(a, smoothstep(cut - fw, cut + fw, rim), clamp(roughEdge * 2.0, 0.0, 1.0));
+      // How far in from the outline this pixel is, roughly (pixels): how edge-on the surface is over how fast that
+      // changes across the picture (monet's inPx).
+      float edgeOn = clamp(rim, 0.0, 1.0);
+      float inPx = edgeOn / max(2.0 * length(vec2(dFdx(edgeOn), dFdy(edgeOn))), 1e-4);
+      float pxPerM = focal / max(fragD, 1.0);
+      a = mix(a, smoothstep(0.03 - fwidth(rim), 0.03 + fwidth(rim), rim), clamp(roughEdge * 2.0, 0.0, 1.0));
+      // Rough: where it turns away, gaps by noise (monet: graze under its threshold, only as near the outline as a
+      // part this round would be).
+      vec3 sq = vWorld / (vR * 0.12 + 3.0);
+      float gap = 0.65 * texture(tDetail, sq).r + 0.35 * texture(tDetail, sq * 2.7 + 5.0).r;
+      float rpx = vR * pxPerM;
+      if (edgeOn < (min(roughEdge, 1.0) * 0.32 + max(roughEdge - 1.0, 0.0) * 0.16) * gap && inPx < edgeOn * edgeOn * rpx * 0.5) discard;
+      // Ragged: the outline bitten into across a band a few pixels deep, big notches and fine frayed hairs (noise on
+      // the cloud, sized to the band: monet's bites).
+      float depth = roughEdge * 7.0 * cloudSize.y / 1000.0;
+      if (inPx < depth) {
+        vec3 rq = vWorld * pxPerM / max(depth, 0.5);
+        float bite = 0.55 * texture(tDetail, rq * 0.035).r + 0.3 * texture(tDetail, rq * 0.11 + 3.0).r + 0.15 * texture(tDetail, rq * 0.32 + 8.0).r;
+        if (inPx < depth * smoothstep(0.3, 0.75, bite)) discard;
+      }
     }
     // (Soft where it meets the world; gone close to the camera; what's faded into the sky doesn't hide it.)
     vec2 suv = gl_FragCoord.xy / cloudSize;
@@ -1128,12 +1151,12 @@ const BALL_FRAG = /* glsl */ `
     shadow = mix(shadow, toonRamp[2], 0.22 * smoothstep(0.66, 1.0, amb));
     // Bounce light: the darkest of the shadow side lifted by light thrown back into it, off the sunlit sea of cloud
     // below and the lit heaps round about, as a painter puts a reflected light into a shadow so it isn't dead: most on
-    // the undersides and the sides turned from the eye (where it's caught edge-on), warmed a little toward the light.
+    // the undersides and the sides turned from the eye (where it's caught edge-on), in its own colour (an option).
     if (cloudBounce > 0.0) {
       float darkest = 1.0 - smoothstep(0.0, 0.65, dark);
       float catches = 0.35 + 0.65 * clamp(-0.75 * Ns.y + 0.45 * (1.0 - ndv), 0.0, 1.0);
       float b = cloudBounce * darkest * catches * (1.0 - sun);
-      shadow = mix(shadow, mix(toonRamp[1], mix(toonRamp[2], toonRamp[3], 0.35), 0.7), clamp(0.5 * b, 0.0, 0.6));
+      shadow = mix(shadow, bounceColour, clamp(0.5 * b, 0.0, 0.6));
     }
     vec3 lit = mix(toonRamp[2], toonRamp[3], smoothstep(0.15, 0.92, light));
     vec3 c = mix(shadow, lit, sun);
