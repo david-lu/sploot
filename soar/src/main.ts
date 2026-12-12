@@ -350,7 +350,7 @@ function steerAxes(): [Vec3, Vec3] {
 /** The settings that aren't the look: kept across the renderer's changes. */
 const KEPT_ACROSS = new Set(['sick', 'help', 'anim', 'hud', 'fps', 'detail', 'draw', 'fov', 'sharp', 'cloudWind', 'shadows', 'shadowReach', 'sound', 'volume', 'shake', 'arrows', 'wispDraw', 'outlines']);
 const options = (() => {
-  const o = { sick: false, help: true, anim: true, hud: true, fps: true, glare: false, autoExposure: true, exposureComp: 0, manualExposure: 8, bloom: 0.1, punch: 1, skyFill: 2.2, ao: 1, aoRadius: 2, glareBloom: 1, glareWash: 1, glareGhosts: 1, cloudStyle: 'Ghibli', cloudDensity: 1, cloudBillow: 430, cloudWisps: 0.55, cloudLining: 0.6, haze: 8, cloudRes: 0.75, cloudSteps: 1, cloudSmooth: 0.9, cloudWind: 1, buildingLight: 1.35, buildingTint: '#ffffff', gradeContrast: 1, gradeSat: 1, gradeBright: 1, gradeTint: '#ffffff', gradeTintAmount: 0, detail: 1, buildingSat: 0.75, draw: 7000, fov: 62, sharp: FULL_RATIO, sunHeight: 60, sunTurn: 0, shadows: true, shadowReach: 1000, sound: false, volume: 0.8, shake: true, arrows: false, wispDraw: 2500, outlines: false, air: 12, edges: true, edgeReach: 300 };
+  const o = { sick: false, help: true, anim: true, hud: true, fps: true, glare: false, autoExposure: true, exposureComp: 0, manualExposure: 8, bloom: 0.1, punch: 1, skyFill: 2.2, ao: 1, aoRadius: 2, glareBloom: 1, glareWash: 1, glareGhosts: 1, cloudStyle: 'Ghibli', cloudDensity: 1, cloudBillow: 430, cloudWisps: 0.55, cloudLining: 0.6, haze: 8, cloudRes: 0.75, cloudSteps: 1, cloudSmooth: 0.9, cloudWind: 1, buildingLight: 1.35, buildingTint: '#ffffff', gradeContrast: 1, gradeSat: 1, gradeBright: 1, gradeTint: '#ffffff', gradeTintAmount: 0, detail: 1, buildingSat: 0.75, draw: 7000, fov: 62, sharp: FULL_RATIO, sunHeight: 60, sunTurn: 0, shadows: true, shadowReach: 1000, sound: false, volume: 0.8, shake: true, arrows: false, wispDraw: 2500, outlines: false, air: 12, edges: true, edgeReach: 300, edgeDebug: false, edgeWidth: 2, edgeSketch: 1 };
   try {
     if (localStorage.getItem('soar.camera') === 'body') o.sick = true;
     const saved = JSON.parse(localStorage.getItem('soar.options') ?? '{}') as Record<string, unknown>;
@@ -443,6 +443,7 @@ function applyOptions() {
   // brightness as a filter on it, the tint as a wash of colour over it).
   city.setTone(options.buildingLight, options.buildingTint);
   city.setEdges(options.edges, options.edgeReach);
+  city.setEdgeStyle(options.edgeDebug, options.edgeWidth, options.edgeSketch);
   // (In the tone curve's pass, on the finished picture: not CSS filters on the canvas, which cost a pass of their own.)
   picture.tone.setGrade(options.gradeBright, options.gradeContrast, options.gradeSat, options.gradeTint, options.gradeTintAmount);
   skyPanel?.show('Look', skyNow());
@@ -498,7 +499,10 @@ function applyOptions() {
   panel.number(picture, { label: 'Occlusion radius', tip: 'How far the occlusion reaches from what casts it (m)', value: options.aoRadius, min: 0.5, max: 20, step: 0.5, reset: 2, format: (v) => `${v.toFixed(1)} m`, set: (v) => { options.aoRadius = v; applyOptions(); } });
   panel.number(picture, { label: 'Sharpness', tip: 'The most device pixels drawn to a page pixel. It\'s turned down by itself when frames run late; this is as high as it goes.', value: options.sharp, min: 0.5, max: FULL_RATIO, step: 0.25, reset: FULL_RATIO, format: (v) => `${v.toFixed(2)}×`, set: (v) => { options.sharp = v; applyOptions(); } });
   const edgePanel = panel.section('Edges');
-  panel.toggle(edgePanel, { label: 'Building edges', tip: 'The buildings\' hard edges picked out with a red line (a stand-in for bevels), on the ones near the camera', value: options.edges, set: (v) => { options.edges = v; applyOptions(); } });
+  panel.toggle(edgePanel, { label: 'Building edges', tip: 'The buildings\' hard edges drawn as pencil lines (a stand-in for bevels), on the ones near the camera: each the colour a rounded corner there would be, lit as the walls are', value: options.edges, set: (v) => { options.edges = v; applyOptions(); } });
+  panel.toggle(edgePanel, { label: 'Red debug lines', tip: 'Each edge as a plain straight bright red line in place of the pencil, to see exactly where they are', value: options.edgeDebug, set: (v) => { options.edgeDebug = v; applyOptions(); } });
+  panel.number(edgePanel, { label: 'Line width', tip: 'How wide the edge lines are drawn (page pixels)', value: options.edgeWidth, min: 0.5, max: 8, step: 0.1, reset: 2, format: (v) => `${v.toFixed(1)} px`, set: (v) => { options.edgeWidth = v; applyOptions(); } });
+  panel.number(edgePanel, { label: 'Sketchiness', tip: 'How loose the pencil is: how far it wobbles off the edge, runs on past the corners and lifts off the paper (0: a straight line)', value: options.edgeSketch, min: 0, max: 3, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.edgeSketch = v; applyOptions(); } });
   panel.number(edgePanel, { label: 'Edge distance', tip: 'How far from the camera (m) the buildings\' edges are drawn: they fade out over the last third of it. Never past where buildings are drawn in full.', value: options.edgeReach, min: 50, max: 900, step: 10, reset: 300, format: (v) => `${Math.round(v)} m`, set: (v) => { options.edgeReach = v; applyOptions(); } });
   const grade = panel.section('Grade');
   panel.number(grade, { label: 'Contrast', tip: 'The finished picture\'s contrast', value: options.gradeContrast, min: 0.5, max: 2, step: 0.01, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.gradeContrast = v; applyOptions(); } });
@@ -945,7 +949,7 @@ function frame(now: number) {
   const shaking = shakeOn(dt);
   // (The buildings' edge lines bright red on the screen, whatever the exposure: solved back through the tone curve.)
   city.setEdgeColour(picture.screenColour(EDGE_RED, edgeScene));
-  { const r = renderer.getPixelRatio(); city.setEdgeWidth(2 * r, renderer.domElement.width, renderer.domElement.height); }
+  city.setEdgeScreen(renderer.domElement.width, renderer.domElement.height, renderer.getPixelRatio());
   picture.render(dt || 1 / 60);
   if (shaking) camera.quaternion.copy(shake.saved);
   requestAnimationFrame(frame);
