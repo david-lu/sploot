@@ -68,6 +68,12 @@ export class City {
         const s = m as THREE.MeshStandardMaterial, cut = s.alphaTest > 0 || s.transparent;
         // (Lifted a little: the pack's concrete is dark, made for a lit scene with a bright sky in it.)
         const made = dissolving(new THREE.MeshLambertMaterial({ map: s.map, color: this.tone.clone(), alphaTest: cut ? 0.5 : 0, side: cut ? THREE.DoubleSide : THREE.FrontSide }));
+        // (The pack has colour maps only: a relief made from each, so the concrete's cracks and pitting catch a
+        // raking light.)
+        // (Sharp at a slant: the walls are mostly seen edge-on in flight, where plain mipmapping blurs and crawls.)
+        if (s.map) { s.map.anisotropy = 8; s.map.needsUpdate = true; }
+        const bumps = s.map ? relief(s.map) : null;
+        if (bumps) { made.normalMap = bumps; made.normalScale.set(RELIEF, RELIEF); }
         this.materials.push(made);
         lit.set(m, made);
       }
@@ -268,6 +274,52 @@ const FRUSTUM = new THREE.Frustum(), VIEW = new THREE.Matrix4(), BALL = new THRE
 const LIFT = 1.7;
 /** How rich the buildings' colours are drawn (1: as their textures are; the pack's moss and rust are strong). */
 export const SATURATION = { value: 0.35 };
+
+/** How strongly the relief made from the concrete's colours tilts its surface. */
+const RELIEF = 0.5;
+const reliefs = new Map<THREE.Texture, THREE.Texture | null>();
+/**
+ * A normal map made from a colour map (its darks read as hollows, the usual trick when there's no height map): the
+ * gradient of its brightness, wrapped as the map tiles, laid on exactly as the map is (its repeat, offset and flip).
+ */
+function relief(map: THREE.Texture): THREE.Texture | null {
+  if (reliefs.has(map)) return reliefs.get(map)!;
+  const img = map.image as (CanvasImageSource & { width: number; height: number }) | undefined;
+  let made: THREE.Texture | null = null;
+  if (img && img.width > 0 && typeof document !== 'undefined') {
+    const w = Math.min(img.width, 1024), h = Math.max(1, Math.round(img.height * w / img.width));
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const g = c.getContext('2d', { willReadFrequently: true })!;
+    g.drawImage(img, 0, 0, w, h);
+    const d = g.getImageData(0, 0, w, h).data, L = new Float32Array(w * h);
+    for (let i = 0; i < w * h; i++) L[i] = (0.2126 * d[i * 4] + 0.7152 * d[i * 4 + 1] + 0.0722 * d[i * 4 + 2]) / 255;
+    const at = (x: number, y: number) => L[((y + h) % h) * w + ((x + w) % w)];
+    const out = g.createImageData(w, h), o = out.data, k = 3 * (w / 512);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      // (Sobel.)
+      const dx = (at(x + 1, y - 1) + 2 * at(x + 1, y) + at(x + 1, y + 1)) - (at(x - 1, y - 1) + 2 * at(x - 1, y) + at(x - 1, y + 1));
+      const dy = (at(x - 1, y + 1) + 2 * at(x, y + 1) + at(x + 1, y + 1)) - (at(x - 1, y - 1) + 2 * at(x, y - 1) + at(x + 1, y - 1));
+      // (glTF: v runs down the image, as y does here.)
+      let nx = -dx * k / 4, ny = -dy * k / 4, nz = 1;
+      const len = Math.hypot(nx, ny, nz); nx /= len; ny /= len; nz /= len;
+      const i = (y * w + x) * 4;
+      o[i] = (nx * 0.5 + 0.5) * 255; o[i + 1] = (ny * 0.5 + 0.5) * 255; o[i + 2] = (nz * 0.5 + 0.5) * 255; o[i + 3] = 255;
+    }
+    g.putImageData(out, 0, 0);
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.NoColorSpace;
+    t.flipY = map.flipY;
+    t.wrapS = map.wrapS; t.wrapT = map.wrapT;
+    t.repeat.copy(map.repeat); t.offset.copy(map.offset); t.center.copy(map.center); t.rotation = map.rotation;
+    t.channel = map.channel;
+    t.anisotropy = map.anisotropy;
+    t.needsUpdate = true;
+    made = t;
+  }
+  reliefs.set(map, made);
+  return made;
+}
 
 /**
  * A building's material: its colours drawn as rich as SATURATION says, and able to be dissolved, an instance at a time: by its `fade` (1: all there), a share of its dots on

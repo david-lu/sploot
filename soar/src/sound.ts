@@ -135,17 +135,18 @@ export class Sound {
     const high = clamp(h.altitude / 800);
     const bed = this.loops.bed;
     if (bed) {
-      bed.gain.gain.setTargetAtTime((airborne ? 0.32 : 0.22) + 0.25 * high, t, 0.5);
+      bed.gain.gain.setTargetAtTime(0.22 + 0.2 * high, t, 0.5);
       bed.filter.frequency.setTargetAtTime(900 + 1600 * high, t, 0.5);
     }
     // The rush: her own airflow, up with her speed (and with the brake, spread flat into the wind).
-    const fast = airborne ? clamp((h.speed - 12) / 60) : 0;
+    // (Heard from a glide's pace and louder all the way to a dive's: well over the bed by a fast glide, so speed is heard.)
+    const fast = airborne ? clamp((h.speed - 10) / 80) : 0;
     const rush = this.loops.rush;
     if (rush) {
-      const amount = Math.min(1, Math.pow(fast, 1.3) + h.brake * 0.25 * fast);
-      rush.gain.gain.setTargetAtTime(0.85 * amount, t, 0.15);
+      const amount = Math.min(1, Math.pow(fast, 0.8) + h.brake * 0.25 * fast);
+      rush.gain.gain.setTargetAtTime(1.7 * amount, t, 0.15);
       rush.filter.frequency.setTargetAtTime(450 + 7500 * fast, t, 0.15);
-      rush.src.playbackRate.setTargetAtTime(0.85 + 0.35 * fast, t, 0.3);
+      rush.src.playbackRate.setTargetAtTime(0.8 + 0.5 * fast, t, 0.3);
     }
   }
 

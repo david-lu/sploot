@@ -1,0 +1,590 @@
+import * as THREE from 'three';
+import { BloomEffect, Effect, EffectAttribute, EffectComposer, EffectPass, Pass, RenderPass, SMAAEffect } from 'postprocessing';
+import { AerialPerspectiveEffect, PrecomputedTexturesLoader, SkyLightProbe, SunDirectionalLight } from '@takram/three-atmosphere';
+import { Ellipsoid } from '@takram/three-geospatial';
+import type { Cloud } from './world';
+import { CloudField, CloudShadowEffect, CloudsEffect } from './cloudvol';
+import { FADE_FROM, FADE_TO, PAINTED_SKY_GLSL, PaintedSky, paintedCards, paintedClouds } from './paintsky';
+
+/**
+ * The picture: takram's three-geospatial (Takram Design Engineering, MIT) for the sky and the air: Eric Bruneton's
+ * precomputed atmospheric scattering for the sky, the sun's and the sky's light and the aerial perspective
+ * (@takram/three-atmosphere), through pmndrs' postprocessing; and soar's own volumetric clouds (cloudvol.ts) in it,
+ * lit by the same sun and sky.
+ *
+ * Lit as takram's "light-source lighting": the world keeps three's own materials and shadow maps, lit by a
+ * SunDirectionalLight (the sun through the air to the camera) and a SkyLightProbe (the sky's irradiance as
+ * harmonics), both worked out on the CPU from the precomputed tables and copied onto soar's own lights; the aerial
+ * perspective then puts the air between the camera and everything and the sky behind it all, and the clouds and
+ * the haze are laid over that.
+ *
+ * takram's frame is the earth's (ECEF, metres): soar's world is set down on the equator at 0° longitude, ALTITUDE
+ * metres up, x north, y up, z east.
+ */
+
+/** How high (m) above the ellipsoid soar's y = 0 is (the sea of cloud, at y -90, is then a little above the ground). */
+export const ALTITUDE = 200;
+const PLAYER_LAYER = 7, PLAYER_REACH = 4, PLAYER_MAP = 1024, PLAYER_NEAR = 37, PLAYER_FAR = 190;
+
+export interface ExposureSettings { auto: boolean; compensation: number; manual: number; speed: number }
+
+/** The layer of what's drawn after the clouds, among them (the updrafts' wisps): not the main camera's. */
+export const SEE_THROUGH_LAYER = 8;
+
+/**
+ * What's see-through and far-flung (the updrafts' wisps), drawn after the clouds are laid over the world rather than
+ * with the world: with it, every cloud would cover them, even one behind them. Their materials test themselves
+ * against the world's depth and the clouds' distance (the uniforms here, `uniforms`, are theirs to share): hidden
+ * behind the world, and behind a cloud by as much as it's there.
+ */
+class SeeThroughPass extends Pass {
+  readonly uniforms = {
+    tSceneDepth: { value: null as THREE.Texture | null }, tCloudCol: { value: null as THREE.Texture | null }, tCloudDist: { value: null as THREE.Texture | null },
+    uRes: { value: new THREE.Vector2(1, 1) }, uProjInv: { value: new THREE.Matrix4() }, uCardDist: { value: 0 },
+  };
+  constructor(private world: THREE.Scene, private cam: THREE.PerspectiveCamera, private clouds: CloudsEffect) {
+    super('SeeThroughPass');
+    this.needsSwap = false;
+    this.needsDepthTexture = true;
+  }
+  override setDepthTexture(t: THREE.Texture) { this.uniforms.tSceneDepth.value = t; }
+  override render(r: THREE.WebGLRenderer, input: THREE.WebGLRenderTarget) {
+    const u = this.uniforms, d = this.clouds.drawn;
+    u.tCloudCol.value = d.colour; u.tCloudDist.value = d.dist;
+    u.uCardDist.value = this.clouds.cardsDrawn ? 1 : 0;
+    u.uRes.value.set(input.width, input.height);
+    u.uProjInv.value.copy(this.cam.projectionMatrixInverse);
+    const mask = this.cam.layers.mask, bg = this.world.background, auto = r.autoClear, shadows = r.shadowMap.needsUpdate;
+    this.cam.layers.set(SEE_THROUGH_LAYER);
+    this.world.background = null;
+    r.autoClear = false;
+    r.shadowMap.needsUpdate = false;
+    r.setRenderTarget(this.renderToScreen ? null : input);
+    r.render(this.world, this.cam);
+    r.autoClear = auto;
+    r.shadowMap.needsUpdate = shadows;
+    this.world.background = bg;
+    this.cam.layers.mask = mask;
+  }
+}
+
+export class Picture {
+  readonly composer: EffectComposer;
+  /** soar's clouds (cloudvol.ts), and their shadows on the world. */
+  readonly clouds: CloudsEffect;
+  readonly cloudShadows: CloudShadowEffect;
+  readonly aerial: AerialPerspectiveEffect;
+  readonly bloom: BloomEffect;
+  /** Ambient occlusion (see OcclusionEffect). */
+  readonly ao: OcclusionEffect;
+  /** The tone curve: AgX, with its look (see AgxEffect). */
+  readonly tone: AgxEffect;
+  /**
+   * How much stronger the sky's light is than takram's (Bruneton's sky irradiance alone: about a twentieth of the
+   * sun's at midday, so shadows go near black and muddy; the eye, and painters, read sunlit shade as open and
+   * blue). An artistic fill, kept the sky's colour.
+   */
+  skyLightScale = 2.2;
+  /** World (soar's) to earth-centred, earth-fixed coordinates. */
+  readonly worldToECEF = new THREE.Matrix4();
+  private readonly ecefRotation = new THREE.Matrix3();
+  /** The sun's direction in the earth's frame. */
+  private readonly sunECEF = new THREE.Vector3();
+  /** takram's lights, used only for the sums (their colour and harmonics are copied onto soar's own). */
+  private readonly sunCalc = new SunDirectionalLight();
+  private readonly skyCalc = new SkyLightProbe();
+  private ready = false;
+
+  exposure = 10;
+  exposureSettings: ExposureSettings = { auto: true, compensation: 0, manual: 10, speed: 1.5 };
+  /** The light on level ground where the camera is (relative luminance): what the exposure is metered on. */
+  groundIrradiance = 1;
+
+  /**
+   * The sun's shadow map is made again each frame, unless `shadowsKept`: then only on a frame `shadowsStale` has
+   * been set for (main.ts sets it when the shadow box moves, the sun does, or a building near enough changes).
+   */
+  shadowsKept = false;
+  shadowsStale = true;
+
+  /** Her own shadow, sharp: her meshes from the sun into a small map of their own, laid on what's behind her. */
+  /** What's see-through and belongs among the clouds (the updrafts' wisps): drawn after them (see SeeThroughPass). */
+  readonly wisps: SeeThroughPass;
+  private player?: { roots: THREE.Object3D[]; at: THREE.Vector3; on: boolean };
+  /** The sun's share of the light on the world (main.ts works it out): what a cloud's shadow takes off. */
+  sunShare = 0.7;
+  private readonly playerRT = new THREE.WebGLRenderTarget(PLAYER_MAP, PLAYER_MAP, { depthTexture: new THREE.DepthTexture(PLAYER_MAP, PLAYER_MAP, THREE.FloatType) });
+  // (Its depth from 3 m sunward of her to 150 m past her: tight, so its bias is centimetres, not tens of them, and
+  // her shadow starts at her feet even under a low sun.)
+  private readonly playerCam = new THREE.OrthographicCamera(-PLAYER_REACH, PLAYER_REACH, PLAYER_REACH, -PLAYER_REACH, PLAYER_NEAR, PLAYER_FAR);
+
+  constructor(private renderer: THREE.WebGLRenderer, private scene: THREE.Scene, private camera: THREE.PerspectiveCamera, private sunDir: THREE.Vector3, base: string, clouds: readonly Cloud[]) {
+    // The world on the equator at 0° longitude, ALTITUDE up: x north, y up, z east.
+    const origin = new THREE.Vector3(Ellipsoid.WGS84.radii.x + ALTITUDE, 0, 0);
+    Ellipsoid.WGS84.getNorthUpEastFrame(origin, this.worldToECEF);
+    this.ecefRotation.setFromMatrix4(this.worldToECEF);
+
+    const assets = `${base}takram`;
+    const textures = new PrecomputedTexturesLoader({ format: 'exr' }).setType(renderer).load(assets, () => { this.ready = true; });
+
+    // (The world's frame cleared to nothing, alpha too: where there's no world, only what's see-through is in it.)
+    renderer.setClearColor(0x000000, 0);
+    // (4x MSAA on the world: its rebar, window grids and far towers are finer than a pixel, and shimmer without it.)
+    this.composer = new EffectComposer(renderer, { frameBufferType: THREE.HalfFloatType, multisampling: 4 });
+    this.composer.addPass(new RenderPass(scene, camera));
+
+    this.aerial = new AerialPerspectiveEffect(camera, { sky: true, sun: true, moon: true, correctGeometricError: false });
+    paintTheSky(this.aerial);
+    for (const e of [this.aerial, this.sunCalc, this.skyCalc] as const) Object.assign(e, textures);
+    this.sunCalc.transmittanceTexture = textures.transmittanceTexture;
+    this.skyCalc.irradianceTexture = textures.irradianceTexture;
+    for (const e of [this.aerial, this.sunCalc, this.skyCalc]) e.worldToECEFMatrix.copy(this.worldToECEF);
+
+    const field = new CloudField(clouds);
+    this.clouds = new CloudsEffect(camera, field, sunDir);
+    // (The blend's cloud card, baked from it: the normal it shades with, and its alpha. Data, not a picture: no colour
+    // space, no premultiplying.)
+    new THREE.TextureLoader().load(`${base}clouds/card.png`, (t) => {
+      t.colorSpace = THREE.NoColorSpace;
+      t.premultiplyAlpha = false;
+      t.anisotropy = 4;
+      t.needsUpdate = true;
+      this.clouds.setCardTexture(t);
+    });
+    this.cloudShadows = new CloudShadowEffect(camera, field, sunDir);
+
+    this.ao = new OcclusionEffect(camera);
+    {
+      const t = this.playerRT.depthTexture!;
+      t.compareFunction = THREE.LessEqualCompare;
+      t.minFilter = t.magFilter = THREE.LinearFilter;
+    }
+    this.bloom = new BloomEffect({ intensity: 0.1, luminanceThreshold: 4, luminanceSmoothing: 2, mipmapBlur: true, radius: 0.7 });
+    this.tone = new AgxEffect();
+    // (On the lit world: its occlusion, her shadow and the clouds'; then the air over it and the sky behind; then the
+    // clouds and the haze over that; then bloom and the tone curve.)
+    // (The painted sky's uniforms on both that draw it, before their passes are made.)
+    this.painted.share(this.aerial.uniforms as unknown as Map<string, THREE.Uniform>);
+    this.painted.share(this.clouds.uniforms);
+    for (const [k, v] of [['soarHazeBeta', 0], ['soarFadeFrom', 4000], ['soarFadeTo', 6000]] as const)
+      (this.aerial.uniforms as unknown as Map<string, THREE.Uniform>).set(k, new THREE.Uniform(v));
+    this.composer.addPass(new EffectPass(camera, this.ao, this.cloudShadows, this.aerial));
+    this.composer.addPass(new EffectPass(camera, this.clouds));
+    this.wisps = new SeeThroughPass(scene, camera, this.clouds);
+    this.composer.addPass(this.wisps);
+    this.composer.addPass(new EffectPass(camera, this.bloom, this.tone));
+    this.composer.addPass(new EffectPass(camera, new SMAAEffect()));
+  }
+
+  /** The Ghibli look's painted sky (paintsky.ts). */
+  readonly painted = new PaintedSky();
+
+  private sized = { w: 0, h: 0, ratio: 0 };
+
+  playerShadow(roots: THREE.Object3D[]) { this.player = { roots, at: new THREE.Vector3(), on: false }; }
+  playerAt(x: number, y: number, z: number, on: boolean) {
+    if (!this.player) return;
+    this.player.at.set(x, y, z);
+    this.player.on = on;
+  }
+
+  /**
+   * The light on the world where the camera is: the sun through the air (its colour, relative luminance) onto
+   * `sun`, and the sky's irradiance as harmonics onto `sky`; and the exposure, metered off them, eased toward.
+   */
+  light(sun: THREE.DirectionalLight, sky: THREE.LightProbe, dt: number) {
+    this.sunECEF.copy(this.sunDir).normalize().applyMatrix3(this.ecefRotation).normalize();
+    for (const e of [this.aerial, this.sunCalc, this.skyCalc]) e.sunDirection.copy(this.sunECEF);
+    this.aerial.moonDirection.copy(this.sunECEF).negate();
+    const at = this.camera.position;
+    this.sunCalc.target.position.copy(at);
+    this.sunCalc.target.updateMatrixWorld();
+    this.skyCalc.position.copy(at);
+    this.skyCalc.updateMatrixWorld();
+    if (!this.ready) return;
+    this.sunCalc.update();
+    this.skyCalc.update();
+    sun.color.copy(this.sunCalc.color);
+    sun.intensity = 1;
+    sky.sh.copy(this.skyCalc.sh).scale(this.skyLightScale);
+    sky.intensity = 1;
+    // (takram's sky light is the sky's alone, over a dark ground. soar's ground is the sea of cloud, nearly white:
+    // its light, bounced up, added as the radiance of the lower half: albedo times the light on it, over pi.)
+    {
+      const e = this.seaIrradiance(sun);
+      const k = SEA_ALBEDO / Math.PI;
+      // (A constant radiance over the lower hemisphere, projected: only the first two harmonics aren't nought.)
+      sky.sh.coefficients[0].addScaledVector(TMP.set(e.r, e.g, e.b), k * 1.7725);
+      sky.sh.coefficients[1].addScaledVector(TMP.set(e.r, e.g, e.b), -k * 1.5350);
+    }
+    // The clouds' light: the sun's, the sky's radiance from above and below, and the haze's colour (the sky's
+    // radiance a little above the horizon, from the same harmonics).
+    {
+      const L = this.clouds.light;
+      L.sun.copy(sun.color).multiplyScalar(sun.intensity);
+      sky.sh.getIrradianceAt(UP, TMP); L.top.setRGB(TMP.x, TMP.y, TMP.z, THREE.LinearSRGBColorSpace).multiplyScalar(1 / Math.PI);
+      sky.sh.getIrradianceAt(DOWN, TMP); L.bottom.setRGB(Math.max(TMP.x, 0), Math.max(TMP.y, 0), Math.max(TMP.z, 0), THREE.LinearSRGBColorSpace).multiplyScalar(1 / Math.PI);
+      const hz = HORIZON.copy(this.sunDir).setY(0);
+      if (hz.lengthSq() < 1e-6) hz.set(1, 0, 0);
+      hz.normalize().negate().setY(0.08).normalize();
+      sky.sh.getAt(hz, TMP);
+      const side = sky.sh.getAt(HORIZON2.copy(hz).set(-hz.z, 0.08, hz.x).normalize(), SKY_UP);
+      L.horizon.setRGB(Math.max((TMP.x + side.x) / 2, 0), Math.max((TMP.y + side.y) / 2, 0), Math.max((TMP.z + side.z) / 2, 0), THREE.LinearSRGBColorSpace);
+    }
+    // Metered on the light on level ground (the sun's, by its height, and the sky's from above): but no lower than
+    // the sun's on a steep face of a third, as the clouds and the sky stay sunlit when the ground's raked.
+    const up = Math.max(this.sunDir.y / this.sunDir.length(), 0.35 * Math.min(1, Math.max(0, this.sunDir.y / this.sunDir.length() + 0.05) / 0.05));
+    const v = new THREE.Vector3();
+    sky.sh.getIrradianceAt(UP, v);
+    const lum = (r: number, g: number, b: number) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    this.groundIrradiance = lum(sun.color.r, sun.color.g, sun.color.b) * up + lum(v.x, v.y, v.z);
+    const s = this.exposureSettings;
+    // (At noon the ground has about 1.2 of it: exposed at 8 there, a little under takram's own examples; the eye
+    // adapts to only part of a darker sky's dimming, so dusk reads as dusk.)
+    const target = Math.pow(2, s.compensation) * (s.auto ? 8 * Math.pow(1.2 / Math.max(this.groundIrradiance, 1e-5), 0.6) : s.manual);
+    // (A jump of more than a stop or so is a change of look, not of light: taken at once, not adapted to.)
+    const k = 1 - Math.exp(-dt * s.speed);
+    this.exposure = Math.exp(Math.log(this.exposure) + (Math.log(target) - Math.log(this.exposure)) * (this.fresh || Math.abs(Math.log2(target / this.exposure)) > 1.2 ? 1 : k));
+    this.fresh = false;
+    this.renderer.toneMappingExposure = this.exposure;
+    this.tone.exposure = this.exposure;
+    this.ghibliPalette();
+    // (Under the painted sky, as the sun goes: the world lit by that sky's glow, so the buildings and she aren't cut
+    // out black against it, as takram's twilight alone leaves them.)
+    if (this.clouds.toon.on) {
+      const dusk = 1 - THREE.MathUtils.smoothstep(this.sunDir.y / Math.max(this.sunDir.length(), 1e-6), -0.02, 0.14);
+      const mid = this.painted.uniforms.get('paintMid')!.value as THREE.Color, low = this.painted.uniforms.get('paintHorizon')!.value as THREE.Color;
+      const c0 = sky.sh.coefficients[0];
+      c0.x += (mid.r + low.r) * 1.1 * dusk; c0.y += (mid.g + low.g) * 1.1 * dusk; c0.z += (mid.b + low.b) * 1.1 * dusk;
+    }
+    // (The world's haze and its fade at the draw distance, in the aerial perspective: from the clouds' settings.)
+    const au = this.aerial.uniforms as unknown as Map<string, THREE.Uniform>, cu = this.clouds.uniforms;
+    au.get('soarHazeBeta')!.value = cu.get('hazeBeta')!.value;
+    au.get('soarFadeFrom')!.value = FADE_FROM * cu.get('hazeFar')!.value;
+    au.get('soarFadeTo')!.value = FADE_TO * cu.get('hazeFar')!.value;
+  }
+  private fresh = true;
+
+  /**
+   * The Ghibli Cloud blend's palette (its toon ramp, its blue and white gradients: Blender's linear values, seen
+   * through its Standard view, so these are the colours on the screen), warmed or cooled with the time of day (its
+   * lit colours by the sun's colour, its shade by the sky's, each against noon's), then each solved back through
+   * the tone curve (AgX and its look, at the exposure in use) for the scene value that comes out as it: so the
+   * clouds are its painted colours whatever the exposure.
+   */
+  private ghibliPalette() {
+    const t = this.clouds.toon;
+    if (!t.on) { this.painted.update(false, 0, 0, () => {}); return; }
+    const elev = this.sunDir.y / this.sunDir.length();
+    // (Solved at the exposure without its compensation, so the compensation still darkens or lightens them as it
+    // does the rest: a storm's lower, a mist's higher.)
+    const ex = this.exposure / Math.pow(2, this.exposureSettings.compensation), pw = this.tone.power, st = this.tone.sat;
+    const solve = (c: THREE.Color, out: THREE.Color) => solveAgx(c, ex, pw, st, out);
+    // The clouds' painted colours for the hour, and the sky's.
+    const at = (v: number[], out: THREE.Color) => solve(PAL.setRGB(v[0], v[1], v[2], THREE.SRGBColorSpace), out);
+    if (this.clouds.cardsOn) {
+      // (The cards: the blend's own material, its four-stop ramp, its blue and its white.)
+      const k = paintedCards(elev);
+      k.ramp.forEach((v, i) => at(v, t.ramp[i]));
+      at(k.blue, t.blue);
+      at(k.white, t.white);
+    } else {
+      const c = paintedClouds(elev);
+      at(c.shade, t.ramp[0]);
+      at(c.middle, t.ramp[1]);
+      at(c.lit, t.ramp[2]);
+      t.ramp[3].copy(t.ramp[2]);
+      at(c.under, t.blue);
+      t.white.copy(t.ramp[2]);
+    }
+    this.painted.update(true, elev, THREE.MathUtils.smoothstep(elev, -0.02, 0.05), solve);
+  }
+
+  /** The light on the sea of cloud: the sun's by its height and the sky's from above (before the bounce is added). */
+  private seaIrradiance(sun: THREE.DirectionalLight): THREE.Color {
+    const up = Math.max(this.sunDir.y / this.sunDir.length(), 0);
+    const v = SKY_UP.set(0, 0, 0);
+    this.skyCalc.sh.getIrradianceAt(UP, v);
+    return SEA.setRGB(sun.color.r * up + v.x, sun.color.g * up + v.y, sun.color.b * up + v.z, THREE.LinearSRGBColorSpace);
+  }
+
+  /** Draws the frame (in place of renderer.render(scene, camera)). */
+  render(dt: number) {
+    const r = this.renderer;
+    if (r.shadowMap.enabled) { r.shadowMap.autoUpdate = false; r.shadowMap.needsUpdate = this.shadowsStale; this.shadowsStale = !this.shadowsKept; }
+    // Her shadow's map: her alone, seen from the sun, close about her.
+    const pl = this.player, on = !!pl && pl.on;
+    const cs = this.cloudShadows.uniforms;
+    cs.get('playerOn')!.value = on ? 1 : 0;
+    cs.get('tPlayer')!.value = this.playerRT.depthTexture;
+    cs.get('playerBias')!.value = 0.06 / (PLAYER_FAR - PLAYER_NEAR);
+    if (pl && on) {
+      for (const root of pl.roots) root.traverse((o) => o.layers.enable(PLAYER_LAYER));
+      const pc = this.playerCam, dir = TMP.copy(this.sunDir).normalize();
+      pc.up.set(0, 1, 0);
+      if (Math.abs(dir.y) > 0.99) pc.up.set(0, 0, 1);
+      pc.position.copy(pl.at).addScaledVector(dir, 40);
+      pc.lookAt(pl.at);
+      pc.updateMatrixWorld();
+      pc.layers.set(PLAYER_LAYER);
+      (cs.get('playerViewProj')!.value as THREE.Matrix4).multiplyMatrices(pc.projectionMatrix, pc.matrixWorldInverse);
+      const bg = this.scene.background, f = this.scene.fog;
+      this.scene.background = null; this.scene.fog = null;
+      // (Cleared first: the composer turns the renderer's autoClear off, so without it each frame's depth would be
+      // drawn over the last ones' and her old shadows would stay where she's been.)
+      r.setRenderTarget(this.playerRT);
+      r.clear(true, true, false);
+      r.render(this.scene, pc);
+      r.setRenderTarget(null);
+      this.scene.background = bg; this.scene.fog = f;
+    }
+    this.cloudShadows.uniforms.get('sunShare')!.value = this.sunShare;
+    this.ao.skyShare = 1 - this.sunShare;
+    // (The composer's buffers follow the canvas: its size, and the pixel ratio the pace sets.)
+    r.getSize(SIZE);
+    const ratio = r.getPixelRatio();
+    if (SIZE.x !== this.sized.w || SIZE.y !== this.sized.h || ratio !== this.sized.ratio) {
+      this.sized = { w: SIZE.x, h: SIZE.y, ratio };
+      this.composer.setSize(SIZE.x, SIZE.y, false);
+    }
+    this.composer.render(dt);
+  }
+
+}
+
+/**
+ * AgX (Troy Sobotka's), as Benjamin Wrensch's real-time fit has it, with its look: an ASC CDL power and saturation
+ * after the curve. AgX's base is deliberately flat (it keeps everything, for grading after); its "Punchy" look
+ * (power 1.35, saturation 1.4) is the one meant to be seen. `punch` runs from the base (0) to Punchy (1).
+ * In place of postprocessing's AgX, which has no look.
+ */
+export class AgxEffect extends Effect {
+  constructor() {
+    super('AgxEffect', /* glsl */ `
+      uniform float agxExposure, agxPower, agxSat;
+      uniform vec4 grade;
+      uniform vec4 gradeTint;
+      float softLight(float b, float s) {
+        float d = b <= 0.25 ? ((16.0 * b - 12.0) * b + 4.0) * b : sqrt(b);
+        return s <= 0.5 ? b - (1.0 - 2.0 * s) * b * (1.0 - b) : b + (2.0 * s - 1.0) * (d - b);
+      }
+      vec3 agxContrast(vec3 x) {
+        vec3 x2 = x * x, x4 = x2 * x2;
+        return 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
+      }
+      void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor) {
+        const mat3 inset = mat3(0.842479062253094, 0.0423282422610123, 0.0423756549057051,
+                                0.0784335999999992, 0.878468636469772, 0.0784336,
+                                0.0792237451477643, 0.0791661274605434, 0.879142973793104);
+        const mat3 outset = mat3(1.19687900512017, -0.0528968517574562, -0.0529716355144438,
+                                 -0.0980208811401368, 1.15190312990417, -0.0980434501171241,
+                                 -0.0990297440797205, -0.0989611768448433, 1.15107367264116);
+        const float minEv = -12.47393, maxEv = 4.026069;
+        vec3 v = inset * max(inputColor.rgb * agxExposure, vec3(1e-10));
+        v = (clamp(log2(v), minEv, maxEv) - minEv) / (maxEv - minEv);
+        v = agxContrast(v);
+        // The look (ASC CDL power and saturation), in AgX's own encoding, before it's undone.
+        float luma = dot(v, vec3(0.2126, 0.7152, 0.0722));
+        v = pow(max(v, vec3(0.0)), vec3(agxPower));
+        luma = dot(v, vec3(0.2126, 0.7152, 0.0722));
+        v = luma + agxSat * (v - luma);
+        v = outset * v;
+        // The grade, on the finished picture (as CSS's brightness, contrast and saturate filters, then a tint laid over
+        // it soft-light): brightness, contrast, saturation in grade.xyz, the tint's colour and amount in gradeTint.
+        if (grade.w > 0.5) {
+          v = clamp(v, 0.0, 1.0) * grade.x;
+          v = (v - 0.5) * grade.y + 0.5;
+          float l = dot(v, vec3(0.2126, 0.7152, 0.0722));
+          v = clamp(l + grade.z * (v - l), 0.0, 1.0);
+          vec3 t = vec3(softLight(v.r, gradeTint.r), softLight(v.g, gradeTint.g), softLight(v.b, gradeTint.b));
+          v = mix(v, t, gradeTint.a);
+        }
+        outputColor = vec4(pow(max(v, vec3(0.0)), vec3(2.2)), inputColor.a);
+      }`, {
+      uniforms: new Map<string, THREE.Uniform>([
+        ['agxExposure', new THREE.Uniform(1)], ['agxPower', new THREE.Uniform(1.35)], ['agxSat', new THREE.Uniform(1.4)],
+        ['grade', new THREE.Uniform(new THREE.Vector4(1, 1, 1, 0))], ['gradeTint', new THREE.Uniform(new THREE.Vector4(1, 1, 1, 0))],
+      ]),
+    });
+  }
+  power = 1.35;
+  sat = 1.4;
+  set exposure(v: number) { this.uniforms.get('agxExposure')!.value = v; }
+  /** The grade: brightness, contrast and saturation (1: as it is), and a tint (sRGB hex) laid over soft-light by `amount`. */
+  setGrade(brightness: number, contrast: number, saturation: number, tint: string, amount: number) {
+    const c = new THREE.Color(tint);
+    const on = brightness !== 1 || contrast !== 1 || saturation !== 1 || amount > 0;
+    (this.uniforms.get('grade')!.value as THREE.Vector4).set(brightness, contrast, saturation, on ? 1 : 0);
+    // (The colour as CSS would take it: its sRGB values.)
+    c.convertLinearToSRGB();
+    (this.uniforms.get('gradeTint')!.value as THREE.Vector4).set(c.r, c.g, c.b, amount);
+  }
+  /** From AgX's base (0) to its Punchy look (1); past 1, further. */
+  set punch(p: number) { this.power = 1 + 0.35 * p; this.sat = 1 + 0.4 * p; this.uniforms.get('agxPower')!.value = this.power; this.uniforms.get('agxSat')!.value = this.sat; }
+}
+
+/**
+ * The sky, as takram's aerial perspective draws it, made soar's.
+ *
+ * No horizon: the sky all the way down. takram draws the planet's ground below the horizon; soar's world floats in
+ * the sky, so below the horizon it's the sky again, mirrored about it (the same air, lit the same, darkening to the
+ * same blue straight down as straight up), without the sun's or the moon's disc a second time. In the Ghibli look,
+ * the painted sky (paintsky.ts) over it by day.
+ *
+ * What's see-through in front of the sky (the updrafts' wisps and the like, drawn with the world but over no depth) is
+ * kept over it rather than painted out: the world's frame is cleared to nothing, so there it holds just them,
+ * premultiplied, their coverage in its alpha; which is passed on as 1 + it (for the clouds' pass, which sorts out the
+ * world's antialiased edges by it).
+ *
+ * And the world goes into that sky with distance: a haze toward the sky's colour along each ray (the low haze that
+ * swallows the far city; takram's air is clear over a few kilometres), and at the draw distance lost in it outright,
+ * so what's out there leaves nothing behind, and what comes into the draw distance comes out of the sky.
+ */
+function paintTheSky(aerial: AerialPerspectiveEffect) {
+  const e = aerial as unknown as { getFragmentShader(): string; setFragmentShader(s: string): void };
+  let src = e.getFragmentShader();
+  const main = 'void mainImage(const vec4 inputColor, const vec2 uv, out vec4 outputColor) {';
+  const skyFrom = '    #ifdef SKY\n    outputColor.rgb = getSkyRadiance(', skyTo = '    outputColor.a = 1.0;\n    #else // SKY';
+  const world = '  outputColor = vec4(radiance, inputColor.a);';
+  if ([main, skyFrom, skyTo, world].some((k) => src.split(k).length !== 2)) { console.warn('soar: takram\'s aerial perspective has changed; its sky is left as it is'); return; }
+  const a = src.indexOf(skyFrom), b = src.indexOf(skyTo) + skyTo.length;
+  src = src.slice(0, a) + `    #ifdef SKY
+    outputColor.rgb = soarSky(rayDirection, shadowLength, fragmentAngle, true);
+    outputColor.rgb = outputColor.rgb * (1.0 - inputColor.a) + inputColor.rgb;
+    outputColor.a = 1.0 + inputColor.a;
+    #else // SKY` + src.slice(b);
+  src = src.replace(world, `  {
+    float dist_ = length(viewPosition);
+    vec3 sky_ = soarSky(rayDirection, shadowLength, fragmentAngle, false);
+    radiance = mix(sky_, radiance, exp(-soarHazeBeta * dist_));
+    radiance = mix(radiance, sky_, smoothstep(soarFadeFrom, soarFadeTo, dist_));
+  }
+` + world);
+  src = src.replace(main, `uniform float soarHazeBeta;
+uniform float soarFadeFrom;
+uniform float soarFadeTo;
+${PAINTED_SKY_GLSL}
+/** The sky along a ray (ECEF): takram's, mirrored below the horizon; the painted one over it by day. */
+vec3 soarSky(vec3 dir, float shadowLength, float fragmentAngle, bool disc) {
+  vec3 up = normalize(vCameraPosition);
+  float h = dot(dir, up);
+  if (paintOn > 0.5 && paintDay > 0.999) return paintedSky(dir, up, sunDirection, disc);
+  vec3 sky;
+  if (h < 0.0 || !disc) { vec3 t_; sky = GetSkyRadiance(vCameraPosition, h < 0.0 ? dir - 2.0 * h * up : dir, shadowLength, sunDirection, t_); }
+  else sky = getSkyRadiance(vCameraPosition, dir, shadowLength, sunDirection, moonDirection, moonAngularRadius, lunarRadianceScale, fragmentAngle);
+  if (paintOn > 0.5) sky = mix(sky, paintedSky(dir, up, sunDirection, disc), paintDay);
+  return sky;
+}
+` + main);
+  e.setFragmentShader(src);
+}
+
+const PAL = new THREE.Color();
+
+/** AgxEffect's curve on the CPU: a scene colour (times the exposure) to the screen's (linear). */
+function agxForward(x: number[], exposure: number, power: number, sat: number): number[] {
+  const a = x.map((v) => Math.max(v * exposure, 1e-10));
+  // (GLSL's mat3 is by columns.)
+  const inset = [[0.842479062253094, 0.0423282422610123, 0.0423756549057051], [0.0784335999999992, 0.878468636469772, 0.0784336], [0.0792237451477643, 0.0791661274605434, 0.879142973793104]];
+  const outset = [[1.19687900512017, -0.0528968517574562, -0.0529716355144438], [-0.0980208811401368, 1.15190312990417, -0.0980434501171241], [-0.0990297440797205, -0.0989611768448433, 1.15107367264116]];
+  const mul = (m: number[][], v: number[]) => [0, 1, 2].map((r) => m[0][r] * v[0] + m[1][r] * v[1] + m[2][r] * v[2]);
+  const minEv = -12.47393, maxEv = 4.026069;
+  let v = mul(inset, a).map((c) => (Math.min(maxEv, Math.max(minEv, Math.log2(Math.max(c, 1e-10)))) - minEv) / (maxEv - minEv));
+  v = v.map((c) => { const c2 = c * c, c4 = c2 * c2; return 15.5 * c4 * c2 - 40.14 * c4 * c + 31.96 * c4 - 6.868 * c2 * c + 0.4298 * c2 + 0.1191 * c - 0.00232; });
+  v = v.map((c) => Math.pow(Math.max(c, 0), power));
+  const l = 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
+  v = v.map((c) => l + sat * (c - l));
+  return mul(outset, v).map((c) => Math.pow(Math.max(c, 0), 2.2));
+}
+
+/** The scene colour that comes out of the tone curve as `target` (screen, linear): Newton's method in log space. */
+function solveAgx(target: THREE.Color, exposure: number, power: number, sat: number, out: THREE.Color): THREE.Color {
+  const T = [target.r, target.g, target.b].map((v) => Math.max(v, 1e-4));
+  let y = T.map((v) => Math.log(v / exposure));
+  for (let it = 0; it < 12; it++) {
+    const f = agxForward(y.map(Math.exp), exposure, power, sat).map((v, i) => v - T[i]);
+    if (Math.max(...f.map(Math.abs)) < 1e-5) break;
+    const J: number[][] = [[], [], []];
+    for (let j = 0; j < 3; j++) {
+      const yj = y.slice(); yj[j] += 1e-3;
+      const fj = agxForward(yj.map(Math.exp), exposure, power, sat);
+      for (let i = 0; i < 3; i++) J[i][j] = (fj[i] - T[i] - f[i]) / 1e-3;
+    }
+    const d = solve3(J, f.map((v) => -v));
+    if (!d) break;
+    y = y.map((v, i) => v + Math.max(-2, Math.min(2, d[i])));
+  }
+  const x = y.map(Math.exp);
+  return out.setRGB(x[0], x[1], x[2]);
+}
+function solve3(A: number[][], b: number[]): number[] | null {
+  const [a, bb, c] = A, det = a[0] * (bb[1] * c[2] - bb[2] * c[1]) - a[1] * (bb[0] * c[2] - bb[2] * c[0]) + a[2] * (bb[0] * c[1] - bb[1] * c[0]);
+  if (Math.abs(det) < 1e-12) return null;
+  const col = (k: number) => A.map((r, i) => r.map((v, j) => (j === k ? b[i] : v)));
+  const d3 = (m: number[][]) => m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+  return [d3(col(0)) / det, d3(col(1)) / det, d3(col(2)) / det];
+}
+
+const UP = new THREE.Vector3(0, 1, 0), DOWN = new THREE.Vector3(0, -1, 0), HORIZON = new THREE.Vector3(), HORIZON2 = new THREE.Vector3();
+const TMP = new THREE.Vector3(), SIZE = new THREE.Vector2(), SKY_UP = new THREE.Vector3(), SEA = new THREE.Color();
+/** The sea of cloud's albedo, for the light it bounces up. */
+const SEA_ALBEDO = 0.6;
+
+/**
+ * Ambient occlusion, from the depth buffer alone (so the world isn't drawn again for its normals, as N8AO and
+ * postprocessing's SSAO would: that's most of a frame here). As UE's SSAO: the surface's normal from the depth's
+ * own slope, a dozen taps in a spiral within `radius` (metres), each counted by how far above the surface's plane it
+ * is, faded out with distance; and laid on the sky light's share of the light only (`skyShare`), as UE's AO darkens
+ * indirect light, not the sun's.
+ */
+export class OcclusionEffect extends Effect {
+  constructor(private cam: THREE.PerspectiveCamera) {
+    super('OcclusionEffect', /* glsl */ `
+      uniform mat4 aoProj, aoProjInv;
+      uniform float aoIntensity, aoRadius, skyShare;
+      vec3 aoViewAt(vec2 uv, float d) {
+        vec4 v = aoProjInv * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
+        return v.xyz / v.w;
+      }
+      void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth, out vec4 outputColor) {
+        outputColor = inputColor;
+        if (depth >= 1.0 || aoIntensity <= 0.0) return;
+        vec3 p = aoViewAt(uv, depth);
+        float far = -p.z;
+        if (far > 400.0) return;
+        vec3 n = normalize(cross(dFdx(p), dFdy(p)));
+        float r = aoRadius * aoProj[1][1] * 0.5 / max(far, 0.1);
+        if (r < 1.5 * texelSize.y) return;
+        float spin = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2832;
+        vec2 aspect = vec2(aoProj[1][1] / aoProj[0][0], 1.0);
+        float occ = 0.0;
+        for (int i = 0; i < 12; i++) {
+          float t = (float(i) + 0.5) / 12.0, a = spin + float(i) * 2.39996;
+          vec2 at = uv + vec2(cos(a), sin(a)) * vec2(1.0 / aspect.x, 1.0) * r * sqrt(t);
+          vec3 d = aoViewAt(at, readDepth(at)) - p;
+          float l = length(d);
+          occ += max(dot(d, n) / max(l, 1e-3) - 0.15, 0.0) * (1.0 - smoothstep(aoRadius * 0.6, aoRadius * 1.6, l));
+        }
+        float open_ = 1.0 - min(occ / 12.0 * 1.6, 1.0);
+        float ao = mix(1.0, open_ * open_, min(aoIntensity, 1.0) * (1.0 - smoothstep(250.0, 400.0, far)));
+        outputColor.rgb *= 1.0 - min(skyShare * aoIntensity, 1.0) * (1.0 - ao);
+      }`, {
+      attributes: EffectAttribute.DEPTH,
+      uniforms: new Map<string, THREE.Uniform>([
+        ['aoProj', new THREE.Uniform(new THREE.Matrix4())],
+        ['aoProjInv', new THREE.Uniform(new THREE.Matrix4())],
+        ['aoIntensity', new THREE.Uniform(1)],
+        ['aoRadius', new THREE.Uniform(2)],
+        ['skyShare', new THREE.Uniform(0.3)],
+      ]),
+    });
+  }
+  /** How strong (0 off, 1 full; above 1 also reaches into the sun's light). */
+  set intensity(v: number) { this.uniforms.get('aoIntensity')!.value = v; }
+  set radius(v: number) { this.uniforms.get('aoRadius')!.value = v; }
+  set skyShare(v: number) { this.uniforms.get('skyShare')!.value = v; }
+  override update() {
+    this.uniforms.get('aoProj')!.value.copy(this.cam.projectionMatrix);
+    this.uniforms.get('aoProjInv')!.value.copy(this.cam.projectionMatrixInverse);
+  }
+}
