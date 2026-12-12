@@ -103,6 +103,8 @@ export class Picture {
    * blue). An artistic fill, kept the sky's colour.
    */
   skyLightScale = 2.2;
+  /** How rich the sky's light on the world is drawn (1: as it measures; more: bluer, a little violet: the shadows' colour). */
+  shadowColour = 1.5;
   /** World (soar's) to earth-centred, earth-fixed coordinates. */
   readonly worldToECEF = new THREE.Matrix4();
   private readonly ecefRotation = new THREE.Matrix3();
@@ -286,6 +288,16 @@ export class Picture {
       const mid = this.painted.uniforms.get('paintMid')!.value as THREE.Color, low = this.painted.uniforms.get('paintHorizon')!.value as THREE.Color;
       const c0 = sky.sh.coefficients[0];
       c0.x += (mid.r + low.r) * 1.1 * dusk; c0.y += (mid.g + low.g) * 1.1 * dusk; c0.z += (mid.b + low.b) * 1.1 * dusk;
+    }
+    // The shadows' colour: the sky's light richer than it measures, and turned a little to violet. A painter's
+    // shadows are the sky's colour, plainly (cool against the sun's warm light: the split that makes daylight read
+    // as daylight), where the measured sky light on warm concrete comes out a neutral grey-green.
+    if (this.shadowColour !== 1) {
+      const k = this.shadowColour, t = Math.min(Math.max(k - 1, 0), 1);
+      for (const c of sky.sh.coefficients) {
+        const l = 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z;
+        c.set((l + k * (c.x - l)) * (1 + 0.07 * t), (l + k * (c.y - l)) * (1 - 0.04 * t), (l + k * (c.z - l)) * (1 + 0.09 * t));
+      }
     }
     // (The world's haze and its fade at the draw distance, in the aerial perspective: from the clouds' settings.)
     const au = this.aerial.uniforms as unknown as Map<string, THREE.Uniform>, cu = this.clouds.uniforms;
