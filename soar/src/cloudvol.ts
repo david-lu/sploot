@@ -306,7 +306,7 @@ export class CloudsEffect extends Effect {
         ccProjInv: new THREE.Uniform(new THREE.Matrix4()), ccViewInv: new THREE.Uniform(new THREE.Matrix4()),
         hazeColour: new THREE.Uniform(new THREE.Color()), hazeBeta: new THREE.Uniform(4e-5), hazeFar: new THREE.Uniform(7000),
         sunWorld: new THREE.Uniform(new THREE.Vector3(0, 1, 0)), inCloud: new THREE.Uniform(0), cloudFog: new THREE.Uniform(new THREE.Color()),
-        softEdge: new THREE.Uniform(0), olWidth: new THREE.Uniform(0), olByDist: new THREE.Uniform(0.7), olDark: new THREE.Uniform(0.35), olGrain: new THREE.Uniform(0.5), olRatio: new THREE.Uniform(1), tOlBrush: new THREE.Uniform(null),
+        softEdge: new THREE.Uniform(0), softSeam: new THREE.Uniform(0), olWidth: new THREE.Uniform(0), olByDist: new THREE.Uniform(0.7), olDark: new THREE.Uniform(0.35), olGrain: new THREE.Uniform(0.5), olRatio: new THREE.Uniform(1), tOlBrush: new THREE.Uniform(null),
       })),
     });
     for (const t of this.out.textures) { t.minFilter = THREE.LinearFilter; t.magFilter = THREE.LinearFilter; t.generateMipmaps = false; }
@@ -410,6 +410,9 @@ export class CloudsEffect extends Effect {
    * no blocky edges against the sky, at the cost of up to four times the clouds' work).
    */
   sharp = false;
+
+  /** How soft the seams are where clouds overlap or cut into each other (0: hard; 1: blurred over about 6 page pixels). */
+  setSeamSoftness(v: number) { this.uniforms.get('softSeam')!.value = Math.max(v, 0) * 6; }
 
   /** How much of the shading's noise shows within the clouds' light (0: none, a smooth gradient; 1: all, as it was). */
   setLitNoise(v: number) { this.ballMat.uniforms.litNoise.value = Math.min(Math.max(v, 0), 1); }
@@ -870,7 +873,7 @@ const COMPOSITE_GLSL = /* glsl */ `
   uniform vec3 hazeColour, sunWorld;
   uniform float hazeBeta, hazeFar, inCloud;
   uniform vec3 cloudFog;
-  uniform float olWidth, olByDist, olDark, olGrain, olRatio, softEdge;
+  uniform float olWidth, olByDist, olDark, olGrain, olRatio, softEdge, softSeam;
   uniform sampler2D tOlBrush;
   ${PAINTED_SKY_GLSL}
 
@@ -1021,6 +1024,44 @@ const COMPOSITE_GLSL = /* glsl */ `
 
 
   /**
+   * Where clouds overlap or cut into each other inside the clouds' picture, the seam blurred, \`softSeam\` page pixels
+   * across: the balls hide each other by depth, so where a nearer heap lies over a farther one (its distance jumps)
+   * or two balls cut into each other (about the same distance, but their shading changes all at once), the line is
+   * hard. Found a few pixels round: a jump in distance, or a sharp change in brightness over that little way (a
+   * smooth change, the shadow's soft edge, isn't one). Inside the clouds only, and not where the world's in front.
+   */
+  vec4 seamed(vec4 cl, vec2 uv, float here) {
+    if (cl.a < 0.9) return cl;
+    float rr = softSeam * olRatio;
+    float d0 = texture(tCloudDist, uv).x;
+    if (here < d0 * 1.02) return cl;
+    float l0 = dot(cl.rgb / cl.a, vec3(0.2126, 0.7152, 0.0722));
+    float lo = l0, hi = l0, jump = 0.0;
+    vec4 ring = vec4(0.0);
+    for (int k = 0; k < 8; k++) {
+      float ang = float(k) * 0.7853982 + 0.39;
+      vec2 o = vec2(cos(ang), sin(ang)) * rr * texelSize;
+      vec4 c = texture(tClouds, uv + o);
+      ring += c;
+      float l = dot(c.rgb / max(c.a, 1e-3), vec3(0.2126, 0.7152, 0.0722));
+      lo = min(lo, l); hi = max(hi, l);
+      float dn = texture(tCloudDist, uv + o).x;
+      jump = max(jump, abs(dn - d0) / max(min(dn, d0), 1.0));
+      if (distAt(uv + o, readDepth(uv + o)) < min(dn, d0) * 1.02) return cl;
+    }
+    // (Sharp: a big change in brightness over just this little ring, or a jump in distance.)
+    float seamy = max(smoothstep(0.2, 0.4, (hi - lo) / max(hi, 1e-3)), smoothstep(0.04, 0.12, jump));
+    if (seamy <= 0.0) return cl;
+    vec4 inner = vec4(0.0);
+    for (int k = 0; k < 8; k++) {
+      float ang = float(k) * 0.7853982;
+      inner += texture(tClouds, uv + vec2(cos(ang), sin(ang)) * rr * 0.5 * texelSize);
+    }
+    vec4 blur = (cl + inner * 0.7 + ring * 0.35) / (1.0 + 8.0 * 0.7 + 8.0 * 0.35);
+    return mix(cl, blur, seamy);
+  }
+
+  /**
    * A scene colour at a depth (already hazed and gone into the sky at the draw distance, by the aerial perspective),
    * with the clouds over it: through the haze in front of them, toward the sky's colour along the ray, and
    * themselves lost in the sky at the draw distance as the world is.
@@ -1036,6 +1077,7 @@ const COMPOSITE_GLSL = /* glsl */ `
       cl = mix(cl, c2, gone);
       front = min(front, f2);
     }
+    if (softSeam > 0.0) cl = seamed(cl, uv, here);
     if (softEdge > 0.0) cl = softened(cl, uv, here);
     if (olWidth > 0.0) cl = outlined(cl, uv, here, front);
     if (cl.a > 0.001) {
