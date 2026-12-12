@@ -11,12 +11,9 @@ export type Vec3 = [number, number, number];
 export interface Box { min: Vec3; max: Vec3 }
 
 export interface Block extends Box { kind: 'rock' | 'tower' | 'platform' }
-/** A cloud: a heap (a cumulus, flat-based and rounded up over its box: the usual), or a lens (flat above and below: lenticulars, anvils' tops). */
+/** One cloud's main footprint and height. Its outer folds can reach beyond the box. */
 export interface Cloud extends Box {
-  /** (A ball: one round puff exactly the box's size: what the sculpted formations are built of.) */
-  shape?: 'heap' | 'lens' | 'ball';
-  /** The whole formation it's part of, if it's one sculpted form: its middle and half extents (it's shaded as that one form, its sunward side lit, its far side and base one shadow). */
-  form?: { centre: [number, number, number]; extent: [number, number, number] };
+  shape?: 'heap' | 'streak' | 'sea' | 'bed' | 'ball';
 }
 
 /**
@@ -211,46 +208,7 @@ export function makeWorld(seed = 7): World {
   platform(u0.x + 40, 520, u0.z + u0.radius * 1.6 + u0.wobble + 200, 40);
   for (let i = 0; i < 45; i++) platform(range(-half, half), range(250, 2800), range(-half, half), range(24, 44));
 
-  // Clouds: a cumulus of blocks capping each updraft, and more scattered (each up to twice as big as they first were).
-  const clouds: Cloud[] = [];
-  const puff = (cx: number, cy: number, cz: number, spread: number, n: number) => {
-    for (let k = 0; k < n; k++) {
-      const w = range(0.35, 0.8) * spread, d = range(0.35, 0.8) * spread, h = range(0.15, 0.4) * spread;
-      const x = cx + range(-0.5, 0.5) * spread, z = cz + range(-0.5, 0.5) * spread, y = cy + range(0, 0.35) * spread;
-      clouds.push({ min: [x - w / 2, y, z - d / 2], max: [x + w / 2, y + h, z + d / 2] });
-    }
-  };
-  for (const u of updrafts) { const [cx, cz] = updraftCentre(u, u.height); puff(cx, u.height + 10, cz, u.radius * range(2.6, 5.2), 5 + Math.floor(rnd() * 5)); }
-  for (let i = 0; i < 110; i++) puff(range(-half, half), range(500, 3600), range(-half, half), range(80, 640) * (rnd() < 0.2 ? 2 : 1), 3 + Math.floor(rnd() * 5));
-  clouds.push(...formations(seed * 31 + 5, half));
-
-  // The sea rolls in winding banks. Bend the ridges and break them up across the wind
-  // so that the hollows join up without turning into parallel stripes.
-  for (let x = -size / 2 - 600; x <= size / 2 + 600; x += 240) for (let z = -size / 2 - 600; z <= size / 2 + 600; z += 240) {
-    const cx = x + range(-140, 140), cz = z + range(-140, 140);
-    const bend = 110 * Math.sin(cx * 0.005 + cz * 0.002) + 60 * Math.sin(cz * 0.009 - cx * 0.004);
-    const swell = Math.sin((cz + 0.48 * cx + bend) * 0.007 + 0.85) + 0.7 * Math.cos(cx * 0.007 - cz * 0.003 + 1.4);
-    const bank = smooth(-0.7, 1.3, swell);
-    const y = BOTTOM - range(25, 50);
-    const w = range(300, 440) * (0.78 + 0.45 * bank), d = range(230, 350) * (0.65 + 0.6 * bank);
-    const h = range(38, 83) + bank * range(135, 255);
-
-    // A broad body, a low shoulder and a crest, shaded together as one cloud.
-    const form: Cloud['form'] = { centre: [cx, y + 0.32 * h, cz], extent: [0.6 * w, 0.75 * h, 0.6 * d] };
-    clouds.push({ min: [cx - w / 2, y, cz - d / 2], max: [cx + w / 2, y + h, cz + d / 2], shape: 'ball', form });
-    for (let k = 0; k < 2; k++) {
-      const px = cx + w * range(-0.48, 0.48), pz = cz + d * range(-0.38, 0.38);
-      const a = w * range(0.2, 0.45), b = d * range(0.2, 0.5);
-      const base = y + h * (k === 0 ? range(0.15, 0.35) : range(0.45, 0.73));
-      const top = base + h * range(0.45, 0.8) + range(-8, 8);
-      clouds.push({ min: [px - a, base, pz - b], max: [px + a, top, pz + b], shape: 'ball', form });
-    }
-  }
-  // And under those, so there's no seeing down between them: broad flat ones, edge over edge.
-  for (let x = -size / 2 - 600; x <= size / 2 + 600; x += 480) for (let z = -size / 2 - 600; z <= size / 2 + 600; z += 480) {
-    const cx = x + range(-80, 80), cz = z + range(-80, 80), w = range(860, 1000), h = range(110, 150), top = BOTTOM - 45 + range(-15, 15);
-    clouds.push({ min: [cx - w / 2, top - h, cz - w / 2], max: [cx + w / 2, top, cz + w / 2], shape: 'ball' });
-  }
+  const clouds = cloudsOver(seed, size, updrafts);
 
   // (Each updraft's lines, from a random of its own, so the rest of the world's layout doesn't depend on them.)
   for (const u of updrafts) u.lines = traceLines(u, random(Math.floor(u.x * 13 + u.z * 7) >>> 0));
@@ -477,125 +435,64 @@ export function sampleLine(l: Line, sub: number): { pts: Vec3[]; heat: number[] 
   return { pts, heat };
 }
 
-/** Landmarks, low banks and scattered cumulus, seeded independently of the city and cloud sea. */
-function formations(seed: number, half: number): Cloud[] {
-  // Keep the spiral, gates and arches at their original positions in the default world.
-  // The two offsets are the old generator's starting states for the landmarks and banks, relative to its seed.
-  let rnd = random(seed + 0x39f64637);
+/** Lay out whole clouds independently of flight and city placement. */
+function cloudsOver(seed: number, size: number, updrafts: readonly Updraft[]): Cloud[] {
+  const rnd = random(seed * 31 + 5), half = size / 2;
   const range = (a: number, b: number) => a + (b - a) * rnd();
-  const out: Cloud[] = [];
-  const box = (x: number, y: number, z: number, w: number, h: number, d: number, shape?: Cloud['shape']) =>
-    out.push({ min: [x - w / 2, y, z - d / 2], max: [x + w / 2, y + h, z + d / 2], shape: shape ?? 'heap' });
-  // (Somewhere clear of the tower and the way off it.)
-  const spot = (clear: number): [number, number] => {
-    for (;;) { const x = range(-half, half), z = range(-half, half); if (Math.hypot(x, z - 600) > clear) return [x, z]; }
+  const clouds: Cloud[] = [];
+  const cloud = (x: number, base: number, z: number, w: number, h: number, d: number, shape: Cloud['shape'] = 'heap') => {
+    clouds.push({ min: [x - w / 2, base, z - d / 2], max: [x + w / 2, base + h, z + d / 2], shape });
   };
-  // The sculpted formations: built of balls, big, middling and small, each formation shaded as one form.
-  type Form = NonNullable<Cloud['form']>;
-  const formAt = (x: number, base: number, z: number, a: number, H: number, c: number): Form => ({ centre: [x, base + 0.35 * H, z], extent: [a, 0.65 * H, c] });
-  const ball = (x: number, y: number, z: number, r: number, form?: Form, squash = 1) =>
-    out.push({ min: [x - r, y - r * squash, z - r], max: [x + r, y + r * squash, z + r], shape: 'ball', form });
-  // The spiral: a storm's wall wound in on itself round a clear eye, a kilometre high at the eye and falling away
-  // along its arm as it unwinds.
-  {
-    const [sx, sz] = spot(3000), turn = range(0, 6), F = formAt(sx, BOTTOM - 60, sz, 2400, 1250, 2400);
-    for (let t = 0.8; t < 13.5;) {
-      const R = 240 + 155 * t, r = (115 + 13 * t) * range(0.85, 1.15), wall = 260 + 950 * Math.exp(-t / 5);
-      const x = sx + Math.cos(t + turn) * R, z = sz + Math.sin(t + turn) * R;
-      for (let y = BOTTOM - 40 + r * 0.5; y < BOTTOM + wall; y += r * 1.05)
-        ball(x + range(-0.25, 0.25) * r, y, z + range(-0.25, 0.25) * r, r * (y > BOTTOM + wall - r * 1.2 ? 0.75 : 1), F);
-      t += (r * 1.15) / R;
-    }
-  }
-  // Gates: rings of cloud standing on edge, to fly through.
-  const gates: Form[] = [];
-  for (let i = 0; i < 9; i++) {
-    const [x, z] = spot(500), y = range(650, 2300), R = range(190, 300), r = R * range(0.2, 0.27), yaw = range(0, Math.PI);
-    const F: Form = { centre: [x, y, z], extent: [R + r, R + r, R + r] };
-    gates.push(F);
-    const n = Math.round((2 * Math.PI * R) / (r * 1.05));
-    for (let j = 0; j < n; j++) {
-      const a = (j / n) * Math.PI * 2, u = Math.cos(a) * R, rr = r * range(0.85, 1.2);
-      ball(x + u * Math.cos(yaw), y + Math.sin(a) * R, z + u * Math.sin(yaw), rr, F);
-      if (rnd() < 0.5) ball(x + u * Math.cos(yaw) + range(-0.6, 0.6) * r, y + Math.sin(a) * R + range(-0.6, 0.6) * r, z + u * Math.sin(yaw) + range(-0.6, 0.6) * r, rr * 0.55, F);
-    }
-  }
-  // Arches: great bows of cloud springing from the sea and back to it.
-  for (let i = 0; i < 4; i++) {
-    const [x, z] = spot(1400), span = range(1300, 2300), apex = span * range(0.38, 0.55), yaw = range(0, Math.PI);
-    const F = formAt(x, BOTTOM - 40, z, span * 0.55, apex * 1.15, span * 0.2);
-    for (let f = 0; f <= 1.0001;) {
-      const u = (f - 0.5) * span, y = BOTTOM - 20 + apex * Math.sin(f * Math.PI), r = (95 + 90 * Math.pow(Math.abs(2 * f - 1), 1.5)) * range(0.9, 1.15);
-      ball(x + u * Math.cos(yaw), y, z + u * Math.sin(yaw), r, F);
-      for (let j = 0; j < 2; j++) ball(x + u * Math.cos(yaw) + range(-0.7, 0.7) * r, y + range(-0.3, 0.8) * r, z + u * Math.sin(yaw) + range(-0.7, 0.7) * r, r * range(0.45, 0.65), F);
-      f += (r * 0.95) / (span * 1.5);
-    }
-  }
-  // Mackerel skies: high fields of little clouds in rippled rows, each row's puffs nearly touching, the rows apart.
-  for (let i = 0; i < 3; i++) {
-    const [x, z] = spot(800), y = range(3300, 3900), yaw = range(0, Math.PI), rows = 12 + Math.floor(rnd() * 6), len = range(2200, 3400), gap = range(210, 260);
-    for (let k = 0; k < rows; k++) {
-      const v = (k - rows / 2) * gap, ripple = range(0, 6);
-      for (let u = -len / 2; u < len / 2;) {
-        const r = range(58, 92) * (1 - 0.5 * Math.abs(u / (len / 2)) ** 3);
-        const w = v + Math.sin(u / 380 + ripple) * 55 + range(-14, 14);
-        if (rnd() < 0.88) ball(x + u * Math.cos(yaw) - w * Math.sin(yaw), y + range(-12, 12), z + u * Math.sin(yaw) + w * Math.cos(yaw), r, undefined, 0.55);
-        u += r * range(1.5, 2.1);
-      }
-    }
-  }
-  rnd = random(seed + 0xc1e14fb5);
-  // Banks: broad, lumpy heaps billowing up off the sea.
-  for (let i = 0; i < 9; i++) {
-    const [x, z] = spot(1000), w = range(900, 1700), d = w * range(0.5, 0.9), a = range(0, Math.PI);
-    const n = 8 + Math.floor(rnd() * 6);
-    for (let j = 0; j < n; j++) {
-      const u = range(-0.5, 0.5) * w, v = range(-0.5, 0.5) * d, s = range(250, 520) * (1 - Math.abs(u / w));
-      const h = range(200, 650) * (1.2 - Math.hypot(u / w, v / d));
-      box(x + u * Math.cos(a) - v * Math.sin(a), BOTTOM - 30, z + u * Math.sin(a) + v * Math.cos(a), s + 150, Math.max(260, h), s + 150);
-    }
-  }
-  // Rolls: long ropes of cloud just over the sea, each a chain of puffs, swelling and thinning along it.
-  for (let i = 0; i < 7; i++) {
-    const [x, z] = spot(800), len = range(1500, 3200), a = range(0, Math.PI), y = range(80, 180);
-    const n = Math.round(len / 110);
-    for (let j = 0; j <= n; j++) {
-      const f = j / n, s = range(150, 220) * (0.55 + 0.45 * Math.sin(f * Math.PI)) * (1 + 0.25 * Math.sin(f * 11 + i));
-      const bend = Math.sin(f * Math.PI * range(0.8, 1.6)) * 180, u = (f - 0.5) * len;
-      box(x + u * Math.cos(a) - bend * Math.sin(a), y + range(-15, 15), z + u * Math.sin(a) + bend * Math.cos(a), s, s * 0.75, s);
-    }
-  }
-  // Lenticulars: smooth lenses, high up.
-  for (let i = 0; i < 6; i++) {
-    const [x, z] = spot(1200), w = range(600, 1200), d = w * range(0.45, 0.7);
-    // (One smooth lens, or now and then a smaller one resting just on it: not a stack of plates.)
-    const y = range(2300, 3100);
-    box(x, y, z, w, range(160, 220), d, 'lens');
-    if (rnd() < 0.35) box(x + range(-80, 80), y + range(110, 150), z + range(-60, 60), w * 0.6, range(120, 160), d * 0.6, 'lens');
+
+  // A shared condensation level across each cap, just above the end of the current.
+  for (const u of updrafts) {
+    const [x, z] = updraftCentre(u, u.height), span = u.radius * range(3.4, 6.7);
+    const depth = span * range(0.5, 0.89), across = rnd() < 0.35;
+    cloud(x, u.height + 20, z, across ? depth : span, span * range(0.19, 0.51), across ? span : depth);
   }
 
-  // Small cumulus. Keep daylight between their footprints, even when they are at different heights.
-  rnd = random(seed);
-  const placed: { x: number; z: number; radius: number }[] = [];
-  for (let attempt = 0; attempt < 600 && placed.length < 104; attempt++) {
-    const [x, z] = spot(1200), r = range(62, 146), radius = 1.65 * r;
-    if (placed.some((c) => Math.hypot(x - c.x, z - c.z) < radius + c.radius + 150)) continue;
-    const base = range(500, 2400), h = r * range(1.15, 2);
-    // Keep the opening of each ring clear to fly through.
-    if (gates.some(({ centre: [gx, gy, gz], extent }) => Math.hypot(x - gx, base + h / 2 - gy, z - gz) < radius + extent[0])) continue;
-    placed.push({ x, z, radius });
-
-    // Each cloud has its own sunlit crown and a few lower lobes on a common base.
-    const form = formAt(x, base, z, radius, h, radius);
-    ball(x, base + h * 0.5, z, r, form, h / (2 * r));
-    const count = 3 + Math.floor(rnd() * 3), turn = range(0, Math.PI * 2);
-    for (let i = 0; i < count; i++) {
-      const angle = turn + (i / count) * Math.PI * 2 + range(-0.35, 0.35);
-      const offset = r * range(0.8, 0.98), lobe = r * range(0.41, 0.65);
-      ball(x + Math.cos(angle) * offset, base + lobe * 0.8, z + Math.sin(angle) * offset, lobe, form, 0.8);
-    }
+  // Leave air between the taller cumulus. Some build up from the sea, others
+  // rise above the flight paths. Keep the view out from the launch district.
+  const towers: { x: number; z: number; span: number }[] = [];
+  for (let attempt = 0; attempt < 160 && towers.length < 15; attempt++) {
+    const x = range(-half, half), z = range(-half, half), span = range(1000, 1750);
+    if (Math.hypot(x, z) < 1300 + span * 0.65) continue;
+    if (towers.some((t) => Math.hypot(x - t.x, z - t.z) < (span + t.span) * 0.58)) continue;
+    const low = towers.length % 3 === 0 && (x < -1500 || Math.abs(z) > 1700);
+    const base = low ? BOTTOM - 55 : range(1300, 2250);
+    cloud(x, base, z, span * 1.45, span * range(0.69, 1.25), span * range(0.85, 1.27));
+    towers.push({ x, z, span });
   }
-  return out;
+
+  // Lower banks have long, wind-drawn skirts. The high streaks are much
+  // thinner and share the prevailing wind direction across the whole sky.
+  for (let i = 0; i < 38; i++) {
+    const x = range(-half, half), z = range(-half, half), w = range(580, 1270);
+    if (Math.hypot(x, z) < 950 + w / 2) continue;
+    const base = i % 4 === 0 ? BOTTOM - 55 : range(480, 1350);
+    cloud(x, base, z, w, w * range(0.12, 0.35), w * range(0.44, 0.8));
+  }
+  for (let i = 0; i < 26; i++) {
+    const w = range(850, 1900);
+    cloud(range(-half, half), range(3300, 4000), range(-half, half), w, w * range(0.065, 0.16), w * range(0.32, 0.57), 'streak');
+  }
+
+  // A continuous deep layer under interlocking banks. The same undulating
+  // ridges drive their width and height, so peaks gather and valleys wind.
+  const edge = half + 600;
+  for (let x = -edge; x <= edge; x += 420) for (let z = -edge; z <= edge; z += 420) {
+    cloud(x, BOTTOM - 210, z, 1200, range(175, 205), 1080, 'bed');
+  }
+  for (let x = -edge; x <= edge; x += 180) for (let z = -edge; z <= edge; z += 180) {
+    const cx = x + range(-65, 65), cz = z + range(-65, 65);
+    const bend = 145 * Math.sin(cx * 0.004 + cz * 0.002) + 75 * Math.sin(cz * 0.008 - cx * 0.004);
+    const swell = Math.sin((cz + 0.48 * cx + bend) * 0.007) + 0.7 * Math.cos(cx * 0.006 - cz * 0.003 + 1.4);
+    const ridge = smooth(-0.85, 1.5, swell);
+    const w = range(325, 465) + ridge * 120, d = range(245, 350) + ridge * 85;
+    const h = range(85, 135) + ridge * range(135, 320);
+    cloud(cx, BOTTOM - 85, cz, w, h, d, 'sea');
+  }
+  return clouds;
 }
 
 /** How fast a line's stream drags a body toward moving with it (per second, right by it). */

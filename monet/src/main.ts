@@ -83,6 +83,7 @@ const CHARACTERS: { key: string; label: string; url: string; title: string; clot
   { key: 'lass', label: 'Lass', url: `${import.meta.env.BASE_URL}characters/lass.glb`, title: 'A lass, in a sailor top and skirt' },
   { key: 'nessa', label: 'Nessa', url: `${import.meta.env.BASE_URL}characters/nessa.glb`, title: 'Nessa, in her gym uniform' },
   { key: 'nessa-dress', label: 'Nessa (pinafore)', url: `${import.meta.env.BASE_URL}characters/nessa-dress.glb`, title: 'Nessa in a brown check pinafore over a white blouse with a big bow at the neck, a black boater on wavy shoulder-length hair' },
+  { key: 'nessa-glider', label: 'Nessa (glider)', url: `${import.meta.env.BASE_URL}characters/nessa-glider.glb`, title: 'Nessa as Soar\'s glider: a choppy jaw-length crop with a fringe, a rust crop top, ochre shorts and an indigo sash, leather forearm guards, cloth wound round her shins' },
   { key: 'sonia', label: 'Sonia', url: `${import.meta.env.BASE_URL}characters/sonia.glb`, title: 'Sonia, in her professor\'s coat', drop: [[-1.4, 3.08, -0.17, -1.1, 3.37, 0.12]] },
   { key: 'sonia-assistant', label: 'Sonia (assistant)', url: `${import.meta.env.BASE_URL}characters/sonia-assistant.glb`, title: 'Sonia, as the professor\'s assistant', drop: [[-0.62, 1.76, -0.18, 0.18, 3.4, 0.37], [-1.4, 3.08, -0.17, -1.1, 3.37, 0.12]] },
   { key: 'bea', label: 'Bea', url: `${import.meta.env.BASE_URL}characters/bea.glb`, title: 'Bea, in her gym uniform' },

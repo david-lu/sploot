@@ -490,8 +490,9 @@ export class CloudsEffect extends Effect {
    */
   setEdgeSoftness(soft: number) {
     this.ballMat.uniforms.edgeSoft.value = 0;
-    // (And blurred over the screen as they're laid over the world, about 10 page pixels at 100%.)
-    this.uniforms.get('softEdge')!.value = Math.max(soft, 0) * 10;
+    // The taps extend to both sides of the edge. Keep the full transition
+    // near ten page pixels at 100% so distant scallops stay legible.
+    this.uniforms.get('softEdge')!.value = Math.max(soft, 0) * 4.5;
   }
 
   /** The bounce light's colour (a scene value: main.ts solves the picked screen colour through the tone curve). */
@@ -748,6 +749,7 @@ const BALL_VERT = /* glsl */ `
   uniform float focal;
   out vec3 vWorld;
   out vec3 vNs;
+  out float vFacing;
   out vec3 vFormC;
   out vec3 vFormE;
   out float vR;
@@ -762,11 +764,14 @@ const BALL_VERT = /* glsl */ `
     // drawn with triangles enough to show it.)
     float px = r / max(length(iAt - camPos), 1.0) * focal;
     float grow = smoothstep(2.5, 6.0, px), rough = smoothstep(3.0, 8.0, px), fine = smoothstep(8.0, 22.0, px);
-    vec3 w = iAt + position * iRad * grow * (1.12 + rough * 0.46 * (n - 0.55) + fine * 0.24 * (n2 - 0.55));
+    vec3 w = iAt + position * iRad * grow * (1.08 + rough * 0.34 * (n - 0.55) + fine * 0.19 * (n2 - 0.55));
     // (Flat below, where it's the bottom of a heap: pressed up to its base.)
     w.y = max(w.y, iBase.x);
     vWorld = w;
     vNs = normalize(position / iRad * r);
+    // Feather in the puff's local sphere, so a long, low wisp viewed
+    // horizontally keeps its painted edge instead of fading out entirely.
+    vFacing = dot(position, normalize((camPos - w) / iRad));
     vFormC = iFormC; vFormE = iFormE; vR = r;
     gl_Position = viewProj * vec4(w, 1.0);
   }`;
@@ -776,6 +781,7 @@ const BALL_FRAG = /* glsl */ `
   precision highp sampler3D;
   in vec3 vWorld;
   in vec3 vNs;
+  in float vFacing;
   in vec3 vFormC;
   in vec3 vFormE;
   in float vR;
@@ -970,9 +976,9 @@ const BALL_FRAG = /* glsl */ `
     float nz = mix(0.5, texture(tDetail, vWorld / sz).r, smoothstep(12.0, 40.0, sz / foot));
     float nf = mix(0.5, texture(tDetail, vWorld / sf).r, smoothstep(12.0, 40.0, sf / foot));
     // Its rim let through (raggedly, by the noise), so a cloud's edge is soft and broken, not a row of discs.
-    float rim = dot(Ns, V) + (nz - 0.5) * 0.24 + (nf - 0.5) * 0.16;
+    float rim = vFacing + (nz - 0.5) * 0.24 + (nf - 0.5) * 0.16;
     // (How gradually it fades out toward its rim: Edge softness widens it, 0 as it was.)
-    float a = smoothstep(0.03, 0.34 + 0.45 * edgeSoft, rim);
+    float a = smoothstep(0.02, 0.30 + 0.45 * edgeSoft, rim);
     // (The brush's grain, for the rough edge and the shadow: tiled about one to a third of the ball, in the world.)
     float brush = brushAt(vWorld / (vR * 0.35 + 10.0), Nb);
     // Rough edges, as monet's character's outline (SkinnedLayer: its rough and ragged): not faded out but cut hard
@@ -1003,8 +1009,9 @@ const BALL_FRAG = /* glsl */ `
     if (a < 0.06) discard;
     // The same lighting for an isolated cloud and for a continuous deck. The field
     // supplies the main slope. The formation and its individual lobes add curvature.
-    vec3 formN = normalize((vWorld - vFormC) / vFormE);
-    vec3 N = normalize(Nb + 0.38 * formN + 0.08 * Ns);
+    vec3 form = (vWorld - vFormC) / vFormE;
+    vec3 formN = normalize(form);
+    vec3 N = normalize(Nb + 0.31 * formN + 0.12 * Ns);
     float diffuse = dot(N, sunDir);
     float ndv = clamp(dot(N, V), 0.0, 1.0);
     float beam = sunlight(vWorld);
@@ -1019,10 +1026,15 @@ const BALL_FRAG = /* glsl */ `
     float exposed = clamp(0.58 + 0.4 * N.y - 1.4 * occ - 0.81 * cover, 0.0, 1.0);
     float edge = (1.0 - ndv) * (1.0 - ndv);
     float scatter = (0.3 + 0.7 * exposed) * (0.5 + 0.5 * beam);
-    float dark = clamp(0.02 + 0.71 * exposed + 0.24 * diffuse + 0.10 * scatter + 0.1 * edge, 0.0, 1.0);
+    // Let sky light in through the thin margins of the bank. Break up
+    // the underside with broad patches of reflected light, even in shadow.
+    float margin = smoothstep(0.26, 1.08, length(form.xz) + (nz - 0.5) * 0.38);
+    float underside = 1.0 - smoothstep(-0.44, 0.08, form.y);
+    float fill = underside * (0.12 + 0.39 * margin + (nz - 0.5) * 0.21);
+    float dark = clamp(0.08 + 0.64 * exposed + 0.18 * diffuse + 0.10 * scatter + 0.08 * edge + fill, 0.0, 1.0);
 
     // Keep the light continuous within both sides of the painted transition.
-    float baseLight = -0.19 + 0.22 * N.y + 0.71 * diffuse + 0.57 * (beam - 0.46)
+    float baseLight = -0.15 + 0.19 * N.y + 0.71 * diffuse + 0.61 * (beam - 0.45)
                   - 0.88 * occ - (0.28 + 0.68 * max(sunDir.y, 0.0)) * cover
                   - 0.35 * (1.0 - cardShade);
     baseLight = mix(baseLight * 0.5 - 0.02, baseLight, daylight);
@@ -1030,13 +1042,13 @@ const BALL_FRAG = /* glsl */ `
     float light = baseLight + grain;
     // Widen the transition in light space, keeping the brush marks and silhouette fixed.
     float penumbra = 0.22 * lightSoftness;
-    float sun = smoothstep(-0.42 - penumbra, 0.52 + penumbra, light);
+    float sun = smoothstep(-0.32 - penumbra, 0.45 + penumbra, light);
     // Carry the same brush marks through both the shadow break and the highlights.
     float dab = 0.0;
     if (brushShadow > 0.0) {
       // The dabs stay fixed in the world. Blend between adjacent scales as they
       // recede, using the same pair at either side of each octave boundary.
-      float reach = mix(0.05, 0.20, min(brushShadow, 1.0)) * max(brushShadow, 1.0);
+      float reach = mix(0.05, 0.23, min(brushShadow, 1.0)) * max(brushShadow, 1.0);
       // (Derivatives taken outside the branch.)
       float g1 = paintGrain(vWorld / (vR * 0.45 + 12.0), Nb), fwl = fwidth(light);
       float weight = 1.0 - smoothstep(reach + 0.22, reach + 0.48, abs(light - 0.32));
@@ -1049,15 +1061,15 @@ const BALL_FRAG = /* glsl */ `
         float paint = 1.3 * mix(d1, d2, fr) + 0.7 * mix(d2, d3, fr) - 1.0;
         dab = weight * reach * (paint + 0.06 * (g1 - 0.5) * far_);
         // (Each touch's own edge: Brush softness, from a knife's to a wet brush's.)
-        float es = mix(0.012, 0.11, min(brushSoft * 0.5, 1.0)) + fwl + penumbra;
-        sun = mix(sun, smoothstep(-0.068 - es, 0.28 + es, light + dab), weight * min(1.80 * brushShadow, 0.89));
+        float es = mix(0.012, 0.085, min(brushSoft * 0.5, 1.0)) + fwl + penumbra;
+        sun = mix(sun, smoothstep(0.012 - es, 0.21 + es, light + dab), weight * min(2.0 * brushShadow, 0.92));
       }
     }
     // The deepest folds receive cool skylight and a little reflected warmth.
-    float shade = mix(dark, smoothstep(0.25, 0.70, dark), 0.62);
-    vec3 fold = mix(vec3(0.45, 0.53, 0.75), vec3(1.0), lightSoftness);
+    float shade = mix(dark, smoothstep(0.24, 0.56, dark), 0.72);
+    vec3 fold = mix(vec3(0.38, 0.60, 0.83), vec3(1.0), lightSoftness);
     vec3 shadow = mix(toonRamp[0] * fold, toonRamp[1], banded(shade));
-    shadow = mix(shadow, toonRamp[2], 0.18 * (bands < 0.5 ? smoothstep(0.66, 1.0, exposed) : smoothstep(0.8, 0.86, exposed)));
+    shadow = mix(shadow, toonRamp[2], 0.13 * (bands < 0.5 ? smoothstep(0.66, 1.0, exposed) : smoothstep(0.8, 0.86, exposed)));
     // Bounce light: the darkest of the shadow side lifted by light thrown back into it, off the sunlit sea of cloud
     // below and the lit heaps round about, as a painter puts a reflected light into a shadow so it isn't dead: most on
     // the undersides and the sides turned from the eye (where it's caught edge-on), in its own colour (an option).
@@ -1069,10 +1081,14 @@ const BALL_FRAG = /* glsl */ `
       shadow = mix(shadow, bounceColour, clamp(0.13 * b, 0.0, 0.45));
     }
     // Keep the broad halftone. Only the sunward crests pick up the ivory paint.
-    float highlight = smoothstep(0.42, 1.04, baseLight + grain * litNoise);
-    highlight = mix(highlight, smoothstep(0.56, 0.82, baseLight + 0.96 * dab), min(1.23 * brushShadow, 0.85));
-    vec3 lit = mix(toonRamp[2], toonRamp[3], highlight * highlight * 0.78);
-    vec3 c = mix(shadow, lit, sun * (0.30 + 0.70 * sun));
+    float highlight = smoothstep(0.40, 1.03, baseLight + grain * litNoise);
+    highlight = mix(highlight, smoothstep(0.53, 0.77, baseLight + 0.96 * dab), min(1.57 * brushShadow, 0.90));
+    vec3 lit = mix(toonRamp[2], toonRamp[3], highlight * highlight * 0.88);
+    vec3 c = mix(shadow, lit, sun * (0.58 + 0.42 * sun));
+    // Light through the thin sunward edges of a bank. Use the shared
+    // surface normal so the light follows the crest across overlapping puffs.
+    float crest = smoothstep(0.38, 0.88, edge + dab) * smoothstep(0.22, 0.78, beam);
+    c = mix(c, toonRamp[3], crest * 0.48 * smoothstep(-0.34, 0.45, diffuse) * daylight);
     // (Alpha to coverage: the colour as it is, on as many of the pixel's samples as its alpha.)
     outColour = vec4(c, a);
     // At distance a small puff and the next can differ in depth by more than a whole contact fade
@@ -1447,7 +1463,8 @@ const COMPOSITE_GLSL = /* glsl */ `
     float front = cloudFront(data);
     if (cl.a > 0.001) {
       float more = max(exp(-hazeBeta * front * 1.5 * shadowHaze), max(1.0 - 0.22 * shadowHaze, 0.1));
-      float T = exp(-hazeBeta * front) * mix(1.0, more, data.z / data.a);
+      // Keep the middle tones visible against the pale horizon.
+      float T = exp(-0.8 * hazeBeta * front) * mix(1.0, more, data.z / data.a);
       cl.rgb = mix(skyCol * cl.a, cl.rgb, T);
       cl *= 1.0 - distanceFade(front);
     } else cl = vec4(0.0);
@@ -1490,18 +1507,17 @@ const COMPOSITE_GLSL = /* glsl */ `
   }`;
 
 /**
- * The coverage map: each cloud box as a cumulus (an ellipsoid's top half over its footprint, rounded off quickly
- * below a flat base) or a lens (an ellipsoid as thin as its box), soft-edged, the most of any box at each point.
+ * Approximate the banks with soft half ellipsoids. The high streaks and
+ * submerged bed taper both above and below their centre.
  */
 function coverage(boxes: readonly Cloud[]) {
   const min = new THREE.Vector3(Infinity, Infinity, Infinity), max = new THREE.Vector3(-Infinity, -Infinity, -Infinity);
   const shapes = boxes.map((b) => {
     const w = b.max[0] - b.min[0], h = b.max[1] - b.min[1], d = b.max[2] - b.min[2];
-    const lens = b.shape === 'lens';
-    const tall = lens ? h : Math.max(h, 0.45 * Math.min(w, d));
-    const s = { cx: (b.min[0] + b.max[0]) / 2, cz: (b.min[2] + b.max[2]) / 2, rx: w * 0.6, rz: d * 0.6, base: b.min[1], tall, lens };
-    min.min(new THREE.Vector3(s.cx - s.rx, s.base - tall * 0.3, s.cz - s.rz));
-    max.max(new THREE.Vector3(s.cx + s.rx, s.base + tall * 1.1, s.cz + s.rz));
+    const rounded = b.shape === 'streak' || b.shape === 'bed' || b.shape === 'ball';
+    const s = { cx: (b.min[0] + b.max[0]) / 2, cz: (b.min[2] + b.max[2]) / 2, rx: w * 0.6, rz: d * 0.6, base: b.min[1], tall: h, rounded };
+    min.min(new THREE.Vector3(s.cx - s.rx, s.base - h * 0.3, s.cz - s.rz));
+    max.max(new THREE.Vector3(s.cx + s.rx, s.base + h * 1.1, s.cz + s.rz));
     return s;
   });
   min.subScalar(120);
@@ -1517,7 +1533,7 @@ function coverage(boxes: readonly Cloud[]) {
       const x = min.x + (i + 0.5) * vox.x, y = min.y + (j + 0.5) * vox.y, z = min.z + (k + 0.5) * vox.z;
       const rho2 = ((x - s.cx) / s.rx) ** 2 + ((z - s.cz) / s.rz) ** 2;
       const yy = (y - s.base) / s.tall;
-      const q = s.lens ? rho2 + ((yy - 0.5) / 0.6) ** 2 : rho2 + (yy < 0 ? (yy / 0.25) ** 2 : yy * yy);
+      const q = s.rounded ? rho2 + ((yy - 0.5) / 0.6) ** 2 : rho2 + (yy < 0 ? (yy / 0.25) ** 2 : yy * yy);
       const c = 1 - smoothstep(0.3, 1.0, q);
       if (c <= 0) continue;
       const o = (k * CY + j) * CX + i, v = Math.round(c * 255);

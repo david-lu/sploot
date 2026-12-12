@@ -101,11 +101,28 @@ describe('the gunners', () => {
     expect(g.fired).toBeGreaterThanOrEqual(BURST * 3);
   });
 
-  it('hit her if she holds her course', () => {
+  it('hit her if she holds her course, in the end', () => {
     const g = new Gunners(town);
-    const hit = steps(g, { pos: [120, 110, -160], vel: [0, 0, 45], mode: 'flying' }, 8);
+    // (Flying past and round, never far: long enough for a few bursts.)
+    const t: Target = { pos: [120, 110, -160], vel: [0, 0, 45], mode: 'flying' };
+    let hit: Vec3 | null = null;
+    for (let k = 0; k < 120 * 40 && !hit; k++) {
+      hit = g.step(t, DT);
+      t.pos = [t.pos[0] + t.vel[0] * DT, t.pos[1], t.pos[2] + t.vel[2] * DT];
+      if (t.pos[2] > 160) t.pos[2] = -160;
+    }
     expect(hit).not.toBeNull();
     expect(Math.hypot(...hit!)).toBeCloseTo(BOLT_SPEED, 3);
+  });
+
+  it('miss more than they hit, even her holding still: most of a burst goes wide, past her', () => {
+    const g = new Gunners(town), n = g.gunners[0];
+    const t = still([n.pos[0] + 60, n.pos[1] + 30, n.pos[2]]);
+    let hits = 0;
+    for (let k = 0; k < 120 * 60; k++) if (g.step(t, DT)) hits++;
+    expect(g.fired).toBeGreaterThan(BURST * 10);
+    expect(hits).toBeGreaterThan(0);
+    expect(hits / g.fired).toBeLessThan(0.35);
   });
 
   it('mostly miss her if she keeps turning', () => {
@@ -220,23 +237,16 @@ describe('they are solid', () => {
     expect(g.touching([n.pos[0], n.pos[1] - 10, n.pos[2]], 0.35, n.pos[1] - 11, 1.7)).toBeNull();
   });
 
-  it('from far off they are worse shots: the bolts scatter wider about her', () => {
-    // (How far off the line to her, in radians, the bolts of a few bursts leave: near, and far.)
-    const scatter = (far: number) => {
+  it('from far off they are worse shots: they find her less often', () => {
+    // (How often a bolt finds her holding still: near, and far.)
+    const rate = (far: number) => {
       const g = new Gunners(town), n = g.gunners[0], t = still([n.pos[0], n.pos[1] + 40, n.pos[2] + far]);
-      let sum = 0, count = 0, seen = new Set<object>();
-      for (let k = 0; k < 120 * 12; k++) {
-        g.step(t, DT);
-        for (const b of g.bolts) if (!seen.has(b)) {
-          seen.add(b);
-          const m = g.muzzle(n), to = [t.pos[0] - m[0], t.pos[1] - m[1], t.pos[2] - m[2]], l = Math.hypot(...to), v = Math.hypot(...b.vel);
-          sum += Math.acos(Math.min(1, (to[0] * b.vel[0] + to[1] * b.vel[1] + to[2] * b.vel[2]) / (l * v))); count++;
-        }
-      }
-      expect(count).toBeGreaterThan(8);
-      return sum / count;
+      let hits = 0;
+      for (let k = 0; k < 120 * 90; k++) if (g.step(t, DT)) hits++;
+      expect(g.fired).toBeGreaterThan(BURST * 10);
+      return hits / g.fired;
     };
-    expect(scatter(250)).toBeGreaterThan(scatter(40) * 2);
+    expect(rate(250)).toBeLessThan(rate(40) * 0.6);
   });
 
   it('flying into one knocks her down', () => {

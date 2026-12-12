@@ -1,182 +1,134 @@
-import type { Cloud } from './world';
-import { random } from './world';
-
-/**
- * The clouds as the Ghibli Cloud blend makes one: a round whole heaped with smaller round blobs, a cauliflower of
- * spheres (its normal map is exactly that: one big sphere, a dozen or two lobes on it, each smooth, creased where they
- * meet), with a clean scalloped outline (its alpha) and only a little feathering at the very edge.
- *
- * Each of the world's cloud boxes becomes such a cluster, inside it: a heap (cumulus) grown from a round core (a row of
- * them down a long box) with lobes on its upper half and smaller lobes on those, a cauliflower; a lens a flattened
- * one, lobed round its rim; a little puff a sphere with a few lobes. Each is cut flat at its cloud's base (the smaller
- * lobes a little lower, so the base isn't ruled), unless it rests on another cloud (the world heaps its tall ones up
- * from several boxes): then it's rounded down into that one, so only the bottom of a heap is flat. They're baked
- * into a distance field (the union of them all, near its surface: 0.5 on it, more inside), which the clouds are
- * drawn from: its slope is the surface's normal, round and smooth as the blend's.
- */
+import { random, type Cloud } from './world';
 
 /** An ellipsoid of a cloud, cut flat below `base`. */
 export interface Puff { x: number; y: number; z: number; rx: number; ry: number; rz: number; base: number }
 
-/**
- * A card of the Ghibli Cloud blend's (its cloud as it is: one painted card, the camera's way): where its middle is,
- * its half width and height (m), mirrored or not, and the height its cloud's flat base is cut at (-1e9: none). One
- * for each core of a heap (so a big cloud is a few of the blend's clouds, heaped), each lens and each little puff.
- */
+/** A camera-facing card for the same cloud, with its lighting centre and half extents. */
 export interface Card {
   x: number; y: number; z: number; w: number; h: number; flip: number; base: number;
-  /**
-   * Its whole cloud's middle and half extents (m): what the cloud's shaded by, as one form (a painter lays a cloud's
-   * shadow in as one mass over the whole of it, then the lights; not billow by billow).
-   */
   cx: number; cy: number; cz: number; ex: number; ey: number; ez: number;
 }
 
-/** The puffs of all the world's clouds (and, into `cards`, the blend's cards for them, from the same shapes). */
-/** Which cloud each puff is of, and the form that cloud's shaded by (centre and extent: six numbers a cloud). */
+/** Which cloud each puff belongs to, and the form it's shaded by (centre and extent, six numbers per cloud). */
 export interface PuffMeta { cloud: number[]; form: number[] }
 
+/**
+ * Build the silhouette at three scales. A long low base carries overlapping
+ * shoulders and an off-centre crown. Smaller folds grow out of those volumes.
+ * All three scales share one lighting form and feed the same shadow field.
+ */
 export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], meta?: PuffMeta): Puff[] {
-  const rnd = random(seed);
   const out: Puff[] = [];
+  const rnd = random(seed);
   const range = (a: number, b: number) => a + (b - a) * rnd();
-  // (Which boxes rest on another: the world heaps its tall clouds up from several, and only the bottom of a heap is
-  // flat. Found by a grid over the ground, so it's not every box against every other.)
-  const CELL = 400, grid = new Map<string, number[]>();
-  const cellsOf = (b: Cloud, f: (key: string) => void) => {
-    for (let i = Math.floor(b.min[0] / CELL); i <= Math.floor(b.max[0] / CELL); i++)
-      for (let k = Math.floor(b.min[2] / CELL); k <= Math.floor(b.max[2] / CELL); k++) f(i + ',' + k);
-  };
-  clouds.forEach((b, n) => cellsOf(b, (key) => { const l = grid.get(key); if (l) l.push(n); else grid.set(key, [n]); }));
-  const restsOnOne = (b: Cloud) => {
-    const fw = (b.max[0] - b.min[0]) * (b.max[2] - b.min[2]), gap = 0.4 * (b.max[1] - b.min[1]) + 20;
-    let found = false;
-    const seen = new Set<number>();
-    cellsOf(b, (key) => {
-      if (found) return;
-      for (const n of grid.get(key) ?? []) {
-        if (seen.has(n)) continue;
-        seen.add(n);
-        const o = clouds[n];
-        if (o === b || o.min[1] >= b.min[1] || o.max[1] < b.min[1] - gap) continue;
-        const ox = Math.min(b.max[0], o.max[0]) - Math.max(b.min[0], o.min[0]), oz = Math.min(b.max[2], o.max[2]) - Math.max(b.min[2], o.min[2]);
-        if (ox > 0 && oz > 0 && ox * oz > 0.25 * fw) { found = true; return; }
-      }
-    });
-    return found;
-  };
-  let ci = -1;
-  for (const b of clouds) {
-    ci++;
-    // (The puffs since the last cloud began are that one's.)
-    if (meta) while (meta.cloud.length < out.length) meta.cloud.push(ci - 1);
-    const w = b.max[0] - b.min[0], h = b.max[1] - b.min[1], d = b.max[2] - b.min[2];
-    const cx = (b.min[0] + b.max[0]) / 2, cz = (b.min[2] + b.max[2]) / 2;
-    if (meta) {
-      if (b.form) meta.form.push(...b.form.centre, ...b.form.extent);
-      else if (b.shape === 'ball') meta.form.push(cx, b.min[1] + 0.45 * h, cz, Math.max(w / 2, 1), Math.max(h / 2, 1), Math.max(d / 2, 1));
-      else if (b.shape === 'lens') { const t = Math.max(h, 30) / 2; meta.form.push(cx, b.min[1] + t, cz, Math.max(w / 2, 1), t, Math.max(d / 2, 1)); }
-      else { const H0 = Math.max(h, 0.55 * Math.min(w / 2, d / 2)); meta.form.push(cx, b.min[1] + 0.35 * H0, cz, Math.max(w / 2, 1), 0.65 * H0, Math.max(d / 2, 1)); }
-    }
-    // (Resting on another cloud: rounded below, into it, rather than flat.)
-    const base = b.shape !== 'lens' && restsOnOne(b) ? -1e9 : b.min[1];
-    const floor = b.min[1];
-    const a = w / 2, c = d / 2, s = Math.min(a, c);
-    // (The form it's shaded by: its formation's, if it's part of one sculpted whole; else its own box's.)
-    const formOf = (cy0: number, ey0: number) => b.form
-      ? { cx: b.form.centre[0], cy: b.form.centre[1], cz: b.form.centre[2], ex: b.form.extent[0], ey: b.form.extent[1], ez: b.form.extent[2] }
-      : { cx, cy: cy0, cz, ex: Math.max(a, 1), ey: ey0, ez: Math.max(c, 1) };
-    if (b.shape === 'ball') {
-      // A ball: one round puff exactly its box's size, and one card of the blend's cloud over it (the sculpted
-      // formations are built of these, big, middling and small).
-      const ry = h / 2, y = b.min[1] + ry;
-      out.push({ x: cx, y, z: cz, rx: a, ry, rz: c, base: -1e9 });
-      cards?.push({ x: cx, y, z: cz, w: Math.max(a, c) * 1.3, h: ry * 1.3, flip: rnd() < 0.5 ? -1 : 1, base: -1e9, ...formOf(y - 0.1 * ry, ry) });
-      // Smaller balls scattered over it, half sunk in, and smaller again on those: no big ball shows bare, and its
-      // outline's a cauliflower's. (As flat as it is.)
-      const flat = Math.min(1, ry / Math.max(Math.min(a, c), 1));
-      const scatter = (px: number, py: number, pz: number, ra: number, rb: number, rc: number, depth: number) => {
-        const rm = Math.min(ra, rc);
-        if (rm < 45) return;
-        const n = depth === 0 ? 12 + Math.floor(rnd() * 6) : 4 + Math.floor(rnd() * 3);
-        for (let i = 0; i < n; i++) {
-          const ang = rnd() * Math.PI * 2, el = Math.asin(range(-0.35, 1));
-          const dx = Math.cos(ang) * Math.cos(el), dy = Math.sin(el), dz = Math.sin(ang) * Math.cos(el);
-          const r = rm * range(0.26, 0.44), o = range(0.7, 0.92);
-          const qx = px + dx * ra * o, qy = py + dy * rb * o, qz = pz + dz * rc * o, qb = r * Math.max(flat, 0.45);
-          out.push({ x: qx, y: qy, z: qz, rx: r, ry: qb, rz: r, base: -1e9 });
-          if (depth === 0) scatter(qx, qy, qz, r, qb, r, 1);
-        }
-      };
-      scatter(cx, y, cz, a, ry, c, 0);
+  for (const [ci, b] of clouds.entries()) {
+    const [x, floor, z] = b.min;
+    const a = (b.max[0] - x) * 0.5, h = b.max[1] - floor, c = (b.max[2] - z) * 0.5;
+    const cx = x + a, cz = z + c, long = Math.max(a, c);
+    const sea = b.shape === 'sea', streak = b.shape === 'streak';
+    const solid = b.shape === 'bed' || b.shape === 'ball';
+    const base = sea || solid ? -1e9 : floor;
+    const cy = floor + h * 0.33, ey = h * 0.67;
+    const flip = rnd() < 0.5 ? -1 : 1;
+    meta?.form.push(cx, cy, cz, a, ey, c);
+    cards?.push({ x: cx, y: floor + 0.5 * h, z: cz, w: long * 1.25, h: h * 0.65, flip, base, cx, cy, cz, ex: a, ey, ez: c });
+    const add = (p: Puff) => {
+      out.push(p);
+      meta?.cloud.push(ci);
+      return p;
+    };
+    // The overlapping bed is submerged below the visible banks.
+    if (solid) {
+      add({ x: cx, y: floor + h / 2, z: cz, rx: a, ry: h / 2, rz: c, base });
       continue;
     }
-    if (b.shape === 'lens') {
-      // A lens: a flattened body, and flattened lobes round its rim and over its top.
-      const t = Math.max(h, 30) / 2, cy = floor + t;
-      out.push({ x: cx, y: cy, z: cz, rx: a * 0.85, ry: t * 0.9, rz: c * 0.85, base: -1e9 });
-      cards?.push({ x: cx, y: cy + t * 0.2, z: cz, w: Math.max(a, c) * 1.05, h: t * 2.2, flip: rnd() < 0.5 ? -1 : 1, base: -1e9, ...formOf(cy, t) });
-      const n = Math.max(5, Math.min(16, Math.round((a + c) / (0.35 * s + 20))));
-      for (let i = 0; i < n; i++) {
-        const ang = (i / n) * Math.PI * 2 + range(-0.2, 0.2), r = range(0.28, 0.4) * s;
-        out.push({ x: cx + Math.cos(ang) * a * 0.72, y: cy + range(-0.1, 0.3) * t, z: cz + Math.sin(ang) * c * 0.72, rx: r, ry: r * 0.5, rz: r, base: -1e9 });
-      }
-      continue;
-    }
-    // A heap, grown as the blend's cloud is shaped: a round core (or a row of them, along a long box), lobes on each
-    // core's upper half, smaller lobes on each of those, each nearly half out of the one it grows from, upward and
-    // outward; a cauliflower. As tall as it's broad, at the least (its box can be a slab).
-    const H = Math.max(h, 0.55 * s);
-    const lean = (dx: number, dy: number, dz: number) => { const l = Math.hypot(dx, dy, dz) || 1; return [dx / l, dy / l, dz / l]; };
-    const grow = (x: number, y: number, z: number, r: number, depth: number, ux: number, uy: number, uz: number) => {
-      out.push({ x, y, z, rx: r, ry: r, rz: r, base: base - r * 0.08 * depth });
-      // (A card for each core, as big as the core and its lobes: the blend's cloud fills about four fifths of its
-      // card. Raised a little, as the lobes grow up.)
-      // (A card for each core and each sizeable lobe on its upper side, so a cloud's a heap of the blend's clouds, big
-      // below and smaller up its top, as a cumulus is; stood on the base, which fades it out softly there.)
-      if (cards && (depth === 0 || (depth === 1 && ((ux === 0 && uz === 0) || (uy > 0.3 && r >= 40))))) {
-        const k = depth === 0 ? 1.55 : 1.45;
-        const yc = Math.max(y + r * 0.25, floor + r * 0.8);
-        cards.push({ x, y: yc, z, w: r * k, h: r * k, flip: rnd() < 0.5 ? -1 : 1, base, ...formOf(floor + 0.35 * H, 0.65 * H) });
-      }
-      // (Nothing smaller than the field can show: a lobe under 15 m isn't grown.)
-      if (depth >= 2 || r < 30) return;
-      // (A core all but covered: lobes round its sides as well as over its top, so no bare ball shows; on a lobe, a
-      // few smaller ones, out the way it grew.)
-      const n = depth === 0 ? 10 + Math.floor(rnd() * 5) : 3 + Math.floor(rnd() * 3);
-      for (let i = 0; i < n; i++) {
-        const ang = (i / n) * Math.PI * 2 * (depth === 0 ? 2.618 : 1) + range(-0.4, 0.4);
-        const el = depth === 0 ? range(-0.25, 1.25) : range(0.1, 1.3);
-        const w0 = depth === 0 ? 0 : 0.7;
-        const [dx, dy, dz] = lean(Math.cos(ang) * Math.cos(el) + ux * w0, Math.sin(el) + uy * w0, Math.sin(ang) * Math.cos(el) + uz * w0);
-        const rc = r * (depth === 0 ? range(0.34, 0.5) : range(0.4, 0.56));
-        const at = r * range(0.74, 0.9);
-        if (rc < 15) continue;
-        let cy = y + dy * at;
-        // (Not above the box's top, much: what would be is pulled in.)
-        if (cy + rc > floor + H * 1.08) cy = floor + H * 1.08 - rc;
-        grow(x + dx * at, cy, z + dz * at, rc, depth + 1, dx, Math.max(dy, 0), dz);
+
+    // Work along the long axis (u) and across it (v), in half widths. Reverse
+    // the build-up of cumulus, but keep the high streaks trailing downwind.
+    const sign = streak ? 1 : flip;
+    const mass = (u: number, y: number, v: number, ru: number, ry: number, rv: number) =>
+      add({
+        x: cx + a * (a >= c ? sign * u : v), y: floor + h * y, z: cz + c * (a >= c ? v : sign * u),
+        rx: a * (a >= c ? ru : rv), ry: h * ry, rz: c * (a >= c ? rv : ru), base,
+      });
+
+    // The centres of the smaller folds stay inside their parent, even before
+    // they grow to full size on screen. Vary the elevation around its shoulders
+    // and carry a few smaller scallops out along the exposed parts of each fold.
+    const folds = (p: Puff, count: number, fine = false) => {
+      const start = rnd() * Math.PI * 2;
+      for (let i = 0; i < count; i++) {
+        const angle = start + i * 2.4 + range(-0.35, 0.35);
+        const up = range(-0.22, 0.98), side = Math.sqrt(1 - up * up);
+        const reach = range(0.79, 0.94), k = range(0.26, 0.49);
+        const rx = k * p.rx, ry = k * Math.min(p.ry, Math.max(p.rx, p.rz)), rz = k * p.rz;
+        const q = add({
+          x: p.x + Math.cos(angle) * side * reach * p.rx,
+          y: p.y + up * reach * p.ry,
+          z: p.z + Math.sin(angle) * side * reach * p.rz,
+          rx, ry, rz, base,
+        });
+        if (!fine && Math.min(rx, rz) > 32) folds(q, 3 + Math.floor(rnd() * 3), true);
       }
     };
-    if (s < 45) {
-      // (A little puff: a sphere and a few lobes.)
-      const r = Math.max(14, Math.min(s, H) * 0.95);
-      grow(cx, floor + r * 0.45, cz, r, 1, 0, 1, 0);
+
+    // A wind-stretched skirt ties together the entire silhouette, including
+    // the thin ends. Its underside dips slightly in places along the base.
+    mass(0, 0.14, 0, 0.8, 0.22, 0.76);
+    for (let i = 0; i < 8; i++) {
+      const t = (i + rnd()) * Math.PI / 4;
+      const p = mass(0.68 * Math.cos(t), range(0.09, 0.2), 0.64 * Math.sin(t),
+        range(0.24, 0.39), range(0.11, 0.22), range(0.22, 0.42));
+      p.base -= range(0, 0.05) * h;
+      if (!sea) folds(p, 5, true);
+    }
+
+    // Let the downwind end trail off in overlapping, low billows.
+    // Break up the long edges even when the bank is viewed from above.
+    if (!sea) {
+      const reach = streak ? 0.54 : range(0.37, 0.54);
+      for (let i = 0; i < 4; i++) {
+        const v = (i - 1.5) * 0.23 + range(-0.08, 0.08);
+        const p = mass(range(0.46, 0.59), range(0.085, 0.19), v,
+          reach * range(0.76, 1.1), range(0.07, 0.15), range(0.18, 0.32));
+        folds(p, 7, true);
+      }
+    }
+    const peak = range(-0.44, -0.04), across = range(-0.28, 0.28);
+    if (streak) {
+      // Thin sheets shear off the crown, sweeping back into the low edge.
+      folds(mass(peak, 0.39, across, 0.35, 0.45, 0.55), 13);
+      for (let i = 0; i < 5; i++) {
+        const u = range(-0.36, 0.43), rise = range(0.19, 0.37) * (1 - 0.45 * u);
+        const p = mass(u, rise, range(-0.4, 0.4), range(0.26, 0.53), rise, range(0.23, 0.44));
+        folds(p, 8, true);
+      }
       continue;
     }
-    // (The cores: as round as the box is narrow, a row of them down a long one, a little out of line.)
-    const rCore = Math.min(s * 0.62, H * 0.62);
-    const long = a >= c ? 0 : 2, L = Math.max(a, c) - rCore * 0.7;
-    const nCore = Math.max(1, Math.min(8, Math.round((2 * L) / (rCore * 1.25)) + 1));
-    for (let k = 0; k < nCore; k++) {
-      const t = nCore === 1 ? 0 : (k / (nCore - 1)) * 2 - 1;
-      const r = rCore * range(0.72, 1.1) * (1 - 0.22 * Math.abs(t));
-      const along = t * L + range(-0.15, 0.15) * rCore, side = range(-0.38, 0.38) * s;
-      const x = cx + (long === 0 ? along : side), z = cz + (long === 0 ? side : along);
-      grow(x, floor + r * range(0.3, 0.45), z, r, 0, 0, 1, 0);
+
+    // Broad at the bottom, with a higher head on one side. On a tall cloud
+    // the head leans out over the rising column and catches the sun separately.
+    const tall = h > long * 0.93;
+    const body = mass(peak * 0.7, tall ? 0.32 : 0.39, across, range(0.29, 0.47), tall ? 0.35 : 0.46, range(0.51, 0.69));
+    folds(body, sea ? 9 : 15);
+    if (tall) {
+      folds(mass(peak, 0.66, across + range(-0.15, 0.15), range(0.32, 0.45), 0.27, range(0.41, 0.62)), 16);
+      // A lower tier climbs the side of the column into its crown.
+      folds(mass(peak + 0.32, 0.44, across * 0.65, range(0.28, 0.4), 0.31, 0.42), 12);
+    }
+
+    // Staggered shoulders step down into the base. Adjacent banks in the
+    // sea already overlap on every side, so they need fewer small folds.
+    const n = sea ? 3 : 7;
+    const turn = range(0, Math.PI * 2);
+    for (let j = 0; j < n; j++) {
+      const angle = turn + (j + range(-0.25, 0.25)) * Math.PI * 2 / n;
+      const u = Math.cos(angle) * range(0.38, 0.62), v = Math.sin(angle) * range(0.38, 0.66);
+      const rise = range(0.15, 0.4) * (1 - 0.45 * Math.abs(peak - u));
+      const p = mass(u, rise, v, range(0.25, 0.4), rise * 1.07, range(0.28, 0.49));
+      folds(p, sea ? 5 : 9);
     }
   }
-  if (meta) while (meta.cloud.length < out.length) meta.cloud.push(ci);
   return out;
 }
 

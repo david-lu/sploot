@@ -14,6 +14,7 @@ import { CHAIN_RANGE, Gunners, HIT_RADIUS, type Gunner } from './npcs';
 import { GunnersView } from './npcsView';
 import { GunnerBodies } from './gunnerBody';
 import { Effects } from './effects';
+import { ThreatRing } from './threat';
 import { Sky } from './sky';
 import { SunGlare } from './glare';
 import { Panel } from './panel';
@@ -1012,6 +1013,8 @@ let chainCount = 0;
 /** The slow motion as an execution's blow lands: how long (s, real time) and how slow. */
 const HIT_STOP = 0.35, HIT_STOP_PACE = 0.15;
 let hitStop = 0;
+const threat = new ThreatRing();
+document.body.appendChild(threat.el);
 const markerEl = document.createElement('div');
 markerEl.id = 'execute';
 markerEl.innerHTML = '<i></i><b>F</b>';
@@ -1269,6 +1272,8 @@ function frame(now: number) {
   placeCamera(dt / Math.max(timeScale.value, 1e-3));
   updateHud(dt);
   markExecutable();
+  // (Who's after her: the detection ring round the middle of the picture. Not while she's down, or the HUD's off.)
+  threat.update(gunners, camera, renderer.domElement, dt / Math.max(timeScale.value, 1e-3), flyer.mode !== 'crashed');
   listen();
   collisions();
   BUILDING_SATURATION.value = options.buildingSat;

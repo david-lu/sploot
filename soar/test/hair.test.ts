@@ -1,4 +1,4 @@
-// Nessa's hair (the glider's crop) on its chains, swung by monet's dynamics in the wind as soar steps it: it hangs still when
+// Nessa's layered hair on its chains, swung by monet's dynamics in the wind as soar steps it. It hangs still when
 // the air is still, and streams back off her head (staying outside it) when she flies into the air at speed.
 import { describe, expect, it } from 'vitest';
 import { Dynamics } from '../../monet/src/dynamics';
@@ -23,16 +23,18 @@ async function setup() {
     return { model, J, rest, M, s };
   } finally { globalThis.fetch = real; }
 }
-const ENDS = ['hair_HairA3_end', 'hair_HairB3_end', 'hair_LHairA3_end', 'hair_RHairA3_end', 'hair_LHairB3_end', 'hair_RHairB3_end'];
+const LONG = Array.from({ length: 7 }, (_, i) => 'hair_Long' + i + '_end');
+const ENDS = ['hair_HairA3_end', 'hair_HairB3_end', 'hair_LHairA3_end', 'hair_RHairA3_end', 'hair_LHairB3_end', 'hair_RHairB3_end', ...LONG];
 
 describe('her hair in the wind', () => {
-  it('has its six chains, and hangs as it was made in still air', async () => {
+  it('has thirteen chains and hangs past her waist in still air', async () => {
     const { model, J, rest, M } = await setup();
     for (const e of ENDS) expect(J.some((j) => j.name === e)).toBe(true);
     const dyn = new Dynamics(model, rest, false), W = new Float32Array(rest.length);
     for (let k = 0; k < 120; k++) { W.set(rest); dyn.step(1 / 60, W, M); }
     for (const e of ENDS) {
       const j = J.findIndex((x) => x.name === e);
+      if (LONG.includes(e)) expect(W[j * 16 + 13]).toBeLessThan(W[J.findIndex((x) => x.name === 'hips') * 16 + 13]);
       expect(Math.hypot(W[j * 16 + 12] - rest[j * 16 + 12], W[j * 16 + 13] - rest[j * 16 + 13], W[j * 16 + 14] - rest[j * 16 + 14])).toBeLessThan(0.03);
     }
   });

@@ -1,8 +1,7 @@
 /**
  * The gunners, drawn: a dark figure on each roof with a red lamp over it (to
- * be seen from a distance; orange over one with a launcher), the thin beam it
- * aims along while a shot charges (orange while a launcher locks on), the
- * bolts in flight, and the missiles (small: a dart of a thing, seen mostly by
+ * be seen from a distance; orange over one with a launcher), the bolts in
+ * flight (who's aiming at her is shown on the screen instead: threat.ts), and the missiles (small: a dart of a thing, seen mostly by
  * its flame and its smoke, effects.ts).
  */
 import * as THREE from 'three';
@@ -12,14 +11,13 @@ import { MUZZLE, type Gunner, type Gunners } from './npcs';
 
 const MAX_BOLTS = 96, MAX_MISSILES = 64;
 const RIFLE = new THREE.Color(0xff3020), ROCKET = new THREE.Color(0xff8a14);
-/** How big the figures are drawn (1: her size), and how far above the weapon's real height that puts it. */
-const SIZE = 2, LIFT = MUZZLE * (SIZE - 1);
+/** How big the figures are drawn (1: her size). */
+const SIZE = 2;
 
 export class GunnersView {
   readonly group = new THREE.Group();
   private figures: THREE.InstancedMesh;
   private lamps: THREE.InstancedMesh;
-  private beams: THREE.LineSegments;
   private bolts: THREE.InstancedMesh;
   private missiles: THREE.InstancedMesh;
   private boltMat!: THREE.ShaderMaterial;
@@ -33,7 +31,6 @@ export class GunnersView {
   }
   private index = new Map<Gunner, number>();
   private wasAwake: Gunner[] = [];
-  private blink = false;
   private tmp = { m: new THREE.Matrix4(), q: new THREE.Quaternion(), p: new THREE.Vector3(), Y: new THREE.Vector3(0, 1, 0), size: new THREE.Vector3(SIZE, SIZE, SIZE), none: new THREE.Vector3(0, 0, 0), flat: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2) };
 
   constructor(readonly npcs: Gunners) {
@@ -50,13 +47,6 @@ export class GunnersView {
     this.lamps = new THREE.InstancedMesh(new THREE.SphereGeometry(0.4, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffffff }), n);
     npcs.gunners.forEach((g, i) => this.lamps.setColorAt(i, g.kind === 'rocket' ? ROCKET : RIFLE));
     this.figures.frustumCulled = false; this.lamps.frustumCulled = false;
-    const beamGeo = new THREE.BufferGeometry();
-    beamGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * 6), 3));
-    const beamColour = new Float32Array(n * 6);
-    npcs.gunners.forEach((g, i) => { const c = g.kind === 'rocket' ? ROCKET : RIFLE; beamColour.set([c.r, c.g, c.b, c.r, c.g, c.b], i * 6); });
-    beamGeo.setAttribute('color', new THREE.BufferAttribute(beamColour, 3));
-    this.beams = new THREE.LineSegments(beamGeo, new THREE.LineBasicMaterial({ vertexColors: true }));
-    this.beams.frustumCulled = false;
     // A bolt: a white-hot core in a red glow, as a blaster's is. Two quads to each: one along the bolt, turned about
     // its length to face the camera, and one round one at its middle facing the camera outright (what's seen of a
     // bolt coming straight at her, where the first is edge-on). Added to the picture, bright enough to bloom.
@@ -138,13 +128,13 @@ export class GunnersView {
     ].map((g) => g.toNonIndexed()))!;
     this.missiles = new THREE.InstancedMesh(missile, new THREE.MeshLambertMaterial({ color: 0x5a5e52 }), MAX_MISSILES);
     this.missiles.frustumCulled = false; this.missiles.count = 0;
-    this.group.add(this.figures, this.lamps, this.beams, this.bolts, this.missiles);
+    this.group.add(this.figures, this.lamps, this.bolts, this.missiles);
     npcs.gunners.forEach((g, i) => this.index.set(g, i));
     for (const g of npcs.gunners) this.place(g, false);
     this.update();
   }
 
-  /** One gunner's figure, lamp and beam, put where it is now. */
+  /** One gunner's figure and lamp, put where it is now. */
   private place(g: Gunner, body: boolean) {
     const i = this.index.get(g)!, { m, q, p } = this.tmp;
     // (Down, the plain figure lies on its back, and its lamp's out.)
@@ -154,29 +144,22 @@ export class GunnersView {
     const shown = !body && this.npcs.grounded(g);
     this.figures.setMatrixAt(i, m.compose(p.set(g.pos[0], g.pos[1] + (g.down > 0 ? 0.4 : 0), g.pos[2]), q, shown ? this.tmp.size : this.tmp.none));
     this.lamps.setMatrixAt(i, g.down > 0 ? m.makeScale(0, 0, 0) : m.makeTranslation(g.pos[0], g.pos[1] + (body ? 2.6 : 5), g.pos[2]));
-    // The aiming beam: from the weapon to her while the shot charges, steady at first and flickering as it's about to fire.
-    const pos = this.beams.geometry.getAttribute('position') as THREE.BufferAttribute;
-    const a = this.npcs.muzzle(g), on = g.sees ? Math.max(g.aim, g.burst > 0 ? 1 : 0) : 0, b = on > 0.02 && (on < 0.65 || this.blink) ? g.at : a;
-    pos.setXYZ(i * 2, a[0], a[1] + (body ? 0 : LIFT), a[2]); pos.setXYZ(i * 2 + 1, b[0], b[1], b[2]);
   }
 
   /** Every gunner put where it is now (once the city's walls are what they stand on, say: npcs.ts, onWalls). */
   placeAll() {
     for (const g of this.npcs.gunners) this.place(g, false);
     this.figures.instanceMatrix.needsUpdate = true; this.lamps.instanceMatrix.needsUpdate = true;
-    (this.beams.geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
   }
 
   /** (`bodies`: the gunners drawn as rigged characters this frame, so not as plain figures too.) */
   update(bodies?: Set<Gunner>) {
     const { m, q, p } = this.tmp;
-    this.blink = Math.floor(performance.now() / 55) % 2 === 0;
     // (Only the ones awake can have moved or be aiming: the rest are as they were last drawn.)
     for (const g of this.wasAwake) if (!this.npcs.awake.includes(g)) this.place(g, false);
     this.wasAwake = this.npcs.awake;
     for (const g of this.npcs.awake) this.place(g, !!bodies?.has(g));
     this.figures.instanceMatrix.needsUpdate = true; this.lamps.instanceMatrix.needsUpdate = true;
-    (this.beams.geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
     const n = Math.min(this.npcs.bolts.length, MAX_BOLTS), Z = new THREE.Vector3(0, 0, 1), d = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1);
     for (let i = 0; i < n; i++) {
       const b = this.npcs.bolts[i];

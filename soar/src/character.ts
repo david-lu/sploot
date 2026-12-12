@@ -1,5 +1,5 @@
 /**
- * Emma, animated. On foot and in a jump she moves as monet's Emma does: Kevin
+ * Nessa, animated. On foot and in a jump she moves as monet's Emma does: Kevin
  * Iglesias's hand-keyed idle, walk, run, jump, fall and landing, retargeted
  * onto her by monet's own code (../monet/src/retarget.ts, rig.ts). Flying,
  * she's posed by hand each frame, spread in the suit, and the two are blended
@@ -34,6 +34,7 @@ import { GETUP_CLIP, GETUP_RATE, GETUP_SETTLE, GETUP_WAIT, LANDING_TIME, ATTACKS
 
 import { CMU_BONES, UAL2_BONES } from './clips';
 import { RAG_POINTS, Ragdoll, ragdollReady, warmRagdoll, type RagName, type RagPart } from './ragdoll';
+import { Shawl } from './shawl';
 import type { Vec3 } from './world';
 
 const HEIGHT = 1.7;
@@ -74,14 +75,12 @@ export interface AnimState {
 
 export class Character {
   readonly root = new THREE.Group();
-  /** Her cape-wingsuit, cloth in the world (see updateWings). */
-  readonly wings = new THREE.Group();
-  private capeMesh: THREE.Mesh;
+  readonly wings = new Shawl();
   readonly state: AnimState = { idle: 1, walk: 0, run: 0, sprint: 0, jump: 0, leap: 0, roll: 0, brake: 0, fall: 0, land: 0, suit: 0, speed: 0, phase: 0, sweep: 0, bank: 0, tuck: 0, buffet: 0, gust: 0 };
   /** The pace (m/s) her walk, run and sprint were keyed at, once loaded. */
   readonly pace = { walk: 1.7, run: 3.6, sprint: 6 };
   ready = false;
-  /** For looking at a clip on her (from the console: soar.emma.preview = { clip: 'leapAir', t: 0.5 }). */
+  /** For looking at a clip on her (from the console: soar.nessa.preview = { clip: 'leapR', t: 0.5 }). */
   preview: { clip: string; t: number } | null = null;
 
   private bones = new Map<string, THREE.Bone>();
@@ -103,16 +102,11 @@ export class Character {
   /** Her hair, swinging on its chains (monet's dynamics), in the wind; its joints; the figure (for its matrix); scratch. */
   private dynamics: Dynamics | null = null;
   private hairJoints: number[] = [];
+  private longLocks: number[][] = [];
+  private sharedSwing = new Float32Array(0);
   private figure: THREE.Object3D | null = null;
   private hairWorld = new Float32Array(0);
   private velBefore: Vec3 | null = null;
-  /** Her upper body's surface, as points the cloth is kept a little off (each a vertex of her skin or her top), where they are this frame, and a grid of them by cell. */
-  private surface: [THREE.SkinnedMesh, number][] = [];
-  private surfaceAt = new Float32Array(0);
-  private surfaceGrid = new Map<number, number[]>();
-  private surfaceBox = new Float32Array(6);
-  /** The cape's cloth (see stepSheet). */
-  private cape: Sheet = { P: new Float32Array(0), Q: new Float32Array(0), G: new Float32Array(0), ready: false, at: [0, 0, 0] };
   private readonly m4 = [new THREE.Matrix4(), new THREE.Matrix4(), new THREE.Matrix4()];
   private readonly v3 = new THREE.Vector3();
   private readonly s3 = new THREE.Vector3();
@@ -175,39 +169,19 @@ export class Character {
   /** Each hand's axes in its own frame: along the fingers, the line they curl about, out of the palm, and the thumb's curl. */
   private handAxes = new Map<string, { curl: V3; normal: V3; thumb: V3 }>();
 
-  constructor() {
-    // Her cape-wingsuit, a collar cape: a grid, CAPE.cols across (u: its left edge 0, the middle of her back ½, its right edge 1) by
-    // CAPE.rows down (t: its collar 0, its hem 1). Placed from her bones each frame (updateWings).
-    const { cols: C, rows: Rw } = CAPE, nv = (C + 1) * (Rw + 1), uv = new Float32Array(nv * 2), index: number[] = [];
-    for (let i = 0; i <= Rw; i++) for (let j = 0; j <= C; j++) { uv[(i * (C + 1) + j) * 2] = j / C; uv[(i * (C + 1) + j) * 2 + 1] = i / Rw; }
-    for (let i = 0; i < Rw; i++) for (let j = 0; j < C; j++) { const a = i * (C + 1) + j, b = a + 1, c = a + C + 1, d = c + 1; index.push(a, c, b, b, c, d); }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(nv * 3), 3));
-    geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(nv * 3), 3));
-    geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-    geo.setIndex(index);
-    this.cape.P = new Float32Array(nv * 3); this.cape.Q = new Float32Array(nv * 3); this.cape.G = new Float32Array(nv * 3);
-    this.capeMesh = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ map: clothTexture(), side: THREE.DoubleSide }));
-    this.capeMesh.frustumCulled = false;
-    this.wings.add(this.capeMesh);
-    this.wings.visible = false;
-  }
-
   async load(modelUrl: string, animationsUrl: string, moreUrl: string, leapUrl: string, airUrl: string, movesUrl?: string) {
     const [gltf, target, source, more, leaps, airs] = await Promise.all([new GLTFLoader().loadAsync(modelUrl), loadGltf(modelUrl, { images: false }), loadGltf(animationsUrl), loadGltf(moreUrl), loadGltf(leapUrl), loadGltf(airUrl), ragdollReady]);
     try { warmRagdoll(); } catch { /* (She'll crash without it, a frame slower the first time.) */ }
     const model = gltf.scene;
-    const surfaceMeshes: THREE.SkinnedMesh[] = [];
     model.traverse((o) => {
       if ((o as THREE.Bone).isBone) this.bones.set(o.name, o as THREE.Bone);
       const mesh = o as THREE.SkinnedMesh;
       if (mesh.isSkinnedMesh) {
         mesh.frustumCulled = false;
-        const names = (Array.isArray(mesh.material) ? mesh.material : [mesh.material]).map((m) => m.name);
-        if (names.some((n) => n === 'skin' || n === 'top')) surfaceMeshes.push(mesh);
         const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
         const flat = mats.map((m) => {
           const s = m as THREE.MeshStandardMaterial;
+          if (s.map) s.map.anisotropy = 8;
           return new THREE.MeshLambertMaterial({ map: s.map, color: s.color, alphaTest: s.alphaTest, side: s.side });
         });
         mesh.material = Array.isArray(mesh.material) ? flat : flat[0];
@@ -274,25 +248,14 @@ export class Character {
     model.position.set(0, -this.unit.hips * scale, 0);
     this.root.add(model);
     this.figure = model;
-    // Her upper body's surface, for the cloth to lie on (see bodySurface): her skin's and her top's vertices from her waist to her neck and
-    // out over her shoulders, thinned to one in each cell SURFACE.cell across (in model units, as they rest).
-    {
-      const yOf = (n: string) => this.restWorld[this.index.get(n)! * 16 + 13], xOf = (n: string) => Math.abs(this.restWorld[this.index.get(n)! * 16 + 12]);
-      const y0 = yOf('spine'), y1 = yOf('neck') + 0.02 / scale, x1 = xOf('upperArmL') + 0.09 / scale, cell = SURFACE.cell / scale, seen = new Set<string>();
-      for (const mesh of surfaceMeshes) {
-        const pos = mesh.geometry.getAttribute('position');
-        for (let v = 0; v < pos.count; v++) {
-          const x = pos.getX(v), y = pos.getY(v), z = pos.getZ(v);
-          if (y < y0 || y > y1 || Math.abs(x) > x1) continue;
-          const key = `${Math.floor(x / cell)},${Math.floor(y / cell)},${Math.floor(z / cell)}`;
-          if (seen.has(key)) continue;
-          seen.add(key); this.surface.push([mesh, v]);
-        }
-      }
-      this.surfaceAt = new Float32Array(this.surface.length * 3);
-    }
     // Her hair's chains (hair_*), swung by monet's dynamics: only the hair (no cloth here).
     this.hairJoints = J.map((j, i) => (/^hair_/.test(j.name) && this.boneOf[i] && j.parent >= 0 ? i : -1)).filter((i) => i >= 0);
+    this.longLocks = [];
+    for (const j of this.hairJoints) {
+      const lock = /^hair_Long(\d+)_/.exec(J[j].name);
+      if (lock) (this.longLocks[Number(lock[1])] ??= []).push(j);
+    }
+    this.sharedSwing = new Float32Array(this.longLocks[0]?.length ?? 0);
     if (this.hairJoints.length) {
       this.dynamics = new Dynamics(target, this.restWorld, false);
       this.hairWorld = new Float32Array(this.world.length);
@@ -606,8 +569,8 @@ export class Character {
     const lower = move.rest ? move.weight * (f.hip + this.lowest(this.root.quaternion)) : move.drop;
     this.root.position.set(at[0], at[1] - ground - lower, at[2]);
     this.root.updateMatrixWorld(true);
-    this.swingHair(f, dt);
     this.updateWings(f, dt);
+    this.swingHair(f, dt);
   }
 
   /**
@@ -620,7 +583,7 @@ export class Character {
    */
   private swingHair(f: Flyer, dt: number) {
     const dyn = this.dynamics, fig = this.figure;
-    if (!dyn || !fig || dt <= 0) return;
+    if (!dyn || !fig) return;
     const M = new Float32Array(fig.matrixWorld.elements);
     M[12] = M[13] = M[14] = 0;
     const v = f.vel, sp = Math.hypot(v[0], v[1], v[2]), t = this.time;
@@ -629,19 +592,83 @@ export class Character {
     dyn.wind[1] = f.lift - v[1] + gust * (Math.sin(t * 9.3 + 2) + 0.5 * Math.sin(t * 15.1));
     dyn.wind[2] = -v[2] + gust * (Math.sin(t * 11.7 + 4) + 0.5 * Math.sin(t * 19.9 + 3));
     const vb = this.velBefore ?? v, cap = 40;
-    for (let c = 0; c < 3; c++) dyn.push[c] = -Math.max(-cap, Math.min(cap, (v[c] - vb[c]) / dt));
+    for (let c = 0; c < 3; c++) dyn.push[c] = dt > 0 ? -Math.max(-cap, Math.min(cap, (v[c] - vb[c]) / dt)) : 0;
     this.velBefore = [v[0], v[1], v[2]];
     const W = this.hairWorld;
     W.set(this.world);
     dyn.step(dt, W, M);
     // (Back to each hair bone's own turn and place under its parent.)
     const [pm, jm, lm] = this.m4, q = new THREE.Quaternion();
+    // As she tips her head back, the long layers slide over the collar.
+    // Offset the chain roots in head space, leaving their simulated bends intact.
+    const head = this.index.get('head')!, chest = this.index.get('chest')!;
+    pm.fromArray(W, head * 16).invert().multiply(jm.fromArray(W, chest * 16));
+    const toHead = new THREE.Quaternion().setFromRotationMatrix(pm);
+    const tilt = Math.max(0, -pm.elements[9]);
+    // A shrug raises the collar into the shorter layers. Lift them with
+    // both shoulders, leaving them loose when just one arm swings forward.
+    const toChest = this.wings.quaternion.clone().invert();
+    const shoulderY = (side: string) => this.v3.setFromMatrixPosition(this.bones.get('upperArm' + side)!.matrixWorld)
+      .sub(this.wings.position).applyQuaternion(toChest).y;
+    const shrug = THREE.MathUtils.smoothstep((shoulderY('L') + shoulderY('R')) / 2, -0.024, 0.012);
+    const lift = 0.105 * shrug + 0.046 * this.opened;
+    this.clearShawl(W, chest, tilt);
     for (const j of this.hairJoints) {
       const b = this.boneOf[j]!, p = this.J[j].parent;
       lm.multiplyMatrices(pm.fromArray(W, p * 16).invert(), jm.fromArray(W, j * 16));
       lm.decompose(this.v3, q, this.s3);
       b.position.copy(this.v3);
       b.quaternion.copy(q);
+      if (p === head && !b.name.startsWith('hair_Long') && b.name !== 'hair_HairA1') {
+        if (b.name === 'hair_HairB1') this.v3.set(0, 0.013 + 0.024 * tilt, -0.017 - 0.122 * tilt);
+        else if (b.name.endsWith('B1')) this.v3.set(0, 0.026 + 0.14 * tilt, -0.017 - 0.13 * tilt);
+        else this.v3.set(0, 0.023 + 0.079 * tilt, -0.02 * tilt);
+        this.v3.y += lift;
+        b.position.addScaledVector(this.v3.applyQuaternion(toHead), 1 / this.unit.scale);
+      }
+    }
+  }
+
+  /** Keep the simulated locks above the shawl in the cloth's frame. */
+  private clearShawl(W: Float32Array, chest: number, tilt: number) {
+    const neck = new THREE.Vector3().fromArray(W, this.index.get('neck')! * 16 + 12);
+    const turn = new THREE.Quaternion().setFromRotationMatrix(this.m4[0].fromArray(W, chest * 16));
+    const inv = turn.clone().invert(), scale = this.unit.scale;
+    const point = (j: number, out: THREE.Vector3) =>
+      out.fromArray(W, j * 16 + 12).sub(neck).applyQuaternion(inv).multiplyScalar(scale);
+    const p = new THREE.Vector3(), before = p.clone(), next = p.clone(), dir = p.clone(), rest = p.clone();
+    const q = new THREE.Quaternion();
+    // Comb the long sections together sideways. Sample the free motion
+    // before correcting any links so the result is symmetric in a bank.
+    this.sharedSwing.fill(0);
+    for (const lock of this.longLocks) {
+      point(lock[0], before);
+      for (let i = 0; i + 1 < lock.length; i++) {
+        point(lock[i + 1], next);
+        this.sharedSwing[i] += dir.subVectors(next, before).normalize().x / this.longLocks.length;
+        before.copy(next);
+      }
+    }
+    for (const lock of this.longLocks) {
+      point(lock[0], p);
+      before.copy(p);
+      for (let i = 0; i < lock.length; i++) {
+        if (i + 1 < lock.length) {
+          point(lock[i + 1], next);
+          dir.subVectors(next, before).normalize();
+          before.copy(next);
+          const angle = Math.max(this.wings.hairClearance(p), Math.min(1.4, Math.atan2(-dir.z, -dir.y) + tilt * 0.7));
+          const swing = THREE.MathUtils.lerp(this.sharedSwing[i], dir.x, 0.25 + 0.2 * i / (lock.length - 1));
+          const x = THREE.MathUtils.clamp(swing, -0.48, 0.48), r = Math.sqrt(1 - x * x);
+          dir.set(x, -r * Math.cos(angle), -r * Math.sin(angle));
+          rest.fromArray(this.J[lock[i + 1]].t);
+          dir.multiplyScalar(rest.length() * scale);
+          q.setFromUnitVectors(rest.normalize(), next.copy(dir).normalize()).premultiply(turn);
+        }
+        next.copy(p).multiplyScalar(1 / scale).applyQuaternion(turn).add(neck);
+        this.m4[0].makeRotationFromQuaternion(q).setPosition(next).toArray(W, lock[i] * 16);
+        p.add(dir);
+      }
     }
   }
 
@@ -904,7 +931,6 @@ export class Character {
     this.root.quaternion.copy(q);
     this.root.position.set(...r.centreAt(f.renderAlpha));
     this.root.updateMatrixWorld(true);
-    this.wings.visible = false;
     this.lastMode = f.mode;
     Object.assign(this.state, { jump: 0, leap: 0, fall: 0, suit: 0, land: 0, roll: 0, brake: 0 });
   }
@@ -1177,146 +1203,9 @@ export class Character {
     return count < 3 || !sum ? null : ((sum / count) * N) / this.unit.height;
   }
 
-  // --- The cape-wingsuit.
-
-  /** Her upper body's surface points where they are this frame (skinned), in a grid by cell, for the cloth. */
-  private bodySurface(): Surface {
-    const v = this.v3, at = this.surfaceAt, grid = this.surfaceGrid, c = SURFACE.grid, box = this.surfaceBox;
-    grid.clear();
-    box.set([Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]);
-    this.surface.forEach(([mesh, k], i) => {
-      mesh.getVertexPosition(k, v).applyMatrix4(mesh.matrixWorld);
-      at[i * 3] = v.x; at[i * 3 + 1] = v.y; at[i * 3 + 2] = v.z;
-      box[0] = Math.min(box[0], v.x - SURFACE.off); box[1] = Math.min(box[1], v.y - SURFACE.off); box[2] = Math.min(box[2], v.z - SURFACE.off);
-      box[3] = Math.max(box[3], v.x + SURFACE.off); box[4] = Math.max(box[4], v.y + SURFACE.off); box[5] = Math.max(box[5], v.z + SURFACE.off);
-      const key = cellKey(Math.floor(v.x / c), Math.floor(v.y / c), Math.floor(v.z / c));
-      let list = grid.get(key);
-      if (!list) grid.set(key, (list = []));
-      list.push(i);
-    });
-    return { at, grid, box };
-  }
-
-  private pos(name: string, out = new THREE.Vector3()) { return this.bones.get(name)!.getWorldPosition(out); }
-
-  /**
-   * Her cape-wingsuit, a collar cape, from her bones and as cloth. Its collar
-   * goes round her neck to either side of her throat, tied there by her
-   * cord; from there it lies over her shoulders (the top and front of each)
-   * with a short fall over each upper arm, which goes by the arm itself, and
-   * over her shoulder blades, and falls close down her back and round her
-   * hips to mid-thigh, behind her arms, clear of her chest. Flying, she grips its sides, so spreading her arms
-   * opens it into a wing from her neck, over each shoulder, out to her hands
-   * and back to her lower thighs. Between its cane ribs (RIBS, fanning from
-   * her neck) its hem bows in. Its panels billow away from her (toward her
-   * back flying) with the air, more when she brakes, flutter with the
-   * buffeting and lift in an updraft. The shape worked out here is what the
-   * cloth's drawn to (stepSheet): it hangs and swings on foot, and holds as
-   * a wing flying, never through her.
-   */
-  private updateWings(f: Flyer, dt = 1 / 60) {
-    if (!this.ready) return;
-    this.wings.visible = true;
-    const open = f.mode === 'crashed' ? 0 : this.opened * (1 - 0.5 * f.tuck);
-    const V = THREE.Vector3, P = (n: string) => this.pos(n);
-    const sh = { L: P('upperArmL'), R: P('upperArmR') }, el = { L: P('lowerArmL'), R: P('lowerArmR') }, wr = { L: P('handL'), R: P('handR') };
-    const fing = { L: P('middle1L'), R: P('middle1R') }, neck = P('neck'), hips = P('hips'), leg = { L: P('upperLegL'), R: P('upperLegR') }, knee = { L: P('lowerLegL'), R: P('lowerLegR') };
-    // (Her frame: her left, up her spine, out of her front.)
-    const across = sh.L.clone().sub(sh.R).normalize(), up = neck.clone().sub(hips).normalize();
-    const front = new V().crossVectors(across, up).normalize(), back = front.clone().negate();
-    const at = (q: THREE.Vector3, ...terms: [THREE.Vector3, number][]) => { const r = q.clone(); for (const [v, k] of terms) r.addScaledVector(v, k); return r; };
-    const knots = (x: number, ks: [number, THREE.Vector3][]) => {
-      for (let k = 1; k < ks.length; k++) if (x <= ks[k][0]) { const [a, pa] = ks[k - 1], [b, pb] = ks[k]; return pa.clone().lerp(pb, (x - a) / (b - a)); }
-      return ks[ks.length - 1][1].clone();
-    };
-    const sm = (a: number, b: number, x: number) => { const y = Math.min(1, Math.max(0, (x - a) / (b - a))); return y * y * (3 - 2 * y); };
-    const N0 = at(neck, [up, -0.03]), hipC = at(hips, [up, 0.02]);
-    // (Mid-thigh, each side and between them: the hem's length.)
-    const thigh = { L: leg.L.clone().lerp(knee.L, 0.5), R: leg.R.clone().lerp(knee.R, 0.5) }, thighMid = thigh.L.clone().lerp(thigh.R, 0.5);
-    // (Flying: out to her hands, past her knuckles, where she grips it; and down to her lower thighs.)
-    const grip = { L: fing.L.clone().lerp(wr.L, -0.6), R: fing.R.clone().lerp(wr.R, -0.6) };
-    const low = { L: leg.L.clone().lerp(knee.L, 0.75), R: leg.R.clone().lerp(knee.R, 0.75) }, lowMid = low.L.clone().lerp(low.R, 0.5);
-    // (Out of her back, shoulder blades, arms and thighs as they are, a little off them: it lies over them, however they move.)
-    const caps: [THREE.Vector3, THREE.Vector3, number][] = [[P('spine'), P('chest'), 0.125], [hips.clone().addScaledVector(up, -0.06).addScaledVector(across, 0.07), hips.clone().addScaledVector(up, -0.06).addScaledVector(across, -0.07), 0.125], [P('head'), P('head').addScaledVector(up, 0.12), 0.115], [P('shoulderL'), sh.L, 0.062], [P('shoulderR'), sh.R, 0.062], [sh.L, el.L, 0.056], [sh.R, el.R, 0.056], [el.L, wr.L, 0.047], [el.R, wr.R, 0.047], [leg.L, knee.L, 0.09], [leg.R, knee.R, 0.09]];
-    const ab = new V(), ap = new V(), cp = new V();
-    const pushOut = (q: THREE.Vector3, a: THREE.Vector3, b: THREE.Vector3, r: number) => {
-      ab.subVectors(b, a); ap.subVectors(q, a);
-      const k = Math.min(1, Math.max(0, ap.dot(ab) / ab.lengthSq()));
-      cp.copy(a).addScaledVector(ab, k);
-      const d = q.distanceTo(cp);
-      if (d < r && d > 1e-9) q.sub(cp).multiplyScalar(r / d).add(cp);
-    };
-    const time = this.time, buffet = this.state.buffet, lift = Math.min(1, Math.max(0, f.lift / 8)), airBrake = f.airBrake;
-    const { cols: C, rows: Rw } = CAPE, attr = this.capeMesh.geometry.getAttribute('position') as THREE.BufferAttribute;
-    const pts = [new V(), new V(), new V(), new V()], len = [0, 0, 0, 0], p = new V(), out = new V(), G = this.cape.G;
-    /** A point a little off her upper arm: `t` of the way down it, `theta` round it (degrees: 0 its outside, 90 its front, -90 its back). */
-    const ringOf = (s: 'L' | 'R') => {
-      const side = s === 'L' ? across : across.clone().negate(), a = el[s].clone().sub(sh[s]).normalize();
-      // (Its outside: away from her; for an arm held straight out, up.)
-      const ref = side.clone().lerp(up, Math.abs(a.dot(side)) ** 2), o = ref.addScaledVector(a, -ref.dot(a)).normalize();
-      const fw = new V().crossVectors(a, o); if (fw.dot(front) < 0) fw.negate();
-      return (t: number, theta: number) => { const th = (theta * Math.PI) / 180; return sh[s].clone().lerp(el[s], t).addScaledVector(o, 0.07 * Math.cos(th)).addScaledVector(fw, 0.07 * Math.sin(th)); };
-    };
-    const armRing = { L: ringOf('L'), R: ringOf('R') };
-    for (let j = 0; j <= C; j++) {
-      // (u across it: 0 its left edge, ½ the middle of her back, 1 its right edge; hh, how far out from the middle (0-1); round her neck
-      // from her front, degrees: its edges at the sides of her neck.)
-      const u = j / C, hh = Math.abs(2 * u - 1), s: 'L' | 'R' = u <= 0.5 ? 'L' : 'R', side = s === 'L' ? across : across.clone().negate();
-      const deg = 180 - CAPE_SPAN * hh, ph = (deg * Math.PI) / 180, sn = Math.sin(ph), cs = Math.cos(ph);
-      const dir = front.clone().multiplyScalar(cs).addScaledVector(side, sn);
-      // Its collar: round her neck from the back to either side of her throat (tied there by her cord). Then over her shoulders: its
-      // middle over her shoulder blades, its sides over the top of each shoulder, its edges down onto the front of each.
-      const Cn = at(N0, [dir, 0.08 + 0.012 * Math.max(0, -cs)], [up, 0.02 * Math.max(0, -cs) ** 2 - 0.03 * Math.max(0, cs) ** 2]);
-      const S = at(N0, [dir, (0.09 + 0.045 * Math.max(0, -cs)) * (1 - sn ** 2)], [up, 0.02 * sn ** 2 - 0.05 * Math.max(0, -cs) ** 2])
-        .lerp(at(sh[s], [side, 0.02 + 0.01 * open], [up, 0.055], [front, 0.05 * Math.max(0, cs)]), Math.abs(sn) ** 1.5);
-      // Its hem. On foot: a short fall over the front of each shoulder and the top of each arm, then long behind her arms, down her back
-      // to mid-thigh. Flying: its sides in her hands.
-      // (Over her arm it goes by the arm itself, wherever it's swung: a ring round her upper arm, from its front, over its outside, to its
-      // back, so the arm carries it and never passes through it. Behind her arm it's set back as far as her elbow's swung back.)
-      const frontEdge = armRing[s](0.26, 105), frontSide = armRing[s](0.4, 55);
-      const eb = Math.max(0, el[s].clone().sub(sh[s]).dot(back)) * (1 - sm(128, 170, deg));
-      const onFoot = knots(deg, [[35, frontEdge], [62, frontSide], [92, armRing[s](0.46, 0)], [110, armRing[s](0.46, -65)], [130, at(thigh[s], [side, 0.05], [back, 0.055 + eb])], [180, at(thighMid, [back, 0.075])]]);
-      const flown = knots(deg, [[35, frontEdge], [62, frontSide], [100, at(grip[s], [back, 0.03])], [145, at(low[s], [side, 0.06], [back, 0.05])], [180, at(lowMid, [back, 0.06])]]);
-      const H = onFoot.lerp(flown, open);
-      const rib = Math.abs(Math.sin(Math.PI * RIBS * u));
-      H.lerp(S, 0.045 * rib * sm(110, 130, deg));
-      // Round her hips on the way down (on foot, close behind her; flying, a flat sheet off her back).
-      const ring = at(hipC, [dir, 0.155 + 0.02 * sn ** 2]);
-      const M = S.clone().lerp(H, 0.55).lerp(ring, sm(100, 125, deg) * (1 - open)).addScaledVector(back, 0.04 * open * sm(60, 100, deg));
-      // (A smooth curve through collar, shoulder blades, hips and hem: Catmull-Rom, spaced by length.)
-      pts[0].copy(Cn); pts[1].copy(S); pts[2].copy(M); pts[3].copy(H);
-      for (let k = 1; k < 4; k++) len[k] = len[k - 1] + pts[k].distanceTo(pts[k - 1]) + 1e-6;
-      out.copy(dir).lerp(back, open).normalize();
-      for (let i = 0; i <= Rw; i++) {
-        const t = i / Rw, d = t * len[3];
-        let k = 0; while (k < 2 && d > len[k + 1]) k++;
-        const g = (d - len[k]) / (len[k + 1] - len[k]), g2 = g * g, g3 = g2 * g;
-        const p0 = pts[Math.max(0, k - 1)], p1 = pts[k], p2 = pts[k + 1], p3 = pts[Math.min(3, k + 2)];
-        p.set(0, 0, 0).addScaledVector(p0, -0.5 * g3 + g2 - 0.5 * g).addScaledVector(p1, 1.5 * g3 - 2.5 * g2 + 1).addScaledVector(p2, -1.5 * g3 + 2 * g2 + 0.5 * g).addScaledVector(p3, 0.5 * g3 - 0.5 * g2);
-        const belly = Math.sin(Math.PI * t), panel = 0.6 + 0.4 * rib;
-        const billow = 0.006 * belly + open * belly * panel * (0.035 + 0.07 * airBrake + 0.04 * lift)
-          + (0.2 + open) * belly * buffet * 0.02 * Math.sin(time * 13 + u * 23 + t * 3) + 0.005 * belly * Math.sin(time * 2.1 + u * 9);
-        p.addScaledVector(out, billow);
-        if (i > 0) for (const [a, b, r] of caps) pushOut(p, a, b, r);
-        const o = (i * (C + 1) + j) * 3;
-        G[o] = p.x; G[o + 1] = p.y; G[o + 2] = p.z;
-      }
-    }
-    // The cape as cloth: its collar pinned and, flying, its lower corners in her hands; drawn to its shape gently on foot, hard flying.
-    const surface = this.bodySurface();
-    const degOf = (j: number) => 180 - CAPE_SPAN * Math.abs((2 * j) / C - 1), gripJ = Math.round((C / 2) * (1 - 80 / CAPE_SPAN));
-    stepSheet(this.cape, C, Rw, f, dt, hips, caps, pushOut, surface, {
-      pinned: (j, i) => i === 0 || open > 0.2 && i >= Rw - 1 && (Math.abs(j - gripJ) <= 1 || Math.abs(j - (C - gripJ)) <= 1),
-      // (Where it rests on her shoulders, and its short fall over the front of them and her arms, it stays put, as cloth does on a
-      // shoulder; behind and below, it hangs and swings.)
-      pull: (j, i) => 0.8 + 30 * Math.max(0, 1 - i / (0.3 * Rw)) ** 2 + 14 * (1 - sm(98, 118, degOf(j))) + 45 * open,
-      drag: 0.35 * (1 - 0.6 * open), fall: 1 - open,
-    });
-    attr.array.set(this.cape.P);
-    attr.needsUpdate = true;
-
-    this.capeMesh.geometry.computeVertexNormals();
-    this.capeMesh.geometry.computeBoundingSphere();
+  private updateWings(f: Flyer, dt: number) {
+    const open = f.mode === 'crashed' ? 0 : this.opened;
+    this.wings.pose(this.bones, f, open, this.state.buffet, this.time, dt);
   }
 }
 
@@ -1343,167 +1232,6 @@ const UPPER = new Map<string, 'trunk' | 'arm'>([
   ...['shoulder', 'upperArm', 'lowerArm', 'hand'].flatMap((n) => ['L', 'R'].map((s) => [n + s, 'arm'] as [string, 'arm'])),
 ]);
 const smooth01 = (k: number) => { const x = Math.min(1, Math.max(0, k)); return x * x * (3 - 2 * x); };
-/** A sheet of cloth: its points, where they were a step ago, the shape it's drawn to (set by its owner each frame), and where the frame it's stepped in (her hips) was. */
-interface Sheet { P: Float32Array; Q: Float32Array; G: Float32Array; ready: boolean; at: number[] }
-
-/**
- * Cloth (her cape): a grid of points, cols+1 across by
- * rows+1 down, in sheet.P, stepped toward the shape in sheet.G (Verlet). Its
- * pinned points are put there; the rest keep their momentum, damped by the
- * air (its own movement less hers, `drag` of it: in a frame that travels
- * with her hips), fall under gravity (`fall` of it), are pulled back toward
- * their shape (`pull` a second, by point), are kept no further from their
- * neighbours than they are in that shape (along, down, and two down: so it
- * bunches and folds, but never stretches; `joined` says which rows join),
- * and are kept out of her body (the capsules, and a little off her upper
- * body's surface itself: every other pass). Two steps a frame of four passes
- * each, the links' lengths and the capsules worked out once a frame, the
- * capsules passed by at a glance where they're far, and the surface only
- * looked at near her upper body.
- */
-function stepSheet(sheet: Sheet, cols: number, rows: number, f: Flyer, dt: number, hips: THREE.Vector3, caps: [THREE.Vector3, THREE.Vector3, number][], _pushOut: unknown, surface: Surface,
-  o: { pinned: (j: number, i: number) => boolean; pull: (j: number, i: number) => number; drag: number; fall: number; joined?: (i: number, i2: number) => boolean }) {
-  const W = cols + 1, n = W * (rows + 1), X = sheet.P, Y = sheet.Q, G = sheet.G;
-  // (Carried along with her hips; started afresh where she's put somewhere new.)
-  const moved = sheet.ready ? Math.hypot(hips.x - sheet.at[0], hips.y - sheet.at[1], hips.z - sheet.at[2]) : Infinity;
-  if (moved > 3) { X.set(G); Y.set(G); sheet.ready = true; }
-  else {
-    const dx = hips.x - sheet.at[0], dy = hips.y - sheet.at[1], dz = hips.z - sheet.at[2];
-    for (let k = 0; k < n; k++) { X[k * 3] += dx; X[k * 3 + 1] += dy; X[k * 3 + 2] += dz; Y[k * 3] += dx; Y[k * 3 + 1] += dy; Y[k * 3 + 2] += dz; }
-  }
-  sheet.at = [hips.x, hips.y, hips.z];
-  const SUB = 2, PASSES = 4, h = Math.min(Math.max(dt, 0), 1 / 20) / SUB;
-  if (h <= 0) return;
-  const wind = [-f.vel[0] * o.drag, (f.lift - f.vel[1]) * o.drag, -f.vel[2] * o.drag];
-  const keep = Math.pow(0.965, h * 60), fall = 9.8 * o.fall * h * h;
-  const pulls = new Float32Array(n);
-  for (let i = 0; i <= rows; i++) for (let j = 0; j <= cols; j++) pulls[i * W + j] = 1 - Math.exp(-o.pull(j, i) * h);
-  const pin = new Uint8Array(n);
-  for (let i = 0; i <= rows; i++) for (let j = 0; j <= cols; j++) pin[i * W + j] = o.pinned(j, i) ? 1 : 0;
-  // (The links, and their lengths in its shape, once a frame: along, down, and two down.)
-  const links: number[] = [];
-  for (let i = 0; i <= rows; i++) for (let j = 0; j <= cols; j++) {
-    const ka = i * W + j;
-    for (const [dj, di] of [[1, 0], [0, 1], [0, 2]] as const) {
-      const j2 = j + dj, i2 = i + di;
-      if (j2 > cols || i2 > rows || (di && o.joined && !o.joined(i, i2))) continue;
-      const kb = i2 * W + j2;
-      if (pin[ka] && pin[kb]) continue;
-      links.push(ka, kb);
-    }
-  }
-  const L = new Float32Array(links.length / 2);
-  for (let l = 0; l < L.length; l++) { const a = links[l * 2] * 3, b = links[l * 2 + 1] * 3; L[l] = Math.hypot(G[a] - G[b], G[a + 1] - G[b + 1], G[a + 2] - G[b + 2]) * 1.02; }
-  // (The capsules as numbers: one end, the way to the other and its length squared, the radius kept off; and a ball round each, to pass by quickly.)
-  const nc = caps.length, C = new Float32Array(nc * 12);
-  caps.forEach(([a, b, r], k) => {
-    const o2 = k * 12, rr = r + 0.005;
-    C[o2] = a.x; C[o2 + 1] = a.y; C[o2 + 2] = a.z; C[o2 + 3] = b.x - a.x; C[o2 + 4] = b.y - a.y; C[o2 + 5] = b.z - a.z;
-    C[o2 + 6] = C[o2 + 3] ** 2 + C[o2 + 4] ** 2 + C[o2 + 5] ** 2 || 1e-12; C[o2 + 7] = rr;
-    C[o2 + 8] = (a.x + b.x) / 2; C[o2 + 9] = (a.y + b.y) / 2; C[o2 + 10] = (a.z + b.z) / 2; C[o2 + 11] = (Math.sqrt(C[o2 + 6]) / 2 + rr) ** 2;
-  });
-  const sb = surface.box, q = new THREE.Vector3();
-  const collide = () => {
-    for (let k = 0; k < n; k++) {
-      if (pin[k]) continue;
-      const p = k * 3;
-      let x = X[p], y = X[p + 1], z = X[p + 2];
-      for (let c = 0; c < nc; c++) {
-        const o2 = c * 12;
-        if ((x - C[o2 + 8]) ** 2 + (y - C[o2 + 9]) ** 2 + (z - C[o2 + 10]) ** 2 > C[o2 + 11]) continue;
-        const px = x - C[o2], py = y - C[o2 + 1], pz = z - C[o2 + 2];
-        let t = (px * C[o2 + 3] + py * C[o2 + 4] + pz * C[o2 + 5]) / C[o2 + 6];
-        t = t < 0 ? 0 : t > 1 ? 1 : t;
-        const cx = C[o2] + C[o2 + 3] * t, cy = C[o2 + 1] + C[o2 + 4] * t, cz = C[o2 + 2] + C[o2 + 5] * t;
-        const ex = x - cx, ey = y - cy, ez = z - cz, d2 = ex * ex + ey * ey + ez * ez, r = C[o2 + 7];
-        if (d2 < r * r && d2 > 1e-18) { const kk = r / Math.sqrt(d2); x = cx + ex * kk; y = cy + ey * kk; z = cz + ez * kk; }
-      }
-      if (x > sb[0] && x < sb[3] && y > sb[1] && y < sb[4] && z > sb[2] && z < sb[5]) { q.set(x, y, z); offSurface(q, surface); x = q.x; y = q.y; z = q.z; }
-      X[p] = x; X[p + 1] = y; X[p + 2] = z;
-    }
-  };
-  for (let s = 0; s < SUB; s++) {
-    for (let k = 0; k < n; k++) {
-      const p = k * 3;
-      if (pin[k]) { X[p] = Y[p] = G[p]; X[p + 1] = Y[p + 1] = G[p + 1]; X[p + 2] = Y[p + 2] = G[p + 2]; continue; }
-      const pl = pulls[k];
-      for (let c = 0; c < 3; c++) {
-        const air = wind[c] * h, v = (X[p + c] - Y[p + c] - air) * keep + air;
-        Y[p + c] = X[p + c];
-        let nx = X[p + c] + v;
-        if (c === 1) nx -= fall;
-        X[p + c] = nx + (G[p + c] - nx) * pl;
-      }
-    }
-    for (let it = 0; it < PASSES; it++) {
-      for (let l = 0; l < L.length; l++) {
-        const ka = links[l * 2], kb = links[l * 2 + 1], a = ka * 3, b = kb * 3;
-        const ex = X[b] - X[a], ey = X[b + 1] - X[a + 1], ez = X[b + 2] - X[a + 2], d2 = ex * ex + ey * ey + ez * ez, Ll = L[l];
-        if (d2 <= Ll * Ll || d2 < 1e-18) continue;
-        const d = Math.sqrt(d2), k = (d - Ll) / d, wa = pin[ka] ? 0 : pin[kb] ? 1 : 0.5, wb = pin[kb] ? 0 : pin[ka] ? 1 : 0.5;
-        X[a] += ex * k * wa; X[a + 1] += ey * k * wa; X[a + 2] += ez * k * wa;
-        X[b] -= ex * k * wb; X[b + 1] -= ey * k * wb; X[b + 2] -= ez * k * wb;
-      }
-      // (Out of her body every other pass, and last.)
-      if (it % 2 === 1) collide();
-    }
-  }
-}
-
-/** Her upper body's surface for the cloth: how far apart its points are (m), how far off them the cloth's kept (m: more than that, so the cloth between its own points, a few cm apart, stays off her too), and the cell of the grid they're found by (no smaller than that). */
-const SURFACE = { cell: 0.025, off: 0.03, grid: 0.032 };
-interface Surface { at: Float32Array; grid: Map<number, number[]>; box: Float32Array }
-const cellKey = (x: number, y: number, z: number) => ((x * 73856093) ^ (y * 19349663) ^ (z * 83492791)) | 0;
-/** A point moved off her surface: out from each surface point nearer than SURFACE.off, to that far. */
-function offSurface(q: THREE.Vector3, s: Surface) {
-  const c = SURFACE.grid, r = SURFACE.off, cx = Math.floor(q.x / c), cy = Math.floor(q.y / c), cz = Math.floor(q.z / c);
-  for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
-    const list = s.grid.get(cellKey(cx + dx, cy + dy, cz + dz));
-    if (!list) continue;
-    for (const i of list) {
-      const ex = q.x - s.at[i * 3], ey = q.y - s.at[i * 3 + 1], ez = q.z - s.at[i * 3 + 2], d = Math.hypot(ex, ey, ez);
-      if (d < r && d > 1e-9) { const k = r / d; q.set(s.at[i * 3] + ex * k, s.at[i * 3 + 1] + ey * k, s.at[i * 3 + 2] + ez * k); }
-    }
-  }
-}
-
-/** The cape's grid: columns across (its left edge to its right), rows down (collar to hem). */
-const CAPE = { cols: 56, rows: 20 };
-/** How far round her neck it goes each way from the middle of her back (degrees): to either side of her throat. */
-const CAPE_SPAN = 145;
-/** Its cane ribs, fanning from her neck: its hem bows in between them. */
-const RIBS = 6;
-/**
- * The cape's cloth: indigo, a faint weave, its cane ribs a shade
- * lighter, a saffron cord along its collar, and at its hem a saffron band
- * with the indigo wind chevron (her people's updraft mark, as on her sash).
- * u across it (edge to edge), v down (collar 0 to hem 1).
- */
-function clothTexture() {
-  const W = 1024, H = 256, px = new Uint8Array(W * H * 4);
-  const indigo = [47, 63, 110], rib = [79, 98, 156], saffron = [224, 164, 58], cream = [232, 220, 196];
-  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-    const u = x / W, v = y / H, weave = 0.94 + 0.06 * (((x >> 1) + (y >> 1)) % 2);
-    let c = indigo;
-    const toRib = Math.abs(u * RIBS - Math.round(u * RIBS)) * (W / RIBS);
-    if (toRib < 2.5 && v < 0.86) c = rib;
-    if (v < 0.035) c = saffron;
-    if (v > 0.86) {
-      const h = (v - 0.86) / 0.14, q = (x % 32) / 32, zig = 0.3 + 0.4 * Math.abs(2 * q - 1);
-      c = h < 0.12 || h > 0.9 ? cream : Math.abs(h - zig) < 0.1 ? indigo : saffron;
-    }
-    for (let k = 0; k < 3; k++) px[(y * W + x) * 4 + k] = Math.round(c[k] * weave);
-    px[(y * W + x) * 4 + 3] = 255;
-  }
-  const tex = new THREE.DataTexture(px, W, H, THREE.RGBAFormat);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.ClampToEdgeWrapping; tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.generateMipmaps = true; tex.minFilter = THREE.LinearMipmapLinearFilter; tex.magFilter = THREE.LinearFilter;
-  tex.anisotropy = 4;
-  tex.needsUpdate = true;
-  return tex;
-}
-
 // --- Quaternions ([x, y, z, w]).
 type V3 = [number, number, number];
 const FINGERS = ['thumb', 'index', 'middle', 'ring', 'pinky'] as const;

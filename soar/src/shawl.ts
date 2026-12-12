@@ -1,0 +1,348 @@
+import * as THREE from 'three';
+import type { Flyer } from './flight';
+import { CapeCloth, sample } from './capeCloth';
+
+/**
+ * One continuous wrap. The top edge sits around the neck, the lower edge
+ * runs from the breast over both arms to a point behind the calves. The
+ * same two places in that edge slide out to her hands as she spreads it.
+ *
+ * Work in metres in the chest's frame, with the neck as origin. Each half
+ * has twelve intervals, from the front fold (0), over the arm (5), to the
+ * centre of her back (12). The extra column closes the UV seam in front.
+ */
+const HALF = 12, ARM = 5, SUB = 4, COLS = 2 * HALF * SUB, ROWS = 32;
+const V = THREE.Vector3, { lerp, smoothstep, clamp } = THREE.MathUtils;
+type Point = THREE.Vector3;
+type Air = Pick<Flyer, 'vel' | 'tuck' | 'lift' | 'airBrake'>;
+type Rail = [Point, Point, Point, Point, Point];
+
+/** Keep the fabric just outside the moving arms and legs between the guides. */
+function capsule(start: Point, end: Point, radius: number, tip = radius) {
+  const axis = end.clone().sub(start), length2 = axis.lengthSq() || 1;
+  const offset = new V();
+  return (p: Point) => {
+    offset.subVectors(p, start);
+    const t = clamp(offset.dot(axis) / length2, 0, 1);
+    const r = lerp(radius, tip, t);
+    const d = offset.addScaledVector(axis, -t).lengthSq();
+    if (d < r * r && d > 1e-12) p.addScaledVector(offset, r / Math.sqrt(d) - 1);
+  };
+}
+
+export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMaterial> {
+  private readonly ring = Array.from({ length: 2 * HALF }, () => new V());
+  private readonly cloth = new CapeCloth(ARM + 1, 2 * HALF - ARM - 1);
+  private readonly lastHip = new V();
+  private hemAngle = 0;
+
+  /** Lowest direction a lock of hair can take from p. Look a little
+   * beyond the next joint so the strands round the moving folds. */
+  hairClearance(p: Point) {
+    const a = this.geometry.attributes.position;
+    let angle = -0.65;
+    for (let i = 0; i <= ROWS; i += 2) for (let j = (ARM + 1) * SUB; j <= COLS - (ARM + 1) * SUB; j += 2) {
+      const v = i * (COLS + 1) + j;
+      const x = a.getX(v) - p.x, y = p.y - a.getY(v), z = p.z - a.getZ(v);
+      const r2 = y * y + z * z;
+      if (Math.abs(x) > 0.08 || r2 > 0.24 ** 2 || (y < 0 && z < 0)) continue;
+      const r = Math.sqrt(r2);
+      const pad = 0.067 - x * x * 5;
+      const tangent = Math.atan2(z, y) + Math.asin(Math.min(1, pad / Math.max(r, 1e-5)));
+      angle = Math.max(angle, tangent - 5 * Math.max(0, r - 0.15));
+    }
+    return Math.min(1.75, angle);
+  }
+
+  constructor() {
+    const geo = new THREE.BufferGeometry(), count = (COLS + 1) * (ROWS + 1);
+    super(geo, new THREE.MeshLambertMaterial({ map: clothTexture(), side: THREE.DoubleSide }));
+    const uv = new Float32Array(count * 2), index: number[] = [];
+    for (let i = 0; i <= ROWS; i++) for (let j = 0; j <= COLS; j++) {
+      const a = i * (COLS + 1) + j, c = a + COLS + 1;
+      uv[2 * a] = j / COLS;
+      uv[2 * a + 1] = i / ROWS;
+      if (i < ROWS && j < COLS) index.push(a, c, a + 1, a + 1, c, c + 1);
+    }
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(count * 3), 3).setUsage(THREE.DynamicDrawUsage));
+    geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(count * 3), 3).setUsage(THREE.DynamicDrawUsage));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    geo.setIndex(index);
+    this.visible = false;
+    this.frustumCulled = false;
+  }
+
+  pose(bones: ReadonlyMap<string, THREE.Bone>, f: Air, open: number, buffet: number, time: number, dt: number) {
+    bones.get('neck')!.getWorldPosition(this.position);
+    bones.get('chest')!.getWorldQuaternion(this.quaternion);
+    const inv = this.quaternion.clone().invert();
+    const bone = (name: string) => new V().setFromMatrixPosition(bones.get(name)!.matrixWorld).sub(this.position).applyQuaternion(inv);
+    // First she gathers her arms in, then the ends slide down to her hands.
+    const deploy = smoothstep(open, 0.33, 1), spread = deploy * (1 - 0.72 * f.tuck);
+    const hip = new V().setFromMatrixPosition(bones.get('hips')!.matrixWorld);
+    const reset = !this.visible || hip.distanceTo(this.lastHip) > 3 + Math.hypot(...f.vel) * dt;
+    if (reset) this.hemAngle = 0;
+    this.lastHip.copy(hip);
+    const { rails, limbs } = this.drape(bone, deploy, spread, dt);
+    const folds = this.cloth.step(rails, inv, f, spread, buffet, time, dt, reset);
+    const camber = 0.044 + 0.08 * f.airBrake + 0.05 * clamp(f.lift / 8, 0, 1);
+    this.updateSurface(folds, limbs, spread, camber);
+    this.visible = true;
+  }
+
+  /** The guide curves of the wrap, and the limbs it has to clear between them. */
+  private drape(bone: (name: string) => Point, deploy: number, spread: number, dt: number) {
+    const hips = bone('hips'), spine = bone('spine');
+    const bend = smoothstep(hips.z, 0.12, 0.2);
+    const rails: Rail[] = [], seat = hips.clone().add(new V(0, -0.08, 0));
+    const limbs = [capsule(seat, hips, 0.138, 0.111)];
+    // Below the waist the cloth swings in an arc over the trailing foot.
+    // Lift with the heel immediately, then settle as the foot comes down.
+    const clearance = (p: Point) => Math.atan2(-p.z, Math.max(0.2, -p.y - 0.28));
+    let kick = 0;
+    const leg = (side: string) => {
+      const knee = bone('lowerLeg' + side), ankle = bone('foot' + side), toe = bone('toe' + side);
+      limbs.push(capsule(bone('upperLeg' + side), knee, 0.092, 0.06), capsule(knee, ankle, 0.066, 0.045));
+      if (ankle.z < -0.35) {
+        const heel = ankle.clone().addScaledVector(new V(0, 0.06, -0.05), smoothstep(-ankle.z, 0.38, 0.6));
+        limbs.push(capsule(heel, toe, 0.105, 0.095));
+      }
+      kick = Math.max(kick, clearance(knee), clearance(ankle), clearance(toe));
+      return knee.clone().lerp(ankle, 0.55);
+    };
+    const midCalf = leg('L').lerp(leg('R'), 0.5);
+    // When a foot swings up towards her back the sole can rise above the
+    // ankle. Leave room for it under the low folds as they catch up.
+    const heel = Math.min(1.5, kick + 0.2 * smoothstep(kick, 0.38, 0.9));
+    this.hemAngle = Math.max(heel * (1 - deploy), this.hemAngle * Math.exp(-6 * dt));
+    const down = Math.cos(this.hemAngle), rearward = Math.sin(this.hemAngle);
+    let thrownBack = 0;
+    for (const side of ['L', 'R'] as const) {
+      const sign = side === 'L' ? 1 : -1;
+      const column = (j: number) => (2 * HALF + sign * j) % (2 * HALF);
+      const at = (x: number, y: number, z: number) => new V(sign * x, y, z);
+
+      const shoulder = bone('upperArm' + side), elbow = bone('lowerArm' + side), wrist = bone('hand' + side);
+      const finger = bone('middle1' + side);
+      limbs.push(capsule(shoulder, elbow, 0.055, 0.05), capsule(elbow, wrist, 0.063, 0.042),
+        capsule(wrist, finger, 0.039, 0.034), capsule(wrist, bone('thumb3' + side), 0.038, 0.036));
+      const along = elbow.clone().sub(shoulder).normalize();
+      const out = at(1, 0, 0).applyQuaternion(new THREE.Quaternion().setFromUnitVectors(at(0, -1, 0), along));
+      const front = new V().crossVectors(along, out).multiplyScalar(sign);
+      const grip = wrist.clone().lerp(finger, 1.25).addScaledVector(out, 0.075).addScaledVector(front, -0.038);
+
+      // Her clavicles rise in a leap, and the material lifts over the
+      // leading shoulder as the arm swings forwards.
+      const rise = Math.max(0, shoulder.y + 0.03);
+      const set = (j: number, ...points: Rail) => {
+        const over = 1 - smoothstep(Math.abs(j - ARM), 1, 4);
+        points[0].y += rise * over * 0.3;
+        points[1].y += over * (rise + 0.019 * Math.max(0, along.z));
+        points[1].z += over * (shoulder.z + 0.013);
+        // On a high bank the wing passes between the neck and raised arm.
+        if (j >= 3 && j <= 7) {
+          const bank = spread * smoothstep(along.y, 0.25, 0.7);
+          points[1].lerp(points[0].clone().lerp(points[2], 0.48), bank);
+        }
+        rails[column(j)] = points;
+      };
+      const arm = (t: number, x: number, z: number) => shoulder.clone().lerp(elbow, t).addScaledVector(out, x).addScaledVector(front, z);
+      const forearm = (t: number, x: number, z: number) => elbow.clone().lerp(wrist, t).addScaledVector(out, x).addScaledVector(front, z);
+      const onArm = (t: number, x: number, z: number, wing: Point) => arm(t, 0.84 * x, 0.86 * z).lerp(wing, spread);
+
+      // A scoop under the toggle, draped across the chest. The fabric
+      // rolls back at the collar and slopes gently out over the clavicles.
+      set(0, at(0, -0.051, 0.065), at(0, -0.081, 0.104), at(0, -0.119, 0.137), at(0, -0.165 + bend * 0.02, 0.147), at(0, -0.203 + bend * 0.047, 0.14));
+      set(1, at(0.031, -0.03, 0.057), at(0.052, -0.062, 0.091), at(0.054, -0.098, 0.12), at(0.055, -0.134, 0.137), at(0.056, -0.168 + bend * 0.023, 0.133));
+      set(2, at(0.047, -0.012, 0.037), at(0.086, -0.034, 0.067), at(0.097, -0.069, 0.095), at(0.104, -0.109, 0.111), at(0.105, -0.15, 0.106));
+      set(3, at(0.055, 0.006, 0.026), at(0.106, -0.012, 0.05),
+        onArm(0.18, 0.006, 0.084, arm(0.23, 0.016, 0.072)),
+        onArm(0.39, 0.009, 0.085, arm(0.56, 0.018, 0.067)),
+        onArm(0.59, 0.01, 0.086, arm(0.95, 0.018, 0.058)));
+      set(4, at(0.057, 0.017, 0.015), at(0.127, 0.005, 0.028),
+        onArm(0.21, 0.053, 0.056, arm(0.32, 0.054, 0.04)),
+        onArm(0.46, 0.06, 0.057, arm(0.88, 0.052, 0.036)),
+        onArm(0.69, 0.064, 0.062, forearm(0.6, 0.061, 0.036)));
+      set(ARM, at(0.058, 0.021, -0.002), at(0.141, 0.009, -0.012),
+        onArm(0.24, 0.074, 0, arm(0.52, 0.068, -0.004)),
+        onArm(0.5, 0.079, 0, forearm(0.12, 0.078, -0.013)),
+        onArm(0.83, 0.082, 0.002, grip));
+
+      // The rear of the same fold opens away from the arm in a long
+      // diagonal to the tip. A backswing carries the fold with the elbow.
+      const trail = Math.max(0, -elbow.z - 0.025);
+      const back = (k: number) => {
+        const s = (k - ARM) / (HALF - ARM), drop = 0.83 * s;
+        const hem = at(0.26 * (1 - s ** 2.25), -0.235 - drop * down, -0.124 - 0.026 * s - drop * rearward);
+        hem.z -= trail * (1 - s * s);
+        hem.x += hips.x * s;
+        hem.z = Math.min(hem.z, hips.z - 0.146);
+        const wing = grip.clone().lerp(midCalf, s);
+        wing.y -= 0.035 * Math.sin(s * Math.PI) + 0.045 * s;
+        wing.z -= 0.176 * s + 0.125 * Math.sin(s * Math.PI);
+        return hem.lerp(wing, spread);
+      };
+      const elbowFold = arm(0.86, 0.065, -0.08);
+      elbowFold.z = Math.min(elbowFold.z, elbow.z - 0.075);
+      set(6, at(0.057, 0.023, -0.017), at(0.139, 0.003, -0.051),
+        onArm(0.26, 0.057, -0.055, arm(0.45, 0.04, -0.063)),
+        onArm(0.61, 0.073, -0.08, arm(0.97, 0.01, -0.114)),
+        elbowFold.lerp(back(6), spread)
+          .addScaledVector(out, 0.116 * Math.sin(deploy * Math.PI)));
+      set(7, at(0.058, 0.021, -0.034), at(0.124, -0.008, -0.077),
+        onArm(0.33, 0.023, -0.102, arm(0.32, 0, -0.111)),
+        arm(0.82, 0.047, -0.128).lerp(back(7), 0.29).lerp(arm(1, 0, -0.107).add(at(-0.01, -0.058, 0)), spread),
+        back(7));
+      for (let j = 8; j <= HALF; j++) {
+        const u = (HALF - j) / 4, hem = back(j);
+        const yoke = at(0.112 * u, -0.067 + 0.043 * u * u, -0.106 + 0.014 * u - 0.11 * trail * u * u);
+        const waist = at(0.153 * u, -0.255 + 0.09 * u, -0.112 - trail * u ** 3 * 0.75);
+        waist.x += spine.x;
+        const mid = waist.clone().lerp(hem, 0.5);
+        mid.z = Math.min(mid.z, hips.z - 0.167 - trail * u ** 3);
+        const neckline = at(0.049 * u, 0.021, -0.064 + 0.019 * u * u);
+        waist.lerp(yoke.clone().lerp(hem, 0.31), spread);
+        mid.lerp(yoke.clone().lerp(hem, 0.64), spread);
+        set(j, neckline, yoke, waist, mid, hem);
+      }
+      // A backswing across the spine lifts the fabric off the back.
+      const behind = (1 - smoothstep(elbow.x * sign, 0.126, 0.19)) * smoothstep(-elbow.z, 0.12, 0.2);
+      if (behind > 0) {
+        thrownBack = Math.max(thrownBack, behind * (0.1 - Math.min(wrist.z, elbow.z, finger.z)));
+        for (let i = 1; i < 5; i++) {
+          const point = rails[column(3)][i];
+          point.z = lerp(point.z, 0.095, behind);
+        }
+      }
+      // With her arms overhead (rolls and getting up), the fabric slips
+      // in from the shoulders to the gap either side of her neck.
+      // An elbow held out to the side on a sprint still carries the shawl.
+      const reaching = smoothstep(along.z, 0.65, 0.9) * smoothstep(along.y, -0.33, -0.23)
+        * (1 - smoothstep(elbow.x * sign, 0.16, 0.2) * (1 - smoothstep(shoulder.y, -0.015, -0.006)));
+      const raised = Math.max(reaching, smoothstep(along.y, 0.04, 0.5)) * (1 - spread);
+      if (raised > 0) {
+        const gather = (j: number, edge: Point) => {
+          const path = rails[column(j)];
+          for (let i = 1; i <= 4; i++) {
+            const q = path[0].clone().lerp(edge, i / 4);
+            q.y += 0.008 * Math.sin(i * Math.PI / 4);
+            q.z += (j < ARM ? 1 : -1) * 0.014 * Math.sin(i * Math.PI / 4);
+            path[i].lerp(q, raised);
+          }
+        };
+        gather(2, at(0.077, -0.121, 0.131));
+        gather(3, at(0.074, -0.057, 0.105));
+        gather(4, at(0.062, 0.018, 0.058));
+        gather(5, at(0.065, 0.058, 0));
+        gather(6, at(0.075, 0.029, -0.075));
+        gather(7, at(0.142, -0.16, -0.16));
+      }
+    }
+
+    if (thrownBack > 0) {
+      for (let j = 7; j <= 2 * HALF - 7; j++) {
+        for (let i = 1; i <= 4; i++) {
+          const point = rails[j][i];
+          point.z = Math.min(point.z, -thrownBack * (i === 1 ? 0.49 : 1));
+        }
+      }
+    }
+    return { rails, limbs };
+  }
+
+  private updateSurface(rails: Point[][], limbs: ReturnType<typeof capsule>[], spread: number, camber: number) {
+    const position = this.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const p = new V(), ring = this.ring, n = ring.length;
+    for (let i = 0; i <= ROWS; i++) {
+      const t = i / ROWS;
+      const billow = camber * Math.sin(t * Math.PI);
+      const lip = smoothstep(t, 0.14, 0.31) * (1 - smoothstep(t, 0.31, 0.39));
+      const cowl = 0.007 * Math.sin(t * Math.PI * 6) * Math.sin(t * Math.PI);
+      for (let k = 0; k < n; k++) sample(rails[k], t, ring[k]);
+      for (let j = 0; j <= COLS; j++) {
+        // A periodic cubic spline across the folds, including both centres.
+        const u = j / SUB, k = Math.floor(u), a = u - k, b = 1 - a;
+        p.set(0, 0, 0)
+          .addScaledVector(ring[(k + n - 1) % n], b ** 3 / 6)
+          .addScaledVector(ring[k % n], (4 - 6 * a * a + 3 * a ** 3) / 6)
+          .addScaledVector(ring[(k + 1) % n], (4 - 6 * b * b + 3 * b ** 3) / 6)
+          .addScaledVector(ring[(k + 2) % n], a ** 3 / 6);
+        const d = Math.abs(HALF - u), rear = 1 - smoothstep(d, 4, 7);
+        const fold = Math.cos(d * 3.7 + t * 0.85);
+        p.z -= rear * (0.014 * fold * Math.sin(t * 2.45) * (1 - spread) + spread * billow);
+        p.y += rear * t * t * 0.004 * fold;
+        // Return the top fold over the fabric below the collar.
+        const chest = 1 - smoothstep(HALF - d, 1, 4.5);
+        p.z += (cowl + 0.012 * lip) * chest - 0.013 * lip * rear;
+        p.y += lip * (0.003 - 0.009 * chest - 0.014 * rear);
+        p.x += (j < COLS / 2 ? 1 : -1) * 0.004 * lip * (1 - rear - chest);
+        for (const outside of limbs) outside(p);
+        position.setXYZ(i * (COLS + 1) + j, p.x, p.y, p.z);
+      }
+    }
+    position.needsUpdate = true;
+    this.geometry.computeVertexNormals();
+    // The two UVs at the front fold share one surface normal.
+    const normals = this.geometry.getAttribute('normal') as THREE.BufferAttribute;
+    for (let i = 0; i <= ROWS; i++) {
+      const a = i * (COLS + 1), b = a + COLS;
+      p.fromBufferAttribute(normals, a).add(ring[0].fromBufferAttribute(normals, b)).normalize();
+      normals.setXYZ(a, p.x, p.y, p.z);
+      normals.setXYZ(b, p.x, p.y, p.z);
+    }
+  }
+}
+
+/** Indigo wool with a turned collar, an updraft mark down the centre
+ * and a saffron border woven with the chevrons on her sash. */
+function clothTexture() {
+  const W = 1024, H = 512, pixels = new Uint8Array(W * H * 4);
+  const navy = [27, 35, 70], indigo = [56, 79, 143], blue = [101, 133, 188];
+  const gold = [235, 166, 60], cream = [255, 229, 176];
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const u = (x + 0.5) / W, v = (y + 0.5) / H, d = Math.abs(2 * u - 1);
+    let color = indigo;
+    let value = 1 - 0.26 * v;
+    // Turned edge, with a thin line of stitching either side.
+    if (v < 0.022) color = gold;
+    else if (v < 0.039) color = navy;
+    else if (v < 0.052) color = cream;
+    if (v < 0.32) value += 0.06;
+    if (v > 0.295 && v < 0.31) color = blue;
+    if (v > 0.32 && v < 0.46) value *= 0.68 + 0.32 * smoothstep(v, 0.33, 0.46);
+    // The glider emblem, a pair of swept wings round a lozenge.
+    const emblem = (v - 0.56) * 1.55 + 0.633;
+    const mark = emblem + 0.92 * d;
+    if (d < 0.196 && emblem > 0.4) {
+      if (mark > 0.58 && mark < 0.66 - 0.41 * d) color = blue;
+      if (mark > 0.682 && mark < 0.723 - 0.27 * d) color = blue;
+      if (d < 0.035 && emblem > 0.5 && emblem < 0.73) color = indigo;
+      const jewel = d / 0.028 + Math.abs(emblem - 0.633) / 0.106;
+      if (jewel < 1) color = jewel < 0.49 ? cream : gold;
+    }
+    // The back hangs much longer than the front, so allow the pattern
+    // less of the cloth's length there to keep its width as it turns.
+    const hem = (1 - v) * (1 + 1.5 * (1 - smoothstep(d, 0.08, 0.68)));
+    const zig = Math.abs((u * 36 % 1) * 2 - 1);
+    if (hem < 0.244) color = blue;
+    if (hem < 0.229) color = navy;
+    if (hem < 0.201 && Math.abs(zig - 0.5) + Math.abs(hem - 0.2) * 16 < 0.26) color = gold;
+    if (hem < 0.174) color = cream;
+    if (hem < 0.156) color = gold;
+    if (hem < 0.156 && Math.abs(hem - 0.05 - 0.086 * zig) < 0.018) color = navy;
+    if (hem < 0.032) color = cream;
+    if (hem < 0.017) color = navy;
+    const weave = (0.95 + 0.05 * (((x >> 1) + y) % 2)) * (color === indigo ? value : 1);
+    const i = (y * W + x) * 4;
+    for (let c = 0; c < 3; c++) pixels[i + c] = Math.round(color[c] * weave);
+    pixels[i + 3] = 255;
+  }
+  const texture = new THREE.DataTexture(pixels, W, H);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.generateMipmaps = true;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.anisotropy = 4;
+  texture.needsUpdate = true;
+  return texture;
+}

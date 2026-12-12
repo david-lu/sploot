@@ -1,10 +1,19 @@
 import { describe, expect, test } from 'vitest';
 import { makeWorld } from '../src/world';
-import { bakePuffs, puffsOf, type Card } from '../src/puffs';
+import { bakePuffs, puffsOf, type Card, type Puff, type PuffMeta } from '../src/puffs';
+
+// Along the segment joining the centres, how much of the segment lies
+// inside each ellipsoid? Leave overlap for the shader's surface roughness.
+function joined(a: Puff, b: Puff) {
+  const x = a.x - b.x, y = a.y - b.y, z = a.z - b.z;
+  const reach = (p: Puff) => 1 / Math.sqrt((x / p.rx) ** 2 + (y / p.ry) ** 2 + (z / p.rz) ** 2);
+  return Math.min(a.y, b.y) >= Math.max(a.base, b.base) && reach(a) + reach(b) > 1.1;
+}
 
 describe('puffs', () => {
   const world = makeWorld();
-  const puffs = puffsOf(world.clouds);
+  const meta: PuffMeta = { cloud: [], form: [] };
+  const puffs = puffsOf(world.clouds, 11, undefined, meta);
   test('every cloud gets puffs, each a real size', () => {
     expect(puffs.length).toBeGreaterThan(world.clouds.length);
     for (const p of puffs) {
@@ -14,6 +23,28 @@ describe('puffs', () => {
   });
   test('the same world grows the same clouds', () => {
     expect(puffsOf(world.clouds)).toEqual(puffs);
+  });
+  test('each visible cloud has a filled base and every billow joins the same cloud', () => {
+    expect(meta.form).toHaveLength(world.clouds.length * 6);
+    expect(meta.cloud).toHaveLength(puffs.length);
+    let i = 0;
+    for (const [ci, box] of world.clouds.entries()) {
+      const start = i;
+      while (meta.cloud[i] === ci) i++;
+      expect(i).toBeGreaterThan(start);
+      if (box.shape === 'bed') continue;
+      expect(i - start).toBeGreaterThan(1);
+      const base = puffs[start];
+      expect(base.rx).toBeGreaterThan((box.max[0] - box.min[0]) / 3);
+      expect(base.rz).toBeGreaterThan((box.max[2] - box.min[2]) / 3);
+      expect(base.y - base.ry).toBeLessThan(box.min[1]);
+      for (let j = start + 1; j < i; j++) {
+        let k = j - 1;
+        while (k >= start && !joined(puffs[j], puffs[k])) k--;
+        if (k < start) throw new Error(`Detached puff ${j} in cloud ${ci}`);
+      }
+    }
+    expect(i).toBe(puffs.length);
   });
   test('the field is solid inside a cloud and empty well away from all of them', () => {
     const f = bakePuffs(puffs);

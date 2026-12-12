@@ -40,3 +40,6 @@ body.mouse canvas { cursor: none; }
 #execute b { position: absolute; left: -11px; top: 26px; width: 22px; height: 20px; line-height: 20px; text-align: center; font-size: 13px; color: #fff; background: rgba(200, 30, 20, 0.85); border-radius: 4px; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5); }
 @keyframes execute-turn { from { transform: rotate(45deg); } to { transform: rotate(405deg); } }
 @keyframes execute-pulse { from { scale: 1; } to { scale: 1.18; } }
+
+/* The detection ring (threat.ts): drawn over the picture, under the HUD. */
+#threat { position: fixed; pointer-events: none; }

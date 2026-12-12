@@ -43,7 +43,14 @@ export const HIT_RADIUS = 1.4;
 /** A burst: how many bolts, and the time (s) between them. Then the wait (s) before it can start another. */
 export const BURST = 4, BURST_GAP = 0.16, RELOAD = 1.5;
 /** How far (radians) a bolt can be off the aim: they're not marksmen. */
-export const SPREAD = 0.013;
+export const SPREAD = 0.024;
+/**
+ * And as games have it, most of a burst misses on purpose (the bolts whizzing past her are the warning): only
+ * HIT_CHANCE of bursts can hit at all (less from far off: none in two at SIGHTED metres and beyond), and even then
+ * the first WALK_IN bolts of it miss, walking in on her. A bolt that's meant to miss goes MISS_BY metres (between
+ * the two) wide of where she'll be, round her any way.
+ */
+export const HIT_CHANCE = 0.4, WALK_IN = 2, MISS_BY = [2.2, 5] as const;
 /** Further off they're worse shots: the scatter as much again for every FAR metres, and her speed misjudged by up to MISLEAD of it at SIGHTED metres and beyond (so the lead's off). */
 export const FAR = 100, MISLEAD = 0.35, SIGHTED = 200;
 /** How high (m) above its feet a gunner's weapon is. */
@@ -110,8 +117,8 @@ export interface Gunner {
   goal: [number, number] | null; speed: number; wait: number;
   /** The spot it last ran to for a shot. */
   post: [number, number] | null;
-  /** Bolts left in the burst it's firing, and the time (s) to the next. */
-  burst: number; gap: number;
+  /** Bolts left in the burst it's firing, and the time (s) to the next; and whether this burst may hit at all. */
+  burst: number; gap: number; meant?: boolean;
   /** What it can take (blows), how long (s) it's still reeling from the last one, and how long (s) it's down for (0: on its feet). */
   hp: number; reel: number; down: number;
   /** Being executed: rooted to the spot, facing her, doing nothing (pin, kill). */
@@ -396,7 +403,7 @@ export class Gunners {
       }
       if (g.burst === 0) {
         g.aim = Math.min(1, g.aim + dt / AIM_TIME);
-        if (g.aim >= 1 && g.cool <= 0) { g.burst = BURST; g.gap = 0; }
+        if (g.aim >= 1 && g.cool <= 0) { g.burst = BURST; g.gap = 0; g.meant = this.rnd() < HIT_CHANCE * (1 - 0.5 * Math.min(1, d / SIGHTED)); }
       }
       if (g.burst > 0 && (g.gap -= dt) <= 0) {
         // Each bolt at where she'll be when it gets there, if she holds her course (and a touch off, as a burst is).
@@ -408,7 +415,18 @@ export class Gunners {
           t = len(lead) / BOLT_SPEED;
         }
         const l = len(lead) || 1, off = SPREAD * (1 + l / FAR) * l;
-        const aim: Vec3 = [lead[0] + (this.rnd() - 0.5) * 2 * off, lead[1] + (this.rnd() - 0.5) * 2 * off, lead[2] + (this.rnd() - 0.5) * 2 * off], al = len(aim) || 1;
+        let aim: Vec3 = [lead[0] + (this.rnd() - 0.5) * 2 * off, lead[1] + (this.rnd() - 0.5) * 2 * off, lead[2] + (this.rnd() - 0.5) * 2 * off];
+        // (Meant to miss: wide of her by MISS_BY, across the line to her, round it at random.)
+        if (!g.meant || BURST - g.burst < WALK_IN) {
+          const u: Vec3 = [lead[0] / l, lead[1] / l, lead[2] / l];
+          let sx = -u[2], sy = 0, sz = u[0];
+          const sl = Math.hypot(sx, sz) || 1; sx /= sl; sz /= sl;
+          // (Across: her side, and up out of the line, the third of the three.)
+          const ux = u[1] * sz - u[2] * sy, uy = u[2] * sx - u[0] * sz, uz = u[0] * sy - u[1] * sx;
+          const a = this.rnd() * Math.PI * 2, by = MISS_BY[0] + this.rnd() * (MISS_BY[1] - MISS_BY[0]);
+          aim = [aim[0] + (sx * Math.cos(a) + ux * Math.sin(a)) * by, aim[1] + (sy * Math.cos(a) + uy * Math.sin(a)) * by, aim[2] + (sz * Math.cos(a) + uz * Math.sin(a)) * by];
+        }
+        const al = len(aim) || 1;
         this.bolts.push({ pos: m, vel: [(aim[0] / al) * BOLT_SPEED, (aim[1] / al) * BOLT_SPEED, (aim[2] / al) * BOLT_SPEED], life: BOLT_LIFE });
         this.fired++;
         g.since = 0; g.gap = BURST_GAP;
