@@ -607,7 +607,7 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color) {
             vec2 side = vec2(-dir.y, dir.x);
             float s1 = dot(p1.xy / p1.w * resolution * 0.5 - se, side), s2 = dot(p2.xy / p2.w * resolution * 0.5 - se, side);
             // The ribbon: wide enough for the stroke and its wobble, run on past each end for the overshoot (pixels).
-            float w = width * ratio, sway = debug > 0.5 ? 0.0 : wobble * 1.3 * (abs(s1) + abs(s2)), hw = 1.2 * w + min(sway, 200.0 * ratio) + 1.5;
+            float w = width * ratio, sway = debug > 0.5 ? 0.0 : wobble * 1.3 * (abs(s1) + abs(s2)), hw = 1.2 * w + min(sway, 3.0 * w + 6.0 * ratio) + 1.5;
             float over = min(sketch * (2.5 * w + 5.0 * ratio), 0.35 * px);
             vec4 c = corner.x < 0.5 ? ca : cb;
             c.xy += (vec2(-dir.y, dir.x) * corner.y * hw + dir * (corner.x < 0.5 ? -over : over)) * 2.0 / resolution * c.w;
@@ -683,6 +683,10 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color) {
         float pass(float across, float seed, float w) {
           vec2 sway = vSway.xy / vSway.z;
           float off = (1.0 - debug) * wobble * (wander(seed) * sway.x + wander(seed + 0.5) * sway.y);
+          // (Never further off its edge than a few of its own widths: the wobble's in the world, so right by a wall
+          // it came to hundreds of pixels, and the strokes were drawn out across the face, nowhere near their edge.)
+          float most = 3.0 * width * ratio + 6.0 * ratio;
+          off = clamp(off, -most, most);
           // (The texture's strokes are about 9 of its row's 64 pixels wide.)
           float v = 0.5 + (across - off) / w * (9.0 / 64.0);
           if (v < 0.03 || v > 0.97) return 0.0;
