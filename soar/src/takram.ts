@@ -4,7 +4,7 @@ import { AerialPerspectiveEffect, PrecomputedTexturesLoader, SkyLightProbe, SunD
 import { Ellipsoid } from '@takram/three-geospatial';
 import type { Cloud } from './world';
 import { CloudField, CloudShadowEffect, CloudsEffect } from './cloudvol';
-import { FADE_FROM, FADE_TO, PAINTED_SKY_GLSL, PaintedSky, paintedCards, paintedClouds } from './paintsky';
+import { FADE_FROM, FADE_TO, PAINTED_SKY_GLSL, PaintedSky, paintedCards } from './paintsky';
 
 // The sun's shadows fade out toward the edge of its shadow map (which follows the camera in steps), in every lit
 // material: without this a building's shadow appears all at once as the map's edge steps over it.
@@ -65,7 +65,8 @@ class SeeThroughPass extends Pass {
   override render(r: THREE.WebGLRenderer, input: THREE.WebGLRenderTarget) {
     const u = this.uniforms, d = this.clouds.drawn;
     u.tCloudCol.value = d.colour; u.tCloudDist.value = d.dist;
-    u.uCardDist.value = this.clouds.cardsDrawn ? 1 : 0;
+    // (The balls' distances are weighted by how much cloud there is, as the cards' were.)
+    u.uCardDist.value = 1;
     u.uRes.value.set(input.width, input.height);
     u.uProjInv.value.copy(this.cam.projectionMatrixInverse);
     const mask = this.cam.layers.mask, bg = this.world.background, auto = r.autoClear, shadows = r.shadowMap.needsUpdate;
@@ -159,15 +160,6 @@ export class Picture {
 
     const field = new CloudField(clouds);
     this.clouds = new CloudsEffect(camera, field, sunDir);
-    // (The blend's cloud card, baked from it: the normal it shades with, and its alpha. Data, not a picture: no colour
-    // space, no premultiplying.)
-    new THREE.TextureLoader().load(`${base}clouds/card.png`, (t) => {
-      t.colorSpace = THREE.NoColorSpace;
-      t.premultiplyAlpha = false;
-      t.anisotropy = 4;
-      t.needsUpdate = true;
-      this.clouds.setCardTexture(t);
-    });
     this.cloudShadows = new CloudShadowEffect(camera, field, sunDir);
 
     this.ao = new OcclusionEffect(camera);
@@ -270,7 +262,7 @@ export class Picture {
     this.ghibliPalette();
     // (Under the painted sky, as the sun goes: the world lit by that sky's glow, so the buildings and she aren't cut
     // out black against it, as takram's twilight alone leaves them.)
-    if (this.clouds.toon.on) {
+    {
       const dusk = 1 - THREE.MathUtils.smoothstep(this.sunDir.y / Math.max(this.sunDir.length(), 1e-6), -0.02, 0.14);
       const mid = this.painted.uniforms.get('paintMid')!.value as THREE.Color, low = this.painted.uniforms.get('paintHorizon')!.value as THREE.Color;
       const c0 = sky.sh.coefficients[0];
@@ -312,7 +304,6 @@ export class Picture {
 
   private ghibliPalette() {
     const t = this.clouds.toon;
-    if (!t.on) { this.painted.update(false, 0, 0, () => {}); return; }
     const elev = this.sunDir.y / this.sunDir.length();
     // (Solved at the exposure without its compensation, so the compensation still darkens or lightens them as it
     // does the rest: a storm's lower, a mist's higher.)
@@ -320,21 +311,11 @@ export class Picture {
     const solve = (c: THREE.Color, out: THREE.Color) => solveAgx(c, ex, pw, st, out);
     // The clouds' painted colours for the hour, and the sky's.
     const at = (v: number[], out: THREE.Color) => solve(PAL.setRGB(v[0], v[1], v[2], THREE.SRGBColorSpace), out);
-    if (this.clouds.cardsOn) {
-      // (The cards: the blend's own material, its four-stop ramp, its blue and its white.)
-      const k = paintedCards(elev);
-      k.ramp.forEach((v, i) => at(v, t.ramp[i]));
-      at(k.blue, t.blue);
-      at(k.white, t.white);
-    } else {
-      const c = paintedClouds(elev);
-      at(c.shade, t.ramp[0]);
-      at(c.middle, t.ramp[1]);
-      at(c.lit, t.ramp[2]);
-      t.ramp[3].copy(t.ramp[2]);
-      at(c.under, t.blue);
-      t.white.copy(t.ramp[2]);
-    }
+    // (The blend's own palette: its four-stop ramp, its blue and its white.)
+    const k = paintedCards(elev);
+    k.ramp.forEach((v, n) => at(v, t.ramp[n]));
+    at(k.blue, t.blue);
+    at(k.white, t.white);
     this.painted.update(true, elev, THREE.MathUtils.smoothstep(elev, -0.02, 0.05), solve);
   }
 
