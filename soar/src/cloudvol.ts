@@ -306,7 +306,7 @@ export class CloudsEffect extends Effect {
         ccProjInv: new THREE.Uniform(new THREE.Matrix4()), ccViewInv: new THREE.Uniform(new THREE.Matrix4()),
         hazeColour: new THREE.Uniform(new THREE.Color()), hazeBeta: new THREE.Uniform(4e-5), hazeFar: new THREE.Uniform(7000),
         sunWorld: new THREE.Uniform(new THREE.Vector3(0, 1, 0)), inCloud: new THREE.Uniform(0), cloudFog: new THREE.Uniform(new THREE.Color()),
-        softEdge: new THREE.Uniform(0), softSeam: new THREE.Uniform(0), seamDebug: new THREE.Uniform(0), seamJump: new THREE.Uniform(new THREE.Vector2(0.03, 0.1)), seamCrease: new THREE.Uniform(new THREE.Vector2(0.03, 0.06)), olWidth: new THREE.Uniform(0), olByDist: new THREE.Uniform(0.7), olDark: new THREE.Uniform(0.35), olGrain: new THREE.Uniform(0.5), olRatio: new THREE.Uniform(1), tOlBrush: new THREE.Uniform(null),
+        softEdge: new THREE.Uniform(0), softSeam: new THREE.Uniform(0), seamDebug: new THREE.Uniform(0), seamJump: new THREE.Uniform(new THREE.Vector2(0.15, 0.4)), seamCrease: new THREE.Uniform(new THREE.Vector2(0.7, 0.9)), olWidth: new THREE.Uniform(0), olByDist: new THREE.Uniform(0.7), olDark: new THREE.Uniform(0.35), olGrain: new THREE.Uniform(0.5), olRatio: new THREE.Uniform(1), tOlBrush: new THREE.Uniform(null),
       })),
     });
     for (const t of this.out.textures) { t.minFilter = THREE.LinearFilter; t.magFilter = THREE.LinearFilter; t.generateMipmaps = false; }
@@ -411,8 +411,8 @@ export class CloudsEffect extends Effect {
    */
   sharp = false;
 
-  /** How soft the seams are where clouds overlap or cut into each other (0: hard; 1: blurred over about 6 page pixels). */
-  setSeamSoftness(v: number) { this.uniforms.get('softSeam')!.value = Math.max(v, 0) * 6; }
+  /** How soft the seams are where clouds overlap or cut into each other (0: hard; 1: blurred over about 8 page pixels). */
+  setSeamSoftness(v: number) { this.uniforms.get('softSeam')!.value = Math.max(v, 0) * 8; }
 
   /** How much of the shading's noise shows within the clouds' light (0: none, a smooth gradient; 1: all, as it was). */
   setLitNoise(v: number) { this.ballMat.uniforms.litNoise.value = Math.min(Math.max(v, 0), 1); }
@@ -823,8 +823,14 @@ const BALL_FRAG = /* glsl */ `
     // brush's streaks across a wider band rather than blended: each pixel one value or the other, by the grain.
     if (brushShadow > 0.0) {
       float g1 = paintGrain(vWorld / (vR * 0.45 + 12.0), Ns), g2 = paintGrain(vWorld / (vR * 0.6 + 16.0) + 0.37, Ns);
-      dark = paintStep(mix(deep, amb, 0.55), 0.5, mix(0.15, 0.35, min(brushShadow, 1.0)) * max(brushShadow, 1.0), g2, brushShadow * far_, brushSoft);
-      sun = paintStep(light, 0.01, mix(0.1, 0.3, min(brushShadow, 1.0)) * max(brushShadow, 1.0), g1, brushShadow * far_, brushSoft);
+      // (Each band at most a couple of dozen pixels to either side of its line: where the value changes slowly across
+      // a wide stretch, an underside facing down all at the shadow's middle value, a band set by value alone would lay
+      // the brush's streaks over the whole of it. Bounded by how fast the value changes on screen, its fwidth.)
+      float xd = mix(deep, amb, 0.55);
+      float wd = min(mix(0.15, 0.35, min(brushShadow, 1.0)) * max(brushShadow, 1.0), fwidth(xd) * 24.0 + 1e-4);
+      float ws = min(mix(0.1, 0.3, min(brushShadow, 1.0)) * max(brushShadow, 1.0), fwidth(light) * 24.0 + 1e-4);
+      dark = paintStep(xd, 0.5, wd, g2, brushShadow * far_, brushSoft);
+      sun = paintStep(light, 0.01, ws, g1, brushShadow * far_, brushSoft);
     }
     vec3 shadow = mix(toonRamp[0], toonRamp[1], dark);
     shadow = mix(shadow, toonRamp[2], 0.22 * smoothstep(0.66, 1.0, amb));
@@ -1059,8 +1065,13 @@ const COMPOSITE_GLSL = /* glsl */ `
     // second difference across opposite taps. (Within a ball the surface is smooth, so both stay small.)
     float jump = 0.0, crease = 0.0;
     for (int k = 0; k < 8; k++) jump = max(jump, abs(dr[k] - d0));
-    for (int k = 0; k < 4; k++) crease = max(crease, abs(dr[k] + dr[k + 4] - 2.0 * d0));
-    jump /= d0; crease /= d0;
+    // (The crease scale-free: the slope one side against the other, over their size, so it doesn't hang on how wide
+    // the ring is; 0 where the surface runs smoothly on, near 1 where it turns sharply. A small floor for flat bits.)
+    for (int k = 0; k < 4; k++) {
+      float sa = dr[k] - d0, sb = d0 - dr[k + 4];
+      crease = max(crease, abs(sa - sb) / (abs(sa) + abs(sb) + d0 * 0.003));
+    }
+    jump /= d0;
     float seamy = max(smoothstep(seamJump.x, seamJump.y, jump), smoothstep(seamCrease.x, seamCrease.y, crease));
     if (seamDebug > 0.5) return vec4(mix(cl.rgb, vec3(cl.a, 0.0, 0.0), seamy), cl.a);
     if (seamy <= 0.0) return cl;
