@@ -379,8 +379,9 @@ const SKIES: Record<string, Look> = {
   'Morning mist': look({ sunHeight: 12, haze: 20, cloudDensity: 0.9, exposureComp: 0.3, gradeContrast: 0.92, gradeSat: 0.9 }),
   'Golden hour': look({ sunHeight: 8, haze: 11 }),
   'Sunset fire': look({ sunHeight: 2, haze: 11, cloudDensity: 1.3, exposureComp: 0.3 }),
-  'Violet dusk': look({ sunHeight: -3, exposureComp: 0.5, gradeTint: '#8a5cff', gradeTintAmount: 0.08 }),
-  'Storm light': look({ sunHeight: 25, cloudDensity: 2, haze: 16, exposureComp: -0.8, gradeContrast: 1.15, gradeSat: 0.8, gradeTint: '#4f6f96', gradeTintAmount: 0.2 }),
+  // (Its buildings cooled and not lifted: lit only by the rose sky, warm concrete came out brick red against the violet.)
+  'Violet dusk': look({ sunHeight: -3, exposureComp: 0.5, gradeTint: '#8a5cff', gradeTintAmount: 0.08, buildingTint: '#b9b4dc', buildingLight: 1 }),
+  'Storm light': look({ sunHeight: 25, cloudDensity: 2, haze: 16, exposureComp: -0.55, gradeContrast: 1.15, gradeSat: 0.8, gradeTint: '#4f6f96', gradeTintAmount: 0.2 }),
   'Dreamscape': look({ sunHeight: 18, exposureComp: 0.2, gradeTint: '#ff9be0', gradeTintAmount: 0.42, gradeSat: 1.15, gradeContrast: 0.95 }),
   'Emerald world': look({ sunHeight: 16, gradeTint: '#40ff80', gradeTintAmount: 0.3, gradeSat: 1.1 }),
 };

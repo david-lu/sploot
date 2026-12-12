@@ -925,12 +925,12 @@ const BALL_FRAG = /* glsl */ `
     }
     // The light within the light: the noise makes the edge between shadow and light wander, which is good; but
     // laid over the lit side too, a cloud in full sun shows it as a pattern. So only a little of it there.
-    // (The white kept for what squarely faces the sun: the rest of the lit side turns through its half-tone, so the
-    // light has a form of its own and isn't one blank white.)
+    // (The lit side mostly its white, as the painters' clouds are, turning through its half-tone in a band toward
+    // the shadow: so the light has a form of its own, without the white going grey all over.)
     // (And each billow's own turning from the sun, in the light: a sea of cloud seen from above faces the sun all
     // over as a whole, and without this its lit top is one blank white with no billows in it.)
     float turned = 1.0 - clamp(dot(Nb, sunDir), 0.0, 1.0);
-    vec3 lit = mix(toonRamp[2], toonRamp[3], smoothstep(0.1, 1.12, light - noiseL * (1.0 - litNoise) - 0.55 * turned));
+    vec3 lit = mix(toonRamp[2], toonRamp[3], smoothstep(0.02, 0.72, light - noiseL * (1.0 - litNoise) - 0.3 * turned));
     vec3 c = mix(shadow, lit, sun);
     // (Alpha to coverage: the colour as it is, on as many of the pixel's samples as its alpha.)
     outColour = vec4(c, a);
