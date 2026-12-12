@@ -411,11 +411,11 @@ export class CloudsEffect extends Effect {
    */
   sharp = false;
 
-  /** How soft the clouds' edges are (0: as crisp as the balls' coverage makes them; 1: their rims fading out over about twice as wide, and their outline blended over about 3 page pixels). */
+  /** How soft the clouds' edges are (0: as crisp as the balls' coverage makes them; 1: their rims fading out over about twice as wide, and their outline blurred over about 10 page pixels). */
   setEdgeSoftness(soft: number) {
     this.ballMat.uniforms.edgeSoft.value = Math.min(Math.max(soft, 0), 1.5);
-    // (And blended over the screen as they're laid over the world, about 3 page pixels at 100%.)
-    this.uniforms.get('softEdge')!.value = Math.max(soft, 0) * 3;
+    // (And blurred over the screen as they're laid over the world, about 10 page pixels at 100%.)
+    this.uniforms.get('softEdge')!.value = Math.max(soft, 0) * 10;
   }
 
   /** The bounce light's colour (a scene value: main.ts solves the picked screen colour through the tone curve). */
@@ -969,23 +969,46 @@ const COMPOSITE_GLSL = /* glsl */ `
    * cloud would bleed over a building's edge.
    */
   vec4 softened(vec4 cl, vec2 uv, float here) {
-    vec2 res = 1.0 / texelSize;
     float rr = softEdge * olRatio;
-    vec4 sum = cl;
-    float lo = cl.a, hi = cl.a, front = 6e4, worldNear = here;
-    for (int k = 0; k < 6; k++) {
-      float ang = float(k) * 1.0471976 + 0.5;
-      vec2 o = vec2(cos(ang), sin(ang)) * rr * texelSize;
-      vec4 c = texture(tClouds, uv + o);
-      sum += c;
-      lo = min(lo, c.a); hi = max(hi, c.a);
-      vec4 dd = texture(tCloudDist, uv + o);
-      if (c.a > 0.01) front = min(front, dd.x);
-      worldNear = min(worldNear, distAt(uv + o, readDepth(uv + o)));
+    // (First the outer ring alone: inside the cloud, or out in the sky, nothing changes across it, and that's that.)
+    vec4 outer = vec4(0.0);
+    float lo = cl.a, hi = cl.a;
+    for (int k = 0; k < 8; k++) {
+      float ang = float(k) * 0.7853982 + 0.39;
+      vec4 c = texture(tClouds, uv + vec2(cos(ang), sin(ang)) * rr * texelSize);
+      outer += c; lo = min(lo, c.a); hi = max(hi, c.a);
     }
-    if (worldNear < front * 1.02) return cl;
-    return mix(cl, sum / 7.0, smoothstep(0.05, 0.4, hi - lo));
+    // (Half-see-through: a rim's few coverage steps, dotted. Blurred too.)
+    float partial = 1.0 - abs(cl.a * 2.0 - 1.0);
+    if (hi - lo < 0.02 && partial < 0.05) return cl;
+    // (At an edge: not where the world stands in front of the cloud nearby, or it would bleed over a building. Eased
+    // off by how much of the ring the world's in front at, near and far, not cut where it's first met: that leaves a
+    // seam a ring's width off the building.)
+    float front = texture(tCloudDist, uv).x;
+    for (int k = 0; k < 8; k++) {
+      float ang = float(k) * 0.7853982 + 0.39;
+      front = min(front, texture(tCloudDist, uv + vec2(cos(ang), sin(ang)) * rr * texelSize).x);
+    }
+    // (Never over a pixel the world's in front of the cloud at: that's the building itself.)
+    if (here < front * 1.02) return cl;
+    float clear = 0.0;
+    for (int k = 0; k < 8; k++) {
+      float ang = float(k) * 0.7853982 + 0.2, rk = rr * (k % 2 == 0 ? 1.0 : 0.5);
+      vec2 o = vec2(cos(ang), sin(ang)) * rk * texelSize;
+      clear += smoothstep(0.92, 1.05, distAt(uv + o, readDepth(uv + o)) / max(front, 1.0));
+    }
+    clear = smoothstep(0.0, 1.0, clear / 8.0);
+    if (clear <= 0.0) return cl;
+    // An inner ring too, and all of it weighted as a soft blur is (the middle most, the outer ring least).
+    vec4 inner = vec4(0.0);
+    for (int k = 0; k < 8; k++) {
+      float ang = float(k) * 0.7853982;
+      inner += texture(tClouds, uv + vec2(cos(ang), sin(ang)) * rr * 0.5 * texelSize);
+    }
+    vec4 blur = (cl * 1.0 + inner * 0.7 + outer * 0.35) / (1.0 + 8.0 * 0.7 + 8.0 * 0.35);
+    return mix(cl, blur, max(smoothstep(0.02, 0.2, hi - lo), smoothstep(0.05, 0.4, partial)) * clear);
   }
+
 
   /**
    * A scene colour at a depth (already hazed and gone into the sky at the draw distance, by the aerial perspective),
