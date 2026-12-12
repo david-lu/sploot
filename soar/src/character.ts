@@ -35,6 +35,7 @@ import { GETUP_CLIP, GETUP_RATE, GETUP_SETTLE, GETUP_WAIT, LANDING_TIME, ATTACKS
 import { CMU_BONES, UAL2_BONES } from './clips';
 import { RAG_POINTS, Ragdoll, ragdollReady, warmRagdoll, type RagName, type RagPart } from './ragdoll';
 import { Shawl } from './shawl';
+import { charcoalMaterial, loadCharcoal } from './charcoal';
 import type { Vec3 } from './world';
 
 const HEIGHT = 1.7;
@@ -170,8 +171,9 @@ export class Character {
   private handAxes = new Map<string, { curl: V3; normal: V3; thumb: V3 }>();
 
   async load(modelUrl: string, animationsUrl: string, moreUrl: string, leapUrl: string, airUrl: string, movesUrl?: string) {
-    const [gltf, target, source, more, leaps, airs] = await Promise.all([new GLTFLoader().loadAsync(modelUrl), loadGltf(modelUrl, { images: false }), loadGltf(animationsUrl), loadGltf(moreUrl), loadGltf(leapUrl), loadGltf(airUrl), ragdollReady]);
+    const [gltf, target, source, more, leaps, airs, grain] = await Promise.all([new GLTFLoader().loadAsync(modelUrl), loadGltf(modelUrl, { images: false }), loadGltf(animationsUrl), loadGltf(moreUrl), loadGltf(leapUrl), loadGltf(airUrl), loadCharcoal(), ragdollReady]);
     try { warmRagdoll(); } catch { /* (She'll crash without it, a frame slower the first time.) */ }
+    charcoalMaterial(this.wings.material, grain);
     const model = gltf.scene;
     model.traverse((o) => {
       if ((o as THREE.Bone).isBone) this.bones.set(o.name, o as THREE.Bone);
@@ -182,7 +184,8 @@ export class Character {
         const flat = mats.map((m) => {
           const s = m as THREE.MeshStandardMaterial;
           if (s.map) s.map.anisotropy = 8;
-          return new THREE.MeshLambertMaterial({ map: s.map, color: s.color, alphaTest: s.alphaTest, side: s.side });
+          const material = new THREE.MeshLambertMaterial({ map: s.map, color: s.color, alphaTest: s.alphaTest, side: s.side });
+          return charcoalMaterial(material, grain, s.name === 'portrait');
         });
         mesh.material = Array.isArray(mesh.material) ? flat : flat[0];
       }
