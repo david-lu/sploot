@@ -337,7 +337,7 @@ export class CloudsEffect extends Effect {
         projInv: uniforms.projInv, camPos: uniforms.camPos, sunDir: uniforms.sunDir, cloudSize: cardUniforms.cloudSize,
         daylight: cardUniforms.daylight, fogFar: uniforms.fogFar, cardShade: cardUniforms.cardShade,
         tShadow: uniforms.tShadow, shadowMatrix: uniforms.shadowMatrix, toonRamp: uniforms.toonRamp,
-        tBrush: { value: null }, roughEdge: { value: 0 }, brushShadow: { value: 0 }, cloudAO: { value: 0 }, brushSoft: { value: 1 }, edgeSoft: { value: 0.5 }, cloudBounce: { value: 0 }, bounceColour: { value: new THREE.Color(1, 0.9, 0.8) },
+        tBrush: { value: null }, roughEdge: { value: 0 }, brushShadow: { value: 0 }, cloudAO: { value: 0 }, brushSoft: { value: 1 }, edgeSoft: { value: 0.5 }, litNoise: { value: 0.15 }, cloudBounce: { value: 0 }, bounceColour: { value: new THREE.Color(1, 0.9, 0.8) },
       },
     });
     // (The brush's grain, tiled: see `paint`.)
@@ -410,6 +410,9 @@ export class CloudsEffect extends Effect {
    * no blocky edges against the sky, at the cost of up to four times the clouds' work).
    */
   sharp = false;
+
+  /** How much of the shading's noise shows within the clouds' light (0: none, a smooth gradient; 1: all, as it was). */
+  setLitNoise(v: number) { this.ballMat.uniforms.litNoise.value = Math.min(Math.max(v, 0), 1); }
 
   /** How soft the clouds' edges are (0: as crisp as the balls' coverage makes them; 1: their rims fading out over about twice as wide, and their outline blurred over about 10 page pixels). */
   setEdgeSoftness(soft: number) {
@@ -631,7 +634,7 @@ const BALL_FRAG = /* glsl */ `
   uniform float daylight, fogFar, cardShade, shadowFar;
   uniform vec3 toonRamp[4];
   uniform sampler2D tBrush;
-  uniform float roughEdge, brushShadow, cloudAO, brushSoft, cloudBounce, focal, edgeSoft;
+  uniform float roughEdge, brushShadow, cloudAO, brushSoft, cloudBounce, focal, edgeSoft, litNoise;
   uniform vec3 bounceColour;
   /** How much cloud is at a point (0-1), from the puffs' field, read as coarsely as \`reach\` (m) calls for. */
   float cloudAt(vec3 p, float reach) {
@@ -767,8 +770,13 @@ const BALL_FRAG = /* glsl */ `
     // line between light and shadow wanders): one mass of shadow, then the lights.
     vec3 N = normalize(normalize((vWorld - vFormC) / vFormE) + 0.4 * Ns + (nz - 0.5) * 0.5);
     float light = 0.8 * dot(N, sunDir) + 0.2 * N.y;
+    // (The same without the noise: for the gradient within the light, where the noise only shows as a pattern.)
+    vec3 Nsm = normalize(normalize((vWorld - vFormC) / vFormE) + 0.4 * Ns);
+    float noiseL = light - (0.8 * dot(Nsm, sunDir) + 0.2 * Nsm.y);
     // (Each billow's own underside toward the shadow, a little: the blue under every lobe a painter puts in.)
-    light += 0.24 * (Ns.y - 0.3) + ((nf - 0.5) * 0.34 + (nz - 0.5) * 0.3) * fine;
+    float grain = ((nf - 0.5) * 0.34 + (nz - 0.5) * 0.3) * fine;
+    light += 0.24 * (Ns.y - 0.3) + grain;
+    noiseL += grain;
     // (And what other cloud stands between it and the sun: a few long steps up the sun's way through the puffs'
     // field, read coarsely, from beyond this ball's own neighbours.)
     {
@@ -819,7 +827,9 @@ const BALL_FRAG = /* glsl */ `
       float b = cloudBounce * darkest * catches * (1.0 - sun);
       shadow = mix(shadow, bounceColour, clamp(0.5 * b, 0.0, 0.6));
     }
-    vec3 lit = mix(toonRamp[2], toonRamp[3], smoothstep(0.15, 0.92, light));
+    // The light within the light: the noise makes the edge between shadow and light wander, which is good; but
+    // laid over the lit side too, a cloud in full sun shows it as a pattern. So only a little of it there.
+    vec3 lit = mix(toonRamp[2], toonRamp[3], smoothstep(0.15, 0.92, light - noiseL * (1.0 - litNoise)));
     vec3 c = mix(shadow, lit, sun);
     // (Alpha to coverage: the colour as it is, on as many of the pixel's samples as its alpha.)
     outColour = vec4(c, a);
