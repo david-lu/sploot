@@ -417,9 +417,14 @@ export class CloudsEffect extends Effect {
 
   setLitNoise(v: number) { this.ballMat.uniforms.litNoise.value = Math.min(Math.max(v, 0), 1); }
 
-  /** How soft the clouds' edges are (0: as crisp as the balls' coverage makes them; 1: their rims fading out over about twice as wide, and their outline blurred over about 10 page pixels). */
+  /**
+   * How soft the clouds' edges are (0: as crisp as the balls' coverage makes them; 1: their outline blurred over about
+   * 10 page pixels). Only the outline, over the finished picture: not each ball's rim faded wider, since a ball's
+   * part-covered rim is drawn by alpha to coverage, four samples a pixel in a fixed pattern, and wherever a wide one
+   * lay over another ball (inside the cloud, most of all on its shadow side) it showed as a stipple.
+   */
   setEdgeSoftness(soft: number) {
-    this.ballMat.uniforms.edgeSoft.value = Math.min(Math.max(soft, 0), 1.5);
+    this.ballMat.uniforms.edgeSoft.value = 0;
     // (And blurred over the screen as they're laid over the world, about 10 page pixels at 100%.)
     this.uniforms.get('softEdge')!.value = Math.max(soft, 0) * 10;
   }
