@@ -470,6 +470,31 @@ export class CloudsEffect extends Effect {
       const D = Math.max(Math.sqrt(dx * dx + dy * dy + dz * dz) - at[o + 3], 30) / focal;
       let i = B.start[c];
       const end = i + B.count[c];
+      // A cloud she's in or right by, ball by ball: each by its own distance and whether it's in sight at all. Taken
+      // as a whole (below), every ball of a cloud she's inside counts as 30 m off: beside the sea of cloud that
+      // was thousands of balls wanting the finest lists, those lists full, and which balls were pushed down to a
+      // coarse one changing from frame to frame as the clouds' order did. That was the popping and flickering low
+      // over the cloud: whole balls changing shape. (And most of such a cloud's balls are behind her, or off to
+      // the side: not drawn at all now.)
+      if (Math.sqrt(dx * dx + dy * dy + dz * dz) < at[o + 3] * 2.5 + 200) {
+        for (let j = i; j < end; j++) {
+          const p = j * BALL_STRIDE, r = radius[j], x = data[p], y = data[p + 1], z = data[p + 2];
+          let out = false;
+          for (let q = 0; q < 24; q += 4) if (pl[q] * x + pl[q + 1] * y + pl[q + 2] * z + pl[q + 3] < -r * 1.7) { out = true; break; }
+          if (out) continue;
+          const bx = x - ex, by = y - ey, bz = z - ez;
+          const px = r * focal / Math.max(Math.sqrt(bx * bx + by * by + bz * bz) - r, 30);
+          if (px < BALL_LODS[0].px) continue;
+          let l = TOP_LOD;
+          while (l > 0 && px < BALL_LODS[l].px) l--;
+          // (One a full list has no room for goes on to the next coarser.)
+          while (l > 0 && counts[l] >= BALL_LODS[l].cap) l--;
+          if (counts[l] >= BALL_LODS[l].cap) continue;
+          const to = lods[l].buf.array as Float32Array, t = counts[l]++ * BALL_STRIDE;
+          for (let f = 0; f < BALL_STRIDE; f++) to[t + f] = data[p + f];
+        }
+        continue;
+      }
       for (let l = TOP_LOD; l >= 0 && i < end; l--) {
         const cut = BALL_LODS[l].px * D;
         let j = i;
