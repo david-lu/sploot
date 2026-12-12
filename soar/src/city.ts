@@ -30,7 +30,7 @@ const DISSOLVE = 0.6, SLACK = 0.08;
 const PARTS = ['building', 'rebar', 'window'] as const;
 const WHITE = new THREE.Color(1, 1, 1), M = new THREE.Matrix4();
 
-interface Kind { size: THREE.Vector3; lods: THREE.InstancedMesh[][] }
+interface Kind { size: THREE.Vector3; lods: THREE.InstancedMesh[][]; /** Its creases as lines (see `edges`), and their instances' matrices. */ edges?: { lines: THREE.LineSegments; matrices: THREE.InstancedInterleavedBuffer } }
 interface Storey {
   kind: number; matrix: THREE.Matrix4; centre: THREE.Vector3; reach: number; tint: THREE.Color;
   /** Which version it's drawn as (-1: not at all), which it's dissolving from (-1: none), and how far through (0-1). */
@@ -50,6 +50,11 @@ export class City {
   /** The buildings' materials (their concrete's colour is the texture's, times a brightness and a tint: setTone). */
   private materials: THREE.MeshLambertMaterial[] = [];
   private tone = new THREE.Color(LIFT, LIFT, LIFT);
+  /**
+   * A stand-in for bevelled edges, the low-poly buildings' hard corners picked out (see `creases`): for now just a
+   * line along each, on the storeys near the camera, fading out before `reach` (m). Off, none are drawn.
+   */
+  private edges = { on: true, reach: 300, material: edgeMaterial() };
 
   /** The buildings, if the file's there: fitted to the world's boxes. Says whether it was. */
   async load(url: string, world: World): Promise<boolean> {
@@ -68,6 +73,12 @@ export class City {
         const s = m as THREE.MeshStandardMaterial, cut = s.alphaTest > 0 || s.transparent;
         // (Lifted a little: the pack's concrete is dark, made for a lit scene with a bright sky in it.)
         const made = dissolving(new THREE.MeshLambertMaterial({ map: s.map, color: this.tone.clone(), alphaTest: cut ? 0.5 : 0, side: cut ? THREE.DoubleSide : THREE.FrontSide }));
+        // (The pack has colour maps only: a relief made from each, so the concrete's cracks and pitting catch a
+        // raking light.)
+        // (Sharp at a slant: the walls are mostly seen edge-on in flight, where plain mipmapping blurs and crawls.)
+        if (s.map) { s.map.anisotropy = 8; s.map.needsUpdate = true; }
+        const bumps = s.map ? relief(s.map) : null;
+        if (bumps) { made.normalMap = bumps; made.normalScale.set(RELIEF, RELIEF); }
         this.materials.push(made);
         lit.set(m, made);
       }
@@ -83,7 +94,7 @@ export class City {
       if (!found.has(+m[1])) found.set(+m[1], {});
       found.get(+m[1])![`${m[2]}${m[3]}`] = mesh;
     });
-    const made: { size: THREE.Vector3; /** How far up it (0-1) its outer walls still stand most of the way round: where the next can sit. */ seat: number; parts: Partial<Record<string, THREE.Mesh>> }[] = [];
+    const made: { size: THREE.Vector3; /** How far up it (0-1) its outer walls still stand most of the way round: where the next can sit. */ seat: number; parts: Partial<Record<string, THREE.Mesh>>; creases: Float32Array }[] = [];
     for (const parts of found.values()) {
       // (What she can hit and stand on is the near version's walls: what she sees when she's close enough to touch.)
       const body = parts.building0, walls = parts.building0;
@@ -99,7 +110,7 @@ export class City {
         tops[cz * N + cx] = Math.max(tops[cz * N + cx], (v.y - box.min.y) / size.y);
       }
       const ring = [...tops].filter((_, c) => c % N === 0 || c % N === N - 1 || c < N || c >= N * (N - 1)).sort((a, c) => a - c);
-      made.push({ size, seat: Math.min(1, Math.max(0.5, ring[Math.floor(ring.length * 0.3)])), parts });
+      made.push({ size, seat: Math.min(1, Math.max(0.5, ring[Math.floor(ring.length * 0.3)])), parts, creases: creases(body) });
       this.walls.push({ at: walls.geometry.getAttribute('position') as THREE.BufferAttribute, index: Uint32Array.from(walls.geometry.getIndex()!.array), unpack: walls.matrixWorld.clone() });
     }
     if (!made.length) return false;
@@ -178,7 +189,22 @@ export class City {
         this.group.add(inst);
         return [inst];
       });
-      this.kinds.push({ size: k.size, lods: [set(0), set(1), set(2)] });
+      // (Its creases: one set of lines, an instance per storey near enough to have them. Each instance's matrix is
+      // four columns of an interleaved buffer, the lines already unpacked.)
+      let edges: Kind['edges'];
+      if (counts[i] && k.creases.length) {
+        const geo = new THREE.InstancedBufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(k.creases, 3));
+        const matrices = new THREE.InstancedInterleavedBuffer(new Float32Array(counts[i] * 16), 16).setUsage(THREE.DynamicDrawUsage);
+        for (let c = 0; c < 4; c++) geo.setAttribute(`m${c}`, new THREE.InterleavedBufferAttribute(matrices, 4, c * 4));
+        geo.instanceCount = 0;
+        const lines = new THREE.LineSegments(geo, this.edges.material);
+        lines.frustumCulled = false;
+        lines.visible = this.edges.on;
+        this.group.add(lines);
+        edges = { lines, matrices };
+      }
+      this.kinds.push({ size: k.size, lods: [set(0), set(1), set(2)], edges });
     });
     this.ready = true;
     return true;
@@ -188,6 +214,14 @@ export class City {
   setTone(brightness: number, tint: THREE.ColorRepresentation = 0xffffff) {
     this.tone.set(tint).multiplyScalar(brightness);
     for (const m of this.materials) m.color.copy(this.tone);
+  }
+
+  /** The edge lines (see `edges`): on or off, and how far from the camera (m) they're drawn. */
+  setEdges(on: boolean, reach: number) {
+    this.edges.on = on;
+    this.edges.reach = reach;
+    this.edges.material.uniforms.reach.value = reach;
+    for (const k of this.kinds) if (k.edges) k.edges.lines.visible = on;
   }
 
   /** Every storey's walls, for the physics: where it is and how far it reaches, and its triangles when asked for. */
@@ -217,7 +251,9 @@ export class City {
     let casters = 0;
     const look = (this.clock += dt) >= 0.2;
     if (look) this.clock = 0;
-    const n = this.kinds.map(() => [0, 0, 0]);
+    const n = this.kinds.map(() => [0, 0, 0]), lined = this.kinds.map(() => 0);
+    // (Edges only on what's drawn in full, and no further than that.)
+    const edgeReach = this.edges.on ? Math.min(this.edges.reach, NEAR * detail) : -Infinity;
     const put = (s: Storey, lod: number, fade: number) => {
       const at = n[s.kind][lod]++;
       for (const mesh of this.kinds[s.kind].lods[lod]) {
@@ -237,8 +273,11 @@ export class City {
       }
       if (s.lod < 0) continue;
       const d = s.centre.distanceTo(eye) - s.reach;
+      const seen = !camera || FRUSTUM.intersectsSphere(BALL.set(s.centre, s.reach * 1.1 + 20));
       if (d < casts) casters = (casters * 31 + (s.lod + 1) * 7 + (s.t < 1 ? s.from + 2 : 0) + s.centre.x) | 0;
-      else if (camera && !FRUSTUM.intersectsSphere(BALL.set(s.centre, s.reach * 1.1 + 20))) { if (s.t < 1) s.t = Math.min(1, s.t + dt / DISSOLVE); continue; }
+      else if (!seen) { if (s.t < 1) s.t = Math.min(1, s.t + dt / DISSOLVE); continue; }
+      const edges = this.kinds[s.kind].edges;
+      if (edges && seen && d < edgeReach) s.matrix.toArray(edges.matrices.array as Float32Array, lined[s.kind]++ * 16);
       if (s.t < 1) {
         s.t = Math.min(1, s.t + dt / DISSOLVE);
         // (The new one through the holes in the old: `fade` positive keeps that share of its dots, negative all but.)
@@ -246,6 +285,12 @@ export class City {
         if (s.t < 1) put(s, s.from, -Math.max(s.t, 1e-3));
       } else put(s, s.lod, 1);
     }
+    this.kinds.forEach((k, i) => {
+      if (!k.edges) return;
+      (k.edges.lines.geometry as THREE.InstancedBufferGeometry).instanceCount = lined[i];
+      if (lined[i]) k.edges.matrices.addUpdateRange(0, lined[i] * 16);
+      k.edges.matrices.needsUpdate = true;
+    });
     this.kinds.forEach((k, i) => k.lods.forEach((list, lod) => {
       for (const mesh of list) {
         mesh.count = n[i][lod];
@@ -269,6 +314,52 @@ const LIFT = 1.7;
 /** How rich the buildings' colours are drawn (1: as their textures are; the pack's moss and rust are strong). */
 export const SATURATION = { value: 0.35 };
 
+/** How strongly the relief made from the concrete's colours tilts its surface. */
+const RELIEF = 0.5;
+const reliefs = new Map<THREE.Texture, THREE.Texture | null>();
+/**
+ * A normal map made from a colour map (its darks read as hollows, the usual trick when there's no height map): the
+ * gradient of its brightness, wrapped as the map tiles, laid on exactly as the map is (its repeat, offset and flip).
+ */
+function relief(map: THREE.Texture): THREE.Texture | null {
+  if (reliefs.has(map)) return reliefs.get(map)!;
+  const img = map.image as (CanvasImageSource & { width: number; height: number }) | undefined;
+  let made: THREE.Texture | null = null;
+  if (img && img.width > 0 && typeof document !== 'undefined') {
+    const w = Math.min(img.width, 1024), h = Math.max(1, Math.round(img.height * w / img.width));
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const g = c.getContext('2d', { willReadFrequently: true })!;
+    g.drawImage(img, 0, 0, w, h);
+    const d = g.getImageData(0, 0, w, h).data, L = new Float32Array(w * h);
+    for (let i = 0; i < w * h; i++) L[i] = (0.2126 * d[i * 4] + 0.7152 * d[i * 4 + 1] + 0.0722 * d[i * 4 + 2]) / 255;
+    const at = (x: number, y: number) => L[((y + h) % h) * w + ((x + w) % w)];
+    const out = g.createImageData(w, h), o = out.data, k = 3 * (w / 512);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      // (Sobel.)
+      const dx = (at(x + 1, y - 1) + 2 * at(x + 1, y) + at(x + 1, y + 1)) - (at(x - 1, y - 1) + 2 * at(x - 1, y) + at(x - 1, y + 1));
+      const dy = (at(x - 1, y + 1) + 2 * at(x, y + 1) + at(x + 1, y + 1)) - (at(x - 1, y - 1) + 2 * at(x, y - 1) + at(x + 1, y - 1));
+      // (glTF: v runs down the image, as y does here.)
+      let nx = -dx * k / 4, ny = -dy * k / 4, nz = 1;
+      const len = Math.hypot(nx, ny, nz); nx /= len; ny /= len; nz /= len;
+      const i = (y * w + x) * 4;
+      o[i] = (nx * 0.5 + 0.5) * 255; o[i + 1] = (ny * 0.5 + 0.5) * 255; o[i + 2] = (nz * 0.5 + 0.5) * 255; o[i + 3] = 255;
+    }
+    g.putImageData(out, 0, 0);
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.NoColorSpace;
+    t.flipY = map.flipY;
+    t.wrapS = map.wrapS; t.wrapT = map.wrapT;
+    t.repeat.copy(map.repeat); t.offset.copy(map.offset); t.center.copy(map.center); t.rotation = map.rotation;
+    t.channel = map.channel;
+    t.anisotropy = map.anisotropy;
+    t.needsUpdate = true;
+    made = t;
+  }
+  reliefs.set(map, made);
+  return made;
+}
+
 /**
  * A building's material: its colours drawn as rich as SATURATION says, and able to be dissolved, an instance at a time: by its `fade` (1: all there), a share of its dots on
  * the screen are left out, in a pattern too fine to see as one. Positive, that share of them is kept; negative,
@@ -285,4 +376,56 @@ function dissolving<T extends THREE.Material>(m: T): T {
       .replace('void main() {', 'varying float vFade;\nvoid main() {\n\tif (vFade < 1.0) {\n\t\tfloat dot_ = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));\n\t\tif (vFade >= 0.0 ? dot_ >= vFade : dot_ < -vFade) discard;\n\t}');
   };
   return m;
+}
+
+/** How sharp a corner (degrees between its two faces' facings) has to be for its edge to be drawn. */
+const CREASE = 30;
+
+/**
+ * A building's hard edges, as line segments (pairs of points, unpacked to metres as modelled): every edge where its
+ * two faces meet at more than CREASE, and every edge with a face on one side only (the broken tops, the holes' rims).
+ * It's how CAD views and LDraw draw a model's edges (three.js's EdgesGeometry), done once as it loads. They stand in
+ * for bevels: in life no corner is knife-sharp, and the round of it catches the light; a low-poly model has none.
+ */
+function creases(mesh: THREE.Mesh): Float32Array {
+  // (Unpacked first: the file's positions are packed by a matrix that isn't the same each way, which would bend the
+  // angles between faces.)
+  const at = mesh.geometry.getAttribute('position'), v = new THREE.Vector3(), out = new Float32Array(at.count * 3);
+  for (let i = 0; i < at.count; i++) v.fromBufferAttribute(at, i).applyMatrix4(mesh.matrixWorld).toArray(out, i * 3);
+  const g = new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(out, 3));
+  const index = mesh.geometry.getIndex();
+  if (index) g.setIndex(Array.from(index.array));
+  const edges = new THREE.EdgesGeometry(g, CREASE);
+  const lines = edges.getAttribute('position').array as Float32Array;
+  g.dispose(); edges.dispose();
+  return lines;
+}
+
+/**
+ * The edge lines' material: for now plain bright red, unlit and not in the haze, so they're easy to see; fading out
+ * over the last third of `reach` from the camera so they don't pop. Each line is drawn a little toward the camera, so
+ * the faces it lies on don't hide it (the further off, the more, as the depth buffer coarsens).
+ */
+function edgeMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: { reach: { value: 300 } },
+    vertexShader: /* glsl */ `
+      attribute vec4 m0, m1, m2, m3;
+      uniform float reach;
+      varying float vFade;
+      void main() {
+        vec4 mvPosition = modelViewMatrix * mat4(m0, m1, m2, m3) * vec4(position, 1.0);
+        float far = length(mvPosition.xyz);
+        vFade = 1.0 - smoothstep(reach * 0.66, reach, far);
+        mvPosition.xyz -= mvPosition.xyz / max(far, 1e-3) * (0.04 + far * 0.0015);
+        gl_Position = projectionMatrix * mvPosition;
+      }`,
+    fragmentShader: /* glsl */ `
+      varying float vFade;
+      void main() {
+        if (vFade <= 0.0) discard;
+        gl_FragColor = vec4(1.0, 0.0, 0.0, vFade);
+      }`,
+    transparent: true, depthWrite: false,
+  });
 }

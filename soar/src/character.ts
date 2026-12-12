@@ -503,7 +503,11 @@ export class Character {
     const accel = dt > 0 ? (st.speed - this.speedBefore) / dt : 0;
     this.speedBefore = st.speed;
     // (And into a running jump: her weight ahead of her, going somewhere.)
-    this.lean += ((Math.max(-0.2, Math.min(0.2, accel * 0.03)) - 0.15 * st.brake) * (1 - airW) + (LEAP_LEAN[0] + (LEAP_LEAN[1] - LEAP_LEAN[0]) * this.leapFast) * this.leap * airW * (1 - sw) - this.lean) * (1 - Math.exp(-dt * 6));
+    // Speeding up leans her forward a little; stopping barely leans her back:
+    // she turns about her feet, so a big pitch back lifts her toes off the
+    // floor and she looks to float as she settles into the idle (her legs
+    // brake a stop, not her whole body).
+    this.lean += ((Math.max(-0.02, Math.min(0.08, accel * 0.03)) - 0.15 * st.brake) * (1 - airW) + (LEAP_LEAN[0] + (LEAP_LEAN[1] - LEAP_LEAN[0]) * this.leapFast) * this.leap * airW * (1 - sw) - this.lean) * (1 - Math.exp(-dt * 6));
     // (Lying along her flight, but pitching up toward upright as she reaches for a landing.)
     // (Tipping forward onto the air with the same easing as the pose.)
     this.lay += ((flying ? sw * (1 - 0.6 * this.prep) : 0) - this.lay) * (1 - Math.exp(-(flying ? 14 : 6) * dt));

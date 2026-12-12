@@ -1,0 +1,147 @@
+import * as THREE from 'three';
+
+/**
+ * The painted sky (the Ghibli look's): a sky the way background painters lay one in, rather than the air's physics.
+ *
+ * As the painting guides have it (and the stylized skies in games and Blender after them): lightest at the horizon,
+ * darkening up through a middle band to the zenith, in a few broad zones blended softly, as one big airbrushed
+ * gradient; the side toward the sun warmer and brighter low down, the far side cooler (at a low sun, the pink of the
+ * anti-twilight arch); a glow round the sun; and all of it by the time of day. Its day colours are the Ghibli Cloud
+ * blend's sky (its deep teal-blue overhead, lighter low), with the paler horizon under them that the painters'
+ * skies have; the rest are painted keys for the sun lower down, between which it's blended by the sun's height.
+ *
+ * Everything far goes into it: the haze over the world is toward this sky's colour along that ray, and at the draw
+ * distance things are lost in it outright, so they leave nothing behind (takram.ts and cloudvol.ts both draw it, from
+ * this GLSL and these uniforms).
+ */
+export const PAINTED_SKY_GLSL = /* glsl */ `
+  uniform float paintOn;
+  uniform float paintDay;
+  uniform vec3 paintZenith;
+  uniform vec3 paintMid;
+  uniform vec3 paintHorizon;
+  uniform vec3 paintGlow;
+  uniform vec3 paintAnti;
+  uniform vec3 paintAmount;
+  uniform vec3 paintSun;
+  /** The painted sky along \`d\` (\`up\` and \`sun\` in the same frame, unit), with the sun's disc or without. */
+  vec3 paintedSky(vec3 d, vec3 up, vec3 sun, bool disc) {
+    float h = dot(d, up);
+    // (Below the horizon, the sky again, mirrored: soar's world floats in it.)
+    // (Its glow mirrored with it, but not the disc: one sun.)
+    if (h < 0.0) { d -= 2.0 * h * up; h = -h; disc = false; }
+    vec3 c = mix(paintHorizon, paintMid, smoothstep(0.0, 0.3, h));
+    c = mix(c, paintZenith, smoothstep(0.2, 0.95, h));
+    vec3 sf = sun - up * dot(sun, up), df = d - up * h;
+    float az = dot(sf, sf) > 1e-8 && dot(df, df) > 1e-8 ? clamp(dot(normalize(sf), normalize(df)), -1.0, 1.0) : 0.0;
+    // (Clamped: a hair past -1, and the pow below would be a NaN.)
+    float low = 1.0 - smoothstep(0.0, 0.5, h);
+    // The sun's side warm and bright low down, the far side cooler.
+    c = mix(c, paintGlow, low * pow(0.5 + 0.5 * az, 2.5) * paintAmount.x);
+    c = mix(c, paintAnti, low * smoothstep(0.0, 1.0, -az) * paintAmount.y);
+    // A glow round the sun, and its disc.
+    float mu = max(dot(d, sun), 0.0);
+    c += paintGlow * (0.25 * pow(mu, 10.0) + 0.5 * pow(mu, 90.0)) * paintAmount.z;
+    if (disc) c += paintSun * smoothstep(0.99985, 0.99993, mu);
+    return c;
+  }`;
+
+/**
+ * Where the world starts going into the sky, and where it's gone: shares of the draw distance. New storeys come in at
+ * 0.92 of it (city.ts, by their nearest point), so they're out of the sky before they're seen: nothing pops.
+ */
+export const FADE_FROM = 0.55, FADE_TO = 0.9;
+
+type RGB = readonly [number, number, number];
+/** A key: the sky at a sun height (its sine): sRGB 0 to 255, and how strong its glow, far side and halo are. */
+type Key = { at: number; zenith: RGB; mid: RGB; horizon: RGB; glow: RGB; anti: RGB; amount: RGB };
+const KEYS: Key[] = [
+  // Deep dusk: the light gone but for a band low in the west; violet-blue above.
+  { at: -0.09, zenith: [16, 22, 52], mid: [44, 44, 86], horizon: [110, 78, 112], glow: [190, 104, 92], anti: [58, 58, 98], amount: [0.7, 0.4, 0.15] },
+  // The sun just down: rose and coral low, violet up, the far side pink.
+  { at: -0.03, zenith: [30, 44, 98], mid: [96, 90, 140], horizon: [228, 140, 120], glow: [255, 150, 92], anti: [178, 132, 168], amount: [0.9, 0.6, 0.45] },
+  // Sunset: orange and gold low on the sun's side, the far side pink, still blue high up.
+  { at: 0.03, zenith: [30, 72, 132], mid: [118, 134, 170], horizon: [252, 176, 120], glow: [255, 160, 84], anti: [206, 160, 184], amount: [0.95, 0.6, 0.75] },
+  // Golden hour: warm cream low, clear blue above.
+  { at: 0.14, zenith: [14, 86, 140], mid: [56, 140, 176], horizon: [226, 214, 182], glow: [255, 214, 150], anti: [150, 184, 206], amount: [0.7, 0.35, 0.55] },
+  // Afternoon: the blend's blue, a pale horizon.
+  { at: 0.4, zenith: [22, 88, 168], mid: [58, 136, 204], horizon: [158, 206, 230], glow: [232, 238, 228], anti: [120, 180, 222], amount: [0.35, 0.2, 0.35] },
+  // Noon: a deep clear azure overhead, pale at the horizon.
+  { at: 0.85, zenith: [20, 84, 166], mid: [54, 132, 204], horizon: [150, 202, 230], glow: [224, 236, 232], anti: [112, 176, 220], amount: [0.25, 0.15, 0.3] },
+];
+
+/**
+ * The clouds' colours by the same sun heights (sRGB 0 to 255): their shade, middle and lit side, and their
+ * underside. By day the Ghibli Cloud blend's own (measured off its render), its shade turned a little toward the blue-grey of
+ * the painting it was made from (its own, measured, is greener) and its lit side a little toward white; lower, as the painters key them to the
+ * light: warm cream lit sides over cool blue-grey shade at golden hour, peach and rose over lavender at sunset, then
+ * rose and violet, and blue-violet in the dusk.
+ */
+type CloudKey = { at: number; shade: RGB; middle: RGB; lit: RGB; under: RGB };
+const CLOUD_KEYS: CloudKey[] = [
+  { at: -0.09, shade: [58, 64, 108], middle: [86, 86, 132], lit: [116, 104, 150], under: [50, 56, 98] },
+  { at: -0.03, shade: [96, 98, 146], middle: [164, 128, 160], lit: [232, 152, 146], under: [86, 88, 136] },
+  { at: 0.03, shade: [136, 132, 170], middle: [222, 172, 172], lit: [255, 196, 156], under: [118, 114, 156] },
+  { at: 0.14, shade: [148, 172, 190], middle: [222, 214, 196], lit: [252, 230, 188], under: [136, 162, 188] },
+  { at: 0.4, shade: [176, 196, 230], middle: [222, 232, 246], lit: [253, 251, 244], under: [140, 164, 212] },
+  { at: 0.85, shade: [174, 196, 232], middle: [220, 232, 247], lit: [253, 252, 246], under: [138, 164, 214] },
+];
+/** The clouds' colours (sRGB 0 to 1) for a sun at sine-height `elev`. */
+export function paintedClouds(elev: number): Record<'shade' | 'middle' | 'lit' | 'under', [number, number, number]> {
+  let i = 0;
+  while (i < CLOUD_KEYS.length - 2 && elev > CLOUD_KEYS[i + 1].at) i++;
+  const a = CLOUD_KEYS[i], b = CLOUD_KEYS[i + 1], t = THREE.MathUtils.smoothstep(elev, a.at, b.at);
+  const f = (k: 'shade' | 'middle' | 'lit' | 'under') => lerp3(a[k], b[k], t).map((v) => v / 255) as [number, number, number];
+  return { shade: f('shade'), middle: f('middle'), lit: f('lit'), under: f('under') };
+}
+
+/**
+ * The cards' colours (the blend's own material on them: its four-stop ramp, its blue and its white), sRGB 0 to 1, for
+ * a sun at sine-height `elev`.
+ */
+export function paintedCards(elev: number): CardPalette {
+  // (Its four stops from the hour's painted keys, dark to light: a real cloud's whites and blue-greys by day rather
+  // than the blend's own cream and teal, which heaped up by the thousand read as custard.)
+  const c = paintedClouds(elev);
+  return { ramp: [c.under.map((v) => v * 0.9) as [number, number, number], c.shade, c.middle, c.lit], blue: c.under, white: c.lit };
+}
+type CardPalette = { ramp: [number, number, number][]; blue: [number, number, number]; white: [number, number, number] };
+const lerp3 = (a: RGB, b: RGB, t: number): [number, number, number] => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+
+/** The painted sky's uniforms (the same objects, put on every effect that draws it) and its colours for the hour. */
+export class PaintedSky {
+  readonly uniforms = new Map<string, THREE.Uniform>([
+    ['paintOn', new THREE.Uniform(0)], ['paintDay', new THREE.Uniform(1)],
+    ...(['paintZenith', 'paintMid', 'paintHorizon', 'paintGlow', 'paintAnti', 'paintSun'] as const).map((k) => [k, new THREE.Uniform(new THREE.Color())] as [string, THREE.Uniform]),
+    ['paintAmount', new THREE.Uniform(new THREE.Vector3())],
+  ]);
+
+  /** Puts these uniforms on an effect (its own map). */
+  share(into: Map<string, THREE.Uniform>) { for (const [k, u] of this.uniforms) into.set(k, u); }
+
+  /**
+   * The colours for a sun at sine-height `elev`, each solved by `solve` (sRGB target in, scene colour out: back
+   * through the tone curve at the exposure in use, so the screen shows these colours whatever it is); fading to the
+   * physical sky (takram's) as it gets dark.
+   */
+  update(on: boolean, elev: number, sunRadiance: number, solve: (target: THREE.Color, out: THREE.Color) => void) {
+    const u = this.uniforms;
+    u.get('paintOn')!.value = on ? 1 : 0;
+    if (!on) return;
+    let i = 0;
+    while (i < KEYS.length - 2 && elev > KEYS[i + 1].at) i++;
+    const a = KEYS[i], b = KEYS[i + 1];
+    const t = THREE.MathUtils.smoothstep(elev, a.at, b.at);
+    for (const k of ['zenith', 'mid', 'horizon', 'glow', 'anti'] as const) {
+      const v = lerp3(a[k], b[k], t);
+      solve(TARGET.setRGB(v[0] / 255, v[1] / 255, v[2] / 255, THREE.SRGBColorSpace), u.get('paint' + k[0].toUpperCase() + k.slice(1))!.value as THREE.Color);
+    }
+    const m = lerp3(a.amount, b.amount, t);
+    (u.get('paintAmount')!.value as THREE.Vector3).set(m[0], m[1], m[2]);
+    // (The disc: far brighter than anything, for the bloom to find; as the sun's own light dims, so does it.)
+    (u.get('paintSun')!.value as THREE.Color).copy(u.get('paintGlow')!.value as THREE.Color).multiplyScalar(40 * sunRadiance);
+    // (After dark the physical sky's, with its stars and moon.)
+    u.get('paintDay')!.value = THREE.MathUtils.smoothstep(elev, -0.16, -0.08);
+  }
+}
+const TARGET = new THREE.Color();

@@ -36,6 +36,14 @@ export class WorldView {
   /** The lines as wisps of cloud, one mesh an updraft (all sharing one material). */
   private wisps: { u: Updraft; mesh: THREE.Mesh }[] = [];
   private wispMat = wispMaterial();
+  /** The wisps are drawn after the clouds, among them (takram.ts's SeeThroughPass): its uniforms, for their material. */
+  drawWispsAfterClouds(layer: number, uniforms: Record<string, THREE.IUniform>) {
+    Object.assign(this.wispMat.uniforms, uniforms);
+    this.wispMat.depthTest = false;
+    this.wispMat.defines = { ...this.wispMat.defines, AFTER_CLOUDS: '' };
+    this.wispMat.needsUpdate = true;
+    for (const { mesh } of this.wisps) mesh.layers.set(layer);
+  }
   private arrows!: THREE.InstancedMesh;
   private arrowsOf: { u: Updraft; from: number; to: number }[] = [];
   private arrowSlots: { strand: number; at: number }[] = [];
@@ -47,7 +55,9 @@ export class WorldView {
   private landedShown = 0;
 
   constructor(readonly world: World) {
-    if (world.bottom === undefined) this.addGround(); else this.addCloudSea(world.bottom);
+    // (With a bottom there's no ground and no floor: the sky goes on all the way down, under the puffs of the sea
+    // of cloud, takram.ts and cloudvol.ts.)
+    if (world.bottom === undefined) this.addGround();
     this.addBlocks();
     this.addUpdrafts();
   }
@@ -68,14 +78,6 @@ export class WorldView {
     const ground = new THREE.Mesh(new THREE.PlaneGeometry(this.world.size, this.world.size), new THREE.MeshLambertMaterial({ map: tex }));
     ground.rotation.x = -Math.PI / 2;
     this.group.add(ground);
-  }
-
-  /** No ground: under the clouds that lie over the bottom of the world, a white floor of it, so no gap shows the drop. */
-  private addCloudSea(bottom: number) {
-    const sea = new THREE.Mesh(new THREE.PlaneGeometry(this.world.size * 12, this.world.size * 12), new THREE.MeshLambertMaterial({ color: 0xffffff }));
-    sea.rotation.x = -Math.PI / 2;
-    sea.position.y = bottom - 30;
-    this.group.add(sea);
   }
 
   private addBlocks() {
@@ -415,52 +417,37 @@ function heat(share: number): [number, number, number] {
 }
 
 /**
- * The wisps along one updraft's lines: for each line, a thin tube of cloud
- * down its curve, a ring of six points every other point of it. The tube is
- * only where the wisps could be: what of it is cloud, and how much, is worked
- * out through it in the shader (wispMaterial), so they're solid things in the
- * air, the same from the side, from below or straight along the line.
+ * The wisps along one updraft's lines: each line a ribbon down its curve, two points across at every point of it
+ * (so it's the smooth curve the air flows along, a corkscrew), turned to face the camera in the vertex shader (wispMaterial).
  */
 function wispGeometry(u: Updraft, strands: { pts: THREE.Vector3[]; lengths: number[]; heat: number[] }[], rnd: () => number): THREE.BufferGeometry {
-  const R = Math.min(9, Math.max(4, u.radius * 0.04)), speed = u.strength * 0.3, SIDES = 6, per = SIDES + 1;
-  const axis: number[] = [], radial: number[] = [], tan: number[] = [], wisp: number[] = [], heat: number[] = [], index: number[] = [];
-  const t = new THREE.Vector3(), n1 = new THREE.Vector3(), n2 = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0);
+  const R = Math.min(9, Math.max(4, u.radius * 0.04)), speed = u.strength * 0.3;
+  const axis: number[] = [], tan: number[] = [], wisp: number[] = [], side: number[] = [], index: number[] = [];
+  const t = new THREE.Vector3();
   for (const st of strands) {
     const seed = rnd(), m = st.pts.length;
     const at: number[] = [];
-    for (let i = 0; i < m - 1; i += 2) at.push(i);
+    // (Every point of the curve: the line's a corkscrew, and has to read as one, smooth.)
+    for (let i = 0; i < m - 1; i++) at.push(i);
     at.push(m - 1);
     const first = axis.length / 3;
-    let prev: THREE.Vector3 | null = null;
     for (const i of at) {
       t.subVectors(st.pts[Math.min(m - 1, i + 1)], st.pts[Math.max(0, i - 1)]).normalize();
-      // (Its frame carried along from the last ring, so the tube doesn't twist.)
-      if (prev) n1.copy(prev).addScaledVector(t, -prev.dot(t)); else n1.crossVectors(t, UP);
-      if (n1.lengthSq() < 1e-6) n1.set(1, 0, 0);
-      n1.normalize();
-      prev = n1.clone();
-      n2.crossVectors(t, n1);
       const p = st.pts[i];
-      for (let j = 0; j < per; j++) {
-        const a = (j / SIDES) * Math.PI * 2, c = Math.cos(a), s = Math.sin(a);
+      for (const sd of [-1, 1]) {
         axis.push(p.x, p.y, p.z);
-        radial.push(n1.x * c + n2.x * s, n1.y * c + n2.y * s, n1.z * c + n2.z * s);
         tan.push(t.x, t.y, t.z);
         wisp.push(st.lengths[i], seed, speed, R);
-        heat.push(st.heat[i] ?? 0.5);
+        side.push(sd, st.heat[i] ?? 0.5);
       }
     }
-    for (let k = 0; k < at.length - 1; k++) for (let j = 0; j < SIDES; j++) {
-      const a = first + k * per + j, b = a + per;
-      index.push(a, b, a + 1, b, b + 1, a + 1);
-    }
+    for (let k = 0; k < at.length - 1; k++) { const a = first + k * 2; index.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(axis), 3));
-  geo.setAttribute('aRadial', new THREE.BufferAttribute(new Float32Array(radial), 3));
   geo.setAttribute('aTan', new THREE.BufferAttribute(new Float32Array(tan), 3));
   geo.setAttribute('aWisp', new THREE.BufferAttribute(new Float32Array(wisp), 4));
-  geo.setAttribute('aHeat', new THREE.BufferAttribute(new Float32Array(heat), 1));
+  geo.setAttribute('aSide', new THREE.BufferAttribute(new Float32Array(side), 2));
   geo.setIndex(index);
   geo.computeBoundingSphere();
   geo.boundingSphere!.radius += R * 4;
@@ -468,19 +455,11 @@ function wispGeometry(u: Updraft, strands: { pts: THREE.Vector3[]; lengths: numb
 }
 
 /**
- * Wisps of cloud, as solid things: each fragment of a line's tube looks on
- * through it, along the line of sight, from where it enters to where it
- * leaves, and adds up the cloud it passes on the way (a few points along
- * it): how far each is from the line's core against how thick the wisp is
- * there (thin at a wisp's tail, fullest at its head, nothing in the gaps
- * between wisps), all streaming up the line: two trains of them to a line,
- * coiling round each other at their own speeds, each wisp two fine strands
- * of cloud, streaky and broken along their length, solid at its head (the
- * strands run together), fading to almost nothing down its tail, and each
- * its own length, thickness and gap before it: wispy from the side,
- * and seen along the line, a few soft threads coiling away. Lit on its sun side, shaded away from it, in the
- * clouds' colours. Faded near the camera, over the last third of the wisps'
- * draw distance, and into the haze.
+ * Wisps of cloud, as lines: a ribbon along each of an updraft's lines, never thinner than a pixel or so, with
+ * long strokes streaming up it (each most of a kilometre, so the line's curve shows; a bright head and a tail that
+ * fades; short gaps between), soft
+ * across its width. Just that: nothing worked out through it. (They were tubes whose every pixel looked on through
+ * the tube adding up strands of cloud: a quarter of a frame's cost at the tower.)
  */
 function wispMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
@@ -489,38 +468,33 @@ function wispMaterial(): THREE.ShaderMaterial {
       uSun: { value: new THREE.Color('#fff6e4') },
       uShade: { value: new THREE.Color('#6aa6f0') },
       uSunDir: { value: new THREE.Vector3(0.5, 1, 0.3).normalize() },
-      uOpacity: { value: 0.9 },
+      uOpacity: { value: 0.7 },
       uRange: { value: 2500 },
     }]),
     fog: true,
     transparent: true,
     depthWrite: false,
-    // (Both sides: whichever way the tube's faces wind, the side it's looked into from works it out; the far side,
-    // where the line of sight leaves it, adds nothing.)
     side: THREE.DoubleSide,
     vertexShader: /* glsl */ `
-      attribute vec3 aRadial; // out from the line's core
       attribute vec3 aTan;    // along the line
-      attribute vec4 aWisp;   // metres along the line; seed; speed up it (m/s); the tube's radius (m)
-      attribute float aHeat;  // how hard it lifts there (0-1)
+      attribute vec4 aWisp;   // metres along the line; seed; speed up it (m/s); the line's width (m)
+      attribute vec2 aSide;   // which edge of the ribbon (-1, 1); how hard it lifts there (0-1)
       varying vec3 vWorld;
-      varying vec3 vAxis;
-      varying vec3 vTan;
-      varying vec4 vWisp;
-      varying float vHeat;
-      varying float vThin;
+      varying vec3 vAlong;    // metres along; seed; speed
+      varying vec2 vSide;
       varying float vDepth;
+      varying float vThin;
       void main() {
-        // (Never thinner than a couple of pixels: far off, a wider tube, its cloud thinned to match.)
-        vec4 c = modelViewMatrix * vec4(position, 1.0);
-        float r = max(aWisp.w, -c.z * 0.0015);
-        vThin = aWisp.w / r;
-        vec4 w = modelMatrix * vec4(position + aRadial * r * 1.15, 1.0);
+        vec4 w = modelMatrix * vec4(position, 1.0);
+        vec4 c = viewMatrix * w;
+        // (Across the line of sight; never thinner than a pixel or so: far off, wider, and fainter to match.)
+        float half_ = max(aWisp.w * 0.22, -c.z * 0.0011);
+        vThin = min(1.0, aWisp.w * 0.22 / half_ + 0.35);
+        vec3 across = normalize(cross(normalize(aTan), normalize(w.xyz - cameraPosition)));
+        w.xyz += across * aSide.x * half_;
         vWorld = w.xyz;
-        vAxis = (modelMatrix * vec4(position, 1.0)).xyz;
-        vTan = normalize(aTan);
-        vWisp = vec4(aWisp.xyz, r);
-        vHeat = aHeat;
+        vAlong = aWisp.xyz;
+        vSide = aSide;
         vec4 mv = viewMatrix * w;
         vDepth = -mv.z;
         gl_Position = projectionMatrix * mv;
@@ -529,107 +503,54 @@ function wispMaterial(): THREE.ShaderMaterial {
       uniform float uTime;
       uniform vec3 uSun;
       uniform vec3 uShade;
-      uniform vec3 uSunDir;
       uniform float uOpacity;
       uniform float uRange;
       uniform float fogNear;
       uniform float fogFar;
+      #ifdef AFTER_CLOUDS
+        uniform sampler2D tSceneDepth;
+        uniform sampler2D tCloudCol;
+        uniform sampler2D tCloudDist;
+        uniform vec2 uRes;
+        uniform mat4 uProjInv;
+        uniform float uCardDist;
+      #endif
       varying vec3 vWorld;
-      varying vec3 vAxis;
-      varying vec3 vTan;
-      varying vec4 vWisp;
-      varying float vHeat;
-      varying float vThin;
+      varying vec3 vAlong;
+      varying vec2 vSide;
       varying float vDepth;
+      varying float vThin;
       float hash(float n) { return fract(sin(n) * 43758.5453); }
-      float hash2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-      float noise(vec2 p) {
-        vec2 i = floor(p), f = fract(p);
-        f = f * f * (3.0 - 2.0 * f);
-        return mix(mix(hash2(i), hash2(i + vec2(1.0, 0.0)), f.x), mix(hash2(i + vec2(0.0, 1.0)), hash2(i + vec2(1.0, 1.0)), f.x), f.y);
-      }
-      /**
-       * A train of wisps up the line, at sm metres along it (moved with them): the wisp there, how much of it (its
-       * head solid, fading to nothing down its tail), how far along it (0 tail, 1 head), and how thick it is. Each
-       * its own: where in its stretch it starts, how long it is (a short dash to a long streak), how thick, and the
-       * odd one missing, so they come at no even spacing.
-       */
-      vec3 wispAt(float sm, float seed, float period) {
-        float q = sm / period + seed * 7.0;
-        vec3 best = vec3(0.0, -1.0, 0.0);
-        // (This stretch's wisp, and the next ones', whose long tails may reach back into this.)
-        for (int n = 0; n < 3; n++) {
-          float cell = floor(q) + float(n), f = q - cell;
-          float h1 = hash(cell * 1.37 + seed * 91.0), h2 = hash(cell * 2.71 + seed * 37.0), h3 = hash(cell * 5.13 + seed * 13.0);
-          float there = step(0.12 - vHeat * 0.08, hash(cell * 3.11 + seed * 53.0));
-          // Its head somewhere in its stretch; its length (a short dash to a long streak), its tail reaching back.
-          float headAt = mix(0.3, 1.0, h1), len = mix(0.35, 1.0, pow(h2, 0.7)) * 1.9 * headAt;
-          float x = (f - (headAt - len)) / len;
-          if (x < 0.0 || x > 1.0 || there < 0.5) continue;
-          // (Its head a crisp rounded front, a half circle over about half its width; its tail fading away down its length.)
-          float toHead = (1.0 - x) * len * period, rr = vWisp.w * 0.5;
-          float front = toHead < rr ? sqrt(max(0.0, 1.0 - (rr - toHead) * (rr - toHead) / (rr * rr))) : 1.0;
-          float cap = front * mix(0.12, 1.0, pow(smoothstep(0.0, 0.9, x), 1.4));
-          if (cap > best.x) best = vec3(cap, x, mix(0.6, 1.3, h3));
-        }
-        return best;
-      }
       void main() {
-        vec3 T = normalize(vTan), D = normalize(vWorld - cameraPosition);
-        float R = vWisp.w, seed = vWisp.y;
-        // From where the line of sight enters the tube, on to where it leaves it (the core taken as straight that far).
-        vec3 O = vWorld - vAxis;
-        float u0 = dot(O, T), dt = dot(D, T);
-        vec3 Op = O - T * u0, Dp = D - T * dt;
-        float dd = max(dot(Dp, Dp), 1e-4);
-        float t1 = clamp(-2.0 * dot(Op, Dp) / dd, 0.0, R * 10.0);
-        float s0 = vWisp.x + u0;
-        // A frame across the line, to place its strands in.
-        vec3 B1 = normalize(cross(T, abs(T.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0))), B2 = cross(T, B1);
-        // The cloud it passes, a few points along the way. Two trains of wisps ride each line, at their own speeds and
-        // spacings, coiling round each other; each wisp two fine strands twisting loosely together, streaky and
-        // broken along their length, run together into a solid head.
-        float sum = 0.0, headness = 0.0, lit = 0.0;
-        for (int i = 0; i < 16; i++) {
-          float t = t1 * (float(i) + 0.5) / 16.0;
-          vec3 X = Op + Dp * t;
-          vec2 c = vec2(dot(X, B1), dot(X, B2)) / R;
-          float s = s0 + dt * t;
-          float rho = 0.0, head = 0.0;
-          for (int k = 0; k < 2; k++) {
-            float fk = float(k), sk = seed + fk * 0.37;
-            float sm = s - uTime * vWisp.z * (1.0 + 0.35 * fk);
-            vec3 w = wispAt(sm, sk, 45.0 + 25.0 * fk);
-            if (w.x <= 0.0) continue;
-            float headF = smoothstep(0.45, 0.95, w.y);
-            // (Its train off the core a little, coiling round it.)
-            float ta = fk * 3.14159 + s * 0.012 + sk * 20.0;
-            vec2 ck = 0.32 * vec2(cos(ta), sin(ta));
-            float r_ = 0.0;
-            for (int j = 0; j < 2; j++) {
-              float fj = float(j);
-              float ang = fj * 3.14159 + sm * (0.03 + 0.01 * fj) + sk * 40.0;
-              float rad = (0.08 + 0.07 * sin(sm * 0.017 + fj * 1.7 + sk * 9.0)) * (1.0 - headF);
-              vec2 d = c - ck - rad * vec2(cos(ang), sin(ang));
-              float wj = (0.11 + 0.03 * sin(sm * 0.029 + fj * 2.3) + 0.09 * headF) * w.z;
-              float streak = mix(smoothstep(0.25, 0.8, noise(vec2(sm * 0.05 + fj * 17.0, sk * 11.0 + fj))), 1.0, headF);
-              r_ += exp(-dot(d, d) / (wj * wj)) * streak;
-            }
-            rho += r_ * w.x;
-            head += r_ * w.x * smoothstep(0.1, 0.95, w.y);
-          }
-          float step_ = t1 / 16.0;
-          sum += rho * step_;
-          headness += head * step_;
-          lit += rho * step_ * (dot(normalize(X + 1e-4), uSunDir) * 0.5 + 0.5);
-        }
-        float a = 1.0 - exp(-3.0 * sum / R);
-        a *= uOpacity * (0.55 + 0.45 * vHeat) * vThin;
-        a *= smoothstep(6.0, 45.0, vDepth) * (1.0 - smoothstep(uRange * 0.65, uRange, vDepth)) * (1.0 - smoothstep(fogNear, fogFar, vDepth));
+        float fade = uOpacity * (0.55 + 0.45 * vSide.y) * vThin * smoothstep(6.0, 45.0, vDepth) * (1.0 - smoothstep(uRange * 0.65, uRange, vDepth)) * (1.0 - smoothstep(fogNear, fogFar, vDepth));
+        if (fade < 0.003) discard;
+        // Long strokes, so the curve shows: the line in stretches of 900 m streaming up it, each with a stroke most
+        // of its length in it, fading in from its tail to a bright head, with short gaps between.
+        float q = (vAlong.x - uTime * vAlong.z) / 900.0 + vAlong.y * 7.0;
+        float cell = floor(q), f = q - cell;
+        float len = mix(0.6, 0.94, hash(cell * 1.37 + vAlong.y * 91.0));
+        float there = step(0.06, hash(cell * 3.11 + vAlong.y * 53.0));
+        float x = f / len;
+        float dash = x < 1.0 ? there * smoothstep(0.0, 0.5, x) * smoothstep(1.0, 0.985, x) : 0.0;
+        float a = fade * dash * (1.0 - vSide.x * vSide.x);
         if (a < 0.003) discard;
-        float k = sum > 1e-4 ? 1.0 / sum : 0.0;
-        vec3 col = mix(uShade, uSun, clamp(0.35 + 0.35 * headness * k + 0.4 * lit * k, 0.0, 1.0));
-        gl_FragColor = vec4(col, a);
+        #ifdef AFTER_CLOUDS
+          // (Drawn after the clouds: behind the world, nothing; behind a cloud, what the cloud lets through.)
+          vec2 suv = gl_FragCoord.xy / uRes;
+          float here = length(vWorld - cameraPosition);
+          float sd = texture2D(tSceneDepth, suv).r;
+          if (sd < 1.0) {
+            vec4 vp = uProjInv * vec4(suv * 2.0 - 1.0, sd * 2.0 - 1.0, 1.0);
+            if (here > length(vp.xyz / vp.w)) discard;
+          }
+          float ca = texture2D(tCloudCol, suv).a;
+          if (ca > 0.01) {
+            float front = texture2D(tCloudDist, suv).x;
+            if (uCardDist > 0.5) front /= ca;
+            a *= 1.0 - ca * smoothstep(front - 30.0, front + 30.0, here);
+          }
+        #endif
+        gl_FragColor = vec4(mix(uShade, uSun, 0.35 + 0.65 * x * step(x, 1.0)), a);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }`,

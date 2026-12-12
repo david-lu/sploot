@@ -15,7 +15,8 @@
  * the top, reaching for the ground). Landing after a while in the air
  * plays the landing clip through from where its feet touch, deeper the
  * longer the fall, and shallower on the move. The whole figure tilts into what
- * it's doing: forward as it speeds up, back as it stops, in toward a turn.
+ * it's doing: a little forward as it speeds up, hardly back as it stops (a big
+ * pitch about its feet lifts them off the floor), in toward a turn.
  * And it's kept on the floor: the lowest foot is brought down (or up) to it,
  * whatever the blend made of the legs.
  */
@@ -419,9 +420,20 @@ export class Character {
     }
     this.fwdBefore = fwd;
     this.speedBefore = st.speed;
-    const want = accel.map((x) => x * 0.012) as Vec3;
-    const wl = Math.hypot(...want);
-    if (wl > 0.3) for (let i = 0; i < 3; i++) want[i] *= 0.3 / wl;
+    // Split into pitch (along where it faces) and bank (across it). The whole
+    // figure turns about its feet, so a big pitch lifts its toes (leaning
+    // back) or heels (forward) off the floor and it looks to float: speeding
+    // up leans it forward a little, stopping barely at all (the legs brake a
+    // stop, not the body), while a turn can bank it further.
+    const lean = accel.map((x) => x * 0.012) as Vec3;
+    const lu = dot(lean, up);
+    for (let i = 0; i < 3; i++) lean[i] -= lu * up[i];
+    const pitch = dot(lean, fwd);
+    const bank: Vec3 = [0, 1, 2].map((i) => lean[i] - pitch * fwd[i]) as Vec3;
+    const bl = Math.hypot(...bank);
+    if (bl > 0.2) for (let i = 0; i < 3; i++) bank[i] *= 0.2 / bl;
+    const p = Math.min(Math.max(pitch, -0.02), 0.08);
+    const want: Vec3 = [0, 1, 2].map((i) => bank[i] + p * fwd[i]) as Vec3;
     for (let i = 0; i < 3; i++) this.tilt[i] += (want[i] * (1 - st.air) - this.tilt[i]) * (1 - Math.exp(-dt * 6));
     const u = norm([up[0] + this.tilt[0], up[1] + this.tilt[1], up[2] + this.tilt[2]]);
     const fu = dot(fwd, u);

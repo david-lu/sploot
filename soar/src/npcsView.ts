@@ -17,6 +17,15 @@ export class GunnersView {
   private lamps: THREE.InstancedMesh;
   private beams: THREE.LineSegments;
   private bolts: THREE.InstancedMesh;
+  private boltMat!: THREE.ShaderMaterial;
+  /** The bolts drawn after the clouds (a pass of their own, takram.ts: or the clouds would be laid over their glow), testing the world's depth and the clouds' themselves. */
+  drawBoltsAfterClouds(layer: number, uniforms: Record<string, THREE.IUniform>) {
+    for (const k of ['tSceneDepth', 'tCloudCol', 'tCloudDist', 'uRes', 'uProjInv']) this.boltMat.uniforms[k] = uniforms[k];
+    this.boltMat.depthTest = false;
+    this.boltMat.defines = { ...this.boltMat.defines, AFTER_CLOUDS: '' };
+    this.boltMat.needsUpdate = true;
+    this.bolts.layers.set(layer);
+  }
   private index = new Map<Gunner, number>();
   private wasAwake: Gunner[] = [];
   private blink = false;
@@ -39,7 +48,87 @@ export class GunnersView {
     beamGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * 6), 3));
     this.beams = new THREE.LineSegments(beamGeo, new THREE.LineBasicMaterial({ color: 0xff2414 }));
     this.beams.frustumCulled = false;
-    this.bolts = new THREE.InstancedMesh(new THREE.BoxGeometry(0.22, 0.22, 9), new THREE.MeshBasicMaterial({ color: 0xff5a3c }), MAX_BOLTS);
+    // A bolt: a white-hot core in a red glow, as a blaster's is. Two quads to each: one along the bolt, turned about
+    // its length to face the camera, and one round one at its middle facing the camera outright (what's seen of a
+    // bolt coming straight at her, where the first is edge-on). Added to the picture, bright enough to bloom.
+    const boltGeo = new THREE.BufferGeometry();
+    boltGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0, -1, -1, 1, 1, -1, 1, 1, 1, 1, -1, 1, 1]), 3));
+    boltGeo.setIndex([0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]);
+    this.boltMat = new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+      uniforms: {
+        uLen: { value: 9 }, uWide: { value: 1.1 }, uColour: { value: new THREE.Color(1, 0.1, 0.04) }, uGlow: { value: 1.6 }, uCore: { value: 4 },
+        tSceneDepth: { value: null }, tCloudCol: { value: null }, tCloudDist: { value: null }, uRes: { value: new THREE.Vector2(1, 1) }, uProjInv: { value: new THREE.Matrix4() },
+      },
+      vertexShader: /* glsl */ `
+        uniform float uLen, uWide;
+        varying vec2 vAt;
+        varying vec3 vWorld;
+        varying float vRound;
+        varying float vEnd;
+        void main() {
+          mat4 m = modelMatrix * instanceMatrix;
+          vec3 centre = (m * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+          vec3 axis = normalize((m * vec4(0.0, 0.0, 1.0, 0.0)).xyz);
+          vec3 toCam = normalize(cameraPosition - centre);
+          // (How nearly end-on it's seen.)
+          vEnd = abs(dot(axis, toCam));
+          vRound = position.z;
+          vec3 w;
+          if (position.z < 0.5) {
+            vec3 side = cross(axis, toCam);
+            float sl = length(side);
+            side = sl > 1e-4 ? side / sl : vec3(1.0, 0.0, 0.0);
+            vAt = vec2(position.x * uWide, position.y * (uLen * 0.5 + uWide));
+            w = centre + axis * vAt.y + side * vAt.x;
+          } else {
+            vec3 right = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]), up = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+            vAt = position.xy * uWide;
+            w = centre + right * vAt.x + up * vAt.y;
+          }
+          vWorld = w;
+          gl_Position = projectionMatrix * viewMatrix * vec4(w, 1.0);
+        }`,
+      fragmentShader: /* glsl */ `
+        uniform float uLen, uWide, uGlow, uCore;
+        uniform vec3 uColour;
+        #ifdef AFTER_CLOUDS
+          uniform sampler2D tSceneDepth;
+          uniform sampler2D tCloudCol;
+          uniform sampler2D tCloudDist;
+          uniform vec2 uRes;
+          uniform mat4 uProjInv;
+        #endif
+        varying vec2 vAt;
+        varying vec3 vWorld;
+        varying float vRound;
+        varying float vEnd;
+        void main() {
+          // (How far from the bolt's line, or from its middle for the round one.)
+          float d = vRound < 0.5 ? length(vec2(vAt.x, max(abs(vAt.y) - uLen * 0.5, 0.0))) : length(vAt);
+          float core = smoothstep(0.2, 0.06, d);
+          float glow = (exp(-d * d / 0.09) * 0.9 + exp(-d / 0.36) * 0.4) * (1.0 - smoothstep(uWide * 0.55, uWide, d));
+          float k = vRound < 0.5 ? 1.0 - 0.6 * smoothstep(0.9, 1.0, vEnd) : smoothstep(0.85, 0.99, vEnd);
+          vec3 c = (uColour * glow * uGlow + vec3(1.0, 0.82, 0.74) * core * uCore) * k;
+          #ifdef AFTER_CLOUDS
+            // (Drawn after the clouds: behind the world, nothing; behind a cloud, what the cloud lets through.)
+            vec2 suv = gl_FragCoord.xy / uRes;
+            float here = length(vWorld - cameraPosition);
+            float sd = texture2D(tSceneDepth, suv).r;
+            if (sd < 1.0) {
+              vec4 vp = uProjInv * vec4(suv * 2.0 - 1.0, sd * 2.0 - 1.0, 1.0);
+              if (here > length(vp.xyz / vp.w)) discard;
+            }
+            float ca = texture2D(tCloudCol, suv).a;
+            if (ca > 0.01) {
+              float front = (texture2D(tCloudDist, suv).x - 6e4 * (1.0 - ca)) / ca;
+              c *= 1.0 - ca * smoothstep(front - 10.0, front + 10.0, here);
+            }
+          #endif
+          gl_FragColor = vec4(c, 1.0);
+        }`,
+    });
+    this.bolts = new THREE.InstancedMesh(boltGeo, this.boltMat, MAX_BOLTS);
     this.bolts.frustumCulled = false; this.bolts.count = 0;
     this.group.add(this.figures, this.lamps, this.beams, this.bolts);
     npcs.gunners.forEach((g, i) => this.index.set(g, i));
