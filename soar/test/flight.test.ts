@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { Flyer, LANDING_TIME, RECOVER_TIME, landingFor } from '../src/flight';
+import { Flyer, LANDING_TIME, NOCLIP_FAST, NOCLIP_SLOW, NOCLIP_SPEED, RECOVER_TIME, landingFor } from '../src/flight';
 import { RAG_POINTS, Ragdoll, ragdollReady, type RagName } from '../src/ragdoll';
 import { streamAt, type Vec3, type World } from '../src/world';
 import { DT, STANCE, openSky, climb, deg, dot, empty, flying, gliding, heading, keys, len, onLine, run, tallest, world, wrap } from './helpers';
@@ -767,4 +767,87 @@ describe('steering by the camera', () => {
     expect(worst).toBeLessThan(0.1);
   });
 
+});
+
+describe('noclip', () => {
+  /** A block of rock in her way, 20 m ahead of where she stands on the platform, and the cloud at the bottom 300 m down. */
+  const walled: World = { ...field, bottom: -200, blocks: [...field.blocks, { kind: 'rock', min: [-50, 100, 20], max: [50, 200, 40] }] };
+
+  it('hangs where she is: nothing pulls on her, and she\'s still until a key is held', () => {
+    const f = new Flyer(field);
+    f.pos = [0, 400, 0];
+    f.setNoclip(true);
+    run(f, 3);
+    expect(f.pos).toEqual([0, 400, 0]);
+    expect(f.vel).toEqual([0, 0, 0]);
+    expect(f.mode).toBe('air');
+  });
+
+  it('goes along the camera\'s look, straight through what\'s solid, and stops when the key is let go', () => {
+    const f = new Flyer(walled);
+    f.setNoclip(true);
+    const from = [...f.pos];
+    // (Looking along +z, level: through the rock that stands from z = 20 to 40.)
+    run(f, 2, keys({ forward: true, look: [0, 0, 1] }));
+    expect(f.pos[2]).toBeGreaterThan(45);
+    expect(f.pos[0]).toBeCloseTo(from[0], 6);
+    expect(f.pos[1]).toBeCloseTo(from[1], 6);
+    expect(len(f.vel)).toBeCloseTo(NOCLIP_SPEED, 1);
+    expect(f.mode).toBe('air');
+    run(f, 1.5);
+    expect(len(f.vel)).toBe(0);
+  });
+
+  it('goes up and down the look\'s slope, to its sides, and straight up and down by the keys', () => {
+    const at = (c: Partial<Parameters<typeof keys>[0]>) => { const f = new Flyer(field); f.setNoclip(true); const a = [...f.pos]; run(f, 1, keys(c)); return f.pos.map((v, i) => v - a[i]); };
+    // (Looking 30 degrees down, along +z.)
+    const down = at({ forward: true, look: [0, -0.5, Math.sqrt(0.75)] });
+    expect(down[1] / down[2]).toBeCloseTo(-0.5 / Math.sqrt(0.75), 4);
+    // (Looking along +z, right is -x: the walk's own right.)
+    expect(at({ right: true, look: [0, 0, 1] })[0]).toBeLessThan(-20);
+    expect(at({ left: true, look: [0, 0, 1] })[0]).toBeGreaterThan(20);
+    expect(at({ rise: true, look: [0, 0, 1] })[1]).toBeGreaterThan(20);
+    expect(at({ brake: true, look: [0, 0, 1] })[1]).toBeGreaterThan(20);
+    expect(at({ sink: true, look: [0, 0, 1] })[1]).toBeLessThan(-20);
+    // (Faster with Shift, slower with C.)
+    expect(at({ forward: true, shift: true, look: [0, 0, 1] })[2]).toBeGreaterThan(NOCLIP_FAST * 0.8);
+    expect(at({ forward: true, walk: true, look: [0, 0, 1] })[2]).toBeLessThan(NOCLIP_SLOW);
+  });
+
+  it('isn\'t sent back by the cloud at the bottom, hurt, or taken into an execution', () => {
+    const f = new Flyer(walled);
+    f.setNoclip(true);
+    run(f, 4, keys({ sink: true, shift: true }));
+    expect(f.pos[1]).toBeLessThan(-300);
+    expect(f.lost).toBe(0);
+    expect(f.shot([1, 0, 0], 2)).toBe(false);
+    expect(f.health).toBe(1);
+    expect(f.execute([0, 0, 0])).toBe(false);
+    expect(f.mode).toBe('air');
+  });
+
+  it('turned on out cold, she\'s taken out of it; turned off in the air, she falls and the suit opens', () => {
+    const f = flying(field, [0, 600, 0], [0, -14, 58]);
+    f.shot([1, 0, 0], 2);
+    expect(f.mode).toBe('crashed');
+    f.setNoclip(true);
+    expect(f.mode).toBe('air');
+    expect(f.ragdoll).toBeNull();
+    run(f, 1, keys({ rise: true }));
+    const top = f.pos[1];
+    f.setNoclip(false);
+    run(f, 3);
+    expect(f.pos[1]).toBeLessThan(top - 5);
+    expect(f.mode).toBe('flying');
+  });
+
+  it('turned off just over a floor, she\'s on her feet', () => {
+    const f = new Flyer(field);
+    f.setNoclip(true);
+    run(f, 0.5, keys({ rise: true, walk: true }));
+    f.setNoclip(false);
+    run(f, 2);
+    expect(f.mode).toBe('ground');
+    expect(f.pos[1]).toBeCloseTo(100 + f.hip, 2);
+  });
 });

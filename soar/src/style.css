@@ -29,6 +29,9 @@ body.mouse canvas { cursor: none; }
 
 #fps { position: fixed; top: 12px; left: 218px; padding: 4px 10px; background: rgba(0, 0, 0, 0.35); border-radius: 6px; font: 12px/1.35 ui-monospace, Menlo, monospace; pointer-events: none; white-space: pre; }
 #fps.hidden { display: none; }
+/* The position readout (Debug): under the flight readout. */
+#where { position: fixed; top: 178px; left: 12px; margin: 0; padding: 6px 10px; background: rgba(0, 0, 0, 0.45); border-radius: 6px; font: 12px/1.4 ui-monospace, Menlo, monospace; pointer-events: none; white-space: pre; }
+#where.hidden { display: none; }
 
 /* The execution marker: over a gunner she could swoop on, a turning red diamond, and the key under it. */
 #execute { position: fixed; left: 0; top: 0; width: 0; height: 0; pointer-events: none; display: none; }

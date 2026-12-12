@@ -27,7 +27,7 @@ const world = makeWorld();
 const flyer = new Flyer(world);
 
 // --- A link to here: where she is (flying or on her feet, and how fast) and the camera, as sploot's and monet's
-// links carry their view. `at` is her x, y, z, heading (degrees), f(lying) or g(round), and her velocity; `cam`
+// links carry their view. `at` is her x, y, z, heading (degrees), f(lying), g(round) or n(oclip), and her velocity; `cam`
 // the camera's yaw and pitch (degrees) and zoom. Opened, she's put there and holds still till the buildings are
 // in (what she'd stand on or fly past), then carries on.
 const DEG = 180 / Math.PI;
@@ -35,7 +35,7 @@ const linked = (() => {
   const q = new URLSearchParams(location.search), at = q.get('at')?.split(',') ?? [], c = (q.get('cam') ?? '').split(',').map(Number);
   const n = at.map(Number);
   const place = n.length >= 5 && [0, 1, 2, 3].every((i) => Number.isFinite(n[i]))
-    ? { pos: [n[0], n[1], n[2]] as Vec3, yaw: n[3] / DEG, flying: at[4] === 'f', vel: (n.length >= 8 && n.slice(5, 8).every(Number.isFinite) ? n.slice(5, 8) : [0, 0, 0]) as Vec3 }
+    ? { pos: [n[0], n[1], n[2]] as Vec3, yaw: n[3] / DEG, flying: at[4] === 'f', noclip: at[4] === 'n', vel: (n.length >= 8 && n.slice(5, 8).every(Number.isFinite) ? n.slice(5, 8) : [0, 0, 0]) as Vec3 }
     : null;
   const view = c.length >= 3 && c.every(Number.isFinite) ? { yaw: c[0] / DEG, pitch: c[1] / DEG, zoom: c[2] } : null;
   return place || view ? { place, view } : null;
@@ -43,20 +43,106 @@ const linked = (() => {
 /** Held still, opened from a link, till the buildings are in. */
 let waitingForCity = !!linked?.place;
 function placeLinked() {
-  if (linked?.place) flyer.placeAt(linked.place.pos, linked.place.yaw, linked.place.flying, linked.place.vel);
+  if (linked?.place) { flyer.placeAt(linked.place.pos, linked.place.yaw, linked.place.flying, linked.place.vel); flyer.setNoclip(linked.place.noclip); }
   if (linked?.view) { cam.yaw = linked.view.yaw; cam.pitch = Math.max(-1.2, Math.min(1.4, linked.view.pitch)); cam.zoom = Math.min(4, Math.max(0.4, linked.view.zoom)); }
 }
 /** This place and view as a link (the page's other parameters kept), in the address bar and copied. */
 async function copyLink() {
   const r = (v: number, d = 2) => String(+v.toFixed(d));
   const url = new URL(location.href), p = flyer.pos, v = flyer.vel;
-  url.searchParams.set('at', [r(p[0]), r(p[1]), r(p[2]), r(flyer.yaw * DEG, 1), flyer.mode === 'flying' ? 'f' : 'g', r(v[0], 1), r(v[1], 1), r(v[2], 1)].join(','));
+  url.searchParams.set('at', [r(p[0]), r(p[1]), r(p[2]), r(flyer.yaw * DEG, 1), flyer.noclip ? 'n' : flyer.mode === 'flying' ? 'f' : 'g', r(v[0], 1), r(v[1], 1), r(v[2], 1)].join(','));
   url.searchParams.set('cam', [r(cam.yaw * DEG, 1), r(cam.pitch * DEG, 1), r(cam.zoom)].join(','));
   history.replaceState(null, '', url);
   let copied = true;
   try { await navigator.clipboard.writeText(url.href); } catch { copied = false; }
   banner(copied ? 'Link copied: here, from this view' : 'The link\'s in the address bar');
 }
+
+// --- Where she is, in full (for saying exactly where something was seen, and going back to it): soar.where() in
+// the console, the Position readout on the picture, and P, which copies it. Metres, metres a second and degrees, in
+// the world's axes (y up). Headings and yaws are about y, 0 along +z and 90 along +x; pitch is up from level.
+const round = (v: number, d = 3) => +v.toFixed(d);
+const round3 = (v: { x: number; y: number; z: number } | readonly number[], d = 3): Vec3 => Array.isArray(v) ? [round(v[0], d), round(v[1], d), round(v[2], d)] : [round((v as THREE.Vector3).x, d), round((v as THREE.Vector3).y, d), round((v as THREE.Vector3).z, d)];
+function where() {
+  const look = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion), up = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion);
+  // (The camera's roll: its up, off the level's, about the way it looks. None looking straight up or down.)
+  const level = new THREE.Vector3(0, 1, 0).addScaledVector(look, -look.y), side = new THREE.Vector3().crossVectors(look, level);
+  const roll = level.lengthSq() > 1e-8 ? Math.atan2(up.dot(side), up.dot(level)) : 0;
+  return {
+    /** Her hips. */
+    pos: round3(flyer.pos),
+    vel: round3(flyer.vel),
+    /** m/s. */
+    speed: round(Math.hypot(...flyer.vel), 2),
+    heading: round(wrapDeg(flyer.yaw * DEG), 2),
+    mode: flyer.mode,
+    noclip: flyer.noclip,
+    /** Her hips above what's under them. */
+    altitude: round(flyer.altitude, 2),
+    /** Her nose and her back (unit): her attitude flying. */
+    forward: round3(flyer.bodyForward, 4),
+    up: round3(flyer.bodyUp, 4),
+    bank: round(flyer.bank * DEG, 2),
+    camera: {
+      pos: round3(camera.position),
+      /** Where it looks: its heading, and up from level (down is negative). */
+      yaw: round(wrapDeg(Math.atan2(look.x, look.z) * DEG), 2),
+      pitch: round(Math.asin(Math.max(-1, Math.min(1, look.y))) * DEG, 2),
+      roll: round(roll * DEG, 2),
+      look: round3(look, 4),
+      fov: round(camera.fov, 2),
+      /** The camera as the player holds it (what a link carries): its turn and tilt about her (degrees; tilt is positive looking down on her), and its zoom. */
+      orbit: [round(wrapDeg(cam.yaw * DEG), 2), round(cam.pitch * DEG, 2), round(cam.zoom, 3)] as [number, number, number],
+    },
+  };
+}
+const wrapDeg = (a: number) => ((a % 360) + 540) % 360 - 180;
+type Where = ReturnType<typeof where>;
+/** Put her (and the camera) where a `where()` said: all of it, or the parts given. */
+function goTo(to: Partial<Omit<Where, 'camera'>> & { camera?: Partial<Where['camera']> }) {
+  if (to.pos || to.vel || to.heading !== undefined || to.mode || to.noclip !== undefined) {
+    const noclip = to.noclip ?? flyer.noclip, yaw = to.heading !== undefined ? to.heading / DEG : flyer.yaw;
+    const flying = !noclip && (to.mode ?? flyer.mode) === 'flying', vel = (to.vel ?? flyer.vel).slice(0, 3) as Vec3;
+    flyer.setNoclip(false);
+    flyer.placeAt((to.pos ?? flyer.pos).slice(0, 3) as Vec3, yaw, flying, vel);
+    flyer.setNoclip(noclip);
+    // (On her feet or in noclip she's moving as she was, too. Flying, placeAt has seen to it.)
+    if (!flying) flyer.vel = vel;
+    flyer.renderPos = null;
+    showNoclip();
+  }
+  const c = to.camera;
+  if (c?.orbit) { cam.yaw = c.orbit[0] / DEG; cam.pitch = Math.max(-1.2, Math.min(1.4, c.orbit[1] / DEG)); cam.zoom = Math.min(4, Math.max(0.4, c.orbit[2])); }
+  else if (c?.yaw !== undefined || c?.pitch !== undefined) { cam.yaw = (c.yaw ?? cam.yaw * DEG) / DEG; cam.pitch = Math.max(-1.2, Math.min(1.4, -(c.pitch ?? -cam.pitch * DEG) / DEG)); }
+  // (And at its distance at once, not easing out to it.)
+  if (c) { cam.offYaw = 0; cam.offPitch = 0; eased.dist = (flyer.mode === 'flying' ? 4.2 : 4.5) * cam.zoom; }
+  // (The camera itself, where it was and looking as it did: the flight camera takes its frame up from that.)
+  if (c?.pos && c.look) {
+    camera.position.set(c.pos[0], c.pos[1], c.pos[2]);
+    camera.up.set(0, 1, 0);
+    camera.lookAt(c.pos[0] + c.look[0], c.pos[1] + c.look[1], c.pos[2] + c.look[2]);
+    if (c.roll) camera.rotateZ(-c.roll / DEG);
+    eased.pos.copy(camera.position); eased.init = true; eased.hers = false; eased.roll = 0; eased.settle = 0;
+  } else if (to.pos) eased.init = false;
+  return where();
+}
+/** P: where she is, copied (and in the console, where the clipboard's not to be had). */
+async function copyWhere() {
+  const text = JSON.stringify(where());
+  let copied = true;
+  try { await navigator.clipboard.writeText(text); } catch { copied = false; }
+  console.log(`soar.where(): ${text}`);
+  banner(copied ? 'Position copied' : 'Position: in the console');
+}
+/** Noclip on or off (N, or its switch): flight.ts's Flyer.noclip. */
+function setNoclip(on: boolean) {
+  if (on === flyer.noclip) return;
+  flyer.setNoclip(on);
+  showNoclip();
+  banner(on ? 'Noclip on — WASD by the camera · E up · Q down · Shift fast · C slow' : 'Noclip off', on ? 3 : 1.2);
+}
+let noclipBox: HTMLInputElement | undefined;
+function showNoclip() { if (noclipBox) noclipBox.checked = flyer.noclip; hudClock = 1; }
 // The sound (sound.ts): started on the first key or click, as browsers ask.
 const sound = new Sound(import.meta.env.BASE_URL);
 for (const type of ['pointerdown', 'keydown'] as const) window.addEventListener(type, () => sound.unlock(), { capture: true });
@@ -385,7 +471,7 @@ function updateStreaks() {
 const shake = { t: 0, saved: new THREE.Quaternion(), boom: 0 };
 function shakeOn(dt: number): boolean {
   const speed = Math.hypot(flyer.vel[0], flyer.vel[1], flyer.vel[2]);
-  const amount = options.shake && !options.sick && (flyer.mode === 'flying' || flyer.mode === 'air') ? Math.pow(Math.max(0, Math.min(1, (speed - 28) / 100)), 1.5) : 0;
+  const amount = options.shake && !options.sick && !flyer.noclip && (flyer.mode === 'flying' || flyer.mode === 'air') ? Math.pow(Math.max(0, Math.min(1, (speed - 28) / 100)), 1.5) : 0;
   // (And a blast near her: a jolt, dying away quickly, wherever she is.)
   shake.boom = Math.max(0, shake.boom - dt * 2.5);
   const boom = options.shake ? shake.boom * shake.boom * (options.sick ? 0.4 : 1) : 0;
@@ -425,6 +511,8 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyR') flyer.respawn();
   if (e.code === 'KeyT') flyer.toTower();
   if (e.code === 'KeyL') void copyLink();
+  if (e.code === 'KeyP') void copyWhere();
+  if (e.code === 'KeyN') setNoclip(!flyer.noclip);
 });
 window.addEventListener('keyup', (e) => keys.delete(e.code));
 window.addEventListener('blur', () => keys.clear());
@@ -434,6 +522,10 @@ const cam = { /** Flying: 'path' follows the way she's going and stays level whe
 placeLinked();
 const canvas = renderer.domElement;
 
+function cameraLook(): Vec3 {
+  const l = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+  return [l.x, l.y, l.z];
+}
 /** The flight camera's own right and up, in the world (its frame before any look-round or tilt is put on it). */
 function steerAxes(): [Vec3, Vec3] {
   const r = new THREE.Vector3(1, 0, 0).applyQuaternion(eased.q), u = new THREE.Vector3(0, 1, 0).applyQuaternion(eased.q);
@@ -444,7 +536,7 @@ function steerAxes(): [Vec3, Vec3] {
 /** The settings that aren't the look: kept across the renderer's changes. */
 const KEPT_ACROSS = new Set(['sick', 'help', 'anim', 'hud', 'fps', 'detail', 'draw', 'fov', 'sharp', 'shadows', 'shadowReach', 'sound', 'volume', 'shake', 'arrows', 'wispDraw', 'outlines']);
 const options = (() => {
-  const o = { sick: false, help: true, anim: true, hud: true, fps: true, glare: false, autoExposure: true, exposureComp: 0, manualExposure: 8, bloom: 0.1, punch: 1, skyFill: 3.2, skyRev: 2, ao: 1, aoRadius: 2, glareBloom: 1, glareWash: 1, glareGhosts: 1, cloudDensity: 1, haze: 8, buildingLight: 1.6, buildingTint: '#fff3e1', gradeContrast: 1, gradeSat: 1, gradeBright: 1, gradeTint: '#ffffff', gradeTintAmount: 0, detail: 1, buildingSat: 0.55, buildingRev: 2, draw: 7000, fov: 62, sharp: FULL_RATIO, sunHeight: 60, sunTurn: 0, shadows: true, shadowReach: 1000, sound: false, volume: 0.8, shake: true, arrows: false, wispDraw: 2500, outlines: false, air: 12, edges: true, edgeReach: 300, edgeDebug: false, edgeWidth: 2, edgeSketch: 1, edgeWobble: 0.3, cloudRough: false, cloudRoughAmount: 0.35, cloudBrush: true, cloudBrushAmount: 0.45, cloudAO: true, cloudAOAmount: 0.55, cloudBrushSoft: 1.55, cloudBounce: true, cloudBounceAmount: 0.5, cloudBounceColour: '#dedfde', cloudLine: true, cloudOutlineWidth: 2, cloudLineDark: 0, cloudOutlineGrain: 0.5, cloudOutlineByDist: 0.7, cloudEdgeSoft: 0.6, cloudSharp: false, bloomOn: false, cloudLitNoise: 0.15, cloudBlend: 0.85, hazeShadows: 1, paintedWalls: true, paintFilter: 2.5, paintFrom: 45, shadowColour: 1.5, shadowEven: 1, shadowTint: '#a6a8f0', shadowTintAmount: 1, cloudBillows: 1, cloudStrokes: 5, cloudStrokeSoft: 0.6, cloudColDeep: '#96a4cc', cloudColShade: '#b2c0e3', cloudColMid: '#d6def1', cloudColLit: '#fffbee', cloudBands: 0 };
+  const o = { sick: false, help: true, anim: true, hud: true, fps: true, where: false, glare: false, autoExposure: true, exposureComp: 0, manualExposure: 8, bloom: 0.1, punch: 1, skyFill: 3.2, skyRev: 2, ao: 1, aoRadius: 2, glareBloom: 1, glareWash: 1, glareGhosts: 1, cloudDensity: 1, haze: 8, buildingLight: 1.6, buildingTint: '#fff3e1', gradeContrast: 1, gradeSat: 1, gradeBright: 1, gradeTint: '#ffffff', gradeTintAmount: 0, detail: 1, buildingSat: 0.55, buildingRev: 2, draw: 7000, fov: 62, sharp: FULL_RATIO, sunHeight: 60, sunTurn: 0, shadows: true, shadowReach: 1000, sound: false, volume: 0.8, shake: true, arrows: false, wispDraw: 2500, outlines: false, air: 12, edges: true, edgeReach: 300, edgeDebug: false, edgeWidth: 2, edgeSketch: 1, edgeWobble: 0.3, cloudRough: false, cloudRoughAmount: 0.35, cloudBrush: true, cloudBrushAmount: 0.45, cloudAO: true, cloudAOAmount: 0.55, cloudBrushSoft: 1.55, cloudBounce: true, cloudBounceAmount: 0.5, cloudBounceColour: '#dedfde', cloudLine: true, cloudOutlineWidth: 2, cloudLineDark: 0, cloudOutlineGrain: 0.5, cloudOutlineByDist: 0.7, cloudEdgeSoft: 0.6, cloudSharp: false, bloomOn: false, cloudLitNoise: 0.15, cloudBlend: 0.85, hazeShadows: 1, paintedWalls: true, paintFilter: 2.5, paintFrom: 45, shadowColour: 1.5, shadowEven: 1, shadowTint: '#a6a8f0', shadowTintAmount: 1, cloudBillows: 1, cloudStrokes: 5, cloudStrokeSoft: 0.6, cloudColDeep: '#96a4cc', cloudColShade: '#b2c0e3', cloudColMid: '#d6def1', cloudColLit: '#fffbee', cloudBands: 0 };
   try {
     if (localStorage.getItem('soar.camera') === 'body') o.sick = true;
     const saved = JSON.parse(localStorage.getItem('soar.options') ?? '{}') as Record<string, unknown>;
@@ -518,8 +610,8 @@ function lightWorld(dt = 0) {
   view.setWispColours(picture.clouds.toon.ramp[2], picture.clouds.toon.ramp[1]);
 }
 /** The switches for what's laid over the picture, and one of them set. */
-const shown: Partial<Record<'help' | 'anim' | 'hud' | 'fps', HTMLInputElement>> = {};
-function show(what: 'help' | 'anim' | 'hud' | 'fps', on: boolean) {
+const shown: Partial<Record<'help' | 'anim' | 'hud' | 'fps' | 'where', HTMLInputElement>> = {};
+function show(what: 'help' | 'anim' | 'hud' | 'fps' | 'where', on: boolean) {
   options[what] = on;
   if (shown[what]) shown[what]!.checked = on;
   applyOptions();
@@ -528,7 +620,7 @@ function show(what: 'help' | 'anim' | 'hud' | 'fps', on: boolean) {
 /** The grade's tint: a wash of colour over the picture (soft light: it colours the mid-tones, leaving black black and white white). */
 function applyOptions() {
   cam.mode = options.sick ? 'body' : 'path';
-  for (const id of ['help', 'anim', 'hud', 'fps'] as const) document.getElementById(id)!.classList.toggle('hidden', !options[id]);
+  for (const id of ['help', 'anim', 'hud', 'fps', 'where'] as const) document.getElementById(id)!.classList.toggle('hidden', !options[id]);
   // Draw distance: nothing's drawn past it (the haze has nearly all of it by then).
   camera.far = options.draw * 1.1;
   camera.updateProjectionMatrix();
@@ -700,6 +792,10 @@ function applyOptions() {
   panel.toggle(display, { label: 'Flow arrows', tip: 'The updrafts\' lines drawn as orange tubes (redder where they lift harder) with arrows riding up them, in place of the wisps of cloud', value: options.arrows, set: (v) => { options.arrows = v; applyOptions(); } });
   shown.hud = panel.toggle(display, { label: 'Flight readout', tip: 'Altitude, airspeed, climb, glide and health, at the top left', value: options.hud, set: (v) => show('hud', v) });
   shown.fps = panel.toggle(display, { label: 'Frame rate', tip: 'Frames a second and the time a frame takes, at the bottom right', value: options.fps, set: (v) => show('fps', v) });
+  const debug = panel.section('Debug');
+  noclipBox = panel.toggle(debug, { label: 'Noclip', tip: 'She goes anywhere, through anything: W A S D by the way the camera looks, E or Space up, Q down, Shift fast, C slow. Nothing is solid to her, pulls on her or hurts her, and the gunners leave her alone. Off, she\'s let go where she is. N does it too.', value: flyer.noclip, set: (v) => setNoclip(v) });
+  shown.where = panel.toggle(debug, { label: 'Position readout', tip: 'Where she is and how she\'s moving, and where the camera is and looks, under the flight readout: metres, metres a second and degrees, in the world\'s axes (y up; headings about y, 0 along +z and 90 along +x; pitch up from level). soar.where() in the console gives the same.', value: options.where, set: (v) => { show('where', v); hudClock = 1; } });
+  panel.button(debug, { label: 'Copy position', tip: 'All of the readout, and her attitude, copied as JSON (and written to the console). P does it too. soar.goTo(…) in the console, given it back, puts her and the camera there again.', click: () => void copyWhere() });
   const audio = panel.section('Sound');
   panel.toggle(audio, { label: 'Sound', tip: 'The wind and the sound effects, on or off', value: options.sound, set: (v) => { options.sound = v; applyOptions(); } });
   panel.number(audio, { label: 'Volume', tip: 'How loud everything is', value: options.volume, min: 0, max: 1, step: 0.05, reset: 0.8, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.volume = v; applyOptions(); } });
@@ -742,6 +838,10 @@ const controls = (): Controls => ({
   brake: keys.has('Space'),
   jump: false,
   cameraYaw: cam.yaw,
+  // (Noclip: up and down, and along the way the camera really looks.)
+  rise: keys.has('KeyE'),
+  sink: keys.has('KeyQ'),
+  look: flyer.noclip ? cameraLook() : undefined,
   // (Following her path, the keys steer by the picture: its right and its up.)
   steer: flyer.mode === 'flying' && cam.mode === 'path' && eased.hers ? steerAxes() : undefined,
 });
@@ -838,11 +938,13 @@ function placeCamera(dt: number) {
   }
   const want = target.clone().addScaledVector(look, -eased.dist);
   const floor = floorBelow(world, want.x, want.y + 2, want.z);
-  want.y = Math.max(want.y, floor + 0.4);
+  // (Noclip, it goes where she goes: under floors and into walls too.)
+  if (!flyer.noclip) want.y = Math.max(want.y, floor + 0.4);
   if (!eased.init) { eased.pos.copy(want); eased.init = true; }
   // Close behind, tracked tightly; the follow lags only a little at speed.
   // (In the air it keeps up with her all the same: only where it looks from eases. On the ground she isn't going anywhere.)
-  eased.pos.lerp(want, flying ? 1 - Math.exp(-eased.follow * dt) : k(eased.follow));
+  // (Noclip, it's fixed to her: at those speeds any lag is her left behind or run into.)
+  eased.pos.lerp(want, flyer.noclip ? 1 : flying ? 1 - Math.exp(-eased.follow * dt) : k(eased.follow));
   camera.position.copy(eased.pos);
   if (flying) {
     camera.lookAt(target);
@@ -871,6 +973,23 @@ const healthBar = document.querySelector('#health u') as HTMLElement, hurtEl = $
 let hurtFlash = 0;
 const hud = { alt: $('alt'), spd: $('spd'), vs: $('vs'), glide: $('glide'), plat: $('plat'), state: $('state') };
 const bannerEl = $('banner');
+const whereEl = $('where');
+/** The Position readout's lines: soar.where(), set out. */
+function whereText() {
+  const w = where(), n = (v: number, d = 2, wide = 9) => v.toFixed(d).padStart(wide), xyz = (v: Vec3, d = 2) => `${n(v[0], d)} ${n(v[1], d)} ${n(v[2], d)}`;
+  return [
+    `            ${'x'.padStart(9)} ${'y'.padStart(9)} ${'z'.padStart(9)}`,
+    `position    ${xyz(w.pos)}  m`,
+    `velocity    ${xyz(w.vel)}  m/s`,
+    `speed       ${n(w.speed)} m/s  ${(w.speed * 3.6).toFixed(0)} km/h`,
+    `heading     ${n(w.heading, 1)}°   ${w.noclip ? 'noclip' : w.mode}`,
+    `above floor ${Number.isFinite(w.altitude) ? n(w.altitude) + ' m' : '        –'}`,
+    `camera      ${xyz(w.camera.pos)}  m`,
+    `  looks     ${n(w.camera.yaw, 1)}° yaw ${n(w.camera.pitch, 1, 6)}° pitch ${n(w.camera.roll, 1, 6)}° roll`,
+    `  fov       ${n(w.camera.fov, 1)}°   zoom ${w.camera.orbit[2].toFixed(2)}`,
+    'P copies it all',
+  ].join('\n');
+}
 let bannerTimer = 0;
 let lostBefore = 0;
 function banner(text: string, seconds = 2) { bannerEl.textContent = text; bannerEl.classList.add('show'); bannerTimer = seconds; }
@@ -896,7 +1015,8 @@ function hudNumbers(v: readonly number[], hs: number) {
   hud.plat.textContent = `${flyer.landed.size} / ${platformCount}`;
   healthBar.style.width = `${Math.round(flyer.health * 100)}%`;
   healthBar.parentElement!.parentElement!.classList.toggle('low', flyer.health < 0.4);
-  hud.state.textContent = flyer.mode === 'flying' && flyer.landAssist > 0.05 ? landingText() : flyer.mode === 'flying' && flyer.airBrake > 0.3 ? 'Air brake' : flyer.mode === 'flying' && flyer.updraft && flyer.lift > 2 ? `${UPDRAFT_NAMES[flyer.updraft.kind]}  +${flyer.lift.toFixed(0)} m/s` : flyer.mode === 'flying' && flyer.updraft ? `Drawn into a ${UPDRAFT_NAMES[flyer.updraft.kind].toLowerCase()}…` : flyer.mode === 'flying' && flyer.touchdown && flyer.landIn < LAND_LOOK && flyer.landHeight < LAND_FROM ? 'Wingsuit — hold Space to land' : STATE[flyer.mode];
+  if (options.where) whereEl.textContent = whereText();
+  hud.state.textContent = flyer.noclip ? 'Noclip — N to leave' : flyer.mode === 'flying' && flyer.landAssist > 0.05 ? landingText() : flyer.mode === 'flying' && flyer.airBrake > 0.3 ? 'Air brake' : flyer.mode === 'flying' && flyer.updraft && flyer.lift > 2 ? `${UPDRAFT_NAMES[flyer.updraft.kind]}  +${flyer.lift.toFixed(0)} m/s` : flyer.mode === 'flying' && flyer.updraft ? `Drawn into a ${UPDRAFT_NAMES[flyer.updraft.kind].toLowerCase()}…` : flyer.mode === 'flying' && flyer.touchdown && flyer.landIn < LAND_LOOK && flyer.landHeight < LAND_FROM ? 'Wingsuit — hold Space to land' : STATE[flyer.mode];
 }
 /** The auto-lander at work: how far she's still to come down, and close in, how she'll land. */
 const LANDS_AS = { soft: 'step down', run: 'run it out', roll: 'roll', fourpoint: 'hands down', crash: 'crash landing!' } as const;
@@ -1113,7 +1233,7 @@ function frame(now: number) {
     // (Down, or getting up, she's left alone.)
     const firedBefore = gunners.fired, launchedBefore = gunners.launched;
     // (While she executes one, they hold their fire: the moment's hers.)
-    const struck = gunners.step({ pos: flyer.pos, vel: flyer.vel, mode: (flyer.mode === 'ground' && flyer.busy) || flyer.execution ? 'crashed' : flyer.mode }, STEP);
+    const struck = gunners.step({ pos: flyer.pos, vel: flyer.vel, mode: (flyer.mode === 'ground' && flyer.busy) || flyer.execution || flyer.noclip ? 'crashed' : flyer.mode }, STEP);
     if (struck) {
       // (Where it found her: her middle, on the side it came from.)
       const l = Math.hypot(...struck) || 1, dir: Vec3 = [struck[0] / l, struck[1] / l, struck[2] / l];
@@ -1210,7 +1330,7 @@ function frame(now: number) {
 requestAnimationFrame(frame);
 
 // For poking at in the console.
-Object.assign(window, { soar: { picture, flyer, world, camera, cam, nessa, view, gunners, gunnerBodies, effects, renderer, get timeScale() { return timeScale.value; }, set timeScale(v: number) { timeScale.value = v; } } });
+Object.assign(window, { soar: { picture, flyer, world, camera, cam, nessa, view, gunners, gunnerBodies, effects, renderer, where, goTo, get noclip() { return flyer.noclip; }, set noclip(on: boolean) { setNoclip(on); }, get timeScale() { return timeScale.value; }, set timeScale(v: number) { timeScale.value = v; } } });
 
 // --- The animation's state, as monet shows its pose blend, for watching the mechanics.
 const animEl = $('anim');

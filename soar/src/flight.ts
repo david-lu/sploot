@@ -50,9 +50,16 @@ export interface Controls {
    * screen and S and W up and down it, whichever way up or round she is. Without them, up is the world's.
    */
   steer?: [Vec3, Vec3];
+  /** Noclip: up and down (held; Space, the brake, is up too). */
+  rise?: boolean; sink?: boolean;
+  /** Noclip: the way the camera looks (world, unit): W goes along it, up or down as it points. Without it, level along cameraYaw. */
+  look?: Vec3;
 }
 
 const G = 9.81;
+/** Noclip: how fast she goes (m/s), with Shift, and with C; and how quickly (1/s) she comes up to it or stops. */
+export const NOCLIP_SPEED = 30, NOCLIP_FAST = 180, NOCLIP_SLOW = 4;
+const NOCLIP_RESPONSE = 9;
 const BODY_RADIUS = 0.35;
 /** On foot: how far (m) past a block's edge she still stands on it, and the most she steps down without falling. */
 const SEAM = 0.12, STEP_DOWN = 0.6;
@@ -318,6 +325,14 @@ export class Flyer {
     return this.execution?.phase === 'rebound' || (!this.execution && this.sinceExecution < CHAIN_WINDOW && (this.mode === 'ground' || this.mode === 'air'));
   }
 
+  /**
+   * Noclip: a tool for looking round, set with setNoclip. She goes where the keys say (W along the camera's look,
+   * A and D to its sides, E or Space up, Q down; Shift fast, C slow) and through anything: nothing's solid to her,
+   * nothing pulls on her (gravity, the updrafts), nothing hurts her, and the cloud at the bottom of the world
+   * doesn't send her back. `vel` is still how she's moving.
+   */
+  noclip = false;
+
   constructor(readonly world: World) {
     this.checkpoint = world.spawn;
     this.respawn();
@@ -367,11 +382,56 @@ export class Flyer {
   }
 
   /**
+   * Noclip on or off. On, she's taken from whatever she was doing (flying, walking, out cold) and hangs in the air
+   * where she is. Off, she's let go there, from rest: she falls, and the suit opens as from any fall (or she's on
+   * her feet, if there's a floor just under her).
+   */
+  setNoclip(on: boolean) {
+    if (on === this.noclip) return;
+    this.noclip = on;
+    this.ragdoll?.dispose(); this.ragdoll = null;
+    this.execution = null; this.kick = 0; this.attack = null; this.strike = null;
+    this.bank = 0; this.lean = 0; this.tuck = 0; this.airBrake = 0; this.omega = [0, 0, 0]; this.recover = 0;
+    this.bodyForward = [Math.sin(this.yaw), 0, Math.cos(this.yaw)]; this.bodyUp = [0, 1, 0];
+    this.landing = 'soft';
+    this.vel = [0, 0, 0];
+    this.setMode('air');
+  }
+
+  /** A step of noclip: the keys' way at the speed asked, eased to; no world. */
+  private ghost(c: Controls, dt: number) {
+    if (this.mode !== 'air') this.setMode('air');
+    const look: Vec3 = c.look ?? [Math.sin(c.cameraYaw), 0, Math.cos(c.cameraYaw)];
+    // (To the side: level, to the look's right. Looking straight up or down, the camera's heading's.)
+    const flat = Math.hypot(look[0], look[2]);
+    const right: Vec3 = flat > 1e-3 ? [-look[2] / flat, 0, look[0] / flat] : [-Math.cos(c.cameraYaw), 0, Math.sin(c.cameraYaw)];
+    const f = (c.forward ? 1 : 0) - (c.back ? 1 : 0), s = (c.right ? 1 : 0) - (c.left ? 1 : 0), u = (c.rise || c.brake ? 1 : 0) - (c.sink ? 1 : 0);
+    const want: Vec3 = [look[0] * f + right[0] * s, look[1] * f + u, look[2] * f + right[2] * s];
+    const l = len(want), speed = l > 1e-6 ? (c.shift ? NOCLIP_FAST : c.walk ? NOCLIP_SLOW : NOCLIP_SPEED) / l : 0;
+    const k = 1 - Math.exp(-NOCLIP_RESPONSE * dt);
+    for (let i = 0; i < 3; i++) {
+      this.vel[i] += (want[i] * speed - this.vel[i]) * k;
+      // (Stopped is stopped: no creeping on at a millimetre a second.)
+      if (!speed && Math.abs(this.vel[i]) < 1e-3) this.vel[i] = 0;
+      this.pos[i] += this.vel[i] * dt;
+    }
+    // (She faces the way she's going, across the ground; hanging still or going straight up, the way she did.)
+    if (Math.hypot(this.vel[0], this.vel[2]) > 1) this.yaw = Math.atan2(this.vel[0], this.vel[2]);
+    this.bodyForward = [Math.sin(this.yaw), 0, Math.cos(this.yaw)]; this.bodyUp = [0, 1, 0];
+    this.airspeed = len(this.vel);
+    this.stream = [0, 0, 0]; this.bend = [0, 0, 0]; this.lift = 0; this.updraft = null; this.updraftShare = 0; this.nearLine = 0;
+    this.landAssist = 0; this.touchdown = this.landLock = null; this.landHeight = this.landIn = Infinity;
+    this.recover = 0;
+    this.suit = ease(this.suit, 0, 4, dt);
+  }
+
+  /**
    * Flying, take a gunner out: the keys are taken from the player while she swoops down onto it and finishes it.
    * `on` is where it stands (its feet; the array is held, so it may move a little and she follows). Returns
    * whether it's begun (only from flight).
    */
   execute(on: Vec3): boolean {
+    if (this.noclip) return false;
     const d = Math.hypot(on[0] - this.pos[0], on[1] - this.pos[1], on[2] - this.pos[2]);
     if (this.canChain) {
       // The next of a chain: a leap at it from where she is, off whatever she's on (or out of the air).
@@ -456,13 +516,14 @@ export class Flyer {
 
   step(c: Controls, dt: number) {
     // Down through the cloud at the bottom of the world, she's lost: back where she last started from.
-    if (this.world.bottom !== undefined && this.pos[1] < this.world.bottom) { this.lost++; this.respawn(); }
+    if (!this.noclip && this.world.bottom !== undefined && this.pos[1] < this.world.bottom) { this.lost++; this.respawn(); }
     this.prevPos = [...this.pos];
     // (Her health, coming back once she's been left alone a moment.)
     this.hurt += dt;
     if (this.hurt > HEAL_AFTER && this.mode !== 'crashed') this.health = Math.min(1, this.health + dt / HEAL_TIME);
     if (this.mode !== 'ground' || this.busy) { this.attack = null; this.strike = null; }
     this.modeTime += dt;
+    if (this.noclip) { this.ghost(c, dt); return; }
     const st = streamAt(this.world, this.pos[0], this.pos[1], this.pos[2], this.vel);
     this.stream = st.accel; this.bend = st.bend; this.lift = st.lift; this.updraft = st.updraft; this.updraftShare = st.share; this.nearLine = st.line;
     this.sinceExecution += dt;
@@ -942,7 +1003,7 @@ export class Flyer {
    * getting up.) Returns whether it knocked her down.
    */
   shot(by: Vec3, cost = HIT_COST, shove = 2.5, why?: [string, string]): boolean {
-    if (this.mode === 'crashed' || (this.mode === 'ground' && this.busy)) return false;
+    if (this.noclip || this.mode === 'crashed' || (this.mode === 'ground' && this.busy)) return false;
     const l = len(by) || 1;
     this.health = Math.max(0, this.health - cost);
     this.hurt = 0;
