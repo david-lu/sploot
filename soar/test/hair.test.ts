@@ -1,0 +1,55 @@
+// Nessa's hair (the glider's crop) on its chains, swung by monet's dynamics in the wind as soar steps it: it hangs still when
+// the air is still, and streams back off her head (staying outside it) when she flies into the air at speed.
+import { describe, expect, it } from 'vitest';
+import { Dynamics } from '../../monet/src/dynamics';
+import { loadGltf } from '../../monet/src/gltf';
+import { Pose, worldMatrices } from '../../monet/src/rig';
+
+const GLB = decodeURIComponent(new URL('../../monet/public/characters/nessa-glider.glb', import.meta.url).pathname);
+// (Node's fs, without its types in this project's tsconfig.)
+const readFileSync = async (p: string): Promise<Uint8Array> => (await import(/* @vite-ignore */ 'node:fs' as string)).readFileSync(p);
+
+async function setup() {
+  const real = globalThis.fetch;
+  const bytes = await readFileSync(GLB);
+  globalThis.fetch = (async () => new Response(new Blob([bytes as BlobPart]))) as typeof fetch;
+  try {
+    const model = await loadGltf('nessa-glider.glb', { images: false });
+    const J = model.joints, rest = new Float32Array(J.length * 16);
+    worldMatrices(J, new Pose(J.length).rest(J), rest);
+    let lo = Infinity, hi = -Infinity;
+    for (let v = 1; v < model.positions.length; v += 3) { lo = Math.min(lo, model.positions[v]); hi = Math.max(hi, model.positions[v]); }
+    const s = 1.7 / (hi - lo), M = new Float32Array([s, 0, 0, 0, 0, s, 0, 0, 0, 0, s, 0, 0, 0, 0, 1]);
+    return { model, J, rest, M, s };
+  } finally { globalThis.fetch = real; }
+}
+const ENDS = ['hair_HairA3_end', 'hair_HairB3_end', 'hair_LHairA3_end', 'hair_RHairA3_end', 'hair_LHairB3_end', 'hair_RHairB3_end'];
+
+describe('her hair in the wind', () => {
+  it('has its six chains, and hangs as it was made in still air', async () => {
+    const { model, J, rest, M } = await setup();
+    for (const e of ENDS) expect(J.some((j) => j.name === e)).toBe(true);
+    const dyn = new Dynamics(model, rest, false), W = new Float32Array(rest.length);
+    for (let k = 0; k < 120; k++) { W.set(rest); dyn.step(1 / 60, W, M); }
+    for (const e of ENDS) {
+      const j = J.findIndex((x) => x.name === e);
+      expect(Math.hypot(W[j * 16 + 12] - rest[j * 16 + 12], W[j * 16 + 13] - rest[j * 16 + 13], W[j * 16 + 14] - rest[j * 16 + 14])).toBeLessThan(0.03);
+    }
+  });
+  it('streams back off her face when she flies into the air at 40 m/s, and stays outside her head', async () => {
+    const { model, J, rest, M, s } = await setup();
+    const dyn = new Dynamics(model, rest, false), W = new Float32Array(rest.length);
+    dyn.wind.set([0, 0, -40]); // (she faces +z: the air comes at her face)
+    for (let k = 0; k < 120; k++) { W.set(rest); dyn.step(1 / 60, W, M); }
+    const head = J.findIndex((x) => x.name === 'head'), hz = rest[head * 16 + 14];
+    const fringe = J.findIndex((x) => x.name === 'hair_HairA3_end');
+    // (The fringe blown back up over her forehead: its end well back of where it hung, model units.)
+    expect(rest[fringe * 16 + 14] - W[fringe * 16 + 14]).toBeGreaterThan(0.15);
+    for (const e of ENDS) {
+      const j = J.findIndex((x) => x.name === e);
+      expect(W[j * 16 + 14]).toBeLessThan(rest[j * 16 + 14] + 1e-3); // (every chain's end moves back, none forward)
+      const d = Math.hypot(W[j * 16 + 12] - rest[head * 16 + 12], W[j * 16 + 13] - (rest[head * 16 + 13] + 0.35), W[j * 16 + 14] - hz);
+      expect(d * s).toBeGreaterThan(0.1); // (outside her skull, about 0.15 m round the middle of her head)
+    }
+  });
+});

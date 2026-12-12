@@ -1,0 +1,100 @@
+import { describe, expect, it } from 'vitest';
+import { BLAST_RADIUS, Gunners, LOCK_TIME, MISSILE_COST, MISSILE_FUEL, MISSILE_PACE, MISSILE_RADIUS, MISSILE_SLOWEST, ROCKET_EVERY, type Target } from '../src/npcs';
+import type { Block, World } from '../src/world';
+import { DT, empty, world } from './helpers';
+
+/** One building with a flat roof, in an empty world, its gunner given a launcher. */
+const roof: Block = { kind: 'rock', min: [-15, 0, -15], max: [15, 60, 15] };
+const town: World = { ...empty, blocks: [roof], spawn: { pos: [5000, 0, 5000], yaw: 0 } };
+const rocket = () => { const g = new Gunners(town); g.gunners[0].kind = 'rocket'; return g; };
+
+describe('the missile soldiers', () => {
+  it('are one in every few of them', () => {
+    const g = new Gunners(world), n = g.gunners.filter((x) => x.kind === 'rocket').length;
+    expect(n).toBe(Math.floor(g.gunners.length / ROCKET_EVERY));
+  });
+
+  it('lock on, then fire one missile, and no other while that one is in the air', () => {
+    const g = rocket(), c = g.gunners[0].pos;
+    // (Standing off, high, in sight, far enough that the missile takes a while to get there.)
+    const t: Target = { pos: [c[0] + 200, c[1] + 60, c[2]], vel: [0, 0, 0], mode: 'flying' };
+    for (let k = 0; k < Math.round((LOCK_TIME * 0.8) / DT); k++) g.step(t, DT);
+    expect(g.missiles.length).toBe(0);
+    let most = 0;
+    for (let k = 0; k < Math.round(1.5 / DT); k++) { g.step(t, DT); most = Math.max(most, g.missiles.length); }
+    expect(g.launched).toBe(1);
+    expect(most).toBe(1);
+    expect(g.bolts.length).toBe(0);
+  });
+
+  it('chases her round and goes off on her, costing her a good deal', () => {
+    const g = rocket(), c = g.gunners[0].pos;
+    // (Flying past, level, a long way off, slowly: in a straight line, it gets her.)
+    const t: Target = { pos: [c[0] + 150, c[1] + 50, c[2] - 100], vel: [0, 0, 15], mode: 'flying' };
+    let blast = null;
+    for (let k = 0; k < Math.round(18 / DT) && !blast; k++) {
+      g.step(t, DT);
+      t.pos = [t.pos[0] + t.vel[0] * DT, t.pos[1], t.pos[2] + t.vel[2] * DT];
+      blast = g.blasts[0] ?? null;
+    }
+    expect(blast).not.toBeNull();
+    expect(blast!.direct).toBe(true);
+    expect(blast!.hurt).toBe(MISSILE_COST);
+    expect(g.gunners[0].missile).toBeNull();
+  });
+
+  it('flies about as fast as she does, and turns wider than she can', () => {
+    const g = rocket(), c = g.gunners[0].pos;
+    // (Her gliding past, well off, at a wingsuit's pace.)
+    const t: Target = { pos: [c[0] + 180, c[1] + 70, c[2] - 120], vel: [0, -12, 50], mode: 'flying' };
+    for (let k = 0; k < 2000 && !g.missiles.length; k++) g.step(t, DT);
+    expect(g.missiles.length).toBe(1);
+    const m = g.missiles[0];
+    let turned = 0;
+    for (let k = 0; k < Math.round(6 / DT) && g.missiles.length; k++) {
+      const v0 = [...m.vel];
+      g.step(t, DT);
+      t.pos = [t.pos[0] + t.vel[0] * DT, t.pos[1] + t.vel[1] * DT, t.pos[2] + t.vel[2] * DT];
+      const v1 = m.vel, cos = (v0[0] * v1[0] + v0[1] * v1[1] + v0[2] * v1[2]) / (Math.hypot(...v0) * Math.hypot(...v1));
+      turned = Math.max(turned, Math.acos(Math.min(1, cos)) / DT / Math.hypot(...v1));
+    }
+    expect(Math.hypot(...m.vel)).toBeGreaterThan(Math.hypot(...t.vel) * 0.9);
+    expect(Math.hypot(...m.vel)).toBeLessThan(Math.hypot(...t.vel) * MISSILE_PACE * 1.05);
+    // (Its sharpest turn: no tighter than its radius.)
+    expect(1 / turned).toBeGreaterThan(MISSILE_RADIUS * 0.98);
+  });
+
+  it('never slower than its slowest, even after one on foot', () => {
+    const g = rocket(), c = g.gunners[0].pos;
+    const t: Target = { pos: [c[0] + 200, c[1] + 60, c[2]], vel: [0, 0, 0], mode: 'flying' };
+    for (let k = 0; k < 2000 && !g.missiles.length; k++) g.step(t, DT);
+    expect(g.missiles.length).toBe(1);
+    for (let k = 0; k < Math.round(2.5 / DT) && g.missiles.length; k++) g.step(t, DT);
+    if (g.missiles.length) expect(Math.hypot(...g.missiles[0].vel)).toBeCloseTo(MISSILE_SLOWEST, 0);
+  });
+
+  it('flies on with her down, and goes off when it meets something solid, harmlessly', () => {
+    const g = rocket(), c = g.gunners[0].pos;
+    const t: Target = { pos: [c[0] + 60, c[1] - 55, c[2]], vel: [0, 0, 0], mode: 'flying' };
+    for (let k = 0; k < 2000 && !g.missiles.length; k++) g.step(t, DT);
+    expect(g.missiles.length).toBe(1);
+    for (let k = 0; k < Math.round(0.4 / DT); k++) g.step(t, DT);
+    t.mode = 'crashed';
+    let blast = null;
+    for (let k = 0; k < Math.round((MISSILE_FUEL + 1) / DT) && !blast; k++) { g.step(t, DT); blast = g.blasts[0] ?? null; }
+    expect(blast).not.toBeNull();
+    expect(blast!.hurt).toBe(0);
+  });
+
+  it('a blast reaches a few metres, less the further off', () => {
+    const g = rocket(), c = g.gunners[0].pos;
+    // (Standing on the ground a little way off the building: the missile dives at her, and goes off on her or the ground by her.)
+    const t: Target = { pos: [roof.max[0] + 120, 1, c[2]], vel: [0, 0, 0], mode: 'ground' };
+    let blast = null;
+    for (let k = 0; k < Math.round(20 / DT) && !blast; k++) { g.step(t, DT); blast = g.blasts[0] ?? null; }
+    expect(blast).not.toBeNull();
+    const d = Math.hypot(blast!.pos[0] - t.pos[0], blast!.pos[1] - t.pos[1], blast!.pos[2] - t.pos[2]);
+    if (blast!.direct) expect(blast!.hurt).toBe(MISSILE_COST);
+    else { expect(blast!.hurt > 0).toBe(d < BLAST_RADIUS); expect(blast!.hurt).toBeLessThan(MISSILE_COST); }
+  });
+});

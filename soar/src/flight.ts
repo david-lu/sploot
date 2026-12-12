@@ -96,6 +96,19 @@ export const ATTACKS = [
   { clip: 'kick2', time: 0.66, hits: 0.32, chain: 0.48 },
   { clip: 'punch3', time: 0.74, hits: 0.28, chain: 0.74 },
 ] as const;
+/**
+ * An execution, a flying kick from the air into a gunner: how far from its middle (m) her hips are as her foot
+ * meets it, and how high above its feet (m: her foot at its chest); how long (s) the swoop takes at most and at
+ * least; when in it (0-1) she folds the suit, and by when she's chambered and thrown the kick; and how she comes
+ * off it (m/s back and up), to drop onto its roof.
+ */
+export const EXECUTE_REACH = 0.95, EXECUTE_HIGH = 1.15, EXECUTE_LONGEST = 2.2, EXECUTE_SHORTEST = 0.7, EXECUTE_FOLD = 0.7, EXECUTE_KICKED = 0.88;
+export const EXECUTE_REBOUND = [3.5, 3.2] as const;
+/**
+ * A chain: after a kill, while she's coming off it and for CHAIN_WINDOW seconds after she's down, F goes for the
+ * next; a leap at it from where she is (m/s at it and up as she pushes off), as quick as CHAIN_SPEED would take her.
+ */
+export const CHAIN_WINDOW = 0.9, CHAIN_SPEED = 32, CHAIN_LEAP = [12, 9] as const;
 /** How far (m) a strike reaches in front of her. */
 export const REACH = 1.5;
 export const GETUP_CLIP = 1.53, GETUP_RATE = 0.6, GETUP_SETTLE = 1.1, GETUP_WAIT = 0.5, PLF_LIES = 1.6;
@@ -151,6 +164,9 @@ export class Flyer {
   /** Her health (0-1): what a bolt takes some of, and what's left before one knocks her down. And how long (s) since she was last hit. */
   health = 1;
   hurt = 99;
+  /** The way the last thing that hurt her was going (a unit vector, world), and how hard it was (0-1): what she flinches from. */
+  hitDir: Vec3 = [0, 0, 1];
+  hitPower = 0;
   /** The bend the streams are carrying her round (m/s², toward its inside): what she leans into. */
   bend: Vec3 = [0, 0, 0];
   lean = 0;
@@ -220,6 +236,20 @@ export class Flyer {
   recover = 0;
   /** Just come round on the ground (the character plays her getting up). */
   getUp = false;
+  /**
+   * An execution under way (execute): the keys aren't hers till it's done. Swooping (from where she was, going as
+   * she was, along a curve that comes in at the gunner's chest), the suit folded and the kick thrown as she comes;
+   * then off it, dropping onto its roof. `on` is where the gunner stands (its feet: the gunner's own array).
+   */
+  execution: { on: Vec3; phase: 'swoop' | 'rebound'; t: number; time: number; from: Vec3; vel: Vec3 } | null = null;
+  /** How far into her flying kick she is (0: not kicking; 1: leg out), for the character to pose. */
+  kick = 0;
+  /** How long (s) since the last execution was done (she's down off it): for chaining the next. */
+  sinceExecution = 99;
+  /** Whether F now would chain another execution: coming off a kill, or just after. */
+  get canChain() {
+    return this.execution?.phase === 'rebound' || (!this.execution && this.sinceExecution < CHAIN_WINDOW && (this.mode === 'ground' || this.mode === 'air'));
+  }
 
   constructor(readonly world: World) {
     this.checkpoint = world.spawn;
@@ -250,7 +280,91 @@ export class Flyer {
     this.bodyUp = [0, 1, 0];
     this.prevPos = [...this.pos];
     this.ragdoll?.dispose(); this.ragdoll = null;
+    this.execution = null; this.kick = 0;
     this.setMode('ground');
+  }
+
+  /**
+   * Flying, take a gunner out: the keys are taken from the player while she swoops down onto it and finishes it.
+   * `on` is where it stands (its feet; the array is held, so it may move a little and she follows). Returns
+   * whether it's begun (only from flight).
+   */
+  execute(on: Vec3): boolean {
+    const d = Math.hypot(on[0] - this.pos[0], on[1] - this.pos[1], on[2] - this.pos[2]);
+    if (this.canChain) {
+      // The next of a chain: a leap at it from where she is, off whatever she's on (or out of the air).
+      const h = Math.hypot(on[0] - this.pos[0], on[2] - this.pos[2]) || 1;
+      const vel: Vec3 = [((on[0] - this.pos[0]) / h) * CHAIN_LEAP[0], CHAIN_LEAP[1], ((on[2] - this.pos[2]) / h) * CHAIN_LEAP[0]];
+      const time = Math.min(1.6, Math.max(0.5, (d / CHAIN_SPEED) * 1.1));
+      this.execution = { on, phase: 'swoop', t: 0, time, from: [...this.pos], vel };
+      this.setMode('air');
+    } else {
+      if (this.mode !== 'flying' || this.execution) return false;
+      const speed = Math.max(len(this.vel), 25);
+      const time = Math.min(EXECUTE_LONGEST, Math.max(EXECUTE_SHORTEST, (d / speed) * 1.25));
+      this.execution = { on, phase: 'swoop', t: 0, time, from: [...this.pos], vel: [...this.vel] };
+    }
+    this.attack = null; this.strike = null; this.kick = 0; this.sinceExecution = 99;
+    return true;
+  }
+
+  /** Where her hips are as the kick lands: a leg's length from the gunner, on the side she's coming from, her foot at its chest. */
+  private executeSpot(): Vec3 {
+    const e = this.execution!, on = e.on;
+    let dx = e.from[0] - on[0], dz = e.from[2] - on[2];
+    const l = Math.hypot(dx, dz);
+    if (l < 1e-3) { dx = -Math.sin(this.yaw); dz = -Math.cos(this.yaw); } else { dx /= l; dz /= l; }
+    return [on[0] + dx * EXECUTE_REACH, on[1] + EXECUTE_HIGH, on[2] + dz * EXECUTE_REACH];
+  }
+
+  /**
+   * A step of an execution. The swoop: a curve (Hermite) from where she was, leaving as she was going, to the spot
+   * a leg's length from the gunner, coming in at it level-ish and fast; the suit open and her nose along her path,
+   * tucking as she dives, then folded, the knee chambered and the leg driven out (kick) as she closes. The foot
+   * lands: the strike (`strike`, on that step: what finishes it). Then off it, back and up a little, and down onto
+   * its roof under her own weight; the keys are hers again once she's on her feet (or flying, if she drops past
+   * its edge).
+   */
+  private executeStep(dt: number) {
+    const e = this.execution!;
+    e.t += dt;
+    if (e.phase === 'swoop') {
+      const u = Math.min(1, e.t / e.time), T = e.time, to = this.executeSpot();
+      const ax = to[0] - e.on[0], az = to[2] - e.on[2], al = Math.hypot(ax, az) || 1;
+      // (Arriving: hard in at it, a little down.)
+      const end: Vec3 = [(-ax / al) * 16, -4, (-az / al) * 16];
+      const u2 = u * u, u3 = u2 * u, h00 = 2 * u3 - 3 * u2 + 1, h10 = u3 - 2 * u2 + u, h01 = -2 * u3 + 3 * u2, h11 = u3 - u2;
+      const d00 = 6 * u2 - 6 * u, d10 = 3 * u2 - 4 * u + 1, d01 = -6 * u2 + 6 * u, d11 = 3 * u2 - 2 * u;
+      for (let i = 0; i < 3; i++) {
+        this.pos[i] = h00 * e.from[i] + h10 * e.vel[i] * T + h01 * to[i] + h11 * end[i] * T;
+        this.vel[i] = (d00 * e.from[i] + d10 * e.vel[i] * T + d01 * to[i] + d11 * end[i] * T) / T;
+      }
+      const v = this.vel, s = len(v) || 1;
+      this.airspeed = s;
+      // (Folded, she faces it square, for the kick; before that, along her path.)
+      this.yaw = u >= EXECUTE_FOLD ? Math.atan2(-ax, -az) : Math.hypot(v[0], v[2]) > 0.5 ? Math.atan2(v[0], v[2]) : this.yaw;
+      // (Her body along her path, back up: as she flies.)
+      const f: Vec3 = [v[0] / s, v[1] / s, v[2] / s], k = f[1];
+      this.bodyForward = f;
+      this.bodyUp = norm([-f[0] * k, 1 - f[1] * k, -f[2] * k]);
+      this.bank = 0; this.lean = 0; this.omega = [0, 0, 0];
+      this.tuck = Math.min(1, Math.max(0, (u - 0.3) / 0.3));
+      if (u >= EXECUTE_FOLD && this.mode === 'flying') this.setMode('air');
+      this.kick = Math.min(1, Math.max(0, (u - EXECUTE_FOLD) / (EXECUTE_KICKED - EXECUTE_FOLD)));
+      if (u < 1) return;
+      // The foot lands.
+      const dir: Vec3 = [-ax / al, 0, -az / al];
+      this.strike = { at: [this.pos[0], this.pos[1], this.pos[2]], dir, move: -1 };
+      this.vel = [-dir[0] * EXECUTE_REBOUND[0], EXECUTE_REBOUND[1], -dir[2] * EXECUTE_REBOUND[0]];
+      this.tuck = 0; this.kick = 1;
+      e.phase = 'rebound'; e.t = 0;
+      return;
+    }
+    // Off it, and down: the leg held out a moment, then drawn in as she drops; under her own weight, as a fall.
+    this.kick = Math.max(0, 1 - Math.max(0, e.t - 0.12) / 0.35);
+    this.yaw = Math.atan2(e.on[0] - this.pos[0], e.on[2] - this.pos[2]);
+    this.fall({ forward: false, back: false, left: false, right: false, shift: false, jump: false, cameraYaw: this.yaw }, dt);
+    if (this.mode !== 'air' || e.t > 4) { this.execution = null; this.kick = 0; this.sinceExecution = 0; }
   }
 
   private setMode(m: Mode) { if (m !== this.mode) { this.mode = m; this.modeTime = 0; } }
@@ -269,7 +383,9 @@ export class Flyer {
     this.modeTime += dt;
     const st = streamAt(this.world, this.pos[0], this.pos[1], this.pos[2], this.vel);
     this.stream = st.accel; this.bend = st.bend; this.lift = st.lift; this.updraft = st.updraft; this.updraftShare = st.share; this.nearLine = st.line;
-    switch (this.mode) {
+    this.sinceExecution += dt;
+    if (this.execution) this.executeStep(dt);
+    else switch (this.mode) {
       case 'ground': this.walk(c, dt); break;
       case 'air': this.fall(c, dt); break;
       case 'flying': this.fly(c, dt); break;
@@ -641,25 +757,29 @@ export class Flyer {
    * sky, on her feet she's bowled over. (Not while she's already down, or
    * getting up.) Returns whether it knocked her down.
    */
-  shot(by: Vec3): boolean {
+  shot(by: Vec3, cost = HIT_COST, shove = 2.5, why?: [string, string]): boolean {
     if (this.mode === 'crashed' || (this.mode === 'ground' && this.busy)) return false;
     const l = len(by) || 1;
-    this.health = Math.max(0, this.health - HIT_COST);
+    this.health = Math.max(0, this.health - cost);
     this.hurt = 0;
+    this.hitDir = [by[0] / l, by[1] / l, by[2] / l];
+    this.hitPower = Math.min(1, cost / 0.4);
     if (this.health > 1e-6) {
-      for (let i = 0; i < 3; i++) this.vel[i] += (by[i] / l) * 2.5;
+      // (In the air, a shove. On her feet, none: she'd be turned to walk the way she was pushed. She flinches instead: character.ts.)
+      if (this.mode !== 'ground') for (let i = 0; i < 3; i++) this.vel[i] += (by[i] / l) * shove;
       return false;
     }
-    const push = this.mode === 'ground' ? 5 : 9;
+    const push = Math.max(shove, this.mode === 'ground' ? 5 : 9);
     for (let i = 0; i < 3; i++) this.vel[i] += (by[i] / l) * push;
     if (this.mode === 'ground') this.vel[1] = Math.max(this.vel[1], 2.5);
-    this.crash(this.mode === 'ground' ? 'Shot' : 'Shot down');
+    this.crash(this.mode === 'ground' ? why?.[0] ?? 'Shot' : why?.[1] ?? 'Shot down');
     return true;
   }
   /** Flown into something that isn't part of the world (a gunner): down she goes. */
   knock(why: string) { if (this.mode === 'flying') this.crash(why); }
 
   private crash(why: string) {
+    this.execution = null; this.kick = 0; this.sinceExecution = 99;
     this.attack = null; this.strike = null;
     this.message = why;
     this.crashVel = [...this.vel];

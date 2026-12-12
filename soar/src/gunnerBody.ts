@@ -25,7 +25,7 @@ const CLIPS = { idle: 'Pistol_Idle_Loop', aim: 'Pistol_Aim_Neutral', aimUp: 'Pis
 type Move = keyof typeof CLIPS;
 const smooth = (x: number) => { const t = Math.max(0, Math.min(1, x)); return t * t * (3 - 2 * t); };
 
-interface Body { root: THREE.Group; mixer: THREE.AnimationMixer; act: Record<Move, THREE.AnimationAction>; bones: (THREE.Object3D | null)[]; who: Gunner | null; aim: number; pitch: number; walk: number; run: number; clock: number; fallen: number; /** Where its step's got to (0-1 round the cycle), the way it's turned (eased), and its back's bones, hips up. */ step: number; yaw: number; back: THREE.Object3D[]; /** Its rifle, the hands that hold it, and how much it's in both (0: carried in the right). */ rifle: THREE.Mesh; hands: (THREE.Object3D | null)[]; held: number }
+interface Body { root: THREE.Group; mixer: THREE.AnimationMixer; act: Record<Move, THREE.AnimationAction>; bones: (THREE.Object3D | null)[]; who: Gunner | null; aim: number; pitch: number; walk: number; run: number; clock: number; fallen: number; /** Where its step's got to (0-1 round the cycle), the way it's turned (eased), and its back's bones, hips up. */ step: number; yaw: number; back: THREE.Object3D[]; /** Its rifle, the hands that hold it, and how much it's in both (0: carried in the right). */ rifle: THREE.Mesh; /** A launcher, in place of the rifle, for one that carries one. */ launcher: THREE.Mesh; hands: (THREE.Object3D | null)[]; held: number }
 /** A soldier's moves, when they're there: Kevin Iglesias's (public/animations/soldier.glb, baked from his Human Soldier Animations pack), laid on the mannequin by monet's retarget.ts. */
 const KIT = ['idle', 'aim', 'shoot', 'reload', 'walk', 'run', 'hit', 'fall', 'standUp'] as const;
 /** How fast the stand-up plays, of the pace it was keyed at. */
@@ -119,6 +119,12 @@ export class GunnerBodies {
       const rifle = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.13, 0.8), new THREE.MeshLambertMaterial({ color: 0x0e0f12 }));
       rifle.frustumCulled = false; rifle.visible = false;
       if (this.kit) this.group.add(rifle);
+      // (A launcher: a fat tube, longer than the rifle, its back end over the shoulder; olive, with a dark mouth.)
+      const tube = new THREE.CylinderGeometry(0.075, 0.075, 1.05, 12, 1, true).rotateX(Math.PI / 2);
+      const launcher = new THREE.Mesh(tube, new THREE.MeshLambertMaterial({ color: 0x3f4536, side: THREE.DoubleSide }));
+      launcher.add(new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.12, 0.08).translate(0, -0.11, 0.05), new THREE.MeshLambertMaterial({ color: 0x0e0f12 })));
+      launcher.frustumCulled = false; launcher.visible = false;
+      if (this.kit) this.group.add(launcher);
       const root = new THREE.Group();
       root.add(copy);
       root.visible = false;
@@ -134,7 +140,7 @@ export class GunnerBodies {
       act.idle.time = i * 0.37;
       const byName = new Map<string, THREE.Object3D>();
       copy.traverse((o) => { if (!byName.has(o.name)) byName.set(o.name, o); });
-      this.bodies.push({ root, mixer, act, bones: this.J.map((j) => byName.get(j.name) ?? null), who: null, aim: 0, pitch: 0, walk: 0, run: 0, clock: i * 0.37, fallen: 0, step: 0, yaw: 0, back: ['spine_01', 'spine_02', 'spine_03'].map((n) => byName.get(n)).filter((o): o is THREE.Object3D => !!o), rifle, hands: [byName.get('hand_r') ?? null, byName.get('hand_l') ?? null, byName.get('middle_01_r') ?? null], held: 0 });
+      this.bodies.push({ root, mixer, act, bones: this.J.map((j) => byName.get(j.name) ?? null), who: null, aim: 0, pitch: 0, walk: 0, run: 0, clock: i * 0.37, fallen: 0, step: 0, yaw: 0, back: ['spine_01', 'spine_02', 'spine_03'].map((n) => byName.get(n)).filter((o): o is THREE.Object3D => !!o), rifle, launcher, hands: [byName.get('hand_r') ?? null, byName.get('hand_l') ?? null, byName.get('middle_01_r') ?? null], held: 0 });
     }
     this.ready = true;
   }
@@ -151,14 +157,15 @@ export class GunnerBodies {
     if (!this.ready) return shown;
     const near = npcs.gunners
       .map((g) => ({ g, d: Math.hypot(g.pos[0] - eye.x, g.pos[1] - eye.y, g.pos[2] - eye.z) }))
-      .filter((x) => x.d < NEAR).sort((a, b) => a.d - b.d).slice(0, BODIES).map((x) => x.g);
+      .filter((x) => x.d < NEAR && npcs.grounded(x.g)).sort((a, b) => a.d - b.d).slice(0, BODIES).map((x) => x.g);
     // (Each keeps its body while it's still one of them; the rest are handed out.)
     for (const b of this.bodies) if (b.who && !near.includes(b.who)) b.who = null;
     for (const g of near) if (!this.bodies.some((b) => b.who === g)) { const free = this.bodies.find((b) => !b.who); if (free) { free.who = g; free.aim = 0; free.yaw = g.yaw; } }
     for (const b of this.bodies) {
       const g = b.who;
       b.root.visible = !!g;
-      b.rifle.visible = !!g && !!this.kit;
+      b.rifle.visible = !!g && !!this.kit && g.kind !== 'rocket';
+      b.launcher.visible = !!g && !!this.kit && g.kind === 'rocket';
       if (!g) continue;
       shown.add(g);
       // Standing easy; the pistol raised as the shot charges (at her: up or down as she is); the shot; the reload.
@@ -259,6 +266,9 @@ export class GunnerBodies {
       const along = carried.lerp(both, smooth(b.held)).normalize();
       b.rifle.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), along);
       b.rifle.position.copy(r).addScaledVector(along, 0.2);
+      // (The launcher the same way, but sat up on the shoulder over the right hand, and reaching back past it.)
+      b.launcher.quaternion.copy(b.rifle.quaternion);
+      b.launcher.position.copy(r).addScaledVector(along, 0.05).add(new THREE.Vector3(0, 0.14 * smooth(b.held), 0));
     }
   }
 }

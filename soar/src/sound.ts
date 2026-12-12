@@ -16,7 +16,7 @@
  * the first key or click. Sound off (the options, or M) suspends it entirely.
  */
 
-export type Cue = 'suit' | 'dive' | 'updraft' | 'jump' | 'push' | 'step' | 'land' | 'roll' | 'crash' | 'bump' | 'slam' | 'concrete' | 'shot' | 'whiz' | 'hurt' | 'swing' | 'hit';
+export type Cue = 'suit' | 'dive' | 'updraft' | 'jump' | 'push' | 'step' | 'land' | 'roll' | 'crash' | 'bump' | 'slam' | 'concrete' | 'shot' | 'whiz' | 'hurt' | 'swing' | 'hit' | 'launch' | 'boom';
 type Loop = 'bed' | 'rush';
 
 /** Where a sound's file is (public/audio/), tried in order. The rest are made here. */
@@ -46,10 +46,10 @@ const TAKE_FILES: Partial<Record<Cue, string[]>> = {
 };
 
 /** How loud each effect plays, before the volume. */
-const LEVEL: Record<Cue, number> = { suit: 0.7, dive: 0.135, updraft: 0.5, jump: 0.22, push: 0.55, step: 0.4, land: 0.75, roll: 0.5, crash: 0.8, bump: 0.55, slam: 0.85, concrete: 0.45, shot: 0.55, whiz: 0.7, hurt: 0.7, swing: 0.4, hit: 0.6 };
+const LEVEL: Record<Cue, number> = { suit: 0.7, dive: 0.135, updraft: 0.5, jump: 0.22, push: 0.55, step: 0.4, land: 0.75, roll: 0.5, crash: 0.8, bump: 0.55, slam: 0.85, concrete: 0.45, shot: 0.55, whiz: 0.7, hurt: 0.7, swing: 0.4, hit: 0.6, launch: 0.6, boom: 0.9 };
 
 /** How many takes of each sound made here (one picked at random each time). */
-const TAKES: Partial<Record<Cue, number>> = { step: 8, push: 3, land: 3, shot: 4, hit: 3, hurt: 2, bump: 3, slam: 2 };
+const TAKES: Partial<Record<Cue, number>> = { boom: 3, step: 8, push: 3, land: 3, shot: 4, hit: 3, hurt: 2, bump: 3, slam: 2 };
 
 export interface Hearing {
   /** 'ground' | 'air' | 'flying' | 'crashed' */
@@ -99,7 +99,7 @@ export class Sound {
     this.master.gain.value = this.level;
     this.master.connect(ctx.destination);
     // (Made at once, so there's sound straight away; a file, once it's in, takes its place.)
-    for (const name of ['bed', 'rush', 'suit', 'dive', 'updraft', 'jump', 'push', 'step', 'land', 'roll', 'crash', 'bump', 'slam', 'concrete', 'shot', 'whiz', 'hurt', 'swing', 'hit'] as (Cue | Loop)[]) {
+    for (const name of ['bed', 'rush', 'suit', 'dive', 'updraft', 'jump', 'push', 'step', 'land', 'roll', 'crash', 'bump', 'slam', 'concrete', 'shot', 'whiz', 'hurt', 'swing', 'hit', 'launch', 'boom'] as (Cue | Loop)[]) {
       this.buffers.set(name, Array.from({ length: TAKES[name as Cue] ?? 1 }, (_, k) => synth(ctx, name, k)));
     }
     this.startLoop('bed');
@@ -366,6 +366,35 @@ function synth(ctx: AudioContext, name: Cue | Loop, take: number): AudioBuffer {
         const t = i / rate, x = r() * 2 - 1;
         lo += (x - lo) * pole(220, rate); mid += (x - mid) * pole(1200, rate);
         d[i] = lo * Math.exp(-t / 0.04) * 4 + mid * Math.exp(-t / 0.012) * 0.8 + (t < 0.002 ? x * 0.6 : 0);
+      }
+    });
+    // A missile leaving the tube: the pop of the charge, then the motor's roaring hiss, brightening as it goes.
+    case 'launch': return make(ctx, 1.3, seed, (d, rate, r) => {
+      let lo = 0, a = 0, b2 = 0;
+      for (let i = 0; i < d.length; i++) {
+        const t = i / rate, x = r() * 2 - 1;
+        lo += (x - lo) * pole(160, rate);
+        const cut = 600 + 3500 * Math.min(1, t / 0.5);
+        a += (x - a) * pole(cut, rate); b2 += (a - b2) * pole(250, rate);
+        const motor = (a - b2) * Math.min(1, (t - 0.04) / 0.08) * (t > 0.04 ? 1 : 0) * Math.exp(-Math.max(0, t - 0.5) / 0.35);
+        d[i] = lo * Math.exp(-t / 0.05) * 5 + x * Math.exp(-t / 0.006) * 0.8 + motor * 1.6;
+      }
+    });
+    // A missile going off: a sharp crack, the heavy thump under it, and a long rumble rolling off the buildings.
+    case 'boom': return make(ctx, 2.4, seed, (d, rate, r) => {
+      let lo = 0, lo2 = 0, mid = 0, rum = 0;
+      const deep = 55 + r() * 25;
+      for (let i = 0; i < d.length; i++) {
+        const t = i / rate, x = r() * 2 - 1;
+        lo += (x - lo) * pole(deep * 2, rate); lo2 += (lo - lo2) * pole(deep * 2, rate);
+        mid += (x - mid) * pole(1400, rate);
+        rum += (x - rum) * pole(90 + 200 * Math.exp(-t / 0.3), rate);
+        d[i] = x * Math.exp(-t / 0.008) * 0.9 + mid * Math.exp(-t / 0.06) * 1.2 + lo2 * Math.exp(-t / 0.25) * 14 + rum * Math.min(1, t / 0.08) * Math.exp(-t / 0.7) * 3;
+      }
+      for (const [ms, k] of [[110, 0.3], [260, 0.18], [480, 0.1]] as const) {
+        const off = Math.floor((rate * ms) / 1000);
+        let e = 0;
+        for (let i = d.length - 1; i >= off; i--) { e += (d[i - off] - e) * 0.15; d[i] += e * k; }
       }
     });
     case 'shot': return make(ctx, 0.55, seed, (d, rate, r) => {

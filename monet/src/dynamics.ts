@@ -135,6 +135,16 @@ export class Dynamics {
   private edgePoint = new Float32Array(3);
   private from = new Float32Array(3);
   readonly count: number;
+  /**
+   * The air (world units a second, in the world `step` is given): what
+   * slows the hair, in place of the world standing still. Stepped in a frame
+   * that moves with the figure (M without her travel), it's the wind there:
+   * the air's own movement less hers, so the hair streams back from her at
+   * speed. And a push on everything that swings (world units a second², the
+   * frame's own: less her acceleration, in such a frame). Both 0 by default.
+   */
+  readonly wind = new Float32Array(3);
+  readonly push = new Float32Array(3);
 
   /** `cloth`: whether its cloth swings too (false: it's carried as skinned, only the hair swings). */
   constructor(model: SkinnedModel, restWorld: Float32Array, cloth = true) {
@@ -373,7 +383,7 @@ export class Dynamics {
         const pull = 1 - Math.exp(-kind.follow * (1 + 1.5 / depth) * h);
         const keep = Math.pow(kind.keep, h * 60);
         for (let c = 0; c < 3; c++) {
-          const v = (pos[o + c] - prev[o + c]) * keep;
+          const air = this.wind[c] * h, v = (pos[o + c] - prev[o + c] - air) * keep + air + this.push[c] * h * h;
           prev[o + c] = pos[o + c];
           pos[o + c] += v;
           pos[o + c] += (g[o + c] - pos[o + c]) * pull;

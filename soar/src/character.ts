@@ -26,6 +26,7 @@
 
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { Dynamics } from '../../monet/src/dynamics';
 import { loadGltf } from '../../monet/src/gltf';
 import { IGLESIAS_BONES, retargetClips, type ClipPick } from '../../monet/src/retarget';
 import { Pose, blendPoses, sampleClip, worldMatrices, type Clip, type Joint, type Quat } from '../../monet/src/rig';
@@ -73,8 +74,9 @@ export interface AnimState {
 
 export class Character {
   readonly root = new THREE.Group();
-  /** The wings, in the world. */
-  readonly wings: THREE.Mesh;
+  /** Her cape-wingsuit, cloth in the world (see updateWings). */
+  readonly wings = new THREE.Group();
+  private capeMesh: THREE.Mesh;
   readonly state: AnimState = { idle: 1, walk: 0, run: 0, sprint: 0, jump: 0, leap: 0, roll: 0, brake: 0, fall: 0, land: 0, suit: 0, speed: 0, phase: 0, sweep: 0, bank: 0, tuck: 0, buffet: 0, gust: 0 };
   /** The pace (m/s) her walk, run and sprint were keyed at, once loaded. */
   readonly pace = { walk: 1.7, run: 3.6, sprint: 6 };
@@ -98,6 +100,22 @@ export class Character {
   private landDip = 0;
 
   private time = 0;
+  /** Her hair, swinging on its chains (monet's dynamics), in the wind; its joints; the figure (for its matrix); scratch. */
+  private dynamics: Dynamics | null = null;
+  private hairJoints: number[] = [];
+  private figure: THREE.Object3D | null = null;
+  private hairWorld = new Float32Array(0);
+  private velBefore: Vec3 | null = null;
+  /** Her upper body's surface, as points the cloth is kept a little off (each a vertex of her skin or her top), where they are this frame, and a grid of them by cell. */
+  private surface: [THREE.SkinnedMesh, number][] = [];
+  private surfaceAt = new Float32Array(0);
+  private surfaceGrid = new Map<number, number[]>();
+  private surfaceBox = new Float32Array(6);
+  /** The cape's cloth (see stepSheet). */
+  private cape: Sheet = { P: new Float32Array(0), Q: new Float32Array(0), G: new Float32Array(0), ready: false, at: [0, 0, 0] };
+  private readonly m4 = [new THREE.Matrix4(), new THREE.Matrix4(), new THREE.Matrix4()];
+  private readonly v3 = new THREE.Vector3();
+  private readonly s3 = new THREE.Vector3();
   private idleTime = 0;
   private airTime = 0;
   private airT = 0;
@@ -125,6 +143,13 @@ export class Character {
   private strikeT = 0;
   private strikeW = 0;
   private strikeMix = 1;
+  /**
+   * The flinch: her trunk knocked away from what hit her and springing back (radians about her own x, y and z, and
+   * how fast each is going), and how long since the hit when last looked (to see a new one).
+   */
+  private recoil = { a: [0, 0, 0] as V3, v: [0, 0, 0] as V3, since: 99 };
+  private flinchPoses: { from: Pose; key: Pose } | null = null;
+  private kickPose: Pose | null = null;
   private wasFlying = false;
   private airClock = 0;
   private airLife = 0;
@@ -151,12 +176,20 @@ export class Character {
   private handAxes = new Map<string, { curl: V3; normal: V3; thumb: V3 }>();
 
   constructor() {
+    // Her cape-wingsuit, a collar cape: a grid, CAPE.cols across (u: its left edge 0, the middle of her back ½, its right edge 1) by
+    // CAPE.rows down (t: its collar 0, its hem 1). Placed from her bones each frame (updateWings).
+    const { cols: C, rows: Rw } = CAPE, nv = (C + 1) * (Rw + 1), uv = new Float32Array(nv * 2), index: number[] = [];
+    for (let i = 0; i <= Rw; i++) for (let j = 0; j <= C; j++) { uv[(i * (C + 1) + j) * 2] = j / C; uv[(i * (C + 1) + j) * 2 + 1] = i / Rw; }
+    for (let i = 0; i < Rw; i++) for (let j = 0; j < C; j++) { const a = i * (C + 1) + j, b = a + 1, c = a + C + 1, d = c + 1; index.push(a, c, b, b, c, d); }
     const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(WING_TRIS * 9), 3));
-    // (With its normals from the start: gaining them the first time the suit opens would mean a new shader, built on that frame.)
-    geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(WING_TRIS * 9), 3));
-    this.wings = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ color: 0xff6a1a, side: THREE.DoubleSide }));
-    this.wings.frustumCulled = false;
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(nv * 3), 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(nv * 3), 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    geo.setIndex(index);
+    this.cape.P = new Float32Array(nv * 3); this.cape.Q = new Float32Array(nv * 3); this.cape.G = new Float32Array(nv * 3);
+    this.capeMesh = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ map: clothTexture(), side: THREE.DoubleSide }));
+    this.capeMesh.frustumCulled = false;
+    this.wings.add(this.capeMesh);
     this.wings.visible = false;
   }
 
@@ -164,11 +197,14 @@ export class Character {
     const [gltf, target, source, more, leaps, airs] = await Promise.all([new GLTFLoader().loadAsync(modelUrl), loadGltf(modelUrl, { images: false }), loadGltf(animationsUrl), loadGltf(moreUrl), loadGltf(leapUrl), loadGltf(airUrl), ragdollReady]);
     try { warmRagdoll(); } catch { /* (She'll crash without it, a frame slower the first time.) */ }
     const model = gltf.scene;
+    const surfaceMeshes: THREE.SkinnedMesh[] = [];
     model.traverse((o) => {
       if ((o as THREE.Bone).isBone) this.bones.set(o.name, o as THREE.Bone);
       const mesh = o as THREE.SkinnedMesh;
       if (mesh.isSkinnedMesh) {
         mesh.frustumCulled = false;
+        const names = (Array.isArray(mesh.material) ? mesh.material : [mesh.material]).map((m) => m.name);
+        if (names.some((n) => n === 'skin' || n === 'top')) surfaceMeshes.push(mesh);
         const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
         const flat = mats.map((m) => {
           const s = m as THREE.MeshStandardMaterial;
@@ -237,6 +273,30 @@ export class Character {
     model.scale.setScalar(scale);
     model.position.set(0, -this.unit.hips * scale, 0);
     this.root.add(model);
+    this.figure = model;
+    // Her upper body's surface, for the cloth to lie on (see bodySurface): her skin's and her top's vertices from her waist to her neck and
+    // out over her shoulders, thinned to one in each cell SURFACE.cell across (in model units, as they rest).
+    {
+      const yOf = (n: string) => this.restWorld[this.index.get(n)! * 16 + 13], xOf = (n: string) => Math.abs(this.restWorld[this.index.get(n)! * 16 + 12]);
+      const y0 = yOf('spine'), y1 = yOf('neck') + 0.02 / scale, x1 = xOf('upperArmL') + 0.09 / scale, cell = SURFACE.cell / scale, seen = new Set<string>();
+      for (const mesh of surfaceMeshes) {
+        const pos = mesh.geometry.getAttribute('position');
+        for (let v = 0; v < pos.count; v++) {
+          const x = pos.getX(v), y = pos.getY(v), z = pos.getZ(v);
+          if (y < y0 || y > y1 || Math.abs(x) > x1) continue;
+          const key = `${Math.floor(x / cell)},${Math.floor(y / cell)},${Math.floor(z / cell)}`;
+          if (seen.has(key)) continue;
+          seen.add(key); this.surface.push([mesh, v]);
+        }
+      }
+      this.surfaceAt = new Float32Array(this.surface.length * 3);
+    }
+    // Her hair's chains (hair_*), swung by monet's dynamics: only the hair (no cloth here).
+    this.hairJoints = J.map((j, i) => (/^hair_/.test(j.name) && this.boneOf[i] && j.parent >= 0 ? i : -1)).filter((i) => i >= 0);
+    if (this.hairJoints.length) {
+      this.dynamics = new Dynamics(target, this.restWorld, false);
+      this.hairWorld = new Float32Array(this.world.length);
+    }
 
     // What the clips are like: their strides, the jump's moments, where the landing touches down.
     this.stride.walk = this.measureStride(this.clips.walk!) ?? 0.8;
@@ -263,10 +323,11 @@ export class Character {
     if (!this.ready) return;
     this.time += dt;
     if (f.mode === 'crashed') {
+      this.dynamics?.reset(); this.velBefore = null;
       // (If her ragdoll can't be built or stepped, say why once and carry on without it: the flyer then puts her back at
       // the checkpoint after a moment, instead of the whole game stopping on the error.)
       if (this.noRagdoll) return;
-      try { return this.limp(f); } catch (e) {
+      try { this.limp(f); this.updateWings(f, dt); return; } catch (e) {
         this.noRagdoll = true;
         f.ragdoll = null;
         console.error('soar: the ragdoll failed, so crashes go straight back to the checkpoint. Is @dimforge/rapier3d-compat the version in package.json? Run npm install.', e);
@@ -463,7 +524,7 @@ export class Character {
       P.out.r.set(qnormal(qmul(qmul(fwd, out), [P.out.r[j * 4], P.out.r[j * 4 + 1], P.out.r[j * 4 + 2], P.out.r[j * 4 + 3]])), j * 4);
     }
     // A strike of her combo: its clip over the time the strike takes, in quickly and out as it ends (one running
-    // into the next keeps its hold). And a flinch when a bolt finds her on her feet.
+    // into the next keeps its hold).
     {
       const a = f.mode === 'ground' && !f.busy ? f.attack : null;
       // (One strike into the next: from the pose the last had reached, eased over, not cut.)
@@ -480,14 +541,18 @@ export class Character {
         blendPoses(P.tmp, [[P.out, 1 - this.strikeW], [P.strike, this.strikeW]]);
         P.out.copy(P.tmp);
       } else this.strikeMix = 1;
-      const flinch = this.clips.hit && f.mode === 'ground' && !f.busy && f.health < 1 ? Math.max(0, 1 - f.hurt / this.clips.hit.duration) : 0;
-      if (flinch > 1e-3) {
-        sampleClip(this.clips.hit!, f.hurt, J, P.key, false);
-        const w = Math.min(1, flinch * 4) * 0.85 * (1 - this.strikeW);
-        blendPoses(P.tmp, [[P.out, 1 - w], [P.key, w]]);
-        P.out.copy(P.tmp);
-      }
     }
+    // A flying kick (an execution): her front kick at full stretch, laid over whatever she's doing in the air, as
+    // far as she's into it.
+    const kickClip = this.clips.kick1;
+    if (f.kick > 1e-3 && kickClip) {
+      const kp = (this.kickPose ??= new Pose(J.length)), m = ATTACKS[KICK_MOVE];
+      sampleClip(kickClip, (m.hits / m.time) * kickClip.duration, J, kp, false);
+      const w = smooth01(f.kick);
+      blendPoses(P.tmp, [[P.out, 1 - w], [kp, w]]);
+      P.out.copy(P.tmp);
+    }
+    this.flinch(f, P.out, dt);
     if (this.preview && this.clips[this.preview.clip]) sampleClip(this.clips[this.preview.clip]!, this.preview.t, J, P.out, false);
     this.write(P.out);
 
@@ -538,7 +603,43 @@ export class Character {
     const lower = move.rest ? move.weight * (f.hip + this.lowest(this.root.quaternion)) : move.drop;
     this.root.position.set(at[0], at[1] - ground - lower, at[2]);
     this.root.updateMatrixWorld(true);
-    this.updateWings(f);
+    this.swingHair(f, dt);
+    this.updateWings(f, dt);
+  }
+
+  /**
+   * Her hair on its chains (monet's dynamics), stepped in a frame that turns
+   * with her but doesn't travel: in it the wind is the air's own movement (an
+   * updraft's rise, gusting) less hers, so standing it sways, running it
+   * bounces back, and flying it streams straight back off her head and
+   * flutters, harder the faster and rougher the air; and the push on it is
+   * her acceleration, backwards (a hard landing throws it forward).
+   */
+  private swingHair(f: Flyer, dt: number) {
+    const dyn = this.dynamics, fig = this.figure;
+    if (!dyn || !fig || dt <= 0) return;
+    const M = new Float32Array(fig.matrixWorld.elements);
+    M[12] = M[13] = M[14] = 0;
+    const v = f.vel, sp = Math.hypot(v[0], v[1], v[2]), t = this.time;
+    const gust = (0.4 + 0.1 * sp) * (1 + 1.5 * this.state.buffet);
+    dyn.wind[0] = -v[0] + gust * (Math.sin(t * 7.1) + 0.5 * Math.sin(t * 17.3 + 1));
+    dyn.wind[1] = f.lift - v[1] + gust * (Math.sin(t * 9.3 + 2) + 0.5 * Math.sin(t * 15.1));
+    dyn.wind[2] = -v[2] + gust * (Math.sin(t * 11.7 + 4) + 0.5 * Math.sin(t * 19.9 + 3));
+    const vb = this.velBefore ?? v, cap = 40;
+    for (let c = 0; c < 3; c++) dyn.push[c] = -Math.max(-cap, Math.min(cap, (v[c] - vb[c]) / dt));
+    this.velBefore = [v[0], v[1], v[2]];
+    const W = this.hairWorld;
+    W.set(this.world);
+    dyn.step(dt, W, M);
+    // (Back to each hair bone's own turn and place under its parent.)
+    const [pm, jm, lm] = this.m4, q = new THREE.Quaternion();
+    for (const j of this.hairJoints) {
+      const b = this.boneOf[j]!, p = this.J[j].parent;
+      lm.multiplyMatrices(pm.fromArray(W, p * 16).invert(), jm.fromArray(W, j * 16));
+      lm.decompose(this.v3, q, this.s3);
+      b.position.copy(this.v3);
+      b.quaternion.copy(q);
+    }
   }
 
   /**
@@ -645,6 +746,79 @@ export class Character {
       low = Math.min(low, v.y * this.unit.scale - r);
     }
     return low;
+  }
+
+  /**
+   * Hurt: a flinch laid over whatever she's doing, not in place of it. Two layers, as games do a hit reaction:
+   * the animator's flinch as additive motion (how each joint of her upper body moves from the clip's first frame,
+   * added to her pose; her legs left to keep walking, running or flying), and her trunk knocked the way the hit
+   * was going, on a spring, so it snaps away and settles back (head lagging, arms thrown out a little). In the
+   * suit, only her trunk and head flinch: her arms are holding the wings.
+   */
+  private flinch(f: Flyer, out: Pose, dt: number) {
+    const J = this.J, r = this.recoil, suit = this.state.suit;
+    // A new hit: the kick, in her own frame (+x her left, +y up, +z ahead), harder the more it cost her.
+    if (f.hurt < r.since - 1e-6) {
+      const d = new THREE.Vector3(...f.hitDir).applyQuaternion(this.root.quaternion.clone().invert());
+      const k = (0.3 + 0.35 * f.hitPower) * W_RECOIL * 1.25;
+      // (Bent the way it was going: about her x a push from behind bends her forward; about z, a push to her left leans her left; a twist from either side.)
+      r.v[0] += d.z * k; r.v[2] += -d.x * k; r.v[1] += -d.x * k * 0.5;
+      // (Even straight on, a little: something to see.)
+      if (Math.hypot(d.x, d.z) < 0.3) r.v[0] += (d.y > 0 ? -1 : 1) * k * 0.5;
+    }
+    r.since = f.hurt;
+    // The spring: quick, and a little under-damped, so it overshoots once on the way back.
+    let moving = false;
+    for (let c = 0; c < 3; c++) {
+      r.v[c] += (-W_RECOIL * W_RECOIL * r.a[c] - 2 * 0.38 * W_RECOIL * r.v[c]) * dt;
+      r.a[c] += r.v[c] * dt;
+      r.a[c] = Math.max(-0.6, Math.min(0.6, r.a[c]));
+      if (Math.abs(r.a[c]) > 1e-4 || Math.abs(r.v[c]) > 1e-3) moving = true; else { r.a[c] = 0; r.v[c] = 0; }
+    }
+    // The animator's flinch, as motion over her pose: in in a few hundredths of a second, out as the clip ends.
+    const clip = this.clips.hit;
+    if (clip && f.hurt < clip.duration && f.hitPower > 0) {
+      const t = f.hurt, w = smooth01(t / 0.05) * (1 - smooth01((t - clip.duration + 0.25) / 0.25)) * (0.7 + 0.3 * f.hitPower);
+      if (w > 1e-3) {
+        const P = (this.flinchPoses ??= { from: new Pose(J.length), key: new Pose(J.length) });
+        sampleClip(clip, 0, J, P.from, false);
+        sampleClip(clip, t, J, P.key, false);
+        for (let j = 0; j < J.length; j++) {
+          const part = UPPER.get(J[j].name);
+          if (part === undefined) continue;
+          const wj = w * (part === 'arm' ? 1 - suit : 1 - 0.4 * suit);
+          if (wj < 1e-3) continue;
+          const o = j * 4, a = P.from.r, b = P.key.r;
+          const d = qmul(conj([a[o], a[o + 1], a[o + 2], a[o + 3]]), [b[o], b[o + 1], b[o + 2], b[o + 3]]);
+          const sgn = d[3] < 0 ? -1 : 1, sn = Math.hypot(d[0], d[1], d[2]);
+          if (sn < 1e-6) continue;
+          const half = Math.atan2(sn, d[3] * sgn) * wj, f2 = (Math.sin(half) / sn) * sgn;
+          out.r.set(qnormal(qmul([out.r[o], out.r[o + 1], out.r[o + 2], out.r[o + 3]], [d[0] * f2, d[1] * f2, d[2] * f2, Math.cos(half)])), o);
+        }
+      }
+    }
+    if (!moving) return;
+    // The knock, shared up her back (her head taking the most, a beat behind), and her arms thrown out with it.
+    const turn = (name: string, q: Quat) => {
+      const j = this.index.get(name);
+      if (j === undefined) return;
+      // (Turned about her own axes: through the frame of the joint it hangs from.)
+      let fp: Quat = [0, 0, 0, 1];
+      const chain: number[] = [];
+      for (let p = J[j].parent; p >= 0; p = J[p].parent) chain.unshift(p);
+      for (const p of chain) fp = qmul(fp, [out.r[p * 4], out.r[p * 4 + 1], out.r[p * 4 + 2], out.r[p * 4 + 3]]);
+      const local: Quat = [out.r[j * 4], out.r[j * 4 + 1], out.r[j * 4 + 2], out.r[j * 4 + 3]];
+      out.r.set(qnormal(qmul(qmul(qmul(conj(fp), q), fp), local)), j * 4);
+    };
+    const [ax, ay, az] = r.a;
+    for (const [name, share] of [['spine', 0.3], ['chest', 0.35], ['neck', 0.15], ['head', 0.3]] as const) {
+      turn(name, qmul(qmul(axisAngle([1, 0, 0], ax * share), axisAngle([0, 0, 1], az * share)), axisAngle([0, 1, 0], ay * share)));
+    }
+    const thrown = Math.min(0.5, Math.hypot(ax, az) * 1.2) * (1 - suit);
+    if (thrown > 1e-3) {
+      turn('upperArmL', axisAngle([0, 0, 1], thrown));
+      turn('upperArmR', axisAngle([0, 0, 1], -thrown));
+    }
   }
 
   /** A pose from limb directions and trunk turns (her frame: +x her left, +y up, +z in front), aimed from the hips out. */
@@ -1009,46 +1183,146 @@ export class Character {
     return count < 3 || !sum ? null : ((sum / count) * N) / this.unit.height;
   }
 
-  // --- The wings.
+  // --- The cape-wingsuit.
+
+  /** Her upper body's surface points where they are this frame (skinned), in a grid by cell, for the cloth. */
+  private bodySurface(): Surface {
+    const v = this.v3, at = this.surfaceAt, grid = this.surfaceGrid, c = SURFACE.grid, box = this.surfaceBox;
+    grid.clear();
+    box.set([Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]);
+    this.surface.forEach(([mesh, k], i) => {
+      mesh.getVertexPosition(k, v).applyMatrix4(mesh.matrixWorld);
+      at[i * 3] = v.x; at[i * 3 + 1] = v.y; at[i * 3 + 2] = v.z;
+      box[0] = Math.min(box[0], v.x - SURFACE.off); box[1] = Math.min(box[1], v.y - SURFACE.off); box[2] = Math.min(box[2], v.z - SURFACE.off);
+      box[3] = Math.max(box[3], v.x + SURFACE.off); box[4] = Math.max(box[4], v.y + SURFACE.off); box[5] = Math.max(box[5], v.z + SURFACE.off);
+      const key = cellKey(Math.floor(v.x / c), Math.floor(v.y / c), Math.floor(v.z / c));
+      let list = grid.get(key);
+      if (!list) grid.set(key, (list = []));
+      list.push(i);
+    });
+    return { at, grid, box };
+  }
 
   private pos(name: string, out = new THREE.Vector3()) { return this.bones.get(name)!.getWorldPosition(out); }
 
-  /** The wings' triangles, between her wrists, elbows, shoulders, hips and knees, and between her legs. */
-  private updateWings(f: Flyer) {
-    const open = this.opened * (1 - 0.6 * f.tuck);
-    this.wings.visible = open > 0.08 && f.mode !== 'crashed';
-    if (!this.wings.visible) return;
-    const P = (n: string) => this.pos(n);
-    const mid = (a: THREE.Vector3, b: THREE.Vector3, t: number) => a.clone().lerp(b, t);
-    // The fabric billows a little toward her back (the air pushing it up between the bones).
-    const back = new THREE.Vector3(...f.bodyUp).multiplyScalar(0.06 * open);
-    // (Rippling with the buffeting, each wing its own way.)
-    const ripple = (k: number) => back.clone().multiplyScalar(1 + 1.2 * f.airBrake + this.state.buffet * 0.9 * Math.sin(this.time * 13 + k) + 0.3 * Math.sin(this.time * 2.1 + k * 2));
-    const tris: THREE.Vector3[] = [];
-    for (const s of ['L', 'R']) {
-      const shoulder = P('upperArm' + s), elbow = P('lowerArm' + s), wrist = P('hand' + s);
-      const hip = P('upperLeg' + s), knee = P('lowerLeg' + s);
-      const thigh = mid(hip, knee, 0.55);
-      const chest = mid(shoulder, hip, 0.35);
-      const trail = mid(chest, thigh, open);
-      const belly = mid(mid(elbow, chest, 0.5), trail, 0.3).add(ripple(s === 'L' ? 0 : 2));
-      tris.push(
-        chest, shoulder, elbow,
-        chest, elbow, belly,
-        belly, elbow, wrist,
-        belly, wrist, trail,
-        chest, belly, trail,
-        trail, hip, chest,
-      );
+  /**
+   * Her cape-wingsuit, a collar cape, from her bones and as cloth. Its collar
+   * goes round her neck to either side of her throat, tied there by her
+   * cord; from there it lies over her shoulders (the top and front of each)
+   * with a short fall over each upper arm, which goes by the arm itself, and
+   * over her shoulder blades, and falls close down her back and round her
+   * hips to mid-thigh, behind her arms, clear of her chest. Flying, she grips its sides, so spreading her arms
+   * opens it into a wing from her neck, over each shoulder, out to her hands
+   * and back to her lower thighs. Between its cane ribs (RIBS, fanning from
+   * her neck) its hem bows in. Its panels billow away from her (toward her
+   * back flying) with the air, more when she brakes, flutter with the
+   * buffeting and lift in an updraft. The shape worked out here is what the
+   * cloth's drawn to (stepSheet): it hangs and swings on foot, and holds as
+   * a wing flying, never through her.
+   */
+  private updateWings(f: Flyer, dt = 1 / 60) {
+    if (!this.ready) return;
+    this.wings.visible = true;
+    const open = f.mode === 'crashed' ? 0 : this.opened * (1 - 0.5 * f.tuck);
+    const V = THREE.Vector3, P = (n: string) => this.pos(n);
+    const sh = { L: P('upperArmL'), R: P('upperArmR') }, el = { L: P('lowerArmL'), R: P('lowerArmR') }, wr = { L: P('handL'), R: P('handR') };
+    const fing = { L: P('middle1L'), R: P('middle1R') }, neck = P('neck'), hips = P('hips'), leg = { L: P('upperLegL'), R: P('upperLegR') }, knee = { L: P('lowerLegL'), R: P('lowerLegR') };
+    // (Her frame: her left, up her spine, out of her front.)
+    const across = sh.L.clone().sub(sh.R).normalize(), up = neck.clone().sub(hips).normalize();
+    const front = new V().crossVectors(across, up).normalize(), back = front.clone().negate();
+    const at = (q: THREE.Vector3, ...terms: [THREE.Vector3, number][]) => { const r = q.clone(); for (const [v, k] of terms) r.addScaledVector(v, k); return r; };
+    const knots = (x: number, ks: [number, THREE.Vector3][]) => {
+      for (let k = 1; k < ks.length; k++) if (x <= ks[k][0]) { const [a, pa] = ks[k - 1], [b, pb] = ks[k]; return pa.clone().lerp(pb, (x - a) / (b - a)); }
+      return ks[ks.length - 1][1].clone();
+    };
+    const sm = (a: number, b: number, x: number) => { const y = Math.min(1, Math.max(0, (x - a) / (b - a))); return y * y * (3 - 2 * y); };
+    const N0 = at(neck, [up, -0.03]), hipC = at(hips, [up, 0.02]);
+    // (Mid-thigh, each side and between them: the hem's length.)
+    const thigh = { L: leg.L.clone().lerp(knee.L, 0.5), R: leg.R.clone().lerp(knee.R, 0.5) }, thighMid = thigh.L.clone().lerp(thigh.R, 0.5);
+    // (Flying: out to her hands, past her knuckles, where she grips it; and down to her lower thighs.)
+    const grip = { L: fing.L.clone().lerp(wr.L, -0.6), R: fing.R.clone().lerp(wr.R, -0.6) };
+    const low = { L: leg.L.clone().lerp(knee.L, 0.75), R: leg.R.clone().lerp(knee.R, 0.75) }, lowMid = low.L.clone().lerp(low.R, 0.5);
+    // (Out of her back, shoulder blades, arms and thighs as they are, a little off them: it lies over them, however they move.)
+    const caps: [THREE.Vector3, THREE.Vector3, number][] = [[P('spine'), P('chest'), 0.125], [hips.clone().addScaledVector(up, -0.06).addScaledVector(across, 0.07), hips.clone().addScaledVector(up, -0.06).addScaledVector(across, -0.07), 0.125], [P('head'), P('head').addScaledVector(up, 0.12), 0.115], [P('shoulderL'), sh.L, 0.062], [P('shoulderR'), sh.R, 0.062], [sh.L, el.L, 0.056], [sh.R, el.R, 0.056], [el.L, wr.L, 0.047], [el.R, wr.R, 0.047], [leg.L, knee.L, 0.09], [leg.R, knee.R, 0.09]];
+    const ab = new V(), ap = new V(), cp = new V();
+    const pushOut = (q: THREE.Vector3, a: THREE.Vector3, b: THREE.Vector3, r: number) => {
+      ab.subVectors(b, a); ap.subVectors(q, a);
+      const k = Math.min(1, Math.max(0, ap.dot(ab) / ab.lengthSq()));
+      cp.copy(a).addScaledVector(ab, k);
+      const d = q.distanceTo(cp);
+      if (d < r && d > 1e-9) q.sub(cp).multiplyScalar(r / d).add(cp);
+    };
+    const time = this.time, buffet = this.state.buffet, lift = Math.min(1, Math.max(0, f.lift / 8)), airBrake = f.airBrake;
+    const { cols: C, rows: Rw } = CAPE, attr = this.capeMesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const pts = [new V(), new V(), new V(), new V()], len = [0, 0, 0, 0], p = new V(), out = new V(), G = this.cape.G;
+    /** A point a little off her upper arm: `t` of the way down it, `theta` round it (degrees: 0 its outside, 90 its front, -90 its back). */
+    const ringOf = (s: 'L' | 'R') => {
+      const side = s === 'L' ? across : across.clone().negate(), a = el[s].clone().sub(sh[s]).normalize();
+      // (Its outside: away from her; for an arm held straight out, up.)
+      const ref = side.clone().lerp(up, Math.abs(a.dot(side)) ** 2), o = ref.addScaledVector(a, -ref.dot(a)).normalize();
+      const fw = new V().crossVectors(a, o); if (fw.dot(front) < 0) fw.negate();
+      return (t: number, theta: number) => { const th = (theta * Math.PI) / 180; return sh[s].clone().lerp(el[s], t).addScaledVector(o, 0.07 * Math.cos(th)).addScaledVector(fw, 0.07 * Math.sin(th)); };
+    };
+    const armRing = { L: ringOf('L'), R: ringOf('R') };
+    for (let j = 0; j <= C; j++) {
+      // (u across it: 0 its left edge, ½ the middle of her back, 1 its right edge; hh, how far out from the middle (0-1); round her neck
+      // from her front, degrees: its edges at the sides of her neck.)
+      const u = j / C, hh = Math.abs(2 * u - 1), s: 'L' | 'R' = u <= 0.5 ? 'L' : 'R', side = s === 'L' ? across : across.clone().negate();
+      const deg = 180 - CAPE_SPAN * hh, ph = (deg * Math.PI) / 180, sn = Math.sin(ph), cs = Math.cos(ph);
+      const dir = front.clone().multiplyScalar(cs).addScaledVector(side, sn);
+      // Its collar: round her neck from the back to either side of her throat (tied there by her cord). Then over her shoulders: its
+      // middle over her shoulder blades, its sides over the top of each shoulder, its edges down onto the front of each.
+      const Cn = at(N0, [dir, 0.08 + 0.012 * Math.max(0, -cs)], [up, 0.02 * Math.max(0, -cs) ** 2 - 0.03 * Math.max(0, cs) ** 2]);
+      const S = at(N0, [dir, (0.09 + 0.045 * Math.max(0, -cs)) * (1 - sn ** 2)], [up, 0.02 * sn ** 2 - 0.05 * Math.max(0, -cs) ** 2])
+        .lerp(at(sh[s], [side, 0.02 + 0.01 * open], [up, 0.055], [front, 0.05 * Math.max(0, cs)]), Math.abs(sn) ** 1.5);
+      // Its hem. On foot: a short fall over the front of each shoulder and the top of each arm, then long behind her arms, down her back
+      // to mid-thigh. Flying: its sides in her hands.
+      // (Over her arm it goes by the arm itself, wherever it's swung: a ring round her upper arm, from its front, over its outside, to its
+      // back, so the arm carries it and never passes through it. Behind her arm it's set back as far as her elbow's swung back.)
+      const frontEdge = armRing[s](0.26, 105), frontSide = armRing[s](0.4, 55);
+      const eb = Math.max(0, el[s].clone().sub(sh[s]).dot(back)) * (1 - sm(128, 170, deg));
+      const onFoot = knots(deg, [[35, frontEdge], [62, frontSide], [92, armRing[s](0.46, 0)], [110, armRing[s](0.46, -65)], [130, at(thigh[s], [side, 0.05], [back, 0.055 + eb])], [180, at(thighMid, [back, 0.075])]]);
+      const flown = knots(deg, [[35, frontEdge], [62, frontSide], [100, at(grip[s], [back, 0.03])], [145, at(low[s], [side, 0.06], [back, 0.05])], [180, at(lowMid, [back, 0.06])]]);
+      const H = onFoot.lerp(flown, open);
+      const rib = Math.abs(Math.sin(Math.PI * RIBS * u));
+      H.lerp(S, 0.045 * rib * sm(110, 130, deg));
+      // Round her hips on the way down (on foot, close behind her; flying, a flat sheet off her back).
+      const ring = at(hipC, [dir, 0.155 + 0.02 * sn ** 2]);
+      const M = S.clone().lerp(H, 0.55).lerp(ring, sm(100, 125, deg) * (1 - open)).addScaledVector(back, 0.04 * open * sm(60, 100, deg));
+      // (A smooth curve through collar, shoulder blades, hips and hem: Catmull-Rom, spaced by length.)
+      pts[0].copy(Cn); pts[1].copy(S); pts[2].copy(M); pts[3].copy(H);
+      for (let k = 1; k < 4; k++) len[k] = len[k - 1] + pts[k].distanceTo(pts[k - 1]) + 1e-6;
+      out.copy(dir).lerp(back, open).normalize();
+      for (let i = 0; i <= Rw; i++) {
+        const t = i / Rw, d = t * len[3];
+        let k = 0; while (k < 2 && d > len[k + 1]) k++;
+        const g = (d - len[k]) / (len[k + 1] - len[k]), g2 = g * g, g3 = g2 * g;
+        const p0 = pts[Math.max(0, k - 1)], p1 = pts[k], p2 = pts[k + 1], p3 = pts[Math.min(3, k + 2)];
+        p.set(0, 0, 0).addScaledVector(p0, -0.5 * g3 + g2 - 0.5 * g).addScaledVector(p1, 1.5 * g3 - 2.5 * g2 + 1).addScaledVector(p2, -1.5 * g3 + 2 * g2 + 0.5 * g).addScaledVector(p3, 0.5 * g3 - 0.5 * g2);
+        const belly = Math.sin(Math.PI * t), panel = 0.6 + 0.4 * rib;
+        const billow = 0.006 * belly + open * belly * panel * (0.035 + 0.07 * airBrake + 0.04 * lift)
+          + (0.2 + open) * belly * buffet * 0.02 * Math.sin(time * 13 + u * 23 + t * 3) + 0.005 * belly * Math.sin(time * 2.1 + u * 9);
+        p.addScaledVector(out, billow);
+        if (i > 0) for (const [a, b, r] of caps) pushOut(p, a, b, r);
+        const o = (i * (C + 1) + j) * 3;
+        G[o] = p.x; G[o + 1] = p.y; G[o + 2] = p.z;
+      }
     }
-    const kneeL = P('lowerLegL'), kneeR = P('lowerLegR'), ankleL = P('footL'), ankleR = P('footR');
-    const crotch = mid(P('upperLegL'), P('upperLegR'), 0.5);
-    const tail = mid(mid(kneeL, kneeR, 0.5), mid(ankleL, ankleR, 0.5), 0.5).add(ripple(4));
-    tris.push(crotch, kneeL, tail, crotch, tail, kneeR, kneeL, ankleL, tail, tail, ankleR, kneeR, tail, ankleL, ankleR);
-    const attr = this.wings.geometry.getAttribute('position') as THREE.BufferAttribute;
-    tris.forEach((p, i) => attr.setXYZ(i, p.x, p.y, p.z));
+    // The cape as cloth: its collar pinned and, flying, its lower corners in her hands; drawn to its shape gently on foot, hard flying.
+    const surface = this.bodySurface();
+    const degOf = (j: number) => 180 - CAPE_SPAN * Math.abs((2 * j) / C - 1), gripJ = Math.round((C / 2) * (1 - 80 / CAPE_SPAN));
+    stepSheet(this.cape, C, Rw, f, dt, hips, caps, pushOut, surface, {
+      pinned: (j, i) => i === 0 || open > 0.2 && i >= Rw - 1 && (Math.abs(j - gripJ) <= 1 || Math.abs(j - (C - gripJ)) <= 1),
+      // (Where it rests on her shoulders, and its short fall over the front of them and her arms, it stays put, as cloth does on a
+      // shoulder; behind and below, it hangs and swings.)
+      pull: (j, i) => 0.8 + 30 * Math.max(0, 1 - i / (0.3 * Rw)) ** 2 + 14 * (1 - sm(98, 118, degOf(j))) + 45 * open,
+      drag: 0.35 * (1 - 0.6 * open), fall: 1 - open,
+    });
+    attr.array.set(this.cape.P);
     attr.needsUpdate = true;
-    this.wings.geometry.computeVertexNormals();
+
+    this.capeMesh.geometry.computeVertexNormals();
+    this.capeMesh.geometry.computeBoundingSphere();
   }
 }
 
@@ -1065,8 +1339,176 @@ const RESTS: [string, number][] = [
   ...(['L', 'R'] as const).flatMap((s) => [['foot' + s, SOLE], ['toe' + s, 0.02], ['lowerLeg' + s, 0.06], ['hand' + s, 0.03], ['lowerArm' + s, 0.05], ['upperArm' + s, 0.07]] as [string, number][]),
   ['hips', 0.12], ['chest', 0.12], ['head', 0.1],
 ];
+/** Which of her combo's strikes an execution's flying kick is posed from (the front kick, at full stretch). */
+const KICK_MOVE = ATTACKS.findIndex((a) => a.clip === 'kick1');
+/** How quick her flinch's spring is (radians a second). */
+const W_RECOIL = 17;
+/** Her upper body, for the flinch: which joints it moves (the arms not while she's holding the wings). */
+const UPPER = new Map<string, 'trunk' | 'arm'>([
+  ...['spine', 'chest', 'neck', 'head'].map((n) => [n, 'trunk'] as [string, 'trunk']),
+  ...['shoulder', 'upperArm', 'lowerArm', 'hand'].flatMap((n) => ['L', 'R'].map((s) => [n + s, 'arm'] as [string, 'arm'])),
+]);
 const smooth01 = (k: number) => { const x = Math.min(1, Math.max(0, k)); return x * x * (3 - 2 * x); };
-const WING_TRIS = 6 * 2 + 5;
+/** A sheet of cloth: its points, where they were a step ago, the shape it's drawn to (set by its owner each frame), and where the frame it's stepped in (her hips) was. */
+interface Sheet { P: Float32Array; Q: Float32Array; G: Float32Array; ready: boolean; at: number[] }
+
+/**
+ * Cloth (her cape): a grid of points, cols+1 across by
+ * rows+1 down, in sheet.P, stepped toward the shape in sheet.G (Verlet). Its
+ * pinned points are put there; the rest keep their momentum, damped by the
+ * air (its own movement less hers, `drag` of it: in a frame that travels
+ * with her hips), fall under gravity (`fall` of it), are pulled back toward
+ * their shape (`pull` a second, by point), are kept no further from their
+ * neighbours than they are in that shape (along, down, and two down: so it
+ * bunches and folds, but never stretches; `joined` says which rows join),
+ * and are kept out of her body (the capsules, and a little off her upper
+ * body's surface itself: every other pass). Two steps a frame of four passes
+ * each, the links' lengths and the capsules worked out once a frame, the
+ * capsules passed by at a glance where they're far, and the surface only
+ * looked at near her upper body.
+ */
+function stepSheet(sheet: Sheet, cols: number, rows: number, f: Flyer, dt: number, hips: THREE.Vector3, caps: [THREE.Vector3, THREE.Vector3, number][], _pushOut: unknown, surface: Surface,
+  o: { pinned: (j: number, i: number) => boolean; pull: (j: number, i: number) => number; drag: number; fall: number; joined?: (i: number, i2: number) => boolean }) {
+  const W = cols + 1, n = W * (rows + 1), X = sheet.P, Y = sheet.Q, G = sheet.G;
+  // (Carried along with her hips; started afresh where she's put somewhere new.)
+  const moved = sheet.ready ? Math.hypot(hips.x - sheet.at[0], hips.y - sheet.at[1], hips.z - sheet.at[2]) : Infinity;
+  if (moved > 3) { X.set(G); Y.set(G); sheet.ready = true; }
+  else {
+    const dx = hips.x - sheet.at[0], dy = hips.y - sheet.at[1], dz = hips.z - sheet.at[2];
+    for (let k = 0; k < n; k++) { X[k * 3] += dx; X[k * 3 + 1] += dy; X[k * 3 + 2] += dz; Y[k * 3] += dx; Y[k * 3 + 1] += dy; Y[k * 3 + 2] += dz; }
+  }
+  sheet.at = [hips.x, hips.y, hips.z];
+  const SUB = 2, PASSES = 4, h = Math.min(Math.max(dt, 0), 1 / 20) / SUB;
+  if (h <= 0) return;
+  const wind = [-f.vel[0] * o.drag, (f.lift - f.vel[1]) * o.drag, -f.vel[2] * o.drag];
+  const keep = Math.pow(0.965, h * 60), fall = 9.8 * o.fall * h * h;
+  const pulls = new Float32Array(n);
+  for (let i = 0; i <= rows; i++) for (let j = 0; j <= cols; j++) pulls[i * W + j] = 1 - Math.exp(-o.pull(j, i) * h);
+  const pin = new Uint8Array(n);
+  for (let i = 0; i <= rows; i++) for (let j = 0; j <= cols; j++) pin[i * W + j] = o.pinned(j, i) ? 1 : 0;
+  // (The links, and their lengths in its shape, once a frame: along, down, and two down.)
+  const links: number[] = [];
+  for (let i = 0; i <= rows; i++) for (let j = 0; j <= cols; j++) {
+    const ka = i * W + j;
+    for (const [dj, di] of [[1, 0], [0, 1], [0, 2]] as const) {
+      const j2 = j + dj, i2 = i + di;
+      if (j2 > cols || i2 > rows || (di && o.joined && !o.joined(i, i2))) continue;
+      const kb = i2 * W + j2;
+      if (pin[ka] && pin[kb]) continue;
+      links.push(ka, kb);
+    }
+  }
+  const L = new Float32Array(links.length / 2);
+  for (let l = 0; l < L.length; l++) { const a = links[l * 2] * 3, b = links[l * 2 + 1] * 3; L[l] = Math.hypot(G[a] - G[b], G[a + 1] - G[b + 1], G[a + 2] - G[b + 2]) * 1.02; }
+  // (The capsules as numbers: one end, the way to the other and its length squared, the radius kept off; and a ball round each, to pass by quickly.)
+  const nc = caps.length, C = new Float32Array(nc * 12);
+  caps.forEach(([a, b, r], k) => {
+    const o2 = k * 12, rr = r + 0.005;
+    C[o2] = a.x; C[o2 + 1] = a.y; C[o2 + 2] = a.z; C[o2 + 3] = b.x - a.x; C[o2 + 4] = b.y - a.y; C[o2 + 5] = b.z - a.z;
+    C[o2 + 6] = C[o2 + 3] ** 2 + C[o2 + 4] ** 2 + C[o2 + 5] ** 2 || 1e-12; C[o2 + 7] = rr;
+    C[o2 + 8] = (a.x + b.x) / 2; C[o2 + 9] = (a.y + b.y) / 2; C[o2 + 10] = (a.z + b.z) / 2; C[o2 + 11] = (Math.sqrt(C[o2 + 6]) / 2 + rr) ** 2;
+  });
+  const sb = surface.box, q = new THREE.Vector3();
+  const collide = () => {
+    for (let k = 0; k < n; k++) {
+      if (pin[k]) continue;
+      const p = k * 3;
+      let x = X[p], y = X[p + 1], z = X[p + 2];
+      for (let c = 0; c < nc; c++) {
+        const o2 = c * 12;
+        if ((x - C[o2 + 8]) ** 2 + (y - C[o2 + 9]) ** 2 + (z - C[o2 + 10]) ** 2 > C[o2 + 11]) continue;
+        const px = x - C[o2], py = y - C[o2 + 1], pz = z - C[o2 + 2];
+        let t = (px * C[o2 + 3] + py * C[o2 + 4] + pz * C[o2 + 5]) / C[o2 + 6];
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        const cx = C[o2] + C[o2 + 3] * t, cy = C[o2 + 1] + C[o2 + 4] * t, cz = C[o2 + 2] + C[o2 + 5] * t;
+        const ex = x - cx, ey = y - cy, ez = z - cz, d2 = ex * ex + ey * ey + ez * ez, r = C[o2 + 7];
+        if (d2 < r * r && d2 > 1e-18) { const kk = r / Math.sqrt(d2); x = cx + ex * kk; y = cy + ey * kk; z = cz + ez * kk; }
+      }
+      if (x > sb[0] && x < sb[3] && y > sb[1] && y < sb[4] && z > sb[2] && z < sb[5]) { q.set(x, y, z); offSurface(q, surface); x = q.x; y = q.y; z = q.z; }
+      X[p] = x; X[p + 1] = y; X[p + 2] = z;
+    }
+  };
+  for (let s = 0; s < SUB; s++) {
+    for (let k = 0; k < n; k++) {
+      const p = k * 3;
+      if (pin[k]) { X[p] = Y[p] = G[p]; X[p + 1] = Y[p + 1] = G[p + 1]; X[p + 2] = Y[p + 2] = G[p + 2]; continue; }
+      const pl = pulls[k];
+      for (let c = 0; c < 3; c++) {
+        const air = wind[c] * h, v = (X[p + c] - Y[p + c] - air) * keep + air;
+        Y[p + c] = X[p + c];
+        let nx = X[p + c] + v;
+        if (c === 1) nx -= fall;
+        X[p + c] = nx + (G[p + c] - nx) * pl;
+      }
+    }
+    for (let it = 0; it < PASSES; it++) {
+      for (let l = 0; l < L.length; l++) {
+        const ka = links[l * 2], kb = links[l * 2 + 1], a = ka * 3, b = kb * 3;
+        const ex = X[b] - X[a], ey = X[b + 1] - X[a + 1], ez = X[b + 2] - X[a + 2], d2 = ex * ex + ey * ey + ez * ez, Ll = L[l];
+        if (d2 <= Ll * Ll || d2 < 1e-18) continue;
+        const d = Math.sqrt(d2), k = (d - Ll) / d, wa = pin[ka] ? 0 : pin[kb] ? 1 : 0.5, wb = pin[kb] ? 0 : pin[ka] ? 1 : 0.5;
+        X[a] += ex * k * wa; X[a + 1] += ey * k * wa; X[a + 2] += ez * k * wa;
+        X[b] -= ex * k * wb; X[b + 1] -= ey * k * wb; X[b + 2] -= ez * k * wb;
+      }
+      // (Out of her body every other pass, and last.)
+      if (it % 2 === 1) collide();
+    }
+  }
+}
+
+/** Her upper body's surface for the cloth: how far apart its points are (m), how far off them the cloth's kept (m: more than that, so the cloth between its own points, a few cm apart, stays off her too), and the cell of the grid they're found by (no smaller than that). */
+const SURFACE = { cell: 0.025, off: 0.03, grid: 0.032 };
+interface Surface { at: Float32Array; grid: Map<number, number[]>; box: Float32Array }
+const cellKey = (x: number, y: number, z: number) => ((x * 73856093) ^ (y * 19349663) ^ (z * 83492791)) | 0;
+/** A point moved off her surface: out from each surface point nearer than SURFACE.off, to that far. */
+function offSurface(q: THREE.Vector3, s: Surface) {
+  const c = SURFACE.grid, r = SURFACE.off, cx = Math.floor(q.x / c), cy = Math.floor(q.y / c), cz = Math.floor(q.z / c);
+  for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+    const list = s.grid.get(cellKey(cx + dx, cy + dy, cz + dz));
+    if (!list) continue;
+    for (const i of list) {
+      const ex = q.x - s.at[i * 3], ey = q.y - s.at[i * 3 + 1], ez = q.z - s.at[i * 3 + 2], d = Math.hypot(ex, ey, ez);
+      if (d < r && d > 1e-9) { const k = r / d; q.set(s.at[i * 3] + ex * k, s.at[i * 3 + 1] + ey * k, s.at[i * 3 + 2] + ez * k); }
+    }
+  }
+}
+
+/** The cape's grid: columns across (its left edge to its right), rows down (collar to hem). */
+const CAPE = { cols: 56, rows: 20 };
+/** How far round her neck it goes each way from the middle of her back (degrees): to either side of her throat. */
+const CAPE_SPAN = 145;
+/** Its cane ribs, fanning from her neck: its hem bows in between them. */
+const RIBS = 6;
+/**
+ * The cape's cloth: indigo, a faint weave, its cane ribs a shade
+ * lighter, a saffron cord along its collar, and at its hem a saffron band
+ * with the indigo wind chevron (her people's updraft mark, as on her sash).
+ * u across it (edge to edge), v down (collar 0 to hem 1).
+ */
+function clothTexture() {
+  const W = 1024, H = 256, px = new Uint8Array(W * H * 4);
+  const indigo = [47, 63, 110], rib = [79, 98, 156], saffron = [224, 164, 58], cream = [232, 220, 196];
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const u = x / W, v = y / H, weave = 0.94 + 0.06 * (((x >> 1) + (y >> 1)) % 2);
+    let c = indigo;
+    const toRib = Math.abs(u * RIBS - Math.round(u * RIBS)) * (W / RIBS);
+    if (toRib < 2.5 && v < 0.86) c = rib;
+    if (v < 0.035) c = saffron;
+    if (v > 0.86) {
+      const h = (v - 0.86) / 0.14, q = (x % 32) / 32, zig = 0.3 + 0.4 * Math.abs(2 * q - 1);
+      c = h < 0.12 || h > 0.9 ? cream : Math.abs(h - zig) < 0.1 ? indigo : saffron;
+    }
+    for (let k = 0; k < 3; k++) px[(y * W + x) * 4 + k] = Math.round(c[k] * weave);
+    px[(y * W + x) * 4 + 3] = 255;
+  }
+  const tex = new THREE.DataTexture(px, W, H, THREE.RGBAFormat);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping; tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.generateMipmaps = true; tex.minFilter = THREE.LinearMipmapLinearFilter; tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  return tex;
+}
 
 // --- Quaternions ([x, y, z, w]).
 type V3 = [number, number, number];

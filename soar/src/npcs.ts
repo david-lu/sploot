@@ -15,6 +15,15 @@
  * from any crash. They shoot at her wherever she is, in the air or on her
  * feet, but not while she's down.
  *
+ * Some of them carry a launcher instead (every fourth: `kind` 'rocket'). One of
+ * those locks on for longer (its beam orange), then fires a missile, only ever
+ * one of its own in the air at a time. A missile chases her: quick, but it
+ * can't turn as tightly as she can, so a hard turn makes it overshoot and
+ * come round again, and anything solid it meets on the way (a wall, a roof,
+ * the ground) sets it off. It goes off on her too, or near her, and the blast
+ * reaches a few metres. Once its own has gone off, the soldier can lock on
+ * again.
+ *
  * Built to scale, in how many there are and how far the world goes: each
  * step only the gunners in the cells of a grid round her are thought about
  * at all (the rest stand as they were, costing nothing), and sight lines
@@ -47,10 +56,43 @@ export const BACK_OFF = 2.4;
 const EDGE = 1.2;
 /** How many blows a gunner takes before it goes down, how long (s) one staggers it, and how long (s) it stays down. */
 export const GUNNER_HP = 3, REEL = 0.7, DOWN = 12;
+/** Which of them carry a launcher: every this many'th. */
+export const ROCKET_EVERY = 4;
+/** How long (s) a launcher takes to lock on, with her in sight the whole time, and how long (s) after its missile's gone before it can lock on again. */
+export const LOCK_TIME = 1.6, MISSILE_RELOAD = 3;
+/**
+ * A missile's speed (m/s): as it leaves the tube; then about hers (PACE of it: a little quicker, so flying straight
+ * away it closes on her slowly, and a dive outruns it), but never under SLOWEST or over FASTEST; and how quickly
+ * (m/s²) it changes speed to keep that.
+ */
+export const MISSILE_LAUNCH = 16, MISSILE_PACE = 1.08, MISSILE_SLOWEST = 28, MISSILE_FASTEST = 85, MISSILE_ACCEL = 18;
+/** The tightest turn a missile can make (m, its radius): much wider than hers, so a hard turn leaves it going wide. */
+export const MISSILE_RADIUS = 110;
+/** How it's steered: how many times her bearing's swing it turns at, and how hard it turns toward her besides (1/s). */
+const NAV = 3.5, PURSUE = 0.6;
+/** How long (s) a missile flies before it goes off by itself, wherever it is (so none circles for ever). */
+export const MISSILE_FUEL = 18;
+/** How near her (m) a missile goes off, and how far (m) its blast reaches. */
+export const MISSILE_HIT = 1.6, BLAST_RADIUS = 8;
+/** What a missile costs her (of a health of 1): going off on her, and at most from a blast near her (less the further off). */
+export const MISSILE_COST = 0.5, BLAST_COST = 0.35;
+/**
+ * An execution: how near (m) a gunner has to be for her to swoop on it from the air, how far off the way she's going
+ * it can be (the cosine of the angle: about 55 degrees), and how far above her it can stand (m).
+ */
+export const EXECUTE_RANGE = 70, EXECUTE_CONE = 0.57, EXECUTE_ABOVE = 6;
+/** A chain: straight after a kill, how far (m) the next can be, any way round (it's a leap from where she is). */
+export const CHAIN_RANGE = 45;
+/** A roof's crew: at most this many, one for every ROOF_EACH square metres of it, at least CREW_APART metres apart. */
+export const CREW = 4, ROOF_EACH = 700, CREW_APART = 6;
 /** The grid they're kept in (m to a cell): the ones in the cells round her are awake. */
 const CELL = GUNNER_RANGE;
 
 export interface Gunner {
+  /** A rifle (bursts of bolts) or a launcher (one missile at a time). */
+  kind: 'rifle' | 'rocket';
+  /** Its missile in the air (null: none: it can lock on again once its reload's done). */
+  missile: Missile | null;
   /** Feet, on its roof. */
   pos: Vec3;
   block: Block;
@@ -72,8 +114,17 @@ export interface Gunner {
   burst: number; gap: number;
   /** What it can take (blows), how long (s) it's still reeling from the last one, and how long (s) it's down for (0: on its feet). */
   hp: number; reel: number; down: number;
+  /** Being executed: rooted to the spot, facing her, doing nothing (pin, kill). */
+  pinned?: boolean;
 }
 export interface Bolt { pos: Vec3; vel: Vec3; life: number }
+/** A missile: where it is, how it's going, how long (s) it's flown, and whose it is. */
+export interface Missile { pos: Vec3; vel: Vec3; age: number; owner: Gunner }
+/**
+ * A missile going off: where, whether it was on her, and what it does to her: the share of her health it costs
+ * (0: out of reach) and the shove (m/s, away from it).
+ */
+export interface Blast { pos: Vec3; direct: boolean; hurt: number; push: Vec3 }
 /** What they shoot at: where it is, how it's moving, and what it's doing ('crashed': down, and left alone). */
 export interface Target { pos: Vec3; vel: Vec3; mode: string }
 
@@ -129,12 +180,28 @@ export function blocked(world: World, a: Vec3, b: Vec3): boolean {
 export class Gunners {
   readonly gunners: Gunner[] = [];
   readonly bolts: Bolt[] = [];
+  readonly missiles: Missile[] = [];
+  /** The missiles that went off in the last step (cleared at the start of each). */
+  readonly blasts: Blast[] = [];
   /** The gunners that have been put on top of their buildings (where the buildings' own walls are what's solid). */
   private topped = new WeakSet<Gunner>();
+  /** The places on each building where its crew have been put (on top of it, where its walls are what's solid). */
+  private claimed = new Map<Block, Vec3[]>();
+  /** When (s, this.clock) each not yet on top of its building is next tried. */
+  private retry = new WeakMap<Gunner, number>();
+  private clock = 0;
+  /**
+   * Whether the buildings' own walls are what they stand on (set before the walls are in: main.ts, with a city).
+   * Then one not yet put on top of its building isn't anywhere yet: not drawn, and it does nothing (grounded).
+   */
+  onWalls = false;
+
+  /** Whether a gunner's standing on something: always, unless it's on walls (onWalls) and not yet been put on top of its building. */
+  grounded(g: Gunner): boolean { return !this.onWalls || this.topped.has(g); }
   /** The gunners thought about last step: the ones in the grid cells round her. */
   awake: Gunner[] = [];
   /** Shots fired, and shots that found her. */
-  fired = 0; hits = 0;
+  fired = 0; hits = 0; launched = 0; killed = 0;
   private cells = new Map<number, Gunner[]>();
   private seed: number;
   private rnd = () => (this.seed = (this.seed * 16807) % 2147483647) / 2147483647;
@@ -154,11 +221,33 @@ export class Gunners {
     });
     // (Shuffled, then taken while they're not on top of each other.)
     for (let i = roofs.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [roofs[i], roofs[j]] = [roofs[j], roofs[i]]; }
+    let taken = 0;
     for (const b of roofs) {
-      if (this.gunners.length >= count) break;
-      const pos: Vec3 = [(b.min[0] + b.max[0]) / 2, b.max[1], (b.min[2] + b.max[2]) / 2];
-      if (this.gunners.some((g) => Math.hypot(g.pos[0] - pos[0], g.pos[2] - pos[2]) < apart)) continue;
-      const g: Gunner = { pos, block: b, yaw: rnd() * Math.PI * 2, aim: 0, cool: rnd() * RELOAD, sees: false, at: [pos[0], pos[1] + MUZZLE, pos[2] + 1], look: rnd() * 0.2, since: 99, goal: null, speed: 0, wait: rnd() * 4, post: null, burst: 0, gap: 0, hp: GUNNER_HP, reel: 0, down: 0 };
+      if (taken >= count) break;
+      const middle: Vec3 = [(b.min[0] + b.max[0]) / 2, b.max[1], (b.min[2] + b.max[2]) / 2];
+      // (Only those in the grid cells round it can be that near: quick, however many there are.)
+      if (this.near(middle[0], middle[2]).some((g) => Math.hypot(g.pos[0] - middle[0], g.pos[2] - middle[2]) < apart)) continue;
+      taken++;
+      // A crew to a roof: one on a small one, more on a big one (one for every ROOF_EACH square metres, up to
+      // CREW), the first in the middle and the rest spread round it, each well apart.
+      const w = b.max[0] - b.min[0], d = b.max[2] - b.min[2];
+      const crew = Math.max(1, Math.min(CREW, Math.floor((w * d) / ROOF_EACH)));
+      const spots: Vec3[] = [middle];
+      const turn = crew > 1 ? rnd() * Math.PI * 2 : 0;
+      for (let k = 1; spots.length < crew && k < crew * 3; k++) {
+        const a = turn + (k * Math.PI * 2) / Math.max(1, crew - 1), r = 0.3 + 0.12 * (k % 2);
+        const p: Vec3 = [middle[0] + Math.cos(a) * (w / 2 - EDGE) * r * 2, b.max[1], middle[2] + Math.sin(a) * (d / 2 - EDGE) * r * 2];
+        // (Apart, and none of them any nearer where she starts than a roof's middle may be.)
+        if (spots.every((o) => Math.hypot(o[0] - p[0], o[2] - p[2]) >= CREW_APART) && Math.hypot(p[0] - world.spawn.pos[0], p[2] - world.spawn.pos[2]) > 300) spots.push(p);
+      }
+      for (const pos of spots) this.place(b, pos, rnd);
+    }
+  }
+
+  /** A gunner on a roof, standing at `pos`. */
+  private place(b: Block, pos: Vec3, rnd: () => number) {
+    {
+      const g: Gunner = { kind: this.gunners.length % ROCKET_EVERY === ROCKET_EVERY - 1 ? 'rocket' : 'rifle', missile: null, pos, block: b, yaw: rnd() * Math.PI * 2, aim: 0, cool: rnd() * RELOAD, sees: false, at: [pos[0], pos[1] + MUZZLE, pos[2] + 1], look: rnd() * 0.2, since: 99, goal: null, speed: 0, wait: rnd() * 4, post: null, burst: 0, gap: 0, hp: GUNNER_HP, reel: 0, down: 0 };
       this.gunners.push(g);
       // (Filed by its roof's middle: it never leaves the roof, so it never changes cell.)
       const k = key(Math.floor(pos[0] / CELL), Math.floor(pos[2] / CELL)), at = this.cells.get(k);
@@ -189,6 +278,8 @@ export class Gunners {
    */
   step(target: Target, dt: number): Vec3 | null {
     const fair = target.mode !== 'crashed';
+    this.blasts.length = 0;
+    this.clock += dt;
     const awake = (this.awake = this.near(target.pos[0], target.pos[2]));
     for (const g of awake) {
       g.cool = Math.max(0, g.cool - dt);
@@ -198,25 +289,50 @@ export class Gunners {
       if (this.world.solid) {
         const solid = this.world.solid;
         if (!this.topped.has(g)) {
+          // (Tried now and then, not every step: its building's walls come into the physics a storey at a time as
+          // she nears, and until its top's there, there's nowhere to put it. Till then it's left out: see grounded.)
+          if ((this.retry.get(g) ?? 0) > this.clock) continue;
+          this.retry.set(g, this.clock + 0.4);
           const b = g.block, over = b.max[1] + 250, lowest = b.max[1] - 40;
           let best: Vec3 | null = null, score = -Infinity;
-          for (let i = 1; i <= 5; i++) for (let j = 1; j <= 5; j++) {
-            const x = b.min[0] + ((b.max[0] - b.min[0]) * i) / 6, z = b.min[2] + ((b.max[2] - b.min[2]) * j) / 6;
+          // (Not where another of its crew's been put: each its own place, apart. Only if there's no such place,
+          // with one already.)
+          const claimed = this.claimed.get(b) ?? [];
+          for (let pass = 0; pass < 2 && !best; pass++) for (let i = 1; i <= 7; i++) for (let j = 1; j <= 7; j++) {
+            const x = b.min[0] + ((b.max[0] - b.min[0]) * i) / 8, z = b.min[2] + ((b.max[2] - b.min[2]) * j) / 8;
+            if (pass === 0 && claimed.some((o) => Math.hypot(o[0] - x, o[2] - z) < CREW_APART)) continue;
             const y = solid.floorBelow(x, over, z);
             if (y === null || y < lowest) continue;
-            // (Level: what's a stride away each way is at about the same height. A level place beats a higher point.)
+            // (Level: what's a stride away each way is at about the same height. A level place beats a higher point;
+            // of those as good, the nearer where it was meant to stand.)
             const level = [[1, 0], [-1, 0], [0, 1], [0, -1]].every(([u, v]) => Math.abs((solid.floorBelow(x + u, over, z + v) ?? -1e9) - y) < 0.5);
-            const k = y + (level ? 1000 : 0);
+            const k = Math.round(y) + (level ? 1000 : 0) - Math.hypot(x - g.pos[0], z - g.pos[2]) * 0.01;
             if (k > score) { score = k; best = [x, y, z]; }
           }
-          if (best) { g.pos = best; g.goal = null; g.post = null; g.speed = 0; this.topped.add(g); }
+          if (!best) continue;
+          g.pos = best; g.goal = null; g.post = null; g.speed = 0; claimed.push(best); this.claimed.set(b, claimed);
+          this.topped.add(g);
         } else {
+          // (Now and then, a look down from high over it: if more of its building's come in since, over where it was
+          // put (a storey above it, say), it's put on top again.)
+          if ((this.retry.get(g) ?? 0) <= this.clock) {
+            this.retry.set(g, this.clock + 1);
+            const top = solid.floorBelow(g.pos[0], g.block.max[1] + 250, g.pos[2]);
+            if (top !== null && top - g.pos[1] > 2) {
+              this.topped.delete(g);
+              const claimed = this.claimed.get(g.block);
+              if (claimed) this.claimed.set(g.block, claimed.filter((o) => o !== g.pos));
+              continue;
+            }
+          }
           const floor = solid.floorBelow(g.pos[0], g.pos[1] + 1.5, g.pos[2]);
           if (floor !== null && Math.abs(floor - g.pos[1]) < 3) g.pos[1] += (floor - g.pos[1]) * Math.min(1, dt * 12);
         }
       }
       // Down, it does nothing till it's up again (whole); reeling from a blow, it can't aim or fire.
       if (g.down > 0) { if ((g.down -= dt) <= 0) { g.down = 0; g.hp = GUNNER_HP; } g.sees = false; g.aim = 0; g.burst = 0; g.goal = null; g.speed = 0; continue; }
+      // (Being executed: it stands there, turning to face her as she comes down on it.)
+      if (g.pinned) { g.sees = false; g.aim = 0; g.burst = 0; g.goal = null; g.speed = 0; g.yaw = Math.atan2(target.pos[0] - g.pos[0], target.pos[2] - g.pos[2]); continue; }
       if (g.reel > 0) { g.reel -= dt; g.sees = false; g.aim = 0; g.burst = 0; g.speed = 0; continue; }
       const m = this.muzzle(g), to = sub(target.pos, m), d = len(to);
       const inRange = fair && d <= GUNNER_RANGE;
@@ -271,6 +387,13 @@ export class Gunners {
       if (!steady && g.burst === 0) { g.aim = Math.max(0, g.aim - dt * (engaged ? 0.5 : 2)); continue; }
       g.at = [...target.pos];
       g.yaw = Math.atan2(to[0], to[2]);
+      // A launcher: the lock, then one missile (and none again while that one's still in the air).
+      if (g.kind === 'rocket') {
+        if (g.missile) { g.aim = Math.max(0, g.aim - dt * 2); continue; }
+        g.aim = Math.min(1, g.aim + dt / LOCK_TIME);
+        if (g.aim >= 1 && g.cool <= 0) this.launch(g, target);
+        continue;
+      }
       if (g.burst === 0) {
         g.aim = Math.min(1, g.aim + dt / AIM_TIME);
         if (g.aim >= 1 && g.cool <= 0) { g.burst = BURST; g.gap = 0; }
@@ -310,7 +433,95 @@ export class Gunners {
       b.pos = next;
       if (gone) this.bolts.splice(i, 1);
     }
+    this.flyMissiles(target, fair, dt);
     return hit;
+  }
+
+  /** A launcher fires: out of the tube toward her, lofted a little (so it clears its own roof), slow at first. */
+  private launch(g: Gunner, target: Target) {
+    const m = this.muzzle(g), from: Vec3 = [m[0], m[1] + 0.25, m[2]];
+    const to = sub(target.pos, from), l = len(to) || 1;
+    let dir: Vec3 = [to[0] / l, Math.max(to[1] / l, 0.3), to[2] / l];
+    const dl = len(dir); dir = [dir[0] / dl, dir[1] / dl, dir[2] / dl];
+    g.missile = { pos: from, vel: [dir[0] * MISSILE_LAUNCH, dir[1] * MISSILE_LAUNCH, dir[2] * MISSILE_LAUNCH], age: 0, owner: g };
+    this.missiles.push(g.missile);
+    this.launched++;
+    g.since = 0; g.aim = 0; g.cool = MISSILE_RELOAD;
+  }
+
+  /**
+   * The missiles: each speeding up to full speed and turning toward where she's going (no faster than it can
+   * turn), until it meets her, something solid, or runs out of fuel, and goes off. (With her down, they fly on
+   * as they were going.)
+   */
+  private flyMissiles(target: Target, fair: boolean, dt: number) {
+    for (let i = this.missiles.length - 1; i >= 0; i--) {
+      const m = this.missiles[i];
+      m.age += dt;
+      const sl = len(m.vel) || 1;
+      // (About her speed, eased toward it.)
+      const pace = Math.min(MISSILE_FASTEST, Math.max(MISSILE_SLOWEST, len(target.vel) * MISSILE_PACE));
+      const speed = sl + Math.max(-MISSILE_ACCEL * dt, Math.min(MISSILE_ACCEL * dt, pace - sl));
+      let dir: Vec3 = [m.vel[0] / sl, m.vel[1] / sl, m.vel[2] / sl];
+      if (fair && m.age > 0.3) {
+        // Steered as a heat-seeker is (proportional navigation): it turns at a few times the rate her bearing from
+        // it is swinging, which puts it on a collision course if she holds hers; and a little toward her besides,
+        // to come round when it's pointing well off. Never faster than its widest turn allows: so a hard turn of
+        // hers swings her bearing faster than it can follow, and it goes wide.
+        const r = sub(target.pos, m.pos), rr = Math.max(r[0] * r[0] + r[1] * r[1] + r[2] * r[2], 1), rl = Math.sqrt(rr);
+        const vr = sub(target.vel, m.vel);
+        const los: Vec3 = [(r[1] * vr[2] - r[2] * vr[1]) / rr, (r[2] * vr[0] - r[0] * vr[2]) / rr, (r[0] * vr[1] - r[1] * vr[0]) / rr];
+        const toward: Vec3 = [(dir[1] * r[2] - dir[2] * r[1]) / rl, (dir[2] * r[0] - dir[0] * r[2]) / rl, (dir[0] * r[1] - dir[1] * r[0]) / rl];
+        let w: Vec3 = [NAV * los[0] + PURSUE * toward[0], NAV * los[1] + PURSUE * toward[1], NAV * los[2] + PURSUE * toward[2]];
+        // (Only the part that turns it: none about its own length.)
+        const along = w[0] * dir[0] + w[1] * dir[1] + w[2] * dir[2];
+        w = [w[0] - dir[0] * along, w[1] - dir[1] * along, w[2] - dir[2] * along];
+        const wl = len(w), most = speed / MISSILE_RADIUS;
+        if (wl > most) w = [(w[0] / wl) * most, (w[1] / wl) * most, (w[2] / wl) * most];
+        const a = len(w) * dt;
+        if (a > 1e-9) {
+          // (Turned by that much about that axis.)
+          const k = [w[0] / len(w), w[1] / len(w), w[2] / len(w)], c = Math.cos(a), sn = Math.sin(a);
+          const x: Vec3 = [k[1] * dir[2] - k[2] * dir[1], k[2] * dir[0] - k[0] * dir[2], k[0] * dir[1] - k[1] * dir[0]];
+          dir = [dir[0] * c + x[0] * sn, dir[1] * c + x[1] * sn, dir[2] * c + x[2] * sn];
+          const dl = len(dir) || 1; dir = [dir[0] / dl, dir[1] / dl, dir[2] / dl];
+        }
+      }
+      m.vel = [dir[0] * speed, dir[1] * speed, dir[2] * speed];
+      const from = m.pos, next: Vec3 = [from[0] + m.vel[0] * dt, from[1] + m.vel[1] * dt, from[2] + m.vel[2] * dt];
+      let at: Vec3 | null = null, direct = false;
+      if (fair) {
+        // (How near her it passes this step, as a bolt.)
+        const rel = sub(from, target.pos), rv = sub(m.vel, target.vel);
+        const vv = rv[0] * rv[0] + rv[1] * rv[1] + rv[2] * rv[2];
+        const t = Math.max(0, Math.min(dt, vv > 1e-9 ? -(rel[0] * rv[0] + rel[1] * rv[1] + rel[2] * rv[2]) / vv : 0));
+        if (len([rel[0] + rv[0] * t, rel[1] + rv[1] * t, rel[2] + rv[2] * t]) < MISSILE_HIT) { at = [from[0] + m.vel[0] * t, from[1] + m.vel[1] * t, from[2] + m.vel[2] * t]; direct = true; }
+      }
+      if (!at && blocked(this.world, from, next)) {
+        // (Where it met the surface: the step halved down to a few centimetres.)
+        let lo = 0, hi = 1;
+        for (let k = 0; k < 6; k++) { const mid = (lo + hi) / 2; if (blocked(this.world, from, [from[0] + (next[0] - from[0]) * mid, from[1] + (next[1] - from[1]) * mid, from[2] + (next[2] - from[2]) * mid])) hi = mid; else lo = mid; }
+        at = [from[0] + (next[0] - from[0]) * lo, from[1] + (next[1] - from[1]) * lo, from[2] + (next[2] - from[2]) * lo];
+      }
+      if (!at && m.age > MISSILE_FUEL) at = next;
+      m.pos = next;
+      if (!at) continue;
+      this.missiles.splice(i, 1);
+      if (m.owner.missile === m) { m.owner.missile = null; m.owner.cool = MISSILE_RELOAD; }
+      // (Drawn a little back the way it came: off the face it hit, not half buried in it.)
+      if (!direct) { const l = len(m.vel) || 1; at = [at[0] - (m.vel[0] / l) * 0.8, at[1] - (m.vel[1] / l) * 0.8, at[2] - (m.vel[2] / l) * 0.8]; }
+      this.blasts.push(this.blast(at, direct, m.vel, target, fair));
+    }
+  }
+
+  /** What a missile going off at `at` does to her: all of MISSILE_COST on her, less the further off out to BLAST_RADIUS, and a shove away from it (a wall between them shields her). */
+  private blast(at: Vec3, direct: boolean, vel: Vec3, target: Target, fair: boolean): Blast {
+    const away = sub(target.pos, at), d = len(away);
+    if (!fair || (!direct && (d >= BLAST_RADIUS || blocked(this.world, at, target.pos)))) return { pos: at, direct, hurt: 0, push: [0, 0, 0] };
+    const near = direct ? 1 : 1 - d / BLAST_RADIUS;
+    const dir: Vec3 = direct || d < 0.3 ? (() => { const l = len(vel) || 1; return [vel[0] / l, vel[1] / l, vel[2] / l] as Vec3; })() : [away[0] / d, away[1] / d, away[2] / d];
+    const shove = 4 + 8 * near;
+    return { pos: at, direct, hurt: direct ? MISSILE_COST : BLAST_COST * near * near, push: [dir[0] * shove, dir[1] * shove + 2 * near, dir[2] * shove] };
   }
 
   /**
@@ -320,7 +531,7 @@ export class Gunners {
    */
   touching(pos: Vec3, radius: number, foot: number, tall: number): { gunner: Gunner; push: [number, number] } | null {
     for (const g of this.near(pos[0], pos[2])) {
-      if (g.down > 0) continue;
+      if (g.down > 0 || !this.grounded(g)) continue;
       if (foot > g.pos[1] + 1.9 || foot + tall < g.pos[1]) continue;
       const dx = pos[0] - g.pos[0], dz = pos[2] - g.pos[2], d = Math.hypot(dx, dz), reach = radius + GIRTH;
       if (d >= reach) continue;
@@ -331,6 +542,39 @@ export class Gunners {
   }
 
   /**
+   * Which gunner she could execute from where she is, flying at `vel`: one on its feet within EXECUTE_RANGE,
+   * ahead of her (within EXECUTE_CONE of the way she's going), not much above her, and in plain sight. The best is
+   * the nearest, counting one off to the side as further. Null: none.
+   */
+  executable(pos: Vec3, vel: Vec3, range = EXECUTE_RANGE, cone = EXECUTE_CONE): Gunner | null {
+    const vl = Math.max(len(vel), 1e-6);
+    if (vl < 1 && cone > -1) return null;
+    let best: Gunner | null = null, score = Infinity;
+    for (const g of this.near(pos[0], pos[2])) {
+      if (g.down > 0 || g.pinned || !this.grounded(g)) continue;
+      const chest: Vec3 = [g.pos[0], g.pos[1] + 1.2, g.pos[2]], to = sub(chest, pos), d = len(to);
+      if (d > range || d < 1 || to[1] > EXECUTE_ABOVE) continue;
+      const ahead = cone > -1 ? (to[0] * vel[0] + to[1] * vel[1] + to[2] * vel[2]) / (d * vl) : 1;
+      if (ahead < cone) continue;
+      const k = d * (2 - ahead);
+      if (k >= score || blocked(this.world, pos, chest)) continue;
+      best = g; score = k;
+    }
+    return best;
+  }
+
+  /** Held for an execution (it stops what it's doing, and stands facing her), or let go if it didn't happen. */
+  pin(g: Gunner) { g.pinned = true; g.aim = 0; g.burst = 0; g.goal = null; g.speed = 0; }
+  unpin(g: Gunner) { g.pinned = false; }
+
+  /** Executed: down for good, knocked away from `from`. */
+  kill(g: Gunner, from: Vec3) {
+    g.pinned = false; g.hp = 0; g.reel = 0; g.down = Infinity; g.aim = 0; g.burst = 0; g.goal = null; g.speed = 0;
+    g.yaw = Math.atan2(from[0] - g.pos[0], from[2] - g.pos[2]);
+    this.killed++;
+  }
+
+  /**
    * A blow: struck from `at`, the way `dir` points, reaching `reach` metres.
    * The nearest gunner on its feet in front of it takes it: staggered, and
    * down for a while on the one that's its last. Returns the gunner hit.
@@ -338,7 +582,7 @@ export class Gunners {
   hit(at: Vec3, dir: Vec3, reach: number): Gunner | null {
     let best: Gunner | null = null, near = Infinity;
     for (const g of this.near(at[0], at[2])) {
-      if (g.down > 0 || Math.abs(at[1] - (g.pos[1] + 1)) > 1.6) continue;
+      if (g.down > 0 || !this.grounded(g) || Math.abs(at[1] - (g.pos[1] + 1)) > 1.6) continue;
       const dx = g.pos[0] - at[0], dz = g.pos[2] - at[2], d = Math.hypot(dx, dz);
       if (d > reach + GIRTH || d >= near) continue;
       // (In front of her: within about 70 degrees of where she's facing. Right on top of her counts.)

@@ -15,7 +15,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #9cc8ea; fon
 #anim { position: fixed; top: 12px; right: calc(var(--panel-w, 0px) + 12px); margin: 0; padding: 8px 12px; background: rgba(0, 0, 0, 0.35); border-radius: 6px; font: 12px/1.35 ui-monospace, Menlo, monospace; pointer-events: none; white-space: pre; }
 #anim.hidden { display: none; }
 @media (max-width: 700px) { #anim { display: none; } }
-#paused { position: fixed; inset: 0 var(--panel-w, 0px) 0 0; display: none; flex-direction: column; align-items: center; justify-content: center; gap: 8px; background: rgba(20, 30, 45, 0.45); }
+#paused { position: fixed; inset: 0 var(--panel-w, 0px) 0 0; display: none; flex-direction: column; align-items: center; justify-content: center; gap: 8px; text-shadow: 0 2px 6px rgba(0, 0, 0, 0.5); }
 #paused.show { display: flex; }
 #paused b { font-size: 34px; letter-spacing: 0.05em; }
 #paused span { opacity: 0.8; }
@@ -29,3 +29,11 @@ body.mouse canvas { cursor: none; }
 
 #fps { position: fixed; top: 12px; left: 218px; padding: 4px 10px; background: rgba(0, 0, 0, 0.35); border-radius: 6px; font: 12px/1.35 ui-monospace, Menlo, monospace; pointer-events: none; white-space: pre; }
 #fps.hidden { display: none; }
+
+/* The execution marker: over a gunner she could swoop on, a turning red diamond, and the key under it. */
+#execute { position: fixed; left: 0; top: 0; width: 0; height: 0; pointer-events: none; display: none; }
+#execute.show { display: block; }
+#execute i { position: absolute; left: -17px; top: -17px; width: 30px; height: 30px; border: 2px solid #ff4630; box-shadow: 0 0 8px rgba(255, 70, 48, 0.8), inset 0 0 6px rgba(255, 70, 48, 0.6); animation: execute-turn 1.6s linear infinite, execute-pulse 0.8s ease-in-out infinite alternate; }
+#execute b { position: absolute; left: -11px; top: 26px; width: 22px; height: 20px; line-height: 20px; text-align: center; font-size: 13px; color: #fff; background: rgba(200, 30, 20, 0.85); border-radius: 4px; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5); }
+@keyframes execute-turn { from { transform: rotate(45deg); } to { transform: rotate(405deg); } }
+@keyframes execute-pulse { from { scale: 1; } to { scale: 1.18; } }

@@ -1,13 +1,16 @@
 /**
  * The gunners, drawn: a dark figure on each roof with a red lamp over it (to
- * be seen from a distance), the thin beam it aims along while a shot
- * charges, and the bolts in flight.
+ * be seen from a distance; orange over one with a launcher), the thin beam it
+ * aims along while a shot charges (orange while a launcher locks on), the
+ * bolts in flight, and the missiles (small: a dart of a thing, seen mostly by
+ * its flame and its smoke, effects.ts).
  */
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { MUZZLE, type Gunner, type Gunners } from './npcs';
 
-const MAX_BOLTS = 96;
+const MAX_BOLTS = 96, MAX_MISSILES = 64;
+const RIFLE = new THREE.Color(0xff3020), ROCKET = new THREE.Color(0xff8a14);
 /** How big the figures are drawn (1: her size), and how far above the weapon's real height that puts it. */
 const SIZE = 2, LIFT = MUZZLE * (SIZE - 1);
 
@@ -17,6 +20,7 @@ export class GunnersView {
   private lamps: THREE.InstancedMesh;
   private beams: THREE.LineSegments;
   private bolts: THREE.InstancedMesh;
+  private missiles: THREE.InstancedMesh;
   private boltMat!: THREE.ShaderMaterial;
   /** The bolts drawn after the clouds (a pass of their own, takram.ts: or the clouds would be laid over their glow), testing the world's depth and the clouds' themselves. */
   drawBoltsAfterClouds(layer: number, uniforms: Record<string, THREE.IUniform>) {
@@ -42,11 +46,15 @@ export class GunnersView {
       part(new THREE.BoxGeometry(0.12, 0.14, 1.3), 0.22, MUZZLE, 0.55),
     ])!;
     this.figures = new THREE.InstancedMesh(figure, new THREE.MeshLambertMaterial({ color: 0x23262e }), n);
-    this.lamps = new THREE.InstancedMesh(new THREE.SphereGeometry(0.4, 8, 6), new THREE.MeshBasicMaterial({ color: 0xff3020 }), n);
+    this.lamps = new THREE.InstancedMesh(new THREE.SphereGeometry(0.4, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffffff }), n);
+    npcs.gunners.forEach((g, i) => this.lamps.setColorAt(i, g.kind === 'rocket' ? ROCKET : RIFLE));
     this.figures.frustumCulled = false; this.lamps.frustumCulled = false;
     const beamGeo = new THREE.BufferGeometry();
     beamGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * 6), 3));
-    this.beams = new THREE.LineSegments(beamGeo, new THREE.LineBasicMaterial({ color: 0xff2414 }));
+    const beamColour = new Float32Array(n * 6);
+    npcs.gunners.forEach((g, i) => { const c = g.kind === 'rocket' ? ROCKET : RIFLE; beamColour.set([c.r, c.g, c.b, c.r, c.g, c.b], i * 6); });
+    beamGeo.setAttribute('color', new THREE.BufferAttribute(beamColour, 3));
+    this.beams = new THREE.LineSegments(beamGeo, new THREE.LineBasicMaterial({ vertexColors: true }));
     this.beams.frustumCulled = false;
     // A bolt: a white-hot core in a red glow, as a blaster's is. Two quads to each: one along the bolt, turned about
     // its length to face the camera, and one round one at its middle facing the camera outright (what's seen of a
@@ -130,7 +138,16 @@ export class GunnersView {
     });
     this.bolts = new THREE.InstancedMesh(boltGeo, this.boltMat, MAX_BOLTS);
     this.bolts.frustumCulled = false; this.bolts.count = 0;
-    this.group.add(this.figures, this.lamps, this.beams, this.bolts);
+    // A missile: a slim body (60 cm, 12 across) with a pointed nose and four small fins at the tail, along +z.
+    const fin = (a: number) => new THREE.BoxGeometry(0.005, 0.07, 0.12).translate(0, 0.075, -0.22).rotateZ(a);
+    const missile = mergeGeometries([
+      new THREE.CylinderGeometry(0.055, 0.055, 0.46, 10).rotateX(Math.PI / 2).translate(0, 0, -0.05),
+      new THREE.ConeGeometry(0.055, 0.16, 10).rotateX(Math.PI / 2).translate(0, 0, 0.26),
+      fin(0), fin(Math.PI / 2), fin(Math.PI), fin(-Math.PI / 2),
+    ].map((g) => g.toNonIndexed()))!;
+    this.missiles = new THREE.InstancedMesh(missile, new THREE.MeshLambertMaterial({ color: 0x5a5e52 }), MAX_MISSILES);
+    this.missiles.frustumCulled = false; this.missiles.count = 0;
+    this.group.add(this.figures, this.lamps, this.beams, this.bolts, this.missiles);
     npcs.gunners.forEach((g, i) => this.index.set(g, i));
     for (const g of npcs.gunners) this.place(g, false);
     this.update();
@@ -142,12 +159,21 @@ export class GunnersView {
     // (Down, the plain figure lies on its back, and its lamp's out.)
     q.setFromAxisAngle(this.tmp.Y, g.yaw);
     if (g.down > 0) q.multiply(this.tmp.flat);
-    this.figures.setMatrixAt(i, m.compose(p.set(g.pos[0], g.pos[1] + (g.down > 0 ? 0.4 : 0), g.pos[2]), q, body ? this.tmp.none : this.tmp.size));
+    // (Not yet on top of its building, it isn't anywhere to be drawn: npcs.ts, grounded.)
+    const shown = !body && this.npcs.grounded(g);
+    this.figures.setMatrixAt(i, m.compose(p.set(g.pos[0], g.pos[1] + (g.down > 0 ? 0.4 : 0), g.pos[2]), q, shown ? this.tmp.size : this.tmp.none));
     this.lamps.setMatrixAt(i, g.down > 0 ? m.makeScale(0, 0, 0) : m.makeTranslation(g.pos[0], g.pos[1] + (body ? 2.6 : 5), g.pos[2]));
     // The aiming beam: from the weapon to her while the shot charges, steady at first and flickering as it's about to fire.
     const pos = this.beams.geometry.getAttribute('position') as THREE.BufferAttribute;
     const a = this.npcs.muzzle(g), on = g.sees ? Math.max(g.aim, g.burst > 0 ? 1 : 0) : 0, b = on > 0.02 && (on < 0.65 || this.blink) ? g.at : a;
     pos.setXYZ(i * 2, a[0], a[1] + (body ? 0 : LIFT), a[2]); pos.setXYZ(i * 2 + 1, b[0], b[1], b[2]);
+  }
+
+  /** Every gunner put where it is now (once the city's walls are what they stand on, say: npcs.ts, onWalls). */
+  placeAll() {
+    for (const g of this.npcs.gunners) this.place(g, false);
+    this.figures.instanceMatrix.needsUpdate = true; this.lamps.instanceMatrix.needsUpdate = true;
+    (this.beams.geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
   }
 
   /** (`bodies`: the gunners drawn as rigged characters this frame, so not as plain figures too.) */
@@ -167,5 +193,12 @@ export class GunnersView {
     }
     this.bolts.count = n;
     this.bolts.instanceMatrix.needsUpdate = n > 0;
+    const k = Math.min(this.npcs.missiles.length, MAX_MISSILES);
+    for (let i = 0; i < k; i++) {
+      const s = this.npcs.missiles[i];
+      this.missiles.setMatrixAt(i, m.compose(p.set(s.pos[0], s.pos[1], s.pos[2]), q.setFromUnitVectors(Z, d.set(s.vel[0], s.vel[1], s.vel[2]).normalize()), one));
+    }
+    this.missiles.count = k;
+    this.missiles.instanceMatrix.needsUpdate = k > 0;
   }
 }

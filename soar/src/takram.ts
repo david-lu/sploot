@@ -4,7 +4,7 @@ import { AerialPerspectiveEffect, PrecomputedTexturesLoader, SkyLightProbe, SunD
 import { Ellipsoid } from '@takram/three-geospatial';
 import type { Cloud } from './world';
 import { CloudField, CloudShadowEffect, CloudsEffect } from './cloudvol';
-import { FADE_FROM, FADE_TO, PAINTED_SKY_GLSL, PaintedSky, paintedCards, paintedClouds } from './paintsky';
+import { FADE_FROM, FADE_TO, PAINTED_SKY_GLSL, PaintedSky, paintedCards } from './paintsky';
 
 // The sun's shadows fade out toward the edge of its shadow map (which follows the camera in steps), in every lit
 // material: without this a building's shadow appears all at once as the map's edge steps over it.
@@ -65,7 +65,8 @@ class SeeThroughPass extends Pass {
   override render(r: THREE.WebGLRenderer, input: THREE.WebGLRenderTarget) {
     const u = this.uniforms, d = this.clouds.drawn;
     u.tCloudCol.value = d.colour; u.tCloudDist.value = d.dist;
-    u.uCardDist.value = this.clouds.cardsDrawn ? 1 : 0;
+    // (The balls' distances are weighted by how much cloud there is, as the cards' were.)
+    u.uCardDist.value = 1;
     u.uRes.value.set(input.width, input.height);
     u.uProjInv.value.copy(this.cam.projectionMatrixInverse);
     const mask = this.cam.layers.mask, bg = this.world.background, auto = r.autoClear, shadows = r.shadowMap.needsUpdate;
@@ -89,6 +90,9 @@ export class Picture {
   readonly cloudShadows: CloudShadowEffect;
   readonly aerial: AerialPerspectiveEffect;
   readonly bloom: BloomEffect;
+  /** The pass the tone curve is in, with the bloom when that's on (see setBloom). */
+  private tonePass: EffectPass;
+  private bloomOn = false;
   /** Ambient occlusion (see OcclusionEffect). */
   readonly ao: OcclusionEffect;
   /** The tone curve: AgX, with its look (see AgxEffect). */
@@ -99,6 +103,8 @@ export class Picture {
    * blue). An artistic fill, kept the sky's colour.
    */
   skyLightScale = 2.2;
+  /** How rich the sky's light on the world is drawn (1: as it measures; more: bluer, a little violet: the shadows' colour). */
+  shadowColour = 1.5;
   /** World (soar's) to earth-centred, earth-fixed coordinates. */
   readonly worldToECEF = new THREE.Matrix4();
   private readonly ecefRotation = new THREE.Matrix3();
@@ -156,15 +162,6 @@ export class Picture {
 
     const field = new CloudField(clouds);
     this.clouds = new CloudsEffect(camera, field, sunDir);
-    // (The blend's cloud card, baked from it: the normal it shades with, and its alpha. Data, not a picture: no colour
-    // space, no premultiplying.)
-    new THREE.TextureLoader().load(`${base}clouds/card.png`, (t) => {
-      t.colorSpace = THREE.NoColorSpace;
-      t.premultiplyAlpha = false;
-      t.anisotropy = 4;
-      t.needsUpdate = true;
-      this.clouds.setCardTexture(t);
-    });
     this.cloudShadows = new CloudShadowEffect(camera, field, sunDir);
 
     this.ao = new OcclusionEffect(camera);
@@ -186,9 +183,30 @@ export class Picture {
     this.composer.addPass(new EffectPass(camera, this.clouds));
     this.wisps = new SeeThroughPass(scene, camera, this.clouds);
     this.composer.addPass(this.wisps);
-    this.composer.addPass(new EffectPass(camera, this.bloom, this.tone));
+    // (Without the bloom by default: it's a good share of the frame for a faint glow round the sun. See setBloom.)
+    this.tonePass = new EffectPass(camera, this.tone);
+    this.composer.addPass(this.tonePass);
+    // (The picture repainted, over the finished colours and before the antialiasing: see PaintEffect.)
+    this.paint = new PaintEffect();
+    this.paintPass = new EffectPass(camera, this.paint);
+    this.paintPass.enabled = false;
+    this.composer.addPass(this.paintPass);
     this.composer.addPass(new EffectPass(camera, new SMAAEffect()));
   }
+
+  /** The picture repainted in touches of paint (PaintEffect). */
+  readonly paint: PaintEffect;
+  private readonly paintPass: EffectPass;
+  /**
+   * The paint filter: how broad its touches are (page pixels; 0: off, and its pass not run at all), and from how far
+   * off it's at its full breadth (m: nothing nearer than a fifth of that is touched, so she's drawn as she is).
+   */
+  setPaint(radius: number, from: number) {
+    this.paintPass.enabled = radius > 0.05;
+    this.paintSet = [radius, from];
+    this.paint.set(radius * this.renderer.getPixelRatio(), from);
+  }
+  private paintSet: [number, number] = [0, 40];
 
   /** The Ghibli look's painted sky (paintsky.ts). */
   readonly painted = new PaintedSky();
@@ -265,11 +283,21 @@ export class Picture {
     this.ghibliPalette();
     // (Under the painted sky, as the sun goes: the world lit by that sky's glow, so the buildings and she aren't cut
     // out black against it, as takram's twilight alone leaves them.)
-    if (this.clouds.toon.on) {
+    {
       const dusk = 1 - THREE.MathUtils.smoothstep(this.sunDir.y / Math.max(this.sunDir.length(), 1e-6), -0.02, 0.14);
       const mid = this.painted.uniforms.get('paintMid')!.value as THREE.Color, low = this.painted.uniforms.get('paintHorizon')!.value as THREE.Color;
       const c0 = sky.sh.coefficients[0];
       c0.x += (mid.r + low.r) * 1.1 * dusk; c0.y += (mid.g + low.g) * 1.1 * dusk; c0.z += (mid.b + low.b) * 1.1 * dusk;
+    }
+    // The shadows' colour: the sky's light richer than it measures, and turned a little to violet. A painter's
+    // shadows are the sky's colour, plainly (cool against the sun's warm light: the split that makes daylight read
+    // as daylight), where the measured sky light on warm concrete comes out a neutral grey-green.
+    if (this.shadowColour !== 1) {
+      const k = this.shadowColour, t = Math.min(Math.max(k - 1, 0), 1);
+      for (const c of sky.sh.coefficients) {
+        const l = 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z;
+        c.set((l + k * (c.x - l)) * (1 + 0.07 * t), (l + k * (c.y - l)) * (1 - 0.04 * t), (l + k * (c.z - l)) * (1 + 0.09 * t));
+      }
     }
     // (The world's haze and its fade at the draw distance, in the aerial perspective: from the clouds' settings.)
     const au = this.aerial.uniforms as unknown as Map<string, THREE.Uniform>, cu = this.clouds.uniforms;
@@ -286,6 +314,20 @@ export class Picture {
    * the tone curve (AgX and its look, at the exposure in use) for the scene value that comes out as it: so the
    * clouds are its painted colours whatever the exposure.
    */
+  /**
+   * The bloom on or off. Off, it's taken out of the pass altogether (not just turned down to nothing), so it costs
+   * nothing: its blur over the picture's mipmaps is a good share of the frame.
+   */
+  setBloom(on: boolean) {
+    if (on === this.bloomOn) return;
+    this.bloomOn = on;
+    const passes = this.composer.passes, at = passes.indexOf(this.tonePass);
+    // (Not disposed: that would dispose its effects too, the tone curve and the bloom, which are kept.)
+    this.composer.removePass(this.tonePass);
+    this.tonePass = on ? new EffectPass(this.camera, this.bloom, this.tone) : new EffectPass(this.camera, this.tone);
+    this.composer.addPass(this.tonePass, at);
+  }
+
   /** The scene colour that comes out on the screen as `target` (linear) through the tone curve at the exposure in use. */
   screenColour(target: THREE.Color, out: THREE.Color) {
     return solveAgx(target, this.exposure / Math.pow(2, this.exposureSettings.compensation), this.tone.power, this.tone.sat, out);
@@ -293,7 +335,6 @@ export class Picture {
 
   private ghibliPalette() {
     const t = this.clouds.toon;
-    if (!t.on) { this.painted.update(false, 0, 0, () => {}); return; }
     const elev = this.sunDir.y / this.sunDir.length();
     // (Solved at the exposure without its compensation, so the compensation still darkens or lightens them as it
     // does the rest: a storm's lower, a mist's higher.)
@@ -301,21 +342,16 @@ export class Picture {
     const solve = (c: THREE.Color, out: THREE.Color) => solveAgx(c, ex, pw, st, out);
     // The clouds' painted colours for the hour, and the sky's.
     const at = (v: number[], out: THREE.Color) => solve(PAL.setRGB(v[0], v[1], v[2], THREE.SRGBColorSpace), out);
-    if (this.clouds.cardsOn) {
-      // (The cards: the blend's own material, its four-stop ramp, its blue and its white.)
-      const k = paintedCards(elev);
-      k.ramp.forEach((v, i) => at(v, t.ramp[i]));
-      at(k.blue, t.blue);
-      at(k.white, t.white);
-    } else {
-      const c = paintedClouds(elev);
-      at(c.shade, t.ramp[0]);
-      at(c.middle, t.ramp[1]);
-      at(c.lit, t.ramp[2]);
-      t.ramp[3].copy(t.ramp[2]);
-      at(c.under, t.blue);
-      t.white.copy(t.ramp[2]);
-    }
+    // (The blend's own palette: its four-stop ramp, its blue and its white. Or the four colours chosen in the
+    // options, each as it's to come out on the screen.)
+    const k = paintedCards(elev);
+    // (The palette's two shadow tones lifted toward its half-tone by shadowLift: a cloud's shadow is light, the
+    // sky's own colour a little deepened, not a dark thing.)
+    const lift = this.clouds.shadowLift, mid = k.ramp[2];
+    const lifted = (v: number[], n: number) => (n < 2 ? v.map((x, i) => x + (mid[i] - x) * lift) : v);
+    k.ramp.forEach((v, n) => (this.clouds.customColours ? solve(PAL.copy(this.clouds.custom[n]), t.ramp[n]) : at(lifted(v, n), t.ramp[n])));
+    at(k.blue, t.blue);
+    at(k.white, t.white);
     this.painted.update(true, elev, THREE.MathUtils.smoothstep(elev, -0.02, 0.05), solve);
   }
 
@@ -362,6 +398,8 @@ export class Picture {
     // (The composer's buffers follow the canvas: its size, and the pixel ratio the pace sets.)
     r.getSize(SIZE);
     const ratio = r.getPixelRatio();
+    // (The paint's touches as broad on the page whatever the sharpness it's drawn at.)
+    this.paint.set(this.paintSet[0] * ratio, this.paintSet[1]);
     if (SIZE.x !== this.sized.w || SIZE.y !== this.sized.h || ratio !== this.sized.ratio) {
       this.sized = { w: SIZE.x, h: SIZE.y, ratio };
       this.composer.setSize(SIZE.x, SIZE.y, false);
@@ -377,6 +415,72 @@ export class Picture {
  * (power 1.35, saturation 1.4) is the one meant to be seen. `punch` runs from the base (0) to Punchy (1).
  * In place of postprocessing's AgX, which has no look.
  */
+/**
+ * The finished picture repainted: a generalized Kuwahara filter (Papari's eight sectors of a disc, with Kyprianidis
+ * and Kang's polynomial weights in place of his Gaussians), which lays each pixel in from whichever side of it is
+ * the most even. Fine detail (a far tower's hundred windows, a texture's grain) goes to flat touches of colour and
+ * edges stay where they are, as a brush leaves them: the stock way to a painted picture (Kyprianidis et al.'s
+ * "Image and Video Abstraction by Anisotropic Kuwahara Filtering", and write-ups since). The same over the whole
+ * picture but near the camera, where its breadth falls away to nothing: she, a cel on a painted background, is
+ * drawn as she is. Over the screen's own colours (after the tone curve), so it weighs evenness as the eye does.
+ */
+export class PaintEffect extends Effect {
+  constructor() {
+    super('PaintEffect', /* glsl */ `
+      uniform float paintRadius, paintFrom;
+      #define PAINT_R 3
+      void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth, out vec4 outputColor) {
+        // (How far off this is: the sky and the clouds, with no depth, as far as can be.)
+        float far = depth >= 1.0 ? 1e6 : -getViewZ(depth);
+        float radius = paintRadius * smoothstep(0.2 * paintFrom, paintFrom, far);
+        if (radius < 0.6) { outputColor = inputColor; return; }
+        // (Its taps no further apart than a pixel and a bit: sparser, and edges come out in steps.)
+        float stepPx = min(radius / float(PAINT_R), 1.35);
+        const float zeta = 2.0 / float(PAINT_R), zeroCross = 0.58;
+        float sinZ = sin(zeroCross), eta = (zeta + cos(zeroCross)) / (sinZ * sinZ);
+        vec4 m[8];
+        vec3 sq[8];
+        for (int k = 0; k < 8; k++) { m[k] = vec4(0.0); sq[k] = vec3(0.0); }
+        for (int y = -PAINT_R; y <= PAINT_R; y++) for (int x = -PAINT_R; x <= PAINT_R; x++) {
+          vec2 v = vec2(x, y) / float(PAINT_R);
+          if (dot(v, v) > 1.05) continue;
+          // (As the eye weighs them: the screen's colours are linear here, so their square roots.)
+          vec3 c = sqrt(max(texture2D(inputBuffer, uv + vec2(x, y) * stepPx * texelSize).rgb, 0.0));
+          float w[8], sum = 0.0, z, vxx = zeta - eta * v.x * v.x, vyy = zeta - eta * v.y * v.y;
+          z = max(0.0, v.y + vxx); w[0] = z * z; sum += w[0];
+          z = max(0.0, -v.x + vyy); w[2] = z * z; sum += w[2];
+          z = max(0.0, -v.y + vxx); w[4] = z * z; sum += w[4];
+          z = max(0.0, v.x + vyy); w[6] = z * z; sum += w[6];
+          vec2 d = 0.70710678 * vec2(v.x - v.y, v.x + v.y);
+          vxx = zeta - eta * d.x * d.x; vyy = zeta - eta * d.y * d.y;
+          z = max(0.0, d.y + vxx); w[1] = z * z; sum += w[1];
+          z = max(0.0, -d.x + vyy); w[3] = z * z; sum += w[3];
+          z = max(0.0, -d.y + vxx); w[5] = z * z; sum += w[5];
+          z = max(0.0, d.x + vyy); w[7] = z * z; sum += w[7];
+          float g = exp(-3.125 * dot(v, v)) / max(sum, 1e-5);
+          for (int k = 0; k < 8; k++) { float wk = w[k] * g; m[k] += vec4(c * wk, wk); sq[k] += c * c * wk; }
+        }
+        vec4 acc = vec4(0.0);
+        for (int k = 0; k < 8; k++) {
+          vec3 mean = m[k].rgb / max(m[k].w, 1e-5);
+          vec3 var = abs(sq[k] / max(m[k].w, 1e-5) - mean * mean);
+          float sigma2 = var.r + var.g + var.b;
+          // (Bounded below: across a hard edge every sector's uneven, and weights all gone to nothing left a black
+          // pixel there.)
+          float wk = 1.0 / (1.0 + pow(min(1000.0 * sigma2, 60.0), 4.0));
+          acc += vec4(mean * wk, wk);
+        }
+        vec3 painted = acc.rgb / acc.w;
+        outputColor = vec4(painted * painted, inputColor.a);
+      }`, {
+      attributes: EffectAttribute.CONVOLUTION | EffectAttribute.DEPTH,
+      uniforms: new Map<string, THREE.Uniform>([['paintRadius', new THREE.Uniform(0)], ['paintFrom', new THREE.Uniform(40)]]),
+    });
+  }
+  /** Its breadth (the screen's own pixels) and from how far off it's at that (m). */
+  set(radius: number, from: number) { this.uniforms.get('paintRadius')!.value = Math.max(radius, 0); this.uniforms.get('paintFrom')!.value = Math.max(from, 1); }
+}
+
 export class AgxEffect extends Effect {
   constructor() {
     super('AgxEffect', /* glsl */ `
