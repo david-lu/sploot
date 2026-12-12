@@ -717,6 +717,11 @@ const BALL_FRAG = /* glsl */ `
     float wt = mix(0.03 + 0.75 * fwidth(c - tex), 0.5, min(soft, 1.0)) + 0.4 * max(soft - 1.0, 0.0);
     // (Its middle kept where the plain change's is, whatever the grain's average: tex about 0.5.)
     float p = smoothstep(tex - wt, tex + wt, c);
+    // (Pinned at its ends: wholly the one value where the plain change is, and wholly the other. A soft edge is
+    // wider than the grain's own range, so without this the grain showed all over the shadow and all over the
+    // light, not only across the change.)
+    float p0 = smoothstep(tex - wt, tex + wt, 0.0), p1 = smoothstep(tex - wt, tex + wt, 1.0);
+    p = clamp((p - p0) / max(p1 - p0, 1e-4), 0.0, 1.0);
     // (Past 1, the streaks melting further into the plain blend: the grain only a breath over it.)
     p = mix(p, c, 0.45 * max(soft - 1.0, 0.0));
     return mix(c, p, clamp(amount * 2.5, 0.0, 1.0));
@@ -858,14 +863,10 @@ const BALL_FRAG = /* glsl */ `
     // Brushed (monet's rough changes): the dark into the shadow, and the shadow into the light, dragged on in the
     // brush's streaks across a wider band rather than blended: each pixel one value or the other, by the grain.
     if (brushShadow > 0.0) {
-      float g1 = paintGrain(vWorld / (vR * 0.45 + 12.0), Nb), g2 = paintGrain(vWorld / (vR * 0.6 + 16.0) + 0.37, Nb);
-      // (Each band at most a couple of dozen pixels to either side of its line: where the value changes slowly across
-      // a wide stretch, an underside facing down all at the shadow's middle value, a band set by value alone would lay
-      // the brush's streaks over the whole of it. Bounded by how fast the value changes on screen, its fwidth.)
-      float xd = mix(deep, amb, 0.55);
-      float wd = min(mix(0.15, 0.35, min(brushShadow, 1.0)) * max(brushShadow, 1.0), fwidth(xd) * 24.0 + 1e-4);
+      float g1 = paintGrain(vWorld / (vR * 0.45 + 12.0), Nb);
+      // (Only the shadow into the light. The dark into the shadow isn't brushed: a cloud's underside sits at that
+      // change's middle value all over, so the brush's grain was laid across the whole of it as a scratchy texture.)
       float ws = min(mix(0.1, 0.3, min(brushShadow, 1.0)) * max(brushShadow, 1.0), fwidth(light) * 24.0 + 1e-4);
-      dark = paintStep(xd, 0.5, wd, g2, brushShadow * far_, brushSoft);
       sun = paintStep(light, 0.01, ws, g1, brushShadow * far_, brushSoft);
     }
     vec3 shadow = mix(toonRamp[0], toonRamp[1], dark);
