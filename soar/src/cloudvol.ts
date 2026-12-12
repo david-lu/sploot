@@ -705,6 +705,27 @@ const BALL_FRAG = /* glsl */ `
     float b = texture(tBrush, turn * q.yz, 1.6).r * w.x + texture(tBrush, turn * q.zx, 1.6).r * w.y + texture(tBrush, turn * q.xy, 1.6).r * w.z;
     return 0.6 * a + 0.4 * b;
   }
+  vec3 dabHash(vec3 c) {
+    c = fract(c * vec3(0.1031, 0.1030, 0.0973)); c += dot(c, c.yxz + 33.33);
+    return fract((c.xxy + c.yxx) * c.zyx);
+  }
+  /**
+   * Brush dabs over the cloud (0-1, one flat value to a dab): cells in the world (Voronoi's, so each is a blob with
+   * straight-ish sides, as a loaded brush's touch), longer across than tall, \`size\` metres. Added to a value before
+   * a step, the step's line moves a whole dab at a time: the change is laid on in touches of the one tone and the
+   * other, as a painter blocks a form's turning in (the Voronoi-distorted shading of painterly shaders), rather than
+   * dragged through a dry brush's grain.
+   */
+  float dabs(vec3 p, float size) {
+    vec3 q = p / (size * vec3(1.0, 0.55, 1.0)), ip = floor(q), f = q - ip;
+    float best = 1e9; float val = 0.5;
+    for (int k = -1; k <= 1; k++) for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+      vec3 g = vec3(i, j, k), h = dabHash(ip + g), d = g + h - f;
+      float dd = dot(d, d);
+      if (dd < best) { best = dd; val = h.z; }
+    }
+    return val;
+  }
   /**
    * A painted change from one value to the next across [t - w, t + w]: monet's brushStep, softened. The brush's grain
    * pushes the change on ahead here and holds it back there, so it comes in streaks; but by \`soft\` each streak's
@@ -863,11 +884,24 @@ const BALL_FRAG = /* glsl */ `
     // Brushed (monet's rough changes): the dark into the shadow, and the shadow into the light, dragged on in the
     // brush's streaks across a wider band rather than blended: each pixel one value or the other, by the grain.
     if (brushShadow > 0.0) {
-      float g1 = paintGrain(vWorld / (vR * 0.45 + 12.0), Nb);
-      // (Only the shadow into the light. The dark into the shadow isn't brushed: a cloud's underside sits at that
-      // change's middle value all over, so the brush's grain was laid across the whole of it as a scratchy texture.)
-      float ws = min(mix(0.1, 0.3, min(brushShadow, 1.0)) * max(brushShadow, 1.0), fwidth(light) * 24.0 + 1e-4);
-      sun = paintStep(light, 0.01, ws, g1, brushShadow * far_, brushSoft);
+      // Painted: the shadow's edge into the light laid on in dabs. Each dab (a cell in the world) takes the light or
+      // the shadow whole, by where the edge runs through it, so the edge is a row of brush touches; over that, larger
+      // touches twice the size, and the brush's grain only along each touch's own edge, a breath of it. Dabs sized by
+      // distance, in octaves (so they neither swim as you move nor go finer than a brush far off), one octave fading
+      // into the next. Only where the light's within the dabs' reach of the edge: elsewhere the tone's untouched.
+      float reach = mix(0.12, 0.42, min(brushShadow, 1.0)) * max(brushShadow, 1.0);
+      // (Derivatives taken outside the branch.)
+      float g1 = paintGrain(vWorld / (vR * 0.45 + 12.0), Nb), fwl = fwidth(light);
+      if (abs(light - 0.01) < reach + 0.2) {
+        float lv = log2(max(fragD, 60.0) / 500.0), oct = floor(lv), fr = smoothstep(0.55, 1.0, lv - oct);
+        float sz = 34.0 * exp2(oct);
+        float d1 = mix(dabs(vWorld, sz), dabs(vWorld + 17.0, sz * 2.0), fr);
+        float d2 = mix(dabs(vWorld + 41.0, sz * 2.3), dabs(vWorld + 58.0, sz * 4.6), fr);
+        float moved = light - 0.01 + reach * ((d1 - 0.5) * 1.3 + (d2 - 0.5) * 0.7) + 0.06 * reach * (g1 - 0.5) * far_;
+        // (Each touch's own edge: Brush softness, from a knife's to a wet brush's.)
+        float es = mix(0.012, 0.11, min(brushSoft * 0.5, 1.0)) + fwl;
+        sun = smoothstep(-es, es, moved);
+      }
     }
     vec3 shadow = mix(toonRamp[0], toonRamp[1], dark);
     shadow = mix(shadow, toonRamp[2], 0.22 * smoothstep(0.66, 1.0, amb));
