@@ -304,7 +304,7 @@ export class CloudsEffect extends Effect {
       uniforms: new Map<string, THREE.Uniform>(Object.entries({
         tClouds: new THREE.Uniform(null), tCloudDist: new THREE.Uniform(null), cloudSize: new THREE.Uniform(new THREE.Vector2(1, 1)),
         ccProjInv: new THREE.Uniform(new THREE.Matrix4()), ccViewInv: new THREE.Uniform(new THREE.Matrix4()),
-        hazeColour: new THREE.Uniform(new THREE.Color()), hazeBeta: new THREE.Uniform(4e-5), hazeFar: new THREE.Uniform(7000),
+        hazeColour: new THREE.Uniform(new THREE.Color()), hazeBeta: new THREE.Uniform(4e-5), shadowHaze: new THREE.Uniform(1), hazeFar: new THREE.Uniform(7000),
         sunWorld: new THREE.Uniform(new THREE.Vector3(0, 1, 0)), inCloud: new THREE.Uniform(0), cloudFog: new THREE.Uniform(new THREE.Color()),
         softEdge: new THREE.Uniform(0), olWidth: new THREE.Uniform(0), olByDist: new THREE.Uniform(0.7), olDark: new THREE.Uniform(0.35), olGrain: new THREE.Uniform(0.5), olRatio: new THREE.Uniform(1), tOlBrush: new THREE.Uniform(null),
       })),
@@ -491,6 +491,9 @@ export class CloudsEffect extends Effect {
   /** The clouds' look: how dense (thicker, darker in their shade). */
   setLook(o: CloudLook) { this.shared.densityScale.value = o.density; }
   /** The haze: how thick (per metre) and where everything's gone into it (the draw distance). */
+  /** How much more the haze takes the shadows than the lights (0: evenly; 1: about twice as thick over the darks). */
+  setShadowHaze(v: number) { this.u('shadowHaze').value = Math.max(v, 0); }
+
   setHaze(beta: number, far: number) { this.u('hazeBeta').value = beta; this.u('hazeFar').value = far; this.shared.fogFar.value = far; }
 
   override setDepthTexture(depthTexture: THREE.Texture) { this.shared.tDepth.value = depthTexture; this.common.tDepth.value = depthTexture; }
@@ -955,7 +958,7 @@ const COMPOSITE_GLSL = /* glsl */ `
   uniform vec2 cloudSize;
   uniform mat4 ccProjInv, ccViewInv;
   uniform vec3 hazeColour, sunWorld;
-  uniform float hazeBeta, hazeFar, inCloud;
+  uniform float hazeBeta, hazeFar, inCloud, shadowHaze;
   uniform vec3 cloudFog;
   uniform float olWidth, olByDist, olDark, olGrain, olRatio, softEdge;
   uniform sampler2D tOlBrush;
@@ -1129,8 +1132,16 @@ const COMPOSITE_GLSL = /* glsl */ `
     if (cl.a > 0.001) {
       float cd = front < 5e4 ? front : here;
       cl *= 1.0 - smoothstep(hazeFar * ${FADE_FROM.toFixed(3)}, hazeFar * ${FADE_TO.toFixed(3)}, cd);
-      float T = exp(-hazeBeta * cd);
+      // (Atmospheric perspective as painted: the darks lift toward the sky's colour sooner than the lights, which
+      // hold through the haze. So the haze thicker over the cloud's shadow, by how dark it is against the sky, and a
+      // little thinner over its light.)
+      float rel = dot(cl.rgb / max(cl.a, 1e-3), vec3(0.2126, 0.7152, 0.0722)) / max(dot(skyCol, vec3(0.2126, 0.7152, 0.0722)), 1e-3);
+      float T = exp(-hazeBeta * cd * max(1.0 + shadowHaze * mix(1.0, -0.3, smoothstep(0.7, 1.5, rel)), 0.0));
       scene = scene * (1.0 - cl.a) + cl.rgb * T + skyCol * cl.a * (1.0 - T);
+    } else if (d < 1.0 && shadowHaze > 0.0) {
+      // (The world's the same: over the aerial perspective's even haze, more of it on what's dark against the sky.)
+      float rel = dot(scene, vec3(0.2126, 0.7152, 0.0722)) / max(dot(skyCol, vec3(0.2126, 0.7152, 0.0722)), 1e-3);
+      scene = mix(skyCol, scene, exp(-hazeBeta * here * shadowHaze * (1.0 - smoothstep(0.25, 0.9, rel))));
     }
     // (The camera in a cloud, the cards': its fog, what's within a few tens of metres showing through.)
     if (inCloud > 0.0) scene = mix(scene, cloudFog, inCloud * (1.0 - exp(-here / 60.0)));
