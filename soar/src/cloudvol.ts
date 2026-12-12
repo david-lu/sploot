@@ -414,7 +414,7 @@ export class CloudsEffect extends Effect {
         projInv: uniforms.projInv, camPos: uniforms.camPos, sunDir: uniforms.sunDir, cloudSize: cardUniforms.cloudSize,
         daylight: cardUniforms.daylight, fogFar: uniforms.fogFar, cardShade: cardUniforms.cardShade,
         tShadow: uniforms.tShadow, shadowMatrix: uniforms.shadowMatrix, toonRamp: uniforms.toonRamp,
-        tBrush: { value: null }, roughEdge: { value: 0 }, brushShadow: { value: 0 }, cloudAO: { value: 0 }, brushSoft: { value: 1 }, cloudBounce: { value: 0 }, bounceColour: { value: new THREE.Color(1, 0.9, 0.8) },
+        tBrush: { value: null }, roughEdge: { value: 0 }, brushShadow: { value: 0 }, cloudAO: { value: 0 }, brushSoft: { value: 1 }, edgeSoft: { value: 0.5 }, cloudBounce: { value: 0 }, bounceColour: { value: new THREE.Color(1, 0.9, 0.8) },
       },
     });
     // (The brush's grain, tiled: see `paint`.)
@@ -484,6 +484,9 @@ export class CloudsEffect extends Effect {
     this.uniforms.get('olGrain')!.value = Math.min(Math.max(grain, 0), 1);
     this.uniforms.get('olRatio')!.value = ratio;
   }
+
+  /** How soft the clouds' edges are (0: as they were; 1: their rims fade out over about twice as wide). */
+  setEdgeSoftness(soft: number) { this.ballMat.uniforms.edgeSoft.value = Math.min(Math.max(soft, 0), 1.5); }
 
   /** The bounce light's colour (a scene value: main.ts solves the picked screen colour through the tone curve). */
   setBounceColour(c: THREE.Color) { (this.ballMat.uniforms.bounceColour.value as THREE.Color).copy(c); }
@@ -990,7 +993,7 @@ const BALL_FRAG = /* glsl */ `
   uniform float daylight, fogFar, cardShade, shadowFar;
   uniform vec3 toonRamp[4];
   uniform sampler2D tBrush;
-  uniform float roughEdge, brushShadow, cloudAO, brushSoft, cloudBounce, focal;
+  uniform float roughEdge, brushShadow, cloudAO, brushSoft, cloudBounce, focal, edgeSoft;
   uniform vec3 bounceColour;
   /** How much cloud is at a point (0-1), from the puffs' field, read as coarsely as \`reach\` (m) calls for. */
   float cloudAt(vec3 p, float reach) {
@@ -1083,7 +1086,8 @@ const BALL_FRAG = /* glsl */ `
     float nf = texture(tDetail, vWorld / (vR * 0.22 + 9.0)).r;
     // Its rim let through (raggedly, by the noise), so a cloud's edge is soft and broken, not a row of discs.
     float rim = dot(Ns, V) + (nz - 0.5) * 0.34 + (nf - 0.5) * 0.3;
-    float a = smoothstep(0.03, 0.34, rim);
+    // (How gradually it fades out toward its rim: Edge softness widens it, 0 as it was.)
+    float a = smoothstep(0.03, 0.34 + 0.45 * edgeSoft, rim);
     // (The brush's grain, for the rough edge and the shadow: tiled about one to a third of the ball, in the world.)
     float brush = brushAt(vWorld / (vR * 0.35 + 10.0), Ns);
     // Rough edges, as monet's character's outline (SkinnedLayer: its rough and ragged): not faded out but cut hard
