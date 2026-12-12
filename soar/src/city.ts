@@ -29,8 +29,10 @@ const NEAR = 900, MID = 2600;
 /**
  * How wide the band is over which one version fades into the next (a share of the boundary's distance, to either
  * side of it), and how far past the draw distance a storey goes before it's dropped or taken up again (the same).
+ * Narrow: a storey in the band is drawn as two versions through each other's holes, ragged where they differ, and
+ * at a sixth either way a quarter of the city stood in a band all the time.
  */
-const BAND = 0.16, SLACK = 0.08;
+const BAND = 0.06, SLACK = 0.08;
 const PARTS = ['building', 'rebar', 'window'] as const;
 const WHITE = new THREE.Color(1, 1, 1), M = new THREE.Matrix4();
 
@@ -216,7 +218,8 @@ export class City {
         inst.userData.unpack = mesh.matrixWorld.clone();
         // (Its tints from the start: a colour first given after it's been drawn isn't taken up.)
         for (let j = 0; j < room; j++) inst.setColorAt(j, WHITE);
-        inst.geometry.setAttribute('fade', new THREE.InstancedBufferAttribute(new Float32Array(room).fill(1), 1).setUsage(THREE.DynamicDrawUsage));
+        // (`fade`: how much of it is there, and its storey's centre, which the holes' pattern is hung on.)
+        inst.geometry.setAttribute('fade', new THREE.InstancedBufferAttribute(new Float32Array(room * 4).fill(1), 4).setUsage(THREE.DynamicDrawUsage));
         inst.count = 0;
         inst.frustumCulled = false;
         // (Where the sun's shadows are on, the buildings cast them and take them.)
@@ -345,7 +348,7 @@ export class City {
       for (const mesh of this.kinds[s.kind].lods[lod]) {
         mesh.setMatrixAt(at, M.multiplyMatrices(s.matrix, mesh.userData.unpack as THREE.Matrix4));
         mesh.setColorAt(at, s.tint);
-        (mesh.geometry.getAttribute('fade') as THREE.InstancedBufferAttribute).setX(at, fade);
+        (mesh.geometry.getAttribute('fade') as THREE.InstancedBufferAttribute).setXYZW(at, fade, s.centre.x, s.centre.y, s.centre.z);
       }
     };
     // (The nearer version's share at `d` about a boundary: all of it nearer than the band, none past it, eased between.)
@@ -468,12 +471,17 @@ function dissolving<T extends THREE.Material>(m: T, untile = false): T {
         .replace('#include <normal_fragment_maps>', THREE.ShaderChunk.normal_fragment_maps.replaceAll('texture2D( normalMap, vNormalMapUv )', 'untiledAgain( normalMap, vNormalMapUv )'));
     }
     shader.vertexShader = shader.vertexShader
-      .replace('void main() {', 'attribute float fade;\nvarying float vFade;\nvoid main() {\n\tvFade = fade;');
+      // (The holes' pattern hung on the storey: on where its centre is on the screen, to a whole pixel. Fixed to the
+      // screen instead, the pattern stood still while the building moved under it as the camera turned, so every
+      // storey mid-fade crawled and flickered, worst against a bright cloud. The same for both of a storey's versions,
+      // so they still fill each other's holes exactly.)
+      .replace('void main() {', 'attribute vec4 fade;\nuniform vec2 dissolveRes;\nvarying float vFade;\nvarying vec2 vDissolveAt;\nvoid main() {\n\tvFade = fade.x;\n\tvec4 dissolveC = projectionMatrix * viewMatrix * vec4(fade.yzw, 1.0);\n\tvDissolveAt = clamp(floor((dissolveC.xy / max(abs(dissolveC.w), 1e-4) * 0.5 + 0.5) * dissolveRes + 0.5), -8192.0, 8192.0);');
+    shader.uniforms.dissolveRes = EDGE_UNIFORMS.resolution;
     shader.uniforms.saturation = SATURATION;
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <color_fragment>', '#include <color_fragment>\n\tdiffuseColor.rgb = max(mix(vec3(dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722))), diffuseColor.rgb, saturation), 0.0);')
       .replace('void main() {', 'uniform float saturation;\nvoid main() {')
-      .replace('void main() {', 'varying float vFade;\nvoid main() {\n\tif (vFade < 1.0) {\n\t\tfloat dot_ = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));\n\t\tif (vFade >= 0.0 ? dot_ >= vFade : dot_ < -vFade) discard;\n\t}');
+      .replace('void main() {', 'varying float vFade;\nvarying vec2 vDissolveAt;\nvoid main() {\n\tif (vFade < 1.0) {\n\t\tfloat dot_ = fract(52.9829189 * fract(dot(gl_FragCoord.xy - vDissolveAt, vec2(0.06711056, 0.00583715))));\n\t\tif (vFade >= 0.0 ? dot_ >= vFade : dot_ < -vFade) discard;\n\t}');
   };
   return m;
 }

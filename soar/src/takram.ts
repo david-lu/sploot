@@ -6,16 +6,36 @@ import type { Cloud } from './world';
 import { CloudField, CloudShadowEffect, CloudsEffect } from './cloudvol';
 import { FADE_FROM, FADE_TO, PAINTED_SKY_GLSL, PaintedSky, paintedCards } from './paintsky';
 
-// The sun's shadows fade out toward the edge of its shadow map (which follows the camera in steps), in every lit
-// material: without this a building's shadow appears all at once as the map's edge steps over it.
+// The sun's shadows fade out toward the edge of its shadow map, in every lit material: without this a building's
+// shadow appears all at once as the map's edge steps over it. By how far the surface is from the *camera* across
+// the map, not from the map's middle: the map follows the camera in steps (a sixteenth of its width at a time, so
+// it needn't be made again every frame), and measured from its middle the fade jumped with every step. A shadow
+// part-faded, a few hundred metres off, got a good deal darker or lighter all at once as she walked over a step's
+// line: the shadows popping. The camera's place in each map is worked out with the vertices (it's the same for
+// all of them) and handed on.
 {
   const call = 'getShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowIntensity, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ i ] )';
   const chunk = THREE.ShaderChunk.lights_fragment_begin;
   if (chunk.includes(call) && !chunk.includes('soarShadowEdge')) {
-    THREE.ShaderChunk.lights_fragment_begin = chunk.replace(call, `mix( 1.0, ${call}, soarShadowEdge( vDirectionalShadowCoord[ i ] ) )`);
+    THREE.ShaderChunk.lights_fragment_begin = chunk.replace(call, `mix( 1.0, ${call}, soarShadowEdge( vDirectionalShadowCoord[ i ], vSoarShadowEye[ i ] ) )`);
     THREE.ShaderChunk.shadowmap_pars_fragment += `
-      #if NUM_DIR_LIGHT_SHADOWS > 0
-        float soarShadowEdge( vec4 c ) { return 1.0 - smoothstep( 0.55, 0.86, length( c.xy / c.w - 0.5 ) * 2.0 ); }
+      #if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
+        varying vec2 vSoarShadowEye[ NUM_DIR_LIGHT_SHADOWS ];
+        // (The camera is never more than a sixteenth of the map's width, each way, from its middle: within 0.86 of
+        // half its width from the camera is always inside it.)
+        float soarShadowEdge( vec4 c, vec2 eye ) { return 1.0 - smoothstep( 0.55, 0.86, length( c.xy / c.w - eye ) * 2.0 ); }
+      #endif`;
+    THREE.ShaderChunk.shadowmap_pars_vertex += `
+      #if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
+        varying vec2 vSoarShadowEye[ NUM_DIR_LIGHT_SHADOWS ];
+      #endif`;
+    THREE.ShaderChunk.shadowmap_vertex += `
+      #if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
+        #pragma unroll_loop_start
+        for ( int i = 0; i < NUM_DIR_LIGHT_SHADOWS; i ++ ) {
+          vSoarShadowEye[ i ] = ( directionalShadowMatrix[ i ] * vec4( cameraPosition, 1.0 ) ).xy;
+        }
+        #pragma unroll_loop_end
       #endif`;
   }
 }
