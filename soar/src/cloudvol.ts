@@ -336,6 +336,7 @@ export class CloudsEffect extends Effect {
         ccProjInv: new THREE.Uniform(new THREE.Matrix4()), ccViewInv: new THREE.Uniform(new THREE.Matrix4()),
         hazeColour: new THREE.Uniform(new THREE.Color()), hazeBeta: new THREE.Uniform(4e-5), hazeFar: new THREE.Uniform(7000),
         sunWorld: new THREE.Uniform(new THREE.Vector3(0, 1, 0)), inCloud: new THREE.Uniform(0), cloudFog: new THREE.Uniform(new THREE.Color()),
+        olWidth: new THREE.Uniform(0), olDark: new THREE.Uniform(0.35), olGrain: new THREE.Uniform(0.5), olRatio: new THREE.Uniform(1), tOlBrush: new THREE.Uniform(null),
       })),
     });
     for (const t of [...this.cloudRT.textures, ...this.history.flatMap((h) => h.textures)]) { t.minFilter = THREE.LinearFilter; t.magFilter = THREE.LinearFilter; t.generateMipmaps = false; }
@@ -422,6 +423,7 @@ export class CloudsEffect extends Effect {
       t.colorSpace = THREE.NoColorSpace;
       t.anisotropy = 4;
       this.ballMat.uniforms.tBrush.value = t;
+      this.uniforms.get('tOlBrush')!.value = t;
     });
     this.ballFixMat = new THREE.RawShaderMaterial({
       glslVersion: THREE.GLSL3, vertexShader: QUAD_VERT, fragmentShader: BALL_FIX_FRAG, depthTest: false, depthWrite: false,
@@ -466,6 +468,19 @@ export class CloudsEffect extends Effect {
     this.ballMat.uniforms.roughEdge.value = Math.max(edge, 0);
     this.ballMat.uniforms.brushShadow.value = Math.max(shadow, 0);
     this.ballMat.uniforms.cloudAO.value = Math.max(occlusion, 0);
+  }
+
+  /**
+   * The clouds outlined, as monet outlines her: a line drawn round each heap where it meets the sky (or what's behind
+   * it) and along the edge of a nearer heap over a farther, \`width\` page pixels (0: none), the cloud's own colour there
+   * darkened by \`darken\` (0-1), broken by the paper's grain by \`grain\` (0-1; sploot's charcoal grain), its width
+   * wandering a little as a hand's does. \`ratio\`: device pixels to a page pixel.
+   */
+  outline(width: number, darken: number, grain: number, ratio: number) {
+    this.uniforms.get('olWidth')!.value = Math.max(width, 0);
+    this.uniforms.get('olDark')!.value = Math.min(Math.max(darken, 0), 1);
+    this.uniforms.get('olGrain')!.value = Math.min(Math.max(grain, 0), 1);
+    this.uniforms.get('olRatio')!.value = ratio;
   }
 
   /** The bounce light's colour (a scene value: main.ts solves the picked screen colour through the tone curve). */
@@ -1448,7 +1463,10 @@ const COMPOSITE_GLSL = /* glsl */ `
   uniform vec3 hazeColour, sunWorld;
   uniform float hazeBeta, hazeFar, inCloud;
   uniform vec3 cloudFog;
+  uniform float olWidth, olDark, olGrain, olRatio;
+  uniform sampler2D tOlBrush;
   ${PAINTED_SKY_GLSL}
+
 
   /** How far the scene is at a depth (6e4 for the sky). */
   float distAt(vec2 uv, float d) {
@@ -1483,6 +1501,62 @@ const COMPOSITE_GLSL = /* glsl */ `
     return sum > 1e-4 ? cl / sum : bestCl;
   }
 
+  float olHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+  float olNoise(vec2 p) {
+    vec2 i = floor(p), f = fract(p), u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(olHash(i), olHash(i + vec2(1, 0)), u.x), mix(olHash(i + vec2(0, 1)), olHash(i + vec2(1, 1)), u.x), u.y);
+  }
+
+  /**
+   * The clouds' outline over \`cl\` (premultiplied), as monet's lines round her: looked for a line's width away all
+   * round in the clouds' picture. Where there's cloud on one side and none on the other (the sky, or the world behind),
+   * that's a heap's silhouette; where both are cloud but one's a good deal further, that's the edge of a nearer heap
+   * over a farther, drawn on the near one's side. The line is the cloud's own colour there, darkened; its width
+   * wanders a little as a hand's does, and the paper's tooth (sploot's charcoal grain, fixed to the paper) breaks it.
+   */
+  /** A cloud texel's front distance: as cloudsAt reads it (6e4 where there's none). */
+  float olFront(vec4 dd, float a) { return a > 0.01 ? dd.x : 6e4; }
+  vec4 outlined(vec4 cl, vec2 uv, float here, inout float front) {
+    vec2 res = 1.0 / texelSize, px = uv * cloudSize;
+    float wob = olNoise(uv * res / (60.0 * olRatio)) - 0.5;
+    float r = max(olWidth * olRatio * cloudSize.x / res.x * (1.0 + 0.6 * wob), 0.7);
+    ivec2 c0 = ivec2(clamp(px, vec2(0.0), cloudSize - 1.0));
+    vec4 cc = texelFetch(tClouds, c0, 0), dc = texelFetch(tCloudDist, c0, 0);
+    // (The cloud's own coverage, not cut by the world in front.)
+    float ac = cc.a;
+    float sil = 0.0, over = 0.0, inkFront = 6e4, worldNear = here;
+    vec4 ink = cc;
+    for (int k = 0; k < 8; k++) {
+      float ang = float(k) * 0.7853982 + wob;
+      vec2 dir = vec2(cos(ang), sin(ang));
+      ivec2 q = ivec2(clamp(px + dir * r, vec2(0.0), cloudSize - 1.0));
+      vec4 cn = texelFetch(tClouds, q, 0), dn = texelFetch(tCloudDist, q, 0);
+      float an = cn.a;
+      // (The world, full size, a little beyond the line's reach this way: nearest of all of it.)
+      vec2 wuv = uv + dir * (r * res.x / cloudSize.x + 2.0 * olRatio) * texelSize;
+      worldNear = min(worldNear, distAt(wuv, readDepth(wuv)));
+      // A heap's silhouette: cloud on one side, none on the other, as its half-way mark has it (its rim fades softly).
+      float e = abs(step(0.5, an) - step(0.5, ac));
+      // A nearer heap's edge over a farther: this side the near one.
+      float o = (an > 0.5 && ac > 0.5) ? smoothstep(0.1, 0.25, (dn.x - dc.x) / max(dc.x, 1.0)) : 0.0;
+      bool there = an > ac;
+      if (max(e, o) > max(sil, over)) { ink = there ? cn : cc; inkFront = there ? olFront(dn, cn.a) : olFront(dc, cc.a); }
+      sil = max(sil, e); over = max(over, o);
+    }
+    // (No silhouette where the world stands in front of the cloud near here: the cloud's picture is cut by the world
+    // in front of it, a building across it, and that's the building's edge, not the cloud's.)
+    if (worldNear < min(inkFront, olFront(dc, cc.a)) * 1.02) sil = 0.0;
+    float edge = max(sil, over);
+    edge = smoothstep(0.3, 0.75, edge);
+    // (Only where the cloud the edge is of stands in front of whatever's here.)
+    if (edge <= 0.0 || inkFront >= here) return cl;
+    vec3 col = (ink.a > 1e-3 ? ink.rgb / ink.a : cl.rgb / max(cl.a, 1e-3)) * (1.0 - olDark);
+    float tooth = texture(tOlBrush, uv * res / (300.0 * olRatio)).r;
+    float ln = edge * mix(1.0 - olGrain, 1.0, smoothstep(0.25, 0.75, tooth));
+    front = min(front, inkFront);
+    return vec4(col * ln, ln) + cl * (1.0 - ln);
+  }
+
   /**
    * A scene colour at a depth (already hazed and gone into the sky at the draw distance, by the aerial perspective),
    * with the clouds over it: through the haze in front of them, toward the sky's colour along the ray, and
@@ -1499,6 +1573,7 @@ const COMPOSITE_GLSL = /* glsl */ `
       cl = mix(cl, c2, gone);
       front = min(front, f2);
     }
+    if (olWidth > 0.0) cl = outlined(cl, uv, here, front);
     if (cl.a > 0.001) {
       float cd = front < 5e4 ? front : here;
       cl *= 1.0 - smoothstep(hazeFar * ${FADE_FROM.toFixed(3)}, hazeFar * ${FADE_TO.toFixed(3)}, cd);
