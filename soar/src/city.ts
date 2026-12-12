@@ -54,7 +54,7 @@ export class City {
    * A stand-in for bevelled edges, the low-poly buildings' hard corners picked out (see `creases`): for now just a
    * line along each, on the storeys near the camera, fading out before `reach` (m). Off, none are drawn.
    */
-  private edges = { on: true, reach: 300, material: edgeMaterial() };
+  private edges = { on: true, reach: 300, materials: [] as THREE.MeshLambertMaterial[] };
 
   /** The buildings, if the file's there: fitted to the world's boxes. Says whether it was. */
   async load(url: string, world: World): Promise<boolean> {
@@ -197,7 +197,10 @@ export class City {
         const matrices = new THREE.InstancedInterleavedBuffer(new Float32Array(counts[i] * 16), 16).setUsage(THREE.DynamicDrawUsage);
         for (let c = 0; c < 4; c++) geo.setAttribute(`m${c}`, new THREE.InterleavedBufferAttribute(matrices, 4, c * 4));
         geo.instanceCount = 0;
-        const lines = new THREE.Mesh(geo, this.edges.material);
+        // (Its own material for its own texture: each line takes the colour of the concrete it runs along.)
+        const material = edgeMaterial((k.parts.building0!.material as THREE.MeshStandardMaterial).map ?? null, this.tone);
+        this.edges.materials.push(material);
+        const lines = new THREE.Mesh(geo, material);
         lines.receiveShadow = true;
         lines.frustumCulled = false;
         lines.visible = this.edges.on;
@@ -214,18 +217,23 @@ export class City {
   setTone(brightness: number, tint: THREE.ColorRepresentation = 0xffffff) {
     this.tone.set(tint).multiplyScalar(brightness);
     for (const m of this.materials) m.color.copy(this.tone);
-    // (The edges' concrete as the walls', a little lighter: a bevel's round catches the light.)
-    this.edges.material.color.copy(this.tone).multiplyScalar(EDGE_ALBEDO);
+    // (The edges' concrete as the walls'.)
+    for (const m of this.edges.materials) m.color.copy(this.tone);
   }
 
   /** The edge lines' colour, as a scene value (main.ts gives the one that comes out bright red on the screen). */
   setEdgeColour(c: THREE.Color) { EDGE_UNIFORMS.debugColour.value.copy(c); }
 
-  /** The red debug line (plain and straight) in place of the pencil, how wide either is drawn (page pixels), and how loose the pencil is (1: as it's tuned; 0: straight). */
-  setEdgeStyle(debug: boolean, width: number, sketch = 1) {
+  /**
+   * The red debug line (plain and straight) in place of the pencil; how wide either is drawn (page pixels); how
+   * sketchy the pencil is (its passes, pressure, run-on past the corners, breaks and grain: 1 as tuned, 0 none); and
+   * how far it wobbles off the edge (m, in the world).
+   */
+  setEdgeStyle(debug: boolean, width: number, sketch = 1, wobble = 0.3) {
     EDGE_UNIFORMS.debug.value = debug ? 1 : 0;
     EDGE_UNIFORMS.width.value = width;
     EDGE_UNIFORMS.sketch.value = sketch;
+    EDGE_UNIFORMS.wobble.value = wobble;
   }
 
   /** The edge lines (see `edges`): on or off, and how far from the camera (m) they're drawn. */
@@ -398,11 +406,9 @@ function dissolving<T extends THREE.Material>(m: T): T {
 
 /** How sharp a corner (degrees between its two faces' facings) has to be for its edge to be drawn. */
 const CREASE = 30;
-/** How light the edges' concrete is against the walls' tone (the texture's own average is about this). */
-const EDGE_ALBEDO = 0.42;
 
 /** A building's hard edges: each a segment (two points, 6 floats) and its bevel's facing (3 floats). */
-interface Creases { segments: Float32Array; bevels: Float32Array }
+interface Creases { segments: Float32Array; bevels: Float32Array; /** Each end's place on the texture (4 floats), from the first face's own corners there. */ uvs: Float32Array }
 
 /**
  * A building's hard edges, unpacked to metres as modelled: every edge where its two faces meet at more than CREASE,
@@ -436,15 +442,17 @@ function creases(mesh: THREE.Mesh): Creases {
     for (let e = 0; e < 3; e++) {
       const i = k[e], j = k[(e + 1) % 3], key = Math.min(i, j) * n + Math.max(i, j);
       const list = faces.get(key);
-      if (list) list.push(f.x, f.y, f.z, i, j); else faces.set(key, [f.x, f.y, f.z, i, j]);
+      // (Its facing, its ends, and the face's own corners there: where on the texture it is.)
+      if (list) list.push(f.x, f.y, f.z, i, j, corner(t, e), corner(t, (e + 1) % 3)); else faces.set(key, [f.x, f.y, f.z, i, j, corner(t, e), corner(t, (e + 1) % 3)]);
     }
   }
-  const segments: number[] = [], bevels: number[] = [], cos = Math.cos(THREE.MathUtils.degToRad(CREASE));
+  const uv = mesh.geometry.getAttribute('uv');
+  const segments: number[] = [], bevels: number[] = [], uvs: number[] = [], cos = Math.cos(THREE.MathUtils.degToRad(CREASE));
   for (const list of faces.values()) {
     const i = list[3], j = list[4], n1 = [list[0], list[1], list[2]];
     let bevel = n1;
-    if (list.length >= 10) {
-      const n2 = [list[5], list[6], list[7]], d = n1[0] * n2[0] + n1[1] * n2[1] + n1[2] * n2[2];
+    if (list.length >= 14) {
+      const n2 = [list[7], list[8], list[9]], d = n1[0] * n2[0] + n1[1] * n2[1] + n1[2] * n2[2];
       if (d > cos) continue;
       // (Halfway between; where the two face opposite ways, as a thin wall's two sides do, the first's.)
       const h = [n1[0] + n2[0], n1[1] + n2[1], n1[2] + n2[2]], l = Math.hypot(h[0], h[1], h[2]);
@@ -452,8 +460,9 @@ function creases(mesh: THREE.Mesh): Creases {
     }
     segments.push(p[i * 3], p[i * 3 + 1], p[i * 3 + 2], p[j * 3], p[j * 3 + 1], p[j * 3 + 2]);
     bevels.push(...bevel);
+    if (uv) uvs.push(uv.getX(list[5]), uv.getY(list[5]), uv.getX(list[6]), uv.getY(list[6])); else uvs.push(0, 0, 0, 0);
   }
-  return { segments: new Float32Array(segments), bevels: new Float32Array(bevels) };
+  return { segments: new Float32Array(segments), bevels: new Float32Array(bevels), uvs: new Float32Array(uvs) };
 }
 
 /**
@@ -463,8 +472,8 @@ function creases(mesh: THREE.Mesh): Creases {
  * (LineSegments2) do it, but instanced per storey.
  */
 function ribbons(creases: Creases): THREE.InstancedBufferGeometry {
-  const { segments, bevels } = creases;
-  const n = segments.length / 6, a = new Float32Array(n * 12), b = new Float32Array(n * 12), facing = new Float32Array(n * 12), corner = new Float32Array(n * 8), index = new Uint32Array(n * 6);
+  const { segments, bevels, uvs } = creases;
+  const n = segments.length / 6, a = new Float32Array(n * 12), b = new Float32Array(n * 12), facing = new Float32Array(n * 12), corner = new Float32Array(n * 8), uv = new Float32Array(n * 8), index = new Uint32Array(n * 6);
   for (let i = 0; i < n; i++) {
     for (let c = 0; c < 4; c++) {
       for (let k = 0; k < 3; k++) {
@@ -473,6 +482,7 @@ function ribbons(creases: Creases): THREE.InstancedBufferGeometry {
         facing[(i * 4 + c) * 3 + k] = bevels[i * 3 + k];
       }
       corner[(i * 4 + c) * 2] = c >> 1; corner[(i * 4 + c) * 2 + 1] = c & 1 ? 1 : -1;
+      uv[(i * 4 + c) * 2] = uvs[i * 4 + (c >> 1) * 2]; uv[(i * 4 + c) * 2 + 1] = uvs[i * 4 + (c >> 1) * 2 + 1];
     }
     index.set([i * 4, i * 4 + 1, i * 4 + 2, i * 4 + 2, i * 4 + 1, i * 4 + 3], i * 6);
   }
@@ -482,13 +492,14 @@ function ribbons(creases: Creases): THREE.InstancedBufferGeometry {
   geo.setAttribute('b', new THREE.BufferAttribute(b, 3));
   geo.setAttribute('normal', new THREE.BufferAttribute(facing, 3));
   geo.setAttribute('corner', new THREE.BufferAttribute(corner, 2));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   geo.setIndex(new THREE.BufferAttribute(index, 1));
   return geo;
 }
 
 /** The edges' settings, shared by every building's lines (see edgeMaterial). */
 const EDGE_UNIFORMS = {
-  reach: { value: 300 }, width: { value: 2 }, sketch: { value: 1 }, ratio: { value: 1 }, resolution: { value: new THREE.Vector2(1, 1) },
+  reach: { value: 300 }, width: { value: 2 }, sketch: { value: 1 }, wobble: { value: 0.3 }, ratio: { value: 1 }, resolution: { value: new THREE.Vector2(1, 1) },
   debug: { value: 0 }, debugColour: { value: new THREE.Color(1, 0, 0) },
 };
 
@@ -509,18 +520,21 @@ const EDGE_UNIFORMS = {
  * Each end is drawn a little toward the camera, so the faces it lies on don't hide it (the further off, the more, as
  * the depth buffer coarsens), and an end behind the camera is brought forward along its segment to just in front.
  */
-function edgeMaterial() {
-  const m = new THREE.MeshLambertMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide });
+function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color) {
+  const m = new THREE.MeshLambertMaterial({ map, color: tone.clone(), transparent: true, depthWrite: false, side: THREE.DoubleSide });
   m.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, EDGE_UNIFORMS);
+    shader.uniforms.saturation = SATURATION;
     shader.vertexShader = shader.vertexShader
       .replace('void main() {', /* glsl */ `
         attribute vec4 m0, m1, m2, m3;
         attribute vec3 b;
         attribute vec2 corner;
-        uniform float reach, width, ratio, debug, sketch;
+        uniform float reach, width, ratio, debug, sketch, wobble;
         uniform vec2 resolution;
         varying float vFade, vAlong, vSeed;
+        // (How many pixels across the line a metre's wobble one way or the other off the edge comes to, there.)
+        varying vec3 vSway;
         // (Screen-straight values, kept from perspective's interpolation: each times w, and w.)
         varying vec4 vScreen;
         vec4 pulled(vec4 v) {
@@ -540,7 +554,7 @@ function edgeMaterial() {
           vAlong = corner.x * worldLength;
           float near = -0.05;
           vec4 mvPosition;
-          if (va.z > near && vb.z > near) { mvPosition = va; gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vFade = 0.0; vScreen = vec4(0.0); }
+          if (va.z > near && vb.z > near) { mvPosition = va; gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vFade = 0.0; vScreen = vec4(0.0); vSway = vec3(0.0); }
           else {
             if (va.z > near) va = mix(va, vb, (va.z - near) / (va.z - vb.z));
             if (vb.z > near) vb = mix(vb, va, (vb.z - near) / (vb.z - va.z));
@@ -550,23 +564,34 @@ function edgeMaterial() {
             vec2 sa = ca.xy / ca.w * resolution * 0.5, sb = cb.xy / cb.w * resolution * 0.5;
             float px = length(sb - sa);
             vec2 dir = px < 1e-4 ? vec2(1.0, 0.0) : (sb - sa) / px;
+            // The wobble is in the world: off the edge (m) both ways square to it, the bevel's way and across that,
+            // each come to so many pixels across the line here (and so less, the further off).
+            vec3 e = normalize(mat3(modelMatrix * inst) * (b - position));
+            vec3 n1 = normalize(cross(cross(e, normalize(mat3(modelMatrix) * (transpose(inverse(mat3(inst))) * objectNormal))), e)), n2 = cross(e, n1);
+            vec4 me4 = corner.x < 0.5 ? va : vb;
+            vec2 se = (corner.x < 0.5 ? ca : cb).xy / (corner.x < 0.5 ? ca : cb).w * resolution * 0.5;
+            vec4 p1 = projectionMatrix * pulled(me4 + vec4(mat3(viewMatrix) * n1, 0.0)), p2 = projectionMatrix * pulled(me4 + vec4(mat3(viewMatrix) * n2, 0.0));
+            vec2 side = vec2(-dir.y, dir.x);
+            float s1 = dot(p1.xy / p1.w * resolution * 0.5 - se, side), s2 = dot(p2.xy / p2.w * resolution * 0.5 - se, side);
             // The ribbon: wide enough for the stroke and its wobble, run on past each end for the overshoot (pixels).
-            float w = width * ratio, wobble = debug > 0.5 ? 0.0 : sketch * (3.0 * w + 6.0 * ratio), hw = 0.5 * w + wobble + 1.5;
+            float w = width * ratio, sway = debug > 0.5 ? 0.0 : wobble * 1.3 * (abs(s1) + abs(s2)), hw = 0.5 * w + min(sway, 200.0 * ratio) + 1.5;
             float over = debug > 0.5 ? 0.0 : min(sketch * (2.5 * w + 5.0 * ratio), 0.35 * px);
             vec4 c = corner.x < 0.5 ? ca : cb;
             c.xy += (vec2(-dir.y, dir.x) * corner.y * hw + dir * (corner.x < 0.5 ? -over : over)) * 2.0 / resolution * c.w;
             gl_Position = c;
             // (Across from the edge, along it from its start, and its length: pixels.)
             vScreen = vec4(corner.y * hw, corner.x < 0.5 ? -over : px + over, px, 1.0) * c.w;
+            vSway = vec3(s1, s2, 1.0) * c.w;
           }`)
       .replace('#include <worldpos_vertex>', /* glsl */ `
           vec4 worldPosition = modelMatrix * inst * vec4(corner.x < 0.5 ? position : b, 1.0);`);
     shader.fragmentShader = shader.fragmentShader
       .replace('void main() {', /* glsl */ `
-        uniform float width, ratio, debug, sketch;
+        uniform float width, ratio, debug, sketch, wobble, saturation;
         uniform vec3 debugColour;
         varying float vFade, vAlong, vSeed;
         varying vec4 vScreen;
+        varying vec3 vSway;
         float hash1(float x) { return fract(sin(x * 127.1) * 43758.5453); }
         float noise1(float x) { float i = floor(x), f = fract(x); return mix(hash1(i), hash1(i + 1.0), f * f * (3.0 - 2.0 * f)); }
         float hash2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -575,11 +600,14 @@ function edgeMaterial() {
           return mix(mix(hash2(i), hash2(i + vec2(1, 0)), u.x), mix(hash2(i + vec2(0, 1)), hash2(i + vec2(1, 1)), u.x), u.y);
         }
         /** How much of a pass of the pencil covers this pixel: its centre wobbling off the edge, its pressure varying. */
+        /** A loose hand's wander off the edge (m per metre of wobble): a slow swing, a quicker waver and a tremble, along it in the world. */
+        float wander(float seed) {
+          return (noise1(vAlong * 0.3 + seed * 91.0) - 0.5) * 1.2 + (noise1(vAlong * 1.1 + seed * 13.0) - 0.5) * 0.6 + (noise1(vAlong * 5.0 + seed * 7.0) - 0.5) * 0.2;
+        }
         float pass(float across, float seed, float w) {
-          // (A slow swing off the edge, a quicker waver on it, and a tremble: as a loose hand draws.)
-          float wander = (noise1(vAlong * 0.3 + seed * 91.0) - 0.5) * 1.2 + (noise1(vAlong * 1.1 + seed * 13.0) - 0.5) * 0.6 + (noise1(vAlong * 5.0 + seed * 7.0) - 0.5) * 0.2;
-          float off = wander * sketch * (3.0 * w + 6.0 * ratio);
-          float pressure = 0.4 + 0.6 * noise1(vAlong * 0.9 + seed * 37.0);
+          vec2 sway = vSway.xy / vSway.z;
+          float off = wobble * (wander(seed) * sway.x + wander(seed + 0.5) * sway.y);
+          float pressure = 1.0 - sketch * 0.6 * (1.0 - noise1(vAlong * 0.9 + seed * 37.0));
           float hw = 0.5 * w * (0.6 + 0.4 * pressure);
           return (1.0 - smoothstep(hw - 0.6 * ratio, hw + 0.6 * ratio, abs(across - off))) * pressure;
         }
@@ -594,20 +622,25 @@ function edgeMaterial() {
             float seed = vSeed + float(k) * 0.37, gone = noise1(vAlong * 0.18 + seed * 53.0);
             float start = (hash1(seed * 3.1) - 0.3) * sketch * (2.5 * w + 5.0 * ratio), stop = (hash1(seed * 5.7) - 0.3) * sketch * (2.5 * w + 5.0 * ratio);
             float lead = min(s.y + start, s.z - s.y + stop);
-            float p = pass(s.x, seed, w * (1.0 - 0.2 * float(k))) * (k == 0 ? 1.0 : 0.6)
+            float p = pass(s.x, seed, w * (1.0 - 0.2 * float(k))) * (k == 0 ? 1.0 : 0.6 * min(sketch, 1.0))
               * smoothstep(-0.5 * w, 1.5 * w, lead)
               // (Lifted off the paper now and then.)
-              * smoothstep(0.18 * sketch, 0.38 * sketch, gone);
+              * mix(1.0, smoothstep(0.18, 0.38, gone), min(sketch, 1.0));
             a = max(a, p);
           }
           // (The paper's tooth.)
-          a *= mix(0.45, 1.0, noise2(gl_FragCoord.xy / ratio * 0.9)) * mix(0.75, 1.0, noise2(gl_FragCoord.xy / ratio * 0.23 + 17.0));
+          float tooth = min(sketch, 1.5);
+          a *= mix(1.0 - 0.55 * tooth, 1.0, noise2(gl_FragCoord.xy / ratio * 0.9)) * mix(1.0 - 0.25 * tooth, 1.0, noise2(gl_FragCoord.xy / ratio * 0.23 + 17.0));
           return a;
         }
         void main() {
           if (vFade <= 0.0) discard;
           float coverage = stroke() * vFade;
           if (coverage < 0.01) discard;`)
+      .replace('#include <map_fragment>', /* glsl */ `
+          #include <map_fragment>
+          // (The concrete's colour where the edge runs, as rich as the buildings' are drawn.)
+          diffuseColor.rgb = max(mix(vec3(dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722))), diffuseColor.rgb, saturation), 0.0);`)
       .replace('#include <opaque_fragment>', /* glsl */ `
           #include <opaque_fragment>
           gl_FragColor.a = coverage;
