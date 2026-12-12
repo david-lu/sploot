@@ -262,7 +262,7 @@ function ballGeometry(detail: number): { position: Float32Array; index: number[]
   return { position: Float32Array.from(position), index };
 }
 /** The balls' five finenesses (their edges' divisions), how many of each can be drawn, and how big on the screen (its radius, in pixels) a ball's to be for each. */
-const BALL_LODS = [{ detail: 0, cap: 220000, px: 2.5 }, { detail: 1, cap: 110000, px: 9 }, { detail: 3, cap: 30000, px: 30 }, { detail: 7, cap: 6000, px: 120 }, { detail: 15, cap: 700, px: 330 }];
+const BALL_LODS = [{ detail: 0, cap: 220000, px: 2.5 }, { detail: 1, cap: 110000, px: 9 }, { detail: 3, cap: 30000, px: 30 }, { detail: 7, cap: 6000, px: 120 }, { detail: 12, cap: 160, px: 650 }];
 const TOP_LOD = BALL_LODS.length - 1;
 
 /** The clouds themselves, marched, averaged and laid over the finished picture with the haze. */
@@ -338,7 +338,7 @@ export class CloudsEffect extends Effect {
         projInv: uniforms.projInv, camPos: uniforms.camPos, sunDir: uniforms.sunDir, cloudSize: cardUniforms.cloudSize,
         daylight: cardUniforms.daylight, fogFar: uniforms.fogFar, cardShade: cardUniforms.cardShade,
         tShadow: uniforms.tShadow, shadowMatrix: uniforms.shadowMatrix, toonRamp: uniforms.toonRamp,
-        tBrush: { value: null }, roughEdge: { value: 0 }, brushShadow: { value: 0 }, cloudAO: { value: 0 }, brushSoft: { value: 1 }, edgeSoft: { value: 0.5 }, litNoise: { value: 0.15 }, puffBlend: { value: 0.85 }, cloudBounce: { value: 0 }, bounceColour: { value: new THREE.Color(1, 0.9, 0.8) },
+        tBrush: { value: null }, roughEdge: { value: 0 }, brushShadow: { value: 0 }, cloudAO: { value: 0 }, brushSoft: { value: 1 }, edgeSoft: { value: 0.5 }, litNoise: { value: 0.15 }, puffBlend: { value: 0.85 }, billows: { value: 1 }, cloudBounce: { value: 0 }, bounceColour: { value: new THREE.Color(1, 0.9, 0.8) },
       },
     });
     // (The brush's grain, tiled: see `paint`.)
@@ -413,6 +413,9 @@ export class CloudsEffect extends Effect {
   sharp = false;
 
   /** How much of the shading's noise shows within the clouds' light (0: none, a smooth gradient; 1: all, as it was). */
+  /** The soft heaps rolled into a near cloud's surface for the light to turn over (0: none; 1: as made). */
+  setBillows(v: number) { this.ballMat.uniforms.billows.value = Math.max(v, 0); }
+
   /** How much the clouds are lit by the puffs' smooth union rather than ball by ball (0: each ball its own sphere, the seams where they cut into each other showing; 1: one surface). */
   setPuffBlend(v: number) { this.ballMat.uniforms.puffBlend.value = Math.min(Math.max(v, 0), 1); }
 
@@ -646,7 +649,7 @@ const BALL_FRAG = /* glsl */ `
   uniform float daylight, fogFar, cardShade, shadowFar;
   uniform vec3 toonRamp[4];
   uniform sampler2D tBrush;
-  uniform float roughEdge, brushShadow, cloudAO, brushSoft, cloudBounce, focal, edgeSoft, litNoise, puffBlend;
+  uniform float roughEdge, brushShadow, cloudAO, brushSoft, cloudBounce, focal, edgeSoft, litNoise, puffBlend, billows;
   /**
    * The facing of the puffs' smooth union here (xyz), and how sure it is (w: the field's slope; ~0 well outside or
    * well inside its band): the field's gradient, by central differences \`h\` metres either way, read a little coarse
@@ -794,6 +797,19 @@ const BALL_FRAG = /* glsl */ `
       vec4 u = unionFacing(vWorld, 36.0);
       Nb = normalize(mix(Ns, u.xyz, puffBlend * smoothstep(0.03, 0.12, u.w)));
     }
+    // Billows, near to: a cloud close by is a few great balls, and the top of one, facing the sun all over, is a
+    // blank white with nothing in it. So its facing is rolled by a slow noise (its slope: the noise's gradient,
+    // along the surface), tens of metres across, and the light turns over soft heaps as it does over the far
+    // clouds' many small ones. Forms, not a texture: smooth, and only the light's and the half-tone's share.
+    float nearTo = billows * (1.0 - smoothstep(500.0, 1800.0, fragD));
+    if (nearTo > 0.0) {
+      const float H = 0.1;
+      vec3 q = vWorld / 260.0;
+      float n0 = textureLod(tDetail, q, 0.0).r;
+      vec3 g = vec3(textureLod(tDetail, q + vec3(H, 0.0, 0.0), 0.0).r, textureLod(tDetail, q + vec3(0.0, H, 0.0), 0.0).r, textureLod(tDetail, q + vec3(0.0, 0.0, H), 0.0).r) - n0;
+      g -= dot(g, Nb) * Nb;
+      Nb = normalize(Nb - nearTo * 6.0 * g);
+    }
     // (Each noise faded out where its features would be finer than a few pixels, far off or seen edge-on: there it
     // only shimmers and streaks. Filtering by the footprint, as Quilez's "filtering procedurals": world metres per
     // pixel, the larger way across, against the noise's tile.)
@@ -902,7 +918,8 @@ const BALL_FRAG = /* glsl */ `
       // (Derivatives taken outside the branch.)
       float g1 = paintGrain(vWorld / (vR * 0.45 + 12.0), Nb), fwl = fwidth(light);
       if (abs(light - 0.01) < reach + 0.2) {
-        float lv = log2(max(fragD, 60.0) / 500.0), oct = floor(lv), fr = smoothstep(0.55, 1.0, lv - oct);
+        // (No finer than a few tens of metres, near to: smaller, a lit patch's edge is torn into scraps.)
+        float lv = log2(max(fragD, 500.0) / 500.0), oct = floor(lv), fr = smoothstep(0.55, 1.0, lv - oct);
         float sz = 34.0 * exp2(oct);
         float d1 = mix(dabs(vWorld, sz), dabs(vWorld + 17.0, sz * 2.0), fr);
         float d2 = mix(dabs(vWorld + 41.0, sz * 2.3), dabs(vWorld + 58.0, sz * 4.6), fr);
@@ -926,11 +943,12 @@ const BALL_FRAG = /* glsl */ `
     // The light within the light: the noise makes the edge between shadow and light wander, which is good; but
     // laid over the lit side too, a cloud in full sun shows it as a pattern. So only a little of it there.
     // (The lit side mostly its white, as the painters' clouds are, turning through its half-tone in a band toward
-    // the shadow: so the light has a form of its own, without the white going grey all over.)
+    // the shadow: so the light has a form of its own, without the white going grey all over. Near to, where a
+    // cloud's top fills the picture, the white's kept for the billows' sunward faces and the rest turns sooner.)
     // (And each billow's own turning from the sun, in the light: a sea of cloud seen from above faces the sun all
     // over as a whole, and without this its lit top is one blank white with no billows in it.)
     float turned = 1.0 - clamp(dot(Nb, sunDir), 0.0, 1.0);
-    vec3 lit = mix(toonRamp[2], toonRamp[3], smoothstep(0.02, 0.72, light - noiseL * (1.0 - litNoise) - 0.3 * turned));
+    vec3 lit = mix(toonRamp[2], toonRamp[3], smoothstep(0.02, mix(0.72, 1.08, min(nearTo, 1.0)), light - noiseL * (1.0 - litNoise) - mix(0.3, 1.1, min(nearTo, 1.0)) * turned));
     vec3 c = mix(shadow, lit, sun);
     // (Alpha to coverage: the colour as it is, on as many of the pixel's samples as its alpha.)
     outColour = vec4(c, a);

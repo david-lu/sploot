@@ -489,7 +489,9 @@ function creases(mesh: THREE.Mesh): Creases {
     if (k[0] === k[1] || k[1] === k[2] || k[0] === k[2]) continue;
     a.fromArray(p, k[0] * 3); b.fromArray(p, k[1] * 3); c.fromArray(p, k[2] * 3);
     const f = c.sub(b).cross(a.sub(b)).normalize();
-    if (!Number.isFinite(f.x)) continue;
+    // (A sliver with no area has no facing: three's normalize leaves it nought, not NaN. An edge given that for its
+    // bevel was lit by nothing and drawn its ribbon's whole width: thick black dashes by the open floors.)
+    if (!(f.lengthSq() > 0.5)) continue;
     for (let e = 0; e < 3; e++) {
       const i = k[e], j = k[(e + 1) % 3], key = Math.min(i, j) * n + Math.max(i, j);
       const list = faces.get(key);
@@ -747,7 +749,7 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color) {
           #include <map_fragment>
           // (Not where the map's a hole, a window's black cut-out: an edge beside one took its black, and was drawn as
           // black dashes on the wall.)
-          if (diffuseColor.a < 0.5 || dot(diffuseColor.rgb, vec3(1.0)) < 0.05) discard;
+          if (diffuseColor.a < 0.5 || dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722)) < 0.045) discard;
           // (The concrete's colour where the edge runs, as rich as the buildings' are drawn.)
           diffuseColor.rgb = max(mix(vec3(dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722))), diffuseColor.rgb, saturation), 0.0);`)
       .replace('#include <opaque_fragment>', /* glsl */ `

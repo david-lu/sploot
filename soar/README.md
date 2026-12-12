@@ -65,3 +65,22 @@ The box at the bottom right shows the blend Emma is in, as monet's does: stand, 
 - `src/main.ts`: input, the loop (paused by Esc), the chase camera (on foot it turns about the upright; flying it has a frame of its own with no pole to flip at: it looks the way you're going, carries its own up along through climbs and loops, levels to the horizon where there is one, rolls a little with the bank and widens with speed; a tick box on the pause screen (Esc) switches to motion sickness mode, locked to her body, roll and all) and the HUD. `window.soar` has the flyer, world and camera to poke at in the console.
 
 Tuning lives at the top of `flight.ts` (`K_AREA`, the lift and drag coefficients, the angles of attack, the bank, the attitude's stiffness and damping), at the bottom of `streamAt` in `world.ts` (`LINE_GRIP`, `LINE_PULL`), and in `makeWorld` (how many updrafts, how big and how strong).
+
+## The painted look
+
+What makes the picture read as a painting rather than a render, and where each part lives:
+
+- **Painted buildings** (`scripts/paint_textures.py`, `public/city/paint/`, city.ts `setPainted`): the pack's
+  photographic concrete repainted offline with a generalized Kuwahara filter, so each map is flat touches of paint
+  with their edges kept. Rerun the script if `buildings.glb`'s maps change. The relief is taken from the paint.
+- **Paint filter** (takram.ts `PaintEffect`; *Paint filter*, *Paint from*): the same filter over the finished
+  picture, after the tone curve and before the antialiasing, falling away to nothing near the camera so she's a cel
+  on a painted background. A far tower's windows go to brush dabs. About 3 ms a frame; 0 turns its pass off.
+- **Shadow colour** (takram.ts `shadowColour`): the sky's light on the world drawn richer and a little violet, so
+  shadows are the sky's colour against the sun's warm light.
+- **Clouds** (cloudvol.ts, paintsky.ts): lit by the puffs' smooth union (*Blend overlaps*); the shadow's edge laid on
+  in dabs (*Brushed shadows*); the lit side its white with a half-tone band, and near to, soft heaps rolled into the
+  surface for the light to turn over (*Billows*); by day the shade a step darker and more violet than the horizon,
+  so far clouds keep their form.
+- **Haze in shadows**: atmospheric perspective as painted. The haze takes a cloud's shadow side more than its lit
+  side (toward the sky behind, bounded so the form's kept), and the world's real darks a little more.
