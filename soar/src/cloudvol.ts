@@ -724,10 +724,8 @@ const FRUSTUM = new THREE.Frustum(), VP = new THREE.Matrix4(), PLANES = new Floa
 const CLEAR = new THREE.Color();
 
 /**
- * A ball of a cloud. As the "3D procedural Ghibli style cloud" way has it (Coding Pixel's, in Blender): the cloud's
- * shape a few metaballs; small balls scattered through it, each roughened by noise; and every ball shaded not by its
- * own normal but by the smooth metaballs' (here the whole cloud's form's), with a little noise, through a ramp from
- * the shadow's blue to the light's cream; its rim, where it turns from the eye, let through.
+ * Instanced puffs provide the silhouettes and depth for every cloud. Their shared
+ * density field gives the fragment shader its continuous slopes and light transport.
  */
 const BALL_VERT = /* glsl */ `
   precision highp float;
@@ -803,7 +801,7 @@ const BALL_FRAG = /* glsl */ `
     vec3 span = puffMax - puffMin, uvw = (p - puffMin) / span;
     if (any(lessThan(uvw, vec3(0.0))) || any(greaterThan(uvw, vec3(1.0)))) return vec4(0.0);
     vec3 e = vec3(h) / span;
-    float lod = 1.4;
+    const float lod = 1.45;
     vec3 g = vec3(
       textureLod(tPuff, (uvw + vec3(e.x, 0.0, 0.0)).yxz, lod).r - textureLod(tPuff, (uvw - vec3(e.x, 0.0, 0.0)).yxz, lod).r,
       textureLod(tPuff, (uvw + vec3(0.0, e.y, 0.0)).yxz, lod).r - textureLod(tPuff, (uvw - vec3(0.0, e.y, 0.0)).yxz, lod).r,
@@ -813,28 +811,36 @@ const BALL_FRAG = /* glsl */ `
     return m > 1e-4 ? vec4(-g / m, m) : vec4(0.0);
   }
   uniform vec3 bounceColour;
-  /** How much cloud is at a point (0-1), from the puffs' field, read as coarsely as \`reach\` (m) calls for. */
-  float cloudAt(vec3 p, float reach) {
+  // The field has 22 m voxels. Average a larger neighbourhood as the probes spread out.
+  float volumeAt(vec3 p, float lod) {
     vec3 uvw = (p - puffMin) / (puffMax - puffMin);
     if (any(lessThan(uvw, vec3(0.0))) || any(greaterThan(uvw, vec3(1.0)))) return 0.0;
-    return clamp((textureLod(tPuff, uvw.yxz, log2(max(reach / 44.0, 1.0))).r - 0.3) / 0.4, 0.0, 1.0);
+    return textureLod(tPuff, uvw.yxz, lod).r;
   }
-  /**
-   * Ambient occlusion between the clouds (0-1): how much other cloud stands close round this point, out from its
-   * surface. The puffs' field looked at a little way out along its facing and four ways leaning off it, near and
-   * further: where that's cloud, the sky's light can't get in (a crevice between billows, under an overhanging heap).
-   */
-  float occlusion(vec3 p, vec3 n, float r) {
-    vec3 t = normalize(cross(n, abs(n.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0))), b = cross(n, t);
-    float o = 0.0;
-    for (int k = 0; k < 2; k++) {
-      float d = k == 0 ? r * 0.9 + 18.0 : r * 2.2 + 45.0, wk = k == 0 ? 0.6 : 0.4;
-      o += wk * (cloudAt(p + n * d, d) * 1.4
-        + cloudAt(p + normalize(n + 0.8 * t) * d, d) + cloudAt(p + normalize(n - 0.8 * t) * d, d)
-        + cloudAt(p + normalize(n + 0.8 * b) * d, d) + cloudAt(p + normalize(n - 0.8 * b) * d, d)) / 5.4;
+  float cloudAt(vec3 p, float reach) {
+    float density = volumeAt(p, log2(max(reach / 44.0, 1.0)));
+    return clamp((density - 0.3) / 0.4, 0.0, 1.0);
+  }
+  // Start near the surface even on large clouds. A neighbouring lobe can shade a
+  // crest well before the ray leaves the bounding sphere of the cloud it belongs to.
+  float sunlight(vec3 p) {
+    float opticalDepth = 0.0;
+    for (int j = 0; j < 6; j++) {
+      float d = 36.0 * exp2(float(j));
+      opticalDepth += cloudAt(p + sunDir * d, d) * (1.0 + 0.18 * float(j));
     }
-    return o;
+    return exp(-1.45 * opticalDepth / max(cardShade, 0.1));
   }
+
+  // Sample an open patch of sky just beyond the surface. World axes keep the
+  // probes from rotating abruptly where two puffs meet.
+  float occlusion(vec3 p, vec3 n) {
+    vec3 q = p + n * 52.0;
+    const vec3 dx = vec3(63.0, 0.0, 0.0), dz = vec3(0.0, 0.0, 63.0);
+    return 0.25 * (cloudAt(q + dx, 105.0) + cloudAt(q - dx, 105.0)
+                 + cloudAt(q + dz, 105.0) + cloudAt(q - dz, 105.0));
+  }
+
   /** The brush's grain on the ball (0-1): laid on in the world from the three ways round, by which it faces. */
   float brushAt(vec3 p, vec3 n) {
     vec3 w = pow(abs(n), vec3(4.0));
@@ -936,21 +942,19 @@ const BALL_FRAG = /* glsl */ `
     // (The facing it's lit by: the puffs' union's, mostly, where the field is sure of it; this ball's own otherwise.)
     vec3 Nb = Ns;
     if (puffBlend > 0.0) {
-      vec4 u = unionFacing(vWorld, 36.0);
+      vec4 u = unionFacing(vWorld, 42.0);
       Nb = normalize(mix(Ns, u.xyz, puffBlend * smoothstep(0.03, 0.12, u.w)));
     }
-    // Billows, near to: a cloud close by is a few great balls, and the top of one, facing the sun all over, is a
-    // blank white with nothing in it. So its facing is rolled by a slow noise (its slope: the noise's gradient,
-    // along the surface), tens of metres across, and the light turns over soft heaps as it does over the far
-    // clouds' many small ones. Forms, not a texture: smooth, and only the light's and the half-tone's share.
-    float nearTo = billows * (1.0 - smoothstep(500.0, 1800.0, fragD));
-    if (nearTo > 0.0) {
-      const float H = 0.1;
-      vec3 q = vWorld / 260.0;
+    // Roll the normal slowly across the broad billows. Keep the smaller marks
+    // for the edges of the paint, leaving the interiors quiet.
+    float billowStrength = billows * (1.0 - smoothstep(850.0, 2550.0, fragD));
+    if (billowStrength > 0.0) {
+      const float H = 0.05;
+      vec3 q = vWorld / 235.0;
       float n0 = textureLod(tDetail, q, 0.0).r;
       vec3 g = vec3(textureLod(tDetail, q + vec3(H, 0.0, 0.0), 0.0).r, textureLod(tDetail, q + vec3(0.0, H, 0.0), 0.0).r, textureLod(tDetail, q + vec3(0.0, 0.0, H), 0.0).r) - n0;
       g -= dot(g, Nb) * Nb;
-      Nb = normalize(Nb - nearTo * 6.0 * g);
+      Nb = normalize(Nb - billowStrength * 1.55 * g);
     }
     // (Each noise faded out where its features would be finer than a few pixels, far off or seen edge-on: there it
     // only shimmers and streaks. Filtering by the footprint, as Quilez's "filtering procedurals": world metres per
@@ -960,7 +964,7 @@ const BALL_FRAG = /* glsl */ `
     float nz = mix(0.5, texture(tDetail, vWorld / sz).r, smoothstep(12.0, 40.0, sz / foot));
     float nf = mix(0.5, texture(tDetail, vWorld / sf).r, smoothstep(12.0, 40.0, sf / foot));
     // Its rim let through (raggedly, by the noise), so a cloud's edge is soft and broken, not a row of discs.
-    float rim = dot(Ns, V) + (nz - 0.5) * 0.34 + (nf - 0.5) * 0.3;
+    float rim = dot(Ns, V) + (nz - 0.5) * 0.24 + (nf - 0.5) * 0.16;
     // (How gradually it fades out toward its rim: Edge softness widens it, 0 as it was.)
     float a = smoothstep(0.03, 0.34 + 0.45 * edgeSoft, rim);
     // (The brush's grain, for the rough edge and the shadow: tiled about one to a third of the ball, in the world.)
@@ -991,100 +995,75 @@ const BALL_FRAG = /* glsl */ `
     }
     a *= smoothstep(10.0, 70.0, fragD);
     if (a < 0.06) discard;
-    // Lit by the whole cloud's smooth form, not this ball's roundness (a little of that, and of the noise, so the
-    // line between light and shadow wanders): one mass of shadow, then the lights.
-    vec3 N = normalize(normalize((vWorld - vFormC) / vFormE) + 0.4 * Nb + (nz - 0.5) * 0.5);
-    float light = 0.8 * dot(N, sunDir) + 0.2 * N.y;
-    // (The same without the noise: for the gradient within the light, where the noise only shows as a pattern.)
-    vec3 Nsm = normalize(normalize((vWorld - vFormC) / vFormE) + 0.4 * Nb);
-    float noiseL = light - (0.8 * dot(Nsm, sunDir) + 0.2 * Nsm.y);
-    // (Each billow's own underside toward the shadow, a little: the blue under every lobe a painter puts in.)
-    float grain = ((nf - 0.5) * 0.34 + (nz - 0.5) * 0.3) * fine;
-    light += 0.24 * (Nb.y - 0.3) + grain;
-    noiseL += grain;
-    // (And what other cloud stands between it and the sun: a few long steps up the sun's way through the puffs'
-    // field, read coarsely, from beyond this ball's own neighbours.)
-    {
-      float od = 0.0, st = 90.0, at = vR * 1.2 + 50.0;
-      for (int j = 0; j < 5; j++) {
-        vec3 uvw = (vWorld + sunDir * (at + 0.5 * st) - puffMin) / (puffMax - puffMin);
-        if (all(greaterThanEqual(uvw, vec3(0.0))) && all(lessThanEqual(uvw, vec3(1.0))))
-          od += clamp((textureLod(tPuff, uvw.yxz, log2(max(st / 44.0, 1.0))).r - 0.3) / 0.4, 0.0, 1.0) * st;
-        at += st; st *= 1.9;
-      }
-      light -= 0.75 * (1.0 - exp(-od * 0.004));
-    }
-    float up = (vWorld.y - (vFormC.y - 0.538 * vFormE.y)) / (vFormE.y / 0.65);
-    light -= 0.5 * (1.0 - smoothstep(0.0, 0.42, up)) + (1.0 - cardShade) * 0.7;
-    light = mix(light * 0.5 - 0.02, light, daylight);
+    // The same lighting for an isolated cloud and for a continuous deck. The field
+    // supplies the main slope. The formation and its individual lobes add curvature.
+    vec3 formN = normalize((vWorld - vFormC) / vFormE);
+    vec3 N = normalize(Nb + 0.38 * formN + 0.08 * Ns);
+    float diffuse = dot(N, sunDir);
+    float ndv = clamp(dot(N, V), 0.0, 1.0);
+    float beam = sunlight(vWorld);
     #ifdef SHADOWS
-      light = min(light, mix(-0.45, 1.0, pastBuildings(vWorld)));
+      beam *= pastBuildings(vWorld);
     #endif
-    // In the shadow the cloud's still a thing with volume: each billow's top a little lighter (the sky's on it), its
-    // underside and the creases between billows deeper, its rim catching light from behind, and the noise over it
-    // all; so the shadow's not one flat tone but modelled, in the shadow's own colours.
-    float ndv = clamp(dot(Nb, V), 0.0, 1.0);
-    // (Billow by billow, with the noise over it lightly: enough to break the smoothness, not so much it mottles.)
-    float amb = 0.5 + 0.45 * Nb.y + (0.26 * (nz - 0.5) + 0.12 * (nf - 0.5)) * fine * litNoise - 0.26 * smoothstep(0.5, 0.1, ndv) * (0.5 - 0.5 * Nb.y) + 0.22 * pow(1.0 - ndv, 3.0) * max(Nb.y, 0.0);
-    // Ambient occlusion between the clouds: darker where other cloud crowds round, into the crevices and under the heaps.
-    if (cloudAO > 0.0) {
-      float occ = smoothstep(0.05, 0.6, occlusion(vWorld, Nb, vR)) * cloudAO;
-      amb -= 0.55 * occ;
-      light -= 0.35 * occ;
-    }
-    // (The shadow's own gradient, deep to shadow, from the light without most of its noise, as within the light: the
-    // noise is for moving the edges between tones, not for a pattern across them.)
-    float deep = smoothstep(-0.95, -0.15, light - noiseL * (1.0 - litNoise));
-    float dark = clamp(mix(deep, amb, 0.55), 0.0, 1.0), sun = smoothstep(-0.09, 0.11, light);
-    // (The same without the brush's streaks or the noise, for what's laid over the shadow by where it is, the bounce
-    // light: from the streaked values a strong or coloured bounce paints the streaks and blotches on.)
-    float ambSm = amb - (0.26 * (nz - 0.5) + 0.12 * (nf - 0.5)) * fine * litNoise;
-    float lightSm = light - noiseL;
-    float darkSm = clamp(mix(smoothstep(-0.95, -0.15, lightSm), ambSm, 0.55), 0.0, 1.0), sunSm = smoothstep(-0.09, 0.11, lightSm);
-    // Brushed (monet's rough changes): the dark into the shadow, and the shadow into the light, dragged on in the
-    // brush's streaks across a wider band rather than blended: each pixel one value or the other, by the grain.
+
+    // Broad skylight falls off where cloud fills the surrounding 200 m. Local
+    // occlusion adds depth to the narrower clefts between adjoining billows.
+    float cover = smoothstep(0.05, 0.62, volumeAt(vWorld + vec3(0.0, 30.0, 0.0), 3.18));
+    float occ = cloudAO > 0.0 ? occlusion(vWorld, N) * cloudAO : 0.0;
+    float exposed = clamp(0.58 + 0.4 * N.y - 1.4 * occ - 0.81 * cover, 0.0, 1.0);
+    float edge = (1.0 - ndv) * (1.0 - ndv);
+    float scatter = (0.3 + 0.7 * exposed) * (0.5 + 0.5 * beam);
+    float dark = clamp(0.02 + 0.71 * exposed + 0.24 * diffuse + 0.10 * scatter + 0.1 * edge, 0.0, 1.0);
+
+    // Keep the light continuous within both sides of the painted transition.
+    float baseLight = -0.19 + 0.22 * N.y + 0.71 * diffuse + 0.57 * (beam - 0.46)
+                  - 0.88 * occ - (0.28 + 0.68 * max(sunDir.y, 0.0)) * cover
+                  - 0.35 * (1.0 - cardShade);
+    baseLight = mix(baseLight * 0.5 - 0.02, baseLight, daylight);
+    float grain = ((nf - 0.5) * 0.04 + (nz - 0.5) * 0.07) * fine;
+    float light = baseLight + grain;
+    float sun = smoothstep(-0.42, 0.52, light);
+    // Carry the same brush marks through both the shadow break and the highlights.
+    float dab = 0.0;
     if (brushShadow > 0.0) {
-      // Painted: the shadow's edge into the light laid on in dabs. Each dab (a cell in the world) takes the light or
-      // the shadow whole, by where the edge runs through it, so the edge is a row of brush touches; over that, larger
-      // touches twice the size, and the brush's grain only along each touch's own edge, a breath of it. Dabs sized by
-      // distance, in octaves (so they neither swim as you move nor go finer than a brush far off), one octave fading
-      // into the next. Only where the light's within the dabs' reach of the edge: elsewhere the tone's untouched.
-      float reach = mix(0.07, 0.26, min(brushShadow, 1.0)) * max(brushShadow, 1.0);
+      // The dabs stay fixed in the world. Blend between adjacent scales as they
+      // recede, using the same pair at either side of each octave boundary.
+      float reach = mix(0.05, 0.20, min(brushShadow, 1.0)) * max(brushShadow, 1.0);
       // (Derivatives taken outside the branch.)
       float g1 = paintGrain(vWorld / (vR * 0.45 + 12.0), Nb), fwl = fwidth(light);
-      if (abs(light - 0.01) < reach + 0.2) {
-        // (No finer than a few tens of metres, near to: smaller, a lit patch's edge is torn into scraps.)
+      float weight = 1.0 - smoothstep(reach + 0.22, reach + 0.48, abs(light - 0.32));
+      if (weight > 0.0) {
+        // Broad strokes keep a sunlit patch together when seen close up.
         float lv = log2(max(fragD, 500.0) / 500.0), oct = floor(lv), fr = smoothstep(0.55, 1.0, lv - oct);
-        float sz = 34.0 * exp2(oct);
-        float d1 = mix(dabs(vWorld, sz), dabs(vWorld + 17.0, sz * 2.0), fr);
-        float d2 = mix(dabs(vWorld + 41.0, sz * 2.3), dabs(vWorld + 58.0, sz * 4.6), fr);
-        float moved = light - 0.01 + reach * ((d1 - 0.5) * 1.3 + (d2 - 0.5) * 0.7) + 0.06 * reach * (g1 - 0.5) * far_;
+        float sz = 44.0 * exp2(oct);
+        float d1 = dabs(vWorld, sz), d2 = dabs(vWorld, sz * 2.0);
+        float d3 = fr > 0.0 ? dabs(vWorld, sz * 4.0) : d2;
+        float paint = 1.3 * mix(d1, d2, fr) + 0.7 * mix(d2, d3, fr) - 1.0;
+        dab = weight * reach * (paint + 0.06 * (g1 - 0.5) * far_);
         // (Each touch's own edge: Brush softness, from a knife's to a wet brush's.)
         float es = mix(0.012, 0.11, min(brushSoft * 0.5, 1.0)) + fwl;
-        sun = smoothstep(-es, es, moved);
+        sun = mix(sun, smoothstep(-0.068 - es, 0.28 + es, light + dab), weight * min(1.80 * brushShadow, 0.89));
       }
     }
-    vec3 shadow = mix(toonRamp[0], toonRamp[1], banded(dark));
-    shadow = mix(shadow, toonRamp[2], 0.22 * (bands < 0.5 ? smoothstep(0.66, 1.0, amb) : smoothstep(0.8, 0.86, amb)));
+    // The deepest folds receive cool skylight and a little reflected warmth.
+    float shade = mix(dark, smoothstep(0.25, 0.70, dark), 0.62);
+    vec3 shadow = mix(toonRamp[0] * vec3(0.45, 0.53, 0.75), toonRamp[1], banded(shade));
+    shadow = mix(shadow, toonRamp[2], 0.18 * (bands < 0.5 ? smoothstep(0.66, 1.0, exposed) : smoothstep(0.8, 0.86, exposed)));
     // Bounce light: the darkest of the shadow side lifted by light thrown back into it, off the sunlit sea of cloud
     // below and the lit heaps round about, as a painter puts a reflected light into a shadow so it isn't dead: most on
     // the undersides and the sides turned from the eye (where it's caught edge-on), in its own colour (an option).
     if (cloudBounce > 0.0) {
-      float darkest = 1.0 - smoothstep(0.0, 0.65, darkSm);
+      float darkest = 1.0 - smoothstep(0.0, 0.65, dark);
+      float sunSm = smoothstep(-0.42, 0.52, baseLight);
       float catches = 0.35 + 0.65 * clamp(-0.75 * Nb.y + 0.45 * (1.0 - ndv), 0.0, 1.0);
       float b = cloudBounce * darkest * catches * (1.0 - sunSm);
-      shadow = mix(shadow, bounceColour, clamp(0.5 * b, 0.0, 0.6));
+      shadow = mix(shadow, bounceColour, clamp(0.13 * b, 0.0, 0.45));
     }
-    // The light within the light: the noise makes the edge between shadow and light wander, which is good; but
-    // laid over the lit side too, a cloud in full sun shows it as a pattern. So only a little of it there.
-    // (The lit side mostly its white, as the painters' clouds are, turning through its half-tone in a band toward
-    // the shadow: so the light has a form of its own, without the white going grey all over. Near to, where a
-    // cloud's top fills the picture, the white's kept for the billows' sunward faces and the rest turns sooner.)
-    // (And each billow's own turning from the sun, in the light: a sea of cloud seen from above faces the sun all
-    // over as a whole, and without this its lit top is one blank white with no billows in it.)
-    float turned = 1.0 - clamp(dot(Nb, sunDir), 0.0, 1.0);
-    vec3 lit = mix(toonRamp[2], toonRamp[3], smoothstep(0.02, mix(0.72, 1.08, min(nearTo, 1.0)), light - noiseL * (1.0 - litNoise) - mix(0.3, 1.1, min(nearTo, 1.0)) * turned));
-    vec3 c = mix(shadow, lit, sun);
+    // Keep the broad halftone. Only the sunward crests pick up the ivory paint.
+    float highlight = smoothstep(0.42, 1.04, baseLight + grain * litNoise);
+    highlight = mix(highlight, smoothstep(0.56, 0.82, baseLight + 0.96 * dab), min(1.23 * brushShadow, 0.85));
+    vec3 lit = mix(toonRamp[2], toonRamp[3], highlight * highlight * 0.78);
+    vec3 c = mix(shadow, lit, sun * (0.30 + 0.70 * sun));
     // (Alpha to coverage: the colour as it is, on as many of the pixel's samples as its alpha.)
     outColour = vec4(c, a);
     // At distance a small puff and the next can differ in depth by more than a whole contact fade
