@@ -1,6 +1,7 @@
 import { Euler, Texture, TextureLoader, Vector3 } from 'three';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { Character } from '../src/character';
+import { CitySolid } from '../src/solid';
 import { Flyer, FLIGHT_CONTACT, GETUP_SETTLE, GETUP_WAIT, LAND_FOLD_LEAD, LANDING_TIME } from '../src/flight';
 import { DT, empty, flying, keys, run, wrap } from './helpers';
 
@@ -111,6 +112,35 @@ describe('landing from horizontal flight', () => {
     expect(f.flightLanding).toBe(false);
     expect(f.busy).toBe(false);
   });
+});
+
+it('keeps the whole flight pose outside a thin wall through impact and recovery', async () => {
+  await CitySolid.ready;
+  const solid = new CitySolid([{
+    centre: [0, 100, 0], reach: 150, mesh: () => ({
+      vertices: new Float32Array([-100, 0, 0, 100, 0, 0, 100, 200, 0, -100, 200, 0]),
+      indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+    }),
+  }]);
+  solid.focus([0, 100, 0], true);
+  const f = flying({ ...empty, solid }, [0, 100, -0.62], [0, 0, 160]);
+  f.hip = nessa.hipHeight;
+  for (let i = 0; i < 30; i++) nessa.update(f, 1 / 30);
+  f.step(keys(), DT);
+  nessa.update(f, DT);
+  expect(f.mode).toBe('crashed');
+  expect(f.ragdoll!.points.crown.p[2]).toBeLessThan(-0.1);
+  let closest = -Infinity;
+  run(f, 3, keys({ forward: true }), g => {
+    if (!g.ragdoll) return true;
+    closest = Math.max(closest, ...Object.values(g.ragdoll.points).map(j => j.p[2]));
+    return false;
+  });
+  expect(closest).toBeLessThan(0);
+  expect(f.mode).toBe('flying');
+  expect(f.pos[2]).toBeGreaterThan(-12);
+  expect(f.vel[2]).toBeLessThan(0);
+  solid.rapier.free();
 });
 
 describe('getting up from a ragdoll', () => {

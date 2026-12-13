@@ -18,8 +18,9 @@
  */
 
 import { CHAIN_RANGE, EXECUTE_CHEST } from './npcs';
+import { HERO_HEIGHT } from './figureSize';
 import { Ragdoll, type RagName } from './ragdoll';
-import { type Block, type Updraft, type Vec3, type World, blockBelow, floorBelow, hitBlock, streamAt } from './world';
+import { type Block, type SurfaceHit, type Updraft, type Vec3, type World, blockBelow, floorBelow, hitBlock, streamAt } from './world';
 
 export type Mode = 'ground' | 'air' | 'flying' | 'crashed';
 /**
@@ -66,6 +67,7 @@ const G = 9.81;
 export const NOCLIP_SPEED = 30, NOCLIP_FAST = 180, NOCLIP_SLOW = 4;
 const NOCLIP_RESPONSE = 9;
 const BODY_RADIUS = 0.35;
+const FLIGHT_RADIUS = 0.5;
 /** On foot: how far (m) past a block's edge she still stands on it, and the most she steps down without falling. */
 const SEAM = 0.12, STEP_DOWN = 0.6;
 /** How fast (m/s) she rises onto a step or settles down one, at least (faster when she's moving fast). */
@@ -347,6 +349,8 @@ export class Flyer {
   /** The ragdoll while she's tumbling (built by the character, from where her joints are), and how fast she was going when she hit. */
   ragdoll: Ragdoll | null = null;
   crashVel: Vec3 = [0, 0, 0];
+  /** The impact plane keeps the whole flying pose on the approach side when the ragdoll takes over. */
+  crashSurface: Pick<SurfaceHit, 'point' | 'normal'> | null = null;
   /** Coming round in the air after a tumble: from 1 (just woken, still limp) down to 0 (flying again). */
   recover = 0;
   /** Held through the recovery, even when the player turns her as she stands. */
@@ -769,7 +773,7 @@ export class Flyer {
     if (this.vel[1] <= 0 && feet <= floor) {
       // (A jump or a fall: a crouch, the four-point landing off a big drop, a crash landing off a bigger, as flying.)
       const how = landingFor(len(this.vel), -this.vel[1]);
-      if (how === 'crash') { this.touchedDown(floor); return this.crash('Crash landing'); }
+      if (how === 'crash') return this.crashLanding(floor, this.hip);
       this.landDrop = -this.vel[1]; this.landing = how === 'run' || how === 'roll' ? how : this.landDrop > HANDS_DROP ? 'fourpoint' : 'soft'; this.landSpeed = 0;
       p[1] = floor + this.hip; this.vel[1] = 0;
       this.setMode('ground');
@@ -1016,6 +1020,13 @@ export class Flyer {
     const p = this.pos;
     p[0] += v[0] * dt; p[1] += v[1] * dt; p[2] += v[2] * dt;
 
+    // A single step can carry her through both sides of a thin wall. Stop
+    // at first contact, preserving the incoming velocity for the tumble.
+    const surface = this.world.solid?.sweep(this.prevPos, p, FLIGHT_RADIUS);
+    if (surface) {
+      for (let i = 0; i < 3; i++) p[i] = this.prevPos[i] + (p[i] - this.prevPos[i]) * surface.fraction;
+    }
+
     // Touching down: a block's top or the ground under the belly.
     const floor = floorBelow(this.world, p[0], p[1] + 1, p[2]);
     const gap = p[1] - floor - FLIGHT_CONTACT;
@@ -1027,8 +1038,8 @@ export class Flyer {
         this.contactIn = t;
       }
     }
-    const hit = hitBlock(this.world, p[0], p[1], p[2], 0.5);
-    if (!hit) return;
+    const hit = this.world.solid ? null : hitBlock(this.world, ...p, FLIGHT_RADIUS);
+    if (!surface && !hit) return;
     // Clipping a roof's edge (its top no more than EDGE_GRAB above her hips, with room over it), she's got onto it
     // and lands there, rather than flying into its side: just past the edge, the way she's going.
     const hs = Math.hypot(v[0], v[2]);
@@ -1041,7 +1052,7 @@ export class Flyer {
         return;
       }
     }
-    this.crash(hit.kind === 'platform' ? 'Flew into the side of a platform' : hit.kind === 'tower' ? 'Flew into the tower' : 'Flew into a rock');
+    this.crash(hit?.kind === 'platform' ? 'Flew into the side of a platform' : hit?.kind === 'tower' ? 'Flew into the tower' : 'Flew into a rock', surface);
   }
 
   /**
@@ -1054,7 +1065,7 @@ export class Flyer {
     const p = this.pos, v = this.vel, speed = len(v);
     const how = landingFor(speed, -v[1]);
     // (A crash landing on a platform still counts as getting there: she comes round on it.)
-    if (how === 'crash') { this.touchedDown(floor); this.crash(speed >= CRASH_SPEED ? `Hit the ground at ${Math.round(speed * 3.6)} km/h` : 'Crash landing'); return; }
+    if (how === 'crash') return this.crashLanding(floor, FLIGHT_CONTACT, speed);
     this.landDrop = Math.max(0, -v[1]);
     p[1] = floor + this.hip; v[1] = 0;
     // The grounded collider is taller than the pose. Don't interpolate that change into a visible hop.
@@ -1106,11 +1117,19 @@ export class Flyer {
   /** Flown into something that isn't part of the world (a gunner): down she goes. */
   knock(why: string) { if (this.mode === 'flying') this.crash(why); }
 
-  private crash(why: string) {
+  private crashLanding(floor: number, height: number, speed = 0) {
+    this.pos[1] = floor + height;
+    this.touchedDown(floor);
+    const why = speed >= CRASH_SPEED ? `Hit the ground at ${Math.round(speed * 3.6)} km/h` : 'Crash landing';
+    this.crash(why, { point: [this.pos[0], floor, this.pos[2]], normal: [0, 1, 0] });
+  }
+
+  private crash(why: string, surface: Flyer['crashSurface'] = null) {
     this.endChain();
     this.attack = null; this.strike = null;
     this.message = why;
     this.crashVel = [...this.vel];
+    this.crashSurface = surface;
     this.ragdoll?.dispose(); this.ragdoll = null;
     this.crashTimer = 0; this.stillFor = 0; this.comeRound = null;
     this.setMode('crashed');
@@ -1149,6 +1168,70 @@ export class Flyer {
     else { this.stillFor = 0; if (!high && this.crashTimer > 9) this.wake('ground'); }
   }
 
+  /** A sprawled body can fit under a beam or against a wall where the
+   * upright body can't. Check nearby footholds on the same side first. */
+  private standingSpot(): Vec3 | null {
+    const p = this.pos, solid = this.world.solid;
+    if (!solid) return [p[0], floorBelow(this.world, p[0], p[1] + 0.5, p[2]) + this.hip, p[2]];
+    for (let ring = 0; ring <= 8; ring++) {
+      const count = ring ? 12 : 1;
+      for (let i = 0; i < count; i++) {
+        const angle = i * 2 * Math.PI / count;
+        const x = p[0] + Math.sin(angle) * ring * 0.5, z = p[2] + Math.cos(angle) * ring * 0.5;
+        const floor = solid.floorBelow(x, p[1] + 0.5, z);
+        if (floor === null || floor < p[1] - HERO_HEIGHT) continue;
+        if (ring && solid.blocked(p, [x, p[1], z])) continue;
+        if (solid.canStand(x, floor, z, HERO_HEIGHT, BODY_RADIUS)) return [x, floor + this.hip, z];
+      }
+    }
+    return null;
+  }
+
+  /** Push off the face she actually hit. A mesh hitBlock only describes
+   * the probe itself, so its box can't tell us which way the wall faces. */
+  private flightExit(ahead: number): [number, number] | null {
+    const p = this.pos, solid = this.world.solid;
+    if (solid) {
+      const out = solid.pushOut(...p, 5);
+      if (out || solid.touches(...p, FLIGHT_RADIUS)) {
+        const away = out ? Math.atan2(...out) : ahead + Math.PI;
+        // In a corner the nearest face can lead straight along another
+        // wall. Try the diagonals too, then shorter moves in tight spaces.
+        for (let step = out ? Math.hypot(...out) : 5; step > 0.05; step *= 0.5) {
+          for (const turn of [0, 1, -1, 2, -2, 3, -3, 4]) {
+            const angle = away + turn * Math.PI / 4;
+            const dx = Math.sin(angle), dz = Math.cos(angle);
+            const q: Vec3 = [p[0] + dx * step, p[1], p[2] + dz * step];
+            if (solid.blocked(p, q) || solid.touches(...q, FLIGHT_RADIUS)) continue;
+            this.pos = q;
+            this.prevPos = [...q];
+            return [dx, dz];
+          }
+        }
+      }
+      const hit = solid.sweep(p, [p[0] + Math.sin(ahead) * 32, p[1] - 9.6, p[2] + Math.cos(ahead) * 32], 4);
+      if (!hit) return null;
+      const [x, , z] = hit.normal, length = Math.hypot(x, z);
+      return length > 0.1 ? [x / length, z / length] : null;
+    }
+
+    const touching = hitBlock(this.world, ...p, 5);
+    let near = touching;
+    for (let d = 8; !near && d <= 32; d += 8) near = hitBlock(this.world, p[0] + Math.sin(ahead) * d, p[1] - d * 0.3, p[2] + Math.cos(ahead) * d, 4);
+    let n: [number, number] | null = null;
+    if (near) {
+      // (Its nearest side, of those she's outside of or closest to.)
+      const pen = [p[0] - near.min[0], near.max[0] - p[0], p[2] - near.min[2], near.max[2] - p[2]].map((d) => Math.abs(d));
+      const i = pen.indexOf(Math.min(...pen));
+      n = i === 0 ? [-1, 0] : i === 1 ? [1, 0] : i === 2 ? [0, -1] : [0, 1];
+      if (touching) {
+        if (i === 0) p[0] = near.min[0] - 6; else if (i === 1) p[0] = near.max[0] + 6; else if (i === 2) p[2] = near.min[2] - 6; else p[2] = near.max[2] + 6;
+        this.prevPos = [...p];
+      }
+    }
+    return n;
+  }
+
   private wake(to: 'flying' | 'ground') {
     // (Up again, she's whole again.)
     this.health = 1;
@@ -1161,23 +1244,9 @@ export class Flyer {
       this.yaw = recovery.yaw;
     }
     if (to === 'flying') {
-      // Still against what she hit, she's pushed clear of it.
-      const p = this.pos, touching = hitBlock(this.world, p[0], p[1], p[2], 5);
-      // (Or with one just ahead, the way she'd set off: within a second and a half's flying.)
       const ahead = this.comeRound ?? (hs > 1 ? Math.atan2(v[0], v[2]) : this.yaw);
-      let near = touching;
-      for (let d = 8; !near && d <= 32; d += 8) near = hitBlock(this.world, p[0] + Math.sin(ahead) * d, p[1] - d * 0.3, p[2] + Math.cos(ahead) * d, 4);
-      let n: [number, number] | null = null;
-      if (near) {
-        // (Its nearest side, of those she's outside of or closest to.)
-        const pen = [p[0] - near.min[0], near.max[0] - p[0], p[2] - near.min[2], near.max[2] - p[2]].map((d) => Math.abs(d));
-        const i = pen.indexOf(Math.min(...pen));
-        n = i === 0 ? [-1, 0] : i === 1 ? [1, 0] : i === 2 ? [0, -1] : [0, 1];
-        if (touching) {
-          if (i === 0) p[0] = near.min[0] - 6; else if (i === 1) p[0] = near.max[0] + 6; else if (i === 2) p[2] = near.min[2] - 6; else p[2] = near.max[2] + 6;
-          this.prevPos = [...p];
-        }
-      }
+      const n = this.flightExit(ahead);
+      if (this.world.solid?.touches(...this.pos, FLIGHT_RADIUS)) return this.respawn();
       // And she flies on the way the player asked (the keys, while she
       // tumbled), setting off at a glide's pace at least. Asked to go into
       // the wall she's just come off, she goes along it instead. Not asked,
@@ -1203,8 +1272,9 @@ export class Flyer {
       return;
     }
     this.ragdoll?.dispose(); this.ragdoll = null;
-    const floor = floorBelow(this.world, this.pos[0], this.pos[1] + 0.5, this.pos[2]);
-    this.pos = [this.pos[0], floor + this.hip, this.pos[2]];
+    const spot = this.standingSpot();
+    if (!spot) return this.respawn();
+    this.pos = spot;
     this.prevPos = [...this.pos];
     this.vel = [0, 0, 0];
     this.landing = 'getup'; this.landDrop = this.landSpeed = 0;

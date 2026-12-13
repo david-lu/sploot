@@ -904,15 +904,30 @@ export class Character {
         at[n] = [v.x, v.y, v.z];
       }
       // (Her bones are where she was drawn last frame: moved on to where she is now, so nothing jumps back as she goes limp.)
-      const here = f.renderPos ?? f.pos, d = sub3(here, at.hips);
-      if (Math.hypot(...d) < 6) for (const n in at) { const p = at[n as RagName]; at[n as RagName] = [p[0] + d[0], p[1] + d[1], p[2] + d[2]]; }
+      const here = f.crashSurface ? f.pos : f.renderPos ?? f.pos, d = sub3(here, at.hips);
+      if (f.crashSurface || Math.hypot(...d) < 6) for (const n in at) { const p = at[n as RagName]; at[n as RagName] = [p[0] + d[0], p[1] + d[1], p[2] + d[2]]; }
       const up = sub3(at.head, at.neck), ul = Math.hypot(...up) || 1;
       at.crown = [at.head[0] + (up[0] / ul) * 0.2, at.head[1] + (up[1] / ul) * 0.2, at.head[2] + (up[2] / ul) * 0.2];
-      // (Some of the speed goes into the hit.)
-      const k = 0.6;
+      const cv = f.crashVel, velocity = scale3(cv, 0.6);
+      velocity[1] += 2;
+      // A hand or her head can lead the hips past the wall. Move the pose
+      // as a unit so no capsule starts on the far side of the mesh.
+      if (f.crashSurface) {
+        const { point, normal } = f.crashSurface;
+        const nearest = Math.min(...RAG_POINTS.map(n => dot3(sub3(at[n], point), normal)));
+        const clearance = 0.12; // largest torso capsule plus a small margin
+        if (nearest < clearance) {
+          const shift = scale3(normal, clearance - nearest);
+          for (const n of RAG_POINTS) for (let i = 0; i < 3; i++) at[n][i] += shift[i];
+        }
+        // The impact absorbs the speed into the surface. Limit that motion
+        // to one torso radius per physics step and keep the slide along it.
+        const excess = -dot3(velocity, normal) - 12;
+        if (excess > 0) for (let i = 0; i < 3; i++) velocity[i] += normal[i] * excess;
+      }
       // (And the rest tumbles her: head over heels the way she was going.)
-      const cv = f.crashVel, hs = Math.hypot(cv[0], cv[2]), turn = Math.min(5, Math.hypot(...cv) / 9) / Math.max(hs, 1e-3);
-      f.ragdoll = new Ragdoll(f.world, at, [cv[0] * k, cv[1] * k + 2, cv[2] * k], 1 / 120, hs > 1 ? [cv[2] * turn, 0, -cv[0] * turn] : [0, 0, 0]);
+      const hs = Math.hypot(cv[0], cv[2]), turn = Math.min(5, Math.hypot(...cv) / 9) / Math.max(hs, 1e-3);
+      f.ragdoll = new Ragdoll(f.world, at, velocity, 1 / 120, hs > 1 ? [cv[2] * turn, 0, -cv[0] * turn] : [0, 0, 0]);
       this.springs.clear();
       // How every bone's turned (world) at this moment: the ragdoll's parts turn from here, and her bones with them.
       this.root.updateMatrixWorld(true);

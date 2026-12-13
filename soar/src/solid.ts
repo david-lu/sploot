@@ -10,7 +10,7 @@
  * question costs the same however many there are.
  */
 import RAPIER from '@dimforge/rapier3d-compat';
-import type { Solid, Vec3 } from './world';
+import type { Solid, SurfaceHit, Vec3 } from './world';
 
 /** A storey's walls: where it is and how far it reaches (m), and its triangles (world space) when they're wanted. */
 export interface SolidPiece { centre: Vec3; reach: number; mesh: () => { vertices: Float32Array; indices: Uint32Array } }
@@ -91,6 +91,22 @@ export class CitySolid implements Solid {
   touches(x: number, y: number, z: number, r: number): boolean {
     this.ball.radius = r;
     return this.rapier.intersectionWithShape({ x, y, z }, this.level, this.ball, RAPIER.QueryFilterFlags.ONLY_FIXED) !== null;
+  }
+
+  sweep(from: Vec3, to: Vec3, radius: number): SurfaceHit | null {
+    const [x, y, z] = from;
+    const delta = { x: to[0] - x, y: to[1] - y, z: to[2] - z };
+    this.ball.radius = radius;
+    const hit = this.rapier.castShape({ x, y, z }, this.level, delta, this.ball, 0, 1, true, RAPIER.QueryFilterFlags.ONLY_FIXED);
+    if (!hit) return null;
+    const { witness1: p, normal1: n } = hit;
+    return { fraction: hit.time_of_impact, point: [p.x, p.y, p.z], normal: [n.x, n.y, n.z] };
+  }
+
+  canStand(x: number, floor: number, z: number, height: number, radius: number): boolean {
+    const body = new RAPIER.Capsule(height / 2 - radius, radius);
+    const centre = { x, y: floor + height / 2 + 0.02, z };
+    return !this.rapier.intersectionWithShape(centre, this.level, body, RAPIER.QueryFilterFlags.ONLY_FIXED);
   }
 
   pushOut(x: number, y: number, z: number, r: number): [number, number] | null {

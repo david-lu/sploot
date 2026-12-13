@@ -4,7 +4,7 @@ import { Flyer } from '../src/flight';
 import { Ragdoll, ragdollReady } from '../src/ragdoll';
 import { Gunners, blocked as sightBlocked } from '../src/npcs';
 import { floorBelow, hitBlock, type Vec3, type World } from '../src/world';
-import { DT, STANCE, keys, world } from './helpers';
+import { DT, STANCE, flying, keys, run, world } from './helpers';
 
 /** A hollow box of walls (two triangles a face), as a storey's would be: 20 m square, from y0 to y1, at (cx, cz). */
 function box(cx: number, cz: number, y0: number, y1: number, half = 10): SolidPiece {
@@ -118,6 +118,65 @@ describe('the buildings as what is solid', () => {
     expect(f.pos[1]).toBeCloseTo(100 + f.hip, 2);
     expect(f.pos[0]).toBeGreaterThan(9);
     expect(f.pos[0]).toBeLessThan(10);
+  });
+
+  it('stops on the approach side even when one flight step crosses the whole wall', () => {
+    const s = new CitySolid([box(0, 0, 0, 200)]);
+    s.focus([0, 100, 0], true);
+    const w: World = { ...world, blocks: [], updrafts: [], bottom: -90, solid: s };
+    const f = flying(w, [0, 100, -10.62], [0, 0, 160]);
+    f.step(keys(), DT);
+    expect(f.mode).toBe('crashed');
+    expect(f.pos[2]).toBeLessThanOrEqual(-10.49);
+    expect(f.crashVel[2]).toBeGreaterThan(150);
+  });
+
+  it('catches a steep dive before the roof disappears above the floor probe', () => {
+    const s = new CitySolid([box(0, 0, 0, 100)]);
+    s.focus([0, 100, 0], true);
+    const f = flying({ ...world, blocks: [], updrafts: [], solid: s }, [0, 100.8, 0], [0, -240, 0]);
+    f.step(keys(), DT);
+    expect(f.mode).toBe('crashed');
+    expect(f.pos[1]).toBeGreaterThan(100);
+    expect(f.message).toMatch(/ground|landing/i);
+  });
+
+  it('flies clear of the real wall even with the keys held into it', () => {
+    const s = new CitySolid([box(0, 0, 0, 200, 40)]);
+    s.focus([0, 100, 0], true);
+    const f = flying({ ...world, blocks: [], updrafts: [], solid: s }, [0, 100, -40.15], [0, -10, 0]);
+    f.mode = 'crashed';
+    f.comeRound = 0;
+    (f as unknown as { wake(to: 'flying'): void }).wake('flying');
+    expect(f.vel[2]).toBeLessThan(0);
+    expect(f.pos[2]).toBeLessThan(-40.5);
+    run(f, 1);
+    expect(f.mode).toBe('flying');
+  });
+
+  it('clears both faces when she wakes inside a corner', () => {
+    const s = new CitySolid([box(0, 40, 0, 200, 40), box(40, 0, 0, 200, 40)]);
+    s.focus([0, 100, 0], true);
+    const f = flying({ ...world, blocks: [], updrafts: [], solid: s }, [-0.16, 100, -0.15], [0, -10, 0]);
+    f.mode = 'crashed';
+    (f as unknown as { wake(to: 'flying'): void }).wake('flying');
+    expect(f.pos[0]).toBeLessThan(-0.5);
+    expect(f.pos[2]).toBeLessThan(-0.5);
+    run(f, 1);
+    expect(f.mode).toBe('flying');
+  });
+
+  it('finds room to stand beside a low overhang after a tumble', () => {
+    const s = new CitySolid([box(0, 0, 0, 100), box(0, 0, 101, 102, 1)]);
+    s.focus([0, 100, 0], true);
+    const f = new Flyer({ ...world, blocks: [], updrafts: [], solid: s });
+    f.mode = 'crashed';
+    f.pos = [0, 100.15, 0];
+    (f as unknown as { wake(to: 'ground'): void }).wake('ground');
+    expect(f.mode).toBe('ground');
+    expect(f.pos[1]).toBeCloseTo(100 + f.hip, 2);
+    expect(s.touches(...f.pos, 0.35)).toBe(false);
+    expect(Math.max(Math.abs(f.pos[0]), Math.abs(f.pos[2]))).toBeGreaterThan(1.3);
   });
 
   it('the ragdoll tumbles in the same physics world, against the same walls, and leaves it as it was', () => {
