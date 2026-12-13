@@ -153,6 +153,45 @@
     const ok = plain.some((v, i) => Math.abs(v - painted[i]) > 5)
       && plain.every((v, i) => Math.abs(v - restored[i]) <= 1) && gl.getError() === gl.NO_ERROR;
     output.textContent += `paint toggle after resize  ${ok ? 'PASS' : 'FAIL'}\n`;
+    // The wall is 80 m away. Behind it a puff covers the rest of this strip
+    // at about 420 m. A step between them should affect only the puff.
+    const close = { position: 0, opacity: 0, tint: null, blur: 0 };
+    const far = { position: 0.2, opacity: 1, tint: { color: '#e9976a', amount: 1 }, blur: 0 };
+    const profile = { enabled: true, range: 1000, blend: 'step', keys: [close, far] };
+    const warmth = (pixels, x) => {
+      const i = 4 * (40 * 128 + x);
+      return pixels[i] - pixels[i + 2];
+    };
+    picture.setHazeProfile(profile);
+    const cloudOnly = samplePaint(0);
+    profile.range = 300;
+    picture.setHazeProfile(profile);
+    const both = samplePaint(0);
+    const separate = Math.abs(warmth(cloudOnly, 64) - warmth(plain, 64)) < 4
+      && warmth(cloudOnly, 6) > warmth(plain, 6) + 50 && warmth(both, 64) > warmth(cloudOnly, 64) + 50;
+    output.textContent += `haze at the cloud and wall distances  ${separate ? 'PASS' : 'FAIL'}\n`;
+    // Blur the wall and the cloud equally to soften the silhouette, then
+    // restrict blur to the cloud so a sharp foreground stays sharp.
+    profile.range = 1000;
+    far.opacity = 0;
+    picture.setHazeProfile(profile);
+    const sharp = samplePaint(0);
+    far.blur = 0.5;
+    picture.setHazeProfile(profile);
+    const background = samplePaint(0);
+    close.blur = 0.5;
+    picture.setHazeProfile(profile);
+    const soft = samplePaint(0);
+    picture.setHazeProfile(null);
+    const off = samplePaint(0);
+    const edge = pixels => {
+      let peak = 0;
+      for (let i = 4 * (40 * 128 + 8); i < 4 * (40 * 128 + 32); i += 4) peak = Math.max(peak, pixels[i] - pixels[i + 4]);
+      return peak;
+    };
+    const blurOK = edge(soft) < edge(sharp) * 0.5 && edge(background) > edge(sharp) * 0.7
+      && plain.every((v, i) => Math.abs(v - off[i]) <= 1) && gl.getError() === gl.NO_ERROR;
+    output.textContent += `distance blur and restore  ${blurOK ? 'PASS' : 'FAIL'}  edge contrast ${[sharp, background, soft].map(edge)}\n`;
     picture.setPaint(2.5, 45);
   }
 

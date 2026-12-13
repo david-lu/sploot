@@ -5,7 +5,7 @@
 
 import * as THREE from 'three';
 import { fullscreenButton } from '../../demo/fullscreen';
-import { keepCameraClear } from './camera';
+import { chaseAimHeight, keepCameraClear } from './camera';
 import { SCENE_DEPTH_GLSL } from './cloudDepth';
 import nessaUrl from '../../monet/public/characters/nessa-glider.glb?url';
 import animationsUrl from '../../monet/public/animations/iglesias.glb?url';
@@ -22,10 +22,12 @@ import { ThreatRing } from './threat';
 import { Sky } from './sky';
 import { SunGlare } from './glare';
 import { Panel } from './panel';
+import { HAZE_BETA, validHazeProfile, type HazeProfile } from './haze';
+import { hazePanel } from './hazePanel';
 import { BRUSHWORK } from './brushstroke';
 import { CLEAR, HOUR_KEYS, type Look, setSunHeight, SKIES, skyLook, upgradeLighting } from './looks';
 import type { SkyPalette } from './paintsky';
-import { LOCAL_SHADOW_FADE, SHADOW_FROM, SKY_BLEND_TO } from './shadowColour';
+import { LOCAL_SHADOW_FADE, LOCAL_SHADOW_OPACITY, SHADOW_FROM } from './shadowColour';
 import { City, SATURATION as BUILDING_SATURATION } from './city';
 import { CitySolid } from './solid';
 import { EDGE_LAYER, SEE_THROUGH_LAYER, Picture, createRenderer } from './takram';
@@ -249,6 +251,7 @@ const picture = new Picture(renderer, scene, camera, skySun, import.meta.env.BAS
 const view = new WorldView(world);
 view.drawWispsAfterClouds(SEE_THROUGH_LAYER, {
   ...picture.wisps.uniforms,
+  ...picture.clouds.haze.uniforms,
   hazeBeta: picture.clouds.uniforms.get('hazeBeta')!,
   hazeFar: picture.clouds.uniforms.get('hazeFar')!,
   inCloud: picture.clouds.uniforms.get('inCloud')!,
@@ -606,6 +609,7 @@ const KEPT_ACROSS = new Set(['sick', 'help', 'anim', 'hud', 'fps', 'detail', 'dr
 const options = (() => {
   const o = {
     ...CLEAR, cloudPalette: 'Clear day', cloudRev: 2, shadowRev: 1, edgeRev: 1, skyRev: 2, buildingRev: 2, air: 12,
+    hazeProfile: null as HazeProfile | null,
     sick: false, help: true, anim: false, hud: true, fps: false, where: false,
     fov: 62, sound: true, volume: 0.8, shake: true,
   };
@@ -625,6 +629,7 @@ const options = (() => {
       if (typeof saved.sunHeight === 'number') Object.assign(o, skyLook(saved.sunHeight, ''));
     }
     Object.assign(o, saved);
+    if (!validHazeProfile(o.hazeProfile)) o.hazeProfile = null;
     // (The shade lighter than it was kept: once, over what was saved before.)
     if (saved.skyRev !== 2) { if (saved.skyFill === undefined || saved.skyFill === 2.2) o.skyFill = 3.2; o.skyRev = 2; }
     // (The buildings paler and less coloured than they were kept: once, over what was saved before.)
@@ -640,7 +645,6 @@ const SKY_KNOBS: Record<keyof Look, string> = {
   buildingTint: 'Building tint', buildingSat: 'Building saturation', exposureComp: 'Exposure compensation',
   autoExposure: 'Auto exposure', manualExposure: 'Fixed exposure', bloomOn: 'Bloom on',
   bloom: 'Bloom', punch: 'Film look', skyFill: 'Sky light',
-  shadowColour: 'Shadow colour', shadowTint: 'Shadow tint', shadowTintAmount: 'Shadow tint amount',
   shadowEven: 'Even shadows', ao: 'Ambient occlusion', aoRadius: 'Occlusion radius',
   sharp: 'Sharpness',
   edges: 'Building edges', edgeDebug: 'Red debug lines', edgeWidth: 'Line width',
@@ -649,9 +653,9 @@ const SKY_KNOBS: Record<keyof Look, string> = {
   gradeTint: 'Tint', gradeTintAmount: 'Tint amount',
   skySingle: 'Single colour', skyMid: 'Sky colour', skyZenith: 'Overhead', skyHorizon: 'Horizon',
   skyGlow: 'Sun glow', skyAnti: 'Opposite the sun',
-  localShadowFade: 'Local shadow fade',
-  matchShadowsToSky: 'Blend with sky', shadowSkyBlend: 'Shadow sky blend', lightSkyBlend: 'Light sky blend',
-  shadowByHeight: 'World height gradient',
+  localShadowFade: 'Local → sky distance', localShadowOpacity: 'Local shadow opacity',
+  matchShadowsToSky: 'Blend with sky', skyShadowDarkenFactor: 'Sky shadow darken factor',
+  lightSkyBlend: 'Light sky blend', shadowByHeight: 'World height gradient',
   haze: 'Haze', hazeShadows: 'Haze in shadows', glare: 'Sun glare',
   glareBloom: 'Glare bloom', glareWash: 'Glare wash-out', glareGhosts: 'Lens ghosts',
   cloudSharp: 'Screen resolution', cloudStrokes: 'Brush strokes', cloudStrokeSoft: 'Stroke softness',
@@ -670,7 +674,7 @@ const SKY_KNOBS: Record<keyof Look, string> = {
 };
 const SKY_KEYS = Object.keys(SKY_KNOBS) as (keyof Look)[];
 /** The look that's set, if it's one of those as it stands ('': none of them). */
-const skyNow = () => Object.keys(SKIES).find((n) => SKY_KEYS.every((k) => options[k] === SKIES[n][k])) ?? '';
+const skyNow = () => options.hazeProfile?.enabled ? '' : Object.keys(SKIES).find((n) => SKY_KEYS.every((k) => options[k] === SKIES[n][k])) ?? '';
 
 function lightWorld(dt = 0) {
   picture.light(sun, skyLight, dt, sunNear);
@@ -698,10 +702,7 @@ function applyOptions() {
   picture.skyLightScale = options.skyFill;
   picture.lightSoftness = options.lightSoftness;
   sun.shadow.intensity = sunNear.shadow.intensity = options.shadows ? options.shadowStrength : 0;
-  picture.shadowColour = options.shadowColour;
   picture.shadowEven = options.shadowEven;
-  picture.shadowTint.set(options.shadowTint);
-  picture.shadowTintAmount = options.shadowTintAmount;
   // Ambient occlusion (takram.ts: from the depth, on the sky light): how strong, how far it reaches (m).
   picture.ao.intensity = options.ao;
   picture.ao.radius = options.aoRadius;
@@ -711,8 +712,10 @@ function applyOptions() {
   picture.painted.setColours(options, options.skySingle);
   for (const picker of gradientPickers) picker.disabled = options.skySingle;
   LOCAL_SHADOW_FADE.value = options.localShadowFade;
+  LOCAL_SHADOW_OPACITY.value = options.localShadowOpacity;
   for (const control of skyBlendControls) control.disabled = !options.matchShadowsToSky;
-  picture.shadowSkyBlend.value = options.matchShadowsToSky ? options.shadowSkyBlend : 0;
+  picture.skyShadows.value = options.matchShadowsToSky;
+  picture.skyShadowDarkenFactor.value = options.skyShadowDarkenFactor;
   picture.lightSkyBlend.value = options.matchShadowsToSky ? options.lightSkyBlend : 0;
   picture.shadowByHeight.value = options.shadowByHeight;
   view.setWispSun(skySun);
@@ -734,7 +737,8 @@ function applyOptions() {
   // The clouds (takram's: their quality preset first, as it sets much of the rest).
   // The clouds (cloudvol.ts) and the haze: at 100%, about half of what's 45 km off gone into it.
   picture.clouds.setLook({ density: options.cloudDensity });
-  picture.clouds.setHaze(1.5e-5 * options.haze, options.draw);
+  picture.clouds.setHaze(HAZE_BETA * options.haze, options.draw);
+  picture.setHazeProfile(options.hazeProfile);
   picture.clouds.shadowLight = sun;
   picture.clouds.setEdgeSoftness(options.cloudEdgeSoft);
   picture.clouds.strokes = options.cloudStrokes; picture.clouds.strokeSoft = options.cloudStrokeSoft; picture.clouds.bands = options.cloudBands;
@@ -770,6 +774,8 @@ let mouseLook: HTMLInputElement;
   const preset = panel.section('Preset');
   panel.choice(preset, { label: 'Look', tip: 'Set the full picture, including sky colours, pencil lines, cloud brushwork, lighting and updrafts. Camera, readouts and sound stay as you set them.', value: skyNow(), choices: Object.keys(SKIES), set: (name) => {
     Object.assign(options, SKIES[name], { cloudPalette: name });
+    if (options.hazeProfile) options.hazeProfile.enabled = false;
+    showHaze();
     for (const k of SKY_KEYS) panel.show(SKY_KNOBS[k], SKIES[name][k]);
     applyOptions();
   } });
@@ -800,7 +806,7 @@ let mouseLook: HTMLInputElement;
   const share = panel.section('Share');
   panel.button(share, { label: 'Copy link to here', tip: 'Copy a link to the current position and camera view.', click: () => void copyLink() });
   const picture = panel.section('Picture');
-  panel.number(picture, { label: SKY_KNOBS.draw, tip: 'How far you can see (m): past it everything is lost in the haze, and isn\'t drawn. Lower is quicker.', value: options.draw, min: 1500, max: 16000, step: 250, reset: 7000, format: (v) => `${Math.round(v)} m`, set: (v) => { options.draw = v; applyOptions(); } });
+  panel.number(picture, { label: SKY_KNOBS.draw, tip: 'How far you can see (m): past it everything is lost in the haze, and isn\'t drawn. Lower is quicker.', value: options.draw, min: 1500, max: 16000, step: 250, reset: 7000, format: (v) => `${Math.round(v)} m`, set: (v) => { options.draw = v; showHaze(); applyOptions(); } });
   panel.toggle(picture, { label: SKY_KNOBS.paintedWalls, tip: 'Paint each building with broad washes of colour and bring out the worn plaster up close.', value: options.paintedWalls, set: (v) => { options.paintedWalls = v; applyOptions(); } });
   panel.number(picture, {
     label: SKY_KNOBS.washWidth, value: options.washWidth, min: 0.25, max: 2, step: 0.05, reset: CLEAR.washWidth,
@@ -831,9 +837,6 @@ let mouseLook: HTMLInputElement;
   panel.number(picture, { label: SKY_KNOBS.bloom, tip: 'The glow round what\'s far brighter than the rest (the sun, mostly)', value: options.bloom, min: 0, max: 2, step: 0.01, reset: 0.05, format: (v) => v.toFixed(2), set: (v) => { options.bloom = v; applyOptions(); } });
   panel.number(picture, { label: SKY_KNOBS.punch, tip: 'AgX\'s look: 0 is its deliberately flat base, 100% its Punchy look (more contrast and colour, as it\'s meant to be seen)', value: options.punch, min: 0, max: 1.5, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.punch = v; applyOptions(); } });
   panel.number(picture, { label: SKY_KNOBS.skyFill, tip: 'How strong the sky\'s blue light in the shade is, against takram\'s (100%: its physical sky alone, which leaves shade nearly black)', value: options.skyFill, min: 0.5, max: 5, step: 0.05, reset: CLEAR.skyFill, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.skyFill = v; applyOptions(); } });
-  panel.number(picture, { label: SKY_KNOBS.shadowColour, tip: 'Saturation of the skylight in distant shadows. At 100% the renderer uses the measured sky colour before tinting.', value: options.shadowColour, min: 0, max: 3, step: 0.05, reset: CLEAR.shadowColour, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.shadowColour = v; applyOptions(); } });
-  panel.colour(picture, { label: SKY_KNOBS.shadowTint, tip: 'The colour of the skylight in shade. Nearby buildings keep the local colour of the paint. Their shadows gradually take on the sky tint with distance.', value: options.shadowTint, set: (v) => { options.shadowTint = v; applyOptions(); } });
-  panel.number(picture, { label: SKY_KNOBS.shadowTintAmount, tip: 'At 0% the sky supplies the colour of distant shadows. At 100% they take the chosen tint.', value: options.shadowTintAmount, min: 0, max: 1, step: 0.05, reset: CLEAR.shadowTintAmount, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.shadowTintAmount = v; applyOptions(); } });
   panel.number(picture, { label: SKY_KNOBS.shadowEven, tip: 'How evenly the sky lights different surfaces. At 100% a wall and a roof receive the same fill. At 0% each receives light according to the direction it faces.', value: options.shadowEven, min: 0, max: 1, step: 0.05, reset: CLEAR.shadowEven, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.shadowEven = v; applyOptions(); } });
   panel.number(picture, { label: SKY_KNOBS.ao, tip: 'How dark the corners, the floors under the slabs and the gaps between buildings go, in the sky\'s light (100%); above it, in the sun\'s too. 0: off', value: options.ao, min: 0, max: 2, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.ao = v; applyOptions(); } });
   panel.number(picture, { label: SKY_KNOBS.aoRadius, tip: 'How far the occlusion reaches from what casts it (m)', value: options.aoRadius, min: 0.5, max: 20, step: 0.5, reset: 2, format: (v) => `${v.toFixed(1)} m`, set: (v) => { options.aoRadius = v; applyOptions(); } });
@@ -865,23 +868,26 @@ let mouseLook: HTMLInputElement;
     skyPicker('skyGlow', 'The glow around the sun and along the horizon facing it.'),
     skyPicker('skyAnti', 'The tint on the horizon facing away from the sun.'),
   );
-  panel.number(heavens, { label: SKY_KNOBS.haze, tip: 'How thick the haze is: what swallows the far buildings and the far clouds', value: options.haze, min: 0, max: 100, step: 0.5, reset: CLEAR.haze, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.haze = v; applyOptions(); } });
-  panel.number(heavens, { label: SKY_KNOBS.hazeShadows, tip: 'How much more the haze takes the shadows than the lights, as a painter’s atmospheric perspective: the darks lift toward the sky’s colour sooner, the lights hold (0: evenly)', value: options.hazeShadows, min: 0, max: 3, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.hazeShadows = v; applyOptions(); } });
-  panel.slider(heavens, {
-    label: SKY_KNOBS.localShadowFade, value: options.localShadowFade, min: 100, max: 5000, step: 20, suffix: ' m',
-    tip: `Raise this to keep the surface colour and contrast in shadows farther away. The fade starts at ${SHADOW_FROM} m and ends at this distance. Sky blend stays independent.`,
-    set: (v) => { options.localShadowFade = v; applyOptions(); },
+  panel.percentSlider(heavens, {
+    label: SKY_KNOBS.localShadowOpacity, value: options.localShadowOpacity,
+    tip: 'How strongly nearby shadows darken the surface’s own colour.',
+    set: (v) => { options.localShadowOpacity = v; applyOptions(); },
   });
   panel.toggle(heavens, {
     label: SKY_KNOBS.matchShadowsToSky, value: options.matchShadowsToSky,
-    tip: `Mix sky colours into distant buildings. The effect starts at ${SHADOW_FROM} m and reaches full strength at ${SKY_BLEND_TO} m.`,
+    tip: 'Fade from local shadows to sky shadows with distance. Turn off for local shadows everywhere and no added sky colour in the light.',
     set: (v) => { options.matchShadowsToSky = v; applyOptions(); },
   });
   skyBlendControls.push(
+    panel.slider(heavens, {
+      label: SKY_KNOBS.localShadowFade, value: options.localShadowFade, min: 100, max: 20000, step: 20, suffix: ' m',
+      tip: `Shadows are fully local up to ${SHADOW_FROM} m and fully sky-coloured at this distance. Raise it to keep local colour farther away.`,
+      set: (v) => { options.localShadowFade = v; applyOptions(); },
+    }),
     panel.percentSlider(heavens, {
-      label: SKY_KNOBS.shadowSkyBlend, value: options.shadowSkyBlend,
-      tip: 'How much sky colour reaches shaded walls and cast shadows. Midtones use a mix of both sliders.',
-      set: (v) => { options.shadowSkyBlend = v; applyOptions(); },
+      label: SKY_KNOBS.skyShadowDarkenFactor, value: options.skyShadowDarkenFactor,
+      tip: 'Darken the sky colour mixed into shadows. At 0% it keeps its brightness. Sunlit surfaces and the sky stay unchanged.',
+      set: (v) => { options.skyShadowDarkenFactor = v; applyOptions(); },
     }),
     panel.percentSlider(heavens, {
       label: SKY_KNOBS.lightSkyBlend, value: options.lightSkyBlend,
@@ -898,6 +904,7 @@ let mouseLook: HTMLInputElement;
   panel.number(heavens, { label: SKY_KNOBS.glareBloom, tip: 'Looking toward the sun: how strong the bloom round it over the picture is', value: options.glareBloom, min: 0, max: 3, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.glareBloom = v; applyOptions(); } });
   panel.number(heavens, { label: SKY_KNOBS.glareWash, tip: 'Looking straight into the sun: how much the whole picture is washed out', value: options.glareWash, min: 0, max: 2, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.glareWash = v; applyOptions(); } });
   panel.number(heavens, { label: SKY_KNOBS.glareGhosts, tip: 'How strong the faint rings strung across the picture from the sun are', value: options.glareGhosts, min: 0, max: 4, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.glareGhosts = v; applyOptions(); } });
+  const showHaze = hazePanel(panel, options, applyOptions);
   const clouds = panel.section('Clouds');
   // (takram's volumetric clouds, shaped by soar's own: the caps over the updrafts, the heaps, the sea below.)
   panel.toggle(clouds, { label: SKY_KNOBS.cloudSharp, tip: 'The clouds drawn at the screen\'s own resolution, not the page\'s: on a sharp (Retina) screen twice as fine each way, so their edges against the sky aren\'t blocky. Slower: up to four times the clouds\' work', value: options.cloudSharp, set: (v) => { options.cloudSharp = v; applyOptions(); } });
@@ -1025,7 +1032,7 @@ const CAMERA_TURNS = 5, CAMERA_ABOVE = 0.2;
 const CAMERA_LEVELS = 2.5;
 /** How long (s) after she takes off the flight camera takes to come up to its full turning rate. */
 const CAMERA_SETTLES = 1.2;
-const eased = { pos: new THREE.Vector3(), q: new THREE.Quaternion(), hers: false, since: 0, settle: 0, roll: 0, dist: 5, lift: 0.55, follow: 20, init: false };
+const eased = { pos: new THREE.Vector3(), q: new THREE.Quaternion(), hers: false, since: 0, settle: 0, roll: 0, dist: 5, lift: 0.55, follow: 20, aimY: 0, init: false };
 function placeCamera(dt: number) {
   const flying = flyer.mode === 'flying';
   // Coming round from a tumble, it follows her gently at first and catches up
@@ -1109,11 +1116,16 @@ function placeCamera(dt: number) {
     target = new THREE.Vector3(at[0], at[1] + eased.lift, at[2]);
   }
   const want = target.clone().addScaledVector(look, -eased.dist);
-  if (!eased.init) { eased.pos.copy(want); eased.init = true; }
+  if (!eased.init) { eased.pos.copy(want); eased.aimY = target.y; eased.init = true; }
   // Close behind, tracked tightly; the follow lags only a little at speed.
   // (In the air it keeps up with her all the same: only where it looks from eases. On the ground she isn't going anywhere.)
   // (Noclip, it's fixed to her: at those speeds any lag is her left behind or run into.)
-  eased.pos.lerp(want, flyer.noclip ? 1 : flying ? 1 - Math.exp(-eased.follow * dt) : k(eased.follow));
+  const follow = flyer.noclip ? 1 : flying ? 1 - Math.exp(-eased.follow * dt) : k(eased.follow);
+  eased.pos.lerp(want, follow);
+  if (!flyer.noclip && (flyer.mode === 'air' || flyer.mode === 'ground')) {
+    target.y = chaseAimHeight(eased.aimY, target.y, follow);
+  }
+  eased.aimY = target.y;
   if (!flyer.noclip) keepCameraClear(world, target, eased.pos, flyer.mode === 'ground' ? at[1] - flyer.hip : undefined);
   camera.position.copy(eased.pos);
   if (flying) {
@@ -1144,7 +1156,7 @@ let hurtFlash = 0;
 const hud = { alt: $('alt'), spd: $('spd'), vs: $('vs'), glide: $('glide'), plat: $('plat'), state: $('state') };
 const help = $('help');
 // Only show actions that apply now. The target marker already prompts for a swoop.
-const onFoot = [['WASD', 'Move'], ['Shift', 'Sprint'], ['Space', 'Jump'], ['F', 'Strike']] as const;
+const onFoot = [['WASD', 'Move'], ['Shift', 'Sprint'], ['Space', 'Jump / climb'], ['F', 'Strike']] as const;
 const hints = {
   keys: {
     ground: [...onFoot, ['Drag', 'Look'], ['Esc', 'Pause']],
@@ -1155,7 +1167,7 @@ const hints = {
     noclip: [['WASD', 'Move'], ['E/Q', 'Up / down'], ['Shift', 'Fast'], ['C', 'Slow']],
   },
   pad: {
-    ground: [['LS', 'Move'], ['RT/R2', 'Sprint'], ['A/×', 'Jump'], ['X/□', 'Strike'], ['RS', 'Look'], ['Menu', 'Pause']],
+    ground: [['LS', 'Move'], ['RT/R2', 'Sprint'], ['A/×', 'Jump / climb'], ['X/□', 'Strike'], ['RS', 'Look'], ['Menu', 'Pause']],
     air: [['A/×', 'Open wingsuit']],
     flying: [['LS', 'Dive / flare / bank'], ['RT/R2', 'Tuck'], ['LT/L2', 'Brake / land']],
     crashed: [['LS', 'Recover'], ['D-pad ←', 'Respawn']],
@@ -1225,6 +1237,7 @@ function hudNumbers(v: readonly number[], hs: number) {
 }
 function stateText() {
   if (flyer.noclip) return 'Noclip';
+  if (flyer.climb) return 'Climbing';
   if (flyer.mode === 'ground') return 'On foot';
   if (flyer.mode === 'crashed') return 'Out cold…';
   if (flyer.mode === 'air') return 'In the air';
@@ -1274,7 +1287,7 @@ function hudEvents(dt: number) {
 let execTarget: Gunner | null = null, executing: Gunner | null = null;
 /** Brief impact slowdown, easing back up to speed as she leaves the robot. */
 const HIT_STOP = 0.24, HIT_STOP_PACE = 0.2;
-let hitStop = 0;
+let hitStop = 0, hitStopLength = HIT_STOP;
 const threat = new ThreatRing();
 document.body.appendChild(threat.el);
 const markerEl = document.createElement('div');
@@ -1419,12 +1432,12 @@ function frame(now: number) {
   showPace(now, now - last);
   // (soar.timeScale slows everything down, to watch an animation: soar.timeScale = 0.1 in the console.)
   keepPace((now - last) / 1000);
-  // (An execution's blow landing: a moment of slow motion, the hit felt. Counted in real time.)
+  // Hold a hit briefly, then ease back up to speed. Counted in real time.
   const seconds = Math.min(0.1, (now - last) / 1000);
   if (hitStop > 0) hitStop = Math.max(0, hitStop - seconds);
   const pad = readController(seconds);
   const held = heldControls(keys, pad);
-  const pace = 1 - (1 - HIT_STOP_PACE) * THREE.MathUtils.smoothstep(hitStop, 0, HIT_STOP);
+  const pace = 1 - (1 - HIT_STOP_PACE) * THREE.MathUtils.smoothstep(hitStop, 0, hitStopLength);
   const dt = paused || waitingForCity ? 0 : seconds * timeScale.value * pace;
   last = now;
   clock += dt;
@@ -1494,18 +1507,29 @@ function frame(now: number) {
     // (An execution's finisher kills it outright: sparks off it, the blow heard hard, and a moment of slow motion.)
     if (flyer.strike && executing) {
       const power = flyer.strike.dropkick;
-      gunners.kill(executing, flyer.pos, power);
+      gunners.kill(executing, flyer.pos, power, flyer.strike.blow);
       if (flyer.chainCount >= 2) banner(`Chain ×${flyer.chainCount}`, 1.2);
       const g = executing.pos, d = flyer.strike.dir;
       effects.hit([g[0] - d[0] * 0.3, g[1] + 1.3, g[2] - d[2] * 0.3], [d[0], 0.4, d[2]], 1.4 + 0.8 * power);
       sound.play('hit', 1); sound.play('slam', 0.7 + 0.3 * power, { delay: 0.05 });
-      shake.boom = Math.max(shake.boom, 0.35 + 0.15 * power);
-      hitStop = HIT_STOP;
-    } else if (flyer.strike && gunners.hit(flyer.strike.at, flyer.strike.dir, REACH, flyer.strike.target)) sound.play('hit');
+      shake.boom = Math.max(shake.boom, 0.45 + 0.15 * power);
+      hitStop = hitStopLength = HIT_STOP;
+    } else if (flyer.strike) {
+      const { at, dir, target, blow } = flyer.strike;
+      const hit = gunners.hit(at, dir, REACH, target, blow);
+      if (hit) {
+        const [x, y, z] = hit.pos, hard = hit.down ? 1.2 : blow === 'punch' ? 0.65 : 0.9;
+        effects.hit([x - dir[0] * 0.3, y + 1.1, z - dir[2] * 0.3], [dir[0], 0.25, dir[2]], hard);
+        sound.play('hit', Math.min(1, hard + 0.2));
+        if (hit.down) sound.play('slam', 0.55, { delay: 0.04 });
+        shake.boom = Math.max(shake.boom, 0.32 * hard);
+        hitStop = hitStopLength = 0.09 * hard;
+      }
+    }
     // (A bolt that's gone past her close without finding her: the whiz of it going by.)
     if (flyer.mode !== 'crashed') nearMisses();
     // And they're solid: on her feet she's stopped by one (walked round, not through); flying into one knocks her down.
-    if (flyer.mode !== 'crashed' && !flyer.execution) {
+    if (flyer.mode !== 'crashed' && !flyer.execution && !flyer.climb) {
       const inWay = gunners.touching(flyer.pos, 0.35, flyer.pos[1] - flyer.hip, HERO_HEIGHT);
       if (inWay && flyer.mode === 'flying') flyer.knock('Flew into a gunner');
       else if (inWay) { flyer.pos[0] += inWay.push[0]; flyer.pos[2] += inWay.push[1]; }
@@ -1580,6 +1604,7 @@ setInterval(() => {
     `sprint${bar(s.sprint * (1 - s.jump - s.fall) * (1 - s.suit))} ${s.sprint.toFixed(2)}`,
     `jump  ${bar(s.jump * (1 - s.suit))} ${s.jump.toFixed(2)}`,
     `leap  ${bar(s.leap * (1 - s.suit))} ${s.leap.toFixed(2)}`,
+    `climb ${bar(s.climb)} ${s.climb.toFixed(2)}`,
     `fall  ${bar(s.fall * (1 - s.suit))} ${s.fall.toFixed(2)}`,
     `land  ${bar(s.land)} ${s.land.toFixed(2)}  ${flyer.landing}${flyer.landSpeed ? ' ' + Math.round(flyer.landSpeed * 3.6) + ' km/h' : ''}`,
     `roll  ${bar(s.roll)} ${s.roll.toFixed(2)}`,

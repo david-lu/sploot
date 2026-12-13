@@ -1,4 +1,4 @@
-import { Box3, type InstancedMesh, Mesh, MeshLambertMaterial, SkinnedMesh, Texture, TextureLoader, Vector3 } from 'three';
+import { Box3, type InstancedMesh, Matrix4, Mesh, MeshLambertMaterial, SkinnedMesh, Texture, TextureLoader, Vector3 } from 'three';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { SOLDIER_LAYER } from '../src/actorShadows';
 import { GUNNER_HEIGHT, HERO_HEIGHT } from '../src/figureSize';
@@ -195,7 +195,7 @@ describe('the rooftop soldiers', () => {
     for (let i = 0; i < 240 && !f.strike; i++) f.step(keys(), DT);
     bodies.update(crew, eye, DT);
     const start = joint('pelvis');
-    crew.kill(g, f.pos, f.strike!.dropkick);
+    crew.kill(g, f.pos, f.strike!.dropkick, f.strike!.blow);
     bodies.update(crew, eye, DT);
     expect(joint('pelvis').distanceTo(start)).toBeLessThan(0.001);
     for (let i = 0; i < 120; i++) {
@@ -203,15 +203,34 @@ describe('the rooftop soldiers', () => {
       if (i % 2) bodies.update(crew, eye, DT * 2);
     }
     const travel = joint('pelvis').sub(start);
-    expect(travel.x).toBeGreaterThan(22);
-    expect(travel.y).toBeGreaterThan(3);
+    expect(travel.x).toBeGreaterThan(31);
+    expect(travel.y).toBeGreaterThan(6);
     expect(Math.abs(travel.z)).toBeLessThan(1);
     crew.reset();
     expect(g.launch).toBe(0);
   });
 
-  it('falls from the last pose, drops the prop and retains the resting pose across pool reuse', () => {
+  it.each([
+    ['punch', 3, 0.5], ['kick', 4.8, 1.1], ['uppercut', 3, 2.1],
+  ] as const)('throws a soldier away from a %s execution before it hits the roof', (blow, distance, rise) => {
     const crew = new Gunners(roof), g = crew.gunners[0];
+    bodies.update(crew, eye, DT);
+    const start = joint('pelvis');
+    crew.kill(g, [0, 41, 1], 0, blow);
+    bodies.update(crew, eye, DT);
+    for (let i = 0; i < 48; i++) {
+      Ragdoll.stepAll(DT, bodies.ragdolls);
+      bodies.update(crew, eye, DT);
+    }
+    const travel = joint('pelvis').sub(start);
+    expect(-travel.z).toBeGreaterThan(distance);
+    expect(travel.y).toBeGreaterThan(rise);
+    expect(Math.abs(travel.x)).toBeLessThan(0.4);
+  });
+
+  it('falls from the last pose, drops the prop and retains the resting pose across pool reuse', () => {
+    // Leave room for the throw and slide to finish on the roof.
+    const crew = new Gunners({ ...roof, blocks: [{ kind: 'rock', min: [-8, 0, -32], max: [8, 40, 32] }] }), g = crew.gunners[0];
     g.yaw = 0;
     bodies.update(crew, eye, DT);
     const hand = joint('hand_l');
@@ -244,6 +263,39 @@ describe('the rooftop soldiers', () => {
     expect(bodies.ragdolls).toHaveLength(0);
   });
 
+  it('keeps a retreating soldier facing the player as it switches from a stand-in to a rig', () => {
+    const crew = new Gunners(roof), g = crew.gunners[0];
+    g.look = 0;
+    crew.step({ pos: [0, 41, -3], vel: [0, 0, 0], mode: 'ground' }, DT);
+    expect(g.speed).toBe(BACK_OFF);
+
+    distant.update({ nearby: [g], riggedCount: 0 });
+    const matrix = new Matrix4();
+    (distant.group.children[0] as InstancedMesh).getMatrixAt(0, matrix);
+    expect(new Vector3(0, 0, 1).transformDirection(matrix).z).toBeCloseTo(-1);
+
+    bodies.update(crew, eye, DT);
+    expect(bodies.group.children[0].getWorldDirection(new Vector3()).z).toBeCloseTo(-1);
+  });
+
+  it('faces the player when a combo target reuses a fallen soldier’s rig', () => {
+    const crew = new Gunners(roof), first = crew.gunners[0];
+    first.yaw = Math.PI;
+    bodies.update(crew, eye, DT);
+    crew.kill(first, [0, 41, -1]);
+    bodies.update(crew, eye, DT);
+
+    const next = new Gunners(roof), target = next.gunners[0];
+    next.pin(target);
+    next.step({ pos: [0, 41, -3], vel: [0, 0, 0], mode: 'air', executing: true }, DT);
+    bodies.update(next, eye, DT);
+
+    // A correct yaw alone can still leave the model facing backwards.
+    const rig = bodies.group.children[0];
+    expect(rig.getWorldDirection(new Vector3()).z).toBeCloseTo(-1);
+    expect(rig.getObjectByName('Head')!.getWorldDirection(new Vector3()).z).toBeLessThan(-0.8);
+  });
+
   it('clears active and offscreen falls on reset so the same soldier can stand and fall again', () => {
     const crew = new Gunners(roof), g = crew.gunners[0];
     for (const leave of [false, true]) {
@@ -272,7 +324,8 @@ describe('the rooftop soldiers', () => {
     for (let i = 0; i < 120 * 3; i++) {
       Ragdoll.stepAll(DT, bodies.ragdolls);
       if (i % 2) bodies.update(crew, eye, DT * 2);
-      if (i === 143) expect(joint('pelvis').y).toBeLessThan(38);
+      if (i === 95) expect(joint('pelvis').z).toBeLessThan(-17);
+      if (i === 191) expect(joint('pelvis').y).toBeLessThan(38);
     }
     expect(bodies.ragdolls).toHaveLength(0);
     expect(bodies.group.children.some(o => o.visible)).toBe(false);

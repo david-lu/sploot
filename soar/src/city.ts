@@ -732,7 +732,7 @@ const EDGE_UNIFORMS = {
 
 /**
  * The edges' material: a pencil stroke along each, lit as the buildings are (three.js's Lambert, by the sun, the sky's
- * light and the sun's shadows). The two visible faces supply the colour and their bevel catches the light.
+ * light and the sun's shadows). Outside corners catch light on a bevel. Inside corners average the two lit faces.
  * Debug mode draws the strokes in red. Both are `width` page pixels wide and fade over the last third of `reach` so they
  * don't pop.
  *
@@ -762,6 +762,7 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
       .replace('void main() {', /* glsl */ `
         attribute vec4 m0, m1, m2, m3;
         attribute vec3 b, otherNormal;
+        flat varying vec4 vInnerFace; // second normal and whether the corner folds inward
         #ifdef USE_MAP
           attribute vec4 uvStart, uvEnd;
           flat varying vec4 vUvStart, vUvEnd;
@@ -798,16 +799,28 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
           vec3 first = normalize(toView * objectNormal), second = normalize(toView * otherNormal);
           // These dot products are constant along the edge. Their ratio gives the
           // relative projected area of equal patches on the two faces.
-          vec2 facing = vec2(dot(first, -va.xyz), dot(second, -va.xyz));
+          vec3 toEye = isOrthographic ? vec3(0.0, 0.0, 1.0) : -va.xyz;
+          vec2 facing = vec2(dot(first, toEye), dot(second, toEye));
           vec3 bevel = first + second;
           // Opposite faces of a thin wall have no bisector. Use the face we can see.
-          vec3 transformedNormal = dot(bevel, bevel) > 0.04 ? normalize(bevel) : (facing.x >= facing.y ? first : second);`)
+          vec3 transformedNormal = dot(bevel, bevel) > 0.04 ? normalize(bevel) : (facing.x >= facing.y ? first : second);
+          // The segment follows the first triangle's winding. Swapping the faces
+          // reverses both the cross product and the segment, preserving the sign.
+          bool concave = dot(cross(objectNormal, otherNormal), normalize(b - position)) < -1e-5;
+          // A ridge can form a silhouette. A recess is hidden as soon as
+          // either wall turns away from the camera.
+          bool hidden = (concave ? min(facing.x, facing.y) : max(facing.x, facing.y)) <= 0.0;
+          vInnerFace = vec4(second, concave ? 1.0 : 0.0);`)
+      .replace('#include <normal_vertex>', /* glsl */ `
+          // Keep the common shadow bias and wobble independent of face order.
+          // Lighting and visibility use the individual normals.
+          vNormal = concave ? first : transformedNormal;`)
       .replace('#include <project_vertex>', /* glsl */ `
           float worldLength = length((modelMatrix * inst * vec4(b - position, 0.0)).xyz);
           vSeed = fract(sin(dot(position + b * 1.7, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
           float near = -0.05, startT = 0.0, endT = 1.0;
           vec4 mvPosition;
-          if (va.z > near && vb.z > near) { mvPosition = va; gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vFade = 0.0; vScreen = vec4(0.0); vSway = vec3(0.0); vSide = vec2(0.0); }
+          if (hidden || (va.z > near && vb.z > near)) { mvPosition = va; gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vFade = 0.0; vScreen = vec4(0.0); vSway = vec3(0.0); vSide = vec2(0.0); }
           else {
             if (va.z > near) { startT = (va.z - near) / (va.z - vb.z); va = mix(va, vb, startT); }
             if (vb.z > near) { endT = (va.z - near) / (va.z - vb.z); vb = mix(va, vb, endT); }
@@ -850,11 +863,15 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
           vAlong = edgeT * worldLength;`)
       .replace('#include <worldpos_vertex>', /* glsl */ `
           vec4 worldPosition = modelMatrix * inst * vec4(mix(position, b, edgeT), 1.0);`);
+    // Wrap Lambert and surfaceShadows in a function so a concave stroke can
+    // shade each texel with its own normal before blending in linear space.
     shader.fragmentShader = shader.fragmentShader
       .replace('void main() {', /* glsl */ `
+        #define CITY_EDGE
         uniform float width, ratio, debug, sketch, wobble, saturation;
         uniform vec3 debugColour;
         uniform sampler2D strokeMap;
+        flat varying vec4 vInnerFace;
         varying vec4 vScreen;
         varying vec3 vSway;
         uniform float after;
@@ -870,6 +887,22 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
           vec2 suv = px / uRes;
           return sceneDistance(suv);
         }
+        // Check the surface actually drawn at a depth texel against the plane
+        // of the adjoining face. Either face can be closer than the seam itself,
+        // especially at a grazing angle. Allow a pixel for MSAA depth resolve.
+        float faceAt(vec2 px, float side) {
+          vec2 uv = (floor(px) + 0.5) / uRes;
+          float depth = sceneViewDepth(uv);
+          if (depth >= 1e8) return 0.0;
+          vec3 ray = (uProjInv * vec4(uv * 2.0 - 1.0, 0.0, 1.0)).xyz;
+          vec3 point = isOrthographic ? vec3(ray.xy, -depth) : ray * (-depth / ray.z);
+          float pixel = 2.0 * uProjInv[1][1] * (isOrthographic ? 1.0 : depth) / uRes.y;
+          vec3 delta = point + vViewPosition;
+          float first = abs(dot(vNormal, delta)), second = abs(dot(vInnerFace.xyz, delta));
+          // The centre texel can resolve to either of the two faces.
+          float gap = side > 0.0 ? first : (side < 0.0 ? second : min(first, second));
+          return 1.0 - smoothstep(0.6 * pixel + 0.001, 1.2 * pixel + 0.002, gap);
+        }
         /**
          * Whether the edge is seen here: the spine test (Cole and Finkelstein's, for stylized lines). Not this pixel's
          * own depth, which belongs to whatever face the stroke lies over, but the edge's: at the place on the edge
@@ -880,6 +913,14 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
           if (after < 0.5) return 1.0;
           vec3 s = vScreen.xyz / vScreen.w;
           vec2 spine = gl_FragCoord.xy - vSide * s.x;
+          if (vInnerFace.w > 0.5) {
+            // With both faces front-facing, the first lies to the left of
+            // the directed edge. Stay within one depth texel of the centre
+            // so a narrow obstruction can't fall between the samples.
+            vec2 offset = 0.95 * vSide;
+            float sides = min(faceAt(spine + offset, 1.0), faceAt(spine - offset, -1.0));
+            return min(sides, faceAt(spine, 0.0));
+          }
           // (The edge's own place, between its ends in the world, and how far that is: exact all along, where the
           // distances of its ends blended wouldn't be on a long edge passing close.)
           float edge = length(vViewPosition), t = 0.15 + edge * 0.006, far = 0.0;
@@ -936,11 +977,21 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
           // (The paper's tooth.)
           return a;
         }
+        vec3 shadeFace(vec3 normal, vec3 texel) {`)
+      .replace('#include <logdepthbuf_fragment>', '')
+      .replace('#include <map_fragment>', 'diffuseColor.rgb *= texel;')
+      .replace('#include <color_fragment>', BUILDING_COLOUR)
+      .replace('#include <normal_fragment_begin>', '')
+      .replace('#include <opaque_fragment>', /* glsl */ `
+          return outgoingLight;
+        }
         void main() {
           if (vFade <= 0.0) discard;
           float coverage = stroke() * vFade * seen();
-          if (coverage < 0.01) discard;`)
-      .replace('#include <map_fragment>', /* glsl */ `
+          if (coverage < 0.01) discard;
+          #include <logdepthbuf_fragment>
+          bool concave = vInnerFace.w > 0.5;
+          vec3 first = vec3(1.0), second = vec3(1.0);
           #ifdef USE_MAP
             // Follow the actual edge in perspective. The pencil can run past a corner,
             // but that extra length mustn't stretch the concrete texture along the line.
@@ -948,14 +999,20 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
             float t = x * vSurface.y / mix(vSurface.z, vSurface.y, x);
             vec4 coords = mix(vUvStart, vUvEnd, t);
             vec4 a = texture2D(map, coords.xy), b = texture2D(map, coords.zw);
-            vec2 weights = vec2(1.0 - vSurface.x, vSurface.x) * vec2(a.a, b.a);
-            float alpha = weights.x + weights.y;
-            coverage *= smoothstep(0.25, 0.75, alpha);
-            diffuseColor.rgb *= (a.rgb * weights.x + b.rgb * weights.y) / max(alpha, 1e-5);
-          #endif`)
-      .replace('#include <color_fragment>', BUILDING_COLOUR)
-      .replace('#include <opaque_fragment>', /* glsl */ `
-          #include <opaque_fragment>
+            if (concave) {
+              coverage *= smoothstep(0.25, 0.75, min(a.a, b.a));
+              first = a.rgb;
+              second = b.rgb;
+            } else {
+              vec2 weights = vec2(1.0 - vSurface.x, vSurface.x) * vec2(a.a, b.a);
+              float alpha = weights.x + weights.y;
+              coverage *= smoothstep(0.25, 0.75, alpha);
+              first = (a.rgb * weights.x + b.rgb * weights.y) / max(alpha, 1e-5);
+            }
+          #endif
+          vec3 colour = shadeFace(normalize(vNormal), first);
+          if (concave) colour = 0.5 * (colour + shadeFace(vInnerFace.xyz, second));
+          gl_FragColor.rgb = colour;
           // Pencil pressure changes coverage. Keep the corner's full Lambert colour.
           gl_FragColor.a = debug > 0.5 ? coverage : coverage * (1.38 - 0.38 * coverage);
           if (debug > 0.5) gl_FragColor.rgb = debugColour;`);

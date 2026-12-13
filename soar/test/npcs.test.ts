@@ -509,6 +509,47 @@ describe('her melee', () => {
     expect(landed).toBe(ATTACKS.length);
   });
 
+  it('drives the target back on each punch, then throws it clear with the finishing kick', () => {
+    const f = standing(), crew = new Gunners(town), g = crew.gunners[0];
+    f.opponents = crew;
+    g.pos = [0, 60, 2.5]; g.look = 0;
+    const contacts: number[] = [];
+    for (let i = 0; i < 300 && !g.down; i++) {
+      f.step(keys({ melee: i % 24 === 0 }), DT);
+      crew.step(f.gunnerTarget, DT);
+      if (!f.strike) continue;
+      const { at, dir, target, blow } = f.strike;
+      contacts.push(g.pos[2]);
+      expect(crew.hit(at, dir, REACH, target, blow)).toBe(g);
+      expect(g.pos[2]).toBe(contacts.at(-1));
+    }
+    expect(contacts).toHaveLength(3);
+    for (const i of [1, 2]) expect(contacts[i] - contacts[i - 1]).toBeCloseTo(1.05);
+    expect(g.down).toBe(DOWN);
+    steps(crew, f.gunnerTarget, 0.1, false);
+    const early = g.pos[2] - contacts[2];
+    expect(early).toBeGreaterThan(1.5);
+    expect(early).toBeLessThan(3);
+    steps(crew, f.gunnerTarget, 1, false);
+    expect(g.pos[2] - contacts[2]).toBeCloseTo(7.2);
+    expect(g.pos[0]).toBeCloseTo(0);
+    expect(g.knockback).toBeNull();
+    expect(crew.killed).toBe(0);
+  });
+
+  it('stops a recoverable knockdown at the edge and clears the motion on reset', () => {
+    const crew = new Gunners(town), g = crew.gunners[0];
+    g.pos = [13, 60, 0]; g.hp = 1;
+    crew.hit([12, 61, 0], [1, 0, 0], REACH, g, 'kick');
+    steps(crew, still([12, 61, 0]), 0.15, false);
+    expect(g.pos[0]).toBeGreaterThan(13);
+    expect(g.pos[0]).toBeLessThan(roof.max[0] - GIRTH);
+    expect(g.knockback).not.toBeNull();
+    crew.reset();
+    expect(g.knockback).toBeNull();
+    expect(g.pos).toEqual([0, 60, 0]);
+  });
+
   it('three blows put a gunner down; down, it neither shoots nor stands in the way; and it gets up again whole', () => {
     const g = new Gunners(town), n = g.gunners[0];
     const at: Vec3 = [n.pos[0], n.pos[1] + 1, n.pos[2] - 1.2], toward: Vec3 = [0, 0, 1];

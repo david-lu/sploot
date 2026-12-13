@@ -3,6 +3,7 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { Pose } from '../../monet/src/rig';
 import { UAL2_BONES } from './clips';
 import { GUNNER_SCALE } from './figureSize';
+import type { Blow } from './npcs';
 import { PROP_GROUP, RAG_POINTS, Ragdoll, type RagName, type RagPart } from './ragdoll';
 import type { Vec3, World } from './world';
 
@@ -29,7 +30,7 @@ export class GunnerFall {
   private still = 0;
   private age = 0;
 
-  constructor(world: World, root: THREE.Group, bones: THREE.Bone[], yaw: number, prop: THREE.Mesh, launch: number) {
+  constructor(world: World, root: THREE.Group, bones: THREE.Bone[], yaw: number, prop: THREE.Mesh, launch: number, blow: Blow) {
     root.updateWorldMatrix(true, true);
     const byName = new Map(bones.map(b => [b.name, b]));
     const at = {} as Record<RagName, Vec3>;
@@ -52,7 +53,11 @@ export class GunnerFall {
 
     // The impact carries the torso away from the player, with the legs trailing behind.
     const x = -Math.sin(yaw), z = -Math.cos(yaw);
-    const speed = 4.1 + 23 * launch, lift = 1.4 + 8 * launch, spin = 2.45 + 2 * launch;
+    // Drive kicks through the target, and send rising blows up before they
+    // tumble. A fast dive carries the robot much farther than either.
+    const speed = (blow === 'kick' ? 14 : blow === 'uppercut' ? 10 : 9.5) + 21 * launch;
+    const lift = (blow === 'uppercut' ? 8 : blow === 'kick' ? 5.1 : 4) + 6.5 * launch;
+    const spin = (blow === 'punch' ? 3.3 : 4.4) + 1.4 * launch;
     this.ragdoll = new Ragdoll(world, at, [x * speed, lift, z * speed], 1 / 120, [z * spin - x * 0.4, 0.75, -x * spin - z * 0.4], GUNNER_SCALE);
     this.clearance = this.ragdoll.centre[1] - at.hips[1];
     // The backpack and plates extend past the humanoid skeleton, particularly

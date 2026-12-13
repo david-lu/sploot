@@ -62,7 +62,8 @@ html.panel-collapsed #collapse svg { transform: rotate(90deg); }
 #panel .row label { color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #panel input[type=color] { width: 100%; max-width: 120px; height: 24px; padding: 1px 2px; border: 1px solid #0002; border-radius: 6px; background: #fff; }
 #panel input[type=checkbox] { accent-color: var(--accent); margin: 0; justify-self: start; }
-#panel .row.slider { grid-template-columns: max-content minmax(0, 1fr) auto; }
+#panel .row.slider { grid-template-columns: minmax(0, max-content) minmax(72px, 1fr) auto; }
+#panel .row.slider label { white-space: normal; }
 #panel input[type=range] { accent-color: var(--accent); width: 100%; margin: 0; cursor: pointer; }
 #panel .slider output { text-align: right; color: var(--accent); font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
 #panel .tip { margin: 2px 0 8px; color: var(--muted); font-size: 12px; }
@@ -98,3 +99,20 @@ html.panel-collapsed #collapse svg { transform: rotate(90deg); }
 
 #panel button.action { display: block; width: 100%; margin: 6px 0; padding: 5px 8px; border: 1px solid var(--line, rgba(127, 127, 127, 0.35)); border-radius: 6px; background: transparent; cursor: pointer; }
 #panel button.action:hover { background: rgba(127, 127, 127, 0.12); }
+
+/* Distance haze. The active point is also editable without dragging the plot. */
+#panel .row[hidden] { display: none; }
+#panel .haze-curve { margin-top: 8px; }
+#panel .haze-plot { display: block; width: 100%; height: 110px; background: #fffdf9; box-shadow: inset 0 0 0 1px #0002; border-radius: 7px; cursor: crosshair; touch-action: none; }
+#panel .haze-plot:active { cursor: grabbing; }
+#panel .haze-point { padding: 8px; border-radius: 8px; background: #00000006; border: 1px solid var(--line); margin-bottom: 8px; }
+#panel .haze-point .row { grid-template-columns: 1fr 1fr; }
+#panel .haze-point .slider { grid-template-columns: max-content minmax(35px, 1fr) auto; }
+#panel .haze-point .slider:last-child { margin-bottom: 0; }
+#panel .haze-nav, #panel .haze-blend { display: flex; gap: 3px; align-items: center; margin-bottom: 7px; }
+#panel .haze-nav strong { font-size: 12px; font-weight: 600; margin-right: auto; }
+#panel .haze-nav button, #panel .haze-blend button { cursor: pointer; background: #fffaf5; border: 1px solid #0002; font-size: 12px; border-radius: 5px; min-width: 25px; height: 24px; }
+#panel .haze-blend button { flex: 1; }
+#panel .haze-curve button:disabled { opacity: 0.4; cursor: default; }
+#panel .haze-curve button:enabled:hover { border-color: var(--accent); }
+#panel .haze-blend button[aria-pressed=true] { background: var(--accent); color: #fff; border-color: var(--accent); }

@@ -26,7 +26,7 @@ export const PAINTED_SKY_GLSL = /* glsl */ `
   uniform vec3 paintAmount;
   uniform vec3 paintSun;
   uniform sampler2D skyBrush;
-  uniform float brushwork;
+  uniform float skyBrushwork;
   /** The painted sky along \`d\` (\`up\` and \`sun\` in the same frame, unit), with the sun's disc or without. */
   vec3 paintedSky(vec3 d, vec3 up, vec3 sun, bool disc) {
     float h = dot(d, up);
@@ -52,7 +52,7 @@ export const PAINTED_SKY_GLSL = /* glsl */ `
     vec2 uv = vec2(angle * (5.0 / 6.28318531), 1.33 * elevation + 0.13 * d.x * d.z);
     vec2 wash = textureLod(skyBrush, uv, 0.8).rg - 0.5;
     float weight = (0.38 + 0.62 * smoothstep(0.0, 0.24, h)) * (1.0 - smoothstep(0.68, 0.97, h));
-    c *= 1.0 + (0.24 * wash.x + vec3(0.13, 0.02, -0.10) * wash.y) * weight * brushwork;
+    c *= 1.0 + (0.24 * wash.x + vec3(0.13, 0.02, -0.10) * wash.y) * weight * skyBrushwork;
     // A glow round the sun, and its disc.
     c += paintGlow * (0.08 * pow(mu, 24.0) + 0.24 * pow(mu, 150.0)) * paintAmount.z;
     return c + sunDisc;
@@ -150,7 +150,7 @@ export class PaintedSky {
     ...[...Object.values(SKY_UNIFORMS), 'paintSun'].map((k) => [k, new THREE.Uniform(new THREE.Color())] as [string, THREE.Uniform]),
     ['paintAmount', new THREE.Uniform(new THREE.Vector3())],
     ['skyBrush', new THREE.Uniform(brushTexture())],
-    ['brushwork', BRUSHWORK],
+    ['skyBrushwork', BRUSHWORK],
   ]);
 
   /** Puts these uniforms on an effect (its own map). */

@@ -1,0 +1,128 @@
+import * as THREE from 'three';
+import { BlendFunction, Effect, EffectAttribute } from 'postprocessing';
+import { sampleVolumetric, VOLUMETRIC_MAX_BLUR, type Volumetric, type VolumetricKey } from '../../src/volumetric';
+
+// Sploot's gradient, with range in metres and opacity measured for the haze itself.
+export type HazePoint = VolumetricKey & { opacity: number };
+export type HazeProfile = Omit<Volumetric, 'keys'> & { keys: HazePoint[] };
+export const HAZE_BETA = 1.5e-5;
+export const MAX_HAZE_RANGE = 20000;
+
+export function hazeFromDensity(density: number, range: number): HazeProfile {
+  return {
+    enabled: true, range, blend: 'linear',
+    keys: [0, 0.1, 0.25, 0.5, 1].map(position => ({
+      position, opacity: 1 - Math.exp(-HAZE_BETA * density * range * position), tint: null, blur: 0,
+    })),
+  };
+}
+
+export function validHazeProfile(v: HazeProfile | null): v is HazeProfile {
+  const fraction = (x: number) => Number.isFinite(x) && x >= 0 && x <= 1;
+  return !!v && typeof v.enabled === 'boolean' && Number.isFinite(v.range) && v.range >= 100 && v.range <= MAX_HAZE_RANGE
+    && ['linear', 'smooth', 'step'].includes(v.blend)
+    && Array.isArray(v.keys) && v.keys.length > 0 && v.keys.length <= MAX_HAZE_POINTS && v.keys.every(k => k && fraction(k.position)
+      && fraction(k.opacity) && fraction(k.blur ?? 0) && (k.tint === null || (k.tint && fraction(k.tint.amount)
+        && /^#[0-9a-f]{6}$/i.test(k.tint.color))));
+}
+
+// Include the keypoint itself in the new step, including at the far end.
+export function sampleHaze(profile: HazeProfile, position: number) {
+  return sampleVolumetric(profile, profile.blend === 'step' ? position + Number.EPSILON : position);
+}
+
+// The atmosphere pass already uses all 16 texture units on some GPUs. Keep
+// the short list of points in uniforms, shared by the city, clouds and wisps.
+export const MAX_HAZE_POINTS = 32;
+export class DistanceHaze {
+  private readonly points = Array.from({ length: MAX_HAZE_POINTS }, () => new THREE.Vector4());
+  private readonly colours = Array.from({ length: MAX_HAZE_POINTS }, () => new THREE.Color());
+  readonly uniforms = {
+    hazePoints: new THREE.Uniform(this.points), hazeColours: new THREE.Uniform(this.colours),
+    hazeCount: new THREE.Uniform(0), hazeBlend: new THREE.Uniform(0),
+    hazeExposure: new THREE.Uniform(1), hazeHasBlur: new THREE.Uniform(false),
+  };
+
+  set(profile: HazeProfile | null, sceneColour: (target: THREE.Color) => THREE.Color) {
+    const keys = profile?.enabled ? [...profile.keys].sort((a, b) => a.position - b.position) : [];
+    this.uniforms.hazeCount.value = keys.length;
+    this.uniforms.hazeHasBlur.value = keys.some(k => (k.blur ?? 0) > 0);
+    if (!profile?.enabled) return;
+    this.uniforms.hazeBlend.value = profile.blend === 'smooth' ? 1 : profile.blend === 'step' ? 2 : 0;
+    keys.forEach((k, i) => {
+      this.points[i].set(k.position * profile.range, k.opacity, k.blur ?? 0, k.tint?.amount ?? 0);
+      // An untinted key fades the strength without dragging a neighbouring tint toward black.
+      const c = sampleHaze(profile, k.position).color;
+      const target = new THREE.Color().setRGB(c[0], c[1], c[2], THREE.SRGBColorSpace);
+      this.colours[i].copy(sceneColour(target));
+    });
+  }
+}
+
+export const HAZE_GLSL = /* glsl */ `
+  uniform vec4 hazePoints[${MAX_HAZE_POINTS}];
+  uniform vec3 hazeColours[${MAX_HAZE_POINTS}];
+  uniform int hazeCount, hazeBlend;
+  uniform float hazeExposure;
+  uniform bool hazeHasBlur;
+  // Find the bracketing points and blend weight once for all channels.
+  vec3 hazeSpan(float metres) {
+    int a = 0;
+    for (int i = 1; i < hazeCount; ++i) {
+      if (metres < hazePoints[i].x) {
+        float t = clamp((metres - hazePoints[a].x) / max(hazePoints[i].x - hazePoints[a].x, 1e-5), 0.0, 1.0);
+        if (hazeBlend == 1) t = t * t * (3.0 - 2.0 * t);
+        if (hazeBlend == 2) t = 0.0;
+        return vec3(float(a), float(i), t);
+      }
+      a = i;
+    }
+    return vec3(float(a), float(a), 0.0);
+  }
+  vec4 hazeAt(vec3 span) {
+    return mix(hazePoints[int(span.x)], hazePoints[int(span.y)], span.z);
+  }
+  // Convert opacity to optical depth so both modes use the same shadow weighting.
+  float hazeDepth(vec3 span, float metres, float density) {
+    if (hazeCount == 0) return metres * density;
+    return -log(max(1.0 - hazeAt(span).y, 1e-8));
+  }
+  vec3 hazeTint(vec3 span, vec3 base) {
+    if (hazeCount == 0) return base;
+    vec3 colour = mix(hazeColours[int(span.x)], hazeColours[int(span.y)], span.z);
+    return mix(base, colour / hazeExposure, hazeAt(span).w);
+  }
+  float hazeBlur(float metres) {
+    return hazeAt(hazeSpan(metres)).z;
+  }
+`;
+
+// After cloud compositing, alpha stores sharpness. Filter each axis in turn,
+// ignoring sharper neighbours so the player doesn't bleed into distant walls.
+export class HazeBlur extends Effect {
+  constructor(horizontal: boolean, pixelRatio: THREE.Uniform<number>) {
+    super('HazeBlur', /* glsl */ `
+      uniform float hazeRatio;
+      void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor) {
+        float radius = (1.0 - inputColor.a) * hazeRatio * ${VOLUMETRIC_MAX_BLUR}.0;
+        vec3 sum = inputColor.rgb;
+        float weight = 1.0;
+        if (radius > 0.5) {
+          float taps = min(12.0, ceil(radius * 0.5));
+          vec2 stepUV = texelSize * ${horizontal ? 'vec2(1.0, 0.0)' : 'vec2(0.0, 1.0)'} * radius / taps;
+          for (float i = 1.0; i <= taps; i++) {
+            vec4 a = texture2D(inputBuffer, uv - stepUV * i);
+            vec4 b = texture2D(inputBuffer, uv + stepUV * i);
+            vec2 w = exp(-2.5 * i * i / (taps * taps)) * (1.0 - smoothstep(vec2(inputColor.a), vec2(inputColor.a + 0.1), vec2(a.a, b.a)));
+            sum += a.rgb * w.x + b.rgb * w.y;
+            weight += w.x + w.y;
+          }
+        }
+        outputColor = vec4(sum / weight, ${horizontal ? 'inputColor.a' : '1.0'});
+      }
+    `, {
+      blendFunction: BlendFunction.SRC, attributes: EffectAttribute.CONVOLUTION,
+      uniforms: new Map([['hazeRatio', pixelRatio]]),
+    });
+  }
+}

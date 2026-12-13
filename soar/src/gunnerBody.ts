@@ -13,7 +13,7 @@ import { IGLESIAS_BONES, retargetClips } from '../../monet/src/retarget';
 import { Pose, blendPoses, sampleClip, worldMatrices, type Clip, type Joint } from '../../monet/src/rig';
 import { UAL2_BONES } from './clips';
 import { charcoalMaterial, charcoalMesh, loadCharcoal } from './charcoal';
-import { BACK_OFF, BURST_GAP, DOWN, REEL, RELOAD, type Gunner, type Gunners } from './npcs';
+import { BURST_GAP, DOWN, REEL, RELOAD, backingUp, facingYaw, type Gunner, type Gunners } from './npcs';
 import { GunnerFall } from './gunnerFall';
 import { GUNNER_HEIGHT } from './figureSize';
 import { SOLDIER_LAYER } from './actorShadows';
@@ -264,7 +264,7 @@ export class GunnerBodies {
       if (!current) {
         b.who = g;
         b.aim = b.pitch = b.walk = b.run = b.step = 0;
-        b.yaw = g.yaw;
+        b.yaw = facingYaw(g);
       }
       b.root.visible = true;
       b.rifle.visible = !dead && !!this.kit && g.kind === 'rifle';
@@ -279,7 +279,7 @@ export class GunnerBodies {
         // Usually the pinned robot is already on screen. A newly assigned rig needs a pose first.
         if (!current) this.animate(b, { ...g, down: 0 }, npcs, 0);
         const prop = b.pistol ?? (g.kind === 'rocket' ? b.launcher : b.rifle);
-        fall = new GunnerFall(npcs.world, b.root, b.skeleton, g.yaw, prop, g.launch);
+        fall = new GunnerFall(npcs.world, b.root, b.skeleton, g.yaw, prop, g.launch, g.blow);
         this.falls.set(g, fall);
       }
       fall.draw(b.root, b.skeleton, alpha, dt);
@@ -301,11 +301,20 @@ export class GunnerBodies {
     const m = npcs.muzzle(g), dy = g.at[1] - m[1], dh = Math.hypot(g.at[0] - m[0], g.at[2] - m[2]);
     b.pitch += (Math.atan2(dy, Math.max(dh, 1)) - b.pitch) * (1 - Math.exp(-dt * 6));
     b.root.position.set(...g.pos);
-    // On a retreat the simulation faces its direction of travel. Keep watching the player.
-    const backing = g.sees && g.speed === BACK_OFF;
-    const yaw = g.yaw + (backing ? Math.PI : 0);
+    const backing = backingUp(g);
+    const yaw = facingYaw(g);
     b.yaw += Math.atan2(Math.sin(yaw - b.yaw), Math.cos(yaw - b.yaw)) * (1 - Math.exp(-dt * 12));
-    b.root.rotation.y = b.yaw;
+    // A reused rig can retain half-turns on X and Z from the fall's quaternion.
+    b.root.rotation.set(0, b.yaw, 0);
+    const impact = g.knockback;
+    if (impact) {
+      // Rise with the first impulse. On a knockdown the fall clip lands
+      // before the slide stops. The stagger finishes over planted feet.
+      const u = Math.min(1, impact.elapsed / (impact.time * (g.down ? 0.78 : 0.88)));
+      b.root.position.y += 4 * impact.peak * u * (1 - u);
+      const snap = Math.min(1, impact.elapsed / 0.16);
+      b.root.rotateX(-0.22 * Math.sin(Math.PI * snap) * (1 - snap));
+    }
     if (this.kit) return this.soldier(b, g, dt, backing);
     const up = Math.max(0, Math.min(1, b.pitch / 0.9)), down = Math.max(0, Math.min(1, -b.pitch / 0.9));
     const kick = g.since < this.lasts.shoot ? 1 : 0;

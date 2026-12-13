@@ -1,14 +1,5 @@
-import { CubicInterpolant, Euler, MathUtils, Matrix4, Quaternion, Vector3, ZeroSlopeEnding } from 'three';
-import type { Clip, Joint, Track } from '../../monet/src/rig';
 import { LANDING_TIME, type Flyer } from './flight';
-
-// Positions in cm from the spot where she stands, +x left and +z forward. Turns in degrees.
-// Key the supports in floor space so a planted foot stays put as her weight travels over it.
-type XYZ = [number, number, number];
-type Foot = [x: number, y: number, z: number, pitch: number, yaw: number, roll: number];
-type Hand = [x: number, y: number, z: number, elbowX: number, elbowY: number, elbowZ: number];
-type Targets = [hips: XYZ, pelvis: XYZ, chest: XYZ, head: XYZ, footL: Foot, footR: Foot, handL: Hand, handR: Hand];
-type Key = [phase: number, ...Targets];
+import type { SupportKey as Key, supportBaker } from './support';
 
 const finish: Key = [1, [0, 88, 0], [2, 0, 0], [5, -4, 0], [0, 2, 0],
   [11, 7, -3, -12, 4, 0], [-11, 7, -2, -12, -5, 0], [23, 81, 8, 1, 0, -3], [-24, 81, 0, -1, 0, -3]];
@@ -119,96 +110,8 @@ const kneeling: Key[] = [
   ...folded.slice(3),
 ];
 
-const angle = ([x, y, z]: XYZ) => new Quaternion().setFromEuler(
-  new Euler(MathUtils.degToRad(x), MathUtils.degToRad(y), MathUtils.degToRad(z), 'ZYX'));
-const at = (v: number[]) => new Vector3().fromArray(v);
-
-/** Two-bone reach. The pole selects which way the knee or elbow bends. */
-function reach(start: Vector3, end: Vector3, pole: Vector3, a: number, b: number) {
-  const dir = end.clone().sub(start);
-  const d = MathUtils.clamp(dir.length(), Math.abs(a - b) + 0.01, a + b - 0.01);
-  dir.normalize();
-  const along = (a * a - b * b + d * d) / (2 * d);
-  return start.clone().addScaledVector(dir, along).addScaledVector(
-    pole.projectOnPlane(dir).normalize(), Math.sqrt(Math.max(0, a * a - along * along)));
-}
-
-/** Bake once, on Nessa's own skeleton. Each limb aims at its support point
- * after the torso moves, so the bends follow her actual bone lengths. */
-export function getUpClips(joints: Joint[], scale: number, palm: (side: string) => Quaternion): Clip[] {
-  const index = new Map(joints.map((j, i) => [j.name, i]));
-  const cm = scale * 100, hipHeight = joints[index.get('hips')!].t[1];
-  const offset = (name: string) => at(joints[index.get(name)!].t).multiplyScalar(cm);
-  const palms = { L: palm('L'), R: palm('R') };
-  const bake = (name: Flyer['getUpClip'], keys: Key[], mirror = false): Clip => {
-    const duration = LANDING_TIME.getup, frames = Math.ceil(duration * 60);
-    const times = Float32Array.from({ length: frames + 1 }, (_, i) => duration * i / frames);
-    const tracks = new Map<string, Track>();
-    // Keep a planted target fixed even as the neighbouring keys move.
-    const keyTimes = Float32Array.from(keys, k => k[0] * duration);
-    const curves = keys[0].slice(1).map((_, i) => {
-      const points = keys.map(k => k[i + 1] as number[]);
-      const spline = new CubicInterpolant(keyTimes, new Float32Array(points.flat()), points[0].length);
-      spline.settings = { endingStart: ZeroSlopeEnding, endingEnd: ZeroSlopeEnding };
-      return (t: number, segment: number) => Array.from(spline.evaluate(t), (v, c) => {
-        const a = points[segment][c], b = points[segment + 1][c];
-        return MathUtils.clamp(v, Math.min(a, b), Math.max(a, b));
-      });
-    });
-    for (let i = 0, segment = 0; i < times.length; i++) {
-      const t = times[i];
-      while (segment < keys.length - 2 && t > keyTimes[segment + 1]) segment++;
-      const [xyz, pelvis, chest, head, footL, footR, handL, handR] = curves.map(sample => sample(t, segment)) as Targets;
-      const write = (bone: string, path: Track['path'], value: number[]) => {
-        const id = bone + path;
-        let track = tracks.get(id);
-        if (!track) {
-          track = { joint: index.get(bone)!, path, times, values: new Float32Array(times.length * value.length), interp: 'LINEAR' };
-          tracks.set(id, track);
-        }
-        track.values.set(value, i * value.length);
-      };
-      const turn = (bone: string, q: Quaternion, parent?: Quaternion) => {
-        const local = parent ? parent.clone().invert().multiply(q) : q.clone();
-        if (mirror) {
-          bone = bone.replace(/[LR]$/, s => s === 'L' ? 'R' : 'L');
-          local.y *= -1; local.z *= -1;
-        }
-        write(bone, 'rotation', local.toArray());
-      };
-      const hips = at(xyz), p = angle(pelvis), c = angle(chest), h = angle(head);
-      const spine = p.clone().slerp(c, 0.5), neck = c.clone().slerp(h, 0.5);
-      // Character grounds the lowest joint, so only the horizontal shift goes into the clip.
-      write('hips', 'translation', [(mirror ? -hips.x : hips.x) / cm, hipHeight, hips.z / cm]);
-      turn('hips', p); turn('spine', spine, p); turn('chest', c, spine);
-      turn('neck', neck, c); turn('head', h, neck);
-      const trunk = hips.clone().add(offset('spine').applyQuaternion(p)).add(offset('chest').applyQuaternion(spine));
-
-      for (const s of ['L', 'R'] as const) {
-        const foot = s === 'L' ? footL : footR, hand = s === 'L' ? handL : handR;
-        const hip = hips.clone().add(offset('upperLeg' + s).applyQuaternion(p)), ankle = at(foot);
-        const shoe = angle([foot[3], foot[4], foot[5]]);
-        const hinge = new Vector3(1, 0, 0).applyQuaternion(shoe);
-        const knee = reach(hip, ankle, hinge.clone().cross(hip.clone().sub(ankle)), offset('lowerLeg' + s).length(), offset('foot' + s).length());
-        const leg = (y: Vector3) => {
-          const z = hinge.clone().cross(y.normalize()).normalize();
-          return new Quaternion().setFromRotationMatrix(new Matrix4().makeBasis(y.clone().cross(z), y, z));
-        };
-        const thigh = leg(hip.sub(knee)), shin = leg(knee.sub(ankle));
-        turn('upperLeg' + s, thigh, p); turn('lowerLeg' + s, shin, thigh); turn('foot' + s, shoe, shin);
-
-        const shoulder = trunk.clone().add(offset('shoulder' + s).add(offset('upperArm' + s)).applyQuaternion(c));
-        const wrist = at(hand), upper = offset('lowerArm' + s), lower = offset('hand' + s);
-        const elbow = reach(shoulder, wrist, at(hand.slice(3)), upper.length(), lower.length());
-        const aim = (rest: Vector3, dir: Vector3, parent: Quaternion) =>
-          new Quaternion().setFromUnitVectors(rest.normalize().applyQuaternion(parent), dir.normalize()).multiply(parent);
-        const arm = aim(upper, elbow.clone().sub(shoulder), c), fore = aim(lower, wrist.sub(elbow), arm);
-        turn('upperArm' + s, arm, c); turn('lowerArm' + s, fore, arm);
-        turn('hand' + s, fore.clone().slerp(palms[s], 1 - MathUtils.smoothstep(hand[1], 5, 25)), fore);
-      }
-    }
-    return { name, duration, tracks: [...tracks.values()] };
-  };
+export function getUpClips(make: ReturnType<typeof supportBaker>) {
+  const bake = (name: Flyer['getUpClip'], keys: Key[], mirror = false) => make(name, keys, LANDING_TIME.getup, { mirror });
   return [bake('standUp', back), bake('standUpFront', front),
     bake('standUpLeft', side), bake('standUpRight', side, true),
     bake('standUpSeated', seated), bake('standUpFolded', folded), bake('standUpKneeling', kneeling)];

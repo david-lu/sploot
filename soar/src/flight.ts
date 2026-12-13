@@ -17,8 +17,9 @@
  * level to the load she feels, not to the horizon.
  */
 
-import { BACK_OFF, CHAIN_RANGE, EXECUTE_CHEST, type Gunner, type Gunners, type Target } from './npcs';
+import { BACK_OFF, CHAIN_RANGE, EXECUTE_CHEST, type Blow, type Gunner, type Gunners, type Target } from './npcs';
 import { HERO_HEIGHT } from './figureSize';
+import { CLIMB_TIME, climbPosition, findLedge, type Climb } from './ledge';
 import { Ragdoll, type RagName } from './ragdoll';
 import { type Block, type SurfaceHit, type Updraft, type Vec3, type World, blockBelow, floorBelow, hitBlock, streamAt } from './world';
 
@@ -61,6 +62,7 @@ const G = 9.81;
 export const NOCLIP_SPEED = 30, NOCLIP_FAST = 180, NOCLIP_SLOW = 4;
 const NOCLIP_RESPONSE = 9;
 const BODY_RADIUS = 0.35;
+const HEAD_RADIUS = 0.25;
 const FLIGHT_RADIUS = 0.5;
 /** On foot: how far (m) past a block's edge she still stands on it, and the most she steps down without falling. */
 const SEAM = 0.12, STEP_DOWN = 0.6;
@@ -125,6 +127,11 @@ export const AERIAL_ATTACKS = [
   { clip: 'risingKick', time: 0.72, air: { reach: 0.84, high: EXECUTE_CHEST - 0.34, contact: 0.36, lift: 8.8, pitch: 0.24 } },
   { clip: 'sideKick', time: 0.74, air: { reach: 0.94, high: EXECUTE_CHEST, contact: 0.38, lift: 8.6, pitch: 0.15 } },
 ] as const;
+function blowFor(move: number): Blow {
+  const clip = AERIAL_ATTACKS[move].clip;
+  if (clip === 'punch3' || clip === 'risingKick') return 'uppercut';
+  return clip === 'punch1' || clip === 'punch2' ? 'punch' : 'kick';
+}
 /** Duration of the swoop (s), when she folds the suit (0-1), and her rebound (m/s back and up). */
 export const EXECUTE_LONGEST = 2.2, EXECUTE_SHORTEST = 0.7, EXECUTE_FOLD = 0.7;
 /** Time to rotate from a head-first dive into the attack, even on a close approach. */
@@ -294,7 +301,7 @@ export class Flyer {
   opponents?: Gunners;
   attack: GroundAttack | null = null;
   private attackNext = false;
-  strike: { at: Vec3; dir: Vec3; move: number; dropkick: number; target?: Gunner } | null = null;
+  strike: { at: Vec3; dir: Vec3; move: number; blow: Blow; dropkick: number; target?: Gunner } | null = null;
   /** Her health (0-1): what a bolt takes some of, and what's left before one knocks her down. And how long (s) since she was last hit. */
   health = 1;
   hurt = 99;
@@ -365,6 +372,8 @@ export class Flyer {
   renderPos: Vec3 | null = null;
   /** How far the picture is from the step before (0) to the last one (1). */
   renderAlpha = 1;
+  /** Holds the lip in world space until her weight is on the upper floor. */
+  climb: Climb | null = null;
   /** How the last touchdown went (by its speed): a crouch, running it out, or a roll; and its speed (m/s). */
   landing: Landing = 'soft';
   landSpeed = 0;
@@ -486,6 +495,7 @@ export class Flyer {
   }
 
   respawn() {
+    this.climb = null;
     this.health = 1; this.hurt = 99;
     const s = this.checkpoint;
     this.pos = [s.pos[0], s.pos[1] + this.hip, s.pos[2]];
@@ -512,6 +522,7 @@ export class Flyer {
    */
   setNoclip(on: boolean) {
     if (on === this.noclip) return;
+    this.climb = null;
     this.noclip = on;
     this.ragdoll?.dispose(); this.ragdoll = null;
     this.endChain(); this.attack = null; this.strike = null;
@@ -716,7 +727,7 @@ export class Flyer {
       if (this.mode === 'flying' && (u >= EXECUTE_FOLD || T - e.t <= EXECUTE_FOLD_TIME)) this.setMode('air');
       if (down || u < 1) return;
       const dir: Vec3 = [-ax / al, 0, -az / al];
-      this.strike = { at: [...this.pos], dir, move: e.move, dropkick: e.dropkick };
+      this.strike = { at: [...this.pos], dir, move: e.move, blow: blowFor(e.move), dropkick: e.dropkick };
       this.recentExecutions.unshift(e.move === 1 ? 0 : e.move);
       if (this.recentExecutions.length > 2) this.recentExecutions.pop();
       this.chainCount++;
@@ -736,7 +747,7 @@ export class Flyer {
   /** Height of the hips above whatever is under them. */
   get altitude() { return this.pos[1] - floorBelow(this.world, this.pos[0], this.pos[1], this.pos[2]); }
   /** The control hint and the simulation use the same clearance above a roof. */
-  get canOpenSuit() { return this.mode === 'air' && !this.noclip && this.altitude > 6; }
+  get canOpenSuit() { return this.mode === 'air' && !this.noclip && !this.climb && this.altitude > 6; }
 
   step(c: Controls, dt: number, others: readonly Ragdoll[] = []) {
     // Down through the cloud at the bottom of the world, she's lost: back where she last started from.
@@ -755,7 +766,8 @@ export class Flyer {
     this.stream = st.accel; this.bend = st.bend; this.lift = st.lift; this.updraft = st.updraft; this.updraftShare = st.share; this.nearLine = st.line;
     this.sinceExecution += dt;
     if (this.chainCount && !this.execution && !this.canChain) this.endChain();
-    if (this.execution) this.executeStep(dt);
+    if (this.climb) this.climbStep(this.climb, dt);
+    else if (this.execution) this.executeStep(dt);
     else switch (this.mode) {
       case 'ground': this.walk(c, dt); break;
       case 'air': this.fall(c, dt); break;
@@ -776,6 +788,7 @@ export class Flyer {
 
   /** A planted hand holds her only through impact. She can move as soon as she pushes off. */
   get busy() {
+    if (this.climb) return true;
     if (this.landing === 'soft') return this.flightLanding && this.modeTime < 0.19;
     return this.landing !== 'run' && this.mode === 'ground' && this.modeTime < LANDING_TIME[this.landing];
   }
@@ -864,7 +877,7 @@ export class Flyer {
       if (!a.landed && a.time >= m.hits) {
         a.landed = true;
         // (Where it lands: in front of her, at chest height.)
-        this.strike = { at: [this.pos[0], this.pos[1] + 0.25, this.pos[2]], dir: [Math.sin(this.yaw), 0, Math.cos(this.yaw)], move: a.move, dropkick: 0, target: aim?.target };
+        this.strike = { at: [this.pos[0], this.pos[1] + 0.25, this.pos[2]], dir: [Math.sin(this.yaw), 0, Math.cos(this.yaw)], move: a.move, blow: blowFor(a.move), dropkick: 0, target: aim?.target };
       }
       if (aim && a.time < m.hits + 0.04) return;
       if (this.attackNext && a.time >= m.chain && a.move + 1 < ATTACKS.length) {
@@ -904,9 +917,43 @@ export class Flyer {
     this.stride += (nhs * dt) / (1.1 + nhs * 0.23);
     this.moveFeet(dt);
     if (c.jump && !this.attack) {
+      if (this.tryClimb(this.keyed(c) ?? this.yaw)) return;
       this.vel[1] = 5.2;
-      this.pos[1] += 0.05;
+      this.rise(0.05);
       this.setMode('air');
+    }
+  }
+
+  private tryClimb(aim: number) {
+    const c = findLedge(this.world, this.pos, this.hip, aim, this.vel[1]);
+    if (!c) return false;
+    const [x, y, z] = c.edge;
+    const [tx, , tz] = climbPosition(c, this.hip, 1);
+    // Check the space she pulls through as well as where she stands.
+    if (!this.roomToLand(x, y, z) || !this.roomToLand(tx, y, tz)
+      || hitBlock(this.world, this.pos[0], y + 0.5, this.pos[2], 0.25)) return false;
+    this.endChain();
+    this.climb = c;
+    this.braking = false;
+    this.landing = 'soft';
+    this.landSpeed = this.landDrop = 0;
+    this.vel = [0, c.rise, 0];
+    this.yaw = c.yaw;
+    this.setMode('air');
+    return true;
+  }
+
+  private climbStep(c: Climb, dt: number) {
+    c.previous = c.time;
+    c.time = Math.min(1, c.time + dt / CLIMB_TIME);
+    this.pos = climbPosition(c, this.hip);
+    if (c.time === 1) {
+      this.climb = null;
+      this.vel = [0, 0, 0];
+      this.setMode('ground');
+      this.touchedDown();
+    } else if (dt > 0) {
+      for (let i = 0; i < 3; i++) this.vel[i] = (this.pos[i] - this.prevPos[i]) / dt;
     }
   }
 
@@ -944,7 +991,7 @@ export class Flyer {
     }
     for (const b of this.world.blocks) {
       const feet = p[1] - this.hip;
-      if (feet >= b.max[1] - 0.3 || p[1] + 0.8 <= b.min[1]) continue;
+      if (feet >= b.max[1] - 0.3 || feet + HERO_HEIGHT <= b.min[1]) continue;
       if (p[0] <= b.min[0] - r || p[0] >= b.max[0] + r || p[2] <= b.min[2] - r || p[2] >= b.max[2] + r) continue;
       const pen = [p[0] - (b.min[0] - r), b.max[0] + r - p[0], p[2] - (b.min[2] - r), b.max[2] + r - p[2]];
       const i = pen.indexOf(Math.min(...pen));
@@ -955,23 +1002,56 @@ export class Flyer {
     }
   }
 
+  /** Stop at the underside, including on the first few centimetres of takeoff. */
+  private rise(by: number) {
+    const [x, y, z] = this.pos, head = y - this.hip + HERO_HEIGHT;
+    let room = Infinity;
+    if (this.world.solid) {
+      // Sweep up from the hips so a low beam is still found if she just
+      // moved under its edge. Leave space beside a wall she's jumping up.
+      const top = head + by - HEAD_RADIUS;
+      const hit = this.world.solid.sweep(this.pos, [x, top, z], HEAD_RADIUS);
+      if (hit && hit.normal[1] < -0.01) room = hit.point[1] - head;
+    } else {
+      for (const b of this.world.blocks) {
+        if (b.min[1] < head || x <= b.min[0] - BODY_RADIUS || x >= b.max[0] + BODY_RADIUS
+          || z <= b.min[2] - BODY_RADIUS || z >= b.max[2] + BODY_RADIUS) continue;
+        room = Math.min(room, b.min[1] - head);
+      }
+    }
+    if (room <= by) {
+      by = Math.max(0, room - 0.001);
+      this.vel[1] = 0;
+    }
+    this.pos[1] += by;
+  }
+
   /** In the air with the suit shut: a jump or a fall. Space opens it; it opens by itself once you're falling fast. */
   private fall(c: Controls, dt: number) {
     const v = this.vel, S = this.stream;
+    // A standing jump keeps reaching straight ahead on the way up.
+    // Holding a direction also lets her catch a lip across a gap.
+    // Leave a deliberate suit opening and fast falls alone.
+    const speed = Math.hypot(v[0], v[2]);
+    const aim = this.keyed(c) ?? (v[1] > 0 && speed < 0.5 ? this.yaw : null);
+    if (aim !== null && !this.execution && v[1] > -6 && !(c.jump && this.canOpenSuit)
+      && speed < 10 && this.tryClimb(aim)) return;
     const drag = 0.0032 * len(v);
     v[0] += (S[0] - v[0] * drag) * dt; v[1] += (S[1] - G - v[1] * drag) * dt; v[2] += (S[2] - v[2] * drag) * dt;
     // A little steering.
     const fx = c.moveForward;
     v[0] += Math.sin(this.yaw) * fx * 2 * dt; v[2] += Math.cos(this.yaw) * fx * 2 * dt;
-    this.pos[1] += v[1] * dt;
     this.moveFeet2(dt);
     if ((c.jump || v[1] < -9) && this.canOpenSuit) this.openSuit();
   }
 
-  /** The air's horizontal move and landing, for a jump or a fall. */
+  /** Movement and landing for a jump or a fall. */
   private moveFeet2(dt: number) {
     const p = this.pos;
     p[0] += this.vel[0] * dt; p[2] += this.vel[2] * dt;
+    const dy = this.vel[1] * dt;
+    if (dy > 0) this.rise(dy);
+    else p[1] += dy;
     this.pushOut();
     const feet = p[1] - this.hip;
     const floor = floorBelow(this.world, p[0], feet + Math.max(0.3, -this.vel[1] * dt * 2), p[2], -0.05);
@@ -1341,6 +1421,7 @@ export class Flyer {
   }
 
   private crash(why: string, surface: Flyer['crashSurface'] = null) {
+    this.climb = null;
     this.endChain();
     this.attack = null; this.strike = null;
     this.message = why;

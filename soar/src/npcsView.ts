@@ -10,7 +10,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type { GunnerDrawList } from './gunnerBody';
 import { GUNNER_BASE_HEIGHT, GUNNER_HEIGHT, GUNNER_SCALE } from './figureSize';
 import { SOLDIER_LAYER } from './actorShadows';
-import { MUZZLE, type Gunners } from './npcs';
+import { MUZZLE, facingYaw, type Gunners } from './npcs';
 
 const MAX_BOLTS = 96, MAX_MISSILES = 64;
 const RIFLE = new THREE.Color(0xff3020), ROCKET = new THREE.Color(0xff8a14);
@@ -165,7 +165,7 @@ export class GunnersView {
       if (g.down === Infinity) continue;
       const [x, y, z] = g.pos;
       if (i >= riggedCount) {
-        q.setFromAxisAngle(this.tmp.Y, g.yaw);
+        q.setFromAxisAngle(this.tmp.Y, facingYaw(g));
         if (g.down > 0) q.multiply(this.tmp.flat);
         const batch = g.kind === 'rocket' && launchers ? launchers : this.figures;
         batch.setMatrixAt(batch.count++, m.compose(p.set(x, y + (g.down > 0 ? 0.2 * GUNNER_SCALE : 0), z), q, one));

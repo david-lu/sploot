@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { Flyer, LANDING_TIME, NOCLIP_FAST, NOCLIP_SLOW, NOCLIP_SPEED, RECOVER_TIME, landingFor } from '../src/flight';
+import { HERO_HEIGHT } from '../src/figureSize';
 import { RAG_POINTS, Ragdoll, ragdollReady, type RagName } from '../src/ragdoll';
 import { sampleUpdraft, streamAt, type Vec3, type World } from '../src/world';
 import { DT, STANCE, openSky, climb, deg, dot, empty, flying, gliding, heading, keys, len, onLine, run, tallest, world, wrap } from './helpers';
@@ -60,6 +61,18 @@ describe('on foot', () => {
     expect(top - y0).toBeGreaterThan(0.8);
     expect(f.pos[1]).toBeCloseTo(y0, 2);
     expect(f.landing).toBe('soft');
+  });
+
+  it.each([0.02, 0.6])('limits a jump to %s m of headroom without pushing her out sideways', gap => {
+    const ceiling = HERO_HEIGHT + gap;
+    const f = new Flyer({ ...empty, spawn: { pos: [0, 0, 0], yaw: 0 },
+      blocks: [{ kind: 'rock', min: [-4, ceiling, -4], max: [4, ceiling + 0.1, 4] }] });
+    run(f, 1, (_, t) => keys({ jump: t === 0 }), g => g.vel[1] <= 0);
+    expect(f.pos[1] - f.hip).toBeCloseTo(gap, 2);
+    expect(f.vel[1]).toBe(0);
+    run(f, 1);
+    expect(f.mode).toBe('ground');
+    expect(f.pos).toEqual([0, f.hip, 0]);
   });
 
   it('offers the wingsuit only when a second jump can open it', () => {

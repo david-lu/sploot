@@ -40,11 +40,11 @@ export const CLEAR = {
   brushwork: 0.9, washWidth: 1, washStrength: 0.8,
   edgeWidth: 3, edgeWobble: 0, cloudBounceAmount: 1, cloudBounceTexture: 0,
   sunHeight: 60, shadowStrength: 0.86, lightSoftness: 0.56, exposureComp: 0, cloudDensity: 1, haze: 7,
-  localShadowFade: DEFAULT_LOCAL_SHADOW_FADE,
-  matchShadowsToSky: true, shadowSkyBlend: 0.3, lightSkyBlend: 0, shadowByHeight: true,
+  localShadowFade: DEFAULT_LOCAL_SHADOW_FADE, localShadowOpacity: 1,
+  matchShadowsToSky: true, skyShadowDarkenFactor: 0, lightSkyBlend: 0, shadowByHeight: true,
   skySingle: false, skyZenith: '#2353a8', skyMid: '#4099d7', skyHorizon: '#b9e2f3', skyGlow: '#bce5fc', skyAnti: '#8cc4ed',
   buildingLight: 1.65, buildingTint: '#fff1da',
-  skyFill: 3.2, shadowColour: 1.4, shadowTint: '#96b6f6', shadowTintAmount: 0.75, shadowEven: 0.8,
+  skyFill: 3.2, shadowEven: 0.8,
   gradeContrast: 0.98, gradeSat: 1.15, gradeBright: 1.02, gradeTint: '#ffffff', gradeTintAmount: 0,
   ...pigments('#b2c7f0', '#e5f0ff', '#f0f6ff', '#fffefa', '#92daff'),
 };
@@ -55,7 +55,7 @@ export const SKIES: Record<string, Look> = {
   'Morning mist': {
     ...CLEAR, sunHeight: 12, shadowStrength: 0.78, lightSoftness: 0.73, haze: 16, cloudDensity: 0.9, exposureComp: 0.25,
     skyZenith: '#548b95', skyMid: '#a5c6bc', skyHorizon: '#fee5cf', skyGlow: '#fff2d3', skyAnti: '#dad4df',
-    skyFill: 3.7, shadowColour: 1.1, shadowTint: '#99bfdd', shadowTintAmount: 0.7, shadowEven: 0.9,
+    skyFill: 3.7, shadowEven: 0.9,
     buildingTint: '#ffeddc', gradeContrast: 0.93, gradeSat: 1.06,
     edgeSketch: 0.6, edgeReach: 190,
     buildingSat: 0.4, ao: 0.7, paintFilter: 3, brushwork: 0.55, hazeShadows: 1.35,
@@ -66,7 +66,7 @@ export const SKIES: Record<string, Look> = {
   'Golden hour': {
     ...CLEAR, sunHeight: 8, shadowStrength: 0.9, lightSoftness: 0.49, haze: 8.5,
     skyZenith: '#80465d', skyMid: '#df8855', skyHorizon: '#ffce77', skyGlow: '#ffebac', skyAnti: '#f69878',
-    skyFill: 3, shadowColour: 1.35, shadowTint: '#909fe0', shadowTintAmount: 0.85, shadowEven: 0.7,
+    skyFill: 3, shadowEven: 0.7,
     buildingTint: '#ffe6cb', gradeContrast: 1, gradeSat: 1.13,
     edgeSketch: 0.9, edgeReach: 360,
     buildingSat: 0.65, ao: 1.1, aoRadius: 2.5, brushwork: 0.95, hazeShadows: 0.85,
@@ -77,7 +77,7 @@ export const SKIES: Record<string, Look> = {
   'Sunset fire': {
     ...CLEAR, sunHeight: 2, shadowStrength: 0.9, lightSoftness: 0.54, haze: 8, cloudDensity: 1.15, exposureComp: 0.1,
     skyZenith: '#37204e', skyMid: '#af384d', skyHorizon: '#ff7541', skyGlow: '#ffb448', skyAnti: '#db5377',
-    skyFill: 2.85, shadowColour: 1.2, shadowTint: '#887dbc', shadowTintAmount: 0.9, shadowEven: 0.8,
+    skyFill: 2.85, shadowEven: 0.8,
     buildingTint: '#ffd7c0', gradeContrast: 1.02, gradeSat: 1.12, gradeBright: 1,
     edgeSketch: 1.1, edgeReach: 320,
     buildingSat: 0.5, ao: 1.05, hazeShadows: 0.8, paintFrom: 35,
@@ -88,7 +88,7 @@ export const SKIES: Record<string, Look> = {
   'Violet dusk': {
     ...CLEAR, sunHeight: -3, shadowStrength: 0.88, lightSoftness: 0.64, exposureComp: 0.4, buildingTint: '#cec3ed', buildingLight: 1.1,
     skyZenith: '#241442', skyMid: '#613883', skyHorizon: '#bf80bf', skyGlow: '#fd8d87', skyAnti: '#7d68bf',
-    skyFill: 3.35, shadowColour: 1.15, shadowTint: '#8882e1', shadowTintAmount: 0.8, shadowEven: 0.85,
+    skyFill: 3.35, shadowEven: 0.85,
     gradeTint: '#997cff', gradeTintAmount: 0.1, gradeContrast: 0.97, gradeSat: 1.1,
     edgeSketch: 0.8, edgeReach: 240,
     buildingSat: 0.45, ao: 0.85, paintFilter: 3, brushwork: 0.72, hazeShadows: 1.15,
@@ -99,7 +99,7 @@ export const SKIES: Record<string, Look> = {
   'Storm light': {
     ...CLEAR, sunHeight: 25, shadowStrength: 0.93, lightSoftness: 0.42, cloudDensity: 1.75, haze: 12, exposureComp: -0.45,
     skyZenith: '#202b36', skyMid: '#53696c', skyHorizon: '#abb2a6', skyGlow: '#eedba4', skyAnti: '#788998',
-    skyFill: 2.8, shadowColour: 1.15, shadowTint: '#7398b8', shadowTintAmount: 0.75, shadowEven: 0.65,
+    skyFill: 2.8, shadowEven: 0.65,
     buildingTint: '#e3e6db', gradeTint: '#456984', gradeTintAmount: 0.24, gradeContrast: 1.06, gradeSat: 0.94, gradeBright: 1,
     edgeSketch: 1.35, edgeReach: 380,
     buildingSat: 0.35, ao: 1.25, aoRadius: 3, paintFilter: 2, brushwork: 1, hazeShadows: 0.7,
@@ -111,7 +111,7 @@ export const SKIES: Record<string, Look> = {
   'Dreamscape': {
     ...CLEAR, sunHeight: 18, shadowStrength: 0.9, lightSoftness: 0.62, exposureComp: 0.15,
     skyZenith: '#694698', skyMid: '#d28ac9', skyHorizon: '#ffd3dc', skyGlow: '#fff2b1', skyAnti: '#b4a4f4',
-    skyFill: 3.55, shadowColour: 1.15, shadowTint: '#ac89df', shadowTintAmount: 0.85, shadowEven: 0.9,
+    skyFill: 3.55, shadowEven: 0.9,
     buildingTint: '#ffdfeb', gradeTint: '#ff99ea', gradeTintAmount: 0.28, gradeSat: 1.15, gradeContrast: 0.96, gradeBright: 1.01,
     edgeSketch: 1.2, edgeReach: 260,
     buildingSat: 0.6, ao: 0.75, paintFilter: 3.5, paintFrom: 30, brushwork: 0.78, hazeShadows: 1.25,
@@ -122,7 +122,7 @@ export const SKIES: Record<string, Look> = {
   'Emerald world': {
     ...CLEAR, sunHeight: 16, shadowStrength: 0.86, lightSoftness: 0.53,
     skyZenith: '#124937', skyMid: '#26966e', skyHorizon: '#afe5af', skyGlow: '#fff6ad', skyAnti: '#77d6bd',
-    skyFill: 3.1, shadowColour: 1.25, shadowTint: '#63b8b9', shadowTintAmount: 0.85, shadowEven: 0.75,
+    skyFill: 3.1, shadowEven: 0.75,
     buildingTint: '#fff1cc', gradeTint: '#55efa5', gradeTintAmount: 0.25, gradeSat: 1.13, gradeContrast: 0.99,
     edgeSketch: 1.05, edgeReach: 340,
     buildingSat: 0.7, ao: 1.1, paintFrom: 40, hazeShadows: 0.95,
@@ -183,8 +183,7 @@ export function setSunHeight(look: Look & { cloudPalette: string }, height: numb
   look.sunHeight = height;
 }
 
-// Settings used before each look carried its own skylight. Match all the old
-// controls, including custom shadow colours which were independent of the look.
+// Settings used before each look carried its own skylight.
 const previous: Record<string, Partial<Look>> = {
   'Clear day': {},
   'Morning mist': { haze: 20, cloudDensity: 0.9, exposureComp: 0.3, gradeContrast: 0.9, gradeSat: 1.11, gradeBright: 1.02 },
@@ -241,6 +240,11 @@ const previousClear = {
 };
 
 export function upgradeLighting(saved: Record<string, unknown>) {
+  // Older looks applied an additional colour correction to the light probe.
+  delete saved.shadowColour;
+  delete saved.shadowTint;
+  delete saved.shadowTintAmount;
+  delete saved.shadowSkyBlend; // The transition distance now determines both weights.
   const matches = (settings: Partial<Look>) => Object.entries(settings).every(([k, v]) => saved[k] === v);
   if (saved.cloudPalette !== undefined) {
     // Supply missing slider defaults before comparing older looks, keeping custom values including zero.
@@ -248,8 +252,9 @@ export function upgradeLighting(saved: Record<string, unknown>) {
     saved.washWidth ??= CLEAR.washWidth;
     saved.washStrength ??= CLEAR.washStrength;
     saved.localShadowFade ??= CLEAR.localShadowFade;
+    saved.localShadowOpacity ??= CLEAR.localShadowOpacity;
     saved.matchShadowsToSky ??= CLEAR.matchShadowsToSky;
-    saved.shadowSkyBlend ??= CLEAR.shadowSkyBlend;
+    saved.skyShadowDarkenFactor ??= CLEAR.skyShadowDarkenFactor;
     saved.lightSkyBlend ??= CLEAR.lightSkyBlend;
     saved.shadowByHeight ??= CLEAR.shadowByHeight;
     const name = saved.cloudPalette;
@@ -294,7 +299,7 @@ export function upgradeLighting(saved: Record<string, unknown>) {
       buildingLight: 1.6, buildingTint: '#fff3e1', gradeContrast: 0.95, gradeSat: 1.22, gradeBright: 1.03,
       gradeTint: '#ffffff', gradeTintAmount: 0, ...hourColours(sunHeight), ...previous[name],
     };
-    const fill = { skyFill: 3.2, shadowColour: 1.5, shadowTint: '#a6a8f0', shadowTintAmount: 1, shadowEven: 1 };
+    const fill = { skyFill: 3.2, shadowEven: 1 };
     const originalFill = Object.entries(fill).every(([k, v]) => saved[k] === undefined || saved[k] === v);
     const beforeLighting = saved.shadowStrength === undefined && saved.lightSoftness === undefined;
     if (beforeLighting) {

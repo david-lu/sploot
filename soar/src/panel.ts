@@ -8,7 +8,7 @@
 import { scrubNumber, type ScrubOptions } from '../../demo/scrub-number';
 import './panel.css';
 
-const el = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, unknown> = {}, ...kids: (Node | string)[]): HTMLElementTagNameMap[K] => {
+export const el = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, unknown> = {}, ...kids: (Node | string)[]): HTMLElementTagNameMap[K] => {
   const e = document.createElement(tag);
   Object.assign(e, props);
   e.append(...kids);

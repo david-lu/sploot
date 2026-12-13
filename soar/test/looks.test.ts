@@ -142,28 +142,48 @@ describe('saved lighting', () => {
     }
   });
 
-  it('upgrades sky blends and keeps shadow and light amounts independent', () => {
+  it('replaces the fixed sky shadow amount with distance and keeps the independent light blend', () => {
     for (const [cloudPalette, preset] of Object.entries(SKIES)) {
       const saved: Record<string, unknown> = { ...preset, cloudPalette };
       delete saved.matchShadowsToSky;
-      delete saved.shadowSkyBlend;
       delete saved.lightSkyBlend;
       delete saved.shadowByHeight;
       upgradeLighting(saved);
       expect(saved).toEqual({ ...preset, cloudPalette });
-      expect(saved).toMatchObject({ shadowSkyBlend: 0.3, lightSkyBlend: 0, shadowByHeight: true });
+      expect(saved).toMatchObject({ localShadowFade: 1500, lightSkyBlend: 0, shadowByHeight: true });
       const previous: Record<string, unknown> = { ...saved, matchShadowsToSky: false, shadowSkyBlend: 0.72 };
       delete previous.lightSkyBlend;
       upgradeLighting(previous);
-      expect(previous).toMatchObject({ matchShadowsToSky: false, shadowSkyBlend: 0.72, lightSkyBlend: 0 });
+      expect(previous).toMatchObject({ matchShadowsToSky: false, lightSkyBlend: 0 });
+      expect(previous).not.toHaveProperty('shadowSkyBlend');
       for (const edit of [
-        { matchShadowsToSky: false, shadowSkyBlend: 0.72, lightSkyBlend: 0.15 },
-        { shadowSkyBlend: 0, lightSkyBlend: 1, shadowByHeight: false },
+        { matchShadowsToSky: false, localShadowFade: 720, lightSkyBlend: 0.15 },
+        { localShadowFade: 20000, lightSkyBlend: 1, shadowByHeight: false },
       ]) {
         const custom = { ...saved, ...edit };
         upgradeLighting(custom);
         expect(custom).toEqual({ ...saved, ...edit });
       }
+    }
+  });
+
+  it('replaces the old shadow palette and keeps independent opacity and darkening settings', () => {
+    for (const [cloudPalette, preset] of Object.entries(SKIES)) {
+      const saved: Record<string, unknown> = {
+        ...preset, cloudPalette, shadowColour: 2, shadowTint: '#ff0033', shadowTintAmount: 0.8,
+        localShadowFade: 20000, shadowSkyBlend: 0.62, lightSkyBlend: 0.13,
+      };
+      delete saved.localShadowOpacity;
+      delete saved.skyShadowDarkenFactor;
+      upgradeLighting(saved);
+      expect(saved).toEqual({
+        ...preset, cloudPalette, localShadowFade: 20000, lightSkyBlend: 0.13,
+        localShadowOpacity: 1, skyShadowDarkenFactor: 0,
+      });
+      const edits = { localShadowOpacity: 0, skyShadowDarkenFactor: 0.65, matchShadowsToSky: false };
+      Object.assign(saved, edits);
+      upgradeLighting(saved);
+      expect(saved).toMatchObject(edits);
     }
   });
 
@@ -224,24 +244,26 @@ describe('saved lighting', () => {
     expect(saved).toEqual({ ...storm, cloudPalette: 'Storm light', shadows: false, fov: 71 });
   });
 
-  it('upgrades the last shipped preset only if its shadows and pigments are unedited', () => {
-    const saved = { ...oldStorm };
-    upgradeLighting(saved);
-    expect(saved).toEqual({ ...SKIES['Storm light'], cloudPalette: 'Storm light' });
-    for (const edit of [{ shadowTint: '#77ccee' }, { shadowTintAmount: 0 }, { cloudColMid: '#ccccff' }]) {
-      const custom = { ...oldStorm, ...edit };
-      upgradeLighting(custom);
-      expect(custom).toEqual({ ...oldStorm, ...edit });
+  it('ignores retired shadow swatches when upgrading old looks and preserves cloud edits', () => {
+    for (const edit of [{}, { shadowTint: '#77ccee' }, { shadowTintAmount: 0 }]) {
+      const saved = { ...oldStorm, ...edit };
+      upgradeLighting(saved);
+      expect(saved).toEqual({ ...SKIES['Storm light'], cloudPalette: 'Storm light' });
     }
+    const custom = { ...oldStorm, cloudColMid: '#ccccff' };
+    upgradeLighting(custom);
+    expect(custom.cloudColMid).toBe('#ccccff');
+    expect(custom).not.toHaveProperty('cloudPalette');
+    expect(custom).not.toHaveProperty('shadowTint');
   });
 
-  it('tracks the sun from each preset’s own pigments and leaves room for natural skylight', () => {
+  it('tracks the sun from each preset’s own pigments without a separate shadow palette', () => {
     for (const [name, preset] of Object.entries(SKIES)) {
       const original = lookColours(preset.sunHeight, name);
       for (const key of CLOUD_KEYS) expect(original[key]).toBe(preset[key]);
       const dusk = lookColours(-8, name);
       expect(CLOUD_KEYS.some(key => dusk[key] !== original[key])).toBe(true);
-      expect(preset.shadowTintAmount).toBeLessThan(1);
+      for (const key of ['shadowColour', 'shadowTint', 'shadowTintAmount']) expect(preset).not.toHaveProperty(key);
     }
   });
 

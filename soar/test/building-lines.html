@@ -9,7 +9,7 @@
   // tolerance used to keep pencil marks on uneven concrete.
   import * as THREE from 'three';
   import { City, SATURATION } from '../src/city';
-  import { LOCAL_SHADOW_FADE, surfaceShadows } from '../src/shadowColour';
+  import { LOCAL_SHADOW_FADE, LOCAL_SHADOW_OPACITY, surfaceShadows } from '../src/shadowColour';
   import { SKIES } from '../src/looks';
   import { Picture, createRenderer, EDGE_LAYER } from '../src/takram';
   import { SOLDIER_LAYER } from '../src/actorShadows';
@@ -67,11 +67,15 @@
       0, 0, 255, 255,   0, 255, 0, 255
     ]), 2, 2);
     map.needsUpdate = true;
-    const { lines, setInstance } = test.makeEdges(new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ map })), 1);
+    const mesh = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ map }));
+    function seam(transform) {
+      const { lines, setInstance } = test.makeEdges(mesh, 1);
+      setInstance(0, transform, new THREE.Color(1, 0.6, 0.8));
+      lines.geometry.instanceCount = 1;
+      return lines;
+    }
     // Stretch one wall, then point the 90-degree corner straight at the camera.
-    const transform = new THREE.Matrix4().makeRotationX(-Math.PI / 4).scale(new THREE.Vector3(1, 2, 1));
-    setInstance(0, transform, new THREE.Color(1, 0.6, 0.8));
-    lines.geometry.instanceCount = 1;
+    const lines = seam(new THREE.Matrix4().makeRotationX(-Math.PI / 4).scale(new THREE.Vector3(1, 2, 1)));
     world.add(test.group, light);
     const saturation = SATURATION.value;
     SATURATION.value = 1;
@@ -81,7 +85,7 @@
     const target = new THREE.WebGLRenderTarget(320, 200);
     renderer.setRenderTarget(target);
     renderer.setClearAlpha(0);
-    function sample(z) {
+    function renderSeam(z) {
       light.position.set(0, 1, z);
       renderer.clear();
       renderer.render(world, camera);
@@ -89,9 +93,17 @@
         const pixels = new Uint8Array(40 * 8 * 4), sum = [0, 0, 0, 0];
         renderer.readRenderTargetPixels(target, x, 96, 40, 8, pixels);
         pixels.forEach((v, i) => sum[i % 4] += v);
-        // Divide out pencil coverage to measure the actual colour.
-        return sum.slice(0, 3).map(c => c / sum[3]);
+        return sum;
       });
+    }
+    // Divide out pencil coverage to measure the actual colour.
+    function sample(z) {
+      return renderSeam(z).map(sum => sum.slice(0, 3).map(c => c / sum[3]));
+    }
+    function visibility(name, left, right) {
+      const alpha = renderSeam(0).map(sum => sum[3]);
+      const pass = [left, right].every((visible, i) => visible ? alpha[i] > 1000 : alpha[i] === 0);
+      output.textContent += `${pass ? 'PASS' : 'FAIL'}  ${name}  ${alpha.join(' / ')}\n`;
     }
     // The bevel points up. Tilting the sun 60 degrees halves its Lambert lighting.
     function check(name, actual, expected) {
@@ -103,6 +115,73 @@
     // Turn the red face away while keeping the light aligned with the bevel.
     test.group.rotation.x = -Math.PI / 3;
     check('visible face at a silhouette', sample(-Math.sqrt(3)), [[0, 0, 0.8], [0, 0.6, 0]]);
+    test.group.rotation.x = Math.PI;
+    visibility('both convex faces turned away', false, false);
+
+    // At the 30° cutoff, light the ridge along its bisector.
+    lines.visible = false;
+    test.group.rotation.x = 0;
+    const positions = geo.getAttribute('position');
+    positions.setXYZ(5, 0, -2, 2 * Math.sqrt(3));
+    const ridge = seam(new THREE.Matrix4().makeRotationX(-Math.PI / 12));
+    check('30° convex bevel', sample(0), [[0.5, 0, 0.4], [0.5, 0.3, 0]]);
+
+    // Fold the same seam inward. The red face occupies more of the view,
+    // but each side supplies half its own lit colour at the point sampled.
+    ridge.visible = false;
+    positions.setXYZ(5, 0, 2, 0);
+    const transform = new THREE.Matrix4().makeRotationX(Math.PI / 6);
+    const inside = seam(transform);
+    const red = Math.sqrt(3) / 4;
+    check('concave face average', sample(0), [[red, 0, 0.2], [red, 0.15, 0]]);
+    check('concave red side in shade', sample(-Math.sqrt(3)), [[0, 0, 0.4], [0, 0.3, 0]]);
+    check('concave blue and green side in shade', sample(Math.sqrt(3)), [[red, 0, 0], [red, 0, 0]]);
+    test.group.rotation.x = -Math.PI / 3;
+    visibility('only first concave face toward camera', false, false);
+    test.group.rotation.x = Math.PI / 2;
+    visibility('only second concave face toward camera', false, false);
+    test.group.rotation.x = 0;
+
+    // Render the surfaces separately, as in the game's world and pencil passes.
+    // A narrow lip hides just one side of the left half of the seam.
+    const depth = new THREE.WebGLRenderTarget(320, 200, { depthTexture: new THREE.DepthTexture(320, 200), samples: 4 });
+    test.drawEdgesAfterWorld(EDGE_LAYER, {
+      tSceneDepth: { value: depth.depthTexture }, uRes: { value: new THREE.Vector2(320, 200) },
+      uProjInv: { value: camera.projectionMatrixInverse },
+    });
+    inside.visible = false;
+    // Reverse the order of the two triangles for the depth checks.
+    geo.setIndex([3, 4, 5, 0, 1, 2]);
+    seam(transform);
+    camera.layers.enable(EDGE_LAYER);
+    const surfaces = new THREE.Scene(), material = new THREE.MeshBasicMaterial();
+    const fold = new THREE.Mesh(geo, material);
+    fold.applyMatrix4(transform);
+    surfaces.add(fold);
+    const lip = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.1, 0.3), material);
+    lip.position.set(-0.9, 0.5, -0.15);
+    surfaces.add(lip);
+    function drawDepth() {
+      renderer.setRenderTarget(depth);
+      renderer.clear();
+      renderer.render(surfaces, camera);
+      renderer.setRenderTarget(target);
+    }
+    drawDepth();
+    visibility('occlusion on one side of the seam', false, true);
+    lip.scale.z = 0.08;
+    lip.position.z = 0;
+    drawDepth();
+    visibility('narrow occluder over the seam', false, true);
+    lip.visible = false;
+    drawDepth();
+    visibility('both sides of the seam revealed', true, true);
+    check('concave colour with faces reversed', sample(0), [[red, 0, 0.2], [red, 0.15, 0]]);
+    fold.visible = false;
+    drawDepth();
+    visibility('no surfaces behind the seam', false, false);
+    camera.layers.disable(EDGE_LAYER);
+    depth.dispose();
     renderer.setRenderTarget(null);
     renderer.setClearAlpha(1);
     target.dispose();
@@ -190,7 +269,6 @@
   // Keep the same patch under the player's shadow in frame. Turn only its
   // normals away from the sun to measure a shaded ledge of identical paint.
   picture.ao.intensity = 0;
-  picture.shadowTint.set('#96b6f6');
   picture.lightSoftness = 0.56;
   picture.light(sun, sky, 10);
   roof.material.color.set('#bea37c');
@@ -217,11 +295,23 @@
   const oldFar = sampleShade(defaultFade);
   LOCAL_SHADOW_FADE.value = defaultFade;
   const near = sampleShade(4), mid = sampleShade(420), far = sampleShade(defaultFade);
-  roof.material.color.set('#7897b0');
-  const cool = sampleShade(4);
   const warmth = ([r, , b]) => r - b;
   const brightness = ([r, g, b]) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
   const matches = (a, b) => a.every((v, c) => Math.abs(v - b[c]) < 3);
+  // Opacity acts on the local paint and fades out with it.
+  LOCAL_SHADOW_OPACITY.value = 0.5;
+  const halfLocal = sampleShade(4);
+  LOCAL_SHADOW_OPACITY.value = 0;
+  const noLocal = sampleShade(4), distantOnly = sampleShade(defaultFade);
+  LOCAL_SHADOW_OPACITY.value = 1;
+  roof.material.color.set('#7897b0');
+  const cool = sampleShade(4);
+  for (const kind of ['wall', 'cast']) {
+    const levels = [near, halfLocal, noLocal].map(s => brightness(s[kind]));
+    const pass = matches(noLocal[kind], near.sun) && matches(near.sun, halfLocal.sun)
+      && matches(distantOnly[kind], far[kind]) && levels[0] + 5 < levels[1] && levels[1] + 5 < levels[2];
+    output.textContent += `${pass ? 'PASS' : 'FAIL'}  local shadow opacity on ${kind} at 100%, 50%, 0%  ${levels.map(Math.round)}\n`;
+  }
   for (const kind of ['wall', 'cast']) {
     const previous = samples[3];
     const pass = matches(near[kind], samples[0][kind]) && matches(far[kind], oldFar[kind])
@@ -271,44 +361,109 @@
       && ['wall', 'cast'].every(k => brightness(painted[k]) > brightness(even[k]) + 2
         && brightness(painted[k]) < brightness(painted.sun) - 5);
     output.textContent += `${pass ? 'PASS' : 'FAIL'}  haze on sunlit concrete, warmth lost with even and weighted haze  ${[even, painted].map(s => Math.round(loss(s)))}\n`;
-    // With haze off, check the extra sky blend on both kinds of shade.
-    // A change of sky should reach the far wall without changing the roof nearby.
+    // Keep both the physical atmosphere and Clear day's painted haze active.
+    // Neutral concrete makes even a small blue cast visible. At 780 m the
+    // player's shadow still covers our patch. Farther out, sample the wall.
+    picture.painted.setColours(day);
+    picture.light(sun, sky, 10);
+    roof.material.color.set('#808080');
+    LOCAL_SHADOW_FADE.value = 7520;
+    picture.skyShadows.value = false;
+    const localNear = sampleShade(60), localFar = sampleShade(780), distantWall = sampleShade(2500).wall;
+    picture.skyShadows.value = true;
+    const longFade = sampleShade(780);
+    LOCAL_SHADOW_FADE.value = 780;
+    const skyFar = sampleShade(780);
+    for (const kind of ['wall', 'cast']) {
+      const colours = [localNear, localFar, longFade, skyFar].map(s => warmth(s[kind]));
+      const pass = Math.abs(colours[1] - colours[0]) < 4
+        && colours[2] > colours[1] - 15 && colours[3] < colours[2] - 50;
+      output.textContent += `${pass ? 'PASS' : 'FAIL'}  ${kind} with full atmosphere, warmth near, distant local, long fade and sky  ${colours.map(Math.round)}\n`;
+    }
+    const neutral = Math.abs(warmth(distantWall) - warmth(localNear.wall)) < 4
+      && brightness(distantWall) > brightness(localNear.wall) + 2;
+    output.textContent += `${neutral ? 'PASS' : 'FAIL'}  local wall with haze at 2500 m, red minus blue ${warmth(distantWall).toFixed(1)}\n`;
+    // With haze off, the same fractional distance must give the same
+    // shadow, even when the transition spans twice as many metres.
     picture.clouds.setHaze(0, day.draw);
+    // Measure the surface colours before atmospheric scattering and extinction.
+    picture.aerial.inscatter = picture.aerial.transmittance = false;
     picture.shadowByHeight.value = false;
     picture.painted.setColours({ ...day, skyMid: '#b9e2f3' }, true);
     picture.light(sun, sky, 10);
     roof.material.color.set('#606060');
+    picture.skyShadows.value = false;
     const nearOff = sampleShade(60), farOff = sampleShade(780);
-    picture.shadowSkyBlend.value = 0.3;
+    // At one quarter of the ramp, smooth haze lifts less than linear haze.
+    // A blue sky should still leave neutral concrete neutral in both cases.
+    const curve = { enabled: true, range: 3120, blend: 'step', keys: [
+      { position: 0, opacity: 0, tint: null }, { position: 1, opacity: 1, tint: null },
+    ] };
+    const ramp = ['step', 'smooth', 'linear'].map(blend => {
+      picture.setHazeProfile({ ...curve, blend });
+      return sampleShade(780);
+    });
+    picture.setHazeProfile(null);
+    for (const kind of ['wall', 'cast']) {
+      const levels = ramp.map(s => brightness(s[kind]));
+      const pass = matches(ramp[0][kind], farOff[kind]) && levels[0] + 3 < levels[1] && levels[1] + 3 < levels[2]
+        && ramp.every(s => Math.abs(warmth(s[kind]) - warmth(farOff[kind])) < 5);
+      output.textContent += `${pass ? 'PASS' : 'FAIL'}  neutral haze on ${kind} at 780 m, step, smooth and linear  ${levels.map(Math.round)}\n`;
+    }
+    picture.skyShadows.value = true;
+    LOCAL_SHADOW_FADE.value = 20000;
+    const extended = sampleShade(780);
+    LOCAL_SHADOW_FADE.value = 2220;
     const partial = sampleShade(780);
-    picture.shadowSkyBlend.value = 1;
+    LOCAL_SHADOW_FADE.value = 1500;
+    const halfLong = sampleShade(780);
+    const sameFraction = sampleShade(60 + (780 - 60) * (1500 - 60) / (20000 - 60));
+    LOCAL_SHADOW_FADE.value = 780;
     const nearOn = sampleShade(60), middle = sampleShade(420), full = sampleShade(780);
     picture.painted.setColours({ ...day, skyMid: '#ed9772' }, true);
     picture.light(sun, sky, 10);
     const warm = sampleShade(780);
+    picture.skyShadowDarkenFactor.value = 0.5;
+    const dim = sampleShade(780);
+    picture.skyShadowDarkenFactor.value = 1;
+    const dark = sampleShade(780);
+    picture.skyShadowDarkenFactor.value = 0;
     for (const kind of ['wall', 'cast']) {
+      const shade = [warm, dim, dark].map(s => brightness(s[kind]));
+      const darkens = shade[0] > shade[1] + 5 && shade[1] > shade[2] + 5 && shade[2] < 3;
+      output.textContent += `${darkens ? 'PASS' : 'FAIL'}  sky shadow darken factor on ${kind} at 0%, 50%, 100%  ${shade.map(Math.round)}\n`;
       const levels = [farOff, partial, middle, full].map(s => brightness(s[kind]));
-      const pass = matches(nearOff[kind], nearOn[kind]) && levels.every((v, i) => !i || v > levels[i - 1] + 3)
+      const pass = matches(nearOff[kind], nearOn[kind]) && matches(halfLong[kind], middle[kind])
+        && matches(extended[kind], sameFraction[kind]) && matches(nearOff[kind], farOff[kind])
+        && levels.every((v, i) => !i || v > levels[i - 1] + 3)
         && matches(full[kind], [185, 226, 243]) && matches(warm[kind], [237, 151, 114]);
-      output.textContent += `${pass ? 'PASS' : 'FAIL'}  sky blend on ${kind}, off, 30%, halfway and full  ${levels.map(Math.round)}\n`;
+      output.textContent += `${pass ? 'PASS' : 'FAIL'}  local to sky on ${kind}, off, one third, halfway and full  ${levels.map(Math.round)}\n`;
     }
     roof.material.color.set('#dddddd');
     const highlight = sampleShade(780).sun;
-    picture.shadowSkyBlend.value = 0;
+    picture.skyShadows.value = false;
     const lightOff = sampleShade(780).sun, nearLight = sampleShade(60).sun;
     output.textContent += `${matches(highlight, lightOff) ? 'PASS' : 'FAIL'}  shadow sky blend preserves bright sunlit paint\n`;
     picture.lightSkyBlend.value = 0.5;
     const halfway = sampleShade(780).sun;
     picture.lightSkyBlend.value = 1;
     const lightOn = sampleShade(780).sun;
+    picture.skyShadows.value = true;
+    picture.skyShadowDarkenFactor.value = 1;
+    const litUnaffected = matches(lightOn, sampleShade(780).sun);
+    output.textContent += `${litUnaffected ? 'PASS' : 'FAIL'}  sky shadow darkening preserves the light blend\n`;
+    picture.skyShadows.value = false;
+    picture.skyShadowDarkenFactor.value = 0;
     const lightPass = matches(nearLight, sampleShade(60).sun) && matches(lightOn, [237, 151, 114])
       && warmth(lightOff) + 3 < warmth(halfway) && warmth(halfway) + 3 < warmth(lightOn);
     output.textContent += `${lightPass ? 'PASS' : 'FAIL'}  light sky blend on sunlit paint, warmth at 0%, 50%, 100%  ${[lightOff, halfway, lightOn].map(s => Math.round(warmth(s)))}\n`;
     roof.material.color.set('#606060');
-    picture.shadowSkyBlend.value = 0.3;
+    picture.skyShadows.value = true;
+    picture.skyShadowDarkenFactor.value = 0.5;
     const both = sampleShade(780);
     picture.lightSkyBlend.value = 0;
     const shadeOnly = sampleShade(780);
+    picture.skyShadowDarkenFactor.value = 0;
     const separate = ['wall', 'cast'].every(k => matches(both[k], shadeOnly[k]));
     output.textContent += `${separate ? 'PASS' : 'FAIL'}  light sky blend leaves shaded walls and cast shadows unchanged\n`;
 
@@ -316,7 +471,6 @@
     // fixed, so only the world-height mode should change the wall colour.
     picture.painted.setColours(day);
     picture.light(sun, sky, 10);
-    picture.shadowSkyBlend.value = 1;
     roof.material.color.set('#606060');
     function wallAt(height, byHeight) {
       roof.position.y = height;
@@ -325,9 +479,14 @@
     }
     const sameRay = matches(wallAt(1000, false), wallAt(0, false));
     const high = wallAt(1000, true), low = wallAt(0, true);
+    picture.skyShadowDarkenFactor.value = 0.75;
+    const darkLow = wallAt(0, true);
+    picture.skyShadowDarkenFactor.value = 0;
+    output.textContent += `${brightness(darkLow) < brightness(low) - 5 ? 'PASS' : 'FAIL'}  sky shadow darkening uses the world height gradient\n`;
     const gradient = sameRay && brightness(low) > brightness(high) + 10 && brightness(low) < brightness(full.wall) - 10;
     output.textContent += `${gradient ? 'PASS' : 'FAIL'}  world height gradient at 0 and 1000 m  ${[low, high].map(c => Math.round(brightness(c)))}\n`;
-    picture.shadowSkyBlend.value = 0;
+    LOCAL_SHADOW_FADE.value = defaultFade;
+    picture.aerial.inscatter = picture.aerial.transmittance = true;
     picture.clouds.setHaze(4e-5, 7000);
     picture.clouds.setShadowHaze(1);
   }
@@ -348,10 +507,7 @@
     picture.painted.setColours(preset, false);
     picture.skyLightScale = preset.skyFill;
     picture.lightSoftness = preset.lightSoftness;
-    picture.shadowTint.set(preset.shadowTint);
-    picture.shadowTintAmount = preset.shadowTintAmount;
     picture.shadowEven = preset.shadowEven;
-    picture.shadowColour = preset.shadowColour;
     picture.exposureSettings.compensation = preset.exposureComp;
     sun.shadow.intensity = preset.shadows ? preset.shadowStrength : 0;
     picture.light(sun, sky, 20);

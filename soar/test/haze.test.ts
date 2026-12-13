@@ -1,0 +1,60 @@
+import { describe, expect, it } from 'vitest';
+import { DistanceHaze, HAZE_BETA, MAX_HAZE_POINTS, hazeFromDensity, sampleHaze, validHazeProfile, type HazeProfile } from '../src/haze';
+
+describe('haze by distance', () => {
+  it('starts on the current density curve with no tint or blur', () => {
+    for (const density of [0, 7, 16, 100]) {
+      const v = hazeFromDensity(density, 7000);
+      expect(validHazeProfile(JSON.parse(JSON.stringify(v)))).toBe(true);
+      for (const k of v.keys) {
+        const s = sampleHaze(v, k.position);
+        expect(s.opacity).toBeCloseTo(1 - Math.exp(-HAZE_BETA * density * k.position * v.range), 8);
+        expect(s.amount).toBe(0);
+        expect(s.blur).toBe(0);
+      }
+    }
+  });
+
+  const curve = (): HazeProfile => ({
+    enabled: true, range: 20000, blend: 'linear',
+    keys: [
+      { position: 0.75, opacity: 1, tint: { color: '#ff8040', amount: 0.8 }, blur: 0.4 },
+      { position: 0.25, opacity: 0, tint: null, blur: 0 },
+    ],
+  });
+
+  it('holds the outer values, eases all channels together and steps at the chosen distance', () => {
+    const v = curve();
+    expect(sampleHaze(v, 0).opacity).toBe(0);
+    expect(sampleHaze(v, 1).opacity).toBe(1);
+    expect(sampleHaze(v, 0.375)).toMatchObject({ opacity: 0.25, amount: 0.2, blur: 0.1 });
+    v.blend = 'smooth';
+    expect(sampleHaze(v, 0.375).opacity).toBe(0.15625);
+    v.blend = 'step';
+    expect(sampleHaze(v, 0.74999).opacity).toBe(0);
+    expect(sampleHaze(v, 0.75).opacity).toBe(1);
+  });
+
+  it('sends sorted metre distances to the renderer and switches blur off with the curve', () => {
+    const v = curve(), effect = new DistanceHaze();
+    const u = effect.uniforms;
+    effect.set(v, c => c);
+    expect(u.hazePoints.value[0].toArray()).toEqual([5000, 0, 0, 0]);
+    expect(u.hazePoints.value[1].toArray()).toEqual([15000, 1, 0.4, 0.8]);
+    expect(u.hazeHasBlur.value).toBe(true);
+    expect(v.keys[0].position).toBe(0.75);
+    v.enabled = false;
+    effect.set(v, c => c);
+    expect(u.hazeCount.value).toBe(0);
+    expect(u.hazeHasBlur.value).toBe(false);
+  });
+
+  it('rejects invalid or oversized profiles in saved settings', () => {
+    const v = curve();
+    expect(validHazeProfile(null)).toBe(false);
+    expect(validHazeProfile({ ...v, range: 0 })).toBe(false);
+    expect(validHazeProfile({ ...v, keys: [] })).toBe(false);
+    expect(validHazeProfile({ ...v, keys: Array(MAX_HAZE_POINTS + 1).fill(v.keys[0]) })).toBe(false);
+    expect(validHazeProfile({ ...v, keys: [{ ...v.keys[1], opacity: NaN }] })).toBe(false);
+  });
+});

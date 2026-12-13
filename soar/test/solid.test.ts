@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { Vector3 } from 'three';
-import { keepCameraClear } from '../src/camera';
+import { chaseAimHeight, keepCameraClear } from '../src/camera';
+import { HERO_HEIGHT } from '../src/figureSize';
 import { CitySolid, type SolidPiece } from '../src/solid';
 import { Flyer } from '../src/flight';
 import { Ragdoll, ragdollReady } from '../src/ragdoll';
@@ -61,6 +62,65 @@ describe('chase camera clearance', () => {
     const eye = new Vector3(0, 101, -4);
     keepCameraClear(rooftop(box(0, 0, 102.5, 102.6)), target, eye, 100);
     expect(eye.toArray()).toEqual([0, 101, -4]);
+  });
+
+  it.each([30, 60, 120])('keeps the chase distance through a low-ceiling jump at %i fps', fps => {
+    const w = rooftop(box(0, 0, 102.5, 102.6));
+    const f = new Flyer({ ...w, updrafts: [], spawn: { pos: [0, 100, 0], yaw: 0 } });
+    const offset = new Vector3(0, Math.sin(0.25), -Math.cos(0.25)).multiplyScalar(4.5);
+    const eye = target.clone().add(offset);
+    const follow = 1 - Math.exp(-20 / fps);
+    let aimY = f.pos[1] + 0.55, pitch = 0, rate = 0;
+    let nearest = Infinity, fastest = 0, highest = 0, acceleration = 0;
+    for (let frame = -fps; frame < fps; frame++) {
+      for (let i = 0; i < 120 / fps; i++) f.step(keys({ jump: frame === 0 && i === 0 }), DT);
+      const aim = new Vector3(...f.pos);
+      aim.y += 0.55;
+      const before = eye.clone();
+      eye.lerp(aim.clone().add(offset), follow);
+      aim.y = aimY = chaseAimHeight(aimY, aim.y, follow);
+      keepCameraClear(w, aim, eye, f.mode === 'ground' ? 100 : undefined);
+      const tilt = Math.atan2(eye.y - aim.y, -eye.z);
+      const turn = (tilt - pitch) * fps;
+      if (frame >= 0) {
+        nearest = Math.min(nearest, -eye.z);
+        fastest = Math.max(fastest, eye.distanceTo(before) * fps);
+        highest = Math.max(highest, eye.y);
+        acceleration = Math.max(acceleration, Math.abs(turn - rate) * fps);
+      }
+      pitch = tilt;
+      rate = turn;
+    }
+    expect(nearest).toBeGreaterThan(4.3);
+    expect(fastest).toBeLessThan(0.1);
+    expect(highest).toBeLessThanOrEqual(102.2);
+    expect(acceleration).toBeLessThan(30); // rad/s², including takeoff, the head bump and landing
+    w.solid.rapier.free();
+  });
+
+  it('still stops at a wall behind her when the ceiling forces the view down', () => {
+    const w = rooftop(box(0, 0, 102.5, 102.6), box(0, -3, 100, 102.5, 0.3));
+    const eye = new Vector3(0, 103, -4);
+    keepCameraClear(w, new Vector3(0, 102.25, 0), eye);
+    expect(eye.z).toBeCloseTo(-2.4, 2);
+    expect(eye.y).toBeLessThanOrEqual(102.2);
+    w.solid.rapier.free();
+  });
+
+  it('keeps the view back when the ceiling slopes down towards the camera', () => {
+    const w = rooftop({
+      centre: [0, 102.5, 0], reach: 10,
+      mesh: () => ({
+        vertices: new Float32Array([-6, 102.2, -6, 6, 102.2, -6, 6, 102.8, 6, -6, 102.8, 6]),
+        indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+      }),
+    });
+    const eye = new Vector3(0, 103, -4);
+    keepCameraClear(w, new Vector3(0, 102.1, 0), eye);
+    expect(eye.z).toBeCloseTo(-4);
+    expect(eye.y).toBeCloseTo(102, 1);
+    expect(w.solid.touches(eye.x, eye.y, eye.z, 0.3)).toBe(false);
+    w.solid.rapier.free();
   });
 });
 
@@ -150,6 +210,67 @@ describe('the buildings as what is solid', () => {
     expect(f.pos[0]).toBeGreaterThan(5);
     expect(f.pos[1]).toBeCloseTo(100.3 + f.hip, 2);
     expect(most).toBeLessThan(0.06);
+  });
+
+  it('stops a running jump under a thin slab and keeps moving along the storey', () => {
+    const solid = new CitySolid([box(0, 0, 99, 100), box(0, 0, 102.3, 102.32)]);
+    solid.focus([0, 101, 0], true);
+    const f = new Flyer({ ...world, blocks: [], updrafts: [], solid, spawn: { pos: [0, 100, 0], yaw: 0 } });
+    f.vel[2] = f.runSpeed;
+    f.step(keys({ jump: true, forward: true }), DT);
+    run(f, 1, keys({ forward: true }), g => g.vel[1] <= 0);
+    expect(f.pos[1] - f.hip + HERO_HEIGHT).toBeCloseTo(102.3, 2);
+    expect(f.vel[1]).toBe(0);
+    expect(f.vel[2]).toBeGreaterThan(0);
+    run(f, 1, keys({ forward: true }));
+    expect(f.mode).toBe('ground');
+    expect(f.pos[1] - f.hip).toBeCloseTo(100);
+    expect(f.pos[2]).toBeGreaterThan(2);
+    solid.rapier.free();
+  });
+
+  it('catches the edge of a floor slab on a jump only when there is headroom', () => {
+    for (const covered of [true, false]) {
+      const pieces = [box(0, 0, 99, 100), box(0, 4, 102.6, 102.8, 4)];
+      if (covered) pieces.push(box(0, 4, 104.1, 104.3, 4));
+      const solid = new CitySolid(pieces);
+      solid.focus([0, 101, 0], true);
+      const f = new Flyer({ ...world, blocks: [], solid, spawn: { pos: [0, 100, -0.6], yaw: 0 }, updrafts: [] });
+      f.step(keys({ jump: true, forward: true }), DT);
+      run(f, 0.5, keys({ forward: true }), g => !!g.climb);
+      expect(!!f.climb).toBe(!covered);
+      if (!covered) {
+        expect(f.climb!.edge[1]).toBeCloseTo(102.8);
+        run(f, 1.3);
+        expect(f.mode).toBe('ground');
+        expect(f.pos[1] - f.hip).toBeCloseTo(102.8);
+      }
+      solid.rapier.free();
+    }
+  });
+
+  it.each([0, 0.2])('pulls up onto a 30 cm tower wall with a %s m slope across the top', drop => {
+    const wall: SolidPiece = {
+      centre: [0, 611, 0], reach: 4,
+      mesh: () => ({
+        vertices: new Float32Array([
+          -2, 609.45, 0, 2, 609.45, 0, -2, 612, 0, 2, 612, 0,
+          -2, 612 - drop, 0.3, 2, 612 - drop, 0.3,
+        ]),
+        indices: new Uint32Array([0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5]),
+      }),
+    };
+    const solid = new CitySolid([box(0, 0, 609, 609.45), wall]);
+    solid.focus([0, 610, 0], true);
+    const f = new Flyer({ ...world, blocks: [], updrafts: [], solid, spawn: { pos: [0, 609.45, -0.35], yaw: -0.07 } });
+    f.step(keys({ jump: true }), DT);
+    run(f, 0.6, keys(), g => !!g.climb);
+    expect(f.climb?.narrow).toBe(true);
+    run(f, 1.5);
+    expect(f.mode).toBe('ground');
+    expect(f.pos[2]).toBeCloseTo(0.12, 2);
+    expect(f.pos[1] - f.hip).toBeCloseTo(612 - drop * f.pos[2] / 0.3, 2);
+    solid.rapier.free();
   });
 
   it('a world with one asks it, not its blocks: she stands on the walls, walks into them, crashes into them', () => {

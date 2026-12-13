@@ -1,36 +1,83 @@
 import * as THREE from 'three';
+import { PAINTED_SKY_GLSL, type PaintedSky } from './paintsky';
 
-// Both transitions start at 60 m. The surface colour can last beyond the sky blend.
-export const SHADOW_FROM = 60, SKY_BLEND_TO = 780;
+export const SHADOW_FROM = 60;
 export const DEFAULT_LOCAL_SHADOW_FADE = 1500;
 export const LOCAL_SHADOW_FADE = new THREE.Uniform(DEFAULT_LOCAL_SHADOW_FADE);
+export const LOCAL_SHADOW_OPACITY = new THREE.Uniform(1);
+
+// The surface materials and the later actor/cloud pass shade the same point.
+export const SHADOW_UNIFORMS = {
+  localShadowFade: LOCAL_SHADOW_FADE,
+  localShadowOpacity: LOCAL_SHADOW_OPACITY,
+  skyShadows: new THREE.Uniform(true),
+  skyShadowDarkenFactor: new THREE.Uniform(0),
+  lightSkyBlend: new THREE.Uniform(0),
+  shadowByHeight: new THREE.Uniform(true),
+  shadowSun: new THREE.Uniform(new THREE.Vector3(0, 1, 0)),
+  // Standalone materials still need a texture unit when there is no painted sky.
+  skyBrush: new THREE.Uniform<THREE.Texture | null>(null),
+};
+
+export function bindShadowSky(sky: PaintedSky, sun: THREE.Vector3) {
+  Object.assign(SHADOW_UNIFORMS, Object.fromEntries(sky.uniforms));
+  SHADOW_UNIFORMS.shadowSun.value = sun;
+}
 
 export const SHADOW_COLOUR_GLSL = /* glsl */ `
-  uniform float localShadowFade;
-  vec3 paintShadow(vec3 lit, float strength, vec3 sky, float eyeDistance, float shelter) {
+  ${PAINTED_SKY_GLSL}
+  uniform float localShadowFade, localShadowOpacity, skyShadowDarkenFactor, lightSkyBlend;
+  uniform bool skyShadows, shadowByHeight;
+  uniform vec3 shadowSun;
+  vec3 skyAtHeight(float height) {
+    return mix(paintHorizon, paintMid, mix(0.25, 0.80, smoothstep(0.0, 1000.0, height)));
+  }
+  vec3 paintShadow(vec3 lit, float strength, vec3 sky, vec3 fromEye, float height, float shelter, float coverage, float daylight) {
+    // Only the surface pass supplies daylight. Actor and cloud shadows fall
+    // on that result and must never add the light blend a second time.
+    float shade = smoothstep(0.0, 0.65, strength);
+    float lightAmount = daylight > 0.0 ? lightSkyBlend * (1.0 - shade) : 0.0;
+    if (strength <= 0.0 && lightAmount <= 0.0) return lit;
     float light = max(1.0 - strength, 0.0);
-    float air = smoothstep(${SHADOW_FROM.toFixed(1)}, localShadowFade, eyeDistance);
-    // Deepen the local colour by 20% in stops. Keep the bounce under
-    // cover and fade the extra contrast out as the sky tint takes over.
-    vec3 local = lit * mix(light, pow(light, 1.2), (1.0 - air) * (1.0 - shelter));
+    // Deepen the local colour by 20% in stops, keeping the bounce under cover.
+    float localLight = mix(pow(light, 1.2), light, shelter);
+    vec3 local = lit * mix(1.0, localLight, localShadowOpacity);
+    float distanceToEye = length(fromEye);
+    const float start = ${SHADOW_FROM.toFixed(1)};
+    if (distanceToEye <= start || (!skyShadows && lightAmount <= 0.0)) return local;
 
-    // Match the sky tint to the shadow's value before adding scattered light.
-    // A stronger tint in the distance should never deepen a half-shadow.
+    // The far endpoint uses the painted sky, falling back to the light probe at night.
     const vec3 Y = vec3(0.2126, 0.7152, 0.0722);
-    vec3 tint = max(sky, 0.0);
-    float skyValue = dot(tint, Y);
-    if (skyValue < 1e-6) return local;
-    float litValue = dot(lit, Y);
-    // Limit the lift on dark paint so shade stays darker than sunlight.
-    float fill = min(skyValue * (0.11 / 3.14159265), 0.35 * litValue);
-    vec3 distant = tint * ((litValue * light + fill) / skyValue);
-    return mix(local, distant, strength * air);
+    vec3 tint = max(sky, 0.0) / 3.14159265;
+    if (paintOn > 0.5) {
+      vec3 painted = shadowByHeight ? skyAtHeight(height)
+        : paintedSky(fromEye / distanceToEye, vec3(0.0, 1.0, 0.0), normalize(shadowSun), false);
+      tint = mix(tint, painted, paintDay);
+    }
+    tint *= coverage;
+    vec3 lightTint = tint;
+    if (shadowByHeight || paintOn < 0.5) {
+      // Keep the wall's values under the gradient, even against a bright horizon.
+      float value = dot(lit, Y), skyValue = dot(tint, Y);
+      float fill = min(0.11 * skyValue, 0.35 * value);
+      tint *= min(1.0, (value * light + fill) / max(skyValue, 1e-6));
+      lightTint *= min(1.0, 0.4 * daylight / max(skyValue, 1e-6));
+      lightAmount *= 0.65 * paintDay;
+    }
+    // Preserve the sunlit share of a penumbra. Only distance chooses between
+    // the two shadow treatments, independent of material brightness.
+    vec3 skyShadow = mix(lit * light, tint * (1.0 - skyShadowDarkenFactor), shade);
+    float t = skyShadows ? smoothstep(start, localShadowFade, distanceToEye) : 0.0;
+    vec3 shadow = mix(local, skyShadow, t);
+    if (lightAmount <= 0.0) return shadow;
+    // Retain the separate 60–780 m range for sunlit paint.
+    return mix(shadow, lightTint, lightAmount * smoothstep(start, 780.0, distanceToEye));
   }
 `;
 
 /** Apply the same shadow palette to concrete, pencil edges and the fallback blocks. */
 export function surfaceShadows(shader: THREE.WebGLProgramParametersWithUniforms) {
-  shader.uniforms.localShadowFade = LOCAL_SHADOW_FADE;
+  Object.assign(shader.uniforms, SHADOW_UNIFORMS);
   shader.fragmentShader = SHADOW_COLOUR_GLSL + shader.fragmentShader.replace('#include <opaque_fragment>', /* glsl */ `
     #if defined(USE_LIGHT_PROBES) && NUM_DIR_LIGHTS > 0
       // Both cascades represent the same sun. Reference the unoccluded light on
@@ -65,7 +112,9 @@ export function surfaceShadows(shader: THREE.WebGLProgramParametersWithUniforms)
         // nearly all the illumination. The map already includes the slider.
         strength = max(strength, 0.5 * soarCast);
       #endif
-      outgoingLight = paintShadow(lit, strength, sky, length(vViewPosition), shelter) + totalEmissiveRadiance;
+      vec3 fromEye = -vViewPosition * mat3(viewMatrix);
+      outgoingLight = paintShadow(lit, strength, sky, fromEye, cameraPosition.y + fromEye.y,
+        shelter, 1.0, luminance(daylight) * RECIPROCAL_PI) + totalEmissiveRadiance;
     #endif
     #include <opaque_fragment>`);
 }

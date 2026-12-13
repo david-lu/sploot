@@ -2,6 +2,7 @@
 
 import * as THREE from 'three';
 import { CLOUD_VISIBILITY_GLSL } from './cloudDepth';
+import { HAZE_GLSL } from './haze';
 import { FADE_FROM, FADE_TO } from './paintsky';
 import { surfaceShadows } from './shadowColour';
 import { type Updraft, type UpdraftPoint, type UpdraftSample, type World, random, rotationRate, sampleUpdraft, updraftWeights } from './world';
@@ -314,6 +315,7 @@ const UPDRAFT_VISIBILITY = /* glsl */ `
   #ifdef AFTER_CLOUDS
     #include <logdepthbuf_pars_fragment>
     ${CLOUD_VISIBILITY_GLSL}
+    ${HAZE_GLSL}
     uniform vec2 uRes;
     uniform float hazeBeta, hazeFar, inCloud;
   #endif
@@ -325,7 +327,7 @@ const UPDRAFT_VISIBILITY = /* glsl */ `
     #ifdef AFTER_CLOUDS
       vec2 uv = gl_FragCoord.xy / uRes;
       if (here > sceneDistance(uv)) discard;
-      a *= exp(-hazeBeta * here) * (1.0 - smoothstep(hazeFar * ${FADE_FROM.toFixed(3)}, hazeFar * ${FADE_TO.toFixed(3)}, here));
+      a *= exp(-hazeDepth(hazeSpan(here), here, hazeBeta)) * (1.0 - smoothstep(hazeFar * ${FADE_FROM.toFixed(3)}, hazeFar * ${FADE_TO.toFixed(3)}, here));
       a *= mix(1.0, exp(-here / 60.0), inCloud);
       a *= throughCloud(uv, here, 30.0);
     #endif

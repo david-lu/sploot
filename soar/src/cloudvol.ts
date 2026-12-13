@@ -3,8 +3,9 @@ import { FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
 import { ACTOR_SHADOW_GLSL, PLAYER_STENCIL } from './actorShadows';
 import { Effect, EffectAttribute } from 'postprocessing';
 import { FADE_FROM, FADE_TO, PAINTED_SKY_GLSL } from './paintsky';
+import { DistanceHaze, HAZE_GLSL } from './haze';
 import { SURFACE_DEPTH_GLSL, SURFACE_NORMAL_GLSL } from './cloudDepth';
-import { LOCAL_SHADOW_FADE, SHADOW_COLOUR_GLSL } from './shadowColour';
+import { SHADOW_COLOUR_GLSL, SHADOW_UNIFORMS } from './shadowColour';
 import { bakePuffs, bakeSea, puffsOf, SEA_RELIEF, type Card, type Puff, type PuffField, type PuffMeta } from './puffs';
 import { SEA_BASE, SEA_SIZE, random, type Cloud } from './world';
 // (sploot's dry-brush grain, the one its strokes and monet's are drawn with: the clouds' rough edges and shadows drag along it.)
@@ -217,14 +218,15 @@ export class CloudShadowEffect extends Effect {
           sun *= mix(1.0, actor, facing * cityVisibility(p));
         }
         // The input still carries the MSAA coverage of the world.
-        outputColor.rgb = paintShadow(inputColor.rgb, (1.0 - sun) * sunShare, shadowSky * inputColor.a, d, 0.0);
+        outputColor.rgb = paintShadow(inputColor.rgb, (1.0 - sun) * sunShare, shadowSky,
+          mat3(csViewInv) * viewPos, p.y, 0.0, inputColor.a, 0.0);
       }`, {
       attributes: EffectAttribute.DEPTH,
       uniforms: new Map<string, THREE.Uniform>(Object.entries({
         ...field.uniforms,
         csProjInv: new THREE.Uniform(new THREE.Matrix4()), csViewInv: new THREE.Uniform(new THREE.Matrix4()),
         csSun: new THREE.Uniform(new THREE.Vector3()), sunShare: new THREE.Uniform(0), shadowSky: new THREE.Uniform(new THREE.Vector3()),
-        localShadowFade: LOCAL_SHADOW_FADE,
+        ...SHADOW_UNIFORMS,
         csFar: new THREE.Uniform(8000), cloudShade: new THREE.Uniform(0.5),
         soldierViewProj: new THREE.Uniform(new THREE.Matrix4()), soldiersOn: new THREE.Uniform(0),
         tCityNear: new THREE.Uniform(null), cityNearMatrix: new THREE.Uniform(new THREE.Matrix4()),
@@ -371,6 +373,7 @@ const TOP_LOD = BALL_LODS.length - 1;
 
 /** The clouds themselves, painted and laid over the finished picture with the haze. */
 export class CloudsEffect extends Effect {
+  readonly haze = new DistanceHaze();
   /** The balls' picture as the composite reads it (colour with how much cloud, and the distances). */
   private readonly out = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, count: 2, depthBuffer: false });
   /** The uniforms the balls share with the field (and so with the clouds' shadows on the world). */
@@ -447,6 +450,7 @@ export class CloudsEffect extends Effect {
       })),
     });
     this.uniforms.set('seaRamp', new THREE.Uniform(this.toon.ramp));
+    for (const [name, uniform] of Object.entries(this.haze.uniforms)) this.uniforms.set(name, uniform);
     for (const t of this.out.textures) { t.minFilter = THREE.LinearFilter; t.magFilter = THREE.LinearFilter; t.generateMipmaps = false; }
     const uniforms: Record<string, THREE.IUniform> = {
       ...field.uniforms,
@@ -1499,6 +1503,7 @@ const COMPOSITE_GLSL = /* glsl */ `
   uniform bool seaOn;
   uniform sampler2D tSea;
   uniform vec3 seaRamp[4];
+  ${HAZE_GLSL}
   ${PAINTED_SKY_GLSL}
   ${CLOUD_CONTACT_GLSL}
   ${SURFACE_DEPTH_GLSL}
@@ -1651,8 +1656,9 @@ const COMPOSITE_GLSL = /* glsl */ `
     vec3 shade = mix(seaRamp[0], seaRamp[1], smoothstep(-0.46, 0.24, light));
     vec3 lit = mix(seaRamp[2], seaRamp[3], smoothstep(0.26, 0.65, light));
     vec3 colour = mix(shade, lit, smoothstep(0.03, 0.3, light));
-    float haze = exp(-0.86 * hazeBeta * dist);
-    return vec4(mix(skyCol, colour, haze), smoothstep(0.0, 0.16, down));
+    vec3 seaSpan = hazeSpan(dist);
+    float haze = exp(-0.86 * hazeDepth(seaSpan, dist, hazeBeta));
+    return vec4(mix(hazeTint(seaSpan, skyCol), colour, haze), smoothstep(0.0, 0.16, down));
   }
 
   // Uncovered samples at a silhouette see sky. After dusk take the physical sky from a nearby sky
@@ -1690,10 +1696,12 @@ const COMPOSITE_GLSL = /* glsl */ `
     if (olWidth > 0.0) outlineCloud(uv, ray, cc, dc, cl, data);
     float front = cloudFront(data);
     if (cl.a > 0.001) {
-      float more = max(exp(-hazeBeta * front * 1.5 * shadowHaze), max(1.0 - 0.22 * shadowHaze, 0.1));
+      vec3 cloudSpan = hazeSpan(front);
+      float thickness = hazeDepth(cloudSpan, front, hazeBeta);
+      float more = max(exp(-thickness * 1.5 * shadowHaze), max(1.0 - 0.22 * shadowHaze, 0.1));
       // Keep the middle tones visible against the pale horizon.
-      float T = exp(-0.8 * hazeBeta * front) * mix(1.0, more, data.z / data.a);
-      cl.rgb = mix(skyCol * cl.a, cl.rgb, T);
+      float T = exp(-0.8 * thickness) * mix(1.0, more, data.z / data.a);
+      cl.rgb = mix(hazeTint(cloudSpan, skyCol) * cl.a, cl.rgb, T);
       cl *= 1.0 - distanceFade(front);
       if (seaOn) cl *= 1.0 - seaEdge(ccViewInv[3].xyz + ray * front, front, -ray.y);
     } else cl = vec4(0.0);
@@ -1705,9 +1713,10 @@ const COMPOSITE_GLSL = /* glsl */ `
     float fade = distanceFade(here);
     vec4 sea = cl.a < 1.0 && (coverage < 1.0 || fade > 0.0) ? distantSea(ray, skyCol) : vec4(0.0);
     vec3 scene = inputColor.rgb;
+    float visible = 0.0;
     if (coverage > 0.0) {
       float span = max(data.y / max(data.a, 0.001), 1.0);
-      float visible = clamp((here - front) / span, 0.0, 1.0);
+      visible = clamp((here - front) / span, 0.0, 1.0);
       if (cl.a > 0.0) {
         float back;
         visible = cloudContact(uv, dc, here, visible, back);
@@ -1732,7 +1741,16 @@ const COMPOSITE_GLSL = /* glsl */ `
     }
     // (Nor a NaN on to the bloom, which would spread it over everything.)
     if (any(isnan(scene)) || any(isinf(scene))) scene = vec3(0.0);
-    outputColor = vec4(scene, 1.0);
+    // Coverage is resolved. Carry sharpness to the optional blur passes,
+    // using the visible clouds' distance even in front of a much farther wall.
+    float blur = 0.0;
+    if (hazeHasBlur) {
+      float seaBlur = sea.a * hazeBlur((ccViewInv[3].y - seaBase) / max(-ray.y, 0.001));
+      float cloudBlur = hazeBlur(front);
+      float covered = mix(hazeBlur(here), seaBlur, fade);
+      blur = mix(mix(seaBlur, cloudBlur, cl.a), mix(covered, cloudBlur, cl.a * visible), coverage);
+    }
+    outputColor = vec4(scene, 1.0 - blur);
   }`;
 
 /**

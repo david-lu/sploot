@@ -157,7 +157,13 @@ const CONCRETE_PAINT = /* glsl */ `
       vec3 p = vConcrete.xyz;
       vec3 wall = texture(plaster, vec2(p.x - p.z, p.y) / 17.0 + 0.23 * pigment).rgb;
       vec3 roof = texture(plaster, (p.xz + p.y * vec2(0.31, 0.73)) / 9.0 + 0.23 * pigment).rgb;
-      vec3 coat = mix(wall, roof, smoothstep(0.45, 0.85, vConcrete.w)) - 0.5;
+      #ifdef CITY_EDGE
+        // The two sides of an inside pencil corner can be a wall and a floor.
+        float up = abs(dot(viewMatrix[1].xyz, normal));
+      #else
+        float up = vConcrete.w;
+      #endif
+      vec3 coat = mix(wall, roof, smoothstep(0.45, 0.85, up)) - 0.5;
       vec3 tint = 0.52 * coat.r + vec3(0.62, -0.08, -0.68) * coat.g;
       float worn = smoothstep(0.20, 0.29, coat.b + 0.28 * pigment.x);
       tint += worn * vec3(0.25, 0.33, 0.41);

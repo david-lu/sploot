@@ -22,6 +22,7 @@ Start on the tower. **Display → Instructions** shows a short row of controls f
 
 - **Full screen** — Press **Tab** during play or click the lower-right button. The detection meter and the **F** prompt (**X/□** on a controller) remain visible when needed. Move the mouse to look around without holding a button. **P** pauses or resumes. Press **Tab** again to restore the controls and your previous camera settings.
 - **On foot** — WASD to move, Shift to sprint, C to walk, Space to jump and F to strike. Drag to look around or enable **Camera → Mouse look**. Esc releases the pointer.
+- **Climbing** — Stand close, face a ledge and press **Space** or **A/×**. Nessa jumps to reach higher edges and pulls herself up with both hands. On a narrow wall, release the controls to stand on top or keep moving forward to go over the far side. She needs room for both feet and space to stand.
 - **Ground combos** — Press **F** to aim at a visible robot within 3.5 metres. Steer toward a target with WASD or the left stick. With no movement input Nessa favours the direction she faces. She steps into range if needed, plants her foot and strikes. Press **F** again during a strike to queue the next move. Each new strike can pick up another target.
 - **Aerial combos** start with **F** on a marked robot. At **300 km/h** or faster when you press **F**, Nessa tucks both knees and drives a two-foot dropkick into the robot. The faster she dives, the farther it flies, up to full power at **450 km/h**. At lower speeds the opening attack depends on her approach angle and the robot’s facing. Press **F** again during the rebound or within 0.9 seconds of landing to leap to another marked robot within 8 metres.
 
@@ -68,7 +69,7 @@ Connect a gamepad, focus the game and press a button. The help and HUD switch to
 | --- | --- | --- |
 | Left stick | Move relative to the camera. Tilt a little to move slowly. | Push forward to dive, pull back to flare and tilt sideways to bank. |
 | Right stick | Look around | Look around. Release to let the camera follow you again. |
-| A / × | Jump | Tap during a fall to open the wingsuit. Release and hold again to brake. |
+| A / × | Jump or climb a ledge | Tap during a fall to open the wingsuit. Release and hold again to brake. |
 | X / □ | Strike. Tap again for a combo. | Swoop on a marked target. Tap again to chain. |
 | RT / R2 | Sprint | Tuck |
 | LT / L2 | Walk | Brake. Hold near a surface to assist the landing. |
@@ -85,7 +86,7 @@ Enable **Debug → Animation state** to see the animation blend, movement speed 
 
 - `src/world.ts` generates the tower, rocks, clouds and updrafts from a seed. Each updraft has one centreline through its `points`. Each point gives a 3D position, `directionIntensity` in m/s along the tangent, `width` in metres from the axis to the edge, and `rotationIntensity` in signed m/s at that radius. `sampleUpdraft` uses a cubic spline for position and interpolates the three values between neighbours. `streamAt` finds the closest cross section in 3D. Directional force falls off from the axis with a Gaussian profile, retaining 10% until the edge fade. At a fraction *r* of the radius, the tangential speed is `rotationIntensity × r²`. Both forces fade over the outer 28% of the radius and at the ends. The same file handles floor queries and block hits.
 - `src/flight.ts`: `Flyer`, the player's simulation, with no renderer either, so it can move to sploot as it is. Walking and jumping, then flight as a rigid body in still air: a velocity, and an attitude with its own turning rate. Lift goes by her angle of attack, a side force by her sideslip, and the air turns her to meet it (she weathervanes in pitch and yaw, against her inertia). The keys work through torques: the angle of attack she holds, and the bank. The bank she holds is the keys' plus the lean that balances any sideways push from a stream. Banked, all of her is also swung round the vertical (an arcade turn with momentum). Updrafts exert a force and give her a bend to lean into. Her pitch and heading follow her motion. Stepped at a fixed 120 Hz.
-- `src/character.ts` animates Nessa. On foot and in the air she uses Kevin Iglesias's clips (`monet/public/animations/iglesias.glb`), retargeted onto her by monet's own `retarget.ts` and `rig.ts` with the same tweaks monet uses (straightened idle knees and wrists, calmer walk arms). Idle, walk, run and sprint blend by speed, sharing one phase advanced by the clips' measured strides, so the feet don't skate. The walk, run and sprint speeds on foot are set to the paces the clips were keyed at. The jump clip is held at the moment that matches how fast she's rising or falling, crossing into the fall loop on a long drop. Jumps go by how fast she's moving as she leaves the ground. From a standstill or a walk it's the jump clip, as above. Off a run it's a captured running jump (a "run, jump, stop" take from the [CMU Graphics Lab Motion Capture Database](http://mocap.cs.cmu.edu), free to use; `public/animations/leap.glb`, made from its `127_21.bvh` by `scripts/bvh-to-glb.mjs`, mirrored for the other foot): the push-off at the pace it was captured, off the foot that's down in her run, then on through the take's flight ever more slowly, easing to a stop in its stride, leant forward into it; one move slowing down, not one clip cut to another. Off a sprint it's flung further into the split and leant into more; between a walk and a run it's a blend of the two jumps. She's kept alive in the stride by the movement of an animator's air loop (`Jump_Loop` from Quaternius's Universal Animation Library, CC0; `public/animations/ual1.glb`) laid over it. Going into flight is eased at both ends: the flight pose, her tipping forward and the wings come in over 0.6 s on a smooth curve. Landing is one question, whether she flew: if she did, the flight's landing plays; if not, she's back in her run. (`soar.nessa.preview = { clip: 'leapR', t: 0.3 }` in the console holds her in any clip to look at it.) Ordinary jumps keep their landing clip. Wingsuit landings use the surface directly below her to time the fold, then follow the lowest point of her moving body through contact and recovery. Flying, she's posed by hand in the suit and blended in as it opens. Arms are out a little ahead of the shoulders with flat hands, legs apart with pointed toes, back arched and head up. Diving sweeps the arms into a delta, flaring pushes them forward and down and bends the knees, banking dips the inside arm and turns her head, tucking pulls everything in, the fabric buffets with speed, and updrafts lift the wings. Each limb follows its aim on a soft spring, so the forearms trail the upper arms and changes overshoot a little and settle. She breathes, makes small corrections, scissors her legs slowly, and looks about (into turns, and down at the ground when it's near). Her hands work too: fingers together in a dive, spread in a flare, the inside hand cupped in a turn, the wrists rolling with the bank and the fingers fluttering at speed.
+- `src/character.ts` animates Nessa. On foot and in the air she uses Kevin Iglesias's clips (`monet/public/animations/iglesias.glb`), retargeted onto her by monet's own `retarget.ts` and `rig.ts` with the same tweaks monet uses (straightened idle knees and wrists, calmer walk arms). Idle, walk, run and sprint blend by speed, sharing one phase advanced by the clips' measured strides, so the feet don't skate. The walk, run and sprint speeds on foot are set to the paces the clips were keyed at. For standing and walking jumps, vertical speed selects the pose in the jump clip. A long drop blends into the fall loop. Running jumps use a “run, jump, stop” take from the [CMU Graphics Lab Motion Capture Database](http://mocap.cs.cmu.edu), free to use. `scripts/bvh-to-glb.mjs` converts `127_21.bvh` to `public/animations/leap.glb` and mirrors it for the other foot. Nessa drives the free knee up, opens her hands and extends into the split. Sprinting gives her more reach and forward lean. Speed at takeoff sets the blend between the two jumps. The air loop (`Jump_Loop` from Quaternius's Universal Animation Library, CC0, in `public/animations/ual1.glb`) adds small movements that fade as she reaches for the ground. On descent the distance to the surface guides the foot into contact. The lead knee absorbs her weight and the run resumes on that foot. If she opens the suit, the stride continues underneath as she tips forward and spreads her wings over 0.6 s. Set `soar.nessa.preview = { clip: 'leapR', t: 0.3 }` in the console to inspect a frame of the capture. Wingsuit landings use the surface directly below her to time the fold, then follow the lowest point of her moving body through contact and recovery. Flying, she's posed by hand in the suit and blended in as it opens. Arms are out a little ahead of the shoulders with flat hands, legs apart with pointed toes, back arched and head up. Diving sweeps the arms into a delta, flaring pushes them forward and down and bends the knees, banking dips the inside arm and turns her head, tucking pulls everything in, the fabric buffets with speed, and updrafts lift the wings. Each limb follows its aim on a soft spring, so the forearms trail the upper arms and changes overshoot a little and settle. She breathes, makes small corrections, scissors her legs slowly, and looks about (into turns, and down at the ground when it's near). Her hands work too: fingers together in a dive, spread in a flare, the inside hand cupped in a turn, the wrists rolling with the bank and the fingers fluttering at speed.
 - `src/shawl.ts` draws Nessa’s wingsuit as one continuous shawl. A folded collar sits just below the horn toggle. The cloth runs across her chest, wraps over both arms and hangs to a point at mid-calf. Curves tied to her joints lift the hem over her trailing foot and gather the fabric at her neck when she reaches overhead. Capsules keep the folds clear of her limbs. In flight the same hem spreads out to her hands, the folds flatten and the wing bows in the air. Fine flax edging and sketched chevrons follow the hem.
 - `src/capeCloth.ts` simulates the back of the shawl at 120 Hz. A 13-by-13 grid runs from the yoke to the hem, with the top and arm edges pinned. A light breeze ripples down the folds even when Nessa stands still. The cloth can gather sideways as it swings, with gentle resistance to sharp creases. It tightens as she spreads the wings. `test/shawl.test.ts` checks the fit, stride clearance, wingspan, ripples, motion through turns, settling, frame rate independence and reset on respawn.
 - `src/scene.ts` draws the ground, blocks and updrafts. A perpendicular frame follows each updraft's centreline. Twelve wisps spiral at different depths, reaching up to 30% of the diameter in from the rim. Each path keeps its own fraction of the local radius as the column widens and narrows. The paths share a loose pitch so their uneven angular spacing stays fixed. Each wisp has its own width and peak opacity, ranging from 30% to 90%. Strokes vary in length and taper away completely between pulses. The far side fades with distance to keep the crossing lines faint from outside. As the camera moves away, the ribbons connect every second, third or fifth sample at 400, 1,000 and 2,200 m from the updraft’s bounds. The levels share the same timing and winding. The debug view uses the full path on the outer wall of six concentric shells. Each shell shows the combined axial and tangential wind speed using the falloff from `streamAt`.
@@ -133,7 +134,7 @@ Enable **Debug → Animation state** to see the animation blend, movement speed 
   - The game synthesizes the high-speed wind and fills in any missing recordings. A soft limiter controls peaks when effects overlap. See [audio credits](public/audio/CREDITS.md) for sources and the project's restriction on public use of the Valve clips.
 - **Footing.** On foot she stands on a block until she's a little past its edge (12 cm), so the seam between two roofs side by side isn't a gap, and she steps down drops of up to 60 cm running on; only a bigger drop is a fall.
 - **Melee and paid animation packs.** F strikes on foot; pressed again in time the strikes chain into a combo of five (a lunging right, a lunging left, a front kick, a spinning kick, a leaping uppercut; `ATTACKS` in `flight.ts`), each eased into the next. A blow staggers a gunner in reach out of its aim; the third puts it down for 12 s (it can't shoot and isn't in the way), after which it's up again. Her punches and kicks, a proper landing roll (the fast landing) and a flinch when shot, and the gunners' rifle moves (idle, aim, shot, reload, walk, run, flinch, a knockdown and getting up from it), are Kevin Iglesias's clips from his paid Human Basic Motions, Human Melee Animations and Human Soldier Animations packs. The baked files (`public/animations/moves.glb`, `soldier.glb`: skeleton and clips only, for this non-commercial project) are made from the packs by `scripts/bake-moves.sh` (which also mends the limbs FBX2glTF leaves flicked round for a frame where an angle wraps); the packs themselves are paid and aren't here. The soldiers carry their props across the chest with both hands. The pose follows the torso through idle, walk and run, with a slow head turn on patrol. Their steps follow the distance covered, reversing as they back away. Both files are optional, and without them the game still runs: the roll is the hand-keyed one, a strike has no animation, and the gunners play the robot rig's built-in pistol clips.
-- **Soldier falls.** On a permanent kill, `src/gunnerFall.ts` starts a Rapier ragdoll from the soldier's current pose. The dropped prop tumbles separately. The game steps the city once per physics tick, even when several soldiers and the player fall together. Settled soldiers keep their final pose after the physics bodies are freed. A temporary knockdown still plays the fall and get-up clips.
+- **Soldier falls.** Ground strikes push the soldier back in the direction of the hit. The first two leave room to follow up. The third sends the soldier sliding across the roof, where it can get up again. An execution starts a Rapier ragdoll from the soldier's current pose in `src/gunnerFall.ts`. Rising blows launch it higher, and a fast dropkick carries it farthest. The dropped prop tumbles separately. The game steps the city once per physics tick, even when several soldiers and the player fall together. Settled soldiers keep their final pose after the physics bodies are freed.
 - `src/main.ts`: input, the loop (paused by Esc), the chase camera (on foot it turns about the upright; flying it has a frame of its own with no pole to flip at: it looks the way you're going, carries its own up along through climbs and loops, levels to the horizon where there is one, rolls a little with the bank and widens with speed; a tick box on the pause screen (Esc) switches to motion sickness mode, locked to her body, roll and all) and the HUD. `window.soar` has the flyer, world and camera to poke at in the console.
 
 Tuning lives at the top of `flight.ts` (`K_AREA`, the lift and drag coefficients, the angles of attack, the bank, the attitude's stiffness and damping), in `world.ts` beside `streamAt` (`LINE_GRIP`, `LINE_PULL`), and in `makeWorld` and `makeUpdraft` (placement, width, speed and rotation).
@@ -145,25 +146,36 @@ brushwork, lighting, grading, draw distance, sharpness and updrafts. Editing any
 changes the selector to **Custom**. Selecting a look again restores all its values. Camera, HUD,
 controls and sound stay as you set them.
 
-- **Sky** sets the background above and below the horizon, including the haze on distant buildings
-  and clouds. Turn on **Single colour** and pick **Sky colour** to fill the entire sky. The sun's disc
+- **Sky** sets the background above and below the horizon. Turn on **Single colour** and pick
+  **Sky colour** to fill the entire sky. The sun's disc
   stays visible. Turn it off to use **Sky colour** as the middle of a gradient between **Overhead**
   and **Horizon**. **Sun glow** and **Opposite the sun** tint the two sides of the horizon.
   Each of the eight looks has its own palette. Moving **Lighting → Sun height** adjusts the unedited
   swatches. Exposure compensation and the final grade still apply to the whole picture.
+- **Haze → Haze by distance** starts with five points sampled from the current haze percentage.
+  Click the graph to add a point, then drag it sideways for distance or vertically for opacity.
+  Each point can also tint the haze and blur the view at that distance. Leave **Tint strength** at
+  zero to keep the surface hue. Set **Haze in shadows** to zero for even haze on sun and shade.
+  **Smooth** eases between points, **Linear** changes evenly and **Step** holds each value until
+  the next point. **Haze range** stretches the curve in metres from the camera, up to 20,000 m.
+  The last point holds beyond the range. **Picture → Draw distance** still limits visibility.
+  Turning the curve off or choosing a preset keeps the points for later. **Reset curve from density**
+  rebuilds them from the current percentage and draw distance.
 - **Picture → Brushwork** controls the fine plaster texture on nearby walls and roofs, the sky
   wash and the strokes on the lit faces of clouds. The broad building colours have their own controls.
   Morning mist uses 55%, Clear day uses 90% and Storm light uses 100%. **Clouds → Bounce texture**
   controls the reflected light separately and starts at 0% in every look.
-- **Building lines** (`src/city.ts`, `src/takram.ts`). Each stroke picks up the texture colour of the
-  visible faces and the storey's tint. The sun and sky light the corner like a narrow bevel, using
-  the normal halfway between the two face normals after scaling. A roof edge can catch the sun
-  while the wall below stays in shade. The pencil texture controls pressure and grain.
+- **Building lines** (`src/city.ts`, `src/takram.ts`). The pencil follows open rims and creases
+  where the face normals differ by at least 30°. An outside corner catches light like a narrow bevel,
+  using the normal halfway between the two face normals after scaling. One visible face is enough
+  for a silhouette. An inside corner draws only where both faces turn toward the camera and the
+  scene depth matches the seam and both sides. Each side contributes half its lit colour at that
+  point, including the texture and storey tint. The pencil texture controls pressure and grain.
   All eight looks use a 3 px line width and zero wobble.
   Raise **Wobble** for a looser stroke. The renderer draws the pencil over the walls before applying
   the player's cast shadow, cloud shadows and haze. The character and shawl mark the visible samples in the stencil
   buffer so even a broad stroke stays behind them. Open [the pencil test](http://localhost:5181/test/building-lines.html)
-  on the dev server to check colours across texture seams, bevel lighting and silhouettes. It also
+  on the dev server to check texture seams, bevel lighting, silhouettes and partially hidden recesses. It also
   checks shadow coverage, clipping and movement at three pixel ratios, moving soldier shadows at 4, 40 and
   160 m, and the colour and contrast of a shaded ledge and a cast shadow at five distances from 4 to 780 m.
   It compares sunlit concrete under even haze and the default haze. For each preset it also
@@ -194,28 +206,22 @@ controls and sound stay as you set them.
   All eight presets enable cast shadows, with strength ranging from 78% in Morning mist to 93% in Storm light.
   The sun in the sky can set below the horizon. The directional light that projects shadows stays at least
   16° above it, keeping shadows on rooftops through dusk. Custom settings persist between visits.
-- **Shadow colour** (`src/shadowColour.ts`). Within 60 m, a shaded ledge keeps the concrete's local colour
-  with about 20% more contrast between light and shade. Shadows cast by figures and clouds follow
-  the same rule. **Sky → Local shadow fade** sets the distance where the extra contrast finishes
-  fading and the distant shadow tint takes full effect. The fade starts at 60 m. Raise the slider
-  to keep local colour farther away, even with **Blend with sky** off. The default is 1,500 m
-  and the previous setting was 780 m. The deepest shadows pick up the most colour.
-  Window recesses keep some bounced light, and
-  the air in front of them gets the same skylight as the air in front of the wall.
-  Distance is measured at each point on a surface, so the colour changes smoothly along a wall.
-  Each of the eight looks pairs a sky tint and fill
-  level with its cloud shadows, half-tone, sunlit crests and reflected light. A share of the measured skylight
-  still reaches the shaded faces. Moving **Sun height** shifts the cloud palette with the hour and preserves
-  colours edited by hand. Unedited saved presets pick up the new drawing settings automatically.
-- **Sky → Blend with sky** adds sky colour to distant buildings. **Shadow sky blend** starts at 30%
-  and **Light sky blend** at 0% in every look. Midtones use a mix of both settings based on the
-  surface brightness before haze. The effect fades in from 60 to 780 m. **World height gradient** uses more
-  of the horizon colour near the cloud layer and more of the main sky colour toward the highest
-  roofs. The gradient stays on the same floors as you fly. Even at 100%, it keeps at least 35% of
-  the surface shading before the final fade at the draw distance. Turn **World height gradient**
-  off to sample the sky behind each surface. Switching **Blend with sky** off restores the
-  original shading and keeps both slider values.
+- **Sky → Local → sky distance** sets how far from the camera shadows finish changing from the
+  surface's own colour to the sky colour. Set it between 100 and 20,000 m. At the default 1,500 m,
+  shadows are fully local through 60 m, half local and half sky at 780 m, and fully sky at 1,500 m.
+  Raise the distance to keep local colour longer. Shaded walls and shadows cast by buildings,
+  figures and clouds use the same smooth transition. **Draw distance** still controls visibility.
+- **Local shadow opacity** sets the strength of the near shadow (default 100%).
+  **Sky shadow darken factor** darkens the far shadow (default 0%). **World height gradient**
+  uses the horizon colour near the clouds and deeper sky colour toward the roofs, preserving
+  surface detail. Turn it off to sample the painted sky behind the surface.
+  **Light sky blend** separately tints sunlit surfaces from 60 to 780 m and defaults to 0%.
+  Turning off **Blend with sky** keeps shadows local at all distances and switches off the light
+  blend without resetting any sliders.
 - **Haze in shadows** (`src/takram.ts`). The renderer compares each surface's brightness with the current
   daylight before applying haze. At the default setting, bright surfaces receive 45% of the base haze
-  density. Shadows can receive up to 160% against a bright sky. At zero the haze is even. Both sides
-  fade completely into the sky at the same distance. Clouds handle their own shadow haze in `src/cloudvol.ts`.
+  density. Shadows can receive up to 160% against a bright sky. At zero the haze is even.
+  Haze and atmospheric scattering adjust brightness and soften contrast while preserving the hue
+  set by the surface and its sky blend unless a point explicitly adds tint. Near the draw limit,
+  all surfaces fade into the sky.
+  Clouds handle their own shadow haze in `src/cloudvol.ts`.
