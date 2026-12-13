@@ -58,7 +58,7 @@ export interface World {
   solid?: Solid;
 }
 
-/** First contact along a move. The normal points back towards the moving ball. */
+/** First contact along a move. The normal points back towards the moving shape. */
 export interface SurfaceHit { fraction: number; point: Vec3; normal: Vec3 }
 
 /** What's solid, asked of something other than the blocks. */
@@ -67,7 +67,8 @@ export interface Solid {
   floorBelow(x: number, y: number, z: number): number | null;
   /** Whether a ball of radius r at a point touches anything. */
   touches(x: number, y: number, z: number, r: number): boolean;
-  sweep(from: Vec3, to: Vec3, radius: number): SurfaceHit | null;
+  /** Sweep a ball, or an upright capsule of the given total height, between two centres. */
+  sweep(from: Vec3, to: Vec3, radius: number, height?: number): SurfaceHit | null;
   /** Room for an upright capsule with its feet just above the floor. */
   canStand(x: number, floor: number, z: number, height: number, radius: number): boolean;
   /** How far (x, z) a ball of radius r has to move sideways to be out of the wall it's in; null if it's in none. */

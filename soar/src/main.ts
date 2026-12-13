@@ -5,7 +5,7 @@
 
 import * as THREE from 'three';
 import { fullscreenButton } from '../../demo/fullscreen';
-import { chaseAimHeight, keepCameraClear } from './camera';
+import { ChaseCamera, chaseAimHeight } from './camera';
 import { SCENE_DEPTH_GLSL } from './cloudDepth';
 import nessaUrl from '../../monet/public/characters/nessa-glider.glb?url';
 import animationsUrl from '../../monet/public/animations/iglesias.glb?url';
@@ -133,7 +133,8 @@ function goTo(to: Partial<Omit<Where, 'camera'>> & { camera?: Partial<Where['cam
     camera.up.set(0, 1, 0);
     camera.lookAt(c.pos[0] + c.look[0], c.pos[1] + c.look[1], c.pos[2] + c.look[2]);
     if (c.roll) camera.rotateZ(-c.roll / DEG);
-    eased.pos.copy(camera.position); eased.init = true; eased.hers = false; eased.roll = 0; eased.settle = 0;
+    chase.reset(camera.position); eased.init = true; eased.hers = false; eased.roll = 0; eased.settle = 0;
+    eased.aimY = flyer.pos[1] + eased.lift;
   } else if (to.pos) eased.init = false;
   return where();
 }
@@ -1032,7 +1033,8 @@ const CAMERA_TURNS = 5, CAMERA_ABOVE = 0.2;
 const CAMERA_LEVELS = 2.5;
 /** How long (s) after she takes off the flight camera takes to come up to its full turning rate. */
 const CAMERA_SETTLES = 1.2;
-const eased = { pos: new THREE.Vector3(), q: new THREE.Quaternion(), hers: false, since: 0, settle: 0, roll: 0, dist: 5, lift: 0.55, follow: 20, aimY: 0, init: false };
+const chase = new ChaseCamera();
+const eased = { q: new THREE.Quaternion(), hers: false, since: 0, settle: 0, roll: 0, dist: 5, lift: 0.55, follow: 20, aimY: 0, init: false };
 function placeCamera(dt: number) {
   const flying = flyer.mode === 'flying';
   // Coming round from a tumble, it follows her gently at first and catches up
@@ -1116,18 +1118,21 @@ function placeCamera(dt: number) {
     target = new THREE.Vector3(at[0], at[1] + eased.lift, at[2]);
   }
   const want = target.clone().addScaledVector(look, -eased.dist);
-  if (!eased.init) { eased.pos.copy(want); eased.aimY = target.y; eased.init = true; }
+  if (!eased.init) { chase.reset(want); eased.aimY = target.y; eased.init = true; }
   // Close behind, tracked tightly; the follow lags only a little at speed.
   // (In the air it keeps up with her all the same: only where it looks from eases. On the ground she isn't going anywhere.)
   // (Noclip, it's fixed to her: at those speeds any lag is her left behind or run into.)
-  const follow = flyer.noclip ? 1 : flying ? 1 - Math.exp(-eased.follow * dt) : k(eased.follow);
-  eased.pos.lerp(want, follow);
+  const follow = flying ? 1 - Math.exp(-eased.follow * dt) : k(eased.follow);
   if (!flyer.noclip && (flyer.mode === 'air' || flyer.mode === 'ground')) {
     target.y = chaseAimHeight(eased.aimY, target.y, follow);
   }
   eased.aimY = target.y;
-  if (!flyer.noclip) keepCameraClear(world, target, eased.pos, flyer.mode === 'ground' ? at[1] - flyer.hip : undefined);
-  camera.position.copy(eased.pos);
+  if (flyer.noclip) {
+    camera.position.copy(want);
+    chase.reset(want);
+  } else {
+    chase.follow(world, target, want, camera.position, follow, dt, flyer.mode === 'ground' ? at[1] - flyer.hip : undefined);
+  }
   if (flying) {
     camera.lookAt(target);
     camera.rotateZ(-eased.roll);

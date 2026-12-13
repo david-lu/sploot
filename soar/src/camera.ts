@@ -1,7 +1,19 @@
-import type { Vector3 } from 'three';
-import { floorBelow, type Vec3, type World } from './world';
+import { Vector3 } from 'three';
+import { floorBelow, type Solid, type Vec3, type World } from './world';
 
 const FLOOR_CLEARANCE = 0.4, CAMERA_RADIUS = 0.3;
+/** Ignore momentary openings between pieces of a wall or ceiling (seconds). */
+const RELEASE_DELAY = 0.04;
+
+/** At a triangle edge the reported normal can switch between faces. The
+ * contact's position on the swept ball gives a steadier vertical component. */
+function probe(solid: Solid, from: Vec3, to: Vec3, radius = CAMERA_RADIUS) {
+  const hit = solid.sweep(from, to, radius);
+  if (!hit) return null;
+  const { fraction, point } = hit;
+  const centre = from[1] + (to[1] - from[1]) * fraction;
+  return { fraction, height: point[1], normalY: (centre - point[1]) / radius };
+}
 
 /** Follow the jump with the same easing as the eye. Otherwise every change
  * in vertical speed pitches the view, especially when the eye is pinned
@@ -12,44 +24,171 @@ export function chaseAimHeight(previous: number, height: number, follow: number)
   return height - Math.max(-0.25, Math.min(0.25, gap * (1 - follow)));
 }
 
-/** Correct the eased position itself, so the next frame also starts clear. */
-export function keepCameraClear(world: World, target: Vector3, eye: Vector3, feet?: number) {
-  // A fast tilt can put the eye a whole storey below the roof. Look down from
-  // her height, and keep her footing as a lower bound even out past the edge.
-  if (eye.y < target.y + FLOOR_CLEARANCE) {
-    let floor = floorBelow(world, eye.x, target.y, eye.z);
-    // Her feet ease up a step over several frames. The step is already there.
-    if (feet !== undefined) floor = Math.max(floor, feet, floorBelow(world, target.x, target.y, target.z));
-    eye.y = Math.max(eye.y, floor + FLOOR_CLEARANCE);
+/** Geometry can shorten the arm or change its height. Neither correction
+ * belongs in the orbit: otherwise the next frame probes a different piece
+ * of the building, even when the player and the controls haven't moved. */
+export class ChaseCamera {
+  private readonly orbit = new Vector3();
+  private readonly arm = new CameraArm();
+
+  reset(eye: Vector3) {
+    this.orbit.copy(eye);
+    this.arm.reset();
   }
 
-  // A raised lip can still lie between two clear endpoints. Sweep from her
-  // every frame so even a single-frame swing stops on the near side.
-  if (!world.solid) return;
-  const from: Vec3 = [target.x, target.y, target.z], to: Vec3 = [eye.x, eye.y, eye.z];
-  let hit = world.solid.sweep(from, to, CAMERA_RADIUS);
-  if (!hit) return;
+  follow(world: World, target: Vector3, want: Vector3, eye: Vector3, blend: number, dt: number, feet?: number) {
+    this.orbit.lerp(want, blend);
+    // End the sub-millimetre tail of a pan at the same point at any frame rate.
+    if (blend > 0 && this.orbit.distanceToSquared(want) < 1e-8) this.orbit.copy(want);
+    eye.copy(this.orbit);
+    keepCameraClear(world, target, eye, feet, this.arm, dt);
+  }
+}
+
+class CameraArm {
+  private previous?: { from: Vec3; to: Vec3 };
+  private height?: number;
+  private adjusted = false;
+  private heightDelay = 0;
+  private reach?: number;
+  private reachDelay = 0;
+  private velocity = 0;
+
+  reset() {
+    this.previous = undefined;
+    this.height = this.reach = undefined;
+    this.adjusted = false;
+    this.heightDelay = this.reachDelay = 0;
+    this.velocity = 0;
+  }
+
+  /** Ease abrupt changes of floor or ceiling as we pan past an edge. Track
+   * height relative to the aim so moving together doesn't add lag. */
+  elevation(wanted: number, clear: number, dt: number) {
+    const adjusted = wanted !== clear;
+    if (adjusted) this.heightDelay = RELEASE_DELAY;
+    else if (this.heightDelay > 0 && this.height !== undefined) {
+      this.heightDelay = Math.max(0, this.heightDelay - dt);
+      if (this.heightDelay > 0 && Math.abs(clear - this.height) > 5 * dt) return this.height;
+    }
+    if (this.height !== undefined && (adjusted || this.adjusted)) {
+      const delta = clear - this.height;
+      // Follow ordinary steps and jumps directly. Ease only the excess.
+      clear -= Math.sign(delta) * Math.max(0, Math.abs(delta) - 5 * dt) * Math.exp(-9 * dt);
+    }
+    this.adjusted = clear !== wanted;
+    this.height = clear;
+    return clear;
+  }
+
+  /** Look a tenth of a second ahead in a pan or a walk. A near corner
+   * can enter the view even when a more distant wall already blocks it.
+   * Cap the lead at 65 cm so fast turns don't probe unrelated geometry. */
+  private anticipate(solid: Solid, from: Vec3, to: Vec3, dt: number) {
+    const last = this.previous;
+    this.previous = { from, to };
+    if (!last || dt <= 0) return 1;
+    const ax = from[0] - last.from[0], az = from[2] - last.from[2];
+    const bx = to[0] - last.to[0], bz = to[2] - last.to[2];
+    const step = Math.max(Math.hypot(ax, az), Math.hypot(bx, bz));
+    if (step < 0.05 * dt) return 1;
+    const lead = Math.min(0.1 / dt, 0.65 / step);
+    const hit = probe(solid,
+      [from[0] + ax * lead, from[1], from[2] + az * lead],
+      [to[0] + bx * lead, to[1], to[2] + bz * lead],
+    );
+    // Anticipate walls and overhangs. A rising floor lifts the eye instead.
+    return hit && hit.fraction > 0 && hit.normalY < 0.7 ? hit.fraction : 1;
+  }
+
+  /** Spring towards the predicted distance, always within this frame's
+   * sweep. Retract faster than we extend across a possible one-frame gap. */
+  extend(solid: Solid, from: Vec3, to: Vec3, limit: number, dt: number) {
+    const preferred = Math.min(limit, this.anticipate(solid, from, to, dt));
+    if (this.reach === undefined) {
+      this.reach = limit;
+      if (limit < 1) this.reachDelay = RELEASE_DELAY;
+      return limit;
+    }
+    if (preferred <= this.reach) this.reachDelay = RELEASE_DELAY;
+    else {
+      const held = Math.min(dt, this.reachDelay);
+      this.reachDelay -= held;
+      dt -= held;
+    }
+    // Exact critically damped step. Drop momentum on a direction change.
+    const rate = preferred < this.reach ? 35 : 17;
+    const gap = this.reach - preferred;
+    if (this.velocity * gap >= 0) this.velocity = 0;
+    const v = this.velocity + rate * gap, decay = Math.exp(-rate * dt);
+    this.reach = preferred + (gap + v * dt) * decay;
+    this.velocity = (this.velocity - rate * v * dt) * decay;
+    if ((this.reach - preferred) * gap <= 0) { this.reach = preferred; this.velocity = 0; }
+    if (this.reach > limit) { this.reach = limit; this.velocity = 0; }
+    return this.reach;
+  }
+}
+
+/** A fast tilt can put the eye a whole storey below the roof. Look down from
+ * her height, and keep her footing as a lower bound even out past the edge. */
+function aboveFloor(world: World, from: Vec3, eye: Vector3, feet?: number) {
+  if (eye.y >= from[1] + FLOOR_CLEARANCE) return eye.y;
+  let floor = floorBelow(world, eye.x, from[1], eye.z);
+  // Her feet ease up a step over several frames. The step is already there.
+  if (feet !== undefined) floor = Math.max(floor, feet, floorBelow(world, ...from));
+  const low = floor + FLOOR_CLEARANCE;
+  let height = Math.max(eye.y, low);
+  // The ground under the eye can drop away just beyond a raised rim.
+  if (feet !== undefined && world.solid && height < from[1]) {
+    const rim = probe(world.solid, from, [eye.x, low, eye.z]);
+    if (rim && rim.fraction > 0 && rim.normalY > 0.7 && rim.height + FLOOR_CLEARANCE < from[1]) {
+      height = Math.max(height, rim.height + FLOOR_CLEARANCE);
+    }
+  }
+  return height;
+}
+
+/** Resolve the full orbit first, then sweep the path we'll actually use. */
+export function keepCameraClear(world: World, target: Vector3, eye: Vector3, feet?: number, arm?: CameraArm, dt = 0) {
+  const from: Vec3 = [target.x, target.y, target.z];
+  const to: Vec3 = [eye.x, aboveFloor(world, from, eye, feet), eye.z];
+  const solid = world.solid;
+  if (!solid) { eye.y = to[1]; return; }
+  const start = from[1], end = to[1];
+  let hit = probe(solid, from, to);
 
   // At the top of a jump the aim point can be closer to the ceiling than
   // the camera's radius. Find the underside from just below in that case.
-  const overhead = hit.fraction === 0
-    ? world.solid.sweep([from[0], from[1] - CAMERA_RADIUS, from[2]], from, CAMERA_RADIUS)
-    : hit;
-  if (overhead && overhead.normal[1] < -0.7 && overhead.point[1] > target.y) {
-    // Keep the chase distance by sliding both ends below the ceiling's
-    // plane, even on a slope. Don't follow a bevel down through the floor.
-    const { point: p, normal: n } = overhead;
-    for (const end of [from, to]) {
-      const along = (end[0] - p[0]) * n[0] + (end[2] - p[2]) * n[2];
-      // Absorb small variations in the contact normal on level triangles.
-      const limit = p[1] + (CAMERA_RADIUS + Math.max(0.01, 0.002 - along)) / n[1];
-      end[1] = Math.min(end[1], Math.max(target.y - CAMERA_RADIUS, limit));
+  const low = start - CAMERA_RADIUS;
+  const overhead = hit?.fraction === 0 ? probe(solid, [from[0], low, from[2]], from) : hit;
+  if (overhead && overhead.height > start && overhead.normalY < -0.7) {
+    // A sphere grazing a seam can report a very tilted normal on a flat
+    // ceiling. Use the contact height, then check for a lower underside at
+    // the far end (e.g. a sloping roof) instead of extrapolating that tilt.
+    const ceiling = Math.max(low, overhead.height - CAMERA_RADIUS - 0.01);
+    from[1] = Math.min(start, ceiling);
+    to[1] = Math.min(end, ceiling);
+    if (to[1] > low) {
+      const under = probe(solid, [to[0], low, to[2]], to);
+      if (under && under.fraction > 0 && under.normalY < -0.7) {
+        to[1] = Math.max(low, low + (to[1] - low) * under.fraction - 0.01);
+      }
     }
-    // There may still be a wall between her and the lowered eye.
-    hit = world.solid.sweep(from, to, CAMERA_RADIUS);
   }
-  // If she's pressed up against a wall, the sphere may already overlap it.
-  if (hit?.fraction === 0) hit = world.solid.sweep(from, to, 0.05);
-  if (hit && hit.fraction > 0) for (let i = 0; i < 3; i++) to[i] = from[i] + (to[i] - from[i]) * hit.fraction;
-  eye.set(...to);
+
+  if (arm) {
+    to[1] = start + arm.elevation(eye.y - start, to[1] - start, dt);
+    if (feet !== undefined) to[1] = Math.max(to[1], feet + FLOOR_CLEARANCE);
+  }
+  // Even a single-frame swing or an eased change of height must stop
+  // short of a wall. Only shrink the probe if it overlaps at the start.
+  if (from[1] !== start || to[1] !== end) hit = probe(solid, from, to);
+  if (hit?.fraction === 0) hit = probe(solid, from, to, 0.05);
+  const limit = hit && hit.fraction > 0 ? hit.fraction : 1;
+  const reach = arm ? arm.extend(solid, from, to, limit, dt) : limit;
+  eye.set(
+    from[0] + (to[0] - from[0]) * reach,
+    from[1] + (to[1] - from[1]) * reach,
+    from[2] + (to[2] - from[2]) * reach,
+  );
 }

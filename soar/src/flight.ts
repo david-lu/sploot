@@ -64,8 +64,8 @@ const NOCLIP_RESPONSE = 9;
 const BODY_RADIUS = 0.35;
 const HEAD_RADIUS = 0.25;
 const FLIGHT_RADIUS = 0.5;
-/** On foot: how far (m) past a block's edge she still stands on it, and the most she steps down without falling. */
-const SEAM = 0.12, STEP_DOWN = 0.6;
+/** Footing tolerances (m) at a seam, on a step, and when catching a ledge on descent. */
+const SEAM = 0.12, STEP_UP = 0.4, STEP_DOWN = 0.6, FOOT_REACH = 0.3;
 /** How fast (m/s) she rises onto a step or settles down one, at least (faster when she's moving fast). */
 const STEP_RATE = 3;
 
@@ -827,8 +827,8 @@ export class Flyer {
     const advance = Math.min(gap * stepFraction(aim.elapsed, dt, aim.plantAt), 10 * dt, Math.max(0, d - 0.96));
     if (advance > 0) {
       const x = p[0] + dx * advance / d, z = p[2] + dz * advance / d, feet = p[1] - this.hip;
-      const floor = floorBelow(this.world, x, feet + 0.4, z);
-      if (Math.abs(floor - feet) > 0.4 || !this.roomToLand(x, floor, z)) return;
+      const floor = floorBelow(this.world, x, feet + STEP_UP, z);
+      if (Math.abs(floor - feet) > STEP_UP || !this.roomToLand(x, floor, z)) return;
       this.vel[0] = dx * advance / (d * dt);
       this.vel[2] = dz * advance / (d * dt);
     }
@@ -957,15 +957,54 @@ export class Flyer {
     }
   }
 
+  /** A hip-height ball misses a slab just above the foot probe. Sweep the
+   * rest of her height before crossing its rim, sliding along the face. */
+  private moveAcross(dt: number, reach: number) {
+    const p = this.pos, v = this.vel, solid = this.world.solid;
+    const dx = v[0] * dt, dz = v[2] * dt;
+    if (solid && (dx || dz)) {
+      const height = HERO_HEIGHT - reach, y = p[1] - this.hip + reach + height / 2;
+      const hit = solid.sweep([p[0], y, p[2]], [p[0] + dx, y, p[2] + dz], BODY_RADIUS, height);
+      if (hit) {
+        const [x, , z] = hit.normal, flat = x * x + z * z;
+        const into = v[0] * x + v[2] * z;
+        if (flat > 1e-6 && into < 0) {
+          p[0] += dx * hit.fraction; p[2] += dz * hit.fraction;
+          v[0] -= x * into / flat; v[2] -= z * into / flat;
+          dt *= 1 - hit.fraction;
+        }
+      }
+    }
+    p[0] += v[0] * dt; p[2] += v[2] * dt;
+  }
+
+  /** A slide can meet a second face at a corner, or a step can raise her
+   * head into a low ceiling. Check the final column before taking the step. */
+  private footing(reach: number, margin: number) {
+    const p = this.pos, feet = p[1] - this.hip, solid = this.world.solid;
+    const floor = floorBelow(this.world, p[0], feet + reach, p[2], margin);
+    const head = Math.max(feet, floor) + HERO_HEIGHT;
+    if (!solid || !solid.blocked([p[0], feet + reach + 0.01, p[2]], [p[0], head - 0.001, p[2]])) return floor;
+
+    // Stay on the approach side. If she started inside the slab (e.g. an
+    // old save), recover onto its top only where there's room to stand.
+    const [x, y, z] = this.prevPos;
+    const previous = floorBelow(this.world, x, y - this.hip + HERO_HEIGHT - 0.02, z);
+    if (previous > feet + reach && !this.roomToLand(x, previous, z)) return floor;
+    p[0] = x; p[2] = z;
+    this.vel[0] = this.vel[2] = 0;
+    return previous;
+  }
+
   /** Moves along the ground, kept out of the blocks' sides, falling off an edge. */
   private moveFeet(dt: number) {
     const p = this.pos;
-    p[0] += this.vel[0] * dt; p[2] += this.vel[2] * dt;
+    this.moveAcross(dt, STEP_UP);
     this.pushOut();
     const feet = p[1] - this.hip;
     // (Across the seam between two blocks side by side she's on one or the other: a little past a block's edge
     // still counts as on it. Shrunk instead, the seam was a gap she dropped into for an instant, running.)
-    const floor = floorBelow(this.world, p[0], feet + 0.4, p[2], SEAM);
+    const floor = this.footing(STEP_UP, SEAM);
     // A drop she can step down (a step on a roof, a kerb) she steps down, running on; only more than that is a fall.
     if (floor < feet - STEP_DOWN) { this.vel[1] = 0; this.setMode('air'); }
     else {
@@ -1048,13 +1087,13 @@ export class Flyer {
   /** Movement and landing for a jump or a fall. */
   private moveFeet2(dt: number) {
     const p = this.pos;
-    p[0] += this.vel[0] * dt; p[2] += this.vel[2] * dt;
+    this.moveAcross(dt, FOOT_REACH);
     const dy = this.vel[1] * dt;
     if (dy > 0) this.rise(dy);
     else p[1] += dy;
     this.pushOut();
     const feet = p[1] - this.hip;
-    const floor = floorBelow(this.world, p[0], feet + Math.max(0.3, -this.vel[1] * dt * 2), p[2], -0.05);
+    const floor = this.footing(FOOT_REACH + Math.max(0, -dy), -0.05);
     if (this.vel[1] <= 0 && feet <= floor) {
       // (A jump or a fall: a crouch, the four-point landing off a big drop, a crash landing off a bigger, as flying.)
       const how = landingFor(len(this.vel), -this.vel[1]);

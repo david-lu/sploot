@@ -1,6 +1,6 @@
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { Vector3 } from 'three';
-import { chaseAimHeight, keepCameraClear } from '../src/camera';
+import { ChaseCamera, chaseAimHeight, keepCameraClear } from '../src/camera';
 import { HERO_HEIGHT } from '../src/figureSize';
 import { CitySolid, type SolidPiece } from '../src/solid';
 import { Flyer } from '../src/flight';
@@ -18,10 +18,11 @@ function box(cx: number, cz: number, y0: number, y1: number, half = 10): SolidPi
 }
 
 describe('chase camera clearance', () => {
-  beforeAll(async () => { await CitySolid.ready; });
+  beforeAll(async () => { await CitySolid.ready; await ragdollReady; });
   const target = new Vector3(0, 101.45, 0);
   function rooftop(...pieces: SolidPiece[]) {
     const solid = new CitySolid([box(0, 0, 99.9, 100), ...pieces]);
+    onTestFinished(() => solid.rapier.free());
     solid.focus([0, 101, 0], true);
     return { ...world, blocks: [], solid };
   }
@@ -58,10 +59,102 @@ describe('chase camera clearance', () => {
     expect(w.solid.touches(eye.x, eye.y, eye.z, 0.25)).toBe(false);
   });
 
+  it('settles when a low orbit reaches past the raised edge of the tower roof', () => {
+    // The last 89 cm of the roof is 38 cm above the player's footing.
+    const w = rooftop(box(9.555, 5.5, 100, 100.38, 0.445));
+    const aim = new Vector3(7.054, 101.444, 6.662);
+    const eye = new Vector3(9.355, 100.678, 5.632);
+    const want = new Vector3(10.845, 99.713, 4.965);
+    const chase = new ChaseCamera();
+    chase.reset(eye);
+    function frame(fps: number) {
+      chase.follow(w, aim, want, eye, 1 - Math.exp(-20 / fps), 1 / fps, 100);
+    }
+    for (let i = 0; i < 60; i++) frame(60);
+    const settled = eye.clone();
+    let drift = 0;
+    for (let i = 0; i < 30; i++) for (const fps of [60, 60, 30, 120, 48]) {
+      frame(fps);
+      drift = Math.max(drift, eye.distanceTo(settled));
+    }
+    expect(drift).toBeLessThan(0.001);
+    expect(eye.x).toBeCloseTo(want.x, 3);
+    expect(eye.y).toBeCloseTo(100.78, 3);
+    expect(w.solid.blocked(aim.toArray(), eye.toArray())).toBe(false);
+  });
+
   it('leaves a clear view under a low ceiling on the same storey', () => {
     const eye = new Vector3(0, 101, -4);
     keepCameraClear(rooftop(box(0, 0, 102.5, 102.6)), target, eye, 100);
     expect(eye.toArray()).toEqual([0, 101, -4]);
+  });
+
+  it.each([
+    { name: 'a railing', pieces: [box(0, -3, 100, 101.2, 0.3)], y: 101.45, z: -4.5 },
+    { name: 'a step', pieces: [box(0, -4, 100, 101.2, 1)], y: 96.95, z: -6 },
+    { name: 'a wall corner', pieces: [box(0.6, -3, 100, 105, 0.5)], y: 96.95, z: -10 },
+    { name: 'a beam', pieces: [box(0, -3, 102, 102.5, 0.5)], y: 102.65, z: -10 },
+    { name: 'staggered ceilings', pieces: [box(0, -2, 102.5, 102.6, 0.8), box(0, -4, 102, 102.1, 1)], y: 106.55, z: -6 },
+  ])('holds the same view at $name as the frame rate changes', ({ pieces, y, z }) => {
+    const w = rooftop(...pieces);
+    const chase = new ChaseCamera(), want = new Vector3(0, y, z), eye = new Vector3(1, 102, -2);
+    chase.reset(eye);
+    const steady = want.clone();
+    keepCameraClear(w, target, steady, 100);
+    let drift = 0;
+    for (let i = 0; i < 150; i++) {
+      const dt = i < 90 ? 1 / 60 : 1 / [30, 120, 60, 48][i % 4];
+      chase.follow(w, target, want, eye, 1 - Math.exp(-20 * dt), dt, 100);
+      if (i >= 60) drift = Math.max(drift, steady.distanceTo(eye));
+    }
+    expect(drift).toBeLessThan(0.001);
+    expect(w.solid.blocked(target.toArray(), eye.toArray())).toBe(false);
+  });
+
+  it('draws in before a pillar crosses the view, then eases back to the wall behind it', () => {
+    const w = rooftop(box(0, -8, 100, 105, 3), box(0, -2, 100, 105, 0.35));
+    const chase = new ChaseCamera(), eye = new Vector3(-1.5, 101.45, -6);
+    chase.reset(eye);
+    let biggest = 0;
+    for (let i = 0; i <= 150; i++) {
+      const x = Math.min(1.5, -1.5 + i / 30);
+      const aim = new Vector3(x, 101.45, 0), want = new Vector3(x, aim.y, -6);
+      const previous = eye.z;
+      chase.follow(w, aim, want, eye, 1 - Math.exp(-20 / 60), 1 / 60, 100);
+      expect(w.solid.blocked(aim.toArray(), eye.toArray())).toBe(false);
+      expect(w.solid.touches(eye.x, eye.y, eye.z, 0.25)).toBe(false);
+      if (i > 0) biggest = Math.max(biggest, Math.abs(eye.z - previous));
+      if (i === 26) expect(eye.z).toBeGreaterThan(-4); // Still clear of the pillar.
+      if (i === 45) expect(eye.z).toBeCloseTo(-1.35, 1);
+    }
+    expect(biggest).toBeLessThan(0.85);
+    expect(eye.z).toBeCloseTo(-4.7, 2);
+  });
+
+  it.each([30, 60, 120])('ignores a one-frame opening at %i fps, then releases smoothly or resets', fps => {
+    const clear = rooftop(), room = rooftop(box(0, -2, 100, 105, 0.5), box(0, 0, 102.5, 102.6));
+    const chase = new ChaseCamera(), want = new Vector3(0, 104, -5), eye = want.clone();
+    chase.reset(eye);
+    const frame = (w: World) => chase.follow(w, target, want, eye, 1 - Math.exp(-20 / fps), 1 / fps);
+    frame(clear);
+    frame(room);
+    expect(eye.z).toBeCloseTo(-1.2, 2);
+    for (let i = 0; i < fps; i++) frame(room);
+    const held = eye.clone();
+    frame(clear);
+    expect(eye.distanceTo(held)).toBeLessThan(0.001);
+    frame(room);
+    for (let i = 0; i < fps; i++) {
+      const before = eye.clone();
+      frame(clear);
+      expect(eye.z).toBeLessThanOrEqual(before.z);
+      expect(before.distanceTo(eye) * fps).toBeLessThan(35);
+    }
+    expect(eye.distanceTo(want)).toBeLessThan(0.001);
+    frame(room);
+    chase.reset(want);
+    frame(clear);
+    expect(eye.distanceTo(want)).toBeLessThan(1e-6);
   });
 
   it.each([30, 60, 120])('keeps the chase distance through a low-ceiling jump at %i fps', fps => {
@@ -69,6 +162,8 @@ describe('chase camera clearance', () => {
     const f = new Flyer({ ...w, updrafts: [], spawn: { pos: [0, 100, 0], yaw: 0 } });
     const offset = new Vector3(0, Math.sin(0.25), -Math.cos(0.25)).multiplyScalar(4.5);
     const eye = target.clone().add(offset);
+    const chase = new ChaseCamera();
+    chase.reset(eye);
     const follow = 1 - Math.exp(-20 / fps);
     let aimY = f.pos[1] + 0.55, pitch = 0, rate = 0;
     let nearest = Infinity, fastest = 0, highest = 0, acceleration = 0;
@@ -77,9 +172,9 @@ describe('chase camera clearance', () => {
       const aim = new Vector3(...f.pos);
       aim.y += 0.55;
       const before = eye.clone();
-      eye.lerp(aim.clone().add(offset), follow);
+      const want = aim.clone().add(offset);
       aim.y = aimY = chaseAimHeight(aimY, aim.y, follow);
-      keepCameraClear(w, aim, eye, f.mode === 'ground' ? 100 : undefined);
+      chase.follow(w, aim, want, eye, follow, 1 / fps, f.mode === 'ground' ? 100 : undefined);
       const tilt = Math.atan2(eye.y - aim.y, -eye.z);
       const turn = (tilt - pitch) * fps;
       if (frame >= 0) {
@@ -95,7 +190,6 @@ describe('chase camera clearance', () => {
     expect(fastest).toBeLessThan(0.1);
     expect(highest).toBeLessThanOrEqual(102.2);
     expect(acceleration).toBeLessThan(30); // rad/s², including takeoff, the head bump and landing
-    w.solid.rapier.free();
   });
 
   it('still stops at a wall behind her when the ceiling forces the view down', () => {
@@ -104,7 +198,6 @@ describe('chase camera clearance', () => {
     keepCameraClear(w, new Vector3(0, 102.25, 0), eye);
     expect(eye.z).toBeCloseTo(-2.4, 2);
     expect(eye.y).toBeLessThanOrEqual(102.2);
-    w.solid.rapier.free();
   });
 
   it('keeps the view back when the ceiling slopes down towards the camera', () => {
@@ -120,7 +213,6 @@ describe('chase camera clearance', () => {
     expect(eye.z).toBeCloseTo(-4);
     expect(eye.y).toBeCloseTo(102, 1);
     expect(w.solid.touches(eye.x, eye.y, eye.z, 0.3)).toBe(false);
-    w.solid.rapier.free();
   });
 });
 
@@ -210,6 +302,62 @@ describe('the buildings as what is solid', () => {
     expect(f.pos[0]).toBeGreaterThan(5);
     expect(f.pos[1]).toBeCloseTo(100.3 + f.hip, 2);
     expect(most).toBeLessThan(0.06);
+  });
+
+  it('stops at a rise just above step height instead of falling through to the underside', () => {
+    const solid = new CitySolid([box(0, -5, 98.95, 100, 5), box(0, 5, 98.95, 100.45, 5)]);
+    solid.focus([0, 101, 0], true);
+    const f = new Flyer({ ...world, blocks: [], updrafts: [], solid, spawn: { pos: [0, 100, -1], yaw: 0 } });
+    run(f, 1, keys({ forward: true }));
+    run(f, 0.5);
+    expect(f.mode).toBe('ground');
+    expect(f.pos[1] - f.hip).toBeCloseTo(100);
+    expect(f.pos[2]).toBeLessThan(0);
+    // She can still slide along it and jump onto it.
+    run(f, 0.5, keys({ forward: true, left: true }));
+    expect(f.pos[0]).toBeGreaterThan(0.7);
+    run(f, 0.75, keys({ forward: true }));
+    f.step(keys({ jump: true, forward: true }), DT);
+    run(f, 1.5, keys({ forward: true }));
+    expect(f.mode).toBe('ground');
+    expect(f.pos[1] - f.hip).toBeCloseTo(100.45);
+    expect(f.pos[2]).toBeGreaterThan(0);
+    solid.rapier.free();
+  });
+
+  it('keeps a descending jump from slipping inside a raised slab below the hips', () => {
+    const solid = new CitySolid([box(0, 0, 99, 100), box(0, 5, 100, 101.12, 5)]);
+    solid.focus([0, 101, 0], true);
+    const f = new Flyer({ ...world, blocks: [], updrafts: [], solid, spawn: { pos: [0, 100.9, -0.5], yaw: 0 } });
+    f.mode = 'air';
+    f.vel = [0, -4, 6];
+    run(f, 1);
+    expect(f.mode).toBe('ground');
+    expect(f.pos[2]).toBeLessThan(0);
+    expect(f.pos[1] - f.hip).toBeCloseTo(100);
+    solid.rapier.free();
+  });
+
+  it.each([[1.5, 0], [1.8, 0], [1.8, 0.3]])('checks %s m of headroom after a %s m step', (gap, rise) => {
+    const solid = new CitySolid([box(0, -5, 99, 100, 5), box(0, 5, 99, 100 + rise, 5),
+      box(0, 5, 100 + gap, 100 + gap + 0.1, 5)]);
+    solid.focus([0, 101, 0], true);
+    const f = new Flyer({ ...world, blocks: [], updrafts: [], solid, spawn: { pos: [0, 100, -1], yaw: 0 } });
+    run(f, 1, keys({ forward: true }));
+    expect(f.pos[2] > 0).toBe(gap - rise > HERO_HEIGHT);
+    expect(f.pos[1] - f.hip).toBeCloseTo(100);
+    solid.rapier.free();
+  });
+
+  it('recovers a saved standing position already inside a roof slab', () => {
+    const solid = new CitySolid([box(0, 0, 98.5, 100)]);
+    solid.focus([0, 101, 0], true);
+    const f = new Flyer({ ...world, blocks: [], updrafts: [], solid });
+    f.placeAt([1, 98.5 + f.hip, 2], 0, false, [0, 0, 0]);
+    run(f, 1);
+    expect(f.mode).toBe('ground');
+    expect(f.pos[1] - f.hip).toBeCloseTo(100);
+    solid.rapier.free();
   });
 
   it('stops a running jump under a thin slab and keeps moving along the storey', () => {

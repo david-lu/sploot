@@ -93,11 +93,13 @@ export class CitySolid implements Solid {
     return this.rapier.intersectionWithShape({ x, y, z }, this.level, this.ball, RAPIER.QueryFilterFlags.ONLY_FIXED) !== null;
   }
 
-  sweep(from: Vec3, to: Vec3, radius: number): SurfaceHit | null {
+  sweep(from: Vec3, to: Vec3, radius: number, height?: number): SurfaceHit | null {
     const [x, y, z] = from;
     const delta = { x: to[0] - x, y: to[1] - y, z: to[2] - z };
     this.ball.radius = radius;
-    const hit = this.rapier.castShape({ x, y, z }, this.level, delta, this.ball, 0, 1, true, RAPIER.QueryFilterFlags.ONLY_FIXED);
+    const shape = height === undefined ? this.ball : new RAPIER.Capsule(height / 2 - radius, radius);
+    // Walking along a wall or away from it can start in contact.
+    const hit = this.rapier.castShape({ x, y, z }, this.level, delta, shape, 0, 1, height === undefined, RAPIER.QueryFilterFlags.ONLY_FIXED);
     if (!hit) return null;
     const { witness1: p, normal1: n } = hit;
     return { fraction: hit.time_of_impact, point: [p.x, p.y, p.z], normal: [n.x, n.y, n.z] };
