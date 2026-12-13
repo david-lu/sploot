@@ -79,6 +79,26 @@ export const ACTOR_SHADOW_GLSL = /* glsl */ `
   uniform highp sampler2DShadow tPlayer;
   uniform mat4 playerViewProj, soldierViewProj;
   uniform float playerOn, playerBias, soldiersOn;
+  uniform highp sampler2DShadow tCityNear, tCityWide;
+  uniform mat4 cityNearMatrix, cityWideMatrix;
+  uniform float cityNearBias, cityWideBias;
+  uniform bool cityNearOn, cityWideOn;
+
+  // The actor atlas only knows the caster. A floor behind a roof has
+  // already lost its sunlight, so don't stamp a second silhouette there.
+  float cityVisibility(vec3 p) {
+    if (cityNearOn) {
+      vec3 sc = (cityNearMatrix * vec4(p, 1.0)).xyz;
+      if (all(greaterThan(sc, vec3(0.0))) && all(lessThan(sc, vec3(1.0))))
+        return texture(tCityNear, vec3(sc.xy, sc.z + cityNearBias));
+    }
+    if (cityWideOn) {
+      vec3 sc = (cityWideMatrix * vec4(p, 1.0)).xyz;
+      if (all(greaterThan(sc, vec3(0.0))) && all(lessThan(sc, vec3(1.0))))
+        return texture(tCityWide, vec3(sc.xy, sc.z + cityWideBias));
+    }
+    return 1.0;
+  }
 
   // Five contiguous texels per axis, with fractional coverage at both
   // ends. Pair adjacent comparisons in hardware for nine taps in total.

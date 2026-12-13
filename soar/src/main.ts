@@ -654,7 +654,7 @@ const SKY_KEYS = Object.keys(SKY_KNOBS) as (keyof Look)[];
 const skyNow = () => Object.keys(SKIES).find((n) => SKY_KEYS.every((k) => options[k] === SKIES[n][k])) ?? '';
 
 function lightWorld(dt = 0) {
-  picture.light(sun, skyLight, dt);
+  picture.light(sun, skyLight, dt, sunNear);
   sun.position.copy(picture.shadowDir);
   // (The clouds' own colours for the hour: wisps of the same stuff, and not dark at dusk.)
   view.setWispColours(picture.clouds.toon.ramp[2], picture.clouds.toon.ramp[1]);

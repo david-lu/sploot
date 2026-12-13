@@ -295,7 +295,9 @@ export class Picture {
    * The light on the world where the camera is: the sun through the air (its colour, relative luminance) onto
    * `sun`, and the sky's irradiance as harmonics onto `sky`; and the exposure, metered off them, eased toward.
    */
-  light(sun: THREE.DirectionalLight, sky: THREE.LightProbe, dt: number) {
+  light(sun: THREE.DirectionalLight, sky: THREE.LightProbe, dt: number, nearSun?: THREE.DirectionalLight) {
+    this.cloudShadows.cityWide = sun;
+    this.cloudShadows.cityNear = nearSun;
     // Give figures, towers and clouds one projection that still reaches the
     // ground at dusk. Keep the real sun for the sky, meter and cloud palette.
     const dir = this.shadowDir.copy(this.sunDir);

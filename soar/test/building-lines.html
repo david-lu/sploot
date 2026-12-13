@@ -280,6 +280,34 @@
     const pass = a > 20 && b > 10 && Math.abs(zero) < 2;
     output.textContent += `${pass ? 'PASS' : 'FAIL'}  ${name} roof contrast (actor, building, off)  ${[a, b, zero].map(Math.round).join(', ')}\n`;
   }
+  // A slab halfway to the actor covers half the cast silhouette. Look
+  // straight down past its edge at both halves of the lower floor.
+  {
+    const slab = new THREE.Mesh(new THREE.BoxGeometry(1, 0.08, 1), new THREE.MeshBasicMaterial());
+    slab.position.set(0.75, 0.75, -0.5);
+    slab.castShadow = true;
+    scene.add(slab);
+    caster.position.set(1.5, 1.5, 0);
+    caster.castShadow = false;
+    skySun.set(1, 1, 0).normalize();
+    sun.shadow.intensity = 0.85;
+    picture.light(sun, sky, 20);
+    sun.position.copy(picture.shadowDir);
+    picture.shadowsStale = true;
+    const actor = frame(true, false), plain = frame(false, false);
+    const drop = y => {
+      let delta = 0;
+      for (let j = y - 3; j < y + 3; j++) for (let x = 157; x < 163; x++) {
+        const at = (320 * j + x) * 4;
+        delta += (plain[at] - actor[at]) / 36;
+      }
+      return delta;
+    };
+    const open = drop(92), covered = drop(108);
+    const pass = open > 20 && Math.abs(covered) < 2;
+    output.textContent += `${pass ? 'PASS' : 'FAIL'}  actor shadow beside and under a slab  ${open.toFixed(1)} / ${covered.toFixed(1)}\n`;
+    scene.remove(slab);
+  }
   // Both towers are behind the camera. Only the first intersects the small
   // shadow map. Check the actual submissions when both maps refresh together.
   {

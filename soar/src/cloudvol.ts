@@ -167,6 +167,9 @@ function fieldUniforms(f: CloudField): Record<string, THREE.Uniform> {
 
 /** The clouds' shadows on the world: the sun's share of its light (`sunShare`) taken off by the cloud toward the sun. */
 export class CloudShadowEffect extends Effect {
+  cityNear?: THREE.DirectionalLight;
+  cityWide?: THREE.DirectionalLight;
+
   constructor(private cam: THREE.PerspectiveCamera, field: CloudField, private sunDir: THREE.Vector3) {
     super('CloudShadowEffect', /* glsl */ `
       precision highp sampler3D;
@@ -189,7 +192,9 @@ export class CloudShadowEffect extends Effect {
         // Cloud cover is translucent. Keep enough directional light underneath
         // for a figure to cast a distinct shadow, even under a dense cloud.
         float sun = d > csFar ? 1.0 : mix(1.0, sunThrough(p + csSun * 2.0, csSun), cloudShade);
-        sun *= pastActors(p);
+        float actor = pastActors(p);
+        // Ignore roundoff in fully lit filter weights before sampling the city.
+        if (actor < 0.99999) sun *= mix(1.0, actor, cityVisibility(p));
         // The input still carries the MSAA coverage of the world.
         outputColor.rgb = paintShadow(inputColor.rgb, (1.0 - sun) * sunShare, shadowSky * inputColor.a, d);
       }`, {
@@ -200,12 +205,32 @@ export class CloudShadowEffect extends Effect {
         csSun: new THREE.Uniform(new THREE.Vector3()), sunShare: new THREE.Uniform(0), shadowSky: new THREE.Uniform(new THREE.Vector3()),
         csFar: new THREE.Uniform(8000), cloudShade: new THREE.Uniform(0.5),
         soldierViewProj: new THREE.Uniform(new THREE.Matrix4()), soldiersOn: new THREE.Uniform(0),
+        tCityNear: new THREE.Uniform(null), cityNearMatrix: new THREE.Uniform(new THREE.Matrix4()),
+        cityNearOn: new THREE.Uniform(false), cityNearBias: new THREE.Uniform(0),
+        tCityWide: new THREE.Uniform(null), cityWideMatrix: new THREE.Uniform(new THREE.Matrix4()),
+        cityWideOn: new THREE.Uniform(false), cityWideBias: new THREE.Uniform(0),
         tPlayer: new THREE.Uniform(null), playerViewProj: new THREE.Uniform(new THREE.Matrix4()), playerOn: new THREE.Uniform(0), playerBias: new THREE.Uniform(0.0004),
       })),
     });
   }
   u(name: string) { return this.uniforms.get(name)!; }
+  // Read the maps after the world pass, including the frame that creates
+  // them. Keep a complete comparison sampler bound while a map is off.
+  private bindCityMap(name: 'Near' | 'Wide', light?: THREE.DirectionalLight) {
+    const shadow = light?.castShadow ? light.shadow : null;
+    const depth = shadow?.map?.depthTexture;
+    const ready = !!shadow && depth?.compareFunction != null;
+    this.u('city' + name + 'On').value = ready;
+    this.u('tCity' + name).value = ready ? depth : this.u('tPlayer').value;
+    if (ready) {
+      this.u('city' + name + 'Matrix').value.copy(shadow.matrix);
+      this.u('city' + name + 'Bias').value = shadow.bias;
+    }
+  }
   override update(_r: THREE.WebGLRenderer, _i: THREE.WebGLRenderTarget, dt = 0) {
+    const enabled = _r.shadowMap.enabled && this.u('playerOn').value;
+    this.bindCityMap('Near', enabled ? this.cityNear : undefined);
+    this.bindCityMap('Wide', enabled ? this.cityWide : undefined);
     this.u('csProjInv').value.copy(this.cam.projectionMatrixInverse);
     this.u('csViewInv').value.copy(this.cam.matrixWorld);
     this.u('csSun').value.copy(this.sunDir).normalize();
