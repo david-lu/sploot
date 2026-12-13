@@ -63,6 +63,27 @@ export class Panel {
     return scrub;
   }
 
+  /** A fraction displayed and adjusted as a percentage. */
+  percentSlider(into: HTMLElement, o: { label: string; tip: string; value: number; set: (v: number) => void }) {
+    const range = el('input', { type: 'range', min: '0', max: '100', step: '1' });
+    range.setAttribute('aria-label', o.label);
+    const output = el('output');
+    const show = (value: number) => {
+      range.valueAsNumber = Math.round(value * 100);
+      output.value = range.value + '%';
+      range.setAttribute('aria-valuetext', output.value);
+    };
+    show(o.value);
+    range.addEventListener('input', () => {
+      const value = range.valueAsNumber / 100;
+      show(value);
+      o.set(value);
+    });
+    into.append(el('div', { className: 'row percent', title: o.tip }, el('label', { textContent: o.label }), range, output));
+    this.shows.set(o.label, show);
+    return range;
+  }
+
   /** A button. */
   button(into: HTMLElement, o: { label: string; tip: string; click: (b: HTMLButtonElement) => void }) {
     const b = el('button', { type: 'button', className: 'action', textContent: o.label, title: o.tip });

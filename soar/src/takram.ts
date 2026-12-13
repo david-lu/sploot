@@ -92,30 +92,28 @@ export interface ExposureSettings { auto: boolean; compensation: number; manual:
 /** The layer of what's drawn after the clouds, among them (the updrafts' wisps): not the main camera's. */
 export const SEE_THROUGH_LAYER = 8;
 
-/**
- * What's see-through and far-flung (the updrafts' wisps), drawn after the clouds are laid over the world rather than
- * with the world: with it, every cloud would cover them, even one behind them. Their materials test themselves
- * against the world's depth and the clouds' distance (the uniforms here, `uniforms`, are theirs to share): hidden
- * behind the world, and behind a cloud by as much as it's there.
- */
-class SeeThroughPass extends Pass {
+/** Transparent pencil ribbons are part of the buildings, before shadows and haze. */
+export const EDGE_LAYER = 9;
+
+/** Draw a layer over the last pass using the world's resolved depth for visibility. */
+class LayerPass extends Pass {
   readonly uniforms = {
     tSceneDepth: { value: null as THREE.Texture | null }, tCloudDist: { value: null as THREE.Texture | null },
     uRes: { value: new THREE.Vector2(1, 1) }, uProjInv: { value: new THREE.Matrix4() },
   };
-  constructor(private world: THREE.Scene, private cam: THREE.PerspectiveCamera, private clouds: CloudsEffect) {
-    super('SeeThroughPass');
+  constructor(private world: THREE.Scene, private cam: THREE.PerspectiveCamera, private layer: number, private clouds?: CloudsEffect) {
+    super(clouds ? 'SeeThroughPass' : 'BuildingEdgePass');
     this.needsSwap = false;
     this.needsDepthTexture = true;
   }
   override setDepthTexture(t: THREE.Texture) { this.uniforms.tSceneDepth.value = t; }
   override render(r: THREE.WebGLRenderer, input: THREE.WebGLRenderTarget) {
     const u = this.uniforms;
-    u.tCloudDist.value = this.clouds.drawn.dist;
+    if (this.clouds) u.tCloudDist.value = this.clouds.drawn.dist;
     u.uRes.value.set(input.width, input.height);
     u.uProjInv.value.copy(this.cam.projectionMatrixInverse);
     const mask = this.cam.layers.mask, bg = this.world.background, auto = r.autoClear, shadows = r.shadowMap.needsUpdate;
-    this.cam.layers.set(SEE_THROUGH_LAYER);
+    this.cam.layers.set(this.layer);
     this.world.background = null;
     r.autoClear = false;
     r.shadowMap.needsUpdate = false;
@@ -179,9 +177,10 @@ export class Picture {
   shadowsKept = false;
   shadowsStale = true;
 
-  /** Her own shadow, sharp: her meshes from the sun into a small map of their own, laid on what's behind her. */
-  /** What's see-through and belongs among the clouds (the updrafts' wisps): drawn after them (see SeeThroughPass). */
-  readonly wisps: SeeThroughPass;
+  readonly edges: LayerPass;
+  readonly wisps: LayerPass;
+
+  /** The same roots mask the building lines and cast the independent player shadow. */
   private player?: { roots: THREE.Object3D[]; at: THREE.Vector3; on: boolean };
   private readonly playerRT = new THREE.WebGLRenderTarget(PLAYER_MAP, PLAYER_MAP, { depthTexture: new THREE.DepthTexture(PLAYER_MAP, PLAYER_MAP, THREE.FloatType) });
   // (Its depth from 3 m sunward of her to 150 m past her: tight, so its bias is centimetres, not tens of them, and
@@ -200,8 +199,14 @@ export class Picture {
     // (The world's frame cleared to nothing, alpha too: where there's no world, only what's see-through is in it.)
     renderer.setClearColor(0x000000, 0);
     // (4x MSAA on the world: its rebar, window grids and far towers are finer than a pixel, and shimmer without it.)
-    this.composer = new EffectComposer(renderer, { frameBufferType: THREE.HalfFloatType, multisampling: 4 });
-    this.composer.addPass(new RenderPass(scene, camera));
+    this.composer = new EffectComposer(renderer, { frameBufferType: THREE.HalfFloatType, multisampling: 4, stencilBuffer: true });
+    const world = new RenderPass(scene, camera);
+    world.clearPass.stencil = true;
+    this.composer.addPass(world);
+    // Keep the world's MSAA samples, including the player's stencil. The shadow
+    // pass then shades the finished pencil and the wall at the same surface depth.
+    this.edges = new LayerPass(scene, camera, EDGE_LAYER);
+    this.composer.addPass(this.edges);
 
     this.aerial = new AerialPerspectiveEffect(camera, { sky: true, sun: true, moon: true, correctGeometricError: false });
     paintTheSky(this.aerial);
@@ -234,7 +239,7 @@ export class Picture {
       (this.aerial.uniforms as unknown as Map<string, THREE.Uniform>).set(k, new THREE.Uniform(v));
     this.composer.addPass(new EffectPass(camera, this.ao, this.cloudShadows, this.aerial));
     this.composer.addPass(new EffectPass(camera, this.clouds));
-    this.wisps = new SeeThroughPass(scene, camera, this.clouds);
+    this.wisps = new LayerPass(scene, camera, SEE_THROUGH_LAYER, this.clouds);
     this.composer.addPass(this.wisps);
     // (Without the bloom by default: it's a good share of the frame for a faint glow round the sun. See setBloom.)
     this.tonePass = new EffectPass(camera, this.tone);
@@ -477,8 +482,21 @@ export class Picture {
     cs.get('playerOn')!.value = on ? 1 : 0;
     cs.get('tPlayer')!.value = this.playerRT.depthTexture;
     cs.get('playerBias')!.value = 0.06 / (PLAYER_FAR - PLAYER_NEAR);
+    // Only samples actually covered by her body or shawl block the pencil.
+    // Mark newly loaded meshes even with cast shadows turned off. Draw after
+    // opaque buildings so a wall hiding her cannot leave a hole in the ink.
+    if (pl) for (const root of pl.roots) root.traverse((o) => {
+      if (o.layers.isEnabled(PLAYER_LAYER)) return;
+      o.layers.enable(PLAYER_LAYER);
+      if (o instanceof THREE.Group || o instanceof THREE.Mesh) o.renderOrder = 1;
+      if (!(o instanceof THREE.Mesh)) return;
+      for (const material of Array.isArray(o.material) ? o.material : [o.material]) {
+        material.stencilWrite = true;
+        material.stencilRef = 1;
+        material.stencilZPass = THREE.ReplaceStencilOp;
+      }
+    });
     if (pl && on) {
-      for (const root of pl.roots) root.traverse((o) => o.layers.enable(PLAYER_LAYER));
       const pc = this.playerCam, dir = TMP.copy(this.sunDir).normalize();
       pc.up.set(0, 1, 0);
       if (Math.abs(dir.y) > 0.99) pc.up.set(0, 0, 1);

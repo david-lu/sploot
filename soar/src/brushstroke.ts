@@ -66,3 +66,37 @@ export function brushStrokes(size = 256): { data: Uint8Array; size: number } {
   }
   return { data, size };
 }
+
+/**
+ * Tile a volume with overlapping sweeps of the same brushes. Cut through it
+ * anywhere on the cloud and the marks stay put as the camera turns. A single
+ * channel holds the value shift of the top coat, neutral grey where paint is thin.
+ */
+export function cloudPaint(strokes: ReturnType<typeof brushStrokes>, size = 96) {
+  const rand = rng(731);
+  const data = new Uint8Array(size ** 3).fill(128);
+  const wrap = (x: number) => (x + size) % size;
+  const rowH = strokes.size / STROKE_ROWS;
+  for (let i = 0; i < 1250; i++) {
+    const cx = Math.floor(rand() * size), cy = Math.floor(rand() * size), cz = Math.floor(rand() * size);
+    const row = Math.floor(rand() * STROKE_ROWS), pigment = rand() * 255;
+    const length = 10 + rand() * 17, width = 2 + rand() * 5, depth = 4 + rand() * 7;
+    const tilt = (rand() - 0.5) * 0.7, arc = (rand() - 0.35) * 5;
+    const across = rand() < 0.5;
+    for (let x = -Math.floor(length); x <= length; x++) {
+      const u = x / length, col = Math.floor((u * 0.5 + 0.5) * (strokes.size - 1));
+      const lift = tilt * x + arc * (1 - u * u);
+      for (let y = Math.ceil(lift - width); y <= lift + width; y++) {
+        const v = (y - lift) / width, line = Math.floor((v * 0.5 + 0.5) * (rowH - 1));
+        const load = strokes.data[((row * rowH + line) * strokes.size + col) * 4] / 255;
+        if (load < 0.01) continue;
+        for (let z = -Math.floor(depth); z <= depth; z++) {
+          const a = load * (1 - smooth(0.32, 1, (z / depth) ** 2 + 0.32 * (u * u + v * v)));
+          const at = (wrap(cz + (across ? x : z)) * size + wrap(cy + y)) * size + wrap(cx + (across ? z : x));
+          data[at] = Math.round(data[at] + a * (pigment - data[at]));
+        }
+      }
+    }
+  }
+  return { data, size };
+}

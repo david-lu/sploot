@@ -5,7 +5,7 @@
  * down her back. A fitted inner shell closes the gaps in the original
  * head mesh when the hair lifts away.
  *
- * The rust top, indigo shorts, sash, guards and wraps share woven motifs.
+ * Her clothes carry simple pencil marks on flax, leather and dark cloth.
  * Her feet come from Bea, fitted to Nessa and tinted to match her skin.
  * Soar adds the moving shawl at runtime in soar/src/shawl.ts.
  *
@@ -102,8 +102,8 @@ for (let i = -3; i <= 3; i++) {
   let parent = node('head');
   for (let j = 0; j <= 8; j++) {
     const u = j / 8;
-    const pos = [side * lerp(0.233, 0.243, u), lerp(3.94, 2.18 + 0.188 * side ** 2, u),
-      lerp(-0.392 + 0.092 * side ** 2, -0.553, smooth(0, 0.49, u))];
+    const pos = [side * lerp(0.206, 0.22, u), lerp(3.94, 2.18 + 0.188 * side ** 2, u),
+      lerp(-0.351 + 0.081 * side ** 2, -0.553, smooth(0, 0.49, u))];
     const id = g.nodes.length;
     g.nodes.push({ name: 'hair_Long' + (i + 3) + '_' + (j === 8 ? 'end' : j), translation: sub(pos, worldAt(parent)) });
     (g.nodes[parent].children ??= []).push(id);
@@ -119,8 +119,8 @@ for (let i = -3; i <= 3; i++) {
 // ---- Her pieces.
 const prims = g.meshes[0].primitives;
 const primOf = (name) => { const k = prims.findIndex((p) => g.materials[p.material]?.name === name); if (k < 0) throw new Error(`no ${name} primitive`); return k; };
-const BODY = primOf('body'), SKIN = primOf('body_skin'), HAIR = primOf('hair'), FACE = primOf('face');
-const body = readPrim(g, bin, prims[BODY]), sk = readPrim(g, bin, prims[SKIN]), face = readPrim(g, bin, prims[FACE]), hairOld = readPrim(g, bin, prims[HAIR]);
+const BODY = primOf('body'), SKIN = primOf('body_skin'), FACE = primOf('face');
+const body = readPrim(g, bin, prims[BODY]), sk = readPrim(g, bin, prims[SKIN]), face = readPrim(g, bin, prims[FACE]);
 const bodyPc = pieces(body.I, body.P.length / 3), skPc = pieces(sk.I, sk.P.length / 3);
 /** How much of a piece's weight is on joints matching re. */
 const share = (d, vs, re) => { let a = 0, all = 0; for (const v of vs) for (let k = 0; k < 4; k++) { const w = d.W[v * 4 + k]; all += w; if (w && re.test(jointName(g, d.J[v * 4 + k]))) a += w; } return a / all; };
@@ -254,131 +254,117 @@ function merge(...ds) {
   return { P: Float32Array.from(o.P), N: Float32Array.from(o.N), UV: Float32Array.from(o.UV), J: Uint16Array.from(o.J), W: Float32Array.from(o.W), I: Uint32Array.from(o.I) };
 }
 
-// The top fifth of the texture is the shadow under the part. Each sweep
-// uses the rest, with a broad, broken reflection across the crown.
+// Four variations of a silver lock, plus a darker strip for the hair
+// underneath. The pencil strokes run down each strip from root to tip.
+const hairStrips = 4;
 function hairColour() {
-  const width = 256, height = 512, px = new Uint8Array(width * height * 3);
-  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
-    const u = x / width, v = y / height;
-    const edge = smooth(0.22, 0.48, Math.abs(u - 0.5));
-    const band = Math.abs(v - 0.72 + 0.027 * (u - 0.5) ** 2);
-    const taper = smooth(0.07, 0.36, u) * smooth(0.93, 0.57, u);
-    const glint = 0.01 * taper + 0.012 * Math.max(0, 1 - Math.abs(u - 0.385) * 9, 0.42 - Math.abs(u - 0.68) * 6);
-    const shine = 0.22 * Math.exp(-((band / 0.046) ** 2)) + 0.38 * smooth(0.002, 0, band - glint) * taper;
-    const tone = v < 0.2 ? 0.74 : 0.9 + 0.1 * smooth(0.3, 0.6, v) - 0.15 * edge + shine;
-    [79, 51, 41].forEach((c, k) => { px[(y * width + x) * 3 + k] = Math.round(c * tone + (k ? shine * 13 : 0)); });
+  const strip = 192, width = strip * hairStrips, height = 640;
+  const px = new Uint8Array(width * height * 3);
+  for (let x = 0; x < width; x++) {
+    const u = (x % strip + 0.5) / strip, phase = 1.82 * Math.floor(x / strip);
+    const edge = smooth(0.18, 0.49, Math.abs(u - 0.5));
+    for (let y = 0; y < height; y++) {
+      const v = (y / height - 0.22) / 0.76;
+      const fibre = u + 0.012 * Math.sin(v * 6 + 3 * u + phase) + 0.0015 * Math.cos(v * 30 + u * 7);
+      const pencil = 0.036 * Math.cos(74 * fibre + phase) + 0.023 * Math.sin(288 * fibre - phase)
+        + 0.021 * Math.cos(511 * fibre + Math.sin(v * 21)) + 0.031 * Math.sin(28 * fibre + 7 * v);
+      const root = smooth(0, 0.32, v);
+      const stripe = 0.11 * Math.exp(-(((v - 0.32 + 0.028 * Math.sin(phase + 3 * u)) / 0.12) ** 2));
+      let value = 0.68 + root * 0.19 + stripe - 0.19 * edge + pencil;
+      // A few long passes with a sharpened pencil and a brighter return.
+      for (let k = 0; k < 9; k++) {
+        const centre = 0.5 + 0.29 * Math.sin(phase + 2.62 * k);
+        const t = (v - centre) / (0.18 + 0.17 * Math.cos(2.15 * k + phase) ** 2);
+        const pressure = smooth(1, 0.2, Math.abs(t));
+        if (!pressure) continue;
+        const path = 0.075 + 0.105 * k + 0.038 * Math.sin(4 * k + phase + t);
+        const d = Math.abs(fibre - path);
+        value += (k % 3 === 1 ? 0.27 : -0.26) * smooth(0.009 * pressure, 0, d) * pressure;
+      }
+      if (v < 0) value = 0.55 + pencil;
+      const offset = 3 * (y * width + x);
+      px[offset] = Math.min(255, 221 * value);
+      px[offset + 1] = Math.min(255, 224 * value + 5);
+      px[offset + 2] = Math.min(255, 226 * value + 12);
+    }
   }
   return pngEncode(width, height, 3, px);
 }
 
 // ---- Textures.
-// A shared palette for the loom, bindings and leatherwork.
-const ink = [28, 30, 54], midnight = [37, 45, 80], indigo = [55, 72, 114];
-const clay = [176, 67, 39], madder = [120, 44, 36], coral = [226, 114, 60];
-const darkHide = [58, 33, 31], hide = [107, 58, 36], ochre = [183, 116, 48];
-const flax = [244, 217, 161], honey = [245, 174, 64], jade = [48, 160, 154], sea = [111, 213, 193];
+// Raw flax, smoked leather and graphite. The lines vary in width and
+// pressure and drift a little off the fold like a second pencil stroke.
+const ink = [45, 38, 34], graphite = [59, 58, 55], stone = [127, 116, 95];
+const clay = [129, 72, 52], madder = [83, 48, 42], hide = [93, 68, 51];
+const flax = [206, 184, 147], sand = [173, 149, 114], slate = [66, 70, 69];
 const shade = (rgb, k) => rgb.map((c) => Math.min(255, c * k));
 const fract = (x) => x - Math.floor(x);
 
-// Paint in cloth coordinates. Narrow edging and cross-stitches are woven
-// into the texture so a moving seam stays with its garment at every scale.
 function fabric(draw, width = 1024, height = 256) {
   const pixels = new Uint8Array(3 * width * height);
   for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
     const u = (x + 0.5) / width, v = (y + 0.5) / height;
-    const rgb = draw(u, v);
-    const thread = 0.96 + 0.055 * ((x + (y >> 1)) % 2) + 0.024 * Math.cos(2.71 * y + Math.sin(29 * u));
+    const drift = 0.002 * Math.sin(31.4 * u) + 0.0017 * Math.sin(75.4 * u + v);
+    const rgb = draw(u, v + drift + 0.001 * Math.sin(17 * x + 2 * y));
+    const thread = 0.987 + 0.013 * ((x + (y >> 1)) % 2) + 0.014 * Math.cos(2.71 * y + Math.sin(29 * u));
     for (let j = 0; j < 3; j++) pixels[(y * width + x) * 3 + j] = Math.min(255, Math.round(thread * rgb[j]));
   }
   return pngEncode(width, height, 3, pixels);
 }
 
-// A row of lozenges between two interlocking flights of feathers.
+// Open lozenges drawn with a dark stroke and a shorter light return.
 function feather(x, y, ground, trim) {
   const a = Math.abs(fract(x) - 0.5) * 2, b = Math.abs(y - 0.5) * 2;
-  const d = a * 1.45 + b;
-  if (b > 0.89) return trim;
-  if (b > 0.78) return darkHide;
-  if (d < 0.23) return sea;
-  if (d < 0.47) return ink;
-  if (d < 0.7) return trim;
-  if (d < 0.84) return ground;
-  if (a > 0.92 && b < 0.17) return honey;
-  if (b > Math.abs(1 - a * 1.42) + 0.12) return y > 0.5 ? ochre : flax;
+  const d = a + 0.85 * b + 0.024 * Math.sin(29 * x);
+  if (b > 0.87) return ink;
+  if (Math.abs(d - 0.6) < 0.057 && y > 0.36) return trim;
+  if (Math.abs(d - 0.68) < 0.08) return ink;
+  if (b > 0.76 && a < 0.86) return trim;
   return ground;
 }
 
 function tunic(u, v) {
-  if (v > 0.983) return darkHide;
-  if (v > 0.956) return honey;
-  if (v > 0.921) return fract(u * 48) < 0.59 ? flax : madder;
-  if (v > 0.757) return feather(6 * u, (v - 0.757) / 0.164, midnight, honey);
-  if (v > 0.73) return jade;
-  const fold = Math.abs(v - 0.42 + Math.abs(u - 0.5) * 0.36);
-  if (fold < 0.017) return honey;
-  if (fold < 0.043) return madder;
-  return shade(clay, 0.94 + 0.035 * Math.sin(57 * u + 2 * v) + 0.1 * Math.abs(Math.cos(3 * Math.PI * v)));
+  if (v > 0.976) return ink;
+  if (v > 0.925) return sand;
+  if (v > 0.787) return feather(5 * u, (v - 0.787) / 0.138, stone, flax);
+  return shade(sand, 0.96 + 0.04 * Math.sin(57 * u + 2 * v));
 }
 
 function breeches(u, v) {
-  // A pointed side panel runs from the waistband into the borders.
-  const side = Math.abs(u - 0.5), edge = side - 0.045 - 0.12 * (1 - v);
-  if (v > 0.977) return ink;
-  if (v > 0.956) return flax;
-  if (v > 0.913) return clay;
-  if (v > 0.769) return feather(u * 8 + 0.5, (v - 0.769) / 0.144, darkHide, honey);
-  if (v > 0.748) return honey;
-  if (v > 0.721) return madder;
-  if (Math.abs(edge) < 0.007) return honey;
-  if (edge < 0) {
-    const cut = v + side * 1.9;
-    if (cut > 0.71) return midnight;
-    if (cut > 0.65) return honey;
-    if (cut > 0.61) return clay;
-    if (cut > 0.54) return sea;
-    if (cut > 0.49) return midnight;
-    return indigo;
-  }
-  if (edge < 0.019 && fract(21 * v) < 0.54) return flax;
-  const fold = 0.95 + 0.065 * Math.cos(53 * u + 3 * Math.sin(5 * v)) + 0.06 * Math.cos(22 * u - 2 * v);
-  return shade(indigo, fold * (0.76 + 0.24 * smooth(0.18, 0.42, v)));
+  const edge = Math.abs(u - 0.5) - 0.05 - 0.08 * (1 - v);
+  if (v > 0.978 || Math.abs(v - 0.858) < 0.012) return ink;
+  if (Math.abs(v - 0.939) < 0.009) return sand;
+  if (Math.abs(v - 0.91 - 0.005 * Math.sin(72 * u)) < 0.006 && fract(u * 9) < 0.62) return stone;
+  if (Math.abs(edge) < 0.006) return ink;
+  if (edge < 0) return graphite;
+  if (edge < 0.013 && fract(17 * v) < 0.58) return stone;
+  return shade(slate, 0.94 + 0.055 * Math.cos(37 * u + 2 * Math.sin(4 * v)));
 }
 
 function waist(u, v) {
   const d = Math.min(v, 1 - v);
-  if (d < 0.052) return darkHide;
-  if (d < 0.105) return honey;
-  if (d < 0.19) return fract(9 * u) < 0.54 ? flax : madder;
-  const chevron = fract(2 * u + Math.abs(v - 0.5));
-  if (chevron < 0.12) return coral;
-  if (chevron < 0.22) return madder;
-  if (chevron < 0.31) return honey;
-  return shade(clay, 0.79 + 0.37 * d);
+  if (d < 0.058) return ink;
+  if (d < 0.13) return madder;
+  if (d < 0.165) return sand;
+  const line = fract(u + 0.56 * Math.abs(v - 0.5));
+  if (line < 0.032) return madder;
+  if (line < 0.06 && v > 0.37) return sand;
+  return shade(clay, 0.84 + 0.32 * d);
 }
 
 function bracer(u, v) {
-  const d = Math.min(v, 1 - v);
-  if (d < 0.04) return darkHide;
-  if (d < 0.084) return honey;
-  if (d < 0.162) return jade;
-  if (d < 0.185) return flax;
-  if (d < 0.235) return darkHide;
-  const strap = fract(u * 2 - 2.8 * v);
-  if (strap < 0.09) return darkHide;
-  if (strap < 0.14) return ochre;
-  if (strap < 0.23 && fract(42 * u) > 0.44) return flax;
-  return shade(hide, 0.9 + 0.27 * strap);
+  const d = Math.min(v, 1 - v), strap = fract(u * 2 - 2.8 * v);
+  if (d < 0.045 || d > 0.096 && d < 0.122 || strap < 0.059) return ink;
+  if (d < 0.066 || strap < 0.087 && fract(38 * u) < 0.61) return sand;
+  return shade(hide, 0.94 + 0.14 * strap);
 }
 
 function puttee(u, v) {
   const d = Math.min(v, 1 - v);
-  if (d < 0.015) return darkHide;
-  if (d < 0.031) return honey;
-  if (d < 0.097) return feather(6 * u + 0.5, (d - 0.031) / 0.066, midnight, flax);
-  if (d < 0.129) return clay;
-  if (d < 0.15) return darkHide;
+  if (d < 0.013) return ink;
+  if (d < 0.068) return feather(5 * u + 0.5, (d - 0.013) / 0.055, stone, sand);
   const turn = fract(11 * v + u);
-  return shade([228, 206, 170], 0.81 + 0.19 * smooth(0, 0.37, turn));
+  return shade(flax, 0.77 + 0.22 * smooth(0, 0.42, turn));
 }
 
 // Map each leg around its own centre. Unwrap the inside seam per face
@@ -589,19 +575,19 @@ for (const leg of legs) {
   console.log(`  sash: ${y0.toFixed(2)} to ${y1.toFixed(2)}`);
 }
 
-// ---- The fitted layer underneath the long hair and swept fringe. Her face is a mask,
-// ---- open behind her ears and over her crown (her old hair closed it), so the shell is laid on what's there: on the mask itself (forehead,
-// ---- temples, ears, cheeks) and, where the mask is open, on the inside of her old hair's cap (the pieces on her head alone: not its buns or
-// ---- locks). Its edges lie on her skin, so there's no gap at them to see into her head through.
-const HAIRS = { wide: 3.92, side: 3.714, back: 3.678, gap: 0.003, thick: 0.016, edge: 0.4, taper: 0.05, wave: 0.002, waveLen: 0.21, locks: 7, lockDepth: 0.006, tips: 0.028, flip: 0.003 };
+// ---- The scalp closes the open back of the face mesh under the swept layers.
+// Tuck the tips of the ears against the head beneath the side locks.
+for (let i = 0; i < face.P.length; i += 3) {
+  const x = face.P[i];
+  if (Math.abs(x) > 0.26 && face.P[i + 2] < 0.08) {
+    face.P[i] = Math.sign(x) * (0.26 + (Math.abs(x) - 0.26) * 0.32);
+  }
+}
+const HAIRS = { wide: 3.92, side: 3.724, back: 3.678, gap: 0.002, thick: 0.009, edge: 0.4, taper: 0.05, wave: 0.002, waveLen: 0.21, locks: 7, lockDepth: 0.006, tips: 0.028, flip: 0.003 };
 // (Its hem at her sides and nape; how far off her head its inside is; how thick it is, and how much of that at its front edges; how far it's
 // drawn in under her ears; its waves' depth and length down it; how many locks round her head it falls in, how deep the grooves between them
 // are, and how much longer a lock's middle hangs than the groove beside it; how far its ends flip out.)
-const hairPc = pieces(hairOld.I, hairOld.P.length / 3);
 const faceSet = castSet([[face, Array.from({ length: face.I.length / 3 }, (_, k) => k * 3)]]);
-const capPieces = new Set([...hairPc.all].filter(([, vs]) => vs.length >= 60 && share(hairOld, vs, /^head$/) > 0.95).map(([p]) => p));
-const capSet = castSet([[hairOld, trisOf(hairOld, hairPc, capPieces)]]);
-const near = (set, o, d) => { let best = Infinity; for (const t of rayHits(set.P, set.I, set.tris, o, d)) if (t > 1e-4 && t < best) best = t; return best === Infinity ? 0 : best; };
 const ZH = -0.1, deg = Math.PI / 180;
 const roundFromFront = (phi) => Math.abs(Math.atan2(Math.sin(phi), Math.cos(phi)));
 // Where round her head a lock is: its 0..1 across, 0 and 1 the grooves; and how far into the lock's middle (0 at a groove, 1 at its middle;
@@ -612,12 +598,14 @@ const lockFull = (phi) => Math.abs(Math.sin(Math.PI * lockAt(phi))) ** 1.2;
 const hemY = (phi) => lerp(HAIRS.side, HAIRS.back, smooth(100 * deg, 170 * deg, roundFromFront(phi))) + HAIRS.tips * (0.35 - Math.abs(Math.sin(Math.PI * lockAt(phi))) ** 1.5);
 // Leave the forehead visible between the two sides of the part.
 const openingCurve = curve([[3.66, 64 * deg], [3.83, 61 * deg], [3.98, 48 * deg],
-  [4.065, 37 * deg], [4.14, 22 * deg], [4.18, 0]]);
+  [4.065, 34 * deg], [4.11, 14 * deg], [4.138, 0]]);
 // (Shut outright where it's nearly shut: a sliver of a window at the parting showed her head through it.)
 const opening = (y) => { const e = openingCurve(y); return e < 12 * deg ? 0 : e; };
 const hair = mesh(), scalp = mesh();
 {
-  const CAP = 14, HANG = 12, COLS = 156, NR = CAP + HANG, TOPY = Math.max(...Array.from({ length: hairOld.P.length / 3 }, (_, v) => hairOld.P[v * 3 + 1]));
+  const CAP = 14, HANG = 12, COLS = 156, NR = CAP + HANG;
+  // Parameterize the part along the arc of the fringe.
+  const TOPY = 4.36;
   const ringY = (i, phi) => (i <= CAP ? HAIRS.wide + (TOPY - HAIRS.wide) * Math.cos(((Math.PI / 2) * i) / CAP) : lerp(HAIRS.wide, hemY(phi), (i - CAP) / HANG));
   const colPhi = (j, i) => { const e = opening(ringY(i, Math.PI)); return e + ((2 * Math.PI - 2 * e) * j) / COLS; };
   const rayOf = (j, i) => {
@@ -625,21 +613,16 @@ const hair = mesh(), scalp = mesh();
     if (i <= CAP) { const th = ((Math.PI / 2) * i) / CAP; return [[0, HAIRS.wide, ZH], [Math.sin(th) * Math.sin(phi), Math.cos(th), Math.sin(th) * Math.cos(phi)]]; }
     return [[0, ringY(i, phi), ZH], [Math.sin(phi), 0, Math.cos(phi)]];
   };
-  // Her head along each ray: the mask's outside (her ears and all), else the old cap's inside; 0 for neither.
-  // (Her old cap stood well off her skull, under its volume of hair: drawn in, so the underlayer lies close.)
-  const headAt = (j, i) => { const [o, d] = rayOf(j, i), f = far(faceSet, o, d, 0.6); return f > 0 ? f : near(capSet, o, d) * 0.805; };
-  // The inside of the shell: on her head over the crown (where a ray finds nothing, as its neighbours); hanging from its widest, drawn in
-  // under her ears and flipped out at the ends, waved; never inside her face.
-  const Rin = [];
-  for (let j = 0; j <= COLS; j++) {
-    Rin.push([]);
-    for (let i = 0; i <= CAP; i++) Rin[j].push(headAt(j, i));
-  }
-  for (let i = 0; i <= CAP; i++) for (let j = 0; j <= COLS; j++) if (Rin[j][i] === 0) { let a = j, b = j; while (a > 0 && Rin[a][i] === 0) a--; while (b < COLS && Rin[b][i] === 0) b++; Rin[j][i] = Math.max(Rin[a][i], Rin[b][i]) || (i ? Rin[j][i - 1] : 0.3); }
+  // Use a smooth dome where the original face mask ends, following the
+  // forehead wherever it projects beyond the dome.
+  const Rin = Array.from({ length: COLS + 1 }, (_, j) =>
+    Array.from({ length: CAP + 1 }, (_, i) => {
+      const [o, d] = rayOf(j, i);
+      const dome = 0.264 + 0.027 * d[1] ** 2 + 0.009 * d[2] ** 2;
+      return Math.max(dome, far(faceSet, o, d, 0.6));
+    }));
   const head = Rin.map((c) => c.slice());
-  // (Smoothed over her head, never into it: first raised to the highest of her head near each point, then blurred, then kept off her head.
-  // Smoothing alone, kept off her head, would keep every narrow ridge in it (where her old cap's halves meet, say), and the hair would
-  // carry it as a crease from her crown to its ends.)
+  // Smooth the envelope over the forehead while keeping it outside the mask.
   const clampJ = (j) => Math.min(COLS, Math.max(0, j)), clampI = (i) => Math.min(CAP, Math.max(0, i));
   for (let j = 0; j <= COLS; j++) for (let i = 1; i <= CAP; i++) { let m = 0; for (let dj = -2; dj <= 2; dj++) for (let di = -1; di <= 1; di++) m = Math.max(m, head[clampJ(j + dj)][clampI(i + di)]); Rin[j][i] = m; }
   for (let pass = 0; pass < 10; pass++) { const prev = Rin.map((c) => c.slice()); for (let j = 0; j <= COLS; j++) for (let i = 1; i <= CAP; i++) Rin[j][i] = (4 * prev[j][i] + prev[clampJ(j - 1)][i] + prev[clampJ(j + 1)][i] + prev[j][i - 1] + prev[j][clampI(i + 1)]) / 8; }
@@ -658,13 +641,12 @@ const hair = mesh(), scalp = mesh();
       push[j][i] = Math.max(0, need - r);
     }
   }
-  // (Pushed out where it would be inside her face, her ears say; the push raised to the most near it and blurred, so the hair swells over
-  // her ears rather than stepping out at their edge, a ridge down to its ends.)
+  // Blend the extra room around each ear in gradually from the temple.
   {
     const cj = (j) => Math.min(COLS, Math.max(0, j)), ci = (i) => Math.min(NR, Math.max(CAP + 1, i));
     let P2 = push.map((c, j) => c.map((_, i) => { if (i <= CAP) return 0; let m = 0; for (let dj = -6; dj <= 6; dj++) for (let di = -2; di <= 2; di++) m = Math.max(m, push[cj(j + dj)][ci(i + di)]); return m; }));
     for (let pass = 0; pass < 12; pass++) { const prev = P2; P2 = prev.map((c, j) => c.map((v, i) => (i <= CAP ? 0 : (4 * v + prev[cj(j - 1)][i] + prev[cj(j + 1)][i] + prev[j][ci(i - 1)] + prev[j][ci(i + 1)]) / 8))); }
-    for (let j = 0; j <= COLS; j++) for (let i = CAP + 1; i <= NR; i++) Rin[j][i] += Math.max(P2[j][i], push[j][i]);
+    for (let j = 0; j <= COLS; j++) for (let i = CAP + 1; i <= NR; i++) Rin[j][i] += Math.max(P2[j][i] * smooth(CAP, CAP + 5, i), push[j][i]);
   }
   // (Where the shell closes round her head (over her fringe and crown) its two edge columns are one seam: the same radius, as smoothing
   // each from one side left them apart, and full thickness, as an edge framing her face is thinned.)
@@ -715,24 +697,26 @@ const hair = mesh(), scalp = mesh();
     hair.rim(o[j].slice(firstOpen), n[j].slice(firstOpen), t);
   }
   const ins = Rin.flatMap((c, j) => c.slice(0, CAP + 1).map((r, i) => r - head[j][i] - HAIRS.gap));
-  console.log(`  hair: its inside ${Math.max(...ins).toFixed(3)} at most off her head over the crown (old cap pieces ${capPieces.size})`);
+  console.log(`  hair: its inside ${Math.max(...ins).toFixed(3)} at most off her head over the crown`);
 }
 
 // Shape broad, tapered sections along smooth curves. The width follows
 // the scalp before the ends turn away from the cheeks or the shoulders.
 {
+  let nextStrip = 0;
   function lock(path, width, depth, taper, weights = chainWeights) {
+    const strip = nextStrip++ % hairStrips;
     const steps = (path.length - 1) * 4, sides = 20;
     // Fit the crown to the head and draw the longer sections closer
     // together as they reach the narrower part of the shawl.
     const fitted = path.map(([x, y, z]) => {
       const crown = smooth(3.58, 4.26, y);
       const fall = smooth(3.84, 3.23, y);
-      return [x * (0.913 - 0.091 * fall), HAIRS.wide + (y - HAIRS.wide) * (0.92 - 0.036 * crown),
-        ZH + (z - ZH) * (0.951 + 0.049 * fall)];
+      return [x * (0.817 - 0.072 * fall), HAIRS.wide + (y - HAIRS.wide) * (0.92 - 0.15 * crown),
+        ZH + (z - ZH) * lerp(z > 0 ? 0.934 : 0.82, 1, fall)];
     });
-    width *= 0.858;
-    depth *= 0.826;
+    width *= 0.78;
+    depth *= 0.64;
     const centre = (t) => {
       const u = t * (path.length - 1), i = Math.floor(u), x = u - i;
       const p = (k) => fitted[Math.max(0, Math.min(path.length - 1, i + k))];
@@ -761,8 +745,10 @@ const hair = mesh(), scalp = mesh();
         const a = j / sides * Math.PI * 2;
         const offset = add3(scale(wide, width * Math.sin(a)), scale(normal, depth * Math.cos(a)));
         const q = add3(p, scale(offset, r));
-        const v = 0.72 + 0.54 * (q[1] - 4.11 + 0.51 * q[0] ** 2);
-        ring.push(hair.add(q, [0.5 + 0.48 * Math.sin(a), Math.max(0.24, v)], weights(p, q)));
+        // Keep each strand at one U across every ring. V follows the
+        // sweep even where the fringe turns sideways over the forehead.
+        const u = (strip + 0.5 + 0.48 * Math.sin(a)) / hairStrips;
+        ring.push(hair.add(q, [u, 0.22 + 0.76 * t], weights(p, q)));
       }
       if (prev) for (let j = 0; j < sides; j++) {
         const k = (j + 1) % sides;
@@ -819,22 +805,22 @@ const hair = mesh(), scalp = mesh();
       [0.371,3.97,-0.19],[0.369,3.746,-0.223],[0.369,3.605,-0.264],
       [0.393,3.491,-0.332]], 0.168, 0.065, 0.51);
     sweep([[0.02,4.297,0.013],[0.181,4.293,0.051],[0.33,4.154,0.01],
-      [0.378,3.98,-0.003],[0.384,3.747,-0.017],[0.396,3.586,-0.048],
-      [0.455,3.504,-0.062]], 0.147, 0.062, 0.56);
+      [0.378,3.98,-0.003],[0.398,3.747,-0.017],[0.405,3.586,-0.048],
+      [0.409,3.514,-0.093]], 0.147, 0.062, 0.56);
     // One long point frames each cheek.
     sweep([[0.189,4.192,0.114],[0.277,4.079,0.127],[0.321,3.938,0.149],
       [0.335,3.766,0.153],[0.308,3.565,0.168],[0.27,3.444,0.183],
-      [0.301,3.361,0.222]], 0.086, 0.049, 0.45);
+      [0.284,3.397,0.216]], 0.086, 0.049, 0.45);
   }
 
   // A high swept part on her right with a lower, shorter point over the brow.
   lock([[-0.149,4.226,0.049],[-0.052,4.323,0.098],[0.093,4.342,0.146],
     [0.215,4.244,0.196],[0.297,4.102,0.201],[0.388,3.987,0.164],
-    [0.489,3.931,0.117]], 0.162, 0.078, 0.52);
-  lock([[-0.1,4.184,0.045],[-0.085,4.272,0.147],[0.014,4.234,0.243],
+    [0.448,3.917,0.109]], 0.162, 0.078, 0.52);
+  lock([[-0.126,4.202,0.06],[-0.095,4.286,0.165],[0.014,4.234,0.243],
     [0.134,4.103,0.304],[0.222,4.031,0.291],[0.329,3.995,0.238]], 0.092, 0.049, 0.43);
-  lock([[-0.039,4.239,0.07],[-0.166,4.294,0.108],[-0.259,4.205,0.178],
-    [-0.314,4.064,0.194],[-0.363,3.947,0.158],[-0.446,3.876,0.11]], 0.137, 0.067, 0.47);
+  lock([[-0.039,4.26,0.082],[-0.166,4.306,0.122],[-0.259,4.205,0.178],
+    [-0.314,4.064,0.194],[-0.363,3.947,0.158],[-0.429,3.859,0.096]], 0.137, 0.067, 0.47);
 }
 
 // ---- Her right hand: her left, mirrored (her own right is gloved).
@@ -869,28 +855,28 @@ for (let t = 0; t < sk.I.length; t += 3) {
 }
 const portrait = gliderFace(face, joint('head'));
 const newPrims = [
-  W.primOf(portrait.mask, W.material('portrait', [255, 255, 255], portrait.portrait)),
+  W.primOf(portrait.mask, W.material('portrait', [255, 255, 255], portrait.texture)),
   W.primOf(portrait.details, prims[FACE].material),
   W.primOf(merge(subPrim(sk, keepSkin), rightHand), W.material('skin', [255, 255, 255], skinTexture())),
   W.primOf(wrapUV(subPrim(body, topTris), ...range(body, bodyPc.all.get(top), 1)), W.material('top', [255, 255, 255], fabric(tunic))),
   W.primOf(wrapUV(subPrim(body, shortsTris), ...range(body, [...shorts].flatMap((p) => bodyPc.all.get(p)), 1), true), W.material('shorts', [255, 255, 255], fabric(breeches))),
-  W.primOf(bands.data(), W.material('armbands', [255, 255, 255], fabric((u, v) => feather(u * 7, v, midnight, honey), 512, 64))),
+  W.primOf(bands.data(), W.material('armbands', [255, 255, 255], fabric((u, v) => feather(u * 7, v, slate, sand), 512, 64))),
   W.primOf(cord.data(), W.material('cord', [74, 58, 46])),
-  W.primOf(toggle.data(), W.material('toggle', [217, 199, 160])),
+  W.primOf(toggle.data(), W.material('toggle', [190, 171, 139])),
   W.primOf(sash.data(), W.material('sash', [255, 255, 255], fabric(waist, 128, 128))),
   W.primOf(leather.data(), W.material('guards', [255, 255, 255], fabric(bracer, 512, 256))),
   W.primOf(wraps.data(), W.material('wraps', [255, 255, 255], fabric(puttee, 512, 512))),
   W.primOf(merge(hair.data(), scalp.data()), W.material('hair', [255, 255, 255], hairColour())),
   W.primOf(merge(...bareFeet), W.material('feet', [255, 255, 255], feetTexture())),
-  W.primOf(brass.data(), W.material('hammered brass', [238, 163, 65])),
-  W.primOf(stones.data(), W.material('turquoise', [56, 186, 171])),
+  W.primOf(brass.data(), W.material('hammered brass', [177, 137, 84])),
+  W.primOf(stones.data(), W.material('turquoise', [72, 108, 95])),
   W.primOf(fringe.data(), W.material('woven ends', [255, 255, 255], fabric((u,v) => {
     const d = Math.min(u, 1-u);
-    if (d < 0.04 || v > 0.965) return honey;
+    if (d < 0.04 || v > 0.965) return sand;
     if (d < 0.095 || v > 0.91) return madder;
     if (v < 0.27) return clay;
-    if (v > 0.87) return jade;
-    return feather((v - 0.27) * 5, (u - 0.095) / 0.81, midnight, honey);
+    if (v > 0.87) return stone;
+    return feather((v - 0.27) * 5, (u - 0.095) / 0.81, slate, sand);
   }, 128, 256))),
 ];
 g.meshes[0].primitives = newPrims;

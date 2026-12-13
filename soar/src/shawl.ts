@@ -293,46 +293,33 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
   }
 }
 
-/** Indigo wool with a turned collar, an updraft mark down the centre
- * and a saffron border woven with the chevrons on her sash. */
+/** Slate wool, a folded edge and a lightly sketched border. */
 function clothTexture() {
   const W = 1024, H = 512, pixels = new Uint8Array(W * H * 4);
-  const navy = [27, 35, 70], indigo = [56, 79, 143], blue = [101, 133, 188];
-  const gold = [235, 166, 60], cream = [255, 229, 176];
+  const slate = [79, 94, 93], ink = [36, 39, 37], ash = [112, 119, 108], flax = [192, 170, 130];
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     const u = (x + 0.5) / W, v = (y + 0.5) / H, d = Math.abs(2 * u - 1);
-    let color = indigo;
-    let value = 1 - 0.26 * v;
-    // Turned edge, with a thin line of stitching either side.
-    if (v < 0.022) color = gold;
-    else if (v < 0.039) color = navy;
-    else if (v < 0.052) color = cream;
-    if (v < 0.32) value += 0.06;
-    if (v > 0.295 && v < 0.31) color = blue;
-    if (v > 0.32 && v < 0.46) value *= 0.68 + 0.32 * smoothstep(v, 0.33, 0.46);
-    // The glider emblem, a pair of swept wings round a lozenge.
-    const emblem = (v - 0.56) * 1.55 + 0.633;
-    const mark = emblem + 0.92 * d;
-    if (d < 0.196 && emblem > 0.4) {
-      if (mark > 0.58 && mark < 0.66 - 0.41 * d) color = blue;
-      if (mark > 0.682 && mark < 0.723 - 0.27 * d) color = blue;
-      if (d < 0.035 && emblem > 0.5 && emblem < 0.73) color = indigo;
-      const jewel = d / 0.028 + Math.abs(emblem - 0.633) / 0.106;
-      if (jewel < 1) color = jewel < 0.49 ? cream : gold;
-    }
-    // The back hangs much longer than the front, so allow the pattern
-    // less of the cloth's length there to keep its width as it turns.
-    const hem = (1 - v) * (1 + 1.5 * (1 - smoothstep(d, 0.08, 0.68)));
-    const zig = Math.abs((u * 36 % 1) * 2 - 1);
-    if (hem < 0.244) color = blue;
-    if (hem < 0.229) color = navy;
-    if (hem < 0.201 && Math.abs(zig - 0.5) + Math.abs(hem - 0.2) * 16 < 0.26) color = gold;
-    if (hem < 0.174) color = cream;
-    if (hem < 0.156) color = gold;
-    if (hem < 0.156 && Math.abs(hem - 0.05 - 0.086 * zig) < 0.018) color = navy;
-    if (hem < 0.032) color = cream;
-    if (hem < 0.017) color = navy;
-    const weave = (0.95 + 0.05 * (((x >> 1) + y) % 2)) * (color === indigo ? value : 1);
+    const drag = Math.sin(2 * Math.PI * u * 9) + 0.6 * Math.sin(2 * Math.PI * u * 26 + v * 4);
+    const tooth = Math.sin(17 * x + 2.7 * y);
+    const t = v + 0.0024 * drag + 0.0007 * tooth;
+    let color = slate;
+    let value = 0.98 - 0.09 * v;
+    if (t < 0.019) color = ink;
+    else if (t < 0.029) color = flax;
+    else if (t < 0.04) color = ash;
+    // The fold is drawn twice, with a broken light stroke just above the dark.
+    if (Math.abs(t - 0.31) < 0.006) color = ink;
+    else if (Math.abs(t - 0.298 - 0.003 * drag) < 0.003 && drag > -1) color = ash;
+    if (t > 0.31 && t < 0.48) value *= 0.68 + 0.32 * smoothstep(t, 0.32, 0.48);
+    const hem = (1 - t) * (1 + 1.5 * (1 - smoothstep(d, 0.08, 0.68)));
+    const zig = Math.abs((u * 24 % 1) * 2 - 1);
+    if (hem < 0.155) color = ink;
+    if (hem < 0.137) color = slate;
+    if (Math.abs(hem - 0.043 - 0.075 * zig) < 0.01) color = ink;
+    if (Math.abs(hem - 0.042 - 0.081 * zig + 0.006 * drag) < 0.005 && zig < 0.68) color = ash;
+    if (hem < 0.038) color = flax;
+    if (hem < 0.025 + 0.005 * drag) color = ink;
+    const weave = (0.98 + 0.02 * tooth) * (color === slate ? value : 1);
     const i = (y * W + x) * 4;
     for (let c = 0; c < 3; c++) pixels[i + c] = Math.round(color[c] * weave);
     pixels[i + 3] = 255;

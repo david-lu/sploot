@@ -31,15 +31,19 @@ export type Mode = 'ground' | 'air' | 'flying' | 'crashed';
 export type Landing = 'soft' | 'run' | 'roll' | 'fourpoint' | 'getup';
 
 export interface Controls {
-  forward: boolean; back: boolean; left: boolean; right: boolean;
+  /** Signed axes in [-1, 1]. Forward dives in flight, right banks right. */
+  moveForward: number;
+  moveRight: number;
   /** Sprint on foot, tuck in the air. */
   shift: boolean;
   /** Walk on foot (held). */
   walk?: boolean;
   /** Pressed this step (an edge, not held). */
   jump: boolean;
-  /** Space held: flying, the air brake. */
+  /** The jump button held (Space or A). It brakes after release and a second press. */
   brake?: boolean;
+  /** A separate brake can slow her even while the jump button is still held. */
+  brakeTrigger?: boolean;
   /** Which way the camera looks (radians about y; 0 looks along +z), for walking. */
   cameraYaw: number;
   /** Melee pressed this step (an edge): on her feet, a strike, and the next of the combo if pressed again in time. */
@@ -405,9 +409,10 @@ export class Flyer {
     // (To the side: level, to the look's right. Looking straight up or down, the camera's heading's.)
     const flat = Math.hypot(look[0], look[2]);
     const right: Vec3 = flat > 1e-3 ? [-look[2] / flat, 0, look[0] / flat] : [-Math.cos(c.cameraYaw), 0, Math.sin(c.cameraYaw)];
-    const f = (c.forward ? 1 : 0) - (c.back ? 1 : 0), s = (c.right ? 1 : 0) - (c.left ? 1 : 0), u = (c.rise || c.brake ? 1 : 0) - (c.sink ? 1 : 0);
+    const f = c.moveForward, s = c.moveRight, u = (c.rise || c.brake ? 1 : 0) - (c.sink ? 1 : 0);
     const want: Vec3 = [look[0] * f + right[0] * s, look[1] * f + u, look[2] * f + right[2] * s];
-    const l = len(want), speed = l > 1e-6 ? (c.shift ? NOCLIP_FAST : c.walk ? NOCLIP_SLOW : NOCLIP_SPEED) / l : 0;
+    const l = len(want), amount = Math.min(1, Math.hypot(f, s, u));
+    const speed = l > 1e-6 ? (c.shift ? NOCLIP_FAST : c.walk ? NOCLIP_SLOW : NOCLIP_SPEED) * amount / l : 0;
     const k = 1 - Math.exp(-NOCLIP_RESPONSE * dt);
     for (let i = 0; i < 3; i++) {
       this.vel[i] += (want[i] * speed - this.vel[i]) * k;
@@ -505,7 +510,7 @@ export class Flyer {
     // Off it, and down: the leg held out a moment, then drawn in as she drops; under her own weight, as a fall.
     this.kick = Math.max(0, 1 - Math.max(0, e.t - 0.12) / 0.35);
     this.yaw = Math.atan2(e.on[0] - this.pos[0], e.on[2] - this.pos[2]);
-    this.fall({ forward: false, back: false, left: false, right: false, shift: false, jump: false, cameraYaw: this.yaw }, dt);
+    this.fall({ moveForward: 0, moveRight: 0, shift: false, jump: false, cameraYaw: this.yaw }, dt);
     if (this.mode !== 'air' || e.t > 4) { this.execution = null; this.kick = 0; this.sinceExecution = 0; }
   }
 
@@ -564,8 +569,7 @@ export class Flyer {
       this.moveFeet(dt);
       return;
     }
-    const fx = (c.forward ? 1 : 0) - (c.back ? 1 : 0);
-    const sx = (c.right ? 1 : 0) - (c.left ? 1 : 0);
+    const fx = c.moveForward, sx = c.moveRight;
     // Forward is the camera's, right its right (its right is -x when it looks along +z).
     const cy = c.cameraYaw;
     let wx = Math.sin(cy) * fx - Math.cos(cy) * sx;
@@ -590,7 +594,8 @@ export class Flyer {
     }
     // (Striking, she all but stands: a step into it, no more.)
     const speed = (c.shift ? this.sprintSpeed : c.walk ? this.walkSpeed : this.runSpeed) * (this.attack ? 0.22 : 1);
-    if (wl > 0) { wx = (wx / wl) * speed; wz = (wz / wl) * speed; }
+    // Cap keyboard diagonals without turning a slight tilt into a full run.
+    wx *= speed / Math.max(1, wl); wz *= speed / Math.max(1, wl);
     // Coming in faster than she can run (a landing), she brakes over a few
     // strides, steering a little, rather than stopping dead.
     const hs = Math.hypot(this.vel[0], this.vel[2]);
@@ -676,7 +681,7 @@ export class Flyer {
     const drag = 0.0032 * len(v);
     v[0] += (S[0] - v[0] * drag) * dt; v[1] += (S[1] - G - v[1] * drag) * dt; v[2] += (S[2] - v[2] * drag) * dt;
     // A little steering.
-    const fx = (c.forward ? 1 : 0) - (c.back ? 1 : 0);
+    const fx = c.moveForward;
     v[0] += Math.sin(this.yaw) * fx * 2 * dt; v[2] += Math.cos(this.yaw) * fx * 2 * dt;
     this.pos[1] += v[1] * dt;
     this.moveFeet2(dt);
@@ -771,7 +776,8 @@ export class Flyer {
     // trades her speed for lift, so she touches down on her feet, gently. Only
     // while Space is held: let go and she's flying as before.
     this.aimLanding();
-    const braking = !!c.brake && this.brakeArmed;
+    if (!c.brake) this.brakeArmed = true;
+    const braking = c.brakeTrigger || (c.brake && this.brakeArmed);
     // Once there's somewhere on her path to come down on, that's the spot she's landing on, held to: braking
     // floats her, and left to her path she'd float past it (off the far side of a small platform, say). Let go
     // of Space, turn away from it, or get there, and it's let go (and the next found).
@@ -805,7 +811,7 @@ export class Flyer {
     const steep = Math.max(0, -v[1] / Math.max(len(v), 0.5) - 0.45) / 0.55;
     const glide = AOA_GLIDE + (AOA_FLARE - AOA_GLIDE) * Math.min(1, steep);
     // The stick: across (right +) and up (pull +).
-    const sx = (c.right ? 1 : 0) - (c.left ? 1 : 0), sy = (c.back ? 1 : 0) - (c.forward ? 1 : 0);
+    const sx = c.moveRight, sy = -c.moveForward;
     // Which way is up, for banking and turning. By herself it's the world's: she banks from the horizon and
     // turns about the vertical. But that one fixed axis is a pole: nose straight up there's no horizon to bank
     // from, and tipping over the top the horizon's "up" swaps sides under her, so she half-rolls to find it
@@ -832,9 +838,7 @@ export class Flyer {
     // (Shift still held from a sprint off the edge doesn't tuck as the suit opens.)
     if (!c.shift) this.tuckArmed = true;
     this.tuck = ease(this.tuck, c.shift && this.tuckArmed ? 1 : 0, 4, dt);
-    // (Space held, once it's been let go after opening the suit.)
-    if (!c.brake) this.brakeArmed = true;
-    this.airBrake = ease(this.airBrake, c.brake && this.brakeArmed ? 1 : 0, 5, dt);
+    this.airBrake = ease(this.airBrake, braking ? 1 : 0, 5, dt);
 
     // How she meets the air (still air: the airflow is her own motion): the
     // angle of attack is how far it comes from under her, the slip how far
@@ -1036,7 +1040,7 @@ export class Flyer {
   /** Ragdolling: the body stepped, followed; then up again, on her feet or flying. */
   /** The way the keys point (a heading: W along the camera's look, S back toward it, A and D to its sides), or null with none held. */
   private keyed(c: Controls): number | null {
-    const fx = (c.forward ? 1 : 0) - (c.back ? 1 : 0), sx = (c.right ? 1 : 0) - (c.left ? 1 : 0);
+    const fx = c.moveForward, sx = c.moveRight;
     if (!fx && !sx) return null;
     const cy = c.cameraYaw;
     return Math.atan2(Math.sin(cy) * fx - Math.cos(cy) * sx, Math.cos(cy) * fx + Math.sin(cy) * sx);

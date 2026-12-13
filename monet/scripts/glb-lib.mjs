@@ -165,12 +165,16 @@ export function pngEncode(W, H, ch, px) {
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
 }
 
-/** A PNG's pixels (8-bit RGB or RGBA, not interlaced): { W, H, ch, px }. */
+/** A PNG's pixels (8-bit grayscale, RGB or RGBA, not interlaced): { W, H, ch, px }. */
 export function pngDecode(buf) {
   let at = 8, W = 0, H = 0, ch = 0; const idat = [];
   while (at < buf.length) {
     const len = buf.readUInt32BE(at), type = buf.toString('latin1', at + 4, at + 8), data = buf.subarray(at + 8, at + 8 + len);
-    if (type === 'IHDR') { W = data.readUInt32BE(0); H = data.readUInt32BE(4); if (data[8] !== 8 || data[12] !== 0 || ![2, 6].includes(data[9])) throw new Error('only 8-bit RGB(A), not interlaced'); ch = data[9] === 6 ? 4 : 3; }
+    if (type === 'IHDR') {
+      W = data.readUInt32BE(0); H = data.readUInt32BE(4);
+      ch = { 0: 1, 2: 3, 6: 4 }[data[9]];
+      if (data[8] !== 8 || data[12] !== 0 || !ch) throw new Error('expected non-interlaced 8-bit grayscale, RGB or RGBA');
+    }
     if (type === 'IDAT') idat.push(data);
     at += 12 + len;
   }

@@ -7,6 +7,7 @@
   // Run at /test/cloud-edges.html on Soar's Vite server. This needs WebGL2 with real MSAA resolves.
   import * as THREE from 'three';
   import { Picture, createRenderer } from '../src/takram';
+  import { CLEAR } from '../src/looks';
 
   const renderer = createRenderer();
   renderer.setSize(256, 160);
@@ -174,5 +175,81 @@
   }
   const stable = gl.getError() === gl.NO_ERROR && white > dark + 40 && leaks === 0;
   output.textContent += `distant facade  ${stable ? 'PASS' : 'FAIL'}  ${leaks} leaked samples\n`;
+  // A 2 cm move should never redraw the whole puff, even as its mesh gains
+  // a level of detail. Check the silhouette and lit interior together.
+  wall.visible = backdrop.visible = false;
+  camera.far = 7700;
+  camera.updateProjectionMatrix();
+  picture.clouds.setBounceColour(picture.screenColour(new THREE.Color(CLEAR.cloudBounceColour), new THREE.Color()));
+  function bounce(amount, texture = CLEAR.cloudBounceTexture) {
+    picture.clouds.paint(0, CLEAR.cloudBrushAmount, CLEAR.cloudAOAmount, CLEAR.cloudBrushSoft, amount, texture);
+  }
+  bounce(CLEAR.cloudBounceAmount);
+  const width = gl.drawingBufferWidth, height = gl.drawingBufferHeight;
+  const focal = height / (2 * Math.tan(camera.fov * Math.PI / 360));
+  function puffFrame(distance) {
+    camera.position.set(0, 400, distance);
+    picture.render(0);
+    const pixels = new Uint8Array(width * height * 4);
+    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    return pixels;
+  }
+  let worst = 0;
+  for (const px of [25, 30, 85, 120, 310, 650]) {
+    const d = 550 + 550 * focal / px;
+    const a = puffFrame(d + 0.01), b = puffFrame(d - 0.01);
+    let changed = 0;
+    for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) > 12) changed++;
+    worst = Math.max(worst, changed);
+  }
+  output.textContent += `cloud detail  ${worst < 20 ? 'PASS' : 'FAIL'}  ${worst} changed pixels at the worst transition\n`;
+  // Light the upper face from 45° above the camera. Reflected light should
+  // lift the lower curve and leave the sunlit crest alone. Rows start at the bottom.
+  sun.position.set(0, 1, 1);
+  picture.light(sun, sky, 20);
+  picture.clouds.setBounceColour(picture.screenColour(new THREE.Color(CLEAR.cloudBounceColour), new THREE.Color()));
+  bounce(0);
+  const direct = puffFrame(1400);
+  bounce(CLEAR.cloudBounceAmount);
+  const lit = puffFrame(1400);
+  function brightnessAt(pixels, y0) {
+    let sum = 0;
+    for (let y = y0; y < y0 + 16; y++) for (let x = 108; x < 148; x++) {
+      const i = 4 * (y * width + x);
+      sum += pixels[i] * 0.2126 + pixels[i + 1] * 0.7152 + pixels[i + 2] * 0.0722;
+    }
+    return sum / (16 * 40);
+  }
+  const lower = brightnessAt(lit, 28) - brightnessAt(direct, 28);
+  const upper = brightnessAt(lit, 132) - brightnessAt(direct, 132);
+  const bounceOK = lower > 3 && Math.abs(upper) < 2 && brightnessAt(lit, 132) > brightnessAt(lit, 28) + 20;
+  output.textContent += `bounce light  ${bounceOK ? 'PASS' : 'FAIL'}  underside +${lower.toFixed(1)}, crest ${upper.toFixed(1)}\n`;
+  // Only reflected light should respond. Check the actual image at both
+  // endpoints and halfway through the slider with the camera held still.
+  function textureChange(amount, texture, reference) {
+    bounce(amount, texture);
+    const pixels = puffFrame(1400);
+    let delta = 0;
+    for (let i = 0; i < pixels.length; i += 4) delta += Math.abs(pixels[i] - reference[i]);
+    return delta;
+  }
+  const halfTexture = textureChange(CLEAR.cloudBounceAmount, 0.5, lit);
+  const fullTexture = textureChange(CLEAR.cloudBounceAmount, 1, lit);
+  const disabled = textureChange(0, 1, direct);
+  const textureOK = halfTexture > 0 && fullTexture > halfTexture && disabled === 0;
+  output.textContent += `bounce texture  ${textureOK ? 'PASS' : 'FAIL'}  half ${halfTexture}, full ${fullTexture}, off ${disabled}\n`;
+  bounce(CLEAR.cloudBounceAmount);
+  // Cross the skin in metre steps, letting the fog settle at each point.
+  // Nearest-cell sampling used to cover most of the screen in a single step.
+  let last = 0, jump = 0;
+  for (let z = 200; z >= 145; z--) {
+    camera.position.set(0, 400, z);
+    picture.render(0.2);
+    const fog = picture.clouds.uniforms.get('inCloud').value;
+    jump = Math.max(jump, Math.abs(fog - last));
+    last = fog;
+  }
+  const smoothFog = last > 0.95 && jump < 0.1 && gl.getError() === gl.NO_ERROR;
+  output.textContent += `entering cloud  ${smoothFog ? 'PASS' : 'FAIL'}  largest fog step ${jump.toFixed(3)}\n`;
   if (output.textContent.includes('FAIL')) throw new Error(output.textContent);
 </script>

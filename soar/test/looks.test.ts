@@ -1,14 +1,107 @@
 import { describe, expect, it } from 'vitest';
-import { CLEAR, SKIES, upgradeLighting } from '../src/looks';
+import { CLEAR, CLOUD_KEYS, SKIES, cloudLook, upgradeLighting } from '../src/looks';
 
+// Actual saved values, independent of how the current presets are tuned.
+const oldStorm = {
+  sunHeight: 25, shadowStrength: 0.71, lightSoftness: 0.42, cloudDensity: 2, haze: 16, exposureComp: -0.55,
+  buildingLight: 1.6, buildingTint: '#fff3e1', gradeTint: '#4f6f96', gradeTintAmount: 0.2,
+  gradeContrast: 1.07, gradeSat: 0.99, gradeBright: 1.03, cloudColLit: '#fffaec', cloudColMid: '#d8def0',
+  cloudColShade: '#b4c0e2', cloudColDeep: '#98a4cb', cloudBounceColour: '#dfdedd',
+  skyFill: 3.2, shadowColour: 1.5, shadowTint: '#a6a8f0', shadowTintAmount: 1, shadowEven: 1,
+};
 describe('saved lighting', () => {
+  it('restores a complete drawing for every preset', () => {
+    for (const preset of Object.values(SKIES)) {
+      expect(Object.keys(preset).sort()).toEqual(Object.keys(CLEAR).sort());
+      expect(preset).toMatchObject({ edges: true, edgeDebug: false, cloudLine: true, cloudBrush: true });
+      expect(preset.edgeWobble).toBe(0);
+      expect(preset.edgeWidth).toBeGreaterThanOrEqual(1.8);
+      expect(preset.cloudBounce).toBe(true);
+      expect(preset.cloudBounceTexture).toBe(0);
+      expect(preset.cloudBounceAmount).toBeGreaterThanOrEqual(0.8);
+      expect(preset.edgeReach).toBeGreaterThan(0);
+    }
+    const mist = SKIES['Morning mist'], storm = SKIES['Storm light'];
+    for (const k of ['edgeWidth', 'edgeSketch', 'cloudOutlineWidth'] as const) {
+      expect(mist[k]).toBeLessThan(storm[k]);
+    }
+  });
+
+  it('starts existing saves with smooth bounce light and keeps a chosen texture on reload', () => {
+    const previous: Record<string, unknown> = { ...CLEAR, cloudPalette: 'Clear day', cloudBounceAmount: 0.7 };
+    delete previous.cloudBounceTexture;
+    upgradeLighting(previous);
+    expect(previous).toMatchObject({ cloudBounceAmount: 0.7, cloudBounceTexture: 0 });
+    const custom = { ...previous, cloudBounceTexture: 0.31 };
+    upgradeLighting(custom);
+    expect(custom).toEqual({ ...previous, cloudBounceTexture: 0.31 });
+  });
+
+  it('updates the last pencil and bounce settings together and keeps hand-edited looks', () => {
+    const preset = SKIES['Storm light'];
+    const previous = { ...preset, cloudPalette: 'Storm light', edgeWidth: 2.8, edgeWobble: 0.36, cloudBounceAmount: 0.35, fov: 70 };
+    const saved = { ...previous };
+    upgradeLighting(saved);
+    expect(saved).toEqual({ ...preset, cloudPalette: 'Storm light', fov: 70 });
+    expect(saved.edgeWidth).toBeGreaterThan(previous.edgeWidth);
+    expect(saved.cloudBounceAmount).toBeGreaterThan(previous.cloudBounceAmount);
+    for (const edit of [{ edgeWobble: 0.01 }, { cloudBounceAmount: 0 }, { cloudColDeep: '#455678' }]) {
+      const custom = { ...previous, ...edit };
+      upgradeLighting(custom);
+      expect(custom).toEqual({ ...previous, ...edit });
+    }
+  });
+
+  it('adopts the new drawing on an unchanged colour preset and leaves a custom drawing alone', () => {
+    const gold = SKIES['Golden hour'];
+    const previous = {
+      ...gold, cloudPalette: 'Golden hour', fov: 71, edgeWidth: 2, edgeWobble: 0.3, edgeSketch: 1, edgeReach: 300,
+      buildingSat: 0.55, ao: 1, aoRadius: 2, hazeShadows: 1, cloudOutlineWidth: 2, cloudOutlineGrain: 0.5,
+      cloudStrokes: 5, cloudStrokeSoft: 0.6, cloudEdgeSoft: 0.6, cloudBrushAmount: 0.45, cloudBrushSoft: 1.55,
+      cloudBounceAmount: 0.5,
+    };
+    const saved = { ...previous };
+    upgradeLighting(saved);
+    expect(saved).toEqual({ ...gold, cloudPalette: 'Golden hour', fov: 71 });
+    const custom = { ...previous, edgeWidth: 4.2 };
+    upgradeLighting(custom);
+    expect(custom).toEqual({ ...previous, edgeWidth: 4.2 });
+  });
+
+  it('carries custom pencil and cloud settings through the earlier lighting migration', () => {
+    const edits = { edgeWidth: 4.2, edgeSketch: 0, cloudLine: false, shadows: false };
+    const saved = { ...oldStorm, ...edits };
+    upgradeLighting(saved);
+    expect(saved).toEqual({ ...SKIES['Storm light'], cloudPalette: 'Storm light', ...edits });
+  });
+
   it('updates an unchanged old preset and preserves unrelated options', () => {
     const storm = SKIES['Storm light'];
-    const saved: Record<string, unknown> = { ...storm, gradeContrast: 1.15, gradeSat: 0.8, gradeBright: 1, shadows: false, fov: 71 };
+    const saved: Record<string, unknown> = { ...oldStorm, gradeContrast: 1.15, gradeSat: 0.8, gradeBright: 1, shadows: false, fov: 71 };
     delete saved.shadowStrength;
     delete saved.lightSoftness;
     upgradeLighting(saved);
-    expect(saved).toEqual({ ...storm, shadows: false, fov: 71 });
+    expect(saved).toEqual({ ...storm, cloudPalette: 'Storm light', shadows: false, fov: 71 });
+  });
+
+  it('upgrades the last shipped preset only if its shadows and pigments are unedited', () => {
+    const saved = { ...oldStorm };
+    upgradeLighting(saved);
+    expect(saved).toEqual({ ...SKIES['Storm light'], cloudPalette: 'Storm light' });
+    for (const edit of [{ shadowTint: '#77ccee' }, { shadowTintAmount: 0 }, { cloudColMid: '#ccccff' }]) {
+      const custom = { ...oldStorm, ...edit };
+      upgradeLighting(custom);
+      expect(custom).toEqual({ ...oldStorm, ...edit });
+    }
+  });
+
+  it('tracks the sun from each preset’s own pigments and leaves room for natural skylight', () => {
+    for (const [name, preset] of Object.entries(SKIES)) {
+      const original = cloudLook(preset.sunHeight, name);
+      for (const key of CLOUD_KEYS) expect(original[key]).toBe(preset[key]);
+      expect(cloudLook(-8, name)).not.toEqual(original);
+      expect(preset.shadowTintAmount).toBeLessThan(1);
+    }
   });
 
   it('keeps a custom grade when supplying the missing lighting for that hour', () => {

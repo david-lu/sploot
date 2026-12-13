@@ -10,7 +10,11 @@ export const empty: World = { ...world, blocks: [], updrafts: [] };
 /** The updrafts with nothing to fly into. */
 export const openSky: World = { ...world, blocks: [] };
 
-export const keys = (held: Partial<Controls> = {}): Controls => ({ forward: false, back: false, left: false, right: false, shift: false, jump: false, cameraYaw: 0, ...held });
+type Keys = Partial<Controls> & { forward?: boolean; back?: boolean; left?: boolean; right?: boolean };
+export const keys = ({ forward, back, left, right, ...held }: Keys = {}): Controls => ({
+  moveForward: Number(!!forward) - Number(!!back), moveRight: Number(!!right) - Number(!!left),
+  shift: false, jump: false, cameraYaw: 0, ...held,
+});
 export const len = (v: Vec3) => Math.hypot(v[0], v[1], v[2]);
 export const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 export const deg = (r: number) => (r * 180) / Math.PI;

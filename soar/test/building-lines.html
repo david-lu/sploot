@@ -1,0 +1,158 @@
+<!doctype html>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<title>Soar building pencil regression</title>
+<pre id="results">Loading the renderer…</pre>
+<script type="module">
+  // Look straight down at a pencil line. One mesh casts its shadow over the
+  // left end. A second mesh sits just above the right end, inside the depth
+  // tolerance used to keep pencil marks on uneven concrete.
+  import * as THREE from 'three';
+  import { City, SATURATION } from '../src/city';
+  import { Picture, createRenderer, EDGE_LAYER } from '../src/takram';
+
+  const renderer = createRenderer();
+  renderer.setSize(320, 200);
+  document.body.append(renderer.domElement);
+  const gl = renderer.getContext();
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(45, 320 / 200, 0.1, 8000);
+  camera.position.set(0, 4, 0);
+  camera.up.set(0, 0, -1);
+  camera.lookAt(0, 0, 0);
+  const sun = new THREE.DirectionalLight(), sky = new THREE.LightProbe();
+  sun.position.set(1, 1, 0);
+  sun.layers.enable(EDGE_LAYER);
+  sky.layers.enable(EDGE_LAYER);
+  const loaded = new Promise(resolve => { THREE.DefaultLoadingManager.onLoad = resolve; });
+  const picture = new Picture(renderer, scene, camera, sun.position, '/', [
+    { min: [1000, 1000, 1000], max: [1100, 1100, 1100], shape: 'ball' }
+  ]);
+  const roof = new THREE.Mesh(new THREE.PlaneGeometry(8, 8), new THREE.MeshLambertMaterial({ color: 0x696969 }));
+  roof.rotation.x = -Math.PI / 2;
+  const player = new THREE.MeshBasicMaterial({ color: 0x102e55 });
+  const caster = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.45, 0.5), player);
+  caster.position.y = 1;
+  const foot = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.04, 0.32), player);
+  foot.position.set(0.85, 0.035, 0);
+  picture.playerShadow([caster, foot]);
+
+  const city = new City();
+  city.loadStrokes('/edges/pencil.png');
+  await loaded;
+  const output = document.querySelector('#results');
+  output.textContent = '';
+
+  // Draw the ordinary pencil into a linear target before the atmosphere and tone curve.
+  // Two triangles share an edge, but have different UVs and opposite vertex order there.
+  // One is red, the other blue on the left and green on the right.
+  {
+    const test = new City(), world = new THREE.Scene(), light = new THREE.DirectionalLight(0xffffff, Math.PI);
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute([
+      -2, 0, 0,   2, 0, 0,   0, 0, -6,
+       2, 0, 0,  -2, 0, 0,   0, -2, 0
+    ], 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute([
+      0, 0.25,   1, 0.25,   0, 0,
+      1, 0.75,   0, 0.75,   1, 1
+    ], 2));
+    const map = new THREE.DataTexture(new Uint8Array([
+      255, 0, 0, 255,   255, 0, 0, 255,
+      0, 0, 255, 255,   0, 255, 0, 255
+    ]), 2, 2);
+    map.needsUpdate = true;
+    const { lines, setInstance } = test.makeEdges(new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ map })), 1);
+    // Stretch one wall, then point the 90-degree corner straight at the camera.
+    const transform = new THREE.Matrix4().makeRotationX(-Math.PI / 4).scale(new THREE.Vector3(1, 2, 1));
+    setInstance(0, transform, new THREE.Color(1, 0.6, 0.8));
+    lines.geometry.instanceCount = 1;
+    world.add(test.group, light);
+    const saturation = SATURATION.value;
+    SATURATION.value = 1;
+    test.setTone(1);
+    test.setEdgeStyle(false, 8, 0, 0);
+    test.setEdgeScreen(320, 200, 1);
+    const target = new THREE.WebGLRenderTarget(320, 200);
+    renderer.setRenderTarget(target);
+    renderer.setClearAlpha(0);
+    function sample(z) {
+      light.position.set(0, 1, z);
+      renderer.clear();
+      renderer.render(world, camera);
+      return [88, 192].map(x => {
+        const pixels = new Uint8Array(40 * 8 * 4), sum = [0, 0, 0, 0];
+        renderer.readRenderTargetPixels(target, x, 96, 40, 8, pixels);
+        pixels.forEach((v, i) => sum[i % 4] += v);
+        // Divide out pencil coverage to measure the actual colour.
+        return sum.slice(0, 3).map(c => c / sum[3]);
+      });
+    }
+    // The bevel points up. Tilting the sun 60 degrees halves its Lambert lighting.
+    function check(name, actual, expected) {
+      const pass = expected.every((rgb, side) => rgb.every((v, c) => Math.abs(actual[side][c] - v) < 0.025));
+      output.textContent += `${pass ? 'PASS' : 'FAIL'}  ${name}${pass ? '' : ' ' + JSON.stringify(actual)}\n`;
+    }
+    check('surface colours and storey tint', sample(0), [[0.5, 0, 0.4], [0.5, 0.3, 0]]);
+    check('bevel lighting', sample(Math.sqrt(3)), [[0.25, 0, 0.2], [0.25, 0.15, 0]]);
+    // Turn the red face away while keeping the light aligned with the bevel.
+    test.group.rotation.x = -Math.PI / 3;
+    check('visible face at a silhouette', sample(-Math.sqrt(3)), [[0, 0, 0.8], [0, 0.6, 0]]);
+    renderer.setRenderTarget(null);
+    renderer.setClearAlpha(1);
+    target.dispose();
+    SATURATION.value = saturation;
+  }
+
+  city.drawEdgesAfterWorld(EDGE_LAYER, picture.edges.uniforms);
+  const slab = new THREE.BufferGeometry().setFromPoints([
+    new THREE.Vector3(-2, 0, 0), new THREE.Vector3(2, 0, 0), new THREE.Vector3(0, 0, -4)
+  ]);
+  const { lines, setInstance } = city.makeEdges(new THREE.Mesh(slab), 1);
+  setInstance(0, new THREE.Matrix4());
+  lines.geometry.instanceCount = 1;
+  scene.add(roof, city.group, sun, sky, caster, foot);
+  picture.light(sun, sky, 20);
+  city.setEdgeStyle(true, 8, 0, 0);
+  city.setEdgeColour(picture.screenColour(new THREE.Color('#ff3414'), new THREE.Color()));
+
+  function frame(shadow, ink) {
+    picture.playerAt(0, 0, 0, shadow);
+    lines.visible = ink;
+    picture.render(0);
+    const pixels = new Uint8Array(gl.drawingBufferWidth * gl.drawingBufferHeight * 4);
+    gl.readPixels(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    if (gl.getError() !== gl.NO_ERROR) throw new Error('WebGL error');
+    return pixels;
+  }
+
+  for (const ratio of [1, 1.5, 2]) {
+    renderer.setPixelRatio(ratio);
+    const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+    city.setEdgeScreen(w, h, ratio);
+    const scale = h / (2 * camera.position.y * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
+    foot.position.z = 0;
+    const plain = frame(false, false), ink = frame(false, true);
+    const shadow = frame(true, false), shadedInk = frame(true, true);
+    foot.position.z = 0.6;
+    const uncovered = frame(false, true), bare = frame(false, false);
+
+    let covered = 0, darkened = 0, leaks = 0, restored = 0;
+    for (let y = h / 2 - 4 * ratio; y < h / 2 + 4 * ratio; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (x + y * w) * 4, worldX = (x + 0.5 - w / 2) / scale;
+        if (Math.abs(worldX + 1) < 0.15 && ink[i] > plain[i] + 30) {
+          covered++;
+          if (shadedInk[i] < ink[i] - 8 && shadedInk[i] > shadow[i] + 10) darkened++;
+        }
+        if (Math.abs(worldX - 0.85) < 0.17) {
+          if (ink[i] > plain[i] + 3 || shadedInk[i] > shadow[i] + 3) leaks++;
+          if (uncovered[i] > bare[i] + 30) restored++;
+        }
+      }
+    }
+    const pass = covered > 15 && darkened >= 0.9 * covered && leaks === 0 && restored > 15;
+    output.textContent += `${ratio}×  ${pass ? 'PASS' : 'FAIL'}  ${darkened}/${covered} shaded, ${leaks} leaks, ${restored} visible after moving\n`;
+  }
+  output.textContent += 'Done';
+</script>

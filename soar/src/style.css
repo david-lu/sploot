@@ -37,7 +37,7 @@ body.mouse canvas { cursor: none; }
 #execute { position: fixed; left: 0; top: 0; width: 0; height: 0; pointer-events: none; display: none; }
 #execute.show { display: block; }
 #execute i { position: absolute; left: -17px; top: -17px; width: 30px; height: 30px; border: 2px solid #ff4630; box-shadow: 0 0 8px rgba(255, 70, 48, 0.8), inset 0 0 6px rgba(255, 70, 48, 0.6); animation: execute-turn 1.6s linear infinite, execute-pulse 0.8s ease-in-out infinite alternate; }
-#execute b { position: absolute; left: -11px; top: 26px; width: 22px; height: 20px; line-height: 20px; text-align: center; font-size: 13px; color: #fff; background: rgba(200, 30, 20, 0.85); border-radius: 4px; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5); }
+#execute b { position: absolute; left: 0; transform: translateX(-50%); top: 26px; min-width: 12px; padding: 0 5px; height: 20px; line-height: 20px; text-align: center; font-size: 13px; color: #fff; background: rgba(200, 30, 20, 0.85); border-radius: 4px; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5); }
 @keyframes execute-turn { from { transform: rotate(45deg); } to { transform: rotate(405deg); } }
 @keyframes execute-pulse { from { scale: 1; } to { scale: 1.18; } }
 
