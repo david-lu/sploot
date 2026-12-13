@@ -1,54 +1,41 @@
-/**
- * The world drawn as plainly as can be: a checked ground, blocks of rock,
- * and each updraft its lines: the air's paths
- * winding up it, the only places its air moves, inside a faint hatched
- * outline (shown only with the options' Updraft outline switch). The lines are drawn as wisps of cloud streaming up them (denser
- * where the air rises harder), or, with the options' Flow arrows switch, as
- * they were: orange tubes (redder where it rises harder) with arrows riding them.
- */
+/** The world drawn as blocks, ground and wisps winding around each updraft. */
 
 import * as THREE from 'three';
 import { CLOUD_VISIBILITY_GLSL } from './cloudDepth';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { type Updraft, type World, lineWidth, random, sampleLine, updraftCentre } from './world';
+import { FADE_FROM, FADE_TO } from './paintsky';
+import { surfaceShadows } from './shadowColour';
+import { type Updraft, type UpdraftPoint, type UpdraftSample, type World, random, rotationRate, sampleUpdraft, updraftWeights } from './world';
 
-// The palette, from one light (visdev 101): a warm sun, cool shadows lit by the sky, and the air between, which
-// everything fades into with distance, the same colour as the sky at the horizon (so far things sink into it rather
-// than standing out against it). Chroma goes down with distance; the richest colour in the picture is hers.
+// In the foreground, shade darkens the local paint. With distance it picks
+// up the skylight, then the whole building fades into the horizon.
 /** The sky overhead (deeper, cooler). */
 export const SKY = 0x7fb0e8;
 /** The air at the horizon, and what the distance fades to (paler, greyer, a touch warm). */
 export const HAZE = 0xd6e0e8;
 /** The sun's light: warm. The one key light, on the world, her and the clouds alike. */
 export const SUN = 0xfff0dc;
-/** The sky's light in the shade: cool, so shadows turn blue against the warm light. */
+/** Cool skylight in the distance. */
 export const SKY_FILL = 0x9bb8e0;
 
 export class WorldView {
   readonly group = new THREE.Group();
-  /** Textures that flow: the hatching and the streamlines' dashes (per second, in repeats). */
-  private flows: { tex: THREE.Texture; along: number; round: number }[] = [];
-  private strands: { u: Updraft; pts: THREE.Vector3[]; lengths: number[]; cols: number[]; heat: number[] }[] = [];
-  /** The lines as orange tubes (with the arrows): shown only with the Flow arrows switch on. */
-  private flowLines: THREE.Object3D[] = [];
-  /** Each updraft's hatched outline (its wall, and its ring on the ground): shown only with the Updraft outline switch on. */
-  private outlines: THREE.Object3D[] = [];
-  private showArrows = false;
-  /** The lines as wisps of cloud, one mesh an updraft (all sharing one material). */
-  private wisps: { u: Updraft; mesh: THREE.Mesh }[] = [];
+  private flows: { wisps: THREE.LineSegments; tube?: THREE.Mesh }[] = [];
   private wispMat = wispMaterial();
-  /** The wisps are drawn after the clouds, among them (takram.ts's SeeThroughPass): its uniforms, for their material. */
+  private tubeMat = flowMaterial(this.wispMat.uniforms);
+  private showTubes = false;
+  /** Draw the updrafts among the clouds in takram.ts's SeeThroughPass. */
   drawWispsAfterClouds(layer: number, uniforms: Record<string, THREE.IUniform>) {
     Object.assign(this.wispMat.uniforms, uniforms);
-    this.wispMat.depthTest = false;
-    this.wispMat.defines = { ...this.wispMat.defines, AFTER_CLOUDS: '' };
-    this.wispMat.needsUpdate = true;
-    for (const { mesh } of this.wisps) mesh.layers.set(layer);
+    for (const material of [this.wispMat, this.tubeMat]) {
+      material.depthTest = false;
+      material.defines.AFTER_CLOUDS = '';
+      material.needsUpdate = true;
+    }
+    for (const { wisps, tube } of this.flows) {
+      wisps.layers.set(layer);
+      tube?.layers.set(layer);
+    }
   }
-  private arrows!: THREE.InstancedMesh;
-  private arrowsOf: { u: Updraft; from: number; to: number }[] = [];
-  private arrowSlots: { strand: number; at: number }[] = [];
-  private time = 0;
   /** The world's blocks as plain boxes (hidden once the buildings are drawn in their place: city.ts). */
   blocks!: THREE.InstancedMesh;
   private beacons!: THREE.InstancedMesh;
@@ -77,6 +64,7 @@ export class WorldView {
     const tile = 100; // one light and one dark square every 50 m
     tex.repeat.set(this.world.size / tile, this.world.size / tile);
     const ground = new THREE.Mesh(new THREE.PlaneGeometry(this.world.size, this.world.size), new THREE.MeshLambertMaterial({ map: tex }));
+    ground.material.onBeforeCompile = surfaceShadows;
     ground.rotation.x = -Math.PI / 2;
     this.group.add(ground);
   }
@@ -84,6 +72,7 @@ export class WorldView {
   private addBlocks() {
     const blocks = this.world.blocks;
     const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial(), blocks.length);
+    mesh.material.onBeforeCompile = surfaceShadows;
     this.blocks = mesh;
     // (The buildings: the only things that cast the sun's shadows.)
     mesh.castShadow = mesh.receiveShadow = true;
@@ -106,6 +95,7 @@ export class WorldView {
   private addPlatformMarks() {
     const plats = this.world.blocks.map((b, i) => ({ b, i })).filter(({ b }) => b.kind === 'platform');
     const edges = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial({ color: 0xffd23a, emissive: 0x332200 }), plats.length * 4);
+    edges.material.onBeforeCompile = surfaceShadows;
     edges.castShadow = edges.receiveShadow = true;
     const m = new THREE.Matrix4();
     plats.forEach(({ b }, k) => {
@@ -129,22 +119,15 @@ export class WorldView {
     this.group.add(this.beacons);
   }
 
-  /** The updrafts' lines drawn as orange tubes with arrows riding them (on), or as wisps of cloud (off). */
-  setArrows(on: boolean) {
-    this.showArrows = on;
-    for (const o of this.flowLines) o.visible = on;
-    this.arrows.visible = on;
-    for (const { mesh } of this.wisps) mesh.visible = !on;
-  }
+  setFlowTubes(on: boolean) { this.showTubes = on; }
 
-  /** The wisps' colours: the clouds' sunlit and shaded colours (the options' Clouds section). */
+  setFlowUnit(k: number) { this.tubeMat.uniforms.uUnit.value = k; }
+
+  /** Lift the cloud palette by half a stop so the wisps stand out through the same tone curve. */
   setWispColours(sun: THREE.ColorRepresentation, shade: THREE.ColorRepresentation) {
-    this.wispMat.uniforms.uSun.value.set(sun);
-    this.wispMat.uniforms.uShade.value.set(shade);
+    this.wispMat.uniforms.uSun.value.set(sun).multiplyScalar(Math.SQRT2);
+    this.wispMat.uniforms.uShade.value.set(shade).multiplyScalar(Math.SQRT2);
   }
-
-  /** Each updraft's hatched outline, shown (on) or not. */
-  setOutlines(on: boolean) { for (const o of this.outlines) o.visible = on; }
 
   /** Which way the sun is (for the light on the wisps). */
   setWispSun(dir: THREE.Vector3) { this.wispMat.uniforms.uSunDir.value.copy(dir).normalize(); }
@@ -161,385 +144,330 @@ export class WorldView {
   }
 
   private addUpdrafts() {
-    // The hatching (diagonal stripes on clear), and the streamlines' dashes.
-    const stripes = (draw: (g: CanvasRenderingContext2D) => void) => {
-      const c = document.createElement('canvas');
-      c.width = c.height = 64;
-      draw(c.getContext('2d')!);
-      const t = new THREE.CanvasTexture(c);
-      t.wrapS = t.wrapT = THREE.RepeatWrapping;
-      t.anisotropy = 8;
-      return t;
-    };
-    const hatch = stripes((g) => {
-      g.strokeStyle = '#fff8d0';
-      g.lineWidth = 7;
-      for (let k = -1; k <= 1; k++) { g.beginPath(); g.moveTo(k * 64 - 8, 72); g.lineTo(k * 64 + 72, -8); g.stroke(); }
-    });
-    const dash = stripes((g) => {
-      // (Along u: a dash with a soft tail, then a gap.)
-      const grad = g.createLinearGradient(0, 0, 64, 0);
-      grad.addColorStop(0, 'rgba(255,255,255,0)');
-      grad.addColorStop(0.55, 'rgba(255,255,255,1)');
-      grad.addColorStop(0.7, 'rgba(255,255,255,1)');
-      grad.addColorStop(0.71, 'rgba(255,255,255,0)');
-      g.fillStyle = grad;
-      g.fillRect(0, 0, 64, 64);
-    });
-
-    const rnd = random(11);
     for (const u of this.world.updrafts) {
-      // Its middle, a corkscrew up from the ground.
-      const step = 20;
-      const spine: THREE.Vector3[] = [];
-      for (let y = 0; y <= u.height + 1e-6; y += Math.min(step, u.height - y || step)) {
-        const [cx, cz] = updraftCentre(u, y);
-        spine.push(new THREE.Vector3(cx, y, cz));
-        if (y >= u.height) break;
-      }
-      const curve = new THREE.CatmullRomCurve3(spine);
-      const along = u.height, round = 2 * Math.PI * u.radius;
-
-      // Drawn in more or less detail by how far off it is (three.js's LOD,
-      // about its middle): most updrafts are far away at any moment, and
-      // from there a coarse one looks the same.
-      const [mx, mz] = updraftCentre(u, u.height / 2), origin = new THREE.Vector3(mx, u.height / 2, mz);
-      const detail = (order: number, levels: [THREE.BufferGeometry, number][], mat: THREE.Material): THREE.LOD => {
-        const lod = new THREE.LOD();
-        lod.position.copy(origin);
-        for (const [geo, from] of levels) {
-          geo.translate(-origin.x, -origin.y, -origin.z);
-          const mesh = new THREE.Mesh(geo, mat);
-          mesh.renderOrder = order;
-          lod.addLevel(mesh, from);
-        }
-        this.group.add(lod);
-        return lod;
-      };
-
-      // Its wall (hatched, the hatching drifting round with the swirl and up).
-      // (Just an outline of where its lines are: the air moves only along the lines.)
-      const cell = 16;
-      {
-        const tex = hatch.clone();
-        tex.repeat.set(Math.round(along / cell), Math.round(round / cell));
-        const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, opacity: 0.1, side: THREE.DoubleSide, depthWrite: false });
-        const wall = detail(1, [[new THREE.TubeGeometry(curve, spine.length, u.radius, 24, false), 0], [new THREE.TubeGeometry(curve, Math.ceil(spine.length / 2), u.radius, 12, false), FAR]], mat);
-        wall.visible = false;
-        this.outlines.push(wall);
-        this.flows.push({ tex, along: (u.strength * 0.12) / cell, round: (-u.swirl * 0.5) / cell });
-      }
-
-      // Its lines: the air's paths up it (traced in world.ts, the very lines its
-      // air flows along: the only force it has), coloured by how hard the air
-      // rises there (pale where it's weak, through yellow, to red where it's
-      // strongest), dashes flowing up them.
-      const near: THREE.BufferGeometry[] = [], mid: THREE.BufferGeometry[] = [], far: THREE.BufferGeometry[] = [];
-      const radius = Math.max(1.8, lineWidth(u) * 0.12);
-      const first = this.strands.length;
-      for (const line of u.lines) {
-        if (line.pts.length < 4) continue;
-        // (Drawn along the line's smooth curve, the very one its air flows along: two points a stretch.)
-        const smooth = sampleLine(line, 2);
-        const cols = smooth.heat.flatMap((h) => heat(h));
-        // Its lengths along it (for the dashes, and for the arrows riding it).
-        const pts = smooth.pts.map((p) => new THREE.Vector3(...p));
-        const lengths = [0];
-        for (let i = 1; i < pts.length; i++) lengths.push(lengths[i - 1] + pts[i].distanceTo(pts[i - 1]));
-        // (A square tube with a ring every other point, near; a three-sided one with fewer rings, further off.)
-        near.push(tube(smooth.pts, lengths, cols, radius, 4, 2));
-        mid.push(tube(smooth.pts, lengths, cols, radius, 3, 4));
-        far.push(tube(smooth.pts, lengths, cols, radius * 1.3, 3, 8));
-        this.strands.push({ u, pts, lengths, cols, heat: smooth.heat });
-      }
-      const tex = dash.clone();
-      const mat = new THREE.MeshBasicMaterial({ vertexColors: true, alphaMap: tex, transparent: true, opacity: 0.95, depthWrite: false });
-      const lines = detail(2, [[mergeGeometries(near)!, 0], [mergeGeometries(mid)!, NEAR], [mergeGeometries(far)!, FAR]], mat);
-      lines.visible = false;
-      this.flowLines.push(lines);
-      this.flows.push({ tex, along: -(u.strength * 0.3) / 40, round: 0 });
-
-      // And the same lines as wisps of cloud streaming up them.
-      if (this.strands.length > first) {
-        const wisp = new THREE.Mesh(wispGeometry(u, this.strands.slice(first), random(Math.floor(u.x * 7 + u.z * 13) >>> 0)), this.wispMat);
-        wisp.renderOrder = 2;
-        wisp.frustumCulled = true;
-        this.group.add(wisp);
-        this.wisps.push({ u, mesh: wisp });
-      }
-
-      // A ring on the ground where it starts (when there is ground).
-      if (this.world.bottom === undefined) {
-        const ring = new THREE.Mesh(new THREE.RingGeometry(u.radius * 0.97, u.radius, 64), new THREE.MeshBasicMaterial({ color: 0xfff2a8, side: THREE.DoubleSide }));
-        ring.rotation.x = -Math.PI / 2;
-        const [bx, bz] = updraftCentre(u, 0);
-        ring.position.set(bx, 0.2, bz);
-        ring.visible = false;
-        this.outlines.push(ring);
-        this.group.add(ring);
-      }
+      if (u.points.length < 2) continue;
+      const lines = new THREE.LineSegments(wispGeometry(u), this.wispMat);
+      lines.renderOrder = 2;
+      this.group.add(lines);
+      this.flows.push({ wisps: lines });
     }
-
-    // Arrows riding the streamlines: a shaft and a head, 1 long, pointing along +y.
-    const shaft = new THREE.CylinderGeometry(0.06, 0.06, 0.6, 5, 1, true).translate(0, 0.3, 0);
-    const head = new THREE.ConeGeometry(0.2, 0.4, 7).translate(0, 0.8, 0);
-    const arrow = mergeGeometries([shaft, head])!;
-    this.strands.forEach((st, i) => {
-      const n = Math.max(2, Math.round(st.lengths[st.lengths.length - 1] / 160));
-      for (let k = 0; k < n; k++) this.arrowSlots.push({ strand: i, at: (k + rnd() * 0.5) / n });
-    });
-    // (Each updraft's arrows, together: only the updrafts near the camera have theirs drawn.)
-    let from = 0;
-    for (const u of this.world.updrafts) {
-      let to = from;
-      while (to < this.arrowSlots.length && this.strands[this.arrowSlots[to].strand].u === u) to++;
-      this.arrowsOf.push({ u, from, to });
-      from = to;
-    }
-    this.arrows = new THREE.InstancedMesh(arrow, new THREE.MeshBasicMaterial({ color: 0xffffff }), this.arrowSlots.length);
-    this.arrows.frustumCulled = false;
-    this.arrows.visible = false;
-    this.group.add(this.arrows);
-    this.update(0);
   }
 
-  /**
-   * The flow, moved on: the hatching and dashes drifting, and the arrows
-   * riding up their lines. Only the arrows of updrafts within ARROW_RANGE
-   * of `eye` (the camera) are placed and drawn; where the rest are isn't
-   * worked out until they're near (it goes by the time alone).
-   */
   update(dt: number, eye?: THREE.Vector3) {
-    this.time += dt;
-    for (const f of this.flows) { f.tex.offset.x = this.time * f.along; f.tex.offset.y = this.time * f.round; }
-    this.wispMat.uniforms.uTime.value = this.time;
-    // (The wisps of updrafts too far off to see aren't drawn at all.)
-    for (const { u, mesh } of this.wisps) {
-      if (this.showArrows) { mesh.visible = false; continue; }
-      if (!eye) { mesh.visible = true; continue; }
-      const [cx, cz] = updraftCentre(u, Math.max(0, Math.min(eye.y, u.height)));
-      mesh.visible = Math.hypot(eye.x - cx, eye.z - cz) - u.radius < this.wispMat.uniforms.uRange.value;
-    }
-    const { m, q, up, dir, col, scale, pos } = TMP;
-    let n = 0;
-    for (const { u, from, to } of this.showArrows ? this.arrowsOf : []) {
-      if (eye) {
-        // (From the camera to its middle at the camera's height, less its radius.)
-        const [cx, cz] = updraftCentre(u, Math.max(0, Math.min(eye.y, u.height)));
-        if (Math.hypot(eye.x - cx, eye.z - cz) - u.radius > ARROW_RANGE) continue;
+    const { uTime, uRange } = this.wispMat.uniforms;
+    uTime.value += dt;
+    for (const flow of this.flows) {
+      const lines = flow.wisps;
+      const visible = !eye || lines.geometry.boundingBox!.distanceToPoint(eye) < uRange.value;
+      lines.visible = visible && !this.showTubes;
+      // Build only the tubes that come into range while debugging. Reuse them across toggles.
+      if (visible && this.showTubes && !flow.tube) {
+        const tube = flow.tube = new THREE.Mesh(flowGeometry(lines.geometry), this.tubeMat);
+        tube.layers.mask = lines.layers.mask;
+        tube.renderOrder = lines.renderOrder;
+        this.group.add(tube);
       }
-      for (let i = from; i < to; i++) {
-        const a = this.arrowSlots[i], st = this.strands[a.strand], lengths = st.lengths, L = lengths[lengths.length - 1];
-        // Riding at a third of how fast the air rises, round the loop of the strand.
-        const s = ((a.at + (this.time * st.u.strength * 0.3) / L) % 1) * L;
-        // (Which stretch of the line that's on: found by halving.)
-        let lo = 1, hi = lengths.length - 1;
-        while (lo < hi) { const mid = (lo + hi) >> 1; if (lengths[mid] < s) lo = mid + 1; else hi = mid; }
-        const k = lo, f = (s - lengths[k - 1]) / Math.max(lengths[k] - lengths[k - 1], 1e-6);
-        pos.copy(st.pts[k - 1]).lerp(st.pts[k], f);
-        dir.subVectors(st.pts[k], st.pts[k - 1]).normalize();
-        q.setFromUnitVectors(up, dir);
-        // Growing in at the bottom and shrinking out at the top.
-        const size = Math.min(24, st.u.radius * 0.18) * Math.max(0, Math.min(1, s / 40, (L - s) / 60));
-        m.compose(pos, q, scale.set(size, size, size));
-        this.arrows.setMatrixAt(n, m);
-        this.arrows.setColorAt(n, col.setRGB(st.cols[k * 3], st.cols[k * 3 + 1], st.cols[k * 3 + 2]));
-        n++;
-      }
+      if (flow.tube) flow.tube.visible = visible && this.showTubes;
     }
-    this.arrows.count = n;
-    // (Only the arrows placed go to the graphics card, not the whole world's.)
-    const im = this.arrows.instanceMatrix, ic = this.arrows.instanceColor;
-    im.clearUpdateRanges(); im.addUpdateRange(0, n * 16); im.needsUpdate = n > 0;
-    if (ic) { ic.clearUpdateRanges(); ic.addUpdateRange(0, n * 3); ic.needsUpdate = n > 0; }
   }
 }
 
-/** How far off (m, from an updraft's middle) it's drawn in less detail, and in least. */
-const NEAR = 900, FAR = 2000;
+// Double the visible turns per metre of climb, preserving the sign and the calm centre.
+const WISP_TWIST = 2;
+const wispSpin = (p: UpdraftPoint) => WISP_TWIST * rotationRate(p, 1);
+const twistPerMetre = (p: UpdraftPoint) => Math.abs(wispSpin(p)) / Math.max(1, p.directionIntensity);
 
 /**
- * A tube along a line's points, built directly (three.js's own tube fits a
- * spline through them first and measures along it, which is most of the
- * time it takes to load): a ring of `sides` every `stride` points, each
- * ring square to the line there, its frame carried along from the last so
- * it doesn't twist. Coloured as its points are (cols, three a point); u is
- * metres along the line over the dash's length (40 m), v round it.
+ * Carry a perpendicular frame along the curve without adding any twist.
+ * Only the air's rotation winds the strokes around it. Travel time gives
+ * the shader a continuous phase even when speed changes along the path.
  */
-function tube(pts: readonly (readonly number[])[], lengths: number[], cols: number[], radius: number, sides: number, stride: number): THREE.BufferGeometry {
-  const at: number[] = [];
-  for (let i = 0; i < pts.length - 1; i += stride) at.push(i);
-  at.push(pts.length - 1);
-  const rings = at.length, per = sides + 1;
-  const position = new Float32Array(rings * per * 3), color = new Float32Array(rings * per * 3), uv = new Float32Array(rings * per * 2);
-  let nx = 1, ny = 0, nz = 0;
-  for (let k = 0; k < rings; k++) {
-    const i = at[k], a = pts[at[Math.max(0, k - 1)]], b = pts[at[Math.min(rings - 1, k + 1)]], p = pts[i];
-    let tx = b[0] - a[0], ty = b[1] - a[1], tz = b[2] - a[2];
-    const tl = Math.hypot(tx, ty, tz) || 1;
-    tx /= tl; ty /= tl; tz /= tl;
-    // (The last ring's normal, made square to this one's direction.)
-    const d = nx * tx + ny * ty + nz * tz;
-    nx -= tx * d; ny -= ty * d; nz -= tz * d;
-    let nl = Math.hypot(nx, ny, nz);
-    if (nl < 1e-4) { nx = -tz; ny = 0; nz = tx; nl = Math.hypot(nx, nz) || 1; }
-    nx /= nl; ny /= nl; nz /= nl;
-    const bx = ty * nz - tz * ny, by = tz * nx - tx * nz, bz = tx * ny - ty * nx;
-    for (let j = 0; j < per; j++) {
-      const ang = (j / sides) * Math.PI * 2, c = Math.cos(ang) * radius, sn = Math.sin(ang) * radius, o = (k * per + j) * 3;
-      position[o] = p[0] + nx * c + bx * sn; position[o + 1] = p[1] + ny * c + by * sn; position[o + 2] = p[2] + nz * c + bz * sn;
-      color[o] = cols[i * 3]; color[o + 1] = cols[i * 3 + 1]; color[o + 2] = cols[i * 3 + 2];
-      uv[(k * per + j) * 2] = lengths[i] / 40; uv[(k * per + j) * 2 + 1] = j / sides;
+function wispGeometry(u: Updraft): THREE.InstancedBufferGeometry {
+  const [x, , z] = u.points[0].pos, rnd = random(Math.floor(x * 7 + z * 13));
+  const positions: number[] = [], tangents: number[] = [], normals: number[] = [];
+  const flow: number[] = [], spin: number[] = [], indices: number[] = [];
+  const normal = new THREE.Vector3(), rotation = new THREE.Quaternion();
+  let previous: UpdraftSample | undefined, time = 0, twist = 0, maxWidth = 0;
+  const add = (at: number) => {
+    const p = sampleUpdraft(u, at), tangent = new THREE.Vector3(...p.tangent), rate = wispSpin(p);
+    if (previous) {
+      normal.applyQuaternion(rotation.setFromUnitVectors(new THREE.Vector3(...previous.tangent), tangent));
+      const a = previous.pos, b = p.pos;
+      const ds = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+      const dt = ds / Math.max(1, (previous.directionIntensity + p.directionIntensity) / 2);
+      twist += dt * (spin[spin.length - 1] + rate) / 2;
+      time += dt;
+      indices.push(spin.length - 1, spin.length);
+    } else {
+      normal.set(1, 0, 0);
+      if (Math.abs(tangent.x) > 0.9) normal.set(0, 0, 1);
+      normal.cross(tangent).normalize();
     }
+    positions.push(...p.pos);
+    tangents.push(...p.tangent);
+    normals.push(normal.x * p.width, normal.y * p.width, normal.z * p.width);
+    flow.push(time, twist, p.power, p.directionIntensity);
+    spin.push(rate);
+    maxWidth = Math.max(maxWidth, p.width);
+    previous = p;
+  };
+  for (let i = 0; i < u.points.length - 1; i++) {
+    const a = u.points[i], b = u.points[i + 1];
+    const ds = Math.hypot(b.pos[0] - a.pos[0], b.pos[1] - a.pos[1], b.pos[2] - a.pos[2]);
+    // Keep tight corkscrews smooth by sampling about every seven degrees or nine metres.
+    const twist = ds * Math.max(twistPerMetre(a), twistPerMetre(b));
+    const steps = Math.max(1, Math.ceil(ds / 9), Math.ceil(twist / 0.12));
+    for (let j = 0; j < steps; j++) add(i + j / steps);
   }
-  const index = new Uint32Array((rings - 1) * sides * 6);
-  let w = 0;
-  for (let k = 0; k < rings - 1; k++) for (let j = 0; j < sides; j++) {
-    const a = k * per + j, b = a + per;
-    index[w++] = a; index[w++] = b; index[w++] = a + 1; index[w++] = b; index[w++] = b + 1; index[w++] = a + 1;
+  add(u.points.length - 1);
+
+  // Reuse the same centreline for every stroke. Each has a fine centre and two soft edges.
+  const count = 14, strokes: number[] = [];
+  // Space the strokes in travel time, with a similar average length on fast jets and slow thermals.
+  // Scale the gap with the stroke so neighbouring tails stay distinct.
+  const meanSpeed = u.points.reduce((sum, p) => sum + p.directionIntensity, 0) / u.points.length;
+  for (let k = 0; k < count; k++) {
+    const radius = 0.76 + 0.21 * rnd(), seed = rnd(), angle = (k + rnd() * 0.65) * 2 * Math.PI / count;
+    for (const edge of [0, -1, 1]) strokes.push(radius, angle, seed, edge);
   }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(position, 3));
-  geo.setAttribute('color', new THREE.BufferAttribute(color, 3));
-  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-  geo.setIndex(new THREE.BufferAttribute(index, 1));
+  const geo = new THREE.InstancedBufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('aTan', new THREE.Float32BufferAttribute(tangents, 3));
+  geo.setAttribute('aNormal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('aFlow', new THREE.Float32BufferAttribute(flow, 4));
+  geo.setAttribute('aSpin', new THREE.Float32BufferAttribute(spin, 1));
+  geo.setAttribute('aStroke', new THREE.InstancedBufferAttribute(new Float32Array(strokes), 4));
+  geo.setAttribute('aPeriod', new THREE.InstancedBufferAttribute(
+    new Float32Array(Array.from({ length: count }, () => (285 + 165 * rnd()) / Math.max(1, meanSpeed))), 1, false, 3));
+  geo.instanceCount = strokes.length / 4;
+  geo.setIndex(indices);
+  geo.computeBoundingBox();
+  geo.boundingBox!.expandByScalar(maxWidth);
+  geo.boundingSphere = geo.boundingBox!.getBoundingSphere(new THREE.Sphere());
   return geo;
 }
 
-/** How near (m, from its edge) an updraft has to be for its arrows to be drawn. (Its wisps': the options' Wisp distance.) */
-const ARROW_RANGE = 1500;
-const TMP = { m: new THREE.Matrix4(), q: new THREE.Quaternion(), up: new THREE.Vector3(0, 1, 0), dir: new THREE.Vector3(), col: new THREE.Color(), scale: new THREE.Vector3(), pos: new THREE.Vector3() };
-
-function heat(share: number): [number, number, number] {
-  const t = Math.max(0, Math.min(1, share));
-  if (t < 0.5) { const k = t / 0.5; return [1, 0.97 - 0.12 * k, 0.8 - 0.6 * k]; }
-  const k = (t - 0.5) / 0.5;
-  return [1, 0.85 - 0.6 * k, 0.2 - 0.12 * k];
-}
-
-/**
- * The wisps along one updraft's lines: each line a ribbon down its curve, two points across at every point of it
- * (so it's the smooth curve the air flows along, a corkscrew), turned to face the camera in the vertex shader (wispMaterial).
- */
-function wispGeometry(u: Updraft, strands: { pts: THREE.Vector3[]; lengths: number[]; heat: number[] }[], rnd: () => number): THREE.BufferGeometry {
-  const R = Math.min(9, Math.max(4, u.radius * 0.04)), speed = u.strength * 0.3;
-  const axis: number[] = [], tan: number[] = [], wisp: number[] = [], side: number[] = [], index: number[] = [];
-  const t = new THREE.Vector3();
-  for (const st of strands) {
-    const seed = rnd(), m = st.pts.length;
-    const at: number[] = [];
-    // (Every point of the curve: the line's a corkscrew, and has to read as one, smooth.)
-    for (let i = 0; i < m - 1; i++) at.push(i);
-    at.push(m - 1);
-    const first = axis.length / 3;
-    for (const i of at) {
-      t.subVectors(st.pts[Math.min(m - 1, i + 1)], st.pts[Math.max(0, i - 1)]).normalize();
-      const p = st.pts[i];
-      for (const sd of [-1, 1]) {
-        axis.push(p.x, p.y, p.z);
-        tan.push(t.x, t.y, t.z);
-        wisp.push(st.lengths[i], seed, speed, R);
-        side.push(sd, st.heat[i] ?? 0.5);
-      }
-    }
-    for (let k = 0; k < at.length - 1; k++) { const a = first + k * 2; index.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+const UPDRAFT_VISIBILITY = /* glsl */ `
+  uniform float uRange;
+  varying vec3 vWorld;
+  #ifdef AFTER_CLOUDS
+    #include <logdepthbuf_pars_fragment>
+    ${CLOUD_VISIBILITY_GLSL}
+    uniform vec2 uRes;
+    uniform float hazeBeta, hazeFar, inCloud;
+  #endif
+  float rangeFade(float here) {
+    return 1.0 - smoothstep(uRange * 0.65, uRange, here);
   }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(axis), 3));
-  geo.setAttribute('aTan', new THREE.BufferAttribute(new Float32Array(tan), 3));
-  geo.setAttribute('aWisp', new THREE.BufferAttribute(new Float32Array(wisp), 4));
-  geo.setAttribute('aSide', new THREE.BufferAttribute(new Float32Array(side), 2));
-  geo.setIndex(index);
-  geo.computeBoundingSphere();
-  geo.boundingSphere!.radius += R * 4;
-  return geo;
-}
+  float visibility(float here) {
+    float a = 1.0;
+    #ifdef AFTER_CLOUDS
+      vec2 uv = gl_FragCoord.xy / uRes;
+      if (here > sceneDistance(uv)) discard;
+      a *= exp(-hazeBeta * here) * (1.0 - smoothstep(hazeFar * ${FADE_FROM.toFixed(3)}, hazeFar * ${FADE_TO.toFixed(3)}, here));
+      a *= mix(1.0, exp(-here / 60.0), inCloud);
+      a *= throughCloud(uv, here, 30.0);
+    #endif
+    return a;
+  }`;
 
-/**
- * Wisps of cloud, as lines: a ribbon along each of an updraft's lines, never thinner than a pixel or so, with
- * long strokes streaming up it (each most of a kilometre, so the line's curve shows; a bright head and a tail that
- * fades; short gaps between), soft
- * across its width. Just that: nothing worked out through it. (They were tubes whose every pixel looked on through
- * the tube adding up strands of cloud: a quarter of a frame's cost at the tower.)
- */
 function wispMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
-    uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, {
-      uTime: { value: 0 },
+    uniforms: {
+      uTime: { value: 0 }, uRange: { value: 2500 }, uUnit: { value: 1 },
       uSun: { value: new THREE.Color('#fff6e4') },
       uShade: { value: new THREE.Color('#6aa6f0') },
       uSunDir: { value: new THREE.Vector3(0.5, 1, 0.3).normalize() },
-      uOpacity: { value: 0.7 },
-      uRange: { value: 2500 },
-    }]),
-    fog: true,
+      uRes: { value: new THREE.Vector2(1600, 900) },
+    },
+    transparent: true,
+    depthWrite: false,
+    vertexShader: /* glsl */ `
+      uniform vec2 uRes;
+      uniform float uTime;
+      uniform vec3 uSunDir;
+      attribute vec3 aTan, aNormal; // axis and a perpendicular vector of length width
+      attribute vec4 aFlow;         // travel time, integrated twist, fade at ends, axial speed
+      attribute float aPeriod;      // typical time between wisps on this path
+      attribute float aSpin;        // signed angular speed at the edge
+      attribute vec4 aStroke;       // radius fraction, starting angle, phase seed, edge
+      varying vec3 vWorld;
+      varying vec4 vWisp;
+      varying vec2 vSweep;
+      varying float vEdge, vLight;
+      void main() {
+        // A fixed corkscrew in the local normal plane. Only the stroke along it moves.
+        float rate = aSpin * aStroke.x;
+        float angle = aStroke.y + aFlow.y * aStroke.x;
+        vec3 radial = aStroke.x * (aNormal * cos(angle) + cross(aTan, aNormal) * sin(angle));
+        vWorld = position + radial;
+        // Wisps climb at half speed. A highlight follows the same helix at full speed.
+        float travel = aFlow.x - 0.5 * uTime;
+        vWisp = vec4(travel / aPeriod + 7.0 * aStroke.z, aStroke.z, aFlow.z, min(1.0, aFlow.w / 120.0));
+        vEdge = abs(aStroke.w);
+        vec3 swirl = rate * cross(aTan, radial);
+        float rise = max(1.0, aFlow.w);
+        vec3 direction = normalize(aTan * rise + swirl);
+        // Emphasise the sweep where the path turns, leaving straight air alone.
+        vSweep.x = 3.0 * (aFlow.x - uTime) / aPeriod + aStroke.z;
+        vSweep.y = smoothstep(0.0, 0.45, length(swirl) / rise);
+        // Keep the far side cooler and fainter so the corkscrew reads in depth.
+        float front = dot(radial, normalize(cameraPosition - position)) / max(length(radial), 0.001);
+        vLight = 0.5 + 0.35 * front + 0.15 * abs(dot(direction, uSunDir));
+        vec4 c = viewMatrix * vec4(vWorld, 1.0);
+        vec3 d = mat3(viewMatrix) * direction;
+        vec2 forward = d.xy * -c.z + c.xy * d.z;
+        vec2 across = vec2(-forward.y, forward.x) / max(length(forward), 0.0001);
+        float pixels = mix(0.55, 0.9, aStroke.z);
+        // Include the outer half-pixel of each one-pixel edge line in the stroke width.
+        pixels = (pixels + 0.5) * 1.3 - 0.5;
+        gl_Position = projectionMatrix * c;
+        gl_Position.xy += across * aStroke.w * pixels * 2.0 * gl_Position.w / uRes;
+      }`,
+    fragmentShader: /* glsl */ `
+      ${UPDRAFT_VISIBILITY}
+      uniform vec3 uSun, uShade;
+      varying vec4 vWisp;
+      varying vec2 vSweep;
+      varying float vEdge, vLight;
+      // Stable per moving stroke, including while it crosses a centreline point.
+      vec3 variation(float cell, float seed) {
+        vec3 p = fract(vec3(cell, seed, cell + seed) * vec3(0.1031, 0.1030, 0.0973));
+        p += dot(p, p.yxz + 33.33);
+        return fract((p.xxy + p.yxx) * p.zyx);
+      }
+      void main() {
+        float here = length(vWorld - cameraPosition);
+        float fade = vWisp.z * smoothstep(6.0, 45.0, here) * rangeFade(here);
+        // A denser pattern has shorter cells. Compensate so length stays independent of spacing.
+        const float density = 1.2, lengthScale = 1.5;
+        float phase = vWisp.x * density;
+        vec3 random = variation(floor(phase), vWisp.y);
+        float span = mix(0.19, 0.48, random.x) * density * lengthScale;
+        float start = 0.06 + random.y * (0.88 - span);
+        float x = (fract(phase) - start) / span;
+        float tail = smoothstep(0.0, 0.6, x);
+        float stroke = tail * (1.0 - smoothstep(0.72, 1.0, x));
+        // Keep the heads legible up close and thin out overlapping strokes in the distance.
+        float near = 1.0 - smoothstep(300.0, 1550.0, here);
+        float strength = (0.18 + 1.35 * near) * (0.82 + 0.30 * vWisp.w) * mix(0.78, 1.0, random.z);
+        float edge = (0.12 + 0.38 * near) * stroke * (0.45 + 0.55 * random.x);
+        // Subtract the squared crest's mean (3/8) to redistribute light along the wisp.
+        float crest = 0.5 + 0.5 * cos(6.2831853 * vSweep.x);
+        float sweep = vSweep.y * (crest * crest - 0.375);
+        float a = min(1.0, fade * stroke * strength * (0.65 + 0.55 * vLight) * mix(1.0, edge, vEdge) * (1.0 + sweep));
+        vec3 colour = mix(uShade, uSun, 0.1 + 0.45 * vLight + 0.45 * tail) * (1.0 + 0.85 * sweep);
+        if (a < 0.003) discard;
+        gl_FragColor = vec4(colour, a * visibility(here));
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`,
+  });
+}
+
+// Repeat one strip around the axis, drawing whole shells from the rim inwards
+// so the blend order stays the same all the way around a bend.
+const SHELLS = [1, 0.76, 0.49, 0.33, 0.21, 0.09];
+const SIDES = 32;
+function flowGeometry(path: THREE.BufferGeometry) {
+  const { position, aNormal, aTan, aFlow, aSpin } = path.attributes;
+  const geo = new THREE.InstancedBufferGeometry();
+  const attribute = (name: string, size: number) => {
+    const attr = new THREE.BufferAttribute(new Float32Array(position.count * 2 * size), size);
+    geo.setAttribute(name, attr);
+    return attr;
+  };
+  const centre = attribute('position', 3), normal = attribute('aNormal', 3), tangent = attribute('aTan', 3);
+  const flow = attribute('aFlow', 4), outer = attribute('aOuter', 3), inner = attribute('aInner', 3);
+  const indices: number[] = [];
+  for (let i = 0; i < position.count; i++) {
+    const width = Math.hypot(aNormal.getX(i), aNormal.getY(i), aNormal.getZ(i));
+    const power = aFlow.getZ(i), spin = aSpin.getX(i) / WISP_TWIST;
+    // The two wind components are perpendicular. Undo the wisps' exaggerated rotation.
+    const speeds = SHELLS.map(r => {
+      const { axial, sideways } = updraftWeights(width, power, r * width);
+      return Math.hypot(axial * aFlow.getW(i), sideways * spin * width * r * r);
+    });
+    const j = 2 * i;
+    if (i > 0) indices.push(j - 2, j - 1, j, j, j - 1, j + 1);
+    for (let v = j; v <= j + 1; v++) {
+      centre.setXYZ(v, position.getX(i), position.getY(i), position.getZ(i));
+      normal.setXYZ(v, aNormal.getX(i), aNormal.getY(i), aNormal.getZ(i));
+      tangent.setXYZ(v, aTan.getX(i), aTan.getY(i), aTan.getZ(i));
+      flow.setXYZW(v, aFlow.getX(i), aFlow.getY(i) / WISP_TWIST, power, v - j);
+      outer.setXYZ(v, speeds[0], speeds[1], speeds[2]);
+      inner.setXYZ(v, speeds[3], speeds[4], speeds[5]);
+    }
+  }
+  geo.setIndex(indices);
+  geo.setAttribute('aRadius', new THREE.InstancedBufferAttribute(new Float32Array(SHELLS), 1, false, SIDES));
+  geo.instanceCount = SIDES * SHELLS.length;
+  geo.boundingBox = path.boundingBox;
+  geo.boundingSphere = path.boundingSphere;
+  return geo;
+}
+
+function flowMaterial(uniforms: Record<string, THREE.IUniform>) {
+  return new THREE.ShaderMaterial({
+    uniforms,
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
+    defines: { SIDES },
     vertexShader: /* glsl */ `
-      attribute vec3 aTan;    // along the line
-      attribute vec4 aWisp;   // metres along the line; seed; speed up it (m/s); the line's width (m)
-      attribute vec2 aSide;   // which edge of the ribbon (-1, 1); how hard it lifts there (0-1)
-      varying vec3 vWorld;
-      varying vec3 vAlong;    // metres along; seed; speed
-      varying vec2 vSide;
-      varying float vDepth;
-      varying float vThin;
+      attribute vec3 aTan, aNormal;
+      attribute vec4 aFlow;           // travel time, twist, end fade, side of strip
+      attribute vec3 aOuter, aInner;  // speed (m/s) at each radius from rim to core
+      attribute float aRadius;
+      varying vec3 vWorld, vRadial;
+      varying vec4 vFlow;
+      varying float vRadius;
       void main() {
-        vec4 w = modelMatrix * vec4(position, 1.0);
-        vec4 c = viewMatrix * w;
-        // (Across the line of sight; never thinner than a pixel or so: far off, wider, and fainter to match.)
-        float half_ = max(aWisp.w * 0.22, -c.z * 0.0011);
-        vThin = min(1.0, aWisp.w * 0.22 / half_ + 0.35);
-        vec3 across = normalize(cross(normalize(aTan), normalize(w.xyz - cameraPosition)));
-        w.xyz += across * aSide.x * half_;
-        vWorld = w.xyz;
-        vAlong = aWisp.xyz;
-        vSide = aSide;
-        vec4 mv = viewMatrix * w;
-        vDepth = -mv.z;
-        gl_Position = projectionMatrix * mv;
+        int shell = gl_InstanceID / SIDES;
+        float speed = shell < 3 ? aOuter[shell] : aInner[shell - 3];
+        float angle = (float(gl_InstanceID % SIDES) + aFlow.w) * 6.2831853 / float(SIDES);
+        vRadial = aNormal * cos(angle) + cross(aTan, aNormal) * sin(angle);
+        vRadius = aRadius;
+        vWorld = position + vRadius * vRadial;
+        vFlow = vec4(aFlow.x, angle - aFlow.y * vRadius, aFlow.z, speed);
+        gl_Position = projectionMatrix * viewMatrix * vec4(vWorld, 1.0);
       }`,
     fragmentShader: /* glsl */ `
-      uniform float uTime;
-      uniform vec3 uSun;
-      uniform vec3 uShade;
-      uniform float uOpacity;
-      uniform float uRange;
-      uniform float fogNear;
-      uniform float fogFar;
-      #ifdef AFTER_CLOUDS
-        #include <logdepthbuf_pars_fragment>
-        ${CLOUD_VISIBILITY_GLSL}
-        uniform vec2 uRes;
-      #endif
-      varying vec3 vWorld;
-      varying vec3 vAlong;
-      varying vec2 vSide;
-      varying float vDepth;
-      varying float vThin;
-      float hash(float n) { return fract(sin(n) * 43758.5453); }
+      ${UPDRAFT_VISIBILITY}
+      uniform float uTime, uUnit;
+      varying vec3 vRadial;
+      varying vec4 vFlow;
+      varying float vRadius;
+      // A fixed speed scale lets two different updrafts be compared side by side.
+      vec3 heat(float speed) {
+        vec3 colour = mix(vec3(0.005, 0.06, 0.85), vec3(0.0, 0.85, 0.65), smoothstep(0.0, 14.0, speed));
+        colour = mix(colour, vec3(1.0, 0.65, 0.005), smoothstep(14.0, 40.0, speed));
+        return mix(colour, vec3(1.25, 0.005, 0.002), smoothstep(40.0, 100.0, speed));
+      }
       void main() {
-        float fade = uOpacity * (0.55 + 0.45 * vSide.y) * vThin * smoothstep(6.0, 45.0, vDepth) * (1.0 - smoothstep(uRange * 0.65, uRange, vDepth)) * (1.0 - smoothstep(fogNear, fogFar, vDepth));
+        vec3 toEye = cameraPosition - vWorld;
+        float here = length(toEye);
+        float fade = vFlow.z * smoothstep(2.0, 22.0, here) * rangeFade(here);
         if (fade < 0.003) discard;
-        // Long strokes, so the curve shows: the line in stretches of 900 m streaming up it, each with a stroke most
-        // of its length in it, fading in from its tail to a bright head, with short gaps between.
-        float q = (vAlong.x - uTime * vAlong.z) / 900.0 + vAlong.y * 7.0;
-        float cell = floor(q), f = q - cell;
-        float len = mix(0.6, 0.94, hash(cell * 1.37 + vAlong.y * 91.0));
-        float there = step(0.06, hash(cell * 3.11 + vAlong.y * 53.0));
-        float x = f / len;
-        float dash = x < 1.0 ? there * smoothstep(0.0, 0.5, x) * smoothstep(1.0, 0.985, x) : 0.0;
-        float a = fade * dash * (1.0 - vSide.x * vSide.x);
-        if (a < 0.003) discard;
-        #ifdef AFTER_CLOUDS
-          // (Drawn after the clouds: behind the world, nothing; behind a cloud, what the cloud lets through.)
-          vec2 suv = gl_FragCoord.xy / uRes;
-          float here = length(vWorld - cameraPosition);
-          if (here > sceneDistance(suv)) discard;
-          a *= throughCloud(suv, here, 30.0);
-        #endif
-        gl_FragColor = vec4(mix(uShade, uSun, 0.35 + 0.65 * x * step(x, 1.0)), a);
+        // Keep a clear view through the far wall when flying inside the tube.
+        fade *= gl_FrontFacing ? 1.0 : mix(0.16, 0.55, smoothstep(15.0, 160.0, here));
+        float a = mix(0.61, 0.12, smoothstep(0.08, 0.46, vRadius));
+        vec3 colour = heat(vFlow.w);
+        float facing = abs(dot(normalize(vRadial), normalize(toEye)));
+        // Bright bands travel up the outer wall, following the signed twist of the current.
+        if (vRadius > 0.99) {
+          float rim = 1.0 - smoothstep(0.0, 0.42, facing);
+          float wave = 0.5 + 0.5 * cos(3.1415927 * (vFlow.x - uTime));
+          float streak = 0.5 + 0.5 * cos(6.0 * vFlow.y);
+          float band = pow(wave, 56.0) * (0.52 + 0.48 * streak);
+          a += 0.40 * rim + 0.48 * band;
+          colour += vec3(0.48, 1.28, 1.50) * band;
+        } else {
+          // Soften the inner silhouettes to blend between neighbouring speeds.
+          a *= mix(0.08, 1.0, smoothstep(0.0, 0.88, facing));
+        }
+        gl_FragColor = vec4(colour * uUnit, a * fade * visibility(here));
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }`,

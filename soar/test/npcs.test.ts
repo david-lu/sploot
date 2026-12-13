@@ -10,6 +10,7 @@ import { DT, empty, flying, keys, run, world } from './helpers';
 /** One building with a flat roof, in an empty world. */
 const roof: Block = { kind: 'rock', min: [-15, 0, -15], max: [15, 60, 15] };
 const town: World = { ...empty, blocks: [roof], spawn: { pos: [5000, 0, 5000], yaw: 0 } };
+const broadRoof: World = { ...town, blocks: [{ kind: 'rock', min: [-35, 0, -35], max: [35, 60, 35] }] };
 const steps = (g: Gunners, t: Target, seconds: number, move = true) => {
   let hit: Vec3 | null = null;
   for (let k = 0; k < Math.round(seconds / DT); k++) {
@@ -66,6 +67,40 @@ describe('the gunners', () => {
     expect(fastest).toBeCloseTo(WALK, 1);
     expect(g.fired).toBe(0);
     void was;
+  });
+
+  it('patrol a broad roof as a group and keep moving together after the leader goes down', () => {
+    const g = new Gunners(broadRoof), [leader, ...others] = g.gunners;
+    expect(others).toHaveLength(3);
+    const far = still([GUNNER_RANGE + 80, 100, 0]);
+    const checkPatrol = (crew: typeof g.gunners) => {
+      const start = crew.map((n) => [...n.pos]);
+      let widest = 0;
+      for (let k = 0; k < Math.round(22 / DT); k++) {
+        g.step(far, DT);
+        for (const a of crew) for (const b of crew) widest = Math.max(widest, Math.hypot(a.pos[0] - b.pos[0], a.pos[2] - b.pos[2]));
+      }
+      expect(widest).toBeLessThan(12);
+      crew.forEach((n, i) => expect(Math.hypot(n.pos[0] - start[i][0], n.pos[2] - start[i][2])).toBeGreaterThan(5));
+    };
+    checkPatrol(g.gunners);
+    g.kill(leader, far.pos);
+    checkPatrol(others);
+  });
+
+  it('gather along the edge without piling up, then stay close when they return to patrol', () => {
+    const g = new Gunners(broadRoof), below = still([65, 10, 0]), far = still([GUNNER_RANGE + 80, 100, 0]);
+    let closest = Infinity, widest = 0;
+    for (let k = 0; k < Math.round(30 / DT); k++) {
+      g.step(k * DT < 12 ? below : far, DT);
+      if (k === Math.round(12 / DT)) for (const n of g.gunners) expect(n.pos[0]).toBeGreaterThan(33);
+      for (const a of g.gunners) for (const b of g.gunners) if (a !== b) {
+        const d = Math.hypot(a.pos[0] - b.pos[0], a.pos[2] - b.pos[2]);
+        closest = Math.min(closest, d); widest = Math.max(widest, d);
+      }
+    }
+    expect(closest).toBeGreaterThan(2 * GIRTH);
+    expect(widest).toBeLessThan(12);
   });
 
   it('run to the edge of the roof nearest her when she is hidden from where they stand, then stand and fire', () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BOTTOM, LINE_PULL, TURN_LOAD, bendRadius, blockBelow, floorBelow, hitBlock, lineWidth, makeWorld, streamAt, updraftCentre, type UpdraftKind, type Vec3 } from '../src/world';
+import { BOTTOM, LINE_GRIP, LINE_PULL, TURN_LOAD, blockBelow, floorBelow, hitBlock, makeWorld, sampleUpdraft, streamAt, type UpdraftPoint, type UpdraftKind, type Vec3 } from '../src/world';
 import { Flyer } from '../src/flight';
 import { DT, dot, keys, len, world } from './helpers';
 
@@ -37,7 +37,7 @@ describe('no ground', () => {
 describe('makeWorld', () => {
   it('is the same world for the same seed, a different one for another', () => {
     const a = makeWorld(7), b = makeWorld(7), c = makeWorld(8);
-    expect(JSON.stringify(a.updrafts.map((u) => [u.kind, u.x, u.z, u.height]))).toBe(JSON.stringify(b.updrafts.map((u) => [u.kind, u.x, u.z, u.height])));
+    expect(JSON.stringify(a.updrafts)).toBe(JSON.stringify(b.updrafts));
     expect(JSON.stringify(a.blocks)).toBe(JSON.stringify(b.blocks));
     expect(JSON.stringify(a.blocks)).not.toBe(JSON.stringify(c.blocks));
   });
@@ -67,193 +67,163 @@ describe('makeWorld', () => {
     expect(floorBelow(world, s[0], s[1] + 0.5, s[2])).toBeCloseTo(s[1], 3);
   });
 
-  it('has no numbers that are not numbers', () => {
-    for (const u of world.updrafts) for (const l of u.lines) for (let i = 0; i < l.pts.length; i++) {
-      expect([...l.pts[i], ...l.flow[i], l.heat[i]].every(Number.isFinite)).toBe(true);
-    }
-  });
-});
-
-describe('updraft lines', () => {
-  it('every updraft has lines, each climbing all the way, inside its tube', () => {
+  it('gives every updraft one ascending path of finite point values', () => {
     for (const u of world.updrafts) {
-      expect(u.lines.length, u.kind).toBeGreaterThan(0);
-      for (const l of u.lines) {
-        expect(l.pts.length).toBe(l.flow.length);
-        expect(l.pts.length).toBe(l.heat.length);
-        expect(l.pts.length).toBe(l.power.length);
-        for (let i = 1; i < l.pts.length; i++) expect(l.pts[i][1]).toBeGreaterThan(l.pts[i - 1][1]);
-        for (const p of l.pts) {
-          const [cx, cz] = updraftCentre(u, p[1]);
-          expect(Math.hypot(p[0] - cx, p[2] - cz)).toBeLessThanOrEqual(u.radius * 1.05);
-        }
-      }
+      expect(u).not.toHaveProperty('lines');
+      expect(u.points.length).toBeGreaterThan(2);
+      expect(u.points.every(({ pos, directionIntensity, width, rotationIntensity }, i) =>
+        [...pos, directionIntensity, width, rotationIntensity].every(Number.isFinite)
+        && directionIntensity > 0 && width > 0 && (!i || pos[1] > u.points[i - 1].pos[1]))).toBe(true);
     }
   });
 
-  it("a line's current runs along the line, and upward", () => {
-    for (const u of world.updrafts) for (const l of u.lines.slice(0, 2)) {
-      for (let i = 2; i < l.pts.length - 2; i += 5) {
-        const a = l.pts[i - 1], b = l.pts[i + 1];
-        const along: Vec3 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-        const fl = l.flow[i];
-        if (len(fl) < 1) continue; // (faded out at its ends)
-        expect(fl[1], u.kind).toBeGreaterThan(0);
-        expect(dot(along, fl) / (len(along) * len(fl)), u.kind).toBeGreaterThan(0.9);
+  it('keeps bends wide enough for the cylinder and the rider', () => {
+    for (const u of world.updrafts) {
+      let load = 0, width = 0;
+      for (let i = 0; i < u.points.length; i++) {
+        const p = sampleUpdraft(u, i), c = len(p.curvature);
+        load = Math.max(load, c * p.directionIntensity ** 2 * p.power);
+        width = Math.max(width, c * p.width);
       }
+      expect(load, u.kind).toBeLessThan(TURN_LOAD);
+      expect(width, u.kind).toBeLessThan(1);
     }
+  });
+
+  it('keeps the winding paths of the spiral updrafts', () => {
+    const spiral = world.updrafts.filter(u => u.kind !== 'jet' && u.kind !== 'rail');
+    const turns = spiral.filter(u => {
+      let turned = 0, last = 0;
+      for (let i = 0; i < u.points.length; i++) {
+        const t = sampleUpdraft(u, i).tangent, angle = Math.atan2(t[0], t[2]);
+        if (i > 0) turned += Math.atan2(Math.sin(angle - last), Math.cos(angle - last));
+        last = angle;
+      }
+      return Math.abs(turned) > Math.PI * 2;
+    });
+    expect(turns.length / spiral.length).toBeGreaterThan(0.7);
   });
 });
 
 describe('streamAt', () => {
   const still: Vec3 = [0, 0, 0];
+  const point = (pos: Vec3, directionIntensity = 60, width = 100, rotationIntensity = 40) =>
+    ({ pos, directionIntensity, width, rotationIntensity });
+  const column = (...points: UpdraftPoint[]) => ({ ...world, updrafts: [{ kind: 'column' as const, points }] });
+  const w = column(point([0, 0, 0]), point([0, 1000, 0]));
 
-  it('is nothing in the still air away from every updraft', () => {
-    const s = streamAt(world, 1e5, 300, 1e5, [10, 0, 40]);
-    expect(s.accel).toEqual([0, 0, 0]);
-    expect(s.updraft).toBeNull();
-    expect(s.line).toBe(0);
+  it('carries the whole cross section, including the axis and gaps between visible strokes', () => {
+    for (let a = 0; a < 2 * Math.PI; a += 0.37) for (const r of [0, 20, 40, 65, 80, 95]) {
+      const s = streamAt(w, r * Math.cos(a), 500, r * Math.sin(a), still);
+      expect(s.updraft).toBe(w.updrafts[0]);
+      expect(s.lift).toBeGreaterThan(0);
+      expect(s.accel[1]).toBeCloseTo(LINE_GRIP * s.lift);
+    }
   });
 
-  it('is nothing inside an updraft\'s tube but away from its lines', () => {
-    // (The cylinder has no force of its own: only the lines do.)
-    let checked = 0;
-    for (const u of world.updrafts.slice(0, 12)) {
-      const y = u.height / 2, [cx, cz] = updraftCentre(u, y), w = lineWidth(u);
-      // (Every line point near this height, of any updraft that could reach here.)
-      const pts = world.updrafts.filter((v) => Math.hypot(v.x - u.x, v.z - u.z) < (v.radius + u.radius) * 2.5 + 400)
-        .flatMap((v) => v.lines.flatMap((l) => l.pts.filter((p) => Math.abs(p[1] - y) < w * 6)));
-      for (let a = 0; a < 6.28; a += 0.1) for (const k of [0.25, 0.5, 0.75]) {
-        const x = cx + Math.cos(a) * u.radius * k, z = cz + Math.sin(a) * u.radius * k;
-        if (Math.min(...pts.map((p) => Math.hypot(p[0] - x, p[1] - y, p[2] - z))) < w * 4) continue;
-        expect(len(streamAt(world, x, y, z, still).accel)).toBeLessThan(0.01);
-        checked++;
+  it('gives a crossing about the directional push of a single line', () => {
+    // Integrate the axial acceleration at 60 m/s across a typical thermal and jet.
+    // With one line isolated in the original wind field these averaged 42 and 60 m/s.
+    for (const [speed, width, reference] of [[68, 80, 42], [150, 50, 60]]) {
+      const path = column(point([0, 0, 0], speed, width), point([0, 1000, 0], speed, width));
+      let impulse = 0;
+      for (let x = -width; x <= width; x++) {
+        impulse += streamAt(path, x, 500, 0, [60, 0, 0]).accel[1] / 60;
       }
-    }
-    expect(checked).toBeGreaterThan(10);
-  });
-
-  it('on a line, a body at rest is dragged the way the current runs', () => {
-    for (const k of KINDS) {
-      const u = world.updrafts.find((x) => x.kind === k)!, l = u.lines[0], i = Math.floor(l.pts.length / 2);
-      const p = l.pts[i], fl = l.flow[i];
-      const s = streamAt(world, p[0], p[1], p[2], still);
-      expect(s.updraft, k).toBe(u);
-      expect(s.line, k).toBeGreaterThan(0.9);
-      expect(dot(s.accel, fl) / (len(s.accel) * len(fl)), k).toBeGreaterThan(0.95);
+      expect(impulse).toBeGreaterThan(0.8 * reference);
+      expect(impulse).toBeLessThan(1.2 * reference);
     }
   });
 
-  it('on a line, a body already moving with the current feels nothing', () => {
-    const u = world.updrafts.find((x) => x.kind === 'column')!, l = u.lines[0], i = Math.floor(l.pts.length / 2);
-    const p = l.pts[i];
-    expect(len(streamAt(world, p[0], p[1], p[2], l.flow[i]).accel)).toBeLessThan(1.5);
+  it('has no spin at the axis and weak spin near it, with opposite motion on opposite sides', () => {
+    const at = (x: number) => streamAt(w, x, 500, 0, still);
+    expect(at(0).accel).toEqual([0, LINE_GRIP * 60, 0]);
+    expect(len(at(0).bend)).toBeCloseTo(0, 10);
+    expect(at(60).accel[2]).toBeLessThan(0);
+    expect(at(-60).accel[2]).toBeCloseTo(-at(60).accel[2]);
+    expect(at(10).accel[2] / at(60).accel[2]).toBeLessThan(0.05);
+    expect(at(10).lift).toBeGreaterThan(at(60).lift);
+    expect(at(60).bend[0]).toBeLessThan(0);
   });
 
-  it('is continuous along a line: neither the force nor the bend steps at the line\'s points', () => {
-    // (Walked up a line in steps a tenth of the way between its points, a little off it, moving as its stream does at the middle:
-    // each step's change no bigger than a few times the typical one, as it would be with a jump at every point.)
-    for (const kind of ['staircase', 'twister', 'jet'] as const) {
-      const u = world.updrafts.find((x) => x.kind === kind)!, l = u.lines[0], mid = Math.floor(l.pts.length / 2);
-      const only = { ...world, updrafts: [{ ...u, lines: [l] }] };
-      const accel: Vec3[] = [], bend: Vec3[] = [];
-      for (let i = mid - 3; i < mid + 3; i++) for (let k = 0; k < 10; k++) {
-        const a = l.pts[i], b = l.pts[i + 1], t = k / 10;
-        const p: Vec3 = [a[0] + (b[0] - a[0]) * t + 2, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
-        const s = streamAt(only, p[0], p[1], p[2], l.flow[mid]);
-        accel.push(s.accel); bend.push(s.bend);
-      }
-      for (const series of [accel, bend]) {
-        const steps = series.slice(1).map((v, j) => Math.hypot(v[0] - series[j][0], v[1] - series[j][1], v[2] - series[j][2]));
-        const typical = [...steps].sort((x, y) => x - y)[Math.floor(steps.length / 2)];
-        expect(Math.max(...steps)).toBeLessThan(Math.max(typical * 4, 0.05));
-      }
+  it('interpolates speed, width and signed rotation from the points themselves', () => {
+    const path = column(point([0, 0, 0], 40, 40, -60), point([0, 1000, 0], 80, 160, 60));
+    const mid = sampleUpdraft(path.updrafts[0], 0.5);
+    expect(mid).toMatchObject({ directionIntensity: 60, width: 100, rotationIntensity: 0 });
+    const wind = (x: number, y: number) => streamAt(path, x, y, 0, still);
+    expect(wind(0, 250).lift).toBeCloseTo(50);
+    expect(wind(0, 750).lift).toBeCloseTo(70);
+    expect(wind(90, 250).updraft).toBeNull();
+    expect(wind(90, 750).lift).toBeGreaterThan(0);
+    expect(wind(25, 250).accel[2]).toBeGreaterThan(0);
+    expect(wind(25, 500).accel[2]).toBeCloseTo(0);
+    expect(wind(25, 750).accel[2]).toBeLessThan(0);
+  });
+
+  it('measures width and rotates in the plane perpendicular to a slanted path', () => {
+    const rail = column(point([0, 0, 0]), point([800, 600, 0]));
+    // Offset by 70 m in the normal plane. At this height the horizontal offset exceeds 100 m.
+    const s = streamAt(rail, 400 + 42, 300 - 56, 0, [48, 36, 0]);
+    expect(s.line).toBeGreaterThan(0);
+    expect(s.line).toBeLessThan(0.2);
+    expect(s.accel[2]).toBeLessThan(0);
+    expect(dot(s.accel, [0.8, 0.6, 0])).toBeCloseTo(0);
+    expect(dot(s.accel, [0.6, -0.8, 0])).toBeCloseTo(-LINE_PULL * 0.7 * s.line);
+    expect(streamAt(rail, 400 + 66, 300 - 88, 0, still).updraft).toBeNull();
+  });
+
+  it('fades smoothly to still air at the edge and beyond both ends', () => {
+    const weights = [0, 15, 30, 50, 72, 80, 90, 99, 100].map(x => streamAt(w, x, 500, 0, still).line);
+    expect(weights[0]).toBe(1);
+    for (let i = 1; i < weights.length; i++) expect(weights[i]).toBeLessThan(weights[i - 1]);
+    expect(weights.at(-1)).toBe(0);
+    for (const [x, y] of [[100, 500], [1e5, 500], [0, -1], [0, 0], [0, 1000], [0, 1001]]) {
+      const s = streamAt(w, x, y, 0, [10, 0, 40]);
+      expect(s.accel).toEqual(still);
+      expect(s.updraft).toBeNull();
     }
+    expect(streamAt(w, 0, 25, 0, still).line).toBeCloseTo(0.5);
+    expect(streamAt(w, 0, 937.5, 0, still).line).toBeCloseTo(0.5);
+    expect(streamAt(w, 0, 990, 0, [0, 60, 0]).accel[1]).toBeCloseTo(0);
   });
 
-  it('drags a body faster than the current back toward it (no runaway)', () => {
-    const u = world.updrafts.find((x) => x.kind === 'jet')!, l = u.lines[0], i = Math.floor(l.pts.length / 2);
-    const p = l.pts[i], fl = l.flow[i], fast: Vec3 = [fl[0] * 2, fl[1] * 2, fl[2] * 2];
-    expect(dot(streamAt(world, p[0], p[1], p[2], fast).accel, fl)).toBeLessThan(0);
-  });
-
-  it('beside a line, draws a body moving with it toward its core, never harder than LINE_PULL', () => {
-    const u = world.updrafts.find((x) => x.kind === 'staircase')!, l = u.lines[0], i = Math.floor(l.pts.length / 2);
-    const p = l.pts[i], fl = l.flow[i];
-    // (A step sideways, square to the line.)
-    const side: Vec3 = [fl[2], 0, -fl[0]], sl = len(side), off = lineWidth(u) * 0.5;
-    const q: Vec3 = [p[0] + (side[0] / sl) * off, p[1], p[2] + (side[2] / sl) * off];
-    const a = streamAt(world, q[0], q[1], q[2], fl).accel;
-    const toCore: Vec3 = [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
-    expect(dot(a, toCore)).toBeGreaterThan(0);
-    expect(dot(a, toCore) / len(toCore)).toBeLessThanOrEqual(LINE_PULL);
-  });
-
-  it('eases in at the foot of a line and out at its top, to nothing at both ends, without slowing', () => {
-    for (const u of world.updrafts) for (const l of u.lines) {
-      const n = l.pts.length;
-      expect(l.power[0], u.kind).toBe(0);
-      expect(l.power[n - 1], u.kind).toBe(0);
-      expect(Math.max(...l.power), u.kind).toBeGreaterThan(0.99);
-      expect(len(l.flow[n - 1]), u.kind).toBeGreaterThan(40);
-      // (No step anywhere along it, and none in how fast it changes either: gentlest right at the ends.)
-      for (let i = 1; i < n; i++) expect(Math.abs(l.power[i] - l.power[i - 1]), u.kind).toBeLessThan(0.36);
-      expect(l.power[1], u.kind).toBeLessThan(0.2);
-      expect(l.power[n - 2], u.kind).toBeLessThan(0.08);
-    }
-  });
-
-  it('what a line does to her changes smoothly as she flies out of its top', () => {
+  it('follows the tangent at each point, accelerates a slow rider and brakes a faster one', () => {
     for (const kind of KINDS) {
-      const u = world.updrafts.find((x) => x.kind === kind)!, l = u.lines[0], n = l.pts.length;
-      const only = { ...world, updrafts: [{ ...u, lines: [l] }] };
-      // (Along the line and on out past its end, a metre at a time, moving slower than it.)
-      const end = l.pts[n - 1], t = l.flow[n - 1], tl = len(t);
-      let before: Vec3 | null = null, jump = 0, most = 0;
-      for (let d = -800; d <= 30; d += 1) {
-        let p: Vec3;
-        if (d > 0) p = [end[0] + (t[0] / tl) * d, end[1] + (t[1] / tl) * d, end[2] + (t[2] / tl) * d];
-        else {
-          const back = -d / Math.hypot(...([0, 1, 2].map((c) => l.pts[n - 1][c] - l.pts[n - 2][c]))), i = Math.max(0, n - 1 - Math.ceil(back)), k = Math.ceil(back) - back;
-          const a = l.pts[i], b = l.pts[Math.min(n - 1, i + 1)];
-          p = [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
-        }
-        const acc = streamAt(only, p[0], p[1], p[2], [t[0] * 0.5, t[1] * 0.5, t[2] * 0.5]).accel;
-        if (before) jump = Math.max(jump, len([acc[0] - before[0], acc[1] - before[1], acc[2] - before[2]]));
-        most = Math.max(most, len(acc));
-        before = acc;
+      const u = world.updrafts.find(x => x.kind === kind)!;
+      const path = { ...world, updrafts: [u] };
+      for (let i = 10; i < u.points.length - 15; i += 11) {
+        const p = u.points[i], { tangent: t, power } = sampleUpdraft(u, i);
+        const flow = t.map(k => k * p.directionIntensity) as Vec3;
+        const at = (v: Vec3) => streamAt(path, ...p.pos, v);
+        expect(dot(at(still).accel, t), kind).toBeCloseTo(LINE_GRIP * power * p.directionIntensity);
+        expect(len(at(flow).accel), kind).toBeLessThan(1e-5);
+        expect(dot(at(flow.map(x => 2 * x) as Vec3).accel, t), kind).toBeLessThan(0);
       }
-      expect(most, kind).toBeGreaterThan(5);
-      expect(before, kind).toEqual([0, 0, 0]);
-      expect(jump, kind).toBeLessThan(most * 0.08);
     }
   });
 
-  it('is a line, not a point: nothing past its ends, and its draw is square to it', () => {
-    const u = world.updrafts.find((x) => x.kind === 'column')!, l = u.lines[0], n = l.pts.length;
-    const only = { ...world, updrafts: [{ ...u, lines: [l] }] };
-    const end = l.pts[n - 1], t = l.flow[n - 1], tl = len(t);
-    const past: Vec3 = [end[0] + (t[0] / tl) * 8, end[1] + (t[1] / tl) * 8, end[2] + (t[2] / tl) * 8];
-    expect(streamAt(only, past[0], past[1], past[2], still).accel).toEqual([0, 0, 0]);
-    // (Beside the middle of it, moving with it: what's left is the draw, with nothing of it along the line.)
-    const i = Math.floor(n / 2), p = l.pts[i], fl = l.flow[i];
-    const a = streamAt(only, p[0] + 6, p[1], p[2] + 6, fl).accel;
-    expect(len(a)).toBeGreaterThan(1);
-    expect(Math.abs(dot(a, fl)) / (len(a) * len(fl))).toBeLessThan(0.2);
+  it('keeps the force and lean continuous through points and out of the top', () => {
+    for (const kind of KINDS) {
+      const u = world.updrafts.find(x => x.kind === kind)!, path = { ...world, updrafts: [u] };
+      const at = (i: number) => {
+        const { pos } = sampleUpdraft(u, i);
+        return streamAt(path, pos[0] + 2, pos[1], pos[2], [0, 25, 0]);
+      };
+      for (let i = 1; i < u.points.length - 1; i += 3) {
+        const a = at(i - 0.00001), b = at(i + 0.00001);
+        for (const key of ['accel', 'bend'] as const) {
+          expect(len(a[key].map((v, k) => v - b[key][k]) as Vec3), kind).toBeLessThan(0.01);
+        }
+      }
+      const end = u.points.length - 1;
+      expect(len(at(end - 0.05).accel)).toBeLessThan(0.1);
+      expect(streamAt(path, ...u.points[end].pos, still).accel).toEqual(still);
+    }
   });
 
-  it('fades quickly away from a line', () => {
-    const u = world.updrafts.find((x) => x.kind === 'rail')!, l = u.lines[0], i = Math.floor(l.pts.length / 2);
-    const p = l.pts[i], w = lineWidth(u);
-    let before = Infinity;
-    for (const k of [0.5, 1, 1.5, 2]) {
-      const near = streamAt({ ...world, updrafts: [{ ...u, lines: [l] }] }, p[0], p[1] - 0, p[2] + 0, still).line;
-      const s = streamAt({ ...world, updrafts: [{ ...u, lines: [l] }] }, p[0] + l.flow[i][2] / len(l.flow[i]) * w * k, p[1], p[2] - l.flow[i][0] / len(l.flow[i]) * w * k, still);
-      expect(s.line).toBeLessThan(near);
-      expect(s.line).toBeLessThan(before);
-      before = s.line;
-    }
-    expect(before).toBeLessThan(0.1);
+  it('keeps overlapping winds from doubling the acceleration', () => {
+    const both = { ...w, updrafts: [w.updrafts[0], { ...w.updrafts[0] }] };
+    expect(streamAt(both, 30, 500, 0, still).accel).toEqual(streamAt(w, 30, 500, 0, still).accel);
   });
 });
 
@@ -273,28 +243,5 @@ describe('blocks', () => {
   it('blockBelow names the block stood on', () => {
     expect(blockBelow(w, 0, 100, 0)?.kind).toBe('platform');
     expect(blockBelow(w, 30, 100, 0)).toBeNull();
-  });
-});
-
-describe('no tight corners', () => {
-  it('no line bends tighter than a flyer at its stream speed can be carried round', () => {
-    for (const u of world.updrafts) for (const l of u.lines) {
-      const speed = Math.max(...l.flow.map((f) => Math.hypot(f[0], f[1], f[2])));
-      // (Its stream's nominal speed is at most 1/1.4 of its fastest point.)
-      const tightest = (speed / 1.4) ** 2 / TURN_LOAD;
-      for (let i = 1; i + 1 < l.pts.length; i++) expect(bendRadius(l.pts[i - 1], l.pts[i], l.pts[i + 1])).toBeGreaterThan(tightest * 0.95);
-    }
-  });
-  it('still corkscrews: most lines go at least once round on the way up', () => {
-    let round = 0, all = 0;
-    for (const u of world.updrafts) if (u.kind !== 'rail' && u.kind !== 'jet') for (const l of u.lines) {
-      let turned = 0;
-      for (let i = 2; i < l.pts.length; i++) {
-        const a = Math.atan2(l.pts[i - 1][0] - l.pts[i - 2][0], l.pts[i - 1][2] - l.pts[i - 2][2]), b = Math.atan2(l.pts[i][0] - l.pts[i - 1][0], l.pts[i][2] - l.pts[i - 1][2]);
-        turned += Math.atan2(Math.sin(b - a), Math.cos(b - a));
-      }
-      all++; if (Math.abs(turned) > Math.PI * 2) round++;
-    }
-    expect(round / all).toBeGreaterThan(0.7);
   });
 });

@@ -19,8 +19,10 @@
  * Without the file the boxes stay as they were.
  */
 import * as THREE from 'three';
+import { BRUSHWORK, brushTexture } from './brushstroke';
 import { SCENE_DEPTH_GLSL } from './cloudDepth';
 import { CLEAR } from './looks';
+import { surfaceShadows } from './shadowColour';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import type { SolidPiece } from './solid';
@@ -35,7 +37,7 @@ const NEAR = 900, MID = 2600;
  * at a sixth either way a quarter of the city stood in a band all the time.
  */
 const BAND = 0.06, SLACK = 0.08;
-const PARTS = ['building', 'rebar', 'window'] as const;
+const PARTS = ['building', 'rebar'];
 const WHITE = new THREE.Color(1, 1, 1), M = new THREE.Matrix4();
 
 interface Kind { size: THREE.Vector3; lods: THREE.InstancedMesh[][]; edges?: ReturnType<City['makeEdges']> }
@@ -66,10 +68,10 @@ export class City {
 
   /** The colour maps that have a painted version: each as the file has it (a photograph) and repainted. */
   private readonly paints: { map: THREE.Texture; photo: unknown; paint: HTMLImageElement }[] = [];
-  private painted = true;
+  private readonly painted = { value: true };
   /** The buildings' colour maps as paint (scripts/paint_textures.py) or as the pack's photographs. */
   setPainted(on: boolean) {
-    this.painted = on;
+    this.painted.value = on;
     for (const p of this.paints) {
       const want = on ? p.paint : p.photo;
       if (p.map.image !== want) { p.map.image = want; p.map.needsUpdate = true; }
@@ -85,31 +87,41 @@ export class City {
       scene = (await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync(url)).scene;
     } catch { return false; }
 
+    // Collect only the parts we draw, so older bakes with window panes also leave the openings clear.
+    const found = new Map<number, Partial<Record<string, THREE.Mesh>>>();
+    const maps = new Set<THREE.Texture>();
+    scene.traverse((o) => {
+      const mesh = o as THREE.Mesh, m = /^b(\d+)_([a-z]+)_lod([012])/.exec(o.name);
+      if (!mesh.isMesh || !m || !PARTS.includes(m[2])) return;
+      if (!found.has(+m[1])) found.set(+m[1], {});
+      found.get(+m[1])![`${m[2]}${m[3]}`] = mesh;
+      const map = (mesh.material as THREE.MeshStandardMaterial).map;
+      if (map) maps.add(map);
+    });
+
     // The colour maps repainted (scripts/paint_textures.py: the pack's photographic concrete as flat touches of paint,
     // public/city/paint/<the map's name>.webp), laid over the file's own where they're there. Before the materials
     // are made, so the relief's taken from the paint: its strokes catch the light, not the photograph's grain.
     {
-      const maps = new Set<THREE.Texture>();
-      scene.traverse((o) => { const m = (o as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined; if (m?.map) maps.add(m.map); });
       await Promise.all([...maps].map((map) => new Promise<void>((done) => {
         const img = new Image();
         img.onload = () => { this.paints.push({ map, photo: map.image, paint: img }); done(); };
         img.onerror = () => done();
         img.src = url.replace(/[^/]+$/, '') + 'paint/' + map.name.replace(/[^A-Za-z0-9]+/g, '_') + '.webp';
       })));
-      this.setPainted(this.painted);
+      this.setPainted(this.painted.value);
     }
 
     // Each building's meshes by its number and version; its materials lit as plainly as the rest of the world,
     // and able to dissolve (see `dissolving`).
     const lit = new Map<THREE.Material, THREE.Material>();
-    const plain = (m: THREE.Material) => {
+    const plain = (m: THREE.Material, concrete: boolean) => {
       if (!lit.has(m)) {
         const s = m as THREE.MeshStandardMaterial, cut = s.alphaTest > 0 || s.transparent;
         // (Lifted a little: the pack's concrete is dark, made for a lit scene with a bright sky in it.)
         // (UNTILE, laying a map on without its repeat showing, is off: with it the walls came out lighter and flatter,
         // their darks gone, for a reason not yet found. Pass true here to try it.)
-        const made = dissolving(new THREE.MeshLambertMaterial({ map: s.map, color: this.tone.clone(), alphaTest: cut ? 0.5 : 0, side: cut ? THREE.DoubleSide : THREE.FrontSide }), false);
+        const made = dissolving(new THREE.MeshLambertMaterial({ map: s.map, color: this.tone.clone(), alphaTest: cut ? 0.5 : 0, side: cut ? THREE.DoubleSide : THREE.FrontSide }), concrete ? this.painted : undefined);
         // (The pack has colour maps only: a relief made from each, so the concrete's cracks and pitting catch a
         // raking light.)
         // (Sharp at a slant: the walls are mostly seen edge-on in flight, where plain mipmapping blurs and crawls.)
@@ -124,13 +136,6 @@ export class City {
     // (The file's positions are packed small, each mesh unpacked by its node's own matrix: kept, and put on every
     // instance of it.)
     scene.updateMatrixWorld(true);
-    const found = new Map<number, Partial<Record<string, THREE.Mesh>>>();
-    scene.traverse((o) => {
-      const mesh = o as THREE.Mesh, m = /^b(\d+)_([a-z]+)_lod([012])/.exec(o.name);
-      if (!mesh.isMesh || !m) return;
-      if (!found.has(+m[1])) found.set(+m[1], {});
-      found.get(+m[1])![`${m[2]}${m[3]}`] = mesh;
-    });
     const made: { size: THREE.Vector3; /** How far up it (0-1) its outer walls still stand most of the way round: where the next can sit. */ seat: number; parts: Partial<Record<string, THREE.Mesh>> }[] = [];
     for (const parts of found.values()) {
       // (What she can hit and stand on is the near version's walls: what she sees when she's close enough to touch.)
@@ -216,7 +221,7 @@ export class City {
         if (!mesh || !counts[i]) return [];
         // (Twice over: one dissolving into another is in both for a moment.)
         const room = counts[i] * 2;
-        const inst = new THREE.InstancedMesh(mesh.geometry.clone(), plain(mesh.material as THREE.Material), room);
+        const inst = new THREE.InstancedMesh(mesh.geometry.clone(), plain(mesh.material as THREE.Material, p === 'building'), room);
         inst.userData.unpack = mesh.matrixWorld.clone();
         // (Its tints from the start: a colour first given after it's been drawn isn't taken up.)
         for (let j = 0; j < room; j++) inst.setColorAt(j, WHITE);
@@ -476,8 +481,10 @@ const BUILDING_COLOUR = /* glsl */ `
  * the screen are left out, in a pattern too fine to see as one. Positive, that share of them is kept; negative,
  * the others are: so one version at `t` and another at `-t` fill each other's holes exactly.
  */
-function dissolving<T extends THREE.Material>(m: T, untile = false): T {
+function dissolving<T extends THREE.Material>(m: T, painted?: { value: boolean }, untile = false): T {
+  m.customProgramCacheKey = () => `city:${!!painted}:${untile}`;
   m.onBeforeCompile = (shader) => {
+    surfaceShadows(shader);
     if (untile) {
       shader.fragmentShader = shader.fragmentShader
         .replace('void main() {', UNTILE + '\nvoid main() {')
@@ -501,9 +508,35 @@ function dissolving<T extends THREE.Material>(m: T, untile = false): T {
       .replace('#include <color_fragment>', BUILDING_COLOUR)
       .replace('void main() {', 'uniform float saturation;\nvoid main() {')
       .replace('void main() {', 'varying float vFade;\nvarying vec2 vDissolveAt;\nvoid main() {\n\tif (vFade < 1.0) {\n\t\tfloat dot_ = fract(52.9829189 * fract(dot(gl_FragCoord.xy - vDissolveAt, vec2(0.06711056, 0.00583715))));\n\t\tif (vFade >= 0.0 ? dot_ >= vFade : dot_ < -vFade) discard;\n\t}');
+    if (painted) {
+      shader.uniforms.paintConcrete = painted;
+      shader.uniforms.brushwork = BRUSHWORK;
+      shader.uniforms.brushField = { value: brushTexture() };
+      shader.vertexShader = shader.vertexShader
+        .replace('void main() {', 'varying vec4 vConcrete;\nvoid main() {')
+        .replace('#include <project_vertex>', `#include <project_vertex>
+          vConcrete.xyz = (instanceMatrix * vec4(transformed, 1.0)).xyz;
+          vConcrete.w = abs(inverseTransformDirection(transformedNormal, viewMatrix).y);`);
+      shader.fragmentShader = shader.fragmentShader
+        .replace('void main() {', 'varying vec4 vConcrete;\nuniform sampler2D brushField;\nuniform bool paintConcrete;\nuniform float brushwork;\nvoid main() {')
+        .replace(BUILDING_COLOUR, BUILDING_COLOUR + CONCRETE_PAINT);
+    }
   };
   return m;
 }
+
+// Pull a wide brush down the walls and a smaller one across the roofs. Use
+// metres so the paint stays registered through storey and mesh detail changes.
+// Tint the concrete before lighting so shadows fall across the whole stroke.
+const CONCRETE_PAINT = /* glsl */ `
+  if (paintConcrete && brushwork > 0.0) {
+    vec3 p = vConcrete.xyz;
+    vec2 wall = texture2D(brushField, vec2(p.y, p.x - p.z) / 25.0).rg;
+    vec2 roof = texture2D(brushField, (p.xz + p.y * vec2(0.31, 0.73)) / 8.0).rg;
+    vec2 stroke = (mix(wall, roof, smoothstep(0.45, 0.85, vConcrete.w)) - 0.5) * brushwork;
+    float warmth = (stroke.y + 0.5 * stroke.x) * saturation;
+    diffuseColor.rgb *= 1.0 + 0.60 * stroke.x + vec3(0.52, 0.02, -0.84) * warmth;
+  }`;
 
 /**
  * A tiling map laid on without its repeat showing (Inigo Quilez's "texture repetition", his third way): the wall's
@@ -674,6 +707,7 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color) {
     stencilWrite: true, stencilFunc: THREE.EqualStencilFunc, stencilRef: 0,
   });
   m.onBeforeCompile = (shader) => {
+    surfaceShadows(shader);
     Object.assign(shader.uniforms, EDGE_UNIFORMS);
     shader.uniforms.saturation = SATURATION;
     shader.vertexShader = shader.vertexShader

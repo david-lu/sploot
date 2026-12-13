@@ -95,6 +95,7 @@ export class Panel {
   /** A switch. */
   toggle(into: HTMLElement, o: SwitchOption) {
     const box = el('input', { type: 'checkbox', checked: o.value });
+    box.setAttribute('aria-label', o.label);
     box.addEventListener('change', () => { o.set(box.checked); box.blur(); });
     const label = el('label', { textContent: o.label });
     label.addEventListener('click', () => box.click());
@@ -106,6 +107,7 @@ export class Panel {
   /** A colour. */
   colour(into: HTMLElement, o: { label: string; tip: string; value: string; set: (v: string) => void }) {
     const pick = el('input', { type: 'color', value: o.value });
+    pick.setAttribute('aria-label', o.label);
     pick.addEventListener('input', () => o.set(pick.value));
     pick.addEventListener('change', () => pick.blur());
     into.append(el('div', { className: 'row', title: o.tip }, el('label', { textContent: o.label }), pick));

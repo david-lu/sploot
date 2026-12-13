@@ -1,65 +1,86 @@
 /**
- * soar's sound: a bed of wind that's always there (more of it the higher she
- * is), a rush of air that comes up with her airspeed, her footsteps, and
- * one-shot effects for what happens (the suit opening, a dive, an updraft,
- * jumps, landings, crashes, the gunners' bolts, blows given and taken).
- *
- * The wind and the whooshes are files in public/audio/ when they're there
- * (scripts/fetch-sounds.sh fetches them; public/audio/CREDITS.md says where
- * each is from). Anything without a file, or with one the browser can't
- * decode, is made here: filtered noise for the wind and the whooshes; her feet
- * on the roofs (heel, crunch and scuff, several of each, so no two steps are
- * the same) for footsteps, jumps and landings; a bolt for the gunners' shots; a
- * rush of air for one that goes past her.
+ * Three winds play together: the air over the city, the slipstream of a
+ * glide and the turbulent roar of a dive. The last is made here and keeps
+ * playing as long as she carries speed, even after she pulls out.
+ * Effects layer the takes in public/audio/ (see CREDITS.md) over sweeps,
+ * scuffs and rumbles. Missing recordings have synthesized stand-ins.
  *
  * Browsers start audio only after the page is touched: `unlock()` is called on
  * the first key or click. Sound off (the options, or M) suspends it entirely.
  */
 
-export type Cue = 'suit' | 'dive' | 'updraft' | 'jump' | 'push' | 'step' | 'land' | 'roll' | 'crash' | 'bump' | 'slam' | 'concrete' | 'shot' | 'whiz' | 'hurt' | 'swing' | 'hit' | 'launch' | 'boom';
-type Loop = 'bed' | 'rush';
+import type { Mode } from './flight';
 
-/** Where a sound's file is (public/audio/), tried in order. The rest are made here. */
-const FILES: Partial<Record<Cue | Loop, string[]>> = {
-  bed: ['wind-loop.ogg', 'wind-loop.mp3'],
-  rush: ['wind-woosh-loop.ogg', 'wind-woosh-loop.mp3'],
-  suit: ['suit-open.mp3'],
-  dive: ['dive.mp3'],
-  updraft: ['updraft.mp3'],
-  jump: ['jump.mp3'],
-};
+export type Cue = 'jump' | 'push' | 'step' | 'land' | 'roll' | 'crash' | 'bump' | 'slam' | 'concrete' | 'shot' | 'whiz' | 'hurt' | 'swing' | 'hit' | 'launch' | 'boom';
+const LOOPS = ['bed', 'rush', 'roar'] as const;
+type Loop = typeof LOOPS[number];
 
-/** Sounds with several takes, each its own file (all that are there are used, one picked at random each time). */
-const takes = (name: string, n: number) => Array.from({ length: n }, (_, k) => `${name}-${k}.mp3`);
+const WIND_FILES = { bed: 'wind-loop', rush: 'wind-woosh-loop' } as const;
+
+/** Each take loads once, including the ones shared by several effects. */
+const takes = (name: string, n: number) => Array.from({ length: n }, (_, k) => `hl2-${name}-${k}.mp3`);
 const TAKE_FILES: Partial<Record<Cue, string[]>> = {
-  // (Half-Life 2's, from hl2sfx.com: see CREDITS.md. Landings are her footsteps too.)
-  step: takes('hl2-step', 4),
-  shot: takes('hl2-shot', 1),
-  whiz: takes('hl2-whiz', 11),
-  hurt: takes('hl2-hurt', 5),
-  hit: takes('hl2-hit', 6),
-  swing: takes('hl2-swing', 1),
-  // (Her body against things: a soft knock, a hard one, and the concrete under a hard one.)
-  bump: takes('hl2-bump', 7),
-  slam: takes('hl2-slam', 6),
-  concrete: takes('hl2-concrete', 3),
+  jump: ['jump.mp3'],
+  step: takes('step', 4),
+  shot: takes('shot', 1),
+  whiz: takes('whiz', 11),
+  hurt: takes('hurt', 5),
+  hit: takes('hit', 6),
+  swing: takes('swing', 1),
+  bump: takes('bump', 7),
+  slam: takes('slam', 6),
+  concrete: takes('concrete', 3),
 };
 
-/** How loud each effect plays, before the volume. */
-const LEVEL: Record<Cue, number> = { suit: 0.7, dive: 0.135, updraft: 0.5, jump: 0.22, push: 0.55, step: 0.4, land: 0.75, roll: 0.5, crash: 0.8, bump: 0.55, slam: 0.85, concrete: 0.45, shot: 0.55, whiz: 0.7, hurt: 0.7, swing: 0.4, hit: 0.6, launch: 0.6, boom: 0.9 };
+/** The primary sound of each event. */
+const LEVEL: Record<Cue, number> = {
+  jump: 0.18, push: 0.2, step: 0.55,
+  land: 0.75, roll: 0.24, crash: 0.8, bump: 0.46, slam: 0.72, concrete: 0.5,
+  shot: 0.6, whiz: 0.86, hurt: 0.73, swing: 0.55, hit: 0.8, launch: 0.55, boom: 0.92,
+};
+
+/** Short HL2SFX accents. Delays are relative to the event, in seconds. */
+const LAYERS: Partial<Record<Cue, { cue: Cue; gain: number; rate: number; delay: number }[]>> = {
+  push: [{ cue: 'step', gain: 0.78, rate: 0.88, delay: 0 }],
+  jump: [{ cue: 'swing', gain: 0.28, rate: 1.24, delay: 0 }],
+  // Shoulder, hip, then back on her feet in the 0.62 s landing animation.
+  roll: [
+    { cue: 'bump', gain: 0.55, rate: 0.85, delay: 0 },
+    { cue: 'bump', gain: 0.38, rate: 1.08, delay: 0.2 },
+    { cue: 'step', gain: 0.58, rate: 0.94, delay: 0.47 },
+  ],
+  launch: [{ cue: 'shot', gain: 0.46, rate: 0.62, delay: 0 }],
+  boom: [{ cue: 'concrete', gain: 0.62, rate: 0.54, delay: 0.04 }],
+};
 
 /** How many takes of each sound made here (one picked at random each time). */
 const TAKES: Partial<Record<Cue, number>> = { boom: 3, step: 8, push: 3, land: 3, shot: 4, hit: 3, hurt: 2, bump: 3, slam: 2 };
 
 export interface Hearing {
-  /** 'ground' | 'air' | 'flying' | 'crashed' */
-  mode: string;
+  mode: Mode;
   /** Her speed through the air (m/s). */
   speed: number;
   /** How high she is over what's below her (m). */
   altitude: number;
   /** The air brake (0 to 1). */
   brake: number;
+}
+
+const clamp = (v: number) => Math.max(0, Math.min(1, v));
+
+/** Levels are RMS amplitudes before filtering and the player's volume setting.
+ * A steady glide is about 60 m/s. A long dive can carry her past 140 m/s. */
+export function windMix(h: Hearing) {
+  const high = clamp(h.altitude / 800);
+  const speed = h.mode === 'flying' || h.mode === 'air' ? h.speed : 0;
+  const glide = clamp((speed - 10) / 70);
+  const fast = clamp((speed - 35) / 115);
+  const spread = clamp(h.brake) * glide;
+  return {
+    bed: { level: 0.044 + 0.034 * high, hz: 900 + 1600 * high, rate: 1 },
+    rush: { level: 0.1 * glide ** 0.8 + 0.035 * spread, hz: 650 + 4200 * glide, rate: 0.8 + 0.45 * glide },
+    roar: { level: 0.24 * fast ** 0.85 + 0.035 * spread, hz: 1000 + 8500 * fast, rate: 0.78 + 0.58 * fast },
+  };
 }
 
 export interface PlayOptions {
@@ -77,9 +98,10 @@ export interface PlayOptions {
 
 export class Sound {
   private ctx: AudioContext | null = null;
+  private mix!: GainNode;
   private master!: GainNode;
-  private buffers = new Map<Cue | Loop, AudioBuffer[]>();
-  private loops: Partial<Record<Loop, { gain: GainNode; filter: BiquadFilterNode; src: AudioBufferSourceNode }>> = {};
+  private buffers = new Map<Cue, AudioBuffer[]>();
+  private loops: Partial<Record<Loop, { gain: GainNode; filter: BiquadFilterNode; src: AudioBufferSourceNode; trim: GainNode }>> = {};
   private on = true;
   private level = 0.8;
   private paused = false;
@@ -91,26 +113,33 @@ export class Sound {
 
   /** Start the audio (from a key or a click: browsers allow it no sooner). Safe to call again. */
   unlock() {
+    if (!this.on) return;
     if (this.ctx) { this.apply(); return; }
     const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!Ctx) return;
     const ctx = this.ctx = new Ctx();
+    // Leave the mix linear until a loud transient overlaps the wind. Feed
+    // the shaper at one third level so peaks above 1 can round off smoothly.
+    this.mix = ctx.createGain();
+    this.mix.gain.value = 1 / 3;
+    const limiter = ctx.createWaveShaper();
+    limiter.curve = Float32Array.from({ length: 4097 }, (_, i) => {
+      const x = 3 * (i / 2048 - 1);
+      return Math.abs(x) <= 0.65 ? x : Math.sign(x) * (0.65 + 0.3 * Math.tanh((Math.abs(x) - 0.65) / 0.3));
+    });
     this.master = ctx.createGain();
     this.master.gain.value = this.level;
-    this.master.connect(ctx.destination);
-    // (Made at once, so there's sound straight away; a file, once it's in, takes its place.)
-    for (const name of ['bed', 'rush', 'suit', 'dive', 'updraft', 'jump', 'push', 'step', 'land', 'roll', 'crash', 'bump', 'slam', 'concrete', 'shot', 'whiz', 'hurt', 'swing', 'hit', 'launch', 'boom'] as (Cue | Loop)[]) {
-      this.buffers.set(name, Array.from({ length: TAKES[name as Cue] ?? 1 }, (_, k) => synth(ctx, name, k)));
-    }
-    this.startLoop('bed');
-    this.startLoop('rush');
+    this.mix.connect(limiter).connect(this.master).connect(ctx.destination);
+    for (const name of LOOPS) this.startLoop(name, synth(ctx, name, 0));
     void this.loadFiles();
     this.apply();
   }
 
   /** Sound on or off, and the volume (0 to 1). */
   set(on: boolean, volume: number) {
+    const enabling = on && !this.on;
     this.on = on; this.level = volume;
+    if (enabling && !this.ctx) { this.unlock(); return; }
     this.apply();
   }
 
@@ -129,43 +158,47 @@ export class Sound {
   update(h: Hearing) {
     const ctx = this.ctx;
     if (!ctx || ctx.state !== 'running') return;
-    const t = ctx.currentTime, clamp = (v: number) => Math.max(0, Math.min(1, v));
-    const airborne = h.mode !== 'ground';
-    // The bed: always there, stronger and brighter the higher she is.
-    const high = clamp(h.altitude / 800);
-    const bed = this.loops.bed;
-    if (bed) {
-      bed.gain.gain.setTargetAtTime(0.22 + 0.2 * high, t, 0.5);
-      bed.filter.frequency.setTargetAtTime(900 + 1600 * high, t, 0.5);
-    }
-    // The rush: her own airflow, up with her speed (and with the brake, spread flat into the wind).
-    // (Heard from a glide's pace and louder all the way to a dive's: well over the bed by a fast glide, so speed is heard.)
-    const fast = airborne ? clamp((h.speed - 10) / 80) : 0;
-    const rush = this.loops.rush;
-    if (rush) {
-      const amount = Math.min(1, Math.pow(fast, 0.8) + h.brake * 0.25 * fast);
-      rush.gain.gain.setTargetAtTime(1.7 * amount, t, 0.15);
-      rush.filter.frequency.setTargetAtTime(450 + 7500 * fast, t, 0.15);
-      rush.src.playbackRate.setTargetAtTime(0.8 + 0.5 * fast, t, 0.3);
+    const t = ctx.currentTime, wind = windMix(h);
+    for (const name of LOOPS) {
+      const { gain, filter, src } = this.loops[name]!;
+      const { level, hz, rate } = wind[name];
+      const smooth = name === 'bed' ? 0.5 : level === 0 ? 0.06 : 0.14;
+      gain.gain.setTargetAtTime(level, t, smooth);
+      filter.frequency.setTargetAtTime(hz, t, smooth);
+      if (name !== 'bed') src.playbackRate.setTargetAtTime(rate, t, 0.24);
     }
   }
 
   /** An effect, once (gain on top of its own level). */
   play(cue: Cue, gain = 1, o: PlayOptions = {}) {
-    const ctx = this.ctx, takes = this.buffers.get(cue);
-    if (!ctx || !takes?.length || ctx.state !== 'running' || gain <= 0.01) return;
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running' || gain <= 0.01) return;
     const t = ctx.currentTime + (o.delay ?? 0);
     if (!o.delay && t - (this.last.get(cue) ?? -1) < 0.05) return;
     this.last.set(cue, t);
+    this.voice(cue, LEVEL[cue] * gain, t, o);
+    for (const layer of LAYERS[cue] ?? []) {
+      this.voice(layer.cue, layer.gain * gain, t + layer.delay, { ...o, rate: (o.rate ?? 1) * layer.rate });
+    }
+  }
+
+  private voice(cue: Cue, gain: number, t: number, o: PlayOptions) {
+    const ctx = this.ctx!;
+    // Only make a stand-in if we actually need it before the recording arrives.
+    let takes = this.buffers.get(cue);
+    if (!takes) {
+      takes = new Array<AudioBuffer>(TAKES[cue] ?? 1);
+      this.buffers.set(cue, takes);
+    }
     // (A different take from the last, where there's more than one.)
     let take = Math.floor(Math.random() * takes.length);
     if (takes.length > 1 && take === this.lastTake.get(cue)) take = (take + 1) % takes.length;
     this.lastTake.set(cue, take);
     const src = ctx.createBufferSource();
-    src.buffer = takes[take];
+    src.buffer = takes[take] ??= synth(ctx, cue, take);
     src.playbackRate.value = (o.rate ?? 1) * (0.94 + Math.random() * 0.12);
     const g = ctx.createGain();
-    g.gain.value = LEVEL[cue] * gain;
+    g.gain.value = gain;
     let out: AudioNode = src;
     if (o.far) {
       const f = ctx.createBiquadFilter();
@@ -184,24 +217,46 @@ export class Sound {
       src.playbackRate.setValueAtTime(r0, t);
       src.playbackRate.exponentialRampToValueAtTime(r0 * o.glide, t + takes[take].duration / r0);
     }
-    out.connect(g).connect(this.master);
+    out.connect(g).connect(this.mix);
     src.start(t);
   }
 
-  private startLoop(name: Loop) {
-    const ctx = this.ctx!;
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.value = 1000;
-    const gain = ctx.createGain();
-    gain.gain.value = 0;
-    filter.connect(gain).connect(this.master);
+  private startLoop(name: Loop, buffer: AudioBuffer) {
+    const ctx = this.ctx!, old = this.loops[name];
+    const filter = old?.filter ?? ctx.createBiquadFilter();
+    const gain = old?.gain ?? ctx.createGain();
+    if (!old) {
+      filter.type = 'lowpass';
+      filter.frequency.value = 1000;
+      gain.gain.value = 0;
+      filter.connect(gain).connect(this.mix);
+    }
+    // The two recordings differ by 16 dB. Match their average power to the
+    // generated wind so a successful download can't take the rush away.
+    let energy = 0;
+    for (let c = 0; c < buffer.numberOfChannels; c++) {
+      const d = buffer.getChannelData(c);
+      for (let i = 0; i < d.length; i++) energy += d[i] * d[i];
+    }
+    const rms = Math.sqrt(energy / (buffer.length * buffer.numberOfChannels));
+    const trim = ctx.createGain();
+    const t = ctx.currentTime;
+    const scale = 1 / Math.max(0.01, rms);
+    trim.gain.value = old ? 0 : scale;
     const src = ctx.createBufferSource();
-    src.buffer = this.buffers.get(name)![0];
+    src.buffer = buffer;
     src.loop = true;
-    src.connect(filter);
-    src.start();
-    this.loops[name] = { gain, filter, src };
+    src.connect(trim).connect(filter);
+    if (old) {
+      src.playbackRate.value = old.src.playbackRate.value;
+      trim.gain.setValueAtTime(0, t);
+      trim.gain.linearRampToValueAtTime(scale, t + 0.18);
+      old.trim.gain.setValueAtTime(old.trim.gain.value, t);
+      old.trim.gain.linearRampToValueAtTime(0, t + 0.18);
+      old.src.stop(t + 0.18);
+    }
+    src.start(t);
+    this.loops[name] = { gain, filter, src, trim };
   }
 
   /** The files, each in place of what was made for it as it arrives. */
@@ -215,39 +270,20 @@ export class Sound {
         return await ctx.decodeAudioData(await res.arrayBuffer());
       } catch { return null; }
     };
-    await Promise.all((Object.keys(TAKE_FILES) as Cue[]).map(async (name) => {
-      // (Each take as .ogg, or .mp3 where the browser won't decode that: Safari.)
-      const takes = await Promise.all(TAKE_FILES[name]!.map(async (f) => (await decode(f)) ?? decode(f.replace(/\.ogg$/, '.mp3'))));
+    const wind = (Object.keys(WIND_FILES) as (keyof typeof WIND_FILES)[]).map(async (name) => {
+      const file = WIND_FILES[name];
+      const buffer = await decode(file + '.ogg') ?? await decode(file + '.mp3');
+      if (buffer) this.startLoop(name, buffer);
+    });
+    const effects = (Object.keys(TAKE_FILES) as Cue[]).map(async (name) => {
+      const takes = await Promise.all(TAKE_FILES[name]!.map(decode));
       const got = takes.filter((b): b is AudioBuffer => !!b);
+      // Match the peak used by the synthesized effects. In particular, the
+      // concrete footsteps were far below the body impacts.
+      for (const b of got) normalizePeak(b);
       if (got.length) this.buffers.set(name, got);
-    }));
-    await Promise.all((Object.keys(FILES) as (Cue | Loop)[]).map(async (name) => {
-      for (const file of FILES[name]!) {
-        try {
-          const res = await fetch(`${this.base}audio/${file}`);
-          // (Vite's dev server answers a missing file with the page: not audio.)
-          if (!res.ok || (res.headers.get('content-type') ?? '').includes('text/html')) continue;
-          const buffer = await ctx.decodeAudioData(await res.arrayBuffer());
-          this.buffers.set(name, [buffer]);
-          if (name === 'bed' || name === 'rush') this.swapLoop(name, buffer);
-          return;
-        } catch { /* (not there, or not a format this browser decodes: the next, or the one made here) */ }
-      }
-    }));
-  }
-
-  private swapLoop(name: Loop, buffer: AudioBuffer) {
-    const ctx = this.ctx!, loop = this.loops[name];
-    if (!loop) return;
-    const src = ctx.createBufferSource();
-    src.buffer = buffer;
-    src.loop = true;
-    src.playbackRate.value = loop.src.playbackRate.value;
-    src.connect(loop.filter);
-    src.start();
-    loop.src.stop();
-    loop.src.disconnect();
-    loop.src = src;
+    });
+    await Promise.all([...wind, ...effects]);
   }
 }
 
@@ -259,13 +295,25 @@ function rng(seed: number) {
   return () => { s ^= s << 13; s ^= s >>> 17; s ^= s << 5; return ((s >>> 0) / 4294967296); };
 }
 
+/** Apply the same trim to both channels to preserve the stereo image. */
+function normalizePeak(buffer: AudioBuffer) {
+  let peak = 0;
+  for (let c = 0; c < buffer.numberOfChannels; c++) {
+    const d = buffer.getChannelData(c);
+    for (let i = 0; i < d.length; i++) peak = Math.max(peak, Math.abs(d[i]));
+  }
+  const scale = 0.9 / Math.max(0.1, peak);
+  for (let c = 0; c < buffer.numberOfChannels; c++) {
+    const d = buffer.getChannelData(c);
+    for (let i = 0; i < d.length; i++) d[i] *= scale;
+  }
+}
+
 /** A buffer of `seconds`, filled by `fill(out, rate, random)`, then brought to a common peak. */
-function make(ctx: AudioContext, seconds: number, seed: number, fill: (d: Float32Array, rate: number, r: () => number) => void, peak = 0.9): AudioBuffer {
+function make(ctx: AudioContext, seconds: number, seed: number, fill: (d: Float32Array, rate: number, r: () => number) => void): AudioBuffer {
   const rate = ctx.sampleRate, b = ctx.createBuffer(1, Math.floor(rate * seconds), rate), d = b.getChannelData(0);
   fill(d, rate, rng(seed));
-  let m = 0;
-  for (const v of d) m = Math.max(m, Math.abs(v));
-  if (m > 0) for (let i = 0; i < d.length; i++) d[i] *= peak / m;
+  normalizePeak(b);
   return b;
 }
 
@@ -308,11 +356,9 @@ function footfall(d: Float32Array, rate: number, r: () => number, at: number, lo
 function synth(ctx: AudioContext, name: Cue | Loop, take: number): AudioBuffer {
   const seed = name.length * 977 + take * 131 + name.charCodeAt(0);
   switch (name) {
-    case 'bed': return windLoop(ctx, 8, 0.02, 0.35);
-    case 'rush': return windLoop(ctx, 4, 0.12, 0.15);
-    case 'suit': return whoosh(ctx, 0.9, 300, 3200, 0.25);
-    case 'dive': return whoosh(ctx, 0.7, 500, 4500, 0.5);
-    case 'updraft': return whoosh(ctx, 1.4, 200, 1800, 0.35);
+    case 'bed': return windLoop(ctx, 4, 140, 0.35);
+    case 'rush': return windLoop(ctx, 3, 480, 0.15);
+    case 'roar': return windLoop(ctx, 9, 260, 0.2, true);
     // (The air of a jump: soft and quick, rising. The push off the roof is 'push', played with it.)
     case 'jump': return whoosh(ctx, 0.45, 700, 2600, 0.35);
     case 'swing': return whoosh(ctx, 0.25, 900, 5000, 0.35);
@@ -341,18 +387,14 @@ function synth(ctx: AudioContext, name: Cue | Loop, take: number): AudioBuffer {
         d[i] += (a - b2) * (s / len) * Math.exp(1 - s / len) * 0.45;
       }
     });
-    // A roll: clothes on concrete, shoulder, back and hip, then the feet again.
-    case 'roll': return make(ctx, 1.1, seed, (d, rate, r) => {
+    // A short scrape underneath the shoulder, hip and step samples.
+    case 'roll': return make(ctx, 0.56, seed, (d, rate, r) => {
       let a = 0, b2 = 0;
-      const bumps = [0.05, 0.3, 0.55];
       for (let i = 0; i < d.length; i++) {
         const t = i / rate, x = r() * 2 - 1;
         a += (x - a) * pole(1100, rate); b2 += (x - b2) * pole(200, rate);
-        let env = 0;
-        for (const at of bumps) { const s = t - at; if (s > 0) env += (s / 0.05) * Math.exp(1 - s / 0.05) * 0.6 + Math.exp(-s / 0.18) * 0.25; }
-        d[i] += (a - b2) * env;
+        d[i] = (a - b2) * Math.sin(Math.PI * i / d.length) * Math.exp(-t / 0.2);
       }
-      footfall(d, rate, r, Math.floor(rate * 0.82), 0.7, 0.4);
     });
     // Knocked down: a body on the roof (or the air knocked out of her): heavy, dull, gritty.
     case 'bump': return make(ctx, 0.3, seed, (d, rate, r) => footfall(d, rate, r, 0, 1, 0.9));
@@ -421,28 +463,41 @@ function synth(ctx: AudioContext, name: Cue | Loop, take: number): AudioBuffer {
   }
 }
 
-/** Brown-ish noise, swelling and easing in gusts, that loops without a seam. `bright` lets more of the hiss through. */
-function windLoop(ctx: AudioContext, seconds: number, bright: number, gusts: number): AudioBuffer {
-  const rate = ctx.sampleRate, n = Math.floor(rate * seconds), fade = Math.floor(rate * 0.5);
+/**
+ * Stereo wind. The fast layer has a low buffeting sound and a wider band
+ * of hiss that breaks up in short, irregular gusts around each ear.
+ */
+function windLoop(ctx: AudioContext, seconds: number, cutoff: number, gusts: number, turbulent = false): AudioBuffer {
+  // The highest cutoff is 9.5 kHz. Keep synthesis on the first input light.
+  const rate = 24000, n = rate * seconds, fade = rate / 2;
   const b = ctx.createBuffer(2, n, rate);
+  const low = pole(cutoff, rate), sub = pole(55, rate), high = pole(2300, rate), flutter = pole(9, rate);
   for (let c = 0; c < 2; c++) {
     const raw = new Float32Array(n + fade);
-    let lp = 0;
+    const random = rng(seconds * 13 + c);
+    let body = 0, rumble = 0, hiss = 0, gust = 0;
     for (let i = 0; i < raw.length; i++) {
-      lp += (Math.random() * 2 - 1 - lp) * bright;
-      raw[i] = lp;
+      const x = random() * 2 - 1;
+      body += (x - body) * low;
+      rumble += (body - rumble) * sub;
+      let v = body - rumble;
+      if (turbulent) {
+        hiss += (x - hiss) * high;
+        gust += (random() * 2 - 1 - gust) * flutter;
+        const pressure = Math.max(-0.5, Math.min(0.5, gust * 6));
+        v = v * (1 + pressure) + (hiss - body) * (0.21 + 0.13 * pressure);
+      }
+      raw[i] = v;
     }
-    let peak = 0;
-    for (const v of raw) peak = Math.max(peak, Math.abs(v));
     const d = b.getChannelData(c);
     for (let i = 0; i < n; i++) {
       // (The loop's end faded into its start, so it goes round without a click.)
       let v = raw[i];
-      if (i < fade) { const k = i / fade; v = raw[i] * k + raw[n + i] * (1 - k); }
+      if (i < fade) { const k = i / fade; v = raw[i] * Math.sqrt(k) + raw[n + i] * Math.sqrt(1 - k); }
       // (The gusts: slow swells that come round a whole number of times a loop.)
       const t = i / n;
       const swell = 1 - gusts + gusts * (0.5 + 0.3 * Math.sin(2 * Math.PI * (2 * t + c * 0.2)) + 0.2 * Math.sin(2 * Math.PI * (5 * t + 0.3)));
-      d[i] = (v / peak) * 0.8 * swell;
+      d[i] = v * swell;
     }
   }
   return b;

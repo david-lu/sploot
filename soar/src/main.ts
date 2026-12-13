@@ -11,15 +11,18 @@ import { Character } from './character';
 import { type Controls, Flyer, LAND_FROM, LAND_LOOK, LANDING_TIME, REACH } from './flight';
 import { connectedPads, Gamepads, heldControls } from './input';
 import { HAZE, SKY, WorldView } from './scene';
-import { CHAIN_RANGE, Gunners, HIT_RADIUS, type Gunner } from './npcs';
+import { CHAIN_RANGE, EXECUTE_CHEST, Gunners, HIT_RADIUS, type Gunner } from './npcs';
 import { GunnersView } from './npcsView';
 import { GunnerBodies } from './gunnerBody';
+import { HERO_HEIGHT } from './figureSize';
 import { Effects } from './effects';
 import { ThreatRing } from './threat';
 import { Sky } from './sky';
 import { SunGlare } from './glare';
 import { Panel } from './panel';
-import { CLEAR, CLOUD_KEYS, cloudLook, type Look, SKIES, upgradeLighting } from './looks';
+import { BRUSHWORK } from './brushstroke';
+import { CLEAR, HOUR_KEYS, type Look, setSunHeight, SKIES, skyLook, upgradeLighting } from './looks';
+import type { SkyPalette } from './paintsky';
 import { City, SATURATION as BUILDING_SATURATION } from './city';
 import { CitySolid } from './solid';
 import { EDGE_LAYER, SEE_THROUGH_LAYER, Picture, createRenderer } from './takram';
@@ -62,7 +65,7 @@ async function copyLink() {
 }
 
 // --- Where she is, in full (for saying exactly where something was seen, and going back to it): soar.where() in
-// the console, the Position readout on the picture, and P, which copies it. Metres, metres a second and degrees, in
+// the console, the Position readout on the picture, and Copy position. Metres, metres a second and degrees, in
 // the world's axes (y up). Headings and yaws are about y, 0 along +z and 90 along +x; pitch is up from level.
 const round = (v: number, d = 3) => +v.toFixed(d);
 const round3 = (v: { x: number; y: number; z: number } | readonly number[], d = 3): Vec3 => Array.isArray(v) ? [round(v[0], d), round(v[1], d), round(v[2], d)] : [round((v as THREE.Vector3).x, d), round((v as THREE.Vector3).y, d), round((v as THREE.Vector3).z, d)];
@@ -129,7 +132,7 @@ function goTo(to: Partial<Omit<Where, 'camera'>> & { camera?: Partial<Where['cam
   } else if (to.pos) eased.init = false;
   return where();
 }
-/** P: where she is, copied (and in the console, where the clipboard's not to be had). */
+/** Copy the position and log it for browsers without clipboard access. */
 async function copyWhere() {
   const text = JSON.stringify(where());
   let copied = true;
@@ -137,16 +140,12 @@ async function copyWhere() {
   console.log(`soar.where(): ${text}`);
   banner(copied ? 'Position copied' : 'Position: in the console');
 }
-/** Noclip on or off (N, or its switch): flight.ts's Flyer.noclip. */
 function setNoclip(on: boolean) {
   if (on === flyer.noclip) return;
   flyer.setNoclip(on);
   showNoclip();
-  const directions = padHints ? 'Left stick to move · A/× up · B/○ down · RT fast · LT slow' : 'WASD by the camera · E up · Q down · Shift fast · C slow';
-  banner(on ? 'Noclip on — ' + directions : 'Noclip off', on ? 3 : 1.2);
 }
-let noclipBox: HTMLInputElement | undefined;
-function showNoclip() { if (noclipBox) noclipBox.checked = flyer.noclip; hudClock = 1; }
+function showNoclip() { panel.show('Noclip', flyer.noclip); hudClock = 1; }
 // The sound (sound.ts): started on the first key or click, as browsers ask.
 const sound = new Sound(import.meta.env.BASE_URL);
 for (const type of ['pointerdown', 'keydown'] as const) window.addEventListener(type, () => sound.unlock(), { capture: true });
@@ -244,7 +243,12 @@ const glare = new SunGlare(document.getElementById('app')!, world);
 const picture = new Picture(renderer, scene, camera, sun.position, import.meta.env.BASE_URL, world.clouds);
 
 const view = new WorldView(world);
-view.drawWispsAfterClouds(SEE_THROUGH_LAYER, picture.wisps.uniforms);
+view.drawWispsAfterClouds(SEE_THROUGH_LAYER, {
+  ...picture.wisps.uniforms,
+  hazeBeta: picture.clouds.uniforms.get('hazeBeta')!,
+  hazeFar: picture.clouds.uniforms.get('hazeFar')!,
+  inCloud: picture.clouds.uniforms.get('inCloud')!,
+});
 scene.add(view.group);
 // The buildings, in place of the plain boxes, when their file's there (city.ts).
 const city = new City();
@@ -294,7 +298,6 @@ void city.load(`${import.meta.env.BASE_URL}city/buildings.glb`, world).then(asyn
   world.solid = solid;
   // (The gunners stand on the walls now, each put on top of its building once its walls are in: till then, not drawn.)
   gunners.onWalls = true;
-  gunnersView.placeAll();
   if (best) world.spawn = { pos: best, yaw };
   // (She's put there if she's still where she started; and that's where she starts again. Opened from a link, she's
   // put back where the link says, now there's something there to stand on.)
@@ -302,6 +305,7 @@ void city.load(`${import.meta.env.BASE_URL}city/buildings.glb`, world).then(asyn
 }).finally(() => { waitingForCity = false; });
 const gunners = new Gunners(world);
 const gunnersView = new GunnersView(gunners);
+gunnersView.loadFigures(`${import.meta.env.BASE_URL}characters/gunner-far.glb`).catch(e => console.error(e));
 scene.add(gunnersView.group);
 gunnersView.drawBoltsAfterClouds(SEE_THROUGH_LAYER, picture.wisps.uniforms);
 // Use both shadow cascades on the pencil, just as on the walls below it.
@@ -333,7 +337,7 @@ nessa.load(nessaUrl, animationsUrl, `${import.meta.env.BASE_URL}animations/ual2.
   renderer.compile(scene, camera);
   for (const o of hidden) o.visible = false;
 }).catch((e) => { console.error(e); banner('Couldn\'t load Nessa'); });
-// The gunners' bodies (the plain figures stand in until they're loaded, and if they don't).
+// Nearby soldiers use a same-size fallback while the animated bodies load.
 gunnerBodies.load(`${import.meta.env.BASE_URL}characters/gunner.glb`, `${import.meta.env.BASE_URL}animations/soldier.glb`).then(() => {
   gunnerBodies.reveal(true);
   renderer.compile(scene, camera);
@@ -389,27 +393,6 @@ Object.assign(streakMat.uniforms, { tSceneDepth: picture.wisps.uniforms.tSceneDe
 streaks.layers.set(SEE_THROUGH_LAYER);
 const streakAt: THREE.Vector3[] = [];
 
-// --- Where she'll come down ---
-// Flying, a ring on the roof or ground her path meets next: faint while she's only heading for it, brighter and
-// green once she's holding Space and the auto-lander has her (flight.ts), its centre where she's coming in.
-const touchdownMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
-const touchdownRing = new THREE.Group();
-touchdownRing.add(new THREE.Mesh(new THREE.RingGeometry(0.8, 1, 48).rotateX(-Math.PI / 2), touchdownMat), new THREE.Mesh(new THREE.CircleGeometry(0.12, 16).rotateX(-Math.PI / 2), touchdownMat));
-touchdownRing.renderOrder = 3;
-touchdownRing.visible = false;
-scene.add(touchdownRing);
-const TOUCHDOWN_HEADED = new THREE.Color(0xffffff), TOUCHDOWN_LANDING = new THREE.Color(0x6ff0a0);
-function placeTouchdown() {
-  const t = flyer.touchdown, la = flyer.landAssist;
-  const headed = !!t && flyer.mode === 'flying' && flyer.landIn < LAND_LOOK && flyer.landHeight < LAND_FROM;
-  touchdownRing.visible = !!t && flyer.mode === 'flying' && (la > 0.02 || headed);
-  if (!touchdownRing.visible) return;
-  touchdownRing.position.set(t![0], t![1] + 0.05, t![2]);
-  // (Bigger the higher she is over it, so it reads from up there.)
-  touchdownRing.scale.setScalar(1.6 + 0.05 * Math.max(0, flyer.landHeight));
-  touchdownMat.color.copy(TOUCHDOWN_HEADED).lerp(TOUCHDOWN_LANDING, la);
-  touchdownMat.opacity = 0.35 + 0.5 * la;
-}
 /** Each streak's own length and width (shares of the longest and widest), so they're not all alike. */
 const streakLen = Array.from({ length: STREAKS }, () => 0.3 + Math.random() * 0.7);
 const streakWide = Array.from({ length: STREAKS }, () => 0.5 + Math.random() * 0.5);
@@ -500,8 +483,6 @@ let padHints = false;
 function usePadHints(on: boolean) {
   if (padHints === on) return;
   padHints = on;
-  document.getElementById('help-keys')!.hidden = on;
-  document.getElementById('help-pad')!.hidden = !on;
   document.querySelector('#paused span')!.textContent = on ? 'Menu / Options to carry on' : 'Esc to carry on';
   markerEl.querySelector('b')!.textContent = on ? 'X/□' : 'F';
   hudClock = 1;
@@ -518,25 +499,36 @@ function togglePause() {
   paused = !paused;
   sound.pause(paused);
   if (paused) mouseMode(false);
+  mouseLook.disabled = paused;
   document.getElementById('paused')!.classList.toggle('show', paused);
   clearInput();
 }
 window.addEventListener('keydown', (e) => {
-  if (e.repeat) return;
-  usePadHints(false);
-  if (e.code === 'Tab') { e.preventDefault(); if (!paused) mouseMode(!cam.free); return; }
-  if (e.code === 'Escape') { togglePause(); return; }
+  if (e.repeat || e.altKey || e.metaKey || e.ctrlKey) return;
+  if (e.code === 'Escape') { usePadHints(false); togglePause(); return; }
+  if (e.code === 'KeyM') {
+    options.sound = !options.sound;
+    panel.show('Sound', options.sound);
+    applyOptions();
+    return;
+  }
   if (paused) return;
+  switch (e.code) {
+    case 'Space': jumpPressed = true; e.preventDefault(); break;
+    case 'KeyF': meleePressed = true; break;
+    case 'KeyR': flyer.respawn(); break;
+    case 'KeyT': flyer.toTower(); break;
+    case 'KeyE': case 'KeyQ': if (!flyer.noclip) return; break;
+    case 'KeyW': case 'KeyA': case 'KeyS': case 'KeyD': case 'KeyC':
+    case 'ArrowUp': case 'ArrowLeft': case 'ArrowDown': case 'ArrowRight':
+    case 'ShiftLeft': case 'ShiftRight': break;
+    default: return;
+  }
+  usePadHints(false);
   keys.add(e.code);
-  if (e.code === 'Space') { jumpPressed = true; e.preventDefault(); }
-  if (e.code === 'KeyF') meleePressed = true;
-  if (e.code === 'KeyR') flyer.respawn();
-  if (e.code === 'KeyT') flyer.toTower();
-  if (e.code === 'KeyL') void copyLink();
-  if (e.code === 'KeyP') void copyWhere();
-  if (e.code === 'KeyN') setNoclip(!flyer.noclip);
 });
-window.addEventListener('keyup', (e) => keys.delete(e.code));
+// A key held while tabbing into the panel must still be released.
+window.addEventListener('keyup', (e) => keys.delete(e.code), { capture: true });
 window.addEventListener('blur', clearInput);
 // A button pressed in another tab shouldn't trigger a jump or reset on return.
 window.addEventListener('focus', () => gamepads.poll(connectedPads()));
@@ -553,8 +545,6 @@ function readController(seconds: number) {
   meleePressed ||= pad.melee;
   if (pad.respawn) flyer.respawn();
   if (pad.tower) flyer.toTower();
-  if (pad.noclip) setNoclip(!flyer.noclip);
-  if (pad.help) show('help', !options.help);
   if (pad.lookX || pad.lookY) lookAround(pad.lookX * 3 * seconds, pad.lookY * 2 * seconds);
   if (pad.zoom) zoomBy(pad.zoom * 1.3 * seconds);
   return pad;
@@ -577,21 +567,25 @@ function steerAxes(): [Vec3, Vec3] {
 
 // The options, in the panel at the right (panel.ts). Kept between visits where the browser lets it.
 /** Settings carried over from saves made before the current renderer. */
-const KEPT_ACROSS = new Set(['sick', 'help', 'anim', 'hud', 'fps', 'detail', 'draw', 'fov', 'sharp', 'shadows', 'shadowReach', 'sound', 'volume', 'shake', 'arrows', 'wispDraw', 'outlines']);
+const KEPT_ACROSS = new Set(['sick', 'help', 'anim', 'hud', 'fps', 'detail', 'draw', 'fov', 'sharp', 'shadows', 'shadowReach', 'sound', 'volume', 'shake', 'arrows', 'wispDraw']);
 const options = (() => {
   const o = {
-    ...CLEAR, cloudPalette: 'Clear day', skyRev: 2, buildingRev: 2, air: 12,
-    sick: false, help: true, anim: true, hud: true, fps: true, where: false,
-    fov: 62, sound: false, volume: 0.8, shake: true,
+    ...CLEAR, cloudPalette: 'Clear day', cloudRev: 1, skyRev: 2, buildingRev: 2, air: 12,
+    sick: false, help: true, anim: false, hud: true, fps: false, where: false,
+    fov: 62, sound: true, volume: 0.8, shake: true,
   };
   try {
     if (localStorage.getItem('soar.camera') === 'body') o.sick = true;
     const saved = JSON.parse(localStorage.getItem('soar.options') ?? '{}') as Record<string, unknown>;
     // (Kept from before the renderer was takram's: only the settings that aren't the look carry over.)
     if (saved.air !== 12) for (const k of Object.keys(saved)) if (!KEPT_ACROSS.has(k)) delete saved[k];
+    delete saved.outlines;
     upgradeLighting(saved);
     // Older custom mixes followed the unmodified hourly palette.
-    if (saved.cloudPalette === undefined && saved.cloudColDeep !== undefined) o.cloudPalette = '';
+    if (saved.cloudPalette === undefined && saved.cloudColDeep !== undefined) {
+      o.cloudPalette = '';
+      if (typeof saved.sunHeight === 'number') Object.assign(o, skyLook(saved.sunHeight, ''));
+    }
     Object.assign(o, saved);
     // (The shade lighter than it was kept: once, over what was saved before.)
     if (saved.skyRev !== 2) { if (saved.skyFill === undefined || saved.skyFill === 2.2) o.skyFill = 3.2; o.skyRev = 2; }
@@ -602,7 +596,7 @@ const options = (() => {
 })();
 /** What each of a look's settings is called in the panel (to show a picked one's values in their knobs). */
 const SKY_KNOBS: Record<keyof Look, string> = {
-  draw: 'Draw distance', paintedWalls: 'Painted buildings', paintFilter: 'Paint filter',
+  draw: 'Draw distance', paintedWalls: 'Painted buildings', brushwork: 'Brushwork', paintFilter: 'Paint filter',
   paintFrom: 'Paint from', detail: 'Building detail', buildingLight: 'Building brightness',
   buildingTint: 'Building tint', buildingSat: 'Building saturation', exposureComp: 'Exposure compensation',
   autoExposure: 'Auto exposure', manualExposure: 'Fixed exposure', bloomOn: 'Bloom on',
@@ -614,6 +608,8 @@ const SKY_KNOBS: Record<keyof Look, string> = {
   edgeWobble: 'Wobble', edgeSketch: 'Sketchiness', edgeReach: 'Edge distance',
   gradeContrast: 'Contrast', gradeSat: 'Colour', gradeBright: 'Brightness',
   gradeTint: 'Tint', gradeTintAmount: 'Tint amount',
+  skySingle: 'Single colour', skyMid: 'Sky colour', skyZenith: 'Overhead', skyHorizon: 'Horizon',
+  skyGlow: 'Sun glow', skyAnti: 'Opposite the sun',
   haze: 'Haze', hazeShadows: 'Haze in shadows', glare: 'Sun glare',
   glareBloom: 'Glare bloom', glareWash: 'Glare wash-out', glareGhosts: 'Lens ghosts',
   cloudSharp: 'Screen resolution', cloudStrokes: 'Brush strokes', cloudStrokeSoft: 'Stroke softness',
@@ -628,27 +624,19 @@ const SKY_KNOBS: Record<keyof Look, string> = {
   cloudDensity: 'Density',
   sunHeight: 'Sun height', sunTurn: 'Sun direction', shadows: 'Shadows',
   shadowStrength: 'Shadow strength', lightSoftness: 'Light softness', shadowReach: 'Shadow reach',
-  wispDraw: 'Wisp distance', outlines: 'Updraft outline', arrows: 'Flow arrows',
+  wispDraw: 'Wisp distance', arrows: 'Flow tubes',
 };
 const SKY_KEYS = Object.keys(SKY_KNOBS) as (keyof Look)[];
 /** The look that's set, if it's one of those as it stands ('': none of them). */
 const skyNow = () => Object.keys(SKIES).find((n) => SKY_KEYS.every((k) => options[k] === SKIES[n][k])) ?? '';
-let skyPanel: Panel | null = null;
 
 function lightWorld(dt = 0) {
   picture.light(sun, skyLight, dt);
   // (The clouds' own colours for the hour: wisps of the same stuff, and not dark at dusk.)
   view.setWispColours(picture.clouds.toon.ramp[2], picture.clouds.toon.ramp[1]);
 }
-/** The switches for what's laid over the picture, and one of them set. */
-const shown: Partial<Record<'help' | 'anim' | 'hud' | 'fps' | 'where', HTMLInputElement>> = {};
-function show(what: 'help' | 'anim' | 'hud' | 'fps' | 'where', on: boolean) {
-  options[what] = on;
-  if (shown[what]) shown[what]!.checked = on;
-  applyOptions();
-}
+const gradientPickers: HTMLInputElement[] = [];
 /** The options as they stand, put to work (and kept). */
-/** The grade's tint: a wash of colour over the picture (soft light: it colours the mid-tones, leaving black black and white white). */
 function applyOptions() {
   cam.mode = options.sick ? 'body' : 'path';
   for (const id of ['help', 'anim', 'hud', 'fps', 'where'] as const) document.getElementById(id)!.classList.toggle('hidden', !options[id]);
@@ -676,10 +664,13 @@ function applyOptions() {
   // Where the sun is (its height over the horizon, and round from +x towards +z): takram's sky follows it.
   const up = THREE.MathUtils.degToRad(options.sunHeight), round = THREE.MathUtils.degToRad(options.sunTurn);
   sun.position.set(Math.cos(up) * Math.cos(round), Math.sin(up), Math.cos(up) * Math.sin(round));
+  picture.painted.setColours(options, options.skySingle);
+  for (const picker of gradientPickers) picker.disabled = options.skySingle;
   view.setWispSun(sun.position);
   // The buildings' concrete, and the finished picture's grade (laid on the canvas: contrast, saturation and
   // brightness as a filter on it, the tint as a wash of colour over it).
   BUILDING_SATURATION.value = options.buildingSat;
+  BRUSHWORK.value = THREE.MathUtils.clamp(options.brushwork, 0, 1);
   city.setTone(options.buildingLight, options.buildingTint);
   picture.edges.enabled = options.edges;
   city.setEdges(options.edges, options.edgeReach);
@@ -688,7 +679,7 @@ function applyOptions() {
   city.setEdgeStyle(options.edgeDebug, options.edgeWidth, options.edgeSketch, options.edgeWobble);
   // (In the tone curve's pass, on the finished picture: not CSS filters on the canvas, which cost a pass of their own.)
   picture.tone.setGrade(options.gradeBright, options.gradeContrast, options.gradeSat, options.gradeTint, options.gradeTintAmount);
-  skyPanel?.show('Look', skyNow());
+  panel.show('Look', skyNow());
   // The clouds (takram's: their quality preset first, as it sets much of the rest).
   // The clouds (cloudvol.ts) and the haze: at 100%, about half of what's 45 km off gone into it.
   picture.clouds.setLook({ density: options.cloudDensity });
@@ -708,10 +699,9 @@ function applyOptions() {
     options.cloudAO ? options.cloudAOAmount : 0, options.cloudBrushSoft,
     options.cloudBounce ? options.cloudBounceAmount : 0, options.cloudBounceTexture,
   );
-  // The updrafts' lines: wisps of cloud (in the clouds' colours: lightWorld), or the orange lines and arrows.
-  view.setArrows(options.arrows);
+  // Keep the saved preference from the old arrow display.
+  view.setFlowTubes(options.arrows);
   view.setWispRange(options.wispDraw);
-  view.setOutlines(options.outlines);
   // The light on the world, from the air (and her shadow's and SSAO's shares).
   lightWorld();
   sun.castShadow = sunNear.castShadow = options.shadows;
@@ -722,21 +712,50 @@ function applyOptions() {
   if (pace.ratio > MAX_RATIO) { pace.ratio = MAX_RATIO; renderer.setPixelRatio(MAX_RATIO); }
   try { localStorage.setItem('soar.options', JSON.stringify(options)); } catch { /* (not kept, then) */ }
 }
+const panel = new Panel();
+let mouseLook: HTMLInputElement;
 {
-  const panel = new Panel();
   // (First of all, as sploot's panel has its presets: a whole look to pick.)
   const preset = panel.section('Preset');
-  skyPanel = panel;
-  panel.choice(preset, { label: 'Look', tip: 'Set the full picture, including the pencil lines, cloud brushwork, lighting and updrafts. Camera, readouts and sound stay as you set them.', value: skyNow(), choices: Object.keys(SKIES), set: (name) => {
+  panel.choice(preset, { label: 'Look', tip: 'Set the full picture, including sky colours, pencil lines, cloud brushwork, lighting and updrafts. Camera, readouts and sound stay as you set them.', value: skyNow(), choices: Object.keys(SKIES), set: (name) => {
     Object.assign(options, SKIES[name], { cloudPalette: name });
     for (const k of SKY_KEYS) panel.show(SKY_KNOBS[k], SKIES[name][k]);
     applyOptions();
   } });
+
+  // Keep the in-game controls within reach above the long rendering sections.
+  const overlay = (section: HTMLElement, key: 'help' | 'hud' | 'fps' | 'anim' | 'where', label: string, tip: string) =>
+    panel.toggle(section, { label, tip, value: options[key], set: (on) => { options[key] = on; hudClock = 1; applyOptions(); } });
+
+  const display = panel.section('Display', false);
+  overlay(display, 'help', 'Instructions', 'Show controls for the current movement mode.');
+  overlay(display, 'hud', 'Flight readout', 'Show altitude, speed, glide and health.');
+  panel.number(display, { label: SKY_KNOBS.wispDraw, tip: 'How far away wisps and flow tubes are drawn (m). They fade over the last third of this distance.', value: options.wispDraw, min: 300, max: 8000, step: 50, reset: 2500, format: (v) => `${Math.round(v)} m`, set: (v) => { options.wispDraw = v; applyOptions(); } });
+  panel.toggle(display, { label: SKY_KNOBS.arrows, tip: 'Show the full width of each updraft. Blue marks the edge, cyan 14 m/s, yellow 40 m/s and red 100 m/s or more. Moving bands show the flow direction.', value: options.arrows, set: (v) => { options.arrows = v; applyOptions(); } });
+
+  const view = panel.section('Camera', false);
+  mouseLook = panel.toggle(view, { label: 'Mouse look', tip: 'Look around without dragging. Esc releases the pointer.', value: cam.free, set: mouseMode });
+  panel.number(view, { label: 'Field of view', tip: 'How wide the camera sees, top to bottom (degrees). It widens with speed in flight, from this.', value: options.fov, min: 45, max: 90, step: 1, reset: 62, format: (v) => `${Math.round(v)}°`, set: (v) => { options.fov = v; applyOptions(); } });
+  panel.toggle(view, { label: 'Screen shake', tip: 'The picture shakes a little with speed (from about 100 km/h, building to its strongest by 460). Never in motion sickness mode.', value: options.shake, set: (v) => { options.shake = v; applyOptions(); } });
+  panel.toggle(view, { label: 'Motion sickness mode', tip: 'The flight camera locked to her, roll and all (off: it follows her path and stays level where it can)', value: options.sick, set: (v) => { options.sick = v; applyOptions(); } });
+
+  const debug = panel.section('Debug', false);
+  panel.toggle(debug, { label: 'Noclip', tip: 'Move through the world without gravity or collisions. Switch off to resume here.', value: flyer.noclip, set: setNoclip });
+  overlay(debug, 'fps', 'Frame rate', 'Show frame rate, frame times and pixel ratio.');
+  overlay(debug, 'anim', 'Animation state', 'Show the current animation blend.');
+  overlay(debug, 'where', 'Position readout', 'Show player and camera coordinates.');
+  panel.button(debug, { label: 'Copy position', tip: 'Copy player and camera state as JSON for soar.goTo().', click: () => void copyWhere() });
+
   const share = panel.section('Share');
-  panel.button(share, { label: 'Copy link to here', tip: 'A link that opens soar with her exactly here (flying or on her feet, going as she is) and the camera as it is. L does it too.', click: () => void copyLink() });
+  panel.button(share, { label: 'Copy link to here', tip: 'Copy a link to the current position and camera view.', click: () => void copyLink() });
   const picture = panel.section('Picture');
   panel.number(picture, { label: SKY_KNOBS.draw, tip: 'How far you can see (m): past it everything is lost in the haze, and isn\'t drawn. Lower is quicker.', value: options.draw, min: 1500, max: 16000, step: 250, reset: 7000, format: (v) => `${Math.round(v)} m`, set: (v) => { options.draw = v; applyOptions(); } });
-  panel.toggle(picture, { label: SKY_KNOBS.paintedWalls, tip: 'The buildings’ concrete repainted: flat touches of paint with their edges kept (scripts/paint_textures.py), rather than the pack’s photographs', value: options.paintedWalls, set: (v) => { options.paintedWalls = v; applyOptions(); } });
+  panel.toggle(picture, { label: SKY_KNOBS.paintedWalls, tip: 'Paint the concrete with broad, layered strokes that follow the walls and roofs.', value: options.paintedWalls, set: (v) => { options.paintedWalls = v; applyOptions(); } });
+  panel.percentSlider(picture, {
+    label: SKY_KNOBS.brushwork, value: options.brushwork,
+    tip: 'Strength of the brush marks on painted buildings, sky and sunlit clouds. Bounce texture controls the reflected light separately.',
+    set: (v) => { options.brushwork = v; applyOptions(); },
+  });
   panel.number(picture, { label: SKY_KNOBS.paintFilter, tip: 'The finished picture repainted in flat touches of colour with their edges kept (a Kuwahara filter): how broad the touches are, in pixels. Fine detail far off, a tower’s hundred windows, goes to brushwork (0: off, and it costs nothing)', value: options.paintFilter, min: 0, max: 8, step: 0.5, reset: 2.5, format: (v) => `${v.toFixed(1)} px`, set: (v) => { options.paintFilter = v; applyOptions(); } });
   panel.number(picture, { label: SKY_KNOBS.paintFrom, tip: 'How far off the paint filter is at its full breadth: nearer, it falls away to nothing (at a fifth of this), so she and what’s right by her are drawn as they are', value: options.paintFrom, min: 5, max: 400, step: 5, reset: 45, format: (v) => `${Math.round(v)} m`, set: (v) => { options.paintFrom = v; applyOptions(); } });
   panel.number(picture, { label: SKY_KNOBS.detail, tip: 'How far off buildings are drawn in full (900 m at 100%) and at a third (2,600 m); past that they\'re drawn roughly. Lower is quicker.', value: options.detail, min: 0.25, max: 4, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.detail = v; applyOptions(); } });
@@ -750,10 +769,10 @@ function applyOptions() {
   panel.number(picture, { label: SKY_KNOBS.bloom, tip: 'The glow round what\'s far brighter than the rest (the sun, mostly)', value: options.bloom, min: 0, max: 2, step: 0.01, reset: 0.05, format: (v) => v.toFixed(2), set: (v) => { options.bloom = v; applyOptions(); } });
   panel.number(picture, { label: SKY_KNOBS.punch, tip: 'AgX\'s look: 0 is its deliberately flat base, 100% its Punchy look (more contrast and colour, as it\'s meant to be seen)', value: options.punch, min: 0, max: 1.5, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.punch = v; applyOptions(); } });
   panel.number(picture, { label: SKY_KNOBS.skyFill, tip: 'How strong the sky\'s blue light in the shade is, against takram\'s (100%: its physical sky alone, which leaves shade nearly black)', value: options.skyFill, min: 0.5, max: 5, step: 0.05, reset: CLEAR.skyFill, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.skyFill = v; applyOptions(); } });
-  panel.number(picture, { label: SKY_KNOBS.shadowColour, tip: 'How rich the sky’s light is drawn where the sun doesn’t reach: bluer, a little violet, as a painter’s shadows are the sky’s colour against the sun’s warm light (100%: as it measures, a neutral grey)', value: options.shadowColour, min: 0, max: 3, step: 0.05, reset: CLEAR.shadowColour, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.shadowColour = v; applyOptions(); } });
-  panel.colour(picture, { label: SKY_KNOBS.shadowTint, tip: 'The colour of the light in the shade: shadows on the buildings and on her come out as this colour times the thing\'s own. How dark they are is still the sky light\'s strength and the hour; far off they fade into the haze like everything else', value: options.shadowTint, set: (v) => { options.shadowTint = v; applyOptions(); } });
-  panel.number(picture, { label: SKY_KNOBS.shadowTintAmount, tip: 'How far the shade takes the shadow tint: 0 is the sky\'s own measured light (blue-green on the concrete), 100% wholly the tint', value: options.shadowTintAmount, min: 0, max: 1, step: 0.05, reset: CLEAR.shadowTintAmount, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.shadowTintAmount = v; applyOptions(); } });
-  panel.number(picture, { label: SKY_KNOBS.shadowEven, tip: 'How far the shade is one colour whichever way a face is turned: at 100% a wall turned from the sun and a shadow cast across a roof are the same colour; at 0 each takes the sky\'s light by the way it faces (walls warmer, from the cloud below; roofs bluer)', value: options.shadowEven, min: 0, max: 1, step: 0.05, reset: CLEAR.shadowEven, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.shadowEven = v; applyOptions(); } });
+  panel.number(picture, { label: SKY_KNOBS.shadowColour, tip: 'Saturation of the skylight in distant shadows. At 100% the renderer uses the measured sky colour before tinting.', value: options.shadowColour, min: 0, max: 3, step: 0.05, reset: CLEAR.shadowColour, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.shadowColour = v; applyOptions(); } });
+  panel.colour(picture, { label: SKY_KNOBS.shadowTint, tip: 'The colour of the skylight in shade. Nearby buildings keep the local colour of the paint. Their shadows gradually take on the sky tint with distance.', value: options.shadowTint, set: (v) => { options.shadowTint = v; applyOptions(); } });
+  panel.number(picture, { label: SKY_KNOBS.shadowTintAmount, tip: 'At 0% the sky supplies the colour of distant shadows. At 100% they take the chosen tint.', value: options.shadowTintAmount, min: 0, max: 1, step: 0.05, reset: CLEAR.shadowTintAmount, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.shadowTintAmount = v; applyOptions(); } });
+  panel.number(picture, { label: SKY_KNOBS.shadowEven, tip: 'How evenly the sky lights different surfaces. At 100% a wall and a roof receive the same fill. At 0% each receives light according to the direction it faces.', value: options.shadowEven, min: 0, max: 1, step: 0.05, reset: CLEAR.shadowEven, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.shadowEven = v; applyOptions(); } });
   panel.number(picture, { label: SKY_KNOBS.ao, tip: 'How dark the corners, the floors under the slabs and the gaps between buildings go, in the sky\'s light (100%); above it, in the sun\'s too. 0: off', value: options.ao, min: 0, max: 2, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.ao = v; applyOptions(); } });
   panel.number(picture, { label: SKY_KNOBS.aoRadius, tip: 'How far the occlusion reaches from what casts it (m)', value: options.aoRadius, min: 0.5, max: 20, step: 0.5, reset: 2, format: (v) => `${v.toFixed(1)} m`, set: (v) => { options.aoRadius = v; applyOptions(); } });
   panel.number(picture, { label: SKY_KNOBS.sharp, tip: 'The most device pixels drawn to a page pixel. It\'s turned down by itself when frames run late; this is as high as it goes.', value: options.sharp, min: 0.5, max: FULL_RATIO, step: 0.25, reset: FULL_RATIO, format: (v) => `${v.toFixed(2)}×`, set: (v) => { options.sharp = v; applyOptions(); } });
@@ -771,7 +790,19 @@ function applyOptions() {
   panel.colour(grade, { label: SKY_KNOBS.gradeTint, tip: 'A colour washed over the finished picture (its mid-tones; black stays black and white white)', value: options.gradeTint, set: (v) => { options.gradeTint = v; applyOptions(); } });
   panel.number(grade, { label: SKY_KNOBS.gradeTintAmount, tip: 'How strong the tint is', value: options.gradeTintAmount, min: 0, max: 1, step: 0.01, reset: 0, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.gradeTintAmount = v; applyOptions(); } });
   const heavens = panel.section('Sky');
-  // (takram's atmosphere: Earth's air, precomputed (Bruneton). The sun's place is under Lighting.)
+  panel.toggle(heavens, { label: SKY_KNOBS.skySingle, value: options.skySingle,
+    tip: 'Use Sky colour across the whole sky and horizon. Turn off to use the other colours again.',
+    set: (v) => { options.skySingle = v; applyOptions(); } });
+  const skyPicker = (key: keyof SkyPalette, tip: string) => panel.colour(heavens, {
+    label: SKY_KNOBS[key], value: options[key], tip, set: (v) => { options[key] = v; applyOptions(); },
+  });
+  skyPicker('skyMid', 'The main band of sky, or the entire sky with Single colour on.');
+  gradientPickers.push(
+    skyPicker('skyZenith', 'The sky directly overhead and mirrored far below.'),
+    skyPicker('skyHorizon', 'The band where the sky meets the distance, including its haze.'),
+    skyPicker('skyGlow', 'The glow around the sun and along the horizon facing it.'),
+    skyPicker('skyAnti', 'The tint on the horizon facing away from the sun.'),
+  );
   panel.number(heavens, { label: SKY_KNOBS.haze, tip: 'How thick the haze is: what swallows the far buildings and the far clouds', value: options.haze, min: 0, max: 100, step: 0.5, reset: CLEAR.haze, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.haze = v; applyOptions(); } });
   panel.number(heavens, { label: SKY_KNOBS.hazeShadows, tip: 'How much more the haze takes the shadows than the lights, as a painter’s atmospheric perspective: the darks lift toward the sky’s colour sooner, the lights hold (0: evenly)', value: options.hazeShadows, min: 0, max: 3, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.hazeShadows = v; applyOptions(); } });
   panel.toggle(heavens, { label: SKY_KNOBS.glare, tip: 'soar\'s own glare overlay looking toward the sun (a bloom, a wash-out and lens ghosts)', value: options.glare, set: (v) => { options.glare = v; applyOptions(); } });
@@ -816,52 +847,35 @@ function applyOptions() {
   const light = panel.section('Lighting');
   const deg = (v: number) => `${Math.round(v)}°`;
   panel.number(light, { label: SKY_KNOBS.sunHeight, tip: 'How high the sun stands over the horizon (degrees): lower, longer shadows and more side-lit clouds', value: options.sunHeight, min: -8, max: 90, step: 1, reset: 60, format: deg, set: (v) => {
-    // (The clouds' colours go with the hour: each that's still as the old height had it becomes the new height's.)
-    const was = cloudLook(options.sunHeight, options.cloudPalette), now = cloudLook(v, options.cloudPalette);
-    for (const k of CLOUD_KEYS) if (options[k] === was[k]) { options[k] = now[k]; panel.show(SKY_KNOBS[k], now[k]); }
-    options.sunHeight = v; applyOptions();
+    setSunHeight(options, v);
+    for (const k of HOUR_KEYS) panel.show(SKY_KNOBS[k], options[k]);
+    applyOptions();
   } });
   panel.number(light, { label: SKY_KNOBS.sunTurn, tip: 'Which way the sun is, round the horizon (degrees)', value: options.sunTurn, min: 0, max: 360, step: 1, reset: 0, format: deg, set: (v) => { options.sunTurn = v; applyOptions(); } });
-  panel.toggle(light, { label: SKY_KNOBS.shadows, tip: 'The buildings\' shadows from the sun, on each other, on her and the gunners', value: options.shadows, set: (v) => { options.shadows = v; applyOptions(); } });
+  panel.toggle(light, { label: SKY_KNOBS.shadows, tip: 'Sun shadows from the buildings, Nessa and the rooftop soldiers', value: options.shadows, set: (v) => { options.shadows = v; applyOptions(); } });
   const percent = {
     min: 0, max: 1, step: 0.01, format: (v: number) => `${Math.round(v * 100)}%`,
     parse: (t: string) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; },
   };
-  panel.number(light, { ...percent, label: SKY_KNOBS.shadowStrength, tip: 'How dark the shadows cast by buildings, clouds and the character are. At 0% only the shading of the forms remains.',
+  panel.number(light, { ...percent, label: SKY_KNOBS.shadowStrength, tip: 'How dark the shadows cast by buildings, clouds and characters are. At 0% only the shading of the forms remains.',
     value: options.shadowStrength, reset: CLEAR.shadowStrength, set: (v) => { options.shadowStrength = v; applyOptions(); } });
   panel.number(light, { ...percent, label: SKY_KNOBS.lightSoftness, tip: 'Higher values spread more skylight onto shaded faces and soften the transition from sun to shade across clouds.',
     value: options.lightSoftness, reset: CLEAR.lightSoftness, set: (v) => { options.lightSoftness = v; applyOptions(); } });
   panel.number(light, { label: SKY_KNOBS.shadowReach, tip: 'How far from the camera shadows are drawn (m). Further reaches more, with softer, blockier edges.', value: options.shadowReach, min: 300, max: 4000, step: 100, reset: 1000, format: (v) => `${Math.round(v)} m`, set: (v) => { options.shadowReach = v; applyOptions(); } });
-  const view = panel.section('Camera');
-  panel.number(view, { label: 'Field of view', tip: 'How wide the camera sees, top to bottom (degrees). It widens with speed in flight, from this.', value: options.fov, min: 45, max: 90, step: 1, reset: 62, format: (v) => `${Math.round(v)}°`, set: (v) => { options.fov = v; applyOptions(); } });
-  panel.toggle(view, { label: 'Screen shake', tip: 'The picture shakes a little with speed (from about 100 km/h, building to its strongest by 460). Never in motion sickness mode.', value: options.shake, set: (v) => { options.shake = v; applyOptions(); } });
-  panel.toggle(view, { label: 'Motion sickness mode', tip: 'The flight camera locked to her, roll and all (off: it follows her path and stays level where it can)', value: options.sick, set: (v) => { options.sick = v; applyOptions(); } });
-  const display = panel.section('Display');
-  shown.help = panel.toggle(display, { label: 'Instructions', tip: 'Keyboard or controller instructions at the bottom left', value: options.help, set: (v) => show('help', v) });
-  panel.number(display, { label: SKY_KNOBS.wispDraw, tip: 'How far off the updrafts\' wisps of cloud are drawn (m): they fade out over the last third of it. Lower is quicker and less busy.', value: options.wispDraw, min: 300, max: 8000, step: 50, reset: 2500, format: (v) => `${Math.round(v)} m`, set: (v) => { options.wispDraw = v; applyOptions(); } });
-  panel.toggle(display, { label: SKY_KNOBS.outlines, tip: 'A faint hatched tube round each updraft (and a ring on the ground where it starts): where its lines are, with no force of its own', value: options.outlines, set: (v) => { options.outlines = v; applyOptions(); } });
-  panel.toggle(display, { label: SKY_KNOBS.arrows, tip: 'The updrafts\' lines drawn as orange tubes (redder where they lift harder) with arrows riding up them, in place of the wisps of cloud', value: options.arrows, set: (v) => { options.arrows = v; applyOptions(); } });
-  shown.hud = panel.toggle(display, { label: 'Flight readout', tip: 'Altitude, airspeed, climb, glide and health, at the top left', value: options.hud, set: (v) => show('hud', v) });
-  shown.fps = panel.toggle(display, { label: 'Frame rate', tip: 'Frames a second and the time a frame takes, at the bottom right', value: options.fps, set: (v) => show('fps', v) });
-  const debug = panel.section('Debug');
-  noclipBox = panel.toggle(debug, { label: 'Noclip', tip: 'She goes anywhere, through anything: W A S D by the way the camera looks, E or Space up, Q down, Shift fast, C slow. Nothing is solid to her, pulls on her or hurts her, and the gunners leave her alone. Off, she\'s let go where she is. N does it too.', value: flyer.noclip, set: (v) => setNoclip(v) });
-  shown.where = panel.toggle(debug, { label: 'Position readout', tip: 'Where she is and how she\'s moving, and where the camera is and looks, under the flight readout: metres, metres a second and degrees, in the world\'s axes (y up; headings about y, 0 along +z and 90 along +x; pitch up from level). soar.where() in the console gives the same.', value: options.where, set: (v) => { show('where', v); hudClock = 1; } });
-  panel.button(debug, { label: 'Copy position', tip: 'All of the readout, and her attitude, copied as JSON (and written to the console). P does it too. soar.goTo(…) in the console, given it back, puts her and the camera there again.', click: () => void copyWhere() });
   const audio = panel.section('Sound');
-  panel.toggle(audio, { label: 'Sound', tip: 'The wind and the sound effects, on or off', value: options.sound, set: (v) => { options.sound = v; applyOptions(); } });
+  panel.toggle(audio, { label: 'Sound', tip: 'Press M to toggle wind and sound effects.', value: options.sound, set: (v) => { options.sound = v; applyOptions(); } });
   panel.number(audio, { label: 'Volume', tip: 'How loud everything is', value: options.volume, min: 0, max: 1, step: 0.05, reset: 0.8, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.volume = v; applyOptions(); } });
-  shown.anim = panel.toggle(display, { label: 'Animation state', tip: 'How her animation is blended at the moment, at the top right', value: options.anim, set: (v) => show('anim', v) });
   applyOptions();
   resize();
 }
 canvas.addEventListener('pointerdown', (e) => { usePadHints(false); cam.dragging = true; canvas.setPointerCapture(e.pointerId); });
 canvas.addEventListener('pointerup', () => { cam.dragging = false; });
-// Mouse mode (Tab, or a double-click, in and out; as sploot's own viewer has it): the pointer is locked to the
-// picture and hidden, and the mouse looks round without a button held. Escape leaves it too. (Where the browser
-// won't lock the pointer, the mouse still looks round unheld, the pointer left showing.)
+// Mouse look follows the Camera switch. Keep drag-to-look available without pointer lock.
 function mouseMode(on: boolean) {
   if (on === cam.free) return;
   cam.free = on;
+  hudClock = 1;
+  mouseLook.checked = on;
   if (on) {
     try { const r = (canvas.requestPointerLock as () => Promise<void> | void)(); if (r instanceof Promise) r.catch(() => {}); } catch { /* (no pointer lock: unlocked, then) */ }
   } else if (document.pointerLockElement === canvas) document.exitPointerLock();
@@ -869,7 +883,6 @@ function mouseMode(on: boolean) {
 }
 // (Left by the browser: Escape, or the window losing focus.)
 document.addEventListener('pointerlockchange', () => { if (document.pointerLockElement !== canvas && cam.free) mouseMode(false); });
-canvas.addEventListener('dblclick', (e) => { e.preventDefault(); if (!paused) mouseMode(!cam.free); });
 canvas.addEventListener('pointermove', (e) => {
   if (!cam.dragging && !cam.free) return;
   usePadHints(false);
@@ -1022,6 +1035,42 @@ const $ = (id: string) => document.getElementById(id)!;
 const healthBar = document.querySelector('#health u') as HTMLElement, hurtEl = $('hurt');
 let hurtFlash = 0;
 const hud = { alt: $('alt'), spd: $('spd'), vs: $('vs'), glide: $('glide'), plat: $('plat'), state: $('state') };
+const help = $('help');
+// Only show actions that apply now. The target marker already prompts for a swoop.
+const onFoot = [['WASD', 'Move'], ['Shift', 'Sprint'], ['Space', 'Jump'], ['F', 'Strike']] as const;
+const hints = {
+  keys: {
+    ground: [...onFoot, ['Drag', 'Look'], ['Esc', 'Pause']],
+    mouse: [...onFoot, ['Esc', 'Release mouse']],
+    air: [['Space', 'Open wingsuit']],
+    flying: [['W', 'Dive'], ['S', 'Flare'], ['A/D', 'Bank'], ['Shift', 'Tuck'], ['Hold Space', 'Brake / land']],
+    crashed: [['WASD', 'Recover'], ['R', 'Respawn']],
+    noclip: [['WASD', 'Move'], ['E/Q', 'Up / down'], ['Shift', 'Fast'], ['C', 'Slow']],
+  },
+  pad: {
+    ground: [['LS', 'Move'], ['RT/R2', 'Sprint'], ['A/×', 'Jump'], ['X/□', 'Strike'], ['RS', 'Look'], ['Menu', 'Pause']],
+    air: [['A/×', 'Open wingsuit']],
+    flying: [['LS', 'Dive / flare / bank'], ['RT/R2', 'Tuck'], ['LT/L2', 'Brake / land']],
+    crashed: [['LS', 'Recover'], ['D-pad ←', 'Respawn']],
+    noclip: [['LS', 'Move'], ['A/×', 'Up'], ['B/○', 'Down'], ['RT/R2', 'Fast'], ['LT/L2', 'Slow']],
+  },
+} as const;
+let lastHints: readonly (readonly [string, string])[] | undefined;
+function updateHelp() {
+  const mode = flyer.noclip ? 'noclip' : flyer.mode;
+  const current = mode === 'air' && !flyer.canOpenSuit ? undefined
+    : padHints ? hints.pad[mode]
+    : mode === 'ground' && cam.free ? hints.keys.mouse : hints.keys[mode];
+  if (current === lastHints) return;
+  lastHints = current;
+  if (!current) { help.replaceChildren(); return; }
+  help.replaceChildren(...current.map(([key, action]) => {
+    const item = document.createElement('span'), cap = document.createElement('kbd');
+    cap.textContent = key;
+    item.append(cap, action);
+    return item;
+  }));
+}
 const bannerEl = $('banner');
 const whereEl = $('where');
 /** The Position readout's lines: soar.where(), set out. */
@@ -1037,7 +1086,6 @@ function whereText() {
     `camera      ${xyz(w.camera.pos)}  m`,
     `  looks     ${n(w.camera.yaw, 1)}° yaw ${n(w.camera.pitch, 1, 6)}° pitch ${n(w.camera.roll, 1, 6)}° roll`,
     `  fov       ${n(w.camera.fov, 1)}°   zoom ${w.camera.orbit[2].toFixed(2)}`,
-    'P copies it all',
   ].join('\n');
 }
 let bannerTimer = 0;
@@ -1065,13 +1113,14 @@ function hudNumbers(v: readonly number[], hs: number) {
   healthBar.style.width = `${Math.round(flyer.health * 100)}%`;
   healthBar.parentElement!.parentElement!.classList.toggle('low', flyer.health < 0.4);
   if (options.where) whereEl.textContent = whereText();
+  if (options.help) updateHelp();
   hud.state.textContent = stateText();
 }
 function stateText() {
-  if (flyer.noclip) return padHints ? 'Noclip — D-pad ↓ to leave' : 'Noclip — N to leave';
+  if (flyer.noclip) return 'Noclip';
   if (flyer.mode === 'ground') return 'On foot';
   if (flyer.mode === 'crashed') return 'Out cold…';
-  if (flyer.mode === 'air') return padHints ? 'In the air — A/× for the wingsuit' : 'In the air — Space for the wingsuit';
+  if (flyer.mode === 'air') return 'In the air';
   if (flyer.landAssist > 0.05) return landingText();
   if (flyer.airBrake > 0.3) return 'Air brake';
   if (flyer.updraft && flyer.lift > 2) return `${UPDRAFT_NAMES[flyer.updraft.kind]}  +${flyer.lift.toFixed(0)} m/s`;
@@ -1082,7 +1131,7 @@ function stateText() {
   return 'Wingsuit';
 }
 /** The auto-lander at work: how far she's still to come down, and close in, how she'll land. */
-const LANDS_AS = { soft: 'step down', run: 'run it out', roll: 'roll', fourpoint: 'hands down', crash: 'crash landing!' } as const;
+const LANDS_AS = { soft: 'three-point', run: 'run it out', roll: 'roll', fourpoint: 'hands down', crash: 'crash landing!' } as const;
 function landingText() {
   const h = flyer.landHeight;
   return h > 12 ? `Landing  ${Math.round(h)} m` : `Landing — ${LANDS_AS[flyer.landAs]}`;
@@ -1094,7 +1143,7 @@ function hudEvents(dt: number) {
     if (flyer.mode === 'crashed') banner(flyer.message);
     if (lastMode === 'crashed' && flyer.mode === 'flying') banner('Came round — flying again', 1.5);
     if (lastMode === 'crashed' && flyer.mode === 'ground') banner('Back on her feet', 1.5);
-    if (flyer.mode === 'ground' && (lastMode === 'flying' || (lastMode === 'air' && flyer.landing === 'fourpoint'))) banner({ roll: 'Landed — shoulder roll', fourpoint: 'Landed — four-point', run: 'Landed — ran it out', soft: 'Landed', getup: 'Back on her feet' }[flyer.landing]);
+    if (flyer.mode === 'ground' && (lastMode === 'flying' || (lastMode === 'air' && flyer.landing === 'fourpoint'))) banner({ roll: 'Landed — shoulder roll', fourpoint: 'Landed — four-point', run: 'Landed — ran it out', soft: 'Landed — three-point', getup: 'Back on her feet' }[flyer.landing]);
     if (flyer.justLanded) {
       banner(`Platform ${flyer.landed.size} of ${platformCount} — checkpoint`, 2.5);
       flyer.justLanded = null;
@@ -1109,8 +1158,6 @@ function hudEvents(dt: number) {
 // --- Executions: flying near enough a gunner, a marker over it; F, and she swoops down and finishes it.
 /** The gunner she could execute now (marked), and the one she's executing. */
 let execTarget: Gunner | null = null, executing: Gunner | null = null;
-/** Kills in the chain under way. */
-let chainCount = 0;
 /** The slow motion as an execution's blow lands: how long (s, real time) and how slow. */
 const HIT_STOP = 0.35, HIT_STOP_PACE = 0.15;
 let hitStop = 0;
@@ -1127,7 +1174,7 @@ function markExecutable() {
   const g = execTarget;
   if (g) {
     // (Over its chest, where it is on the screen; not when it's behind the camera.)
-    markAt.set(g.pos[0], g.pos[1] + 1.2, g.pos[2]).project(camera);
+    markAt.set(g.pos[0], g.pos[1] + EXECUTE_CHEST, g.pos[2]).project(camera);
     if (markAt.z < 1) {
       const r = renderer.domElement.getBoundingClientRect();
       markerEl.style.left = `${r.left + ((markAt.x + 1) / 2) * r.width}px`;
@@ -1140,13 +1187,12 @@ function markExecutable() {
 }
 
 // --- Sound: the wind as she goes, and what happens, heard as it happens ---
-const heard = { mode: flyer.mode, updraft: false, move: -1, dive: false, diveAt: -10, foot: '' as '' | 'L' | 'R' };
-function listen(moveForward: number) {
+const heard = { mode: flyer.mode, move: -1, foot: '' as '' | 'L' | 'R' };
+function listen() {
   const v = flyer.vel, speed = Math.hypot(v[0], v[1], v[2]);
   sound.update({ mode: flyer.mode, speed, altitude: flyer.altitude, brake: flyer.airBrake });
   const mode = flyer.mode;
   if (mode !== heard.mode) {
-    if (mode === 'flying' && heard.mode === 'air') sound.play('suit');
     // (Knocked out: her body slamming into whatever it was, and the concrete under it.)
     if (mode === 'crashed') { sound.play('slam', 1); sound.play('concrete', 0.8, { delay: 0.01 }); }
     // A jump: the push off the roof (harder off a run), and a breath of air.
@@ -1161,19 +1207,14 @@ function listen(moveForward: number) {
       // (Her footstep, both feet just apart, louder and lower the harder she comes in.)
       sound.play('step', 1.2 + 0.8 * hard, { rate: 0.92 - 0.1 * hard });
       sound.play('step', 1 + 0.7 * hard, { rate: 0.9 - 0.1 * hard, delay: 0.022 + Math.random() * 0.015 });
-      if (flyer.landing === 'roll') sound.play('roll', 1, { delay: 0.12 });
-      // (The four-point landing, her hands slapping down.)
-      if (flyer.landing === 'fourpoint') sound.play('step', 1.1, { delay: 0.12, rate: 1.15 });
+      if (flyer.landing === 'roll') sound.play('roll', 1, { delay: 0.055 });
+      // The palm hits a beat after her foot.
+      if (flyer.landing === 'fourpoint' || (heard.mode === 'flying' && flyer.landing === 'soft')) {
+        sound.play('step', flyer.landing === 'fourpoint' ? 1.1 : 0.8, { delay: 0.085, rate: 1.15 });
+      }
     }
     heard.mode = mode;
   }
-  // (Caught by an updraft; put into a dive, not more than once a second and a half.)
-  const inUpdraft = mode === 'flying' && !!flyer.updraft;
-  if (inUpdraft && !heard.updraft) sound.play('updraft');
-  heard.updraft = inUpdraft;
-  const diving = mode === 'flying' && moveForward > 0.1;
-  if (diving && !heard.dive && clock - heard.diveAt > 1.5) { sound.play('dive'); heard.diveAt = clock; }
-  heard.dive = diving;
   // Footsteps: as each foot comes down (the lower foot changes over), on her feet and going somewhere. Harder at a run.
   const st = nessa.state, feet = nessa.feet;
   if (mode === 'ground' && !flyer.busy && st.speed > 0.4 && st.jump + st.fall < 0.3) {
@@ -1284,12 +1325,10 @@ function frame(now: number) {
       const chaining = flyer.canChain;
       if (flyer.execute(execTarget.pos)) {
         gunners.pin(execTarget); executing = execTarget; execTarget = null; c.melee = false;
-        if (chaining) { sound.play('push', 1); sound.play('jump', 0.8, { delay: 0.03 }); } else sound.play('dive', 1);
+        if (chaining) { sound.play('push', 1); sound.play('jump', 0.8, { delay: 0.03 }); }
       }
     }
-    // (A chain's over once she's done and the moment for the next has gone.)
-    if (!flyer.execution && !flyer.canChain) chainCount = 0;
-    flyer.step(c, STEP);
+    flyer.step(c, STEP, gunnerBodies.ragdolls);
     // (Cut short, knocked out of the sky on the way: the gunner's let go.)
     if (executing && !flyer.execution) { if (executing.down === 0) gunners.unpin(executing); executing = null; }
     // (What her ragdoll hit in that step, heard after the steps: see collisions.)
@@ -1334,7 +1373,7 @@ function frame(now: number) {
     // (An execution's finisher kills it outright: sparks off it, the blow heard hard, and a moment of slow motion.)
     if (flyer.strike && executing) {
       gunners.kill(executing, flyer.pos);
-      if (++chainCount >= 2) banner(`Chain ×${chainCount}`, 1.2);
+      if (flyer.chainCount >= 2) banner(`Chain ×${flyer.chainCount}`, 1.2);
       const g = executing.pos, d = flyer.strike.dir;
       effects.hit([g[0] - d[0] * 0.3, g[1] + 1.3, g[2] - d[2] * 0.3], [d[0], 0.4, d[2]], 1.4);
       sound.play('hit', 1); sound.play('slam', 0.7, { delay: 0.05 });
@@ -1345,7 +1384,7 @@ function frame(now: number) {
     if (flyer.mode !== 'crashed') nearMisses();
     // And they're solid: on her feet she's stopped by one (walked round, not through); flying into one knocks her down.
     if (flyer.mode !== 'crashed' && !flyer.execution) {
-      const inWay = gunners.touching(flyer.pos, 0.35, flyer.pos[1] - flyer.hip, 1.7);
+      const inWay = gunners.touching(flyer.pos, 0.35, flyer.pos[1] - flyer.hip, HERO_HEIGHT);
       if (inWay && flyer.mode === 'flying') flyer.knock('Flew into a gunner');
       else if (inWay) { flyer.pos[0] += inWay.push[0]; flyer.pos[2] += inWay.push[1]; }
     }
@@ -1358,24 +1397,26 @@ function frame(now: number) {
   nessa.update(flyer, dt);
   view.update(dt, camera.position);
   if (hurtFlash > 0) { hurtFlash = Math.max(0, hurtFlash - dt * 2.2); hurtEl.style.opacity = String(hurtFlash * hurtFlash); }
-  gunnersView.update(gunnerBodies.update(gunners, camera.position, dt));
+  const soldiers = gunnerBodies.update(gunners, camera.position, dt, a);
+  gunnersView.update(soldiers);
   // (The effects' colours as they're to come out on the screen, at the exposure there is: a mid grey solved back through the tone curve.)
-  effects.setUnit(picture.screenColour(MID_GREY, midGreyScene).g / MID_GREY.g);
+  const unit = picture.screenColour(MID_GREY, midGreyScene).g / MID_GREY.g;
+  effects.setUnit(unit);
+  view.setFlowUnit(unit);
   if (dt > 0) for (const m of gunners.missiles) effects.missile(m, dt);
   effects.update(dt, camera.position);
   view.markLanded(flyer.landed);
-  placeTouchdown();
   updateStreaks();
   const rp = flyer.renderPos;
-  // Her shadow, from the sun (clouds.ts draws it: sharp, close about her), with the rest of the shadows.
-  picture.playerAt(rp[0], rp[1], rp[2], options.shadows && options.shadowStrength > 0);
+  // Skip the robot tiles when all the crews are beyond their draw distance.
+  picture.playerAt(rp[0], rp[1], rp[2], options.shadows && options.shadowStrength > 0, soldiers.nearby.length > 0);
   // (The camera keeps real time, so it still follows in slow motion.)
   placeCamera(dt / Math.max(timeScale.value, 1e-3));
   updateHud(dt);
   markExecutable();
   // (Who's after her: the detection ring round the middle of the picture. Not while she's down, or the HUD's off.)
   threat.update(gunners, camera, renderer.domElement, dt / Math.max(timeScale.value, 1e-3), flyer.mode !== 'crashed');
-  listen(held.moveForward);
+  listen();
   collisions();
   if (city.update(camera.position, options.draw, dt || 1 / 60, options.detail, camera, sun.castShadow ? SHADOW_REACH : 0)) { picture.shadowsStale = true; sun.shadow.needsUpdate = sunNear.shadow.needsUpdate = true; }
   sky.follow(camera, sun.position);
@@ -1406,6 +1447,7 @@ const signed = (w: number) => {
   return '·····'.slice(0, 5 + Math.min(n, 0)) + '█'.repeat(-Math.min(n, 0)) + '|' + '█'.repeat(Math.max(n, 0)) + '·····'.slice(Math.max(n, 0));
 };
 setInterval(() => {
+  if (!options.anim) return;
   const s = nessa.state;
   const lines = [
     `stand ${bar(s.idle * (1 - s.jump - s.fall) * (1 - s.suit))} ${s.idle.toFixed(2)}`,

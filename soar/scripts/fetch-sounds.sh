@@ -15,9 +15,6 @@ get "https://opengameart.org/sites/default/files/wind%20woosh%20loop.ogg" wind-w
 
 echo "Effects (Mixkit)"
 mixkit() { get "https://assets.mixkit.co/active_storage/sfx/$1/$1-preview.mp3" "$2"; }
-mixkit 1471 suit-open.mp3   # Cinematic wind swoosh
-mixkit 2607 dive.mp3        # Fast air woosh
-mixkit 2632 updraft.mp3     # Whoosh wind sweep
 mixkit 1461 jump.mp3        # Short wind swoosh
 
 echo "Half-Life 2's (hl2sfx.com)"

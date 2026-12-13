@@ -9,21 +9,22 @@
  * her to meet it head on (she weathervanes, in pitch and in yaw), against her
  * own inertia. The keys are the pilot, working through torques: W and S set
  * the angle of attack she holds, A and D the bank, and banked she swings her
- * nose into the turn. An updraft is its lines, each a current running along
- * its corkscrew path that drags her toward its speed and draws her to its
- * core (world.streamAt): only a force on her. Carried up and round by one,
+ * nose into the turn. Each updraft carries her along its centreline
+ * and around it, with less spin near the axis. It acts through a force
+ * (world.streamAt). Carried up and round by one,
  * her motion climbs and curves, her nose follows it as it follows any change
  * in her motion, and she leans into the curve because she holds her wings
  * level to the load she feels, not to the horizon.
  */
 
-import type { Ragdoll } from './ragdoll';
+import { CHAIN_RANGE, EXECUTE_CHEST } from './npcs';
+import { Ragdoll } from './ragdoll';
 import { type Block, type Updraft, type Vec3, type World, blockBelow, floorBelow, hitBlock, streamAt } from './world';
 
 export type Mode = 'ground' | 'air' | 'flying' | 'crashed';
 /**
  * How she lands, by how fast she comes in and how steeply (landingFor): a
- * step (slow), a run-out (faster), a diagonal shoulder roll (any quick
+ * three-point crouch (slow), a run-out (faster), a shoulder roll (any quick
  * landing, or coming down hard with speed on), or a four-point landing
  * (dropping steeply, slow: feet and both hands down); or, after being knocked
  * out (a crash landing is a crash: she goes limp), getting up off the ground.
@@ -85,6 +86,10 @@ const BANK_MAX = 1.15;
 const AIR_BRAKE = 1.3;
 /** Touching down slower than this (m/s) she lands in a crouch; slower than LAND_RUN she runs it out; faster, she rolls. */
 const LAND_SOFT = 30, LAND_RUN = 52;
+/** Hip clearance (m) when she catches herself out of horizontal flight. */
+export const FLIGHT_CONTACT = 0.74;
+/** How long before contact (s) she starts to gather the suit. */
+export const LAND_FOLD_LEAD = 0.08;
 /** Coming down faster than this (m/s) without the speed to roll: a crash landing (she goes limp, and gets up). */
 const HARD_DROP = 11;
 /**
@@ -110,25 +115,26 @@ const CRASH_SPEED = 140, CRASH_DROP = 50, EDGE_GRAB = 4;
  */
 /** What a bolt costs her (of a health of 1: the sixth knocks her down), how long (s) she has to be left alone before it starts coming back, and how long (s) it takes to come all the way back. */
 export const HIT_COST = 0.17, HEAL_AFTER = 2.5, HEAL_TIME = 4;
+/** The opening flying kick, in metres from the target and above its roof. */
+export const EXECUTE_REACH = 0.95, EXECUTE_HIGH = EXECUTE_CHEST - 0.05;
 /**
  * Her combo, a strike after another: each one's clip, how long it takes (s; the clip a little quicker than it
  * was keyed), when in it the blow lands, and from when the next can cut in if it's been asked for. A lunging
  * right, a lunging left, a front kick, a spinning kick, and a leaping uppercut to finish.
+ * In the air the swoop positions her hips. Each move has its own reach and height (m) and the fraction
+ * of the clip where the striking hand or foot crosses the target.
  */
 export const ATTACKS = [
-  { clip: 'punch1', time: 0.78, hits: 0.26, chain: 0.42 },
-  { clip: 'punch2', time: 0.78, hits: 0.26, chain: 0.42 },
-  { clip: 'kick1', time: 0.74, hits: 0.27, chain: 0.44 },
-  { clip: 'kick2', time: 0.66, hits: 0.32, chain: 0.48 },
-  { clip: 'punch3', time: 0.74, hits: 0.28, chain: 0.74 },
+  { clip: 'punch1', time: 0.78, hits: 0.26, chain: 0.42, air: { reach: 0.85, high: EXECUTE_CHEST - 0.18, contact: 0.27 } },
+  { clip: 'punch2', time: 0.78, hits: 0.26, chain: 0.42, air: { reach: 0.85, high: EXECUTE_CHEST - 0.18, contact: 0.28 } },
+  { clip: 'kick1', time: 0.74, hits: 0.27, chain: 0.44, air: { reach: EXECUTE_REACH, high: EXECUTE_HIGH, contact: 0.34 } },
+  { clip: 'kick2', time: 0.66, hits: 0.32, chain: 0.48, air: { reach: 1, high: EXECUTE_CHEST + 0.02, contact: 0.465 } },
+  { clip: 'punch3', time: 0.74, hits: 0.28, chain: 0.74, air: { reach: 0.8, high: EXECUTE_CHEST - 0.20, contact: 0.28 } },
 ] as const;
-/**
- * An execution, a flying kick from the air into a gunner: how far from its middle (m) her hips are as her foot
- * meets it, and how high above its feet (m: her foot at its chest); how long (s) the swoop takes at most and at
- * least; when in it (0-1) she folds the suit, and by when she's chambered and thrown the kick; and how she comes
- * off it (m/s back and up), to drop onto its roof.
- */
-export const EXECUTE_REACH = 0.95, EXECUTE_HIGH = 1.15, EXECUTE_LONGEST = 2.2, EXECUTE_SHORTEST = 0.7, EXECUTE_FOLD = 0.7, EXECUTE_KICKED = 0.88;
+/** Flying kick, right punch, spinning kick, uppercut, left punch. Longer chains cycle through all five. */
+const CHAIN_MOVES = [2, 0, 3, 4, 1] as const;
+/** Duration of the swoop (s), when she folds the suit (0-1), and her rebound (m/s back and up). */
+export const EXECUTE_LONGEST = 2.2, EXECUTE_SHORTEST = 0.7, EXECUTE_FOLD = 0.7;
 export const EXECUTE_REBOUND = [3.5, 3.2] as const;
 /**
  * A chain: after a kill, while she's coming off it and for CHAIN_WINDOW seconds after she's down, F goes for the
@@ -140,7 +146,8 @@ export const REACH = 1.5;
 export const GETUP_CLIP = 1.53, GETUP_RATE = 0.6, GETUP_SETTLE = 1.1, GETUP_WAIT = 0.5;
 /** How fast she can turn to the keys as she gets to her feet (radians a second). */
 const GETUP_TURN = 1.6;
-export const LANDING_TIME = { roll: 0.95, fourpoint: 0.95, getup: GETUP_WAIT + GETUP_SETTLE + GETUP_CLIP / GETUP_RATE + 0.2 };
+/** Seconds from contact to the end of the recovery. A run-out remains steerable. */
+export const LANDING_TIME = { soft: 0.48, run: 0.23, roll: 0.62, fourpoint: 0.54, getup: GETUP_WAIT + GETUP_SETTLE + GETUP_CLIP / GETUP_RATE + 0.2 };
 /** How long she takes to come round in the air after a tumble (s): limbs gathered in, the suit spread again. */
 export const RECOVER_TIME = 1.8;
 /** How hard she brakes on her feet (m/s²). */
@@ -179,14 +186,14 @@ const CLEAR = 1.5, SETTLE = 10, SETTLE_MAX = 2 * G;
  * fast she's coming in and how steeply (the angle of her path below level):
  *
  *            flat        steep
- *   slow     step        four-point;  dropping very hard, a crash landing
+ *   slow     crouch      four-point;  dropping very hard, a crash landing
  *   middling run-out     roll
  *   fast     roll        roll
  *
  * Any quick landing is a roll. Past CRASH_SPEED or dropping at CRASH_DROP, a
  * crash; and dropping past HARD_DROP without a roll's speed, a crash landing. (Parkour's precision landing gives way to its roll as the drop and
  * the speed along grow, and to the four-point landing as the drop grows with
- * little speed along; a canopy pilot steps or runs by speed.)
+ * little speed along.)
  */
 export function landingFor(speed: number, drop: number): Exclude<Landing, 'getup'> | 'crash' {
   if (speed >= CRASH_SPEED || drop >= CRASH_DROP) return 'crash';
@@ -244,7 +251,7 @@ export class Flyer {
   ride = 0;
   /** How fast her bank's turning her (radians a second). */
   spin = 0;
-  /** How near an updraft's line she is (0-1), and the lines' force on her there (m/s²). */
+  /** How strongly the current carries her (0-1) and its acceleration (m/s²). */
   nearLine = 0;
   stream: Vec3 = [0, 0, 0];
   tuck = 0;
@@ -264,15 +271,17 @@ export class Flyer {
   touchdown: Vec3 | null = null;
   landHeight = Infinity;
   landIn = Infinity;
+  /** Seconds to imminent contact, or Infinity. Independent of the brake’s distant target. */
+  contactIn = Infinity;
   landAs: ReturnType<typeof landingFor> = 'soft';
   /** The spot she's coming in on, once the auto-lander's found it on her path: held to while Space is. */
   private landLock: Vec3 | null = null;
   /** The body's axes in the world while flying: where its head points and where its back faces. */
   bodyForward: Vec3 = [0, 0, 1];
   bodyUp: Vec3 = [0, 1, 0];
-  /** How fast the lines' streams rise where you are (m/s), and the airflow's speed. */
+  /** Local vertical wind speed (m/s). */
   lift = 0;
-  /** The updraft whose line you're near, and how strong it is there (0-1). */
+  /** The strongest updraft here and its local share of peak strength (0-1). */
   updraft: Updraft | null = null;
   updraftShare = 0;
   airspeed = 0;
@@ -316,12 +325,26 @@ export class Flyer {
   getUp = false;
   /**
    * An execution under way (execute): the keys aren't hers till it's done. Swooping (from where she was, going as
-   * she was, along a curve that comes in at the gunner's chest), the suit folded and the kick thrown as she comes;
+   * she was, along a curve that comes in at the gunner's chest), the suit folded and the strike thrown as she comes;
    * then off it, dropping onto its roof. `on` is where the gunner stands (its feet: the gunner's own array).
    */
-  execution: { on: Vec3; phase: 'swoop' | 'rebound'; t: number; time: number; from: Vec3; vel: Vec3 } | null = null;
-  /** How far into her flying kick she is (0: not kicking; 1: leg out), for the character to pose. */
-  kick = 0;
+  execution: { on: Vec3; move: number; phase: 'swoop' | 'rebound'; t: number; time: number; from: Vec3; vel: Vec3 } | null = null;
+  /** Completed hits in the current aerial chain. */
+  chainCount = 0;
+  /** Seconds into the attack clip, aligned to contact even on a short hop. Negative before the windup. */
+  get executionTime() {
+    const e = this.execution;
+    if (!e) return 0;
+    const a = ATTACKS[e.move];
+    return a.air.contact * a.time + (e.phase === 'swoop' ? e.t - e.time : e.t);
+  }
+  /** How strongly the flying kick or its follow-up is posed, from windup through recovery. */
+  get kick() {
+    const e = this.execution;
+    if (!e) return 0;
+    if (e.phase === 'rebound') return Math.max(0, 1 - Math.max(0, e.t - 0.07) / 0.26);
+    return Math.min(1, Math.max(0, this.executionTime / 0.12));
+  }
   /** How long (s) since the last execution was done (she's down off it): for chaining the next. */
   sinceExecution = 99;
   /** Whether F now would chain another execution: coming off a kill, or just after. */
@@ -381,7 +404,10 @@ export class Flyer {
     this.bodyUp = [0, 1, 0];
     this.prevPos = [...this.pos];
     this.ragdoll?.dispose(); this.ragdoll = null;
-    this.execution = null; this.kick = 0;
+    this.endChain();
+    this.landing = 'soft'; this.landSpeed = this.landDrop = 0;
+    this.contactIn = Infinity;
+    this.braking = false;
     this.setMode('ground');
   }
 
@@ -394,7 +420,7 @@ export class Flyer {
     if (on === this.noclip) return;
     this.noclip = on;
     this.ragdoll?.dispose(); this.ragdoll = null;
-    this.execution = null; this.kick = 0; this.attack = null; this.strike = null;
+    this.endChain(); this.attack = null; this.strike = null;
     this.bank = 0; this.lean = 0; this.tuck = 0; this.airBrake = 0; this.omega = [0, 0, 0]; this.recover = 0;
     this.bodyForward = [Math.sin(this.yaw), 0, Math.cos(this.yaw)]; this.bodyUp = [0, 1, 0];
     this.landing = 'soft';
@@ -430,47 +456,51 @@ export class Flyer {
     this.suit = ease(this.suit, 0, 4, dt);
   }
 
-  /**
-   * Flying, take a gunner out: the keys are taken from the player while she swoops down onto it and finishes it.
-   * `on` is where it stands (its feet; the array is held, so it may move a little and she follows). Returns
-   * whether it's begun (only from flight).
-   */
+  private endChain() {
+    this.execution = null;
+    this.chainCount = 0;
+    this.sinceExecution = 99;
+  }
+
+  /** Swoop from flight or leap from the previous hit. Keep the target's feet by reference as it moves. */
   execute(on: Vec3): boolean {
     if (this.noclip) return false;
-    const d = Math.hypot(on[0] - this.pos[0], on[1] - this.pos[1], on[2] - this.pos[2]);
+    const dx = on[0] - this.pos[0], dz = on[2] - this.pos[2];
     if (this.canChain) {
-      // The next of a chain: a leap at it from where she is, off whatever she's on (or out of the air).
-      const h = Math.hypot(on[0] - this.pos[0], on[2] - this.pos[2]) || 1;
-      const vel: Vec3 = [((on[0] - this.pos[0]) / h) * CHAIN_LEAP[0], CHAIN_LEAP[1], ((on[2] - this.pos[2]) / h) * CHAIN_LEAP[0]];
+      // Recheck at takeoff in case the marked robot has moved out of reach.
+      const d = Math.hypot(dx, on[1] + EXECUTE_CHEST - this.pos[1], dz);
+      if (d > CHAIN_RANGE) return false;
+      const h = Math.hypot(dx, dz) || 1;
+      const vel: Vec3 = [(dx / h) * CHAIN_LEAP[0], CHAIN_LEAP[1], (dz / h) * CHAIN_LEAP[0]];
       const time = Math.min(1.6, Math.max(0.5, (d / CHAIN_SPEED) * 1.1));
-      this.execution = { on, phase: 'swoop', t: 0, time, from: [...this.pos], vel };
+      const move = CHAIN_MOVES[this.chainCount % CHAIN_MOVES.length];
+      this.execution = { on, move, phase: 'swoop', t: 0, time, from: [...this.pos], vel };
       this.setMode('air');
     } else {
       if (this.mode !== 'flying' || this.execution) return false;
+      const d = Math.hypot(dx, on[1] - this.pos[1], dz);
       const speed = Math.max(len(this.vel), 25);
       const time = Math.min(EXECUTE_LONGEST, Math.max(EXECUTE_SHORTEST, (d / speed) * 1.25));
-      this.execution = { on, phase: 'swoop', t: 0, time, from: [...this.pos], vel: [...this.vel] };
+      this.chainCount = 0;
+      this.execution = { on, move: CHAIN_MOVES[0], phase: 'swoop', t: 0, time, from: [...this.pos], vel: [...this.vel] };
     }
-    this.attack = null; this.strike = null; this.kick = 0; this.sinceExecution = 99;
+    this.attack = null; this.attackNext = false; this.strike = null; this.sinceExecution = 99;
     return true;
   }
 
-  /** Where her hips are as the kick lands: a leg's length from the gunner, on the side she's coming from, her foot at its chest. */
+  /** Where her hips are at contact, closer for a punch than a kick. */
   private executeSpot(): Vec3 {
     const e = this.execution!, on = e.on;
     let dx = e.from[0] - on[0], dz = e.from[2] - on[2];
     const l = Math.hypot(dx, dz);
     if (l < 1e-3) { dx = -Math.sin(this.yaw); dz = -Math.cos(this.yaw); } else { dx /= l; dz /= l; }
-    return [on[0] + dx * EXECUTE_REACH, on[1] + EXECUTE_HIGH, on[2] + dz * EXECUTE_REACH];
+    const { reach, high } = ATTACKS[e.move].air;
+    return [on[0] + dx * reach, on[1] + high, on[2] + dz * reach];
   }
 
   /**
-   * A step of an execution. The swoop: a curve (Hermite) from where she was, leaving as she was going, to the spot
-   * a leg's length from the gunner, coming in at it level-ish and fast; the suit open and her nose along her path,
-   * tucking as she dives, then folded, the knee chambered and the leg driven out (kick) as she closes. The foot
-   * lands: the strike (`strike`, on that step: what finishes it). Then off it, back and up a little, and down onto
-   * its roof under her own weight; the keys are hers again once she's on her feet (or flying, if she drops past
-   * its edge).
+   * Follow a Hermite curve into the strike. Count it once at contact, then rebound onto the roof
+   * under her own weight unless she chains straight into the next leap.
    */
   private executeStep(dt: number) {
     const e = this.execution!;
@@ -478,18 +508,21 @@ export class Flyer {
     if (e.phase === 'swoop') {
       const u = Math.min(1, e.t / e.time), T = e.time, to = this.executeSpot();
       const ax = to[0] - e.on[0], az = to[2] - e.on[2], al = Math.hypot(ax, az) || 1;
-      // (Arriving: hard in at it, a little down.)
-      const end: Vec3 = [(-ax / al) * 16, -4, (-az / al) * 16];
+      // On a short hop, limit both ends of the curve so she doesn't pass the target and double back.
+      const limit = this.chainCount > 0 ? 1.5 * Math.hypot(to[0] - e.from[0], to[2] - e.from[2]) / T : Infinity;
+      const launch = Math.min(1, limit / CHAIN_LEAP[0]), arrive = Math.min(16, limit);
+      const end: Vec3 = [(-ax / al) * arrive, -4, (-az / al) * arrive];
       const u2 = u * u, u3 = u2 * u, h00 = 2 * u3 - 3 * u2 + 1, h10 = u3 - 2 * u2 + u, h01 = -2 * u3 + 3 * u2, h11 = u3 - u2;
       const d00 = 6 * u2 - 6 * u, d10 = 3 * u2 - 4 * u + 1, d01 = -6 * u2 + 6 * u, d11 = 3 * u2 - 2 * u;
       for (let i = 0; i < 3; i++) {
-        this.pos[i] = h00 * e.from[i] + h10 * e.vel[i] * T + h01 * to[i] + h11 * end[i] * T;
-        this.vel[i] = (d00 * e.from[i] + d10 * e.vel[i] * T + d01 * to[i] + d11 * end[i] * T) / T;
+        const start = i === 1 ? e.vel[i] : e.vel[i] * launch;
+        this.pos[i] = h00 * e.from[i] + h10 * start * T + h01 * to[i] + h11 * end[i] * T;
+        this.vel[i] = (d00 * e.from[i] + d10 * start * T + d01 * to[i] + d11 * end[i] * T) / T;
       }
       const v = this.vel, s = len(v) || 1;
       this.airspeed = s;
-      // (Folded, she faces it square, for the kick; before that, along her path.)
-      this.yaw = u >= EXECUTE_FOLD ? Math.atan2(-ax, -az) : Math.hypot(v[0], v[2]) > 0.5 ? Math.atan2(v[0], v[2]) : this.yaw;
+      // Face the target throughout a leap, or once the suit folds on the first dive.
+      this.yaw = this.chainCount > 0 || u >= EXECUTE_FOLD ? Math.atan2(-ax, -az) : Math.hypot(v[0], v[2]) > 0.5 ? Math.atan2(v[0], v[2]) : this.yaw;
       // (Her body along her path, back up: as she flies.)
       const f: Vec3 = [v[0] / s, v[1] / s, v[2] / s], k = f[1];
       this.bodyForward = f;
@@ -497,32 +530,35 @@ export class Flyer {
       this.bank = 0; this.lean = 0; this.omega = [0, 0, 0];
       this.tuck = Math.min(1, Math.max(0, (u - 0.3) / 0.3));
       if (u >= EXECUTE_FOLD && this.mode === 'flying') this.setMode('air');
-      this.kick = Math.min(1, Math.max(0, (u - EXECUTE_FOLD) / (EXECUTE_KICKED - EXECUTE_FOLD)));
       if (u < 1) return;
-      // The foot lands.
       const dir: Vec3 = [-ax / al, 0, -az / al];
-      this.strike = { at: [this.pos[0], this.pos[1], this.pos[2]], dir, move: -1 };
+      this.strike = { at: [...this.pos], dir, move: e.move };
+      this.chainCount++;
       this.vel = [-dir[0] * EXECUTE_REBOUND[0], EXECUTE_REBOUND[1], -dir[2] * EXECUTE_REBOUND[0]];
-      this.tuck = 0; this.kick = 1;
+      this.tuck = 0;
       e.phase = 'rebound'; e.t = 0;
       return;
     }
-    // Off it, and down: the leg held out a moment, then drawn in as she drops; under her own weight, as a fall.
-    this.kick = Math.max(0, 1 - Math.max(0, e.t - 0.12) / 0.35);
+    // Off it, and down.
     this.yaw = Math.atan2(e.on[0] - this.pos[0], e.on[2] - this.pos[2]);
     this.fall({ moveForward: 0, moveRight: 0, shift: false, jump: false, cameraYaw: this.yaw }, dt);
-    if (this.mode !== 'air' || e.t > 4) { this.execution = null; this.kick = 0; this.sinceExecution = 0; }
+    if (this.mode !== 'air' || e.t > 4) { this.execution = null; this.sinceExecution = 0; }
   }
 
   private setMode(m: Mode) { if (m !== this.mode) { this.mode = m; this.modeTime = 0; } }
 
   /** Height of the hips above whatever is under them. */
   get altitude() { return this.pos[1] - floorBelow(this.world, this.pos[0], this.pos[1], this.pos[2]); }
+  /** The control hint and the simulation use the same clearance above a roof. */
+  get canOpenSuit() { return this.mode === 'air' && !this.noclip && this.altitude > 6; }
 
-  step(c: Controls, dt: number) {
+  step(c: Controls, dt: number, others: readonly Ragdoll[] = []) {
     // Down through the cloud at the bottom of the world, she's lost: back where she last started from.
     if (!this.noclip && this.world.bottom !== undefined && this.pos[1] < this.world.bottom) { this.lost++; this.respawn(); }
+    // Draw from the same step even if several gunners are tumbling with her.
+    Ragdoll.stepAll(dt, this.ragdoll ? [this.ragdoll, ...others] : others);
     this.prevPos = [...this.pos];
+    this.contactIn = Infinity;
     // (Her health, coming back once she's been left alone a moment.)
     this.hurt += dt;
     if (this.hurt > HEAL_AFTER && this.mode !== 'crashed') this.health = Math.min(1, this.health + dt / HEAL_TIME);
@@ -532,6 +568,7 @@ export class Flyer {
     const st = streamAt(this.world, this.pos[0], this.pos[1], this.pos[2], this.vel);
     this.stream = st.accel; this.bend = st.bend; this.lift = st.lift; this.updraft = st.updraft; this.updraftShare = st.share; this.nearLine = st.line;
     this.sinceExecution += dt;
+    if (this.chainCount && !this.execution && !this.canChain) this.endChain();
     if (this.execution) this.executeStep(dt);
     else switch (this.mode) {
       case 'ground': this.walk(c, dt); break;
@@ -546,9 +583,15 @@ export class Flyer {
     this.suit = ease(this.suit, this.mode === 'flying' ? 1 : 0, this.mode === 'flying' ? (this.recover > 0 ? 6 * (1 - this.recover) ** 2 : 6) : this.mode === 'ground' ? 16 : 4, dt);
   }
 
-  /** In the middle of a roll, a four-point landing or getting up (her feet not hers to steer). */
+  /** Flight landings have an entry from prone. Ordinary jumps keep their own landing stride. */
+  get flightLanding() {
+    return this.mode === 'ground' && this.landSpeed > 0 && this.modeTime < LANDING_TIME[this.landing];
+  }
+
+  /** A planted hand holds her only through impact. She can move as soon as she pushes off. */
   get busy() {
-    return this.landing !== 'soft' && this.landing !== 'run' && this.mode === 'ground' && this.modeTime < LANDING_TIME[this.landing];
+    if (this.landing === 'soft') return this.flightLanding && this.modeTime < 0.19;
+    return this.landing !== 'run' && this.mode === 'ground' && this.modeTime < LANDING_TIME[this.landing];
   }
 
   private walk(c: Controls, dt: number) {
@@ -685,9 +728,7 @@ export class Flyer {
     v[0] += Math.sin(this.yaw) * fx * 2 * dt; v[2] += Math.cos(this.yaw) * fx * 2 * dt;
     this.pos[1] += v[1] * dt;
     this.moveFeet2(dt);
-    if (this.mode !== 'air') return;
-    const high = this.altitude > 6;
-    if ((c.jump && high) || (v[1] < -9 && high)) this.openSuit();
+    if ((c.jump || v[1] < -9) && this.canOpenSuit) this.openSuit();
   }
 
   /** The air's horizontal move and landing, for a jump or a fall. */
@@ -758,7 +799,7 @@ export class Flyer {
       was = y;
       const fl = floorBelow(w, x, top, z);
       if (fl >= top - 0.05) break;
-      if (fl > y - 0.6) {
+      if (fl > y - FLIGHT_CONTACT) {
         if (fl > none) { this.touchdown = [x, fl, z]; this.landHeight = p[1] - fl; this.landIn = t; }
         return;
       }
@@ -805,7 +846,7 @@ export class Flyer {
       const over = floorBelow(this.world, p0[0], p0[1] + 0.5, p0[2]) >= lock[1] - 0.1, clear = over ? 0 : CLEAR;
       want = Math.max(sinkTo, (clear - h) / Math.max(this.landIn - LAND_EVERY, 0.3)); both = h > clear ? 1 : 0;
     }
-    if (h > 0.6 && h < SETTLE) both = Math.max(both, 1 - h / SETTLE);
+    if (h > FLIGHT_CONTACT && h < SETTLE) both = Math.max(both, 1 - h / SETTLE);
     // The pilot: the angle of attack and the bank held ease toward the keys.
     // Left alone in a steep dive (just jumped, say), she pulls out by herself.
     const steep = Math.max(0, -v[1] / Math.max(len(v), 0.5) - 0.45) / 0.55;
@@ -868,8 +909,7 @@ export class Flyer {
     const L = q * cl * (1 + CAMBER * this.work), D = q * cd + body, side = -K_SIDE * (0.3 + 0.7 * this.suit) * s * s * Math.sin(slip);
     const kl = dot(u, d), liftDir = norm([u[0] - d[0] * kl, u[1] - d[1] * kl, u[2] - d[2] * kl]);
     const ks = dot(r, d), sideDir = norm([r[0] - d[0] * ks, r[1] - d[1] * ks, r[2] - d[2] * ks]);
-    // And the streams: each updraft line a current that drags her toward its
-    // speed and draws her to its core (world.streamAt). Only a force.
+    // The wind pulls her toward the local flow velocity (world.streamAt).
     const S = this.stream;
     for (let i = 0; i < 3; i++) v[i] += (liftDir[i] * L - d[i] * D + sideDir[i] * side + S[i] - (i === 1 ? G : 0)) * dt;
     // The landing's last flare: close in, sinking faster than she's let, the
@@ -950,8 +990,15 @@ export class Flyer {
 
     // Touching down: a block's top or the ground under the belly.
     const floor = floorBelow(this.world, p[0], p[1] + 1, p[2]);
-    // (With the auto-lander working, her legs are already down under her: she reaches the floor from higher.)
-    if (p[1] - floor < 0.6 + 0.5 * this.landAssist) { this.touchDownFlying(floor); return; }
+    const gap = p[1] - floor - FLIGHT_CONTACT;
+    if (gap <= 0) { this.touchDownFlying(floor); return; }
+    if (v[1] < 0 && floor > (this.world.bottom ?? -Infinity)) {
+      // Keep the suit open if this roof ends before she'd reach it.
+      const t = gap / -v[1];
+      if (t < LAND_FOLD_LEAD && floorBelow(this.world, p[0] + v[0] * t, p[1] + 1, p[2] + v[2] * t) >= floor - 0.05) {
+        this.contactIn = t;
+      }
+    }
     const hit = hitBlock(this.world, p[0], p[1], p[2], 0.5);
     if (!hit) return;
     // Clipping a roof's edge (its top no more than EDGE_GRAB above her hips, with room over it), she's got onto it
@@ -960,7 +1007,7 @@ export class Flyer {
     if (hs > 1) {
       const x = p[0] + (v[0] / hs) * 0.9, z = p[2] + (v[2] / hs) * 0.9;
       const top = floorBelow(this.world, x, p[1] + EDGE_GRAB, z);
-      if (top > p[1] - 0.6 && top < p[1] + EDGE_GRAB - 0.05 && !hitBlock(this.world, x, top + this.hip + 0.2, z, 0.3)) {
+      if (top > p[1] - FLIGHT_CONTACT && top < p[1] + EDGE_GRAB - 0.05 && !hitBlock(this.world, x, top + this.hip + 0.2, z, 0.3)) {
         p[0] = x; p[2] = z; this.prevPos = [...p];
         this.touchDownFlying(top);
         return;
@@ -982,11 +1029,15 @@ export class Flyer {
     if (how === 'crash') { this.touchedDown(floor); this.crash(speed >= CRASH_SPEED ? `Hit the ground at ${Math.round(speed * 3.6)} km/h` : 'Crash landing'); return; }
     this.landDrop = Math.max(0, -v[1]);
     p[1] = floor + this.hip; v[1] = 0;
+    // The grounded collider is taller than the pose. Don't interpolate that change into a visible hop.
+    this.prevPos[1] = p[1];
     this.landing = how;
     this.landSpeed = speed;
-    // (What she keeps of the speed, to brake off on her feet.)
-    const out = { soft: 5, run: 12, roll: 11, fourpoint: 3 }[how];
+    // The planted poses skid only a few centimetres. Carry momentum through the roll and run-out.
+    const out = { soft: 1.5, run: 8, roll: 8.5, fourpoint: 1.6 }[how];
     const hs = Math.hypot(v[0], v[2]), keep = Math.min(1, out / Math.max(hs, 1e-3));
+    if (hs > 1) this.yaw = Math.atan2(v[0], v[2]);
+    this.braking = false;
     v[0] *= keep; v[2] *= keep;
     this.message = '';
     this.setMode('ground');
@@ -1028,7 +1079,7 @@ export class Flyer {
   knock(why: string) { if (this.mode === 'flying') this.crash(why); }
 
   private crash(why: string) {
-    this.execution = null; this.kick = 0; this.sinceExecution = 99;
+    this.endChain();
     this.attack = null; this.strike = null;
     this.message = why;
     this.crashVel = [...this.vel];
@@ -1058,7 +1109,6 @@ export class Flyer {
       if (this.crashTimer > 2) this.respawn();
       return;
     }
-    r.step(dt);
     const was = this.pos;
     this.pos = r.centre;
     this.vel = [(this.pos[0] - was[0]) / dt, (this.pos[1] - was[1]) / dt, (this.pos[2] - was[2]) / dt];
@@ -1135,7 +1185,7 @@ export class Flyer {
     this.pos = [this.pos[0], floor + this.hip, this.pos[2]];
     this.prevPos = [...this.pos];
     this.vel = [0, 0, 0];
-    this.landing = 'getup'; this.landDrop = 0;
+    this.landing = 'getup'; this.landDrop = this.landSpeed = 0;
     this.setMode('ground');
   }
 }

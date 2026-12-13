@@ -27,6 +27,8 @@ const nodes = new Map(root.listNodes().map((n) => [n.getName(), n]));
 const LODS = { 1: { keep: 0.6, error: 0.015 }, 2: { keep: 0.2, error: 0.04 } };
 const tally = {};
 for (const [name, node] of nodes) {
+  // Older bakes still contain panes at all three distances.
+  if (name.includes('_window_')) { node.dispose(); continue; }
   const m = /^b\d+_([a-z]+)_lod([12])$/.exec(name);
   if (!m || !node.getMesh()) continue;
   const near = nodes.get(name.replace(/lod\d$/, 'lod0'));
@@ -40,11 +42,8 @@ for (const [name, node] of nodes) {
     for (const s of p.listSemantics()) q.setAttribute(s, p.getAttribute(s).clone());
     const indices = new Uint32Array(p.getIndices().getArray());
     const positions = new Float32Array(p.getAttribute('POSITION').getArray());
-    let res = indices;
-    if (m[1] !== 'window') {
-      const target = Math.floor((indices.length / 3) * keep) * 3;
-      [res] = MeshoptSimplifier.simplify(indices, positions, 3, target, error, ['Prune', 'Permissive']);
-    }
+    const target = Math.floor((indices.length / 3) * keep) * 3;
+    const [res] = MeshoptSimplifier.simplify(indices, positions, 3, target, error, ['Prune', 'Permissive']);
     q.setIndices(p.getIndices().clone().setArray(new Uint32Array(res)));
     const t = (tally[`lod${lod} ${m[1]}`] ??= { from: 0, to: 0 });
     t.from += indices.length / 3; t.to += res.length / 3;

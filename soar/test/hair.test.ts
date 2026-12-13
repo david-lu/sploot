@@ -27,14 +27,19 @@ const LONG = Array.from({ length: 7 }, (_, i) => 'hair_Long' + i + '_end');
 const ENDS = ['hair_HairA3_end', 'hair_HairB3_end', 'hair_LHairA3_end', 'hair_RHairA3_end', 'hair_LHairB3_end', 'hair_RHairB3_end', ...LONG];
 
 describe('her hair in the wind', () => {
-  it('has thirteen chains and hangs past her waist in still air', async () => {
+  it('keeps thirteen chains still with 70% of the original drop on each back lock', async () => {
     const { model, J, rest, M } = await setup();
     for (const e of ENDS) expect(J.some((j) => j.name === e)).toBe(true);
     const dyn = new Dynamics(model, rest, false), W = new Float32Array(rest.length);
     for (let k = 0; k < 120; k++) { W.set(rest); dyn.step(1 / 60, W, M); }
     for (const e of ENDS) {
       const j = J.findIndex((x) => x.name === e);
-      if (LONG.includes(e)) expect(W[j * 16 + 13]).toBeLessThan(W[J.findIndex((x) => x.name === 'hips') * 16 + 13]);
+      const i = LONG.indexOf(e);
+      if (i >= 0) {
+        const root = J.findIndex((x) => x.name === `hair_Long${i}_0`);
+        const originalDrop = 1.76 - 0.188 * ((i - 3) / 3) ** 2;
+        expect(rest[root * 16 + 13] - rest[j * 16 + 13]).toBeCloseTo(0.7 * originalDrop, 5);
+      }
       expect(Math.hypot(W[j * 16 + 12] - rest[j * 16 + 12], W[j * 16 + 13] - rest[j * 16 + 13], W[j * 16 + 14] - rest[j * 16 + 14])).toBeLessThan(0.03);
     }
   });

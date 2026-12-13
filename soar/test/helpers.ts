@@ -1,6 +1,6 @@
 import { Flyer, type Controls } from '../src/flight';
 import { RAG_POINTS, type RagName } from '../src/ragdoll';
-import { makeWorld, type Updraft, type UpdraftKind, type Vec3, type World } from '../src/world';
+import { makeWorld, sampleUpdraft, type Updraft, type UpdraftKind, type Vec3, type World } from '../src/world';
 
 export const DT = 1 / 120;
 /** The game's world, but with ground at y = 0 (the game's has none: test/world.test.ts tries that), as the tests of landing, crashing and the ragdoll want. */
@@ -52,12 +52,12 @@ export function gliding(): Flyer {
 }
 
 /** The tallest updraft of a kind. */
-export const tallest = (kind: UpdraftKind): Updraft => world.updrafts.filter((u) => u.kind === kind).sort((a, b) => b.height - a.height)[0];
+export const tallest = (kind: UpdraftKind): Updraft => world.updrafts.filter((u) => u.kind === kind).sort((a, b) => b.points.at(-1)!.pos[1] - a.points.at(-1)!.pos[1])[0];
 
-/** A flyer set on an updraft's first line, a little way up it, moving along it. */
+/** A flyer set on an updraft's centreline, a little way up it, moving along it. */
 export function onLine(u: Updraft, speed = 55, at = 8): Flyer {
-  const l = u.lines[0], fl = l.flow[at], h = len(fl);
-  return flying(openSky, l.pts[at], [(fl[0] / h) * speed, (fl[1] / h) * speed, (fl[2] / h) * speed]);
+  const { pos, tangent: t } = sampleUpdraft(u, at);
+  return flying(openSky, pos, [t[0] * speed, t[1] * speed, t[2] * speed]);
 }
 
 /** Her joints about her hips, standing with her arms out (+x her left, +z her front). */

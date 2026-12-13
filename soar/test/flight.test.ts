@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { Flyer, LANDING_TIME, NOCLIP_FAST, NOCLIP_SLOW, NOCLIP_SPEED, RECOVER_TIME, landingFor } from '../src/flight';
 import { RAG_POINTS, Ragdoll, ragdollReady, type RagName } from '../src/ragdoll';
-import { streamAt, type Vec3, type World } from '../src/world';
+import { sampleUpdraft, streamAt, type Vec3, type World } from '../src/world';
 import { DT, STANCE, openSky, climb, deg, dot, empty, flying, gliding, heading, keys, len, onLine, run, tallest, world, wrap } from './helpers';
 
 const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -60,6 +60,19 @@ describe('on foot', () => {
     expect(top - y0).toBeGreaterThan(0.8);
     expect(f.pos[1]).toBeCloseTo(y0, 2);
     expect(f.landing).toBe('soft');
+  });
+
+  it('offers the wingsuit only when a second jump can open it', () => {
+    const f = new Flyer(field);
+    f.step(keys({ jump: true }), DT);
+    expect(f.canOpenSuit).toBe(false);
+    f.step(keys({ jump: true }), DT);
+    expect(f.mode).toBe('air');
+    f.pos[1] = 110;
+    expect(f.canOpenSuit).toBe(true);
+    f.step(keys({ jump: true }), DT);
+    expect(f.mode).toBe('flying');
+    expect(f.canOpenSuit).toBe(false);
   });
 
   it('runs off the tower, falls, and the suit opens by itself', () => {
@@ -233,7 +246,7 @@ describe('her attitude', () => {
   });
 });
 
-describe('riding updraft lines', () => {
+describe('riding updrafts', () => {
   it('a line carries her up it', () => {
     for (const kind of ['rail', 'staircase', 'column'] as const) {
       const f = onLine(tallest(kind)), y0 = f.pos[1];
@@ -298,9 +311,9 @@ describe('riding updraft lines', () => {
 
   it('and takes her off the line she was on', () => {
     for (const kind of ['rail', 'staircase', 'jet'] as const) {
-      const u = tallest(kind), l = u.lines[0], f = onLine(u);
+      const u = tallest(kind), pts = u.points.map(p => p.pos), f = onLine(u);
       run(f, 1.5);
-      const away = (g: Flyer) => Math.min(...l.pts.map((p) => Math.hypot(p[0] - g.pos[0], p[1] - g.pos[1], p[2] - g.pos[2])));
+      const away = (g: Flyer) => Math.min(...pts.map((p) => Math.hypot(p[0] - g.pos[0], p[1] - g.pos[1], p[2] - g.pos[2])));
       const t = run(f, 8, keys({ right: true }), (g) => away(g) > 60);
       expect(t, kind).toBeLessThan(8);
     }
@@ -308,11 +321,11 @@ describe('riding updraft lines', () => {
 
   it('holding nothing is never faster than flying it: no reward for letting go', () => {
     // (Steering along the line gains at least as much height as hands off, within a little.)
-    const u = tallest('column'), l = u.lines[0];
+    const u = tallest('column'), pts = u.points.map(p => p.pos);
     const along = (g: Flyer) => {
       let best = Infinity, bi = 0;
-      for (let j = 0; j < l.pts.length; j++) { const p = l.pts[j], d = Math.hypot(p[0] - g.pos[0], p[1] - g.pos[1], p[2] - g.pos[2]); if (d < best) { best = d; bi = j; } }
-      const a = l.pts[Math.min(l.pts.length - 1, bi + 4)], e = wrap(Math.atan2(a[0] - g.pos[0], a[2] - g.pos[2]) - heading(g.vel));
+      for (let j = 0; j < pts.length; j++) { const p = pts[j], d = Math.hypot(p[0] - g.pos[0], p[1] - g.pos[1], p[2] - g.pos[2]); if (d < best) { best = d; bi = j; } }
+      const a = pts[Math.min(pts.length - 1, bi + 4)], e = wrap(Math.atan2(a[0] - g.pos[0], a[2] - g.pos[2]) - heading(g.vel));
       return keys({ left: e > 0.08, right: e < -0.08 });
     };
     const steered = onLine(u), free = onLine(u), y0 = free.pos[1];
@@ -330,38 +343,40 @@ describe('riding updraft lines', () => {
   });
 
   it('nothing holds her: let go anywhere on any updraft, she is never left hanging in the air', () => {
-    // (Every updraft, two of its lines, from low on the line and from just under its top, hands off for 40 s.)
+    // Start near the foot and the top, both on the axis and inside the rotating air.
     let runs = 0;
-    for (const u of world.updrafts) for (const l of u.lines.slice(0, 2)) for (const at of [8, l.pts.length - 12]) {
-      if (at < 0 || at >= l.pts.length) continue;
-      const fl = l.flow[at], h = len(fl);
-      const f = flying(openSky, l.pts[at], [(fl[0] / h) * 55, (fl[1] / h) * 55, (fl[2] / h) * 55]);
+    for (const u of world.updrafts) for (const radius of [0, 0.65]) for (const at of [8, u.points.length - 12]) {
+      const { pos, tangent: t, width } = sampleUpdraft(u, at);
+      const k = radius * width / Math.hypot(t[0], t[2]);
+      const start: Vec3 = [pos[0] + k * t[2], pos[1], pos[2] - k * t[0]];
+      const f = flying(openSky, start, [t[0] * 55, t[1] * 55, t[2] * 55]);
       let slow = 0, worst = 0;
       run(f, 40, keys(), (g) => { slow = g.airspeed < 6 ? slow + DT : 0; worst = Math.max(worst, slow); return g.mode !== 'flying'; });
       // (Thrown up out of a jet she stalls at the top of her arc for a second; that's all.)
-      expect(worst, `${u.kind} at ${Math.round(u.x)},${Math.round(u.z)}`).toBeLessThan(2);
+      expect(worst, `${u.kind} at ${Math.round(pos[0])},${Math.round(pos[2])} r=${radius}`).toBeLessThan(2);
       runs++;
     }
     expect(runs).toBeGreaterThan(300);
   }, 60000);
 
   it('at rest at the top of a line, it does not hold her up', () => {
-    for (const u of world.updrafts) for (const l of u.lines) {
-      const p = l.pts[l.pts.length - 1];
+    for (const u of world.updrafts) {
+      const p = u.points.at(-1)!.pos;
       for (const dy of [0, 6, 20]) {
-        const up = streamAt({ ...world, updrafts: [{ ...u, lines: [l] }] }, p[0], p[1] + dy, p[2], [0, 0, 0]).accel[1];
+        const up = streamAt({ ...world, updrafts: [u] }, p[0], p[1] + dy, p[2], [0, 0, 0]).accel[1];
         expect(up, u.kind).toBeLessThan(9.81 * 0.8);
       }
     }
   });
 
-  it('outside the lines there is nothing: she glides as in still air', () => {
-    const u = tallest('column'), a = flying({ ...world, blocks: [] }, [u.x + u.radius * 3, u.height / 2, u.z], [0, -14, 58]);
-    const b = flying(empty, [u.x + u.radius * 3, u.height / 2, u.z], [0, -14, 58]);
-    // (Flying away from it.)
-    a.vel = [58, -14, 0]; b.vel = [58, -14, 0]; a.bodyForward = [...b.bodyForward]; a.bodyUp = [...b.bodyUp];
-    for (let k = 0; k < 120; k++) { a.step(keys(), DT); b.step(keys(), DT); if (a.nearLine > 0) break; }
-    if (a.nearLine === 0) expect(a.pos).toEqual(b.pos);
+  it('outside the updraft she glides as in still air', () => {
+    const u = tallest('column'), { pos, width } = u.points[Math.floor(u.points.length / 2)];
+    const start: Vec3 = [pos[0] + width * 3, pos[1], pos[2]];
+    const a = flying({ ...empty, updrafts: [u] }, start, [58, -14, 0]);
+    const b = flying(empty, start, [58, -14, 0]);
+    run(a, 1); run(b, 1);
+    expect(a.nearLine).toBe(0);
+    expect(a.pos).toEqual(b.pos);
   });
 });
 

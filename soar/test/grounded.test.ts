@@ -37,7 +37,11 @@ describe('gunners on the walls', () => {
       expect(n.pos[1]).toBeCloseTo(100, 1);
       expect(s.floorBelow(n.pos[0], n.pos[1] + 1, n.pos[2])).toBeCloseTo(n.pos[1], 1);
     }
-    for (const a of g.gunners) for (const b of g.gunners) if (a !== b) expect(Math.hypot(a.pos[0] - b.pos[0], a.pos[2] - b.pos[2])).toBeGreaterThan(3);
+    for (const a of g.gunners) for (const b of g.gunners) if (a !== b) {
+      const gap = Math.hypot(a.pos[0] - b.pos[0], a.pos[2] - b.pos[2]);
+      expect(gap).toBeGreaterThan(3);
+      expect(gap).toBeLessThan(9);
+    }
   });
 
   it('put on a lower storey before the top was in, one is put up on top once it is', () => {

@@ -1,0 +1,74 @@
+<!doctype html>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<title>Soar contact shading regression</title>
+<pre id="results">Rendering…</pre>
+<script type="module">
+  import * as THREE from 'three';
+  import { EffectComposer, EffectPass, RenderPass } from 'postprocessing';
+  import { createRenderer, OcclusionEffect } from '../src/takram';
+
+  // A round foot on a flat roof, seen from above. With no sun, the only
+  // darkening should be soft ambient occlusion concentrated around the foot.
+  const renderer = createRenderer(), size = 320;
+  renderer.setSize(size, size);
+  document.body.append(renderer.domElement);
+  const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(60, 1, 0.1, 8000);
+  camera.position.y = 5;
+  camera.up.set(0, 0, -1);
+  camera.lookAt(0, 0, 0);
+  const white = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  const roof = new THREE.Mesh(new THREE.PlaneGeometry(20, 20), white);
+  roof.rotation.x = -Math.PI / 2;
+  const foot = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.3, 64), white);
+  foot.position.y = 0.15;
+  scene.add(roof, foot);
+  const ao = new OcclusionEffect(camera);
+  ao.skyShare = 1;
+  const composer = new EffectComposer(renderer);
+  composer.addPass(new RenderPass(scene, camera));
+  composer.addPass(new EffectPass(camera, ao));
+
+  const gl = renderer.getContext(), output = document.querySelector('#results');
+  output.textContent = '';
+  function frame() {
+    composer.render(0);
+    const pixels = new Uint8Array(size * size * 4);
+    gl.readPixels(0, 0, size, size, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    if (gl.getError() !== gl.NO_ERROR) throw new Error('WebGL error');
+    return pixels;
+  }
+  // Compare small patches to the bare roof. A fixed sample pattern produces
+  // detached, foot-sized discs of shade even one or two metres away.
+  ao.intensity = 0;
+  const bare = frame();
+  ao.intensity = 1;
+  const scale = size * camera.projectionMatrix.elements[5] / (2 * camera.position.y);
+  for (const radius of [1, 2, 3]) {
+    ao.radius = radius;
+    const shaded = frame(), repeat = frame();
+    function ring(distance) {
+      const values = [];
+      for (let i = 0; i < 128; i++) {
+        const a = 2 * Math.PI * i / 128;
+        const x = Math.floor(size / 2 + Math.cos(a) * distance * scale);
+        const y = Math.floor(size / 2 + Math.sin(a) * distance * scale);
+        let delta = 0;
+        for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+          const j = (x + dx + (y + dy) * size) * 4;
+          delta += bare[j] - shaded[j];
+        }
+        values.push(delta / 25);
+      }
+      return values;
+    }
+    const inner = ring(0.25);
+    const contact = inner.reduce((sum, x) => sum + x, 0) / inner.length;
+    const outer = [0.6, 0.8, 1, 1.2, 1.5, 1.8].flatMap(ring);
+    const peak = Math.max(...outer);
+    const stable = shaded.every((v, i) => v === repeat[i]);
+    const pass = contact > 5 && peak < contact / 3 && stable;
+    output.textContent += `${radius} m  ${pass ? 'PASS' : 'FAIL'}  contact ${contact.toFixed(1)}, distant peak ${peak.toFixed(1)}, stable ${stable}\n`;
+  }
+  output.textContent += 'Done';
+</script>

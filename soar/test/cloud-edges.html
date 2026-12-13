@@ -8,6 +8,7 @@
   import * as THREE from 'three';
   import { Picture, createRenderer } from '../src/takram';
   import { CLEAR } from '../src/looks';
+  import { BRUSHWORK } from '../src/brushstroke';
 
   const renderer = createRenderer();
   renderer.setSize(256, 160);
@@ -20,7 +21,9 @@
   sun.position.set(0.2, 0.5, 1);
   const loaded = new Promise(resolve => { THREE.DefaultLoadingManager.onLoad = resolve; });
   const picture = new Picture(renderer, scene, camera, sun.position, '/', [
-    { min: [-550, -150, -180], max: [550, 950, 180], shape: 'ball' }
+    { min: [-550, -150, -180], max: [550, 950, 180], shape: 'ball' },
+    // A bank with many overlapping undersides, out of view for the wall tests.
+    { min: [2900, 1100, -450], max: [4100, 1610, 450], shape: 'heap' }
   ]);
   const wall = new THREE.Mesh(new THREE.PlaneGeometry(36, 110), new THREE.MeshBasicMaterial({ color: 0 }));
   wall.rotation.z = 0.2;
@@ -47,16 +50,17 @@
     picture.light(sun, sky, 10);
     const fill = sky.sh.getIrradianceAt(new THREE.Vector3(0, 1, 0), new THREE.Vector3());
     return {
-      cast: picture.cloudShadows.u('sunShare').value.clone(), fill: fill.length(),
+      cast: picture.cloudShadows.u('sunShare').value, fill: fill.length(),
+      colour: picture.cloudShadows.u('shadowSky').value.clone(),
       direct: sun.color.g * sun.intensity, exposure: renderer.toneMappingExposure,
       ao: picture.ao.uniforms.get('skyShare').value,
     };
   }
   const hard = sampleLight(1, 0), soft = sampleLight(1, 1);
   const half = sampleLight(0.5, 1), off = sampleLight(0, 1);
-  const lightOK = soft.fill > hard.fill && soft.direct < hard.direct && soft.cast.x > soft.cast.z
+  const lightOK = soft.fill > hard.fill && soft.direct < hard.direct && soft.colour.z > soft.colour.x
     && Math.abs(soft.exposure - hard.exposure) < 1e-5 && soft.ao === off.ao
-    && soft.cast.distanceTo(half.cast.multiplyScalar(2)) < 1e-6 && off.cast.length() === 0;
+    && soft.colour.equals(off.colour) && soft.cast > 0 && Math.abs(soft.cast - 2 * half.cast) < 1e-6 && off.cast === 0;
   output.textContent += `lighting controls  ${lightOK ? 'PASS' : 'FAIL'}\n`;
   sampleLight(0.62, 0.56);
   const metresPerPixel = 2 * 80 * Math.tan(camera.fov * Math.PI / 360) / 160;
@@ -212,11 +216,11 @@
   const direct = puffFrame(1400);
   bounce(CLEAR.cloudBounceAmount);
   const lit = puffFrame(1400);
-  function brightnessAt(pixels, y0) {
+  function brightnessAt(pixels, y0, weights = [0.2126, 0.7152, 0.0722]) {
     let sum = 0;
     for (let y = y0; y < y0 + 16; y++) for (let x = 108; x < 148; x++) {
       const i = 4 * (y * width + x);
-      sum += pixels[i] * 0.2126 + pixels[i + 1] * 0.7152 + pixels[i + 2] * 0.0722;
+      sum += pixels[i] * weights[0] + pixels[i + 1] * weights[1] + pixels[i + 2] * weights[2];
     }
     return sum / (16 * 40);
   }
@@ -224,6 +228,14 @@
   const upper = brightnessAt(lit, 132) - brightnessAt(direct, 132);
   const bounceOK = lower > 3 && Math.abs(upper) < 2 && brightnessAt(lit, 132) > brightnessAt(lit, 28) + 20;
   output.textContent += `bounce light  ${bounceOK ? 'PASS' : 'FAIL'}  underside +${lower.toFixed(1)}, crest ${upper.toFixed(1)}\n`;
+  // Swapping cool and warm reflected light should visibly tint the underside
+  // without recolouring the sunlit crest. Measure red relative to blue.
+  picture.clouds.setBounceColour(picture.screenColour(new THREE.Color('#ff8040'), new THREE.Color()));
+  const warm = puffFrame(1400);
+  picture.clouds.setBounceColour(picture.screenColour(new THREE.Color(CLEAR.cloudBounceColour), new THREE.Color()));
+  const tint = y => brightnessAt(warm, y, [1, 0, -1]) - brightnessAt(lit, y, [1, 0, -1]);
+  const tintOK = tint(28) > 12 && Math.abs(tint(132)) < 3 && brightnessAt(warm, 28) > brightnessAt(direct, 28);
+  output.textContent += `bounce colour  ${tintOK ? 'PASS' : 'FAIL'}  underside ${tint(28).toFixed(1)}, crest ${tint(132).toFixed(1)}\n`;
   // Only reflected light should respond. Check the actual image at both
   // endpoints and halfway through the slider with the camera held still.
   function textureChange(amount, texture, reference) {
@@ -239,6 +251,25 @@
   const textureOK = halfTexture > 0 && fullTexture > halfTexture && disabled === 0;
   output.textContent += `bounce texture  ${textureOK ? 'PASS' : 'FAIL'}  half ${halfTexture}, full ${fullTexture}, off ${disabled}\n`;
   bounce(CLEAR.cloudBounceAmount);
+  // Brushwork should be most visible in the light, even with smooth bounce.
+  // Compare absolute differences so lighter and darker strokes don't cancel.
+  const originalBrushwork = BRUSHWORK.value;
+  BRUSHWORK.value = 0;
+  const smooth = puffFrame(1400);
+  BRUSHWORK.value = 1;
+  const brushed = puffFrame(1400);
+  BRUSHWORK.value = originalBrushwork;
+  function brushChange(y0) {
+    let delta = 0;
+    for (let y = y0; y < y0 + 16; y++) for (let x = 108; x < 148; x++) {
+      const i = 4 * (y * width + x);
+      for (let k = i; k < i + 3; k++) delta += Math.abs(brushed[k] - smooth[k]);
+    }
+    return delta / (16 * 40 * 3);
+  }
+  const top = brushChange(132), base = brushChange(28);
+  const brushOK = top > 0.5 && base < top * 0.35;
+  output.textContent += `brushwork  ${brushOK ? 'PASS' : 'FAIL'}  lit ${top.toFixed(2)}, underside ${base.toFixed(2)}\n`;
   // Cross the skin in metre steps, letting the fog settle at each point.
   // Nearest-cell sampling used to cover most of the screen in a single step.
   let last = 0, jump = 0;
@@ -251,5 +282,43 @@
   }
   const smoothFog = last > 0.95 && jump < 0.1 && gl.getError() === gl.NO_ERROR;
   output.textContent += `entering cloud  ${smoothFog ? 'PASS' : 'FAIL'}  largest fog step ${jump.toFixed(3)}\n`;
+  // At this distance a few millimetres of travel are much less than a pixel.
+  // On a flat shared base, depth rounding used to swap entire patches of paint.
+  const eye = new THREE.Vector3(3920, 280, 970);
+  camera.position.copy(eye);
+  camera.lookAt(3500, 1200, 0);
+  sun.position.set(1, 0.14, 0.15);
+  picture.light(sun, sky, 10);
+  picture.render(1);
+  function bankFrame() {
+    picture.render(0);
+    const pixels = new Uint8Array(width * height * 4);
+    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    return pixels;
+  }
+  function differences(a, b, shift, tolerance) {
+    let changes = 0;
+    for (let y = 8; y < height - 8; y++) for (let x = 8; x < width - 8; x++) {
+      const i = 4 * (y * width + x);
+      if (Math.abs(a[i + 4 * shift] - b[i]) > tolerance) changes++;
+    }
+    return changes;
+  }
+  const bank = bankFrame();
+  const step = new THREE.Vector3(0.001, 0.002, -0.003);
+  let flicker = 0;
+  for (let i = 1; i <= 4; i++) {
+    camera.position.copy(eye).addScaledVector(step, i);
+    flicker = Math.max(flicker, differences(bank, bankFrame(), 0, 2));
+  }
+  // Shift the projection by one pixel and compare the same rays. An
+  // alternating screen-space coverage pattern would crawl over the cloud.
+  camera.position.copy(eye);
+  camera.setViewOffset(width, height, 1, 0, width, height);
+  const crawl = differences(bank, bankFrame(), 1, 3);
+  camera.clearViewOffset();
+  // Require enough visible contrast that an empty frame cannot pass.
+  const steady = differences(bank, bank, 1, 3) > 200 && flicker < 15 && crawl < 40 && gl.getError() === gl.NO_ERROR;
+  output.textContent += `cloud paint in motion  ${steady ? 'PASS' : 'FAIL'}  ${flicker} changed pixels, ${crawl} after a one-pixel pan\n`;
   if (output.textContent.includes('FAIL')) throw new Error(output.textContent);
 </script>

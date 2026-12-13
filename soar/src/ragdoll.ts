@@ -78,6 +78,13 @@ const JOINTS = {
 
 const TONE = 12;
 
+// Rapier membership and filter masks. All groups touch the scenery (all bits).
+// A newly released prop initially overlaps the hands, so it mustn't collide with limbs.
+const BODY_GROUP = 0x00010001;
+export const PROP_GROUP = 0x00020002;
+// Thick outer plates can overlap one another and the limbs beneath them.
+const ARMOR_GROUP = 0x00040008;
+
 const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -128,7 +135,8 @@ interface Hinge { joint: RAPIER.RevoluteImpulseJoint; kind: 'elbow' | 'knee' | '
 interface Ball { joint: RAPIER.SphericalImpulseJoint; kind: 'waist' | 'neck' | 'shoulder' | 'hip' }
 
 export class Ragdoll {
-  private rapier: RAPIER.World;
+  /** Loose objects released with the body fall against the same scenery. */
+  readonly rapier: RAPIER.World;
   private body = {} as Record<RagPart, RAPIER.RigidBody>;
   /** Whether the physics world is hers alone (to free when she's done with it). */
   private owned = true;
@@ -164,9 +172,10 @@ export class Ragdoll {
   /**
    * Built from where her joints are (world), all moving at vel (m/s) and
    * turning about her hips at spin (radians a second about each axis): the
-   * tumble she goes into. (Wait for ragdollReady first.)
+   * tumble she goes into. Bone lengths come from the pose. Scale adjusts
+   * the thickness of the colliders for larger rigs.
    */
-  constructor(world: World, at: Record<RagName, Vec3>, vel: Vec3, frame: number, spin: Vec3 = [0, 0, 0]) {
+  constructor(world: World, at: Record<RagName, Vec3>, vel: Vec3, frame: number, spin: Vec3 = [0, 0, 0], scale = 1) {
     // (Where the buildings' walls are in the physics already (solid.ts), she tumbles in that world, against them.)
     const shared = world.solid?.rapier as RAPIER.World | undefined;
     this.owned = !shared;
@@ -185,7 +194,7 @@ export class Ragdoll {
     // (Started clear of the floor under her: built with a foot or a hand in it, the engine would throw her out of it, and up.)
     {
       const floor = floorBelow(world, at.hips[0], at.hips[1] + 1, at.hips[2]);
-      const low = Math.min(...RAG_POINTS.map((n) => at[n][1])) - 0.07 - floor;
+      const low = Math.min(...RAG_POINTS.map((n) => at[n][1])) - 0.07 * scale - floor;
       if (low < 0) at = Object.fromEntries(RAG_POINTS.map((n) => [n, [at[n][0], at[n][1] - low, at[n][2]] as Vec3])) as Record<RagName, Vec3>;
     }
     // Her trunk's frame, and each part's from it.
@@ -226,7 +235,7 @@ export class Ragdoll {
       const x = square(Math.abs(y[0]) < 0.9 ? [1, 0, 0] : [0, 0, 1], y), rot = frameQuat(x, y, cross(x, y));
       const col = R.createCollider(RAPIER.ColliderDesc.capsule(Math.max(0.005, l / 2), r)
         .setTranslation(c[0], c[1], c[2]).setRotation({ x: rot[0], y: rot[1], z: rot[2], w: rot[3] })
-        .setMass(mass).setFriction(0.8).setRestitution(0), b);
+        .setCollisionGroups(BODY_GROUP).setMass(mass).setFriction(0.8).setRestitution(0), b);
       this.mine.add(col.handle);
     };
     /** A world point in a body's own frame. */
@@ -236,19 +245,19 @@ export class Ragdoll {
     // Her trunk: a pelvis and a chest, jointed at her waist; her head on her neck.
     const hipGap = len(l1), shoulderGap = len(l0);
     const pelvis = make('pelvis', at.hips, trunk, mid(at.hips, at.chest));
-    capsule(pelvis, [0, 0, 0], into('pelvis', at.hips, at.chest), 0.11, MASS.pelvis * 0.5);
-    capsule(pelvis, into('pelvis', at.hips, at.upperLegL), into('pelvis', at.hips, at.upperLegR), 0.1, MASS.pelvis * 0.5);
+    capsule(pelvis, [0, 0, 0], into('pelvis', at.hips, at.chest), 0.11 * scale, MASS.pelvis * 0.5);
+    capsule(pelvis, into('pelvis', at.hips, at.upperLegL), into('pelvis', at.hips, at.upperLegR), 0.1 * scale, MASS.pelvis * 0.5);
     const chest = make('chest', at.chest, trunk, mid(at.chest, at.neck));
-    capsule(chest, [0, 0, 0], into('chest', at.chest, at.neck), 0.115, MASS.chest * 0.5);
+    capsule(chest, [0, 0, 0], into('chest', at.chest, at.neck), 0.115 * scale, MASS.chest * 0.5);
     {
       // (Across her shoulders, just inside the joints.)
-      const a = into('chest', at.chest, at.upperArmL), b = into('chest', at.chest, at.upperArmR), k = Math.max(0, 1 - 0.14 / shoulderGap) / 2;
-      capsule(chest, [a[0] * (0.5 + k) + b[0] * (0.5 - k), a[1] - 0.03, a[2]], [b[0] * (0.5 + k) + a[0] * (0.5 - k), b[1] - 0.03, b[2]], 0.09, MASS.chest * 0.5);
+      const a = into('chest', at.chest, at.upperArmL), b = into('chest', at.chest, at.upperArmR), k = Math.max(0, 1 - 0.14 * scale / shoulderGap) / 2;
+      capsule(chest, [a[0] * (0.5 + k) + b[0] * (0.5 - k), a[1] - 0.03 * scale, a[2]], [b[0] * (0.5 + k) + a[0] * (0.5 - k), b[1] - 0.03 * scale, b[2]], 0.09 * scale, MASS.chest * 0.5);
     }
     const head = make('head', at.neck, frameQuat(headLeft, headUp, cross(headLeft, headUp)), at.head);
     {
       const h = into('head', at.neck, at.head), c = into('head', at.neck, at.crown);
-      capsule(head, h, mid(h, c), Math.max(0.09, len(sub(c, h)) * 0.55), MASS.head);
+      capsule(head, h, mid(h, c), Math.max(0.09 * scale, len(sub(c, h)) * 0.55), MASS.head);
     }
     for (const n of ['hips', 'upperLegL', 'upperLegR'] as const) ride(n, 'pelvis', at.hips);
     for (const n of ['chest', 'neck', 'upperArmL', 'upperArmR'] as const) ride(n, 'chest', at.chest);
@@ -270,10 +279,10 @@ export class Ragdoll {
     for (const s of ['L', 'R'] as const) {
       const [qu, qf] = limb(at[`upperArm${s}`], at[`lowerArm${s}`], at[`hand${s}`], false);
       const upper = make(`upperArm${s}`, at[`upperArm${s}`], qu, mid(at[`upperArm${s}`], at[`lowerArm${s}`]));
-      capsule(upper, [0, 0, 0], into(`upperArm${s}`, at[`upperArm${s}`], at[`lowerArm${s}`]), 0.048, MASS.upperArm);
+      capsule(upper, [0, 0, 0], into(`upperArm${s}`, at[`upperArm${s}`], at[`lowerArm${s}`]), 0.048 * scale, MASS.upperArm);
       const fore = make(`forearm${s}`, at[`lowerArm${s}`], qf, mid(at[`lowerArm${s}`], at[`hand${s}`]));
       // (Her forearm and hand as one: to her fingers' roots.)
-      capsule(fore, [0, 0, 0], into(`forearm${s}`, at[`lowerArm${s}`], at[`middle1${s}`]), 0.042, MASS.forearm);
+      capsule(fore, [0, 0, 0], into(`forearm${s}`, at[`lowerArm${s}`], at[`middle1${s}`]), 0.042 * scale, MASS.forearm);
       ride(`lowerArm${s}`, `upperArm${s}`, at[`upperArm${s}`]);
       ride(`hand${s}`, `forearm${s}`, at[`lowerArm${s}`]); ride(`middle1${s}`, `forearm${s}`, at[`lowerArm${s}`]);
       this.balls.push({ joint: join('ball', 'chest', `upperArm${s}`, at[`upperArm${s}`]), kind: 'shoulder' });
@@ -282,13 +291,13 @@ export class Ragdoll {
       const [qt, qs, kneeAxis] = limb(at[`upperLeg${s}`], at[`lowerLeg${s}`], at[`foot${s}`], true);
       const thigh = make(`thigh${s}`, at[`upperLeg${s}`], qt, mid(at[`upperLeg${s}`], at[`lowerLeg${s}`]));
       // (No thicker than leaves her thighs clear of each other at the hips.)
-      capsule(thigh, [0, 0, 0], into(`thigh${s}`, at[`upperLeg${s}`], at[`lowerLeg${s}`]), Math.min(0.07, hipGap * 0.42), MASS.thigh);
+      capsule(thigh, [0, 0, 0], into(`thigh${s}`, at[`upperLeg${s}`], at[`lowerLeg${s}`]), Math.min(0.07 * scale, hipGap * 0.42), MASS.thigh);
       const shin = make(`shin${s}`, at[`lowerLeg${s}`], qs, mid(at[`lowerLeg${s}`], at[`foot${s}`]));
-      capsule(shin, [0, 0, 0], into(`shin${s}`, at[`lowerLeg${s}`], at[`foot${s}`]), 0.055, MASS.shin);
+      capsule(shin, [0, 0, 0], into(`shin${s}`, at[`lowerLeg${s}`], at[`foot${s}`]), 0.055 * scale, MASS.shin);
       // Her foot: toes along its z, hinged at the ankle about the knee's axis.
       const toes = unit(sub(at[`toe${s}`], at[`foot${s}`])), fx = square(kneeAxis, toes);
       const foot = make(`foot${s}`, at[`foot${s}`], frameQuat(fx, cross(toes, fx), toes), mid(at[`foot${s}`], at[`toe${s}`]));
-      capsule(foot, [0, 0, 0], into(`foot${s}`, at[`foot${s}`], at[`toe${s}`]), 0.05, MASS.foot);
+      capsule(foot, [0, 0, 0], into(`foot${s}`, at[`foot${s}`], at[`toe${s}`]), 0.05 * scale, MASS.foot);
       ride(`lowerLeg${s}`, `thigh${s}`, at[`upperLeg${s}`]); ride(`foot${s}`, `shin${s}`, at[`lowerLeg${s}`]); ride(`toe${s}`, `foot${s}`, at[`foot${s}`]);
       this.balls.push({ joint: join('ball', 'pelvis', `thigh${s}`, at[`upperLeg${s}`]), kind: 'hip' });
       this.hinges.push({ joint: join('hinge', `thigh${s}`, `shin${s}`, at[`lowerLeg${s}`]), kind: 'knee' }, { joint: join('hinge', `shin${s}`, `foot${s}`, at[`foot${s}`]), kind: 'ankle' });
@@ -309,7 +318,39 @@ export class Ragdoll {
   /** Which side a ball joint is on (they're made waist, neck, then left shoulder, left hip, right shoulder, right hip). */
   private sideOf(i: number): 'L' | 'R' { return i < 4 ? 'L' : 'R'; }
 
+  /** Pad the contact with scenery without changing the mass or pushing joints apart. */
+  armor(point: RagName, radius: number) {
+    const { part, local } = this.at[point];
+    const shape = RAPIER.ColliderDesc.ball(radius).setTranslation(...local)
+      .setMass(0).setFriction(0.8).setCollisionGroups(ARMOR_GROUP);
+    this.mine.add(this.rapier.createCollider(shape, this.body[part]).handle);
+  }
+
+  /** Let a limb move independently of the initial motion of the whole body. */
+  impulse(part: RagPart, [x, y, z]: Vec3) {
+    this.body[part].applyImpulse({ x, y, z }, true);
+  }
+
   step(frame: number) {
+    this.beforeStep(frame);
+    this.rapier.step();
+    this.afterStep();
+  }
+
+  /** All the bodies in the city share one physics clock. On the block map each has its own world. */
+  static stepAll(frame: number, dolls: readonly Ragdoll[]) {
+    if (dolls.length === 0) return;
+    if (dolls.length === 1) return dolls[0].step(frame);
+    const worlds = new Set<RAPIER.World>();
+    for (const doll of dolls) {
+      doll.beforeStep(frame);
+      worlds.add(doll.rapier);
+    }
+    for (const world of worlds) world.step();
+    for (const doll of dolls) doll.afterStep();
+  }
+
+  private beforeStep(frame: number) {
     this.shape(frame);
     this.rapier.timestep = frame;
     // (Where every part was before the step: she's drawn between that and now, like everything else.)
@@ -319,7 +360,9 @@ export class Ragdoll {
     }
     const t = this.body.pelvis.translation();
     this.wasAt = [t.x, t.y, t.z];
-    this.rapier.step();
+  }
+
+  private afterStep() {
     this.cache = null;
     this.listenForImpacts();
   }

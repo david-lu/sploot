@@ -94,7 +94,10 @@ function chainWeights(p) {
 }
 
 // Seven long sections at the back, each free to bend at eight joints.
-// The roots sit under the shorter layers, with the ends fanned across her back.
+// Shorten the hanging length of both the hair and its rig from the same
+// root. Keep the crown and the clearance behind the shawl unchanged.
+const backRootY = 3.94;
+const backHairY = y => y < backRootY ? lerp(backRootY, y, 0.7) : y;
 const longHair = [];
 const bind = Array.from(ibmAll);
 for (let i = -3; i <= 3; i++) {
@@ -102,7 +105,7 @@ for (let i = -3; i <= 3; i++) {
   let parent = node('head');
   for (let j = 0; j <= 8; j++) {
     const u = j / 8;
-    const pos = [side * lerp(0.206, 0.22, u), lerp(3.94, 2.18 + 0.188 * side ** 2, u),
+    const pos = [side * lerp(0.206, 0.22, u), lerp(backRootY, backHairY(2.18 + 0.188 * side ** 2), u),
       lerp(-0.351 + 0.081 * side ** 2, -0.553, smooth(0, 0.49, u))];
     const id = g.nodes.length;
     g.nodes.push({ name: 'hair_Long' + (i + 3) + '_' + (j === 8 ? 'end' : j), translation: sub(pos, worldAt(parent)) });
@@ -254,38 +257,45 @@ function merge(...ds) {
   return { P: Float32Array.from(o.P), N: Float32Array.from(o.N), UV: Float32Array.from(o.UV), J: Uint16Array.from(o.J), W: Float32Array.from(o.W), I: Uint32Array.from(o.I) };
 }
 
-// Four variations of a silver lock, plus a darker strip for the hair
-// underneath. The pencil strokes run down each strip from root to tip.
-const hairStrips = 4;
+// Paint from roots to ends. Each lock gets an off-centre plane of
+// shadow, a broken sweep of chalk and a few fine graphite strokes.
+// The darker top strip covers the scalp seen between moving sections.
+const hairStrips = 6;
 function hairColour() {
-  const strip = 192, width = strip * hairStrips, height = 640;
+  const strip = 176, width = strip * hairStrips, height = 704;
   const px = new Uint8Array(width * height * 3);
   for (let x = 0; x < width; x++) {
-    const u = (x % strip + 0.5) / strip, phase = 1.82 * Math.floor(x / strip);
-    const edge = smooth(0.18, 0.49, Math.abs(u - 0.5));
+    const phase = Math.floor(x / strip) * 2.39;
+    const u = (x % strip + 0.5) / strip;
     for (let y = 0; y < height; y++) {
-      const v = (y / height - 0.22) / 0.76;
-      const fibre = u + 0.012 * Math.sin(v * 6 + 3 * u + phase) + 0.0015 * Math.cos(v * 30 + u * 7);
-      const pencil = 0.036 * Math.cos(74 * fibre + phase) + 0.023 * Math.sin(288 * fibre - phase)
-        + 0.021 * Math.cos(511 * fibre + Math.sin(v * 21)) + 0.031 * Math.sin(28 * fibre + 7 * v);
-      const root = smooth(0, 0.32, v);
-      const stripe = 0.11 * Math.exp(-(((v - 0.32 + 0.028 * Math.sin(phase + 3 * u)) / 0.12) ** 2));
-      let value = 0.68 + root * 0.19 + stripe - 0.19 * edge + pencil;
-      // A few long passes with a sharpened pencil and a brighter return.
-      for (let k = 0; k < 9; k++) {
-        const centre = 0.5 + 0.29 * Math.sin(phase + 2.62 * k);
-        const t = (v - centre) / (0.18 + 0.17 * Math.cos(2.15 * k + phase) ** 2);
-        const pressure = smooth(1, 0.2, Math.abs(t));
-        if (!pressure) continue;
-        const path = 0.075 + 0.105 * k + 0.038 * Math.sin(4 * k + phase + t);
-        const d = Math.abs(fibre - path);
-        value += (k % 3 === 1 ? 0.27 : -0.26) * smooth(0.009 * pressure, 0, d) * pressure;
+      const t = (y / height - 0.22) / 0.76;
+      const grit = Math.sin(x * 171.4 + y * 53.1) * 43758.54 % 1;
+      const f = u + 0.043 * Math.sin(5 * t + phase + u * 2) + 0.004 * Math.sin(12 * t - phase + u * 34);
+      const edge = Math.min(u, 1 - u);
+      const cut = 0.22 + 0.1 * Math.sin(7 * t + phase) + 0.025 * Math.sin(14 * t);
+      const stroke = Math.sin(f * 66 + phase) + 0.6 * Math.sin(f * 180 + 2 * phase);
+      const shade = smooth(cut - 0.02, cut, f + 0.014 * stroke + 0.006 * grit);
+      const flick = t + 0.11 * f + 0.03 * stroke + 0.015 * grit;
+      const chalk = smooth(0.28, 0.32, flick) * smooth(0.48, 0.43, flick);
+      let value = 162 + 41 * shade + 34 * chalk + 4 * stroke + 5 * grit;
+      value -= 42 * smooth(0.21, 0.03, edge) + 32 * smooth(0.21, 0, t);
+      // Broken, overlapping strokes with a pointed exit. Warm white
+      // along the lit edge and a thin darker mark in the same direction.
+      for (let k = 0; k < 11; k++) {
+        const a = phase + 2.17 * k;
+        const d = (t - 0.5 - 0.29 * Math.sin(a)) / (0.32 + 0.15 * Math.cos(a));
+        if (Math.abs(d) >= 1) continue;
+        const pressure = 1 - d * d;
+        const path = 0.055 + 0.087 * k + 0.06 * Math.sin(3 * d + a) + 0.0015 * grit;
+        const w = (k % 3 === 0 ? 0.022 : 0.01) * pressure;
+        const pencil = smooth(w + 0.004, w * 0.38, Math.abs(f - path));
+        value += (k % 3 === 0 ? 54 : -88) * pencil * pressure;
       }
-      if (v < 0) value = 0.55 + pencil;
-      const offset = 3 * (y * width + x);
-      px[offset] = Math.min(255, 221 * value);
-      px[offset + 1] = Math.min(255, 224 * value + 5);
-      px[offset + 2] = Math.min(255, 226 * value + 12);
+      if (t < 0) value = 117 + 6 * stroke + 6 * grit;
+      const i = 3 * (y * width + x);
+      px[i] = Math.max(30, Math.min(255, value - 6));
+      px[i + 1] = Math.max(33, Math.min(255, value + 1));
+      px[i + 2] = Math.max(41, Math.min(255, value + 9));
     }
   }
   return pngEncode(width, height, 3, px);
@@ -704,19 +714,21 @@ const hair = mesh(), scalp = mesh();
 // the scalp before the ends turn away from the cheeks or the shoulders.
 {
   let nextStrip = 0;
-  function lock(path, width, depth, taper, weights = chainWeights) {
+  // Each layer specifies the start and end along its parent, then
+  // breadth and sideways sweep in half-widths, and lift in half-depths.
+  function lock(path, width, depth, taper, layers, weights = chainWeights, fitY = y => y) {
     const strip = nextStrip++ % hairStrips;
-    const steps = (path.length - 1) * 4, sides = 20;
+    const steps = (path.length - 1) * 5;
     // Fit the crown to the head and draw the longer sections closer
     // together as they reach the narrower part of the shawl.
     const fitted = path.map(([x, y, z]) => {
       const crown = smooth(3.58, 4.26, y);
       const fall = smooth(3.84, 3.23, y);
-      return [x * (0.817 - 0.072 * fall), HAIRS.wide + (y - HAIRS.wide) * (0.92 - 0.15 * crown),
+      return [x * (0.817 - 0.072 * fall), fitY(HAIRS.wide + (y - HAIRS.wide) * (0.92 - 0.15 * crown)),
         ZH + (z - ZH) * lerp(z > 0 ? 0.934 : 0.82, 1, fall)];
     });
     width *= 0.78;
-    depth *= 0.64;
+    depth *= 0.54;
     const centre = (t) => {
       const u = t * (path.length - 1), i = Math.floor(u), x = u - i;
       const p = (k) => fitted[Math.max(0, Math.min(path.length - 1, i + k))];
@@ -725,13 +737,14 @@ const hair = mesh(), scalp = mesh();
         return b + 0.5 * x * (c - a + x * (2 * a - 5 * b + 4 * c - d + x * (3 * (b - c) + d - a)));
       });
     };
-    let prev, wide, prevCentre;
+    // The smaller sections peel away from the same curve. Sample the
+    // moving frame once so their roots and tips follow the same bones.
+    const frames = [];
+    let wide;
     for (let i = 0; i <= steps; i++) {
       const t = i / steps, p = centre(t);
       const tangent = unit(sub(centre(Math.min(1, t + 0.005)), centre(Math.max(0, t - 0.005))));
       const radial = [p[0], Math.max(0, p[1] - HAIRS.wide), p[2] - ZH];
-      // Transport the last section around the bend, gradually realigning
-      // its broad side to the scalp.
       let across = unit(cross(tangent, radial));
       if (wide) {
         if (dot(across, wide) < 0) across = scale(across, -1);
@@ -739,37 +752,57 @@ const hair = mesh(), scalp = mesh();
       }
       const normal = unit(cross(across, tangent));
       wide = unit(cross(tangent, normal));
-      const r = (0.42 + 0.58 * smooth(0, 0.16, t)) * (1 - smooth(taper, 1, t)) ** 0.57;
-      const ring = [];
-      for (let j = 0; j < sides; j++) {
-        const a = j / sides * Math.PI * 2;
-        const offset = add3(scale(wide, width * Math.sin(a)), scale(normal, depth * Math.cos(a)));
-        const q = add3(p, scale(offset, r));
-        // Keep each strand at one U across every ring. V follows the
-        // sweep even where the fringe turns sideways over the forehead.
-        const u = (strip + 0.5 + 0.48 * Math.sin(a)) / hairStrips;
-        ring.push(hair.add(q, [u, 0.22 + 0.76 * t], weights(p, q)));
-      }
-      if (prev) for (let j = 0; j < sides; j++) {
-        const k = (j + 1) % sides;
-        const outward = sub(scale(add3(hair.pos(prev[j]), hair.pos(prev[k])), 0.5), prevCentre);
-        if (i === steps) hair.tri(prev[j], prev[k], ring[j], outward);
-        else hair.quad(prev[j], prev[k], ring[k], ring[j], outward);
-      }
-      prevCentre = p;
-      prev = ring;
+      const r = (0.42 + 0.58 * smooth(0, 0.16, t)) * (1 - smooth(taper, 1, t)) ** 0.78;
+      frames.push({ p, normal, wide, r });
     }
+
+    // A broad section with a blade of hair breaking off near the end,
+    // and occasional finer strands that describe the outside silhouette.
+    function section(first, last, breadth, drift, lift, stripIndex) {
+      const main = breadth === 1;
+      const sides = main ? 16 : 8;
+      const start = Math.round(first * steps), end = Math.round(last * steps);
+      let prev, prevCentre;
+      for (let i = start; i <= end; i++) {
+        const { p, normal, wide, r } = frames[i];
+        const t = (i - start) / (end - start);
+        const arch = Math.sin(Math.PI * t);
+        const extent = main ? r : breadth * (0.04 + arch ** 0.84) * (1.26 - 0.96 * t);
+        const spread = drift * (0.16 + 0.68 * arch + 0.4 * t);
+        const rise = lift * (0.22 + 0.66 * arch + 0.32 * t);
+        const mid = add3(p, add3(scale(wide, width * spread), scale(normal, depth * rise)));
+        const ring = [];
+        for (let j = 0; j < sides; j++) {
+          const a = j / sides * Math.PI * 2;
+          const across = Math.sin(a);
+          const offset = add3(scale(wide, width * across), scale(normal, depth * Math.cos(a)));
+          const q = i === end ? mid : add3(mid, scale(offset, extent));
+          const u = (stripIndex + 0.5 + 0.48 * across) / hairStrips;
+          ring.push(hair.add(q, [u, 0.22 + 0.76 * t], weights(p, q)));
+        }
+        if (prev) for (let j = 0; j < sides; j++) {
+          const k = (j + 1) % sides;
+          const out = sub(scale(add3(hair.pos(prev[j]), hair.pos(prev[k])), 0.5), prevCentre);
+          if (i === end) hair.tri(prev[j], prev[k], ring[j], out);
+          else hair.quad(prev[j], prev[k], ring[k], ring[j], out);
+        }
+        prevCentre = mid;
+        prev = ring;
+      }
+    }
+    section(0, 1, 1, 0, 0, strip);
+    for (const [i, s] of layers.entries()) section(...s, (strip + i + 2) % hairStrips);
   }
 
-  // The seven sections flow from the crown to a shallow V at the hips.
+  // The seven sections flow from the crown to a shallow V on her back.
   // Share the motion of neighbouring chains across each section so a turn
   // fans out the tips without opening gaps at the roots.
   longHair.forEach((_, i) => {
     const side = (i - 3) / 3, a = Math.abs(side);
     const weights = (p, q) => {
-      const w = smooth(4.04, 3.61, p[1]);
+      const w = smooth(4.04, backHairY(3.61), p[1]);
       // End the head blend before mixing chains so each vertex uses at most four joints.
-      const mix = Math.min(0.46, 4 * Math.abs(q[0] - p[0])) * smooth(3.61, 3.34, p[1]);
+      const mix = Math.min(0.46, 4 * Math.abs(q[0] - p[0])) * smooth(backHairY(3.61), backHairY(3.34), p[1]);
       const along = (j, fraction) => {
         const bones = longHair[j];
         const u = Math.max(0, Math.min(8, 8 * (bones[0].pos[1] - p[1]) / (bones[0].pos[1] - bones[8].pos[1])));
@@ -780,6 +813,10 @@ const hair = mesh(), scalp = mesh();
       if (!longHair[next] || !mix) return [[joint('head'), 1 - w], ...along(i, w)];
       return [[joint('head'), 1 - w], ...along(i, w * (1 - mix)), ...along(next, w * mix)];
     };
+    // Alternate the bends below the shoulders and let each lock end
+    // at a different height, keeping the outer tips swept down.
+    const drift = Math.sin(i * 2.4 - 1.2);
+    const end = [0.217, 0.09, 0.165, 0, 0.083, 0.24, 0.186][i];
     const path = [
       [-0.05 + 0.054 * side, 4.287, 0.01],
       [-0.033 + 0.122 * side, 4.34 - 0.023 * a, -0.132],
@@ -788,39 +825,49 @@ const hair = mesh(), scalp = mesh();
       [0.345 * side, 3.87, -0.521 + 0.144 * a ** 2],
       [0.319 * side, 3.62, -0.508 + 0.098 * a ** 2],
       [0.305 * side, 3.39, -0.531 + 0.06 * a ** 2],
-      [0.308 * side, 3.12, -0.573 + 0.03 * a ** 2],
-      [0.322 * side, 2.81, -0.621 + 0.032 * a ** 2],
-      [0.332 * side - 0.024, 2.52 + 0.16 * a, -0.613 + 0.041 * a ** 2],
-      [0.307 * side - 0.012, 2.24 + 0.271 * a, -0.591 + 0.025 * a],
-      [0.313 * side + 0.043 * (1 - a) + 0.071 * side ** 5, 2.025 + 0.36 * a ** 1.35, -0.61 + 0.027 * a],
+      [0.308 * side + 0.019 * drift, 3.12, -0.573 + 0.03 * a ** 2],
+      [0.322 * side + 0.021 * drift, 2.81, -0.621 + 0.032 * a ** 2],
+      [0.332 * side - 0.024 - 0.024 * drift, 2.52 + 0.16 * a, -0.613 + 0.041 * a ** 2],
+      [0.307 * side - 0.012 - 0.026 * drift, 2.24 + 0.25 * a, -0.591 + 0.025 * a],
+      [0.326 * side + 0.041 * (1 - a) + 0.064 * side ** 5 + 0.029 * drift, 2.025 + end, -0.61 + 0.027 * a],
     ];
-    lock(path, 0.106, 0.063, 0.67, weights);
+    const layers = [[0.31, 0.88 + 0.06 * drift, 0.3, 0.85 * (i % 2 ? 1 : -1), 1.22]];
+    if (i === 1 || i === 5) layers.push([0.14, 0.76 + 0.06 * side, 0.51, -1.28 * side, 1.36]);
+    if (i === 3) layers.push([0.28, 0.8, 0.47, 0.94, 1.38]);
+    if (a === 1) layers.push([0.31, 0.79 + 0.045 * side, 0.077, side * 1.43, 0.69]);
+    lock(path, 0.106, 0.063, 0.65 + 0.045 * drift, layers, weights, backHairY);
   });
 
   for (const sign of [-1, 1]) {
-    const sweep = (path, width, depth, taper) =>
-      lock(path.map(([x, y, z]) => [sign * x, y, z]), width, depth, taper);
+    const sweep = (path, width, depth, taper, layers) =>
+      lock(path.map(([x, y, z]) => [sign * x, y, z]), width, depth, taper, layers);
     // The sides tuck behind the ears and merge into the longer layers.
     sweep([[0.01,4.306,-0.029],[0.192,4.294,-0.089],[0.332,4.154,-0.149],
-      [0.371,3.97,-0.19],[0.369,3.746,-0.223],[0.369,3.605,-0.264],
-      [0.393,3.491,-0.332]], 0.168, 0.065, 0.51);
+      [0.371,3.97,-0.19],[0.365,3.768,-0.22],[0.373,3.619,-0.291],
+      [0.401,3.506,-0.389]], 0.168, 0.065, 0.48,
+      [[0.34, 0.89, 0.31, -0.81 * sign, 1.31]]);
     sweep([[0.02,4.297,0.013],[0.181,4.293,0.051],[0.33,4.154,0.01],
-      [0.378,3.98,-0.003],[0.398,3.747,-0.017],[0.405,3.586,-0.048],
-      [0.409,3.514,-0.093]], 0.147, 0.062, 0.56);
+      [0.38,3.98,0.008],[0.4,3.755,-0.013],[0.403,3.619,-0.07],
+      [0.42,3.514,-0.174]], 0.147, 0.062, 0.52,
+      [[0.23, 0.91, 0.28, 0.48 * sign, 1.1], [0.31, 0.83, 0.064, -0.74 * sign, 1.13]]);
     // One long point frames each cheek.
     sweep([[0.189,4.192,0.114],[0.277,4.079,0.127],[0.321,3.938,0.149],
-      [0.335,3.766,0.153],[0.308,3.565,0.168],[0.27,3.444,0.183],
-      [0.284,3.397,0.216]], 0.086, 0.049, 0.45);
+      [0.33,3.766,0.15],[0.29,3.565,0.167],[0.272,3.471,0.19],
+      [0.303,3.412 + 0.024 * sign,0.22]], 0.081, 0.046, 0.47,
+      [[0.11, 0.89, 0.3, -0.92 * sign, 0.96], [0.24, 0.82, 0.08, 0.74 * sign, 0.87]]);
   }
 
   // A high swept part on her right with a lower, shorter point over the brow.
-  lock([[-0.149,4.226,0.049],[-0.052,4.323,0.098],[0.093,4.342,0.146],
+  lock([[-0.149,4.226,0.049],[-0.048,4.317,0.096],[0.095,4.323,0.144],
     [0.215,4.244,0.196],[0.297,4.102,0.201],[0.388,3.987,0.164],
-    [0.448,3.917,0.109]], 0.162, 0.078, 0.52);
-  lock([[-0.126,4.202,0.06],[-0.095,4.286,0.165],[0.014,4.234,0.243],
-    [0.134,4.103,0.304],[0.222,4.031,0.291],[0.329,3.995,0.238]], 0.092, 0.049, 0.43);
-  lock([[-0.039,4.26,0.082],[-0.166,4.306,0.122],[-0.259,4.205,0.178],
-    [-0.314,4.064,0.194],[-0.363,3.947,0.158],[-0.429,3.859,0.096]], 0.137, 0.067, 0.47);
+    [0.473,3.936,0.103]], 0.162, 0.078, 0.46,
+    [[0.14, 0.89, 0.32, -0.71, 1.05], [0.17, 0.88, 0.084, -0.73, 1.34]]);
+  lock([[-0.152,4.203,0.063],[-0.094,4.296,0.169],[0.014,4.234,0.243],
+    [0.134,4.103,0.304],[0.222,4.031,0.291],[0.315,3.986,0.248]], 0.092, 0.049, 0.45,
+    [[0.13, 0.9, 0.22, 0.9, 1.1], [0.23, 0.78, 0.07, 1.21, 1.17]]);
+  lock([[-0.034,4.257,0.086],[-0.162,4.307,0.139],[-0.259,4.205,0.178],
+    [-0.314,4.064,0.194],[-0.363,3.947,0.158],[-0.452,3.879,0.088]], 0.137, 0.067, 0.45,
+    [[0.09, 0.86, 0.3, -0.67, 1.15], [0.25, 0.91, 0.07, -0.95, 1.15]]);
 }
 
 // ---- Her right hand: her left, mirrored (her own right is gloved).

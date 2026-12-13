@@ -9,7 +9,9 @@
   // tolerance used to keep pencil marks on uneven concrete.
   import * as THREE from 'three';
   import { City, SATURATION } from '../src/city';
+  import { surfaceShadows } from '../src/shadowColour';
   import { Picture, createRenderer, EDGE_LAYER } from '../src/takram';
+  import { SOLDIER_LAYER } from '../src/actorShadows';
 
   const renderer = createRenderer();
   renderer.setSize(320, 200);
@@ -29,6 +31,7 @@
     { min: [1000, 1000, 1000], max: [1100, 1100, 1100], shape: 'ball' }
   ]);
   const roof = new THREE.Mesh(new THREE.PlaneGeometry(8, 8), new THREE.MeshLambertMaterial({ color: 0x696969 }));
+  roof.material.onBeforeCompile = surfaceShadows;
   roof.rotation.x = -Math.PI / 2;
   const player = new THREE.MeshBasicMaterial({ color: 0x102e55 });
   const caster = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.45, 0.5), player);
@@ -116,8 +119,8 @@
   city.setEdgeStyle(true, 8, 0, 0);
   city.setEdgeColour(picture.screenColour(new THREE.Color('#ff3414'), new THREE.Color()));
 
-  function frame(shadow, ink) {
-    picture.playerAt(0, 0, 0, shadow);
+  function frame(shadow, ink, soldiers = false) {
+    picture.playerAt(0, 0, 0, shadow, soldiers);
     lines.visible = ink;
     picture.render(0);
     const pixels = new Uint8Array(gl.drawingBufferWidth * gl.drawingBufferHeight * 4);
@@ -153,6 +156,77 @@
     }
     const pass = covered > 15 && darkened >= 0.9 * covered && leaks === 0 && restored > 15;
     output.textContent += `${ratio}×  ${pass ? 'PASS' : 'FAIL'}  ${darkened}/${covered} shaded, ${leaks} leaks, ${restored} visible after moving\n`;
+  }
+  // Hold the same patch of roof in frame while moving through the three
+  // soldier shadow ranges. The soldier must move its shadow even when the
+  // camera and sun stay put. Nessa's tile remains live throughout.
+  renderer.setPixelRatio(1);
+  const soldier = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.3, 0.9), player);
+  soldier.layers.enable(SOLDIER_LAYER);
+  scene.add(soldier);
+  function frameRoof(distance) {
+    camera.position.y = distance;
+    camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(1.6 / distance));
+    camera.updateProjectionMatrix();
+  }
+  for (const distance of [4, 40, 160]) {
+    frameRoof(distance);
+    soldier.position.set(0, 1, -0.8);
+    const off = frame(true, false), first = frame(true, false, true);
+    soldier.position.z = 0.8;
+    const second = frame(true, false, true);
+    const patch = (pixels, y) => {
+      let sum = 0;
+      for (let i = y - 8; i < y + 8; i++) for (let x = 90; x < 106; x++) sum += pixels[(x + i * 320) * 4];
+      return sum / 256;
+    };
+    const a = patch(off, 150) - patch(first, 150), b = patch(off, 50) - patch(second, 50);
+    const stale = Math.abs(patch(off, 150) - patch(second, 150));
+    const pass = a > 4 && b > 4 && stale < 2;
+    output.textContent += `${distance} m  ${pass ? 'PASS' : 'FAIL'}  soldier shadow ${a.toFixed(1)} / ${b.toFixed(1)}, trail ${stale.toFixed(1)}\n`;
+  }
+  // Keep the same patch under the player's shadow in frame. Turn only its
+  // normals away from the sun to measure a shaded ledge of identical paint.
+  picture.ao.intensity = 0;
+  picture.shadowTint.set('#96b6f6');
+  picture.lightSoftness = 0.56;
+  picture.light(sun, sky, 10);
+  roof.material.color.set('#bea37c');
+  function sampleShade(distance) {
+    frameRoof(distance);
+    function patch(wall, cast) {
+      const normals = roof.geometry.attributes.normal;
+      for (let i = 0; i < normals.count; i++) normals.setXYZ(i, wall ? -1 : 0, 0, wall ? 0 : 1);
+      normals.needsUpdate = true;
+      const pixels = frame(cast, false), rgb = [0, 0, 0];
+      for (let y = 96; y < 104; y++) for (let x = 94; x < 102; x++) {
+        for (let c = 0; c < 3; c++) rgb[c] += pixels[4 * (x + y * 320) + c] / 64;
+      }
+      return rgb;
+    }
+    return { sun: patch(false, false), cast: patch(false, true), wall: patch(true, false) };
+  }
+  const samples = [4, 132, 260].map(sampleShade);
+  roof.material.color.set('#7897b0');
+  const cool = sampleShade(4);
+  const warmth = ([r, , b]) => r - b;
+  for (const kind of ['wall', 'cast']) {
+    // After tone mapping, warm shade should stay warm up close and cool
+    // progressively. Blue paint should also retain its own hue up close.
+    const [near, mid, far] = samples.map(s => warmth(s[kind]));
+    const darker = [samples[0], cool].every(s => s[kind].every((v, c) => v < s.sun[c] - 5));
+    const pass = darker && near > 0.8 * warmth(samples[0].sun) && warmth(cool[kind]) < -10
+      && near > mid + 10 && mid > far + 10 && far < warmth(samples[2].sun) - 15;
+    output.textContent += `${pass ? 'PASS' : 'FAIL'}  ${kind} shadow at 4, 132 and 260 m (red minus blue)  ${[near, mid, far].map(Math.round).join(', ')}\n`;
+  }
+  // Multiplying by blue cannot add blue to a texture with a zero blue channel.
+  // A distant shadow should do so even after subtracting the haze on the lit paint.
+  roof.material.color.set('#ac6200');
+  const foreground = sampleShade(4), background = sampleShade(260);
+  for (const kind of ['wall', 'cast']) {
+    const blue = s => s[kind][2] - s.sun[2];
+    const pass = blue(foreground) < 5 && blue(background) > 10;
+    output.textContent += `${pass ? 'PASS' : 'FAIL'}  ${kind} overlay on ochre (added blue)  ${blue(foreground).toFixed(1)}, ${blue(background).toFixed(1)}\n`;
   }
   output.textContent += 'Done';
 </script>

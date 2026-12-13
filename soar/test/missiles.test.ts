@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BLAST_RADIUS, Gunners, LOCK_TIME, MISSILE_COST, MISSILE_FUEL, MISSILE_PACE, MISSILE_RADIUS, MISSILE_SLOWEST, ROCKET_EVERY, type Target } from '../src/npcs';
+import { BLAST_RADIUS, Gunners, LOCK_TIME, MISSILE_COST, MISSILE_FUEL, MISSILE_PACE, MISSILE_RADIUS, MISSILE_SLOWEST, MISSILE_TRACK_TIME, ROCKET_EVERY, type Target } from '../src/npcs';
 import type { Block, World } from '../src/world';
 import { DT, empty, world } from './helpers';
 
@@ -62,6 +62,22 @@ describe('the missile soldiers', () => {
     expect(Math.hypot(...m.vel)).toBeLessThan(Math.hypot(...t.vel) * MISSILE_PACE * 1.05);
     // (Its sharpest turn: no tighter than its radius.)
     expect(1 / turned).toBeGreaterThan(MISSILE_RADIUS * 0.98);
+  });
+
+  it('loses her after a few seconds and keeps its course and speed when she turns away', () => {
+    const g = rocket();
+    const t: Target = { pos: [240, 140, 0], vel: [0, 0, 0], mode: 'flying' };
+    for (let k = 0; k < 2000 && !g.missiles.length; k++) g.step(t, DT);
+    const m = g.missiles[0];
+    for (let k = 0; k < Math.ceil(MISSILE_TRACK_TIME / DT); k++) g.step(t, DT);
+    const from = [...m.pos], velocity = [...m.vel];
+    t.vel = [0, 0, 70];
+    for (let k = 0; k < Math.round(3 / DT); k++) { g.step(t, DT); t.pos[2] += t.vel[2] * DT; }
+    expect(g.missiles[0]).toBe(m);
+    for (let i = 0; i < 3; i++) expect(m.pos[i]).toBeCloseTo(from[i] + velocity[i] * 3, 5);
+    for (let k = 0; k < Math.ceil(MISSILE_FUEL / DT) && g.missiles.length; k++) g.step(t, DT);
+    expect(m.age).toBeCloseTo(MISSILE_FUEL, 1);
+    expect(g.gunners[0].missile).toBeNull();
   });
 
   it('never slower than its slowest, even after one on foot', () => {

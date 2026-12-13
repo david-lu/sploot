@@ -72,7 +72,7 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
     this.frustumCulled = false;
   }
 
-  pose(bones: ReadonlyMap<string, THREE.Bone>, f: Air, open: number, buffet: number, time: number, dt: number) {
+  pose(bones: ReadonlyMap<string, THREE.Bone>, f: Air, open: number, buffet: number, time: number, dt: number, roll?: { weight: number; floor: number }) {
     bones.get('neck')!.getWorldPosition(this.position);
     bones.get('chest')!.getWorldQuaternion(this.quaternion);
     const inv = this.quaternion.clone().invert();
@@ -83,7 +83,13 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
     const reset = !this.visible || hip.distanceTo(this.lastHip) > 3 + Math.hypot(...f.vel) * dt;
     if (reset) this.hemAngle = 0;
     this.lastHip.copy(hip);
-    const { rails, limbs } = this.drape(bone, deploy, spread, dt);
+    const { rails, limbs } = this.drape(bone, deploy, spread, dt, roll?.weight ?? 0);
+    if (roll) {
+      // In the roll the roof supports the cloth, too. Project it in the chest frame.
+      const up = new V(0, 1, 0).applyQuaternion(inv);
+      const floor = roll.floor - this.position.y + 0.012;
+      limbs.push((p) => p.addScaledVector(up, Math.max(0, floor - p.dot(up))));
+    }
     const folds = this.cloth.step(rails, inv, f, spread, buffet, time, dt, reset);
     const camber = 0.044 + 0.08 * f.airBrake + 0.05 * clamp(f.lift / 8, 0, 1);
     this.updateSurface(folds, limbs, spread, camber);
@@ -91,7 +97,7 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
   }
 
   /** The guide curves of the wrap, and the limbs it has to clear between them. */
-  private drape(bone: (name: string) => Point, deploy: number, spread: number, dt: number) {
+  private drape(bone: (name: string) => Point, deploy: number, spread: number, dt: number, roll: number) {
     const hips = bone('hips'), spine = bone('spine');
     const bend = smoothstep(hips.z, 0.12, 0.2);
     const rails: Rail[] = [], seat = hips.clone().add(new V(0, -0.08, 0));
@@ -177,6 +183,8 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
         hem.z -= trail * (1 - s * s);
         hem.x += hips.x * s;
         hem.z = Math.min(hem.z, hips.z - 0.146);
+        // Draw the point around the hips as the shoulders turn under her.
+        if (roll > 0) hem.lerp(at(0.19 * (1 - s * s), -0.16 - 0.14 * s, -0.12).addScaledVector(hips, 0.42 * s), roll);
         const wing = grip.clone().lerp(midCalf, s);
         wing.y -= 0.035 * Math.sin(s * Math.PI) + 0.045 * s;
         wing.z -= 0.176 * s + 0.125 * Math.sin(s * Math.PI);

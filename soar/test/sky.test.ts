@@ -1,0 +1,69 @@
+import { describe, expect, it } from 'vitest';
+import type { Color, Uniform } from 'three';
+import { CLEAR, SKIES, setSunHeight, skyLook, upgradeLighting } from '../src/looks';
+import { hourlySky, PaintedSky, SKY_COLOURS } from '../src/paintsky';
+
+describe('sky palettes', () => {
+  it('gives every look its own sky and horizon at its chosen hour', () => {
+    const looks = Object.values(SKIES);
+    for (const key of SKY_COLOURS) {
+      expect(new Set(looks.map(look => look[key])).size).toBe(looks.length);
+    }
+    for (const [name, look] of Object.entries(SKIES)) {
+      const sky = skyLook(look.sunHeight, name);
+      for (const key of SKY_COLOURS) {
+        expect(sky[key]).toMatch(/^#[0-9a-f]{6}$/);
+        expect(sky[key]).toBe(look[key]);
+      }
+    }
+  });
+
+  it('adds missing colours to saved presets and respects custom colours and the saved sun height', () => {
+    for (const [cloudPalette, look] of Object.entries(SKIES)) {
+      const saved: Record<string, unknown> = { ...look, cloudPalette, fov: 74 };
+      delete saved.skySingle;
+      for (const key of SKY_COLOURS) delete saved[key];
+      const custom = { ...saved, sunHeight: 5, skySingle: true, skyHorizon: '#543210', skyMid: '#000000' };
+      upgradeLighting(saved);
+      expect(saved).toEqual({ ...look, cloudPalette, fov: 74 });
+      const expected = { ...skyLook(5, cloudPalette), ...custom };
+      upgradeLighting(custom);
+      upgradeLighting(custom);
+      expect(custom).toEqual(expected);
+    }
+  });
+
+  it('moves only unedited sky and cloud colours with the sun', () => {
+    const cloudPalette = 'Golden hour', preset = SKIES[cloudPalette];
+    const look = { ...preset, cloudPalette, skyAnti: '#778855', cloudColLit: '#ffeecc' };
+    const original = { ...look };
+    setSunHeight(look, -8);
+    expect(look.skyMid).toBe(hourlySky(Math.sin(-8 * Math.PI / 180)).skyMid);
+    expect(look.skyHorizon).not.toBe(preset.skyHorizon);
+    expect(look.cloudColDeep).not.toBe(preset.cloudColDeep);
+    expect(look).toMatchObject({ skyAnti: original.skyAnti, cloudColLit: original.cloudColLit });
+    setSunHeight(look, preset.sunHeight);
+    expect(look).toEqual(original);
+  });
+
+  it('shares the chosen colours with the atmosphere and cloud haze across mode switches', () => {
+    const sky = new PaintedSky(), aerial = new Map<string, Uniform>(), clouds = new Map<string, Uniform>();
+    sky.share(aerial);
+    sky.share(clouds);
+    const copy = (target: Color, out: Color) => out.copy(target);
+    const colours = () => ['paintZenith', 'paintMid', 'paintHorizon', 'paintGlow', 'paintAnti'].map(key => {
+      expect(aerial.get(key)).toBe(clouds.get(key));
+      return '#' + aerial.get(key)!.value.getHexString();
+    });
+    const look = { ...CLEAR, skyMid: '#cb3471' };
+    sky.setColours(look, true);
+    sky.update(true, -0.14, 0, copy);
+    expect(colours()).toEqual(Array(5).fill(look.skyMid));
+    expect(clouds.get('paintDay')!.value).toBe(1);
+    expect(clouds.get('paintSingle')!.value).toBe(true);
+    sky.setColours(look, false);
+    sky.update(true, 0.5, 1, copy);
+    expect(aerial.get('paintSingle')!.value).toBe(false);
+    expect(colours()).toEqual([look.skyZenith, look.skyMid, look.skyHorizon, look.skyGlow, look.skyAnti]);
+  });
+});

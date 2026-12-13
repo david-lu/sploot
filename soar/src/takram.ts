@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { ActorShadows } from './actorShadows';
 import { SURFACE_DEPTH_GLSL } from './cloudDepth';
 import { BlendFunction, BloomEffect, Effect, EffectAttribute, EffectComposer, EffectPass, Pass, RenderPass, SMAAEffect } from 'postprocessing';
 import { AerialPerspectiveEffect, PrecomputedTexturesLoader, SkyLightProbe, SunDirectionalLight } from '@takram/three-atmosphere';
@@ -85,7 +86,7 @@ export function createRenderer() {
 
 /** How high (m) above the ellipsoid soar's y = 0 is (the sea of cloud, at y -90, is then a little above the ground). */
 export const ALTITUDE = 200;
-const PLAYER_LAYER = 7, PLAYER_REACH = 4, PLAYER_MAP = 1024, PLAYER_NEAR = 37, PLAYER_FAR = 190;
+const PLAYER_LAYER = 7, PLAYER_REACH = 4, PLAYER_NEAR = 37, PLAYER_FAR = 190;
 
 export interface ExposureSettings { auto: boolean; compensation: number; manual: number; speed: number }
 
@@ -182,7 +183,8 @@ export class Picture {
 
   /** The same roots mask the building lines and cast the independent player shadow. */
   private player?: { roots: THREE.Object3D[]; at: THREE.Vector3; on: boolean };
-  private readonly playerRT = new THREE.WebGLRenderTarget(PLAYER_MAP, PLAYER_MAP, { depthTexture: new THREE.DepthTexture(PLAYER_MAP, PLAYER_MAP, THREE.FloatType) });
+  private readonly actors: ActorShadows;
+  private soldiersOn = false;
   // (Its depth from 3 m sunward of her to 150 m past her: tight, so its bias is centimetres, not tens of them, and
   // her shadow starts at her feet even under a low sun.)
   private readonly playerCam = new THREE.OrthographicCamera(-PLAYER_REACH, PLAYER_REACH, PLAYER_REACH, -PLAYER_REACH, PLAYER_NEAR, PLAYER_FAR);
@@ -221,13 +223,10 @@ export class Picture {
     this.cloudShadows = new CloudShadowEffect(camera, field, sunDir);
 
     this.ao = new OcclusionEffect(camera);
-    {
-      const t = this.playerRT.depthTexture!;
-      t.compareFunction = THREE.LessEqualCompare;
-      t.minFilter = t.magFilter = THREE.LinearFilter;
-      // WebGL validates the cloud shadow pass's comparison sampler even when shadows start off.
-      renderer.initRenderTarget(this.playerRT);
-    }
+    this.actors = new ActorShadows(renderer);
+    this.cloudShadows.u('tPlayer').value = this.actors.target.depthTexture;
+    this.cloudShadows.u('soldierViewProj').value = this.actors.soldierViewProj;
+    this.cloudShadows.u('playerBias').value = 0.06 / (PLAYER_FAR - PLAYER_NEAR);
     this.bloom = new BloomEffect({ intensity: 0.05, luminanceThreshold: 6, luminanceSmoothing: 2, mipmapBlur: true, radius: 0.35 });
     this.tone = new AgxEffect();
     // (On the lit world: its occlusion, her shadow and the clouds'; then the air over it and the sky behind; then the
@@ -278,10 +277,11 @@ export class Picture {
   private depthRange = { near: 0, far: 0 };
 
   playerShadow(roots: THREE.Object3D[]) { this.player = { roots, at: new THREE.Vector3(), on: false }; }
-  playerAt(x: number, y: number, z: number, on: boolean) {
+  playerAt(x: number, y: number, z: number, on: boolean, soldiers = false) {
     if (!this.player) return;
     this.player.at.set(x, y, z);
     this.player.on = on;
+    this.soldiersOn = soldiers;
   }
 
   /**
@@ -364,9 +364,8 @@ export class Picture {
     sun.color.r *= 1 + 0.22 * warmth;
     sun.color.b *= 1 - 0.6 * warmth;
     this.clouds.lightSoftness = this.lightSoftness;
-    // The shadows' colour: the sky's light richer than it measures, and turned a little to violet. A painter's
-    // shadows are the sky's colour, plainly (cool against the sun's warm light: the split that makes daylight read
-    // as daylight), where the measured sky light on warm concrete comes out a neutral grey-green.
+    // The full skylight palette. Nearby concrete keeps its daylight hue at
+    // the shaded value, blending into this palette with distance (shadowColour.ts).
     if (this.shadowColour !== 1) {
       const k = this.shadowColour, t = Math.min(Math.max(k - 1, 0), 1);
       for (const c of sky.sh.coefficients) {
@@ -397,17 +396,14 @@ export class Picture {
       c[0].lerp(TMP.multiplyScalar(1 / 0.886227), k);
       for (let i = 1; i < 9; i++) c[i].multiplyScalar(1 - k);
     }
-    // On level ground the cloud and player shadows remove the sun's share of each
-    // channel, leaving cool skylight on a warm roof. AO depends on the fill alone.
-    const direct = sun.intensity * Math.max(elevation, 0);
-    const share = (beam: number, fill: number) => {
-      const d = Math.max(beam * direct, 0);
-      return 0.9 * d / Math.max(d + Math.max(fill, 0), 1e-6);
-    };
-    const { r, g, b } = sun.color, { x, y, z } = sky.sh.getIrradianceAt(UP, TMP);
-    this.ao.skyShare = 1 - share(lum(r, g, b), lum(x, y, z));
-    const cast = this.cloudShadows.u('sunShare').value as THREE.Vector3;
-    cast.set(share(r, x), share(g, y), share(b, z)).multiplyScalar(sun.shadow.intensity);
+    // Separate the value lost in a cast shadow from the colour painted into it.
+    const { r, g, b } = sun.color;
+    const fill = this.cloudShadows.u('shadowSky').value as THREE.Vector3;
+    sky.sh.getIrradianceAt(UP, fill);
+    const direct = Math.max(lum(r, g, b) * sun.intensity * Math.max(elevation, 0), 0);
+    const sunShare = 0.9 * direct / Math.max(direct + Math.max(lum(fill.x, fill.y, fill.z), 0), 1e-6);
+    this.ao.skyShare = 1 - sunShare;
+    this.cloudShadows.u('sunShare').value = sunShare * sun.shadow.intensity;
     // (The world's haze and its fade at the draw distance, in the aerial perspective: from the clouds' settings.)
     const au = this.aerial.uniforms as unknown as Map<string, THREE.Uniform>, cu = this.clouds.uniforms;
     au.get('soarHazeBeta')!.value = cu.get('hazeBeta')!.value;
@@ -476,12 +472,11 @@ export class Picture {
   render(dt: number) {
     const r = this.renderer;
     if (r.shadowMap.enabled) { r.shadowMap.autoUpdate = false; r.shadowMap.needsUpdate = this.shadowsStale; this.shadowsStale = !this.shadowsKept; }
-    // Her shadow's map: her alone, seen from the sun, close about her.
+    // Moving figures have their own depth pass, separate from the cached city.
     const pl = this.player, on = !!pl && pl.on;
     const cs = this.cloudShadows.uniforms;
     cs.get('playerOn')!.value = on ? 1 : 0;
-    cs.get('tPlayer')!.value = this.playerRT.depthTexture;
-    cs.get('playerBias')!.value = 0.06 / (PLAYER_FAR - PLAYER_NEAR);
+    cs.get('soldiersOn')!.value = on && this.soldiersOn ? 1 : 0;
     // Only samples actually covered by her body or shawl block the pencil.
     // Mark newly loaded meshes even with cast shadows turned off. Draw after
     // opaque buildings so a wall hiding her cannot leave a hole in the ink.
@@ -505,15 +500,7 @@ export class Picture {
       pc.updateMatrixWorld();
       pc.layers.set(PLAYER_LAYER);
       (cs.get('playerViewProj')!.value as THREE.Matrix4).multiplyMatrices(pc.projectionMatrix, pc.matrixWorldInverse);
-      const bg = this.scene.background, f = this.scene.fog;
-      this.scene.background = null; this.scene.fog = null;
-      // (Cleared first: the composer turns the renderer's autoClear off, so without it each frame's depth would be
-      // drawn over the last ones' and her old shadows would stay where she's been.)
-      r.setRenderTarget(this.playerRT);
-      r.clear(true, true, false);
-      r.render(this.scene, pc);
-      r.setRenderTarget(null);
-      this.scene.background = bg; this.scene.fog = f;
+      this.actors.draw(r, this.scene, pc, this.soldiersOn, this.camera.position, dir);
     }
     // (The composer's buffers follow the canvas: its size, and the pixel ratio the pace sets.)
     r.getSize(SIZE);
@@ -731,11 +718,13 @@ ${SURFACE_DEPTH_GLSL}
 vec3 soarSky(vec3 dir, float shadowLength, float fragmentAngle, bool disc) {
   vec3 up = normalize(vCameraPosition);
   float h = dot(dir, up);
-  if (paintOn > 0.5 && paintDay > 0.999) return paintedSky(dir, up, sunDirection, disc);
+  // Both the background and the clouds' haze sample the sky brush in world space.
+  mat3 toWorld = transpose(mat3(worldToECEFMatrix));
+  if (paintOn > 0.5 && paintDay > 0.999) return paintedSky(toWorld * dir, toWorld * up, toWorld * sunDirection, disc);
   vec3 sky;
   if (h < 0.0 || !disc) { vec3 t_; sky = GetSkyRadiance(vCameraPosition, h < 0.0 ? dir - 2.0 * h * up : dir, shadowLength, sunDirection, t_); }
   else sky = getSkyRadiance(vCameraPosition, dir, shadowLength, sunDirection, moonDirection, moonAngularRadius, lunarRadianceScale, fragmentAngle);
-  if (paintOn > 0.5) sky = mix(sky, paintedSky(dir, up, sunDirection, disc), paintDay);
+  if (paintOn > 0.5) sky = mix(sky, paintedSky(toWorld * dir, toWorld * up, toWorld * sunDirection, disc), paintDay);
   return sky;
 }
 ` + main.replace('inputColor', 'resolved') + '\n  vec4 inputColor = resolved;');
@@ -796,7 +785,7 @@ const SEA_ALBEDO = 0.6;
 /**
  * Ambient occlusion, from the depth buffer alone (so the world isn't drawn again for its normals, as N8AO and
  * postprocessing's SSAO would: that's most of a frame here). As UE's SSAO: the surface's normal from the depth's
- * own slope, a dozen taps in a spiral within `radius` (metres), each counted by how far above the surface's plane it
+ * own slope, a dozen taps in a spiral up to `radius` (metres), each counted by how far above the surface's plane it
  * is, faded out with distance; and laid on the sky light's share of the light only (`skyShare`), as UE's AO darkens
  * indirect light, not the sun's.
  */
@@ -822,18 +811,28 @@ export class OcclusionEffect extends Effect {
         vec3 p = aoViewAt(uv, depth);
         float far = -p.z;
         if (far > 400.0) return;
-        float r = aoRadius * aoProj[1][1] * 0.5 / max(far, 0.1);
-        if (r < 1.5 * texelSize.y) return;
+        // Ease the projected radius towards a tenth of the image height up close.
+        // Use the same reach in 3D so the head and shawl don't shade the roof at the feet.
+        vec2 projected = 0.5 * vec2(aoProj[0][0], aoProj[1][1]) / max(far, 0.1);
+        float span = aoRadius * projected.y / 0.1;
+        float reach = aoRadius * inversesqrt(1.0 + span * span);
+        vec2 radius = reach * projected;
+        if (radius.y < 1.5 * texelSize.y) return;
         vec3 n = normalize(cross(aoSlope(uv, vec2(texelSize.x, 0.0), p), aoSlope(uv, vec2(0.0, texelSize.y), p)));
-        // Keep the same spiral at every pixel so camera motion doesn't reshuffle the AO samples.
-        vec2 aspect = vec2(aoProj[1][1] / aoProj[0][0], 1.0);
+        // A shared set of offsets stamps a copy of the player on the roof at each tap.
+        // Interleaved gradient noise rotates the spiral per pixel, fixed across frames.
+        float angle = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+        vec2 axis = vec2(cos(angle), sin(angle));
+        mat2 turn = mat2(axis, vec2(-axis.y, axis.x));
         float occ = 0.0;
         for (int i = 0; i < 12; i++) {
+          // Equal steps in radius concentrate samples near contact.
           float t = (float(i) + 0.5) / 12.0, a = float(i) * 2.39996;
-          vec2 at = uv + vec2(cos(a), sin(a)) * vec2(1.0 / aspect.x, 1.0) * r * sqrt(t);
+          vec2 at = uv + (turn * vec2(cos(a), sin(a))) * radius * t;
+          if (any(lessThan(at, vec2(0.0))) || any(greaterThan(at, vec2(1.0)))) continue;
           vec3 d = aoViewAt(at, readDepth(at)) - p;
           float l = length(d);
-          occ += max(dot(d, n) / max(l, 1e-3) - 0.15, 0.0) * (1.0 - smoothstep(aoRadius * 0.6, aoRadius * 1.6, l));
+          occ += max(dot(d, n) / max(l, 1e-3) - 0.15, 0.0) * (1.0 - smoothstep(reach * 0.4, reach * 1.4, l));
         }
         float open_ = 1.0 - min(occ / 12.0 * 1.6, 1.0);
         float ao = mix(1.0, open_ * open_, min(aoIntensity, 1.0) * (1.0 - smoothstep(250.0, 400.0, far)));

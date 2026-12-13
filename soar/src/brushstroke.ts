@@ -1,3 +1,8 @@
+import * as THREE from 'three';
+
+/** Shared by the concrete, sky wash and sunlit cloud paint. */
+export const BRUSHWORK = new THREE.Uniform(1);
+
 /**
  * Brush strokes to paint the clouds with (see STROKE_FRAG in cloudvol.ts): four of them, one above another in one
  * picture, each running left to right. Red is how much paint there is (the stroke's shape: where the bristles came
@@ -65,6 +70,65 @@ export function brushStrokes(size = 256): { data: Uint8Array; size: number } {
     }
   }
   return { data, size };
+}
+
+/**
+ * A flat repeat of the same brushes for the scenery. Red carries value, green
+ * carries warmth, both centred on grey. Lay down broad sweeps first, then
+ * pick out a few groups of shorter strokes with the corner of the brush.
+ */
+function brushField() {
+  const size = 512;
+  const rand = rng(491);
+  const data = new Uint8Array(size * size * 2).fill(128);
+  const brush = brushStrokes(), rowH = brush.size / STROKE_ROWS;
+  function stroke(cx: number, cy: number, length: number, width: number, tilt: number, value: number, warmth: number, opacity: number) {
+    const row = Math.floor(rand() * STROKE_ROWS), bend = (rand() - 0.5) * width;
+    const flip = rand() < 0.5;
+    for (let x = Math.ceil(cx - length); x < cx + length; x++) {
+      const t = (x - cx) / length;
+      const u = Math.floor((0.5 + (flip ? -t : t) * 0.5) * (brush.size - 1));
+      const y0 = cy + tilt * (x - cx) + bend * (1 - t * t);
+      for (let y = Math.ceil(y0 - width); y < y0 + width; y++) {
+        const v = Math.floor((0.5 + 0.5 * (y - y0) / width) * (rowH - 1));
+        const src = 4 * ((row * rowH + v) * brush.size + u);
+        const a = opacity * (brush.data[src] * 0.8 + brush.data[src + 1] * 0.4) / 255;
+        const at = 2 * (((y + size) % size) * size + (x + size) % size);
+        data[at] = Math.round(data[at] + a * (value - data[at]));
+        data[at + 1] = Math.round(data[at + 1] + a * (warmth - data[at + 1]));
+      }
+    }
+  }
+  for (let i = 0; i < 240; i++) {
+    const x = rand() * size, y = rand() * size, tilt = (rand() - 0.5) * 0.52;
+    const value = rand() * 255, warmth = rand() * 255;
+    stroke(x, y, size * (0.06 + 0.13 * rand()), size * (0.02 + 0.055 * rand()), tilt, value, warmth, 0.72);
+  }
+  for (let i = 0; i < 125; i++) {
+    const x = rand() * size, y = rand() * size, tilt = (rand() - 0.5) * 0.84;
+    const value = rand() < 0.55 ? 245 : 22, warmth = rand() * 255;
+    for (let j = 0; j < 4; j++) {
+      const dx = (rand() - 0.5) * size * 0.12;
+      stroke(x + dx, y + tilt * dx + size * 0.014 * j, size * (0.015 + 0.07 * rand()),
+        size * (0.003 + 0.014 * rand()), tilt + 0.16 * (rand() - 0.5), value, warmth, 0.25 + rand() * 0.58);
+    }
+  }
+  return { data, size };
+}
+
+let field: THREE.DataTexture | undefined;
+export function brushTexture(): THREE.DataTexture {
+  if (!field) {
+    const { data, size } = brushField();
+    field = new THREE.DataTexture(data, size, size, THREE.RGFormat);
+    field.wrapS = field.wrapT = THREE.RepeatWrapping;
+    field.magFilter = THREE.LinearFilter;
+    field.minFilter = THREE.LinearMipmapLinearFilter;
+    field.generateMipmaps = true;
+    field.anisotropy = 4;
+    field.needsUpdate = true;
+  }
+  return field;
 }
 
 /**

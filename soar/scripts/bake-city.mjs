@@ -3,6 +3,7 @@
  * (public/city/buildings.glb; see src/city.ts). Made for "Post-Apocalyptic City Buildings" (a Sketchfab download:
  * nine buildings, each a Building, a Rebar and a Window mesh, sharing three materials), and for anything laid out
  * the same way: top-level nodes named Building1, Building2..., each with meshes under it.
+ * Leave the openings clear: the Window meshes hold both the dark panes and the broken glass.
  *
  *   node scripts/bake-city.mjs path/to/Post-Apocalyptic_City_Buildings.gltf [public/city/buildings.glb]
  *
@@ -44,7 +45,7 @@ scene.traverse((node) => {
   const mesh = node.getMesh();
   if (!mesh) return;
   const m = /^Building(\d+)_([A-Za-z]+)/.exec(node.getName() || mesh.getName() || '');
-  if (!m) return;
+  if (!m || m[2].toLowerCase() === 'window') return;
   transformMesh(mesh, node.getWorldMatrix());
   for (const p of mesh.listPrimitives()) p.setAttribute('TANGENT', null);
   if (!buildings.has(m[1])) buildings.set(m[1], []);
@@ -79,14 +80,13 @@ for (const s of root.listScenes()) if (s !== fresh) s.dispose();
 root.setDefaultScene(fresh);
 await doc.transform(prune());
 
-// Fewer triangles: half for near, a twentieth for far (a window's few are left be).
+// Fewer triangles for each level of detail.
 const count = () => root.listMeshes().reduce((t, m) => t + m.listPrimitives().reduce((u, p) => u + (p.getIndices()?.getCount() ?? p.getAttribute('POSITION').getCount()) / 3, 0), 0);
 const before = count();
 await doc.transform(weld());
 const tally = {};
 for (const mesh of root.listMeshes()) {
   const lod = +mesh.getName().slice(-1);
-  if (mesh.getName().includes('_window_')) continue;
   for (const p of mesh.listPrimitives()) {
     const idx = p.getIndices(), pos = p.getAttribute('POSITION');
     const all = new Uint32Array(idx.getArray()), at = new Float32Array(pos.getArray());

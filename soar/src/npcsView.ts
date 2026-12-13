@@ -1,22 +1,24 @@
 /**
- * The gunners, drawn: a dark figure on each roof with a red lamp over it (to
- * be seen from a distance; orange over one with a launcher), the bolts in
- * flight (who's aiming at her is shown on the screen instead: threat.ts), and the missiles (small: a dart of a thing, seen mostly by
- * its flame and its smoke, effects.ts).
+ * Lamps and fallback figures for nearby soldiers, plus bolts and missiles in flight.
+ * GunnerBodies chooses which soldiers are close enough to draw.
  */
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { charcoalMaterial, loadCharcoal } from './charcoal';
 import { CLOUD_VISIBILITY_GLSL } from './cloudDepth';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { MUZZLE, type Gunner, type Gunners } from './npcs';
+import type { GunnerDrawList } from './gunnerBody';
+import { GUNNER_BASE_HEIGHT, GUNNER_HEIGHT, GUNNER_SCALE } from './figureSize';
+import { SOLDIER_LAYER } from './actorShadows';
+import { MUZZLE, type Gunners } from './npcs';
 
 const MAX_BOLTS = 96, MAX_MISSILES = 64;
 const RIFLE = new THREE.Color(0xff3020), ROCKET = new THREE.Color(0xff8a14);
-/** How big the figures are drawn (1: her size). */
-const SIZE = 2;
 
 export class GunnersView {
   readonly group = new THREE.Group();
   private figures: THREE.InstancedMesh;
+  private launcherFigures?: THREE.InstancedMesh;
   private lamps: THREE.InstancedMesh;
   private bolts: THREE.InstancedMesh;
   private missiles: THREE.InstancedMesh;
@@ -29,23 +31,23 @@ export class GunnersView {
     this.boltMat.needsUpdate = true;
     this.bolts.layers.set(layer);
   }
-  private index = new Map<Gunner, number>();
-  private wasAwake: Gunner[] = [];
-  private tmp = { m: new THREE.Matrix4(), q: new THREE.Quaternion(), p: new THREE.Vector3(), Y: new THREE.Vector3(0, 1, 0), size: new THREE.Vector3(SIZE, SIZE, SIZE), none: new THREE.Vector3(0, 0, 0), flat: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2) };
+  private tmp = { m: new THREE.Matrix4(), q: new THREE.Quaternion(), p: new THREE.Vector3(), Y: new THREE.Vector3(0, 1, 0), flat: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2) };
 
   constructor(readonly npcs: Gunners) {
     const n = npcs.gunners.length;
     // The figure: legs, trunk and head, and the weapon held out ahead (+z).
     const part = (g: THREE.BufferGeometry, x: number, y: number, z: number) => g.translate(x, y, z);
     const figure = mergeGeometries([
-      part(new THREE.BoxGeometry(0.22, 0.9, 0.26), -0.16, 0.45, 0), part(new THREE.BoxGeometry(0.22, 0.9, 0.26), 0.16, 0.45, 0),
-      part(new THREE.BoxGeometry(0.62, 0.75, 0.36), 0, 1.27, 0),
-      part(new THREE.SphereGeometry(0.2, 8, 6), 0, 1.85, 0),
-      part(new THREE.BoxGeometry(0.12, 0.14, 1.3), 0.22, MUZZLE, 0.55),
+      part(new THREE.BoxGeometry(0.15, 0.9, 0.19), -0.12, 0.45, 0), part(new THREE.BoxGeometry(0.15, 0.9, 0.19), 0.12, 0.45, 0),
+      part(new THREE.BoxGeometry(0.42, 0.7, 0.28), 0, 1.24, 0),
+      part(new THREE.SphereGeometry(0.135, 8, 6), 0, GUNNER_BASE_HEIGHT - 0.135, 0),
+      part(new THREE.BoxGeometry(0.09, 0.13, 0.8), 0.2, MUZZLE / GUNNER_SCALE, 0.36),
     ])!;
-    this.figures = new THREE.InstancedMesh(figure, new THREE.MeshLambertMaterial({ color: 0x23262e }), n);
-    this.lamps = new THREE.InstancedMesh(new THREE.SphereGeometry(0.4, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffffff }), n);
-    npcs.gunners.forEach((g, i) => this.lamps.setColorAt(i, g.kind === 'rocket' ? ROCKET : RIFLE));
+    figure.scale(GUNNER_SCALE, GUNNER_SCALE, GUNNER_SCALE);
+    this.figures = new THREE.InstancedMesh(figure, new THREE.MeshLambertMaterial({ color: 0x51534b }), n);
+    this.figures.layers.enable(SOLDIER_LAYER);
+    this.lamps = new THREE.InstancedMesh(new THREE.SphereGeometry(0.12, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffffff }), n);
+    this.figures.count = this.lamps.count = 0;
     this.figures.frustumCulled = false; this.lamps.frustumCulled = false;
     // A bolt: a white-hot core in a red glow, as a blaster's is. Two quads to each: one along the bolt, turned about
     // its length to face the camera, and one round one at its middle facing the camera outright (what's seen of a
@@ -129,38 +131,55 @@ export class GunnersView {
     this.missiles = new THREE.InstancedMesh(missile, new THREE.MeshLambertMaterial({ color: 0x5a5e52 }), MAX_MISSILES);
     this.missiles.frustumCulled = false; this.missiles.count = 0;
     this.group.add(this.figures, this.lamps, this.bolts, this.missiles);
-    npcs.gunners.forEach((g, i) => this.index.set(g, i));
-    for (const g of npcs.gunners) this.place(g, false);
-    this.update();
   }
 
-  /** One gunner's figure and lamp, put where it is now. */
-  private place(g: Gunner, body: boolean) {
-    const i = this.index.get(g)!, { m, q, p } = this.tmp;
-    // (Down, the plain figure lies on its back, and its lamp's out.)
-    q.setFromAxisAngle(this.tmp.Y, g.yaw);
-    if (g.down > 0) q.multiply(this.tmp.flat);
-    // (Not yet on top of its building, it isn't anywhere to be drawn: npcs.ts, grounded.)
-    const shown = !body && this.npcs.grounded(g);
-    this.figures.setMatrixAt(i, m.compose(p.set(g.pos[0], g.pos[1] + (g.down > 0 ? 0.4 : 0), g.pos[2]), q, shown ? this.tmp.size : this.tmp.none));
-    this.lamps.setMatrixAt(i, g.down > 0 ? m.makeScale(0, 0, 0) : m.makeTranslation(g.pos[0], g.pos[1] + (body ? 2.6 : 5), g.pos[2]));
+  /** One instanced draw per prop for soldiers beyond the animated pool.
+   * Each mesh has the two-handed idle pose and colours baked into its vertices. */
+  async loadFigures(url: string) {
+    const [model, grain] = await Promise.all([new GLTFLoader().loadAsync(url), loadCharcoal()]);
+    const robot = model.scene.getObjectByName('ScifiSMGIdle');
+    const heavy = model.scene.getObjectByName('RocketLauncherIdle');
+    if (!(robot instanceof THREE.Mesh && heavy instanceof THREE.Mesh)) throw new Error('soar: missing distant soldier mesh');
+    this.figures.geometry.dispose();
+    this.figures.geometry = robot.geometry.scale(GUNNER_SCALE, GUNNER_SCALE, GUNNER_SCALE);
+    const paint = this.figures.material as THREE.MeshLambertMaterial;
+    paint.color.set(0xffffff);
+    paint.vertexColors = true;
+    charcoalMaterial(paint, grain, 'metal');
+    paint.needsUpdate = true;
+    const launchers = this.figures.clone();
+    launchers.geometry = heavy.geometry.scale(GUNNER_SCALE, GUNNER_SCALE, GUNNER_SCALE);
+    launchers.count = 0;
+    this.group.add(launchers);
+    this.launcherFigures = launchers;
   }
 
-  /** Every gunner put where it is now (once the city's walls are what they stand on, say: npcs.ts, onWalls). */
-  placeAll() {
-    for (const g of this.npcs.gunners) this.place(g, false);
-    this.figures.instanceMatrix.needsUpdate = true; this.lamps.instanceMatrix.needsUpdate = true;
-  }
-
-  /** (`bodies`: the gunners drawn as rigged characters this frame, so not as plain figures too.) */
-  update(bodies?: Set<Gunner>) {
+  update({ nearby, riggedCount }: GunnerDrawList) {
     const { m, q, p } = this.tmp;
-    // (Only the ones awake can have moved or be aiming: the rest are as they were last drawn.)
-    for (const g of this.wasAwake) if (!this.npcs.awake.includes(g)) this.place(g, false);
-    this.wasAwake = this.npcs.awake;
-    for (const g of this.npcs.awake) this.place(g, !!bodies?.has(g));
-    this.figures.instanceMatrix.needsUpdate = true; this.lamps.instanceMatrix.needsUpdate = true;
     const n = Math.min(this.npcs.bolts.length, MAX_BOLTS), Z = new THREE.Vector3(0, 0, 1), d = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1);
+    const launchers = this.launcherFigures;
+    if (launchers) launchers.count = 0;
+    this.figures.count = this.lamps.count = 0;
+    for (let i = 0; i < nearby.length; i++) {
+      const g = nearby[i];
+      if (g.down === Infinity) continue;
+      const [x, y, z] = g.pos;
+      if (i >= riggedCount) {
+        q.setFromAxisAngle(this.tmp.Y, g.yaw);
+        if (g.down > 0) q.multiply(this.tmp.flat);
+        const batch = g.kind === 'rocket' && launchers ? launchers : this.figures;
+        batch.setMatrixAt(batch.count++, m.compose(p.set(x, y + (g.down > 0 ? 0.2 * GUNNER_SCALE : 0), z), q, one));
+      }
+      if (g.down > 0) continue;
+      this.lamps.setColorAt(this.lamps.count, g.kind === 'rocket' ? ROCKET : RIFLE);
+      this.lamps.setMatrixAt(this.lamps.count++, m.makeTranslation(x, y + GUNNER_HEIGHT + 0.3, z));
+    }
+    this.figures.instanceMatrix.needsUpdate = this.figures.count > 0;
+    if (launchers?.count) launchers.instanceMatrix.needsUpdate = true;
+    if (this.lamps.count) {
+      this.lamps.instanceMatrix.needsUpdate = true;
+      this.lamps.instanceColor!.needsUpdate = true;
+    }
     for (let i = 0; i < n; i++) {
       const b = this.npcs.bolts[i];
       this.bolts.setMatrixAt(i, m.compose(p.set(b.pos[0], b.pos[1], b.pos[2]), q.setFromUnitVectors(Z, d.set(b.vel[0], b.vel[1], b.vel[2]).normalize()), one));

@@ -34,6 +34,15 @@ describe('controller input', () => {
     expect(poll()).toMatchObject({ jump: true, melee: false, pause: false });
   });
 
+  it('leaves D-pad up and down unbound and keeps the reset buttons', () => {
+    const unused = sample(pad([], 12, 13));
+    expect(unused.active).toBe(false);
+    expect(unused).not.toHaveProperty('help');
+    expect(unused).not.toHaveProperty('noclip');
+    expect(sample(pad([], 14))).toMatchObject({ respawn: true, tower: false });
+    expect(sample(pad([], 15))).toMatchObject({ respawn: false, tower: true });
+  });
+
   it('finds an active pad, releases its inputs on disconnect and accepts a replacement', () => {
     const pads = new Gamepads(), p = pad([1], 0, 7);
     expect(pads.poll([pad(), null, p])).toMatchObject({ moveRight: 1, jump: true, fast: true });

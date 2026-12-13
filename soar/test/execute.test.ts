@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CHAIN_RANGE, CREW, EXECUTE_RANGE, Gunners, type Target } from '../src/npcs';
-import { CHAIN_WINDOW, EXECUTE_REACH, type Flyer } from '../src/flight';
+import { ATTACKS, CHAIN_WINDOW, EXECUTE_REACH, type Flyer } from '../src/flight';
 import type { Block, World } from '../src/world';
 import { DT, empty, flying, keys } from './helpers';
 
@@ -61,7 +61,25 @@ describe('executions', () => {
     expect(new Gunners(town).gunners.length).toBe(1);
   });
 
-  it('straight after a kill, F chains: she leaps at the next, kicks it, and the window for another closes a moment after', () => {
+  it('keeps the long opening dive but only marks and leaps to nearby robots afterwards', () => {
+    const { g, n, f } = approach(50);
+    expect(f.execute([0, 60, -8])).toBe(true);
+    for (let k = 0; k < 4 / DT && !f.canChain; k++) f.step(keys(), DT);
+    expect(f.canChain).toBe(true);
+    const next = () => g.executable(f.pos, f.vel, CHAIN_RANGE, -2);
+    // Just under nine metres to the next robot, including the space left by the opening kick.
+    expect(next()).toBeNull();
+    expect(f.execute(n.pos)).toBe(false);
+    n.pos[2] = f.pos[2] + 7.9;
+    expect(next()).toBe(n);
+    n.pos[2] += 0.2;
+    expect(f.execute(n.pos)).toBe(false);
+    expect(f.chainCount).toBe(1);
+    n.pos[2] -= 0.2;
+    expect(f.execute(n.pos)).toBe(true);
+  });
+
+  it('straight after a kill, F chains to the next gunner, then the window closes a moment after landing', () => {
     const big: Block = { kind: 'rock', min: [-35, 0, -35], max: [35, 60, 35] };
     const w: World = { ...empty, blocks: [big], spawn: { pos: [5000, 0, 5000], yaw: 0 } };
     const g = new Gunners(w), first = g.gunners[0];
@@ -88,6 +106,40 @@ describe('executions', () => {
     expect(f.execution).toBeNull();
     expect(f.canChain).toBe(true);
     for (let k = 0; k < Math.ceil((CHAIN_WINDOW + 0.1) / DT); k++) f.step(keys(), DT);
+    expect(f.canChain).toBe(false);
+    expect(f.chainCount).toBe(0);
+  });
+
+  it('cycles through five distinct attacks, including when the next leap starts after landing', () => {
+    const { f } = approach(50);
+    const clips = ['kick1', 'punch1', 'kick2', 'punch3', 'punch2', 'kick1'];
+    for (const [i, clip] of clips.entries()) {
+      const x = i % 2 === 0 ? 0 : 2.5;
+      expect(f.execute([x, 60, 0])).toBe(true);
+      expect(f.chainCount).toBe(i);
+      const move = f.execution!.move;
+      expect(ATTACKS[move].clip).toBe(clip);
+      expect(f.execute([x, 60, 5])).toBe(false);
+      for (let k = 0; k < 4 / DT && !f.strike; k++) {
+        const gap = Math.hypot(f.pos[0] - x, f.pos[2]);
+        f.step(keys(), DT);
+        if (i > 0) expect(Math.hypot(f.pos[0] - x, f.pos[2])).toBeLessThanOrEqual(gap + 1e-6);
+      }
+      expect(f.strike?.move).toBe(move);
+      expect(f.chainCount).toBe(i + 1);
+      const a = ATTACKS[move];
+      expect(f.executionTime / a.time).toBeCloseTo(a.air.contact, 5);
+      expect(Math.hypot(f.pos[0] - x, f.pos[2])).toBeCloseTo(a.air.reach, 5);
+      expect(f.pos[1] - 60).toBeCloseTo(a.air.high, 5);
+      // Continue one from the roof and the rest directly from the rebound.
+      if (i === 1) for (let k = 0; k < 4 / DT && f.execution; k++) f.step(keys(), DT);
+      f.step(keys(), DT);
+      if (i === 1) expect(f.mode).toBe('ground');
+      expect(f.strike).toBeNull();
+      expect(f.canChain).toBe(true);
+    }
+    f.respawn();
+    expect(f.chainCount).toBe(0);
     expect(f.canChain).toBe(false);
   });
 

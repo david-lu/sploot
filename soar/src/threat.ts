@@ -1,8 +1,8 @@
 /**
- * Who's after her, on the screen: a detection ring, as shooters and stealth games draw one (Far Cry's, say), round
- * the middle of the picture. On it, a mark for each gunner that has her in sight, at its bearing (the top of the
- * ring ahead of the camera, the bottom behind it, the sides to the sides), and an arrowhead outside it for each
- * missile after her.
+ * Who's after her, on the screen: detection marks, as shooters and stealth games draw them (Far Cry's, say), round
+ * the middle of the picture, on a circle that isn't itself drawn: a mark for each gunner that has her in sight, at
+ * its bearing (the top ahead of the camera, the bottom behind it, the sides to the sides), and an arrowhead further
+ * out for each missile after her.
  *
  * Drawn by a shader (its own small canvas over the picture), so each mark can be as soft or as hard as the danger
  * it stands for. Soft and slow reads as harmless, sharp and fast as a threat: a gunner that's only just seen her is
@@ -12,7 +12,7 @@
  * fast-blinking point as it closes. Marks fade in and out rather than popping.
  */
 import * as THREE from 'three';
-import type { Gunner, Gunners, Missile } from './npcs';
+import { MISSILE_TRACK_TIME, type Gunner, type Gunners, type Missile } from './npcs';
 
 /** The most marks drawn at once, and how far off (m) a missile's arrowhead starts to show. */
 const MAX = 16, MISSILE_SEEN = 400;
@@ -25,7 +25,7 @@ const FRAG = /* glsl */ `
 precision highp float;
 uniform vec2 uCentre;   // (device pixels, from the bottom left)
 uniform float uR;       // the ring's radius (device pixels)
-uniform float uTime, uRing;
+uniform float uTime;
 uniform int uCount;
 // Each mark: its bearing (radians clockwise from the top), its danger (0-1), how much it's showing (0-1), and what
 // it is (0: a rifle, 1: a launcher, 2: a missile); and whether it's firing (0-1).
@@ -46,9 +46,6 @@ void main() {
   float r = length(p) / uR, a = atan(p.x, p.y);
   vec3 col = vec3(0.0);
   float cover = 0.0;
-  // The ring itself: a faint, soft line.
-  float ring = uRing * 0.22 * exp(-pow((r - 1.0) / 0.018, 2.0));
-  col += vec3(1.0) * ring; cover = max(cover, ring);
   for (int i = 0; i < ${MAX}; i++) {
     if (i >= uCount) break;
     vec4 m = uMark[i];
@@ -105,7 +102,6 @@ export class ThreatRing {
   private u: Record<string, WebGLUniformLocation | null> = {};
   /** How much each mark's showing (0-1, eased), so they fade in and out. */
   private shown = new Map<Gunner | Missile, number>();
-  private ring = 0;
   private clock = 0;
   private inv = new THREE.Quaternion();
   private v = new THREE.Vector3();
@@ -138,7 +134,7 @@ export class ThreatRing {
     const at = gl.getAttribLocation(prog, 'aPos');
     gl.enableVertexAttribArray(at);
     gl.vertexAttribPointer(at, 2, gl.FLOAT, false, 0, 0);
-    for (const n of ['uCentre', 'uR', 'uTime', 'uRing', 'uCount', 'uMark', 'uFire']) this.u[n] = gl.getUniformLocation(prog, n);
+    for (const n of ['uCentre', 'uR', 'uTime', 'uCount', 'uMark', 'uFire']) this.u[n] = gl.getUniformLocation(prog, n);
   }
 
   /** Each frame: the ring over the picture (`over`: the canvas it's drawn over), from the camera. */
@@ -180,22 +176,20 @@ export class ThreatRing {
       // Missiles after her: the nearer, the more dangerous.
       for (const m of gunners.missiles) {
         const d = Math.hypot(m.pos[0] - camera.position.x, m.pos[1] - camera.position.y, m.pos[2] - camera.position.z);
-        const show = ease(m, d < MISSILE_SEEN ? 1 : 0);
+        const show = ease(m, m.age < MISSILE_TRACK_TIME && d < MISSILE_SEEN ? 1 : 0);
         add(bearing(m.pos), 1 - Math.min(1, d / MISSILE_SEEN), show, 2, 0);
       }
       for (const k of [...this.shown.keys()]) if ('owner' in k && !gunners.missiles.includes(k)) this.shown.delete(k);
     }
-    this.ring += ((n > 0 ? 1 : 0) - this.ring) * (1 - Math.exp(-dt * (n > 0 ? 12 : 3)));
     gl.viewport(0, 0, W, H);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
-    if (n === 0 && this.ring < 0.01) return;
+    if (n === 0) return;
     gl.useProgram(this.prog);
     const R = Math.max(64, Math.min(110, Math.min(r.width, r.height) * 0.14)) * dpr;
     gl.uniform2f(this.u.uCentre, W / 2, H / 2);
     gl.uniform1f(this.u.uR, R);
     gl.uniform1f(this.u.uTime, this.clock);
-    gl.uniform1f(this.u.uRing, this.ring);
     gl.uniform1i(this.u.uCount, n);
     gl.uniform4fv(this.u.uMark, this.marks);
     gl.uniform1fv(this.u.uFire, this.fires);
