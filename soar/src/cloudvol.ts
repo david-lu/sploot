@@ -465,6 +465,9 @@ export class CloudsEffect extends Effect {
       geo.instanceCount = 0;
       const mesh = new THREE.Mesh(geo, this.ballMat);
       mesh.frustumCulled = false;
+      // The largest projected puffs tend to be closest. Let their depth
+      // reject the small, distant ones before the expensive lighting pass.
+      mesh.renderOrder = -level;
       this.ballScene.add(mesh);
       this.ballLods.push({ geo, buf, mesh });
       // (The same balls again, as strokes.)
@@ -574,6 +577,8 @@ export class CloudsEffect extends Effect {
       seen[m++] = Math.min(131071, (d * q) | 0) * 32768 + (c & 32767);
     }
     seen.subarray(0, m).sort();
+    const strokePx = BALL_LODS.map(() => 0);
+    const brush = Math.max(this.strokes * this.common.cloudSize.value.y / 800, 1);
     const lods = this.ballLods, counts = BALL_LODS.map(() => 0), data = B.data, radius = B.radius;
     for (let k = 0; k < m; k++) {
       const c = seen[k] % 32768, o = c * 4;
@@ -586,7 +591,8 @@ export class CloudsEffect extends Effect {
       for (let j = B.start[c]; j < end && radius[j] >= cut; j++) {
         const p = j * BALL_STRIDE, r = radius[j], x = data[p], y = data[p + 1], z = data[p + 2];
         const bx = x - ex, by = y - ey, bz = z - ez;
-        const px = r * focal / Math.max(Math.sqrt(bx * bx + by * by + bz * bz) - r, 30);
+        const dist = Math.sqrt(bx * bx + by * by + bz * bz);
+        const px = r * focal / Math.max(dist - r, 30);
         if (px < BALL_LODS[0].px) continue;
         let out = false;
         for (let q = 0; q < 24; q += 4) if (pl[q] * x + pl[q + 1] * y + pl[q + 2] * z + pl[q + 3] < -r * 1.7) { out = true; break; }
@@ -594,12 +600,21 @@ export class CloudsEffect extends Effect {
         let l = TOP_LOD;
         while (l > 0 && (px < BALL_LODS[l].px || counts[l] >= BALL_LODS[l].cap)) l--;
         if (counts[l] >= BALL_LODS[l].cap) continue;
+        // STROKE_VERT places paint on the flattened centre of each puff.
+        // Keep a conservative upper bound even when a full LOD spills into another.
+        const base = data[p + 6];
+        const strokeDist = base > y ? Math.sqrt(bx * bx + (base - ey) ** 2 + bz * bz) : dist;
+        strokePx[l] = Math.max(strokePx[l], r * focal / Math.max(strokeDist, 1));
         const to = lods[l].buf.array as Float32Array, t = counts[l]++ * BALL_STRIDE;
         for (let f = 0; f < BALL_STRIDE; f++) to[t + f] = data[p + f];
       }
     }
     for (let l = 0; l <= TOP_LOD; l++) {
       const L = lods[l];
+      // A stroke whose weight is zero for the entire batch needs no vertices.
+      // Round up with a small margin for the shader's float arithmetic.
+      const strokes = 1 + Math.floor((strokePx[l] + 0.01) * STROKE_SCALE / (brush * STROKE_LENGTH * STROKE_SPACING));
+      this.strokeGeos[l].setDrawRange(0, Math.min(strokes, STROKES_A_BALL) * 6);
       L.geo.instanceCount = counts[l]; L.mesh.visible = counts[l] > 0;
       if (counts[l] > 0) { L.buf.clearUpdateRanges(); L.buf.addUpdateRange(0, counts[l] * BALL_STRIDE); L.buf.needsUpdate = true; }
     }
@@ -661,8 +676,6 @@ export class CloudsEffect extends Effect {
     (u.toonBlue.value as THREE.Color).copy(this.toon.blue);
     (u.toonWhite.value as THREE.Color).copy(this.toon.white);
 
-    const target = r.getRenderTarget(), autoClear = r.autoClear;
-    r.autoClear = true;
     const cu = this.common;
     cu.cloudSize.value.set(cw, ch);
     // (After sunset the light's still from where the sun went down, weaker: the clouds keep their shape.)
@@ -684,11 +697,21 @@ export class CloudsEffect extends Effect {
       this.ballMat.uniforms.shadowFar.value = (shadow.camera as THREE.OrthographicCamera).right;
       this.ballMat.uniforms.shadowStrength.value = shadow.intensity;
     }
-    this.placeBalls(cam, cp, focal);
     // (Their own near plane, metres out: the depth buffer's fineness spent on the kilometres the clouds are at.)
     const P = this.ballProj.copy(cam.projectionMatrix), near = 4, farZ = cam.far;
     P.elements[10] = -(farZ + near) / (farZ - near); P.elements[14] = (-2 * farZ * near) / (farZ - near);
     (this.ballMat.uniforms.viewProj.value as THREE.Matrix4).multiplyMatrices(P, cam.matrixWorldInverse);
+    this.u('tClouds').value = this.out.textures[0];
+    this.u('tCloudDist').value = this.out.textures[1];
+    this.u('cloudSize').value.set(cw, ch);
+    this.u('ccProjInv').value.copy(cam.projectionMatrixInverse);
+    this.u('ccViewInv').value.copy(cam.matrixWorld);
+    this.u('hazeColour').value.copy(this.light.horizon);
+    // The field and fog still advance above. Only the cloud colour and
+    // distance targets can be reused while looking at a stationary view.
+    if (this.samePaint()) return;
+    this.placeBalls(cam, cp, focal);
+    const target = r.getRenderTarget(), autoClear = r.autoClear;
     if (!!map !== 'SHADOWS' in this.ballMat.defines) {
       if (map) this.ballMat.defines.SHADOWS = ''; else delete this.ballMat.defines.SHADOWS;
       this.ballMat.needsUpdate = true;
@@ -713,12 +736,6 @@ export class CloudsEffect extends Effect {
     if (painting) this.paintStrokes(r, cam, cw, ch, clearAlpha);
     r.setRenderTarget(target);
     r.autoClear = autoClear;
-    this.u('tClouds').value = this.out.textures[0];
-    this.u('tCloudDist').value = this.out.textures[1];
-    this.u('cloudSize').value.set(cw, ch);
-    this.u('ccProjInv').value.copy(cam.projectionMatrixInverse);
-    this.u('ccViewInv').value.copy(cam.matrixWorld);
-    this.u('hazeColour').value.copy(this.light.horizon);
   }
 
   /** The balls' picture (in `painted`) with the strokes laid over it, into `out`. */
@@ -749,8 +766,47 @@ export class CloudsEffect extends Effect {
     r.setRenderTarget(this.out); r.render(this.quadScene, this.quadCam);
   }
 
-  /** After a cut (a respawn, a jump of the camera): nothing carried over to forget, now the clouds are drawn whole each frame. */
-  restart() { /* (nothing kept from frame to frame) */ }
+  // Snapshot the actual paint inputs, including textures that load asynchronously.
+  // Match GPU uniform precision so sub-float exposure settling can finish on the CPU.
+  private inputs: number[] = [];
+  private previous: number[] = [];
+  private readonly orientation = new THREE.Quaternion();
+  private readonly paintedOrientation = new THREE.Quaternion();
+  private samePaint() {
+    const a = this.inputs, b = this.previous;
+    a.length = 0;
+    a.push(this.strokes, this.strokeSoft, this.shared.fogFar.value);
+    const uniforms = this.ballMat.uniforms;
+    // Position is already in camPos. Compare projection and rotation
+    // separately so tiny changes in pitch don't get amplified by altitude.
+    this.cam.projectionMatrix.toArray(a, a.length);
+    for (const uniform of Object.values(uniforms)) {
+      if (uniform === uniforms.viewProj) continue;
+      const { value } = uniform;
+      if (typeof value === 'number') a.push(value);
+      else if (value == null) a.push(-1);
+      else if (value.isTexture) a.push(value.id, value.version);
+      else if (Array.isArray(value)) for (const c of value) c.toArray(a, a.length);
+      else value.toArray(a, a.length);
+    }
+    this.cam.getWorldQuaternion(this.orientation);
+    if (a.length === b.length && a.every((v, i) => Math.fround(v) === Math.fround(b[i]))) {
+      // Standing on a roof, the interpolated follow target trembles a few
+      // microradians. Bound the shift at the corner to 1/32 of a pixel.
+      // Compare to the last draw so a slow pan cannot accumulate drift.
+      const size = uniforms.cloudSize.value as THREE.Vector2;
+      const focal = uniforms.focal.value as number;
+      const pixelsPerRadian = focal + size.lengthSq() / (4 * focal);
+      if (this.orientation.angleTo(this.paintedOrientation) * pixelsPerRadian < 1 / 32) return true;
+    }
+    this.paintedOrientation.copy(this.orientation);
+    this.inputs = b;
+    this.previous = a;
+    return false;
+  }
+
+  /** The sun can redraw into the same depth texture without changing its version. */
+  restart() { this.previous.length = 0; }
 }
 
 const FRUSTUM = new THREE.Frustum(), VP = new THREE.Matrix4(), PLANES = new Float32Array(24);
@@ -916,14 +972,15 @@ const BALL_FRAG = /* glsl */ `
   #ifdef SHADOWS
     uniform highp sampler2DShadow tShadow;
     uniform mat4 shadowMatrix;
-    float pastBuildings(vec3 p) {
+    float pastBuildings(vec3 p, float dist) {
+      if (dist >= 0.86 * shadowFar) return 1.0;
       vec4 c = shadowMatrix * vec4(p, 1.0);
       vec3 sc = c.xyz / c.w;
       if (sc.x < 0.0 || sc.y < 0.0 || sc.x > 1.0 || sc.y > 1.0 || sc.z > 1.0) return 1.0;
       float o = 1.5 / float(textureSize(tShadow, 0).x), lit = 0.0;
       for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) lit += texture(tShadow, vec3(sc.xy + (vec2(i, j) - 0.5) * o, sc.z - 0.0008));
       // (Fading out toward as far as the shadow map reaches from the camera, so none appears at its edge all at once.)
-      return mix(1.0, lit * 0.25, 1.0 - smoothstep(0.55 * shadowFar, 0.86 * shadowFar, length(p - camPos)));
+      return mix(1.0, lit * 0.25, 1.0 - smoothstep(0.55 * shadowFar, 0.86 * shadowFar, dist));
     }
   #endif
   layout(location = 0) out vec4 outColour;
@@ -934,23 +991,6 @@ const BALL_FRAG = /* glsl */ `
     // (Close to: its fine texture faded out, the brush's grain and the small noise, which up close is just busy.)
     float far_ = smoothstep(80.0, 500.0, fragD), fine = mix(0.35, 1.0, far_);
     vec3 V = toEye / fragD, Ns = normalize(vNs);
-    // (The facing it's lit by: the puffs' union's, mostly, where the field is sure of it; this ball's own otherwise.)
-    vec3 Nb = Ns;
-    if (puffBlend > 0.0) {
-      vec4 u = unionFacing(vWorld, 42.0);
-      Nb = normalize(mix(Ns, u.xyz, puffBlend * smoothstep(0.03, 0.12, u.w)));
-    }
-    // Roll the normal slowly across the broad billows. Keep the smaller marks
-    // for the edges of the paint, leaving the interiors quiet.
-    float billowStrength = billows * (1.0 - smoothstep(850.0, 2550.0, fragD));
-    if (billowStrength > 0.0) {
-      const float H = 0.05;
-      vec3 q = vWorld / 235.0;
-      float n0 = textureLod(tDetail, q, 0.0).r;
-      vec3 g = vec3(textureLod(tDetail, q + vec3(H, 0.0, 0.0), 0.0).r, textureLod(tDetail, q + vec3(0.0, H, 0.0), 0.0).r, textureLod(tDetail, q + vec3(0.0, 0.0, H), 0.0).r) - n0;
-      g -= dot(g, Nb) * Nb;
-      Nb = normalize(Nb - billowStrength * 1.08 * g);
-    }
     // (Each noise faded out where its features would be finer than a few pixels, far off or seen edge-on: there it
     // only shimmers and streaks. Filtering by the footprint, as Quilez's "filtering procedurals": world metres per
     // pixel, the larger way across, against the noise's tile.)
@@ -993,6 +1033,25 @@ const BALL_FRAG = /* glsl */ `
     const float samples = ${BALL_SAMPLES}.0;
     a = floor(a * samples + 0.5) / samples;
     if (a == 0.0) discard;
+    // These lookups all use explicit mip levels, so they can wait until
+    // after the coverage test without losing derivatives at the silhouette.
+    // (The facing it's lit by: the puffs' union's, mostly, where the field is sure of it; this ball's own otherwise.)
+    vec3 Nb = Ns;
+    if (puffBlend > 0.0) {
+      vec4 u = unionFacing(vWorld, 42.0);
+      Nb = normalize(mix(Ns, u.xyz, puffBlend * smoothstep(0.03, 0.12, u.w)));
+    }
+    // Roll the normal slowly across the broad billows. Keep the smaller marks
+    // for the edges of the paint, leaving the interiors quiet.
+    float billowStrength = billows * (1.0 - smoothstep(850.0, 2550.0, fragD));
+    if (billowStrength > 0.0) {
+      const float H = 0.05;
+      vec3 q = vWorld / 235.0;
+      float n0 = textureLod(tDetail, q, 0.0).r;
+      vec3 g = vec3(textureLod(tDetail, q + vec3(H, 0.0, 0.0), 0.0).r, textureLod(tDetail, q + vec3(0.0, H, 0.0), 0.0).r, textureLod(tDetail, q + vec3(0.0, 0.0, H), 0.0).r) - n0;
+      g -= dot(g, Nb) * Nb;
+      Nb = normalize(Nb - billowStrength * 1.08 * g);
+    }
     // The same lighting for an isolated cloud and for a continuous deck. The field
     // supplies the main slope. The formation and its individual lobes add curvature.
     vec3 form = (vWorld - vFormC) / vFormE;
@@ -1002,7 +1061,7 @@ const BALL_FRAG = /* glsl */ `
     float ndv = clamp(dot(N, V), 0.0, 1.0);
     float beam = sunlight(vWorld);
     #ifdef SHADOWS
-      beam *= mix(1.0, pastBuildings(vWorld), shadowStrength);
+      beam *= mix(1.0, pastBuildings(vWorld, fragD), shadowStrength);
     #endif
 
     // Broad skylight falls off where cloud fills the surrounding 200 m. Local
@@ -1135,6 +1194,8 @@ const BALL_FIX_FRAG = /* glsl */ `
 
 /** How many strokes a ball can have (the first always; the others as it grows on the screen past the broadest brush). */
 const STROKES_A_BALL = 6;
+// Shared by the vertex shader and the per-batch stroke limit in placeBalls.
+const STROKE_LENGTH = 3.4, STROKE_SCALE = 1.4, STROKE_SPACING = 0.55;
 
 /**
  * A ball as a brush stroke (Meier's way: a particle in the world, a stroke on the screen). Where the ball is on the
@@ -1178,9 +1239,9 @@ const STROKE_VERT = /* glsl */ `
     vUv = vec2(0.0); vCol = vec3(0.0); vD = dist; vSeen = 0.0; vWeight = 0.0; vLightUv = vec2(0.0); vRow = vec2(0.0);
     // How long: the ball's size on the screen, never more than the brush makes; and no stroke at all for a ball
     // only a few pixels across (a stroke bigger than what it paints is a smear): it comes in as the ball grows.
-    float longest = brush * 3.4, want = px * 1.4;
+    float longest = brush * ${STROKE_LENGTH}, want = px * ${STROKE_SCALE};
     float len = min(want, longest) * (0.75 + 0.5 * h1);
-    float keep = k < 0.5 ? smoothstep(3.0, 7.0, px) : smoothstep(0.0, 0.3, want / longest - 0.55 * k);
+    float keep = k < 0.5 ? smoothstep(3.0, 7.0, px) : smoothstep(0.0, 0.3, want / longest - ${STROKE_SPACING} * k);
     if (keep <= 0.0 || dist < 10.0) return;
     float wid = len * mix(0.3, 0.44, h3);
     vec4 clip = viewProj * vec4(c + toCam * r * 0.5, 1.0);

@@ -219,6 +219,7 @@ export class Picture {
 
     const field = new CloudField(clouds);
     this.clouds = new CloudsEffect(camera, field, sunDir);
+    renderer.domElement.addEventListener('webglcontextrestored', () => this.clouds.restart());
     scene.add(this.clouds.makeOccluder(renderer.capabilities.logarithmicDepthBuffer));
     this.cloudShadows = new CloudShadowEffect(camera, field, sunDir);
 
@@ -523,17 +524,54 @@ export class Picture {
     r.shadowMap.needsUpdate = false;
     this.clouds.prepare(r, dt);
     r.shadowMap.needsUpdate = updateShadows;
+    // Clouds read the last completed map. A refresh in the world pass
+    // below changes its contents for the next frame.
+    const sun = this.clouds.shadowLight;
+    if (updateShadows && sun?.castShadow && (sun.shadow.autoUpdate || sun.shadow.needsUpdate)) this.clouds.restart();
     this.composer.render(dt);
   }
 
 }
 
-/**
- * AgX (Troy Sobotka's), as Benjamin Wrensch's real-time fit has it, with its look: an ASC CDL power and saturation
- * after the curve. AgX's base is deliberately flat (it keeps everything, for grading after); its "Punchy" look
- * (power 1.35, saturation 1.4) is the one meant to be seen. `punch` runs from the base (0) to Punchy (1).
- * In place of postprocessing's AgX, which has no look.
- */
+// The sample spacing varies with depth, but the eight sector weights are
+// functions of the integer offsets alone. Bake them once, skipping zero
+// contributions. Each tap still reads the picture just once.
+const PAINT_RADIUS = 3;
+function paintKernel() {
+  const r = PAINT_RADIUS, zeta = 2 / r, cross = 0.58;
+  const eta = (zeta + Math.cos(cross)) / Math.sin(cross) ** 2;
+  const totals = new Array<number>(8).fill(0);
+  const taps = [];
+  for (let y = -r; y <= r; y++) for (let x = -r; x <= r; x++) {
+    const u = x / r, v = y / r, d2 = u * u + v * v;
+    if (d2 > 1.05) continue;
+    const a = (u - v) * Math.SQRT1_2, b = (u + v) * Math.SQRT1_2;
+    const sector = (along: number, across: number) => Math.max(0, along + zeta - eta * across * across) ** 2;
+    const weights = [
+      sector(v, u), sector(b, a), sector(-u, v), sector(-a, b),
+      sector(-v, u), sector(-b, a), sector(u, v), sector(a, b),
+    ];
+    const scale = Math.exp(-3.125 * d2) / Math.max(weights.reduce((w, z) => w + z), 1e-5);
+    for (let k = 0; k < 8; k++) {
+      weights[k] *= scale;
+      totals[k] += weights[k];
+    }
+    taps.push({ x, y, weights });
+  }
+  let code = '';
+  for (const { x, y, weights } of taps) {
+    const sample = x || y ? `texture2D(inputBuffer, uv + vec2(${x}.0, ${y}.0) * stepPx * texelSize)` : 'inputColor';
+    code += `c = sqrt(max(${sample}.rgb, 0.0));\n`;
+    weights.forEach((w, k) => {
+      if (!w) return;
+      const weight = (w / totals[k]).toFixed(10);
+      code += `m[${k}] += c * ${weight}; sq[${k}] += c * c * ${weight};\n`;
+    });
+  }
+  return code;
+}
+const PAINT_KERNEL = paintKernel();
+
 /**
  * The finished picture repainted: a generalized Kuwahara filter (Papari's eight sectors of a disc, with Kyprianidis
  * and Kang's polynomial weights in place of his Gaussians), which lays each pixel in from whichever side of it is
@@ -547,42 +585,20 @@ export class PaintEffect extends Effect {
   constructor() {
     super('PaintEffect', /* glsl */ `
       uniform float paintRadius, paintFrom;
-      #define PAINT_R 3
       void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth, out vec4 outputColor) {
         // (How far off this is: the sky and the clouds, with no depth, as far as can be.)
         float far = depth >= 1.0 ? 1e6 : -getViewZ(depth);
         float radius = paintRadius * smoothstep(0.2 * paintFrom, paintFrom, far);
         if (radius < 0.6) { outputColor = inputColor; return; }
         // (Its taps no further apart than a pixel and a bit: sparser, and edges come out in steps.)
-        float stepPx = min(radius / float(PAINT_R), 1.35);
-        const float zeta = 2.0 / float(PAINT_R), zeroCross = 0.58;
-        float sinZ = sin(zeroCross), eta = (zeta + cos(zeroCross)) / (sinZ * sinZ);
-        vec4 m[8];
-        vec3 sq[8];
-        for (int k = 0; k < 8; k++) { m[k] = vec4(0.0); sq[k] = vec3(0.0); }
-        for (int y = -PAINT_R; y <= PAINT_R; y++) for (int x = -PAINT_R; x <= PAINT_R; x++) {
-          vec2 v = vec2(x, y) / float(PAINT_R);
-          if (dot(v, v) > 1.05) continue;
-          // (As the eye weighs them: the screen's colours are linear here, so their square roots.)
-          vec3 c = sqrt(max(texture2D(inputBuffer, uv + vec2(x, y) * stepPx * texelSize).rgb, 0.0));
-          float w[8], sum = 0.0, z, vxx = zeta - eta * v.x * v.x, vyy = zeta - eta * v.y * v.y;
-          z = max(0.0, v.y + vxx); w[0] = z * z; sum += w[0];
-          z = max(0.0, -v.x + vyy); w[2] = z * z; sum += w[2];
-          z = max(0.0, -v.y + vxx); w[4] = z * z; sum += w[4];
-          z = max(0.0, v.x + vyy); w[6] = z * z; sum += w[6];
-          vec2 d = 0.70710678 * vec2(v.x - v.y, v.x + v.y);
-          vxx = zeta - eta * d.x * d.x; vyy = zeta - eta * d.y * d.y;
-          z = max(0.0, d.y + vxx); w[1] = z * z; sum += w[1];
-          z = max(0.0, -d.x + vyy); w[3] = z * z; sum += w[3];
-          z = max(0.0, -d.y + vxx); w[5] = z * z; sum += w[5];
-          z = max(0.0, d.x + vyy); w[7] = z * z; sum += w[7];
-          float g = exp(-3.125 * dot(v, v)) / max(sum, 1e-5);
-          for (int k = 0; k < 8; k++) { float wk = w[k] * g; m[k] += vec4(c * wk, wk); sq[k] += c * c * wk; }
-        }
+        float stepPx = min(radius / ${PAINT_RADIUS}.0, 1.35);
+        vec3 c, m[8], sq[8];
+        for (int k = 0; k < 8; k++) { m[k] = vec3(0.0); sq[k] = vec3(0.0); }
+        ${PAINT_KERNEL}
         vec4 acc = vec4(0.0);
         for (int k = 0; k < 8; k++) {
-          vec3 mean = m[k].rgb / max(m[k].w, 1e-5);
-          vec3 var = abs(sq[k] / max(m[k].w, 1e-5) - mean * mean);
+          vec3 mean = m[k];
+          vec3 var = abs(sq[k] - mean * mean);
           float sigma2 = var.r + var.g + var.b;
           // A gentler falloff keeps neighbouring sectors contributing as a fine edge moves between
           // them. A minimum weight keeps the result finite even at high contrast.
@@ -600,6 +616,12 @@ export class PaintEffect extends Effect {
   set(radius: number, from: number) { this.uniforms.get('paintRadius')!.value = Math.max(radius, 0); this.uniforms.get('paintFrom')!.value = Math.max(from, 1); }
 }
 
+/**
+ * AgX (Troy Sobotka's), as Benjamin Wrensch's real-time fit has it, with its look: an ASC CDL power and saturation
+ * after the curve. AgX's base is deliberately flat (it keeps everything, for grading after); its "Punchy" look
+ * (power 1.35, saturation 1.4) is the one meant to be seen. `punch` runs from the base (0) to Punchy (1).
+ * In place of postprocessing's AgX, which has no look.
+ */
 export class AgxEffect extends Effect {
   constructor() {
     super('AgxEffect', /* glsl */ `

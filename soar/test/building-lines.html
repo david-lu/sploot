@@ -228,5 +228,48 @@
     const pass = blue(foreground) < 5 && blue(background) > 10;
     output.textContent += `${pass ? 'PASS' : 'FAIL'}  ${kind} overlay on ochre (added blue)  ${blue(foreground).toFixed(1)}, ${blue(background).toFixed(1)}\n`;
   }
+  // Both towers are behind the camera. Only the first intersects the small
+  // shadow map. Check the actual submissions when both maps refresh together.
+  {
+    const world = new THREE.Scene(), eye = new THREE.PerspectiveCamera(60, 1, 0.1, 8000);
+    eye.position.set(0, 80, -250);
+    eye.updateMatrixWorld();
+    const lights = [500, 48].map(reach => {
+      const light = new THREE.DirectionalLight();
+      light.position.set(0, 80, 300);
+      light.target.position.set(0, 80, 100);
+      light.castShadow = true;
+      light.shadow.mapSize.set(128, 128);
+      const c = light.shadow.camera;
+      Object.assign(c, { left: -reach, right: reach, bottom: -reach, top: reach, far: 700 });
+      c.updateProjectionMatrix();
+      world.add(light, light.target);
+      return light;
+    });
+    const buildings = new City(lights);
+    const blocks = [0, 300].map(x => ({ kind: 'tower', min: [x - 12, 0, 88], max: [x + 12, 160, 112] }));
+    await buildings.load('/city/buildings.glb', { blocks });
+    world.add(buildings.group);
+    const submitted = [0, 0];
+    let visible = 0;
+    for (const mesh of buildings.group.children) if (mesh.isInstancedMesh) {
+      mesh.onBeforeRender = () => { visible += mesh.count; };
+      mesh.onBeforeShadow = (_r, _o, _eye, shadow) => {
+        const i = lights.findIndex(l => l.shadow.camera === shadow);
+        submitted[i] += mesh.count;
+      };
+    }
+    buildings.update(eye.position, 7000, 1, 1, eye, 500);
+    renderer.shadowMap.enabled = renderer.shadowMap.needsUpdate = true;
+    renderer.render(world, eye);
+    const [wide, near] = submitted;
+    // The distant tower leaves the draw range. Its removal only affects
+    // the wide map. The near map should stay cached.
+    const unchanged = !buildings.update(eye.position, 7000, 1, 1, eye, 500);
+    const changed = buildings.update(eye.position, 324, 1, 1, eye, 500);
+    const refresh = changed && lights[0].shadow.needsUpdate && !lights[1].shadow.needsUpdate;
+    const pass = visible === 0 && wide > near && near > 0 && unchanged && refresh && gl.getError() === gl.NO_ERROR;
+    output.textContent += `${pass ? 'PASS' : 'FAIL'}  building instances in camera, wide and near shadows  ${visible}, ${wide}, ${near}\n`;
+  }
   output.textContent += 'Done';
 </script>

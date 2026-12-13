@@ -40,12 +40,21 @@ const BAND = 0.06, SLACK = 0.08;
 const PARTS = ['building', 'rebar'];
 const WHITE = new THREE.Color(1, 1, 1), M = new THREE.Matrix4();
 
-interface Kind { size: THREE.Vector3; lods: THREE.InstancedMesh[][]; edges?: ReturnType<City['makeEdges']> }
+interface Batch { meshes: THREE.InstancedMesh[]; casters: Storey[]; count: number }
+interface Kind { size: THREE.Vector3; lods: Batch[]; edges?: ReturnType<City['makeEdges']> }
 interface Storey {
   kind: number; matrix: THREE.Matrix4; centre: THREE.Vector3; reach: number; tint: THREE.Color;
-  /** The nearest version it's drawn as (-1: not at all, past the draw distance). (`from` and `t` are left from when one dissolved into the next over time.) */
-  lod: number; from: number; t: number;
+  /** The nearest version it's drawn as (-1: not at all, past the draw distance). */
+  lod: number;
+  /** One bit per version in the shadow maps. A storey can be in two while fading. */
+  shadowLods: number;
 }
+
+// Each sun sees the ordinary scene plus its own set of building instances.
+// The two shadow draws can happen in one renderer frame, so they need separate
+// matrix buffers. Both share the camera mesh's geometry and cutout material.
+const SHADOW_LAYER = 11;
+function bounds(s: Storey) { return BALL.set(s.centre, s.reach * 1.1 + 20); }
 
 export class City {
   readonly group = new THREE.Group();
@@ -55,8 +64,6 @@ export class City {
   /** Each building's walls for the physics: positions (as the file packs them) and triangles, and the matrix that unpacks them. */
   private walls: { at: THREE.BufferAttribute; index: Uint32Array; unpack: THREE.Matrix4 }[] = [];
   private clock = 1;
-  /** A tally of what's near enough to cast shadows, and as which version (see update). */
-  private casters = 0;
   /** The buildings' materials (their concrete's colour is the texture's, times a brightness and a tint: setTone). */
   private materials: THREE.MeshLambertMaterial[] = [];
   private tone = new THREE.Color(LIFT, LIFT, LIFT);
@@ -65,6 +72,30 @@ export class City {
    * line along each, on the storeys near the camera, fading out before `reach` (m). Off, none are drawn.
    */
   private edges = { on: true, reach: 300, materials: [] as THREE.MeshLambertMaterial[], layer: -1 };
+
+  constructor(private readonly suns: THREE.DirectionalLight[] = []) {
+    suns.forEach((sun, i) => sun.shadow.camera.layers.enable(SHADOW_LAYER + i));
+  }
+
+  private shadowMesh(source: THREE.InstancedMesh, casters: Storey[], layer: number) {
+    const mesh = new THREE.InstancedMesh(source.geometry, source.material, source.instanceMatrix.count);
+    mesh.layers.set(layer);
+    mesh.castShadow = true;
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    // Three tests the light's frustum just before uploading the instances,
+    // and only when this particular shadow map needs a refresh.
+    mesh.intersectsFrustum = frustum => {
+      let n = 0;
+      for (const s of casters) {
+        if (!frustum.intersectsSphere(bounds(s))) continue;
+        mesh.setMatrixAt(n++, M.multiplyMatrices(s.matrix, source.userData.unpack));
+      }
+      mesh.count = n;
+      if (n) mesh.instanceMatrix.needsUpdate = true;
+      return n > 0;
+    };
+    this.group.add(mesh);
+  }
 
   /** The colour maps that have a painted version: each as the file has it (a photograph) and repainted. */
   private readonly paints: { map: THREE.Texture; photo: unknown; paint: HTMLImageElement }[] = [];
@@ -209,32 +240,37 @@ export class City {
         const inset = level % 2 ? 0.985 : 1;
         const matrix = new THREE.Matrix4().compose(new THREE.Vector3(cx, y, cz), q, new THREE.Vector3(s.sx * inset, sy, s.sz * inset));
         const h = k.size.y * sy, light = SHADE + 0 * rnd();
-        this.storeys.push({ kind: s.fit.i, matrix, centre: new THREE.Vector3(cx, y + h / 2, cz), reach: Math.hypot(w, h, d) / 2, tint: new THREE.Color(light + 0 * rnd(), light, light + 0 * rnd()), lod: -1, from: -1, t: 1 });
+        this.storeys.push({ kind: s.fit.i, matrix, centre: new THREE.Vector3(cx, y + h / 2, cz), reach: Math.hypot(w, h, d) / 2, tint: new THREE.Color(light + 0 * rnd(), light, light + 0 * rnd()), lod: -1, shadowLods: 0 });
         counts[s.fit.i]++;
         y += h * k.seat;
       });
     }
 
     made.forEach((k, i) => {
-      const set = (lod: number) => PARTS.flatMap((p) => {
-        const mesh = k.parts[`${p}${lod}`] ?? k.parts[`${p}${lod - 1}`];
-        if (!mesh || !counts[i]) return [];
-        // (Twice over: one dissolving into another is in both for a moment.)
-        const room = counts[i] * 2;
-        const inst = new THREE.InstancedMesh(mesh.geometry.clone(), plain(mesh.material as THREE.Material, p === 'building'), room);
-        inst.userData.unpack = mesh.matrixWorld.clone();
-        // (Its tints from the start: a colour first given after it's been drawn isn't taken up.)
-        for (let j = 0; j < room; j++) inst.setColorAt(j, WHITE);
-        // (`fade`: how much of it is there, and its storey's centre, which the holes' pattern is hung on.)
-        inst.geometry.setAttribute('fade', new THREE.InstancedBufferAttribute(new Float32Array(room * 4).fill(1), 4).setUsage(THREE.DynamicDrawUsage));
-        inst.count = 0;
-        inst.frustumCulled = false;
-        // (Where the sun's shadows are on, the buildings cast them and take them.)
-        inst.castShadow = inst.receiveShadow = true;
-        inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-        this.group.add(inst);
-        return [inst];
-      });
+      const set = (lod: number): Batch => {
+        const casters: Storey[] = [], meshes: THREE.InstancedMesh[] = [];
+        for (const p of PARTS) {
+          const mesh = k.parts[`${p}${lod}`] ?? k.parts[`${p}${lod - 1}`];
+          if (!mesh || !counts[i]) continue;
+          // A dissolving storey appears once in each of two different batches.
+          const room = counts[i];
+          const inst = new THREE.InstancedMesh(mesh.geometry.clone(), plain(mesh.material as THREE.Material, p === 'building'), room);
+          inst.userData.unpack = mesh.matrixWorld.clone();
+          // (Its tints from the start: a colour first given after it's been drawn isn't taken up.)
+          for (let j = 0; j < room; j++) inst.setColorAt(j, WHITE);
+          // (`fade`: how much of it is there, and its storey's centre, which the holes' pattern is hung on.)
+          inst.geometry.setAttribute('fade', new THREE.InstancedBufferAttribute(new Float32Array(room * 4).fill(1), 4).setUsage(THREE.DynamicDrawUsage));
+          inst.count = 0;
+          inst.frustumCulled = false;
+          // (Where the sun's shadows are on, the buildings cast them and take them.)
+          inst.receiveShadow = true;
+          inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+          this.group.add(inst);
+          meshes.push(inst);
+          this.suns.forEach((_, j) => this.shadowMesh(inst, casters, SHADOW_LAYER + j));
+        }
+        return { meshes, casters, count: 0 };
+      };
       const edges = counts[i] ? this.makeEdges(k.parts.building0!, counts[i]) : undefined;
       this.kinds.push({ size: k.size, lods: [set(0), set(1), set(2)], edges });
     });
@@ -345,20 +381,41 @@ export class City {
    */
   update(eye: THREE.Vector3, far: number, dt: number, detail = 1, camera?: THREE.Camera, shadowReach = Infinity): boolean {
     if (!this.ready) return false;
-    // What the camera can't see isn't drawn at all: most of the city, most of the time. But for what's near enough to
-    // throw its shadow into the picture (within the shadows' reach of the eye), which is drawn wherever it is; and
-    // only the versions that near cast shadows, so the sun's shadow map isn't filled with the far city each time.
+    // Keep nearby casters even behind the camera. Only visible storeys need
+    // colour, fade and pencil data for the main view.
     if (camera) FRUSTUM.setFromProjectionMatrix(VIEW.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     const casts = shadowReach * 1.5 + 100;
-    let casters = 0;
+    // A further version only casts where the map reaches its fade band.
+    let shadowLods = shadowReach > 0 ? 1 : 0;
+    if (shadowReach > NEAR * detail * (1 - BAND)) shadowLods |= 2;
+    if (shadowReach > MID * detail * (1 - BAND)) shadowLods |= 4;
+    let changed = false;
+    const setCasters = (s: Storey, lods: number) => {
+      if (s.shadowLods === lods) return;
+      s.shadowLods = lods;
+      // Only invalidate a cached map if this storey could affect it.
+      // followShadows handles the light moving to a new volume.
+      for (const { shadow } of this.suns) {
+        if (!shadow.map || shadow.getFrustum().intersectsSphere(bounds(s))) {
+          shadow.needsUpdate = true;
+          changed = true;
+        }
+      }
+    };
     const look = (this.clock += dt) >= 0.2;
     if (look) this.clock = 0;
-    const n = this.kinds.map(() => [0, 0, 0]), lined = this.kinds.map(() => 0);
+    for (const k of this.kinds) for (const batch of k.lods) {
+      batch.count = batch.casters.length = 0;
+    }
+    const lined = this.kinds.map(() => 0);
     // (Edges only on what's drawn in full, and no further than that.)
     const edgeReach = this.edges.on ? Math.min(this.edges.reach, NEAR * detail) : -Infinity;
-    const put = (s: Storey, lod: number, fade: number) => {
-      const at = n[s.kind][lod]++;
-      for (const mesh of this.kinds[s.kind].lods[lod]) {
+    const put = (s: Storey, lod: number, fade: number, seen: boolean) => {
+      const batch = this.kinds[s.kind].lods[lod];
+      if (s.shadowLods & (1 << lod)) batch.casters.push(s);
+      if (!seen) return;
+      const at = batch.count++;
+      for (const mesh of batch.meshes) {
         mesh.setMatrixAt(at, M.multiplyMatrices(s.matrix, mesh.userData.unpack as THREE.Matrix4));
         mesh.setColorAt(at, s.tint);
         (mesh.geometry.getAttribute('fade') as THREE.InstancedBufferAttribute).setXYZW(at, fade, s.centre.x, s.centre.y, s.centre.z);
@@ -377,44 +434,44 @@ export class City {
         const shown = s.lod >= 0, want = d <= far * (shown ? 1 + SLACK : 1 - SLACK);
         if (want !== shown) s.lod = want ? 2 : -1;
       }
-      if (s.lod < 0) continue;
+      if (s.lod < 0) { setCasters(s, 0); continue; }
       // By how far off it is, and nothing else: the full version's share against the middle one's, and the middle
       // one's against the far one's (the two bands are well apart).
       const full = share(d, NEAR * detail), mid = share(d, MID * detail);
       s.lod = full > 0 ? 0 : mid > 0 ? 1 : 2;
       const between = (full > 0 && full < 1) || (mid > 0 && mid < 1);
-      const seen = !camera || FRUSTUM.intersectsSphere(BALL.set(s.centre, s.reach * 1.1 + 20));
-      if (d < casts) casters = (casters * 31 + (s.lod + 1) * 7 + (between ? 3 : 0) + s.centre.x) | 0;
-      else if (!seen) continue;
+      const seen = !camera || FRUSTUM.intersectsSphere(bounds(s));
+      const versions = (between ? 3 : 1) << s.lod;
+      setCasters(s, seen || d < casts ? versions & shadowLods : 0);
+      if (!seen && !s.shadowLods) continue;
       const edges = this.kinds[s.kind].edges;
       if (edges && seen && d < edgeReach) edges.setInstance(lined[s.kind]++, s.matrix, s.tint);
       // (The nearer one through the holes in the further: `fade` positive keeps that share of its dots, negative all but.)
-      if (full >= 1) put(s, 0, 1);
-      else if (full > 0) { put(s, 0, Math.max(full, 1e-3)); put(s, 1, -Math.max(full, 1e-3)); }
-      else if (mid >= 1) put(s, 1, 1);
-      else if (mid > 0) { put(s, 1, Math.max(mid, 1e-3)); put(s, 2, -Math.max(mid, 1e-3)); }
-      else put(s, 2, 1);
+      if (between) {
+        const fade = Math.max(s.lod === 0 ? full : mid, 1e-3);
+        put(s, s.lod, fade, seen);
+        put(s, s.lod + 1, -fade, seen);
+      } else put(s, s.lod, 1, seen);
     }
     this.kinds.forEach((k, i) => {
       if (!k.edges) return;
       const { lines, instances } = k.edges;
       lines.geometry.instanceCount = lined[i];
-      if (lined[i]) instances.addUpdateRange(0, lined[i] * instances.stride);
+      if (!lined[i]) return;
+      instances.clearUpdateRanges();
+      instances.addUpdateRange(0, lined[i] * instances.stride);
       instances.needsUpdate = true;
     });
-    this.kinds.forEach((k, i) => k.lods.forEach((list, lod) => {
-      for (const mesh of list) {
-        mesh.count = n[i][lod];
-        // (The near version always casts; a further one only where the shadows reach as far as it starts.)
-        mesh.castShadow = lod === 0 || shadowReach > (lod === 1 ? NEAR : MID) * detail * (1 - BAND);
+    for (const k of this.kinds) for (const batch of k.lods) {
+      for (const mesh of batch.meshes) {
+        mesh.count = batch.count;
+        mesh.visible = batch.count > 0;
+        if (!mesh.visible) continue;
         mesh.instanceMatrix.needsUpdate = true;
         if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
         (mesh.geometry.getAttribute('fade') as THREE.InstancedBufferAttribute).needsUpdate = true;
       }
-    }));
-    // (Whether what casts shadows has changed since last time: the sun's shadow map need only be made again then.)
-    const changed = casters !== this.casters;
-    this.casters = casters;
+    }
     return changed;
   }
 }

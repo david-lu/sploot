@@ -251,7 +251,7 @@ view.drawWispsAfterClouds(SEE_THROUGH_LAYER, {
 });
 scene.add(view.group);
 // The buildings, in place of the plain boxes, when their file's there (city.ts).
-const city = new City();
+const city = new City([sun, sunNear]);
 city.loadStrokes(`${import.meta.env.BASE_URL}edges/pencil.png`);
 const MID_GREY = new THREE.Color(0.5, 0.5, 0.5), midGreyScene = new THREE.Color();
 const EDGE_RED = new THREE.Color(0.85, 0.01, 0.01), edgeScene = new THREE.Color(), bouncePick = new THREE.Color(), bounceScene = new THREE.Color();
@@ -1418,12 +1418,14 @@ function frame(now: number) {
   threat.update(gunners, camera, renderer.domElement, dt / Math.max(timeScale.value, 1e-3), flyer.mode !== 'crashed');
   listen();
   collisions();
-  if (city.update(camera.position, options.draw, dt || 1 / 60, options.detail, camera, sun.castShadow ? SHADOW_REACH : 0)) { picture.shadowsStale = true; sun.shadow.needsUpdate = sunNear.shadow.needsUpdate = true; }
   sky.follow(camera, sun.position);
   lightWorld(dt || 1 / 60);
   glare.update(camera, sun.position, dt || 1 / 60);
   followShadows();
   const shaking = shakeOn(dt);
+  // Cull against this frame's view, including any camera shake.
+  camera.updateMatrixWorld();
+  if (city.update(camera.position, options.draw, dt || 1 / 60, options.detail, camera, sun.castShadow ? SHADOW_REACH : 0)) picture.shadowsStale = true;
   // (The buildings' edge lines bright red on the screen, whatever the exposure: solved back through the tone curve.)
   city.setEdgeColour(picture.screenColour(EDGE_RED, edgeScene));
   // (The clouds' bounce light the colour picked, on the screen, whatever the exposure.)

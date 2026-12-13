@@ -90,7 +90,10 @@ Enable **Debug → Animation state** to see the animation blend, movement speed 
 - **Painted clouds** (`src/cloudvol.ts`). Each billow gains detail gradually as the camera approaches. New
   vertices start on the existing displaced edges. The renderer filters partial sample coverage together with
   cloud depth before drawing the silhouette. Inside a cloud, fog interpolates between the same density samples
-  used for lighting. The motion and building contact checks run at `/test/cloud-edges.html` on the dev server.
+  used for lighting. A steady view reuses the cloud colour and depth until the camera, lighting, paint,
+  resolution or building shadows change. The renderer measures camera rotation from the last cloud draw
+  so it can ignore tiny vibrations under 1/32 of a pixel while still following a slow pan.
+  The motion, reuse and building contact checks run at `/test/cloud-edges.html` on the dev server.
 - **Brushed shadows** (`src/brushstroke.ts`). A broad wash and a finer layer of crossed brush marks break up
   the boundary between the light, half-tone and cool shadow. The marks stay fixed in the cloud as the camera
   turns. **Brush width** and **Brush softness** control the painted transition.
@@ -152,13 +155,16 @@ controls and sound stay as you set them.
   buffer so even a broad stroke stays behind them. Open [the pencil test](http://localhost:5181/test/building-lines.html)
   on the dev server to check colours across texture seams, bevel lighting and silhouettes. It also
   checks shadow coverage, clipping and movement at three pixel ratios, moving soldier shadows at 4, 40 and
-  160 m, and the colour of a shaded ledge and a cast shadow at 4, 132 and 260 m.
+  160 m, and the colour of a shaded ledge and a cast shadow at 4, 132 and 260 m. The last check puts two
+  towers behind the camera. Each shadow map draws only the storeys in its own view and stays cached
+  when a tower outside that view disappears.
 - **Painted buildings** (`scripts/paint_textures.py`, `public/city/paint/`, city.ts `setPainted`): the pack's
   photographic concrete repainted offline with a generalized Kuwahara filter, so each map is flat touches of paint
   with their edges kept. Rerun the script if `buildings.glb`'s maps change. The relief is taken from the paint.
 - **Paint filter** (takram.ts `PaintEffect`; *Paint filter*, *Paint from*): the same filter over the finished
   picture, after the tone curve and before the antialiasing, falling away to nothing near the camera so she's a cel
-  on a painted background. A far tower's windows go to brush dabs. About 3 ms a frame; 0 turns its pass off.
+  on a painted background. A far tower's windows go to brush dabs. The shader uses precomputed weights for
+  29 samples across eight sectors. Set **Paint filter** to 0 to skip this pass.
 - **Lighting** (Options → Lighting). **Shadow strength** controls the shadows cast by buildings, the character
   and clouds. At 0% the forms still have a shaded side. Raise **Light softness** to fill that side with
   skylight and broaden the transition into sunlight across the clouds. Each preset sets both controls.

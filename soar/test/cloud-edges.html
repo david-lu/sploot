@@ -63,6 +63,43 @@
     && soft.colour.equals(off.colour) && soft.cast > 0 && Math.abs(soft.cast - 2 * half.cast) < 1e-6 && off.cast === 0;
   output.textContent += `lighting controls  ${lightOK ? 'PASS' : 'FAIL'}\n`;
   sampleLight(0.62, 0.56);
+  // A static view reuses the cloud targets while moving geometry is still
+  // composited every frame. A change to the camera, paint or map must redraw.
+  {
+    const clouds = picture.clouds, autoReset = renderer.info.autoReset, soft = clouds.strokeSoft;
+    renderer.info.autoReset = false;
+    function draws() {
+      renderer.info.reset();
+      clouds.prepare(renderer, 1 / 60);
+      return renderer.info.render.calls;
+    }
+    draws();
+    const still = draws();
+    camera.position.x += 0.1;
+    const moved = draws();
+    clouds.strokeSoft += 0.1;
+    const paint = draws();
+    const reused = draws();
+    clouds.restart();
+    const refresh = draws();
+    // Each small rotation is under the tolerance. Relative to the last
+    // paint, a slow pan must eventually refresh the cloud image.
+    const initial = camera.quaternion.clone();
+    const size = new THREE.Vector2();
+    renderer.getDrawingBufferSize(size);
+    const focal = size.y / (2 * Math.tan(camera.fov * Math.PI / 360));
+    const step = 0.02 / (focal + size.lengthSq() / (4 * focal));
+    camera.rotateX(step);
+    const jitter = draws();
+    camera.rotateX(step);
+    const pan = draws();
+    camera.quaternion.copy(initial);
+    camera.position.x -= 0.1;
+    clouds.strokeSoft = soft;
+    renderer.info.autoReset = autoReset;
+    const pass = still === 0 && reused === 0 && moved > 0 && paint > 0 && refresh > 0 && jitter === 0 && pan > 0;
+    output.textContent += `cloud reuse  ${pass ? 'PASS' : 'FAIL'}  ${[still, moved, paint, reused, refresh, jitter, pan].join(', ')} draws\n`;
+  }
   const metresPerPixel = 2 * 80 * Math.tan(camera.fov * Math.PI / 360) / 160;
   function checkWall(stacked, ratio, sharp) {
     picture.setBloom(stacked);
