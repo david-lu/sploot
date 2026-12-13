@@ -42,6 +42,11 @@ export function surfaceShadows(shader: { fragmentShader: string }) {
         sky *= 1.0 - cover;
       #endif
       float strength = clamp((luminance(lit) - luminance(shaded)) / max(luminance(lit), 1e-6), 0.0, 1.0);
+      #ifdef SOAR_CAST_SHADOW
+        // Keep the building's shadow visible even when skylight supplies
+        // nearly all the illumination. The map already includes the slider.
+        strength = max(strength, 0.5 * soarCast);
+      #endif
       outgoingLight = paintShadow(lit, strength, sky, length(vViewPosition)) + totalEmissiveRadiance;
     #endif
     #include <opaque_fragment>`);

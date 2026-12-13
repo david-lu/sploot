@@ -7,15 +7,30 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #9cc8ea; fon
 #hud .row span { flex: 1; opacity: 0.75; }
 #hud .row b { min-width: 48px; text-align: right; }
 #hud .state { margin-top: 4px; opacity: 0.9; justify-content: center; }
-#help {
-  position: fixed; bottom: 12px; left: 12px; max-width: calc(100vw - var(--panel-w, 0px) - 24px);
-  display: flex; flex-wrap: wrap; gap: 6px 14px; box-sizing: border-box;
-  padding: 8px 10px; background: rgba(14, 20, 30, 0.66); border-radius: 6px; pointer-events: none;
+#game-controls {
+  position: fixed; bottom: 12px; left: 12px; right: calc(var(--panel-w, 0px) + 12px);
+  display: flex; align-items: flex-end; gap: 12px; pointer-events: none;
+}
+#help, #fullscreen {
+  padding: 8px 10px; background: rgba(14, 20, 30, 0.66); border-radius: 6px;
   font: 13px/1.4 system-ui, sans-serif;
 }
+#help { display: flex; flex-wrap: wrap; gap: 6px 14px; }
 #help span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
-#help kbd { padding: 1px 5px; border: 1px solid #ffffff50; border-radius: 4px; background: #ffffff16; font: 600 12px/1.4 ui-monospace, Menlo, monospace; }
+#game-controls kbd { padding: 1px 5px; border: 1px solid #ffffff50; border-radius: 4px; background: #ffffff16; font: 600 12px/1.4 ui-monospace, Menlo, monospace; }
 #help.hidden, #help:empty { display: none; }
+#fullscreen {
+  display: flex; align-items: center; gap: 9px; margin-left: auto; flex: none;
+  border: 0; color: #fff; cursor: pointer; pointer-events: auto;
+}
+#fullscreen[hidden] { display: none; }
+#fullscreen:hover { background: rgba(14, 20, 30, 0.88); }
+#fullscreen:focus-visible { outline: 2px solid white; outline-offset: 2px; }
+#fullscreen .exit, #fullscreen[aria-pressed=true] .enter { display: none; }
+#fullscreen[aria-pressed=true] .exit { display: block; }
+/* Keep the detection meter and contextual action prompt in fullscreen. */
+html.fullscreen body > :not(#app, #threat, #execute) { display: none; }
+html.fullscreen #app { cursor: none; }
 #hud.hidden { display: none; }
 #banner { position: fixed; top: 38%; left: 0; right: var(--panel-w, 0px); text-align: center; font-size: 28px; font-weight: bold; text-shadow: 0 2px 6px rgba(0, 0, 0, 0.5); pointer-events: none; opacity: 0; transition: opacity 0.3s; }
 #banner.show { opacity: 1; }

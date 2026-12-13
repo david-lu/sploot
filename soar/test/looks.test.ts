@@ -10,6 +10,27 @@ const oldStorm = {
   skyFill: 3.2, shadowColour: 1.5, shadowTint: '#a6a8f0', shadowTintAmount: 1, shadowEven: 1,
 };
 describe('saved lighting', () => {
+  it('strengthens every preset once and keeps manual shadow settings', () => {
+    const previous: Record<string, number> = {
+      'Clear day': 0.62, 'Morning mist': 0.4, 'Golden hour': 0.62, 'Sunset fire': 0.55,
+      'Violet dusk': 0.42, 'Storm light': 0.71, 'Dreamscape': 0.46, 'Emerald world': 0.57,
+    };
+    for (const [cloudPalette, preset] of Object.entries(SKIES)) {
+      const shadowStrength = previous[cloudPalette];
+      expect(preset.shadows).toBe(true);
+      expect(preset.shadowStrength).toBeGreaterThan(shadowStrength);
+      const old = { ...preset, cloudPalette, shadowStrength };
+      const saved = { ...old };
+      upgradeLighting(saved);
+      expect(saved).toEqual({ ...preset, cloudPalette });
+      for (const edit of [{ shadowStrength: 0 }, { shadowStrength: 0.27, shadows: false }, { shadowRev: 1 }]) {
+        const custom = { ...old, ...edit };
+        upgradeLighting(custom);
+        expect(custom).toEqual({ ...old, ...edit });
+      }
+    }
+  });
+
   it('lifts the previous cloud colours once and keeps hand-picked swatches and sky colours', () => {
     const gold = SKIES['Golden hour'];
     const previous = {
@@ -33,15 +54,27 @@ describe('saved lighting', () => {
       expect(Object.keys(preset).sort()).toEqual(Object.keys(CLEAR).sort());
       expect(preset).toMatchObject({ edges: true, edgeDebug: false, cloudLine: true, cloudBrush: true });
       expect(preset.edgeWobble).toBe(0);
-      expect(preset.edgeWidth).toBeGreaterThanOrEqual(1.8);
+      expect(preset.edgeWidth).toBe(3);
       expect(preset.cloudBounce).toBe(true);
       expect(preset.cloudBounceTexture).toBe(0);
       expect(preset.cloudBounceAmount).toBeGreaterThanOrEqual(0.8);
       expect(preset.edgeReach).toBeGreaterThan(0);
     }
     const mist = SKIES['Morning mist'], storm = SKIES['Storm light'];
-    for (const k of ['edgeWidth', 'edgeSketch', 'cloudOutlineWidth', 'brushwork'] as const) {
+    for (const k of ['edgeSketch', 'cloudOutlineWidth', 'brushwork'] as const) {
       expect(mist[k]).toBeLessThan(storm[k]);
+    }
+  });
+
+  it('updates the previous line width once and preserves custom widths', () => {
+    const mist = { ...SKIES['Morning mist'], cloudPalette: 'Morning mist', edgeWidth: 1.8 };
+    const saved = { ...mist };
+    upgradeLighting(saved);
+    expect(saved).toEqual({ ...mist, edgeWidth: 3 });
+    for (const edit of [{ edgeWidth: 4.2 }, { edgeRev: 1 }]) {
+      const custom = { ...mist, ...edit };
+      upgradeLighting(custom);
+      expect(custom).toEqual({ ...mist, ...edit });
     }
   });
 

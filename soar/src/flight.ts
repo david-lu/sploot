@@ -18,7 +18,7 @@
  */
 
 import { CHAIN_RANGE, EXECUTE_CHEST } from './npcs';
-import { Ragdoll } from './ragdoll';
+import { Ragdoll, type RagName } from './ragdoll';
 import { type Block, type Updraft, type Vec3, type World, blockBelow, floorBelow, hitBlock, streamAt } from './world';
 
 export type Mode = 'ground' | 'air' | 'flying' | 'crashed';
@@ -143,6 +143,7 @@ export const EXECUTE_REBOUND = [3.5, 3.2] as const;
 export const CHAIN_WINDOW = 0.9, CHAIN_SPEED = 32, CHAIN_LEAP = [12, 9] as const;
 /** How far (m) a strike reaches in front of her. */
 export const REACH = 1.5;
+type GetUp = 'standUp' | 'standUpFront' | 'standUpLeft' | 'standUpRight' | 'standUpSeated' | 'standUpKneeling' | 'standUpFolded';
 export const GETUP_CLIP = 1.53, GETUP_RATE = 0.6, GETUP_SETTLE = 1.1, GETUP_WAIT = 0.5;
 /** How fast she can turn to the keys as she gets to her feet (radians a second). */
 const GETUP_TURN = 1.6;
@@ -215,6 +216,33 @@ const spun = (v: Vec3, k: Vec3, a: number): Vec3 => {
 };
 const mix = (a: Vec3, sa: number, b: Vec3, sb: number): Vec3 => [a[0] * sa + b[0] * sb, a[1] * sa + b[1] * sb, a[2] * sa + b[2] * sb];
 const ease = (x: number, to: number, rate: number, dt: number) => x + (to - x) * (1 - Math.exp(-rate * dt));
+
+/** Match the get-up and heading to the last pose before freeing the ragdoll.
+ * Read both shoulders and hips. The pelvis can face up while she's still on one shoulder. */
+function getUpFor(points: Ragdoll['points']): { clip: GetUp; yaw: number } {
+  const line = (a: RagName, b: RagName) => norm(mix(points[a].p, 1, points[b].p, -1));
+  const up = line('neck', 'hips');
+  const across = mix(line('upperArmL', 'upperArmR'), 1, line('upperLegL', 'upperLegR'), 1);
+  const front = norm(cross(across, up)), left = cross(up, front);
+  if (up[1] > 0.55 || (up[1] > 0.38 && front[1] > 0.55)) {
+    // A raised chest with both feet ahead on the floor is a seated start.
+    const feet = mix(mix(points.footL.p, 0.5, points.footR.p, 0.5), 1, points.hips.p, -1);
+    const sitting = feet[1] > -0.34 && feet[0] * front[0] + feet[2] * front[2] > 0.09;
+    return { clip: sitting ? 'standUpSeated' : 'standUpKneeling', yaw: Math.atan2(front[0], front[2]) };
+  }
+  // Match the line from hips to head. In the side poses her head is along ±x.
+  const head = Math.atan2(up[0], up[2]);
+  if (Math.abs(left[1]) > Math.abs(front[1])) {
+    const onLeft = left[1] < 0;
+    return { clip: onLeft ? 'standUpLeft' : 'standUpRight', yaw: head + (onLeft ? -1 : 1) * Math.PI / 2 };
+  }
+  if (front[1] < 0) {
+    const thighs = mix(line('lowerLegL', 'upperLegL'), 0.5, line('lowerLegR', 'upperLegR'), 0.5);
+    const folded = up[1] < -0.25 || dot(thighs, front) > 0.6;
+    return { clip: folded ? 'standUpFolded' : 'standUpFront', yaw: head };
+  }
+  return { clip: 'standUp', yaw: Math.atan2(-up[0], -up[2]) };
+}
 
 export class Flyer {
   mode: Mode = 'ground';
@@ -321,8 +349,8 @@ export class Flyer {
   crashVel: Vec3 = [0, 0, 0];
   /** Coming round in the air after a tumble: from 1 (just woken, still limp) down to 0 (flying again). */
   recover = 0;
-  /** Just come round on the ground (the character plays her getting up). */
-  getUp = false;
+  /** Held through the recovery, even when the player turns her as she stands. */
+  getUpClip: GetUp = 'standUp';
   /**
    * An execution under way (execute): the keys aren't hers till it's done. Swooping (from where she was, going as
    * she was, along a curve that comes in at the gunner's chest), the suit folded and the strike thrown as she comes;
@@ -601,7 +629,7 @@ export class Flyer {
       this.vel[0] *= k; this.vel[2] *= k;
       this.braking = false;
       // Getting up, she turns to face the way the keys point as she comes to
-      // her feet (once she's off her back: lying, she lies as she fell), so
+      // her feet (once her weight is off the ground), so
       // she's up facing where the player wants to go.
       const lies = this.landing === 'getup' ? GETUP_WAIT + GETUP_SETTLE : Infinity;
       const want = this.keyed(c);
@@ -1128,15 +1156,9 @@ export class Flyer {
     const v = this.vel, hs = Math.hypot(v[0], v[2]);
     if (hs > 1) this.yaw = Math.atan2(v[0], v[2]);
     if (to === 'ground' && this.ragdoll) {
-      // The way she'll face once she's up. The get-up starts lying on her
-      // back, her head away from the way she'll face: so lying down (either
-      // way up), she faces along her body toward her feet; more upright
-      // than not, the way her front faces.
-      const P = this.ragdoll.points, d = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-      const up = norm(d(P.chest.p, P.hips.p)), l0 = d(P.upperArmL.p, P.upperArmR.p), l1 = d(P.upperLegL.p, P.upperLegR.p);
-      const front = norm(cross([l0[0] + l1[0], l0[1] + l1[1], l0[2] + l1[2]], up));
-      const h: Vec3 = Math.abs(up[1]) < 0.7 ? [-up[0], 0, -up[2]] : [front[0], 0, front[2]];
-      if (Math.hypot(h[0], h[2]) > 0.2) this.yaw = Math.atan2(h[0], h[2]);
+      const recovery = getUpFor(this.ragdoll.points);
+      this.getUpClip = recovery.clip;
+      this.yaw = recovery.yaw;
     }
     if (to === 'flying') {
       // Still against what she hit, she's pushed clear of it.

@@ -23,9 +23,28 @@ export function createRenderer() {
 // all of them) and handed on.
 {
   const call = 'getShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowIntensity, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ i ] )';
+  const sample = `directLight.color *= ( directLight.visible && receiveShadow ) ? ${call} : 1.0;`;
+  const light = 'getDirectionalLightInfo( directionalLight, directLight );';
   const chunk = THREE.ShaderChunk.lights_fragment_begin;
-  if (chunk.includes(call) && !chunk.includes('soarShadowEdge')) {
-    THREE.ShaderChunk.lights_fragment_begin = chunk.replace(call, `mix( 1.0, ${call}, soarShadowEdge( vDirectionalShadowCoord[ i ], vSoarShadowEye[ i ] ) )`);
+  if (chunk.includes(sample) && chunk.includes(light)) {
+    // Both lights represent one sun. Use the same near/far blend for the
+    // light and the cast silhouette, sharing the existing shadow map taps.
+    THREE.ShaderChunk.lights_fragment_begin = chunk
+      .replace('DirectionalLight directionalLight;', `
+        DirectionalLight directionalLight;
+        #define SOAR_CAST_SHADOW
+        float soarCast = 0.0, soarVisibility, soarCascade = 1.0;
+        float soarFar = smoothstep(30.0, 39.0, length(geometryPosition));`)
+      .replace(light, `${light}
+        #if NUM_DIR_LIGHTS > 1
+          soarCascade = UNROLLED_LOOP_INDEX == 0 ? soarFar : (UNROLLED_LOOP_INDEX == 1 ? 1.0 - soarFar : 1.0);
+          directLight.color *= soarCascade;
+        #endif`)
+      .replace(sample, `
+        soarVisibility = (directLight.visible && receiveShadow)
+          ? mix(1.0, ${call}, soarShadowEdge(vDirectionalShadowCoord[ i ], vSoarShadowEye[ i ])) : 1.0;
+        directLight.color *= soarVisibility;
+        soarCast += (1.0 - soarVisibility) * soarCascade;`);
     // Three rotates the directional shadow taps by a per-screen-pixel hash. Without temporal
     // accumulation that grain crawls over the walls. Keep the five taps fixed in the shadow map.
     THREE.ShaderChunk.shadowmap_pars_fragment = THREE.ShaderChunk.shadowmap_pars_fragment.replace(
@@ -52,21 +71,6 @@ export function createRenderer() {
       #endif`;
   }
 }
-// Two suns are one sun with two shadow maps (cascaded shadow maps: main.ts's sunNear): near the camera the world's
-// lit by the second, whose map is close about it and fine; further off by the first; between 30 and 39 m, by a share
-// of each. In every lit material, by how far the surface is from the camera.
-{
-  const chunk = THREE.ShaderChunk.lights_fragment_begin;
-  const sunAt = chunk.indexOf('getDirectionalLightInfo( directionalLight, directLight );'), lit = sunAt < 0 ? -1 : chunk.indexOf('RE_Direct(', sunAt);
-  if (lit >= 0 && !chunk.includes('soarCascade')) {
-    THREE.ShaderChunk.lights_fragment_begin = chunk.slice(0, lit) + `
-		#if NUM_DIR_LIGHTS > 1
-		// (soarCascade)
-		directLight.color *= UNROLLED_LOOP_INDEX == 0 ? smoothstep( 30.0, 39.0, length( geometryPosition ) ) : ( UNROLLED_LOOP_INDEX == 1 ? 1.0 - smoothstep( 30.0, 39.0, length( geometryPosition ) ) : 1.0 );
-		#endif
-		` + chunk.slice(lit);
-  }
-}
 
 /**
  * The picture: takram's three-geospatial (Takram Design Engineering, MIT) for the sky and the air: Eric Bruneton's
@@ -87,6 +91,7 @@ export function createRenderer() {
 /** How high (m) above the ellipsoid soar's y = 0 is (the sea of cloud, at y -90, is then a little above the ground). */
 export const ALTITUDE = 200;
 const PLAYER_LAYER = 7, PLAYER_REACH = 4, PLAYER_NEAR = 37, PLAYER_FAR = 190;
+const MIN_SHADOW_SLOPE = Math.tan(THREE.MathUtils.degToRad(16));
 
 export interface ExposureSettings { auto: boolean; compensation: number; manual: number; speed: number }
 
@@ -132,6 +137,7 @@ export class Picture {
   /** soar's clouds (cloudvol.ts), and their shadows on the world. */
   readonly clouds: CloudsEffect;
   readonly cloudShadows: CloudShadowEffect;
+  readonly shadowDir = new THREE.Vector3();
   readonly aerial: AerialPerspectiveEffect;
   readonly bloom: BloomEffect;
   /** The pass the tone curve is in, with the bloom when that's on (see setBloom). */
@@ -221,7 +227,7 @@ export class Picture {
     this.clouds = new CloudsEffect(camera, field, sunDir);
     renderer.domElement.addEventListener('webglcontextrestored', () => this.clouds.restart());
     scene.add(this.clouds.makeOccluder(renderer.capabilities.logarithmicDepthBuffer));
-    this.cloudShadows = new CloudShadowEffect(camera, field, sunDir);
+    this.cloudShadows = new CloudShadowEffect(camera, field, this.shadowDir);
 
     this.ao = new OcclusionEffect(camera);
     this.actors = new ActorShadows(renderer);
@@ -290,6 +296,11 @@ export class Picture {
    * `sun`, and the sky's irradiance as harmonics onto `sky`; and the exposure, metered off them, eased toward.
    */
   light(sun: THREE.DirectionalLight, sky: THREE.LightProbe, dt: number) {
+    // Give figures, towers and clouds one projection that still reaches the
+    // ground at dusk. Keep the real sun for the sky, meter and cloud palette.
+    const dir = this.shadowDir.copy(this.sunDir);
+    dir.y = Math.max(dir.y, MIN_SHADOW_SLOPE * Math.hypot(dir.x, dir.z));
+    dir.normalize();
     this.sunECEF.copy(this.sunDir).normalize().applyMatrix3(this.ecefRotation).normalize();
     for (const e of [this.aerial, this.sunCalc, this.skyCalc]) e.sunDirection.copy(this.sunECEF);
     this.aerial.moonDirection.copy(this.sunECEF).negate();
@@ -404,7 +415,9 @@ export class Picture {
     const direct = Math.max(lum(r, g, b) * sun.intensity * Math.max(elevation, 0), 0);
     const sunShare = 0.9 * direct / Math.max(direct + Math.max(lum(fill.x, fill.y, fill.z), 0), 1e-6);
     this.ao.skyShare = 1 - sunShare;
-    this.cloudShadows.u('sunShare').value = sunShare * sun.shadow.intensity;
+    // A silhouette still blocks directional skylight after sunset. Apply the
+    // strength slider last so the user can fade it all the way to zero.
+    this.cloudShadows.u('sunShare').value = Math.max(0.77, sunShare) * sun.shadow.intensity;
     // (The world's haze and its fade at the draw distance, in the aerial perspective: from the clouds' settings.)
     const au = this.aerial.uniforms as unknown as Map<string, THREE.Uniform>, cu = this.clouds.uniforms;
     au.get('soarHazeBeta')!.value = cu.get('hazeBeta')!.value;
@@ -493,7 +506,7 @@ export class Picture {
       }
     });
     if (pl && on) {
-      const pc = this.playerCam, dir = TMP.copy(this.sunDir).normalize();
+      const pc = this.playerCam, dir = this.shadowDir;
       pc.up.set(0, 1, 0);
       if (Math.abs(dir.y) > 0.99) pc.up.set(0, 0, 1);
       pc.position.copy(pl.at).addScaledVector(dir, 40);

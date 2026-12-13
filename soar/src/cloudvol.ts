@@ -186,11 +186,10 @@ export class CloudShadowEffect extends Effect {
         vec4 v = csProjInv * vec4(uv * 2.0 - 1.0, dSurface * 2.0 - 1.0, 1.0);
         vec3 p = (csViewInv * vec4(v.xyz / v.w, 1.0)).xyz;
         float d = length(v.xyz / v.w);
-        // The sun that reaches this point: past the clouds (softened: their edges are thin, and light scatters in
-        // under them) and past the characters. Overlapping shadows only remove the sunlight once.
+        // Cloud cover is translucent. Keep enough directional light underneath
+        // for a figure to cast a distinct shadow, even under a dense cloud.
         float sun = d > csFar ? 1.0 : mix(1.0, sunThrough(p + csSun * 2.0, csSun), cloudShade);
-        // Soften the figures’ cast shadows independently of cloud cover and the scene's shadow strength.
-        sun *= mix(1.0, pastActors(p), 0.75);
+        sun *= pastActors(p);
         // The input still carries the MSAA coverage of the world.
         outputColor.rgb = paintShadow(inputColor.rgb, (1.0 - sun) * sunShare, shadowSky * inputColor.a, d);
       }`, {
@@ -199,7 +198,7 @@ export class CloudShadowEffect extends Effect {
         ...field.uniforms,
         csProjInv: new THREE.Uniform(new THREE.Matrix4()), csViewInv: new THREE.Uniform(new THREE.Matrix4()),
         csSun: new THREE.Uniform(new THREE.Vector3()), sunShare: new THREE.Uniform(0), shadowSky: new THREE.Uniform(new THREE.Vector3()),
-        csFar: new THREE.Uniform(8000), cloudShade: new THREE.Uniform(0.62),
+        csFar: new THREE.Uniform(8000), cloudShade: new THREE.Uniform(0.5),
         soldierViewProj: new THREE.Uniform(new THREE.Matrix4()), soldiersOn: new THREE.Uniform(0),
         tPlayer: new THREE.Uniform(null), playerViewProj: new THREE.Uniform(new THREE.Matrix4()), playerOn: new THREE.Uniform(0), playerBias: new THREE.Uniform(0.0004),
       })),

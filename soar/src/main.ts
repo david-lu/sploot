@@ -4,6 +4,7 @@
  */
 
 import * as THREE from 'three';
+import { fullscreenButton } from '../../demo/fullscreen';
 import { SCENE_DEPTH_GLSL } from './cloudDepth';
 import nessaUrl from '../../monet/public/characters/nessa-glider.glb?url';
 import animationsUrl from '../../monet/public/animations/iglesias.glb?url';
@@ -196,10 +197,11 @@ const camera = new THREE.PerspectiveCamera(65, 1, 0.1, 16000);
 const skyLight = new THREE.LightProbe();
 scene.add(skyLight);
 const sun = new THREE.DirectionalLight(0xffffff, 1);
-sun.position.set(0.5, 1, 0.3);
+// The sky follows the real sun below the horizon. The shadow maps keep a low, positive angle.
+const skySun = new THREE.Vector3(0.5, 1, 0.3);
 // The sun's shadows: the buildings' only (towers, rocks, platforms), falling on each other, on her and the gunners,
 // and on the clouds. Its shadow box follows the camera about (followShadows), the light in a rig moved with it, so
-// sun.position stays the sun's direction, as the sky and the clouds read it.
+// sun.position stays the local direction of the light.
 const sunRig = new THREE.Group();
 sunRig.add(sun, sun.target);
 scene.add(sunRig);
@@ -240,7 +242,7 @@ scene.add(sky.mesh);
 const glare = new SunGlare(document.getElementById('app')!, world);
 // The picture (takram.ts): takram's atmosphere and volumetric clouds (soar's own clouds, as its weather), the
 // aerial perspective, bloom and AgX, through pmndrs' postprocessing.
-const picture = new Picture(renderer, scene, camera, sun.position, import.meta.env.BASE_URL, world.clouds);
+const picture = new Picture(renderer, scene, camera, skySun, import.meta.env.BASE_URL, world.clouds);
 
 const view = new WorldView(world);
 view.drawWispsAfterClouds(SEE_THROUGH_LAYER, {
@@ -473,19 +475,29 @@ function resize() {
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
 }
-window.addEventListener('resize', resize);
+// Follow the game area even when fullscreen hides the panel without a window resize.
+new ResizeObserver(resize).observe(document.getElementById('app')!);
 resize();
 
 // --- Input ---
+const fullscreen = document.getElementById('fullscreen') as HTMLButtonElement;
+fullscreenButton(fullscreen, 'Tab');
+fullscreen.addEventListener('click', () => fullscreen.blur());
+fullscreen.addEventListener('keydown', (e) => {
+  if (e.code === 'Space') e.stopPropagation();
+});
+document.addEventListener('fullscreenerror', () => banner('Full screen unavailable'));
+
 const keys = new Set<string>();
 const gamepads = new Gamepads();
 let padHints = false;
+const inFullscreen = () => document.documentElement.classList.contains('fullscreen');
 function usePadHints(on: boolean) {
   if (padHints === on) return;
   padHints = on;
   document.querySelector('#paused span')!.textContent = on ? 'Menu / Options to carry on' : 'Esc to carry on';
-  markerEl.querySelector('b')!.textContent = on ? 'X/□' : 'F';
   hudClock = 1;
+  markerEl.querySelector('b')!.textContent = on ? 'X/□' : 'F';
   if (on && options.sound) sound.unlock();
 }
 
@@ -499,13 +511,17 @@ function togglePause() {
   paused = !paused;
   sound.pause(paused);
   if (paused) mouseMode(false);
+  if (inFullscreen()) syncPointerLock();
   mouseLook.disabled = paused;
   document.getElementById('paused')!.classList.toggle('show', paused);
   clearInput();
 }
 window.addEventListener('keydown', (e) => {
   if (e.repeat || e.altKey || e.metaKey || e.ctrlKey) return;
-  if (e.code === 'Escape') { usePadHints(false); togglePause(); return; }
+  // The browser reserves Escape to leave fullscreen.
+  if (e.code === 'KeyP' || (e.code === 'Escape' && !inFullscreen())) {
+    usePadHints(false); togglePause(); return;
+  }
   if (e.code === 'KeyM') {
     options.sound = !options.sound;
     panel.show('Sound', options.sound);
@@ -551,7 +567,14 @@ function readController(seconds: number) {
 }
 
 // The camera: orbited by dragging, zoomed by the wheel.
-const cam = { /** Flying: 'path' follows the way she's going and stays level where it can; 'body' is motion sickness mode: locked to her, roll and all. (A switch in the options' panel.) */ mode: 'path' as 'path' | 'body', yaw: world.spawn.yaw, pitch: 0.25, offYaw: 0, offPitch: 0, zoom: 1, dragging: false, /** Mouse mode: the mouse looks round without a button held. */ free: false, lastDrag: -10 };
+let pointerHeld = false;
+const cam = {
+  /** 'path' follows her flight direction and 'body' follows her nose and roll. */
+  mode: 'path' as 'path' | 'body', yaw: world.spawn.yaw, pitch: 0.25, offYaw: 0, offPitch: 0, zoom: 1,
+  get dragging() { return !paused && (pointerHeld || inFullscreen()); },
+  /** The Camera panel's Mouse look switch, independent of fullscreen. */
+  free: false, lastDrag: -10,
+};
 placeLinked();
 const canvas = renderer.domElement;
 
@@ -570,7 +593,7 @@ function steerAxes(): [Vec3, Vec3] {
 const KEPT_ACROSS = new Set(['sick', 'help', 'anim', 'hud', 'fps', 'detail', 'draw', 'fov', 'sharp', 'shadows', 'shadowReach', 'sound', 'volume', 'shake', 'arrows', 'wispDraw']);
 const options = (() => {
   const o = {
-    ...CLEAR, cloudPalette: 'Clear day', cloudRev: 1, skyRev: 2, buildingRev: 2, air: 12,
+    ...CLEAR, cloudPalette: 'Clear day', cloudRev: 1, shadowRev: 1, edgeRev: 1, skyRev: 2, buildingRev: 2, air: 12,
     sick: false, help: true, anim: false, hud: true, fps: false, where: false,
     fov: 62, sound: true, volume: 0.8, shake: true,
   };
@@ -632,6 +655,7 @@ const skyNow = () => Object.keys(SKIES).find((n) => SKY_KEYS.every((k) => option
 
 function lightWorld(dt = 0) {
   picture.light(sun, skyLight, dt);
+  sun.position.copy(picture.shadowDir);
   // (The clouds' own colours for the hour: wisps of the same stuff, and not dark at dusk.)
   view.setWispColours(picture.clouds.toon.ramp[2], picture.clouds.toon.ramp[1]);
 }
@@ -653,7 +677,7 @@ function applyOptions() {
   picture.tone.punch = options.punch;
   picture.skyLightScale = options.skyFill;
   picture.lightSoftness = options.lightSoftness;
-  sun.shadow.intensity = sunNear.shadow.intensity = options.shadowStrength;
+  sun.shadow.intensity = sunNear.shadow.intensity = options.shadows ? options.shadowStrength : 0;
   picture.shadowColour = options.shadowColour;
   picture.shadowEven = options.shadowEven;
   picture.shadowTint.set(options.shadowTint);
@@ -663,10 +687,10 @@ function applyOptions() {
   picture.ao.radius = options.aoRadius;
   // Where the sun is (its height over the horizon, and round from +x towards +z): takram's sky follows it.
   const up = THREE.MathUtils.degToRad(options.sunHeight), round = THREE.MathUtils.degToRad(options.sunTurn);
-  sun.position.set(Math.cos(up) * Math.cos(round), Math.sin(up), Math.cos(up) * Math.sin(round));
+  skySun.set(Math.cos(up) * Math.cos(round), Math.sin(up), Math.cos(up) * Math.sin(round));
   picture.painted.setColours(options, options.skySingle);
   for (const picker of gradientPickers) picker.disabled = options.skySingle;
-  view.setWispSun(sun.position);
+  view.setWispSun(skySun);
   // The buildings' concrete, and the finished picture's grade (laid on the canvas: contrast, saturation and
   // brightness as a filter on it, the tint as a wash of colour over it).
   BUILDING_SATURATION.value = options.buildingSat;
@@ -846,13 +870,13 @@ let mouseLook: HTMLInputElement;
   panel.number(clouds, { label: SKY_KNOBS.cloudDensity, tip: 'How thick the clouds are: denser, more solid and darker in their shade', value: options.cloudDensity, min: 0.2, max: 3, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudDensity = v; applyOptions(); } });
   const light = panel.section('Lighting');
   const deg = (v: number) => `${Math.round(v)}°`;
-  panel.number(light, { label: SKY_KNOBS.sunHeight, tip: 'How high the sun stands over the horizon (degrees): lower, longer shadows and more side-lit clouds', value: options.sunHeight, min: -8, max: 90, step: 1, reset: 60, format: deg, set: (v) => {
+  panel.number(light, { label: SKY_KNOBS.sunHeight, tip: 'Lower sun lights clouds from the side. Cast shadows lengthen down to 16° and stay visible through dusk.', value: options.sunHeight, min: -8, max: 90, step: 1, reset: 60, format: deg, set: (v) => {
     setSunHeight(options, v);
     for (const k of HOUR_KEYS) panel.show(SKY_KNOBS[k], options[k]);
     applyOptions();
   } });
   panel.number(light, { label: SKY_KNOBS.sunTurn, tip: 'Which way the sun is, round the horizon (degrees)', value: options.sunTurn, min: 0, max: 360, step: 1, reset: 0, format: deg, set: (v) => { options.sunTurn = v; applyOptions(); } });
-  panel.toggle(light, { label: SKY_KNOBS.shadows, tip: 'Sun shadows from the buildings, Nessa and the rooftop soldiers', value: options.shadows, set: (v) => { options.shadows = v; applyOptions(); } });
+  panel.toggle(light, { label: SKY_KNOBS.shadows, tip: 'Shadows cast by buildings, clouds and characters', value: options.shadows, set: (v) => { options.shadows = v; applyOptions(); } });
   const percent = {
     min: 0, max: 1, step: 0.01, format: (v: number) => `${Math.round(v * 100)}%`,
     parse: (t: string) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; },
@@ -868,17 +892,37 @@ let mouseLook: HTMLInputElement;
   applyOptions();
   resize();
 }
-canvas.addEventListener('pointerdown', (e) => { usePadHints(false); cam.dragging = true; canvas.setPointerCapture(e.pointerId); });
-canvas.addEventListener('pointerup', () => { cam.dragging = false; });
-// Mouse look follows the Camera switch. Keep drag-to-look available without pointer lock.
+canvas.addEventListener('pointerdown', (e) => {
+  usePadHints(false);
+  if (inFullscreen()) { syncPointerLock(); return; }
+  pointerHeld = true;
+  canvas.setPointerCapture(e.pointerId);
+});
+function endDrag() { pointerHeld = false; }
+canvas.addEventListener('pointerup', endDrag);
+canvas.addEventListener('lostpointercapture', endDrag);
+window.addEventListener('blur', endDrag);
+
+// Pointer lock allows unlimited turns. The drag handler still works if the browser declines it.
+function syncPointerLock() {
+  const wanted = !paused && (cam.free || inFullscreen());
+  if (wanted === (document.pointerLockElement === canvas)) return;
+  if (!wanted) { document.exitPointerLock(); return; }
+  try { canvas.requestPointerLock()?.catch(() => {}); } catch { /* No pointer lock. */ }
+}
+function fullscreenChanged() {
+  endDrag();
+  syncPointerLock();
+  hudClock = 1;
+}
+document.addEventListener('fullscreenchange', fullscreenChanged);
+document.addEventListener('webkitfullscreenchange', fullscreenChanged);
 function mouseMode(on: boolean) {
   if (on === cam.free) return;
   cam.free = on;
   hudClock = 1;
   mouseLook.checked = on;
-  if (on) {
-    try { const r = (canvas.requestPointerLock as () => Promise<void> | void)(); if (r instanceof Promise) r.catch(() => {}); } catch { /* (no pointer lock: unlocked, then) */ }
-  } else if (document.pointerLockElement === canvas) document.exitPointerLock();
+  syncPointerLock();
   document.body.classList.toggle('mouse', on);
 }
 // (Left by the browser: Escape, or the window losing focus.)
@@ -1418,9 +1462,9 @@ function frame(now: number) {
   threat.update(gunners, camera, renderer.domElement, dt / Math.max(timeScale.value, 1e-3), flyer.mode !== 'crashed');
   listen();
   collisions();
-  sky.follow(camera, sun.position);
+  sky.follow(camera, skySun);
   lightWorld(dt || 1 / 60);
-  glare.update(camera, sun.position, dt || 1 / 60);
+  glare.update(camera, skySun, dt || 1 / 60);
   followShadows();
   const shaking = shakeOn(dt);
   // Cull against this frame's view, including any camera shake.

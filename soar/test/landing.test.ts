@@ -1,8 +1,8 @@
-import { Texture, TextureLoader, Vector3 } from 'three';
+import { Euler, Texture, TextureLoader, Vector3 } from 'three';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { Character } from '../src/character';
-import { FLIGHT_CONTACT, LAND_FOLD_LEAD, LANDING_TIME } from '../src/flight';
-import { DT, empty, flying, keys, run } from './helpers';
+import { Flyer, FLIGHT_CONTACT, GETUP_SETTLE, GETUP_WAIT, LAND_FOLD_LEAD, LANDING_TIME } from '../src/flight';
+import { DT, empty, flying, keys, run, wrap } from './helpers';
 
 // Use the game's rig and clips. Only the browser's texture decoding needs a stand-in.
 const nessa = new Character();
@@ -110,5 +110,100 @@ describe('landing from horizontal flight', () => {
     f.respawn();
     expect(f.flightLanding).toBe(false);
     expect(f.busy).toBe(false);
+  });
+});
+
+describe('getting up from a ragdoll', () => {
+  const yaw = 2.7, start = GETUP_WAIT + GETUP_SETTLE;
+  // Put the rig in a known lie and hand it to Rapier. Wake it immediately so the
+  // solver doesn't have time to tip a balanced pose over onto another side.
+  function wake(clip: string, pitch = 0, roll = 0) {
+    const f = new Flyer(empty);
+    f.hip = nessa.hipHeight;
+    f.placeAt([0, 0.18, 0], yaw, false, [0, 0, 0]);
+    nessa.preview = { clip, t: 0 };
+    nessa.update(f, 1 / 30);
+    nessa.preview = null;
+    // Leave the lower arm stretched overhead so the hand can sweep round to the plant.
+    if (roll) {
+      const s = roll < 0 ? 'L' : 'R';
+      nessa.root.getObjectByName('upperArm' + s)!.rotation.set(0, 0, -roll);
+      nessa.root.getObjectByName('lowerArm' + s)!.rotation.set(0.3, 0, 0);
+    }
+    nessa.root.quaternion.setFromEuler(new Euler(pitch, yaw, roll, 'YXZ'));
+    nessa.root.updateMatrixWorld(true);
+    f.mode = 'crashed';
+    nessa.update(f, DT);
+    expect(f.ragdoll).toBeTruthy();
+    const before = joint('neck').sub(joint('hips'));
+    (f as unknown as { wake(to: 'ground'): void }).wake('ground');
+    const seek = (time: number) => {
+      run(f, time - f.modeTime);
+      nessa.update(f, 1 / 30);
+    };
+    seek(0);
+    expect(joint('neck').sub(joint('hips')).distanceTo(before)).toBeLessThan(0.005);
+    return { f, seek, before };
+  }
+
+  it.each(['L', 'R'])('pushes off the %s side without turning over or lifting on a trapped arm', side => {
+    const other = side === 'L' ? 'R' : 'L';
+    const { f, seek, before } = wake('idle', 0, (side === 'L' ? -1 : 1) * Math.PI / 2);
+    expect(f.getUpClip).toBe(side === 'L' ? 'standUpLeft' : 'standUpRight');
+    expect(Math.abs(wrap(f.yaw - yaw))).toBeLessThan(0.12);
+    for (let i = 0; i <= 10; i++) {
+      seek(GETUP_WAIT + GETUP_SETTLE * i / 10);
+      expect(joint('hips').y).toBeLessThan(0.28);
+      expect(joint('neck').sub(joint('hips')).normalize().dot(before.clone().normalize())).toBeGreaterThan(0.95);
+      expect(joint('upperArm' + other).y - joint('upperArm' + side).y).toBeGreaterThan(0.14);
+    }
+    seek(start + 1.2);
+    expect(joint('hand' + side).y).toBeLessThan(0.07);
+    expect(joint('hand' + other).y).toBeGreaterThan(0.18);
+    expect(joint('foot' + other).y).toBeLessThan(0.09);
+    expect(f.busy).toBe(true);
+    seek(LANDING_TIME.getup + 0.05);
+    expect(f.busy).toBe(false);
+    expect(joint('hips').y).toBeCloseTo(f.hip, 1);
+  });
+
+  it('braces behind the hips when seated and rocks forward over both planted feet', () => {
+    const { f, seek } = wake('standUpSeated');
+    expect(f.getUpClip).toBe('standUpSeated');
+    seek(start + 0.4);
+    expect(joint('hips').y).toBeLessThan(0.2);
+    expect(joint('head').y).toBeGreaterThan(0.5);
+    for (const s of ['L', 'R']) expect(joint('hand' + s).y).toBeLessThan(0.07);
+    seek(start + 1.28);
+    const left = joint('footL'), right = joint('footR');
+    seek(start + 1.95);
+    expect(joint('hips').y).toBeGreaterThan(0.6);
+    expect(joint('footL').distanceTo(left)).toBeLessThan(0.02);
+    expect(joint('footR').distanceTo(right)).toBeLessThan(0.02);
+  });
+
+  it.each(['standUpFolded', 'standUpKneeling'])('steps through a lunge from %s', clip => {
+    const { f, seek } = wake(clip);
+    expect(f.getUpClip).toBe(clip);
+    seek(start + 0.2);
+    expect(joint('lowerLegR').y).toBeLessThan(0.09);
+    if (clip === 'standUpFolded') {
+      expect(joint('handL').y).toBeLessThan(0.08);
+      expect(joint('handR').y).toBeLessThan(0.08);
+    } else expect(joint('head').y).toBeGreaterThan(0.7);
+    seek(start + 1.5);
+    expect(joint('lowerLegR').y).toBeLessThan(0.09);
+    expect(joint('lowerLegL').y).toBeGreaterThan(0.35);
+    expect(joint('footL').y).toBeLessThan(0.09);
+  });
+
+  it.each([-1, 1])('retains the original moves for a flat fall with pitch sign %s', sign => {
+    const { f, seek } = wake('idle', sign * Math.PI / 2);
+    expect(f.getUpClip).toBe(sign < 0 ? 'standUp' : 'standUpFront');
+    seek(start);
+    expect(joint('head').y).toBeLessThan(0.3);
+    const knees = (joint('lowerLegL').y + joint('lowerLegR').y) / 2;
+    if (sign < 0) expect(knees).toBeGreaterThan(0.35);
+    else expect(knees).toBeLessThan(0.1);
   });
 });

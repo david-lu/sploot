@@ -1,0 +1,53 @@
+/** Fullscreen for the demo, Monet and Soar. Each page lays out its own controls on html.fullscreen. */
+export function fullscreenButton(btn: HTMLButtonElement, shortcut: 'F' | 'Tab' = 'F') {
+  type WebkitDoc = Document & { webkitFullscreenEnabled?: boolean; webkitFullscreenElement?: Element | null; webkitExitFullscreen?: () => void };
+  type WebkitEl = HTMLElement & { webkitRequestFullscreen?: () => void };
+  const doc = document as WebkitDoc;
+  const root = document.documentElement as WebkitEl;
+  const isFull = () => !!(doc.fullscreenElement ?? doc.webkitFullscreenElement);
+  btn.hidden = !(doc.fullscreenEnabled || doc.webkitFullscreenEnabled);
+  if (btn.hidden) return;
+
+  const toggle = async () => {
+    try {
+      if (isFull()) {
+        if (doc.exitFullscreen) await doc.exitFullscreen();
+        else doc.webkitExitFullscreen?.();
+      } else if (root.requestFullscreen) await root.requestFullscreen();
+      else root.webkitRequestFullscreen?.();
+    } catch {
+      // The browser can decline the request. Only its change event updates the UI.
+    }
+  };
+
+  let idle = 0;
+  const wake = () => {
+    root.classList.remove('idle');
+    clearTimeout(idle);
+    if (isFull()) idle = window.setTimeout(() => root.classList.add('idle'), 2000);
+  };
+  const show = () => {
+    const on = isFull();
+    root.classList.toggle('fullscreen', on);
+    wake();
+    btn.setAttribute('aria-pressed', String(on));
+    btn.ariaLabel = on ? 'Exit full screen' : 'Full screen';
+    btn.title = `${btn.ariaLabel} (${shortcut})`;
+  };
+  btn.setAttribute('aria-keyshortcuts', shortcut);
+  btn.onclick = toggle;
+  window.addEventListener('pointermove', wake);
+  document.addEventListener('fullscreenchange', show);
+  document.addEventListener('webkitfullscreenchange', show);
+  show();
+
+  const code = shortcut === 'Tab' ? 'Tab' : 'KeyF';
+  window.addEventListener('keydown', (e) => {
+    if (e.code !== code || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || btn.hidden) return;
+    if (shortcut === 'Tab' && (e.shiftKey || e.target === btn)) return;
+    const t = e.target as HTMLElement;
+    if (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return;
+    e.preventDefault();
+    if (!e.repeat) void toggle();
+  });
+}

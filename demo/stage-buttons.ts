@@ -3,52 +3,7 @@
 import type { SplootViewer } from '../src';
 import { helpButton } from './popup';
 
-/**
- * Full screen (and F): only the picture shows (the page's CSS hides the
- * rest, on html.fullscreen), the exit button and cursor only while the
- * mouse moves (html.idle). Hidden where a browser can't (iPhone Safari).
- */
-export function fullscreenButton(btn: HTMLButtonElement) {
-  type WebkitDoc = Document & { webkitFullscreenEnabled?: boolean; webkitFullscreenElement?: Element | null; webkitExitFullscreen?: () => void };
-  type WebkitEl = HTMLElement & { webkitRequestFullscreen?: () => void };
-  const doc = document as WebkitDoc;
-  const root = document.documentElement as WebkitEl;
-  const isFull = () => !!(doc.fullscreenElement ?? doc.webkitFullscreenElement);
-  // Not every browser can (iPhone Safari can't): no button there.
-  btn.hidden = !(doc.fullscreenEnabled || doc.webkitFullscreenEnabled);
-  const toggle = () => {
-    if (isFull()) (doc.exitFullscreen?.bind(doc) ?? doc.webkitExitFullscreen?.bind(doc))?.();
-    else if (root.requestFullscreen) root.requestFullscreen().catch(() => {});
-    else root.webkitRequestFullscreen?.();
-  };
-  // In full screen only the picture shows: the panels and corner links hide (CSS, on
-  // html.fullscreen), and the exit button and cursor show only while the mouse moves.
-  let idle = 0;
-  const wake = () => {
-    document.documentElement.classList.remove('idle');
-    clearTimeout(idle);
-    if (isFull()) idle = window.setTimeout(() => document.documentElement.classList.add('idle'), 2000);
-  };
-  window.addEventListener('pointermove', wake);
-  const show = () => {
-    const on = isFull();
-    document.documentElement.classList.toggle('fullscreen', on);
-    wake();
-    btn.setAttribute('aria-pressed', String(on));
-    btn.title = on ? 'Exit full screen (F)' : 'Full screen (F)';
-    btn.ariaLabel = on ? 'Exit full screen' : 'Full screen';
-  };
-  btn.onclick = toggle;
-  document.addEventListener('fullscreenchange', show);
-  document.addEventListener('webkitfullscreenchange', show);
-  window.addEventListener('keydown', (e) => {
-    const t = e.target as HTMLElement;
-    if (e.code !== 'KeyF' || e.repeat || e.metaKey || e.ctrlKey || e.altKey || btn.hidden) return;
-    if (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return;
-    e.preventDefault();
-    toggle();
-  });
-}
+export { fullscreenButton } from './fullscreen';
 
 /** A picture of the view as it is, at the canvas's full resolution, saved as a PNG named after the scene (`sceneName`) and the time. */
 export function screenshotButton(btn: HTMLButtonElement, viewer: SplootViewer, sceneName: () => string) {

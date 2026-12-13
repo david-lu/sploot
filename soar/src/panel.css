@@ -10,6 +10,7 @@
   --panel-w: var(--panel-open-w, 300px);
 }
 html.panel-collapsed { --panel-w: 44px; }
+html.fullscreen { --panel-w: 0px; }
 
 #panel {
   position: fixed; top: 0; right: 0; bottom: 0; width: var(--panel-w); z-index: 10;

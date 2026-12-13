@@ -31,6 +31,7 @@ import { IGLESIAS_BONES, retargetClips, type ClipPick } from '../../monet/src/re
 import { Pose, blendPoses, sampleClip, worldMatrices, type Clip, type Joint, type Quat } from '../../monet/src/rig';
 import { FLIGHT_CONTACT, LAND_FOLD_LEAD, GETUP_CLIP, GETUP_RATE, GETUP_SETTLE, GETUP_WAIT, LANDING_TIME, ATTACKS, type Flyer } from './flight';
 
+import { getUpClips } from './getup';
 import { CMU_BONES, UAL2_BONES } from './clips';
 import { RAG_POINTS, Ragdoll, ragdollReady, warmRagdoll, type RagName, type RagPart } from './ragdoll';
 import { Shawl } from './shawl';
@@ -124,8 +125,6 @@ export class Character {
   private lean = 0;
   private speedBefore = 0;
   private gust = 0;
-  /** How the ragdoll left her lying (its trunk's turn), and that turn as seen from standing upright, for getting up. */
-  private limpQ = new THREE.Quaternion();
   /** Her root's and every bone's world turn at the moment of the crash (and each bone's parent's). */
   private limp0: { root: THREE.Quaternion; bones: (THREE.Quaternion | null)[]; parents: (THREE.Quaternion | null)[] } | null = null;
   private parts: (RagPart | undefined)[] = [];
@@ -158,9 +157,6 @@ export class Character {
   private leapFast = 0;
   private leapT = 0;
   private flew = false;
-  private wakeTurn = new THREE.Quaternion();
-  /** The clip she's getting up by (off her back, or off her front). */
-  private rising: Clip | null = null;
   private restWorld!: Float32Array;
   /** The flight pose's springs (each limb's aim, and the head's look). */
   private springs = new Map<string, { p: V3; v: V3 }>();
@@ -196,7 +192,7 @@ export class Character {
     this.airRef = sampleClip(this.clips.airIdle!, 0, J, new Pose(J.length));
     // More of Kevin Iglesias's moves, if they're there (public/animations/moves.glb, baked from his Human Basic
     // Motions and Human Melee Animations packs): a landing roll, getting up off her back and off her front,
-    // her punches and kicks, a flinch. Without them she rolls by hand-keyed poses, gets up one way and has no melee.
+    // her punches and kicks, a flinch. Without them she rolls by hand-keyed poses and has no melee.
     if (movesUrl) {
       try {
         const moves = retargetClips(await loadGltf(movesUrl, { travels: ['standUp', 'standUpFront'] }), target, ['roll', 'standUp', 'standUpFront', 'punch1', 'punch2', 'punch3', 'kick1', 'kick2', 'hit'].map((n) => ({ name: n, from: n, once: true })), IGLESIAS_BONES, 0.4);
@@ -241,6 +237,20 @@ export class Character {
     model.position.set(0, -this.unit.hips * scale, 0);
     this.root.add(model);
     this.figure = model;
+
+    // Get-ups authored directly on her rig use the scaled bone lengths.
+    const palm = (s: string) => new THREE.Quaternion(...this.handTurn(s, norm([s === 'L' ? 0.18 : -0.18, -0.14, 1]), [0, -1, 0]));
+    // Let her spread her fingers for support and tuck the thumbs in under the palms.
+    const hands = this.P.tmp.rest(J);
+    for (const s of ['L', 'R']) this.fingers(hands, s, s === 'L' ? 1 : -1, { curl: 0.02, spread: 0.18, time: 0, flutter: 0, plant: true });
+    const fingers = J.flatMap((j, i) => FINGERS.some(f => j.name.startsWith(f)) ? [{
+      joint: i, path: 'rotation' as const, times: new Float32Array([0]), values: hands.r.slice(i * 4, i * 4 + 4), interp: 'LINEAR' as const,
+    }] : []);
+    for (const clip of getUpClips(J, scale, palm)) {
+      clip.tracks.push(...fingers);
+      this.clips[clip.name] = clip;
+    }
+
     // Her hair's chains (hair_*), swung by monet's dynamics: only the hair (no cloth here).
     this.hairJoints = J.map((j, i) => (/^hair_/.test(j.name) && this.boneOf[i] && j.parent >= 0 ? i : -1)).filter((i) => i >= 0);
     this.longLocks = [];
@@ -291,24 +301,15 @@ export class Character {
       }
     }
     if (this.lastMode === 'crashed' && f.mode === 'ground' && f.landing === 'getup') {
-      // Getting up: her standing frame now, the ragdoll's lie as a turn from it, and how far below standing her hips are.
-      // Which get-up: off her back or off her front, as she lies; and she gets up along the way she lies (her head
-      // where the clip's is), not swung round on the floor to wherever she happened to be heading.
-      const lie = this.lieOf(this.P.limp, this.limpQ);
-      this.rising = (lie.up ? this.clips.standUp : this.clips.standUpFront ?? this.clips.standUp) ?? this.clips.getup!;
-      if (this.rising !== this.clips.getup && lie.flat) {
-        const first = this.lieOf(sampleClip(this.rising, 0, this.J, this.P.key, false), new THREE.Quaternion());
-        f.yaw = lie.head - first.head;
-      }
-      const upright = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), f.yaw);
-      this.bodyQ.copy(upright);
-      this.wakeTurn.copy(upright.clone().invert().multiply(this.limpQ));
+      // Express the last ragdoll pose in the new standing frame. Blend the pelvis
+      // only once, so a roll of the root and one of the hips can't fight each other.
+      this.bodyQ.setFromAxisAngle(new THREE.Vector3(0, 1, 0), f.yaw);
+      const hips = this.index.get('hips')! * 4;
+      const pelvis = new THREE.Quaternion().fromArray(this.P.limp.r, hips);
+      this.bodyQ.clone().invert().multiply(this.root.quaternion).multiply(pelvis).toArray(this.P.limp.r, hips);
       this.lean = 0;
-    }
-    if (f.getUp) {
-      // Come round on the ground: up out of a deep crouch.
-      f.getUp = false;
-      this.landDepth = 1; this.landClock = 0; this.airTime = 0;
+      // The ragdoll has already played out the impact. Don't replay the old recoil over its final pose.
+      this.recoil = { a: [0, 0, 0], v: [0, 0, 0], since: f.hurt };
     }
     const st = this.state, C = this.clips, P = this.P, J = this.J;
     const flying = f.mode === 'flying', landed = f.flightLanding;
@@ -614,7 +615,8 @@ export class Character {
       .sub(this.wings.position).applyQuaternion(toChest).y;
     const shrug = THREE.MathUtils.smoothstep((shoulderY('L') + shoulderY('R')) / 2, -0.024, 0.012);
     const lift = 0.105 * shrug + 0.046 * this.opened;
-    this.clearShawl(W, chest, tilt, f.mode === 'ground' && this.state.roll > 0 ? f.pos[1] - f.hip : -Infinity);
+    const onFloor = f.mode === 'ground' && (this.state.roll > 0 || (f.landing === 'getup' && f.busy));
+    this.clearShawl(W, chest, tilt, onFloor ? f.pos[1] - f.hip : -Infinity);
     for (const j of this.hairJoints) {
       const b = this.boneOf[j]!, p = this.J[j].parent;
       lm.multiplyMatrices(pm.fromArray(W, p * 16).invert(), jm.fromArray(W, j * 16));
@@ -691,7 +693,6 @@ export class Character {
     if (kind === 'crash') return none;
     if (flying ? this.fold === 0 : !f.flightLanding && !f.busy) return none;
     const t = flying ? 0 : f.modeTime, end = LANDING_TIME[kind];
-    const getup = this.clips.getup!, one = new THREE.Quaternion();
     const smooth = (a: number, b: number) => smooth01((t - a) / (b - a));
     const entry = flying || f.flightLanding ? smooth01(this.fold) : kind === 'getup' ? 1 : smooth(0, 0.09);
     const fade = { soft: 0.19, run: 0.14, fourpoint: 0.2, roll: 0.16, getup: 0.4 }[kind];
@@ -708,21 +709,19 @@ export class Character {
       this.aimInto(this.P.tmp, b);
       blendPoses(this.P.land, [[this.P.key, 1 - e], [this.P.tmp, e]]);
     };
-    /**
-     * Getting up, from `from` (a pose, and the turn of her whole body that
-     * goes with it) starting at t0: she settles onto her back, into the
-     * clip's first pose, and then the clip plays: an animator's get-up.
-     */
-    const rise = (from: Pose, lay: THREE.Quaternion, t0: number, clip = getup) => {
-      const settle = smooth(t0, t0 + GETUP_SETTLE);
-      // (An animator's quicker get-up keeps nearer its own pace: she lies a moment longer first, and is up in the same time.)
-      const since = Math.max(0, t - t0 - GETUP_SETTLE), whole = GETUP_CLIP / GETUP_RATE, takes = Math.min(whole, clip.duration / RISE_PACE);
-      sampleClip(clip, clip === getup ? since * GETUP_RATE : (Math.max(0, since - (whole - takes)) / takes) * clip.duration, this.J, this.P.key, false);
-      blendPoses(this.P.tmp, [[from, 1 - settle], [this.P.key, settle]]);
-      this.P.land.copy(this.P.tmp);
-      return lay.clone().slerp(one, settle);
-    };
-    if (kind === 'getup') return { kind, weight, turn: rise(this.P.limp, this.wakeTurn, GETUP_WAIT, this.rising ?? getup) };
+    if (kind === 'getup') {
+      // Without the optional moves pack she can still start facing the floor.
+      const clip = this.clips[f.getUpClip] ?? (f.getUpClip === 'standUpFront' ? this.clips.standUpFolded! : this.clips.getup!);
+      const settle = smooth(GETUP_WAIT, GETUP_WAIT + GETUP_SETTLE);
+      // Keep the quick kip-up and push-up at their own pace. All moves finish at the same time.
+      const whole = GETUP_CLIP / GETUP_RATE;
+      const takes = clip === this.clips.getup ? whole : Math.min(whole, clip.duration / RISE_PACE);
+      const since = Math.max(0, t - GETUP_WAIT - GETUP_SETTLE - (whole - takes));
+      sampleClip(clip, since / takes * clip.duration, this.J, this.P.key, false);
+      blendPoses(this.P.land, [[this.P.limp, 1 - settle], [this.P.key, settle]]);
+      if (settle > 0 && settle < 1) this.settleLimbs(settle);
+      return { kind, weight, turn: null };
+    }
     if (kind === 'roll') {
       const clip = this.clips.roll;
       if (clip) {
@@ -745,19 +744,29 @@ export class Character {
     return { kind, weight, turn: null };
   }
 
-  /**
-   * How she lies in a pose, her body turned by q: whether her front is up (on her back), which way (a yaw) her head
-   * is from her hips, and whether she's lying at all (her head well out from over her hips).
-   */
-  private lieOf(pose: Pose, q: THREE.Quaternion) {
-    const m = worldMatrices(this.J, pose, new Float32Array(this.world.length)), r = this.restWorld;
-    const h = this.index.get('hips')! * 16, hd = this.index.get('head')! * 16;
-    // (Her front: forward at rest, turned as her hips have turned since.)
-    const now = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().fromArray(m, h));
-    const rest = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().fromArray(r, h));
-    const front = new THREE.Vector3(0, 0, 1).applyQuaternion(rest.invert()).applyQuaternion(now).applyQuaternion(q);
-    const head = new THREE.Vector3(m[hd + 12] - m[h + 12], m[hd + 13] - m[h + 13], m[hd + 14] - m[h + 14]).applyQuaternion(q);
-    return { up: front.y > 0, head: Math.atan2(head.x, head.z), flat: Math.hypot(head.x, head.z) > 0.25 * head.length() };
+  /** The shortest rotation between two sprawls can swing an arm through the
+   * floor and lever her whole body up. Sweep each limb along the floor instead,
+   * interpolating its height and twist separately from its compass bearing. */
+  private settleLimbs(t: number) {
+    const { limp, key, land } = this.P;
+    const rotation = (pose: Pose, j: number): THREE.Quaternion => {
+      const q = new THREE.Quaternion().fromArray(pose.r, 4 * j), parent = this.J[j].parent;
+      return parent < 0 ? q : q.premultiply(rotation(pose, parent));
+    };
+    const aim = (heading: number, height: number) =>
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.asin(THREE.MathUtils.clamp(height, -1, 1)), heading, 0, 'YXZ'));
+    for (const [bone, child] of LIMBS) {
+      const j = this.index.get(bone)!, rest = this.J[this.index.get(child)!].t;
+      const read = (pose: Pose) => {
+        const q = rotation(pose, j), d = new THREE.Vector3(...rest).normalize().applyQuaternion(q);
+        const yaw = Math.atan2(d.x, d.z);
+        return { yaw, height: d.y, twist: aim(yaw, d.y).invert().multiply(q) };
+      };
+      const a = read(limp), b = read(key), diff = b.yaw - a.yaw;
+      const yaw = a.yaw + t * Math.atan2(Math.sin(diff), Math.cos(diff));
+      const world = aim(yaw, THREE.MathUtils.lerp(a.height, b.height, t)).multiply(a.twist.slerp(b.twist, t));
+      rotation(land, this.J[j].parent).invert().multiply(world).toArray(land.r, j * 4);
+    }
   }
 
   /** How far below her root her lowest part is (m, negative), her body turned by q: feet, knees, hands, elbows, hips, chest or head. */
@@ -943,7 +952,6 @@ export class Character {
     this.P.limp.copy(pose);
     this.bodyQ.copy(q);
     this.lay = 0;
-    this.limpQ.copy(q);
     this.root.quaternion.copy(q);
     this.root.position.set(...r.centreAt(f.renderAlpha));
     this.root.updateMatrixWorld(true);
@@ -1217,7 +1225,12 @@ export class Character {
   private updateWings(f: Flyer, dt: number) {
     const open = f.mode === 'crashed' ? 0 : this.opened;
     const roll = this.state.roll * (1 - smooth01((f.modeTime - 0.3) / 0.23));
-    this.wings.pose(this.bones, f, open, this.state.buffet, this.time, dt, f.mode === 'ground' && roll > 0 ? { weight: roll, floor: f.pos[1] - f.hip } : undefined);
+    // Gather the hem while folded over, letting it drop again as the chest lifts.
+    const rising = f.landing === 'getup' && f.busy;
+    const upright = this.bones.get('chest')!.matrixWorld.elements[5] / this.unit.scale;
+    const gather = rising ? 0.8 * (1 - smooth01((upright + 0.4) / 1.1)) : roll;
+    const support = f.mode === 'ground' && (roll > 0 || rising) ? { weight: gather, floor: f.pos[1] - f.hip } : undefined;
+    this.wings.pose(this.bones, f, open, this.state.buffet, this.time, dt, support);
   }
 }
 

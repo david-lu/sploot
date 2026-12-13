@@ -19,12 +19,21 @@
     </div>
     <div id="fps" class="hidden" title="Frame rate, average and slowest frame time, and pixel ratio"></div>
     <pre id="where" class="hidden" title="Player and camera position"></pre>
-    <div id="help" aria-label="Controls"></div>
     <div id="hurt"></div>
     <div id="banner"></div>
     <div id="paused">
       <b>Paused</b>
       <span>Esc to carry on</span>
+    </div>
+    <div id="game-controls">
+      <div id="help" aria-label="Controls"></div>
+      <button id="fullscreen" type="button" aria-label="Full screen" hidden>
+        <kbd>Tab</kbd>
+        <svg viewBox="0 0 16 16" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path class="enter" d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/>
+          <path class="exit" d="M6 2v4H2M14 6h-4V2M10 14v-4h4M2 10h4v4"/>
+        </svg>
+      </button>
     </div>
     <pre id="anim" class="hidden" title="Animation blend"></pre>
     <script type="module" src="/src/main.ts"></script>

@@ -10,6 +10,7 @@
   import * as THREE from 'three';
   import { City, SATURATION } from '../src/city';
   import { surfaceShadows } from '../src/shadowColour';
+  import { SKIES } from '../src/looks';
   import { Picture, createRenderer, EDGE_LAYER } from '../src/takram';
   import { SOLDIER_LAYER } from '../src/actorShadows';
 
@@ -27,7 +28,8 @@
   sun.layers.enable(EDGE_LAYER);
   sky.layers.enable(EDGE_LAYER);
   const loaded = new Promise(resolve => { THREE.DefaultLoadingManager.onLoad = resolve; });
-  const picture = new Picture(renderer, scene, camera, sun.position, '/', [
+  const skySun = sun.position.clone();
+  const picture = new Picture(renderer, scene, camera, skySun, '/', [
     { min: [1000, 1000, 1000], max: [1100, 1100, 1100], shape: 'ball' }
   ]);
   const roof = new THREE.Mesh(new THREE.PlaneGeometry(8, 8), new THREE.MeshLambertMaterial({ color: 0x696969 }));
@@ -227,6 +229,56 @@
     const blue = s => s[kind][2] - s.sun[2];
     const pass = blue(foreground) < 5 && blue(background) > 10;
     output.textContent += `${pass ? 'PASS' : 'FAIL'}  ${kind} overlay on ochre (added blue)  ${blue(foreground).toFixed(1)}, ${blue(background).toFixed(1)}\n`;
+  }
+  // Cast the same box through each path separately. Measure the actual roof
+  // pixels after the tone curve, including the look with a below-horizon sun.
+  frameRoof(4);
+  roof.geometry.computeVertexNormals(); // Undo the shaded wall normals from sampleShade.
+  roof.material.color.set('#b9aa92');
+  roof.receiveShadow = true;
+  caster.position.set(0.75, 0.8, 0);
+  foot.visible = soldier.visible = false;
+  renderer.shadowMap.enabled = sun.castShadow = true;
+  Object.assign(sun.shadow.camera, { left: -8, right: 8, top: 8, bottom: -8, near: -5, far: 6 });
+  sun.shadow.camera.updateProjectionMatrix();
+  for (const [name, preset] of Object.entries(SKIES)) {
+    const up = THREE.MathUtils.degToRad(preset.sunHeight);
+    skySun.set(Math.cos(up), Math.sin(up), 0);
+    picture.painted.setColours(preset, false);
+    picture.skyLightScale = preset.skyFill;
+    picture.lightSoftness = preset.lightSoftness;
+    picture.shadowTint.set(preset.shadowTint);
+    picture.shadowTintAmount = preset.shadowTintAmount;
+    picture.shadowEven = preset.shadowEven;
+    picture.shadowColour = preset.shadowColour;
+    picture.exposureSettings.compensation = preset.exposureComp;
+    sun.shadow.intensity = preset.shadows ? preset.shadowStrength : 0;
+    picture.light(sun, sky, 20);
+    sun.position.copy(picture.shadowDir);
+    caster.castShadow = false;
+    picture.shadowsStale = true;
+    const plain = frame(false, false), actor = frame(true, false);
+    caster.castShadow = true;
+    picture.shadowsStale = true;
+    const building = frame(false, false);
+    sun.shadow.intensity = 0;
+    picture.light(sun, sky, 20);
+    const off = frame(true, false);
+    function contrast(pixels) {
+      // Sample the shadow centre, away from the box itself.
+      const centre = Math.round(160 + (caster.position.x - caster.position.y * sun.position.x / sun.position.y) * 62.5);
+      let delta = 0;
+      for (let y = 96; y < 104; y++) for (let x = centre - 4; x < centre + 4; x++) {
+        for (let c = 0; c < 3; c++) {
+          const i = (x + y * 320) * 4 + c;
+          delta += (plain[i] - pixels[i]) / (64 * 3);
+        }
+      }
+      return delta;
+    }
+    const a = contrast(actor), b = contrast(building), zero = contrast(off);
+    const pass = a > 20 && b > 10 && Math.abs(zero) < 2;
+    output.textContent += `${pass ? 'PASS' : 'FAIL'}  ${name} roof contrast (actor, building, off)  ${[a, b, zero].map(Math.round).join(', ')}\n`;
   }
   // Both towers are behind the camera. Only the first intersects the small
   // shadow map. Check the actual submissions when both maps refresh together.
