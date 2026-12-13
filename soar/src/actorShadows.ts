@@ -80,8 +80,27 @@ export const ACTOR_SHADOW_GLSL = /* glsl */ `
   uniform mat4 playerViewProj, soldierViewProj;
   uniform float playerOn, playerBias, soldiersOn;
 
+  // Five contiguous texels per axis, with fractional coverage at both
+  // ends. Pair adjacent comparisons in hardware for nine taps in total.
+  float playerLight(vec3 p) {
+    vec3 sc = p * 0.5 + 0.5;
+    if (any(lessThan(sc, vec3(0.0))) || any(greaterThan(sc, vec3(1.0)))) return 1.0;
+    float size = float(textureSize(tPlayer, 0).x);
+    vec2 centre = clamp(sc.xy * (0.5 * size), 2.5, 0.5 * size - 2.5);
+    vec2 f = fract(centre - 0.5);
+    vec3 wx = vec3(2.0 - f.x, 2.0, 1.0 + f.x);
+    vec3 wy = vec3(2.0 - f.y, 2.0, 1.0 + f.y);
+    vec3 offsets = vec3(-2.0, 0.0, 2.0);
+    vec3 u = (centre.x - f.x + offsets + vec3(1.0, 1.0, f.x) / wx) / size;
+    vec3 v = (centre.y - f.y + offsets + vec3(1.0, 1.0, f.y) / wy) / size;
+    float lit = 0.0;
+    for (int y = 0; y < 3; y++) for (int x = 0; x < 3; x++)
+      lit += wx[x] * wy[y] * texture(tPlayer, vec3(u[x], v[y], sc.z - playerBias));
+    return lit / 25.0;
+  }
+
   // Coordinates in a tile run from -1 to 1. Keep the filter inside it.
-  float actorLight(vec3 p, vec2 tile, float bias, float spread) {
+  float soldierLight(vec3 p, vec2 tile, float bias, float spread) {
     vec3 sc = p * 0.5 + 0.5;
     if (any(lessThan(sc, vec3(0.0))) || any(greaterThan(sc, vec3(1.0)))) return 1.0;
     float pixel = 1.0 / float(textureSize(tPlayer, 0).x);
@@ -95,19 +114,19 @@ export const ACTOR_SHADOW_GLSL = /* glsl */ `
   }
   float pastActors(vec3 p) {
     if (playerOn < 0.5) return 1.0;
-    float light = actorLight((playerViewProj * vec4(p, 1.0)).xyz, vec2(0.0), playerBias, 1.5);
+    float light = playerLight((playerViewProj * vec4(p, 1.0)).xyz);
     if (soldiersOn < 0.5) return light;
     vec3 s = (soldierViewProj * vec4(p, 1.0)).xyz;
     float extent = max(abs(s.x), abs(s.y));
     float crew;
     if (extent < 0.99) {
-      crew = actorLight(s, vec2(0.5, 0.0), 0.045 / ${DEPTH}.0, 0.75);
+      crew = soldierLight(s, vec2(0.5, 0.0), 0.045 / ${DEPTH}.0, 0.75);
     } else if (extent < ${STEP}.0 * 0.99) {
       s.xy /= ${STEP}.0;
-      crew = actorLight(s, vec2(0.0, 0.5), 0.105 / ${DEPTH}.0, 0.0);
+      crew = soldierLight(s, vec2(0.0, 0.5), 0.105 / ${DEPTH}.0, 0.0);
     } else {
       s.xy /= ${STEP * STEP}.0;
-      crew = actorLight(s, vec2(0.5), 0.32 / ${DEPTH}.0, 0.0);
+      crew = soldierLight(s, vec2(0.5), 0.32 / ${DEPTH}.0, 0.0);
     }
     return min(light, crew);
   }

@@ -95,13 +95,20 @@ const shade = /* glsl */ `
   float wash = face * (1.0 - smoothstep(0.04, 0.19, abs(vPaper.x)))
     * smoothstep(3.71, 3.77, vPaper.y) * (1.0 - smoothstep(3.89, 4.05, vPaper.y));
 
-  // Use the paper as a threshold between two washes. Only the transition
-  // gets the full dry stroke. In deep shadow, keep a little fine powder.
+  // Keep the graphite contours sharp, but let less grain break up the
+  // shadow on Nessa's skin, cloth and hair.
   float distanceToLight = light - 0.285 + 0.24 * plane;
   float transition = 1.0 - smoothstep(0.03, 0.29, abs(distanceToLight));
-  float rubbed = distanceToLight + (0.56 - 0.23 * skin + 0.17 * stroke) * grain;
-  float lit = smoothstep(-0.044, 0.045, rubbed);
-  float deep = 1.0 - smoothstep(-0.29, -0.02, light + 0.22 * grain);
+  float shadowGrain = grain;
+  vec2 ramp = vec2(-0.044, 0.045);
+  #ifndef CHARCOAL_METAL
+    shadowGrain *= 0.45;
+    float feather = clamp(0.5 * fwidth(distanceToLight), 0.065, 0.13);
+    ramp = vec2(-feather, feather);
+  #endif
+  float rubbed = distanceToLight + (0.56 - 0.23 * skin + 0.17 * stroke) * shadowGrain;
+  float lit = smoothstep(ramp.x, ramp.y, rubbed);
+  float deep = 1.0 - smoothstep(-0.29, -0.02, light + 0.22 * shadowGrain);
   // Lift the two shadow tones without washing out the graphite contours.
   vec3 shadow = vec3(0.68, 0.59, 0.57) - deep * vec3(0.19, 0.17, 0.12);
   vec3 tone = mix(shadow, vec3(1.12, 1.05, 0.96), lit);
@@ -146,7 +153,7 @@ const shade = /* glsl */ `
   #ifdef USE_LIGHT_PROBES
     tone *= 0.78 - 0.13 * hair;
   #endif
-  tone *= 1.0 + pressure * grain * (1.0 - 0.45 * hair);
+  tone *= 1.0 + pressure * mix(grain, shadowGrain, max(transition, 1.0 - lit)) * (1.0 - 0.45 * hair);
   tone *= 1.0 - (0.93 - 0.35 * hair) * edge;
   outgoingLight *= max(vec3(0.035), tone);
 `;
