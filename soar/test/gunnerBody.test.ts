@@ -188,6 +188,28 @@ describe('the rooftop soldiers', () => {
     expect(joint('Head').y).toBeGreaterThan(41.5);
   });
 
+  it('launches a robot across the roof in the direction of a fast execution', () => {
+    const crew = new Gunners(roof), g = crew.gunners[0];
+    const f = flying(roof, [-60, 50, 0], [125, -20, 0]);
+    expect(f.execute(g.pos, g.yaw)).toBe(true);
+    for (let i = 0; i < 240 && !f.strike; i++) f.step(keys(), DT);
+    bodies.update(crew, eye, DT);
+    const start = joint('pelvis');
+    crew.kill(g, f.pos, f.strike!.dropkick);
+    bodies.update(crew, eye, DT);
+    expect(joint('pelvis').distanceTo(start)).toBeLessThan(0.001);
+    for (let i = 0; i < 120; i++) {
+      Ragdoll.stepAll(DT, bodies.ragdolls);
+      if (i % 2) bodies.update(crew, eye, DT * 2);
+    }
+    const travel = joint('pelvis').sub(start);
+    expect(travel.x).toBeGreaterThan(22);
+    expect(travel.y).toBeGreaterThan(3);
+    expect(Math.abs(travel.z)).toBeLessThan(1);
+    crew.reset();
+    expect(g.launch).toBe(0);
+  });
+
   it('falls from the last pose, drops the prop and retains the resting pose across pool reuse', () => {
     const crew = new Gunners(roof), g = crew.gunners[0];
     g.yaw = 0;
@@ -220,6 +242,24 @@ describe('the rooftop soldiers', () => {
     bodies.update(crew, eye, DT);
     expect(joint('Head').distanceTo(rest)).toBeLessThan(0.001);
     expect(bodies.ragdolls).toHaveLength(0);
+  });
+
+  it('clears active and offscreen falls on reset so the same soldier can stand and fall again', () => {
+    const crew = new Gunners(roof), g = crew.gunners[0];
+    for (const leave of [false, true]) {
+      bodies.update(crew, eye, DT);
+      crew.kill(g, [0, 41, 1]);
+      bodies.update(crew, eye, DT);
+      expect(bodies.ragdolls).toHaveLength(1);
+      if (leave) bodies.update(crew, away, DT);
+
+      crew.reset();
+      bodies.reset();
+      expect(bodies.ragdolls).toHaveLength(0);
+      expect(bodies.group.children.some(o => o instanceof Mesh)).toBe(false);
+      expect(bodies.update(crew, eye, DT).riggedCount).toBe(1);
+      expect(joint('Head').y).toBeGreaterThan(41.5);
+    }
   });
 
   it('continues over a roof edge and retires the body below the clouds', () => {

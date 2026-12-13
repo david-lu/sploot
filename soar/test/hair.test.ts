@@ -1,9 +1,13 @@
 // Nessa's layered hair on its chains, swung by monet's dynamics in the wind as soar steps it. It hangs still when
 // the air is still, and streams back off her head (staying outside it) when she flies into the air at speed.
+import { Raycaster, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
 import { Dynamics } from '../../monet/src/dynamics';
 import { loadGltf } from '../../monet/src/gltf';
 import { Pose, worldMatrices } from '../../monet/src/rig';
+import { Flyer } from '../src/flight';
+import { useCharacter } from './character';
+import { empty } from './helpers';
 
 const GLB = decodeURIComponent(new URL('../../monet/public/characters/nessa-glider.glb', import.meta.url).pathname);
 // (Node's fs, without its types in this project's tsconfig.)
@@ -27,7 +31,7 @@ const LONG = Array.from({ length: 7 }, (_, i) => 'hair_Long' + i + '_end');
 const ENDS = ['hair_HairA3_end', 'hair_HairB3_end', 'hair_LHairA3_end', 'hair_RHairA3_end', 'hair_LHairB3_end', 'hair_RHairB3_end', ...LONG];
 
 describe('her hair in the wind', () => {
-  it('keeps thirteen chains still with 70% of the original drop on each back lock', async () => {
+  it('keeps thirteen chains still with the back locks at 49% of their original drop', async () => {
     const { model, J, rest, M } = await setup();
     for (const e of ENDS) expect(J.some((j) => j.name === e)).toBe(true);
     const dyn = new Dynamics(model, rest, false), W = new Float32Array(rest.length);
@@ -38,7 +42,7 @@ describe('her hair in the wind', () => {
       if (i >= 0) {
         const root = J.findIndex((x) => x.name === `hair_Long${i}_0`);
         const originalDrop = 1.76 - 0.188 * ((i - 3) / 3) ** 2;
-        expect(rest[root * 16 + 13] - rest[j * 16 + 13]).toBeCloseTo(0.7 * originalDrop, 5);
+        expect(rest[root * 16 + 13] - rest[j * 16 + 13]).toBeCloseTo(0.49 * originalDrop, 5);
       }
       expect(Math.hypot(W[j * 16 + 12] - rest[j * 16 + 12], W[j * 16 + 13] - rest[j * 16 + 13], W[j * 16 + 14] - rest[j * 16 + 14])).toBeLessThan(0.03);
     }
@@ -57,6 +61,29 @@ describe('her hair in the wind', () => {
       expect(W[j * 16 + 14]).toBeLessThan(rest[j * 16 + 14] + 1e-3); // (every chain's end moves back, none forward)
       const d = Math.hypot(W[j * 16 + 12] - rest[head * 16 + 12], W[j * 16 + 13] - (rest[head * 16 + 13] + 0.35), W[j * 16 + 14] - hz);
       expect(d * s).toBeGreaterThan(0.1); // (outside her skull, about 0.15 m round the middle of her head)
+    }
+  });
+});
+
+describe('her hair over the shawl', () => {
+  const nessa = useCharacter();
+
+  it('rests close to the upper back throughout the idle sway', () => {
+    const f = new Flyer(empty);
+    const shawl = nessa.wings;
+    const ray = new Raycaster();
+    for (let frame = 1; frame <= 120; frame++) {
+      nessa.update(f, 1 / 60);
+      if (frame % 30) continue;
+      nessa.root.updateMatrixWorld(true);
+      shawl.updateMatrixWorld(true);
+      // Find the back of the cloth, then measure out to the skinned hair surface.
+      const forward = new Vector3(0, 0, 1).applyQuaternion(shawl.quaternion);
+      ray.set(shawl.localToWorld(new Vector3(0, -0.06, -0.5)), forward);
+      const [cloth] = ray.intersectObject(shawl);
+      ray.set(cloth.point, forward.negate());
+      const [hair] = ray.intersectObject(nessa.root);
+      expect(hair.distance).toBeLessThan(0.025);
     }
   });
 });

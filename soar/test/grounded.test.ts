@@ -42,6 +42,15 @@ describe('gunners on the walls', () => {
       expect(gap).toBeGreaterThan(3);
       expect(gap).toBeLessThan(9);
     }
+
+    // Reset discards old footing and retries immediately on the loaded roof.
+    g.reset();
+    for (const n of g.gunners) expect(g.grounded(n)).toBe(false);
+    g.step(her, DT);
+    for (const n of g.gunners) {
+      expect(g.grounded(n)).toBe(true);
+      expect(n.pos[1]).toBeCloseTo(100, 1);
+    }
   });
 
   it('put on a lower storey before the top was in, one is put up on top once it is', () => {

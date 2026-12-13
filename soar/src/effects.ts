@@ -206,6 +206,11 @@ export class Effects {
 
   constructor() { this.group.add(this.glow.mesh, this.smoke.mesh); }
 
+  reset() {
+    this.glow.parts.length = this.smoke.parts.length = 0;
+    this.trails = new WeakMap();
+  }
+
   /**
    * How bright, in the world's light, a colour of 1 is: so the colours here are as they come out on the screen
    * (0.5: a mid grey), whatever the exposure. Set each frame (Picture.screenColour solves it).

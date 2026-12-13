@@ -40,6 +40,9 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
    * beyond the next joint so the strands round the moving folds. */
   hairClearance(p: Point) {
     const a = this.geometry.attributes.position;
+    // A lock is about 16 mm deep on the inside. Leave more room for
+    // the wider outer layers where the shoulders lift the cloth.
+    const clearance = lerp(0.016, 0.04, smoothstep(Math.abs(p.x), 0.04, 0.1));
     let angle = -0.65;
     for (let i = 0; i <= ROWS; i += 2) for (let j = (ARM + 1) * SUB; j <= COLS - (ARM + 1) * SUB; j += 2) {
       const v = i * (COLS + 1) + j;
@@ -47,9 +50,9 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
       const r2 = y * y + z * z;
       if (Math.abs(x) > 0.08 || r2 > 0.24 ** 2 || (y < 0 && z < 0)) continue;
       const r = Math.sqrt(r2);
-      const pad = 0.067 - x * x * 5;
+      const pad = clearance - x * x * 2;
       const tangent = Math.atan2(z, y) + Math.asin(Math.min(1, pad / Math.max(r, 1e-5)));
-      angle = Math.max(angle, tangent - 5 * Math.max(0, r - 0.15));
+      angle = Math.max(angle, tangent - 5 * Math.max(0, r - 0.09));
     }
     return Math.min(1.75, angle);
   }

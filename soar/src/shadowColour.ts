@@ -2,13 +2,20 @@
 export const SHADOW_COLOUR_GLSL = /* glsl */ `
   vec3 paintShadow(vec3 lit, float strength, vec3 sky, float eyeDistance) {
     float light = 1.0 - strength;
-    vec3 darkened = lit * light;
-    // Normal alpha blend with the look's skylight on grey concrete. The paint
-    // can add blue even to a surface with none in its texture.
-    vec3 colour = max(sky, 0.0) * (0.14 / 3.14159265);
-    // Give the tint more coverage in half-shadow while leaving full sun intact.
-    vec3 distant = mix(lit, colour, 1.0 - light * light);
-    return mix(darkened, distant, smoothstep(24.0, 240.0, eyeDistance));
+    vec3 local = lit * light;
+    float air = smoothstep(60.0, 780.0, eyeDistance);
+
+    // Match the sky tint to the shadow's value before adding scattered light.
+    // A stronger tint in the distance should never deepen a half-shadow.
+    const vec3 Y = vec3(0.2126, 0.7152, 0.0722);
+    vec3 tint = max(sky, 0.0);
+    float skyValue = dot(tint, Y);
+    if (skyValue < 1e-6) return local;
+    float litValue = dot(lit, Y);
+    // Limit the lift on dark paint so shade stays darker than sunlight.
+    float fill = min(skyValue * (0.11 / 3.14159265), 0.35 * litValue);
+    vec3 distant = tint * ((litValue * light + fill) / skyValue);
+    return mix(local, distant, strength * air);
   }
 `;
 
@@ -26,9 +33,9 @@ export function surfaceShadows(shader: { fragmentShader: string }) {
       // Measure the light actually lost to relief, orientation and shadow maps.
       vec3 shaded = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse;
       #ifdef CITY_SHELTER
-        // A covered room receives much less skylight than a free-standing
-        // wall. Keep any real patch of sunlight coming through an opening.
-        float cover = 0.70 * texture(tShelter, vShelter).r;
+        // Leave some bounce in window recesses. Cover affects the room's
+        // illumination once, while the air in front still gets the full sky.
+        float cover = 0.60 * texture(tShelter, vShelter).r;
         vec3 fill = reflectedLight.indirectDiffuse;
         #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
           // Three fades a cast shadow by adding some of the blocked beam
@@ -39,7 +46,6 @@ export function surfaceShadows(shader: { fragmentShader: string }) {
           fill += min(reflectedLight.directDiffuse, lost * ((1.0 - opacity) / max(opacity, 0.35)));
         #endif
         shaded -= cover * fill;
-        sky *= 1.0 - cover;
       #endif
       float strength = clamp((luminance(lit) - luminance(shaded)) / max(luminance(lit), 1e-6), 0.0, 1.0);
       #ifdef SOAR_CAST_SHADOW

@@ -137,6 +137,8 @@ export class ThreatRing {
     for (const n of ['uCentre', 'uR', 'uTime', 'uCount', 'uMark', 'uFire']) this.u[n] = gl.getUniformLocation(prog, n);
   }
 
+  reset() { this.shown.clear(); }
+
   /** Each frame: the ring over the picture (`over`: the canvas it's drawn over), from the camera. */
   update(gunners: Gunners, camera: THREE.Camera, over: HTMLCanvasElement, dt: number, on = true) {
     this.clock += dt;
@@ -146,7 +148,7 @@ export class ThreatRing {
     const W = Math.max(1, Math.round(r.width * dpr)), H = Math.max(1, Math.round(r.height * dpr));
     if (this.el.width !== W || this.el.height !== H) { this.el.width = W; this.el.height = H; }
     Object.assign(this.el.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
-    if (!on) this.shown.clear();
+    if (!on) this.reset();
     this.inv.copy(camera.quaternion).invert();
     /** Where on the ring something is (radians clockwise from the top): its bearing from the camera, about the camera's own up. */
     const bearing = (p: readonly number[]) => {

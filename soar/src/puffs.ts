@@ -1,4 +1,4 @@
-import { random, type Cloud } from './world';
+import { SEA_BASE, SEA_SIZE, random, type Cloud } from './world';
 
 /** An ellipsoid of a cloud, cut flat below `base`. */
 export interface Puff { x: number; y: number; z: number; rx: number; ry: number; rz: number; base: number }
@@ -130,6 +130,33 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
     }
   }
   return out;
+}
+
+/** Height range in metres above the banks' base, encoded in a single byte. */
+export const SEA_RELIEF = 480;
+
+/** Project just the low banks from above. A puff straddling a tile edge also paints the opposite edge. */
+export function bakeSea(clouds: readonly Cloud[], puffs: readonly Puff[], meta: PuffMeta, size: number) {
+  if (!clouds.some(c => c.shape === 'sea')) return null;
+  const data = new Uint8Array(size * size);
+  const scale = size / SEA_SIZE;
+  for (let i = 0; i < puffs.length; i++) {
+    if (clouds[meta.cloud[i]].shape !== 'sea') continue;
+    const p = puffs[i], rx = p.rx * scale, rz = p.rz * scale;
+    const cx = p.x * scale + (size - 1) / 2, cz = p.z * scale + (size - 1) / 2;
+    for (let z = Math.ceil(cz - rz); z <= cz + rz; z++) {
+      const row = ((z + size) % size) * size;
+      const h = 1 - ((z - cz) / rz) ** 2;
+      for (let x = Math.ceil(cx - rx); x <= cx + rx; x++) {
+        const y2 = h - ((x - cx) / rx) ** 2;
+        if (y2 <= 0) continue;
+        const top = p.y + p.ry * Math.sqrt(y2) - SEA_BASE;
+        const at = row + (x + size) % size;
+        data[at] = Math.max(data[at], Math.min(255, Math.round(top * 255 / SEA_RELIEF)));
+      }
+    }
+  }
+  return data;
 }
 
 /** How much the union's smoothed where puffs meet (in the field's units, of 255). */

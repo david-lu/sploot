@@ -4,6 +4,18 @@ import { CLEAR, SKIES, setSunHeight, skyLook, upgradeLighting } from '../src/loo
 import { hourlySky, PaintedSky, SKY_COLOURS } from '../src/paintsky';
 
 describe('sky palettes', () => {
+  it('pairs the Clear day cloud swatches with blue across the entire sky', () => {
+    expect(CLEAR).toMatchObject({
+      cloudColLit: '#fffefa', cloudColMid: '#f0f6ff', cloudColShade: '#e5f0ff', cloudColDeep: '#b2c7f0',
+    });
+    const sky = skyLook(CLEAR.sunHeight);
+    for (const key of SKY_COLOURS) {
+      const [r, g, b] = [1, 3, 5].map(i => parseInt(sky[key].slice(i, i + 2), 16));
+      expect(b).toBeGreaterThan(g);
+      expect(g).toBeGreaterThan(r);
+    }
+  });
+
   it('gives every look its own sky and horizon at its chosen hour', () => {
     const looks = Object.values(SKIES);
     for (const key of SKY_COLOURS) {

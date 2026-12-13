@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { ActorShadows } from './actorShadows';
-import { SURFACE_DEPTH_GLSL } from './cloudDepth';
+import { SURFACE_DEPTH_GLSL, SURFACE_NORMAL_GLSL } from './cloudDepth';
 import { BlendFunction, BloomEffect, Effect, EffectAttribute, EffectComposer, EffectPass, Pass, RenderPass, SMAAEffect } from 'postprocessing';
 import { AerialPerspectiveEffect, PrecomputedTexturesLoader, SkyLightProbe, SunDirectionalLight } from '@takram/three-atmosphere';
 import { Ellipsoid } from '@takram/three-geospatial';
@@ -241,7 +241,7 @@ export class Picture {
     // (The painted sky's uniforms on both that draw it, before their passes are made.)
     this.painted.share(this.aerial.uniforms as unknown as Map<string, THREE.Uniform>);
     this.painted.share(this.clouds.uniforms);
-    for (const [k, v] of [['soarHazeBeta', 0], ['soarFadeFrom', 4000], ['soarFadeTo', 6000]] as const)
+    for (const [k, v] of [['soarHazeBeta', 0], ['soarExtraHaze', 0], ['soarDaylight', 1], ['soarFadeFrom', 4000], ['soarFadeTo', 6000]] as const)
       (this.aerial.uniforms as unknown as Map<string, THREE.Uniform>).set(k, new THREE.Uniform(v));
     this.composer.addPass(new EffectPass(camera, this.ao, this.cloudShadows, this.aerial));
     this.composer.addPass(new EffectPass(camera, this.clouds));
@@ -415,14 +415,21 @@ export class Picture {
     const fill = this.cloudShadows.u('shadowSky').value as THREE.Vector3;
     sky.sh.getIrradianceAt(UP, fill);
     const direct = Math.max(lum(r, g, b) * sun.intensity * Math.max(elevation, 0), 0);
-    const sunShare = 0.9 * direct / Math.max(direct + Math.max(lum(fill.x, fill.y, fill.z), 0), 1e-6);
+    const daylight = Math.max(direct + Math.max(lum(fill.x, fill.y, fill.z), 0), 1e-6);
+    const sunShare = 0.9 * direct / daylight;
     this.ao.skyShare = 1 - sunShare;
     // A silhouette still blocks directional skylight after sunset. Apply the
     // strength slider last so the user can fade it all the way to zero.
     this.cloudShadows.u('sunShare').value = Math.max(0.77, sunShare) * sun.shadow.intensity;
     // (The world's haze and its fade at the draw distance, in the aerial perspective: from the clouds' settings.)
     const au = this.aerial.uniforms as unknown as Map<string, THREE.Uniform>, cu = this.clouds.uniforms;
-    au.get('soarHazeBeta')!.value = cu.get('hazeBeta')!.value;
+    // At zero the haze is even. At the default, keep 45% of the density
+    // over sunlit planes and the full 160% in the deepest shade.
+    const haze = cu.get('hazeBeta')!.value, shadowHaze = cu.get('shadowHaze')!.value;
+    const hold = 0.55 * Math.min(shadowHaze, 1);
+    au.get('soarHazeBeta')!.value = haze * (1 - hold);
+    au.get('soarExtraHaze')!.value = haze * (hold + 0.6 * shadowHaze);
+    au.get('soarDaylight')!.value = daylight / Math.PI;
     au.get('soarFadeFrom')!.value = FADE_FROM * cu.get('hazeFar')!.value;
     au.get('soarFadeTo')!.value = FADE_TO * cu.get('hazeFar')!.value;
   }
@@ -742,11 +749,23 @@ function paintTheSky(aerial: AerialPerspectiveEffect) {
   src = src.replace(world, `  {
     float dist_ = length(viewPosition);
     vec3 sky_ = soarSky(rayDirection, shadowLength, fragmentAngle, false);
-    radiance = mix(sky_, radiance, exp(-soarHazeBeta * dist_));
+    // Read the surface before the atmosphere brightens it. Compare with
+    // daylight in this look so a bright horizon can't turn a roof into shade.
+    const vec3 y_ = vec3(0.2126, 0.7152, 0.0722);
+    float sunlit_ = smoothstep(0.05, 0.20, dot(inputColor.rgb, y_) / soarDaylight);
+    float through_ = exp(-soarHazeBeta * dist_);
+    // Let the extra haze lift shade only where the sky is brighter. Bound
+    // the lift so a bright horizon doesn't wash windows into the wall.
+    float skyValue_ = dot(sky_, y_);
+    float extra_ = min(1.0 - exp(-soarExtraHaze * dist_), 0.07 * soarDaylight / max(skyValue_, 1e-4));
+    extra_ *= smoothstep(0.0, 0.1 * soarDaylight, skyValue_ - dot(radiance, y_));
+    radiance = mix(sky_, radiance, through_ * (1.0 - extra_ * (1.0 - sunlit_)));
     radiance = mix(radiance, sky_, smoothstep(soarFadeFrom, soarFadeTo, dist_));
   }
 ` + world);
   src = src.replace(main, `uniform float soarHazeBeta;
+uniform float soarExtraHaze;
+uniform float soarDaylight;
 uniform float soarFadeFrom;
 uniform float soarFadeTo;
 ${PAINTED_SKY_GLSL}
@@ -831,21 +850,11 @@ export class OcclusionEffect extends Effect {
     super('OcclusionEffect', /* glsl */ `
       uniform mat4 aoProj, aoProjInv;
       uniform float aoIntensity, aoRadius, skyShare;
-      vec3 aoViewAt(vec2 uv, float d) {
-        vec4 v = aoProjInv * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
-        return v.xyz / v.w;
-      }
-      // At a window or corner the other lane in a derivative pair can be on a different wall.
-      // Take the slope on the side closest to this surface, independent of pixel parity.
-      vec3 aoSlope(vec2 uv, vec2 stepUV, vec3 centre) {
-        vec3 a = centre - aoViewAt(uv - stepUV, readDepth(uv - stepUV));
-        vec3 b = aoViewAt(uv + stepUV, readDepth(uv + stepUV)) - centre;
-        return abs(a.z) < abs(b.z) ? a : b;
-      }
+      ${SURFACE_NORMAL_GLSL}
       void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth, out vec4 outputColor) {
         outputColor = inputColor;
         if (depth >= 1.0 || aoIntensity <= 0.0) return;
-        vec3 p = aoViewAt(uv, depth);
+        vec3 p = surfaceViewAt(uv, depth, aoProjInv);
         float far = -p.z;
         if (far > 400.0) return;
         // Ease the projected radius towards a tenth of the image height up close.
@@ -855,7 +864,7 @@ export class OcclusionEffect extends Effect {
         float reach = aoRadius * inversesqrt(1.0 + span * span);
         vec2 radius = reach * projected;
         if (radius.y < 1.5 * texelSize.y) return;
-        vec3 n = normalize(cross(aoSlope(uv, vec2(texelSize.x, 0.0), p), aoSlope(uv, vec2(0.0, texelSize.y), p)));
+        vec3 n = surfaceViewNormal(uv, depth, aoProjInv);
         // A shared set of offsets stamps a copy of the player on the roof at each tap.
         // Interleaved gradient noise rotates the spiral per pixel, fixed across frames.
         float angle = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
@@ -867,7 +876,7 @@ export class OcclusionEffect extends Effect {
           float t = (float(i) + 0.5) / 12.0, a = float(i) * 2.39996;
           vec2 at = uv + (turn * vec2(cos(a), sin(a))) * radius * t;
           if (any(lessThan(at, vec2(0.0))) || any(greaterThan(at, vec2(1.0)))) continue;
-          vec3 d = aoViewAt(at, readDepth(at)) - p;
+          vec3 d = surfaceViewAt(at, readDepth(at), aoProjInv) - p;
           float l = length(d);
           occ += max(dot(d, n) / max(l, 1e-3) - 0.15, 0.0) * (1.0 - smoothstep(reach * 0.4, reach * 1.4, l));
         }

@@ -81,6 +81,11 @@ export interface Solid {
 /** How far down the world goes (m): below it, in the cloud, she's lost. */
 export const BOTTOM = -90;
 
+const WORLD_SIZE = 8000;
+/** The banks overlap the city limits by 600 m on each side. */
+export const SEA_SIZE = WORLD_SIZE + 1200;
+export const SEA_BASE = BOTTOM - 85;
+
 /** Mulberry32: a small seeded random, so the world is the same every time. */
 export function random(seed: number) {
   let a = seed >>> 0;
@@ -96,7 +101,7 @@ export function random(seed: number) {
 export function makeWorld(seed = 7): World {
   const rnd = random(seed);
   const range = (a: number, b: number) => a + (b - a) * rnd();
-  const size = 8000;
+  const size = WORLD_SIZE;
   const half = size / 2 - 300;
 
   const blocks: Block[] = [];
@@ -187,7 +192,12 @@ export const TURN_LOAD = 40;
 function makeUpdraft(s: PathSpec): Updraft {
   // Give even the steepest paths enough sideways motion to bank away from the axis.
   const wobble = s.wobble + (s.kind === 'column' ? 35 : s.kind === 'jet' ? 40 : 0);
-  const speed = s.strength * (1 + s.bands), width = 0.45 * s.radius;
+  const speed = s.strength * (1 + s.bands);
+  // Halve only the extra radius above 75 m. Scale rim speed with it so
+  // narrowing a broad current keeps the same angular speed and wisp pitch.
+  const baseWidth = 0.45 * s.radius;
+  const width = baseWidth - 0.5 * Math.max(0, baseWidth - 75);
+  const swirl = s.swirl * (width / baseWidth);
   // A helix of radius r has curvature radius r + (pitch / 2π)² / r.
   const bend = Math.max(1.5 * s.radius, 1.1 * speed * speed / TURN_LOAD);
   const pitch = Math.max(s.pitch, 2.5 * s.radius, 2 * Math.PI * Math.sqrt(wobble * Math.max(0, bend - wobble)));
@@ -201,7 +211,7 @@ function makeUpdraft(s: PathSpec): Updraft {
       pos: [s.x + wobble * Math.cos(a) + s.tilt[0] * y, y, s.z + wobble * Math.sin(a) + s.tilt[1] * y],
       directionIntensity: s.strength * (1 + s.bands * band),
       width: width * (1 + (s.kind === 'ribbon' ? 0.18 : 0.07) * wave),
-      rotationIntensity: s.swirl * (1 + (s.kind === 'ribbon' ? 0.45 : 0.15) * wave),
+      rotationIntensity: swirl * (1 + (s.kind === 'ribbon' ? 0.45 : 0.15) * wave),
     });
   }
   return { kind: s.kind, points };
@@ -480,7 +490,7 @@ function cloudsOver(seed: number, size: number, caps: { pos: Vec3; radius: numbe
 
   // A continuous deep layer under interlocking banks. The same undulating
   // ridges drive their width and height, so peaks gather and valleys wind.
-  const edge = half + 600;
+  const edge = SEA_SIZE / 2;
   for (let x = -edge; x <= edge; x += 420) for (let z = -edge; z <= edge; z += 420) {
     cloud(x, BOTTOM - 210, z, 1200, range(175, 205), 1080, 'bed');
   }
@@ -491,7 +501,7 @@ function cloudsOver(seed: number, size: number, caps: { pos: Vec3; radius: numbe
     const ridge = smooth(-0.85, 1.5, swell);
     const w = range(325, 465) + ridge * 120, d = range(245, 350) + ridge * 85;
     const h = range(85, 135) + ridge * range(135, 320);
-    cloud(cx, BOTTOM - 85, cz, w, h, d, 'sea');
+    cloud(cx, SEA_BASE, cz, w, h, d, 'sea');
   }
   return clouds;
 }

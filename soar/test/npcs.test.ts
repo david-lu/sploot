@@ -22,6 +22,28 @@ const steps = (g: Gunners, t: Target, seconds: number, move = true) => {
 const still = (pos: Vec3, mode = 'flying'): Target => ({ pos, vel: [0, 0, 0], mode });
 
 describe('the gunners', () => {
+  it('restores the same crew and patrol on reset, including downed and pinned soldiers', () => {
+    const g = new Gunners(broadRoof), fresh = new Gunners(broadRoof);
+    const [leader, second] = g.gunners;
+    for (const n of g.gunners) { n.aim = 1; n.cool = 0; n.sees = true; }
+    g.step(still([80, 100, 0]), DT);
+    expect(g.bolts.length).toBeGreaterThan(0);
+    expect(g.missiles.length).toBeGreaterThan(0);
+    g.kill(leader, [0, 61, 1]);
+    g.pin(second);
+    leader.pos[0] += 5;
+
+    g.reset();
+    expect(g.gunners).toEqual(fresh.gunners);
+    expect(g.near(0, 0)[0]).toBe(leader);
+    expect(g).toMatchObject({ awake: [], bolts: [], missiles: [], blasts: [], fired: 0, hits: 0, launched: 0, killed: 0 });
+
+    const far = still([GUNNER_RANGE + 80, 100, 0]);
+    steps(g, far, 6);
+    steps(fresh, far, 6);
+    expect(g.gunners).toEqual(fresh.gunners);
+  });
+
   it('there are plenty, each on top of a building that is not a platform, away from where she starts', () => {
     const g = new Gunners(world);
     expect(g.gunners.length).toBeGreaterThan(80);
@@ -158,6 +180,27 @@ describe('the gunners', () => {
     expect(g.fired).toBeGreaterThan(BURST * 10);
     expect(hits).toBeGreaterThan(0);
     expect(hits / g.fired).toBeLessThan(0.35);
+  });
+
+  it('keeps firing at the same rate but hits much less often during executions', () => {
+    const g = new Gunners(town), target = still([0, 70, 25]);
+    const sample = (executing: boolean) => {
+      target.executing = executing;
+      const { fired, hits } = g;
+      steps(g, target, 90, false);
+      return { shots: g.fired - fired, hits: g.hits - hits };
+    };
+    const before = sample(false), during = sample(true), after = sample(false);
+    expect(before.hits).toBeGreaterThan(10);
+    expect(Math.abs(during.shots - before.shots)).toBeLessThanOrEqual(BURST);
+    expect(during.hits).toBeLessThan(Math.min(before.hits, after.hits) * 0.25);
+  });
+
+  it('still counts a direct hit during an execution', () => {
+    const g = new Gunners(town), target = still([0, 70, 25]);
+    target.executing = true;
+    g.bolts.push({ pos: [0, 70, 24], vel: [0, 0, BOLT_SPEED], life: 1 });
+    expect(g.step(target, DT)).toEqual([0, 0, BOLT_SPEED]);
   });
 
   it('mostly miss her if she keeps turning', () => {

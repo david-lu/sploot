@@ -29,7 +29,7 @@ export class GunnerFall {
   private still = 0;
   private age = 0;
 
-  constructor(world: World, root: THREE.Group, bones: THREE.Bone[], yaw: number, prop: THREE.Mesh) {
+  constructor(world: World, root: THREE.Group, bones: THREE.Bone[], yaw: number, prop: THREE.Mesh, launch: number) {
     root.updateWorldMatrix(true, true);
     const byName = new Map(bones.map(b => [b.name, b]));
     const at = {} as Record<RagName, Vec3>;
@@ -52,7 +52,8 @@ export class GunnerFall {
 
     // The impact carries the torso away from the player, with the legs trailing behind.
     const x = -Math.sin(yaw), z = -Math.cos(yaw);
-    this.ragdoll = new Ragdoll(world, at, [x * 4.1, 1.4, z * 4.1], 1 / 120, [z * 2.45 - x * 0.4, 0.75, -x * 2.45 - z * 0.4], GUNNER_SCALE);
+    const speed = 4.1 + 23 * launch, lift = 1.4 + 8 * launch, spin = 2.45 + 2 * launch;
+    this.ragdoll = new Ragdoll(world, at, [x * speed, lift, z * speed], 1 / 120, [z * spin - x * 0.4, 0.75, -x * spin - z * 0.4], GUNNER_SCALE);
     this.clearance = this.ragdoll.centre[1] - at.hips[1];
     // The backpack and plates extend past the humanoid skeleton, particularly
     // when the robot lands on its back. Keep them in contact with the roof.

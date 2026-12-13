@@ -1,0 +1,166 @@
+import * as THREE from 'three';
+import { BRUSHWORK } from './brushstroke';
+import { CLEAR } from './looks';
+import { random } from './world';
+
+/** One set of uniforms per city, shared by the walls and their pencil lines. */
+export class BuildingPaint {
+  readonly paintConcrete = new THREE.Uniform(true);
+  readonly washWidth = new THREE.Uniform(CLEAR.washWidth);
+  readonly washStrength = new THREE.Uniform(CLEAR.washStrength);
+}
+
+let plaster: THREE.DataTexture | undefined;
+
+/**
+ * Overlapping patches of flat colour. Red is value, green is warmth and blue
+ * is where the top coat has worn away. Wrap everything at the tile boundary.
+ */
+function plasterTexture() {
+  if (plaster) return plaster;
+  const size = 512, rnd = random(3489);
+  const patches = new Uint8Array(size * size * 2).fill(128);
+  const pixel = (x: number, y: number) => (x & (size - 1)) + size * (y & (size - 1));
+  // Start with broad, uneven squares, overlapping just enough to leave
+  // little ledges of the colour underneath.
+  for (let i = 0; i < 680; i++) {
+    const x = Math.floor(size * rnd()), y = Math.floor(size * rnd());
+    const w = 8 + Math.floor(72 * rnd()), h = 9 + Math.floor(74 * rnd());
+    const value = rnd() * 255, warmth = rnd() * 255, opacity = 0.25 + 0.56 * rnd();
+    const lean = (rnd() - 0.5) * 0.20;
+    for (let j = 0; j < h; j++) {
+      const row = x + Math.round(lean * j);
+      for (let k = 0; k < w; k++) {
+        const at = 2 * pixel(row + k, y + j);
+        patches[at] += opacity * (value - patches[at]);
+        patches[at + 1] += opacity * (warmth - patches[at + 1]);
+      }
+    }
+  }
+
+  // Break the edges at a few scales. Keep the colour inside each patch flat.
+  const lattice = Float32Array.from({ length: size * size }, () => rnd() - 0.5);
+  function noise(x: number, y: number, step: number) {
+    const a = x - x % step, b = y - y % step;
+    const u = (x - a) / step, v = (y - b) / step;
+    const row = (j: number) => lattice[pixel(a, j)] * (1 - u) + lattice[pixel(a + step, j)] * u;
+    return row(b) * (1 - v) + row(b + step) * v;
+  }
+  const warp = (a: number, b: number) => Math.round(16 * noise(a, b, 32) + 7 * noise(a, b, 8) + 3 * noise(a, b, 2));
+  const data = new Uint8ClampedArray(size * size * 4);
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const grain = rnd() - 0.5;
+    const at = 2 * pixel(x + warp(x, y), y + warp(y, x + 81));
+    const out = 4 * pixel(x, y);
+    data[out] = patches[at] + grain * 22;
+    data[out + 1] = patches[at + 1];
+    data[out + 2] = 128 + 210 * noise(x, y, 32) + 115 * noise(x, y, 8) + 65 * noise(x, y, 2) + grain * 30;
+    data[out + 3] = 255;
+  }
+  plaster = new THREE.DataTexture(new Uint8Array(data.buffer), size, size);
+  plaster.wrapS = plaster.wrapT = THREE.RepeatWrapping;
+  plaster.magFilter = THREE.LinearFilter;
+  plaster.minFilter = THREE.LinearMipmapLinearFilter;
+  plaster.generateMipmaps = true;
+  plaster.anisotropy = 4;
+  plaster.needsUpdate = true;
+  return plaster;
+}
+
+// A small volume of value and colour samples. Filtering blends neighbours on
+// all three axes, so the wash can wrap corners and continue onto the roof.
+const WASH_SIZE = 32;
+function washTexture() {
+  const rnd = random(1781);
+  const data = Uint8Array.from({ length: 2 * WASH_SIZE ** 3 }, () => rnd() * 256);
+  const texture = new THREE.Data3DTexture(data, WASH_SIZE, WASH_SIZE, WASH_SIZE);
+  texture.format = THREE.RGFormat;
+  texture.wrapS = texture.wrapT = texture.wrapR = THREE.RepeatWrapping;
+  texture.magFilter = THREE.LinearFilter;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.generateMipmaps = true;
+  texture.needsUpdate = true;
+  return texture;
+}
+const wash = new THREE.Uniform(washTexture());
+
+// Use the same position on the wall and on its pencil line, before lighting.
+export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, painted: BuildingPaint) {
+  Object.assign(shader.uniforms, painted);
+  shader.uniforms.brushwork = BRUSHWORK;
+  shader.uniforms.plaster = { value: plasterTexture() };
+  shader.uniforms.washField = wash;
+  const varyings = 'varying vec4 vConcrete; varying vec3 vWash;\n';
+  shader.vertexShader = 'attribute vec3 washScale; uniform float washWidth;\n' + varyings + shader.vertexShader.replace('#include <fog_vertex>', `
+    #ifdef USE_INSTANCING
+      vConcrete.xyz = (instanceMatrix * vec4(transformed, 1.0)).xyz;
+    #else
+      vConcrete.xyz = worldPosition.xyz;
+    #endif
+    vConcrete.w = abs(inverseTransformDirection(transformedNormal, viewMatrix).y);
+    vWash = vConcrete.xyz * washScale / max(washWidth, 0.01);
+    #include <fog_vertex>`);
+  shader.fragmentShader = varyings + `
+    uniform highp sampler3D washField;
+    uniform sampler2D plaster;
+    uniform bool paintConcrete;
+    uniform float brushwork, washStrength;
+  ` + shader.fragmentShader
+    .replace('#include <color_fragment>', CONCRETE_PAINT + '\n#include <color_fragment>')
+    .replace('#include <normal_fragment_maps>', `
+      #ifdef USE_NORMALMAP
+        vec3 flatNormal = normal;
+        #include <normal_fragment_maps>
+        normal = normalize(mix(flatNormal, normal, paintDetail));
+      #endif`);
+}
+
+const CONCRETE_PAINT = /* glsl */ `
+  float paintDetail = 1.0;
+  if (paintConcrete) {
+    // Skew the broad shapes across the floors.
+    vec3 q = (vWash + vWash.yzx * vec3(0.14, -0.27, 0.33)) / ${WASH_SIZE}.0;
+    vec2 pigment = texture(washField, q).rg - 0.5;
+    pigment += 0.36 * (texture(washField, q * 2.37).rg - 0.5);
+
+    // A few broken edges keep the washes distinct without outlining them.
+    vec2 uv = vec2(vWash.x - vWash.z, vWash.y + dot(vWash.xz, vec2(0.09, 0.15)));
+    vec3 pools = texture(plaster, uv * 0.48 + 0.12 * pigment).rgb - 0.5;
+    pigment += 0.35 * pools.rg;
+
+    // Keep quiet areas of plaster between blue-grey and ivory patches.
+    float pale = smoothstep(0.066, 0.137, pigment.x);
+    float dark = 1.0 - smoothstep(-0.171, -0.095, pigment.x);
+    float cool = 1.0 - smoothstep(-0.22, -0.133, pigment.y);
+    float ochre = smoothstep(0.13, 0.218, pigment.y);
+    const vec3 base = vec3(0.207, 0.201, 0.192);
+    vec3 ground = mix(base, vec3(0.157, 0.166, 0.19), dark);
+    ground = mix(ground, vec3(0.271, 0.262, 0.222), pale);
+    ground *= 1.0 + ochre * vec3(0.19, -0.14, -0.32) + cool * vec3(-0.25, -0.11, 0.23);
+    float chalk = smoothstep(0.22, 0.30, pools.b + 0.24 * pigment.x);
+    ground *= 1.0 + 0.21 * pigment.x + 0.31 * pools.r + 0.16 * chalk;
+    ground = mix(base, ground, washStrength);
+    // The exposed faces weather most. Keep the recesses behind windows quiet.
+    ground = mix(ground, vec3(0.122, 0.122, 0.125), 0.8 * texture(tShelter, vShelter).r);
+
+    // Measure each point on the wall so a long facade fades continuously.
+    // Keep just the grain of the concrete map (mean linear luminance 0.117).
+    paintDetail = 1.0 - smoothstep(20.0, 145.0, length(vViewPosition));
+    #ifdef USE_MAP
+      float grain = luminance(diffuseColor.rgb) / max(0.117 * luminance(diffuse), 0.0001);
+      diffuseColor.rgb = diffuse * mix(1.0, grain, 0.26 * paintDetail);
+    #endif
+    diffuseColor.rgb *= ground;
+    if (paintDetail > 0.0 && brushwork > 0.0) {
+      // The worn paint stays the same size in metres. Let chalk show in
+      // small islands where the finish has worn thin.
+      vec3 p = vConcrete.xyz;
+      vec3 wall = texture(plaster, vec2(p.x - p.z, p.y) / 17.0 + 0.23 * pigment).rgb;
+      vec3 roof = texture(plaster, (p.xz + p.y * vec2(0.31, 0.73)) / 9.0 + 0.23 * pigment).rgb;
+      vec3 coat = mix(wall, roof, smoothstep(0.45, 0.85, vConcrete.w)) - 0.5;
+      vec3 tint = 0.52 * coat.r + vec3(0.62, -0.08, -0.68) * coat.g;
+      float worn = smoothstep(0.20, 0.29, coat.b + 0.28 * pigment.x);
+      tint += worn * vec3(0.25, 0.33, 0.41);
+      diffuseColor.rgb *= 1.0 + tint * brushwork * paintDetail;
+    }
+  }`;

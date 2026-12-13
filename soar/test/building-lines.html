@@ -208,27 +208,55 @@
     }
     return { sun: patch(false, false), cast: patch(false, true), wall: patch(true, false) };
   }
-  const samples = [4, 132, 260].map(sampleShade);
+  const distances = [4, 132, 260, 420, 780];
+  const samples = distances.map(sampleShade);
   roof.material.color.set('#7897b0');
   const cool = sampleShade(4);
   const warmth = ([r, , b]) => r - b;
+  const brightness = ([r, g, b]) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
   for (const kind of ['wall', 'cast']) {
-    // After tone mapping, warm shade should stay warm up close and cool
-    // progressively. Blue paint should also retain its own hue up close.
-    const [near, mid, far] = samples.map(s => warmth(s[kind]));
+    // The old transition was already completely blue at 260 m. Keep the
+    // local colour there, and gain sky colour without increasing contrast.
+    const colours = samples.map(s => warmth(s[kind]));
+    const [near, short, middle, long, far] = colours;
+    const contrast = samples.map(s => brightness(s.sun) - brightness(s[kind]));
     const darker = [samples[0], cool].every(s => s[kind].every((v, c) => v < s.sun[c] - 5));
     const pass = darker && near > 0.8 * warmth(samples[0].sun) && warmth(cool[kind]) < -10
-      && near > mid + 10 && mid > far + 10 && far < warmth(samples[2].sun) - 15;
-    output.textContent += `${pass ? 'PASS' : 'FAIL'}  ${kind} shadow at 4, 132 and 260 m (red minus blue)  ${[near, mid, far].map(Math.round).join(', ')}\n`;
+      && short > 0.8 * near && middle > 0 && short > middle + 10 && middle > long + 10 && long > far + 10 && far < 0
+      && contrast.every((v, i) => v > 10 && (i === 0 || v <= contrast[i - 1] + 2))
+      && contrast.at(-1) < contrast[0] - 6;
+    output.textContent += `${pass ? 'PASS' : 'FAIL'}  ${kind} at ${distances.join(', ')} m, red minus blue ${colours.map(Math.round)}, contrast ${contrast.map(Math.round)}\n`;
   }
   // Multiplying by blue cannot add blue to a texture with a zero blue channel.
   // A distant shadow should do so even after subtracting the haze on the lit paint.
   roof.material.color.set('#ac6200');
-  const foreground = sampleShade(4), background = sampleShade(260);
+  const foreground = sampleShade(4), background = sampleShade(780);
   for (const kind of ['wall', 'cast']) {
     const blue = s => s[kind][2] - s.sun[2];
     const pass = blue(foreground) < 5 && blue(background) > 10;
     output.textContent += `${pass ? 'PASS' : 'FAIL'}  ${kind} overlay on ochre (added blue)  ${blue(foreground).toFixed(1)}, ${blue(background).toFixed(1)}\n`;
+  }
+  // Use the bright horizon even while looking down. Compare the same paint
+  // through clear air, uniform haze and the default shadow-weighted haze.
+  {
+    const day = SKIES['Clear day'];
+    picture.painted.setColours({ ...day, skyMid: day.skyHorizon }, true);
+    roof.material.color.set('#95765d');
+    function hazeSample(haze, weight) {
+      picture.clouds.setHaze(haze, day.draw);
+      picture.clouds.setShadowHaze(weight);
+      picture.light(sun, sky, 10);
+      return sampleShade(780);
+    }
+    const beta = 1.5e-5 * day.haze;
+    const clear = hazeSample(0, 1), even = hazeSample(beta, 0), painted = hazeSample(beta, day.hazeShadows);
+    const loss = s => warmth(clear.sun) - warmth(s.sun);
+    const pass = loss(even) > 10 && loss(painted) > 0 && loss(painted) < 0.75 * loss(even)
+      && ['wall', 'cast'].every(k => brightness(painted[k]) > brightness(even[k]) + 2
+        && brightness(painted[k]) < brightness(painted.sun) - 5);
+    output.textContent += `${pass ? 'PASS' : 'FAIL'}  haze on sunlit concrete, warmth lost with even and weighted haze  ${[even, painted].map(s => Math.round(loss(s)))}\n`;
+    picture.clouds.setHaze(4e-5, 7000);
+    picture.clouds.setShadowHaze(1);
   }
   // Cast the same box through each path separately. Measure the actual roof
   // pixels after the tone curve, including the look with a below-horizon sun.
@@ -280,6 +308,15 @@
     const pass = a > 20 && b > 10 && Math.abs(zero) < 2;
     output.textContent += `${pass ? 'PASS' : 'FAIL'}  ${name} roof contrast (actor, building, off)  ${[a, b, zero].map(Math.round).join(', ')}\n`;
   }
+  // Compare the same 6 x 6 patch with the actor shadow off and on.
+  function shadowDrop(plain, actor, y) {
+    let delta = 0;
+    for (let j = y - 3; j < y + 3; j++) for (let x = 157; x < 163; x++) {
+      const at = (320 * j + x) * 4;
+      delta += (plain[at] - actor[at]) / 36;
+    }
+    return delta;
+  }
   // A slab halfway to the actor covers half the cast silhouette. Look
   // straight down past its edge at both halves of the lower floor.
   {
@@ -295,18 +332,34 @@
     sun.position.copy(picture.shadowDir);
     picture.shadowsStale = true;
     const actor = frame(true, false), plain = frame(false, false);
-    const drop = y => {
-      let delta = 0;
-      for (let j = y - 3; j < y + 3; j++) for (let x = 157; x < 163; x++) {
-        const at = (320 * j + x) * 4;
-        delta += (plain[at] - actor[at]) / 36;
-      }
-      return delta;
-    };
-    const open = drop(92), covered = drop(108);
+    const open = shadowDrop(plain, actor, 92), covered = shadowDrop(plain, actor, 108);
     const pass = open > 20 && Math.abs(covered) < 2;
     output.textContent += `${pass ? 'PASS' : 'FAIL'}  actor shadow beside and under a slab  ${open.toFixed(1)} / ${covered.toFixed(1)}\n`;
     scene.remove(slab);
+  }
+  // Aim the actor's shadow at the corner of a ledge. Its top faces the sun,
+  // but the wall below it only receives the shadow when the sun moves around.
+  {
+    roof.visible = false;
+    const ledge = new THREE.Mesh(new THREE.BoxGeometry(2, 1, 3), roof.material);
+    ledge.position.set(1, -0.5, 0);
+    ledge.castShadow = ledge.receiveShadow = true;
+    scene.add(ledge);
+    camera.position.set(-3, 2, 0);
+    camera.up.set(0, 1, 0);
+    camera.lookAt(0, 0, 0);
+    function ledgeShadow(side) {
+      skySun.set(side, 1, 0).normalize();
+      picture.light(sun, sky, 20);
+      sun.position.copy(picture.shadowDir);
+      caster.position.set(1.5 * side, 1.5, 0);
+      picture.shadowsStale = true;
+      const plain = frame(false, false), actor = frame(true, false);
+      return [shadowDrop(plain, actor, 108), shadowDrop(plain, actor, 88)];
+    }
+    const [top, shaded] = ledgeShadow(1), [, lit] = ledgeShadow(-1);
+    const pass = top > 20 && Math.abs(shaded) < 2 && lit > 20;
+    output.textContent += `${pass ? 'PASS' : 'FAIL'}  actor shadow on ledge top, shaded wall and lit wall  ${[top, shaded, lit].map(Math.round).join(', ')}\n`;
   }
   // Both towers are behind the camera. Only the first intersects the small
   // shadow map. Check the actual submissions when both maps refresh together.
@@ -350,6 +403,43 @@
     const refresh = changed && lights[0].shadow.needsUpdate && !lights[1].shadow.needsUpdate;
     const pass = visible === 0 && wide > near && near > 0 && unchanged && refresh && gl.getError() === gl.NO_ERROR;
     output.textContent += `${pass ? 'PASS' : 'FAIL'}  building instances in camera, wide and near shadows  ${visible}, ${wide}, ${near}\n`;
+
+    // Keep the same patch of wall exactly in frame under flat light. Beyond
+    // the detail range the wash should stay fixed as the camera moves.
+    world.remove(...lights);
+    world.add(new THREE.AmbientLight(0xffffff, Math.PI));
+    buildings.setEdges(false, 0);
+    const view = new THREE.OrthographicCamera(-12, 12, 12, -12, 0.1, 800);
+    const target = new THREE.WebGLRenderTarget(128, 128);
+    renderer.setRenderTarget(target);
+    function wall(distance) {
+      view.position.set(0, 80, 112 + distance);
+      view.updateMatrixWorld();
+      buildings.update(view.position, 7000, 1, 1, view, 0);
+      renderer.clear();
+      renderer.render(world, view);
+      const pixels = new Uint8Array(128 * 128 * 4);
+      renderer.readRenderTargetPixels(target, 0, 0, 128, 128, pixels);
+      return pixels;
+    }
+    const difference = (a, b) => a.reduce((sum, v, i) => sum + Math.abs(v - b[i]), 0) / a.length;
+    const far = wall(300), stable = difference(far, wall(160));
+    const halfway = difference(far, wall(80)), close = difference(far, wall(6));
+    buildings.paint.washWidth.value = 0.5;
+    const resized = difference(far, wall(300));
+    buildings.paint.washStrength.value = 0;
+    const plain = wall(300);
+    buildings.paint.washWidth.value = 1;
+    const noWash = difference(plain, wall(300));
+    const wash = resized > 1 && difference(far, plain) > 1 && noWash < 0.1;
+    output.textContent += `${wash ? 'PASS' : 'FAIL'}  wash width at default and zero strength  ${resized.toFixed(2)} / ${noWash.toFixed(2)}\n`;
+    buildings.setPainted(false);
+    const photo = wall(300), changedPaint = difference(far, photo), unpainted = difference(photo, wall(6));
+    const layers = stable < 0.1 && close > 1 && halfway > 0.2 * close && halfway < 0.8 * close
+      && changedPaint > 3 && unpainted < 0.1 && gl.getError() === gl.NO_ERROR;
+    output.textContent += `${layers ? 'PASS' : 'FAIL'}  wall wash, detail fade and original map  ${[stable, halfway, close, changedPaint, unpainted].map(v => v.toFixed(2)).join(' / ')}\n`;
+    renderer.setRenderTarget(null);
+    target.dispose();
   }
   output.textContent += 'Done';
 </script>

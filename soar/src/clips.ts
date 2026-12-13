@@ -1,9 +1,4 @@
-/**
- * The second library of clips Emma's moves are taken from: Quaternius's
- * Universal Animation Library 2 (CC0), cut down to the few clips used here
- * (public/animations/ual2.glb, made by monet's scripts/extract-animations.mjs
- * from the pack's UAL2_Standard.glb). Its rig is Unreal's mannequin's.
- */
+/** Quaternius's Universal Animation Library (CC0) uses the Unreal mannequin rig. */
 const FINGERS = ['thumb', 'index', 'middle', 'ring', 'pinky'] as const;
 
 /** monet's joint names → this library's bones. */

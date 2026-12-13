@@ -5,6 +5,7 @@
 
 import * as THREE from 'three';
 import { fullscreenButton } from '../../demo/fullscreen';
+import { keepCameraClear } from './camera';
 import { SCENE_DEPTH_GLSL } from './cloudDepth';
 import nessaUrl from '../../monet/public/characters/nessa-glider.glb?url';
 import animationsUrl from '../../monet/public/animations/iglesias.glb?url';
@@ -12,7 +13,7 @@ import { Character } from './character';
 import { type Controls, Flyer, LAND_FROM, LAND_LOOK, LANDING_TIME, REACH } from './flight';
 import { connectedPads, Gamepads, heldControls } from './input';
 import { HAZE, SKY, WorldView } from './scene';
-import { CHAIN_RANGE, EXECUTE_CHEST, Gunners, HIT_RADIUS, type Gunner } from './npcs';
+import { CHAIN_RANGE, EXECUTE_CHEST, EXECUTE_HIT_RADIUS, Gunners, HIT_RADIUS, type Gunner } from './npcs';
 import { GunnersView } from './npcsView';
 import { GunnerBodies } from './gunnerBody';
 import { HERO_HEIGHT } from './figureSize';
@@ -28,7 +29,7 @@ import { City, SATURATION as BUILDING_SATURATION } from './city';
 import { CitySolid } from './solid';
 import { EDGE_LAYER, SEE_THROUGH_LAYER, Picture, createRenderer } from './takram';
 import { Sound } from './sound';
-import { UPDRAFT_NAMES, floorBelow, makeWorld, type Vec3 } from './world';
+import { UPDRAFT_NAMES, makeWorld, type Vec3 } from './world';
 
 const world = makeWorld();
 const flyer = new Flyer(world);
@@ -324,7 +325,7 @@ const nessa = new Character();
 scene.add(nessa.root, nessa.wings);
 // (Her own shadow: in place of the dark spot she had under her.)
 picture.playerShadow([nessa.root, nessa.wings]);
-nessa.load(nessaUrl, animationsUrl, `${import.meta.env.BASE_URL}animations/ual2.glb`, `${import.meta.env.BASE_URL}animations/leap.glb`, `${import.meta.env.BASE_URL}animations/ual1.glb`, `${import.meta.env.BASE_URL}animations/moves.glb`).then(() => {
+nessa.load(nessaUrl, animationsUrl, `${import.meta.env.BASE_URL}animations/leap.glb`, `${import.meta.env.BASE_URL}animations/ual1.glb`, `${import.meta.env.BASE_URL}animations/moves.glb`).then(() => {
   // Her real hip height, and the paces her walk and run were keyed at (so the feet don't skate).
   const was = flyer.hip;
   flyer.hip = nessa.hipHeight;
@@ -507,6 +508,15 @@ function clearInput() {
   keys.clear();
   jumpPressed = meleePressed = false;
 }
+function respawnAtCheckpoint() {
+  flyer.respawn();
+  gunners.reset();
+  gunnerBodies.reset();
+  effects.reset();
+  threat.reset();
+  execTarget = executing = null;
+  hitStop = 0;
+}
 function togglePause() {
   paused = !paused;
   sound.pause(paused);
@@ -532,7 +542,7 @@ window.addEventListener('keydown', (e) => {
   switch (e.code) {
     case 'Space': jumpPressed = true; e.preventDefault(); break;
     case 'KeyF': meleePressed = true; break;
-    case 'KeyR': flyer.respawn(); break;
+    case 'KeyR': respawnAtCheckpoint(); break;
     case 'KeyT': flyer.toTower(); break;
     case 'KeyE': case 'KeyQ': if (!flyer.noclip) return; break;
     case 'KeyW': case 'KeyA': case 'KeyS': case 'KeyD': case 'KeyC':
@@ -559,7 +569,7 @@ function readController(seconds: number) {
   // A frame can run zero or many physics steps. Keep taps until the next step consumes them.
   jumpPressed ||= pad.jump;
   meleePressed ||= pad.melee;
-  if (pad.respawn) flyer.respawn();
+  if (pad.respawn) respawnAtCheckpoint();
   if (pad.tower) flyer.toTower();
   if (pad.lookX || pad.lookY) lookAround(pad.lookX * 3 * seconds, pad.lookY * 2 * seconds);
   if (pad.zoom) zoomBy(pad.zoom * 1.3 * seconds);
@@ -593,17 +603,20 @@ function steerAxes(): [Vec3, Vec3] {
 const KEPT_ACROSS = new Set(['sick', 'help', 'anim', 'hud', 'fps', 'detail', 'draw', 'fov', 'sharp', 'shadows', 'shadowReach', 'sound', 'volume', 'shake', 'arrows', 'wispDraw']);
 const options = (() => {
   const o = {
-    ...CLEAR, cloudPalette: 'Clear day', cloudRev: 1, shadowRev: 1, edgeRev: 1, skyRev: 2, buildingRev: 2, air: 12,
+    ...CLEAR, cloudPalette: 'Clear day', cloudRev: 2, shadowRev: 1, edgeRev: 1, skyRev: 2, buildingRev: 2, air: 12,
     sick: false, help: true, anim: false, hud: true, fps: false, where: false,
     fov: 62, sound: true, volume: 0.8, shake: true,
   };
   try {
     if (localStorage.getItem('soar.camera') === 'body') o.sick = true;
-    const saved = JSON.parse(localStorage.getItem('soar.options') ?? '{}') as Record<string, unknown>;
+    const stored = localStorage.getItem('soar.options');
+    if (stored === null) return o;
+    const saved = JSON.parse(stored) as Record<string, unknown>;
     // (Kept from before the renderer was takram's: only the settings that aren't the look carry over.)
     if (saved.air !== 12) for (const k of Object.keys(saved)) if (!KEPT_ACROSS.has(k)) delete saved[k];
     delete saved.outlines;
     upgradeLighting(saved);
+    delete saved.cloudRev; // Keep the current revision even when upgrading an existing palette.
     // Older custom mixes followed the unmodified hourly palette.
     if (saved.cloudPalette === undefined && saved.cloudColDeep !== undefined) {
       o.cloudPalette = '';
@@ -620,6 +633,7 @@ const options = (() => {
 /** What each of a look's settings is called in the panel (to show a picked one's values in their knobs). */
 const SKY_KNOBS: Record<keyof Look, string> = {
   draw: 'Draw distance', paintedWalls: 'Painted buildings', brushwork: 'Brushwork', paintFilter: 'Paint filter',
+  washWidth: 'Wash width', washStrength: 'Wash strength',
   paintFrom: 'Paint from', detail: 'Building detail', buildingLight: 'Building brightness',
   buildingTint: 'Building tint', buildingSat: 'Building saturation', exposureComp: 'Exposure compensation',
   autoExposure: 'Auto exposure', manualExposure: 'Fixed exposure', bloomOn: 'Bloom on',
@@ -699,6 +713,8 @@ function applyOptions() {
   picture.edges.enabled = options.edges;
   city.setEdges(options.edges, options.edgeReach);
   city.setPainted(options.paintedWalls);
+  city.paint.washWidth.value = options.washWidth;
+  city.paint.washStrength.value = options.washStrength;
   picture.setPaint(options.paintFilter, options.paintFrom);
   city.setEdgeStyle(options.edgeDebug, options.edgeWidth, options.edgeSketch, options.edgeWobble);
   // (In the tone curve's pass, on the finished picture: not CSS filters on the canvas, which cost a pass of their own.)
@@ -774,10 +790,21 @@ let mouseLook: HTMLInputElement;
   panel.button(share, { label: 'Copy link to here', tip: 'Copy a link to the current position and camera view.', click: () => void copyLink() });
   const picture = panel.section('Picture');
   panel.number(picture, { label: SKY_KNOBS.draw, tip: 'How far you can see (m): past it everything is lost in the haze, and isn\'t drawn. Lower is quicker.', value: options.draw, min: 1500, max: 16000, step: 250, reset: 7000, format: (v) => `${Math.round(v)} m`, set: (v) => { options.draw = v; applyOptions(); } });
-  panel.toggle(picture, { label: SKY_KNOBS.paintedWalls, tip: 'Paint the concrete with broad, layered strokes that follow the walls and roofs.', value: options.paintedWalls, set: (v) => { options.paintedWalls = v; applyOptions(); } });
+  panel.toggle(picture, { label: SKY_KNOBS.paintedWalls, tip: 'Paint each building with broad washes of colour and bring out the worn plaster up close.', value: options.paintedWalls, set: (v) => { options.paintedWalls = v; applyOptions(); } });
+  panel.number(picture, {
+    label: SKY_KNOBS.washWidth, value: options.washWidth, min: 0.25, max: 2, step: 0.05, reset: CLEAR.washWidth,
+    tip: 'Size of the broad colour patches. At 100% a wash spans the width of the building.',
+    format: (v) => `${Math.round(v * 100)}%`, parse: (t) => parseFloat(t) / 100,
+    set: (v) => { options.washWidth = v; applyOptions(); },
+  });
+  panel.percentSlider(picture, {
+    label: SKY_KNOBS.washStrength, value: options.washStrength,
+    tip: 'Contrast of the building-wide colour. The nearby plaster keeps its fine texture at 0%.',
+    set: (v) => { options.washStrength = v; applyOptions(); },
+  });
   panel.percentSlider(picture, {
     label: SKY_KNOBS.brushwork, value: options.brushwork,
-    tip: 'Strength of the brush marks on painted buildings, sky and sunlit clouds. Bounce texture controls the reflected light separately.',
+    tip: 'Strength of the nearby plaster texture and the brush marks on the sky and sunlit clouds. Bounce texture controls the reflected light separately.',
     set: (v) => { options.brushwork = v; applyOptions(); },
   });
   panel.number(picture, { label: SKY_KNOBS.paintFilter, tip: 'The finished picture repainted in flat touches of colour with their edges kept (a Kuwahara filter): how broad the touches are, in pixels. Fine detail far off, a tower’s hundred windows, goes to brushwork (0: off, and it costs nothing)', value: options.paintFilter, min: 0, max: 8, step: 0.5, reset: 2.5, format: (v) => `${v.toFixed(1)} px`, set: (v) => { options.paintFilter = v; applyOptions(); } });
@@ -785,7 +812,7 @@ let mouseLook: HTMLInputElement;
   panel.number(picture, { label: SKY_KNOBS.detail, tip: 'How far off buildings are drawn in full (900 m at 100%) and at a third (2,600 m); past that they\'re drawn roughly. Lower is quicker.', value: options.detail, min: 0.25, max: 4, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.detail = v; applyOptions(); } });
   panel.number(picture, { label: SKY_KNOBS.buildingLight, tip: 'How bright the buildings\' concrete is drawn (100%: as the textures are, which is dark)', value: options.buildingLight, min: 0.1, max: 3, step: 0.05, reset: CLEAR.buildingLight, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.buildingLight = v; applyOptions(); } });
   panel.colour(picture, { label: SKY_KNOBS.buildingTint, tip: 'A colour over the buildings\' concrete (white: none)', value: options.buildingTint, set: (v) => { options.buildingTint = v; applyOptions(); } });
-  panel.number(picture, { label: SKY_KNOBS.buildingSat, tip: 'How rich the buildings\' colours are drawn (100%: as their textures are, moss and rust at full strength)', value: options.buildingSat, min: 0, max: 1.5, step: 0.05, reset: 0.55, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.buildingSat = v; applyOptions(); } });
+  panel.number(picture, { label: SKY_KNOBS.buildingSat, tip: 'Colour intensity of the plaster and exposed metal. At 0% they appear in greyscale.', value: options.buildingSat, min: 0, max: 1.5, step: 0.05, reset: 0.55, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.buildingSat = v; applyOptions(); } });
   panel.number(picture, { label: SKY_KNOBS.exposureComp, tip: 'Brighter or darker than the meter has it (EV: each step doubles or halves)', value: options.exposureComp, min: -6, max: 6, step: 0.1, reset: 0, format: (v) => `${v.toFixed(1)} EV`, set: (v) => { options.exposureComp = v; applyOptions(); } });
   panel.toggle(picture, { label: SKY_KNOBS.autoExposure, tip: 'Metered off the light where the camera is (the sun\'s and the sky\'s on level ground), adapting over a second or so; dusk is left a little dark, as the eye has it. Off: the fixed exposure below', value: options.autoExposure, set: (v) => { options.autoExposure = v; applyOptions(); } });
   panel.number(picture, { label: SKY_KNOBS.manualExposure, tip: 'The exposure with auto exposure off (8 suits a clear day)', value: options.manualExposure, min: 0.1, max: 1000, step: 0.1, reset: 8, format: (v) => v.toFixed(1), set: (v) => { options.manualExposure = v; applyOptions(); } });
@@ -1044,14 +1071,12 @@ function placeCamera(dt: number) {
     target = new THREE.Vector3(at[0], at[1] + eased.lift, at[2]);
   }
   const want = target.clone().addScaledVector(look, -eased.dist);
-  const floor = floorBelow(world, want.x, want.y + 2, want.z);
-  // (Noclip, it goes where she goes: under floors and into walls too.)
-  if (!flyer.noclip) want.y = Math.max(want.y, floor + 0.4);
   if (!eased.init) { eased.pos.copy(want); eased.init = true; }
   // Close behind, tracked tightly; the follow lags only a little at speed.
   // (In the air it keeps up with her all the same: only where it looks from eases. On the ground she isn't going anywhere.)
   // (Noclip, it's fixed to her: at those speeds any lag is her left behind or run into.)
   eased.pos.lerp(want, flyer.noclip ? 1 : flying ? 1 - Math.exp(-eased.follow * dt) : k(eased.follow));
+  if (!flyer.noclip) keepCameraClear(world, target, eased.pos, flyer.mode === 'ground' ? at[1] - flyer.hip : undefined);
   camera.position.copy(eased.pos);
   if (flying) {
     camera.lookAt(target);
@@ -1165,6 +1190,9 @@ function stateText() {
   if (flyer.mode === 'ground') return 'On foot';
   if (flyer.mode === 'crashed') return 'Out cold…';
   if (flyer.mode === 'air') return 'In the air';
+  if (flyer.landingWarning && flyer.landIn < 2 && flyer.landHeight < LAND_FROM && flyer.vel[1] < 0) {
+    return LAND_WARNINGS[flyer.landingWarning];
+  }
   if (flyer.landAssist > 0.05) return landingText();
   if (flyer.airBrake > 0.3) return 'Air brake';
   if (flyer.updraft && flyer.lift > 2) return `${UPDRAFT_NAMES[flyer.updraft.kind]}  +${flyer.lift.toFixed(0)} m/s`;
@@ -1174,6 +1202,10 @@ function stateText() {
   }
   return 'Wingsuit';
 }
+const LAND_WARNINGS = {
+  speed: 'Too fast — brake', descent: 'Too steep — flare', tilt: 'Level out',
+  alignment: 'Line up with your flight path', clearance: 'No room to land',
+};
 /** The auto-lander at work: how far she's still to come down, and close in, how she'll land. */
 const LANDS_AS = { soft: 'three-point', run: 'run it out', roll: 'roll', fourpoint: 'hands down', crash: 'crash landing!' } as const;
 function landingText() {
@@ -1202,8 +1234,8 @@ function hudEvents(dt: number) {
 // --- Executions: flying near enough a gunner, a marker over it; F, and she swoops down and finishes it.
 /** The gunner she could execute now (marked), and the one she's executing. */
 let execTarget: Gunner | null = null, executing: Gunner | null = null;
-/** The slow motion as an execution's blow lands: how long (s, real time) and how slow. */
-const HIT_STOP = 0.35, HIT_STOP_PACE = 0.15;
+/** Brief impact slowdown, easing back up to speed as she leaves the robot. */
+const HIT_STOP = 0.24, HIT_STOP_PACE = 0.2;
 let hitStop = 0;
 const threat = new ThreatRing();
 document.body.appendChild(threat.el);
@@ -1232,6 +1264,10 @@ function markExecutable() {
 
 // --- Sound: the wind as she goes, and what happens, heard as it happens ---
 const heard = { mode: flyer.mode, move: -1, foot: '' as '' | 'L' | 'R' };
+function chainJump() {
+  sound.play('push', 1);
+  sound.play('jump', 0.8, { delay: 0.03 });
+}
 function listen() {
   const v = flyer.vel, speed = Math.hypot(v[0], v[1], v[2]);
   sound.update({ mode: flyer.mode, speed, altitude: flyer.altitude, brake: flyer.airBrake });
@@ -1282,6 +1318,7 @@ const NEAR_MISS = 8;
 const whizzed = new WeakSet<object>();
 const onScreen = new THREE.Frustum(), viewMatrix = new THREE.Matrix4();
 function nearMisses() {
+  const hitRadius = flyer.execution ? EXECUTE_HIT_RADIUS : HIT_RADIUS;
   const p = flyer.pos, right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
   camera.updateMatrixWorld();
   onScreen.setFromProjectionMatrix(viewMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
@@ -1294,7 +1331,7 @@ function nearMisses() {
     if (along < 0 || along > 20) continue;
     whizzed.add(b);
     const miss = rel.clone().addScaledVector(dir, -along).length();
-    if (miss < HIT_RADIUS || miss > NEAR_MISS) continue;
+    if (miss < hitRadius || miss > NEAR_MISS) continue;
     // (On the screen: somewhere along the 20 m of its path around where it passed her closest, inside the picture.)
     const at = new THREE.Vector3(...b.pos), seen = [0, 0.25, 0.5, 0.75, 1].some((k) => onScreen.containsPoint(at.clone().addScaledVector(dir, -(along + 20 * (k - 0.5)))));
     if (!seen) continue;
@@ -1349,7 +1386,8 @@ function frame(now: number) {
   if (hitStop > 0) hitStop = Math.max(0, hitStop - seconds);
   const pad = readController(seconds);
   const held = heldControls(keys, pad);
-  const dt = paused || waitingForCity ? 0 : seconds * timeScale.value * (hitStop > 0 ? HIT_STOP_PACE : 1);
+  const pace = 1 - (1 - HIT_STOP_PACE) * THREE.MathUtils.smoothstep(hitStop, 0, HIT_STOP);
+  const dt = paused || waitingForCity ? 0 : seconds * timeScale.value * pace;
   last = now;
   clock += dt;
   // (The buildings' walls round where she is, into the physics: one a frame as she goes, all of them at once
@@ -1366,12 +1404,14 @@ function frame(now: number) {
     // Flying with a gunner marked: F swoops on it (the keys are hers again once it's done). Just after a kill, with
     // another marked: F leaps at that one too, a chain.
     if (c.melee && execTarget) {
-      const chaining = flyer.canChain;
-      if (flyer.execute(execTarget.pos)) {
+      const airborneChain = flyer.canChain && flyer.mode === 'air';
+      if (flyer.execute(execTarget.pos, execTarget.yaw)) {
         gunners.pin(execTarget); executing = execTarget; execTarget = null; c.melee = false;
-        if (chaining) { sound.play('push', 1); sound.play('jump', 0.8, { delay: 0.03 }); }
+        if (airborneChain && !flyer.execution?.plant) chainJump();
       }
     }
+    const hop = flyer.execution;
+    if (hop?.phase === 'swoop' && hop.plant && hop.t < hop.lead && hop.t + STEP >= hop.lead) chainJump();
     flyer.step(c, STEP, gunnerBodies.ragdolls);
     // (Cut short, knocked out of the sky on the way: the gunner's let go.)
     if (executing && !flyer.execution) { if (executing.down === 0) gunners.unpin(executing); executing = null; }
@@ -1380,8 +1420,7 @@ function frame(now: number) {
     // (The gunners on the rooftops: aiming, firing, and a bolt finding her.)
     // (Down, or getting up, she's left alone.)
     const firedBefore = gunners.fired, launchedBefore = gunners.launched;
-    // (While she executes one, they hold their fire: the moment's hers.)
-    const struck = gunners.step({ pos: flyer.pos, vel: flyer.vel, mode: (flyer.mode === 'ground' && flyer.busy) || flyer.execution || flyer.noclip ? 'crashed' : flyer.mode }, STEP);
+    const struck = gunners.step(flyer.gunnerTarget, STEP);
     if (struck) {
       // (Where it found her: her middle, on the side it came from.)
       const l = Math.hypot(...struck) || 1, dir: Vec3 = [struck[0] / l, struck[1] / l, struck[2] / l];
@@ -1416,12 +1455,13 @@ function frame(now: number) {
     // (Her own blows, on any gunner in reach.)
     // (An execution's finisher kills it outright: sparks off it, the blow heard hard, and a moment of slow motion.)
     if (flyer.strike && executing) {
-      gunners.kill(executing, flyer.pos);
+      const power = flyer.strike.dropkick;
+      gunners.kill(executing, flyer.pos, power);
       if (flyer.chainCount >= 2) banner(`Chain ×${flyer.chainCount}`, 1.2);
       const g = executing.pos, d = flyer.strike.dir;
-      effects.hit([g[0] - d[0] * 0.3, g[1] + 1.3, g[2] - d[2] * 0.3], [d[0], 0.4, d[2]], 1.4);
-      sound.play('hit', 1); sound.play('slam', 0.7, { delay: 0.05 });
-      shake.boom = Math.max(shake.boom, 0.35);
+      effects.hit([g[0] - d[0] * 0.3, g[1] + 1.3, g[2] - d[2] * 0.3], [d[0], 0.4, d[2]], 1.4 + 0.8 * power);
+      sound.play('hit', 1); sound.play('slam', 0.7 + 0.3 * power, { delay: 0.05 });
+      shake.boom = Math.max(shake.boom, 0.35 + 0.15 * power);
       hitStop = HIT_STOP;
     } else if (flyer.strike && gunners.hit(flyer.strike.at, flyer.strike.dir, REACH)) sound.play('hit');
     // (A bolt that's gone past her close without finding her: the whiz of it going by.)

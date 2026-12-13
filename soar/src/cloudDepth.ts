@@ -13,6 +13,26 @@ export const SURFACE_DEPTH_GLSL = /* glsl */ `
     return d;
   }`;
 
+/** View-space position and geometric normal for contact shading and moving shadows. */
+export const SURFACE_NORMAL_GLSL = /* glsl */ `
+  vec3 surfaceViewAt(vec2 uv, float depth, mat4 projInv) {
+    vec4 v = projInv * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+    return v.xyz / v.w;
+  }
+  // At a ledge the two neighbours may be on different faces. Use the slope
+  // with the smaller depth change on each axis to stay on the current face.
+  vec3 surfaceSlope(vec2 uv, vec2 stepUV, vec3 centre, mat4 projInv) {
+    vec3 a = centre - surfaceViewAt(uv - stepUV, readDepth(uv - stepUV), projInv);
+    vec3 b = surfaceViewAt(uv + stepUV, readDepth(uv + stepUV), projInv) - centre;
+    return abs(a.z) < abs(b.z) ? a : b;
+  }
+  vec3 surfaceViewNormal(vec2 uv, float depth, mat4 projInv) {
+    vec3 centre = surfaceViewAt(uv, depth, projInv);
+    vec3 dx = surfaceSlope(uv, vec2(texelSize.x, 0.0), centre, projInv);
+    vec3 dy = surfaceSlope(uv, vec2(0.0, texelSize.y), centre, projInv);
+    return normalize(cross(dx, dy));
+  }`;
+
 /** Depth seen by the strokes, particles and streaks drawn outside the postprocessing passes. */
 export const SCENE_DEPTH_GLSL = /* glsl */ `
   uniform highp sampler2D tSceneDepth;

@@ -2,7 +2,7 @@
  * soar: the buildings. Where the world has a rock or its tower (a box, in world.ts), there's a building drawn
  * (public/city/buildings.glb, baked from a pack of them by scripts/bake-city.mjs), fitted to the box's footprint,
  * and where one building isn't as tall as the box, one stood on another to the top: each storey of the stack
- * picked afresh from the buildings nearest the box's shape, turned about and tinted a little differently, so no
+ * picked afresh from the buildings nearest the box's shape and turned about, so no
  * tower is one building repeated. They're ruins, broken off unevenly at the top, so each sits on the one below
  * where that one's walls still stand most of the way round (its "seat"), not on the tips of what's left; the top
  * one's seat is the box's top.
@@ -19,7 +19,7 @@
  * Without the file the boxes stay as they were.
  */
 import * as THREE from 'three';
-import { BRUSHWORK, brushTexture } from './brushstroke';
+import { bindConcrete, BuildingPaint } from './plaster';
 import { SCENE_DEPTH_GLSL } from './cloudDepth';
 import { CLEAR } from './looks';
 import { bindShelter, buildingShelter, type Shelter } from './shelter';
@@ -45,6 +45,8 @@ interface Batch { meshes: THREE.InstancedMesh[]; casters: Storey[]; count: numbe
 interface Kind { size: THREE.Vector3; lods: Batch[]; edges?: ReturnType<City['makeEdges']> }
 interface Storey {
   kind: number; matrix: THREE.Matrix4; centre: THREE.Vector3; reach: number; tint: THREE.Color;
+  /** One scale for the whole stack, including its turned and inset storeys. */
+  washScale: THREE.Vector3;
   /** The nearest version it's drawn as (-1: not at all, past the draw distance). */
   lod: number;
   /** One bit per version in the shadow maps. A storey can be in two while fading. */
@@ -100,10 +102,10 @@ export class City {
 
   /** The colour maps that have a painted version: each as the file has it (a photograph) and repainted. */
   private readonly paints: { map: THREE.Texture; photo: unknown; paint: HTMLImageElement }[] = [];
-  private readonly painted = { value: true };
+  readonly paint = new BuildingPaint();
   /** The buildings' colour maps as paint (scripts/paint_textures.py) or as the pack's photographs. */
   setPainted(on: boolean) {
-    this.painted.value = on;
+    this.paint.paintConcrete.value = on;
     for (const p of this.paints) {
       const want = on ? p.paint : p.photo;
       if (p.map.image !== want) { p.map.image = want; p.map.needsUpdate = true; }
@@ -141,7 +143,7 @@ export class City {
         img.onerror = () => done();
         img.src = url.replace(/[^/]+$/, '') + 'paint/' + map.name.replace(/[^A-Za-z0-9]+/g, '_') + '.webp';
       })));
-      this.setPainted(this.painted.value);
+      this.setPainted(this.paint.paintConcrete.value);
     }
 
     // Each building's meshes by its number and version; its materials lit as plainly as the rest of the world,
@@ -153,7 +155,7 @@ export class City {
         // (Lifted a little: the pack's concrete is dark, made for a lit scene with a bright sky in it.)
         // (UNTILE, laying a map on without its repeat showing, is off: with it the walls came out lighter and flatter,
         // their darks gone, for a reason not yet found. Pass true here to try it.)
-        const made = dissolving(new THREE.MeshLambertMaterial({ map: s.map, color: this.tone.clone(), alphaTest: cut ? 0.5 : 0, side: cut ? THREE.DoubleSide : THREE.FrontSide }), shelter, m.matrixWorld, concrete ? this.painted : undefined);
+        const made = dissolving(new THREE.MeshLambertMaterial({ map: s.map, color: this.tone.clone(), alphaTest: cut ? 0.5 : 0, side: cut ? THREE.DoubleSide : THREE.FrontSide }), shelter, m.matrixWorld, concrete ? this.paint : undefined);
         // (The pack has colour maps only: a relief made from each, so the concrete's cracks and pitting catch a
         // raking light.)
         // (Sharp at a slant: the walls are mostly seen edge-on in flight, where plain mipmapping blurs and crawls.)
@@ -227,6 +229,8 @@ export class City {
       }
       stack.push(top);
       const stretch = tall / sum;
+      // One wash spans the full width of either facade. Match its height to the footprint.
+      const washScale = new THREE.Vector3(1 / w, 1 / Math.sqrt(w * d), 1 / d);
       // (Every building and every storey the one shade of concrete: the same material everywhere, so a slab in the
       // sun and one in the shade differ by the light alone. They had each their own, pale to dark, warmer or cooler;
       // this is the middle of that. The chances are still drawn, so the city's laid out as it was.)
@@ -235,13 +239,13 @@ export class City {
       let y = y0;
       stack.forEach((s, level) => {
         const k = made[s.fit.i], sy = s.sy * stretch;
-        // (Turned to fit, and half the time right about; a shade lighter or darker, warmer or cooler; and every
-        // other one a touch narrower, so walls that share a face where two overlap don't flicker.)
+        // Turn to fit and sometimes turn half a turn more. Inset alternate
+        // storeys a little so overlapping walls don't flicker.
         q.setFromAxisAngle(up, (s.fit.turned ? Math.PI / 2 : 0) + (rnd() < 0.5 ? Math.PI : 0));
         const inset = level % 2 ? 0.985 : 1;
         const matrix = new THREE.Matrix4().compose(new THREE.Vector3(cx, y, cz), q, new THREE.Vector3(s.sx * inset, sy, s.sz * inset));
         const h = k.size.y * sy, light = SHADE + 0 * rnd();
-        this.storeys.push({ kind: s.fit.i, matrix, centre: new THREE.Vector3(cx, y + h / 2, cz), reach: Math.hypot(w, h, d) / 2, tint: new THREE.Color(light + 0 * rnd(), light, light + 0 * rnd()), lod: -1, shadowLods: 0 });
+        this.storeys.push({ kind: s.fit.i, matrix, washScale, centre: new THREE.Vector3(cx, y + h / 2, cz), reach: Math.hypot(w, h, d) / 2, tint: new THREE.Color(light + 0 * rnd(), light, light + 0 * rnd()), lod: -1, shadowLods: 0 });
         counts[s.fit.i]++;
         y += h * k.seat;
       });
@@ -262,6 +266,7 @@ export class City {
           for (let j = 0; j < room; j++) inst.setColorAt(j, WHITE);
           // (`fade`: how much of it is there, and its storey's centre, which the holes' pattern is hung on.)
           inst.geometry.setAttribute('fade', new THREE.InstancedBufferAttribute(new Float32Array(room * 4).fill(1), 4).setUsage(THREE.DynamicDrawUsage));
+          if (p === 'building') inst.geometry.setAttribute('washScale', new THREE.InstancedBufferAttribute(new Float32Array(room * 3), 3).setUsage(THREE.DynamicDrawUsage));
           inst.count = 0;
           inst.frustumCulled = false;
           // (Where the sun's shadows are on, the buildings cast them and take them.)
@@ -285,19 +290,21 @@ export class City {
     const edges = creases(mesh);
     if (!edges.segments.length) return;
     const geo = ribbons(edges);
-    // The nearby storeys have their own instance order. Keep each tint beside its transform.
-    const data = new Float32Array(count * 19);
-    const instances = new THREE.InstancedInterleavedBuffer(data, 19).setUsage(THREE.DynamicDrawUsage);
+    // The nearby storeys have their own instance order. Keep the tint and wash scale beside each transform.
+    const data = new Float32Array(count * 22);
+    const instances = new THREE.InstancedInterleavedBuffer(data, 22).setUsage(THREE.DynamicDrawUsage);
     for (let c = 0; c < 4; c++) geo.setAttribute(`m${c}`, new THREE.InterleavedBufferAttribute(instances, 4, c * 4));
     geo.setAttribute('color', new THREE.InterleavedBufferAttribute(instances, 3, 16));
-    const setInstance = (index: number, transform: THREE.Matrix4, tint = WHITE) => {
+    geo.setAttribute('washScale', new THREE.InterleavedBufferAttribute(instances, 3, 19));
+    const setInstance = (index: number, transform: THREE.Matrix4, tint = WHITE, washScale?: THREE.Vector3) => {
       const offset = index * instances.stride;
       transform.toArray(data, offset);
       tint.toArray(data, offset + 16);
+      washScale?.toArray(data, offset + 19);
     };
     geo.instanceCount = 0;
     // (Its own material for its own texture: each line takes the colour of the concrete it runs along.)
-    const material = edgeMaterial((mesh.material as THREE.MeshStandardMaterial).map, this.tone, shelter);
+    const material = edgeMaterial((mesh.material as THREE.MeshStandardMaterial).map, this.tone, this.paint, shelter);
     this.edges.materials.push(material);
     const lines = new THREE.Mesh(geo, material);
     lines.receiveShadow = true;
@@ -420,6 +427,8 @@ export class City {
       for (const mesh of batch.meshes) {
         mesh.setMatrixAt(at, M.multiplyMatrices(s.matrix, mesh.userData.unpack as THREE.Matrix4));
         mesh.setColorAt(at, s.tint);
+        const scale = mesh.geometry.getAttribute('washScale');
+        if (scale) scale.setXYZ(at, s.washScale.x, s.washScale.y, s.washScale.z);
         (mesh.geometry.getAttribute('fade') as THREE.InstancedBufferAttribute).setXYZW(at, fade, s.centre.x, s.centre.y, s.centre.z);
       }
     };
@@ -447,7 +456,7 @@ export class City {
       setCasters(s, seen || d < casts ? versions & shadowLods : 0);
       if (!seen && !s.shadowLods) continue;
       const edges = this.kinds[s.kind].edges;
-      if (edges && seen && d < edgeReach) edges.setInstance(lined[s.kind]++, s.matrix, s.tint);
+      if (edges && seen && d < edgeReach) edges.setInstance(lined[s.kind]++, s.matrix, s.tint, s.washScale);
       // (The nearer one through the holes in the further: `fade` positive keeps that share of its dots, negative all but.)
       if (between) {
         const fade = Math.max(s.lod === 0 ? full : mid, 1e-3);
@@ -471,6 +480,8 @@ export class City {
         if (!mesh.visible) continue;
         mesh.instanceMatrix.needsUpdate = true;
         if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+        const scale = mesh.geometry.getAttribute('washScale');
+        if (scale) scale.needsUpdate = true;
         (mesh.geometry.getAttribute('fade') as THREE.InstancedBufferAttribute).needsUpdate = true;
       }
     }
@@ -481,7 +492,7 @@ const FRUSTUM = new THREE.Frustum(), VIEW = new THREE.Matrix4(), BALL = new THRE
 
 /** How much brighter than its texture a building's drawn. */
 const LIFT = 1.7;
-/** How rich the buildings' colours are drawn (1: as their textures are; the pack's moss and rust are strong). */
+/** How rich the buildings' colours are drawn (1 keeps the full palette). */
 export const SATURATION = { value: 0.35 };
 
 /** How strongly the relief made from the concrete's colours tilts its surface. */
@@ -540,7 +551,7 @@ const BUILDING_COLOUR = /* glsl */ `
  * the screen are left out, in a pattern too fine to see as one. Positive, that share of them is kept; negative,
  * the others are: so one version at `t` and another at `-t` fill each other's holes exactly.
  */
-function dissolving<T extends THREE.Material>(m: T, shelter: Shelter, unpack: THREE.Matrix4, painted?: { value: boolean }, untile = false): T {
+function dissolving<T extends THREE.Material>(m: T, shelter: Shelter, unpack: THREE.Matrix4, painted?: BuildingPaint, untile = false): T {
   m.customProgramCacheKey = () => `city:${!!painted}:${untile}`;
   m.onBeforeCompile = (shader) => {
     surfaceShadows(shader);
@@ -568,35 +579,10 @@ function dissolving<T extends THREE.Material>(m: T, shelter: Shelter, unpack: TH
       .replace('#include <color_fragment>', BUILDING_COLOUR)
       .replace('void main() {', 'uniform float saturation;\nvoid main() {')
       .replace('void main() {', 'varying float vFade;\nvarying vec2 vDissolveAt;\nvoid main() {\n\tif (vFade < 1.0) {\n\t\tfloat dot_ = fract(52.9829189 * fract(dot(gl_FragCoord.xy - vDissolveAt, vec2(0.06711056, 0.00583715))));\n\t\tif (vFade >= 0.0 ? dot_ >= vFade : dot_ < -vFade) discard;\n\t}');
-    if (painted) {
-      shader.uniforms.paintConcrete = painted;
-      shader.uniforms.brushwork = BRUSHWORK;
-      shader.uniforms.brushField = { value: brushTexture() };
-      shader.vertexShader = shader.vertexShader
-        .replace('void main() {', 'varying vec4 vConcrete;\nvoid main() {')
-        .replace('#include <project_vertex>', `#include <project_vertex>
-          vConcrete.xyz = (instanceMatrix * vec4(transformed, 1.0)).xyz;
-          vConcrete.w = abs(inverseTransformDirection(transformedNormal, viewMatrix).y);`);
-      shader.fragmentShader = shader.fragmentShader
-        .replace('void main() {', 'varying vec4 vConcrete;\nuniform sampler2D brushField;\nuniform bool paintConcrete;\nuniform float brushwork;\nvoid main() {')
-        .replace(BUILDING_COLOUR, BUILDING_COLOUR + CONCRETE_PAINT);
-    }
+    if (painted) bindConcrete(shader, painted);
   };
   return m;
 }
-
-// Pull a wide brush down the walls and a smaller one across the roofs. Use
-// metres so the paint stays registered through storey and mesh detail changes.
-// Tint the concrete before lighting so shadows fall across the whole stroke.
-const CONCRETE_PAINT = /* glsl */ `
-  if (paintConcrete && brushwork > 0.0) {
-    vec3 p = vConcrete.xyz;
-    vec2 wall = texture2D(brushField, vec2(p.y, p.x - p.z) / 25.0).rg;
-    vec2 roof = texture2D(brushField, (p.xz + p.y * vec2(0.31, 0.73)) / 8.0).rg;
-    vec2 stroke = (mix(wall, roof, smoothstep(0.45, 0.85, vConcrete.w)) - 0.5) * brushwork;
-    float warmth = (stroke.y + 0.5 * stroke.x) * saturation;
-    diffuseColor.rgb *= 1.0 + 0.60 * stroke.x + vec3(0.52, 0.02, -0.84) * warmth;
-  }`;
 
 /**
  * A tiling map laid on without its repeat showing (Inigo Quilez's "texture repetition", his third way): the wall's
@@ -760,7 +746,7 @@ const EDGE_UNIFORMS = {
  * Each end is drawn a little toward the camera, so the faces it lies on don't hide it (the further off, the more, as
  * the depth buffer coarsens), and an end behind the camera is brought forward along its segment to just in front.
  */
-function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, shelter?: Shelter) {
+function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: BuildingPaint, shelter?: Shelter) {
   const m = new THREE.MeshLambertMaterial({
     map, color: tone.clone(), vertexColors: true, transparent: true, depthWrite: false,
     // Read the player mask written in the world pass. All stencil ops keep it.
@@ -973,6 +959,7 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, shelter?: Sh
           // Pencil pressure changes coverage. Keep the corner's full Lambert colour.
           gl_FragColor.a = debug > 0.5 ? coverage : coverage * (1.38 - 0.38 * coverage);
           if (debug > 0.5) gl_FragColor.rgb = debugColour;`);
+    if (shelter) bindConcrete(shader, painted);
   };
   return m;
 }

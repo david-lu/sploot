@@ -94,10 +94,9 @@ function chainWeights(p) {
 }
 
 // Seven long sections at the back, each free to bend at eight joints.
-// Shorten the hanging length of both the hair and its rig from the same
-// root. Keep the crown and the clearance behind the shawl unchanged.
+// Scale the hanging length of the mesh and its rig together below the crown.
 const backRootY = 3.94;
-const backHairY = y => y < backRootY ? lerp(backRootY, y, 0.7) : y;
+const backHairY = y => y < backRootY ? lerp(backRootY, y, 0.49) : y;
 const longHair = [];
 const bind = Array.from(ibmAll);
 for (let i = -3; i <= 3; i++) {
@@ -106,7 +105,7 @@ for (let i = -3; i <= 3; i++) {
   for (let j = 0; j <= 8; j++) {
     const u = j / 8;
     const pos = [side * lerp(0.206, 0.22, u), lerp(backRootY, backHairY(2.18 + 0.188 * side ** 2), u),
-      lerp(-0.351 + 0.081 * side ** 2, -0.553, smooth(0, 0.49, u))];
+      lerp(-0.351 + 0.081 * side ** 2, -0.36, smooth(0, 0.49, u))];
     const id = g.nodes.length;
     g.nodes.push({ name: 'hair_Long' + (i + 3) + '_' + (j === 8 ? 'end' : j), translation: sub(pos, worldAt(parent)) });
     (g.nodes[parent].children ??= []).push(id);
@@ -823,13 +822,13 @@ const hair = mesh(), scalp = mesh();
       [0.238 * side, 4.238 - 0.042 * a, -0.35 + 0.069 * a ** 2],
       [0.32 * side, 4.054, -0.494 + 0.139 * a ** 2],
       [0.345 * side, 3.87, -0.521 + 0.144 * a ** 2],
-      [0.319 * side, 3.62, -0.508 + 0.098 * a ** 2],
-      [0.305 * side, 3.39, -0.531 + 0.06 * a ** 2],
-      [0.308 * side + 0.019 * drift, 3.12, -0.573 + 0.03 * a ** 2],
-      [0.322 * side + 0.021 * drift, 2.81, -0.621 + 0.032 * a ** 2],
-      [0.332 * side - 0.024 - 0.024 * drift, 2.52 + 0.16 * a, -0.613 + 0.041 * a ** 2],
-      [0.307 * side - 0.012 - 0.026 * drift, 2.24 + 0.25 * a, -0.591 + 0.025 * a],
-      [0.326 * side + 0.041 * (1 - a) + 0.064 * side ** 5 + 0.029 * drift, 2.025 + end, -0.61 + 0.027 * a],
+      [0.319 * side, 3.62, -0.412 + 0.061 * a ** 2],
+      [0.305 * side, 3.39, -0.36 + 0.01 * a ** 2],
+      [0.308 * side + 0.019 * drift, 3.12, -0.35],
+      [0.322 * side + 0.021 * drift, 2.81, -0.37],
+      [0.332 * side - 0.024 - 0.024 * drift, 2.52 + 0.16 * a, -0.376],
+      [0.307 * side - 0.012 - 0.026 * drift, 2.24 + 0.25 * a, -0.365],
+      [0.326 * side + 0.041 * (1 - a) + 0.064 * side ** 5 + 0.029 * drift, 2.025 + end, -0.359],
     ];
     const layers = [[0.31, 0.88 + 0.06 * drift, 0.3, 0.85 * (i % 2 ? 1 : -1), 1.22]];
     if (i === 1 || i === 5) layers.push([0.14, 0.76 + 0.06 * side, 0.51, -1.28 * side, 1.36]);

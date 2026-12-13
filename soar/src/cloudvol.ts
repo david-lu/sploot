@@ -2,13 +2,12 @@ import * as THREE from 'three';
 import { ACTOR_SHADOW_GLSL } from './actorShadows';
 import { Effect, EffectAttribute } from 'postprocessing';
 import { FADE_FROM, FADE_TO, PAINTED_SKY_GLSL } from './paintsky';
-import { SURFACE_DEPTH_GLSL } from './cloudDepth';
+import { SURFACE_DEPTH_GLSL, SURFACE_NORMAL_GLSL } from './cloudDepth';
 import { SHADOW_COLOUR_GLSL } from './shadowColour';
-import { bakePuffs, puffsOf, type Card, type Puff, type PuffField, type PuffMeta } from './puffs';
-import type { Cloud } from './world';
+import { bakePuffs, bakeSea, puffsOf, SEA_RELIEF, type Card, type Puff, type PuffField, type PuffMeta } from './puffs';
+import { SEA_BASE, SEA_SIZE, random, type Cloud } from './world';
 // (sploot's dry-brush grain, the one its strokes and monet's are drawn with: the clouds' rough edges and shadows drag along it.)
 import charcoalUrl from '../../src/brushes/charcoal.png?url';
-import { random } from './world';
 import { BRUSHWORK, brushStrokes, brushTexture, cloudPaint, STROKE_ROWS } from './brushstroke';
 
 /**
@@ -38,6 +37,7 @@ export class CloudField {
   readonly cards: Card[] = [];
   /** The same puffs as balls to draw (the Ghibli look's own way: see BALL_FRAG), cloud by cloud, biggest first. */
   readonly balls: Balls;
+  readonly sea: THREE.DataTexture | null = null;
   private readonly puffField: PuffField;
   /** Match the GPU's trilinear sampling at texel centres, including on a slow crossing of the cloud skin. */
   puffAt(x: number, y: number, z: number): number {
@@ -59,12 +59,20 @@ export class CloudField {
   constructor(boxes: readonly Cloud[]) {
     const { cover, min, max } = coverage(boxes);
     this.cover = cover; this.min = min; this.max = max;
-    // (No sea of cloud carried on to the horizon: the sky goes on all the way down. The sea's puffs, the boxes
-    // lying low, are in the coverage map with the rest, under the world only.)
-    void boxes;
+    // The distant sea is painted behind the world. Only the local puffs cast shadows and carry fog.
     this.floorLow = this.floorHigh = 1e9;
     const meta: PuffMeta = { cloud: [], form: [] };
     const list = puffsOf(boxes, 11, this.cards, meta);
+    const size = 1024, sea = bakeSea(boxes, list, meta, size);
+    if (sea) {
+      const t = new THREE.DataTexture(sea, size, size, THREE.RedFormat);
+      t.wrapS = t.wrapT = THREE.RepeatWrapping;
+      t.magFilter = THREE.LinearFilter;
+      t.minFilter = THREE.LinearMipmapLinearFilter;
+      t.generateMipmaps = true;
+      t.needsUpdate = true;
+      this.sea = t;
+    }
     const pf = bakePuffs(list);
     this.balls = ballData(list, meta);
     // (Stored y fastest, so it's laid out as y by x by z: sampled .yxz.)
@@ -175,6 +183,7 @@ export class CloudShadowEffect extends Effect {
       precision highp sampler3D;
       ${FIELD_GLSL}
       ${SURFACE_DEPTH_GLSL}
+      ${SURFACE_NORMAL_GLSL}
       ${SHADOW_COLOUR_GLSL}
       uniform mat4 csProjInv, csViewInv;
       uniform vec3 csSun;
@@ -186,15 +195,22 @@ export class CloudShadowEffect extends Effect {
         outputColor = inputColor;
         float dSurface = surfaceDepth(uv, depth, inputColor.a);
         if (dSurface >= 1.0 || sunShare <= 0.0) return;
-        vec4 v = csProjInv * vec4(uv * 2.0 - 1.0, dSurface * 2.0 - 1.0, 1.0);
-        vec3 p = (csViewInv * vec4(v.xyz / v.w, 1.0)).xyz;
-        float d = length(v.xyz / v.w);
+        vec3 viewPos = surfaceViewAt(uv, dSurface, csProjInv);
+        vec3 p = (csViewInv * vec4(viewPos, 1.0)).xyz;
+        float d = length(viewPos);
         // Cloud cover is translucent. Keep enough directional light underneath
         // for a figure to cast a distinct shadow, even under a dense cloud.
         float sun = d > csFar ? 1.0 : mix(1.0, sunThrough(p + csSun * 2.0, csSun), cloudShade);
         float actor = pastActors(p);
-        // Ignore roundoff in fully lit filter weights before sampling the city.
-        if (actor < 0.99999) sun *= mix(1.0, actor, cityVisibility(p));
+        // Only reconstruct the normal under a silhouette. The city map tests
+        // for blockers, but a face turned away from the sun is already shaded.
+        if (actor < 0.99999) {
+          // Use the same unfiltered depth as the neighbours for the slope.
+          // The MSAA correction in dSurface can pick a different surface.
+          vec3 n = mat3(csViewInv) * surfaceViewNormal(uv, depth, csProjInv);
+          float facing = smoothstep(0.0, 0.1, dot(n, csSun));
+          sun *= mix(1.0, actor, facing * cityVisibility(p));
+        }
         // The input still carries the MSAA coverage of the world.
         outputColor.rgb = paintShadow(inputColor.rgb, (1.0 - sun) * sunShare, shadowSky * inputColor.a, d);
       }`, {
@@ -393,11 +409,13 @@ export class CloudsEffect extends Effect {
       uniforms: new Map<string, THREE.Uniform>(Object.entries({
         resolveKnee: new THREE.Uniform(0.25), tClouds: new THREE.Uniform(null), tCloudDist: new THREE.Uniform(null), cloudSize: new THREE.Uniform(new THREE.Vector2(1, 1)),
         ccProjInv: new THREE.Uniform(new THREE.Matrix4()), ccViewInv: new THREE.Uniform(new THREE.Matrix4()),
+        tSea: new THREE.Uniform(field.sea), seaOn: new THREE.Uniform(!!field.sea),
         hazeColour: new THREE.Uniform(new THREE.Color()), hazeBeta: new THREE.Uniform(4e-5), shadowHaze: new THREE.Uniform(1), hazeFar: new THREE.Uniform(7000),
         sunWorld: new THREE.Uniform(new THREE.Vector3(0, 1, 0)), inCloud: new THREE.Uniform(0), cloudFog: new THREE.Uniform(new THREE.Color()),
         softEdge: new THREE.Uniform(0), olWidth: new THREE.Uniform(0), olByDist: new THREE.Uniform(0.7), olDark: new THREE.Uniform(0.35), olGrain: new THREE.Uniform(0.5), olRatio: new THREE.Uniform(1), tOlBrush: new THREE.Uniform(null),
       })),
     });
+    this.uniforms.set('seaRamp', new THREE.Uniform(this.toon.ramp));
     for (const t of this.out.textures) { t.minFilter = THREE.LinearFilter; t.magFilter = THREE.LinearFilter; t.generateMipmaps = false; }
     const uniforms: Record<string, THREE.IUniform> = {
       ...field.uniforms,
@@ -1437,7 +1455,7 @@ const OCCLUDER_FRAG = /* glsl */ `
     colour = vec4(0.0);
   }`;
 
-/** The clouds over the finished picture (after takram's aerial perspective), and the haze over the world. */
+/** The clouds over the world, which already carries its haze from the aerial perspective. */
 const COMPOSITE_GLSL = /* glsl */ `
   uniform highp sampler2D tClouds;
   uniform vec2 cloudSize;
@@ -1447,6 +1465,9 @@ const COMPOSITE_GLSL = /* glsl */ `
   uniform vec3 cloudFog;
   uniform float olWidth, olByDist, olDark, olGrain, olRatio, softEdge;
   uniform sampler2D tOlBrush;
+  uniform bool seaOn;
+  uniform sampler2D tSea;
+  uniform vec3 seaRamp[4];
   ${PAINTED_SKY_GLSL}
   ${CLOUD_CONTACT_GLSL}
   ${SURFACE_DEPTH_GLSL}
@@ -1546,6 +1567,62 @@ const COMPOSITE_GLSL = /* glsl */ `
     return smoothstep(hazeFar * ${FADE_FROM.toFixed(3)}, hazeFar * ${FADE_TO.toFixed(3)}, d);
   }
 
+  const float seaSize = ${SEA_SIZE.toFixed(1)}, seaBase = ${SEA_BASE.toFixed(1)}, relief = ${SEA_RELIEF.toFixed(1)};
+
+  // Hand off the last few rows of low puffs to the repeating banks. Keep
+  // their full silhouettes when flying close or looking level across them.
+  float seaEdge(vec3 p, float dist, float down) {
+    float edge = max(abs(p.x), abs(p.z)) - 0.5 * seaSize;
+    return smoothstep(-800.0, 0.0, edge) * (1.0 - smoothstep(seaBase + relief, seaBase + relief + 100.0, p.y))
+         * smoothstep(400.0, 1400.0, dist) * smoothstep(0.0, 0.2, down);
+  }
+
+  // Continue the low banks under the whole sky. Project in world space so they
+  // stay put as the camera moves. At grazing angles one pixel spans many billows.
+  vec4 distantSea(vec3 ray, vec3 skyCol) {
+    vec3 eye = ccViewInv[3].xyz;
+    float altitude = eye.y - seaBase;
+    if (!seaOn || ray.y >= 0.0 || altitude <= 0.0) return vec4(0.0);
+    float down = max(-ray.y, 0.001);
+    float dist = altitude / down;
+    vec2 p = eye.xz + ray.xz * dist;
+    vec2 uv = p / seaSize + 0.5;
+    // Keep the first tile aligned with the puffs, then bend the long ridges
+    // differently on each repeat.
+    vec2 bend = vec2(olNoise(uv * 3.7), olNoise(uv * 4.1 + 17.5)) - 0.5;
+    uv += bend * 0.1 * smoothstep(0.5, 0.85, max(abs(p.x), abs(p.y)) / seaSize);
+    float footprint = 2.0 * ccProjInv[1][1] * texelSize.y * dist / down;
+    float lod = max(0.6, log2(footprint * float(textureSize(tSea, 0).x) / seaSize));
+    // Trace toward the base from the tops, interpolating the first crossing.
+    // Limit the sideways travel as the view levels out.
+    vec2 offset = ray.xz * min(altitude, relief) * 0.5 / ((down + 0.27) * seaSize);
+    const int steps = 12;
+    float height = 1.0, gap = 1.0;
+    for (int i = 0; i <= steps; i++) {
+      height = 1.0 - float(i) / float(steps);
+      float above = height - textureLod(tSea, uv - height * offset, lod).r;
+      if (above <= 0.0) {
+        height += (-above / (gap - above)) / float(steps);
+        break;
+      }
+      gap = above;
+    }
+    uv -= height * offset;
+    // Light the slope in the active cloud palette. The valleys hold more shade.
+    vec2 stepUV = vec2(19.0 / seaSize, 0.0);
+    vec2 slope = vec2(
+      textureLod(tSea, uv - stepUV, lod).r - textureLod(tSea, uv + stepUV, lod).r,
+      textureLod(tSea, uv - stepUV.yx, lod).r - textureLod(tSea, uv + stepUV.yx, lod).r
+    );
+    vec3 normal = normalize(vec3(slope.x, 38.0 / relief, slope.y));
+    float light = dot(normal, sunWorld) * 0.52 + 0.62 * height - 0.34 - 0.11 * sunWorld.y + bend.x * 0.25;
+    vec3 shade = mix(seaRamp[0], seaRamp[1], smoothstep(-0.46, 0.24, light));
+    vec3 lit = mix(seaRamp[2], seaRamp[3], smoothstep(0.26, 0.65, light));
+    vec3 colour = mix(shade, lit, smoothstep(0.03, 0.3, light));
+    float haze = exp(-0.86 * hazeBeta * dist);
+    return vec4(mix(skyCol, colour, haze), smoothstep(0.0, 0.16, down));
+  }
+
   // Uncovered samples at a silhouette see sky. After dusk take the physical sky from a nearby sky
   // pixel when possible. By day the painted sky is available directly along this ray.
   vec3 backgroundAt(vec2 uv, vec3 ray, vec3 skyCol) {
@@ -1586,36 +1663,37 @@ const COMPOSITE_GLSL = /* glsl */ `
       float T = exp(-0.8 * hazeBeta * front) * mix(1.0, more, data.z / data.a);
       cl.rgb = mix(skyCol * cl.a, cl.rgb, T);
       cl *= 1.0 - distanceFade(front);
+      if (seaOn) cl *= 1.0 - seaEdge(ccViewInv[3].xyz + ray * front, front, -ray.y);
     } else cl = vec4(0.0);
 
     // MSAA coverage is independent of which sample won the depth resolve. The uncovered samples always
     // see the cloud. For the covered samples, fade the cloud into the surface over the puff's own scale.
     float coverage = inputColor.a;
+    float here = distAt(uv, surfaceDepth(uv, depth, coverage));
+    float fade = distanceFade(here);
+    vec4 sea = cl.a < 1.0 && (coverage < 1.0 || fade > 0.0) ? distantSea(ray, skyCol) : vec4(0.0);
     vec3 scene = inputColor.rgb;
     if (coverage > 0.0) {
-      float here = distAt(uv, surfaceDepth(uv, depth, coverage));
       float span = max(data.y / max(data.a, 0.001), 1.0);
       float visible = clamp((here - front) / span, 0.0, 1.0);
       if (cl.a > 0.0) {
         float back;
         visible = cloudContact(uv, dc, here, visible, back);
-        visible = mix(visible, 1.0, distanceFade(here));
+        visible = mix(visible, 1.0, fade);
         // If all nearby depths belong to the masked background, a surviving sample is in front.
         if (coverage < 1.0 && back > 0.0 && here > back) {
           visible = 0.0;
           here = 0.0;
+          fade = 0.0;
         }
       }
-      if (shadowHaze > 0.0) {
-        float rel = dot(scene, vec3(0.2126, 0.7152, 0.0722)) / max(dot(skyCol, vec3(0.2126, 0.7152, 0.0722)), 1e-3);
-        float moreW = max(exp(-hazeBeta * here * 0.6 * shadowHaze), max(1.0 - 0.3 * shadowHaze, 0.1));
-        scene = mix(skyCol, scene, mix(1.0, moreW, 1.0 - smoothstep(0.12, 0.42, rel)));
-      }
+      scene = mix(scene, sea.rgb, sea.a * fade);
       if (cl.a > 0.0) scene = resolveEdge(scene, cl.rgb / cl.a, cl.a * visible);
       if (inCloud > 0.0) scene = mix(scene, cloudFog, inCloud * (1.0 - exp(-here / 60.0)));
     }
     if (coverage < 1.0) {
       vec3 bg = coverage > 0.0 ? backgroundAt(uv, ray, skyCol) : inputColor.rgb;
+      bg = mix(bg, sea.rgb, sea.a);
       bg = bg * (1.0 - cl.a) + cl.rgb;
       bg = mix(bg, cloudFog, inCloud);
       scene = resolveEdge(bg, scene, coverage);

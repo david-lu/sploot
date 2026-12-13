@@ -19,7 +19,8 @@
   const sky = new THREE.LightProbe(), sun = new THREE.DirectionalLight(0xffffff, 1.6);
   sky.sh.coefficients[0].set(0.32, 0.48, 0.9);
   sun.castShadow = true;
-  Object.assign(sun.shadow.camera, { left: -600, right: 600, bottom: -600, top: 600, near: -32, far: 32 });
+  // Keep the room inside the unfaded shadow map even at the far sample.
+  Object.assign(sun.shadow.camera, { left: -1250, right: 1250, bottom: -1250, top: 1250, near: -32, far: 32 });
   sun.shadow.mapSize.set(2048, 2048);
   sun.shadow.camera.updateProjectionMatrix();
   sun.shadow.bias = -0.0001;
@@ -61,9 +62,17 @@
   function check(name, pass, rgb) {
     output.textContent += `${pass && gl.getError() === gl.NO_ERROR ? 'PASS' : 'FAIL'}  ${name}  ${rgb.join(' / ')}\n`;
   }
-  const near = draw(8, 0.62), far = draw(300, 0.62), full = draw(8, 1), off = draw(8, 0);
-  check('local colour in shade', near.room[0] > near.room[2] && near.room[0] < 0.65 * near.open[0], [near.room, near.open]);
-  check('distant shade', far.room[2] > far.room[0] && far.room[0] < 0.5 * far.open[0], [far.room, far.open]);
+  const near = draw(8, 0.62), mid = draw(300, 0.62), far = draw(780, 0.62);
+  const full = draw(8, 1), off = draw(8, 0);
+  check('warm bounce under the slab', near.room[0] > near.room[2]
+    && near.room[0] > 0.44 * near.open[0] && near.room[0] < 0.65 * near.open[0], [near.room, near.open]);
+  // No atmospheric postprocessing here. The shadow paint itself should lift
+  // the recess as it cools, without changing the sunlit half of the floor.
+  const brightness = ([r, g, b]) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  check('recess gets lighter and cooler', mid.room[0] > mid.room[2] && far.room[2] > far.room[0]
+    && brightness(near.room) < brightness(mid.room) && brightness(mid.room) < brightness(far.room)
+    && brightness(far.room) < 0.7 * brightness(far.open)
+    && far.open.every((v, c) => Math.abs(v - near.open[c]) <= 1), [near.room, mid.room, far.room]);
   check('strength only changes blocked sunlight', off.room[0] > near.room[0] && near.room[0] > full.room[0]
     && off.open.every((v, c) => Math.abs(v - full.open[c]) <= 1), [off.room, near.room, full.room]);
 

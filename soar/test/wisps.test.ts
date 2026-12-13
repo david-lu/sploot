@@ -17,18 +17,18 @@ function wisps(spin: number, speed = 50, middleWidth = 50) {
   layer.set(8);
   const drawn = view.group.children.filter(obj => obj.layers.test(layer));
   expect(drawn).toHaveLength(1);
-  expect(drawn[0]).toBeInstanceOf(THREE.LineSegments);
-  const lines = drawn[0] as THREE.LineSegments<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>;
-  const tube = () => view.group.children.find(obj => obj.layers.test(layer) && obj instanceof THREE.Mesh) as
+  expect(drawn[0]).toBeInstanceOf(THREE.Mesh);
+  const surface = drawn[0] as THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>;
+  const tube = () => view.group.children.find(obj => obj !== surface && obj.layers.test(layer) && obj instanceof THREE.Mesh) as
     THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial> | undefined;
-  return { view, lines, attributes: lines.geometry.attributes, tube };
+  return { view, surface, attributes: surface.geometry.attributes, tube };
 }
 
 describe('updraft wisps', () => {
   it('keeps both wisp colours half a stop above the clouds across lighting updates', () => {
-    const { view, lines } = wisps(25);
+    const { view, surface } = wisps(25);
     const sun = new THREE.Color('#e4ebf6'), shade = new THREE.Color('#abc6e5');
-    const { uSun, uShade } = lines.material.uniforms;
+    const { uSun, uShade } = surface.material.uniforms;
     for (let frame = 0; frame < 2; frame++) {
       view.setWispColours(sun, shade);
       for (const channel of ['r', 'g', 'b'] as const) {
@@ -38,57 +38,84 @@ describe('updraft wisps', () => {
     }
   });
 
-  it('instances strokes around the whole circumference in the local normal plane', () => {
-    const { attributes: { aTan, aNormal, aStroke } } = wisps(25);
-    const quadrants = new Set<number>();
-    for (let i = 0; i < aStroke.count; i++) {
-      expect(aStroke.getX(i)).toBeGreaterThan(0.7);
-      expect(aStroke.getX(i)).toBeLessThanOrEqual(1);
-      quadrants.add(Math.floor(aStroke.getY(i) / (Math.PI / 2)));
-    }
-    expect(quadrants.size).toBe(4);
-    for (let i = 0; i < aTan.count; i++) {
+  it('sweeps twelve strips around a perpendicular frame', () => {
+    const { surface, attributes: { aTan, aNormal, aFlow } } = wisps(25);
+    expect(surface.geometry.instanceCount).toBe(12 * Number(surface.material.defines.SIDES));
+    expect(surface.material.side).toBe(THREE.DoubleSide);
+    expect(surface.material.defines.STRANDS).toBe(12);
+    expect(surface.geometry.index!.count).toBe(6 * (aTan.count / 2 - 1));
+    for (let i = 0; i < aTan.count; i += 2) {
       const tangent = new THREE.Vector3().fromBufferAttribute(aTan, i);
       const normal = new THREE.Vector3().fromBufferAttribute(aNormal, i);
       expect(tangent.dot(normal)).toBeCloseTo(0);
       expect(normal.length()).toBeCloseTo(50);
+      expect(aFlow.getY(i + 1)).toBe(aFlow.getY(i));
     }
   });
 
-  it('doubles the visible winding in either direction without changing climb time', () => {
+  it('spreads the paths reproducibly up to 30% of the diameter in from the rim', () => {
+    const { surface, attributes } = wisps(25);
+    const radii = attributes.aRadius as THREE.InstancedBufferAttribute;
+    expect(radii.count).toBe(surface.material.defines.STRANDS);
+    expect(radii.meshPerAttribute).toBe(surface.material.defines.SIDES);
+    expect(radii.array).toEqual(wisps(25).attributes.aRadius.array);
+    const sorted = Array.from(radii.array).sort((a, b) => a - b);
+    expect(sorted[0]).toBeGreaterThanOrEqual(0.4);
+    expect(sorted[0]).toBeLessThan(0.52);
+    expect(sorted.at(-1)).toBeGreaterThan(0.94);
+    expect(sorted.at(-1)).toBeLessThanOrEqual(1);
+    expect(sorted).not.toEqual(Array.from(radii.array));
+  });
+
+  it('gives both halves of each wisp a stable peak opacity from 30% to 90%', () => {
+    const { surface, attributes } = wisps(25);
+    const opacity = attributes.aOpacity as THREE.InstancedBufferAttribute;
+    expect(opacity.count).toBe(surface.material.defines.STRANDS);
+    expect(opacity.meshPerAttribute).toBe(surface.material.defines.SIDES);
+    expect(opacity.array).toEqual(wisps(25).attributes.aOpacity.array);
+    const sorted = Array.from(opacity.array).sort((a, b) => a - b);
+    expect(sorted[0]).toBeCloseTo(0.3);
+    expect(sorted[1]).toBeCloseTo(0.3);
+    expect(sorted.at(-3)).toBeCloseTo(0.9);
+    expect(sorted.at(-1)).toBeCloseTo(0.9);
+    expect(new Set(sorted).size).toBeGreaterThanOrEqual(8);
+    expect(sorted).not.toEqual(Array.from(opacity.array));
+  });
+
+  it('keeps the loose pitch for either spin direction and leaves climb time unchanged', () => {
     for (const spin of [-25, 0, 25]) for (const speed of [50, 100]) {
-      const { attributes: { aFlow, aSpin } } = wisps(spin, speed);
+      const { attributes: { aFlow } } = wisps(spin, speed);
       const last = aFlow.count - 1;
-      const rate = 2 * spin / 50;
-      expect(aFlow.getX(last)).toBeCloseTo(1000 / speed);
-      expect(aSpin.getX(last)).toBeCloseTo(rate);
-      expect(aFlow.getY(last)).toBeCloseTo(rate * (1000 / speed));
+      const travelTime = 1000 / speed;
+      const angularSpeed = spin * 0.94 / 50;
+      expect(aFlow.getX(last)).toBeCloseTo(travelTime);
+      expect(aFlow.getY(last)).toBeCloseTo(2.1 * angularSpeed * travelTime, 4);
     }
   });
 
-  it('samples tight corkscrews finely enough to keep the strokes smooth', () => {
-    const { aFlow } = wisps(-60, 50).attributes;
-    for (let i = 1; i < aFlow.count; i++) {
-      expect(Math.abs(aFlow.getY(i) - aFlow.getY(i - 1))).toBeLessThan(0.121);
+  it('keeps winding continuous through full turns and eases the pitch as the path widens', () => {
+    const { aFlow } = wisps(-60, 50, 100).attributes;
+    const middle = aFlow.count / 2 - 1;
+    for (let i = 2; i < aFlow.count; i += 2) {
+      expect(aFlow.getY(i)).toBeLessThan(aFlow.getY(i - 2));
     }
+    expect(aFlow.getY(middle)).toBeCloseTo(aFlow.getY(aFlow.count - 1) / 2);
+    expect(aFlow.getY(middle - 2) - aFlow.getY(middle)).toBeLessThan(-0.6 * aFlow.getY(2));
   });
 
-  it('varies spacing reproducibly and keeps the same stroke lengths in faster air', () => {
-    const slow = wisps(25, 50).attributes.aPeriod;
-    const fast = wisps(25, 150).attributes.aPeriod;
-    expect(new Set(slow.array).size).toBeGreaterThan(1);
-    expect(slow.array).toEqual(wisps(25, 50).attributes.aPeriod.array);
-    for (let i = 0; i < slow.count; i++) {
-      expect(slow.getX(i) * 50).toBeCloseTo(fast.getX(i) * 150);
-    }
+  it('seeds the highlights reproducibly and keeps their length in faster air', () => {
+    const slow = wisps(25, 50).attributes.aTiming;
+    const fast = wisps(25, 150).attributes.aTiming;
+    expect(slow.array).toEqual(wisps(25, 50).attributes.aTiming.array);
+    expect(50 / slow.getX(0)).toBeCloseTo(150 / fast.getX(0));
   });
 
   it('swaps wisps for tubes only in range and reuses the tube across toggles', () => {
-    const { view, lines, tube } = wisps(25);
+    const { view, surface, tube } = wisps(25);
     const near = new THREE.Vector3(300, 400, 340), far = new THREE.Vector3(300, 400, 360);
     view.setWispRange(300);
     view.update(1, near);
-    expect(lines.visible).toBe(true);
+    expect(surface.visible).toBe(true);
     expect(tube()).toBeUndefined();
     view.setFlowTubes(true);
     view.update(0.5, far);
@@ -96,7 +123,7 @@ describe('updraft wisps', () => {
     view.update(0, near);
     const mesh = tube()!;
     expect(mesh.visible).toBe(true);
-    expect(lines.visible).toBe(false);
+    expect(surface.visible).toBe(false);
     expect(mesh.material.uniforms.uTime.value).toBeCloseTo(1.5);
     expect(mesh.material.uniforms.uRange.value).toBe(300);
     expect(mesh.material.defines).toHaveProperty('AFTER_CLOUDS');
@@ -105,7 +132,7 @@ describe('updraft wisps', () => {
     expect(mesh.visible).toBe(false);
     view.setFlowTubes(false);
     view.update(0, near);
-    expect(lines.visible).toBe(true);
+    expect(surface.visible).toBe(true);
     expect(mesh.visible).toBe(false);
     view.setFlowTubes(true);
     view.update(0, near);
@@ -123,12 +150,10 @@ describe('updraft wisps', () => {
     expect(radii.getX(0)).toBe(1);
     expect(radii.getX(radii.count - 1)).toBeLessThan(0.15);
     expect(geo.instanceCount).toBe(radii.count * radii.meshPerAttribute);
-    expect(geo.index!.count).toBe(6 * (attributes.position.count - 1));
-    for (const i of [0, 2, attributes.position.count >> 1, attributes.position.count - 1]) {
-      const j = 2 * i;
+    expect(aFlow).toBe(attributes.aFlow);
+    for (const j of [0, 4, position.count / 2 - 1, position.count - 1]) {
       const width = new THREE.Vector3().fromBufferAttribute(aNormal, j).length();
       expect(width).toBeCloseTo(50 + Math.min(position.getY(j), 800 - position.getY(j)) / 8);
-      expect(aFlow.getY(j)).toBeCloseTo(attributes.aFlow.getY(i) / 2);
       const speeds = [aOuter, aInner].flatMap(a => [a.getX(j), a.getY(j), a.getZ(j)]);
       for (let k = 0; k < radii.count; k++) {
         const s = streamAt(view.world, position.getX(j), position.getY(j), width * radii.getX(k), [0, 0, 0]);

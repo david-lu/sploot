@@ -10,6 +10,33 @@ const oldStorm = {
   skyFill: 3.2, shadowColour: 1.5, shadowTint: '#a6a8f0', shadowTintAmount: 1, shadowEven: 1,
 };
 describe('saved lighting', () => {
+  it('updates Clear day clouds and glow once, preserving individual colour edits', () => {
+    const previous = {
+      ...CLEAR, cloudPalette: 'Clear day', cloudRev: 1, skyGlow: '#fff6db',
+      cloudColLit: '#fff9e6', cloudColMid: '#e4ebf6', cloudColShade: '#b6cef1', cloudColDeep: '#89a4da',
+    };
+    const saved = { ...previous };
+    upgradeLighting(saved);
+    expect(saved).toEqual({ ...CLEAR, cloudPalette: 'Clear day', cloudRev: 1 });
+    const edits = { cloudColLit: '#ffffff', cloudColShade: '#cceeff', skyGlow: '#f7fcff', fov: 71 };
+    const custom = { ...previous, ...edits };
+    upgradeLighting(custom);
+    expect(custom).toEqual({ ...saved, ...edits });
+    const chosen = { ...previous, cloudRev: 2 };
+    upgradeLighting(chosen);
+    expect(chosen).toEqual({ ...previous, cloudRev: 2 });
+  });
+
+  it('recognises the previous Clear day colours with the sun at 40 degrees', () => {
+    const saved = {
+      ...CLEAR, cloudPalette: 'Clear day', cloudRev: 1, sunHeight: 40, ...lookColours(40),
+      cloudColLit: '#fff9e7', cloudColMid: '#e2e8f5', cloudColShade: '#b6cbed', cloudColDeep: '#8da4d7',
+      skyGlow: '#f3f2e0',
+    };
+    upgradeLighting(saved);
+    expect(saved).toMatchObject(lookColours(40));
+  });
+
   it('strengthens every preset once and keeps manual shadow settings', () => {
     const previous: Record<string, number> = {
       'Clear day': 0.62, 'Morning mist': 0.4, 'Golden hour': 0.62, 'Sunset fire': 0.55,
@@ -90,6 +117,17 @@ describe('saved lighting', () => {
         expect(custom).toEqual({ ...saved, brushwork, cloudBounceTexture: 0.1 });
       }
     }
+  });
+
+  it('starts the wash at building width and preserves custom sizes and zero strength', () => {
+    const previous: Record<string, unknown> = { ...CLEAR, cloudPalette: 'Clear day' };
+    delete previous.washWidth;
+    delete previous.washStrength;
+    upgradeLighting(previous);
+    expect(previous).toMatchObject({ washWidth: 1, washStrength: 0.8 });
+    const custom = { ...previous, washWidth: 1.25, washStrength: 0 };
+    upgradeLighting(custom);
+    expect(custom).toEqual({ ...previous, washWidth: 1.25, washStrength: 0 });
   });
 
   it('starts existing saves with smooth bounce light and keeps a chosen texture on reload', () => {

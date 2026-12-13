@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
-import { makeWorld } from '../src/world';
-import { bakePuffs, puffsOf, type Card, type Puff, type PuffMeta } from '../src/puffs';
+import { makeWorld, SEA_BASE, SEA_SIZE } from '../src/world';
+import { bakePuffs, bakeSea, puffsOf, SEA_RELIEF, type Card, type Puff, type PuffMeta } from '../src/puffs';
 
 // Along the segment joining the centres, how much of the segment lies
 // inside each ellipsoid? Leave overlap for the shader's surface roughness.
@@ -23,6 +23,18 @@ describe('puffs', () => {
   });
   test('the same world grows the same clouds', () => {
     expect(puffsOf(world.clouds)).toEqual(puffs);
+  });
+  test('the distant sea wraps both axes and keeps the highest bank without baking floating clouds', () => {
+    const sea = world.clouds.find(c => c.shape === 'sea')!;
+    const heap = world.clouds.find(c => c.shape === 'heap')!;
+    const size = 32, edge = SEA_SIZE / 2, radius = SEA_SIZE / size;
+    const bank = { x: edge, y: SEA_BASE + 100, z: -edge, rx: radius, ry: 100, rz: radius, base: SEA_BASE };
+    const high = { ...bank, y: 1000 };
+    const tile = bakeSea([sea, heap], [bank, { ...bank, y: SEA_BASE }, high], { cloud: [0, 0, 1], form: [] }, size)!;
+    const peak = Math.round((100 + 100 * Math.sqrt(0.5)) * 255 / SEA_RELIEF);
+    expect([tile[0], tile[size - 1], tile[size * (size - 1)], tile[size * size - 1]]).toEqual(Array(4).fill(peak));
+    expect(tile.filter(v => v > 0)).toHaveLength(4);
+    expect(bakeSea([heap], [high], { cloud: [0], form: [] }, size)).toBeNull();
   });
   test('each visible cloud has a filled base and every billow joins the same cloud', () => {
     expect(meta.form).toHaveLength(world.clouds.length * 6);

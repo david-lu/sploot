@@ -1,4 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
+import { Vector3 } from 'three';
+import { keepCameraClear } from '../src/camera';
 import { CitySolid, type SolidPiece } from '../src/solid';
 import { Flyer } from '../src/flight';
 import { Ragdoll, ragdollReady } from '../src/ragdoll';
@@ -13,6 +15,54 @@ function box(cx: number, cz: number, y0: number, y1: number, half = 10): SolidPi
   for (const [a, b, c, d] of [[0, 1, 2, 3], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]]) idx.push(a, b, c, a, c, d);
   return { centre: [cx, (y0 + y1) / 2, cz], reach: Math.hypot(half, half, (y1 - y0) / 2), mesh: () => ({ vertices: new Float32Array(v), indices: new Uint32Array(idx) }) };
 }
+
+describe('chase camera clearance', () => {
+  beforeAll(async () => { await CitySolid.ready; });
+  const target = new Vector3(0, 101.45, 0);
+  function rooftop(...pieces: SolidPiece[]) {
+    const solid = new CitySolid([box(0, 0, 99.9, 100), ...pieces]);
+    solid.focus([0, 101, 0], true);
+    return { ...world, blocks: [], solid };
+  }
+
+  it('catches a tilt through an entire thin roof in one frame, even before touchdown', () => {
+    const eye = new Vector3(0, 103, -4).lerp(new Vector3(0, 85, -6), 0.85);
+    keepCameraClear(rooftop(), target, eye);
+    expect(eye.y).toBeCloseTo(100.4, 3);
+    expect(eye.z).toBeCloseTo(-5.7);
+  });
+
+  it('keeps her footing as the minimum even beyond the platform edge, only while grounded', () => {
+    const w: World = { ...world, blocks: [{ kind: 'platform', min: [-1, 99, -1], max: [1, 100, 1] }] };
+    const eye = new Vector3(0, 85, -6);
+    keepCameraClear(w, target, eye, 100);
+    expect(eye.y).toBeCloseTo(100.4);
+    eye.y = 85;
+    keepCameraClear({ ...w, blocks: [] }, target, eye);
+    expect(eye.y).toBe(85);
+  });
+
+  it('clears a step as soon as she reaches it, while her feet are still rising', () => {
+    const eye = new Vector3(0, 100.4, -4);
+    keepCameraClear(rooftop(box(0, 0, 100, 100.35, 1)), target, eye, 100);
+    expect(eye.y).toBeCloseTo(100.75, 3);
+  });
+
+  it('stops short of a raised lip even when the eased eye is clear on the far side', () => {
+    const w = rooftop(box(0, -3, 100, 101, 0.3));
+    const eye = new Vector3(0, 100.4, -6);
+    keepCameraClear(w, target, eye, 100);
+    expect(eye.z).toBeGreaterThan(-2.7);
+    expect(eye.z).toBeLessThan(-2);
+    expect(w.solid.touches(eye.x, eye.y, eye.z, 0.25)).toBe(false);
+  });
+
+  it('leaves a clear view under a low ceiling on the same storey', () => {
+    const eye = new Vector3(0, 101, -4);
+    keepCameraClear(rooftop(box(0, 0, 102.5, 102.6)), target, eye, 100);
+    expect(eye.toArray()).toEqual([0, 101, -4]);
+  });
+});
 
 describe('the buildings as what is solid', () => {
   beforeAll(async () => { await CitySolid.ready; await ragdollReady; });
@@ -129,6 +179,33 @@ describe('the buildings as what is solid', () => {
     expect(f.mode).toBe('crashed');
     expect(f.pos[2]).toBeLessThanOrEqual(-10.49);
     expect(f.crashVel[2]).toBeGreaterThan(150);
+  });
+
+  it('takes the wall impact even when the floor is in landing range in the same step', () => {
+    const solid = new CitySolid([box(0, 0, 90, 100), box(0, 2, 100, 102, 2)]);
+    solid.focus([0, 101, 0], true);
+    const f = flying({ ...world, blocks: [], updrafts: [], solid }, [0, 100.75, -0.7], [0, -3, 30]);
+    f.step(keys(), DT);
+    expect(f.mode).toBe('crashed');
+    expect(f.crashSurface?.normal[2]).toBeCloseTo(-1, 2);
+    expect(f.pos[2]).toBeLessThan(-0.49);
+    expect(f.crashVel[2]).toBeGreaterThan(29);
+    solid.rapier.free();
+  });
+
+  it('needs room to stand on the mesh and cannot land underneath a low overhang', () => {
+    const solid = new CitySolid([box(0, 0, 90, 100), box(0, 0, 101.4, 102, 2)]);
+    solid.focus([0, 101, 0], true);
+    const approach = (x: number) => {
+      const f = flying({ ...world, blocks: [], updrafts: [], solid }, [x, 100.75, 0], [0, -3, 30]);
+      f.step(keys(), DT);
+      return f;
+    };
+    const blocked = approach(0);
+    expect(blocked.mode).toBe('crashed');
+    expect(blocked.landingWarning).toBe('clearance');
+    expect(approach(5).mode).toBe('ground');
+    solid.rapier.free();
   });
 
   it('catches a steep dive before the roof disappears above the floor probe', () => {

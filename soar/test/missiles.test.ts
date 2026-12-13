@@ -27,6 +27,17 @@ describe('the missile soldiers', () => {
     expect(g.bolts.length).toBe(0);
   });
 
+  it('keeps firing during an execution even when the marked robot has this role', () => {
+    const g = rocket(), n = g.gunners[0];
+    const t: Target = { pos: [0, 80, 40], vel: [0, 0, 0], mode: 'flying', executing: true };
+    n.aim = 0.99;
+    n.cool = 0;
+    g.pin(n);
+    for (let k = 0; k < 12; k++) g.step(t, DT);
+    expect(g.launched).toBe(1);
+    expect(g.missiles).toHaveLength(1);
+  });
+
   it('chases her round and goes off on her, costing her a good deal', () => {
     const g = rocket(), c = g.gunners[0].pos;
     // (Flying past, level, a long way off, slowly: in a straight line, it gets her.)

@@ -225,6 +225,22 @@ export class GunnerBodies {
   /** (All shown for a moment, so their shaders can be built before any is needed.) */
   reveal(on: boolean) { for (const b of this.bodies) b.root.visible = on || !!b.who; }
 
+  private release(b: Body) {
+    if (!b.who) return;
+    const fall = this.falls.get(b.who);
+    if (fall?.ragdoll) this.falls.set(b.who, null);
+    fall?.hide();
+    b.who = null;
+    b.root.visible = false;
+  }
+
+  /** Free active physics bodies before the next step and forget settled and offscreen falls. */
+  reset() {
+    for (const b of this.bodies) this.release(b);
+    this.ragdolls.length = 0;
+    this.falls = new WeakMap();
+  }
+
   /** Choose the nearby soldiers once for both the animated bodies and npcsView. */
   update(npcs: Gunners, eye: THREE.Vector3, dt: number, alpha = 1): GunnerDrawList {
     this.ragdolls.length = 0;
@@ -240,13 +256,7 @@ export class GunnerBodies {
       .sort((a, b) => Number(b.priority) - Number(a.priority) || a.d - b.d).map(x => x.g);
     const rigged = this.ready ? nearby.slice(0, BODIES) : [];
     // A fall that has left the loaded city can no longer collide with its walls.
-    for (const b of this.bodies) if (b.who && !rigged.includes(b.who)) {
-      const fall = this.falls.get(b.who);
-      if (fall?.ragdoll) this.falls.set(b.who, null);
-      fall?.hide();
-      b.who = null;
-      b.root.visible = false;
-    }
+    for (const b of this.bodies) if (b.who && !rigged.includes(b.who)) this.release(b);
     for (const g of rigged) {
       const current = this.bodies.find(b => b.who === g);
       const b = current ?? this.bodies.find(b => !b.who)!;
@@ -269,7 +279,7 @@ export class GunnerBodies {
         // Usually the pinned robot is already on screen. A newly assigned rig needs a pose first.
         if (!current) this.animate(b, { ...g, down: 0 }, npcs, 0);
         const prop = b.pistol ?? (g.kind === 'rocket' ? b.launcher : b.rifle);
-        fall = new GunnerFall(npcs.world, b.root, b.skeleton, g.yaw, prop);
+        fall = new GunnerFall(npcs.world, b.root, b.skeleton, g.yaw, prop, g.launch);
         this.falls.set(g, fall);
       }
       fall.draw(b.root, b.skeleton, alpha, dt);

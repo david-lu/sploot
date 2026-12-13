@@ -36,14 +36,14 @@ const drawingDefaults = {
 
 export const CLEAR = {
   ...drawingDefaults,
-  brushwork: 0.9,
+  brushwork: 0.9, washWidth: 1, washStrength: 0.8,
   edgeWidth: 3, edgeWobble: 0, cloudBounceAmount: 1, cloudBounceTexture: 0,
   sunHeight: 60, shadowStrength: 0.86, lightSoftness: 0.56, exposureComp: 0, cloudDensity: 1, haze: 7,
-  skySingle: false, skyZenith: '#2353a8', skyMid: '#4099d7', skyHorizon: '#b9e2f3', skyGlow: '#fff6db', skyAnti: '#8cc4ed',
+  skySingle: false, skyZenith: '#2353a8', skyMid: '#4099d7', skyHorizon: '#b9e2f3', skyGlow: '#bce5fc', skyAnti: '#8cc4ed',
   buildingLight: 1.65, buildingTint: '#fff1da',
   skyFill: 3.2, shadowColour: 1.4, shadowTint: '#96b6f6', shadowTintAmount: 0.75, shadowEven: 0.8,
   gradeContrast: 0.98, gradeSat: 1.15, gradeBright: 1.02, gradeTint: '#ffffff', gradeTintAmount: 0,
-  ...pigments('#89a4da', '#b6cef1', '#e4ebf6', '#fff9e6', '#92daff'),
+  ...pigments('#b2c7f0', '#e5f0ff', '#f0f6ff', '#fffefa', '#92daff'),
 };
 export type Look = typeof CLEAR;
 
@@ -154,15 +154,18 @@ export function cloudLook(sunHeight: number, name = 'Clear day') {
   return Object.hasOwn(SKIES, name) ? cloudColoursAt(sunHeight, SKIES[name]) : hourColours(sunHeight);
 }
 
-export function skyLook(sunHeight: number, name = 'Clear day'): SkyPalette {
+function skyColoursAt(sunHeight: number, source?: Look): SkyPalette {
   const colours = hourlySky(Math.sin(sunHeight * Math.PI / 180));
-  if (!Object.hasOwn(SKIES, name)) return colours;
-  const source = SKIES[name];
+  if (!source) return colours;
   // Fade into the natural sky by deep dusk. Blend the sky directly so moving
   // through blue daylight doesn't clip a saturated red or green sky.
   const amount = lookWeight(sunHeight, source) * Math.max(0, Math.min(1, (sunHeight + 6) / (source.sunHeight + 6)));
   for (const k of SKY_COLOURS) colours[k] = mixColour(colours[k], source[k], amount);
   return colours;
+}
+
+export function skyLook(sunHeight: number, name = 'Clear day'): SkyPalette {
+  return skyColoursAt(sunHeight, Object.hasOwn(SKIES, name) ? SKIES[name] : undefined);
 }
 
 export const HOUR_KEYS = [...CLOUD_KEYS, ...SKY_COLOURS];
@@ -229,11 +232,18 @@ const oldClouds: Record<string, Pick<Look, 'cloudColDeep' | 'cloudColShade' | 'c
   'Emerald world': { cloudColDeep: '#3d7187', cloudColShade: '#86c4bc', cloudBounceColour: '#ffcc8a' },
 };
 
+const previousClear = {
+  ...CLEAR, skyGlow: '#fff6db',
+  ...pigments('#89a4da', '#b6cef1', '#e4ebf6', '#fff9e6', '#92daff'),
+};
+
 export function upgradeLighting(saved: Record<string, unknown>) {
   const matches = (settings: Partial<Look>) => Object.entries(settings).every(([k, v]) => saved[k] === v);
   if (saved.cloudPalette !== undefined) {
     // Supply missing slider defaults before comparing older looks, keeping custom values including zero.
     saved.cloudBounceTexture ??= CLEAR.cloudBounceTexture;
+    saved.washWidth ??= CLEAR.washWidth;
+    saved.washStrength ??= CLEAR.washStrength;
     const name = saved.cloudPalette;
     saved.skySingle ??= false;
     if (typeof name === 'string' && SKY_COLOURS.some(k => saved[k] === undefined)) {
@@ -243,14 +253,20 @@ export function upgradeLighting(saved: Record<string, unknown>) {
     }
     if (typeof name === 'string' && Object.hasOwn(SKIES, name)) {
       const preset = SKIES[name];
+      const height = typeof saved.sunHeight === 'number' ? saved.sunHeight : preset.sunHeight;
       if (saved.shadowRev === undefined && saved.shadowStrength === oldShadowStrength[name]) {
         saved.shadowStrength = preset.shadowStrength;
       }
       if (saved.cloudRev === undefined && oldClouds[name]) {
-        const height = typeof saved.sunHeight === 'number' ? saved.sunHeight : preset.sunHeight;
         const before = cloudColoursAt(height, { ...preset, ...oldClouds[name] });
         const after = cloudColoursAt(height, preset);
         for (const k of CLOUD_KEYS) if (saved[k] === before[k]) saved[k] = after[k];
+      }
+      // Compare at the saved sun height so unedited swatches keep following the sun.
+      if (name === 'Clear day' && (saved.cloudRev === undefined || saved.cloudRev === 1)) {
+        const before = { ...cloudColoursAt(height, previousClear), ...skyColoursAt(height, previousClear) };
+        const after = lookColours(height, name);
+        for (const k of HOUR_KEYS) if (saved[k] === before[k]) saved[k] = after[k];
       }
       saved.brushwork ??= preset.brushwork;
       if (matches({ ...preset, ...drawingDefaults }) || matches({ ...preset, ...oldDrawing[name] })) {
