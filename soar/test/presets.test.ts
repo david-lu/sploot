@@ -8,6 +8,29 @@ import {
 } from '../src/looks';
 
 describe('painted presets', () => {
+  it('leaves existing pictures unchanged and remembers garden and cloud edits separately', () => {
+    const saved: Record<string, unknown> = { ...CLEAR, cloudPalette: 'Clear day', cloudRev: PALETTE_REV };
+    delete saved.gardens;
+    delete saved.cloudDryLight;
+    upgradeLighting(saved);
+    expect(saved).toMatchObject({ gardens: false, cloudDryLight: 0 });
+
+    const options = { ...CLEAR, cloudPalette: 'Clear day', cloudRev: PALETTE_REV, customHaze: null };
+    for (const name of ['Wind garden', 'Apricot sky']) {
+      applyLook(options, name);
+      expect(options.gardens).toBe(true);
+      expect(options.cloudDryLight).toBeGreaterThan(0);
+      for (const edit of [{ gardens: false }, { cloudDryLight: 0 }]) {
+        const restored = { ...structuredClone(options), ...edit };
+        upgradeLighting(restored);
+        expect(restored).toEqual({ ...options, ...edit });
+        expect(currentLook(restored)).toBe('');
+      }
+    }
+    applyLook(options, 'Clear day');
+    expect(options).toMatchObject({ gardens: false, cloudDryLight: 0 });
+  });
+
   it('loads earlier lighting defaults, keeps edited sliders including zeroes and resets them on preset selection', () => {
     const saved: Record<string, unknown> = { ...CLEAR, cloudPalette: 'Clear day', cloudRev: PALETTE_REV };
     for (const key of Object.keys(LIGHT_AND_SHADE)) delete saved[key];
@@ -99,12 +122,13 @@ describe('painted presets', () => {
     for (const [cloudPalette, previous] of Object.entries(legacy.SKIES)) {
       const saved = { ...previous, cloudRev: 2, cloudPalette, fov: 72, sound: false, hazeProfile: null };
       upgradeLighting(saved);
-      expect(currentLook({ ...LIGHT_AND_SHADE, ...saved })).toBe(saved.cloudPalette);
+      expect(currentLook({ ...CLEAR, ...saved })).toBe(saved.cloudPalette);
       expect(saved).toMatchObject({ ...SKIES[saved.cloudPalette], fov: 72, sound: false });
       expect(saved).not.toMatchObject(previous);
       names.add(saved.cloudPalette);
     }
-    expect(names).toEqual(new Set(Object.keys(SKIES)));
+    expect(names.size).toBe(Object.keys(legacy.SKIES).length);
+    expect(Object.keys(SKIES).filter(name => !names.has(name))).toEqual(['Wind garden', 'Apricot sky']);
   });
 
   it('keeps custom looks and their sun tracking, including those based on retired colours', () => {
@@ -113,10 +137,10 @@ describe('painted presets', () => {
       const previous = legacy.SKIES[cloudPalette];
       const saved = { ...previous, cloudPalette, cloudRev: 2, hazeProfile, cloudColDeep: '#bababa', sunlightMix: 0 };
       upgradeLighting(saved);
-      expect(currentLook({ ...LIGHT_AND_SHADE, ...saved })).toBe('');
+      expect(currentLook({ ...CLEAR, ...saved })).toBe('');
       expect(saved).toMatchObject({ ...previous, hazeProfile, cloudColDeep: '#bababa', sunlightMix: 0 });
       saved.cloudRev = PALETTE_REV;
-      const restored = { ...LIGHT_AND_SHADE, ...structuredClone(saved) };
+      const restored = { ...CLEAR, ...structuredClone(saved) };
       upgradeLighting(restored);
       expect(restored).toEqual(saved);
       setSunHeight(restored, 21);

@@ -20,6 +20,7 @@
  */
 import * as THREE from 'three';
 import { bindConcrete, BuildingPaint } from './plaster';
+import { GARDEN_FROM, GARDEN_REACH, gardenMaterial } from './garden';
 import { SCENE_DEPTH_GLSL } from './cloudDepth';
 import { CLEAR } from './looks';
 import { bindShelter, buildingShelter, type Shelter } from './shelter';
@@ -45,6 +46,7 @@ interface Batch { meshes: THREE.InstancedMesh[]; casters: Storey[]; count: numbe
 interface Kind { size: THREE.Vector3; lods: Batch[]; edges?: ReturnType<City['makeEdges']> }
 interface Storey {
   kind: number; matrix: THREE.Matrix4; centre: THREE.Vector3; reach: number; tint: THREE.Color;
+  garden?: { mesh: THREE.Mesh; bounds: THREE.Box3 };
   /** One scale for the whole stack, including its turned and inset storeys. */
   washScale: THREE.Vector3;
   /** The nearest version it's drawn as (-1: not at all, past the draw distance). */
@@ -61,6 +63,7 @@ function bounds(s: Storey) { return BALL.set(s.centre, s.reach * 1.1 + 20); }
 
 export class City {
   readonly group = new THREE.Group();
+  readonly wind = new THREE.Uniform(0);
   ready = false;
   private kinds: Kind[] = [];
   private storeys: Storey[] = [];
@@ -190,6 +193,8 @@ export class City {
       this.walls.push({ at: walls.geometry.getAttribute('position') as THREE.BufferAttribute, index: Uint32Array.from(walls.geometry.getIndex()!.array), unpack: walls.matrixWorld.clone() });
     }
     if (!made.length) return false;
+    const shelters = made.map(k => buildingShelter(k.parts.building0!));
+    const grass = gardenMaterial(this.wind);
 
     // The storeys: for each box, buildings one on another from the cloud up to its top.
     const rnd = random(11), cloud = world.bottom === undefined ? 0 : world.bottom - 60;
@@ -245,14 +250,29 @@ export class City {
         const inset = level % 2 ? 0.985 : 1;
         const matrix = new THREE.Matrix4().compose(new THREE.Vector3(cx, y, cz), q, new THREE.Vector3(s.sx * inset, sy, s.sz * inset));
         const h = k.size.y * sy, light = SHADE + 0 * rnd();
-        this.storeys.push({ kind: s.fit.i, matrix, washScale, centre: new THREE.Vector3(cx, y + h / 2, cz), reach: Math.hypot(w, h, d) / 2, tint: new THREE.Color(light + 0 * rnd(), light, light + 0 * rnd()), lod: -1, shadowLods: 0 });
+        const storey: Storey = { kind: s.fit.i, matrix, washScale, centre: new THREE.Vector3(cx, y + h / 2, cz), reach: Math.hypot(w, h, d) / 2, tint: new THREE.Color(light + 0 * rnd(), light, light + 0 * rnd()), lod: -1, shadowLods: 0 };
+        this.storeys.push(storey);
+        if (level === stack.length - 1) {
+          const shelter = shelters[s.fit.i];
+          // Each model has one set of tufts in the roof map's unit cube.
+          // Cull just the crown. The rest of the tower can be kilometres tall.
+          const flowers = new THREE.Mesh(shelter.garden.tufts, grass);
+          flowers.matrixAutoUpdate = false;
+          flowers.matrix.multiplyMatrices(matrix, shelter.toUV.clone().invert());
+          flowers.visible = flowers.frustumCulled = false;
+          flowers.receiveShadow = true;
+          const bounds = new THREE.Box3(new THREE.Vector3(0, GARDEN_FROM, 0), new THREE.Vector3(1, 1, 1))
+            .applyMatrix4(flowers.matrix).expandByScalar(3);
+          storey.garden = { mesh: flowers, bounds };
+          this.group.add(flowers);
+        }
         counts[s.fit.i]++;
         y += h * k.seat;
       });
     }
 
     made.forEach((k, i) => {
-      const shelter = buildingShelter(k.parts.building0!);
+      const shelter = shelters[i];
       const set = (lod: number): Batch => {
         const casters: Storey[] = [], meshes: THREE.InstancedMesh[] = [];
         for (const p of PARTS) {
@@ -445,6 +465,10 @@ export class City {
         const shown = s.lod >= 0, want = d <= far * (shown ? 1 + SLACK : 1 - SLACK);
         if (want !== shown) s.lod = want ? 2 : -1;
       }
+      if (s.garden) {
+        s.garden.mesh.visible = this.paint.gardens.value && s.lod >= 0 && d < GARDEN_REACH
+          && s.garden.bounds.distanceToPoint(eye) < GARDEN_REACH && (!camera || FRUSTUM.intersectsBox(s.garden.bounds));
+      }
       if (s.lod < 0) { setCasters(s, 0); continue; }
       // By how far off it is, and nothing else: the full version's share against the middle one's, and the middle
       // one's against the far one's (the two bands are well apart).
@@ -579,7 +603,7 @@ function dissolving<T extends THREE.Material>(m: T, shelter: Shelter, unpack: TH
       .replace('#include <color_fragment>', BUILDING_COLOUR)
       .replace('void main() {', 'uniform float saturation;\nvoid main() {')
       .replace('void main() {', 'varying float vFade;\nvarying vec2 vDissolveAt;\nvoid main() {\n\tif (vFade < 1.0) {\n\t\tfloat dot_ = fract(52.9829189 * fract(dot(gl_FragCoord.xy - vDissolveAt, vec2(0.06711056, 0.00583715))));\n\t\tif (vFade >= 0.0 ? dot_ >= vFade : dot_ < -vFade) discard;\n\t}');
-    if (painted) bindConcrete(shader, painted);
+    if (painted) bindConcrete(shader, painted, shelter.garden.map);
   };
   return m;
 }
@@ -1016,7 +1040,7 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
           // Pencil pressure changes coverage. Keep the corner's full Lambert colour.
           gl_FragColor.a = debug > 0.5 ? coverage : coverage * (1.38 - 0.38 * coverage);
           if (debug > 0.5) gl_FragColor.rgb = debugColour;`);
-    if (shelter) bindConcrete(shader, painted);
+    if (shelter) bindConcrete(shader, painted, shelter.garden.map);
   };
   return m;
 }

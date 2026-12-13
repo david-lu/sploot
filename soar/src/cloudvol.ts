@@ -419,6 +419,7 @@ export class CloudsEffect extends Effect {
   strokeSoft = 0.3;
   /** The shadow in so many flat tones (0: smooth). */
   set bands(n: number) { this.ballMat.uniforms.bands.value = Math.round(Math.max(n, 0)); }
+  set dryLight(amount: number) { this.ballMat.uniforms.dryLight.value = THREE.MathUtils.clamp(amount, 0, 1); }
   /**
    * The clouds' four colours chosen outright, as they come out on the screen (deepest shadow, shadow, half-tone,
    * light: the ramp's stops), in place of the palette's for the hour (takram.ts solves each through the tone curve).
@@ -475,7 +476,7 @@ export class CloudsEffect extends Effect {
         viewProj: { value: new THREE.Matrix4() }, focal: { value: 1000 }, shadowFar: { value: 1000 }, tDetail: uniforms.tDetail, tPuff: uniforms.tPuff, puffMin: uniforms.puffMin, puffMax: uniforms.puffMax,
         camPos: uniforms.camPos, sunDir: uniforms.sunDir, cloudSize: cardUniforms.cloudSize,
         daylight: cardUniforms.daylight, cardShade: cardUniforms.cardShade,
-        shadowStrength: { value: 1 }, lightSoftness: { value: 0 },
+        shadowStrength: { value: 1 }, lightSoftness: { value: 0 }, dryLight: { value: 0 },
         tShadow: uniforms.tShadow, shadowMatrix: uniforms.shadowMatrix, toonRamp: uniforms.toonRamp,
         tBrush: { value: null }, roughEdge: { value: 0 }, brushShadow: { value: 0 }, cloudAO: { value: 0 }, brushSoft: { value: 1 }, edgeSoft: { value: 0.5 }, litNoise: { value: 0.15 }, puffBlend: { value: 0.85 }, billows: { value: 1 }, bands: { value: 0 },
         cloudBounce: { value: 0 }, bounceTexture: { value: 0 }, bounceColour: { value: new THREE.Color(1, 0.9, 0.8) },
@@ -963,7 +964,7 @@ const BALL_FRAG = /* glsl */ `
   uniform vec2 cloudSize;
   uniform float daylight, cardShade, shadowFar, shadowStrength, lightSoftness;
   uniform vec3 toonRamp[4];
-  uniform float bands;
+  uniform float bands, dryLight;
   // The shadow's tones in so many flat bands (bands; under 1, smooth): each step a narrow blend, which the
   // strokes then break up.
   float banded(float x) {
@@ -1262,6 +1263,23 @@ const BALL_FRAG = /* glsl */ `
     vec3 high = mix(cool, sqrt(toonRamp[3]), highlight);
     high *= 1.0 + 0.33 * strokes.x + vec3(0.24, 0.02, -0.32) * strokes.y;
     vec3 pigment = mix(shadePaint, high, sun);
+    if (dryLight > 0.0) {
+      // Scumble opaque paint over the ridges with the side of a dry brush.
+      // Shear the stroke volume across the bank, so its marks continue
+      // through overlapping puffs. Lose the bristles before they sparkle.
+      vec3 sweep = vec3(vWorld.x + 0.47 * vWorld.z, vWorld.y - 14.0 * relief, vWorld.z - 0.47 * vWorld.x);
+      float lod = log2(max(0.01, foot * float(textureSize(tWash, 0).x) / 320.0));
+      float drag = textureLod(tWash, sweep * vec3(0.54, 1.6, 1.0) / 320.0, lod).r - 0.5;
+      float grit = textureLod(tWash, sweep.zyx * vec3(0.75, 2.0, 1.0) / 110.0, lod + 1.7).r - 0.5;
+      float load = 1.9 * drag + 0.8 * grit + 0.5 * strokes.y;
+      float lift = smoothstep(-0.24, 0.22, diffuse + 0.6 * foldLight) * beam;
+      float ridge = smoothstep(-0.18, 0.42, foldLight + 0.32 * edge + load);
+      float line = 1.0 - smoothstep(0.035, 0.19 + feather, abs(paintedLight - 0.09 + 0.28 * load));
+      float tips = smoothstep(0.016, 0.155, load + 0.14 * foldLight) * (0.38 + 0.62 * ridge);
+      vec3 cream = mix(midPaint, sqrt(toonRamp[3]), 0.38 + 0.62 * ridge);
+      float scumble = dryLight * daylight * lift * (0.65 * tips + 0.49 * line * ridge);
+      pigment += max(cream - pigment, vec3(0.0)) * min(0.84, scumble);
+    }
     vec3 c = pigment * pigment;
     // Pick out the sunward arc of a scallop inside the broader silver lining.
     float arc = (0.75 - rim) * smoothstep(-0.1, 0.6, dot(Ns, sunDir));

@@ -1,10 +1,11 @@
 import * as THREE from 'three';
+import { gardenMap } from './garden';
 
 // In the building model's own coordinates, shared by all its instances and
 // levels of detail. The supplied models are roughly 15 m wide and up to 96 m tall.
 const WIDTH = 48, HEIGHT = 160, RADIUS = 3;
 
-export interface Shelter { texture: THREE.Data3DTexture; toUV: THREE.Matrix4 }
+export interface Shelter { texture: THREE.Data3DTexture; toUV: THREE.Matrix4; garden: ReturnType<typeof gardenMap> }
 
 /** Project the solid triangles from above. Leave missing slabs and light wells open. */
 export function buildingShelter(mesh: THREE.Mesh): Shelter {
@@ -62,7 +63,7 @@ export function buildingShelter(mesh: THREE.Mesh): Shelter {
   texture.format = THREE.RedFormat;
   texture.minFilter = texture.magFilter = THREE.LinearFilter;
   texture.needsUpdate = true;
-  return { texture, toUV };
+  return { texture, toUV, garden: gardenMap(top, WIDTH, HEIGHT) };
 }
 
 /** Packed meshes need their unpacking matrix. Pencil vertices are already in model space. */

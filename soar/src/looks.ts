@@ -28,7 +28,7 @@ function haze(...stops: Stop[]): HazeProfile {
 export const CLEAR = {
   ...LIGHT_AND_SHADE,
   draw: 7000, detail: 1, sharp: Math.min(globalThis.devicePixelRatio ?? 1, 2), cloudSharp: false,
-  paintedWalls: true, buildingSat: 0.65, paintFilter: 2.5, paintFrom: 45, brushwork: 0.9,
+  paintedWalls: true, gardens: false, buildingSat: 0.65, paintFilter: 2.5, paintFrom: 45, brushwork: 0.9,
   washWidth: 1, washStrength: 0.8, buildingLight: 1.65, buildingTint: '#fff0d6',
   edges: true, edgeDebug: false, edgeWidth: 3, edgeWobble: 0, edgeSketch: 1, edgeReach: 300,
   autoExposure: true, manualExposure: 8, exposureComp: 0, bloomOn: false, bloom: 0.05,
@@ -41,7 +41,7 @@ export const CLEAR = {
   skySingle: false, skyZenith: '#204a90', skyMid: '#258dcc', skyHorizon: '#aedcea', skyGlow: '#daeff7', skyAnti: '#81bfdf',
   haze: 7, hazeShadows: 1, hazeProfile: null as HazeProfile | null,
   arrows: false, wispDraw: 2500, cloudDensity: 1, cloudBlend: 0.85, cloudBillows: 1, cloudLitNoise: 0.15,
-  cloudStrokes: 5.5, cloudStrokeSoft: 0.55, cloudBands: 0, cloudEdgeSoft: 0.5,
+  cloudStrokes: 5.5, cloudStrokeSoft: 0.55, cloudBands: 0, cloudEdgeSoft: 0.5, cloudDryLight: 0,
   cloudLine: true, cloudOutlineWidth: 1.8, cloudOutlineByDist: 0.7, cloudLineDark: 0, cloudOutlineGrain: 0.5,
   cloudRough: false, cloudRoughAmount: 0.35, cloudBrush: true, cloudBrushAmount: 0.5, cloudBrushSoft: 1.45,
   cloudAO: true, cloudAOAmount: 0.55, cloudBounce: true, cloudBounceAmount: 1, cloudBounceTexture: 0,
@@ -151,6 +151,37 @@ export const SKIES: Record<string, Look> = {
     cloudEdgeSoft: 0.65, cloudBrushSoft: 1.65, cloudAOAmount: 0.45, cloudBounceAmount: 0.9,
     ...pigments('#364d78', '#627caa', '#a49db7', '#f2b5a5', '#b8caf3'),
   },
+  'Wind garden': {
+    ...CLEAR, gardens: true, sunHeight: 43, sunTurn: 32, shadowStrength: 0.96, lightSoftness: 0.32,
+    skyZenith: '#164488', skyMid: '#107cb2', skyHorizon: '#8cd1e3', skyGlow: '#c0e5ec', skyAnti: '#72bad3',
+    sunlightColour: '#ffe6ae', sunlightMix: 0.45, ambientBounceColour: '#94b8dc', ambientBounceMix: 0.65,
+    skyFill: 2.35, shadowEven: 0.44, localShadowDepth: 0.35, localShadowFade: 1600,
+    skyShadowDarkenFactor: 0.21, lightSkyBlend: 0.03, buildingTint: '#fff0d8', buildingSat: 0.95,
+    buildingLight: 1.85, gradeContrast: 1.05, gradeSat: 1.08, ao: 0.95,
+    haze: 4, hazeShadows: 0.65, hazeProfile: haze(
+      [200, 0, '#6695b6', 0], [900, 0.07, '#75a8ce', 0.48],
+      [2300, 0.3, '#86bcd6', 0.55], [5100, 0.61, '#98d6e8', 0.35]),
+    edgeSketch: 1.2, edgeReach: 340, washWidth: 0.7, washStrength: 1, brushwork: 1, paintFilter: 1.5,
+    cloudDensity: 1.15, cloudBlend: 0.7, cloudBillows: 1.35, cloudBands: 4, cloudStrokeSoft: 0.35, cloudDryLight: 0.68,
+    cloudOutlineWidth: 1.5, cloudEdgeSoft: 0.25, cloudRough: true, cloudRoughAmount: 0.2,
+    cloudBrushSoft: 0.85, cloudBrushAmount: 0.7, cloudAOAmount: 0.65, cloudBounceTexture: 0.33,
+    ...pigments('#768fbe', '#b4d6e7', '#fff2d6', '#fffef2', '#b2ecef'),
+  },
+  'Apricot sky': {
+    ...CLEAR, gardens: true, sunHeight: 18, sunTurn: 48, shadowStrength: 0.94, lightSoftness: 0.42,
+    skyZenith: '#36528c', skyMid: '#6497b7', skyHorizon: '#ffc89c', skyGlow: '#ffe093', skyAnti: '#e3a8ab',
+    sunlightColour: '#ffb254', sunlightMix: 0.72, ambientBounceColour: '#889ada', ambientBounceMix: 0.78,
+    skyFill: 2.45, shadowEven: 0.6, localShadowFade: 2350, localShadowDepth: 0.28,
+    skyShadowDarkenFactor: 0.25, lightSkyBlend: 0.04, buildingTint: '#ffe6d5', buildingSat: 0.75,
+    buildingLight: 1.9, gradeContrast: 1.05, gradeSat: 1.1, ao: 0.9,
+    haze: 7, hazeShadows: 0.7, hazeProfile: haze(
+      [120, 0, '#826799', 0], [1250, 0.13, '#9382b6', 0.57],
+      [2600, 0.34, '#db9ba5', 0.46], [5100, 0.68, '#ffcb97', 0.34]),
+    brushwork: 1, washWidth: 0.8, cloudDensity: 1.2, cloudStrokes: 7.5, cloudStrokeSoft: 0.45, cloudDryLight: 0.78,
+    cloudBillows: 1.15, cloudBands: 3, cloudEdgeSoft: 0.35, cloudBounceTexture: 0.38,
+    cloudBrushSoft: 1, cloudBrushAmount: 0.8, cloudAOAmount: 0.6, cloudBounceAmount: 0.85,
+    ...pigments('#615b91', '#b19cbf', '#ffd098', '#fff5c8', '#ffa89a'),
+  },
 };
 
 export function cloudLook(sunHeight: number, name = 'Clear day') {
@@ -179,6 +210,8 @@ const replacements: Record<string, string> = {
 };
 
 export function upgradeLighting(saved: Record<string, unknown>) {
+  saved.gardens ??= CLEAR.gardens;
+  saved.cloudDryLight ??= CLEAR.cloudDryLight;
   for (const [key, value] of Object.entries(LIGHT_AND_SHADE)) saved[key] ??= value;
   if (saved.cloudRev === PALETTE_REV) {
     const name = saved.cloudPalette;

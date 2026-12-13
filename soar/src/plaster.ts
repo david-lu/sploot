@@ -6,6 +6,7 @@ import { random } from './world';
 /** One set of uniforms per city, shared by the walls and their pencil lines. */
 export class BuildingPaint {
   readonly paintConcrete = new THREE.Uniform(true);
+  readonly gardens = new THREE.Uniform(false);
   readonly washWidth = new THREE.Uniform(CLEAR.washWidth);
   readonly washStrength = new THREE.Uniform(CLEAR.washStrength);
 }
@@ -85,25 +86,29 @@ function washTexture() {
 const wash = new THREE.Uniform(washTexture());
 
 // Use the same position on the wall and on its pencil line, before lighting.
-export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, painted: BuildingPaint) {
+export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, painted: BuildingPaint, garden: THREE.Texture) {
   Object.assign(shader.uniforms, painted);
+  shader.uniforms.gardenMap = { value: garden };
   shader.uniforms.brushwork = BRUSHWORK;
   shader.uniforms.plaster = { value: plasterTexture() };
   shader.uniforms.washField = wash;
-  const varyings = 'varying vec4 vConcrete; varying vec3 vWash;\n';
-  shader.vertexShader = 'attribute vec3 washScale; uniform float washWidth;\n' + varyings + shader.vertexShader.replace('#include <fog_vertex>', `
+  const varyings = 'varying vec4 vConcrete; varying vec3 vWash; varying vec2 vToSun;\n';
+  shader.vertexShader = 'attribute vec3 washScale; uniform float washWidth; uniform vec3 shadowSun;\n' + varyings + shader.vertexShader.replace('#include <fog_vertex>', `
     #ifdef USE_INSTANCING
       vConcrete.xyz = (instanceMatrix * vec4(transformed, 1.0)).xyz;
+      mat3 axes = mat3(instanceMatrix);
     #else
       vConcrete.xyz = worldPosition.xyz;
+      mat3 axes = mat3(inst);
     #endif
+    vToSun = vec2(dot(normalize(axes[0]), shadowSun), dot(normalize(axes[2]), shadowSun));
     vConcrete.w = abs(inverseTransformDirection(transformedNormal, viewMatrix).y);
     vWash = vConcrete.xyz * washScale / max(washWidth, 0.01);
     #include <fog_vertex>`);
   shader.fragmentShader = varyings + `
     uniform highp sampler3D washField;
-    uniform sampler2D plaster;
-    uniform bool paintConcrete;
+    uniform sampler2D plaster, gardenMap;
+    uniform bool paintConcrete, gardens;
     uniform float brushwork, washStrength;
   ` + shader.fragmentShader
     .replace('#include <color_fragment>', CONCRETE_PAINT + '\n#include <color_fragment>')
@@ -169,4 +174,24 @@ const CONCRETE_PAINT = /* glsl */ `
       tint += worn * vec3(0.25, 0.33, 0.41);
       diffuseColor.rgb *= 1.0 + tint * brushwork * paintDetail;
     }
+  }
+  if (gardens) {
+    // The underpainting remains after the individual blades recede. Run
+    // thin trails down the face with gravity, with broken edges in the wash.
+    vec2 roof = texture(gardenMap, vShelter.xz).rg;
+    vec3 p = vConcrete.xyz;
+    vec2 along = vec2(p.x - p.z, p.y + p.z + p.x);
+    vec3 leaf = texture(plaster, along * vec2(0.24, 0.21)).rgb - 0.5;
+    float depth = abs(roof.g - vShelter.y);
+    float reach = 0.017 + 0.23 * max(0.0, roof.r - 0.25 + leaf.r + 0.32 * leaf.g);
+    float cover = smoothstep(0.08, 0.46, roof.r + 0.35 * leaf.b) * (1.0 - smoothstep(0.0, reach, depth));
+    vec3 moss = mix(vec3(0.017, 0.045, 0.037), vec3(0.084, 0.148, 0.044),
+                    smoothstep(-0.23, 0.43, leaf.r + leaf.g - depth * 3.0));
+    diffuseColor.rgb = mix(diffuseColor.rgb, moss * diffuse, cover);
+    // A soft pool of shade under each clump. Project the canopy toward
+    // the sun on the same roof map, including on tilted pencil ribbons.
+    vec2 canopy = texture(gardenMap, vShelter.xz + vToSun * 0.025, 0.8).rg;
+    float contact = smoothstep(0.03, 0.6, canopy.r + 0.21 * leaf.b)
+                  * (1.0 - smoothstep(0.015, 0.045, abs(canopy.g - vShelter.y)));
+    diffuseColor.rgb *= 1.0 - contact * vec3(0.61, 0.46, 0.24);
   }`;

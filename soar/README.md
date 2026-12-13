@@ -159,6 +159,18 @@ controls and sound stay as you set them.
 | Golden hour | Long shadows under a pale gold horizon | 3,000 m |
 | Last embers | Orange sunset, smoky rose haze and plum shadows | 2,800 m |
 | Blue hour | Directional blue skylight and a pink afterglow | 2,200 m |
+| Wind garden | Sunlit wildflowers, turquoise sky and blue shadows under ivory cloud tops | 1,600 m |
+| Apricot sky | Low amber sun, long violet shadows and gold along the cloud edges | 2,350 m |
+
+Wind garden and Apricot sky introduce two effects you can try separately with any look.
+
+- **Picture → Roof gardens** brings grass, poppies and little white flowers to the upper roofs.
+  The stems follow the same height map that measures shelter inside each building. Gusts travel
+  across the tufts in world space. As the blades fade into the distance, the green wash stays on
+  the roof and trails down the walls. The plants are decorative and leave collisions unchanged.
+- **Clouds → Dry highlights** drags broken strokes of sunlit paint across the cooler folds.
+  The marks follow the cloud as you fly past. Wind garden uses 68% and Apricot sky uses 78%.
+  Set this to zero to see the underlying light and shadow.
 
 Unedited saves from Sunset fire, Violet dusk, Dreamscape and Emerald world open as Last embers,
 Blue hour, First light and High summer respectively. Hand-edited looks keep their original colours.
@@ -167,7 +179,7 @@ Blue hour, First light and High summer respectively. Hand-edited looks keep thei
   **Sky colour** to fill the entire sky. The sun's disc
   stays visible. Turn it off to use **Sky colour** as the middle of a gradient between **Overhead**
   and **Horizon**. **Sun glow** and **Opposite the sun** tint the two sides of the horizon.
-  Each of the eight looks has its own palette. Moving **Lighting → Sun height** adjusts the unedited
+  Each look has its own palette. Moving **Lighting → Sun height** adjusts the unedited
   swatches. Exposure compensation and the final grade still apply to the whole picture.
 - **Haze → Haze by distance** opens an editable curve. Clear day and High summer start with
   uniform density, so enabling the curve samples five points from the percentage. The other
@@ -191,7 +203,7 @@ Blue hour, First light and High summer respectively. Hand-edited looks keep thei
   for a silhouette. An inside corner draws only where both faces turn toward the camera and the
   scene depth matches the seam and both sides. Each side contributes half its lit colour at that
   point, including the texture and storey tint. The pencil texture controls pressure and grain.
-  All eight looks use a 3 px line width and zero wobble.
+  All looks use a 3 px line width and zero wobble.
   Raise **Wobble** for a looser stroke. The renderer draws the pencil over the walls before applying
   the player's cast shadow, cloud shadows and haze. The character and shawl mark the visible samples in the stencil
   buffer so even a broad stroke stays behind them. Open [the pencil test](http://localhost:5181/test/building-lines.html)
@@ -224,7 +236,7 @@ Blue hour, First light and High summer respectively. Hand-edited looks keep thei
 - **Lighting** (Options → Lighting). **Shadow strength** controls the shadows cast by buildings, the character
   and clouds. At 0% the forms still have a shaded side. Raise **Light softness** to fill that side with
   skylight and broaden the transition into sunlight across the clouds. Each preset sets both controls.
-  All eight presets enable cast shadows, with strength ranging from 80% in Morning mist to 95% in Storm light.
+  All presets enable cast shadows, with strength ranging from 80% in Morning mist to 96% in Wind garden.
   The sun in the sky can set below the horizon. The directional light that projects shadows stays at least
   16° above it, keeping shadows on rooftops through dusk. Custom settings persist between visits.
 - **Lighting → Sunlight colour** sets the hue of direct light on the city and characters.
