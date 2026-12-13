@@ -158,6 +158,11 @@ controls and sound stay as you set them.
   160 m, and the colour of a shaded ledge and a cast shadow at 4, 132 and 260 m. The last check puts two
   towers behind the camera. Each shadow map draws only the storeys in its own view and stays cached
   when a tower outside that view disappears.
+- **Interior light** (`src/shelter.ts`). At load time, the renderer projects the slabs of each building
+  model from above and estimates how much sky reaches a point under them. All instances and levels of
+  detail share that model's volume. The shadow maps still decide where direct sunlight reaches the floor.
+  [The room test](http://localhost:5181/test/interior-light.html) checks a covered floor, exposed concrete
+  and a low sun shining in through an opening.
 - **Painted buildings** (`scripts/paint_textures.py`, `public/city/paint/`, city.ts `setPainted`): the pack's
   photographic concrete repainted offline with a generalized Kuwahara filter, so each map is flat touches of paint
   with their edges kept. Rerun the script if `buildings.glb`'s maps change. The relief is taken from the paint.

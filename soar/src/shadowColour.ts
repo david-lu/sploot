@@ -25,6 +25,22 @@ export function surfaceShadows(shader: { fragmentShader: string }) {
       vec3 lit = diffuseColor.rgb * daylight * RECIPROCAL_PI;
       // Measure the light actually lost to relief, orientation and shadow maps.
       vec3 shaded = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse;
+      #ifdef CITY_SHELTER
+        // A covered room receives much less skylight than a free-standing
+        // wall. Keep any real patch of sunlight coming through an opening.
+        float cover = 0.70 * texture(tShelter, vShelter).r;
+        vec3 fill = reflectedLight.indirectDiffuse;
+        #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
+          // Three fades a cast shadow by adding some of the blocked beam
+          // back. Treat that contribution as fill inside the building too.
+          float opacity = directionalLightShadows[0].shadowIntensity;
+          vec3 openBeam = diffuseColor.rgb * directionalLights[0].color * (max(dot(geometryNormal, sunDir), 0.0) * RECIPROCAL_PI);
+          vec3 lost = max(openBeam - reflectedLight.directDiffuse, 0.0);
+          fill += min(reflectedLight.directDiffuse, lost * ((1.0 - opacity) / max(opacity, 0.35)));
+        #endif
+        shaded -= cover * fill;
+        sky *= 1.0 - cover;
+      #endif
       float strength = clamp((luminance(lit) - luminance(shaded)) / max(luminance(lit), 1e-6), 0.0, 1.0);
       outgoingLight = paintShadow(lit, strength, sky, length(vViewPosition)) + totalEmissiveRadiance;
     #endif

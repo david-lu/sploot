@@ -22,6 +22,7 @@ import * as THREE from 'three';
 import { BRUSHWORK, brushTexture } from './brushstroke';
 import { SCENE_DEPTH_GLSL } from './cloudDepth';
 import { CLEAR } from './looks';
+import { bindShelter, buildingShelter, type Shelter } from './shelter';
 import { surfaceShadows } from './shadowColour';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
@@ -145,14 +146,14 @@ export class City {
 
     // Each building's meshes by its number and version; its materials lit as plainly as the rest of the world,
     // and able to dissolve (see `dissolving`).
-    const lit = new Map<THREE.Material, THREE.Material>();
-    const plain = (m: THREE.Material, concrete: boolean) => {
+    const lit = new Map<THREE.Mesh, THREE.Material>();
+    const plain = (m: THREE.Mesh, concrete: boolean, shelter: Shelter) => {
       if (!lit.has(m)) {
-        const s = m as THREE.MeshStandardMaterial, cut = s.alphaTest > 0 || s.transparent;
+        const s = m.material as THREE.MeshStandardMaterial, cut = s.alphaTest > 0 || s.transparent;
         // (Lifted a little: the pack's concrete is dark, made for a lit scene with a bright sky in it.)
         // (UNTILE, laying a map on without its repeat showing, is off: with it the walls came out lighter and flatter,
         // their darks gone, for a reason not yet found. Pass true here to try it.)
-        const made = dissolving(new THREE.MeshLambertMaterial({ map: s.map, color: this.tone.clone(), alphaTest: cut ? 0.5 : 0, side: cut ? THREE.DoubleSide : THREE.FrontSide }), concrete ? this.painted : undefined);
+        const made = dissolving(new THREE.MeshLambertMaterial({ map: s.map, color: this.tone.clone(), alphaTest: cut ? 0.5 : 0, side: cut ? THREE.DoubleSide : THREE.FrontSide }), shelter, m.matrixWorld, concrete ? this.painted : undefined);
         // (The pack has colour maps only: a relief made from each, so the concrete's cracks and pitting catch a
         // raking light.)
         // (Sharp at a slant: the walls are mostly seen edge-on in flight, where plain mipmapping blurs and crawls.)
@@ -247,6 +248,7 @@ export class City {
     }
 
     made.forEach((k, i) => {
+      const shelter = buildingShelter(k.parts.building0!);
       const set = (lod: number): Batch => {
         const casters: Storey[] = [], meshes: THREE.InstancedMesh[] = [];
         for (const p of PARTS) {
@@ -254,7 +256,7 @@ export class City {
           if (!mesh || !counts[i]) continue;
           // A dissolving storey appears once in each of two different batches.
           const room = counts[i];
-          const inst = new THREE.InstancedMesh(mesh.geometry.clone(), plain(mesh.material as THREE.Material, p === 'building'), room);
+          const inst = new THREE.InstancedMesh(mesh.geometry.clone(), plain(mesh, p === 'building', shelter), room);
           inst.userData.unpack = mesh.matrixWorld.clone();
           // (Its tints from the start: a colour first given after it's been drawn isn't taken up.)
           for (let j = 0; j < room; j++) inst.setColorAt(j, WHITE);
@@ -271,7 +273,7 @@ export class City {
         }
         return { meshes, casters, count: 0 };
       };
-      const edges = counts[i] ? this.makeEdges(k.parts.building0!, counts[i]) : undefined;
+      const edges = counts[i] ? this.makeEdges(k.parts.building0!, counts[i], shelter) : undefined;
       this.kinds.push({ size: k.size, lods: [set(0), set(1), set(2)], edges });
     });
     this.ready = true;
@@ -279,7 +281,7 @@ export class City {
   }
 
   /** One set of pencil strokes per building model, instanced on the nearby storeys. */
-  makeEdges(mesh: THREE.Mesh, count: number) {
+  makeEdges(mesh: THREE.Mesh, count: number, shelter?: Shelter) {
     const edges = creases(mesh);
     if (!edges.segments.length) return;
     const geo = ribbons(edges);
@@ -295,7 +297,7 @@ export class City {
     };
     geo.instanceCount = 0;
     // (Its own material for its own texture: each line takes the colour of the concrete it runs along.)
-    const material = edgeMaterial((mesh.material as THREE.MeshStandardMaterial).map, this.tone);
+    const material = edgeMaterial((mesh.material as THREE.MeshStandardMaterial).map, this.tone, shelter);
     this.edges.materials.push(material);
     const lines = new THREE.Mesh(geo, material);
     lines.receiveShadow = true;
@@ -538,10 +540,11 @@ const BUILDING_COLOUR = /* glsl */ `
  * the screen are left out, in a pattern too fine to see as one. Positive, that share of them is kept; negative,
  * the others are: so one version at `t` and another at `-t` fill each other's holes exactly.
  */
-function dissolving<T extends THREE.Material>(m: T, painted?: { value: boolean }, untile = false): T {
+function dissolving<T extends THREE.Material>(m: T, shelter: Shelter, unpack: THREE.Matrix4, painted?: { value: boolean }, untile = false): T {
   m.customProgramCacheKey = () => `city:${!!painted}:${untile}`;
   m.onBeforeCompile = (shader) => {
     surfaceShadows(shader);
+    bindShelter(shader, shelter, unpack);
     if (untile) {
       shader.fragmentShader = shader.fragmentShader
         .replace('void main() {', UNTILE + '\nvoid main() {')
@@ -757,14 +760,16 @@ const EDGE_UNIFORMS = {
  * Each end is drawn a little toward the camera, so the faces it lies on don't hide it (the further off, the more, as
  * the depth buffer coarsens), and an end behind the camera is brought forward along its segment to just in front.
  */
-function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color) {
+function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, shelter?: Shelter) {
   const m = new THREE.MeshLambertMaterial({
     map, color: tone.clone(), vertexColors: true, transparent: true, depthWrite: false,
     // Read the player mask written in the world pass. All stencil ops keep it.
     stencilWrite: true, stencilFunc: THREE.EqualStencilFunc, stencilRef: 0,
   });
+  m.customProgramCacheKey = () => `city-edge:${!!shelter}`;
   m.onBeforeCompile = (shader) => {
     surfaceShadows(shader);
+    if (shelter) bindShelter(shader, shelter);
     Object.assign(shader.uniforms, EDGE_UNIFORMS);
     shader.uniforms.saturation = SATURATION;
     shader.vertexShader = shader.vertexShader

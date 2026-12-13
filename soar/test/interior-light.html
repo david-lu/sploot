@@ -1,0 +1,75 @@
+<!doctype html>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<title>Soar interior light regression</title>
+<pre id="results">Drawing the covered and exposed floors…</pre>
+<script type="module">
+  import * as THREE from 'three';
+  import { createRenderer } from '../src/takram';
+  import { buildingShelter, bindShelter } from '../src/shelter';
+  import { surfaceShadows } from '../src/shadowColour';
+
+  const renderer = createRenderer();
+  renderer.setSize(480, 240);
+  renderer.shadowMap.enabled = true;
+  document.body.append(renderer.domElement);
+  const gl = renderer.getContext(), output = document.querySelector('#results');
+  output.textContent = '';
+  const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(60, 2, 0.1, 1000);
+  const sky = new THREE.LightProbe(), sun = new THREE.DirectionalLight(0xffffff, 1.6);
+  sky.sh.coefficients[0].set(0.32, 0.48, 0.9);
+  sun.castShadow = true;
+  Object.assign(sun.shadow.camera, { left: -600, right: 600, bottom: -600, top: 600, near: -32, far: 32 });
+  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.camera.updateProjectionMatrix();
+  sun.shadow.bias = -0.0001;
+  scene.add(sun, sun.target, sky);
+
+  // One ochre floor. A slab covers its left half. Look through the open
+  // front at two identical patches, first up close and then across the city.
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute([
+    -8, 0, -8,  -8, 0, 8,  8, 0, 8,  8, 0, -8,
+    -8, 4, -8,  -8, 4, 8,  0, 4, 8,  0, 4, -8,
+  ], 3));
+  geo.setIndex([0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6]);
+  geo.computeVertexNormals();
+  const paint = new THREE.MeshLambertMaterial({ color: '#c39663' });
+  const room = new THREE.Mesh(geo, paint), shelter = buildingShelter(room);
+  paint.onBeforeCompile = shader => {
+    surfaceShadows(shader);
+    bindShelter(shader, shelter, room.matrixWorld);
+  };
+  room.castShadow = room.receiveShadow = true;
+  scene.add(room);
+
+  function draw(z, strength, slope = 2) {
+    camera.position.set(0, z / 4, z);
+    camera.lookAt(0, 0, 0);
+    camera.fov = 360 / Math.PI * Math.atan(5 / z);
+    camera.updateProjectionMatrix();
+    sun.position.set(0, slope, 1);
+    sun.shadow.intensity = strength;
+    renderer.render(scene, camera);
+    function patch(x) {
+      const v = new THREE.Vector3(x, 0, 0).project(camera), pixel = new Uint8Array(4);
+      gl.readPixels(Math.floor((v.x + 1) * 240), 120, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+      return pixel.slice(0, 3);
+    }
+    return { room: patch(-4), open: patch(4) };
+  }
+  function check(name, pass, rgb) {
+    output.textContent += `${pass && gl.getError() === gl.NO_ERROR ? 'PASS' : 'FAIL'}  ${name}  ${rgb.join(' / ')}\n`;
+  }
+  const near = draw(8, 0.62), far = draw(300, 0.62), full = draw(8, 1), off = draw(8, 0);
+  check('local colour in shade', near.room[0] > near.room[2] && near.room[0] < 0.65 * near.open[0], [near.room, near.open]);
+  check('distant shade', far.room[2] > far.room[0] && far.room[0] < 0.5 * far.open[0], [far.room, far.open]);
+  check('strength only changes blocked sunlight', off.room[0] > near.room[0] && near.room[0] > full.room[0]
+    && off.open.every((v, c) => Math.abs(v - full.open[c]) <= 1), [off.room, near.room, full.room]);
+
+  // A shallow beam coming through the front misses the slab entirely.
+  const low = draw(8, 1, 0.3), lowOff = draw(8, 0, 0.3);
+  check('sunlight through the opening', low.room[0] > full.room[0] + 20
+    && low.room.every((v, c) => Math.abs(v - lowOff.room[c]) <= 1), [low.room, lowOff.room]);
+  output.textContent += 'Done';
+</script>
