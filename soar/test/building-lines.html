@@ -9,7 +9,7 @@
   // tolerance used to keep pencil marks on uneven concrete.
   import * as THREE from 'three';
   import { City, SATURATION } from '../src/city';
-  import { surfaceShadows } from '../src/shadowColour';
+  import { LOCAL_SHADOW_FADE, surfaceShadows } from '../src/shadowColour';
   import { SKIES } from '../src/looks';
   import { Picture, createRenderer, EDGE_LAYER } from '../src/takram';
   import { SOLDIER_LAYER } from '../src/actorShadows';
@@ -194,8 +194,12 @@
   picture.lightSoftness = 0.56;
   picture.light(sun, sky, 10);
   roof.material.color.set('#bea37c');
+  // Keep the original 780 m curve as a reference for the distance slider.
+  const defaultFade = LOCAL_SHADOW_FADE.value;
+  LOCAL_SHADOW_FADE.value = 780;
   function sampleShade(distance) {
     frameRoof(distance);
+    camera.position.y += roof.position.y;
     function patch(wall, cast) {
       const normals = roof.geometry.attributes.normal;
       for (let i = 0; i < normals.count; i++) normals.setXYZ(i, wall ? -1 : 0, 0, wall ? 0 : 1);
@@ -210,10 +214,21 @@
   }
   const distances = [4, 132, 260, 420, 780];
   const samples = distances.map(sampleShade);
+  const oldFar = sampleShade(defaultFade);
+  LOCAL_SHADOW_FADE.value = defaultFade;
+  const near = sampleShade(4), mid = sampleShade(420), far = sampleShade(defaultFade);
   roof.material.color.set('#7897b0');
   const cool = sampleShade(4);
   const warmth = ([r, , b]) => r - b;
   const brightness = ([r, g, b]) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  const matches = (a, b) => a.every((v, c) => Math.abs(v - b[c]) < 3);
+  for (const kind of ['wall', 'cast']) {
+    const previous = samples[3];
+    const pass = matches(near[kind], samples[0][kind]) && matches(far[kind], oldFar[kind])
+      && matches(mid.sun, previous.sun) && warmth(mid[kind]) > warmth(previous[kind]) + 20
+      && brightness(mid[kind]) < brightness(previous[kind]) - 4;
+    output.textContent += `${pass ? 'PASS' : 'FAIL'}  local shadow fade on ${kind} at 420 m, warmth with 780 m and ${defaultFade} m  ${[previous, mid].map(s => Math.round(warmth(s[kind])))}\n`;
+  }
   for (const kind of ['wall', 'cast']) {
     // The old transition was already completely blue at 260 m. Keep the
     // local colour there, and gain sky colour without increasing contrast.
@@ -224,7 +239,8 @@
     const pass = darker && near > 0.8 * warmth(samples[0].sun) && warmth(cool[kind]) < -10
       && short > 0.8 * near && middle > 0 && short > middle + 10 && middle > long + 10 && long > far + 10 && far < 0
       && contrast.every((v, i) => v > 10 && (i === 0 || v <= contrast[i - 1] + 2))
-      && contrast.at(-1) < contrast[0] - 6;
+      // The local contrast boost should be gone by the last sample.
+      && contrast[0] > 1.4 * contrast.at(-1);
     output.textContent += `${pass ? 'PASS' : 'FAIL'}  ${kind} at ${distances.join(', ')} m, red minus blue ${colours.map(Math.round)}, contrast ${contrast.map(Math.round)}\n`;
   }
   // Multiplying by blue cannot add blue to a texture with a zero blue channel.
@@ -255,6 +271,63 @@
       && ['wall', 'cast'].every(k => brightness(painted[k]) > brightness(even[k]) + 2
         && brightness(painted[k]) < brightness(painted.sun) - 5);
     output.textContent += `${pass ? 'PASS' : 'FAIL'}  haze on sunlit concrete, warmth lost with even and weighted haze  ${[even, painted].map(s => Math.round(loss(s)))}\n`;
+    // With haze off, check the extra sky blend on both kinds of shade.
+    // A change of sky should reach the far wall without changing the roof nearby.
+    picture.clouds.setHaze(0, day.draw);
+    picture.shadowByHeight.value = false;
+    picture.painted.setColours({ ...day, skyMid: '#b9e2f3' }, true);
+    picture.light(sun, sky, 10);
+    roof.material.color.set('#606060');
+    const nearOff = sampleShade(60), farOff = sampleShade(780);
+    picture.shadowSkyBlend.value = 0.3;
+    const partial = sampleShade(780);
+    picture.shadowSkyBlend.value = 1;
+    const nearOn = sampleShade(60), middle = sampleShade(420), full = sampleShade(780);
+    picture.painted.setColours({ ...day, skyMid: '#ed9772' }, true);
+    picture.light(sun, sky, 10);
+    const warm = sampleShade(780);
+    for (const kind of ['wall', 'cast']) {
+      const levels = [farOff, partial, middle, full].map(s => brightness(s[kind]));
+      const pass = matches(nearOff[kind], nearOn[kind]) && levels.every((v, i) => !i || v > levels[i - 1] + 3)
+        && matches(full[kind], [185, 226, 243]) && matches(warm[kind], [237, 151, 114]);
+      output.textContent += `${pass ? 'PASS' : 'FAIL'}  sky blend on ${kind}, off, 30%, halfway and full  ${levels.map(Math.round)}\n`;
+    }
+    roof.material.color.set('#dddddd');
+    const highlight = sampleShade(780).sun;
+    picture.shadowSkyBlend.value = 0;
+    const lightOff = sampleShade(780).sun, nearLight = sampleShade(60).sun;
+    output.textContent += `${matches(highlight, lightOff) ? 'PASS' : 'FAIL'}  shadow sky blend preserves bright sunlit paint\n`;
+    picture.lightSkyBlend.value = 0.5;
+    const halfway = sampleShade(780).sun;
+    picture.lightSkyBlend.value = 1;
+    const lightOn = sampleShade(780).sun;
+    const lightPass = matches(nearLight, sampleShade(60).sun) && matches(lightOn, [237, 151, 114])
+      && warmth(lightOff) + 3 < warmth(halfway) && warmth(halfway) + 3 < warmth(lightOn);
+    output.textContent += `${lightPass ? 'PASS' : 'FAIL'}  light sky blend on sunlit paint, warmth at 0%, 50%, 100%  ${[lightOff, halfway, lightOn].map(s => Math.round(warmth(s)))}\n`;
+    roof.material.color.set('#606060');
+    picture.shadowSkyBlend.value = 0.3;
+    const both = sampleShade(780);
+    picture.lightSkyBlend.value = 0;
+    const shadeOnly = sampleShade(780);
+    const separate = ['wall', 'cast'].every(k => matches(both[k], shadeOnly[k]));
+    output.textContent += `${separate ? 'PASS' : 'FAIL'}  light sky blend leaves shaded walls and cast shadows unchanged\n`;
+
+    // Move the wall and camera together. The viewing ray and distance stay
+    // fixed, so only the world-height mode should change the wall colour.
+    picture.painted.setColours(day);
+    picture.light(sun, sky, 10);
+    picture.shadowSkyBlend.value = 1;
+    roof.material.color.set('#606060');
+    function wallAt(height, byHeight) {
+      roof.position.y = height;
+      picture.shadowByHeight.value = byHeight;
+      return sampleShade(780).wall;
+    }
+    const sameRay = matches(wallAt(1000, false), wallAt(0, false));
+    const high = wallAt(1000, true), low = wallAt(0, true);
+    const gradient = sameRay && brightness(low) > brightness(high) + 10 && brightness(low) < brightness(full.wall) - 10;
+    output.textContent += `${gradient ? 'PASS' : 'FAIL'}  world height gradient at 0 and 1000 m  ${[low, high].map(c => Math.round(brightness(c)))}\n`;
+    picture.shadowSkyBlend.value = 0;
     picture.clouds.setHaze(4e-5, 7000);
     picture.clouds.setShadowHaze(1);
   }
@@ -310,9 +383,10 @@
   }
   // Compare the same 6 x 6 patch with the actor shadow off and on.
   function shadowDrop(plain, actor, y) {
+    const w = gl.drawingBufferWidth, cy = Math.round(y * gl.drawingBufferHeight / 200);
     let delta = 0;
-    for (let j = y - 3; j < y + 3; j++) for (let x = 157; x < 163; x++) {
-      const at = (320 * j + x) * 4;
+    for (let j = cy - 3; j < cy + 3; j++) for (let x = w / 2 - 3; x < w / 2 + 3; x++) {
+      const at = (w * j + x) * 4;
       delta += (plain[at] - actor[at]) / 36;
     }
     return delta;
@@ -337,6 +411,24 @@
     output.textContent += `${pass ? 'PASS' : 'FAIL'}  actor shadow beside and under a slab  ${open.toFixed(1)} / ${covered.toFixed(1)}\n`;
     scene.remove(slab);
   }
+  // One part of the player is directly under another, like a cheek below
+  // the hair. Only a different caster should darken it. Move the foot away
+  // and the player's shadow must immediately appear on the roof beneath.
+  for (const ratio of [1, 1.5, 2]) {
+    renderer.setPixelRatio(ratio);
+    foot.position.set(0, 0.035, 0);
+    foot.visible = true;
+    soldier.position.set(1, 1, 0);
+    soldier.visible = true;
+    const plain = frame(false, false);
+    const self = shadowDrop(plain, frame(true, false), 100);
+    const other = shadowDrop(plain, frame(true, false, true), 100);
+    foot.visible = soldier.visible = false;
+    const floor = shadowDrop(frame(false, false), frame(true, false), 100);
+    const pass = Math.abs(self) < 2 && other > 5 && floor > 20;
+    output.textContent += `${ratio}×  ${pass ? 'PASS' : 'FAIL'}  self shadow, soldier on player, player on roof  ${[self, other, floor].map(Math.round).join(', ')}\n`;
+  }
+  renderer.setPixelRatio(1);
   // Aim the actor's shadow at the corner of a ledge. Its top faces the sun,
   // but the wall below it only receives the shadow when the sun moves around.
   {

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { ActorShadows } from './actorShadows';
+import { ActorShadows, PLAYER_STENCIL } from './actorShadows';
 import { SURFACE_DEPTH_GLSL, SURFACE_NORMAL_GLSL } from './cloudDepth';
 import { BlendFunction, BloomEffect, Effect, EffectAttribute, EffectComposer, EffectPass, Pass, RenderPass, SMAAEffect } from 'postprocessing';
 import { AerialPerspectiveEffect, PrecomputedTexturesLoader, SkyLightProbe, SunDirectionalLight } from '@takram/three-atmosphere';
@@ -7,6 +7,7 @@ import { Ellipsoid } from '@takram/three-geospatial';
 import type { Cloud } from './world';
 import { CloudField, CloudShadowEffect, CloudsEffect } from './cloudvol';
 import { FADE_FROM, FADE_TO, PAINTED_SKY_GLSL, PaintedSky, paintedCards } from './paintsky';
+import { SHADOW_FROM, SKY_BLEND_TO } from './shadowColour';
 
 // The camera can approach a wall within centimetres while another facade is kilometres away.
 // Logarithmic depth keeps the windows and floor slabs separated across that range.
@@ -132,6 +133,34 @@ class LayerPass extends Pass {
   }
 }
 
+/** Painting back into the world's buffer would pay for a full 4× MSAA resolve again. */
+class PaintPass extends EffectPass {
+  readonly target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
+
+  override setSize(width: number, height: number) {
+    super.setSize(width, height);
+    this.target.setSize(width, height);
+  }
+
+  override render(r: THREE.WebGLRenderer, input: THREE.WebGLRenderTarget, _output: THREE.WebGLRenderTarget, dt?: number) {
+    super.render(r, input, this.target, dt);
+  }
+}
+
+/** Feed SMAA the painted image when available, otherwise the composer's tone-mapped image. */
+class FinalPass extends EffectPass {
+  readonly #paint: PaintPass;
+
+  constructor(camera: THREE.PerspectiveCamera, smaa: SMAAEffect, paint: PaintPass) {
+    super(camera, smaa);
+    this.#paint = paint;
+  }
+
+  override render(r: THREE.WebGLRenderer, input: THREE.WebGLRenderTarget, output: THREE.WebGLRenderTarget, dt?: number) {
+    super.render(r, this.#paint.enabled ? this.#paint.target : input, output, dt);
+  }
+}
+
 export class Picture {
   readonly composer: EffectComposer;
   /** soar's clouds (cloudvol.ts), and their shadows on the world. */
@@ -162,6 +191,10 @@ export class Picture {
   /** The colour of the light in the shade (the shadows are this, times the thing's own colour), and how far the sky's light is turned to it (0: the sky's own, as measured). */
   readonly shadowTint = new THREE.Color('#a6a8f0');
   shadowTintAmount = 1;
+  /** Strength of the sky colour in distant shadows and light, independent of haze density. */
+  readonly shadowSkyBlend = new THREE.Uniform(0);
+  readonly lightSkyBlend = new THREE.Uniform(0);
+  readonly shadowByHeight = new THREE.Uniform(true);
   /** World (soar's) to earth-centred, earth-fixed coordinates. */
   readonly worldToECEF = new THREE.Matrix4();
   private readonly ecefRotation = new THREE.Matrix3();
@@ -208,6 +241,9 @@ export class Picture {
     renderer.setClearColor(0x000000, 0);
     // (4x MSAA on the world: its rebar, window grids and far towers are finer than a pixel, and shimmer without it.)
     this.composer = new EffectComposer(renderer, { frameBufferType: THREE.HalfFloatType, multisampling: 4, stencilBuffer: true });
+    // The composer alternates buffers. Lighting and tone mapping write only full-screen
+    // pixels to the second one. Clouds return to the first so wisps keep the world's MSAA.
+    this.composer.outputBuffer.samples = 0;
     const world = new RenderPass(scene, camera);
     world.clearPass.stencil = true;
     this.composer.addPass(world);
@@ -239,10 +275,14 @@ export class Picture {
     // (On the lit world: its occlusion, her shadow and the clouds'; then the air over it and the sky behind; then the
     // clouds and the haze over that; then bloom and the tone curve.)
     // (The painted sky's uniforms on both that draw it, before their passes are made.)
-    this.painted.share(this.aerial.uniforms as unknown as Map<string, THREE.Uniform>);
+    const aerialUniforms = this.aerial.uniforms as unknown as Map<string, THREE.Uniform>;
+    this.painted.share(aerialUniforms);
     this.painted.share(this.clouds.uniforms);
+    aerialUniforms.set('soarShadowSkyBlend', this.shadowSkyBlend);
+    aerialUniforms.set('soarLightSkyBlend', this.lightSkyBlend);
+    aerialUniforms.set('soarShadowByHeight', this.shadowByHeight);
     for (const [k, v] of [['soarHazeBeta', 0], ['soarExtraHaze', 0], ['soarDaylight', 1], ['soarFadeFrom', 4000], ['soarFadeTo', 6000]] as const)
-      (this.aerial.uniforms as unknown as Map<string, THREE.Uniform>).set(k, new THREE.Uniform(v));
+      aerialUniforms.set(k, new THREE.Uniform(v));
     this.composer.addPass(new EffectPass(camera, this.ao, this.cloudShadows, this.aerial));
     this.composer.addPass(new EffectPass(camera, this.clouds));
     this.wisps = new LayerPass(scene, camera, SEE_THROUGH_LAYER, this.clouds);
@@ -252,7 +292,7 @@ export class Picture {
     this.composer.addPass(this.tonePass);
     // (The picture repainted, over the finished colours and before the antialiasing: see PaintEffect.)
     this.paint = new PaintEffect();
-    this.paintPass = new EffectPass(camera, this.paint);
+    this.paintPass = new PaintPass(camera, this.paint);
     this.paintPass.enabled = false;
     this.composer.addPass(this.paintPass);
     // The silhouettes already have 4x MSAA. Full-strength SMAA can flip the blend direction as a thin
@@ -260,12 +300,12 @@ export class Picture {
     const smaa = new SMAAEffect();
     smaa.blendMode.blendFunction = BlendFunction.NORMAL;
     smaa.blendMode.opacity.value = 0.25;
-    this.composer.addPass(new EffectPass(camera, smaa));
+    this.composer.addPass(new FinalPass(camera, smaa, this.paintPass));
   }
 
   /** The picture repainted in touches of paint (PaintEffect). */
   readonly paint: PaintEffect;
-  private readonly paintPass: EffectPass;
+  private readonly paintPass: PaintPass;
   /**
    * The paint filter: how broad its touches are (page pixels; 0: off, and its pass not run at all), and from how far
    * off it's at its full breadth (m: nothing nearer than a fifth of that is touched, so she's drawn as she is).
@@ -510,7 +550,7 @@ export class Picture {
       if (!(o instanceof THREE.Mesh)) return;
       for (const material of Array.isArray(o.material) ? o.material : [o.material]) {
         material.stencilWrite = true;
-        material.stencilRef = 1;
+        material.stencilRef = PLAYER_STENCIL;
         material.stencilZPass = THREE.ReplaceStencilOp;
       }
     });
@@ -760,11 +800,28 @@ function paintTheSky(aerial: AerialPerspectiveEffect) {
     float extra_ = min(1.0 - exp(-soarExtraHaze * dist_), 0.07 * soarDaylight / max(skyValue_, 1e-4));
     extra_ *= smoothstep(0.0, 0.1 * soarDaylight, skyValue_ - dot(radiance, y_));
     radiance = mix(sky_, radiance, through_ * (1.0 - extra_ * (1.0 - sunlit_)));
+    float blend_ = mix(soarShadowSkyBlend, soarLightSkyBlend, sunlit_)
+      * smoothstep(${SHADOW_FROM.toFixed(1)}, ${SKY_BLEND_TO.toFixed(1)}, dist_);
+    if (blend_ > 0.0) {
+      vec3 tint_ = sky_;
+      if (soarShadowByHeight) {
+        // Anchor the ramp to the city, from the cloud layer to the tallest
+        // roofs. A bright horizon should never erase the building's paint.
+        float height_ = smoothstep(0.0, 1000.0, worldPosition.y);
+        tint_ = mix(paintHorizon, paintMid, mix(0.25, 0.80, height_));
+        tint_ *= min(1.0, 0.4 * soarDaylight / max(dot(tint_, y_), 1e-5));
+        blend_ *= 0.65 * paintDay;
+      }
+      radiance = mix(radiance, tint_, blend_);
+    }
     radiance = mix(radiance, sky_, smoothstep(soarFadeFrom, soarFadeTo, dist_));
   }
 ` + world);
   src = src.replace(main, `uniform float soarHazeBeta;
 uniform float soarExtraHaze;
+uniform float soarShadowSkyBlend;
+uniform float soarLightSkyBlend;
+uniform bool soarShadowByHeight;
 uniform float soarDaylight;
 uniform float soarFadeFrom;
 uniform float soarFadeTo;

@@ -110,6 +110,48 @@ describe('updraft wisps', () => {
     expect(50 / slow.getX(0)).toBeCloseTo(150 / fast.getX(0));
   });
 
+  it('joins fewer samples with distance without changing the path, phase or ends', () => {
+    const { view, surface } = wisps(25);
+    const full = surface.geometry;
+    const eye = new THREE.Vector3(300, 400, 0);
+    const at = (distance: number) => {
+      eye.z = full.boundingBox!.max.z + distance;
+      view.update(0, eye);
+      return surface.geometry;
+    };
+    const medium = at(420), far = at(1100), distant = at(2300);
+    let count = full.index!.count;
+    for (const level of [medium, far, distant]) {
+      expect(level.index!.count).toBeLessThan(count);
+      count = level.index!.count;
+      expect(level.instanceCount).toBe(full.instanceCount);
+      expect(level.boundingBox).toBe(full.boundingBox);
+      for (const key of Object.keys(full.attributes)) expect(level.attributes[key]).toBe(full.attributes[key]);
+      const indices = level.index!.array;
+      expect(indices[0]).toBe(0);
+      expect(indices[count - 1]).toBe(full.attributes.position.count - 1);
+      for (let i = 6; i < count; i += 6) {
+        expect(indices[i]).toBe(indices[i - 4]);
+        expect(indices[i + 1]).toBe(indices[i - 1]);
+      }
+    }
+    expect(at(390)).toBe(medium);
+    expect(at(300)).toBe(full);
+    expect(at(390)).toBe(full);
+    expect(at(2300)).toBe(distant);
+  });
+
+  it('uses the full path for debug tubes even when first enabled in the distance', () => {
+    const { view, surface, tube } = wisps(25);
+    const full = surface.geometry;
+    const eye = new THREE.Vector3(300, 400, 1800);
+    view.update(0, eye);
+    expect(surface.geometry).not.toBe(full);
+    view.setFlowTubes(true);
+    view.update(0, eye);
+    expect(tube()!.geometry.index).toBe(full.index);
+  });
+
   it('swaps wisps for tubes only in range and reuses the tube across toggles', () => {
     const { view, surface, tube } = wisps(25);
     const near = new THREE.Vector3(300, 400, 340), far = new THREE.Vector3(300, 400, 360);

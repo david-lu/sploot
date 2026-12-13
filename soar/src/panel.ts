@@ -20,6 +20,7 @@ const read = <T>(key: string, or: T): T => { try { return { ...or, ...JSON.parse
 const write = (key: string, v: unknown) => { try { localStorage.setItem(key, JSON.stringify(v)); } catch { /* (not kept, then) */ } };
 
 export interface NumberOption extends Omit<ScrubOptions, 'value' | 'onChange'> { label: string; tip: string; value: number; set: (v: number) => void }
+interface SliderOption { label: string; tip: string; value: number; set: (v: number) => void }
 /** A colour at a place along a gradient (0-1). */
 export interface GradientStop { at: number; colour: string }
 export interface SwitchOption { label: string; tip: string; value: boolean; set: (v: boolean) => void }
@@ -64,22 +65,29 @@ export class Panel {
   }
 
   /** A fraction displayed and adjusted as a percentage. */
-  percentSlider(into: HTMLElement, o: { label: string; tip: string; value: number; set: (v: number) => void }) {
-    const range = el('input', { type: 'range', min: '0', max: '100', step: '1' });
+  percentSlider(into: HTMLElement, o: SliderOption) {
+    return this.slider(into, { ...o, min: 0, max: 100, step: 1, scale: 100, suffix: '%' });
+  }
+
+  /** A slider in whole display units, with room for the widest reading. */
+  slider(into: HTMLElement, o: SliderOption & { min: number; max: number; step: number; suffix: string; scale?: number }) {
+    const scale = o.scale ?? 1;
+    const range = el('input', { type: 'range', min: String(o.min), max: String(o.max), step: String(o.step) });
     range.setAttribute('aria-label', o.label);
     const output = el('output');
+    output.style.minWidth = (o.max + o.suffix).length + 'ch';
     const show = (value: number) => {
-      range.valueAsNumber = Math.round(value * 100);
-      output.value = range.value + '%';
+      range.valueAsNumber = Math.round(value * scale);
+      output.value = range.value + o.suffix;
       range.setAttribute('aria-valuetext', output.value);
     };
     show(o.value);
     range.addEventListener('input', () => {
-      const value = range.valueAsNumber / 100;
+      const value = range.valueAsNumber / scale;
       show(value);
       o.set(value);
     });
-    into.append(el('div', { className: 'row percent', title: o.tip }, el('label', { textContent: o.label }), range, output));
+    into.append(el('div', { className: 'row slider', title: o.tip }, el('label', { textContent: o.label }), range, output));
     this.shows.set(o.label, show);
     return range;
   }

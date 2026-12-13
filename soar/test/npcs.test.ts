@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AIM_TIME, BOLT_SPEED, BURST, DOWN, GIRTH, GUNNER_HP, GUNNER_RANGE, Gunners, RUN, WALK, blocked, type Target } from '../src/npcs';
+import { AIM_TIME, BOLT_SPEED, BURST, DOWN, GIRTH, GUNNER_HP, GUNNER_RANGE, Gunners, MELEE_RANGE, RUN, WALK, blocked, type Target } from '../src/npcs';
 import type { Block, Vec3, World } from '../src/world';
 import { ATTACKS, Flyer, HEAL_AFTER, HEAL_TIME, HIT_COST, REACH } from '../src/flight';
 
@@ -397,6 +397,101 @@ describe('her melee', () => {
     expect(landed).toBe(1);
     expect(when).toBeCloseTo(ATTACKS[0].hits, 1);
     expect(t).toBeCloseTo(ATTACKS[0].time, 1);
+  });
+
+  it('turns into a close strike without advancing and hits the aimed opponent in a crowd', () => {
+    const f = standing(), crew = new Gunners(broadRoof);
+    f.opponents = crew;
+    const [other, target, ...rest] = crew.gunners;
+    for (const g of rest) g.down = 1;
+    other.pos = [0, 60, 1];
+    target.pos = [0.96, 60, 0.72];
+    f.step(keys({ melee: true, left: true }), DT);
+    expect(f.attack?.aim?.target).toBe(target);
+    expect(f.yaw).toBeGreaterThan(0);
+    expect(f.yaw).toBeLessThan(0.05);
+    run(f, 1, keys(), f => !!f.strike);
+    expect(f.pos).toEqual([0, 60 + f.hip, 0]);
+    const s = f.strike!;
+    expect(s.dir[0]).toBeCloseTo(0.8);
+    expect(crew.hit(s.at, s.dir, REACH, s.target)).toBe(target);
+    expect(other.hp).toBe(GUNNER_HP);
+  });
+
+  it('closes on a retreating gunner, plants before contact and stops without sliding', () => {
+    const f = standing(), crew = new Gunners(town), n = crew.gunners[0];
+    f.opponents = crew;
+    n.pos = [MELEE_RANGE * 0.6, 60, MELEE_RANGE * 0.8];
+    n.look = 0;
+    for (let k = 0; k < 120 && !f.strike; k++) {
+      f.step(keys({ melee: k === 0 }), DT);
+      crew.step(f.gunnerTarget, DT);
+      expect(f.mode).toBe('ground');
+      expect(f.execution).toBeNull();
+      expect(n.pinned).toBe(false);
+      expect(Math.hypot(f.pos[0] - f.prevPos[0], f.pos[2] - f.prevPos[2])).toBeLessThan(0.09);
+    }
+    expect(Math.hypot(f.pos[0], f.pos[2])).toBeGreaterThan(3);
+    expect(Math.hypot(n.pos[0] - f.pos[0], n.pos[2] - f.pos[2])).toBeCloseTo(1.2, 1);
+    expect(f.vel).toEqual([0, 0, 0]);
+    const s = f.strike!, at = [...f.pos];
+    expect(crew.hit(s.at, s.dir, REACH, s.target)).toBe(n);
+    expect(n.hp).toBe(GUNNER_HP - 1);
+    run(f, 1);
+    expect(f.pos).toEqual(at);
+    expect(f.braking).toBe(false);
+  });
+
+  it('chooses again when a buffered strike starts after the first target goes down', () => {
+    const f = standing(), crew = new Gunners(broadRoof);
+    f.opponents = crew;
+    const [first, next, ...rest] = crew.gunners;
+    for (const g of rest) g.down = 2;
+    first.pos = [0, 60, 1.1]; first.hp = 1;
+    next.pos = [-2, 60, 1.5];
+    f.step(keys({ melee: true }), DT);
+    f.step(keys({ melee: true }), DT);
+    for (const target of [first, next]) {
+      run(f, 1, keys(), f => !!f.strike);
+      const s = f.strike!;
+      expect(s.target).toBe(target);
+      expect(crew.hit(s.at, s.dir, REACH, s.target)).toBe(target);
+    }
+    expect(f.strike?.move).toBe(1);
+    expect(f.pos[0]).toBeLessThan(-0.8);
+  });
+
+  it('leaves a free swing alone for a target behind her, out of range, down or across a gap', () => {
+    const f = standing(), crew = new Gunners(town), n = crew.gunners[0];
+    f.opponents = crew;
+    n.pos = [0, 60, -2];
+    expect(crew.meleeTarget(f.pos, f.hip, f.yaw)).toBeNull();
+    n.pos = [0, 60, MELEE_RANGE + 0.01];
+    expect(crew.meleeTarget(f.pos, f.hip, f.yaw)).toBeNull();
+    n.pos = [0, 60, 2]; n.down = 1;
+    expect(crew.meleeTarget(f.pos, f.hip, f.yaw)).toBeNull();
+    const split: World = { ...town, blocks: [
+      { ...roof, max: [15, 60, 0.9] }, { ...roof, min: [-15, 0, 1.8] },
+    ] };
+    const overGap = new Gunners(split);
+    for (const g of overGap.gunners) g.pos = [0, 60, 2.5];
+    expect(overGap.gunners.length).toBeGreaterThan(0);
+    f.opponents = overGap;
+    f.step(keys({ melee: true }), DT);
+    expect(f.attack?.aim).toBeUndefined();
+    run(f, 1, keys(), f => !!f.strike);
+    expect(f.strike?.move).toBe(0);
+    expect(f.pos[2]).toBe(0);
+  });
+
+  it('neither lunges nor deals damage through a wall', () => {
+    const wall: Block = { kind: 'rock', min: [-1, 60, 0.7], max: [1, 63, 0.9] };
+    const w = { ...town, blocks: [...town.blocks] };
+    const crew = new Gunners(w), f = standing();
+    w.blocks.push(wall);
+    crew.gunners[0].pos = [0, 60, 1.6];
+    expect(crew.meleeTarget(f.pos, f.hip, 0)).toBeNull();
+    expect(crew.hit(f.pos, [0, 0, 1], REACH)).toBeNull();
   });
 
   it('pressed again and again, the strikes run into one another: the whole combo, each landing', () => {

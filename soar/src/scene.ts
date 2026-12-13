@@ -17,9 +17,13 @@ export const SUN = 0xfff0dc;
 /** Cool skylight in the distance. */
 export const SKY_FILL = 0x9bb8e0;
 
+// Metres from the nearest edge of the updraft's bounds. Keep the full path
+// close by, then join every second, third or fifth sample as it recedes.
+const WISP_LODS = [{ distance: 400, step: 2 }, { distance: 1000, step: 3 }, { distance: 2200, step: 5 }];
+
 export class WorldView {
   readonly group = new THREE.Group();
-  private flows: { wisps: THREE.Mesh; tube?: THREE.Mesh }[] = [];
+  private flows: { wisps: THREE.Mesh; levels: THREE.InstancedBufferGeometry[]; level: number; tube?: THREE.Mesh }[] = [];
   private wispMat = wispMaterial();
   private tubeMat = flowMaterial(this.wispMat.uniforms);
   private showTubes = false;
@@ -146,10 +150,12 @@ export class WorldView {
   private addUpdrafts() {
     for (const u of this.world.updrafts) {
       if (u.points.length < 2) continue;
-      const wisps = new THREE.Mesh(wispGeometry(u), this.wispMat);
+      const path = wispGeometry(u);
+      const levels = [path, ...WISP_LODS.map(({ step }) => coarserWisps(path, step))];
+      const wisps = new THREE.Mesh(path, this.wispMat);
       wisps.renderOrder = 2;
       this.group.add(wisps);
-      this.flows.push({ wisps });
+      this.flows.push({ wisps, levels, level: 0 });
     }
   }
 
@@ -158,11 +164,20 @@ export class WorldView {
     uTime.value += dt;
     for (const flow of this.flows) {
       const wisps = flow.wisps;
-      const visible = !eye || wisps.geometry.boundingBox!.distanceToPoint(eye) < uRange.value;
+      const distance = eye ? wisps.geometry.boundingBox!.distanceToPoint(eye) : 0;
+      const visible = distance < uRange.value;
       wisps.visible = visible && !this.showTubes;
+      if (wisps.visible) {
+        // Leave a margin on the way back in so a small camera movement can't flicker between levels.
+        let level = flow.level;
+        while (level < WISP_LODS.length && distance >= WISP_LODS[level].distance) level++;
+        while (level > 0 && distance < WISP_LODS[level - 1].distance * 0.9) level--;
+        wisps.geometry = flow.levels[level];
+        flow.level = level;
+      }
       // Build only the tubes that come into range while debugging. Reuse them across toggles.
       if (visible && this.showTubes && !flow.tube) {
-        const tube = flow.tube = new THREE.Mesh(flowGeometry(wisps.geometry), this.tubeMat);
+        const tube = flow.tube = new THREE.Mesh(flowGeometry(flow.levels[0]), this.tubeMat);
         tube.layers.mask = wisps.layers.mask;
         tube.renderOrder = wisps.renderOrder;
         this.group.add(tube);
@@ -197,7 +212,7 @@ function wispAttribute(rnd: () => number, sample: (t: number) => number) {
 function wispGeometry(u: Updraft): THREE.InstancedBufferGeometry {
   const [x, , z] = u.points[0].pos, rnd = random(Math.floor(x * 7 + z * 13));
   const positions: number[] = [], tangents: number[] = [], normals: number[] = [];
-  const flow: number[] = [], spin: number[] = [], indices: number[] = [];
+  const flow: number[] = [], spin: number[] = [];
   const normal = new THREE.Vector3(), rotation = new THREE.Quaternion();
   let previous: UpdraftSample | undefined, time = 0, twist = 0, slope = 0, maxWidth = 0;
   const add = (at: number) => {
@@ -208,8 +223,6 @@ function wispGeometry(u: Updraft): THREE.InstancedBufferGeometry {
       const ds = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
       time += ds / Math.max(1, (previous.directionIntensity + p.directionIntensity) / 2);
       twist += ds * (slope + nextSlope) / 2;
-      const j = spin.length;
-      indices.push(j - 2, j - 1, j, j, j - 1, j + 1);
     } else {
       normal.set(1, 0, 0);
       if (Math.abs(tangent.x) > 0.9) normal.set(0, 0, 1);
@@ -251,10 +264,32 @@ function wispGeometry(u: Updraft): THREE.InstancedBufferGeometry {
   geo.setAttribute('aRadius', wispAttribute(rnd, area => Math.sqrt(inner * inner + (1 - inner * inner) * area)));
   // Two faint paths, three bright ones, and a gradual spread between them.
   geo.setAttribute('aOpacity', wispAttribute(rnd, t => 0.3 + 0.6 * THREE.MathUtils.smoothstep(t, 2 / STRANDS, 1 - 3 / STRANDS)));
-  geo.setIndex(indices);
+  geo.setIndex(wispIndices(spin.length, 1));
   geo.computeBoundingBox();
   geo.boundingBox!.expandByScalar(maxWidth);
   geo.boundingSphere = geo.boundingBox!.getBoundingSphere(new THREE.Sphere());
+  return geo;
+}
+
+function wispIndices(vertices: number, step: number) {
+  const indices: number[] = [];
+  const end = vertices - 2;
+  for (let i = 0; i < end; i += 2 * step) {
+    const j = Math.min(end, i + 2 * step);
+    indices.push(i, i + 1, j, j, i + 1, j + 1);
+  }
+  return indices;
+}
+
+// Only the index buffer changes. All levels share the same vertex data, so
+// winding, travel time and the random variation of each strand stay in sync.
+function coarserWisps(path: THREE.InstancedBufferGeometry, step: number) {
+  const geo = new THREE.InstancedBufferGeometry();
+  for (const [key, attribute] of Object.entries(path.attributes)) geo.setAttribute(key, attribute);
+  geo.instanceCount = path.instanceCount;
+  geo.boundingBox = path.boundingBox;
+  geo.boundingSphere = path.boundingSphere;
+  geo.setIndex(wispIndices(path.attributes.position.count, step));
   return geo;
 }
 

@@ -11,7 +11,7 @@
  */
 import * as THREE from 'three';
 import { CLOUD_VISIBILITY_GLSL } from './cloudDepth';
-import type { Vec3 } from './world';
+import { random, type Vec3 } from './world';
 
 type RGB = [number, number, number];
 interface Particle {
@@ -27,6 +27,35 @@ interface Particle {
 }
 
 const MAX = 2400;
+
+// Bake three scales of smooth value noise once. The grid wraps in both
+// directions so a puff can sample any rotated patch without a seam.
+function billowTexture() {
+  const size = 256, rng = random(927);
+  const data = new Uint8Array(size * size);
+  const { lerp, smoothstep } = THREE.MathUtils;
+  for (const [cells, weight] of [[16, 0.55], [34, 0.3], [69, 0.15]]) {
+    const grid = Float32Array.from({ length: cells * cells }, rng);
+    for (let y = 0; y < size; y++) {
+      const v = y * cells / size, j = Math.floor(v), fy = smoothstep(v - j, 0, 1);
+      const a = j * cells, b = ((j + 1) % cells) * cells;
+      for (let x = 0; x < size; x++) {
+        const u = x * cells / size, i = Math.floor(u), fx = smoothstep(u - i, 0, 1);
+        const k = (i + 1) % cells;
+        const n = lerp(lerp(grid[a + i], grid[a + k], fx), lerp(grid[b + i], grid[b + k], fx), fy);
+        data[y * size + x] += Math.round(255 * weight * n);
+      }
+    }
+  }
+  const texture = new THREE.DataTexture(data, size, size, THREE.RedFormat);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.magFilter = THREE.LinearFilter;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.generateMipmaps = true;
+  texture.needsUpdate = true;
+  return texture;
+}
+const billows = billowTexture();
 
 class Batch {
   readonly mesh: THREE.Mesh;
@@ -52,7 +81,7 @@ class Batch {
     geo.setAttribute('aStretch', this.stretch);
     geo.instanceCount = 0;
     const mat = new THREE.ShaderMaterial({
-      uniforms: { uUnit: { value: 1 } },
+      uniforms: { uUnit: { value: 1 }, tBillows: { value: billows } },
       transparent: true, depthWrite: false, depthTest: true,
       blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
       defines: additive ? { GLOW: '' } : {},
@@ -61,7 +90,7 @@ class Batch {
         attribute vec4 aColour;
         attribute vec3 aStretch;
         attribute float aSeed;
-        varying float vSeed;
+        varying vec2 vBillows;
         varying vec2 vAt;
         varying vec4 vColour;
         varying float vLong;
@@ -89,7 +118,8 @@ class Batch {
           }
           vAt = position.xy;
           vColour = aColour;
-          vSeed = aSeed;
+          float a = aSeed * 6.2832;
+          vBillows = mat2(cos(a), -sin(a), sin(a), cos(a)) * position.xy * 0.1 + aSeed * vec2(2.31, 3.73);
           vWorld = w;
           gl_Position = projectionMatrix * viewMatrix * vec4(w, 1.0);
         }`,
@@ -97,7 +127,8 @@ class Batch {
         varying vec2 vAt;
         varying vec4 vColour;
         varying float vLong;
-        varying float vSeed;
+        varying vec2 vBillows;
+        uniform sampler2D tBillows;
         varying vec3 vWorld;
         uniform float uUnit;
         #ifdef AFTER_CLOUDS
@@ -105,28 +136,15 @@ class Batch {
           ${CLOUD_VISIBILITY_GLSL}
           uniform vec2 uRes;
         #endif
-        float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-        float noise(vec2 p) {
-          vec2 i = floor(p), f = fract(p);
-          f = f * f * (3.0 - 2.0 * f);
-          return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
-        }
-        // (Billows: a few octaves of it, each finer and fainter.)
-        float billows(vec2 p) { return noise(p) * 0.55 + noise(p * 2.1 + 7.3) * 0.3 + noise(p * 4.3 + 1.7) * 0.15; }
         void main() {
           // (A streak's ends rounded: the distance along it measured from where its round ends start.)
           vec2 q = vAt;
           if (vLong > 1.0) q.y = max(abs(q.y) * vLong - (vLong - 1.0), 0.0);
           float r = length(q);
+          float n = vLong > 1.0 ? 0.5 : texture2D(tBillows, vBillows).r;
           if (r > 1.0) discard;
-          // A puff's edge broken into billows (its own part of the noise, turned its own way), not a clean disc.
-          float n = 0.5;
-          if (vLong <= 1.0) {
-            float a = vSeed * 6.2832;
-            vec2 u = mat2(cos(a), -sin(a), sin(a), cos(a)) * vAt;
-            n = billows(u * 1.6 + vSeed * 37.0);
-            r = r + (n - 0.5) * 0.55;
-          }
+          r += (n - 0.5) * 0.55;
+          if (r >= 1.0) discard;
           // (Drawn after the clouds, as the bolts are: behind the world, nothing; behind a cloud, what it lets through.)
           float seen = 1.0;
           #ifdef AFTER_CLOUDS
@@ -181,7 +199,11 @@ class Batch {
       sd[i] = q.seed ?? 0;
     }
     this.geo.instanceCount = P.length;
-    if (P.length) for (const a of [this.offset, this.colour, this.stretch, this.seeds]) a.needsUpdate = true;
+    if (P.length) for (const a of [this.offset, this.colour, this.stretch, this.seeds]) {
+      a.clearUpdateRanges();
+      a.addUpdateRange(0, P.length * a.itemSize);
+      a.needsUpdate = true;
+    }
   }
 }
 

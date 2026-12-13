@@ -62,9 +62,9 @@ html.panel-collapsed #collapse svg { transform: rotate(90deg); }
 #panel .row label { color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #panel input[type=color] { width: 100%; max-width: 120px; height: 24px; padding: 1px 2px; border: 1px solid #0002; border-radius: 6px; background: #fff; }
 #panel input[type=checkbox] { accent-color: var(--accent); margin: 0; justify-self: start; }
-#panel .row.percent { grid-template-columns: max-content minmax(0, 1fr) 4ch; }
+#panel .row.slider { grid-template-columns: max-content minmax(0, 1fr) auto; }
 #panel input[type=range] { accent-color: var(--accent); width: 100%; margin: 0; cursor: pointer; }
-#panel .percent output { text-align: right; color: var(--accent); font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
+#panel .slider output { text-align: right; color: var(--accent); font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
 #panel .tip { margin: 2px 0 8px; color: var(--muted); font-size: 12px; }
 
 /* Numbers to drag, as in After Effects: a tinted chip with a mark says it can be dragged up or down; a click types in it. */
@@ -80,7 +80,7 @@ html.panel-collapsed #collapse svg { transform: rotate(90deg); }
 #panel input[type=text].scrub[data-dragging] { background-color: #b5562e2e; border-color: var(--accent); }
 #panel input[type=text].scrub[data-editing] { cursor: text; user-select: text; background: #fff; padding-right: 5px; border-color: var(--accent); color: var(--ink); }
 #panel input[type=text].scrub:focus-visible { outline: 1px solid var(--accent); outline-offset: 0; }
-#panel input[type=color]:disabled { opacity: 0.35; cursor: default; }
+#panel input[type=color]:disabled, #panel input[type=range]:disabled { opacity: 0.35; cursor: default; }
 #panel select { width: 100%; max-width: 160px; font: inherit; padding: 3px 6px; border: 1px solid #0002; border-radius: 6px; background: #fff; color: var(--ink); }
 /* A gradient with its colours' keypoints under it (panel.ts: gradient), after sploot's volumetric bar. */
 #panel .grad { margin: 6px 0 8px; }

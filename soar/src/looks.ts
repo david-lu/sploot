@@ -1,4 +1,5 @@
 import { hourlySky, paintedCards, SKY_COLOURS, type SkyPalette } from './paintsky';
+import { DEFAULT_LOCAL_SHADOW_FADE } from './shadowColour';
 
 /**
  * The clouds' colours for a sun this high (degrees), as a look has them: the painted palette's light and half-tone
@@ -39,6 +40,8 @@ export const CLEAR = {
   brushwork: 0.9, washWidth: 1, washStrength: 0.8,
   edgeWidth: 3, edgeWobble: 0, cloudBounceAmount: 1, cloudBounceTexture: 0,
   sunHeight: 60, shadowStrength: 0.86, lightSoftness: 0.56, exposureComp: 0, cloudDensity: 1, haze: 7,
+  localShadowFade: DEFAULT_LOCAL_SHADOW_FADE,
+  matchShadowsToSky: true, shadowSkyBlend: 0.3, lightSkyBlend: 0, shadowByHeight: true,
   skySingle: false, skyZenith: '#2353a8', skyMid: '#4099d7', skyHorizon: '#b9e2f3', skyGlow: '#bce5fc', skyAnti: '#8cc4ed',
   buildingLight: 1.65, buildingTint: '#fff1da',
   skyFill: 3.2, shadowColour: 1.4, shadowTint: '#96b6f6', shadowTintAmount: 0.75, shadowEven: 0.8,
@@ -244,6 +247,11 @@ export function upgradeLighting(saved: Record<string, unknown>) {
     saved.cloudBounceTexture ??= CLEAR.cloudBounceTexture;
     saved.washWidth ??= CLEAR.washWidth;
     saved.washStrength ??= CLEAR.washStrength;
+    saved.localShadowFade ??= CLEAR.localShadowFade;
+    saved.matchShadowsToSky ??= CLEAR.matchShadowsToSky;
+    saved.shadowSkyBlend ??= CLEAR.shadowSkyBlend;
+    saved.lightSkyBlend ??= CLEAR.lightSkyBlend;
+    saved.shadowByHeight ??= CLEAR.shadowByHeight;
     const name = saved.cloudPalette;
     saved.skySingle ??= false;
     if (typeof name === 'string' && SKY_COLOURS.some(k => saved[k] === undefined)) {

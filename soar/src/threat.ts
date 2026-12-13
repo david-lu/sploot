@@ -127,7 +127,7 @@ export class ThreatRing {
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) { console.error('soar: the detection ring\'s shader', gl.getProgramInfoLog(prog)); return; }
     this.prog = prog;
     gl.useProgram(prog);
-    // (One triangle over the whole canvas.)
+    // (One triangle over the ring's viewport.)
     const buf = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
@@ -183,12 +183,15 @@ export class ThreatRing {
       }
       for (const k of [...this.shown.keys()]) if ('owner' in k && !gunners.missiles.includes(k)) this.shown.delete(k);
     }
-    gl.viewport(0, 0, W, H);
+    // The clear covers the whole canvas even when the previous viewport was smaller.
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
     if (n === 0) return;
     gl.useProgram(this.prog);
     const R = Math.max(64, Math.min(110, Math.min(r.width, r.height) * 0.14)) * dpr;
+    // Two radii leave room for the outer arrowheads and their glow. gl_FragCoord stays in canvas pixels.
+    const x = Math.max(0, Math.floor(W / 2 - 2 * R)), y = Math.max(0, Math.floor(H / 2 - 2 * R));
+    gl.viewport(x, y, W - 2 * x, H - 2 * y);
     gl.uniform2f(this.u.uCentre, W / 2, H / 2);
     gl.uniform1f(this.u.uR, R);
     gl.uniform1f(this.u.uTime, this.clock);

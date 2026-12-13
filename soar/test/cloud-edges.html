@@ -137,9 +137,27 @@
     for (const [ratio, sharp] of [[1, false], [1.5, false], [2, false], [2, true]]) checkWall(stacked, ratio, sharp);
   }
 
+  // Resize with paint disabled. SMAA must switch between the freshly painted
+  // image and the tone-mapped image without retaining the previous frame.
+  renderer.setPixelRatio(1);
+  {
+    wall.position.set(0, 400, 520);
+    function samplePaint(radius) {
+      picture.setPaint(radius, 45);
+      picture.render(0);
+      const pixels = new Uint8Array(128 * 80 * 4);
+      gl.readPixels(64, 40, 128, 80, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+      return pixels;
+    }
+    const plain = samplePaint(0), painted = samplePaint(2.5), restored = samplePaint(0);
+    const ok = plain.some((v, i) => Math.abs(v - painted[i]) > 5)
+      && plain.every((v, i) => Math.abs(v - restored[i]) <= 1) && gl.getError() === gl.NO_ERROR;
+    output.textContent += `paint toggle after resize  ${ok ? 'PASS' : 'FAIL'}\n`;
+    picture.setPaint(2.5, 45);
+  }
+
   // A post thinner than a pixel can miss the resolved depth in an entire column. Compare the light
   // it removes from a strip with the unobstructed cloud. The post must never disappear.
-  renderer.setPixelRatio(1);
   picture.clouds.sharp = false;
   picture.clouds.outline(2, 0, 0.5, 1);
   wall.rotation.z = 0;

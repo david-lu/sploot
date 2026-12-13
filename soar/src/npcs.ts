@@ -30,7 +30,7 @@
  * and bolts are tested against only the blocks in the grid cells they pass
  * through.
  */
-import type { Block, Vec3, World } from './world';
+import { floorBelow, type Block, type Vec3, type World } from './world';
 import { GUNNER_HEIGHT, GUNNER_SCALE } from './figureSize';
 
 /** How far (m) a gunner can see and shoot. */
@@ -95,6 +95,8 @@ export const MISSILE_COST = 0.5, BLAST_COST = 0.35;
 export const EXECUTE_RANGE = 70, EXECUTE_CONE = 0.57, EXECUTE_ABOVE = 6;
 /** Follow-up leaps only reach nearby crew. Measure to the same chest height as the marker (m). */
 export const CHAIN_RANGE = 8, EXECUTE_CHEST = 1.2 * GUNNER_SCALE;
+/** Maximum starting distance for an assisted strike on foot, in metres. */
+export const MELEE_RANGE = 3.5;
 /** A roof's crew: at most this many, one for every ROOF_EACH square metres, at least CREW_APART metres apart on a flat roof at spawn. */
 export const CREW = 4, ROOF_EACH = 700, CREW_APART = 6;
 /** Spacing in metres around the leader, along an edge and when passing each other. */
@@ -695,6 +697,27 @@ export class Gunners {
     return best;
   }
 
+  /** Pick once per ground strike. Favour the direction she's steering, then proximity.
+   * A clear view across a gap is fine for an execution, but a step needs a floor. */
+  meleeTarget(pos: Vec3, hip: number, yaw: number): Gunner | null {
+    const feet = pos[1] - hip, fx = Math.sin(yaw), fz = Math.cos(yaw);
+    let best: Gunner | null = null, score = Infinity;
+    for (const g of this.near(pos[0], pos[2])) {
+      if (g.down > 0 || g.pinned || !this.grounded(g) || Math.abs(g.pos[1] - feet) > 0.4) continue;
+      const dx = g.pos[0] - pos[0], dz = g.pos[2] - pos[2], d = Math.hypot(dx, dz);
+      if (d > MELEE_RANGE + 1e-6 || d < 0.01) continue;
+      const facing = (fx * dx + fz * dz) / d, cost = d + 1.5 * (1 - facing);
+      if (facing < -0.001 || cost >= score || blocked(this.world, pos, [g.pos[0], g.pos[1] + EXECUTE_CHEST, g.pos[2]])) continue;
+      let clear = true;
+      for (let s = 0.2; s < d; s += 0.2) {
+        const floor = floorBelow(this.world, pos[0] + dx * s / d, feet + 0.4, pos[2] + dz * s / d);
+        if (Math.abs(floor - feet) > 0.4) { clear = false; break; }
+      }
+      if (clear) { best = g; score = cost; }
+    }
+    return best;
+  }
+
   /** Stop walking for the execution without interrupting an attack in progress. */
   pin(g: Gunner) { g.pinned = true; g.goal = g.post = null; g.speed = 0; g.look = 0; }
   unpin(g: Gunner) { g.pinned = false; }
@@ -709,18 +732,20 @@ export class Gunners {
 
   /**
    * A blow: struck from `at`, the way `dir` points, reaching `reach` metres.
-   * The nearest gunner on its feet in front of it takes it: staggered, and
+   * The aimed gunner, or the nearest in front of her, takes it: staggered, and
    * down for a while on the one that's its last. Returns the gunner hit.
    */
-  hit(at: Vec3, dir: Vec3, reach: number): Gunner | null {
+  hit(at: Vec3, dir: Vec3, reach: number, aimed?: Gunner): Gunner | null {
     let best: Gunner | null = null, near = Infinity;
     for (const g of this.near(at[0], at[2])) {
       if (g.down > 0 || !this.grounded(g) || Math.abs(at[1] - (g.pos[1] + 1)) > 1.6) continue;
       const dx = g.pos[0] - at[0], dz = g.pos[2] - at[2], d = Math.hypot(dx, dz);
-      if (d > reach + GIRTH || d >= near) continue;
+      if (d > reach + GIRTH || (g !== aimed && d >= near)) continue;
       // (In front of her: within about 70 degrees of where she's facing. Right on top of her counts.)
       if (d > 0.3 && (dx * dir[0] + dz * dir[2]) / d < 0.35) continue;
+      if (blocked(this.world, at, [g.pos[0], g.pos[1] + EXECUTE_CHEST, g.pos[2]])) continue;
       best = g; near = d;
+      if (g === aimed) break;
     }
     if (!best) return null;
     best.hp--; best.reel = REEL; best.aim = 0; best.burst = 0; best.goal = null;

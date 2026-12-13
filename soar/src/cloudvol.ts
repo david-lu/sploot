@@ -1,9 +1,10 @@
 import * as THREE from 'three';
-import { ACTOR_SHADOW_GLSL } from './actorShadows';
+import { FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
+import { ACTOR_SHADOW_GLSL, PLAYER_STENCIL } from './actorShadows';
 import { Effect, EffectAttribute } from 'postprocessing';
 import { FADE_FROM, FADE_TO, PAINTED_SKY_GLSL } from './paintsky';
 import { SURFACE_DEPTH_GLSL, SURFACE_NORMAL_GLSL } from './cloudDepth';
-import { SHADOW_COLOUR_GLSL } from './shadowColour';
+import { LOCAL_SHADOW_FADE, SHADOW_COLOUR_GLSL } from './shadowColour';
 import { bakePuffs, bakeSea, puffsOf, SEA_RELIEF, type Card, type Puff, type PuffField, type PuffMeta } from './puffs';
 import { SEA_BASE, SEA_SIZE, random, type Cloud } from './world';
 // (sploot's dry-brush grain, the one its strokes and monet's are drawn with: the clouds' rough edges and shadows drag along it.)
@@ -177,6 +178,10 @@ function fieldUniforms(f: CloudField): Record<string, THREE.Uniform> {
 export class CloudShadowEffect extends Effect {
   cityNear?: THREE.DirectionalLight;
   cityWide?: THREE.DirectionalLight;
+  private readonly playerMask = new FullScreenQuad(new THREE.MeshBasicMaterial({
+    depthTest: false, depthWrite: false, stencilWrite: true, stencilWriteMask: 0,
+    stencilFunc: THREE.EqualStencilFunc, stencilRef: PLAYER_STENCIL,
+  }));
 
   constructor(private cam: THREE.PerspectiveCamera, field: CloudField, private sunDir: THREE.Vector3) {
     super('CloudShadowEffect', /* glsl */ `
@@ -212,24 +217,32 @@ export class CloudShadowEffect extends Effect {
           sun *= mix(1.0, actor, facing * cityVisibility(p));
         }
         // The input still carries the MSAA coverage of the world.
-        outputColor.rgb = paintShadow(inputColor.rgb, (1.0 - sun) * sunShare, shadowSky * inputColor.a, d);
+        outputColor.rgb = paintShadow(inputColor.rgb, (1.0 - sun) * sunShare, shadowSky * inputColor.a, d, 0.0);
       }`, {
       attributes: EffectAttribute.DEPTH,
       uniforms: new Map<string, THREE.Uniform>(Object.entries({
         ...field.uniforms,
         csProjInv: new THREE.Uniform(new THREE.Matrix4()), csViewInv: new THREE.Uniform(new THREE.Matrix4()),
         csSun: new THREE.Uniform(new THREE.Vector3()), sunShare: new THREE.Uniform(0), shadowSky: new THREE.Uniform(new THREE.Vector3()),
+        localShadowFade: LOCAL_SHADOW_FADE,
         csFar: new THREE.Uniform(8000), cloudShade: new THREE.Uniform(0.5),
         soldierViewProj: new THREE.Uniform(new THREE.Matrix4()), soldiersOn: new THREE.Uniform(0),
         tCityNear: new THREE.Uniform(null), cityNearMatrix: new THREE.Uniform(new THREE.Matrix4()),
         cityNearOn: new THREE.Uniform(false), cityNearBias: new THREE.Uniform(0),
         tCityWide: new THREE.Uniform(null), cityWideMatrix: new THREE.Uniform(new THREE.Matrix4()),
         cityWideOn: new THREE.Uniform(false), cityWideBias: new THREE.Uniform(0),
+        tPlayerMask: new THREE.Uniform(null),
         tPlayer: new THREE.Uniform(null), playerViewProj: new THREE.Uniform(new THREE.Matrix4()), playerOn: new THREE.Uniform(0), playerBias: new THREE.Uniform(0.0004),
       })),
     });
   }
   u(name: string) { return this.uniforms.get(name)!; }
+  // The composer resolves the player's pencil stencil alongside the world
+  // depth. Its spare colour attachment lets us sample the same mask in GLSL.
+  override setDepthTexture(depth: THREE.Texture | null) {
+    const target = depth?.renderTarget;
+    this.u('tPlayerMask').value = target?.stencilBuffer ? target.texture : null;
+  }
   // Read the maps after the world pass, including the frame that creates
   // them. Keep a complete comparison sampler bound while a map is off.
   private bindCityMap(name: 'Near' | 'Wide', light?: THREE.DirectionalLight) {
@@ -243,15 +256,33 @@ export class CloudShadowEffect extends Effect {
       this.u('city' + name + 'Bias').value = shadow.bias;
     }
   }
-  override update(_r: THREE.WebGLRenderer, _i: THREE.WebGLRenderTarget, dt = 0) {
-    const enabled = _r.shadowMap.enabled && this.u('playerOn').value;
+  override update(r: THREE.WebGLRenderer) {
+    const playerOn = this.u('playerOn').value;
+    const mask = this.u('tPlayerMask').value?.renderTarget;
+    if (playerOn && mask) {
+      const previous = r.getRenderTarget(), auto = r.autoClear;
+      try {
+        r.autoClear = false;
+        r.setRenderTarget(mask);
+        r.clearColor();
+        this.playerMask.render(r);
+      } finally {
+        r.setRenderTarget(previous);
+        r.autoClear = auto;
+      }
+    }
+    const enabled = r.shadowMap.enabled && playerOn;
     this.bindCityMap('Near', enabled ? this.cityNear : undefined);
     this.bindCityMap('Wide', enabled ? this.cityWide : undefined);
     this.u('csProjInv').value.copy(this.cam.projectionMatrixInverse);
     this.u('csViewInv').value.copy(this.cam.matrixWorld);
     this.u('csSun').value.copy(this.sunDir).normalize();
     this.u('csFar').value = this.cam.far;
-    void dt;
+  }
+  override dispose() {
+    this.playerMask.material.dispose();
+    this.playerMask.dispose();
+    super.dispose();
   }
 }
 
@@ -1509,9 +1540,10 @@ const COMPOSITE_GLSL = /* glsl */ `
     // covered side. Selecting the strongest tap switched both the colour and
     // the contact depth abruptly as a second cloud passed behind the first.
     float edge = 0.0;
-    vec4 ink = cc * 2.0, inkData = dc * 2.0;
-    for (int k = 0; k < 8; k++) {
-      float ang = float(k) * 0.7853982 + 0.3927;
+    // Four directions instead of eight. Halve the centre weight and keep the edge response on its original scale.
+    vec4 ink = cc, inkData = dc;
+    for (int k = 0; k < 4; k++) {
+      float ang = float(k) * 1.5707964 + 0.3927;
       vec2 q = uv + vec2(cos(ang), sin(ang)) * r / cloudSize;
       vec4 cn = texture(tClouds, q), dn = texture(tCloudDist, q);
       float silhouette = abs(cn.a - cc.a);
@@ -1521,7 +1553,7 @@ const COMPOSITE_GLSL = /* glsl */ `
       ink += cn * extra;
       inkData += dn * extra;
     }
-    edge = smoothstep(0.12, 3.7, edge);
+    edge = smoothstep(0.12, 3.7, edge * 2.0);
     if (edge <= 0.0 || ink.a < 0.001) return;
     // Blend projections to avoid seams overhead. Use the angular pixel
     // size for filtering, even where the adjacent pixel has no outline.

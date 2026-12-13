@@ -375,6 +375,35 @@ describe('combo animation on the character rig', () => {
   const nessa = useCharacter();
   const joint = (name: string) => nessa.root.getObjectByName(name)!;
 
+  it.each([
+    ['front kick', 0, Math.PI, 35],
+    ['rising kick', -20, Math.PI, 29],
+    ['side kick', 0, Math.PI / 3, 35],
+    ['dropkick', 0, Math.PI, 115],
+  ] as const)('loads the %s before extending, keeps looking at the robot and gathers the leg on rebound', (_, vx, yaw, vz) => {
+    const f = flying(town, [0, 68, -27], [vx, -7, vz]);
+    f.hip = nessa.hipHeight;
+    const step = () => { f.step(keys(), DT); nessa.update(f, DT); };
+    const at = (name: string) => joint(name).getWorldPosition(new Vector3());
+    const reach = () => at('upperLegR').distanceTo(at('footR'));
+    expect(f.execute([0, 60, 0], yaw)).toBe(true);
+    const dive = f.execution!;
+    while (dive.time - dive.t > 0.1) step();
+    expect(reach()).toBeLessThan(0.6);
+    for (let i = 0; i < 15 && !f.strike; i++) step();
+    expect(f.strike).not.toBeNull();
+    expect(reach()).toBeGreaterThan(0.75);
+    const look = joint('head').getWorldDirection(new Vector3());
+    expect(look.dot(new Vector3(...f.strike!.dir))).toBeGreaterThan(0.9);
+    const hips = joint('hips').quaternion.clone();
+    for (let i = 0; i < 7; i++) step();
+    // The hips keep moving while the leg is still extended.
+    expect(hips.angleTo(joint('hips').quaternion)).toBeGreaterThan(0.04);
+    expect(reach()).toBeGreaterThan(0.69);
+    for (let i = 0; i < 13; i++) step();
+    expect(reach()).toBeLessThan(0.62);
+  });
+
   it.each([1, -1])('leads with the outside knee on fast flank %s, hits with both feet and chains into a rear kick', flank => {
     const f = flying(town, [0, 95, -20], [0, -80, 55]);
     f.hip = nessa.hipHeight;
@@ -530,6 +559,51 @@ describe('combo animation on the character rig', () => {
       expect(at(limb).distanceTo(new Vector3(x, y + EXECUTE_CHEST, z))).toBeLessThan(0.3);
       for (let k = 0; k < 8; k++) step();
     }
+  });
+
+  it('steps through a long ground punch, then keeps the lead foot down as the hand connects', () => {
+    const { f, g, n } = approach(20);
+    f.hip = nessa.hipHeight;
+    f.placeAt([0, 60 + f.hip, 0], 0, false, [0, 0, 0]);
+    f.opponents = g;
+    n.pos = [0, 60, 3.2];
+    const at = (name: string) => joint(name).getWorldPosition(new Vector3());
+    let lift = 0, planted: Vector3 | undefined;
+    for (let i = 0; i < 120 && !f.strike; i++) {
+      f.step(keys({ melee: i === 0 }), DT);
+      nessa.update(f, DT);
+      const foot = at('footL');
+      lift = Math.max(lift, foot.y - 60);
+      if (f.attack!.time > 0.22) {
+        planted ??= foot;
+        expect(foot.distanceTo(planted)).toBeLessThan(0.06);
+      }
+    }
+    expect(f.strike?.target).toBe(n);
+    expect(lift).toBeGreaterThan(0.4);
+    expect(planted!.y - 60).toBeCloseTo(0.07, 2);
+    expect(at('handR').z).toBeGreaterThan(n.pos[2] - 0.3);
+  });
+
+  it('releases the advancing stride in time to kick with the free leg after a turn', () => {
+    const { f, g, n } = approach(20);
+    f.hip = nessa.hipHeight;
+    f.placeAt([0, 60 + f.hip, 0], 0, false, [0, 0, 0]);
+    f.opponents = g;
+    n.pos = [0, 60, 1.1];
+    for (let i = 0; i < 240; i++) {
+      f.step(keys({ melee: i % 24 === 0 }), DT);
+      nessa.update(f, DT);
+      if (f.strike?.move === 1) n.pos = [2.4, 60, 1.8];
+      if (f.strike?.move === 2) break;
+    }
+    expect(f.strike?.target).toBe(n);
+    expect(f.attack?.aim?.travel).toBeGreaterThan(1);
+    const support = joint('footL').getWorldPosition(new Vector3());
+    const foot = joint('footR').getWorldPosition(new Vector3());
+    expect(support.y - 60).toBeCloseTo(0.07, 2);
+    expect(foot.y - support.y).toBeGreaterThan(0.75);
+    expect(Math.hypot(foot.x - n.pos[0], foot.z - n.pos[2])).toBeLessThan(0.3);
   });
 
   it('keeps the outgoing hand moving through a buffered follow-up, then releases the last pose smoothly', () => {

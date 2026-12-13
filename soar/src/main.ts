@@ -25,6 +25,7 @@ import { Panel } from './panel';
 import { BRUSHWORK } from './brushstroke';
 import { CLEAR, HOUR_KEYS, type Look, setSunHeight, SKIES, skyLook, upgradeLighting } from './looks';
 import type { SkyPalette } from './paintsky';
+import { LOCAL_SHADOW_FADE, SHADOW_FROM, SKY_BLEND_TO } from './shadowColour';
 import { City, SATURATION as BUILDING_SATURATION } from './city';
 import { CitySolid } from './solid';
 import { EDGE_LAYER, SEE_THROUGH_LAYER, Picture, createRenderer } from './takram';
@@ -307,6 +308,7 @@ void city.load(`${import.meta.env.BASE_URL}city/buildings.glb`, world).then(asyn
   if (linked?.place) { placeLinked(); flyer.checkpoint = world.spawn; } else if (moved || !best) flyer.toTower(); else flyer.checkpoint = world.spawn;
 }).finally(() => { waitingForCity = false; });
 const gunners = new Gunners(world);
+flyer.opponents = gunners;
 const gunnersView = new GunnersView(gunners);
 gunnersView.loadFigures(`${import.meta.env.BASE_URL}characters/gunner-far.glb`).catch(e => console.error(e));
 scene.add(gunnersView.group);
@@ -647,6 +649,9 @@ const SKY_KNOBS: Record<keyof Look, string> = {
   gradeTint: 'Tint', gradeTintAmount: 'Tint amount',
   skySingle: 'Single colour', skyMid: 'Sky colour', skyZenith: 'Overhead', skyHorizon: 'Horizon',
   skyGlow: 'Sun glow', skyAnti: 'Opposite the sun',
+  localShadowFade: 'Local shadow fade',
+  matchShadowsToSky: 'Blend with sky', shadowSkyBlend: 'Shadow sky blend', lightSkyBlend: 'Light sky blend',
+  shadowByHeight: 'World height gradient',
   haze: 'Haze', hazeShadows: 'Haze in shadows', glare: 'Sun glare',
   glareBloom: 'Glare bloom', glareWash: 'Glare wash-out', glareGhosts: 'Lens ghosts',
   cloudSharp: 'Screen resolution', cloudStrokes: 'Brush strokes', cloudStrokeSoft: 'Stroke softness',
@@ -674,6 +679,7 @@ function lightWorld(dt = 0) {
   view.setWispColours(picture.clouds.toon.ramp[2], picture.clouds.toon.ramp[1]);
 }
 const gradientPickers: HTMLInputElement[] = [];
+const skyBlendControls: HTMLInputElement[] = [];
 /** The options as they stand, put to work (and kept). */
 function applyOptions() {
   cam.mode = options.sick ? 'body' : 'path';
@@ -704,6 +710,11 @@ function applyOptions() {
   skySun.set(Math.cos(up) * Math.cos(round), Math.sin(up), Math.cos(up) * Math.sin(round));
   picture.painted.setColours(options, options.skySingle);
   for (const picker of gradientPickers) picker.disabled = options.skySingle;
+  LOCAL_SHADOW_FADE.value = options.localShadowFade;
+  for (const control of skyBlendControls) control.disabled = !options.matchShadowsToSky;
+  picture.shadowSkyBlend.value = options.matchShadowsToSky ? options.shadowSkyBlend : 0;
+  picture.lightSkyBlend.value = options.matchShadowsToSky ? options.lightSkyBlend : 0;
+  picture.shadowByHeight.value = options.shadowByHeight;
   view.setWispSun(skySun);
   // The buildings' concrete, and the finished picture's grade (laid on the canvas: contrast, saturation and
   // brightness as a filter on it, the tint as a wash of colour over it).
@@ -856,6 +867,33 @@ let mouseLook: HTMLInputElement;
   );
   panel.number(heavens, { label: SKY_KNOBS.haze, tip: 'How thick the haze is: what swallows the far buildings and the far clouds', value: options.haze, min: 0, max: 100, step: 0.5, reset: CLEAR.haze, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.haze = v; applyOptions(); } });
   panel.number(heavens, { label: SKY_KNOBS.hazeShadows, tip: 'How much more the haze takes the shadows than the lights, as a painter’s atmospheric perspective: the darks lift toward the sky’s colour sooner, the lights hold (0: evenly)', value: options.hazeShadows, min: 0, max: 3, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.hazeShadows = v; applyOptions(); } });
+  panel.slider(heavens, {
+    label: SKY_KNOBS.localShadowFade, value: options.localShadowFade, min: 100, max: 5000, step: 20, suffix: ' m',
+    tip: `Raise this to keep the surface colour and contrast in shadows farther away. The fade starts at ${SHADOW_FROM} m and ends at this distance. Sky blend stays independent.`,
+    set: (v) => { options.localShadowFade = v; applyOptions(); },
+  });
+  panel.toggle(heavens, {
+    label: SKY_KNOBS.matchShadowsToSky, value: options.matchShadowsToSky,
+    tip: `Mix sky colours into distant buildings. The effect starts at ${SHADOW_FROM} m and reaches full strength at ${SKY_BLEND_TO} m.`,
+    set: (v) => { options.matchShadowsToSky = v; applyOptions(); },
+  });
+  skyBlendControls.push(
+    panel.percentSlider(heavens, {
+      label: SKY_KNOBS.shadowSkyBlend, value: options.shadowSkyBlend,
+      tip: 'How much sky colour reaches shaded walls and cast shadows. Midtones use a mix of both sliders.',
+      set: (v) => { options.shadowSkyBlend = v; applyOptions(); },
+    }),
+    panel.percentSlider(heavens, {
+      label: SKY_KNOBS.lightSkyBlend, value: options.lightSkyBlend,
+      tip: 'How much sky colour reaches bright, sunlit surfaces. At 0% highlights keep their usual colour.',
+      set: (v) => { options.lightSkyBlend = v; applyOptions(); },
+    }),
+    panel.toggle(heavens, {
+      label: SKY_KNOBS.shadowByHeight, value: options.shadowByHeight,
+      tip: 'Use the horizon colour near the clouds and deeper sky colour higher up. Turn off to match the sky directly behind each surface.',
+      set: (v) => { options.shadowByHeight = v; applyOptions(); },
+    }),
+  );
   panel.toggle(heavens, { label: SKY_KNOBS.glare, tip: 'soar\'s own glare overlay looking toward the sun (a bloom, a wash-out and lens ghosts)', value: options.glare, set: (v) => { options.glare = v; applyOptions(); } });
   panel.number(heavens, { label: SKY_KNOBS.glareBloom, tip: 'Looking toward the sun: how strong the bloom round it over the picture is', value: options.glareBloom, min: 0, max: 3, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.glareBloom = v; applyOptions(); } });
   panel.number(heavens, { label: SKY_KNOBS.glareWash, tip: 'Looking straight into the sun: how much the whole picture is washed out', value: options.glareWash, min: 0, max: 2, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.glareWash = v; applyOptions(); } });
@@ -1463,7 +1501,7 @@ function frame(now: number) {
       sound.play('hit', 1); sound.play('slam', 0.7 + 0.3 * power, { delay: 0.05 });
       shake.boom = Math.max(shake.boom, 0.35 + 0.15 * power);
       hitStop = HIT_STOP;
-    } else if (flyer.strike && gunners.hit(flyer.strike.at, flyer.strike.dir, REACH)) sound.play('hit');
+    } else if (flyer.strike && gunners.hit(flyer.strike.at, flyer.strike.dir, REACH, flyer.strike.target)) sound.play('hit');
     // (A bolt that's gone past her close without finding her: the whiz of it going by.)
     if (flyer.mode !== 'crashed') nearMisses();
     // And they're solid: on her feet she's stopped by one (walked round, not through); flying into one knocks her down.

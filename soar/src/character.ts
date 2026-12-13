@@ -29,8 +29,9 @@ import { Dynamics } from '../../monet/src/dynamics';
 import { loadGltf } from '../../monet/src/gltf';
 import { IGLESIAS_BONES, retargetClips, type ClipPick } from '../../monet/src/retarget';
 import { Pose, blendPoses, sampleClip, worldMatrices, type Clip, type Joint, type Quat } from '../../monet/src/rig';
-import { FLIGHT_CONTACT, LAND_FOLD_LEAD, EXECUTE_FOLD_TIME, LANDING_TIME, AERIAL_ATTACKS, ATTACKS, type AirPose, type Flyer } from './flight';
+import { FLIGHT_CONTACT, LAND_FOLD_LEAD, EXECUTE_FOLD_TIME, LANDING_TIME, AERIAL_ATTACKS, ATTACKS, type AirPose, type Flyer, type GroundAim } from './flight';
 
+import { airKickClips, KICK_CONTACT } from './airKicks';
 import { getUpClips } from './getup';
 import { CMU_BONES, UAL2_BONES } from './clips';
 import { RAG_POINTS, Ragdoll, ragdollReady, warmRagdoll, type RagName, type RagPart } from './ragdoll';
@@ -85,6 +86,7 @@ export class Character {
   private index = new Map<string, number>();
   private mirrorPairs: [number, number][] = [];
   private clips: Record<string, Clip | null> = {};
+  private airKicks!: ReturnType<typeof airKickClips>;
   private P!: Record<'idle' | 'walk' | 'run' | 'sprint' | 'ground' | 'jump' | 'fall' | 'air' | 'land' | 'fly' | 'out' | 'tmp' | 'key' | 'limp' | 'strike' | 'from', Pose>;
   private world = new Float32Array(0);
   /** Model units: the figure's height, the feet's and hips' rest heights; the scale to metres. */
@@ -201,6 +203,7 @@ export class Character {
     const n = J.length;
     this.P = { idle: new Pose(n), walk: new Pose(n), run: new Pose(n), sprint: new Pose(n), ground: new Pose(n), jump: new Pose(n), fall: new Pose(n), air: new Pose(n), land: new Pose(n), fly: new Pose(n), out: new Pose(n), tmp: new Pose(n), key: new Pose(n), limp: new Pose(n), strike: new Pose(n), from: new Pose(n) };
     this.world = new Float32Array(n * 16);
+    this.airKicks = airKickClips(this.index);
 
     // Each hand's axes (her joints rest unturned, so they're the same in the hand's frame as in hers).
     for (const side of ['L', 'R']) {
@@ -316,7 +319,10 @@ export class Character {
     // --- On foot: the blend space by speed (stand → walk → run → sprint), one phase for all three gaits.
     const hs = Math.hypot(f.vel[0], f.vel[2]);
     // (A landing's skid at flying speed: the legs no faster than a sprint.)
-    const target = f.mode === 'ground' ? Math.min(hs, this.pace.sprint * 1.7) : 0;
+    // The attack has its own stride. Feeding its burst of speed into ordinary
+    // locomotion would play a second run underneath it and lift the planted foot.
+    const aiming = f.attack?.landed ? undefined : f.attack?.aim;
+    const target = f.mode === 'ground' && !aiming ? Math.min(hs, this.pace.sprint * 1.7) : 0;
     st.speed += (target - st.speed) * (1 - Math.exp(-dt * 10));
     const pc = this.pace, clamp = (x: number) => Math.min(Math.max(x, 0), 1);
     const w = Math.min(st.speed / pc.walk, 1);
@@ -498,7 +504,10 @@ export class Character {
     const onFoot = (1 - airW) * (1 - sw);
     const drop = this.lowestFoot() - this.unit.foot;
     const rise = Math.max(this.y('hips') - this.unit.hips, 0);
-    const ground = ((drop < 0 ? drop : drop * (1 - run)) * onFoot + rise * airW * (1 - sw)) * this.unit.scale;
+    // Let the hips travel over the stride while both feet are in transit.
+    // Restore full floor contact as the supporting foot takes her weight.
+    const drive = aiming ? smooth01(hs / 6) * smooth01((aiming.plantAt - aiming.elapsed) / 0.075) : 0;
+    const ground = ((drop < 0 ? drop : drop * (1 - Math.max(run, drive))) * onFoot + rise * airW * (1 - sw)) * this.unit.scale;
 
     // Which way she faces and lies: upright (leaning into speeding up or a run), or along her flight.
     const accel = dt > 0 ? (st.speed - this.speedBefore) / dt : 0;
@@ -521,6 +530,9 @@ export class Character {
     // (A touch of lag: she rolls into a bank, not snaps.)
     // (Coming round after a tumble, she turns back to her flight slowly.)
     this.bodyQ.slerp(want, 1 - Math.exp(-(flying ? 12 * (1 - limpW) ** 2 + 0.8 : 14) * dt));
+    // The simulation already eases the turn. Finish it with the step so her
+    // shoulders don't keep swinging past the target after she plants.
+    if (aiming) this.bodyQ.slerp(upright, smooth01(aiming.elapsed / 0.12));
     this.lastMode = f.mode;
     // Never quite still in the air: a slow sway and roll, shaken by the buffeting.
     {
@@ -598,7 +610,15 @@ export class Character {
     const travel = (p[0] - pos[0]) * Math.sin(f.yaw) + (p[2] - pos[2]) * Math.cos(f.yaw);
     const push = smooth01((travel + 0.42) / 0.9);
     this.aimInto(P.from, STEP_IN);
-    this.aimInto(P.key, TAKEOFF[clip]);
+    if (clip === 'kick1' || clip === 'risingKick' || clip === 'sideKick') {
+      // Start the actual kick on the step. Only the supporting leg still has
+      // to follow the roof while her hips turn and the free leg gathers.
+      this.kickHands(P.from, -0.23);
+      const offset = -0.21 + 0.06 * smooth01((since + 0.08) / 0.22);
+      sampleClip(this.airKicks[clip], KICK_CONTACT + offset, this.J, P.key, false);
+      this.kickHands(P.key, offset);
+      this.aimInto(P.key, PUSH_OFF, true);
+    } else this.aimInto(P.key, TAKEOFF[clip]);
     // The foot follows the roof. Let the shoulders and free knee travel through
     // the push-off at their own pace, continuing to wind up after the foot lifts.
     const drive = smooth01((since + 0.11) / 0.24);
@@ -626,7 +646,7 @@ export class Character {
     if (!action) return;
     const P = this.P, J = this.J;
     const move = AERIAL_ATTACKS[action.move];
-    const elapsed = air?.t ?? action.time;
+    const elapsed = air?.t ?? ground?.aim?.elapsed ?? action.time;
     const previous = air?.phase === 'rebound' ? undefined : action.previous;
     // Finish blending before the spin turns past the other pose's opposite heading.
     const blend = move.clip === 'kick2' ? 0.13 : 0.19;
@@ -634,7 +654,7 @@ export class Character {
     const mix = previous ? smooth01((elapsed - (air?.lead ?? 0)) / blend + (air?.plant ? 0.5 : 0)) : 1;
     const release = (duration: number, t: number) => smooth01((duration - t) / 0.2);
     const entry = previous ? mix : air ? smooth01(f.kick) : smooth01(elapsed / 0.14);
-    const incoming = air ? entry : entry * release(move.time, elapsed);
+    const incoming = air ? entry : entry * release(move.time, action.time);
     if (!incoming && mix === 1) return;
 
     // On foot, ease the clip's contact frame onto the gameplay hit without changing speed at impact.
@@ -644,15 +664,11 @@ export class Character {
       return t / m.time + (m.air.contact - m.hits / m.time) * smooth01(u);
     };
     const sample = (out: Pose, m: typeof move, t: number, variant?: AirPose | null) => {
-      if (m.clip === 'risingKick' || m.clip === 'sideKick' || variant?.dropkick) {
-        // Use the same contact clock for the incoming pose and its follow-through
-        // under the next attack, including an immediate change of direction.
-        const keys = m.clip === 'risingKick' || m.clip === 'sideKick' ? AIR_KEYS[m.clip] : AIR_KEYS.dropkick;
+      if (m.clip === 'risingKick' || m.clip === 'sideKick' || (variant && m.clip === 'kick1')) {
+        const clip = this.airKicks[variant?.dropkick ? 'dropkick' : m.clip];
         const offset = t - m.air.contact * m.time;
-        const extend = offset < 0 ? smooth01(1 + offset / keys.wind) : 1 - smooth01(offset / keys.recoil);
-        this.aimInto(P.tmp, offset < 0 ? keys.start : keys.exit);
-        this.aimInto(P.strike, keys.hit);
-        blendPoses(out, [[P.tmp, 1 - extend], [P.strike, extend]]);
+        sampleClip(clip, KICK_CONTACT + offset, J, out, false);
+        this.kickHands(out, offset);
       } else {
         const clip = this.clips[m.clip];
         if (!clip) return false;
@@ -662,7 +678,7 @@ export class Character {
       if (variant?.mirrored) this.mirrorPose(out);
       return true;
     };
-    if (!sample(P.key, move, air ? f.executionTime : elapsed, air)) return;
+    if (!sample(P.key, move, air ? f.executionTime : action.time, air)) return;
     let outgoing = 0;
     if (previous && mix < 1) {
       const old = AERIAL_ATTACKS[previous.move];
@@ -689,7 +705,49 @@ export class Character {
         }
       }
     }
+    if (ground?.aim) this.lungeLegs(P.strike, ground.aim);
     P.out.copy(P.strike);
+  }
+
+  /** Play a separate lower-body stride under the windup. Work backwards from
+   * the leading foot's touchdown, then hand both legs to the authored strike
+   * so the support leg can pivot and the kicking leg can leave the ground. */
+  private lungeLegs(p: Pose, aim: GroundAim) {
+    const until = aim.plantAt - aim.elapsed;
+    const weight = smooth01(aim.elapsed / 0.085) * smooth01((until + 0.065) / 0.12)
+      * smooth01((aim.travel + aim.remaining) / 0.55);
+    if (!weight) return;
+    const gait = aim.gap > 1.6 ? 'sprint' : 'run';
+    const step = this.clips[gait]!, legs = this.P.tmp;
+    const touchdown = (gait === 'sprint' ? 0.83 : 0.91) + (aim.lead === 'R' ? 0.5 : 0);
+    const phase = touchdown - aim.remaining / (this.stride[gait] * HEIGHT);
+    sampleClip(step, (phase - Math.floor(phase)) * step.duration, this.J, legs);
+
+    // Pass the pelvis to the stride, counter-rotating the spine so she can
+    // still draw back the striking shoulder while her knees point forward.
+    const hips = this.index.get('hips')!, spine = this.index.get('spine')! * 4;
+    const before = new THREE.Quaternion().fromArray(p.r, hips * 4);
+    const q = new THREE.Quaternion(), goal = new THREE.Quaternion();
+    for (const name of ['hips', 'upperLegL', 'lowerLegL', 'footL', 'toeL', 'upperLegR', 'lowerLegR', 'footR', 'toeR']) {
+      const i = this.index.get(name)! * 4;
+      q.fromArray(p.r, i).slerp(goal.fromArray(legs.r, i), weight).toArray(p.r, i);
+    }
+    q.fromArray(p.r, hips * 4).invert().multiply(before).multiply(goal.fromArray(p.r, spine)).toArray(p.r, spine);
+    for (let i = hips * 3; i < hips * 3 + 3; i++) p.t[i] += (legs.t[i] - p.t[i]) * weight;
+  }
+
+  /** Close the hands on the way into guard and release them into recovery. */
+  private kickHands(p: Pose, offset: number) {
+    const grip = smooth01((offset + 0.25) / 0.15) * (1 - smooth01((offset - 0.07) / 0.21));
+    const hand = { curl: 0.42 + grip * 0.85, spread: 0.04 * (1 - grip), time: 0, flutter: 0 };
+    for (const side of ['L', 'R']) {
+      const sign = side === 'L' ? 1 : -1;
+      this.fingers(p, side, sign, hand);
+      // Fold the thumb across the curled index finger.
+      p.r.set(euler(0, sign * 0.28 * grip, -sign * 0.31 * grip), this.index.get('thumb1' + side)! * 4);
+      const fold = euler(0.31 * grip, sign * 0.8 * grip, 0);
+      for (const joint of ['thumb2', 'thumb3']) p.r.set(fold, this.index.get(joint + side)! * 4);
+    }
   }
 
   /** The melee clips step onto a planted foot. In flight, chamber one knee and trail the
@@ -1020,8 +1078,8 @@ export class Character {
   }
 
   /** A pose from limb directions and trunk turns (her frame: +x her left, +y up, +z in front), aimed from the hips out. */
-  private aimInto(out: Pose, k: KeyPose) {
-    out.rest(this.J);
+  private aimInto(out: Pose, k: KeyPose, overlay = false) {
+    if (!overlay) out.rest(this.J);
     const frames = new Map<number, Quat>();
     const frameOf = (j: number): Quat => {
       const have = frames.get(j);
@@ -1479,62 +1537,6 @@ interface KeyPose { aim: Record<string, V3>; turn: Record<string, V3>; plant?: '
 const both = (name: string, left: V3, right?: V3): Record<string, V3> => ({ [name + 'L']: left, [name + 'R']: right ?? [-left[0], left[1], left[2]] });
 const pose = (parts: Record<string, V3>[], turn: Record<string, V3>, plant?: KeyPose['plant']): KeyPose => ({ aim: Object.assign({}, ...parts), turn, plant });
 
-/** Two-foot dropkick. Counter the legs with a sweep of the arms and a reclining torso. */
-const DROP_TUCK = pose([
-  both('upperLeg', [0.22, 0.24, 0.95], [-0.19, 0.56, 0.81]),
-  both('lowerLeg', [-0.14, -0.86, -0.48], [0.09, -0.96, -0.26]), both('foot', [0, -0.55, 0.83], [0, -0.27, 0.96]),
-  both('upperArm', [0.55, -0.44, 0.71], [-0.76, -0.63, 0.15]), both('lowerArm', [-0.33, 0.65, 0.68], [0.21, 0.39, 0.89]),
-], { hips: [-0.49, 0, 0], spine: [0.08, -0.08, 0], chest: [0.14, -0.17, 0.07], neck: [0.25, 0.21, 0] });
-const DROP_EXTEND = pose([
-  both('upperLeg', [0.06, 0.09, 1], [-0.06, 0.25, 0.97]),
-  both('lowerLeg', [-0.02, -0.15, 0.99], [0.02, 0.09, 1]), both('foot', [0, 0.84, 0.54]),
-  both('upperArm', [0.46, -0.53, -0.71], [-0.63, -0.14, -0.76]), both('lowerArm', [0.24, -0.89, -0.38], [-0.45, -0.63, -0.63]),
-], { hips: [-1.27, 0, 0], spine: [0.14, 0.08, 0], chest: [0.14, 0.11, -0.09], neck: [0.65, -0.17, 0] });
-
-/** Airborne poses lead with the right leg. Reflect the whole motion on the opposite flank. */
-const AIR_KEYS = {
-  dropkick: { wind: 0.13, recoil: 0.21, start: DROP_TUCK, hit: DROP_EXTEND, exit: DROP_TUCK },
-  risingKick: {
-    wind: 0.18, recoil: 0.26,
-    start: pose([
-      both('upperLeg', [0.18, -0.81, -0.56], [-0.43, 0.08, 0.9]),
-      both('lowerLeg', [0.08, 0.26, -0.96], [-0.35, -0.91, -0.21]), both('foot', [0, -0.89, -0.45], [-0.17, -0.56, 0.81]),
-      both('upperArm', [0.52, -0.07, 0.85], [-0.83, -0.54, 0.13]), both('lowerArm', [-0.43, 0.85, 0.27], [0.25, -0.15, 0.96]),
-    ], { hips: [-0.15, -0.15, -0.11], spine: [0.17, 0.1, -0.07], chest: [0.12, -0.11, 0], neck: [-0.1, 0.13, 0.12] }),
-    // Sweep the boot up from outside her silhouette. Open the trailing leg and
-    // lean across it so the extended kicking leg is visible from behind.
-    hit: pose([
-      both('upperLeg', [0.57, -0.76, -0.31], [-0.19, 0.56, 0.81]),
-      both('lowerLeg', [0.36, -0.12, -0.93], [-0.04, 0.38, 0.92]), both('foot', [0, -0.78, -0.63], [0.08, 0.48, 0.87]),
-      both('upperArm', [0.7, 0.11, 0.7], [-0.61, -0.56, -0.56]), both('lowerArm', [-0.23, 0.87, 0.44], [-0.29, -0.89, 0.35]),
-    ], { hips: [-0.59, 0.3, -0.32], spine: [0.09, -0.17, -0.12], chest: [0.1, -0.31, -0.09], neck: [0.41, 0.21, 0.36] }),
-    exit: pose([
-      both('upperLeg', [0.23, -0.95, 0.21], [-0.26, 0.13, 0.95]),
-      both('lowerLeg', [0.1, -0.12, -0.99], [0.12, -0.98, 0.16]), both('foot', [0, -1, 0], [0, -0.59, 0.8]),
-      both('upperArm', [0.75, -0.44, 0.5], [-0.71, -0.69, -0.12]), both('lowerArm', [-0.22, 0.28, 0.93], [0.05, -0.48, 0.87]),
-    ], { hips: [0.09, 0.17, 0], spine: [0.22, -0.15, 0], chest: [0.12, -0.16, 0], neck: [-0.32, 0.12, 0] }),
-  },
-  sideKick: {
-    wind: 0.155, recoil: 0.23,
-    start: pose([
-      both('upperLeg', [0.25, -0.83, -0.49], [-0.58, 0.42, 0.7]),
-      both('lowerLeg', [0.11, 0.21, -0.97], [0.54, -0.8, -0.24]), both('foot', [0, -0.98, -0.19], [0.76, -0.26, 0.6]),
-      both('upperArm', [0.55, -0.72, -0.41], [-0.44, -0.46, 0.77]), both('lowerArm', [0.36, -0.8, 0.47], [0.56, 0.8, 0.22]),
-    ], { hips: [-0.2, 0.47, -0.12], spine: [0, -0.04, 0], chest: [0.06, -0.13, 0], neck: [0.11, -0.29, 0] }),
-    // Turn the hips side-on. The other leg folds underneath as the heel reaches out.
-    hit: pose([
-      both('upperLeg', [0.51, -0.86, -0.02], [-0.06, 0.14, 0.99]),
-      both('lowerLeg', [-0.49, 0.38, -0.78], [0.04, -0.09, 1]), both('foot', [0.54, -0.79, -0.3], [0.9, 0.32, 0.31]),
-      both('upperArm', [0.22, 0.06, -0.97], [-0.49, -0.45, 0.75]), both('lowerArm', [0.58, -0.35, -0.74], [0.75, 0.62, 0.24]),
-    ], { hips: [-0.59, 1.19, 0.05], spine: [0.04, -0.12, -0.17], chest: [0.06, -0.25, -0.19], neck: [0.07, -0.72, 0.32] }),
-    exit: pose([
-      both('upperLeg', [0.18, -0.95, 0.25], [-0.4, 0.15, 0.9]),
-      both('lowerLeg', [0, -0.38, -0.92], [0.25, -0.86, -0.44]), both('foot', [0, -1, 0], [0.19, -0.63, 0.75]),
-      both('upperArm', [0.84, -0.3, -0.44], [-0.5, -0.62, 0.6]), both('lowerArm', [0.84, -0.52, 0.13], [0.51, 0.22, 0.83]),
-    ], { hips: [-0.14, 0.49, 0], spine: [0.14, -0.09, 0], chest: [0.11, -0.13, 0], neck: [-0.11, -0.28, 0] }),
-  },
-};
-
 /** A running step between distant targets. The left foot sweeps back as the hips pass over it. */
 const STEP_IN = pose([
   both('upperLeg', [0.07, -0.46, 0.89], [-0.18, -0.9, -0.4]),
@@ -1542,37 +1544,26 @@ const STEP_IN = pose([
   both('upperArm', [0.32, -0.6, -0.74], [-0.27, -0.68, 0.69]), both('lowerArm', [0.13, -0.98, 0.1], [0.14, 0.56, 0.82]),
 ], { hips: [0.18, 0, 0], spine: [0.41, -0.14, 0], chest: [0.33, -0.12, 0], neck: [-0.48, 0.18, 0] });
 /** Keep the supporting leg on the same path as the free knee and arms change direction. */
-const drive = (knee: V3, shin: V3) => [
-  both('upperLeg', [0.07, -1, -0.04], knee), both('lowerLeg', [0, -0.39, -0.92], shin),
-  both('foot', [0, -0.98, 0.18], [0, -0.86, 0.5]),
-];
+const PUSH_OFF = pose([{
+  upperLegL: [0.07, -1, -0.04], lowerLegL: [0, -0.39, -0.92], footL: [0, -0.98, 0.18],
+}], {});
+const drive = (knee: V3, shin: V3): Record<string, V3> => ({
+  ...PUSH_OFF.aim, upperLegR: knee, lowerLegR: shin, footR: [0, -0.86, 0.5],
+});
 const LUNGE = pose([
-  ...drive([-0.17, 0.12, 0.98], [0, -0.84, -0.54]),
+  drive([-0.17, 0.12, 0.98], [0, -0.84, -0.54]),
   both('upperArm', [0.27, -0.7, 0.66], [-0.31, -0.5, -0.8]), both('lowerArm', [-0.16, 0.61, 0.78], [-0.15, -0.98, 0.1]),
 ], { hips: [0.11, 0, 0], spine: [0.22, -0.24, 0], chest: [0.17, -0.32, 0], neck: [-0.3, 0.44, 0] });
 const TAKEOFF = {
   punch1: LUNGE, punch2: LUNGE,
-  risingKick: pose([
-    ...drive([-0.36, -0.21, 0.91], [-0.31, -0.9, -0.32]),
-    both('upperArm', [0.52, -0.18, 0.83], [-0.79, -0.59, -0.14]), both('lowerArm', [-0.43, 0.85, 0.27], [0.24, -0.42, 0.87]),
-  ], { hips: [0.04, -0.13, 0], spine: [0.13, 0.08, -0.1], neck: [-0.18, 0.08, 0.05] }),
-  sideKick: pose([
-    ...drive([-0.54, 0.09, 0.84], [0.35, -0.85, -0.4]),
-    both('upperArm', [0.69, -0.64, -0.35], [-0.44, -0.46, 0.77]), both('lowerArm', [0.36, -0.8, 0.47], [0.56, 0.8, 0.22]),
-  ], { hips: [0.08, 0.18, 0], spine: [0.07, 0.11, -0.08], chest: [0, -0.06, 0], neck: [-0.12, -0.23, 0.06] }),
-  // Chamber the front kick high against the chest, elbows back.
-  kick1: pose([
-    ...drive([-0.1, 0.49, 0.86], [0, -0.94, -0.34]),
-    both('upperArm', [0.55, -0.63, -0.55]), both('lowerArm', [-0.12, 0.4, 0.91]),
-  ], { hips: [0.08, 0, 0], spine: [0.09, 0, 0], neck: [-0.14, 0, 0] }),
   // Open the knee sideways, reach through the turn and look over the shoulder.
   kick2: pose([
-    ...drive([-0.78, 0.08, 0.62], [0.12, -0.63, -0.77]),
+    drive([-0.78, 0.08, 0.62], [0.12, -0.63, -0.77]),
     both('upperArm', [0.84, -0.25, 0.48], [-0.84, 0.12, -0.52]), both('lowerArm', [-0.1, 0.22, 0.97], [-0.99, -0.1, 0.05]),
   ], { hips: [0.08, 0, 0], spine: [0.1, -0.23, -0.14], chest: [0.14, -0.3, -0.12], neck: [-0.21, -0.45, 0] }),
   // Extend up through the torso with the elbow tucked under the rising fist.
   punch3: pose([
-    ...drive([-0.22, -0.44, 0.87], [0, -0.38, -0.92]),
+    drive([-0.22, -0.44, 0.87], [0, -0.38, -0.92]),
     both('upperArm', [0.41, -0.58, 0.7], [-0.14, -0.91, -0.38]), both('lowerArm', [-0.26, 0.83, 0.49], [0.11, 0.62, 0.78]),
   ], { hips: [0.06, 0, 0], spine: [-0.09, -0.17, 0.07], chest: [-0.12, -0.14, 0.12], neck: [-0.12, 0.21, 0] }),
 };

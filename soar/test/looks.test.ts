@@ -130,6 +130,43 @@ describe('saved lighting', () => {
     expect(custom).toEqual({ ...previous, washWidth: 1.25, washStrength: 0 });
   });
 
+  it('extends the local shadow fade in older looks and keeps a chosen distance with sky blend off', () => {
+    for (const [cloudPalette, preset] of Object.entries(SKIES)) {
+      const saved: Record<string, unknown> = { ...preset, cloudPalette };
+      delete saved.localShadowFade;
+      upgradeLighting(saved);
+      expect(saved).toEqual({ ...preset, cloudPalette, localShadowFade: 1500 });
+      const custom = { ...saved, matchShadowsToSky: false, localShadowFade: 780 };
+      upgradeLighting(custom);
+      expect(custom).toMatchObject({ matchShadowsToSky: false, localShadowFade: 780 });
+    }
+  });
+
+  it('upgrades sky blends and keeps shadow and light amounts independent', () => {
+    for (const [cloudPalette, preset] of Object.entries(SKIES)) {
+      const saved: Record<string, unknown> = { ...preset, cloudPalette };
+      delete saved.matchShadowsToSky;
+      delete saved.shadowSkyBlend;
+      delete saved.lightSkyBlend;
+      delete saved.shadowByHeight;
+      upgradeLighting(saved);
+      expect(saved).toEqual({ ...preset, cloudPalette });
+      expect(saved).toMatchObject({ shadowSkyBlend: 0.3, lightSkyBlend: 0, shadowByHeight: true });
+      const previous: Record<string, unknown> = { ...saved, matchShadowsToSky: false, shadowSkyBlend: 0.72 };
+      delete previous.lightSkyBlend;
+      upgradeLighting(previous);
+      expect(previous).toMatchObject({ matchShadowsToSky: false, shadowSkyBlend: 0.72, lightSkyBlend: 0 });
+      for (const edit of [
+        { matchShadowsToSky: false, shadowSkyBlend: 0.72, lightSkyBlend: 0.15 },
+        { shadowSkyBlend: 0, lightSkyBlend: 1, shadowByHeight: false },
+      ]) {
+        const custom = { ...saved, ...edit };
+        upgradeLighting(custom);
+        expect(custom).toEqual({ ...saved, ...edit });
+      }
+    }
+  });
+
   it('starts existing saves with smooth bounce light and keeps a chosen texture on reload', () => {
     const previous: Record<string, unknown> = { ...CLEAR, cloudPalette: 'Clear day', cloudBounceAmount: 0.7 };
     delete previous.cloudBounceTexture;

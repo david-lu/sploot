@@ -3,6 +3,7 @@ import * as THREE from 'three';
 // Four tiles share one comparison sampler. Nessa keeps her original 8 m
 // square. The other three cover the robots out to their 320 m draw limit.
 export const SOLDIER_LAYER = 10;
+export const PLAYER_STENCIL = 1;
 const TILE = 1024, SIZE = 2 * TILE;
 const REACH = 14, STEP = 5, DEPTH = 800;
 
@@ -77,6 +78,7 @@ export class ActorShadows {
 
 export const ACTOR_SHADOW_GLSL = /* glsl */ `
   uniform highp sampler2DShadow tPlayer;
+  uniform sampler2D tPlayerMask;
   uniform mat4 playerViewProj, soldierViewProj;
   uniform float playerOn, playerBias, soldiersOn;
   uniform highp sampler2DShadow tCityNear, tCityWide;
@@ -105,6 +107,9 @@ export const ACTOR_SHADOW_GLSL = /* glsl */ `
   float playerLight(vec3 p) {
     vec3 sc = p * 0.5 + 0.5;
     if (any(lessThan(sc, vec3(0.0))) || any(greaterThan(sc, vec3(1.0)))) return 1.0;
+    // The character shader already shades her face and clothing. Skip her
+    // own projection here, leaving other figures free to shadow her.
+    if (texelFetch(tPlayerMask, ivec2(gl_FragCoord.xy), 0).r > 0.5) return 1.0;
     float size = float(textureSize(tPlayer, 0).x);
     vec2 centre = clamp(sc.xy * (0.5 * size), 2.5, 0.5 * size - 2.5);
     vec2 f = fract(centre - 0.5);
