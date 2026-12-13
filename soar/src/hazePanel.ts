@@ -10,6 +10,7 @@ interface Settings {
   hazeShadows: number;
   draw: number;
   hazeProfile: HazeProfile | null;
+  customHaze: HazeProfile | null;
 }
 
 export function hazePanel(panel: Panel, options: Settings, apply: () => void) {
@@ -44,6 +45,16 @@ export function hazePanel(panel: Panel, options: Settings, apply: () => void) {
     commit();
   };
   const commit = () => { sync(); apply(); };
+  const restore = panel.button(section, {
+    label: 'Restore custom curve', tip: 'Bring back the last haze curve you edited before choosing a look.',
+    click: () => {
+      if (!options.customHaze) return;
+      options.hazeProfile = options.customHaze;
+      options.hazeProfile.enabled = true;
+      options.customHaze = null;
+      commit();
+    },
+  });
 
   const canvas = el('canvas', {
     ariaLabel: 'Haze opacity by distance', className: 'haze-plot',
@@ -119,6 +130,7 @@ export function hazePanel(panel: Panel, options: Settings, apply: () => void) {
 
   function sync() {
     const v = options.hazeProfile;
+    restore.hidden = !options.customHaze;
     enabled.checked = !!v?.enabled;
     density.el.parentElement!.hidden = enabled.checked;
     body.hidden = !enabled.checked;

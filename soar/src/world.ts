@@ -489,19 +489,28 @@ function cloudsOver(seed: number, size: number, caps: { pos: Vec3; radius: numbe
     cloud(range(-half, half), range(3300, 4000), range(-half, half), w, w * range(0.065, 0.16), w * range(0.32, 0.57), 'streak');
   }
 
-  // A continuous deep layer under interlocking banks. The same undulating
-  // ridges drive their width and height, so peaks gather and valleys wind.
+  // A continuous deep layer under the visible banks.
   const edge = SEA_SIZE / 2;
   for (let x = -edge; x <= edge; x += 420) for (let z = -edge; z <= edge; z += 420) {
     cloud(x, BOTTOM - 210, z, 1200, range(175, 205), 1080, 'bed');
   }
-  for (let x = -edge; x <= edge; x += 180) for (let z = -edge; z <= edge; z += 180) {
-    const cx = x + range(-65, 65), cz = z + range(-65, 65);
-    const bend = 145 * Math.sin(cx * 0.004 + cz * 0.002) + 75 * Math.sin(cz * 0.008 - cx * 0.004);
-    const swell = Math.sin((cz + 0.48 * cx + bend) * 0.007) + 0.7 * Math.cos(cx * 0.006 - cz * 0.003 + 1.4);
-    const ridge = smooth(-0.85, 1.5, swell);
-    const w = range(325, 465) + ridge * 120, d = range(245, 350) + ridge * 85;
-    const h = range(85, 135) + ridge * range(135, 320);
+
+  // Bend long fronts through the sea. A second, slower swell gathers high
+  // crowns into groups and leaves stretches of low, wind-combed cloud between
+  // them. Whole cycles across the tile keep the fronts going at the horizon.
+  const cells = 52, step = SEA_SIZE / cells, phase = range(0, 2 * Math.PI);
+  for (let i = 0; i < cells; i++) for (let j = 0; j < cells; j++) {
+    const cx = (i + range(0.08, 0.92)) * step - edge, cz = (j + range(0.08, 0.92)) * step - edge;
+    const u = 2 * Math.PI * cx / SEA_SIZE, v = 2 * Math.PI * cz / SEA_SIZE;
+    const bend = 1.3 * Math.sin(4 * u + 2 * v) + 0.55 * Math.sin(7 * v - 5 * u + phase);
+    const front = 6 * v + 2 * u + bend;
+    const swell = Math.cos(3 * u - 2 * v + phase) + 0.55 * Math.sin(5 * u + 4 * v);
+    const ridge = smooth(-0.45, 1.45, Math.sin(front) + 0.65 * swell);
+    const ripple = smooth(-1, 1, Math.cos(3 * front - 5 * u));
+    const stretch = (1 - ridge) * smooth(-0.8, 0.65, Math.sin(3 * v - 5 * u));
+    const w = range(270, 465) + 225 * stretch + 125 * ridge;
+    const d = range(240, 385) - 55 * stretch + 95 * ridge;
+    const h = range(105, 145) + 48 * ripple + ridge * range(90, 280);
     cloud(cx, SEA_BASE, cz, w, h, d, 'sea');
   }
   return clouds;

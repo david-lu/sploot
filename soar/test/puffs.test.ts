@@ -24,6 +24,24 @@ describe('puffs', () => {
   test('the same world grows the same clouds', () => {
     expect(puffsOf(world.clouds)).toEqual(puffs);
   });
+  test('the cloud sea has low wind-stretched banks and groups of high crests', () => {
+    const banks = world.clouds.filter(c => c.shape === 'sea');
+    const rolls = banks.filter(({ min, max }) => max[1] < 20 && max[0] - min[0] > 2 * (max[2] - min[2]));
+    expect(rolls.length).toBeGreaterThan(banks.length * 0.1);
+
+    // Measure the surface that is actually visible from above. Average
+    // over several neighbouring banks so isolated spikes cannot pass.
+    const size = 256, span = 16;
+    const tile = bakeSea(world.clouds, puffs, meta, size)!;
+    const heights: number[] = [];
+    for (let z = 0; z < size; z += span) for (let x = 0; x < size; x += span) {
+      let sum = 0;
+      for (let j = 0; j < span; j++) for (let i = 0; i < span; i++) sum += tile[(z + j) * size + x + i];
+      heights.push(SEA_BASE + SEA_RELIEF * sum / (255 * span * span));
+    }
+    expect(heights.filter(h => h < -40).length).toBeGreaterThan(heights.length * 0.1);
+    expect(heights.filter(h => h > 50).length).toBeGreaterThan(heights.length * 0.1);
+  });
   test('the distant sea wraps both axes and keeps the highest bank without baking floating clouds', () => {
     const sea = world.clouds.find(c => c.shape === 'sea')!;
     const heap = world.clouds.find(c => c.shape === 'heap')!;

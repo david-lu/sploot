@@ -5,7 +5,7 @@ import { Effect, EffectAttribute } from 'postprocessing';
 import { FADE_FROM, FADE_TO, PAINTED_SKY_GLSL } from './paintsky';
 import { DistanceHaze, HAZE_GLSL } from './haze';
 import { SURFACE_DEPTH_GLSL, SURFACE_NORMAL_GLSL } from './cloudDepth';
-import { SHADOW_COLOUR_GLSL, SHADOW_UNIFORMS } from './shadowColour';
+import { LIGHT_AND_SHADE, SHADOW_COLOUR_GLSL, SHADOW_UNIFORMS } from './shadowColour';
 import { bakePuffs, bakeSea, puffsOf, SEA_RELIEF, type Card, type Puff, type PuffField, type PuffMeta } from './puffs';
 import { SEA_BASE, SEA_SIZE, random, type Cloud } from './world';
 // (sploot's dry-brush grain, the one its strokes and monet's are drawn with: the clouds' rough edges and shadows drag along it.)
@@ -26,7 +26,7 @@ export interface CloudLight { sun: THREE.Color; top: THREE.Color; bottom: THREE.
 export class CloudField {
   readonly cover: THREE.Data3DTexture;
   readonly shape = worleyTexture(64, [4, 8, 16], [0.6, 0.28, 0.12], 11);
-  readonly detail = worleyTexture(32, [3, 6, 12], [0.55, 0.3, 0.15], 17);
+  readonly detail = worleyTexture(32, [3, 6, 12], [0.55, 0.3, 0.15], 17, true);
   readonly min: THREE.Vector3;
   readonly max: THREE.Vector3;
   readonly floorLow: number;
@@ -193,7 +193,6 @@ export class CloudShadowEffect extends Effect {
       ${SHADOW_COLOUR_GLSL}
       uniform mat4 csProjInv, csViewInv;
       uniform vec3 csSun;
-      uniform float sunShare;
       uniform vec3 shadowSky;
       uniform float csFar, cloudShade;
       ${ACTOR_SHADOW_GLSL}
@@ -206,35 +205,36 @@ export class CloudShadowEffect extends Effect {
         float d = length(viewPos);
         // Cloud cover is translucent. Keep enough directional light underneath
         // for a figure to cast a distinct shadow, even under a dense cloud.
-        float sun = d > csFar ? 1.0 : mix(1.0, sunThrough(p + csSun * 2.0, csSun), cloudShade);
+        float sun = d > csFar || cloudShade <= 0.0 ? 1.0 : mix(1.0, sunThrough(p + csSun * 2.0, csSun), cloudShade);
         float actor = pastActors(p);
-        // Only reconstruct the normal under a silhouette. The city map tests
-        // for blockers, but a face turned away from the sun is already shaded.
-        if (actor < 0.99999) {
+        float blocked = 1.0 - sun;
+        // Cloud cover darkens the whole scene. Only tint the direct light it
+        // removes, since shaded walls already carry the bounce colour.
+        if (actor < 0.99999 || (sun < 0.99999 && any(notEqual(localBounceGain, vec3(1.0))))) {
           // Use the same unfiltered depth as the neighbours for the slope.
           // The MSAA correction in dSurface can pick a different surface.
           vec3 n = mat3(csViewInv) * surfaceViewNormal(uv, depth, csProjInv);
           float facing = smoothstep(0.0, 0.1, dot(n, csSun));
-          sun *= mix(1.0, actor, facing * cityVisibility(p));
+          float exposed = facing * cityVisibility(p);
+          blocked = (1.0 - sun * actor) * exposed;
+          sun *= mix(1.0, actor, exposed);
         }
         // The input still carries the MSAA coverage of the world.
-        outputColor.rgb = paintShadow(inputColor.rgb, (1.0 - sun) * sunShare, shadowSky,
+        outputColor.rgb = paintShadow(inputColor.rgb, (1.0 - sun) * sunShare, blocked, shadowSky,
           mat3(csViewInv) * viewPos, p.y, 0.0, inputColor.a, 0.0);
       }`, {
       attributes: EffectAttribute.DEPTH,
       uniforms: new Map<string, THREE.Uniform>(Object.entries({
         ...field.uniforms,
         csProjInv: new THREE.Uniform(new THREE.Matrix4()), csViewInv: new THREE.Uniform(new THREE.Matrix4()),
-        csSun: new THREE.Uniform(new THREE.Vector3()), sunShare: new THREE.Uniform(0), shadowSky: new THREE.Uniform(new THREE.Vector3()),
+        csSun: new THREE.Uniform(new THREE.Vector3()), shadowSky: new THREE.Uniform(new THREE.Vector3()),
         ...SHADOW_UNIFORMS,
-        csFar: new THREE.Uniform(8000), cloudShade: new THREE.Uniform(0.5),
-        soldierViewProj: new THREE.Uniform(new THREE.Matrix4()), soldiersOn: new THREE.Uniform(0),
+        csFar: new THREE.Uniform(8000), cloudShade: new THREE.Uniform(LIGHT_AND_SHADE.cloudShadowStrength),
         tCityNear: new THREE.Uniform(null), cityNearMatrix: new THREE.Uniform(new THREE.Matrix4()),
         cityNearOn: new THREE.Uniform(false), cityNearBias: new THREE.Uniform(0),
         tCityWide: new THREE.Uniform(null), cityWideMatrix: new THREE.Uniform(new THREE.Matrix4()),
         cityWideOn: new THREE.Uniform(false), cityWideBias: new THREE.Uniform(0),
         tPlayerMask: new THREE.Uniform(null),
-        tPlayer: new THREE.Uniform(null), playerViewProj: new THREE.Uniform(new THREE.Matrix4()), playerOn: new THREE.Uniform(0), playerBias: new THREE.Uniform(0.0004),
       })),
     });
   }
@@ -1118,22 +1118,35 @@ const BALL_FRAG = /* glsl */ `
       vec4 u = unionFacing(vWorld, 42.0);
       Nb = normalize(mix(Ns, u.xyz, puffBlend * smoothstep(0.03, 0.12, u.w)));
     }
-    // Roll the normal slowly across the broad billows. Keep the smaller marks
-    // for the edges of the paint, leaving the interiors quiet.
-    float billowStrength = billows * (1.0 - smoothstep(850.0, 2550.0, fragD));
+    // Roll the light over the billows. Fade each layer of folds before it
+    // shrinks to a pixel, including on slopes seen nearly edge-on.
+    float relief = 0.0, foldLight = 0.0;
+    float billowStrength = billows * (1.0 - smoothstep(1.8, 6.5, foot));
     if (billowStrength > 0.0) {
-      const float H = 0.05;
-      vec3 q = vWorld / 235.0;
-      float n0 = textureLod(tDetail, q, 0.0).r;
-      vec3 g = vec3(textureLod(tDetail, q + vec3(H, 0.0, 0.0), 0.0).r, textureLod(tDetail, q + vec3(0.0, H, 0.0), 0.0).r, textureLod(tDetail, q + vec3(0.0, 0.0, H), 0.0).r) - n0;
+      vec4 broad = textureLod(tDetail, vWorld / 265.0, 0.0);
+      vec4 small = textureLod(tDetail, vWorld.zxy / 93.0 + 0.43, 0.0);
+      float detail = (1.0 - smoothstep(0.8, 2.9, foot)) * smoothstep(0.24, 0.62, broad.r);
+      vec3 g = 3.25 * (broad.gba - 0.5) + 2.4 * detail * (small.bag - 0.5);
+      relief = broad.r - 0.5 + 0.62 * detail * (small.r - 0.5);
+      // Curl short tufts along the shoulders. Bend their coordinates with
+      // the larger folds so they stay continuous where two puffs overlap.
+      if (foot < 1.5) {
+        vec3 curl = vec3(small.r, broad.r, 1.0 - small.r) - 0.5;
+        vec4 tuft = textureLod(tDetail, vWorld / 43.0 + 0.36 * curl, 0.0);
+        float weight = (1.0 - smoothstep(0.4, 1.5, foot)) * smoothstep(0.26, 0.56, small.r);
+        g += 2.35 * weight * (tuft.gba - 0.5);
+        relief += 0.44 * weight * (tuft.r - 0.5);
+      }
       g -= dot(g, Nb) * Nb;
-      Nb = normalize(Nb - billowStrength * 1.08 * g);
+      relief *= billowStrength;
+      foldLight = relief - billowStrength * dot(g, vec3(0.0, 0.45, 0.0) + 0.55 * sunDir);
+      Nb = normalize(Nb - billowStrength * g);
     }
     // The same lighting for an isolated cloud and for a continuous deck. The field
     // supplies the main slope. The formation and its individual lobes add curvature.
     vec3 form = (vWorld - vFormC) / vFormE;
     vec3 formN = normalize(form);
-    vec3 N = normalize(Nb + 0.46 * formN + 0.07 * Ns);
+    vec3 N = normalize(Nb + 0.39 * formN + 0.20 * Ns);
     float diffuse = dot(N, sunDir);
     float ndv = clamp(dot(N, V), 0.0, 1.0);
     float beam = sunlight(vWorld);
@@ -1145,6 +1158,9 @@ const BALL_FRAG = /* glsl */ `
     // occlusion adds depth to the narrower clefts between adjoining billows.
     float cover = smoothstep(0.05, 0.62, volumeAt(vWorld + vec3(0.0, 30.0, 0.0), 3.18));
     float occ = cloudAO > 0.0 ? occlusion(vWorld, N) * cloudAO : 0.0;
+    // Altitude only moves the edge of the sunlight. Let exposure and
+    // occlusion choose the shade within each bank, whatever its height.
+    float basin = 1.0 - smoothstep(${(SEA_BASE + SEA_RELIEF * 0.16).toFixed(1)}, ${(SEA_BASE + SEA_RELIEF * 0.72).toFixed(1)}, vWorld.y);
     float exposed = clamp(0.58 + 0.4 * N.y - 1.4 * occ - 0.81 * cover, 0.0, 1.0);
     float edge = (1.0 - ndv) * (1.0 - ndv);
     float scatter = (0.3 + 0.7 * exposed) * (0.5 + 0.5 * beam);
@@ -1153,11 +1169,13 @@ const BALL_FRAG = /* glsl */ `
     float margin = smoothstep(0.26, 1.08, length(form.xz) + (nz - 0.5) * 0.38);
     float underside = 1.0 - smoothstep(-0.44, 0.08, form.y);
     float fill = underside * (0.12 + 0.39 * margin + (nz - 0.5) * 0.21);
-    float dark = clamp(0.08 + 0.64 * exposed + 0.18 * diffuse + 0.10 * scatter + 0.08 * edge + fill, 0.0, 1.0);
+    float dark = clamp(0.06 + 0.62 * exposed + 0.18 * diffuse + 0.10 * scatter + 0.08 * edge + fill
+                     + 0.32 * relief, 0.0, 1.0);
 
     // Keep the light continuous within both sides of the painted transition.
     float baseLight = -0.15 + 0.19 * N.y + 0.71 * diffuse + 0.61 * (beam - 0.45)
-                  - 0.88 * occ - (0.28 + 0.68 * max(sunDir.y, 0.0)) * cover
+                  + 0.40 * relief - 0.94 * occ - (0.28 + 0.76 * max(sunDir.y, 0.0)) * cover
+                  - basin * (0.28 - 0.14 * exposed)
                   - 0.35 * (1.0 - cardShade);
     baseLight = mix(baseLight * 0.5 - 0.02, baseLight, daylight);
     float grain = ((nf - 0.5) * 0.04 + (nz - 0.5) * 0.07) * fine;
@@ -1188,18 +1206,32 @@ const BALL_FRAG = /* glsl */ `
     float pocket = dark + paint * 0.12;
     shade = mix(shade, 0.60 * smoothstep(0.20, 0.49, pocket)
                      + 0.40 * smoothstep(0.49, 0.73, pocket), ink * 0.83);
-    vec3 fold = mix(vec3(0.38, 0.60, 0.83), vec3(1.0), lightSoftness);
-    vec3 shadow = mix(toonRamp[0] * fold, toonRamp[1], banded(shade));
+    // A little skylight reaches the upturned curls inside a shaded bank.
+    // Use the two shadow swatches so the deepest creases keep their hue.
+    float accent = foldLight + 0.32 * min(billowStrength, 1.0) * dab;
+    float tuftLight = smoothstep(0.025, 0.46, accent);
+    float tuck = smoothstep(0.04, 0.45, -accent);
+    shade += (1.0 - shade) * 0.27 * tuftLight - shade * 0.14 * tuck;
+    // Deep folds use the selected pigment. Soften all three channels equally
+    // so a neutral or warm shadow swatch stays that way.
+    vec3 deep = toonRamp[0] * mix(0.82, 1.0, lightSoftness);
+    vec3 shadow = mix(deep, toonRamp[1], banded(shade));
     shadow = mix(shadow, toonRamp[2], 0.13 * (bands < 0.5 ? smoothstep(0.66, 1.0, exposed) : smoothstep(0.8, 0.86, exposed)));
     // Mix in the same pigment space as the sunlit colours. Reflected light
     // follows the bank's slope and the brushwork as the camera moves.
     vec3 shadePaint = sqrt(shadow), midPaint = sqrt(toonRamp[2]);
+    // Soft patches of skylight on the shaded face of each rolling fold.
+    float skylight = smoothstep(-0.26, 0.41, 0.34 * Nb.y + relief + 0.21 * paint);
+    shadePaint = mix(shadePaint, sqrt(deep), 0.27 * (1.0 - skylight));
     if (cloudBounce > 0.0) {
       float openness = 1.0 - smoothstep(0.04, 0.67, occ + 0.22 * cover);
       // At zero the bounce follows only the form. Keep the brushwork along
       // the sun/shadow boundary independent of this texture control.
       float bouncePaint = paint * bounceTexture;
       float strength = cloudBounce * (0.65 + 0.35 * daylight) * clamp(1.0 + bouncePaint * 0.48, 0.65, 1.4);
+      // Little folds can turn away from the sun even on a high crown.
+      // Keep reflected light strongest below, away from the direct beam.
+      strength *= 1.0 - smoothstep(0.08, 0.58, form.y) * (0.62 + 0.38 * beam);
       // A little sky colour reaches even a sheltered fold. Only add light
       // where the paint is darker, preserving the bright half-tones.
       vec3 sky = sqrt(toonRamp[1]);
@@ -1220,17 +1252,21 @@ const BALL_FRAG = /* glsl */ `
     float plane = lit + 0.65 * dab + 0.27 * strokes.x;
     float face = smoothstep(0.28 - 0.6 * feather, 0.33 + 0.6 * feather, plane);
     float highlight = smoothstep(0.37, 0.96, lit);
-    float peak = smoothstep(0.61 - 0.58 * feather, 0.65 + 0.58 * feather, plane + 0.14 * strokes.y);
-    highlight = mix(highlight * highlight * 0.88, 0.14 * face + 0.78 * peak, ink);
-    vec3 cool = mix(midPaint, sqrt(toonRamp[1]), ink * (0.48 - 0.36 * face));
+    float peak = smoothstep(0.67 - 0.58 * feather, 0.74 + 0.58 * feather, plane + 0.14 * strokes.y);
+    highlight = mix(highlight * highlight * 0.88, 0.11 * face + 0.48 * peak + 0.35 * highlight * highlight, ink);
+    // Catch the raised side with the brush tip. Leave a little half-tone
+    // showing through the brightest paint where the fold turns back.
+    highlight += ink * ((1.0 - highlight) * 0.46 * tuftLight * beam - highlight * 0.58 * tuck);
+    vec3 cool = mix(midPaint, sqrt(toonRamp[1]), ink * (0.62 - 0.47 * face));
+    cool = mix(cool, sqrt(toonRamp[0]), 0.19 * (1.0 - face) + 0.24 * tuck);
     vec3 high = mix(cool, sqrt(toonRamp[3]), highlight);
     high *= 1.0 + 0.33 * strokes.x + vec3(0.24, 0.02, -0.32) * strokes.y;
     vec3 pigment = mix(shadePaint, high, sun);
     vec3 c = pigment * pigment;
-    // Light through the thin sunward edges of a bank. Use the shared
-    // surface normal so the light follows the crest across overlapping puffs.
-    float crest = smoothstep(0.38, 0.88, edge + dab) * smoothstep(0.22, 0.78, beam);
-    c = mix(c, toonRamp[3], crest * 0.48 * smoothstep(-0.34, 0.45, diffuse) * daylight);
+    // Pick out the sunward arc of a scallop inside the broader silver lining.
+    float arc = (0.75 - rim) * smoothstep(-0.1, 0.6, dot(Ns, sunDir));
+    float crest = smoothstep(0.32, 0.88, max(edge, arc) + dab) * smoothstep(0.22, 0.78, beam);
+    c = mix(c, toonRamp[3], crest * 0.56 * smoothstep(-0.34, 0.45, diffuse) * daylight);
     // (Alpha to coverage: the colour as it is, on as many of the pixel's samples as its alpha.)
     outColour = vec4(c, a);
     // At distance a small puff and the next can differ in depth by more than a whole contact fade
@@ -1652,7 +1688,11 @@ const COMPOSITE_GLSL = /* glsl */ `
       textureLod(tSea, uv - stepUV.yx, lod).r - textureLod(tSea, uv + stepUV.yx, lod).r
     );
     vec3 normal = normalize(vec3(slope.x, 38.0 / relief, slope.y));
-    float light = dot(normal, sunWorld) * 0.52 + 0.62 * height - 0.34 - 0.11 * sunWorld.y + bend.x * 0.25;
+    // Carry the same pools of cool light out to the horizon. Use the
+    // average height across a bank to group the small bright ripples.
+    float bank = textureLod(tSea, uv, max(lod, 4.5)).r;
+    float light = dot(normal, sunWorld) * 0.52 + 0.62 * height + 0.28 * (bank - 0.36)
+                - 0.34 - 0.11 * sunWorld.y + bend.x * 0.18;
     vec3 shade = mix(seaRamp[0], seaRamp[1], smoothstep(-0.46, 0.24, light));
     vec3 lit = mix(seaRamp[2], seaRamp[3], smoothstep(0.26, 0.65, light));
     vec3 colour = mix(shade, lit, smoothstep(0.03, 0.3, light));
@@ -1797,7 +1837,7 @@ function coverage(boxes: readonly Cloud[]) {
 }
 
 /** Tiling billowy noise: inverted Worley at a few frequencies, summed. */
-function worleyTexture(N: number, cells: number[], weights: number[], seed: number) {
+function worleyTexture(N: number, cells: number[], weights: number[], seed: number, slopes = false) {
   const out = new Float32Array(N * N * N);
   cells.forEach((C, octave) => {
     const rnd = random(seed + octave * 101);
@@ -1820,10 +1860,22 @@ function worleyTexture(N: number, cells: number[], weights: number[], seed: numb
   });
   let lo = Infinity, hi = -Infinity;
   for (const v of out) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
-  const data = new Uint8Array(out.length);
-  for (let i = 0; i < out.length; i++) data[i] = Math.round(((out[i] - lo) / (hi - lo)) * 255);
+  // Store centred differences alongside the height so lighting a second
+  // scale of folds still costs only two texture reads. Wrap at each tile face.
+  const channels = slopes ? 4 : 1, data = new Uint8Array(out.length * channels);
+  const scale = 255 / (hi - lo);
+  for (let i = 0; i < out.length; i++) {
+    data[i * channels] = Math.round((out[i] - lo) * scale);
+    if (!slopes) continue;
+    for (let axis = 0, step = 1; axis < 3; axis++, step *= N) {
+      const at = Math.floor(i / step) % N;
+      const next = i + (at === N - 1 ? 1 - N : 1) * step;
+      const prev = i - (at === 0 ? 1 - N : 1) * step;
+      data[i * channels + axis + 1] = Math.round(127.5 + 0.5 * (out[next] - out[prev]) * scale);
+    }
+  }
   const tex = new THREE.Data3DTexture(data, N, N, N);
-  tex.format = THREE.RedFormat;
+  tex.format = slopes ? THREE.RGBAFormat : THREE.RedFormat;
   tex.minFilter = tex.magFilter = THREE.LinearFilter;
   tex.wrapS = tex.wrapT = tex.wrapR = THREE.RepeatWrapping;
   tex.unpackAlignment = 1;

@@ -59,8 +59,11 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
       const start = rnd() * Math.PI * 2;
       for (let i = 0; i < count; i++) {
         const angle = start + i * 2.4 + range(-0.35, 0.35);
-        const up = range(-0.22, 0.98), side = Math.sqrt(1 - up * up);
-        const reach = range(0.79, 0.94), k = range(0.26, 0.49);
+        const up = range(fine ? -0.34 : -0.14, 0.98), side = Math.sqrt(1 - up * up);
+        // Let the smaller scallops push out further, leaving an irregular
+        // fringe of little sunlit lobes around each broad shoulder.
+        const reach = fine ? range(0.89, 0.99) : range(0.79, 0.95);
+        const k = fine ? range(0.22, 0.46) : range(0.26, 0.49);
         const rx = k * p.rx, ry = k * Math.min(p.ry, Math.max(p.rx, p.rz)), rz = k * p.rz;
         const q = add({
           x: p.x + Math.cos(angle) * side * reach * p.rx,
@@ -75,6 +78,19 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
     // A wind-stretched skirt ties together the entire silhouette, including
     // the thin ends. Its underside dips slightly in places along the base.
     mass(0, 0.14, 0, 0.8, 0.22, 0.76);
+    if (sea && h < long * 0.68) {
+      // In the troughs, sweep a low crest across the bank. Offset the
+      // overlapping rolls sideways as they taper off into the next bank.
+      const skew = range(-0.48, 0.48), peak = range(-0.42, 0.42);
+      // Grow from the middle so the ends overlap an existing roll.
+      for (const u of [-0.2, 0.2, -0.6, 0.6]) {
+        const v = skew * u + range(-0.14, 0.14);
+        const rise = range(0.37, 0.48) * (1 - 0.46 * Math.abs(u - peak));
+        const roll = mass(u, rise - 0.05, v, range(0.28, 0.46), rise + 0.05, range(0.36, 0.66));
+        folds(roll, 5, true);
+      }
+      continue;
+    }
     for (let i = 0; i < 8; i++) {
       const t = (i + rnd()) * Math.PI / 4;
       const p = mass(0.68 * Math.cos(t), range(0.09, 0.2), 0.64 * Math.sin(t),
@@ -89,9 +105,15 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
       const reach = streak ? 0.54 : range(0.37, 0.54);
       for (let i = 0; i < 4; i++) {
         const v = (i - 1.5) * 0.23 + range(-0.08, 0.08);
-        const p = mass(range(0.46, 0.59), range(0.085, 0.19), v,
-          reach * range(0.76, 1.1), range(0.07, 0.15), range(0.18, 0.32));
-        folds(p, 7, true);
+        const u = range(0.46, 0.59), y = range(0.085, 0.19);
+        const ru = reach * range(0.76, 1.1), ry = range(0.07, 0.15), rv = range(0.18, 0.32);
+        folds(mass(u, y, v, ru, ry, rv), 7, true);
+        // Peel a thin streamer off one side of the skirt. Curl its tip
+        // back in toward the bank as the wind flattens it.
+        if ((streak || reach > 0.47) && i === (flip > 0 ? 0 : 3)) {
+          mass(u + 0.76 * ru, y, v * 1.16, 0.66 * ru, 0.57 * ry, 0.76 * rv);
+          mass(u + 1.22 * ru, y + 0.14 * ry, v, 0.46 * ru, 0.32 * ry, 0.47 * rv);
+        }
       }
     }
     const peak = range(-0.44, -0.04), across = range(-0.28, 0.28);
@@ -112,9 +134,15 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
     const body = mass(peak * 0.7, tall ? 0.32 : 0.39, across, range(0.29, 0.47), tall ? 0.35 : 0.46, range(0.51, 0.69));
     folds(body, sea ? 9 : 15);
     if (tall) {
+      // Some banks fork into twin peaks with a saddle catching shade
+      // between them. Others carry a single head over a lower shoulder.
+      const split = sea && rnd() < 0.45;
       folds(mass(peak, 0.66, across + range(-0.15, 0.15), range(0.32, 0.45), 0.27, range(0.41, 0.62)), 16);
-      // A lower tier climbs the side of the column into its crown.
-      folds(mass(peak + 0.32, 0.44, across * 0.65, range(0.28, 0.4), 0.31, 0.42), 12);
+      if (split) {
+        folds(mass(peak + 0.53, range(0.54, 0.65), across, range(0.33, 0.4), 0.31, 0.42), 12);
+      } else {
+        folds(mass(peak + 0.32, 0.44, across * 0.65, range(0.28, 0.4), 0.31, 0.42), 12);
+      }
     }
 
     // Staggered shoulders step down into the base. Adjacent banks in the

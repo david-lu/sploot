@@ -23,7 +23,9 @@
   const picture = new Picture(renderer, scene, camera, sun.position, '/', [
     { min: [-550, -150, -180], max: [550, 950, 180], shape: 'ball' },
     // A bank with many overlapping undersides, out of view for the wall tests.
-    { min: [2900, 1100, -450], max: [4100, 1610, 450], shape: 'heap' }
+    { min: [2900, 1100, -450], max: [4100, 1610, 450], shape: 'heap' },
+    // A single fold at cloud sea level, clear of the other tests.
+    { min: [2320, -100, -40], max: [2520, 100, 40], shape: 'ball' }
   ]);
   const wall = new THREE.Mesh(new THREE.PlaneGeometry(36, 110), new THREE.MeshBasicMaterial({ color: 0 }));
   wall.rotation.z = 0.2;
@@ -414,5 +416,36 @@
   // Require enough visible contrast that an empty frame cannot pass.
   const steady = differences(bank, bank, 1, 3) > 200 && flicker < 15 && crawl < 40 && gl.getError() === gl.NO_ERROR;
   output.textContent += `cloud paint in motion  ${steady ? 'PASS' : 'FAIL'}  ${flicker} changed pixels, ${crawl} after a one-pixel pan\n`;
+  // Isolate the low bank's own pigments. A neutral palette should stay
+  // neutral in the deepest fold, even under hard light.
+  camera.position.set(2420, 0, 260);
+  camera.quaternion.identity();
+  sun.position.set(0, 1, 0.5);
+  picture.clouds.customColours = true;
+  picture.clouds.setHaze(0, CLEAR.draw);
+  picture.lightSoftness = 0;
+  bounce(0);
+  function lowBank(deep, shade, mid, lit) {
+    [deep, shade, mid, lit].forEach((hex, i) => picture.clouds.custom[i].set(hex));
+    picture.light(sun, sky, 20);
+    return bankFrame();
+  }
+  const grey = lowBank('#aaaaaa', '#aaaaaa', '#aaaaaa', '#aaaaaa');
+  const neutral = brightnessAt(grey, 20, [1, 0, -1]);
+  const day = lowBank(CLEAR.cloudColDeep, CLEAR.cloudColShade, CLEAR.cloudColMid, CLEAR.cloudColLit);
+  const fold = brightnessAt(day, 20), crown = brightnessAt(day, 128);
+  const bankOK = Math.abs(neutral) < 4 && fold > 180 && crown > fold + 20 && gl.getError() === gl.NO_ERROR;
+  output.textContent += `low cloud shade  ${bankOK ? 'PASS' : 'FAIL'}  neutral red minus blue ${neutral.toFixed(1)}, fold ${fold.toFixed(1)}, crown ${crown.toFixed(1)}\n`;
+  // This close the smallest tufts are visible. Check that they move with
+  // the bank and that toggling Billows restores the same paint.
+  camera.setViewOffset(width, height, 1, 0, width, height);
+  const drift = differences(day, bankFrame(), 1, 3);
+  camera.clearViewOffset();
+  picture.clouds.setBillows(0);
+  const softened = differences(day, bankFrame(), 0, 3);
+  picture.clouds.setBillows(CLEAR.cloudBillows);
+  const restored = differences(day, bankFrame(), 0, 1);
+  const tuftsOK = drift < 40 && softened > 200 && restored < 10 && gl.getError() === gl.NO_ERROR;
+  output.textContent += `nearby folds  ${tuftsOK ? 'PASS' : 'FAIL'}  ${drift} changed pixels after pan, ${softened} with billows off, ${restored} after restore\n`;
   if (output.textContent.includes('FAIL')) throw new Error(output.textContent);
 </script>

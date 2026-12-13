@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { Color, Uniform } from 'three';
-import { CLEAR, SKIES, setSunHeight, skyLook, upgradeLighting } from '../src/looks';
+import { CLEAR, PALETTE_REV, SKIES, setSunHeight, skyLook, upgradeLighting } from '../src/looks';
 import { hourlySky, PaintedSky, SKY_COLOURS } from '../src/paintsky';
 
 describe('sky palettes', () => {
   it('pairs the Clear day cloud swatches with blue across the entire sky', () => {
     expect(CLEAR).toMatchObject({
-      cloudColLit: '#fffefa', cloudColMid: '#f0f6ff', cloudColShade: '#e5f0ff', cloudColDeep: '#b2c7f0',
+      cloudColLit: '#fffdf3', cloudColMid: '#ecf1ef', cloudColShade: '#d8e7f1', cloudColDeep: '#acc5de',
     });
     const sky = skyLook(CLEAR.sunHeight);
     for (const key of SKY_COLOURS) {
@@ -32,12 +32,12 @@ describe('sky palettes', () => {
 
   it('adds missing colours to saved presets and respects custom colours and the saved sun height', () => {
     for (const [cloudPalette, look] of Object.entries(SKIES)) {
-      const saved: Record<string, unknown> = { ...look, cloudPalette, fov: 74 };
+      const saved: Record<string, unknown> = { ...look, cloudPalette, cloudRev: PALETTE_REV, fov: 74 };
       delete saved.skySingle;
       for (const key of SKY_COLOURS) delete saved[key];
       const custom = { ...saved, sunHeight: 5, skySingle: true, skyHorizon: '#543210', skyMid: '#000000' };
       upgradeLighting(saved);
-      expect(saved).toEqual({ ...look, cloudPalette, fov: 74 });
+      expect(saved).toEqual({ ...look, cloudPalette, cloudRev: PALETTE_REV, fov: 74 });
       const expected = { ...skyLook(5, cloudPalette), ...custom };
       upgradeLighting(custom);
       upgradeLighting(custom);

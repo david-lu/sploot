@@ -356,6 +356,11 @@
     }
     const beta = 1.5e-5 * day.haze;
     const clear = hazeSample(0, 1), even = hazeSample(beta, 0), painted = hazeSample(beta, day.hazeShadows);
+    picture.setLightAndShade({ ...day, hazeLiftLimit: 0 });
+    const capped = hazeSample(beta, day.hazeShadows);
+    picture.setLightAndShade(day);
+    const lift = ['wall', 'cast'].map(k => brightness(painted[k]) - brightness(capped[k]));
+    output.textContent += `${lift.every(v => v > 1) ? 'PASS' : 'FAIL'}  haze lift limit on wall and cast shadow  ${lift.map(Math.round)}\n`;
     const loss = s => warmth(clear.sun) - warmth(s.sun);
     const pass = loss(even) > 10 && loss(painted) > 0 && loss(painted) < 0.75 * loss(even)
       && ['wall', 'cast'].every(k => brightness(painted[k]) > brightness(even[k]) + 2
@@ -393,7 +398,41 @@
     picture.light(sun, sky, 10);
     roof.material.color.set('#606060');
     picture.skyShadows.value = false;
+    const meterHeight = camera.position.y;
     const nearOff = sampleShade(60), farOff = sampleShade(780);
+    // The palette changes the two light sources independently. Local shadows
+    // should receive the chosen bounce even with the sky blend turned off.
+    function colourLight(sunlightMix, ambientBounceMix) {
+      picture.setLightColours({ sunlightColour: '#ffaf59', sunlightMix, ambientBounceColour: '#8ab8ff', ambientBounceMix });
+      camera.position.y = meterHeight;
+      picture.light(sun, sky, 20);
+      const probe = sky.sh.getIrradianceAt(new THREE.Vector3(0, 1, 0), new THREE.Vector3());
+      return { ...sampleShade(60), probe, beam: sun.color.clone(), exposure: picture.exposure };
+    }
+    const natural = colourLight(0, 0), direct = colourLight(1, 0), bounce = colourLight(0, 1);
+    const pair = colourLight(1, 1), reset = colourLight(0, 0);
+    const level = new THREE.Vector3(0.2126, 0.7152, 0.0722);
+    const energy = s => new THREE.Vector3(...s.beam.toArray()).dot(level) + s.probe.dot(level);
+    const independent = natural.probe.equals(direct.probe) && natural.beam.equals(bounce.beam)
+      && [direct, bounce, pair].every(s => Math.abs(s.exposure - natural.exposure) < 1e-5
+        && Math.abs(energy(s) - energy(natural)) < 1e-5)
+      && warmth(direct.sun) > warmth(natural.sun) + 20 && matches(natural.sun, reset.sun);
+    output.textContent += `${independent ? 'PASS' : 'FAIL'}  independent sunlight and ambient bounce with stable exposure\n`;
+    for (const kind of ['wall', 'cast']) {
+      const colours = [natural, direct, bounce, pair, reset].map(s => warmth(s[kind]));
+      const pass = matches(natural[kind], direct[kind]) && matches(bounce[kind], pair[kind])
+        && matches(natural[kind], reset[kind]) && colours[2] < colours[0] - 20;
+      output.textContent += `${pass ? 'PASS' : 'FAIL'}  ${kind} shadow warmth with natural, sunlight, bounce, both and reset  ${colours.map(Math.round)}\n`;
+    }
+    picture.setLightAndShade({ ...day, sunIntensity: 0.5 });
+    const dimSun = colourLight(0, 0);
+    picture.setLightAndShade({ ...day, sunIntensity: 1.75 });
+    const brightSun = colourLight(0, 0);
+    picture.setLightAndShade(day);
+    colourLight(0, 0);
+    const beamOnly = brightness(brightSun.sun) > brightness(dimSun.sun) + 10
+      && dimSun.probe.equals(brightSun.probe) && Math.abs(dimSun.exposure - brightSun.exposure) < 1e-5;
+    output.textContent += `${beamOnly ? 'PASS' : 'FAIL'}  sun intensity changes direct light with stable exposure and ambient light\n`;
     // At one quarter of the ramp, smooth haze lifts less than linear haze.
     // A blue sky should still leave neutral concrete neutral in both cases.
     const curve = { enabled: true, range: 3120, blend: 'step', keys: [
@@ -420,6 +459,25 @@
     const sameFraction = sampleShade(60 + (780 - 60) * (1500 - 60) / (20000 - 60));
     LOCAL_SHADOW_FADE.value = 780;
     const nearOn = sampleShade(60), middle = sampleShade(420), full = sampleShade(780);
+    picture.setLightAndShade({ ...day, localShadowDepth: 1 });
+    const deep = sampleShade(60), deepFar = sampleShade(780);
+    const depth = matches(deep.sun, nearOn.sun) && ['wall', 'cast'].every(k =>
+      brightness(deep[k]) < brightness(nearOn[k]) - 3 && matches(deepFar[k], full[k]));
+    output.textContent += `${depth ? 'PASS' : 'FAIL'}  local depth changes nearby shadows only\n`;
+    picture.setLightAndShade({ ...day, localShadowStart: 500 });
+    const delayed = sampleShade(420), end = sampleShade(780);
+    const later = ['wall', 'cast'].every(k => matches(delayed[k], nearOn[k]) && matches(end[k], full[k]));
+    output.textContent += `${later ? 'PASS' : 'FAIL'}  shadow fade start delays the transition and preserves its endpoint\n`;
+    picture.lightSkyBlend.value = 1;
+    picture.setLightAndShade({ ...day, localShadowStart: 500, lightSkyFade: 300 });
+    const fast = sampleShade(420);
+    picture.setLightAndShade({ ...day, localShadowStart: 500, lightSkyFade: 2000 });
+    const slow = sampleShade(420);
+    const lightDistance = !matches(fast.sun, slow.sun) && ['wall', 'cast'].every(k =>
+      matches(fast[k], delayed[k]) && matches(slow[k], delayed[k]));
+    output.textContent += `${lightDistance ? 'PASS' : 'FAIL'}  independent light blend distance before shadows start to fade\n`;
+    picture.lightSkyBlend.value = 0;
+    picture.setLightAndShade(day);
     picture.painted.setColours({ ...day, skyMid: '#ed9772' }, true);
     picture.light(sun, sky, 10);
     const warm = sampleShade(780);
@@ -479,6 +537,17 @@
     }
     const sameRay = matches(wallAt(1000, false), wallAt(0, false));
     const high = wallAt(1000, true), low = wallAt(0, true);
+    picture.setLightAndShade({ ...day, skyShadowFill: 0 });
+    const noFill = wallAt(0, true);
+    output.textContent += `${brightness(noFill) < brightness(low) - 3 ? 'PASS' : 'FAIL'}  sky shadow fill lifts dark material\n`;
+    roof.material.color.set('#eeeeee');
+    picture.setLightAndShade({ ...day, skyShadowContrast: 0.1 });
+    const flat = wallAt(1000, true);
+    picture.setLightAndShade({ ...day, skyShadowContrast: 0.9 });
+    const strong = wallAt(1000, true);
+    output.textContent += `${brightness(strong) < brightness(flat) - 3 ? 'PASS' : 'FAIL'}  sky shadow contrast deepens bright material\n`;
+    picture.setLightAndShade(day);
+    roof.material.color.set('#606060');
     picture.skyShadowDarkenFactor.value = 0.75;
     const darkLow = wallAt(0, true);
     picture.skyShadowDarkenFactor.value = 0;
@@ -501,9 +570,24 @@
   renderer.shadowMap.enabled = sun.castShadow = true;
   Object.assign(sun.shadow.camera, { left: -8, right: 8, top: 8, bottom: -8, near: -5, far: 6 });
   sun.shadow.camera.updateProjectionMatrix();
-  for (const [name, preset] of Object.entries(SKIES)) {
+  function useLook(preset) {
+    // All samples face the same way relative to the sun. Keep the beam in
+    // the camera's X/Y plane so the box lands on the same strip of roof.
     const up = THREE.MathUtils.degToRad(preset.sunHeight);
     skySun.set(Math.cos(up), Math.sin(up), 0);
+    picture.setLightColours(preset);
+    picture.setLightAndShade(preset);
+    picture.tone.punch = preset.punch;
+    picture.tone.setGrade(preset.gradeBright, preset.gradeContrast, preset.gradeSat, preset.gradeTint, preset.gradeTintAmount);
+    picture.clouds.setHaze(1.5e-5 * preset.haze, preset.draw);
+    picture.clouds.setShadowHaze(preset.hazeShadows);
+    picture.setHazeProfile(preset.hazeProfile);
+    LOCAL_SHADOW_FADE.value = preset.localShadowFade;
+    LOCAL_SHADOW_OPACITY.value = preset.localShadowOpacity;
+    picture.skyShadows.value = preset.matchShadowsToSky;
+    picture.lightSkyBlend.value = preset.lightSkyBlend;
+    picture.skyShadowDarkenFactor.value = preset.skyShadowDarkenFactor;
+    picture.shadowByHeight.value = preset.shadowByHeight;
     picture.painted.setColours(preset, false);
     picture.skyLightScale = preset.skyFill;
     picture.lightSoftness = preset.lightSoftness;
@@ -512,7 +596,60 @@
     sun.shadow.intensity = preset.shadows ? preset.shadowStrength : 0;
     picture.light(sun, sky, 20);
     sun.position.copy(picture.shadowDir);
+  }
+  // At a shallow angle to the sun a wall gains much less light than a roof.
+  // Keep the same concrete in view and rotate just the normal through that edge.
+  {
+    const day = SKIES['Clear day'];
+    const rotation = roof.quaternion.clone();
+    roof.material.color.set(day.buildingTint).multiplyScalar(day.buildingLight * 0.34);
     caster.castShadow = false;
+    camera.up.set(0, 1, 0);
+    camera.position.set(0, 620, 0);
+    useLook(day);
+    for (const distance of [4, (60 + day.localShadowFade) / 2, day.localShadowFade]) {
+      frameRoof(distance);
+      camera.position.set(0, 620, 0);
+      roof.position.set(distance * Math.SQRT1_2, 620 + distance * Math.SQRT1_2, 0);
+      camera.lookAt(roof.position);
+      roof.quaternion.copy(camera.quaternion);
+      const toLocal = roof.quaternion.clone().invert();
+      const levels = [0, 1 / 12, 0.25, 0.6].map(facing => {
+        const n = new THREE.Vector3(facing, 0, Math.sqrt(1 - facing * facing)).applyQuaternion(toLocal);
+        const normals = roof.geometry.attributes.normal;
+        for (let i = 0; i < normals.count; ++i) normals.setXYZ(i, n.x, n.y, n.z);
+        normals.needsUpdate = true;
+        const pixels = frame(false, false);
+        let total = 0;
+        for (let y = 96; y < 104; ++y) for (let x = 156; x < 164; ++x) {
+          const i = 4 * (320 * y + x);
+          total += brightness(pixels.subarray(i, i + 3));
+        }
+        return total / 64;
+      });
+      const pass = levels.every((v, i) => !i || v > levels[i - 1] + 1);
+      output.textContent += `${pass ? 'PASS' : 'FAIL'}  Clear day grazing light at ${distance} m  ${levels.map(v => v.toFixed(1))}\n`;
+    }
+    roof.position.set(0, 0, 0);
+    roof.quaternion.copy(rotation);
+    roof.geometry.computeVertexNormals();
+    roof.material.color.set('#b9aa92');
+    camera.position.set(0, 4, 0);
+    camera.up.set(0, 0, -1);
+    camera.lookAt(0, 0, 0);
+    frameRoof(4);
+  }
+  for (const [name, preset] of Object.entries(SKIES)) {
+    useLook(preset);
+    caster.castShadow = false;
+    // Keep the material and metering fixed as we move from local colour
+    // through the blend to the point where the shade is entirely sky.
+    const distances = [4, (60 + preset.localShadowFade) / 2, preset.localShadowFade];
+    const values = distances.map(sampleShade).map(s => brightness(s.sun) - brightness(s.wall));
+    const distinct = values[0] > 15 && values.every(v => v > 8);
+    output.textContent += `${distinct ? 'PASS' : 'FAIL'}  ${name} wall contrast at ${distances.join(', ')} m  ${values.map(Math.round)}\n`;
+    frameRoof(4);
+    roof.geometry.computeVertexNormals();
     picture.shadowsStale = true;
     const plain = frame(false, false), actor = frame(true, false);
     caster.castShadow = true;
@@ -537,6 +674,7 @@
     const pass = a > 20 && b > 10 && Math.abs(zero) < 2;
     output.textContent += `${pass ? 'PASS' : 'FAIL'}  ${name} roof contrast (actor, building, off)  ${[a, b, zero].map(Math.round).join(', ')}\n`;
   }
+  useLook({ ...SKIES['Clear day'], sunlightMix: 0, ambientBounceMix: 0 });
   // Compare the same 6 x 6 patch with the actor shadow off and on.
   function shadowDrop(plain, actor, y) {
     const w = gl.drawingBufferWidth, cy = Math.round(y * gl.drawingBufferHeight / 200);
@@ -608,6 +746,30 @@
     const [top, shaded] = ledgeShadow(1), [, lit] = ledgeShadow(-1);
     const pass = top > 20 && Math.abs(shaded) < 2 && lit > 20;
     output.textContent += `${pass ? 'PASS' : 'FAIL'}  actor shadow on ledge top, shaded wall and lit wall  ${[top, shaded, lit].map(Math.round).join(', ')}\n`;
+    // Move the distant cloud's shadow over the ledge. The wall already
+    // faces away from the light and must keep its original local hue.
+    ledgeShadow(1);
+    const clear = frame(false, false);
+    const cloud = picture.cloudShadows;
+    const offset = new THREE.Vector3(-950, -950, -1050);
+    for (const key of ['puffMin', 'puffMax']) cloud.u(key).value.add(offset);
+    const overcast = frame(false, false);
+    picture.setLightAndShade({ ...SKIES['Clear day'], cloudShadowStrength: 0 });
+    const noCloud = frame(false, false);
+    picture.setLightAndShade({ ...SKIES['Clear day'], cloudShadowStrength: 1 });
+    const denseCloud = frame(false, false);
+    picture.setLightAndShade(SKIES['Clear day']);
+    const cloudControl = Math.abs(shadowDrop(clear, noCloud, 108)) < 2 && shadowDrop(overcast, denseCloud, 108) > 5;
+    output.textContent += `${cloudControl ? 'PASS' : 'FAIL'}  cloud shadow strength on sunlit concrete\n`;
+    picture.setLightColours({ ...SKIES['Clear day'], sunlightColour: '#ffac68', sunlightMix: 1, ambientBounceMix: 0 });
+    picture.light(sun, sky, 20);
+    const warm = frame(false, false);
+    const drop = shadowDrop(clear, overcast, 108), change = shadowDrop(overcast, warm, 88);
+    const stable = drop > 5 && Math.abs(change) < 3;
+    output.textContent += `${stable ? 'PASS' : 'FAIL'}  cloud over shaded wall, roof shadow ${drop.toFixed(1)}, wall change ${change.toFixed(1)}\n`;
+    for (const key of ['puffMin', 'puffMax']) cloud.u(key).value.sub(offset);
+    picture.setLightColours(SKIES['Clear day']);
+    picture.light(sun, sky, 20);
   }
   // Both towers are behind the camera. Only the first intersects the small
   // shadow map. Check the actual submissions when both maps refresh together.

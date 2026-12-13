@@ -78,9 +78,10 @@ export class ActorShadows {
 
 export const ACTOR_SHADOW_GLSL = /* glsl */ `
   uniform highp sampler2DShadow tPlayer;
-  uniform sampler2D tPlayerMask;
   uniform mat4 playerViewProj, soldierViewProj;
-  uniform float playerOn, playerBias, soldiersOn;
+  uniform float playerOn, playerBias, soldiersOn, sunShare;
+  #ifndef SOAR_CITY_SURFACE
+  uniform sampler2D tPlayerMask;
   uniform highp sampler2DShadow tCityNear, tCityWide;
   uniform mat4 cityNearMatrix, cityWideMatrix;
   uniform float cityNearBias, cityWideBias;
@@ -101,6 +102,7 @@ export const ACTOR_SHADOW_GLSL = /* glsl */ `
     }
     return 1.0;
   }
+  #endif
 
   // Five contiguous texels per axis, with fractional coverage at both
   // ends. Pair adjacent comparisons in hardware for nine taps in total.
@@ -109,7 +111,9 @@ export const ACTOR_SHADOW_GLSL = /* glsl */ `
     if (any(lessThan(sc, vec3(0.0))) || any(greaterThan(sc, vec3(1.0)))) return 1.0;
     // The character shader already shades her face and clothing. Skip her
     // own projection here, leaving other figures free to shadow her.
-    if (texelFetch(tPlayerMask, ivec2(gl_FragCoord.xy), 0).r > 0.5) return 1.0;
+    #ifndef SOAR_CITY_SURFACE
+      if (texelFetch(tPlayerMask, ivec2(gl_FragCoord.xy), 0).r > 0.5) return 1.0;
+    #endif
     float size = float(textureSize(tPlayer, 0).x);
     vec2 centre = clamp(sc.xy * (0.5 * size), 2.5, 0.5 * size - 2.5);
     vec2 f = fract(centre - 0.5);

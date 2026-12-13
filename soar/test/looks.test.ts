@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { CLEAR, CLOUD_KEYS, SKIES, lookColours, upgradeLighting } from '../src/looks';
+import { CLEAR, SKIES, lookColours, upgradeLighting } from '../src/legacyLooks';
+import { CLOUD_KEYS } from '../src/lookColours';
 
 // Actual saved values, independent of how the current presets are tuned.
 const oldStorm = {
@@ -9,7 +10,7 @@ const oldStorm = {
   cloudColShade: '#b4c0e2', cloudColDeep: '#98a4cb', cloudBounceColour: '#dfdedd',
   skyFill: 3.2, shadowColour: 1.5, shadowTint: '#a6a8f0', shadowTintAmount: 1, shadowEven: 1,
 };
-describe('saved lighting', () => {
+describe('saved lighting up to palette revision 2', () => {
   it('updates Clear day clouds and glow once, preserving individual colour edits', () => {
     const previous = {
       ...CLEAR, cloudPalette: 'Clear day', cloudRev: 1, skyGlow: '#fff6db',
@@ -164,6 +165,19 @@ describe('saved lighting', () => {
         upgradeLighting(custom);
         expect(custom).toEqual({ ...saved, ...edit });
       }
+    }
+  });
+
+  it('keeps original lighting on old saves and round-trips custom sunlight and bounce independently', () => {
+    for (const [cloudPalette, preset] of Object.entries(SKIES)) {
+      const saved: Record<string, unknown> = { ...preset, cloudPalette };
+      for (const k of ['sunlightColour', 'sunlightMix', 'ambientBounceColour', 'ambientBounceMix']) delete saved[k];
+      upgradeLighting(saved);
+      expect(saved).toEqual({ ...preset, cloudPalette, sunlightMix: 0, ambientBounceMix: 0 });
+      const custom = { sunlightColour: '#ffbd77', sunlightMix: 0.72, ambientBounceColour: '#cbc1ff', ambientBounceMix: 0.35 };
+      Object.assign(saved, custom);
+      upgradeLighting(saved);
+      expect(saved).toMatchObject(custom);
     }
   });
 

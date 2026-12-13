@@ -25,9 +25,10 @@ import { Panel } from './panel';
 import { HAZE_BETA, validHazeProfile, type HazeProfile } from './haze';
 import { hazePanel } from './hazePanel';
 import { BRUSHWORK } from './brushstroke';
-import { CLEAR, HOUR_KEYS, type Look, setSunHeight, SKIES, skyLook, upgradeLighting } from './looks';
+import { applyLook, CLEAR, currentLook, HOUR_KEYS, type Look, PALETTE_REV, setSunHeight, SKIES, skyLook, upgradeLighting } from './looks';
 import type { SkyPalette } from './paintsky';
-import { LOCAL_SHADOW_FADE, LOCAL_SHADOW_OPACITY, SHADOW_FROM } from './shadowColour';
+import { LOCAL_SHADOW_FADE, LOCAL_SHADOW_OPACITY } from './shadowColour';
+import { LIGHT_KNOBS, lightPanel } from './lightPanel';
 import { City, SATURATION as BUILDING_SATURATION } from './city';
 import { CitySolid } from './solid';
 import { EDGE_LAYER, SEE_THROUGH_LAYER, Picture, createRenderer } from './takram';
@@ -609,8 +610,8 @@ function steerAxes(): [Vec3, Vec3] {
 const KEPT_ACROSS = new Set(['sick', 'help', 'anim', 'hud', 'fps', 'detail', 'draw', 'fov', 'sharp', 'shadows', 'shadowReach', 'sound', 'volume', 'shake', 'arrows', 'wispDraw']);
 const options = (() => {
   const o = {
-    ...CLEAR, cloudPalette: 'Clear day', cloudRev: 2, shadowRev: 1, edgeRev: 1, skyRev: 2, buildingRev: 2, air: 12,
-    hazeProfile: null as HazeProfile | null,
+    ...CLEAR, cloudPalette: 'Clear day', cloudRev: PALETTE_REV, shadowRev: 1, edgeRev: 1, skyRev: 2, buildingRev: 2, air: 12,
+    customHaze: null as HazeProfile | null,
     sick: false, help: true, anim: false, hud: true, fps: false, where: false,
     fov: 62, sound: true, volume: 0.8, shake: true,
   };
@@ -631,6 +632,7 @@ const options = (() => {
     }
     Object.assign(o, saved);
     if (!validHazeProfile(o.hazeProfile)) o.hazeProfile = null;
+    if (!validHazeProfile(o.customHaze)) o.customHaze = null;
     // (The shade lighter than it was kept: once, over what was saved before.)
     if (saved.skyRev !== 2) { if (saved.skyFill === undefined || saved.skyFill === 2.2) o.skyFill = 3.2; o.skyRev = 2; }
     // (The buildings paler and less coloured than they were kept: once, over what was saved before.)
@@ -639,13 +641,16 @@ const options = (() => {
   return o;
 })();
 /** What each of a look's settings is called in the panel (to show a picked one's values in their knobs). */
-const SKY_KNOBS: Record<keyof Look, string> = {
+const SKY_KNOBS: Record<Exclude<keyof Look, 'hazeProfile'>, string> = {
+  ...LIGHT_KNOBS,
   draw: 'Draw distance', paintedWalls: 'Painted buildings', brushwork: 'Brushwork', paintFilter: 'Paint filter',
   washWidth: 'Wash width', washStrength: 'Wash strength',
   paintFrom: 'Paint from', detail: 'Building detail', buildingLight: 'Building brightness',
   buildingTint: 'Building tint', buildingSat: 'Building saturation', exposureComp: 'Exposure compensation',
   autoExposure: 'Auto exposure', manualExposure: 'Fixed exposure', bloomOn: 'Bloom on',
   bloom: 'Bloom', punch: 'Film look', skyFill: 'Sky light',
+  sunlightColour: 'Sunlight colour', sunlightMix: 'Sunlight mix',
+  ambientBounceColour: 'Ambient bounce colour', ambientBounceMix: 'Ambient bounce mix',
   shadowEven: 'Even shadows', ao: 'Ambient occlusion', aoRadius: 'Occlusion radius',
   sharp: 'Sharpness',
   edges: 'Building edges', edgeDebug: 'Red debug lines', edgeWidth: 'Line width',
@@ -673,9 +678,9 @@ const SKY_KNOBS: Record<keyof Look, string> = {
   shadowStrength: 'Shadow strength', lightSoftness: 'Light softness', shadowReach: 'Shadow reach',
   wispDraw: 'Wisp distance', arrows: 'Flow tubes',
 };
-const SKY_KEYS = Object.keys(SKY_KNOBS) as (keyof Look)[];
+const SKY_KEYS = Object.keys(SKY_KNOBS) as (keyof typeof SKY_KNOBS)[];
 /** The look that's set, if it's one of those as it stands ('': none of them). */
-const skyNow = () => options.hazeProfile?.enabled ? '' : Object.keys(SKIES).find((n) => SKY_KEYS.every((k) => options[k] === SKIES[n][k])) ?? '';
+const skyNow = () => currentLook(options);
 
 function lightWorld(dt = 0) {
   picture.light(sun, skyLight, dt, sunNear);
@@ -685,6 +690,7 @@ function lightWorld(dt = 0) {
 }
 const gradientPickers: HTMLInputElement[] = [];
 const skyBlendControls: HTMLInputElement[] = [];
+let syncLightPanel: () => void;
 /** The options as they stand, put to work (and kept). */
 function applyOptions() {
   cam.mode = options.sick ? 'body' : 'path';
@@ -701,6 +707,9 @@ function applyOptions() {
   // AgX's look (0: its flat base, 1: Punchy) and the sky's light, stronger than takram's (open, blue shade).
   picture.tone.punch = options.punch;
   picture.skyLightScale = options.skyFill;
+  syncLightPanel();
+  picture.setLightAndShade(options);
+  picture.setLightColours(options);
   picture.lightSoftness = options.lightSoftness;
   sun.shadow.intensity = sunNear.shadow.intensity = options.shadows ? options.shadowStrength : 0;
   picture.shadowEven = options.shadowEven;
@@ -774,8 +783,7 @@ let mouseLook: HTMLInputElement;
   // (First of all, as sploot's panel has its presets: a whole look to pick.)
   const preset = panel.section('Preset');
   panel.choice(preset, { label: 'Look', tip: 'Set the full picture, including sky colours, pencil lines, cloud brushwork, lighting and updrafts. Camera, readouts and sound stay as you set them.', value: skyNow(), choices: Object.keys(SKIES), set: (name) => {
-    Object.assign(options, SKIES[name], { cloudPalette: name });
-    if (options.hazeProfile) options.hazeProfile.enabled = false;
+    applyLook(options, name);
     showHaze();
     for (const k of SKY_KEYS) panel.show(SKY_KNOBS[k], SKIES[name][k]);
     applyOptions();
@@ -882,7 +890,7 @@ let mouseLook: HTMLInputElement;
   skyBlendControls.push(
     panel.slider(heavens, {
       label: SKY_KNOBS.localShadowFade, value: options.localShadowFade, min: 100, max: 20000, step: 20, suffix: ' m',
-      tip: `Shadows are fully local up to ${SHADOW_FROM} m and fully sky-coloured at this distance. Raise it to keep local colour farther away.`,
+      tip: 'Shadows reach the full sky colour here. Set Shadow fade start in Light and shade to control where the transition begins.',
       set: (v) => { options.localShadowFade = v; applyOptions(); },
     }),
     panel.percentSlider(heavens, {
@@ -905,6 +913,7 @@ let mouseLook: HTMLInputElement;
   panel.number(heavens, { label: SKY_KNOBS.glareBloom, tip: 'Looking toward the sun: how strong the bloom round it over the picture is', value: options.glareBloom, min: 0, max: 3, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.glareBloom = v; applyOptions(); } });
   panel.number(heavens, { label: SKY_KNOBS.glareWash, tip: 'Looking straight into the sun: how much the whole picture is washed out', value: options.glareWash, min: 0, max: 2, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.glareWash = v; applyOptions(); } });
   panel.number(heavens, { label: SKY_KNOBS.glareGhosts, tip: 'How strong the faint rings strung across the picture from the sun are', value: options.glareGhosts, min: 0, max: 4, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.glareGhosts = v; applyOptions(); } });
+  syncLightPanel = lightPanel(panel, options, applyOptions);
   const showHaze = hazePanel(panel, options, applyOptions);
   const clouds = panel.section('Clouds');
   // (takram's volumetric clouds, shaped by soar's own: the caps over the updrafts, the heaps, the sea below.)
@@ -943,12 +952,32 @@ let mouseLook: HTMLInputElement;
   panel.number(clouds, { label: SKY_KNOBS.cloudDensity, tip: 'How thick the clouds are: denser, more solid and darker in their shade', value: options.cloudDensity, min: 0.2, max: 3, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudDensity = v; applyOptions(); } });
   const light = panel.section('Lighting');
   const deg = (v: number) => `${Math.round(v)}°`;
-  panel.number(light, { label: SKY_KNOBS.sunHeight, tip: 'Lower sun lights clouds from the side. Cast shadows lengthen down to 16° and stay visible through dusk.', value: options.sunHeight, min: -8, max: 90, step: 1, reset: 60, format: deg, set: (v) => {
+  panel.number(light, { label: SKY_KNOBS.sunHeight, tip: 'Lower sun lights clouds from the side. Cast shadows lengthen down to 16° and stay visible through dusk.', value: options.sunHeight, min: -8, max: 90, step: 1, reset: CLEAR.sunHeight, format: deg, set: (v) => {
     setSunHeight(options, v);
     for (const k of HOUR_KEYS) panel.show(SKY_KNOBS[k], options[k]);
     applyOptions();
   } });
-  panel.number(light, { label: SKY_KNOBS.sunTurn, tip: 'Which way the sun is, round the horizon (degrees)', value: options.sunTurn, min: 0, max: 360, step: 1, reset: 0, format: deg, set: (v) => { options.sunTurn = v; applyOptions(); } });
+  panel.number(light, { label: SKY_KNOBS.sunTurn, tip: 'Which way the sun is, round the horizon (degrees)', value: options.sunTurn, min: 0, max: 360, step: 1, reset: CLEAR.sunTurn, format: deg, set: (v) => { options.sunTurn = v; applyOptions(); } });
+  function lightColour(colour: 'sunlightColour' | 'ambientBounceColour', mix: 'sunlightMix' | 'ambientBounceMix', tip: string) {
+    panel.colour(light, {
+      label: SKY_KNOBS[colour], value: options[colour], tip,
+      set: v => {
+        options[colour] = v;
+        if (options[mix] === 0) {
+          options[mix] = 0.5;
+          panel.show(SKY_KNOBS[mix], options[mix]);
+        }
+        applyOptions();
+      },
+    });
+    panel.percentSlider(light, {
+      label: SKY_KNOBS[mix], value: options[mix],
+      tip: 'Blend from the natural light at this hour to the chosen colour, keeping the light level.',
+      set: v => { options[mix] = v; applyOptions(); },
+    });
+  }
+  lightColour('sunlightColour', 'sunlightMix', 'Colour of direct sunlight on buildings and characters. The sky and clouds keep their own colours.');
+  lightColour('ambientBounceColour', 'ambientBounceMix', 'Colour of the indirect light that fills local shadows. Distant sky shadows still follow the sky.');
   panel.toggle(light, { label: SKY_KNOBS.shadows, tip: 'Shadows cast by buildings, clouds and characters', value: options.shadows, set: (v) => { options.shadows = v; applyOptions(); } });
   const percent = {
     min: 0, max: 1, step: 0.01, format: (v: number) => `${Math.round(v * 100)}%`,

@@ -5,10 +5,11 @@ import { BlendFunction, BloomEffect, Effect, EffectAttribute, EffectComposer, Ef
 import { AerialPerspectiveEffect, PrecomputedTexturesLoader, SkyLightProbe, SunDirectionalLight } from '@takram/three-atmosphere';
 import { Ellipsoid } from '@takram/three-geospatial';
 import type { Cloud } from './world';
+import type { Look } from './looks';
 import { CloudField, CloudShadowEffect, CloudsEffect } from './cloudvol';
 import { HAZE_GLSL, HazeBlur, type HazeProfile } from './haze';
 import { FADE_FROM, FADE_TO, PAINTED_SKY_GLSL, PaintedSky, paintedCards } from './paintsky';
-import { bindShadowSky, SHADOW_UNIFORMS } from './shadowColour';
+import { bindShadowSky, LIGHT_AND_SHADE, SHADOW_UNIFORMS } from './shadowColour';
 
 // The camera can approach a wall within centimetres while another facade is kilometres away.
 // Logarithmic depth keeps the windows and floor slabs separated across that range.
@@ -183,6 +184,12 @@ export class Picture {
    * blue). An artistic fill, kept the sky's colour.
    */
   skyLightScale = 3.2;
+  private sunIntensity = LIGHT_AND_SHADE.sunIntensity;
+  private readonly hazeLiftLimit = new THREE.Uniform(LIGHT_AND_SHADE.hazeLiftLimit);
+  private readonly sunlight = new THREE.Vector3();
+  private readonly bounce = new THREE.Vector3();
+  private sunlightMix = 0;
+  private bounceMix = 0;
   /** Diffuse light in the shade and the breadth of the clouds’ transition into sun (0–1). */
   lightSoftness = 0;
   /** How far the sky's light is the same on every face (1: one colour of shadow, a wall's and a cast one's alike; 0: by the way each faces, as it measures). */
@@ -279,6 +286,7 @@ export class Picture {
     this.painted.share(this.clouds.uniforms);
     for (const [name, uniform] of Object.entries(this.clouds.haze.uniforms)) aerialUniforms.set(name, uniform);
     aerialUniforms.set('soarHazeBeta', this.clouds.uniforms.get('hazeBeta')!);
+    aerialUniforms.set('soarHazeLiftLimit', this.hazeLiftLimit);
     for (const [k, v] of [['soarLightHaze', 1], ['soarExtraHaze', 0], ['soarDaylight', 1], ['soarFadeFrom', 4000], ['soarFadeTo', 6000]] as const)
       aerialUniforms.set(k, new THREE.Uniform(v));
     this.composer.addPass(new EffectPass(camera, this.ao, this.cloudShadows, this.aerial));
@@ -343,6 +351,61 @@ export class Picture {
     this.player.at.set(x, y, z);
     this.player.on = on;
     this.soldiersOn = soldiers;
+  }
+
+  setLightAndShade(look: typeof LIGHT_AND_SHADE) {
+    this.sunIntensity = look.sunIntensity;
+    this.cloudShadows.u('cloudShade').value = look.cloudShadowStrength;
+    this.hazeLiftLimit.value = look.hazeLiftLimit;
+    for (const key of ['localShadowDepth', 'localShadowStart', 'lightSkyFade', 'skyShadowContrast', 'skyShadowFill'] as const) {
+      SHADOW_UNIFORMS[key].value = look[key];
+    }
+  }
+
+  setLightColours(look: Pick<Look, 'sunlightColour' | 'sunlightMix' | 'ambientBounceColour' | 'ambientBounceMix'>) {
+    // A swatch supplies hue and saturation. The current hour supplies luminance.
+    const unit = (hex: string, out: THREE.Vector3) => {
+      const c = new THREE.Color(hex);
+      out.set(c.r, c.g, c.b);
+      const value = out.dot(LUMA);
+      if (value > 0) out.divideScalar(value);
+      else out.setScalar(1);
+    };
+    unit(look.sunlightColour, this.sunlight);
+    unit(look.ambientBounceColour, this.bounce);
+    this.sunlightMix = THREE.MathUtils.clamp(look.sunlightMix, 0, 1);
+    this.bounceMix = THREE.MathUtils.clamp(look.ambientBounceMix, 0, 1);
+  }
+
+  /** Recolour the two light sources after exposure, dusk fill and the cloud palette are settled. */
+  private colourLights(sun: THREE.DirectionalLight, sky: THREE.LightProbe) {
+    const gain = SHADOW_UNIFORMS.localBounceGain.value;
+    gain.setScalar(1);
+    if (!this.sunlightMix && !this.bounceMix) return;
+
+    // City materials darken a reference sunlit colour to make local shadows.
+    // Keep its original hue in shade until the user chooses a bounce colour.
+    const beam = this.shadowDir.y * sun.intensity;
+    const level = (out: THREE.Vector3) => {
+      sky.sh.getIrradianceAt(UP, out);
+      return out.addScaledVector(TMP.set(sun.color.r, sun.color.g, sun.color.b), beam);
+    };
+    level(gain);
+    const tint = (v: THREE.Vector3, hue: THREE.Vector3, amount: number) => {
+      const value = v.dot(LUMA);
+      v.multiplyScalar(1 - amount).addScaledVector(hue, value * amount);
+    };
+    if (this.bounceMix) {
+      // Recolour each signed harmonic so the probe keeps its directional shading.
+      for (const c of sky.sh.coefficients) tint(c, this.bounce, this.bounceMix);
+      tint(gain, this.bounce, this.bounceMix);
+    }
+    if (this.sunlightMix) {
+      const v = TMP.set(sun.color.r, sun.color.g, sun.color.b);
+      tint(v, this.sunlight, this.sunlightMix);
+      sun.color.setRGB(v.x, v.y, v.z);
+    }
+    gain.divide(level(SKY_UP).max(TMP.setScalar(1e-6)));
   }
 
   /**
@@ -427,7 +490,7 @@ export class Picture {
     // Shift the balance toward skylight after metering so the eye doesn't darken the
     // whole picture in response.
     sky.sh.scale(1 + 1.8 * this.lightSoftness);
-    sun.intensity = 1 - 0.12 * this.lightSoftness;
+    sun.intensity = this.sunIntensity * (1 - 0.12 * this.lightSoftness);
     // Keep the lit planes warm against the extra blue fill. Low sun is already warm.
     const warmth = this.lightSoftness * THREE.MathUtils.smoothstep(elevation, 0.08, 0.6);
     sun.color.r *= 1 + 0.22 * warmth;
@@ -445,6 +508,7 @@ export class Picture {
       c[0].lerp(TMP.multiplyScalar(1 / 0.886227), k);
       for (let i = 1; i < 9; i++) c[i].multiplyScalar(1 - k);
     }
+    this.colourLights(sun, sky);
     // Separate the value lost in a cast shadow from the colour painted into it.
     const { r, g, b } = sun.color;
     const fill = this.cloudShadows.u('shadowSky').value as THREE.Vector3;
@@ -788,14 +852,16 @@ function paintTheSky(aerial: AerialPerspectiveEffect) {
     // daylight in this look so a bright horizon can't turn a roof into shade.
     const vec3 y_ = vec3(0.2126, 0.7152, 0.0722);
     float surfaceValue_ = dot(inputColor.rgb, y_);
-    float sunlit_ = smoothstep(0.05, 0.20, surfaceValue_ / soarDaylight);
+    // Spread the shadow lift over the lower quarter of the daylight range.
+    // A steep falloff can cancel the first light on a wall in bright haze.
+    float sunlit_ = smoothstep(0.0, 0.26, surfaceValue_ / soarDaylight);
     vec3 span_ = hazeSpan(dist_);
     float thickness_ = hazeDepth(span_, dist_, soarHazeBeta);
     float through_ = exp(-soarLightHaze * thickness_);
     // Let the extra haze lift shade only where the sky is brighter. Bound
     // the lift so a bright horizon doesn't wash windows into the wall.
     float skyValue_ = dot(sky_, y_);
-    float extra_ = min(1.0 - exp(-soarExtraHaze * thickness_), 0.07 * soarDaylight / max(skyValue_, 1e-4));
+    float extra_ = min(1.0 - exp(-soarExtraHaze * thickness_), soarHazeLiftLimit * soarDaylight / max(skyValue_, 1e-4));
     float airValue_ = dot(radiance, y_);
     extra_ *= smoothstep(0.0, 0.1 * soarDaylight, skyValue_ - airValue_);
     through_ *= 1.0 - extra_ * (1.0 - sunlit_);
@@ -811,6 +877,7 @@ function paintTheSky(aerial: AerialPerspectiveEffect) {
   src = src.replace(main, `uniform float soarHazeBeta;
 uniform float soarLightHaze;
 uniform float soarExtraHaze;
+uniform float soarHazeLiftLimit;
 uniform float soarDaylight;
 uniform float soarFadeFrom;
 uniform float soarFadeTo;
@@ -880,6 +947,7 @@ function solve3(A: number[][], b: number[]): number[] | null {
   return [d3(col(0)) / det, d3(col(1)) / det, d3(col(2)) / det];
 }
 
+const LUMA = new THREE.Vector3(0.2126, 0.7152, 0.0722);
 const UP = new THREE.Vector3(0, 1, 0), DOWN = new THREE.Vector3(0, -1, 0), HORIZON = new THREE.Vector3(), HORIZON2 = new THREE.Vector3();
 const TMP = new THREE.Vector3(), SIZE = new THREE.Vector2(), SKY_UP = new THREE.Vector3(), SEA = new THREE.Color();
 /** The sea of cloud's albedo, for the light it bounces up. */
