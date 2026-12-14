@@ -533,7 +533,11 @@ export class StrokeRenderer {
    * layerSplitFrag), for the GPU sort, whose order is only there: the
    * search's target, read back at once.
    */
-  private split: { prog: ReturnType<typeof link>; tex: WebGLTexture; fbo: WebGLFramebuffer; depths: Float32Array } | null = null;
+  private split: {
+    prog: ReturnType<typeof link>; tex: WebGLTexture; fbo: WebGLFramebuffer;
+    depths: Float32Array; pixels: Uint32Array; axis: Float32Array; parts: number; layered: boolean;
+  } | null = null;
+  private readonly maxTextureSize: number;
   /** The worker's order (as uploaded), and the splats' centres and back-layer flags: for finding where the parts go on the CPU. */
   private cpuOrder: Uint32Array | null = null;
   private centers: Float32Array | null = null;
@@ -543,6 +547,7 @@ export class StrokeRenderer {
     const gl = canvas.getContext('webgl2', { antialias: false, premultipliedAlpha: true, alpha: true });
     if (!gl) throw new Error('sploot: WebGL2 is not available');
     this.gl = gl;
+    this.maxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
     // (The sort last: it runs only when the view has turned enough.)
     this.timer = new GpuTimer(gl, ['gaussians', 'ao', 'stroke setup', 'layer split', 'layer splats', 'paper', 'strokes', 'layers', 'gaps', 'grade', 'to canvas', 'sort', 'order upload']);
     this.project = link(gl, projectVert, projectFrag);
@@ -838,12 +843,13 @@ export class StrokeRenderer {
     this.drawCount = n;
     this.behind = Math.min(behind, n);
     this.sorted = null;
+    if (this.split) this.split.parts = 0;
     this.cpuOrder = n === indices.length ? indices : indices.subarray(0, n);
   }
 
   /** Whether `sortOnGPU` can sort `count` splats (its buffers fit in a texture). */
   canSortOnGPU(count: number) {
-    return GpuSorter.padded(count) / 4096 <= this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE);
+    return GpuSorter.padded(count) / 4096 <= this.maxTextureSize;
   }
 
   /**
@@ -855,6 +861,7 @@ export class StrokeRenderer {
     this.gpuSorter ??= new GpuSorter(this.gl, (vs, fs) => link(this.gl, vs, fs));
     this.timer.begin('sort (GPU)');
     this.sorted = this.gpuSorter.sort(this.texture, this.count, view, this.paperVao, layers);
+    if (this.split) this.split.parts = 0;
     this.timer.end();
     this.drawCount = this.count;
     this.behind = 0;  // (not known: the batches start at the very end)
@@ -1004,12 +1011,12 @@ export class StrokeRenderer {
    * largest texture is tall (16,384 on most: 16.7M splats).
    */
   get maxSplats() {
-    return 1024 * (this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE) as number);
+    return 1024 * this.maxTextureSize;
   }
 
   /** Widest sky texture this GPU takes (at most 4096). */
   get maxSkyWidth() {
-    return Math.min(4096, this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE) as number);
+    return Math.min(4096, this.maxTextureSize);
   }
 
   /** Upload an equirectangular sky (see sky.ts), or null to go back to plain paper. */
@@ -1074,6 +1081,9 @@ export class StrokeRenderer {
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.CULL_FACE);
     gl.disable(gl.BLEND);
+    // A GPU order search must read back its result in this frame. Do it
+    // before queuing occlusion, AO and projection so it won't wait on them.
+    const parts = this.layerParts(f);
 
     // The low-resolution Gaussian render is drawn for occlusion or colour sampling (or both).
     const tips = brushTips(f.brush, f.colorSampling !== false);
@@ -1105,8 +1115,6 @@ export class StrokeRenderer {
         this.projectStrokes(f, occlude, tips, set);
       }
     }
-    const parts = this.layerParts(f);
-
     if (!this.drawCount && !parts.length && !this.frameSets.size) {
       this.timer.begin('paper');
       this.drawPaper(f, fbo, false);
@@ -1470,11 +1478,6 @@ export class StrokeRenderer {
   }
 
   /**
-   * This frame's layer parts (at most MAX_LAYER_PARTS), each placed by the
-   * last search that was for as many parts (until there is one, in front of
-   * every splat), and a new search started for them.
-   */
-  /**
    * The layers' parts this frame, each with its depth and its place in the
    * order (`slot`: drawn after the strokes before it), found now: on the
    * CPU from the worker's order, or on the GPU for the GPU sort's.
@@ -1523,8 +1526,23 @@ export class StrokeRenderer {
       const fbo = gl.createFramebuffer()!;
       gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
-      return { prog: link(gl, paperVert, layerSplitFrag), tex, fbo, depths: new Float32Array(MAX_LAYER_PARTS) };
+      const prog = link(gl, paperVert, layerSplitFrag);
+      gl.useProgram(prog.program);
+      gl.uniform1i(prog.u.uSplats, 1);
+      return { prog, tex, fbo, depths: new Float32Array(MAX_LAYER_PARTS), pixels: new Uint32Array(MAX_LAYER_PARTS * 4),
+        axis: new Float32Array(4), parts: 0, layered: false };
     })());
+    // The search only sees the order, depth axis and single-precision
+    // part depths. A change to the brush or projection doesn't affect it.
+    const a = s.axis;
+    if (s.parts === parts.length && s.layered === this.sortLayered &&
+        a[0] === v[2] && a[1] === v[6] && a[2] === v[10] && a[3] === v[14] &&
+        parts.every((p, i) => Math.fround(p.depth) === s.depths[i])) {
+      parts.forEach((p, i) => (p.slot = s.pixels[i * 4]));
+      return;
+    }
+    a[0] = v[2]; a[1] = v[6]; a[2] = v[10]; a[3] = v[14];
+    s.layered = this.sortLayered;
     this.timer.begin('layer split');
     gl.bindFramebuffer(gl.FRAMEBUFFER, s.fbo);
     gl.viewport(0, 0, parts.length, 1);
@@ -1536,22 +1554,20 @@ export class StrokeRenderer {
     gl.bindTexture(gl.TEXTURE_2D, this.sorted ?? this.order);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.texture);
-    gl.uniform1i(u.uOrder, 0);
-    gl.uniform1i(u.uSplats, 1);
     gl.uniform1i(u.uDrawCount, this.drawCount);
     gl.uniform4f(u.uAxis, -v[2], -v[6], -v[10], -v[14]);
     gl.uniform1i(u.uLayered, this.sortLayered ? 1 : 0);
     parts.forEach((p, i) => (s.depths[i] = p.depth));
-    gl.uniform4fv(u.uDepths, s.depths);
+    gl.uniform4fv(u.uDepths, s.depths, 0, Math.ceil(parts.length / 4) * 4);
     gl.bindVertexArray(this.paperVao);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.bindVertexArray(null);
     gl.activeTexture(gl.TEXTURE0);
     // (At once: the GPU finishes what's queued first, a short wait, but read back later the parts would trail the splats.)
-    const px = new Uint32Array(parts.length * 4);
-    gl.readPixels(0, 0, parts.length, 1, gl.RGBA_INTEGER, gl.UNSIGNED_INT, px);
+    gl.readPixels(0, 0, parts.length, 1, gl.RGBA_INTEGER, gl.UNSIGNED_INT, s.pixels);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    parts.forEach((p, i) => (p.slot = Math.min(px[i * 4], this.drawCount)));
+    s.parts = parts.length;
+    parts.forEach((p, i) => (p.slot = s.pixels[i * 4]));
     this.timer.end();
   }
 
@@ -1604,16 +1620,18 @@ export class StrokeRenderer {
    */
   private markOpaque(d: OpaqueDepth, tex: WebGLTexture) {
     const gl = this.gl;
-    const p = (this.markProg ??= link(gl, paperVert, markOpaqueFrag));
     gl.bindFramebuffer(gl.FRAMEBUFFER, d.fbo);
     gl.disable(gl.BLEND);
     gl.depthFunc(gl.ALWAYS);
     gl.depthMask(true);
-    gl.useProgram(p.program);
+    if (!this.markProg) {
+      const p = this.markProg = link(gl, paperVert, markOpaqueFrag);
+      gl.useProgram(p.program);
+      gl.uniform1i(p.u.uLayer, 9);
+      gl.uniform1f(p.u.uOpaque, OPAQUE_ALPHA);
+    } else gl.useProgram(this.markProg.program);
     gl.activeTexture(gl.TEXTURE9);
     gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.uniform1i(p.u.uLayer, 9);
-    gl.uniform1f(p.u.uOpaque, OPAQUE_ALPHA);
     gl.bindVertexArray(this.paperVao);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }

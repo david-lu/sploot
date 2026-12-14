@@ -232,11 +232,13 @@ void main() {
   // eye's height, grazes all across, far in from any outline: left whole,
   // not broken up into a lattice.)
   float rough = uRough.x * (1.0 - 0.6 * soft);
-  if (rough > 0.0) {
-    float graze = abs(dot(normalize(vNormal), normalize(vPos)));
+  // The noise is in [0,1]. Interior pixels cannot pass the silhouette
+  // test, so avoid both 3D noise evaluations there, including in depth.
+  float limit = min(rough, 1.0) * 0.32 + max(rough - 1.0, 0.0) * 0.16;
+  if (edgeOn < limit && inPx < edgeOn * edgeOn * uRough.y * 0.5) {
     vec3 sq = vBind * uPaint[0].x * 2.5 + float(uStep % 251u) * vec3(1.7, 2.3, 0.9);
     float gap = 0.65 * fnoise(sq) + 0.35 * fnoise(sq * 2.7 + 5.0);
-    if (graze < (min(rough, 1.0) * 0.32 + max(rough - 1.0, 0.0) * 0.16) * gap && inPx < graze * graze * uRough.y * 0.5) discard;
+    if (edgeOn < limit * gap) discard;
   }
   // Ragged: the outline bitten into, as a dry brush leaves a painted
   // shape's edge, across a band uRagged.x pixels deep: big notches and
@@ -556,14 +558,23 @@ export class SkinnedLayer implements Layer {
   /** The figure's depth and normals, for the lines and the splats (drawn once a frame, for the pose and view `edgesKey`). */
   private edges: { tex: WebGLTexture; depth: WebGLRenderbuffer; fbo: WebGLFramebuffer; w: number; h: number; ok: boolean } | null = null;
   /** The cast shadow's map, its program, and the pose and light it was drawn for. */
-  private shadowGpu: { tex: WebGLTexture; fbo: WebGLFramebuffer; prog: WebGLProgram; u: Record<string, WebGLUniformLocation | null>; key: string } | null = null;
-  private edgesKey = '';
+  private shadowGpu: {
+    tex: WebGLTexture; fbo: WebGLFramebuffer; prog: WebGLProgram; u: Record<string, WebGLUniformLocation | null>;
+    version: number; model: Float32Array; light: Float32Array;
+  } | null = null;
+  private readonly edgesKey = {
+    version: -1, model: new Float32Array(16), view: new Float32Array(16), proj: new Float32Array(16),
+    rough: 0, ragged: 0, dabs: 0, wobble: 0, waves: 0, step: 0,
+  };
   /** The lines are to be drawn again (once a frame, before the first part's colour). */
   private strokesStale = true;
   /** The model's height, model units (for the dabs' size), and its middle's height. */
   private height = 1;
   private mid = 0;
   private contours: Contours | null = null;
+  private contourVersion = -1;
+  private contourEye = new Float64Array(3);
+  private contourCrease = -1;
   private strokes: StrokeRenderer | null = null;
   /** Column-major: the model's space to the world's. */
   readonly matrix = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
@@ -647,7 +658,7 @@ export class SkinnedLayer implements Layer {
     if (!model || !model.indices.length || ((!ps.fill.on || ps.fill.amount <= 0) && (!ps.outline.on || ps.outline.amount <= 0))) return null;
     const g = this.prepare(ctx.gl, model);
     const { diffuse, shadow, spec, sideDir, sideCol, sideMode } = this.setUniforms(ctx.gl, g, model, ctx);
-    this.ensureEdges(ctx.gl, ctx.view, g.count);
+    this.ensureEdges(ctx, g.count);
     ctx.gl.bindVertexArray(null);
     if (!this.edges?.ok) return null;
     this.pseudo ??= new PseudoSplats(ctx.gl, model);
@@ -712,7 +723,7 @@ export class SkinnedLayer implements Layer {
     this.setUniforms(gl, g, model, ctx);
     if (this.strokesStale || !this.strokes?.tex) {
       this.strokesStale = false;
-      this.ensureEdges(gl, ctx.view, g.count);
+      this.ensureEdges(ctx, g.count);
       if (!this.edges?.ok) return;
       this.updateContours(ctx);
       this.drawStrokes(gl, ctx, g, line);
@@ -756,11 +767,16 @@ export class SkinnedLayer implements Layer {
       gl.drawBuffers([gl.NONE]);
       gl.readBuffer(gl.NONE);
       gl.bindFramebuffer(gl.FRAMEBUFFER, prev);
-      s = this.shadowGpu = { tex, fbo, prog, u, key: '' };
+      gl.useProgram(prog);
+      gl.uniform1i(u.uTextures, 1);
+      gl.uniform1fv(u.uCutoff, g.cutoffs);
+      gl.uniformMatrix4fv(u.uView, false, IDENTITY);
+      s = this.shadowGpu = { tex, fbo, prog, u, version: -1, model: new Float32Array(16), light: new Float32Array(16) };
     }
-    const key = `${this.version} ${Array.prototype.join.call(this.matrix, ',')} ${Array.prototype.join.call(matrix, ',')}`;
-    if (key === s.key) return;
-    s.key = key;
+    if (s.version === this.version && s.model.every((x, i) => x === this.matrix[i]) && s.light.every((x, i) => x === matrix[i])) return;
+    s.version = this.version;
+    s.model.set(this.matrix);
+    s.light.set(matrix);
     const fbo = gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
     const vp = gl.getParameter(gl.VIEWPORT) as Int32Array;
     const blend = gl.isEnabled(gl.BLEND), depth = gl.isEnabled(gl.DEPTH_TEST), cull = gl.isEnabled(gl.CULL_FACE);
@@ -781,15 +797,11 @@ export class SkinnedLayer implements Layer {
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, g.slots * 4, 1, gl.RGBA, gl.FLOAT, this.joints);
       g.uploaded = this.version;
     }
-    gl.uniform1i(s.u.uJoints, 0);
     // (Unit 1 for the textures whether or not there are any: left on 0, they'd clash with the joints.)
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, g.textures);
     gl.activeTexture(gl.TEXTURE0);
-    gl.uniform1i(s.u.uTextures, 1);
-    gl.uniform1fv(s.u.uCutoff, g.cutoffs);
     gl.uniformMatrix4fv(s.u.uModel, false, this.matrix);
-    gl.uniformMatrix4fv(s.u.uView, false, IDENTITY);
     gl.uniformMatrix4fv(s.u.uProj, false, matrix);
     gl.bindVertexArray(g.vao);
     gl.drawElements(gl.TRIANGLES, g.count, gl.UNSIGNED_INT, 0);
@@ -889,12 +901,23 @@ export class SkinnedLayer implements Layer {
   }
 
   /** The figure's depth and normals for this pose, view and target (drawn once for them: see drawEdges). */
-  private ensureEdges(gl: WebGL2RenderingContext, view: ArrayLike<number>, count: number) {
-    const vp = gl.getParameter(gl.VIEWPORT) as Int32Array;
-    const key = `${this.version} ${vp[0] + vp[2]}x${vp[1] + vp[3]} ${Array.prototype.join.call(view, ',')}`;
-    if (key === this.edgesKey && this.edges) return;
-    this.edgesKey = key;
-    this.drawEdges(gl, count);
+  private ensureEdges(ctx: LayerDrawContext | LayerFrameContext, count: number) {
+    // Both calls use the renderer's full target. Compare the actual inputs
+    // to the silhouette, including zoom and animated texture cutouts.
+    const key = this.edgesKey, { view, proj, width, height, boil } = ctx;
+    const wobble = this.wobble.textures ? this.wobble.amount : 0;
+    const step = this.wobble.textures && boil !== null ? boil % 65521 + 1 : 0;
+    const dabs = this.paint[0].dabs;
+    if (key.version === this.version && this.edges?.w === width && this.edges.h === height &&
+        key.rough === this.rough && key.ragged === this.ragged && key.dabs === dabs &&
+        key.wobble === wobble && key.waves === this.wobble.waves && key.step === step &&
+        key.view.every((v, i) => v === view[i]) && key.proj.every((v, i) => v === proj[i]) &&
+        key.model.every((v, i) => v === this.matrix[i])) return;
+    this.drawEdges(ctx.gl, count);
+    key.version = this.version;
+    key.model.set(this.matrix); key.view.set(view); key.proj.set(proj);
+    key.rough = this.rough; key.ragged = this.ragged; key.dabs = dabs;
+    key.wobble = wobble; key.waves = this.wobble.waves; key.step = step;
   }
 
   /** Pixels a model unit, at the figure's middle. */
@@ -928,7 +951,14 @@ export class SkinnedLayer implements Layer {
     const inv = invert(m);
     const eye = [0, 1, 2].map((i) => inv[i] * cam[0] + inv[4 + i] * cam[1] + inv[8 + i] * cam[2] + inv[12 + i]);
     const crease = Math.min(Math.max(o.crease, 0), 1);
+    // A new paint step or focal length changes the drawing of a ribbon,
+    // but not the curves on the model or their vertex buffers.
+    if (this.contourVersion === this.version && this.contourCrease === crease &&
+        this.contourEye.every((v, i) => v === eye[i])) return;
     this.contours.update(this.joints, eye, crease > 0 ? Math.cos(1.3 + (0.35 - 1.3) * crease) : NaN);
+    this.contourVersion = this.version;
+    this.contourCrease = crease;
+    this.contourEye.set(eye);
   }
 
   /** This frame's strokes, drawn into their texture (the contours found first: see updateContours). */
@@ -1107,7 +1137,7 @@ export class SkinnedLayer implements Layer {
       gl.deleteFramebuffer(this.edges.fbo);
     }
     this.edges = null;
-    this.edgesKey = '';
+    this.edgesKey.version = -1;
     if (gl && this.shadowGpu) {
       gl.deleteTexture(this.shadowGpu.tex);
       gl.deleteFramebuffer(this.shadowGpu.fbo);

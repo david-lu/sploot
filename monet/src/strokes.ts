@@ -124,6 +124,10 @@ export class Contours {
   private atVertex: Int32Array;
   private creaseList: number[] = [];
   private creaseCos = NaN;
+  private used: number[] = [];
+  private chain: number[] = [];
+  private seen = new Uint8Array(0);
+  private lengths = new Float32Array(0);
   /** The edges with a triangle on one side only. */
   private borderList: Uint32Array;
 
@@ -132,6 +136,7 @@ export class Contours {
   index = new Uint32Array(0);
   vertCount = 0;
   indexCount = 0;
+  version = 0;
 
   constructor(m: SkinnedModel) {
     this.model = m;
@@ -225,6 +230,7 @@ export class Contours {
    * creaseCos (NaN: none).
    */
   update(joints: Float32Array, eye: ArrayLike<number>, creaseCos: number) {
+    this.version++;
     const { n, bind, bnorm, bones, weights, P, N, g } = this;
     const [ex, ey, ez] = [eye[0], eye[1], eye[2]];
     // Skin each welded vertex (as the vertex shader does).
@@ -244,11 +250,11 @@ export class Contours {
         ny += w * (j[o + 1] * ax + j[o + 5] * ay + j[o + 9] * az);
         nz += w * (j[o + 2] * ax + j[o + 6] * ay + j[o + 10] * az);
       }
-      const nl = Math.hypot(nx, ny, nz) || 1;
+      const nl = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
       nx /= nl; ny /= nl; nz /= nl;
       P[i * 3] = px; P[i * 3 + 1] = py; P[i * 3 + 2] = pz;
       N[i * 3] = nx; N[i * 3 + 1] = ny; N[i * 3 + 2] = nz;
-      const vx = ex - px, vy = ey - py, vz = ez - pz, vl = Math.hypot(vx, vy, vz) || 1;
+      const vx = ex - px, vy = ey - py, vz = ez - pz, vl = Math.sqrt(vx * vx + vy * vy + vz * vz) || 1;
       g[i] = (nx * vx + ny * vy + nz * vz) / vl;
     }
     this.ptCount = 0;
@@ -284,42 +290,44 @@ export class Contours {
         this.creaseList = [];
         for (let e = 0; e < this.edgeCos.length; e++) if (this.edgeCos[e] > -1.5 && this.edgeCos[e] < creaseCos) this.creaseList.push(e);
       }
-      for (let t = 0; t < T; t++) {
-        const a = tris[t * 3], b = tris[t * 3 + 1], c = tris[t * 3 + 2];
-        const [fx, fy, fz] = faceNormal(P, a, b, c);
-        this.front[t] = fx * (ex - P[a * 3]) + fy * (ey - P[a * 3 + 1]) + fz * (ez - P[a * 3 + 2]) > 0 ? 1 : 0;
-      }
-      const start = this.ptCount;
-      const used: number[] = [];
-      for (const e of this.creaseList) {
-        if (!this.front[this.edgeT[e * 2]] && !this.front[this.edgeT[e * 2 + 1]]) continue;
-        const pts = [this.edgeV[e * 2], this.edgeV[e * 2 + 1]].map((v) => {
-          if (this.atVertex[v] < 0) { this.atVertex[v] = this.vertexPoint(v); used.push(v); }
-          return this.atVertex[v];
-        });
-        this.link(pts[0], pts[1]);
-      }
-      for (const v of used) this.atVertex[v] = -1;
-      this.emitChains(start, 1);
+      this.front.fill(0);
+      this.emitEdges(this.creaseList, 1, eye);
     }
 
     // Borders: where an open sheet ends (a hem, a cuff, a lapel's edge),
     // its silhouette from either side however it faces; drawn where more
     // of the figure is behind it beside it, as a contour is (see the
     // vertex shader).
-    {
-      const start = this.ptCount;
-      const used: number[] = [];
-      for (const e of this.borderList) {
-        const pts = [this.edgeV[e * 2], this.edgeV[e * 2 + 1]].map((v) => {
-          if (this.atVertex[v] < 0) { this.atVertex[v] = this.vertexPoint(v); used.push(v); }
-          return this.atVertex[v];
-        });
-        this.link(pts[0], pts[1]);
-      }
-      for (const v of used) this.atVertex[v] = -1;
-      this.emitChains(start, 2);
+    this.emitEdges(this.borderList, 2, eye);
+  }
+
+  /** Only faces touching a crease need a facing test. Cache the sign
+   * for adjacent edges, without computing a unit normal for every face. */
+  private facesEye(t: number, eye: ArrayLike<number>) {
+    if (this.front[t]) return this.front[t] === 1;
+    const { tris, P } = this;
+    const a = tris[t * 3] * 3, b = tris[t * 3 + 1] * 3, c = tris[t * 3 + 2] * 3;
+    const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2];
+    const vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2];
+    const d = (uy * vz - uz * vy) * (eye[0] - P[a]) + (uz * vx - ux * vz) * (eye[1] - P[a + 1])
+            + (ux * vy - uy * vx) * (eye[2] - P[a + 2]);
+    this.front[t] = d > 0 ? 1 : 2;
+    return d > 0;
+  }
+
+  private emitEdges(edges: ArrayLike<number>, kind: 1 | 2, eye: ArrayLike<number>) {
+    const start = this.ptCount, { atVertex, used, edgeV, edgeT } = this;
+    for (let i = 0; i < edges.length; i++) {
+      const e = edges[i] * 2;
+      if (kind === 1 && !this.facesEye(edgeT[e], eye) && !this.facesEye(edgeT[e + 1], eye)) continue;
+      const a = edgeV[e], b = edgeV[e + 1];
+      if (atVertex[a] < 0) { atVertex[a] = this.vertexPoint(a); used.push(a); }
+      if (atVertex[b] < 0) { atVertex[b] = this.vertexPoint(b); used.push(b); }
+      this.link(atVertex[a], atVertex[b]);
     }
+    for (const v of used) atVertex[v] = -1;
+    used.length = 0;
+    this.emitChains(start, kind);
   }
 
   /** The point where g crosses zero on edge e (found from triangle t's side k), made once a frame. */
@@ -387,8 +395,9 @@ export class Contours {
   /** Walk the points from `from` on into polylines, open ones from their ends first, then loops; and add them as strokes. */
   private emitChains(from: number, kind: number) {
     const to = this.ptCount, nb = this.nb;
-    const seen = new Uint8Array(to - from);
-    const chain: number[] = [];
+    if (from === to) return;
+    if (this.seen.length < to - from) this.seen = new Uint8Array(2 * (to - from));
+    const seen = this.seen.fill(0, 0, to - from), chain = this.chain;
     const walk = (start: number) => {
       chain.length = 0;
       let prev = -1, cur = start;
@@ -414,7 +423,8 @@ export class Contours {
     if (count < 2) return;
     const p = this.pts;
     // Its length along the body, model units (tiny ones, specks, dropped).
-    const s = new Float32Array(count + 1);
+    if (this.lengths.length <= count) this.lengths = new Float32Array(count * 2);
+    const s = this.lengths;
     for (let i = 1; i <= count; i++) {
       if (i === count && !closed) break;
       const a = chain[i - 1] * PT, b = chain[i % count] * PT;
@@ -856,6 +866,8 @@ export class StrokeRenderer {
   private vao: WebGLVertexArrayObject;
   private vb: WebGLBuffer;
   private ib: WebGLBuffer;
+  private uploaded?: Contours;
+  private version = -1;
   tex: WebGLTexture | null = null;
   private fbo: WebGLFramebuffer | null = null;
   private w = 0;
@@ -954,10 +966,14 @@ export class StrokeRenderer {
     if (c.indexCount) {
       gl.useProgram(this.prog);
       gl.bindVertexArray(this.vao);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.vb);
-      gl.bufferData(gl.ARRAY_BUFFER, c.verts.subarray(0, c.vertCount * STRIDE), gl.DYNAMIC_DRAW);
-      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, c.index.subarray(0, c.indexCount), gl.DYNAMIC_DRAW);
-      gl.bindBuffer(gl.ARRAY_BUFFER, null);
+      if (this.uploaded !== c || this.version !== c.version) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.vb);
+        gl.bufferData(gl.ARRAY_BUFFER, c.verts, gl.DYNAMIC_DRAW, 0, c.vertCount * STRIDE);
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, c.index, gl.DYNAMIC_DRAW, 0, c.indexCount);
+        gl.bindBuffer(gl.ARRAY_BUFFER, null);
+        this.uploaded = c;
+        this.version = c.version;
+      }
       const u = this.u;
       gl.uniformMatrix4fv(u.uModel, false, o.model);
       gl.uniformMatrix4fv(u.uView, false, o.view);

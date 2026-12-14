@@ -15,7 +15,7 @@ function workerMain() {
   // sorted with two 16-bit counting passes (LSD radix). Coarser keys leave
   // nearby splats in arbitrary order, and that order reshuffles as the view
   // turns, which shows as strokes flickering over each other.
-  let keys = new Uint32Array(0), keys2 = new Uint32Array(0);
+  let keys = new Uint32Array(0), highBits = new Uint16Array(0);
   let idx = new Uint32Array(0), idx2 = new Uint32Array(0);
   let depth = new Float32Array(0);
   const lo = new Uint32Array(65536);
@@ -35,9 +35,12 @@ function workerMain() {
       detail = msg.detail ?? null;
       center = msg.center ?? [0, 0, 0];
       coreRadius = msg.coreRadius ?? 0;
-      keys = new Uint32Array(count); keys2 = new Uint32Array(count);
-      idx = new Uint32Array(count); idx2 = new Uint32Array(count);
+      // Once the range is known, replace each depth with its sort key.
+      // Only the upper half of the key survives the first radix pass.
       depth = new Float32Array(count);
+      keys = new Uint32Array(depth.buffer);
+      highBits = new Uint16Array(count);
+      idx = new Uint32Array(count); idx2 = new Uint32Array(count);
       return;
     }
     if (msg.type !== 'sort') return;
@@ -62,13 +65,13 @@ function workerMain() {
     const cx = v[1], cy = v[5], cz = v[9], cw = v[13];  // view-space y
     let n = 0, min = Infinity, max = -Infinity, behind = 0;
     for (let i = 0; i < count; i++) {
-      const px = positions[i * 3], py = positions[i * 3 + 1], pz = positions[i * 3 + 2];
-      const d = ax * px + ay * py + az * pz + aw;
-      if (back && back[i] && d < coreNear) continue;
       if (include) {
         const e = detail![i];
         if (!include[(e & 0x7fff) * 2 + (e >> 15)]) continue;
       }
+      const px = positions[i * 3], py = positions[i * 3 + 1], pz = positions[i * 3 + 2];
+      const d = ax * px + ay * py + az * pz + aw;
+      if (back && back[i] && d < coreNear) continue;
       if (near) {
         const m = near.margin, x = bx * px + by * py + bz * pz + bw, y = cx * px + cy * py + cz * pz + cw;
         if (d < -m || Math.abs(x) > Math.max(d, 0) * near.tx + m || Math.abs(y) > Math.max(d, 0) * near.ty + m) continue;
@@ -101,10 +104,10 @@ function workerMain() {
     }
     for (let k = 0; k < n; k++) {
       const key = keys[k], p = lo[key & 0xffff]++;
-      keys2[p] = key; idx2[p] = idx[k];
+      highBits[p] = key >>> 16; idx2[p] = idx[k];
     }
     const indices = new Uint32Array(n);
-    for (let k = 0; k < n; k++) indices[hi[keys2[k] >>> 16]++] = idx2[k];
+    for (let k = 0; k < n; k++) indices[hi[highBits[k]]++] = idx2[k];
     // (How many at the end are behind the camera: front-to-back drawing starts past them.)
     ctx.postMessage({ type: 'sorted', indices, behind, ms: performance.now() - t0, id: msg.id }, [indices.buffer]);
   };
@@ -187,13 +190,16 @@ export class DepthSorter {
    * detail, 2 × region + set), only those regions' sets are.
    */
   sort(view: Float32Array, near: NearView | null = null, include: Uint8Array | null = null) {
-    const inc = include && new Uint8Array(include);
     if (this.busy) {
-      this.pending = { view: new Float32Array(view), near, include: inc };
+      this.pending = { view: new Float32Array(view), near, include: include && new Uint8Array(include) };
       return;
     }
     this.busy = true;
-    this.worker.postMessage({ type: 'sort', view: new Float32Array(view), near, include: inc, id: this.generation });
+    // postMessage snapshots ordinary buffers. Copy a subarray explicitly
+    // to avoid cloning its entire parent, and take a snapshot of shared data.
+    if (view.byteLength !== view.buffer.byteLength || !(view.buffer instanceof ArrayBuffer)) view = view.slice();
+    if (include && (include.byteLength !== include.buffer.byteLength || !(include.buffer instanceof ArrayBuffer))) include = include.slice();
+    this.worker.postMessage({ type: 'sort', view, near, include, id: this.generation });
   }
 
   dispose() {
