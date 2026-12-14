@@ -39,6 +39,16 @@ describe('painted presets', () => {
     }
   });
 
+  it('reduces haze lift only for the unedited Morning mist preset', () => {
+    const saved = { ...SKIES['Morning mist'], cloudPalette: 'Morning mist', cloudRev: PALETTE_REV, hazeLiftLimit: 0.03 };
+    const custom = { ...saved, shadowStrength: 0.85 };
+    upgradeLighting(saved);
+    expect(saved.hazeLiftLimit).toBe(0.01);
+    expect(currentLook(saved)).toBe('Morning mist');
+    upgradeLighting(custom);
+    expect(custom).toMatchObject({ hazeLiftLimit: 0.03, shadowStrength: 0.85 });
+  });
+
   it('restores the cast shadow brush without overriding custom shadows', () => {
     const saved: Record<string, unknown> = {
       ...SKIES['Morning mist'], cloudPalette: 'Morning mist', cloudRev: PALETTE_REV, shadowStrength: 0.85,

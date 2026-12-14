@@ -6,7 +6,8 @@
 <script type="module">
   // Run at /test/cloud-edges.html on Soar's Vite server. This needs WebGL2 with real MSAA resolves.
   import * as THREE from 'three';
-  import { Picture, createRenderer } from '../src/takram';
+  import { Picture, createRenderer, EDGE_LAYER } from '../src/takram';
+  import { City } from '../src/city';
   import { CLEAR, SKIES } from '../src/looks';
   import { SEA_BASE } from '../src/world';
   import { SEA_RELIEF } from '../src/puffs';
@@ -36,6 +37,8 @@
   const backdrop = new THREE.Mesh(new THREE.PlaneGeometry(1800, 1200), wall.material);
   backdrop.position.set(0, 400, -500);
   scene.add(wall, backdrop);
+  const city = new City();
+  city.loadStrokes('/edges/pencil.png');
   await loaded;
   const sky = new THREE.LightProbe();
   picture.light(sun, sky, 1);
@@ -162,6 +165,53 @@
   }
   for (const stacked of [true, false]) {
     for (const [ratio, sharp] of [[1, false], [1.5, false], [2, false], [2, true]]) checkWall(stacked, ratio, sharp);
+  }
+
+  // The cloud mask clears the covered samples before the pencil pass.
+  // Drawing the edges of a buried wall must leave those samples empty.
+  {
+    city.drawEdgesAfterWorld(EDGE_LAYER, picture.edges.uniforms);
+    city.setEdges(true, 2000);
+    city.setEdgeStyle(true, 5, 0, 0);
+    const { lines, setInstance, instances } = city.makeEdges(new THREE.Mesh(wall.geometry), 1);
+    lines.geometry.instanceCount = 1;
+    const { sharp, inCloud } = picture.clouds;
+    sun.layers.enable(EDGE_LAYER);
+    scene.add(city.group, sun);
+    function pencilDifference(z) {
+      wall.position.set(0, 400, z);
+      wall.updateMatrix();
+      setInstance(0, wall.matrix);
+      instances.needsUpdate = true;
+      const capture = ink => {
+        lines.visible = ink;
+        picture.render(0);
+        const pixels = new Uint8Array(220 * 80 * 4);
+        gl.readPixels(gl.drawingBufferWidth / 2 - 110, gl.drawingBufferHeight / 2 - 40, 220, 80, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+        return pixels;
+      };
+      const plain = capture(false), ink = capture(true);
+      return ink.reduce((peak, v, i) => Math.max(peak, Math.abs(v - plain[i])), 0);
+    }
+    for (const ratio of [1, 2]) {
+      renderer.setPixelRatio(ratio);
+      picture.clouds.sharp = false;
+      city.setEdgeScreen(gl.drawingBufferWidth, gl.drawingBufferHeight, ratio);
+      const front = pencilDifference(520), behind = pencilDifference(0);
+      const pass = front > 30 && behind <= 1 && gl.getError() === gl.NO_ERROR;
+      output.textContent += `${ratio}× pencil in front of and behind opaque cloud  ${pass ? 'PASS' : 'FAIL'}  ${front}, ${behind}\n`;
+    }
+    // Isolate the part of a stroke extending beyond a window sill.
+    // No resolved wall depth is available there to supply the fog path.
+    wall.visible = false;
+    picture.clouds.inCloud = 1;
+    const overhang = pencilDifference(280);
+    output.textContent += `pencil overhang in dense fog  ${overhang <= 3 ? 'PASS' : 'FAIL'}  ${overhang}\n`;
+    wall.visible = true;
+    picture.clouds.inCloud = inCloud;
+    picture.clouds.sharp = sharp;
+    scene.remove(city.group, sun);
+    sun.layers.disable(EDGE_LAYER);
   }
 
   // Resize with paint disabled. SMAA must switch between the freshly painted

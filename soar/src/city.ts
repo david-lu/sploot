@@ -395,7 +395,7 @@ export class City {
    * silhouette intact, while the player stencil clips each pencil sample. */
   drawEdgesAfterWorld(layer: number, uniforms: Record<string, THREE.IUniform>) {
     this.edges.layer = layer;
-    for (const k of ['tSceneDepth', 'uRes', 'uProjInv'] as const) (EDGE_UNIFORMS as Record<string, THREE.IUniform>)[k] = uniforms[k];
+    for (const k of ['tSceneDepth', 'tCloudDist', 'uRes', 'uProjInv'] as const) (EDGE_UNIFORMS as Record<string, THREE.IUniform>)[k] = uniforms[k];
     EDGE_UNIFORMS.after.value = 1;
     for (const k of this.kinds) if (k.edges) { k.edges.lines.layers.set(layer); k.edges.lines.material.depthTest = false; }
   }
@@ -802,6 +802,7 @@ const EDGE_UNIFORMS = {
   /** Drawn after the world (1), seen through its depth (see drawEdgesAfterWorld), or with it (0). */
   after: { value: 0 },
   tSceneDepth: { value: null as THREE.Texture | null },
+  tCloudDist: { value: null as THREE.Texture | null },
   uRes: { value: new THREE.Vector2(1, 1) }, uProjInv: { value: new THREE.Matrix4() },
 };
 
@@ -951,6 +952,7 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
         varying vec3 vSway;
         uniform float after;
         ${SCENE_DEPTH_GLSL}
+        uniform highp sampler2D tCloudDist;
         uniform vec2 uRes;
         #ifdef USE_MAP
           flat varying vec4 vUvStart, vUvEnd;
@@ -986,6 +988,14 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
          */
         float seen() {
           if (after < 0.5) return 1.0;
+          // The cloud mask cleared the buried wall's colour but kept its
+          // depth. Never paint it back as a foreground stroke. The cloud
+          // front and contact span are both weighted by cloud coverage.
+          vec4 cloud = texture2D(tCloudDist, gl_FragCoord.xy / uRes);
+          float edge = length(vViewPosition);
+          float inside = edge * cloud.a - cloud.x;
+          float ink = 1.0 - cloud.a * smoothstep(0.0, max(cloud.y, 0.001), inside);
+          if (ink < 0.01) return 0.0;
           vec3 s = vScreen.xyz / vScreen.w;
           vec2 spine = gl_FragCoord.xy - vSide * s.x;
           if (vInnerFace.w > 0.5) {
@@ -994,13 +1004,13 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
             // so a narrow obstruction can't fall between the samples.
             vec2 offset = 0.95 * vSide;
             float sides = min(faceAt(spine + offset, 1.0), faceAt(spine - offset, -1.0));
-            return min(sides, faceAt(spine, 0.0));
+            return ink * min(sides, faceAt(spine, 0.0));
           }
           // (The edge's own place, between its ends in the world, and how far that is: exact all along, where the
           // distances of its ends blended wouldn't be on a long edge passing close.)
-          float edge = length(vViewPosition), t = 0.15 + edge * 0.006, far = 0.0;
+          float t = 0.15 + edge * 0.006, far = 0.0;
           for (int i = -1; i <= 1; i++) far = max(far, worldAt(spine + vSide * float(i) * 1.5 * ratio));
-          return smoothstep(edge - 1.5 * t, edge - 0.5 * t, far);
+          return ink * smoothstep(edge - 1.5 * t, edge - 0.5 * t, far);
         }
         varying float vFade, vAlong;
         flat varying float vSeed;

@@ -26,7 +26,10 @@ explain the observations. The formulas, limits and controls are Soar’s choices
 
 1. [Picture.light](src/takram.ts) computes irradiance and exposure. It keeps
    the visible sun direction for reflections and a separate projection
-   direction for stable cast shadows at low sun.
+   direction for stable cast shadows at low sun. After metering, [sky fill](src/skyFill.ts)
+   shapes the existing light probe. A broad side light turns with the sun and fades
+   at the zenith. Bright cloud banks add a band around the horizon. Both leave
+   the roof light unchanged as **Even shadows** moves toward 100%.
 2. [Surface shading](src/shadowColour.ts) combines direct diffuse light,
    reflected fill, occlusion and specular reflection. Local and distant shadows
    borrow hue from the cloud shadow and deep shadow swatches in a 65/35 mix.
@@ -34,6 +37,13 @@ explain the observations. The formulas, limits and controls are Soar’s choices
    The material combines character and building coverage before applying the shadow
    strength. A single watercolour wash breaks up the transition, leaving solid shade
    and sunlit paint smooth. Cloud cover follows. The physical atmosphere sets aerial brightness and sky.
+   [Nessa](src/charcoal.ts) casts into the actor atlas, so she can sample the city
+   shadow at the surface without the wall's normal offset. Check a moving edge
+   across the crown and shawl together. Both should lose the direct beam, with
+   a soft sky reflection inside the contour.
+   The [building pencil](src/city.ts) draws after the opaque cloud mask has
+   cleared hidden surfaces. Test strokes against the cloud front at their own
+   distance so a buried window grid cannot reappear below a tower.
 3. [Cloud compositing](src/cloudvol.ts) evaluates a separate sightline to
    each visible wall, puff and bank. [Cloud-top mist](src/cloudHaze.ts)
    integrates only the portion above the bank and below the ceiling.
@@ -90,5 +100,5 @@ in a low glide. Change one control at a time.
 
 On the dev server, [building lines](http://localhost:5181/test/building-lines.html)
 measures shade, cast shadows, reflected colour and glints. [Cloud edges](http://localhost:5181/test/cloud-edges.html)
-checks the layer, player distance, cloud and roof shadows in the air,
+checks the layer, pencil visibility, player distance, cloud and roof shadows in the air,
 and convergence of bright and dark values.

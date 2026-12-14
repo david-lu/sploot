@@ -15,7 +15,11 @@ export function loadCharcoal() {
 // Keep the marks on the drawing as she moves. Sample the skinned meshes
 // before deformation, and the simulated shawl in its woven coordinates.
 const coordinates = /* glsl */ `
-  uniform float hair;
+  #ifdef CHARCOAL_HAIR
+    const float hair = 1.0;
+  #else
+    const float hair = 0.0;
+  #endif
   varying vec3 vPaper;
   varying vec3 vProjection;
 `;
@@ -43,7 +47,7 @@ const marks = /* glsl */ `
   // Blend along the three planes, including on the foreshortened sides
   // of the face. The same stroke can cross a seam in the colour atlas.
   float charcoal(vec3 p) {
-    #if defined(USE_SKINNING) || defined(CHARCOAL_METAL)
+    #if (defined(USE_SKINNING) && !defined(CHARCOAL_HAIR)) || defined(CHARCOAL_METAL)
       vec3 w = pow(vProjection, vec3(4.0));
       w /= max(0.001, w.x + w.y + w.z);
       return dot(w, vec3(texture2D(tCharcoal, p.zy).r, texture2D(tCharcoal, p.xz).r, texture2D(tCharcoal, p.xy).r));
@@ -186,6 +190,7 @@ export function charcoalMesh(mesh: THREE.SkinnedMesh, grain: THREE.Texture, surf
 export function charcoalMaterial(material: THREE.MeshLambertMaterial, grain: THREE.Texture, name = '') {
   if (name === 'metal' || name === 'prop') material.defines = { ...material.defines, CHARCOAL_METAL: '' };
   if (name === 'prop') material.defines!.CHARCOAL_PROP = '';
+  if (name === 'hair') material.defines = { ...material.defines, CHARCOAL_HAIR: '' };
   material.onBeforeCompile = (shader) => {
     if (name === 'metal' || name === 'prop') castShadows(shader);
     else {
@@ -195,21 +200,26 @@ export function charcoalMaterial(material: THREE.MeshLambertMaterial, grain: THR
         '#undef HAS_NORMAL\n#include <shadowmap_vertex>');
     }
     if (name === 'hair') {
+      // A strand can cover just one MSAA sample. Use that coverage for
+      // depth, shadow and lighting instead of extrapolating off the strip.
+      for (const part of ['logdepthbuf', 'shadowmap', 'normal'] as const) {
+        const vs = `${part}_pars_vertex` as const, fs = `${part}_pars_fragment` as const;
+        shader.vertexShader = shader.vertexShader.replace(`#include <${vs}>`, THREE.ShaderChunk[vs].replaceAll('varying ', 'centroid varying '));
+        shader.fragmentShader = shader.fragmentShader.replace(`#include <${fs}>`, THREE.ShaderChunk[fs].replaceAll('varying ', 'centroid varying '));
+      }
       // Light neighbouring strips as one mass. Blend in the rounded
       // crown in bind space so the normals follow the skinned locks.
       shader.vertexShader = shader.vertexShader.replace('#include <beginnormal_vertex>', /* glsl */ `
         vec3 crown = vec3(position.x, max(position.y - 3.92, 0.0), position.z + 0.1);
-        vec3 objectNormal = normalize(mix(normal, normalize(crown), 0.72));
+        vec3 objectNormal = mix(normal, crown * inversesqrt(max(dot(crown, crown), 1e-6)), 0.72);
       `);
     }
     shader.uniforms.tCharcoal = { value: grain };
     shader.uniforms.skin = { value: name === 'portrait' ? 1 : /^(skin|feet|face)$/.test(name) ? 0.72 : 0 };
-    shader.uniforms.hair = { value: name === 'hair' ? 1 : 0 };
     shader.vertexShader = coordinates + shader.vertexShader.replace('#include <begin_vertex>', vertex + '\n#include <begin_vertex>');
     shader.fragmentShader = coordinates + marks + shader.fragmentShader
       .replace('#include <color_fragment>', '#include <color_fragment>\n' + armor)
       .replace('#include <opaque_fragment>', shade + '\n#include <opaque_fragment>');
   };
-  material.customProgramCacheKey = () => name === 'hair' ? 'charcoal-hair' : 'charcoal';
   return material;
 }

@@ -2139,6 +2139,7 @@ const COMPOSITE_GLSL = /* glsl */ `
     vec3 scene = inputColor.rgb;
     float visible = 0.0;
     if (coverage > 0.0) {
+      float fogPath = here;
       float span = max(data.y / max(data.a, 0.001), 1.0);
       visible = clamp((here - front) / span, 0.0, 1.0);
       if (cl.a > 0.0) {
@@ -2148,6 +2149,9 @@ const COMPOSITE_GLSL = /* glsl */ `
         // If all nearby depths belong to the masked background, a surviving sample is in front.
         if (coverage < 1.0 && back > 0.0 && here > back) {
           visible = 0.0;
+          // Pencil tips can overhang the wall. Without a surface depth,
+          // skip distance haze but keep the local fog up to the cloud front.
+          fogPath = front;
           here = 0.0;
           fade = 0.0;
         }
@@ -2157,7 +2161,7 @@ const COMPOSITE_GLSL = /* glsl */ `
         scene = mix(scene, sea.rgb, sea.a * fade);
       }
       if (cl.a > 0.0) scene = resolveEdge(scene, cl.rgb / cl.a, cl.a * visible);
-      scene = mix(scene, cloudFog, cloudFogAmount(ccViewInv[3].xyz, ray, here));
+      scene = mix(scene, cloudFog, cloudFogAmount(ccViewInv[3].xyz, ray, fogPath));
     }
     if (coverage < 1.0) {
       vec3 bg = coverage > 0.0 ? backgroundAt(uv, ray, skyCol) : inputColor.rgb;

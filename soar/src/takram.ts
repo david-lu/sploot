@@ -155,21 +155,21 @@ class WorldPass extends RenderPass {
   }
 }
 
-/** Draw a layer over the last pass using the world's resolved depth for visibility. */
+/** Draw a layer using the world's resolved depth and the current cloud distances. */
 class LayerPass extends Pass {
   readonly uniforms = {
     tSceneDepth: { value: null as THREE.Texture | null }, tCloudDist: { value: null as THREE.Texture | null },
     uRes: { value: new THREE.Vector2(1, 1) }, uProjInv: { value: new THREE.Matrix4() },
   };
-  constructor(private world: THREE.Scene, private cam: THREE.PerspectiveCamera, private layer: number, private clouds?: CloudsEffect) {
-    super(clouds ? 'SeeThroughPass' : 'BuildingEdgePass');
+  constructor(private world: THREE.Scene, private cam: THREE.PerspectiveCamera, private layer: number, clouds: CloudsEffect) {
+    super(layer === EDGE_LAYER ? 'BuildingEdgePass' : 'SeeThroughPass');
+    this.uniforms.tCloudDist = clouds.uniforms.get('tCloudDist')!;
     this.needsSwap = false;
     this.needsDepthTexture = true;
   }
   override setDepthTexture(t: THREE.Texture) { this.uniforms.tSceneDepth.value = t; }
   override render(r: THREE.WebGLRenderer, input: THREE.WebGLRenderTarget) {
     const u = this.uniforms;
-    if (this.clouds) u.tCloudDist.value = this.clouds.drawn.dist;
     u.uRes.value.set(input.width, input.height);
     u.uProjInv.value.copy(this.cam.projectionMatrixInverse);
     const mask = this.cam.layers.mask, bg = this.world.background, auto = r.autoClear, shadows = r.shadowMap.needsUpdate;
@@ -305,9 +305,6 @@ export class Picture {
     const world = new WorldPass(scene, camera);
     world.clearPass.stencil = true;
     this.composer.addPass(world);
-    // Keep the world's MSAA samples, including the player's pencil stencil.
-    this.edges = new LayerPass(scene, camera, EDGE_LAYER);
-    this.composer.addPass(this.edges);
 
     this.aerial = new AerialPerspectiveEffect(camera, { sky: true, sun: true, moon: true, correctGeometricError: false });
     paintTheSky(this.aerial);
@@ -318,6 +315,9 @@ export class Picture {
 
     const field = new CloudField(clouds);
     this.clouds = new CloudsEffect(camera, field, sunDir);
+    // Keep the world's MSAA samples, including the player's pencil stencil.
+    this.edges = new LayerPass(scene, camera, EDGE_LAYER, this.clouds);
+    this.composer.addPass(this.edges);
     renderer.domElement.addEventListener('webglcontextrestored', () => this.clouds.restart());
     scene.add(this.clouds.makeOccluder(renderer.capabilities.logarithmicDepthBuffer));
     bindShadowSky(this.painted, sunDir);

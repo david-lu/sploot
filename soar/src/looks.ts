@@ -293,6 +293,7 @@ const previousLighting: Record<string, Partial<Look> | Partial<Look>[]> = {
   'First light': { ambientBounceMix: 0.72, cloudShadeMix: 0.69, localShadowDepth: 0.22, lightSkyBlend: 0.1, lightSkyFade: 1480, skyShadowFill: 0.82, hazeLiftLimit: 0.06 },
   'Morning mist': [
     { shadowStrength: 0.85 },
+    { shadowStrength: 0.85, hazeLiftLimit: 0.03 },
     { shadowStrength: 0.85, hazeLiftLimit: 0.07, skyShadowFill: 0.86, localShadowDepth: 0.21, hazeShadows: 1.2, lightSkyBlend: 0.16, distantSunlight: 0.85 },
   ],
   'Storm light': { ambientBounceMix: 0.72, localShadowDepth: 0.32, skyShadowFill: 0.93, hazeLiftLimit: 0.08 },
@@ -342,7 +343,11 @@ export function upgradeLighting(saved: Record<string, unknown>) {
       }
       if (name === 'Morning mist') {
         // Keep hand edits, including explicit 85% shadows after the wash shipped.
-        if (matches({ ...preset, hazeLiftLimit: 0.03 })) saved.hazeLiftLimit = preset.hazeLiftLimit;
+        const previousMist = { ...SKIES[name], hazeLiftLimit: 0.03 };
+        if (matches(previousMist) || matchesOldWash(previousMist)) {
+          Object.assign(saved, structuredClone(preset));
+          return;
+        }
         if (!missingShadowBrush) return;
       }
       const previous = previousLighting[name];

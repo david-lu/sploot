@@ -12,7 +12,9 @@ Nessa wears a flax top, charcoal shorts, a clay sash and a slate shawl that open
 
 `../monet/scripts/glider-face.mjs` closes the eye and mouth openings, then draws the upper lids, irises, brows, nose tip and mouth on one continuous surface. The skin shows through around the irises. The script uses Sploot’s charcoal grain to stipple the blush onto her cheeks. Each silver lock has its own UV strip so the pencil strokes follow its curve from root to tip.
 
-`src/charcoal.ts` uses the same grain at the transition between light and shadow, with a lighter touch across the bridge of the nose. The grain follows the UVs on her hair and shawl and the rest pose elsewhere. The robots use the same shader, with the olive paint muted before lighting so the orange visors keep their colour. The props use local coordinates so the graphite grain follows them when dropped.
+`src/charcoal.ts` uses the same grain at the transition between light and shadow, with a lighter touch across the bridge of the nose. The grain follows the UVs on her hair and shawl and the rest pose elsewhere. Her silver hair uses the same direct light, skylight and half-tones as the cloth. The locks share a rounded lighting normal across the crown. A little skylight catches the upward-facing curves inside her outline.
+
+The robots use the same shader, with the olive paint muted before lighting so the orange visors keep their colour. The props use local coordinates so the graphite grain follows them when dropped.
 
 Nessa and her animations come from monet next door (`../monet/public/characters/nessa-glider.glb`, `../monet/public/animations/iglesias.glb`), and so does the code that retargets the animations onto her (`../monet/src/retarget.ts`, `rig.ts`, `gltf.ts`). There's one copy of each in the repo. Like monet, `sploot` is mapped to `../src/index.ts` in `tsconfig.json`, for the types monet's code takes from it.
 
@@ -223,7 +225,8 @@ Wind garden and Apricot sky introduce two effects you can try separately with an
 
 - **Picture → Roof gardens** grows loose patches of grass, broad-leaved dock, wild oats, daisies,
   poppies and flowering sage on the upper roofs. Each brushstroke bends with its leaf or petal
-  in the wind. The moss shares the leaves’ sage and olive greens and trails down the walls.
+  in the wind. The blades catch light around the curve of each tuft and darken near the roots.
+  The moss shares the leaves’ sage and olive greens and trails down the walls.
   The map stores no plants. As a roof comes into view, its position seeds the scatter over
   moss on intact slabs. Returning to the roof brings back the same patches. The plants fade
   out by 48 m, leaving the painted moss visible. They’re decorative and leave collisions unchanged.
@@ -334,8 +337,10 @@ Select a preset to adopt the new lighting and mist.
 - **Lighting → Sunlight colour** sets the hue of direct light on the city, characters and haze.
   **Ambient bounce colour** sets the indirect light that fills local shade and mist.
   Clear day uses a pale blue (`#e5edff`) at 65% so nearby limestone keeps its warmth in shade.
-  A roof receives the sky above, while a wall also picks up light from the cloud deck below.
-  Turn **Even shadows** up to reduce this difference. Each preset mixes both
+  A roof receives the sky above. A wall picks up light from the cloud deck below and a broad
+  patch of sky to one side of the sun. This brings out corners even in full shade.
+  Turn **Even shadows** up to soften these differences. At 100% all faces receive the roof's
+  skylight. Each preset mixes both
   colours with the natural light at its hour. Set either mix to 0% for natural light alone.
   Picking a colour with its mix at zero brings it in at 50%.
   At 100% the chosen hue takes over while the light level still follows the sun. These controls
