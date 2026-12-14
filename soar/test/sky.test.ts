@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { Color, Uniform } from 'three';
-import { CLEAR, PALETTE_REV, SKIES, setSunHeight, skyLook, upgradeLighting } from '../src/looks';
+import { applyLook, CLEAR, currentLook, PALETTE_REV, SKIES, setSunHeight, skyLook, upgradeLighting } from '../src/looks';
 import { hourlySky, PaintedSky, SKY_COLOURS, SKY_GRADIENT } from '../src/paintsky';
 
 describe('sky palettes', () => {
   it('pairs the Clear day clouds with a blue gradient and a warm sun', () => {
     expect(CLEAR).toMatchObject({
-      cloudColLit: '#fffdf3', cloudColMid: '#ecf1ef', cloudColShade: '#d8e7f1', cloudColDeep: '#acc5de',
+      cloudColLit: '#fffcef', cloudColMid: '#e8f1fa', cloudColShade: '#bdd8f1', cloudColDeep: '#89a9d1',
     });
     const sky = skyLook(CLEAR.sunHeight);
     expect(sky.skySun).toBe('#fff4bf');
@@ -74,6 +74,40 @@ describe('sky palettes', () => {
     expect(look).toMatchObject({ skySun: '#ef90a2', skyGlow: '#f6eabc', sunlightColour: SKIES[cloudPalette].sunlightColour });
   });
 
+  it('gives old saves a visible sun and keeps manual size and glow until a preset is selected', () => {
+    const saved: Record<string, unknown> = { ...CLEAR, cloudPalette: 'Clear day', cloudRev: PALETTE_REV };
+    delete saved.sunSize;
+    delete saved.sunGlow;
+    upgradeLighting(saved);
+    expect(saved).toMatchObject({ sunSize: 1, sunGlow: 1 });
+    const look = { ...CLEAR, cloudPalette: 'Clear day', cloudRev: PALETTE_REV, customHaze: null, sunSize: 2.5, sunGlow: 0 };
+    upgradeLighting(look);
+    expect(currentLook(look)).toBe('');
+    setSunHeight(look, 8);
+    expect(look).toMatchObject({ sunSize: 2.5, sunGlow: 0 });
+    applyLook(look, 'Golden hour');
+    expect(look).toMatchObject({ sunSize: 1.25, sunGlow: 1.5 });
+    expect(currentLook(look)).toBe('Golden hour');
+  });
+
+  it('scales the disc and sunset fade together and lets the glow turn off independently', () => {
+    const sky = new PaintedSky();
+    const sample = (sunSize: number, sunGlow: number, height = 30) => {
+      sky.setColours({ ...CLEAR, sunSize, sunGlow });
+      sky.update(true, Math.sin(height * Math.PI / 180), (target, out) => out.copy(target));
+      const { x: radius, y: glow } = sky.uniforms.get('paintSunShape')!.value;
+      const { z: halo, w: opacity } = sky.uniforms.get('paintAmount')!.value;
+      return { diameter: 4 * Math.asin(radius / 2) * 180 / Math.PI, glow, halo, opacity };
+    };
+    expect(sample(1, 1).diameter).toBeCloseTo(1.7);
+    expect(sample(3, 0)).toMatchObject({ glow: 0, halo: 0, opacity: 1 });
+    expect(sample(3, 2).diameter).toBeCloseTo(5.1);
+    expect(sample(3, 2).halo).toBeCloseTo(2 * sample(1, 1).halo);
+    expect(sample(0, 1)).toMatchObject({ diameter: 0, halo: 0, opacity: 0 });
+    expect(sample(1, 1, -1).opacity).toBe(0);
+    expect(sample(3, 1, -1).opacity).toBeGreaterThan(0);
+  });
+
   it('shares the chosen colours with the atmosphere and cloud haze across mode switches', () => {
     const sky = new PaintedSky(), aerial = new Map<string, Uniform>(), clouds = new Map<string, Uniform>();
     sky.share(aerial);
@@ -87,14 +121,15 @@ describe('sky palettes', () => {
     const sun = aerial.get('paintSun')!;
     expect(sun).toBe(clouds.get('paintSun'));
     sky.setColours(look, true);
-    sky.update(true, 0.5, 1, copy);
+    sky.update(true, 0.5, copy);
+    expect(aerial.get('paintSunShape')).toBe(clouds.get('paintSunShape'));
     expect('#' + sun.value.getHexString()).toBe(look.skySun);
-    sky.update(true, -0.14, 0, copy);
-    expect(colours()).toEqual(Array(5).fill(look.skyMid));
+    sky.update(true, -0.14, copy);
+    expect(colours()).toEqual([look.skyMid, look.skyMid, look.skyMid, look.skyGlow, look.skyMid]);
     expect(clouds.get('paintDay')!.value).toBe(1);
     expect(clouds.get('paintSingle')!.value).toBe(true);
     sky.setColours(look, false);
-    sky.update(true, 0.5, 1, copy);
+    sky.update(true, 0.5, copy);
     expect('#' + sun.value.getHexString()).toBe(look.skySun);
     expect(aerial.get('paintSingle')!.value).toBe(false);
     expect(colours()).toEqual([look.skyZenith, look.skyMid, look.skyHorizon, look.skyGlow, look.skyAnti]);

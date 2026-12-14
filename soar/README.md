@@ -144,6 +144,9 @@ Tuning lives at the top of `flight.ts` (`K_AREA`, the lift and drag coefficients
 
 ## The painted look
 
+See [Light, colour and depth in Soar](RENDERING.md) for how light, shadow,
+reflections and atmosphere work together and how to check them in flight.
+
 **Cloud texture belongs only where colours meet.** In every preset, concentrate brush marks
 where highlights meet midtones and midtones meet shadow. Check the middle of a sunlit patch
 and the middle of a shadow up close. Both should look smooth and free of visible grain.
@@ -153,18 +156,21 @@ brushwork, lighting, grading, draw distance, sharpness and updrafts. Editing any
 changes the selector to **Custom**. Selecting a look again restores all its values. Camera, HUD,
 controls and sound stay as you set them.
 
-| Look | Lighting | Shadow transition ends |
-| --- | --- | ---: |
-| Clear day | Warm stone, ivory cloud tops and soft blue folds | 2,600 m |
-| First light | Peach sunlight in clear air with cool shade | 3,200 m |
-| Morning mist | Pearl highlights and soft green-grey distance haze | 1,800 m |
-| High summer | A deep blue sky and crisp shadows on bright cloud banks | 3,800 m |
-| Storm light | Slate clouds edged with yellow light | 2,400 m |
-| Golden hour | Long shadows under a pale gold horizon | 3,000 m |
-| Last embers | Orange sunset, smoky rose haze and plum shadows | 2,800 m |
-| Blue hour | Directional blue skylight and a pink afterglow | 2,200 m |
-| Wind garden | Sunlit wildflowers, turquoise sky and blue shadows under ivory cloud tops | 1,600 m |
-| Apricot sky | Low amber sun, long violet shadows and gold along the cloud edges | 2,350 m |
+Each look has its own distance curve and layer of mist. Near and far are the layer strengths
+at the two player distances. The sunlight column shows the extra direct light on distant buildings.
+
+| Look | Lighting | Mist height | Near → far | Extra sunlight | Shadow fade ends |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Clear day | Warm limestone over pale blue banks | 280 m | 6% → 46% | 100% | 3,000 m |
+| First light | Rose light above violet shade | 430 m | 10% → 58% | 125% | 2,460 m |
+| Morning mist | Green-blue folds dissolving into pearl | 620 m | 10% → 68% | 110% | 1,800 m |
+| High summer | Crisp sunlight against a deep blue sky | 170 m | 2% → 38% | 104% | 3,800 m |
+| Storm light | Gold rims on slate clouds | 490 m | 8% → 65% | 106% | 2,220 m |
+| Golden hour | Amber reflections over mauve shade | 340 m | 8% → 56% | 110% | 2,840 m |
+| Last embers | An orange horizon above smoky plum | 390 m | 11% → 64% | 150% | 2,700 m |
+| Blue hour | Cool skylight under a pink afterglow | 460 m | 8% → 61% | 0% | 2,340 m |
+| Wind garden | Ivory crests and teal shade around planted roofs | 240 m | 3% → 50% | 98% | 1,900 m |
+| Apricot sky | Apricot mist and lavender shadows | 320 m | 5% → 53% | 95% | 2,320 m |
 
 Wind garden and Apricot sky introduce two effects you can try separately with any look.
 
@@ -172,38 +178,58 @@ Wind garden and Apricot sky introduce two effects you can try separately with an
   The stems follow the same height map that measures shelter inside each building. Gusts travel
   across the tufts in world space. As the blades fade into the distance, the green wash stays on
   the roof and trails down the walls. The plants are decorative and leave collisions unchanged.
-- **Clouds → Dry highlights** drags broken strokes of sunlit paint across the cooler folds.
-  The marks follow the cloud as you fly past. Wind garden uses 68% and Apricot sky uses 78%.
+- **Clouds → Dry highlights** adds small touches of sunlit paint where cloud colours meet.
+  The marks follow the cloud as you fly past. Wind garden uses 32% and Apricot sky uses 42%.
   Set this to zero to see the underlying light and shadow.
 
-Unedited saves from Sunset fire, Violet dusk, Dreamscape and Emerald world open as Last embers,
-Blue hour, First light and High summer respectively. Hand-edited looks keep their original colours.
+Unedited saves open with the new settings for the same look. Older saves from Sunset fire,
+Violet dusk, Dreamscape and Emerald world open as Last embers, Blue hour, First light and
+High summer respectively. Custom looks retain their settings, including disabled haze curves.
+Select a preset to adopt the new lighting and mist.
 
 - **Sky** sets the background above and below the horizon. Turn on **Single colour** and pick
   **Sky colour** to fill the entire sky. Turn it off to use **Sky colour** as the middle of a gradient between **Overhead**
-  and **Horizon**. **Sun glow** and **Opposite the sun** tint the two sides of the horizon.
+  and **Horizon**. **Glow colour** and **Opposite the sun** tint the two sides of the horizon.
   Each look has its own palette. Moving **Lighting → Sun height** adjusts the unedited
   swatches. Exposure compensation and the final grade still apply to the whole picture.
 - **Sky → Sun colour** sets the disc and tints the optional **Sun glare**, even with **Single colour** on.
   Try the pale cyan of **High summer**, the gold of **Golden hour** or the orange of **Last embers**.
-  A hand-picked colour stays put as the sun moves. **Sun glow** controls the halo separately,
-  and **Lighting → Sunlight colour** controls the light on buildings and characters.
-- **Haze → Haze by distance** opens an editable curve. Clear day and High summer start with
-  uniform density, so enabling the curve samples five points from the percentage. The other
-  looks include a curve with their own opacity, tint and blur settings.
+  A hand-picked colour stays put as the sun moves. **Lighting → Sunlight colour** controls
+  the light on buildings and characters.
+- **Sky → Sun size** changes the diameter from 0 to 500%. The default 100% spans 1.7°.
+  At 0% the disc and halo disappear while the city stays lit.
+- **Sky → Sun glow** controls the halo from 0 to 300%. The glow follows the size of the
+  disc and varies with the preset. Set it to 0% for a clean edge. **Glow colour** tints
+  the halo even in **Single colour** mode. The glow works with **Bloom** and **Sun glare** off.
+- **Haze → Haze by distance** opens the preset’s editable curve. All ten curves start with
+  a clear stretch in front of the camera. Each sets opacity and colour with distance. Some
+  also soften distant edges with blur.
   Click the graph to add a point, then drag it sideways for distance or vertically for opacity.
   Each point can also tint the haze and blur the view at that distance. Leave **Tint strength** at
-  zero to keep the surface hue. Set **Haze in shadows** to zero for even haze on sun and shade.
+  zero to use the sky behind the surface. Set **Haze in shadows** to zero for even haze on sun and shade.
   **Smooth** eases between points, **Linear** changes evenly and **Step** holds each value until
   the next point. **Haze range** stretches the curve in metres from the camera, up to 20,000 m.
   The last point holds beyond the range. **Picture → Draw distance** still limits visibility.
   Turning the curve off keeps the points. After switching presets, **Restore custom curve**
   brings back the last curve you edited. **Reset curve from density**
-  rebuilds them from the current percentage and draw distance.
+  rebuilds the curve from the current percentage and draw distance.
+- **Haze → Cloud-top haze** adds mist just above the low cloud sea. It follows the
+  banks and thins as you climb. From above, you can still see mist around tower bases
+  when you look down. **Layer height** sets where the mist clears (280 m in Clear day).
+  Raise **Height falloff** to keep more of the mist close to the clouds.
+  **Near strength** applies within **Near distance** of the player (6% within 75 m in Clear day).
+  It blends smoothly to **Far strength** at **Far distance** (46% from 760 m on in Clear day).
+  Both use the opacity through 500 m of air at the cloud surface before shadow weighting.
+  Set the near strength to zero for clear air nearby, or match the strengths for
+  the same density at every distance. **Tint mix** at zero
+  follows the cloud half-tone. Pick a **Layer tint** to give it a colour of its own.
+  Switching the layer off keeps your edits. **Reset cloud-top haze** restores the selected
+  preset’s layer and leaves the distance curve alone.
 - **Picture → Brushwork** controls the fine plaster texture on nearby walls and roofs, the sky
-  wash and the strokes on the lit faces of clouds. The broad building colours have their own controls.
-  Morning mist uses 55%, Clear day uses 90% and Storm light uses 100%. **Clouds → Bounce texture**
-  controls the reflected light separately.
+  wash and the strokes between cloud colours. The broad building colours have their own controls.
+  Morning mist uses 40%, Clear day uses 75% and Storm light uses 80%. **Clouds → Bounce texture**
+  controls the reflected light separately. **Brush strokes**, **Bounce texture** and **Transition noise**
+  start at zero. When enabled, they follow colour boundaries and leave broad patches smooth.
 - **Clouds → Cloud specular** adds a soft sheen to sunlit folds as you fly past. It follows
   **Cloud light** across nearby billows and the distant cloud sea, fading as the sun sets.
   Every preset leaves it off by default. **Specular strength** starts at 22% and keeps your
@@ -221,9 +247,14 @@ Blue hour, First light and High summer respectively. Hand-edited looks keep thei
   on the dev server to check texture seams, bevel lighting, silhouettes and partially hidden recesses. It also
   checks shadow coverage, clipping and movement at three pixel ratios, moving soldier shadows at 4, 40 and
   160 m, and the colour and contrast of a shaded ledge and a cast shadow at five distances from 4 to 780 m.
-  It compares sunlit concrete under even haze and the default haze. For each preset it also
+  It compares sunlit concrete, shaded walls and cast shadows through each haze layer and both together.
+  It checks that reflections soften as haze thickens and that skyline light stays distinct from shade.
+  For each preset it also
   measures character and building shadow contrast on a roof and checks the result at zero strength.
   It compares lit and shaded concrete at 4 m, halfway through the shadow transition and at its far end.
+  It also checks shaded walls and cast shadows against the same paint in light across all presets,
+  including dark and saturated surfaces through the skyline fade. The cloud test turns the sun
+  across a fixed fold and checks that the shaded side stays darker after the colour grade.
   The shadow test puts two towers behind the camera. Each shadow map draws only the storeys in its own view and stays cached
   when a tower outside that view disappears.
 - **Interior light** (`src/shelter.ts`). At load time, the renderer projects the slabs of each building
@@ -247,54 +278,73 @@ Blue hour, First light and High summer respectively. Hand-edited looks keep thei
 - **Lighting** (Options → Lighting). **Shadow strength** controls the shadows cast by buildings, the character
   and clouds. At 0% the forms still have a shaded side. Raise **Light softness** to fill that side with
   skylight and broaden the transition into sunlight across the clouds. Each preset sets both controls.
-  All presets enable cast shadows, with strength ranging from 80% in Morning mist to 96% in Wind garden.
+  All presets enable cast shadows, with strength ranging from 85% in First light and Morning mist to 96% in Storm light.
   The sun in the sky can set below the horizon. The directional light that projects shadows stays at least
   16° above it, keeping shadows on rooftops through dusk. Custom settings persist between visits.
-- **Lighting → Sunlight colour** sets the hue of direct light on the city and characters.
-  **Ambient bounce colour** sets the indirect light that fills local shade. Each preset mixes both
+- **Lighting → Sunlight colour** sets the hue of direct light on the city, characters and haze.
+  **Ambient bounce colour** sets the indirect light that fills local shade and mist.
+  Clear day uses a pale blue (`#e5edff`) at 65% so nearby limestone keeps its warmth in shade.
+  A roof receives the sky above, while a wall also picks up light from the cloud deck below.
+  Turn **Even shadows** up to reduce this difference. Each preset mixes both
   colours with the natural light at its hour. Set either mix to 0% for natural light alone.
   Picking a colour with its mix at zero brings it in at 50%.
   At 100% the chosen hue takes over while the light level still follows the sun. These controls
   leave the sky, cloud palette and exposure meter alone. **Clouds → Bounce colour** is separate.
 - **Reset light and shade** restores the selected preset's values for just the **Light and shade** sliders.
-  - **Sun intensity** sets direct light on buildings and characters from 0 to 200% (default 100%).
+  - **Sun intensity** sets direct light on buildings, characters and haze from 0 to 200% (123% in Clear day).
     The exposure meter and cloud palette stay fixed. **Cloud shadow strength** sets how much of the
-    sun a cloud can block on the ground from 0 to 100% (default 50%).
+    sun a cloud can block on surfaces and in the intervening air from 0 to 100% (53% in Clear day).
   - **Distant sunlight** adds 0 to 400% more direct sunlight to building faces that catch the sun.
     The extra light starts at 60 m and reaches full strength at 55% of **Draw distance**, where
     the skyline begins to fade. Clear day uses 100%, doubling the direct sunlight at 3,850 m.
-    The shaded side keeps its colour. Other presets start at 0%. This works with **Blend with sky** off.
-  - **Specular highlights** controls reflected sunlight on buildings from 0 to 200% (default 100%).
+    Shaded faces keep their colour. Blue hour has no direct sun, so skylight and haze carry the
+    distance. The slider still works with **Blend with sky** off.
+  - **Cloud colour in shadows** brings nearby and distant building shadows toward the two
+    cloud shade swatches. It preserves their brightness before tone mapping. Turn it down to
+    keep more of the material colour. Clear day uses 8%. Both this tint and ambient bounce
+    affect local shadows even before the fade toward the sky begins.
+  - **Specular highlights** controls reflected sunlight on buildings from 0 to 200% (74% in Clear day).
     Try **Last embers** or **Golden hour** and fly past a sunlit wall. Narrow glints travel across
     the facade while roofs catch a softer sheen. Reflections follow the visible sun all the way
     to the horizon and fade out as it sets. Set the slider to zero to see the diffuse light alone.
-  - **Local shadow depth** adds contrast to near shadows from 0 to 100% (default 20%).
+  - **Local shadow depth** adds contrast to near shadows from 0 to 100% (70% in Clear day).
     At zero, natural shading remains. **Shadow fade start** sets how far local colour holds
-    before blending toward the sky. It starts at 60 m and stays at least 20 m below the end distance.
+    before blending toward the sky. It starts at 1,500 m in Clear day and stays at least 20 m below the end distance.
   - **Light blend distance** sets where sunlit surfaces reach the full **Light sky blend**
     amount. Set it from 100 to 20,000 m independently of the shadow fade.
-  - With **World height gradient** on, raise **Sky shadow contrast** (default 45%) to separate
-    distant faces catching different amounts of sun. Lower **Sky shadow fill** (default 100%)
+  - With **World height gradient** on, raise **Sky shadow contrast** (48% in Clear day) to separate
+    distant faces catching different amounts of sun. Lower **Sky shadow fill** (94% in Clear day)
     to deepen dark materials and recesses. Both sliders run from 0 to 100%.
-  - **Haze lift limit** caps the extra light that **Haze in shadows** can add to the city
-    from 0 to 10% of daylight (default 7%). Lower it if distant shade looks washed out.
+  - **Sky colour in haze** sets how much of the sky behind a building colours the air in front
+    of it. All ten presets use 100% so the same sunward glow and cooler opposite horizon
+    reach both city and clouds. At 0% the sky contributes only brightness over the city.
+    Hand-edited older looks start there. The distance curve can still tint the result.
+  - **Haze lift limit** caps the extra light that **Haze in shadows** can add across both layers
+    from 0 to 10% of daylight (4% in Clear day). Lower it if distant shade looks washed out.
     At zero, the base haze still applies.
 - **Sky → Local → sky distance** sets how far from the camera shadows finish changing from the
   surface's own colour to the sky colour. Set it between 100 and 20,000 m. In Clear day,
-  shadows are fully local through 60 m, half local and half sky at 1,330 m, and fully sky at 2,600 m.
+  shadows are fully local through 1,500 m, half local and half sky at 2,250 m, and fully sky at 3,000 m.
+  The preset raises distance haze from 7% to 27% over that range so nearby materials stay distinct
+  in shade. You can edit the haze curve independently.
   Raise the distance to keep local colour longer. Shaded walls and shadows cast by buildings,
   figures and clouds use the same smooth transition. **Draw distance** still controls visibility.
 - **Local shadow opacity** sets the strength of the near shadow (98% in Clear day).
   **Sky shadow darken factor** darkens the far shadow (34% in Clear day). **World height gradient**
   uses the horizon colour near the clouds and deeper sky colour toward the roofs, preserving
-  surface detail. Turn it off to sample the painted sky behind the surface.
-  **Light sky blend** separately tints sunlit surfaces from 60 to 780 m by default and starts at 8% in Clear day.
+  surface detail. Turn it off to sample the painted sky behind the surface. With that gradient off,
+  the sky may be brighter than the paint. Increase **Sky shadow darken factor** until the shadow
+  stays below its light in grayscale.
+  **Light sky blend** separately tints sunlit surfaces from 60 to 1,080 m in Clear day, reaching 8%.
   Turning off **Blend with sky** keeps shadows local at all distances and switches off the light
   blend without resetting any sliders.
-- **Haze in shadows** (`src/takram.ts`). The renderer compares each surface's brightness with the current
-  daylight before applying haze. At the default setting, bright surfaces receive 45% of the base haze
-  density. Shadows can receive up to 160% against a bright sky. At zero the haze is even.
-  Haze and atmospheric scattering adjust brightness and soften contrast while preserving the hue
-  set by the surface and its sky blend unless a point explicitly adds tint. Near the draw limit,
-  all surfaces fade into the sky.
-  Clouds handle their own shadow haze in `src/cloudvol.ts`.
+- **Haze in shadows** (`src/hazeLighting.ts`) makes shadows lose contrast sooner than lit faces.
+  At 100%, lit faces receive 45% of the base density and deep shade can receive up to 160%
+  when the air is brighter. At 0%, both receive the same density. The city uses brightness
+  relative to daylight at the current hour. Clouds carry their shade from the lighting pass.
+- **Light in the air.** Distance haze and cloud-top mist add together along the view to each
+  visible surface. The same air softens diffuse colour and specular highlights before bloom.
+  Sunlight scatters more strongly looking toward the sun. Buildings and clouds block some
+  of that light along the view, while skylight continues to fill the mist. Distance haze
+  samples the sky along the camera ray without the sun disc. The sky already
+  contains atmospheric scattering, so only mist crossed by the view is added over open sky.

@@ -8,6 +8,22 @@ export type HazeProfile = Omit<Volumetric, 'keys'> & { keys: HazePoint[] };
 export const HAZE_BETA = 1.5e-5;
 export const MAX_HAZE_RANGE = 20000;
 
+// Leave the first few roofs clear. The metres, opacity, tint and pixel radius
+// below map directly to editable points in the distance haze panel.
+type Stop = [metres: number, opacity: number, colour: string, amount: number, blur?: number];
+export function presetHaze(...stops: Stop[]): HazeProfile {
+  const range = stops[stops.length - 1][0];
+  return {
+    enabled: true, range, blend: 'linear',
+    keys: [
+      { position: 0, opacity: 0, tint: null, blur: 0 },
+      ...stops.map(([metres, opacity, color, amount, blur = 0]) => ({
+        position: metres / range, opacity, tint: { color, amount }, blur: blur / VOLUMETRIC_MAX_BLUR,
+      })),
+    ],
+  };
+}
+
 export function hazeFromDensity(density: number, range: number): HazeProfile {
   return {
     enabled: true, range, blend: 'linear',
@@ -87,10 +103,10 @@ export const HAZE_GLSL = /* glsl */ `
     if (hazeCount == 0) return metres * density;
     return -log(max(1.0 - hazeAt(span).y, 1e-8));
   }
-  vec3 hazeTint(vec3 span, vec3 base) {
+  vec3 hazeTint(vec3 span, vec3 base, vec3 light) {
     if (hazeCount == 0) return base;
     vec3 colour = mix(hazeColours[int(span.x)], hazeColours[int(span.y)], span.z);
-    return mix(base, colour / hazeExposure, hazeAt(span).w);
+    return mix(base, colour * light / hazeExposure, hazeAt(span).w);
   }
   float hazeBlur(float metres) {
     return hazeAt(hazeSpan(metres)).z;

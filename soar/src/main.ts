@@ -23,7 +23,7 @@ import { Sky } from './sky';
 import { SunGlare } from './glare';
 import { Panel } from './panel';
 import { HAZE_BETA, validHazeProfile, type HazeProfile } from './haze';
-import { hazePanel } from './hazePanel';
+import { CLOUD_HAZE_KNOBS, hazePanel } from './hazePanel';
 import { BRUSHWORK } from './brushstroke';
 import { applyLook, CLEAR, currentLook, HOUR_KEYS, type Look, PALETTE_REV, setSunHeight, SKIES, skyLook, upgradeLighting } from './looks';
 import type { SkyPalette } from './paintsky';
@@ -254,6 +254,11 @@ const view = new WorldView(world);
 view.drawWispsAfterClouds(SEE_THROUGH_LAYER, {
   ...picture.wisps.uniforms,
   ...picture.clouds.haze.uniforms,
+  tSea: picture.clouds.uniforms.get('tSea')!,
+  seaOn: picture.clouds.uniforms.get('seaOn')!,
+  cloudHazeLayer: picture.clouds.uniforms.get('cloudHazeLayer')!,
+  cloudHazePlayer: picture.clouds.uniforms.get('cloudHazePlayer')!,
+  cloudHazeRange: picture.clouds.uniforms.get('cloudHazeRange')!,
   hazeBeta: picture.clouds.uniforms.get('hazeBeta')!,
   hazeFar: picture.clouds.uniforms.get('hazeFar')!,
   inCloud: picture.clouds.uniforms.get('inCloud')!,
@@ -610,7 +615,7 @@ function steerAxes(): [Vec3, Vec3] {
 const KEPT_ACROSS = new Set(['sick', 'help', 'anim', 'hud', 'fps', 'detail', 'draw', 'fov', 'sharp', 'shadows', 'shadowReach', 'sound', 'volume', 'shake', 'arrows', 'wispDraw']);
 const options = (() => {
   const o = {
-    ...CLEAR, cloudPalette: 'Clear day', cloudRev: PALETTE_REV, shadowRev: 1, edgeRev: 1, skyRev: 2, buildingRev: 2, air: 12,
+    ...structuredClone(CLEAR), cloudPalette: 'Clear day', cloudRev: PALETTE_REV, shadowRev: 1, edgeRev: 1, skyRev: 2, buildingRev: 2, air: 12,
     customHaze: null as HazeProfile | null,
     sick: false, help: true, anim: false, hud: true, fps: false, where: false,
     fov: 62, sound: true, volume: 0.8, shake: true,
@@ -621,7 +626,10 @@ const options = (() => {
     if (stored === null) return o;
     const saved = JSON.parse(stored) as Record<string, unknown>;
     // (Kept from before the renderer was takram's: only the settings that aren't the look carry over.)
-    if (saved.air !== 12) for (const k of Object.keys(saved)) if (!KEPT_ACROSS.has(k)) delete saved[k];
+    if (saved.air !== 12) {
+      for (const k of Object.keys(saved)) if (!KEPT_ACROSS.has(k)) delete saved[k];
+      return Object.assign(o, saved);
+    }
     delete saved.outlines;
     upgradeLighting(saved);
     delete saved.cloudRev; // Keep the current revision even when upgrading an existing palette.
@@ -643,6 +651,7 @@ const options = (() => {
 /** What each of a look's settings is called in the panel (to show a picked one's values in their knobs). */
 const SKY_KNOBS: Record<Exclude<keyof Look, 'hazeProfile'>, string> = {
   ...LIGHT_KNOBS,
+  ...CLOUD_HAZE_KNOBS,
   draw: 'Draw distance', paintedWalls: 'Painted buildings', brushwork: 'Brushwork', paintFilter: 'Paint filter',
   washWidth: 'Wash width', washStrength: 'Wash strength', gardens: 'Roof gardens',
   paintFrom: 'Paint from', detail: 'Building detail', buildingLight: 'Building brightness',
@@ -658,7 +667,7 @@ const SKY_KNOBS: Record<Exclude<keyof Look, 'hazeProfile'>, string> = {
   gradeContrast: 'Contrast', gradeSat: 'Colour', gradeBright: 'Brightness',
   gradeTint: 'Tint', gradeTintAmount: 'Tint amount',
   skySingle: 'Single colour', skyMid: 'Sky colour', skyZenith: 'Overhead', skyHorizon: 'Horizon',
-  skySun: 'Sun colour', skyGlow: 'Sun glow', skyAnti: 'Opposite the sun',
+  skySun: 'Sun colour', sunSize: 'Sun size', sunGlow: 'Sun glow', skyGlow: 'Glow colour', skyAnti: 'Opposite the sun',
   localShadowFade: 'Local → sky distance', localShadowOpacity: 'Local shadow opacity',
   matchShadowsToSky: 'Blend with sky', skyShadowDarkenFactor: 'Sky shadow darken factor',
   lightSkyBlend: 'Light sky blend', shadowByHeight: 'World height gradient',
@@ -667,7 +676,7 @@ const SKY_KNOBS: Record<Exclude<keyof Look, 'hazeProfile'>, string> = {
   cloudSharp: 'Screen resolution', cloudStrokes: 'Brush strokes', cloudStrokeSoft: 'Stroke softness',
   cloudColLit: 'Cloud light', cloudColMid: 'Cloud half-tone', cloudColShade: 'Cloud shadow',
   cloudColDeep: 'Cloud deep shadow', cloudBands: 'Shadow bands', cloudEdgeSoft: 'Edge softness',
-  cloudBlend: 'Blend overlaps', cloudBillows: 'Billows', cloudLitNoise: 'Surface noise', cloudDryLight: 'Dry highlights',
+  cloudBlend: 'Blend overlaps', cloudBillows: 'Billows', cloudLitNoise: 'Transition noise', cloudDryLight: 'Dry highlights',
   cloudSpecularOn: 'Cloud specular', cloudSpecular: 'Specular strength',
   cloudLine: 'Silhouette line', cloudOutlineWidth: 'Silhouette line width', cloudOutlineByDist: 'Width by distance',
   cloudLineDark: 'Silhouette line darkness', cloudOutlineGrain: 'Silhouette line grain', cloudRough: 'Rough edges',
@@ -700,7 +709,7 @@ function applyOptions() {
   // Draw distance: nothing's drawn past it (the haze has nearly all of it by then).
   camera.far = options.draw * 1.1;
   camera.updateProjectionMatrix();
-  glare.on = options.glare;
+  glare.on = options.glare && options.sunSize > 0;
   glare.colour = options.skySun;
   glare.strength = { bloom: options.glareBloom, wash: options.glareWash, ghosts: options.glareGhosts };
   // The exposure (metered off the light where the camera is, or fixed) and bloom (the sun's, mostly).
@@ -753,6 +762,7 @@ function applyOptions() {
   picture.clouds.setLook({ density: options.cloudDensity });
   picture.clouds.setHaze(HAZE_BETA * options.haze, options.draw);
   picture.setHazeProfile(options.hazeProfile);
+  picture.setCloudHaze(options);
   picture.clouds.shadowLight = sun;
   picture.clouds.setEdgeSoftness(options.cloudEdgeSoft);
   picture.clouds.strokes = options.cloudStrokes; picture.clouds.strokeSoft = options.cloudStrokeSoft; picture.clouds.bands = options.cloudBands;
@@ -838,7 +848,7 @@ let mouseLook: HTMLInputElement;
   });
   panel.percentSlider(picture, {
     label: SKY_KNOBS.brushwork, value: options.brushwork,
-    tip: 'Strength of the nearby plaster texture and the brush marks on the sky and sunlit clouds. Bounce texture controls the reflected light separately.',
+    tip: 'Strength of the nearby plaster texture and the brush marks on the sky and between cloud colours. Bounce texture controls the reflected light separately.',
     set: (v) => { options.brushwork = v; applyOptions(); },
   });
   panel.number(picture, { label: SKY_KNOBS.paintFilter, tip: 'The finished picture repainted in flat touches of colour with their edges kept (a Kuwahara filter): how broad the touches are, in pixels. Fine detail far off, a tower’s hundred windows, goes to brushwork (0: off, and it costs nothing)', value: options.paintFilter, min: 0, max: 8, step: 0.5, reset: 2.5, format: (v) => `${v.toFixed(1)} px`, set: (v) => { options.paintFilter = v; applyOptions(); } });
@@ -879,11 +889,21 @@ let mouseLook: HTMLInputElement;
     label: SKY_KNOBS[key], value: options[key], tip, set: (v) => { options[key] = v; applyOptions(); },
   });
   skyPicker('skyMid', 'The main band of sky, or the entire sky with Single colour on.');
-  skyPicker('skySun', 'The disc of the sun. Sun glow controls the halo and Sunlight colour sets the light on the city.');
+  skyPicker('skySun', 'The colour of the disc. Sunlight colour sets the light on the city.');
+  panel.slider(heavens, {
+    label: SKY_KNOBS.sunSize, value: options.sunSize, min: 0, max: 500, step: 5, scale: 100, suffix: '%',
+    tip: 'Diameter of the sun. At 100% it spans 1.7°. At 0% it disappears while the world stays lit.',
+    set: (v) => { options.sunSize = v; applyOptions(); },
+  });
+  panel.slider(heavens, {
+    label: SKY_KNOBS.sunGlow, value: options.sunGlow, min: 0, max: 300, step: 1, scale: 100, suffix: '%',
+    tip: 'Strength of the soft halo around the sun. Set to 0% for the disc alone. Bloom and Sun glare are separate.',
+    set: (v) => { options.sunGlow = v; applyOptions(); },
+  });
+  skyPicker('skyGlow', 'Tint of the halo and, in a gradient sky, the horizon facing the sun.');
   gradientPickers.push(
     skyPicker('skyZenith', 'The sky directly overhead and mirrored far below.'),
     skyPicker('skyHorizon', 'The band where the sky meets the distance, including its haze.'),
-    skyPicker('skyGlow', 'The glow around the sun and along the horizon facing it.'),
     skyPicker('skyAnti', 'The tint on the horizon facing away from the sun.'),
   );
   panel.percentSlider(heavens, {
@@ -937,12 +957,12 @@ let mouseLook: HTMLInputElement;
   });
   panel.percentSlider(clouds, {
     label: SKY_KNOBS.cloudDryLight, value: options.cloudDryLight,
-    tip: 'Skim the sunlit folds with a dry brush, leaving broken streaks of light across the shadow edge.',
+    tip: 'Catch the edges between cloud colours with a dry brush in sunlight.',
     set: (v) => { options.cloudDryLight = v; applyOptions(); },
   });
   // (takram's volumetric clouds, shaped by soar's own: the caps over the updrafts, the heaps, the sea below.)
   panel.toggle(clouds, { label: SKY_KNOBS.cloudSharp, tip: 'The clouds drawn at the screen\'s own resolution, not the page\'s: on a sharp (Retina) screen twice as fine each way, so their edges against the sky aren\'t blocky. Slower: up to four times the clouds\' work', value: options.cloudSharp, set: (v) => { options.cloudSharp = v; applyOptions(); } });
-  panel.number(clouds, { label: SKY_KNOBS.cloudStrokes, tip: 'The clouds painted in brush strokes: every puff big enough on the screen a stroke as big as it is there, up to a brush this wide (pixels), in one colour, running round the cloud\'s form, with a brush\'s ragged ends and the ridges its bristles leave. Far clouds, whose puffs are only a few pixels, are left as they are. 0: off', value: options.cloudStrokes, min: 0, max: 24, step: 0.5, reset: 5, format: (v) => (v < 0.5 ? 'off' : `${v.toFixed(1)} px`), parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v : (/off/i.test(t) ? 0 : undefined); }, set: (v) => { options.cloudStrokes = v; applyOptions(); } });
+  panel.number(clouds, { label: SKY_KNOBS.cloudStrokes, tip: 'Width of the bristle marks where two cloud colours meet. Zero turns them off.', value: options.cloudStrokes, min: 0, max: 24, step: 0.5, reset: CLEAR.cloudStrokes, format: (v) => (v < 0.5 ? 'off' : `${v.toFixed(1)} px`), parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v : (/off/i.test(t) ? 0 : undefined); }, set: (v) => { options.cloudStrokes = v; applyOptions(); } });
   panel.number(clouds, { label: SKY_KNOBS.cloudStrokeSoft, tip: 'How far the strokes\' edges melt into what\'s under them, as wet paint does. 0: each stroke cut out crisply', value: options.cloudStrokeSoft, min: 0, max: 2, step: 0.05, reset: 0.6, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudStrokeSoft = v; applyOptions(); } });
   panel.colour(clouds, { label: SKY_KNOBS.cloudColLit, tip: 'The clouds\' sunlit colour, as it comes out on the screen (before the haze). A look sets it, and it follows the sun\'s height until you change it', value: options.cloudColLit, set: (v) => { options.cloudColLit = v; applyOptions(); } });
   panel.colour(clouds, { label: SKY_KNOBS.cloudColMid, tip: 'The clouds\' light where it turns toward the shadow, and the lightest of the shadow\'s upper sides', value: options.cloudColMid, set: (v) => { options.cloudColMid = v; applyOptions(); } });
@@ -952,7 +972,7 @@ let mouseLook: HTMLInputElement;
   panel.number(clouds, { label: SKY_KNOBS.cloudEdgeSoft, tip: 'How soft each cloud\'s edge is: its rim fading out more gradually, and its outline blurred, about 10 pixels across at 100% (0: as crisp as the balls\' antialiasing makes it, which is a few hard steps)', value: options.cloudEdgeSoft, min: 0, max: 3, step: 0.05, reset: 0.6, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudEdgeSoft = v; applyOptions(); } });
   panel.number(clouds, { label: SKY_KNOBS.cloudBlend, tip: 'Where puffs overlap or cut into each other: lit as one smooth surface (the puffs’ blended field) rather than each its own ball, so the seams between them melt away. 0: every ball shaded on its own', value: options.cloudBlend, min: 0, max: 1, step: 0.05, reset: 0.85, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudBlend = v; applyOptions(); } });
   panel.number(clouds, { label: SKY_KNOBS.cloudBillows, tip: 'Soft heaps rolled into a near cloud’s surface for the light to turn over, tens of metres across: without them the top of a cloud close below is one blank white (0: none). Forms in the light and half-tone, not a texture; far clouds are as they were', value: options.cloudBillows, min: 0, max: 2, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudBillows = v; applyOptions(); } });
-  panel.number(clouds, { label: SKY_KNOBS.cloudLitNoise, tip: 'How much of the clouds’ shading noise shows across the light and across the shadow (0: smooth gradients). It always moves the edge between shadow and light, which is where it looks good', value: options.cloudLitNoise, min: 0, max: 1, step: 0.05, reset: 0.15, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudLitNoise = v; applyOptions(); } });
+  panel.number(clouds, { label: SKY_KNOBS.cloudLitNoise, tip: 'Break up the transitions from half-tone to light. Solid patches stay smooth.', value: options.cloudLitNoise, min: 0, max: 1, step: 0.05, reset: CLEAR.cloudLitNoise, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudLitNoise = v; applyOptions(); } });
   panel.toggle(clouds, { label: SKY_KNOBS.cloudLine, tip: 'A pencil line drawn along each cloud\'s silhouette, where a heap meets the sky or what\'s behind it, and along a nearer heap\'s edge over a farther: in the nearest cloud\'s own colour (darker, by Silhouette line darkness), its width wandering as a hand\'s does, broken by the paper\'s grain', value: options.cloudLine, set: (v) => { options.cloudLine = v; applyOptions(); } });
   panel.number(clouds, { label: SKY_KNOBS.cloudOutlineWidth, tip: 'How thick the pencil line along the clouds\' silhouette is (page pixels)', value: options.cloudOutlineWidth, min: 0.5, max: 8, step: 0.1, reset: 2, format: (v) => `${v.toFixed(1)} px`, set: (v) => { options.cloudOutlineWidth = v; applyOptions(); } });
   panel.number(clouds, { label: SKY_KNOBS.cloudOutlineByDist, tip: 'How much thinner the outline is on a cloud further off, and thicker on a near one (0: the same width everywhere; at 1,500 m it\'s the width set)', value: options.cloudOutlineByDist, min: 0, max: 1, step: 0.05, reset: 0.7, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudOutlineByDist = v; applyOptions(); } });
@@ -969,7 +989,7 @@ let mouseLook: HTMLInputElement;
   panel.number(clouds, { label: SKY_KNOBS.cloudBounceAmount, tip: 'Strength of the sky fill and reflected light on the shaded side of each cloud.', value: options.cloudBounceAmount, min: 0, max: 2, step: 0.05, reset: CLEAR.cloudBounceAmount, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudBounceAmount = v; applyOptions(); } });
   panel.percentSlider(clouds, {
     label: SKY_KNOBS.cloudBounceTexture, value: options.cloudBounceTexture,
-    tip: 'At 0% reflected light follows the cloud’s shape smoothly. At 100% it picks up the full pattern from Brushed shadows.',
+    tip: 'At 0% reflected light follows the cloud’s shape smoothly. Raise it to pick up the brush marks between cloud colours.',
     set: (v) => { options.cloudBounceTexture = v; applyOptions(); },
   });
   panel.colour(clouds, { label: SKY_KNOBS.cloudBounceColour, tip: 'The colour reflected up onto the undersides of the clouds.', value: options.cloudBounceColour, set: (v) => { options.cloudBounceColour = v; applyOptions(); } });
@@ -1000,8 +1020,8 @@ let mouseLook: HTMLInputElement;
       set: v => { options[mix] = v; applyOptions(); },
     });
   }
-  lightColour('sunlightColour', 'sunlightMix', 'Colour of direct sunlight on buildings and characters. The sky and clouds keep their own colours.');
-  lightColour('ambientBounceColour', 'ambientBounceMix', 'Colour of the indirect light that fills local shadows. Distant sky shadows still follow the sky.');
+  lightColour('sunlightColour', 'sunlightMix', 'Colour of sunlight on buildings, characters and haze. The painted sky and cloud palette stay fixed.');
+  lightColour('ambientBounceColour', 'ambientBounceMix', 'Colour of indirect light in local shade and mist. Even shadows controls the difference between sky light and light from below.');
   panel.toggle(light, { label: SKY_KNOBS.shadows, tip: 'Shadows cast by buildings, clouds and characters', value: options.shadows, set: (v) => { options.shadows = v; applyOptions(); } });
   const percent = {
     min: 0, max: 1, step: 0.01, format: (v: number) => `${Math.round(v * 100)}%`,

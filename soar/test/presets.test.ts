@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { hazeFromDensity, validHazeProfile } from '../src/haze';
+import { CLOUD_HAZE } from '../src/cloudHaze';
+import { hazeFromDensity, presetHaze, validHazeProfile } from '../src/haze';
+import * as v3 from '../src/looksV3';
 import * as legacy from '../src/legacyLooks';
 import { LIGHT_AND_SHADE } from '../src/shadowColour';
 import {
@@ -8,6 +10,24 @@ import {
 } from '../src/looks';
 
 describe('painted presets', () => {
+  it('adds cloud-top haze to existing looks and keeps edits separate from distance haze', () => {
+    const saved: Record<string, unknown> = { ...v3.CLEAR, cloudPalette: 'Clear day', cloudRev: 3, skyFill: 3.5 };
+    for (const key of Object.keys(CLOUD_HAZE)) delete saved[key];
+    upgradeLighting(saved);
+    expect(saved).toMatchObject(CLOUD_HAZE);
+    const curve = hazeFromDensity(8, 4500);
+    const edits = { cloudHazeOn: false, cloudHazeHeight: 520, cloudHazeFalloff: 0,
+      cloudHazeNear: 90, cloudHazeFar: 1550, cloudHazeNearStrength: 0, cloudHazeFarStrength: 0.8,
+      cloudHazeTint: '#ffeabb', cloudHazeTintAmount: 0.65 };
+    const options = { ...CLEAR, cloudPalette: 'Clear day', cloudRev: PALETTE_REV, customHaze: null, hazeProfile: curve, ...edits };
+    upgradeLighting(options);
+    expect(options).toMatchObject({ ...edits, hazeProfile: curve });
+    expect(currentLook({ ...CLEAR, ...edits })).toBe('');
+    applyLook(options, 'Morning mist');
+    expect(options).toMatchObject({ ...SKIES['Morning mist'], customHaze: curve });
+    expect(currentLook(options)).toBe('Morning mist');
+  });
+
   it('supplies missing defaults and remembers garden and cloud edits separately', () => {
     const saved: Record<string, unknown> = { ...CLEAR, cloudPalette: 'Clear day', cloudRev: PALETTE_REV };
     delete saved.gardens;
@@ -49,7 +69,7 @@ describe('painted presets', () => {
     expect(saved).toMatchObject(CLEAR);
 
     const edits = {
-      sunIntensity: 0, buildingSpecular: 0, cloudShadowStrength: 0, localShadowDepth: 0, localShadowStart: 2000,
+      sunIntensity: 0, buildingSpecular: 0, cloudShadowStrength: 0, cloudShadeMix: 0, skyHazeMix: 0, localShadowDepth: 0, localShadowStart: 2000,
       lightSkyFade: 5400, skyShadowContrast: 0, skyShadowFill: 0, hazeLiftLimit: 0,
     };
     const options = { ...CLEAR, cloudPalette: 'Clear day', cloudRev: PALETTE_REV, customHaze: null, ...edits };
@@ -57,28 +77,104 @@ describe('painted presets', () => {
     expect(options).toMatchObject(edits);
     expect(currentLook(options)).toBe('');
     applyLook(options, 'Golden hour');
-    expect(options).toMatchObject(LIGHT_AND_SHADE);
+    expect(options).toMatchObject(SKIES['Golden hour']);
     expect(currentLook(options)).toBe('Golden hour');
   });
 
-  it('adds distant sunlight to Clear day while preserving saved lighting choices', () => {
+  it('upgrades every untouched revision 3 look and supplies missing lighting controls', () => {
     expect(CLEAR.distantSunlight).toBe(1);
-    for (const [name, preset] of Object.entries(SKIES)) {
-      const saved: Record<string, unknown> = { ...preset, cloudPalette: name, cloudRev: PALETTE_REV };
-      delete saved.distantSunlight;
-      upgradeLighting(saved);
-      expect(saved.distantSunlight).toBe(name === 'Clear day' ? 1 : 0);
+    for (const [cloudPalette, preset] of Object.entries(v3.SKIES)) {
+      for (const missing of [false, true]) {
+        const saved: Record<string, unknown> = { ...structuredClone(preset), cloudPalette, cloudRev: 3, fov: 70 };
+        delete saved.cloudShadeMix;
+        delete saved.skyHazeMix;
+        if (missing) delete saved.distantSunlight;
+        upgradeLighting(saved);
+        expect(saved).toMatchObject({ ...SKIES[cloudPalette], cloudPalette, fov: 70 });
+        expect(saved.hazeProfile).not.toBe(SKIES[cloudPalette].hazeProfile);
+        saved.cloudRev = PALETTE_REV;
+        const reload = structuredClone(saved);
+        upgradeLighting(reload);
+        expect(reload).toEqual(saved);
+      }
     }
     for (const edits of [{ distantSunlight: 0 }, { distantSunlight: 2.2 }, { sunIntensity: 0.7 }]) {
-      const saved = { ...CLEAR, cloudPalette: 'Clear day', cloudRev: PALETTE_REV, distantSunlight: undefined, ...edits };
+      const saved = { ...v3.CLEAR, cloudPalette: 'Clear day', cloudRev: 3, distantSunlight: undefined, ...edits };
       upgradeLighting(saved);
       expect(saved.distantSunlight).toBe(edits.distantSunlight ?? 0);
+      expect(saved.cloudShadeMix).toBe(0);
+      expect(saved.skyHazeMix).toBe(0);
     }
   });
 
-  it('corrects untouched Clear day shadows and preserves custom lighting and haze', () => {
+  it('keeps revision 3 curve edits, sun tracking and hand-painted swatches after reload', () => {
+    const options = { ...structuredClone(v3.SKIES['Morning mist']), cloudPalette: 'Morning mist', cloudRev: 3 };
+    options.hazeProfile!.keys[2].opacity = 0.17;
+    const original = structuredClone(options);
+    upgradeLighting(options);
+    expect(options).toEqual({ ...original, cloudPalette: 'v3:Morning mist' });
+    options.cloudRev = PALETTE_REV;
+    options.cloudColDeep = '#102030';
+    upgradeLighting(options);
+    setSunHeight(options, 38);
+    expect(options).toMatchObject({ ...lookColours(38, 'v3:Morning mist'), cloudColDeep: '#102030' });
+    setSunHeight(options, original.sunHeight);
+    expect(options).toMatchObject({ ...original, cloudRev: PALETTE_REV, cloudPalette: 'v3:Morning mist', cloudColDeep: '#102030' });
+  });
+
+  it('updates the light controls only on a complete match for the earlier look', () => {
     const previous = {
-      ...CLEAR, cloudPalette: 'Clear day', cloudRev: PALETTE_REV, fov: 74,
+      ...structuredClone(SKIES['Blue hour']), cloudRev: PALETTE_REV, cloudPalette: 'Blue hour', fov: 74,
+      localShadowDepth: 0.14, skyShadowFill: 0.96, skyShadowDarkenFactor: 0.27, hazeLiftLimit: 0.08,
+      lightSkyBlend: 0.12, cloudShadeMix: 0.62,
+    };
+    const saved = structuredClone(previous);
+    upgradeLighting(saved);
+    expect(currentLook(saved)).toBe('Blue hour');
+    expect(saved.fov).toBe(74);
+
+    const curve = structuredClone(previous.hazeProfile)!;
+    curve.keys[1].opacity = 0.11;
+    for (const edit of [{ hazeLiftLimit: 0 }, { cloudColShade: '#789bee' }, { hazeProfile: curve }]) {
+      const custom = { ...previous, ...edit };
+      const copy = structuredClone(custom);
+      upgradeLighting(custom);
+      expect(custom).toEqual(copy);
+    }
+  });
+
+  it.each([
+    { localShadowStart: 1500, localShadowFade: 3000 },
+    { localShadowStart: 700, localShadowFade: 3200 },
+    { cloudShadeMix: 0.74, localShadowDepth: 0.22, localShadowStart: 100, localShadowFade: 2600, hazeLiftLimit: 0.07 },
+  ])('updates only untouched Clear day looks with the $localShadowStart m fade start', settings => {
+    const previous = {
+      ...structuredClone(CLEAR), cloudPalette: 'Clear day', cloudRev: PALETTE_REV, fov: 74,
+      ambientBounceColour: '#96c5fa', ambientBounceMix: 0.52, cloudShadeMix: 0.3, localShadowDepth: 0.48,
+      ...settings,
+      hazeProfile: settings.localShadowStart === 1500 ? structuredClone(CLEAR.hazeProfile)! : presetHaze(
+        [100, 0, '#91c1eb', 0], [540, 0.045, '#95c9f1', 0.25], [1350, 0.14, '#9acef1', 0.45],
+        [3000, 0.27, '#acdbf3', 0.8], [5550, 0.4, '#aed7f1', 0.9]),
+    };
+    const saved = structuredClone(previous);
+    upgradeLighting(saved);
+    expect(currentLook(saved)).toBe('Clear day');
+    expect(saved.fov).toBe(74);
+    const curve = structuredClone(previous.hazeProfile);
+    curve.keys[2].opacity = 0.03;
+    for (const edit of [
+      { ambientBounceColour: '#adbfe4' }, { ambientBounceMix: 0 }, { cloudShadeMix: 0 }, { localShadowDepth: 0.6 },
+      { localShadowStart: 360 }, { localShadowFade: 4000 }, { hazeProfile: curve },
+    ]) {
+      const custom = structuredClone({ ...previous, ...edit });
+      upgradeLighting(custom);
+      expect(custom).toEqual({ ...previous, ...edit });
+    }
+  });
+
+  it('corrects untouched revision 3 Clear day shadows and preserves custom lighting and haze', () => {
+    const previous = {
+      ...v3.CLEAR, cloudPalette: 'Clear day', cloudRev: 3, fov: 74,
       skyFill: 2.95, shadowEven: 0.75, skyShadowDarkenFactor: 0.14,
     };
     const saved = { ...previous };
@@ -89,11 +185,11 @@ describe('painted presets', () => {
     for (const edit of [{ skyFill: 3.5 }, { skyShadowDarkenFactor: 0 }, { hazeProfile: curve }]) {
       const custom = { ...previous, ...edit };
       upgradeLighting(custom);
-      expect(custom).toEqual({ ...previous, ...edit });
+      expect(custom).toEqual({ ...previous, ...edit, cloudPalette: 'v3:Clear day' });
     }
     const disabled = { ...previous, hazeProfile: { ...curve, enabled: false } };
     upgradeLighting(disabled);
-    expect(currentLook(disabled)).toBe('Clear day');
+    expect(currentLook(disabled)).toBe('');
     expect(disabled.hazeProfile).toEqual({ ...curve, enabled: false });
   });
 
@@ -109,7 +205,17 @@ describe('painted presets', () => {
       expect(preset.ambientBounceMix).toBeGreaterThan(0);
       expect(preset.skyShadowDarkenFactor).toBeGreaterThan(0);
       expect(preset.localShadowFade).toBeLessThan(preset.draw);
-      if (preset.hazeProfile) expect(validHazeProfile(preset.hazeProfile)).toBe(true);
+      expect(preset).toMatchObject({ cloudStrokes: 0, cloudLitNoise: 0, cloudBounceTexture: 0, cloudHazeOn: true, skyHazeMix: 1 });
+      expect(preset.cloudShadeMix).toBeGreaterThan(0);
+      expect(preset.hazeShadows).toBeGreaterThan(0);
+      expect(preset.cloudHazeFar).toBeGreaterThan(preset.cloudHazeNear);
+      expect(preset.cloudHazeFarStrength).toBeGreaterThan(preset.cloudHazeNearStrength);
+      expect(validHazeProfile(preset.hazeProfile)).toBe(true);
+      expect(preset.hazeProfile!.enabled).toBe(true);
+      const keys = preset.hazeProfile!.keys;
+      expect(keys[0].opacity).toBe(0);
+      expect(keys.at(-1)!.opacity).toBeGreaterThan(0);
+      expect(keys.slice(1).every((key, i) => key.position > keys[i].position && key.opacity >= keys[i].opacity)).toBe(true);
       applyLook(options, name);
       expect(options).toMatchObject({ ...preset, cloudPalette: name, fov: 73, sound: false });
       expect(currentLook(options)).toBe(name);
@@ -133,7 +239,7 @@ describe('painted presets', () => {
     haze.keys[2].opacity = 0.35;
     expect(currentLook(options)).toBe('');
     applyLook(options, 'High summer');
-    expect(options.hazeProfile).toBeNull();
+    expect(options.hazeProfile).toEqual(SKIES['High summer'].hazeProfile);
     expect(options.customHaze).toEqual(haze);
     applyLook(options, 'Morning mist');
     expect(options.hazeProfile).toEqual(original);

@@ -9,8 +9,9 @@
   // tolerance used to keep pencil marks on uneven concrete.
   import * as THREE from 'three';
   import { City, SATURATION } from '../src/city';
-  import { LOCAL_SHADOW_FADE, LOCAL_SHADOW_OPACITY, surfaceShadows } from '../src/shadowColour';
+  import { LIGHT_AND_SHADE, LOCAL_SHADOW_FADE, LOCAL_SHADOW_OPACITY, surfaceShadows } from '../src/shadowColour';
   import { SKIES } from '../src/looks';
+  import { FADE_FROM } from '../src/paintsky';
   import { Picture, createRenderer, EDGE_LAYER } from '../src/takram';
   import { SOLDIER_LAYER } from '../src/actorShadows';
 
@@ -345,7 +346,9 @@
   // Use the bright horizon even while looking down. Compare the same paint
   // through clear air, uniform haze and the default shadow-weighted haze.
   {
-    const day = { ...SKIES['Clear day'], distantSunlight: 0 };
+    // These fixtures measure the controls at 60 m and 780 m independently
+    // of the tuned profile. The full preset tests below use its own distances.
+    const day = { ...SKIES['Clear day'], ...LIGHT_AND_SHADE };
     picture.painted.setColours({ ...day, skyMid: day.skyHorizon }, true);
     roof.material.color.set('#95765d');
     function hazeSample(haze, weight) {
@@ -366,6 +369,26 @@
       && ['wall', 'cast'].every(k => brightness(painted[k]) > brightness(even[k]) + 2
         && brightness(painted[k]) < brightness(painted.sun) - 5);
     output.textContent += `${pass ? 'PASS' : 'FAIL'}  haze on sunlit concrete, warmth lost with even and weighted haze  ${[even, painted].map(s => Math.round(loss(s)))}\n`;
+    // Keep the paint, camera and physical atmosphere fixed. Isolate the
+    // bank crossing, then stack both layers over the same three patches.
+    const flatBank = new THREE.DataTexture(new Uint8Array([64]), 1, 1, THREE.RedFormat);
+    flatBank.needsUpdate = true;
+    const sea = picture.clouds.uniforms.get('tSea'), enabled = picture.clouds.uniforms.get('seaOn');
+    const oldSea = sea.value, oldEnabled = enabled.value;
+    sea.value = flatBank;
+    enabled.value = true;
+    picture.setCloudHaze({ ...day, cloudHazeOn: true, cloudHazeNearStrength: 0.2, cloudHazeFarStrength: 0.2,
+      cloudHazeHeight: 600, cloudHazeTintAmount: 1, cloudHazeTint: day.skyHorizon });
+    const evenMist = hazeSample(0, 0), mist = hazeSample(0, 1), together = hazeSample(beta, 1);
+    const contrast = (s, k) => brightness(s.sun) - brightness(s[k]);
+    const groups = ['wall', 'cast'].every(k => brightness(mist[k]) > brightness(evenMist[k]) + 1
+      && contrast(clear, k) > contrast(mist, k) && contrast(mist, k) > contrast(together, k)
+      && contrast(together, k) > 5);
+    output.textContent += `${groups ? 'PASS' : 'FAIL'}  wall and cast shadow through cloud-top mist, contrast in clear air, even mist, weighted mist and both layers  ${[clear, evenMist, mist, together].map(s => ['wall', 'cast'].map(k => Math.round(contrast(s, k))).join('/'))}\n`;
+    picture.setCloudHaze({ ...day, cloudHazeOn: false });
+    sea.value = oldSea;
+    enabled.value = oldEnabled;
+    flatBank.dispose();
     // Keep both the physical atmosphere and Clear day's painted haze active.
     // Neutral concrete makes even a small blue cast visible. At 780 m the
     // player's shadow still covers our patch. Farther out, sample the wall.
@@ -417,6 +440,17 @@
     }
     const natural = colourLight(0, 0), direct = colourLight(1, 0), bounce = colourLight(0, 1);
     const pair = colourLight(1, 1), reset = colourLight(0, 0);
+    // A shaded wall sees the cloud deck as well as the sky. An upward
+    // facing roof under a cast shadow should retain its skylight.
+    const evenness = picture.shadowEven;
+    picture.shadowEven = 0;
+    const facing = colourLight(0, 0);
+    picture.shadowEven = evenness;
+    const flatFill = colourLight(0, 0);
+    const returnLight = [facing, flatFill].map(s => warmth(s.wall) - warmth(s.cast));
+    const directional = returnLight[0] > returnLight[1] + 2 && matches(facing.cast, flatFill.cast)
+      && matches(facing.sun, flatFill.sun) && matches(flatFill.wall, natural.wall);
+    output.textContent += `${directional ? 'PASS' : 'FAIL'}  reflected colour on wall relative to shaded roof, directional and even  ${returnLight.map(Math.round)}\n`;
     const level = new THREE.Vector3(0.2126, 0.7152, 0.0722);
     const energy = s => new THREE.Vector3(...s.beam.toArray()).dot(level) + s.probe.dot(level);
     const independent = natural.probe.equals(direct.probe) && natural.beam.equals(bounce.beam)
@@ -430,6 +464,28 @@
         && matches(natural[kind], reset[kind]) && colours[2] < colours[0] - 20;
       output.textContent += `${pass ? 'PASS' : 'FAIL'}  ${kind} shadow warmth with natural, sunlight, bounce, both and reset  ${colours.map(Math.round)}\n`;
     }
+    // Swap only the two cloud shadow pigments. Keep the same sky and
+    // material, then check both the local and distant ends of the fade.
+    picture.clouds.customColours = true;
+    for (const distance of [60, 780]) {
+      picture.skyShadows.value = distance === 780;
+      function cloudTint(colour, cloudShadeMix) {
+        for (const n of [0, 1]) picture.clouds.custom[n].set(colour);
+        picture.setLightAndShade({ ...day, cloudShadeMix });
+        camera.position.y = meterHeight;
+        picture.light(sun, sky, 20);
+        return sampleShade(distance);
+      }
+      const cool = cloudTint('#8daecf', 1), warm = cloudTint('#cfaa8d', 1);
+      const unlinked = cloudTint('#cfaa8d', 0), changed = cloudTint('#8daecf', 0);
+      for (const kind of ['wall', 'cast']) {
+        const shift = warmth(warm[kind]) - warmth(cool[kind]);
+        const pass = shift > 20 && matches(warm.sun, cool.sun) && matches(warm.sun, changed.sun)
+          && matches(unlinked[kind], changed[kind]) && Math.abs(brightness(warm[kind]) - brightness(cool[kind])) < 10;
+        output.textContent += `${pass ? 'PASS' : 'FAIL'}  cloud colour in ${kind} at ${distance} m, change in warmth ${shift.toFixed(1)}\n`;
+      }
+    }
+    picture.clouds.customColours = picture.skyShadows.value = false;
     picture.setLightAndShade({ ...day, sunIntensity: 0.5 });
     const dimSun = colourLight(0, 0);
     picture.setLightAndShade({ ...day, sunIntensity: 1.75 });
@@ -465,6 +521,14 @@
     const sameFraction = sampleShade(60 + (780 - 60) * (1500 - 60) / (20000 - 60));
     LOCAL_SHADOW_FADE.value = 780;
     const nearOn = sampleShade(60), middle = sampleShade(420), full = sampleShade(780);
+    // Raw sky colour is brighter than this concrete. Check the available
+    // darkening control can bring both shadows below it and retain the hue.
+    picture.skyShadowDarkenFactor.value = 0.85;
+    const balanced = sampleShade(780);
+    picture.skyShadowDarkenFactor.value = 0;
+    const ordered = matches(balanced.sun, full.sun) && ['wall', 'cast'].every(k =>
+      brightness(balanced[k]) < brightness(balanced.sun) && warmth(balanced[k]) < -10);
+    output.textContent += `${ordered ? 'PASS' : 'FAIL'}  direct sky tint at 780 m, wall, cast and light  ${[balanced.wall, balanced.cast, balanced.sun].map(c => Math.round(brightness(c)))}\n`;
     picture.setLightAndShade({ ...day, localShadowDepth: 1 });
     const deep = sampleShade(60), deepFar = sampleShade(780);
     const depth = matches(deep.sun, nearOn.sun) && ['wall', 'cast'].every(k =>
@@ -581,6 +645,8 @@
     // the camera's X/Y plane so the box lands on the same strip of roof.
     const up = THREE.MathUtils.degToRad(preset.sunHeight);
     skySun.set(Math.cos(up), Math.sin(up), 0);
+    picture.clouds.customColours = true;
+    [preset.cloudColDeep, preset.cloudColShade, preset.cloudColMid, preset.cloudColLit].forEach((hex, i) => picture.clouds.custom[i].set(hex));
     picture.setLightColours(preset);
     picture.setLightAndShade(preset);
     picture.tone.punch = preset.punch;
@@ -644,11 +710,11 @@
       const pass = Math.abs(shade - levels[0]) < 1 && (distance === 6400
         ? Math.abs(levels[3] - levels[0]) < 1
         : levels.every((v, i) => !i || v > levels[i - 1] + 1) && (distance !== 5300 || levels[1] > grazing + 2));
-      output.textContent += `${pass ? 'PASS' : 'FAIL'}  Clear day grazing light at ${distance} m  ${levels.map(v => v.toFixed(1))}\n`;
+      output.textContent += `${pass ? 'PASS' : 'FAIL'}  Clear day grazing light at ${distance} m  ${levels.map(v => v.toFixed(1))}, grazing gain ${(levels[1] - grazing).toFixed(2)}\n`;
     }
     const grows = Math.abs(gains[0]) < 1 && gains[1] > 2 && gains[2] > gains[1] + 2
       && gains[3] > gains[2] && gains[4] > 5 && Math.abs(gains[5]) < 1;
-    output.textContent += `${grows ? 'PASS' : 'FAIL'}  Clear day sunlight gain with distance and final fade  ${gains.map(Math.round)}\n`;
+    output.textContent += `${grows ? 'PASS' : 'FAIL'}  Clear day sunlight gain with distance and final fade  ${gains.map(v => v.toFixed(1))}\n`;
     roof.position.set(0, 0, 0);
     roof.quaternion.copy(rotation);
     roof.geometry.computeVertexNormals();
@@ -686,6 +752,14 @@
       return centre(1) - centre(0);
     }
     const aligned = glint(0), turned = glint(-0.6), shadow = glint(0, 'building'), actor = glint(0, 'actor');
+    // Hold the reflection angle fixed. Only the amount of intervening air changes.
+    picture.setHazeProfile(null);
+    picture.clouds.setHaze(0.5, sunset.draw);
+    const softened = glint(0);
+    picture.clouds.setHaze(1, sunset.draw);
+    const obscured = glint(0);
+    const recedes = aligned > softened + 5 && softened > obscured + 5 && obscured >= 0;
+    output.textContent += `${recedes ? 'PASS' : 'FAIL'}  specular contrast through increasing haze  ${[aligned, softened, obscured].map(Math.round)}\n`;
     useLook({ ...sunset, sunIntensity: 0 });
     const off = glint(0);
     useLook(SKIES['Blue hour']);
@@ -704,10 +778,24 @@
     caster.castShadow = false;
     // Keep the material and metering fixed as we move from local colour
     // through the blend to the point where the shade is entirely sky.
-    const distances = [4, (60 + preset.localShadowFade) / 2, preset.localShadowFade];
-    const values = distances.map(sampleShade).map(s => brightness(s.sun) - brightness(s.wall));
+    const distances = [4, (preset.localShadowStart + preset.localShadowFade) / 2, preset.localShadowFade];
+    const surfaces = distances.map(sampleShade);
+    const values = surfaces.map(s => brightness(s.sun) - brightness(s.wall));
     const distinct = values[0] > 15 && values.every(v => v > 8);
     output.textContent += `${distinct ? 'PASS' : 'FAIL'}  ${name} wall contrast at ${distances.join(', ')} m  ${values.map(Math.round)}\n`;
+    // By the start of the skyline fade, sun-facing paint should read
+    // lighter than up close while the gap to shade has narrowed. Compare
+    // the exact same far patch with the extra direct light switched off.
+    const far = preset.draw * FADE_FROM, skyline = sampleShade(far);
+    picture.setLightAndShade({ ...preset, distantSunlight: 0 });
+    const baseline = sampleShade(far);
+    picture.setLightAndShade(preset);
+    const nearLight = brightness(surfaces[0].sun), farLight = brightness(skyline.sun);
+    const gain = farLight - brightness(baseline.sun);
+    const gap = farLight - brightness(skyline.wall);
+    const stronger = matches(skyline.wall, baseline.wall) && gap > 0 && gap < values[0]
+      && (preset.sunHeight > 0 ? gain > 1 && farLight > nearLight + 2 : Math.abs(gain) < 1);
+    output.textContent += `${stronger ? 'PASS' : 'FAIL'}  ${name} light at 4 and ${Math.round(far)} m, gain and far contrast  ${[nearLight, farLight, gain, gap].map(v => v.toFixed(1))}\n`;
     frameRoof(4);
     roof.geometry.computeVertexNormals();
     picture.shadowsStale = true;
@@ -733,6 +821,66 @@
     const a = contrast(actor), b = contrast(building), zero = contrast(off);
     const pass = a > 20 && b > 10 && Math.abs(zero) < 2;
     output.textContent += `${pass ? 'PASS' : 'FAIL'}  ${name} roof contrast (actor, building, off)  ${[a, b, zero].map(Math.round).join(', ')}\n`;
+  }
+  // Judge the displayed pixels. A saturated surface can look darker
+  // than its own sky-tinted shadow after the grade, even at equal linear
+  // luminance. Meter each look from the same height before moving away.
+  {
+    const position = caster.position.clone(), paint = roof.material.color.clone();
+    caster.castShadow = false;
+    for (const [name, preset] of Object.entries(SKIES)) {
+      frameRoof(4);
+      useLook(preset);
+      picture.setCloudHaze(preset);
+      // Put the box upstream from the centre of the sample at x = -1.
+      caster.position.copy(sun.position).multiplyScalar(1.65);
+      caster.position.x -= 1;
+      if (name === 'Clear day') {
+        // Separation alone misses a blue cast shared by both paints.
+        // Warm stone should still read warm under the figure and on the
+        // shaded wall, then take on the sky colour in the distance.
+        roof.material.color.set('#b9aa92');
+        const stone = [4, 520].map(sampleShade);
+        const nearStone = stone.every(({ sun, wall, cast }) => [wall, cast].every(rgb =>
+          warmth(rgb) > 8 && brightness(rgb) < 0.6 * brightness(sun)));
+        const farStone = warmth(sampleShade(preset.localShadowFade).wall);
+        const tones = stone.flatMap(({ wall, cast }) => [warmth(wall), warmth(cast)]);
+        output.textContent += `${nearStone && farStone < -25 ? 'PASS' : 'FAIL'}  Clear day stone warmth (wall, cast at 4 and 520 m, distant wall)  ${[...tones, farStone].map(Math.round)}\n`;
+
+        // Warm and cool plaster should stay distinct in both kinds of
+        // shade across the first few towers, even through the mist.
+        const ranges = [520, 1200, 2250, 3000];
+        const plaster = colour => {
+          roof.material.color.set(colour);
+          return ranges.map(sampleShade);
+        };
+        const warm = plaster('#b27d66'), cool = plaster('#6d879b');
+        const separation = (kind, i) => warmth(warm[i][kind]) - warmth(cool[i][kind]);
+        const local = ['sun', 'wall', 'cast'].map(kind => separation(kind, 0));
+        const retained = local[0] > 50 && local.slice(1).every(v => v > 0.5 * local[0]);
+        output.textContent += `${retained ? 'PASS' : 'FAIL'}  Clear day local colour at 520 m (sun, wall, cast)  ${local.map(Math.round)}\n`;
+        // Beyond shadow-map reach, compare the shaded faces alone.
+        const walls = ranges.map((_, i) => separation('wall', i));
+        const [, near, mid, far] = walls;
+        const fades = near > local[0] * 0.5 && near > mid + 10 && mid > far + 5 && Math.abs(far) < 10;
+        output.textContent += `${fades ? 'PASS' : 'FAIL'}  Clear day shaded wall colour at ${ranges.join(', ')} m  ${walls.map(Math.round)}\n`;
+      }
+      const failures = [];
+      for (const colour of ['#15161f', '#b9aa92', '#ff0000', '#001aff']) {
+        roof.material.color.set(colour);
+        for (const distance of [4, 780, 1200, 3850, 5400]) {
+          const { sun, wall, cast } = sampleShade(distance);
+          const light = brightness(sun), shade = Math.max(brightness(wall), brightness(cast));
+          if (shade > light) failures.push(`${colour} at ${distance} m (${shade.toFixed(2)} > ${light.toFixed(2)})`);
+        }
+      }
+      output.textContent += `${failures.length ? 'FAIL' : 'PASS'}  ${name} wall and cast shadow values through haze  ${failures.join(', ')}\n`;
+    }
+    picture.setCloudHaze({ ...SKIES['Clear day'], cloudHazeOn: false });
+    caster.position.copy(position);
+    roof.material.color.copy(paint);
+    roof.geometry.computeVertexNormals();
+    frameRoof(4);
   }
   useLook({ ...SKIES['Clear day'], sunlightMix: 0, ambientBounceMix: 0 });
   // Compare the same 6 x 6 patch with the actor shadow off and on.

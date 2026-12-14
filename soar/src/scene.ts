@@ -2,6 +2,7 @@
 
 import * as THREE from 'three';
 import { CLOUD_VISIBILITY_GLSL } from './cloudDepth';
+import { CLOUD_HAZE_GLSL } from './cloudHaze';
 import { HAZE_GLSL } from './haze';
 import { FADE_FROM, FADE_TO } from './paintsky';
 import { surfaceShadows } from './shadowColour';
@@ -316,6 +317,7 @@ const UPDRAFT_VISIBILITY = /* glsl */ `
     #include <logdepthbuf_pars_fragment>
     ${CLOUD_VISIBILITY_GLSL}
     ${HAZE_GLSL}
+    ${CLOUD_HAZE_GLSL}
     uniform vec2 uRes;
     uniform float hazeBeta, hazeFar, inCloud;
   #endif
@@ -327,7 +329,9 @@ const UPDRAFT_VISIBILITY = /* glsl */ `
     #ifdef AFTER_CLOUDS
       vec2 uv = gl_FragCoord.xy / uRes;
       if (here > sceneDistance(uv)) discard;
-      a *= exp(-hazeDepth(hazeSpan(here), here, hazeBeta)) * (1.0 - smoothstep(hazeFar * ${FADE_FROM.toFixed(3)}, hazeFar * ${FADE_TO.toFixed(3)}, here));
+      float air = hazeDepth(hazeSpan(here), here, hazeBeta);
+      float mist = cloudHazePath(cameraPosition, (vWorld - cameraPosition) / max(here, 1e-5), here).x;
+      a *= exp(-(air + mist)) * (1.0 - smoothstep(hazeFar * ${FADE_FROM.toFixed(3)}, hazeFar * ${FADE_TO.toFixed(3)}, here));
       a *= mix(1.0, exp(-here / 60.0), inCloud);
       a *= throughCloud(uv, here, 30.0);
     #endif

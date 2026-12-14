@@ -7,7 +7,9 @@
   // Run at /test/cloud-edges.html on Soar's Vite server. This needs WebGL2 with real MSAA resolves.
   import * as THREE from 'three';
   import { Picture, createRenderer } from '../src/takram';
-  import { CLEAR } from '../src/looks';
+  import { CLEAR, SKIES } from '../src/looks';
+  import { SEA_BASE } from '../src/world';
+  import { SEA_RELIEF } from '../src/puffs';
   import { BRUSHWORK } from '../src/brushstroke';
 
   const renderer = createRenderer();
@@ -314,9 +316,9 @@
   const direct = puffFrame(1400);
   bounce(CLEAR.cloudBounceAmount);
   const lit = puffFrame(1400);
-  function brightnessAt(pixels, y0, weights = [0.2126, 0.7152, 0.0722]) {
+  function brightnessAt(pixels, y0, weights = [0.2126, 0.7152, 0.0722], x0 = 108) {
     let sum = 0;
-    for (let y = y0; y < y0 + 16; y++) for (let x = 108; x < 148; x++) {
+    for (let y = y0; y < y0 + 16; y++) for (let x = x0; x < x0 + 40; x++) {
       const i = 4 * (y * width + x);
       sum += pixels[i] * weights[0] + pixels[i + 1] * weights[1] + pixels[i + 2] * weights[2];
     }
@@ -361,25 +363,48 @@
   const textureOK = halfTexture > 0 && fullTexture > halfTexture && disabled === 0;
   output.textContent += `bounce texture  ${textureOK ? 'PASS' : 'FAIL'}  half ${halfTexture}, full ${fullTexture}, off ${disabled}\n`;
   bounce(CLEAR.cloudBounceAmount);
-  // Brushwork should be most visible in the light, even with smooth bounce.
-  // Compare absolute differences so lighter and darker strokes don't cancel.
-  const originalBrushwork = BRUSHWORK.value;
+  // Classify pixels from the smooth frame alone. A brush mark cannot
+  // create its own boundary and pass as a colour transition.
+  const originalBrushwork = BRUSHWORK.value, originalStrokes = picture.clouds.strokes;
+  picture.clouds.strokes = CLEAR.cloudStrokes;
+  picture.clouds.setLitNoise(CLEAR.cloudLitNoise);
   BRUSHWORK.value = 0;
   const smooth = puffFrame(1400);
   BRUSHWORK.value = 1;
   const brushed = puffFrame(1400);
   BRUSHWORK.value = originalBrushwork;
-  function brushChange(y0) {
-    let delta = 0;
-    for (let y = y0; y < y0 + 16; y++) for (let x = 108; x < 148; x++) {
+  function brushChange(pixels) {
+    let flat = 0, edge = 0, flats = 0, edges = 0;
+    for (let y = 24; y < 152; y++) for (let x = 88; x < 168; x++) {
       const i = 4 * (y * width + x);
-      for (let k = i; k < i + 3; k++) delta += Math.abs(brushed[k] - smooth[k]);
+      let span = 0, change = 0;
+      for (let k = i; k < i + 3; k++) {
+        change += Math.abs(pixels[k] - smooth[k]) / 3;
+        for (const offset of [-8, 8, -8 * width, 8 * width]) {
+          span = Math.max(span, Math.abs(smooth[k + offset] - smooth[k]));
+        }
+      }
+      if (span <= 2) { flat += change; flats++; }
+      if (span >= 10) { edge += change; edges++; }
     }
-    return delta / (16 * 40 * 3);
+    return [flat / flats, edge / edges];
   }
-  const top = brushChange(132), base = brushChange(28);
-  const brushOK = top > 0.5 && base < top * 0.35;
-  output.textContent += `brushwork  ${brushOK ? 'PASS' : 'FAIL'}  lit ${top.toFixed(2)}, underside ${base.toFixed(2)}\n`;
+  function checkBrush(label, pixels, maxFlat = 0.15, minEdge = 0.2) {
+    const [flat, edge] = brushChange(pixels);
+    const pass = flat < maxFlat && edge > minEdge && edge > flat * 4;
+    output.textContent += `${label}  ${pass ? 'PASS' : 'FAIL'}  smooth areas ${flat.toFixed(3)}, transitions ${edge.toFixed(3)}\n`;
+  }
+  checkBrush('brushwork', brushed);
+  BRUSHWORK.value = 0;
+  picture.clouds.dryLight = 1;
+  checkBrush('dry highlights', puffFrame(1400));
+  picture.clouds.dryLight = 0;
+  picture.clouds.strokes = 16;
+  // The sparse bristle pass covers only a fraction of the transitions.
+  // Expect virtually no change outside them, even with a broad brush.
+  checkBrush('wide bristles', puffFrame(1400), 0.01, 0.05);
+  picture.clouds.strokes = originalStrokes;
+  BRUSHWORK.value = originalBrushwork;
   // Cross the skin in metre steps, letting the fog settle at each point.
   // Nearest-cell sampling used to cover most of the screen in a single step.
   let last = 0, jump = 0;
@@ -477,5 +502,155 @@
   const aligned = sheenAt(170, 0.15), away = sheenAt(-170, 0.15), night = sheenAt(170, -0.1);
   const angleOK = aligned > 3 && Math.abs(away) < 1 && Math.abs(night) < 1 && gl.getError() === gl.NO_ERROR;
   output.textContent += `cloud reflection angle  ${angleOK ? 'PASS' : 'FAIL'}  aligned +${aligned.toFixed(1)}, away ${away.toFixed(1)}, night ${night.toFixed(1)}\n`;
+  // A level view of the same dark wall across a flat sea. Compare each
+  // height with the layer switched off, leaving atmospheric scattering in place.
+  const flatSea = new THREE.DataTexture(new Uint8Array([128]), 1, 1, THREE.RedFormat);
+  flatSea.needsUpdate = true;
+  picture.clouds.uniforms.get('tSea').value = flatSea;
+  picture.clouds.uniforms.get('seaOn').value = true;
+  sun.position.set(0, 1, 1);
+  picture.light(sun, sky, 20);
+  wall.visible = true;
+  wall.rotation.set(0, 0, 0);
+  function mistLift(above, target = above, settings = {}, playerOffset = 0) {
+    const base = SEA_BASE + SEA_RELIEF * 128 / 255;
+    camera.position.set(-2000, base + above, 500);
+    picture.playerAt(-2000 + playerOffset, base + above, 500, false);
+    wall.position.set(-2000, base + target, 0);
+    camera.lookAt(wall.position);
+    function sample(on) {
+      picture.setCloudHaze({ ...CLEAR, cloudHazeOn: on, cloudHazeHeight: 300, ...settings });
+      return brightnessAt(bankFrame(), 72);
+    }
+    return sample(true) - sample(false);
+  }
+  const bottomLift = mistLift(30), midLift = mistLift(150), highLift = mistLift(340);
+  const mistOK = bottomLift > midLift + 5 && midLift > 5 && Math.abs(highLift) < 1
+    && Math.abs(mistLift(-40)) < 1 && mistLift(400, 40) > 5 && mistLift(150, 150, { cloudHazeFalloff: 1 }) < midLift
+    && gl.getError() === gl.NO_ERROR;
+  output.textContent += `cloud-top haze  ${mistOK ? 'PASS' : 'FAIL'}  base +${bottomLift.toFixed(1)}, middle +${midLift.toFixed(1)}, above +${highLift.toFixed(1)}\n`;
+  // Keep the camera fixed. Moving just the player should swap the near and far strengths.
+  const farOnly = { cloudHazeNear: 550, cloudHazeFar: 950, cloudHazeNearStrength: 0, cloudHazeFarStrength: 0.5 };
+  const nearOnly = { ...farOnly, cloudHazeNearStrength: 0.5, cloudHazeFarStrength: 0 };
+  const near = mistLift(30, 30, farOnly), between = mistLift(30, 30, farOnly, 650), far = mistLift(30, 30, farOnly, 1000);
+  const playerOK = Math.abs(near) < 1 && between > 5 && far > between + 5
+    && Math.abs(mistLift(30, 30, nearOnly) - far) < 1 && Math.abs(mistLift(30, 30, nearOnly, 1000)) < 1
+    && gl.getError() === gl.NO_ERROR;
+  output.textContent += `haze from player  ${playerOK ? 'PASS' : 'FAIL'}  near +${near.toFixed(1)}, between +${between.toFixed(1)}, far +${far.toFixed(1)}\n`;
+  // The black wall has no lighting of its own. Cast an off-screen roof
+  // shadow across the sightline and measure just the light in the mist.
+  wall.scale.set(10, 4, 1);
+  picture.clouds.setShadowHaze(0);
+  picture.setCloudHaze({ ...CLEAR, ...nearOnly, cloudHazeTint: '#aaaaaa', cloudHazeTintAmount: 1 });
+  picture.playerAt(...camera.position.toArray(), false);
+  const rig = new THREE.Group();
+  rig.position.copy(wall.position).lerp(camera.position, 0.5);
+  const roof = new THREE.Mesh(new THREE.BoxGeometry(240, 20, 750), wall.material);
+  roof.position.y = 260;
+  rig.add(roof, sun, sun.target);
+  scene.add(rig);
+  sun.position.set(0, 500, 125);
+  sun.shadow.intensity = 1;
+  renderer.shadowMap.enabled = sun.castShadow = true;
+  Object.assign(sun.shadow.camera, { left: -400, right: 400, top: 400, bottom: -400, near: 1, far: 1200 });
+  sun.shadow.camera.updateProjectionMatrix();
+  function air(cast, beam, bounce = '#ffffff', cloudShadowStrength = 0) {
+    roof.castShadow = cast;
+    picture.shadowsStale = true;
+    picture.setLightAndShade({ ...CLEAR, sunIntensity: beam, cloudShadowStrength });
+    picture.setLightColours({ ...CLEAR, ambientBounceColour: bounce, ambientBounceMix: 1 });
+    picture.light(sun, sky, 20);
+    const pixels = bankFrame();
+    return { value: brightnessAt(pixels, 72), warmth: brightnessAt(pixels, 72, [1, 0, -1]) };
+  }
+  const openAir = air(false, 1), shadedAir = air(true, 1), diffuse = air(false, 0);
+  const warmAir = air(true, 1, '#ff9050'), blueAir = air(true, 1, '#5080ff');
+  const airOK = openAir.value > shadedAir.value + 2 && Math.abs(shadedAir.value - diffuse.value) < 2
+    && diffuse.value > 10 && warmAir.warmth > blueAir.warmth + 10 && gl.getError() === gl.NO_ERROR;
+  output.textContent += `light in mist  ${airOK ? 'PASS' : 'FAIL'}  open, under roof, diffuse only ${[openAir, shadedAir, diffuse].map(s => Math.round(s.value))}, warm and cool fill ${[warmAir, blueAir].map(s => Math.round(s.warmth))}\n`;
+  // Move the same sightline under the high heap. No visible part of the
+  // cloud or its shadow on a surface should contribute to this measurement.
+  camera.position.set(3500, camera.position.y, -600);
+  wall.position.set(3500, wall.position.y, -1100);
+  picture.playerAt(...camera.position.toArray(), false);
+  sun.position.set(0, 500, 350);
+  const cover = [0, 0.5, 1].map(v => air(false, 1, '#ffffff', v).value);
+  const coverOK = cover[0] > cover[1] + 1 && cover[1] > cover[2] + 1 && gl.getError() === gl.NO_ERROR;
+  output.textContent += `cloud shadow in mist  ${coverOK ? 'PASS' : 'FAIL'}  off, half, full ${cover.map(Math.round)}\n`;
+  // Thin dark shapes rise toward the air colour. A white accent brighter
+  // than the air should come down toward it, with no reversal of values.
+  picture.clouds.setShadowHaze(1);
+  const tones = [0, 0.5, 0.93].map(strength => {
+    picture.setCloudHaze({ ...CLEAR, cloudHazeOn: true, cloudHazeNearStrength: strength,
+      cloudHazeFarStrength: strength, cloudHazeTint: '#aaaaaa', cloudHazeTintAmount: 1 });
+    return [0, 1].map(value => {
+      wall.material.color.setScalar(value);
+      return brightnessAt(bankFrame(), 72);
+    });
+  });
+  const order = tones.every(([low, high], i) => low < high && (!i || (low > tones[i-1][0] + 2 && high < tones[i-1][1] - 2)));
+  output.textContent += `dark and bright values in mist  ${order ? 'PASS' : 'FAIL'}  ${tones.map(pair => pair.map(Math.round).join('/'))}\n`;
+  // Look through the same column at a wall, then at the cloud behind it.
+  // At full opacity the sky sets the colour of both. Flip the sun to the
+  // opposite horizon without moving the camera or repainting the wall.
+  picture.clouds.uniforms.get('seaOn').value = false;
+  picture.setCloudHaze({ ...CLEAR, cloudHazeOn: false });
+  picture.clouds.setShadowHaze(0);
+  picture.setHazeProfile({ enabled: true, range: 1000, blend: 'linear', keys: [
+    { position: 0, opacity: 1, tint: null, blur: 0 },
+  ] });
+  wall.material.color.setScalar(0);
+  wall.position.set(0, 400, 520);
+  camera.position.set(0, 400, 600);
+  camera.lookAt(wall.position);
+  picture.painted.setColours({ ...CLEAR, skyHorizon: '#afa9ae', skyGlow: '#ffaf56', skyAnti: '#66a6e6' });
+  function horizonColour(side, skyHazeMix, showWall) {
+    sun.position.set(0, 0.05, side);
+    picture.setLightAndShade({ ...CLEAR, skyHazeMix, cloudShadowStrength: 0 });
+    picture.light(sun, sky, 20);
+    wall.visible = showWall;
+    return brightnessAt(bankFrame(), 72, [1, 0, -1]);
+  }
+  const sunward = horizonColour(-1, 1, true), puffSunward = horizonColour(-1, 1, false);
+  const neutralHaze = horizonColour(-1, 0, true), partial = horizonColour(-1, 0.5, true);
+  const opposite = horizonColour(1, 1, true), puffOpposite = horizonColour(1, 1, false);
+  const alignedHaze = sunward > 20 && opposite < -10 && Math.abs(neutralHaze) < 4
+    && partial > neutralHaze + 5 && partial < sunward - 5
+    && Math.abs(sunward - puffSunward) < 3 && Math.abs(opposite - puffOpposite) < 3 && gl.getError() === gl.NO_ERROR;
+  output.textContent += `sky colour in haze  ${alignedHaze ? 'PASS' : 'FAIL'}  wall and cloud toward and away from sun ${[sunward, puffSunward, opposite, puffOpposite].map(Math.round)}, neutral and half ${[neutralHaze, partial].map(Math.round)}\n`;
+  // Keep one fold and its viewing distance fixed. Swing the sun across
+  // the puff at the preset's elevation to put the same patch in shade.
+  scene.remove(rig);
+  camera.position.set(2420, 0, 260);
+  camera.quaternion.identity();
+  picture.playerAt(...camera.position.toArray(), false);
+  for (const [name, preset] of Object.entries(SKIES)) {
+    picture.painted.setColours(preset, preset.skySingle);
+    picture.setLightAndShade(preset);
+    picture.setLightColours(preset);
+    picture.lightSoftness = preset.lightSoftness;
+    picture.skyLightScale = preset.skyFill;
+    picture.exposureSettings.compensation = preset.exposureComp;
+    picture.tone.punch = preset.punch;
+    picture.tone.setGrade(preset.gradeBright, preset.gradeContrast, preset.gradeSat, preset.gradeTint, preset.gradeTintAmount);
+    picture.setHazeProfile(preset.hazeProfile);
+    picture.setCloudHaze(preset);
+    picture.clouds.setShadowHaze(preset.hazeShadows);
+    picture.clouds.setBillows(preset.cloudBillows);
+    picture.clouds.dryLight = preset.cloudDryLight;
+    picture.clouds.specular = preset.cloudSpecularOn ? preset.cloudSpecular : 0;
+    picture.clouds.paint(0, preset.cloudBrushAmount, preset.cloudAOAmount, preset.cloudBrushSoft,
+      preset.cloudBounceAmount, preset.cloudBounceTexture);
+    [preset.cloudColDeep, preset.cloudColShade, preset.cloudColMid, preset.cloudColLit].forEach((c, i) => picture.clouds.custom[i].set(c));
+    const angle = THREE.MathUtils.degToRad(preset.sunHeight);
+    const values = [-1, 1].map(side => {
+      sun.position.set(side * Math.cos(angle), Math.sin(angle), 0);
+      picture.light(sun, sky, 20);
+      picture.clouds.setBounceColour(picture.screenColour(new THREE.Color(preset.cloudBounceColour), new THREE.Color()));
+      return brightnessAt(bankFrame(), 92, undefined, 156);
+    });
+    const ordered = values[0] < values[1] && gl.getError() === gl.NO_ERROR;
+    output.textContent += `${name} cloud fold, shade and light  ${ordered ? 'PASS' : 'FAIL'}  ${values.map(v => v.toFixed(1))}\n`;
+  }
   if (output.textContent.includes('FAIL')) throw new Error(output.textContent);
 </script>

@@ -8,7 +8,7 @@ export const LIGHT_AND_SHADE = {
   distantSunlight: 0,
   sunIntensity: 1, buildingSpecular: 1, cloudShadowStrength: 0.5, localShadowDepth: 0.2,
   localShadowStart: SHADOW_FROM, lightSkyFade: 780,
-  skyShadowContrast: 0.45, skyShadowFill: 1, hazeLiftLimit: 0.07,
+  skyShadowContrast: 0.45, skyShadowFill: 1, hazeLiftLimit: 0.07, cloudShadeMix: 0, skyHazeMix: 0,
 };
 export const DEFAULT_LOCAL_SHADOW_FADE = 1500;
 export const LOCAL_SHADOW_FADE = new THREE.Uniform(DEFAULT_LOCAL_SHADOW_FADE);
@@ -32,6 +32,8 @@ export const SHADOW_UNIFORMS = {
   skyShadowContrast: new THREE.Uniform(LIGHT_AND_SHADE.skyShadowContrast),
   skyShadowFill: new THREE.Uniform(LIGHT_AND_SHADE.skyShadowFill),
   localBounceGain: new THREE.Uniform(new THREE.Vector3(1, 1, 1)),
+  bounceShift: new THREE.Uniform(new THREE.Vector3()),
+  cloudShadowColour: new THREE.Uniform(new THREE.Vector4(1, 1, 1, 0)),
   skyShadows: new THREE.Uniform(true),
   skyShadowDarkenFactor: new THREE.Uniform(0),
   lightSkyBlend: new THREE.Uniform(0),
@@ -51,12 +53,13 @@ export const SHADOW_COLOUR_GLSL = /* glsl */ `
   uniform float localShadowFade, localShadowOpacity, skyShadowDarkenFactor, lightSkyBlend;
   uniform float localShadowDepth, localShadowStart, lightSkyFade, skyShadowContrast, skyShadowFill;
   uniform bool skyShadows, shadowByHeight;
-  uniform vec3 shadowSun, localBounceGain;
+  uniform vec3 shadowSun, localBounceGain, bounceShift;
+  uniform vec4 cloudShadowColour;
   vec3 skyAtHeight(float height) {
     return mix(paintHorizon, paintMid, mix(0.25, 0.80, smoothstep(0.0, 1000.0, height)));
   }
   const float lightStart = ${SHADOW_FROM.toFixed(1)};
-  vec3 paintShadow(vec3 lit, float strength, float blocked, vec3 sky, vec3 fromEye, float height, float shelter, float coverage, float daylight, float actorShade) {
+  vec3 paintShadow(vec3 lit, float strength, float blocked, vec3 sky, vec3 fromEye, float height, float normalY, float shelter, float coverage, float daylight, float actorShade) {
     // Only the surface pass supplies daylight. Actor and cloud shadows fall
     // on that result and must never add the light blend a second time.
     float shade = smoothstep(0.0, 0.65, strength);
@@ -67,15 +70,22 @@ export const SHADOW_COLOUR_GLSL = /* glsl */ `
     float localLight = mix(pow(light, 1.0 + localShadowDepth), light, shelter);
     // Only replace the blocked share of direct light. The sky endpoint
     // and the unshadowed portion of a translucent shadow keep their colours.
-    vec3 bounce = mix(vec3(1.0), localBounceGain, blocked);
+    // A roof sees sky, a wall sees both hemispheres, and a soffit sees
+    // mostly reflected light. Recesses see less of the bright cloud deck.
+    float below = 0.5 * (1.0 - normalY) * (1.0 - shelter);
+    vec3 bounce = mix(vec3(1.0), localBounceGain * (1.0 + below * bounceShift), blocked);
     vec3 local = lit * mix(vec3(1.0), localLight * bounce, localShadowOpacity);
+    // Keep the material's value and the contrast of its recesses. Only the
+    // hue of the shadow follows the bank. Direct glints are added later.
+    const vec3 Y = vec3(0.2126, 0.7152, 0.0722);
+    float matchCloud = cloudShadowColour.a * shade;
+    local = mix(local, cloudShadowColour.rgb * dot(local, Y), matchCloud * localShadowOpacity);
     float distanceToEye = length(fromEye);
     // A long local shadow range must not delay the independent light tint.
     if ((!skyShadows || distanceToEye <= localShadowStart)
         && (lightAmount <= 0.0 || distanceToEye <= lightStart)) return local;
 
     // The far endpoint uses the painted sky, falling back to the light probe at night.
-    const vec3 Y = vec3(0.2126, 0.7152, 0.0722);
     vec3 tint = max(sky, 0.0) / 3.14159265;
     if (paintOn > 0.5) {
       vec3 painted = shadowByHeight ? skyAtHeight(height)
@@ -84,6 +94,7 @@ export const SHADOW_COLOUR_GLSL = /* glsl */ `
     }
     tint *= coverage;
     vec3 lightTint = tint;
+    tint = mix(tint, cloudShadowColour.rgb * dot(tint, Y), matchCloud);
     if (shadowByHeight || paintOn < 0.5) {
       // Keep modelling the wall even when the sky is the limiting colour.
       // A flat sky ceiling let adjacent faces reach the same value, then
@@ -209,7 +220,7 @@ export function surfaceShadows(shader: THREE.WebGLProgramParametersWithUniforms)
         actorShade = smoothstep(0.0, 0.65, (1.0 - pastActors(cameraPosition + fromEye)) * sunShare);
       }
       outgoingLight = paintShadow(lit, strength, blocked, sky, fromEye, cameraPosition.y + fromEye.y,
-        shelter, 1.0, luminance(daylight) * RECIPROCAL_PI, actorShade) + totalEmissiveRadiance;
+        dot(geometryNormal, viewMatrix[1].xyz), shelter, 1.0, luminance(daylight) * RECIPROCAL_PI, actorShade) + totalEmissiveRadiance;
       // Strengthen only direct diffuse sunlight, after the sky tint and
       // before haze. Reach full strength as the skyline begins to fade.
       float gain = distantSunlight * smoothstep(lightStart, soarFadeFrom, distanceToEye);

@@ -7,7 +7,8 @@ import { Ellipsoid } from '@takram/three-geospatial';
 import type { Cloud } from './world';
 import type { Look } from './looks';
 import { CloudField, CloudShadowEffect, CloudsEffect } from './cloudvol';
-import { HAZE_GLSL, HazeBlur, type HazeProfile } from './haze';
+import { cloudHazeDensity, type CloudHaze } from './cloudHaze';
+import { HazeBlur, type HazeProfile } from './haze';
 import { FADE_FROM, FADE_TO, PAINTED_SKY_GLSL, PaintedSky, paintedCards } from './paintsky';
 import { bindShadowSky, LIGHT_AND_SHADE, SHADOW_UNIFORMS } from './shadowColour';
 
@@ -185,6 +186,7 @@ export class Picture {
    */
   skyLightScale = 3.2;
   private sunIntensity = LIGHT_AND_SHADE.sunIntensity;
+  private cloudShadeMix = LIGHT_AND_SHADE.cloudShadeMix;
   private readonly hazeLiftLimit = new THREE.Uniform(LIGHT_AND_SHADE.hazeLiftLimit);
   private readonly sunlight = new THREE.Vector3();
   private readonly bounce = new THREE.Vector3();
@@ -284,12 +286,13 @@ export class Picture {
     const aerialUniforms = this.aerial.uniforms as unknown as Map<string, THREE.Uniform>;
     this.painted.share(aerialUniforms);
     this.painted.share(this.clouds.uniforms);
-    for (const [name, uniform] of Object.entries(this.clouds.haze.uniforms)) aerialUniforms.set(name, uniform);
-    aerialUniforms.set('soarHazeBeta', this.clouds.uniforms.get('hazeBeta')!);
-    aerialUniforms.set('soarHazeLiftLimit', this.hazeLiftLimit);
+    // The cloud composite has the separate cloud and surface depths. Light
+    // both columns there, sharing the shadow maps refreshed by the world pass.
+    for (const name of ['tCityWide', 'cityWideOn', 'cityWideMatrix', 'cityWideBias', 'csSun', 'cloudShade'])
+      this.clouds.uniforms.set(name, this.cloudShadows.u(name));
+    this.clouds.uniforms.set('hazeLiftLimit', this.hazeLiftLimit);
     aerialUniforms.set('soarFadeFrom', SHADOW_UNIFORMS.soarFadeFrom);
-    for (const [k, v] of [['soarLightHaze', 1], ['soarExtraHaze', 0], ['soarDaylight', 1], ['soarFadeTo', 6000]] as const)
-      aerialUniforms.set(k, new THREE.Uniform(v));
+    aerialUniforms.set('soarFadeTo', new THREE.Uniform(6000));
     this.composer.addPass(new EffectPass(camera, this.ao, this.cloudShadows, this.aerial));
     this.composer.addPass(new EffectPass(camera, this.clouds));
     this.wisps = new LayerPass(scene, camera, SEE_THROUGH_LAYER, this.clouds);
@@ -314,6 +317,16 @@ export class Picture {
     smaa.blendMode.blendFunction = BlendFunction.NORMAL;
     smaa.blendMode.opacity.value = 0.25;
     this.composer.addPass(new FinalPass(camera, smaa, this.paintPass));
+  }
+
+  setCloudHaze(look: CloudHaze) {
+    const u = this.clouds.uniforms;
+    const near = look.cloudHazeOn ? cloudHazeDensity(look.cloudHazeNearStrength) : 0;
+    const far = look.cloudHazeOn ? cloudHazeDensity(look.cloudHazeFarStrength) : 0;
+    u.get('cloudHazeLayer')!.value.set(near, far, look.cloudHazeHeight, look.cloudHazeFalloff);
+    u.get('cloudHazeRange')!.value.set(look.cloudHazeNear, look.cloudHazeFar);
+    const tint = solveAgx(new THREE.Color(look.cloudHazeTint), 1, this.tone.power, this.tone.sat, new THREE.Color());
+    u.get('cloudHazeTint')!.value.set(tint.r, tint.g, tint.b, look.cloudHazeTintAmount);
   }
 
   private hazeKey = '';
@@ -348,6 +361,7 @@ export class Picture {
 
   playerShadow(roots: THREE.Object3D[]) { this.player = { roots, at: new THREE.Vector3(), on: false }; }
   playerAt(x: number, y: number, z: number, on: boolean, soldiers = false) {
+    this.clouds.uniforms.get('cloudHazePlayer')!.value.set(x, y, z);
     if (!this.player) return;
     this.player.at.set(x, y, z);
     this.player.on = on;
@@ -356,7 +370,9 @@ export class Picture {
 
   setLightAndShade(look: typeof LIGHT_AND_SHADE) {
     this.sunIntensity = look.sunIntensity;
+    this.cloudShadeMix = look.cloudShadeMix;
     this.cloudShadows.u('cloudShade').value = look.cloudShadowStrength;
+    this.clouds.uniforms.get('skyHazeMix')!.value = look.skyHazeMix;
     this.hazeLiftLimit.value = look.hazeLiftLimit;
     for (const key of ['buildingSpecular', 'distantSunlight', 'localShadowDepth', 'localShadowStart', 'lightSkyFade', 'skyShadowContrast', 'skyShadowFill'] as const) {
       SHADOW_UNIFORMS[key].value = look[key];
@@ -521,15 +537,29 @@ export class Picture {
     // A silhouette still blocks directional skylight after sunset. Apply the
     // strength slider last so the user can fade it all the way to zero.
     this.cloudShadows.u('sunShare').value = Math.max(0.77, sunShare) * sun.shadow.intensity;
-    // (The world's haze and its fade at the draw distance, in the aerial perspective: from the clouds' settings.)
+    // Use the finished diffuse fill and beam, including softness, colour
+    // edits and dusk fill. Reference the same ungraded light as the meter.
     const au = this.aerial.uniforms as unknown as Map<string, THREE.Uniform>, cu = this.clouds.uniforms;
-    // At zero the haze is even. At the default, keep 45% of the density
-    // over sunlit planes and the full 160% in the deepest shade.
-    const shadowHaze = cu.get('shadowHaze')!.value;
-    const hold = 0.55 * Math.min(shadowHaze, 1);
-    au.get('soarLightHaze')!.value = 1 - hold;
-    au.get('soarExtraHaze')!.value = hold + 0.6 * shadowHaze;
-    au.get('soarDaylight')!.value = daylight / Math.PI;
+    const reference = Math.max(this.groundIrradiance, 1e-5);
+    // The probe already contains light returned by the cloud sea. Sample it
+    // after the Even shadows and colour controls, so a flat or single-colour
+    // fill naturally brings the two hemispheres back together.
+    const below = cu.get('hazeBelow')!.value as THREE.Vector3;
+    sky.sh.getIrradianceAt(DOWN, below).max(TMP.setScalar(0));
+    // The material has already received irradiance through its normal.
+    // Apply only the remaining difference in hue to the painted shadow.
+    const shift = SHADOW_UNIFORMS.bounceShift.value.setScalar(0);
+    const upperY = fill.dot(LUMA), lowerY = below.dot(LUMA);
+    if (this.shadowEven < 1 && this.bounceMix < 1 && Math.min(upperY, lowerY) > 1e-6) {
+      shift.copy(below).multiplyScalar(upperY / lowerY).divide(TMP.copy(fill).clampScalar(1e-6, Infinity));
+      shift.subScalar(1).clampScalar(-0.5, 1).multiplyScalar(Math.min(1, lowerY / upperY));
+    }
+    below.multiplyScalar(1 / reference);
+    cu.get('hazeFill')!.value.copy(fill).multiplyScalar(1 / reference);
+    cu.get('hazeBeam')!.value.set(r, g, b).multiplyScalar(
+      sun.intensity * up * THREE.MathUtils.smoothstep(elevation, 0, 0.04) / reference);
+    cu.get('hazeDaylight')!.value = daylight / Math.PI;
+    cu.get('hazeShadowStrength')!.value = sun.shadow.intensity;
     au.get('soarFadeFrom')!.value = FADE_FROM * cu.get('hazeFar')!.value;
     au.get('soarFadeTo')!.value = FADE_TO * cu.get('hazeFar')!.value;
   }
@@ -578,10 +608,17 @@ export class Picture {
     const lift = this.clouds.shadowLift, mid = k.ramp[2];
     const lifted = (v: number[], n: number) => (n < 2 ? v.map((x, i) => x + (mid[i] - x) * lift) : v);
     k.ramp.forEach((v, n) => (this.clouds.customColours ? solve(PAL.copy(this.clouds.custom[n]), t.ramp[n]) : at(lifted(v, n), t.ramp[n])));
+    // The palette already follows the hour and the tone curve. Share its
+    // shadow chromaticity at unit luminance, including hand-edited colours.
+    const anchor = PAL.copy(t.ramp[1]).lerp(t.ramp[0], 0.35);
+    const level = 0.2126 * anchor.r + 0.7152 * anchor.g + 0.0722 * anchor.b;
+    const shade = SHADOW_UNIFORMS.cloudShadowColour.value;
+    if (level > 1e-6 && this.clouds.customColours) {
+      shade.set(anchor.r / level, anchor.g / level, anchor.b / level, this.cloudShadeMix);
+    } else shade.set(1, 1, 1, 0);
     at(k.blue, t.blue);
     at(k.white, t.white);
-    // Keep the disc's colour until its centre sets, then fade the remaining sliver.
-    this.painted.update(true, elev, THREE.MathUtils.smoothstep(elev, -0.02, 0), solve);
+    this.painted.update(true, elev, solve);
   }
 
   /** The light on the sea of cloud: the sun's by its height and the sky's from above (before the bounce is added). */
@@ -849,41 +886,22 @@ function paintTheSky(aerial: AerialPerspectiveEffect) {
   }`);
   src = src.replace(world, `  {
     float dist_ = length(viewPosition);
-    vec3 sky_ = soarSky(rayDirection, shadowLength, fragmentAngle, false);
-    // Read the surface before the atmosphere brightens it. Compare with
-    // daylight in this look so a bright horizon can't turn a roof into shade.
+    // Keep the hue chosen by the surface shader as atmospheric scattering
+    // changes its brightness. The next pass lights the editable haze.
     const vec3 y_ = vec3(0.2126, 0.7152, 0.0722);
     float surfaceValue_ = dot(inputColor.rgb, y_);
-    // Spread the shadow lift over the lower quarter of the daylight range.
-    // A steep falloff can cancel the first light on a wall in bright haze.
-    float sunlit_ = smoothstep(0.0, 0.26, surfaceValue_ / soarDaylight);
-    vec3 span_ = hazeSpan(dist_);
-    float thickness_ = hazeDepth(span_, dist_, soarHazeBeta);
-    float through_ = exp(-soarLightHaze * thickness_);
-    // Let the extra haze lift shade only where the sky is brighter. Bound
-    // the lift so a bright horizon doesn't wash windows into the wall.
-    float skyValue_ = dot(sky_, y_);
-    float extra_ = min(1.0 - exp(-soarExtraHaze * thickness_), soarHazeLiftLimit * soarDaylight / max(skyValue_, 1e-4));
     float airValue_ = dot(radiance, y_);
-    extra_ *= smoothstep(0.0, 0.1 * soarDaylight, skyValue_ - airValue_);
-    through_ *= 1.0 - extra_ * (1.0 - sunlit_);
-    // Take brightness from both atmospheric scattering and painted haze, but
-    // keep the hue chosen by the surface shader. Limit chroma when the air
-    // darkens a surface so no channel falls below zero.
-    vec3 value_ = mix(hazeTint(span_, vec3(skyValue_)), vec3(airValue_), through_);
-    float chroma_ = min(through_, min(value_.r, min(value_.g, value_.b)) / max(surfaceValue_, 1e-6));
-    radiance = value_ + chroma_ * (inputColor.rgb - surfaceValue_);
-    radiance = mix(radiance, sky_, smoothstep(soarFadeFrom, soarFadeTo, dist_));
+    float chroma_ = min(1.0, airValue_ / max(surfaceValue_, 1e-6));
+    radiance = airValue_ + chroma_ * (inputColor.rgb - surfaceValue_);
+    // Keep the actual sky at the draw limit, including the physical night sky.
+    if (dist_ > soarFadeFrom) {
+      vec3 sky_ = soarSky(rayDirection, shadowLength, fragmentAngle, false);
+      radiance = mix(radiance, sky_, smoothstep(soarFadeFrom, soarFadeTo, dist_));
+    }
   }
 ` + world);
-  src = src.replace(main, `uniform float soarHazeBeta;
-uniform float soarLightHaze;
-uniform float soarExtraHaze;
-uniform float soarHazeLiftLimit;
-uniform float soarDaylight;
-uniform float soarFadeFrom;
+  src = src.replace(main, `uniform float soarFadeFrom;
 uniform float soarFadeTo;
-${HAZE_GLSL}
 ${PAINTED_SKY_GLSL}
 ${SURFACE_DEPTH_GLSL}
 /** The sky along a ray (ECEF): takram's, mirrored below the horizon; the painted one over it by day. */

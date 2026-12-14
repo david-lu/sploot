@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest';
+import { cloudHazeDensity } from '../src/cloudHaze';
 import { DistanceHaze, HAZE_BETA, MAX_HAZE_POINTS, hazeFromDensity, sampleHaze, validHazeProfile, type HazeProfile } from '../src/haze';
+
+describe('cloud-top haze', () => {
+  it('calibrates strength at 500 m and keeps both ends of the slider finite', () => {
+    for (const strength of [0, 0.25, 0.8, 1]) {
+      const density = cloudHazeDensity(strength);
+      expect(Number.isFinite(density)).toBe(true);
+      expect(1 - Math.exp(-500 * density)).toBeCloseTo(strength, 4);
+    }
+  });
+});
 
 describe('haze by distance', () => {
   it('starts on the current density curve with no tint or blur', () => {

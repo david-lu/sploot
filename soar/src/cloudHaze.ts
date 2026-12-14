@@ -1,0 +1,110 @@
+import { SEA_RELIEF } from './puffs';
+import { SEA_BASE, SEA_SIZE } from './world';
+
+export const CLOUD_HAZE = {
+  cloudHazeOn: true, cloudHazeHeight: 300, cloudHazeFalloff: 0.6,
+  cloudHazeNear: 50, cloudHazeFar: 600, cloudHazeNearStrength: 0.2, cloudHazeFarStrength: 0.45,
+  cloudHazeTint: '#c3e1ff', cloudHazeTintAmount: 0,
+};
+export type CloudHaze = typeof CLOUD_HAZE;
+
+// Both strength sliders use the opacity of 500 m of air at the bottom of the layer.
+export function cloudHazeDensity(strength: number) {
+  return -Math.log(Math.max(1 - strength, 1e-5)) / 500;
+}
+
+// Share the same height map and optical depth between the cloud composite and the wisps.
+export const CLOUD_HAZE_GLSL = /* glsl */ `
+  uniform bool seaOn;
+  uniform sampler2D tSea;
+  uniform vec4 cloudHazeLayer; // near and far density per metre, height in metres, falloff
+  uniform vec2 cloudHazeRange;
+  uniform vec3 cloudHazePlayer;
+  const float seaSize = ${SEA_SIZE.toFixed(1)}, seaBase = ${SEA_BASE.toFixed(1)}, relief = ${SEA_RELIEF.toFixed(1)};
+
+  // Height relative to the bank directly below this point. Smooth the small
+  // folds over distance to keep the mist continuous across distant banks.
+  float heightAboveBank(vec3 eye, vec3 ray, float t) {
+    vec3 p = eye + ray * t;
+    float lod = min(5.5, log2(2.0 + t * 0.012));
+    float top = seaBase + relief * textureLod(tSea, p.xz / seaSize + 0.5, lod).r;
+    return (p.y - top) / cloudHazeLayer.z;
+  }
+
+  // Integral of smoothstep(0, 1, t). Average the transition across each
+  // segment so even a narrow near-to-far blend moves smoothly during flight.
+  float blendArea(float t) {
+    float x = clamp(t, 0.0, 1.0);
+    return x*x*x * (1.0 - 0.5*x) + max(t - 1.0, 0.0);
+  }
+  float playerDensity(float d0, float d1) {
+    vec2 t = (vec2(d0, d1) - cloudHazeRange.x) / max(cloudHazeRange.y - cloudHazeRange.x, 1.0);
+    if (min(t.x, t.y) >= 1.0) return cloudHazeLayer.y;
+    if (max(t.x, t.y) <= 0.0) return cloudHazeLayer.x;
+    float w = abs(t.y - t.x) < 0.001 ? smoothstep(0.0, 1.0, (t.x + t.y) * 0.5)
+        : (blendArea(t.y) - blendArea(t.x)) / (t.y - t.x);
+    return mix(cloudHazeLayer.x, cloudHazeLayer.y, clamp(w, 0.0, 1.0));
+  }
+
+  // Between two samples assume a straight slope. Integrate only the part
+  // above the bank and below the ceiling, even for a thin layer seen from high up.
+  // With s = 1 - height, the slider blends linear density s with s cubed.
+  vec2 bankSegment(float h0, float h1, float d0, float d1, float start, float end) {
+    if (min(h0, h1) >= 1.0 || max(h0, h1) < 0.0) return vec2(0.0);
+    float a = 1.0 - clamp(h0, 0.0, 1.0), b = 1.0 - clamp(h1, 0.0, 1.0);
+    float from = 0.0, to = 1.0;
+    if (abs(h1 - h0) > 1e-5) {
+      from = (clamp(h0, 0.0, 1.0) - h0) / (h1 - h0);
+      to = (clamp(h1, 0.0, 1.0) - h0) / (h1 - h0);
+    }
+    float density = playerDensity(mix(d0, d1, from), mix(d0, d1, to));
+    // Integrate density and t * density over the clipped segment, t = 0..1.
+    // The middle of the original step can lie completely outside a thin bank.
+    float mean = (a + b) * 0.5;
+    float mass = mix(mean, mean * (a*a + b*b) * 0.5, cloudHazeLayer.w);
+    float moment = mix((a + 2.0*b) / 6.0, (a*a*(a + 2.0*b) + b*b*(3.0*a + 4.0*b)) / 20.0, cloudHazeLayer.w);
+    float lengthInBank = (end - start) * (to - from);
+    return density * lengthInBank * vec2(mass, mix(start, end, from) * mass + lengthInBank * moment);
+  }
+
+  // Optical depth and its first moment along the ray. The latter places
+  // the light probe inside the mist even when the camera is well above it.
+  vec2 cloudHazePath(vec3 eye, vec3 ray, float metres) {
+    if (!seaOn || max(cloudHazeLayer.x, cloudHazeLayer.y) <= 0.0) return vec2(0.0);
+    // Clip to the full range of possible bank heights before sampling.
+    float ceiling = seaBase + relief + cloudHazeLayer.z;
+    float endY = eye.y + ray.y * metres;
+    if (min(eye.y, endY) >= ceiling || max(eye.y, endY) <= seaBase) return vec2(0.0);
+    float start = 0.0, end = metres;
+    if (abs(ray.y) > 1e-6) {
+      vec2 limits = (vec2(seaBase, ceiling) - eye.y) / ray.y;
+      start = max(start, min(limits.x, limits.y));
+      end = min(end, max(limits.x, limits.y));
+    }
+    // Fixed distances from entry keep the near samples still as the exit
+    // moves past a roof or the horizon. Eleven growing steps cover 16 km.
+    float stride = 64.0, stopAt = start + stride;
+    // Split at closest approach so a zoomed-out camera can see into and
+    // back out of the near region before the first regular sample.
+    float closest = dot(cloudHazePlayer - eye, ray);
+    float prev = heightAboveBank(eye, ray, start);
+    vec2 sum = vec2(0.0);
+    float d0 = distance(eye + ray * start, cloudHazePlayer);
+    for (int i = 0; i < 12; ++i) {
+      float next = min(stopAt, end);
+      if (closest > start) next = min(next, closest);
+      float h = heightAboveBank(eye, ray, next);
+      float d1 = distance(eye + ray * next, cloudHazePlayer);
+      sum += bankSegment(prev, h, d0, d1, start, next);
+      if (next >= end) break;
+      start = next;
+      prev = h;
+      d0 = d1;
+      if (next >= stopAt) {
+        stride *= 1.6;
+        stopAt += stride;
+      }
+    }
+    return sum;
+  }
+`;

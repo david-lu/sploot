@@ -25,18 +25,14 @@ export const PAINTED_SKY_GLSL = /* glsl */ `
   uniform vec3 paintAnti;
   uniform vec4 paintAmount;
   uniform vec3 paintSun;
+  uniform vec2 paintSunShape; // Radius on the unit sphere and glow strength.
   uniform sampler2D skyBrush;
   uniform float skyBrushwork;
-  /** The painted sky along \`d\` (\`up\` and \`sun\` in the same frame, unit), with the sun's disc or without. */
-  vec3 paintedSky(vec3 d, vec3 up, vec3 sun, bool disc) {
-    float h = dot(d, up);
+  vec3 paintedGradient(vec3 d, vec3 up, vec3 sun, float h) {
     float elevation = h;
     // (Below the horizon, the sky again, mirrored: soar's world floats in it.)
     // Use the actual angular distance for the halo so it falls away below the horizon.
     float mu = clamp(dot(d, sun), 0.0, 1.0);
-    // Cover the sky with the disc. Adding it to an already bright halo washes out its hue.
-    float sunDisc = disc && h >= 0.0 ? paintAmount.w * smoothstep(0.99985, 0.99993, mu) : 0.0;
-    if (paintSingle) return mix(paintMid, paintSun, sunDisc);
     if (h < 0.0) { d -= 2.0 * h * up; h = -h; }
     vec3 c = mix(paintHorizon, paintMid, smoothstep(0.0, 0.3, h));
     c = mix(c, paintZenith, smoothstep(0.2, 0.95, h));
@@ -54,9 +50,25 @@ export const PAINTED_SKY_GLSL = /* glsl */ `
     vec2 wash = textureLod(skyBrush, uv, 0.8).rg - 0.5;
     float weight = (0.38 + 0.62 * smoothstep(0.0, 0.24, h)) * (1.0 - smoothstep(0.68, 0.97, h));
     c *= 1.0 + (0.24 * wash.x + vec3(0.13, 0.02, -0.10) * wash.y) * weight * skyBrushwork;
-    // A glow round the sun, and its disc.
-    c += paintGlow * (0.08 * pow(mu, 24.0) + 0.24 * pow(mu, 150.0)) * paintAmount.z;
-    return mix(c, paintSun, sunDisc);
+    return c + paintGlow * (0.08 * pow(mu, 24.0) + 0.24 * pow(mu, 150.0)) * paintAmount.z;
+  }
+  /** Only rays that see the sky get the disc and its close glow. Haze samples the gradient alone. */
+  vec3 paintedSky(vec3 d, vec3 up, vec3 sun, bool disc) {
+    float h = dot(d, up);
+    vec3 c = paintSingle ? paintMid : paintedGradient(d, up, sun, h);
+    if (!disc || paintAmount.w <= 0.0) return c;
+
+    // Chord length keeps small suns precise. Measure the halo from the rim in disc radii.
+    float r = length(d - sun) / paintSunShape.x;
+    float edge = max(r - 1.0, 0.0);
+    float halo = 0.30 * exp2(-2.8 * edge) + 0.07 * exp2(-0.7 * edge);
+    // Lift the halo against bright skies too, particularly the gold behind a setting sun.
+    float skyLight = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    vec3 tint = mix(paintGlow, paintSun, 0.35) + 0.8 * skyLight;
+    c += tint * (halo * paintSunShape.y * paintAmount.w);
+    // Cover the glow with the disc so even a strong halo leaves its centre the chosen colour.
+    float cover = h >= 0.0 ? 1.0 - smoothstep(0.64, 1.36, r * r) : 0.0;
+    return mix(c, paintSun, cover * paintAmount.w);
   }`;
 
 /**
@@ -64,6 +76,11 @@ export const PAINTED_SKY_GLSL = /* glsl */ `
  * 0.92 of it (city.ts, by their nearest point), so they're out of the sky before they're seen: nothing pops.
  */
 export const FADE_FROM = 0.55, FADE_TO = 0.9;
+
+export const SUN_DEFAULTS = { sunSize: 1, sunGlow: 1 };
+// The previous 1.7° disc at 100%. The shader measures the chord between two unit directions.
+const SUN_RADIUS = THREE.MathUtils.degToRad(0.85);
+const sunChord = (scale: number) => 2 * Math.sin(SUN_RADIUS * scale / 2);
 
 type RGB = readonly [number, number, number];
 const SKY_UNIFORMS = {
@@ -151,6 +168,7 @@ export class PaintedSky {
     ['paintOn', new THREE.Uniform(0)], ['paintDay', new THREE.Uniform(1)], ['paintSingle', new THREE.Uniform(false)],
     ...Object.values(SKY_UNIFORMS).map((k) => [k, new THREE.Uniform(new THREE.Color())] as [string, THREE.Uniform]),
     ['paintAmount', new THREE.Uniform(new THREE.Vector4())],
+    ['paintSunShape', new THREE.Uniform(new THREE.Vector2(sunChord(SUN_DEFAULTS.sunSize), SUN_DEFAULTS.sunGlow))],
     ['skyBrush', new THREE.Uniform(brushTexture())],
     ['skyBrushwork', BRUSHWORK],
   ]);
@@ -161,8 +179,10 @@ export class PaintedSky {
   private readonly targets = new Map<keyof SkyPalette, THREE.Color>();
 
   /** Cache the chosen sRGB swatches in linear space. Exposure can still change every frame. */
-  setColours(colours: SkyPalette, single = false) {
+  setColours(colours: SkyPalette & Partial<typeof SUN_DEFAULTS>, single = false) {
     this.uniforms.get('paintSingle')!.value = single;
+    const { sunSize = SUN_DEFAULTS.sunSize, sunGlow = SUN_DEFAULTS.sunGlow } = colours;
+    this.uniforms.get('paintSunShape')!.value.set(sunChord(sunSize), sunGlow);
     for (const k of SKY_COLOURS) this.targets.set(k, new THREE.Color(colours[k]));
   }
 
@@ -171,7 +191,7 @@ export class PaintedSky {
    * through the tone curve at the exposure in use, so the screen shows these colours whatever it is); fading to the
    * physical sky (takram's) as it gets dark.
    */
-  update(on: boolean, elev: number, sunOpacity: number, solve: (target: THREE.Color, out: THREE.Color) => void) {
+  update(on: boolean, elev: number, solve: (target: THREE.Color, out: THREE.Color) => void) {
     const u = this.uniforms;
     u.get('paintOn')!.value = on ? 1 : 0;
     if (!on) return;
@@ -181,7 +201,8 @@ export class PaintedSky {
       // The haze and twilight fill also read these colours. Solve the one swatch just once.
       const mid = u.get('paintMid')!.value;
       solve(this.targets.get('skyMid')!, mid);
-      for (const k of SKY_GRADIENT) u.get(SKY_UNIFORMS[k])!.value.copy(mid);
+      for (const k of ['paintZenith', 'paintHorizon', 'paintAnti']) u.get(k)!.value.copy(mid);
+      solve(this.targets.get('skyGlow')!, u.get('paintGlow')!.value);
       solve(this.targets.get('skySun')!, u.get('paintSun')!.value);
     } else {
       const fallback = this.targets.size ? undefined : hourlySky(elev);
@@ -191,7 +212,10 @@ export class PaintedSky {
       }
     }
     const m = lerp3(a.amount, b.amount, t);
-    (u.get('paintAmount')!.value as THREE.Vector4).set(m[0], m[1], m[2], sunOpacity);
+    const { x: radius, y: glow } = u.get('paintSunShape')!.value as THREE.Vector2;
+    // Fade the last sliver as the disc sets. A zero size hides both the sun and its halo.
+    const opacity = radius > 0 ? THREE.MathUtils.smoothstep(elev, -radius, 0) : 0;
+    (u.get('paintAmount')!.value as THREE.Vector4).set(m[0], m[1], radius > 0 ? m[2] * glow : 0, opacity);
     // (After dark the physical sky's, with its stars and moon.)
     u.get('paintDay')!.value = single ? 1 : THREE.MathUtils.smoothstep(elev, -0.16, -0.08);
   }

@@ -1,16 +1,109 @@
 import { percent, scrubNumber, type ScrubNumber } from '../../demo/scrub-number';
 import { rgbToHex, VOLUMETRIC_MAX_BLUR } from '../../src/volumetric';
-import { CLEAR } from './looks';
+import { CLEAR, SKIES } from './looks';
+import { CLOUD_HAZE, type CloudHaze } from './cloudHaze';
 import { hazeFromDensity, MAX_HAZE_POINTS, MAX_HAZE_RANGE, sampleHaze, type HazePoint, type HazeProfile } from './haze';
 import { el, type Panel } from './panel';
 import { FADE_FROM, FADE_TO } from './paintsky';
 
-interface Settings {
+interface Settings extends CloudHaze {
+  cloudPalette: string;
   haze: number;
   hazeShadows: number;
   draw: number;
   hazeProfile: HazeProfile | null;
   customHaze: HazeProfile | null;
+}
+
+export const CLOUD_HAZE_KNOBS = {
+  cloudHazeOn: 'Cloud-top haze', cloudHazeHeight: 'Layer height', cloudHazeFalloff: 'Height falloff',
+  cloudHazeNear: 'Near distance', cloudHazeFar: 'Far distance',
+  cloudHazeNearStrength: 'Near strength', cloudHazeFarStrength: 'Far strength',
+  cloudHazeTint: 'Layer tint', cloudHazeTintAmount: 'Tint mix',
+} satisfies Record<keyof CloudHaze, string>;
+
+function cloudHazeControls(panel: Panel, section: HTMLElement, options: Settings, apply: () => void) {
+  const names = CLOUD_HAZE_KNOBS;
+  const layer = el('div', { className: 'haze-point' });
+  const sync = () => { layer.hidden = !options.cloudHazeOn; };
+  panel.toggle(section, {
+    label: names.cloudHazeOn, value: options.cloudHazeOn,
+    tip: 'Add a layer of mist above the low cloud banks. Turning it off keeps your settings.',
+    set: on => { options.cloudHazeOn = on; sync(); apply(); },
+  });
+  section.append(layer);
+  panel.tip(layer, 'Thickest at the cloud tops. The air clears at the layer height.');
+  panel.slider(layer, {
+    label: names.cloudHazeHeight, value: options.cloudHazeHeight, min: 20, max: 1500, step: 10, suffix: ' m',
+    tip: 'Height above each bank where the mist disappears.',
+    set: v => { options.cloudHazeHeight = v; apply(); },
+  });
+  panel.percentSlider(layer, {
+    label: names.cloudHazeFalloff, value: options.cloudHazeFalloff,
+    tip: 'At 0% the mist thins evenly with height. Raise this to concentrate it closer to the clouds.',
+    set: v => { options.cloudHazeFalloff = v; apply(); },
+  });
+  panel.tip(layer, 'Strength blends between these distances from the player.');
+  const metres = (v: number) => v + ' m';
+  panel.number(layer, {
+    label: names.cloudHazeNear, value: options.cloudHazeNear, min: 0, max: 15999, step: 1, speed: 2,
+    reset: CLOUD_HAZE.cloudHazeNear, format: metres, tip: 'Keep near strength within this radius around the player.',
+    set: v => {
+      options.cloudHazeNear = v;
+      options.cloudHazeFar = Math.max(v + 1, options.cloudHazeFar);
+      panel.show(names.cloudHazeFar, options.cloudHazeFar);
+      apply();
+    },
+  });
+  panel.percentSlider(layer, {
+    label: names.cloudHazeNearStrength, value: options.cloudHazeNearStrength,
+    tip: 'Mist close to the player. Set to zero for clear air nearby.',
+    set: v => { options.cloudHazeNearStrength = v; apply(); },
+  });
+  panel.number(layer, {
+    label: names.cloudHazeFar, value: options.cloudHazeFar, min: 1, max: 16000, step: 1, speed: 5,
+    reset: CLOUD_HAZE.cloudHazeFar, format: metres, tip: 'Use far strength from this distance onwards.',
+    set: v => {
+      options.cloudHazeFar = v;
+      options.cloudHazeNear = Math.min(v - 1, options.cloudHazeNear);
+      panel.show(names.cloudHazeNear, options.cloudHazeNear);
+      apply();
+    },
+  });
+  panel.percentSlider(layer, {
+    label: names.cloudHazeFarStrength, value: options.cloudHazeFarStrength,
+    tip: 'Mist beyond the far distance. Raise this to soften the distant city near the clouds.',
+    set: v => { options.cloudHazeFarStrength = v; apply(); },
+  });
+  panel.colour(layer, {
+    label: names.cloudHazeTint, value: options.cloudHazeTint,
+    tip: 'Choose a colour for the mist. Picking a colour starts the tint mix at 50% if it was off.',
+    set: v => {
+      options.cloudHazeTint = v;
+      if (!options.cloudHazeTintAmount) {
+        options.cloudHazeTintAmount = 0.5;
+        panel.show(names.cloudHazeTintAmount, options.cloudHazeTintAmount);
+      }
+      apply();
+    },
+  });
+  panel.percentSlider(layer, {
+    label: names.cloudHazeTintAmount, value: options.cloudHazeTintAmount,
+    tip: 'At 0% the mist follows the cloud half-tone. At 100% it uses the layer tint.',
+    set: v => { options.cloudHazeTintAmount = v; apply(); },
+  });
+  panel.button(layer, {
+    label: 'Reset cloud-top haze', tip: 'Restore the selected preset’s layer without changing the distance haze.',
+    click: () => {
+      const defaults = Object.hasOwn(SKIES, options.cloudPalette) ? SKIES[options.cloudPalette] : CLOUD_HAZE;
+      for (const key of Object.keys(names) as (keyof CloudHaze)[]) {
+        Object.assign(options, { [key]: defaults[key] });
+        panel.show(names[key], options[key]);
+      }
+      apply();
+    },
+  });
+  return sync;
 }
 
 export function hazePanel(panel: Panel, options: Settings, apply: () => void) {
@@ -21,7 +114,7 @@ export function hazePanel(panel: Panel, options: Settings, apply: () => void) {
     set: v => { options.haze = v; apply(); },
   });
   panel.number(section, {
-    label: 'Haze in shadows', tip: 'Lift distant shadows more than sunlit surfaces. At 0% haze is even.',
+    label: 'Haze in shadows', tip: 'Let shadows soften sooner than sunlit faces in both distance haze and cloud-top mist. At 0% both get the same density.',
     value: options.hazeShadows, min: 0, max: 3, step: 0.05, reset: 1, ...percent,
     set: v => { options.hazeShadows = v; apply(); },
   });
@@ -97,7 +190,7 @@ export function hazePanel(panel: Panel, options: Settings, apply: () => void) {
   card.append(distanceRow);
   let exact: ScrubNumber;
   panel.percentSlider(card, {
-    label: 'Haze opacity', tip: 'Base opacity here, before the adjustment for shadows. At 0% only the physical atmosphere remains.', value: 0,
+    label: 'Haze opacity', tip: 'Distance haze before the shadow adjustment. At 0% the atmosphere and cloud-top haze still apply.', value: 0,
     set: v => { selected.opacity = v; commit(); },
   });
   panel.colour(card, {
@@ -105,7 +198,7 @@ export function hazePanel(panel: Panel, options: Settings, apply: () => void) {
     set: color => { selected.tint = { color, amount: selected.tint?.amount || 0.5 }; commit(); },
   });
   panel.percentSlider(card, {
-    label: 'Tint strength', tip: 'The coloured share of the haze at this point. At 0% walls keep their local or sky shadow hue.', value: 0,
+    label: 'Tint strength', tip: 'How much the chosen tint replaces the colour of the air here. Set Sky colour in haze under Light and shade to control the underlying sky colour on buildings.', value: 0,
     set: amount => {
       selected.tint = amount ? { color: selected.tint?.color ?? '#ffe1b5', amount } : null;
       commit();
@@ -127,8 +220,10 @@ export function hazePanel(panel: Panel, options: Settings, apply: () => void) {
   const limit = el('p', { className: 'tip' });
   body.append(limit);
   panel.button(body, { label: 'Reset curve from density', tip: 'Rebuild from the saved haze percentage and current draw distance.', click: reset });
+  const syncLayer = cloudHazeControls(panel, section, options, apply);
 
   function sync() {
+    syncLayer();
     const v = options.hazeProfile;
     restore.hidden = !options.customHaze;
     enabled.checked = !!v?.enabled;

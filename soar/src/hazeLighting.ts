@@ -1,0 +1,104 @@
+// Shared by opaque paint, the cloud fronts, the distant banks and open sky.
+// All colours here are scene-linear, before bloom or display mapping.
+export const HAZE_LIGHTING_GLSL = /* glsl */ `
+  uniform highp sampler2DShadow tCityWide;
+  uniform bool cityWideOn;
+  uniform mat4 cityWideMatrix;
+  uniform float cityWideBias;
+  uniform vec3 csSun, hazeFill, hazeBelow, hazeBeam;
+  uniform float cloudShade, hazeDaylight, hazeShadowStrength, hazeLiftLimit, skyHazeMix;
+  const vec3 hazeLuma = vec3(0.2126, 0.7152, 0.0722);
+
+  // Average the sun visible along the column. Project the ray once into
+  // the orthographic map and feather its edges as the player moves.
+  float citySun(vec3 p, vec3 reach) {
+    if (!cityWideOn) return 1.0;
+    vec3 centre = (cityWideMatrix * vec4(p, 1.0)).xyz;
+    vec3 radius = mat3(cityWideMatrix) * reach;
+    float shadow = 0.0;
+    for (int i = 0; i < 6; ++i) {
+      vec3 q = centre + radius * ((float(i) + 0.5) / 3.0 - 1.0);
+      vec3 edge = min(q, 1.0 - q);
+      float inside = min(edge.x, min(edge.y, edge.z));
+      if (inside > 0.0) {
+        float sun = texture(tCityWide, vec3(q.xy, q.z + cityWideBias));
+        shadow += smoothstep(0.0, 0.05, inside) * (1.0 - sun);
+      }
+    }
+    return 1.0 - shadow / 6.0;
+  }
+
+  vec3 hazeLight(vec3 ray, float metres, float centre, float bankShare) {
+    float sun = 1.0;
+    if (hazeShadowStrength > 0.0 && any(greaterThan(hazeBeam, vec3(0.0)))) {
+      vec3 p = ccViewInv[3].xyz + ray * centre;
+      float reach = min(centre, metres - centre);
+      // The broad light in the air can use coarser steps than the ground.
+      float cloud = cloudShade > 0.0 ? mix(1.0, puffSun(p, csSun, 42.0, 1.45, 12), cloudShade) : 1.0;
+      sun = mix(1.0, citySun(p, ray * reach) * cloud, hazeShadowStrength);
+    }
+    // A broad glow toward the sun. A cast shadow removes the beam but
+    // skylight continues to illuminate the air. Compress around the metered
+    // daylight so the artist's palette still reads at low sun.
+    float mu = max(0.0, dot(ray, sunWorld));
+    float phase = 0.9 + 0.6 * pow(mu, 6.0) + 0.7 * pow(mu, 32.0);
+    // Near the bright banks the lower hemisphere supplies diffuse light,
+    // even where a tower blocks the direct beam.
+    vec3 fill = mix(hazeFill, hazeBelow, 0.5 * bankShare);
+    vec3 light = max(fill + hazeBeam * (sun * phase), 0.0);
+    return 0.5 + light / (1.0 + light);
+  }
+
+  vec3 bankTint() {
+    return mix(cloudFog, cloudHazeTint.rgb / hazeExposure, cloudHazeTint.a);
+  }
+
+  vec3 litHaze(vec3 colour, vec3 ray, float metres, vec3 skyCol, float shade, bool world) {
+    // A surface dissolves into the actual sky at the draw limit. Match
+    // the open-sky column there, including its complete bank crossing.
+    float fade = world ? distanceFade(metres) : 0.0;
+    vec3 span = hazeSpan(metres);
+    float air = hazeDepth(span, metres, hazeBeta) * (1.0 - fade);
+    float end = mix(min(metres, hazeFar), hazeFar, fade);
+    vec2 mist = cloudHazePath(ccViewInv[3].xyz, ray, end);
+    float depth = air + mist.x;
+    if (depth < 1e-6) return colour;
+    float centre = (0.5 * metres * air + mist.y) / depth;
+    vec3 light = hazeLight(ray, max(metres, end), centre, mist.x / depth);
+    // A tower and a cloud on the same sightline see the same sunward
+    // glow. Fade only the chroma for older, neutral city haze. Optical
+    // depth already controls how much of this reaches the viewer.
+    vec3 skyLight = skyCol * light;
+    vec3 base = world ? mix(vec3(dot(skyLight, hazeLuma)), skyLight, skyHazeMix) : skyLight;
+    vec3 airColour = hazeTint(span, base, light);
+    vec3 source = mix(airColour, bankTint() * light, mist.x / depth);
+
+    // Transmission acts on the complete surface, including its specular
+    // highlights. Protect lit planes and let shadows recede earlier in
+    // both layers. The city uses value relative to this hour's daylight.
+    // The clouds already carry the fraction in shadow before their sheen.
+    float weight = shadowHaze * (1.0 - fade);
+    float hold = 0.55 * min(weight, 1.0);
+    float through = exp(-depth * (1.0 - hold));
+    float value = dot(colour, hazeLuma);
+    float sensitivity = world ? 1.0 - smoothstep(0.0, 0.22 * hazeDaylight, value) : clamp(shade, 0.0, 1.0);
+    float sourceValue = dot(source, hazeLuma);
+    float gap = max(sourceValue - value, 0.0);
+    // Taper the extra light across the midtones even in thin air. Both
+    // bounds have slopes shallower than -1 over the slider's range, so a
+    // shaded wall can approach a lit neighbour without overtaking it.
+    float extra = 1.0 - exp(-depth * (hold + 0.6 * weight));
+    float budget = min(extra * sourceValue, hazeLiftLimit * hazeDaylight);
+    float lift = min(extra * gap, budget * sensitivity);
+    through *= 1.0 - lift / max(gap, 1e-6);
+    return mix(source, colour, through);
+  }
+
+  vec3 mistOverSky(vec3 sky, vec3 ray) {
+    // The sky already includes the atmosphere. Only add the bank crossing.
+    vec2 mist = cloudHazePath(ccViewInv[3].xyz, ray, hazeFar);
+    if (mist.x < 1e-6) return sky;
+    vec3 source = bankTint() * hazeLight(ray, hazeFar, mist.y / mist.x, 1.0);
+    return mix(source, sky, exp(-mist.x));
+  }
+`;
