@@ -17,17 +17,55 @@ type Point = THREE.Vector3;
 type Air = Pick<Flyer, 'vel' | 'tuck' | 'lift' | 'airBrake'>;
 type Rail = [Point, Point, Point, Point, Point];
 
+// The guides move but the sample points along the periodic spline do not.
+const columns = Array.from({ length: COLS + 1 }, (_, j) => {
+  const u = j / SUB, k = Math.floor(u), a = u - k, b = 1 - a;
+  const d = Math.abs(HALF - u);
+  return {
+    k, w0: b ** 3 / 6, w1: (4 - 6 * a * a + 3 * a ** 3) / 6,
+    w2: (4 - 6 * b * b + 3 * b ** 3) / 6, w3: a ** 3 / 6,
+    rear: 1 - smoothstep(d, 4, 7), chest: 1 - smoothstep(HALF - d, 1, 4.5),
+    fold: Float64Array.from({ length: ROWS + 1 }, (_, i) => Math.cos(d * 3.7 + i / ROWS * 0.85)),
+  };
+});
+
 /** Keep the fabric just outside the moving arms and legs between the guides. */
 function capsule(start: Point, end: Point, radius: number, tip = radius) {
   const axis = end.clone().sub(start), length2 = axis.lengthSq() || 1;
+  const pad = Math.max(radius, tip);
+  const lo = start.clone().min(end).addScalar(-pad), hi = start.clone().max(end).addScalar(pad);
   const offset = new V();
   return (p: Point) => {
+    if (p.x < lo.x || p.x > hi.x || p.y < lo.y || p.y > hi.y || p.z < lo.z || p.z > hi.z) return;
     offset.subVectors(p, start);
     const t = clamp(offset.dot(axis) / length2, 0, 1);
     const r = lerp(radius, tip, t);
     const d = offset.addScaledVector(axis, -t).lengthSq();
     if (d < r * r && d > 1e-12) p.addScaledVector(offset, r / Math.sqrt(d) - 1);
   };
+}
+
+/** Accumulate the same area-weighted normals in index order as Three.
+ * The cloth has tightly packed xyz buffers, with no interleaving or skinning. */
+function surfaceNormals(geometry: THREE.BufferGeometry) {
+  const p = geometry.attributes.position.array, normal = geometry.attributes.normal;
+  const n = normal.array, index = geometry.index!.array;
+  n.fill(0);
+  for (let i = 0; i < index.length; i += 3) {
+    const a = 3 * index[i], b = 3 * index[i + 1], c = 3 * index[i + 2];
+    const x = p[c] - p[b], y = p[c + 1] - p[b + 1], z = p[c + 2] - p[b + 2];
+    const u = p[a] - p[b], v = p[a + 1] - p[b + 1], w = p[a + 2] - p[b + 2];
+    const nx = y * w - z * v, ny = z * u - x * w, nz = x * v - y * u;
+    n[a] += nx; n[a + 1] += ny; n[a + 2] += nz;
+    n[b] += nx; n[b + 1] += ny; n[b + 2] += nz;
+    n[c] += nx; n[c + 1] += ny; n[c + 2] += nz;
+  }
+  for (let i = 0; i < n.length; i += 3) {
+    const x = n[i], y = n[i + 1], z = n[i + 2];
+    const inv = 1 / (Math.sqrt(x * x + y * y + z * z) || 1);
+    n[i] *= inv; n[i + 1] *= inv; n[i + 2] *= inv;
+  }
+  normal.needsUpdate = true;
 }
 
 export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMaterial> {
@@ -39,16 +77,18 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
   /** Lowest direction a lock of hair can take from p. Look a little
    * beyond the next joint so the strands round the moving folds. */
   hairClearance(p: Point) {
-    const a = this.geometry.attributes.position;
+    const a = this.geometry.attributes.position.array;
     // A lock is about 16 mm deep on the inside. Leave more room for
     // the wider outer layers where the shoulders lift the cloth.
     const clearance = lerp(0.016, 0.04, smoothstep(Math.abs(p.x), 0.04, 0.1));
     let angle = -0.65;
     for (let i = 0; i <= ROWS; i += 2) for (let j = (ARM + 1) * SUB; j <= COLS - (ARM + 1) * SUB; j += 2) {
-      const v = i * (COLS + 1) + j;
-      const x = a.getX(v) - p.x, y = p.y - a.getY(v), z = p.z - a.getZ(v);
+      const v = 3 * (i * (COLS + 1) + j);
+      const x = a[v] - p.x;
+      if (Math.abs(x) > 0.08) continue;
+      const y = p.y - a[v + 1], z = p.z - a[v + 2];
       const r2 = y * y + z * z;
-      if (Math.abs(x) > 0.08 || r2 > 0.24 ** 2 || (y < 0 && z < 0)) continue;
+      if (r2 > 0.24 ** 2 || (y < 0 && z < 0)) continue;
       const r = Math.sqrt(r2);
       const pad = clearance - x * x * 2;
       const tangent = Math.atan2(z, y) + Math.asin(Math.min(1, pad / Math.max(r, 1e-5)));
@@ -269,21 +309,19 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
       const billow = camber * Math.sin(t * Math.PI);
       const lip = smoothstep(t, 0.14, 0.31) * (1 - smoothstep(t, 0.31, 0.39));
       const cowl = 0.007 * Math.sin(t * Math.PI * 6) * Math.sin(t * Math.PI);
+      const ripple = Math.sin(t * 2.45);
       for (let k = 0; k < n; k++) sample(rails[k], t, ring[k]);
       for (let j = 0; j <= COLS; j++) {
         // A periodic cubic spline across the folds, including both centres.
-        const u = j / SUB, k = Math.floor(u), a = u - k, b = 1 - a;
+        const { k, w0, w1, w2, w3, rear, chest, fold } = columns[j];
         p.set(0, 0, 0)
-          .addScaledVector(ring[(k + n - 1) % n], b ** 3 / 6)
-          .addScaledVector(ring[k % n], (4 - 6 * a * a + 3 * a ** 3) / 6)
-          .addScaledVector(ring[(k + 1) % n], (4 - 6 * b * b + 3 * b ** 3) / 6)
-          .addScaledVector(ring[(k + 2) % n], a ** 3 / 6);
-        const d = Math.abs(HALF - u), rear = 1 - smoothstep(d, 4, 7);
-        const fold = Math.cos(d * 3.7 + t * 0.85);
-        p.z -= rear * (0.014 * fold * Math.sin(t * 2.45) * (1 - spread) + spread * billow);
-        p.y += rear * t * t * 0.004 * fold;
+          .addScaledVector(ring[(k + n - 1) % n], w0)
+          .addScaledVector(ring[k % n], w1)
+          .addScaledVector(ring[(k + 1) % n], w2)
+          .addScaledVector(ring[(k + 2) % n], w3);
+        p.z -= rear * (0.014 * fold[i] * ripple * (1 - spread) + spread * billow);
+        p.y += rear * t * t * 0.004 * fold[i];
         // Return the top fold over the fabric below the collar.
-        const chest = 1 - smoothstep(HALF - d, 1, 4.5);
         p.z += (cowl + 0.012 * lip) * chest - 0.013 * lip * rear;
         p.y += lip * (0.003 - 0.009 * chest - 0.014 * rear);
         p.x += (j < COLS / 2 ? 1 : -1) * 0.004 * lip * (1 - rear - chest);
@@ -292,7 +330,7 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
       }
     }
     position.needsUpdate = true;
-    this.geometry.computeVertexNormals();
+    surfaceNormals(this.geometry);
     // The two UVs at the front fold share one surface normal.
     const normals = this.geometry.getAttribute('normal') as THREE.BufferAttribute;
     for (let i = 0; i <= ROWS; i++) {

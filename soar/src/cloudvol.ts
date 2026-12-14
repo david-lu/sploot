@@ -296,7 +296,7 @@ export class CloudShadowEffect extends Effect {
 // Four RGBA texels per puff. The field is immutable, so the two draws
 // share one copy and only their ordered instance indices need streaming.
 const BALLS_PER_ROW = 512, BALL_STRIDE = 16;
-const BALL_SAMPLES = 4;
+const BALL_SAMPLES = 4, BALL_NEAR = 4;
 export interface Balls { data: Float32Array; radius: Float32Array; start: Int32Array; count: Int32Array; at: Float32Array }
 function ballData(puffs: readonly Puff[], meta: PuffMeta): Balls {
   const n = puffs.length, R = new Float32Array(n);
@@ -414,6 +414,7 @@ export class CloudsEffect extends Effect {
   private readonly ballFixMat: THREE.RawShaderMaterial;
   private readonly ballLods: { geo: THREE.InstancedBufferGeometry; ids: THREE.InstancedBufferAttribute; mesh: THREE.Mesh }[] = [];
   private ballSeen = new Uint32Array(1);
+  private readonly bankPlanes: Uint8Array;
   private readonly ballProj = new THREE.Matrix4();
   /**
    * The clouds painted in brush strokes (`strokes`: the broadest brush's width in pixels, for a picture 800 high; 0,
@@ -620,6 +621,7 @@ export class CloudsEffect extends Effect {
       this.strokeGeos.push(sg);
     }
     this.ballSeen = new Uint32Array(field.balls.start.length);
+    this.bankPlanes = new Uint8Array(field.balls.start.length * 7);
   }
 
   /**
@@ -693,16 +695,24 @@ export class CloudsEffect extends Effect {
     FRUSTUM.setFromProjectionMatrix(VP.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
     const pl = PLANES;
     for (let k = 0; k < 6; k++) { const q = FRUSTUM.planes[k]; pl[k * 4] = q.normal.x; pl[k * 4 + 1] = q.normal.y; pl[k * 4 + 2] = q.normal.z; pl[k * 4 + 3] = q.constant; }
-    const at = B.at, nc = B.start.length, seen = this.ballSeen, ex = eye.x, ey = eye.y, ez = eye.z;
+    const at = B.at, nc = B.start.length, seen = this.ballSeen, planes = this.bankPlanes;
+    const ex = eye.x, ey = eye.y, ez = eye.z;
     let m = 0;
     const q = 131071 / Math.max(far * 1.2, 1);
-    for (let c = 0; c < nc; c++) {
+    banks: for (let c = 0; c < nc; c++) {
       const o = c * 4, x = at[o], y = at[o + 1], z = at[o + 2], rad = at[o + 3];
       const dx = x - ex, dy = y - ey, dz = z - ez, d = Math.sqrt(dx * dx + dy * dy + dz * dz);
       if (d - rad > far) continue;
-      let out = false;
-      for (let k = 0; k < 24; k += 4) if (pl[k] * x + pl[k + 1] * y + pl[k + 2] * z + pl[k + 3] < -rad) { out = true; break; }
-      if (out) continue;
+      // Only planes that cut the bank need to be tested against its puffs.
+      // Keep these offsets by bank index so sorting cannot separate them.
+      const first = c * 7;
+      let last = first;
+      for (let k = 0; k < 24; k += 4) {
+        const side = pl[k] * x + pl[k + 1] * y + pl[k + 2] * z + pl[k + 3];
+        if (side < -rad) continue banks;
+        if (side < rad) planes[++last] = k;
+      }
+      planes[first] = last - first;
       // (Its distance and which it is in one number, to sort by.)
       seen[m++] = Math.min(131071, (d * q) | 0) * 32768 + (c & 32767);
     }
@@ -715,17 +725,19 @@ export class CloudsEffect extends Effect {
       // Radii are sorted. Skip the tail even at the nearest possible point of this bank.
       const cut = BALL_LODS[0].px * Math.max(Math.sqrt(dx * dx + dy * dy + dz * dz) - at[o + 3], 0) / focal;
       const end = B.start[c] + B.count[c];
+      const first = c * 7, last = first + planes[first];
       // Use the same distance as BALL_VERT at every range. Switching from the
       // bank's bounds to separate puffs used to change hundreds of meshes at once.
-      for (let j = B.start[c]; j < end && radius[j] >= cut; j++) {
+      puffs: for (let j = B.start[c]; j < end && radius[j] >= cut; j++) {
         const p = j * BALL_STRIDE, r = radius[j], x = data[p], y = data[p + 1], z = data[p + 2];
         const bx = x - ex, by = y - ey, bz = z - ez;
         const dist = Math.sqrt(bx * bx + by * by + bz * bz);
         const px = r * focal / Math.max(dist - r, 30);
         if (px < BALL_LODS[0].px) continue;
-        let out = false;
-        for (let q = 0; q < 24; q += 4) if (pl[q] * x + pl[q + 1] * y + pl[q + 2] * z + pl[q + 3] < -r * 1.7) { out = true; break; }
-        if (out) continue;
+        for (let i = first + 1; i <= last; i++) {
+          const q = planes[i];
+          if (pl[q] * x + pl[q + 1] * y + pl[q + 2] * z + pl[q + 3] < -r * 1.7) continue puffs;
+        }
         let l = TOP_LOD;
         while (l > 0 && (px < BALL_LODS[l].px || counts[l] >= BALL_LODS[l].cap)) l--;
         if (counts[l] >= BALL_LODS[l].cap) continue;
@@ -846,7 +858,7 @@ export class CloudsEffect extends Effect {
       this.ballMat.uniforms.shadowStrength.value = shadow.intensity;
     }
     // (Their own near plane, metres out: the depth buffer's fineness spent on the kilometres the clouds are at.)
-    const P = this.ballProj.copy(cam.projectionMatrix), near = 4, farZ = cam.far;
+    const P = this.ballProj.copy(cam.projectionMatrix), near = BALL_NEAR, farZ = cam.far;
     P.elements[10] = -(farZ + near) / (farZ - near); P.elements[14] = (-2 * farZ * near) / (farZ - near);
     (this.ballMat.uniforms.viewProj.value as THREE.Matrix4).multiplyMatrices(P, cam.matrixWorldInverse);
     this.u('tClouds').value = this.out.textures[0];
@@ -921,16 +933,19 @@ export class CloudsEffect extends Effect {
   private previous: number[] = [];
   private readonly orientation = new THREE.Quaternion();
   private readonly paintedOrientation = new THREE.Quaternion();
+  private readonly paintedPosition = new THREE.Vector3();
+  private readonly paintedScale = new THREE.Vector2();
   private samePaint() {
     const a = this.inputs, b = this.previous;
     a.length = 0;
-    a.push(this.strokes, this.strokeSoft, this.shared.fogFar.value);
+    a.push(this.strokes, this.strokeSoft, this.shared.fogFar.value, this.cam.zoom);
     const uniforms = this.ballMat.uniforms;
-    // Position is already in camPos. Compare projection and rotation
-    // separately so tiny changes in pitch don't get amplified by altitude.
-    this.cam.projectionMatrix.toArray(a, a.length);
+    // Test the moving parts of the camera together in screen space. Check
+    // clipping planes, lens shift, lighting and paint settings separately.
+    const projection = this.cam.projectionMatrix.elements;
+    for (let i = 0; i < 16; i++) if (i !== 0 && i !== 5) a.push(projection[i]);
     for (const uniform of Object.values(uniforms)) {
-      if (uniform === uniforms.viewProj) continue;
+      if (uniform === uniforms.viewProj || uniform === uniforms.camPos || uniform === uniforms.focal) continue;
       const { value } = uniform;
       if (typeof value === 'number') a.push(value);
       else if (value == null) a.push(-1);
@@ -939,15 +954,21 @@ export class CloudsEffect extends Effect {
       else value.toArray(a, a.length);
     }
     this.cam.getWorldQuaternion(this.orientation);
+    const position = uniforms.camPos.value as THREE.Vector3;
     if (a.length === b.length && a.every((v, i) => Math.fround(v) === Math.fround(b[i]))) {
-      // Standing on a roof, the interpolated follow target trembles a few
-      // microradians. Bound the shift at the corner to 1/32 of a pixel.
-      // Compare to the last draw so a slow pan cannot accumulate drift.
+      // Bound the shift even at the closest possible cloud and the corner
+      // of the view. Compare with the last draw so slow pans never drift.
       const size = uniforms.cloudSize.value as THREE.Vector2;
       const focal = uniforms.focal.value as number;
       const pixelsPerRadian = focal + size.lengthSq() / (4 * focal);
-      if (this.orientation.angleTo(this.paintedOrientation) * pixelsPerRadian < 1 / 32) return true;
+      const turn = this.orientation.angleTo(this.paintedOrientation);
+      const travel = position.distanceTo(this.paintedPosition) / BALL_NEAR;
+      const zoom = 0.5 * (size.x * Math.abs(projection[0] / this.paintedScale.x - 1)
+                        + size.y * Math.abs(projection[5] / this.paintedScale.y - 1));
+      if ((turn + travel) * pixelsPerRadian + zoom < 1 / 32) return true;
     }
+    this.paintedPosition.copy(position);
+    this.paintedScale.set(projection[0], projection[5]);
     this.paintedOrientation.copy(this.orientation);
     this.inputs = b;
     this.previous = a;
@@ -1002,7 +1023,9 @@ const BALL_VERT = /* glsl */ `
   void surface(vec3 dir, float r, vec3 scale, out vec3 w, out vec3 ns, out float facing) {
     vec3 c = iAt + dir * iRad;
     float n = textureLod(tDetail, c / (r * 1.5 + 30.0) + iSeed * 7.3, 0.0).r;
-    float n2 = textureLod(tDetail, c / (r * 0.45 + 14.0) + iSeed * 3.1, 0.0).r;
+    // Distant puffs have no fine displacement, including their LOD parents.
+    float n2 = 0.0;
+    if (scale.z > 0.0) n2 = textureLod(tDetail, c / (r * 0.45 + 14.0) + iSeed * 3.1, 0.0).r;
     w = iAt + dir * iRad * (scale.x + scale.y * (n - 0.55) + scale.z * (n2 - 0.55));
     ns = normalize(dir / iRad);
     facing = dot(dir, normalize((camPos - w) / iRad));

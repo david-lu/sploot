@@ -154,6 +154,20 @@ function avoid(pos: THREE.Vector3, velocity: THREE.Vector3, hero: Vec3, flight: 
   velocity.addScaledVector(offset, push * Math.tanh(along / 3) * 8);
 }
 
+/** Rotate the first two basis vectors around the nose and write the
+ * scaled frame directly. The affine bottom row stays at its initial identity. */
+function writeFish(target: THREE.TypedArray, i: number, roll: number, size: number) {
+  const basis = m.lookAt(velocity, origin, up).elements;
+  const c = Math.cos(roll), s = Math.sin(roll), start = i * 16;
+  for (let j = 0; j < 3; j++) {
+    const x = basis[j], y = basis[j + 4];
+    target[start + j] = (x * c + y * s) * size;
+    target[start + j + 4] = (y * c - x * s) * size;
+    target[start + j + 8] = basis[j + 8] * size;
+  }
+  pos.toArray(target, start + 12);
+}
+
 /** One instanced draw per visible school. Offscreen schools need no simulation. */
 export class SkyFish extends THREE.Group {
   private readonly routes: Map<number, Route[]>;
@@ -220,11 +234,9 @@ export class SkyFish extends THREE.Group {
         swim(velocity, route, f, t + 0.05).sub(pos).multiplyScalar(20);
         avoid(pos, velocity, hero, flight);
         // +Z is the nose. Roll a little as each wave turns the school.
-        m.lookAt(velocity, origin, up);
         const wave = 1.5 * t + f.along * route.stretch * 0.14 + route.phase;
-        m.multiply(bank.makeRotationZ(0.3 * Math.sin(wave) + 0.12 * Math.sin(t * 3 + f.phase)));
-        m.scale(scale.setScalar(f.size * fade)).setPosition(pos);
-        mesh.setMatrixAt(i, m);
+        const roll = 0.3 * Math.sin(wave) + 0.12 * Math.sin(t * 3 + f.phase);
+        writeFish(mesh.instanceMatrix.array, i, roll, f.size * fade);
       }
       uploadPrefix(mesh.instanceMatrix, mesh.count * 16);
     }
@@ -232,6 +244,6 @@ export class SkyFish extends THREE.Group {
   }
 }
 
-const pos = new THREE.Vector3(), velocity = new THREE.Vector3(), scale = new THREE.Vector3();
+const pos = new THREE.Vector3(), velocity = new THREE.Vector3();
 const origin = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
-const m = new THREE.Matrix4(), bank = new THREE.Matrix4();
+const m = new THREE.Matrix4();

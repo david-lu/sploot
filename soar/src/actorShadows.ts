@@ -1,8 +1,10 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 // Four tiles share one comparison sampler. Nessa keeps her original 8 m
 // square. The other three cover the robots out to their 320 m draw limit.
 export const SOLDIER_LAYER = 10;
+export const PLAYER_LAYER = 7;
 export const PLAYER_STENCIL = 1;
 const TILE = 1024, SIZE = 2 * TILE;
 const REACH = 14, STEP = 5, DEPTH = 800;
@@ -14,16 +16,59 @@ export class ActorShadows {
   readonly soldierViewProj = new THREE.Matrix4();
   private camera = new THREE.OrthographicCamera(-REACH, REACH, REACH, -REACH, 0, DEPTH);
   private playerDepth = new THREE.MeshBasicMaterial({ colorWrite: false });
+  private readonly batched = new WeakSet<THREE.Object3D>();
   private depth = new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.DoubleSide });
   private centre = new THREE.Vector3();
 
-  constructor(renderer: THREE.WebGLRenderer) {
+  constructor(renderer: Pick<THREE.WebGLRenderer, 'initRenderTarget'>) {
     const t = this.target.depthTexture!;
     t.compareFunction = THREE.LessEqualCompare;
     t.minFilter = t.magFilter = THREE.LinearFilter;
     // The sampler must be complete even when shadows start off.
     renderer.initRenderTarget(this.target);
     this.camera.layers.set(SOLDIER_LAYER);
+  }
+
+  /** Nessa's textured parts are always worn together. The depth atlas
+   * needs only one copy of the skinning inputs, with no material splits.
+   * Leave independent transforms, cutouts and morph targets alone. */
+  batchPlayer(root: THREE.Object3D) {
+    const parts: THREE.SkinnedMesh[] = [];
+    root.traverse(o => {
+      if (!(o instanceof THREE.SkinnedMesh) || !o.parent || !o.visible || this.batched.has(o) || o.layers.isEnabled(PLAYER_LAYER)) return;
+      const m = o.material;
+      if (Array.isArray(m) || m.transparent || m.alphaTest || m.side !== THREE.FrontSide) return;
+      if (!o.geometry.index || o.geometry.drawRange.start || o.geometry.drawRange.count !== Infinity || o.morphTargetInfluences) return;
+      const first = parts[0];
+      if (first && (o.parent !== first.parent || o.skeleton !== first.skeleton ||
+          o.bindMode !== first.bindMode || !o.bindMatrix.equals(first.bindMatrix) ||
+          !o.position.equals(first.position) || !o.quaternion.equals(first.quaternion) || !o.scale.equals(first.scale))) return;
+      parts.push(o);
+    });
+    if (parts.length < 2) return;
+    const geometry = mergeGeometries(parts.map(({ geometry }) => {
+      const skin = new THREE.BufferGeometry().setIndex(geometry.index);
+      for (const name of ['position', 'skinIndex', 'skinWeight']) skin.setAttribute(name, geometry.getAttribute(name));
+      return skin;
+    }));
+    if (!geometry) return;
+    const first = parts[0], caster = new THREE.SkinnedMesh(geometry, this.playerDepth);
+    caster.position.copy(first.position);
+    caster.quaternion.copy(first.quaternion);
+    caster.scale.copy(first.scale);
+    caster.bindMode = first.bindMode;
+    caster.bind(first.skeleton, first.bindMatrix);
+    caster.layers.set(PLAYER_LAYER);
+    caster.frustumCulled = false;
+    first.parent!.add(caster);
+    for (const part of parts) {
+      part.layers.disable(PLAYER_LAYER);
+      this.batched.add(part);
+    }
+  }
+
+  includePlayerPart(o: THREE.Object3D) {
+    if (!this.batched.has(o)) o.layers.enable(PLAYER_LAYER);
   }
 
   draw(r: THREE.WebGLRenderer, scene: THREE.Scene, player: THREE.Camera, soldiers: boolean, eye: THREE.Vector3, sun: THREE.Vector3) {

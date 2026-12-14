@@ -144,30 +144,28 @@ const shade = /* glsl */ `
     float rim = 1.0 - smoothstep(0.0, 2.0 * halfWidth, facing);
     float edge = (0.65 - 0.25 * hair) * (1.0 - features) * rim * coverage;
 
-    // Treat the hair as a silver wash, cool in shadow with warm chalk accents in the light.
-    vec3 silver = mix(vec3(0.68, 0.75, 0.85), vec3(1.01, 1.0, 0.97), lit);
-    tone = mix(tone, silver, hair);
-    // Let the cloud deck fill Nessa's darkest folds before the graphite
-    // contours go on. The portrait and silver hair have their own fill.
-    float below = 0.5 - 0.5 * dot(normal, viewMatrix[1].xyz);
+    // Silver pigment shares the cloth's light and half-tone. Cool its
+    // shadow without putting any of the blocked sunlight back into it.
+    tone *= mix(vec3(1.0), vec3(0.94, 1.08, 1.24), hair * (1.0 - lit));
+    // Keep the portrait readable and the lower folds open. Catch the sky
+    // on upward-facing curves just inside the graphite silhouette. Both
+    // washes follow the probe, so neither shines through the ink at night.
+    float up = dot(normal, viewMatrix[1].xyz);
+    float below = 0.5 - 0.5 * up;
     float bounce = (0.30 + 0.16 * deep) * (0.55 + below);
-    outgoingLight += reflectedLight.indirectDiffuse * (bounce * (1.0 - lit) * (1.0 - plane) * (1.0 - hair));
+    float reflected = 0.22 + 0.24 * plane + bounce * (1.0 - lit) * (1.0 - plane);
+    float skyEdge = (1.0 - smoothstep(0.02, 0.55, facing)) * smoothstep(-0.32, 0.63, up);
+    outgoingLight += reflectedLight.indirectDiffuse * (reflected
+      + vec3(0.58, 0.73, 1.0) * skyEdge * (1.0 - plane));
   #endif
   // The sky probe can be deeply violet. Let the light set the value
   // without losing the warm skin and neutral silver of the hair.
   vec3 albedo = max(diffuseColor.rgb, vec3(0.0001));
   vec3 illumination = outgoingLight / albedo;
-  #if NUM_DIR_LIGHTS > 0
-    // Group the silver hair into two illustrated values. Keep the sky
-    // and a little form light, letting the brush marks describe each lock.
-    vec3 fill = reflectedLight.indirectDiffuse / albedo;
-    vec3 key = directionalLights[0].color * RECIPROCAL_PI;
-    illumination = mix(illumination, fill + key * mix(0.26, 0.4, lit), hair * 0.9);
-  #endif
   float value = dot(illumination, vec3(0.28, 0.58, 0.14));
   outgoingLight = mix(outgoingLight, diffuseColor.rgb * value, 0.39 + 0.43 * skin + 0.53 * hair);
   #ifdef USE_LIGHT_PROBES
-    tone *= 0.78 - 0.13 * hair;
+    tone *= 0.78;
   #endif
   tone *= 1.0 + pressure * mix(grain, shadowGrain, max(transition, 1.0 - lit)) * (1.0 - 0.45 * hair);
   tone *= 1.0 - edge;
@@ -190,6 +188,20 @@ export function charcoalMaterial(material: THREE.MeshLambertMaterial, grain: THR
   if (name === 'prop') material.defines!.CHARCOAL_PROP = '';
   material.onBeforeCompile = (shader) => {
     if (name === 'metal' || name === 'prop') castShadows(shader);
+    else {
+      // Nessa never casts into the city maps. Offsetting a sample along
+      // each lock's normal by the wall bias splits a single shadow edge.
+      shader.vertexShader = shader.vertexShader.replace('#include <shadowmap_vertex>',
+        '#undef HAS_NORMAL\n#include <shadowmap_vertex>');
+    }
+    if (name === 'hair') {
+      // Light neighbouring strips as one mass. Blend in the rounded
+      // crown in bind space so the normals follow the skinned locks.
+      shader.vertexShader = shader.vertexShader.replace('#include <beginnormal_vertex>', /* glsl */ `
+        vec3 crown = vec3(position.x, max(position.y - 3.92, 0.0), position.z + 0.1);
+        vec3 objectNormal = normalize(mix(normal, normalize(crown), 0.72));
+      `);
+    }
     shader.uniforms.tCharcoal = { value: grain };
     shader.uniforms.skin = { value: name === 'portrait' ? 1 : /^(skin|feet|face)$/.test(name) ? 0.72 : 0 };
     shader.uniforms.hair = { value: name === 'hair' ? 1 : 0 };
@@ -198,5 +210,6 @@ export function charcoalMaterial(material: THREE.MeshLambertMaterial, grain: THR
       .replace('#include <color_fragment>', '#include <color_fragment>\n' + armor)
       .replace('#include <opaque_fragment>', shade + '\n#include <opaque_fragment>');
   };
+  material.customProgramCacheKey = () => name === 'hair' ? 'charcoal-hair' : 'charcoal';
   return material;
 }

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { ActorShadows, PLAYER_STENCIL } from './actorShadows';
+import { ActorShadows, PLAYER_LAYER, PLAYER_STENCIL } from './actorShadows';
 import { SURFACE_DEPTH_GLSL, SURFACE_NORMAL_GLSL } from './cloudDepth';
 import { BlendFunction, BloomEffect, Effect, EffectAttribute, EffectComposer, EffectPass, Pass, RenderPass, SMAAEffect } from 'postprocessing';
 import { AerialPerspectiveEffect, PrecomputedTexturesLoader, SkyLightProbe, SunDirectionalLight } from '@takram/three-atmosphere';
@@ -11,6 +11,7 @@ import { cloudHazeDensity, type CloudHaze } from './cloudHaze';
 import { HazeBlur, type HazeProfile } from './haze';
 import { FADE_FROM, FADE_TO, PAINTED_SKY_GLSL, PaintedSky, paintedCards } from './paintsky';
 import { bindShadowSky, LIGHT_AND_SHADE, SHADOW_UNIFORMS } from './shadowColour';
+import { shapeSkyFill } from './skyFill';
 
 // The camera can approach a wall within centimetres while another facade is kilometres away.
 // Logarithmic depth keeps the windows and floor slabs separated across that range.
@@ -132,7 +133,7 @@ export function createRenderer() {
 
 /** How high (m) above the ellipsoid soar's y = 0 is (the sea of cloud, at y -90, is then a little above the ground). */
 export const ALTITUDE = 200;
-const PLAYER_LAYER = 7, PLAYER_REACH = 4, PLAYER_NEAR = 37, PLAYER_FAR = 190;
+const PLAYER_REACH = 4, PLAYER_NEAR = 37, PLAYER_FAR = 190;
 const MIN_SHADOW_SLOPE = Math.tan(THREE.MathUtils.degToRad(16));
 
 export interface ExposureSettings { auto: boolean; compensation: number; manual: number; speed: number }
@@ -142,6 +143,17 @@ export const SEE_THROUGH_LAYER = 8;
 
 /** Transparent pencil ribbons share the building lighting and precede haze. */
 export const EDGE_LAYER = 9;
+
+/** The composer copies depth and stencil immediately after the world.
+ * Later draws into the same multisampled target only need colour resolved. */
+class WorldPass extends RenderPass {
+  override render(...args: Parameters<RenderPass['render']>) {
+    const input = args[1];
+    if (input) input.resolveDepthBuffer = true;
+    super.render(...args);
+    if (input) input.resolveDepthBuffer = false;
+  }
+}
 
 /** Draw a layer over the last pass using the world's resolved depth for visibility. */
 class LayerPass extends Pass {
@@ -232,7 +244,7 @@ export class Picture {
   private bounceMix = 0;
   /** Diffuse light in the shade and the breadth of the clouds’ transition into sun (0–1). */
   lightSoftness = 0;
-  /** How far the sky's light is the same on every face (1: one colour of shadow, a wall's and a cast one's alike; 0: by the way each faces, as it measures). */
+  /** Blend the directional sky and cloud-deck bounce toward uniform roof light. */
   shadowEven = 1;
   readonly skyShadows = SHADOW_UNIFORMS.skyShadows;
   readonly skyShadowDarkenFactor = SHADOW_UNIFORMS.skyShadowDarkenFactor;
@@ -268,6 +280,7 @@ export class Picture {
   /** The same roots mask the building lines and cast the independent player shadow. */
   private player?: { roots: THREE.Object3D[]; at: THREE.Vector3; on: boolean };
   private readonly actors: ActorShadows;
+  private readonly playerParts = new WeakSet<THREE.Object3D>();
   private soldiersOn = false;
   // (Its depth from 3 m sunward of her to 150 m past her: tight, so its bias is centimetres, not tens of them, and
   // her shadow starts at her feet even under a low sun.)
@@ -289,7 +302,7 @@ export class Picture {
     // The composer alternates buffers. Lighting and tone mapping write only full-screen
     // pixels to the second one. Clouds return to the first so wisps keep the world's MSAA.
     this.composer.outputBuffer.samples = 0;
-    const world = new RenderPass(scene, camera);
+    const world = new WorldPass(scene, camera);
     world.clearPass.stencil = true;
     this.composer.addPass(world);
     // Keep the world's MSAA samples, including the player's pencil stencil.
@@ -397,6 +410,7 @@ export class Picture {
   private depthRange = { near: 0, far: 0 };
 
   playerShadow(roots: THREE.Object3D[]) { this.player = { roots, at: new THREE.Vector3(), on: false }; }
+  batchPlayerShadow(root: THREE.Object3D) { this.actors.batchPlayer(root); }
   playerAt(x: number, y: number, z: number, on: boolean, soldiers = false) {
     this.clouds.uniforms.get('cloudHazePlayer')!.value.set(x, y, z);
     if (!this.player) return;
@@ -551,18 +565,7 @@ export class Picture {
     sun.color.r *= 1 + 0.22 * warmth;
     sun.color.b *= 1 - 0.6 * warmth;
     this.clouds.lightSoftness = this.lightSoftness;
-    // One colour of shadow: the sky's light the same on every face, whichever way it's turned (as the cel painters'
-    // shadow is one tone, whether the thing's turned from the light or something's in its way). The harmonics give
-    // a wall its light from the horizon and the cloud below, a roof its from the blue overhead: so a wall turned
-    // from the sun and a shadow cast across a roof came out two colours. Here they're flattened to the light on
-    // level ground (where most cast shadows fall, so those stay as they were, and the walls come to match).
-    if (this.shadowEven > 0) {
-      const k = Math.min(this.shadowEven, 1), c = sky.sh.coefficients;
-      sky.sh.getIrradianceAt(UP, TMP);
-      // (A constant radiance's irradiance is its first harmonic times pi times 0.282095.)
-      c[0].lerp(TMP.multiplyScalar(1 / 0.886227), k);
-      for (let i = 1; i < 9; i++) c[i].multiplyScalar(1 - k);
-    }
+    shapeSkyFill(sky.sh, dir, this.shadowEven);
     this.colourLights(sun, sky);
     // Separate the value lost in a cast shadow from the colour painted into it.
     const { r, g, b } = sun.color;
@@ -571,7 +574,10 @@ export class Picture {
     const direct = Math.max(lum(r, g, b) * sun.intensity * Math.max(elevation, 0), 0);
     const daylight = Math.max(direct + Math.max(lum(fill.x, fill.y, fill.z), 0), 1e-6);
     const sunShare = 0.9 * direct / daylight;
-    this.ao.skyShare = 1 - sunShare;
+    // The frame-wide meter sees the sun even in covered recesses. Keep
+    // enough contact shading there on bright days. AO still fades to zero
+    // with its own strength control.
+    this.ao.skyShare = Math.max(0.395, 1 - sunShare);
     // A silhouette still blocks directional skylight after sunset. Apply the
     // strength slider last so the user can fade it all the way to zero.
     this.cloudShadows.u('sunShare').value = Math.max(0.77, sunShare) * sun.shadow.intensity;
@@ -694,8 +700,9 @@ export class Picture {
     // Mark newly loaded meshes even with cast shadows turned off. Draw after
     // opaque buildings so a wall hiding her cannot leave a hole in the ink.
     if (pl) for (const root of pl.roots) root.traverse((o) => {
-      if (o.layers.isEnabled(PLAYER_LAYER)) return;
-      o.layers.enable(PLAYER_LAYER);
+      if (this.playerParts.has(o) || o.layers.isEnabled(PLAYER_LAYER)) return;
+      this.playerParts.add(o);
+      this.actors.includePlayerPart(o);
       if (o instanceof THREE.Group || o instanceof THREE.Mesh) o.renderOrder = 1;
       if (!(o instanceof THREE.Mesh)) return;
       for (const material of Array.isArray(o.material) ? o.material : [o.material]) {
@@ -1007,9 +1014,9 @@ vec3 soarSky(vec3 dir, float shadowLength, float fragmentAngle, bool disc) {
 
 const PAL = new THREE.Color();
 
-/** AgxEffect's curve on the CPU: a scene colour (times the exposure) to the screen's (linear). */
-function agxForward(x: number[], exposure: number, power: number, sat: number): number[] {
-  const a = x.map((v) => Math.max(v * exposure, 1e-10));
+/** AgxEffect's curve on the CPU, starting with the already exposed scene colour. */
+function agxForward(x: number[], power: number, sat: number): number[] {
+  const a = x.map((v) => Math.max(v, 1e-10));
   // (GLSL's mat3 is by columns.)
   const inset = [[0.842479062253094, 0.0423282422610123, 0.0423756549057051], [0.0784335999999992, 0.878468636469772, 0.0784336], [0.0792237451477643, 0.0791661274605434, 0.879142973793104]];
   const outset = [[1.19687900512017, -0.0528968517574562, -0.0529716355144438], [-0.0980208811401368, 1.15190312990417, -0.0980434501171241], [-0.0990297440797205, -0.0989611768448433, 1.15107367264116]];
@@ -1023,17 +1030,30 @@ function agxForward(x: number[], exposure: number, power: number, sat: number): 
   return mul(outset, v).map((c) => Math.pow(Math.max(c, 0), 2.2));
 }
 
-/** The scene colour that comes out of the tone curve as `target` (screen, linear): Newton's method in log space. */
+// Exposure is a scalar before the curve. Solve each swatch at unit exposure
+// once, then rescale it as the eye adapts. Store a separate answer because
+// the caller can reuse or modify its output colour between frames.
+const swatches = new WeakMap<THREE.Color, { target: THREE.Color; power: number; sat: number; scene: THREE.Color }>();
 function solveAgx(target: THREE.Color, exposure: number, power: number, sat: number, out: THREE.Color): THREE.Color {
+  let cached = swatches.get(out);
+  if (!cached || !cached.target.equals(target) || cached.power !== power || cached.sat !== sat) {
+    cached = { target: target.clone(), power, sat, scene: invertAgx(target, power, sat) };
+    swatches.set(out, cached);
+  }
+  return out.copy(cached.scene).multiplyScalar(1 / exposure);
+}
+
+/** Invert the tone curve by Newton's method in log space. */
+function invertAgx(target: THREE.Color, power: number, sat: number) {
   const T = [target.r, target.g, target.b].map((v) => Math.max(v, 1e-4));
-  let y = T.map((v) => Math.log(v / exposure));
+  let y = T.map(Math.log);
   for (let it = 0; it < 12; it++) {
-    const f = agxForward(y.map(Math.exp), exposure, power, sat).map((v, i) => v - T[i]);
+    const f = agxForward(y.map(Math.exp), power, sat).map((v, i) => v - T[i]);
     if (Math.max(...f.map(Math.abs)) < 1e-5) break;
     const J: number[][] = [[], [], []];
     for (let j = 0; j < 3; j++) {
       const yj = y.slice(); yj[j] += 1e-3;
-      const fj = agxForward(yj.map(Math.exp), exposure, power, sat);
+      const fj = agxForward(yj.map(Math.exp), power, sat);
       for (let i = 0; i < 3; i++) J[i][j] = (fj[i] - T[i] - f[i]) / 1e-3;
     }
     const d = solve3(J, f.map((v) => -v));
@@ -1041,7 +1061,7 @@ function solveAgx(target: THREE.Color, exposure: number, power: number, sat: num
     y = y.map((v, i) => v + Math.max(-2, Math.min(2, d[i])));
   }
   const x = y.map(Math.exp);
-  return out.setRGB(x[0], x[1], x[2]);
+  return new THREE.Color(x[0], x[1], x[2]);
 }
 function solve3(A: number[][], b: number[]): number[] | null {
   const [a, bb, c] = A, det = a[0] * (bb[1] * c[2] - bb[2] * c[1]) - a[1] * (bb[0] * c[2] - bb[2] * c[0]) + a[2] * (bb[0] * c[1] - bb[1] * c[0]);

@@ -352,6 +352,7 @@ scene.add(nessa.root, nessa.wings);
 // (Her own shadow: in place of the dark spot she had under her.)
 picture.playerShadow([nessa.root, nessa.wings]);
 nessa.load(nessaUrl, animationsUrl, `${import.meta.env.BASE_URL}animations/leap.glb`, `${import.meta.env.BASE_URL}animations/ual1.glb`, `${import.meta.env.BASE_URL}animations/moves.glb`).then(() => {
+  picture.batchPlayerShadow(nessa.root);
   // Her real hip height, and the paces her walk and run were keyed at (so the feet don't skate).
   const was = flyer.hip;
   flyer.hip = nessa.hipHeight;
@@ -533,7 +534,7 @@ function usePadHints(on: boolean) {
   if (on && options.sound) sound.unlock();
 }
 
-let paused = false;
+let paused = false, playerPaused = false;
 let jumpPressed = false, meleePressed = false, interactPressed = false;
 function clearInput() {
   keys.clear();
@@ -549,11 +550,17 @@ function respawnAtCheckpoint() {
   execTarget = executing = null;
   hitStop = 0;
 }
-function setPaused(on: boolean) {
+function togglePause() {
+  playerPaused = !playerPaused;
+  syncPause();
+}
+function syncPause() {
+  const on = playerPaused || document.hidden || !document.hasFocus();
   if (paused === on) return;
   paused = on;
   sound.pause(paused);
   if (paused) { endDrag(); mouseMode(false); }
+  else last = undefined; // Don't simulate time spent in another tab.
   if (inFullscreen()) syncPointerLock();
   mouseLook.disabled = paused;
   document.getElementById('paused')!.classList.toggle('show', paused);
@@ -563,7 +570,7 @@ window.addEventListener('keydown', (e) => {
   if (e.repeat || e.altKey || e.metaKey || e.ctrlKey) return;
   // The browser reserves Escape to leave fullscreen.
   if (e.code === 'KeyP' || (e.code === 'Escape' && !inFullscreen())) {
-    usePadHints(false); setPaused(!paused); return;
+    usePadHints(false); togglePause(); return;
   }
   if (e.code === 'KeyM') {
     options.sound = !options.sound;
@@ -602,18 +609,21 @@ window.addEventListener('keyup', (e) => {
   }
   keys.delete(e.code);
 }, { capture: true });
-// Switching tabs can fire both events. Only the player can resume.
-window.addEventListener('blur', () => setPaused(true));
-document.addEventListener('visibilitychange', () => { if (document.hidden) setPaused(true); });
-// A button pressed in another tab shouldn't trigger a jump or reset on return.
-window.addEventListener('focus', () => gamepads.poll(connectedPads()));
+// Focus and visibility can change in either order. Neither changes the player's pause.
+window.addEventListener('blur', syncPause);
+document.addEventListener('visibilitychange', syncPause);
+window.addEventListener('focus', () => {
+  // A button pressed in another tab shouldn't trigger a jump or reset on return.
+  gamepads.poll(connectedPads());
+  syncPause();
+});
 
 function readController(seconds: number) {
   if (!document.hasFocus()) return;
   const pad = gamepads.poll(connectedPads());
   if (!pad) { usePadHints(false); return; }
   if (pad.active) usePadHints(true);
-  if (pad.pause) { setPaused(!paused); return; }
+  if (pad.pause) { togglePause(); return; }
   if (paused || waitingForCity) return;
   // A frame can run zero or many physics steps. Keep taps until the next step consumes them.
   jumpPressed ||= pad.jump;
@@ -1417,17 +1427,20 @@ function updateHud(dt: number) {
   hudEvents(dt);
 }
 let hudClock = 1;
+function setReadout(el: HTMLElement, value: string) {
+  if (el.textContent !== value) el.textContent = value;
+}
 function hudNumbers(v: readonly number[], hs: number) {
-  hud.alt.textContent = Math.max(0, flyer.pos[1] - 1).toFixed(0);
-  hud.spd.textContent = (Math.hypot(v[0], v[1], v[2]) * 3.6).toFixed(0);
-  hud.vs.textContent = (v[1] >= 0 ? '+' : '') + v[1].toFixed(1);
-  hud.glide.textContent = flyer.mode === 'flying' && v[1] < -0.5 ? `${(hs / -v[1]).toFixed(1)} : 1` : flyer.mode === 'flying' ? 'climbing' : '–';
-  hud.plat.textContent = `${flyer.landed.size} / ${platformCount}`;
+  setReadout(hud.alt, Math.max(0, flyer.pos[1] - 1).toFixed(0));
+  setReadout(hud.spd, (Math.hypot(v[0], v[1], v[2]) * 3.6).toFixed(0));
+  setReadout(hud.vs, (v[1] >= 0 ? '+' : '') + v[1].toFixed(1));
+  setReadout(hud.glide, flyer.mode === 'flying' && v[1] < -0.5 ? `${(hs / -v[1]).toFixed(1)} : 1` : flyer.mode === 'flying' ? 'climbing' : '–');
+  if (platformCount) setReadout(hud.plat, `${flyer.landed.size} / ${platformCount}`);
   healthBar.style.width = `${Math.round(flyer.health * 100)}%`;
   healthBar.parentElement!.parentElement!.classList.toggle('low', flyer.health < 0.4);
-  if (options.where) whereEl.textContent = whereText();
+  if (options.where) setReadout(whereEl, whereText());
   if (options.help) updateHelp();
-  hud.state.textContent = stateText();
+  setReadout(hud.state, stateText());
 }
 function stateText() {
   if (flyer.noclip) return 'Noclip';
@@ -1614,7 +1627,7 @@ function collisions() {
 // --- The loop ---
 const STEP = 1 / 120;
 const timeScale = { value: 1 };
-let clock = 0, acc = 0, last = performance.now();
+let clock = 0, acc = 0, last: number | undefined = performance.now();
 /** The frame rate readout: over each half second, the frames a second, their mean time and the slowest, and the pixel ratio. */
 const fpsEl = document.getElementById('fps')!;
 const rate = { since: performance.now(), frames: 0, worst: 0 };
@@ -1628,6 +1641,7 @@ function showPace(now: number, took: number) {
   rate.since = now; rate.frames = 0; rate.worst = 0;
 }
 function frame(now: number) {
+  last ??= now;
   showPace(now, now - last);
   // (soar.timeScale slows everything down, to watch an animation: soar.timeScale = 0.1 in the console.)
   keepPace((now - last) / 1000);
@@ -1807,7 +1821,7 @@ function frame(now: number) {
   if (shaking) camera.quaternion.copy(shake.saved);
   requestAnimationFrame(frame);
 }
-if (document.hidden) setPaused(true);
+syncPause();
 requestAnimationFrame(frame);
 
 // For poking at in the console.

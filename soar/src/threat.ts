@@ -99,6 +99,7 @@ export class ThreatRing {
   private v = new THREE.Vector3();
   private marks = new Float32Array(MAX * 4);
   private states = new Float32Array(MAX * 3);
+  private drawn = false;
 
   constructor() {
     this.el = document.createElement('canvas');
@@ -136,17 +137,6 @@ export class ThreatRing {
     this.clock += dt;
     const gl = this.gl;
     if (!gl || !this.prog) return;
-    const r = over.getBoundingClientRect(), dpr = Math.min(window.devicePixelRatio || 1, 2);
-    // Keep the drawing buffer, clear and browser compositing local to the ring.
-    const R = Math.max(64, Math.min(110, Math.min(r.width, r.height) * 0.14)) * dpr;
-    const side = Math.ceil(1.7 * R) * 2;
-    const W = Math.min(side, Math.max(1, Math.round(r.width * dpr)));
-    const H = Math.min(side, Math.max(1, Math.round(r.height * dpr)));
-    if (this.el.width !== W || this.el.height !== H) { this.el.width = W; this.el.height = H; }
-    Object.assign(this.el.style, {
-      left: `${r.left + (r.width - W / dpr) / 2}px`, top: `${r.top + (r.height - H / dpr) / 2}px`,
-      width: `${W / dpr}px`, height: `${H / dpr}px`,
-    });
     if (!on) this.reset();
     this.inv.copy(camera.quaternion).invert();
     const ease = (k: Missile, want: number) => {
@@ -186,9 +176,22 @@ export class ThreatRing {
         add(g.pos, 1.4, g.detection, show, g.kind === 'rocket' ? 1 : 0, hostile, firing ? 0.5 + 0.5 * Math.sin(this.clock * 28) : 0);
       }
     }
-    gl.clearColor(0, 0, 0, 0);
+    // Clear once when the last mark disappears. An empty overlay needs
+    // neither a forced layout read nor a new frame on its WebGL context.
+    if (!n && !this.drawn) return;
+    this.drawn = n > 0;
+    if (!n) { gl.clear(gl.COLOR_BUFFER_BIT); return; }
+    const r = over.getBoundingClientRect(), dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const R = Math.max(64, Math.min(110, Math.min(r.width, r.height) * 0.14)) * dpr;
+    const side = Math.ceil(1.7 * R) * 2;
+    const W = Math.min(side, Math.max(1, Math.round(r.width * dpr)));
+    const H = Math.min(side, Math.max(1, Math.round(r.height * dpr)));
+    if (this.el.width !== W || this.el.height !== H) { this.el.width = W; this.el.height = H; }
+    Object.assign(this.el.style, {
+      left: `${r.left + (r.width - W / dpr) / 2}px`, top: `${r.top + (r.height - H / dpr) / 2}px`,
+      width: `${W / dpr}px`, height: `${H / dpr}px`,
+    });
     gl.clear(gl.COLOR_BUFFER_BIT);
-    if (n === 0) return;
     gl.useProgram(this.prog);
     gl.viewport(0, 0, W, H);
     gl.uniform2f(this.u.uCentre, W / 2, H / 2);

@@ -20,7 +20,7 @@ Nessa and her animations come from monet next door (`../monet/public/characters/
 
 Start on the tower. **Display → Instructions** shows a short row of controls for your current movement mode and input device.
 
-- **Pause** — Switching tabs or leaving the game window pauses play and silences all game audio. Press **P**, **Esc** outside fullscreen, or **Menu / Options** on a controller to resume.
+- **Pause** — Switching tabs or leaving the game window pauses play and silences all game audio. Both resume when you return unless you paused the game yourself. Press **P**, **Esc** outside fullscreen, or **Menu / Options** on a controller to pause or resume.
 - **Full screen** — Press **Tab** during play or click the lower-right button. The detection meter and the **F** prompt (**X/□** on a controller) remain visible when needed. Move the mouse to look around without holding a button. **P** pauses or resumes. Press **Tab** again to restore the controls and your previous camera settings.
 - **Detection** — Each yellow arc points toward a robot and grows larger and brighter as it notices you. With a clear view, a robot recognises you instantly within 4 m, in about 1.4 seconds at 25 m and in three seconds at 100 m. The arc turns red when the robot becomes hostile.
 - **Losing a robot** — Break sight and the red arc drains over two seconds. Reappear while it’s red and the robot recognises you immediately. It searches for up to ten seconds, checking where it last saw you and the direction you were travelling. Change direction behind cover to slip away.

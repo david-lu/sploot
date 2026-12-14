@@ -92,7 +92,7 @@ export const SKIES: Record<string, Look> = {
     localShadowStart: 80, localShadowFade: 1800, localShadowOpacity: 0.94, lightSkyBlend: 0.36, lightSkyFade: 800,
     skyShadowDarkenFactor: 0.29, skyShadowContrast: 0.44, skyShadowFill: 0.68,
     buildingTint: '#eee9de', buildingLight: 1.4, buildingSat: 0.35, gradeContrast: 1.05, gradeSat: 1.02,
-    haze: 24, hazeShadows: 0.95, hazeLiftLimit: 0.03, hazeProfile: haze(
+    haze: 24, hazeShadows: 0.95, hazeLiftLimit: 0.01, hazeProfile: haze(
       [70, 0, '#88b9be', 0], [360, 0.033, '#89bcbf', 0.55], [940, 0.19, '#a3cecb', 0.72],
       [1750, 0.47, '#c3e0d7', 0.76, 1], [3000, 0.82, '#deeade', 0.68, 2], [4550, 0.95, '#f6efd9', 0.72, 3]),
     cloudHazeHeight: 620, cloudHazeFalloff: 0.32, cloudHazeNear: 55, cloudHazeFar: 750,
@@ -340,8 +340,11 @@ export function upgradeLighting(saved: Record<string, unknown>) {
         Object.assign(saved, WATERCOLOUR, { cloudDryLight: SKIES[name].cloudDryLight });
         return;
       }
-      // After the wash shipped, 85% is an explicit choice in Morning mist.
-      if (name === 'Morning mist' && !missingShadowBrush) return;
+      if (name === 'Morning mist') {
+        // Keep hand edits, including explicit 85% shadows after the wash shipped.
+        if (matches({ ...preset, hazeLiftLimit: 0.03 })) saved.hazeLiftLimit = preset.hazeLiftLimit;
+        if (!missingShadowBrush) return;
+      }
       const previous = previousLighting[name];
       if (!previous) return;
       const versions = Array.isArray(previous) ? previous : [previous];

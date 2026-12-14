@@ -247,6 +247,7 @@ export function gardenMaterial(time: THREE.Uniform<number>) {
       uniform sampler2D strokeMap;
       uniform float brushwork;
       varying vec2 vStroke;
+      varying vec3 vTuft;
     ` + shader.fragmentShader.replace('#include <color_fragment>', /* glsl */ `
         #include <color_fragment>
         vec2 load = texture(strokeMap, vStroke, -0.45).rg;
@@ -259,15 +260,18 @@ export function gardenMaterial(time: THREE.Uniform<number>) {
         float glint = 1.0 - smoothstep(0.02, 0.23, abs(trail));
         diffuseColor.rgb *= 1.0 + brushwork * detail * (1.62 * streak - 0.11
                             + glint * load.r * vec3(0.58, 0.49, 0.29));
-      `).replace('#include <normal_fragment_begin>', 'vec3 normal = viewMatrix[1].xyz;');
+      `).replace('#include <normal_fragment_begin>', 'vec3 normal = normalize(vTuft);');
     shader.vertexShader = `
       uniform float windTime;
       attribute vec4 root;
       attribute vec3 bloom;
       attribute float leaf;
       varying vec2 vStroke;
+      varying vec3 vTuft;
       ${FOLIAGE_GLSL}
     ` + shader.vertexShader
+      // Keep the shadow-map offset vertical. Both sides of a painted
+      // blade share the same lighting normal, computed after the gust.
       .replace('#include <beginnormal_vertex>', 'vec3 objectNormal = vec3(0.0, 1.0, 0.0);')
       .replace('#include <begin_vertex>', /* glsl */ `
         vec3 place = (modelMatrix * vec4(root.xyz, 1.0)).xyz;
@@ -284,8 +288,15 @@ export function gardenMaterial(time: THREE.Uniform<number>) {
         vec2 wind = vec2(0.82, 0.57);
         p.xz += p.y * gust * vec2(dot(wind, modelMatrix[0].xz), dot(wind, modelMatrix[2].xz)) / size.xz;
         vec3 transformed = root.xyz + p * scale / size;
+        // Round each tuft out from the root. Remove the building's scale
+        // so a tall tower and a short one light the same patch alike.
+        vec3 tuft = vec3(p.x, 0.04 + 0.42 * max(p.y, 0.0), p.z);
+        vTuft = mat3(modelViewMatrix) * (tuft / size);
         vStroke = uv;
-        if (leaf >= 0.0) vColor.rgb = foliage(root.xz, bloom.y, leaf);
+        if (leaf >= 0.0) {
+          float openness = mix(0.37, 1.06, smoothstep(0.0, 0.81, uv.x));
+          vColor.rgb = foliage(root.xz, bloom.y, leaf) * openness;
+        }
       `);
   };
   return material;

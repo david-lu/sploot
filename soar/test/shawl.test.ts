@@ -72,6 +72,28 @@ function backPoint(shawl: Shawl, t: number) {
 const hemTip = (shawl: Shawl) => backPoint(shawl, 1);
 
 describe('Nessa’s shawl', () => {
+  it('matches indexed area-weighted normals and joins the two UV edges', () => {
+    const shawl = new Shawl();
+    for (const open of [0, 0.5, 1]) {
+      pose(shawl, open, { stride: open === 0, vel: [4, -10, 35] });
+      const reference = shawl.geometry.clone();
+      reference.computeVertexNormals();
+      const { normal, uv } = shawl.geometry.attributes;
+      const a = new Vector3(), b = new Vector3();
+      let worst = 0, start = 0;
+      for (let i = 0; i < normal.count; i++) {
+        a.fromBufferAttribute(normal, i);
+        if (uv.getX(i) === 0) { start = i; continue; }
+        if (uv.getX(i) === 1) {
+          b.fromBufferAttribute(normal, start);
+        } else b.fromBufferAttribute(reference.attributes.normal, i);
+        worst = Math.max(worst, a.distanceTo(b));
+      }
+      expect(worst).toBeLessThan(1e-6);
+      reference.dispose();
+    }
+  });
+
   it('wraps across the chest from shoulder to shoulder, with a longer point behind', () => {
     const shawl = new Shawl();
     pose(shawl, 0);
