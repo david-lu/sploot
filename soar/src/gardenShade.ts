@@ -62,10 +62,10 @@ export function gardenShade(capacity: number, reach: number) {
         vec2 p = vMark;
         vec2 pull = p + vLight.xy * 0.31;
         float broken = brushwork * (0.08 * sin(17. * p.x + 7. * p.y) + 0.07 * sin(24. * p.y - 9. * p.x));
-        float contact = 1. - smoothstep(0.06, 0.48, length(p) * (1. + broken));
-        float wash = 1. - smoothstep(0.12, 0.60, length(pull) * (1. - broken));
+        float contact = 1. - smoothstep(0.08, 0.57, length(p) * (1. + broken));
+        float wash = 1. - smoothstep(0.14, 0.64, length(pull) * (1. - broken));
         float beam = castStrength * smoothstep(0., 0.25, shadowSun.y);
-        float shade = (0.26 * contact + 0.18 * wash * beam) * vLight.z;
+        float shade = (0.38 * contact + 0.22 * wash * beam) * vLight.z;
         gl_FragColor = vec4(1. - shade * vec3(1., 0.85, 0.51), 1.);
       }`,
   });

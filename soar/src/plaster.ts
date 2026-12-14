@@ -278,8 +278,12 @@ const CONCRETE_PAINT = /* glsl */ `
       float reach = 0.017 + 0.23 * max(0.0, pool - 0.25);
       float cover = smoothstep(0.055, 0.41, pool) * smoothstep(0.0, 0.15, roof.r)
                   * (1.0 - smoothstep(0.0, reach, depth));
-      vec3 moss = foliage(vShelter.xz + 0.095 * drift, pigment.g + 0.5 * drift.g,
-                          clamp(0.61 + 0.44 * drift.r + 0.82 * pigment.r, 0.2, 1.0));
+      // Cool, deeper cushions under the taller growth with a lighter
+      // yellow-green fringe where the moss breaks back into bare stone.
+      float cushion = smoothstep(0.36, 0.94, pool + 0.54 * drift.r);
+      vec3 moss = foliage(vShelter.xz + 0.095 * drift,
+                          pigment.g + 0.5 * drift.g + 0.09 - 0.32 * cushion,
+                          clamp(0.67 + 0.44 * drift.r + 0.82 * pigment.r - 0.23 * cushion, 0.2, 1.0));
       if (closeUp > 0.0 && brushwork > 0.0) {
         // Ground the blades in darker cushions, with brighter groups of
         // small shoots on their edges. The strokes stay fixed in metres.

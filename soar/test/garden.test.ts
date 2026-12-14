@@ -83,6 +83,24 @@ it('leaves open moss between clusters and grows nothing on bare concrete', () =>
   expect(plants.every(g => g.instanceCount === 0)).toBe(true);
 });
 
+it('frames the run to the parapet with plants on both sides of an open path', () => {
+  const moss = gardenMap(new Float32Array(width * width).fill(height), width, height);
+  const { view, plants } = makeView();
+  view.show(moss, new THREE.Matrix4());
+  const sides = new Set<number>();
+  for (const g of plants) {
+    const roots = g.getAttribute('root');
+    for (let i = 0; i < g.instanceCount; i++) {
+      const z = roots.getZ(i);
+      if (z > 0.3) continue;
+      const offset = roots.getX(i) - (0.685 + 0.026 * Math.sin(25 * z));
+      expect(Math.abs(offset)).toBeGreaterThan(0.04);
+      if (z > 0.16 && Math.abs(offset) < 0.18) sides.add(Math.sign(offset));
+    }
+  }
+  expect(sides).toEqual(new Set([-1, 1]));
+});
+
 it('keeps one soft contact at each root and releases the shade batch with the garden', () => {
   const { view, plants, shade } = makeView();
   const moss = gardenMap(new Float32Array(width * width).fill(height), width, height);
@@ -107,9 +125,9 @@ it('keeps one soft contact at each root and releases the shade batch with the ga
   expect(shade.instanceCount).toBe(0);
 });
 
-it('builds six species with unit fold normals and continuous brush coordinates', () => {
+it('builds seven species with unit fold normals and continuous brush coordinates', () => {
   const { plants } = makeView();
-  expect(plants).toHaveLength(6);
+  expect(plants).toHaveLength(7);
   const normal = new THREE.Vector3();
   for (const plant of plants) {
     const p = plant.getAttribute('position'), uv = plant.getAttribute('uv');

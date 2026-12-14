@@ -229,8 +229,9 @@ at the two player distances. The sunlight column shows the extra direct light on
 
 Wind garden and Apricot sky introduce two effects you can try separately with any look.
 
-- **Picture → Roof gardens** grows loose patches of grass, broad-leaved dock, wild oats, daisies,
-  poppies and flowering sage on the upper roofs. Broad leaves fold along their midribs.
+- **Picture → Roof gardens** grows beds of wild oats, daisies, poppies and flowering sage
+  along the rooftop margins, leaving a clear run to the parapet. Short grass and golden
+  buttercups fill the gaps around the taller plants. Broad dock leaves fold along their midribs.
   Oat grains hang from curved branches, and raised flower centres stay visible from the side.
   The wind bends the paint and the light across each leaf together. **Picture → Brushwork**
   controls the veins, pigment patches and little paired strokes in the moss. At zero strength

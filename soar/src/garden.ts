@@ -15,9 +15,9 @@ export const FOLIAGE_GLSL = /* glsl */ `
   vec3 foliage(vec2 roof, float variation, float value) {
     float warmth = 0.44 + 0.23 * sin(dot(roof, vec2(28.0, 14.0)))
                          + 0.19 * cos(dot(roof, vec2(-13.0, 33.0)));
-    vec3 green = mix(vec3(0.061, 0.162, 0.119), vec3(0.30, 0.38, 0.14),
+    vec3 green = mix(vec3(0.025, 0.153, 0.123), vec3(0.32, 0.445, 0.092),
                      clamp(warmth + variation, 0.0, 1.0));
-    return mix(vec3(0.026, 0.068, 0.052), green, value);
+    return mix(vec3(0.013, 0.048, 0.048), green, value);
   }
 `;
 
@@ -46,6 +46,9 @@ export function gardenMap(top: Float32Array, width: number, height: number) {
     // A narrow break winding down to the parapet keeps the lip visible.
     const path = Math.abs(x - 0.685 - 0.026 * Math.sin(25 * z));
     const margin = THREE.MathUtils.smoothstep(path + 0.42 * z, 0.075, 0.15);
+    // Two shoulders along the approach taper into the larger beds.
+    const shoulder = 1 - ((path - 0.136) / 0.069) ** 2 - ((z - 0.19) / 0.21) ** 2;
+    cover = Math.max(cover, shoulder);
     const growth = margin * THREE.MathUtils.clamp(cover + 0.18 * fleck + 0.21 * (rnd() - 0.5), 0, 1);
     data[4 * i] = Math.round(255 * growth);
     data[4 * i + 1] = Math.round(255 * h);
@@ -88,8 +91,9 @@ export class RoofGarden extends THREE.Group {
       return { mesh, roots, blooms, patches, radius, count };
     };
     this.batches = [
-      layer('grass', 155, 2.45, 10), layer('dock', 64, 1.8, 6), layer('oats', 38, 1.8, 6),
-      layer('daisy', 55, 1.55, 6), layer('poppy', 30, 1.35, 5), layer('sage', 27, 1.1, 5),
+      layer('grass', 142, 1.75, 11), layer('dock', 60, 1.68, 6), layer('oats', 41, 1.6, 6),
+      layer('daisy', 58, 1.7, 8), layer('poppy', 45, 1.5, 6), layer('sage', 38, 1.35, 7),
+      layer('buttercup', 76, 1.28, 7),
     ];
     this.shade = gardenShade(this.batches.reduce((n, b) => n + b.roots.count, 0), GARDEN_REACH);
     this.add(this.shade.mesh);
@@ -103,7 +107,7 @@ export class RoofGarden extends THREE.Group {
     this.visible = true;
     const x = matrix.elements[12], z = matrix.elements[14];
     // Roof position, independent of the city's random stream and visit order.
-    const rnd = random(731 ^ Math.imul(Math.round(x * 10), 73856093) ^ Math.imul(Math.round(z * 10), 19349663));
+    const rnd = random(388_290_303 ^ Math.imul(Math.round(x * 10), 73856093) ^ Math.imul(Math.round(z * 10), 19349663));
     const { top, height, map } = moss;
     const width = map.image.width, data = map.image.data!;
 
@@ -111,7 +115,7 @@ export class RoofGarden extends THREE.Group {
     // produces shorter, more widely separated plants around the margins.
     let total = 0;
     for (const { mesh, roots, blooms, patches, radius, count } of this.batches) {
-      const spreadM = mesh.name === 'dock' ? 0.58 : mesh.name === 'grass' ? 0.48 : 0.36;
+      const spreadM = mesh.name === 'dock' ? 0.62 : mesh.name === 'grass' ? 0.56 : 0.45;
       let used = 0;
       for (let j = 0; j < patches; j++) {
         const cx = rnd() * width, cz = rnd() * width, angle = rnd() * 2 * Math.PI;
@@ -134,10 +138,10 @@ export class RoofGarden extends THREE.Group {
           const lower = THREE.MathUtils.lerp(data[a1], data[a1 + 4], f);
           const growth = THREE.MathUtils.lerp(upper, lower, v - 0.5 - iz) / 255;
           if (growth < 0.31 + 0.34 * rnd()) continue;
-          const scale = heightScale * (0.34 + 0.74 * growth) * (0.86 + 0.5 * rnd() - 0.34 * t);
+          const scale = heightScale * (0.38 + 0.8 * growth) * (0.88 + 0.47 * rnd() - 0.27 * t);
           roots.setXYZW(used, u / width, y / height, v / width, scale);
           this.shade.roots.setXYZW(total++, u / width, y / height, v / width, spreadM * (0.42 + 0.58 * scale));
-          blooms.setXYZ(used++, rnd() * Math.PI * 2, 0.47 * (warmth - 0.5) + 0.2 * (rnd() - 0.5), 0.72 + 0.56 * rnd());
+          blooms.setXYZ(used++, rnd() * Math.PI * 2, 0.54 * (warmth - 0.5) + 0.19 * (rnd() - 0.5), 0.76 + 0.53 * rnd());
         }
       }
       mesh.geometry.instanceCount = used;
@@ -207,7 +211,7 @@ export function gardenMaterial(time: THREE.Uniform<number>) {
           float halfTone = smoothstep(0.44, 0.49, t + 0.22 * pool + 0.055 * side);
           diffuseColor.rgb *= 1. + detail * (0.28 * (smoothstep(-0.05, 0.06, side) - 0.5)
                             + 0.23 * (halfTone - 0.5) + patchLight * vec3(0.32, 0.21, 0.09));
-        } else if (abs(part - ${PART.petal}.) < 0.5) {
+        } else if (part > ${PART.petal}.0 - 0.5 && part < ${PART.poppyPetal}.0 + 0.5) {
           // Deeper pleats radiate out of the cup, with a broken dry edge.
           raised = 0.18 * patchLight + 0.23 * rim + 0.18 * mid - 0.21 * (1. - smoothstep(0.18, 0.8, t)) * dab;
         }
@@ -270,16 +274,24 @@ export function gardenMaterial(time: THREE.Uniform<number>) {
         vLeafNormal = mat3(modelViewMatrix) * (litNormal / size);
         vStroke = vec4(uv, ink.xy);
         vDab = vec3(root.x * 7.0 + 0.71 * uv.x, root.z * 9.0 + 0.17 * uv.y, ink.y * 0.23 + bloom.y);
-        if (ink.x < 2.5) {
+        if (ink.x <= ${PART.stem}.0) {
           float open = smoothstep(0.05, 0.9, uv.x);
           float warmth = 0.18 * (open - 0.75) + 0.095 * (ink.y - 1.5);
+          warmth -= 0.36 * (1. - smoothstep(0.12, 0.44, position.y));
           vec3 green = foliage(root.xz, bloom.y + warmth, ink.z);
           // Group the cooler inner leaves beneath a few yellow-green tips.
-          float crown = smoothstep(0.05, 0.41, position.y);
-          vec3 shade = mix(vec3(0.44, 0.61, 0.76), vec3(0.92, 0.97, 0.93), crown);
+          float crown = smoothstep(0.018, 0.35, position.y);
+          vec3 shade = mix(vec3(0.34, 0.50, 0.71), vec3(0.89, 0.97, 0.88), crown);
           vColor.rgb = green * shade * mix(vec3(0.65, 0.74, 0.86), vec3(1.04, 1.02, 0.85), open);
+          vColor.rgb += vec3(0.052, 0.052, 0.012) * open * open * ink.z * crown;
         } else {
           vColor.rgb *= vec3(1.0 + 0.22 * bloom.y, 1.0, 1.0 - 0.27 * bloom.y);
+          if (ink.x == ${PART.poppyPetal}.) {
+            // Poppies range from cool rose to warm vermilion within a bed.
+            float warm = clamp(0.5 + 1.9 * bloom.y, 0., 1.);
+            vColor.rgb += color.r * mix(vec3(0., 0.012, 0.14), vec3(0.17, 0.13, 0.), warm);
+            vColor.rgb += smoothstep(0.6, 1., uv.x) * vec3(0.15, 0.05, 0.034);
+          }
         }
       `);
   };
