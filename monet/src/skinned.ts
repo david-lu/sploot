@@ -577,6 +577,7 @@ export class SkinnedLayer implements Layer {
   private gl: WebGL2RenderingContext | null = null;
   private gpu: {
     prog: WebGLProgram; u: Record<string, WebGLUniformLocation | null>;
+    lastPass?: LayerDrawContext;
     vao: WebGLVertexArrayObject; bufs: WebGLBuffer[]; tex: WebGLTexture; uploaded: number; slots: number; count: number;
     textures: WebGLTexture | null; cutoffs: Float32Array; softs: Float32Array;
   } | null = null;
@@ -658,20 +659,40 @@ export class SkinnedLayer implements Layer {
     return count ? { texture: this.pseudo.texture, count } : null;
   }
 
+  /** The index buffer is contiguous in part order. Only the colour draws
+   * need to be interleaved with the scene's splats. */
+  drawDepth(count: number, ctx: LayerDrawContext) {
+    const last = this.parts[count - 1];
+    if (last) this.drawRange(0, last.start + last.count, ctx);
+  }
+
   draw(part: number, ctx: LayerDrawContext) {
-    const p = this.parts[part], model = this.model;
-    if (!p || !model) return;
+    const p = this.parts[part];
+    if (p) this.drawRange(p.start, p.count, ctx);
+  }
+
+  private drawRange(start: number, count: number, ctx: LayerDrawContext) {
+    const model = this.model;
+    if (!model || !count) return;
     const gl = ctx.gl;
     const g = this.prepare(gl, model);
-    this.setUniforms(gl, g, model, ctx);
-    // (This frame's lines are drawn again once its depth is; and an
-    // animated paint texture's step found, the strokes' while they're
-    // animated, else its own, the same for every part's colour.)
     if (ctx.pass === 'depth') {
       this.strokesStale = true;
       this.paintStep = ctx.boil !== null ? (ctx.boil % 65521) + 1 : (Math.floor(performance.now() * PAINT_FPS / 1000) % 65521) + 1;
     }
-    gl.drawElements(gl.TRIANGLES, p.count, gl.UNSIGNED_INT, p.start * 4);
+    // Uniforms belong to the program and survive intervening draws.
+    // Texture units and vertex bindings belong to the context.
+    if (g.lastPass !== ctx || g.uploaded !== this.version) {
+      this.setUniforms(gl, g, model, ctx);
+      // The edge branch stops after the same alpha and silhouette tests,
+      // before any of the paint and lighting work. Colour writes are masked.
+      if (ctx.pass === 'depth') gl.uniform1i(g.u.uEdgePass, 1);
+      g.lastPass = ctx;
+    } else {
+      this.bindModel(gl, g);
+      this.grade.bind(gl);
+    }
+    gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, start * 4);
     gl.bindVertexArray(null);
   }
 
@@ -695,12 +716,6 @@ export class SkinnedLayer implements Layer {
       if (!this.edges?.ok) return;
       this.updateContours(ctx);
       this.drawStrokes(gl, ctx, g, line);
-      gl.useProgram(g.prog);
-      gl.bindVertexArray(g.vao);
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, g.tex);
-      gl.activeTexture(gl.TEXTURE1);
-      gl.bindTexture(gl.TEXTURE_2D_ARRAY, g.textures);
     }
     gl.bindVertexArray(null);
     this.strokes?.overlay();
@@ -789,7 +804,7 @@ export class SkinnedLayer implements Layer {
   }
 
   /** The model on the GPU, for this context (made again for a new one). */
-  private prepare(gl: WebGL2RenderingContext, model: SkinnedModel) {
+  private prepare(gl: WebGL2RenderingContext, model: SkinnedModel): NonNullable<SkinnedLayer['gpu']> {
     if (this.gl !== gl) {
       this.disposeGpu();
       this.gl = gl;
@@ -797,27 +812,25 @@ export class SkinnedLayer implements Layer {
     return (this.gpu ??= this.upload(gl, model));
   }
 
-  /**
-   * The figure's program in use, its uniforms set for this view, its
-   * vertices bound; and the three values' colours it's lit in.
-   */
-  private setUniforms(gl: WebGL2RenderingContext, g: NonNullable<SkinnedLayer['gpu']>, model: SkinnedModel,
-    ctx: { view: ArrayLike<number>; proj: ArrayLike<number>; height: number; boil: number | null }) {
+  private bindModel(gl: WebGL2RenderingContext, g: NonNullable<SkinnedLayer['gpu']>) {
     gl.useProgram(g.prog);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, g.tex);
-    if (g.uploaded !== this.version) {
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, g.slots * 4, 1, gl.RGBA, gl.FLOAT, this.joints);
-      g.uploaded = this.version;
-    }
-    gl.uniform1i(g.u.uJoints, 0);
+    gl.bindVertexArray(g.vao);
     if (g.textures) {
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D_ARRAY, g.textures);
-      gl.uniform1i(g.u.uTextures, 1);
-      gl.uniform1fv(g.u.uCutoff, g.cutoffs);
-      gl.uniform1fv(g.u.uSoft, g.softs);
-      gl.activeTexture(gl.TEXTURE0);
+    }
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, g.tex);
+  }
+
+  /** Bind the figure and set its uniforms for this view. */
+  private setUniforms(gl: WebGL2RenderingContext, g: NonNullable<SkinnedLayer['gpu']>, model: SkinnedModel,
+    ctx: { view: ArrayLike<number>; proj: ArrayLike<number>; height: number; boil: number | null }) {
+    this.bindModel(gl, g);
+    g.lastPass = undefined;
+    if (g.uploaded !== this.version) {
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, g.slots * 4, 1, gl.RGBA, gl.FLOAT, this.joints);
+      g.uploaded = this.version;
     }
     gl.uniformMatrix4fv(g.u.uModel, false, this.matrix);
     gl.uniformMatrix4fv(g.u.uView, false, ctx.view as Float32Array);
@@ -837,9 +850,10 @@ export class SkinnedLayer implements Layer {
     gl.uniform3fv(g.u.uDab, pt.flatMap((p) => [Math.max(p.shade, 0), Math.max(p.bristles, 0), Math.max(p.stretch, 0.2)]));
     gl.uniform1uiv(g.u.uDabStep, pt.map((p) => (p.animated ? this.paintStep : 0)));
     // (Her roundest part, her middle: about an eighth of her height across, as a radius.)
-    gl.uniform2f(g.u.uRough, Math.min(Math.max(this.rough, 0), 2), 0.12 * this.height * this.pxPerUnit(gl, ctx));
+    const px = this.pxPerUnit(gl, ctx);
+    gl.uniform2f(g.u.uRough, Math.min(Math.max(this.rough, 0), 2), 0.12 * this.height * px);
     gl.uniform2f(g.u.uEdge, Math.max(this.edge.amount, 0), Math.max(this.edge.waves, 1) / this.height);
-    gl.uniform2f(g.u.uRagged, Math.max(this.ragged, 0) * ctx.height / 1000, this.pxPerUnit(gl, ctx));
+    gl.uniform2f(g.u.uRagged, Math.max(this.ragged, 0) * ctx.height / 1000, px);
     const wob = this.wobble.textures;
     gl.uniform2f(g.u.uTexWobble, wob ? Math.max(this.wobble.amount, 0) : 0, this.wobble.waves / this.height);
     gl.uniform1ui(g.u.uStep, wob && ctx.boil !== null ? (ctx.boil % 65521) + 1 : 0);
@@ -870,7 +884,6 @@ export class SkinnedLayer implements Layer {
     gl.uniform3fv(g.u.uSideDir, sideDir);
     gl.uniform4fv(g.u.uSideCol, sideCol);
     gl.uniform1iv(g.u.uSideMode, sideMode);
-    gl.bindVertexArray(g.vao);
     gl.uniform1i(g.u.uEdgePass, 0);
     return { diffuse, shadow, spec, sideDir, sideCol, sideMode };
   }
@@ -1065,6 +1078,13 @@ export class SkinnedLayer implements Layer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     const { textures, cutoffs, softs } = uploadTextures(gl, m);
+    gl.useProgram(prog.prog);
+    gl.uniform1i(prog.u.uJoints, 0);
+    gl.uniform1i(prog.u.uTextures, 1);
+    if (textures) {
+      gl.uniform1fv(prog.u.uCutoff, cutoffs);
+      gl.uniform1fv(prog.u.uSoft, softs);
+    }
     return { ...prog, vao, bufs, tex, uploaded: -1, slots, count: m.indices.length, textures, cutoffs, softs };
   }
 

@@ -19,7 +19,7 @@
  * and the splats' centres), on the GPU for the GPU sort's (read back at once).
  */
 
-/** What a layer is handed to draw a part with. */
+/** Shared by the parts in one pass of one frame. */
 export interface LayerDrawContext {
   gl: WebGL2RenderingContext;
   /** Column-major view and projection matrices, as the splats are drawn with. */
@@ -99,6 +99,12 @@ export interface Layer {
   nearer?(): ArrayLike<number>;
   /** Draw part `part`'s triangles. */
   draw(part: number, ctx: LayerDrawContext): void;
+  /**
+   * Optional single depth submission for parts 0 through count - 1.
+   * The renderer may truncate the layer at MAX_LAYER_PARTS. Colour
+   * is still drawn part by part in splat order.
+   */
+  drawDepth?(count: number, ctx: LayerDrawContext): void;
   /**
    * Splats of its own (optional), painted as the scene's are: picked a
    * brush by the same rules, sized, jittered and animated the same, drawn
@@ -194,6 +200,7 @@ export class MeshLayer implements Layer {
   private parts: MeshPart[] = [];
   private gl: WebGL2RenderingContext | null = null;
   private prog: { program: WebGLProgram; u: Record<string, WebGLUniformLocation | null> } | null = null;
+  private lastPass?: LayerDrawContext;
   private centerBuf = new Float32Array(0);
 
   /** Add a part; returns its index. `matrix` defaults to the identity. */
@@ -241,7 +248,7 @@ export class MeshLayer implements Layer {
 
   draw(part: number, ctx: LayerDrawContext) {
     const p = this.parts[part];
-    if (!p || !p.visible) return;
+    if (!p || !p.visible || !p.geometry.indices.length) return;
     const gl = ctx.gl;
     if (this.gl !== gl) {
       this.dispose();
@@ -251,11 +258,14 @@ export class MeshLayer implements Layer {
     const g = (p.gpu ??= this.upload(gl, p.geometry));
     gl.useProgram(prog.program);
     gl.uniformMatrix4fv(prog.u.uModel, false, p.matrix);
-    gl.uniformMatrix4fv(prog.u.uView, false, ctx.view);
-    gl.uniformMatrix4fv(prog.u.uProj, false, ctx.proj);
-    const [lx, ly, lz] = this.light, l = Math.hypot(lx, ly, lz) || 1;
-    gl.uniform3f(prog.u.uLight, lx / l, ly / l, lz / l);
-    gl.uniform1f(prog.u.uAmbient, this.ambient);
+    if (this.lastPass !== ctx) {
+      gl.uniformMatrix4fv(prog.u.uView, false, ctx.view);
+      gl.uniformMatrix4fv(prog.u.uProj, false, ctx.proj);
+      const [lx, ly, lz] = this.light, l = Math.hypot(lx, ly, lz) || 1;
+      gl.uniform3f(prog.u.uLight, lx / l, ly / l, lz / l);
+      gl.uniform1f(prog.u.uAmbient, this.ambient);
+      this.lastPass = ctx;
+    }
     gl.bindVertexArray(g.vao);
     gl.drawElements(gl.TRIANGLES, g.count, g.type, 0);
     gl.bindVertexArray(null);
@@ -300,6 +310,7 @@ export class MeshLayer implements Layer {
     }
     if (this.prog) gl.deleteProgram(this.prog.program);
     this.prog = null;
+    this.lastPass = undefined;
     this.gl = null;
   }
 }

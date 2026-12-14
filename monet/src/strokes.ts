@@ -848,6 +848,7 @@ void main() {
 export class StrokeRenderer {
   private prog: WebGLProgram;
   private overlayProg: WebGLProgram;
+  private lines: WebGLUniformLocation | null;
   private foldProg: WebGLProgram;
   private emptyVao: WebGLVertexArrayObject;
   private u: Record<string, WebGLUniformLocation | null> = {};
@@ -863,6 +864,7 @@ export class StrokeRenderer {
   constructor(private gl: WebGL2RenderingContext) {
     this.prog = linkProgram(gl, strokeVert, strokeFrag, 'stroke');
     this.overlayProg = linkProgram(gl, overlayVert, overlayFrag, 'stroke overlay');
+    this.lines = gl.getUniformLocation(this.overlayProg, 'uLines');
     this.foldProg = linkProgram(gl, overlayVert, foldFrag, 'folds');
     CharacterEffects.link(gl, this.prog);
     CharacterEffects.link(gl, this.foldProg);
@@ -1008,7 +1010,7 @@ export class StrokeRenderer {
     gl.activeTexture(gl.TEXTURE3);
     gl.bindTexture(gl.TEXTURE_2D, this.tex);
     gl.activeTexture(gl.TEXTURE0);
-    gl.uniform1i(gl.getUniformLocation(this.overlayProg, 'uLines'), 3);
+    gl.uniform1i(this.lines, 3);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindVertexArray(null);
   }

@@ -3,8 +3,8 @@ import {
   aoBlurFrag, aoFrag, countFrag, countVert, gapCompositeFrag, gapFarFrag, gapMaskFrag, gapNearFrag, gapReachFrag, gapReachInitFrag, gapSeedFrag, gradeFrag, jumpFloodFrag, markOpaqueFrag, occludeFrag, occludeVert,
   layerSplitFrag, paperFrag, paperVert, projectFrag, projectVert, strokeFragWith, strokeVert, strokeVertWith,
 } from './shaders';
-import { MAX_LAYER_PARTS, RANK_TABLE, type Layer, type LayerSplats } from './layers';
-import { defaultBrush, defaultTip, type BrushSettings, type BrushTip, type FillOptions } from './types';
+import { MAX_LAYER_PARTS, RANK_TABLE, type Layer, type LayerDrawContext, type LayerSplats } from './layers';
+import { defaultBrush, defaultTip, type BrushSettings, type FillOptions } from './types';
 import { MAX_RULES, ruleBoxes } from './rules';
 import { GpuSorter } from './gpusort';
 import { GpuTimer } from './gputimer';
@@ -70,13 +70,10 @@ function activeRules(b: BrushSettings) {
   return (b.rules ?? []).filter((r) => r.brush in SHAPES).slice(0, MAX_RULES);
 }
 
-/** Each brush's settings, filled in from `defaultTip`: the default brush's, then each rule's. */
-function brushTipList(b: BrushSettings): Required<BrushTip>[] {
-  return [b.tip, ...activeRules(b).map((r) => r.tip)].map((t) => ({ ...defaultTip, ...t }));
-}
-
-/** uTip, uTint, uJitter and uPaint: each brush's settings, by slot. */
-function brushTips(b: BrushSettings) {
+/** Pack the brush once for the Gaussian, projection and stroke passes of this frame. */
+function brushTips(b: BrushSettings, sampleColour = true) {
+  const rules = activeRules(b);
+  const list = [b.tip, ...rules.map(r => r.tip)].map(t => ({ ...defaultTip, ...t }));
   const tip = new Float32Array(36);
   const tint = new Float32Array(36);
   const jitter = new Float32Array(36);
@@ -86,17 +83,17 @@ function brushTips(b: BrushSettings) {
   const detail = new Float32Array(9);
   const textureA = new Float32Array(36);
   const textureB = new Float32Array(36);
-  const shapes = [b.shape, ...activeRules(b).map((r) => r.brush)];
+  const shapes = [b.shape, ...rules.map(r => r.brush)];
   const rad = Math.PI / 180;
   const clamp01 = (v: number) => Math.min(Math.max(v, 0), 1);
-  brushTipList(b).forEach((t, k) => {
+  list.forEach((t, k) => {
     // 1.1: a stroke runs a little past its splat at length 1.
     tip.set([Math.max(t.width, 0.01), Math.max(t.length, 0.01) * 1.1, t.angle * rad, clamp01(t.angleLock)], k * 4);
     const hex = /^#?([0-9a-f]{6})$/i.exec(t.tint)?.[1];
     const n = hex ? parseInt(hex, 16) : 0;
     tint.set([(n >> 16) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255, hex ? clamp01(t.tintAmount) : 0], k * 4);
     jitter.set([Math.max(t.sizeJitter, 0), Math.max(t.angleJitter, 0) * rad, Math.max(t.colorJitter, 0), Math.max(t.bend, 0)], k * 4);
-    paint.set([Math.max(t.opacity, 0), Math.max(t.opacityGamma, 0.01), clamp01(t.sampleColor), 0], k * 4);
+    paint.set([Math.max(t.opacity, 0), Math.max(t.opacityGamma, 0.01), sampleColour ? clamp01(t.sampleColor) : 0, 0], k * 4);
     paintA.set([clamp01(t.bristles), Math.max(t.bristleDensity, 0.01), clamp01(t.roughness), clamp01(t.dryness)], k * 4);
     paintB.set([clamp01(t.impasto), clamp01(t.softness), clamp01(t.wash), clamp01(t.rim)], k * 4);
     detail[k] = t.detail ? 1 : 0;
@@ -105,8 +102,10 @@ function brushTips(b: BrushSettings) {
       Math.min(Math.max(t.textureScale, 0.02), 1), t.textureAngle * rad], k * 4);
     textureB.set([clamp01(t.textureDepth), t.textureFrom === 'screen' ? 1 : 0, cutout, 0], k * 4);
   });
-  return { tip, tint, jitter, paint, paintA, paintB, detail, textureA, textureB };
+  const sample = sampleColour && list.some(t => t.sampleColor > 0);
+  return { rules, shapes, list, sample, tip, tint, jitter, paint, paintA, paintB, detail, textureA, textureB };
 }
+type BrushTips = ReturnType<typeof brushTips>;
 const SHAPES: Record<string, number> = {
   flat: 0, round: 1, comet: 2, splat: 3, watercolor: 4, pencil: 5,
   oil: 6, sweep: 7, dry: 8, dab: 9, splatter: 10, crosshatch: 11, scratch: 12,
@@ -125,15 +124,15 @@ const TEXTURE_MODES = ['halftone', 'and', 'subtract', 'multiply'];
  */
 const STROKE_FEATURES = ['S_PROCEDURAL', 'S_GAUSS', 'S_WATERCOLOR', 'S_CUTOUT', 'S_PENCIL', 'S_SCANNED',
   'T_ANY', 'T_DOTS', 'T_SQUARES', 'T_LINES', 'T_CHARCOAL', 'T_NOISE', 'M_HALFTONE', 'M_MULTIPLY', 'M_MARKS'];
-function strokeFeatures(b: BrushSettings): string[] {
+function strokeFeatures({ shapes, list }: BrushTips): string[] {
   const f = new Set<string>();
-  for (const shape of [b.shape, ...activeRules(b).map((r) => r.brush)]) {
+  for (const shape of shapes) {
     const s = SHAPES[shape];
     if (s === undefined || s === 14) continue;
     f.add(s <= 2 ? 'S_PROCEDURAL' : s === 3 ? 'S_GAUSS' : s === 4 ? 'S_WATERCOLOR' : s === 13 ? 'S_CUTOUT'
       : s === 5 || s === 11 || s === 12 ? 'S_PENCIL' : 'S_SCANNED');
   }
-  for (const t of brushTipList(b)) {
+  for (const t of list) {
     const kind = Math.max(TEXTURES.indexOf(t.texture), 0);
     if (!kind) continue;
     f.add('T_ANY');
@@ -380,6 +379,7 @@ export class StrokeRenderer {
   private strokeAll: ReturnType<typeof link>;
   /** Stroke programs by the features compiled in (see strokeFeatures), most recently used last. */
   private strokePrograms = new Map<string, ReturnType<typeof link> | null>();
+  private configuredStrokes = new WeakSet<WebGLProgram>();
   /** Programs compiling in the background, by the same key. */
   private strokePending = new Map<string, WebGLProgram>();
   private parallelCompile: { COMPLETION_STATUS_KHR: number } | null;
@@ -548,7 +548,7 @@ export class StrokeRenderer {
     this.project = link(gl, projectVert, projectFrag);
     this.parallelCompile = gl.getExtension('KHR_parallel_shader_compile');
     this.strokeAll = link(gl, strokeVert, strokeFragWith(STROKE_FEATURES));
-    this.strokeProgram(defaultBrush);
+    this.strokeProgram(brushTips(defaultBrush));
     this.paper = link(gl, paperVert, paperFrag);
     this.post = link(gl, paperVert, gradeFrag);
     this.occlude = link(gl, occludeVert, occludeFrag);
@@ -1076,17 +1076,18 @@ export class StrokeRenderer {
     gl.disable(gl.BLEND);
 
     // The low-resolution Gaussian render is drawn for occlusion or colour sampling (or both).
-    const sample = f.colorSampling === false ? 0 : Math.max(...brushTipList(f.brush).map((t) => t.sampleColor));
+    const tips = brushTips(f.brush, f.colorSampling !== false);
+    const sample = tips.sample;
     const ao = !!f.ao && f.ao.strength > 0 && f.ao.radius > 0 && this.canOcclude && this.drawCount > 0 && f.brush.shape !== 'splat';
-    const occlude = (!!f.occlusion || sample > 0 || ao) && this.canOcclude && this.drawCount > 0 && f.brush.shape !== 'splat';
+    const occlude = (!!f.occlusion || sample || ao) && this.canOcclude && this.drawCount > 0 && f.brush.shape !== 'splat';
     const gapPx = Math.min((f.fill?.gaps ?? 0) * f.pxScale, 512);
     // Gap filling underpaints holes from the Gaussian render (see gapCompositeFrag).
     const backfill = !!f.fill?.backfill && this.canOcclude && this.drawCount > 0 && gapPx >= 2 && f.brush.shape !== 'splat';
     if (occlude || backfill) {
       // One low-resolution Gaussian render serves all of these: named for those on.
-      const uses = [f.occlusion && 'occlusion', sample > 0 && 'colour sampling', ao && 'crease shading', backfill && 'backfill'].filter(Boolean);
+      const uses = [f.occlusion && 'occlusion', sample && 'colour sampling', ao && 'crease shading', backfill && 'backfill'].filter(Boolean);
       this.timer.begin(`gaussians (${uses.join(', ')})`);
-      this.drawOccluders(f);
+      this.drawOccluders(f, tips);
     }
     if (ao) {
       this.timer.begin('ao');
@@ -1094,14 +1095,14 @@ export class StrokeRenderer {
     }
     if (this.drawCount) {
       this.timer.begin('stroke setup');
-      this.projectStrokes(f, occlude);
+      this.projectStrokes(f, occlude, tips);
     }
     // The layers' splats: each set sorted (back to front, among themselves) and its strokes worked out.
     if (this.frameSets.size) {
       this.timer.begin('layer splats');
       for (const set of this.frameSets.values()) {
         set.sorted = set.sorter!.sort(set.texture, set.count, f.view, this.paperVao, null);
-        this.projectStrokes(f, occlude, set);
+        this.projectStrokes(f, occlude, tips, set);
       }
     }
     const parts = this.layerParts(f);
@@ -1122,7 +1123,7 @@ export class StrokeRenderer {
       gl.bindFramebuffer(gl.FRAMEBUFFER, g.layer.fbo);
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
-      this.drawStrokes(f, g.layer, parts);
+      this.drawStrokes(f, g.layer, parts, tips);
       this.fillGaps(g, gapPx, f, fbo, backfill);
       this.timer.end();
       return;
@@ -1132,7 +1133,7 @@ export class StrokeRenderer {
       gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
-      this.drawStrokes(f, target, parts);
+      this.drawStrokes(f, target, parts, tips);
       this.timer.begin('paper');
       this.drawPaper(f, fbo, true);
       this.timer.end();
@@ -1140,7 +1141,7 @@ export class StrokeRenderer {
     }
     this.timer.begin('paper');
     this.drawPaper(f, fbo, false);
-    this.drawStrokes(f, target, parts);
+    this.drawStrokes(f, target, parts, tips);
     this.timer.end();
   }
 
@@ -1184,8 +1185,8 @@ export class StrokeRenderer {
    * textures compiled in, which is faster) once that's ready, else the one
    * with everything while its own compiles in the background.
    */
-  private strokeProgram(b: BrushSettings) {
-    const defines = strokeFeatures(b);
+  private strokeProgram(tips: BrushTips) {
+    const defines = strokeFeatures(tips);
     if (this.slimVaryings) defines.push('V_SLIM');
     if (this.textureDerivatives && defines.includes('T_ANY')) defines.push('T_DERIV');
     const key = defines.join(' ');
@@ -1238,7 +1239,7 @@ export class StrokeRenderer {
    * are covered many times over (about 27 stroke fragments a pixel, at 1.2M
    * splats) and only the front few show.
    */
-  private drawStrokes(f: FrameParams, into: Target, parts: LayerPart[] = []) {
+  private drawStrokes(f: FrameParams, into: Target, parts: LayerPart[], tips: BrushTips) {
     const gl = this.gl;
     const ftb = this.strokesFrontToBack;
     this.timer.begin('strokes');  // (every batch, and the marking between them)
@@ -1246,38 +1247,51 @@ export class StrokeRenderer {
     gl.enable(gl.BLEND);
     if (ftb) gl.blendFuncSeparate(gl.ONE_MINUS_DST_ALPHA, gl.ONE, gl.ONE_MINUS_DST_ALPHA, gl.ONE);
     else gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    const { u, program } = this.strokeProgram(f.brush);
-    const b = f.brush;
-    // The stroke program and its textures (bound again after a layer draws: it may bind its own).
+    const { u, program } = this.strokeProgram(tips);
+    // A layer may use any texture unit. Our own opacity marks touch only
+    // unit 9 and layer splats replace only the two stroke textures and order.
+    const bindSet = (set?: SplatSet) => {
+      const tex = set?.strokeTex ?? this.strokeTex;
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, tex[0]);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, tex[1]);
+      gl.activeTexture(gl.TEXTURE3);
+      gl.bindTexture(gl.TEXTURE_2D, set?.sorted ?? this.sorted ?? this.order);
+    };
     const bindStrokes = () => {
       gl.useProgram(program);
-      const units: [number, WebGLTexture][] = [
-        [gl.TEXTURE_2D, this.strokeTex[0]], [gl.TEXTURE_2D, this.strokeTex[1]], [gl.TEXTURE_2D, this.noise],
-        [gl.TEXTURE_2D, this.sorted ?? this.order], [gl.TEXTURE_2D_ARRAY, this.brushTex[0]], [gl.TEXTURE_2D_ARRAY, this.brushTex[1]],
-        [gl.TEXTURE_2D_ARRAY, this.brushTex[2]], [gl.TEXTURE_2D, this.mapTex[0]], [gl.TEXTURE_2D, this.mapTex[1]],
-      ];
-      units.forEach(([target, t], k) => {
-        gl.activeTexture(gl.TEXTURE0 + k);
-        gl.bindTexture(target, t);
-      });
+      bindSet();
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, this.noise);
+      for (let i = 0; i < this.brushTex.length; i++) {
+        gl.activeTexture(gl.TEXTURE4 + i);
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.brushTex[i]);
+      }
+      for (let i = 0; i < this.mapTex.length; i++) {
+        gl.activeTexture(gl.TEXTURE7 + i);
+        gl.bindTexture(gl.TEXTURE_2D, this.mapTex[i]);
+      }
       gl.bindVertexArray(this.vao);
     };
     bindStrokes();
-    gl.uniform1i(u.uStroke0, 0);
-    gl.uniform1i(u.uStroke1, 1);
-    gl.uniform1i(u.uNoise, 2);
-    gl.uniform1i(u.uOrder, 3);
-    gl.uniform1i(u.uLongBrush, 4);
-    gl.uniform1i(u.uRoundBrush, 5);
-    gl.uniform1i(u.uPencilBrush, 6);
-    gl.uniform1i(u.uCharcoal, 7);
-    gl.uniform1i(u.uGrain, 8);
-    gl.uniform2iv(u.uPencilSet, [layout.pencil.families.line, layout.pencil.families.scratch].flat());
-    const sets = { ...layout.long.families, ...layout.round.families };
-    gl.uniform2iv(u.uBrushSet, [sets.oil, sets.sweep, sets.dry, sets.dab, sets.splatter].flat());
+    if (!this.configuredStrokes.has(program)) {
+      gl.uniform1i(u.uStroke0, 0);
+      gl.uniform1i(u.uStroke1, 1);
+      gl.uniform1i(u.uNoise, 2);
+      gl.uniform1i(u.uOrder, 3);
+      gl.uniform1i(u.uLongBrush, 4);
+      gl.uniform1i(u.uRoundBrush, 5);
+      gl.uniform1i(u.uPencilBrush, 6);
+      gl.uniform1i(u.uCharcoal, 7);
+      gl.uniform1i(u.uGrain, 8);
+      gl.uniform2iv(u.uPencilSet, [layout.pencil.families.line, layout.pencil.families.scratch].flat());
+      const sets = { ...layout.long.families, ...layout.round.families };
+      gl.uniform2iv(u.uBrushSet, [sets.oil, sets.sweep, sets.dry, sets.dab, sets.splatter].flat());
+      this.configuredStrokes.add(program);
+    }
     gl.uniform1i(u.uDrawCount, this.drawCount);
     // Each brush's paint (the strokes carry their brush's slot).
-    const tips = brushTips(b);
     gl.uniform4fv(u.uPaintA, tips.paintA);
     gl.uniform4fv(u.uPaintB, tips.paintB);
     gl.uniform1fv(u.uDetail, tips.detail);
@@ -1308,13 +1322,16 @@ export class StrokeRenderer {
       gl.depthFunc(gl.LESS);
       gl.depthMask(false);
     }
+    const partsLeft = new Map<Layer, number>();
+    for (const p of placed) partsLeft.set(p.layer, (partsLeft.get(p.layer) ?? 0) + 1);
+    const colorPass: LayerDrawContext = { gl, view: f.view, proj: f.proj, width: f.width, height: f.height, pass: 'color', boil: f.boil?.step ?? null };
     if (placed.length) {
       // The parts' depth first, all of them, so each draws its colour only where it's the front one.
       this.timer.begin('layers');
       gl.disable(gl.BLEND);
       gl.colorMask(false, false, false, false);
       gl.depthMask(true);
-      this.drawLayerParts(f, placed, 'depth');
+      this.drawLayerParts({ ...colorPass, pass: 'depth' }, placed, partsLeft);
       gl.colorMask(true, true, true, true);
       gl.depthMask(false);
       gl.enable(gl.BLEND);
@@ -1328,8 +1345,6 @@ export class StrokeRenderer {
     // front, after its last. Drawn with the same program, from their own
     // strokes and order. (A layer with none of its parts placed: at the end.)
     const setsDue = new Map(this.frameSets);
-    const partsLeft = new Map<Layer, number>();
-    for (const p of placed) partsLeft.set(p.layer, (partsLeft.get(p.layer) ?? 0) + 1);
     const drawSet = (layer: Layer) => {
       const set = setsDue.get(layer);
       if (!set || !set.sorted) return;
@@ -1338,18 +1353,13 @@ export class StrokeRenderer {
       gl.enable(gl.BLEND);
       gl.depthFunc(gl.LESS);
       strokesTest();
-      bindStrokes();
-      for (const [k, t] of [[0, set.strokeTex[0]], [1, set.strokeTex[1]], [3, set.sorted]] as const) {
-        gl.activeTexture(gl.TEXTURE0 + k);
-        gl.bindTexture(gl.TEXTURE_2D, t);
-      }
-      gl.activeTexture(gl.TEXTURE0);
+      bindSet(set);
       gl.uniform1i(u.uDrawCount, set.count);
       gl.uniform1i(u.uFirst, 0);
       gl.uniform1i(u.uLast, set.count);
       gl.drawElementsInstanced(gl.TRIANGLES, QUADS_PER_INSTANCE * 6, gl.UNSIGNED_SHORT, 0, Math.ceil(set.count / QUADS_PER_INSTANCE));
       gl.uniform1i(u.uDrawCount, this.drawCount);
-      bindStrokes();
+      bindSet();
       this.timer.begin('strokes');
     };
     // And what goes over each layer (see Layer.over), with its splats: after
@@ -1395,7 +1405,8 @@ export class StrokeRenderer {
         gl.enable(gl.BLEND);
         gl.depthFunc(gl.LESS);
         gl.depthMask(false);
-        bindStrokes();
+        gl.useProgram(program);
+        gl.bindVertexArray(this.vao);
       } else {
         // A part (and any others at the same place), blended as the strokes are.
         const k = placed[p].k;
@@ -1407,7 +1418,7 @@ export class StrokeRenderer {
         this.timer.begin('layers');
         gl.enable(gl.DEPTH_TEST);
         gl.depthFunc(gl.LEQUAL);
-        this.drawLayerParts(f, here, 'color');
+        this.drawLayerParts(colorPass, here);
         gl.depthFunc(gl.LESS);
         strokesTest();
         bindStrokes();
@@ -1440,13 +1451,16 @@ export class StrokeRenderer {
    * far half of the depth range: the strokes and the opaque marks sit at its
    * middle (z 0), so a part never hides a stroke, and a mark hides a part.
    */
-  private drawLayerParts(f: FrameParams, parts: LayerPart[], pass: 'depth' | 'color') {
+  private drawLayerParts(ctx: LayerDrawContext, parts: LayerPart[], depthCounts?: Map<Layer, number>) {
     const gl = this.gl;
     gl.depthRange(0.5, 1);
-    const ctx = { gl, view: f.view, proj: f.proj, width: f.width, height: f.height, pass, boil: f.boil ? f.boil.step : null };
     for (const p of parts) {
       try {
-        p.layer.draw(p.part, ctx);
+        if (depthCounts && p.layer.drawDepth) {
+          // Placement always takes a contiguous prefix even when the
+          // frame's part budget runs out partway through this layer.
+          if (p.part === 0) p.layer.drawDepth(depthCounts.get(p.layer)!, ctx);
+        } else p.layer.draw(p.part, ctx);
       } catch (e) {
         console.error('sploot: a layer failed to draw', e);
       }
@@ -1836,7 +1850,7 @@ export class StrokeRenderer {
   }
 
   /** The Gaussian render's opacity and depth moments at low resolution (see occludeVert). */
-  private drawOccluders(f: FrameParams) {
+  private drawOccluders(f: FrameParams, tips: BrushTips) {
     const gl = this.gl;
     const w = Math.max(1, Math.round((f.width / f.pxScale) * OCCLUDE_SCALE));
     const h = Math.max(1, Math.round((f.height / f.pxScale) * OCCLUDE_SCALE));
@@ -1898,7 +1912,7 @@ export class StrokeRenderer {
     gl.uniform1f(u.uCovScale, 1 / COV_SCALE);
     gl.uniform1f(u.uBlur, OCCLUDE_BLUR);
     // The default brush's size (the occluders don't know each splat's brush).
-    const tip0 = brushTips(b).tip;
+    const tip0 = tips.tip;
     gl.uniform1f(u.uThickness, tip0[0]);
     gl.uniform1f(u.uLength, tip0[1]);
     gl.uniform1f(u.uMaxWidth, Math.max(b.maxWidth, b.minWidth) * px);
@@ -2005,7 +2019,7 @@ export class StrokeRenderer {
 
 
   /** Pass 1: project every splat once and work out its stroke (see projectFrag). */
-  private projectStrokes(f: FrameParams, occlude: boolean, set?: SplatSet) {
+  private projectStrokes(f: FrameParams, occlude: boolean, tips: BrushTips, set?: SplatSet) {
     const gl = this.gl;
     const { u, program } = this.project;
     const b = f.brush;
@@ -2066,7 +2080,7 @@ export class StrokeRenderer {
     gl.uniform1i(u.uShape, SHAPES[b.shape] ?? 0);
     // Each rule's `or` groups, as intervals on each quantity; a group
     // carries its rule's brush and tip slot.
-    const rules = activeRules(b);
+    const rules = tips.rules;
     const boxes = ruleBoxes(rules);
     gl.uniform1i(u.uRuleCount, boxes.length);
     if (boxes.length) {
@@ -2078,13 +2092,13 @@ export class StrokeRenderer {
       gl.uniform4fv(u.uRuleD, boxes.flatMap((x) => [...x.lightness, 0, 0]));
     }
     gl.uniform1f(u.uPencilWidth, Math.max(b.pencilWidth, 0.3) * s);
-    const tips = brushTips(b);
     gl.uniform4fv(u.uTip, tips.tip);
     gl.uniform4fv(u.uTint, tips.tint);
     gl.uniform4fv(u.uJitter, tips.jitter);
-    // Colour sampling off: every brush's sampleColor 0.
-    if (f.colorSampling === false || st.ownColour) for (let k = 2; k < tips.paint.length; k += 4) tips.paint[k] = 0;
-    gl.uniform4fv(u.uPaint, tips.paint);
+    // A layer can keep its own colour without changing the other sets' brush.
+    const paint = st.ownColour && tips.sample ? tips.paint.slice() : tips.paint;
+    if (paint !== tips.paint) for (let k = 2; k < paint.length; k += 4) paint[k] = 0;
+    gl.uniform4fv(u.uPaint, paint);
     gl.uniform1f(u.uThin, Math.min(Math.max(b.thinning ?? 0, 0), 1));
     gl.uniform1f(u.uJitterByColour, this.jitterByColour ? 1 : 0);
     const bo = f.boil;

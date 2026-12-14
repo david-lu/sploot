@@ -154,7 +154,7 @@ export class GpuSorter {
 
   /** The padded size a sort of `count` splats takes. */
   static padded(count: number) {
-    let n = WIDTH;
+    let n = BLOCK;
     while (n < count) n *= 2;
     return n;
   }
@@ -187,21 +187,28 @@ export class GpuSorter {
     layers: { center: [number, number, number]; coreRadius: number } | null): WebGLTexture {
     const gl = this.gl;
     const n = GpuSorter.padded(count);
-    this.ensure(n);
+    // Keep a full row allocated for the shared order texture layout, but
+    // a small layer only needs a power-of-two prefix of its first row.
+    this.ensure(Math.max(n, WIDTH));
     gl.disable(gl.BLEND);
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.SCISSOR_TEST);
-    gl.viewport(0, 0, WIDTH, n / WIDTH);
+    gl.viewport(0, 0, Math.min(n, WIDTH), Math.max(1, n / WIDTH));
     gl.bindVertexArray(quad);
     gl.activeTexture(gl.TEXTURE0);
 
     const ax = -view[2], ay = -view[6], az = -view[10], aw = -view[14];
     let src = 1, dst = 0;
+    let active: Prog | undefined;
     const pass = (p: Prog, k: number, j: number) => {
-      gl.useProgram(p.program);
-      gl.uniform1i(p.u.uSrc, 0);
-      gl.uniform1i(p.u.uK, k);
-      gl.uniform1i(p.u.uJ, j);
+      // Each program has a single sampler, left on its default unit 0.
+      // Consecutive far passes in the same stage only change the stride.
+      if (active !== p) {
+        active = p;
+        gl.useProgram(p.program);
+        if (k) gl.uniform1i(p.u.uK, k);
+      }
+      if (j) gl.uniform1i(p.u.uJ, j);
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.bufs[dst].fbo);
       gl.bindTexture(gl.TEXTURE_2D, this.bufs[src].tex);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
@@ -212,7 +219,6 @@ export class GpuSorter {
     const k = this.key;
     gl.useProgram(k.program);
     gl.bindTexture(gl.TEXTURE_2D, splats);
-    gl.uniform1i(k.u.uSplats, 0);
     gl.uniform1i(k.u.uCount, count);
     gl.uniform4f(k.u.uAxis, ax, ay, az, aw);
     gl.uniform1i(k.u.uLayered, layers ? 1 : 0);
