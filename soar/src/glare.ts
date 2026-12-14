@@ -20,6 +20,8 @@ const GHOSTS: { along: number; size: number; colour: string; strength: number }[
 export class SunGlare {
   /** On or off (the options). */
   on = true;
+  /** The painted disc's sRGB hex swatch. The lens ghosts keep their own colours. */
+  colour = '#fffcf0';
   /** How strong each part of it is (1: as made): the bloom round the sun, the wash over the whole picture, the ghosts. */
   strength = { bloom: 1, wash: 1, ghosts: 1 };
   private bloom = document.createElement('div');
@@ -84,7 +86,8 @@ export class SunGlare {
     const core = cap((0.4 + 0.3 * toward) * s * k.bloom), wide = cap((0.07 + 0.2 * into) * s * k.bloom), wash = cap(0.16 * into * s * k.wash);
     const reach = 10 + 28 * toward;
     this.bloom.style.opacity = '1';
-    this.bloom.style.background = `radial-gradient(circle at ${x.toFixed(2)}% ${y.toFixed(2)}%, rgba(255, 252, 240, ${core.toFixed(3)}) 0, rgba(255, 244, 214, ${(core * 0.7).toFixed(3)}) ${(reach * 0.12).toFixed(1)}%, rgba(255, 232, 186, ${wide.toFixed(3)}) ${(reach * 0.45).toFixed(1)}%, rgba(255, 240, 215, ${wash.toFixed(3)}) ${(reach * 1.6).toFixed(1)}%)`;
+    const tint = (opacity: number) => this.colour + Math.round(opacity * 255).toString(16).padStart(2, '0');
+    this.bloom.style.background = `radial-gradient(circle at ${x.toFixed(2)}% ${y.toFixed(2)}%, ${tint(core)} 0, ${tint(core * 0.7)} ${(reach * 0.12).toFixed(1)}%, ${tint(wide)} ${(reach * 0.45).toFixed(1)}%, ${tint(wash)} ${(reach * 1.6).toFixed(1)}%)`;
     // The ghosts: on the line from the sun through the middle of the picture, clearest when it's well in view.
     const inView = smooth(1.25, 0.6, Math.max(Math.abs(p.x), Math.abs(p.y))) * s;
     this.ghosts.forEach((g, i) => {

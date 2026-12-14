@@ -92,13 +92,15 @@ export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, p
   shader.uniforms.brushwork = BRUSHWORK;
   shader.uniforms.plaster = { value: plasterTexture() };
   shader.uniforms.washField = wash;
-  const varyings = 'varying vec4 vConcrete; varying vec3 vWash; varying vec2 vToSun;\n';
+  const varyings = 'varying vec4 vConcrete; varying vec3 vWash; varying vec2 vToSun, vFacade;\n';
   shader.vertexShader = 'attribute vec3 washScale; uniform float washWidth; uniform vec3 shadowSun;\n' + varyings + shader.vertexShader.replace('#include <fog_vertex>', `
     #ifdef USE_INSTANCING
       vConcrete.xyz = (instanceMatrix * vec4(transformed, 1.0)).xyz;
+      vFacade = (vConcrete.xz - fade.yw) * washScale.xz;
       mat3 axes = mat3(instanceMatrix);
     #else
       vConcrete.xyz = worldPosition.xyz;
+      vFacade = (vConcrete.xz - inst[3].xz) * washScale.xz;
       mat3 axes = mat3(inst);
     #endif
     vToSun = vec2(dot(normalize(axes[0]), shadowSun), dot(normalize(axes[2]), shadowSun));
@@ -106,6 +108,7 @@ export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, p
     vWash = vConcrete.xyz * washScale / max(washWidth, 0.01);
     #include <fog_vertex>`);
   shader.fragmentShader = varyings + `
+    #define CITY_CONCRETE
     uniform highp sampler3D washField;
     uniform sampler2D plaster, gardenMap;
     uniform bool paintConcrete, gardens;
@@ -122,6 +125,7 @@ export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, p
 
 const CONCRETE_PAINT = /* glsl */ `
   float paintDetail = 1.0;
+  float polish = 0.5;
   if (paintConcrete) {
     // Skew the broad shapes across the floors.
     vec3 q = (vWash + vWash.yzx * vec3(0.14, -0.27, 0.33)) / ${WASH_SIZE}.0;
@@ -131,6 +135,7 @@ const CONCRETE_PAINT = /* glsl */ `
     // A few broken edges keep the washes distinct without outlining them.
     vec2 uv = vec2(vWash.x - vWash.z, vWash.y + dot(vWash.xz, vec2(0.09, 0.15)));
     vec3 pools = texture(plaster, uv * 0.48 + 0.12 * pigment).rgb - 0.5;
+    polish = 0.16 + 0.84 * smoothstep(-0.14, 0.16, pools.r);
     pigment += 0.35 * pools.rg;
 
     // Keep quiet areas of plaster between blue-grey and ivory patches.
@@ -188,6 +193,7 @@ const CONCRETE_PAINT = /* glsl */ `
     vec3 moss = mix(vec3(0.017, 0.045, 0.037), vec3(0.084, 0.148, 0.044),
                     smoothstep(-0.23, 0.43, leaf.r + leaf.g - depth * 3.0));
     diffuseColor.rgb = mix(diffuseColor.rgb, moss * diffuse, cover);
+    polish *= 1.0 - cover;
     // A soft pool of shade under each clump. Project the canopy toward
     // the sun on the same roof map, including on tilted pencil ribbons.
     vec2 canopy = texture(gardenMap, vShelter.xz + vToSun * 0.025, 0.8).rg;

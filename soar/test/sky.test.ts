@@ -1,15 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import type { Color, Uniform } from 'three';
 import { CLEAR, PALETTE_REV, SKIES, setSunHeight, skyLook, upgradeLighting } from '../src/looks';
-import { hourlySky, PaintedSky, SKY_COLOURS } from '../src/paintsky';
+import { hourlySky, PaintedSky, SKY_COLOURS, SKY_GRADIENT } from '../src/paintsky';
 
 describe('sky palettes', () => {
-  it('pairs the Clear day cloud swatches with blue across the entire sky', () => {
+  it('pairs the Clear day clouds with a blue gradient and a warm sun', () => {
     expect(CLEAR).toMatchObject({
       cloudColLit: '#fffdf3', cloudColMid: '#ecf1ef', cloudColShade: '#d8e7f1', cloudColDeep: '#acc5de',
     });
     const sky = skyLook(CLEAR.sunHeight);
-    for (const key of SKY_COLOURS) {
+    expect(sky.skySun).toBe('#fff4bf');
+    for (const key of SKY_GRADIENT) {
       const [r, g, b] = [1, 3, 5].map(i => parseInt(sky[key].slice(i, i + 2), 16));
       expect(b).toBeGreaterThan(g);
       expect(g).toBeGreaterThan(r);
@@ -52,10 +53,25 @@ describe('sky palettes', () => {
     setSunHeight(look, -8);
     expect(look.skyMid).toBe(hourlySky(Math.sin(-8 * Math.PI / 180)).skyMid);
     expect(look.skyHorizon).not.toBe(preset.skyHorizon);
+    expect(look.skySun).not.toBe(preset.skySun);
     expect(look.cloudColDeep).not.toBe(preset.cloudColDeep);
     expect(look).toMatchObject({ skyAnti: original.skyAnti, cloudColLit: original.cloudColLit });
     setSunHeight(look, preset.sunHeight);
     expect(look).toEqual(original);
+  });
+
+  it('restores a missing sun at the saved height and keeps a custom disc independent of the glow', () => {
+    const cloudPalette = 'Last embers';
+    const saved: Record<string, unknown> = {
+      ...SKIES[cloudPalette], cloudRev: PALETTE_REV, cloudPalette, sunHeight: 15, skyGlow: '#f6eabc',
+    };
+    delete saved.skySun;
+    upgradeLighting(saved);
+    expect(saved.skySun).toBe(skyLook(15, cloudPalette).skySun);
+    const look = { ...CLEAR, ...saved, cloudPalette, skySun: '#ef90a2' };
+    upgradeLighting(look);
+    setSunHeight(look, 42);
+    expect(look).toMatchObject({ skySun: '#ef90a2', skyGlow: '#f6eabc', sunlightColour: SKIES[cloudPalette].sunlightColour });
   });
 
   it('shares the chosen colours with the atmosphere and cloud haze across mode switches', () => {
@@ -67,14 +83,19 @@ describe('sky palettes', () => {
       expect(aerial.get(key)).toBe(clouds.get(key));
       return '#' + aerial.get(key)!.value.getHexString();
     });
-    const look = { ...CLEAR, skyMid: '#cb3471' };
+    const look = { ...CLEAR, skyMid: '#cb3471', skySun: '#f89551' };
+    const sun = aerial.get('paintSun')!;
+    expect(sun).toBe(clouds.get('paintSun'));
     sky.setColours(look, true);
+    sky.update(true, 0.5, 1, copy);
+    expect('#' + sun.value.getHexString()).toBe(look.skySun);
     sky.update(true, -0.14, 0, copy);
     expect(colours()).toEqual(Array(5).fill(look.skyMid));
     expect(clouds.get('paintDay')!.value).toBe(1);
     expect(clouds.get('paintSingle')!.value).toBe(true);
     sky.setColours(look, false);
     sky.update(true, 0.5, 1, copy);
+    expect('#' + sun.value.getHexString()).toBe(look.skySun);
     expect(aerial.get('paintSingle')!.value).toBe(false);
     expect(colours()).toEqual([look.skyZenith, look.skyMid, look.skyHorizon, look.skyGlow, look.skyAnti]);
   });

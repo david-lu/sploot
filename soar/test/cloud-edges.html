@@ -39,6 +39,8 @@
   picture.light(sun, sky, 1);
   picture.setPaint(2.5, 45);
   picture.clouds.setEdgeSoftness(0.6);
+  // Exercise the optional sheen during the motion and edge checks too.
+  picture.clouds.specular = CLEAR.cloudSpecular;
 
   // A dark wall moving right across a stationary, bright cloud should only brighten pixels on the
   // left, and only darken them on the right. Allow small variations from the paint filter and SMAA.
@@ -324,6 +326,18 @@
   const upper = brightnessAt(lit, 132) - brightnessAt(direct, 132);
   const bounceOK = lower > 3 && Math.abs(upper) < 2 && brightnessAt(lit, 132) > brightnessAt(lit, 28) + 20;
   output.textContent += `bounce light  ${bounceOK ? 'PASS' : 'FAIL'}  underside +${lower.toFixed(1)}, crest ${upper.toFixed(1)}\n`;
+  // Change only the sheen on a stationary cloud. The sunlit fold should
+  // brighten progressively without adding any light to its underside.
+  picture.clouds.specular = 0;
+  const matte = puffFrame(1400);
+  picture.clouds.specular = 1;
+  const glossy = puffFrame(1400);
+  picture.clouds.specular = CLEAR.cloudSpecular;
+  const sheen = brightnessAt(lit, 124) - brightnessAt(matte, 124);
+  const fullSheen = brightnessAt(glossy, 124) - brightnessAt(matte, 124);
+  const shadeLift = brightnessAt(glossy, 28) - brightnessAt(matte, 28);
+  const sheenOK = sheen > 0.2 && fullSheen > sheen && Math.abs(shadeLift) < 1;
+  output.textContent += `cloud specular  ${sheenOK ? 'PASS' : 'FAIL'}  enabled +${sheen.toFixed(1)}, full +${fullSheen.toFixed(1)}, underside ${shadeLift.toFixed(1)}\n`;
   // Swapping cool and warm reflected light should visibly tint the underside
   // without recolouring the sunlit crest. Measure red relative to blue.
   picture.clouds.setBounceColour(picture.screenColour(new THREE.Color('#ff8040'), new THREE.Color()));
@@ -447,5 +461,21 @@
   const restored = differences(day, bankFrame(), 0, 1);
   const tuftsOK = drift < 40 && softened > 200 && restored < 10 && gl.getError() === gl.NO_ERROR;
   output.textContent += `nearby folds  ${tuftsOK ? 'PASS' : 'FAIL'}  ${drift} changed pixels after pan, ${softened} with billows off, ${restored} after restore\n`;
+  // Aim at the same patch from two sides. Only the view aligned with
+  // the reflection should catch the light, and only before sunset.
+  picture.clouds.setBillows(0);
+  function sheenAt(x, sunY) {
+    sun.position.set(-1, sunY, 1);
+    camera.position.set(2420 + x, -25, 210);
+    camera.lookAt(2420, 0, 40);
+    picture.light(sun, sky, 20);
+    picture.clouds.specular = 0;
+    const off = brightnessAt(bankFrame(), 72);
+    picture.clouds.specular = 1;
+    return brightnessAt(bankFrame(), 72) - off;
+  }
+  const aligned = sheenAt(170, 0.15), away = sheenAt(-170, 0.15), night = sheenAt(170, -0.1);
+  const angleOK = aligned > 3 && Math.abs(away) < 1 && Math.abs(night) < 1 && gl.getError() === gl.NO_ERROR;
+  output.textContent += `cloud reflection angle  ${angleOK ? 'PASS' : 'FAIL'}  aligned +${aligned.toFixed(1)}, away ${away.toFixed(1)}, night ${night.toFixed(1)}\n`;
   if (output.textContent.includes('FAIL')) throw new Error(output.textContent);
 </script>

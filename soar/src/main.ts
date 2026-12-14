@@ -658,7 +658,7 @@ const SKY_KNOBS: Record<Exclude<keyof Look, 'hazeProfile'>, string> = {
   gradeContrast: 'Contrast', gradeSat: 'Colour', gradeBright: 'Brightness',
   gradeTint: 'Tint', gradeTintAmount: 'Tint amount',
   skySingle: 'Single colour', skyMid: 'Sky colour', skyZenith: 'Overhead', skyHorizon: 'Horizon',
-  skyGlow: 'Sun glow', skyAnti: 'Opposite the sun',
+  skySun: 'Sun colour', skyGlow: 'Sun glow', skyAnti: 'Opposite the sun',
   localShadowFade: 'Local → sky distance', localShadowOpacity: 'Local shadow opacity',
   matchShadowsToSky: 'Blend with sky', skyShadowDarkenFactor: 'Sky shadow darken factor',
   lightSkyBlend: 'Light sky blend', shadowByHeight: 'World height gradient',
@@ -668,6 +668,7 @@ const SKY_KNOBS: Record<Exclude<keyof Look, 'hazeProfile'>, string> = {
   cloudColLit: 'Cloud light', cloudColMid: 'Cloud half-tone', cloudColShade: 'Cloud shadow',
   cloudColDeep: 'Cloud deep shadow', cloudBands: 'Shadow bands', cloudEdgeSoft: 'Edge softness',
   cloudBlend: 'Blend overlaps', cloudBillows: 'Billows', cloudLitNoise: 'Surface noise', cloudDryLight: 'Dry highlights',
+  cloudSpecularOn: 'Cloud specular', cloudSpecular: 'Specular strength',
   cloudLine: 'Silhouette line', cloudOutlineWidth: 'Silhouette line width', cloudOutlineByDist: 'Width by distance',
   cloudLineDark: 'Silhouette line darkness', cloudOutlineGrain: 'Silhouette line grain', cloudRough: 'Rough edges',
   cloudRoughAmount: 'Edge roughness', cloudBrush: 'Brushed shadows', cloudBrushAmount: 'Brush width',
@@ -690,6 +691,7 @@ function lightWorld(dt = 0) {
 }
 const gradientPickers: HTMLInputElement[] = [];
 const skyBlendControls: HTMLInputElement[] = [];
+let cloudSpecularSlider: HTMLInputElement;
 let syncLightPanel: () => void;
 /** The options as they stand, put to work (and kept). */
 function applyOptions() {
@@ -699,6 +701,7 @@ function applyOptions() {
   camera.far = options.draw * 1.1;
   camera.updateProjectionMatrix();
   glare.on = options.glare;
+  glare.colour = options.skySun;
   glare.strength = { bloom: options.glareBloom, wash: options.glareWash, ghosts: options.glareGhosts };
   // The exposure (metered off the light where the camera is, or fixed) and bloom (the sun's, mostly).
   Object.assign(picture.exposureSettings, { auto: options.autoExposure, compensation: options.exposureComp, manual: options.manualExposure });
@@ -759,6 +762,8 @@ function applyOptions() {
   picture.clouds.setPuffBlend(options.cloudBlend);
   picture.clouds.setBillows(options.cloudBillows);
   picture.clouds.dryLight = options.cloudDryLight;
+  cloudSpecularSlider.disabled = !options.cloudSpecularOn || options.sunHeight <= 0;
+  picture.clouds.specular = options.cloudSpecularOn ? options.cloudSpecular : 0;
   picture.clouds.setShadowHaze(options.hazeShadows);
   picture.clouds.sharp = options.cloudSharp;
   picture.clouds.paint(
@@ -868,12 +873,13 @@ let mouseLook: HTMLInputElement;
   panel.number(grade, { label: SKY_KNOBS.gradeTintAmount, tip: 'How strong the tint is', value: options.gradeTintAmount, min: 0, max: 1, step: 0.01, reset: 0, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.gradeTintAmount = v; applyOptions(); } });
   const heavens = panel.section('Sky');
   panel.toggle(heavens, { label: SKY_KNOBS.skySingle, value: options.skySingle,
-    tip: 'Use Sky colour across the whole sky and horizon. Turn off to use the other colours again.',
+    tip: 'Use Sky colour across the whole sky and horizon. The sun keeps its own colour.',
     set: (v) => { options.skySingle = v; applyOptions(); } });
   const skyPicker = (key: keyof SkyPalette, tip: string) => panel.colour(heavens, {
     label: SKY_KNOBS[key], value: options[key], tip, set: (v) => { options[key] = v; applyOptions(); },
   });
   skyPicker('skyMid', 'The main band of sky, or the entire sky with Single colour on.');
+  skyPicker('skySun', 'The disc of the sun. Sun glow controls the halo and Sunlight colour sets the light on the city.');
   gradientPickers.push(
     skyPicker('skyZenith', 'The sky directly overhead and mirrored far below.'),
     skyPicker('skyHorizon', 'The band where the sky meets the distance, including its haze.'),
@@ -919,6 +925,16 @@ let mouseLook: HTMLInputElement;
   syncLightPanel = lightPanel(panel, options, applyOptions);
   const showHaze = hazePanel(panel, options, applyOptions);
   const clouds = panel.section('Clouds');
+  panel.toggle(clouds, {
+    label: SKY_KNOBS.cloudSpecularOn, value: options.cloudSpecularOn,
+    tip: 'Add a soft sheen that moves over sunlit folds as you fly. It follows Cloud light and fades at sunset.',
+    set: (v) => { options.cloudSpecularOn = v; applyOptions(); },
+  });
+  cloudSpecularSlider = panel.percentSlider(clouds, {
+    label: SKY_KNOBS.cloudSpecular, value: options.cloudSpecular,
+    tip: 'How much light the clouds catch. Turning off Cloud specular keeps this setting.',
+    set: (v) => { options.cloudSpecular = v; applyOptions(); },
+  });
   panel.percentSlider(clouds, {
     label: SKY_KNOBS.cloudDryLight, value: options.cloudDryLight,
     tip: 'Skim the sunlit folds with a dry brush, leaving broken streaks of light across the shadow edge.',

@@ -5,7 +5,8 @@ import { PAINTED_SKY_GLSL, type PaintedSky } from './paintsky';
 export const SHADOW_FROM = 60;
 // Previous renderer values, also used for scenes saved before these controls existed.
 export const LIGHT_AND_SHADE = {
-  sunIntensity: 1, cloudShadowStrength: 0.5, localShadowDepth: 0.2,
+  distantSunlight: 0,
+  sunIntensity: 1, buildingSpecular: 1, cloudShadowStrength: 0.5, localShadowDepth: 0.2,
   localShadowStart: SHADOW_FROM, lightSkyFade: 780,
   skyShadowContrast: 0.45, skyShadowFill: 1, hazeLiftLimit: 0.07,
 };
@@ -22,6 +23,9 @@ export const SHADOW_UNIFORMS = {
   soldierViewProj: new THREE.Uniform(new THREE.Matrix4()), soldiersOn: new THREE.Uniform(0),
   localShadowFade: LOCAL_SHADOW_FADE,
   localShadowOpacity: LOCAL_SHADOW_OPACITY,
+  distantSunlight: new THREE.Uniform(LIGHT_AND_SHADE.distantSunlight),
+  soarFadeFrom: new THREE.Uniform(4000),
+  buildingSpecular: new THREE.Uniform(LIGHT_AND_SHADE.buildingSpecular),
   localShadowDepth: new THREE.Uniform(LIGHT_AND_SHADE.localShadowDepth),
   localShadowStart: new THREE.Uniform(LIGHT_AND_SHADE.localShadowStart),
   lightSkyFade: new THREE.Uniform(LIGHT_AND_SHADE.lightSkyFade),
@@ -51,7 +55,8 @@ export const SHADOW_COLOUR_GLSL = /* glsl */ `
   vec3 skyAtHeight(float height) {
     return mix(paintHorizon, paintMid, mix(0.25, 0.80, smoothstep(0.0, 1000.0, height)));
   }
-  vec3 paintShadow(vec3 lit, float strength, float blocked, vec3 sky, vec3 fromEye, float height, float shelter, float coverage, float daylight) {
+  const float lightStart = ${SHADOW_FROM.toFixed(1)};
+  vec3 paintShadow(vec3 lit, float strength, float blocked, vec3 sky, vec3 fromEye, float height, float shelter, float coverage, float daylight, float actorShade) {
     // Only the surface pass supplies daylight. Actor and cloud shadows fall
     // on that result and must never add the light blend a second time.
     float shade = smoothstep(0.0, 0.65, strength);
@@ -65,7 +70,6 @@ export const SHADOW_COLOUR_GLSL = /* glsl */ `
     vec3 bounce = mix(vec3(1.0), localBounceGain, blocked);
     vec3 local = lit * mix(vec3(1.0), localLight * bounce, localShadowOpacity);
     float distanceToEye = length(fromEye);
-    const float lightStart = ${SHADOW_FROM.toFixed(1)};
     // A long local shadow range must not delay the independent light tint.
     if ((!skyShadows || distanceToEye <= localShadowStart)
         && (lightAmount <= 0.0 || distanceToEye <= lightStart)) return local;
@@ -96,22 +100,53 @@ export const SHADOW_COLOUR_GLSL = /* glsl */ `
     float t = skyShadows ? smoothstep(localShadowStart, localShadowFade, distanceToEye) : 0.0;
     vec3 shadow = mix(local, skyShadow, t);
     if (lightAmount <= 0.0 || distanceToEye <= lightStart) return shadow;
-    #ifdef SOAR_CITY_SURFACE
-      // Moving shadows are drawn over the finished wall. Exclude their
-      // covered share now, before a full light blend erases the local hue.
-      if (playerOn > 0.5 && sunShare > 0.0) {
-        float actorShade = (1.0 - pastActors(cameraPosition + fromEye)) * sunShare;
-        lightAmount *= 1.0 - smoothstep(0.0, 0.65, actorShade) * mix(localShadowOpacity, 1.0, t);
-      }
-    #endif
+    lightAmount *= 1.0 - actorShade * mix(localShadowOpacity, 1.0, t);
     return mix(shadow, lightTint, lightAmount * smoothstep(lightStart, lightSkyFade, distanceToEye));
   }
 `;
 
-/** Apply the same shadow palette to concrete, pencil edges and the fallback blocks. */
+const SUN_REFLECTION_GLSL = /* glsl */ `
+  uniform float buildingSpecular, distantSunlight, soarFadeFrom;
+  vec3 sunReflection(vec3 n, vec3 eye, vec3 beam, float polish) {
+    // Reflect the visible sun. The direction used for shadow projection
+    // stops descending at 16 degrees, well before the disc reaches the skyline.
+    vec3 sun = normalize(shadowSun);
+    float facing = min(dot(n, sun), dot(n, eye));
+    if (facing <= 0.0 || sun.y <= 0.0) return vec3(0.0);
+    float wall = 1.0 - smoothstep(0.15, 0.75, abs(n.y));
+    #ifdef CITY_CONCRETE
+      // Keep the strong glints outside. Window reveals and cut floors
+      // would otherwise flash through every opening in the distance.
+      polish *= smoothstep(0.20, 0.43, dot(n.xz, vFacade));
+      // Most towers share the same four normals. Round the reflection
+      // toward each outside corner so it travels across a sunlit face.
+      vec2 tangent = vec2(-n.z, n.x);
+      float across = dot(vFacade, tangent);
+      n.xz += wall * tangent * across * (0.28 + 1.5 * across * across);
+      n = normalize(n);
+    #endif
+    vec3 gap = reflect(-sun, n) - eye;
+    float low = 1.0 - smoothstep(0.08, 0.55, sun.y);
+    // A broad sheen on rough paint, with a much tighter reflection on
+    // smooth patches. Stretch the latter vertically along the facade.
+    float sheen = exp2(-14.0 * dot(gap, gap));
+    float streak = exp2(-90.0 * dot(gap.xz, gap.xz) - 10.0 * gap.y * gap.y);
+    float glint = streak * streak * streak * streak;
+    float edge = 1.0 - facing;
+    float fresnel = 1.0 + 2.0 * edge * edge * edge;
+    float visible = smoothstep(0.0, 0.09, facing) * smoothstep(0.0, 0.035, sun.y);
+    // Preserve the low sun's colour as the tone curve rolls the core toward white.
+    float peak = max(max(beam.r, beam.g), max(beam.b, 1e-5));
+    beam *= mix(vec3(1.0), beam / peak, 0.85 * low);
+    return beam * visible * fresnel * (0.026 * sheen
+      + wall * mix(0.015, 1.0, low) * polish * (0.8 * streak + 8.0 * glint));
+  }
+`;
+
+/** Apply the same lighting to concrete, pencil edges and the fallback blocks. */
 export function surfaceShadows(shader: THREE.WebGLProgramParametersWithUniforms) {
   Object.assign(shader.uniforms, SHADOW_UNIFORMS);
-  shader.fragmentShader = '#define SOAR_CITY_SURFACE\n' + ACTOR_SHADOW_GLSL + SHADOW_COLOUR_GLSL
+  shader.fragmentShader = '#define SOAR_CITY_SURFACE\n' + ACTOR_SHADOW_GLSL + SHADOW_COLOUR_GLSL + SUN_REFLECTION_GLSL
     + shader.fragmentShader.replace('#include <opaque_fragment>', /* glsl */ `
     #if defined(USE_LIGHT_PROBES) && NUM_DIR_LIGHTS > 0
       // Both cascades represent the same sun. Reference the unoccluded light on
@@ -143,15 +178,43 @@ export function surfaceShadows(shader: THREE.WebGLProgramParametersWithUniforms)
         shaded -= cover * fill;
       #endif
       float strength = clamp((luminance(lit) - luminance(shaded)) / max(luminance(lit), 1e-6), 0.0, 1.0);
+      float exposureToSun = 1.0 - shelter;
       #ifdef SOAR_CAST_SHADOW
         // Keep the building's shadow visible even when skylight supplies
         // nearly all the illumination. The map already includes the slider.
         strength = max(strength, 0.5 * soarCast);
         blocked = mix(blocked, 1.0, soarCast);
+        exposureToSun *= 1.0 - soarCast;
       #endif
+      vec3 reflection = vec3(0.0);
+      if (buildingSpecular > 0.0 && exposureToSun > 0.0) {
+        vec3 n = geometryNormal;
+        #ifdef USE_NORMALMAP
+          // Fine relief should break the sheen without scattering it into sparks.
+          n = normalize(mix(nonPerturbedNormal, n, 0.2));
+        #endif
+        #ifndef CITY_CONCRETE
+          float polish = 0.25;
+        #endif
+        reflection = buildingSpecular * sunReflection(n * mat3(viewMatrix),
+          geometryViewDir * mat3(viewMatrix), directionalLights[0].color, polish);
+      }
       vec3 fromEye = -vViewPosition * mat3(viewMatrix);
+      // Share the moving silhouette across the sky tint, extra sunlight and
+      // reflection. Only a visible glint needs the actor mask at close range.
+      float distanceToEye = length(fromEye);
+      float actorShade = 0.0;
+      bool tintLight = distanceToEye > lightStart && (distantSunlight > 0.0 || lightSkyBlend > 0.0);
+      if (playerOn > 0.5 && sunShare > 0.0 && (tintLight || luminance(reflection) > 1e-4)) {
+        actorShade = smoothstep(0.0, 0.65, (1.0 - pastActors(cameraPosition + fromEye)) * sunShare);
+      }
       outgoingLight = paintShadow(lit, strength, blocked, sky, fromEye, cameraPosition.y + fromEye.y,
-        shelter, 1.0, luminance(daylight) * RECIPROCAL_PI) + totalEmissiveRadiance;
+        shelter, 1.0, luminance(daylight) * RECIPROCAL_PI, actorShade) + totalEmissiveRadiance;
+      // Strengthen only direct diffuse sunlight, after the sky tint and
+      // before haze. Reach full strength as the skyline begins to fade.
+      float gain = distantSunlight * smoothstep(lightStart, soarFadeFrom, distanceToEye);
+      vec3 extraSun = diffuseColor.rgb * directionalLights[0].color * (RECIPROCAL_PI * facing * gain);
+      outgoingLight += (extraSun + reflection) * exposureToSun * (1.0 - actorShade);
     #endif
     #include <opaque_fragment>`);
 }

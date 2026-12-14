@@ -29,26 +29,25 @@ function mixColour(natural: string, chosen: string, amount: number, base = natur
   }).join('');
 }
 
-type Palette = Pick<Look, typeof HOUR_KEYS[number] | 'sunHeight'>;
-
-function lookWeight(height: number, source: Palette) {
+function lookWeight(height: number, source: Pick<Look, 'sunHeight'>) {
   return Math.exp(-Math.pow((height - source.sunHeight) / (source.sunHeight > 30 ? 42 : 14), 2));
 }
 
-export function cloudColoursAt(sunHeight: number, source: Palette) {
+export function cloudColoursAt(sunHeight: number, source: Pick<Look, typeof CLOUD_KEYS[number] | 'sunHeight'>) {
   const colours = hourColours(sunHeight);
   const base = hourColours(source.sunHeight), amount = lookWeight(sunHeight, source);
   for (const k of CLOUD_KEYS) colours[k] = mixColour(colours[k], source[k], amount, base[k]);
   return colours;
 }
 
-export function skyColoursAt(sunHeight: number, source?: Palette): SkyPalette {
+export function skyColoursAt(sunHeight: number, source?: Pick<Look, 'sunHeight'> & Partial<SkyPalette>): SkyPalette {
   const colours = hourlySky(Math.sin(sunHeight * Math.PI / 180));
   if (!source) return colours;
   // Fade into the natural sky by deep dusk. Blend the sky directly so moving
   // through blue daylight doesn't clip a saturated red or green sky.
   const amount = lookWeight(sunHeight, source) * Math.max(0, Math.min(1, (sunHeight + 6) / (source.sunHeight + 6)));
-  for (const k of SKY_COLOURS) colours[k] = mixColour(colours[k], source[k], amount);
+  // Older palettes have no disc swatch. Keep the hour's sun in those skies.
+  for (const k of SKY_COLOURS) if (source[k] !== undefined) colours[k] = mixColour(colours[k], source[k], amount);
   return colours;
 }
 

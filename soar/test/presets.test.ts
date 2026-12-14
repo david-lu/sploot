@@ -8,19 +8,22 @@ import {
 } from '../src/looks';
 
 describe('painted presets', () => {
-  it('leaves existing pictures unchanged and remembers garden and cloud edits separately', () => {
+  it('supplies missing defaults and remembers garden and cloud edits separately', () => {
     const saved: Record<string, unknown> = { ...CLEAR, cloudPalette: 'Clear day', cloudRev: PALETTE_REV };
     delete saved.gardens;
     delete saved.cloudDryLight;
+    delete saved.cloudSpecularOn;
+    delete saved.cloudSpecular;
     upgradeLighting(saved);
-    expect(saved).toMatchObject({ gardens: false, cloudDryLight: 0 });
+    expect(saved).toMatchObject({ gardens: false, cloudDryLight: 0, cloudSpecularOn: false, cloudSpecular: CLEAR.cloudSpecular });
 
     const options = { ...CLEAR, cloudPalette: 'Clear day', cloudRev: PALETTE_REV, customHaze: null };
     for (const name of ['Wind garden', 'Apricot sky']) {
       applyLook(options, name);
       expect(options.gardens).toBe(true);
       expect(options.cloudDryLight).toBeGreaterThan(0);
-      for (const edit of [{ gardens: false }, { cloudDryLight: 0 }]) {
+      expect(options.cloudSpecular).toBeGreaterThan(0);
+      for (const edit of [{ gardens: false }, { cloudDryLight: 0 }, { cloudSpecularOn: true }, { cloudSpecular: 0 }]) {
         const restored = { ...structuredClone(options), ...edit };
         upgradeLighting(restored);
         expect(restored).toEqual({ ...options, ...edit });
@@ -31,14 +34,22 @@ describe('painted presets', () => {
     expect(options).toMatchObject({ gardens: false, cloudDryLight: 0 });
   });
 
+  it('keeps a saved cloud specular strength while leaving the effect off until enabled', () => {
+    const saved: Record<string, unknown> = { ...CLEAR, cloudRev: PALETTE_REV, cloudSpecular: 0.47 };
+    delete saved.cloudSpecularOn;
+    upgradeLighting(saved);
+    expect(saved).toMatchObject({ cloudSpecularOn: false, cloudSpecular: 0.47 });
+    for (const look of Object.values(SKIES)) expect(look.cloudSpecularOn).toBe(false);
+  });
+
   it('loads earlier lighting defaults, keeps edited sliders including zeroes and resets them on preset selection', () => {
     const saved: Record<string, unknown> = { ...CLEAR, cloudPalette: 'Clear day', cloudRev: PALETTE_REV };
     for (const key of Object.keys(LIGHT_AND_SHADE)) delete saved[key];
     upgradeLighting(saved);
-    expect(saved).toMatchObject(LIGHT_AND_SHADE);
+    expect(saved).toMatchObject(CLEAR);
 
     const edits = {
-      sunIntensity: 0, cloudShadowStrength: 0, localShadowDepth: 0, localShadowStart: 2000,
+      sunIntensity: 0, buildingSpecular: 0, cloudShadowStrength: 0, localShadowDepth: 0, localShadowStart: 2000,
       lightSkyFade: 5400, skyShadowContrast: 0, skyShadowFill: 0, hazeLiftLimit: 0,
     };
     const options = { ...CLEAR, cloudPalette: 'Clear day', cloudRev: PALETTE_REV, customHaze: null, ...edits };
@@ -48,6 +59,21 @@ describe('painted presets', () => {
     applyLook(options, 'Golden hour');
     expect(options).toMatchObject(LIGHT_AND_SHADE);
     expect(currentLook(options)).toBe('Golden hour');
+  });
+
+  it('adds distant sunlight to Clear day while preserving saved lighting choices', () => {
+    expect(CLEAR.distantSunlight).toBe(1);
+    for (const [name, preset] of Object.entries(SKIES)) {
+      const saved: Record<string, unknown> = { ...preset, cloudPalette: name, cloudRev: PALETTE_REV };
+      delete saved.distantSunlight;
+      upgradeLighting(saved);
+      expect(saved.distantSunlight).toBe(name === 'Clear day' ? 1 : 0);
+    }
+    for (const edits of [{ distantSunlight: 0 }, { distantSunlight: 2.2 }, { sunIntensity: 0.7 }]) {
+      const saved = { ...CLEAR, cloudPalette: 'Clear day', cloudRev: PALETTE_REV, distantSunlight: undefined, ...edits };
+      upgradeLighting(saved);
+      expect(saved.distantSunlight).toBe(edits.distantSunlight ?? 0);
+    }
   });
 
   it('corrects untouched Clear day shadows and preserves custom lighting and haze', () => {

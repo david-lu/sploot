@@ -144,6 +144,10 @@ Tuning lives at the top of `flight.ts` (`K_AREA`, the lift and drag coefficients
 
 ## The painted look
 
+**Cloud texture belongs only where colours meet.** In every preset, concentrate brush marks
+where highlights meet midtones and midtones meet shadow. Check the middle of a sunlit patch
+and the middle of a shadow up close. Both should look smooth and free of visible grain.
+
 **Options → Preset → Look** sets the whole picture, including sky colours, building strokes, cloud outlines and
 brushwork, lighting, grading, draw distance, sharpness and updrafts. Editing any of these controls
 changes the selector to **Custom**. Selecting a look again restores all its values. Camera, HUD,
@@ -176,11 +180,14 @@ Unedited saves from Sunset fire, Violet dusk, Dreamscape and Emerald world open 
 Blue hour, First light and High summer respectively. Hand-edited looks keep their original colours.
 
 - **Sky** sets the background above and below the horizon. Turn on **Single colour** and pick
-  **Sky colour** to fill the entire sky. The sun's disc
-  stays visible. Turn it off to use **Sky colour** as the middle of a gradient between **Overhead**
+  **Sky colour** to fill the entire sky. Turn it off to use **Sky colour** as the middle of a gradient between **Overhead**
   and **Horizon**. **Sun glow** and **Opposite the sun** tint the two sides of the horizon.
   Each look has its own palette. Moving **Lighting → Sun height** adjusts the unedited
   swatches. Exposure compensation and the final grade still apply to the whole picture.
+- **Sky → Sun colour** sets the disc and tints the optional **Sun glare**, even with **Single colour** on.
+  Try the pale cyan of **High summer**, the gold of **Golden hour** or the orange of **Last embers**.
+  A hand-picked colour stays put as the sun moves. **Sun glow** controls the halo separately,
+  and **Lighting → Sunlight colour** controls the light on buildings and characters.
 - **Haze → Haze by distance** opens an editable curve. Clear day and High summer start with
   uniform density, so enabling the curve samples five points from the percentage. The other
   looks include a curve with their own opacity, tint and blur settings.
@@ -197,6 +204,10 @@ Blue hour, First light and High summer respectively. Hand-edited looks keep thei
   wash and the strokes on the lit faces of clouds. The broad building colours have their own controls.
   Morning mist uses 55%, Clear day uses 90% and Storm light uses 100%. **Clouds → Bounce texture**
   controls the reflected light separately.
+- **Clouds → Cloud specular** adds a soft sheen to sunlit folds as you fly past. It follows
+  **Cloud light** across nearby billows and the distant cloud sea, fading as the sun sets.
+  Every preset leaves it off by default. **Specular strength** starts at 22% and keeps your
+  chosen value when you switch the effect off and back on.
 - **Building lines** (`src/city.ts`, `src/takram.ts`). The pencil follows open rims and creases
   where the face normals differ by at least 30°. An outside corner catches light like a narrow bevel,
   using the normal halfway between the two face normals after scaling. One visible face is enough
@@ -245,10 +256,18 @@ Blue hour, First light and High summer respectively. Hand-edited looks keep thei
   Picking a colour with its mix at zero brings it in at 50%.
   At 100% the chosen hue takes over while the light level still follows the sun. These controls
   leave the sky, cloud palette and exposure meter alone. **Clouds → Bounce colour** is separate.
-- **Light and shade** has eight sliders. **Reset light and shade** restores just these sliders.
+- **Reset light and shade** restores the selected preset's values for just the **Light and shade** sliders.
   - **Sun intensity** sets direct light on buildings and characters from 0 to 200% (default 100%).
     The exposure meter and cloud palette stay fixed. **Cloud shadow strength** sets how much of the
     sun a cloud can block on the ground from 0 to 100% (default 50%).
+  - **Distant sunlight** adds 0 to 400% more direct sunlight to building faces that catch the sun.
+    The extra light starts at 60 m and reaches full strength at 55% of **Draw distance**, where
+    the skyline begins to fade. Clear day uses 100%, doubling the direct sunlight at 3,850 m.
+    The shaded side keeps its colour. Other presets start at 0%. This works with **Blend with sky** off.
+  - **Specular highlights** controls reflected sunlight on buildings from 0 to 200% (default 100%).
+    Try **Last embers** or **Golden hour** and fly past a sunlit wall. Narrow glints travel across
+    the facade while roofs catch a softer sheen. Reflections follow the visible sun all the way
+    to the horizon and fade out as it sets. Set the slider to zero to see the diffuse light alone.
   - **Local shadow depth** adds contrast to near shadows from 0 to 100% (default 20%).
     At zero, natural shading remains. **Shadow fade start** sets how far local colour holds
     before blending toward the sky. It starts at 60 m and stays at least 20 m below the end distance.

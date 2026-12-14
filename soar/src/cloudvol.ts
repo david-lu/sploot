@@ -221,7 +221,7 @@ export class CloudShadowEffect extends Effect {
         }
         // The input still carries the MSAA coverage of the world.
         outputColor.rgb = paintShadow(inputColor.rgb, (1.0 - sun) * sunShare, blocked, shadowSky,
-          mat3(csViewInv) * viewPos, p.y, 0.0, inputColor.a, 0.0);
+          mat3(csViewInv) * viewPos, p.y, 0.0, inputColor.a, 0.0, 0.0);
       }`, {
       attributes: EffectAttribute.DEPTH,
       uniforms: new Map<string, THREE.Uniform>(Object.entries({
@@ -420,6 +420,7 @@ export class CloudsEffect extends Effect {
   /** The shadow in so many flat tones (0: smooth). */
   set bands(n: number) { this.ballMat.uniforms.bands.value = Math.round(Math.max(n, 0)); }
   set dryLight(amount: number) { this.ballMat.uniforms.dryLight.value = THREE.MathUtils.clamp(amount, 0, 1); }
+  set specular(amount: number) { this.u('cloudSpecular').value = THREE.MathUtils.clamp(amount, 0, 1); }
   /**
    * The clouds' four colours chosen outright, as they come out on the screen (deepest shadow, shadow, half-tone,
    * light: the ramp's stops), in place of the palette's for the hour (takram.ts solves each through the tone curve).
@@ -444,7 +445,7 @@ export class CloudsEffect extends Effect {
       uniforms: new Map<string, THREE.Uniform>(Object.entries({
         resolveKnee: new THREE.Uniform(0.25), tClouds: new THREE.Uniform(null), tCloudDist: new THREE.Uniform(null), cloudSize: new THREE.Uniform(new THREE.Vector2(1, 1)),
         ccProjInv: new THREE.Uniform(new THREE.Matrix4()), ccViewInv: new THREE.Uniform(new THREE.Matrix4()),
-        tSea: new THREE.Uniform(field.sea), seaOn: new THREE.Uniform(!!field.sea),
+        tSea: new THREE.Uniform(field.sea), seaOn: new THREE.Uniform(!!field.sea), cloudSpecular: new THREE.Uniform(0),
         hazeColour: new THREE.Uniform(new THREE.Color()), hazeBeta: new THREE.Uniform(4e-5), shadowHaze: new THREE.Uniform(1), hazeFar: new THREE.Uniform(7000),
         sunWorld: new THREE.Uniform(new THREE.Vector3(0, 1, 0)), inCloud: new THREE.Uniform(0), cloudFog: new THREE.Uniform(new THREE.Color()),
         softEdge: new THREE.Uniform(0), olWidth: new THREE.Uniform(0), olByDist: new THREE.Uniform(0.7), olDark: new THREE.Uniform(0.35), olGrain: new THREE.Uniform(0.5), olRatio: new THREE.Uniform(1), tOlBrush: new THREE.Uniform(null),
@@ -477,6 +478,7 @@ export class CloudsEffect extends Effect {
         camPos: uniforms.camPos, sunDir: uniforms.sunDir, cloudSize: cardUniforms.cloudSize,
         daylight: cardUniforms.daylight, cardShade: cardUniforms.cardShade,
         shadowStrength: { value: 1 }, lightSoftness: { value: 0 }, dryLight: { value: 0 },
+        cloudSpecular: this.u('cloudSpecular'),
         tShadow: uniforms.tShadow, shadowMatrix: uniforms.shadowMatrix, toonRamp: uniforms.toonRamp,
         tBrush: { value: null }, roughEdge: { value: 0 }, brushShadow: { value: 0 }, cloudAO: { value: 0 }, brushSoft: { value: 1 }, edgeSoft: { value: 0.5 }, litNoise: { value: 0.15 }, puffBlend: { value: 0.85 }, billows: { value: 1 }, bands: { value: 0 },
         cloudBounce: { value: 0 }, bounceTexture: { value: 0 }, bounceColour: { value: new THREE.Color(1, 0.9, 0.8) },
@@ -949,9 +951,23 @@ const BALL_VERT = /* glsl */ `
     gl_Position = viewProj * vec4(vWorld, 1.0);
   }`;
 
+// A broad, soft reflection across the sunlit folds. Fade it at grazing
+// angles so the existing silver lining still defines the silhouette.
+const CLOUD_SHEEN_GLSL = /* glsl */ `
+  uniform float cloudSpecular;
+  const float sheenGain = 1.08;
+  float cloudSheen(vec3 normal, vec3 lightDir, vec3 eyeDir) {
+    float facing = min(dot(normal, lightDir), dot(normal, eyeDir));
+    float alignment = dot(reflect(-lightDir, normal), eyeDir);
+    float lobe = smoothstep(0.42, 1.0, alignment);
+    return cloudSpecular * smoothstep(0.0, 0.04, lightDir.y)
+         * smoothstep(0.0, 0.35, facing) * lobe * lobe;
+  }`;
+
 const BALL_FRAG = /* glsl */ `
   precision highp float;
   precision highp sampler3D;
+  ${CLOUD_SHEEN_GLSL}
   in vec3 vWorld;
   in vec3 vNs;
   in float vFacing;
@@ -1280,6 +1296,10 @@ const BALL_FRAG = /* glsl */ `
       float scumble = dryLight * daylight * lift * (0.65 * tips + 0.49 * line * ridge);
       pigment += max(cream - pigment, vec3(0.0)) * min(0.84, scumble);
     }
+    // Work in the same pigment space as the dry brush, keeping the
+    // brightest strokes intact and both cloud and building shadows quiet.
+    float sheen = cloudSheen(N, sunDir, V) * beam * sun;
+    pigment += max(sheenGain * sqrt(toonRamp[3]) - pigment, vec3(0.0)) * sheen;
     vec3 c = pigment * pigment;
     // Pick out the sunward arc of a scallop inside the broader silver lining.
     float arc = (0.75 - rim) * smoothstep(-0.1, 0.6, dot(Ns, sunDir));
@@ -1557,6 +1577,7 @@ const COMPOSITE_GLSL = /* glsl */ `
   uniform bool seaOn;
   uniform sampler2D tSea;
   uniform vec3 seaRamp[4];
+  ${CLOUD_SHEEN_GLSL}
   ${HAZE_GLSL}
   ${PAINTED_SKY_GLSL}
   ${CLOUD_CONTACT_GLSL}
@@ -1713,7 +1734,11 @@ const COMPOSITE_GLSL = /* glsl */ `
                 - 0.34 - 0.11 * sunWorld.y + bend.x * 0.18;
     vec3 shade = mix(seaRamp[0], seaRamp[1], smoothstep(-0.46, 0.24, light));
     vec3 lit = mix(seaRamp[2], seaRamp[3], smoothstep(0.26, 0.65, light));
-    vec3 colour = mix(shade, lit, smoothstep(0.03, 0.3, light));
+    float sun = smoothstep(0.03, 0.3, light);
+    vec3 colour = mix(shade, lit, sun);
+    float sheen = cloudSheen(normal, sunWorld, -ray) * sun;
+    // The sea uses linear colour, so square the pigment gain.
+    colour += max(sheenGain * sheenGain * seaRamp[3] - colour, vec3(0.0)) * sheen;
     vec3 seaSpan = hazeSpan(dist);
     float haze = exp(-0.86 * hazeDepth(seaSpan, dist, hazeBeta));
     return vec4(mix(hazeTint(seaSpan, skyCol), colour, haze), smoothstep(0.0, 0.16, down));

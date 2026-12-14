@@ -1,10 +1,12 @@
-import type { Look } from './looks';
+import { SKIES, type Look } from './looks';
 import type { Panel } from './panel';
 import { LIGHT_AND_SHADE, SHADOW_FROM } from './shadowColour';
 
 type Control = keyof typeof LIGHT_AND_SHADE;
 export const LIGHT_KNOBS: Record<Control, string> = {
   sunIntensity: 'Sun intensity',
+  distantSunlight: 'Distant sunlight',
+  buildingSpecular: 'Specular highlights',
   cloudShadowStrength: 'Cloud shadow strength',
   localShadowDepth: 'Local shadow depth',
   localShadowStart: 'Shadow fade start',
@@ -14,7 +16,7 @@ export const LIGHT_KNOBS: Record<Control, string> = {
   hazeLiftLimit: 'Haze lift limit',
 };
 
-export function lightPanel(panel: Panel, options: Look, apply: () => void) {
+export function lightPanel(panel: Panel, options: Look & { cloudPalette: string }, apply: () => void) {
   const section = panel.section('Light and shade');
   function slider(key: Control, tip: string, max = 100, metres = false) {
     return panel.slider(section, {
@@ -26,6 +28,8 @@ export function lightPanel(panel: Panel, options: Look, apply: () => void) {
   }
 
   slider('sunIntensity', 'Strength of direct sunlight on the city and characters. Exposure and the painted sky stay fixed.', 200);
+  const distant = slider('distantSunlight', `Extra sunlight on distant buildings. Rises from zero at ${SHADOW_FROM} m to the full amount where the skyline starts to fade. At 100% the direct sunlight doubles.`, 400);
+  const specular = slider('buildingSpecular', 'Strength of sunlight reflected by buildings. Fly past a sunlit wall in Last embers to see the highlight move.', 200);
   const clouds = slider('cloudShadowStrength', 'How much sunlight clouds block on the ground. The paint on the clouds stays the same.');
   slider('localShadowDepth', 'Adds contrast to local shadows. At 0% they keep their natural depth. Use Local shadow opacity in Sky to fade them out.');
   const start = slider('localShadowStart', 'Keep local colour up to here. The fade ends at Local → sky distance in Sky.', 20000, true);
@@ -34,10 +38,13 @@ export function lightPanel(panel: Panel, options: Look, apply: () => void) {
   const fill = slider('skyShadowFill', 'Reflected sky light in shaded areas of the world height gradient. Lower this to deepen dark windows and recesses.');
   const haze = slider('hazeLiftLimit', 'Limit extra brightening from Haze in shadows as a percentage of daylight. At 0% the base haze remains.', 10);
   panel.button(section, {
-    label: 'Reset light and shade', tip: 'Restore just these eight sliders to their original values.',
+    label: 'Reset light and shade', tip: 'Restore just these sliders to the values in the selected preset.',
     click: () => {
-      Object.assign(options, LIGHT_AND_SHADE);
-      for (const key of Object.keys(LIGHT_KNOBS) as Control[]) panel.show(LIGHT_KNOBS[key], options[key]);
+      const defaults = SKIES[options.cloudPalette] ?? LIGHT_AND_SHADE;
+      for (const key of Object.keys(LIGHT_KNOBS) as Control[]) {
+        options[key] = defaults[key];
+        panel.show(LIGHT_KNOBS[key], options[key]);
+      }
       apply();
     },
   });
@@ -53,6 +60,8 @@ export function lightPanel(panel: Panel, options: Look, apply: () => void) {
     light.disabled = start.disabled || options.lightSkyBlend === 0;
     contrast.disabled = fill.disabled = start.disabled || !options.shadowByHeight;
     clouds.disabled = !options.shadows || options.shadowStrength === 0;
+    distant.disabled = options.sunIntensity === 0;
+    specular.disabled = options.sunIntensity === 0 || options.sunHeight <= 0;
     haze.disabled = options.hazeShadows === 0;
   };
 }

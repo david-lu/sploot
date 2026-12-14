@@ -25,7 +25,7 @@ function haze(...stops: Stop[]): HazeProfile {
 
 // Warm limestone against a blue sky. Keep the low cloud banks luminous,
 // with most of the colour in the folds and just a little ivory on top.
-export const CLEAR = {
+const BASE = {
   ...LIGHT_AND_SHADE,
   draw: 7000, detail: 1, sharp: Math.min(globalThis.devicePixelRatio ?? 1, 2), cloudSharp: false,
   paintedWalls: true, gardens: false, buildingSat: 0.65, paintFilter: 2.5, paintFrom: 45, brushwork: 0.9,
@@ -38,22 +38,24 @@ export const CLEAR = {
   sunlightColour: '#ffdfac', sunlightMix: 0.32, ambientBounceColour: '#b8d2ea', ambientBounceMix: 0.38,
   skyFill: 2.6, shadowEven: 0.55, localShadowFade: 2600, localShadowOpacity: 0.98,
   matchShadowsToSky: true, skyShadowDarkenFactor: 0.34, lightSkyBlend: 0.08, shadowByHeight: true,
-  skySingle: false, skyZenith: '#204a90', skyMid: '#258dcc', skyHorizon: '#aedcea', skyGlow: '#daeff7', skyAnti: '#81bfdf',
+  skySingle: false, skyZenith: '#204a90', skyMid: '#258dcc', skyHorizon: '#aedcea', skyGlow: '#daeff7', skyAnti: '#81bfdf', skySun: '#fff4bf',
   haze: 7, hazeShadows: 1, hazeProfile: null as HazeProfile | null,
   arrows: false, wispDraw: 2500, cloudDensity: 1, cloudBlend: 0.85, cloudBillows: 1, cloudLitNoise: 0.15,
   cloudStrokes: 5.5, cloudStrokeSoft: 0.55, cloudBands: 0, cloudEdgeSoft: 0.5, cloudDryLight: 0,
+  cloudSpecularOn: false, cloudSpecular: 0.22,
   cloudLine: true, cloudOutlineWidth: 1.8, cloudOutlineByDist: 0.7, cloudLineDark: 0, cloudOutlineGrain: 0.5,
   cloudRough: false, cloudRoughAmount: 0.35, cloudBrush: true, cloudBrushAmount: 0.5, cloudBrushSoft: 1.45,
   cloudAO: true, cloudAOAmount: 0.55, cloudBounce: true, cloudBounceAmount: 1, cloudBounceTexture: 0,
   ...pigments('#acc5de', '#d8e7f1', '#ecf1ef', '#fffdf3', '#bbe2f2'),
 };
+export const CLEAR = { ...BASE, distantSunlight: 1 };
 export type Look = typeof CLEAR;
 
 export const SKIES: Record<string, Look> = {
   'Clear day': CLEAR,
   'First light': {
-    ...CLEAR, sunHeight: 5, sunTurn: 242, shadowStrength: 0.85, lightSoftness: 0.48, exposureComp: 0.1,
-    skyZenith: '#30578c', skyMid: '#6baecb', skyHorizon: '#ffd8ae', skyGlow: '#ffedbd', skyAnti: '#d2b6ce',
+    ...BASE, sunHeight: 5, sunTurn: 242, shadowStrength: 0.85, lightSoftness: 0.48, exposureComp: 0.1,
+    skyZenith: '#30578c', skyMid: '#6baecb', skyHorizon: '#ffd8ae', skyGlow: '#ffedbd', skyAnti: '#d2b6ce', skySun: '#ffa78d',
     sunlightColour: '#ffc48a', sunlightMix: 0.65, ambientBounceColour: '#91abda', ambientBounceMix: 0.6,
     skyFill: 2.7, shadowEven: 0.55, localShadowFade: 3200, skyShadowDarkenFactor: 0.18, lightSkyBlend: 0.06,
     buildingTint: '#ffe6d8', buildingSat: 0.5, gradeSat: 1, gradeContrast: 1,
@@ -65,8 +67,8 @@ export const SKIES: Record<string, Look> = {
     ...pigments('#7489ac', '#aabdd6', '#f2c7bf', '#ffedc8', '#ffa28b'),
   },
   'Morning mist': {
-    ...CLEAR, sunHeight: 12, sunTurn: 155, shadowStrength: 0.8, lightSoftness: 0.65, exposureComp: 0.1,
-    skyZenith: '#527e8d', skyMid: '#99c3bf', skyHorizon: '#e9e6cf', skyGlow: '#fff2cf', skyAnti: '#bcd7dc',
+    ...BASE, sunHeight: 12, sunTurn: 155, shadowStrength: 0.8, lightSoftness: 0.65, exposureComp: 0.1,
+    skyZenith: '#527e8d', skyMid: '#99c3bf', skyHorizon: '#e9e6cf', skyGlow: '#fff2cf', skyAnti: '#bcd7dc', skySun: '#fffdec',
     sunlightColour: '#ffdfac', sunlightMix: 0.55, ambientBounceColour: '#add7d9', ambientBounceMix: 0.58,
     skyFill: 3.25, shadowEven: 0.65, localShadowFade: 1800, localShadowOpacity: 0.95,
     skyShadowDarkenFactor: 0.22, lightSkyBlend: 0.19, buildingTint: '#f7ecde', buildingSat: 0.4,
@@ -80,8 +82,8 @@ export const SKIES: Record<string, Look> = {
     ...pigments('#93abb7', '#bfd3d5', '#e4e7da', '#fff6db', '#ffdeb2'),
   },
   'High summer': {
-    ...CLEAR, sunHeight: 44, sunTurn: 320, shadowStrength: 0.94, lightSoftness: 0.31, exposureComp: -0.1,
-    skyZenith: '#123976', skyMid: '#0064a1', skyHorizon: '#76c6d3', skyGlow: '#b8e6e5', skyAnti: '#4baac7',
+    ...BASE, sunHeight: 44, sunTurn: 320, shadowStrength: 0.94, lightSoftness: 0.31, exposureComp: -0.1,
+    skyZenith: '#123976', skyMid: '#0064a1', skyHorizon: '#76c6d3', skyGlow: '#b8e6e5', skyAnti: '#4baac7', skySun: '#e1faff',
     sunlightColour: '#fff2ce', sunlightMix: 0.44, ambientBounceColour: '#84b5d0', ambientBounceMix: 0.48,
     skyFill: 2.55, shadowEven: 0.65, localShadowFade: 3800, localShadowOpacity: 1,
     skyShadowDarkenFactor: 0.2, lightSkyBlend: 0.04, buildingTint: '#ffedc9', buildingSat: 0.75,
@@ -92,8 +94,8 @@ export const SKIES: Record<string, Look> = {
     ...pigments('#839eb9', '#bad2e0', '#e2edf1', '#fffef7', '#abdeee'),
   },
   'Storm light': {
-    ...CLEAR, sunHeight: 25, sunTurn: 45, shadowStrength: 0.95, lightSoftness: 0.36, exposureComp: -0.4,
-    skyZenith: '#23344b', skyMid: '#455f70', skyHorizon: '#96aaa3', skyGlow: '#ffe8a6', skyAnti: '#6c8398',
+    ...BASE, sunHeight: 25, sunTurn: 45, shadowStrength: 0.95, lightSoftness: 0.36, exposureComp: -0.4,
+    skyZenith: '#23344b', skyMid: '#455f70', skyHorizon: '#96aaa3', skyGlow: '#ffe8a6', skyAnti: '#6c8398', skySun: '#ffe26a',
     sunlightColour: '#ffe39b', sunlightMix: 0.72, ambientBounceColour: '#91bbd1', ambientBounceMix: 0.61,
     skyFill: 2.7, shadowEven: 0.6, localShadowFade: 2400, localShadowOpacity: 1,
     skyShadowDarkenFactor: 0.3, lightSkyBlend: 0.14, buildingTint: '#e5e7db', buildingSat: 0.4,
@@ -108,8 +110,8 @@ export const SKIES: Record<string, Look> = {
     ...pigments('#455c78', '#839fa9', '#bdc9c3', '#fff0bb', '#8ac8e7'),
   },
   'Golden hour': {
-    ...CLEAR, sunHeight: 8, sunTurn: 345, shadowStrength: 0.92, lightSoftness: 0.46,
-    skyZenith: '#4b6593', skyMid: '#83a5b8', skyHorizon: '#ffcd8b', skyGlow: '#ffe9a6', skyAnti: '#d2ad9d',
+    ...BASE, sunHeight: 8, sunTurn: 345, shadowStrength: 0.92, lightSoftness: 0.46,
+    skyZenith: '#4b6593', skyMid: '#83a5b8', skyHorizon: '#ffcd8b', skyGlow: '#ffe9a6', skyAnti: '#d2ad9d', skySun: '#ffd255',
     sunlightColour: '#ffcb7e', sunlightMix: 0.68, ambientBounceColour: '#abb4d5', ambientBounceMix: 0.54,
     skyFill: 2.85, shadowEven: 0.7, localShadowFade: 3000, localShadowOpacity: 1,
     skyShadowDarkenFactor: 0.25, lightSkyBlend: 0.07, buildingTint: '#ffe7c9', buildingSat: 0.6,
@@ -122,8 +124,8 @@ export const SKIES: Record<string, Look> = {
     ...pigments('#7e7791', '#b6adb6', '#f4c58a', '#fff1be', '#ffb769'),
   },
   'Last embers': {
-    ...CLEAR, sunHeight: 3, sunTurn: 35, shadowStrength: 0.92, lightSoftness: 0.42, exposureComp: -0.15,
-    skyZenith: '#3a405e', skyMid: '#a65f60', skyHorizon: '#f48b54', skyGlow: '#ffcc79', skyAnti: '#a68499',
+    ...BASE, sunHeight: 3, sunTurn: 35, shadowStrength: 0.92, lightSoftness: 0.42, exposureComp: -0.15,
+    skyZenith: '#3a405e', skyMid: '#a65f60', skyHorizon: '#f48b54', skyGlow: '#ffcc79', skyAnti: '#a68499', skySun: '#ff7741',
     sunlightColour: '#ffb269', sunlightMix: 0.8, ambientBounceColour: '#848bc0', ambientBounceMix: 0.72,
     skyFill: 2.75, shadowEven: 0.65, localShadowFade: 2800, localShadowOpacity: 1,
     skyShadowDarkenFactor: 0.32, lightSkyBlend: 0.06, buildingTint: '#ffe4d0', buildingSat: 0.48,
@@ -137,8 +139,8 @@ export const SKIES: Record<string, Look> = {
     ...pigments('#584f70', '#92657a', '#e77c57', '#ffce77', '#ff8448'),
   },
   'Blue hour': {
-    ...CLEAR, sunHeight: -4, sunTurn: 60, shadowStrength: 0.9, lightSoftness: 0.6, exposureComp: -0.1,
-    skyZenith: '#10213f', skyMid: '#214882', skyHorizon: '#7095bc', skyGlow: '#f1aaa1', skyAnti: '#476da1',
+    ...BASE, sunHeight: -4, sunTurn: 60, shadowStrength: 0.9, lightSoftness: 0.6, exposureComp: -0.1,
+    skyZenith: '#10213f', skyMid: '#214882', skyHorizon: '#7095bc', skyGlow: '#f1aaa1', skyAnti: '#476da1', skySun: '#ff89ae',
     sunlightColour: '#ffc6af', sunlightMix: 0.38, ambientBounceColour: '#91b2e4', ambientBounceMix: 0.65,
     // Below the horizon, directional skylight is what separates adjacent faces.
     skyFill: 3.4, shadowEven: 0.1, localShadowFade: 2200, skyShadowDarkenFactor: 0.28, lightSkyBlend: 0.13,
@@ -152,8 +154,8 @@ export const SKIES: Record<string, Look> = {
     ...pigments('#364d78', '#627caa', '#a49db7', '#f2b5a5', '#b8caf3'),
   },
   'Wind garden': {
-    ...CLEAR, gardens: true, sunHeight: 43, sunTurn: 32, shadowStrength: 0.96, lightSoftness: 0.32,
-    skyZenith: '#164488', skyMid: '#107cb2', skyHorizon: '#8cd1e3', skyGlow: '#c0e5ec', skyAnti: '#72bad3',
+    ...BASE, gardens: true, sunHeight: 43, sunTurn: 32, shadowStrength: 0.96, lightSoftness: 0.32,
+    skyZenith: '#164488', skyMid: '#107cb2', skyHorizon: '#8cd1e3', skyGlow: '#c0e5ec', skyAnti: '#72bad3', skySun: '#fff0a2',
     sunlightColour: '#ffe6ae', sunlightMix: 0.45, ambientBounceColour: '#94b8dc', ambientBounceMix: 0.65,
     skyFill: 2.35, shadowEven: 0.44, localShadowDepth: 0.35, localShadowFade: 1600,
     skyShadowDarkenFactor: 0.21, lightSkyBlend: 0.03, buildingTint: '#fff0d8', buildingSat: 0.95,
@@ -168,8 +170,8 @@ export const SKIES: Record<string, Look> = {
     ...pigments('#768fbe', '#b4d6e7', '#fff2d6', '#fffef2', '#b2ecef'),
   },
   'Apricot sky': {
-    ...CLEAR, gardens: true, sunHeight: 18, sunTurn: 48, shadowStrength: 0.94, lightSoftness: 0.42,
-    skyZenith: '#36528c', skyMid: '#6497b7', skyHorizon: '#ffc89c', skyGlow: '#ffe093', skyAnti: '#e3a8ab',
+    ...BASE, gardens: true, sunHeight: 18, sunTurn: 48, shadowStrength: 0.94, lightSoftness: 0.42,
+    skyZenith: '#36528c', skyMid: '#6497b7', skyHorizon: '#ffc89c', skyGlow: '#ffe093', skyAnti: '#e3a8ab', skySun: '#ffab69',
     sunlightColour: '#ffb254', sunlightMix: 0.72, ambientBounceColour: '#889ada', ambientBounceMix: 0.78,
     skyFill: 2.45, shadowEven: 0.6, localShadowFade: 2350, localShadowDepth: 0.28,
     skyShadowDarkenFactor: 0.25, lightSkyBlend: 0.04, buildingTint: '#ffe6d5', buildingSat: 0.75,
@@ -210,26 +212,32 @@ const replacements: Record<string, string> = {
 };
 
 export function upgradeLighting(saved: Record<string, unknown>) {
+  const missingDistantSun = saved.distantSunlight == null;
   saved.gardens ??= CLEAR.gardens;
   saved.cloudDryLight ??= CLEAR.cloudDryLight;
+  saved.cloudSpecularOn ??= CLEAR.cloudSpecularOn;
+  saved.cloudSpecular ??= CLEAR.cloudSpecular;
   for (const [key, value] of Object.entries(LIGHT_AND_SHADE)) saved[key] ??= value;
   if (saved.cloudRev === PALETTE_REV) {
     const name = saved.cloudPalette;
-    // Refresh only an untouched Clear day. A saved custom curve may be
-    // switched off while the density slider is in use, so leave it intact.
-    if (name === 'Clear day' && !(saved.hazeProfile as HazeProfile | null)?.enabled) {
-      const previous = { ...CLEAR, skyFill: 2.95, shadowEven: 0.75, skyShadowDarkenFactor: 0.14 };
-      if (Object.entries(previous).every(([key, value]) => key === 'hazeProfile' || saved[key] === value)) {
-        saved.skyFill = CLEAR.skyFill;
-        saved.shadowEven = CLEAR.shadowEven;
-        saved.skyShadowDarkenFactor = CLEAR.skyShadowDarkenFactor;
-      }
-    }
     if (typeof name === 'string' && SKY_COLOURS.some(k => saved[k] === undefined)) {
       const height = typeof saved.sunHeight === 'number' ? saved.sunHeight : SKIES[name]?.sunHeight ?? CLEAR.sunHeight;
       const colours = lookColours(height, name);
       for (const k of SKY_COLOURS) saved[k] ??= colours[k];
       saved.skySingle ??= false;
+    }
+    // Refresh only an untouched Clear day. A saved custom curve may be
+    // switched off while the density slider is in use, so leave it intact.
+    if (name === 'Clear day' && !(saved.hazeProfile as HazeProfile | null)?.enabled) {
+      const previous = { ...CLEAR, skyFill: 2.95, shadowEven: 0.75, skyShadowDarkenFactor: 0.14 };
+      const matches = (look: Look) => Object.entries(look).every(([key, value]) =>
+        key === 'hazeProfile' || (key === 'distantSunlight' && missingDistantSun) || saved[key] === value);
+      if (matches(previous)) {
+        saved.skyFill = CLEAR.skyFill;
+        saved.shadowEven = CLEAR.shadowEven;
+        saved.skyShadowDarkenFactor = CLEAR.skyShadowDarkenFactor;
+      }
+      if (missingDistantSun && matches(CLEAR)) saved.distantSunlight = CLEAR.distantSunlight;
     }
     return;
   }
@@ -242,6 +250,8 @@ export function upgradeLighting(saved: Record<string, unknown>) {
   if ((saved.hazeProfile as HazeProfile | null)?.enabled ||
       !Object.entries(old).every(([key, value]) => saved[key] === value)) {
     saved.cloudPalette = 'legacy:' + name;
+    const height = typeof saved.sunHeight === 'number' ? saved.sunHeight : old.sunHeight;
+    saved.skySun ??= legacy.lookColours(height, name).skySun;
     return;
   }
   const next = replacements[name] ?? name;

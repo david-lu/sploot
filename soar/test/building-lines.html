@@ -345,7 +345,7 @@
   // Use the bright horizon even while looking down. Compare the same paint
   // through clear air, uniform haze and the default shadow-weighted haze.
   {
-    const day = SKIES['Clear day'];
+    const day = { ...SKIES['Clear day'], distantSunlight: 0 };
     picture.painted.setColours({ ...day, skyMid: day.skyHorizon }, true);
     roof.material.color.set('#95765d');
     function hazeSample(haze, weight) {
@@ -400,6 +400,12 @@
     picture.skyShadows.value = false;
     const meterHeight = camera.position.y;
     const nearOff = sampleShade(60), farOff = sampleShade(780);
+    picture.setLightAndShade({ ...day, distantSunlight: 4 });
+    const nearBoost = sampleShade(60), farBoost = sampleShade(780);
+    picture.setLightAndShade(day);
+    const directOnly = matches(nearOff.sun, nearBoost.sun) && brightness(farBoost.sun) > brightness(farOff.sun) + 3
+      && matches(farOff.wall, farBoost.wall) && matches(farOff.cast, farBoost.cast);
+    output.textContent += `${directOnly ? 'PASS' : 'FAIL'}  distant sunlight preserves nearby light, wall shade and actor shadows with sky blending off\n`;
     // The palette changes the two light sources independently. Local shadows
     // should receive the chosen bounce even with the sky blend turned off.
     function colourLight(sunlightMix, ambientBounceMix) {
@@ -607,14 +613,15 @@
     camera.up.set(0, 1, 0);
     camera.position.set(0, 620, 0);
     useLook(day);
-    for (const distance of [4, (60 + day.localShadowFade) / 2, day.localShadowFade]) {
+    const gains = [];
+    for (const distance of [4, (60 + day.localShadowFade) / 2, day.localShadowFade, 3850, 5300, 6400]) {
       frameRoof(distance);
       camera.position.set(0, 620, 0);
       roof.position.set(distance * Math.SQRT1_2, 620 + distance * Math.SQRT1_2, 0);
       camera.lookAt(roof.position);
       roof.quaternion.copy(camera.quaternion);
       const toLocal = roof.quaternion.clone().invert();
-      const levels = [0, 1 / 12, 0.25, 0.6].map(facing => {
+      const sampleFace = facing => {
         const n = new THREE.Vector3(facing, 0, Math.sqrt(1 - facing * facing)).applyQuaternion(toLocal);
         const normals = roof.geometry.attributes.normal;
         for (let i = 0; i < normals.count; ++i) normals.setXYZ(i, n.x, n.y, n.z);
@@ -626,10 +633,22 @@
           total += brightness(pixels.subarray(i, i + 3));
         }
         return total / 64;
-      });
-      const pass = levels.every((v, i) => !i || v > levels[i - 1] + 1);
+      };
+      const levels = [0, 1 / 12, 0.25, 0.6].map(sampleFace);
+      picture.setLightAndShade({ ...day, distantSunlight: 0 });
+      const shade = sampleFace(0), grazing = sampleFace(1 / 12), lit = sampleFace(0.6);
+      picture.setLightAndShade(day);
+      gains.push(levels[3] - lit);
+      // Inside the final fade the shallowest lit face used to match shade.
+      // Beyond it, both faces must still vanish before geometry is culled.
+      const pass = Math.abs(shade - levels[0]) < 1 && (distance === 6400
+        ? Math.abs(levels[3] - levels[0]) < 1
+        : levels.every((v, i) => !i || v > levels[i - 1] + 1) && (distance !== 5300 || levels[1] > grazing + 2));
       output.textContent += `${pass ? 'PASS' : 'FAIL'}  Clear day grazing light at ${distance} m  ${levels.map(v => v.toFixed(1))}\n`;
     }
+    const grows = Math.abs(gains[0]) < 1 && gains[1] > 2 && gains[2] > gains[1] + 2
+      && gains[3] > gains[2] && gains[4] > 5 && Math.abs(gains[5]) < 1;
+    output.textContent += `${grows ? 'PASS' : 'FAIL'}  Clear day sunlight gain with distance and final fade  ${gains.map(Math.round)}\n`;
     roof.position.set(0, 0, 0);
     roof.quaternion.copy(rotation);
     roof.geometry.computeVertexNormals();
@@ -638,6 +657,47 @@
     camera.up.set(0, 0, -1);
     camera.lookAt(0, 0, 0);
     frameRoof(4);
+  }
+  // A vertical wall at 45 degrees reflects the setting sun toward +Z.
+  // Move the eye around the same point and measure only the reflected light.
+  {
+    const sunset = SKIES['Last embers'];
+    const rotation = roof.quaternion.clone(), position = caster.position.clone();
+    roof.rotation.set(0, Math.PI / 4, 0);
+    camera.up.set(0, 1, 0);
+    useLook({ ...sunset, shadowStrength: 1 });
+    caster.position.copy(picture.shadowDir).multiplyScalar(1.5);
+    const slope = Math.tan(THREE.MathUtils.degToRad(sunset.sunHeight));
+    function glint(turn, occluder = '') {
+      camera.position.set(Math.sin(turn), -slope, Math.cos(turn)).normalize().multiplyScalar(4);
+      camera.lookAt(0, 0, 0);
+      caster.castShadow = occluder === 'building';
+      picture.shadowsStale = true;
+      function centre(buildingSpecular) {
+        picture.setLightAndShade({ ...sunset, buildingSpecular });
+        const pixels = frame(occluder === 'actor', false);
+        let value = 0;
+        for (let y = 98; y < 102; y++) for (let x = 158; x < 162; x++) {
+          const at = (320 * y + x) * 4;
+          value += brightness(pixels.subarray(at, at + 3)) / 16;
+        }
+        return value;
+      }
+      return centre(1) - centre(0);
+    }
+    const aligned = glint(0), turned = glint(-0.6), shadow = glint(0, 'building'), actor = glint(0, 'actor');
+    useLook({ ...sunset, sunIntensity: 0 });
+    const off = glint(0);
+    useLook(SKIES['Blue hour']);
+    const night = glint(0);
+    const dark = [turned, shadow, actor, off, night];
+    const pass = aligned > 40 && dark.every(v => Math.abs(v) < 2);
+    output.textContent += `${pass ? 'PASS' : 'FAIL'}  wall reflection in line, off axis, building, actor, sun off and dusk  ${[aligned, ...dark].map(Math.round)}\n`;
+    caster.position.copy(position);
+    roof.quaternion.copy(rotation);
+    camera.up.set(0, 0, -1);
+    camera.position.set(0, 4, 0);
+    camera.lookAt(0, 0, 0);
   }
   for (const [name, preset] of Object.entries(SKIES)) {
     useLook(preset);

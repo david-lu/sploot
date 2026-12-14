@@ -1,6 +1,6 @@
 // Frozen inputs for recognising older saves. Only the active looks in looks.ts
 // are offered by the picker. Never infer a previous colour from a new preset.
-import { SKY_COLOURS } from './paintsky';
+import { SKY_GRADIENT } from './paintsky';
 import { CLOUD_KEYS, HOUR_KEYS, hourColours, pigments, cloudColoursAt, skyColoursAt } from './lookColours';
 
 // The original controls outside the colour presets. Keep their defaults here
@@ -209,10 +209,10 @@ export function upgradeLighting(saved: Record<string, unknown>) {
     saved.shadowByHeight ??= CLEAR.shadowByHeight;
     const name = saved.cloudPalette;
     saved.skySingle ??= false;
-    if (typeof name === 'string' && SKY_COLOURS.some(k => saved[k] === undefined)) {
+    if (typeof name === 'string' && SKY_GRADIENT.some(k => saved[k] === undefined)) {
       const height = typeof saved.sunHeight === 'number' ? saved.sunHeight : SKIES[name]?.sunHeight ?? CLEAR.sunHeight;
       const colours = skyLook(height, name);
-      for (const k of SKY_COLOURS) saved[k] ??= colours[k];
+      for (const k of SKY_GRADIENT) saved[k] ??= colours[k];
     }
     if (typeof name === 'string' && Object.hasOwn(SKIES, name)) {
       const preset = SKIES[name];

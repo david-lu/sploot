@@ -287,7 +287,8 @@ export class Picture {
     for (const [name, uniform] of Object.entries(this.clouds.haze.uniforms)) aerialUniforms.set(name, uniform);
     aerialUniforms.set('soarHazeBeta', this.clouds.uniforms.get('hazeBeta')!);
     aerialUniforms.set('soarHazeLiftLimit', this.hazeLiftLimit);
-    for (const [k, v] of [['soarLightHaze', 1], ['soarExtraHaze', 0], ['soarDaylight', 1], ['soarFadeFrom', 4000], ['soarFadeTo', 6000]] as const)
+    aerialUniforms.set('soarFadeFrom', SHADOW_UNIFORMS.soarFadeFrom);
+    for (const [k, v] of [['soarLightHaze', 1], ['soarExtraHaze', 0], ['soarDaylight', 1], ['soarFadeTo', 6000]] as const)
       aerialUniforms.set(k, new THREE.Uniform(v));
     this.composer.addPass(new EffectPass(camera, this.ao, this.cloudShadows, this.aerial));
     this.composer.addPass(new EffectPass(camera, this.clouds));
@@ -357,7 +358,7 @@ export class Picture {
     this.sunIntensity = look.sunIntensity;
     this.cloudShadows.u('cloudShade').value = look.cloudShadowStrength;
     this.hazeLiftLimit.value = look.hazeLiftLimit;
-    for (const key of ['localShadowDepth', 'localShadowStart', 'lightSkyFade', 'skyShadowContrast', 'skyShadowFill'] as const) {
+    for (const key of ['buildingSpecular', 'distantSunlight', 'localShadowDepth', 'localShadowStart', 'lightSkyFade', 'skyShadowContrast', 'skyShadowFill'] as const) {
       SHADOW_UNIFORMS[key].value = look[key];
     }
   }
@@ -579,7 +580,8 @@ export class Picture {
     k.ramp.forEach((v, n) => (this.clouds.customColours ? solve(PAL.copy(this.clouds.custom[n]), t.ramp[n]) : at(lifted(v, n), t.ramp[n])));
     at(k.blue, t.blue);
     at(k.white, t.white);
-    this.painted.update(true, elev, THREE.MathUtils.smoothstep(elev, -0.02, 0.05), solve);
+    // Keep the disc's colour until its centre sets, then fade the remaining sliver.
+    this.painted.update(true, elev, THREE.MathUtils.smoothstep(elev, -0.02, 0), solve);
   }
 
   /** The light on the sea of cloud: the sun's by its height and the sky's from above (before the bounce is added). */

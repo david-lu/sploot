@@ -23,7 +23,7 @@ export const PAINTED_SKY_GLSL = /* glsl */ `
   uniform vec3 paintHorizon;
   uniform vec3 paintGlow;
   uniform vec3 paintAnti;
-  uniform vec3 paintAmount;
+  uniform vec4 paintAmount;
   uniform vec3 paintSun;
   uniform sampler2D skyBrush;
   uniform float skyBrushwork;
@@ -34,8 +34,9 @@ export const PAINTED_SKY_GLSL = /* glsl */ `
     // (Below the horizon, the sky again, mirrored: soar's world floats in it.)
     // Use the actual angular distance for the halo so it falls away below the horizon.
     float mu = clamp(dot(d, sun), 0.0, 1.0);
-    vec3 sunDisc = disc && h >= 0.0 ? paintSun * smoothstep(0.99985, 0.99993, mu) : vec3(0.0);
-    if (paintSingle) return paintMid + sunDisc;
+    // Cover the sky with the disc. Adding it to an already bright halo washes out its hue.
+    float sunDisc = disc && h >= 0.0 ? paintAmount.w * smoothstep(0.99985, 0.99993, mu) : 0.0;
+    if (paintSingle) return mix(paintMid, paintSun, sunDisc);
     if (h < 0.0) { d -= 2.0 * h * up; h = -h; }
     vec3 c = mix(paintHorizon, paintMid, smoothstep(0.0, 0.3, h));
     c = mix(c, paintZenith, smoothstep(0.2, 0.95, h));
@@ -55,7 +56,7 @@ export const PAINTED_SKY_GLSL = /* glsl */ `
     c *= 1.0 + (0.24 * wash.x + vec3(0.13, 0.02, -0.10) * wash.y) * weight * skyBrushwork;
     // A glow round the sun, and its disc.
     c += paintGlow * (0.08 * pow(mu, 24.0) + 0.24 * pow(mu, 150.0)) * paintAmount.z;
-    return c + sunDisc;
+    return mix(c, paintSun, sunDisc);
   }`;
 
 /**
@@ -66,25 +67,26 @@ export const FADE_FROM = 0.55, FADE_TO = 0.9;
 
 type RGB = readonly [number, number, number];
 const SKY_UNIFORMS = {
-  skyZenith: 'paintZenith', skyMid: 'paintMid', skyHorizon: 'paintHorizon', skyGlow: 'paintGlow', skyAnti: 'paintAnti',
+  skyZenith: 'paintZenith', skyMid: 'paintMid', skyHorizon: 'paintHorizon', skyGlow: 'paintGlow', skyAnti: 'paintAnti', skySun: 'paintSun',
 } as const;
 export type SkyPalette = Record<keyof typeof SKY_UNIFORMS, string>;
 export const SKY_COLOURS = Object.keys(SKY_UNIFORMS) as (keyof SkyPalette)[];
+export const SKY_GRADIENT = SKY_COLOURS.filter(k => k !== 'skySun');
 /** A key: the sky at a sun height (its sine): sRGB 0 to 255, and how strong its glow, far side and halo are. */
-type Key = { at: number; zenith: RGB; mid: RGB; horizon: RGB; glow: RGB; anti: RGB; amount: RGB };
+type Key = { at: number; zenith: RGB; mid: RGB; horizon: RGB; glow: RGB; anti: RGB; sun: RGB; amount: RGB };
 const KEYS: Key[] = [
   // Deep dusk: the light gone but for a band low in the west; violet-blue above.
-  { at: -0.09, zenith: [16, 22, 52], mid: [44, 44, 86], horizon: [110, 78, 112], glow: [190, 104, 92], anti: [58, 58, 98], amount: [0.7, 0.4, 0.15] },
+  { at: -0.09, zenith: [16, 22, 52], mid: [44, 44, 86], horizon: [110, 78, 112], glow: [190, 104, 92], anti: [58, 58, 98], sun: [255, 105, 122], amount: [0.7, 0.4, 0.15] },
   // The sun just down: rose and coral low, violet up, the far side pink.
-  { at: -0.03, zenith: [30, 44, 98], mid: [96, 90, 140], horizon: [228, 140, 120], glow: [255, 150, 92], anti: [178, 132, 168], amount: [0.9, 0.6, 0.45] },
+  { at: -0.03, zenith: [30, 44, 98], mid: [96, 90, 140], horizon: [228, 140, 120], glow: [255, 150, 92], anti: [178, 132, 168], sun: [255, 88, 85], amount: [0.9, 0.6, 0.45] },
   // Sunset: orange and gold low on the sun's side, the far side pink, still blue high up.
-  { at: 0.03, zenith: [30, 72, 132], mid: [118, 134, 170], horizon: [252, 176, 120], glow: [255, 160, 84], anti: [206, 160, 184], amount: [0.95, 0.6, 0.75] },
+  { at: 0.03, zenith: [30, 72, 132], mid: [118, 134, 170], horizon: [252, 176, 120], glow: [255, 160, 84], anti: [206, 160, 184], sun: [255, 106, 69], amount: [0.95, 0.6, 0.75] },
   // Golden hour: warm cream low, clear blue above.
-  { at: 0.14, zenith: [14, 86, 140], mid: [56, 140, 176], horizon: [226, 214, 182], glow: [255, 214, 150], anti: [150, 184, 206], amount: [0.7, 0.35, 0.55] },
+  { at: 0.14, zenith: [14, 86, 140], mid: [56, 140, 176], horizon: [226, 214, 182], glow: [255, 214, 150], anti: [150, 184, 206], sun: [255, 188, 78], amount: [0.7, 0.35, 0.55] },
   // Afternoon: the blend's blue, a pale horizon.
-  { at: 0.4, zenith: [22, 88, 168], mid: [58, 136, 204], horizon: [158, 206, 230], glow: [232, 238, 228], anti: [120, 180, 222], amount: [0.35, 0.2, 0.35] },
+  { at: 0.4, zenith: [22, 88, 168], mid: [58, 136, 204], horizon: [158, 206, 230], glow: [232, 238, 228], anti: [120, 180, 222], sun: [255, 239, 174], amount: [0.35, 0.2, 0.35] },
   // Noon: a deep clear azure overhead, pale at the horizon.
-  { at: 0.85, zenith: [20, 84, 166], mid: [54, 132, 204], horizon: [150, 202, 230], glow: [224, 236, 232], anti: [112, 176, 220], amount: [0.25, 0.15, 0.3] },
+  { at: 0.85, zenith: [20, 84, 166], mid: [54, 132, 204], horizon: [150, 202, 230], glow: [224, 236, 232], anti: [112, 176, 220], sun: [255, 250, 224], amount: [0.25, 0.15, 0.3] },
 ];
 
 function skyKeys(elev: number) {
@@ -99,7 +101,7 @@ export function hourlySky(elev: number): SkyPalette {
   const { a, b, t } = skyKeys(elev);
   const hex = (key: Exclude<keyof Key, 'at' | 'amount'>) =>
     '#' + lerp3(a[key], b[key], t).map(v => Math.round(v).toString(16).padStart(2, '0')).join('');
-  return { skyZenith: hex('zenith'), skyMid: hex('mid'), skyHorizon: hex('horizon'), skyGlow: hex('glow'), skyAnti: hex('anti') };
+  return { skyZenith: hex('zenith'), skyMid: hex('mid'), skyHorizon: hex('horizon'), skyGlow: hex('glow'), skyAnti: hex('anti'), skySun: hex('sun') };
 }
 
 /**
@@ -147,8 +149,8 @@ const lerp3 = (a: RGB, b: RGB, t: number): [number, number, number] => [a[0] + (
 export class PaintedSky {
   readonly uniforms = new Map<string, THREE.Uniform>([
     ['paintOn', new THREE.Uniform(0)], ['paintDay', new THREE.Uniform(1)], ['paintSingle', new THREE.Uniform(false)],
-    ...[...Object.values(SKY_UNIFORMS), 'paintSun'].map((k) => [k, new THREE.Uniform(new THREE.Color())] as [string, THREE.Uniform]),
-    ['paintAmount', new THREE.Uniform(new THREE.Vector3())],
+    ...Object.values(SKY_UNIFORMS).map((k) => [k, new THREE.Uniform(new THREE.Color())] as [string, THREE.Uniform]),
+    ['paintAmount', new THREE.Uniform(new THREE.Vector4())],
     ['skyBrush', new THREE.Uniform(brushTexture())],
     ['skyBrushwork', BRUSHWORK],
   ]);
@@ -169,7 +171,7 @@ export class PaintedSky {
    * through the tone curve at the exposure in use, so the screen shows these colours whatever it is); fading to the
    * physical sky (takram's) as it gets dark.
    */
-  update(on: boolean, elev: number, sunRadiance: number, solve: (target: THREE.Color, out: THREE.Color) => void) {
+  update(on: boolean, elev: number, sunOpacity: number, solve: (target: THREE.Color, out: THREE.Color) => void) {
     const u = this.uniforms;
     u.get('paintOn')!.value = on ? 1 : 0;
     if (!on) return;
@@ -179,7 +181,8 @@ export class PaintedSky {
       // The haze and twilight fill also read these colours. Solve the one swatch just once.
       const mid = u.get('paintMid')!.value;
       solve(this.targets.get('skyMid')!, mid);
-      for (const k of SKY_COLOURS) u.get(SKY_UNIFORMS[k])!.value.copy(mid);
+      for (const k of SKY_GRADIENT) u.get(SKY_UNIFORMS[k])!.value.copy(mid);
+      solve(this.targets.get('skySun')!, u.get('paintSun')!.value);
     } else {
       const fallback = this.targets.size ? undefined : hourlySky(elev);
       for (const k of SKY_COLOURS) {
@@ -188,9 +191,7 @@ export class PaintedSky {
       }
     }
     const m = lerp3(a.amount, b.amount, t);
-    (u.get('paintAmount')!.value as THREE.Vector3).set(m[0], m[1], m[2]);
-    // (The disc: far brighter than anything, for the bloom to find; as the sun's own light dims, so does it.)
-    (u.get('paintSun')!.value as THREE.Color).copy(u.get('paintGlow')!.value as THREE.Color).multiplyScalar(16 * sunRadiance);
+    (u.get('paintAmount')!.value as THREE.Vector4).set(m[0], m[1], m[2], sunOpacity);
     // (After dark the physical sky's, with its stars and moon.)
     u.get('paintDay')!.value = single ? 1 : THREE.MathUtils.smoothstep(elev, -0.16, -0.08);
   }
