@@ -25,8 +25,8 @@ describe('puffs', () => {
     expect(puffsOf(world.clouds)).toEqual(puffs);
   });
   test.each(['heap', 'streak'] as const)('a %s has a rolling underside through the middle of the cloud', shape => {
-    const h = shape === 'heap' ? 330 : 130;
-    const cloud = puffsOf([{ min: [-500, 0, -290], max: [500, h, 290], shape }]);
+    const h = shape === 'heap' ? 330 : 130, depth = 580;
+    const cloud = puffsOf([{ min: [-500, 0, -depth / 2], max: [500, h, depth / 2], shape }]);
     const f = bakePuffs(cloud, 6);
     // Look up through the central half of the footprint. Use the first
     // solid voxel so hidden overlaps cannot count as visible relief.
@@ -40,10 +40,27 @@ describe('puffs', () => {
       heights.push(f.min[1] + (j + 0.5) * (f.max[1] - f.min[1]) / f.ny);
     }
     // Discount the extremes so one low puff cannot pass on its own.
+    // A thin streak also needs relief relative to its width to read from below.
     heights.sort((a, b) => a - b);
     const trim = Math.floor(heights.length * 0.1);
     expect(heights[trim]).toBeLessThan(-0.16 * h);
-    expect(heights[heights.length - 1 - trim] - heights[trim]).toBeGreaterThan(0.12 * h);
+    expect(heights[heights.length - 1 - trim] - heights[trim]).toBeGreaterThan(Math.max(0.2 * h, 0.07 * depth));
+  });
+  test('the rider can reach the top of each current before entering its cloud', () => {
+    // The updraft caps come first. Intersect their actual lower curves
+    // at the end of the flight path, including the small overlapping curls.
+    let i = 0;
+    for (const [ci, updraft] of world.updrafts.entries()) {
+      const [x, y, z] = updraft.points.at(-1)!.pos;
+      let base = Infinity;
+      while (meta.cloud[i] === ci) {
+        const p = puffs[i++];
+        const h2 = 1 - ((x - p.x) / p.rx) ** 2 - ((z - p.z) / p.rz) ** 2;
+        if (h2 >= 0) base = Math.min(base, p.y - p.ry * Math.sqrt(h2));
+      }
+      expect(Number.isFinite(base)).toBe(true);
+      expect(base).toBeGreaterThan(y);
+    }
   });
   test('the cloud sea has low wind-stretched banks and groups of high crests', () => {
     const banks = world.clouds.filter(c => c.shape === 'sea');

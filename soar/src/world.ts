@@ -466,7 +466,8 @@ function cloudsOver(seed: number, size: number, caps: { pos: Vec3; radius: numbe
     const span = radius * range(3.4, 6.7);
     const depth = span * range(0.5, 0.89), across = rnd() < 0.35;
     const height = span * range(0.19, 0.51);
-    cloud(x, y + 20 + 0.2 * height, z, across ? depth : span, height, across ? span : depth);
+    const clearance = 20 + 0.33 * Math.max(height, depth / 2);
+    cloud(x, y + clearance, z, across ? depth : span, height, across ? span : depth);
   }
 
   // Leave air between the taller cumulus. Some build up from the sea, others

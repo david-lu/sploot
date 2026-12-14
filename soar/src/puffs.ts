@@ -13,8 +13,8 @@ export interface Card {
 export interface PuffMeta { cloud: number[]; form: number[] }
 
 /**
- * Build the silhouette at three scales. A long low base carries overlapping
- * shoulders and an off-centre crown. Smaller folds grow out of those volumes.
+ * Build the silhouette at three scales. Overlapping rolls carry the shoulders
+ * and an off-centre crown. Smaller folds grow out of those volumes.
  * All three scales share one lighting form and feed the same shadow field.
  */
 export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], meta?: PuffMeta): Puff[] {
@@ -51,34 +51,17 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
         rx: a * (a >= c ? ru : rv), ry: h * ry, rz: c * (a >= c ? rv : ru),
       });
 
-    // Limit the depth of the folds on tall columns. Let thin high streaks
-    // undulate a little more in proportion to their height.
-    const depth = Math.min(streak ? 1.4 : 1, 0.72 * long / h, 460 / h);
-    const folds = (p: Puff, count: number, kind: 'shoulder' | 'fine' | 'skirt' = 'shoulder') => {
+    const folds = (p: Puff, count: number, kind: 'shoulder' | 'fine' | 'skirt' = 'shoulder', start = rnd() * Math.PI * 2) => {
       const fine = kind !== 'shoulder';
-      const start = rnd() * Math.PI * 2;
       for (let i = 0; i < count; i++) {
         const angle = start + i * 2.4 + range(-0.35, 0.35);
         const dx = Math.cos(angle), dz = Math.sin(angle);
-        const up = range(fine ? -0.34 : -0.14, 0.98), side = Math.sqrt(1 - up * up);
+        const up = range(fine ? -0.34 : -0.14, 0.98);
+        const side = Math.sqrt(1 - up * up);
         // Let the smaller scallops push out further, leaving an irregular
         // fringe of little sunlit lobes around each broad shoulder.
         const reach = fine ? range(0.89, 0.99) : range(0.79, 0.95);
         const k = fine ? range(0.22, 0.46) : range(0.26, 0.49);
-        // The inward folds of the skirt would be buried in the core.
-        // Give them room below it as overlapping, unevenly spaced billows.
-        if (kind === 'skirt' && dx * (p.x - cx) / a + dz * (p.z - cz) / c < -0.32) {
-          const inset = 0.26 + 0.12 * up;
-          add({
-            x: cx + 0.76 * (p.x - cx) + inset * a * dx,
-            y: floor + 0.08 * h,
-            z: cz + 0.76 * (p.z - cz) + inset * c * dz,
-            rx: 0.72 * k * a, ry: h * (0.08 + depth * (0.88 * k - 0.1)), rz: 0.78 * k * c,
-          });
-          continue;
-        }
-        // Keep the outside scallops anchored in their parent. On the rim
-        // they curl down around its edge, leaving the same outline from above.
         const lift = kind === 'skirt' ? -Math.abs(up) : up;
         const rx = k * p.rx, ry = k * Math.min(p.ry, Math.max(p.rx, p.rz)), rz = k * p.rz;
         const q = add({
@@ -106,16 +89,30 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
       }
       continue;
     }
+    // A shallow cloud still needs rounded folds across its short axis.
+    // Limit their depth on narrow columns and very tall thunderheads.
+    const relief = Math.min(245, 0.33 * long, 0.72 * h, 0.42 * Math.max(h, Math.min(a, c))) / h;
     for (let i = 0; i < 8; i++) {
       const t = (i + rnd()) * Math.PI / 4;
       const p = mass(0.68 * Math.cos(t), range(0.09, 0.2), 0.64 * Math.sin(t),
         range(0.24, 0.39), range(0.11, 0.22), range(0.22, 0.42));
-      const drop = range(-0.04, 0.16) * depth;
+      const drop = range(0.01, 0.53) * relief;
       if (sea) continue;
-      // Vary the lower edge while keeping the top of each rim puff in place.
-      p.y -= drop * h * 0.5;
+      // Keep the rim anchored in the core as its lower edge rolls down.
+      p.y = Math.max(floor + 0.08 * h, p.y - drop * h * 0.5);
       p.ry += drop * h * 0.5;
-      folds(p, 5, 'skirt');
+      const turn = rnd() * Math.PI * 2;
+      folds(p, 2, 'skirt', turn);
+
+      // Stagger two rows of rolls beneath the core. Vary the drop separately
+      // from the width so the troughs cross the middle at different angles.
+      const u = (i % 4 - 1.5) * 0.34 + range(-0.12, 0.12);
+      const v = (i < 4 ? -1 : 1) * range(0.04, 0.42);
+      const width = range(0.23, 0.39);
+      const hang = relief * range(0.23, 1) * (1 - 0.5 * u);
+      const mid = Math.max(0.01, 0.14 - 0.5 * hang);
+      const roll = mass(u, mid, v, width, mid + hang, 1.16 * width);
+      folds(roll, 2, 'skirt', turn + Math.PI);
     }
 
     // Let the downwind end trail off in overlapping, low billows.

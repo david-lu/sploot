@@ -674,9 +674,29 @@
   const marks = differences(bank, brushedBank, 0, 3);
   const tracks = marks > 100 && tremor < 15 && slide < 40 && gl.getError() === gl.NO_ERROR;
   output.textContent += `watercolour in motion  ${tracks ? 'PASS' : 'FAIL'}  ${marks} marks, ${tremor} changed pixels, ${slide} after pan\n`;
-  // Look for an edge wash between opaque layers. Exclude even the
-  // neighbourhood of open sky, with the fold wash switched off.
-  camera.position.set(3500, 1180, 760);
+  // Look up through the middle of the bank. Classify the folds before
+  // any paint, then vary only the texture carried by reflected light.
+  {
+    camera.position.set(3500, 450, 120);
+    camera.lookAt(3500, 1100, 0);
+    picture.clouds.setWatercolour(0, 0, 0);
+    picture.clouds.textureStrength = 0;
+    bounce(1.5, 0);
+    const clean = bankFrame();
+    picture.clouds.textureStrength = 2;
+    const plain = bankFrame();
+    bounce(1.5, 1);
+    const textured = bankFrame();
+    const marks = brushChange(textured, clean, 4);
+    const changed = differences(plain, textured, 0, 1);
+    const confined = marks.flats > 100 && marks.edges > 100 && !marks.leaks && changed > 10;
+    output.textContent += `bounce on lower folds  ${confined ? 'PASS' : 'FAIL'}  ${changed} changed pixels, ${marks.leaks} leaks in ${marks.flats} smooth pixels, ${marks.edges} at transitions\n`;
+    picture.clouds.textureStrength = 1;
+    bounce(CLEAR.cloudBounceAmount);
+  }
+  // Look up past the lower rolls at the bank behind them. Exclude even
+  // the neighbourhood of open sky, with the fold wash switched off.
+  camera.position.set(3500, 1040, 760);
   camera.lookAt(3500, 1280, 0);
   picture.clouds.setWatercolour(0, 0, 0);
   const plainLayers = bankFrame();
