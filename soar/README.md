@@ -332,7 +332,9 @@ Select a preset to adopt the new lighting and mist.
   - **Watercolour shadows** is on by default for both characters and buildings. **Shadow wash strength**
     controls how far pigment spreads at the edge (0–200%, initially 80%). **Dab size** changes the
     diameter of the marks (25–400%, initially 100%). **Dab softness** blends the rims of neighbouring
-    dabs (0–100%, initially 65%). Turn off the wash to keep the settings and see the smooth shadow.
+    dabs (0–100%, initially 65%). **Dab variation** (0–100%, initially 90%) groups the marks into
+    irregular clusters with broader pools between them. At 0% the spacing stays regular.
+    Turn off the wash to keep the settings and see the smooth shadow.
     The cloud watercolour controls work independently.
   - **Sun intensity** sets direct light on buildings, characters and haze from 0 to 200% (123% in Clear day).
     The exposure meter and cloud palette stay fixed. **Cloud shadow strength** sets how much of the

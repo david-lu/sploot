@@ -128,6 +128,7 @@ export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, p
 const CONCRETE_PAINT = /* glsl */ `
   float paintDetail = 1.0;
   float polish = 0.5;
+  float bareConcrete = 1.0;
   if (paintConcrete) {
     // Skew the broad shapes across the floors.
     vec3 q = (vWash + vWash.yzx * vec3(0.14, -0.27, 0.33)) / ${WASH_SIZE}.0;
@@ -193,20 +194,36 @@ const CONCRETE_PAINT = /* glsl */ `
     vec3 p = vConcrete.xyz;
     vec2 along = vec2(p.x - p.z + p.y, 0.57 * p.x + p.z - 0.22 * p.y);
     vec2 dx = dFdx(along), dy = dFdy(along);
+    // The roof gives even small gardens a few changes of colour. World
+    // position breaks up long stretches and varies repeated building models.
+    vec3 patchUV = vec3(vFacade.x, vShelter.y, vFacade.y) * 0.11 + p * 0.0026;
+    patchUV += patchUV.zxy * vec3(0.21, -0.37, 0.29);
+    vec3 patchX = dFdx(patchUV), patchY = dFdy(patchUV);
     if ((roof.r > 0.0 && depth < 0.36) || (canopy.r > 0.0 && gap < 0.045)) {
-      // Sweep the sky brushes across the slab and down the walls. Shorter
-      // strokes pick up light and break the margin.
-      vec2 fine = vec2(0.47, 0.39);
-      vec2 wash = textureGrad(skyBrush, along * 0.16, dx * 0.16, dy * 0.16).rg - 0.5;
-      vec2 dabs = textureGrad(skyBrush, along * fine + 0.1 * wash, dx * fine, dy * fine).rg - 0.5;
-      vec2 pigment = (wash + 0.72 * dabs) * brushwork;
-      float pool = roof.r + 0.58 * pigment.g + 0.24 * pigment.r;
+      // Warp the strokes with the broad wash. Turn the second brush across
+      // the first and let its fine marks recede as the camera climbs.
+      vec2 drift = textureGrad(washField, patchUV, patchX, patchY).rg - 0.5;
+      vec2 wash = textureGrad(skyBrush, 0.115 * along + 0.68 * drift, 0.115 * dx, 0.115 * dy).rg - 0.5;
+      float closeUp = 1.0 - smoothstep(12.0, 65.0, length(vViewPosition));
+      vec2 pigment = 0.48 * wash;
+      if (closeUp > 0.0) {
+        mat2 turn = mat2(0.27, 0.17, -0.21, 0.31);
+        vec2 dabs = textureGrad(skyBrush, turn * along - drift.yx + 0.11 * wash, turn * dx, turn * dy).rg - 0.5;
+        pigment += closeUp * (0.24 * wash + 0.43 * dabs);
+      }
+      pigment *= brushwork;
+      float pool = roof.r + 0.58 * pigment.g + 0.24 * pigment.r
+                 + 0.48 * drift.g * (1.0 - smoothstep(0.12, 0.36, roof.r));
       float reach = 0.017 + 0.23 * max(0.0, pool - 0.25);
       float cover = smoothstep(0.055, 0.41, pool) * smoothstep(0.0, 0.15, roof.r)
                   * (1.0 - smoothstep(0.0, reach, depth));
-      vec3 moss = foliage(vShelter.xz, pigment.g, clamp(0.61 + 0.95 * pigment.r, 0.2, 1.0));
+      vec3 moss = foliage(vShelter.xz + 0.095 * drift, pigment.g + 0.5 * drift.g,
+                          clamp(0.61 + 0.44 * drift.r + 0.82 * pigment.r, 0.2, 1.0));
       diffuseColor.rgb = mix(diffuseColor.rgb, moss, cover);
-      polish *= 1.0 - cover;
+      // Lose the concrete relief under moss. End both the broad reflection
+      // and the sharp glint in the thin outer fringe of the wash.
+      paintDetail *= 1.0 - cover;
+      bareConcrete = 1.0 - smoothstep(0.0, 0.18, cover);
       // Project the canopy toward the sun for a soft contact shadow.
       float contact = smoothstep(0.08, 0.8, canopy.r + 0.32 * pigment.g)
                     * (1.0 - smoothstep(0.015, 0.045, gap));

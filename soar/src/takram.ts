@@ -47,9 +47,17 @@ export function createRenderer() {
         #ifdef SOAR_CAST_RECEIVER
           directionalLightShadow.shadowIntensity = 1.0;
         #endif
-        soarVisibility = (directLight.visible && receiveShadow) ? ${call} : 1.0;
+        soarVisibility = (directLight.visible && receiveShadow && soarCascade > 0.0) ? ${call} : 1.0;
         soarReach = soarShadowEdge(vDirectionalShadowCoord[ i ], vSoarShadowEye[ i ]);
         #ifdef SOAR_CAST_RECEIVER
+          #if defined(SHADOWMAP_TYPE_PCF) && UNROLLED_LOOP_INDEX == 1
+            // Resolve stair steps only in the close map. A wider filter
+            // on the city-wide map can reach metres beyond an opening.
+            if (soarVisibility > 0.0 && soarVisibility < 1.0) {
+              soarVisibility = soarSmoothEdge(directionalShadowMap[ i ], directionalLightShadow.shadowMapSize,
+                vDirectionalShadowCoord[ i ], directionalLightShadow.shadowBias, soarVisibility);
+            }
+          #endif
           // Count only partially covered filter footprints. The map's
           // distance fade and cascade blend aren't shadow boundaries.
           soarCast += (1.0 - soarVisibility) * soarCascade * soarReach;
@@ -65,6 +73,28 @@ export function createRenderer() {
     THREE.ShaderChunk.shadowmap_pars_fragment += `
       #if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
         varying vec2 vSoarShadowEye[ NUM_DIR_LIGHT_SHADOWS ];
+        #if defined(SOAR_CAST_RECEIVER) && defined(SHADOWMAP_TYPE_PCF) && NUM_DIR_LIGHT_SHADOWS > 1
+          // A separable 1,2,3,2,1 tent with bilinear pairs. A narrower
+          // ramp restores edge contrast after averaging across the grid.
+          float soarSmoothEdge(highp sampler2DShadow map, vec2 size, vec4 coord, float bias, float lit) {
+            vec3 sc = coord.xyz / coord.w;
+            #ifdef USE_REVERSED_DEPTH_BUFFER
+              sc.z -= bias;
+            #else
+              sc.z += bias;
+            #endif
+            vec2 texel = sc.xy * size, f = fract(texel - 0.5);
+            vec3 wx = vec3(3.0 - 2.0 * f.x, 5.0, 1.0 + 2.0 * f.x);
+            vec3 wy = vec3(3.0 - 2.0 * f.y, 5.0, 1.0 + 2.0 * f.y);
+            vec3 offsets = vec3(-2.0, 0.0, 2.0);
+            vec3 u = (texel.x - f.x + offsets + vec3(2.0 - f.x, 2.0 + f.x, f.x) / wx) / size.x;
+            vec3 v = (texel.y - f.y + offsets + vec3(2.0 - f.y, 2.0 + f.y, f.y) / wy) / size.y;
+            float sum = 0.0;
+            for (int y = 0; y < 3; ++y) for (int x = 0; x < 3; ++x)
+              sum += wx[x] * wy[y] * texture(map, vec3(u[x], v[y], sc.z));
+            return mix(lit, smoothstep(0.115, 0.885, sum / 81.0), smoothstep(0.0, 0.10, min(lit, 1.0 - lit)));
+          }
+        #endif
         // (The camera is never more than a sixteenth of the map's width, each way, from its middle: within 0.86 of
         // half its width from the camera is always inside it.)
         float soarShadowEdge( vec4 c, vec2 eye ) { return 1.0 - smoothstep( 0.55, 0.86, length( c.xy / c.w - eye ) * 2.0 ); }
@@ -382,7 +412,7 @@ export class Picture {
     this.clouds.uniforms.get('skyHazeMix')!.value = look.skyHazeMix;
     this.hazeLiftLimit.value = look.hazeLiftLimit;
     SHADOW_UNIFORMS.shadowBrushAmount.value = look.shadowBrush ? look.shadowBrushAmount : 0;
-    for (const key of ['shadowBrushSize', 'shadowBrushSoft', 'buildingSpecular', 'distantSunlight', 'localShadowDepth', 'localShadowStart', 'lightSkyFade', 'skyShadowContrast', 'skyShadowFill'] as const) {
+    for (const key of ['shadowBrushSize', 'shadowBrushSoft', 'shadowBrushVariation', 'buildingSpecular', 'distantSunlight', 'localShadowDepth', 'localShadowStart', 'lightSkyFade', 'skyShadowContrast', 'skyShadowFill'] as const) {
       SHADOW_UNIFORMS[key].value = look[key];
     }
   }

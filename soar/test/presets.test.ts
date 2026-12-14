@@ -11,7 +11,7 @@ import {
 
 describe('painted presets', () => {
   const textureDefaults = {
-    shadowBrush: true, shadowBrushAmount: 0.8, shadowBrushSize: 1, shadowBrushSoft: 0.65,
+    shadowBrush: true, shadowBrushAmount: 0.8, shadowBrushSize: 1, shadowBrushSoft: 0.65, shadowBrushVariation: 0.9,
     cloudTextureStrength: 1, cloudTextureSize: 1, cloudWatercolour: true,
     cloudEdgeWash: 1, cloudBleed: 0.07, cloudBleedJitter: 0.55, cloudFoldWash: 0.58,
     cloudEdgeTextureSize: 1.12, cloudEdgeSizeJitter: 1, cloudEdgeBlur: 0.12, cloudEdgeBlurJitter: 0.36, cloudWashVariation: 0.86,
@@ -53,7 +53,7 @@ describe('painted presets', () => {
     upgradeLighting(custom);
     expect(custom).toMatchObject({ shadowStrength: 0.85, localShadowDepth: 0.7, shadowBrush: true });
 
-    const edits = { shadowBrush: false, shadowBrushAmount: 0, shadowBrushSize: 2.5, shadowBrushSoft: 0 };
+    const edits = { shadowBrush: false, shadowBrushAmount: 0, shadowBrushSize: 2.5, shadowBrushSoft: 0, shadowBrushVariation: 0 };
     const options = { ...CLEAR, cloudPalette: 'Clear day', cloudRev: PALETTE_REV, customHaze: null, ...edits };
     upgradeLighting(options);
     expect(options).toMatchObject(edits);

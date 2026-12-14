@@ -11,6 +11,7 @@ export const LIGHT_KNOBS: Record<Control, string> = {
   shadowBrushAmount: 'Shadow wash strength',
   shadowBrushSize: 'Dab size',
   shadowBrushSoft: 'Dab softness',
+  shadowBrushVariation: 'Dab variation',
   cloudShadowStrength: 'Cloud shadow strength',
   cloudShadeMix: 'Cloud colour in shadows',
   localShadowDepth: 'Local shadow depth',
@@ -44,6 +45,7 @@ export function lightPanel(panel: Panel, options: Look & { cloudPalette: string 
   const amount = slider('shadowBrushAmount', 'How far pigment spreads across the edge. Picture → Brushwork scales the wash. Lighting → Shadow strength controls darkness.', 200);
   const size = slider('shadowBrushSize', 'Size of each pool of pigment. Lower values give smaller dabs.', 400);
   const soft = slider('shadowBrushSoft', 'Blend the rims of neighbouring dabs. Raise this for a wetter, softer edge.');
+  const variation = slider('shadowBrushVariation', 'Group small dabs into clusters with larger pools and quieter stretches between them. At 0% the spacing stays regular.');
   const clouds = slider('cloudShadowStrength', 'How much sunlight clouds block on surfaces and in the air. Skylight still fills the haze.');
   slider('cloudShadeMix', 'Pull shaded walls and cast shadows toward the cloud shadow colours while keeping their brightness. At 0% the colours are independent.');
   slider('localShadowDepth', 'Adds contrast to local shadows. At 0% they keep their natural depth. Use Local shadow opacity in Sky to fade them out.');
@@ -80,7 +82,7 @@ export function lightPanel(panel: Panel, options: Look & { cloudPalette: string 
     clouds.disabled = !options.shadows || options.shadowStrength === 0;
     brush.disabled = clouds.disabled || options.brushwork === 0;
     amount.disabled = brush.disabled || !options.shadowBrush;
-    size.disabled = soft.disabled = amount.disabled || options.shadowBrushAmount === 0;
+    size.disabled = soft.disabled = variation.disabled = amount.disabled || options.shadowBrushAmount === 0;
     distant.disabled = options.sunIntensity === 0;
     specular.disabled = options.sunIntensity === 0 || options.sunHeight <= 0;
     haze.disabled = options.hazeShadows === 0;

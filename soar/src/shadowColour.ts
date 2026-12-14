@@ -5,7 +5,7 @@ import { PAINTED_SKY_GLSL, type PaintedSky } from './paintsky';
 
 export const SHADOW_FROM = 60;
 export const SHADOW_BRUSH = {
-  shadowBrush: true, shadowBrushAmount: 0.8, shadowBrushSize: 1, shadowBrushSoft: 0.65,
+  shadowBrush: true, shadowBrushAmount: 0.8, shadowBrushSize: 1, shadowBrushSoft: 0.65, shadowBrushVariation: 0.9,
 };
 // Previous renderer values, also used for scenes saved before these controls existed.
 export const LIGHT_AND_SHADE = {
@@ -27,6 +27,7 @@ export const SHADOW_UNIFORMS = {
   shadowBrushAmount: new THREE.Uniform(SHADOW_BRUSH.shadowBrushAmount),
   shadowBrushSize: new THREE.Uniform(SHADOW_BRUSH.shadowBrushSize),
   shadowBrushSoft: new THREE.Uniform(SHADOW_BRUSH.shadowBrushSoft),
+  shadowBrushVariation: new THREE.Uniform(SHADOW_BRUSH.shadowBrushVariation),
   tPlayer: new THREE.Uniform<THREE.DepthTexture | null>(null),
   playerViewProj: new THREE.Uniform(new THREE.Matrix4()), playerOn: new THREE.Uniform(0),
   playerBias: new THREE.Uniform(0.0004), sunShare: new THREE.Uniform(0),
@@ -168,14 +169,27 @@ const SUN_REFLECTION_GLSL = /* glsl */ `
 const CAST_GLSL = /* glsl */ `
   uniform highp sampler3D tDabs;
   uniform float castStrength, shadowBrushwork, shadowBrushAmount, shadowBrushSize, shadowBrushSoft;
+  uniform float shadowBrushVariation;
   // Cut through the same volume of round, drying dabs as the clouds.
   // A second, thinner wash breaks up the rims without directional grain.
   float shadowWash(vec3 p, float footprint) {
     float texels = footprint * float(textureSize(tDabs, 0).x);
     float lod = log2(max(1.0, texels) + 2.0 * shadowBrushSoft * shadowBrushSoft);
+    // Bend the spacing in all three directions. A bounded offset keeps
+    // dabs continuous around corners, even kilometres from the origin.
+    float variation = shadowBrushVariation;
+    vec3 swell = sin(p * vec3(2.9, 2.1, 2.6) + p.zxy * 1.43 - p.yzx * 0.93);
+    vec3 wet = sin(p * 4.7 + p.yzx * 2.83 + p.zxy * 1.72 + swell);
+    float load = smoothstep(-0.55, 0.55, dot(wet, vec3(0.56, -0.47, 0.51)));
+    p += variation * 0.21 * swell;
     float pool = textureLod(tDabs, p, lod).r;
     float drop = textureLod(tDabs, p.zxy * 2.0 + 0.37, lod + 0.8).r;
-    return mix(pool, drop, 0.28) - 0.5;
+    // Let clusters of little drops give way to broad patches of pigment
+    // and quieter stretches. Only the shadow boundary sees this wash.
+    float bloom = textureLod(tDabs, p.yzx * 0.39 + 0.19, max(0.0, lod - 0.6)).r;
+    float pigment = mix(pool, drop, 0.28);
+    pigment = mix(pigment, bloom, variation * mix(0.85, 0.18, load));
+    return (pigment - 0.5) * mix(1.0, 0.62 + 0.94 * load, variation);
   }
   float brushedCast(float cover, float boundary, vec3 p, float farMix) {
     float amount = shadowBrushwork * shadowBrushAmount * smoothstep(0.0, 0.08, boundary);
@@ -263,7 +277,11 @@ export function surfaceShadows(shader: THREE.WebGLProgramParametersWithUniforms)
       blocked = mix(blocked, 1.0, soarCast);
       float exposureToSun = (1.0 - shelter) * (1.0 - soarCast);
       vec3 reflection = vec3(0.0);
-      if (buildingSpecular > 0.0 && exposureToSun > 0.0) {
+      float reflectionStrength = buildingSpecular;
+      #ifdef CITY_CONCRETE
+        reflectionStrength *= bareConcrete;
+      #endif
+      if (reflectionStrength > 0.0 && exposureToSun > 0.0) {
         vec3 n = geometryNormal;
         #ifdef USE_NORMALMAP
           // Fine relief should break the sheen without scattering it into sparks.
@@ -272,7 +290,7 @@ export function surfaceShadows(shader: THREE.WebGLProgramParametersWithUniforms)
         #ifndef CITY_CONCRETE
           float polish = 0.25;
         #endif
-        reflection = buildingSpecular * sunReflection(n * mat3(viewMatrix),
+        reflection = reflectionStrength * sunReflection(n * mat3(viewMatrix),
           geometryViewDir * mat3(viewMatrix), directionalLights[0].color, polish);
       }
       vec3 fromEye = -vViewPosition * mat3(viewMatrix);

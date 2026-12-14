@@ -816,23 +816,26 @@
         }
         const smooth = brush({ shadowBrush: false }), painted = brush({});
         const large = brush({ shadowBrushSize: 3 }), hard = brush({ shadowBrushSoft: 0 });
+        const regular = brush({ shadowBrushVariation: 0 }), varied = brush({ shadowBrushVariation: 1 });
         const zero = brush({ shadowBrushAmount: 0 });
         const saved = BRUSHWORK.value;
         BRUSHWORK.value = 0;
         const muted = brush({});
         BRUSHWORK.value = saved;
-        let edge = 0, flat = 0, size = 0, soft = 0, off = 0;
+        let edge = 0, flat = 0, size = 0, soft = 0, variation = 0, off = 0;
         for (let y = 60; y < 140; y++) for (let x = 153; x < 174; x++) {
           const i = (x + y * 320) * 4;
           const delta = Math.abs(painted[i] - smooth[i]);
-          if (Math.abs(y - 100) < 8 || Math.abs(y - 100) > 27) flat = Math.max(flat, delta);
+          const change = Math.abs(varied[i] - regular[i]);
+          if (Math.abs(y - 100) < 8 || Math.abs(y - 100) > 27) flat = Math.max(flat, delta, change);
           else if (delta > 2) edge++;
+          if (change > 2) variation++;
           if (Math.abs(large[i] - painted[i]) > 2) size++;
           if (Math.abs(hard[i] - painted[i]) > 2) soft++;
           off = Math.max(off, Math.abs(zero[i] - smooth[i]), Math.abs(muted[i] - smooth[i]));
         }
-        const pass = Math.min(edge, size, soft) > 8 && flat < 2 && off < 2;
-        output.textContent += `${pass ? 'PASS' : 'FAIL'}  ${moving ? 'player' : 'building'} shadow brush, size, softness, flat and off  ${[edge, size, soft, flat, off]}\n`;
+        const pass = Math.min(edge, size, soft, variation) > 8 && flat < 2 && off < 2;
+        output.textContent += `${pass ? 'PASS' : 'FAIL'}  ${moving ? 'player' : 'building'} shadow brush, size, softness, variation, flat and off  ${[edge, size, soft, variation, flat, off]}\n`;
       }
     }
     sun.shadow.intensity = 0;
@@ -1022,17 +1025,23 @@
     camera.up.set(0, 0, -1);
     camera.lookAt(0, 0, 0);
     frameRoof(4);
-    Object.assign(sun.shadow.camera, { left: -9, right: 9, top: 9, bottom: -9, near: -1500, far: 1500 });
-    sun.shadow.camera.updateProjectionMatrix();
-    Object.assign(sun.shadow, NEAR_SHADOW_FILTER);
-    const steps = new City([new THREE.DirectionalLight(), sun]);
+    const near = new THREE.DirectionalLight();
+    near.castShadow = true;
+    Object.assign(near.shadow.camera, { left: -9, right: 9, top: 9, bottom: -9, near: -1500, far: 1500 });
+    near.shadow.camera.updateProjectionMatrix();
+    Object.assign(near.shadow, NEAR_SHADOW_FILTER);
+    const steps = new City([sun, near]);
     const step = new THREE.InstancedMesh(new THREE.BoxGeometry(2, 0.17, 3), roof.material, 1);
     step.userData.unpack = new THREE.Matrix4();
     const centre = new THREE.Vector3(1, 0.085, 0);
     steps.shadowMesh(step, [{ centre, reach: 2, matrix: new THREE.Matrix4().setPosition(centre) }], 1);
-    scene.add(steps.group);
+    scene.add(near, near.target, steps.group);
     for (const name of ['Clear day', 'Golden hour']) {
       useLook(SKIES[name]);
+      near.position.copy(sun.position);
+      near.color.copy(sun.color);
+      near.intensity = sun.intensity;
+      near.shadow.intensity = sun.shadow.intensity;
       steps.group.visible = false;
       picture.shadowsStale = true;
       const plain = frame(false, false);
@@ -1047,6 +1056,26 @@
       }
       const pass = contact > 15 && outside < 2;
       output.textContent += `${pass ? 'PASS' : 'FAIL'}  ${name} step shadow at contact and outside  ${contact}, ${outside}\n`;
+      if (name === 'Clear day') {
+        // At 62.5 px/m, a 96% dab texture repeats every 40 pixels.
+        // Compare the wash alone along the straight part of the step.
+        const preset = { ...SKIES[name], shadowBrushSize: 0.96 };
+        picture.setLightAndShade({ ...preset, shadowBrush: false });
+        const bare = frame(false, false);
+        function difference(look) {
+          picture.setLightAndShade(look);
+          const edge = frame(false, false);
+          let delta = 0;
+          for (let y = 40; y < 120; y++) for (let x = 140; x < 160; x++) {
+            const i = (y * 320 + x) * 4, j = i + 40 * 320 * 4;
+            delta += Math.abs((edge[i] - bare[i]) - (edge[j] - bare[j]));
+          }
+          return delta;
+        }
+        const regular = difference({ ...preset, shadowBrushVariation: 0 }), varied = difference(preset);
+        const broken = varied > 2 * regular + 80;
+        output.textContent += `${broken ? 'PASS' : 'FAIL'}  step wash breaks the tile repeat (regular, default)  ${regular}, ${varied}\n`;
+      }
     }
   }
   // Both towers are behind the camera. Only the first intersects the small
@@ -1126,6 +1155,42 @@
     const layers = stable < 0.1 && close > 1 && halfway > 0.2 * close && halfway < 0.8 * close
       && changedPaint > 3 && unpainted < 0.1 && gl.getError() === gl.NO_ERROR;
     output.textContent += `${layers ? 'PASS' : 'FAIL'}  wall wash, detail fade and original map  ${[stable, halfway, close, changedPaint, unpainted].map(v => v.toFixed(2)).join(' / ')}\n`;
+
+    // Look straight down the reflection of an overhead sun. Compare the
+    // same slab with the garden off and on, beyond the reach of the plants.
+    world.clear();
+    world.add(buildings.group, new THREE.LightProbe(), new THREE.DirectionalLight(0xffffff, Math.PI));
+    skySun.set(0, 1, 0);
+    view.position.set(0, 250, 100);
+    view.up.set(0, 0, -1);
+    view.lookAt(0, 160, 100);
+    view.updateMatrixWorld();
+    buildings.setPainted(true);
+    buildings.paint.washStrength.value = 1;
+    buildings.update(view.position, 7000, 1, 1, view, 0);
+    function roofLight(gardens, buildingSpecular) {
+      buildings.paint.gardens.value = gardens;
+      picture.setLightAndShade({ ...LIGHT_AND_SHADE, buildingSpecular });
+      renderer.clear();
+      renderer.render(world, view);
+      const pixels = new Uint8Array(128 * 128 * 4);
+      renderer.readRenderTargetPixels(target, 0, 0, 128, 128, pixels);
+      return pixels;
+    }
+    const stone = roofLight(false, 0), bright = roofLight(false, 2);
+    const garden = roofLight(true, 0), highlights = roofLight(true, 2);
+    let mossPixels = 0, shinyStone = 0, strongest = 0;
+    for (let i = 0; i < garden.length; i += 4) {
+      if (bright[i] - stone[i] < 8) continue;
+      const gain = highlights[i] - garden[i];
+      if (garden[i] === stone[i] && gain >= 8) shinyStone++;
+      if (garden[i + 1] > garden[i] * 1.25 && stone[i] - garden[i] > 12) {
+        mossPixels++;
+        strongest = Math.max(strongest, gain);
+      }
+    }
+    const matte = mossPixels > 100 && shinyStone > 100 && strongest === 0 && gl.getError() === gl.NO_ERROR;
+    output.textContent += `${matte ? 'PASS' : 'FAIL'}  matte moss, reflective stone, peak moss gain  ${mossPixels}, ${shinyStone}, ${strongest}\n`;
     renderer.setRenderTarget(null);
     target.dispose();
   }
