@@ -5,6 +5,48 @@ import { gardenMap } from './garden';
 // levels of detail. The supplied models are roughly 15 m wide and up to 96 m tall.
 const WIDTH = 48, HEIGHT = 160, RADIUS = 3;
 
+// GBA hold the nearest perpendicular surfaces. Offsets from the cell centre
+// retain sub-cell precision at the base of a wall. Zero means open space.
+export const CELL_STEPS = 16;
+const REACH = 127 / CELL_STEPS;
+const dimensions = [WIDTH, HEIGHT, WIDTH], strides = [1, WIDTH, WIDTH * HEIGHT];
+
+/** Project a wall or slab along its normal. Record the location of the
+ * nearest face along each column, including intersections without a shared
+ * mesh edge. Sloping rubble retains the screen-space contact shading. */
+function projectFace(data: Uint8Array, a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3,
+                     axis: number, aligned: boolean, top?: Float32Array) {
+  const u = (axis + 1) % 3, v = (axis + 2) % 3;
+  const x = a.getComponent(u), y = a.getComponent(v), h = a.getComponent(axis);
+  const bx = b.getComponent(u) - x, by = b.getComponent(v) - y, bh = b.getComponent(axis) - h;
+  const cx = c.getComponent(u) - x, cy = c.getComponent(v) - y, ch = c.getComponent(axis) - h;
+  const det = bx * cy - by * cx;
+  if (Math.abs(det) < 1e-6) return;
+  const x0 = Math.max(0, Math.floor(x + Math.min(0, bx, cx)));
+  const x1 = Math.min(dimensions[u], Math.ceil(x + Math.max(0, bx, cx)));
+  const y0 = Math.max(0, Math.floor(y + Math.min(0, by, cy)));
+  const y1 = Math.min(dimensions[v], Math.ceil(y + Math.max(0, by, cy)));
+  for (let j = y0; j < y1; j++) for (let i = x0; i < x1; i++) {
+    const dx = i + 0.5 - x, dy = j + 0.5 - y;
+    const s = (dx * cy - dy * cx) / det, t = (dy * bx - dx * by) / det;
+    if (s < -1e-5 || t < -1e-5 || s + t > 1.00001) continue;
+    const height = h + s * bh + t * ch;
+    // When projecting onto XZ, u is Z and v is X. Include sloping roofs
+    // in the shelter and garden height even if they cannot form a wash.
+    if (top) top[j + i * WIDTH] = Math.max(top[j + i * WIDTH], height);
+    if (!aligned) continue;
+    const plane = height - 0.5;
+    const start = Math.max(0, Math.ceil(plane - REACH));
+    const end = Math.min(dimensions[axis] - 1, Math.floor(plane + REACH));
+    const row = i * strides[u] + j * strides[v];
+    for (let k = start; k <= end; k++) {
+      const at = 4 * (row + k * strides[axis]) + 1 + axis;
+      const offset = Math.round((plane - k) * CELL_STEPS);
+      if (Math.abs(offset) < Math.abs(data[at] - 128)) data[at] = 128 + offset;
+    }
+  }
+}
+
 export interface Shelter { texture: THREE.Data3DTexture; toUV: THREE.Matrix4; garden: ReturnType<typeof gardenMap> }
 
 /** Project the solid triangles from above. Leave missing slabs and light wells open. */
@@ -17,29 +59,21 @@ export function buildingShelter(mesh: THREE.Mesh): Shelter {
     .multiply(new THREE.Matrix4().makeTranslation(-box.min.x, -box.min.y, -box.min.z));
   const transform = new THREE.Matrix4().makeScale(WIDTH, HEIGHT, WIDTH).multiply(toUV).multiply(mesh.matrixWorld);
   const top = new Float32Array(WIDTH * WIDTH);
+  const data = new Uint8Array(WIDTH * WIDTH * HEIGHT * 4);
+  const ab = new THREE.Vector3(), ac = new THREE.Vector3();
   const point = (v: THREE.Vector3, i: number) => v.fromBufferAttribute(position, index ? index.getX(i) : i).applyMatrix4(transform);
   const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
   for (let t = 0; t < (index ? index.count : position.count); t += 3) {
     point(a, t); point(b, t + 1); point(c, t + 2);
-    const det = (b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x);
-    if (Math.abs(det) < 1e-6) continue;
-    const x0 = Math.max(0, Math.floor(Math.min(a.x, b.x, c.x))), x1 = Math.min(WIDTH, Math.ceil(Math.max(a.x, b.x, c.x)));
-    const z0 = Math.max(0, Math.floor(Math.min(a.z, b.z, c.z))), z1 = Math.min(WIDTH, Math.ceil(Math.max(a.z, b.z, c.z)));
-    for (let z = z0; z < z1; z++) for (let x = x0; x < x1; x++) {
-      const dx = x + 0.5 - a.x, dz = z + 0.5 - a.z;
-      const u = (dx * (c.z - a.z) - dz * (c.x - a.x)) / det;
-      const v = (dz * (b.x - a.x) - dx * (b.z - a.z)) / det;
-      if (u >= -1e-5 && v >= -1e-5 && u + v <= 1.00001) {
-        const i = x + z * WIDTH;
-        top[i] = Math.max(top[i], a.y + u * (b.y - a.y) + v * (c.y - a.y));
-      }
-    }
+    const n = ab.subVectors(b, a).cross(ac.subVectors(c, a)).normalize();
+    projectFace(data, a, b, c, 1, Math.abs(n.y) > 0.99, top);
+    if (Math.abs(n.x) > 0.99) projectFace(data, a, b, c, 0, true);
+    if (Math.abs(n.z) > 0.99) projectFace(data, a, b, c, 2, true);
   }
 
   // An outside wall has at most half the neighbourhood overhead. A floor
   // deeper inside sees less sky. Sum each horizontal slice once and store
-  // the soft falloff in a single channel for one filtered lookup per pixel.
-  const data = new Uint8Array(WIDTH * WIDTH * HEIGHT);
+  // the soft falloff in red for one filtered lookup per pixel.
   const stride = WIDTH + 1, sum = new Uint16Array(stride * stride);
   const area = (2 * RADIUS + 1) ** 2;
   for (let y = 0; y < HEIGHT; y++) {
@@ -56,11 +90,11 @@ export function buildingShelter(mesh: THREE.Mesh): Shelter {
       const l = Math.max(x - RADIUS, 0), r = Math.min(x + RADIUS + 1, WIDTH);
       const t = Math.max(z - RADIUS, 0) * stride, b = Math.min(z + RADIUS + 1, WIDTH) * stride;
       const cover = (sum[b + r] - sum[b + l] - sum[t + r] + sum[t + l]) / area;
-      data[x + WIDTH * (y + HEIGHT * z)] = Math.round(255 * THREE.MathUtils.smoothstep(cover, 0.55, 1));
+      data[4 * (x + WIDTH * (y + HEIGHT * z))] = Math.round(255 * THREE.MathUtils.smoothstep(cover, 0.55, 1));
     }
   }
   const texture = new THREE.Data3DTexture(data, WIDTH, HEIGHT, WIDTH);
-  texture.format = THREE.RedFormat;
+  texture.format = THREE.RGBAFormat;
   texture.minFilter = texture.magFilter = THREE.LinearFilter;
   texture.needsUpdate = true;
   return { texture, toUV, garden: gardenMap(top, WIDTH, HEIGHT) };

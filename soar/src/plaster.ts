@@ -3,13 +3,48 @@ import { BRUSHWORK } from './brushstroke';
 import { FOLIAGE_GLSL } from './garden';
 import { CLEAR } from './looks';
 import { random } from './world';
+import { WallAO, WALL_AO_GLSL } from './wallAO';
 
 /** One set of uniforms per city, shared by the walls and their pencil lines. */
 export class BuildingPaint {
   readonly paintConcrete = new THREE.Uniform(true);
+  readonly occlusion = new WallAO();
   readonly gardens = new THREE.Uniform(false);
   readonly washWidth = new THREE.Uniform(CLEAR.washWidth);
   readonly washStrength = new THREE.Uniform(CLEAR.washStrength);
+}
+
+// Small paired strokes of moss. Place them in loose sprays, leaving the
+// middle grey between patches. The plaster's spare alpha channel lets the
+// close moss use the same filtering and texture unit as the concrete.
+function mossSprays(data: Uint8ClampedArray, size: number) {
+  const rand = random(9812);
+  function dab(cx: number, cy: number, angle: number, length: number, width: number, value: number) {
+    const c = Math.cos(angle), s = Math.sin(angle);
+    const extent = Math.ceil(length + width);
+    for (let y = -extent; y <= extent; y++) for (let x = -extent; x <= extent; x++) {
+      const t = (x * c + y * s) / length, v = (y * c - x * s) / width - 0.32 * t * t;
+      const radius = t * t + v * v * (1.1 + 0.53 * t);
+      if (radius > 1) continue;
+      const at = 4 * (((cx + x + size) % size) + size * ((cy + y + size) % size)) + 3;
+      const amount = 1 - THREE.MathUtils.smoothstep(radius, 0.56, 1);
+      data[at] = THREE.MathUtils.lerp(data[at], value + 24 * t, amount);
+    }
+  }
+  for (let patch = 0; patch < 126; patch++) {
+    const px = rand() * size, py = rand() * size, direction = rand() * Math.PI * 2;
+    const n = 2 + Math.floor(rand() * 6);
+    for (let i = 0; i < n; ++i) {
+      const x = Math.round(px + (rand() - 0.5) * 53), y = Math.round(py + (rand() - 0.5) * 40);
+      const angle = direction + rand() - 0.5, length = 3.4 + rand() * 6;
+      dab(x, y, angle, length * 1.36, length * 0.76, 54 + rand() * 36);
+      for (const side of [-1, 1]) {
+        const a = angle + side * (0.42 + 0.51 * rand());
+        const r = length * (0.53 + 0.44 * rand());
+        dab(Math.round(x + r * Math.cos(a)), Math.round(y + r * Math.sin(a)), a, r, r * 0.45, 155 + rand() * 76);
+      }
+    }
+  }
 }
 
 let plaster: THREE.DataTexture | undefined;
@@ -57,8 +92,9 @@ function plasterTexture() {
     data[out] = patches[at] + grain * 22;
     data[out + 1] = patches[at + 1];
     data[out + 2] = 128 + 210 * noise(x, y, 32) + 115 * noise(x, y, 8) + 65 * noise(x, y, 2) + grain * 30;
-    data[out + 3] = 255;
+    data[out + 3] = 128;
   }
+  mossSprays(data, size);
   plaster = new THREE.DataTexture(new Uint8Array(data.buffer), size, size);
   plaster.wrapS = plaster.wrapT = THREE.RepeatWrapping;
   plaster.magFilter = THREE.LinearFilter;
@@ -88,13 +124,14 @@ const wash = new THREE.Uniform(washTexture());
 
 // Use the same position on the wall and on its pencil line, before lighting.
 export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, painted: BuildingPaint, garden: THREE.Texture) {
-  Object.assign(shader.uniforms, painted);
+  const { occlusion, ...uniforms } = painted;
+  Object.assign(shader.uniforms, uniforms, occlusion);
   shader.uniforms.gardenMap = { value: garden };
   shader.uniforms.brushwork = BRUSHWORK;
   shader.uniforms.plaster = { value: plasterTexture() };
   shader.uniforms.washField = wash;
   const varyings = 'varying vec4 vConcrete; varying vec3 vWash; varying vec2 vToSun, vFacade;\n';
-  shader.vertexShader = 'attribute vec3 washScale; uniform float washWidth; uniform vec3 shadowSun;\n' + varyings + shader.vertexShader.replace('#include <fog_vertex>', `
+  shader.vertexShader = 'flat varying vec3 vWallExtent; flat varying vec2 vWallX; attribute vec3 washScale; uniform float washWidth; uniform vec3 shadowSun;\n' + varyings + shader.vertexShader.replace('#include <fog_vertex>', `
     #ifdef USE_INSTANCING
       vConcrete.xyz = (instanceMatrix * vec4(transformed, 1.0)).xyz;
       vFacade = (vConcrete.xz - fade.yw) * washScale.xz;
@@ -104,6 +141,11 @@ export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, p
       vFacade = (vConcrete.xz - inst[3].xz) * washScale.xz;
       mat3 axes = mat3(inst);
     #endif
+    // Map the normalized building volume back to metres, including the
+    // model's unpack and the instance's independent stretch and turn.
+    mat3 wallAxes = axes * inverse(mat3(shelterUV));
+    vWallExtent = vec3(length(wallAxes[0]), length(wallAxes[1]), length(wallAxes[2]));
+    vWallX = normalize(wallAxes[0].xz);
     vToSun = vec2(dot(normalize(axes[0]), shadowSun), dot(normalize(axes[2]), shadowSun));
     vConcrete.w = abs(inverseTransformDirection(transformedNormal, viewMatrix).y);
     vWash = vConcrete.xyz * washScale / max(washWidth, 0.01);
@@ -116,6 +158,7 @@ export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, p
     uniform float brushwork, washStrength;
     ${FOLIAGE_GLSL}
   ` + shader.fragmentShader
+    .replace('#include <common>', '#include <common>\n' + WALL_AO_GLSL)
     .replace('#include <color_fragment>', CONCRETE_PAINT + '\n#include <color_fragment>')
     .replace('#include <normal_fragment_maps>', `
       #ifdef USE_NORMALMAP
@@ -126,6 +169,18 @@ export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, p
 }
 
 const CONCRETE_PAINT = /* glsl */ `
+  #ifdef CITY_EDGE
+    // A bevel bisects two faces. Recover the first normal by reflecting
+    // the second about that bisector, so a stroke meeting a third wall
+    // picks up the wash even if the wall and slab don't share an edge.
+    bool inner = vInnerFace.w > 0.5;
+    vec3 firstN = inner ? normal : reflect(-vInnerFace.xyz, normal);
+    vec3 wallAO = wallOcclusion(wallNormal(firstN), inner, length(vViewPosition));
+    if (!inner) wallAO = min(wallAO, wallOcclusion(wallNormal(vInnerFace.xyz), false, length(vViewPosition)));
+  #else
+    vec3 slope = cross(dFdx(vShelter), dFdy(vShelter));
+    vec3 wallAO = wallOcclusion(slope / max(length(slope), 1e-20), false, length(vViewPosition));
+  #endif
   float paintDetail = 1.0;
   float polish = 0.5;
   float bareConcrete = 1.0;
@@ -219,6 +274,18 @@ const CONCRETE_PAINT = /* glsl */ `
                   * (1.0 - smoothstep(0.0, reach, depth));
       vec3 moss = foliage(vShelter.xz + 0.095 * drift, pigment.g + 0.5 * drift.g,
                           clamp(0.61 + 0.44 * drift.r + 0.82 * pigment.r, 0.2, 1.0));
+      if (closeUp > 0.0 && brushwork > 0.0) {
+        // Ground the blades in darker cushions, with brighter groups of
+        // small shoots on their edges. The strokes stay fixed in metres.
+        vec2 marks = along * 0.39 + 0.16 * drift;
+        float sprigs = textureGrad(plaster, marks, 0.39 * dx, 0.39 * dy).a - 0.502;
+        float soil = smoothstep(-0.03, 0.17, pigment.g - 0.47 * drift.r);
+        float fine = closeUp * brushwork;
+        moss *= 1. + fine * (min(0., sprigs) * vec3(1.09, 0.84, 0.61)
+                           - soil * vec3(0.32, 0.21, 0.05));
+        moss += fine * max(0., sprigs) * vec3(0.32, 0.35, 0.115);
+        cover *= 1. + fine * min(0., sprigs) * 0.55 * (1. - cover);
+      }
       diffuseColor.rgb = mix(diffuseColor.rgb, moss, cover);
       // Lose the concrete relief under moss. End both the broad reflection
       // and the sharp glint in the thin outer fringe of the wash.

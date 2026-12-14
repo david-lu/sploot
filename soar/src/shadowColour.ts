@@ -258,7 +258,9 @@ export function surfaceShadows(shader: THREE.WebGLProgramParametersWithUniforms)
         // Leave some bounce in window recesses. Cover affects the room's
         // illumination once, while the air in front still gets the full sky.
         shelter = texture(tShelter, vShelter).r;
-        float cover = 0.60 * shelter;
+        // Reflected light still reaches the plaster beneath a slab. Leave
+        // just over half the fill before joint and screen-space occlusion.
+        float cover = 0.46 * shelter;
         vec3 fill = reflectedLight.indirectDiffuse;
         #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
           // Three fades a cast shadow by adding some of the blocked beam
@@ -297,11 +299,21 @@ export function surfaceShadows(shader: THREE.WebGLProgramParametersWithUniforms)
       float distanceToEye = length(fromEye);
       outgoingLight = paintShadow(lit, strength, blocked, sky, fromEye, cameraPosition.y + fromEye.y,
         dot(geometryNormal, viewMatrix[1].xyz), shelter, 1.0, luminance(daylight) * RECIPROCAL_PI) + totalEmissiveRadiance;
+      #ifdef CITY_CONCRETE
+        // Attenuate only the remaining indirect share after shelter. The
+        // same dry paint can be crossed by a sunbeam or catch a glint.
+        vec3 indirect = (1. - cover) * fill;
+        vec3 share = min(vec3(1.), indirect / max(shaded, vec3(1e-6)));
+        outgoingLight *= 1. - share * (1. - wallAO);
+      #endif
       // Strengthen only direct diffuse sunlight, after the sky tint and
       // before haze. Reach full strength as the skyline begins to fade.
       float gain = distantSunlight * smoothstep(lightStart, soarFadeFrom, distanceToEye);
       vec3 extraSun = diffuseColor.rgb * directionalLights[0].color * (RECIPROCAL_PI * facing * gain);
       outgoingLight += (extraSun + reflection) * exposureToSun;
+    #endif
+    #if defined(CITY_CONCRETE) && !defined(CITY_EDGE)
+      if (wallMask) outgoingLight = wallGray ? vec3(luminance(wallAO)) : wallAO;
     #endif
     #include <opaque_fragment>`);
   castShadows(shader);

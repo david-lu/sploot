@@ -37,6 +37,21 @@ explain the observations. The formulas, limits and controls are Soar’s choices
    The material combines character and building coverage before applying the shadow
    strength. A single watercolour wash breaks up the transition, leaving solid shade
    and sunlit paint smooth. Cloud cover follows. The physical atmosphere sets aerial brightness and sky.
+   The [wall wash](src/wallAO.ts) absorbs a portion of the remaining indirect light
+   on nearby concrete. The [shelter volume](src/shelter.ts) stores sky cover in red
+   and signed offsets to the closest nearly axis-aligned surfaces along X, Y and Z
+   in the other channels. Each instance converts those offsets back to metres.
+   Check a window reveal with **Wall occlusion → AO only**. Brush marks should
+   follow the sill, turn up the jamb and stay on the plaster as the camera moves.
+   A covered slab keeps 54% of the indirect fill before the wall wash. Each colour
+   channel transmits 1 / (1 + pigment) so even the densest joint keeps some light.
+   The wash fades from 18 m to 65 m. Screen-space contacts remain independent.
+   In [roof gardens](src/garden.ts), the wind bends each leaf and its shading normal
+   together. Sunlight warms thin tips after the shadow maps have attenuated the beam.
+   The [root shade](src/gardenShade.ts) draws once per visible garden, multiplying
+   the slab colour while preserving its coverage. Check the bases of clumps on a
+   parapet in **Wind garden** and **Apricot sky**. The shade should stay on the slab
+   as the leaves move, then recede with them by 48 m.
    [Nessa](src/charcoal.ts) casts into the actor atlas, so she can sample the city
    shadow at the surface without the wall's normal offset. Check a moving edge
    across the crown and shawl together. Both should lose the direct beam, with

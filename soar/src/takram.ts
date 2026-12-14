@@ -880,6 +880,7 @@ export class AgxEffect extends Effect {
   constructor() {
     super('AgxEffect', /* glsl */ `
       uniform float agxExposure, agxPower, agxSat;
+      uniform bool grayscale;
       uniform vec4 grade;
       uniform vec4 gradeTint;
       float softLight(float b, float s) {
@@ -917,9 +918,12 @@ export class AgxEffect extends Effect {
           vec3 t = vec3(softLight(v.r, gradeTint.r), softLight(v.g, gradeTint.g), softLight(v.b, gradeTint.b));
           v = mix(v, t, gradeTint.a);
         }
-        outputColor = vec4(pow(max(v, vec3(0.0)), vec3(2.2)), inputColor.a);
+        vec3 finalRGB = pow(max(v, vec3(0.0)), vec3(2.2));
+        if (grayscale) finalRGB = vec3(dot(finalRGB, vec3(0.2126, 0.7152, 0.0722)));
+        outputColor = vec4(finalRGB, inputColor.a);
       }`, {
       uniforms: new Map<string, THREE.Uniform>([
+        ['grayscale', new THREE.Uniform(false)],
         ['agxExposure', new THREE.Uniform(1)], ['agxPower', new THREE.Uniform(1.35)], ['agxSat', new THREE.Uniform(1.4)],
         ['grade', new THREE.Uniform(new THREE.Vector4(1, 1, 1, 0))], ['gradeTint', new THREE.Uniform(new THREE.Vector4(1, 1, 1, 0))],
       ]),
@@ -927,6 +931,7 @@ export class AgxEffect extends Effect {
   }
   power = 1.35;
   sat = 1.4;
+  set grayscale(v: boolean) { this.uniforms.get('grayscale')!.value = v; }
   set exposure(v: number) { this.uniforms.get('agxExposure')!.value = v; }
   /** The grade: brightness, contrast and saturation (1: as it is), and a tint (sRGB hex) laid over soft-light by `amount`. */
   setGrade(brightness: number, contrast: number, saturation: number, tint: string, amount: number) {

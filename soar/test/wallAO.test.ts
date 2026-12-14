@@ -1,0 +1,77 @@
+import * as THREE from 'three';
+import { describe, expect, it } from 'vitest';
+import { buildingShelter, CELL_STEPS } from '../src/shelter';
+import { currentLook, PALETTE_REV, SKIES, upgradeLighting } from '../src/looks';
+import { WALL_AO } from '../src/wallAO';
+
+describe('wall occlusion', () => {
+  it('locates crossing slabs without shared edges and leaves the open side of a doorway clear', () => {
+    const geometry = new THREE.BufferGeometry();
+    // A floor at y=3.07, a wall at z=5.16, and a return on half the floor.
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute([
+      0, 3.07, 0,  10, 3.07, 0,  10, 3.07, 10,  0, 3.07, 10,
+      0, 0, 5.16,  10, 0, 5.16,  10, 10, 5.16,  0, 10, 5.16,
+      4.37, 0, 0,  4.37, 10, 0,  4.37, 10, 5,  4.37, 0, 5,
+    ], 3));
+    geometry.setIndex([0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7, 8, 9, 10, 8, 10, 11]);
+    const mesh = new THREE.Mesh(geometry);
+    mesh.scale.set(3, 2, 4);
+    mesh.position.set(-5, 7, 2);
+    mesh.updateMatrixWorld();
+    const { texture, toUV } = buildingShelter(mesh);
+    const { width, height, depth, data } = texture.image;
+    const dims = new THREE.Vector3(width, height, depth);
+    function plane(x: number, y: number, z: number, axis: number) {
+      const cell = new THREE.Vector3(x, y, z).applyMatrix4(mesh.matrixWorld).applyMatrix4(toUV).multiply(dims).floor();
+      const i = cell.x + width * (cell.y + height * cell.z);
+      const value = data![4 * i + 1 + axis];
+      if (value === 0) return null;
+      return (cell.getComponent(axis) + 0.5 + (value - 128) / CELL_STEPS) * 10 / dims.getComponent(axis);
+    }
+    expect(plane(4.57, 3.2, 4.7, 0)).toBeCloseTo(4.37, 1);
+    expect(plane(4.57, 3.2, 4.7, 1)).toBeCloseTo(3.07, 2);
+    expect(plane(4.57, 3.2, 4.7, 2)).toBeCloseTo(5.16, 1);
+    expect(plane(4.57, 3.2, 5.7, 0)).toBeNull();
+    expect(plane(4.57, 8, 5.7, 1)).toBeNull();
+  });
+
+  it('softens the old presets while preserving hand-edited wall and shadow settings', () => {
+    const previous = {
+      'High summer': { localShadowOpacity: 1 },
+      'Storm light': { localShadowOpacity: 1, cloudShadowStrength: 0.87 },
+      'Golden hour': { localShadowOpacity: 1 },
+      'Last embers': { localShadowOpacity: 1, cloudShadowStrength: 0.68, cloudShadeMix: 0.7 },
+      'Blue hour': { localShadowOpacity: 1, shadowEven: 0.1 },
+      'Wind garden': { localShadowOpacity: 1 },
+      'Apricot sky': { localShadowOpacity: 1 },
+    };
+    for (const [name, old] of Object.entries(previous)) {
+      const saved = { ...SKIES[name], ...old, cloudPalette: name, cloudRev: PALETTE_REV, fov: 72 };
+      const custom = { ...saved, wallStrength: 0.21 };
+      const customSky = { ...saved, cloudShadowStrength: 0 };
+      upgradeLighting(saved);
+      expect(currentLook(saved)).toBe(name);
+      expect(saved.localShadowOpacity).toBeLessThan(old.localShadowOpacity);
+      expect(saved.fov).toBe(72);
+      for (const edited of [custom, customSky]) {
+        const original = structuredClone(edited);
+        upgradeLighting(edited);
+        expect(edited).toEqual(original);
+      }
+    }
+  });
+
+  it('upgrades existing looks without losing zero strength, disabled washes or hand-picked colours', () => {
+    for (const [name, look] of Object.entries(SKIES)) {
+      const saved = { ...look, cloudPalette: name, cloudRev: PALETTE_REV };
+      for (const key of Object.keys(WALL_AO)) Reflect.deleteProperty(saved, key);
+      const edit = { wallAO: 'Off', wallStrength: 0, wallBrush: 0, wallPigment: 'Burnt sienna' };
+      const custom = { ...saved, ...edit };
+      upgradeLighting(saved);
+      upgradeLighting(custom);
+      expect(currentLook(saved)).toBe(name);
+      expect(custom).toMatchObject(edit);
+      expect(currentLook(custom)).toBe('');
+    }
+  });
+});

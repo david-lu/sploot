@@ -10,6 +10,7 @@
   import * as THREE from 'three';
   import { City, NEAR_SHADOW_FILTER, SATURATION } from '../src/city';
   import { BRUSHWORK } from '../src/brushstroke';
+  import { gardenMap, gardenMaterial, RoofGarden } from '../src/garden';
   import { charcoalMaterial } from '../src/charcoal';
   import { LIGHT_AND_SHADE, LOCAL_SHADOW_FADE, LOCAL_SHADOW_OPACITY, surfaceShadows } from '../src/shadowColour';
   import { SKIES } from '../src/looks';
@@ -1125,9 +1126,20 @@
     // Keep the same patch of wall exactly in frame under flat light. Beyond
     // the detail range the wash should stay fixed as the camera moves.
     world.remove(...lights);
-    world.add(new THREE.AmbientLight(0xffffff, Math.PI));
-    buildings.setEdges(false, 0);
+    const flatLight = new THREE.AmbientLight(0xffffff, Math.PI);
+    world.add(flatLight);
     const view = new THREE.OrthographicCamera(-12, 12, 12, -12, 0.1, 800);
+    // The nearest wall is 60 m away. A tall storey's sphere extends
+    // closer, but none of its pencil marks can survive the distance fade.
+    view.position.set(0, 80, 172);
+    view.updateMatrixWorld();
+    buildings.setEdges(true, 55);
+    buildings.update(view.position, 7000, 1, 1, view, 0);
+    const beyond = buildings.hasEdges;
+    buildings.setEdges(true, 65);
+    buildings.update(view.position, 7000, 1, 1, view, 0);
+    output.textContent += `${!beyond && buildings.hasEdges ? 'PASS' : 'FAIL'}  pencil batches either side of their reach\n`;
+    buildings.setEdges(false, 0);
     const target = new THREE.WebGLRenderTarget(128, 128);
     renderer.setRenderTarget(target);
     function wall(distance) {
@@ -1158,11 +1170,64 @@
     const noWash = difference(plain, wall(300));
     const wash = resized > 1 && difference(far, plain) > 1 && noWash < 0.1;
     output.textContent += `${wash ? 'PASS' : 'FAIL'}  wash width at default and zero strength  ${resized.toFixed(2)} / ${noWash.toFixed(2)}\n`;
+    // Inspect the actual building mask separately from the depth pass.
+    // Moving the camera along the normal keeps the same orthographic
+    // patch in frame, including the same brush marks on the plaster.
+    const contact = buildings.paint.occlusion;
+    contact.wallMask.value = true;
+    const painted = wall(6), fixed = difference(painted, wall(7));
+    contact.wallBrush.value = 0;
+    const wet = difference(painted, wall(6));
+    contact.wallBrush.value = SKIES['Clear day'].wallBrush;
+    contact.wallDye.value.set(1, 1, 1);
+    const pigment = difference(painted, wall(6));
+    contact.wallMode.value = 1;
+    const smooth = wall(6);
+    contact.wallMode.value = 0;
+    const off = wall(6);
+    // The raw mask is in linear light. Check the darkest channel on
+    // actual plaster, ignoring the background and alpha coverage.
+    const retained = pixels => pixels.reduce((min, v, i) =>
+      i % 4 !== 3 && off[i] === 255 ? Math.min(min, v / 255) : min, 1);
+    const washFill = retained(painted);
+    contact.set(SKIES['Clear day']);
+    contact.wallStrength.value = 1.5;
+    const strongFill = retained(wall(6));
+    const translucent = washFill > 0.5 && washFill < 0.75 && strongFill > 0.3 && strongFill < washFill;
+    output.textContent += `${translucent ? 'PASS' : 'FAIL'}  darkest wall channel at default and maximum strength  ${washFill.toFixed(3)} / ${strongFill.toFixed(3)}\n`;
+    contact.wallStrength.value = 0;
+    const zero = difference(off, wall(6));
+    contact.set(SKIES['Clear day']);
+    const gone = difference(wall(100), off);
+    const shaded = difference(painted, off), shape = difference(smooth, painted);
+    const wallPass = shaded > 0.1 && shape > 0 && wet > 0 && pigment > 0 && fixed < 0.1 && zero === 0 && gone < 0.1;
+    output.textContent += `${wallPass ? 'PASS' : 'FAIL'}  wall AO, smooth, brush, pigment, camera, zero and far  ${[shaded, shape, wet, pigment, fixed, zero, gone].map(v => v.toFixed(3))}\n`;
+    contact.wallMask.value = false;
     buildings.setPainted(false);
     const photo = wall(300), changedPaint = difference(far, photo), unpainted = difference(photo, wall(6));
     const layers = stable < 0.1 && close > 1 && halfway > 0.2 * close && halfway < 0.8 * close
       && changedPaint > 3 && unpainted < 0.1 && gl.getError() === gl.NO_ERROR;
     output.textContent += `${layers ? 'PASS' : 'FAIL'}  wall wash, detail fade and original map  ${[stable, halfway, close, changedPaint, unpainted].map(v => v.toFixed(2)).join(' / ')}\n`;
+
+    // Use the gameplay lighting path. The wash can absorb reflected sky
+    // light, but must leave a beam on an otherwise unlit wall unchanged.
+    world.remove(flatLight);
+    const wallSky = new THREE.LightProbe(), wallSun = new THREE.DirectionalLight(0xffffff, 1.5);
+    wallSun.position.set(1, 0.25, 1);
+    world.add(wallSky, wallSun);
+    buildings.setPainted(true);
+    function compareWash() {
+      contact.wallMode.value = 0;
+      const bare = wall(6);
+      contact.set(SKIES['Clear day']);
+      const ink = wall(6);
+      return { change: difference(bare, ink), darker: ink.every((v, i) => v <= bare[i] + 1) };
+    }
+    const beamOnly = compareWash();
+    wallSky.sh.coefficients[0].set(0.4, 0.55, 0.85);
+    const withSky = compareWash();
+    const absorbs = beamOnly.change < 0.01 && withSky.change > 0.01 && withSky.darker && gl.getError() === gl.NO_ERROR;
+    output.textContent += `${absorbs ? 'PASS' : 'FAIL'}  wall AO on direct light and with sky fill  ${beamOnly.change.toFixed(3)} / ${withSky.change.toFixed(3)}\n`;
 
     // Look straight down the reflection of an overhead sun. Compare the
     // same slab with the garden off and on, beyond the reach of the plants.
@@ -1199,6 +1264,48 @@
     }
     const matte = mossPixels > 100 && shinyStone > 100 && strongest === 0 && gl.getError() === gl.NO_ERROR;
     output.textContent += `${matte ? 'PASS' : 'FAIL'}  matte moss, reflective stone, peak moss gain  ${mossPixels}, ${shinyStone}, ${strongest}\n`;
+    // A flat roof with the camera above the same cluster. Isolate the
+    // root wash from the opaque leaves and keep the light independent.
+    const wind = new THREE.Uniform(0), growth = new RoofGarden(gardenMaterial(wind));
+    const moss = gardenMap(new Float32Array(48 * 48).fill(160), 48, 160);
+    growth.show(moss, new THREE.Matrix4().makeScale(20, 20, 20).setPosition(-10, -20, -10));
+    const roofPlane = new THREE.Mesh(new THREE.PlaneGeometry(20, 20), new THREE.MeshBasicMaterial({ color: 0xabb790 }));
+    roofPlane.rotation.x = -Math.PI / 2;
+    const root = growth.getObjectByName('dock').geometry.getAttribute('root');
+    const focus = new THREE.Vector3().fromBufferAttribute(root, 0).applyMatrix4(growth.matrix);
+    const top = new THREE.OrthographicCamera(-1.3, 1.3, 1.3, -1.3, 0.1, 90);
+    top.up.set(0, 0, -1);
+    world.clear();
+    world.add(growth, roofPlane, new THREE.AmbientLight(0xffffff, 1), new THREE.DirectionalLight(0xffffff, 2));
+    function foliageFrame(height = 4) {
+      top.position.copy(focus);
+      top.position.y += height;
+      top.lookAt(focus);
+      renderer.clear();
+      renderer.render(world, top);
+      const pixels = new Uint8Array(128 * 128 * 4);
+      renderer.readRenderTargetPixels(target, 0, 0, 128, 128, pixels);
+      return pixels;
+    }
+    const brush = BRUSHWORK.value;
+    BRUSHWORK.value = 1;
+    const still = foliageFrame(), repeat = difference(still, foliageFrame());
+    const marks = growth.getObjectByName('root shade');
+    marks.visible = false;
+    const open = foliageFrame();
+    marks.visible = true;
+    const grounded = still.every((v, i) => v <= open[i]) && difference(still, open) > 0.01;
+    BRUSHWORK.value = 0;
+    const paintChange = difference(still, foliageFrame());
+    BRUSHWORK.value = 1;
+    wind.value = 1.2;
+    const bend = difference(still, foliageFrame());
+    const distant = foliageFrame(60);
+    growth.hide();
+    const fade = difference(distant, foliageFrame(60));
+    BRUSHWORK.value = brush;
+    const foliagePass = repeat === 0 && grounded && paintChange > 0.05 && bend > 0.1 && fade === 0 && gl.getError() === gl.NO_ERROR;
+    output.textContent += `${foliagePass ? 'PASS' : 'FAIL'}  garden repeat, root shade, brush, wind, fade  ${[repeat, difference(still, open), paintChange, bend, fade].map(n => n.toFixed(3))}\n`;
     renderer.setRenderTarget(null);
     target.dispose();
   }

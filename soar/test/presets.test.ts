@@ -11,6 +11,7 @@ import {
 
 describe('painted presets', () => {
   const textureDefaults = {
+    wallAO: 'Painted', wallStrength: 0.72, wallReach: 0.67, wallBrush: 1.18, wallBrushSize: 1.24, wallPigment: 'Indigo',
     shadowBrush: true, shadowBrushAmount: 0.8, shadowBrushSize: 1, shadowBrushSoft: 0.65, shadowBrushVariation: 0.9,
     cloudTextureStrength: 1, cloudTextureSize: 1, cloudWatercolour: true,
     cloudEdgeWash: 1, cloudBleed: 0.07, cloudBleedJitter: 0.55, cloudFoldWash: 0.58,

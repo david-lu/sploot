@@ -6,9 +6,11 @@ const width = 48, height = 160;
 
 function makeView() {
   const view = new RoofGarden(new THREE.MeshLambertMaterial());
-  const plants = view.children.map(m => (m as THREE.Mesh<THREE.InstancedBufferGeometry>).geometry);
+  const meshes = view.children as THREE.Mesh<THREE.InstancedBufferGeometry>[];
+  const plants = meshes.filter(m => m.name !== 'root shade').map(m => m.geometry);
+  const shade = meshes.find(m => m.name === 'root shade')!.geometry;
   const layout = () => plants.map(g => g.getAttribute('root').array.slice(0, g.instanceCount * 4));
-  return { view, plants, layout };
+  return { view, plants, layout, shade };
 }
 
 it('keeps every species on one slab, clear of holes, steps and lower floors', () => {
@@ -79,4 +81,54 @@ it('leaves open moss between clusters and grows nothing on bare concrete', () =>
   view.hide();
   view.show(moss, new THREE.Matrix4());
   expect(plants.every(g => g.instanceCount === 0)).toBe(true);
+});
+
+it('keeps one soft contact at each root and releases the shade batch with the garden', () => {
+  const { view, plants, shade } = makeView();
+  const moss = gardenMap(new Float32Array(width * width).fill(height), width, height);
+  view.show(moss, new THREE.Matrix4().makeScale(20, 110, 20));
+  const marks = shade.getAttribute('root') as THREE.InstancedBufferAttribute;
+  const version = marks.version;
+  let n = 0;
+  for (const geometry of plants) {
+    const roots = geometry.getAttribute('root');
+    for (let i = 0; i < geometry.instanceCount; i++, n++) {
+      expect(marks.getX(n)).toBe(roots.getX(i));
+      expect(marks.getY(n)).toBe(roots.getY(i));
+      expect(marks.getZ(n)).toBe(roots.getZ(i));
+      expect(marks.getW(n)).toBeGreaterThan(0);
+    }
+  }
+  expect(n).toBeGreaterThan(0);
+  expect(shade.instanceCount).toBe(n);
+  view.show(moss, view.matrix.clone());
+  expect(marks.version).toBe(version);
+  view.hide();
+  expect(shade.instanceCount).toBe(0);
+});
+
+it('builds six species with unit fold normals and continuous brush coordinates', () => {
+  const { plants } = makeView();
+  expect(plants).toHaveLength(6);
+  const normal = new THREE.Vector3();
+  for (const plant of plants) {
+    const p = plant.getAttribute('position'), uv = plant.getAttribute('uv');
+    const ink = plant.getAttribute('ink'), normals = plant.getAttribute('normal');
+    expect(ink.count).toBe(p.count);
+    expect(normals.count).toBe(p.count);
+    for (let i = 0; i < p.count; i++) {
+      expect(normal.fromBufferAttribute(normals, i).length()).toBeCloseTo(1, 4);
+      expect(uv.getX(i)).toBeGreaterThanOrEqual(0);
+      expect(uv.getX(i)).toBeLessThanOrEqual(1);
+      expect(Math.abs(uv.getY(i))).toBeLessThanOrEqual(1);
+    }
+    const indices = plant.index!;
+    for (let i = 0; i < indices.count; i += 3) {
+      const start = indices.getX(i);
+      for (let j = 1; j < 3; j++) {
+        expect(ink.getX(indices.getX(i + j))).toBe(ink.getX(start));
+        expect(ink.getY(indices.getX(i + j))).toBe(ink.getY(start));
+      }
+    }
+  }
 });

@@ -32,6 +32,7 @@ import { applyLook, CLEAR, currentLook, HOUR_KEYS, type Look, PALETTE_REV, setSu
 import type { SkyPalette } from './paintsky';
 import { LOCAL_SHADOW_FADE, LOCAL_SHADOW_OPACITY } from './shadowColour';
 import { LIGHT_KNOBS, lightPanel } from './lightPanel';
+import { WALL_KNOBS, wallPanel } from './wallPanel';
 import { City, NEAR_SHADOW_FILTER, SATURATION as BUILDING_SATURATION } from './city';
 import { CitySolid } from './solid';
 import { EDGE_LAYER, SEE_THROUGH_LAYER, Picture, createRenderer } from './takram';
@@ -705,6 +706,7 @@ const flightLook = new FlightLook(options.steerWithCamera);
 /** What each of a look's settings is called in the panel (to show a picked one's values in their knobs). */
 const SKY_KNOBS: Record<Exclude<keyof Look, 'hazeProfile'>, string> = {
   ...LIGHT_KNOBS,
+  ...WALL_KNOBS,
   ...CLOUD_HAZE_KNOBS,
   draw: 'Draw distance', paintedWalls: 'Painted buildings', brushwork: 'Brushwork', paintFilter: 'Paint filter',
   washWidth: 'Wash width', washStrength: 'Wash strength', gardens: 'Roof gardens',
@@ -762,6 +764,8 @@ const skyBlendControls: HTMLInputElement[] = [];
 const watercolourControls: HTMLInputElement[] = [];
 let cloudSpecularSlider: HTMLInputElement;
 let syncLightPanel: () => void;
+let syncWallPanel: () => void;
+const inspectWalls = { mask: false, gray: false };
 /** The options as they stand, put to work (and kept). */
 function applyOptions() {
   cam.mode = options.sick ? 'body' : 'path';
@@ -769,7 +773,7 @@ function applyOptions() {
   // Draw distance: nothing's drawn past it (the haze has nearly all of it by then).
   camera.far = options.draw * 1.1;
   camera.updateProjectionMatrix();
-  glare.on = options.glare && options.sunSize > 0;
+  glare.on = !inspectWalls.mask && !inspectWalls.gray && options.glare && options.sunSize > 0;
   glare.colour = options.skySun;
   glare.strength = { bloom: options.glareBloom, wash: options.glareWash, ghosts: options.glareGhosts };
   // The exposure (metered off the light where the camera is, or fixed) and bloom (the sun's, mostly).
@@ -811,6 +815,10 @@ function applyOptions() {
   city.paint.gardens.value = options.gardens;
   city.paint.washWidth.value = options.washWidth;
   city.paint.washStrength.value = options.washStrength;
+  city.paint.occlusion.set(options);
+  city.paint.occlusion.wallMask.value = inspectWalls.mask;
+  city.paint.occlusion.wallGray.value = picture.tone.grayscale = inspectWalls.gray;
+  syncWallPanel();
   picture.setPaint(options.paintFilter, options.paintFrom);
   city.setEdgeStyle(options.edgeDebug, options.edgeWidth, options.edgeSketch, options.edgeWobble);
   // (In the tone curve's pass, on the finished picture: not CSS filters on the canvas, which cost a pass of their own.)
@@ -943,6 +951,7 @@ let mouseLook: HTMLInputElement;
   panel.number(picture, { label: SKY_KNOBS.ao, tip: 'How dark the corners, the floors under the slabs and the gaps between buildings go, in the sky\'s light (100%); above it, in the sun\'s too. 0: off', value: options.ao, min: 0, max: 2, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.ao = v; applyOptions(); } });
   panel.number(picture, { label: SKY_KNOBS.aoRadius, tip: 'How far the occlusion reaches from what casts it (m)', value: options.aoRadius, min: 0.5, max: 20, step: 0.5, reset: 2, format: (v) => `${v.toFixed(1)} m`, set: (v) => { options.aoRadius = v; applyOptions(); } });
   panel.number(picture, { label: SKY_KNOBS.sharp, tip: 'The most device pixels drawn to a page pixel. It\'s turned down by itself when frames run late; this is as high as it goes.', value: options.sharp, min: 0.5, max: FULL_RATIO, step: 0.25, reset: FULL_RATIO, format: (v) => `${v.toFixed(2)}×`, set: (v) => { options.sharp = v; applyOptions(); } });
+  syncWallPanel = wallPanel(panel, options, inspectWalls, applyOptions);
   const edgePanel = panel.section('Edges');
   panel.toggle(edgePanel, { label: SKY_KNOBS.edges, tip: 'Trace nearby buildings in coloured pencil. The strokes follow the light and shadow on each corner.', value: options.edges, set: (v) => { options.edges = v; applyOptions(); } });
   panel.toggle(edgePanel, { label: SKY_KNOBS.edgeDebug, tip: 'The pencil in bright red, sketchy as set but without the wobble, to see exactly where the edges are', value: options.edgeDebug, set: (v) => { options.edgeDebug = v; applyOptions(); } });
@@ -1818,7 +1827,8 @@ function frame(now: number) {
   picture.clouds.setBounceColour(picture.screenColour(bouncePick.set(options.cloudBounceColour), bounceScene));
   picture.clouds.outline(options.cloudLine ? options.cloudOutlineWidth : 0, options.cloudLineDark, options.cloudOutlineGrain, renderer.getPixelRatio(), options.cloudOutlineByDist);
   city.setEdgeScreen(renderer.domElement.width, renderer.domElement.height, renderer.getPixelRatio());
-  picture.render(dt || 1 / 60);
+  if (inspectWalls.mask && city.ready) city.drawWallAO(renderer, scene, camera);
+  else picture.render(dt || 1 / 60);
   if (shaking) camera.quaternion.copy(shake.saved);
   requestAnimationFrame(frame);
 }

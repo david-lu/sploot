@@ -70,6 +70,7 @@ interface Storey {
 // The two shadow draws can happen in one renderer frame, so they need separate
 // matrix buffers. Both share the camera mesh's geometry and cutout material.
 const SHADOW_LAYER = 11;
+const WALL_LAYER = 13; // 11 and 12 belong to the two shadow cascades.
 // On a low step the back of the riser meets the floor at zero depth.
 // Any depth bias then opens a bright strip. Store the sun-facing tread
 // in the close map instead. Keep cutouts and the distant map unchanged.
@@ -308,6 +309,7 @@ export class City {
           if (!mesh || !counts[i]) continue;
           // A dissolving storey appears once in each of two different batches.
           const inst = new THREE.InstancedMesh(mesh.geometry.clone(), plain(mesh, p === 'building', shelter), room);
+          if (p === 'building') inst.layers.enable(WALL_LAYER);
           inst.userData.unpack = mesh.matrixWorld.clone();
           inst.instanceColor = colour;
           inst.geometry.setAttribute('fade', fade);
@@ -328,6 +330,29 @@ export class City {
     });
     this.ready = true;
     return true;
+  }
+
+  /** Inspect only window reveals, walls and slabs. Skip the post chain
+   * and all direct lighting so the wash reads against flat white. */
+  drawWallAO(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera) {
+    const mask = camera.layers.mask, background = scene.background, target = renderer.getRenderTarget();
+    const { autoClear, shadowMap } = renderer;
+    const { autoUpdate, needsUpdate } = shadowMap;
+    try {
+      camera.layers.set(WALL_LAYER);
+      scene.background = WHITE;
+      shadowMap.autoUpdate = shadowMap.needsUpdate = false;
+      renderer.autoClear = true;
+      renderer.setRenderTarget(null);
+      renderer.render(scene, camera);
+    } finally {
+      camera.layers.mask = mask;
+      scene.background = background;
+      renderer.setRenderTarget(target);
+      renderer.autoClear = autoClear;
+      shadowMap.autoUpdate = autoUpdate;
+      shadowMap.needsUpdate = needsUpdate;
+    }
   }
 
   /** One set of pencil strokes per building model, instanced on the nearby storeys. */
@@ -525,9 +550,10 @@ export class City {
       const seen = inRange && (!camera || FRUSTUM.intersectsBox(s.box));
       const versions = (between ? 3 : 1) << s.lod;
       setCasters(s, inRange || d < casts ? versions & shadowLods : 0);
-      // The pencil can reach past the geometry at the viewport boundary.
+      // A ribbon can extend past the viewport boundary, so keep the loose
+      // frustum test. Its fade uses distance to the unexpanded edge itself.
       const edges = this.kinds[s.kind].edges;
-      if (edges && inRange && d < edgeReach) {
+      if (edges && inRange && d < edgeReach && s.box.distanceToPoint(eye) < this.edges.reach) {
         const slot = edges.count++;
         if (edges.slots[slot] !== s) {
           edges.slots[slot] = s;
@@ -1080,7 +1106,11 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
         }
         void main() {
           if (vFade <= 0.0) discard;
-          float coverage = stroke() * vFade * seen();
+          // Visibility bounds coverage. Skip all three pencil passes behind
+          // walls and clouds, before computing their wobble and sampling ink.
+          float visibility = seen();
+          if (visibility < 0.01) discard;
+          float coverage = stroke() * vFade * visibility;
           if (coverage < 0.01) discard;
           #include <logdepthbuf_fragment>
           bool concave = vInnerFace.w > 0.5;

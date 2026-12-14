@@ -124,8 +124,10 @@ export class Panel {
   }
 
   /** One of a few to pick from (`value` '': none of them, shown as `none`). */
-  choice(into: HTMLElement, o: { label: string; tip: string; value: string; choices: string[]; none?: string; set: (v: string) => void }) {
-    const pick = el('select', {}, el('option', { value: '', textContent: o.none ?? 'Custom' }), ...o.choices.map((c) => el('option', { value: c, textContent: c })));
+  choice(into: HTMLElement, o: { label: string; tip: string; value: string; choices: string[]; none?: string | false; set: (v: string) => void }) {
+    const pick = el('select', {}, ...o.choices.map((c) => el('option', { value: c, textContent: c })));
+    pick.setAttribute('aria-label', o.label);
+    if (o.none !== false) pick.prepend(el('option', { value: '', textContent: o.none ?? 'Custom' }));
     pick.value = o.value;
     pick.addEventListener('change', () => { if (pick.value) o.set(pick.value); pick.blur(); });
     into.append(el('div', { className: 'row', title: o.tip }, el('label', { textContent: o.label }), pick));
