@@ -264,6 +264,7 @@ view.drawWispsAfterClouds(SEE_THROUGH_LAYER, {
   hazeBeta: picture.clouds.uniforms.get('hazeBeta')!,
   hazeFar: picture.clouds.uniforms.get('hazeFar')!,
   inCloud: picture.clouds.uniforms.get('inCloud')!,
+  fogInReach: picture.clouds.uniforms.get('fogInReach')!,
   tPuff: picture.clouds.uniforms.get('tPuff')!,
   puffMin: picture.clouds.uniforms.get('puffMin')!,
   puffMax: picture.clouds.uniforms.get('puffMax')!,

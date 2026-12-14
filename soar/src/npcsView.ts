@@ -34,7 +34,7 @@ export class GunnersView {
   private boltMat!: THREE.ShaderMaterial;
   /** The bolts drawn after the clouds (a pass of their own, takram.ts: or the clouds would be laid over their glow), testing the world's depth and the clouds' themselves. */
   drawBoltsAfterClouds(layer: number, uniforms: Record<string, THREE.IUniform>) {
-    for (const k of ['tSceneDepth', 'tCloudDist', 'uRes', 'uProjInv']) this.boltMat.uniforms[k] = uniforms[k];
+    for (const k of ['tSceneDepth', 'tCloudDist', 'tCloudNear', 'uRes', 'uProjInv']) this.boltMat.uniforms[k] = uniforms[k];
     this.boltMat.depthTest = false;
     this.boltMat.defines = { ...this.boltMat.defines, AFTER_CLOUDS: '' };
     this.boltMat.needsUpdate = true;

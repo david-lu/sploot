@@ -126,12 +126,15 @@ Enable **Debug → Animation state** to see the animation blend, movement speed 
   with distance and at grazing angles. Each puff gains detail gradually as the camera approaches. New
   vertices start on the existing displaced edges. The renderer filters partial sample coverage together with
   cloud depth before drawing the silhouette. The surface starts to fade 112 m from the camera and disappears
-  within 22 m. Mist fills the view along rays that enter the cloud, using the same density field as the shadows.
+  within 22 m. Mist builds across the same 112 m along rays that enter the cloud, using the same
+  density field as the shadows. When a fading cloud reveals another bank, the renderer keeps their
+  distances and coverage separate for haze and for anything visible between them.
   A steady view reuses the cloud colour and depth until the camera, lighting, paint,
   resolution or building shadows change. The renderer measures camera rotation from the last cloud draw
   so it can ignore tiny vibrations under 1/32 of a pixel while still following a slow pan.
   The WebGL checks at `/test/cloud-edges.html` compare every preset and a wide brush against the
-  same untextured fold. They also check the camera crossing, motion, reuse and building contact.
+  same untextured fold. They also check motion, reuse, building contact and flight through overlapping
+  clouds with a wall or a sharp change in haze between them.
 - **Brushed shadows** (`src/brushstroke.ts`). A broad wash and a finer layer of crossed brush marks break up
   the boundary between the light, half-tone and cool shadow. The marks stay fixed in the cloud as the camera
   turns. **Brush width** and **Brush softness** control the painted transition.

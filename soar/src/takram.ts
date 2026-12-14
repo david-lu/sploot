@@ -159,11 +159,13 @@ class WorldPass extends RenderPass {
 class LayerPass extends Pass {
   readonly uniforms = {
     tSceneDepth: { value: null as THREE.Texture | null }, tCloudDist: { value: null as THREE.Texture | null },
+    tCloudNear: { value: null as THREE.Texture | null },
     uRes: { value: new THREE.Vector2(1, 1) }, uProjInv: { value: new THREE.Matrix4() },
   };
   constructor(private world: THREE.Scene, private cam: THREE.PerspectiveCamera, private layer: number, clouds: CloudsEffect) {
     super(layer === EDGE_LAYER ? 'BuildingEdgePass' : 'SeeThroughPass');
     this.uniforms.tCloudDist = clouds.uniforms.get('tCloudDist')!;
+    this.uniforms.tCloudNear = clouds.uniforms.get('tCloudNear')!;
     this.needsSwap = false;
     this.needsDepthTexture = true;
   }

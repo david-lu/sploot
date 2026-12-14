@@ -8,6 +8,9 @@ export const CLOUD_HAZE = {
 };
 export type CloudHaze = typeof CLOUD_HAZE;
 
+// The near volume must reach the start of the surface dissolve.
+export const CLOUD_FADE_END = 112;
+
 // Both strength sliders use the opacity of 500 m of air at the bottom of the layer.
 export function cloudHazeDensity(strength: number) {
   return -Math.log(Math.max(1 - strength, 1e-5)) / 500;
@@ -38,13 +41,26 @@ export const PUFF_TRANSMISSION_GLSL = /* glsl */ `
 export const CLOUD_HAZE_GLSL = /* glsl */ `
   ${PUFF_TRANSMISSION_GLSL}
   uniform float inCloud;
-  // As the meshes dissolve, keep the soft volume along the view ray.
-  // Looking past a bank stays clear, even while flying along its surface.
+  uniform bool fogInReach;
+  // Sample the full stretch where the surface dissolves. Stopping partway
+  // through it exposes the next bank, then hides it again on entering fog.
+  // Taper the far end so a new billow enters the integral gradually.
   float cloudFogAmount(vec3 eye, vec3 ray, float metres) {
-    float stride = min(metres / 3.0, 18.0);
-    float through = puffTransmission(eye, ray, stride, 1.0, 3);
-    float fog = mix(0.60 * (1.0 - through), 1.0, inCloud);
-    return fog * (1.0 - exp(-metres / 60.0));
+    float path = 1.0 - exp(-metres / 60.0);
+    if (!fogInReach) return inCloud * path;
+    const float reach = ${CLOUD_FADE_END.toFixed(1)};
+    const int steps = 7;
+    float stride = min(metres, reach) / float(steps);
+    float od = 0.0;
+    for (int i = 0; i < steps; ++i) {
+      float t = (float(i) + 0.5) * stride;
+      vec3 uvw = (eye + ray * t - puffMin) / (puffMax - puffMin);
+      float puff = textureLod(tPuff, uvw.yxz, 0.0).r;
+      od += smoothstep(0.30, 0.70, puff) * (1.0 - smoothstep(0.6 * reach, reach, t));
+    }
+    float through = exp(-od * stride * SIGMA * densityScale);
+    float fog = mix(0.90 * (1.0 - through), 1.0, inCloud);
+    return fog * path;
   }
 
   uniform bool seaOn;

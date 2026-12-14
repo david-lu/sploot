@@ -5,9 +5,9 @@ import { ACTOR_SHADOW_GLSL, PLAYER_STENCIL } from './actorShadows';
 import { Effect, EffectAttribute } from 'postprocessing';
 import { FADE_FROM, FADE_TO, PAINTED_SKY_GLSL } from './paintsky';
 import { DistanceHaze, HAZE_GLSL } from './haze';
-import { CLOUD_HAZE_GLSL, PUFF_TRANSMISSION_GLSL } from './cloudHaze';
+import { CLOUD_FADE_END, CLOUD_HAZE_GLSL, PUFF_TRANSMISSION_GLSL } from './cloudHaze';
 import { HAZE_LIGHTING_GLSL } from './hazeLighting';
-import { SURFACE_DEPTH_GLSL, SURFACE_NORMAL_GLSL } from './cloudDepth';
+import { CLOUD_LAYERS_GLSL, SURFACE_DEPTH_GLSL, SURFACE_NORMAL_GLSL } from './cloudDepth';
 import { LIGHT_AND_SHADE, SHADOW_COLOUR_GLSL, SHADOW_UNIFORMS } from './shadowColour';
 import { bakePuffs, bakeSea, puffsOf, SEA_RELIEF, type Card, type Puff, type PuffField, type PuffMeta } from './puffs';
 import { SEA_BASE, random, type Cloud } from './world';
@@ -59,6 +59,23 @@ export class CloudField {
     const plane = (at: number) => lerp(row(at), row(at + ny), u - i);
     const at = (k * nx + i) * ny + j;
     return lerp(plane(at), plane(at + nx * ny), w - k) / 255;
+  }
+  /** Skip per-pixel fog sampling in clear air. Include both neighbours of
+   * every trilinear lookup, even at the very end of the dissolve. */
+  fogInReach(eye: THREE.Vector3) {
+    const { min, max, nx, ny, nz, data } = this.puffField;
+    const vx = nx / (max[0] - min[0]), vy = ny / (max[1] - min[1]), vz = nz / (max[2] - min[2]);
+    const x = (eye.x - min[0]) * vx - 0.5, y = (eye.y - min[1]) * vy - 0.5, z = (eye.z - min[2]) * vz - 0.5;
+    const lo = (a: number, v: number) => Math.max(0, Math.floor(a - CLOUD_FADE_END * v));
+    const hi = (a: number, v: number, n: number) => Math.min(n - 1, Math.ceil(a + CLOUD_FADE_END * v));
+    const x0 = lo(x, vx), x1 = hi(x, vx, nx), y0 = lo(y, vy), y1 = hi(y, vy, ny);
+    for (let k = lo(z, vz), end = hi(z, vz, nz); k <= end; k++) {
+      for (let i = x0; i <= x1; i++) {
+        const row = (k * nx + i) * ny;
+        for (let j = y0; j <= y1; j++) if (data[row + j] > 0.30 * 255) return true;
+      }
+    }
+    return false;
   }
   /** The field's uniforms, one set shared by the clouds and their shadows (so they're the same clouds). */
   readonly uniforms: Record<string, THREE.Uniform>;
@@ -386,7 +403,7 @@ const TOP_LOD = BALL_LODS.length - 1;
 export class CloudsEffect extends Effect {
   readonly haze = new DistanceHaze();
   /** The balls' picture as the composite reads it (colour with how much cloud, and the distances). */
-  private readonly out = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, count: 2, depthBuffer: false });
+  private readonly out = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, count: 3, depthBuffer: false });
   /** The uniforms the balls share with the field (and so with the clouds' shadows on the world). */
   private readonly shared: Record<string, THREE.IUniform>;
   /** The size and lighting of the clouds' picture. */
@@ -464,7 +481,7 @@ export class CloudsEffect extends Effect {
   readonly custom = [0x96a4cc, 0xb2c0e3, 0xd6def1, 0xfffbee].map((c) => new THREE.Color(c));
   /** How far the palette's two shadow tones are lifted toward its half-tone (0: as painted; 1: no darker than the half-tone). */
   shadowLift = 0.4;
-  private readonly painted = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, count: 2, depthBuffer: false });
+  private readonly painted = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
   /** The strokes summed: colour by weight and the weights; and how much paint. */
   private readonly strokeRT = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, count: 2, depthBuffer: false });
   private readonly strokeScene = new THREE.Scene();
@@ -478,7 +495,7 @@ export class CloudsEffect extends Effect {
     super('SoarCloudsEffect', COMPOSITE_GLSL, {
       attributes: EffectAttribute.DEPTH,
       uniforms: new Map<string, THREE.Uniform>(Object.entries({
-        resolveKnee: new THREE.Uniform(0.25), tClouds: new THREE.Uniform(null), tCloudDist: new THREE.Uniform(null), cloudSize: new THREE.Uniform(new THREE.Vector2(1, 1)),
+        resolveKnee: new THREE.Uniform(0.25), tClouds: new THREE.Uniform(null), tCloudDist: new THREE.Uniform(null), tCloudNear: new THREE.Uniform(null), cloudSize: new THREE.Uniform(new THREE.Vector2(1, 1)),
         ccProjInv: new THREE.Uniform(new THREE.Matrix4()), ccViewInv: new THREE.Uniform(new THREE.Matrix4()),
         tSea: new THREE.Uniform(field.sea), seaOn: new THREE.Uniform(!!field.sea), cloudSpecular: new THREE.Uniform(0),
         textureStrength: new THREE.Uniform(1), textureScale: new THREE.Uniform(1),
@@ -494,7 +511,8 @@ export class CloudsEffect extends Effect {
         tPuff: field.uniforms.tPuff, puffMin: field.uniforms.puffMin, puffMax: field.uniforms.puffMax,
         densityScale: field.uniforms.densityScale,
         hazeColour: new THREE.Uniform(new THREE.Color()), hazeBeta: new THREE.Uniform(4e-5), shadowHaze: new THREE.Uniform(1), hazeFar: new THREE.Uniform(7000),
-        sunWorld: new THREE.Uniform(new THREE.Vector3(0, 1, 0)), inCloud: new THREE.Uniform(0), cloudFog: new THREE.Uniform(new THREE.Color()),
+        sunWorld: new THREE.Uniform(new THREE.Vector3(0, 1, 0)), inCloud: new THREE.Uniform(0),
+        fogInReach: new THREE.Uniform(false), cloudFog: new THREE.Uniform(new THREE.Color()),
         softEdge: new THREE.Uniform(0), olWidth: new THREE.Uniform(0), olByDist: new THREE.Uniform(0.7), olDark: new THREE.Uniform(0.35), olGrain: new THREE.Uniform(0.5), olRatio: new THREE.Uniform(1), tOlBrush: new THREE.Uniform(null),
       })),
     });
@@ -549,13 +567,14 @@ export class CloudsEffect extends Effect {
     const boundary = { tCur: this.basePigment, tCurDist: { value: null }, brushShadow: this.ballMat.uniforms.brushShadow };
     this.ballFixMat = new THREE.RawShaderMaterial({
       glslVersion: THREE.GLSL3, vertexShader: QUAD_VERT, fragmentShader: BALL_FIX_FRAG, depthTest: false, depthWrite: false,
-      uniforms: { ...boundary, tDrag: { value: null }, foldWash: this.foldWash, foldRadius: this.foldRadius },
+      uniforms: { ...boundary, tDrag: { value: null }, tNear: { value: null }, foldWash: this.foldWash, foldRadius: this.foldRadius },
     });
+    this.out.textures[2].format = THREE.RGFormat;
     for (const t of [...this.painted.textures, ...this.strokeRT.textures]) { t.minFilter = t.magFilter = THREE.LinearFilter; t.generateMipmaps = false; }
     this.strokeFixMat = new THREE.RawShaderMaterial({
       glslVersion: THREE.GLSL3, vertexShader: QUAD_VERT, fragmentShader: STROKE_FIX_FRAG, depthTest: false, depthWrite: false,
       uniforms: {
-        tSum: { value: null }, tPaint: { value: null }, tUnder: { value: null }, tUnderDist: { value: null },
+        tSum: { value: null }, tPaint: { value: null }, tUnder: { value: null },
         ...boundary, textureStrength: this.u('textureStrength'),
         soften: { value: new THREE.Vector2() }, norm: { value: 1 },
       },
@@ -781,7 +800,7 @@ export class CloudsEffect extends Effect {
       defines: logDepth ? { USE_LOGARITHMIC_DEPTH_BUFFER: 1 } : {},
       depthWrite: false, blending: THREE.NoBlending,
       uniforms: {
-        tCloudDist: this.u('tCloudDist'), ccProjInv: this.u('ccProjInv'),
+        tCloudDist: this.u('tCloudDist'), tCloudNear: this.u('tCloudNear'), ccProjInv: this.u('ccProjInv'),
         proj: new THREE.Uniform(this.cam.projectionMatrix), hazeFar: this.u('hazeFar'),
       },
     }));
@@ -833,14 +852,15 @@ export class CloudsEffect extends Effect {
     const deep = THREE.MathUtils.smoothstep(this.field.puffAt(cp.x, cp.y, cp.z), 0.4, 0.75);
     this.inCloud += (deep - this.inCloud) * Math.min(1, dt * 6);
     this.u('inCloud').value = this.inCloud;
+    this.u('fogInReach').value = this.inCloud < 0.9999 && this.field.fogInReach(cp);
     this.u('cloudFog').value.copy(this.toon.ramp[2]);
     // The balls, into a target of their own with a depth buffer (they hide each other by it) and four samples a pixel
     // (their feathered rims are how many of the four they cover).
     if (!this.ballRT) {
-      // Only the three colour attachments are sampled. The hardware
+      // Only the colour attachments are sampled. The hardware
       // depth buffer is local to this pass and cleared on the next draw.
       this.ballRT = new THREE.WebGLRenderTarget(cw, ch, {
-        type: THREE.HalfFloatType, count: 3, depthBuffer: true, samples: BALL_SAMPLES,
+        type: THREE.HalfFloatType, count: 4, depthBuffer: true, samples: BALL_SAMPLES,
         resolveDepthBuffer: false, storeMultisampledDepthBuffer: false,
       });
       // Resolve brush pressure, pigment, moisture and bleed width with the
@@ -849,6 +869,9 @@ export class CloudsEffect extends Effect {
       drag.type = THREE.UnsignedByteType;
       this.ballFixMat.uniforms.tDrag.value = drag;
       this.u('tFringe').value = drag;
+      const near = this.ballRT.textures[3];
+      near.format = THREE.RGFormat;
+      this.ballFixMat.uniforms.tNear.value = near;
     }
     if (this.ballRT.width !== cw || this.ballRT.height !== ch) this.ballRT.setSize(cw, ch);
     const focal = (ch / 2) / Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2);
@@ -861,8 +884,10 @@ export class CloudsEffect extends Effect {
     const P = this.ballProj.copy(cam.projectionMatrix), near = BALL_NEAR, farZ = cam.far;
     P.elements[10] = -(farZ + near) / (farZ - near); P.elements[14] = (-2 * farZ * near) / (farZ - near);
     (this.ballMat.uniforms.viewProj.value as THREE.Matrix4).multiplyMatrices(P, cam.matrixWorldInverse);
-    this.u('tClouds').value = this.out.textures[0];
+    const painting = this.strokes > 0.25 && this.u('textureStrength').value > 0;
+    this.u('tClouds').value = painting ? this.painted.texture : this.out.textures[0];
     this.u('tCloudDist').value = this.out.textures[1];
+    this.u('tCloudNear').value = this.out.textures[2];
     this.u('cloudSize').value.set(cw, ch);
     this.u('ccProjInv').value.copy(cam.projectionMatrixInverse);
     this.u('ccViewInv').value.copy(cam.matrixWorld);
@@ -890,25 +915,23 @@ export class CloudsEffect extends Effect {
     const f = this.ballFixMat.uniforms;
     f.tCur.value = this.ballRT.textures[0]; f.tCurDist.value = this.ballRT.textures[1];
     this.quad.material = this.ballFixMat;
-    // (Into the picture the composite reads; or, to be painted, into the one the strokes are laid over.)
-    const painting = this.strokes > 0.25 && this.u('textureStrength').value > 0;
-    if (painting && (this.painted.width !== cw || this.painted.height !== ch)) this.painted.setSize(cw, ch);
-    r.setRenderTarget(painting ? this.painted : this.out);
+    r.setRenderTarget(this.out);
     r.render(this.quadScene, this.quadCam);
     if (painting) this.paintStrokes(r, cam, cw, ch, clearAlpha, brush);
     r.setRenderTarget(target);
     r.autoClear = autoClear;
   }
 
-  /** The balls' picture (in `painted`) with the strokes laid over it, into `out`. */
+  /** Strokes change the colour only. Both depth layers stay in `out`. */
   private paintStrokes(r: THREE.WebGLRenderer, cam: THREE.PerspectiveCamera, cw: number, ch: number, clearAlpha: number, brush: number) {
+    if (this.painted.width !== cw || this.painted.height !== ch) this.painted.setSize(cw, ch);
     if (this.strokeRT.width !== cw || this.strokeRT.height !== ch) this.strokeRT.setSize(cw, ch);
     // (Colours measured against the clouds' brightest, so the sums stay small whatever the exposure; the brush's
     // size is for a picture 800 pixels high, the same share of the picture at any size.)
     const lit = this.toon.ramp[3];
     const norm = 1 / Math.max(0.2126 * lit.r + 0.7152 * lit.g + 0.0722 * lit.b, 1e-4);
     const s = this.strokeMat.uniforms;
-    s.tRef.value = this.painted.textures[0]; s.tRefDist.value = this.painted.textures[1];
+    s.tRef.value = this.out.textures[0]; s.tRefDist.value = this.out.textures[1];
     s.camRight.value.set(1, 0, 0).applyQuaternion(cam.quaternion);
     s.camUp.value.set(0, 1, 0).applyQuaternion(cam.quaternion);
     s.brush.value = brush; s.norm.value = norm;
@@ -920,11 +943,11 @@ export class CloudsEffect extends Effect {
     r.setClearColor(CLEAR, clearAlpha);
     const sf = this.strokeFixMat.uniforms;
     sf.tSum.value = this.strokeRT.textures[0]; sf.tPaint.value = this.strokeRT.textures[1];
-    sf.tUnder.value = this.painted.textures[0]; sf.tUnderDist.value = this.painted.textures[1];
+    sf.tUnder.value = this.out.textures[0];
     sf.soften.value.set(1 / cw, 1 / ch).multiplyScalar(this.strokeSoft * brush * 0.5);
     sf.norm.value = norm;
     this.quad.material = this.strokeFixMat;
-    r.setRenderTarget(this.out); r.render(this.quadScene, this.quadCam);
+    r.setRenderTarget(this.painted); r.render(this.quadScene, this.quadCam);
   }
 
   // Snapshot the actual paint inputs, including textures that load asynchronously.
@@ -1271,12 +1294,12 @@ const BALL_FRAG = /* glsl */ `
   float puffCoverage(float rim, float metres) {
     const float samples = ${BALL_SAMPLES}.0;
     float a = smoothstep(0.02, 0.30 + 0.45 * edgeSoft, rim);
-    float fade = smoothstep(22.0, 112.0, metres);
+    float fade = smoothstep(22.0, ${CLOUD_FADE_END.toFixed(1)}, metres);
     float threshold = 0.5;
     if (metres < 160.0) {
       const mat3 order = mat3(0, 7, 3, 6, 5, 2, 4, 1, 8);
       ivec2 px = ivec2(gl_FragCoord.xy) % 3;
-      threshold = mix((order[px.x][px.y] + 0.5) / 9.0, 0.5, smoothstep(112.0, 160.0, metres));
+      threshold = mix((order[px.x][px.y] + 0.5) / 9.0, 0.5, smoothstep(${CLOUD_FADE_END.toFixed(1)}, 160.0, metres));
     }
     return floor(a * fade * samples + threshold) / samples;
   }
@@ -1284,6 +1307,7 @@ const BALL_FRAG = /* glsl */ `
   layout(location = 0) out vec4 outColour;
   layout(location = 1) out vec4 outDist;
   layout(location = 2) out vec4 outDrag;
+  layout(location = 3) out vec2 outNear;
   void main() {
     vec3 toEye = camPos - vWorld;
     float fragD = length(toEye);
@@ -1434,6 +1458,9 @@ const BALL_FRAG = /* glsl */ `
     // Distance, soft intersection length (metres), shadow and coverage. Empty MSAA samples are all zero,
     // so filtering this and the colour together gives the distance of just the cloud, even at a thin rim.
     outDist = vec4(fragD, max(clamp(vR * 0.3, 8.0, 60.0), fragD * 0.035), 1.0 - sun, 1.0);
+    // Keep both the distance and the sample count of the dissolving layer.
+    // Otherwise a single uncovered sample can pull the front back kilometres.
+    outNear = vec2(fragD, 1.0) * (1.0 - smoothstep(${CLOUD_FADE_END.toFixed(1)}, 160.0, fragD));
   }`;
 
 // Both paint passes look at the same untextured, depth-tested colours.
@@ -1484,11 +1511,12 @@ const BALL_FIX_FRAG = /* glsl */ `
   precision highp float;
   ${CLOSE_PAINT_GLSL}
   ${CLOUD_BOUNDARY_GLSL}
-  uniform highp sampler2D tDrag;
+  uniform highp sampler2D tDrag, tNear;
   uniform float foldWash;
   uniform vec2 foldRadius;
   layout(location = 0) out vec4 outColour;
   layout(location = 1) out vec4 outDist;
+  layout(location = 2) out vec2 outNear;
   void main() {
     ivec2 px = ivec2(gl_FragCoord.xy);
     vec4 raw = texelFetch(tCur, px, 0);
@@ -1528,17 +1556,20 @@ const BALL_FIX_FRAG = /* glsl */ `
     // including neighbours whose mask covered a different number of samples.
     vec2 stepUV = 1.0 / vec2(textureSize(tCur, 0));
     vec4 c = vec4(0.0), d = vec4(0.0);
+    vec2 nearSum = vec2(0.0);
     for (int y = -1; y <= 1; y += 2) for (int x = -1; x <= 1; x += 2) {
       // Four bilinear samples at two thirds of a texel give each of the
       // nine coverage thresholds in puffCoverage exactly the same weight.
       vec2 uv = (gl_FragCoord.xy + vec2(x, y) * (2.0 / 3.0)) * stepUV;
       c += texture(tCur, uv) * 0.25;
       d += texture(tCurDist, uv) * 0.25;
+      nearSum += texture(tNear, uv).rg * 0.25;
     }
     // Even one quarter-covered corner of this 3x3 footprint needs the
     // filter. Its contribution to the alpha difference is 0.25 * 0.75 / 9.
     float weight = smoothstep(0.0, 0.02, d.a - c.a);
     outDist = mix(outDist, d, weight);
+    outNear = mix(texelFetch(tNear, px, 0).rg, nearSum, weight);
     outColour = vec4(mix(raw.rgb, c.rgb, weight), outDist.a);
     if (any(isnan(outColour)) || any(isinf(outColour))) outColour = outDist = vec4(0.0);
   }`;
@@ -1682,11 +1713,10 @@ const STROKE_FIX_FRAG = /* glsl */ `
   precision highp float;
   ${CLOUD_BOUNDARY_GLSL}
   in vec2 vUv;
-  uniform highp sampler2D tSum, tPaint, tUnder, tUnderDist;
+  uniform highp sampler2D tSum, tPaint, tUnder;
   uniform vec2 soften;
   uniform float norm, textureStrength;
   layout(location = 0) out vec4 outColour;
-  layout(location = 1) out vec4 outDist;
   void main() {
     vec4 sum = texture(tSum, vUv) * 2.0;
     float paint = texture(tPaint, vUv).r * 2.0, w = 2.0;
@@ -1698,7 +1728,6 @@ const STROKE_FIX_FRAG = /* glsl */ `
     sum /= w; paint /= w;
     ivec2 px = ivec2(gl_FragCoord.xy);
     vec4 under = texelFetch(tUnder, px, 0);
-    outDist = texelFetch(tUnderDist, px, 0);
     outColour = under;
     if (!(sum.a > 1e-5) || any(isnan(sum)) || any(isinf(sum))) return;
     vec4 unused;
@@ -1722,18 +1751,21 @@ const QUAD_VERT = /* glsl */ `
 // Both passes use the same footprint. Only mask samples beyond *all* the local contact fades.
 // Near a boundary, filter each puff's visibility against this one surface before combining them.
 const CLOUD_CONTACT_GLSL = /* glsl */ `
+  ${CLOUD_LAYERS_GLSL}
   uniform highp sampler2D tCloudDist;
   uniform float hazeFar;
-  float cloudContact(vec2 uv, vec4 centre, float here, float visibility, out float back) {
-    float sum = visibility * 2.0, weight = 2.0;
+  float cloudContact(vec2 uv, vec4 centre, vec4 layers, float here, float span, out float back) {
+    float sum = layerContact(layers, here, span) * 2.0, weight = 2.0;
     float opacity = centre.a;
-    back = centre.x + centre.y;
+    back = layers.y + centre.y;
     vec2 stepUV = 0.75 / vec2(textureSize(tCloudDist, 0));
     for (int y = -1; y <= 1; y += 2) for (int x = -1; x <= 1; x += 2) {
-      vec4 tap = texture(tCloudDist, uv + vec2(x, y) * stepUV);
-      sum += tap.a * clamp((here * tap.a - tap.x) / max(tap.y, 0.001), 0.0, 1.0);
+      vec2 q = uv + vec2(x, y) * stepUV;
+      vec4 tap = texture(tCloudDist, q);
+      vec4 pair = cloudLayers(q, tap);
+      sum += tap.a * layerContact(pair, here, max(tap.y / max(tap.a, 0.001), 1.0));
       weight += tap.a;
-      back = max(back, tap.x + tap.y);
+      back = max(back, pair.y + tap.y);
       opacity = min(opacity, tap.a);
     }
     if (opacity < 0.999 || back >= hazeFar * ${FADE_FROM.toFixed(3)}) back = 0.0;
@@ -1751,7 +1783,7 @@ const OCCLUDER_FRAG = /* glsl */ `
     vec4 data = texture(tCloudDist, vUv);
     if (data.a < 0.999) discard;
     float back;
-    cloudContact(vUv, data, 0.0, 0.0, back);
+    cloudContact(vUv, data, cloudLayers(vUv, data), 0.0, 1.0, back);
     if (back <= 0.0) discard;
     vec3 ray = normalize((ccProjInv * vec4(vUv * 2.0 - 1.0, 1.0, 1.0)).xyz);
     vec4 clip = proj * vec4(ray * back, 1.0);
@@ -2113,7 +2145,8 @@ const COMPOSITE_GLSL = /* glsl */ `
     vec3 skyCol = hazeColour;
     if (paintOn > 0.5) skyCol = mix(hazeColour, paintedGradient(ray, vec3(0.0, 1.0, 0.0), sunWorld, false), paintDay);
 
-    // Sample one uninterrupted layer, even on a Retina screen. Apply haze to the cloud at its own distance.
+    // Use the unpainted depths for the split. A wash can soften the contour
+    // but must not move the distant bank into the dissolving foreground.
     vec4 cc = texture(tClouds, uv), dc = texture(tCloudDist, uv);
     vec4 cl = cc, data = dc;
     float wash = min(1.0, edgeWash.x * textureStrength);
@@ -2121,8 +2154,11 @@ const COMPOSITE_GLSL = /* glsl */ `
     vec3 overlap = vec3(0.0);
     if (wash > 0.0) paintFringe(uv, wash, cl, data, overlap);
     if (olWidth > 0.0) outlineCloud(uv, ray, cc, dc, wash, cl, data);
-    float front = cloudFront(data);
-    cl = hazeCloud(cl, data, front, ray, skyCol);
+    vec4 layers = cloudLayers(uv, dc);
+    if (layers.z == 0.0) layers.xy = vec2(cloudFront(data));
+    vec4 farCloud = hazeCloud(cl, data, layers.y, ray, skyCol);
+    vec4 nearCloud = layers.z > 0.0 ? hazeCloud(cl, data, layers.x, ray, skyCol) : farCloud;
+    cl = mix(farCloud, nearCloud, layers.z);
     if (overlap.z > 0.001 && inputColor.a == 0.0) {
       vec4 fg = textureLod(tClouds, overlap.xy, 0.0);
       vec4 fd = textureLod(tCloudDist, overlap.xy, 0.0);
@@ -2141,26 +2177,27 @@ const COMPOSITE_GLSL = /* glsl */ `
     if (coverage > 0.0) {
       float fogPath = here;
       float span = max(data.y / max(data.a, 0.001), 1.0);
-      visible = clamp((here - front) / span, 0.0, 1.0);
       if (cl.a > 0.0) {
         float back;
-        visible = cloudContact(uv, dc, here, visible, back);
+        visible = cloudContact(uv, dc, layers, here, span, back);
         visible = mix(visible, 1.0, fade);
         // If all nearby depths belong to the masked background, a surviving sample is in front.
         if (coverage < 1.0 && back > 0.0 && here > back) {
           visible = 0.0;
           // Pencil tips can overhang the wall. Without a surface depth,
           // skip distance haze but keep the local fog up to the cloud front.
-          fogPath = front;
+          fogPath = layers.x;
           here = 0.0;
           fade = 0.0;
         }
       }
-      if (cl.a * visible < 1.0) {
+      // A wall between the layers receives just the foreground share.
+      vec4 cover = nearCloud * min(visible, layers.z) + farCloud * max(0.0, visible - layers.z);
+      if (cover.a < 1.0) {
         scene = litHaze(scene, ray, here, skyCol, 0.0, true);
         scene = mix(scene, sea.rgb, sea.a * fade);
       }
-      if (cl.a > 0.0) scene = resolveEdge(scene, cl.rgb / cl.a, cl.a * visible);
+      if (cover.a > 0.0) scene = resolveEdge(scene, cover.rgb / cover.a, cover.a);
       scene = mix(scene, cloudFog, cloudFogAmount(ccViewInv[3].xyz, ray, fogPath));
     }
     if (coverage < 1.0) {
@@ -2178,7 +2215,7 @@ const COMPOSITE_GLSL = /* glsl */ `
     float blur = 0.0;
     if (hazeHasBlur) {
       float seaBlur = sea.a * hazeBlur((ccViewInv[3].y - seaBase) / max(-ray.y, 0.001));
-      float cloudBlur = hazeBlur(front);
+      float cloudBlur = mix(hazeBlur(layers.y), hazeBlur(layers.x), layers.z);
       float covered = mix(hazeBlur(here), seaBlur, fade);
       blur = mix(mix(seaBlur, cloudBlur, cl.a), mix(covered, cloudBlur, cl.a * visible), coverage);
     }

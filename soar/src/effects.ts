@@ -247,7 +247,7 @@ export class Effects {
   drawAfterClouds(layer: number, uniforms: Record<string, THREE.IUniform>) {
     for (const b of [this.glow, this.smoke]) {
       const m = b.mesh.material as THREE.ShaderMaterial;
-      for (const k of ['tSceneDepth', 'tCloudDist', 'uRes', 'uProjInv']) m.uniforms[k] = uniforms[k];
+      for (const k of ['tSceneDepth', 'tCloudDist', 'tCloudNear', 'uRes', 'uProjInv']) m.uniforms[k] = uniforms[k];
       m.depthTest = false;
       m.defines = { ...m.defines, AFTER_CLOUDS: '' };
       m.needsUpdate = true;

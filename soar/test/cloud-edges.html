@@ -590,6 +590,41 @@
   output.textContent += `cloud surface fade  ${dissolved ? 'PASS' : 'FAIL'}  largest opacity step ${stepSize.toFixed(3)}, local range ${spread.toFixed(3)}\n`;
   const smoothFog = last > 0.95 && jump < 0.1 && gl.getError() === gl.NO_ERROR;
   output.textContent += `entering cloud  ${smoothFog ? 'PASS' : 'FAIL'}  largest fog step ${jump.toFixed(3)}\n`;
+  // Fly through the low puff toward the large one, two kilometres behind
+  // it. Both fill the centre pixel. A single averaged depth used to jump
+  // across the intervening wall or haze boundary as samples changed hands.
+  {
+    const puff = new THREE.Vector3(2420, 0, 0);
+    const direction = new THREE.Vector3(0, 400, 0).sub(puff).normalize();
+    wall.position.copy(puff).addScaledVector(direction, 620);
+    wall.lookAt(puff);
+    sun.position.set(1, 0.5, 0);
+    picture.light(sun, sky, 20);
+    const pixel = new Uint8Array(4);
+    for (const mode of ['wall', 'haze', 'fog']) {
+      wall.visible = mode !== 'haze';
+      picture.clouds.setLook({ density: mode === 'fog' ? 1 : 0.25 });
+      picture.setHazeProfile(mode === 'haze' ? { enabled: true, range: 1000, blend: 'step', keys: [
+        { position: 0, opacity: 0, tint: null, blur: 0 },
+        { position: 0.6, opacity: 1, tint: { color: '#600c0c', amount: 1 }, blur: 0 },
+      ] } : null);
+      let previous, largest = 0, low = 255, high = 0;
+      for (let d = 235; d >= 90; d--) {
+        camera.position.copy(puff).addScaledVector(direction, -d);
+        camera.lookAt(puff);
+        picture.render(previous ? 1 / 60 : 0.2);
+        gl.readPixels(width / 2, height / 2, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+        if (previous) for (let i = 0; i < 3; i++) largest = Math.max(largest, Math.abs(pixel[i] - previous[i]));
+        previous = pixel.slice();
+        low = Math.min(low, pixel[0]);
+        high = Math.max(high, pixel[0]);
+      }
+      const smooth = largest < 15 && high - low > 25 && gl.getError() === gl.NO_ERROR;
+      output.textContent += `overlapping clouds with ${mode}  ${smooth ? 'PASS' : 'FAIL'}  largest step ${largest}, red ${low}–${high}\n`;
+    }
+    wall.visible = false;
+    picture.setHazeProfile(null);
+  }
   // At this distance a few millimetres of travel are much less than a pixel.
   // On a flat shared base, depth rounding used to swap entire patches of paint.
   const eye = new THREE.Vector3(3920, 280, 970);

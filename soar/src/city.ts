@@ -21,7 +21,7 @@
 import * as THREE from 'three';
 import { bindConcrete, BuildingPaint } from './plaster';
 import { GARDEN_FROM, GARDEN_REACH, RoofGarden, gardenMaterial } from './garden';
-import { SCENE_DEPTH_GLSL } from './cloudDepth';
+import { CLOUD_LAYERS_GLSL, SCENE_DEPTH_GLSL } from './cloudDepth';
 import { CLEAR } from './looks';
 import { bindShelter, buildingShelter, type Shelter } from './shelter';
 import { bindDissolve, dissolveRes } from './dissolve';
@@ -395,7 +395,7 @@ export class City {
    * silhouette intact, while the player stencil clips each pencil sample. */
   drawEdgesAfterWorld(layer: number, uniforms: Record<string, THREE.IUniform>) {
     this.edges.layer = layer;
-    for (const k of ['tSceneDepth', 'tCloudDist', 'uRes', 'uProjInv'] as const) (EDGE_UNIFORMS as Record<string, THREE.IUniform>)[k] = uniforms[k];
+    for (const k of ['tSceneDepth', 'tCloudDist', 'tCloudNear', 'uRes', 'uProjInv'] as const) (EDGE_UNIFORMS as Record<string, THREE.IUniform>)[k] = uniforms[k];
     EDGE_UNIFORMS.after.value = 1;
     for (const k of this.kinds) if (k.edges) { k.edges.lines.layers.set(layer); k.edges.lines.material.depthTest = false; }
   }
@@ -803,6 +803,7 @@ const EDGE_UNIFORMS = {
   after: { value: 0 },
   tSceneDepth: { value: null as THREE.Texture | null },
   tCloudDist: { value: null as THREE.Texture | null },
+  tCloudNear: { value: null as THREE.Texture | null },
   uRes: { value: new THREE.Vector2(1, 1) }, uProjInv: { value: new THREE.Matrix4() },
 };
 
@@ -952,6 +953,7 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
         varying vec3 vSway;
         uniform float after;
         ${SCENE_DEPTH_GLSL}
+        ${CLOUD_LAYERS_GLSL}
         uniform highp sampler2D tCloudDist;
         uniform vec2 uRes;
         #ifdef USE_MAP
@@ -991,10 +993,13 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
           // The cloud mask cleared the buried wall's colour but kept its
           // depth. Never paint it back as a foreground stroke. The cloud
           // front and contact span are both weighted by cloud coverage.
-          vec4 cloud = texture2D(tCloudDist, gl_FragCoord.xy / uRes);
+          vec2 uv = gl_FragCoord.xy / uRes;
+          vec4 cloud = texture2D(tCloudDist, uv);
           float edge = length(vViewPosition);
-          float inside = edge * cloud.a - cloud.x;
-          float ink = 1.0 - cloud.a * smoothstep(0.0, max(cloud.y, 0.001), inside);
+          vec4 layers = cloudLayers(uv, cloud);
+          vec2 inside = (edge - layers.xy) * cloud.a;
+          vec2 covered = smoothstep(vec2(0.0), vec2(max(cloud.y, 0.001)), inside);
+          float ink = 1.0 - cloud.a * dot(layers.zw, covered);
           if (ink < 0.01) return 0.0;
           vec3 s = vScreen.xyz / vScreen.w;
           vec2 spine = gl_FragCoord.xy - vSide * s.x;

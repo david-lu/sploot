@@ -149,7 +149,7 @@
     // A narrow lip hides just one side of the left half of the seam.
     const depth = new THREE.WebGLRenderTarget(320, 200, { depthTexture: new THREE.DepthTexture(320, 200), samples: 4 });
     test.drawEdgesAfterWorld(EDGE_LAYER, {
-      tSceneDepth: { value: depth.depthTexture }, tCloudDist: { value: null }, uRes: { value: new THREE.Vector2(320, 200) },
+      tSceneDepth: { value: depth.depthTexture }, tCloudDist: { value: null }, tCloudNear: { value: null }, uRes: { value: new THREE.Vector2(320, 200) },
       uProjInv: { value: camera.projectionMatrixInverse },
     });
     inside.visible = false;

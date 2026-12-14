@@ -52,13 +52,34 @@ export const SCENE_DEPTH_GLSL = /* glsl */ `
     return sceneViewDepth(uv) * length(ray) / -ray.z;
   }`;
 
-/** For lines and particles drawn after the clouds. Filter distance and coverage together, then divide once. */
+/** Separate the fading foreground from samples looking through to a deeper bank.
+ * Both textures carry coverage-weighted distances through MSAA and filtering. */
+export const CLOUD_LAYERS_GLSL = /* glsl */ `
+  uniform highp sampler2D tCloudNear;
+  // Distances in xy, shares of the covered samples in zw.
+  vec4 cloudLayers(vec2 uv, vec4 cloud) {
+    vec2 close = textureLod(tCloudNear, uv, 0.0).rg;
+    float other = cloud.a - close.y;
+    float mean = cloud.x / max(cloud.a, 0.001);
+    // One surface in the handoff band contributes to both sums. Avoid
+    // lighting it twice for sub-metre differences from half-float rounding.
+    if (min(close.y, other) < 0.001 || abs(close.x - mean * close.y) < 0.25 * cloud.a)
+      return vec4(mean, mean, 0.0, 1.0);
+    return vec4(close.x / close.y, (cloud.x - close.x) / other, close.y / cloud.a, other / cloud.a);
+  }
+  float layerContact(vec4 layers, float here, float span) {
+    return dot(layers.zw, clamp((here - layers.xy) / span, 0.0, 1.0));
+  }`;
+
+/** For lines and particles drawn after the clouds. */
 export const CLOUD_VISIBILITY_GLSL = /* glsl */ `
   ${SCENE_DEPTH_GLSL}
+  ${CLOUD_LAYERS_GLSL}
   uniform highp sampler2D tCloudDist;
   float throughCloud(vec2 uv, float distanceToEye, float softness) {
     vec4 cloud = texture2D(tCloudDist, uv);
     if (cloud.a <= 0.01) return 1.0;
-    float front = cloud.x / cloud.a;
-    return 1.0 - cloud.a * smoothstep(front - softness, front + softness, distanceToEye);
+    vec4 layers = cloudLayers(uv, cloud);
+    vec2 covered = smoothstep(vec2(-softness), vec2(softness), distanceToEye - layers.xy);
+    return 1.0 - cloud.a * dot(layers.zw, covered);
   }`;
