@@ -128,6 +128,7 @@ export class Character {
   private runLead: 'L' | 'R' = 'L';
   private runTravel = 0;
   private bodyQ = new THREE.Quaternion();
+  private readonly rideTilt = new THREE.Quaternion();
   private lean = 0;
   private speedBefore = 0;
   private gust = 0;
@@ -722,6 +723,17 @@ export class Character {
       if (contact) y = THREE.MathUtils.lerp(y, at[1] - f.hip - this.lowest(this.root.quaternion), contact);
     }
     this.root.position.set(at[0], y, at[2]);
+    // Bank the pose about the planted foot. Ease across triangle edges
+    // and level out again when she jumps away from the moving surface.
+    if (f.rideNormal || this.rideTilt.w < 1) {
+      const tilt = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
+      if (f.rideNormal) tilt.setFromUnitVectors(up, new THREE.Vector3(...f.rideNormal));
+      this.rideTilt.slerp(tilt, 1 - Math.exp(-18 * dt));
+      if (!f.rideNormal && this.rideTilt.w > 0.99999) this.rideTilt.identity();
+      const floor = at[1] - f.hip;
+      this.root.position.set(at[0], floor, at[2]).addScaledVector(up.applyQuaternion(this.rideTilt), y - floor);
+      this.root.quaternion.premultiply(this.rideTilt);
+    }
     if (move.kind === 'getup' && move.weight > 0) {
       this.root.position.addScaledVector(this.getUpOffset, 1 - getUpReach(f.modeTime / LANDING_TIME.getup));
     }

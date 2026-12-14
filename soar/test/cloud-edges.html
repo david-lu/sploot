@@ -25,8 +25,9 @@
   const loaded = new Promise(resolve => { THREE.DefaultLoadingManager.onLoad = resolve; });
   const picture = new Picture(renderer, scene, camera, sun.position, '/', [
     { min: [-550, -150, -180], max: [550, 950, 180], shape: 'ball' },
-    // A bank with many overlapping undersides, out of view for the wall tests.
-    { min: [2900, 1100, -450], max: [4100, 1610, 450], shape: 'heap' },
+    // Leave space between the near shoulder and the camera at z = 760
+    // so the lower rolls and the bank beyond them both land in the frame.
+    { min: [3100, 1100, -600], max: [3900, 1610, 400], shape: 'heap' },
     // A single fold at cloud sea level, clear of the other tests.
     { min: [2320, -100, -40], max: [2520, 100, 40], shape: 'ball' }
   ]);

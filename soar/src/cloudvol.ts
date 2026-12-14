@@ -7,6 +7,7 @@ import { FADE_FROM, FADE_TO, PAINTED_SKY_GLSL } from './paintsky';
 import { DistanceHaze, HAZE_GLSL } from './haze';
 import { CLOUD_FADE_END, CLOUD_HAZE_GLSL, PUFF_TRANSMISSION_GLSL } from './cloudHaze';
 import { HAZE_LIGHTING_GLSL } from './hazeLighting';
+import { Skyline, SKYLINE_END, type SkylineSource } from './skyline';
 import { CLOUD_LAYERS_GLSL, SURFACE_DEPTH_GLSL, SURFACE_NORMAL_GLSL } from './cloudDepth';
 import { LIGHT_AND_SHADE, SHADOW_COLOUR_GLSL, SHADOW_UNIFORMS } from './shadowColour';
 import { bakePuffs, bakeSea, puffsOf, SEA_RELIEF, type Card, type Puff, type PuffField, type PuffMeta } from './puffs';
@@ -409,6 +410,7 @@ const TOP_LOD = BALL_LODS.length - 1;
 /** The clouds themselves, painted and laid over the finished picture with the haze. */
 export class CloudsEffect extends Effect {
   readonly haze = new DistanceHaze();
+  private readonly skyline: Skyline | null;
   /** The balls' picture as the composite reads it (colour with how much cloud, and the distances). */
   private readonly out = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, count: 3, depthBuffer: false });
   /** The uniforms the balls share with the field (and so with the clouds' shadows on the world). */
@@ -523,6 +525,10 @@ export class CloudsEffect extends Effect {
         softEdge: new THREE.Uniform(0), olWidth: new THREE.Uniform(0), olByDist: new THREE.Uniform(0.7), olDark: new THREE.Uniform(0.35), olGrain: new THREE.Uniform(0.5), olRatio: new THREE.Uniform(1), tOlBrush: new THREE.Uniform(null),
       })),
     });
+    this.skyline = field.sea ? new Skyline(this.u('sunWorld'), field.uniforms.tDetail) : null;
+    this.uniforms.set('tSkyline', new THREE.Uniform(this.skyline?.target.texture ?? null));
+    this.uniforms.set('skylineTone', new THREE.Uniform(new THREE.Color()));
+    this.uniforms.set('distantSunlight', SHADOW_UNIFORMS.distantSunlight);
     this.uniforms.set('seaRamp', new THREE.Uniform(this.toon.ramp));
     this.uniforms.set('foldWash', this.foldWash);
     for (const [name, uniform] of Object.entries(this.haze.uniforms)) this.uniforms.set(name, uniform);
@@ -786,6 +792,12 @@ export class CloudsEffect extends Effect {
 
   private u(name: string) { return this.uniforms.get(name)!; }
 
+  setSkyline(source: SkylineSource) {
+    this.u('skylineTone').value = source.tone;
+    this.skyline?.addTowers(source);
+    this.restart();
+  }
+
   /** The clouds' look: how dense (thicker, darker in their shade). */
   setLook(o: CloudLook) { this.shared.densityScale.value = o.density; }
   /** Bias both haze layers toward shade. Zero gives lit and shaded surfaces equal density. */
@@ -917,6 +929,7 @@ export class CloudsEffect extends Effect {
     r.clear(true, true, false);
     r.autoClear = false;
     r.render(this.ballScene, cam);
+    this.skyline?.render(r, cam, cw, ch);
     r.setClearColor(CLEAR, clearAlpha);
     // Resolve the covered samples. Both textures stay premultiplied for filtering.
     const f = this.ballFixMat.uniforms;
@@ -1825,6 +1838,9 @@ const OCCLUDER_FRAG = /* glsl */ `
 /** Light the haze at the depth of each contributor before resolving silhouettes. */
 const COMPOSITE_GLSL = /* glsl */ `
   uniform highp sampler2D tClouds;
+  uniform highp sampler2D tSkyline;
+  uniform vec3 skylineTone;
+  uniform float distantSunlight;
   uniform vec2 cloudSize;
   uniform mat4 ccProjInv, ccViewInv;
   uniform vec3 hazeColour, sunWorld;
@@ -2132,7 +2148,64 @@ const COMPOSITE_GLSL = /* glsl */ `
     float sheen = cloudSheen(normal, sunWorld, -ray) * sun;
     // The sea uses linear colour, so square the pigment gain.
     colour += max(sheenGain * sheenGain * seaRamp[3] - colour, vec3(0.0)) * sheen;
-    return vec4(litHaze(colour, ray, dist, skyCol, 1.0 - sun, false), smoothstep(0.0, 0.16, down));
+    colour = litHaze(colour, ray, dist, skyCol, 1.0 - sun, false, 0.0);
+    return vec4(colour, smoothstep(0.0, 0.16, down) * (1.0 - smoothstep(6000.0, 22000.0, dist)));
+  }
+
+  // The skyline has depth of its own, beyond the playable draw limit.
+  // Its lower floors disappear into the bank directly underneath them.
+  vec4 skylineLayer(vec2 uv, vec3 ray, vec3 skyCol, out float d) {
+    vec4 data = textureLod(tSkyline, uv, 0.0);
+    d = 0.0;
+    if (data.a <= 0.001) return vec4(0.0);
+    vec3 surface = data.rgb / data.a;
+    d = surface.x;
+    float light = surface.y, bank = surface.z;
+    vec3 p = ccViewInv[3].xyz + ray * d;
+    float base = seaBase + relief * textureLod(tSea, p.xz / seaSize + 0.5, 3.0).r;
+    float above = p.y - base;
+    float opacity = data.a * smoothstep(-40.0, mix(315.0, 145.0, bank), above);
+    if (opacity <= 0.001) return vec4(0.0);
+
+    // Let the same watercolour break up the half-tone and highlight
+    // boundaries as on the local billows. Leave solid colour untouched.
+    if (bank > 0.0 && foldWash * textureStrength > 0.0 && light > -0.12 && light < 0.62 && textureSize(tDabs, 0).x > 1) {
+      float foot = 2.0 * ccProjInv[1][1] * texelSize.y * d;
+      float edge = smoothstep(-0.12, 0.08, light) * (1.0 - smoothstep(0.41, 0.62, light));
+      float ink = dapple(p, 0.002 / (textureScale * edgeBrush.x), foot, 0.0);
+      light += 1.35 * (ink - 0.5) * edge * foldWash * textureStrength * bank;
+    }
+    vec3 shade = mix(seaRamp[0], seaRamp[1], smoothstep(-0.68, 0.18, light));
+    vec3 lit = mix(seaRamp[2], seaRamp[3], smoothstep(0.24, 0.58, light));
+    float sun = smoothstep(0.04, 0.25, light);
+    vec3 cloud = mix(shade, lit, sun);
+    // Recesses hold cool light. The exposed slabs and strips of concrete
+    // facing the sun take the city's tint and distance boost.
+    vec3 fill = mix(seaRamp[0], seaRamp[1], 0.55) * (0.04 + 0.92 * max(light, 0.0));
+    vec3 beam = hazeDaylight * hazeBeam * max(light - 0.32, 0.0) * (1.0 + distantSunlight);
+    vec3 wall = (fill + 0.29 * beam) * skylineTone;
+    vec3 colour = mix(wall, cloud, bank);
+    colour = litHaze(colour, ray, d, skyCol, 1.0 - sun, bank < 0.5, 0.0);
+    // The last editable haze key can be well inside the playable city.
+    // Keep losing contrast beyond it, through to the last visible ridge.
+    float air = smoothstep(3000.0, ${SKYLINE_END}.0, d);
+    colour = mix(colour, skyCol, air);
+    opacity *= 1.0 - smoothstep(13500.0, ${SKYLINE_END}.0, d);
+    return vec4(colour, opacity);
+  }
+
+  // Only trace the height field where it is visible through the skyline.
+  vec4 distantView(vec2 uv, vec3 ray, vec3 skyCol, out float dist) {
+    dist = 0.0;
+    if (!seaOn) return vec4(0.0);
+    vec4 ridge = skylineLayer(uv, ray, skyCol, dist);
+    if (ridge.a >= 1.0) return ridge;
+    vec4 sea = distantSea(ray, skyCol);
+    float coverage = ridge.a + sea.a * (1.0 - ridge.a);
+    float share = ridge.a / max(coverage, 1e-6);
+    float deck = (ccViewInv[3].y - seaBase) / max(-ray.y, 0.001);
+    dist = mix(deck, dist, share);
+    return vec4(mix(sea.rgb, ridge.rgb, share), coverage);
   }
 
   // Uncovered samples at a silhouette see sky. After dusk take the physical sky from a nearby sky
@@ -2158,7 +2231,7 @@ const COMPOSITE_GLSL = /* glsl */ `
 
   vec4 hazeCloud(vec4 cl, vec4 data, float front, vec3 ray, vec3 skyCol) {
     if (cl.a > 0.001) {
-      cl.rgb = cl.a * litHaze(cl.rgb / cl.a, ray, front, skyCol, data.z / max(data.a, 0.001), false);
+      cl.rgb = cl.a * litHaze(cl.rgb / cl.a, ray, front, skyCol, data.z / max(data.a, 0.001), false, 0.0);
       cl *= 1.0 - distanceFade(front);
       if (seaOn) cl *= 1.0 - seaEdge(ccViewInv[3].xyz + ray * front, front, -ray.y);
     } else cl = vec4(0.0);
@@ -2198,7 +2271,8 @@ const COMPOSITE_GLSL = /* glsl */ `
     float coverage = inputColor.a;
     float here = distAt(uv, surfaceDepth(uv, depth, coverage));
     float fade = distanceFade(here);
-    vec4 sea = cl.a < 1.0 && (coverage < 1.0 || fade > 0.0) ? distantSea(ray, skyCol) : vec4(0.0);
+    float seaDist = 0.0;
+    vec4 sea = cl.a < 1.0 && (coverage < 1.0 || fade > 0.0) ? distantView(uv, ray, skyCol, seaDist) : vec4(0.0);
     vec3 scene = inputColor.rgb;
     float visible = 0.0;
     if (coverage > 0.0) {
@@ -2221,7 +2295,7 @@ const COMPOSITE_GLSL = /* glsl */ `
       // A wall between the layers receives just the foreground share.
       vec4 cover = nearCloud * min(visible, layers.z) + farCloud * max(0.0, visible - layers.z);
       if (cover.a < 1.0) {
-        scene = litHaze(scene, ray, here, skyCol, 0.0, true);
+        scene = litHaze(scene, ray, here, skyCol, 0.0, true, fade);
         scene = mix(scene, sea.rgb, sea.a * fade);
       }
       if (cover.a > 0.0) scene = resolveEdge(scene, cover.rgb / cover.a, cover.a);
@@ -2241,7 +2315,7 @@ const COMPOSITE_GLSL = /* glsl */ `
     // using the visible clouds' distance even in front of a much farther wall.
     float blur = 0.0;
     if (hazeHasBlur) {
-      float seaBlur = sea.a * hazeBlur((ccViewInv[3].y - seaBase) / max(-ray.y, 0.001));
+      float seaBlur = sea.a * hazeBlur(seaDist);
       float cloudBlur = mix(hazeBlur(layers.y), hazeBlur(layers.x), layers.z);
       float covered = mix(hazeBlur(here), seaBlur, fade);
       blur = mix(mix(seaBlur, cloudBlur, cl.a), mix(covered, cloudBlur, cl.a * visible), coverage);

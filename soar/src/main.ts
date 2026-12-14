@@ -21,6 +21,7 @@ import { GunnerBodies } from './gunnerBody';
 import { RoofProps, ROOF_REACH } from './roofProps';
 import { CROUCH_DROP } from './figureSize';
 import { SkyFish } from './fish';
+import { SkyWhale } from './whale';
 import { Effects } from './effects';
 import { ThreatRing } from './threat';
 import { Sky } from './sky';
@@ -275,7 +276,9 @@ view.drawWispsAfterClouds(SEE_THROUGH_LAYER, {
 });
 scene.add(view.group);
 const fish = new SkyFish(world);
-scene.add(fish);
+const whale = new SkyWhale();
+world.movingFloor = whale.floor;
+scene.add(fish, whale);
 // The buildings, in place of the plain boxes, when their file's there (city.ts).
 const city = new City([sun, sunNear]);
 city.loadStrokes(`${import.meta.env.BASE_URL}edges/pencil.png`);
@@ -289,6 +292,7 @@ let focused: Vec3 = [0, 0, 0];
 void city.load(`${import.meta.env.BASE_URL}city/buildings.glb`, world).then(async (there) => {
   if (!there) return;
   view.blocks.visible = false;
+  picture.clouds.setSkyline(city.skylineSource());
   await CitySolid.ready;
   solid = new CitySolid(city.solids(), gunners.rooftops, ROOF_REACH + 200);
   // Where she starts: on the tower still, but on the building that's there now, somewhere she can stand and run:
@@ -933,7 +937,7 @@ let mouseLook: HTMLInputElement;
   });
   panel.percentSlider(picture, {
     label: SKY_KNOBS.brushwork, value: options.brushwork,
-    tip: 'Strength of the nearby plaster texture and the brush marks on the sky, cast shadow edges and transitions between cloud colours. Bounce texture controls the reflected light separately.',
+    tip: 'Strength of the nearby plaster texture and the brush marks on the sky, whale, cast shadow edges and transitions between cloud colours. Bounce texture controls the reflected light separately.',
     set: (v) => { options.brushwork = v; applyOptions(); },
   });
   panel.number(picture, { label: SKY_KNOBS.paintFilter, tip: 'The finished picture repainted in flat touches of colour with their edges kept (a Kuwahara filter): how broad the touches are, in pixels. Fine detail far off, a tower’s hundred windows, goes to brushwork (0: off, and it costs nothing)', value: options.paintFilter, min: 0, max: 8, step: 0.5, reset: 2.5, format: (v) => `${v.toFixed(1)} px`, set: (v) => { options.paintFilter = v; applyOptions(); } });
@@ -1459,6 +1463,7 @@ function stateText() {
   if (flyer.climb) return 'Climbing';
   if (flyer.mode === 'ground') {
     if (flyer.crouch > 0.5) return 'Sneaking';
+    if (flyer.riding) return 'On the sky whale';
     return walkToggled && !padHints && !keys.has('ShiftLeft') && !keys.has('ShiftRight') ? 'Walking' : 'On foot';
   }
   if (flyer.mode === 'crashed') return 'Out cold…';
@@ -1702,6 +1707,7 @@ function frame(now: number) {
     if (hop?.phase === 'swoop' && hop.plant && hop.t < hop.lead && hop.t + STEP >= hop.lead) chainJump();
     const approach = flyer.attack?.aim;
     const travel = approach?.travel ?? 0;
+    whale.floor.time = clock - acc + STEP;
     flyer.step(c, STEP, gunnerBodies.ragdolls);
     // Throw dust once as the rear boot pushes off, only if she really moved.
     if (approach && approach.gap >= 1 && travel < 0.16 && approach.travel >= 0.16) {
@@ -1800,11 +1806,13 @@ function frame(now: number) {
   const rp = flyer.renderPos;
   // (The camera keeps real time, so it still follows in slow motion.)
   placeCamera(dt / Math.max(timeScale.value, 1e-3));
+  whale.update(Math.max(0, clock - STEP));
   if (roofsReady && roofProps?.update(camera.position, Math.min(ROOF_REACH, options.draw), clock)) {
     sun.shadow.needsUpdate = sunNear.shadow.needsUpdate = picture.shadowsStale = true;
   }
   // The dish continues to turn even after the last robot has fallen.
-  picture.playerAt(rp[0], rp[1], rp[2], options.shadows && options.shadowStrength > 0, soldiers.nearby.length > 0 || !!roofProps?.nearby);
+  const movingShadows = soldiers.nearby.length > 0 || !!roofProps?.nearby || camera.position.distanceToSquared(whale.position) < 1020 ** 2;
+  picture.playerAt(rp[0], rp[1], rp[2], options.shadows && options.shadowStrength > 0, movingShadows);
   updateLoot();
   updateHud(dt);
   markExecutable();

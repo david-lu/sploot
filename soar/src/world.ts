@@ -56,6 +56,15 @@ export interface World {
    * floorBelow and hitBlock ask it, and the blocks are only where things are (which roofs the gunners keep to).
    */
   solid?: Solid;
+  /** A moving surface, sampled at the physics clock or ahead for landing. */
+  movingFloor?: { minHeight: number; sample(x: number, z: number, ahead?: number): Footing | null };
+}
+
+/** A spot fixed to the skin. at() follows that same spot through a turn or bend. */
+export interface Footing {
+  point: Vec3;
+  normal: Vec3;
+  at(ahead: number): Vec3;
 }
 
 /** First contact along a move. The normal points back towards the moving shape. */
@@ -464,10 +473,10 @@ function cloudsOver(seed: number, size: number, caps: { pos: Vec3; radius: numbe
   // still carries the rider to the cloud's edge.
   for (const { pos: [x, y, z], radius } of caps) {
     const span = radius * range(3.4, 6.7);
-    const depth = span * range(0.5, 0.89), across = rnd() < 0.35;
-    const height = span * range(0.19, 0.51);
-    const clearance = 20 + 0.33 * Math.max(height, depth / 2);
-    cloud(x, y + clearance, z, across ? depth : span, height, across ? span : depth);
+    const depth = span * range(0.72, 0.91), width = span * range(0.81, 0.96);
+    const height = span * range(0.22, 0.51);
+    const clearance = 20 + 0.38 * Math.max(height, depth / 2);
+    cloud(x, y + clearance, z, width, height, depth);
   }
 
   // Leave air between the taller cumulus. Some build up from the sea, others
@@ -479,21 +488,21 @@ function cloudsOver(seed: number, size: number, caps: { pos: Vec3; radius: numbe
     if (towers.some((t) => Math.hypot(x - t.x, z - t.z) < (span + t.span) * 0.58)) continue;
     const low = towers.length % 3 === 0 && (x < -1500 || Math.abs(z) > 1700);
     const base = low ? BOTTOM - 55 : range(1300, 2250);
-    cloud(x, base, z, span * 1.45, span * range(0.69, 1.25), span * range(0.85, 1.27));
+    cloud(x, base, z, span * 1.32, span * range(0.69, 1.25), span * range(1, 1.3));
     towers.push({ x, z, span });
   }
 
-  // Lower banks have long, wind-drawn skirts. The high streaks are much
-  // thinner and share the prevailing wind direction across the whole sky.
+  // Leave room for broad, rounded shoulders even on the high, lighter
+  // banks. The placement of the billows gives each cloud its direction.
   for (let i = 0; i < 38; i++) {
     const x = range(-half, half), z = range(-half, half), w = range(580, 1270);
     if (Math.hypot(x, z) < 950 + w / 2) continue;
     const base = i % 4 === 0 ? BOTTOM - 55 : range(480, 1350);
-    cloud(x, base, z, w, w * range(0.12, 0.35), w * range(0.44, 0.8));
+    cloud(x, base, z, w * 0.86, w * range(0.19, 0.36), w * range(0.65, 0.86));
   }
   for (let i = 0; i < 26; i++) {
-    const w = range(850, 1900);
-    cloud(range(-half, half), range(3300, 4000), range(-half, half), w, w * range(0.065, 0.16), w * range(0.32, 0.57), 'streak');
+    const w = 420 + 960 * rnd() ** 1.7;
+    cloud(range(-half, half), range(3300, 4000), range(-half, half), w, w * range(0.19, 0.36), w * range(0.75, 0.96), 'streak');
   }
 
   // A continuous deep layer under the visible banks.
@@ -523,8 +532,21 @@ function cloudsOver(seed: number, size: number, caps: { pos: Vec3; radius: numbe
   return clouds;
 }
 
-/** The height of the ground or a block top under a point (0 for the ground; where there's none, far below the world's bottom), looking down from y. */
+/** Reject the nearly vertical sides when looking for a foothold. */
+export function movingBelow(world: World, x: number, y: number, z: number, ahead = 0) {
+  if (!world.movingFloor || y < world.movingFloor.minHeight) return null;
+  const spot = world.movingFloor.sample(x, z, ahead);
+  return spot && spot.point[1] <= y + 0.01 && spot.normal[1] >= 0.6 ? spot : null;
+}
+
 export function floorBelow(world: World, x: number, y: number, z: number, r = 0): number {
+  const floor = fixedBelow(world, x, y, z, r);
+  const spot = movingBelow(world, x, y, z);
+  return spot ? Math.max(floor, spot.point[1]) : floor;
+}
+
+/** The height of the ground or a block top under a point (0 for the ground; where there's none, far below the world's bottom), looking down from y. */
+export function fixedBelow(world: World, x: number, y: number, z: number, r = 0): number {
   // (With no ground, nothing under her but a block is a floor: far below where she's lost.)
   if (world.solid) return world.solid.floorBelow(x, y, z) ?? (world.bottom ?? 0) - 1000;
   let best = world.bottom === undefined ? 0 : world.bottom - 1000;

@@ -9,6 +9,8 @@
   // tolerance used to keep pencil marks on uneven concrete.
   import * as THREE from 'three';
   import { City, NEAR_SHADOW_FILTER, SATURATION } from '../src/city';
+  import { skylineTowers } from '../src/skyline';
+  import { SEA_SIZE } from '../src/world';
   import { BRUSHWORK } from '../src/brushstroke';
   import { gardenMap, gardenMaterial, RoofGarden } from '../src/garden';
   import { charcoalMaterial } from '../src/charcoal';
@@ -1151,6 +1153,29 @@
     const buildings = new City(lights);
     const blocks = [0, 300].map(x => ({ kind: 'tower', min: [x - 12, 0, 88], max: [x + 12, 160, 112] }));
     await buildings.load('/city/buildings.glb', { blocks });
+    // The skyline may only translate a whole tower. Compare every storey's
+    // model-to-world transform, undoing the unit box used for its facades.
+    {
+      const source = buildings.skylineSource(), original = source.towers[0];
+      const copies = skylineTowers({ ...source, towers: [original] }, new THREE.Uniform(skySun));
+      const profile = copies.geometry.getAttribute('profile');
+      const transform = new THREE.Matrix4();
+      let same = source.towers.length === 2 && copies.count > 0 && copies.count % original.length === 0;
+      for (let i = 0; i < copies.count; i++) {
+        const { kind, matrix } = original[i % original.length];
+        const x = profile.getZ(i), z = profile.getW(i), first = i - i % original.length;
+        copies.getMatrixAt(i, transform);
+        transform.multiply(source.profiles[kind].shelter.toUV);
+        same &&= kind === profile.getX(i) && x === profile.getZ(first) && z === profile.getW(first)
+          && Math.max(Math.abs(x), Math.abs(z)) > SEA_SIZE / 2
+          && transform.elements.every((v, j) => Math.abs(v - (j === 12 ? x : j === 14 ? z : matrix.elements[j])) < 0.003);
+      }
+      output.textContent += `${same ? 'PASS' : 'FAIL'}  skyline matches city dimensions and stacking across ${copies.count} storeys\n`;
+      copies.material.uniforms.tFacades.value.dispose();
+      copies.material.dispose();
+      copies.geometry.dispose();
+      copies.dispose();
+    }
     world.add(buildings.group);
     const submitted = [0, 0];
     let visible = 0;

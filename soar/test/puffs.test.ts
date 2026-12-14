@@ -24,6 +24,34 @@ describe('puffs', () => {
   test('the same world grows the same clouds', () => {
     expect(puffsOf(world.clouds)).toEqual(puffs);
   });
+  test.each(['heap', 'streak'] as const)('a %s grows in varied directions without stretching its folds', shape => {
+    // Measure the actual silhouettes from below, including the farthest
+    // curls. Rotating a stretched bank would still leave its folds elongated.
+    const directions = new Set<number>();
+    let i = 0;
+    for (const [ci, box] of world.clouds.entries()) {
+      const start = i;
+      while (meta.cloud[i] === ci) i++;
+      if (box.shape !== shape) continue;
+      const bank = puffs.slice(start, i);
+      expect(bank.every(p => Math.max(p.rx, p.rz) < 1.4 * Math.min(p.rx, p.rz))).toBe(true);
+      const spans = Array.from({ length: 8 }, (_, k) => {
+        const dx = Math.cos(k * Math.PI / 8), dz = Math.sin(k * Math.PI / 8);
+        let lo = Infinity, hi = -Infinity;
+        for (const p of bank) {
+          const at = dx * p.x + dz * p.z, radius = Math.hypot(dx * p.rx, dz * p.rz);
+          lo = Math.min(lo, at - radius);
+          hi = Math.max(hi, at + radius);
+        }
+        return hi - lo;
+      });
+      const long = Math.max(...spans), short = Math.min(...spans);
+      expect(long).toBeLessThan(2.1 * short);
+      // Nearly circular silhouettes have no clear direction.
+      if (long > 1.12 * short) directions.add(spans.indexOf(long));
+    }
+    expect(directions.size).toBeGreaterThanOrEqual(6);
+  });
   test.each(['heap', 'streak'] as const)('a %s has a rolling underside through the middle of the cloud', shape => {
     const h = shape === 'heap' ? 330 : 130, depth = 580;
     const cloud = puffsOf([{ min: [-500, 0, -depth / 2], max: [500, h, depth / 2], shape }]);

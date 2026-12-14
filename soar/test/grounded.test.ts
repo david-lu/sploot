@@ -1,6 +1,7 @@
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { CitySolid, type SolidPiece } from '../src/solid';
-import { Gunners } from '../src/npcs';
+import { GIRTH, Gunners } from '../src/npcs';
+import { GUNNER_HEIGHT } from '../src/figureSize';
 import type { Vec3, World } from '../src/world';
 import { DT, world } from './helpers';
 
@@ -14,6 +15,39 @@ function box(cx: number, cz: number, y0: number, y1: number, half = 10): SolidPi
 
 describe('gunners on the walls', () => {
   beforeAll(async () => { await CitySolid.ready; });
+
+  it.each([
+    { where: 'beyond a container', x: 65, height: 5 },
+    { where: 'beyond a low chest', x: 65, height: 0.8 },
+    { where: 'directly above a container', x: 6, height: 5 },
+  ])('stays on clear roof when she vanishes in the sky $where', ({ x, height }) => {
+    const solid = new CitySolid([box(0, 0, 0, 100, 15)]);
+    onTestFinished(() => solid.rapier.free());
+    const w: World = { ...world, blocks: [{ kind: 'rock', min: [-15, 0, -15], max: [15, 100, 15] }],
+      solid, spawn: { pos: [5000, 0, 5000], yaw: 0 } };
+    const g = new Gunners(w), n = g.gunners[0];
+    solid.addRoofProp([6, 100, 0], [3, height, 6], 0);
+    solid.focus([0, 100, 0], true);
+    n.detection = 1;
+    n.look = 0;
+    const t = { pos: [x, 200, 0] as Vec3, vel: [0, 0, 0] as Vec3, mode: 'flying' };
+    g.step(t, DT);
+    expect(n.hostile).toBe(true);
+    t.pos = [-65, 400, 0];
+    for (let k = 0; k < 120 * 6; k++) {
+      g.step(t, DT);
+      expect(n.pos[1]).toBeCloseTo(100);
+      expect(solid.canStand(n.pos[0], n.pos[1], n.pos[2], GUNNER_HEIGHT, GIRTH)).toBe(true);
+    }
+    expect(n.speed).toBe(0);
+    if (x === 6) {
+      // There's no place to stand directly below her. Stop nearby to scan.
+      expect(Math.hypot(n.pos[0] - x, n.pos[2])).toBeLessThan(4);
+    } else {
+      expect(n.pos[0]).toBeCloseTo(13.8);
+      expect(n.pos[2]).toBeCloseTo(0);
+    }
+  });
 
   it('one whose building is not in yet is nowhere (not drawn, not shooting); once its walls are in, a whole crew is on them, none in the air', () => {
     // (A big building, 60 m square, its walls' top at 100: its box says 90.)

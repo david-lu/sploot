@@ -30,6 +30,7 @@ import { uploadPrefix } from './uploads';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import type { SolidPiece } from './solid';
+import type { SkylineSource } from './skyline';
 import { random, type Block, type World } from './world';
 
 /** How near (m, to its nearest side) a storey is drawn in full, and at a third; `detail` in update scales both. */
@@ -52,7 +53,7 @@ interface Batch {
   fade: THREE.InstancedBufferAttribute;
   fading: boolean;
 }
-interface Kind { size: THREE.Vector3; lods: Batch[]; edges?: ReturnType<City['makeEdges']> }
+interface Kind { size: THREE.Vector3; shelter: Shelter; seat: number; lods: Batch[]; edges?: ReturnType<City['makeEdges']> }
 interface Storey {
   kind: number; matrix: THREE.Matrix4; centre: THREE.Vector3; reach: number; tint: THREE.Color; box: THREE.Box3;
   roof?: Block;
@@ -330,7 +331,7 @@ export class City {
         return { meshes, slots: [], count: 0, changed: false, fade, fading: false };
       };
       const edges = counts[i] ? this.makeEdges(k.parts.building0!, counts[i], shelter) : undefined;
-      this.kinds.push({ size: k.size, lods: [set(0), set(1), set(2)], edges });
+      this.kinds.push({ size: k.size, shelter, seat: k.seat, lods: [set(0), set(1), set(2)], edges });
     });
     this.ready = true;
     return true;
@@ -443,6 +444,20 @@ export class City {
   setEdgeScreen(bufferWidth: number, bufferHeight: number, ratio: number) {
     EDGE_UNIFORMS.resolution.value.set(bufferWidth, bufferHeight);
     EDGE_UNIFORMS.ratio.value = ratio;
+  }
+
+  /** Reuse whole stacks in the distance, including the fit and turn of each ruin. */
+  skylineSource(): SkylineSource {
+    const towers: Storey[][] = [];
+    let stack: Storey[] = [];
+    for (const s of this.storeys) {
+      stack.push(s);
+      if (!s.roof) continue;
+      // The low blocks and individual roof steps would be buried in the banks.
+      if (s.roof.min[1] <= 0 && s.roof.max[1] >= 150) towers.push(stack);
+      stack = [];
+    }
+    return { towers, profiles: this.kinds, tone: this.tone };
   }
 
   /** Every storey's walls, for the physics: where it is and how far it reaches, and its triangles when asked for. */

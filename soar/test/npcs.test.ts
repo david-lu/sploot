@@ -158,6 +158,90 @@ describe('the gunners', () => {
     expect(g.gunners[0]).toEqual(other.gunners[0]);
   });
 
+  it('follows the horizontal bearing of a high flyby from its actual position', () => {
+    const g = new Gunners(town), n = g.gunners[0];
+    n.pos = [-4, 60, -6];
+    n.look = 0;
+    const t = still([116, 200, 34]);
+    steps(g, t, 4.3);
+    expect(n.hostile).toBe(true);
+    // She was three times as far east as north. Clamping each coordinate
+    // separately would send it to the far corner of the roof.
+    const hidden = still([-120, 5, -40]);
+    g.step(hidden, DT);
+    expect(n.goal?.[0]).toBeCloseTo(13.8);
+    expect(n.goal?.[1]).toBeCloseTo(-6 + (13.8 + 4) / 3);
+    steps(g, hidden, 5);
+    expect(n.pos[0]).toBeCloseTo(13.8);
+    expect(n.pos[1]).toBe(60);
+    expect(n.pos[2]).toBeCloseTo(-6 + (13.8 + 4) / 3);
+  });
+
+  it('closes the distance between attacks while she is still overhead', () => {
+    const g = new Gunners(town), n = g.gunners[0], t = still([6, 150, -8]);
+    n.look = 0;
+    steps(g, t, 6);
+    expect(n).toMatchObject({ sees: true, hostile: true });
+    expect(n.pos[0]).toBeGreaterThan(1);
+    expect(n.pos[2]).toBeCloseTo(-n.pos[0] * 4 / 3);
+    steps(g, still([-100, 400, 0]), 3);
+    expect(n.pos).toEqual([6, 60, -8]);
+  });
+
+  it('investigates a fleeting glimpse without alerting the rest of the roof', () => {
+    const g = new Gunners(broadRoof), [first, ...others] = g.gunners;
+    first.look = 0;
+    for (const o of others) o.look = 0.2;
+    g.step(still([100, 180, 0]), DT);
+    const gone = still([-100, 400, 0]);
+    steps(g, gone, 1);
+    expect(first).toMatchObject({ hostile: false, sees: false, speed: RUN, aim: 0 });
+    expect(first.pos[0]).toBeGreaterThan(4);
+    for (const o of others) expect(o.lastSeen).toBeNull();
+    steps(g, gone, FORGET_TIME);
+    expect(first.lastSeen).toBeNull();
+  });
+
+  it('shares fresh sightings with the crew even when the only lookout steps last', () => {
+    const wall: Block = { kind: 'rock', min: [40, 0, -40], max: [41, 300, 10] };
+    const otherRoof: Block = { kind: 'rock', min: [-110, 0, -10], max: [-90, 60, 10] };
+    const w = { ...town, blocks: [...broadRoof.blocks, wall, otherRoof] };
+    const g = new Gunners(w);
+    const [first, second, down, lookout] = g.rooftops.get(broadRoof.blocks[0])!;
+    const [neighbour] = g.rooftops.get(otherRoof)!;
+    for (const n of g.gunners) n.look = 0;
+    down.down = Infinity;
+    lookout.pos = [0, 60, 28];
+    lookout.detection = 1;
+    const t = still([100, 150, 0]);
+    t.vel[2] = 20;
+    g.step(t, DT);
+    expect(lookout).toMatchObject({ sees: true, hostile: true });
+    for (const n of [first, second]) {
+      expect(n).toMatchObject({ sees: false, aim: 0, speed: RUN });
+      expect(n.lastSeen).toMatchObject({ pos: t.pos, vel: t.vel });
+      expect(n.lastSeen).not.toBe(lookout.lastSeen);
+      expect(n.pos[0]).toBeGreaterThan(n.roofStart[0]);
+    }
+    expect(first.goal).not.toEqual(second.goal);
+    expect(down.lastSeen).toBeNull();
+    expect(neighbour.lastSeen).toBeNull();
+
+    // While the lookout still has a view, a new report redirects the others.
+    const previous = first.goal![1];
+    t.pos[2] = 14;
+    g.step(t, DT);
+    expect(first.goal![1]).toBeGreaterThan(previous);
+    // When everybody loses her, nobody can keep the report alive by relaying it.
+    t.pos[1] = 400; t.pos[2] = -90; t.vel[2] = -20;
+    steps(g, t, 1, false);
+    expect(first.lastSeen).toMatchObject({ pos: [100, 150, 14], vel: [0, 0, 20] });
+    expect(first.lastSeen!.lostFor).toBeCloseTo(1);
+    steps(g, t, SEARCH_TIME, false);
+    for (const n of g.gunners) expect(n.lastSeen).toBeNull();
+    expect(g.fired + g.launched).toBe(0);
+  });
+
   it('checks the last sighting and her old course even if she doubles back behind cover', () => {
     const g = new Gunners(town), n = g.gunners[0];
     const t = still([60, 80, 0]);
@@ -280,8 +364,11 @@ describe('the gunners', () => {
     steps(g, reappeared, 0.25);
     expect(n).toMatchObject({ sees: true, hostile: true, detection: 1, goal: null, speed: 0 });
     expect(n.lastSeen).toMatchObject({ pos: reappeared.pos, lostFor: 0 });
+    const z = n.pos[2];
     steps(g, far, FORGET_TIME);
-    expect(n).toMatchObject({ hostile: false, detection: 0, goal: [-13.8, 0] });
+    expect(n).toMatchObject({ hostile: false, detection: 0 });
+    expect(n.goal?.[0]).toBeCloseTo(-13.8);
+    expect(n.goal?.[1]).toBeCloseTo(z * (1 - 13.8 / 80));
     steps(g, open, 0.5);
     expect(n.detection).toBeGreaterThan(0);
     expect(n).toMatchObject({ hostile: false, aim: 0 });

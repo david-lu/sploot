@@ -55,10 +55,9 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
     return mix(cloudFog, cloudHazeTint.rgb / hazeExposure, cloudHazeTint.a);
   }
 
-  vec3 litHaze(vec3 colour, vec3 ray, float metres, vec3 skyCol, float shade, bool world) {
+  vec3 litHaze(vec3 colour, vec3 ray, float metres, vec3 skyCol, float shade, bool world, float fade) {
     // A surface dissolves into the actual sky at the draw limit. Match
     // the open-sky column there, including its complete bank crossing.
-    float fade = world ? distanceFade(metres) : 0.0;
     vec3 span = hazeSpan(metres);
     float air = hazeDepth(span, metres, hazeBeta) * (1.0 - fade);
     float end = mix(min(metres, hazeFar), hazeFar, fade);

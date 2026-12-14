@@ -21,7 +21,7 @@ import { BACK_OFF, CHAIN_RANGE, EXECUTE_CHEST, type Blow, type Gunner, type Gunn
 import { CROUCH_DROP, HERO_HEIGHT } from './figureSize';
 import { CLIMB_TIME, climbPosition, findLedge, type Climb } from './ledge';
 import { Ragdoll, type RagName } from './ragdoll';
-import { type Block, type SurfaceHit, type Updraft, type Vec3, type World, blockBelow, floorBelow, hitBlock, streamAt } from './world';
+import { type Block, type Footing, type SurfaceHit, type Updraft, type Vec3, type World, blockBelow, fixedBelow, floorBelow, hitBlock, movingBelow, streamAt } from './world';
 
 export type Mode = 'ground' | 'air' | 'flying' | 'crashed';
 /** A controlled landing move, or getting up after a crash. */
@@ -398,6 +398,10 @@ export class Flyer {
   landingWarning: 'speed' | 'descent' | 'tilt' | 'alignment' | 'clearance' | null = null;
   /** The spot she's coming in on, once the auto-lander's found it on her path: held to while Space is. */
   private landLock: Vec3 | null = null;
+  private movingTarget = false;
+  private foothold: Footing | null = null;
+  get riding() { return this.foothold !== null; }
+  get rideNormal() { return this.foothold?.normal; }
   /** The body's axes in the world while flying: where its head points and where its back faces. */
   bodyForward: Vec3 = [0, 0, 1];
   bodyUp: Vec3 = [0, 1, 0];
@@ -560,6 +564,7 @@ export class Flyer {
   }
 
   respawn() {
+    this.foothold = this.landLock = null;
     this.climb = null;
     this.crouchOn = false;
     this.crouch = 0;
@@ -590,6 +595,7 @@ export class Flyer {
    */
   setNoclip(on: boolean) {
     if (on === this.noclip) return;
+    this.foothold = this.landLock = null;
     this.climb = null;
     this.noclip = on;
     this.ragdoll?.dispose(); this.ragdoll = null;
@@ -842,6 +848,13 @@ export class Flyer {
     if (this.mode !== 'ground' || this.busy) { this.attack = null; this.attackNext = null; this.strike = null; }
     this.modeTime += dt;
     if (this.noclip) { this.ghost(c, dt); return; }
+    // Walk in the surface's frame. Move the old foothold first, including
+    // the turn and the flex at that triangle, then apply her own stride.
+    const ride = this.foothold;
+    const carried = ride?.at(0);
+    if (carried) {
+      this.pos[0] = carried[0]; this.pos[1] = carried[1] + this.hip; this.pos[2] = carried[2];
+    }
     const st = streamAt(this.world, this.pos[0], this.pos[1], this.pos[2], this.vel);
     this.stream = st.accel; this.bend = st.bend; this.lift = st.lift; this.updraft = st.updraft; this.updraftShare = st.share; this.nearLine = st.line;
     this.sinceExecution += dt;
@@ -853,6 +866,17 @@ export class Flyer {
       case 'air': this.fall(c, dt); break;
       case 'flying': this.fly(c, dt); break;
       case 'crashed': this.tumble(c, dt); break;
+    }
+    if (this.mode === 'ground') {
+      const feet = this.pos[1] - this.hip;
+      const spot = movingBelow(this.world, this.pos[0], feet + 0.05, this.pos[2]);
+      this.foothold = spot && Math.abs(spot.point[1] - feet) < 0.05 ? spot : null;
+    } else {
+      // A jump or a step over the edge keeps the motion of the launch point.
+      if (ride && carried && dt > 0) {
+        for (let i = 0; i < 3; i++) this.vel[i] += (carried[i] - ride.point[i]) / dt;
+      }
+      this.foothold = null;
     }
     if (this.mode !== 'flying') { this.landAssist = 0; this.touchdown = this.landLock = null; this.landHeight = this.landIn = Infinity; }
     // (On her feet the suit's pose is gone in a moment: arms spread while she runs would read as a T-pose.)
@@ -1104,6 +1128,7 @@ export class Flyer {
   }
 
   private tryClimb(aim: number) {
+    if (this.foothold) return false;
     const c = findLedge(this.world, this.pos, this.hip, aim, this.vel[1]);
     if (!c) return false;
     const [x, y, z] = c.edge;
@@ -1161,7 +1186,8 @@ export class Flyer {
    * head into a low ceiling. Check the final column before taking the step. */
   private footing(reach: number, margin: number) {
     const p = this.pos, feet = p[1] - this.hip, solid = this.world.solid;
-    const floor = floorBelow(this.world, p[0], feet + reach, p[2], margin);
+    const floor = this.mode === 'ground' ? floorBelow(this.world, p[0], feet + reach, p[2], margin)
+      : fixedBelow(this.world, p[0], feet + reach, p[2], margin);
     const head = Math.max(feet, floor) + this.height;
     if (!solid || !solid.blocked([p[0], feet + reach + 0.01, p[2]], [p[0], head - 0.001, p[2]])) return floor;
 
@@ -1190,7 +1216,7 @@ export class Flyer {
       // (Onto a step up or down she rises or settles over a moment, quicker the faster she's going: not all at
       // once, which jolted her and the camera with her.)
       const to = floor + this.hip, by = Math.max(STEP_RATE, Math.hypot(this.vel[0], this.vel[2]) * 1.2) * dt;
-      p[1] = Math.abs(to - p[1]) <= by ? to : p[1] + Math.sign(to - p[1]) * by;
+      p[1] = this.foothold || Math.abs(to - p[1]) <= by ? to : p[1] + Math.sign(to - p[1]) * by;
       this.vel[1] = 0;
     }
   }
@@ -1333,7 +1359,12 @@ export class Flyer {
     else p[1] += dy;
     this.pushOut();
     const feet = p[1] - this.hip;
-    const floor = this.footing(FOOT_REACH + Math.max(0, -dy), -0.05);
+    let floor = this.footing(FOOT_REACH + Math.max(0, -dy), -0.05);
+    const contact = this.movingContact(this.hip, dt);
+    if (contact && contact.gap <= 0 && contact.floor > floor) {
+      floor = contact.floor;
+      this.vel = contact.relative;
+    }
     if (this.vel[1] <= 0 && feet <= floor) {
       const how = landingFor(len(this.vel), -this.vel[1]);
       if (how === 'crash') return this.crashLanding(floor, this.hip);
@@ -1392,15 +1423,19 @@ export class Flyer {
   private aimLanding() {
     const p = this.pos, v = this.vel, w = this.world, none = w.bottom ?? -Infinity;
     this.touchdown = null; this.landHeight = this.landIn = Infinity;
+    this.movingTarget = false;
     // (Looking down from above the higher end of each step along her path, so a steep path doesn't step through a
     // roof between one look and the next.)
     let was = p[1];
     for (let t = LAND_EVERY; t <= LAND_LOOK + 1e-6; t += LAND_EVERY) {
       const x = p[0] + v[0] * t, y = p[1] + v[1] * t, z = p[2] + v[2] * t, top = Math.max(y, was) + LEDGE;
       was = y;
-      const fl = floorBelow(w, x, top, z);
+      const fixed = fixedBelow(w, x, top, z);
+      const skin = movingBelow(w, x, top, z, t);
+      const fl = skin ? Math.max(fixed, skin.point[1]) : fixed;
       if (fl >= top - 0.05) break;
       if (fl > y - FLIGHT_CONTACT) {
+        this.movingTarget = fl > fixed;
         if (fl > none) { this.touchdown = [x, fl, z]; this.landHeight = p[1] - fl; this.landIn = t; }
         return;
       }
@@ -1427,8 +1462,11 @@ export class Flyer {
     const ahead = (q: Vec3) => ((q[0] - p0[0]) * v[0] + (q[2] - p0[2]) * v[2]) / hs0;
     const aside = (q: Vec3) => Math.abs((q[0] - p0[0]) * v[2] - (q[2] - p0[2]) * v[0]) / hs0;
     if (this.landLock && (!braking || hs0 < 1 || ahead(this.landLock) < 3 || aside(this.landLock) > 4 + 0.2 * ahead(this.landLock))) this.landLock = null;
-    if (!this.landLock && braking && this.touchdown && Number.isFinite(this.landIn)) this.landLock = [...this.touchdown];
-    const lock = this.landLock;
+    // Re-aim each step on a moving back. Holding a fixed point in space
+    // would put the target in empty air as the whale swims out from under it.
+    if (this.movingTarget) this.landLock = null;
+    else if (!this.landLock && braking && this.touchdown && Number.isFinite(this.landIn)) this.landLock = [...this.touchdown];
+    const lock = this.movingTarget && braking ? this.touchdown : this.landLock;
     if (lock) { this.touchdown = lock; this.landHeight = p0[1] - lock[1]; this.landIn = ahead(lock) / hs0; }
     const h = this.landHeight;
     const low = Math.min(1, Math.max(0, (LAND_FROM - h) / (LAND_FROM - LAND_FULL)));
@@ -1443,8 +1481,12 @@ export class Flyer {
     // let sink, both ways too: settled onto it, not left to float.
     let want = sinkTo, both = 0;
     if (lock) {
-      // (Over it already, there's no edge left to clear: down onto it.)
-      const over = floorBelow(this.world, p0[0], p0[1] + 0.5, p0[2]) >= lock[1] - 0.1, clear = over ? 0 : CLEAR;
+      // Once over the whale, a higher point ahead can be the same back
+      // rising into the glide. Holding ledge clearance there stalls the suit.
+      const over = this.movingTarget
+        ? movingBelow(this.world, p0[0], p0[1] + .5, p0[2])
+        : floorBelow(this.world, p0[0], p0[1] + .5, p0[2]) >= lock[1] - .1;
+      const clear = over ? 0 : CLEAR;
       want = Math.max(sinkTo, (clear - h) / Math.max(this.landIn - LAND_EVERY, 0.3)); both = h > clear ? 1 : 0;
     }
     if (h > FLIGHT_CONTACT && h < SETTLE) both = Math.max(both, 1 - h / SETTLE);
@@ -1605,9 +1647,24 @@ export class Flyer {
       return this.crash(hit.kind === 'platform' ? 'Flew into the side of a platform' : hit.kind === 'tower' ? 'Flew into the tower' : 'Flew into a rock');
     }
 
+    // A rising back can meet her even as she levels off. Use the approach
+    // relative to that part of the skin for the fold, impact and run-out.
+    const contact = this.movingContact(FLIGHT_CONTACT, dt);
+    if (contact) {
+      const { floor, relative, gap } = contact;
+      const t = Math.max(0, gap / -relative[1]);
+      this.checkApproach(relative);
+      if (t === 0) {
+        if (this.landAs !== 'crash') this.vel = relative;
+        return this.touchDownFlying(floor);
+      }
+      if (t < this.foldLead && this.landAs !== 'crash' &&
+          movingBelow(this.world, p[0] + v[0] * t, p[1] + LEDGE, p[2] + v[2] * t, t)) this.contactIn = t;
+      return;
+    }
     // Probe down from the start of the descent. A low pass on the way up stays in flight.
     if (v[1] >= 0) return;
-    const floor = floorBelow(this.world, p[0], this.prevPos[1], p[2]);
+    const floor = fixedBelow(this.world, p[0], this.prevPos[1], p[2]);
     const gap = p[1] - floor - FLIGHT_CONTACT;
     if (gap > 0 && (surface || hit)) return this.crash('Clipped a roof edge', surface);
 
@@ -1625,7 +1682,7 @@ export class Flyer {
     }
     if (t >= this.foldLead) return;
     const x = p[0] + v[0] * t, z = p[2] + v[2] * t;
-    const top = t > 0 ? floorBelow(this.world, x, p[1], z) : floor;
+    const top = t > 0 ? fixedBelow(this.world, x, p[1], z) : floor;
     if (Math.abs(top - floor) > 0.05) return;
     if (this.landAs !== 'crash' && !this.roomToLand(x, top, z)) {
       this.landAs = 'crash';
@@ -1635,14 +1692,33 @@ export class Flyer {
     if (this.landAs !== 'crash') this.contactIn = t;
   }
 
-  /** Use the actual pose in world space. The steering camera can be banked or inverted too. */
-  private checkApproach() {
-    const v = this.vel, speed = len(v), drop = -v[1];
+  private movingContact(height: number, dt: number) {
+    if (!this.world.movingFloor || dt <= 0) return null;
+    const [x, y, z] = this.pos;
+    const skin = movingBelow(this.world, x, y + LEDGE, z);
+    if (!skin) return null;
+    const floor = skin.point[1];
+    const gap = (y - height - floor) * skin.normal[1];
+    if (gap > LAND_FROM) return null;
+    const was = skin.at(-dt);
+    const relative = mix(this.vel, 1, mix(skin.point, 1, was, -1), -1 / dt);
+    // Measure the descent into the slope. Don't pull someone up through
+    // the belly or catch a jump that is still leaving the skin.
+    const closing = -dot(relative, skin.normal);
+    if (closing <= 0 || gap + closing * dt < -0.08) return null;
+    relative[1] = -closing;
+    return { floor, relative, gap };
+  }
+
+  /** Impact is relative to the surface. Suit alignment and the slope of
+   * the glide still depend on airspeed, even when matching the whale. */
+  private checkApproach(v = this.vel) {
+    const speed = len(v), drop = -v[1], air = v === this.vel ? speed : len(this.vel);
     const how = landingFor(speed, drop);
     this.landingWarning = speed >= CRASH_SPEED ? 'speed'
-      : how === 'crash' || drop > speed * MAX_SINK_RATIO ? 'descent'
+      : how === 'crash' || -this.vel[1] > air * MAX_SINK_RATIO ? 'descent'
       : this.bodyUp[1] < MIN_ALIGNMENT ? 'tilt'
-      : dot(this.bodyForward, v) < speed * MIN_ALIGNMENT ? 'alignment'
+      : dot(this.bodyForward, this.vel) < air * MIN_ALIGNMENT ? 'alignment'
       : null;
     this.landAs = this.landingWarning ? 'crash' : how;
   }

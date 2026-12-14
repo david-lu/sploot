@@ -20,6 +20,7 @@ export interface PuffMeta { cloud: number[]; form: number[] }
 export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], meta?: PuffMeta): Puff[] {
   const out: Puff[] = [];
   const rnd = random(seed);
+  const drift = random(seed + 1);
   const range = (a: number, b: number) => a + (b - a) * rnd();
   for (const [ci, b] of clouds.entries()) {
     const [x, floor, z] = b.min;
@@ -29,8 +30,12 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
     const solid = b.shape === 'bed' || b.shape === 'ball';
     const cy = floor + h * 0.33, ey = h * 0.67;
     const flip = rnd() < 0.5 ? -1 : 1;
-    meta?.form.push(cx, cy, cz, a, ey, c);
-    cards?.push({ x: cx, y: floor + 0.5 * h, z: cz, w: long * 1.25, h: h * 0.65, flip, base: floor, cx, cy, cz, ex: a, ey, ez: c });
+    const floating = !sea && !solid;
+    const angle = floating ? drift() * Math.PI * 2 : 0;
+    const dx = Math.cos(angle), dz = Math.sin(angle);
+    const ex = Math.hypot(a * dx, c * dz), ez = Math.hypot(a * dz, c * dx);
+    meta?.form.push(cx, cy, cz, ex, ey, ez);
+    cards?.push({ x: cx, y: floor + 0.5 * h, z: cz, w: long * 1.25, h: h * 0.65, flip, base: floor, cx, cy, cz, ex, ey, ez });
     const add = (p: Puff) => {
       out.push(p);
       meta?.cloud.push(ci);
@@ -42,14 +47,21 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
       continue;
     }
 
-    // Work along the long axis (u) and across it (v), in half widths. Reverse
-    // the build-up of cumulus, but keep the high streaks trailing downwind.
-    const sign = streak ? 1 : flip;
-    const mass = (u: number, y: number, v: number, ru: number, ry: number, rv: number) =>
-      add({
-        x: cx + a * (a >= c ? sign * u : v), y: floor + h * y, z: cz + c * (a >= c ? v : sign * u),
+    // Turn and bend the line of centres. Keep each floating billow round
+    // in plan so its smaller folds don't inherit the stretch of the bank.
+    const bend = sea ? 0 : (drift() - 0.5) * 0.58;
+    const mass = (u: number, y: number, v: number, ru: number, ry: number, rv: number) => {
+      if (sea) return add({
+        x: cx + a * (a >= c ? flip * u : v), y: floor + h * y, z: cz + c * (a >= c ? v : flip * u),
         rx: a * (a >= c ? ru : rv), ry: h * ry, rz: c * (a >= c ? rv : ru),
       });
+      const along = a * u, across = c * (v + bend * u * u);
+      const r = Math.sqrt(a * ru * c * rv);
+      return add({
+        x: cx + dx * along - dz * across, y: floor + h * y, z: cz + dz * along + dx * across,
+        rx: r, ry: h * ry, rz: r,
+      });
+    };
 
     const folds = (p: Puff, count: number, kind: 'shoulder' | 'fine' | 'skirt' = 'shoulder', start = rnd() * Math.PI * 2) => {
       const fine = kind !== 'shoulder';
@@ -62,7 +74,8 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
         // fringe of little sunlit lobes around each broad shoulder.
         const reach = fine ? range(0.89, 0.99) : range(0.79, 0.95);
         const k = fine ? range(0.22, 0.46) : range(0.26, 0.49);
-        const lift = kind === 'skirt' ? -Math.abs(up) : up;
+        // Tuck the deeper curls into their roll to leave air under the cap.
+        const lift = kind === 'skirt' ? -Math.abs(up) * (1 - 0.65 * k) : up;
         const rx = k * p.rx, ry = k * Math.min(p.ry, Math.max(p.rx, p.rz)), rz = k * p.rz;
         const q = add({
           x: p.x + dx * side * reach * p.rx,
@@ -94,7 +107,8 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
     const relief = Math.min(245, 0.33 * long, 0.72 * h, 0.42 * Math.max(h, Math.min(a, c))) / h;
     for (let i = 0; i < 8; i++) {
       const t = (i + rnd()) * Math.PI / 4;
-      const p = mass(0.68 * Math.cos(t), range(0.09, 0.2), 0.64 * Math.sin(t),
+      const reach = sea ? 1 : range(0.64, 1.05);
+      const p = mass(reach * 0.68 * Math.cos(t), range(0.09, 0.2), reach * 0.64 * Math.sin(t),
         range(0.24, 0.39), range(0.11, 0.22), range(0.22, 0.42));
       const drop = range(0.01, 0.53) * relief;
       if (sea) continue;
@@ -106,8 +120,8 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
 
       // Stagger two rows of rolls beneath the core. Vary the drop separately
       // from the width so the troughs cross the middle at different angles.
-      const u = (i % 4 - 1.5) * 0.34 + range(-0.12, 0.12);
-      const v = (i < 4 ? -1 : 1) * range(0.04, 0.42);
+      const u = (i % 4 - 1.5) * 0.31 + range(-0.1, 0.1);
+      const v = (i < 4 ? -1 : 1) * range(0.04, 0.39);
       const width = range(0.23, 0.39);
       const hang = relief * range(0.23, 1) * (1 - 0.5 * u);
       const mid = Math.max(0.01, 0.14 - 0.5 * hang);
@@ -115,26 +129,22 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
       folds(roll, 2, 'skirt', turn + Math.PI);
     }
 
-    // Let the downwind end trail off in overlapping, low billows.
-    // Break up the long edges even when the bank is viewed from above.
+    // A second, lower shoulder can spill out to either side of the crown.
+    // Stagger the lobes along the bend and tuck smaller curls into its edge.
     if (!sea) {
-      const reach = streak ? 0.54 : range(0.37, 0.54);
-      for (let i = 0; i < 4; i++) {
-        const v = (i - 1.5) * 0.23 + range(-0.08, 0.08);
-        const u = range(0.46, 0.59), y = range(0.085, 0.19);
-        const ru = reach * range(0.76, 1.1), ry = range(0.07, 0.15), rv = range(0.18, 0.32);
-        folds(mass(u, y, v, ru, ry, rv), 7, 'fine');
-        // Peel a thin streamer off one side of the skirt. Curl its tip
-        // back in toward the bank as the wind flattens it.
-        if ((streak || reach > 0.47) && i === (flip > 0 ? 0 : 3)) {
-          mass(u + 0.76 * ru, y, v * 1.16, 0.66 * ru, 0.57 * ry, 0.76 * rv);
-          mass(u + 1.22 * ru, y + 0.14 * ry, v, 0.46 * ru, 0.32 * ry, 0.47 * rv);
-        }
+      const count = 2 + Math.floor(rnd() * 4), side = range(-0.42, 0.42);
+      let u = 0.48;
+      for (let i = 0; i < count; i++) {
+        const v = side + range(-0.13, 0.13);
+        const width = range(0.31, 0.51) * (1 - 0.07 * i);
+        const rise = range(0.55, 1.1) * width;
+        folds(mass(u, rise * range(0.32, 0.78), v, width, rise, width), 8, 'fine');
+        u += width * range(0.58, 0.82);
       }
     }
     const peak = range(-0.44, -0.04), across = range(-0.28, 0.28);
     if (streak) {
-      // Thin sheets shear off the crown, sweeping back into the low edge.
+      // The high banks have several smaller peaks around a low crown.
       folds(mass(peak, 0.39, across, 0.35, 0.45, 0.55), 13);
       for (let i = 0; i < 5; i++) {
         const u = range(-0.36, 0.43), rise = range(0.19, 0.37) * (1 - 0.45 * u);
