@@ -63,6 +63,19 @@ describe('on foot', () => {
     expect(f.landing).toBe('soft');
   });
 
+  it('takes another step after a running jump with the keys released', () => {
+    const f = new Flyer(field);
+    run(f, 1, keys({ forward: true }));
+    f.step(keys({ forward: true, jump: true }), DT);
+    run(f, 2, keys(), g => g.mode === 'ground');
+    expect(f.landing).toBe('run');
+    expect(f.flightLanding).toBe(false);
+    const z = f.pos[2];
+    run(f, 1);
+    expect(f.pos[2] - z).toBeGreaterThan(0.8);
+    expect(len(f.vel)).toBeLessThan(0.05);
+  });
+
   it.each([0.02, 0.6])('limits a jump to %s m of headroom without pushing her out sideways', gap => {
     const ceiling = HERO_HEIGHT + gap;
     const f = new Flyer({ ...empty, spawn: { pos: [0, 0, 0], yaw: 0 },
@@ -401,13 +414,39 @@ describe('landing', () => {
   };
 
   it('steps down, runs out or rolls with increasing speed on a clear approach', () => {
-    for (const [forward, sink, how] of [[22, 3, 'soft'], [42, 4, 'run'], [60, 8, 'roll'], [60, 2, 'roll']] as const) {
+    for (const [forward, sink, how] of [[7, 2, 'soft'], [22, 3, 'run'], [42, 4, 'run'], [60, 8, 'roll'], [60, 2, 'roll']] as const) {
       const f = land([0, -sink, forward]);
       expect(f.mode).toBe('ground');
       expect(f.landing).toBe(how);
       expect(f.landAs).toBe(how);
       expect(f.landingWarning).toBeNull();
     }
+  });
+
+  it('brakes over more steps with more forward speed, even without input', () => {
+    const distance = (speed: number) => {
+      const f = land([0, -3, speed]), z = f.pos[2];
+      expect(f.landing).toBe('run');
+      expect(f.busy).toBe(false);
+      run(f, 0.35);
+      expect(f.vel[2]).toBeGreaterThan(f.runSpeed);
+      run(f, 1.5);
+      expect(len(f.vel)).toBeLessThan(0.05);
+      return f.pos[2] - z;
+    };
+    const slower = distance(18), faster = distance(42);
+    expect(slower).toBeGreaterThan(2);
+    expect(faster).toBeGreaterThan(slower + 1);
+    expect(faster).toBeLessThan(5.5);
+  });
+
+  it('can steer the first stride and keep running out of it', () => {
+    const f = land([0, -3, 22]);
+    run(f, 0.1, keys({ left: true }));
+    expect(f.vel[0]).toBeGreaterThan(0);
+    expect(f.vel[2]).toBeGreaterThan(f.runSpeed);
+    run(f, 1, keys({ forward: true }));
+    expect(f.vel[2]).toBeCloseTo(f.runSpeed, 1);
   });
 
   it('can take a moderate drop on both hands, but a harder one needs a shallow approach', () => {
@@ -514,8 +553,10 @@ describe('landing', () => {
     const h = heading(f.vel);
     run(f, 0.5, keys({ left: true, forward: true, cameraYaw: 1.5 }));
     expect(wrap(heading(f.vel) - h)).toBeCloseTo(0, 3);
-    run(f, 4);
+    run(f, LANDING_TIME.roll - 0.5 + 0.18);
     expect(f.busy).toBe(false);
+    expect(len(f.vel)).toBeGreaterThan(3);
+    run(f, 3);
     expect(len(f.vel)).toBeLessThan(0.5);
   });
 
@@ -547,7 +588,7 @@ describe('the auto-lander (Space held, coming in)', () => {
     for (const [pos, vel] of [[[0, 160, -1500], [0, -14, 58]], [[0, 130, -1500], [0, -14, 58]], [[0, 115, -1500], [0, -14, 58]], [[0, 160, -1500], [0, -35, 70]]] as [Vec3, Vec3][]) {
       const f = come(wide, pos, vel);
       expect(f.mode).toBe('ground');
-      expect(['soft', 'run']).toContain(f.landing);
+      expect(f.landing).toBe('run');
       expect(f.landDrop).toBeLessThan(6);
     }
     // (Left alone, the same glide comes in at full speed and rolls.)
@@ -576,7 +617,11 @@ describe('the auto-lander (Space held, coming in)', () => {
     const f = come(sky, [0, 525, 100], [0, -14, 58]);
     expect(f.mode).toBe('ground');
     expect(f.pos[1] - f.hip).toBeCloseTo(500, 1);
-    expect(f.landing).toBe('soft');
+    expect(f.landing).toBe('run');
+    run(f, 2, keys({ brake: true }));
+    expect(f.mode).toBe('ground');
+    expect(f.pos[2]).toBeLessThan(230);
+    expect(len(f.vel)).toBeLessThan(0.05);
   });
 
   it('shows where and how she will come down', () => {

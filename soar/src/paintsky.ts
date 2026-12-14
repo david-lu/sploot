@@ -28,8 +28,9 @@ export const PAINTED_SKY_GLSL = /* glsl */ `
   uniform vec2 paintSunShape; // Radius on the unit sphere and glow strength.
   uniform sampler2D skyBrush;
   uniform float skyBrushwork;
-  vec3 paintedGradient(vec3 d, vec3 up, vec3 sun, float h) {
-    float elevation = h;
+  vec3 paintedGradient(vec3 d, vec3 up, vec3 sun, bool textured) {
+    if (paintSingle) return paintMid;
+    float elevation = dot(d, up), h = elevation;
     // (Below the horizon, the sky again, mirrored: soar's world floats in it.)
     // Use the actual angular distance for the halo so it falls away below the horizon.
     float mu = clamp(dot(d, sun), 0.0, 1.0);
@@ -43,19 +44,21 @@ export const PAINTED_SKY_GLSL = /* glsl */ `
     // The sun's side warm and bright low down, the far side cooler.
     c = mix(c, paintGlow, low * pow(0.5 + 0.5 * az, 2.5) * paintAmount.x);
     c = mix(c, paintAnti, low * smoothstep(0.0, 1.0, -az) * paintAmount.y);
-    // Keep the wash continuous across the horizon and around the full sky.
-    // Read a soft mip explicitly so the wrap never leaves a line.
-    float angle = h < 0.99 ? atan(d.z, d.x) : 0.0;
-    vec2 uv = vec2(angle * (5.0 / 6.28318531), 1.33 * elevation + 0.13 * d.x * d.z);
-    vec2 wash = textureLod(skyBrush, uv, 0.8).rg - 0.5;
-    float weight = (0.38 + 0.62 * smoothstep(0.0, 0.24, h)) * (1.0 - smoothstep(0.68, 0.97, h));
-    c *= 1.0 + (0.24 * wash.x + vec3(0.13, 0.02, -0.10) * wash.y) * weight * skyBrushwork;
+    // The visible sky carries the wash. Air over clouds and buildings
+    // takes its directional colour without projecting strokes onto them.
+    if (textured) {
+      float angle = h < 0.99 ? atan(d.z, d.x) : 0.0;
+      vec2 uv = vec2(angle * (5.0 / 6.28318531), 1.33 * elevation + 0.13 * d.x * d.z);
+      vec2 wash = textureLod(skyBrush, uv, 0.8).rg - 0.5;
+      float weight = (0.38 + 0.62 * smoothstep(0.0, 0.24, h)) * (1.0 - smoothstep(0.68, 0.97, h));
+      c *= 1.0 + (0.24 * wash.x + vec3(0.13, 0.02, -0.10) * wash.y) * weight * skyBrushwork;
+    }
     return c + paintGlow * (0.08 * pow(mu, 24.0) + 0.24 * pow(mu, 150.0)) * paintAmount.z;
   }
   /** Only rays that see the sky get the disc and its close glow. Haze samples the gradient alone. */
   vec3 paintedSky(vec3 d, vec3 up, vec3 sun, bool disc) {
     float h = dot(d, up);
-    vec3 c = paintSingle ? paintMid : paintedGradient(d, up, sun, h);
+    vec3 c = paintedGradient(d, up, sun, true);
     if (!disc || paintAmount.w <= 0.0) return c;
 
     // Chord length keeps small suns precise. Measure the halo from the rim in disc radii.

@@ -82,12 +82,12 @@ const STICK = 7;
 const BANK_MAX = 1.15;
 /** The air brake's extra drag coefficient. */
 const AIR_BRAKE = 1.3;
-/** Touching down slower than this (m/s) she lands in a crouch; slower than LAND_RUN she runs it out; faster, she rolls. */
-const LAND_SOFT = 30, LAND_RUN = 52;
+/** Forward speed for a running landing and total impact speed for a roll (m/s). */
+const RUN_MIN_FORWARD = 8, ROLL_SPEED = 52;
 /** Hip clearance (m) when she catches herself out of horizontal flight. */
 export const FLIGHT_CONTACT = 0.74;
-/** How long before contact (s) she starts to gather the suit. */
-export const LAND_FOLD_LEAD = 0.08;
+/** Seconds to gather the suit. Reaching ahead with one foot takes longer than bracing. */
+export const LAND_FOLD_LEAD = 0.08, RUN_FOLD_LEAD = 0.18;
 /** Limits in m/s. Above HARD_DROP she needs a shallow path to roll through the impact. */
 const CRASH_SPEED = 65, CRASH_DROP = 18, HARD_DROP = 11;
 const ROLL_ANGLE = 20 * Math.PI / 180;
@@ -108,7 +108,7 @@ export const EXECUTE_REACH = 0.95, EXECUTE_HIGH = EXECUTE_CHEST - 0.05;
 /**
  * Her combo, a strike after another: each one's clip, how long it takes (s; the clip a little quicker than it
  * was keyed), when in it the blow lands, and from when the next can cut in if it's been asked for. A lunging
- * right, a lunging left, a front kick, a spinning kick, and a leaping uppercut to finish.
+ * right, a lunging left, two kicks, a crossing elbow, a crescent and a leaping uppercut.
  * In the air the swoop positions her hips. Each move has its own reach and height (m) and the fraction
  * of the clip where the striking hand or foot crosses the target. Lift (m/s) and forward pitch
  * (radians) shape the jump into the move.
@@ -118,8 +118,14 @@ export const ATTACKS = [
   { clip: 'punch2', time: 0.78, hits: 0.26, chain: 0.42, air: { reach: 0.85, high: EXECUTE_CHEST - 0.18, contact: 0.28, lift: 7.6, pitch: 0.58 } },
   { clip: 'kick1', time: 0.74, hits: 0.27, chain: 0.44, air: { reach: EXECUTE_REACH, high: EXECUTE_HIGH, contact: 0.34, lift: 9, pitch: 0.35 } },
   { clip: 'kick2', time: 0.66, hits: 0.32, chain: 0.48, air: { reach: 1, high: EXECUTE_CHEST + 0.02, contact: 0.465, lift: 9.5, pitch: 0.18 } },
+  { clip: 'elbow', time: 0.62, hits: 0.23, chain: 0.37, air: { reach: 0.44, high: EXECUTE_CHEST - 0.32, contact: 0.38, lift: 7.2, pitch: 0.38 } },
+  { clip: 'crescent', time: 0.78, hits: 0.32, chain: 0.49, air: { reach: 0.78, high: EXECUTE_CHEST - 0.4, contact: 0.41, lift: 9.6, pitch: 0.25 } },
   { clip: 'punch3', time: 0.74, hits: 0.28, chain: 0.74, air: { reach: 0.8, high: EXECUTE_CHEST - 0.20, contact: 0.28, lift: 11, pitch: 0.1 } },
 ] as const;
+const RIGHT_CROSS = 0, LEFT_CROSS = 1, FRONT_KICK = 2, SPIN_KICK = 3, ELBOW = 4, CRESCENT = 5, UPPERCUT = 6;
+// Both orders alternate sides. Bring the later pair forward on the other
+// lead so both combinations are visible against ordinary three-hit enemies.
+const LEFT_OPENER = [ELBOW, CRESCENT, FRONT_KICK, SPIN_KICK, RIGHT_CROSS, LEFT_CROSS, UPPERCUT] as const;
 /** These two moves are keyed directly on the airborne rig. Keep the on-foot combo separate. */
 const RISING_KICK = ATTACKS.length, SIDE_KICK = RISING_KICK + 1;
 export const AERIAL_ATTACKS = [
@@ -127,10 +133,14 @@ export const AERIAL_ATTACKS = [
   { clip: 'risingKick', time: 0.72, air: { reach: 0.84, high: EXECUTE_CHEST - 0.34, contact: 0.36, lift: 8.8, pitch: 0.24 } },
   { clip: 'sideKick', time: 0.74, air: { reach: 0.94, high: EXECUTE_CHEST, contact: 0.38, lift: 8.6, pitch: 0.15 } },
 ] as const;
+// Only the second punch and the spinning kick were authored on the left.
+function strikesLeft(move: number, mirrored = false) {
+  return (move === LEFT_CROSS || move === SPIN_KICK) !== mirrored;
+}
 function blowFor(move: number): Blow {
   const clip = AERIAL_ATTACKS[move].clip;
   if (clip === 'punch3' || clip === 'risingKick') return 'uppercut';
-  return clip === 'punch1' || clip === 'punch2' ? 'punch' : 'kick';
+  return clip === 'punch1' || clip === 'punch2' || clip === 'elbow' ? 'punch' : 'kick';
 }
 /** Duration of the swoop (s), when she folds the suit (0-1), and her rebound (m/s back and up). */
 export const EXECUTE_LONGEST = 2.2, EXECUTE_SHORTEST = 0.7, EXECUTE_FOLD = 0.7;
@@ -150,7 +160,7 @@ const CHAIN_STEP_DISTANCE = 4, CHAIN_STEP_SPEED = 7.5;
 const UPPERCUT_TURN = 0.22;
 
 /** Only the outgoing clip and its clock cross a combo boundary, never the whole chain. */
-type FollowThrough = { move: number; time: number };
+type FollowThrough = { move: number; time: number; mirrored: boolean };
 /** The knee leads the windup. Dropkick power is zero for a normal strike and one at full speed. */
 export type AirPose = { mirrored: boolean; knee: 'L' | 'R'; dropkick: number };
 type Execution = AirPose & {
@@ -164,34 +174,41 @@ type Execution = AirPose & {
 const FLANK_ANGLE = 0.38;
 function executionMove(flat: number, rise: number, angle: number, recent: readonly number[]) {
   const turn = Math.abs(angle);
-  if (rise > flat * 0.18) return recent[0] === 4 ? RISING_KICK : 4;
-  if (rise < -flat * 0.8 || turn > Math.PI * 0.75) return 3;
-  if (turn <= FLANK_ANGLE) return 2;
+  if (rise > flat * 0.18) return recent[0] === UPPERCUT ? RISING_KICK : UPPERCUT;
+  if (rise < -flat * 0.8 || turn > Math.PI * 0.75) return SPIN_KICK;
+  if (turn <= FLANK_ANGLE) return FRONT_KICK;
+  if (flat < 2.2 && recent[0] !== ELBOW) return ELBOW;
+  // After a front kick leave this angle open for a lunging punch.
+  if (turn >= Math.PI / 4 && turn < Math.PI / 3 && recent[0] !== FRONT_KICK && !recent.includes(CRESCENT)) return CRESCENT;
 
   // Prefer a rising kick on a diagonal, a heel on a wide turn, and a lunge
   // in between. Both hands count as the same lunge when ruling out repeats.
-  const choices = flat < 2 || turn < Math.PI / 4 ? [RISING_KICK, 0, SIDE_KICK]
-    : turn > Math.PI * 7 / 12 ? [SIDE_KICK, RISING_KICK, 0]
-    : flat >= CHAIN_STEP_DISTANCE ? [0, SIDE_KICK, RISING_KICK] : [0, RISING_KICK, SIDE_KICK];
+  const choices = flat < 2 || turn < Math.PI / 4 ? [RISING_KICK, RIGHT_CROSS, SIDE_KICK]
+    : turn > Math.PI * 7 / 12 ? [SIDE_KICK, RISING_KICK, RIGHT_CROSS]
+    : flat >= CHAIN_STEP_DISTANCE ? [RIGHT_CROSS, SIDE_KICK, RISING_KICK] : [RIGHT_CROSS, RISING_KICK, SIDE_KICK];
   const move = choices.find(m => !recent.includes(m))!;
-  return move === 0 && angle < 0 ? 1 : move;
+  return move === RIGHT_CROSS && angle < 0 ? LEFT_CROSS : move;
 }
 /** How far (m) a strike reaches in front of her. */
 export const REACH = 1.5;
 /** Space for the authored reach of each ground strike, and seconds on the
  * supporting foot before contact. A turning kick needs time to pivot. */
 const FOOTWORK = {
-  punch1: { range: 1.2, plant: 0.065, lead: 'L' },
-  punch2: { range: 1.2, plant: 0.065, lead: 'R' },
-  kick1:  { range: 1.6, plant: 0.14, lead: 'L' },
-  kick2:  { range: 1.5, plant: 0.17, lead: 'R' },
-  punch3: { range: 1.1, plant: 0.11, lead: 'L' },
+  punch1: { range: 1.2, plant: 0.065 },
+  punch2: { range: 1.2, plant: 0.065 },
+  kick1:  { range: 1.6, plant: 0.14 },
+  kick2:  { range: 1.5, plant: 0.17 },
+  elbow:  { range: 1.02, plant: 0.075 },
+  crescent: { range: 1.3, plant: 0.14 },
+  punch3: { range: 1.1, plant: 0.11 },
 } as const;
 export type GroundAim = {
   target: Gunner; last: Vec3; retreat: number; elapsed: number; extra: number;
   lead: 'L' | 'R'; plantAt: number; gap: number; travel: number; remaining: number;
 };
-type GroundAttack = FollowThrough & { landed: boolean; previous?: FollowThrough; aim?: GroundAim };
+type GroundAttack = FollowThrough & {
+  index: number; leftLead: boolean; landed: boolean; previous?: FollowThrough; aim?: GroundAim;
+};
 /** Fraction of a smooth step's remaining distance covered this tick. */
 function stepFraction(t: number, dt: number, duration: number) {
   const curve = (u: number) => u >= 1 ? 1 : u * u * (3 - 2 * u);
@@ -240,11 +257,12 @@ const CLEAR = 1.5, SETTLE = 10, SETTLE_MAX = 2 * G;
 /** Total speed and downward speed in m/s. Check the impact before choosing a landing move. */
 export function landingFor(speed: number, drop: number): Exclude<Landing, 'getup'> | 'crash' {
   if (speed >= CRASH_SPEED || drop >= CRASH_DROP) return 'crash';
-  const angle = Math.atan2(drop, Math.sqrt(Math.max(0, speed * speed - drop * drop)));
+  const forward = Math.sqrt(Math.max(0, speed * speed - drop * drop));
+  const angle = Math.atan2(drop, forward);
   if (drop > HARD_DROP && angle >= ROLL_ANGLE) return 'crash';
-  if (speed >= LAND_RUN) return 'roll';
+  if (speed >= ROLL_SPEED) return 'roll';
   if (drop > HANDS_DROP) return angle > HANDS_ANGLE ? 'fourpoint' : 'roll';
-  return speed < LAND_SOFT ? 'soft' : 'run';
+  return forward >= RUN_MIN_FORWARD && angle <= HANDS_ANGLE ? 'run' : 'soft';
 }
 
 const len = (v: Vec3) => Math.hypot(v[0], v[1], v[2]);
@@ -301,6 +319,8 @@ export class Flyer {
   opponents?: Gunners;
   attack: GroundAttack | null = null;
   private attackNext = false;
+  /** Switch sides at contact so queuing or cancelling a windup never spends a turn. */
+  private nextLeft = false;
   strike: { at: Vec3; dir: Vec3; move: number; blow: Blow; dropkick: number; target?: Gunner } | null = null;
   /** Her health (0-1): what a bolt takes some of, and what's left before one knocks her down. And how long (s) since she was last hit. */
   health = 1;
@@ -345,6 +365,7 @@ export class Flyer {
   /** Seconds to imminent contact, or Infinity. Independent of the brake’s distant target. */
   contactIn = Infinity;
   landAs: ReturnType<typeof landingFor> = 'soft';
+  get foldLead() { return this.landAs === 'run' ? RUN_FOLD_LEAD : LAND_FOLD_LEAD; }
   /** What to correct before contact, for the HUD. */
   landingWarning: 'speed' | 'descent' | 'tilt' | 'alignment' | 'clearance' | null = null;
   /** The spot she's coming in on, once the auto-lander's found it on her path: held to while Space is. */
@@ -422,7 +443,7 @@ export class Flyer {
     // drawn back or the knee raised, skipping the standing stance and preparatory step.
     const span = e.time - e.lead, u = Math.max(0, e.t - e.lead) / span;
     if (e.plant && a.clip !== 'kick2') {
-      const wind = a.clip === 'kick1' || a.clip === 'sideKick' || a.clip === 'risingKick' ? 0.15 : 0.1;
+      const wind = a.clip.startsWith('punch') ? 0.1 : 0.15;
       return contact - wind * (1 - u * u);
     }
     // Short hops and the full spin use the complete windup.
@@ -508,6 +529,7 @@ export class Flyer {
     this.ragdoll?.dispose(); this.ragdoll = null;
     this.endChain();
     this.recentExecutions.length = 0;
+    this.nextLeft = false;
     this.attack = null; this.attackNext = false; this.strike = null;
     this.landing = 'soft'; this.landSpeed = this.landDrop = 0;
     this.contactIn = Infinity;
@@ -609,9 +631,12 @@ export class Flyer {
     const speed = len(this.vel);
     const dropkick = chaining || speed < DROPKICK_SPEED ? 0
       : 0.6 + 0.4 * Math.min(1, (speed - DROPKICK_SPEED) / (DROPKICK_MAX - DROPKICK_SPEED));
-    const move = dropkick ? 2 : executionMove(flat, climb, angle, this.recentExecutions);
+    const move = dropkick ? FRONT_KICK : executionMove(flat, climb, angle, this.recentExecutions);
     const a = AERIAL_ATTACKS[move], clip = a.clip;
-    const mirrored = dropkick ? angle < -FLANK_ANGLE : clip === 'sideKick' || clip === 'risingKick' ? angle < 0
+    // Straight follow-ups can strike with either leg. Keep the outside limb
+    // on a flank and turn over the matching shoulder for a rear attack.
+    const mirrored = dropkick ? angle < -FLANK_ANGLE : clip === 'kick1' ? this.nextLeft
+      : clip === 'sideKick' || clip === 'risingKick' || clip === 'crescent' || clip === 'elbow' ? angle < 0
       : chaining && clip === 'kick2' && turn < 0;
     let time: number, vel: Vec3, plant: Execution['plant'];
     let lead = this.execution && AERIAL_ATTACKS[this.execution.move].clip === 'punch3' ? Math.max(0, UPPERCUT_TURN - this.execution.t) : 0;
@@ -653,9 +678,7 @@ export class Flyer {
     const old = this.execution;
     const previous = old ? { move: old.move, mirrored: old.mirrored, knee: old.knee, dropkick: old.dropkick, time: this.executionTime, weight: this.kick } : undefined;
     // A punch can carry the knee already raised in flight. A step or kick sets a new lead.
-    const knee = clip === 'kick2' ? (mirrored ? 'R' : 'L')
-      : clip === 'kick1' || clip === 'risingKick' || clip === 'sideKick' ? (mirrored ? 'L' : 'R')
-      : old && !plant ? old.knee : clip === 'punch2' ? 'L' : 'R';
+    const knee = old && !plant && clip.startsWith('punch') ? old.knee : strikesLeft(move, mirrored) ? 'L' : 'R';
     this.execution = { on, move, phase: 'swoop', t: 0, time: time + lead, from: [...this.pos], vel, yaw: this.yaw, turn, mirrored, knee, dropkick, lead, previous, plant };
     this.attack = null; this.attackNext = false; this.strike = null; this.sinceExecution = 99;
     return true;
@@ -728,7 +751,8 @@ export class Flyer {
       if (down || u < 1) return;
       const dir: Vec3 = [-ax / al, 0, -az / al];
       this.strike = { at: [...this.pos], dir, move: e.move, blow: blowFor(e.move), dropkick: e.dropkick };
-      this.recentExecutions.unshift(e.move === 1 ? 0 : e.move);
+      if (!e.dropkick) this.nextLeft = !strikesLeft(e.move, e.mirrored);
+      this.recentExecutions.unshift(e.move === LEFT_CROSS ? RIGHT_CROSS : e.move);
       if (this.recentExecutions.length > 2) this.recentExecutions.pop();
       this.chainCount++;
       this.vel = [-dir[0] * EXECUTE_REBOUND[0], EXECUTE_REBOUND[1], -dir[2] * EXECUTE_REBOUND[0]];
@@ -793,8 +817,13 @@ export class Flyer {
     return this.landing !== 'run' && this.mode === 'ground' && this.modeTime < LANDING_TIME[this.landing];
   }
 
-  private startAttack(c: Controls, move: number, previous?: FollowThrough) {
-    const a: GroundAttack = { move, time: 0, landed: false, previous };
+  private startAttack(c: Controls, prior?: GroundAttack) {
+    const index = prior ? prior.index + 1 : 0;
+    const leftLead = prior?.leftLead ?? this.nextLeft;
+    const move = leftLead ? LEFT_OPENER[index] : index;
+    const mirrored = strikesLeft(move) !== this.nextLeft;
+    const previous = prior && { move: prior.move, time: prior.time, mirrored: prior.mirrored };
+    const a: GroundAttack = { index, leftLead, move, mirrored, time: 0, landed: false, previous };
     this.attack = a;
     this.attackNext = false;
     const target = this.opponents?.meleeTarget(this.pos, this.hip, this.keyed(c) ?? this.yaw);
@@ -803,7 +832,8 @@ export class Flyer {
     const gap = Math.max(0, Math.hypot(target.pos[0] - this.pos[0], target.pos[2] - this.pos[2]) - step.range);
     // Extend only the approach. Keep the last part of the swing at full speed.
     const extra = Math.max(0, gap - 0.65) / 6.5;
-    a.aim = { target, last: [...target.pos], retreat: 0, elapsed: 0, extra, lead: step.lead,
+    const lead = this.nextLeft ? 'R' : 'L';
+    a.aim = { target, last: [...target.pos], retreat: 0, elapsed: 0, extra, lead,
       plantAt: m.hits + extra - step.plant, gap, travel: 0, remaining: gap };
   }
 
@@ -841,10 +871,11 @@ export class Flyer {
 
   private walk(c: Controls, dt: number) {
     if (this.busy) {
-      // (Carried on by the speed she landed with, slowing; no keys, no jumping.)
-      const hs = Math.hypot(this.vel[0], this.vel[2]), k = Math.max(0, hs - BRAKE * 1.3 * dt) / Math.max(hs, 1e-6);
+      // A roll carries her back onto her feet at a run. A planted hand stops her sooner.
+      this.braking = this.landing === 'roll';
+      const brake = this.braking ? BRAKE : BRAKE * 1.3;
+      const hs = Math.hypot(this.vel[0], this.vel[2]), k = Math.max(0, hs - brake * dt) / Math.max(hs, 1e-6);
       this.vel[0] *= k; this.vel[2] *= k;
-      this.braking = false;
       // Turn into held input as her weight comes onto her feet.
       const want = this.landing === 'getup' && this.modeTime > LANDING_TIME.getup * 0.55 ? this.keyed(c) : null;
       if (want !== null) {
@@ -862,7 +893,7 @@ export class Flyer {
     const wl = Math.hypot(wx, wz);
     // Melee: a strike, and pressed again while one's under way, the next of the combo as soon as this one's landed.
     if (c.melee) {
-      if (!this.attack) this.startAttack(c, 0);
+      if (!this.attack) this.startAttack(c);
       else this.attackNext = true;
     }
     this.strike = null;
@@ -871,17 +902,20 @@ export class Flyer {
       const aim = a.aim;
       if (aim) {
         aim.elapsed += dt;
-        a.time = Math.max(aim.elapsed - aim.extra, 0.1 * aim.elapsed / (0.1 + aim.extra));
+        // Blend the slower approach into full swing speed over 160 ms.
+        const t = aim.elapsed - aim.extra, rate = 0.08 / (0.08 + aim.extra);
+        a.time = t >= 0.16 ? t : rate * aim.elapsed + (1 - rate) * Math.max(0, t) ** 2 / 0.32;
         if (!a.landed) this.approach(aim, FOOTWORK[m.clip], dt);
       } else a.time += dt;
       if (!a.landed && a.time >= m.hits) {
         a.landed = true;
+        this.nextLeft = !strikesLeft(a.move, a.mirrored);
         // (Where it lands: in front of her, at chest height.)
         this.strike = { at: [this.pos[0], this.pos[1] + 0.25, this.pos[2]], dir: [Math.sin(this.yaw), 0, Math.cos(this.yaw)], move: a.move, blow: blowFor(a.move), dropkick: 0, target: aim?.target };
       }
       if (aim && a.time < m.hits + 0.04) return;
-      if (this.attackNext && a.time >= m.chain && a.move + 1 < ATTACKS.length) {
-        this.startAttack(c, a.move + 1, { move: a.move, time: a.time });
+      if (this.attackNext && a.time >= m.chain && a.index + 1 < ATTACKS.length) {
+        this.startAttack(c, a);
       }
       else if (a.time >= m.time) { this.attack = null; this.attackNext = false; }
     }
@@ -1095,10 +1129,13 @@ export class Flyer {
     const feet = p[1] - this.hip;
     const floor = this.footing(FOOT_REACH + Math.max(0, -dy), -0.05);
     if (this.vel[1] <= 0 && feet <= floor) {
-      // (A jump or a fall: a crouch, the four-point landing off a big drop, a crash landing off a bigger, as flying.)
       const how = landingFor(len(this.vel), -this.vel[1]);
       if (how === 'crash') return this.crashLanding(floor, this.hip);
-      this.landDrop = -this.vel[1]; this.landing = how === 'run' || how === 'roll' ? how : this.landDrop > HANDS_DROP ? 'fourpoint' : 'soft'; this.landSpeed = 0;
+      // Already upright, she can keep her running stride through a jump.
+      // Only count forward motion so a backwards rebound still settles in place.
+      const forward = this.vel[0] * Math.sin(this.yaw) + this.vel[2] * Math.cos(this.yaw);
+      this.landing = how === 'soft' && forward >= 0.9 * this.runSpeed ? 'run' : how;
+      this.landDrop = -this.vel[1]; this.landSpeed = 0;
       p[1] = floor + this.hip; this.vel[1] = 0;
       this.setMode('ground');
       this.touchedDown();
@@ -1107,6 +1144,8 @@ export class Flyer {
 
   /** Only a controlled touchdown earns a platform checkpoint. */
   private touchedDown() {
+    // Continue braking over the next steps even if she is already below sprint speed.
+    this.braking = this.landing === 'run' || this.landing === 'roll';
     const p = this.pos;
     const b = blockBelow(this.world, p[0], p[1] - this.hip + 0.05, p[2]);
     if (!b || b.kind !== 'platform') return;
@@ -1178,7 +1217,7 @@ export class Flyer {
     // Once there's somewhere on her path to come down on, that's the spot she's landing on, held to: braking
     // floats her, and left to her path she'd float past it (off the far side of a small platform, say). Let go
     // of Space, turn away from it, or get there, and it's let go (and the next found).
-    const p0 = this.pos, hs0 = Math.max(Math.hypot(v[0], v[2]), 1e-3);
+    const p0 = this.pos, hs0 = Math.max(Math.hypot(v[0], v[2]), 1e-3), drop0 = -v[1];
     const ahead = (q: Vec3) => ((q[0] - p0[0]) * v[0] + (q[2] - p0[2]) * v[2]) / hs0;
     const aside = (q: Vec3) => Math.abs((q[0] - p0[0]) * v[2] - (q[2] - p0[2]) * v[0]) / hs0;
     if (this.landLock && (!braking || hs0 < 1 || ahead(this.landLock) < 3 || aside(this.landLock) > 4 + 0.2 * ahead(this.landLock))) this.landLock = null;
@@ -1366,7 +1405,17 @@ export class Flyer {
 
     // Check the projected foothold before folding, then check again at actual contact (t = 0).
     const t = Math.max(0, gap / -v[1]);
-    if (t >= LAND_FOLD_LEAD || floor <= (this.world.bottom ?? -Infinity)) return;
+    if (t >= RUN_FOLD_LEAD || floor <= (this.world.bottom ?? -Infinity)) return;
+    // A steepening approach can cross the roll threshold mid-stride. Project
+    // this step's acceleration to contact, keeping the actual impact check at t = 0.
+    if (t > 0 && this.landAs !== 'crash') {
+      const hs = Math.hypot(v[0], v[2]);
+      const forward = Math.max(0, hs + (hs - hs0) * t / dt);
+      const drop = Math.max(0, -v[1] + (-v[1] - drop0) * t / dt);
+      const predicted = landingFor(Math.hypot(forward, drop), drop);
+      if (predicted !== 'crash') this.landAs = predicted;
+    }
+    if (t >= this.foldLead) return;
     const x = p[0] + v[0] * t, z = p[2] + v[2] * t;
     const top = t > 0 ? floorBelow(this.world, x, p[1], z) : floor;
     if (Math.abs(top - floor) > 0.05) return;
@@ -1408,11 +1457,11 @@ export class Flyer {
     this.prevPos[1] = p[1];
     this.landing = how;
     this.landSpeed = speed;
-    // The planted poses skid only a few centimetres. Carry momentum through the roll and run-out.
-    const out = { soft: 1.5, run: 8, roll: 8.5, fourpoint: 1.6 }[how];
-    const hs = Math.hypot(v[0], v[2]), keep = Math.min(1, out / Math.max(hs, 1e-3));
+    // Carry a faster approach farther, from a couple of steps up to a full sprint.
+    const hs = Math.hypot(v[0], v[2]);
+    const out = { soft: 1.5, run: Math.min(8, 5 + 0.08 * hs), roll: 8.5, fourpoint: 1.6 }[how];
+    const keep = Math.min(1, out / Math.max(hs, 1e-3));
     if (hs > 1) this.yaw = Math.atan2(v[0], v[2]);
-    this.braking = false;
     v[0] *= keep; v[2] *= keep;
     this.message = '';
     this.setMode('ground');

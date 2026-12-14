@@ -291,7 +291,7 @@ describe('executions', () => {
     expect(f.chainCount).toBe(2);
   });
 
-  it('keeps choosing the forward kick straight ahead, including a leap after landing', () => {
+  it('alternates feet on straight kicks, including a leap after landing', () => {
     const { f } = approach(50);
     for (let i = 0; i < 6; i++) {
       const z = -10 + 4 * i;
@@ -299,6 +299,7 @@ describe('executions', () => {
       expect(f.chainCount).toBe(i);
       const move = f.execution!.move;
       expect(AERIAL_ATTACKS[move].clip).toBe('kick1');
+      expect(f.execution!.mirrored).toBe(i % 2 === 1);
       expect(f.execute([0, 60, z + 5])).toBe(false);
       for (let k = 0; k < 4 / DT && !f.strike; k++) {
         const gap = Math.hypot(f.pos[0], f.pos[2] - z);
@@ -393,6 +394,12 @@ describe('combo animation on the character rig', () => {
     for (let i = 0; i < 15 && !f.strike; i++) step();
     expect(f.strike).not.toBeNull();
     expect(reach()).toBeGreaterThan(0.75);
+    if (AERIAL_ATTACKS[dive.move].clip === 'kick1' && !dive.dropkick) {
+      const hips = at('hips');
+      expect(at('footR').distanceTo(new Vector3(0, 60 + EXECUTE_CHEST, 0))).toBeLessThan(0.18);
+      expect(hips.z - at('footL').z).toBeGreaterThan(0.5);
+      expect(hips.z - at('head').z).toBeGreaterThan(0.12);
+    }
     const look = joint('head').getWorldDirection(new Vector3());
     expect(look.dot(new Vector3(...f.strike!.dir))).toBeGreaterThan(0.9);
     const hips = joint('hips').quaternion.clone();
@@ -497,30 +504,32 @@ describe('combo animation on the character rig', () => {
     expect(heel.distanceTo(new Vector3(x, 60 + EXECUTE_CHEST, z))).toBeLessThan(0.2);
   });
 
-  it.each([4, 7.5])('plants one foot and drives the other knee forward into a hit %s metres away', gap => {
+  it.each([4, 7.5])('plants the previous kicking foot and drives the opposite knee into a hit %s metres away', gap => {
     const { f } = approach(20);
     f.hip = nessa.hipHeight;
     const at = (name: string) => joint(name).getWorldPosition(new Vector3());
     const step = () => { f.step(keys(), DT); nessa.update(f, DT); };
     f.execute([0, 60, 0]);
     for (let k = 0; k < 240 && !f.strike; k++) step();
+    expect(f.execution!.knee).toBe('R');
     const target = f.pos[2] + gap;
     expect(f.execute([0, 60, target])).toBe(true);
+    expect(f.execution!.knee).toBe('L');
     const planted: Vector3[] = [];
     let knee = -Infinity, lift = 0, lastY = at('hips').y;
     for (let k = 0; k < 120 && !f.strike; k++) {
       step();
-      const toe = at('toeL'), hips = at('hips');
+      const toe = at('toeR'), hips = at('hips');
       // The root should rise with the jump, without a catch-up frame when the heel releases.
       expect((hips.y - lastY) / DT).toBeLessThan(10);
       lastY = hips.y;
       if (toe.y < 60.025) {
         planted.push(toe);
-        expect(at('footR').y).toBeGreaterThan(60.2);
+        expect(at('footL').y).toBeGreaterThan(60.2);
         expect(hips.y).toBeLessThan(60 + f.hip);
       }
       if (planted.length) {
-        knee = Math.max(knee, at('lowerLegR').z - hips.z);
+        knee = Math.max(knee, at('lowerLegL').z - hips.z);
         lift = Math.max(lift, toe.y - 60);
       }
     }
@@ -528,7 +537,7 @@ describe('combo animation on the character rig', () => {
     expect(Math.max(...planted.map(p => p.distanceTo(planted[0])))).toBeLessThan(0.12);
     expect(knee).toBeGreaterThan(0.25);
     expect(lift).toBeGreaterThan(0.8);
-    expect(at('toeR').distanceTo(new Vector3(0, 60 + EXECUTE_CHEST, target))).toBeLessThan(0.3);
+    expect(at('toeL').distanceTo(new Vector3(0, 60 + EXECUTE_CHEST, target))).toBeLessThan(0.3);
   });
 
   it('tucks the legs and pitches forward between hits, then reaches the next target', () => {
@@ -559,6 +568,137 @@ describe('combo animation on the character rig', () => {
       expect(at(limb).distanceTo(new Vector3(x, y + EXECUTE_CHEST, z))).toBeLessThan(0.3);
       for (let k = 0; k < 8; k++) step();
     }
+  });
+
+  it.each([1, -1])('turns into a close elbow and then a high crescent from side %s', sign => {
+    const f = flying(town, [0, 68, -27], [0, -7, 35]);
+    f.hip = nessa.hipHeight;
+    const step = () => { f.step(keys(), DT); nessa.update(f, DT); };
+    f.execute([0, 60, 0], Math.PI / 2);
+    for (let k = 0; k < 240 && !f.strike; k++) step();
+    const side = sign > 0 ? 'R' : 'L', opposite = sign > 0 ? 'L' : 'R';
+    for (const [clip, angle, distance, limb] of [
+      ['elbow', sign * Math.PI / 2, 1.9, 'lowerArm' + side],
+      ['crescent', -sign * 0.93, 5, 'foot' + opposite],
+    ] as const) {
+      const aim = f.yaw + angle;
+      const x = f.pos[0] + distance * Math.sin(aim), z = f.pos[2] + distance * Math.cos(aim);
+      expect(f.execute([x, 60, z])).toBe(true);
+      expect(AERIAL_ATTACKS[f.execution!.move].clip).toBe(clip);
+      expect(!!f.execution!.plant).toBe(distance >= 4);
+      const hips = joint('hips').quaternion, last = hips.clone();
+      for (let k = 0; k < 120 && !f.strike; k++) {
+        step();
+        expect(hips.angleTo(last)).toBeLessThan(0.4);
+        last.copy(hips);
+      }
+      expect(f.strike?.blow).toBe(clip === 'elbow' ? 'punch' : 'kick');
+      const hit = joint(limb).getWorldPosition(new Vector3());
+      expect(hit.distanceTo(new Vector3(x, 60 + EXECUTE_CHEST, z))).toBeLessThan(0.25);
+    }
+  });
+
+  it.each(['R', 'L'])('plants, chambers and recovers the %s front kick without skating', side => {
+    const { f, g, n } = approach(20);
+    f.hip = nessa.hipHeight;
+    f.placeAt([0, 60 + f.hip, 0], 0, false, [0, 0, 0]);
+    const other = side === 'R' ? 'L' : 'R';
+    const at = (name: string) => joint(name).getWorldPosition(new Vector3());
+    const step = (melee = false) => { f.step(keys({ melee }), DT); nessa.update(f, DT); };
+    // A single completed strike changes which side opens the next combo.
+    if (side === 'L') {
+      step(true);
+      for (let k = 0; k < 120 && f.attack; k++) step();
+    }
+    step(true);
+    for (let k = 0; k < 120 && f.attack!.index < 2; k++) {
+      if (f.attack!.index === 1) {
+        f.opponents = g;
+        n.pos = [0, 60, 3.15];
+      }
+      step(k % 24 === 0);
+    }
+    expect(ATTACKS[f.attack!.move].clip).toBe('kick1');
+    expect(f.attack!.aim?.lead).toBe(other);
+    const length = () => at('foot' + side).distanceTo(at('upperLeg' + side));
+    let chamber = Infinity, plant: Vector3 | undefined;
+    for (let k = 0; k < 120 && !f.strike; k++) {
+      step();
+      const knee = at('lowerLeg' + side);
+      if (knee.y > at('hips').y) {
+        chamber = Math.min(chamber, length());
+        expect(knee.distanceTo(at('hand' + side))).toBeGreaterThan(0.12);
+      }
+      if (f.attack!.time > 0.19) {
+        const toe = at('toe' + other);
+        plant ??= toe;
+        expect(toe.distanceTo(plant)).toBeLessThan(0.015);
+      }
+    }
+    expect(f.strike?.target).toBe(n);
+    expect(chamber).toBeLessThan(0.36);
+    expect(length()).toBeGreaterThan(0.75);
+    const boot = at('foot' + side);
+    expect(boot.y).toBeGreaterThan(61.1);
+    expect(n.pos[2] - boot.z).toBeLessThan(0.32);
+    expect(at('toe' + side).y - boot.y).toBeGreaterThan(0.09);
+    for (let k = 1; k <= 36; k++) {
+      step();
+      if (k === 16) expect(length()).toBeLessThan(0.4);
+      expect(at('toe' + other).distanceTo(plant!)).toBeLessThan(0.02);
+      expect(at('toe' + side).y).toBeGreaterThan(59.99);
+    }
+    expect(at('toe' + side).y).toBeLessThan(60.03);
+    // Without a queued spin the planted foot steps back into idle.
+    const landed = at('toe' + side);
+    let lift = 0;
+    for (let k = 0; k < 20; k++) {
+      step();
+      lift = Math.max(lift, at('toe' + other).y - 60);
+      expect(at('toe' + side).distanceTo(landed)).toBeLessThan(0.04);
+    }
+    expect(lift).toBeGreaterThan(0.08);
+    expect(at('toe' + other).y).toBeLessThan(60.03);
+  });
+
+  it('alternates the actual striking limbs through two full ground combos, including the restart', () => {
+    const { f } = approach(20);
+    f.hip = nessa.hipHeight;
+    f.placeAt([0, 60 + f.hip, 0], 0, false, [0, 0, 0]);
+    const at = (name: string) => joint(name).getWorldPosition(new Vector3());
+    const moves: string[] = [];
+    for (let combo = 0; combo < 2; combo++) {
+      let airborne = 0, height = 0;
+      for (let k = 0; k < 4 / DT; k++) {
+        f.step(keys({ melee: k % 24 === 0 }), DT);
+        nessa.update(f, DT);
+        if (!f.attack) break;
+        if (ATTACKS[f.attack.move].clip === 'punch3' && f.attack.landed) {
+          // Don't pull the pelvis down onto one ankle in mid-turn.
+          const y = at('hips').y;
+          if (height) expect(Math.abs(y - height)).toBeLessThan(0.045);
+          height = y;
+          if (Math.min(at('toeL').y, at('toeR').y) > 60.1) airborne += DT;
+        }
+        if (!f.strike) continue;
+        const clip = ATTACKS[f.strike.move].clip;
+        const side = moves.length % 2 ? 'L' : 'R', other = side === 'R' ? 'L' : 'R';
+        const part = clip === 'elbow' ? 'lowerArm' : clip.startsWith('punch') ? 'middle1' : 'foot';
+        const hit = at(part + side);
+        expect(hit.z, clip + side).toBeGreaterThan(clip === 'elbow' ? 0.7 : part === 'foot' ? 1 : 0.84);
+        expect(hit.z - at(part + other).z, clip + side).toBeGreaterThan(0.15);
+        if (clip === 'elbow') expect(hit.z - at('hand' + side).z).toBeGreaterThan(0.1);
+        if (clip === 'crescent') expect(hit.y).toBeGreaterThan(61.2);
+        if (clip === 'crescent' || clip === 'elbow') expect(at('foot' + other).y).toBeLessThan(60.13);
+        moves.push(clip);
+      }
+      expect(airborne).toBeGreaterThan(0.1);
+      expect(Math.min(at('footL').y, at('footR').y)).toBeLessThan(60.1);
+    }
+    expect(moves).toEqual([
+      'punch1', 'punch2', 'kick1', 'kick2', 'elbow', 'crescent', 'punch3',
+      'elbow', 'crescent', 'kick1', 'kick2', 'punch1', 'punch2', 'punch3',
+    ]);
   });
 
   it('steps through a long ground punch, then keeps the lead foot down as the hand connects', () => {

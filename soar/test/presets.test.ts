@@ -10,6 +10,23 @@ import {
 } from '../src/looks';
 
 describe('painted presets', () => {
+  it('keeps cloud texture size and strength independent until a look is selected', () => {
+    const saved: Record<string, unknown> = { ...CLEAR, cloudPalette: 'Clear day', cloudRev: PALETTE_REV };
+    delete saved.cloudTextureStrength;
+    delete saved.cloudTextureSize;
+    upgradeLighting(saved);
+    expect(saved).toMatchObject({ cloudTextureStrength: 1, cloudTextureSize: 1 });
+    for (const [cloudTextureStrength, cloudTextureSize] of [[0, 4], [0.45, 1], [1, 0.25], [2, 1.6]]) {
+      const options = { ...CLEAR, cloudPalette: 'Clear day', cloudRev: PALETTE_REV, customHaze: null, cloudTextureStrength, cloudTextureSize };
+      upgradeLighting(options);
+      expect(options).toMatchObject({ cloudTextureStrength, cloudTextureSize });
+      expect(currentLook(options)).toBe('');
+      applyLook(options, 'Golden hour');
+      expect(options).toMatchObject({ cloudTextureStrength: 1, cloudTextureSize: 1 });
+      expect(currentLook(options)).toBe('Golden hour');
+    }
+  });
+
   it('adds cloud-top haze to existing looks and keeps edits separate from distance haze', () => {
     const saved: Record<string, unknown> = { ...v3.CLEAR, cloudPalette: 'Clear day', cloudRev: 3, skyFill: 3.5 };
     for (const key of Object.keys(CLOUD_HAZE)) delete saved[key];
@@ -112,7 +129,7 @@ describe('painted presets', () => {
     options.hazeProfile!.keys[2].opacity = 0.17;
     const original = structuredClone(options);
     upgradeLighting(options);
-    expect(options).toEqual({ ...original, cloudPalette: 'v3:Morning mist' });
+    expect(options).toEqual({ ...original, cloudPalette: 'v3:Morning mist', cloudTextureStrength: 1, cloudTextureSize: 1 });
     options.cloudRev = PALETTE_REV;
     options.cloudColDeep = '#102030';
     upgradeLighting(options);
@@ -179,17 +196,17 @@ describe('painted presets', () => {
     };
     const saved = { ...previous };
     upgradeLighting(saved);
-    expect(currentLook(saved)).toBe('Clear day');
+    expect(saved).toMatchObject(CLEAR);
     expect(saved.fov).toBe(74);
     const curve = hazeFromDensity(8, 3200);
     for (const edit of [{ skyFill: 3.5 }, { skyShadowDarkenFactor: 0 }, { hazeProfile: curve }]) {
       const custom = { ...previous, ...edit };
       upgradeLighting(custom);
-      expect(custom).toEqual({ ...previous, ...edit, cloudPalette: 'v3:Clear day' });
+      expect(custom).toEqual({ ...previous, ...edit, cloudPalette: 'v3:Clear day', cloudTextureStrength: 1, cloudTextureSize: 1 });
     }
     const disabled = { ...previous, hazeProfile: { ...curve, enabled: false } };
     upgradeLighting(disabled);
-    expect(currentLook(disabled)).toBe('');
+    expect(currentLook({ ...CLEAR, ...disabled })).toBe('');
     expect(disabled.hazeProfile).toEqual({ ...curve, enabled: false });
   });
 

@@ -1,3 +1,4 @@
+import { Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
 import { BLAST_RADIUS, Gunners, LOCK_TIME, MISSILE_COST, MISSILE_FUEL, MISSILE_PACE, MISSILE_RADIUS, MISSILE_SLOWEST, MISSILE_TRACK_TIME, ROCKET_EVERY, type Target } from '../src/npcs';
 import type { Block, World } from '../src/world';
@@ -75,7 +76,38 @@ describe('the missile soldiers', () => {
     expect(1 / turned).toBeGreaterThan(MISSILE_RADIUS * 0.98);
   });
 
-  it('loses her after a few seconds and keeps its course and speed when she turns away', () => {
+  it('carries the last turn through the end of tracking even if she reverses direction', () => {
+    const g = rocket();
+    const t: Target = { pos: [240, 140, 0], vel: [0, 0, 0], mode: 'flying' };
+    for (let k = 0; k < 2000 && !g.missiles.length; k++) g.step(t, DT);
+    const m = g.missiles[0];
+    const previous = new Vector3();
+    while (g.missiles[0] === m && m.age + DT < MISSILE_TRACK_TIME) {
+      // Start a sideways turn just before the arrow fades.
+      if (m.age >= MISSILE_TRACK_TIME - 0.2) t.vel[2] = 50;
+      previous.set(...m.vel);
+      g.step(t, DT);
+      t.pos[2] += t.vel[2] * DT;
+    }
+    const last = new Vector3(...m.vel);
+    const axis = new Vector3().crossVectors(previous, last).normalize();
+    const rate = previous.angleTo(last) / DT;
+    expect(rate).toBeGreaterThan(0.1);
+
+    const position = new Vector3(...m.pos);
+    t.vel = [0, 0, -70];
+    for (let k = 1; k <= Math.round(2 / DT); k++) {
+      g.step(t, DT);
+      t.pos[2] += t.vel[2] * DT;
+      const expected = last.clone().applyAxisAngle(axis, rate * k * DT);
+      position.addScaledVector(expected, DT);
+      expect(new Vector3(...m.vel).distanceTo(expected)).toBeLessThan(1e-6);
+    }
+    expect(g.missiles[0]).toBe(m);
+    expect(new Vector3(...m.pos).distanceTo(position)).toBeLessThan(1e-6);
+  });
+
+  it('continues straight at the same speed if it was not turning when tracking ended', () => {
     const g = rocket();
     const t: Target = { pos: [240, 140, 0], vel: [0, 0, 0], mode: 'flying' };
     for (let k = 0; k < 2000 && !g.missiles.length; k++) g.step(t, DT);

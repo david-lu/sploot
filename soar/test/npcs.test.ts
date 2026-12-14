@@ -509,6 +509,29 @@ describe('her melee', () => {
     expect(landed).toBe(ATTACKS.length);
   });
 
+  it('opens on the opposite side after three strikes and steps through the knockback on each follow-up', () => {
+    const f = standing(), crew = new Gunners(town), g = crew.gunners[0];
+    for (let i = 0; i < 240; i++) {
+      f.step(keys({ melee: i === 0 || i === 24 || i === 72 }), DT);
+      if (!f.attack) break;
+    }
+    f.opponents = crew;
+    g.pos = [0, 60, 2.5]; g.look = 0;
+    const contacts: string[] = [];
+    for (let i = 0; i < 300 && !g.down; i++) {
+      f.step(keys({ melee: i % 24 === 0 }), DT);
+      crew.step(f.gunnerTarget, DT);
+      if (!f.strike) continue;
+      const { at, dir, target, blow, move } = f.strike;
+      expect(target).toBe(g);
+      expect(f.attack!.aim!.travel).toBeGreaterThan(0.5);
+      contacts.push(ATTACKS[move].clip + '/' + f.attack!.aim!.lead);
+      expect(crew.hit(at, dir, REACH, target, blow)).toBe(g);
+    }
+    expect(contacts).toEqual(['elbow/R', 'crescent/L', 'kick1/R']);
+    expect(g.down).toBe(DOWN);
+  });
+
   it('drives the target back on each punch, then throws it clear with the finishing kick', () => {
     const f = standing(), crew = new Gunners(town), g = crew.gunners[0];
     f.opponents = crew;

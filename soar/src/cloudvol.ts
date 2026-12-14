@@ -300,8 +300,8 @@ export class CloudShadowEffect extends Effect {
   }
 }
 
-/** Floats to a ball: where, its radii, its flat base's height (or far below) and a seed, the centre and extent of the form it's shaded by. */
-const BALL_STRIDE = 14;
+/** Each ball stores its centre, radii, noise seed and the centre and extent of its cloud. */
+const BALL_STRIDE = 13;
 const BALL_SAMPLES = 4;
 export interface Balls { data: Float32Array; radius: Float32Array; start: Int32Array; count: Int32Array; at: Float32Array }
 function ballData(puffs: readonly Puff[], meta: PuffMeta): Balls {
@@ -325,8 +325,8 @@ function ballData(puffs: readonly Puff[], meta: PuffMeta): Balls {
     lo[0] = Math.min(lo[0], p.x - e); lo[1] = Math.min(lo[1], p.y - e); lo[2] = Math.min(lo[2], p.z - e);
     hi[0] = Math.max(hi[0], p.x + e); hi[1] = Math.max(hi[1], p.y + e); hi[2] = Math.max(hi[2], p.z + e);
     data[o] = p.x; data[o + 1] = p.y; data[o + 2] = p.z; data[o + 3] = p.rx; data[o + 4] = p.ry; data[o + 5] = p.rz;
-    data[o + 6] = Math.max(p.base, -1e6); data[o + 7] = (Math.sin(i * 12.9898) * 43758.5453) % 1;
-    for (let j = 0; j < 6; j++) data[o + 8 + j] = meta.form[c * 6 + j];
+    data[o + 6] = (Math.sin(i * 12.9898) * 43758.5453) % 1;
+    for (let j = 0; j < 6; j++) data[o + 7 + j] = meta.form[c * 6 + j];
     radius[k] = r;
   });
   close();
@@ -334,7 +334,7 @@ function ballData(puffs: readonly Puff[], meta: PuffMeta): Balls {
 }
 
 // The finer mesh starts exactly on the preceding mesh. Each new vertex knows
-// which edge to interpolate, including its noise, lighting normal and base cut.
+// which edge to interpolate, including its noise and lighting normal.
 function ballGeometry(level: number, threshold: number) {
   const base = new THREE.IcosahedronGeometry(1, 0);
   const vertices: THREE.Vector3[] = [];
@@ -429,6 +429,10 @@ export class CloudsEffect extends Effect {
    */
   strokes = 5;
   strokeSoft = 0.3;
+  /** Master gain for edge paint. Keep the individual brush settings when muted. */
+  set textureStrength(amount: number) { this.u('textureStrength').value = THREE.MathUtils.clamp(amount, 0, 2); }
+  /** Scale the marks along a colour break independently of the width of the break. */
+  set textureScale(size: number) { this.u('textureScale').value = THREE.MathUtils.clamp(size, 0.25, 4); }
   /** The shadow in so many flat tones (0: smooth). */
   set bands(n: number) { this.ballMat.uniforms.bands.value = Math.round(Math.max(n, 0)); }
   set dryLight(amount: number) { this.ballMat.uniforms.dryLight.value = THREE.MathUtils.clamp(amount, 0, 1); }
@@ -458,6 +462,7 @@ export class CloudsEffect extends Effect {
         resolveKnee: new THREE.Uniform(0.25), tClouds: new THREE.Uniform(null), tCloudDist: new THREE.Uniform(null), cloudSize: new THREE.Uniform(new THREE.Vector2(1, 1)),
         ccProjInv: new THREE.Uniform(new THREE.Matrix4()), ccViewInv: new THREE.Uniform(new THREE.Matrix4()),
         tSea: new THREE.Uniform(field.sea), seaOn: new THREE.Uniform(!!field.sea), cloudSpecular: new THREE.Uniform(0),
+        textureStrength: new THREE.Uniform(1), textureScale: new THREE.Uniform(1),
         cloudHazeLayer: new THREE.Uniform(new THREE.Vector4(0, 0, 1, 0)), cloudHazeTint: new THREE.Uniform(new THREE.Vector4(0, 0, 0, 0)),
         cloudHazePlayer: new THREE.Uniform(new THREE.Vector3()), cloudHazeRange: new THREE.Uniform(new THREE.Vector2()),
         hazeFill: new THREE.Uniform(new THREE.Vector3(1, 1, 1)), hazeBeam: new THREE.Uniform(new THREE.Vector3()),
@@ -498,7 +503,7 @@ export class CloudsEffect extends Effect {
         camPos: uniforms.camPos, sunDir: uniforms.sunDir, cloudSize: cardUniforms.cloudSize,
         daylight: cardUniforms.daylight, cardShade: cardUniforms.cardShade,
         shadowStrength: { value: 1 }, lightSoftness: { value: 0 }, dryLight: { value: 0 },
-        cloudSpecular: this.u('cloudSpecular'),
+        cloudSpecular: this.u('cloudSpecular'), textureStrength: this.u('textureStrength'), textureScale: this.u('textureScale'),
         tShadow: uniforms.tShadow, shadowMatrix: uniforms.shadowMatrix, toonRamp: uniforms.toonRamp,
         tBrush: { value: null }, roughEdge: { value: 0 }, brushShadow: { value: 0 }, cloudAO: { value: 0 }, brushSoft: { value: 1 }, edgeSoft: { value: 0.5 }, litNoise: { value: 0.15 }, puffBlend: { value: 0.85 }, billows: { value: 1 }, bands: { value: 0 },
         cloudBounce: { value: 0 }, bounceTexture: { value: 0 }, bounceColour: { value: new THREE.Color(1, 0.9, 0.8) },
@@ -512,14 +517,19 @@ export class CloudsEffect extends Effect {
       this.ballMat.uniforms.tBrush.value = t;
       this.uniforms.get('tOlBrush')!.value = t;
     });
+    const boundary = { tCur: { value: null }, tCurDist: { value: null }, brushShadow: this.ballMat.uniforms.brushShadow };
     this.ballFixMat = new THREE.RawShaderMaterial({
       glslVersion: THREE.GLSL3, vertexShader: QUAD_VERT, fragmentShader: BALL_FIX_FRAG, depthTest: false, depthWrite: false,
-      uniforms: { tCur: { value: null }, tCurDist: { value: null } },
+      uniforms: { ...boundary, tDrag: { value: null } },
     });
     for (const t of [...this.painted.textures, ...this.strokeRT.textures]) { t.minFilter = t.magFilter = THREE.LinearFilter; t.generateMipmaps = false; }
     this.strokeFixMat = new THREE.RawShaderMaterial({
       glslVersion: THREE.GLSL3, vertexShader: QUAD_VERT, fragmentShader: STROKE_FIX_FRAG, depthTest: false, depthWrite: false,
-      uniforms: { tSum: { value: null }, tPaint: { value: null }, tUnder: { value: null }, tUnderDist: { value: null }, soften: { value: new THREE.Vector2() }, norm: { value: 1 } },
+      uniforms: {
+        tSum: { value: null }, tPaint: { value: null }, tUnder: { value: null }, tUnderDist: { value: null },
+        ...boundary, textureStrength: this.u('textureStrength'),
+        soften: { value: new THREE.Vector2() }, norm: { value: 1 },
+      },
     });
     const strokes = brushStrokes();
     const pigment = cloudPaint(strokes);
@@ -559,9 +569,9 @@ export class CloudsEffect extends Effect {
       const buf = new THREE.InstancedInterleavedBuffer(new Float32Array(lod.cap * BALL_STRIDE), BALL_STRIDE).setUsage(THREE.DynamicDrawUsage) as THREE.InstancedInterleavedBuffer;
       geo.setAttribute('iAt', new THREE.InterleavedBufferAttribute(buf, 3, 0));
       geo.setAttribute('iRad', new THREE.InterleavedBufferAttribute(buf, 3, 3));
-      geo.setAttribute('iBase', new THREE.InterleavedBufferAttribute(buf, 2, 6));
-      geo.setAttribute('iFormC', new THREE.InterleavedBufferAttribute(buf, 3, 8));
-      geo.setAttribute('iFormE', new THREE.InterleavedBufferAttribute(buf, 3, 11));
+      geo.setAttribute('iSeed', new THREE.InterleavedBufferAttribute(buf, 1, 6));
+      geo.setAttribute('iFormC', new THREE.InterleavedBufferAttribute(buf, 3, 7));
+      geo.setAttribute('iFormE', new THREE.InterleavedBufferAttribute(buf, 3, 10));
       geo.instanceCount = 0;
       const mesh = new THREE.Mesh(geo, this.ballMat);
       mesh.frustumCulled = false;
@@ -574,7 +584,7 @@ export class CloudsEffect extends Effect {
       const sg = new THREE.InstancedBufferGeometry();
       sg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(corners), 3));
       sg.setIndex(cornerIndex);
-      for (const name of ['iAt', 'iRad', 'iBase', 'iFormC', 'iFormE']) sg.setAttribute(name, geo.getAttribute(name));
+      for (const name of ['iAt', 'iRad', 'iSeed', 'iFormC', 'iFormE']) sg.setAttribute(name, geo.getAttribute(name));
       sg.instanceCount = 0;
       const sm = new THREE.Mesh(sg, this.strokeMat);
       sm.frustumCulled = false;
@@ -626,7 +636,7 @@ export class CloudsEffect extends Effect {
    */
   sharp = false;
 
-  /** The soft heaps rolled into a near cloud's surface for the light to turn over (0: none; 1: as made). */
+  /** How strongly the light curls around nearby colour breaks. */
   setBillows(v: number) { this.ballMat.uniforms.billows.value = Math.max(v, 0); }
 
   /** How much the clouds are lit by the puffs' smooth union rather than ball by ball (0: each ball its own sphere, the seams where they cut into each other showing; 1: one surface). */
@@ -658,7 +668,7 @@ export class CloudsEffect extends Effect {
    * shaded), each cloud's balls by how big they'd be on the screen: the finest for the biggest, none for those
    * under a few pixels.
    */
-  private placeBalls(cam: THREE.PerspectiveCamera, eye: THREE.Vector3, focal: number) {
+  private placeBalls(cam: THREE.PerspectiveCamera, eye: THREE.Vector3, focal: number, brush: number) {
     const far = this.shared.fogFar.value as number, B = this.field.balls;
     FRUSTUM.setFromProjectionMatrix(VP.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
     const pl = PLANES;
@@ -678,7 +688,6 @@ export class CloudsEffect extends Effect {
     }
     seen.subarray(0, m).sort();
     const strokePx = BALL_LODS.map(() => 0);
-    const brush = Math.max(this.strokes * this.common.cloudSize.value.y / 800, 1);
     const lods = this.ballLods, counts = BALL_LODS.map(() => 0), data = B.data, radius = B.radius;
     for (let k = 0; k < m; k++) {
       const c = seen[k] % 32768, o = c * 4;
@@ -700,11 +709,8 @@ export class CloudsEffect extends Effect {
         let l = TOP_LOD;
         while (l > 0 && (px < BALL_LODS[l].px || counts[l] >= BALL_LODS[l].cap)) l--;
         if (counts[l] >= BALL_LODS[l].cap) continue;
-        // STROKE_VERT places paint on the flattened centre of each puff.
         // Keep a conservative upper bound even when a full LOD spills into another.
-        const base = data[p + 6];
-        const strokeDist = base > y ? Math.sqrt(bx * bx + (base - ey) ** 2 + bz * bz) : dist;
-        strokePx[l] = Math.max(strokePx[l], r * focal / Math.max(strokeDist, 1));
+        strokePx[l] = Math.max(strokePx[l], r * focal / Math.max(dist, 1));
         const to = lods[l].buf.array as Float32Array, t = counts[l]++ * BALL_STRIDE;
         for (let f = 0; f < BALL_STRIDE; f++) to[t + f] = data[p + f];
       }
@@ -789,7 +795,15 @@ export class CloudsEffect extends Effect {
     this.u('cloudFog').value.copy(this.toon.ramp[2]);
     // The balls, into a target of their own with a depth buffer (they hide each other by it) and four samples a pixel
     // (their feathered rims are how many of the four they cover).
-    if (!this.ballRT) this.ballRT = new THREE.WebGLRenderTarget(cw, ch, { type: THREE.HalfFloatType, count: 2, depthBuffer: true, samples: BALL_SAMPLES });
+    if (!this.ballRT) {
+      this.ballRT = new THREE.WebGLRenderTarget(cw, ch, { type: THREE.HalfFloatType, count: 3, depthBuffer: true, samples: BALL_SAMPLES });
+      // Keep the brush pressure separate from the unpainted colour. One byte
+      // per sample keeps the pattern attached to the same visible puff.
+      const drag = this.ballRT.textures[2];
+      drag.format = THREE.RedFormat;
+      drag.type = THREE.UnsignedByteType;
+      this.ballFixMat.uniforms.tDrag.value = drag;
+    }
     if (this.ballRT.width !== cw || this.ballRT.height !== ch) this.ballRT.setSize(cw, ch);
     const focal = (ch / 2) / Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2);
     this.ballMat.uniforms.focal.value = focal;
@@ -810,7 +824,9 @@ export class CloudsEffect extends Effect {
     // The field and fog still advance above. Only the cloud colour and
     // distance targets can be reused while looking at a stationary view.
     if (this.samePaint()) return;
-    this.placeBalls(cam, cp, focal);
+    // Stroke culling and drawing must agree on the scaled width at this resolution.
+    const brush = Math.max(this.strokes * this.u('textureScale').value * ch / 800, 1);
+    this.placeBalls(cam, cp, focal, brush);
     const target = r.getRenderTarget(), autoClear = r.autoClear;
     if (!!map !== 'SHADOWS' in this.ballMat.defines) {
       if (map) this.ballMat.defines.SHADOWS = ''; else delete this.ballMat.defines.SHADOWS;
@@ -829,23 +845,22 @@ export class CloudsEffect extends Effect {
     f.tCur.value = this.ballRT.textures[0]; f.tCurDist.value = this.ballRT.textures[1];
     this.quad.material = this.ballFixMat;
     // (Into the picture the composite reads; or, to be painted, into the one the strokes are laid over.)
-    const painting = this.strokes > 0.25;
+    const painting = this.strokes > 0.25 && this.u('textureStrength').value > 0;
     if (painting && (this.painted.width !== cw || this.painted.height !== ch)) this.painted.setSize(cw, ch);
     r.setRenderTarget(painting ? this.painted : this.out);
     r.render(this.quadScene, this.quadCam);
-    if (painting) this.paintStrokes(r, cam, cw, ch, clearAlpha);
+    if (painting) this.paintStrokes(r, cam, cw, ch, clearAlpha, brush);
     r.setRenderTarget(target);
     r.autoClear = autoClear;
   }
 
   /** The balls' picture (in `painted`) with the strokes laid over it, into `out`. */
-  private paintStrokes(r: THREE.WebGLRenderer, cam: THREE.PerspectiveCamera, cw: number, ch: number, clearAlpha: number) {
+  private paintStrokes(r: THREE.WebGLRenderer, cam: THREE.PerspectiveCamera, cw: number, ch: number, clearAlpha: number, brush: number) {
     if (this.strokeRT.width !== cw || this.strokeRT.height !== ch) this.strokeRT.setSize(cw, ch);
     // (Colours measured against the clouds' brightest, so the sums stay small whatever the exposure; the brush's
     // size is for a picture 800 pixels high, the same share of the picture at any size.)
     const lit = this.toon.ramp[3];
     const norm = 1 / Math.max(0.2126 * lit.r + 0.7152 * lit.g + 0.0722 * lit.b, 1e-4);
-    const brush = Math.max(this.strokes * ch / 800, 1);
     const s = this.strokeMat.uniforms;
     s.tRef.value = this.painted.textures[0]; s.tRefDist.value = this.painted.textures[1];
     s.camRight.value.set(1, 0, 0).applyQuaternion(cam.quaternion);
@@ -922,7 +937,7 @@ const BALL_VERT = /* glsl */ `
   in vec3 position;
   in vec3 iAt;
   in vec3 iRad;
-  in vec2 iBase;
+  in float iSeed;
   in vec3 iFormC;
   in vec3 iFormE;
   uniform mat4 viewProj;
@@ -941,13 +956,9 @@ const BALL_VERT = /* glsl */ `
   // first would sample fresh noise and pop even on an otherwise flat triangle.
   void surface(vec3 dir, float r, vec3 scale, out vec3 w, out vec3 ns, out float facing) {
     vec3 c = iAt + dir * iRad;
-    float n = textureLod(tDetail, c / (r * 1.5 + 30.0) + iBase.y * 7.3, 0.0).r;
-    float n2 = textureLod(tDetail, c / (r * 0.45 + 14.0) + iBase.y * 3.1, 0.0).r;
+    float n = textureLod(tDetail, c / (r * 1.5 + 30.0) + iSeed * 7.3, 0.0).r;
+    float n2 = textureLod(tDetail, c / (r * 0.45 + 14.0) + iSeed * 3.1, 0.0).r;
     w = iAt + dir * iRad * (scale.x + scale.y * (n - 0.55) + scale.z * (n2 - 0.55));
-    // Compress the underside but retain a little of each lobe's curvature.
-    // Clamping every overlapping lobe to the very same plane lets depth
-    // rounding swap their paint and normals on tiny camera movements.
-    w.y += 0.88 * max(iBase.x - w.y, 0.0);
     ns = normalize(dir / iRad);
     facing = dot(dir, normalize((camPos - w) / iRad));
   }
@@ -1010,7 +1021,7 @@ const BALL_FRAG = /* glsl */ `
     return (floor(y) + smoothstep(0.42, 0.58, fract(y))) / n;
   }
   uniform sampler2D tBrush, tField;
-  uniform float brushwork;
+  uniform float brushwork, textureStrength, textureScale;
   uniform float roughEdge, brushShadow, cloudAO, brushSoft, cloudBounce, bounceTexture, focal, edgeSoft, litNoise, puffBlend, billows;
   /**
    * The facing of the puffs' smooth union here (xyz), and how sure it is (w: the field's slope; ~0 well outside or
@@ -1097,45 +1108,74 @@ const BALL_FRAG = /* glsl */ `
       return mix(1.0, lit * 0.25, 1.0 - smoothstep(0.55 * shadowFar, 0.86 * shadowFar, dist));
     }
   #endif
+  // Signed pressure, in world space. None of these samples feed the normals,
+  // lighting, coverage or the decision that two cloud colours meet.
+  float brushDrag(vec3 p, vec3 n, float foot, float sun, float beam, float bounce) {
+    if (textureStrength <= 0.0) return 0.0;
+    float drag = 0.0;
+    float strength = billows * (1.0 - smoothstep(1.8, 6.5, foot));
+    if (strength > 0.0) {
+      vec4 broad = textureLod(tDetail, p / 265.0, 0.0);
+      vec4 small = textureLod(tDetail, p.zxy / 93.0 + 0.43, 0.0);
+      float detail = (1.0 - smoothstep(0.8, 2.9, foot)) * smoothstep(0.24, 0.62, broad.r);
+      vec3 slope = 3.25 * (broad.gba - 0.5) + 2.4 * detail * (small.bag - 0.5);
+      slope -= dot(slope, n) * n;
+      drag = strength * (broad.r - 0.5 + 0.62 * detail * (small.r - 0.5)
+                       - dot(slope, vec3(0.0, 0.45, 0.0) + 0.55 * sunDir));
+    }
+    if (brushShadow > 0.0) {
+      vec3 grain = paintGrain(p / 175.0, n);
+      float wash = washes(p, foot) + 0.12 * grain.x;
+      float strokes = 1.45 * brushwork * (grain.y + 0.5 * grain.z);
+      drag += min(brushShadow * 2.2, 2.5) * (wash * (1.0 + bounce * bounceTexture) + strokes);
+    }
+    if (litNoise > 0.0) {
+      float noise = textureLod(tDetail, p / 43.0, 0.0).r - 0.5;
+      drag += litNoise * sun * noise * (1.0 - smoothstep(0.4, 1.5, foot));
+    }
+    if (dryLight > 0.0) {
+      vec3 sweep = vec3(p.x + 0.47 * p.z, p.y, p.z - 0.47 * p.x);
+      float lod = log2(foot * float(textureSize(tWash, 0).x) / 320.0);
+      float dab = textureLod(tWash, sweep * vec3(0.54, 1.6, 1.0) / 320.0, lod).r - 0.5;
+      float grit = textureLod(tWash, sweep.zyx * vec3(0.75, 2.0, 1.0) / 110.0, lod + 1.7).r - 0.5;
+      drag += dryLight * daylight * beam * smoothstep(0.016, 0.155, 1.9 * dab + 0.8 * grit);
+    }
+    return clamp(drag * (1.65 * textureStrength), -1.0, 1.0);
+  }
+
   layout(location = 0) out vec4 outColour;
   layout(location = 1) out vec4 outDist;
+  layout(location = 2) out float outDrag;
   void main() {
     vec3 toEye = camPos - vWorld;
     float fragD = length(toEye);
-    // (Close to: its fine texture faded out, the brush's grain and the small noise, which up close is just busy.)
-    float far_ = smoothstep(80.0, 500.0, fragD), fine = mix(0.35, 1.0, far_);
     vec3 V = toEye / fragD, Ns = normalize(vNs);
-    // (Each noise faded out where its features would be finer than a few pixels, far off or seen edge-on: there it
-    // only shimmers and streaks. Filtering by the footprint, as Quilez's "filtering procedurals": world metres per
-    // pixel, the larger way across, against the noise's tile.)
     float foot = max(max(length(dFdx(vWorld)), length(dFdy(vWorld))), 1e-3);
-    float sz = vR * 0.9 + 30.0, sf = vR * 0.22 + 9.0;
-    float nz = mix(0.5, texture(tDetail, vWorld / sz).r, smoothstep(12.0, 40.0, sz / foot));
-    float nf = mix(0.5, texture(tDetail, vWorld / sf).r, smoothstep(12.0, 40.0, sf / foot));
-    // Its rim let through (raggedly, by the noise), so a cloud's edge is soft and broken, not a row of discs.
-    float rim = vFacing + (nz - 0.5) * 0.24 + (nf - 0.5) * 0.16;
+    vec3 paintPos = vWorld / textureScale;
+    float rim = vFacing;
     // (How gradually it fades out toward its rim: Edge softness widens it, 0 as it was.)
     float a = smoothstep(0.02, 0.30 + 0.45 * edgeSoft, rim);
     // Rough edges, as monet's character's outline (SkinnedLayer: its rough and ragged): not faded out but cut hard
     // at the rim, then broken as a dry brush leaves a painted shape's edge.
-    if (roughEdge > 0.0) {
+    float rough = min(2.0, roughEdge * textureStrength);
+    if (rough > 0.0) {
       // How far in from the outline this pixel is, roughly (pixels): how edge-on the surface is over how fast that
       // changes across the picture (monet's inPx).
       float edgeOn = clamp(rim, 0.0, 1.0);
       float inPx = edgeOn / max(2.0 * length(vec2(dFdx(edgeOn), dFdy(edgeOn))), 1e-4);
       float pxPerM = focal / max(fragD, 1.0);
-      a = mix(a, smoothstep(0.03 - fwidth(rim), 0.03 + fwidth(rim), rim), clamp(roughEdge * 2.0, 0.0, 1.0));
+      a = mix(a, smoothstep(0.03 - fwidth(rim), 0.03 + fwidth(rim), rim), clamp(rough * 2.0, 0.0, 1.0));
       // Rough: where it turns away, gaps by noise (monet: graze under its threshold, only as near the outline as a
       // part this round would be).
-      vec3 sq = vWorld / (vR * 0.12 + 3.0);
+      vec3 sq = paintPos / (vR * 0.12 + 3.0);
       float gap = 0.65 * texture(tDetail, sq).r + 0.35 * texture(tDetail, sq * 2.7 + 5.0).r;
       float rpx = vR * pxPerM;
-      if (edgeOn < (min(roughEdge, 1.0) * 0.32 + max(roughEdge - 1.0, 0.0) * 0.16) * gap && inPx < edgeOn * edgeOn * rpx * 0.5) discard;
+      if (edgeOn < (min(rough, 1.0) * 0.32 + max(rough - 1.0, 0.0) * 0.16) * gap && inPx < edgeOn * edgeOn * rpx * 0.5) discard;
       // Ragged: the outline bitten into across a band a few pixels deep, big notches and fine frayed hairs (noise on
       // the cloud, sized to the band: monet's bites).
-      float depth = roughEdge * 7.0 * cloudSize.y / 1000.0;
+      float depth = rough * 7.0 * cloudSize.y / 1000.0;
       if (inPx < depth) {
-        vec3 rq = vWorld / (vR * 0.09 + 4.0);
+        vec3 rq = paintPos / (vR * 0.09 + 4.0);
         float bite = 0.55 * texture(tDetail, rq * 0.035).r + 0.3 * texture(tDetail, rq * 0.11 + 3.0).r + 0.15 * texture(tDetail, rq * 0.32 + 8.0).r;
         float cut = depth * smoothstep(0.3, 0.75, bite);
         a *= smoothstep(cut - 0.5, cut + 0.5, inPx);
@@ -1154,30 +1194,6 @@ const BALL_FRAG = /* glsl */ `
     if (puffBlend > 0.0) {
       vec4 u = unionFacing(vWorld, 42.0);
       Nb = normalize(mix(Ns, u.xyz, puffBlend * smoothstep(0.03, 0.12, u.w)));
-    }
-    // Roll the light over the billows. Fade each layer of folds before it
-    // shrinks to a pixel, including on slopes seen nearly edge-on.
-    float relief = 0.0, foldLight = 0.0;
-    float billowStrength = billows * (1.0 - smoothstep(1.8, 6.5, foot));
-    if (billowStrength > 0.0) {
-      vec4 broad = textureLod(tDetail, vWorld / 265.0, 0.0);
-      vec4 small = textureLod(tDetail, vWorld.zxy / 93.0 + 0.43, 0.0);
-      float detail = (1.0 - smoothstep(0.8, 2.9, foot)) * smoothstep(0.24, 0.62, broad.r);
-      vec3 g = 3.25 * (broad.gba - 0.5) + 2.4 * detail * (small.bag - 0.5);
-      relief = broad.r - 0.5 + 0.62 * detail * (small.r - 0.5);
-      // Curl short tufts along the shoulders. Bend their coordinates with
-      // the larger folds so they stay continuous where two puffs overlap.
-      if (foot < 1.5) {
-        vec3 curl = vec3(small.r, broad.r, 1.0 - small.r) - 0.5;
-        vec4 tuft = textureLod(tDetail, vWorld / 43.0 + 0.36 * curl, 0.0);
-        float weight = (1.0 - smoothstep(0.4, 1.5, foot)) * smoothstep(0.26, 0.56, small.r);
-        g += 2.35 * weight * (tuft.gba - 0.5);
-        relief += 0.44 * weight * (tuft.r - 0.5);
-      }
-      g -= dot(g, Nb) * Nb;
-      relief *= billowStrength;
-      foldLight = relief - billowStrength * dot(g, vec3(0.0, 0.45, 0.0) + 0.55 * sunDir);
-      Nb = normalize(Nb - billowStrength * g);
     }
     // The same lighting for an isolated cloud and for a continuous deck. The field
     // supplies the main slope. The formation and its individual lobes add curvature.
@@ -1206,73 +1222,32 @@ const BALL_FRAG = /* glsl */ `
     float margin = smoothstep(0.26, 1.08, length(form.xz));
     float underside = 1.0 - smoothstep(-0.44, 0.08, form.y);
     float fill = underside * (0.12 + 0.39 * margin);
-    float dark = clamp(0.06 + 0.62 * exposed + 0.18 * diffuse + 0.10 * scatter + 0.08 * edge + fill
-                     + 0.32 * relief, 0.0, 1.0);
+    float dark = clamp(0.06 + 0.62 * exposed + 0.18 * diffuse + 0.10 * scatter + 0.08 * edge + fill, 0.0, 1.0);
 
-    // Keep the light continuous within both sides of the painted transition.
-    float baseLight = -0.15 + 0.19 * N.y + 0.71 * diffuse + 0.61 * (beam - 0.45)
-                  + 0.40 * relief - 0.94 * occ - (0.28 + 0.76 * max(sunDir.y, 0.0)) * cover
-                  - basin * (0.28 - 0.14 * exposed)
-                  - 0.35 * (1.0 - cardShade);
-    baseLight = mix(baseLight * 0.5 - 0.02, baseLight, daylight);
-    float grain = ((nf - 0.5) * 0.04 + (nz - 0.5) * 0.07) * fine;
-    // Find the colour breaks before adding any paint. Otherwise grain can
-    // create a new edge in the middle of a smooth patch and feed itself.
-    float terminator = 1.0 - smoothstep(0.025, 0.135, abs(baseLight - 0.055));
-    float sunBreak = 1.0 - smoothstep(0.025, 0.115, min(abs(baseLight - 0.305), abs(baseLight - 0.705)));
-    float shadeBreak = (1.0 - smoothstep(0.025, 0.115, abs(dark - 0.40)))
-                     * (1.0 - smoothstep(-0.12, 0.03, baseLight));
-    float lightBreak = max(terminator, sunBreak);
-    float light = baseLight + grain * terminator;
-    // Widen the transition in light space, keeping the brush marks and silhouette fixed.
+    // Lay in the large colour masses from the form and illumination alone.
+    // Changing the brush must leave this reference image identical.
+    float light = -0.15 + 0.19 * N.y + 0.71 * diffuse + 0.61 * (beam - 0.45)
+                - 0.94 * occ - (0.28 + 0.76 * max(sunDir.y, 0.0)) * cover
+                - basin * (0.28 - 0.14 * exposed) - 0.35 * (1.0 - cardShade);
+    light = mix(light * 0.5 - 0.02, light, daylight);
     float penumbra = 0.22 * lightSoftness;
-    float sun = smoothstep(-0.32 - penumbra, 0.45 + penumbra, light);
-    // Separate the large masses first. Drag small amounts of the adjacent
-    // colour across the break and carry some of that stroke into the shade.
-    float ink = min(brushShadow * 2.25, 1.0);
-    float paint = 0.0;
-    vec2 strokes = vec2(0.0);
-    if (brushShadow > 0.0) {
-      float wash = washes(vWorld, foot);
-      vec3 dry = paintGrain(vWorld / 175.0, Nb);
-      strokes = dry.yz * (ink * brushwork * lightBreak);
-      paint = (wash + 0.12 * dry.x) * min(brushShadow * 2.2, 2.5) * max(shadeBreak, lightBreak);
-    }
-    float dab = 0.21 * paint;
-    // Estimate the transition width from metres per pixel, known before
-    // discard. Differentiating the shaded result across surviving fragments
-    // made the same patch of pigment change width on alternating pixels.
-    float feather = 0.018 + 0.027 * brushSoft + 0.065 * lightSoftness + min(0.14, 0.01 * foot);
-    float paintedLight = light + dab + 0.04 * strokes.x;
-    float cut = smoothstep(0.055 - feather, 0.055 + feather, paintedLight);
-    sun = mix(sun, cut, ink * 0.86);
-    float shade = mix(dark, smoothstep(0.24, 0.56, dark), 0.72);
-    float pocket = dark + paint * 0.12;
-    shade = mix(shade, 0.60 * smoothstep(0.20, 0.49, pocket)
-                     + 0.40 * smoothstep(0.49, 0.73, pocket), ink * 0.83);
-    // A little skylight reaches the upturned curls inside a shaded bank.
-    // Use the two shadow swatches so the deepest creases keep their hue.
-    float accent = foldLight + 0.32 * min(billowStrength, 1.0) * dab;
-    float tuftLight = smoothstep(0.025, 0.46, accent);
-    float tuck = smoothstep(0.04, 0.45, -accent);
-    shade += (1.0 - shade) * 0.27 * tuftLight - shade * 0.14 * tuck;
+    float feather = 0.008 + 0.015 * brushSoft + 0.04 * lightSoftness + min(0.075, 0.006 * foot);
+    float sun = mix(smoothstep(-0.32 - penumbra, 0.45 + penumbra, light),
+                    smoothstep(0.055 - feather, 0.055 + feather, light), 0.82);
+    float shade = 0.1 * dark + 0.25 * smoothstep(0.24, 0.56, dark)
+                + 0.39 * smoothstep(0.20, 0.49, dark) + 0.26 * smoothstep(0.49, 0.73, dark);
     // Deep folds use the selected pigment. Soften all three channels equally
     // so a neutral or warm shadow swatch stays that way.
     vec3 deep = toonRamp[0] * mix(0.82, 1.0, lightSoftness);
     vec3 shadow = mix(deep, toonRamp[1], banded(shade));
     shadow = mix(shadow, toonRamp[2], 0.13 * (bands < 0.5 ? smoothstep(0.66, 1.0, exposed) : smoothstep(0.8, 0.86, exposed)));
-    // Mix in the same pigment space as the sunlit colours. Reflected light
-    // follows the bank's slope and the brushwork as the camera moves.
     vec3 shadePaint = sqrt(shadow), midPaint = sqrt(toonRamp[2]);
-    // Soft patches of skylight on the shaded face of each rolling fold.
-    float skylight = smoothstep(-0.26, 0.41, 0.34 * Nb.y + relief + 0.21 * paint);
+    float skylight = smoothstep(-0.26, 0.41, 0.34 * Nb.y);
     shadePaint = mix(shadePaint, sqrt(deep), 0.27 * (1.0 - skylight));
+    float bounce = 0.0;
     if (cloudBounce > 0.0) {
       float openness = 1.0 - smoothstep(0.04, 0.67, occ + 0.22 * cover);
-      // At zero the bounce follows only the form. Keep the brushwork along
-      // the sun/shadow boundary independent of this texture control.
-      float bouncePaint = paint * bounceTexture;
-      float strength = cloudBounce * (0.65 + 0.35 * daylight) * clamp(1.0 + bouncePaint * 0.48, 0.65, 1.4);
+      float strength = cloudBounce * (0.65 + 0.35 * daylight);
       // Little folds can turn away from the sun even on a high crown.
       // Keep reflected light strongest below, away from the direct beam.
       strength *= 1.0 - smoothstep(0.08, 0.58, form.y) * (0.62 + 0.38 * beam);
@@ -1282,60 +1257,41 @@ const BALL_FRAG = /* glsl */ `
       shadePaint += max(sky - shadePaint, vec3(0.0)) * min(0.53, (0.15 + 0.21 * openness) * strength);
       // Light from below catches the lower curves most strongly where the
       // cloud thins at the margin. Keep the centre and the clefts cooler.
-      float below = smoothstep(-0.16, 0.82, -N.y + 0.20 * bouncePaint);
-      float reflected = (0.07 + 0.93 * below * (0.28 + 0.72 * margin)) * (0.10 + 0.90 * openness);
+      float below = smoothstep(-0.16, 0.82, -N.y);
+      // Under the broad centre, the field can blur several little lobes
+      // into one. Let their own downward curves catch some light too.
+      float lobe = smoothstep(0.35, 0.75, -form.y) * smoothstep(0.48, 0.98, -Ns.y);
+      float reflected = (0.07 + 0.93 * below * (0.28 + 0.72 * margin) + 0.42 * lobe * (1.0 - margin))
+                      * (0.10 + 0.90 * openness);
       // Wrap some colour around the turn into sunlight. Add it to the shadow
       // pigment so it fades out at the crest and never darkens a half-tone.
-      float wrap = smoothstep(-0.15 - feather, 0.055, paintedLight) * ink * beam;
-      shadePaint += sqrt(bounceColour) * min(0.65, (0.44 * reflected + 0.24 * wrap) * strength);
+      float wrap = smoothstep(-0.15 - feather, 0.055, light) * beam;
+      float lift = min(0.65, (0.44 * reflected + 0.19 * wrap) * strength);
+      shadePaint += sqrt(bounceColour) * lift;
+      bounce = (1.0 - sun) * (strength * (0.15 + 0.21 * openness) + lift);
     }
-    // A cool plane turning into the light, a warm one facing it, then
-    // touches of full light on the peaks. Pull each colour a different
-    // distance with the brush so the edges don't trace concentric bands.
-    float lit = baseLight + grain * litNoise * sunBreak;
-    float plane = lit + 0.65 * dab + 0.27 * strokes.x;
-    float face = smoothstep(0.28 - 0.6 * feather, 0.33 + 0.6 * feather, plane);
-    float highlight = smoothstep(0.37, 0.96, lit);
-    float peak = smoothstep(0.67 - 0.58 * feather, 0.74 + 0.58 * feather, plane + 0.14 * strokes.y);
-    highlight = mix(highlight * highlight * 0.88, 0.11 * face + 0.48 * peak + 0.35 * highlight * highlight, ink);
-    // Catch the raised side with the brush tip. Leave a little half-tone
-    // showing through the brightest paint where the fold turns back.
-    highlight += ink * ((1.0 - highlight) * 0.46 * tuftLight * beam - highlight * 0.58 * tuck);
-    vec3 cool = mix(midPaint, sqrt(toonRamp[1]), ink * (0.62 - 0.47 * face));
-    cool = mix(cool, sqrt(toonRamp[0]), 0.19 * (1.0 - face) + 0.24 * tuck);
+    // Separate the cool half-tone from the warm caps. Most of the ivory
+    // arrives in one soft step, leaving a broad, quiet plane on each side.
+    float face = smoothstep(0.28 - 0.6 * feather, 0.33 + 0.6 * feather, light);
+    float peak = smoothstep(0.63 - 0.55 * feather, 0.67 + 0.55 * feather, light);
+    float highlight = smoothstep(0.37, 0.96, light);
+    highlight = 0.02 * face + 0.62 * peak + 0.32 * highlight * highlight;
+    vec3 cool = mix(midPaint, sqrt(toonRamp[1]), 0.60 - 0.38 * face);
+    cool = mix(cool, sqrt(toonRamp[0]), 0.19 * (1.0 - face));
     vec3 high = mix(cool, sqrt(toonRamp[3]), highlight);
     vec3 pigment = mix(shadePaint, high, sun);
-    if (dryLight > 0.0 && lightBreak > 0.0) {
-      // Drag the next lighter colour into the transition. A dry brush
-      // cannot leave a bright speck inside an otherwise flat patch.
-      // Shear the stroke volume across the bank, so its marks continue
-      // through overlapping puffs. Lose the bristles before they sparkle.
-      vec3 sweep = vec3(vWorld.x + 0.47 * vWorld.z, vWorld.y - 14.0 * relief, vWorld.z - 0.47 * vWorld.x);
-      float lod = log2(max(0.01, foot * float(textureSize(tWash, 0).x) / 320.0));
-      float drag = textureLod(tWash, sweep * vec3(0.54, 1.6, 1.0) / 320.0, lod).r - 0.5;
-      float grit = textureLod(tWash, sweep.zyx * vec3(0.75, 2.0, 1.0) / 110.0, lod + 1.7).r - 0.5;
-      float load = 1.9 * drag + 0.8 * grit + 0.5 * strokes.y;
-      float lift = smoothstep(-0.24, 0.22, diffuse + 0.6 * foldLight) * beam;
-      float ridge = smoothstep(-0.18, 0.42, foldLight + 0.32 * edge + load);
-      float line = 1.0 - smoothstep(0.035, 0.19 + feather, abs(paintedLight - 0.09 + 0.28 * load));
-      float tips = smoothstep(0.016, 0.155, load + 0.14 * foldLight) * (0.38 + 0.62 * ridge);
-      vec3 cream = mix(midPaint, sqrt(toonRamp[3]), 0.38 + 0.62 * ridge);
-      float turn = max(cut * (1.0 - cut), max(face * (1.0 - face), peak * (1.0 - peak)));
-      float border = smoothstep(0.08, 0.24, turn);
-      float scumble = 0.38 * border * lightBreak * dryLight * daylight * lift * (0.65 * tips + 0.49 * line * ridge);
-      pigment += max(cream - pigment, vec3(0.0)) * min(0.84, scumble);
-    }
-    // Work in the same pigment space as the dry brush, keeping the
-    // brightest strokes intact and both cloud and building shadows quiet.
     float sheen = cloudSheen(N, sunDir, V) * beam * sun;
     pigment += max(sheenGain * sqrt(toonRamp[3]) - pigment, vec3(0.0)) * sheen;
     vec3 c = pigment * pigment;
     // Pick out the sunward arc of a scallop inside the broader silver lining.
     float arc = (0.75 - rim) * smoothstep(-0.1, 0.6, dot(Ns, sunDir));
-    float crest = smoothstep(0.32, 0.88, max(edge, arc) + dab) * smoothstep(0.22, 0.78, beam);
+    float crest = smoothstep(0.32, 0.88, max(edge, arc)) * smoothstep(0.22, 0.78, beam);
     c = mix(c, toonRamp[3], crest * 0.56 * smoothstep(-0.34, 0.45, diffuse) * daylight);
     // (Alpha to coverage: the colour as it is, on as many of the pixel's samples as its alpha.)
     outColour = vec4(c, a);
+    // Byte 128 is neutral. The resolve accounts for empty samples.
+    // Filter paint in its own coordinates. Lighting keeps the world-space pixel footprint.
+    outDrag = (128.0 + 127.0 * brushDrag(paintPos, Nb, foot / textureScale, sun, beam, bounce)) / 255.0;
     // At distance a small puff and the next can differ in depth by more than a whole contact fade
     // in a single pixel. Keep the fade at least a small fraction of the viewing distance.
     // Distance, soft intersection length (metres), shadow and coverage. Empty MSAA samples are all zero,
@@ -1343,16 +1299,71 @@ const BALL_FRAG = /* glsl */ `
     outDist = vec4(fragD, max(clamp(vR * 0.3, 8.0, 60.0), fragD * 0.035), 1.0 - sun, 1.0);
   }`;
 
+// Both paint passes look at the same untextured, depth-tested colours.
+// Neither a wash nor the tip of a wide stroke can extend the boundary.
+const CLOUD_BOUNDARY_GLSL = /* glsl */ `
+  uniform highp sampler2D tCur, tCurDist;
+  uniform float brushShadow;
+  float colourBoundary(vec3 rgb, vec4 data, float direction, out vec4 pull) {
+    pull = vec4(0.0);
+    if (data.a < 0.5) return 0.0;
+    vec2 size = vec2(textureSize(tCur, 0));
+    // Brush width can reach across a transition, but never further than
+    // six cloud pixels, even with a wide brush on a high-density display.
+    float radius = clamp(size.y / 165.0, 3.0, 5.0) * (0.86 + 0.4 * brushShadow);
+    radius = min(radius, 6.0);
+    vec4 centre = vec4(sqrt(rgb / data.a), data.z / data.a);
+    float weight = 0.0, boundary = 0.0;
+    for (int i = 0; i < 4; ++i) {
+      vec2 axis = i < 2 ? vec2(1, 0) : vec2(0, 1);
+      vec2 uv = (gl_FragCoord.xy + axis * (i % 2 == 0 ? radius : -radius)) / size;
+      vec4 tap = textureLod(tCurDist, uv, 0.0);
+      // Compare pigment at equal coverage. Reject sky and unrelated banks
+      // further down the ray, even when one only fills a few MSAA samples.
+      float coverage = max(tap.a, 0.001);
+      vec4 other = vec4(sqrt(textureLod(tCur, uv, 0.0).rgb / coverage), tap.z / coverage);
+      float gap = abs(tap.x * data.a - data.x * tap.a);
+      float reach = tap.y * data.a + data.y * tap.a;
+      float sameBank = tap.a * (1.0 - smoothstep(0.5, 1.5, gap / max(reach, 0.001)));
+      vec4 delta = other - centre;
+      float scale = max(length(other.rgb + centre.rgb), 1e-5);
+      float contrast = length(delta.rgb) / scale;
+      float edge = sameBank * smoothstep(0.018, 0.055, contrast);
+      boundary = max(boundary, edge);
+      // Positive pressure borrows lighter paint, negative pressure darker.
+      // Move the shade fraction with it so the haze still sees that light.
+      float value = dot(delta.rgb, vec3(0.2126, 0.7152, 0.0722)) / scale;
+      float w = edge * smoothstep(0.0, 0.01, sign(direction) * value);
+      // A glint on a thin rim should not leave a second bright line.
+      pull += w * delta * min(1.0, 0.12 / max(contrast, 0.001));
+      weight += w;
+    }
+    pull /= max(weight, 1.0);
+    return boundary;
+  }`;
+
 // Alpha-to-coverage uses the colour's alpha as a mask. The second target counts the samples that survived.
 const BALL_FIX_FRAG = /* glsl */ `
   precision highp float;
-  uniform highp sampler2D tCur, tCurDist;
+  ${CLOUD_BOUNDARY_GLSL}
+  uniform highp sampler2D tDrag;
   layout(location = 0) out vec4 outColour;
   layout(location = 1) out vec4 outDist;
   void main() {
     ivec2 px = ivec2(gl_FragCoord.xy);
     vec4 raw = texelFetch(tCur, px, 0);
     outDist = texelFetch(tCurDist, px, 0);
+    float drag = (texelFetch(tDrag, px, 0).r * 255.0 - 128.0 * outDist.a) / 127.0;
+    if (abs(drag) > 0.001) {
+      vec4 pull;
+      float boundary = colourBoundary(raw.rgb, outDist, drag, pull);
+      if (boundary > 0.0) {
+        float amount = abs(drag);
+        vec3 pigment = sqrt(raw.rgb / outDist.a) + amount * pull.rgb;
+        raw.rgb = pigment * pigment * outDist.a;
+        outDist.z += amount * pull.a * outDist.a;
+      }
+    }
     // A fading puff can cover one or two samples over another opaque puff.
     // The pixel still has full coverage, so ordinary silhouette AA misses the
     // stipple. Detect this from the difference between alpha and sample count,
@@ -1389,7 +1400,7 @@ const STROKE_VERT = /* glsl */ `
   in vec3 position;
   in vec3 iAt;
   in vec3 iRad;
-  in vec2 iBase;
+  in float iSeed;
   in vec3 iFormC;
   in vec3 iFormE;
   uniform mat4 viewProj;
@@ -1407,10 +1418,10 @@ const STROKE_VERT = /* glsl */ `
   float hash(float n) { return fract(sin(n) * 43758.5453123); }
   void main() {
     float k = position.z;
-    float seed = dot(iAt, vec3(0.129, 0.317, 0.211)) + iBase.y * 17.0 + k * 5.7;
+    float seed = dot(iAt, vec3(0.129, 0.317, 0.211)) + iSeed * 17.0 + k * 5.7;
     float h1 = hash(seed), h2 = hash(seed + 1.3), h3 = hash(seed + 2.7), h4 = hash(seed + 4.1), h5 = hash(seed + 5.9), h6 = hash(seed + 7.3), h7 = hash(seed + 8.9);
     float r = max(iRad.x, max(iRad.y, iRad.z));
-    vec3 c = vec3(iAt.x, max(iAt.y, iBase.x), iAt.z);
+    vec3 c = iAt;
     vec3 toCam = camPos - c;
     float dist = max(length(toCam), 1.0);
     toCam /= dist;
@@ -1512,10 +1523,11 @@ const STROKE_FRAG = /* glsl */ `
  */
 const STROKE_FIX_FRAG = /* glsl */ `
   precision highp float;
+  ${CLOUD_BOUNDARY_GLSL}
   in vec2 vUv;
   uniform highp sampler2D tSum, tPaint, tUnder, tUnderDist;
   uniform vec2 soften;
-  uniform float norm;
+  uniform float norm, textureStrength;
   layout(location = 0) out vec4 outColour;
   layout(location = 1) out vec4 outDist;
   void main() {
@@ -1527,20 +1539,14 @@ const STROKE_FIX_FRAG = /* glsl */ `
       sum += texture(tSum, vUv + o); paint += texture(tPaint, vUv + o).r; w += 1.0;
     }
     sum /= w; paint /= w;
-    vec4 under = texture(tUnder, vUv);
-    outDist = texelFetch(tUnderDist, ivec2(gl_FragCoord.xy), 0);
+    ivec2 px = ivec2(gl_FragCoord.xy);
+    vec4 under = texelFetch(tUnder, px, 0);
+    outDist = texelFetch(tUnderDist, px, 0);
     outColour = under;
     if (!(sum.a > 1e-5) || any(isnan(sum)) || any(isinf(sum))) return;
-    // Even a wide stroke can only deposit paint where two cloud colours
-    // already meet. Compare at equal coverage so a thin rim stays clean.
-    vec2 stepUV = 2.0 / vec2(textureSize(tUnder, 0));
-    float span = 0.0;
-    for (int y = -1; y <= 1; y += 2) for (int x = -1; x <= 1; x += 2) {
-      vec4 tap = texture(tUnder, vUv + vec2(x, y) * stepUV);
-      span = max(span, length(tap.rgb * under.a - under.rgb * tap.a));
-    }
-    float boundary = smoothstep(0.045, 0.17, span / max(1e-5, length(under.rgb)));
-    float cov = boundary * 0.55 * (1.0 - exp(-1.8 * paint)) * smoothstep(0.05, 0.6, under.a);
+    vec4 unused;
+    float boundary = colourBoundary(texelFetch(tCur, px, 0).rgb, texelFetch(tCurDist, px, 0), 0.0, unused);
+    float cov = boundary * min(1.0, 0.85 * textureStrength * (1.0 - exp(-1.8 * paint))) * smoothstep(0.05, 0.6, under.a);
     // The stroke centre and tip can land on different cloud banks. Limit the
     // contrast against the local pigment so a glimpse of a bright background
     // cannot flash across the whole stroke. Scale all channels together.
@@ -1608,7 +1614,7 @@ const COMPOSITE_GLSL = /* glsl */ `
   uniform vec3 hazeColour, sunWorld;
   uniform float hazeBeta, inCloud, shadowHaze, resolveKnee;
   uniform vec3 cloudFog;
-  uniform float olWidth, olByDist, olDark, olGrain, olRatio, softEdge;
+  uniform float olWidth, olByDist, olDark, olGrain, olRatio, softEdge, textureStrength, textureScale;
   uniform sampler2D tOlBrush;
   uniform vec4 cloudHazeTint;
   uniform vec3 seaRamp[4];
@@ -1676,10 +1682,11 @@ const COMPOSITE_GLSL = /* glsl */ `
     vec3 w = ray * ray;
     w *= w;
     w /= w.x + w.y + w.z;
-    vec3 q = ray * 2.0;
-    float lod = log2(max(1.0, 4.0 * ccProjInv[1][1] * texelSize.y * float(textureSize(tOlBrush, 0).x)));
+    vec3 q = ray * (2.0 / textureScale);
+    float lod = log2(max(1.0, 4.0 * ccProjInv[1][1] * texelSize.y * float(textureSize(tOlBrush, 0).x) / textureScale));
     float tooth = dot(w, vec3(textureLod(tOlBrush, q.zy, lod).r, textureLod(tOlBrush, q.xz, lod).r, textureLod(tOlBrush, q.xy, lod).r));
-    float ln = edge * mix(0.48, 1.0, smoothstep(0.0, 0.25, olDark)) * mix(1.0 - olGrain, 1.0, smoothstep(0.25, 0.75, tooth));
+    float grain = min(1.0, olGrain * textureStrength);
+    float ln = edge * mix(0.48, 1.0, smoothstep(0.0, 0.25, olDark)) * mix(1.0 - grain, 1.0, smoothstep(0.25, 0.75, tooth));
     cl = mix(cl, vec4(ink.rgb * (1.0 - olDark) / ink.a, 1.0), ln);
     data = mix(data, inkData / inkData.a, ln);
   }
@@ -1805,7 +1812,7 @@ const COMPOSITE_GLSL = /* glsl */ `
     vec4 vp = ccProjInv * vec4(uv * 2.0 - 1.0, 1.0, 1.0);
     vec3 ray = normalize((ccViewInv * vec4(vp.xyz / vp.w, 0.0)).xyz);
     vec3 skyCol = hazeColour;
-    if (paintOn > 0.5) skyCol = mix(hazeColour, paintedSky(ray, vec3(0.0, 1.0, 0.0), sunWorld, false), paintDay);
+    if (paintOn > 0.5) skyCol = mix(hazeColour, paintedGradient(ray, vec3(0.0, 1.0, 0.0), sunWorld, false), paintDay);
 
     // Sample one uninterrupted layer, even on a Retina screen. Apply haze to the cloud at its own distance.
     vec4 cc = texture(tClouds, uv), dc = texture(tCloudDist, uv);

@@ -21,6 +21,7 @@ const BASE = {
   shadows: true, shadowReach: 1000, localShadowOpacity: 1, matchShadowsToSky: true,
   shadowByHeight: true, skySingle: false, cloudHazeOn: true, skyHazeMix: 1,
   arrows: false, wispDraw: 2500, cloudBlend: 0.85, cloudBillows: 1, cloudLitNoise: 0,
+  cloudTextureStrength: 1, cloudTextureSize: 1,
   cloudStrokes: 0, cloudStrokeSoft: 0.6, cloudBands: 0, cloudEdgeSoft: 0.5, cloudDryLight: 0,
   cloudSpecularOn: false, cloudSpecular: 0.22,
   cloudLine: true, cloudOutlineWidth: 1.6, cloudOutlineByDist: 0.7, cloudLineDark: 0, cloudOutlineGrain: 0.35,
@@ -254,7 +255,7 @@ export function lookColours(height: number, name = 'Clear day') {
 }
 
 /** Move unedited swatches with the sun, leaving hand-picked colours in place. */
-export function setSunHeight(look: Look & { cloudPalette: string }, height: number) {
+export function setSunHeight(look: Pick<Look, 'sunHeight' | typeof HOUR_KEYS[number]> & { cloudPalette: string }, height: number) {
   const was = lookColours(look.sunHeight, look.cloudPalette), now = lookColours(height, look.cloudPalette);
   for (const k of HOUR_KEYS) if (look[k] === was[k]) look[k] = now[k];
   look.sunHeight = height;
@@ -293,6 +294,8 @@ export function upgradeLighting(saved: Record<string, unknown>) {
   const current = saved.cloudRev === PALETTE_REV;
   const looks = current ? SKIES : v3.SKIES;
   const preset = Object.hasOwn(looks, name) ? looks[name] : undefined;
+  saved.cloudTextureStrength ??= CLEAR.cloudTextureStrength;
+  saved.cloudTextureSize ??= CLEAR.cloudTextureSize;
   const missingDistantSun = saved.distantSunlight == null;
   // Older saves without a curve use their density slider. Do not inherit
   // the new Clear day curve when merging a custom look into fresh options.
@@ -311,7 +314,7 @@ export function upgradeLighting(saved: Record<string, unknown>) {
     }
     if (!preset) return;
     const curve = saved.hazeProfile as HazeProfile | null;
-    const matches = (look: Look) => Object.entries(look).every(([k, v]) =>
+    const matches = (look: Look | typeof v3.CLEAR) => Object.entries(look).every(([k, v]) =>
       k === 'hazeProfile' ? (v == null ? curve == null : validHazeProfile(curve) && curve.enabled && sameHaze(curve, look.hazeProfile))
         : (k === 'distantSunlight' && missingDistantSun) || saved[k] === v);
     if (current) {

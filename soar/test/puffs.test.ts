@@ -7,7 +7,7 @@ import { bakePuffs, bakeSea, puffsOf, SEA_RELIEF, type Card, type Puff, type Puf
 function joined(a: Puff, b: Puff) {
   const x = a.x - b.x, y = a.y - b.y, z = a.z - b.z;
   const reach = (p: Puff) => 1 / Math.sqrt((x / p.rx) ** 2 + (y / p.ry) ** 2 + (z / p.rz) ** 2);
-  return Math.min(a.y, b.y) >= Math.max(a.base, b.base) && reach(a) + reach(b) > 1.1;
+  return reach(a) + reach(b) > 1.1;
 }
 
 describe('puffs', () => {
@@ -23,6 +23,27 @@ describe('puffs', () => {
   });
   test('the same world grows the same clouds', () => {
     expect(puffsOf(world.clouds)).toEqual(puffs);
+  });
+  test.each(['heap', 'streak'] as const)('a %s has a rolling underside through the middle of the cloud', shape => {
+    const h = shape === 'heap' ? 330 : 130;
+    const cloud = puffsOf([{ min: [-500, 0, -290], max: [500, h, 290], shape }]);
+    const f = bakePuffs(cloud, 6);
+    // Look up through the central half of the footprint. Use the first
+    // solid voxel so hidden overlaps cannot count as visible relief.
+    const heights: number[] = [];
+    for (let z = -140; z <= 140; z += 35) for (let x = -250; x <= 250; x += 50) {
+      const i = Math.floor((x - f.min[0]) * f.nx / (f.max[0] - f.min[0]));
+      const k = Math.floor((z - f.min[2]) * f.nz / (f.max[2] - f.min[2]));
+      const start = (k * f.nx + i) * f.ny;
+      const j = f.data.subarray(start, start + f.ny).findIndex(v => v >= 128);
+      expect(j).toBeGreaterThanOrEqual(0);
+      heights.push(f.min[1] + (j + 0.5) * (f.max[1] - f.min[1]) / f.ny);
+    }
+    // Discount the extremes so one low puff cannot pass on its own.
+    heights.sort((a, b) => a - b);
+    const trim = Math.floor(heights.length * 0.1);
+    expect(heights[trim]).toBeLessThan(-0.16 * h);
+    expect(heights[heights.length - 1 - trim] - heights[trim]).toBeGreaterThan(0.12 * h);
   });
   test('the cloud sea has low wind-stretched banks and groups of high crests', () => {
     const banks = world.clouds.filter(c => c.shape === 'sea');
@@ -46,7 +67,7 @@ describe('puffs', () => {
     const sea = world.clouds.find(c => c.shape === 'sea')!;
     const heap = world.clouds.find(c => c.shape === 'heap')!;
     const size = 32, edge = SEA_SIZE / 2, radius = SEA_SIZE / size;
-    const bank = { x: edge, y: SEA_BASE + 100, z: -edge, rx: radius, ry: 100, rz: radius, base: SEA_BASE };
+    const bank = { x: edge, y: SEA_BASE + 100, z: -edge, rx: radius, ry: 100, rz: radius };
     const high = { ...bank, y: 1000 };
     const tile = bakeSea([sea, heap], [bank, { ...bank, y: SEA_BASE }, high], { cloud: [0, 0, 1], form: [] }, size)!;
     const peak = Math.round((100 + 100 * Math.sqrt(0.5)) * 255 / SEA_RELIEF);
@@ -82,9 +103,9 @@ describe('puffs', () => {
       const i = Math.floor(((x - f.min[0]) / (f.max[0] - f.min[0])) * f.nx), j = Math.floor(((y - f.min[1]) / (f.max[1] - f.min[1])) * f.ny), k = Math.floor(((z - f.min[2]) / (f.max[2] - f.min[2])) * f.nz);
       return f.data[(k * f.nx + i) * f.ny + j];
     };
-    // (The middle of the biggest puff, a little above its base.)
+    // (The middle of the biggest puff.)
     const big = puffs.reduce((a, b) => (b.rx > a.rx ? b : a));
-    expect(at(big.x, Math.max(big.y, big.base + 30), big.z)).toBeGreaterThan(200);
+    expect(at(big.x, big.y, big.z)).toBeGreaterThan(200);
     // (Its corner of the field: padding, nothing.)
     expect(f.data[0]).toBe(0);
   });

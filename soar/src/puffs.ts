@@ -1,7 +1,7 @@
 import { SEA_BASE, SEA_SIZE, random, type Cloud } from './world';
 
-/** An ellipsoid of a cloud, cut flat below `base`. */
-export interface Puff { x: number; y: number; z: number; rx: number; ry: number; rz: number; base: number }
+/** A whole ellipsoid, shared by the visible cloud, fog and shadows. */
+export interface Puff { x: number; y: number; z: number; rx: number; ry: number; rz: number }
 
 /** A camera-facing card for the same cloud, with its lighting centre and half extents. */
 export interface Card {
@@ -27,11 +27,10 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
     const cx = x + a, cz = z + c, long = Math.max(a, c);
     const sea = b.shape === 'sea', streak = b.shape === 'streak';
     const solid = b.shape === 'bed' || b.shape === 'ball';
-    const base = sea || solid ? -1e9 : floor;
     const cy = floor + h * 0.33, ey = h * 0.67;
     const flip = rnd() < 0.5 ? -1 : 1;
     meta?.form.push(cx, cy, cz, a, ey, c);
-    cards?.push({ x: cx, y: floor + 0.5 * h, z: cz, w: long * 1.25, h: h * 0.65, flip, base, cx, cy, cz, ex: a, ey, ez: c });
+    cards?.push({ x: cx, y: floor + 0.5 * h, z: cz, w: long * 1.25, h: h * 0.65, flip, base: floor, cx, cy, cz, ex: a, ey, ez: c });
     const add = (p: Puff) => {
       out.push(p);
       meta?.cloud.push(ci);
@@ -39,7 +38,7 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
     };
     // The overlapping bed is submerged below the visible banks.
     if (solid) {
-      add({ x: cx, y: floor + h / 2, z: cz, rx: a, ry: h / 2, rz: c, base });
+      add({ x: cx, y: floor + h / 2, z: cz, rx: a, ry: h / 2, rz: c });
       continue;
     }
 
@@ -49,35 +48,51 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
     const mass = (u: number, y: number, v: number, ru: number, ry: number, rv: number) =>
       add({
         x: cx + a * (a >= c ? sign * u : v), y: floor + h * y, z: cz + c * (a >= c ? v : sign * u),
-        rx: a * (a >= c ? ru : rv), ry: h * ry, rz: c * (a >= c ? rv : ru), base,
+        rx: a * (a >= c ? ru : rv), ry: h * ry, rz: c * (a >= c ? rv : ru),
       });
 
-    // The centres of the smaller folds stay inside their parent, even before
-    // they grow to full size on screen. Vary the elevation around its shoulders
-    // and carry a few smaller scallops out along the exposed parts of each fold.
-    const folds = (p: Puff, count: number, fine = false) => {
+    // Limit the depth of the folds on tall columns. Let thin high streaks
+    // undulate a little more in proportion to their height.
+    const depth = Math.min(streak ? 1.4 : 1, 0.72 * long / h, 460 / h);
+    const folds = (p: Puff, count: number, kind: 'shoulder' | 'fine' | 'skirt' = 'shoulder') => {
+      const fine = kind !== 'shoulder';
       const start = rnd() * Math.PI * 2;
       for (let i = 0; i < count; i++) {
         const angle = start + i * 2.4 + range(-0.35, 0.35);
+        const dx = Math.cos(angle), dz = Math.sin(angle);
         const up = range(fine ? -0.34 : -0.14, 0.98), side = Math.sqrt(1 - up * up);
         // Let the smaller scallops push out further, leaving an irregular
         // fringe of little sunlit lobes around each broad shoulder.
         const reach = fine ? range(0.89, 0.99) : range(0.79, 0.95);
         const k = fine ? range(0.22, 0.46) : range(0.26, 0.49);
+        // The inward folds of the skirt would be buried in the core.
+        // Give them room below it as overlapping, unevenly spaced billows.
+        if (kind === 'skirt' && dx * (p.x - cx) / a + dz * (p.z - cz) / c < -0.32) {
+          const inset = 0.26 + 0.12 * up;
+          add({
+            x: cx + 0.76 * (p.x - cx) + inset * a * dx,
+            y: floor + 0.08 * h,
+            z: cz + 0.76 * (p.z - cz) + inset * c * dz,
+            rx: 0.72 * k * a, ry: h * (0.08 + depth * (0.88 * k - 0.1)), rz: 0.78 * k * c,
+          });
+          continue;
+        }
+        // Keep the outside scallops anchored in their parent. On the rim
+        // they curl down around its edge, leaving the same outline from above.
+        const lift = kind === 'skirt' ? -Math.abs(up) : up;
         const rx = k * p.rx, ry = k * Math.min(p.ry, Math.max(p.rx, p.rz)), rz = k * p.rz;
         const q = add({
-          x: p.x + Math.cos(angle) * side * reach * p.rx,
-          y: p.y + up * reach * p.ry,
-          z: p.z + Math.sin(angle) * side * reach * p.rz,
-          rx, ry, rz, base,
+          x: p.x + dx * side * reach * p.rx,
+          y: p.y + lift * reach * p.ry,
+          z: p.z + dz * side * reach * p.rz,
+          rx, ry, rz,
         });
-        if (!fine && Math.min(rx, rz) > 32) folds(q, 3 + Math.floor(rnd() * 3), true);
+        if (!fine && Math.min(rx, rz) > 32) folds(q, 3 + Math.floor(rnd() * 3), 'fine');
       }
     };
 
-    // A wind-stretched skirt ties together the entire silhouette, including
-    // the thin ends. Its underside dips slightly in places along the base.
-    mass(0, 0.14, 0, 0.8, 0.22, 0.76);
+    // Keep the core tucked inside the lower billows, even at their thin ends.
+    mass(0, sea ? 0.14 : 0.19, 0, 0.8, 0.22, 0.76);
     if (sea && h < long * 0.68) {
       // In the troughs, sweep a low crest across the bank. Offset the
       // overlapping rolls sideways as they taper off into the next bank.
@@ -87,7 +102,7 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
         const v = skew * u + range(-0.14, 0.14);
         const rise = range(0.37, 0.48) * (1 - 0.46 * Math.abs(u - peak));
         const roll = mass(u, rise - 0.05, v, range(0.28, 0.46), rise + 0.05, range(0.36, 0.66));
-        folds(roll, 5, true);
+        folds(roll, 5, 'fine');
       }
       continue;
     }
@@ -95,8 +110,12 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
       const t = (i + rnd()) * Math.PI / 4;
       const p = mass(0.68 * Math.cos(t), range(0.09, 0.2), 0.64 * Math.sin(t),
         range(0.24, 0.39), range(0.11, 0.22), range(0.22, 0.42));
-      p.base -= range(0, 0.05) * h;
-      if (!sea) folds(p, 5, true);
+      const drop = range(-0.04, 0.16) * depth;
+      if (sea) continue;
+      // Vary the lower edge while keeping the top of each rim puff in place.
+      p.y -= drop * h * 0.5;
+      p.ry += drop * h * 0.5;
+      folds(p, 5, 'skirt');
     }
 
     // Let the downwind end trail off in overlapping, low billows.
@@ -107,7 +126,7 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
         const v = (i - 1.5) * 0.23 + range(-0.08, 0.08);
         const u = range(0.46, 0.59), y = range(0.085, 0.19);
         const ru = reach * range(0.76, 1.1), ry = range(0.07, 0.15), rv = range(0.18, 0.32);
-        folds(mass(u, y, v, ru, ry, rv), 7, true);
+        folds(mass(u, y, v, ru, ry, rv), 7, 'fine');
         // Peel a thin streamer off one side of the skirt. Curl its tip
         // back in toward the bank as the wind flattens it.
         if ((streak || reach > 0.47) && i === (flip > 0 ? 0 : 3)) {
@@ -123,7 +142,7 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
       for (let i = 0; i < 5; i++) {
         const u = range(-0.36, 0.43), rise = range(0.19, 0.37) * (1 - 0.45 * u);
         const p = mass(u, rise, range(-0.4, 0.4), range(0.26, 0.53), rise, range(0.23, 0.44));
-        folds(p, 8, true);
+        folds(p, 8, 'fine');
       }
       continue;
     }
@@ -201,7 +220,7 @@ export function bakePuffs(puffs: readonly Puff[], voxel = 22, maxDims: [number, 
   const min: [number, number, number] = [Infinity, Infinity, Infinity], max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
   for (const p of puffs) {
     min[0] = Math.min(min[0], p.x - p.rx); max[0] = Math.max(max[0], p.x + p.rx);
-    min[1] = Math.min(min[1], Math.max(p.y - p.ry, p.base)); max[1] = Math.max(max[1], p.y + p.ry);
+    min[1] = Math.min(min[1], p.y - p.ry); max[1] = Math.max(max[1], p.y + p.ry);
     min[2] = Math.min(min[2], p.z - p.rz); max[2] = Math.max(max[2], p.z + p.rz);
   }
   const pad = voxel * 4;
@@ -217,7 +236,7 @@ export function bakePuffs(puffs: readonly Puff[], voxel = 22, maxDims: [number, 
     const ex = p.rx + band, ey = p.ry + band, ez = p.rz + band, rm = Math.min(p.rx, p.ry, p.rz);
     const i0 = Math.max(0, Math.floor((p.x - ex - min[0]) / vx - 0.5)), i1 = Math.min(nx - 1, Math.ceil((p.x + ex - min[0]) / vx - 0.5));
     const k0 = Math.max(0, Math.floor((p.z - ez - min[2]) / vz - 0.5)), k1 = Math.min(nz - 1, Math.ceil((p.z + ez - min[2]) / vz - 0.5));
-    const j0 = Math.max(0, Math.floor((Math.max(p.y - ey, p.base - band) - min[1]) / vy - 0.5)), j1 = Math.min(ny - 1, Math.ceil((p.y + ey - min[1]) / vy - 0.5));
+    const j0 = Math.max(0, Math.floor((p.y - ey - min[1]) / vy - 0.5)), j1 = Math.min(ny - 1, Math.ceil((p.y + ey - min[1]) / vy - 0.5));
     if (j1 < j0) continue;
     for (let k = k0; k <= k1; k++) {
       const z = min[2] + (k + 0.5) * vz, qz = (z - p.z) / p.rz;
@@ -229,10 +248,8 @@ export function bakePuffs(puffs: readonly Puff[], voxel = 22, maxDims: [number, 
         const col = (k * nx + i) * ny;
         for (let j = j0; j <= j1; j++) {
           const y = min[1] + (j + 0.5) * vy, qy = (y - p.y) / p.ry;
-          // (The ellipsoid's distance, near enough near its surface; cut flat at the base.)
-          let sd = (Math.sqrt(h2 + qy * qy) - 1) * rm;
-          const below = p.base - y;
-          if (below > sd) sd = below;
+          // Approximate signed distance near the ellipsoid's surface.
+          const sd = (Math.sqrt(h2 + qy * qy) - 1) * rm;
           const v = 127.5 - sd * k255;
           if (v <= 0) continue;
           // (A smooth union, a little: the creases where lobes meet softened, not gone, as the blend's are.)

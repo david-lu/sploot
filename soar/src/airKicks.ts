@@ -1,5 +1,5 @@
-import { CubicInterpolant, Euler, MathUtils, Quaternion, ZeroSlopeEnding } from 'three';
-import type { Clip, Track } from '../../monet/src/rig';
+import { CubicInterpolant, Euler, MathUtils, Quaternion, Vector3, ZeroSlopeEnding } from 'three';
+import type { Clip, Joint, Track } from '../../monet/src/rig';
 
 // Seconds relative to contact. Author in the frame of the approach, then mirror
 // the finished pose for the other side. All angles here are in degrees.
@@ -7,16 +7,19 @@ type Trunk = [pitch: number, yaw: number, lean: number];
 type Leg = [lift: number, spread: number, twist: number, knee: number, ankle: number];
 type Arm = [swing: number, spread: number, roll: number, elbow: number];
 type Keys<T extends number[]> = [time: number, ...T][];
-interface Kick {
+interface StrikeMotion {
   body: Keys<[...Trunk, ...Trunk]>; // pelvis and rib cage
   right: Keys<Leg>;
   left: Keys<Leg>;
   arms: Keys<[...Arm, ...Arm]>; // right and left, relative to the rib cage
 }
+// A grounded strike solves the support leg from the trajectory of the pelvis.
+type Step = Keys<[side: number, height: number, forward: number, pivot: number]>;
+type GroundMotion = Omit<StrikeMotion, 'left' | 'right'> & { step: Step; right?: Keys<Leg> };
 
 // The far arm comes in to guard as the near shoulder drives back. Release
 // the arms a little after the leg, opening them to balance on the way down.
-const sweep: Kick['arms'] = [
+const sweep: StrikeMotion['arms'] = [
   [-0.23,  30, 36, 19,  73,  -24, 36,  8,  49],
   [-0.13,  47, 27, 22,  94,   11, 24, 17,  87],
   [-0.05,   9, 29, 13,  92,   39, 18, 22, 103],
@@ -27,7 +30,7 @@ const sweep: Kick['arms'] = [
 
 // Lift the thigh first. Keep the heel tucked through the hip turn, then
 // unroll the shin in the last tenth of a second. Fold it back before landing.
-const risingKick: Kick = {
+const risingKick: StrikeMotion = {
   body: [
     [-0.24,  14, -17,  -3,  22,   9,   2],
     [-0.15,  -4, -14, -10,  11,  18,  -6],
@@ -59,40 +62,109 @@ const risingKick: Kick = {
   arms: sweep,
 };
 
-// A compact forward thrust, with the heel under the seat until the pelvis
-// comes through. The free leg scissors underneath instead of following it.
-const front: Kick = {
+// On foot she gathers over the ball of the support foot. Pull the heel
+// tight under the thigh first, then send it straight out as the hips drive
+// through. Fold at the knee before putting the foot back down for the spin.
+const frontLeg: Keys<Leg> = [
+  [-0.27,    4, -13,  -8,  58,  29],
+  [-0.20,   28, -16,  -9,  91,  32],
+  [-0.15,   83, -13,  -6, 136,  24],
+  [-0.105, 128,  -9,  -4, 144,  14],
+  [-0.072, 135,  -8,  -3, 121,   4],
+  [-0.042, 132,  -7,  -2,  70,  -3],
+  [-0.012, 123,  -6,  -1,  17,   0],
+  [ 0.01,  119,  -6,   0,   6,   4],
+  [ 0.043, 119,  -6,   2,  12,   3],
+  [ 0.081, 124,  -9,   0,  64,   1],
+  [ 0.123, 116, -12,  -3, 119,  17],
+  [ 0.16,   86, -15,  -6, 128,  30],
+  [ 0.216,  39, -16,  -8,  84,  24],
+  [ 0.28,    6, -12, -10,  39,  13],
+  [ 0.38,   12, -10,  -9,  25,   3],
+];
+
+// Bring the near hand up first. The other fist takes over the guard as
+// the near arm sweeps back, then both return ahead of the descending boot.
+const frontArms: StrikeMotion['arms'] = [
+  [-0.27,  10, 27, 26,  87,  42,  29, 19,  72],
+  [-0.17,  48, 51, 19,  62,  33,  24, 24,  90],
+  [-0.11,  28, 61, 14,  44,  34,  27, 23,  93],
+  [-0.06, -14, 58, 10,  40,  43,  23, 25, 102],
+  [ 0,    -51, 52,  9,  32,  48,  20, 26, 101],
+  [ 0.05, -61, 49,  7,  29,  45,  21, 25,  98],
+  [ 0.12, -14, 41, 16,  56,  49,  26, 26,  86],
+  [ 0.21,  40, 24, 26, 101,  12,  23, 17,  83],
+  [ 0.34,  24, 21, 19,  79,  29,  23, 17,  86],
+];
+
+const groundFront: GroundMotion = {
   body: [
-    [-0.24,  11, -13,  0,  23,  14,  4],
-    [-0.13,  -8,  -9, -7,  12,  22, -1],
-    [-0.05, -28,  15, -4,  -7,  -4, -8],
-    [ 0.02, -34,  31,  1, -16, -19, -9],
-    [ 0.14, -14,  13,  4,   5,  -6, -2],
-    [ 0.29,   8,  -9,  0,  20,   7,  2],
+    [-0.27,   6, -18, -4,  14, -17,  -8],
+    [-0.18,   8, -13, -5,  16,  19,  -4],
+    [-0.11,  -7,   4, -6,   8,  18,   3],
+    [-0.06, -16,  21, -4,  -7,   8,  -2],
+    [ 0,    -24,  36, -1, -25, -11,  -9],
+    [ 0.05, -22,  39,  2, -28, -20, -11],
+    [ 0.13, -10,  17, -3,   0,   2,  -6],
+    [ 0.21,  10,  -8, -6,  22,  21,   2],
+    [ 0.29,  12, -20, -3,  16,  12,   4],
+    [ 0.38,   3,  -9,  0,   7,  -3,   0],
+  ],
+  right: frontLeg, arms: frontArms,
+  step: [
+    [-0.27, 0,    0.69, 0.11,  6], [-0.19, 0.09, 0.71, 0.19,  8],
+    [-0.12, 0.14, 0.79, 0.30, 13], [-0.07, 0.16, 0.83, 0.39, 20],
+    [-0.01, 0.16, 0.85, 0.56, 33], [ 0.03, 0.15, 0.85, 0.58, 36],
+    [ 0.11, 0.12, 0.80, 0.39, 27], [ 0.19, 0.07, 0.74, 0.22, 14],
+    [ 0.285,0,    0.71, 0.10,  5], [ 0.35,-0.035, 0.79, 0.03,  7],
+    [ 0.40,-0.01, 0.86, 0,     6],
+  ],
+};
+
+// In flight the hip is already at chest height. Keep the line of the
+// heel level, with the free leg sweeping back to balance the extension.
+const airFront: StrikeMotion = {
+  body: [
+    [-0.26,  14, -16, -4,  24,  11,  -3],
+    [-0.17,   4, -10, -9,  18,  24,   1],
+    [-0.105,-11,   1, -8,   9,  18,   3],
+    [-0.055,-13,  21, -5, -12,   6,  -5],
+    [ 0,    -14,  37, -2, -33, -12, -10],
+    [ 0.05, -17,  42,  4, -36, -22, -12],
+    [ 0.13, -17,  17,  2,  -6,   0,  -5],
+    [ 0.22,   4,  -9, -5,  19,  21,   2],
+    [ 0.34,  10,  -6, -3,  22,   7,   4],
   ],
   right: [
-    [-0.23,  44, -8,  1,  93, 24],
-    [-0.14, 104,-12, -6, 129, 26],
-    [-0.08, 120, -7, -5, 104, 15],
-    [-0.04, 112, -1, -4,  53,  6],
-    [ 0,    100,  4,  0,  10,  1],
-    [ 0.04,  96,  5,  3,  15,  3],
-    [ 0.14,  93, -4,  0, 110, 20],
-    [ 0.28,  48,-11, -6,  88, 21],
+    [-0.25,  33, -12, -6,  83, 32],
+    [-0.17,  91, -15, -7, 124, 30],
+    [-0.11, 132, -12, -5, 143, 16],
+    [-0.074,135,  -8, -3, 127,  6],
+    [-0.045,122,  -2, -3,  77, -4],
+    [-0.012,107,   4, -1,  17,-10],
+    [ 0.01, 103,   5,  0,   6, -9],
+    [ 0.045,104,   5,  1,  12, -9],
+    [ 0.09, 117,   0,  1,  67,  3],
+    [ 0.14, 112, -10, -3, 123, 20],
+    [ 0.21,  62, -13, -6, 113, 34],
+    [ 0.33,  14, -12, -4,  68, 36],
   ],
   left: [
-    [-0.23,   3, 10,  7, 67, 24],
-    [-0.12, -12, 13, 11, 64, 32],
-    [ 0,     15, 17,  9, 91, 27],
-    [ 0.09,  35, 11,  7, 98, 24],
-    [ 0.27,   3,  7,  3, 47, 18],
+    [-0.26,   4, 11, 11,  69, 24],
+    [-0.15,   8, 15, 13, 102, 32],
+    [-0.08, -17, 19, 16,  87, 39],
+    [-0.01, -32, 24, 15,  54, 42],
+    [ 0.05, -28, 23, 12,  65, 40],
+    [ 0.12,  13, 14, 11, 102, 36],
+    [ 0.21,  51, 12,  8, 108, 23],
+    [ 0.32,  16,  9,  3,  71, 20],
   ],
-  arms: sweep,
+  arms: frontArms,
 };
 
 // Roll onto the side as the heel comes around. The upper body keeps
 // turning through contact, then the legs gather under the shoulders.
-const sideKick: Kick = {
+const sideKick: StrikeMotion = {
   body: [
     [-0.26,   8,   4, -4,  15, -20,  -3],
     [-0.15, -13,  36, -6,   2,   2, -13],
@@ -131,7 +203,7 @@ const sideKick: Kick = {
 
 // At speed the second foot catches up just before impact. Stagger the
 // heels in height and pull the leading leg back first on the rebound.
-const dropkick: Kick = {
+const dropkick: StrikeMotion = {
   body: [
     [-0.24,    7, -11, -2,  14,  12,  3],
     [-0.14,  -36,  -8, -4,  -4,   9, -4],
@@ -168,6 +240,94 @@ const dropkick: Kick = {
   ],
 };
 
+// Both new strikes are keyed on the right. The opposite side reflects the
+// entire pose, including the weight transfer over the supporting ankle.
+const elbow: StrikeMotion = {
+  body: [
+    [-0.24,  6,  -8,   1,  13,   2,   0],
+    [-0.15, 12, -26,  -5,  19, -43,  -7],
+    [-0.09,  8,   2,  -2,  14, -21,  -6],
+    [-0.04,  4,  28,   3,   8,  24,   1],
+    [ 0,     7,  40,   6,   6,  56,   6],
+    [ 0.05, 12,  47,   8,  14,  74,  10],
+    [ 0.15,  8,  22,   3,  12,  38,   4],
+    [ 0.32,  4,  -6,   0,   9,  -5,   0],
+  ],
+  // Fold the fist back by her collar and drive the elbow across. The other
+  // forearm covers the ribs, opening as she follows through.
+  arms: [
+    [-0.23,  23, 20, 16, 103,  36, 24, 19,  95],
+    [-0.14,  -8, 56, 38, 112,  47, 14, 24,  82],
+    [-0.07,  57, 66, 63, 131,  43, 16, 30, 101],
+    [ 0,     85, 53, 79, 132,  12, 33, 16, 110],
+    [ 0.05,  98, 40, 89, 121, -16, 41,  7,  76],
+    [ 0.16,  54, 18, 39, 112,  14, 27, 14,  90],
+    [ 0.31,  18, 28, 15,  69,  35, 17, 12,  96],
+  ],
+  right: [
+    [-0.24,  56, -19, 0, 112, 31], [-0.1, 94, -16, 0, 126, 39],
+    [ 0.04,  61, -12, 0,  99, 23], [ 0.25, 36, -13, 0, 82, 28],
+  ],
+  left: [
+    [-0.24,  23, 17, 0,  95, 26], [-0.09, -6, 16, 0, 76, 34],
+    [ 0.04, -22, 21, 0,  42, 47], [ 0.25, 32, 12, 0, 81, 25],
+  ],
+};
+
+// Draw an outside-in arc with the heel. Lead the boot with the hip, let
+// the knee straighten at the top of the arc, then gather on the far side.
+const crescent: StrikeMotion = {
+  body: [
+    [-0.29,   8, -11,   3,  14,  10,  4],
+    [-0.18,   2, -31,  -3,   3,  15, -3],
+    [-0.1,  -13,  -9, -11, -17,  20, -9],
+    [-0.04, -19,  17,  -7, -23,   6, -3],
+    [ 0.03, -12,  47,   4, -16, -30,  7],
+    [ 0.13,   5,  48,   7,   8, -11, 11],
+    [ 0.23,  10,  19,   4,  16,  12,  4],
+    [ 0.38,   3,   1,   0,   7,   0,  0],
+  ],
+  right: [
+    [-0.29,  26, -12,  -7,  53,  3],
+    [-0.2,   60, -26, -13, 102, 23],
+    [-0.13, 108, -54, -26,  92, 31],
+    [-0.07, 128, -42, -18,  44, 20],
+    [ 0,    133,  -4,   0,   8, 19],
+    [ 0.06, 118,  39,  19,  25, 24],
+    [ 0.14,  79,  14,   6,  97, 35],
+    [ 0.23,  28, -10,  -2,  55, 14],
+    [ 0.34,  14, -10,   0,  31,  0],
+  ],
+  left: [
+    [-0.26,  37,  12,  8, 97, 29], [-0.1,   1, 24, 12, 78, 42],
+    [ 0.03, -24,  14,  4, 52, 39], [ 0.17,   7, 18,  7, 86, 32],
+    [ 0.34,  52,  17,  5, 96, 23],
+  ],
+  arms: [
+    [-0.28,  41, 23, 16,  98,  17, 23, 15,  78],
+    [-0.16,  61, 30, 35,  84, -34, 53, 20,  39],
+    [-0.08,  39, 24, 20, 106, -44, 62,  7,  32],
+    [ 0,    -16, 46,  6,  50,  31, 38, 19,  89],
+    [ 0.09, -47, 54, -7,  22,  51, 16, 24, 102],
+    [ 0.21,  18, 29,  7,  71,  41, 17, 20,  98],
+    [ 0.35,  33, 21, 21,  89,  20, 30,  5,  76],
+  ],
+};
+
+// Hip position above the roof in metres, then the pivot of the planted foot.
+const elbowStep: Step = [
+  [-0.24,  0,    0.78, 0.05,  7], [-0.14, -0.06, 0.69, 0.09,  4],
+  [-0.07,  0,    0.72, 0.23, 10], [ 0,     0.07, 0.77, 0.42, 18],
+  [ 0.06,  0.09, 0.74, 0.44, 22], [ 0.17,  0.04, 0.70, 0.22, 12],
+  [ 0.34,  0,    0.79, 0.06,  6],
+];
+const crescentStep: Step = [
+  [-0.29, 0,    0.76, 0.04,   7], [-0.2,  0.08, 0.72, 0.16,  10],
+  [-0.1,  0.14, 0.81, 0.31,  33], [ 0,    0.13, 0.85, 0.43,  59],
+  [ 0.08, 0.11, 0.81, 0.42,  65], [ 0.2,  0.06, 0.72, 0.25,  26],
+  [ 0.36, 0,    0.79, 0.07,   8],
+];
+
 const rad = MathUtils.DEG2RAD;
 const turn = (x: number, y: number, z: number) => new Quaternion().setFromEuler(new Euler(x * rad, y * rad, z * rad));
 const local = (parent: Quaternion, child: Quaternion) => parent.clone().invert().multiply(child);
@@ -180,18 +340,26 @@ function curve<T extends number[]>(keys: Keys<T>) {
   return (t: number) => spline.evaluate(t);
 }
 
-export const KICK_CONTACT = 0.3;
+export const STRIKE_CONTACT = 0.3;
 
 /** Bake local joint rotations once. The normal clip player then samples both
  * sides of a combo blend, including slow motion and mirrored attacks. */
-export function airKickClips(index: ReadonlyMap<string, number>) {
-  function bake(name: string, motion: Kick): Clip {
+export function strikeClips(index: ReadonlyMap<string, number>, joints: Joint[], scale: number) {
+  const joint = (name: string) => new Vector3(...joints[index.get(name)!].t);
+  const leg = (joint('lowerLegL').length() + joint('footL').length()) * scale;
+  function bake(name: string, motion: StrikeMotion | GroundMotion): Clip {
+    const front = motion === groundFront;
     const body = curve(motion.body), arms = curve(motion.arms);
-    const right = curve(motion.right), left = curve(motion.left);
-    const times = Float32Array.from({ length: 85 }, (_, i) => i / 120);
+    const right = motion.right && curve(motion.right);
+    const left = 'step' in motion ? null : curve(motion.left);
+    const recovery = front ? 0.47 : 0.4;
+    const times = Float32Array.from({ length: Math.ceil((STRIKE_CONTACT + recovery) * 120) + 1 }, (_, i) => i / 120);
     const tracks = new Map<string, Track>();
+    const stance = 'step' in motion ? curve(motion.step) : undefined;
+    const translation = new Float32Array(times.length * 3);
+    if (stance) tracks.set('travel', { joint: index.get('hips')!, path: 'translation', times, values: translation, interp: 'LINEAR' });
     for (let i = 0; i < times.length; i++) {
-      const t = times[i] - KICK_CONTACT;
+      const t = times[i] - STRIKE_CONTACT;
       const write = (bone: string, q: Quaternion) => {
         let track = tracks.get(bone);
         if (!track) {
@@ -202,6 +370,11 @@ export function airKickClips(index: ReadonlyMap<string, number>) {
       };
       const [px, py, pz, cx, cy, cz] = body(t);
       const hips = turn(px, py, pz), chest = turn(cx, cy, cz);
+      const plant = stance?.(t);
+      if (plant) {
+        const [x, , z] = plant;
+        joint('hips').add(new Vector3(x / scale, 0, z / scale)).toArray(translation, i * 3);
+      }
       const waist = new Quaternion().slerp(local(hips, chest), 0.5);
       write('hips', hips);
       write('spine', waist);
@@ -216,11 +389,47 @@ export function airKickClips(index: ReadonlyMap<string, number>) {
       for (const side of ['L', 'R']) {
         const s = side === 'L' ? 1 : -1;
         // Twist at the hip. The knee only bends about one local axis.
-        const [lift, spread, twist, knee, ankle] = s > 0 ? left(t) : right(t);
-        const thigh = turn(-lift, 0, spread).multiply(turn(0, twist, 0));
+        const free = side === 'L' ? left : right;
+        let thigh = new Quaternion(), shin = new Quaternion(), foot = new Quaternion();
+        if (free) {
+          const [lift, spread, twist, knee, ankle] = free(t);
+          thigh = turn(-lift, 0, spread).multiply(turn(0, twist, 0));
+          shin = turn(Math.max(4, knee), 0, 0);
+          foot = turn(ankle, 0, 0);
+        }
+        // Set the kicking foot back down toe first, easing its weight onto
+        // the heel before the guard relaxes or the next turn takes over.
+        const plantWeight = !free ? 1 : front ? MathUtils.smoothstep(t, 0.16, 0.23) : 0;
+        if (plant && plantWeight > 0) {
+          // Solve the two equal leg segments to the ankle. The front boot
+          // pivots in place and the back heel rolls up as her weight passes.
+          const [x, y, z, pivot] = plant;
+          const socket = joint('upperLeg' + side).multiplyScalar(scale).applyQuaternion(hips).add(new Vector3(x, y, z));
+          const roll = side === 'L' ? 0 : front ? 0.55 * (1 - MathUtils.smoothstep(t, 0.215, 0.31))
+            : MathUtils.smoothstep(z, 0.1, 0.38);
+          const yaw = side === 'L' ? pivot : -13 + 28 * roll;
+          const sole = turn(0, yaw, 0).multiply(turn(-12 + 59 * roll, 0, 0));
+          const delta = side === 'L' ? new Vector3(0.22, 0.07, 0.28) : new Vector3(-0.2, 0.07 + 0.1 * roll, -0.14 + 0.09 * roll);
+          if (front) {
+            // Pivot around a fixed toe. Once the kicking foot has landed,
+            // pick up the support foot and step it back into the idle stance.
+            const toe = joint('toe' + side).multiplyScalar(scale).applyQuaternion(sole);
+            if (side === 'L') {
+              const step = MathUtils.smoothstep(t, 0.30, 0.425);
+              delta.set(0.23 - 0.13 * step, 0.015 + 0.105 * Math.sin(Math.PI * step), 0.38 - 0.30 * step);
+            } else delta.set(-0.11, 0.015, 0.065);
+            delta.sub(toe);
+          }
+          delta.sub(socket);
+          const bend = Math.acos(Math.min(0.999, delta.length() / leg)) / rad;
+          const aim = new Quaternion().setFromUnitVectors(new Vector3(0, -1, 0), delta.normalize()).multiply(turn(0, yaw, 0));
+          thigh.slerp(aim.clone().multiply(turn(-bend, 0, 0)), plantWeight);
+          shin.slerp(turn(2 * bend, 0, 0), plantWeight);
+          foot.slerp(local(aim.multiply(turn(bend, 0, 0)), sole), plantWeight);
+        }
         write('upperLeg' + side, local(hips, thigh));
-        write('lowerLeg' + side, turn(Math.max(4, knee), 0, 0));
-        write('foot' + side, turn(ankle, 0, 0));
+        write('lowerLeg' + side, shin);
+        write('foot' + side, foot);
 
         const [swing, out, roll, bend] = upper.subarray(s > 0 ? 4 : 0);
         write('shoulder' + side, turn(0, -s * swing * 0.16, s * out * 0.1));
@@ -231,6 +440,16 @@ export function airKickClips(index: ReadonlyMap<string, number>) {
     }
     return { name, duration: times[times.length - 1], tracks: [...tracks.values()] };
   }
-  return { kick1: bake('airFront', front), risingKick: bake('risingKick', risingKick),
-    sideKick: bake('sideKick', sideKick), dropkick: bake('dropkick', dropkick) };
+  return {
+    air: {
+      kick1: bake('airFront', airFront), risingKick: bake('risingKick', risingKick),
+      sideKick: bake('sideKick', sideKick), elbow: bake('elbow', elbow), crescent: bake('crescent', crescent),
+    },
+    ground: {
+      kick1: bake('groundFront', groundFront),
+      elbow: bake('groundElbow', { body: elbow.body, arms: elbow.arms, step: elbowStep }),
+      crescent: bake('groundCrescent', { ...crescent, step: crescentStep }),
+    },
+    dropkick: bake('dropkick', dropkick),
+  };
 }

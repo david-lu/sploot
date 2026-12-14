@@ -29,12 +29,12 @@ import { Dynamics } from '../../monet/src/dynamics';
 import { loadGltf } from '../../monet/src/gltf';
 import { IGLESIAS_BONES, retargetClips, type ClipPick } from '../../monet/src/retarget';
 import { Pose, blendPoses, sampleClip, worldMatrices, type Clip, type Joint, type Quat } from '../../monet/src/rig';
-import { FLIGHT_CONTACT, LAND_FOLD_LEAD, EXECUTE_FOLD_TIME, LANDING_TIME, AERIAL_ATTACKS, ATTACKS, type AirPose, type Flyer, type GroundAim } from './flight';
+import { FLIGHT_CONTACT, EXECUTE_FOLD_TIME, LANDING_TIME, AERIAL_ATTACKS, ATTACKS, type AirPose, type Flyer, type GroundAim } from './flight';
 
-import { airKickClips, KICK_CONTACT } from './airKicks';
+import { strikeClips, STRIKE_CONTACT } from './airKicks';
 import { getUpClips } from './getup';
 import { climbKeys, wallKeys, CLIMB_TIME, climbReach, climbRelease } from './ledge';
-import { supportArm, supportBaker } from './support';
+import { supportArm, supportBaker, type SupportKey } from './support';
 import { CMU_BONES, UAL2_BONES } from './clips';
 import { RAG_POINTS, Ragdoll, ragdollReady, warmRagdoll, type RagName, type RagPart } from './ragdoll';
 import { Shawl } from './shawl';
@@ -89,7 +89,7 @@ export class Character {
   private index = new Map<string, number>();
   private mirrorPairs: [number, number][] = [];
   private clips: Record<string, Clip | null> = {};
-  private airKicks!: ReturnType<typeof airKickClips>;
+  private strikes!: ReturnType<typeof strikeClips>;
   private P!: Record<'idle' | 'walk' | 'run' | 'sprint' | 'ground' | 'jump' | 'fall' | 'air' | 'land' | 'fly' | 'out' | 'tmp' | 'key' | 'limp' | 'strike' | 'from', Pose>;
   private world = new Float32Array(0);
   /** Model units: the figure's height, the feet's and hips' rest heights; the scale to metres. */
@@ -122,6 +122,8 @@ export class Character {
   /** Time since the suit opened (the deploy plays over its first second), and how far she has folded into contact (0-1). */
   private flyClock = 0;
   private fold = 0;
+  private runLead: 'L' | 'R' = 'L';
+  private runTravel = 0;
   private bodyQ = new THREE.Quaternion();
   private lean = 0;
   private speedBefore = 0;
@@ -191,10 +193,10 @@ export class Character {
     this.airRef = sampleClip(this.clips.airIdle!, 0, J, new Pose(J.length));
     // More of Kevin Iglesias's moves, if they're there (public/animations/moves.glb, baked from his Human Basic
     // Motions and Human Melee Animations packs): a landing roll,
-    // her punches and kicks, a flinch. Without them she rolls by hand-keyed poses and has no melee.
+    // her punches, spinning kick and flinch. The front kick is keyed on her own rig.
     if (movesUrl) {
       try {
-        const moves = retargetClips(await loadGltf(movesUrl), target, ['roll', 'punch1', 'punch2', 'punch3', 'kick1', 'kick2', 'hit'].map((n) => ({ name: n, from: n, once: true })), IGLESIAS_BONES, 0.4);
+        const moves = retargetClips(await loadGltf(movesUrl), target, ['roll', 'punch1', 'punch2', 'punch3', 'kick2', 'hit'].map((n) => ({ name: n, from: n, once: true })), IGLESIAS_BONES, 0.4);
         if (moves) for (const c of moves) this.clips[c.name] = c;
       } catch { /* (none: she does without) */ }
     }
@@ -204,7 +206,6 @@ export class Character {
     const n = J.length;
     this.P = { idle: new Pose(n), walk: new Pose(n), run: new Pose(n), sprint: new Pose(n), ground: new Pose(n), jump: new Pose(n), fall: new Pose(n), air: new Pose(n), land: new Pose(n), fly: new Pose(n), out: new Pose(n), tmp: new Pose(n), key: new Pose(n), limp: new Pose(n), strike: new Pose(n), from: new Pose(n) };
     this.world = new Float32Array(n * 16);
-    this.airKicks = airKickClips(this.index);
 
     // Each hand's axes (her joints rest unturned, so they're the same in the hand's frame as in hers).
     for (const side of ['L', 'R']) {
@@ -227,6 +228,8 @@ export class Character {
     const box = new THREE.Box3().setFromObject(model);
     const height = box.max.y - box.min.y;
     const scale = HEIGHT / height;
+    this.strikes = strikeClips(this.index, J, scale);
+    Object.assign(this.clips, this.strikes.ground);
     worldMatrices(J, new Pose(n).rest(J), this.world);
     this.restWorld = this.world.slice();
     this.unit = { height, scale, foot: this.lowestFoot(), hips: this.y('hips') };
@@ -244,6 +247,7 @@ export class Character {
       joint: i, path: 'rotation' as const, times: new Float32Array([0]), values: hands.r.slice(i * 4, i * 4 + 4), interp: 'LINEAR' as const,
     }] : []);
     const bake = supportBaker(J, scale, palm);
+    this.clips.runOut = bake('runOut', RUN_KEYS, LANDING_TIME.run, { inPlace: true });
     for (const clip of getUpClips(bake)) {
       clip.tracks.push(...fingers);
       this.clips[clip.name] = clip;
@@ -334,6 +338,13 @@ export class Character {
       this.leapT = LEAP_DRIVE;
     }
     const landingStride = f.mode === 'ground' && !landed && !f.busy ? this.leap : 0;
+    const runningOut = landed && f.landing === 'run';
+    const firstStep = runningOut && this.lastMode !== 'ground';
+    // Catch on the lower foot in the last flight pose. Keep that choice through the fold.
+    if (this.fold === 0 && (firstStep || (flying && f.contactIn < f.foldLead))) {
+      const height = (side: string) => this.bones.get('foot' + side)!.matrixWorld.elements[13];
+      this.runLead = height('R') < height('L') ? 'R' : 'L';
+    }
 
     // (A landing's skid at flying speed: the legs no faster than a sprint.)
     // The attack has its own stride. Feeding its burst of speed into ordinary
@@ -342,7 +353,8 @@ export class Character {
     // Keep running under the leap so the launch and first step share her momentum.
     const gait = f.mode === 'ground' && !aiming ? 1 : inAir ? this.leapAmount * (1 - st.suit) : 0;
     const target = Math.min(hs, pc.sprint * 1.7) * gait;
-    st.speed += (target - st.speed) * (1 - Math.exp(-dt * 10));
+    if (firstStep) st.speed = target;
+    else st.speed += (target - st.speed) * (1 - Math.exp(-dt * 10));
     const w = Math.min(st.speed / pc.walk, 1);
     const r = clamp((st.speed - pc.walk) / (pc.run - pc.walk));
     const sp = clamp((st.speed - pc.run) / (pc.sprint - pc.run));
@@ -351,7 +363,16 @@ export class Character {
     const stride = w > 1e-3 ? ((this.stride.walk * st.walk + this.stride.run * st.run + this.stride.sprint * st.sprint) / w) * HEIGHT : this.stride.walk * HEIGHT;
     st.phase = (st.phase + (st.speed * dt) / stride) % 1;
     // Match the planted foot before sampling the first grounded frame.
-    if (this.airTime > 0 && landingStride > 0.3) {
+    if (runningOut) {
+      // Advance the supporting leg and the sprint underneath it by the same distance.
+      this.runTravel = firstStep ? hs * f.modeTime : this.runTravel + hs * dt;
+      const contact = this.runLead === 'L' ? 0.91 : 0.41;
+      st.phase = (contact + this.runTravel / (this.stride.sprint * HEIGHT)) % 1;
+    } else if (landed && f.landing === 'roll') {
+      // Come out of the tuck pushing off the left foot, regardless of the last step before flight.
+      const phase = 0.28 - (LANDING_TIME.roll - f.modeTime) * st.speed / stride;
+      st.phase = phase - Math.floor(phase);
+    } else if (this.airTime > 0 && landingStride > 0.3) {
       const contact = this.leapLead === 'R' ? 0.46 : 0.96;
       st.phase = (contact + st.speed * f.modeTime / stride) % 1;
     }
@@ -439,10 +460,14 @@ export class Character {
 
     // --- Flying: the suit pose, blended in as the suit opens.
     this.flyClock = flying ? this.flyClock + dt : 0;
-    // Stay prone through the flare. Only fold during the last 80 ms of descent over a real surface.
-    // A roof edge can arrive with no warning, in which case the whole fold happens on contact.
-    if (flying) this.fold = f.landAs === 'crash' ? 0 : 0.6 * clamp(1 - f.contactIn / LAND_FOLD_LEAD);
-    else this.fold = landed ? Math.min(1, this.fold + dt / 0.13) : 0;
+    // Bring the leg forward in time for contact. Limit the rate if the roof edge appears late.
+    if (flying) {
+      const reach = clamp(1 - f.contactIn / f.foldLead);
+      this.fold = f.landAs === 'run' ? Math.min(reach, this.fold + dt / 0.15) : 0.6 * reach;
+    } else if (landed) {
+      // Even on a surprise ledge, finish the fold before the stride blends into the run.
+      this.fold = Math.min(1, this.fold + dt / (runningOut ? 0.09 : 0.13));
+    } else this.fold = 0;
     // Into the flight pose, and out of it, eased at both ends: a set time over a smooth curve (slow away, slow in),
     // not a rush at the start that trails off. (Coming round from a tumble, the suit's own slower opening leads.)
     this.opening = landed ? 0 : clamp(this.opening + (flying ? dt / SUIT_OPENS : -dt / SUIT_SHUTS));
@@ -572,10 +597,26 @@ export class Character {
     if (move.weight > 0 && move.kind !== 'getup') {
       const facing = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), f.yaw);
       this.root.quaternion.slerp(facing, move.weight);
-      if (move.weight === 1) { this.bodyQ.copy(facing); this.lay = 0; }
+      // A late catch can finish folding on the first frame of the fade into the run.
+      if (move.weight === 1 || (runningOut && !folding && this.lay > 0)) { this.bodyQ.copy(facing); this.lay = 0; }
     }
     if (move.turn) this.root.quaternion.multiply(move.turn);
     let y = at[1] - ground * (1 - st.climb);
+    if (f.attack && f.mode === 'ground' && !f.busy) {
+      const attack = ATTACKS[f.attack.move], since = f.attack.time - attack.hits;
+      if (attack.clip === 'punch3' && this.clips.punch3) {
+        // In the uppercut both feet leave the roof. Carry the hips through
+        // the turn on one arc until the descending boot takes the weight.
+        const lift = 0.16 - 13.5 * (since - 0.135) ** 2;
+        const pelvis = (this.y('hips') - this.unit.hips) * this.unit.scale;
+        y = Math.max(y, at[1] + lift - pelvis);
+      } else if (attack.clip === 'kick2') {
+        // Roll through the change of support in the pivot. A hard minimum
+        // between ankles otherwise reverses the vertical speed in one frame.
+        const gap = Math.abs(this.feet) * HEIGHT;
+        y += 0.025 * Math.max(0, 1 - gap / 0.1) ** 2 * smooth01(f.attack.time / 0.09) * smooth01(-since / 0.1);
+      }
+    }
     if (f.climb) {
       y = Math.max(y, f.climb.from[1] - f.hip - this.lowest(this.root.quaternion));
     } else if (plant && since > -0.135 && since < 0.19) {
@@ -654,6 +695,8 @@ export class Character {
   /** Reflect the pose across the sagittal plane, including the hip turn and the striking limb. */
   private mirrorPose(p: Pose) {
     const r = p.r;
+    const hips = this.index.get('hips')!;
+    p.t[hips * 3] = 2 * this.J[hips].t[0] - p.t[hips * 3];
     for (let i = 0; i < r.length; i += 4) { r[i + 1] *= -1; r[i + 2] *= -1; }
     for (const [l, r0] of this.mirrorPairs) for (let k = 0; k < 4; k++) {
       const v = r[l + k]; r[l + k] = r[r0 + k]; r[r0 + k] = v;
@@ -670,15 +713,17 @@ export class Character {
     const travel = (p[0] - pos[0]) * Math.sin(f.yaw) + (p[2] - pos[2]) * Math.cos(f.yaw);
     const push = smooth01((travel + 0.42) / 0.9);
     this.aimInto(P.from, STEP_IN);
-    if (clip === 'kick1' || clip === 'risingKick' || clip === 'sideKick') {
-      // Start the actual kick on the step. Only the supporting leg still has
+    if (clip === 'punch1' || clip === 'punch2' || clip === 'punch3' || clip === 'kick2') {
+      this.aimInto(P.key, TAKEOFF[clip]);
+    } else {
+      // Start the actual strike on the step. Only the supporting leg still has
       // to follow the roof while her hips turn and the free leg gathers.
-      this.kickHands(P.from, -0.23);
+      this.strikeHands(P.from, -0.23);
       const offset = -0.21 + 0.06 * smooth01((since + 0.08) / 0.22);
-      sampleClip(this.airKicks[clip], KICK_CONTACT + offset, this.J, P.key, false);
-      this.kickHands(P.key, offset);
+      sampleClip(this.strikes.air[clip], STRIKE_CONTACT + offset, this.J, P.key, false);
+      this.strikeHands(P.key, offset);
       this.aimInto(P.key, PUSH_OFF, true);
-    } else this.aimInto(P.key, TAKEOFF[clip]);
+    }
     // The foot follows the roof. Let the shoulders and free knee travel through
     // the push-off at their own pace, continuing to wind up after the foot lifts.
     const drive = smooth01((since + 0.11) / 0.24);
@@ -708,46 +753,67 @@ export class Character {
     const move = AERIAL_ATTACKS[action.move];
     const elapsed = air?.t ?? ground?.aim?.elapsed ?? action.time;
     const previous = air?.phase === 'rebound' ? undefined : action.previous;
-    // Finish blending before the spin turns past the other pose's opposite heading.
-    const blend = move.clip === 'kick2' ? 0.13 : 0.19;
+    // Give the front kick time to gather over one foot. Finish the spin's
+    // blend before the hips turn past the other pose's opposite heading.
+    const blend = move.clip === 'kick2' ? 0.13 : ground && move.clip === 'kick1' ? 0.15 : 0.19;
     // Centre the crossfade on the running step, carrying the follow-through into the knee bend.
     const mix = previous ? smooth01((elapsed - (air?.lead ?? 0)) / blend + (air?.plant ? 0.5 : 0)) : 1;
-    const release = (duration: number, t: number) => smooth01((duration - t) / 0.2);
+    // Let the support foot lift for the reset step before blending into idle.
+    const release = (strike: typeof move, t: number) => smooth01((strike.time - t) / (strike.clip === 'kick1' ? 0.12 : 0.2));
     const entry = previous ? mix : air ? smooth01(f.kick) : smooth01(elapsed / 0.14);
-    const incoming = air ? entry : entry * release(move.time, action.time);
+    const incoming = air ? entry : entry * release(move, action.time);
     if (!incoming && mix === 1) return;
 
-    // On foot, ease the clip's contact frame onto the gameplay hit without changing speed at impact.
+    // Ease each retargeted clip onto the hit. Linger briefly at full extension
+    // without moving the contact frame or stealing time from the next attack.
     const phase = (m: typeof move, t: number) => {
       if (air || !('hits' in m)) return t / m.time;
+      const offset = t - m.hits;
+      t -= 0.3 * offset * (1 - smooth01(Math.abs(offset) / 0.105));
       const u = t < m.hits ? t / m.hits : (m.time - t) / (m.time - m.hits);
       return t / m.time + (m.air.contact - m.hits / m.time) * smooth01(u);
     };
-    const sample = (out: Pose, m: typeof move, t: number, variant?: AirPose | null) => {
-      if (m.clip === 'risingKick' || m.clip === 'sideKick' || (variant && m.clip === 'kick1')) {
-        const clip = this.airKicks[variant?.dropkick ? 'dropkick' : m.clip];
-        const offset = t - m.air.contact * m.time;
-        sampleClip(clip, KICK_CONTACT + offset, J, out, false);
-        this.kickHands(out, offset);
+    const sample = (out: Pose, m: typeof move, t: number, variant: AirPose | { mirrored: boolean }) => {
+      const flight = 'knee' in variant ? variant : undefined;
+      const offset = t - (!flight && 'hits' in m ? m.hits : m.air.contact * m.time);
+      const authored: Partial<Record<typeof m.clip, Clip>> = flight ? this.strikes.air : this.strikes.ground;
+      const custom = flight?.dropkick ? this.strikes.dropkick : authored[m.clip];
+      if (custom) {
+        sampleClip(custom, STRIKE_CONTACT + offset, J, out, false);
       } else {
         const clip = this.clips[m.clip];
         if (!clip) return false;
         sampleClip(clip, phase(m, t) * clip.duration, J, out, false);
-        if (variant) this.airborneLegs(out, m, t, variant.knee);
+        if (flight && 'hits' in m) this.airborneLegs(out, m, t, flight.knee);
+        else if (m.clip === 'punch1' || m.clip === 'punch2') this.punchGuard(out, m.clip === 'punch1' ? 'L' : 'R', offset);
       }
-      if (variant?.mirrored) this.mirrorPose(out);
+      this.strikeHands(out, offset);
+      if (variant.mirrored) this.mirrorPose(out);
       return true;
     };
-    if (!sample(P.key, move, air ? f.executionTime : action.time, air)) return;
+    if (!sample(P.key, move, air ? f.executionTime : action.time, action)) return;
     let outgoing = 0;
     if (previous && mix < 1) {
       const old = AERIAL_ATTACKS[previous.move];
-      if (sample(P.from, old, previous.time + elapsed, air?.previous)) {
-        outgoing = (1 - mix) * (air?.previous ? smooth01(air.previous.weight) : release(old.time, previous.time));
+      if (sample(P.from, old, previous.time + elapsed, previous)) {
+        outgoing = (1 - mix) * (air?.previous ? smooth01(air.previous.weight) : release(old, previous.time));
       }
     }
     // Cross directly between strikes. Bring in locomotion only for entry, exit or a late press.
     blendPoses(P.strike, [[P.out, 1 - incoming - outgoing], [P.from, outgoing], [P.key, incoming]]);
+    if (ground && outgoing && incoming) {
+      // Let the hips lead the reversal. The hands finish the old swing a
+      // fraction later, with no change to either end of the crossfade.
+      const drag = incoming * outgoing;
+      const q = new THREE.Quaternion(), old = new THREE.Quaternion();
+      for (const side of ['L', 'R']) {
+        for (const bone of ['upperArm', 'lowerArm', 'hand']) {
+          const i = this.index.get(bone + side)! * 4;
+          const weight = drag * (bone === 'upperArm' ? 0.45 : 0.8);
+          q.fromArray(P.strike.r, i).slerp(old.fromArray(P.from.r, i), weight).toArray(P.strike.r, i);
+        }
+      }
+    }
     if (air) {
       // The arc already moves her hips. Leave out the clips' steps, keeping the underlying flight motion.
       const hips = this.index.get('hips')!, at = hips * 3;
@@ -796,8 +862,22 @@ export class Character {
     for (let i = hips * 3; i < hips * 3 + 3; i++) p.t[i] += (legs.t[i] - p.t[i]) * weight;
   }
 
+  /** Draw the free hand in toward the ribs as the opposite shoulder goes forward. */
+  private punchGuard(p: Pose, side: 'L' | 'R', offset: number) {
+    const s = side === 'L' ? 1 : -1;
+    const weight = 0.68 * (1 - smooth01((offset - 0.07) / 0.23));
+    const q = new THREE.Quaternion(), goal = new THREE.Quaternion();
+    const bend = (name: string, rotation: Quat) => {
+      const i = this.index.get(name + side)! * 4;
+      q.fromArray(p.r, i).slerp(goal.fromArray(rotation), weight).toArray(p.r, i);
+    };
+    bend('shoulder', euler(0, -s * 0.1, s * 0.04));
+    bend('upperArm', qmul(euler(-0.5, 0, -s * 1.3), euler(0.32, 0, 0)));
+    bend('lowerArm', euler(0, -s * 1.96, 0));
+  }
+
   /** Close the hands on the way into guard and release them into recovery. */
-  private kickHands(p: Pose, offset: number) {
+  private strikeHands(p: Pose, offset: number) {
     const grip = smooth01((offset + 0.25) / 0.15) * (1 - smooth01((offset - 0.07) / 0.21));
     const hand = { curl: 0.42 + grip * 0.85, spread: 0.04 * (1 - grip), time: 0, flutter: 0 };
     for (const side of ['L', 'R']) {
@@ -813,9 +893,9 @@ export class Character {
   /** The melee clips step onto a planted foot. In flight, chamber one knee and trail the
    * other heel. Pose each side of a blend separately so the legs can trade places in the air. */
   private airborneLegs(p: Pose, move: typeof ATTACKS[number], time: number, knee: 'L' | 'R') {
-    const kick = move.clip === 'kick1' || move.clip === 'kick2';
+    const kick = move.clip === 'kick2';
     // The spin clip still faces left here. It is mirrored after the legs are posed.
-    const lead = move.clip === 'kick2' ? 'L' : knee;
+    const lead = kick ? 'L' : knee;
     const offset = time - move.air.contact * move.time;
     const extend = smooth01(1 - Math.abs(offset) / 0.17);
     const q = new THREE.Quaternion(), target = new THREE.Quaternion();
@@ -1012,7 +1092,16 @@ export class Character {
         const turn = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0.45).normalize(), Math.PI * 2 * smooth(0.06, 0.45));
         return { kind, weight, turn };
       }
-    } else keyed(kind === 'soft' ? THREEPOINT_KEYS : kind === 'run' ? RUN_KEYS : FOURPOINT_KEYS);
+    } else if (kind === 'run') {
+      const clip = this.clips.runOut!;
+      const step = flying ? 0 : Math.min(1, this.runTravel / RUN_STEP);
+      sampleClip(clip, clip.duration * step, this.J, this.P.land, false);
+      // Open hands for balance, closing into the running swing as the heel lifts.
+      const curl = 0.15 + 0.6 * smooth01(step);
+      for (const s of ['L', 'R']) this.fingers(this.P.land, s, s === 'L' ? 1 : -1,
+        { curl, spread: 0.08 * (1 - step), flutter: 0, time: 0 });
+      if (this.runLead === 'R') this.mirrorPose(this.P.land);
+    } else keyed(kind === 'soft' ? THREEPOINT_KEYS : FOURPOINT_KEYS);
     return { kind, weight, turn: null };
   }
 
@@ -1734,24 +1823,22 @@ const THREEPOINT_KEYS: [number, KeyPose][] = [
   ], { hips: [0.27, 0, 0], spine: [0.29, -0.07, 0], chest: [0.21, -0.15, -0.09], neck: [-0.34, 0.1, 0], head: [-0.31, 0.08, 0] })],
 ];
 
-// A shallow, faster arrival goes straight off the forward foot into a sprint.
-const RUN_KEYS: [number, KeyPose][] = [
-  [0, pose([
-    both('upperLeg', [0.2, -0.21, 0.96], [-0.27, -0.86, -0.43]),
-    both('lowerLeg', [0.05, -0.99, -0.13], [-0.11, -0.2, -0.96]),
-    both('foot', [0, -0.47, 0.88], [0, -0.89, -0.45]),
-    both('upperArm', [0.36, 0.02, -0.94], [-0.35, -0.9, 0.24]),
-    both('lowerArm', [0.32, -0.5, -0.82], [0.19, -0.45, 0.87]),
-    both('hand', [0.21, -0.5, -0.84], [0.22, -0.2, 0.95]),
-  ], { hips: [0.46, 0, 0], spine: [0.41, -0.09, 0], chest: [0.31, -0.21, 0], neck: [-0.47, 0.13, 0], head: [-0.4, 0.1, 0] })],
-  [0.15, pose([
-    both('upperLeg', [0.08, -0.9, 0.42], [-0.1, -0.73, 0.67]),
-    both('lowerLeg', [0.04, -0.85, -0.52], [0, -0.25, -0.97]),
-    both('foot', [0, -0.63, 0.77], [0, -0.99, 0.1]),
-    both('upperArm', [0.34, -0.78, -0.55], [-0.28, -0.93, 0.24]),
-    both('lowerArm', [0.29, -0.78, 0.56], [0.21, 0.46, 0.86]),
-    both('hand', [0.17, -0.84, 0.51], [0.31, 0.51, 0.8]),
-  ], { hips: [0.17, 0, 0], spine: [0.2, -0.1, 0], chest: [0.13, -0.13, 0], neck: [-0.2, 0.1, 0], head: [-0.23, 0.09, 0] })],
+// The hips cover 1.2 m in this step. Keep the lead foot fixed through
+// compression, lift the heel, then drive the opposite knee into the run.
+const RUN_STEP = 1.2;
+const RUN_KEYS: SupportKey[] = [
+  [0, [0, 74, 0], [20, -9, 0], [59, 14, 0], [6, -2, 0],
+    [12, 7, 36, -10, 4, 0], [-15, 33, -65, 62, -5, 0], [41, 81, -13, 1, 1, -3], [-20, 78, 64, -2, -2, -1]],
+  [0.15, [0, 65, 18], [25, -7, 0], [65, 12, 2], [9, -3, 0],
+    [12, 7, 36, -10, 4, 0], [-15, 25, -43, 59, -5, 0], [40, 73, 0, 1, 1, -3], [-19, 72, 81, -2, -2, -1]],
+  [0.32, [0, 61, 38], [25, -4, 0], [61, 8, 4], [7, -3, 0],
+    [12, 7, 36, -10, 4, 0], [-14, 23, -13, 56, -4, 0], [39, 61, 23, 1, 1, -3], [-18, 76, 102, -2, -2, -1]],
+  [0.55, [0, 69, 66], [19, 0, 0], [48, 4, 3], [4, -1, 0],
+    [12, 10, 37, 6, 4, 0], [-13, 35, 37, 61, -3, 0], [33, 58, 78, 1, 0, -3], [-20, 75, 110, -2, -2, -2]],
+  [0.8, [0, 79, 96], [13, 5, 0], [40, -7, 1], [1, 0, 0],
+    [12, 19, 43, 40, 3, 0], [-12, 43, 104, 44, -2, 0], [27, 85, 135, 2, -2, -2], [-26, 69, 101, -1, 0, -3]],
+  [1, [0, 83, 120], [9, 10, 0], [36, -14, 0], [0, 0, 0],
+    [12, 34, 56, 62, 2, 0], [-12, 28, 156, 9, -2, 0], [21, 100, 167, 2, -2, -2], [-30, 90, 90, -1, 0, -3]],
 ];
 
 // A steep drop with little forward momentum. Both knees open to let the chest

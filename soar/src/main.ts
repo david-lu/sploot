@@ -673,6 +673,7 @@ const SKY_KNOBS: Record<Exclude<keyof Look, 'hazeProfile'>, string> = {
   lightSkyBlend: 'Light sky blend', shadowByHeight: 'World height gradient',
   haze: 'Haze', hazeShadows: 'Haze in shadows', glare: 'Sun glare',
   glareBloom: 'Glare bloom', glareWash: 'Glare wash-out', glareGhosts: 'Lens ghosts',
+  cloudTextureStrength: 'Texture strength', cloudTextureSize: 'Texture size',
   cloudSharp: 'Screen resolution', cloudStrokes: 'Brush strokes', cloudStrokeSoft: 'Stroke softness',
   cloudColLit: 'Cloud light', cloudColMid: 'Cloud half-tone', cloudColShade: 'Cloud shadow',
   cloudColDeep: 'Cloud deep shadow', cloudBands: 'Shadow bands', cloudEdgeSoft: 'Edge softness',
@@ -765,6 +766,8 @@ function applyOptions() {
   picture.setCloudHaze(options);
   picture.clouds.shadowLight = sun;
   picture.clouds.setEdgeSoftness(options.cloudEdgeSoft);
+  picture.clouds.textureStrength = options.cloudTextureStrength;
+  picture.clouds.textureScale = options.cloudTextureSize;
   picture.clouds.strokes = options.cloudStrokes; picture.clouds.strokeSoft = options.cloudStrokeSoft; picture.clouds.bands = options.cloudBands;
   picture.clouds.customColours = true;
   [options.cloudColDeep, options.cloudColShade, options.cloudColMid, options.cloudColLit].forEach((c, n) => picture.clouds.custom[n].set(c));
@@ -945,6 +948,18 @@ let mouseLook: HTMLInputElement;
   syncLightPanel = lightPanel(panel, options, applyOptions);
   const showHaze = hazePanel(panel, options, applyOptions);
   const clouds = panel.section('Clouds');
+  panel.slider(clouds, {
+    label: SKY_KNOBS.cloudTextureStrength, value: options.cloudTextureStrength,
+    min: 0, max: 200, step: 1, scale: 100, suffix: '%',
+    tip: 'Control the brushwork where cloud colours meet. Choose 0% for smooth shapes, 100% for the preset or up to 200% for bolder edges.',
+    set: (v) => { options.cloudTextureStrength = v; applyOptions(); },
+  });
+  panel.slider(clouds, {
+    label: SKY_KNOBS.cloudTextureSize, value: options.cloudTextureSize,
+    min: 25, max: 400, step: 1, scale: 100, suffix: '%',
+    tip: 'Make brush marks finer or larger where cloud colours meet. At 100% they use the preset size.',
+    set: (v) => { options.cloudTextureSize = v; applyOptions(); },
+  });
   panel.toggle(clouds, {
     label: SKY_KNOBS.cloudSpecularOn, value: options.cloudSpecularOn,
     tip: 'Add a soft sheen that moves over sunlit folds as you fly. It follows Cloud light and fades at sunset.',
@@ -962,7 +977,7 @@ let mouseLook: HTMLInputElement;
   });
   // (takram's volumetric clouds, shaped by soar's own: the caps over the updrafts, the heaps, the sea below.)
   panel.toggle(clouds, { label: SKY_KNOBS.cloudSharp, tip: 'The clouds drawn at the screen\'s own resolution, not the page\'s: on a sharp (Retina) screen twice as fine each way, so their edges against the sky aren\'t blocky. Slower: up to four times the clouds\' work', value: options.cloudSharp, set: (v) => { options.cloudSharp = v; applyOptions(); } });
-  panel.number(clouds, { label: SKY_KNOBS.cloudStrokes, tip: 'Width of the bristle marks where two cloud colours meet. Zero turns them off.', value: options.cloudStrokes, min: 0, max: 24, step: 0.5, reset: CLEAR.cloudStrokes, format: (v) => (v < 0.5 ? 'off' : `${v.toFixed(1)} px`), parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v : (/off/i.test(t) ? 0 : undefined); }, set: (v) => { options.cloudStrokes = v; applyOptions(); } });
+  panel.number(clouds, { label: SKY_KNOBS.cloudStrokes, tip: 'Width of the bristle marks at 100% texture size. Zero turns them off.', value: options.cloudStrokes, min: 0, max: 24, step: 0.5, reset: CLEAR.cloudStrokes, format: (v) => (v < 0.5 ? 'off' : `${v.toFixed(1)} px`), parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v : (/off/i.test(t) ? 0 : undefined); }, set: (v) => { options.cloudStrokes = v; applyOptions(); } });
   panel.number(clouds, { label: SKY_KNOBS.cloudStrokeSoft, tip: 'How far the strokes\' edges melt into what\'s under them, as wet paint does. 0: each stroke cut out crisply', value: options.cloudStrokeSoft, min: 0, max: 2, step: 0.05, reset: 0.6, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudStrokeSoft = v; applyOptions(); } });
   panel.colour(clouds, { label: SKY_KNOBS.cloudColLit, tip: 'The clouds\' sunlit colour, as it comes out on the screen (before the haze). A look sets it, and it follows the sun\'s height until you change it', value: options.cloudColLit, set: (v) => { options.cloudColLit = v; applyOptions(); } });
   panel.colour(clouds, { label: SKY_KNOBS.cloudColMid, tip: 'The clouds\' light where it turns toward the shadow, and the lightest of the shadow\'s upper sides', value: options.cloudColMid, set: (v) => { options.cloudColMid = v; applyOptions(); } });
@@ -971,7 +986,7 @@ let mouseLook: HTMLInputElement;
   panel.number(clouds, { label: SKY_KNOBS.cloudBands, tip: 'The clouds\' shadow in this many flat tones, stepped from its deepest to its lightest as a cel painter would, the steps broken up by the strokes. 0: smooth', value: options.cloudBands, min: 0, max: 6, step: 1, reset: 0, format: (v) => (v < 0.5 ? 'smooth' : `${Math.round(v)}`), parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v : (/smooth/i.test(t) ? 0 : undefined); }, set: (v) => { options.cloudBands = v; applyOptions(); } });
   panel.number(clouds, { label: SKY_KNOBS.cloudEdgeSoft, tip: 'How soft each cloud\'s edge is: its rim fading out more gradually, and its outline blurred, about 10 pixels across at 100% (0: as crisp as the balls\' antialiasing makes it, which is a few hard steps)', value: options.cloudEdgeSoft, min: 0, max: 3, step: 0.05, reset: 0.6, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudEdgeSoft = v; applyOptions(); } });
   panel.number(clouds, { label: SKY_KNOBS.cloudBlend, tip: 'Where puffs overlap or cut into each other: lit as one smooth surface (the puffs’ blended field) rather than each its own ball, so the seams between them melt away. 0: every ball shaded on its own', value: options.cloudBlend, min: 0, max: 1, step: 0.05, reset: 0.85, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudBlend = v; applyOptions(); } });
-  panel.number(clouds, { label: SKY_KNOBS.cloudBillows, tip: 'Soft heaps rolled into a near cloud’s surface for the light to turn over, tens of metres across: without them the top of a cloud close below is one blank white (0: none). Forms in the light and half-tone, not a texture; far clouds are as they were', value: options.cloudBillows, min: 0, max: 2, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudBillows = v; applyOptions(); } });
+  panel.number(clouds, { label: SKY_KNOBS.cloudBillows, tip: 'Curl the boundary between light and shade on nearby clouds. Broad patches of colour stay smooth.', value: options.cloudBillows, min: 0, max: 2, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudBillows = v; applyOptions(); } });
   panel.number(clouds, { label: SKY_KNOBS.cloudLitNoise, tip: 'Break up the transitions from half-tone to light. Solid patches stay smooth.', value: options.cloudLitNoise, min: 0, max: 1, step: 0.05, reset: CLEAR.cloudLitNoise, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudLitNoise = v; applyOptions(); } });
   panel.toggle(clouds, { label: SKY_KNOBS.cloudLine, tip: 'A pencil line drawn along each cloud\'s silhouette, where a heap meets the sky or what\'s behind it, and along a nearer heap\'s edge over a farther: in the nearest cloud\'s own colour (darker, by Silhouette line darkness), its width wandering as a hand\'s does, broken by the paper\'s grain', value: options.cloudLine, set: (v) => { options.cloudLine = v; applyOptions(); } });
   panel.number(clouds, { label: SKY_KNOBS.cloudOutlineWidth, tip: 'How thick the pencil line along the clouds\' silhouette is (page pixels)', value: options.cloudOutlineWidth, min: 0.5, max: 8, step: 0.1, reset: 2, format: (v) => `${v.toFixed(1)} px`, set: (v) => { options.cloudOutlineWidth = v; applyOptions(); } });
@@ -980,9 +995,9 @@ let mouseLook: HTMLInputElement;
   panel.number(clouds, { label: SKY_KNOBS.cloudOutlineGrain, tip: 'How much the paper\'s grain breaks the silhouette line (sploot\'s charcoal grain; 0: an even line)', value: options.cloudOutlineGrain, min: 0, max: 1, step: 0.05, reset: 0.5, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudOutlineGrain = v; applyOptions(); } });
   panel.toggle(clouds, { label: SKY_KNOBS.cloudRough, tip: 'Ghibli style: each cloud\'s outline as monet\'s character\'s is: cut hard instead of faded, broken by dry-brush gaps where it turns edge-on, and bitten into in notches a few pixels deep', value: options.cloudRough, set: (v) => { options.cloudRough = v; applyOptions(); } });
   panel.number(clouds, { label: SKY_KNOBS.cloudRoughAmount, tip: 'How rough the clouds\' edges are cut (100%: as tuned)', value: options.cloudRoughAmount, min: 0, max: 2, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudRoughAmount = v; applyOptions(); } });
-  panel.toggle(clouds, { label: SKY_KNOBS.cloudBrush, tip: 'Ghibli style: the clouds\' dark into shadow, and shadow into light, dragged on in brush streaks along sploot\'s charcoal grain (as monet\'s rough changes are), soft-edged as Brush softness says, instead of a smooth gradient', value: options.cloudBrush, set: (v) => { options.cloudBrush = v; applyOptions(); } });
-  panel.number(clouds, { label: SKY_KNOBS.cloudBrushAmount, tip: 'How wide a band the brushed change between shadow and light is dragged across (100%: as tuned)', value: options.cloudBrushAmount, min: 0, max: 2, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudBrushAmount = v; applyOptions(); } });
-  panel.number(clouds, { label: SKY_KNOBS.cloudBrushSoft, tip: 'How soft each brushed streak\'s edge is: 0, hard (each pixel shadow or light, posterized); 100%, soft as a wet brush, the tones blended along the grain; 200%, the streaks melting into the plain blend', value: options.cloudBrushSoft, min: 0, max: 2, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudBrushSoft = v; applyOptions(); } });
+  panel.toggle(clouds, { label: SKY_KNOBS.cloudBrush, tip: 'Pull neighbouring cloud colours across their boundary with a charcoal brush.', value: options.cloudBrush, set: (v) => { options.cloudBrush = v; applyOptions(); } });
+  panel.number(clouds, { label: SKY_KNOBS.cloudBrushAmount, tip: 'How far the brush pulls colour across a transition. Even at full width the strokes stay near the boundary.', value: options.cloudBrushAmount, min: 0, max: 2, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudBrushAmount = v; applyOptions(); } });
+  panel.number(clouds, { label: SKY_KNOBS.cloudBrushSoft, tip: 'Blend the edges of the light and half-tone. Lower values give a crisper transition.', value: options.cloudBrushSoft, min: 0, max: 2, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudBrushSoft = v; applyOptions(); } });
   panel.toggle(clouds, { label: SKY_KNOBS.cloudAO, tip: 'Ghibli style: ambient occlusion between the clouds, darker where other cloud crowds close round, in the crevices between billows and under overhanging heaps', value: options.cloudAO, set: (v) => { options.cloudAO = v; applyOptions(); } });
   panel.number(clouds, { label: SKY_KNOBS.cloudAOAmount, tip: 'How dark the occlusion between the clouds goes (100%: as tuned)', value: options.cloudAOAmount, min: 0, max: 2, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudAOAmount = v; applyOptions(); } });
   panel.toggle(clouds, { label: SKY_KNOBS.cloudBounce, tip: 'Lift shaded folds with sky colour and catch reflected light on the lower curves of the clouds.', value: options.cloudBounce, set: (v) => { options.cloudBounce = v; applyOptions(); } });
@@ -1410,12 +1425,11 @@ function listen() {
       sound.play('push', 0.75 + 0.25 * running);
       sound.play('jump', 0.6 + 0.6 * running, { delay: 0.03 });
     }
-    // Landing: her footsteps, both feet (harder the harder she comes in), and a roll across the roof where she takes one.
+    // On a run-out the stride below supplies the second footfall.
     if (mode === 'ground' && (heard.mode === 'flying' || heard.mode === 'air')) {
       const hard = Math.min(1, 0.4 + (flyer.landSpeed + flyer.landDrop) / 35);
-      // (Her footstep, both feet just apart, louder and lower the harder she comes in.)
       sound.play('step', 1.2 + 0.8 * hard, { rate: 0.92 - 0.1 * hard });
-      sound.play('step', 1 + 0.7 * hard, { rate: 0.9 - 0.1 * hard, delay: 0.022 + Math.random() * 0.015 });
+      if (flyer.landing !== 'run') sound.play('step', 1 + 0.7 * hard, { rate: 0.9 - 0.1 * hard, delay: 0.022 + Math.random() * 0.015 });
       if (flyer.landing === 'roll') sound.play('roll', 1, { delay: 0.055 });
       // The palm hits a beat after her foot.
       if (flyer.landing === 'fourpoint' || (heard.mode === 'flying' && flyer.landing === 'soft')) {

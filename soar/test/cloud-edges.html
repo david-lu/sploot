@@ -373,24 +373,26 @@
   BRUSHWORK.value = 1;
   const brushed = puffFrame(1400);
   BRUSHWORK.value = originalBrushwork;
-  function brushChange(pixels) {
-    let flat = 0, edge = 0, flats = 0, edges = 0;
+  function brushChange(pixels, reference = smooth, radius = 2) {
+    let flat = 0, edge = 0, flats = 0, edges = 0, leaks = 0;
+    const offsets = [];
+    for (let r = 2; r <= radius; r += 2) offsets.push(-4 * r, 4 * r, -4 * r * width, 4 * r * width);
     for (let y = 24; y < 152; y++) for (let x = 88; x < 168; x++) {
       const i = 4 * (y * width + x);
       let span = 0, change = 0;
       for (let k = i; k < i + 3; k++) {
-        change += Math.abs(pixels[k] - smooth[k]) / 3;
-        for (const offset of [-8, 8, -8 * width, 8 * width]) {
-          span = Math.max(span, Math.abs(smooth[k + offset] - smooth[k]));
+        change += Math.abs(pixels[k] - reference[k]) / 3;
+        for (const offset of offsets) {
+          span = Math.max(span, Math.abs(reference[k + offset] - reference[k]));
         }
       }
-      if (span <= 2) { flat += change; flats++; }
+      if (span <= 2) { flat += change; flats++; if (change > 1) leaks++; }
       if (span >= 10) { edge += change; edges++; }
     }
-    return [flat / flats, edge / edges];
+    return { flat: flat / flats, edge: edge / edges, flats, edges, leaks };
   }
   function checkBrush(label, pixels, maxFlat = 0.15, minEdge = 0.2) {
-    const [flat, edge] = brushChange(pixels);
+    const { flat, edge } = brushChange(pixels);
     const pass = flat < maxFlat && edge > minEdge && edge > flat * 4;
     output.textContent += `${label}  ${pass ? 'PASS' : 'FAIL'}  smooth areas ${flat.toFixed(3)}, transitions ${edge.toFixed(3)}\n`;
   }
@@ -475,8 +477,8 @@
   const fold = brightnessAt(day, 20), crown = brightnessAt(day, 128);
   const bankOK = Math.abs(neutral) < 4 && fold > 180 && crown > fold + 20 && gl.getError() === gl.NO_ERROR;
   output.textContent += `low cloud shade  ${bankOK ? 'PASS' : 'FAIL'}  neutral red minus blue ${neutral.toFixed(1)}, fold ${fold.toFixed(1)}, crown ${crown.toFixed(1)}\n`;
-  // This close the smallest tufts are visible. Check that they move with
-  // the bank and that toggling Billows restores the same paint.
+  // The curls along the transition should move with the bank. Toggling
+  // Billows should restore the same paint.
   camera.setViewOffset(width, height, 1, 0, width, height);
   const drift = differences(day, bankFrame(), 1, 3);
   camera.clearViewOffset();
@@ -618,12 +620,23 @@
     && partial > neutralHaze + 5 && partial < sunward - 5
     && Math.abs(sunward - puffSunward) < 3 && Math.abs(opposite - puffOpposite) < 3 && gl.getError() === gl.NO_ERROR;
   output.textContent += `sky colour in haze  ${alignedHaze ? 'PASS' : 'FAIL'}  wall and cloud toward and away from sun ${[sunward, puffSunward, opposite, puffOpposite].map(Math.round)}, neutral and half ${[neutralHaze, partial].map(Math.round)}\n`;
+  // Opaque distance haze over a cloud should carry the directional sky
+  // colour without picking up the visible sky's brush pattern.
+  BRUSHWORK.value = 0;
+  const clearAir = bankFrame();
+  BRUSHWORK.value = 1;
+  const washedAir = bankFrame();
+  BRUSHWORK.value = originalBrushwork;
+  const airChanges = differences(clearAir, washedAir, 0, 1);
+  output.textContent += `sky brush through haze  ${airChanges === 0 ? 'PASS' : 'FAIL'}  ${airChanges} changed pixels\n`;
   // Keep one fold and its viewing distance fixed. Swing the sun across
   // the puff at the preset's elevation to put the same patch in shade.
   scene.remove(rig);
   camera.position.set(2420, 0, 260);
   camera.quaternion.identity();
   picture.playerAt(...camera.position.toArray(), false);
+  // Keep the silhouette line smooth while comparing interior paint.
+  picture.clouds.outline(2, 0, 0, 1);
   for (const [name, preset] of Object.entries(SKIES)) {
     picture.painted.setColours(preset, preset.skySingle);
     picture.setLightAndShade(preset);
@@ -636,19 +649,68 @@
     picture.setHazeProfile(preset.hazeProfile);
     picture.setCloudHaze(preset);
     picture.clouds.setShadowHaze(preset.hazeShadows);
-    picture.clouds.setBillows(preset.cloudBillows);
-    picture.clouds.dryLight = preset.cloudDryLight;
+    picture.clouds.setLook({ density: preset.cloudDensity });
+    picture.clouds.setPuffBlend(preset.cloudBlend);
+    picture.clouds.textureStrength = preset.cloudTextureStrength;
+    picture.clouds.textureScale = preset.cloudTextureSize;
     picture.clouds.specular = preset.cloudSpecularOn ? preset.cloudSpecular : 0;
-    picture.clouds.paint(0, preset.cloudBrushAmount, preset.cloudAOAmount, preset.cloudBrushSoft,
-      preset.cloudBounceAmount, preset.cloudBounceTexture);
+    // Hold the sky brush fixed in the sliver of sky above the fold.
+    BRUSHWORK.value = preset.brushwork;
+    function texture(look) {
+      picture.clouds.setBillows(look?.cloudBillows ?? 0);
+      picture.clouds.setLitNoise(look?.cloudLitNoise ?? 0);
+      picture.clouds.dryLight = look?.cloudDryLight ?? 0;
+      picture.clouds.strokes = look?.cloudStrokes ?? 0;
+      picture.clouds.paint(0, look?.cloudBrushAmount ?? 0, preset.cloudAOAmount, preset.cloudBrushSoft,
+        preset.cloudBounceAmount, look?.cloudBounceTexture ?? 0);
+    }
+    texture(preset);
     [preset.cloudColDeep, preset.cloudColShade, preset.cloudColMid, preset.cloudColLit].forEach((c, i) => picture.clouds.custom[i].set(c));
     const angle = THREE.MathUtils.degToRad(preset.sunHeight);
-    const values = [-1, 1].map(side => {
+    const frames = [-1, 1].map(side => {
       sun.position.set(side * Math.cos(angle), Math.sin(angle), 0);
       picture.light(sun, sky, 20);
       picture.clouds.setBounceColour(picture.screenColour(new THREE.Color(preset.cloudBounceColour), new THREE.Color()));
-      return brightnessAt(bankFrame(), 92, undefined, 156);
+      return bankFrame();
     });
+    const values = frames.map(frame => brightnessAt(frame, 92, undefined, 156));
+    // At close range even the default Billows and wash used to texture the
+    // entire fold. Classify the interior with ALL texture sources disabled,
+    // keeping the palette, lighting, bounce and both haze layers identical.
+    texture(null);
+    const clean = bankFrame();
+    const normal = brushChange(frames[1], clean, 6);
+    // Keep the camera still. Resizing the brush should repaint the same
+    // colour breaks and restoring its scale should reproduce the first frame.
+    texture(preset);
+    picture.clouds.textureScale = 0.25;
+    const fine = bankFrame();
+    picture.clouds.textureScale = 4;
+    const broad = bankFrame();
+    picture.clouds.textureScale = preset.cloudTextureSize;
+    const resized = differences(fine, broad, 0, 1);
+    const reset = differences(frames[1], bankFrame(), 0, 1);
+    const sizes = [fine, broad].map(frame => brushChange(frame, clean, 6));
+    const scales = resized > 20 && reset === 0 && sizes.every(v => v.leaks === 0 && v.edge > 0.05);
+    output.textContent += `${name} texture size  ${scales ? 'PASS' : 'FAIL'}  25% vs 400% changed ${resized} pixels, interior changes ${sizes.map(v => v.leaks).join('/')}, reset ${reset}\n`;
+    // Strength should intensify the existing breaks without changing the fills.
+    picture.clouds.textureStrength = 0.5;
+    const half = brushChange(bankFrame(), clean, 6);
+    picture.clouds.textureStrength = 2;
+    const bold = brushChange(bankFrame(), clean, 6);
+    texture({ cloudBrushAmount: 2, cloudBillows: 2, cloudBounceTexture: 1,
+      cloudLitNoise: 1, cloudDryLight: 1, cloudStrokes: 24 });
+    const strong = [0.25, 1, 4].map(size => {
+      picture.clouds.textureScale = size;
+      return brushChange(bankFrame(), clean, 6);
+    });
+    picture.clouds.textureStrength = 0;
+    const muted = brushChange(bankFrame(), clean, 6);
+    const levels = [muted, half, normal, bold];
+    const confined = normal.flats > 100 && normal.edges > 100 && levels.every(v => v.leaks === 0)
+      && strong.every(v => v.leaks === 0 && v.edge > 0.05) && gl.getError() === gl.NO_ERROR;
+    const adjusts = muted.edge < 0.01 && half.edge > 0.05 && normal.edge > half.edge && bold.edge > normal.edge;
+    output.textContent += `${name} boundary paint  ${confined && adjusts ? 'PASS' : 'FAIL'}  interior changes ${normal.leaks}/${Math.max(...strong.map(v => v.leaks))} of ${normal.flats}, edges at 0/50/100/200% ${levels.map(v => v.edge.toFixed(2)).join('/')}\n`;
     const ordered = values[0] < values[1] && gl.getError() === gl.NO_ERROR;
     output.textContent += `${name} cloud fold, shade and light  ${ordered ? 'PASS' : 'FAIL'}  ${values.map(v => v.toFixed(1))}\n`;
   }

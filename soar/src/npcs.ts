@@ -18,7 +18,7 @@
  * Some of them carry a launcher instead (every fourth: `kind` 'rocket'). One of
  * those locks on for longer (its beam orange), then fires a missile, only ever
  * one of its own in the air at a time. A missile chases her for a few seconds,
- * then loses her and flies straight on. A hard turn can make it overshoot,
+ * then loses her and carries on at its last turn rate. A hard turn can make it overshoot,
  * and anything solid it meets on the way (a wall, a roof,
  * the ground) sets it off. It goes off on her too, or near her, and the blast
  * reaches a few metres. Once its own has gone off, the soldier can lock on
@@ -154,8 +154,8 @@ export const backingUp = (g: Gunner) => g.sees && g.speed === BACK_OFF;
 export const facingYaw = (g: Gunner) => g.yaw + (backingUp(g) ? Math.PI : 0);
 
 export interface Bolt { pos: Vec3; vel: Vec3; life: number }
-/** A missile: where it is, how it's going, how long (s) it's flown, and whose it is. */
-export interface Missile { pos: Vec3; vel: Vec3; age: number; owner: Gunner }
+/** The turn vector is the angular velocity of the flight direction in world space (rad/s). */
+export interface Missile { pos: Vec3; vel: Vec3; turn: Vec3; age: number; owner: Gunner }
 /**
  * A missile going off: where, whether it was on her, and what it does to her: the share of her health it costs
  * (0: out of reach) and the shove (m/s, away from it).
@@ -594,14 +594,14 @@ export class Gunners {
     const to = sub(this.aimAt(target), from), l = len(to) || 1;
     let dir: Vec3 = [to[0] / l, Math.max(to[1] / l, 0.3), to[2] / l];
     const dl = len(dir); dir = [dir[0] / dl, dir[1] / dl, dir[2] / dl];
-    g.missile = { pos: from, vel: [dir[0] * MISSILE_LAUNCH, dir[1] * MISSILE_LAUNCH, dir[2] * MISSILE_LAUNCH], age: 0, owner: g };
+    g.missile = { pos: from, vel: [dir[0] * MISSILE_LAUNCH, dir[1] * MISSILE_LAUNCH, dir[2] * MISSILE_LAUNCH], turn: [0, 0, 0], age: 0, owner: g };
     this.missiles.push(g.missile);
     this.launched++;
     g.since = 0; g.aim = 0; g.cool = MISSILE_RELOAD;
   }
 
   /**
-   * Once a missile loses her, it keeps the speed and direction it had. It can still meet her or hit a building
+   * Once a missile loses her, it keeps its speed and turn rate. It can still meet her or hit a building
    * before it runs out of fuel.
    */
   private flyMissiles(target: Target, fair: boolean, dt: number) {
@@ -628,14 +628,15 @@ export class Gunners {
         w = [w[0] - dir[0] * along, w[1] - dir[1] * along, w[2] - dir[2] * along];
         const wl = len(w), most = speed / MISSILE_RADIUS;
         if (wl > most) w = [(w[0] / wl) * most, (w[1] / wl) * most, (w[2] / wl) * most];
-        const a = len(w) * dt;
-        if (a > 1e-9) {
-          // (Turned by that much about that axis.)
-          const k = [w[0] / len(w), w[1] / len(w), w[2] / len(w)], c = Math.cos(a), sn = Math.sin(a);
-          const x: Vec3 = [k[1] * dir[2] - k[2] * dir[1], k[2] * dir[0] - k[0] * dir[2], k[0] * dir[1] - k[1] * dir[0]];
-          dir = [dir[0] * c + x[0] * sn, dir[1] * c + x[1] * sn, dir[2] * c + x[2] * sn];
-          const dl = len(dir) || 1; dir = [dir[0] / dl, dir[1] / dl, dir[2] / dl];
-        }
+        m.turn = w;
+      }
+      // Keep tracing the same arc when tracking stops updating the turn.
+      const w = m.turn, rate = len(w), a = rate * dt;
+      if (a > 1e-9) {
+        const k = [w[0] / rate, w[1] / rate, w[2] / rate], c = Math.cos(a), sn = Math.sin(a);
+        const x: Vec3 = [k[1] * dir[2] - k[2] * dir[1], k[2] * dir[0] - k[0] * dir[2], k[0] * dir[1] - k[1] * dir[0]];
+        dir = [dir[0] * c + x[0] * sn, dir[1] * c + x[1] * sn, dir[2] * c + x[2] * sn];
+        const dl = len(dir) || 1; dir = [dir[0] / dl, dir[1] / dl, dir[2] / dl];
       }
       m.vel = [dir[0] * speed, dir[1] * speed, dir[2] * speed];
       const from = m.pos, next: Vec3 = [from[0] + m.vel[0] * dt, from[1] + m.vel[1] * dt, from[2] + m.vel[2] * dt];

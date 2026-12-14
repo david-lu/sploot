@@ -456,11 +456,13 @@ function cloudsOver(seed: number, size: number, caps: { pos: Vec3; radius: numbe
     clouds.push({ min: [x - w / 2, base, z - d / 2], max: [x + w / 2, base + h, z + d / 2], shape });
   };
 
-  // A shared condensation level across each cap, just above the end of the current.
+  // Leave room for the rounded billows below each cap so the current
+  // still carries the rider to the cloud's edge.
   for (const { pos: [x, y, z], radius } of caps) {
     const span = radius * range(3.4, 6.7);
     const depth = span * range(0.5, 0.89), across = rnd() < 0.35;
-    cloud(x, y + 20, z, across ? depth : span, span * range(0.19, 0.51), across ? span : depth);
+    const height = span * range(0.19, 0.51);
+    cloud(x, y + 20 + 0.2 * height, z, across ? depth : span, height, across ? span : depth);
   }
 
   // Leave air between the taller cumulus. Some build up from the sea, others

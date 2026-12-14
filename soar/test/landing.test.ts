@@ -2,41 +2,46 @@ import { Euler, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
 import { useCharacter } from './character';
 import { CitySolid } from '../src/solid';
-import { Flyer, FLIGHT_CONTACT, LAND_FOLD_LEAD, LANDING_TIME } from '../src/flight';
+import { Flyer, FLIGHT_CONTACT, LANDING_TIME } from '../src/flight';
 import { DT, empty, flying, keys, run, wrap } from './helpers';
 
 const nessa = useCharacter();
 const joint = (name: string) => nessa.root.getObjectByName(name)!.getWorldPosition(new Vector3());
 
-function approach(speed: number, sink: number, brake = false) {
+function approach(speed: number, sink: number, brake = false, fps = 60) {
   const f = flying(empty, [0, 2.45, 0], [0, -sink, speed]);
   f.hip = nessa.hipHeight;
+  f.runSpeed = nessa.pace.run;
+  f.sprintSpeed = nessa.pace.sprint;
   f.landAssist = f.airBrake = brake ? 1 : 0;
   const input = keys({ brakeTrigger: brake });
-  // Start in an established glide, then advance the simulation at twice the render rate.
+  // Start in an established glide.
   for (let i = 0; i < 30; i++) nessa.update(f, 1 / 30);
   const advance = () => {
-    f.step(input, DT);
-    f.step(input, DT);
-    nessa.update(f, 2 * DT);
+    for (let i = 0; i < 120 / fps; i++) f.step(input, DT);
+    nessa.update(f, 1 / fps);
   };
   expect(joint('head').z - joint('hips').z).toBeGreaterThan(0.35);
   expect(nessa.state.suit).toBeCloseTo(1);
-  for (let i = 0; i < 90 && f.mode === 'flying'; i++) {
+  let lead = '', gathered = false;
+  for (let i = 0; i < 1.5 * fps && f.mode === 'flying'; i++) {
+    const lower = joint('footL').y < joint('footR').y ? 'L' : 'R';
     advance();
-    if (f.mode === 'flying' && f.contactIn > LAND_FOLD_LEAD) expect(nessa.state.land).toBe(0);
+    if (f.mode === 'flying' && f.contactIn > f.foldLead) expect(nessa.state.land).toBe(0);
+    if (nessa.state.land > 0 && !lead) lead = lower;
+    if (f.mode === 'flying' && nessa.state.land > 0.25 && nessa.state.land < 0.8) gathered = true;
   }
   expect(f.mode).toBe('ground');
   expect(f.flightLanding).toBe(true);
   expect(joint('head').y).toBeLessThan(1.15);
-  while (f.modeTime < 0.105) advance();
-  return { f, advance };
+  return { f, advance, lead, gathered };
 }
 
 describe('landing from horizontal flight', () => {
   it.each([false, true])('folds straight into the wide one-hand plant (brake %s)', (brake) => {
-    const { f, advance } = approach(18, 2, brake);
+    const { f, advance } = approach(7, 2, brake);
     expect(f.landing).toBe('soft');
+    while (f.modeTime < 0.105) advance();
     expect(nessa.state.suit).toBe(0);
     expect(joint('lowerLegR').y).toBeCloseTo(0.03, 2);
     expect(joint('handR').y).toBeLessThan(0.06);
@@ -48,8 +53,9 @@ describe('landing from horizontal flight', () => {
   });
 
   it('takes a steeper drop on both hands', () => {
-    const { f } = approach(9, 8);
+    const { f, advance } = approach(9, 8);
     expect(f.landing).toBe('fourpoint');
+    while (f.modeTime < 0.105) advance();
     for (const side of ['L', 'R']) expect(joint('hand' + side).y).toBeLessThan(0.06);
   });
 
@@ -63,11 +69,33 @@ describe('landing from horizontal flight', () => {
     expect(f.mode).toBe('flying');
   });
 
-  it('runs out a shallow approach and rolls through a fast one', () => {
-    const runOut = approach(43, 2);
-    expect(runOut.f.landing).toBe('run');
-    expect(runOut.f.busy).toBe(false);
-    expect(joint('footR').y).toBeGreaterThan(joint('footL').y + 0.1);
+  it.each([[18, true, 30], [18, false, 60], [43, false, 60]] as const)(
+    'plants the lower foot, compresses and steps through at %i m/s (brake %s, %i fps)', (speed, brake, fps) => {
+      const { f, advance, lead, gathered } = approach(speed, 2, brake, fps);
+      expect(f.landing).toBe('run');
+      expect(f.busy).toBe(false);
+      expect(gathered).toBe(true);
+      const trail = lead === 'L' ? 'R' : 'L';
+      const toe = () => joint('toe' + lead);
+      const plant = toe(), height = joint('hips').y;
+      expect(plant.y).toBeLessThan(0.04);
+      expect(plant.z).toBeGreaterThan(f.pos[2] + 0.22);
+      while (f.modeTime < 0.05) {
+        advance();
+        expect(toe().distanceTo(plant)).toBeLessThan(0.07);
+      }
+      expect(joint('hips').y).toBeLessThan(height - 0.04);
+      expect(joint('foot' + trail).y).toBeGreaterThan(joint('foot' + lead).y + 0.1);
+      while (f.modeTime < LANDING_TIME.run) advance();
+      expect(nessa.state.land).toBe(0);
+      expect(nessa.state.run + nessa.state.sprint).toBeGreaterThan(0.95);
+      expect(joint('foot' + trail).z).toBeGreaterThan(joint('foot' + lead).z + 0.5);
+      while (f.modeTime < 0.38 && joint('toe' + trail).y > 0.055) advance();
+      expect(joint('toe' + trail).y).toBeLessThan(0.055);
+      expect(toe().y).toBeGreaterThan(0.2);
+    });
+
+  it('rolls through a fast approach and comes up running', () => {
     const { f, advance } = approach(60, 6);
     expect(f.landing).toBe('roll');
     while (f.modeTime < 0.21) advance();
@@ -75,6 +103,31 @@ describe('landing from horizontal flight', () => {
     while (f.modeTime < LANDING_TIME.roll + 0.03) advance();
     expect(f.busy).toBe(false);
     expect(nessa.state.roll).toBe(0);
+    expect(nessa.state.run + nessa.state.sprint).toBeGreaterThan(0.95);
+  });
+
+  it('prepares for a roll when a shallow approach will steepen before impact', () => {
+    const f = flying(empty, [0, 2.45, 0], [0, -6, 21]);
+    const predicted = new Set<string>();
+    run(f, 1, keys(), g => {
+      if (Number.isFinite(g.contactIn)) predicted.add(g.landAs);
+      return g.mode !== 'flying';
+    });
+    expect(f.landing).toBe('roll');
+    expect([...predicted]).toEqual(['roll']);
+  });
+
+  it('stays upright after a roof appears too late to reach for it in flight', () => {
+    const f = flying(empty, [0, FLIGHT_CONTACT + 0.006, 0], [0, -2, 30]);
+    f.hip = nessa.hipHeight;
+    for (let i = 0; i < 30; i++) nessa.update(f, 1 / 30);
+    for (let i = 0; i < 20; i++) {
+      run(f, 2 * DT);
+      nessa.update(f, 2 * DT);
+      if (f.modeTime > 0.13) expect(joint('head').y).toBeGreaterThan(1.05);
+    }
+    expect(f.landing).toBe('run');
+    expect(nessa.state.suit).toBe(0);
   });
 
   it('keeps flying over a low pass and clears the landing on respawn', () => {
