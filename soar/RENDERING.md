@@ -31,7 +31,9 @@ explain the observations. The formulas, limits and controls are Soar’s choices
    reflected fill, occlusion and specular reflection. Local and distant shadows
    borrow hue from the cloud shadow and deep shadow swatches in a 65/35 mix.
    Normalizing that mixture to unit luminance keeps the material’s value.
-   Actor and cloud shadows follow. The physical atmosphere sets aerial brightness and sky.
+   The material combines character and building coverage before applying the shadow
+   strength. A single watercolour wash breaks up the transition, leaving solid shade
+   and sunlit paint smooth. Cloud cover follows. The physical atmosphere sets aerial brightness and sky.
 3. [Cloud compositing](src/cloudvol.ts) evaluates a separate sightline to
    each visible wall, puff and bank. [Cloud-top mist](src/cloudHaze.ts)
    integrates only the portion above the bank and below the ceiling.

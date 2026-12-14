@@ -265,6 +265,7 @@ describe('the rooftop soldiers', () => {
 
   it('keeps a retreating soldier facing the player as it switches from a stand-in to a rig', () => {
     const crew = new Gunners(roof), g = crew.gunners[0];
+    g.detection = 1;
     g.look = 0;
     crew.step({ pos: [0, 41, -3], vel: [0, 0, 0], mode: 'ground' }, DT);
     expect(g.speed).toBe(BACK_OFF);

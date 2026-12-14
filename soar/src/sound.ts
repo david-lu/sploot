@@ -11,7 +11,7 @@
 
 import type { Mode } from './flight';
 
-export type Cue = 'jump' | 'push' | 'step' | 'land' | 'roll' | 'crash' | 'bump' | 'slam' | 'concrete' | 'shot' | 'whiz' | 'hurt' | 'swing' | 'hit' | 'launch' | 'boom';
+export type Cue = 'jump' | 'push' | 'step' | 'land' | 'roll' | 'crash' | 'bump' | 'slam' | 'concrete' | 'shot' | 'whiz' | 'hurt' | 'swing' | 'hit' | 'launch' | 'boom' | 'loot';
 const LOOPS = ['bed', 'rush', 'roar'] as const;
 type Loop = typeof LOOPS[number];
 
@@ -34,7 +34,7 @@ const TAKE_FILES: Partial<Record<Cue, string[]>> = {
 
 /** The primary sound of each event. */
 const LEVEL: Record<Cue, number> = {
-  jump: 0.18, push: 0.2, step: 0.55,
+  jump: 0.18, push: 0.2, step: 0.55, loot: 0.23,
   land: 0.75, roll: 0.24, crash: 0.8, bump: 0.46, slam: 0.72, concrete: 0.5,
   shot: 0.6, whiz: 0.86, hurt: 0.73, swing: 0.55, hit: 0.8, launch: 0.55, boom: 0.92,
 };
@@ -356,6 +356,17 @@ function footfall(d: Float32Array, rate: number, r: () => number, at: number, lo
 function synth(ctx: AudioContext, name: Cue | Loop, take: number): AudioBuffer {
   const seed = name.length * 977 + take * 131 + name.charCodeAt(0);
   switch (name) {
+    case 'loot': return make(ctx, 0.85, seed, (d, rate, r) => {
+      // Latch click, then two notes as the core rises.
+      for (let i = 0; i < d.length; i++) {
+        const t = i / rate;
+        d[i] = (2 * r() - 1) * Math.exp(-120 * t);
+        for (const [start, hz] of [[0.16, 660], [0.29, 990]]) {
+          const u = t - start;
+          if (u > 0) d[i] += Math.sin(2 * Math.PI * hz * u) * Math.exp(-9 * u);
+        }
+      }
+    });
     case 'bed': return windLoop(ctx, 4, 140, 0.35);
     case 'rush': return windLoop(ctx, 3, 480, 0.15);
     case 'roar': return windLoop(ctx, 9, 260, 0.2, true);

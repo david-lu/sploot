@@ -4,9 +4,14 @@ import { HOUR_KEYS, cloudColoursAt, hourColours, pigments, skyColoursAt } from '
 import * as legacy from './legacyLooks';
 import * as v3 from './looksV3';
 import { SKY_COLOURS, SUN_DEFAULTS } from './paintsky';
-import { LIGHT_AND_SHADE } from './shadowColour';
+import { LIGHT_AND_SHADE, SHADOW_BRUSH } from './shadowColour';
 
 export { CLOUD_KEYS, HOUR_KEYS } from './lookColours';
+
+const WATERCOLOUR = {
+  cloudWatercolour: true, cloudEdgeWash: 1, cloudBleed: 0.07, cloudBleedJitter: 0.55, cloudFoldWash: 0.58,
+  cloudEdgeTextureSize: 1.12, cloudEdgeSizeJitter: 1, cloudEdgeBlur: 0.12, cloudEdgeBlurJitter: 0.36, cloudWashVariation: 0.86,
+};
 
 // Keep the near flight path clear. Use the curve for depth across the city
 // and the bank layer for the air around its lower storeys. Cloud brushwork
@@ -22,10 +27,11 @@ const BASE = {
   shadowByHeight: true, skySingle: false, cloudHazeOn: true, skyHazeMix: 1,
   arrows: false, wispDraw: 2500, cloudBlend: 0.85, cloudBillows: 1, cloudLitNoise: 0,
   cloudTextureStrength: 1, cloudTextureSize: 1,
-  cloudStrokes: 0, cloudStrokeSoft: 0.6, cloudBands: 0, cloudEdgeSoft: 0.5, cloudDryLight: 0,
+  ...WATERCOLOUR, ...SHADOW_BRUSH,
+  cloudStrokes: 0, cloudStrokeSoft: 0.6, cloudBands: 0, cloudEdgeSoft: 0.5, cloudDryLight: 0.32,
   cloudSpecularOn: false, cloudSpecular: 0.22,
   cloudLine: true, cloudOutlineWidth: 1.6, cloudOutlineByDist: 0.7, cloudLineDark: 0, cloudOutlineGrain: 0.35,
-  cloudRough: false, cloudRoughAmount: 0.35, cloudBrush: true, cloudBrushAmount: 0.35, cloudBrushSoft: 1.45,
+  cloudBrush: true, cloudBrushAmount: 0.35, cloudBrushSoft: 1.45,
   cloudAO: true, cloudAOAmount: 0.55, cloudBounce: true, cloudBounceAmount: 0.9, cloudBounceTexture: 0,
 };
 
@@ -82,7 +88,7 @@ export const SKIES: Record<string, Look> = {
     skyZenith: '#376e82', skyMid: '#83bbb8', skyHorizon: '#e8e6cc', skyGlow: '#fff5d1', skyAnti: '#a2d4d3', skySun: '#fffceb',
     sunlightColour: '#ffe5b2', sunlightMix: 0.53, ambientBounceColour: '#a1d3ef', ambientBounceMix: 0.64,
     sunIntensity: 0.96, distantSunlight: 1.1, buildingSpecular: 0.28, skyFill: 2.85, lightSoftness: 0.73,
-    shadowStrength: 0.85, cloudShadowStrength: 0.28, cloudShadeMix: 0.55, shadowEven: 0.75, localShadowDepth: 0.34,
+    shadowStrength: 0.91, cloudShadowStrength: 0.28, cloudShadeMix: 0.55, shadowEven: 0.75, localShadowDepth: 0.34,
     localShadowStart: 80, localShadowFade: 1800, localShadowOpacity: 0.94, lightSkyBlend: 0.36, lightSkyFade: 800,
     skyShadowDarkenFactor: 0.29, skyShadowContrast: 0.44, skyShadowFill: 0.68,
     buildingTint: '#eee9de', buildingLight: 1.4, buildingSat: 0.35, gradeContrast: 1.05, gradeSat: 1.02,
@@ -212,7 +218,7 @@ export const SKIES: Record<string, Look> = {
     cloudHazeHeight: 240, cloudHazeFalloff: 0.76, cloudHazeNear: 120, cloudHazeFar: 1050,
     cloudHazeNearStrength: 0.03, cloudHazeFarStrength: 0.5, cloudHazeTint: '#99d6db', cloudHazeTintAmount: 0.86,
     edgeSketch: 1.15, edgeReach: 340, washWidth: 0.7, washStrength: 1, brushwork: 0.85, paintFilter: 1.5,
-    cloudDensity: 1.14, cloudBlend: 0.74, cloudBillows: 1.1, cloudDryLight: 0.32,
+    cloudDensity: 1.14, cloudBlend: 0.74, cloudBillows: 1.1,
     cloudOutlineWidth: 1.4, cloudEdgeSoft: 0.3, cloudBrushSoft: 1.1, cloudAOAmount: 0.58,
     ...pigments('#547f9f', '#9ccddb', '#e0f0df', '#fffcd6', '#a4ebd6'),
   },
@@ -230,7 +236,7 @@ export const SKIES: Record<string, Look> = {
       [2950, 0.44, '#ffb58e', 0.6], [5350, 0.74, '#ffda9e', 0.62, 1]),
     cloudHazeHeight: 320, cloudHazeFalloff: 0.54, cloudHazeNear: 95, cloudHazeFar: 810,
     cloudHazeNearStrength: 0.05, cloudHazeFarStrength: 0.53, cloudHazeTint: '#efb593', cloudHazeTintAmount: 0.76,
-    brushwork: 0.8, washWidth: 0.8, cloudDensity: 1.15, cloudDryLight: 0.42,
+    brushwork: 0.8, washWidth: 0.8, cloudDensity: 1.15,
     cloudBillows: 1.05, cloudEdgeSoft: 0.35, cloudBrushSoft: 1.15,
     cloudAOAmount: 0.6, cloudBounceAmount: 0.83,
     ...pigments('#645082', '#b08ba7', '#ffbc7a', '#fff1b1', '#ffc079'),
@@ -267,6 +273,10 @@ const replacements: Record<string, string> = {
 };
 
 // Compare the entire saved look, including its curve and painted swatches.
+const previousWashes = [
+  { cloudEdgeWash: 0.61, cloudBleed: 0.17, cloudBleedJitter: 1 },
+  { cloudEdgeWash: 0.9, cloudBleed: 0.65, cloudBleedJitter: 0.9 },
+];
 const previousClearDay = {
   ambientBounceColour: '#96c5fa', ambientBounceMix: 0.52, cloudShadeMix: 0.3, localShadowDepth: 0.48,
 };
@@ -281,7 +291,10 @@ const previousLighting: Record<string, Partial<Look> | Partial<Look>[]> = {
     { ...earlierClearDay, cloudShadeMix: 0.74, localShadowDepth: 0.22, localShadowStart: 100, localShadowFade: 2600, hazeLiftLimit: 0.07 },
   ],
   'First light': { ambientBounceMix: 0.72, cloudShadeMix: 0.69, localShadowDepth: 0.22, lightSkyBlend: 0.1, lightSkyFade: 1480, skyShadowFill: 0.82, hazeLiftLimit: 0.06 },
-  'Morning mist': { hazeLiftLimit: 0.07, skyShadowFill: 0.86, localShadowDepth: 0.21, hazeShadows: 1.2, lightSkyBlend: 0.16, distantSunlight: 0.85 },
+  'Morning mist': [
+    { shadowStrength: 0.85 },
+    { shadowStrength: 0.85, hazeLiftLimit: 0.07, skyShadowFill: 0.86, localShadowDepth: 0.21, hazeShadows: 1.2, lightSkyBlend: 0.16, distantSunlight: 0.85 },
+  ],
   'Storm light': { ambientBounceMix: 0.72, localShadowDepth: 0.32, skyShadowFill: 0.93, hazeLiftLimit: 0.08 },
   'Golden hour': { ambientBounceMix: 0.68, localShadowDepth: 0.26, skyShadowFill: 0.78, hazeLiftLimit: 0.06 },
   'Last embers': { ambientBounceMix: 0.75, localShadowDepth: 0.28, skyShadowFill: 0.96, skyShadowDarkenFactor: 0.16, hazeLiftLimit: 0.08 },
@@ -297,13 +310,14 @@ export function upgradeLighting(saved: Record<string, unknown>) {
   saved.cloudTextureStrength ??= CLEAR.cloudTextureStrength;
   saved.cloudTextureSize ??= CLEAR.cloudTextureSize;
   const missingDistantSun = saved.distantSunlight == null;
+  const missingShadowBrush = saved.shadowBrush == null;
   // Older saves without a curve use their density slider. Do not inherit
   // the new Clear day curve when merging a custom look into fresh options.
   if (!current && saved.hazeProfile === undefined) saved.hazeProfile = null;
-  const defaults = { ...SUN_DEFAULTS, gardens: false, cloudDryLight: 0, cloudSpecularOn: false,
-    cloudSpecular: v3.CLEAR.cloudSpecular, ...CLOUD_HAZE, ...LIGHT_AND_SHADE };
+  const defaults = { ...SUN_DEFAULTS, gardens: false, cloudDryLight: current ? CLEAR.cloudDryLight : 0, cloudSpecularOn: false,
+    cloudSpecular: v3.CLEAR.cloudSpecular, ...CLOUD_HAZE, ...LIGHT_AND_SHADE, ...WATERCOLOUR };
   for (const key of Object.keys(defaults) as (keyof typeof defaults)[]) {
-    saved[key] ??= current && preset ? preset[key] : defaults[key];
+    saved[key] ??= current && preset ? SKIES[name][key] : defaults[key];
   }
   if (current || saved.cloudRev === 3) {
     if (name && SKY_COLOURS.some(k => saved[k] === undefined)) {
@@ -318,10 +332,22 @@ export function upgradeLighting(saved: Record<string, unknown>) {
       k === 'hazeProfile' ? (v == null ? curve == null : validHazeProfile(curve) && curve.enabled && sameHaze(curve, look.hazeProfile))
         : (k === 'distantSunlight' && missingDistantSun) || saved[k] === v);
     if (current) {
+      const cloudDryLight = name === 'Apricot sky' ? 0.42 : name === 'Wind garden' ? 0.32 : 0;
+      const matchesOldWash = (look: Look) => previousWashes.some(wash => matches({
+        ...look, ...wash, cloudDryLight, cloudFoldWash: 0.42, cloudEdgeTextureSize: 1, cloudEdgeSizeJitter: 0.55,
+      }));
+      if (matchesOldWash(SKIES[name])) {
+        Object.assign(saved, WATERCOLOUR, { cloudDryLight: SKIES[name].cloudDryLight });
+        return;
+      }
+      // After the wash shipped, 85% is an explicit choice in Morning mist.
+      if (name === 'Morning mist' && !missingShadowBrush) return;
       const previous = previousLighting[name];
       if (!previous) return;
       const versions = Array.isArray(previous) ? previous : [previous];
-      if (versions.some(version => matches({ ...preset, ...version }))) Object.assign(saved, structuredClone(preset));
+      if (versions.some(version => matches({ ...preset, ...version }) || matchesOldWash({ ...SKIES[name], ...version }))) {
+        Object.assign(saved, structuredClone(preset));
+      }
       return;
     }
     // Revision 3 also shipped an earlier Clear day with brighter shadows.

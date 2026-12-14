@@ -1,0 +1,80 @@
+<!doctype html>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<title>Soar detection ring regression</title>
+<style>
+  body { background: #283241; color: white; font: 14px system-ui; }
+  figure { display: inline-block; margin: 8px; text-align: center; }
+  canvas { display: block; width: 160px; height: 80px; }
+</style>
+<pre id="results">Checking the detection ring…</pre>
+<script type="module">
+  import { PerspectiveCamera } from 'three';
+  import { DETECTION_TIME, Gunners } from '../src/npcs';
+  import { ThreatRing } from '../src/threat';
+
+  const results = document.querySelector('#results');
+  const camera = new PerspectiveCamera();
+  camera.position.set(0, 80, 100);
+  const over = document.createElement('canvas');
+  over.style.cssText = 'position:absolute; visibility:hidden; width:720px; height:540px';
+  document.body.append(over);
+  const ring = new ThreatRing(), gl = ring.el.getContext('webgl');
+  const roof = { kind: 'rock', min: [-15, 0, -15], max: [15, 60, 15] };
+  const crew = new Gunners({ blocks: [roof], spawn: { pos: [5000, 0, 5000] } });
+  const npc = crew.gunners[0];
+  const target = { pos: camera.position.toArray(), vel: [0, 0, 0], mode: 'flying' };
+  const checks = [];
+  for (const kind of ['rifle', 'rocket']) {
+    crew.reset();
+    npc.look = 0;
+    npc.kind = kind;
+    let ticks = 0, area = 0, brightness = 0;
+    const row = document.createElement('section');
+    document.body.append(row);
+    for (const seconds of [0.3, 1.5, DETECTION_TIME - 0.1, DETECTION_TIME, DETECTION_TIME + 1.8]) {
+      while (ticks < Math.round(seconds * 120)) { crew.step(target, 1 / 120); ticks++; }
+      ring.update(crew, camera, over, 1 / 60);
+      // Sample the arc directly ahead, inside the radius of any arrowheads.
+      const scale = Math.min(devicePixelRatio, 2), w = Math.round(160 * scale), h = Math.round(80 * scale);
+      const x = Math.round((ring.el.width - w) / 2), y = Math.round(ring.el.height / 2 + 40 * scale);
+      const pixels = new Uint8Array(w * h * 4);
+      gl.readPixels(x, y, w, h, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+      let peak = 0;
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (pixels[i] > pixels[peak]) peak = i;
+      }
+      // Measure the area at half peak so brighter pixels alone can't pass as growth.
+      const [r, g, b] = pixels.subarray(peak, peak + 3);
+      let count = 0, darkRim = false;
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (pixels[i] > r / 2) count++;
+        // Both colours have full red. In premultiplied pixels a dark border
+        // would show up as alpha exceeding the red channel.
+        if (pixels[i + 3] > pixels[i] + 2) darkRim = true;
+      }
+      // The fade across the middle of the arc should span several CSS pixels.
+      let fade = 0;
+      for (let i = Math.floor(w / 2) * 4; i < pixels.length; i += w * 4) {
+        if (pixels[i] > r * 0.1 && pixels[i] < r * 0.9) fade++;
+      }
+      // Near recognition a coloured halo should reach 10 CSS pixels past the
+      // centre of the streak without becoming a second solid band.
+      const halo = pixels[peak + Math.round(10 * scale) * w * 4];
+      const glowing = seconds < DETECTION_TIME - 0.1 || (halo > r * 0.13 && halo < r * 0.4);
+      const yellow = seconds < DETECTION_TIME;
+      const pass = gl.getError() === gl.NO_ERROR && glowing && !darkRim && fade >= 4 * scale && b < r * 0.25 && (yellow
+        ? g > r * 0.75 && r > brightness && count > area
+        : g < r * 0.25 && r > 240);
+      checks.push(pass);
+      area = count;
+      brightness = r;
+      const frame = document.createElement('figure'), image = document.createElement('canvas');
+      image.width = w; image.height = h;
+      image.getContext('2d').drawImage(ring.el, x, ring.el.height - y - h, w, h, 0, 0, w, h);
+      frame.append(image, kind + ' · ' + seconds + ' s · ' + (pass ? 'PASS' : 'FAIL'));
+      row.append(frame);
+    }
+  }
+  results.textContent = checks.every(Boolean) ? 'PASS' : 'FAIL';
+</script>

@@ -16,6 +16,7 @@ import { HAZE, SKY, WorldView } from './scene';
 import { CHAIN_RANGE, EXECUTE_CHEST, EXECUTE_HIT_RADIUS, Gunners, HIT_RADIUS, type Gunner } from './npcs';
 import { GunnersView } from './npcsView';
 import { GunnerBodies } from './gunnerBody';
+import { RoofProps, ROOF_REACH } from './roofProps';
 import { HERO_HEIGHT } from './figureSize';
 import { Effects } from './effects';
 import { ThreatRing } from './threat';
@@ -29,7 +30,7 @@ import { applyLook, CLEAR, currentLook, HOUR_KEYS, type Look, PALETTE_REV, setSu
 import type { SkyPalette } from './paintsky';
 import { LOCAL_SHADOW_FADE, LOCAL_SHADOW_OPACITY } from './shadowColour';
 import { LIGHT_KNOBS, lightPanel } from './lightPanel';
-import { City, SATURATION as BUILDING_SATURATION } from './city';
+import { City, NEAR_SHADOW_FILTER, SATURATION as BUILDING_SATURATION } from './city';
 import { CitySolid } from './solid';
 import { EDGE_LAYER, SEE_THROUGH_LAYER, Picture, createRenderer } from './takram';
 import { Sound } from './sound';
@@ -205,7 +206,7 @@ scene.add(skyLight);
 const sun = new THREE.DirectionalLight(0xffffff, 1);
 // The sky follows the real sun below the horizon. The shadow maps keep a low, positive angle.
 const skySun = new THREE.Vector3(0.5, 1, 0.3);
-// The sun's shadows: the buildings' only (towers, rocks, platforms), falling on each other, on her and the gunners,
+// The sun's shadows: the buildings and rooftop props, falling on each other, on her and the gunners,
 // and on the clouds. Its shadow box follows the camera about (followShadows), the light in a rig moved with it, so
 // sun.position stays the local direction of the light.
 const sunRig = new THREE.Group();
@@ -232,9 +233,7 @@ scene.add(sunNearRig);
 sunNear.castShadow = true;
 sunNear.shadow.mapSize.set(NEAR_MAP, NEAR_MAP);
 { const c = sunNear.shadow.camera; c.left = c.bottom = -NEAR_REACH; c.right = c.top = NEAR_REACH; c.near = -1500; c.far = 1500; c.updateProjectionMatrix(); }
-sunNear.shadow.bias = -0.00002;
-sunNear.shadow.normalBias = 0.05;
-sunNear.shadow.radius = 2;
+Object.assign(sunNear.shadow, NEAR_SHADOW_FILTER);
 sun.shadow.autoUpdate = sunNear.shadow.autoUpdate = false;
 sun.shadow.needsUpdate = sunNear.shadow.needsUpdate = true;
 // (Soft-edged: a few texels' blur, so the long shadows of a low sun don't stair-step.)
@@ -272,12 +271,13 @@ const EDGE_RED = new THREE.Color(0.85, 0.01, 0.01), edgeScene = new THREE.Color(
 scene.add(city.group);
 /** What's solid, once the buildings are in: their own walls, in the physics (solid.ts). Till then, the boxes. */
 let solid: CitySolid | null = null;
+let roofsReady = false;
 let focused: Vec3 = [0, 0, 0];
 void city.load(`${import.meta.env.BASE_URL}city/buildings.glb`, world).then(async (there) => {
   if (!there) return;
   view.blocks.visible = false;
   await CitySolid.ready;
-  solid = new CitySolid(city.solids());
+  solid = new CitySolid(city.solids(), gunners.rooftops, ROOF_REACH + 200);
   // Where she starts: on the tower still, but on the building that's there now, somewhere she can stand and run:
   // the walls round the tower's top first, then the spot on it with the most level floor round it (and clear air
   // over it), facing the nearest edge she can run straight off.
@@ -316,9 +316,14 @@ void city.load(`${import.meta.env.BASE_URL}city/buildings.glb`, world).then(asyn
   // (She's put there if she's still where she started; and that's where she starts again. Opened from a link, she's
   // put back where the link says, now there's something there to stand on.)
   if (linked?.place) { placeLinked(); flyer.checkpoint = world.spawn; } else if (moved || !best) flyer.toTower(); else flyer.checkpoint = world.spawn;
-}).finally(() => { waitingForCity = false; });
+}).finally(() => { roofsReady = true; waitingForCity = false; });
 const gunners = new Gunners(world);
 flyer.opponents = gunners;
+let roofProps: RoofProps | undefined;
+void RoofProps.load(gunners, `${import.meta.env.BASE_URL}city/rooftops.glb`).then(props => {
+  roofProps = props;
+  scene.add(props.group);
+}).catch(e => console.warn('Rooftop props unavailable', e));
 const gunnersView = new GunnersView(gunners);
 gunnersView.loadFigures(`${import.meta.env.BASE_URL}characters/gunner-far.glb`).catch(e => console.error(e));
 scene.add(gunnersView.group);
@@ -515,10 +520,10 @@ function usePadHints(on: boolean) {
 }
 
 let paused = false;
-let jumpPressed = false, meleePressed = false;
+let jumpPressed = false, meleePressed = false, interactPressed = false;
 function clearInput() {
   keys.clear();
-  jumpPressed = meleePressed = false;
+  jumpPressed = meleePressed = interactPressed = false;
 }
 function respawnAtCheckpoint() {
   flyer.respawn();
@@ -556,7 +561,8 @@ window.addEventListener('keydown', (e) => {
     case 'KeyF': meleePressed = true; break;
     case 'KeyR': respawnAtCheckpoint(); break;
     case 'KeyT': flyer.toTower(); break;
-    case 'KeyE': case 'KeyQ': if (!flyer.noclip) return; break;
+    case 'KeyE': if (!flyer.noclip && !waitingForCity) interactPressed = true; break;
+    case 'KeyQ': if (!flyer.noclip) return; break;
     case 'KeyW': case 'KeyA': case 'KeyS': case 'KeyD': case 'KeyC':
     case 'ArrowUp': case 'ArrowLeft': case 'ArrowDown': case 'ArrowRight':
     case 'ShiftLeft': case 'ShiftRight': break;
@@ -581,6 +587,7 @@ function readController(seconds: number) {
   // A frame can run zero or many physics steps. Keep taps until the next step consumes them.
   jumpPressed ||= pad.jump;
   meleePressed ||= pad.melee;
+  interactPressed ||= pad.interact;
   if (pad.respawn) respawnAtCheckpoint();
   if (pad.tower) flyer.toTower();
   if (pad.lookX || pad.lookY) lookAround(pad.lookX * 3 * seconds, pad.lookY * 2 * seconds);
@@ -632,6 +639,9 @@ const options = (() => {
     }
     delete saved.outlines;
     upgradeLighting(saved);
+    // Older palettes still use these fields to recognise an unedited save.
+    delete saved.cloudRough;
+    delete saved.cloudRoughAmount;
     delete saved.cloudRev; // Keep the current revision even when upgrading an existing palette.
     // Older custom mixes followed the unmodified hourly palette.
     if (saved.cloudPalette === undefined && saved.cloudColDeep !== undefined) {
@@ -674,14 +684,18 @@ const SKY_KNOBS: Record<Exclude<keyof Look, 'hazeProfile'>, string> = {
   haze: 'Haze', hazeShadows: 'Haze in shadows', glare: 'Sun glare',
   glareBloom: 'Glare bloom', glareWash: 'Glare wash-out', glareGhosts: 'Lens ghosts',
   cloudTextureStrength: 'Texture strength', cloudTextureSize: 'Texture size',
+  cloudWatercolour: 'Watercolour', cloudEdgeWash: 'Edge wash', cloudBleed: 'Bleed width', cloudFoldWash: 'Fold wash',
+  cloudBleedJitter: 'Bleed width jitter', cloudWashVariation: 'Wash variation',
+  cloudEdgeTextureSize: 'Edge texture size', cloudEdgeBlur: 'Edge blur',
+  cloudEdgeSizeJitter: 'Edge size jitter', cloudEdgeBlurJitter: 'Edge blur jitter',
   cloudSharp: 'Screen resolution', cloudStrokes: 'Brush strokes', cloudStrokeSoft: 'Stroke softness',
   cloudColLit: 'Cloud light', cloudColMid: 'Cloud half-tone', cloudColShade: 'Cloud shadow',
   cloudColDeep: 'Cloud deep shadow', cloudBands: 'Shadow bands', cloudEdgeSoft: 'Edge softness',
   cloudBlend: 'Blend overlaps', cloudBillows: 'Billows', cloudLitNoise: 'Transition noise', cloudDryLight: 'Dry highlights',
   cloudSpecularOn: 'Cloud specular', cloudSpecular: 'Specular strength',
   cloudLine: 'Silhouette line', cloudOutlineWidth: 'Silhouette line width', cloudOutlineByDist: 'Width by distance',
-  cloudLineDark: 'Silhouette line darkness', cloudOutlineGrain: 'Silhouette line grain', cloudRough: 'Rough edges',
-  cloudRoughAmount: 'Edge roughness', cloudBrush: 'Brushed shadows', cloudBrushAmount: 'Brush width',
+  cloudLineDark: 'Silhouette line darkness', cloudOutlineGrain: 'Silhouette line grain',
+  cloudBrush: 'Brushed shadows', cloudBrushAmount: 'Brush width',
   cloudBrushSoft: 'Brush softness', cloudAO: 'Cloud occlusion', cloudAOAmount: 'Occlusion strength',
   cloudBounce: 'Bounce light', cloudBounceAmount: 'Bounce strength', cloudBounceTexture: 'Bounce texture', cloudBounceColour: 'Bounce colour',
   cloudDensity: 'Density',
@@ -701,6 +715,7 @@ function lightWorld(dt = 0) {
 }
 const gradientPickers: HTMLInputElement[] = [];
 const skyBlendControls: HTMLInputElement[] = [];
+const watercolourControls: HTMLInputElement[] = [];
 let cloudSpecularSlider: HTMLInputElement;
 let syncLightPanel: () => void;
 /** The options as they stand, put to work (and kept). */
@@ -768,6 +783,14 @@ function applyOptions() {
   picture.clouds.setEdgeSoftness(options.cloudEdgeSoft);
   picture.clouds.textureStrength = options.cloudTextureStrength;
   picture.clouds.textureScale = options.cloudTextureSize;
+  for (const control of watercolourControls) control.disabled = !options.cloudWatercolour;
+  picture.clouds.setWatercolour(
+    options.cloudWatercolour ? options.cloudEdgeWash : 0, options.cloudBleed,
+    options.cloudWatercolour ? options.cloudFoldWash : 0, options.cloudWashVariation, options.cloudBleedJitter,
+  );
+  picture.clouds.setEdgeTexture(
+    options.cloudEdgeTextureSize, options.cloudEdgeBlur, options.cloudEdgeSizeJitter, options.cloudEdgeBlurJitter,
+  );
   picture.clouds.strokes = options.cloudStrokes; picture.clouds.strokeSoft = options.cloudStrokeSoft; picture.clouds.bands = options.cloudBands;
   picture.clouds.customColours = true;
   [options.cloudColDeep, options.cloudColShade, options.cloudColMid, options.cloudColLit].forEach((c, n) => picture.clouds.custom[n].set(c));
@@ -780,7 +803,7 @@ function applyOptions() {
   picture.clouds.setShadowHaze(options.hazeShadows);
   picture.clouds.sharp = options.cloudSharp;
   picture.clouds.paint(
-    options.cloudRough ? options.cloudRoughAmount : 0, options.cloudBrush ? options.cloudBrushAmount : 0,
+    options.cloudBrush ? options.cloudBrushAmount : 0,
     options.cloudAO ? options.cloudAOAmount : 0, options.cloudBrushSoft,
     options.cloudBounce ? options.cloudBounceAmount : 0, options.cloudBounceTexture,
   );
@@ -851,7 +874,7 @@ let mouseLook: HTMLInputElement;
   });
   panel.percentSlider(picture, {
     label: SKY_KNOBS.brushwork, value: options.brushwork,
-    tip: 'Strength of the nearby plaster texture and the brush marks on the sky and between cloud colours. Bounce texture controls the reflected light separately.',
+    tip: 'Strength of the nearby plaster texture and the brush marks on the sky, cast shadow edges and transitions between cloud colours. Bounce texture controls the reflected light separately.',
     set: (v) => { options.brushwork = v; applyOptions(); },
   });
   panel.number(picture, { label: SKY_KNOBS.paintFilter, tip: 'The finished picture repainted in flat touches of colour with their edges kept (a Kuwahara filter): how broad the touches are, in pixels. Fine detail far off, a tower’s hundred windows, goes to brushwork (0: off, and it costs nothing)', value: options.paintFilter, min: 0, max: 8, step: 0.5, reset: 2.5, format: (v) => `${v.toFixed(1)} px`, set: (v) => { options.paintFilter = v; applyOptions(); } });
@@ -961,6 +984,29 @@ let mouseLook: HTMLInputElement;
     set: (v) => { options.cloudTextureSize = v; applyOptions(); },
   });
   panel.toggle(clouds, {
+    label: SKY_KNOBS.cloudWatercolour, value: options.cloudWatercolour,
+    tip: 'Add pools of pigment along cloud edges and folds. Switch off to compare while keeping your wash settings.',
+    set: (v) => { options.cloudWatercolour = v; applyOptions(); },
+  });
+  for (const [key, tip] of [
+    ['cloudEdgeWash', 'Set the strength of the wash against the sky, across overlapping clouds and on the low banks.'],
+    ['cloudBleed', 'Set the widest reach of the watercolour across outlines and folds.'],
+    ['cloudBleedJitter', 'Vary the width of the whole wash from a thin trace to the full bleed width. At 0% the width stays constant.'],
+    ['cloudFoldWash', 'Pull light and shade into each other along the folds, including those in the ground clouds.'],
+    ['cloudEdgeTextureSize', 'Make the individual dapples smaller or larger. Bleed width sets how far the wash spreads.'],
+    ['cloudEdgeSizeJitter', 'Vary the size of the dapples along the same edge.'],
+    ['cloudEdgeBlur', 'Soften the rims of the individual pools of pigment.'],
+    ['cloudEdgeBlurJitter', 'Vary how sharp the dapples are along the same edge.'],
+    ['cloudWashVariation', 'Leave parts of the outline clean and alternate soft washes with distinct dapples. At 0% the edge stays equally wet.'],
+  ] as const) {
+    const size = key === 'cloudEdgeTextureSize';
+    watercolourControls.push(panel.slider(clouds, {
+      label: SKY_KNOBS[key], value: options[key], tip, step: 1, scale: 100, suffix: '%',
+      min: size ? 25 : 0, max: size ? 400 : 100,
+      set: (v) => { options[key] = v; applyOptions(); },
+    }));
+  }
+  panel.toggle(clouds, {
     label: SKY_KNOBS.cloudSpecularOn, value: options.cloudSpecularOn,
     tip: 'Add a soft sheen that moves over sunlit folds as you fly. It follows Cloud light and fades at sunset.',
     set: (v) => { options.cloudSpecularOn = v; applyOptions(); },
@@ -993,8 +1039,6 @@ let mouseLook: HTMLInputElement;
   panel.number(clouds, { label: SKY_KNOBS.cloudOutlineByDist, tip: 'How much thinner the outline is on a cloud further off, and thicker on a near one (0: the same width everywhere; at 1,500 m it\'s the width set)', value: options.cloudOutlineByDist, min: 0, max: 1, step: 0.05, reset: 0.7, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudOutlineByDist = v; applyOptions(); } });
   panel.number(clouds, { label: SKY_KNOBS.cloudLineDark, tip: 'How much darker than the cloud its silhouette line is (0: the cloud\'s own colour)', value: options.cloudLineDark, min: 0, max: 1, step: 0.05, reset: 0, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudLineDark = v; applyOptions(); } });
   panel.number(clouds, { label: SKY_KNOBS.cloudOutlineGrain, tip: 'How much the paper\'s grain breaks the silhouette line (sploot\'s charcoal grain; 0: an even line)', value: options.cloudOutlineGrain, min: 0, max: 1, step: 0.05, reset: 0.5, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudOutlineGrain = v; applyOptions(); } });
-  panel.toggle(clouds, { label: SKY_KNOBS.cloudRough, tip: 'Ghibli style: each cloud\'s outline as monet\'s character\'s is: cut hard instead of faded, broken by dry-brush gaps where it turns edge-on, and bitten into in notches a few pixels deep', value: options.cloudRough, set: (v) => { options.cloudRough = v; applyOptions(); } });
-  panel.number(clouds, { label: SKY_KNOBS.cloudRoughAmount, tip: 'How rough the clouds\' edges are cut (100%: as tuned)', value: options.cloudRoughAmount, min: 0, max: 2, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudRoughAmount = v; applyOptions(); } });
   panel.toggle(clouds, { label: SKY_KNOBS.cloudBrush, tip: 'Pull neighbouring cloud colours across their boundary with a charcoal brush.', value: options.cloudBrush, set: (v) => { options.cloudBrush = v; applyOptions(); } });
   panel.number(clouds, { label: SKY_KNOBS.cloudBrushAmount, tip: 'How far the brush pulls colour across a transition. Even at full width the strokes stay near the boundary.', value: options.cloudBrushAmount, min: 0, max: 2, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudBrushAmount = v; applyOptions(); } });
   panel.number(clouds, { label: SKY_KNOBS.cloudBrushSoft, tip: 'Blend the edges of the light and half-tone. Lower values give a crisper transition.', value: options.cloudBrushSoft, min: 0, max: 2, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudBrushSoft = v; applyOptions(); } });
@@ -1116,7 +1160,7 @@ const controls = (held: ReturnType<typeof heldControls>): Controls => ({
 
 // --- The chase camera ---
 /** Flying: how fast (1/s) the camera turns to stay behind her, and how far above her line it sits (radians). */
-const CAMERA_TURNS = 5, CAMERA_ABOVE = 0.2;
+const CAMERA_TURNS = 6, CAMERA_ABOVE = 0.2;
 /** … and, following her path, how fast (1/s) it levels to the horizon when she's flying level. */
 const CAMERA_LEVELS = 2.5;
 /** How long (s) after she takes off the flight camera takes to come up to its full turning rate. */
@@ -1255,6 +1299,7 @@ const hints = {
     ground: [...onFoot, ['Drag', 'Look'], ['Esc', 'Pause']],
     mouse: [...onFoot, ['Esc', 'Release mouse']],
     air: [['Space', 'Open wingsuit']],
+    jump: [['F', 'Jump kick']],
     flying: [['W', 'Dive'], ['S', 'Flare'], ['A/D', 'Bank'], ['Shift', 'Tuck'], ['Hold Space', 'Brake / land']],
     crashed: [['WASD', 'Recover'], ['R', 'Respawn']],
     noclip: [['WASD', 'Move'], ['E/Q', 'Up / down'], ['Shift', 'Fast'], ['C', 'Slow']],
@@ -1262,6 +1307,7 @@ const hints = {
   pad: {
     ground: [['LS', 'Move'], ['RT/R2', 'Sprint'], ['A/×', 'Jump / climb'], ['X/□', 'Strike'], ['RS', 'Look'], ['Menu', 'Pause']],
     air: [['A/×', 'Open wingsuit']],
+    jump: [['X/□', 'Jump kick']],
     flying: [['LS', 'Dive / flare / bank'], ['RT/R2', 'Tuck'], ['LT/L2', 'Brake / land']],
     crashed: [['LS', 'Recover'], ['D-pad ←', 'Respawn']],
     noclip: [['LS', 'Move'], ['A/×', 'Up'], ['B/○', 'Down'], ['RT/R2', 'Fast'], ['LT/L2', 'Slow']],
@@ -1270,7 +1316,8 @@ const hints = {
 let lastHints: readonly (readonly [string, string])[] | undefined;
 function updateHelp() {
   const mode = flyer.noclip ? 'noclip' : flyer.mode;
-  const current = mode === 'air' && !flyer.canOpenSuit ? undefined
+  const current = flyer.canJumpKick ? (padHints ? hints.pad.jump : hints.keys.jump)
+    : mode === 'air' && !flyer.canOpenSuit ? undefined
     : padHints ? hints.pad[mode]
     : mode === 'ground' && cam.free ? hints.keys.mouse : hints.keys[mode];
   if (current === lastHints) return;
@@ -1284,6 +1331,14 @@ function updateHelp() {
   }));
 }
 const bannerEl = $('banner');
+const lootEl = $('loot'), coreCount = $('cores');
+let lootUntil = 0, lootText = '';
+function updateLoot() {
+  const sites = roofProps?.sites;
+  const text = paused || !sites ? '' : clock < lootUntil ? lootText :
+    sites.nearbyChest(flyer) ? `[${padHints ? 'Y/△' : 'E'}]  Open chest` : '';
+  if (lootEl.textContent !== text) lootEl.textContent = text;
+}
 const whereEl = $('where');
 /** The Position readout's lines: soar.where(), set out. */
 function whereText() {
@@ -1446,7 +1501,7 @@ function listen() {
     heard.foot = lower;
   } else heard.foot = '';
   // (Each strike of her combo as it starts.)
-  const move = flyer.attack ? flyer.attack.move : -1;
+  const move = flyer.attack?.move ?? flyer.jumpKick?.move ?? -1;
   if (move >= 0 && move !== heard.move) sound.play('swing');
   heard.move = move;
 }
@@ -1543,7 +1598,18 @@ function frame(now: number) {
   acc += dt;
   while (acc >= STEP) {
     const c = controls(held);
-    jumpPressed = meleePressed = false;
+    if (interactPressed && roofProps) {
+      const hp = flyer.health;
+      if (roofProps.sites.open(flyer, clock)) {
+        const cores = roofProps.sites.cores;
+        coreCount.textContent = String(cores);
+        const heal = Math.round(100 * (flyer.health - hp));
+        lootText = `+1 power core · ${cores} collected` + (heal ? ` · +${heal}% health` : '');
+        lootUntil = clock + 2;
+        sound.play('loot');
+      }
+    }
+    jumpPressed = meleePressed = interactPressed = false;
     // Flying with a gunner marked: F swoops on it (the keys are hers again once it's done). Just after a kill, with
     // another marked: F leaps at that one too, a chain.
     if (c.melee && execTarget) {
@@ -1607,11 +1673,11 @@ function frame(now: number) {
       shake.boom = Math.max(shake.boom, 0.45 + 0.15 * power);
       hitStop = hitStopLength = HIT_STOP;
     } else if (flyer.strike) {
-      const { at, dir, target, blow } = flyer.strike;
-      const hit = gunners.hit(at, dir, REACH, target, blow);
+      const { at, dir, target, blow, reach = REACH } = flyer.strike;
+      const hit = gunners.hit(at, dir, reach, target, blow);
       if (hit) {
-        const [x, y, z] = hit.pos, hard = hit.down ? 1.2 : blow === 'punch' ? 0.65 : 0.9;
-        effects.hit([x - dir[0] * 0.3, y + 1.1, z - dir[2] * 0.3], [dir[0], 0.25, dir[2]], hard);
+        const [x, , z] = hit.pos, hard = hit.down ? 1.2 : blow === 'punch' ? 0.65 : 0.9;
+        effects.hit([x - dir[0] * 0.3, at[1], z - dir[2] * 0.3], [dir[0], 0.25, dir[2]], hard);
         sound.play('hit', Math.min(1, hard + 0.2));
         if (hit.down) sound.play('slam', 0.55, { delay: 0.04 });
         shake.boom = Math.max(shake.boom, 0.32 * hard);
@@ -1646,10 +1712,14 @@ function frame(now: number) {
   view.markLanded(flyer.landed);
   updateStreaks();
   const rp = flyer.renderPos;
-  // Skip the robot tiles when all the crews are beyond their draw distance.
-  picture.playerAt(rp[0], rp[1], rp[2], options.shadows && options.shadowStrength > 0, soldiers.nearby.length > 0);
   // (The camera keeps real time, so it still follows in slow motion.)
   placeCamera(dt / Math.max(timeScale.value, 1e-3));
+  if (roofsReady && roofProps?.update(camera.position, Math.min(ROOF_REACH, options.draw), clock)) {
+    sun.shadow.needsUpdate = sunNear.shadow.needsUpdate = picture.shadowsStale = true;
+  }
+  // The dish continues to turn even after the last robot has fallen.
+  picture.playerAt(rp[0], rp[1], rp[2], options.shadows && options.shadowStrength > 0, soldiers.nearby.length > 0 || !!roofProps?.nearby);
+  updateLoot();
   updateHud(dt);
   markExecutable();
   // (Who's after her: the detection ring round the middle of the picture. Not while she's down, or the HUD's off.)

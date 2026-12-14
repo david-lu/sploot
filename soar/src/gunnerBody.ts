@@ -20,7 +20,8 @@ import { SOLDIER_LAYER } from './actorShadows';
 import { ragdollReady, type Ragdoll } from './ragdoll';
 
 /** How many are bodies at once and how near (m) the camera one has to be. */
-const BODIES = 8, NEAR = 320;
+const BODIES = 8;
+const CREW_REACH = 320;
 export { GUNNER_HEIGHT };
 /** The first riggedCount soldiers have animated bodies. The rest need a nearby fallback. */
 export interface GunnerDrawList { nearby: Gunner[]; riggedCount: number }
@@ -252,7 +253,7 @@ export class GunnerBodies {
         const priority = g.pinned || (g.down === Infinity && !fall) || !!fall?.ragdoll;
         return { g, d, priority };
       })
-      .filter(({ g, d }) => d < NEAR && npcs.grounded(g) && this.falls.get(g) !== null)
+      .filter(({ g, d }) => d < CREW_REACH && npcs.grounded(g) && this.falls.get(g) !== null)
       .sort((a, b) => Number(b.priority) - Number(a.priority) || a.d - b.d).map(x => x.g);
     const rigged = this.ready ? nearby.slice(0, BODIES) : [];
     // A fall that has left the loaded city can no longer collide with its walls.

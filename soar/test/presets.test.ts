@@ -10,6 +10,79 @@ import {
 } from '../src/looks';
 
 describe('painted presets', () => {
+  const textureDefaults = {
+    shadowBrush: true, shadowBrushAmount: 0.8, shadowBrushSize: 1, shadowBrushSoft: 0.65,
+    cloudTextureStrength: 1, cloudTextureSize: 1, cloudWatercolour: true,
+    cloudEdgeWash: 1, cloudBleed: 0.07, cloudBleedJitter: 0.55, cloudFoldWash: 0.58,
+    cloudEdgeTextureSize: 1.12, cloudEdgeSizeJitter: 1, cloudEdgeBlur: 0.12, cloudEdgeBlurJitter: 0.36, cloudWashVariation: 0.86,
+  };
+
+  it.each([
+    { cloudEdgeWash: 0.9, cloudBleed: 0.65, cloudBleedJitter: 0.9 },
+    { cloudEdgeWash: 0.61, cloudBleed: 0.17, cloudBleedJitter: 1 },
+  ])('updates untouched presets with bleed $cloudBleed and preserves custom looks', oldWash => {
+    for (const [name, preset] of Object.entries(SKIES)) {
+      expect(preset).toMatchObject({ ...textureDefaults, cloudDryLight: 0.32, cloudSharp: false, cloudSpecularOn: false, cloudSpecular: 0.22 });
+      expect(preset).not.toHaveProperty('cloudRough');
+      expect(preset).not.toHaveProperty('cloudRoughAmount');
+      const saved = {
+        ...preset, ...oldWash, cloudPalette: name, cloudRev: PALETTE_REV,
+        cloudFoldWash: 0.42, cloudEdgeTextureSize: 1, cloudEdgeSizeJitter: 0.55,
+        cloudDryLight: name === 'Apricot sky' ? 0.42 : name === 'Wind garden' ? 0.32 : 0,
+        cloudRough: false, cloudRoughAmount: 0.35,
+      };
+      const custom = { ...saved, cloudFoldWash: 0.28 };
+      upgradeLighting(saved);
+      expect(currentLook(saved)).toBe(name);
+      upgradeLighting(custom);
+      expect(custom).toMatchObject({ ...oldWash, cloudFoldWash: 0.28 });
+    }
+  });
+
+  it('restores the cast shadow brush without overriding custom shadows', () => {
+    const saved: Record<string, unknown> = {
+      ...SKIES['Morning mist'], cloudPalette: 'Morning mist', cloudRev: PALETTE_REV, shadowStrength: 0.85,
+    };
+    for (const key of Object.keys(saved)) if (key.startsWith('shadowBrush')) delete saved[key];
+    const custom = { ...saved, localShadowDepth: 0.7 };
+    upgradeLighting(saved);
+    expect(saved).toMatchObject(SKIES['Morning mist']);
+    saved.shadowStrength = 0.85;
+    upgradeLighting(saved);
+    expect(saved.shadowStrength).toBe(0.85);
+    upgradeLighting(custom);
+    expect(custom).toMatchObject({ shadowStrength: 0.85, localShadowDepth: 0.7, shadowBrush: true });
+
+    const edits = { shadowBrush: false, shadowBrushAmount: 0, shadowBrushSize: 2.5, shadowBrushSoft: 0 };
+    const options = { ...CLEAR, cloudPalette: 'Clear day', cloudRev: PALETTE_REV, customHaze: null, ...edits };
+    upgradeLighting(options);
+    expect(options).toMatchObject(edits);
+    expect(currentLook(options)).toBe('');
+    applyLook(options, 'Clear day');
+    expect(options).toMatchObject(textureDefaults);
+    expect(currentLook(options)).toBe('Clear day');
+  });
+
+  it('keeps the edge and fold washes independent when muted, saved and restored', () => {
+    const previous: Record<string, unknown> = { ...CLEAR, cloudPalette: 'Clear day', cloudRev: PALETTE_REV };
+    for (const key of Object.keys(textureDefaults)) delete previous[key];
+    upgradeLighting(previous);
+    expect(previous).toMatchObject(CLEAR);
+    const edits = {
+      cloudWatercolour: false, cloudEdgeWash: 0.42, cloudBleed: 1, cloudFoldWash: 0, cloudWashVariation: 0.17,
+      cloudBleedJitter: 0.34, cloudEdgeTextureSize: 2.5, cloudEdgeBlur: 0.7, cloudEdgeSizeJitter: 0, cloudEdgeBlurJitter: 1,
+    };
+    const options = { ...CLEAR, cloudPalette: 'Clear day', cloudRev: PALETTE_REV, customHaze: null, ...edits };
+    upgradeLighting(options);
+    expect(options).toMatchObject(edits);
+    expect(currentLook(options)).toBe('');
+    applyLook(options, 'Golden hour');
+    expect(options).toMatchObject(textureDefaults);
+    expect(options.cloudWatercolour).toBe(true);
+    expect(options.cloudEdgeWash).toBeGreaterThan(0);
+    expect(currentLook(options)).toBe('Golden hour');
+  });
+
   it('keeps cloud texture size and strength independent until a look is selected', () => {
     const saved: Record<string, unknown> = { ...CLEAR, cloudPalette: 'Clear day', cloudRev: PALETTE_REV };
     delete saved.cloudTextureStrength;
@@ -52,7 +125,7 @@ describe('painted presets', () => {
     delete saved.cloudSpecularOn;
     delete saved.cloudSpecular;
     upgradeLighting(saved);
-    expect(saved).toMatchObject({ gardens: false, cloudDryLight: 0, cloudSpecularOn: false, cloudSpecular: CLEAR.cloudSpecular });
+    expect(saved).toMatchObject({ gardens: false, cloudDryLight: 0.32, cloudSpecularOn: false, cloudSpecular: CLEAR.cloudSpecular });
 
     const options = { ...CLEAR, cloudPalette: 'Clear day', cloudRev: PALETTE_REV, customHaze: null };
     for (const name of ['Wind garden', 'Apricot sky']) {
@@ -68,7 +141,7 @@ describe('painted presets', () => {
       }
     }
     applyLook(options, 'Clear day');
-    expect(options).toMatchObject({ gardens: false, cloudDryLight: 0 });
+    expect(options).toMatchObject({ gardens: false, cloudDryLight: 0.32 });
   });
 
   it('keeps a saved cloud specular strength while leaving the effect off until enabled', () => {
@@ -129,7 +202,7 @@ describe('painted presets', () => {
     options.hazeProfile!.keys[2].opacity = 0.17;
     const original = structuredClone(options);
     upgradeLighting(options);
-    expect(options).toEqual({ ...original, cloudPalette: 'v3:Morning mist', cloudTextureStrength: 1, cloudTextureSize: 1 });
+    expect(options).toEqual({ ...original, cloudPalette: 'v3:Morning mist', ...textureDefaults });
     options.cloudRev = PALETTE_REV;
     options.cloudColDeep = '#102030';
     upgradeLighting(options);
@@ -202,7 +275,7 @@ describe('painted presets', () => {
     for (const edit of [{ skyFill: 3.5 }, { skyShadowDarkenFactor: 0 }, { hazeProfile: curve }]) {
       const custom = { ...previous, ...edit };
       upgradeLighting(custom);
-      expect(custom).toEqual({ ...previous, ...edit, cloudPalette: 'v3:Clear day', cloudTextureStrength: 1, cloudTextureSize: 1 });
+      expect(custom).toEqual({ ...previous, ...edit, cloudPalette: 'v3:Clear day', ...textureDefaults });
     }
     const disabled = { ...previous, hazeProfile: { ...curve, enabled: false } };
     upgradeLighting(disabled);

@@ -29,7 +29,13 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #9cc8ea; fon
 #fullscreen .exit, #fullscreen[aria-pressed=true] .enter { display: none; }
 #fullscreen[aria-pressed=true] .exit { display: block; }
 /* Keep the detection meter and contextual action prompt in fullscreen. */
-html.fullscreen body > :not(#app, #threat, #execute) { display: none; }
+html.fullscreen body > :not(#app, #threat, #execute, #loot) { display: none; }
+#loot {
+  position: fixed; bottom: max(17%, 100px); left: 0; right: var(--panel-w, 0px); margin: auto;
+  width: fit-content; padding: 7px 14px; pointer-events: none; color: #fff6db;
+  background: #131e2be6; border: 1px solid #efb452; border-radius: 6px; font-weight: 600;
+}
+#loot:empty { display: none; }
 html.fullscreen #app { cursor: none; }
 #hud.hidden { display: none; }
 #banner { position: fixed; top: 38%; left: 0; right: var(--panel-w, 0px); text-align: center; font-size: 28px; font-weight: bold; text-shadow: 0 2px 6px rgba(0, 0, 0, 0.5); pointer-events: none; opacity: 0; transition: opacity 0.3s; }

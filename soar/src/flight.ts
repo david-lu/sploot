@@ -43,7 +43,7 @@ export interface Controls {
   brakeTrigger?: boolean;
   /** Which way the camera looks (radians about y; 0 looks along +z), for walking. */
   cameraYaw: number;
-  /** Melee pressed this step (an edge): on her feet, a strike, and the next of the combo if pressed again in time. */
+  /** Melee pressed this step. During a jump or together with jump, throw a spinning kick. */
   melee?: boolean;
   /**
    * Flying: the camera's right and up (world, unit). With these she's flown by the picture: its up is the up she
@@ -74,11 +74,11 @@ const K_AREA = 0.0045;
 const CL_SLOPE = 2.6; // per radian
 const CD0 = 0.07;
 const CD_INDUCED = 0.33;
-const AOA_DIVE = -0.2, AOA_GLIDE = 0.22, AOA_FLARE = 0.6;
+const AOA_DIVE = -0.36, AOA_VERTICAL = -0.06, AOA_GLIDE = 0.22, AOA_FLARE = 0.6;
 /** How much more the suit lifts when she works it (0-1 of full stick, up or down): arched and cupped to pull up, bowed the other way to push over. */
 const CAMBER = 1;
-/** How fast (1/s) the angle of attack she holds follows the stick. */
-const STICK = 7;
+/** How fast (1/s) her pitch and bank commands follow the stick. */
+const STICK = 14, BANK_RESPONSE = 9;
 const BANK_MAX = 1.15;
 /** The air brake's extra drag coefficient. */
 const AIR_BRAKE = 1.3;
@@ -126,12 +126,13 @@ const RIGHT_CROSS = 0, LEFT_CROSS = 1, FRONT_KICK = 2, SPIN_KICK = 3, ELBOW = 4,
 // Both orders alternate sides. Bring the later pair forward on the other
 // lead so both combinations are visible against ordinary three-hit enemies.
 const LEFT_OPENER = [ELBOW, CRESCENT, FRONT_KICK, SPIN_KICK, RIGHT_CROSS, LEFT_CROSS, UPPERCUT] as const;
-/** These two moves are keyed directly on the airborne rig. Keep the on-foot combo separate. */
-const RISING_KICK = ATTACKS.length, SIDE_KICK = RISING_KICK + 1;
+/** Air-only moves stay outside the regular seven-hit sequence. */
+const RISING_KICK = ATTACKS.length, SIDE_KICK = RISING_KICK + 1, JUMP_KICK = SIDE_KICK + 1;
 export const AERIAL_ATTACKS = [
   ...ATTACKS,
   { clip: 'risingKick', time: 0.72, air: { reach: 0.84, high: EXECUTE_CHEST - 0.34, contact: 0.36, lift: 8.8, pitch: 0.24 } },
   { clip: 'sideKick', time: 0.74, air: { reach: 0.94, high: EXECUTE_CHEST, contact: 0.38, lift: 8.6, pitch: 0.15 } },
+  { clip: 'jumpKick', time: 0.78, air: { reach: 1.06, high: EXECUTE_CHEST, contact: 0.5, lift: 3.35, pitch: 0.18 } },
 ] as const;
 // Only the second punch and the spinning kick were authored on the left.
 function strikesLeft(move: number, mirrored = false) {
@@ -209,6 +210,9 @@ export type GroundAim = {
 type GroundAttack = FollowThrough & {
   index: number; leftLead: boolean; landed: boolean; previous?: FollowThrough; aim?: GroundAim;
 };
+type JumpKick = FollowThrough & {
+  hits: number; takeoff: number; heading: number; landed: boolean; queued: boolean; target?: Gunner; previous?: FollowThrough;
+};
 /** Fraction of a smooth step's remaining distance covered this tick. */
 function stepFraction(t: number, dt: number, duration: number) {
   const curve = (u: number) => u >= 1 ? 1 : u * u * (3 - 2 * u);
@@ -226,13 +230,15 @@ export const RECOVER_TIME = 1.8;
 /** How hard she brakes on her feet (m/s²). */
 const BRAKE = 6.5;
 /** How fast a full bank turns her, beyond the lift's turn (radians a second). */
-const TURN_RATE = 0.9;
+const TURN_RATE = 1.02;
+/** Share of the turn driven by the requested bank while her body rolls into it. */
+const BANK_LEAD = 0.35;
 /** How long that turn's rate takes to follow the bank (s): the momentum in a turn. */
-const SPIN_LAG = 0.35;
+const SPIN_LAG = 0.12;
 /** The side force when she slips sideways through the air, per unit mass and (m/s)² and radian of slip: what makes her go where she points. */
 const K_SIDE = 0.03;
 /** Her attitude's stiffness (1/s²) in pitch (toward the angle of attack held), yaw (into the airflow) and roll (toward the bank held), and its damping (1/s). */
-const K_PITCH = 70, K_YAW = 55, K_ROLL = 45, TURN_DAMP = 13;
+const K_PITCH = 95, K_YAW = 55, K_ROLL = 75, TURN_DAMP = 13;
 /** The most the sideways load of a stream leans her (m/s² of it counted). */
 /** The most turning force on her (rad/s²; it saturates toward this), and the turning rate (rad/s) past which the air's resistance to it grows steeply. */
 const TORQUE_MAX = 60, TURN_SOFT = 5;
@@ -318,10 +324,11 @@ export class Flyer {
   /** The strike she's making (which of the combo, how far into it, whether it's landed), whether the next is asked for, and, on the step one lands, where and which way. */
   opponents?: Gunners;
   attack: GroundAttack | null = null;
-  private attackNext = false;
+  jumpKick: JumpKick | null = null;
+  private attackNext: 'strike' | 'jump' | null = null;
   /** Switch sides at contact so queuing or cancelling a windup never spends a turn. */
   private nextLeft = false;
-  strike: { at: Vec3; dir: Vec3; move: number; blow: Blow; dropkick: number; target?: Gunner } | null = null;
+  strike: { at: Vec3; dir: Vec3; move: number; blow: Blow; dropkick: number; target?: Gunner; reach?: number } | null = null;
   /** Her health (0-1): what a bolt takes some of, and what's left before one knocks her down. And how long (s) since she was last hit. */
   health = 1;
   hurt = 99;
@@ -463,6 +470,13 @@ export class Flyer {
   }
   /** How long (s) since the last execution was done (she's down off it): for chaining the next. */
   sinceExecution = 99;
+  /** Estimated seconds to the roof beneath a descending rebound. */
+  get reboundLandingIn() {
+    const sink = -this.vel[1];
+    if (sink <= 0) return Infinity;
+    const gap = Math.max(0, this.altitude - this.hip);
+    return (Math.sqrt(sink * sink + 2 * G * gap) - sink) / G;
+  }
   /** Whether F now would chain another execution: coming off a kill, or just after. */
   get canChain() {
     return this.execution?.phase === 'rebound' || (!this.execution && this.sinceExecution < CHAIN_WINDOW && (this.mode === 'ground' || this.mode === 'air'));
@@ -530,7 +544,7 @@ export class Flyer {
     this.endChain();
     this.recentExecutions.length = 0;
     this.nextLeft = false;
-    this.attack = null; this.attackNext = false; this.strike = null;
+    this.attack = null; this.jumpKick = null; this.attackNext = null; this.strike = null;
     this.landing = 'soft'; this.landSpeed = this.landDrop = 0;
     this.contactIn = Infinity;
     this.braking = false;
@@ -547,7 +561,7 @@ export class Flyer {
     this.climb = null;
     this.noclip = on;
     this.ragdoll?.dispose(); this.ragdoll = null;
-    this.endChain(); this.attack = null; this.strike = null;
+    this.endChain(); this.attack = null; this.jumpKick = null; this.strike = null;
     this.bank = 0; this.lean = 0; this.tuck = 0; this.airBrake = 0; this.omega = [0, 0, 0]; this.recover = 0;
     this.bodyForward = [Math.sin(this.yaw), 0, Math.cos(this.yaw)]; this.bodyUp = [0, 1, 0];
     this.landing = 'soft';
@@ -680,7 +694,7 @@ export class Flyer {
     // A punch can carry the knee already raised in flight. A step or kick sets a new lead.
     const knee = old && !plant && clip.startsWith('punch') ? old.knee : strikesLeft(move, mirrored) ? 'L' : 'R';
     this.execution = { on, move, phase: 'swoop', t: 0, time: time + lead, from: [...this.pos], vel, yaw: this.yaw, turn, mirrored, knee, dropkick, lead, previous, plant };
-    this.attack = null; this.attackNext = false; this.strike = null; this.sinceExecution = 99;
+    this.attack = null; this.jumpKick = null; this.attackNext = null; this.strike = null; this.sinceExecution = 99;
     return true;
   }
 
@@ -766,12 +780,20 @@ export class Flyer {
     if (this.mode !== 'air' || e.t > 4) { this.execution = null; this.sinceExecution = 0; }
   }
 
-  private setMode(m: Mode) { if (m !== this.mode) { this.mode = m; this.modeTime = 0; } }
+  private setMode(m: Mode) {
+    if (m === this.mode) return;
+    if (m !== 'air') this.jumpKick = null;
+    this.mode = m; this.modeTime = 0;
+  }
 
   /** Height of the hips above whatever is under them. */
   get altitude() { return this.pos[1] - floorBelow(this.world, this.pos[0], this.pos[1], this.pos[2]); }
   /** The control hint and the simulation use the same clearance above a roof. */
   get canOpenSuit() { return this.mode === 'air' && !this.noclip && !this.climb && this.altitude > 6; }
+  get canJumpKick() {
+    return this.mode === 'air' && !this.noclip && !this.climb && !this.execution && !this.jumpKick
+      && this.altitude <= this.hip + 1.8 && this.reboundLandingIn >= 0.27;
+  }
 
   step(c: Controls, dt: number, others: readonly Ragdoll[] = []) {
     // Down through the cloud at the bottom of the world, she's lost: back where she last started from.
@@ -783,7 +805,7 @@ export class Flyer {
     // (Her health, coming back once she's been left alone a moment.)
     this.hurt += dt;
     if (this.hurt > HEAL_AFTER && this.mode !== 'crashed') this.health = Math.min(1, this.health + dt / HEAL_TIME);
-    if (this.mode !== 'ground' || this.busy) { this.attack = null; this.attackNext = false; this.strike = null; }
+    if (this.mode !== 'ground' || this.busy) { this.attack = null; this.attackNext = null; this.strike = null; }
     this.modeTime += dt;
     if (this.noclip) { this.ghost(c, dt); return; }
     const st = streamAt(this.world, this.pos[0], this.pos[1], this.pos[2], this.vel);
@@ -825,7 +847,7 @@ export class Flyer {
     const previous = prior && { move: prior.move, time: prior.time, mirrored: prior.mirrored };
     const a: GroundAttack = { index, leftLead, move, mirrored, time: 0, landed: false, previous };
     this.attack = a;
-    this.attackNext = false;
+    this.attackNext = null;
     const target = this.opponents?.meleeTarget(this.pos, this.hip, this.keyed(c) ?? this.yaw);
     if (!target) return;
     const m = ATTACKS[move], step = FOOTWORK[m.clip];
@@ -892,11 +914,31 @@ export class Flyer {
     let wz = Math.cos(cy) * fx + Math.sin(cy) * sx;
     const wl = Math.hypot(wx, wz);
     // Melee: a strike, and pressed again while one's under way, the next of the combo as soon as this one's landed.
+    this.strike = null;
+    if (this.jumpKick) {
+      const k = this.jumpKick;
+      k.time += dt;
+      // Carry a running approach through the plant. A standing kick only
+      // picks up forward speed when her support foot leaves the roof.
+      this.moveFeet(dt);
+      if (k.time >= k.takeoff || this.mode === 'air') {
+        k.takeoff = k.time;
+        this.launchKick(k);
+        this.vel[1] = AERIAL_ATTACKS[k.move].air.lift;
+        this.rise(0.015);
+        this.setMode('air');
+      }
+      return;
+    }
+    // Accept either button first when the two presses straddle a frame.
+    if (c.jump && (!this.attack ? c.melee : (this.attack.aim?.elapsed ?? this.attack.time) < 0.08)) {
+      this.startJumpKick(c);
+      return;
+    }
     if (c.melee) {
       if (!this.attack) this.startAttack(c);
-      else this.attackNext = true;
+      else this.attackNext = c.jump ? 'jump' : 'strike';
     }
-    this.strike = null;
     if (this.attack) {
       const a = this.attack, m = ATTACKS[a.move];
       const aim = a.aim;
@@ -910,14 +952,18 @@ export class Flyer {
       if (!a.landed && a.time >= m.hits) {
         a.landed = true;
         this.nextLeft = !strikesLeft(a.move, a.mirrored);
-        // (Where it lands: in front of her, at chest height.)
-        this.strike = { at: [this.pos[0], this.pos[1] + 0.25, this.pos[2]], dir: [Math.sin(this.yaw), 0, Math.cos(this.yaw)], move: a.move, blow: blowFor(a.move), dropkick: 0, target: aim?.target };
+        const height = m.clip === 'punch1' || m.clip === 'punch2' ? 0.47 : m.clip === 'elbow' ? 0.36 : 0.25;
+        this.strike = { at: [this.pos[0], this.pos[1] + height, this.pos[2]], dir: [Math.sin(this.yaw), 0, Math.cos(this.yaw)], move: a.move, blow: blowFor(a.move), dropkick: 0, target: aim?.target };
       }
       if (aim && a.time < m.hits + 0.04) return;
+      if (this.attackNext === 'jump' && a.time >= m.chain) {
+        this.startJumpKick(c);
+        return;
+      }
       if (this.attackNext && a.time >= m.chain && a.index + 1 < ATTACKS.length) {
         this.startAttack(c, a);
       }
-      else if (a.time >= m.time) { this.attack = null; this.attackNext = false; }
+      else if (a.time >= m.time) { this.attack = null; this.attackNext = null; }
     }
     // Allow a little steering on a free swing or during recovery.
     const speed = (c.shift ? this.sprintSpeed : c.walk ? this.walkSpeed : this.runSpeed) * (this.attack ? 0.22 : 1);
@@ -942,7 +988,9 @@ export class Flyer {
       this.vel[2] = ease(this.vel[2], wz, 10, dt);
     }
     const nhs = Math.hypot(this.vel[0], this.vel[2]);
-    if (nhs > 0.3) {
+    // The recoil carries her backwards for a step. Keep facing the fight
+    // during that step unless the player is steering.
+    if (nhs > 0.3 && (wl > 0 || !this.canChain)) {
       const want = Math.atan2(this.vel[0], this.vel[2]);
       let d = want - this.yaw; d = Math.atan2(Math.sin(d), Math.cos(d));
       this.yaw += d * (1 - Math.exp(-12 * dt));
@@ -1099,22 +1147,83 @@ export class Flyer {
     this.pos[1] += by;
   }
 
+  /** Compress on the support foot before leaving the roof. A kick during
+   * an existing jump skips the push and never changes the vertical velocity. */
+  private startJumpKick(c: Controls) {
+    const ground = this.mode === 'ground', move = AERIAL_ATTACKS[JUMP_KICK];
+    const plant = 0.09, takeoff = ground ? plant : 0;
+    const windup = move.time * move.air.contact;
+    const hits = ground ? windup : Math.min(windup - plant, this.reboundLandingIn * 0.6);
+    const heading = this.keyed(c) ?? this.yaw;
+    const target = this.opponents?.meleeTarget(this.pos, ground ? this.hip : this.altitude, heading) ?? undefined;
+    const old = this.attack;
+    const previous = old?.landed ? { move: old.move, time: old.time, mirrored: old.mirrored } : undefined;
+    this.endChain();
+    this.jumpKick = { move: JUMP_KICK, time: 0, mirrored: this.nextLeft, hits, takeoff, heading, target, previous, landed: false, queued: false };
+    this.attack = null; this.attackNext = null; this.braking = false;
+    if (target) this.vel[0] = this.vel[2] = 0;
+    else if (!ground) this.launchKick(this.jumpKick);
+  }
+
+  private launchKick(k: JumpKick) {
+    if (k.target) return;
+    const speed = Math.max(this.runSpeed, Math.hypot(this.vel[0], this.vel[2]));
+    this.vel[0] = Math.sin(k.heading) * speed; this.vel[2] = Math.cos(k.heading) * speed;
+  }
+
+  private aimJumpKick(k: JumpKick, dt: number) {
+    const g = k.target;
+    if (g && !g.down && !g.pinned && dt > 0) {
+      const dx = g.pos[0] - this.pos[0], dz = g.pos[2] - this.pos[2];
+      const d = Math.hypot(dx, dz);
+      if (d > 0.01) k.heading = Math.atan2(dx, dz);
+      // Ease out of the approach over the final part of the swing. Only
+      // steer horizontally so walls, the jump arc and the landing stay physical.
+      const gap = Math.max(0, d - AERIAL_ATTACKS[k.move].air.reach);
+      const advance = Math.min(14 * dt, gap * stepFraction(k.time - k.takeoff, dt, k.hits - k.takeoff));
+      this.vel[0] = Math.sin(k.heading) * advance / dt;
+      this.vel[2] = Math.cos(k.heading) * advance / dt;
+    }
+    const turn = k.heading - this.yaw;
+    this.yaw += Math.atan2(Math.sin(turn), Math.cos(turn)) * stepFraction(k.time - k.takeoff, dt, Math.min(0.16, k.hits - k.takeoff));
+  }
+
   /** In the air with the suit shut: a jump or a fall. Space opens it; it opens by itself once you're falling fast. */
   private fall(c: Controls, dt: number) {
     const v = this.vel, S = this.stream;
+    if (c.melee && this.canJumpKick) this.startJumpKick(c);
+    const k = this.jumpKick;
     // A standing jump keeps reaching straight ahead on the way up.
     // Holding a direction also lets her catch a lip across a gap.
     // Leave a deliberate suit opening and fast falls alone.
     const speed = Math.hypot(v[0], v[2]);
     const aim = this.keyed(c) ?? (v[1] > 0 && speed < 0.5 ? this.yaw : null);
-    if (aim !== null && !this.execution && v[1] > -6 && !(c.jump && this.canOpenSuit)
+    if (aim !== null && !this.execution && !k && v[1] > -6 && !(c.jump && this.canOpenSuit)
       && speed < 10 && this.tryClimb(aim)) return;
     const drag = 0.0032 * len(v);
     v[0] += (S[0] - v[0] * drag) * dt; v[1] += (S[1] - G - v[1] * drag) * dt; v[2] += (S[2] - v[2] * drag) * dt;
     // A little steering.
     const fx = c.moveForward;
     v[0] += Math.sin(this.yaw) * fx * 2 * dt; v[2] += Math.cos(this.yaw) * fx * 2 * dt;
+    if (k) {
+      k.time += dt;
+      if (!k.landed) this.aimJumpKick(k, dt);
+      else if (c.melee) k.queued = true;
+    }
     this.moveFeet2(dt);
+    if (k && this.mode === 'air' && !k.landed && k.time >= k.hits) {
+      k.landed = true;
+      this.nextLeft = !k.mirrored;
+      const [x, y, z] = this.pos;
+      this.strike = { at: [x, y - 0.09, z], dir: [Math.sin(this.yaw), 0, Math.cos(this.yaw)],
+        move: k.move, blow: 'kick', dropkick: 0, reach: 0.9, target: k.target };
+      // Don't coast through a retreating target at the closing speed.
+      if (k.target) {
+        const brake = 1.4 / Math.max(1.4, Math.hypot(v[0], v[2]));
+        v[0] *= brake; v[2] *= brake;
+      }
+    }
+    if (k?.queued && this.mode === 'ground' && !this.busy) this.startAttack(c);
     if ((c.jump || v[1] < -9) && this.canOpenSuit) this.openSuit();
   }
 
@@ -1246,6 +1355,8 @@ export class Flyer {
     // Left alone in a steep dive (just jumped, say), she pulls out by herself.
     const steep = Math.max(0, -v[1] / Math.max(len(v), 0.5) - 0.45) / 0.55;
     const glide = AOA_GLIDE + (AOA_FLARE - AOA_GLIDE) * Math.min(1, steep);
+    // Push over firmly from a glide, then flatten the suit to keep speed in a steep dive.
+    const dive = AOA_DIVE + (AOA_VERTICAL - AOA_DIVE) * steep;
     // The stick: across (right +) and up (pull +).
     const sx = c.moveRight, sy = -c.moveForward;
     // Which way is up, for banking and turning. By herself it's the world's: she banks from the horizon and
@@ -1255,7 +1366,7 @@ export class Flyer {
     // instead: carried round with her path through a climb or a loop, never swapping, and level with the
     // world's whenever she's flying level. So she banks and turns by the screen, whichever way up she is.
     const A: Vec3 = c.steer ? c.steer[1] : [0, 1, 0];
-    this.lean = ease(this.lean, sx * BANK_MAX, 3.5, dt);
+    this.lean = ease(this.lean, sx * BANK_MAX, BANK_RESPONSE, dt);
     // Banked, she pulls harder too, so the turn is tight rather than a slide.
     // (Round the horizon, that is: climbing or diving steeply there's no turn to pull into.)
     const along0 = dot(this.bodyForward, A), level = Math.max(0, 1 - along0 * along0);
@@ -1266,10 +1377,10 @@ export class Flyer {
     // work on top: W pushes over, S flares further.)
     held += (AOA_FLARE - held) * la * Math.min(1, Math.max(0, (want - v[1]) / 6));
     held -= (held - AOA_GLIDE * 0.3) * la * both * Math.min(1, Math.max(0, (v[1] - want) / 6));
-    const aoaTo = sy > 0 ? held + (AOA_FLARE - held) * sy : sy < 0 ? held + (held - AOA_DIVE) * sy : held;
+    const aoaTo = sy > 0 ? held + (AOA_FLARE - held) * sy : sy < 0 ? held + (held - dive) * sy : held;
     this.aoa = ease(this.aoa, aoaTo, STICK, dt);
     // (How hard she's working the suit: 0 holding the glide, 1 at the stick's end either way.)
-    const work = Math.min(1, this.aoa > glide ? (this.aoa - glide) / Math.max(0.05, AOA_FLARE - glide) : (glide - this.aoa) / (glide - AOA_DIVE)) * Math.min(1, Math.abs(sy) * 4);
+    const work = Math.min(1, this.aoa > glide ? (this.aoa - glide) / Math.max(0.05, AOA_FLARE - glide) : (glide - this.aoa) / (glide - dive)) * Math.min(1, Math.abs(sy) * 4);
     this.work = ease(this.work, work, STICK, dt);
     // (Shift still held from a sprint off the edge doesn't tuck as the suit opens.)
     if (!c.shift) this.tuckArmed = true;
@@ -1366,10 +1477,10 @@ export class Flyer {
     }
     // Banked, she comes round: an arcade turn on top of what the tilted lift
     // does, all of her swung about the vertical together (her motion, her
-    // attitude, her turning), so it costs no speed and makes no slip. It goes
-    // by the bank she's in, however she came by it, and has momentum: its
-    // rate eases toward what the bank asks.
-    const ask = (-TURN_RATE * Math.sin(this.bank) / Math.sin(BANK_MAX)) * this.suit * Math.min(1, flat * 2);
+    // attitude, her turning), so it costs no speed and makes no slip. Only the
+    // pilot's lean leads the turn. A stream has to bank her before she turns.
+    const turn = BANK_LEAD * Math.sin(this.lean) + (1 - BANK_LEAD) * Math.sin(this.bank);
+    const ask = (-TURN_RATE * turn / Math.sin(BANK_MAX)) * this.suit * Math.min(1, flat * 2);
     this.spin += (ask - this.spin) * (1 - Math.exp(-dt / SPIN_LAG));
     const Y = A, turned = this.spin * dt;
     f = spun(f, Y, turned); u = spun(u, Y, turned);

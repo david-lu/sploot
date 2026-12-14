@@ -25,7 +25,7 @@ function sample(pad: Pad, held: number, pressed: number) {
   return {
     active: !!(held || moveRight || down || lookX || lookY),
     moveRight, moveForward: -down, lookX, lookY,
-    jump: tapped(0), jumpHeld: downNow(0), sink: downNow(1), melee: tapped(2),
+    jump: tapped(0), jumpHeld: downNow(0), sink: downNow(1), melee: tapped(2), interact: tapped(3),
     zoom: Number(downNow(4)) - Number(downNow(5)),
     slow: downNow(6), fast: downNow(7),
     pause: tapped(9), respawn: tapped(14), tower: tapped(15),
@@ -47,7 +47,7 @@ export class Gamepads {
       // Copy the button bits. Browsers may update the same Gamepad object in place.
       let held = 0;
       // An unbound button shouldn't take over the controls or switch the hints.
-      for (const b of [0, 1, 2, 4, 5, 6, 7, 9, 14, 15]) if (pad.buttons[b]?.pressed) held |= 1 << b;
+      for (const b of [0, 1, 2, 3, 4, 5, 6, 7, 9, 14, 15]) if (pad.buttons[b]?.pressed) held |= 1 << b;
       const state = sample(pad, held, held & ~this.held[i]);
       this.held[i] = held;
       // A second pad can take over when the first is idle.

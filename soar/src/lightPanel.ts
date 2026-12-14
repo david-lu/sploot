@@ -7,6 +7,10 @@ export const LIGHT_KNOBS: Record<Control, string> = {
   sunIntensity: 'Sun intensity',
   distantSunlight: 'Distant sunlight',
   buildingSpecular: 'Specular highlights',
+  shadowBrush: 'Watercolour shadows',
+  shadowBrushAmount: 'Shadow wash strength',
+  shadowBrushSize: 'Dab size',
+  shadowBrushSoft: 'Dab softness',
   cloudShadowStrength: 'Cloud shadow strength',
   cloudShadeMix: 'Cloud colour in shadows',
   localShadowDepth: 'Local shadow depth',
@@ -20,10 +24,10 @@ export const LIGHT_KNOBS: Record<Control, string> = {
 
 export function lightPanel(panel: Panel, options: Look & { cloudPalette: string }, apply: () => void) {
   const section = panel.section('Light and shade');
-  function slider(key: Control, tip: string, max = 100, metres = false) {
+  function slider(key: Exclude<Control, 'shadowBrush'>, tip: string, max = 100, metres = false) {
     return panel.slider(section, {
       label: LIGHT_KNOBS[key], value: options[key], tip,
-      min: key === 'lightSkyFade' ? 100 : 0, max,
+      min: key === 'lightSkyFade' ? 100 : key === 'shadowBrushSize' ? 25 : 0, max,
       step: metres ? 20 : 1, scale: metres ? 1 : 100, suffix: metres ? ' m' : '%',
       set: value => { options[key] = value; apply(); },
     });
@@ -32,6 +36,14 @@ export function lightPanel(panel: Panel, options: Look & { cloudPalette: string 
   slider('sunIntensity', 'Direct sunlight on the city, characters and haze. Exposure and the painted sky stay fixed.', 200);
   const distant = slider('distantSunlight', `Extra sunlight on distant buildings. Rises from zero at ${SHADOW_FROM} m to the full amount where the skyline starts to fade. At 100% the direct sunlight doubles.`, 400);
   const specular = slider('buildingSpecular', 'Strength of sunlight reflected by buildings. Fly past a sunlit wall in Last embers to see the highlight move.', 200);
+  const brush = panel.toggle(section, {
+    label: LIGHT_KNOBS.shadowBrush, value: options.shadowBrush,
+    tip: 'Soften the edges of building and character shadows with overlapping watercolour dabs. Turn off for smooth edges and keep your settings.',
+    set: value => { options.shadowBrush = value; apply(); },
+  });
+  const amount = slider('shadowBrushAmount', 'How far pigment spreads across the edge. Picture → Brushwork scales the wash. Lighting → Shadow strength controls darkness.', 200);
+  const size = slider('shadowBrushSize', 'Size of each pool of pigment. Lower values give smaller dabs.', 400);
+  const soft = slider('shadowBrushSoft', 'Blend the rims of neighbouring dabs. Raise this for a wetter, softer edge.');
   const clouds = slider('cloudShadowStrength', 'How much sunlight clouds block on surfaces and in the air. Skylight still fills the haze.');
   slider('cloudShadeMix', 'Pull shaded walls and cast shadows toward the cloud shadow colours while keeping their brightness. At 0% the colours are independent.');
   slider('localShadowDepth', 'Adds contrast to local shadows. At 0% they keep their natural depth. Use Local shadow opacity in Sky to fade them out.');
@@ -42,13 +54,15 @@ export function lightPanel(panel: Panel, options: Look & { cloudPalette: string 
   slider('skyHazeMix', 'At 100% the city picks up the same sky colour as clouds in that direction. At 0% only sky brightness comes through. Distance tints apply on top.');
   const haze = slider('hazeLiftLimit', 'Cap the extra shadow lift from distance haze and cloud-top mist together, as a percentage of daylight. At 0% the base haze remains.', 10);
   panel.button(section, {
-    label: 'Reset light and shade', tip: 'Restore just these sliders to the values in the selected preset.',
+    label: 'Reset light and shade', tip: 'Restore the controls in this section to the values in the selected preset.',
     click: () => {
       const defaults = Object.hasOwn(SKIES, options.cloudPalette) ? SKIES[options.cloudPalette] : LIGHT_AND_SHADE;
-      for (const key of Object.keys(LIGHT_KNOBS) as Control[]) {
-        options[key] = defaults[key];
+      const lighting: typeof LIGHT_AND_SHADE = options;
+      const reset = <K extends Control>(key: K) => {
+        lighting[key] = defaults[key];
         panel.show(LIGHT_KNOBS[key], options[key]);
-      }
+      };
+      (Object.keys(LIGHT_KNOBS) as Control[]).forEach(reset);
       apply();
     },
   });
@@ -64,6 +78,9 @@ export function lightPanel(panel: Panel, options: Look & { cloudPalette: string 
     light.disabled = start.disabled || options.lightSkyBlend === 0;
     contrast.disabled = fill.disabled = start.disabled || !options.shadowByHeight;
     clouds.disabled = !options.shadows || options.shadowStrength === 0;
+    brush.disabled = clouds.disabled || options.brushwork === 0;
+    amount.disabled = brush.disabled || !options.shadowBrush;
+    size.disabled = soft.disabled = amount.disabled || options.shadowBrushAmount === 0;
     distant.disabled = options.sunIntensity === 0;
     specular.disabled = options.sunIntensity === 0 || options.sunHeight <= 0;
     haze.disabled = options.hazeShadows === 0;

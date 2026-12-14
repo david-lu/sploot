@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { BRUSHWORK } from './brushstroke';
+import { FOLIAGE_GLSL } from './garden';
 import { CLEAR } from './looks';
 import { random } from './world';
 
@@ -113,6 +114,7 @@ export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, p
     uniform sampler2D plaster, gardenMap;
     uniform bool paintConcrete, gardens;
     uniform float brushwork, washStrength;
+    ${FOLIAGE_GLSL}
   ` + shader.fragmentShader
     .replace('#include <color_fragment>', CONCRETE_PAINT + '\n#include <color_fragment>')
     .replace('#include <normal_fragment_maps>', `
@@ -184,20 +186,30 @@ const CONCRETE_PAINT = /* glsl */ `
     // The underpainting remains after the individual blades recede. Run
     // thin trails down the face with gravity, with broken edges in the wash.
     vec2 roof = texture(gardenMap, vShelter.xz).rg;
-    vec3 p = vConcrete.xyz;
-    vec2 along = vec2(p.x - p.z, p.y + p.z + p.x);
-    vec3 leaf = texture(plaster, along * vec2(0.24, 0.21)).rgb - 0.5;
-    float depth = abs(roof.g - vShelter.y);
-    float reach = 0.017 + 0.23 * max(0.0, roof.r - 0.25 + leaf.r + 0.32 * leaf.g);
-    float cover = smoothstep(0.08, 0.46, roof.r + 0.35 * leaf.b) * (1.0 - smoothstep(0.0, reach, depth));
-    vec3 moss = mix(vec3(0.017, 0.045, 0.037), vec3(0.084, 0.148, 0.044),
-                    smoothstep(-0.23, 0.43, leaf.r + leaf.g - depth * 3.0));
-    diffuseColor.rgb = mix(diffuseColor.rgb, moss * diffuse, cover);
-    polish *= 1.0 - cover;
-    // A soft pool of shade under each clump. Project the canopy toward
-    // the sun on the same roof map, including on tilted pencil ribbons.
     vec2 canopy = texture(gardenMap, vShelter.xz + vToSun * 0.025, 0.8).rg;
-    float contact = smoothstep(0.03, 0.6, canopy.r + 0.21 * leaf.b)
-                  * (1.0 - smoothstep(0.015, 0.045, abs(canopy.g - vShelter.y)));
-    diffuseColor.rgb *= 1.0 - contact * vec3(0.61, 0.46, 0.24);
+    float depth = abs(roof.g - vShelter.y);
+    float gap = abs(canopy.g - vShelter.y);
+    // Take derivatives before skipping the unplanted parts of the city.
+    vec3 p = vConcrete.xyz;
+    vec2 along = vec2(p.x - p.z + p.y, 0.57 * p.x + p.z - 0.22 * p.y);
+    vec2 dx = dFdx(along), dy = dFdy(along);
+    if ((roof.r > 0.0 && depth < 0.36) || (canopy.r > 0.0 && gap < 0.045)) {
+      // Sweep the sky brushes across the slab and down the walls. Shorter
+      // strokes pick up light and break the margin.
+      vec2 fine = vec2(0.47, 0.39);
+      vec2 wash = textureGrad(skyBrush, along * 0.16, dx * 0.16, dy * 0.16).rg - 0.5;
+      vec2 dabs = textureGrad(skyBrush, along * fine + 0.1 * wash, dx * fine, dy * fine).rg - 0.5;
+      vec2 pigment = (wash + 0.72 * dabs) * brushwork;
+      float pool = roof.r + 0.58 * pigment.g + 0.24 * pigment.r;
+      float reach = 0.017 + 0.23 * max(0.0, pool - 0.25);
+      float cover = smoothstep(0.055, 0.41, pool) * smoothstep(0.0, 0.15, roof.r)
+                  * (1.0 - smoothstep(0.0, reach, depth));
+      vec3 moss = foliage(vShelter.xz, pigment.g, clamp(0.61 + 0.95 * pigment.r, 0.2, 1.0));
+      diffuseColor.rgb = mix(diffuseColor.rgb, moss, cover);
+      polish *= 1.0 - cover;
+      // Project the canopy toward the sun for a soft contact shadow.
+      float contact = smoothstep(0.08, 0.8, canopy.r + 0.32 * pigment.g)
+                    * (1.0 - smoothstep(0.015, 0.045, gap));
+      diffuseColor.rgb *= 1.0 - contact * vec3(0.35, 0.28, 0.18);
+    }
   }`;

@@ -32,6 +32,52 @@ function noise1(table: Float32Array, x: number) {
 
 const smooth = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
+/** Overlapping drops of diluted pigment, tiled in space so a turn of the
+ * camera reveals another section of the same wash. Use the whole scanned
+ * footprint of each dab with more pigment near the drying rim. */
+export function watercolourDabs(image: HTMLImageElement, size = 96) {
+  const canvas = document.createElement('canvas');
+  canvas.width = image.width;
+  canvas.height = image.height;
+  const ctx = canvas.getContext('2d')!;
+  ctx.drawImage(image, 0, 0);
+  const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+  // Centre and radii of the three round dabs in round.png.
+  const stamps = [[92, 1054, 72, 81], [94, 866, 80, 90], [94, 673, 59, 87]];
+  const rand = rng(439), data = new Uint8Array(size ** 3).fill(128);
+  const wrap = (i: number) => (i + size) % size;
+  for (let i = 0; i < 1720; i++) {
+    const [sx, sy, rx, ry] = stamps[i % stamps.length];
+    const cx = Math.floor(size * rand()), cy = Math.floor(size * rand()), cz = Math.floor(size * rand());
+    const r = 3 + 6 * rand(), extent = Math.ceil(r);
+    const turn = rand() * 2 * Math.PI, c = Math.cos(turn), s = Math.sin(turn);
+    const ink = (rand() < 0.5 ? -1 : 1) * (72 + 55 * rand());
+    const rim = 0.62 + rand() * 0.25;
+    for (let y = -extent; y <= extent; y++) for (let x = -extent; x <= extent; x++) {
+      const u = (c * x - s * y) / r, v = (s * x + c * y) / r;
+      if (u * u + v * v > 1) continue;
+      const pixel = Math.round(sy + v * ry) * canvas.width + Math.round(sx + u * rx);
+      const load = pixels[4 * pixel] / 255;
+      for (let z = -extent; z <= extent; z++) {
+        const d = (x * x + y * y + z * z) / (r * r);
+        if (d > 1) continue;
+        const a = load * (1 - smooth(rim, 1, d));
+        const colour = 128 + ink * (0.52 + 0.48 * smooth(0.22, rim, d));
+        const at = (wrap(cz + z) * size + wrap(cy + y)) * size + wrap(cx + x);
+        data[at] = Math.round(data[at] + a * (colour - data[at]));
+      }
+    }
+  }
+  const tex = new THREE.Data3DTexture(data, size, size, size);
+  tex.format = THREE.RedFormat;
+  tex.wrapS = tex.wrapT = tex.wrapR = THREE.RepeatWrapping;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 /** The strokes' picture: size by size, four bytes a pixel (paint, thickness, 0, 255). */
 export function brushStrokes(size = 256): { data: Uint8Array; size: number } {
   const data = new Uint8Array(size * size * 4), rowH = size / STROKE_ROWS;

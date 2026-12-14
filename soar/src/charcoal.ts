@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { castShadows } from './shadowColour';
 import charcoalUrl from '../../src/brushes/charcoal.png?url';
 
 // Nessa, the robot pool and the distant figures all draw on the same paper.
@@ -137,6 +138,13 @@ const shade = /* glsl */ `
   vec3 silver = mix(vec3(0.68, 0.75, 0.85), vec3(1.01, 1.0, 0.97), lit);
   tone = mix(tone, silver, hair);
   tone *= 1.0 - (0.49 - 0.24 * hair) * pencil * smoothstep(-0.24, 0.06, stroke);
+  #ifndef CHARCOAL_METAL
+    // Let the cloud deck fill Nessa's darkest folds before the graphite
+    // contours go on. The portrait and silver hair have their own fill.
+    float below = 0.5 - 0.5 * dot(normal, viewMatrix[1].xyz);
+    float bounce = (0.30 + 0.16 * deep) * (0.55 + below);
+    outgoingLight += reflectedLight.indirectDiffuse * (bounce * (1.0 - lit) * (1.0 - plane) * (1.0 - hair));
+  #endif
   // The sky probe can be deeply violet. Let the light set the value
   // without losing the warm skin and neutral silver of the hair.
   vec3 albedo = max(diffuseColor.rgb, vec3(0.0001));
@@ -173,6 +181,7 @@ export function charcoalMaterial(material: THREE.MeshLambertMaterial, grain: THR
   if (name === 'metal' || name === 'prop') material.defines = { ...material.defines, CHARCOAL_METAL: '' };
   if (name === 'prop') material.defines!.CHARCOAL_PROP = '';
   material.onBeforeCompile = (shader) => {
+    if (name === 'metal' || name === 'prop') castShadows(shader);
     shader.uniforms.tCharcoal = { value: grain };
     shader.uniforms.skin = { value: name === 'portrait' ? 1 : /^(skin|feet|face)$/.test(name) ? 0.72 : 0 };
     shader.uniforms.hair = { value: name === 'hair' ? 1 : 0 };

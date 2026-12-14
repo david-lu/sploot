@@ -1,6 +1,6 @@
 import { Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
-import { BLAST_RADIUS, Gunners, LOCK_TIME, MISSILE_COST, MISSILE_FUEL, MISSILE_PACE, MISSILE_RADIUS, MISSILE_SLOWEST, MISSILE_TRACK_TIME, ROCKET_EVERY, type Target } from '../src/npcs';
+import { BLAST_RADIUS, DETECTION_TIME, Gunners, LOCK_TIME, MISSILE_COST, MISSILE_FUEL, MISSILE_PACE, MISSILE_RADIUS, MISSILE_SLOWEST, MISSILE_TRACK_TIME, ROCKET_EVERY, type Target } from '../src/npcs';
 import type { Block, World } from '../src/world';
 import { DT, empty, world } from './helpers';
 
@@ -19,11 +19,15 @@ describe('the missile soldiers', () => {
     const g = rocket(), c = g.gunners[0].pos;
     // (Standing off, high, in sight, far enough that the missile takes a while to get there.)
     const t: Target = { pos: [c[0] + 200, c[1] + 60, c[2]], vel: [0, 0, 0], mode: 'flying' };
+    for (let k = 0; k < Math.round(DETECTION_TIME / DT) - 1; k++) g.step(t, DT);
+    expect(g.gunners[0]).toMatchObject({ hostile: false, aim: 0 });
     for (let k = 0; k < Math.round((LOCK_TIME * 0.8) / DT); k++) g.step(t, DT);
+    expect(g.gunners[0]).toMatchObject({ hostile: true, detection: 1 });
     expect(g.missiles.length).toBe(0);
     let most = 0;
     for (let k = 0; k < Math.round(1.5 / DT); k++) { g.step(t, DT); most = Math.max(most, g.missiles.length); }
     expect(g.launched).toBe(1);
+    expect(g.gunners[0]).toMatchObject({ hostile: true, detection: 1, aim: 0 });
     expect(most).toBe(1);
     expect(g.bolts.length).toBe(0);
   });
@@ -31,6 +35,7 @@ describe('the missile soldiers', () => {
   it('keeps firing during an execution even when the marked robot has this role', () => {
     const g = rocket(), n = g.gunners[0];
     const t: Target = { pos: [0, 80, 40], vel: [0, 0, 0], mode: 'flying', executing: true };
+    n.detection = 1;
     n.aim = 0.99;
     n.cool = 0;
     g.pin(n);

@@ -20,15 +20,16 @@
  */
 import * as THREE from 'three';
 import { bindConcrete, BuildingPaint } from './plaster';
-import { GARDEN_FROM, GARDEN_REACH, gardenMaterial } from './garden';
+import { GARDEN_FROM, GARDEN_REACH, RoofGarden, gardenMaterial } from './garden';
 import { SCENE_DEPTH_GLSL } from './cloudDepth';
 import { CLEAR } from './looks';
 import { bindShelter, buildingShelter, type Shelter } from './shelter';
+import { bindDissolve, dissolveRes } from './dissolve';
 import { surfaceShadows } from './shadowColour';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import type { SolidPiece } from './solid';
-import { random, type World } from './world';
+import { random, type Block, type World } from './world';
 
 /** How near (m, to its nearest side) a storey is drawn in full, and at a third; `detail` in update scales both. */
 const NEAR = 900, MID = 2600;
@@ -46,7 +47,8 @@ interface Batch { meshes: THREE.InstancedMesh[]; casters: Storey[]; count: numbe
 interface Kind { size: THREE.Vector3; lods: Batch[]; edges?: ReturnType<City['makeEdges']> }
 interface Storey {
   kind: number; matrix: THREE.Matrix4; centre: THREE.Vector3; reach: number; tint: THREE.Color;
-  garden?: { mesh: THREE.Mesh; bounds: THREE.Box3 };
+  roof?: Block;
+  garden?: { matrix: THREE.Matrix4; bounds: THREE.Box3; moss: Shelter['garden'] };
   /** One scale for the whole stack, including its turned and inset storeys. */
   washScale: THREE.Vector3;
   /** The nearest version it's drawn as (-1: not at all, past the draw distance). */
@@ -59,11 +61,18 @@ interface Storey {
 // The two shadow draws can happen in one renderer frame, so they need separate
 // matrix buffers. Both share the camera mesh's geometry and cutout material.
 const SHADOW_LAYER = 11;
+// On a low step the back of the riser meets the floor at zero depth.
+// Any depth bias then opens a bright strip. Store the sun-facing tread
+// in the close map instead. Keep cutouts and the distant map unchanged.
+const NEAR_SOLID = new THREE.MeshBasicMaterial({ shadowSide: THREE.FrontSide });
+export const NEAR_SHADOW_FILTER = { bias: -0.000006, normalBias: 0.065, radius: 1.1 };
 function bounds(s: Storey) { return BALL.set(s.centre, s.reach * 1.1 + 20); }
 
 export class City {
   readonly group = new THREE.Group();
   readonly wind = new THREE.Uniform(0);
+  private grass?: THREE.Material;
+  private readonly gardens: RoofGarden[] = [];
   ready = false;
   private kinds: Kind[] = [];
   private storeys: Storey[] = [];
@@ -83,9 +92,11 @@ export class City {
     suns.forEach((sun, i) => sun.shadow.camera.layers.enable(SHADOW_LAYER + i));
   }
 
-  private shadowMesh(source: THREE.InstancedMesh, casters: Storey[], layer: number) {
-    const mesh = new THREE.InstancedMesh(source.geometry, source.material, source.instanceMatrix.count);
-    mesh.layers.set(layer);
+  private shadowMesh(source: THREE.InstancedMesh, casters: Storey[], cascade: number) {
+    const paint = source.material;
+    const solid = cascade === 1 && !Array.isArray(paint) && paint.side === THREE.FrontSide && !paint.alphaTest;
+    const mesh = new THREE.InstancedMesh(source.geometry, solid ? NEAR_SOLID : paint, source.instanceMatrix.count);
+    mesh.layers.set(SHADOW_LAYER + cascade);
     mesh.castShadow = true;
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     // Three tests the light's frustum just before uploading the instances,
@@ -194,7 +205,6 @@ export class City {
     }
     if (!made.length) return false;
     const shelters = made.map(k => buildingShelter(k.parts.building0!));
-    const grass = gardenMaterial(this.wind);
 
     // The storeys: for each box, buildings one on another from the cloud up to its top.
     const rnd = random(11), cloud = world.bottom === undefined ? 0 : world.bottom - 60;
@@ -253,18 +263,13 @@ export class City {
         const storey: Storey = { kind: s.fit.i, matrix, washScale, centre: new THREE.Vector3(cx, y + h / 2, cz), reach: Math.hypot(w, h, d) / 2, tint: new THREE.Color(light + 0 * rnd(), light, light + 0 * rnd()), lod: -1, shadowLods: 0 };
         this.storeys.push(storey);
         if (level === stack.length - 1) {
+          storey.roof = b;
           const shelter = shelters[s.fit.i];
-          // Each model has one set of tufts in the roof map's unit cube.
           // Cull just the crown. The rest of the tower can be kilometres tall.
-          const flowers = new THREE.Mesh(shelter.garden.tufts, grass);
-          flowers.matrixAutoUpdate = false;
-          flowers.matrix.multiplyMatrices(matrix, shelter.toUV.clone().invert());
-          flowers.visible = flowers.frustumCulled = false;
-          flowers.receiveShadow = true;
+          const roof = matrix.clone().multiply(shelter.toUV.clone().invert());
           const bounds = new THREE.Box3(new THREE.Vector3(0, GARDEN_FROM, 0), new THREE.Vector3(1, 1, 1))
-            .applyMatrix4(flowers.matrix).expandByScalar(3);
-          storey.garden = { mesh: flowers, bounds };
-          this.group.add(flowers);
+            .applyMatrix4(roof).expandByScalar(3);
+          storey.garden = { matrix: roof, bounds, moss: shelter.garden };
         }
         counts[s.fit.i]++;
         y += h * k.seat;
@@ -294,7 +299,7 @@ export class City {
           inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
           this.group.add(inst);
           meshes.push(inst);
-          this.suns.forEach((_, j) => this.shadowMesh(inst, casters, SHADOW_LAYER + j));
+          this.suns.forEach((_, j) => this.shadowMesh(inst, casters, j));
         }
         return { meshes, casters, count: 0 };
       };
@@ -394,7 +399,7 @@ export class City {
   /** Every storey's walls, for the physics: where it is and how far it reaches, and its triangles when asked for. */
   solids(): SolidPiece[] {
     return this.storeys.map((s) => ({
-      centre: [s.centre.x, s.centre.y, s.centre.z], reach: s.reach,
+      centre: [s.centre.x, s.centre.y, s.centre.z], reach: s.reach, roof: s.roof,
       mesh: () => {
         const w = this.walls[s.kind], m = M.multiplyMatrices(s.matrix, w.unpack).clone(), v = new THREE.Vector3();
         const vertices = new Float32Array(w.at.count * 3);
@@ -437,6 +442,7 @@ export class City {
       batch.count = batch.casters.length = 0;
     }
     const lined = this.kinds.map(() => 0);
+    let gardens = 0;
     // (Edges only on what's drawn in full, and no further than that.)
     const edgeReach = this.edges.on ? Math.min(this.edges.reach, NEAR * detail) : -Infinity;
     const put = (s: Storey, lod: number, fade: number, seen: boolean) => {
@@ -465,11 +471,18 @@ export class City {
         const shown = s.lod >= 0, want = d <= far * (shown ? 1 + SLACK : 1 - SLACK);
         if (want !== shown) s.lod = want ? 2 : -1;
       }
-      if (s.garden) {
-        s.garden.mesh.visible = this.paint.gardens.value && s.lod >= 0 && d < GARDEN_REACH
-          && s.garden.bounds.distanceToPoint(eye) < GARDEN_REACH && (!camera || FRUSTUM.intersectsBox(s.garden.bounds));
-      }
       if (s.lod < 0) { setCasters(s, 0); continue; }
+      if (this.paint.gardens.value && s.garden && d < GARDEN_REACH
+          && s.garden.bounds.distanceToPoint(eye) < GARDEN_REACH && (!camera || FRUSTUM.intersectsBox(s.garden.bounds))) {
+        // Only the roofs in this view need plant buffers. Reuse a slot as
+        // we fly between buildings, leaving just the moss in the distance.
+        if (gardens === this.gardens.length) {
+          const garden = new RoofGarden(this.grass ??= gardenMaterial(this.wind));
+          this.gardens.push(garden);
+          this.group.add(garden);
+        }
+        this.gardens[gardens++].show(s.garden.moss, s.garden.matrix);
+      }
       // By how far off it is, and nothing else: the full version's share against the middle one's, and the middle
       // one's against the far one's (the two bands are well apart).
       const full = share(d, NEAR * detail), mid = share(d, MID * detail);
@@ -488,6 +501,7 @@ export class City {
         put(s, s.lod + 1, -fade, seen);
       } else put(s, s.lod, 1, seen);
     }
+    for (let i = gardens; i < this.gardens.length && this.gardens[i].visible; i++) this.gardens[i].hide();
     this.kinds.forEach((k, i) => {
       if (!k.edges) return;
       const { lines, instances } = k.edges;
@@ -591,18 +605,12 @@ function dissolving<T extends THREE.Material>(m: T, shelter: Shelter, unpack: TH
     const centroid = (s: string) => s.replace('varying float vFragDepth;', 'centroid varying float vFragDepth;');
     shader.fragmentShader = shader.fragmentShader.replace('#include <logdepthbuf_pars_fragment>', centroid(THREE.ShaderChunk.logdepthbuf_pars_fragment));
     shader.vertexShader = shader.vertexShader
-      .replace('#include <logdepthbuf_pars_vertex>', centroid(THREE.ShaderChunk.logdepthbuf_pars_vertex))
-      // (The holes' pattern hung on the storey: on where its centre is on the screen, to a whole pixel. Fixed to the
-      // screen instead, the pattern stood still while the building moved under it as the camera turned, so every
-      // storey mid-fade crawled and flickered, worst against a bright cloud. The same for both of a storey's versions,
-      // so they still fill each other's holes exactly.)
-      .replace('void main() {', 'attribute vec4 fade;\nuniform vec2 dissolveRes;\nvarying float vFade;\nvarying vec2 vDissolveAt;\nvoid main() {\n\tvFade = fade.x;\n\tvec4 dissolveC = projectionMatrix * viewMatrix * vec4(fade.yzw, 1.0);\n\tvDissolveAt = clamp(floor((dissolveC.xy / max(abs(dissolveC.w), 1e-4) * 0.5 + 0.5) * dissolveRes + 0.5), -8192.0, 8192.0);');
-    shader.uniforms.dissolveRes = EDGE_UNIFORMS.resolution;
+      .replace('#include <logdepthbuf_pars_vertex>', centroid(THREE.ShaderChunk.logdepthbuf_pars_vertex));
+    bindDissolve(shader);
     shader.uniforms.saturation = SATURATION;
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <color_fragment>', BUILDING_COLOUR)
-      .replace('void main() {', 'uniform float saturation;\nvoid main() {')
-      .replace('void main() {', 'varying float vFade;\nvarying vec2 vDissolveAt;\nvoid main() {\n\tif (vFade < 1.0) {\n\t\tfloat dot_ = fract(52.9829189 * fract(dot(gl_FragCoord.xy - vDissolveAt, vec2(0.06711056, 0.00583715))));\n\t\tif (vFade >= 0.0 ? dot_ >= vFade : dot_ < -vFade) discard;\n\t}');
+      .replace('void main() {', 'uniform float saturation;\nvoid main() {');
     if (painted) bindConcrete(shader, painted, shelter.garden.map);
   };
   return m;
@@ -744,7 +752,7 @@ function ribbons(creases: Creases): THREE.InstancedBufferGeometry {
 /** The edges' settings, shared by every building's lines (see edgeMaterial). */
 const EDGE_UNIFORMS = {
   reach: { value: CLEAR.edgeReach }, width: { value: CLEAR.edgeWidth }, sketch: { value: CLEAR.edgeSketch }, wobble: { value: CLEAR.edgeWobble },
-  ratio: { value: 1 }, resolution: { value: new THREE.Vector2(1, 1) },
+  ratio: { value: 1 }, resolution: dissolveRes,
   debug: { value: 0 }, debugColour: { value: new THREE.Color(1, 0, 0) },
   /** The pencil strokes (public/edges/pencil.png): four rows, each a stroke along it, white, its darkness in the alpha. */
   strokeMap: { value: null as THREE.Texture | null },
@@ -1007,6 +1015,9 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
       .replace('#include <color_fragment>', BUILDING_COLOUR)
       .replace('#include <normal_fragment_begin>', '')
       .replace('#include <opaque_fragment>', /* glsl */ `
+          #if NUM_DIR_LIGHTS > 0
+            if (debug > 0.5) return debugColour * (1.0 - 0.65 * soarCast);
+          #endif
           return outgoingLight;
         }
         void main() {
@@ -1038,8 +1049,7 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
           if (concave) colour = 0.5 * (colour + shadeFace(vInnerFace.xyz, second));
           gl_FragColor.rgb = colour;
           // Pencil pressure changes coverage. Keep the corner's full Lambert colour.
-          gl_FragColor.a = debug > 0.5 ? coverage : coverage * (1.38 - 0.38 * coverage);
-          if (debug > 0.5) gl_FragColor.rgb = debugColour;`);
+          gl_FragColor.a = debug > 0.5 ? coverage : coverage * (1.38 - 0.38 * coverage);`);
     if (shelter) bindConcrete(shader, painted, shelter.garden.map);
   };
   return m;

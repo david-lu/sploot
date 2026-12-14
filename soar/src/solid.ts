@@ -10,10 +10,10 @@
  * question costs the same however many there are.
  */
 import RAPIER from '@dimforge/rapier3d-compat';
-import type { Solid, SurfaceHit, Vec3 } from './world';
+import type { Block, Solid, SurfaceHit, Vec3 } from './world';
 
 /** A storey's walls: where it is and how far it reaches (m), and its triangles (world space) when they're wanted. */
-export interface SolidPiece { centre: Vec3; reach: number; mesh: () => { vertices: Float32Array; indices: Uint32Array } }
+export interface SolidPiece { roof?: Block; centre: Vec3; reach: number; mesh: () => { vertices: Float32Array; indices: Uint32Array } }
 
 /** How near her (m, to its nearest side) a storey is put in the engine, and how far before it's taken out. */
 const REACH = 320, LET_GO = 420;
@@ -24,6 +24,7 @@ export class CitySolid implements Solid {
   /** The physics world: the buildings' walls, and the ragdoll when there is one. */
   readonly rapier: RAPIER.World;
   private pieces: SolidPiece[];
+  private roofPieces = new Map<Block, number>();
   private held = new Map<number, RAPIER.Collider>();
   private ray = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
   private sight = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
@@ -34,9 +35,17 @@ export class CitySolid implements Solid {
   /** (Wait for the engine first: `await CitySolid.ready`.) */
   static ready: Promise<void> = RAPIER.init();
 
-  constructor(pieces: SolidPiece[]) {
+  constructor(pieces: SolidPiece[], occupied?: ReadonlyMap<Block, unknown>, private readonly preload = REACH) {
+    pieces.forEach((p, i) => {
+      if (p.roof && occupied?.has(p.roof)) this.roofPieces.set(p.roof, i);
+    });
     this.pieces = pieces;
     this.rapier = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
+  }
+
+  roofReady(block: Block) {
+    const i = this.roofPieces.get(block);
+    return i !== undefined && this.held.has(i);
   }
 
   /** How many storeys are in the engine now. */
@@ -48,12 +57,18 @@ export class CitySolid implements Solid {
    */
   focus(at: Vec3, all = false) {
     const wanted: [number, number][] = [];
+    // Only the top of a staffed building is needed ahead of time. Fill idle
+    // frames nearest first, never delaying local walls or a teleport.
+    let next = -1, nearest = this.preload;
     this.pieces.forEach((p, i) => {
       const d = Math.hypot(p.centre[0] - at[0], p.centre[1] - at[1], p.centre[2] - at[2]) - p.reach;
       const has = this.held.get(i);
-      if (has && d > LET_GO) { this.rapier.removeCollider(has, false); this.held.delete(i); }
+      const occupied = p.roof && this.roofPieces.has(p.roof);
+      if (has && d > (occupied ? this.preload + 100 : LET_GO)) { this.rapier.removeCollider(has, false); this.held.delete(i); }
       else if (!has && d < REACH) wanted.push([d, i]);
+      else if (!has && occupied && d < nearest) { next = i; nearest = d; }
     });
+    if (!wanted.length && next >= 0) wanted.push([nearest, next]);
     wanted.sort((a, b) => a[0] - b[0]);
     for (const [, i] of all ? wanted : wanted.slice(0, AT_ONCE)) {
       const { vertices, indices } = this.pieces[i].mesh();
@@ -74,9 +89,21 @@ export class CitySolid implements Solid {
     this.rapier.timestep = dt;
   }
 
-  floorBelow(x: number, y: number, z: number): number | null {
+  // Buildings use Rapier's default membership in every group. Props belong
+  // only to group 2, so a group 1 query still finds bare concrete on reset.
+  addRoofProp([x, y, z]: Vec3, [w, h, d]: Vec3, yaw: number) {
+    const box = RAPIER.ColliderDesc.cuboid(w / 2, h / 2, d / 2)
+      .setTranslation(x, y + h / 2, z)
+      .setRotation({ x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) })
+      .setFriction(0.8).setCollisionGroups(0x0002ffff);
+    const prop = this.rapier.createCollider(box);
+    this.stale = true;
+    return () => { this.rapier.removeCollider(prop, false); this.stale = true; };
+  }
+
+  floorBelow(x: number, y: number, z: number, buildingsOnly = false): number | null {
     this.ray.origin.x = x; this.ray.origin.y = y + 0.01; this.ray.origin.z = z;
-    const hit = this.rapier.castRay(this.ray, 4000, true, RAPIER.QueryFilterFlags.ONLY_FIXED);
+    const hit = this.rapier.castRay(this.ray, 4000, true, RAPIER.QueryFilterFlags.ONLY_FIXED, buildingsOnly ? 0xffff0001 : undefined);
     return hit ? y + 0.01 - hit.timeOfImpact : null;
   }
 

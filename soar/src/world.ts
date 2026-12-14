@@ -63,8 +63,12 @@ export interface SurfaceHit { fraction: number; point: Vec3; normal: Vec3 }
 
 /** What's solid, asked of something other than the blocks. */
 export interface Solid {
-  /** The height of the highest surface at or under y, straight down from (x, z); null with none. */
-  floorBelow(x: number, y: number, z: number): number | null;
+  /** Ignore rooftop props when looking for the building's own top slab. */
+  floorBelow(x: number, y: number, z: number, buildingsOnly?: boolean): number | null;
+  /** The actual top storey is loaded before the rest of this building. */
+  roofReady?(block: Block): boolean;
+  /** Fixed box standing on the slab. Release it when its roof streams out. */
+  addRoofProp?(foot: Vec3, size: Vec3, yaw: number): () => void;
   /** Whether a ball of radius r at a point touches anything. */
   touches(x: number, y: number, z: number, r: number): boolean;
   /** Sweep a ball, or an upright capsule of the given total height, between two centres. */

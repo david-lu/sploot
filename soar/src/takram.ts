@@ -31,13 +31,12 @@ export function createRenderer() {
   const light = 'getDirectionalLightInfo( directionalLight, directLight );';
   const chunk = THREE.ShaderChunk.lights_fragment_begin;
   if (chunk.includes(sample) && chunk.includes(light)) {
-    // Both lights represent one sun. Use the same near/far blend for the
-    // light and the cast silhouette, sharing the existing shadow map taps.
+    // Both cascades represent one sun. On receivers that also sample the
+    // actor atlas, collect coverage first and attenuate the beam only once.
     THREE.ShaderChunk.lights_fragment_begin = chunk
       .replace('DirectionalLight directionalLight;', `
         DirectionalLight directionalLight;
-        #define SOAR_CAST_SHADOW
-        float soarCast = 0.0, soarVisibility, soarCascade = 1.0;
+        float soarCast = 0.0, soarBoundary = 0.0, soarVisibility, soarReach, soarCascade = 1.0;
         float soarFar = smoothstep(30.0, 39.0, length(geometryPosition));`)
       .replace(light, `${light}
         #if NUM_DIR_LIGHTS > 1
@@ -45,10 +44,19 @@ export function createRenderer() {
           directLight.color *= soarCascade;
         #endif`)
       .replace(sample, `
-        soarVisibility = (directLight.visible && receiveShadow)
-          ? mix(1.0, ${call}, soarShadowEdge(vDirectionalShadowCoord[ i ], vSoarShadowEye[ i ])) : 1.0;
-        directLight.color *= soarVisibility;
-        soarCast += (1.0 - soarVisibility) * soarCascade;`);
+        #ifdef SOAR_CAST_RECEIVER
+          directionalLightShadow.shadowIntensity = 1.0;
+        #endif
+        soarVisibility = (directLight.visible && receiveShadow) ? ${call} : 1.0;
+        soarReach = soarShadowEdge(vDirectionalShadowCoord[ i ], vSoarShadowEye[ i ]);
+        #ifdef SOAR_CAST_RECEIVER
+          // Count only partially covered filter footprints. The map's
+          // distance fade and cascade blend aren't shadow boundaries.
+          soarCast += (1.0 - soarVisibility) * soarCascade * soarReach;
+          soarBoundary += soarVisibility * (1.0 - soarVisibility) * soarCascade * soarReach;
+        #else
+          directLight.color *= mix(1.0, soarVisibility, soarReach);
+        #endif`);
     // Three rotates the directional shadow taps by a per-screen-pixel hash. Without temporal
     // accumulation that grain crawls over the walls. Keep the five taps fixed in the shadow map.
     THREE.ShaderChunk.shadowmap_pars_fragment = THREE.ShaderChunk.shadowmap_pars_fragment.replace(
@@ -102,7 +110,7 @@ export interface ExposureSettings { auto: boolean; compensation: number; manual:
 /** The layer of what's drawn after the clouds, among them (the updrafts' wisps): not the main camera's. */
 export const SEE_THROUGH_LAYER = 8;
 
-/** Transparent pencil ribbons are part of the buildings, before shadows and haze. */
+/** Transparent pencil ribbons share the building lighting and precede haze. */
 export const EDGE_LAYER = 9;
 
 /** Draw a layer over the last pass using the world's resolved depth for visibility. */
@@ -254,8 +262,7 @@ export class Picture {
     const world = new RenderPass(scene, camera);
     world.clearPass.stencil = true;
     this.composer.addPass(world);
-    // Keep the world's MSAA samples, including the player's stencil. The shadow
-    // pass then shades the finished pencil and the wall at the same surface depth.
+    // Keep the world's MSAA samples, including the player's pencil stencil.
     this.edges = new LayerPass(scene, camera, EDGE_LAYER);
     this.composer.addPass(this.edges);
 
@@ -280,7 +287,7 @@ export class Picture {
     this.cloudShadows.u('playerBias').value = 0.06 / (PLAYER_FAR - PLAYER_NEAR);
     this.bloom = new BloomEffect({ intensity: 0.05, luminanceThreshold: 6, luminanceSmoothing: 2, mipmapBlur: true, radius: 0.35 });
     this.tone = new AgxEffect();
-    // (On the lit world: its occlusion, her shadow and the clouds'; then the air over it and the sky behind; then the
+    // (On the lit world: its occlusion and cloud cover; then the air over it and the sky behind; then the
     // clouds and the haze over that; then bloom and the tone curve.)
     // (The painted sky's uniforms on both that draw it, before their passes are made.)
     const aerialUniforms = this.aerial.uniforms as unknown as Map<string, THREE.Uniform>;
@@ -307,7 +314,7 @@ export class Picture {
     this.tonePass = new EffectPass(camera, this.tone);
     this.composer.addPass(this.tonePass);
     // (The picture repainted, over the finished colours and before the antialiasing: see PaintEffect.)
-    this.paint = new PaintEffect();
+    this.paint = new PaintEffect(this.clouds);
     this.paintPass = new PaintPass(camera, this.paint);
     this.paintPass.enabled = false;
     this.composer.addPass(this.paintPass);
@@ -374,7 +381,8 @@ export class Picture {
     this.cloudShadows.u('cloudShade').value = look.cloudShadowStrength;
     this.clouds.uniforms.get('skyHazeMix')!.value = look.skyHazeMix;
     this.hazeLiftLimit.value = look.hazeLiftLimit;
-    for (const key of ['buildingSpecular', 'distantSunlight', 'localShadowDepth', 'localShadowStart', 'lightSkyFade', 'skyShadowContrast', 'skyShadowFill'] as const) {
+    SHADOW_UNIFORMS.shadowBrushAmount.value = look.shadowBrush ? look.shadowBrushAmount : 0;
+    for (const key of ['shadowBrushSize', 'shadowBrushSoft', 'buildingSpecular', 'distantSunlight', 'localShadowDepth', 'localShadowStart', 'lightSkyFade', 'skyShadowContrast', 'skyShadowFill'] as const) {
       SHADOW_UNIFORMS[key].value = look[key];
     }
   }
@@ -537,6 +545,7 @@ export class Picture {
     // A silhouette still blocks directional skylight after sunset. Apply the
     // strength slider last so the user can fade it all the way to zero.
     this.cloudShadows.u('sunShare').value = Math.max(0.77, sunShare) * sun.shadow.intensity;
+    SHADOW_UNIFORMS.castStrength.value = sun.shadow.intensity;
     // Use the finished diffuse fill and beam, including softness, colour
     // edits and dusk fill. Reference the same ungraded light as the meter.
     const au = this.aerial.uniforms as unknown as Map<string, THREE.Uniform>, cu = this.clouds.uniforms;
@@ -743,13 +752,37 @@ const PAINT_KERNEL = paintKernel();
  * drawn as she is. Over the screen's own colours (after the tone curve), so it weighs evenness as the eye does.
  */
 export class PaintEffect extends Effect {
-  constructor() {
+  constructor(clouds: CloudsEffect) {
     super('PaintEffect', /* glsl */ `
       uniform float paintRadius, paintFrom;
+      uniform sampler2D tClouds, tBasePigment;
+      uniform vec3 edgeWash;
+      uniform float textureStrength, olRatio, foldWash;
       void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth, out vec4 outputColor) {
         // (How far off this is: the sky and the clouds, with no depth, as far as can be.)
         float far = depth >= 1.0 ? 1e6 : -getViewZ(depth);
         float radius = paintRadius * smoothstep(0.2 * paintFrom, paintFrom, far);
+        // Preserve individual drops at a painted silhouette. A full
+        // Kuwahara sector here would replace them with the flat sky.
+        float wash = min(1.0, edgeWash.x * textureStrength);
+        float protect = 0.0;
+        if (wash > 0.0 && depth >= 1.0) {
+          vec2 reach = edgeWash.y * olRatio * texelSize;
+          vec2 gradient = vec2(
+            textureLod(tClouds, uv + vec2(reach.x, 0), 0.0).a - textureLod(tClouds, uv - vec2(reach.x, 0), 0.0).a,
+            textureLod(tClouds, uv + vec2(0, reach.y), 0.0).a - textureLod(tClouds, uv - vec2(0, reach.y), 0.0).a);
+          protect = wash * smoothstep(0.0, 1.0, length(gradient));
+        }
+        // A fold can be completely opaque on both sides. Preserve fine
+        // marks only where the cloud brush actually moved pigment.
+        if (foldWash * textureStrength > 0.0 && depth >= 1.0) {
+          vec4 base = textureLod(tBasePigment, uv, 0.0);
+          vec4 cloud = textureLod(tClouds, uv, 0.0);
+          float change = length(cloud.rgb - base.rgb) / max(length(cloud.rgb + base.rgb), 0.0001);
+          float mark = smoothstep(0.005, 0.045, change) * smoothstep(0.95, 1.0, base.a);
+          protect = max(protect, min(0.82, 1.75 * foldWash * textureStrength) * mark);
+        }
+        radius *= 1.0 - 0.78 * protect;
         if (radius < 0.6) { outputColor = inputColor; return; }
         // (Its taps no further apart than a pixel and a bit: sparser, and edges come out in steps.)
         float stepPx = min(radius / ${PAINT_RADIUS}.0, 1.35);
@@ -770,7 +803,12 @@ export class PaintEffect extends Effect {
         outputColor = vec4(painted * painted, inputColor.a);
       }`, {
       attributes: EffectAttribute.CONVOLUTION | EffectAttribute.DEPTH,
-      uniforms: new Map<string, THREE.Uniform>([['paintRadius', new THREE.Uniform(0)], ['paintFrom', new THREE.Uniform(40)]]),
+      uniforms: new Map<string, THREE.Uniform>([
+        ['paintRadius', new THREE.Uniform(0)], ['paintFrom', new THREE.Uniform(40)],
+        ['tClouds', clouds.uniforms.get('tClouds')!], ['edgeWash', clouds.uniforms.get('edgeWash')!],
+        ['tBasePigment', clouds.basePigment], ['foldWash', clouds.foldWash],
+        ['olRatio', clouds.uniforms.get('olRatio')!], ['textureStrength', clouds.uniforms.get('textureStrength')!],
+      ]),
     });
   }
   /** Its breadth (the screen's own pixels) and from how far off it's at that (m). */

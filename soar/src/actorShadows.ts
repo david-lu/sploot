@@ -80,18 +80,17 @@ export const ACTOR_SHADOW_GLSL = /* glsl */ `
   uniform highp sampler2DShadow tPlayer;
   uniform mat4 playerViewProj, soldierViewProj;
   uniform float playerOn, playerBias, soldiersOn, sunShare;
-  #ifndef SOAR_CITY_SURFACE
+  #ifndef SOAR_CAST_RECEIVER
   uniform sampler2D tPlayerMask;
   uniform highp sampler2DShadow tCityNear, tCityWide;
   uniform mat4 cityNearMatrix, cityWideMatrix;
-  uniform float cityNearBias, cityWideBias;
+  uniform float cityNearBias, cityNearNormalBias, cityWideBias;
   uniform bool cityNearOn, cityWideOn;
 
-  // The actor atlas only knows the caster. A floor behind a roof has
-  // already lost its sunlight, so don't stamp a second silhouette there.
-  float cityVisibility(vec3 p) {
+  // The cloud pass needs the remaining sunlight for its shadow tint.
+  float cityVisibility(vec3 p, vec3 n) {
     if (cityNearOn) {
-      vec3 sc = (cityNearMatrix * vec4(p, 1.0)).xyz;
+      vec3 sc = (cityNearMatrix * vec4(p + n * cityNearNormalBias, 1.0)).xyz;
       if (all(greaterThan(sc, vec3(0.0))) && all(lessThan(sc, vec3(1.0))))
         return texture(tCityNear, vec3(sc.xy, sc.z + cityNearBias));
     }
@@ -104,28 +103,23 @@ export const ACTOR_SHADOW_GLSL = /* glsl */ `
   }
   #endif
 
-  // Five contiguous texels per axis, with fractional coverage at both
-  // ends. Pair adjacent comparisons in hardware for nine taps in total.
+  // Seven texels (5.5 cm) give the wash a similar width to the close
+  // building filter. Pair neighbouring comparisons for sixteen taps.
   float playerLight(vec3 p) {
     vec3 sc = p * 0.5 + 0.5;
     if (any(lessThan(sc, vec3(0.0))) || any(greaterThan(sc, vec3(1.0)))) return 1.0;
-    // The character shader already shades her face and clothing. Skip her
-    // own projection here, leaving other figures free to shadow her.
-    #ifndef SOAR_CITY_SURFACE
-      if (texelFetch(tPlayerMask, ivec2(gl_FragCoord.xy), 0).r > 0.5) return 1.0;
-    #endif
     float size = float(textureSize(tPlayer, 0).x);
-    vec2 centre = clamp(sc.xy * (0.5 * size), 2.5, 0.5 * size - 2.5);
+    vec2 centre = clamp(sc.xy * (0.5 * size), 3.5, 0.5 * size - 3.5);
     vec2 f = fract(centre - 0.5);
-    vec3 wx = vec3(2.0 - f.x, 2.0, 1.0 + f.x);
-    vec3 wy = vec3(2.0 - f.y, 2.0, 1.0 + f.y);
-    vec3 offsets = vec3(-2.0, 0.0, 2.0);
-    vec3 u = (centre.x - f.x + offsets + vec3(1.0, 1.0, f.x) / wx) / size;
-    vec3 v = (centre.y - f.y + offsets + vec3(1.0, 1.0, f.y) / wy) / size;
+    vec4 wx = vec4(2.0 - f.x, 2.0, 2.0, 1.0 + f.x);
+    vec4 wy = vec4(2.0 - f.y, 2.0, 2.0, 1.0 + f.y);
+    vec4 offsets = vec4(-3.0, -1.0, 1.0, 3.0);
+    vec4 u = (centre.x - f.x + offsets + vec4(1.0, 1.0, 1.0, f.x) / wx) / size;
+    vec4 v = (centre.y - f.y + offsets + vec4(1.0, 1.0, 1.0, f.y) / wy) / size;
     float lit = 0.0;
-    for (int y = 0; y < 3; y++) for (int x = 0; x < 3; x++)
+    for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++)
       lit += wx[x] * wy[y] * texture(tPlayer, vec3(u[x], v[y], sc.z - playerBias));
-    return lit / 25.0;
+    return lit / 49.0;
   }
 
   // Coordinates in a tile run from -1 to 1. Keep the filter inside it.
@@ -141,10 +135,8 @@ export const ACTOR_SHADOW_GLSL = /* glsl */ `
       lit += texture(tPlayer, vec3(uv + vec2(x, y) * pixel * spread, d));
     return lit / 9.0;
   }
-  float pastActors(vec3 p) {
-    if (playerOn < 0.5) return 1.0;
-    float light = playerLight((playerViewProj * vec4(p, 1.0)).xyz);
-    if (soldiersOn < 0.5) return light;
+  float pastSoldiers(vec3 p) {
+    if (soldiersOn < 0.5) return 1.0;
     vec3 s = (soldierViewProj * vec4(p, 1.0)).xyz;
     float extent = max(abs(s.x), abs(s.y));
     float crew;
@@ -157,6 +149,10 @@ export const ACTOR_SHADOW_GLSL = /* glsl */ `
       s.xy /= ${STEP * STEP}.0;
       crew = soldierLight(s, vec2(0.5), 0.32 / ${DEPTH}.0, 0.0);
     }
-    return min(light, crew);
+    return crew;
+  }
+  float pastActors(vec3 p) {
+    if (playerOn < 0.5) return 1.0;
+    return min(playerLight((playerViewProj * vec4(p, 1.0)).xyz), pastSoldiers(p));
   }
 `;

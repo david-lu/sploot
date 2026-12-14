@@ -8,7 +8,8 @@
   // left end. A second mesh sits just above the right end, inside the depth
   // tolerance used to keep pencil marks on uneven concrete.
   import * as THREE from 'three';
-  import { City, SATURATION } from '../src/city';
+  import { City, NEAR_SHADOW_FILTER, SATURATION } from '../src/city';
+  import { BRUSHWORK } from '../src/brushstroke';
   import { LIGHT_AND_SHADE, LOCAL_SHADOW_FADE, LOCAL_SHADOW_OPACITY, surfaceShadows } from '../src/shadowColour';
   import { SKIES } from '../src/looks';
   import { FADE_FROM } from '../src/paintsky';
@@ -802,7 +803,38 @@
     const plain = frame(false, false), actor = frame(true, false);
     caster.castShadow = true;
     picture.shadowsStale = true;
-    const building = frame(false, false);
+    const building = frame(false, false), overlap = frame(true, false);
+    if (name === 'Clear day') {
+      // Use the same caster in both maps. Look across the projection's
+      // straight sides and across solid patches of light and shade.
+      for (const moving of [true, false]) {
+        caster.castShadow = !moving;
+        picture.shadowsStale = true;
+        function brush(edit) {
+          picture.setLightAndShade({ ...preset, ...edit });
+          return frame(moving, false);
+        }
+        const smooth = brush({ shadowBrush: false }), painted = brush({});
+        const large = brush({ shadowBrushSize: 3 }), hard = brush({ shadowBrushSoft: 0 });
+        const zero = brush({ shadowBrushAmount: 0 });
+        const saved = BRUSHWORK.value;
+        BRUSHWORK.value = 0;
+        const muted = brush({});
+        BRUSHWORK.value = saved;
+        let edge = 0, flat = 0, size = 0, soft = 0, off = 0;
+        for (let y = 60; y < 140; y++) for (let x = 153; x < 174; x++) {
+          const i = (x + y * 320) * 4;
+          const delta = Math.abs(painted[i] - smooth[i]);
+          if (Math.abs(y - 100) < 8 || Math.abs(y - 100) > 27) flat = Math.max(flat, delta);
+          else if (delta > 2) edge++;
+          if (Math.abs(large[i] - painted[i]) > 2) size++;
+          if (Math.abs(hard[i] - painted[i]) > 2) soft++;
+          off = Math.max(off, Math.abs(zero[i] - smooth[i]), Math.abs(muted[i] - smooth[i]));
+        }
+        const pass = Math.min(edge, size, soft) > 8 && flat < 2 && off < 2;
+        output.textContent += `${pass ? 'PASS' : 'FAIL'}  ${moving ? 'player' : 'building'} shadow brush, size, softness, flat and off  ${[edge, size, soft, flat, off]}\n`;
+      }
+    }
     sun.shadow.intensity = 0;
     picture.light(sun, sky, 20);
     const off = frame(true, false);
@@ -818,9 +850,9 @@
       }
       return delta;
     }
-    const a = contrast(actor), b = contrast(building), zero = contrast(off);
-    const pass = a > 20 && b > 10 && Math.abs(zero) < 2;
-    output.textContent += `${pass ? 'PASS' : 'FAIL'}  ${name} roof contrast (actor, building, off)  ${[a, b, zero].map(Math.round).join(', ')}\n`;
+    const a = contrast(actor), b = contrast(building), both = contrast(overlap), zero = contrast(off);
+    const pass = a > 20 && Math.abs(a - b) < 1 && Math.abs(both - b) < 1 && Math.abs(zero) < 2;
+    output.textContent += `${pass ? 'PASS' : 'FAIL'}  ${name} roof contrast (actor, building, overlap, off)  ${[a, b, both, zero].map(Math.round).join(', ')}\n`;
   }
   // Judge the displayed pixels. A saturated surface can look darker
   // than its own sky-tinted shadow after the grade, even at equal linear
@@ -976,8 +1008,46 @@
     const stable = drop > 5 && Math.abs(change) < 3;
     output.textContent += `${stable ? 'PASS' : 'FAIL'}  cloud over shaded wall, roof shadow ${drop.toFixed(1)}, wall change ${change.toFixed(1)}\n`;
     for (const key of ['puffMin', 'puffMax']) cloud.u(key).value.sub(offset);
+    scene.remove(ledge);
     picture.setLightColours(SKIES['Clear day']);
     picture.light(sun, sky, 20);
+  }
+  // The starting roof has a 17 cm step. Keep the real near map's texel
+  // pitch and depth range. Read the first two floor pixels at the riser
+  // along its length, including places where brush marks pull away.
+  {
+    scene.remove(caster, foot, soldier);
+    roof.visible = true;
+    camera.position.set(0, 4, 0);
+    camera.up.set(0, 0, -1);
+    camera.lookAt(0, 0, 0);
+    frameRoof(4);
+    Object.assign(sun.shadow.camera, { left: -9, right: 9, top: 9, bottom: -9, near: -1500, far: 1500 });
+    sun.shadow.camera.updateProjectionMatrix();
+    Object.assign(sun.shadow, NEAR_SHADOW_FILTER);
+    const steps = new City([new THREE.DirectionalLight(), sun]);
+    const step = new THREE.InstancedMesh(new THREE.BoxGeometry(2, 0.17, 3), roof.material, 1);
+    step.userData.unpack = new THREE.Matrix4();
+    const centre = new THREE.Vector3(1, 0.085, 0);
+    steps.shadowMesh(step, [{ centre, reach: 2, matrix: new THREE.Matrix4().setPosition(centre) }], 1);
+    scene.add(steps.group);
+    for (const name of ['Clear day', 'Golden hour']) {
+      useLook(SKIES[name]);
+      steps.group.visible = false;
+      picture.shadowsStale = true;
+      const plain = frame(false, false);
+      steps.group.visible = true;
+      picture.shadowsStale = true;
+      const cast = frame(false, false);
+      let contact = Infinity, outside = 0;
+      for (let y = 40; y < 160; y++) {
+        const drop = x => plain[(y * 320 + x) * 4] - cast[(y * 320 + x) * 4];
+        contact = Math.min(contact, drop(158), drop(159));
+        outside = Math.max(outside, Math.abs(drop(95)));
+      }
+      const pass = contact > 15 && outside < 2;
+      output.textContent += `${pass ? 'PASS' : 'FAIL'}  ${name} step shadow at contact and outside  ${contact}, ${outside}\n`;
+    }
   }
   // Both towers are behind the camera. Only the first intersects the small
   // shadow map. Check the actual submissions when both maps refresh together.

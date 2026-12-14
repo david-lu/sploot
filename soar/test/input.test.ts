@@ -24,10 +24,10 @@ describe('controller input', () => {
   });
 
   it('taps only once per press even if the browser mutates the same buttons', () => {
-    const pads = new Gamepads(), p = pad([], 0, 2, 9, 14);
+    const pads = new Gamepads(), p = pad([], 0, 2, 3, 9, 14);
     const poll = () => pads.poll([null, p])!;
-    expect(poll()).toMatchObject({ jump: true, melee: true, pause: true, respawn: true });
-    expect(poll()).toMatchObject({ jump: false, melee: false, pause: false, respawn: false, jumpHeld: true });
+    expect(poll()).toMatchObject({ jump: true, melee: true, interact: true, pause: true, respawn: true });
+    expect(poll()).toMatchObject({ jump: false, melee: false, interact: false, pause: false, respawn: false, jumpHeld: true });
     p.buttons[0].pressed = false;
     expect(poll().jumpHeld).toBe(false);
     p.buttons[0].pressed = true;

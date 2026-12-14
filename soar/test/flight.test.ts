@@ -204,6 +204,15 @@ describe('turning', () => {
     run(f, 2, keys({ right: true }));
     expect(early).toBeLessThan(Math.abs(f.spin) * 0.35);
   });
+
+  it('turns through a right angle in two seconds and coasts less than half that on release', () => {
+    const f = gliding(), start = heading(f.vel);
+    run(f, 2, keys({ right: true }));
+    const release = heading(f.vel);
+    expect(deg(wrap(start - release))).toBeGreaterThan(90);
+    run(f, 3);
+    expect(Math.abs(deg(wrap(heading(f.vel) - release)))).toBeLessThan(45);
+  });
 });
 
 describe('her attitude', () => {
@@ -810,6 +819,16 @@ describe('leaning into a bend', () => {
 });
 
 describe('pitching', () => {
+  it('steepens promptly and starts pulling out within half a second of releasing forward', () => {
+    const f = gliding(), start = climb(f.vel);
+    run(f, 1, keys({ forward: true }));
+    expect(deg(start - climb(f.vel))).toBeGreaterThan(18);
+    run(f, 0.25);
+    const low = climb(f.vel);
+    run(f, 0.25);
+    expect(climb(f.vel)).toBeGreaterThan(low);
+  });
+
   it('pulls her path up fast: from a glide to climbing inside two seconds of holding back', () => {
     const f = gliding();
     const before = climb(f.vel);
