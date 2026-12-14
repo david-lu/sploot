@@ -6,6 +6,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 export const SOLDIER_LAYER = 10;
 export const PLAYER_LAYER = 7;
 export const PLAYER_STENCIL = 1;
+export const CHARCOAL_STENCIL = 2;
 const TILE = 1024, SIZE = 2 * TILE;
 const REACH = 14, STEP = 5, DEPTH = 800;
 
@@ -128,7 +129,7 @@ export const ACTOR_SHADOW_GLSL = /* glsl */ `
   uniform mat4 playerViewProj, soldierViewProj;
   uniform float playerOn, playerBias, soldiersOn, sunShare;
   #ifndef SOAR_CAST_RECEIVER
-  uniform sampler2D tPlayerMask;
+  uniform sampler2D tActorMask;
   uniform highp sampler2DShadow tCityNear, tCityWide;
   uniform mat4 cityNearMatrix, cityWideMatrix;
   uniform float cityNearBias, cityNearNormalBias, cityWideBias;

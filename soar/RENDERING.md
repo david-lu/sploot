@@ -52,10 +52,17 @@ explain the observations. The formulas, limits and controls are Soar’s choices
    the slab colour while preserving its coverage. Check the bases of clumps on a
    parapet in **Wind garden** and **Apricot sky**. The shade should stay on the slab
    as the leaves move, then recede with them by 48 m.
-   [Nessa](src/charcoal.ts) casts into the actor atlas, so she can sample the city
-   shadow at the surface without the wall's normal offset. Check a moving edge
-   across the crown and shawl together. Both should lose the direct beam, with
-   a soft sky reflection inside the contour.
+   [Nessa's charcoal shader](src/charcoal.ts) also shades the soldiers, their
+   equipment, rooftop props and fish. The shared half-tones and soft contours
+   use the light left after the cast shadow, including reflected skylight.
+   The imported rooftop models use a 1.8× multiplier on their linear base
+   colours before lighting, shared across detail levels.
+   The cloud pass preserves the same diffuse fill on all charcoal surfaces.
+   It handles soldier shadows on Nessa separately so she can cast into the
+   actor atlas without sampling her own shadow. Check a moving edge across
+   the crown and shawl together. In **Apricot sky**, compare the shaded side
+   of a cargo container and a soldier under cloud cover. The armour plates
+   and recessed panels should remain distinct.
    The [building pencil](src/city.ts) draws after the opaque cloud mask has
    cleared hidden surfaces. Test strokes against the cloud front at their own
    distance so a buried window grid cannot reappear below a tower.

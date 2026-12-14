@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { uploadPrefix } from './uploads';
 import { FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
-import { ACTOR_SHADOW_GLSL, PLAYER_STENCIL } from './actorShadows';
+import { ACTOR_SHADOW_GLSL, CHARCOAL_STENCIL, PLAYER_STENCIL } from './actorShadows';
 import { Effect, EffectAttribute } from 'postprocessing';
 import { FADE_FROM, FADE_TO, PAINTED_SKY_GLSL } from './paintsky';
 import { DistanceHaze, HAZE_GLSL } from './haze';
@@ -186,10 +186,14 @@ function fieldUniforms(f: CloudField): Record<string, THREE.Uniform> {
 export class CloudShadowEffect extends Effect {
   cityNear?: THREE.DirectionalLight;
   cityWide?: THREE.DirectionalLight;
-  private readonly playerMask = new FullScreenQuad(new THREE.MeshBasicMaterial({
-    depthTest: false, depthWrite: false, stencilWrite: true, stencilWriteMask: 0,
-    stencilFunc: THREE.EqualStencilFunc, stencilRef: PLAYER_STENCIL,
-  }));
+  // Green marks all charcoal paint. Red singles out Nessa, who can't
+  // sample her own shadow atlas while drawing the shawl into it.
+  private readonly masks = [PLAYER_STENCIL, CHARCOAL_STENCIL].map(stencilRef =>
+    new FullScreenQuad(new THREE.MeshBasicMaterial({
+      color: stencilRef === PLAYER_STENCIL ? 0xffff00 : 0x00ff00,
+      depthTest: false, depthWrite: false, stencilWrite: true, stencilWriteMask: 0,
+      stencilFunc: THREE.EqualStencilFunc, stencilRef,
+    })));
 
   constructor(private cam: THREE.PerspectiveCamera, field: CloudField, private sunDir: THREE.Vector3) {
     super('CloudShadowEffect', /* glsl */ `
@@ -216,7 +220,8 @@ export class CloudShadowEffect extends Effect {
         // The city has already combined both maps in its material. Nessa
         // is the exception: while drawing her own atlas she can't sample
         // it, and only the other characters should cast onto her.
-        bool onPlayer = playerOn > 0.5 && texelFetch(tPlayerMask, ivec2(gl_FragCoord.xy), 0).r > 0.5;
+        vec2 mask = playerOn > 0.5 ? texelFetch(tActorMask, ivec2(gl_FragCoord.xy), 0).rg : vec2(0.0);
+        bool onPlayer = mask.r > 0.5;
         float actor = onPlayer ? pastSoldiers(p) : 1.0;
         float blocked = 1.0 - sun, normalY = 1.0;
         // Cloud cover darkens the whole scene. Only tint the direct light it
@@ -237,9 +242,9 @@ export class CloudShadowEffect extends Effect {
         // The input still carries the MSAA coverage of the world.
         outputColor.rgb = paintShadow(inputColor.rgb, (1.0 - sun) * sunShare, blocked, shadowSky,
           mat3(csViewInv) * viewPos, p.y, normalY, 0.0, inputColor.a, 0.0);
-        if (onPlayer && sun < 1.0) {
-          // Dense cloud blocks the beam, but some of Nessa's diffuse fill
-          // survives. Cap it at the original paint so ink stays dark.
+        if (mask.g > 0.5 && sun < 1.0) {
+          // Preserve the same diffuse fill on characters and props under
+          // dense cloud. Cap it at the original paint so ink stays dark.
           vec3 bounce = min(inputColor.rgb, shadowSky * (0.015 * inputColor.a));
           outputColor.rgb += 0.75 * max(bounce - outputColor.rgb, 0.0);
         }
@@ -255,16 +260,16 @@ export class CloudShadowEffect extends Effect {
         cityNearOn: new THREE.Uniform(false), cityNearBias: new THREE.Uniform(0), cityNearNormalBias: new THREE.Uniform(0),
         tCityWide: new THREE.Uniform(null), cityWideMatrix: new THREE.Uniform(new THREE.Matrix4()),
         cityWideOn: new THREE.Uniform(false), cityWideBias: new THREE.Uniform(0),
-        tPlayerMask: new THREE.Uniform(null),
+        tActorMask: new THREE.Uniform(null),
       })),
     });
   }
   u(name: string) { return this.uniforms.get(name)!; }
-  // The composer resolves the player's pencil stencil alongside the world
+  // The composer resolves the charcoal stencil alongside the world
   // depth. Its spare colour attachment lets us sample the same mask in GLSL.
   override setDepthTexture(depth: THREE.Texture | null) {
     const target = depth?.renderTarget;
-    this.u('tPlayerMask').value = target?.stencilBuffer ? target.texture : null;
+    this.u('tActorMask').value = target?.stencilBuffer ? target.texture : null;
   }
   // Read the maps after the world pass, including the frame that creates
   // them. Keep a complete comparison sampler bound while a map is off.
@@ -282,14 +287,14 @@ export class CloudShadowEffect extends Effect {
   }
   override update(r: THREE.WebGLRenderer) {
     const playerOn = this.u('playerOn').value;
-    const mask = this.u('tPlayerMask').value?.renderTarget;
+    const mask = this.u('tActorMask').value?.renderTarget;
     if (playerOn && mask) {
       const previous = r.getRenderTarget(), auto = r.autoClear;
       try {
         r.autoClear = false;
         r.setRenderTarget(mask);
         r.clearColor();
-        this.playerMask.render(r);
+        for (const quad of this.masks) quad.render(r);
       } finally {
         r.setRenderTarget(previous);
         r.autoClear = auto;
@@ -304,8 +309,10 @@ export class CloudShadowEffect extends Effect {
     this.u('csFar').value = this.cam.far;
   }
   override dispose() {
-    this.playerMask.material.dispose();
-    this.playerMask.dispose();
+    for (const quad of this.masks) {
+      quad.material.dispose();
+      quad.dispose();
+    }
     super.dispose();
   }
 }
@@ -1242,17 +1249,28 @@ const BALL_FRAG = /* glsl */ `
   #ifdef SHADOWS
     uniform highp sampler2DShadow tShadow;
     uniform mat4 shadowMatrix;
-    float pastBuildings(vec3 p, float dist) {
-      if (dist >= 0.86 * shadowFar) return 1.0;
+    float buildingCover(vec3 p, float dist) {
+      if (dist >= 0.86 * shadowFar) return 0.0;
       vec4 c = shadowMatrix * vec4(p, 1.0);
       vec3 sc = c.xyz / c.w;
-      if (sc.x < 0.0 || sc.y < 0.0 || sc.x > 1.0 || sc.y > 1.0 || sc.z > 1.0) return 1.0;
+      if (sc.x < 0.0 || sc.y < 0.0 || sc.x > 1.0 || sc.y > 1.0 || sc.z > 1.0) return 0.0;
       float o = 1.5 / float(textureSize(tShadow, 0).x), lit = 0.0;
       for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) lit += texture(tShadow, vec3(sc.xy + (vec2(i, j) - 0.5) * o, sc.z - 0.0008));
       // (Fading out toward as far as the shadow map reaches from the camera, so none appears at its edge all at once.)
-      return mix(1.0, lit * 0.25, 1.0 - smoothstep(0.55 * shadowFar, 0.86 * shadowFar, dist));
+      return (1.0 - lit * 0.25) * (1.0 - smoothstep(0.55 * shadowFar, 0.86 * shadowFar, dist));
     }
   #endif
+  // Keep the narrow steps between the shadow, half-tone and ivory cap.
+  // Evaluate these before blending the part covered by a building.
+  vec3 cloudTones(float light, float feather) {
+    float penumbra = 0.22 * lightSoftness;
+    float sun = mix(smoothstep(-0.32 - penumbra, 0.45 + penumbra, light),
+                    smoothstep(0.055 - feather, 0.055 + feather, light), 0.82);
+    float face = smoothstep(0.28 - 0.6 * feather, 0.33 + 0.6 * feather, light);
+    float peak = smoothstep(0.63 - 0.55 * feather, 0.67 + 0.55 * feather, light);
+    float highlight = smoothstep(0.37, 0.96, light);
+    return vec3(sun, face, 0.02 * face + 0.62 * peak + 0.32 * highlight * highlight);
+  }
   // Signed pressure, in world space. None of these samples feed the normals,
   // lighting, coverage or the decision that two cloud colours meet.
   float brushDrag(vec3 p, vec3 n, float foot, float sun, float beam, float bounce) {
@@ -1332,10 +1350,11 @@ const BALL_FRAG = /* glsl */ `
     vec3 N = normalize(Nb + 0.39 * formN + 0.20 * Ns);
     float diffuse = dot(N, sunDir);
     float ndv = clamp(dot(N, V), 0.0, 1.0);
-    float beam = sunlight(vWorld);
+    float direct = sunlight(vWorld), cityCover = 0.0;
     #ifdef SHADOWS
-      beam *= mix(1.0, pastBuildings(vWorld, fragD), shadowStrength);
+      cityCover = buildingCover(vWorld, fragD);
     #endif
+    float beam = direct * (1.0 - cityCover * shadowStrength);
 
     // Broad skylight falls off where cloud fills the surrounding 200 m. Local
     // occlusion adds depth to the narrower clefts between adjoining billows.
@@ -1356,14 +1375,20 @@ const BALL_FRAG = /* glsl */ `
 
     // Lay in the large colour masses from the form and illumination alone.
     // Changing the brush must leave this reference image identical.
-    float light = -0.15 + 0.19 * N.y + 0.71 * diffuse + 0.61 * (beam - 0.45)
+    float light = -0.15 + 0.19 * N.y + 0.71 * diffuse + 0.61 * (direct - 0.45)
                 - 0.94 * occ - (0.28 + 0.76 * max(sunDir.y, 0.0)) * cover
                 - basin * (0.28 - 0.14 * exposed) - 0.35 * (1.0 - cardShade);
     light = mix(light * 0.5 - 0.02, light, daylight);
-    float penumbra = 0.22 * lightSoftness;
     float feather = 0.008 + 0.015 * brushSoft + 0.04 * lightSoftness + min(0.075, 0.006 * foot);
-    float sun = mix(smoothstep(-0.32 - penumbra, 0.45 + penumbra, light),
-                    smoothstep(0.055 - feather, 0.055 + feather, light), 0.82);
+    vec3 tones = cloudTones(light, feather);
+    // Attenuating the beam before the palette steps makes a whole fold
+    // cross a threshold together as the camera descends into shadow range.
+    if (cityCover > 0.0) {
+      float loss = 0.61 * direct * shadowStrength * mix(0.5, 1.0, daylight);
+      tones = mix(tones, cloudTones(light - loss, feather), cityCover);
+      light -= loss * cityCover;
+    }
+    float sun = tones.x;
     float shade = 0.1 * dark + 0.25 * smoothstep(0.24, 0.56, dark)
                 + 0.39 * smoothstep(0.20, 0.49, dark) + 0.26 * smoothstep(0.49, 0.73, dark);
     // Deep folds use the selected pigment. Soften all three channels equally
@@ -1400,12 +1425,7 @@ const BALL_FRAG = /* glsl */ `
       shadePaint += sqrt(bounceColour) * lift;
       bounce = (1.0 - sun) * (strength * (0.15 + 0.21 * openness) + lift);
     }
-    // Separate the cool half-tone from the warm caps. Most of the ivory
-    // arrives in one soft step, leaving a broad, quiet plane on each side.
-    float face = smoothstep(0.28 - 0.6 * feather, 0.33 + 0.6 * feather, light);
-    float peak = smoothstep(0.63 - 0.55 * feather, 0.67 + 0.55 * feather, light);
-    float highlight = smoothstep(0.37, 0.96, light);
-    highlight = 0.02 * face + 0.62 * peak + 0.32 * highlight * highlight;
+    float face = tones.y, highlight = tones.z;
     vec3 cool = mix(midPaint, sqrt(toonRamp[1]), 0.60 - 0.38 * face);
     cool = mix(cool, sqrt(toonRamp[0]), 0.19 * (1.0 - face));
     vec3 high = mix(cool, sqrt(toonRamp[3]), highlight);

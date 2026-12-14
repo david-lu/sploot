@@ -4,7 +4,7 @@
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { charcoalMaterial, loadCharcoal } from './charcoal';
+import { charcoalMaterial, ROOFTOP_PAINT } from './charcoal';
 import { CLOUD_VISIBILITY_GLSL } from './cloudDepth';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { GunnerDrawList } from './gunnerBody';
@@ -53,8 +53,9 @@ export class GunnersView {
       part(new THREE.BoxGeometry(0.09, 0.13, 0.8), 0.2, MUZZLE / GUNNER_SCALE, 0.36),
     ])!;
     figure.scale(GUNNER_SCALE, GUNNER_SCALE, GUNNER_SCALE);
-    this.figures = new THREE.InstancedMesh(figure, new THREE.MeshLambertMaterial({ color: 0x51534b }), n);
+    this.figures = new THREE.InstancedMesh(figure, charcoalMaterial(new THREE.MeshLambertMaterial({ color: 0x51534b }), 'metal'), n);
     this.figures.layers.enable(SOLDIER_LAYER);
+    this.figures.renderOrder = 1;
     this.lamps = new THREE.InstancedMesh(new THREE.SphereGeometry(0.12, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffffff }), n);
     this.figures.count = this.lamps.count = 0;
     this.figures.frustumCulled = false; this.lamps.frustumCulled = false;
@@ -137,7 +138,8 @@ export class GunnersView {
       new THREE.ConeGeometry(0.055, 0.16, 10).rotateX(Math.PI / 2).translate(0, 0, 0.26),
       fin(0), fin(Math.PI / 2), fin(Math.PI), fin(-Math.PI / 2),
     ].map((g) => g.toNonIndexed()))!;
-    this.missiles = new THREE.InstancedMesh(missile, new THREE.MeshLambertMaterial({ color: 0x5a5e52 }), MAX_MISSILES);
+    this.missiles = new THREE.InstancedMesh(missile, charcoalMaterial(new THREE.MeshLambertMaterial({ color: 0x5a5e52 }), 'prop'), MAX_MISSILES);
+    this.missiles.renderOrder = 1;
     this.missiles.frustumCulled = false; this.missiles.count = 0;
     this.group.add(this.figures, this.lamps, this.bolts, this.missiles);
   }
@@ -145,16 +147,15 @@ export class GunnersView {
   /** One instanced draw per prop for soldiers beyond the animated pool.
    * Each mesh has the two-handed idle pose and colours baked into its vertices. */
   async loadFigures(url: string) {
-    const [model, grain] = await Promise.all([new GLTFLoader().loadAsync(url), loadCharcoal()]);
+    const model = await new GLTFLoader().loadAsync(url);
     const robot = model.scene.getObjectByName('ScifiSMGIdle');
     const heavy = model.scene.getObjectByName('RocketLauncherIdle');
     if (!(robot instanceof THREE.Mesh && heavy instanceof THREE.Mesh)) throw new Error('soar: missing distant soldier mesh');
     this.figures.geometry.dispose();
     this.figures.geometry = robot.geometry.scale(GUNNER_SCALE, GUNNER_SCALE, GUNNER_SCALE);
     const paint = this.figures.material as THREE.MeshLambertMaterial;
-    paint.color.set(0xffffff);
+    paint.color.copy(ROOFTOP_PAINT);
     paint.vertexColors = true;
-    charcoalMaterial(paint, grain, 'metal');
     paint.needsUpdate = true;
     const launchers = this.figures.clone();
     launchers.geometry = heavy.geometry.scale(GUNNER_SCALE, GUNNER_SCALE, GUNNER_SCALE);

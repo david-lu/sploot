@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { surfaceShadows } from './shadowColour';
+import { charcoalMaterial } from './charcoal';
 import type { Vec3 } from './world';
 
 /** One metre from the nose (+Z) to the tips of the fork. A dark mantle,
@@ -96,9 +96,10 @@ export function distantFishGeometry() {
 }
 
 export function fishMaterial(time: THREE.Uniform<number>) {
-  const material = new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, vertexColors: true });
-  material.onBeforeCompile = shader => {
-    surfaceShadows(shader);
+  const material = charcoalMaterial(new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, vertexColors: true }), 'prop');
+  const charcoal = material.onBeforeCompile;
+  material.onBeforeCompile = (shader, renderer) => {
+    charcoal(shader, renderer);
     shader.uniforms.swimTime = time;
     shader.vertexShader = 'uniform float swimTime;\n' + shader.vertexShader
       .replace('#include <beginnormal_vertex>', /* glsl */ `

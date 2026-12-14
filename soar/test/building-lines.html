@@ -919,6 +919,56 @@
     roof.geometry.computeVertexNormals();
     frameRoof(4);
   }
+  // Compare the same dark paint on Nessa, armour and a prop. Move a
+  // caster and a cloud across it without changing the camera or exposure.
+  {
+    const position = caster.position.clone();
+    useLook(SKIES['Apricot sky']);
+    roof.visible = false;
+    caster.position.copy(sun.position).multiplyScalar(1.65);
+    caster.castShadow = true;
+    const cloud = picture.cloudShadows;
+    const offset = sun.position.clone().multiplyScalar(100).subScalar(1050);
+    const geometry = new THREE.PlaneGeometry(4, 4);
+    function sample(name) {
+      const material = charcoalMaterial(new THREE.MeshLambertMaterial({ color: 0x454545 }), name);
+      const patch = new THREE.Mesh(geometry, material);
+      patch.rotation.x = -Math.PI / 2;
+      patch.receiveShadow = true;
+      scene.add(patch);
+      picture.playerShadow(name ? [] : [patch]);
+      function read(cast) {
+        // The box also belongs to the player atlas from the overlap test.
+        caster.visible = cast;
+        picture.shadowsStale = true;
+        const pixels = frame(true, false);
+        let value = 0;
+        for (let y = 96; y < 104; y++) for (let x = 156; x < 164; x++) {
+          const i = 4 * (x + 320 * y);
+          value += brightness(pixels.subarray(i, i + 3)) / 64;
+        }
+        return value;
+      }
+      const direct = read(false), shade = read(true);
+      for (const k of ['puffMin', 'puffMax']) cloud.u(k).value.add(offset);
+      const covered = read(true), cloudy = read(false);
+      for (const k of ['puffMin', 'puffMax']) cloud.u(k).value.sub(offset);
+      scene.remove(patch);
+      material.dispose();
+      return [direct, shade, cloudy, covered];
+    }
+    const values = ['', 'metal', 'prop'].map(sample);
+    const pass = values.every(([direct, shade, cloudy, covered]) =>
+      direct > shade && direct > cloudy && cloudy >= covered && shade >= covered && covered > 10)
+      && values.slice(1).every(row => row.every((v, i) => Math.abs(v - values[0][i]) < 2));
+    output.textContent += `${pass ? 'PASS' : 'FAIL'}  Apricot sky, Nessa / soldier / prop in sun, shade, cloud and both  ${values.map(row => row.map(Math.round)).join(' / ')}\n`;
+    geometry.dispose();
+    picture.playerShadow([caster, foot]);
+    caster.visible = true;
+    caster.castShadow = false;
+    caster.position.copy(position);
+    roof.visible = true;
+  }
   useLook({ ...SKIES['Clear day'], sunlightMix: 0, ambientBounceMix: 0 });
   // Compare the same 6 x 6 patch with the actor shadow off and on.
   function shadowDrop(plain, actor, y) {
@@ -1036,7 +1086,7 @@
     const step = new THREE.InstancedMesh(new THREE.BoxGeometry(2, 0.17, 3), roof.material, 1);
     step.userData.unpack = new THREE.Matrix4();
     const centre = new THREE.Vector3(1, 0.085, 0);
-    steps.shadowMesh(step, [{ centre, reach: 2, matrix: new THREE.Matrix4().setPosition(centre) }], 1);
+    steps.shadowMesh(step, [{ centre, reach: 2, casting: true, matrix: new THREE.Matrix4().setPosition(centre) }], 1);
     scene.add(near, near.target, steps.group);
     for (const name of ['Clear day', 'Golden hour']) {
       useLook(SKIES[name]);
@@ -1122,6 +1172,20 @@
     const refresh = changed && lights[0].shadow.needsUpdate && !lights[1].shadow.needsUpdate;
     const pass = visible === 0 && wide > near && near > 0 && unchanged && refresh && gl.getError() === gl.NO_ERROR;
     output.textContent += `${pass ? 'PASS' : 'FAIL'}  building instances in camera, wide and near shadows  ${visible}, ${wide}, ${near}\n`;
+
+    // Look down a long shadow, away from the towers casting it. Even a
+    // narrow map can see far up the sun ray, beyond the first detail band.
+    const casts = [700, 950, 1100, 1800, 3000].map(distance => {
+      eye.position.z = 100 - distance;
+      eye.updateMatrixWorld();
+      submitted.fill(0);
+      const changed = buildings.update(eye.position, 7000, 1, 1, eye, 500);
+      renderer.shadowMap.needsUpdate = true;
+      renderer.render(world, eye);
+      return changed && distance !== 700 ? -1 : submitted[0];
+    });
+    const continuous = !visible && casts.every(n => n === wide) && gl.getError() === gl.NO_ERROR;
+    output.textContent += `${continuous ? 'PASS' : 'FAIL'}  offscreen towers casting across detail bands  ${casts.join(', ')}\n`;
 
     // Keep the same patch of wall exactly in frame under flat light. Beyond
     // the detail range the wash should stay fixed as the camera moves.
@@ -1264,6 +1328,15 @@
     }
     const matte = mossPixels > 100 && shinyStone > 100 && strongest === 0 && gl.getError() === gl.NO_ERROR;
     output.textContent += `${matte ? 'PASS' : 'FAIL'}  matte moss, reflective stone, peak moss gain  ${mossPixels}, ${shinyStone}, ${strongest}\n`;
+    // The long parapet ends at row 45 of the 48-cell roof map. The last
+    // pixel inside it blends with air and should still carry the moss.
+    const lip = 128 * 45 / 48 - 1;
+    let rimPixels = 0;
+    for (let x = 0; x < 128; x++) {
+      const i = 4 * (lip * 128 + x);
+      if (garden[i + 1] > garden[i] * 1.1 && stone[i] - garden[i] > 12) rimPixels++;
+    }
+    output.textContent += `${rimPixels > 50 ? 'PASS' : 'FAIL'}  moss on the outer lip of the parapet  ${rimPixels}\n`;
     // A flat roof with the camera above the same cluster. Isolate the
     // root wash from the opaque leaves and keep the light independent.
     const wind = new THREE.Uniform(0), growth = new RoofGarden(gardenMaterial(wind));
@@ -1319,9 +1392,7 @@
     key.castShadow = true;
     Object.assign(key.shadow.camera, { left: -0.2, right: 0.2, bottom: -0.2, top: 0.2, near: 0.1, far: 3 });
     key.shadow.camera.updateProjectionMatrix();
-    const grain = new THREE.DataTexture(new Uint8Array([128, 128, 128, 255]), 1, 1);
-    grain.needsUpdate = true;
-    const hair = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 0.1), charcoalMaterial(new THREE.MeshLambertMaterial(), grain, 'hair'));
+    const hair = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 0.1), charcoalMaterial(new THREE.MeshLambertMaterial(), 'hair'));
     hair.receiveShadow = true;
     const cover = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.2, 0.1), new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false }));
     cover.castShadow = true;
@@ -1346,7 +1417,6 @@
     output.textContent += `${pass ? 'PASS' : 'FAIL'}  hair in shade, sun and change with wall bias  ${biased[24]}, ${biased[72]}, ${shift}\n`;
     renderer.setRenderTarget(null);
     target.dispose();
-    grain.dispose();
     key.dispose();
     for (const mesh of [hair, cover]) { mesh.geometry.dispose(); mesh.material.dispose(); }
   }

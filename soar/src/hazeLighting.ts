@@ -9,20 +9,22 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
   uniform float cloudShade, hazeDaylight, hazeShadowStrength, hazeLiftLimit, skyHazeMix;
   const vec3 hazeLuma = vec3(0.2126, 0.7152, 0.0722);
 
-  // Average the sun visible along the column. Project the ray once into
-  // the orthographic map and feather its edges as the player moves.
-  float citySun(vec3 p, vec3 reach) {
+  // The map moves in whole grid steps. Fade from the eye in the light's
+  // plane, as on the buildings, so a step cannot relight a column of mist.
+  float citySun(vec3 ray, float centre, float reach) {
     if (!cityWideOn) return 1.0;
-    vec3 centre = (cityWideMatrix * vec4(p, 1.0)).xyz;
-    vec3 radius = mat3(cityWideMatrix) * reach;
+    vec3 eye = (cityWideMatrix * ccViewInv[3]).xyz;
+    vec3 direction = mat3(cityWideMatrix) * ray;
+    float across = 2.0 * length(direction.xy);
     float shadow = 0.0;
     for (int i = 0; i < 6; ++i) {
-      vec3 q = centre + radius * ((float(i) + 0.5) / 3.0 - 1.0);
-      vec3 edge = min(q, 1.0 - q);
-      float inside = min(edge.x, min(edge.y, edge.z));
-      if (inside > 0.0) {
+      float d = centre + reach * ((float(i) + 0.5) / 3.0 - 1.0);
+      float fade = smoothstep(0.55, 0.86, d * across);
+      if (fade >= 1.0) break;
+      vec3 q = eye + direction * d;
+      if (all(greaterThan(q, vec3(0.0))) && all(lessThan(q, vec3(1.0)))) {
         float sun = texture(tCityWide, vec3(q.xy, q.z + cityWideBias));
-        shadow += smoothstep(0.0, 0.05, inside) * (1.0 - sun);
+        shadow += (1.0 - fade) * (1.0 - sun);
       }
     }
     return 1.0 - shadow / 6.0;
@@ -35,7 +37,7 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
       float reach = min(centre, metres - centre);
       // The broad light in the air can use coarser steps than the ground.
       float cloud = cloudShade > 0.0 ? mix(1.0, puffTransmission(p, csSun, 42.0, 1.45, 12), cloudShade) : 1.0;
-      sun = mix(1.0, citySun(p, ray * reach) * cloud, hazeShadowStrength);
+      sun = mix(1.0, citySun(ray, centre, reach) * cloud, hazeShadowStrength);
     }
     // A broad glow toward the sun. A cast shadow removes the beam but
     // skylight continues to illuminate the air. Compress around the metered

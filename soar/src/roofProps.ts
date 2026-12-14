@@ -4,10 +4,10 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { SOLDIER_LAYER } from './actorShadows';
+import { charcoalMaterial, ROOFTOP_PAINT } from './charcoal';
 import { bindDissolve } from './dissolve';
 import type { Gunners } from './npcs';
 import { LOOT_TIME, Rooftops, type Prop, type Roof } from './rooftops';
-import { surfaceShadows } from './shadowColour';
 import { uploadPrefix } from './uploads';
 
 export const ROOF_REACH = 1250;
@@ -63,15 +63,17 @@ export class RoofProps {
       if (!(model instanceof THREE.Mesh)) throw new Error('Missing rooftop model ' + name);
       const { map, normalMap } = model.material as THREE.MeshStandardMaterial;
       if (map) map.anisotropy = 4;
-      const paint = new THREE.MeshLambertMaterial({
-        map, normalMap: far ? null : normalMap, vertexColors: kind === 'core',
-      });
-      paint.onBeforeCompile = shader => {
-        surfaceShadows(shader);
+      const paint = charcoalMaterial(new THREE.MeshLambertMaterial({
+        color: ROOFTOP_PAINT, map, normalMap: far ? null : normalMap, vertexColors: kind === 'core',
+      }), 'prop');
+      const charcoal = paint.onBeforeCompile;
+      paint.onBeforeCompile = (shader, renderer) => {
+        charcoal(shader, renderer);
         bindDissolve(shader);
       };
       const mesh = new THREE.InstancedMesh(model.geometry, paint, npcs.rooftops.size * (kind === 'cargo' ? 2 : 1));
       mesh.name = name;
+      mesh.renderOrder = 1; // Write the charcoal stencil after opaque walls.
       mesh.receiveShadow = true;
       mesh.castShadow = !moving;
       if (moving) mesh.layers.enable(SOLDIER_LAYER);

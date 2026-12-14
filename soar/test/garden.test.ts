@@ -21,7 +21,7 @@ it('keeps every species on one slab, clear of holes, steps and lower floors', ()
   const moss = gardenMap(top, width, height);
   const { view, plants } = makeView();
   view.show(moss, new THREE.Matrix4());
-  expect(moss.map.image.data!.slice(0, 10 * width * 2).every(x => x === 0)).toBe(true);
+  expect(moss.map.image.data!.slice(0, 10 * width * 4).every(x => x === 0)).toBe(true);
   for (const geometry of plants) {
     const roots = geometry.getAttribute('root');
     expect(geometry.instanceCount).toBeGreaterThan(0);
@@ -63,7 +63,7 @@ it('leaves open moss between clusters and grows nothing on bare concrete', () =>
   const moss = gardenMap(new Float32Array(width * width).fill(height), width, height);
   const { view, plants } = makeView();
   const data = moss.map.image.data!;
-  for (let i = 0; i < width * width; i++) data[2 * i] = i % width < width / 2 ? 255 : 0;
+  for (let i = 0; i < width * width; i++) data[4 * i] = i % width < width / 2 ? 255 : 0;
   view.show(moss, new THREE.Matrix4());
   const occupancy = new Uint16Array(width * width);
   for (const g of plants) {
@@ -74,7 +74,7 @@ it('leaves open moss between clusters and grows nothing on bare concrete', () =>
       occupancy[Math.floor(x) + width * Math.floor(z)]++;
     }
   }
-  const covered = occupancy.filter((_, i) => data[2 * i] > 0);
+  const covered = occupancy.filter((_, i) => data[4 * i] > 0);
   expect(covered.some(n => n >= 3)).toBe(true);
   expect(covered.filter(n => n === 0).length).toBeGreaterThan(covered.length / 2);
   data.fill(0);

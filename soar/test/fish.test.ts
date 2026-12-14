@@ -46,9 +46,63 @@ describe('sky fish', () => {
       expect(sightings).toBeGreaterThan(12);
     }
     expect(Math.min(...sizes)).toBeGreaterThanOrEqual(200);
-    expect(Math.max(...sizes)).toBeGreaterThan(400);
+    expect(Math.max(...sizes)).toBe(800);
     expect(sizes.size).toBeGreaterThan(20);
     expect(fish.children).toHaveLength(peak);
+  });
+
+  it('grows the formation along the arc, across it and vertically without enlarging individual fish', () => {
+    const fish = new SkyFish(launch), camera = view();
+    camera.position.set(0, 750, 0);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld();
+    fish.update(9, camera, far, still);
+    const schools = drawn(fish);
+    const large = schools.find(m => m.count === 800)!, small = schools.find(m => m.count < 800)!;
+    const pts = positions(large);
+    const span = (a: number[]) => Math.max(...a) - Math.min(...a);
+    // The school is crossing +Z on the 56 m loop. Measure along the curve.
+    expect(span(pts.map(p => 56 * Math.atan2(p.x, p.z)))).toBeGreaterThan(140);
+    expect(span(pts.map(p => Math.hypot(p.x, p.z)))).toBeGreaterThan(24);
+    expect(span(pts.map(p => p.y))).toBeGreaterThan(24);
+    const a = new THREE.Matrix4(), b = new THREE.Matrix4();
+    small.getMatrixAt(0, a);
+    large.getMatrixAt(0, b);
+    expect(a.getMaxScaleOnAxis()).toBeCloseTo(b.getMaxScaleOnAxis());
+  });
+
+  it('keeps a long school visible when only its end is in the frame', () => {
+    const fish = new SkyFish(launch), camera = view();
+    camera.position.set(0, 502, 160);
+    camera.lookAt(0, 502, 56);
+    camera.updateMatrixWorld();
+    fish.update(9, camera, far, still);
+    const school = drawn(fish).find(m => m.count === 800)!;
+    const end = positions(school).reduce((a, b) => a.z < b.z ? a : b);
+    camera.fov = 2;
+    camera.updateProjectionMatrix();
+    camera.position.copy(end).y += 150;
+    camera.lookAt(end);
+    camera.updateMatrixWorld();
+    fish.update(9, camera, far, still);
+    expect(drawn(fish).some(m => m.count === 800)).toBe(true);
+  });
+
+  it('narrows the 800-fish school to fit a tight route around a building', () => {
+    const fish = new SkyFish({ ...launch, blocks: [
+      ...launch.blocks, { kind: 'tower', min: [84, 0, -10], max: [94, 600, 10] },
+    ] });
+    const camera = view();
+    camera.position.set(0, 502, 0);
+    camera.lookAt(84, 502, 0);
+    camera.updateMatrixWorld();
+    // The 56 m loop passes the wall at +X. Leave room for dodge, fins and overhang.
+    const t = (1.12 + 1.5 * Math.PI) * 56 / 7;
+    fish.update(t, camera, far, still);
+    const [school] = drawn(fish);
+    expect(school.count).toBe(800);
+    const outside = Math.max(...positions(school).map(p => Math.hypot(p.x, p.z)));
+    expect(outside).toBeLessThan(84 - 7 - 5);
   });
 
   it('keeps the same fish across cell and detail changes and stops updating them out of view', () => {

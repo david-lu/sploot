@@ -24,7 +24,7 @@ export const FOLIAGE_GLSL = /* glsl */ `
 // Sample the same roof projection as shelter. The wall shader needs only
 // approximate heights, but the stems must meet the original slab exactly.
 export function gardenMap(top: Float32Array, width: number, height: number) {
-  const data = new Uint8Array(width * width * 2);
+  const data = new Uint8Array(width * width * 4);
   const rnd = random(812);
   // Broken islands of green, mostly along the margins. Leave bare stone
   // between them and a clear run through the centre of the roof.
@@ -47,11 +47,13 @@ export function gardenMap(top: Float32Array, width: number, height: number) {
     const path = Math.abs(x - 0.685 - 0.026 * Math.sin(25 * z));
     const margin = THREE.MathUtils.smoothstep(path + 0.42 * z, 0.075, 0.15);
     const growth = margin * THREE.MathUtils.clamp(cover + 0.18 * fleck + 0.21 * (rnd() - 0.5), 0, 1);
-    data[2 * i] = Math.round(255 * growth);
-    data[2 * i + 1] = Math.round(255 * h);
+    data[4 * i] = Math.round(255 * growth);
+    data[4 * i + 1] = Math.round(255 * h);
+    // Filtering across a broken rim must distinguish bare stone from air.
+    data[4 * i + 3] = 255;
   }
 
-  const map = new THREE.DataTexture(data, width, width, THREE.RGFormat);
+  const map = new THREE.DataTexture(data, width, width, THREE.RGBAFormat);
   map.magFilter = THREE.LinearFilter;
   map.minFilter = THREE.LinearMipmapLinearFilter;
   map.generateMipmaps = true;
@@ -127,9 +129,9 @@ export class RoofGarden extends THREE.Group {
           const ix = Math.floor(u - 0.5), iz = Math.floor(v - 0.5), i = ix + width * iz;
           const y = top[i];
           if (y < GARDEN_FROM * height || top[i + 1] !== y || top[i + width] !== y || top[i + width + 1] !== y) continue;
-          const a0 = i * 2, a1 = a0 + width * 2, f = u - 0.5 - ix;
-          const upper = THREE.MathUtils.lerp(data[a0], data[a0 + 2], f);
-          const lower = THREE.MathUtils.lerp(data[a1], data[a1 + 2], f);
+          const a0 = i * 4, a1 = a0 + width * 4, f = u - 0.5 - ix;
+          const upper = THREE.MathUtils.lerp(data[a0], data[a0 + 4], f);
+          const lower = THREE.MathUtils.lerp(data[a1], data[a1 + 4], f);
           const growth = THREE.MathUtils.lerp(upper, lower, v - 0.5 - iz) / 255;
           if (growth < 0.31 + 0.34 * rnd()) continue;
           const scale = heightScale * (0.34 + 0.74 * growth) * (0.86 + 0.5 * rnd() - 0.34 * t);

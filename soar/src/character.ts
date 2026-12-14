@@ -38,7 +38,7 @@ import { supportArm, supportBaker, type SupportKey } from './support';
 import { CMU_BONES, UAL2_BONES } from './clips';
 import { RAG_POINTS, Ragdoll, ragdollReady, warmRagdoll, type RagName, type RagPart } from './ragdoll';
 import { Shawl } from './shawl';
-import { charcoalMaterial, charcoalMesh, loadCharcoal } from './charcoal';
+import { charcoalMaterial, charcoalMesh } from './charcoal';
 import { HERO_HEIGHT as HEIGHT } from './figureSize';
 import type { Vec3 } from './world';
 
@@ -165,16 +165,16 @@ export class Character {
   private handAxes = new Map<string, { curl: V3; normal: V3; thumb: V3 }>();
 
   async load(modelUrl: string, animationsUrl: string, leapUrl: string, airUrl: string, movesUrl?: string) {
-    const [gltf, target, source, leaps, airs, grain] = await Promise.all([new GLTFLoader().loadAsync(modelUrl), loadGltf(modelUrl, { images: false }), loadGltf(animationsUrl), loadGltf(leapUrl), loadGltf(airUrl), loadCharcoal(), ragdollReady]);
+    const [gltf, target, source, leaps, airs] = await Promise.all([new GLTFLoader().loadAsync(modelUrl), loadGltf(modelUrl, { images: false }), loadGltf(animationsUrl), loadGltf(leapUrl), loadGltf(airUrl), ragdollReady]);
     try { warmRagdoll(); } catch { /* (She'll crash without it, a frame slower the first time.) */ }
-    charcoalMaterial(this.wings.material, grain);
+    charcoalMaterial(this.wings.material);
     const model = gltf.scene;
     model.traverse((o) => {
       if ((o as THREE.Bone).isBone) this.bones.set(o.name, o as THREE.Bone);
       const mesh = o as THREE.SkinnedMesh;
       if (mesh.isSkinnedMesh) {
         mesh.frustumCulled = false;
-        charcoalMesh(mesh, grain);
+        charcoalMesh(mesh);
       }
     });
 

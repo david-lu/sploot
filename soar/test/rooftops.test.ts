@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import * as THREE from 'three';
-import { SOLDIER_LAYER } from '../src/actorShadows';
+import { CHARCOAL_STENCIL, SOLDIER_LAYER } from '../src/actorShadows';
 import { Flyer } from '../src/flight';
 import { Gunners } from '../src/npcs';
 import { RoofProps, ROOF_REACH } from '../src/roofProps';
@@ -53,6 +53,20 @@ function render(npcs: Gunners) {
 
 describe('robot rooftops', () => {
   beforeAll(async () => { await CitySolid.ready; });
+
+  it('keeps the charcoal paint and cloud fill on every moving and static detail level', () => {
+    const { view, mesh } = render(new Gunners(town));
+    const near = mesh('cargo').material as THREE.MeshLambertMaterial;
+    for (const batch of view.group.children) {
+      const paint = (batch as THREE.InstancedMesh).material as THREE.MeshLambertMaterial;
+      expect(paint.defines).toHaveProperty('CHARCOAL_PROP');
+      expect(paint.color).toEqual(near.color);
+      expect(paint.stencilWrite).toBe(true);
+      expect(paint.stencilRef).toBe(CHARCOAL_STENCIL);
+      expect(paint.stencilZPass).toBe(THREE.ReplaceStencilOp);
+      expect(batch.renderOrder).toBeGreaterThan(0);
+    }
+  });
 
   it('waits for real footing, keeps the crew clear and streams the same cargo back on reset', () => {
     const { solid, npcs, sites } = station();

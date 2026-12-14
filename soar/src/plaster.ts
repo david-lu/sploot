@@ -156,6 +156,12 @@ export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, p
     uniform sampler2D plaster, gardenMap;
     uniform bool paintConcrete, gardens;
     uniform float brushwork, washStrength;
+    // Alpha is the fraction of the filter footprint on solid roof. Recover
+    // its height without averaging in air. Ease the moss density to zero
+    // at the rim while keeping full patches lush over the lip.
+    vec2 gardenSample(vec4 texel) {
+      return vec2(texel.r * (2.0 - texel.a), texel.g / max(texel.a, 1e-5));
+    }
     ${FOLIAGE_GLSL}
   ` + shader.fragmentShader
     .replace('#include <common>', '#include <common>\n' + WALL_AO_GLSL)
@@ -241,8 +247,8 @@ const CONCRETE_PAINT = /* glsl */ `
   if (gardens) {
     // The underpainting remains after the individual blades recede. Run
     // thin trails down the face with gravity, with broken edges in the wash.
-    vec2 roof = texture(gardenMap, vShelter.xz).rg;
-    vec2 canopy = texture(gardenMap, vShelter.xz + vToSun * 0.025, 0.8).rg;
+    vec2 roof = gardenSample(texture(gardenMap, vShelter.xz));
+    vec2 canopy = gardenSample(texture(gardenMap, vShelter.xz + vToSun * 0.025, 0.8));
     float depth = abs(roof.g - vShelter.y);
     float gap = abs(canopy.g - vShelter.y);
     // Take derivatives before skipping the unplanted parts of the city.

@@ -46,7 +46,6 @@ const WHITE = new THREE.Color(1, 1, 1), M = new THREE.Matrix4();
 
 interface Batch {
   meshes: THREE.InstancedMesh[];
-  casters: Storey[];
   slots: Storey[];
   count: number;
   changed: boolean;
@@ -62,8 +61,7 @@ interface Storey {
   washScale: THREE.Vector3;
   /** The nearest version it's drawn as (-1: not at all, past the draw distance). */
   lod: number;
-  /** One bit per version in the shadow maps. A storey can be in two while fading. */
-  shadowLods: number;
+  casting: boolean;
 }
 
 // Each sun sees the ordinary scene plus its own set of building instances.
@@ -103,7 +101,9 @@ export class City {
     suns.forEach((sun, i) => sun.shadow.camera.layers.enable(SHADOW_LAYER + i));
   }
 
-  private shadowMesh(source: THREE.InstancedMesh, casters: Storey[], cascade: number) {
+  private wideLod = 0;
+  private shadowMesh(source: THREE.InstancedMesh, casters: Storey[], cascade: number, lod = 0) {
+    if (cascade === 1 && lod !== 0) return;
     const paint = source.material;
     const solid = cascade === 1 && !Array.isArray(paint) && paint.side === THREE.FrontSide && !paint.alphaTest;
     const mesh = new THREE.InstancedMesh(source.geometry, solid ? NEAR_SOLID : paint, source.instanceMatrix.count);
@@ -113,9 +113,10 @@ export class City {
     // Three tests the light's frustum just before uploading the instances,
     // and only when this particular shadow map needs a refresh.
     mesh.intersectsFrustum = frustum => {
+      if (cascade === 0 && lod !== this.wideLod) return false;
       let n = 0;
       for (const s of casters) {
-        if (!frustum.intersectsSphere(bounds(s))) continue;
+        if (!s.casting || !frustum.intersectsSphere(bounds(s))) continue;
         mesh.setMatrixAt(n++, M.multiplyMatrices(s.matrix, source.userData.unpack));
       }
       mesh.count = n;
@@ -279,7 +280,7 @@ export class City {
         const matrix = new THREE.Matrix4().compose(new THREE.Vector3(cx, y, cz), q, new THREE.Vector3(s.sx * inset, sy, s.sz * inset));
         const h = k.size.y * sy, light = SHADE + 0 * rnd();
         const box = k.box.clone().applyMatrix4(matrix).expandByScalar(0.1);
-        const storey: Storey = { kind: s.fit.i, matrix, box, washScale, centre: new THREE.Vector3(cx, y + h / 2, cz), reach: Math.hypot(w, h, d) / 2, tint: new THREE.Color(light + 0 * rnd(), light, light + 0 * rnd()), lod: -1, shadowLods: 0 };
+        const storey: Storey = { kind: s.fit.i, matrix, box, washScale, centre: new THREE.Vector3(cx, y + h / 2, cz), reach: Math.hypot(w, h, d) / 2, tint: new THREE.Color(light + 0 * rnd(), light, light + 0 * rnd()), lod: -1, casting: false };
         this.storeys.push(storey);
         if (level === stack.length - 1) {
           storey.roof = b;
@@ -297,8 +298,11 @@ export class City {
 
     made.forEach((k, i) => {
       const shelter = shelters[i];
+      // A tower far up the sun ray can shade a nearby bank even behind
+      // the eye. Let each light cull the full set when it redraws its map.
+      const casters = this.storeys.filter(s => s.kind === i);
       const set = (lod: number): Batch => {
-        const casters: Storey[] = [], meshes: THREE.InstancedMesh[] = [];
+        const meshes: THREE.InstancedMesh[] = [];
         // The walls and rebar have different unpack matrices, but the
         // storey order, tint and dissolve are identical for both draws.
         const room = counts[i];
@@ -321,9 +325,9 @@ export class City {
           inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
           this.group.add(inst);
           meshes.push(inst);
-          this.suns.forEach((_, j) => this.shadowMesh(inst, casters, j));
+          this.suns.forEach((_, j) => this.shadowMesh(inst, casters, j, lod));
         }
-        return { meshes, casters, slots: [], count: 0, changed: false, fade, fading: false };
+        return { meshes, slots: [], count: 0, changed: false, fade, fading: false };
       };
       const edges = counts[i] ? this.makeEdges(k.parts.building0!, counts[i], shelter) : undefined;
       this.kinds.push({ size: k.size, lods: [set(0), set(1), set(2)], edges });
@@ -460,18 +464,22 @@ export class City {
    */
   update(eye: THREE.Vector3, far: number, dt: number, detail = 1, camera?: THREE.Camera, shadowReach = Infinity): boolean {
     if (!this.ready) return false;
-    // Keep nearby casters even behind the camera. Only visible storeys need
-    // colour, fade and pencil data for the main view.
+    // Only visible storeys need colour, fade and pencil data for the main view.
     if (camera) FRUSTUM.setFromProjectionMatrix(VIEW.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
-    const casts = shadowReach * 1.5 + 100;
-    // A further version only casts where the map reaches its fade band.
-    let shadowLods = shadowReach > 0 ? 1 : 0;
-    if (shadowReach > NEAR * detail * (1 - BAND)) shadowLods |= 2;
-    if (shadowReach > MID * detail * (1 - BAND)) shadowLods |= 4;
     let changed = false;
-    const setCasters = (s: Storey, lods: number) => {
-      if (s.shadowLods === lods) return;
-      s.shadowLods = lods;
+    // A camera LOD dissolve cannot blend two depth maps. Keep the near
+    // map at full detail and choose one mesh for the wide map at the
+    // distance where its shadows start to fade (soarShadowEdge).
+    const wide = this.suns[0]?.shadow;
+    const range = 0.55 * (wide?.camera.right ?? 0);
+    const wideLod = range < NEAR * detail ? 0 : range < MID * detail ? 1 : 2;
+    if (wide && wideLod !== this.wideLod) {
+      this.wideLod = wideLod;
+      wide.needsUpdate = changed = true;
+    }
+    const setCasting = (s: Storey, casting: boolean) => {
+      if (s.casting === casting) return;
+      s.casting = casting;
       // Only invalidate a cached map if this storey could affect it.
       // followShadows handles the light moving to a new volume.
       for (const { shadow } of this.suns) {
@@ -486,17 +494,15 @@ export class City {
     for (const k of this.kinds) {
       if (k.edges) { k.edges.count = 0; k.edges.changed = false; }
       for (const batch of k.lods) {
-        batch.count = batch.casters.length = 0;
+        batch.count = 0;
         batch.changed = batch.fading = false;
       }
     }
     let gardens = 0;
     // (Edges only on what's drawn in full, and no further than that.)
     const edgeReach = this.edges.on ? Math.min(this.edges.reach, NEAR * detail) : -Infinity;
-    const put = (s: Storey, lod: number, fade: number, seen: boolean) => {
+    const put = (s: Storey, lod: number, fade: number) => {
       const batch = this.kinds[s.kind].lods[lod];
-      if (s.shadowLods & (1 << lod)) batch.casters.push(s);
-      if (!seen) return;
       const at = batch.count++;
       // Only the fade can change while a storey keeps its slot.
       if (batch.slots[at] === s) {
@@ -529,7 +535,8 @@ export class City {
         const shown = s.lod >= 0, want = d <= far * (shown ? 1 + SLACK : 1 - SLACK);
         if (want !== shown) s.lod = want ? 2 : -1;
       }
-      if (s.lod < 0) { setCasters(s, 0); continue; }
+      setCasting(s, s.lod >= 0 && shadowReach > 0);
+      if (s.lod < 0) continue;
       if (this.paint.gardens.value && s.garden && d < GARDEN_REACH
           && s.garden.bounds.distanceToPoint(eye) < GARDEN_REACH && (!camera || FRUSTUM.intersectsBox(s.garden.bounds))) {
         // Only the roofs in this view need plant buffers. Reuse a slot as
@@ -548,8 +555,6 @@ export class City {
       const between = (full > 0 && full < 1) || (mid > 0 && mid < 1);
       const inRange = !camera || FRUSTUM.intersectsSphere(bounds(s));
       const seen = inRange && (!camera || FRUSTUM.intersectsBox(s.box));
-      const versions = (between ? 3 : 1) << s.lod;
-      setCasters(s, inRange || d < casts ? versions & shadowLods : 0);
       // A ribbon can extend past the viewport boundary, so keep the loose
       // frustum test. Its fade uses distance to the unexpanded edge itself.
       const edges = this.kinds[s.kind].edges;
@@ -561,13 +566,13 @@ export class City {
           edges.changed = true;
         }
       }
-      if (!seen && !s.shadowLods) continue;
+      if (!seen) continue;
       // (The nearer one through the holes in the further: `fade` positive keeps that share of its dots, negative all but.)
       if (between) {
         const fade = Math.max(s.lod === 0 ? full : mid, 1e-3);
-        put(s, s.lod, fade, seen);
-        put(s, s.lod + 1, -fade, seen);
-      } else put(s, s.lod, 1, seen);
+        put(s, s.lod, fade);
+        put(s, s.lod + 1, -fade);
+      } else put(s, s.lod, 1);
     }
     for (let i = gardens; i < this.gardens.length && this.gardens[i].visible; i++) this.gardens[i].hide();
     for (const { edges } of this.kinds) {

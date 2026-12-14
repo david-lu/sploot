@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneRigged } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { GunnerMotion } from './gunnerMotion';
-import { charcoalMaterial, charcoalMesh, loadCharcoal } from './charcoal';
+import { charcoalMaterial, charcoalMesh, ROOFTOP_PAINT } from './charcoal';
 import type { Gunner, Gunners } from './npcs';
 import { GunnerFall } from './gunnerFall';
 import { GUNNER_HEIGHT } from './figureSize';
@@ -36,9 +36,9 @@ export class GunnerBodies {
 
   async load(url: string) {
     const loader = new GLTFLoader();
-    const [gltf, props, grain] = await Promise.all([
+    const [gltf, props] = await Promise.all([
       loader.loadAsync(url), loader.loadAsync(THREE.LoaderUtils.extractUrlBase(url) + 'gunner-props.glb'),
-      loadCharcoal(), ragdollReady,
+      ragdollReady,
     ]);
     const model = gltf.scene;
     model.updateMatrixWorld(true);
@@ -48,12 +48,12 @@ export class GunnerBodies {
     // Paint once before cloning. All eight rigs and the dropped props share their materials.
     model.traverse(o => {
       if (o instanceof THREE.SkinnedMesh) {
-        charcoalMesh(o, grain, 'metal');
+        charcoalMesh(o, 'metal');
       }
     });
     // Each prop is one centred mesh. Its node transform fits the right hand
     // and its local bounds follow the same mesh when it falls.
-    const finish = charcoalMaterial(new THREE.MeshLambertMaterial({ vertexColors: true }), grain, 'prop');
+    const finish = charcoalMaterial(new THREE.MeshLambertMaterial({ color: ROOFTOP_PAINT, vertexColors: true }), 'prop');
     const template = (name: string) => {
       const mesh = props.scene.getObjectByName(name);
       if (!(mesh instanceof THREE.Mesh)) throw new Error(`soar: missing soldier prop ${name}`);
@@ -75,6 +75,7 @@ export class GunnerBodies {
       copy.traverse(o => {
         if (!(o instanceof THREE.Mesh)) return;
         o.layers.enable(SOLDIER_LAYER);
+        o.renderOrder = 1;
         if (o instanceof THREE.SkinnedMesh) {
           // Test each view independently, including the three shadow tiles.
           // Leave room for a fully extended fall around the root. A cached

@@ -11,6 +11,7 @@ import { SCENE_DEPTH_GLSL } from './cloudDepth';
 import nessaUrl from '../../monet/public/characters/nessa-glider.glb?url';
 import animationsUrl from '../../monet/public/animations/iglesias.glb?url';
 import { Character } from './character';
+import { loadCharcoal } from './charcoal';
 import { type Controls, Flyer, LAND_FROM, LAND_LOOK, LANDING_TIME, REACH } from './flight';
 import { connectedPads, Gamepads, heldControls } from './input';
 import { HAZE, SKY, WorldView } from './scene';
@@ -201,6 +202,7 @@ function keepPace(real: number) {
 }
 document.getElementById('app')!.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
+void loadCharcoal().catch(e => console.warn('Charcoal texture unavailable', e));
 // (No background and no fog: the sky, the air and the haze are drawn over it all after, takram.ts.)
 const camera = new THREE.PerspectiveCamera(65, 1, 0.1, 16000);
 // The sky's light on the world: its irradiance as spherical harmonics, worked out where the camera is from takram's

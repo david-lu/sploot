@@ -1,15 +1,22 @@
 import * as THREE from 'three';
+import { CHARCOAL_STENCIL } from './actorShadows';
 import { castShadows } from './shadowColour';
 import charcoalUrl from '../../src/brushes/charcoal.png?url';
 
-// Nessa, the robot pool and the distant figures all draw on the same paper.
-let paper: Promise<THREE.Texture> | undefined;
-export function loadCharcoal() {
-  return paper ??= new THREE.TextureLoader().loadAsync(charcoalUrl).then(grain => {
-    grain.wrapS = grain.wrapT = THREE.RepeatWrapping;
-    grain.anisotropy = 4;
-    return grain;
-  });
+// Bring the darker imported armour and equipment into the range of
+// Nessa's paint before lighting. Keep the same swatch across detail levels.
+export const ROOFTOP_PAINT = new THREE.Color().setScalar(1.8);
+
+// Every material uses the same paper, even the stand-ins drawn before
+// the models load. Mid-grey gives a clean wash until the scan arrives.
+const paper = new THREE.Uniform<THREE.Texture>(new THREE.DataTexture(new Uint8Array([128]), 1, 1, THREE.RedFormat));
+paper.value.needsUpdate = true;
+export async function loadCharcoal() {
+  const grain = await new THREE.TextureLoader().loadAsync(charcoalUrl);
+  grain.wrapS = grain.wrapT = THREE.RepeatWrapping;
+  grain.anisotropy = 4;
+  paper.value.dispose();
+  paper.value = grain;
 }
 
 // Keep the marks on the drawing as she moves. Sample the skinned meshes
@@ -25,7 +32,7 @@ const coordinates = /* glsl */ `
 `;
 const vertex = /* glsl */ `
   #ifdef CHARCOAL_METAL
-    // The robot and its rigid props are modelled in metres. Match the
+    // The other models are authored in metres. Match the
     // density of Nessa's marks in her larger bind pose, even after a drop.
     vPaper = position * 2.4;
     vProjection = abs(normal);
@@ -101,18 +108,13 @@ const shade = /* glsl */ `
   float wash = face * (1.0 - smoothstep(0.04, 0.19, abs(vPaper.x)))
     * smoothstep(3.71, 3.77, vPaper.y) * (1.0 - smoothstep(3.89, 4.05, vPaper.y));
 
-  // Let less grain break up the shadow on Nessa's skin, cloth and hair.
+  // Nessa's feathered half-tone on cloth, armour and painted props.
   float distanceToLight = light - 0.285 + 0.24 * plane;
   float transition = 1.0 - smoothstep(0.03, 0.29, abs(distanceToLight));
-  float shadowGrain = grain;
-  vec2 ramp = vec2(-0.044, 0.045);
-  #ifndef CHARCOAL_METAL
-    shadowGrain *= 0.45;
-    float feather = clamp(0.5 * fwidth(distanceToLight), 0.065, 0.13);
-    ramp = vec2(-feather, feather);
-  #endif
+  float shadowGrain = 0.45 * grain;
+  float feather = clamp(0.5 * fwidth(distanceToLight), 0.065, 0.13);
   float rubbed = distanceToLight + (0.56 - 0.23 * skin + 0.17 * stroke) * shadowGrain;
-  float lit = smoothstep(ramp.x, ramp.y, rubbed);
+  float lit = smoothstep(-feather, feather, rubbed);
   float deep = 1.0 - smoothstep(-0.29, -0.02, light + 0.22 * shadowGrain);
   // Lift the two shadow tones without washing out the graphite contours.
   vec3 shadow = vec3(0.68, 0.59, 0.57) - deep * vec3(0.19, 0.17, 0.12);
@@ -120,48 +122,28 @@ const shade = /* glsl */ `
   tone = mix(tone, vec3(1.03, 1.0, 0.96), 0.19 * skin + 0.52 * plane + 0.26 * wash);
   float pressure = (0.14 + 0.16 * (1.0 - lit) + 0.79 * transition) * (1.0 - 0.46 * skin - 0.26 * plane - 0.23 * wash);
   tone *= mix(vec3(1.0), vec3(1.01, 0.955, 0.85), skin);
-  #if defined(CHARCOAL_PROP) && !defined(USE_COLOR)
-    // Only the plain fallback needs painted bands.
-    // On broad flat surfaces the light rarely changes. Rub in the graphite
-    // and break the edges of two painted bands with the same dry strokes.
-    pressure = max(pressure, 0.72);
-    float along = vPaper.z - 0.32 * vPaper.y;
-    float blur = max(0.004, fwidth(along));
-    along += grain * 0.036;
-    tone *= 1.0 - 0.5 * smoothstep(0.68 - blur, 0.68 + blur, abs(along));
-    float stripe = min(abs(along + 0.774) - 0.031, abs(along + 0.855) - 0.011);
-    float chalk = (1.0 - smoothstep(-blur, blur, stripe)) * (1.0 - smoothstep(0.03, 0.16, blur));
-    tone *= mix(vec3(1.0), vec3(8.2, 3.8, 1.2), chalk);
-  #endif
 
-  #ifdef CHARCOAL_METAL
-    // Two sharp graphite strokes on the metal, interrupted by the grain.
-    float edge = 0.93 * (1.0 - smoothstep(0.105, 0.188, facing + 0.15 * grain));
-    float pencil = 1.0 - smoothstep(0.01, 0.044, abs(facing - 0.235 + 0.09 * smudge));
-    tone *= 1.0 - 0.49 * pencil * smoothstep(-0.24, 0.06, stroke);
-  #else
-    // One soft contour on Nessa. Fade it as the change across a pixel
-    // exceeds the stroke's half-width. Measure before abs so a pixel
-    // straddling the silhouette doesn't look flat and flash dark.
-    const float halfWidth = 0.16;
-    float coverage = halfWidth / (halfWidth + fwidth(viewDot));
-    float rim = 1.0 - smoothstep(0.0, 2.0 * halfWidth, facing);
-    float edge = (0.65 - 0.25 * hair) * (1.0 - features) * rim * coverage;
+  // One soft contour. Fade it as the change across a pixel
+  // exceeds the stroke's half-width. Measure before abs so a pixel
+  // straddling the silhouette doesn't look flat and flash dark.
+  const float halfWidth = 0.16;
+  float coverage = halfWidth / (halfWidth + fwidth(viewDot));
+  float rim = 1.0 - smoothstep(0.0, 2.0 * halfWidth, facing);
+  float edge = (0.65 - 0.25 * hair) * (1.0 - features) * rim * coverage;
 
-    // Silver pigment shares the cloth's light and half-tone. Cool its
-    // shadow without putting any of the blocked sunlight back into it.
-    tone *= mix(vec3(1.0), vec3(0.94, 1.08, 1.24), hair * (1.0 - lit));
-    // Keep the portrait readable and the lower folds open. Catch the sky
-    // on upward-facing curves just inside the graphite silhouette. Both
-    // washes follow the probe, so neither shines through the ink at night.
-    float up = dot(normal, viewMatrix[1].xyz);
-    float below = 0.5 - 0.5 * up;
-    float bounce = (0.30 + 0.16 * deep) * (0.55 + below);
-    float reflected = 0.22 + 0.24 * plane + bounce * (1.0 - lit) * (1.0 - plane);
-    float skyEdge = (1.0 - smoothstep(0.02, 0.55, facing)) * smoothstep(-0.32, 0.63, up);
-    outgoingLight += reflectedLight.indirectDiffuse * (reflected
-      + vec3(0.58, 0.73, 1.0) * skyEdge * (1.0 - plane));
-  #endif
+  // Silver pigment shares the cloth's light and half-tone. Cool its
+  // shadow without putting any of the blocked sunlight back into it.
+  tone *= mix(vec3(1.0), vec3(0.94, 1.08, 1.24), hair * (1.0 - lit));
+  // Keep the portrait readable and the lower folds open. Catch the sky
+  // on upward-facing curves just inside the graphite silhouette. Both
+  // washes follow the probe, so neither shines through the ink at night.
+  float up = dot(normal, viewMatrix[1].xyz);
+  float below = 0.5 - 0.5 * up;
+  float bounce = (0.30 + 0.16 * deep) * (0.55 + below);
+  float reflected = 0.22 + 0.24 * plane + bounce * (1.0 - lit) * (1.0 - plane);
+  float skyEdge = (1.0 - smoothstep(0.02, 0.55, facing)) * smoothstep(-0.32, 0.63, up);
+  outgoingLight += reflectedLight.indirectDiffuse * (reflected
+    + vec3(0.58, 0.73, 1.0) * skyEdge * (1.0 - plane));
   // The sky probe can be deeply violet. Let the light set the value
   // without losing the warm skin and neutral silver of the hair.
   vec3 albedo = max(diffuseColor.rgb, vec3(0.0001));
@@ -176,23 +158,32 @@ const shade = /* glsl */ `
   outgoingLight *= max(vec3(0.035), tone);
 `;
 
-/** Keep the glTF colour atlas and let the charcoal washes supply the lighting. */
-export function charcoalMesh(mesh: THREE.SkinnedMesh, grain: THREE.Texture, surface?: string) {
+/** Keep the glTF colour atlas under the charcoal washes. */
+export function charcoalMesh(mesh: THREE.SkinnedMesh, surface?: string) {
   const draw = (m: THREE.Material) => {
     const s = m as THREE.MeshStandardMaterial;
     if (s.map) s.map.anisotropy = 8;
     const flat = new THREE.MeshLambertMaterial({ map: s.map, color: s.color, alphaTest: s.alphaTest, side: s.side });
-    return charcoalMaterial(flat, grain, surface ?? s.name);
+    if (surface === 'metal') flat.color.multiply(ROOFTOP_PAINT);
+    return charcoalMaterial(flat, surface ?? s.name);
   };
   mesh.material = Array.isArray(mesh.material) ? mesh.material.map(draw) : draw(mesh.material);
 }
 
-export function charcoalMaterial(material: THREE.MeshLambertMaterial, grain: THREE.Texture, name = '') {
-  if (name === 'metal' || name === 'prop') material.defines = { ...material.defines, CHARCOAL_METAL: '' };
-  if (name === 'prop') material.defines!.CHARCOAL_PROP = '';
-  if (name === 'hair') material.defines = { ...material.defines, CHARCOAL_HAIR: '' };
+export function charcoalMaterial(material: THREE.MeshLambertMaterial, name = '') {
+  const metal = name === 'metal' || name === 'prop';
+  material.defines = { ...material.defines };
+  if (metal) {
+    material.defines.CHARCOAL_METAL = '';
+    // The cloud pass preserves Nessa's skylight on this paint too.
+    material.stencilWrite = true;
+    material.stencilRef = CHARCOAL_STENCIL;
+    material.stencilZPass = THREE.ReplaceStencilOp;
+  }
+  if (name === 'prop') material.defines.CHARCOAL_PROP = '';
+  if (name === 'hair') material.defines.CHARCOAL_HAIR = '';
   material.onBeforeCompile = (shader) => {
-    if (name === 'metal' || name === 'prop') castShadows(shader);
+    if (metal) castShadows(shader);
     else {
       // Nessa never casts into the city maps. Offsetting a sample along
       // each lock's normal by the wall bias splits a single shadow edge.
@@ -214,7 +205,7 @@ export function charcoalMaterial(material: THREE.MeshLambertMaterial, grain: THR
         vec3 objectNormal = mix(normal, crown * inversesqrt(max(dot(crown, crown), 1e-6)), 0.72);
       `);
     }
-    shader.uniforms.tCharcoal = { value: grain };
+    shader.uniforms.tCharcoal = paper;
     shader.uniforms.skin = { value: name === 'portrait' ? 1 : /^(skin|feet|face)$/.test(name) ? 0.72 : 0 };
     shader.vertexShader = coordinates + shader.vertexShader.replace('#include <begin_vertex>', vertex + '\n#include <begin_vertex>');
     shader.fragmentShader = coordinates + marks + shader.fragmentShader

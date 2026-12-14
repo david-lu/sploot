@@ -823,7 +823,7 @@
   sun.position.set(0, 500, 125);
   sun.shadow.intensity = 1;
   renderer.shadowMap.enabled = sun.castShadow = true;
-  Object.assign(sun.shadow.camera, { left: -400, right: 400, top: 400, bottom: -400, near: 1, far: 1200 });
+  Object.assign(sun.shadow.camera, { left: -1000, right: 1000, top: 1000, bottom: -1000, near: 1, far: 1200 });
   sun.shadow.camera.updateProjectionMatrix();
   function air(cast, beam, bounce = '#ffffff', cloudShadowStrength = 0) {
     roof.castShadow = cast;
@@ -839,6 +839,22 @@
   const airOK = openAir.value > shadedAir.value + 2 && Math.abs(shadedAir.value - diffuse.value) < 2
     && diffuse.value > 10 && warmAir.warmth > blueAir.warmth + 10 && gl.getError() === gl.NO_ERROR;
   output.textContent += `light in mist  ${airOK ? 'PASS' : 'FAIL'}  open, under roof, diffuse only ${[openAir, shadedAir, diffuse].map(s => Math.round(s.value))}, warm and cool fill ${[warmAir, blueAir].map(s => Math.round(s.warmth))}\n`;
+  // Move the shadow map by one grid step, leaving the eye and the roof
+  // fixed. A mist sample near the edge must keep its partial shade.
+  {
+    Object.assign(sun.shadow.camera, { left: -400, right: 400, top: 400, bottom: -400 });
+    sun.shadow.camera.updateProjectionMatrix();
+    const z = rig.position.z;
+    const values = [475, 525].map(centre => {
+      rig.position.z = centre;
+      roof.position.z = z - centre;
+      return air(true, 1).value;
+    });
+    rig.position.z = z;
+    roof.position.z = 0;
+    const stable = Math.abs(values[0] - values[1]) < 0.5 && values.every(v => v < openAir.value - 2);
+    output.textContent += `mist across shadow map step  ${stable ? 'PASS' : 'FAIL'}  ${values.map(v => v.toFixed(2))}\n`;
+  }
   // Move the same sightline under the high heap. No visible part of the
   // cloud or its shadow on a surface should contribute to this measurement.
   camera.position.set(3500, camera.position.y, -600);
@@ -898,6 +914,41 @@
   BRUSHWORK.value = originalBrushwork;
   const airChanges = differences(clearAir, washedAir, 0, 1);
   output.textContent += `sky brush through haze  ${airChanges === 0 ? 'PASS' : 'FAIL'}  ${airChanges} changed pixels\n`;
+  // Descend along a fixed sightline to a sunlit fold under an offscreen
+  // roof. The whole shadow should fade in over the approach, even where
+  // the cloud palette has a narrow transition between two colours.
+  {
+    rig.position.set(2420, 0, 0);
+    roof.castShadow = true;
+    sun.position.set(0, 1000, 500);
+    Object.assign(sun.shadow.camera, { left: -1000, right: 1000, top: 1000, bottom: -1000, near: -4000, far: 4000 });
+    sun.shadow.camera.updateProjectionMatrix();
+    sun.shadow.intensity = CLEAR.shadowStrength;
+    picture.clouds.shadowLight = sun;
+    picture.setHazeProfile(null);
+    picture.lightSoftness = CLEAR.lightSoftness;
+    picture.light(sun, sky, 20);
+    picture.shadowsStale = true;
+    picture.render(0);
+    const direction = new THREE.Vector3(0, 0.54, 1).normalize();
+    const values = [];
+    for (let d = 910; d >= 590; d -= 10) {
+      camera.position.copy(rig.position).addScaledVector(direction, d);
+      camera.lookAt(rig.position);
+      const pixels = bankFrame();
+      let value = 0;
+      for (let y = 78; y < 82; y++) for (let x = 126; x < 130; x++) {
+        const i = 4 * (y * width + x);
+        value += 0.2126 * pixels[i] + 0.7152 * pixels[i + 1] + 0.0722 * pixels[i + 2];
+      }
+      values.push(value / 16);
+    }
+    const drop = values[0] - values.at(-1);
+    const jump = Math.max(...values.slice(1).map((v, i) => Math.abs(v - values[i])));
+    const smooth = drop > 10 && jump < 0.09 * drop && gl.getError() === gl.NO_ERROR;
+    output.textContent += `building shade on descending cloud view  ${smooth ? 'PASS' : 'FAIL'}  largest step ${jump.toFixed(2)} of ${drop.toFixed(2)}\n`;
+    picture.clouds.shadowLight = null;
+  }
   // Keep one fold and its viewing distance fixed. Swing the sun across
   // the puff at the preset's elevation to put the same patch in shade.
   scene.remove(rig);
