@@ -435,7 +435,7 @@ const rebound: StrikeMotion = {
 };
 
 // Hip position above the roof in metres, then the pivot of the planted foot.
-// Both openers use a compact split stance. The hips start turning while
+// Both openers start in a compact split stance. The hips start turning while
 // the elbow is still back. The hand returns to guard ahead of the reset step.
 const cross: GroundMotion = {
   step: [
@@ -507,6 +507,18 @@ const groundElbow: GroundMotion = {
     [ 0.36,  10, 15,  9,  53,  20, 14, 11,  57],
   ],
 };
+
+// Drop before the catch, then drive up through the lead knee. The shoulders
+// finish the reach while the rear leg stays extended through the hit.
+const lungeStep: Step = [
+  [-0.26, 0,    0.86, 0,     4], [-0.18,-0.04, 0.73, 0.03,  4],
+  [-0.12,-0.03, 0.66, 0.08,  4], [-0.08, 0.01, 0.61, 0.16,  6],
+  [-0.04, 0.05, 0.64, 0.26,  8], [ 0,    0.08, 0.69, 0.33, 12],
+  [ 0.04, 0.09, 0.68, 0.34, 13], [ 0.12, 0.05, 0.67, 0.25, 10],
+  [ 0.2,  0.01, 0.73, 0.16,  6], [ 0.31,-0.03, 0.8,  0.06,  5],
+  [ 0.41, 0,    0.87, 0,     4],
+];
+
 const crescentStep: Step = [
   [-0.29, 0,    0.76, 0.04,   7], [-0.2,  0.08, 0.72, 0.16,  10],
   [-0.1,  0.14, 0.81, 0.31,  33], [ 0,    0.13, 0.85, 0.43,  59],
@@ -533,7 +545,7 @@ export const STRIKE_CONTACT = 0.3;
 export function strikeClips(index: ReadonlyMap<string, number>, joints: Joint[], scale: number) {
   const joint = (name: string) => new Vector3(...joints[index.get(name)!].t);
   const leg = (joint('lowerLegL').length() + joint('footL').length()) * scale;
-  function bake(name: string, motion: StrikeMotion | GroundMotion, contact = STRIKE_CONTACT): Clip {
+  function bake(name: string, motion: StrikeMotion | GroundMotion, contact = STRIKE_CONTACT, planted = false): Clip {
     const front = motion === groundFront, boxing = motion === cross || motion === groundElbow;
     const body = curve(motion.body), arms = curve(motion.arms);
     const spin = motion.spin && curve(motion.spin);
@@ -542,7 +554,8 @@ export function strikeClips(index: ReadonlyMap<string, number>, joints: Joint[],
     const recovery = Math.max(front ? 0.47 : 0.4, motion.body.at(-1)![0]);
     const times = Float32Array.from({ length: Math.ceil((contact + recovery) * 120) + 1 }, (_, i) => i / 120);
     const tracks = new Map<string, Track>();
-    const stance = 'step' in motion ? curve(motion.step) : undefined;
+    const lunging = boxing && !planted;
+    const stance = 'step' in motion ? curve(lunging ? lungeStep : motion.step) : undefined;
     const translation = new Float32Array(times.length * 3);
     if (stance) tracks.set('travel', { joint: index.get('hips')!, path: 'translation', times, values: translation, interp: 'LINEAR' });
     for (let i = 0; i < times.length; i++) {
@@ -556,9 +569,19 @@ export function strikeClips(index: ReadonlyMap<string, number>, joints: Joint[],
         q.toArray(track.values, i * 4);
       };
       const [px, py, pz, cx, cy, cz] = body(t);
-      const hips = turn(px, py, pz), chest = turn(cx, cy, cz);
+      // With both feet under her, coil over the back hip and let the
+      // shoulder finish the reach. The advancing version drives off a stride.
+      const press = planted && boxing ? MathUtils.smoothstep(t, -0.15, 0)
+        * (1 - MathUtils.smoothstep(t, 0.035, 0.19)) : 0;
+      const drive = lunging ? MathUtils.smoothstep(t, -0.25, -0.145)
+        * (1 - MathUtils.smoothstep(t, 0.055, 0.25)) : 0;
+      const hips = turn(px + 8 * press + 18 * drive, py, pz), chest = turn(cx + 15 * press + 25 * drive, cy, cz);
       const plant = stance?.(t);
       if (plant) {
+        if (planted) {
+          plant[0] *= 0.7;
+          plant[2] *= boxing ? 0.44 : front ? 0.64 : 0.83;
+        }
         const [x, , z] = plant;
         joint('hips').add(new Vector3(x / scale, 0, z / scale)).toArray(translation, i * 3);
       }
@@ -596,19 +619,27 @@ export function strikeClips(index: ReadonlyMap<string, number>, joints: Joint[],
           const [x, y, z, pivot] = plant;
           const socket = joint('upperLeg' + side).multiplyScalar(scale).applyQuaternion(hips).add(new Vector3(x, y, z));
           const roll = side === 'L' ? 0 : front ? 0.55 * (1 - MathUtils.smoothstep(t, 0.215, 0.31))
-            : MathUtils.smoothstep(z, 0.1, 0.38);
+            : planted ? MathUtils.smoothstep(z, 0.04, 0.24) : lunging ? drive : MathUtils.smoothstep(z, 0.1, 0.38);
           const yaw = side === 'L' ? pivot : -13 + 28 * roll;
           const sole = turn(0, yaw, 0).multiply(turn(-12 + 59 * roll, 0, 0));
           const delta = side === 'L' ? new Vector3(0.22, 0.07, 0.28) : new Vector3(-0.2, 0.07 + 0.1 * roll, -0.14 + 0.09 * roll);
-          if (boxing) {
-            // Roll the rear heel around a fixed toe. Only move the lead
-            // shoe during the step in and out of the striking stance.
+          if (planted) {
+            // Rotate over the ball of the foot. A kicking leg comes back
+            // to the same spot, with no step out or extra shuffle on reset.
+            const toe = joint('toe' + side).multiplyScalar(scale).applyQuaternion(sole);
+            delta.set(s * 0.12, 0.015, 0.08 + s * 0.045).sub(toe);
+          } else if (boxing) {
+            // Keep both toes on their marks through impact. Gather the
+            // rear boot first so the lead knee can straighten on recovery.
             const toe = joint('toe' + side).multiplyScalar(scale).applyQuaternion(sole);
             if (side === 'L') {
-              const step = MathUtils.smoothstep(t, -0.24, -0.105)
-                * (1 - MathUtils.smoothstep(t, 0.16, motion === cross ? 0.38 : 0.32));
-              delta.set(0.1 + 0.075 * step, 0.015 + 0.085 * Math.sin(Math.PI * step), 0.075 + 0.34 * step);
-            } else delta.set(-0.12, 0.015, 0.075);
+              const step = MathUtils.smoothstep(t, -0.21, -0.068)
+                * (1 - MathUtils.smoothstep(t, 0.18, motion === cross ? 0.39 : 0.33));
+              delta.set(0.1 + 0.18 * step, 0.015 + 0.16 * Math.sin(Math.PI * step), 0.075 + 0.64 * step);
+            } else {
+              const trail = MathUtils.smoothstep(t, -0.24, -0.12) * (1 - MathUtils.smoothstep(t, 0.07, 0.21));
+              delta.set(-0.12 - 0.085 * trail, 0.015 + 0.07 * Math.sin(Math.PI * trail), 0.075 - 0.245 * trail);
+            }
             delta.sub(toe);
           } else if (front) {
             // Pivot around a fixed toe. Once the kicking foot has landed,
@@ -633,7 +664,9 @@ export function strikeClips(index: ReadonlyMap<string, number>, joints: Joint[],
 
         const [swing, out, roll, bend] = upper.subarray(s > 0 ? 4 : 0);
         const shoulder = turn(0, -s * swing * 0.16, s * out * 0.1);
-        const arm = turn(-swing, 0, s * (out - 90)).multiply(turn(roll, 0, 0));
+        // Keep the attacking arm aimed up at the taller opponent from the low stance.
+        const lift = side === 'R' ? 16 * drive * MathUtils.smoothstep(t, -0.085, 0) : 0;
+        const arm = turn(-swing - lift, 0, s * (out - 90)).multiply(turn(roll, 0, 0));
         // Aim the fist down the line of travel as the chest rotates underneath it.
         write('shoulder' + side, shoulder);
         write('upperArm' + side, boxing ? local(chest.clone().multiply(shoulder), arm) : arm);
@@ -643,16 +676,18 @@ export function strikeClips(index: ReadonlyMap<string, number>, joints: Joint[],
     }
     return { name, duration: times[times.length - 1], tracks: [...tracks.values()] };
   }
+  const ground = (planted: boolean) => ({
+    kick1: bake('groundFront', groundFront, STRIKE_CONTACT, planted),
+    cross: bake('cross', cross, STRIKE_CONTACT, planted),
+    elbow: bake('groundElbow', groundElbow, STRIKE_CONTACT, planted),
+    crescent: bake('groundCrescent', { ...crescent, step: crescentStep }, STRIKE_CONTACT, planted),
+  });
   return {
     air: {
       kick1: bake('airFront', airFront), risingKick: bake('risingKick', risingKick), jumpKick: bake('jumpKick', jumpKick),
       sideKick: bake('sideKick', sideKick), elbow: bake('elbow', elbow), crescent: bake('crescent', crescent),
     },
-    ground: {
-      kick1: bake('groundFront', groundFront),
-      cross: bake('cross', cross), elbow: bake('groundElbow', groundElbow),
-      crescent: bake('groundCrescent', { ...crescent, step: crescentStep }),
-    },
+    ground: ground(false), planted: ground(true),
     dropkick: bake('dropkick', dropkick),
     rebound: bake('rebound', rebound, 0),
   };

@@ -152,6 +152,35 @@ describe('robot rooftops', () => {
     expect(solid.roofReady(roof)).toBe(false);
   });
 
+  it('skips empty shadow tiles between roofs and reuses settled fades', () => {
+    const other: Block = { kind: 'rock', min: [90, 0, -30], max: [150, 80, 30] };
+    const { view, mesh } = render(new Gunners({ ...town, blocks: [roof, other] }));
+    const eye = new THREE.Vector3(60, 90, 0);
+    view.update(eye, 320, 0);
+    view.update(eye, 320, 1);
+    const dish = mesh('dish');
+    expect(dish.count).toBe(2);
+    const fade = dish.geometry.getAttribute('fade') as THREE.BufferAttribute;
+    const version = fade.version;
+    view.update(eye, 320, 2);
+    expect(fade.version).toBe(version);
+
+    const tile = new THREE.OrthographicCamera(-5, 5, 5, -5, 0.1, 100);
+    const seesDish = (x: number, y: number) => {
+      tile.position.set(x, y, 50);
+      tile.updateMatrixWorld();
+      const projection = new THREE.Matrix4().multiplyMatrices(tile.projectionMatrix, tile.matrixWorldInverse);
+      return dish.intersectsFrustum(new THREE.Frustum().setFromProjectionMatrix(projection));
+    };
+    expect(seesDish(60, 80)).toBe(false);
+    const matrix = new THREE.Matrix4();
+    for (let i = 0; i < dish.count; i++) {
+      dish.getMatrixAt(i, matrix);
+      const { x, y } = new THREE.Vector3().setFromMatrixPosition(matrix);
+      expect(seesDish(x, y)).toBe(true);
+    }
+  });
+
   it('batches roofs together and animates the dish, lid and core without rebuilding static shadows', () => {
     const other: Block = { kind: 'rock', min: [90, 0, -30], max: [150, 80, 30] };
     const npcs = new Gunners({ ...town, blocks: [roof, other] });

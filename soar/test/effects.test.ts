@@ -16,6 +16,24 @@ it('shares the seamless billow texture across smoke, flame and resets', () => {
   expect(textures()[1]).toBe(smoke);
 });
 
+it('kicks dust behind a diagonal lunge and clears it before the next step', () => {
+  const effects = new Effects(), eye = new THREE.Vector3();
+  effects.lungeDust([0, 0, 0], [-9, 0, 9]);
+  effects.update(0.05, eye);
+  const [glow, smoke] = effects.group.children.map(mesh => (mesh as THREE.Mesh<THREE.InstancedBufferGeometry>).geometry);
+  expect(glow.instanceCount).toBe(0);
+  expect(smoke.instanceCount).toBeGreaterThan(0);
+  expect(effects.group.children.map(mesh => mesh.visible)).toEqual([false, true]);
+  const p = smoke.getAttribute('aOffset');
+  for (let i = 0; i < smoke.instanceCount; i++) {
+    expect(p.getZ(i) - p.getX(i)).toBeLessThan(0);
+    expect(p.getY(i)).toBeGreaterThan(0);
+  }
+  effects.update(0.4, eye);
+  expect(smoke.instanceCount).toBe(0);
+  expect(effects.group.children.every(mesh => !mesh.visible)).toBe(true);
+});
+
 it('uploads only the active part of each particle buffer and retains the trail between frames', () => {
   const effects = new Effects(), eye = new THREE.Vector3();
   const missile = { pos: [0, 0, 0] as Vec3, vel: [0, 0, 60] as Vec3 };

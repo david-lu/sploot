@@ -8,6 +8,7 @@ import { bindDissolve } from './dissolve';
 import type { Gunners } from './npcs';
 import { LOOT_TIME, Rooftops, type Prop, type Roof } from './rooftops';
 import { surfaceShadows } from './shadowColour';
+import { uploadPrefix } from './uploads';
 
 export const ROOF_REACH = 1250;
 interface Batch {
@@ -17,11 +18,27 @@ interface Batch {
   props: Prop[];
   count: number;
   dirty: boolean;
+  fadeDirty: boolean;
 }
 
 const STATIC = ['cargo', 'base', 'relay', 'generator', 'chest'] as const;
 const MOVING = ['dish', 'lid', 'core'] as const;
 type Model = typeof STATIC[number] | typeof MOVING[number];
+
+// A batch can span the whole city while a shadow tile covers just one roof.
+// Test the instances before submitting the batch to each camera.
+function cullProps(mesh: THREE.InstancedMesh) {
+  const matrix = new THREE.Matrix4(), sphere = new THREE.Sphere();
+  if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere();
+  mesh.intersectsFrustum = frustum => {
+    for (let i = 0; i < mesh.count; i++) {
+      mesh.getMatrixAt(i, matrix);
+      sphere.copy(mesh.geometry.boundingSphere!).applyMatrix4(matrix).applyMatrix4(mesh.matrixWorld);
+      if (frustum.intersectsSphere(sphere)) return true;
+    }
+    return false;
+  };
+}
 
 export class RoofProps {
   readonly group = new THREE.Group();
@@ -61,9 +78,10 @@ export class RoofProps {
       mesh.count = 0;
       mesh.visible = false;
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      cullProps(mesh);
       const fade = new THREE.InstancedBufferAttribute(new Float32Array(mesh.instanceMatrix.count * 4), 4);
       mesh.geometry.setAttribute('fade', fade.setUsage(THREE.DynamicDrawUsage));
-      this.batches.set(name, { mesh, fade, moving, props: [], count: 0, dirty: false });
+      this.batches.set(name, { mesh, fade, moving, props: [], count: 0, dirty: false, fadeDirty: false });
       this.group.add(mesh);
     };
     for (const far of [false, true]) {
@@ -80,12 +98,16 @@ export class RoofProps {
     const batch = this.batches.get(kind + (far ? 'Far' : ''))!;
     const i = batch.count++;
     // Layout creates fresh prop objects if a crew changes floors.
-    if (batch.props[i] !== prop || batch.moving) {
+    const replaced = batch.props[i] !== prop;
+    if (replaced || batch.moving) {
       batch.props[i] = prop;
       batch.mesh.setMatrixAt(i, matrix);
       batch.dirty = true;
     }
-    batch.fade.setXYZW(i, amount, ...site.crew[0].roofStart);
+    if (replaced || batch.fade.getX(i) !== Math.fround(amount)) {
+      batch.fade.setXYZW(i, amount, ...site.crew[0].roofStart);
+      batch.fadeDirty = true;
+    }
   }
 
   private draw(site: Roof, far: boolean, fade: number, clock: number) {
@@ -114,6 +136,7 @@ export class RoofProps {
     for (const batch of this.batches.values()) {
       batch.count = 0;
       batch.dirty = false;
+      batch.fadeDirty = false;
     }
     this.nearby = false;
     for (const site of this.sites.active) {
@@ -130,21 +153,17 @@ export class RoofProps {
       if (detail < 1) this.draw(site, true, detail > 0 ? fade * (1 - detail) - 1 : fade, clock);
     }
     let redraw = false;
-    for (const { mesh, props, moving, fade, count, dirty } of this.batches.values()) {
+    for (const { mesh, props, moving, fade, count, dirty, fadeDirty } of this.batches.values()) {
       props.length = count;
       const moved = dirty || count !== mesh.count;
       if (!moving && moved && (count || mesh.count)) redraw = true;
       mesh.count = count;
       mesh.visible = count > 0;
       if (!mesh.visible) continue;
-      fade.clearUpdateRanges();
-      fade.addUpdateRange(0, count * 4);
-      fade.needsUpdate = true;
+      if (fadeDirty) uploadPrefix(fade, count * 4);
       if (!moved) continue;
       mesh.computeBoundingSphere();
-      mesh.instanceMatrix.clearUpdateRanges();
-      mesh.instanceMatrix.addUpdateRange(0, count * 16);
-      mesh.instanceMatrix.needsUpdate = true;
+      uploadPrefix(mesh.instanceMatrix, count * 16);
     }
     return redraw;
   }

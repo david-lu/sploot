@@ -18,7 +18,7 @@
  */
 
 import { BACK_OFF, CHAIN_RANGE, EXECUTE_CHEST, type Blow, type Gunner, type Gunners, type Target } from './npcs';
-import { HERO_HEIGHT } from './figureSize';
+import { CROUCH_DROP, HERO_HEIGHT } from './figureSize';
 import { CLIMB_TIME, climbPosition, findLedge, type Climb } from './ledge';
 import { Ragdoll, type RagName } from './ragdoll';
 import { type Block, type SurfaceHit, type Updraft, type Vec3, type World, blockBelow, floorBelow, hitBlock, streamAt } from './world';
@@ -62,6 +62,8 @@ const G = 9.81;
 export const NOCLIP_SPEED = 30, NOCLIP_FAST = 180, NOCLIP_SLOW = 4;
 const NOCLIP_RESPONSE = 9;
 const BODY_RADIUS = 0.35;
+/** Crouched pace in metres per second. */
+export const SNEAK_SPEED = 2;
 const HEAD_RADIUS = 0.25;
 const FLIGHT_RADIUS = 0.5;
 /** Footing tolerances (m) at a seam, on a step, and when catching a ledge on descent. */
@@ -192,26 +194,29 @@ function executionMove(flat: number, rise: number, angle: number, recent: readon
 }
 /** How far (m) a strike reaches in front of her. */
 export const REACH = 1.5;
-/** Space for the authored reach of each ground strike, and seconds on the
- * supporting foot before contact. A turning kick needs time to pivot. */
+/** Reach to an opponent and length of a free step (m), plus seconds to
+ * pivot on the supporting foot before contact. */
 const FOOTWORK = {
-  punch1: { range: 1.2, plant: 0.065 },
-  punch2: { range: 1.2, plant: 0.065 },
-  kick1:  { range: 1.6, plant: 0.14 },
-  kick2:  { range: 1.5, plant: 0.17 },
-  elbow:  { range: 1.02, plant: 0.075 },
-  crescent: { range: 1.3, plant: 0.14 },
-  punch3: { range: 1.1, plant: 0.11 },
+  punch1: { range: 1.2, stride: 0.72, plant: 0.065 },
+  punch2: { range: 1.2, stride: 0.72, plant: 0.065 },
+  kick1:  { range: 1.6, stride: 0.54, plant: 0.14 },
+  kick2:  { range: 1.5, stride: 0.58, plant: 0.17 },
+  elbow:  { range: 1.02, stride: 0.65, plant: 0.075 },
+  crescent: { range: 1.3, stride: 0.6, plant: 0.14 },
+  punch3: { range: 1.1, stride: 0.7, plant: 0.11 },
 } as const;
-export type GroundAim = {
-  target: Gunner; last: Vec3; retreat: number; elapsed: number; extra: number;
+export type GroundStep = {
+  elapsed: number;
   lead: 'L' | 'R'; plantAt: number; gap: number; travel: number; remaining: number;
 };
-type GroundAttack = FollowThrough & {
-  index: number; leftLead: boolean; landed: boolean; previous?: FollowThrough; aim?: GroundAim;
+export type GroundAim = GroundStep & { target: Gunner; last: Vec3; retreat: number; extra: number };
+type GroundStrike = FollowThrough & { index: number; advancing: boolean };
+type GroundAttack = GroundStrike & {
+  leftLead: boolean; landed: boolean; previous?: GroundStrike; aim?: GroundAim;
+  step?: GroundStep & { heading: number };
 };
 type JumpKick = FollowThrough & {
-  hits: number; takeoff: number; heading: number; landed: boolean; queued: boolean; target?: Gunner; previous?: FollowThrough;
+  hits: number; takeoff: number; heading: number; landed: boolean; queued: boolean; target?: Gunner; previous?: GroundStrike;
 };
 /** Fraction of a smooth step's remaining distance covered this tick. */
 function stepFraction(t: number, dt: number, duration: number) {
@@ -219,6 +224,22 @@ function stepFraction(t: number, dt: number, duration: number) {
   if (t >= duration) return 1;
   const from = curve((t - dt) / duration);
   return (curve(t / duration) - from) / (1 - from);
+}
+
+/** Speeds in m/s, acceleration and braking times in seconds. */
+const LUNGE = { speed: 13, pursuit: 18, push: 0.04, brake: 0.085 };
+
+/** Push off quickly, carry speed across the gap, then brake into the plant.
+ * Integrate the velocity ramps so the last tick lands exactly on the mark. */
+function lungeFraction(t: number, dt: number, duration: number) {
+  if (t >= duration) return 1;
+  const push = Math.min(LUNGE.push, duration * 0.25), brake = Math.min(LUNGE.brake, duration * 0.4);
+  const left = (time: number) => {
+    if (time < push) return duration - (push + brake) / 2 - time * time / (2 * push);
+    const remaining = duration - time;
+    return remaining < brake ? remaining * remaining / (2 * brake) : remaining - brake / 2;
+  };
+  return 1 - left(t) / left(t - dt);
 }
 type GetUp = 'standUp' | 'standUpFront' | 'standUpLeft' | 'standUpRight' | 'standUpSeated' | 'standUpKneeling' | 'standUpFolded';
 /** How fast she can turn to the keys as she gets to her feet (radians a second). */
@@ -325,7 +346,7 @@ export class Flyer {
   opponents?: Gunners;
   attack: GroundAttack | null = null;
   jumpKick: JumpKick | null = null;
-  private attackNext: 'strike' | 'jump' | null = null;
+  private attackNext: Controls | null = null;
   /** Switch sides at contact so queuing or cancelling a windup never spends a turn. */
   private nextLeft = false;
   strike: { at: Vec3; dir: Vec3; move: number; blow: Blow; dropkick: number; target?: Gunner; reach?: number } | null = null;
@@ -391,6 +412,13 @@ export class Flyer {
   modeTime = 0;
   /** Hips over the soles, standing (m; set from the character once it's loaded). */
   hip = 0.95;
+  /** 0 standing to 1 crouched. Keep pos at standing hip height for the foot probes. */
+  crouch = 0;
+  private crouchOn = false;
+  toggleCrouch() {
+    if (this.mode === 'ground' && !this.noclip) this.crouchOn = !this.crouchOn;
+  }
+  get height() { return HERO_HEIGHT - CROUCH_DROP * this.crouch; }
   /** Walking, running and sprinting pace (m/s; set from the character's clips). */
   walkSpeed = 1.8;
   runSpeed = 3.6;
@@ -485,7 +513,9 @@ export class Flyer {
   /** They lose track of her while she's down. A swoop or rebound only spoils their aim. */
   get gunnerTarget(): Target {
     const mode = this.noclip || (this.mode === 'ground' && this.busy) ? 'crashed' : this.mode;
-    return { pos: this.pos, vel: this.vel, mode, executing: !!this.execution };
+    const crouch = mode === 'ground' ? this.crouch : 0;
+    const pos: Vec3 = crouch ? [this.pos[0], this.pos[1] - CROUCH_DROP * crouch, this.pos[2]] : this.pos;
+    return { pos, vel: this.vel, mode, crouch, executing: !!this.execution };
   }
 
   /**
@@ -531,6 +561,8 @@ export class Flyer {
 
   respawn() {
     this.climb = null;
+    this.crouchOn = false;
+    this.crouch = 0;
     this.health = 1; this.hurt = 99;
     const s = this.checkpoint;
     this.pos = [s.pos[0], s.pos[1] + this.hip, s.pos[2]];
@@ -782,6 +814,8 @@ export class Flyer {
 
   private setMode(m: Mode) {
     if (m === this.mode) return;
+    this.crouchOn = false;
+    this.crouch = 0;
     if (m !== 'air') this.jumpKick = null;
     this.mode = m; this.modeTime = 0;
   }
@@ -844,51 +878,78 @@ export class Flyer {
     const leftLead = prior?.leftLead ?? this.nextLeft;
     const move = leftLead ? LEFT_OPENER[index] : index;
     const mirrored = strikesLeft(move) !== this.nextLeft;
-    const previous = prior && { move: prior.move, time: prior.time, mirrored: prior.mirrored };
-    const a: GroundAttack = { index, leftLead, move, mirrored, time: 0, landed: false, previous };
+    const previous = prior && { index: prior.index, advancing: prior.advancing, move: prior.move, time: prior.time, mirrored: prior.mirrored };
+    const direction = this.keyed(c), advancing = direction !== null;
+    const a: GroundAttack = { index, advancing, leftLead, move, mirrored, time: 0, landed: false, previous };
+    if (!advancing) {
+      this.vel[0] = this.vel[2] = 0;
+      this.braking = false;
+    }
     this.attack = a;
     this.attackNext = null;
-    const target = this.opponents?.meleeTarget(this.pos, this.hip, this.keyed(c) ?? this.yaw);
-    if (!target) return;
+    const heading = direction ?? this.yaw;
+    const target = this.opponents?.meleeTarget(this.pos, this.hip, heading, advancing);
     const m = ATTACKS[move], step = FOOTWORK[m.clip];
-    const gap = Math.max(0, Math.hypot(target.pos[0] - this.pos[0], target.pos[2] - this.pos[2]) - step.range);
-    // Extend only the approach. Keep the last part of the swing at full speed.
-    const extra = Math.max(0, gap - 0.65) / 6.5;
     const lead = this.nextLeft ? 'R' : 'L';
-    a.aim = { target, last: [...target.pos], retreat: 0, elapsed: 0, extra, lead,
-      plantAt: m.hits + extra - step.plant, gap, travel: 0, remaining: gap };
+    if (!target) {
+      // A moving opener already has a full walking or running stride.
+      // Time the subsequent steps to the plant for each strike.
+      if (!advancing || !prior) return;
+      let gap = step.stride * Math.min(1, Math.hypot(c.moveForward, c.moveRight));
+      // Leave room for the lead boot beyond the hips at a roof edge.
+      const x = this.pos[0] + Math.sin(heading) * (gap + 0.6), z = this.pos[2] + Math.cos(heading) * (gap + 0.6);
+      const feet = this.pos[1] - this.hip;
+      if (Math.abs(floorBelow(this.world, x, feet + STEP_UP, z) - feet) > STEP_UP) gap = 0;
+      a.step = { heading, elapsed: 0, lead, plantAt: m.hits - step.plant, gap, travel: 0, remaining: gap };
+      return;
+    }
+    const gap = advancing ? Math.max(0, Math.hypot(target.pos[0] - this.pos[0], target.pos[2] - this.pos[2]) - step.range) : 0;
+    // Only retime the windup. Leave the pivot and contact intact. Both
+    // ramps cover half as much ground as travelling at peak speed.
+    const windup = m.hits - step.plant;
+    const drive = (LUNGE.push + LUNGE.brake) / 2 + gap / LUNGE.speed;
+    const plantAt = advancing ? Math.max(windup * 0.78, drive) : windup;
+    a.aim = { target, last: [...target.pos], retreat: 0, elapsed: 0, extra: plantAt - windup,
+      lead, plantAt, gap, travel: 0, remaining: gap };
   }
 
   /** Follow one moving opponent until the blow lands. Hand control back after
    * contact without carrying lunge speed into the ordinary landing brake. */
-  private approach(aim: GroundAim, step: typeof FOOTWORK[keyof typeof FOOTWORK], dt: number) {
+  private approach(aim: GroundAim, step: typeof FOOTWORK[keyof typeof FOOTWORK], advancing: boolean, dt: number) {
     const g = aim.target, p = this.pos;
     this.braking = false;
     this.vel[0] = this.vel[2] = 0;
     const dx = g.pos[0] - p[0], dz = g.pos[2] - p[2], d = Math.hypot(dx, dz);
     if (g.down > 0 || g.pinned || Math.abs(g.pos[1] - (p[1] - this.hip)) > 0.4 || d < 0.01) return;
     const turn = Math.atan2(dx, dz) - this.yaw;
-    this.yaw += Math.atan2(Math.sin(turn), Math.cos(turn)) * stepFraction(aim.elapsed, dt, 0.15);
-    if (aim.elapsed - dt >= aim.plantAt || dt <= 0) return;
+    this.yaw += Math.atan2(Math.sin(turn), Math.cos(turn)) * stepFraction(aim.elapsed, dt, Math.min(0.15, aim.plantAt));
+    if (!advancing || aim.elapsed - dt >= aim.plantAt || dt <= 0) return;
     // Allow for backpedalling up to contact, including the last fraction
     // of the swing when her foot is already planted.
     const radial = ((g.pos[0] - aim.last[0]) * dx + (g.pos[2] - aim.last[2]) * dz) / (d * dt);
     aim.last = [...g.pos];
     aim.retreat = ease(aim.retreat, Math.min(BACK_OFF, Math.max(0, radial)), 30, dt);
     const gap = Math.max(0, d - step.range + aim.retreat * (aim.plantAt + step.plant - aim.elapsed));
-    const advance = Math.min(gap * stepFraction(aim.elapsed, dt, aim.plantAt), 10 * dt, Math.max(0, d - 0.96));
+    // Leave headroom above the normal burst to catch a retreating target.
+    const advance = Math.min(gap * lungeFraction(aim.elapsed, dt, aim.plantAt), LUNGE.pursuit * dt, Math.max(0, d - 0.96));
+    this.advanceStep(aim, dx / d, dz / d, advance, gap, dt);
+  }
+
+  /** Both an aimed lunge and a free step stop on the last solid footing. */
+  private advanceStep(step: GroundStep, dx: number, dz: number, advance: number, gap: number, dt: number) {
+    const p = this.pos;
     if (advance > 0) {
-      const x = p[0] + dx * advance / d, z = p[2] + dz * advance / d, feet = p[1] - this.hip;
+      const x = p[0] + dx * advance, z = p[2] + dz * advance, feet = p[1] - this.hip;
       const floor = floorBelow(this.world, x, feet + STEP_UP, z);
       if (Math.abs(floor - feet) > STEP_UP || !this.roomToLand(x, floor, z)) return;
-      this.vel[0] = dx * advance / (d * dt);
-      this.vel[2] = dz * advance / (d * dt);
+      this.vel[0] = dx * advance / dt;
+      this.vel[2] = dz * advance / dt;
     }
     const x = p[0], z = p[2];
     this.moveFeet(dt);
     const moved = Math.hypot(p[0] - x, p[2] - z);
-    aim.travel += moved;
-    aim.remaining = Math.max(0, gap - moved);
+    step.travel += moved;
+    step.remaining = Math.max(0, gap - moved);
   }
 
   private walk(c: Controls, dt: number) {
@@ -907,6 +968,14 @@ export class Flyer {
       this.moveFeet(dt);
       return;
     }
+    // Sprint, jump and strikes bring her up. Under a low beam she has to
+    // finish crossing before she can stand, even if she toggles crouch off.
+    const action = c.jump || c.melee || this.attack || this.jumpKick;
+    const sneak = this.crouchOn && !c.shift && !action && !this.braking && !this.flightLanding;
+    const low = this.crouch > 0 && !sneak && !this.roomToStand();
+    if (low && action) c = { ...c, jump: false, melee: false };
+    this.crouch = sneak || low ? Math.min(1, this.crouch + dt / 0.24)
+      : action ? 0 : Math.max(0, this.crouch - dt / 0.18);
     const fx = c.moveForward, sx = c.moveRight;
     // Forward is the camera's, right its right (its right is -x when it looks along +z).
     const cy = c.cameraYaw;
@@ -937,38 +1006,64 @@ export class Flyer {
     }
     if (c.melee) {
       if (!this.attack) this.startAttack(c);
-      else this.attackNext = c.jump ? 'jump' : 'strike';
+      // Remember the direction at the press, even if the key is released before the link.
+      else this.attackNext = { ...c };
     }
     if (this.attack) {
       const a = this.attack, m = ATTACKS[a.move];
       const aim = a.aim;
       if (aim) {
         aim.elapsed += dt;
-        // Blend the slower approach into full swing speed over 160 ms.
-        const t = aim.elapsed - aim.extra, rate = 0.08 / (0.08 + aim.extra);
-        a.time = t >= 0.16 ? t : rate * aim.elapsed + (1 - rate) * Math.max(0, t) ** 2 / 0.32;
-        if (!a.landed) this.approach(aim, FOOTWORK[m.clip], dt);
-      } else a.time += dt;
+        // Meet the authored plant at normal playback speed, even for a
+        // short, accelerated windup. The rest of the strike runs in real time.
+        const u = Math.min(1, aim.elapsed / aim.plantAt);
+        a.time = aim.elapsed - aim.extra * u * (1 + u - u * u);
+        if (!a.landed) this.approach(aim, FOOTWORK[m.clip], a.advancing, dt);
+      } else {
+        a.time += dt;
+        if (a.step && !a.landed && dt > 0) {
+          const s = a.step, turn = s.heading - this.yaw;
+          s.elapsed = a.time;
+          this.braking = false;
+          this.vel[0] = this.vel[2] = 0;
+          this.yaw += Math.atan2(Math.sin(turn), Math.cos(turn)) * stepFraction(s.elapsed, dt, s.plantAt);
+          if (s.elapsed - dt < s.plantAt) {
+            const advance = s.remaining * stepFraction(s.elapsed, dt, s.plantAt);
+            this.advanceStep(s, Math.sin(s.heading), Math.cos(s.heading), advance, s.remaining, dt);
+          }
+        }
+      }
       if (!a.landed && a.time >= m.hits) {
         a.landed = true;
         this.nextLeft = !strikesLeft(a.move, a.mirrored);
         const height = m.clip === 'punch1' || m.clip === 'punch2' ? 0.47 : m.clip === 'elbow' ? 0.36 : 0.25;
         this.strike = { at: [this.pos[0], this.pos[1] + height, this.pos[2]], dir: [Math.sin(this.yaw), 0, Math.cos(this.yaw)], move: a.move, blow: blowFor(a.move), dropkick: 0, target: aim?.target };
       }
-      if (aim && a.time < m.hits + 0.04) return;
-      if (this.attackNext === 'jump' && a.time >= m.chain) {
+      if ((aim || a.step) && a.time < m.hits + 0.04) return;
+      if (this.attackNext?.jump && a.time >= m.chain) {
         this.startJumpKick(c);
         return;
       }
       if (this.attackNext && a.time >= m.chain && a.index + 1 < ATTACKS.length) {
-        this.startAttack(c, a);
+        this.startAttack(this.attackNext, a);
+        return;
       }
-      else if (a.time >= m.time) { this.attack = null; this.attackNext = null; }
+      if (a.time >= m.time) { this.attack = null; this.attackNext = null; }
+      else if (!a.advancing || a.index > 0 && a.time < m.time - 0.18) return;
     }
-    // Allow a little steering on a free swing or during recovery.
-    const speed = (c.shift ? this.sprintSpeed : c.walk ? this.walkSpeed : this.runSpeed) * (this.attack ? 0.22 : 1);
+    // Step through a moving strike. A targeted approach has already
+    // closed the gap and planted before it reaches this recovery stride.
+    const pace = sneak || low ? SNEAK_SPEED : c.shift ? this.sprintSpeed : c.walk ? this.walkSpeed : this.runSpeed;
+    const opener = this.attack?.index === 0 ? this.attack : null;
+    const speed = !this.attack ? pace : opener ? Math.min(this.sprintSpeed, pace * (opener.landed ? 1 : 1.28)) : pace * 0.65;
     // Cap keyboard diagonals without turning a slight tilt into a full run.
     wx *= speed / Math.max(1, wl); wz *= speed / Math.max(1, wl);
+    // A tap with F gets a push off the back foot too. Keep an existing
+    // running start and respect the stick's magnitude.
+    if (opener && wl > 0 && c.melee && !opener.aim && opener.time <= dt) {
+      const push = Math.max(0, 0.8 - Math.hypot(this.vel[0], this.vel[2]) / Math.hypot(wx, wz));
+      this.vel[0] += wx * push; this.vel[2] += wz * push;
+    }
     // Coming in faster than she can run (a landing), she brakes over a few
     // strides, steering a little, rather than stopping dead.
     const hs = Math.hypot(this.vel[0], this.vel[2]);
@@ -993,7 +1088,9 @@ export class Flyer {
     if (nhs > 0.3 && (wl > 0 || !this.canChain)) {
       const want = Math.atan2(this.vel[0], this.vel[2]);
       let d = want - this.yaw; d = Math.atan2(Math.sin(d), Math.cos(d));
-      this.yaw += d * (1 - Math.exp(-12 * dt));
+      // Finish a sideways or backward step facing the strike before contact.
+      const turn = opener && !opener.landed ? stepFraction(opener.time, dt, 0.16) : 1 - Math.exp(-12 * dt);
+      this.yaw += d * turn;
     }
     // Stride length grows with pace: about 1.4 m walking, 2.6 running.
     this.stride += (nhs * dt) / (1.1 + nhs * 0.23);
@@ -1045,7 +1142,7 @@ export class Flyer {
     const p = this.pos, v = this.vel, solid = this.world.solid;
     const dx = v[0] * dt, dz = v[2] * dt;
     if (solid && (dx || dz)) {
-      const height = HERO_HEIGHT - reach, y = p[1] - this.hip + reach + height / 2;
+      const height = this.height - reach, y = p[1] - this.hip + reach + height / 2;
       const hit = solid.sweep([p[0], y, p[2]], [p[0] + dx, y, p[2] + dz], BODY_RADIUS, height);
       if (hit) {
         const [x, , z] = hit.normal, flat = x * x + z * z;
@@ -1065,13 +1162,13 @@ export class Flyer {
   private footing(reach: number, margin: number) {
     const p = this.pos, feet = p[1] - this.hip, solid = this.world.solid;
     const floor = floorBelow(this.world, p[0], feet + reach, p[2], margin);
-    const head = Math.max(feet, floor) + HERO_HEIGHT;
+    const head = Math.max(feet, floor) + this.height;
     if (!solid || !solid.blocked([p[0], feet + reach + 0.01, p[2]], [p[0], head - 0.001, p[2]])) return floor;
 
     // Stay on the approach side. If she started inside the slab (e.g. an
     // old save), recover onto its top only where there's room to stand.
     const [x, y, z] = this.prevPos;
-    const previous = floorBelow(this.world, x, y - this.hip + HERO_HEIGHT - 0.02, z);
+    const previous = floorBelow(this.world, x, y - this.hip + this.height - 0.02, z);
     if (previous > feet + reach && !this.roomToLand(x, previous, z)) return floor;
     p[0] = x; p[2] = z;
     this.vel[0] = this.vel[2] = 0;
@@ -1112,7 +1209,7 @@ export class Flyer {
     }
     for (const b of this.world.blocks) {
       const feet = p[1] - this.hip;
-      if (feet >= b.max[1] - 0.3 || feet + HERO_HEIGHT <= b.min[1]) continue;
+      if (feet >= b.max[1] - 0.3 || feet + this.height <= b.min[1]) continue;
       if (p[0] <= b.min[0] - r || p[0] >= b.max[0] + r || p[2] <= b.min[2] - r || p[2] >= b.max[2] + r) continue;
       const pen = [p[0] - (b.min[0] - r), b.max[0] + r - p[0], p[2] - (b.min[2] - r), b.max[2] + r - p[2]];
       const i = pen.indexOf(Math.min(...pen));
@@ -1157,7 +1254,7 @@ export class Flyer {
     const heading = this.keyed(c) ?? this.yaw;
     const target = this.opponents?.meleeTarget(this.pos, ground ? this.hip : this.altitude, heading) ?? undefined;
     const old = this.attack;
-    const previous = old?.landed ? { move: old.move, time: old.time, mirrored: old.mirrored } : undefined;
+    const previous = old?.landed ? { index: old.index, advancing: old.advancing, move: old.move, time: old.time, mirrored: old.mirrored } : undefined;
     this.endChain();
     this.jumpKick = { move: JUMP_KICK, time: 0, mirrored: this.nextLeft, hits, takeoff, heading, target, previous, landed: false, queued: false };
     this.attack = null; this.attackNext = null; this.braking = false;
@@ -1550,9 +1647,15 @@ export class Flyer {
     this.landAs = this.landingWarning ? 'crash' : how;
   }
 
-  private roomToLand(x: number, floor: number, z: number) {
-    if (this.world.solid) return this.world.solid.canStand(x, floor, z, HERO_HEIGHT, BODY_RADIUS);
-    return !this.world.blocks.some(b => b.max[1] > floor && b.min[1] < floor + HERO_HEIGHT
+  /** Only check the upper part of the standing capsule. A step at her feet is fine. */
+  private roomToStand() {
+    const [x, y, z] = this.pos, base = this.height - 2 * BODY_RADIUS;
+    return this.roomToLand(x, y - this.hip + base, z, HERO_HEIGHT - base);
+  }
+
+  private roomToLand(x: number, floor: number, z: number, height = HERO_HEIGHT) {
+    if (this.world.solid) return this.world.solid.canStand(x, floor, z, height, BODY_RADIUS);
+    return !this.world.blocks.some(b => b.max[1] > floor && b.min[1] < floor + height
       && x > b.min[0] - BODY_RADIUS && x < b.max[0] + BODY_RADIUS
       && z > b.min[2] - BODY_RADIUS && z < b.max[2] + BODY_RADIUS);
   }

@@ -13,6 +13,7 @@ export class ActorShadows {
   });
   readonly soldierViewProj = new THREE.Matrix4();
   private camera = new THREE.OrthographicCamera(-REACH, REACH, REACH, -REACH, 0, DEPTH);
+  private playerDepth = new THREE.MeshBasicMaterial({ colorWrite: false });
   private depth = new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.DoubleSide });
   private centre = new THREE.Vector3();
 
@@ -39,6 +40,7 @@ export class ActorShadows {
       rt.viewport.set(0, 0, TILE, TILE);
       r.setRenderTarget(rt);
       r.clearDepth();
+      scene.overrideMaterial = this.playerDepth;
       r.render(scene, player);
       if (!soldiers) return;
 

@@ -473,37 +473,55 @@
     resetEdgeTexture();
     // Slide sideways by four pixels at the front of the puff. The same
     // dapples and wet patches must move with its surface through the frame.
-    function sampleBrush(x) {
-      camera.position.set(x, 400, 1900);
+    function sampleBrush(x, z) {
+      camera.position.set(x, 400, z);
       picture.render(0);
       const pixels = new Uint8Array(width * height * 4);
       renderer.readRenderTargetPixels(picture.clouds.ballRT, 0, 0, width, height, pixels, undefined, 2);
       return pixels;
     }
     picture.clouds.setWatercolour(1, 1, 1, CLEAR.cloudWashVariation, CLEAR.cloudBleedJitter);
-    const fixed = sampleBrush(0), moved = sampleBrush(4 * (1900 - 180) / focal);
-    let follows = 0, stationary = 0;
-    for (let y = 55; y < 105; y++) for (let x = 103; x < 153; x++) {
-      for (const channel of [1, 2, 3]) {
-        const i = 4 * (y * width + x) + channel;
-        follows += Math.abs(fixed[i] - moved[i - 4 * 4]);
-        stationary += Math.abs(fixed[i] - moved[i]);
+    // At close range the front of this displaced puff is near z = 195.
+    // Check the fine pigment on its own so broad wet patches cannot hide drift.
+    for (const [z, front, channels] of [[1900, 180, [1, 2, 3]], [380, 195, [1]]]) {
+      const fixed = sampleBrush(0, z), moved = sampleBrush(4 * (z - front) / focal, z);
+      let follows = 0, stationary = 0;
+      for (let y = 55; y < 105; y++) for (let x = 103; x < 153; x++) {
+        for (const channel of channels) {
+          const i = 4 * (y * width + x) + channel;
+          follows += Math.abs(fixed[i] - moved[i - 4 * 4]);
+          stationary += Math.abs(fixed[i] - moved[i]);
+        }
       }
+      const attached = follows < stationary * 0.25 && stationary > 5000 && gl.getError() === gl.NO_ERROR;
+      output.textContent += `watercolour flyby at ${z - front} m  ${attached ? 'PASS' : 'FAIL'}  difference following cloud vs fixed screen ${follows} / ${stationary}\n`;
     }
-    const attached = follows < stationary * 0.25 && stationary > 5000 && gl.getError() === gl.NO_ERROR;
-    output.textContent += `watercolour flyby  ${attached ? 'PASS' : 'FAIL'}  difference following cloud vs fixed screen ${follows} / ${stationary}\n`;
     picture.clouds.setWatercolour(0, 0, 0);
   }
-  // Cross the skin in metre steps, letting the fog settle at each point.
-  // Nearest-cell sampling used to cover most of the screen in a single step.
-  let last = 0, jump = 0;
-  for (let z = 200; z >= 145; z--) {
+  // Fly straight into the isolated puff. Check the resolved mask separately
+  // from fog, which can hide both hard coverage steps and a screen-door pattern.
+  const patch = new Uint16Array(3 * 3 * 4);
+  let last = 0, jump = 0, opacity = 1, stepSize = 0, spread = 0;
+  for (let z = 330; z >= 145; z--) {
     camera.position.set(0, 400, z);
     picture.render(0.2);
+    renderer.readRenderTargetPixels(picture.clouds.out, width / 2 - 1, height / 2 - 1, 3, 3, patch, undefined, 1);
+    let lo = 1, hi = 0;
+    for (let i = 3; i < patch.length; i += 4) {
+      const a = THREE.DataUtils.fromHalfFloat(patch[i]);
+      lo = Math.min(lo, a);
+      hi = Math.max(hi, a);
+    }
+    const centre = THREE.DataUtils.fromHalfFloat(patch[4 * 4 + 3]);
+    stepSize = Math.max(stepSize, Math.abs(centre - opacity));
+    spread = Math.max(spread, hi - lo);
+    opacity = centre;
     const fog = picture.clouds.uniforms.get('inCloud').value;
     jump = Math.max(jump, Math.abs(fog - last));
     last = fog;
   }
+  const dissolved = opacity === 0 && stepSize < 0.06 && spread < 0.06 && gl.getError() === gl.NO_ERROR;
+  output.textContent += `cloud surface fade  ${dissolved ? 'PASS' : 'FAIL'}  largest opacity step ${stepSize.toFixed(3)}, local range ${spread.toFixed(3)}\n`;
   const smoothFog = last > 0.95 && jump < 0.1 && gl.getError() === gl.NO_ERROR;
   output.textContent += `entering cloud  ${smoothFog ? 'PASS' : 'FAIL'}  largest fog step ${jump.toFixed(3)}\n`;
   // At this distance a few millimetres of travel are much less than a pixel.

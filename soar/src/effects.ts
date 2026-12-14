@@ -10,6 +10,7 @@
  * along the way it's going, so it reads as a streak.
  */
 import * as THREE from 'three';
+import { uploadPrefix } from './uploads';
 import { CLOUD_VISIBILITY_GLSL } from './cloudDepth';
 import { random, type Vec3 } from './world';
 
@@ -167,6 +168,7 @@ class Batch {
         }`,
     });
     this.mesh = new THREE.Mesh(geo, mat);
+    this.mesh.visible = false;
     this.mesh.frustumCulled = false;
     // (Smoke after the glow: over the bright core of a fireball, not under it.)
     this.mesh.renderOrder = additive ? 10 : 11;
@@ -199,11 +201,8 @@ class Batch {
       sd[i] = q.seed ?? 0;
     }
     this.geo.instanceCount = P.length;
-    if (P.length) for (const a of [this.offset, this.colour, this.stretch, this.seeds]) {
-      a.clearUpdateRanges();
-      a.addUpdateRange(0, P.length * a.itemSize);
-      a.needsUpdate = true;
-    }
+    this.mesh.visible = P.length > 0;
+    if (P.length) for (const a of [this.offset, this.colour, this.stretch, this.seeds]) uploadPrefix(a, P.length * a.itemSize);
   }
 }
 
@@ -253,6 +252,20 @@ export class Effects {
       m.defines = { ...m.defines, AFTER_CLOUDS: '' };
       m.needsUpdate = true;
       b.mesh.layers.set(layer);
+    }
+  }
+
+  /** A low fan of dust kicked behind the trailing boot at push-off. */
+  lungeDust(at: Vec3, velocity: Vec3) {
+    const yaw = Math.atan2(velocity[0], velocity[2]);
+    for (let i = 0; i < 8; i++) {
+      const angle = yaw + (i % 2 ? -1 : 1) * rnd(0.25, 1.2);
+      const speed = rnd(2, 5.5);
+      this.smoke.add({
+        p: [...at], v: [-Math.sin(angle) * speed, rnd(0.35, 1.15), -Math.cos(angle) * speed],
+        age: 0, life: rnd(0.23, 0.39), s0: 0.05, s1: rnd(0.13, 0.28),
+        c0: [0.6, 0.57, 0.53], c1: [0.7, 0.67, 0.61], a0: 0.3, a1: 0, drag: 5, lift: 0.25, streak: 0.045,
+      });
     }
   }
 

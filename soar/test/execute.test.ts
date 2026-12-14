@@ -472,6 +472,7 @@ describe('combo animation on the character rig', () => {
     f.hip = nessa.hipHeight;
     f.placeAt([0, 60 + f.hip, 0], 0, false, [0, 0, 0]);
     const at = (bone: string) => joint(bone).getWorldPosition(new Vector3());
+    for (let i = 0; i < 120; i++) { f.step(keys(), DT); nessa.update(f, DT); }
     for (const side of ['R', 'L']) {
       const guard = side === 'R' ? 'L' : 'R';
       let plant: Vector3 | undefined;
@@ -480,6 +481,11 @@ describe('combo animation on the character rig', () => {
         nessa.update(f, DT);
         if (!f.attack) break;
         const offset = f.attack.time - ATTACKS[f.attack.move].hits;
+        // Both toes stay under her while the hips and shoulders turn.
+        for (const foot of ['toeL', 'toeR']) {
+          expect(at(foot).y, foot + ' at ' + i).toBeLessThan(60.055);
+          expect(Math.abs(at(foot).z), foot + ' at ' + i).toBeLessThan(0.15);
+        }
         if (Math.abs(offset) > 0.06) continue;
         const foot = at('foot' + guard);
         plant ??= foot;
@@ -798,7 +804,7 @@ describe('combo animation on the character rig', () => {
     f.placeAt([0, 60 + f.hip, 0], 0, false, [0, 0, 0]);
     const other = side === 'R' ? 'L' : 'R';
     const at = (name: string) => joint(name).getWorldPosition(new Vector3());
-    const step = (melee = false) => { f.step(keys({ melee }), DT); nessa.update(f, DT); };
+    const step = (melee = false) => { f.step(keys({ melee, forward: melee && f.attack?.index === 1 }), DT); nessa.update(f, DT); };
     // A single completed strike changes which side opens the next combo.
     if (side === 'L') {
       step(true);
@@ -879,7 +885,8 @@ describe('combo animation on the character rig', () => {
         const side = moves.length % 2 ? 'L' : 'R', other = side === 'R' ? 'L' : 'R';
         const part = clip === 'elbow' ? 'lowerArm' : clip.startsWith('punch') ? 'middle1' : 'foot';
         const hit = at(part + side);
-        expect(hit.z, clip + side).toBeGreaterThan(clip === 'elbow' ? 0.7 : part === 'foot' ? 1 : 0.84);
+        // The planted elbow stays compact, with no travelling step under it.
+        expect(hit.z, clip + side).toBeGreaterThan(clip === 'elbow' ? 0.55 : part === 'foot' ? 1 : 0.84);
         expect(hit.z - at(part + other).z, clip + side).toBeGreaterThan(0.15);
         if (clip === 'elbow') expect(hit.z - at('hand' + side).z).toBeGreaterThan(0.1);
         if (clip === 'crescent') expect(hit.y).toBeGreaterThan(61.2);
@@ -895,28 +902,125 @@ describe('combo animation on the character rig', () => {
     ]);
   });
 
-  it('steps through a long ground punch, then keeps the lead foot down as the hand connects', () => {
+  it('steps into every forward combo hit, alternating the boot that takes the weight', () => {
+    const { f } = approach(20);
+    f.hip = nessa.hipHeight;
+    f.placeAt([0, 60 + f.hip, 0], 0, false, [0, 0, 0]);
+    for (let i = 0; i < 60; i++) { f.step(keys(), DT); nessa.update(f, DT); }
+    let last = 0, hits = 0, lift = 0;
+    for (let i = 0; i < 4 / DT && hits < ATTACKS.length; i++) {
+      f.step(keys({ forward: true, melee: i % 24 === 0 }), DT);
+      nessa.update(f, DT);
+      const a = f.attack!;
+      if (a.index !== hits) continue;
+      const toe = joint(hits % 2 ? 'toeR' : 'toeL').getWorldPosition(new Vector3());
+      lift = Math.max(lift, toe.y - 60);
+      if (!f.strike) continue;
+      const clip = ATTACKS[a.move].clip;
+      expect(f.pos[2] - last, clip).toBeGreaterThan(0.3);
+      if (clip === 'elbow') expect(joint('lowerArmR').getWorldPosition(new Vector3()).z - f.pos[2]).toBeGreaterThan(0.7);
+      expect(lift, clip).toBeGreaterThan(0.04);
+      expect(toe.y, clip).toBeLessThan(60.07);
+      hits++;
+      last = f.pos[2];
+      lift = 0;
+    }
+    expect(hits).toBe(ATTACKS.length);
+  });
+
+  it.each(['R', 'L'])('plants the opposite boot through a moving %s strike and steps past it in recovery', side => {
+    const { f } = approach(20);
+    f.hip = nessa.hipHeight;
+    f.placeAt([0, 60 + f.hip, 0], 0, false, [0, 0, 0]);
+    const step = (melee = false, forward = false) => { f.step(keys({ melee, forward }), DT); nessa.update(f, DT); };
+    const at = (bone: string) => joint(bone).getWorldPosition(new Vector3());
+    for (let i = 0; i < 60; i++) step();
+    if (side === 'L') {
+      step(true);
+      for (let i = 0; i < 120 && f.attack; i++) step();
+    }
+    const lead = side === 'R' ? 'L' : 'R';
+    let plant: Vector3 | undefined, passed = false, hit = false;
+    for (let i = 0; i < 120; i++) {
+      step(i === 0, true);
+      if (!f.attack) break;
+      const front = at('foot' + lead), back = at('foot' + side);
+      const move = ATTACKS[f.attack.move];
+      if (Math.abs(f.attack.time - move.hits) < 0.05) {
+        plant ??= front;
+        expect(front.y).toBeLessThan(60.11);
+        expect(front.distanceTo(plant)).toBeLessThan(0.06);
+      }
+      if (f.strike) {
+        hit = true;
+        expect(move.clip).toBe(side === 'R' ? 'punch1' : 'elbow');
+        expect(f.pos[2]).toBeGreaterThan(0.55);
+        expect(back.y - front.y).toBeGreaterThan(0.18);
+        expect(back.z).toBeLessThan(front.z - 0.2);
+      }
+      if (hit && back.z > front.z + 0.35 && back.y < 60.11 && front.y > 60.2) passed = true;
+    }
+    expect(passed).toBe(true);
+  });
+
+  it.each([false, true])('carries a running step into the queued attack (jump = %s)', jump => {
+    const { f } = approach(20);
+    f.hip = nessa.hipHeight;
+    f.placeAt([0, 60 + f.hip, 0], 0, false, [0, 0, 0]);
+    const feet = () => ['footL', 'footR'].map(bone => joint(bone).getWorldPosition(new Vector3()));
+    for (let i = -48; i < 90; i++) {
+      const before = feet();
+      f.step(keys({ forward: true, melee: i === 0 || i === 22, jump: jump && i === 22 }), DT);
+      nessa.update(f, DT);
+      if (!f.jumpKick && f.attack?.index !== 1) continue;
+      feet().forEach((foot, k) => expect(foot.distanceTo(before[k])).toBeLessThan(0.12));
+      return;
+    }
+    throw new Error('Queued attack did not start');
+  });
+
+  it.each([
+    ['punch1', 3.2, 'L'], ['punch1', 5.5, 'L'], ['elbow', 3.5, 'R'],
+  ] as const)('drives into a %s from %s m and holds a split stance through contact', (clip, distance, lead) => {
     const { f, g, n } = approach(20);
     f.hip = nessa.hipHeight;
     f.placeAt([0, 60 + f.hip, 0], 0, false, [0, 0, 0]);
+    if (clip === 'elbow') {
+      f.step(keys({ melee: true }), DT);
+      run(f, 1, keys(), f => !f.attack);
+    }
     f.opponents = g;
-    n.pos = [0, 60, 3.2];
+    n.pos = [0, 60, distance];
     const at = (name: string) => joint(name).getWorldPosition(new Vector3());
-    let lift = 0, planted: Vector3 | undefined;
+    let lift = 0, lean = 0, planted: Vector3 | undefined;
     for (let i = 0; i < 120 && !f.strike; i++) {
-      f.step(keys({ melee: i === 0 }), DT);
+      f.step(keys({ melee: i === 0, forward: i === 0 }), DT);
       nessa.update(f, DT);
-      const foot = at('footL');
+      const foot = at('foot' + lead);
       lift = Math.max(lift, foot.y - 60);
-      if (f.attack!.time > 0.22) {
+      lean = Math.max(lean, at('head').z - at('hips').z);
+      if (f.attack!.time > ATTACKS[f.attack!.move].hits - 0.04) {
         planted ??= foot;
         expect(foot.distanceTo(planted)).toBeLessThan(0.06);
       }
     }
     expect(f.strike?.target).toBe(n);
+    expect(ATTACKS[f.strike!.move].clip).toBe(clip);
     expect(lift).toBeGreaterThan(0.4);
+    expect(lean).toBeGreaterThan(0.26);
     expect(planted!.y - 60).toBeCloseTo(0.07, 2);
-    expect(at('handR').z).toBeGreaterThan(n.pos[2] - 0.3);
+    const contact = clip === 'elbow' ? at('lowerArmL') : at('handR');
+    expect(contact.z).toBeGreaterThan(n.pos[2] - 0.3);
+    const rear = lead === 'L' ? 'R' : 'L';
+    for (let i = 0; i < 5; i++) {
+      expect(at('foot' + lead).distanceTo(planted!)).toBeLessThan(0.025);
+      expect(at('foot' + lead).z - at('foot' + rear).z).toBeGreaterThan(0.72);
+      expect(at('toe' + rear).y).toBeLessThan(60.035);
+      expect(at('hips').y).toBeLessThan(60.72);
+      expect(at('head').z - at('hips').z).toBeGreaterThan(0.19);
+      f.step(keys(), DT);
+      nessa.update(f, DT);
+    }
   });
 
   it('releases the advancing stride in time to kick with the free leg after a turn', () => {
@@ -926,7 +1030,7 @@ describe('combo animation on the character rig', () => {
     f.opponents = g;
     n.pos = [0, 60, 1.1];
     for (let i = 0; i < 240; i++) {
-      f.step(keys({ melee: i % 24 === 0 }), DT);
+      f.step(keys({ melee: i % 24 === 0, forward: i % 24 === 0 }), DT);
       nessa.update(f, DT);
       if (f.strike?.move === 1) n.pos = [2.4, 60, 1.8];
       if (f.strike?.move === 2) break;

@@ -25,12 +25,14 @@ export class GunnerFall {
   private readonly clearance: number;
   private readonly pose: Pose;
   private readonly parts: { index: number; part: RagPart; start: THREE.Quaternion }[] = [];
+  private readonly hands: { index: number; start: THREE.Quaternion; end: THREE.Quaternion }[] = [];
   private readonly dropped: THREE.Mesh;
   private loose: RAPIER.RigidBody | null;
   private still = 0;
   private age = 0;
 
-  constructor(world: World, root: THREE.Group, bones: THREE.Bone[], yaw: number, prop: THREE.Mesh, launch: number, blow: Blow) {
+  constructor(world: World, root: THREE.Group, bones: THREE.Bone[], yaw: number, prop: THREE.Mesh,
+    launch: number, blow: Blow, relaxed: Map<THREE.Bone, THREE.Quaternion>) {
     root.updateWorldMatrix(true, true);
     const byName = new Map(bones.map(b => [b.name, b]));
     const at = {} as Record<RagName, Vec3>;
@@ -47,6 +49,8 @@ export class GunnerFall {
     bones.forEach((bone, index) => {
       bone.position.toArray(this.pose.t, index * 3);
       bone.quaternion.toArray(this.pose.r, index * 4);
+      const end = relaxed.get(bone);
+      if (end) this.hands.push({ index, start: bone.quaternion.clone(), end });
       const part = PART[bone.name];
       if (part) this.parts.push({ index, part, start: bone.getWorldQuaternion(new THREE.Quaternion()) });
     });
@@ -118,6 +122,15 @@ export class GunnerFall {
       // Rapier gives a change in world orientation. Undo the parent's current turn for the local skeleton.
       bone.quaternion.copy(bone.parent!.getWorldQuaternion(parent)).invert()
         .multiply(turn.fromArray(r.turnedAt(part, alpha))).multiply(start).toArray(this.pose.r, index * 4);
+    }
+    // Wait for the prop to separate, then uncurl the fingers and let the
+    // wrists trail the arms. Store the release in the final sleeping pose.
+    if (this.hands.length) {
+      const release = THREE.MathUtils.smoothstep(this.age, 0.025, 0.21);
+      for (const { index, start, end } of this.hands) {
+        bones[index].quaternion.slerpQuaternions(start, end, release).toArray(this.pose.r, index * 4);
+      }
+      if (release === 1) this.hands.length = 0;
     }
     this.age += dt;
     const speed = r.speed();

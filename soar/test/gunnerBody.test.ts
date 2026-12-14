@@ -3,7 +3,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { SOLDIER_LAYER } from '../src/actorShadows';
 import { GUNNER_HEIGHT, HERO_HEIGHT } from '../src/figureSize';
 import { GunnerBodies } from '../src/gunnerBody';
-import { BACK_OFF, DOWN, Gunners, RUN, WALK } from '../src/npcs';
+import { BACK_OFF, DOWN, Gunners, MISSILE_RELOAD, MUZZLE, RELOAD, RUN, WALK } from '../src/npcs';
 import { GunnersView } from '../src/npcsView';
 import { Ragdoll } from '../src/ragdoll';
 import { CitySolid } from '../src/solid';
@@ -20,7 +20,7 @@ const eye = new Vector3(0, 42, 4);
 const away = new Vector3(1000, 40, 1000);
 const joint = (name: string) => bodies.group.getObjectByName(name)!.getWorldPosition(new Vector3());
 
-// Load the actual rig and clips, with file URLs in place of the Vite server.
+// Load the actual rig and props, with file URLs in place of the Vite server.
 beforeAll(async () => {
   const fs = await import(/* @vite-ignore */ 'node:fs' as string);
   const fetch = globalThis.fetch;
@@ -34,7 +34,7 @@ beforeAll(async () => {
   const texture = vi.spyOn(TextureLoader.prototype, 'loadAsync').mockResolvedValue(new Texture());
   try {
     const assets = new URL('../public/', import.meta.url);
-    await bodies.load(new URL('characters/gunner.glb', assets).href, new URL('animations/soldier.glb', assets).href);
+    await bodies.load(new URL('characters/gunner.glb', assets).href);
     await distant.loadFigures(new URL('characters/gunner-far.glb', assets).href);
   } finally {
     vi.unstubAllGlobals();
@@ -161,6 +161,7 @@ describe('the rooftop soldiers', () => {
       g.aim = g.sees ? 1 : 0;
       g.yaw = g.sees ? Math.PI : 0;
       for (let i = 0; i < 60; i++) {
+        g.pos[2] += (g.sees ? -speed : speed) / 60;
         bodies.update(crew, eye, 1 / 60);
         for (const side of ['l', 'r']) {
           const knuckle = prop.worldToLocal(joint('middle_01_' + side));
@@ -174,7 +175,129 @@ describe('the rooftop soldiers', () => {
       }
     }
     expect(gap).toBeLessThan(0.08);
-    expect(joint('hand_l').z).toBeGreaterThan(0.5);
+    expect(joint('hand_l').z - g.pos[2]).toBeGreaterThan(0.5);
+  });
+
+  it.each([WALK, RUN, BACK_OFF])('plants each boot during the stride at %s m/s', speed => {
+    const crew = new Gunners(roof), g = crew.gunners[0];
+    g.speed = speed;
+    g.sees = speed === BACK_OFF;
+    g.yaw = g.sees ? Math.PI : 0;
+    const velocity = g.sees ? -speed : speed;
+    const step = () => {
+      g.pos[2] += velocity * DT;
+      bodies.update(crew, eye, DT);
+    };
+    for (let i = 0; i < 90; i++) step();
+    for (const name of ['foot_l', 'foot_r']) {
+      let last = joint(name), planted = 0, highest = 0, longest = 0;
+      for (let i = 0; i < 240; i++) {
+        step();
+        const foot = joint(name);
+        highest = Math.max(highest, foot.y - 40);
+        // Check world-space contact, including when the root is backing up.
+        planted = foot.y < 40.135 && foot.distanceTo(last) < 0.001 ? planted + 1 : 0;
+        longest = Math.max(longest, planted);
+        last = foot;
+      }
+      expect(longest * DT).toBeGreaterThan(speed === RUN ? 0.05 : 0.12);
+      expect(highest).toBeGreaterThan(speed === RUN ? 0.45 : 0.23);
+    }
+  });
+
+  it('scans over planted feet, then steps through a turn without spinning both boots', () => {
+    const crew = new Gunners(roof), g = crew.gunners[0];
+    g.yaw = 0;
+    bodies.update(crew, eye, 0);
+    const left = joint('foot_l'), right = joint('foot_r');
+    const head = bodies.group.getObjectByName('Head')!;
+    let min = 1, max = -1;
+    for (let i = 0; i < 210; i++) {
+      bodies.update(crew, eye, 1 / 60);
+      const x = head.getWorldDirection(new Vector3()).x;
+      min = Math.min(min, x);
+      max = Math.max(max, x);
+    }
+    expect(max - min).toBeGreaterThan(0.6);
+    expect(joint('foot_l').distanceTo(left)).toBeLessThan(0.003);
+    expect(joint('foot_r').distanceTo(right)).toBeLessThan(0.003);
+    g.yaw = 1.7;
+    let lifted = 0;
+    for (let i = 0; i < 60; i++) {
+      bodies.update(crew, eye, 1 / 60);
+      const a = joint('foot_l').y, b = joint('foot_r').y;
+      lifted = Math.max(lifted, a - 40, b - 40);
+      expect(Math.min(a, b)).toBeLessThan(40.15);
+    }
+    expect(lifted).toBeGreaterThan(0.2);
+    expect(joint('foot_r').distanceTo(right)).toBeGreaterThan(0.3);
+  });
+
+  it('lands the run and turns on the same pair of steps', () => {
+    const crew = new Gunners(roof), g = crew.gunners[0];
+    g.speed = RUN;
+    g.yaw = 0;
+    for (let i = 0; i < 80; i++) {
+      g.pos[2] += RUN * DT;
+      bodies.update(crew, eye, DT);
+    }
+    g.speed = 0;
+    g.yaw = -1.15;
+    for (let i = 0; i < 60; i++) {
+      bodies.update(crew, eye, DT);
+      if (i > 10) {
+        const low = Math.min(joint('foot_l').y, joint('foot_r').y);
+        expect(low).toBeLessThan(40.16);
+      }
+    }
+    expect(joint('foot_l').distanceTo(joint('foot_r'))).toBeGreaterThan(0.45);
+  });
+
+  it.each(['rifle', 'rocket'] as const)('braces, recoils and returns the free hand on the %s', kind => {
+    const crew = new Gunners(roof), g = crew.gunners[0];
+    g.kind = kind;
+    g.yaw = 0;
+    g.sees = g.hostile = true;
+    g.aim = 1;
+    g.at = [0, 40 + MUZZLE, 10];
+    for (let i = 0; i < 90; i++) bodies.update(crew, eye, 1 / 60);
+    const grip = () => joint('hand_l').distanceTo(joint('hand_r'));
+    const held = grip(), height = joint('hand_l').y, start = joint('hand_r').z;
+    let lowest = height, back = start;
+    const duration = kind === 'rocket' ? MISSILE_RELOAD : RELOAD;
+    for (let i = 0; i <= duration * 60; i++) {
+      g.since = i / 60;
+      bodies.update(crew, eye, 1 / 60);
+      if (g.since < 0.15) back = Math.min(back, joint('hand_r').z);
+      lowest = Math.min(lowest, joint('hand_l').y);
+    }
+    expect(start - back).toBeGreaterThan(0.05);
+    expect(height - lowest).toBeGreaterThan(0.38);
+    expect(grip()).toBeCloseTo(held, 3);
+    expect(joint('hand_l').y).toBeCloseTo(height, 1);
+  });
+
+  it('keeps the armour clear of the roof and the elbows continuous through the fall and rise', () => {
+    const crew = new Gunners(roof), g = crew.gunners[0];
+    const rig = bodies.group.children[0];
+    const mesh = rig.getObjectByProperty('isSkinnedMesh', true)!;
+    bodies.update(crew, eye, 0);
+    let last = joint('lowerarm_l'), largest = 0, lowest = Infinity;
+    for (let i = 0; i <= 180; i++) {
+      // Skip the motionless middle of the twelve-second recovery.
+      g.down = i < 72 ? DOWN - i / 60 : (180 - i) / 60;
+      bodies.update(crew, eye, 1 / 60);
+      const elbow = joint('lowerarm_l');
+      largest = Math.max(largest, elbow.distanceTo(last));
+      last = elbow;
+      if (i % 6 === 0) {
+        rig.updateMatrixWorld(true);
+        lowest = Math.min(lowest, new Box3().setFromObject(mesh, true).min.y);
+      }
+    }
+    expect(largest).toBeLessThan(0.18);
+    expect(lowest).toBeGreaterThan(39.99);
+    expect(joint('Head').y).toBeGreaterThan(41.8);
   });
 
   it('recovers from a temporary knockdown without starting a death simulation', () => {
@@ -234,6 +357,8 @@ describe('the rooftop soldiers', () => {
     g.yaw = 0;
     bodies.update(crew, eye, DT);
     const hand = joint('hand_l');
+    const finger = bodies.group.getObjectByName('middle_02_r')!;
+    const curled = finger.quaternion.clone();
     crew.kill(g, [0, 41, 1]);
     bodies.update(crew, eye, DT);
     expect(bodies.ragdolls).toHaveLength(1);
@@ -252,11 +377,13 @@ describe('the rooftop soldiers', () => {
     expect(bodies.ragdolls).toHaveLength(0);
     expect(drop.position.y).toBeGreaterThan(39.99);
     expect(drop.position.y).toBeLessThan(40.15);
+    expect(finger.quaternion.angleTo(curled)).toBeGreaterThan(0.45);
     const rest = joint('Head');
     expect(rest.y).toBeGreaterThan(40);
     expect(rest.y).toBeLessThan(40.4);
     bodies.update(new Gunners(roof), eye, DT);
     expect(drop.parent).toBeNull();
+    expect(finger.quaternion.angleTo(curled)).toBeLessThan(0.002);
     expect(joint('Head').y).toBeGreaterThan(41.5);
     bodies.update(crew, eye, DT);
     expect(joint('Head').distanceTo(rest)).toBeLessThan(0.001);

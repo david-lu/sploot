@@ -10,10 +10,19 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type { GunnerDrawList } from './gunnerBody';
 import { GUNNER_BASE_HEIGHT, GUNNER_HEIGHT, GUNNER_SCALE } from './figureSize';
 import { SOLDIER_LAYER } from './actorShadows';
+import { uploadPrefix } from './uploads';
 import { MUZZLE, facingYaw, type Gunners } from './npcs';
 
 const MAX_BOLTS = 96, MAX_MISSILES = 64;
 const RIFLE = new THREE.Color(0xff3020), ROCKET = new THREE.Color(0xff8a14);
+const Z = new THREE.Vector3(0, 0, 1), d = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1);
+
+function publish(mesh: THREE.InstancedMesh) {
+  mesh.visible = mesh.count > 0;
+  if (!mesh.visible) return;
+  uploadPrefix(mesh.instanceMatrix, mesh.count * 16);
+  if (mesh.instanceColor) uploadPrefix(mesh.instanceColor, mesh.count * 3);
+}
 
 export class GunnersView {
   readonly group = new THREE.Group();
@@ -156,7 +165,7 @@ export class GunnersView {
 
   update({ nearby, riggedCount }: GunnerDrawList) {
     const { m, q, p } = this.tmp;
-    const n = Math.min(this.npcs.bolts.length, MAX_BOLTS), Z = new THREE.Vector3(0, 0, 1), d = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1);
+    const n = Math.min(this.npcs.bolts.length, MAX_BOLTS);
     const launchers = this.launcherFigures;
     if (launchers) launchers.count = 0;
     this.figures.count = this.lamps.count = 0;
@@ -174,24 +183,21 @@ export class GunnersView {
       this.lamps.setColorAt(this.lamps.count, g.kind === 'rocket' ? ROCKET : RIFLE);
       this.lamps.setMatrixAt(this.lamps.count++, m.makeTranslation(x, y + GUNNER_HEIGHT + 0.3, z));
     }
-    this.figures.instanceMatrix.needsUpdate = this.figures.count > 0;
-    if (launchers?.count) launchers.instanceMatrix.needsUpdate = true;
-    if (this.lamps.count) {
-      this.lamps.instanceMatrix.needsUpdate = true;
-      this.lamps.instanceColor!.needsUpdate = true;
-    }
+    publish(this.figures);
+    if (launchers) publish(launchers);
+    publish(this.lamps);
     for (let i = 0; i < n; i++) {
       const b = this.npcs.bolts[i];
       this.bolts.setMatrixAt(i, m.compose(p.set(b.pos[0], b.pos[1], b.pos[2]), q.setFromUnitVectors(Z, d.set(b.vel[0], b.vel[1], b.vel[2]).normalize()), one));
     }
     this.bolts.count = n;
-    this.bolts.instanceMatrix.needsUpdate = n > 0;
+    publish(this.bolts);
     const k = Math.min(this.npcs.missiles.length, MAX_MISSILES);
     for (let i = 0; i < k; i++) {
       const s = this.npcs.missiles[i];
       this.missiles.setMatrixAt(i, m.compose(p.set(s.pos[0], s.pos[1], s.pos[2]), q.setFromUnitVectors(Z, d.set(s.vel[0], s.vel[1], s.vel[2]).normalize()), one));
     }
     this.missiles.count = k;
-    this.missiles.instanceMatrix.needsUpdate = k > 0;
+    publish(this.missiles);
   }
 }

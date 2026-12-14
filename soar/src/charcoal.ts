@@ -84,7 +84,8 @@ const shade = /* glsl */ `
     float received = dot(reflectedLight.directDiffuse, vec3(1.0));
     if (sun > 0.0001) light = min(light, received / sun);
   #endif
-  float facing = abs(dot(normal, geometryViewDir));
+  float viewDot = dot(normal, geometryViewDir);
+  float facing = abs(viewDot);
   float face = smoothstep(0.83, 1.0, skin);
   // The portrait has flattened lighting normals. Seen from the side the
   // whole nose reads as an edge, so reserve contour ink for the outer jaw
@@ -96,8 +97,7 @@ const shade = /* glsl */ `
   float wash = face * (1.0 - smoothstep(0.04, 0.19, abs(vPaper.x)))
     * smoothstep(3.71, 3.77, vPaper.y) * (1.0 - smoothstep(3.89, 4.05, vPaper.y));
 
-  // Keep the graphite contours sharp, but let less grain break up the
-  // shadow on Nessa's skin, cloth and hair.
+  // Let less grain break up the shadow on Nessa's skin, cloth and hair.
   float distanceToLight = light - 0.285 + 0.24 * plane;
   float transition = 1.0 - smoothstep(0.03, 0.29, abs(distanceToLight));
   float shadowGrain = grain;
@@ -130,15 +130,23 @@ const shade = /* glsl */ `
     tone *= mix(vec3(1.0), vec3(8.2, 3.8, 1.2), chalk);
   #endif
 
-  // A tapered graphite contour, interrupted where the grain catches.
-  float edge = (1.0 - features) * (1.0 - smoothstep(0.105, 0.188, facing + 0.15 * grain));
-  float pencil = (1.0 - features) * (1.0 - smoothstep(0.01, 0.044, abs(facing - 0.235 + 0.09 * smudge)));
-  // Treat the hair as a silver wash, cool in shadow with warm chalk
-  // accents in the light. Keep the silhouette marks finer than on cloth.
-  vec3 silver = mix(vec3(0.68, 0.75, 0.85), vec3(1.01, 1.0, 0.97), lit);
-  tone = mix(tone, silver, hair);
-  tone *= 1.0 - (0.49 - 0.24 * hair) * pencil * smoothstep(-0.24, 0.06, stroke);
-  #ifndef CHARCOAL_METAL
+  #ifdef CHARCOAL_METAL
+    // Two sharp graphite strokes on the metal, interrupted by the grain.
+    float edge = 0.93 * (1.0 - smoothstep(0.105, 0.188, facing + 0.15 * grain));
+    float pencil = 1.0 - smoothstep(0.01, 0.044, abs(facing - 0.235 + 0.09 * smudge));
+    tone *= 1.0 - 0.49 * pencil * smoothstep(-0.24, 0.06, stroke);
+  #else
+    // One soft contour on Nessa. Fade it as the change across a pixel
+    // exceeds the stroke's half-width. Measure before abs so a pixel
+    // straddling the silhouette doesn't look flat and flash dark.
+    const float halfWidth = 0.16;
+    float coverage = halfWidth / (halfWidth + fwidth(viewDot));
+    float rim = 1.0 - smoothstep(0.0, 2.0 * halfWidth, facing);
+    float edge = (0.65 - 0.25 * hair) * (1.0 - features) * rim * coverage;
+
+    // Treat the hair as a silver wash, cool in shadow with warm chalk accents in the light.
+    vec3 silver = mix(vec3(0.68, 0.75, 0.85), vec3(1.01, 1.0, 0.97), lit);
+    tone = mix(tone, silver, hair);
     // Let the cloud deck fill Nessa's darkest folds before the graphite
     // contours go on. The portrait and silver hair have their own fill.
     float below = 0.5 - 0.5 * dot(normal, viewMatrix[1].xyz);
@@ -162,7 +170,7 @@ const shade = /* glsl */ `
     tone *= 0.78 - 0.13 * hair;
   #endif
   tone *= 1.0 + pressure * mix(grain, shadowGrain, max(transition, 1.0 - lit)) * (1.0 - 0.45 * hair);
-  tone *= 1.0 - (0.93 - 0.35 * hair) * edge;
+  tone *= 1.0 - edge;
   outgoingLight *= max(vec3(0.035), tone);
 `;
 

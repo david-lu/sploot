@@ -25,7 +25,7 @@ function sample(pad: Pad, held: number, pressed: number) {
   return {
     active: !!(held || moveRight || down || lookX || lookY),
     moveRight, moveForward: -down, lookX, lookY,
-    jump: tapped(0), jumpHeld: downNow(0), sink: downNow(1), melee: tapped(2), interact: tapped(3),
+    jump: tapped(0), jumpHeld: downNow(0), crouch: tapped(1), sink: downNow(1), melee: tapped(2), interact: tapped(3),
     zoom: Number(downNow(4)) - Number(downNow(5)),
     slow: downNow(6), fast: downNow(7),
     pause: tapped(9), respawn: tapped(14), tower: tapped(15),
@@ -62,14 +62,14 @@ export class Gamepads {
 }
 
 /** Keyboard directions take precedence per axis, so the two devices can be used together. */
-export function heldControls(keys: ReadonlySet<string>, pad?: ReturnType<typeof sample>) {
+export function heldControls(keys: ReadonlySet<string>, pad?: ReturnType<typeof sample>, { walk = false, noclip = false } = {}) {
   const forward = keys.has('KeyW') || keys.has('ArrowUp'), back = keys.has('KeyS') || keys.has('ArrowDown');
   const right = keys.has('KeyD') || keys.has('ArrowRight'), left = keys.has('KeyA') || keys.has('ArrowLeft');
   return {
     moveForward: forward || back ? Number(forward) - Number(back) : pad?.moveForward ?? 0,
     moveRight: right || left ? Number(right) - Number(left) : pad?.moveRight ?? 0,
     shift: keys.has('ShiftLeft') || keys.has('ShiftRight') || !!pad?.fast,
-    walk: keys.has('KeyC') || !!pad?.slow,
+    walk: (noclip ? keys.has('KeyC') : walk) || !!pad?.slow,
     brake: keys.has('Space') || !!pad?.jumpHeld,
     brakeTrigger: !!pad?.slow,
     rise: keys.has('KeyE'),

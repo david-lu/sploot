@@ -1,5 +1,107 @@
-import { Vector3 } from 'three';
+import { MathUtils, type PerspectiveCamera, Quaternion, Vector3 } from 'three';
+import type { Controls, Flyer } from './flight';
 import { floorBelow, type Solid, type Vec3, type World } from './world';
+
+/** How far the player is aiming ahead of the chase camera, in radians.
+ * Only look input can start a manoeuvre. The chase, framing tilt, roll, shake
+ * and collision corrections must never start one on their own. */
+export class FlightLook {
+  right = 0;
+  down = 0;
+  private idle = 0;
+  private pitchIdle = 0;
+  private pendingPitch = 0;
+  private readonly previous = new Quaternion();
+
+  constructor(public steering: boolean) {}
+
+  reset() {
+    this.right = this.down = this.idle = 0;
+    this.pitchIdle = this.pendingPitch = 0;
+  }
+
+  move(dx: number, dy: number) {
+    if (!dx && !dy) return;
+    this.idle = 0;
+    if (!this.steering) {
+      this.right += dx;
+      this.down += dy;
+      return;
+    }
+    this.right = MathUtils.clamp(this.right + dx, -1.5, 1.5);
+    if (!dy) return;
+    this.pitchIdle = 0;
+    // A pull-up should bite immediately, even after a long dive. Allow a few
+    // pixels of play when starting or reversing so a sideways pan stays level.
+    if (dy * this.down <= 0) {
+      this.pendingPitch += dy;
+      if (Math.abs(this.pendingPitch) < 0.02) return;
+      dy = this.pendingPitch;
+      this.down = 0;
+    }
+    this.pendingPitch = 0;
+    // Give a short upward stroke more flare. Full travel still matches S.
+    this.down = MathUtils.clamp(this.down + (dy < 0 ? 1.5 * dy : dy), -1, 0.4);
+  }
+
+  /** Use the same bank and pitch controls as the keys. A manual input takes
+   * over its axis and cancels any unfinished camera turn on that axis. */
+  steer(c: Controls, flyer: Pick<Flyer, 'spin' | 'lean'>) {
+    if (!this.steering) return;
+    if (c.moveRight) this.right = 0;
+    if (c.moveForward) this.down = this.pendingPitch = 0;
+    if (this.right) {
+      // Start levelling the wings early. Both her roll and the turn itself
+      // carry on for a while after she lets go of the stick.
+      const coast = 0.4 * flyer.spin - 0.2 * flyer.lean;
+      c.moveRight = MathUtils.clamp(3 * (this.right + coast), -1, 1);
+    }
+    if (this.down) c.moveForward = MathUtils.clamp(4 * this.down, -1, 1);
+  }
+
+  /** Pan from the eye toward a point in the screen's X/Y plane. The camera
+   * stays behind her. Limit the lead so she stays in view during a hard turn. */
+  aim(camera: PerspectiveCamera) {
+    if (!this.steering || !(this.right || this.down)) return;
+    const halfHeight = Math.tan(camera.fov * Math.PI / 360);
+    const horizontal = Math.min(0.35, Math.atan(0.4 * halfHeight * camera.aspect));
+    const vertical = Math.min(0.2, Math.atan(0.3 * halfHeight));
+    // Keep the horizon steady in a glide. Near vertical, turn about screen
+    // up instead so a sideways drag still looks sideways through a loop.
+    const up = new Vector3(0, 1, 0).applyQuaternion(camera.quaternion);
+    up.lerp(new Vector3(0, 1, 0), MathUtils.smoothstep(up.y, 0.5, 0.85)).normalize();
+    camera.rotateOnWorldAxis(up, -horizontal * Math.tanh(this.right / horizontal));
+    camera.rotateX(-vertical * Math.tanh(this.down / vertical));
+  }
+
+  follow(frame: Quaternion, dt: number, held: boolean) {
+    this.idle += dt;
+    this.pitchIdle += dt;
+    if (this.steering && (this.right || this.down)) {
+      // Spend the requested angle as the chase turns into it, even with the
+      // mouse held. Measure in the previous frame so loops have no yaw seam.
+      const ahead = new Vector3(0, 0, -1).applyQuaternion(frame).applyQuaternion(this.previous.invert());
+      const remaining = (angle: number, step: number) =>
+        angle - MathUtils.clamp(step, Math.min(angle, 0), Math.max(angle, 0));
+      this.right = remaining(this.right, Math.atan2(ahead.x, -ahead.z));
+      this.down = remaining(this.down, -Math.asin(MathUtils.clamp(ahead.y, -1, 1)));
+    }
+    this.previous.copy(frame);
+    if (!this.steering && held) return;
+    // Release even a full dive within half a second of the last vertical
+    // input. A horizontal turn mustn't keep pushing the nose down.
+    if (this.steering && this.pitchIdle > 0.18) {
+      this.pendingPitch = 0;
+      const release = Math.min(dt, this.pitchIdle - 0.18);
+      if (this.down > 0) this.down = Math.max(0, this.down - 1.4 * release);
+    }
+    // Give a flare or bank time to finish, then ease off an unreachable aim.
+    if (this.idle > 1) this.right *= Math.exp(-2 * dt);
+    if ((this.steering ? this.pitchIdle : this.idle) > 1) this.down *= Math.exp(-2 * dt);
+    if (Math.abs(this.right) < 1e-4) this.right = 0;
+    if (Math.abs(this.down) < 1e-4) this.down = 0;
+  }
+}
 
 const FLOOR_CLEARANCE = 0.4, CAMERA_RADIUS = 0.3;
 /** Ignore momentary openings between pieces of a wall or ceiling (seconds). */

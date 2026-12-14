@@ -4,8 +4,9 @@
  */
 
 import * as THREE from 'three';
+import { uploadPrefix } from './uploads';
 import { fullscreenButton } from '../../demo/fullscreen';
-import { ChaseCamera, chaseAimHeight } from './camera';
+import { ChaseCamera, FlightLook, chaseAimHeight } from './camera';
 import { SCENE_DEPTH_GLSL } from './cloudDepth';
 import nessaUrl from '../../monet/public/characters/nessa-glider.glb?url';
 import animationsUrl from '../../monet/public/animations/iglesias.glb?url';
@@ -17,7 +18,8 @@ import { CHAIN_RANGE, EXECUTE_CHEST, EXECUTE_HIT_RADIUS, Gunners, HIT_RADIUS, ty
 import { GunnersView } from './npcsView';
 import { GunnerBodies } from './gunnerBody';
 import { RoofProps, ROOF_REACH } from './roofProps';
-import { HERO_HEIGHT } from './figureSize';
+import { CROUCH_DROP } from './figureSize';
+import { SkyFish } from './fish';
 import { Effects } from './effects';
 import { ThreatRing } from './threat';
 import { Sky } from './sky';
@@ -113,6 +115,7 @@ const wrapDeg = (a: number) => ((a % 360) + 540) % 360 - 180;
 type Where = ReturnType<typeof where>;
 /** Put her (and the camera) where a `where()` said: all of it, or the parts given. */
 function goTo(to: Partial<Omit<Where, 'camera'>> & { camera?: Partial<Where['camera']> }) {
+  flightLook.reset();
   if (to.pos || to.vel || to.heading !== undefined || to.mode || to.noclip !== undefined) {
     const noclip = to.noclip ?? flyer.noclip, yaw = to.heading !== undefined ? to.heading / DEG : flyer.yaw;
     const flying = !noclip && (to.mode ?? flyer.mode) === 'flying', vel = (to.vel ?? flyer.vel).slice(0, 3) as Vec3;
@@ -128,7 +131,7 @@ function goTo(to: Partial<Omit<Where, 'camera'>> & { camera?: Partial<Where['cam
   if (c?.orbit) { cam.yaw = c.orbit[0] / DEG; cam.pitch = Math.max(-1.2, Math.min(1.4, c.orbit[1] / DEG)); cam.zoom = Math.min(4, Math.max(0.4, c.orbit[2])); }
   else if (c?.yaw !== undefined || c?.pitch !== undefined) { cam.yaw = (c.yaw ?? cam.yaw * DEG) / DEG; cam.pitch = Math.max(-1.2, Math.min(1.4, -(c.pitch ?? -cam.pitch * DEG) / DEG)); }
   // (And at its distance at once, not easing out to it.)
-  if (c) { cam.offYaw = 0; cam.offPitch = 0; eased.dist = (flyer.mode === 'flying' ? 4.2 : 4.5) * cam.zoom; }
+  if (c) eased.dist = (flyer.mode === 'flying' ? 4.2 : 4.5) * cam.zoom;
   // (The camera itself, where it was and looking as it did: the flight camera takes its frame up from that.)
   if (c?.pos && c.look) {
     camera.position.set(c.pos[0], c.pos[1], c.pos[2]);
@@ -261,8 +264,14 @@ view.drawWispsAfterClouds(SEE_THROUGH_LAYER, {
   hazeBeta: picture.clouds.uniforms.get('hazeBeta')!,
   hazeFar: picture.clouds.uniforms.get('hazeFar')!,
   inCloud: picture.clouds.uniforms.get('inCloud')!,
+  tPuff: picture.clouds.uniforms.get('tPuff')!,
+  puffMin: picture.clouds.uniforms.get('puffMin')!,
+  puffMax: picture.clouds.uniforms.get('puffMax')!,
+  densityScale: picture.clouds.uniforms.get('densityScale')!,
 });
 scene.add(view.group);
+const fish = new SkyFish(world);
+scene.add(fish);
 // The buildings, in place of the plain boxes, when their file's there (city.ts).
 const city = new City([sun, sunNear]);
 city.loadStrokes(`${import.meta.env.BASE_URL}edges/pencil.png`);
@@ -358,7 +367,7 @@ nessa.load(nessaUrl, animationsUrl, `${import.meta.env.BASE_URL}animations/leap.
   for (const o of hidden) o.visible = false;
 }).catch((e) => { console.error(e); banner('Couldn\'t load Nessa'); });
 // Nearby soldiers use a same-size fallback while the animated bodies load.
-gunnerBodies.load(`${import.meta.env.BASE_URL}characters/gunner.glb`, `${import.meta.env.BASE_URL}animations/soldier.glb`).then(() => {
+gunnerBodies.load(`${import.meta.env.BASE_URL}characters/gunner.glb`).then(() => {
   gunnerBodies.reveal(true);
   renderer.compile(scene, camera);
   gunnerBodies.reveal(false);
@@ -373,8 +382,8 @@ gunnerBodies.load(`${import.meta.env.BASE_URL}characters/gunner.glb`, `${import.
 // fast she's going.)
 const STREAKS = 1400;
 const streakGeo = new THREE.BufferGeometry();
-streakGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(STREAKS * 4 * 3), 3));
-streakGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(STREAKS * 4 * 3), 3));
+streakGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(STREAKS * 4 * 3), 3).setUsage(THREE.DynamicDrawUsage));
+streakGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(STREAKS * 4 * 3), 3).setUsage(THREE.DynamicDrawUsage));
 {
   const index = new Uint32Array(STREAKS * 6);
   for (let i = 0; i < STREAKS; i++) index.set([i * 4, i * 4 + 1, i * 4 + 2, i * 4 + 2, i * 4 + 1, i * 4 + 3], i * 6);
@@ -416,10 +425,10 @@ const streakAt: THREE.Vector3[] = [];
 /** Each streak's own length and width (shares of the longest and widest), so they're not all alike. */
 const streakLen = Array.from({ length: STREAKS }, () => 0.3 + Math.random() * 0.7);
 const streakWide = Array.from({ length: STREAKS }, () => 0.5 + Math.random() * 0.5);
-const STREAK_TMP = { side: new THREE.Vector3(), mid: new THREE.Vector3(), tail: new THREE.Vector3() };
+const STREAK_TMP = { side: new THREE.Vector3(), mid: new THREE.Vector3(), tail: new THREE.Vector3(), dir: new THREE.Vector3() };
 function updateStreaks() {
-  const v = new THREE.Vector3(flyer.vel[0], flyer.vel[1], flyer.vel[2]);
-  const speed = v.length();
+  const { side, mid, tail, dir } = STREAK_TMP;
+  const speed = dir.fromArray(flyer.vel).length();
   const clamp = (x: number) => Math.max(0, Math.min(1, x));
   const airborne = flyer.mode === 'flying' || flyer.mode === 'air';
   // (show: whether they're there at all, from 20 m/s; fast: how far into the full effect, from 40 to 120 m/s.)
@@ -430,17 +439,17 @@ function updateStreaks() {
   streakGeo.setDrawRange(0, count * 6);
   // (Closer round the camera the faster she goes, so they sweep across the picture rather than hang in the distance.)
   const around = 36 - 20 * fast, c = camera.position;
-  const dir = v.clone().normalize();
+  dir.divideScalar(speed);
   const longest = Math.min(45, speed * (0.08 + 0.22 * fast));
   const widest = 0.014 + 0.034 * fast;
   const bright = show * (0.22 + 0.24 * fast);
   const pos = streakGeo.getAttribute('position') as THREE.BufferAttribute, col = streakGeo.getAttribute('color') as THREE.BufferAttribute;
-  const { side, mid, tail } = STREAK_TMP;
   for (let i = 0; i < count; i++) {
     let p = streakAt[i];
     // (Spread through a box round the camera, put back ahead of it once it's passed or strayed.)
-    if (!p || p.distanceTo(c) > around || p.clone().sub(c).dot(dir) < -around * 0.3) {
-      p = streakAt[i] = c.clone().add(new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(around * 1.6)).addScaledVector(dir, around * (0.2 + Math.random() * 0.6));
+    if (!p || p.distanceToSquared(c) > around * around || mid.subVectors(p, c).dot(dir) < -around * 0.3) {
+      p ??= streakAt[i] = new THREE.Vector3();
+      p.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(around * 1.6).add(c).addScaledVector(dir, around * (0.2 + Math.random() * 0.6));
     }
     const len = longest * streakLen[i];
     tail.copy(p).addScaledVector(dir, -len);
@@ -458,8 +467,8 @@ function updateStreaks() {
     col.setXYZ(i * 4, k, k, k); col.setXYZ(i * 4 + 1, k, k, k);
     col.setXYZ(i * 4 + 2, 0, 0, 0); col.setXYZ(i * 4 + 3, 0, 0, 0);
   }
-  pos.needsUpdate = true;
-  col.needsUpdate = true;
+  uploadPrefix(pos, count * 12);
+  uploadPrefix(col, count * 12);
 }
 
 /**
@@ -507,13 +516,18 @@ fullscreen.addEventListener('keydown', (e) => {
 document.addEventListener('fullscreenerror', () => banner('Full screen unavailable'));
 
 const keys = new Set<string>();
+let walkToggled = false, capsLocked = false;
 const gamepads = new Gamepads();
 let padHints = false;
 const inFullscreen = () => document.documentElement.classList.contains('fullscreen');
+function updatePauseHint() {
+  const key = padHints ? 'Menu / Options' : inFullscreen() ? 'P' : 'Esc';
+  document.querySelector('#paused span')!.textContent = `${key} to carry on`;
+}
 function usePadHints(on: boolean) {
   if (padHints === on) return;
   padHints = on;
-  document.querySelector('#paused span')!.textContent = on ? 'Menu / Options to carry on' : 'Esc to carry on';
+  updatePauseHint();
   hudClock = 1;
   markerEl.querySelector('b')!.textContent = on ? 'X/□' : 'F';
   if (on && options.sound) sound.unlock();
@@ -524,6 +538,7 @@ let jumpPressed = false, meleePressed = false, interactPressed = false;
 function clearInput() {
   keys.clear();
   jumpPressed = meleePressed = interactPressed = false;
+  if (flightLook.steering) flightLook.reset();
 }
 function respawnAtCheckpoint() {
   flyer.respawn();
@@ -534,10 +549,11 @@ function respawnAtCheckpoint() {
   execTarget = executing = null;
   hitStop = 0;
 }
-function togglePause() {
-  paused = !paused;
+function setPaused(on: boolean) {
+  if (paused === on) return;
+  paused = on;
   sound.pause(paused);
-  if (paused) mouseMode(false);
+  if (paused) { endDrag(); mouseMode(false); }
   if (inFullscreen()) syncPointerLock();
   mouseLook.disabled = paused;
   document.getElementById('paused')!.classList.toggle('show', paused);
@@ -547,7 +563,7 @@ window.addEventListener('keydown', (e) => {
   if (e.repeat || e.altKey || e.metaKey || e.ctrlKey) return;
   // The browser reserves Escape to leave fullscreen.
   if (e.code === 'KeyP' || (e.code === 'Escape' && !inFullscreen())) {
-    usePadHints(false); togglePause(); return;
+    usePadHints(false); setPaused(!paused); return;
   }
   if (e.code === 'KeyM') {
     options.sound = !options.sound;
@@ -557,13 +573,19 @@ window.addEventListener('keydown', (e) => {
   }
   if (paused) return;
   switch (e.code) {
+    case 'CapsLock':
+      walkToggled = !walkToggled;
+      capsLocked = e.getModifierState('CapsLock');
+      usePadHints(false);
+      return;
     case 'Space': jumpPressed = true; e.preventDefault(); break;
     case 'KeyF': meleePressed = true; break;
     case 'KeyR': respawnAtCheckpoint(); break;
     case 'KeyT': flyer.toTower(); break;
     case 'KeyE': if (!flyer.noclip && !waitingForCity) interactPressed = true; break;
     case 'KeyQ': if (!flyer.noclip) return; break;
-    case 'KeyW': case 'KeyA': case 'KeyS': case 'KeyD': case 'KeyC':
+    case 'KeyC': flyer.toggleCrouch(); break;
+    case 'KeyW': case 'KeyA': case 'KeyS': case 'KeyD':
     case 'ArrowUp': case 'ArrowLeft': case 'ArrowDown': case 'ArrowRight':
     case 'ShiftLeft': case 'ShiftRight': break;
     default: return;
@@ -572,8 +594,17 @@ window.addEventListener('keydown', (e) => {
   keys.add(e.code);
 });
 // A key held while tabbing into the panel must still be released.
-window.addEventListener('keyup', (e) => keys.delete(e.code), { capture: true });
-window.addEventListener('blur', clearInput);
+window.addEventListener('keyup', (e) => {
+  // Some keyboards report unlocking Caps Lock as a keyup alone.
+  if (e.code === 'CapsLock' && capsLocked && !e.getModifierState('CapsLock')) {
+    capsLocked = false;
+    walkToggled = !walkToggled;
+  }
+  keys.delete(e.code);
+}, { capture: true });
+// Switching tabs can fire both events. Only the player can resume.
+window.addEventListener('blur', () => setPaused(true));
+document.addEventListener('visibilitychange', () => { if (document.hidden) setPaused(true); });
 // A button pressed in another tab shouldn't trigger a jump or reset on return.
 window.addEventListener('focus', () => gamepads.poll(connectedPads()));
 
@@ -582,12 +613,13 @@ function readController(seconds: number) {
   const pad = gamepads.poll(connectedPads());
   if (!pad) { usePadHints(false); return; }
   if (pad.active) usePadHints(true);
-  if (pad.pause) { togglePause(); return; }
+  if (pad.pause) { setPaused(!paused); return; }
   if (paused || waitingForCity) return;
   // A frame can run zero or many physics steps. Keep taps until the next step consumes them.
   jumpPressed ||= pad.jump;
   meleePressed ||= pad.melee;
   interactPressed ||= pad.interact;
+  if (pad.crouch) flyer.toggleCrouch();
   if (pad.respawn) respawnAtCheckpoint();
   if (pad.tower) flyer.toTower();
   if (pad.lookX || pad.lookY) lookAround(pad.lookX * 3 * seconds, pad.lookY * 2 * seconds);
@@ -595,14 +627,14 @@ function readController(seconds: number) {
   return pad;
 }
 
-// The camera: orbited by dragging, zoomed by the wheel.
+// Drag or use the right stick to look or steer. The wheel zooms.
 let pointerHeld = false;
 const cam = {
   /** 'path' follows her flight direction and 'body' follows her nose and roll. */
-  mode: 'path' as 'path' | 'body', yaw: world.spawn.yaw, pitch: 0.25, offYaw: 0, offPitch: 0, zoom: 1,
+  mode: 'path' as 'path' | 'body', yaw: world.spawn.yaw, pitch: 0.25, zoom: 1,
   get dragging() { return !paused && (pointerHeld || inFullscreen()); },
   /** The Camera panel's Mouse look switch, independent of fullscreen. */
-  free: false, lastDrag: -10,
+  free: false,
 };
 placeLinked();
 const canvas = renderer.domElement;
@@ -619,12 +651,12 @@ function steerAxes(): [Vec3, Vec3] {
 
 // The options, in the panel at the right (panel.ts). Kept between visits where the browser lets it.
 /** Settings carried over from saves made before the current renderer. */
-const KEPT_ACROSS = new Set(['sick', 'help', 'anim', 'hud', 'fps', 'detail', 'draw', 'fov', 'sharp', 'shadows', 'shadowReach', 'sound', 'volume', 'shake', 'arrows', 'wispDraw']);
+const KEPT_ACROSS = new Set(['sick', 'steerWithCamera', 'help', 'anim', 'hud', 'fps', 'detail', 'draw', 'fov', 'sharp', 'shadows', 'shadowReach', 'sound', 'volume', 'shake', 'arrows', 'wispDraw']);
 const options = (() => {
   const o = {
     ...structuredClone(CLEAR), cloudPalette: 'Clear day', cloudRev: PALETTE_REV, shadowRev: 1, edgeRev: 1, skyRev: 2, buildingRev: 2, air: 12,
     customHaze: null as HazeProfile | null,
-    sick: false, help: true, anim: false, hud: true, fps: false, where: false,
+    sick: false, steerWithCamera: true, help: true, anim: false, hud: true, fps: false, where: false,
     fov: 62, sound: true, volume: 0.8, shake: true,
   };
   try {
@@ -658,6 +690,7 @@ const options = (() => {
   } catch { /* (no storage: as they come) */ }
   return o;
 })();
+const flightLook = new FlightLook(options.steerWithCamera);
 /** What each of a look's settings is called in the panel (to show a picked one's values in their knobs). */
 const SKY_KNOBS: Record<Exclude<keyof Look, 'hazeProfile'>, string> = {
   ...LIGHT_KNOBS,
@@ -762,7 +795,6 @@ function applyOptions() {
   BUILDING_SATURATION.value = options.buildingSat;
   BRUSHWORK.value = THREE.MathUtils.clamp(options.brushwork, 0, 1);
   city.setTone(options.buildingLight, options.buildingTint);
-  picture.edges.enabled = options.edges;
   city.setEdges(options.edges, options.edgeReach);
   city.setPainted(options.paintedWalls);
   city.paint.gardens.value = options.gardens;
@@ -844,6 +876,12 @@ let mouseLook: HTMLInputElement;
 
   const view = panel.section('Camera', false);
   mouseLook = panel.toggle(view, { label: 'Mouse look', tip: 'Look around without dragging. Esc releases the pointer.', value: cam.free, set: mouseMode });
+  panel.toggle(view, { label: 'Steer with camera', tip: 'In flight, use the mouse or right stick to bank, dive or flare. Turn off to look around freely.', value: options.steerWithCamera, set: (on) => {
+    options.steerWithCamera = flightLook.steering = on;
+    flightLook.reset();
+    hudClock = 1;
+    applyOptions();
+  } });
   panel.number(view, { label: 'Field of view', tip: 'How wide the camera sees, top to bottom (degrees). It widens with speed in flight, from this.', value: options.fov, min: 45, max: 90, step: 1, reset: 62, format: (v) => `${Math.round(v)}°`, set: (v) => { options.fov = v; applyOptions(); } });
   panel.toggle(view, { label: 'Screen shake', tip: 'The picture shakes a little with speed (from about 100 km/h, building to its strongest by 460). Never in motion sickness mode.', value: options.shake, set: (v) => { options.shake = v; applyOptions(); } });
   panel.toggle(view, { label: 'Motion sickness mode', tip: 'The flight camera locked to her, roll and all (off: it follows her path and stays level where it can)', value: options.sick, set: (v) => { options.sick = v; applyOptions(); } });
@@ -1106,7 +1144,6 @@ canvas.addEventListener('pointerdown', (e) => {
 function endDrag() { pointerHeld = false; }
 canvas.addEventListener('pointerup', endDrag);
 canvas.addEventListener('lostpointercapture', endDrag);
-window.addEventListener('blur', endDrag);
 
 // Pointer lock allows unlimited turns. The drag handler still works if the browser declines it.
 function syncPointerLock() {
@@ -1118,6 +1155,7 @@ function syncPointerLock() {
 function fullscreenChanged() {
   endDrag();
   syncPointerLock();
+  updatePauseHint();
   hudClock = 1;
 }
 document.addEventListener('fullscreenchange', fullscreenChanged);
@@ -1139,9 +1177,8 @@ canvas.addEventListener('pointermove', (e) => {
 });
 canvas.addEventListener('wheel', (e) => { usePadHints(false); zoomBy(e.deltaY * 0.001); e.preventDefault(); }, { passive: false });
 function lookAround(dx: number, dy: number) {
-  if (flyer.mode === 'flying') { cam.offYaw -= dx; cam.offPitch += dy; }
+  if (flyer.mode === 'flying') flightLook.move(dx, dy);
   else { cam.yaw -= dx; cam.pitch += dy; }
-  cam.lastDrag = clock;
 }
 function zoomBy(delta: number) {
   cam.zoom = Math.min(4, Math.max(0.4, cam.zoom * Math.exp(delta)));
@@ -1177,19 +1214,22 @@ function placeCamera(dt: number) {
   const k = (rate: number) => 1 - Math.exp(-rate * gentle * dt);
   const at = flyer.renderPos ?? flyer.pos;
   // (What changes between on foot and flying is eased across, not switched: where it looks on her, and how closely it follows.)
-  eased.lift += ((flying ? 0.6 : 0.55) - eased.lift) * k(3);
+  eased.lift += ((flying ? 0.6 : 0.55 - CROUCH_DROP * flyer.crouch) - eased.lift) * k(3);
   eased.follow += ((flying ? 12 : 20) - eased.follow) * k(3);
   eased.dist += ((flying ? 4.2 : 4.5) * cam.zoom - eased.dist) * k(2);
   let target: THREE.Vector3, look: THREE.Vector3;
   if (flying) {
+    // With camera steering, centre the resting view on her actual glide.
+    // Free look and the nose-mounted view keep their usual downward tilt.
+    const above = flightLook.steering && cam.mode === 'path' ? 0 : CAMERA_ABOVE;
     // Flying, the camera has a frame of its own (a turn in space, not a compass heading and a pitch about the
     // upright), so there's no pole for it to flip at when she points straight up or goes over the top.
     // (Picked up from wherever it's looking as she takes off.)
     // (Exactly: its frame is set so that, with the tilt it's about to have put on it, the view is the one it has now.
     // And it starts turning from rest, coming up to its full rate over a second: no lurch as she takes off.)
     if (!eased.hers) {
-      cam.offYaw = 0; cam.offPitch = 0;
-      eased.q.copy(camera.quaternion).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), CAMERA_ABOVE));
+      flightLook.reset();
+      eased.q.copy(camera.quaternion).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), above));
       eased.hers = true; eased.since = 0;
     }
     eased.since += dt;
@@ -1222,11 +1262,13 @@ function placeCamera(dt: number) {
       }
       eased.q.normalize();
     }
-    // (In mouse mode the view stays where the mouse put it.)
-    if (!cam.dragging && !cam.free && clock - cam.lastDrag > 1) { cam.offYaw *= 1 - k(2); cam.offPitch *= 1 - k(2); }
-    const q = eased.q.clone()
-      .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), cam.offYaw))
-      .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -(CAMERA_ABOVE + cam.offPitch)));
+    flightLook.follow(eased.q, dt, cam.dragging || cam.free);
+    // Free look orbits her. When steering, leave the arm behind her and pan
+    // the view from the eye once its position has been resolved.
+    const q = eased.q.clone();
+    if (!flightLook.steering) q.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -flightLook.right));
+    const pitch = above + (flightLook.steering ? 0 : flightLook.down);
+    q.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -pitch));
     look = new THREE.Vector3(0, 0, -1).applyQuaternion(q);
     camera.up.set(0, 1, 0).applyQuaternion(q);
     target = new THREE.Vector3(at[0], at[1], at[2]).addScaledVector(new THREE.Vector3(0, 1, 0).applyQuaternion(eased.q), eased.lift);
@@ -1237,12 +1279,10 @@ function placeCamera(dt: number) {
       // Back on her feet (or falling without the suit): the camera goes back to turning about the upright, from where it's looking now.
       const now = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
       cam.yaw = Math.atan2(now.x, now.z); cam.pitch = Math.asin(Math.max(-1, Math.min(1, -now.y)));
-      cam.offYaw = 0; cam.offPitch = 0; eased.settle = 2;
+      flightLook.reset(); eased.settle = 2;
     }
-    cam.offYaw *= 1 - k(4); cam.offPitch *= 1 - k(4);
-    const yaw = cam.yaw + cam.offYaw;
-    const pitch = Math.max(-1.2, Math.min(1.4, cam.pitch + cam.offPitch));
     cam.pitch = Math.max(-1.2, Math.min(1.4, cam.pitch));
+    const { yaw, pitch } = cam;
     // (For a couple of seconds after a flight it comes back to looking a little down on her, from however the flight left it.)
     eased.settle = Math.max(0, eased.settle - dt);
     if (eased.settle > 0 && !cam.dragging) cam.pitch += (0.25 - cam.pitch) * k(3);
@@ -1268,6 +1308,7 @@ function placeCamera(dt: number) {
   if (flying) {
     camera.lookAt(target);
     camera.rotateZ(-eased.roll);
+    flightLook.aim(camera);
   } else {
     // (Whatever tilt the flight left it with is levelled off over a moment, not dropped.)
     const tilted = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion);
@@ -1293,7 +1334,7 @@ let hurtFlash = 0;
 const hud = { alt: $('alt'), spd: $('spd'), vs: $('vs'), glide: $('glide'), plat: $('plat'), state: $('state') };
 const help = $('help');
 // Only show actions that apply now. The target marker already prompts for a swoop.
-const onFoot = [['WASD', 'Move'], ['Shift', 'Sprint'], ['Space', 'Jump / climb'], ['F', 'Strike']] as const;
+const onFoot = [['WASD', 'Move'], ['Caps Lock', 'Toggle walk'], ['Shift', 'Sprint'], ['C', 'Toggle crouch'], ['Space', 'Jump / climb'], ['F', 'Strike']] as const;
 const hints = {
   keys: {
     ground: [...onFoot, ['Drag', 'Look'], ['Esc', 'Pause']],
@@ -1305,7 +1346,7 @@ const hints = {
     noclip: [['WASD', 'Move'], ['E/Q', 'Up / down'], ['Shift', 'Fast'], ['C', 'Slow']],
   },
   pad: {
-    ground: [['LS', 'Move'], ['RT/R2', 'Sprint'], ['A/×', 'Jump / climb'], ['X/□', 'Strike'], ['RS', 'Look'], ['Menu', 'Pause']],
+    ground: [['LS', 'Move'], ['RT/R2', 'Sprint'], ['B/○', 'Toggle crouch'], ['A/×', 'Jump / climb'], ['X/□', 'Strike'], ['RS', 'Look'], ['Menu', 'Pause']],
     air: [['A/×', 'Open wingsuit']],
     jump: [['X/□', 'Jump kick']],
     flying: [['LS', 'Dive / flare / bank'], ['RT/R2', 'Tuck'], ['LT/L2', 'Brake / land']],
@@ -1314,16 +1355,21 @@ const hints = {
   },
 } as const;
 let lastHints: readonly (readonly [string, string])[] | undefined;
+let lastLookKey = '', lastSteering = false;
 function updateHelp() {
   const mode = flyer.noclip ? 'noclip' : flyer.mode;
   const current = flyer.canJumpKick ? (padHints ? hints.pad.jump : hints.keys.jump)
     : mode === 'air' && !flyer.canOpenSuit ? undefined
     : padHints ? hints.pad[mode]
     : mode === 'ground' && cam.free ? hints.keys.mouse : hints.keys[mode];
-  if (current === lastHints) return;
+  const lookKey = mode === 'flying' ? (padHints ? 'RS' : cam.free ? 'Mouse' : 'Drag') : '';
+  if (current === lastHints && lookKey === lastLookKey && flightLook.steering === lastSteering) return;
   lastHints = current;
+  lastLookKey = lookKey;
+  lastSteering = flightLook.steering;
   if (!current) { help.replaceChildren(); return; }
-  help.replaceChildren(...current.map(([key, action]) => {
+  const items = lookKey ? [[lookKey, flightLook.steering ? 'Steer' : 'Look'], ...current] : current;
+  help.replaceChildren(...items.map(([key, action]) => {
     const item = document.createElement('span'), cap = document.createElement('kbd');
     cap.textContent = key;
     item.append(cap, action);
@@ -1386,7 +1432,10 @@ function hudNumbers(v: readonly number[], hs: number) {
 function stateText() {
   if (flyer.noclip) return 'Noclip';
   if (flyer.climb) return 'Climbing';
-  if (flyer.mode === 'ground') return 'On foot';
+  if (flyer.mode === 'ground') {
+    if (flyer.crouch > 0.5) return 'Sneaking';
+    return walkToggled && !padHints && !keys.has('ShiftLeft') && !keys.has('ShiftRight') ? 'Walking' : 'On foot';
+  }
   if (flyer.mode === 'crashed') return 'Out cold…';
   if (flyer.mode === 'air') return 'In the air';
   if (flyer.landingWarning && flyer.landIn < 2 && flyer.landHeight < LAND_FROM && flyer.vel[1] < 0) {
@@ -1497,7 +1546,10 @@ function listen() {
   const st = nessa.state, feet = nessa.feet;
   if (mode === 'ground' && !flyer.busy && st.speed > 0.4 && st.jump + st.fall < 0.3) {
     const lower = feet < -0.008 ? 'L' : feet > 0.008 ? 'R' : heard.foot;
-    if (heard.foot && lower !== heard.foot) sound.play('step', 0.45 + 0.55 * Math.min(1, st.speed / 7), { rate: 0.95 + Math.min(0.12, st.speed * 0.015) });
+    if (heard.foot && lower !== heard.foot) {
+      const gain = (0.45 + 0.55 * Math.min(1, st.speed / 7)) * (1 - 0.65 * flyer.crouch);
+      sound.play('step', gain, { rate: 0.95 + Math.min(0.12, st.speed * 0.015) });
+    }
     heard.foot = lower;
   } else heard.foot = '';
   // (Each strike of her combo as it starts.)
@@ -1583,7 +1635,7 @@ function frame(now: number) {
   const seconds = Math.min(0.1, (now - last) / 1000);
   if (hitStop > 0) hitStop = Math.max(0, hitStop - seconds);
   const pad = readController(seconds);
-  const held = heldControls(keys, pad);
+  const held = heldControls(keys, pad, { walk: walkToggled, noclip: flyer.noclip });
   const pace = 1 - (1 - HIT_STOP_PACE) * THREE.MathUtils.smoothstep(hitStop, 0, hitStopLength);
   const dt = paused || waitingForCity ? 0 : seconds * timeScale.value * pace;
   last = now;
@@ -1598,6 +1650,7 @@ function frame(now: number) {
   acc += dt;
   while (acc >= STEP) {
     const c = controls(held);
+    if (flyer.mode === 'flying' && !flyer.execution) flightLook.steer(c, flyer);
     if (interactPressed && roofProps) {
       const hp = flyer.health;
       if (roofProps.sites.open(flyer, clock)) {
@@ -1621,7 +1674,14 @@ function frame(now: number) {
     }
     const hop = flyer.execution;
     if (hop?.phase === 'swoop' && hop.plant && hop.t < hop.lead && hop.t + STEP >= hop.lead) chainJump();
+    const approach = flyer.attack?.aim;
+    const travel = approach?.travel ?? 0;
     flyer.step(c, STEP, gunnerBodies.ragdolls);
+    // Throw dust once as the rear boot pushes off, only if she really moved.
+    if (approach && approach.gap >= 1 && travel < 0.16 && approach.travel >= 0.16) {
+      const [x, y, z] = flyer.prevPos;
+      effects.lungeDust([x, y - flyer.hip + 0.035, z], flyer.vel);
+    }
     // (Cut short, knocked out of the sky on the way: the gunner's let go.)
     if (executing && !flyer.execution) { if (executing.down === 0) gunners.unpin(executing); executing = null; }
     // (What her ragdoll hit in that step, heard after the steps: see collisions.)
@@ -1688,7 +1748,7 @@ function frame(now: number) {
     if (flyer.mode !== 'crashed') nearMisses();
     // And they're solid: on her feet she's stopped by one (walked round, not through); flying into one knocks her down.
     if (flyer.mode !== 'crashed' && !flyer.execution && !flyer.climb) {
-      const inWay = gunners.touching(flyer.pos, 0.35, flyer.pos[1] - flyer.hip, HERO_HEIGHT);
+      const inWay = gunners.touching(flyer.pos, 0.35, flyer.pos[1] - flyer.hip, flyer.height);
       if (inWay && flyer.mode === 'flying') flyer.knock('Flew into a gunner');
       else if (inWay) { flyer.pos[0] += inWay.push[0]; flyer.pos[2] += inWay.push[1]; }
     }
@@ -1733,8 +1793,10 @@ function frame(now: number) {
   const shaking = shakeOn(dt);
   // Cull against this frame's view, including any camera shake.
   camera.updateMatrixWorld();
+  fish.update(clock, camera, rp, flyer.vel);
   city.wind.value = clock;
   if (city.update(camera.position, options.draw, dt || 1 / 60, options.detail, camera, sun.castShadow ? SHADOW_REACH : 0)) picture.shadowsStale = true;
+  picture.edges.enabled = city.hasEdges;
   // (The buildings' edge lines bright red on the screen, whatever the exposure: solved back through the tone curve.)
   city.setEdgeColour(picture.screenColour(EDGE_RED, edgeScene));
   // (The clouds' bounce light the colour picked, on the screen, whatever the exposure.)
@@ -1745,6 +1807,7 @@ function frame(now: number) {
   if (shaking) camera.quaternion.copy(shake.saved);
   requestAnimationFrame(frame);
 }
+if (document.hidden) setPaused(true);
 requestAnimationFrame(frame);
 
 // For poking at in the console.

@@ -62,6 +62,17 @@ describe('controller input', () => {
     expect(heldControls(held)).toMatchObject({ moveRight: -1, shift: false, brake: true });
   });
 
+  it('takes one crouch tap per B press and keeps slow noclip independent of walk', () => {
+    const pads = new Gamepads(), p = pad([], 1);
+    expect(pads.poll([p])).toMatchObject({ crouch: true, sink: true });
+    expect(pads.poll([p])).toMatchObject({ crouch: false, sink: true });
+    const c = new Set(['KeyC']);
+    expect(heldControls(c).walk).toBe(false);
+    expect(heldControls(c, undefined, { noclip: true }).walk).toBe(true);
+    expect(heldControls(new Set(), undefined, { walk: true, noclip: true }).walk).toBe(false);
+    expect(heldControls(new Set(), undefined, { walk: true }).walk).toBe(true);
+  });
+
   it('scales pace on foot and in noclip while keeping keyboard diagonals at running speed', () => {
     const f = new Flyer({ ...empty, spawn: { pos: [0, 0, 0], yaw: 0 } });
     run(f, 1, controls(pad([0, -0.58])));

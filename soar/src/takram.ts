@@ -670,6 +670,19 @@ export class Picture {
 
   /** Draws the frame (in place of renderer.render(scene, camera)). */
   render(dt: number) {
+    // The atlas, world, pencil and wisps all use the same pose. Three
+    // otherwise walks the whole hierarchy (including every bone) per pass.
+    const scene = this.scene, auto = scene.matrixWorldAutoUpdate;
+    if (auto) scene.updateMatrixWorld();
+    scene.matrixWorldAutoUpdate = false;
+    try {
+      this.drawFrame(dt);
+    } finally {
+      scene.matrixWorldAutoUpdate = auto;
+    }
+  }
+
+  private drawFrame(dt: number) {
     const r = this.renderer;
     if (r.shadowMap.enabled) { r.shadowMap.autoUpdate = false; r.shadowMap.needsUpdate = this.shadowsStale; this.shadowsStale = !this.shadowsKept; }
     // Moving figures have their own depth pass, separate from the cached city.
@@ -686,6 +699,9 @@ export class Picture {
       if (o instanceof THREE.Group || o instanceof THREE.Mesh) o.renderOrder = 1;
       if (!(o instanceof THREE.Mesh)) return;
       for (const material of Array.isArray(o.material) ? o.material : [o.material]) {
+        // Preserve the shawl's two-sided coverage and any cutouts when
+        // replacing solid front faces with the atlas depth material.
+        if (material.side !== THREE.FrontSide || material.alphaTest || material.transparent) material.allowOverride = false;
         material.stencilWrite = true;
         material.stencilRef = PLAYER_STENCIL;
         material.stencilZPass = THREE.ReplaceStencilOp;

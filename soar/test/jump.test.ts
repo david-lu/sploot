@@ -1,4 +1,4 @@
-import { Vector3 } from 'three';
+import { Raycaster, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
 import { Flyer } from '../src/flight';
 import { useCharacter } from './character';
@@ -7,17 +7,17 @@ import { DT, empty, keys } from './helpers';
 const nessa = useCharacter();
 const joint = (name: string) => nessa.root.getObjectByName(name)!.getWorldPosition(new Vector3());
 
-function approach(gait: 'walk' | 'run' | 'sprint', phase: number, fps: number) {
+function approach(gait: 'idle' | 'walk' | 'run' | 'sprint', phase: number, fps: number) {
   const f = new Flyer({ ...empty, spawn: { pos: [0, 0, 0], yaw: 0 } });
   f.hip = nessa.hipHeight;
   f.respawn();
   f.walkSpeed = nessa.pace.walk;
   f.runSpeed = nessa.pace.run;
   f.sprintSpeed = nessa.pace.sprint;
-  f.vel[2] = nessa.state.speed = nessa.pace[gait];
+  f.vel[2] = nessa.state.speed = gait === 'idle' ? 0 : nessa.pace[gait];
   const advance = (jump = false) => {
     for (let i = 0; i < 120 / fps; i++) {
-      const moving = f.mode !== 'flying';
+      const moving = gait !== 'idle' && f.mode !== 'flying';
       f.step(keys({ forward: moving, shift: moving && gait === 'sprint', walk: gait === 'walk', jump: jump && i === 0 }), DT);
     }
     nessa.update(f, 1 / fps);
@@ -27,6 +27,25 @@ function approach(gait: 'walk' | 'run' | 'sprint', phase: number, fps: number) {
   advance();
   return { f, advance };
 }
+
+it('keeps both hands below the shoulders and the shawl over the upper arms through a standing jump', () => {
+  const { f, advance } = approach('idle', 0, 60);
+  const ray = new Raycaster(), up = new Vector3(0, 1, 0);
+  advance(true);
+  expect(f.mode).toBe('air');
+  for (let i = 0; i < 75; i++) {
+    nessa.wings.updateMatrixWorld();
+    for (const side of ['L', 'R']) {
+      const shoulder = joint('upperArm' + side);
+      expect(joint('hand' + side).y).toBeLessThan(shoulder.y);
+      ray.set(shoulder.lerp(joint('lowerArm' + side), 0.3), up);
+      const [cover] = ray.intersectObject(nessa.wings);
+      expect(cover?.distance).toBeGreaterThan(0.045);
+    }
+    advance();
+  }
+  expect(f.mode).toBe('ground');
+});
 
 describe('running jumps', () => {
   it.each([

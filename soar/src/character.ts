@@ -29,7 +29,7 @@ import { Dynamics } from '../../monet/src/dynamics';
 import { loadGltf } from '../../monet/src/gltf';
 import { IGLESIAS_BONES, retargetClips, type ClipPick } from '../../monet/src/retarget';
 import { Pose, blendPoses, sampleClip, worldMatrices, type Clip, type Joint, type Quat } from '../../monet/src/rig';
-import { FLIGHT_CONTACT, EXECUTE_FOLD_TIME, LANDING_TIME, AERIAL_ATTACKS, ATTACKS, type AirPose, type Flyer, type GroundAim } from './flight';
+import { FLIGHT_CONTACT, EXECUTE_FOLD_TIME, LANDING_TIME, AERIAL_ATTACKS, ATTACKS, type AirPose, type Flyer, type GroundStep } from './flight';
 
 import { strikeClips, STRIKE_CONTACT, REBOUND_TOUCH } from './airKicks';
 import { getUpClips } from './getup';
@@ -94,7 +94,7 @@ export class Character {
   private world = new Float32Array(0);
   /** Model units: the figure's height, the feet's and hips' rest heights; the scale to metres. */
   private unit = { height: 1, foot: 0, hips: 0, scale: 1 };
-  private stride = { walk: 1, run: 2, sprint: 3 };
+  private stride = { sneak: 0.8, walk: 1, run: 2, sprint: 3 };
   private jumpMarks: { rise: number; top: number; touch: number } | null = null;
   private landAt = 0;
   private landDip = 0;
@@ -112,6 +112,8 @@ export class Character {
   private readonly v3 = new THREE.Vector3();
   private readonly s3 = new THREE.Vector3();
   private idleTime = 0;
+  private crouchBlend = 0;
+  private rightFootForward = false;
   private airTime = 0;
   private airT = 0;
   private riseSpeed = 0;
@@ -193,11 +195,16 @@ export class Character {
     for (const c of air) this.clips[c.name] = c;
     this.airRef = sampleClip(this.clips.airIdle!, 0, J, new Pose(J.length));
     // More of Kevin Iglesias's moves, if they're there (public/animations/moves.glb, baked from his Human Basic
-    // Motions and Human Melee Animations packs): a landing roll,
+    // Motions and Human Melee Animations packs): crouched idle and walk, a landing roll,
     // her punches, spinning kick and flinch. The front kick is keyed on her own rig.
     if (movesUrl) {
       try {
-        const moves = retargetClips(await loadGltf(movesUrl), target, ['roll', 'punch1', 'punch2', 'punch3', 'kick2', 'hit'].map((n) => ({ name: n, from: n, once: true })), IGLESIAS_BONES, 0.4);
+        const moves = retargetClips(await loadGltf(movesUrl), target, [
+          // Lift her hips a little while the leg solver holds each foot in place.
+          { name: 'crouch', from: 'crouch', straighten: 0.14 },
+          { name: 'sneak', from: 'sneak', straighten: 0.14, gait: true, arms: 0.2 },
+          ...['roll', 'punch1', 'punch2', 'punch3', 'kick2', 'hit'].map((n) => ({ name: n, from: n, once: true })),
+        ], IGLESIAS_BONES, 0.4);
         if (moves) for (const c of moves) this.clips[c.name] = c;
       } catch { /* (none: she does without) */ }
     }
@@ -272,6 +279,7 @@ export class Character {
 
     // What the clips are like: their strides, the jump's moments, where the landing touches down.
     this.stride.walk = this.measureStride(this.clips.walk!) ?? 0.8;
+    if (this.clips.sneak) this.stride.sneak = this.measureStride(this.clips.sneak) ?? this.stride.walk;
     this.stride.run = this.measureStride(this.clips.run!) ?? 1.5;
     this.pace.walk = (this.stride.walk * HEIGHT) / this.clips.walk!.duration;
     this.pace.run = (this.stride.run * HEIGHT) / this.clips.run!.duration;
@@ -348,22 +356,41 @@ export class Character {
     }
 
     // (A landing's skid at flying speed: the legs no faster than a sprint.)
-    // The attack has its own stride. Feeding its burst of speed into ordinary
+    // The auto-lunge has its own stride. Feeding its burst of speed into ordinary
     // locomotion would play a second run underneath it and lift the planted foot.
-    const aiming = f.attack?.landed ? undefined : f.attack?.aim;
+    const aiming = f.attack?.landed ? undefined : f.attack?.aim ?? f.attack?.step;
+    const opener = f.mode === 'ground' && f.attack?.index === 0 ? f.attack : null;
     // Keep running under the leap so the launch and first step share her momentum.
     const backingOff = f.sinceExecution < 0.3 && f.vel[0] * Math.sin(f.yaw) + f.vel[2] * Math.cos(f.yaw) < 0;
     const gait = f.mode === 'ground' && !aiming && !backingOff ? 1 : inAir ? this.leapAmount * (1 - st.suit) : 0;
-    const target = Math.min(hs, pc.sprint * 1.7) * gait;
+    const at = f.renderPos ?? f.pos;
+    // Collision can stop her short of the requested stride, especially
+    // when she follows a hit into a target that is still on its feet.
+    const groundSpeed = opener && dt > 0 ? Math.hypot(at[0] - this.root.position.x, at[2] - this.root.position.z) / dt : hs;
+    const target = Math.min(hs, groundSpeed, pc.sprint * 1.7) * gait;
+    // From a standstill, push off the rear foot so the opposite foot
+    // supports the striking arm at contact. Keep an existing run in phase.
+    if (opener && !opener.aim && !opener.step && st.speed < 0.1 && target > 0.3) {
+      const burst = smooth01((hs - pc.walk) / (pc.run - pc.walk));
+      st.phase = (opener.leftLead ? 0.24 : 0.7) - 0.16 * burst;
+    }
     if (firstStep) st.speed = target;
-    else st.speed += (target - st.speed) * (1 - Math.exp(-dt * 10));
+    else st.speed += (target - st.speed) * (1 - Math.exp(-dt * (opener ? 22 : 10)));
     const w = Math.min(st.speed / pc.walk, 1);
     const r = clamp((st.speed - pc.walk) / (pc.run - pc.walk));
     const sp = clamp((st.speed - pc.run) / (pc.sprint - pc.run));
     st.idle = 1 - w; st.walk = w * (1 - r); st.run = w * r * (1 - sp); st.sprint = w * r * sp;
     const run = st.run + st.sprint;
     const stride = w > 1e-3 ? ((this.stride.walk * st.walk + this.stride.run * st.run + this.stride.sprint * st.sprint) / w) * HEIGHT : this.stride.walk * HEIGHT;
-    st.phase = (st.phase + (st.speed * dt) / stride) % 1;
+    // Match the step to travel even during the initial push and braking.
+    const rate = (opener ? target : st.speed) / stride;
+    // Keep a brief extension into jumps and strikes even when the simulation
+    // must raise the collision shape immediately.
+    this.crouchBlend = Math.max(f.crouch, this.crouchBlend - dt / 0.12);
+    const low = smooth01(this.crouchBlend);
+    st.phase = (st.phase + THREE.MathUtils.lerp(rate, hs / (this.stride.sneak * HEIGHT), low) * dt) % 1;
+    // Only line up the recovery step once the lunge has taken both legs.
+    if (opener && aiming && aiming.elapsed >= aiming.plantAt) st.phase = aiming.lead === 'L' ? 0.96 : 0.46;
     // Match the planted foot before sampling the first grounded frame.
     if (runningOut) {
       // Advance the supporting leg and the sprint underneath it by the same distance.
@@ -384,6 +411,27 @@ export class Character {
     sampleClip(C.run!, st.phase * C.run!.duration, J, P.run);
     sampleClip(C.sprint!, st.phase * C.sprint!.duration, J, P.sprint);
     blendPoses(P.ground, [[P.idle, st.idle], [P.walk, st.walk], [P.run, st.run], [P.sprint, st.sprint]]);
+    if (low > 0 && C.crouch && C.sneak) {
+      // Settle on the foot that's already forward. Start the next stride
+      // from the same stance instead of crossing both legs on the spot.
+      const step = smooth01(st.speed / 0.85);
+      if (step === 1) this.rightFootForward = st.phase > 0.25 && st.phase < 0.75;
+      if (st.speed < 0.06 && !opener) st.phase = this.rightFootForward ? 0.5 : 0;
+      sampleClip(C.crouch, this.idleTime, J, P.idle);
+      if (this.rightFootForward) this.mirrorPose(P.idle);
+      sampleClip(C.sneak, st.phase * C.sneak.duration, J, P.walk);
+      blendPoses(P.tmp, [[P.ground, 1 - low], [P.idle, low * (1 - step)], [P.walk, low * step]]);
+      P.ground.copy(P.tmp);
+      // Fold forward through her back. The walk already leans farther than the idle.
+      const lean = (0.23 - 0.05 * step) * low;
+      this.turnInBody(P.ground, 'spine', euler(0.65 * lean, 0, 0));
+      this.turnInBody(P.ground, 'chest', euler(0.35 * lean, 0, 0));
+      // Keep her gaze ahead and her arms hanging loosely under her shoulders.
+      const counter = euler(-0.85 * lean, 0, 0);
+      this.turnInBody(P.ground, 'neck', counter);
+      this.turnInBody(P.ground, 'upperArmL', counter);
+      this.turnInBody(P.ground, 'upperArmR', counter);
+    }
 
     // --- In the air, and landing.
     if (inAir) {
@@ -427,6 +475,15 @@ export class Character {
     st.fall = airW * falling;
     st.jump = airW - st.fall;
     sampleClip(C.jump!, J0 ? this.airT : 0, J, P.jump, false);
+    // Ease the shoulders and elbows down after the apex so the shawl stays over both arms.
+    if (J0 && st.jump > 1e-3 && this.airT > J0.top) {
+      const lower = 0.58 * smooth01((this.airT - J0.top) / (J0.touch - J0.top));
+      const q = new THREE.Quaternion(), rest = new THREE.Quaternion();
+      for (const name of ['shoulderL', 'shoulderR', 'upperArmL', 'upperArmR']) {
+        const i = this.index.get(name)! * 4;
+        q.fromArray(P.jump.r, i).slerp(rest.fromArray(P.idle.r, i), lower).toArray(P.jump.r, i);
+      }
+    }
     if (inAir) this.airClock += dt;
     sampleClip(C.fall!, this.time, J, P.fall);
     blendPoses(P.air, [[P.jump, 1 - falling], [P.fall, falling]]);
@@ -554,6 +611,10 @@ export class Character {
     // floor and she looks to float as she settles into the idle (her legs
     // brake a stop, not her whole body).
     this.lean += ((Math.max(-0.02, Math.min(0.08, accel * 0.03)) - 0.15 * st.brake) * (1 - airW) - this.lean) * (1 - Math.exp(-dt * 6));
+    // The strike leans from the waist. A leftover tilt from running would
+    // tip the whole stance backwards and lift the outstretched boot.
+    const plantWeight = opener?.advancing && opener.aim
+      ? smooth01(opener.aim.elapsed / opener.aim.plantAt) * (1 - smooth01((opener.time - ATTACKS[opener.move].hits) / 0.16)) : 0;
     if (!folding) {
       this.lay += ((flying ? sw : 0) - this.lay) * (1 - Math.exp(-(flying ? 14 : 6) * dt));
       // Start tipping as the arms spread. The root already trails its target,
@@ -561,7 +622,7 @@ export class Character {
       if (flying && !f.recover) this.lay = THREE.MathUtils.lerp(this.lay, smooth01(this.opening), this.leap);
     }
     const upright = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), f.yaw)
-      .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), this.lean));
+      .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), this.lean * (1 - plantWeight)));
     const fwd = new THREE.Vector3(...f.bodyForward);
     const z = new THREE.Vector3(...f.bodyUp).negate(); // her front faces the ground
     const xa = new THREE.Vector3().crossVectors(fwd, z).normalize();
@@ -574,6 +635,7 @@ export class Character {
     // The simulation already eases the turn. Finish it with the step so her
     // shoulders don't keep swinging past the target after she plants.
     if (aiming) this.bodyQ.slerp(upright, smooth01(aiming.elapsed / 0.12));
+    else if (opener?.advancing && !opener.landed) this.bodyQ.slerp(upright, smooth01(opener.time / 0.16));
     if (f.jumpKick) this.bodyQ.slerp(upright, smooth01(f.jumpKick.time / f.jumpKick.hits));
     if (f.climb) this.bodyQ.slerp(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), f.climb.yaw), st.climb);
     this.lastMode = f.mode;
@@ -597,7 +659,6 @@ export class Character {
       }
     }
     // (Her hips are at the root; standing, the flyer's hips are HIP_HEIGHT over the floor, hers hipHeight.)
-    const at = f.renderPos ?? f.pos;
     if (move.weight > 0 && move.kind !== 'getup') {
       const facing = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), f.yaw);
       this.root.quaternion.slerp(facing, move.weight);
@@ -608,7 +669,13 @@ export class Character {
     let y = at[1] - ground * (1 - st.climb);
     if (f.attack && f.mode === 'ground' && !f.busy) {
       const attack = ATTACKS[f.attack.move], since = f.attack.time - attack.hits;
-      if (attack.clip === 'punch3' && this.clips.punch3) {
+      if (opener && hs > 0) {
+        // Follow the toe as the heel rolls up. Leave room for the brief
+        // flight of a sprint instead of pulling the hips down mid-stride.
+        const floor = at[1] - f.hip - this.lowest(this.root.quaternion);
+        const weight = smooth01((opener.aim?.elapsed ?? opener.time) / 0.08) * smooth01((attack.time - opener.time) / 0.1);
+        y = THREE.MathUtils.lerp(y, Math.max(floor, y - 0.045), weight * smooth01(hs / 0.9));
+      } else if (attack.clip === 'punch3' && this.clips.punch3) {
         // In the uppercut both feet leave the roof. Carry the hips through
         // the turn on one arc until the descending boot takes the weight.
         const lift = 0.16 - 13.5 * (since - 0.135) ** 2;
@@ -645,6 +712,9 @@ export class Character {
     } else if (catchWeight && f.mode === 'ground' && !f.attack) {
       // Carry the pelvis down with the landing knee while the boot stays put.
       y = THREE.MathUtils.lerp(y, at[1] - f.hip - this.lowest(this.root.quaternion), catchWeight);
+    } else if (f.crouch > 0) {
+      // As the heel rolls up, the ball of the foot takes the weight.
+      y = THREE.MathUtils.lerp(y, at[1] - f.hip - this.lowest(this.root.quaternion), low);
     } else if (st.leap > 1e-3 && !f.execution && !f.jumpKick && !flying) {
       // Follow the sole through compression, then let the run lift her off it.
       const contact = landingStride ? landingStride * (1 - smooth01((f.modeTime - 0.06) / 0.07))
@@ -800,6 +870,7 @@ export class Character {
     const P = this.P, J = this.J;
     const move = AERIAL_ATTACKS[action.move];
     const elapsed = air?.t ?? ground?.aim?.elapsed ?? action.time;
+    const lunge = ground?.advancing && (move.clip === 'punch1' || move.clip === 'punch2' || move.clip === 'elbow');
     const previous = air?.phase === 'rebound' ? undefined : action.previous;
     // Give the front kick time to gather over one foot. Finish the spin's
     // blend before the hips turn past the other pose's opposite heading.
@@ -809,7 +880,8 @@ export class Character {
     // Let the support foot lift for the reset step before blending into idle.
     const release = (strike: typeof move, t: number) => smooth01((strike.time - t) / (strike.clip === 'kick1' ? 0.12 : 0.2));
     // Finish blending before the spin crosses the opposite heading, even on a late press.
-    const entry = previous ? mix : air ? smooth01(f.kick) : smooth01(elapsed / (jump ? Math.min(0.085, jump.hits * 0.28) : 0.14));
+    const entryTime = jump ? Math.min(0.085, jump.hits * 0.28) : lunge ? 0.09 : 0.14;
+    const entry = previous ? mix : air ? smooth01(f.kick) : smooth01(elapsed / entryTime);
     let incoming = ground ? entry * release(move, action.time) : entry;
     let time = air ? f.executionTime : action.time;
     if (jump) {
@@ -838,14 +910,14 @@ export class Character {
       const u = t < m.hits ? t / m.hits : (m.time - t) / (m.time - m.hits);
       return t / m.time + (m.air.contact - m.hits / m.time) * smooth01(u);
     };
-    const sample = (out: Pose, m: typeof move, t: number, variant: AirPose | { mirrored: boolean }) => {
+    const sample = (out: Pose, m: typeof move, t: number, variant: AirPose | { mirrored: boolean; advancing?: boolean }) => {
       const flight = 'knee' in variant ? variant : undefined;
       const offset = t - (!flight && 'hits' in m ? m.hits : m.air.contact * m.time);
-      const authored: Partial<Record<typeof m.clip, Clip>> = flight || m.clip === 'jumpKick' ? this.strikes.air : this.strikes.ground;
-      // Both ground straights use the same planted step. Preserve the
-      // original airborne punches and their separate contact timings.
+      // Sample each side of the crossfade in the stance chosen on its own press.
+      const stance = 'advancing' in variant && !variant.advancing ? this.strikes.planted : this.strikes.ground;
+      const authored: Partial<Record<typeof m.clip, Clip>> = flight || m.clip === 'jumpKick' ? this.strikes.air : stance;
       const cross = !flight && (m.clip === 'punch1' || m.clip === 'punch2');
-      const custom = cross ? this.strikes.ground.cross : flight?.dropkick ? this.strikes.dropkick : authored[m.clip];
+      const custom = cross ? stance.cross : flight?.dropkick ? this.strikes.dropkick : authored[m.clip];
       if (custom) {
         sampleClip(custom, STRIKE_CONTACT + offset, J, out, false);
       } else {
@@ -859,10 +931,13 @@ export class Character {
       return true;
     };
     if (!sample(P.key, move, time, action)) return;
+    const strideWeight = smooth01(this.state.speed / 0.9);
     let outgoing = 0;
     if (previous && mix < 1) {
       const old = AERIAL_ATTACKS[previous.move];
       if (sample(P.from, old, previous.time + elapsed, previous)) {
+        // Carry the moving legs through the crossfade into a queued hit.
+        if ('index' in previous && previous.index === 0 && previous.advancing) this.strideLegs(P.from, P.ground, strideWeight);
         outgoing = (1 - mix) * (air?.previous ? smooth01(air.previous.weight) : release(old, previous.time));
       }
     }
@@ -898,24 +973,55 @@ export class Character {
         }
       }
     }
-    if (ground?.aim) this.lungeLegs(P.strike, ground.aim);
+    const step = ground?.advancing ? ground.aim ?? ground.step : undefined;
+    if (step && !ground?.landed) this.lungeLegs(P.strike, step, !!lunge);
+    else if (ground?.advancing && ground.index === 0) {
+      // Walk through a free swing, or step out of the auto-lunge once the
+      // hit has landed. At rest the strike keeps its own planted stance.
+      const follow = step ? smooth01((time - ATTACKS[ground.move].hits - 0.04) / 0.12) : 1;
+      this.strideLegs(P.strike, P.ground, follow * strideWeight);
+    }
     P.out.copy(P.strike);
   }
 
   /** Play a separate lower-body stride under the windup. Work backwards from
    * the leading foot's touchdown, then hand both legs to the authored strike
    * so the support leg can pivot and the kicking leg can leave the ground. */
-  private lungeLegs(p: Pose, aim: GroundAim) {
+  private lungeLegs(p: Pose, aim: GroundStep, lunge: boolean) {
     const until = aim.plantAt - aim.elapsed;
-    const weight = smooth01(aim.elapsed / 0.085) * smooth01((until + 0.065) / 0.12)
-      * smooth01((aim.travel + aim.remaining) / 0.55);
+    // A compact step stays in guard. Lift the incoming foot through the
+    // crossfade even when there is only room to change the supporting leg.
+    const run = smooth01((aim.travel + aim.remaining - 0.4) / 0.45);
+    if (until > 0 && run < 1) {
+      const bend = 0.26 * (1 - run) * Math.sin(Math.PI * aim.elapsed / aim.plantAt) ** 2;
+      this.turnInBody(p, 'upperLeg' + aim.lead, euler(-bend, 0, 0));
+      this.turnInBody(p, 'lowerLeg' + aim.lead, euler(2 * bend, 0, 0));
+      this.turnInBody(p, 'foot' + aim.lead, euler(-bend, 0, 0));
+    }
+    // A punch or elbow catches the entire stride on a deeply bent knee.
+    // Finish the reach as she brakes, before the strike carries her over it.
+    const release = lunge ? smooth01(until / 0.088) : smooth01((until + 0.055) / 0.11);
+    const weight = smooth01(aim.elapsed / 0.065) * release * run;
     if (!weight) return;
     const gait = aim.gap > 1.6 ? 'sprint' : 'run';
     const step = this.clips[gait]!, legs = this.P.tmp;
     const touchdown = (gait === 'sprint' ? 0.83 : 0.91) + (aim.lead === 'R' ? 0.5 : 0);
-    const phase = touchdown - aim.remaining / (this.stride[gait] * HEIGHT);
+    // Lengthen the drive and get the shoulders ahead of the hips. Release
+    // the lean into the planted pose so the hand still lands on its mark.
+    const drive = smooth01((aim.gap - 0.65) / 1.1);
+    const length = 1 + (lunge ? 0.48 : 0.2) * drive;
+    const phase = touchdown - aim.remaining / (this.stride[gait] * HEIGHT * length);
     sampleClip(step, (phase - Math.floor(phase)) * step.duration, this.J, legs);
+    this.strideLegs(p, legs, weight);
+    if (drive > 0) {
+      const lean = (lunge ? 0.23 : 0.36) * weight * drive;
+      this.turnInBody(p, 'spine', euler(lean, 0, 0));
+      this.turnInBody(p, 'neck', euler(-0.75 * lean, 0, 0));
+    }
+  }
 
+  private strideLegs(p: Pose, legs: Pose, weight: number) {
+    if (!weight) return;
     // Pass the pelvis to the stride, counter-rotating the spine so she can
     // still draw back the striking shoulder while her knees point forward.
     const hips = this.index.get('hips')!, spine = this.index.get('spine')! * 4;

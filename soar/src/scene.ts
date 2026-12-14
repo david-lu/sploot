@@ -44,7 +44,7 @@ export class WorldView {
   }
   /** The world's blocks as plain boxes (hidden once the buildings are drawn in their place: city.ts). */
   blocks!: THREE.InstancedMesh;
-  private beacons!: THREE.InstancedMesh;
+  private beacons?: THREE.InstancedMesh;
   private beaconOf: number[] = [];
   private landedShown = 0;
 
@@ -100,6 +100,7 @@ export class WorldView {
   /** Each sky platform: a yellow border on top, and a beacon over it (green once you've landed there). */
   private addPlatformMarks() {
     const plats = this.world.blocks.map((b, i) => ({ b, i })).filter(({ b }) => b.kind === 'platform');
+    if (!plats.length) return;
     const edges = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial({ color: 0xffd23a, emissive: 0x332200 }), plats.length * 4);
     edges.material.onBeforeCompile = surfaceShadows;
     edges.castShadow = edges.receiveShadow = true;
@@ -114,15 +115,16 @@ export class WorldView {
     });
     this.group.add(edges);
     const beam = new THREE.CylinderGeometry(1, 1, 1, 8, 1, true).translate(0, 0.5, 0);
-    this.beacons = new THREE.InstancedMesh(beam, new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.45, depthWrite: false, side: THREE.DoubleSide }), plats.length);
+    const beacons = new THREE.InstancedMesh(beam, new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.45, depthWrite: false, side: THREE.DoubleSide }), plats.length);
     plats.forEach(({ b, i }, k) => {
       this.beaconOf.push(i);
       const cx = (b.min[0] + b.max[0]) / 2, cz = (b.min[2] + b.max[2]) / 2;
-      this.beacons.setMatrixAt(k, m.makeScale(1.6, 140, 1.6).setPosition(cx, b.max[1], cz));
-      this.beacons.setColorAt(k, new THREE.Color(0xffd23a));
+      beacons.setMatrixAt(k, m.makeScale(1.6, 140, 1.6).setPosition(cx, b.max[1], cz));
+      beacons.setColorAt(k, new THREE.Color(0xffd23a));
     });
-    this.beacons.renderOrder = 2;
-    this.group.add(this.beacons);
+    this.beacons = beacons;
+    beacons.renderOrder = 2;
+    this.group.add(beacons);
   }
 
   setFlowTubes(on: boolean) { this.showTubes = on; }
@@ -143,10 +145,11 @@ export class WorldView {
 
   /** The beacons over platforms landed on, green. */
   markLanded(landed: Set<number>) {
-    if (landed.size === this.landedShown) return;
+    const beacons = this.beacons;
+    if (!beacons || landed.size === this.landedShown) return;
     this.landedShown = landed.size;
-    this.beaconOf.forEach((i, k) => this.beacons.setColorAt(k, new THREE.Color(landed.has(i) ? 0x5be37a : 0xffd23a)));
-    this.beacons.instanceColor!.needsUpdate = true;
+    this.beaconOf.forEach((i, k) => beacons.setColorAt(k, new THREE.Color(landed.has(i) ? 0x5be37a : 0xffd23a)));
+    beacons.instanceColor!.needsUpdate = true;
   }
 
   private addUpdrafts() {
@@ -155,6 +158,9 @@ export class WorldView {
       const path = wispGeometry(u);
       const levels = [path, ...WISP_LODS.map(({ step }) => coarserWisps(path, step))];
       const wisps = new THREE.Mesh(path, this.wispMat);
+      // The paths are in world space. A sphere around a tall column can
+      // include the camera even when its whole width lies out of view.
+      wisps.intersectsFrustum = frustum => frustum.intersectsBox(path.boundingBox!);
       wisps.renderOrder = 2;
       this.group.add(wisps);
       this.flows.push({ wisps, levels, level: 0 });
@@ -180,6 +186,7 @@ export class WorldView {
       // Build only the tubes that come into range while debugging. Reuse them across toggles.
       if (visible && this.showTubes && !flow.tube) {
         const tube = flow.tube = new THREE.Mesh(flowGeometry(flow.levels[0]), this.tubeMat);
+        tube.intersectsFrustum = wisps.intersectsFrustum;
         tube.layers.mask = wisps.layers.mask;
         tube.renderOrder = wisps.renderOrder;
         this.group.add(tube);
@@ -319,7 +326,7 @@ const UPDRAFT_VISIBILITY = /* glsl */ `
     ${HAZE_GLSL}
     ${CLOUD_HAZE_GLSL}
     uniform vec2 uRes;
-    uniform float hazeBeta, hazeFar, inCloud;
+    uniform float hazeBeta, hazeFar;
   #endif
   float rangeFade(float here) {
     return 1.0 - smoothstep(uRange * 0.65, uRange, here);
@@ -330,9 +337,10 @@ const UPDRAFT_VISIBILITY = /* glsl */ `
       vec2 uv = gl_FragCoord.xy / uRes;
       if (here > sceneDistance(uv)) discard;
       float air = hazeDepth(hazeSpan(here), here, hazeBeta);
-      float mist = cloudHazePath(cameraPosition, (vWorld - cameraPosition) / max(here, 1e-5), here).x;
+      vec3 ray = (vWorld - cameraPosition) / max(here, 1e-5);
+      float mist = cloudHazePath(cameraPosition, ray, here).x;
       a *= exp(-(air + mist)) * (1.0 - smoothstep(hazeFar * ${FADE_FROM.toFixed(3)}, hazeFar * ${FADE_TO.toFixed(3)}, here));
-      a *= mix(1.0, exp(-here / 60.0), inCloud);
+      a *= 1.0 - cloudFogAmount(cameraPosition, ray, here);
       a *= throughCloud(uv, here, 30.0);
     #endif
     return a;

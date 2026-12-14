@@ -349,6 +349,25 @@ describe('the buildings as what is solid', () => {
     solid.rapier.free();
   });
 
+  it('can sneak under a beam and waits for headroom before standing back up', () => {
+    const solid = new CitySolid([box(0, 0, 99, 100), box(0, 1, 101.5, 101.7, 1)]);
+    onTestFinished(() => solid.rapier.free());
+    solid.focus([0, 101, 0], true);
+    const f = new Flyer({ ...world, blocks: [], updrafts: [], solid, spawn: { pos: [0, 100, -1], yaw: 0 } });
+    f.toggleCrouch();
+    run(f, 1, keys({ forward: true }));
+    expect(f.pos[2]).toBeGreaterThan(0.5);
+    f.toggleCrouch();
+    f.step(keys({ jump: true }), DT);
+    run(f, 0.3);
+    expect(f.mode).toBe('ground');
+    expect(f.height).toBeLessThan(1.5);
+    run(f, 1.4, keys({ forward: true }));
+    expect(f.pos[2]).toBeGreaterThan(2.5);
+    expect(f.height).toBe(HERO_HEIGHT);
+    expect(f.pos[1] - f.hip).toBeCloseTo(100);
+  });
+
   it('recovers a saved standing position already inside a roof slab', () => {
     const solid = new CitySolid([box(0, 0, 98.5, 100)]);
     solid.focus([0, 101, 0], true);

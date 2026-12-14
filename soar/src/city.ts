@@ -26,6 +26,7 @@ import { CLEAR } from './looks';
 import { bindShelter, buildingShelter, type Shelter } from './shelter';
 import { bindDissolve, dissolveRes } from './dissolve';
 import { surfaceShadows } from './shadowColour';
+import { uploadPrefix } from './uploads';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import type { SolidPiece } from './solid';
@@ -43,10 +44,18 @@ const BAND = 0.06, SLACK = 0.08;
 const PARTS = ['building', 'rebar'];
 const WHITE = new THREE.Color(1, 1, 1), M = new THREE.Matrix4();
 
-interface Batch { meshes: THREE.InstancedMesh[]; casters: Storey[]; count: number }
+interface Batch {
+  meshes: THREE.InstancedMesh[];
+  casters: Storey[];
+  slots: Storey[];
+  count: number;
+  changed: boolean;
+  fade: THREE.InstancedBufferAttribute;
+  fading: boolean;
+}
 interface Kind { size: THREE.Vector3; lods: Batch[]; edges?: ReturnType<City['makeEdges']> }
 interface Storey {
-  kind: number; matrix: THREE.Matrix4; centre: THREE.Vector3; reach: number; tint: THREE.Color;
+  kind: number; matrix: THREE.Matrix4; centre: THREE.Vector3; reach: number; tint: THREE.Color; box: THREE.Box3;
   roof?: Block;
   garden?: { matrix: THREE.Matrix4; bounds: THREE.Box3; moss: Shelter['garden'] };
   /** One scale for the whole stack, including its turned and inset storeys. */
@@ -87,6 +96,7 @@ export class City {
    * line along each, on the storeys near the camera, fading out before `reach` (m). Off, none are drawn.
    */
   private edges = { on: true, reach: 300, materials: [] as THREE.MeshLambertMaterial[], layer: -1 };
+  get hasEdges() { return this.kinds.some(k => k.edges?.lines.visible); }
 
   constructor(private readonly suns: THREE.DirectionalLight[] = []) {
     suns.forEach((sun, i) => sun.shadow.camera.layers.enable(SHADOW_LAYER + i));
@@ -108,7 +118,7 @@ export class City {
         mesh.setMatrixAt(n++, M.multiplyMatrices(s.matrix, source.userData.unpack));
       }
       mesh.count = n;
-      if (n) mesh.instanceMatrix.needsUpdate = true;
+      if (n) uploadPrefix(mesh.instanceMatrix, n * 16);
       return n > 0;
     };
     this.group.add(mesh);
@@ -184,7 +194,7 @@ export class City {
     // (The file's positions are packed small, each mesh unpacked by its node's own matrix: kept, and put on every
     // instance of it.)
     scene.updateMatrixWorld(true);
-    const made: { size: THREE.Vector3; /** How far up it (0-1) its outer walls still stand most of the way round: where the next can sit. */ seat: number; parts: Partial<Record<string, THREE.Mesh>> }[] = [];
+    const made: { size: THREE.Vector3; box: THREE.Box3; /** How far up it (0-1) its outer walls still stand most of the way round: where the next can sit. */ seat: number; parts: Partial<Record<string, THREE.Mesh>> }[] = [];
     for (const parts of found.values()) {
       // (What she can hit and stand on is the near version's walls: what she sees when she's close enough to touch.)
       const body = parts.building0, walls = parts.building0;
@@ -200,7 +210,14 @@ export class City {
         tops[cz * N + cx] = Math.max(tops[cz * N + cx], (v.y - box.min.y) / size.y);
       }
       const ring = [...tops].filter((_, c) => c % N === 0 || c % N === N - 1 || c < N || c >= N * (N - 1)).sort((a, c) => a - c);
-      made.push({ size, seat: Math.min(1, Math.max(0.5, ring[Math.floor(ring.length * 0.3)])), parts });
+      // Include protruding rebar and every level of detail. Tall storeys
+      // have a sphere in view even when the whole wall is out.
+      for (const part of Object.values(parts)) {
+        if (!part) continue;
+        if (!part.geometry.boundingBox) part.geometry.computeBoundingBox();
+        box.union(part.geometry.boundingBox!.clone().applyMatrix4(part.matrixWorld));
+      }
+      made.push({ size, box, seat: Math.min(1, Math.max(0.5, ring[Math.floor(ring.length * 0.3)])), parts });
       this.walls.push({ at: walls.geometry.getAttribute('position') as THREE.BufferAttribute, index: Uint32Array.from(walls.geometry.getIndex()!.array), unpack: walls.matrixWorld.clone() });
     }
     if (!made.length) return false;
@@ -260,7 +277,8 @@ export class City {
         const inset = level % 2 ? 0.985 : 1;
         const matrix = new THREE.Matrix4().compose(new THREE.Vector3(cx, y, cz), q, new THREE.Vector3(s.sx * inset, sy, s.sz * inset));
         const h = k.size.y * sy, light = SHADE + 0 * rnd();
-        const storey: Storey = { kind: s.fit.i, matrix, washScale, centre: new THREE.Vector3(cx, y + h / 2, cz), reach: Math.hypot(w, h, d) / 2, tint: new THREE.Color(light + 0 * rnd(), light, light + 0 * rnd()), lod: -1, shadowLods: 0 };
+        const box = k.box.clone().applyMatrix4(matrix).expandByScalar(0.1);
+        const storey: Storey = { kind: s.fit.i, matrix, box, washScale, centre: new THREE.Vector3(cx, y + h / 2, cz), reach: Math.hypot(w, h, d) / 2, tint: new THREE.Color(light + 0 * rnd(), light, light + 0 * rnd()), lod: -1, shadowLods: 0 };
         this.storeys.push(storey);
         if (level === stack.length - 1) {
           storey.roof = b;
@@ -280,17 +298,19 @@ export class City {
       const shelter = shelters[i];
       const set = (lod: number): Batch => {
         const casters: Storey[] = [], meshes: THREE.InstancedMesh[] = [];
+        // The walls and rebar have different unpack matrices, but the
+        // storey order, tint and dissolve are identical for both draws.
+        const room = counts[i];
+        const fade = new THREE.InstancedBufferAttribute(new Float32Array(room * 4), 4).setUsage(THREE.DynamicDrawUsage);
+        const colour = new THREE.InstancedBufferAttribute(new Float32Array(room * 3), 3).setUsage(THREE.DynamicDrawUsage);
         for (const p of PARTS) {
           const mesh = k.parts[`${p}${lod}`] ?? k.parts[`${p}${lod - 1}`];
           if (!mesh || !counts[i]) continue;
           // A dissolving storey appears once in each of two different batches.
-          const room = counts[i];
           const inst = new THREE.InstancedMesh(mesh.geometry.clone(), plain(mesh, p === 'building', shelter), room);
           inst.userData.unpack = mesh.matrixWorld.clone();
-          // (Its tints from the start: a colour first given after it's been drawn isn't taken up.)
-          for (let j = 0; j < room; j++) inst.setColorAt(j, WHITE);
-          // (`fade`: how much of it is there, and its storey's centre, which the holes' pattern is hung on.)
-          inst.geometry.setAttribute('fade', new THREE.InstancedBufferAttribute(new Float32Array(room * 4).fill(1), 4).setUsage(THREE.DynamicDrawUsage));
+          inst.instanceColor = colour;
+          inst.geometry.setAttribute('fade', fade);
           if (p === 'building') inst.geometry.setAttribute('washScale', new THREE.InstancedBufferAttribute(new Float32Array(room * 3), 3).setUsage(THREE.DynamicDrawUsage));
           inst.count = 0;
           inst.frustumCulled = false;
@@ -301,7 +321,7 @@ export class City {
           meshes.push(inst);
           this.suns.forEach((_, j) => this.shadowMesh(inst, casters, j));
         }
-        return { meshes, casters, count: 0 };
+        return { meshes, casters, slots: [], count: 0, changed: false, fade, fading: false };
       };
       const edges = counts[i] ? this.makeEdges(k.parts.building0!, counts[i], shelter) : undefined;
       this.kinds.push({ size: k.size, lods: [set(0), set(1), set(2)], edges });
@@ -337,7 +357,7 @@ export class City {
     lines.frustumCulled = false;
     lines.visible = this.edges.on;
     this.group.add(lines);
-    return { lines, instances, setInstance };
+    return { lines, instances, setInstance, slots: [] as Storey[], count: 0, changed: false };
   }
 
   /** How bright the buildings are drawn (1: as their textures are; the pack's are dark) and the colour they're tinted. */
@@ -438,10 +458,13 @@ export class City {
     };
     const look = (this.clock += dt) >= 0.2;
     if (look) this.clock = 0;
-    for (const k of this.kinds) for (const batch of k.lods) {
-      batch.count = batch.casters.length = 0;
+    for (const k of this.kinds) {
+      if (k.edges) { k.edges.count = 0; k.edges.changed = false; }
+      for (const batch of k.lods) {
+        batch.count = batch.casters.length = 0;
+        batch.changed = batch.fading = false;
+      }
     }
-    const lined = this.kinds.map(() => 0);
     let gardens = 0;
     // (Edges only on what's drawn in full, and no further than that.)
     const edgeReach = this.edges.on ? Math.min(this.edges.reach, NEAR * detail) : -Infinity;
@@ -450,12 +473,22 @@ export class City {
       if (s.shadowLods & (1 << lod)) batch.casters.push(s);
       if (!seen) return;
       const at = batch.count++;
+      // Only the fade can change while a storey keeps its slot.
+      if (batch.slots[at] === s) {
+        if (batch.fade.getX(at) !== Math.fround(fade)) {
+          batch.fade.setX(at, fade);
+          batch.fading = true;
+        }
+        return;
+      }
+      batch.slots[at] = s;
+      batch.changed = true;
+      batch.fade.setXYZW(at, fade, s.centre.x, s.centre.y, s.centre.z);
+      batch.meshes[0]?.setColorAt(at, s.tint);
       for (const mesh of batch.meshes) {
         mesh.setMatrixAt(at, M.multiplyMatrices(s.matrix, mesh.userData.unpack as THREE.Matrix4));
-        mesh.setColorAt(at, s.tint);
         const scale = mesh.geometry.getAttribute('washScale');
         if (scale) scale.setXYZ(at, s.washScale.x, s.washScale.y, s.washScale.z);
-        (mesh.geometry.getAttribute('fade') as THREE.InstancedBufferAttribute).setXYZW(at, fade, s.centre.x, s.centre.y, s.centre.z);
       }
     };
     // (The nearer version's share at `d` about a boundary: all of it nearer than the band, none past it, eased between.)
@@ -488,12 +521,21 @@ export class City {
       const full = share(d, NEAR * detail), mid = share(d, MID * detail);
       s.lod = full > 0 ? 0 : mid > 0 ? 1 : 2;
       const between = (full > 0 && full < 1) || (mid > 0 && mid < 1);
-      const seen = !camera || FRUSTUM.intersectsSphere(bounds(s));
+      const inRange = !camera || FRUSTUM.intersectsSphere(bounds(s));
+      const seen = inRange && (!camera || FRUSTUM.intersectsBox(s.box));
       const versions = (between ? 3 : 1) << s.lod;
-      setCasters(s, seen || d < casts ? versions & shadowLods : 0);
-      if (!seen && !s.shadowLods) continue;
+      setCasters(s, inRange || d < casts ? versions & shadowLods : 0);
+      // The pencil can reach past the geometry at the viewport boundary.
       const edges = this.kinds[s.kind].edges;
-      if (edges && seen && d < edgeReach) edges.setInstance(lined[s.kind]++, s.matrix, s.tint, s.washScale);
+      if (edges && inRange && d < edgeReach) {
+        const slot = edges.count++;
+        if (edges.slots[slot] !== s) {
+          edges.slots[slot] = s;
+          edges.setInstance(slot, s.matrix, s.tint, s.washScale);
+          edges.changed = true;
+        }
+      }
+      if (!seen && !s.shadowLods) continue;
       // (The nearer one through the holes in the further: `fade` positive keeps that share of its dots, negative all but.)
       if (between) {
         const fade = Math.max(s.lod === 0 ? full : mid, 1e-3);
@@ -502,25 +544,26 @@ export class City {
       } else put(s, s.lod, 1, seen);
     }
     for (let i = gardens; i < this.gardens.length && this.gardens[i].visible; i++) this.gardens[i].hide();
-    this.kinds.forEach((k, i) => {
-      if (!k.edges) return;
-      const { lines, instances } = k.edges;
-      lines.geometry.instanceCount = lined[i];
-      if (!lined[i]) return;
-      instances.clearUpdateRanges();
-      instances.addUpdateRange(0, lined[i] * instances.stride);
-      instances.needsUpdate = true;
-    });
+    for (const { edges } of this.kinds) {
+      if (!edges) continue;
+      const { lines, instances, count } = edges;
+      edges.slots.length = lines.geometry.instanceCount = count;
+      lines.visible = count > 0;
+      if (edges.changed) uploadPrefix(instances, count * instances.stride);
+    }
     for (const k of this.kinds) for (const batch of k.lods) {
+      const { count, changed, fade } = batch;
+      batch.slots.length = count;
+      if (changed || batch.fading) uploadPrefix(fade, count * 4);
+      const colour = batch.meshes[0]?.instanceColor;
+      if (changed && colour) uploadPrefix(colour, count * 3);
       for (const mesh of batch.meshes) {
-        mesh.count = batch.count;
-        mesh.visible = batch.count > 0;
-        if (!mesh.visible) continue;
-        mesh.instanceMatrix.needsUpdate = true;
-        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+        mesh.count = count;
+        mesh.visible = count > 0;
+        if (!changed) continue;
+        uploadPrefix(mesh.instanceMatrix, count * 16);
         const scale = mesh.geometry.getAttribute('washScale');
-        if (scale) scale.needsUpdate = true;
-        (mesh.geometry.getAttribute('fade') as THREE.InstancedBufferAttribute).needsUpdate = true;
+        if (scale) uploadPrefix(scale as THREE.InstancedBufferAttribute, count * 3);
       }
     }
     return changed;

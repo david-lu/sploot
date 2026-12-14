@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { uploadPrefix } from './uploads';
 import { BRUSHWORK, brushStrokes, STROKE_ROWS } from './brushstroke';
 import { castShadows } from './shadowColour';
 import { random, type Vec3 } from './world';
@@ -133,11 +134,7 @@ export class RoofGarden extends THREE.Group {
       }
       mesh.geometry.instanceCount = used;
       mesh.visible = used > 0;
-      if (used) for (const attribute of [roots, blooms]) {
-        attribute.clearUpdateRanges();
-        attribute.addUpdateRange(0, used * attribute.itemSize);
-        attribute.needsUpdate = true;
-      }
+      if (used) for (const attribute of [roots, blooms]) uploadPrefix(attribute, used * attribute.itemSize);
     }
   }
 

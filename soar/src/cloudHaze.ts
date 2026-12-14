@@ -13,8 +13,40 @@ export function cloudHazeDensity(strength: number) {
   return -Math.log(Math.max(1 - strength, 1e-5)) / 500;
 }
 
+// The camera crosses the same puff field that casts shadows on the city and the air.
+export const PUFF_TRANSMISSION_GLSL = /* glsl */ `
+  uniform highp sampler3D tPuff;
+  uniform vec3 puffMin, puffMax;
+  uniform float densityScale;
+  const float SIGMA = 0.07;
+  float puffTransmission(vec3 p, vec3 ray, float stride, float growth, int steps) {
+    float od = 0.0, at = 0.0;
+    for (int j = 0; j < steps; ++j) {
+      vec3 uvw = (p + ray * (at + 0.5 * stride) - puffMin) / (puffMax - puffMin);
+      if (uvw.y > 1.0 && ray.y > 0.0) break;
+      if (all(greaterThanEqual(uvw, vec3(0.0))) && all(lessThanEqual(uvw, vec3(1.0)))) {
+        float puff = textureLod(tPuff, uvw.yxz, log2(max(stride / 22.0, 1.0))).r;
+        od += clamp((puff - 0.3) / 0.4, 0.0, 1.0) * stride;
+      }
+      at += stride;
+      stride *= growth;
+    }
+    return exp(-od * SIGMA * densityScale);
+  }`;
+
 // Share the same height map and optical depth between the cloud composite and the wisps.
 export const CLOUD_HAZE_GLSL = /* glsl */ `
+  ${PUFF_TRANSMISSION_GLSL}
+  uniform float inCloud;
+  // As the meshes dissolve, keep the soft volume along the view ray.
+  // Looking past a bank stays clear, even while flying along its surface.
+  float cloudFogAmount(vec3 eye, vec3 ray, float metres) {
+    float stride = min(metres / 3.0, 18.0);
+    float through = puffTransmission(eye, ray, stride, 1.0, 3);
+    float fog = mix(0.60 * (1.0 - through), 1.0, inCloud);
+    return fog * (1.0 - exp(-metres / 60.0));
+  }
+
   uniform bool seaOn;
   uniform sampler2D tSea;
   uniform vec4 cloudHazeLayer; // near and far density per metre, height in metres, falloff

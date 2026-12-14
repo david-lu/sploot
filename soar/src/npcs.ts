@@ -4,9 +4,9 @@
  * and run to get a shot. (No renderer in here: who they are and what
  * they do; scene code draws them.)
  *
- * A gunner in range that can't see her runs to the edge of its roof nearest
- * her for a look. Breaking sight lets suspicion drain away. Each one needs
- * time to recognise her before it takes aim and fires a burst of
+ * They recognise her more quickly up close. Once alerted, a gunner that
+ * loses her searches its roof using the last glimpse of where she was and
+ * which way she was going. With her in sight it takes aim and fires a burst of
  * bolts, each roughly at where she'll be if she holds her course. A bolt takes a
  * second or two to arrive, so turning, diving or pulling up while they're on
  * their way makes them miss: the answer to being aimed at is to move, not
@@ -35,8 +35,17 @@ import { GUNNER_HEIGHT, GUNNER_SCALE } from './figureSize';
 
 /** How far (m) a gunner can see and shoot. */
 export const GUNNER_RANGE = 280;
-/** Seconds of clear sight to recognise her, and seconds to lose a full meter behind cover. */
+/** Seconds to recognise her at 100 m, and seconds to lose a full meter behind cover. */
 export const DETECTION_TIME = 3, FORGET_TIME = 2;
+/** Metres for immediate recognition, and seconds to search after losing sight. */
+export const INSTANT_RANGE = 4, SEARCH_TIME = 10;
+
+/** Seconds of clear sight from a cold start. Re-evaluate the rate as she moves. */
+export function detectionTime(distance: number): number {
+  if (distance <= INSTANT_RANGE) return 0;
+  return DETECTION_TIME * Math.sqrt((distance - INSTANT_RANGE) / (100 - INSTANT_RANGE));
+}
+
 /** How long (s) a burst takes to charge, with her in sight the whole time. */
 export const AIM_TIME = 0.9;
 /** How fast (m/s) a bolt flies, and how long (s) it lasts. */
@@ -106,14 +115,18 @@ export const MISSILE_COST = 0.5, BLAST_COST = 0.35;
 export const EXECUTE_RANGE = 70, EXECUTE_CONE = 0.57, EXECUTE_ABOVE = 6;
 /** Follow-up leaps only reach nearby crew. Measure to the same chest height as the marker (m). */
 export const CHAIN_RANGE = 8, EXECUTE_CHEST = 1.2 * GUNNER_SCALE;
-/** Maximum starting distance for an assisted strike on foot, in metres. */
+/** Targeting distance for a planted strike or a jump kick, in metres. */
 export const MELEE_RANGE = 3.5;
+/** A moving ground attack can drive farther in the direction of the input. */
+export const LUNGE_RANGE = 5.5;
 /** A roof's crew: at most this many, one for every ROOF_EACH square metres, at least CREW_APART metres apart on a flat roof at spawn. */
 export const CREW = 4, ROOF_EACH = 700, CREW_APART = 6;
 /** Spacing in metres around the leader, along an edge and when passing each other. */
 const PATROL_RADIUS = 4, POST_GAP = 2.5, PERSONAL_SPACE = 1.3;
 /** The grid they're kept in (m to a cell): the ones in the cells round her are awake. */
 const CELL = GUNNER_RANGE;
+
+type Sighting = { pos: Vec3; vel: Vec3; lostFor: number; scanYaw?: number };
 
 export interface Gunner {
   /** A rifle (bursts of bolts) or a launcher (one missile at a time). */
@@ -141,8 +154,8 @@ export interface Gunner {
   since: number;
   /** Where it's walking or running to on its roof (null: standing), how fast it's going (m/s), and how long (s) it'll stand before its next patrol. */
   goal: [number, number] | null; speed: number; wait: number;
-  /** The spot it last ran to for a shot. */
-  post: [number, number] | null;
+  /** An alerted robot's last confirmed sighting. Its search can outlast the red arc. */
+  lastSeen: Sighting | null;
   /** Bolts left in the burst it's firing, and the time (s) to the next; and whether this burst may hit at all. */
   burst: number; gap: number; meant?: boolean;
   /** What it can take (blows), how long (s) it's still reeling from the last one, and how long (s) it's down for (0: on its feet). */
@@ -168,7 +181,7 @@ export interface Missile { pos: Vec3; vel: Vec3; turn: Vec3; age: number; owner:
  */
 export interface Blast { pos: Vec3; direct: boolean; hurt: number; push: Vec3 }
 /** What they shoot at: where it is, how it's moving, and what it's doing ('crashed': down, and left alone). */
-export interface Target { pos: Vec3; vel: Vec3; mode: string; executing?: boolean }
+export interface Target { pos: Vec3; vel: Vec3; mode: string; executing?: boolean; crouch?: number }
 
 const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const len = (a: Vec3) => Math.hypot(a[0], a[1], a[2]);
@@ -226,14 +239,20 @@ function atStart(start: GunnerStart): Gunner {
   return {
     ...start, pos: [x, y, z], roofStart: start.pos, offset: [...start.offset], missile: null,
     detection: 0, hostile: false, aim: 0, sees: false, at: [x, y + MUZZLE, z + 1], since: 99,
-    goal: null, speed: 0, post: null, burst: 0, gap: 0, meant: false,
+    goal: null, speed: 0, lastSeen: null, burst: 0, gap: 0, meant: false,
     hp: GUNNER_HP, reel: 0, down: 0, launch: 0, blow: 'punch', knockback: null, pinned: false,
   };
 }
 
 function forget(g: Gunner) {
+  if (g.lastSeen) { g.lastSeen = null; g.goal = null; g.speed = 0; }
   g.sees = g.hostile = false;
   g.detection = g.aim = g.burst = 0;
+}
+
+function turnTowards(g: Gunner, yaw: number, maxTurn: number) {
+  const delta = yaw - g.yaw;
+  g.yaw += Math.max(-maxTurn, Math.min(maxTurn, Math.atan2(Math.sin(delta), Math.cos(delta))));
 }
 
 export class Gunners {
@@ -395,7 +414,7 @@ export class Gunners {
     }
     if (!best) return;
     g.roofStart = [...best];
-    g.pos = best; g.goal = null; g.post = null; g.speed = 0;
+    g.pos = best; g.goal = null; g.speed = 0;
     this.topped.add(g);
   }
 
@@ -426,7 +445,6 @@ export class Gunners {
   /** The first one still on its feet chooses the route. The rest follow its actual steps, so a wall
    * that stops the leader doesn't send the others on to the far side of the roof. */
   private patrol(g: Gunner, crew: Gunner[], dt: number) {
-    g.post = null;
     const leader = crew.find((o) => o.down === 0 && !o.pinned && o.reel <= 0 && this.grounded(o));
     if (leader && leader !== g) {
       if (!g.goal && (g.wait -= dt) > 0) return;
@@ -480,25 +498,74 @@ export class Gunners {
     g.yaw = Math.atan2(ux, uz);
   }
 
-  /** Return whether we took a fresh look. Sample at 5 Hz and once more right
-   * before recognition, so last-moment cover can still stop the meter filling. */
-  private observe(g: Gunner, m: Vec3, pos: Vec3, inRange: boolean, dt: number): boolean {
-    const next = g.detection + dt / DETECTION_TIME;
-    const recognise = next >= 1 - 1e-9;
-    const check = inRange && ((g.look -= dt) <= 0 || (g.sees && !g.hostile && recognise));
-    if (!inRange) g.sees = false;
-    else if (check) {
-      g.look = 0.2;
-      g.sees = !blocked(this.world, m, pos);
+  /** Look at 5 Hz until recognition. Check immediately up close and on every
+   * step of confirmed contact so a turn behind cover stays hidden. */
+  private observe(g: Gunner, m: Vec3, target: Target, d: number, dt: number) {
+    if (d > GUNNER_RANGE || g.reel > 0 || target.mode === 'crashed') {
+      g.sees = false;
+    } else {
+      const close = d <= INSTANT_RANGE;
+      // A low silhouette builds suspicion at half speed. A clear view up
+      // close or a robot that already recognises her still overrides it.
+      const visibility = 1 - 0.5 * (target.crouch ?? 0);
+      const next = close || g.hostile ? 1 : g.detection + visibility * dt / detectionTime(d);
+      const recognise = next >= 1 - 1e-9;
+      const check = close || (g.sees && recognise) || (g.look -= dt) <= 0;
+      if (check) {
+        g.look = 0.2;
+        g.sees = !blocked(this.world, m, target.pos);
+      }
+      if (g.sees) {
+        g.hostile = recognise;
+        g.detection = recognise ? 1 : next;
+        // Keep our own snapshot. The player can reuse both arrays after this step.
+        if (check && (g.hostile || g.lastSeen)) {
+          const seen = g.lastSeen ??= { pos: [0, 0, 0], vel: [0, 0, 0], lostFor: 0 };
+          if (seen.lostFor) {
+            g.goal = null; g.speed = 0;
+            seen.lostFor = 0; seen.scanYaw = undefined;
+          }
+          for (let i = 0; i < 3; i++) { seen.pos[i] = target.pos[i]; seen.vel[i] = target.vel[i]; }
+        }
+        return;
+      }
     }
-    if (g.sees) {
-      if (recognise) g.hostile = true;
-      g.detection = g.hostile ? 1 : next;
-    } else if (g.detection > 0) {
+    if (g.detection > 0) {
       g.detection -= dt / FORGET_TIME;
-      if (g.detection <= 1e-9) forget(g);
+      if (g.detection <= 1e-9) { g.detection = 0; g.hostile = false; }
     }
-    return check;
+  }
+
+  /** Visit the last sighting, check a short way along her old course, then
+   * sweep the area from there. Both stops stay on this robot's own roof. */
+  private search(g: Gunner, crew: Gunner[], seen: Sighting, dt: number) {
+    if (seen.lostFor === 0) {
+      g.goal = this.edgePost(g, crew, seen.pos);
+      g.speed = RUN;
+    }
+    seen.lostFor += dt;
+    if (seen.lostFor >= SEARCH_TIME) {
+      forget(g);
+      return;
+    }
+    if (g.goal) return;
+    if (seen.scanYaw === undefined) {
+      // Check half a second ahead, at most 12 m even in a fast dive.
+      const [vx, , vz] = seen.vel, lead = Math.min(0.5, 12 / Math.max(1, Math.hypot(vx, vz)));
+      const ahead: Vec3 = [seen.pos[0] + vx * lead, seen.pos[1], seen.pos[2] + vz * lead];
+      const [x, z] = this.edgePost(g, crew, ahead);
+      const dx = ahead[0] - x, dz = ahead[2] - z;
+      seen.scanYaw = Math.hypot(dx, dz) > 0.5 ? Math.atan2(dx, dz)
+        : Math.hypot(vx, vz) > 0.5 ? Math.atan2(vx, vz) : g.yaw;
+      if (Math.hypot(x - g.pos[0], z - g.pos[2]) > 0.5) {
+        g.goal = [x, z]; g.speed = RUN;
+        return;
+      }
+    }
+    // Stagger the sweep so the whole crew doesn't look the same way at once.
+    const phase = Math.atan2(g.offset[0], g.offset[1]);
+    const sweep = Math.sin(seen.lostFor * 2 + phase) * Math.PI / 3;
+    turnTowards(g, seen.scanYaw + sweep, Math.PI * dt);
   }
 
   /**
@@ -515,7 +582,7 @@ export class Gunners {
     const cell = key(Math.floor(target.pos[0] / CELL), Math.floor(target.pos[2] / CELL));
     if (cell !== this.awakeCell) {
       const awake = this.near(target.pos[0], target.pos[2]);
-      for (const g of this.awake) if (g.detection && !awake.includes(g)) forget(g);
+      for (const g of this.awake) if ((g.detection || g.lastSeen) && !awake.includes(g)) forget(g);
       this.awake = awake;
       this.awakeCell = cell;
     }
@@ -551,22 +618,18 @@ export class Gunners {
       if (!fair || g.down > 0) forget(g);
       if (g.down > 0) { if ((g.down -= dt) <= 0) { g.down = 0; g.hp = GUNNER_HP; } g.goal = null; g.speed = 0; continue; }
       const m = this.muzzle(g), to = sub(target.pos, m), d = len(to);
-      const inRange = fair && d <= GUNNER_RANGE;
-      const looked = this.observe(g, m, target.pos, inRange && g.reel <= 0, dt);
+      this.observe(g, m, target, d, dt);
       if (g.reel > 0) { g.reel -= dt; g.aim = 0; g.burst = 0; g.speed = 0; continue; }
       const engaged = g.sees && g.hostile;
 
       // Where to be. With her in sight, where it stands (unless she's on its roof and too near: then back to six
-      // metres off, if there's roof to back onto). In range but hidden from it: a run to the edge of the roof nearest
-      // her, for a look from there (again only when she's moved well round). Otherwise they patrol together.
+      // metres off, if there's roof to back onto). Without sight, only a previous alert can start a search.
       if (g.pinned) {
         g.yaw = Math.atan2(to[0], to[2]);
       } else if (g.sees && !g.hostile) {
         // Turn to investigate more quickly as suspicion builds, without taking aim.
-        g.goal = g.post = null;
-        const delta = Math.atan2(to[0], to[2]) - g.yaw;
-        const turn = Math.PI * g.detection * dt;
-        g.yaw += Math.max(-turn, Math.min(turn, Math.atan2(Math.sin(delta), Math.cos(delta))));
+        g.goal = null;
+        turnTowards(g, Math.atan2(to[0], to[2]), Math.PI * g.detection * dt);
       } else if (engaged) {
         const here = Math.hypot(target.pos[0] - g.pos[0], target.pos[2] - g.pos[2]) < 5 && Math.abs(target.pos[1] - g.pos[1]) < 4;
         if (here && g.burst === 0) {
@@ -574,13 +637,10 @@ export class Gunners {
           const [x, z] = this.onRoof(g, target.pos[0] + (ax / al) * 6, target.pos[2] + (az / al) * 6);
           if (Math.hypot(x - g.pos[0], z - g.pos[2]) > 0.5) { g.goal = [x, z]; g.speed = BACK_OFF; }
         } else if (g.goal && !here) { g.goal = null; g.speed = 0; }
-        g.post = null;
-      } else if (!inRange) {
+      } else if (g.lastSeen) {
+        this.search(g, crew, g.lastSeen, dt);
+      } else {
         this.patrol(g, crew, dt);
-      } else if (looked) {
-        // Only seek a better view after a failed look. Don't rush at her on entry.
-        const [x, z] = this.edgePost(g, crew, target.pos);
-        if (!g.post || Math.hypot(g.post[0] - x, g.post[1] - z) > 8) { g.post = [x, z]; g.goal = [x, z]; g.speed = RUN; }
       }
       this.move(g, crew, dt);
 
@@ -781,14 +841,16 @@ export class Gunners {
 
   /** Pick once per ground strike. Favour the direction she's steering, then proximity.
    * A clear view across a gap is fine for an execution, but a step needs a floor. */
-  meleeTarget(pos: Vec3, hip: number, yaw: number): Gunner | null {
+  meleeTarget(pos: Vec3, hip: number, yaw: number, lunge = false): Gunner | null {
     const feet = pos[1] - hip, fx = Math.sin(yaw), fz = Math.cos(yaw);
     let best: Gunner | null = null, score = Infinity;
     for (const g of this.near(pos[0], pos[2])) {
       if (g.down > 0 || g.pinned || !this.grounded(g) || Math.abs(g.pos[1] - feet) > 0.4) continue;
       const dx = g.pos[0] - pos[0], dz = g.pos[2] - pos[2], d = Math.hypot(dx, dz);
-      if (d > MELEE_RANGE + 1e-6 || d < 0.01) continue;
+      if (d > (lunge ? LUNGE_RANGE : MELEE_RANGE) + 1e-6 || d < 0.01) continue;
       const facing = (fx * dx + fz * dz) / d, cost = d + 1.5 * (1 - facing);
+      // Long lunges only pick up targets within 45° of the requested direction.
+      if (d > MELEE_RANGE + 1e-6 && facing < Math.SQRT1_2) continue;
       if (facing < -0.001 || cost >= score || blocked(this.world, pos, [g.pos[0], g.pos[1] + EXECUTE_CHEST, g.pos[2]])) continue;
       let clear = true;
       for (let s = 0.2; s < d; s += 0.2) {
@@ -825,7 +887,7 @@ export class Gunners {
   }
 
   /** Stop walking for the execution without interrupting an attack in progress. */
-  pin(g: Gunner) { g.pinned = true; g.knockback = null; g.goal = g.post = null; g.speed = 0; g.look = 0; }
+  pin(g: Gunner) { g.pinned = true; g.knockback = null; g.goal = null; g.speed = 0; g.look = 0; }
   unpin(g: Gunner) { g.pinned = false; }
 
   /** Executed: down for good, knocked away from `from`. */

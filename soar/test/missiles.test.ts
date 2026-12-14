@@ -1,6 +1,6 @@
 import { Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
-import { BLAST_RADIUS, DETECTION_TIME, Gunners, LOCK_TIME, MISSILE_COST, MISSILE_FUEL, MISSILE_PACE, MISSILE_RADIUS, MISSILE_SLOWEST, MISSILE_TRACK_TIME, ROCKET_EVERY, type Target } from '../src/npcs';
+import { BLAST_RADIUS, Gunners, LOCK_TIME, MISSILE_COST, MISSILE_FUEL, MISSILE_PACE, MISSILE_RADIUS, MISSILE_SLOWEST, MISSILE_TRACK_TIME, ROCKET_EVERY, detectionTime, type Target } from '../src/npcs';
 import type { Block, World } from '../src/world';
 import { DT, empty, world } from './helpers';
 
@@ -19,7 +19,8 @@ describe('the missile soldiers', () => {
     const g = rocket(), c = g.gunners[0].pos;
     // (Standing off, high, in sight, far enough that the missile takes a while to get there.)
     const t: Target = { pos: [c[0] + 200, c[1] + 60, c[2]], vel: [0, 0, 0], mode: 'flying' };
-    for (let k = 0; k < Math.round(DETECTION_TIME / DT) - 1; k++) g.step(t, DT);
+    const distance = new Vector3(...t.pos).distanceTo(new Vector3(...g.muzzle(g.gunners[0])));
+    for (let k = 0; k < Math.ceil(detectionTime(distance) / DT) - 1; k++) g.step(t, DT);
     expect(g.gunners[0]).toMatchObject({ hostile: false, aim: 0 });
     for (let k = 0; k < Math.round((LOCK_TIME * 0.8) / DT); k++) g.step(t, DT);
     expect(g.gunners[0]).toMatchObject({ hostile: true, detection: 1 });
@@ -140,6 +141,7 @@ describe('the missile soldiers', () => {
   it('flies on with her down, and goes off when it meets something solid, harmlessly', () => {
     const g = rocket(), c = g.gunners[0].pos;
     const t: Target = { pos: [c[0] + 60, c[1] - 55, c[2]], vel: [0, 0, 0], mode: 'flying' };
+    c[0] = 13.8; // The roof edge would hide her from the middle.
     for (let k = 0; k < 2000 && !g.missiles.length; k++) g.step(t, DT);
     expect(g.missiles.length).toBe(1);
     for (let k = 0; k < Math.round(0.4 / DT); k++) g.step(t, DT);
@@ -154,6 +156,7 @@ describe('the missile soldiers', () => {
     const g = rocket(), c = g.gunners[0].pos;
     // (Standing on the ground a little way off the building: the missile dives at her, and goes off on her or the ground by her.)
     const t: Target = { pos: [roof.max[0] + 120, 1, c[2]], vel: [0, 0, 0], mode: 'ground' };
+    c[0] = 13.8;
     let blast = null;
     for (let k = 0; k < Math.round(20 / DT) && !blast; k++) { g.step(t, DT); blast = g.blasts[0] ?? null; }
     expect(blast).not.toBeNull();

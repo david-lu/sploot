@@ -1140,7 +1140,14 @@
       return pixels;
     }
     const difference = (a, b) => a.reduce((sum, v, i) => sum + Math.abs(v - b[i]), 0) / a.length;
-    const far = wall(300), stable = difference(far, wall(160));
+    const far = wall(300);
+    const buffers = buildings.group.children.filter(m => m.isInstancedMesh && m.visible && m.count)
+      .flatMap(m => [m.instanceMatrix, m.instanceColor, m.geometry.getAttribute('fade')]).filter(Boolean);
+    const versions = buffers.map(b => b.version);
+    const repeated = difference(far, wall(300));
+    const reused = buffers.length && buffers.every((b, i) => b.version === versions[i]) && !repeated;
+    output.textContent += `${reused ? 'PASS' : 'FAIL'}  unchanged building buffers on a repeated frame\n`;
+    const stable = difference(far, wall(160));
     const halfway = difference(far, wall(80)), close = difference(far, wall(6));
     buildings.paint.washWidth.value = 0.5;
     const resized = difference(far, wall(300));

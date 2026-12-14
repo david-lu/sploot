@@ -28,8 +28,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #9cc8ea; fon
 #fullscreen:focus-visible { outline: 2px solid white; outline-offset: 2px; }
 #fullscreen .exit, #fullscreen[aria-pressed=true] .enter { display: none; }
 #fullscreen[aria-pressed=true] .exit { display: block; }
-/* Keep the detection meter and contextual action prompt in fullscreen. */
-html.fullscreen body > :not(#app, #threat, #execute, #loot) { display: none; }
+/* Keep the detection meter, contextual prompts and pause screen in fullscreen. */
+html.fullscreen body > :not(#app, #threat, #execute, #loot, #paused) { display: none; }
 #loot {
   position: fixed; bottom: max(17%, 100px); left: 0; right: var(--panel-w, 0px); margin: auto;
   width: fit-content; padding: 7px 14px; pointer-events: none; color: #fff6db;

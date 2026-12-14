@@ -1,0 +1,137 @@
+import * as THREE from 'three';
+import { describe, expect, it } from 'vitest';
+import { SkyFish } from '../src/fish';
+import { makeWorld, type Vec3, type World } from '../src/world';
+
+const still: Vec3 = [0, 0, 0], far: Vec3 = [1000, 500, 1000];
+const launch: World = {
+  size: 208, bottom: -90, clouds: [], updrafts: [], spawn: { pos: [0, 600, 0], yaw: 0 },
+  blocks: [{ kind: 'tower', min: [-10, -290, -10], max: [10, 600, 10] }],
+};
+function view() {
+  const camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.1, 5000);
+  camera.position.set(0, 616, 0);
+  camera.lookAt(0, 616, 60);
+  camera.updateMatrixWorld();
+  return camera;
+}
+function drawn(fish: SkyFish) {
+  return fish.children.filter((m): m is THREE.InstancedMesh => m.visible && m instanceof THREE.InstancedMesh);
+}
+function positions(mesh: THREE.InstancedMesh) {
+  const m = new THREE.Matrix4();
+  return Array.from({ length: mesh.count }, (_, i) => {
+    mesh.getMatrixAt(i, m);
+    return new THREE.Vector3().setFromMatrixPosition(m);
+  });
+}
+
+describe('sky fish', () => {
+  it('varies school sizes across the city and high sky, reusing batches between views', () => {
+    const fish = new SkyFish(makeWorld()), camera = view();
+    const sizes = new Set<number>();
+    let peak = 0;
+    for (const y of [150, 600, 1500, 2700]) {
+      let sightings = 0;
+      for (let x = -3000; x <= 3000; x += 1000) for (let z = -3000; z <= 3000; z += 1000) {
+        camera.position.set(x, y, z);
+        camera.lookAt(x, y - 0.2, z + 1);
+        camera.updateMatrixWorld();
+        fish.update(5, camera, far, still);
+        const schools = drawn(fish);
+        if (schools.length) sightings++;
+        peak = Math.max(peak, schools.length);
+        for (const school of schools) sizes.add(school.count);
+      }
+      expect(sightings).toBeGreaterThan(12);
+    }
+    expect(Math.min(...sizes)).toBeGreaterThanOrEqual(200);
+    expect(Math.max(...sizes)).toBeGreaterThan(400);
+    expect(sizes.size).toBeGreaterThan(20);
+    expect(fish.children).toHaveLength(peak);
+  });
+
+  it('keeps the same fish across cell and detail changes and stops updating them out of view', () => {
+    const fish = new SkyFish(launch), camera = view();
+    fish.update(5, camera, far, still);
+    const [school] = drawn(fish), near = positions(school), detail = school.geometry;
+    camera.position.z = -140;
+    camera.updateMatrixWorld();
+    fish.update(5, camera, far, still);
+    expect(school.geometry.index!.count).toBeLessThan(detail.index!.count / 4);
+    expect(positions(school)).toEqual(near);
+    const version = school.instanceMatrix.version;
+    camera.lookAt(0, 616, -200);
+    camera.updateMatrixWorld();
+    fish.update(6, camera, far, still);
+    expect(drawn(fish)).toHaveLength(0);
+    expect(school.instanceMatrix.version).toBe(version);
+  });
+
+  it('draws hundreds in one batch, bends the formation and resumes at the same phase after culling', () => {
+    const fish = new SkyFish(launch), camera = view();
+    fish.update(5, camera, far, still);
+    const [school] = drawn(fish);
+    expect(school.count).toBeGreaterThanOrEqual(200);
+    const pts = positions(school);
+    const first = school.instanceMatrix.array.slice();
+    // Positions are world transforms. No perspective terms from the culling matrix.
+    expect([first[3], first[7], first[11], first[15]]).toEqual([0, 0, 0, 1]);
+    camera.position.y += 1000;
+    camera.updateMatrixWorld();
+    fish.update(6, camera, far, still);
+    expect(drawn(fish)).toHaveLength(0);
+    fish.update(5, view(), far, still);
+    expect(drawn(fish)[0]).toBe(school);
+    expect(school.instanceMatrix.array).toEqual(first);
+    fish.update(6, view(), far, still);
+    const moved = positions(school).map((p, i) => p.sub(pts[i]));
+    expect(moved.every(d => d.x > 0)).toBe(true);
+    expect(moved.some(d => d.distanceTo(moved[0]) > 2)).toBe(true);
+  });
+
+  it('rejects a loop crossing even a thin wall, and ignores the same volume of cloud', () => {
+    const camera = view(), min: Vec3 = [42, 400, 42], max: Vec3 = [42.1, 700, 42.1];
+    const clear = new SkyFish(launch);
+    const cloudy = new SkyFish({ ...launch, clouds: [{ min, max }, { min: [-80, 400, -80], max: [80, 700, 80] }] });
+    const blocked = new SkyFish({ ...launch, blocks: [...launch.blocks, { min, max, kind: 'rock' }] });
+    for (const fish of [clear, cloudy, blocked]) fish.update(5, camera, far, still);
+    expect(drawn(clear).length).toBeGreaterThan(0);
+    expect(drawn(cloudy)[0].instanceMatrix.array).toEqual(drawn(clear)[0].instanceMatrix.array);
+    expect(drawn(blocked)).toHaveLength(0);
+  });
+
+  it('opens a gap even on a direct hit, leaves the far side alone and closes up again', () => {
+    const fish = new SkyFish(launch), camera = view();
+    fish.update(5.5, camera, far, still);
+    const school = drawn(fish)[0], baseline = positions(school);
+    const hero = baseline[0].toArray();
+    fish.update(5.5, camera, hero, [0, -140, 0]);
+    const displaced = positions(school);
+    expect(Math.min(...displaced.map(p => p.distanceTo(baseline[0])))).toBeGreaterThan(6);
+    expect(displaced.some((p, i) => p.equals(baseline[i]))).toBe(true);
+    expect(displaced.every((p, i) => p.distanceTo(baseline[i]) < 7.01)).toBe(true);
+    fish.update(5.5, camera, far, still);
+    expect(positions(school)).toEqual(baseline);
+  });
+
+  it('keeps the launch schools clear of the tower through a full circuit, including a fly-through', () => {
+    const fish = new SkyFish(makeWorld()), camera = view();
+    camera.position.set(0, 790, 0);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld();
+    let nearest = Infinity, passed = false;
+    for (let i = 0; i <= 128; i++) {
+      const t = i / 2, hero = new THREE.Vector3(0, 620, 62 + 55 * (t - 5.5));
+      fish.update(t, camera, hero.toArray(), [0, 0, 55]);
+      const schools = drawn(fish);
+      expect(schools.length).toBeGreaterThanOrEqual(2);
+      for (const school of schools) for (const p of positions(school)) {
+        nearest = Math.min(nearest, Math.hypot(p.x, p.z));
+        if (t === 5.5 && p.distanceTo(hero) < 11) passed = true;
+      }
+    }
+    expect(passed).toBe(true);
+    expect(nearest).toBeGreaterThan(25);
+  });
+});
