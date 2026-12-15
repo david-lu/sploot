@@ -442,6 +442,7 @@ export class CloudsEffect extends Effect {
   private ballRT: THREE.WebGLRenderTarget | null = null;
   private readonly ballScene = new THREE.Scene();
   private readonly ballMat: THREE.RawShaderMaterial;
+  private readonly ballDepth: THREE.RawShaderMaterial;
   private readonly ballFixMat: THREE.RawShaderMaterial;
   private readonly ballLods: { geo: THREE.InstancedBufferGeometry; ids: THREE.InstancedBufferAttribute; mesh: THREE.Mesh }[] = [];
   private ballSeen = new Uint32Array(1);
@@ -584,10 +585,15 @@ export class CloudsEffect extends Effect {
     };
     this.common = cardUniforms;
     // The balls: five finenesses of one, each instanced from its own list (filled each frame with what's in sight).
+    // Both draws use one program so displacement, depth rounding and the
+    // alpha-to-coverage mask agree at every sample, including during a dive.
+    const ballShader = {
+      glslVersion: THREE.GLSL3, vertexShader: BALL_VERT, fragmentShader: BALL_FRAG, alphaToCoverage: true, defines: {},
+    } as const;
     this.ballMat = new THREE.RawShaderMaterial({
-      glslVersion: THREE.GLSL3, vertexShader: BALL_VERT, fragmentShader: BALL_FRAG, alphaToCoverage: true,
+      ...ballShader,
       uniforms: {
-        ...this.bandPalette.uniforms,
+        ...this.bandPalette.uniforms, depthOnly: { value: 0 },
         viewProj: { value: new THREE.Matrix4() }, focal: { value: 1000 }, shadowFar: { value: 1000 }, tDetail: uniforms.tDetail, tPuff: uniforms.tPuff, puffMin: uniforms.puffMin, puffMax: uniforms.puffMax,
         camPos: uniforms.camPos, sunDir: uniforms.sunDir, cloudSize: cardUniforms.cloudSize,
         daylight: cardUniforms.daylight, cardShade: cardUniforms.cardShade,
@@ -668,6 +674,10 @@ export class CloudsEffect extends Effect {
     const balls = new THREE.DataTexture(data, BALLS_PER_ROW * 4, data.length / (BALL_STRIDE * BALLS_PER_ROW), THREE.RGBAFormat, THREE.FloatType);
     balls.needsUpdate = true;
     this.ballMat.uniforms.tBalls = this.strokeMat.uniforms.tBalls = { value: balls };
+    this.ballDepth = new THREE.RawShaderMaterial({
+      ...ballShader, colorWrite: false,
+      uniforms: { ...this.ballMat.uniforms, depthOnly: { value: 1 } },
+    });
     for (const [level, lod] of BALL_LODS.entries()) {
       const geo = ballGeometry(level, lod.px);
       const ids = new THREE.InstancedBufferAttribute(new Uint32Array(lod.cap), 1).setUsage(THREE.DynamicDrawUsage);
@@ -675,8 +685,15 @@ export class CloudsEffect extends Effect {
       geo.instanceCount = 0;
       const mesh = new THREE.Mesh(geo, this.ballMat);
       mesh.frustumCulled = false;
-      // The largest projected puffs tend to be closest. Let their depth
-      // reject the small, distant ones before the expensive lighting pass.
+      // Fill depth for the larger puffs before lighting any of them.
+      // Reuse the same instance buffer and visibility. The two smallest
+      // meshes cover too few pixels to repay a second vertex pass.
+      if (lod.px >= 25) {
+        const depth = new THREE.Mesh(geo, this.ballDepth);
+        depth.frustumCulled = false;
+        depth.renderOrder = -BALL_LODS.length - level;
+        mesh.add(depth);
+      }
       mesh.renderOrder = -level;
       this.ballScene.add(mesh);
       this.ballLods.push({ geo, ids, mesh });
@@ -788,7 +805,7 @@ export class CloudsEffect extends Effect {
       seen[m++] = Math.min(131071, (d * q) | 0) * 32768 + (c & 32767);
     }
     seen.subarray(0, m).sort();
-    const strokePx = BALL_LODS.map(() => 0);
+    const strokePx = brush > 0 ? BALL_LODS.map(() => 0) : null;
     const lods = this.ballLods, counts = BALL_LODS.map(() => 0), data = B.data, radius = B.radius;
     for (let k = 0; k < m; k++) {
       const c = seen[k] % 32768, o = c * 4;
@@ -809,20 +826,24 @@ export class CloudsEffect extends Effect {
           const q = planes[i];
           if (pl[q] * x + pl[q + 1] * y + pl[q + 2] * z + pl[q + 3] < -r * 1.7) continue puffs;
         }
-        let l = TOP_LOD;
-        while (l > 0 && (px < BALL_LODS[l].px || counts[l] >= BALL_LODS[l].cap)) l--;
+        // Most of the visible puffs use one of the two coarsest meshes.
+        let l = 0;
+        while (l < TOP_LOD && px >= BALL_LODS[l + 1].px) l++;
+        while (l > 0 && counts[l] >= BALL_LODS[l].cap) l--;
         if (counts[l] >= BALL_LODS[l].cap) continue;
         // Keep a conservative upper bound even when a full LOD spills into another.
-        strokePx[l] = Math.max(strokePx[l], r * focal / Math.max(dist, 1));
+        if (strokePx) strokePx[l] = Math.max(strokePx[l], r * focal / Math.max(dist, 1));
         lods[l].ids.array[counts[l]++] = j;
       }
     }
     for (let l = 0; l <= TOP_LOD; l++) {
       const L = lods[l];
-      // A stroke whose weight is zero for the entire batch needs no vertices.
-      // Round up with a small margin for the shader's float arithmetic.
-      const strokes = 1 + Math.floor((strokePx[l] + 0.01) * STROKE_SCALE / (brush * STROKE_LENGTH * STROKE_SPACING));
-      this.strokeGeos[l].setDrawRange(0, Math.min(strokes, STROKES_A_BALL) * 6);
+      if (strokePx) {
+        // A stroke whose weight is zero for the entire batch needs no vertices.
+        // Round up with a small margin for the shader's float arithmetic.
+        const strokes = 1 + Math.floor((strokePx[l] + 0.01) * STROKE_SCALE / (brush * STROKE_LENGTH * STROKE_SPACING));
+        this.strokeGeos[l].setDrawRange(0, Math.min(strokes, STROKES_A_BALL) * 6);
+      }
       L.geo.instanceCount = counts[l]; L.mesh.visible = counts[l] > 0;
       uploadPrefix(L.ids, counts[l]);
     }
@@ -950,12 +971,12 @@ export class CloudsEffect extends Effect {
     // distance targets can be reused while looking at a stationary view.
     if (this.samePaint()) return;
     // Stroke culling and drawing must agree on the scaled width at this resolution.
-    const brush = Math.max(this.strokes * this.u('textureScale').value * ch / 800, 1);
+    const brush = painting ? Math.max(this.strokes * this.u('textureScale').value * ch / 800, 1) : 0;
     this.placeBalls(cam, cp, focal, brush);
     const target = r.getRenderTarget(), autoClear = r.autoClear;
     if (!!map !== 'SHADOWS' in this.ballMat.defines) {
       if (map) this.ballMat.defines.SHADOWS = ''; else delete this.ballMat.defines.SHADOWS;
-      this.ballMat.needsUpdate = true;
+      this.ballMat.needsUpdate = this.ballDepth.needsUpdate = true;
     }
     const clearAlpha = r.getClearAlpha();
     r.getClearColor(CLEAR);
@@ -1400,6 +1421,7 @@ const BALL_FRAG = /* glsl */ `
     return floor(a * fade * samples + threshold) / samples;
   }
 
+  uniform bool depthOnly;
   layout(location = 0) out vec4 outColour;
   layout(location = 1) out vec4 outDist;
   layout(location = 2) out vec4 outDrag;
@@ -1413,6 +1435,14 @@ const BALL_FRAG = /* glsl */ `
     float rim = vFacing;
     float a = puffCoverage(rim, fragD);
     if (a == 0.0) discard;
+    if (depthOnly) {
+      // Colour writes are masked, but alpha still selects the depth samples.
+      outColour = vec4(0.0, 0.0, 0.0, a);
+      outDist = vec4(0.0);
+      outDrag = vec4(0.0);
+      outNear = vec2(0.0);
+      return;
+    }
     // These lookups all use explicit mip levels, so they can wait until
     // after the coverage test without losing derivatives at the silhouette.
     vec3 form = (vWorld - vFormC) / vFormE;

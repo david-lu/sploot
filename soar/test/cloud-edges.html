@@ -645,6 +645,24 @@
     }
     wall.visible = false;
     picture.setHazeProfile(null);
+    // The early depth draw must leave the same samples for the bank behind
+    // both the silhouette and the dissolving front of the smaller puff.
+    const clouds = picture.clouds, depthMeshes = [];
+    clouds.ballScene.traverse(o => { if (o.material === clouds.ballDepth) depthMeshes.push(o); });
+    let changed = 0;
+    for (const d of [420, 170]) {
+      camera.position.copy(puff).addScaledVector(direction, -d);
+      camera.lookAt(puff);
+      const withDepth = bankFrame();
+      for (const mesh of depthMeshes) mesh.visible = false;
+      clouds.restart();
+      const withoutDepth = bankFrame();
+      for (const mesh of depthMeshes) mesh.visible = true;
+      clouds.restart();
+      for (let i = 0; i < withDepth.length; i++) if (withDepth[i] !== withoutDepth[i]) changed++;
+    }
+    const same = depthMeshes.some(mesh => mesh.geometry.instanceCount > 0) && changed === 0 && gl.getError() === gl.NO_ERROR;
+    output.textContent += `cloud depth prepass  ${same ? 'PASS' : 'FAIL'}  ${changed} changed channels\n`;
   }
   // At this distance a few millimetres of travel are much less than a pixel.
   // On a flat shared base, depth rounding used to swap entire patches of paint.

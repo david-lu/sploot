@@ -94,7 +94,12 @@ explain the observations. The formulas, limits and controls are Soar’s choices
    pixel and fade it between 27 and 60 cm. This keeps neighbouring strokes
    from filling in the gaps between slabs as the tower recedes.
 3. [Cloud compositing](src/cloudvol.ts) evaluates a separate sightline to
-   each visible wall, puff and bank. Low sunlight can reach a downward curve
+   each visible wall, puff and bank. Before lighting the puffs, the renderer
+   draws depth for the three largest projected size ranges. Both draws use
+   the same shader to select covered samples, so a dissolving puff still
+   reveals the bank behind it. The cloud edges test compares the finished
+   pixels with and without the depth pass.
+   Low sunlight can reach a downward curve
    even under heavy overhead cover. Trace through the puffs toward the sun
    and apply building shadows to that light before choosing the cloud colours.
    The horizon dips with height above the cloud sea, so high banks catch
