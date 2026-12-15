@@ -127,8 +127,8 @@ class WorldCamera extends THREE.PerspectiveCamera {
             return mix(lit, smoothstep(0.115, 0.885, sum / 81.0), smoothstep(0.0, 0.10, min(lit, 1.0 - lit)));
           }
         #endif
-        // (The camera is never more than a sixteenth of the map's width, each way, from its middle: within 0.86 of
-        // half its width from the camera is always inside it.)
+        // followShadows keeps this entire fade inside the wide map.
+        // The near cascade is already gone at 39 m, before the fade begins.
         float soarShadowEdge(vec4 c, vec3 eye) {
           vec3 offset = (c.xyz / c.w - eye) * 2.0;
           float reach = 1.0 - smoothstep(0.55, 0.86, length(offset.xy));

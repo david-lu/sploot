@@ -105,9 +105,12 @@ export class ThreatRing {
   private pixelRatio = 0;
   private radius = 0;
 
-  constructor() {
+  constructor(initial?: DOMRectReadOnly) {
     this.el = document.createElement('canvas');
     this.el.id = 'threat';
+    // Setting a live WebGL canvas's width can wait for all queued GPU work.
+    // Create the drawing buffer at its final size, before acquiring the context.
+    if (initial) this.size(initial, Math.min(window.devicePixelRatio || 1, 2));
     this.gl = this.el.getContext('webgl', { premultipliedAlpha: true, alpha: true, antialias: false });
     const gl = this.gl;
     if (!gl) return;
@@ -180,17 +183,17 @@ export class ThreatRing {
         add(g.pos, 1.4, g.detection, show, g.kind === 'rocket' ? 1 : 0, hostile, firing ? 0.5 + 0.5 * Math.sin(this.clock * 28) : 0);
       }
     }
-    // Clear once when the last mark disappears. An empty overlay needs
-    // neither a forced layout read nor a new frame on its WebGL context.
-    if (!n && !this.drawn) return;
+    // Draw once with zero marks to warm the program, then leave the empty overlay idle.
+    if (!n && !this.drawn && this.bounds === r) return;
     this.drawn = n > 0;
-    if (!n) { gl.clear(gl.COLOR_BUFFER_BIT); return; }
+    const first = !this.bounds;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     if (r !== this.bounds || dpr !== this.pixelRatio) this.resize(gl, r, dpr);
     gl.clear(gl.COLOR_BUFFER_BIT);
+    if (!n && !first) return;
     // Arrowheads come first and have a diffuse halo. With arcs alone
     // we can bound every contributing fragment by the shader's chord test.
-    const arcsOnly = this.marks[3] < 1.5;
+    const arcsOnly = n > 0 && this.marks[3] < 1.5;
     if (arcsOnly) this.clipArcs(gl, n);
     gl.uniform1i(this.u.uCount, n);
     gl.uniform4fv(this.u.uMark, this.marks);
@@ -215,21 +218,27 @@ export class ThreatRing {
     gl.scissor(this.el.width / 2 + x, this.el.height / 2 + y, -min(-right) - x, -min(-top) - y);
   }
 
-  private resize(gl: WebGLRenderingContext, r: DOMRectReadOnly, dpr: number) {
-    this.bounds = r;
-    this.pixelRatio = dpr;
+  private size(r: DOMRectReadOnly, dpr: number) {
     const R = Math.max(64, Math.min(110, Math.min(r.width, r.height) * 0.14)) * dpr;
     this.radius = R;
     const side = Math.ceil(1.7 * R) * 2;
     const W = Math.min(side, Math.max(1, Math.round(r.width * dpr)));
     const H = Math.min(side, Math.max(1, Math.round(r.height * dpr)));
-    if (this.el.width !== W || this.el.height !== H) { this.el.width = W; this.el.height = H; }
+    if (this.el.width !== W) this.el.width = W;
+    if (this.el.height !== H) this.el.height = H;
+  }
+
+  private resize(gl: WebGLRenderingContext, r: DOMRectReadOnly, dpr: number) {
+    this.bounds = r;
+    this.pixelRatio = dpr;
+    this.size(r, dpr);
+    const { width: W, height: H } = this.el;
     Object.assign(this.el.style, {
       left: `${r.left + (r.width - W / dpr) / 2}px`, top: `${r.top + (r.height - H / dpr) / 2}px`,
       width: `${W / dpr}px`, height: `${H / dpr}px`,
     });
     gl.viewport(0, 0, W, H);
     gl.uniform2f(this.u.uCentre, W / 2, H / 2);
-    gl.uniform1f(this.u.uR, R);
+    gl.uniform1f(this.u.uR, this.radius);
   }
 }

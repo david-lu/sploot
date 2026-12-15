@@ -118,6 +118,14 @@
       output.textContent += `${pass ? 'PASS' : 'FAIL'}  ${name}${pass ? '' : ' ' + JSON.stringify(actual)}\n`;
     }
     check('surface colours and storey tint', sample(0), [[0.5, 0, 0.4], [0.5, 0.3, 0]]);
+    // A live change must switch both the ribbon and its pencil stroke.
+    const straight = renderSeam(0).map(sum => sum[3]);
+    test.setEdgeStyle(false, 8, 0, 0.15);
+    const loose = renderSeam(0).map(sum => sum[3]);
+    test.setEdgeStyle(false, 8, 0, 0);
+    const reset = renderSeam(0).map(sum => sum[3]);
+    const switched = loose.some((a, i) => a !== straight[i]) && reset.every((a, i) => a === straight[i]);
+    output.textContent += `${switched ? 'PASS' : 'FAIL'}  pencil wobble on and back off\n`;
     check('bevel lighting', sample(Math.sqrt(3)), [[0.25, 0, 0.2], [0.25, 0.15, 0]]);
     // Turn the red face away while keeping the light aligned with the bevel.
     test.group.rotation.x = -Math.PI / 3;

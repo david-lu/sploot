@@ -35,14 +35,51 @@ function capsule(start: Point, end: Point, radius: number, tip = radius) {
   const pad = Math.max(radius, tip);
   const lo = start.clone().min(end).addScalar(-pad), hi = start.clone().max(end).addScalar(pad);
   const offset = new V();
-  return (p: Point) => {
+  function project(p: Point) {
     if (p.x < lo.x || p.x > hi.x || p.y < lo.y || p.y > hi.y || p.z < lo.z || p.z > hi.z) return;
     offset.subVectors(p, start);
     const t = clamp(offset.dot(axis) / length2, 0, 1);
     const r = lerp(radius, tip, t);
     const d = offset.addScaledVector(axis, -t).lengthSq();
-    if (d < r * r && d > 1e-12) p.addScaledVector(offset, r / Math.sqrt(d) - 1);
-  };
+    if (d < r * r && d > 1e-12) {
+      p.addScaledVector(offset, r / Math.sqrt(d) - 1);
+      return true;
+    }
+    return false;
+  }
+  return { lo, hi, project };
+}
+
+// Bin the limb bounds along each axis once per pose. The 13–15 capsules fit in a
+// single mask. The end bins include everything beyond the usual range of the wrap.
+function bin(x: number) { return Math.max(0, Math.min(31, Math.floor(x * 8) + 16)); }
+type Limb = ReturnType<typeof capsule>;
+class LimbBounds {
+  private x = new Uint16Array(32);
+  private y = new Uint16Array(32);
+  private z = new Uint16Array(32);
+
+  update(limbs: Limb[]) {
+    this.x.fill(0); this.y.fill(0); this.z.fill(0);
+    for (let k = 0; k < limbs.length; k++) {
+      const { lo, hi } = limbs[k];
+      for (let i = bin(lo.x); i <= bin(hi.x); i++) this.x[i] |= 1 << k;
+      for (let i = bin(lo.y); i <= bin(hi.y); i++) this.y[i] |= 1 << k;
+      for (let i = bin(lo.z); i <= bin(hi.z); i++) this.z[i] |= 1 << k;
+    }
+  }
+
+  candidates(p: Point) { return this.x[bin(p.x)] & this.y[bin(p.y)] & this.z[bin(p.z)]; }
+
+  clear(p: Point, limbs: Limb[]) {
+    let mask = this.candidates(p);
+    while (mask) {
+      const k = 31 - Math.clz32(mask & -mask);
+      // Preserve the order of corrections. A push can move p into a different bin.
+      if (limbs[k].project(p)) mask = this.candidates(p) & (-2 << k);
+      else mask &= mask - 1;
+    }
+  }
 }
 
 /** Accumulate the same area-weighted normals in index order as Three.
@@ -69,6 +106,7 @@ function surfaceNormals(geometry: THREE.BufferGeometry) {
 }
 
 export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMaterial> {
+  private readonly bounds = new LimbBounds();
   private readonly ring = Array.from({ length: 2 * HALF }, () => new V());
   private readonly cloth = new CapeCloth(ARM + 1, 2 * HALF - ARM - 1);
   private readonly lastHip = new V();
@@ -127,15 +165,16 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
     if (reset) this.hemAngle = 0;
     this.lastHip.copy(hip);
     const { rails, limbs } = this.drape(bone, deploy, spread, dt, roll?.weight ?? 0);
+    let ground;
     if (roll) {
       // In the roll the roof supports the cloth, too. Project it in the chest frame.
       const up = new V(0, 1, 0).applyQuaternion(inv);
       const floor = roll.floor - this.position.y + 0.012;
-      limbs.push((p) => p.addScaledVector(up, Math.max(0, floor - p.dot(up))));
+      ground = { up, floor };
     }
     const folds = this.cloth.step(rails, inv, f, deploy, spread, buffet, time, dt, reset);
     const camber = 0.044 + 0.08 * f.airBrake + 0.05 * clamp(f.lift / 8, 0, 1);
-    this.updateSurface(folds, limbs, deploy, spread, camber);
+    this.updateSurface(folds, limbs, deploy, spread, camber, ground);
     this.visible = true;
   }
 
@@ -301,7 +340,9 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
     return { rails, limbs };
   }
 
-  private updateSurface(rails: Point[][], limbs: ReturnType<typeof capsule>[], deploy: number, spread: number, camber: number) {
+  private updateSurface(rails: Point[][], limbs: Limb[], deploy: number, spread: number, camber: number,
+    ground?: { up: Point; floor: number }) {
+    this.bounds.update(limbs);
     const position = this.geometry.getAttribute('position') as THREE.BufferAttribute;
     const p = new V(), ring = this.ring, n = ring.length;
     for (let i = 0; i <= ROWS; i++) {
@@ -326,7 +367,8 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
         p.z += (cowl + 0.012 * lip) * chest - 0.013 * lip * rear;
         p.y += lip * (0.003 - 0.009 * chest - 0.014 * rear);
         p.x += (j < COLS / 2 ? 1 : -1) * 0.004 * lip * (1 - rear - chest);
-        for (const outside of limbs) outside(p);
+        this.bounds.clear(p, limbs);
+        if (ground) p.addScaledVector(ground.up, Math.max(0, ground.floor - p.dot(ground.up)));
         position.setXYZ(i * (COLS + 1) + j, p.x, p.y, p.z);
       }
     }

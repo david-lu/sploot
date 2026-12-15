@@ -4,10 +4,8 @@
  * feet, in place of the world's plain boxes (world.ts hands its questions on here when a world has a `solid`).
  * The ragdoll tumbles in this same physics world, against these same meshes.
  *
- * Most of the city is nowhere near her, so only the storeys round her are in the engine at all: the ones within
- * REACH of where she is are put in (one a frame, nearest first, so flying into a new part of town never
- * stalls a frame), and taken out again once she's well away. The engine sorts those by where they are, so a
- * question costs the same however many there are.
+ * Only the walls around her are active. Keep a few disabled meshes for the return trip, and let the
+ * browser prepare the next one in spare time. Both paths use the same distances for enabling walls.
  */
 import RAPIER from '@dimforge/rapier3d-compat';
 import { COLLISION } from './collisionGroups';
@@ -20,6 +18,7 @@ export interface SolidPiece { roof?: Block; centre: Vec3; reach: number; mesh: (
 const REACH = 320, LET_GO = 420;
 /** How many are put in in one go (each takes some tens of milliseconds to sort its triangles). */
 const AT_ONCE = 1;
+const CACHE_SIZE = 16;
 
 export class CitySolid implements Solid {
   /** The physics world: the buildings' walls, and the ragdoll when there is one. */
@@ -27,6 +26,8 @@ export class CitySolid implements Solid {
   private pieces: SolidPiece[];
   private roofPieces = new Map<Block, number>();
   private held = new Map<number, RAPIER.Collider>();
+  private inactive = new Map<number, RAPIER.Collider>();
+  private upcoming = -1;
   private ray = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
   private sight = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
   private ball = new RAPIER.Ball(1);
@@ -52,7 +53,7 @@ export class CitySolid implements Solid {
     return i !== undefined && this.held.has(i);
   }
 
-  /** How many storeys are in the engine now. */
+  /** How many storeys can be hit now. */
   get count() { return this.held.size; }
 
   loadedAround(p: Vec3, radius: number) {
@@ -69,29 +70,75 @@ export class CitySolid implements Solid {
     // Only the top of a staffed building is needed ahead of time. Fill idle
     // frames nearest first, never delaying local walls or a teleport.
     let next = -1, nearest = this.preload;
+    let ahead = -1, gap = LET_GO - REACH;
     this.pieces.forEach((p, i) => {
-      const d = Math.hypot(p.centre[0] - at[0], p.centre[1] - at[1], p.centre[2] - at[2]) - p.reach;
+      const x = p.centre[0] - at[0], y = p.centre[1] - at[1], z = p.centre[2] - at[2];
+      const d = Math.sqrt(x * x + y * y + z * z) - p.reach;
       const has = this.held.get(i);
       const occupied = p.roof && this.roofPieces.has(p.roof);
-      if (has && d > (occupied ? this.preload + 100 : LET_GO)) { this.rapier.removeCollider(has, false); this.held.delete(i); }
-      else if (!has && d < REACH) wanted.push([d, i]);
-      else if (!has && occupied && d < nearest) { next = i; nearest = d; }
+      if (has) {
+        if (d > (occupied ? this.preload + 100 : LET_GO)) {
+          has.setEnabled(false);
+          this.held.delete(i);
+          this.inactive.set(i, has);
+          this.stale = true;
+        }
+      } else if (d < REACH) wanted.push([d, i]);
+      else if (occupied && d < this.preload) {
+        if (d < nearest) { next = i; nearest = d; }
+      } else {
+        // Pick just the closest boundary even if already cached, so hovering can't churn the cache.
+        const remaining = d - (occupied ? this.preload : REACH);
+        if (remaining < gap) { ahead = i; gap = remaining; }
+      }
     });
-    if (!wanted.length && next >= 0) wanted.push([nearest, next]);
+    if (!wanted.length && next >= 0) {
+      wanted.push([nearest, next]);
+      next = -1;
+    }
     wanted.sort((a, b) => a[0] - b[0]);
     // A clear cast past the nearest unstreamed piece isn't proof that the
     // entire approach is clear. Only certify the fully populated region.
     this.focusPoint = [...at];
     this.loadedRadius = all ? REACH : wanted[AT_ONCE]?.[0] ?? REACH;
-    for (const [, i] of all ? wanted : wanted.slice(0, AT_ONCE)) {
-      const { vertices, indices } = this.pieces[i].mesh();
-      const walls = RAPIER.ColliderDesc.trimesh(vertices, indices)
-        .setCollisionGroups(COLLISION.building).setFriction(0.8).setRestitution(0);
-      this.held.set(i, this.rapier.createCollider(walls));
+    const count = all ? wanted.length : Math.min(AT_ONCE, wanted.length);
+    for (let j = 0; j < count; j++) {
+      const i = wanted[j][1], cached = this.inactive.get(i);
+      if (cached) {
+        this.inactive.delete(i);
+        cached.setEnabled(true);
+      }
+      this.held.set(i, cached ?? this.makeWall(i, true));
       this.stale = true;
     }
+    this.trimCache();
+    this.upcoming = wanted[count]?.[1] ?? (next >= 0 ? next : ahead);
     this.settle();
     return wanted.length;
+  }
+
+  private makeWall(i: number, enabled: boolean) {
+    const { vertices, indices } = this.pieces[i].mesh();
+    const walls = RAPIER.ColliderDesc.trimesh(vertices, indices)
+      .setCollisionGroups(COLLISION.building).setFriction(0.8).setRestitution(0).setEnabled(enabled);
+    return this.rapier.createCollider(walls);
+  }
+
+  private trimCache() {
+    while (this.inactive.size > CACHE_SIZE) {
+      const [i, wall] = this.inactive.entries().next().value!;
+      this.inactive.delete(i);
+      this.rapier.removeCollider(wall, false);
+    }
+  }
+
+  get canPrepareWall() { return this.upcoming >= 0 && !this.inactive.has(this.upcoming); }
+
+  /** Always use the latest focus, even if the idle callback was requested several frames ago. */
+  prepareWall() {
+    if (!this.canPrepareWall) return;
+    this.inactive.set(this.upcoming, this.makeWall(this.upcoming, false));
+    this.trimCache();
   }
 
   /** (The engine only knows of new walls once it's stepped: a step of no time at all, which moves nothing.) */

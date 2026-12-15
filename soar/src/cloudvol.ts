@@ -883,7 +883,19 @@ export class CloudsEffect extends Effect {
         if (d2 > limit * limit) continue;
         for (let i = first + 1; i <= last; i++) {
           const q = planes[i];
-          if (pl[q] * x + pl[q + 1] * y + pl[q + 2] * z + pl[q + 3] < -r * 1.7) continue puffs;
+          const side = pl[q] * x + pl[q + 1] * y + pl[q + 2] * z + pl[q + 3];
+          if (side >= 0) continue;
+          if (side < -r * 1.7) continue puffs;
+          // Bristles can reach beyond the surface. Otherwise project the
+          // displaced ellipsoid onto just the plane cutting its bounding
+          // sphere. BALL_VERT scales by at most
+          // 1.08 + .45 * (.34 + .19) * (1 + .45 * suspended).
+          // Subdivision blends stay inside the same ellipsoid.
+          if (!brush) {
+            const a = pl[q] * data[p + 4], b = pl[q + 1] * data[p + 5], h = pl[q + 2] * data[p + 6];
+            const extent = 1.33 + 0.11 * data[p + 7];
+            if (side * side > (a * a + b * b + h * h) * extent * extent) continue puffs;
+          }
         }
         // Most of the visible puffs use one of the two coarsest meshes.
         const dist = Math.sqrt(d2), px = r * focal / Math.max(dist - r, 30);
@@ -2557,7 +2569,6 @@ const COMPOSITE_GLSL = /* glsl */ `
     // The outer taps decide whether a filter can contribute. Wider
     // brushes always take the full path. Reserve one texel for filtering.
     vec4 bounds = texelFetch(tEdgeBounds, ivec2(uv * cloudSize) / ${EDGE_TILE}, 0);
-    float spread = -bounds.w - bounds.z;
     bool sky = bounds.y == 0.0;
     bool solid = bounds.x == 1.0;
     float ratio = olRatio * max(cloudSize.x * texelSize.x, cloudSize.y * texelSize.y);
@@ -2565,12 +2576,15 @@ const COMPOSITE_GLSL = /* glsl */ `
     bool silhouette = !(sky || solid) || softEdge * ratio > margin;
     if (softEdge > 0.0 && silhouette) softenCloud(uv, cl, data);
     vec3 overlap = vec3(0.0);
-    // Flat coverage can still have a nearer bank crossing it. Use the
-    // smaller of the depth steps in fringeCoverage and outlineCloud.
-    bool fold = silhouette || (solid && spread > 0.075 * min(bounds.z, 520.0));
-    if (wash > 0.0 && (fold || edgeWash.y * ratio > margin)) paintFringe(uv, wash, cl, data, overlap);
+    // At full coverage, a wash only reaches from a nearer bank and
+    // pencil only marks a farther neighbour. Test each direction against
+    // this pixel, leaving headroom below the 8% and 10% shader thresholds.
+    // The layered wash only contributes over uncovered sky (see below).
+    bool wet = solid && inputColor.a == 0.0 && dc.x - bounds.z > 0.075 * min(dc.x, 520.0);
+    bool ink = solid && -bounds.w - dc.x > 0.095 * dc.x;
+    if (wash > 0.0 && (silhouette || wet || edgeWash.y * ratio > margin)) paintFringe(uv, wash, cl, data, overlap);
     // The largest pencil is 2.5 times its width with another 20% of wobble.
-    if (olWidth > 0.0 && (fold || 3.0 * olWidth * ratio > margin)) outlineCloud(uv, ray, cc, dc, wash, cl, data);
+    if (olWidth > 0.0 && (silhouette || ink || 3.0 * olWidth * ratio > margin)) outlineCloud(uv, ray, cc, dc, wash, cl, data);
     vec4 layers = contactLayers(uv, dc);
     if (layers.z == 0.0) layers.xy = vec2(cloudFront(data));
     float coverage = inputColor.a;

@@ -116,17 +116,25 @@ export class City {
     mesh.layers.set(SHADOW_LAYER + cascade);
     mesh.castShadow = true;
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    // Storey transforms are immutable. A light can move without changing
+    // which storeys occupy the slots of its shadow draw.
+    const slots: Storey[] = [];
     // Three tests the light's frustum just before uploading the instances,
     // and only when this particular shadow map needs a refresh.
     mesh.intersectsFrustum = frustum => {
       if (cascade === 0 && lod !== this.wideLod) return false;
-      let n = 0;
+      let n = 0, changed = false;
       for (const s of casters) {
         if (!s.casting || !intersectsStorey(frustum, s)) continue;
-        mesh.setMatrixAt(n++, M.multiplyMatrices(s.matrix, source.userData.unpack));
+        if (slots[n] !== s) {
+          slots[n] = s;
+          mesh.setMatrixAt(n, M.multiplyMatrices(s.matrix, source.userData.unpack));
+          changed = true;
+        }
+        n++;
       }
+      if (changed) uploadPrefix(mesh.instanceMatrix, n * 16);
       mesh.count = n;
-      if (n) uploadPrefix(mesh.instanceMatrix, n * 16);
       return n > 0;
     };
     this.group.add(mesh);
@@ -416,6 +424,7 @@ export class City {
     EDGE_UNIFORMS.width.value = width;
     EDGE_UNIFORMS.sketch.value = sketch;
     EDGE_UNIFORMS.wobble.value = wobble;
+    for (const material of this.edges.materials) edgeWobble(material, wobble);
   }
 
   /** The edge lines (see `edges`): on or off, and how far from the camera (m) they're drawn. */
@@ -885,6 +894,16 @@ const EDGE_UNIFORMS = {
   uRes: { value: new THREE.Vector2(1, 1) }, uProjInv: { value: new THREE.Matrix4() },
 };
 
+// Most looks use straight pencil. Compile out the sine hashes
+// per pass and the projected sway axes until the artist enables wobble.
+function edgeWobble(material: THREE.MeshLambertMaterial, wobble: number) {
+  const defines = material.defines ??= {};
+  if (('STRAIGHT_PENCIL' in defines) === (wobble <= 0)) return;
+  if (wobble <= 0) defines.STRAIGHT_PENCIL = 1;
+  else delete defines.STRAIGHT_PENCIL;
+  material.needsUpdate = true;
+}
+
 /**
  * The edges' material: a pencil stroke along each, lit as the buildings are (three.js's Lambert, by the sun, the sky's
  * light and the sun's shadows). Outside corners catch light on a bevel. Inside corners average the two lit faces.
@@ -907,6 +926,7 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
     // Read the player mask written in the world pass. All stencil ops keep it.
     stencilWrite: true, stencilFunc: THREE.EqualStencilFunc, stencilRef: 0,
   });
+  edgeWobble(m, EDGE_UNIFORMS.wobble.value);
   m.customProgramCacheKey = () => `city-edge:${!!shelter}`;
   m.onBeforeCompile = (shader) => {
     surfaceShadows(shader);
@@ -995,6 +1015,7 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
             vec2 side = vec2(-dir.y, dir.x);
             float s1 = 0.0, s2 = 0.0;
             // Project the two axes perpendicular to the edge for a wandering pencil.
+            #ifndef STRAIGHT_PENCIL
             if (wobble > 0.0 && debug < 0.5) {
               vec3 e = normalize(mat3(mv) * (b - position));
               vec3 n1 = transformedNormal, n2 = cross(e, n1);
@@ -1003,6 +1024,7 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
               s1 = dot(p1.xy / p1.w * resolution * 0.5 - se, side);
               s2 = dot(p2.xy / p2.w * resolution * 0.5 - se, side);
             }
+            #endif
             // The ribbon: wide enough for the stroke and its wobble, run on past each end for the overshoot (pixels).
             float w = width * ratio, sway = wobble * 1.3 * (abs(s1) + abs(s2)), hw = 1.2 * w + min(sway, 3.0 * w + 6.0 * ratio) + 1.5;
             float over = min(sketch * (2.5 * w + 5.0 * ratio), 0.35 * px);
@@ -1112,10 +1134,12 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
          */
         float pass(float across, float seed, float w) {
           float off = 0.0;
+          #ifndef STRAIGHT_PENCIL
           if (wobble > 0.0 && debug < 0.5) {
             vec2 sway = vSway.xy / vSway.z;
             off = wobble * (wander(seed) * sway.x + wander(seed + 0.5) * sway.y);
           }
+          #endif
           // (Never further off its edge than a few of its own widths: the wobble's in the world, so right by a wall
           // it came to hundreds of pixels, and the strokes were drawn out across the face, nowhere near their edge.)
           float most = 3.0 * width * ratio + 6.0 * ratio;

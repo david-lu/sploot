@@ -232,6 +232,42 @@ describe('the buildings as what is solid', () => {
     expect(s.floorBelow(0, 200, 0)).toBeNull();
   });
 
+  it('prepares walls without activating them and reuses them on the way back', () => {
+    const wall = box(420, 0, 0, 100), mesh = wall.mesh;
+    let builds = 0;
+    wall.mesh = () => { builds++; return mesh(); };
+    const s = new CitySolid([wall]);
+    onTestFinished(() => s.rapier.free());
+    s.focus([0, 50, 0]);
+    s.prepareWall();
+    s.prepareWall();
+    s.rapier.step();
+    expect(builds).toBe(1);
+    expect(s.count).toBe(0);
+    expect(s.floorBelow(420, 120, 0)).toBeNull();
+    expect(s.touches(430, 50, 0, 1)).toBe(false);
+    for (let i = 0; i < 2; i++) {
+      s.focus([100, 50, 0]);
+      expect(s.count).toBe(1);
+      expect(s.floorBelow(420, 120, 0)).toBeCloseTo(100, 3);
+      s.focus([-100, 50, 0]);
+      expect(s.count).toBe(0);
+      expect(s.floorBelow(420, 120, 0)).toBeNull();
+    }
+    expect(builds).toBe(1);
+  });
+
+  it('evicts inactive walls on long trips and rebuilds them when needed', () => {
+    const s = new CitySolid(Array.from({ length: 30 }, (_, i) => box(i * 1000, 0, 0, 100)));
+    onTestFinished(() => s.rapier.free());
+    for (let i = 0; i < 30; i++) s.focus([i * 1000, 120, 0], true);
+    expect(s.rapier.colliders.len()).toBeLessThanOrEqual(17);
+    s.focus([0, 120, 0], true);
+    expect(s.count).toBe(1);
+    expect(s.floorBelow(0, 120, 0)).toBeCloseTo(100, 3);
+    expect(s.floorBelow(29000, 120, 0)).toBeNull();
+  });
+
   it('a few at a time as she goes, nearest first; all at once when asked', () => {
     const many = Array.from({ length: 9 }, (_, i) => box(i * 30, 0, 0, 50));
     const s = new CitySolid(many);

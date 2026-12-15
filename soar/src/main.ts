@@ -278,6 +278,12 @@ scene.add(city.group);
 let solid: CitySolid | null = null;
 let roofsReady = false;
 let focused: Vec3 = [0, 0, 0];
+let wallPending = false;
+function prepareWall(deadline: IdleDeadline) {
+  wallPending = false;
+  // Building a trimesh typically takes 3–5 ms. Skip short gaps and try again next frame.
+  if (deadline.timeRemaining() >= 7) solid?.prepareWall();
+}
 void city.load(`${import.meta.env.BASE_URL}city/buildings.glb`, world).then(async (there) => {
   if (!there) return;
   view.blocks.visible = false;
@@ -1781,7 +1787,7 @@ let execTarget: Gunner | null = null, executing: Gunner | null = null;
 /** Brief impact slowdown, easing back up to speed as she leaves the robot. */
 const HIT_STOP = 0.24, HIT_STOP_PACE = 0.2;
 let hitStop = 0, hitStopLength = HIT_STOP;
-const threat = new ThreatRing();
+const threat = new ThreatRing(viewport!);
 document.body.appendChild(threat.el);
 const companion = $('walrus-marker'), pointer = companion.querySelector('i')!, metres = companion.querySelector('span')!;
 const pin = new THREE.Vector3();
@@ -1980,6 +1986,10 @@ function frame(now: number) {
   if (solid) {
     const jumped = Math.hypot(flyer.pos[0] - focused[0], flyer.pos[1] - focused[1], flyer.pos[2] - focused[2]) > 150;
     solid.focus(flyer.pos, jumped);
+    if (!wallPending && solid.canPrepareWall && typeof requestIdleCallback === 'function') {
+      wallPending = true;
+      requestIdleCallback(prepareWall);
+    }
     focused = [flyer.pos[0], flyer.pos[1], flyer.pos[2]];
   }
   acc += dt;
@@ -2243,17 +2253,21 @@ function followShadows() {
   const dir = SHADOW_TMP.dir.copy(sun.position).normalize();
   const rot = SHADOW_TMP.rot.lookAt(dir, SHADOW_TMP.zero, Math.abs(dir.y) > 0.99 ? SHADOW_TMP.north : SHADOW_TMP.up);
   const p = SHADOW_TMP.p.copy(camera.position).applyMatrix4(SHADOW_TMP.inv.copy(rot).transpose());
-  // (In steps of an eighth of its reach, a whole number of texels: what casts the shadows stands still, so between
-  // steps the map made last time is still right and isn't made again. clouds.ts: shadowsKept.)
-  const step = ((2 * SHADOW_REACH) / SHADOW_MAP) * (SHADOW_MAP / 16);
-  p.set(Math.round(p.x / step) * step, Math.round(p.y / step) * step, Math.round(p.z / step) * step).applyMatrix4(rot);
+  // The wide map fades out at 0.86 of its half-width around the eye.
+  // A 512-texel step leaves at least 0.875 on either side. Keep the
+  // smaller step along depth and when the overhead sun swaps its up axis.
+  const depthStep = 2 * SHADOW_REACH / 16;
+  const step = Math.abs(dir.y) > 0.99 ? depthStep : 2 * depthStep;
+  p.set(Math.round(p.x / step) * step, Math.round(p.y / step) * step, Math.round(p.z / depthStep) * depthStep).applyMatrix4(rot);
   const key = `${p.x.toFixed(1)},${p.y.toFixed(1)},${p.z.toFixed(1)},${dir.x.toFixed(4)},${dir.y.toFixed(4)},${dir.z.toFixed(4)},${SHADOW_REACH},${sun.castShadow}`;
   if (key !== shadowKey) { shadowKey = key; picture.shadowsStale = true; sun.shadow.needsUpdate = true; }
   picture.shadowsKept = true;
   sunRig.position.copy(p);
-  // (The near sun: the same light from the same way, its box stepped as the first's is, a sixteenth of it at a time.)
+  // The near cascade gives way completely at 39 m. Even at the corner
+  // of a 36 m grid cell, 39 + sqrt(2) * 18 < 72 m. A step moves the
+  // projection by exactly 1024 texels, preserving the shadow sample grid.
   sunNear.position.copy(sun.position); sunNear.color.copy(sun.color); sunNear.intensity = sun.intensity;
-  const nearStep = (2 * NEAR_REACH) / 16, q = SHADOW_TMP.p.copy(camera.position).applyMatrix4(SHADOW_TMP.inv);
+  const nearStep = (2 * NEAR_REACH) / 4, q = SHADOW_TMP.p.copy(camera.position).applyMatrix4(SHADOW_TMP.inv);
   q.set(Math.round(q.x / nearStep) * nearStep, Math.round(q.y / nearStep) * nearStep, Math.round(q.z / nearStep) * nearStep).applyMatrix4(rot);
   const nearKey = `${q.x.toFixed(2)},${q.y.toFixed(2)},${q.z.toFixed(2)},${dir.x.toFixed(4)},${dir.y.toFixed(4)},${dir.z.toFixed(4)},${sun.castShadow}`;
   if (nearKey !== shadowNearKey) { shadowNearKey = nearKey; picture.shadowsStale = true; sunNear.shadow.needsUpdate = true; }
