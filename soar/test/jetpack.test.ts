@@ -1,6 +1,7 @@
 import { describe, expect, it, onTestFinished } from 'vitest';
+import { Flyer, REACH } from '../src/flight';
 import { JET_ACCEL, JET_SPEED } from '../src/jetpack';
-import { FORGET_TIME, Gunners, type Target } from '../src/npcs';
+import { FORGET_TIME, GUNNER_HP, Gunners, REEL, type Target } from '../src/npcs';
 import { CitySolid } from '../src/solid';
 import type { Block, Vec3, World } from '../src/world';
 import { DT, empty, flying, keys, len } from './helpers';
@@ -162,6 +163,52 @@ describe('base jetpack soldiers', () => {
     expect(flyer.canChain).toBe(true);
   });
 
+  it('hits a descending pilot with an unaimed standing punch and lets it recover and land', () => {
+    const { crew, pilot, target, run } = chase();
+    pilot.hostile = true; pilot.look = 0;
+    run(DT);
+    const [x, y, z] = pilot.roofStart;
+    pilot.pos = [x, y + 1.5, z];
+    pilot.jet!.phase = 'land';
+    const f = new Flyer(town);
+    f.opponents = crew;
+    f.pos = [x, y + f.hip, z - 1.4];
+    for (let i = 0; i < 60 && !f.strike; i++) {
+      f.step(keys({ melee: i === 0 }), DT);
+      crew.step(f.gunnerTarget, DT);
+    }
+    const { at, dir, blow } = f.strike!;
+    expect(f.strike!.target).toBeUndefined();
+    expect(pilot.pos[1]).toBeGreaterThan(y + 1);
+    expect(crew.hit(at, dir, REACH, undefined, blow)).toBe(pilot);
+    expect(pilot).toMatchObject({ hp: GUNNER_HP - 1, reel: REEL, jet: { phase: 'land' } });
+    target.mode = 'ground';
+    run(0.2);
+    expect(pilot.pos[2]).toBeGreaterThan(z);
+    run(5);
+    expect(pilot.jet).toBeNull();
+    expect(pilot.hp).toBe(GUNNER_HP - 1);
+  });
+
+  it('checks height, reach, direction and cover before a hit and drops a defeated pilot out of flight', () => {
+    const wall: Block = { kind: 'rock', min: [-5, 86, 74], max: [5, 94, 74.2] };
+    const { crew, pilot, run } = chase({ ...town, blocks: [base, wall] });
+    pilot.hostile = true; pilot.look = 0;
+    run(DT);
+    pilot.pos = [0, 90, 75];
+    const forward: Vec3 = [0, 0, 1], at: Vec3 = [0, 91, 76.5], back: Vec3 = [0, 0, -1];
+    expect(crew.hit([0, 88, 76.5], back, REACH, pilot)).toBeNull();
+    expect(crew.hit([0, 91, 78], back, REACH, pilot)).toBeNull();
+    expect(crew.hit(at, forward, REACH, pilot)).toBeNull();
+    expect(crew.hit([0, 91, 73.5], forward, REACH, pilot)).toBeNull();
+    expect(pilot.hp).toBe(GUNNER_HP);
+    for (let i = 0; i < GUNNER_HP; i++) expect(crew.hit(at, back, REACH, pilot)).toBe(pilot);
+    expect(pilot).toMatchObject({ hp: 0, down: Infinity, jet: null, knockback: null });
+    expect(crew.hit(at, back, REACH)).toBeNull();
+    expect(crew.killed).toBe(1);
+    expect(crew.near(0, 750)).not.toContain(pilot);
+  });
+
   it('holds position for a flying takedown, stays down and resets with its own crew', () => {
     const { crew, target, pilot, run } = chase();
     run(8);
@@ -178,7 +225,7 @@ describe('base jetpack soldiers', () => {
     expect(flyer.mode).toBe('flying');
     expect(Math.hypot(...flyer.vel)).toBeLessThan(3);
     expect(pilot.pos).toEqual(at);
-    crew.kill(pilot, flyer.pos, flyer.flyby!.power, flyer.strike!.blow);
+    crew.damage(pilot, 'execution', flyer.strike!, flyer.flyby!.power);
     expect(pilot.blow).toBe('kick');
     expect(pilot.launch).toBeGreaterThan(0.7);
     for (let i = 0; i < 60; i++) flyer.step(keys(), DT);

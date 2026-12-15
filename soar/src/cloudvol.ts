@@ -506,6 +506,7 @@ export class CloudsEffect extends Effect {
     this.u('directionalClouds').value = look.directionalClouds;
     this.u('cloudHalfToneWidth').value = look.cloudHalfToneWidth;
     this.u('cloudHighlightSoftness').value = look.cloudHighlightSoftness;
+    this.u('cloudAwaySoftness').value = look.cloudAwaySoftness;
     this.u('cloudSkylight').value = look.cloudSkylight;
     this.ballMat.uniforms.cloudShadowSoftness.value = look.cloudShadowSoftness;
     this.u('distantCloudContrast').value = look.distantCloudContrast;
@@ -560,6 +561,7 @@ export class CloudsEffect extends Effect {
     this.uniforms.set('directionalClouds', new THREE.Uniform(CLOUD_LIGHT_DEFAULTS.directionalClouds));
     this.uniforms.set('cloudHalfToneWidth', new THREE.Uniform(CLOUD_LIGHT_DEFAULTS.cloudHalfToneWidth));
     this.uniforms.set('cloudHighlightSoftness', new THREE.Uniform(CLOUD_LIGHT_DEFAULTS.cloudHighlightSoftness));
+    this.uniforms.set('cloudAwaySoftness', new THREE.Uniform(CLOUD_LIGHT_DEFAULTS.cloudAwaySoftness));
     this.uniforms.set('cloudSkylight', new THREE.Uniform(CLOUD_LIGHT_DEFAULTS.cloudSkylight));
     this.uniforms.set('distantCloudContrast', new THREE.Uniform(CLOUD_LIGHT_DEFAULTS.distantCloudContrast));
     this.uniforms.set('cloudFadeDistance', new THREE.Uniform(CLOUD_LIGHT_DEFAULTS.cloudFadeDistance));
@@ -595,7 +597,7 @@ export class CloudsEffect extends Effect {
         foldWash: this.foldWash, washVariation: this.u('washVariation'),
         tShadow: uniforms.tShadow, shadowMatrix: uniforms.shadowMatrix, toonRamp: this.u('toonRamp'), awayRamp: this.u('awayRamp'),
         directionalClouds: this.u('directionalClouds'), cloudHalfToneWidth: this.u('cloudHalfToneWidth'),
-        cloudHighlightSoftness: this.u('cloudHighlightSoftness'),
+        cloudHighlightSoftness: this.u('cloudHighlightSoftness'), cloudAwaySoftness: this.u('cloudAwaySoftness'),
         cloudSkylight: this.u('cloudSkylight'), oppositeSky: { value: this.oppositeSky },
         cloudShadowSoftness: { value: CLOUD_LIGHT_DEFAULTS.cloudShadowSoftness },
         tBrush: { value: null }, brushShadow: { value: 0 }, cloudAO: { value: 0 }, brushSoft: { value: 1 }, edgeSoft: { value: 0.5 }, litNoise: { value: 0.15 }, puffBlend: { value: 0.85 }, billows: { value: 1 }, bands: { value: 0 },
@@ -1333,13 +1335,17 @@ const BALL_FRAG = /* glsl */ `
   #endif
   // Shape the edge of the ivory cap independently of the lower bands.
   // Evaluate these before blending the part covered by a building.
-  vec3 cloudTones(float light, float feather, float width) {
+  vec3 cloudTones(float light, float feather, float width, float soft) {
     float penumbra = 0.22 * lightSoftness;
+    // Ease the narrow colour steps where cool shade meets warm light.
+    // Keep their centres fixed so the bright areas hold their shape.
+    float edge = feather + 0.07 * soft;
     float sun = mix(smoothstep(-0.32 - penumbra, 0.45 + penumbra, light),
-                    smoothstep(0.055 - feather, 0.055 + feather, light), 0.82);
+                    smoothstep(0.055 - edge, 0.055 + edge, light), 0.82);
     sun = mix(sun, smoothstep(-0.08 - feather, 0.84 + feather, light), width);
-    float face = smoothstep(0.28 - 0.6 * feather, 0.33 + 0.6 * feather, light);
-    float peak = cloudHighlight(0.63 - 0.55 * feather, 0.67 + 0.55 * feather, light);
+    float shoulder = 0.6 * feather + 0.14 * soft;
+    float face = smoothstep(0.28 - shoulder, 0.33 + shoulder, light);
+    float peak = cloudHighlight(0.63 - 0.55 * feather, 0.67 + 0.55 * feather, light, soft);
     float highlight = smoothstep(0.37, 0.96, light);
     return vec3(sun, face, 0.02 * face + 0.62 * peak + 0.32 * highlight * highlight);
   }
@@ -1487,12 +1493,13 @@ const BALL_FRAG = /* glsl */ `
     float feather = 0.008 + 0.015 * brushSoft + 0.04 * lightSoftness + min(0.075, 0.006 * foot);
     float away = cloudAway(-V, sunDir);
     float width = away * cloudHalfToneWidth;
-    vec3 tones = cloudTones(light, feather, width);
+    float soft = bandCount == 0 ? awayBandSoftness(away) : 0.0;
+    vec3 tones = cloudTones(light, feather, width, soft);
     // Attenuating the beam before the palette steps makes a whole fold
     // cross a threshold together as the camera descends into shadow range.
     if (cityCover > 0.0) {
       float loss = (0.61 * direct * mix(0.5, 1.0, daylight) + lowLight) * shadowStrength;
-      tones = mix(tones, cloudTones(light - loss, feather, width), cityCover);
+      tones = mix(tones, cloudTones(light - loss, feather, width, soft), cityCover);
       light -= loss * cityCover;
     }
     float sun = tones.x;
@@ -2276,7 +2283,7 @@ const COMPOSITE_GLSL = /* glsl */ `
     float away = cloudAway(ray, sunWorld);
     vec3 crest = cloudStop(3, away);
     vec3 shade = distantShade(away, smoothstep(-0.46, 0.24, light));
-    vec3 lit = mix(cloudStop(2, away), crest, cloudHighlight(0.26, 0.65, light));
+    vec3 lit = mix(cloudStop(2, away), crest, cloudHighlight(0.26, 0.65, light, awayBandSoftness(away)));
     float sun = distantBeam(away, light, smoothstep(0.03, 0.3, light));
     vec3 colour = mix(shade, max(shade, lit), sun);
     if (bandCount > 0) {
@@ -2317,7 +2324,7 @@ const COMPOSITE_GLSL = /* glsl */ `
     }
     float away = cloudAway(ray, sunWorld);
     vec3 shade = distantShade(away, smoothstep(-0.68, 0.18, light));
-    vec3 lit = mix(cloudStop(2, away), cloudStop(3, away), cloudHighlight(0.24, 0.58, light));
+    vec3 lit = mix(cloudStop(2, away), cloudStop(3, away), cloudHighlight(0.24, 0.58, light, awayBandSoftness(away)));
     float sun = distantBeam(away, light, smoothstep(0.04, 0.25, light));
     vec3 cloud = mix(shade, max(shade, lit), sun);
     if (bandCount > 0 && bank > 0.0) {

@@ -12,7 +12,8 @@ import { jetpackGeometry } from './jetpackView';
 import { GUNNER_BASE_HEIGHT, GUNNER_HEIGHT, GUNNER_SCALE } from './figureSize';
 import { SOLDIER_LAYER } from './actorShadows';
 import { uploadPrefix } from './uploads';
-import { MUZZLE, facingYaw, type Gunners } from './npcs';
+import { GUNNER_HP, MUZZLE, REEL, blocked, facingYaw, type Gunner, type Gunners } from './npcs';
+import type { World } from './world';
 
 const MAX_BOLTS = 96, MAX_MISSILES = 64;
 const JET = new THREE.Color(0x47ebff), RIFLE = new THREE.Color(0xff3020), ROCKET = new THREE.Color(0xff8a14);
@@ -23,6 +24,59 @@ function publish(mesh: THREE.InstancedMesh) {
   if (!mesh.visible) return;
   uploadPrefix(mesh.instanceMatrix, mesh.count * 16);
   if (mesh.instanceColor) uploadPrefix(mesh.instanceColor, mesh.count * 3);
+}
+
+/** Screen-space bars follow the overhead lights. Reuse the elements as crews come into view. */
+export class SoldierHealthBars {
+  private layer = document.createElement('div');
+  private bars: HTMLDivElement[] = [];
+  private point = new THREE.Vector3();
+
+  constructor(into: HTMLElement, private world: World) {
+    this.layer.id = 'soldier-health';
+    into.append(this.layer);
+  }
+
+  private create() {
+    const bar = document.createElement('div');
+    bar.setAttribute('role', 'meter');
+    bar.setAttribute('aria-label', 'Soldier health');
+    bar.setAttribute('aria-valuemin', '0');
+    bar.setAttribute('aria-valuemax', String(GUNNER_HP));
+    for (let i = 0; i < GUNNER_HP; i++) bar.append(document.createElement('i'));
+    this.layer.append(bar);
+    this.bars.push(bar);
+    return bar;
+  }
+
+  update(nearby: readonly Gunner[], camera: THREE.Camera) {
+    const eye = camera.position.toArray();
+    let count = 0;
+    for (const g of nearby) {
+      if (g.down || !g.hp) continue;
+      const [x, y, z] = g.pos;
+      const p = this.point.set(x, y + GUNNER_HEIGHT + 0.45, z);
+      const distance = p.distanceTo(camera.position);
+      if (distance >= 55) continue;
+      p.project(camera);
+      if (Math.abs(p.z) > 1 || Math.abs(p.x) > 1 || Math.abs(p.y) > 1) continue;
+      if (blocked(this.world, eye, [x, y + GUNNER_HEIGHT - 0.25, z])) continue;
+
+      const bar = this.bars[count++] ?? this.create();
+      bar.hidden = false;
+      bar.style.left = `${50 * (1 + p.x)}%`;
+      bar.style.top = `${50 * (1 - p.y)}%`;
+      bar.style.scale = String(1 - 0.48 * THREE.MathUtils.smoothstep(distance, 6, 32));
+      bar.style.opacity = String(1 - THREE.MathUtils.smoothstep(distance, 40, 55));
+      if (bar.getAttribute('aria-valuenow') !== String(g.hp)) {
+        bar.setAttribute('aria-valuenow', String(g.hp));
+        for (let i = 0; i < GUNNER_HP; i++) bar.children[i].classList.toggle('filled', i < g.hp);
+      }
+      // Leave a brief pale trace in the segment just lost, timed to the stagger.
+      bar.style.setProperty('--hit', String(1 - THREE.MathUtils.smoothstep(REEL - g.reel, 0.06, 0.34)));
+    }
+    for (; count < this.bars.length; count++) this.bars[count].hidden = true;
+  }
 }
 
 export class GunnersView {

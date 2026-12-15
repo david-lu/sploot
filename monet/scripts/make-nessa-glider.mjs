@@ -260,6 +260,21 @@ function merge(...ds) {
 // shadow, a broken sweep of chalk and a few fine graphite strokes.
 // The darker top strip covers the scalp seen between moving sections.
 const hairStrips = 6;
+// Both temples sweep back into the nape. Use the whole width of the atlas
+// here so the strokes continue behind the ears without a seam at each lock.
+function roots(u, v, grit) {
+  const side = 1 - Math.abs(2 * u - 1);
+  const sweep = smooth(0.31, 0.92, v);
+  const curve = side * 8 - 2.35 * sweep + 0.27 * Math.sin(11 * v + 7 * side);
+  const f = curve + 0.055 * Math.sin(2.3 * curve + 15 * v) + 0.008 * grit;
+  const arc = f - Math.floor(f);
+  const light = smooth(0.12, 0.2, arc) * smooth(1, 0.38, arc);
+  const edge = smooth(0.095, 0.02, Math.min(arc, 1 - arc));
+  const stroke = Math.sin(43 * f + 3 * v) + 0.55 * Math.sin(91 * f - 6 * v);
+  const chalk = smooth(0.92, 1.4, stroke) * smooth(0.32, 0.55, v) * smooth(0.97, 0.7, v);
+  return 142 + 31 * light - 24 * edge + 5 * stroke + 27 * chalk + 4 * grit - 38 * smooth(0.64, 1, v);
+}
+
 function hairColour() {
   const strip = 176, width = strip * hairStrips, height = 704;
   const px = new Uint8Array(width * height * 3);
@@ -290,7 +305,7 @@ function hairColour() {
         const pencil = smooth(w + 0.004, w * 0.38, Math.abs(f - path));
         value += (k % 3 === 0 ? 54 : -88) * pencil * pressure;
       }
-      if (t < 0) value = 117 + 6 * stroke + 6 * grit;
+      if (t < 0) value = roots((x + 0.5) / width, y / (0.22 * height), grit);
       const i = 3 * (y * width + x);
       px[i] = Math.max(30, Math.min(255, value - 6));
       px[i + 1] = Math.max(33, Math.min(255, value + 1));
@@ -668,7 +683,7 @@ const hair = mesh(), scalp = mesh();
   };
   const hairWeights = (p) => chainWeights(p);
   const outward = (m) => (m[1] < HAIRS.wide ? [m[0], 0, m[2] - ZH] : [m[0], m[1] - (HAIRS.wide - 0.1), m[2] - ZH]); // (out from her head: level where it hangs, so the waves' slopes don't turn it)
-  const uvOf = (j, i) => [j / COLS, 0.04 + 0.1 * i / NR];
+  const uvOf = (j, i) => [j / COLS, 0.01 + 0.194 * i / NR];
   const o = [], n = [];
   for (let j = 0; j <= COLS; j++) { o.push([]); n.push([]); for (let i = 0; i <= NR; i++) { const w = hairWeights(posAt(j, i, true)); o[j].push(hair.add(posAt(j, i, true), uvOf(j, i), w)); n[j].push(hair.add(posAt(j, i, false), uvOf(j, i), w)); } }
   for (let j = 0; j < COLS; j++) for (let i = 0; i < NR; i++) {
@@ -677,27 +692,34 @@ const hair = mesh(), scalp = mesh();
     hair.quad(...q, outward); hair.quad(...r, (m) => scale(outward(m), -1));
   }
   hair.rim(o.map((c) => c[NR]), n.map((c) => c[NR]), [0, -1, 0]);
-  // Her scalp, under it: where her old hair covered her head, her face's mask is open (over her crown, behind her ears, down the back
-  // of her head to her shoulders), so when the hair swings away from her head in the wind there'd be nothing there. A shell just inside the
-  // hair's, on her head alone, from her crown down onto her neck; hair-dark.
+  // The face ends behind the ears. Keep the entire cranium on the head
+  // bone. Fitting the underside to the neck by raycast leaves holes at the
+  // jaw and stretches the skull when the neck bends away from it.
   {
-    const neckSet = castSet([[sk, tris(neck, yoke)], [face, Array.from({ length: face.I.length / 3 }, (_, k) => k * 3)]]);
-    const HEADJ = joint('head'), NECKJ = joint('neck'), sc = [];
-    for (let j = 0; j <= COLS; j++) {
-      sc.push([]);
-      const [oh, dh] = rayOf(j, NR), neckHem = far(neckSet, oh, dh, 0.6) || 0.105;
-      for (let i = 0; i <= NR; i++) {
-        const [o2, d2] = rayOf(j, i), h = Math.max(0, (i - CAP) / HANG);
-        const under = far(neckSet, o2, d2, 0.6);
-        let r = i <= CAP ? Rin[j][i] - 0.006 : lerp(Rin[j][CAP] - 0.006, neckHem + 0.008, smooth(0, 0.76, h));
-        r = Math.min(r, Rin[j][i] - 0.004); if (under > 0) r = Math.max(r, under + 0.006);
-        const k = 0.88 * smooth(0.14, 1, h);
-        sc[j].push(scalp.add(add3(o2, scale(d2, r)), uvOf(j, i), [[HEADJ, 1 - k], [NECKJ, k]]));
+    const skull = joint('head');
+    const centre = [0, HAIRS.wide, ZH];
+    const sc = Array.from({ length: COLS + 1 }, (_, j) => {
+      const phi = colPhi(j, CAP);
+      return Array.from({ length: NR + 1 }, (_, i) => {
+        let p;
+        if (i <= CAP) {
+          const [o, d] = rayOf(j, i);
+          p = add3(o, scale(d, Rin[j][i] - 0.006));
+        } else {
+          // Round the nape down and in, ending the last ring inside the neck.
+          const a = 1.49 * (i - CAP) / HANG;
+          const r = (Rin[j][CAP] - 0.006) * Math.cos(a);
+          p = [r * Math.sin(phi), HAIRS.wide - 0.281 * Math.sin(a),
+            ZH + 0.05 * Math.sin(a) ** 2 + r * Math.cos(phi)];
+        }
+        return scalp.add(p, uvOf(j, i), [[skull, 1]]);
+      });
+    });
+    for (let j = 0; j < COLS; j++) {
+      scalp.tri(sc[j][0], sc[j + 1][1], sc[j][1], [0, 1, 0]);
+      for (let i = 1; i < NR; i++) {
+        scalp.quad(sc[j][i], sc[j + 1][i], sc[j + 1][i + 1], sc[j][i + 1], p => sub(p, centre));
       }
-    }
-    for (let j = 0; j < COLS; j++) for (let i = 0; i < NR; i++) {
-      if (i === 0) { scalp.tri(sc[j][0], sc[j + 1][1], sc[j][1], outward(scalp.pos(sc[j + 1][1]))); continue; }
-      scalp.quad(sc[j][i], sc[j + 1][i], sc[j + 1][i + 1], sc[j][i + 1], outward);
     }
   }
   for (const [j, way] of [[0, -1], [COLS, 1]]) {
@@ -867,6 +889,23 @@ const hair = mesh(), scalp = mesh();
   lock([[-0.034,4.257,0.086],[-0.162,4.307,0.139],[-0.259,4.205,0.178],
     [-0.314,4.064,0.194],[-0.363,3.947,0.158],[-0.452,3.879,0.088]], 0.137, 0.067, 0.45,
     [[0.09, 0.86, 0.3, -0.67, 1.15], [0.25, 0.91, 0.07, -0.95, 1.15]]);
+
+  // Short underlayers stay with the head when the outer hair blows back.
+  // Overlap the rim of each ear, then turn the ends in towards the neck.
+  const anchored = () => [[joint('head'), 1]];
+  for (const sign of [-1, 1]) {
+    const tuck = (path, width, depth, layers) =>
+      lock(path.map(([x, y, z]) => [sign * x, y, z]), width, depth, 0.55, layers, anchored);
+    tuck([[0.28,4.06,0.043],[0.33,3.91,0.055],[0.349,3.78,0.044],
+      [0.32,3.668,-0.012],[0.253,3.627,-0.111],[0.155,3.616,-0.158]],
+      0.092, 0.042, [[0.24, 0.88, 0.28, -0.8 * sign, 1.08]]);
+    tuck([[0.301,4.03,-0.047],[0.35,3.876,-0.064],[0.352,3.74,-0.082],
+      [0.292,3.67,-0.138],[0.202,3.656,-0.208],[0.139,3.69,-0.258]],
+      0.114, 0.055, [[0.31, 0.95, 0.24, 0.83 * sign, 1.12]]);
+    tuck([[0.246,4.1,-0.198],[0.31,3.93,-0.218],[0.293,3.793,-0.233],
+      [0.225,3.743,-0.271],[0.127,3.732,-0.309],[0.047,3.765,-0.337]],
+      0.117, 0.05, [[0.22, 0.87, 0.26, -0.86 * sign, 1.24]]);
+  }
 }
 
 // ---- Her right hand: her left, mirrored (her own right is gloved).

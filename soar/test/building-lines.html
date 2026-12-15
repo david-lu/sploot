@@ -890,7 +890,9 @@
       return delta;
     }
     const a = contrast(actor), b = contrast(building), both = contrast(overlap), zero = contrast(off);
-    const pass = a > 20 && Math.abs(a - b) < 1 && Math.abs(both - b) < 1 && Math.abs(zero) < 2;
+    // Under Blood dawn's red fill, the old actor shadow only separated
+    // from the slab by 33 levels. Keep a clear silhouette at this low angle.
+    const pass = a > (name === 'Blood dawn' ? 45 : 20) && Math.abs(a - b) < 1 && Math.abs(both - b) < 1 && Math.abs(zero) < 2;
     output.textContent += `${pass ? 'PASS' : 'FAIL'}  ${name} roof contrast (actor, building, overlap, off)  ${[a, b, both, zero].map(Math.round).join(', ')}\n`;
   }
   // Judge the displayed pixels. A saturated surface can look darker
@@ -1026,6 +1028,9 @@
       caster.position.copy(sun.position).multiplyScalar(1.65);
       return surfaces.map(material => sample(material, warmth));
     }
+    const dawn = temperatures('Blood dawn');
+    const red = dawn.every(([lit, shade]) => lit > shade + 10 && shade > 0);
+    output.textContent += `${red ? 'PASS' : 'FAIL'}  Blood dawn red minus blue in sunlight and cast shadow  ${dawn.map(row => row.slice(0, 2).map(Math.round)).join(' / ')}\n`;
     const blue = temperatures('Blue hour'), day = temperatures('Clear day');
     const tinted = blue.every(([sky, , , , deep]) => sky < -25 && deep < -20)
       && day.every(([lit, shade, , , deep]) => lit > 20 && shade < -15 && deep < -20);

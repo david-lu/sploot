@@ -167,21 +167,30 @@ describe('Nessa’s shawl', () => {
     expect(hemTip(shawl).distanceTo(rest)).toBeLessThan(0.035);
   });
 
-  it('lets a breeze ripple down the back while the shoulders stay in place', () => {
+  it('swings the lower folds past both legs while the shoulders stay in place', () => {
     const shawl = new Shawl();
-    const hem = new Box3(), yoke = new Box3();
-    let bow = 0;
+    const hem = new Box3(), lower = new Box3(), yoke = new Box3(), bow = new Box3();
     for (let i = 0; i <= 90; i++) {
       pose(shawl, 0, { dt: 1 / 30, time: i / 30 });
       yoke.expandByPoint(backPoint(shawl, 0.25));
-      hem.expandByPoint(hemTip(shawl));
-      // A fold can move out of line with both the waist and the hem.
-      const chord = backPoint(shawl, 0.5).lerp(hemTip(shawl), 0.5);
-      bow = Math.max(bow, Math.abs(backPoint(shawl, 0.75).z - chord.z));
+      const fold = backPoint(shawl, 0.75);
+      lower.expandByPoint(fold);
+      const tip = hemTip(shawl);
+      hem.expandByPoint(tip);
+      // Measure the bend independently of the whole panel swinging.
+      const chord = backPoint(shawl, 0.5).lerp(tip, 0.5);
+      bow.expandByPoint(fold.sub(chord));
     }
     expect(yoke.getSize(new Vector3()).length()).toBeLessThan(0.001);
-    expect(hem.getSize(new Vector3()).length()).toBeGreaterThan(0.06);
-    expect(bow).toBeGreaterThan(0.02);
+    // Her calves are 10 cm either side of centre. The tip should clear
+    // both, and the fabric above it should follow in each direction.
+    expect(hem.min.x).toBeLessThan(-0.15);
+    expect(hem.max.x).toBeGreaterThan(0.15);
+    expect(lower.min.x).toBeLessThan(-0.06);
+    expect(lower.max.x).toBeGreaterThan(0.06);
+    const bend = bow.getSize(new Vector3());
+    expect(bend.x).toBeGreaterThan(0.03);
+    expect(bend.z).toBeGreaterThan(0.05);
   });
 
   it('catches wind at the same rate across frame rates and clears momentum on respawn', () => {

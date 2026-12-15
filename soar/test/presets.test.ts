@@ -41,6 +41,51 @@ describe('painted presets', () => {
     }
   });
 
+  it('updates untouched Blood dawn shadows and palettes while preserving custom lighting and mist', () => {
+    const cloudPalette = 'Blood dawn';
+    const crimson = {
+      ...SKIES[cloudPalette], cloudPalette, cloudRev: PALETTE_REV,
+      shadowStrength: 0.92, localShadowDepth: 0.46, localShadowOpacity: 0.94,
+    };
+    const rose = {
+      ...crimson,
+      skyZenith: '#24152d', skyMid: '#522747', skyHorizon: '#f74c26', skyGlow: '#ff8d2c', skyAnti: '#b9758d', skySun: '#ffe2ad',
+      sunlightColour: '#ff5438', sunlightMix: 0.86, ambientBounceColour: '#b07a99', buildingAwayShade: '#846077', cloudHazeTint: '#a9573f',
+      cloudAwayDeep: '#381d35', cloudAwayShade: '#65364e', cloudAwayMid: '#985c6c', cloudAwayLit: '#f87955', cloudAwayBounce: '#985776',
+      cloudColDeep: '#351d3c', cloudColShade: '#613049', cloudColMid: '#e33d21', cloudColLit: '#ff8e47', cloudBounceColour: '#f55435',
+    };
+    const orange = {
+      ...rose,
+      skyZenith: '#171937', skyMid: '#3d305e', skyAnti: '#7185ce',
+      sunlightColour: '#ff963c', sunlightMix: 0.81, ambientBounceColour: '#9381cd', buildingAwayShade: '#79799f',
+      cloudAwayDeep: '#2a2a51', cloudAwayShade: '#54547d', cloudAwayMid: '#8f7095', cloudAwayLit: '#f99766', cloudAwayBounce: '#8881b2',
+      cloudColDeep: '#301f40', cloudColShade: '#553454', cloudColMid: '#d84b22', cloudColLit: '#ffb751', cloudBounceColour: '#f47934',
+    };
+    const original = {
+      ...orange,
+      skyHorizon: '#fa4854', skyGlow: '#ff5840', sunlightColour: '#ff775a', cloudHazeTint: '#914860',
+      cloudAwayLit: '#ef877f', cloudColMid: '#cd3f54', cloudColLit: '#ff9362', cloudBounceColour: '#e55162',
+      hazeProfile: presetHaze(
+        [110, 0, '#634773', 0], [520, 0.046, '#75476d', 0.46], [1250, 0.21, '#af556b', 0.56],
+        [2420, 0.65, '#ff7d64', 0.58], [4800, 0.95, '#ffb287', 0.63, 1]),
+    };
+    for (const saved of structuredClone([original, orange, rose, crimson])) {
+      upgradeLighting(saved);
+      expect(currentLook(saved)).toBe(cloudPalette);
+      expect(saved).toMatchObject({ skyGlow: '#ff6925', skyAnti: '#c95e63', sunlightColour: '#ff321c' });
+    }
+    const mist = structuredClone(original);
+    mist.hazeProfile.keys[3].tint!.color = '#ac4455';
+    for (const custom of [
+      mist, { ...original, skyGlow: '#ff3200' }, { ...orange, cloudAwayShade: '#663250' },
+      { ...rose, sunlightMix: 0 }, { ...crimson, localShadowDepth: 0.7 }, { ...crimson, shadowStrength: 0 },
+    ]) {
+      const before = structuredClone(custom);
+      upgradeLighting(custom);
+      expect(custom).toEqual(before);
+    }
+  });
+
   it('reduces haze lift only for the unedited Morning mist preset', () => {
     const saved = { ...SKIES['Morning mist'], cloudPalette: 'Morning mist', cloudRev: PALETTE_REV, hazeLiftLimit: 0.03 };
     const custom = { ...saved, shadowStrength: 0.85 };
@@ -209,6 +254,21 @@ describe('painted presets', () => {
       expect(currentLook(settings)).toBe('');
       applyLook(settings, cloudPalette);
       expect(currentLook(settings)).toBe(cloudPalette);
+    }
+  });
+
+  it('restores away band softness for contrasting palettes and respects a saved zero', () => {
+    for (const cloudPalette of ['Blood dawn', 'First light', 'Morning mist', 'Storm light', 'Golden hour', 'Last embers', 'Blue hour', 'Wind garden']) {
+      const preset = SKIES[cloudPalette];
+      const saved: Record<string, unknown> = { ...preset, cloudPalette, cloudRev: PALETTE_REV };
+      delete saved.cloudAwaySoftness;
+      upgradeLighting(saved);
+      expect(preset.cloudAwaySoftness).toBeGreaterThan(0);
+      expect(saved.cloudAwaySoftness).toBe(preset.cloudAwaySoftness);
+      expect(saved.cloudHighlightSoftness).toBe(0);
+      saved.cloudAwaySoftness = 0;
+      upgradeLighting(saved);
+      expect(saved.cloudAwaySoftness).toBe(0);
     }
   });
 
@@ -606,7 +666,7 @@ describe('painted presets', () => {
       names.add(saved.cloudPalette);
     }
     expect(names.size).toBe(Object.keys(legacy.SKIES).length);
-    expect(Object.keys(SKIES).filter(name => !names.has(name))).toEqual(['Wind garden', 'Apricot sky']);
+    expect(Object.keys(SKIES).filter(name => !names.has(name))).toEqual(['Blood dawn', 'Wind garden', 'Apricot sky']);
   });
 
   it('keeps custom looks and their sun tracking, including those based on retired colours', () => {

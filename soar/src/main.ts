@@ -16,7 +16,7 @@ import { ATTACKS, type Controls, Flyer, LAND_FROM, LAND_LOOK, LANDING_TIME, PHYS
 import { connectedPads, Gamepads, heldControls } from './input';
 import { HAZE, SKY, WorldView } from './scene';
 import { CHAIN_RANGE, EXECUTE_CHEST, EXECUTE_HIT_RADIUS, Gunners, HIT_RADIUS, type Gunner } from './npcs';
-import { GunnersView } from './npcsView';
+import { GunnersView, SoldierHealthBars } from './npcsView';
 import { GunnerBodies } from './gunnerBody';
 import { RoofProps, ROOF_REACH } from './roofProps';
 import { CROUCH_DROP } from './figureSize';
@@ -345,6 +345,7 @@ void RoofProps.load(gunners, `${import.meta.env.BASE_URL}city/rooftops.glb`).the
   scene.add(props.group);
 }).catch(e => console.warn('Rooftop props unavailable', e));
 const gunnersView = new GunnersView(gunners);
+const soldierHealth = new SoldierHealthBars(document.getElementById('app')!, world);
 gunnersView.loadFigures(`${import.meta.env.BASE_URL}characters/gunner-far.glb`).catch(e => console.error(e));
 scene.add(gunnersView.group);
 gunnersView.drawBoltsAfterClouds(SEE_THROUGH_LAYER, picture.wisps.uniforms);
@@ -568,7 +569,6 @@ function usePadHints(on: boolean) {
   padHints = on;
   updatePauseHint();
   hudClock = 1;
-  markerEl.querySelector('b')!.textContent = on ? 'X/□' : 'F';
   if (on && options.sound) sound.unlock();
 }
 
@@ -1605,8 +1605,8 @@ function hudEvents(dt: number) {
   if (bannerTimer > 0 && (bannerTimer -= dt) <= 0) bannerEl.classList.remove('show');
 }
 
-// --- Executions: flying near enough a gunner, a marker over it; F, and she swoops down and finishes it.
-/** The gunner she could execute now (marked), and the one she's executing. */
+// --- Executions. Only aerial moves pin a target. A sneak attack uses the ground strike's hitbox.
+/** The gunner she could swoop on now, and the one she's executing. */
 let execTarget: Gunner | null = null, executing: Gunner | null = null;
 /** Brief impact slowdown, easing back up to speed as she leaves the robot. */
 const HIT_STOP = 0.24, HIT_STOP_PACE = 0.2;
@@ -1616,18 +1616,21 @@ document.body.appendChild(threat.el);
 const markerEl = document.createElement('div');
 markerEl.id = 'execute';
 markerEl.innerHTML = '<i></i><b>F</b>';
+const markerKey = markerEl.querySelector('b')!;
 document.body.appendChild(markerEl);
 const markAt = new THREE.Vector3();
-function markExecutable() {
+function markExecutable(held: ReturnType<typeof heldControls>) {
   // (Flying: one ahead of her. Just after a kill: the next, any way round, near enough to leap at.)
   execTarget = !flyer.canExecute ? null : flyer.canChain
     ? gunners.executable(flyer.pos, flyer.vel, CHAIN_RANGE, -2)
     : gunners.executable(flyer.pos, flyer.vel);
-  const g = execTarget;
+  const g = execTarget ?? (flyer.crouch ? flyer.sneakTarget(controls(held)) : null);
   if (g) {
     // (Over its chest, where it is on the screen; not when it's behind the camera.)
     markAt.set(g.pos[0], g.pos[1] + EXECUTE_CHEST, g.pos[2]).project(camera);
     if (markAt.z < 1) {
+      const key = padHints ? 'X/□' : 'F';
+      setReadout(markerKey, execTarget ? key : `${key} · Sneak attack`);
       const r = renderer.domElement.getBoundingClientRect();
       markerEl.style.left = `${r.left + ((markAt.x + 1) / 2) * r.width}px`;
       markerEl.style.top = `${r.top + ((1 - markAt.y) / 2) * r.height}px`;
@@ -1860,7 +1863,7 @@ function frame(now: number) {
     // Only rooftop finishers stop the clock.
     if (flyer.strike && executing) {
       const power = flyer.flyby?.power ?? flyer.strike.dropkick;
-      gunners.kill(executing, flyer.pos, power, flyer.strike.blow);
+      gunners.damage(executing, 'execution', flyer.strike, power);
       if (flyer.chainCount >= 2) banner(`Chain ×${flyer.chainCount}`, 1.2);
       const g = executing.pos, d = flyer.strike.dir;
       if (flyer.flyby) {
@@ -1877,9 +1880,10 @@ function frame(now: number) {
         hitStop = hitStopLength = HIT_STOP;
       }
     } else if (flyer.strike) {
-      const { at, dir, target, blow, reach = REACH } = flyer.strike;
-      const hit = gunners.hit(at, dir, reach, target, blow);
+      const { at, dir, target, blow, reach = REACH, sneak } = flyer.strike;
+      const hit = gunners.hit(at, dir, reach, target, blow, sneak);
       if (hit) {
+        if (hit.lastHit === 'sneak') banner('Sneak attack', 1);
         const clip = flyer.attack && !flyer.attack.advancing ? ATTACKS[flyer.attack.move].clip : null;
         const standingPunch = clip === 'punch1' || clip === 'punch2';
         const hard = hit.down ? 1.2 : standingPunch ? 1 : blow === 'punch' ? 0.65 : 0.9;
@@ -1931,7 +1935,6 @@ function frame(now: number) {
   updateLoot();
   updateHud(dt);
   markLanding();
-  markExecutable();
   // (Who's after her: the detection ring round the middle of the picture. Not while she's down, or the HUD's off.)
   threat.update(gunners, camera, renderer.domElement, dt / Math.max(timeScale.value, 1e-3), flyer.mode !== 'crashed');
   listen();
@@ -1943,6 +1946,8 @@ function frame(now: number) {
   const shaking = shakeOn(dt);
   // Cull against this frame's view, including any camera shake.
   camera.updateMatrixWorld();
+  markExecutable(held);
+  soldierHealth.update(soldiers.nearby, camera);
   fish.update(clock, camera, rp, flyer.vel);
   city.wind.value = clock;
   if (city.update(camera.position, options.draw, dt || 1 / 60, options.detail, camera, sun.castShadow ? SHADOW_REACH : 0)) picture.shadowsStale = true;

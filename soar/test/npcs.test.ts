@@ -877,6 +877,17 @@ describe('her melee', () => {
     expect(f.braking).toBe(false);
   });
 
+  it('does not transfer a sneak kill to a different soldier caught by the swing', () => {
+    const crew = new Gunners(broadRoof);
+    const [marked, other] = crew.gunners;
+    marked.pos = [0, 60, 4];
+    other.pos = [0, 60, 1.3];
+    marked.yaw = other.yaw = 0;
+    expect(crew.hit([0, 61, 0], [0, 0, 1], REACH, marked, 'punch', true)).toBe(other);
+    expect(other).toMatchObject({ hp: 2, lastHit: 'strike', down: 0 });
+    expect(marked.hp).toBe(GUNNER_HP);
+  });
+
   it('chooses again when a buffered strike starts after the first target goes down', () => {
     const f = standing(), crew = new Gunners(broadRoof);
     f.opponents = crew;
@@ -966,10 +977,10 @@ describe('her melee', () => {
       expect(crew.hit(at, dir, REACH, target, blow)).toBe(g);
     }
     expect(contacts).toEqual(['elbow/R', 'crescent/L', 'kick1/R']);
-    expect(g.down).toBe(DOWN);
+    expect(g.down).toBe(Infinity);
   });
 
-  it('drives the target back on each punch, then throws it clear with the finishing kick', () => {
+  it('staggers on the first two punches, then hands the finishing kick to the ragdoll', () => {
     const f = standing(), crew = new Gunners(town), g = crew.gunners[0];
     f.opponents = crew;
     g.pos = [0, 60, 2.5]; g.look = 0;
@@ -985,21 +996,15 @@ describe('her melee', () => {
     }
     expect(contacts).toHaveLength(3);
     for (const i of [1, 2]) expect(contacts[i] - contacts[i - 1]).toBeCloseTo(1.05);
-    expect(g.down).toBe(DOWN);
-    steps(crew, f.gunnerTarget, 0.1, false);
-    const early = g.pos[2] - contacts[2];
-    expect(early).toBeGreaterThan(1.5);
-    expect(early).toBeLessThan(3);
+    expect(g).toMatchObject({ hp: 0, down: Infinity, blow: 'kick', knockback: null });
     steps(crew, f.gunnerTarget, 1, false);
-    expect(g.pos[2] - contacts[2]).toBeCloseTo(7.2);
-    expect(g.pos[0]).toBeCloseTo(0);
-    expect(g.knockback).toBeNull();
-    expect(crew.killed).toBe(0);
+    expect(g.pos[2]).toBe(contacts[2]);
+    expect(crew.killed).toBe(1);
   });
 
-  it('stops a recoverable knockdown at the edge and clears the motion on reset', () => {
+  it('stops a stagger at the edge and clears the motion on reset', () => {
     const crew = new Gunners(town), g = crew.gunners[0];
-    g.pos = [13, 60, 0]; g.hp = 1;
+    g.pos = [13, 60, 0];
     crew.hit([12, 61, 0], [1, 0, 0], REACH, g, 'kick');
     steps(crew, still([12, 61, 0]), 0.15, false);
     expect(g.pos[0]).toBeGreaterThan(13);
@@ -1010,7 +1015,7 @@ describe('her melee', () => {
     expect(g.pos).toEqual([0, 60, 0]);
   });
 
-  it('three blows put a gunner down; down, it neither shoots nor stands in the way; and it gets up again whole', () => {
+  it('loses one point per hit and stays dead after the third until reset', () => {
     const g = new Gunners(town), n = g.gunners[0];
     const at: Vec3 = [n.pos[0], n.pos[1] + 1, n.pos[2] - 1.2], toward: Vec3 = [0, 0, 1];
     // (Not from behind her, or out of reach.)
@@ -1019,16 +1024,21 @@ describe('her melee', () => {
     expect(g.hit(at, toward, REACH)).toBe(n);
     expect(n.hp).toBe(GUNNER_HP - 1);
     expect(n.reel).toBeGreaterThan(0);
-    g.hit(at, toward, REACH); g.hit(at, toward, REACH);
-    expect(n.down).toBeGreaterThan(0);
+    g.hit(at, toward, REACH);
+    expect(n).toMatchObject({ hp: 1, down: 0 });
+    g.hit(at, toward, REACH);
+    expect(n).toMatchObject({ hp: 0, down: Infinity, reel: 0, knockback: null });
     expect(g.touching([n.pos[0], n.pos[1] + 0.9, n.pos[2]], 0.35, n.pos[1], 1.7)).toBeNull();
     expect(g.hit(at, toward, REACH)).toBeNull();
-    steps(g, still([120, 100, 0]), 6, false);
+    steps(g, still([120, 100, 0]), DOWN + 6, false);
     expect(g.fired).toBe(0);
-    steps(g, still([120, 100, 0]), DOWN, false);
-    expect(n.down).toBe(0);
-    expect(n.hp).toBe(GUNNER_HP);
-    expect(g.fired).toBeGreaterThan(0);
+    expect(g.killed).toBe(1);
+    expect(n).toMatchObject({ hp: 0, down: Infinity });
+    expect(g.meleeTarget(at, 1, 0)).toBeNull();
+    expect(g.executable(at, toward)).toBeNull();
+    g.reset();
+    expect(n).toMatchObject({ hp: GUNNER_HP, down: 0 });
+    expect(g.killed).toBe(0);
   });
 
   it('a blow staggers it out of its aim', () => {

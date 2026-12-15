@@ -156,7 +156,9 @@ sky, horizon, fully tinted air and bank mist facing toward, across and away from
 sun for every look. With the disc, halo and direct beam off, each sequence
 should still get darker. Check the colours in the graded frame too. In
 Golden hour, Last embers and Apricot sky the horizon, haze and mist should
-all shift from warm to cool. A dark orange horizon can pass the grayscale
+all shift from warm to cool. In Blood dawn, keep orange around the sun
+and carry the scarlet light into darker burgundy shadows and crimson mist opposite
+the sun. A dark orange horizon can pass the grayscale
 check while losing the distinction between sunlit towers and the air.
 
 **Cloud lighting.** Keep the direction tied to each ray from the eye.
@@ -165,6 +167,12 @@ Project both the ray and the sun onto the horizontal plane, retaining their leng
 The opposite colours ease in past a right angle to the sun. Looking straight up or down,
 or putting the sun overhead, removes the bearing. Solve both sets of colours at the
 same exposure. The reflected colour is independent of the four direct paint stops.
+
+When neighbouring away-facing cloud bands differ strongly in value and hue,
+soften the boundary with **Away band softness** in **Cloud lighting**.
+Compare the warm tops and cool half-tones at cloud level and from above.
+Keep the shadow shapes distinct, the outline crisp and the sun-facing view
+unchanged. Check the final image in colour and grayscale.
 
 In **Cloud gradient**, use **Cloud colour** to edit the transition from deep
 shadow to direct light. Use **Bounce light** to colour the light reflected

@@ -1,13 +1,13 @@
 // Nessa's layered hair on its chains, swung by monet's dynamics in the wind as soar steps it. It hangs still when
 // the air is still, and streams back off her head (staying outside it) when she flies into the air at speed.
-import { Raycaster, Vector3 } from 'three';
+import { Raycaster, SkinnedMesh, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
 import { Dynamics } from '../../monet/src/dynamics';
 import { loadGltf } from '../../monet/src/gltf';
 import { Pose, worldMatrices } from '../../monet/src/rig';
 import { Flyer } from '../src/flight';
 import { useCharacter } from './character';
-import { empty } from './helpers';
+import { DT, empty, keys } from './helpers';
 
 const GLB = decodeURIComponent(new URL('../../monet/public/characters/nessa-glider.glb', import.meta.url).pathname);
 // (Node's fs, without its types in this project's tsconfig.)
@@ -65,7 +65,7 @@ describe('her hair in the wind', () => {
   });
 });
 
-describe('her hair over the shawl', () => {
+describe('her hair on the rig', () => {
   const nessa = useCharacter();
 
   it('rests close to the upper back throughout the idle sway', () => {
@@ -84,6 +84,37 @@ describe('her hair over the shawl', () => {
       ray.set(cloth.point, forward.negate());
       const [hair] = ray.intersectObject(nessa.root);
       expect(hair.distance).toBeLessThan(0.025);
+    }
+  });
+
+  it('keeps hair over both ears as she crouches and strides forward', () => {
+    const f = new Flyer({ ...empty, spawn: { pos: [0, 0, 0], yaw: 0 } });
+    f.hip = nessa.hipHeight;
+    f.respawn();
+    f.toggleCrouch();
+    const head = nessa.root.getObjectByName('head')!;
+    const ray = new Raycaster();
+    for (let frame = 1; frame <= 180; frame++) {
+      f.step(keys({ forward: frame > 60 }), DT);
+      nessa.update(f, DT);
+      if (frame % 12) continue;
+      nessa.root.updateMatrixWorld(true);
+      // Refresh the rest-pose bounds for raycasting as her head drops and moves forward.
+      nessa.root.traverse(mesh => {
+        if (mesh instanceof SkinnedMesh) {
+          mesh.computeBoundingBox();
+          mesh.boundingBox.getBoundingSphere(mesh.boundingSphere);
+        }
+      });
+      // In head-local model units the outer rim of each ear reaches |x| = 0.245.
+      for (const side of [-1, 1]) {
+        const from = head.localToWorld(new Vector3(0.55 * side, 0.13, 0.03));
+        const inward = head.localToWorld(new Vector3(0, 0.13, 0.03)).sub(from).normalize();
+        ray.set(from, inward);
+        const [surface] = ray.intersectObject(nessa.root);
+        expect(surface).toBeDefined();
+        expect(side * head.worldToLocal(surface.point).x).toBeGreaterThan(0.26);
+      }
     }
   });
 });

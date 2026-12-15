@@ -1164,6 +1164,42 @@
     output.textContent += `${name} boundary paint  ${confined && adjusts ? 'PASS' : 'FAIL'}  interior changes ${levels.map(v => v.leaks).join('/')}/${Math.max(...strong.map(v => v.leaks))} of ${normal.flats}, edges at 0/50/100/200% ${levels.map(v => v.edge.toFixed(2)).join('/')}\n`;
     const ordered = values[0] < values[1] && gl.getError() === gl.NO_ERROR;
     output.textContent += `${name} cloud fold, shade and light  ${ordered ? 'PASS' : 'FAIL'}  ${values.map(v => v.toFixed(1))}\n`;
+    if (preset.cloudAwaySoftness > 0) {
+      // Look at the same fold with the sun in front and behind. Only the
+      // preset's opposite-facing transitions should lose local contrast.
+      texture(null);
+      const custom = newCloudGradient();
+      custom.enabled = true;
+      function pair(direction, cloudGradient = null) {
+        sun.position.set(0, Math.sin(angle), direction * Math.cos(angle));
+        return [0, preset.cloudAwaySoftness].map(cloudAwaySoftness => {
+          picture.clouds.setCloudLighting({ ...preset, cloudGradient, cloudAwaySoftness });
+          picture.light(sun, sky, 20);
+          return bankFrame();
+        });
+      }
+      const toward = differences(...pair(-1), 0, 0);
+      const manual = differences(...pair(1, custom), 0, 0);
+      const [sharp, soft] = pair(1);
+      // Sum squared colour steps inside the fold, excluding its silhouette.
+      function contrast(pixels) {
+        let total = 0;
+        for (let y = 32; y < 128; y++) for (let x = 54; x < 202; x++) {
+          for (let c = 0; c < 3; c++) {
+            const i = 4 * (y * width + x) + c;
+            total += (pixels[i] - pixels[i - 4]) ** 2 + (pixels[i] - pixels[i - 4 * width]) ** 2;
+          }
+        }
+        return total;
+      }
+      const ratio = contrast(soft) / contrast(sharp);
+      const changed = differences(sharp, soft, 0, 0);
+      const ok = !toward && !manual && changed > 20 && ratio < 1;
+      output.textContent += `${name} away band softness  ${ok ? 'PASS' : 'FAIL'}  contrast ${ratio.toFixed(3)}, changed away/toward/custom ${changed}/${toward}/${manual}\n`;
+      picture.clouds.setCloudLighting(preset);
+      sun.position.set(Math.cos(angle), Math.sin(angle), 0);
+      picture.light(sun, sky, 20);
+    }
     if (name === 'Apricot sky') {
       // Keep the camera fixed. Each edit has to invalidate the cached paint.
       texture(null);
@@ -1465,7 +1501,12 @@
     output.textContent += `${name} directional sky, horizon, haze and mist  ${ordered ? 'PASS' : 'FAIL'}  toward / across / away  ${readings.map(v => v.map(Math.round).join('/')).join(', ')}\n`;
     // A dimmer orange can pass the value check while turning the entire
     // skyline brown. Check the graded colours on both sides of the sky.
-    if (['Golden hour', 'Last embers', 'Apricot sky'].includes(name)) {
+    if (name === 'Blood dawn') {
+      // The opposite side is a darker red, including the air above the banks.
+      const warmth = [horizon, air, mist].map(row => row.map(sample => sample.warmth));
+      const rosy = warmth.every(([front, , back]) => front > back + 10 && back > 10);
+      output.textContent += `${name} orange glow and red opposite horizon, haze and mist  ${rosy ? 'PASS' : 'FAIL'}  red minus blue  ${warmth.map(v => v.map(Math.round).join('/')).join(', ')}\n`;
+    } else if (['Golden hour', 'Last embers', 'Apricot sky'].includes(name)) {
       const warmth = [horizon, air, mist].map(row => row.map(sample => sample.warmth));
       const separated = warmth.every(([front, , back]) => front > 10 && back < -10);
       output.textContent += `${name} warm sun and cool opposite horizon, haze and mist  ${separated ? 'PASS' : 'FAIL'}  red minus blue  ${warmth.map(v => v.map(Math.round).join('/')).join(', ')}\n`;

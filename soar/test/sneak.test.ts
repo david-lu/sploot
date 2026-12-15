@@ -1,7 +1,7 @@
-import { Vector3 } from 'three';
+import { Box3, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
-import { Flyer, SNEAK_SPEED } from '../src/flight';
-import { Gunners } from '../src/npcs';
+import { Flyer, REACH, SNEAK_SPEED, STAMINA } from '../src/flight';
+import { GUNNER_HP, Gunners } from '../src/npcs';
 import { useCharacter } from './character';
 import { DT, empty, keys, len, run } from './helpers';
 
@@ -81,9 +81,125 @@ describe('sneaking', () => {
   });
 });
 
+describe('sneak attacks', () => {
+  function approach(distance = 1.6) {
+    const crew = new Gunners({ ...empty, spawn: { pos: [5000, 0, 0], yaw: 0 },
+      blocks: [{ kind: 'rock', min: [-15, 0, -15], max: [15, 60, 15] }] });
+    const g = crew.gunners[0], f = new Flyer(crew.world);
+    g.yaw = 0; g.wait = 10;
+    f.pos = [0, 60 + f.hip, -distance];
+    f.opponents = crew;
+    f.toggleCrouch();
+    const step = (c = keys()) => {
+      f.step(c, DT);
+      crew.step(f.gunnerTarget, DT);
+      if (!f.strike) return null;
+      const { at, dir, target, blow, sneak } = f.strike;
+      return crew.hit(at, dir, REACH, target, blow, sneak);
+    };
+    for (let i = 0; i < 30; i++) step();
+    return { crew, f, g, step };
+  }
+
+  it('closes from behind without alerting the patrol, then finishes once on contact and returns to crouch', () => {
+    const { crew, f, g, step } = approach(6);
+    expect(f.sneakTarget(keys())).toBeNull();
+    for (let i = 0; i < 190; i++) step(keys({ forward: true }));
+    expect(g).toMatchObject({ hostile: false, detection: 0, sees: false, lastSeen: null });
+    expect(f.sneakTarget(keys())).toBe(g);
+    step(keys({ melee: true }));
+    expect(f.stamina).toBeCloseTo(1 - STAMINA.execute);
+    expect(f.sneakTarget(keys())).toBeNull();
+    expect(g.hp).toBe(GUNNER_HP);
+    for (let i = 0; i < 60 && !f.strike; i++) step();
+    expect(f.strike).toMatchObject({ sneak: true, target: g });
+    expect(g).toMatchObject({ down: Infinity, hp: 0, hostile: false, lastHit: 'sneak' });
+    for (let i = 0; i < 120; i++) step();
+    expect(crew.killed).toBe(1);
+    expect(f.crouch).toBe(1);
+    expect(f.canChain).toBe(false);
+  });
+
+  it.each([Math.PI / 2, Math.PI])('still recognises her from the side or front (guard yaw %s)', yaw => {
+    const { f, g, step } = approach();
+    g.yaw = yaw;
+    step();
+    expect(g.hostile).toBe(true);
+    expect(f.sneakTarget(keys())).toBeNull();
+    step(keys({ melee: true }));
+    expect(f.attack?.sneak).toBe(false);
+  });
+
+  it('cannot hide behind a guard that already recognises her', () => {
+    const { f, g, step } = approach();
+    g.hostile = true;
+    g.detection = 1;
+    expect(f.sneakTarget(keys())).toBeNull();
+    step();
+    expect(g.sees).toBe(true);
+  });
+
+  it('gives a normal hit if the guard turns during the windup', () => {
+    const { crew, f, g, step } = approach();
+    step(keys({ melee: true, forward: true }));
+    expect(f.attack?.sneak).toBe(true);
+    g.yaw = Math.PI;
+    for (let i = 0; i < 60 && !f.strike; i++) step();
+    expect(g.hp).toBe(GUNNER_HP - 1);
+    expect(crew.killed).toBe(0);
+  });
+
+  it('requires a quiet, affordable approach and lets a jump cancel the windup at normal kick cost', () => {
+    const { f, g, step } = approach();
+    expect(f.sneakTarget(keys({ shift: true }))).toBeNull();
+    expect(f.sneakTarget(keys({ back: true }))).toBeNull();
+    f.stamina = STAMINA.attack;
+    expect(f.sneakTarget(keys())).toBeNull();
+    f.stamina = STAMINA.execute;
+    step(keys({ melee: true }));
+    expect(f.stamina).toBe(0);
+    step(keys({ jump: true }));
+    expect(f.jumpKick).toBeTruthy();
+    expect(f.stamina).toBeCloseTo(STAMINA.execute - STAMINA.attack);
+    expect(g.hp).toBe(GUNNER_HP);
+  });
+});
+
 describe('crouch animation', () => {
   const nessa = useCharacter();
   const joint = (name: string) => nessa.root.getObjectByName(name)!.getWorldPosition(new Vector3());
+  it.each([0.4, 1])('transfers weight over a fixed toe at %s stick input', moveForward => {
+    const f = ground();
+    f.hip = nessa.hipHeight;
+    f.respawn();
+    f.toggleCrouch();
+    const frame = () => { f.step(keys({ moveForward }), DT); nessa.update(f, DT); };
+    for (let i = 0; i < 120; i++) frame();
+    let low = Infinity, high = -Infinity;
+    const plants = new Map<string, Vector3>();
+    const support = new Set<string>();
+    for (let i = 0; i < 2 / DT; i++) {
+      frame();
+      const head = joint('head').y;
+      low = Math.min(low, head);
+      high = Math.max(high, head);
+      for (const side of ['L', 'R']) {
+        const phase = (nessa.state.phase + (side === 'L' ? 0 : 0.5)) % 1;
+        if (phase < 0.05 || phase > 0.48) { plants.delete(side); continue; }
+        const toe = joint('toe' + side);
+        if (!plants.has(side)) plants.set(side, toe);
+        expect(toe.distanceTo(plants.get(side)!)).toBeLessThan(0.015);
+        if (Math.abs(phase - 0.25) < 0.02) {
+          const hips = joint('hips');
+          expect(hips.x * (side === 'L' ? 1 : -1)).toBeGreaterThan(0.025);
+          support.add(side);
+        }
+      }
+    }
+    expect(support.size).toBe(2);
+    expect(high - low).toBeLessThan(0.035);
+  });
+
   it('lowers her head and hips and alternates planted feet over a stride', () => {
     const f = ground();
     f.hip = nessa.hipHeight;
@@ -111,14 +227,16 @@ describe('crouch animation', () => {
     for (let i = 0; i < 48; i++) {
       frames(1, true);
       const hips = joint('hips');
-      expect(hips.y).toBeGreaterThan(0.5);
-      expect(joint('neck').z - hips.z).toBeGreaterThan(0.24);
-      const left = joint('footL').y, right = joint('footR').y;
-      expect(Math.min(left, right)).toBeCloseTo(0.07, 1);
-      // A bad FBX resample flips both shoulders during the passing step.
+      expect(hips.y).toBeGreaterThan(idleHips.y + 0.1);
+      expect(joint('neck').z - hips.z).toBeGreaterThan(0.3);
+      // Check the actual soles. The ankle rises as the toes flex on push-off.
+      expect(Math.abs(new Box3().setFromObject(nessa.root, true).min.y)).toBeLessThan(0.01);
+      const left = joint('toeL').y, right = joint('toeR').y;
+      // Keep both wrists beside her hips, clear of the passing knees.
       for (const [j, name] of ['handL', 'handR'].entries()) {
         const hand = joint(name);
-        expect(hands[j].distanceTo(hand)).toBeLessThan(0.16);
+        expect((hand.x - hips.x) * (j === 0 ? 1 : -1)).toBeGreaterThan(0.2);
+        expect(hands[j].distanceTo(hand)).toBeLessThan(0.05);
         swing[j].push(hand.z - f.pos[2]);
         hands[j] = hand;
       }
@@ -130,7 +248,10 @@ describe('crouch animation', () => {
     for (const samples of swing) {
       const travel = Math.max(...samples) - Math.min(...samples);
       expect(travel).toBeGreaterThan(0.06);
-      expect(travel).toBeLessThan(0.3);
+      expect(travel).toBeLessThan(0.09);
     }
+    frames(35);
+    expect(joint('hips').y).toBeCloseTo(idleHips.y, 1);
+    expect(Math.abs(joint('toeL').y - joint('toeR').y)).toBeLessThan(0.01);
   });
 });

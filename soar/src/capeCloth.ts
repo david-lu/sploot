@@ -73,7 +73,9 @@ export class CapeCloth {
   }
 
   step(rails: Vector3[][], inv: Quaternion, f: Pick<Flyer, 'vel' | 'lift'>,
-    spread: number, buffet: number, time: number, dt: number, reset: boolean) {
+    deploy: number, spread: number, buffet: number, time: number, dt: number, reset: boolean) {
+    // Tucking the deployed wing narrows it without making it hang loose.
+    const slack = 1 - deploy;
     for (let col = 0; col < rails.length; col++) {
       if (col < this.first || col > this.last) this.folds[col] = rails[col];
       else for (let i = 0; i <= SPANS; i++) sample(rails[col], i / SPANS, this.folds[col][i]);
@@ -89,8 +91,9 @@ export class CapeCloth {
       } else {
         // Keep inertia through a turn, but carry more of the fabric with
         // the arms as the wing tightens. Move both Verlet samples together.
+        const inertia = k.weight * (1 + 0.65 * (1 - k.weight) * slack);
         delta.subVectors(target, k.guide.applyQuaternion(turn))
-          .multiplyScalar(1 - k.weight * (0.96 - 0.81 * spread));
+          .multiplyScalar(1 - inertia * (0.96 - 0.81 * spread));
         k.pos.applyQuaternion(turn).add(delta);
         k.prev.applyQuaternion(turn).add(delta);
       }
@@ -112,9 +115,10 @@ export class CapeCloth {
     air.clampLength(0, 12);
     air.z = Math.min(air.z, 0) - 0.65 * Math.max(air.y, 0);
     air.y *= 0.3;
-    force.addScaledVector(air, 3.6 * (1 - spread));
+    force.addScaledVector(air, (3.6 - 1.2 * slack) * (1 - spread));
     force.z -= spread * Math.min(17, speed * 0.7);
     const breeze = Math.min(1, speed / 6);
+    const crosswind = (15 - 7 * breeze) * slack;
     const gust = 2.4 + 9 * breeze + 8 * buffet;
     const drag = Math.exp(-(4.1 + 6.9 * spread) * H);
     const tension = 14 + 188 * spread;
@@ -129,34 +133,41 @@ export class CapeCloth {
     while (this.remainder >= H) {
       this.remainder -= H;
       const t = time - this.remainder;
+      // Push the whole hanging panel to one side before the wind turns.
+      // The short folds by the arms respond less than the long centre.
+      const drift = crosswind * Math.sin(1.9 * t + 0.65 * Math.sin(0.86 * t));
       for (const k of this.knots) {
         if (!k.weight) continue;
         delta.subVectors(k.pos, k.prev).multiplyScalar(drag);
         k.prev.copy(k.pos);
         delta.addScaledVector(force, k.weight * H * H);
-        // Crosswinds arrive at the shoulders first. The longer centre
-        // folds catch up after the short sides, trailing out in the wake.
+        // Faster ripples travel down the folds, reaching the long centre last.
         const side = k.column - (this.first + this.last) / 2;
         const phase = t - k.drop * (0.68 - 0.42 * breeze) * (1 - 0.07 * Math.abs(side));
-        const sway = Math.sin(3.5 * phase + 0.18 * side) + 0.45 * Math.sin(5.7 * phase - 0.25 * side);
+        const wind = MathUtils.lerp(t, phase, deploy);
+        const sway = Math.sin(3.5 * wind + 0.18 * side) + 0.45 * Math.sin(5.7 * phase - 0.25 * side);
         const ripple = Math.sin(9 * phase + 0.76 * side) + 0.55 * Math.sin(14 * phase - 0.94 * side);
-        delta.x += (2.7 + 4 * breeze) * sway * (1 - spread) * k.weight * H * H;
+        delta.x += (drift + (2.7 + 4 * breeze) * sway * (1 - spread)) * k.weight * H * H;
         delta.z += (gust * ripple - 1.2 * (1 - spread)) * k.weight * H * H;
         k.pos.lerp(k.guide, tension * H * H).add(delta);
       }
-      for (let pass = 0; pass < 3; pass++) this.constrain(spread, delta);
+      for (let pass = 0; pass < 3; pass++) this.constrain(spread, slack, delta);
     }
     for (const k of this.knots) this.folds[k.column][k.row].copy(k.pos);
     return this.folds;
   }
 
-  private constrain(spread: number, delta: Vector3) {
+  private constrain(spread: number, slack: number, delta: Vector3) {
     for (const { a, b, length, stiffness } of this.links) {
       delta.subVectors(b.pos, a.pos);
       const distance = delta.length();
       if (distance < 1e-6) continue;
-      // A loose fold buckles under compression but resists being stretched.
-      const resistance = distance < length && a.row === b.row ? 0.18 + 0.82 * spread : 1;
+      // The loose weave can gather across the back and shear diagonally
+      // while the long threads still hold the length of each fold.
+      let resistance = 1;
+      if (a.row === b.row) {
+        if (distance < length) resistance = 0.18 + 0.82 * spread;
+      } else if (a.column !== b.column) resistance = 1 - 0.7 * slack;
       const scale = (1 - length / distance) * stiffness * resistance / (a.weight + b.weight);
       a.pos.addScaledVector(delta, scale * a.weight);
       b.pos.addScaledVector(delta, -scale * b.weight);
@@ -165,9 +176,9 @@ export class CapeCloth {
     // surface also clears the limb capsules between these knots.
     for (const k of this.knots) {
       if (!k.weight) continue;
-      const travel = k.weight * k.weight;
+      const travel = k.weight * (k.weight + 0.2 * (1 - k.weight) * slack);
       delta.subVectors(k.pos, k.guide).clampLength(0, travel * (0.62 - 0.52 * spread));
-      delta.z = Math.min(delta.z, 0.025 * travel);
+      delta.z = Math.min(delta.z, (0.025 + 0.04 * slack) * travel);
       k.pos.copy(k.guide).add(delta);
     }
   }

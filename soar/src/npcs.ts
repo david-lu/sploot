@@ -77,15 +77,16 @@ export const BACK_OFF = 2.4;
 const EDGE = 1.2;
 /** Largest change in floor height a robot can step across, in metres. */
 const STEP_HEIGHT = 0.7;
-/** How many blows a gunner takes before it goes down, how long (s) one staggers it, and how long (s) it stays down. */
+/** Health points and damage per hit. REEL and the recoverable fall animation use seconds. */
 export const GUNNER_HP = 3, REEL = 0.7, DOWN = 12;
+export const GUNNER_DAMAGE = { strike: 1, sneak: GUNNER_HP, execution: GUNNER_HP } as const;
+type HitKind = keyof typeof GUNNER_DAMAGE;
 export type Blow = 'punch' | 'kick' | 'uppercut';
-/** Travel and peak height in metres. Keep the first two hits within a
- * follow-up step. The last one carries the whole fall across the roof. */
+/** Keep a stagger within a follow-up step. A lethal hit hands motion to the ragdoll. */
 const KNOCKBACK = {
-  punch:    { push: 1.05, lift: 0.045, time: 0.17, throw: 4.8, peak: 0.55 },
-  kick:     { push: 1.6,  lift: 0.12,  time: 0.21, throw: 7.2, peak: 0.9 },
-  uppercut: { push: 1.3,  lift: 0.43,  time: 0.35, throw: 5.6, peak: 1.65 },
+  punch:    { push: 1.05, lift: 0.045, time: 0.17 },
+  kick:     { push: 1.6,  lift: 0.12,  time: 0.21 },
+  uppercut: { push: 1.3,  lift: 0.43,  time: 0.35 },
 };
 type Knockback = { x: number; z: number; elapsed: number; time: number; peak: number };
 /** Which of them carry a launcher: every this many'th. */
@@ -164,8 +165,8 @@ export interface Gunner {
   lastSeen: Sighting | null;
   /** Bolts left in the burst it's firing, and the time (s) to the next; and whether this burst may hit at all. */
   burst: number; gap: number; meant?: boolean;
-  /** What it can take (blows), how long (s) it's still reeling from the last one, and how long (s) it's down for (0: on its feet). */
-  hp: number; reel: number; down: number;
+  /** Health persists until reset. At zero the body stays down and the rig takes over. */
+  hp: number; lastHit?: HitKind; reel: number; down: number;
   /** Extra launch from a high-speed execution (0–1), held until the rig takes over. */
   launch: number;
   blow: Blow;
@@ -178,6 +179,18 @@ export interface Gunner {
 export const backingUp = (g: Gunner) => g.sees && g.speed === BACK_OFF;
 export const facingYaw = (g: Gunner) => g.yaw + (backingUp(g) ? Math.PI : 0);
 
+/** A quiet approach within 60° of a roof guard's back escapes its first look.
+ * A guard that has already recognised her keeps tracking her. */
+function inBlindSpot(g: Gunner, from: Vec3) {
+  if (g.jet || g.hostile) return false;
+  const dx = g.pos[0] - from[0], dz = g.pos[2] - from[2], yaw = facingYaw(g);
+  return dx * Math.sin(yaw) + dz * Math.cos(yaw) > 0.5 * Math.hypot(dx, dz);
+}
+
+export function canSneakAttack(g: Gunner, from: Vec3) {
+  return !g.down && !g.pinned && g.reel <= 0 && !g.sees && inBlindSpot(g, from);
+}
+
 export interface Bolt { pos: Vec3; vel: Vec3; life: number }
 /** The turn vector is the angular velocity of the flight direction in world space (rad/s). */
 export interface Missile { pos: Vec3; vel: Vec3; turn: Vec3; age: number; owner: Gunner }
@@ -187,7 +200,7 @@ export interface Missile { pos: Vec3; vel: Vec3; turn: Vec3; age: number; owner:
  */
 export interface Blast { pos: Vec3; direct: boolean; hurt: number; push: Vec3 }
 /** What they shoot at: where it is, how it's moving, and what it's doing ('crashed': down, and left alone). */
-export interface Target { pos: Vec3; vel: Vec3; mode: string; executing?: boolean; crouch?: number }
+export interface Target { pos: Vec3; vel: Vec3; mode: string; executing?: boolean; crouch?: number; sneakAttack?: boolean }
 
 const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const len = (a: Vec3) => Math.hypot(a[0], a[1], a[2]);
@@ -252,7 +265,7 @@ function atStart(start: GunnerStart): Gunner {
     ...start, pos: [x, y, z], roofStart: start.pos, offset: [...start.offset], missile: null, jet: null, jetReady: 0,
     detection: 0, hostile: false, aim: 0, sees: false, at: [x, y + MUZZLE, z + 1], since: 99,
     goal: null, speed: 0, lastSeen: null, burst: 0, gap: 0, meant: false,
-    hp: GUNNER_HP, reel: 0, down: 0, launch: 0, blow: 'punch', knockback: null, pinned: false,
+    hp: GUNNER_HP, lastHit: undefined, reel: 0, down: 0, launch: 0, blow: 'punch', knockback: null, pinned: false,
   };
 }
 
@@ -589,7 +602,10 @@ export class Gunners {
   /** Look at 5 Hz until recognition. Check immediately up close and on every
    * step of confirmed contact so a turn behind cover stays hidden. */
   private observe(g: Gunner, m: Vec3, target: Target, d: number, dt: number) {
-    if (d > GUNNER_RANGE || g.reel > 0 || target.mode === 'crashed') {
+    // She rises into the elbow. Keep the approach quiet through contact,
+    // but check the guard's facing every tick in case the patrol turns.
+    const quiet = target.mode === 'ground' && (target.crouch || target.sneakAttack);
+    if (d > GUNNER_RANGE || g.reel > 0 || target.mode === 'crashed' || (quiet && inBlindSpot(g, target.pos))) {
       g.sees = false;
     } else {
       const close = d <= INSTANT_RANGE;
@@ -779,9 +795,9 @@ export class Gunners {
       }
       if (!this.grounded(g)) continue;
       if (g.knockback) this.recoil(g, g.knockback, crew, dt);
-      // Down, it does nothing till it's up again (whole); reeling from a blow, it can't aim or fire.
+      // A stagger interrupts its aim without restoring any health.
       if (!fair || g.down > 0) forget(g);
-      if (g.down > 0) { if ((g.down -= dt) <= 0) { g.down = 0; g.hp = GUNNER_HP; } g.goal = null; g.speed = 0; continue; }
+      if (g.down > 0) { g.down = Math.max(0, g.down - dt); g.goal = null; g.speed = 0; continue; }
       const m = this.muzzle(g);
       if (g.jet?.phase !== 'return' && g.jet?.phase !== 'land') this.observe(g, m, target, len(sub(target.pos, m)), dt);
       if (g.reel > 0) { g.reel -= dt; g.aim = 0; g.burst = 0; g.speed = 0; continue; }
@@ -992,7 +1008,7 @@ export class Gunners {
     const feet = pos[1] - hip, fx = Math.sin(yaw), fz = Math.cos(yaw);
     let best: Gunner | null = null, score = Infinity;
     for (const g of this.near(pos[0], pos[2])) {
-      if (g.jet || g.down > 0 || g.pinned || !this.grounded(g) || Math.abs(g.pos[1] - feet) > 0.4) continue;
+      if (g.down > 0 || g.pinned || !this.grounded(g) || Math.abs(g.pos[1] - feet) > 0.4) continue;
       const dx = g.pos[0] - pos[0], dz = g.pos[2] - pos[2], d = Math.hypot(dx, dz);
       if (d > (lunge ? LUNGE_RANGE : MELEE_RANGE) + 1e-6 || d < 0.01) continue;
       const facing = (fx * dx + fz * dz) / d, cost = d + 1.5 * (1 - facing);
@@ -1009,8 +1025,7 @@ export class Gunners {
     return best;
   }
 
-  /** Move the actual target as well as the rig. Brake to rest at the end of
-   * the stagger, keeping a place to stand back up after a temporary fall. */
+  /** Move the actual target as well as the rig. Brake to rest at the end of the stagger. */
   private recoil(g: Gunner, k: Knockback, crew: Gunner[], dt: number) {
     const before = 1 - k.elapsed / k.time;
     k.elapsed = Math.min(k.time, k.elapsed + dt);
@@ -1018,6 +1033,11 @@ export class Gunners {
     const step = before * before - (1 - k.elapsed / k.time) ** 2;
     const [px, y, pz] = g.pos, solid = this.world.solid;
     const dx = k.x * step, dz = k.z * step;
+    if (g.jet) {
+      const next: Vec3 = [px + dx, y, pz + dz];
+      if (this.clearFlight(g.pos, next)) g.pos = next;
+      return;
+    }
     const [x, z] = this.onRoof(g, px + dx, pz + dz);
     // A spot on the actual building can already be outside the patrol inset.
     // Never let clamping to that inset pull the soldier back toward the hit.
@@ -1037,8 +1057,9 @@ export class Gunners {
   pin(g: Gunner) { g.pinned = true; g.knockback = null; g.goal = null; g.speed = 0; g.look = 0; }
   unpin(g: Gunner) { g.pinned = false; }
 
-  /** Executed: down for good, knocked away from `from`. */
+  /** Down for good. GunnerBodies starts the ragdoll from the last drawn pose. */
   kill(g: Gunner, from: Vec3, launch = 0, blow: Blow = launch ? 'kick' : 'punch') {
+    if (g.down === Infinity) return;
     forget(g);
     if (g.jet) this.endFlight(g);
     g.pinned = false; g.hp = 0; g.reel = 0; g.down = Infinity; g.goal = null; g.speed = 0;
@@ -1047,15 +1068,28 @@ export class Gunners {
     this.killed++;
   }
 
-  /**
-   * A blow: struck from `at`, the way `dir` points, reaching `reach` metres.
-   * The aimed gunner, or the nearest in front of her, takes it: staggered, and
-   * down for a while on the one that's its last. Returns the gunner hit.
-   */
-  hit(at: Vec3, dir: Vec3, reach: number, aimed?: Gunner, blow: Blow = 'punch'): Gunner | null {
+  /** All contacts spend health the same way, whether on the roof or in flight. */
+  damage(g: Gunner, kind: HitKind, { at, dir, blow }: { at: Vec3; dir: Vec3; blow: Blow }, launch = 0) {
+    if (g.down > 0) return;
+    g.lastHit = kind;
+    g.hp = Math.max(0, g.hp - GUNNER_DAMAGE[kind]);
+    if (!g.hp) {
+      this.kill(g, at, launch, blow);
+      return;
+    }
+    g.jet?.vel.fill(0);
+    g.reel = REEL; g.aim = 0; g.burst = 0; g.goal = null; g.speed = 0;
+    g.yaw = Math.atan2(at[0] - g.pos[0], at[2] - g.pos[2]);
+    const k = KNOCKBACK[blow];
+    g.blow = blow;
+    g.knockback = { x: dir[0] * k.push, z: dir[2] * k.push, elapsed: 0, time: k.time, peak: k.lift };
+  }
+
+  /** Prefer the aimed soldier, then the nearest inside the strike, including low flyers. */
+  hit(at: Vec3, dir: Vec3, reach: number, aimed?: Gunner, blow: Blow = 'punch', sneak = false): Gunner | null {
     let best: Gunner | null = null, near = Infinity;
     for (const g of this.near(at[0], at[2])) {
-      if (g.jet || g.down > 0 || !this.grounded(g) || Math.abs(at[1] - (g.pos[1] + 1)) > 1.6) continue;
+      if (g.down > 0 || !this.grounded(g) || Math.abs(at[1] - (g.pos[1] + 1)) > 1.6) continue;
       const dx = g.pos[0] - at[0], dz = g.pos[2] - at[2], d = Math.hypot(dx, dz);
       if (d > reach + GIRTH || (g !== aimed && d >= near)) continue;
       // (In front of her: within about 70 degrees of where she's facing. Right on top of her counts.)
@@ -1065,15 +1099,9 @@ export class Gunners {
       if (g === aimed) break;
     }
     if (!best) return null;
-    best.hp--; best.reel = REEL; best.aim = 0; best.burst = 0; best.goal = null; best.speed = 0;
-    best.yaw = Math.atan2(at[0] - best.pos[0], at[2] - best.pos[2]);
-    if (best.hp <= 0) { forget(best); best.down = DOWN; best.reel = 0; }
-    const k = KNOCKBACK[blow], distance = best.down ? k.throw : k.push;
-    best.blow = blow;
-    best.knockback = {
-      x: dir[0] * distance, z: dir[2] * distance, elapsed: 0,
-      time: best.down ? 0.72 : k.time, peak: best.down ? k.peak : k.lift,
-    };
+    // A guard turning around or a different soldier intercepting the elbow takes a regular hit.
+    const surprise = sneak && best === aimed && canSneakAttack(best, at);
+    this.damage(best, surprise ? 'sneak' : 'strike', { at, dir, blow });
     return best;
   }
 }

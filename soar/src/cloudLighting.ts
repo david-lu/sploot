@@ -9,15 +9,19 @@ export const CLOUD_DIRECTION_GLSL = /* glsl */ `
 export const CLOUD_LIGHTING_GLSL = /* glsl */ `
   ${CLOUD_DIRECTION_GLSL}
   uniform vec3 toonRamp[4], awayRamp[5];
-  uniform float directionalClouds, cloudHalfToneWidth, cloudHighlightSoftness, cloudSkylight;
+  uniform float directionalClouds, cloudHalfToneWidth, cloudHighlightSoftness, cloudAwaySoftness, cloudSkylight;
 
   vec3 cloudStop(int index, float away) {
     return mix(toonRamp[index], awayRamp[index], directionalClouds * away);
   }
+  float awayBandSoftness(float away) {
+    return directionalClouds * away * cloudAwaySoftness;
+  }
   // Widen the last blend around its centre. Distant banks already have
   // a broader transition, so they need less extra feathering.
-  float cloudHighlight(float low, float high, float light) {
-    float spread = 0.5 * max(0.56 - (high - low), 0.0) * cloudHighlightSoftness;
+  float cloudHighlight(float low, float high, float light, float soft) {
+    float amount = mix(cloudHighlightSoftness, 1.0, soft);
+    float spread = 0.5 * max(0.56 - (high - low), 0.0) * amount;
     return smoothstep(low - spread, high + spread, light);
   }
   // Let the open shoulders see the opposite sky. Never subtract light

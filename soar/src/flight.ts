@@ -17,7 +17,7 @@
  * level to the load she feels, not to the horizon.
  */
 
-import { BACK_OFF, CHAIN_RANGE, EXECUTE_CHEST, type Blow, type Gunner, type Gunners, type Target } from './npcs';
+import { BACK_OFF, CHAIN_RANGE, EXECUTE_CHEST, canSneakAttack, type Blow, type Gunner, type Gunners, type Target } from './npcs';
 import { CROUCH_DROP, HERO_HEIGHT } from './figureSize';
 import { CLIMB_TIME, climbPosition, findLedge, type Climb } from './ledge';
 import { type Approach, BODY_RADIUS, CLEAR, ENTRY_BRAKE, FLIGHT_CONTACT, FLIGHT_RADIUS, LAND_EVERY, LAND_LOOK, LAND_SINK, LEDGE, TIME_COST, clearFlight, clearRunout, entrySpeed, findLanding, roomToLand } from './landingGuide';
@@ -230,7 +230,7 @@ export type GroundStep = {
 export type GroundAim = GroundStep & { target: Gunner; last: Vec3; retreat: number; extra: number };
 type GroundStrike = FollowThrough & { index: number; advancing: boolean };
 type GroundAttack = GroundStrike & {
-  leftLead: boolean; landed: boolean; previous?: GroundStrike; aim?: GroundAim;
+  leftLead: boolean; landed: boolean; sneak: boolean; previous?: GroundStrike; aim?: GroundAim;
   step?: GroundStep & { heading: number };
 };
 type JumpKick = FollowThrough & {
@@ -372,7 +372,7 @@ export class Flyer {
   private attackNext: Controls | null = null;
   /** Switch sides at contact so queuing or cancelling a windup never spends a turn. */
   private nextLeft = false;
-  strike: { at: Vec3; dir: Vec3; move: number; blow: Blow; dropkick: number; target?: Gunner; reach?: number } | null = null;
+  strike: { at: Vec3; dir: Vec3; move: number; blow: Blow; dropkick: number; target?: Gunner; reach?: number; sneak?: boolean } | null = null;
   /** Her health (0-1): what a bolt takes some of, and what's left before one knocks her down. And how long (s) since she was last hit. */
   health = 1;
   hurt = 99;
@@ -571,7 +571,8 @@ export class Flyer {
     const mode = this.noclip || (this.mode === 'ground' && this.busy) ? 'crashed' : this.mode;
     const crouch = mode === 'ground' ? this.crouch : 0;
     const pos: Vec3 = crouch ? [this.pos[0], this.pos[1] - CROUCH_DROP * crouch, this.pos[2]] : this.pos;
-    return { pos, vel: this.vel, mode, crouch, executing: this.executing };
+    const sneakAttack = this.strike?.sneak || (this.attack?.sneak && !this.attack.landed);
+    return { pos, vel: this.vel, mode, crouch, executing: this.executing, sneakAttack };
   }
 
   /**
@@ -1067,16 +1068,24 @@ export class Flyer {
     return this.landing !== 'run' && this.mode === 'ground' && this.modeTime < LANDING_TIME[this.landing];
   }
 
-  private startAttack(c: Controls, prior?: GroundAttack) {
+  /** The marker and the press use the same short, clear approach. */
+  sneakTarget(c: Controls): Gunner | null {
+    if (this.mode !== 'ground' || this.noclip || this.busy || this.attack || this.jumpKick || c.jump ||
+        !this.crouchOn || !this.crouch || (c.shift && this.canSprint) || !this.canAffordExecution) return null;
+    const target = this.opponents?.meleeTarget(this.pos, this.hip, this.keyed(c) ?? this.yaw);
+    return target && canSneakAttack(target, this.pos) && this.roomToStand() ? target : null;
+  }
+
+  private startAttack(c: Controls, prior?: GroundAttack, sneakTarget?: Gunner | null) {
     if (!this.canAttack) return;
-    this.stamina -= STAMINA.attack;
+    this.stamina -= sneakTarget ? STAMINA.execute : STAMINA.attack;
     const index = prior ? prior.index + 1 : 0;
     const leftLead = prior?.leftLead ?? this.nextLeft;
-    const move = leftLead ? LEFT_OPENER[index] : index;
+    const move = sneakTarget ? ELBOW : leftLead ? LEFT_OPENER[index] : index;
     const mirrored = strikesLeft(move) !== this.nextLeft;
     const previous = prior && { index: prior.index, advancing: prior.advancing, move: prior.move, time: prior.time, mirrored: prior.mirrored };
-    const direction = this.keyed(c), advancing = direction !== null;
-    const a: GroundAttack = { index, advancing, leftLead, move, mirrored, time: 0, landed: false, previous };
+    const direction = this.keyed(c), advancing = !!sneakTarget || direction !== null;
+    const a: GroundAttack = { index, advancing, leftLead, move, mirrored, time: 0, landed: false, sneak: !!sneakTarget, previous };
     if (!advancing) {
       this.vel[0] = this.vel[2] = 0;
       this.braking = false;
@@ -1084,7 +1093,7 @@ export class Flyer {
     this.attack = a;
     this.attackNext = null;
     const heading = direction ?? this.yaw;
-    const target = this.opponents?.meleeTarget(this.pos, this.hip, heading, advancing);
+    const target = sneakTarget ?? this.opponents?.meleeTarget(this.pos, this.hip, heading, advancing);
     const m = ATTACKS[move], step = FOOTWORK[m.clip];
     const lead = this.nextLeft ? 'R' : 'L';
     if (!target) {
@@ -1168,7 +1177,9 @@ export class Flyer {
     // Sprint, jump and strikes bring her up. Under a low beam she has to
     // finish crossing before she can stand, even if she toggles crouch off.
     if (c.melee && !this.canAttack) c = { ...c, melee: false };
-    const action = c.jump || c.melee || this.attack || this.jumpKick;
+    const sneakTarget = c.melee ? this.sneakTarget(c) : null;
+    const recovering = this.attack?.sneak && this.attack.landed;
+    const action = c.jump || c.melee || (this.attack && !recovering) || this.jumpKick;
     const sneak = this.crouchOn && !(c.shift && this.canSprint) && !action && !this.braking && !this.flightLanding;
     const low = this.crouch > 0 && !sneak && !this.roomToStand();
     if (low && action) c = { ...c, jump: false, melee: false };
@@ -1203,7 +1214,7 @@ export class Flyer {
       return;
     }
     if (c.melee) {
-      if (!this.attack) this.startAttack(c);
+      if (!this.attack) this.startAttack(c, undefined, sneakTarget);
       // Remember the direction at the press, even if the key is released before the link.
       else this.attackNext = { ...c };
     }
@@ -1234,10 +1245,11 @@ export class Flyer {
       if (!a.landed && a.time >= m.hits) {
         a.landed = true;
         this.nextLeft = !strikesLeft(a.move, a.mirrored);
-        // The standing fist travels level with her shoulder, lower than the lunging cross.
+        // The standing haymaker lands at shoulder height. The lunge reaches higher.
         const punch = m.clip === 'punch1' || m.clip === 'punch2';
         const height = punch ? (a.advancing ? 0.47 : 1.14 - this.hip) : m.clip === 'elbow' ? 0.36 : 0.25;
-        this.strike = { at: [this.pos[0], this.pos[1] + height, this.pos[2]], dir: [Math.sin(this.yaw), 0, Math.cos(this.yaw)], move: a.move, blow: blowFor(a.move), dropkick: 0, target: aim?.target };
+        this.strike = { at: [this.pos[0], this.pos[1] + height, this.pos[2]], dir: [Math.sin(this.yaw), 0, Math.cos(this.yaw)],
+          move: a.move, blow: blowFor(a.move), dropkick: 0, target: aim?.target, sneak: a.sneak };
       }
       if ((aim || a.step) && a.time < m.hits + 0.04) return;
       // A moving opener may have spent the rest of the bar sprinting since the press.
@@ -1455,6 +1467,7 @@ export class Flyer {
   private startJumpKick(c: Controls) {
     // Jump pressed just after melee converts the paid windup into the kick.
     if (!this.attack || this.attack.landed) this.stamina -= STAMINA.attack;
+    else if (this.attack.sneak) this.stamina += STAMINA.execute - STAMINA.attack;
     const ground = this.mode === 'ground', move = AERIAL_ATTACKS[JUMP_KICK];
     const plant = 0.09, takeoff = ground ? plant : 0;
     const windup = move.time * move.air.contact;

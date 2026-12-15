@@ -1,10 +1,11 @@
-import { CubicInterpolant, Euler, MathUtils, Matrix4, Quaternion, Vector3, ZeroSlopeEnding } from 'three';
+import { CubicInterpolant, Euler, MathUtils, Matrix4, Quaternion, Vector3, WrapAroundEnding, ZeroSlopeEnding } from 'three';
 import type { Clip, Joint, Track } from '../../monet/src/rig';
 
 // Positions in cm from the support surface, +x left and +z forward. Turns in degrees.
 // Key the supports in floor space so a planted foot stays put as her weight travels over it.
 type XYZ = [number, number, number];
-type Foot = [x: number, y: number, z: number, pitch: number, yaw: number, roll: number];
+type Ankle = [x: number, y: number, z: number, pitch: number, yaw: number, roll: number];
+type Foot = Ankle | [...Ankle, toePitch: number];
 type Hand = [x: number, y: number, z: number, elbowX: number, elbowY: number, elbowZ: number];
 type Targets = [hips: XYZ, pelvis: XYZ, chest: XYZ, head: XYZ, footL: Foot, footR: Foot, handL: Hand, handR: Hand];
 export type SupportKey = [phase: number, ...Targets];
@@ -35,11 +36,12 @@ export function supportArm(shoulder: Vector3, wrist: Vector3, pole: Vector3, upp
 
 // Don't let a moving neighbour pull a planted target off the surface.
 // The simulation samples the very same curve when the hips drive travel.
-export function supportCurve(keys: SupportKey[], channel: number) {
+export function supportCurve(keys: SupportKey[], channel: number, loop = false) {
   const times = Float32Array.from(keys, k => k[0]);
   const points = keys.map(k => k[channel] as number[]);
   const spline = new CubicInterpolant(times, new Float32Array(points.flat()), points[0].length);
-  spline.settings = { endingStart: ZeroSlopeEnding, endingEnd: ZeroSlopeEnding };
+  const ending = loop ? WrapAroundEnding : ZeroSlopeEnding;
+  spline.settings = { endingStart: ending, endingEnd: ending };
   return (phase: number) => {
     let i = 0;
     while (i < keys.length - 2 && phase > times[i + 1]) i++;
@@ -58,12 +60,12 @@ export function supportBaker(joints: Joint[], scale: number, palm: (side: string
   const offset = (name: string) => at(joints[index.get(name)!].t).multiplyScalar(cm);
   const palms = { L: palm('L'), R: palm('R') };
   return (name: string, keys: SupportKey[], duration: number, {
-    mirror = false, inPlace = false, release,
-  }: { mirror?: boolean; inPlace?: boolean; release?: (phase: number, side: 'L' | 'R') => number } = {}): Clip => {
+    mirror = false, inPlace = false, loop = false, release,
+  }: { mirror?: boolean; inPlace?: boolean; loop?: boolean; release?: (phase: number, side: 'L' | 'R') => number } = {}): Clip => {
     const frames = Math.ceil(duration * 60);
     const times = Float32Array.from({ length: frames + 1 }, (_, i) => duration * i / frames);
     const tracks = new Map<string, Track>();
-    const curves = keys[0].slice(1).map((_, i) => supportCurve(keys, i + 1));
+    const curves = keys[0].slice(1).map((_, i) => supportCurve(keys, i + 1, loop));
     for (let i = 0; i < times.length; i++) {
       const [xyz, pelvis, chest, head, footL, footR, handL, handR] = curves.map(sample => sample(times[i] / duration)) as Targets;
       const write = (bone: string, path: Track['path'], value: number[]) => {
@@ -103,6 +105,7 @@ export function supportBaker(joints: Joint[], scale: number, palm: (side: string
         };
         const thigh = leg(hip.sub(knee)), shin = leg(knee.sub(ankle));
         turn('upperLeg' + s, thigh, p); turn('lowerLeg' + s, shin, thigh); turn('foot' + s, shoe, shin);
+        if (foot[6] !== undefined) turn('toe' + s, angle([foot[6], 0, 0]));
 
         const shoulder = trunk.clone().add(offset('shoulder' + s).add(offset('upperArm' + s)).applyQuaternion(c));
         const wrist = at(hand), upper = offset('lowerArm' + s), lower = offset('hand' + s);

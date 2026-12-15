@@ -37,6 +37,7 @@ const BASE = {
   cloudLine: true, cloudOutlineWidth: 1.6, cloudOutlineByDist: 0.7, cloudLineDark: 0, cloudOutlineGrain: 0.35,
   cloudBrush: true, cloudBrushAmount: 0.35, cloudBrushSoft: 1.45,
   cloudHighlightSoftness: CLOUD_LIGHT_DEFAULTS.cloudHighlightSoftness,
+  cloudAwaySoftness: CLOUD_LIGHT_DEFAULTS.cloudAwaySoftness,
   cloudAO: true, cloudAOAmount: 0.55, cloudBounce: true, cloudBounceAmount: 0.9, cloudBounceTexture: 0,
 };
 
@@ -76,6 +77,36 @@ export type Look = typeof CLEAR;
 
 export const SKIES: Record<string, Look> = {
   'Clear day': CLEAR,
+  // Keep orange close to the disc. Scarlet light catches the ridges,
+  // with burgundy shadows fading into crimson mist on the opposite skyline.
+  'Blood dawn': {
+    ...BASE, sunHeight: 3, sunTurn: 68, sunSize: 2.25, sunGlow: 1.83, exposureComp: -0.4,
+    hazeHeightDropOff: true, hazeHalfHeight: 2200,
+    sunSpread: 32, horizonScale: 0.77, directionalSky: 1, directionalHaze: 1,
+    skyZenith: '#221029', skyMid: '#5a1f35', skyHorizon: '#fc281a', skyGlow: '#ff6925', skyAnti: '#c95e63', skySun: '#ffd89c',
+    sunlightColour: '#ff321c', sunlightMix: 0.91, ambientBounceColour: '#cd5965', ambientBounceMix: 0.66,
+    sunIntensity: 1, distantSunlight: 1.08, buildingSpecular: 0.66, buildingBounce: 0.62, skyFill: 2.6, lightSoftness: 0.48,
+    // Keep Nessa's long shadow distinct against the red light on the roof.
+    shadowStrength: 1, cloudShadowStrength: 0.28, cloudShadeMix: 0.56, shadowEven: 0.6, localShadowDepth: 0.8,
+    localShadowStart: 180, localShadowFade: 2380, localShadowOpacity: 0.98, lightSkyBlend: 0.13, lightSkyFade: 1220,
+    skyShadowDarkenFactor: 0.24, skyShadowContrast: 0.46, skyShadowFill: 0.86,
+    buildingTint: '#ebdeef', buildingLight: 1.42, buildingSat: 0.44, gradeContrast: 1.06, gradeSat: 1,
+    directionalBuildings: 1, buildingAwayLit: '#fffbfb', buildingAwayShade: '#a74f59',
+    buildingAwaySunlight: 0.22, buildingAwayBounce: 0.66, buildingAwaySpecular: 0.32,
+    windowDepth: 0.58, buildingAwayWindowDepth: 0.54, windowFadeDistance: 1780,
+    haze: 13, hazeShadows: 0.75, hazeLiftLimit: 0.03, hazeHighlightFade: 0.5, hazeProfile: haze(
+      [110, 0, '#634773', 0], [520, 0.046, '#75476d', 0.46], [1250, 0.21, '#a75154', 0.56],
+      [2420, 0.65, '#ff782e', 0.58], [4800, 0.95, '#ffb752', 0.63, 1]),
+    cloudHazeHeight: 350, cloudHazeFalloff: 0.62, cloudHazeNear: 85, cloudHazeFar: 810,
+    cloudHazeNearStrength: 0.06, cloudHazeFarStrength: 0.57, cloudHazeTint: '#b63930', cloudHazeTintAmount: 0.68,
+    edgeSketch: 0.88, brushwork: 0.56, cloudDensity: 1.16, distantWisps: 0.08,
+    cloudBillows: 0.9, cloudEdgeSoft: 0.48, cloudOutlineWidth: 1.35, cloudBrushAmount: 0.19, cloudBrushSoft: 1.55,
+    cloudAOAmount: 0.58, cloudBounceAmount: 0.4,
+    directionalClouds: 1, cloudHalfToneWidth: 0.49, cloudSkylight: 0.17, cloudShadowSoftness: 0.44,
+    cloudAwaySoftness: 0.8, distantCloudContrast: 0.54, cloudFadeDistance: 2180,
+    ...awayPigments('#3b192b', '#6b283b', '#a94446', '#ff7642', '#b84446'),
+    ...pigments('#39172e', '#702335', '#e93218', '#ff7732', '#f73b21'),
+  },
   // A narrow rose band over cool violet banks, with the first direct
   // light striking the sides of the towers from behind the camera.
   'First light': {
@@ -99,6 +130,7 @@ export const SKIES: Record<string, Look> = {
     edgeSketch: 0.8, brushwork: 0.55, cloudDensity: 0.9, cloudBillows: 0.9, cloudEdgeSoft: 0.65,
     cloudOutlineWidth: 1.35, cloudBrushAmount: 0.3, cloudBrushSoft: 1.65, cloudAOAmount: 0.5, cloudBounceAmount: 0.82,
     directionalClouds: 0.94, cloudHalfToneWidth: 0.5, cloudSkylight: 0.21, cloudShadowSoftness: 0.44,
+    cloudAwaySoftness: 0.74,
     distantCloudContrast: 0.58, cloudFadeDistance: 2350,
     ...awayPigments('#3f436e', '#7380b0', '#a7a8cd', '#f3cbba', '#8e8ac0'),
     ...pigments('#4b568d', '#8596cd', '#c9b8dc', '#ffe3bb', '#ffbb9e'),
@@ -127,6 +159,7 @@ export const SKIES: Record<string, Look> = {
     cloudDensity: 0.86, cloudBillows: 0.75, cloudOutlineWidth: 1.2, cloudEdgeSoft: 0.8,
     cloudBrushAmount: 0.2, cloudBrushSoft: 1.9, cloudAOAmount: 0.35, cloudBounceAmount: 0.83,
     directionalClouds: 0.7, cloudHalfToneWidth: 0.51, cloudSkylight: 0.22, cloudShadowSoftness: 0.55,
+    cloudAwaySoftness: 0.48,
     distantCloudContrast: 0.47, cloudFadeDistance: 1620,
     ...awayPigments('#648393', '#9ab8be', '#c0d5d6', '#eee7ce', '#97c2c6'),
     ...pigments('#67859c', '#9bbfc5', '#dde9db', '#fff1cd', '#ffe5b8'),
@@ -180,6 +213,7 @@ export const SKIES: Record<string, Look> = {
     cloudDensity: 1.7, cloudBillows: 1.22, cloudOutlineWidth: 2, cloudLineDark: 0.06,
     cloudBrushAmount: 0.45, cloudBrushSoft: 1.15, cloudAOAmount: 0.76, cloudBounceAmount: 0.75,
     directionalClouds: 0.94, cloudHalfToneWidth: 0.41, cloudSkylight: 0.21, cloudShadowSoftness: 0.31,
+    cloudAwaySoftness: 0.74,
     distantCloudContrast: 0.64, cloudFadeDistance: 2150,
     ...awayPigments('#203656', '#4c6682', '#8595a1', '#f2ba7b', '#628eb6'),
     ...pigments('#223458', '#597990', '#98b4b7', '#ffe49c', '#62b3d1'),
@@ -208,6 +242,7 @@ export const SKIES: Record<string, Look> = {
     cloudBillows: 0.92, cloudEdgeSoft: 0.23, cloudOutlineWidth: 1.3, cloudBrushAmount: 0.13, cloudBrushSoft: 1.6,
     cloudBounceAmount: 0.29, cloudAOAmount: 0.68,
     directionalClouds: 1, cloudHalfToneWidth: 0.41, cloudSkylight: 0.17, cloudShadowSoftness: 0.34,
+    cloudAwaySoftness: 0.78,
     distantCloudContrast: 0.66, cloudFadeDistance: 2440,
     ...awayPigments('#41527b', '#7587b7', '#bba9ce', '#f7d4ae', '#aab8f7'),
     ...pigments('#263965', '#5c78aa', '#f4bf91', '#ffe3a4', '#ffda97'),
@@ -236,6 +271,7 @@ export const SKIES: Record<string, Look> = {
     edgeSketch: 1.05, edgeReach: 320, brushwork: 0.68, cloudDensity: 1.3, cloudBillows: 1.1,
     cloudOutlineWidth: 1.8, cloudBrushAmount: 0.4, cloudBrushSoft: 1.25, cloudAOAmount: 0.68, cloudBounceAmount: 0.75,
     directionalClouds: 0.96, cloudHalfToneWidth: 0.53, cloudSkylight: 0.16, cloudShadowSoftness: 0.53,
+    cloudAwaySoftness: 0.72,
     distantCloudContrast: 0.52, cloudFadeDistance: 2050,
     ...awayPigments('#2e2a51', '#5b4e7f', '#91749d', '#ec8e70', '#79689f'),
     ...pigments('#353054', '#615179', '#c77762', '#ffbc5b', '#ff9567'),
@@ -263,6 +299,7 @@ export const SKIES: Record<string, Look> = {
     cloudOutlineWidth: 1.4, cloudBillows: 0.86, cloudEdgeSoft: 0.7, cloudBrushAmount: 0.25, cloudBrushSoft: 1.75,
     cloudAOAmount: 0.46, cloudBounceAmount: 0.98,
     directionalClouds: 0.78, cloudHalfToneWidth: 0.33, cloudSkylight: 0.11, cloudShadowSoftness: 0.63,
+    cloudAwaySoftness: 0.56,
     distantCloudContrast: 0.55, cloudFadeDistance: 1980,
     ...awayPigments('#1c2c55', '#495e91', '#909acf', '#e6adcc', '#718dc3'),
     ...pigments('#223768', '#506fa7', '#969bd4', '#ffaeac', '#9bbcff'),
@@ -291,6 +328,7 @@ export const SKIES: Record<string, Look> = {
     cloudDensity: 1.14, cloudBlend: 0.74, cloudBillows: 1.1,
     cloudOutlineWidth: 1.4, cloudEdgeSoft: 0.3, cloudBrushSoft: 1.1, cloudAOAmount: 0.58,
     directionalClouds: 0.81, cloudHalfToneWidth: 0.47, cloudSkylight: 0.26, cloudShadowSoftness: 0.33,
+    cloudAwaySoftness: 0.55,
     distantCloudContrast: 0.66, cloudFadeDistance: 2420,
     ...awayPigments('#5c839a', '#91bcc6', '#c3dfdc', '#f4edc2', '#82b9cb'),
     ...pigments('#547f9f', '#9ccddb', '#e0f0df', '#fffcd6', '#a4ebd6'),
@@ -525,11 +563,34 @@ const earlierClearDay = {
     [100, 0, '#91c1eb', 0], [540, 0.045, '#95c9f1', 0.25], [1350, 0.14, '#9acef1', 0.45],
     [3000, 0.27, '#acdbf3', 0.8], [5550, 0.4, '#aed7f1', 0.9]),
 };
+const previousDawnShadows = { shadowStrength: 0.92, localShadowDepth: 0.46, localShadowOpacity: 0.94 };
+const roseDawn = {
+  ...previousDawnShadows,
+  skyZenith: '#24152d', skyMid: '#522747', skyHorizon: '#f74c26', skyGlow: '#ff8d2c', skyAnti: '#b9758d', skySun: '#ffe2ad',
+  sunlightColour: '#ff5438', sunlightMix: 0.86, ambientBounceColour: '#b07a99', buildingAwayShade: '#846077', cloudHazeTint: '#a9573f',
+  ...awayPigments('#381d35', '#65364e', '#985c6c', '#f87955', '#985776'),
+  ...pigments('#351d3c', '#613049', '#e33d21', '#ff8e47', '#f55435'),
+};
+const indigoDawn = {
+  ...roseDawn,
+  skyZenith: '#171937', skyMid: '#3d305e', skyAnti: '#7185ce',
+  sunlightColour: '#ff963c', sunlightMix: 0.81, ambientBounceColour: '#9381cd', buildingAwayShade: '#79799f',
+  ...awayPigments('#2a2a51', '#54547d', '#8f7095', '#f99766', '#8881b2'),
+  ...pigments('#301f40', '#553454', '#d84b22', '#ffb751', '#f47934'),
+};
 const previousLighting: Record<string, Partial<Look> | Partial<Look>[]> = {
   'Clear day': [
     previousClearDay, earlierClearDay,
     { ...earlierClearDay, cloudShadeMix: 0.74, localShadowDepth: 0.22, localShadowStart: 100, localShadowFade: 2600, hazeLiftLimit: 0.07 },
   ],
+  'Blood dawn': [previousDawnShadows, roseDawn, indigoDawn, {
+    ...indigoDawn,
+    skyHorizon: '#fa4854', skyGlow: '#ff5840', sunlightColour: '#ff775a', cloudHazeTint: '#914860',
+    cloudAwayLit: '#ef877f', cloudColMid: '#cd3f54', cloudColLit: '#ff9362', cloudBounceColour: '#e55162',
+    hazeProfile: haze(
+      [110, 0, '#634773', 0], [520, 0.046, '#75476d', 0.46], [1250, 0.21, '#af556b', 0.56],
+      [2420, 0.65, '#ff7d64', 0.58], [4800, 0.95, '#ffb287', 0.63, 1]),
+  }],
   'First light': { ambientBounceMix: 0.72, cloudShadeMix: 0.69, localShadowDepth: 0.22, lightSkyBlend: 0.1, lightSkyFade: 1480, skyShadowFill: 0.82, hazeLiftLimit: 0.06 },
   'Morning mist': [
     { shadowStrength: 0.85 },

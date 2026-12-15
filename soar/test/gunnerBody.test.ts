@@ -3,6 +3,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { SOLDIER_LAYER } from '../src/actorShadows';
 import { Effects } from '../src/effects';
 import { GUNNER_HEIGHT, HERO_HEIGHT } from '../src/figureSize';
+import { REACH } from '../src/flight';
 import { GunnerBodies } from '../src/gunnerBody';
 import { takeOff } from '../src/jetpack';
 import { BACK_OFF, DOWN, Gunners, MISSILE_RELOAD, MUZZLE, RELOAD, RUN, WALK } from '../src/npcs';
@@ -337,6 +338,33 @@ describe('the rooftop soldiers', () => {
     expect(joint('Head').y).toBeGreaterThan(41.5);
   });
 
+  it('starts a single ragdoll from the stagger pose on the third ground hit', () => {
+    const crew = new Gunners(roof), g = crew.gunners[0];
+    const strike = () => crew.hit([0, 41, g.pos[2] - 1], [0, 0, 1], REACH, g, 'kick');
+    bodies.update(crew, eye, DT);
+    for (const hp of [2, 1]) {
+      expect(strike()).toBe(g);
+      for (let i = 0; i < 30; i++) {
+        crew.step({ mode: 'ground', pos: [0, 41, -1], vel: [0, 0, 0] }, DT);
+        bodies.update(crew, eye, DT);
+      }
+      expect(g.hp).toBe(hp);
+      expect(bodies.ragdolls).toHaveLength(0);
+    }
+    const before = joint('pelvis');
+    expect(strike()).toBe(g);
+    bodies.update(crew, eye, DT);
+    expect(bodies.ragdolls).toHaveLength(1);
+    expect(joint('pelvis').distanceTo(before)).toBeLessThan(0.001);
+    expect(strike()).toBeNull();
+    for (let i = 0; i < 36; i++) {
+      Ragdoll.stepAll(DT, bodies.ragdolls);
+      bodies.update(crew, eye, DT);
+    }
+    expect(joint('pelvis').z).toBeGreaterThan(before.z + 2);
+    expect(crew.killed).toBe(1);
+  });
+
   it('launches a robot across the roof in the direction of a fast execution', () => {
     const crew = new Gunners(roof), g = crew.gunners[0];
     const f = flying(roof, [-60, 50, 0], [125, -20, 0]);
@@ -344,7 +372,7 @@ describe('the rooftop soldiers', () => {
     for (let i = 0; i < 240 && !f.strike; i++) f.step(keys(), DT);
     bodies.update(crew, eye, DT);
     const start = joint('pelvis');
-    crew.kill(g, f.pos, f.strike!.dropkick, f.strike!.blow);
+    crew.damage(g, 'execution', f.strike!, f.strike!.dropkick);
     bodies.update(crew, eye, DT);
     expect(joint('pelvis').distanceTo(start)).toBeLessThan(0.001);
     for (let i = 0; i < 120; i++) {

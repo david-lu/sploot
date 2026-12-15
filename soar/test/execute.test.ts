@@ -967,7 +967,7 @@ describe('combo animation on the character rig', () => {
     expect(at('toe' + other).y).toBeLessThan(60.03);
   });
 
-  it('arcs both standing punches sideways and drives through the target at shoulder height', () => {
+  it('loops both standing haymakers over the shoulder and follows through across the body', () => {
     const { f } = approach(20);
     f.hip = nessa.hipHeight;
     f.placeAt([0, 60 + f.hip, 0], 0, false, [0, 0, 0]);
@@ -983,6 +983,7 @@ describe('combo animation on the character rig', () => {
         const elbow = joint('lowerArm' + side).getWorldPosition(new Vector3());
         expect(Math.abs(fist.y - shoulder.y)).toBeLessThan(0.04);
         expect(Math.abs(fist.y - elbow.y)).toBeLessThan(0.03);
+        expect(Math.abs(elbow.x - fist.x)).toBeGreaterThan(0.07);
         expect(fist.y).toBeCloseTo(f.strike.at[1], 1);
       }
       if (index === 0) fist.x *= -1; // Positive is outwards for either hand.
@@ -992,14 +993,16 @@ describe('combo animation on the character rig', () => {
       const at = (t: number) => path.find(p => p.time >= t)!.fist;
       const guard = at(-0.13), wide = at(-0.06), hit = at(0);
       expect(wide.x - guard.x).toBeGreaterThan(0.2);
-      expect(Math.abs(wide.y - hit.y)).toBeLessThan(0.09);
+      expect(at(-0.08).x).toBeGreaterThan(0.55);
+      expect(wide.y - hit.y).toBeGreaterThan(0.12);
       expect(Math.abs(hit.x)).toBeLessThan(0.05);
       // Most of the reach arrives in the final 60 ms. Brace briefly before
       // the follow-through crosses the centreline and the elbow folds back.
       expect(hit.z - wide.z).toBeGreaterThan(0.45);
       expect(hit.z).toBeGreaterThan(0.95);
       expect(at(0.025).distanceTo(hit)).toBeLessThan(0.06);
-      expect(at(0.08).x).toBeLessThan(-0.15);
+      expect(at(0.08).x).toBeLessThan(-0.3);
+      expect(at(0.08).y).toBeLessThan(hit.y - 0.1);
       expect(at(0.15).z).toBeLessThan(0.55);
     }
   });
@@ -1135,13 +1138,14 @@ describe('combo animation on the character rig', () => {
     f.opponents = g;
     n.pos = [0, 60, distance];
     const at = (name: string) => joint(name).getWorldPosition(new Vector3());
-    let lift = 0, lean = 0, planted: Vector3 | undefined;
+    let lift = 0, lean = 0, width = 0, planted: Vector3 | undefined;
     for (let i = 0; i < 120 && !f.strike; i++) {
       f.step(keys({ melee: i === 0, forward: i === 0 }), DT);
       nessa.update(f, DT);
       const foot = at('foot' + lead);
       lift = Math.max(lift, foot.y - 60);
       lean = Math.max(lean, at('head').z - at('hips').z);
+      width = Math.max(width, -at('middle1R').x);
       if (f.attack!.time > ATTACKS[f.attack!.move].hits - 0.04) {
         planted ??= foot;
         expect(foot.distanceTo(planted)).toBeLessThan(0.06);
@@ -1154,6 +1158,11 @@ describe('combo animation on the character rig', () => {
     expect(planted!.y - 60).toBeCloseTo(0.07, 2);
     const contact = clip === 'elbow' ? at('lowerArmL') : at('handR');
     expect(contact.z).toBeGreaterThan(n.pos[2] - 0.3);
+    if (clip === 'punch1') {
+      expect(width).toBeGreaterThan(0.46);
+      expect(Math.abs(at('middle1R').x)).toBeLessThan(0.05);
+      expect(at('middle1R').y).toBeCloseTo(f.strike!.at[1], 1);
+    }
     const rear = lead === 'L' ? 'R' : 'L';
     for (let i = 0; i < 5; i++) {
       expect(at('foot' + lead).distanceTo(planted!)).toBeLessThan(0.025);

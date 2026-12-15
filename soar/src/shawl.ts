@@ -133,9 +133,9 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
       const floor = roll.floor - this.position.y + 0.012;
       limbs.push((p) => p.addScaledVector(up, Math.max(0, floor - p.dot(up))));
     }
-    const folds = this.cloth.step(rails, inv, f, spread, buffet, time, dt, reset);
+    const folds = this.cloth.step(rails, inv, f, deploy, spread, buffet, time, dt, reset);
     const camber = 0.044 + 0.08 * f.airBrake + 0.05 * clamp(f.lift / 8, 0, 1);
-    this.updateSurface(folds, limbs, spread, camber);
+    this.updateSurface(folds, limbs, deploy, spread, camber);
     this.visible = true;
   }
 
@@ -301,7 +301,7 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
     return { rails, limbs };
   }
 
-  private updateSurface(rails: Point[][], limbs: ReturnType<typeof capsule>[], spread: number, camber: number) {
+  private updateSurface(rails: Point[][], limbs: ReturnType<typeof capsule>[], deploy: number, spread: number, camber: number) {
     const position = this.geometry.getAttribute('position') as THREE.BufferAttribute;
     const p = new V(), ring = this.ring, n = ring.length;
     for (let i = 0; i <= ROWS; i++) {
@@ -309,7 +309,8 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
       const billow = camber * Math.sin(t * Math.PI);
       const lip = smoothstep(t, 0.14, 0.31) * (1 - smoothstep(t, 0.31, 0.39));
       const cowl = 0.007 * Math.sin(t * Math.PI * 6) * Math.sin(t * Math.PI);
-      const ripple = Math.sin(t * 2.45);
+      // Let the fixed pleats fade into the moving folds below the yoke.
+      const ripple = Math.sin(t * 2.45) * (1 - 0.55 * (1 - deploy) * smoothstep(t, 0.3, 0.95));
       for (let k = 0; k < n; k++) sample(rails[k], t, ring[k]);
       for (let j = 0; j <= COLS; j++) {
         // A periodic cubic spline across the folds, including both centres.

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Bakes the clips soar takes from Kevin Iglesias's paid packs (Human Basic Motions, Human Melee Animations, Human
 # Soldier Animations; https://www.keviniglesias.com) into two small .glb files of skeleton and clips:
-#   public/animations/moves.glb    her crouch, sneak, landing roll, punches and kicks, a flinch
+#   public/animations/moves.glb    her crouched idle, landing roll, punches and kicks, a flinch
 #   public/animations/soldier.glb  the gunners' rifle idle, aim, shot, reload, walk, run, flinch, knockdown and stand-up
 # Both are optional (the game runs without them). The packs are paid and aren't in the repository: to bake the
 # files again, unzip each pack into a folder and run:
@@ -12,14 +12,12 @@ BASIC=$1; MELEE=$2; SOLDIER=$3
 BIN=${FBX2GLTF:-FBX2glTF}
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 TMP=$(mktemp -d)
-# Sample the crouch at its original 30 fps. At 24 fps both shoulders flip
-# during the passing step when the FBX angles wrap.
+# Keep the idle at its original 30 fps. The walk is built on Nessa's rig in sneak.ts.
 one() { "$BIN" --anim-framerate "${3:-bake24}" -b -i "$1" -o "$TMP/$2" >/dev/null 2>&1; echo "$2=$TMP/$2.glb"; }
 F=Animations/Female; M=Animations/Male
 python3 "$HERE/scripts/merge-clips.py" "$HERE/public/animations/moves.glb" \
   "$(one "$BASIC/$F/Movement/HumanF@Roll01.fbx" roll)" \
   "$(one "$BASIC/$F/Movement/Crouch/HumanF@Crouch01_Idle.fbx" crouch bake30)" \
-  "$(one "$BASIC/$F/Movement/Crouch/CrouchWalk/HumanF@Crouch01_Walk_Forward.fbx" sneak bake30)" \
   "$(one "$BASIC/$F/Combat/HumanF@Stun01.fbx" stun)" \
   "$(one "$MELEE/$F/Combat/Unarmed/HumanF@AttackPunch01_R.fbx" punch1)" \
   "$(one "$MELEE/$F/Combat/Unarmed/HumanF@AttackPunch01_L.fbx" punch2)" \
