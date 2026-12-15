@@ -196,7 +196,7 @@ export class CloudShadowEffect extends Effect {
       stencilFunc: THREE.EqualStencilFunc, stencilRef,
     })));
 
-  constructor(private cam: THREE.PerspectiveCamera, field: CloudField, private sunDir: THREE.Vector3) {
+  constructor(private cam: THREE.PerspectiveCamera, field: CloudField, shadowDir: THREE.Vector3) {
     super('CloudShadowEffect', /* glsl */ `
       precision highp sampler3D;
       ${FIELD_GLSL}
@@ -204,7 +204,7 @@ export class CloudShadowEffect extends Effect {
       ${SURFACE_NORMAL_GLSL}
       ${SHADOW_COLOUR_GLSL}
       uniform mat4 csProjInv, csViewInv;
-      uniform vec3 csSun;
+      uniform vec3 shadowDir, csSun;
       uniform vec3 shadowSky;
       uniform float csFar, cloudShade;
       ${ACTOR_SHADOW_GLSL}
@@ -233,7 +233,7 @@ export class CloudShadowEffect extends Effect {
           // The MSAA correction in dSurface can pick a different surface.
           vec3 n = mat3(csViewInv) * surfaceViewNormal(uv, depth, csProjInv);
           normalY = n.y;
-          float facing = smoothstep(0.0, 0.1, dot(n, csSun));
+          float facing = smoothstep(0.0, 0.1, dot(n, shadowDir));
           float visibility = cityVisibility(p, n);
           if (!onPlayer) visibility = min(visibility, pastActors(p));
           float exposed = facing * visibility;
@@ -254,7 +254,8 @@ export class CloudShadowEffect extends Effect {
       uniforms: new Map<string, THREE.Uniform>(Object.entries({
         ...field.uniforms,
         csProjInv: new THREE.Uniform(new THREE.Matrix4()), csViewInv: new THREE.Uniform(new THREE.Matrix4()),
-        csSun: new THREE.Uniform(new THREE.Vector3()), shadowSky: new THREE.Uniform(new THREE.Vector3()),
+        shadowDir: new THREE.Uniform(shadowDir), csSun: new THREE.Uniform(new THREE.Vector3()),
+        shadowSky: new THREE.Uniform(new THREE.Vector3()),
         ...SHADOW_UNIFORMS,
         csFar: new THREE.Uniform(8000), cloudShade: new THREE.Uniform(LIGHT_AND_SHADE.cloudShadowStrength),
         tCityNear: new THREE.Uniform(null), cityNearMatrix: new THREE.Uniform(new THREE.Matrix4()),
@@ -306,7 +307,6 @@ export class CloudShadowEffect extends Effect {
     this.bindCityMap('Wide', r.shadowMap.enabled ? this.cityWide : undefined);
     this.u('csProjInv').value.copy(this.cam.projectionMatrixInverse);
     this.u('csViewInv').value.copy(this.cam.matrixWorld);
-    this.u('csSun').value.copy(this.sunDir).normalize();
     this.u('csFar').value = this.cam.far;
   }
   override dispose() {
@@ -1366,7 +1366,15 @@ const BALL_FRAG = /* glsl */ `
     vec3 N = normalize(Nb + mix(0.39, 0.16, underside) * formN + mix(0.20, 0.38, underside) * Ns);
     float diffuse = dot(N, sunDir);
     float ndv = clamp(dot(N, V), 0.0, 1.0);
-    float direct = sunlight(vWorld), cityCover = 0.0;
+    // Seen from a high bank the horizon dips by about sqrt(2h / R).
+    // Let the last sliver of sun leave the low folds before the high ones.
+    float height = max(vWorld.y - ${SEA_BASE.toFixed(1)}, 0.0);
+    float horizon = sqrt(2.0 * height / 6371000.0);
+    float lowSun = smoothstep(-0.005, 0.005, sunDir.y + horizon) * (1.0 - smoothstep(0.0, 0.42, sunDir.y));
+    float grazing = lowSun * smoothstep(0.0, 0.55, -N.y) * smoothstep(0.0, 0.28, diffuse);
+    // At grazing incidence start half a field voxel outside the surface.
+    // Otherwise the first taps read the puff's own soft boundary as cover.
+    float direct = sunlight(vWorld + N * (11.0 * grazing)), cityCover = 0.0;
     #ifdef SHADOWS
       cityCover = buildingCover(vWorld, fragD);
     #endif
@@ -1401,12 +1409,16 @@ const BALL_FRAG = /* glsl */ `
                 - 0.94 * occ - (0.28 + 0.76 * max(sunDir.y, 0.0)) * cover
                 - basin * (0.28 - 0.14 * exposed) - 0.35 * (1.0 - cardShade);
     light = mix(light * 0.5 - 0.02, light, daylight);
+    // The overhead bank shades skylight. An open path sideways can still
+    // carry direct light onto a downward curve that faces the low sun.
+    float lowLight = grazing * direct * max(0.12 + 0.92 * diffuse - light, 0.0);
+    light += lowLight;
     float feather = 0.008 + 0.015 * brushSoft + 0.04 * lightSoftness + min(0.075, 0.006 * foot);
     vec3 tones = cloudTones(light, feather);
     // Attenuating the beam before the palette steps makes a whole fold
     // cross a threshold together as the camera descends into shadow range.
     if (cityCover > 0.0) {
-      float loss = 0.61 * direct * shadowStrength * mix(0.5, 1.0, daylight);
+      float loss = (0.61 * direct * mix(0.5, 1.0, daylight) + lowLight) * shadowStrength;
       tones = mix(tones, cloudTones(light - loss, feather), cityCover);
       light -= loss * cityCover;
     }

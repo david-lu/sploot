@@ -1149,7 +1149,7 @@ let mouseLook: HTMLInputElement;
   panel.number(clouds, { label: SKY_KNOBS.cloudDensity, tip: 'How thick the clouds are: denser, more solid and darker in their shade', value: options.cloudDensity, min: 0.2, max: 3, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudDensity = v; applyOptions(); } });
   const light = panel.section('Lighting');
   const deg = (v: number) => `${Math.round(v)}°`;
-  panel.number(light, { label: SKY_KNOBS.sunHeight, tip: 'Lower sun lights clouds from the side. Cast shadows lengthen down to 16° and stay visible through dusk.', value: options.sunHeight, min: -8, max: 90, step: 1, reset: CLEAR.sunHeight, format: deg, set: (v) => {
+  panel.number(light, { label: SKY_KNOBS.sunHeight, tip: 'Low sun reaches beneath clouds. High banks catch the last light after sunset. Building and character shadows lengthen down to 16°.', value: options.sunHeight, min: -8, max: 90, step: 1, reset: CLEAR.sunHeight, format: deg, set: (v) => {
     setSunHeight(options, v);
     for (const k of HOUR_KEYS) panel.show(SKY_KNOBS[k], options[k]);
     applyOptions();
@@ -1259,7 +1259,7 @@ const CAMERA_LEVELS = 2.5;
 /** How long (s) after she takes off the flight camera takes to come up to its full turning rate. */
 const CAMERA_SETTLES = 1.2;
 const chase = new ChaseCamera();
-const eased = { q: new THREE.Quaternion(), hers: false, since: 0, settle: 0, roll: 0, kick: 0, kickSide: 0, dist: 5, lift: 0.55, follow: 20, aimY: 0, init: false };
+const eased = { q: new THREE.Quaternion(), hers: false, since: 0, settle: 0, roll: 0, kick: 0, kickSide: 0, dist: 5, lift: 0.55, follow: 20, aimY: 0, init: false, window: 0 };
 function placeCamera(dt: number) {
   const flying = flyer.mode === 'flying';
   // Coming round from a tumble, it follows her gently at first and catches up
@@ -1269,6 +1269,10 @@ function placeCamera(dt: number) {
   const gentle = 1 - 0.92 * coming * coming * (3 - 2 * coming);
   const k = (rate: number) => 1 - Math.exp(-rate * gentle * dt);
   const at = flyer.renderPos ?? flyer.pos;
+  // The usual high chase angle puts the camera's pivot in the lintel.
+  // Bring the pivot and eye down through the opening with her, then ease
+  // back to the ordinary view once she is inside.
+  eased.window = Math.max(1 - THREE.MathUtils.smoothstep(flyer.windowIn, 0.15, 0.55), eased.window * Math.exp(-8 * dt));
   // (What changes between on foot and flying is eased across, not switched: where it looks on her, and how closely it follows.)
   eased.lift += ((flying ? 0.6 : 0.55 - CROUCH_DROP * flyer.crouch) - eased.lift) * k(3);
   eased.follow += ((flying ? 12 : 20) - eased.follow) * k(3);
@@ -1335,7 +1339,7 @@ function placeCamera(dt: number) {
     q.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -pitch));
     look = new THREE.Vector3(0, 0, -1).applyQuaternion(q);
     camera.up.set(0, 1, 0).applyQuaternion(q);
-    target = new THREE.Vector3(at[0], at[1], at[2]).addScaledVector(new THREE.Vector3(0, 1, 0).applyQuaternion(eased.q), eased.lift - 0.4 * eased.kick);
+    target = new THREE.Vector3(at[0], at[1], at[2]).addScaledVector(new THREE.Vector3(0, 1, 0).applyQuaternion(eased.q), eased.lift - 0.4 * eased.kick - 0.52 * eased.window);
     if (eased.kickSide) target.addScaledVector(new THREE.Vector3(-1, 0, 0).applyQuaternion(eased.q), 0.4 * eased.kickSide);
     // (A little of her bank in the picture, on top: not part of the frame she's flown by.)
     eased.roll += ((cam.mode === 'path' ? flyer.bank * 0.3 : 0) - eased.roll) * k(3);
@@ -1355,6 +1359,7 @@ function placeCamera(dt: number) {
     target = new THREE.Vector3(at[0], at[1] + eased.lift, at[2]);
   }
   const want = target.clone().addScaledVector(look, -eased.dist * (1 - 0.25 * eased.kick));
+  want.y = THREE.MathUtils.lerp(want.y, target.y + 0.1, eased.window);
   if (!eased.init) { chase.reset(want); eased.aimY = target.y; eased.init = true; }
   // Close behind, tracked tightly; the follow lags only a little at speed.
   // (In the air it keeps up with her all the same: only where it looks from eases. On the ground she isn't going anywhere.)
@@ -1734,7 +1739,12 @@ function frame(now: number) {
   acc += dt;
   while (acc >= STEP) {
     const c = controls(held);
-    if (flyer.mode === 'flying' && !flyer.executing) flightLook.steer(c, flyer);
+    if (flyer.mode === 'flying' && !flyer.executing) {
+      // A fresh brake press cancels any unfinished camera gesture. Further
+      // mouse movement still takes over steering from the landing guide.
+      if (c.jump && c.brake && flightLook.steering) flightLook.reset();
+      flightLook.steer(c, flyer);
+    }
     if (interactPressed && roofProps) {
       const hp = flyer.health;
       if (roofProps.sites.open(flyer, clock)) {

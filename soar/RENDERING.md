@@ -24,9 +24,10 @@ explain the observations. The formulas, limits and controls are Soar’s choices
 
 ## Render order
 
-1. [Picture.light](src/takram.ts) computes irradiance and exposure. It keeps
-   the visible sun direction for reflections and a separate projection
-   direction for stable cast shadows at low sun. After metering, [sky fill](src/skyFill.ts)
+1. [Picture.light](src/takram.ts) computes irradiance and exposure. Reflections
+   and cloud cover on the city and in the air follow the visible sun down
+   to the horizon. The city and actor shadow maps keep a minimum elevation
+   of 16° for stable rooftop shadows. After metering, [sky fill](src/skyFill.ts)
    shapes the existing light probe. A broad side light turns with the sun and fades
    at the zenith. Bright cloud banks add a band around the horizon. Both leave
    the roof light unchanged as **Even shadows** moves toward 100%.
@@ -74,7 +75,12 @@ explain the observations. The formulas, limits and controls are Soar’s choices
    cleared hidden surfaces. Test strokes against the cloud front at their own
    distance so a buried window grid cannot reappear below a tower.
 3. [Cloud compositing](src/cloudvol.ts) evaluates a separate sightline to
-   each visible wall, puff and bank. [Cloud-top mist](src/cloudHaze.ts)
+   each visible wall, puff and bank. Low sunlight can reach a downward curve
+   even under heavy overhead cover. Trace through the puffs toward the sun
+   and apply building shadows to that light before choosing the cloud colours.
+   The horizon dips with height above the cloud sea, so high banks catch
+   sunlight longer. Check the same folds at 3°, −1° and −4° with bounce off.
+   [Cloud-top mist](src/cloudHaze.ts)
    integrates only the portion above the bank and below the ceiling.
    Player distance controls local density. Camera distance controls how
    much air the sightline crosses.
@@ -87,10 +93,12 @@ explain the observations. The formulas, limits and controls are Soar’s choices
    relative contributions determine the scattering colour and where to
    sample light. Clouds and buildings use the same directional sky colour
    without the sun disc. **Sky colour in haze** can reduce this to neutral
-   over the city before the distance tints apply. Keep this separate from
-   the height gradient that colours the wall itself. The resulting pixel is the transmitted surface colour
-   plus light scattered into the view. Open sky receives only the bank
-   crossing because it already includes the atmosphere.
+   over the city before the distance tints apply. Mix the sky and tint at
+   equal luminance, then restore their interpolated luminance. This keeps a
+   bright gold tint from overpowering the blue sky above the launch roof.
+   The height gradient colours the wall itself. The resulting pixel is the
+   transmitted surface colour plus light scattered into the view. Open sky
+   receives only the bank crossing because it already includes the atmosphere.
 5. Resolve partial coverage, draw the transparent wisps, then apply optional
    distance blur, bloom, tone mapping and paint. Keep texture at colour
    boundaries and broad areas quiet as distant contrast falls.
@@ -104,8 +112,11 @@ In daylight the distant lit patch should be lighter, with less contrast to
 its shaded side. In Blue hour the sky and air carry the light.
 
 **Shadow sensitivity is an artistic control.** At 100% the base optical
-depth multiplier is 0.45. The darkest values can reach 1.60 before the
-shared lift cap. At 0% every surface gets the same optical depth. The city
+depth multiplier is 0.45. For luminance alone the darkest values can reach
+1.60 before the shared lift cap. The extra lift adds equal amounts to all
+three linear channels. Check the whale in **Golden hour**. Its dark fins
+should keep a cool tint under the same air as the pale belly.
+At 0% every surface gets the same optical depth. The city
 estimates shade from luminance relative to daylight, so dark paint can
 respond like shade. Clouds supply their shaded fraction before sheen.
 The air uses six city shadow samples and one cloud visibility estimate

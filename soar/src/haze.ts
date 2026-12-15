@@ -87,6 +87,7 @@ export const HAZE_GLSL = /* glsl */ `
   uniform int hazeCount, hazeBlend;
   uniform float hazeExposure, hazeHeightRate;
   uniform bool hazeHasBlur;
+  const vec3 hazeLuma = vec3(0.2126, 0.7152, 0.0722);
   // Find the bracketing points and blend weight once for all channels.
   vec3 hazeSpan(float metres) {
     int a = 0;
@@ -131,7 +132,13 @@ export const HAZE_GLSL = /* glsl */ `
   vec3 hazeTint(vec3 span, vec3 base, vec3 light, float y) {
     if (hazeCount == 0) return base;
     vec3 colour = mix(hazeColours[int(span.x)], hazeColours[int(span.y)], span.z);
-    return mix(base, colour * light / hazeExposure, hazeAt(span).w * hazeDensityAt(y));
+    vec3 tint = colour * light / hazeExposure;
+    float amount = hazeAt(span).w * hazeDensityAt(y);
+    // A bright sunset swatch can overpower the much darker overhead sky.
+    // Give the slider the same weight for chromaticity as for luminance.
+    float skyY = dot(base, hazeLuma), tintY = dot(tint, hazeLuma);
+    if (min(skyY, tintY) < 1e-6) return mix(base, tint, amount);
+    return mix(base / skyY, tint / tintY, amount) * mix(skyY, tintY, amount);
   }
   float hazeBlur(float metres, float eyeY, float rayY) {
     return hazeAt(hazeSpan(metres)).z * hazeHeightScale(eyeY, rayY * metres);

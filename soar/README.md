@@ -69,14 +69,16 @@ Start on the tower. **Display → Instructions** shows a short row of controls f
 - **Debug → Noclip** lets you move through the city without collisions or gravity. WASD moves relative to the camera, E or Space rises, Q descends, Shift speeds up and C slows down. Switch it off to resume from that spot.
 - **Landing** depends on impact speed relative to the surface. Keep total speed below **234 km/h** and downward speed below **18 m/s**. Nessa can land from a steep glide, a bank or a sideways approach if she clears the edge and has room to stand. She turns into the direction of travel as she folds the suit.
 
-  Hold **Space** or **LT / L2** in flight to brake and assist the approach. Nessa looks ahead and to both sides for a clear route with enough roof to slow down. Keep holding the brake to follow it. Steering or tucking takes over immediately. Let go of those controls while braking to resume assistance, or release the brake to cancel it. The HUD shows the remaining height and the expected landing. A late brake or a wall with no reachable way around it can still lead to a crash.
+  Hold **Space** or **LT / L2** in flight to brake and steer toward a reachable landing. Nessa checks roofs and open windows ahead and to either side. For a window she brakes early, lines up with the frame, draws in her arms and legs and lands on the floor inside. She needs enough room to clear the sill, stand up and stop. Keep holding the brake to follow the route.
+
+  Steering or tucking takes over immediately. Let go of those controls while braking to resume assistance, or release the brake to cancel it. The HUD shows the remaining height and the expected landing. A late brake or a wall with no reachable way around it can still lead to a crash.
 
   - **Run-out** starts at 3.5 m/s of horizontal travel. She reaches with the lower foot, bends her knee to take the weight and steps into the run. You can steer immediately.
   - **Rolls** take over at 46 m/s total speed or above 8 m/s of descent when she has enough horizontal travel. A fast skim carries her into a long dive roll. A shorter or harder descent calls for a tight tuck. In between, she rolls over one shoulder. Each can lead on either side.
   - **Two-foot catch** absorbs a drop with little horizontal travel. She bends both knees and swings her arms forward for balance.
   - **Hand plants** are reserved for wingsuit touchdowns at up to 1.5 m/s horizontally and 4.5 m/s downward. On the lightest arrivals she plants one palm and knee. From 2.5 m/s downward she sets both palms between her knees, with both boots planted.
 
-  **Debug → Landing marker** starts off each session. While you hold the brake, the ring shows where Nessa will first touch down if you keep holding it. It appears only for a verified landing on a fixed surface below her. It disappears when you take over, release the brake, land or lose the route.
+  **Debug → Landing marker** starts off each session. While you hold the brake, the ring shows where Nessa will first touch down if you keep holding it. On a window approach the ring marks the floor inside. It appears only for a verified landing on a fixed surface below her. It disappears when you take over, release the brake, land or lose the route.
 
   **Crashes** happen when she exceeds those limits, clips a wall or roof edge, or tries to land without room to stand. A crash leaves the checkpoint and platform count unchanged. She tumbles as a ragdoll. In the air she comes round after a couple of seconds and gathers herself over about two more, from however her limbs were, as the suit reopens; she flies on the way you choose: hold a direction while she tumbles (W along the camera's look, S back, A and D to the sides) and she comes round heading that way, or along a wall if that way is into it. With no key touched she carries on as she was falling, or out from whatever she hit. On the ground, once her limbs have slowed for an eighth of a second, she gets up in one 0.95-second motion. She turns toward a held direction just past halfway through the rise. The camera eases round to her new heading. She can tuck and rock up from her back, push up from her front, brace on either side, draw her feet under her from sitting or step up from her knees. If she landed folded forward, she plants both hands before bringing a foot through. R respawns at the checkpoint and restores every rooftop crew to its starting state. T returns to the tower and Esc pauses. `soar.timeScale = 0.1` in the console plays everything in slow motion.
 
@@ -371,8 +373,11 @@ Select a preset to adopt the new lighting and mist.
   skylight and broaden the transition into sunlight across the clouds. Each preset sets both controls.
   All presets enable cast shadows, with strength ranging from 85% in First light to 96% in Storm light.
   Morning mist uses 91% to keep saturated paint darker in shade through the haze.
-  The sun in the sky can set below the horizon. The directional light that projects shadows stays at least
-  16° above it, keeping shadows on rooftops through dusk. Custom settings persist between visits.
+  Lower **Sun height** in **Last embers** to see light reach beneath the banks. The sunward folds
+  catch the light where the path to the horizon is clear. High banks keep it briefly after sunset.
+  Cloud shadows on the city and in the mist follow the sun down to the horizon. Building and character
+  shadows keep a minimum projection angle of 16° to stay visible on rooftops through dusk.
+  Custom settings persist between visits.
 - **Lighting → Sunlight colour** sets the hue of direct light on the city, characters and haze.
   **Ambient bounce colour** sets the indirect light that fills local shade and mist.
   Clear day uses a pale blue (`#e5edff`) at 65% so nearby limestone keeps its warmth in shade.
@@ -440,8 +445,9 @@ Select a preset to adopt the new lighting and mist.
   Turning off **Blend with sky** keeps shadows local at all distances and switches off the light
   blend without resetting any sliders.
 - **Haze in shadows** (`src/hazeLighting.ts`) makes shadows lose contrast sooner than lit faces.
-  At 100%, lit faces receive 45% of the base density and deep shade can receive up to 160%
-  when the air is brighter. At 0%, both receive the same density. The city uses brightness
+  At 100%, the haze colour uses 45% of the base density across the surface. When the air is
+  brighter, the extra lift in deep shade can bring its brightness up to the equivalent of
+  160% density without adding more tint. At 0%, both receive the same density. The city uses brightness
   relative to daylight at the current hour. Clouds carry their shade from the lighting pass.
 - **Light in the air.** Distance haze and cloud-top mist add together along the view to each
   visible surface. The same air softens diffuse colour and specular highlights before bloom.

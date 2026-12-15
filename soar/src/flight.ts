@@ -20,7 +20,7 @@
 import { BACK_OFF, CHAIN_RANGE, EXECUTE_CHEST, type Blow, type Gunner, type Gunners, type Target } from './npcs';
 import { CROUCH_DROP, HERO_HEIGHT } from './figureSize';
 import { CLIMB_TIME, climbPosition, findLedge, type Climb } from './ledge';
-import { type Approach, BODY_RADIUS, CLEAR, FLIGHT_CONTACT, FLIGHT_RADIUS, LAND_EVERY, LAND_LOOK, LAND_SINK, LEDGE, TIME_COST, clearFlight, clearRunout, findLanding, roomToLand } from './landingGuide';
+import { type Approach, BODY_RADIUS, CLEAR, ENTRY_BRAKE, FLIGHT_CONTACT, FLIGHT_RADIUS, LAND_EVERY, LAND_LOOK, LAND_SINK, LEDGE, TIME_COST, clearFlight, clearRunout, entrySpeed, findLanding, roomToLand } from './landingGuide';
 import { Ragdoll, type RagName } from './ragdoll';
 import { type Block, type Footing, type SurfaceHit, type Updraft, type Vec3, type World, blockBelow, fixedBelow, floorBelow, hitBlock, movingBelow, streamAt } from './world';
 
@@ -308,7 +308,8 @@ function rollFor(speed: number, drop: number): RollStyle {
 }
 
 /** Speed left on her feet after folding the suit, in m/s. */
-function runoutSpeed(landing: Landing, roll: RollStyle, horizontal: number) {
+function runoutSpeed(landing: Landing, roll: RollStyle, horizontal: number, indoors = false) {
+  if (indoors && landing === 'run') return Math.min(8, 0.22 * horizontal);
   const pace = landing === 'roll' ? { tuck: 6, shoulder: 8.5, dive: 9 }[roll]
     : landing === 'run' ? Math.min(8, 5 + 0.08 * horizontal) : 0;
   return Math.min(horizontal, pace);
@@ -427,6 +428,13 @@ export class Flyer {
   landingWarning: 'speed' | 'descent' | 'clearance' | null = null;
   /** The spot she's coming in on, once the auto-lander's found it on her path: held to while Space is. */
   private landingPlan: Approach | null = null;
+  /** Seconds to the frame. Keep the suit gathered until she plants inside. */
+  get windowIn() {
+    const via = this.landingPlan?.via;
+    if (!via || this.mode !== 'flying') return Infinity;
+    const [vx, , vz] = this.vel;
+    return ((via[0] - this.pos[0]) * vx + (via[2] - this.pos[2]) * vz) / Math.max(1, vx * vx + vz * vz);
+  }
   /** Debug only. Never expose the unverified HUD projection or an uphill target. */
   get landingMarker() {
     const plan = this.landingPlan;
@@ -1561,7 +1569,7 @@ export class Flyer {
     // ground than a dive, and an ordinary upright jump keeps its own gait.
     if (this.landSpeed > 0 || this.landing === 'roll' || this.landing === 'brace') {
       const v = this.vel, hs = Math.hypot(v[0], v[2]);
-      const out = runoutSpeed(this.landing, this.rollStyle, hs);
+      const out = runoutSpeed(this.landing, this.rollStyle, hs, !!this.landingPlan?.via);
       if (hs > 1) this.yaw = Math.atan2(v[0], v[2]);
       const keep = Math.min(1, out / Math.max(hs, 1e-3));
       v[0] *= keep; v[2] *= keep;
@@ -1607,7 +1615,7 @@ export class Flyer {
   }
 
   /** Predict the next surface on her current heading. The brake separately
-   * searches for reachable static roofs on either side of that path. */
+   * searches for clear approaches to roofs and interior floors. */
   private aimLanding(guided: boolean) {
     const p = this.pos, v = this.vel, w = this.world, none = w.bottom ?? -Infinity;
     this.touchdown = null; this.landHeight = this.landIn = Infinity;
@@ -1644,7 +1652,7 @@ export class Flyer {
     // the sink brought down the nearer she gets, and at the last a flare that
     // trades her speed for lift, so she touches down on her feet, gently. Only
     // while Space is held: let go and she's flying as before.
-    if (!c.brake) this.brakeArmed = true;
+    if (!c.brake || c.jump) this.brakeArmed = true;
     const braking = !!(c.brakeTrigger || (c.brake && this.brakeArmed));
     this.aimLanding(braking);
     const hs0 = Math.hypot(v[0], v[2]), drop0 = -v[1];
@@ -1660,8 +1668,8 @@ export class Flyer {
       this.nextLandingScan -= dt;
       if (this.nextLandingScan <= 0 || this.checkedProps !== this.world.solid?.propRevision) {
         this.checkedProps = this.world.solid?.propRevision;
-        const predict = (aim: Vec3 | null) => this.predictApproach(c, aim);
-        if (this.landingPlan) this.landingPlan = predict(this.landingPlan.aim);
+        const predict = (aim: Vec3 | null, via?: Vec3) => this.predictApproach(c, aim, via);
+        if (this.landingPlan) this.landingPlan = predict(this.landingPlan.aim, this.landingPlan.via);
         if (!this.landingPlan && this.landHeight >= CLEAR) this.landingPlan = findLanding(this.world, this.pos, v, BRAKE_DRAG, predict);
         // She may already be over the landing spot, especially during a
         // near-vertical drop. Test the unsteered brake before giving up.
@@ -1670,7 +1678,7 @@ export class Flyer {
       }
       this.touchdown = this.landingMarker;
     }
-    this.advanceFlight(c, dt, braking, this.landingPlan?.aim ?? null);
+    this.advanceFlight(c, dt, braking, this.landingPlan?.aim ?? null, this.landingPlan?.via);
     this.checkApproach();
     this.flightContact(dt, hs0, drop0);
   }
@@ -1678,7 +1686,7 @@ export class Flyer {
   /** Fly a private copy all the way to first contact. Use the same fixed
    * step, wind, brake, limited turn and flare as actual play. Never step
    * gameplay (crashes, checkpoints, etc.) while testing a route. */
-  private predictApproach(c: Controls, aim: Vec3 | null): Approach | null {
+  private predictApproach(c: Controls, aim: Vec3 | null, via?: Vec3): Approach | null {
     const w = this.world;
     if (w.solid?.loadedAround?.(this.pos, FLIGHT_RADIUS) === false
       || (aim && w.solid?.loadedAround?.(aim, HERO_HEIGHT) === false)) return null;
@@ -1701,7 +1709,7 @@ export class Flyer {
       const wind = streamAt(this.world, ...p, v);
       sim.stream = wind.accel; sim.bend = wind.bend;
       if (!aim) sim.landHeight = p[1] - fixedBelow(w, ...p);
-      sim.advanceFlight(c, dt, true, aim);
+      sim.advanceFlight(c, dt, true, aim, via);
       sim.updateSuit(dt);
       // Integrate the same vertical and lateral effort as the continuous
       // model, this time including the suit, wind and actual steering.
@@ -1712,21 +1720,23 @@ export class Flyer {
       if (v[1] >= 0) continue;
       const floor = fixedBelow(w, p[0], from[1], p[2]);
       if (p[1] > floor + FLIGHT_CONTACT) continue;
+      if (via && (v[0] * (p[0] - via[0]) + v[2] * (p[2] - via[2])) <= 0) return null;
       if (floor <= (w.bottom ?? -Infinity) || (aim && Math.abs(floor - aim[1]) > 0.25)) return null;
       const speed = len(v), drop = -v[1], landing = landingFor(speed, drop);
       if (landing === 'crash') return null;
       const contact: Vec3 = [p[0], floor, p[2]];
-      const out = runoutSpeed(landing, rollFor(speed, drop), Math.hypot(v[0], v[2]));
-      const runway = Math.ceil(out * out / (2 * BRAKE) + 0.5);
+      const out = runoutSpeed(landing, rollFor(speed, drop), Math.hypot(v[0], v[2]), !!via);
+      const stopping = out * out / (2 * BRAKE);
+      const runway = via ? Math.ceil(2 * (stopping + 0.3)) / 2 : Math.ceil(stopping + 0.5);
       // A hard arrival adds the effort of absorbing excess speed during
       // the fold. Unsafe impacts and short runways never enter the ranking.
       cost += ((drop - LAND_SINK) ** 2 + Math.max(0, speed - ROLL_SPEED) ** 2) / RUN_FOLD_LEAD;
-      return clearRunout(w, contact, v, runway) ? { aim, contact, lowest, cost } : null;
+      return clearRunout(w, contact, v, runway) ? { aim, via, contact, lowest, cost } : null;
     }
     return null;
   }
 
-  private advanceFlight(c: Controls, dt: number, braking: boolean, aim: Vec3 | null) {
+  private advanceFlight(c: Controls, dt: number, braking: boolean, aim: Vec3 | null, via?: Vec3) {
     const p0 = this.pos, v = this.vel, hs0 = Math.max(Math.hypot(v[0], v[2]), 1e-3), drop0 = -v[1];
     const lock = this.movingTarget && braking ? this.touchdown : aim;
     const ahead = lock ? ((lock[0] - p0[0]) * v[0] + (lock[2] - p0[2]) * v[2]) / hs0 : 0;
@@ -1739,14 +1749,26 @@ export class Flyer {
     const la = this.landAssist;
     // A bounded heading correction, around world up even if the camera is
     // banked. The stick wins, and releasing the brake cuts steering instantly.
-    const error = aim && ahead > 1 ? Math.atan2(aside, ahead) : 0;
-    const guide = Math.max(-1.15, Math.min(1.15, error * 6)) * (1 - Math.abs(c.moveRight)) * dt;
+    const entry = via ? ((via[0] - p0[0]) * v[0] + (via[2] - p0[2]) * v[2]) / hs0 : 0;
+    const error = via && entry > 1
+      ? Math.atan2((via[0] - p0[0]) * v[2] - (via[2] - p0[2]) * v[0], entry * hs0)
+      : aim && ahead > 1 ? Math.atan2(aside, ahead) : 0;
+    const gain = entry > 1 ? Math.max(6, 2 * hs0 / entry) : 6;
+    const guide = Math.max(-1.15, Math.min(1.15, error * gain)) * (1 - Math.abs(c.moveRight)) * dt;
     // (The sink she's let have here: LAND_SINK at the surface, more the higher she is.)
     const sinkTo = -(LAND_SINK + SINK_PER_M * Math.max(0, h));
     // Track a fixed roof in both directions. Over a moving surface or lifting
     // across a raised lip, keep the flare relative to the surface below.
     let want = sinkTo, both = 0, approachTime = 0;
-    if (lock && (this.movingTarget || ahead > 1)) {
+    // Meet the opening at a controlled sink, then aim at the floor inside.
+    let entryBrake = 0;
+    if (via && entry > 0) {
+      const speed = entrySpeed(hs0, entry);
+      approachTime = Math.max(0.1, 2 * entry / (hs0 + speed));
+      entryBrake = Math.min(ENTRY_BRAKE, (hs0 - speed) / approachTime);
+      want = (via[1] - p0[1]) / approachTime;
+      both = 1;
+    } else if (lock && (this.movingTarget || ahead > 1)) {
       // Once over the whale, a higher point ahead can be the same back
       // rising into the glide. Holding ledge clearance there stalls the suit.
       const over = this.movingTarget
@@ -1849,6 +1871,14 @@ export class Flyer {
     if (correction > 0) {
       const hs = Math.hypot(v[0], v[2]), shed = Math.max(0, hs - correction * 0.6 * dt) / Math.max(hs, 1e-6);
       if (hs > 12) { v[0] *= shed; v[2] *= shed; }
+    }
+
+    // Spread the suit early for a confined landing. Count the speed she's
+    // already shed through drag and flaring towards the requested braking.
+    if (entryBrake > 0) {
+      const hs = Math.hypot(v[0], v[2]);
+      const scale = Math.min(1, Math.max(0, hs0 - entryBrake * dt) / Math.max(hs, 1e-6));
+      v[0] *= scale; v[2] *= scale;
     }
 
     // Her attitude. The air turns her to meet it at the angle of attack she

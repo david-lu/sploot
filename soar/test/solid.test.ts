@@ -11,11 +11,11 @@ import { floorBelow, hitBlock, type Vec3, type World } from '../src/world';
 import { DT, STANCE, flying, keys, run, world } from './helpers';
 
 /** A hollow box of walls (two triangles a face), as a storey's would be: 20 m square, from y0 to y1, at (cx, cz). */
-function box(cx: number, cz: number, y0: number, y1: number, half = 10): SolidPiece {
+function box(cx: number, cz: number, y0: number, y1: number, half = 10, halfDepth = half): SolidPiece {
   const v: number[] = [], idx: number[] = [];
-  for (const y of [y0, y1]) for (const [x, z] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) v.push(cx + x * half, y, cz + z * half);
+  for (const y of [y0, y1]) for (const [x, z] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) v.push(cx + x * half, y, cz + z * halfDepth);
   for (const [a, b, c, d] of [[0, 1, 2, 3], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]]) idx.push(a, b, c, a, c, d);
-  return { centre: [cx, (y0 + y1) / 2, cz], reach: Math.hypot(half, half, (y1 - y0) / 2), mesh: () => ({ vertices: new Float32Array(v), indices: new Uint32Array(idx) }) };
+  return { centre: [cx, (y0 + y1) / 2, cz], reach: Math.hypot(half, halfDepth, (y1 - y0) / 2), mesh: () => ({ vertices: new Float32Array(v), indices: new Uint32Array(idx) }) };
 }
 
 describe('chase camera clearance', () => {
@@ -519,6 +519,55 @@ describe('the buildings as what is solid', () => {
     expect(f.pos[1] - f.hip).toBeCloseTo(100, 2);
     run(f, 2);
     expect(f.mode).toBe('ground');
+  });
+
+  // Two storeys above a room. The only entrance is a 1.24 m wide opening
+  // across a one-metre sill. A single downward cast sees the upper slab.
+  function windowRoom(x: number, extra: SolidPiece[] = []) {
+    const solid = new CitySolid([
+      box(0, 54.5, 99.7, 100, 25, 12.5), box(0, 54.5, 103.6, 104, 25, 12.5),
+      box(0, 54.5, 107.6, 108, 25, 12.5),
+      box(x - 16.62, 42.2, 80, 140, 16, 0.2), box(x + 16.62, 42.2, 80, 140, 16, 0.2),
+      box(x, 42.2, 80, 101, 0.62, 0.2), box(x, 42.2, 103.45, 140, 0.62, 0.2), ...extra,
+    ]);
+    onTestFinished(() => solid.rapier.free());
+    solid.focus([0, 110, 0], true);
+    return { ...world, blocks: [], updrafts: [], solid, bottom: -90 };
+  }
+
+  it.each([-5.3, 5.3])('steers on the Space press through an offset window at x = %s and stops inside', x => {
+    const w = windowRoom(x);
+    expect(w.solid.floorBelow(x, 109, 48)).toBeCloseTo(108, 2);
+    const f = flying(w, [0, 110, 0], [0, -8, 36]);
+    f.step(keys({ jump: true, brake: true }), DT);
+    expect(f.vel[0] * x).toBeGreaterThan(0);
+    const spot = f.landingMarker!;
+    expect(spot[1]).toBeCloseTo(100, 2);
+    expect(spot[2]).toBeGreaterThan(42.4);
+    const held = keys({ brake: true });
+    run(f, 2, held, g => g.pos[2] >= 42 || g.mode !== 'flying');
+    expect(f.mode).toBe('flying');
+    expect(Math.abs(f.pos[0] - x)).toBeLessThan(0.11);
+    expect(f.pos[1]).toBeGreaterThan(101.55);
+    expect(f.pos[1]).toBeLessThan(102.9);
+    expect(f.windowIn).toBeLessThan(0.05);
+    run(f, 2, held, g => g.mode !== 'flying');
+    expect(f.mode).toBe('ground');
+    expect([f.pos[0], f.pos[1] - f.hip, f.pos[2]]).toEqual(spot);
+    run(f, 2, held);
+    expect(f.pos[2]).toBeLessThan(67);
+    expect(f.mode).toBe('ground');
+    expect(Math.hypot(...f.vel)).toBeLessThan(0.1);
+  });
+
+  it('ignores a sealed window and an opening with a partition just inside', () => {
+    for (const z of [42.2, 43.5]) {
+      const w = windowRoom(5.3, [box(5.3, z, 100, 103.6, 3, 0.04)]);
+      const f = flying(w, [0, 110, 0], [0, -8, 36]);
+      run(f, 0.3, keys({ brakeTrigger: true }));
+      expect(f.landingMarker).toBeNull();
+      expect(f.vel[0]).toBeCloseTo(0, 4);
+    }
   });
 
   it('waits for the full flight path to load and drops a marker when a thin obstacle appears', () => {

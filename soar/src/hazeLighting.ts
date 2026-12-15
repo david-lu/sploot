@@ -7,7 +7,6 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
   uniform float cityWideBias;
   uniform vec3 csSun, hazeFill, hazeBelow, hazeBeam;
   uniform float cloudShade, hazeDaylight, hazeShadowStrength, hazeLiftLimit, skyHazeMix;
-  const vec3 hazeLuma = vec3(0.2126, 0.7152, 0.0722);
 
   // The map moves in whole grid steps. Fade from the eye in the light's
   // plane, as on the buildings, so a step cannot relight a column of mist.
@@ -92,8 +91,10 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
     float extra = 1.0 - exp(-depth * (hold + 0.6 * weight));
     float budget = min(extra * sourceValue, hazeLiftLimit * hazeDaylight);
     float lift = min(extra * gap, budget * sensitivity);
-    through *= 1.0 - lift / max(gap, 1e-6);
-    return mix(source, colour, through);
+    // The same air contributes the same colour over light and dark paint.
+    // Lift only value in shade, without amplifying the tint or dividing by
+    // the vanishing gap when the paint and the air are equally bright.
+    return mix(source, colour + lift, through);
   }
 
   vec3 mistOverSky(vec3 sky, vec3 ray) {

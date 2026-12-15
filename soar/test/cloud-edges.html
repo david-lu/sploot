@@ -770,9 +770,32 @@
   const restored = differences(day, bankFrame(), 0, 1);
   const tuftsOK = drift < 40 && softened > 200 && restored < 10 && gl.getError() === gl.NO_ERROR;
   output.textContent += `nearby folds  ${tuftsOK ? 'PASS' : 'FAIL'}  ${drift} changed pixels after pan, ${softened} with billows off, ${restored} after restore\n`;
+  picture.clouds.setBillows(0);
+  // Look straight up at a lower curve. Hold the palette fixed with
+  // bounce and reflections off, then compare sunset at two altitudes.
+  {
+    const preset = SKIES['Last embers'];
+    picture.clouds.specular = 0;
+    function underside(degrees, side = 1) {
+      sun.position.set(side, Math.tan(THREE.MathUtils.degToRad(degrees)), 0);
+      const pixels = lowBank(preset.cloudColDeep, preset.cloudColShade, preset.cloudColMid, preset.cloudColLit);
+      return brightnessAt(pixels, 72, undefined, 150);
+    }
+    camera.position.set(2420, -300, 0);
+    camera.rotation.set(Math.PI / 2, 0, 0);
+    const noon = underside(45), evening = underside(9), low = underside(3), back = underside(3, -1);
+    const sunset = underside(0), set = underside(-1);
+    const reaches = low > evening + 10 && evening > noon + 10 && low > back + 20 && sunset > set + 20;
+    output.textContent += `low sun under cloud  ${reaches ? 'PASS' : 'FAIL'}  day, evening, low, opposite, horizon, below ${[noon, evening, low, back, sunset, set].map(Math.round)}\n`;
+    camera.position.set(3500, 450, 120);
+    camera.lookAt(3500, 1100, 0);
+    const late = underside(-1), dusk = underside(-4);
+    const lingers = late > dusk + 12 && late > set + 8 && gl.getError() === gl.NO_ERROR;
+    output.textContent += `last light on high bank  ${lingers ? 'PASS' : 'FAIL'}  after sunset and at dusk ${[late, dusk].map(Math.round)}\n`;
+    lowBank(CLEAR.cloudColDeep, CLEAR.cloudColShade, CLEAR.cloudColMid, CLEAR.cloudColLit);
+  }
   // Aim at the same patch from two sides. Only the view aligned with
   // the reflection should catch the light, and only before sunset.
-  picture.clouds.setBillows(0);
   function sheenAt(x, sunY) {
     sun.position.set(-1, sunY, 1);
     camera.position.set(2420 + x, -25, 210);
@@ -917,19 +940,65 @@
   });
   const order = tones.every(([low, high], i) => low < high && (!i || (low > tones[i-1][0] + 2 && high < tones[i-1][1] - 2)));
   output.textContent += `dark and bright values in mist  ${order ? 'PASS' : 'FAIL'}  ${tones.map(pair => pair.map(Math.round).join('/'))}\n`;
-  // Look through the same column at a wall, then at the cloud behind it.
-  // At full opacity the sky sets the colour of both. Flip the sun to the
-  // opposite horizon without moving the camera or repainting the wall.
   picture.clouds.uniforms.get('seaOn').value = false;
   picture.setCloudHaze({ ...CLEAR, cloudHazeOn: false });
-  picture.clouds.setShadowHaze(0);
-  picture.setHazeProfile({ enabled: true, range: 1000, blend: 'linear', keys: [
-    { position: 0, opacity: 1, tint: null, blur: 0 },
-  ] });
+  // From here the 3° ray clears the large puff and the 16° ray hits it.
+  // Toggle only cloud cover, first on the wall and then in front of black.
+  {
+    camera.position.set(-500, -155, 95);
+    wall.position.set(-500, -155, 55);
+    camera.lookAt(wall.position);
+    picture.clouds.setShadowHaze(0);
+    for (const fog of [false, true]) {
+      wall.material.color.setScalar(fog ? 0 : 0.1);
+      picture.setHazeProfile(fog ? { enabled: true, range: 1000, blend: 'linear', keys: [
+        { position: 0, opacity: 0.75, tint: { color: '#bbbbbb', amount: 1 }, blur: 0 },
+      ] } : null);
+      function shadowAt(degrees) {
+        sun.position.set(1, Math.tan(THREE.MathUtils.degToRad(degrees)), 0);
+        return air(false, 1).value - air(false, 1, '#ffffff', 1).value;
+      }
+      const low = shadowAt(3), high = shadowAt(16);
+      const clears = Math.abs(low) < 2 && high > 5 && gl.getError() === gl.NO_ERROR;
+      output.textContent += `sun beneath cloud on ${fog ? 'haze' : 'wall'}  ${clears ? 'PASS' : 'FAIL'}  shadow at 3° and 16° ${[low, high].map(Math.round)}\n`;
+    }
+    picture.clouds.setShadowHaze(1);
+    picture.setHazeProfile(null);
+  }
   wall.material.color.setScalar(0);
   wall.position.set(0, 400, 520);
   camera.position.set(0, 400, 600);
   camera.lookAt(wall.position);
+  // Isolate the air over dark paint, as on the whale against the blue
+  // overhead sky. A much brighter gold should still mix halfway at 50%.
+  {
+    picture.clouds.setShadowHaze(1);
+    picture.painted.setColours({ ...CLEAR, skyMid: '#354f88' }, true);
+    sun.position.set(1, 0.16, 0);
+    function sampleTint(amount, hazeLiftLimit) {
+      picture.setLightAndShade({ ...CLEAR, hazeLiftLimit, cloudShadowStrength: 0 });
+      picture.setHazeProfile({ enabled: true, range: 1000, blend: 'linear', keys: [
+        { position: 0, opacity: 0.3, tint: { color: '#ffc968', amount }, blur: 0 },
+      ] });
+      picture.light(sun, sky, 20);
+      const pixels = bankFrame();
+      return { value: brightnessAt(pixels, 72), warmth: brightnessAt(pixels, 72, [1, 0, -1]) };
+    }
+    const blue = sampleTint(0, 0), half = sampleTint(0.5, 0), gold = sampleTint(1, 0), lifted = sampleTint(1, 0.1);
+    const balanced = blue.value < half.value && half.value < gold.value
+      && blue.warmth < -20 && gold.warmth > 50 && Math.abs(half.warmth) < 0.25 * gold.warmth;
+    output.textContent += `haze tint over dark paint  ${balanced ? 'PASS' : 'FAIL'}  red minus blue at 0%, 50%, 100%  ${[blue, half, gold].map(s => Math.round(s.warmth))}\n`;
+    // Adding neutral light should reduce the colour difference after grading.
+    const lift = lifted.value > gold.value + 2 && lifted.warmth < gold.warmth - 5;
+    output.textContent += `shadow lift in gold haze  ${lift ? 'PASS' : 'FAIL'}  value and warmth ${[gold, lifted].map(s => Math.round(s.value) + '/' + Math.round(s.warmth))}\n`;
+  }
+  // Look through the same column at a wall, then at the cloud behind it.
+  // At full opacity the sky sets the colour of both. Flip the sun to the
+  // opposite horizon without moving the camera or repainting the wall.
+  picture.clouds.setShadowHaze(0);
+  picture.setHazeProfile({ enabled: true, range: 1000, blend: 'linear', keys: [
+    { position: 0, opacity: 1, tint: null, blur: 0 },
+  ] });
   picture.painted.setColours({ ...CLEAR, skyHorizon: '#afa9ae', skyGlow: '#ffaf56', skyAnti: '#66a6e6' });
   function horizonColour(side, skyHazeMix, showWall) {
     sun.position.set(0, 0.05, side);

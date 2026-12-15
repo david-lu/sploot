@@ -1,5 +1,5 @@
 import { HERO_HEIGHT } from './figureSize';
-import { crossesBlock } from './npcs';
+import { blocked, crossesBlock } from './npcs';
 import { fixedBelow, type Vec3, type World } from './world';
 
 export const BODY_RADIUS = 0.35, FLIGHT_RADIUS = 0.5;
@@ -49,12 +49,14 @@ export function clearRunout(world: World, contact: Vec3, v: Vec3, distance: numb
 /** Steering can aim a little ahead of or behind the predicted first contact.
  * Keep the lowest point before impact so a flare never flashes a marker
  * that will go out of sight again as she dips below the roof. */
-export interface Approach { aim: Vec3 | null; contact: Vec3; lowest: number; cost: number }
+export interface Approach { aim: Vec3 | null; via?: Vec3; contact: Vec3; lowest: number; cost: number }
 const LANES = [0, 0.06, -0.06, 0.12, -0.12, 0.2, -0.2, 0.3, -0.3, 0.42, -0.42];
 
 // Aim for a 3 m/s sink. Charge one second in flight as much as one second
 // accelerating at 5 m/s², so a long detour doesn't win just by being slow.
 export const LAND_SINK = 3, TIME_COST = 5 ** 2;
+/** Leave enough time to fold and stop in the first room. */
+export const ENTRY_SPEED = 13, ENTRY_BRAKE = 12;
 
 /** Minimum integral of acceleration squared for an arrival after t seconds.
  * The vertical cubic has specified height and sink at both ends. Sideways
@@ -73,13 +75,117 @@ export function approachCost(t: number, height: number, sink: number, speed: num
 }
 
 type Candidate = { aim: Vec3; cost: number; lane: number; entry: boolean };
+type Predict = (aim: Vec3, via?: Vec3) => Approach | null;
+
+/** Locate the face of a building, including a thin wall between probes.
+ * The block world has a boolean sweep, so bisect its first crossing. */
+function firstWall(world: World, p: Vec3, end: Vec3) {
+  if (world.solid) {
+    const hit = world.solid.sweep(p, end, FLIGHT_RADIUS);
+    return hit && Math.abs(hit.normal[1]) < 0.8 ? hit.fraction : null;
+  }
+  if (clearFlight(world, p, end)) return null;
+  let lo = 0, hi = 1;
+  for (let i = 0; i < 10; i++) {
+    const t = (lo + hi) / 2;
+    if (clearFlight(world, p, [p[0] + (end[0] - p[0]) * t, p[1] + (end[1] - p[1]) * t,
+      p[2] + (end[2] - p[2]) * t])) lo = t;
+    else hi = t;
+  }
+  return hi;
+}
+
+/** Search across the facade at the height she'll reach, including the
+ * storeys below the first slab seen by a downward cast. The opening and
+ * the floor behind it are separate constraints on the same trajectory. */
+function windowLanding(world: World, p: Vec3, v: Vec3, drag: number, predict: Predict) {
+  const speed = Math.hypot(v[0], v[2]), dx = v[0] / speed, dz = v[2] / speed;
+  const reach = Math.log1p(drag * speed * LAND_LOOK) / drag;
+  const at = (d: number, y: number, side: number): Vec3 => [p[0] + d * dx + side * dz, y, p[2] + d * dz - side * dx];
+  const drop = Math.max(0, -v[1]);
+  const projected = p[1] - drop * reach / speed;
+  const face = firstWall(world, p, at(reach, projected, 0))
+    ?? firstWall(world, p, at(reach, p[1], 0))
+    // A centred ray can pass right through a window. Look for its frame.
+    ?? firstWall(world, p, at(reach, projected, reach * 0.1))
+    ?? firstWall(world, p, at(reach, projected, -reach * 0.1));
+  if (face === null) return null;
+  const depth = face * reach + FLIGHT_RADIUS;
+  if (depth < 2) return null;
+  const arrival = entrySpeed(speed, depth);
+  const time = 2 * depth / (speed + arrival);
+  const inside = Math.max(2, Math.min(8, arrival * 0.16));
+  const expected = p[1] - (drop + LAND_SINK) * time / 2;
+  const openings: { via: Vec3; aim: Vec3; cost: number }[] = [];
+  const width = Math.min(12, 0.45 * depth, 0.45 * time * depth);
+  const through = (d: number, y: number, side: number) => at(d, y, side * d / depth);
+  // A tower window can give the suit only centimetres of lateral play.
+  // Find both jambs with rays, then sweep the full suit down the centre.
+  const centre = (side: number, y: number) => {
+    const open = (s: number) => !blocked(world, through(depth - 1, y, s), through(depth + 1, y, s));
+    if (!open(side)) return null;
+    const edge = (sign: number) => {
+      let lo = 0, hi = 1.4;
+      if (open(side + sign * hi)) return hi;
+      for (let n = 0; n < 7; n++) {
+        const mid = (lo + hi) / 2;
+        if (open(side + sign * mid)) lo = mid;
+        else hi = mid;
+      }
+      return lo;
+    };
+    const right = edge(1), left = edge(-1);
+    if (right + left < 2 * FLIGHT_RADIUS) return null;
+    return side + (right - left) / 2;
+  };
+  for (let i = 0; i <= Math.floor(width / 0.6) * 2; i++) {
+    const side = Math.ceil(i / 2) * 0.6 * (i % 2 ? 1 : -1);
+    const [x, , z] = through(depth + 2, 0, side);
+    let ceiling = Math.min(p[1] - FLIGHT_CONTACT, expected + 6);
+    for (let layer = 0; layer < 5; layer++) {
+      const floor = fixedBelow(world, x, ceiling, z);
+      if (floor <= (world.bottom ?? -Infinity) || floor < expected - 10) break;
+      ceiling = floor - 0.7;
+      // Skip slab undersides and open roofs, handled by the regular search.
+      if (fixedBelow(world, x, floor + HERO_HEIGHT, z) > floor + 0.15
+        || fixedBelow(world, x, floor + 12, z) < floor + HERO_HEIGHT) continue;
+      for (const offset of [1.1, 1.4, 1.85, 2.25, 2.65]) {
+        const y = floor + offset;
+        const mid = centre(side, y);
+        if (mid === null) continue;
+        const aim = through(depth + inside, floor, mid);
+        if (Math.abs(fixedBelow(world, aim[0], floor + 0.4, aim[2]) - floor) > 0.25) continue;
+        const via = through(depth + 0.35, y, mid);
+        if (openings.some(o => Math.abs(o.aim[1] - floor) < 0.1 && Math.hypot(via[0] - o.via[0], via[2] - o.via[2]) < 0.15)) break;
+        if (!clearFlight(world, through(depth - 1, y, mid), through(depth + 2, y, mid))) continue;
+        const cost = approachCost(time, p[1] - y, drop, speed, mid / depth, drag).cost;
+        openings.push({ via, aim, cost });
+        break;
+      }
+    }
+  }
+  openings.sort((a, b) => a.cost - b.cost);
+  let best: Approach | null = null;
+  for (const { aim, via } of openings.slice(0, 8)) {
+    const hit = predict(aim, via);
+    if (hit && (!best || hit.cost < best.cost)) best = hit;
+  }
+  return best;
+}
+
+/** v² = u² - 2as, with the same braking limit as the flight controller. */
+export function entrySpeed(speed: number, distance: number) {
+  return Math.min(speed, Math.sqrt(Math.max(ENTRY_SPEED ** 2, speed ** 2 - 2 * ENTRY_BRAKE * distance)));
+}
 
 /** Sample to locate roofs, then solve d(cost)/dt = 0 inside each continuous
  * stretch. The endpoints remain candidates when the minimum is off the roof.
  * Rank the finalists by the integral along their actual flight paths. */
-export function findLanding(world: World, p: Vec3, v: Vec3, drag: number, predict: (aim: Vec3) => Approach | null): Approach | null {
+export function findLanding(world: World, p: Vec3, v: Vec3, drag: number, predict: Predict): Approach | null {
   const speed = Math.hypot(v[0], v[2]);
   if (speed < 3 || v[1] > 3) return null;
+  const interior = windowLanding(world, p, v, drag, predict);
+  if (interior) return interior;
   const candidates: Candidate[] = [], top = p[1] - FLIGHT_CONTACT;
   for (const lane of LANES) {
     const dx = (v[0] + lane * v[2]) / speed, dz = (v[2] - lane * v[0]) / speed;

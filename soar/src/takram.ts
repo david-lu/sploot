@@ -486,11 +486,15 @@ export class Picture {
   light(sun: THREE.DirectionalLight, sky: THREE.LightProbe, dt: number, nearSun?: THREE.DirectionalLight) {
     this.cloudShadows.cityWide = sun;
     this.cloudShadows.cityNear = nearSun;
-    // Give figures, towers and clouds one projection that still reaches the
-    // ground at dusk. Keep the real sun for the sky, meter and cloud palette.
+    // Keep the city and actor shadow maps on a stable projection at dusk.
     const dir = this.shadowDir.copy(this.sunDir);
     dir.y = Math.max(dir.y, MIN_SHADOW_SLOPE * Math.hypot(dir.x, dir.z));
     dir.normalize();
+    // Trace cloud cover on surfaces and in the air toward the visible sun.
+    // After sunset only directional skylight casts shadows on the city.
+    const ray = this.cloudShadows.u('csSun').value as THREE.Vector3;
+    ray.copy(this.sunDir).normalize();
+    if (ray.y < 0) ray.lerp(dir, THREE.MathUtils.smoothstep(-ray.y, 0, 0.04)).normalize();
     this.sunECEF.copy(this.sunDir).normalize().applyMatrix3(this.ecefRotation).normalize();
     for (const e of [this.aerial, this.sunCalc, this.skyCalc]) e.sunDirection.copy(this.sunECEF);
     this.aerial.moonDirection.copy(this.sunECEF).negate();

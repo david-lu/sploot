@@ -1626,7 +1626,10 @@ export class Character {
     const rolling = (f.visualBank - this.lastBank) / Math.max(dt, 1e-3);
     this.lastBank = f.visualBank;
     this.bankRate += (Math.max(-3, Math.min(3, rolling)) - this.bankRate) * (1 - Math.exp(-dt * 10));
-    const bank = Math.max(-1.5, Math.min(1.5, f.visualBank + 0.3 * this.bankRate)), tuck = f.tuck;
+    const bank = Math.max(-1.5, Math.min(1.5, f.visualBank + 0.3 * this.bankRate));
+    // Pull the hands and boots in ahead of the frame, leaving time for
+    // the limb springs to settle before her shoulders reach the window.
+    const tuck = Math.max(f.tuck, smooth01((0.46 - f.windowIn) / 0.28));
     // Buffeting: the fabric shakes more the faster the air; an updraft lifts the wings (eased).
     const v = f.airspeed;
     // (The air brake: spread flat into the wind, shaking with it.)
