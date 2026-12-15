@@ -18,7 +18,7 @@ import { loadCharcoal } from './charcoal';
 import { ATTACKS, type Controls, Flyer, LAND_FROM, LAND_LOOK, LANDING_TIME, PHYSICS_STEP as STEP, REACH } from './flight';
 import { connectedPads, Gamepads, heldControls } from './input';
 import { ITEMS } from './inventory';
-import { HAZE, SKY, WorldView } from './scene';
+import { HAZE, SKY, WISP_FADE, WorldView } from './scene';
 import { CHAIN_RANGE, EXECUTE_CHEST, EXECUTE_HIT_RADIUS, Gunners, HIT_RADIUS, type Gunner } from './npcs';
 import { GunnersView, SoldierHealthBars } from './npcsView';
 import { GunnerBodies } from './gunnerBody';
@@ -1018,14 +1018,14 @@ let mouseLook: HTMLInputElement;
   panel.number(display, { label: SKY_KNOBS.wispDraw, tip: 'How far away wisps and flow tubes are drawn (m). They fade over the last third of this distance.', value: options.wispDraw, min: 300, max: 8000, step: 50, reset: 2500, format: (v) => `${Math.round(v)} m`, set: (v) => { options.wispDraw = v; applyOptions(); } });
   panel.percentSlider(display, {
     label: SKY_KNOBS.distantWisps, value: options.distantWisps,
-    tip: 'Opacity of wisps beyond 290 m. Nearby updrafts keep their full strength out to 110 m. Flow tubes are independent.',
+    tip: `Wisps stay at full strength out to ${WISP_FADE.start} m, then fade to this opacity by ${WISP_FADE.end} m. Flow tubes are independent.`,
     set: v => { options.distantWisps = v; applyOptions(); },
   });
   panel.toggle(display, { label: SKY_KNOBS.arrows, tip: 'Show the full width of each updraft. Blue marks the edge, cyan 14 m/s, yellow 40 m/s and red 100 m/s or more. Moving bands show the flow direction.', value: options.arrows, set: (v) => { options.arrows = v; applyOptions(); } });
 
   const view = panel.section('Camera', false);
   mouseLook = panel.toggle(view, { label: 'Mouse look', tip: 'Look around without dragging. Esc releases the pointer.', value: cam.free, set: mouseMode });
-  panel.toggle(view, { label: 'Steer with camera', tip: 'In flight, use the mouse or right stick to bank, dive or flare. Turn off to look around freely.', value: options.steerWithCamera, set: (on) => {
+  panel.toggle(view, { label: 'Steer with camera', tip: 'In the wingsuit, use the mouse or right stick to bank, dive or flare. Turn off to look around freely.', value: options.steerWithCamera, set: (on) => {
     options.steerWithCamera = flightLook.steering = on;
     flightLook.reset();
     hudClock = 1;
@@ -1391,7 +1391,7 @@ canvas.addEventListener('pointermove', (e) => {
 canvas.addEventListener('wheel', (e) => { usePadHints(false); zoomBy(e.deltaY * 0.001); e.preventDefault(); }, { passive: false });
 function lookAround(dx: number, dy: number) {
   if (bow.aiming) { cam.yaw -= dx * 0.45; cam.pitch = THREE.MathUtils.clamp(cam.pitch + dy * 0.45, -1.5, 1.55); }
-  else if (flyer.mode === 'flying' || (flyer.mode === 'mounted' && flyer.walrus?.cruising)) flightLook.move(dx, dy);
+  else if (flyer.mode === 'flying') flightLook.move(dx, dy);
   else { cam.yaw -= dx; cam.pitch += dy; }
 }
 function zoomBy(delta: number) {
@@ -1426,7 +1426,6 @@ const chase = new ChaseCamera();
 const eased = { q: new THREE.Quaternion(), hers: false, since: 0, settle: 0, roll: 0, kick: 0, kickSide: 0, dist: 5, lift: 0.55, follow: 20, aimY: 0, init: false, window: 0 };
 function placeCamera(dt: number) {
   const flying = flyer.mode === 'flying' && !bow.aiming;
-  const swim = !bow.aiming && flyer.mode === 'mounted' && (flyer.walrus?.cruising || flyer.walrus?.catching) ? flyer.walrus : null;
   const shoulder = bow.weight;
   // Coming round from a tumble, it follows her gently at first and catches up
   // as she does: no swinging round to her new heading, or jumping to where
@@ -1453,10 +1452,10 @@ function placeCamera(dt: number) {
     eased.kickSide += (kick * (flyer.flyby?.side ?? 0) - eased.kickSide) * k(10);
   } else eased.kick = eased.kickSide = 0;
   let target: THREE.Vector3, look: THREE.Vector3;
-  if (flying || swim) {
+  if (flying) {
     // With camera steering, centre the resting view on her actual glide.
     // Free look and the nose-mounted view keep their usual downward tilt.
-    const above = swim ? 0.18 : flightLook.steering && cam.mode === 'path' ? 0 : CAMERA_ABOVE;
+    const above = flightLook.steering && cam.mode === 'path' ? 0 : CAMERA_ABOVE;
     // Flying, the camera has a frame of its own (a turn in space, not a compass heading and a pitch about the
     // upright), so there's no pole for it to flip at when she points straight up or goes over the top.
     // (Picked up from wherever it's looking as she takes off.)
@@ -1469,14 +1468,7 @@ function placeCamera(dt: number) {
     }
     eased.since += dt;
     const into = Math.min(1, eased.since / CAMERA_SETTLES), turns = CAMERA_TURNS * into * into * (3 - 2 * into);
-    if (swim) {
-      // Chase the nose, even when backing up. Leave the eye free to
-      // orbit again once he comes to a hover.
-      const body = cam.mode === 'body';
-      const heading = new THREE.Quaternion().setFromEuler(new THREE.Euler(
-        -swim.pitch * (body ? 1 : 0.8), swim.yaw + Math.PI, body ? -swim.bank : 0, 'YXZ'));
-      eased.q.slerp(heading, k(swim.entry ? 3.2 : 5.8));
-    } else if (cam.mode === 'body') {
+    if (cam.mode === 'body') {
       // Hers: behind and above her by her own nose and back, turning as she turns, roll and all. The world
       // spins when she does.
       const f = new THREE.Vector3(...flyer.bodyForward), u = new THREE.Vector3(...flyer.bodyUp);
@@ -1517,10 +1509,10 @@ function placeCamera(dt: number) {
     target = new THREE.Vector3(at[0], at[1], at[2]).addScaledVector(new THREE.Vector3(0, 1, 0).applyQuaternion(eased.q), eased.lift - 0.4 * eased.kick - 0.52 * eased.window);
     if (eased.kickSide) target.addScaledVector(new THREE.Vector3(-1, 0, 0).applyQuaternion(eased.q), 0.4 * eased.kickSide);
     // (A little of her bank in the picture, on top: not part of the frame she's flown by.)
-    eased.roll += ((cam.mode === 'path' ? (swim?.bank ?? flyer.bank) * 0.3 : 0) - eased.roll) * k(3);
+    eased.roll += ((cam.mode === 'path' ? flyer.bank * 0.3 : 0) - eased.roll) * k(3);
   } else {
     if (eased.hers) {
-      // Back on her feet (or falling without the suit): the camera goes back to turning about the upright, from where it's looking now.
+      // Keep the view direction as she leaves the wingsuit for the upright orbit camera.
       const now = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
       cam.yaw = Math.atan2(now.x, now.z); cam.pitch = Math.asin(Math.max(-1, Math.min(1, -now.y)));
       flightLook.reset(); eased.settle = 2;
@@ -1559,13 +1551,14 @@ function placeCamera(dt: number) {
     camera.position.copy(want);
     chase.reset(want);
   } else {
-    chase.follow(world, target, want, camera.position, follow, dt, flyer.mode === 'ground' ? at[1] - flyer.hip : undefined);
+    chase.follow(world, target, want, camera.position, follow, dt,
+      flyer.mode === 'ground' ? at[1] - flyer.hip : undefined, mounted && !flyer.walrus!.entry);
   }
   if (bow.aiming) {
     camera.up.set(0, 1, 0);
     camera.quaternion.setFromEuler(new THREE.Euler(-cam.pitch, cam.yaw + Math.PI, 0, 'YXZ'));
     eased.roll = 0;
-  } else if (flying || swim) {
+  } else if (flying) {
     camera.lookAt(target);
     camera.rotateZ(-eased.roll);
     flightLook.aim(camera);
@@ -1582,7 +1575,7 @@ function placeCamera(dt: number) {
     eased.roll += (0 - eased.roll) * k(3);
     camera.rotateZ(-eased.roll);
   }
-  const wide = flyer.mode === 'flying' || swim ? options.fov + Math.min(22, flyer.airspeed * 0.25) : options.fov;
+  const wide = flyer.mode === 'flying' ? options.fov + Math.min(22, flyer.airspeed * 0.25) : options.fov;
   const fov = THREE.MathUtils.lerp(wide, options.fov * 0.72, shoulder);
   camera.fov += (fov - camera.fov) * k(bow.aiming ? 14 : shoulder ? 7 : 2);
   camera.updateProjectionMatrix();
@@ -1629,7 +1622,7 @@ const hints = {
     bow: [['Mouse', 'Aim'], ['LMB', 'Shoot'], ['Release RMB', 'Lower bow']],
     ground: [...onFoot, ['Drag', 'Look'], ['Esc', 'Pause']],
     mouse: [...onFoot, ['Esc', 'Release mouse']],
-    mounted: [['W/S', 'Forward / reverse'], ['A/D', 'Turn'], ['E/Q', 'Up / down'], ['Shift', 'Fast'], ['Space', 'Jump off'], aimHint],
+    mounted: [['WASD', 'Move'], ['E/Q', 'Up / down'], ['Caps Lock', 'Toggle slow'], ['Shift', 'Fast'], ['Space', 'Jump off'], aimHint],
     nearby: [['Space', 'Ride walrus'], ['V', 'Call again'], ['WASD', 'Move']],
     air: [['Space', 'Open wingsuit'], ['V', 'Call walrus'], aimHint],
     jump: [['F', 'Jump kick'], aimHint],
@@ -1639,7 +1632,7 @@ const hints = {
   },
   pad: {
     ground: [['LS', 'Move'], ['RT/R2', 'Sprint'], ['B/○', 'Toggle crouch'], ['A/×', 'Jump / climb'], ['X/□', 'Strike'], ['L3', 'Call walrus'], ['RS', 'Look'], ['Menu', 'Pause']],
-    mounted: [['LS', 'Swim / turn'], ['Y/△', 'Up'], ['B/○', 'Down'], ['RT/R2', 'Fast'], ['A/×', 'Jump off']],
+    mounted: [['LS', 'Move'], ['Y/△', 'Up'], ['B/○', 'Down'], ['LT/L2', 'Slow'], ['RT/R2', 'Fast'], ['A/×', 'Jump off']],
     nearby: [['A/×', 'Ride walrus'], ['L3', 'Call again'], ['LS', 'Move']],
     air: [['A/×', 'Open wingsuit'], ['L3', 'Call walrus']],
     jump: [['X/□', 'Jump kick']],
@@ -1658,14 +1651,14 @@ function updateHelp() {
     : mode === 'air' && !flyer.canOpenSuit ? undefined
     : padHints ? hints.pad[mode]
     : mode === 'ground' && cam.free ? hints.keys.mouse : hints.keys[mode];
-  const lookKey = (mode === 'flying' || (mode === 'mounted' && flyer.walrus?.cruising)) && !bow.aiming
+  const lookKey = (mode === 'flying' || mode === 'mounted') && !bow.aiming
     ? (padHints ? 'RS' : cam.free ? 'Mouse' : 'Drag') : '';
   if (current === lastHints && lookKey === lastLookKey && flightLook.steering === lastSteering) return;
   lastHints = current;
   lastLookKey = lookKey;
   lastSteering = flightLook.steering;
   if (!current) { help.replaceChildren(); return; }
-  const items = lookKey ? [[lookKey, flightLook.steering ? 'Steer' : 'Look'], ...current] : current;
+  const items = lookKey ? [[lookKey, mode === 'flying' && flightLook.steering ? 'Steer' : 'Look'], ...current] : current;
   help.replaceChildren(...items.map(([key, action]) => {
     const item = document.createElement('span'), cap = document.createElement('kbd');
     cap.textContent = key;
@@ -2015,8 +2008,6 @@ function frame(now: number) {
       // mouse movement still takes over steering from the landing guide.
       if (c.jump && c.brake && flightLook.steering) flightLook.reset();
       flightLook.steer(c, flyer);
-    } else if (flyer.mode === 'mounted' && flyer.walrus?.cruising && !bow.aiming) {
-      flightLook.steerWalrus(c, flyer.walrus.yawRate);
     }
     if (interactPressed && roofProps) {
       const hp = flyer.health;

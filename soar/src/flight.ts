@@ -19,6 +19,7 @@
 
 import { BACK_OFF, CHAIN_RANGE, EXECUTE_CHEST, canSneakAttack, type Blow, type Gunner, type Gunners, type Target } from './npcs';
 import { CROUCH_DROP, HERO_HEIGHT } from './figureSize';
+import { cameraMove } from './input';
 import { Inventory } from './inventory';
 import { CLIMB_TIME, climbPosition, findLedge, type Climb } from './ledge';
 import { type Approach, BODY_RADIUS, CLEAR, ENTRY_BRAKE, FLIGHT_CONTACT, FLIGHT_RADIUS, LAND_EVERY, LAND_LOOK, LAND_SINK, LEDGE, TIME_COST, clearFlight, clearRunout, entrySpeed, findLanding, roomToLand } from './landingGuide';
@@ -35,11 +36,11 @@ export interface Controls {
   /** Signed axes in [-1, 1]. Forward dives in flight, right banks right. */
   moveForward: number;
   moveRight: number;
-  /** Sprint on foot, tuck in the air. */
+  /** Sprint on foot, swim fast on the walrus, tuck in the wingsuit. */
   shift: boolean;
   /** Holding the bow uses the input clock and prevents recovery. */
   aimingBow?: boolean;
-  /** Walk on foot (held). */
+  /** Slow pace on foot or on the walrus. */
   walk?: boolean;
   /** Pressed this step (an edge, not held). */
   jump: boolean;
@@ -50,7 +51,7 @@ export interface Controls {
   brake?: boolean;
   /** A separate brake can slow her even while the jump button is still held. */
   brakeTrigger?: boolean;
-  /** Which way the camera looks (radians about y; 0 looks along +z), for walking. */
+  /** Which way the camera looks (radians about y; 0 looks along +z), for walking and riding. */
   cameraYaw: number;
   /** Melee pressed this step. During a jump or together with jump, throw a spinning kick. */
   melee?: boolean;
@@ -62,8 +63,6 @@ export interface Controls {
   steer?: [Vec3, Vec3];
   /** Up and down on the walrus or in noclip. */
   rise?: boolean; sink?: boolean;
-  /** Analogue climb or dive from camera steering, independent of throttle. */
-  swimLift?: number;
   /** Noclip: the way the camera looks (world, unit): W goes along it, up or down as it points. Without it, level along cameraYaw. */
   look?: Vec3;
 }
@@ -1237,11 +1236,7 @@ export class Flyer {
     if (low && action) c = { ...c, jump: false, melee: false };
     this.crouch = sneak || low ? Math.min(1, this.crouch + dt / 0.24)
       : action ? 0 : Math.max(0, this.crouch - dt / 0.18);
-    const fx = c.moveForward, sx = c.moveRight;
-    // Forward is the camera's, right its right (its right is -x when it looks along +z).
-    const cy = c.cameraYaw;
-    let wx = Math.sin(cy) * fx - Math.cos(cy) * sx;
-    let wz = Math.cos(cy) * fx + Math.sin(cy) * sx;
+    let [wx, wz] = cameraMove(c);
     const wl = Math.hypot(wx, wz);
     // Melee: a strike, and pressed again while one's under way, the next of the combo as soon as this one's landed.
     this.strike = null;
@@ -2211,10 +2206,8 @@ export class Flyer {
   /** Ragdolling: the body stepped, followed; then up again, on her feet or flying. */
   /** The way the keys point (a heading: W along the camera's look, S back toward it, A and D to its sides), or null with none held. */
   private keyed(c: Controls): number | null {
-    const fx = c.moveForward, sx = c.moveRight;
-    if (!fx && !sx) return null;
-    const cy = c.cameraYaw;
-    return Math.atan2(Math.sin(cy) * fx - Math.cos(cy) * sx, Math.cos(cy) * fx + Math.sin(cy) * sx);
+    if (!c.moveForward && !c.moveRight) return null;
+    return Math.atan2(...cameraMove(c));
   }
 
   private tumble(c: Controls, dt: number) {

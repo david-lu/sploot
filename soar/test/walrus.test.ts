@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Raycaster, Vector3 } from 'three';
-import { FlightLook } from '../src/camera';
+import { ChaseCamera } from '../src/camera';
 import { Flyer } from '../src/flight';
 import { FAST_SWIM, SWIM_SPEED } from '../src/walrus';
 import { WalrusView } from '../src/walrusView';
@@ -121,32 +121,82 @@ describe('sky walrus', () => {
       expect(f.pos[1]).toBeGreaterThan(3);
     });
 
-  it('backs up without spinning around and eases into a bank', () => {
+  it.each([{ forward: true }, { back: true }, { left: true }, { right: true }, { forward: true, left: true }])(
+    'moves in the same direction as walking with a rotated camera and %o', input => {
+      const f = aboard(), walker = new Flyer(world);
+      const c = keys({ ...input, cameraYaw: 1.2 });
+      run(walker, 1, c);
+      run(f, 3.5, c);
+      const speed = Math.hypot(walker.vel[0], walker.vel[2]);
+      expect(speed).toBeGreaterThan(0);
+      expect(f.vel[0]).toBeCloseTo(SWIM_SPEED * walker.vel[0] / speed);
+      expect(f.vel[2]).toBeCloseTo(SWIM_SPEED * walker.vel[2] / speed);
+      expect(f.vel[1]).toBe(0);
+      expect(Math.sin(f.yaw)).toBeCloseTo(walker.vel[0] / speed, 2);
+      expect(Math.cos(f.yaw)).toBeCloseTo(walker.vel[2] / speed, 2);
+    });
+
+  it('moves sideways immediately and eases out of the bank even with the key held', () => {
     const f = aboard(), w = f.walrus!;
-    run(f, 1, keys({ back: true }));
-    expect(f.vel[2]).toBeLessThan(-10);
-    expect(w.yaw).toBeCloseTo(0, 2);
     run(f, 0.25, keys({ right: true }));
+    expect(f.vel[0]).toBeLessThan(-2);
+    expect(f.vel[2]).toBeCloseTo(0);
     expect(w.yaw).toBeGreaterThan(-0.4);
     expect(w.steer).toBeLessThan(-0.5);
-    run(f, 0.5, keys({ forward: true, right: true }));
+    run(f, 0.5, keys({ right: true }));
     expect(w.yaw).toBeLessThan(-0.85);
     expect(w.bank).toBeGreaterThan(0.16);
-    run(f, 2);
+    run(f, 2, keys({ right: true }));
+    expect(w.yaw).toBeCloseTo(-Math.PI / 2, 2);
     expect(w.bank).toBeCloseTo(0, 2);
     expect(w.pitch).toBeCloseTo(0, 2);
   });
 
-  it('steers like the wingsuit while keeping the throttle independent', () => {
-    const f = aboard(), look = new FlightLook(true);
-    look.move(0.4, -0.3);
-    const c = keys({ forward: true });
-    look.steerWalrus(c, 0);
-    expect(c.moveForward).toBe(1);
-    run(f, 1, c);
-    expect(f.walrus!.yaw).toBeLessThan(-1);
-    expect(f.walrus!.pitch).toBeLessThan(-0.2);
-    expect(f.vel[1]).toBeGreaterThan(5);
+  it('tracks a moving camera while swimming, then coasts on the same line during free look', () => {
+    const f = aboard();
+    run(f, 1, keys({ forward: true }));
+    run(f, 1.5, keys({ forward: true, cameraYaw: Math.PI / 2 }));
+    expect(f.vel[0]).toBeGreaterThan(15);
+    expect(f.vel[2]).toBeCloseTo(0);
+    run(f, 0.5, keys({ cameraYaw: -1 }));
+    expect(f.vel[0]).toBeGreaterThan(6);
+    expect(f.vel[2]).toBeCloseTo(0);
+    run(f, 3);
+    const at = [...f.pos], yaw = f.yaw;
+    run(f, 1, keys({ cameraYaw: Math.PI }));
+    expect(f.pos).toEqual(at);
+    expect(f.yaw).toBeCloseTo(yaw);
+  });
+
+  it('keeps the view steady at full sideways speed while still easing a pan', () => {
+    const chase = new ChaseCamera(), target = new Vector3(0, 100, 0);
+    const eye = new Vector3(0, 102, -7), want = eye.clone();
+    chase.reset(eye);
+    const frame = () => chase.follow(world, target, want, eye, 0.25, 1 / 60, undefined, true);
+    frame();
+    for (let i = 0; i < 60; i++) {
+      target.x -= FAST_SWIM / 60;
+      want.x = target.x;
+      frame();
+    }
+    expect(eye.x).toBeCloseTo(target.x);
+    want.x += 4;
+    frame();
+    expect(eye.x - target.x).toBeCloseTo(1);
+  });
+
+  it('preserves stick magnitude and supports slow and fast movement while climbing', () => {
+    const f = aboard();
+    run(f, 2, keys({ moveForward: 0.3, moveRight: 0.4, rise: true }));
+    expect(f.vel[0]).toBeCloseTo(-0.4 * SWIM_SPEED);
+    expect(f.vel[2]).toBeCloseTo(0.3 * SWIM_SPEED);
+    expect(f.vel[1]).toBeCloseTo(25.6);
+    run(f, 2, keys({ right: true, walk: true, rise: true }));
+    expect(f.vel[0]).toBeCloseTo(-SWIM_SPEED / 2);
+    expect(f.vel[1]).toBeCloseTo(12.8);
+    run(f, 4, keys({ right: true, walk: true, shift: true, rise: true }));
+    expect(f.vel[0]).toBeCloseTo(-FAST_SWIM);
+    expect(f.vel[1]).toBeCloseTo(54.4);
   });
 
   it.each([[2.7,0,'flank',1], [-2.7,0,'flank',-1], [0,-3,'rear',1], [0,3,'front',1]] as const)(
@@ -177,6 +227,14 @@ describe('sky walrus', () => {
       run(f, 0.8);
       expect(f.walrus!.departure).toBeUndefined();
     });
+
+  it('jumps toward the camera-relative input and chooses the pose on that side of the mount', () => {
+    const f = aboard();
+    f.step(keys({ cameraYaw: -Math.PI / 2, forward: true, jump: true }), DT);
+    expect(f.walrus!.departure).toMatchObject({ kind: 'side', side: -1 });
+    expect(f.vel[0]).toBeLessThan(-5);
+    expect(f.vel[2]).toBeCloseTo(0);
+  });
 
   it('floats over a raised roof edge without losing speed', () => {
     const f = aboard({ ...world, blocks: [{ kind: 'rock', min: [-50, 0, 8], max: [50, 0.53, 8.25] }] });
@@ -435,6 +493,43 @@ describe('sky walrus', () => {
 
 describe('seated pose', () => {
   const nessa = useCharacter();
+
+  it('keeps the full cape over both shoulders and clear of the moving back', () => {
+    const f = aboard(), view = new WalrusView(), cape = nessa.wings;
+    const ray = new Raycaster();
+    const joint = (name: string) => nessa.root.getObjectByName(name)!.getWorldPosition(new Vector3());
+    const { uv, position } = cape.geometry.attributes;
+    const centre = Array.from({ length: uv.count }, (_, i) => i).filter(i => uv.getX(i) === 0.5);
+    for (const controls of [keys(), keys({ right: true, rise: true }), keys({ left: true, sink: true })]) {
+      for (let i = 0; i < 20; i++) {
+        run(f, 1 / 30, controls);
+        nessa.update(f, 1 / 30);
+      }
+      view.update(f);
+      view.updateMatrixWorld();
+      cape.updateMatrixWorld();
+      for (const side of ['L', 'R']) {
+        const shoulder = joint('upperArm' + side).lerp(joint('lowerArm' + side), 0.2);
+        ray.set(shoulder, new Vector3(0, 1, 0).applyQuaternion(cape.quaternion));
+        const cover = ray.intersectObject(cape)[0];
+        expect(cover?.distance).toBeGreaterThan(0.045);
+        expect(cover?.distance).toBeLessThan(0.09);
+      }
+      // Measure along the folds, including the portion lying on the hide.
+      const seam = centre.map(i => cape.localToWorld(new Vector3().fromBufferAttribute(position, i)));
+      const length = seam.slice(1).reduce((sum, p, i) => sum + p.distanceTo(seam[i]), 0);
+      expect(length).toBeGreaterThan(1);
+      expect(length).toBeLessThan(1.12);
+      const down = new Vector3(0, -1, 0).applyQuaternion(view.quaternion);
+      for (const p of [seam[Math.floor(centre.length * 0.8)], seam.at(-1)!]) {
+        ray.set(p.clone().addScaledVector(down, -1), down);
+        const gap = ray.intersectObject(view)[0].distance - 1;
+        expect(gap).toBeGreaterThan(0);
+        if (!controls.moveRight) expect(gap).toBeLessThan(0.065);
+      }
+    }
+  });
+
   it('clears the rump with both knees on the way up from behind', () => {
     const f = new Flyer(world), view = new WalrusView();
     call(f);

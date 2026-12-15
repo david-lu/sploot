@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { Flyer } from './flight';
 import { CapeCloth, sample } from './capeCloth';
+import { RIDER_DROP, RIDER_Z, type Walrus } from './walrus';
 
 /**
  * One continuous wrap. The top edge sits around the neck, the lower edge
@@ -14,7 +15,7 @@ import { CapeCloth, sample } from './capeCloth';
 const HALF = 12, ARM = 5, SUB = 4, COLS = 2 * HALF * SUB, ROWS = 32;
 const V = THREE.Vector3, { lerp, smoothstep, clamp } = THREE.MathUtils;
 type Point = THREE.Vector3;
-type Air = Pick<Flyer, 'vel' | 'tuck' | 'lift' | 'airBrake'>;
+type Air = Pick<Flyer, 'vel' | 'tuck' | 'lift' | 'airBrake'> & Partial<Pick<Flyer, 'walrus' | 'mode' | 'renderAlpha'>>;
 type Rail = [Point, Point, Point, Point, Point];
 
 // The guides move but the sample points along the periodic spline do not.
@@ -48,6 +49,29 @@ function capsule(start: Point, end: Point, radius: number, tip = radius) {
     return false;
   }
   return { lo, hi, project };
+}
+
+/** A rounded patch under the loose folds. Work in the same frame as the
+ * animated hide, so the fabric stays on the back through a bank or dive. */
+function walrusBack(w: Walrus, alpha: number, neck: Point, chest: THREE.Quaternion) {
+  const seat = new V(...w.seat).lerp(new V(...w.previous), 1 - alpha);
+  seat.y += w.heave;
+  const local = new THREE.Quaternion().setFromEuler(new THREE.Euler(w.nod, w.yaw, w.bank, 'YXZ')).invert();
+  const origin = neck.clone().sub(seat).applyQuaternion(local);
+  origin.y -= RIDER_DROP;
+  origin.z += RIDER_Z;
+  local.multiply(chest);
+  const up = new V(0, 1, 0).applyQuaternion(local.clone().invert());
+  const q = new V(), { sweep, kick } = w;
+  return (p: Point) => {
+    if (p.dot(up) + origin.y > -0.18) return;
+    const { x, y, z } = q.copy(p).applyQuaternion(local).add(origin);
+    const sway = smoothstep(-z, 0, 1.47);
+    const across = x - 0.27 * sweep * sway, along = z + 0.08;
+    const crown = -0.223 - (along < 0 ? 0.83 : 0.32) * along * along + 0.16 * kick * sway;
+    const surface = crown - (0.70 + 0.59 * smoothstep(z, -0.36, 0.47)) * across * across;
+    if (y < surface) p.addScaledVector(up, surface - y);
+  };
 }
 
 // Bin the limb bounds along each axis once per pose. The 13–15 capsules fit in a
@@ -164,7 +188,7 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
     const reset = !this.visible || hip.distanceTo(this.lastHip) > 3 + Math.hypot(...f.vel) * dt;
     if (reset) this.hemAngle = 0;
     this.lastHip.copy(hip);
-    const { rails, limbs } = this.drape(bone, deploy, spread, dt, roll?.weight ?? 0);
+    const { rails, limbs } = this.drape(bone, deploy, spread, dt, roll?.weight ?? 0, f.mode === 'mounted');
     let ground;
     if (roll) {
       // In the roll the roof supports the cloth, too. Project it in the chest frame.
@@ -172,14 +196,17 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
       const floor = roll.floor - this.position.y + 0.012;
       ground = { up, floor };
     }
-    const folds = this.cloth.step(rails, inv, f, deploy, spread, buffet, time, dt, reset);
+    const w = f.walrus;
+    const back = w && (f.mode === 'mounted' || w.departure)
+      ? walrusBack(w, f.renderAlpha ?? 1, this.position, this.quaternion) : undefined;
+    const folds = this.cloth.step(rails, inv, f, deploy, spread, buffet, time, dt, reset, back);
     const camber = 0.044 + 0.08 * f.airBrake + 0.05 * clamp(f.lift / 8, 0, 1);
-    this.updateSurface(folds, limbs, deploy, spread, camber, ground);
+    this.updateSurface(folds, limbs, deploy, spread, camber, ground, back);
     this.visible = true;
   }
 
   /** The guide curves of the wrap, and the limbs it has to clear between them. */
-  private drape(bone: (name: string) => Point, deploy: number, spread: number, dt: number, roll: number) {
+  private drape(bone: (name: string) => Point, deploy: number, spread: number, dt: number, roll: number, riding: boolean) {
     const hips = bone('hips'), spine = bone('spine');
     const bend = smoothstep(hips.z, 0.12, 0.2);
     const rails: Rail[] = [], seat = hips.clone().add(new V(0, -0.08, 0));
@@ -219,9 +246,9 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
       const front = new V().crossVectors(along, out).multiplyScalar(sign);
       const grip = wrist.clone().lerp(finger, 1.25).addScaledVector(out, 0.075).addScaledVector(front, -0.038);
 
-      // Her clavicles rise in a leap, and the material lifts over the
-      // leading shoulder as the arm swings forwards.
-      const rise = Math.max(0, shoulder.y + 0.03);
+      // Lift with her clavicles in a leap. In the riding pose they also
+      // drop as she leans forward, so let the yoke settle with them.
+      const rise = Math.max(riding ? -0.04 : 0, shoulder.y + 0.03);
       const set = (j: number, ...points: Rail) => {
         const over = 1 - smoothstep(Math.abs(j - ARM), 1, 4);
         points[0].y += rise * over * 0.3;
@@ -306,8 +333,9 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
       }
       // With her arms overhead (rolls and getting up), the fabric slips
       // in from the shoulders to the gap either side of her neck.
-      // An elbow held out to the side on a sprint still carries the shawl.
-      const reaching = smoothstep(along.z, 0.65, 0.9) * smoothstep(along.y, -0.33, -0.23)
+      // Reaching forward to rest her hands on the walrus leaves the
+      // shoulders covered. Only a genuine overhead lift gathers the wrap.
+      const reaching = riding ? 0 : smoothstep(along.z, 0.65, 0.9) * smoothstep(along.y, -0.33, -0.23)
         * (1 - smoothstep(elbow.x * sign, 0.16, 0.2) * (1 - smoothstep(shoulder.y, -0.015, -0.006)));
       const raised = Math.max(reaching, smoothstep(along.y, 0.04, 0.5)) * (1 - spread);
       if (raised > 0) {
@@ -341,7 +369,7 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
   }
 
   private updateSurface(rails: Point[][], limbs: Limb[], deploy: number, spread: number, camber: number,
-    ground?: { up: Point; floor: number }) {
+    ground?: { up: Point; floor: number }, back?: (p: Point) => void) {
     this.bounds.update(limbs);
     const position = this.geometry.getAttribute('position') as THREE.BufferAttribute;
     const p = new V(), ring = this.ring, n = ring.length;
@@ -369,6 +397,7 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
         p.x += (j < COLS / 2 ? 1 : -1) * 0.004 * lip * (1 - rear - chest);
         this.bounds.clear(p, limbs);
         if (ground) p.addScaledVector(ground.up, Math.max(0, ground.floor - p.dot(ground.up)));
+        if (rear) back?.(p);
         position.setXYZ(i * (COLS + 1) + j, p.x, p.y, p.z);
       }
     }

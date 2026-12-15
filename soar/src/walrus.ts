@@ -1,4 +1,5 @@
 import type { Controls, Flyer } from './flight';
+import { cameraMove } from './input';
 import { BOARDING, JUMP_OFF_TIME, type Boarding, type Dismount } from './mounting';
 import { BODY_RADIUS, clearFlight } from './landingGuide';
 import { fits, SwimIn } from './walrusApproach';
@@ -10,7 +11,7 @@ const REACH = 4.2, BACK = 0.12;
 const CATCH_WIDTH = 1.68, CATCH_LENGTH = 2.36; // half axes, in metres
 export const SWIM_SPEED = 32, FAST_SWIM = 68;
 const KEEP_NEAR = 60;
-const ACCEL = 12, FAST_ACCEL = 17, REVERSE = 13;
+const ACCEL = 12, FAST_ACCEL = 17;
 const LIFT_RATIO = 0.8, LIFT_ACCEL = 24;
 const ease = (rate: number, dt: number) => 1 - Math.exp(-rate * dt);
 const clamp = (x: number, limit: number) => Math.max(-limit, Math.min(limit, x));
@@ -62,6 +63,9 @@ export class Walrus {
   }
   get heave() { return 0.064 * Math.sin(this.beat) - this.dip - this.bump; }
   get nod() { return this.pitch + 0.032 * Math.sin(this.beat - 0.8) + this.dip * 0.54; }
+  // The moving hide and the cloth resting on it follow the same stroke.
+  get sweep() { return (0.15 + 0.58 * this.effort) * Math.sin(this.beat - 0.8) + 0.89 * this.rudder; }
+  get kick() { return (0.21 + 0.57 * this.effort) * Math.sin(2 * this.beat - 1.5) + 0.75 * this.trim; }
 
   private constructor(public seat: Vec3, public yaw: number, readonly velocity: Vec3 = [0, 0, 0]) {
     this.previous = [...seat];
@@ -166,9 +170,11 @@ export class Walrus {
   }
 
   jumpOff(f: Flyer, c: Controls) {
-    const kind = Math.abs(c.moveRight) > 0.35 ? 'side' : c.moveForward < 0 ? 'back' : 'leap';
-    const side = c.moveRight > 0 ? -1 : 1;
-    const angle = this.yaw + (kind === 'side' ? side * Math.PI / 2 : kind === 'back' ? Math.PI : 0);
+    // Jump where the player points, choosing the pose relative to the moving back.
+    const angle = c.moveForward || c.moveRight ? Math.atan2(...cameraMove(c)) : this.yaw;
+    const across = Math.sin(angle - this.yaw);
+    const kind = Math.abs(across) > 0.65 ? 'side' : Math.cos(angle - this.yaw) < 0 ? 'back' : 'leap';
+    const side = across < 0 ? -1 : 1;
     const kick = kind === 'leap' && Math.hypot(f.vel[0], f.vel[2]) > 5 ? 1.4 : 5.5;
     const push: Vec3 = [kick * Math.sin(angle), 5.8, kick * Math.cos(angle)];
     this.departure = { kind, side, push };
@@ -194,14 +200,12 @@ export class Walrus {
     return false;
   }
 
-  /** Signed thrust along his own heading. Reverse through a stop, with
-   * independent lift and no gravity or residual sink when hovering. */
+  /** Move in the camera's frame while the body banks into the new heading.
+   * Lift is independent so looking down at a roof never costs altitude. */
   private fly(f: Flyer, c: Controls | null, drive: number, dt: number) {
     const p = this.seat, v = this.velocity;
-    const forward = clamp(c?.moveForward ?? 0, 1);
-    const lift = Number(!!c?.rise) - Number(!!c?.sink) || (c?.swimLift ?? 0);
-    const top = c?.shift ? FAST_SWIM : SWIM_SPEED;
-    const thrust = (forward < 0 ? REVERSE : top) * forward;
+    const lift = Number(!!c?.rise) - Number(!!c?.sink);
+    const top = c?.shift ? FAST_SWIM : c?.walk ? SWIM_SPEED / 2 : SWIM_SPEED;
     const adjust = (speed: number, goal: number, accel: number, drag: number) => {
       if (!goal) {
         // A long buoyant coast, ending at a definite hover. Opposite
@@ -209,6 +213,7 @@ export class Walrus {
         const coast = Math.abs(speed) * Math.exp(-drag * dt * drive) - 2.8 * dt * drive;
         return Math.sign(speed) * Math.max(0, coast);
       }
+      if (speed * goal < 0) speed += clamp(-speed, accel * drive * dt);
       if (speed * goal < 0 || Math.abs(goal) < Math.abs(speed)) {
         const to = speed * goal < 0 ? 0 : goal;
         const next = speed + (to - speed) * ease(8, dt * drive);
@@ -216,17 +221,22 @@ export class Walrus {
       }
       return speed + clamp(goal - speed, accel * drive * dt);
     };
-    const s = Math.sin(this.yaw), co = Math.cos(this.yaw);
-    const along = v[0] * s + v[2] * co, across = v[0] * co - v[2] * s;
-    const speed = adjust(along, thrust, c?.shift ? FAST_ACCEL : ACCEL, 1.05);
-    // Keep a little slip through broad turns. The same damping lets us
-    // glide along a wall without sticking to the contact point.
-    const slip = across * Math.exp(-10 * drive * dt);
-    v[0] = speed * s + slip * co;
-    v[2] = speed * co - slip * s;
-    // Opposite lift pushes through the last bit of vertical momentum.
-    // Letting go still gives him the full coast into a hover.
-    if (v[1] * lift < 0) v[1] += clamp(-v[1], LIFT_ACCEL * drive * dt);
+    const [x, z] = c ? cameraMove(c) : [0, 0];
+    const amount = Math.hypot(x, z);
+    if (amount) {
+      const dx = x / amount, dz = z / amount;
+      const along = v[0] * dx + v[2] * dz;
+      const speed = adjust(along, top * Math.min(1, amount), c?.shift ? FAST_ACCEL : ACCEL, 1.05);
+      const slip = (v[0] * dz - v[2] * dx) * Math.exp(-6 * drive * dt);
+      v[0] = speed * dx + slip * dz;
+      v[2] = speed * dz - slip * dx;
+    } else {
+      // Preserve the line of the glide even as the head finishes turning.
+      const flat = Math.hypot(v[0], v[2]);
+      const coast = flat ? adjust(flat, 0, ACCEL, 1.05) / flat : 0;
+      v[0] *= coast;
+      v[2] *= coast;
+    }
     v[1] = adjust(v[1], top * LIFT_RATIO * lift, LIFT_ACCEL, 1.85);
     for (let i = 0; i < 3; i++) {
       if (Math.abs(v[i]) < 0.005) { v[i] = 0; continue; }
@@ -237,6 +247,7 @@ export class Walrus {
         v[i] = 0;
       }
     }
+    return amount ? Math.atan2(x, z) : null;
   }
 
   /** The approach and the pilot feed the same yaw, roll, pitch and stroke
@@ -253,18 +264,21 @@ export class Walrus {
     const arrival = this.arrival;
     const drive = !this.entry ? 1 : this.catching ? smooth((this.entry.phase - 0.25) / 0.5)
       : smooth((this.entry.phase - 0.85) / 0.15);
-    let turn = riding ? -c.moveRight * drive : 0;
+    let turn = 0;
     if (arrival) {
       const { done, heading } = arrival.advance(f, p, v, dt);
       if (done) this.arrival = undefined;
       if (heading !== null) turn = clamp(wrap(heading - this.yaw) * 2.7, 1);
+    } else if (riding || before > 0) {
+      const heading = this.fly(f, riding ? c : null, drive, dt);
+      // Start levelling before his nose reaches the requested direction.
+      if (heading !== null) turn = clamp((wrap(heading - this.yaw) - 0.18 * this.yawRate) * 2.7, 1) * drive;
     }
     // Limit the angular rate, with a broader turning circle at full tilt.
     const rate = 2.04 - 0.81 * smooth(before / FAST_SWIM);
     this.steer += (turn - this.steer) * ease(11, dt);
     this.yawRate += (rate * this.steer - this.yawRate) * ease(7, dt);
     this.yaw += this.yawRate * dt;
-    if (!arrival && (riding || before > 0)) this.fly(f, riding ? c : null, drive, dt);
 
     const flat = Math.hypot(v[0], v[2]), speed = Math.hypot(flat, v[1]);
     const forward = Math.sin(this.yaw) * v[0] + Math.cos(this.yaw) * v[2];

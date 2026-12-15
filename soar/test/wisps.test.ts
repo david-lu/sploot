@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { WorldView } from '../src/scene';
+import { WISP_FADE, WorldView } from '../src/scene';
 import { streamAt, type Updraft, type World } from '../src/world';
 
 function wisps(spin: number, speed = 50, middleWidth = 50) {
@@ -27,7 +27,8 @@ function wisps(spin: number, speed = 50, middleWidth = 50) {
 describe('updraft wisps', () => {
   it('skips fully transparent distant strands but keeps nearby strands and debug tubes', () => {
     const { view, surface, tube } = wisps(25);
-    const eye = new THREE.Vector3(300, 400, surface.geometry.boundingBox!.max.z + 291);
+    const edge = surface.geometry.boundingBox!.max.z;
+    const eye = new THREE.Vector3(300, 400, edge + WISP_FADE.end);
     view.setDistantWisps(0);
     view.update(0, eye);
     expect(surface.visible).toBe(false);
@@ -35,9 +36,12 @@ describe('updraft wisps', () => {
     view.update(0, eye);
     expect(tube()!.visible).toBe(true);
     view.setFlowTubes(false);
-    eye.z -= 30;
+    eye.z = edge + 450;
     view.update(0, eye);
     expect(surface.visible).toBe(true);
+    view.setWispRange(400);
+    view.update(0, eye);
+    expect(surface.visible).toBe(false);
   });
 
   it('controls distant opacity independently of draw range and individual wisp opacity', () => {

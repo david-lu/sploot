@@ -34,9 +34,9 @@ Start on the tower. **Display → Instructions** shows a short row of controls f
 - **On foot** — WASD to move, Caps Lock to toggle walking, Shift to sprint, Space to jump and F to strike. Drag to look around or enable **Camera → Mouse look**. Esc releases the pointer.
 - **Sky walrus** — Press **V** to call him. Follow the tusk marker as he finds a clear route to meet you, even if you turn or take off. Press **Space** nearby to climb on from either side, the front or behind. You can also drop onto his back or glide across his shoulders, flanks or tail to ride automatically. Once you leave him more than 60 m behind and he goes offscreen, he and his marker disappear. Press **V** to call him back.
 
-  **W/S** swim forward and backward. **A/D** bank and turn. **E/Q** climb and dive. Hold **Shift** to build speed. Steer with the mouse as in the wingsuit, or turn off **Steer with camera** to look around. Release the controls to coast to a level hover. Press **Space** to leap forward, **A/D + Space** to jump off either side, or **S + Space** to spring backward. Press **Space** again in open air to deploy the wingsuit.
+  Move with **WASD** relative to the camera, just like walking. Drag or use **Mouse look** to look around. Hold **E** to climb or **Q** to descend, alone or while moving. **Caps Lock** toggles slow swimming and **Shift** builds speed. Release the controls to coast to a hover. Press **Space** to jump off in the direction you’re holding, or over his head if you’re holding none. Press **Space** again in open air to deploy the wingsuit.
 
-  On a controller, click the **left stick** to call him and press **A/×** to ride or jump off. Swim and turn with the left stick, steer with the right stick, rise with **Y/△**, descend with **B/○** and hold **RT/R2** for speed.
+  On a controller, click the **left stick** to call him and press **A/×** to ride or jump off. Move with the left stick and look around with the right. **Y/△** climbs and **B/○** descends. Hold **LT/L2** to slow down or **RT/R2** to speed up.
 - **Bow** — Hold the right mouse button to aim and left-click to fire. You can aim all the way around during a jump, fall, glide or walrus ride. The mouse turns the view independently of steering. Airborne aiming runs at one-fifth speed, including on the walrus. Landing or releasing the right button restores normal speed immediately.
 
   A full stamina bar gives you eight seconds of aim. Sprinting also uses stamina. If the bar empties, Nessa lowers the bow. Let the bar recover to 20% and hold right-click again. A body shot removes one health segment. A headshot defeats the robot instantly. The reticle flashes gold on a hit and closes when the next shot is ready.
@@ -68,8 +68,8 @@ Start on the tower. **Display → Instructions** shows a short row of controls f
 - **Updrafts** give you the strongest climb near the centre. As you move out, the lift drops and the air turns you around the column. The current fades at the outer edge and at both ends, so you can bank away or carry your speed out of the top.
 
   Small wisps trace corkscrews around the column. Their direction and pitch show how the air moves. The gaps between them are still part of the current. **Display → Flow tubes** replaces the wisps with translucent tubes that show the full width of each updraft. Moving bands follow the flow. The colours show local wind speed, from blue at the edge through cyan at 14 m/s and yellow at 40 m/s to red at 100 m/s and above. **Wisp distance** sets the visible range for both views.
-  **Display → Distant wisp opacity** fades the wisps between 110 and 290 m. Beyond 290 m,
-  Golden hour keeps 8% of their original opacity. Nearby wisps and flow tubes stay unchanged. The HUD shows the kind of updraft and the local lift.
+  Wisps stay bright and wide out to 300 m, then fade smoothly to the **Display → Distant wisp opacity** setting by 600 m.
+  Golden hour keeps 8% of their original opacity beyond that distance. The slider leaves nearby wisps and flow tubes unchanged. The HUD shows the kind of updraft and the local lift.
 
   - **Thermal** gives a gentle, winding climb.
   - **Twister** spins fastest around a calmer core.

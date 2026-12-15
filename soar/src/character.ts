@@ -2072,8 +2072,7 @@ export class Character {
     const rising = f.landing === 'getup' && f.busy;
     const upright = this.bones.get('chest')!.matrixWorld.elements[5] / this.unit.scale;
     const gather = rising ? 0.8 * (1 - smooth01((upright + 0.4) / 1.1)) : roll;
-    const support = f.mode === 'mounted' && this.seated > 0.5 ? { weight: 0.62, floor: this.root.position.y - 0.1 }
-      : f.mode === 'ground' && (roll > 0 || rising) ? { weight: gather, floor: f.pos[1] - f.hip } : undefined;
+    const support = f.mode === 'ground' && (roll > 0 || rising) ? { weight: gather, floor: f.pos[1] - f.hip } : undefined;
     this.wings.pose(this.bones, f, open, this.state.buffet, this.time, dt, support);
   }
 }

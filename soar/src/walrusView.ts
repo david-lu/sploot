@@ -276,8 +276,7 @@ export class WalrusView extends THREE.Group {
     this.rotation.set(w.nod, w.yaw, w.bank, 'YXZ');
     // The wave starts at the shoulders. The hips follow, then the heels
     // and finally the soft webbing. Keep the seat still in this frame.
-    const sweep = (0.15 + 0.58 * effort) * sin(t - 0.8) + 0.89 * w.rudder;
-    const kick = (0.21 + 0.57 * effort) * sin(2 * t - 1.5) + 0.75 * w.trim;
+    const { sweep, kick } = w;
     const weights = this.body.morphTargetInfluences!;
     weights[0] = sweep;
     weights[1] = kick;

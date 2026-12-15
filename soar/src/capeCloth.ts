@@ -73,7 +73,8 @@ export class CapeCloth {
   }
 
   step(rails: Vector3[][], inv: Quaternion, f: Pick<Flyer, 'vel' | 'lift'>,
-    deploy: number, spread: number, buffet: number, time: number, dt: number, reset: boolean) {
+    deploy: number, spread: number, buffet: number, time: number, dt: number, reset: boolean,
+    contact?: (p: Vector3) => void) {
     // Tucking the deployed wing narrows it without making it hang loose.
     const slack = 1 - deploy;
     for (let col = 0; col < rails.length; col++) {
@@ -96,6 +97,12 @@ export class CapeCloth {
           .multiplyScalar(1 - inertia * (0.96 - 0.81 * spread));
         k.pos.applyQuaternion(turn).add(delta);
         k.prev.applyQuaternion(turn).add(delta);
+      }
+      // Carry both Verlet samples out of the hide together. Moving only
+      // the current sample would bounce the hem up as she takes her seat.
+      if (contact && k.weight) {
+        contact(k.pos);
+        contact(k.prev);
       }
       k.guide.copy(target);
     }
@@ -151,13 +158,13 @@ export class CapeCloth {
         delta.z += (gust * ripple - 1.2 * (1 - spread)) * k.weight * H * H;
         k.pos.lerp(k.guide, tension * H * H).add(delta);
       }
-      for (let pass = 0; pass < 3; pass++) this.constrain(spread, slack, delta);
+      for (let pass = 0; pass < 3; pass++) this.constrain(spread, slack, delta, contact);
     }
     for (const k of this.knots) this.folds[k.column][k.row].copy(k.pos);
     return this.folds;
   }
 
-  private constrain(spread: number, slack: number, delta: Vector3) {
+  private constrain(spread: number, slack: number, delta: Vector3, contact?: (p: Vector3) => void) {
     for (const { a, b, length, stiffness } of this.links) {
       delta.subVectors(b.pos, a.pos);
       const distance = delta.length();
@@ -180,6 +187,7 @@ export class CapeCloth {
       delta.subVectors(k.pos, k.guide).clampLength(0, travel * (0.62 - 0.52 * spread));
       delta.z = Math.min(delta.z, (0.025 + 0.04 * slack) * travel);
       k.pos.copy(k.guide).add(delta);
+      contact?.(k.pos);
     }
   }
 }

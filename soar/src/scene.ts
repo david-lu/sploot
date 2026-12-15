@@ -22,7 +22,8 @@ export const SKY_FILL = 0x9bb8e0;
 // Metres from the nearest edge of the updraft's bounds. Keep the full path
 // close by, then join every second, third or fifth sample as it recedes.
 const WISP_LODS = [{ distance: 400, step: 2 }, { distance: 1000, step: 3 }, { distance: 2200, step: 5 }];
-const DISTANT_WISPS = 290;
+/** Camera distance in metres over which bright nearby wisps fade to the distant opacity. */
+export const WISP_FADE = { start: 300, end: 600 } as const;
 
 export class WorldView {
   readonly group = new THREE.Group();
@@ -176,7 +177,7 @@ export class WorldView {
   update(dt: number, eye?: THREE.Vector3) {
     const { uTime, uRange, uDistantOpacity } = this.wispMat.uniforms;
     uTime.value += dt;
-    const range = uDistantOpacity.value === 0 ? Math.min(uRange.value, DISTANT_WISPS) : uRange.value;
+    const range = uDistantOpacity.value === 0 ? Math.min(uRange.value, WISP_FADE.end) : uRange.value;
     for (const flow of this.flows) {
       const wisps = flow.wisps;
       const distance = eye ? wisps.geometry.boundingBox!.distanceToPoint(eye) : 0;
@@ -406,7 +407,7 @@ function wispMaterial(): THREE.ShaderMaterial {
         float pixel = max(0.0001, fwidth(vFlow.y));
         float id = vStrand.x, n = vStrand.y;
         float x = vFlow.y;
-        float near = 1.0 - smoothstep(110.0, ${DISTANT_WISPS}.0, here);
+        float near = 1.0 - smoothstep(${WISP_FADE.start}.0, ${WISP_FADE.end}.0, here);
         float opacity = vStrand.z * mix(1.0, uDistantOpacity, 1.0 - near);
         // The stroke is clamped to one before its opacity and fade.
         if (opacity * fade < 0.003 || abs(x) > 0.15 + 0.5 * pixel) discard;
@@ -421,8 +422,9 @@ function wispMaterial(): THREE.ShaderMaterial {
         float glint = pow(0.5 + 0.5 * cos(6.2831853 * (1.45 * vTravel.y + id * 0.36)), 4.0);
         float width = mix(0.045, 0.145, pulse);
         float mist = stroke(x, width, pixel);
-        float core = stroke(x, 0.12 * width + 0.005 + min(0.028, 0.46 * pixel), pixel);
-        float a = (0.20 * mist + 0.95 * core) * pulse * (1.0 + 0.16 * glint);
+        // Broaden the bright centre on approach without thickening distant lines.
+        float core = stroke(x, mix(0.12, 0.24, near) * width + 0.005 + min(0.028, 0.46 * pixel), pixel);
+        float a = (mix(0.20, 0.32, near) * mist + 0.95 * core) * pulse * (1.0 + 0.16 * glint);
 
         // An outside view sees the far wall through the near one. Inside, keep that wall legible.
         if (!gl_FrontFacing) a *= mix(0.06, 1.0, near);
@@ -431,6 +433,7 @@ function wispMaterial(): THREE.ShaderMaterial {
         if (a * fade < 0.003) discard;
         float light = 0.5 + 0.5 * dot(normalize(vRadial), uSunDir);
         vec3 colour = mix(uShade, uSun, 0.14 + 0.25 * light + 0.32 * core + 0.22 * pulse) * (0.92 + 0.32 * glint);
+        colour *= 1.0 + near * core;
         gl_FragColor = vec4(colour, a * fade * visibility(here));
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
