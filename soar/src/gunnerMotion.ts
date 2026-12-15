@@ -2,6 +2,7 @@
  * Drive the plates from the pelvis outwards. Solve the four chains last so the boots
  * can stay put and the wrists share one moving frame even when the chest twists. */
 import { Bone, Euler, Group, MathUtils, Matrix4, Mesh, Quaternion, Vector3 } from 'three';
+import { JET_SPEED } from './jetpack';
 import { BURST_GAP, DOWN, MISSILE_RELOAD, MUZZLE, REEL, RELOAD, RUN, backingUp, facingYaw, type Gunner } from './npcs';
 
 const { clamp, lerp, smoothstep } = MathUtils;
@@ -174,7 +175,7 @@ export class GunnerMotion {
   /** Turn in place by lifting one foot at a time. The planted foot keeps its world
    * bearing until the hips have swung far enough to need a new point of support. */
   private pivotFeet(g: Gunner, dt: number) {
-    if (g.speed || g.down || g.reel > 0) {
+    if (g.jet || g.speed || g.down || g.reel > 0) {
       this.planted.l = this.planted.r = this.yaw;
       this.pivot = null;
       return;
@@ -298,12 +299,19 @@ export class GunnerMotion {
     const pelvisYaw = (-0.1 - 0.13 * aim - 0.16 * drive + 0.28 * twist) * upright;
     hips.orient(rotation(lerp(0.15 + brace - 0.085 * hit, pose[3], down), pelvisYaw, -0.04 * weight * upright));
     hips.bone.position.copy(hips.p).applyQuaternion(hips.parent!.q.clone().invert()).divideScalar(this.scale);
-    for (const side of sides) this.leg(side, stride, g.down, down, flinch, catchStep);
+    // Lean into travel. Fold the boots after lift-off and extend them
+    // again over the last metre before touching down.
+    const vx = g.jet?.vel[0] ?? 0, vz = g.jet?.vel[2] ?? 0;
+    const forward = (vx * sin(this.yaw) + vz * cos(this.yaw)) / JET_SPEED;
+    const across = (vx * cos(this.yaw) - vz * sin(this.yaw)) / JET_SPEED;
+    const tuck = !g.jet ? 0 : g.jet.phase === 'land' ? smoothstep(g.pos[1] - g.roofStart[1], 0, 1)
+      : smoothstep(g.jet.age, 0, 0.4);
+    for (const side of sides) this.leg(side, stride, g.down, down, flinch, catchStep, tuck, forward, across);
 
     // Let the shoulders oppose the pelvis while the visor holds its sight line.
-    const lean = 0.2 * running + brace - 0.44 * look - 0.42 * hit + 0.29 * catchStep - 0.076 * kick;
+    const lean = 0.2 * running + brace - 0.44 * look - 0.42 * hit + 0.29 * catchStep - 0.076 * kick + 0.36 * forward;
     const yaw = -0.13 - 0.42 * aim + 0.16 * drive + 0.2 * scan + 0.45 * lead + twist + 0.2 * reload;
-    const bank = (0.04 * weight - 0.12 * lead + 0.33 * twist + 0.06 * reload) * upright;
+    const bank = (0.04 * weight - 0.12 * lead + 0.33 * twist + 0.06 * reload - 0.3 * across) * upright;
     const { spine_01, spine_02, spine_03, neck_01, Head } = this.rig;
     spine_01.turn(lerp(0.13 + 0.42 * lean, pose[4], down), lerp(pelvisYaw, yaw * upright, 0.38), 0.3 * bank);
     spine_02.turn(lerp(0.008 + 0.78 * lean, pose[5], down), lerp(pelvisYaw, yaw * upright, 0.72), 0.72 * bank);
@@ -316,7 +324,8 @@ export class GunnerMotion {
       hit, catchStep, down, remaining: g.down });
   }
 
-  private leg(side: Side, stride: number, remaining: number, down: number, hit: number, catchStep: number) {
+  private leg(side: Side, stride: number, remaining: number, down: number, hit: number, catchStep: number,
+    tuck: number, forward: number, across: number) {
     const { moving, running, reverse, rig } = this;
     const sign = side === 'l' ? 1 : -1;
     const phase = (this.phase + (side === 'l' ? 0 : 0.5)) % 1;
@@ -377,8 +386,13 @@ export class GunnerMotion {
     if (this.pivot?.side === side) y += 0.09 * sin(this.pivot.time * PI);
     const target = new Vector3(x * cos(swivel) + z * sin(swivel), y, z * cos(swivel) - x * sin(swivel));
     const pole = new Vector3(sign * (0.18 + 0.42 * down) + 0.55 * sin(swivel), down, 1);
-    solve(rig['thigh_' + side], rig['calf_' + side], rig['foot_' + side],
-      target, pole, rotation(2.107 + roll, turnOut + swivel));
+    const boot = rotation(2.107 + roll, turnOut + swivel);
+    if (tuck) {
+      const knee = sign * (0.11 + 0.025 * sin(this.clock * 1.6));
+      target.lerp(new Vector3(sign * 0.21 - 0.29 * across, 0.47 + knee, -0.18 - 0.34 * forward + knee), tuck);
+      boot.slerp(rotation(2.74 + 0.24 * forward, 0.17 * sign, 0.22 * across), tuck);
+    }
+    solve(rig['thigh_' + side], rig['calf_' + side], rig['foot_' + side], target, pole, boot);
   }
 
   private arms(action: {

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { CHARCOAL_STENCIL } from './actorShadows';
+import { BRUSHWORK, brushTexture } from './brushstroke';
 import { castShadows } from './shadowColour';
 import charcoalUrl from '../../src/brushes/charcoal.png?url';
 
@@ -36,11 +37,14 @@ const vertex = /* glsl */ `
     // density of Nessa's marks in her larger bind pose, even after a drop.
     vPaper = position * 2.4;
     vProjection = abs(normal);
+  #elif defined(CHARCOAL_HAIR)
+    // Each lock has root-to-tip UVs. Its bind position distinguishes
+    // locks that share a strip of the atlas, even as the hair bends.
+    vPaper = vec3(uv * vec2(0.93, 1.24), 0.0);
+    vProjection = position;
   #elif defined(USE_SKINNING)
-    // Each hair strip has its own root-to-tip UVs. Keep charcoal aligned
-    // with those strokes as the long sections bend around the shawl.
-    vPaper = mix(position, vec3(uv * vec2(0.93, 1.24), 0.0), hair);
-    vProjection = mix(abs(normal), vec3(0.0, 0.0, 1.0), hair);
+    vPaper = position;
+    vProjection = abs(normal);
   #else
     vPaper = vec3(uv * vec2(4.0, 2.8), 0.0);
     vProjection = vec3(0.0, 0.0, 1.0);
@@ -50,6 +54,10 @@ const vertex = /* glsl */ `
 const marks = /* glsl */ `
   uniform sampler2D tCharcoal;
   uniform float skin;
+  #ifdef CHARCOAL_HAIR
+    uniform sampler2D hairBrush;
+    uniform float brushwork;
+  #endif
 
   // Blend along the three planes, including on the foreshortened sides
   // of the face. The same stroke can cross a seam in the colour atlas.
@@ -74,6 +82,20 @@ const armor = /* glsl */ `
   #endif
 `;
 
+// Lay a light tint along the pencil strokes, keeping the atlas lines sharp.
+const silver = /* glsl */ `
+  #ifdef CHARCOAL_HAIR
+    vec2 flow = vPaper.yx + vec2(0.34, 0.11) * vProjection.xz;
+    vec2 sweep = texture2D(hairBrush, flow * vec2(0.74, 1.42)).rg - 0.5;
+    float crest = vProjection.y + 0.17 * vProjection.x + 0.10 * sweep.g;
+    float chalk = (1.0 - smoothstep(0.03, 0.10, abs(crest - 4.07)))
+                * smoothstep(-0.04, 0.14, sweep.r);
+    vec3 paint = sweep.r * vec3(0.50, 0.46, 0.40) + sweep.g * vec3(0.26, 0.07, -0.16)
+               + chalk * vec3(0.27, 0.24, 0.19);
+    diffuseColor.rgb *= 1.0 + brushwork * paint;
+  #endif
+`;
+
 // Retain Soar's directional light, sky irradiance and shadow maps. Break
 // the boundaries of the light and half-tone with the same dry grain.
 const shade = /* glsl */ `
@@ -83,8 +105,11 @@ const shade = /* glsl */ `
   drag.x += drag.y * (0.52 * (1.0 - hair));
   drag.z -= drag.y * (0.46 * (1.0 - hair));
   float stroke = charcoal(drag * vec3(0.92, 0.062, 0.88) + 0.32) - 0.5;
-  float grain = tooth * 0.61 + smudge * 0.31 + stroke * 0.52;
-  grain = mix(grain, 0.21 * tooth + 0.15 * smudge + 0.89 * stroke, hair);
+  #ifdef CHARCOAL_HAIR
+    float grain = 0.21 * tooth + 0.15 * smudge + 0.89 * stroke;
+  #else
+    float grain = tooth * 0.61 + smudge * 0.31 + stroke * 0.52;
+  #endif
   // Read the incident angle and the fraction of sunlight which survived
   // the shadow maps. A cast shadow should break up just like a form shadow.
   float light = 0.6;
@@ -121,7 +146,6 @@ const shade = /* glsl */ `
   vec3 tone = mix(shadow, vec3(1.12, 1.05, 0.96), lit);
   tone = mix(tone, vec3(1.03, 1.0, 0.96), 0.19 * skin + 0.52 * plane + 0.26 * wash);
   float pressure = (0.14 + 0.16 * (1.0 - lit) + 0.79 * transition) * (1.0 - 0.46 * skin - 0.26 * plane - 0.23 * wash);
-  tone *= mix(vec3(1.0), vec3(1.01, 0.955, 0.85), skin);
 
   // One soft contour. Fade it as the change across a pixel
   // exceeds the stroke's half-width. Measure before abs so a pixel
@@ -134,9 +158,8 @@ const shade = /* glsl */ `
   // Silver pigment shares the cloth's light and half-tone. Cool its
   // shadow without putting any of the blocked sunlight back into it.
   tone *= mix(vec3(1.0), vec3(0.94, 1.08, 1.24), hair * (1.0 - lit));
-  // Keep the portrait readable and the lower folds open. Catch the sky
-  // on upward-facing curves just inside the graphite silhouette. Both
-  // washes follow the probe, so neither shines through the ink at night.
+  // Use the full colour of the probe on skin, hair, cloth and metal.
+  // Catch the sky just inside the outline on upward-facing curves.
   float up = dot(normal, viewMatrix[1].xyz);
   float below = 0.5 - 0.5 * up;
   float bounce = (0.30 + 0.16 * deep) * (0.55 + below);
@@ -144,18 +167,24 @@ const shade = /* glsl */ `
   float skyEdge = (1.0 - smoothstep(0.02, 0.55, facing)) * smoothstep(-0.32, 0.63, up);
   outgoingLight += reflectedLight.indirectDiffuse * (reflected
     + vec3(0.58, 0.73, 1.0) * skyEdge * (1.0 - plane));
-  // The sky probe can be deeply violet. Let the light set the value
-  // without losing the warm skin and neutral silver of the hair.
-  vec3 albedo = max(diffuseColor.rgb, vec3(0.0001));
-  vec3 illumination = outgoingLight / albedo;
-  float value = dot(illumination, vec3(0.28, 0.58, 0.14));
-  outgoingLight = mix(outgoingLight, diffuseColor.rgb * value, 0.39 + 0.43 * skin + 0.53 * hair);
   #ifdef USE_LIGHT_PROBES
     tone *= 0.78;
   #endif
-  tone *= 1.0 + pressure * mix(grain, shadowGrain, max(transition, 1.0 - lit)) * (1.0 - 0.45 * hair);
-  tone *= 1.0 - edge;
-  outgoingLight *= max(vec3(0.035), tone);
+  outgoingLight *= tone;
+
+  #if defined(USE_LIGHT_PROBES) && NUM_DIR_LIGHTS > 0
+    // A plane facing away from the probe's side light can receive almost
+    // nothing. Use the geometric mean of sky and daylight luminance for
+    // bounce, scaling all channels together to preserve the sky's hue.
+    vec3 sky = max(shGetIrradianceAt(vec3(0.0, 1.0, 0.0), lightProbe), 0.0);
+    vec3 fill = sky * sqrt(1.0 + luminance(directionalLights[0].color) / max(luminance(sky), 1e-6));
+    // Lift only the missing light, keeping the two shadow tones distinct.
+    vec3 shadedPaint = diffuseColor.rgb * shadow * fill * (1.5 * RECIPROCAL_PI);
+    outgoingLight += 0.46 * max(shadedPaint - outgoingLight, 0.0);
+  #endif
+  // Draw the grain and contour over the reflected light too.
+  float graphite = 1.0 + pressure * mix(grain, shadowGrain, max(transition, 1.0 - lit)) * (1.0 - 0.45 * hair);
+  outgoingLight *= max(0.035, graphite * (1.0 - edge));
 `;
 
 /** Keep the glTF colour atlas under the charcoal washes. */
@@ -190,14 +219,18 @@ export function charcoalMaterial(material: THREE.MeshLambertMaterial, name = '')
       shader.vertexShader = shader.vertexShader.replace('#include <shadowmap_vertex>',
         '#undef HAS_NORMAL\n#include <shadowmap_vertex>');
     }
-    if (name === 'hair') {
-      // A strand can cover just one MSAA sample. Use that coverage for
-      // depth, shadow and lighting instead of extrapolating off the strip.
+    if (name === 'hair' || name === 'prop') {
+      // A strand or shutter edge can cover just one MSAA sample. Use
+      // that coverage for depth and lighting, especially at the roof line.
       for (const part of ['logdepthbuf', 'shadowmap', 'normal'] as const) {
         const vs = `${part}_pars_vertex` as const, fs = `${part}_pars_fragment` as const;
         shader.vertexShader = shader.vertexShader.replace(`#include <${vs}>`, THREE.ShaderChunk[vs].replaceAll('varying ', 'centroid varying '));
         shader.fragmentShader = shader.fragmentShader.replace(`#include <${fs}>`, THREE.ShaderChunk[fs].replaceAll('varying ', 'centroid varying '));
       }
+    }
+    if (name === 'hair') {
+      shader.uniforms.hairBrush = { value: brushTexture() };
+      shader.uniforms.brushwork = BRUSHWORK;
       // Light neighbouring strips as one mass. Blend in the rounded
       // crown in bind space so the normals follow the skinned locks.
       shader.vertexShader = shader.vertexShader.replace('#include <beginnormal_vertex>', /* glsl */ `
@@ -209,7 +242,7 @@ export function charcoalMaterial(material: THREE.MeshLambertMaterial, name = '')
     shader.uniforms.skin = { value: name === 'portrait' ? 1 : /^(skin|feet|face)$/.test(name) ? 0.72 : 0 };
     shader.vertexShader = coordinates + shader.vertexShader.replace('#include <begin_vertex>', vertex + '\n#include <begin_vertex>');
     shader.fragmentShader = coordinates + marks + shader.fragmentShader
-      .replace('#include <color_fragment>', '#include <color_fragment>\n' + armor)
+      .replace('#include <color_fragment>', '#include <color_fragment>\n' + armor + silver)
       .replace('#include <opaque_fragment>', shade + '\n#include <opaque_fragment>');
   };
   return material;

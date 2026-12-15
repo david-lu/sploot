@@ -7,6 +7,9 @@ import { SOLDIER_LAYER } from './actorShadows';
 import { charcoalMaterial, ROOFTOP_PAINT } from './charcoal';
 import { bindDissolve } from './dissolve';
 import type { Gunners } from './npcs';
+import { capacity, type PropKind } from './outpost';
+import { bindOutpostFinish } from './outpostFinish';
+import { OUTPOST_MODELS, outpostMesh } from './outpostMesh';
 import { LOOT_TIME, Rooftops, type Prop, type Roof } from './rooftops';
 import { uploadPrefix } from './uploads';
 
@@ -21,9 +24,9 @@ interface Batch {
   fadeDirty: boolean;
 }
 
-const STATIC = ['cargo', 'base', 'relay', 'generator', 'chest'] as const;
+const STATIC = ['base', 'chest'] as const;
 const MOVING = ['dish', 'lid', 'core'] as const;
-type Model = typeof STATIC[number] | typeof MOVING[number];
+type Model = PropKind | typeof MOVING[number];
 
 // A batch can span the whole city while a shadow tile covers just one roof.
 // Test the instances before submitting the batch to each camera.
@@ -57,21 +60,34 @@ export class RoofProps {
   constructor(npcs: Gunners, models: THREE.Object3D) {
     this.group.name = 'Rooftop stations';
     this.sites = new Rooftops(npcs);
-    const batch = (kind: Model, moving: boolean, far: boolean) => {
+    const batch = (kind: Model, moving: boolean, far: boolean, geometry?: THREE.BufferGeometry) => {
       const name = kind + (far ? 'Far' : '');
-      const model = models.getObjectByName(name);
-      if (!(model instanceof THREE.Mesh)) throw new Error('Missing rooftop model ' + name);
-      const { map, normalMap } = model.material as THREE.MeshStandardMaterial;
-      if (map) map.anisotropy = 4;
+      let map = null, normalMap = null;
+      if (!geometry) {
+        const model = models.getObjectByName(name);
+        if (!(model instanceof THREE.Mesh)) throw new Error('Missing rooftop model ' + name);
+        geometry = model.geometry as THREE.BufferGeometry;
+        ({ map, normalMap } = model.material as THREE.MeshStandardMaterial);
+        if (map) map.anisotropy = 4;
+      }
       const paint = charcoalMaterial(new THREE.MeshLambertMaterial({
-        color: ROOFTOP_PAINT, map, normalMap: far ? null : normalMap, vertexColors: kind === 'core',
+        color: ROOFTOP_PAINT, map, normalMap: far ? null : normalMap, vertexColors: geometry.hasAttribute('color'),
       }), 'prop');
+      // Defines keep Three's shader cache separate for weathered panels,
+      // imported paint and the untouched reward core.
+      const defines = paint.defines ??= {};
+      if (geometry.hasAttribute('edges')) defines.OUTPOST_EDGES = '';
+      if (kind === 'core') defines.OUTPOST_CORE = '';
+      if (kind === 'chest' || kind === 'lid') defines.OUTPOST_CASE = '';
+      if (kind === 'base' || kind === 'dish') defines.OUTPOST_DISH = '';
       const charcoal = paint.onBeforeCompile;
       paint.onBeforeCompile = (shader, renderer) => {
         charcoal(shader, renderer);
+        if (kind !== 'core') bindOutpostFinish(shader);
         bindDissolve(shader);
       };
-      const mesh = new THREE.InstancedMesh(model.geometry, paint, npcs.rooftops.size * (kind === 'cargo' ? 2 : 1));
+      const copies = capacity(kind);
+      const mesh = new THREE.InstancedMesh(geometry, paint, npcs.rooftops.size * copies);
       mesh.name = name;
       mesh.renderOrder = 1; // Write the charcoal stencil after opaque walls.
       mesh.receiveShadow = true;
@@ -87,6 +103,7 @@ export class RoofProps {
       this.group.add(mesh);
     };
     for (const far of [false, true]) {
+      for (const kind of OUTPOST_MODELS) batch(kind, false, far, outpostMesh(kind, far));
       for (const kind of STATIC) batch(kind, false, far);
       for (const kind of MOVING) if (!far || kind !== 'core') batch(kind, true, far);
     }

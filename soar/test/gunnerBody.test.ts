@@ -1,8 +1,10 @@
 import { Box3, type InstancedMesh, Matrix4, Mesh, MeshLambertMaterial, SkinnedMesh, Texture, TextureLoader, Vector3 } from 'three';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { SOLDIER_LAYER } from '../src/actorShadows';
+import { Effects } from '../src/effects';
 import { GUNNER_HEIGHT, HERO_HEIGHT } from '../src/figureSize';
 import { GunnerBodies } from '../src/gunnerBody';
+import { takeOff } from '../src/jetpack';
 import { BACK_OFF, DOWN, Gunners, MISSILE_RELOAD, MUZZLE, RELOAD, RUN, WALK } from '../src/npcs';
 import { GunnersView } from '../src/npcsView';
 import { Ragdoll } from '../src/ragdoll';
@@ -75,6 +77,30 @@ describe('the rooftop soldiers', () => {
     expect([rifles.count, launchers.count]).toEqual([0, 1]);
     distant.update({ nearby, riggedCount: 1 });
     expect([rifles.count, launchers.count]).toEqual([0, 0]);
+  });
+
+  it('keeps the pack on both models and lights the two jets only in flight', () => {
+    const crew = new Gunners(roof), g = crew.gunners[0];
+    g.jetpack = true;
+    const effects = new Effects(), exhaust = vi.spyOn(effects, 'jet');
+    bodies.update(crew, eye, DT, 1, effects);
+    const pack = bodies.group.getObjectByName('Jetpack')!;
+    expect(pack.visible).toBe(true);
+    expect(pack.parent?.name).toBe('spine_03');
+    expect(pack.layers.isEnabled(SOLDIER_LAYER)).toBe(true);
+    expect(exhaust).not.toHaveBeenCalled();
+    g.jet = takeOff(40);
+    bodies.update(crew, eye, DT, 1, effects);
+    expect(exhaust).toHaveBeenCalledTimes(2);
+
+    const packs = distant.group.children[5] as InstancedMesh;
+    distant.update({ nearby: [g], riggedCount: 0 });
+    expect(packs.count).toBe(1);
+    expect(packs.layers.isEnabled(SOLDIER_LAYER)).toBe(true);
+    distant.update({ nearby: [g], riggedCount: 1 });
+    expect(packs.count).toBe(0);
+    bodies.update(new Gunners(roof), eye, DT);
+    expect(pack.visible).toBe(false);
   });
 
   it('shares the textured robot material across the pool', () => {

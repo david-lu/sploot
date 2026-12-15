@@ -9,7 +9,7 @@ import { WallAO, WALL_AO_GLSL } from './wallAO';
 export class BuildingPaint {
   readonly paintConcrete = new THREE.Uniform(true);
   readonly occlusion = new WallAO();
-  readonly gardens = new THREE.Uniform(false);
+  readonly gardens = new THREE.Uniform(CLEAR.gardens);
   readonly washWidth = new THREE.Uniform(CLEAR.washWidth);
   readonly washStrength = new THREE.Uniform(CLEAR.washStrength);
 }
@@ -304,6 +304,6 @@ const CONCRETE_PAINT = /* glsl */ `
       // Project the canopy toward the sun for a soft contact shadow.
       float contact = smoothstep(0.08, 0.8, canopy.r + 0.32 * pigment.g)
                     * (1.0 - smoothstep(0.015, 0.045, gap));
-      diffuseColor.rgb *= 1.0 - contact * vec3(0.35, 0.28, 0.18);
+      diffuseColor.rgb *= 1.0 - contact * vec3(0.20, 0.16, 0.10);
     }
   }`;

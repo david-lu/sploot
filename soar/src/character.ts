@@ -29,7 +29,7 @@ import { Dynamics } from '../../monet/src/dynamics';
 import { loadGltf } from '../../monet/src/gltf';
 import { IGLESIAS_BONES, retargetClips, type ClipPick } from '../../monet/src/retarget';
 import { Pose, blendPoses, sampleClip, worldMatrices, type Clip, type Joint, type Quat } from '../../monet/src/rig';
-import { FLIGHT_CONTACT, EXECUTE_FOLD_TIME, LANDING_TIME, AERIAL_ATTACKS, ATTACKS, type AirPose, type Flyer, type GroundStep } from './flight';
+import { FLIGHT_CONTACT, EXECUTE_FOLD_TIME, FLYBY_RECOVERY, LANDING_TIME, AERIAL_ATTACKS, ATTACKS, type AirPose, type Flyer, type GroundStep } from './flight';
 
 import { strikeClips, STRIKE_CONTACT, REBOUND_TOUCH } from './airKicks';
 import { getUpClips } from './getup';
@@ -257,6 +257,9 @@ export class Character {
     }] : []);
     const bake = supportBaker(J, scale, palm);
     this.clips.runOut = bake('runOut', RUN_KEYS, LANDING_TIME.run, { inPlace: true });
+    this.clips.brace = bake('brace', BRACE_KEYS, LANDING_TIME.brace, { inPlace: true });
+    this.clips.fourpoint = bake('fourpoint', FOURPOINT_KEYS, LANDING_TIME.fourpoint, { inPlace: true });
+    this.clips.fourpoint.tracks.push(...fingers);
     for (const clip of getUpClips(bake)) {
       clip.tracks.push(...fingers);
       this.clips[clip.name] = clip;
@@ -398,9 +401,9 @@ export class Character {
       this.runTravel = firstStep ? hs * f.modeTime : this.runTravel + hs * dt;
       const contact = this.runLead === 'L' ? 0.91 : 0.41;
       st.phase = (contact + this.runTravel / (this.stride.sprint * HEIGHT)) % 1;
-    } else if (landed && f.landing === 'roll') {
-      // Come out of the tuck pushing off the left foot, regardless of the last step before flight.
-      const phase = 0.28 - (LANDING_TIME.roll - f.modeTime) * st.speed / stride;
+    } else if (f.mode === 'ground' && f.busy && f.landing === 'roll') {
+      // Match the recovery stride to the foot that pushed out of the roll.
+      const phase = (this.runLead === 'R' ? 0.78 : 0.28) - (LANDING_TIME.roll - f.modeTime) * st.speed / stride;
       st.phase = phase - Math.floor(phase);
     } else if (this.airTime > 0 && landingStride > 0.3) {
       const contact = this.leapLead === 'R' ? 0.46 : 0.96;
@@ -537,6 +540,11 @@ export class Character {
     // (Each flight's pose starts from where its limbs are aimed now, not from where the last flight left them.)
     if (flying && !this.wasFlying) this.springs.clear();
     this.wasFlying = flying;
+    const pass = f.flyby;
+    const kickTime = pass ? THREE.MathUtils.lerp(pass.previous, pass.t, f.renderAlpha) : 0;
+    const foldAt = pass ? Math.min(0.48, pass.duration) : 0;
+    const kickWeight = pass ? smooth01((kickTime + foldAt) / (foldAt - 0.16))
+      * (1 - smooth01((kickTime - 0.09) / (FLYBY_RECOVERY - 0.09))) : 0;
     if (sw > 1e-3) {
       // Keep the last flying pose under the fold, even on an unexpected ledge.
       if (!folding || !this.springs.size) this.flyPose(f, dt);
@@ -578,6 +586,18 @@ export class Character {
     const catchWeight = this.comboRecovery(f, dt);
     this.strikePose(f, carry);
     if (hop && plant) this.chainStep(f, plant.pos, since, arc, AERIAL_ATTACKS[hop.move].clip, hop.knee);
+    if (pass && kickWeight > 0) {
+      // Coil slowly, snap the heel out over the last 80 ms, then hold the
+      // extended silhouette for a beat as the guard flies off the boot.
+      const offset = kickTime < -0.08 ? -0.12 + 0.55 * (kickTime + 0.08)
+        : kickTime < 0 ? 1.5 * kickTime : kickTime < 0.1 ? 0.45 * kickTime : 0.045 + 1.1 * (kickTime - 0.1);
+      sampleClip(this.strikes.air.sideKick, STRIKE_CONTACT + offset, J, P.key, false);
+      this.strikeHands(P.key, offset);
+      if (pass.side < 0) this.mirrorPose(P.key);
+      blendPoses(P.tmp, [[P.out, 1 - kickWeight], [P.key, kickWeight]]);
+      P.out.copy(P.tmp);
+      st.suit = this.opened = sw * (1 - kickWeight);
+    }
     this.flinch(f, P.out, dt);
     if (this.preview && this.clips[this.preview.clip]) sampleClip(this.clips[this.preview.clip]!, this.preview.t, J, P.out, false);
     // --- Where she is: the root at her hips, the lowest foot kept on the floor.
@@ -646,6 +666,15 @@ export class Character {
       const roll = k * (Math.sin(t * 0.9) * 0.035 + Math.sin(t * 2.3 + 1) * 0.015 + b * Math.sin(t * 9.7) * 0.02);
       const pitch = k * (Math.sin(t * 0.7 + 2) * 0.025 + b * Math.sin(t * 8.3 + 1) * 0.015);
       this.root.quaternion.copy(this.bodyQ).multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch, roll, 0)));
+      if (pass && kickWeight > 0) {
+        // Turn the hips broadside in the plane of the approach, even when diving.
+        const dir = new THREE.Vector3(...pass.dir), up = new THREE.Vector3(...pass.up);
+        const basis = new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(up, dir), up, dir);
+        this.root.quaternion.slerp(new THREE.Quaternion().setFromRotationMatrix(basis), kickWeight);
+        // Show the tucked knee in profile, then uncoil into the heel strike.
+        const coil = 1 - THREE.MathUtils.smoothstep(kickTime, -0.14, -0.01);
+        this.root.rotateY(pass.side * 0.98 * kickWeight * coil);
+      }
       // Finish the fold at contact. Carry that orientation into the rebound and the next turn.
       const e = f.execution;
       if (e) {
@@ -705,7 +734,7 @@ export class Character {
       y = Math.max(y, f.pos[1] - f.altitude - this.lowest(this.root.quaternion));
     } else if (move.weight > 0) {
       // Plant the actual lowest part throughout the move, including a roll over her shoulders.
-      const planted = at[1] - f.hip - this.lowest(this.root.quaternion, move.kind === 'soft' || move.kind === 'fourpoint');
+      const planted = at[1] - f.hip - this.lowest(this.root.quaternion, move.kind === 'soft');
       if (folding) {
         const contact = at[1] - f.hip + FLIGHT_CONTACT;
         y = Math.max(planted, THREE.MathUtils.lerp(contact, planted, move.weight));
@@ -938,7 +967,7 @@ export class Character {
         sampleClip(clip, phase(m, t) * clip.duration, J, out, false);
         if (flight && 'hits' in m) this.airborneLegs(out, m, t, flight.knee);
       }
-      this.strikeHands(out, offset);
+      this.strikeHands(out, offset, custom === this.strikes.planted.cross);
       if (variant.mirrored !== (cross && m.clip === 'punch2')) this.mirrorPose(out);
       return true;
     };
@@ -1048,15 +1077,18 @@ export class Character {
   }
 
   /** Close the hands on the way into guard and release them into recovery. */
-  private strikeHands(p: Pose, offset: number) {
+  private strikeHands(p: Pose, offset: number, tight = false) {
     const grip = smooth01((offset + 0.25) / 0.15) * (1 - smooth01((offset - 0.07) / 0.21));
-    const hand = { curl: 0.42 + grip * 0.85, spread: 0.04 * (1 - grip), time: 0, flutter: 0 };
+    const hand = { curl: 0.42 + grip * (tight ? 0.99 : 0.85), spread: 0.04 * (1 - grip), time: 0, flutter: 0 };
     for (const side of ['L', 'R']) {
       const sign = side === 'L' ? 1 : -1;
       this.fingers(p, side, sign, hand);
-      // Fold the thumb across the curled index finger.
-      p.r.set(euler(0, sign * 0.28 * grip, -sign * 0.31 * grip), this.index.get('thumb1' + side)! * 4);
-      const fold = euler(0.31 * grip, sign * 0.8 * grip, 0);
+      // Bring the base of the thumb up to the fingers as the fist tightens.
+      const base = tight ? euler(0.27 * grip, sign * 0.2 * grip, sign * 0.11 * grip)
+        : euler(0, sign * 0.28 * grip, -sign * 0.31 * grip);
+      p.r.set(base, this.index.get('thumb1' + side)! * 4);
+      const fold = tight ? euler(0.35 * grip, sign * 0.85 * grip, sign * 0.09 * grip)
+        : euler(0.31 * grip, sign * 0.8 * grip, 0);
       for (const joint of ['thumb2', 'thumb3']) p.r.set(fold, this.index.get(joint + side)! * 4);
     }
   }
@@ -1212,7 +1244,7 @@ export class Character {
     const t = flying ? 0 : f.modeTime, end = LANDING_TIME[kind];
     const smooth = (a: number, b: number) => smooth01((t - a) / (b - a));
     const entry = flying || f.flightLanding ? smooth01(this.fold) : kind === 'getup' ? 1 : smooth(0, 0.09);
-    const fade = { soft: 0.19, run: 0.14, fourpoint: 0.2, roll: 0.16, getup: 0.14 }[kind];
+    const fade = { soft: 0.19, run: 0.14, fourpoint: 0.2, brace: 0.13, roll: 0.16, getup: 0.14 }[kind];
     const weight = entry * (1 - smooth(end - fade, end));
     /** The keyed pose at t, into P.land. */
     const keyed = (keys: [number, KeyPose][]) => {
@@ -1220,7 +1252,7 @@ export class Character {
       while (i < keys.length - 2 && t > keys[i + 1][0]) i++;
       const [t0, a] = keys[i], [t1, b] = keys[i + 1];
       // Keep the palm down through the end of the skid.
-      const start = a.plant && !b.plant ? 0.16 : t0;
+      const start = kind !== 'roll' && a.plant && !b.plant ? 0.16 : t0;
       const e = smooth(start, t1);
       this.aimInto(this.P.key, a);
       this.aimInto(this.P.tmp, b);
@@ -1247,7 +1279,8 @@ export class Character {
     }
     if (kind === 'roll') {
       const clip = this.clips.roll;
-      if (clip) {
+      const mirror = this.runLead === 'R';
+      if (clip && f.rollStyle === 'shoulder') {
         // Enter the take already diving onto her hands. Bridge the brief reversal in the
         // retargeted hips as she goes over her shoulder, and leave before the standing hold.
         const phase = 0.085 + 0.66 * t / end;
@@ -1259,10 +1292,20 @@ export class Character {
           blendPoses(this.P.land, [[this.P.key, 1 - k], [this.P.tmp, k]]);
         } else sampleClip(clip, phase * clip.duration, this.J, this.P.land, false);
       } else {
-        keyed(ROLL_KEYS);
-        const turn = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0.45).normalize(), Math.PI * 2 * smooth(0.06, 0.45));
+        // Reach out on a fast skim. On a shorter, harder drop, fold both
+        // knees first and take the weight closer to the centre of her back.
+        const dive = f.rollStyle === 'dive', tuck = f.rollStyle === 'tuck';
+        keyed(dive ? DIVE_KEYS : tuck ? TUCK_KEYS : ROLL_KEYS);
+        const diagonal = (mirror ? -1 : 1) * (tuck ? 0.13 : dive ? 0.32 : 0.45);
+        const axis = new THREE.Vector3(1, 0, diagonal).normalize();
+        const phase = dive ? smooth(0.01, 0.46) : tuck ? smooth(0.03, 0.4) : smooth(0.06, 0.45);
+        const turn = new THREE.Quaternion().setFromAxisAngle(axis, Math.PI * 2 * phase);
+        if (mirror) this.mirrorPose(this.P.land);
         return { kind, weight, turn };
       }
+      if (mirror) this.mirrorPose(this.P.land);
+    } else if (kind === 'brace' || kind === 'fourpoint') {
+      sampleClip(this.clips[kind]!, t, this.J, this.P.land, false);
     } else if (kind === 'run') {
       const clip = this.clips.runOut!;
       const step = flying ? 0 : Math.min(1, this.runTravel / RUN_STEP);
@@ -1272,7 +1315,7 @@ export class Character {
       for (const s of ['L', 'R']) this.fingers(this.P.land, s, s === 'L' ? 1 : -1,
         { curl, spread: 0.08 * (1 - step), flutter: 0, time: 0 });
       if (this.runLead === 'R') this.mirrorPose(this.P.land);
-    } else keyed(kind === 'soft' ? THREEPOINT_KEYS : FOURPOINT_KEYS);
+    } else keyed(THREEPOINT_KEYS);
     return { kind, weight, turn: null };
   }
 
@@ -1961,6 +2004,51 @@ const ROLL_KEYS: [number, KeyPose][] = [
   ], { spine: [0.2, 0, 0], chest: [0.1, 0, 0] })],
 ];
 
+// Drive both hands out beyond the head, kick one heel up, then gather
+// the trailing leg across the body as the other leg reaches for the run.
+const DIVE_KEYS: [number, KeyPose][] = [
+  [0, pose([
+    both('upperLeg', [0.08, -0.43, -0.9], [-0.08, -0.62, -0.78]),
+    both('lowerLeg', [0.08, 0.12, -0.99], [-0.07, -0.15, -0.98]), both('foot', [0, -0.94, -0.34]),
+    both('upperArm', [0.15, -0.64, 0.77]), both('lowerArm', [0.04, -0.77, 0.64]), both('hand', [0.1, -0.1, 1]),
+  ], { hips: [0.86, 0, 0], spine: [0.44, 0, 0], chest: [0.29, 0, 0], neck: [-0.22, 0, 0] }, 'LR')],
+  [0.12, pose([
+    both('upperLeg', [0.1, -0.39, -0.91], [-0.15, -0.95, -0.28]),
+    both('lowerLeg', [0.05, 0.19, -0.98], [0, -0.18, -0.99]), both('foot', [0, -0.89, -0.46]),
+    both('upperArm', [0.14, -0.77, 0.62], [-0.5, -0.8, 0.33]), both('lowerArm', [-0.36, 0.35, 0.86], [0.46, 0.24, 0.85]),
+    both('hand', [0.06, 0.48, 0.85]),
+  ], { hips: [0.57, 0, 0], spine: [0.36, 0, -0.12], chest: [0.4, 0.06, -0.14], neck: [0.4, 0.23, 0], head: [0.28, 0.26, 0] })],
+  [0.24, ROLL_KEYS[2][1]], ROLL_KEYS[3], ROLL_KEYS[4], ROLL_KEYS[5],
+];
+
+// A compact roll. Fold at the waist, sweep the palms back along the
+// shins and keep both heels under the seat until the push into stride.
+const TUCK_KEYS: [number, KeyPose][] = [
+  [0, ROLL_KEYS[0][1]],
+  [0.105, pose([
+    both('upperLeg', [0.21, -0.55, 0.81]), both('lowerLeg', [0.02, -0.55, -0.84]), both('foot', [0.09, -0.92, 0.38]),
+    both('upperArm', [0.42, -0.86, 0.28]), both('lowerArm', [-0.18, -0.34, 0.92]), both('hand', [0, -0.16, 0.99]),
+  ], { hips: [0.43, 0, 0], spine: [0.49, 0, 0], chest: [0.45, 0, -0.08], neck: [0.51, 0.14, 0], head: [0.28, 0.15, 0] })],
+  [0.19, pose([
+    both('upperLeg', [0.23, 0.47, 0.85]), both('lowerLeg', [-0.04, -0.85, -0.52]), both('foot', [0, -0.93, 0.36]),
+    both('upperArm', [0.54, -0.62, 0.57]), both('lowerArm', [-0.72, -0.63, -0.29]), both('hand', [-0.42, -0.87, -0.26]),
+  ], { spine: [0.61, 0, 0], chest: [0.56, 0, 0], neck: [0.55, 0.14, 0], head: [0.35, 0.15, 0] })],
+  [0.31, ROLL_KEYS[3][1]], [0.41, ROLL_KEYS[4][1]], ROLL_KEYS[5],
+];
+
+// Catch on staggered boots. Keep both ankles in place as the knees bend,
+// swing the arms forward as a counterweight, then push back to standing.
+const BRACE_KEYS: SupportKey[] = [
+  [0, [0, 71, 0], [22, 0, 0], [60, 0, 0], [12, 0, 0],
+    [19, 7, 10, -15, 12, 0], [-19, 7, -7, -15, -12, 0], [58, 74, 7, 2, 0, -2], [-58, 74, 7, -2, 0, -2]],
+  [0.28, [0, 46, 0], [35, 0, 0], [69, 0, 0], [16, 0, 0],
+    [19, 7, 10, -15, 12, 0], [-19, 7, -7, -15, -12, 0], [39, 52, 81, 2, -1, -2], [-39, 52, 81, -2, -1, -2]],
+  [0.56, [0, 57, 0], [27, 0, 0], [47, 0, 0], [7, 0, 0],
+    [19, 7, 10, -15, 12, 0], [-19, 7, -7, -15, -12, 0], [34, 79, 71, 2, -1, -2], [-34, 79, 71, -2, -1, -2]],
+  [1, [0, 87, 0], [6, 0, 0], [10, 0, 0], [0, 0, 0],
+    [19, 7, 10, -15, 12, 0], [-19, 7, -7, -15, -12, 0], [34, 85, 12, 1, 0, -2], [-34, 85, 12, -1, 0, -2]],
+];
+
 // Catch the glide with the hips still folded and the head looking down the path.
 // One knee drives down while the opposite foot slides out to the side.
 const CATCH = pose([
@@ -2012,19 +2100,17 @@ const RUN_KEYS: SupportKey[] = [
     [12, 34, 56, 62, 2, 0], [-12, 28, 156, 9, -2, 0], [21, 100, 167, 2, -2, -2], [-30, 90, 90, -1, 0, -3]],
 ];
 
-// A steep drop with little forward momentum. Both knees open to let the chest
-// sink between them and both palms take the weight, then the arms push off.
-const FOURPOINT_KEYS: [number, KeyPose][] = [
-  [0, pose([
-    both('upperLeg', [0.33, -0.44, 0.84]), both('lowerLeg', [0.1, -0.9, -0.42]), both('foot', [0.08, -0.58, 0.81]),
-    both('upperArm', [0.35, -0.84, 0.41]), both('lowerArm', [0.02, -0.87, 0.47]), both('hand', [0.09, -0.42, 0.9]),
-  ], { hips: [0.4, 0, 0], spine: [0.41, 0, 0], chest: [0.38, 0, 0], neck: [-0.46, 0, 0], head: [-0.36, 0, 0] }, 'LR')],
-  [0.095, pose([
-    both('upperLeg', [0.55, 0.24, 0.8]), both('lowerLeg', [-0.08, -0.77, -0.635]), both('foot', [0.24, -0.65, 0.72]),
-    both('upperArm', [0.24, -0.96, 0.15]), both('lowerArm', [-0.15, -0.92, 0.38]), both('hand', [0.16, -0.15, 0.97]),
-  ], { hips: [0.72, 0, 0], spine: [0.62, 0, 0], chest: [0.49, 0, 0], neck: [-0.78, 0, 0], head: [-0.71, 0, 0] }, 'LR')],
-  [0.37, pose([
-    both('upperLeg', [0.3, -0.51, 0.8]), both('lowerLeg', [0.06, -0.91, -0.41]), both('foot', [0.11, -0.48, 0.86]),
-    both('upperArm', [0.34, -0.93, 0.14]), both('lowerArm', [0.14, -0.58, 0.81]), both('hand', [0.24, -0.52, 0.82]),
-  ], { hips: [0.26, 0, 0], spine: [0.3, 0, 0], chest: [0.2, 0, 0], neck: [-0.3, 0, 0], head: [-0.29, 0, 0] })],
+// Almost at rest, catch between the knees. Key the palms and boots in
+// floor space so lifting the shoulders doesn't lift or slide the feet.
+const FOURPOINT_KEYS: SupportKey[] = [
+  [0, [0, 62, 0], [30, 0, 0], [71, 0, 0], [20, 0, 0],
+    [30, 7, 4, -15, 25, 0], [-30, 7, 4, -15, -25, 0], [22, 24, 54, 2, 0, -1], [-22, 24, 54, -2, 0, -1]],
+  [0.17, [0, 31, 0], [42, 0, 0], [98, 0, 0], [20, 0, 0],
+    [30, 7, 4, -15, 25, 0], [-30, 7, 4, -15, -25, 0], [16, 4, 52, 2, 0, -1], [-16, 4, 52, -2, 0, -1]],
+  [0.31, [0, 32, 0], [41, 0, 0], [96, 0, 0], [12, 0, 0],
+    [30, 7, 4, -15, 25, 0], [-30, 7, 4, -15, -25, 0], [16, 4, 52, 2, 0, -1], [-16, 4, 52, -2, 0, -1]],
+  [0.59, [0, 61, 0], [27, 0, 0], [51, 0, 0], [7, 0, 0],
+    [30, 7, 4, -15, 25, 0], [-30, 7, 4, -15, -25, 0], [22, 45, 51, 2, 0, -1], [-22, 45, 51, -2, 0, -1]],
+  [1, [0, 85, 0], [9, 0, 0], [14, 0, 0], [0, 0, 0],
+    [24, 7, 4, -15, 20, 0], [-24, 7, 4, -15, -20, 0], [38, 83, 20, 1, 0, -2], [-38, 83, 20, -1, 0, -2]],
 ];

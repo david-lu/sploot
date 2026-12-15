@@ -8,13 +8,14 @@ import { charcoalMaterial, ROOFTOP_PAINT } from './charcoal';
 import { CLOUD_VISIBILITY_GLSL } from './cloudDepth';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { GunnerDrawList } from './gunnerBody';
+import { jetpackGeometry } from './jetpackView';
 import { GUNNER_BASE_HEIGHT, GUNNER_HEIGHT, GUNNER_SCALE } from './figureSize';
 import { SOLDIER_LAYER } from './actorShadows';
 import { uploadPrefix } from './uploads';
 import { MUZZLE, facingYaw, type Gunners } from './npcs';
 
 const MAX_BOLTS = 96, MAX_MISSILES = 64;
-const RIFLE = new THREE.Color(0xff3020), ROCKET = new THREE.Color(0xff8a14);
+const JET = new THREE.Color(0x47ebff), RIFLE = new THREE.Color(0xff3020), ROCKET = new THREE.Color(0xff8a14);
 const Z = new THREE.Vector3(0, 0, 1), d = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1);
 
 function publish(mesh: THREE.InstancedMesh) {
@@ -28,6 +29,7 @@ export class GunnersView {
   readonly group = new THREE.Group();
   private figures: THREE.InstancedMesh;
   private launcherFigures?: THREE.InstancedMesh;
+  private packs?: THREE.InstancedMesh;
   private lamps: THREE.InstancedMesh;
   private bolts: THREE.InstancedMesh;
   private missiles: THREE.InstancedMesh;
@@ -162,6 +164,12 @@ export class GunnersView {
     launchers.count = 0;
     this.group.add(launchers);
     this.launcherFigures = launchers;
+    // Match the chest in the baked idle pose when all animated rigs are busy.
+    const packs = this.figures.clone();
+    packs.geometry = jetpackGeometry().rotateX(0.13).translate(0, 1.6, 0);
+    packs.count = 0;
+    this.group.add(packs);
+    this.packs = packs;
   }
 
   update({ nearby, riggedCount }: GunnerDrawList) {
@@ -169,6 +177,8 @@ export class GunnersView {
     const n = Math.min(this.npcs.bolts.length, MAX_BOLTS);
     const launchers = this.launcherFigures;
     if (launchers) launchers.count = 0;
+    const packs = this.packs;
+    if (packs) packs.count = 0;
     this.figures.count = this.lamps.count = 0;
     for (let i = 0; i < nearby.length; i++) {
       const g = nearby[i];
@@ -179,13 +189,15 @@ export class GunnersView {
         if (g.down > 0) q.multiply(this.tmp.flat);
         const batch = g.kind === 'rocket' && launchers ? launchers : this.figures;
         batch.setMatrixAt(batch.count++, m.compose(p.set(x, y + (g.down > 0 ? 0.2 * GUNNER_SCALE : 0), z), q, one));
+        if (packs && g.jetpack) packs.setMatrixAt(packs.count++, m);
       }
       if (g.down > 0) continue;
-      this.lamps.setColorAt(this.lamps.count, g.kind === 'rocket' ? ROCKET : RIFLE);
+      this.lamps.setColorAt(this.lamps.count, g.jetpack ? JET : g.kind === 'rocket' ? ROCKET : RIFLE);
       this.lamps.setMatrixAt(this.lamps.count++, m.makeTranslation(x, y + GUNNER_HEIGHT + 0.3, z));
     }
     publish(this.figures);
     if (launchers) publish(launchers);
+    if (packs) publish(packs);
     publish(this.lamps);
     for (let i = 0; i < n; i++) {
       const b = this.npcs.bolts[i];

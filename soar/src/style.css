@@ -28,8 +28,10 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #9cc8ea; fon
 #fullscreen:focus-visible { outline: 2px solid white; outline-offset: 2px; }
 #fullscreen .exit, #fullscreen[aria-pressed=true] .enter { display: none; }
 #fullscreen[aria-pressed=true] .exit { display: block; }
-/* Keep the detection meter, contextual prompts and pause screen in fullscreen. */
-html.fullscreen body > :not(#app, #threat, #execute, #loot, #paused) { display: none; }
+/* Keep stamina in fullscreen only while it's being spent or recovering. */
+html.fullscreen body > :not(#app, #hud, #threat, #execute, #loot, #paused),
+html.fullscreen #hud .row:not(.stamina),
+html.fullscreen #hud:has(#stamina[aria-valuenow="100"]) { display: none; }
 #loot {
   position: fixed; bottom: max(17%, 100px); left: 0; right: var(--panel-w, 0px); margin: auto;
   width: fit-content; padding: 7px 14px; pointer-events: none; color: #fff6db;
@@ -50,15 +52,18 @@ html.fullscreen #app { cursor: none; }
 
 body.mouse canvas { cursor: none; }
 
-#hud .health i { flex: 0 0 84px; height: 8px; align-self: center; background: rgba(255, 255, 255, 0.18); border-radius: 4px; overflow: hidden; }
-#hud .health u { display: block; height: 100%; width: 100%; background: #7be08a; border-radius: 4px; transition: width 0.12s linear, background 0.2s; }
+#hud .meter i { flex: 0 0 84px; height: 8px; align-self: center; background: rgba(255, 255, 255, 0.18); border-radius: 4px; overflow: hidden; }
+#hud .meter u { display: block; height: 100%; width: 100%; background: #7be08a; border-radius: 4px; transition: width 0.12s linear, background 0.2s; }
 #hud .health.low u { background: #ff5a3c; }
+#hud .stamina u { background: #74dcff; }
+#hud .stamina.low u { background: #ffbf56; }
+#hud .stamina.low span { color: #ffda90; opacity: 1; }
 #hurt { position: fixed; inset: 0 var(--panel-w, 0px) 0 0; pointer-events: none; opacity: 0; background: radial-gradient(ellipse at center, rgba(255, 40, 20, 0) 45%, rgba(255, 40, 20, 0.55) 100%); }
 
 #fps { position: fixed; top: 12px; left: 218px; padding: 4px 10px; background: rgba(0, 0, 0, 0.35); border-radius: 6px; font: 12px/1.35 ui-monospace, Menlo, monospace; pointer-events: none; white-space: pre; }
 #fps.hidden { display: none; }
 /* The position readout (Debug): under the flight readout. */
-#where { position: fixed; top: 178px; left: 12px; margin: 0; padding: 6px 10px; background: rgba(0, 0, 0, 0.45); border-radius: 6px; font: 12px/1.4 ui-monospace, Menlo, monospace; pointer-events: none; white-space: pre; }
+#where { position: fixed; top: 202px; left: 12px; margin: 0; padding: 6px 10px; background: rgba(0, 0, 0, 0.45); border-radius: 6px; font: 12px/1.4 ui-monospace, Menlo, monospace; pointer-events: none; white-space: pre; }
 #where.hidden { display: none; }
 
 /* The execution marker: over a gunner she could swoop on, a turning red diamond, and the key under it. */

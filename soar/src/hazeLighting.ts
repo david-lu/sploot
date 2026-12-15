@@ -59,7 +59,8 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
     // A surface dissolves into the actual sky at the draw limit. Match
     // the open-sky column there, including its complete bank crossing.
     vec3 span = hazeSpan(metres);
-    float air = hazeDepth(span, metres, hazeBeta) * (1.0 - fade);
+    float heightScale = hazeHeightScale(ccViewInv[3].y, ray.y * metres);
+    float air = hazeDepth(span, metres, hazeBeta, heightScale) * (1.0 - fade);
     float end = mix(min(metres, hazeFar), hazeFar, fade);
     vec2 mist = cloudHazePath(ccViewInv[3].xyz, ray, end);
     float depth = air + mist.x;
@@ -71,7 +72,7 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
     // depth already controls how much of this reaches the viewer.
     vec3 skyLight = skyCol * light;
     vec3 base = world ? mix(vec3(dot(skyLight, hazeLuma)), skyLight, skyHazeMix) : skyLight;
-    vec3 airColour = hazeTint(span, base, light);
+    vec3 airColour = hazeTint(span, base, light, ccViewInv[3].y + ray.y * metres);
     vec3 source = mix(airColour, bankTint() * light, mist.x / depth);
 
     // Transmission acts on the complete surface, including its specular

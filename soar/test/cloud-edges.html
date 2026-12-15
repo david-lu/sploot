@@ -260,6 +260,25 @@
     close.blur = 0.5;
     picture.setHazeProfile(profile);
     const soft = samplePaint(0);
+    // At one half-height, 75% opacity becomes 50% (the square root of
+    // 25% transmission). Tint and blur should also halve on both surfaces.
+    profile.range = 300;
+    far.opacity = 0.75;
+    picture.setHazeProfile(profile);
+    picture.clouds.haze.setHeight({ hazeHeightDropOff: true, hazeHalfHeight: camera.position.y });
+    const faded = samplePaint(0);
+    picture.clouds.haze.setHeight(CLEAR);
+    far.opacity = 0.5;
+    far.tint.amount = 0.5;
+    close.blur = far.blur = 0.25;
+    picture.setHazeProfile(profile);
+    const reduced = samplePaint(0);
+    // Near the horizon, compare both flat colours and the blurred edges.
+    // The vertical blur samples slightly different densities on either side.
+    const row = 40 * 128 * 4;
+    const error = faded.subarray(row, row + 128 * 4).reduce((sum, v, i) => sum + Math.abs(v - reduced[row + i]), 0);
+    const dropOK = error / (128 * 3) < 1 && gl.getError() === gl.NO_ERROR;
+    output.textContent += `height drop off on haze curve and blur  ${dropOK ? 'PASS' : 'FAIL'}\n`;
     picture.setHazeProfile(null);
     const off = samplePaint(0);
     const edge = pixels => {
@@ -988,6 +1007,7 @@
     picture.tone.punch = preset.punch;
     picture.tone.setGrade(preset.gradeBright, preset.gradeContrast, preset.gradeSat, preset.gradeTint, preset.gradeTintAmount);
     picture.setHazeProfile(preset.hazeProfile);
+    picture.clouds.haze.setHeight(preset);
     picture.setCloudHaze(preset);
     picture.clouds.setShadowHaze(preset.hazeShadows);
     picture.clouds.setLook({ density: preset.cloudDensity });

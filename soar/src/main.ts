@@ -12,7 +12,7 @@ import nessaUrl from '../../monet/public/characters/nessa-glider.glb?url';
 import animationsUrl from '../../monet/public/animations/iglesias.glb?url';
 import { Character } from './character';
 import { loadCharcoal } from './charcoal';
-import { type Controls, Flyer, LAND_FROM, LAND_LOOK, LANDING_TIME, REACH } from './flight';
+import { ATTACKS, type Controls, Flyer, LAND_FROM, LAND_LOOK, LANDING_TIME, PHYSICS_STEP as STEP, REACH } from './flight';
 import { connectedPads, Gamepads, heldControls } from './input';
 import { HAZE, SKY, WorldView } from './scene';
 import { CHAIN_RANGE, EXECUTE_CHEST, EXECUTE_HIT_RADIUS, Gunners, HIT_RADIUS, type Gunner } from './npcs';
@@ -357,6 +357,33 @@ effects.drawAfterClouds(SEE_THROUGH_LAYER, picture.wisps.uniforms);
 
 const nessa = new Character();
 scene.add(nessa.root, nessa.wings);
+// Session-only diagnostic. Nothing is added to the scene until enabled.
+let showLanding = false;
+let landingMarker: THREE.Group | undefined;
+function markLanding() {
+  const target = flyer.landingMarker;
+  if (!showLanding || !target) {
+    if (landingMarker) landingMarker.visible = false;
+    return;
+  }
+  if (!landingMarker) {
+    landingMarker = new THREE.Group();
+    landingMarker.name = 'Landing marker';
+    // Draw over the pilot too. From the chase camera her head often
+    // obscures the exact spot we want to inspect.
+    const ink = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.03, 3, 1.2),
+      side: THREE.DoubleSide, transparent: true, depthTest: false, depthWrite: false });
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.8, 1, 48), ink);
+    ring.rotation.x = -Math.PI / 2;
+    const pin = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0, 0.95, 12), ink);
+    pin.position.y = 0.51;
+    landingMarker.add(ring, pin);
+    scene.add(landingMarker);
+  }
+  landingMarker.visible = true;
+  landingMarker.position.set(target[0], target[1] + 0.04, target[2]);
+  landingMarker.scale.setScalar(Math.max(0.5, camera.position.distanceTo(landingMarker.position) * 0.032));
+}
 // (Her own shadow: in place of the dark spot she had under her.)
 picture.playerShadow([nessa.root, nessa.wings]);
 nessa.load(nessaUrl, animationsUrl, `${import.meta.env.BASE_URL}animations/leap.glb`, `${import.meta.env.BASE_URL}animations/ual1.glb`, `${import.meta.env.BASE_URL}animations/moves.glb`).then(() => {
@@ -733,7 +760,8 @@ const SKY_KNOBS: Record<Exclude<keyof Look, 'hazeProfile'>, string> = {
   localShadowFade: 'Local → sky distance', localShadowOpacity: 'Local shadow opacity',
   matchShadowsToSky: 'Blend with sky', skyShadowDarkenFactor: 'Sky shadow darken factor',
   lightSkyBlend: 'Light sky blend', shadowByHeight: 'World height gradient',
-  haze: 'Haze', hazeShadows: 'Haze in shadows', glare: 'Sun glare',
+  haze: 'Haze', hazeShadows: 'Haze in shadows', hazeHeightDropOff: 'Volumetric height drop off',
+  hazeHalfHeight: 'Drop-off height', glare: 'Sun glare',
   glareBloom: 'Glare bloom', glareWash: 'Glare wash-out', glareGhosts: 'Lens ghosts',
   cloudTextureStrength: 'Texture strength', cloudTextureSize: 'Texture size',
   cloudWatercolour: 'Watercolour', cloudEdgeWash: 'Edge wash', cloudBleed: 'Bleed width', cloudFoldWash: 'Fold wash',
@@ -834,6 +862,7 @@ function applyOptions() {
   // The clouds (cloudvol.ts) and the haze: at 100%, about half of what's 45 km off gone into it.
   picture.clouds.setLook({ density: options.cloudDensity });
   picture.clouds.setHaze(HAZE_BETA * options.haze, options.draw);
+  picture.clouds.haze.setHeight(options);
   picture.setHazeProfile(options.hazeProfile);
   picture.setCloudHaze(options);
   picture.clouds.shadowLight = sun;
@@ -895,7 +924,7 @@ let mouseLook: HTMLInputElement;
 
   const display = panel.section('Display', false);
   overlay(display, 'help', 'Instructions', 'Show controls for the current movement mode.');
-  overlay(display, 'hud', 'Flight readout', 'Show altitude, speed, glide and health.');
+  overlay(display, 'hud', 'Flight readout', 'Show altitude, speed, glide, health and stamina.');
   panel.number(display, { label: SKY_KNOBS.wispDraw, tip: 'How far away wisps and flow tubes are drawn (m). They fade over the last third of this distance.', value: options.wispDraw, min: 300, max: 8000, step: 50, reset: 2500, format: (v) => `${Math.round(v)} m`, set: (v) => { options.wispDraw = v; applyOptions(); } });
   panel.toggle(display, { label: SKY_KNOBS.arrows, tip: 'Show the full width of each updraft. Blue marks the edge, cyan 14 m/s, yellow 40 m/s and red 100 m/s or more. Moving bands show the flow direction.', value: options.arrows, set: (v) => { options.arrows = v; applyOptions(); } });
 
@@ -915,6 +944,7 @@ let mouseLook: HTMLInputElement;
   panel.toggle(debug, { label: 'Noclip', tip: 'Move through the world without gravity or collisions. Switch off to resume here.', value: flyer.noclip, set: setNoclip });
   overlay(debug, 'fps', 'Frame rate', 'Show frame rate, frame times and pixel ratio.');
   overlay(debug, 'anim', 'Animation state', 'Show the current animation blend.');
+  panel.toggle(debug, { label: 'Landing marker', tip: 'While braking, show where Nessa will touch down if you keep holding the brake.', value: showLanding, set: (on) => { showLanding = on; markLanding(); } });
   overlay(debug, 'where', 'Position readout', 'Show player and camera coordinates.');
   panel.button(debug, { label: 'Copy position', tip: 'Copy player and camera state as JSON for soar.goTo().', click: () => void copyWhere() });
 
@@ -937,7 +967,7 @@ let mouseLook: HTMLInputElement;
   });
   panel.percentSlider(picture, {
     label: SKY_KNOBS.brushwork, value: options.brushwork,
-    tip: 'Strength of the nearby plaster texture and the brush marks on the sky, whale, cast shadow edges and transitions between cloud colours. Bounce texture controls the reflected light separately.',
+    tip: 'Strength of the brush marks on Nessa’s hair, nearby plaster, rooftop equipment, the sky, the whale, cast shadow edges and transitions between cloud colours. Bounce texture controls the reflected light separately.',
     set: (v) => { options.brushwork = v; applyOptions(); },
   });
   panel.number(picture, { label: SKY_KNOBS.paintFilter, tip: 'The finished picture repainted in flat touches of colour with their edges kept (a Kuwahara filter): how broad the touches are, in pixels. Fine detail far off, a tower’s hundred windows, goes to brushwork (0: off, and it costs nothing)', value: options.paintFilter, min: 0, max: 8, step: 0.5, reset: 2.5, format: (v) => `${v.toFixed(1)} px`, set: (v) => { options.paintFilter = v; applyOptions(); } });
@@ -1229,7 +1259,7 @@ const CAMERA_LEVELS = 2.5;
 /** How long (s) after she takes off the flight camera takes to come up to its full turning rate. */
 const CAMERA_SETTLES = 1.2;
 const chase = new ChaseCamera();
-const eased = { q: new THREE.Quaternion(), hers: false, since: 0, settle: 0, roll: 0, dist: 5, lift: 0.55, follow: 20, aimY: 0, init: false };
+const eased = { q: new THREE.Quaternion(), hers: false, since: 0, settle: 0, roll: 0, kick: 0, kickSide: 0, dist: 5, lift: 0.55, follow: 20, aimY: 0, init: false };
 function placeCamera(dt: number) {
   const flying = flyer.mode === 'flying';
   // Coming round from a tumble, it follows her gently at first and catches up
@@ -1243,6 +1273,13 @@ function placeCamera(dt: number) {
   eased.lift += ((flying ? 0.6 : 0.55 - CROUCH_DROP * flyer.crouch) - eased.lift) * k(3);
   eased.follow += ((flying ? 12 : 20) - eased.follow) * k(3);
   eased.dist += ((flying ? 4.2 : 4.5) * cam.zoom - eased.dist) * k(2);
+  // Frame the kick without changing the steering frame or the comfort camera.
+  const kick = flyer.flyby ? THREE.MathUtils.smoothstep(flyer.flyby.t, -0.5, -0.14)
+    * (1 - THREE.MathUtils.smoothstep(flyer.flyby.t, 0.06, 0.33)) : 0;
+  if (flying && cam.mode === 'path') {
+    eased.kick += (kick - eased.kick) * k(10);
+    eased.kickSide += (kick * (flyer.flyby?.side ?? 0) - eased.kickSide) * k(10);
+  } else eased.kick = eased.kickSide = 0;
   let target: THREE.Vector3, look: THREE.Vector3;
   if (flying) {
     // With camera steering, centre the resting view on her actual glide.
@@ -1272,9 +1309,10 @@ function placeCamera(dt: number) {
       // roll comes in from the turn, and none from her rolling or spinning about her own length: that shows
       // on her, not on the world). Then it's levelled toward the horizon, gently, and only as far as there is
       // a horizon to level to: looking straight up or down it keeps whatever up it has.
+      // Keep the view on her flight path through the sideways push.
       const v = new THREE.Vector3(...flyer.vel);
       // (The way she's going; slow, where that's hardly a direction, the way she's pointing, one easing into the other.)
-      const speed = v.length(), sure = Math.max(0, Math.min(1, (speed - 3) / 9));
+      const speed = v.length(), sure = flyer.flyby && flyer.executing ? 0 : Math.max(0, Math.min(1, (speed - 3) / 9));
       const way = new THREE.Vector3(...flyer.bodyForward).multiplyScalar(1 - sure).addScaledVector(v, sure / Math.max(speed, 1e-3)).normalize();
       const looks = new THREE.Vector3(0, 0, -1).applyQuaternion(eased.q);
       const swung = new THREE.Quaternion().setFromUnitVectors(looks, way).multiply(eased.q);
@@ -1293,11 +1331,12 @@ function placeCamera(dt: number) {
     // the view from the eye once its position has been resolved.
     const q = eased.q.clone();
     if (!flightLook.steering) q.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -flightLook.right));
-    const pitch = above + (flightLook.steering ? 0 : flightLook.down);
+    const pitch = above + (flightLook.steering ? 0 : flightLook.down) + 0.18 * eased.kick;
     q.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -pitch));
     look = new THREE.Vector3(0, 0, -1).applyQuaternion(q);
     camera.up.set(0, 1, 0).applyQuaternion(q);
-    target = new THREE.Vector3(at[0], at[1], at[2]).addScaledVector(new THREE.Vector3(0, 1, 0).applyQuaternion(eased.q), eased.lift);
+    target = new THREE.Vector3(at[0], at[1], at[2]).addScaledVector(new THREE.Vector3(0, 1, 0).applyQuaternion(eased.q), eased.lift - 0.4 * eased.kick);
+    if (eased.kickSide) target.addScaledVector(new THREE.Vector3(-1, 0, 0).applyQuaternion(eased.q), 0.4 * eased.kickSide);
     // (A little of her bank in the picture, on top: not part of the frame she's flown by.)
     eased.roll += ((cam.mode === 'path' ? flyer.bank * 0.3 : 0) - eased.roll) * k(3);
   } else {
@@ -1315,7 +1354,7 @@ function placeCamera(dt: number) {
     look = new THREE.Vector3(Math.sin(yaw) * Math.cos(pitch), -Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch));
     target = new THREE.Vector3(at[0], at[1] + eased.lift, at[2]);
   }
-  const want = target.clone().addScaledVector(look, -eased.dist);
+  const want = target.clone().addScaledVector(look, -eased.dist * (1 - 0.25 * eased.kick));
   if (!eased.init) { chase.reset(want); eased.aimY = target.y; eased.init = true; }
   // Close behind, tracked tightly; the follow lags only a little at speed.
   // (In the air it keeps up with her all the same: only where it looks from eases. On the ground she isn't going anywhere.)
@@ -1354,8 +1393,7 @@ function placeCamera(dt: number) {
 
 // --- HUD ---
 const $ = (id: string) => document.getElementById(id)!;
-// (Her health, and the red at the edges of the picture when a bolt finds her.)
-const healthBar = document.querySelector('#health u') as HTMLElement, hurtEl = $('hurt');
+const healthBar = $('health'), staminaBar = $('stamina'), hurtEl = $('hurt');
 let hurtFlash = 0;
 const hud = { alt: $('alt'), spd: $('spd'), vs: $('vs'), glide: $('glide'), plat: $('plat'), state: $('state') };
 const help = $('help');
@@ -1446,14 +1484,22 @@ let hudClock = 1;
 function setReadout(el: HTMLElement, value: string) {
   if (el.textContent !== value) el.textContent = value;
 }
+function setMeter(el: HTMLElement, value: number, low: boolean) {
+  const percent = String(Math.round(100 * value));
+  if (el.getAttribute('aria-valuenow') !== percent) {
+    el.setAttribute('aria-valuenow', percent);
+    el.querySelector('u')!.style.width = percent + '%';
+  }
+  el.parentElement!.classList.toggle('low', low);
+}
 function hudNumbers(v: readonly number[], hs: number) {
   setReadout(hud.alt, Math.max(0, flyer.pos[1] - 1).toFixed(0));
   setReadout(hud.spd, (Math.hypot(v[0], v[1], v[2]) * 3.6).toFixed(0));
   setReadout(hud.vs, (v[1] >= 0 ? '+' : '') + v[1].toFixed(1));
   setReadout(hud.glide, flyer.mode === 'flying' && v[1] < -0.5 ? `${(hs / -v[1]).toFixed(1)} : 1` : flyer.mode === 'flying' ? 'climbing' : '–');
   if (platformCount) setReadout(hud.plat, `${flyer.landed.size} / ${platformCount}`);
-  healthBar.style.width = `${Math.round(flyer.health * 100)}%`;
-  healthBar.parentElement!.parentElement!.classList.toggle('low', flyer.health < 0.4);
+  setMeter(healthBar, flyer.health, flyer.health < 0.4);
+  setMeter(staminaBar, flyer.stamina, !flyer.canSprint || !flyer.canAffordExecution);
   if (options.where) setReadout(whereEl, whereText());
   if (options.help) updateHelp();
   setReadout(hud.state, stateText());
@@ -1462,6 +1508,7 @@ function stateText() {
   if (flyer.noclip) return 'Noclip';
   if (flyer.climb) return 'Climbing';
   if (flyer.mode === 'ground') {
+    if (!flyer.canSprint) return 'Catching breath';
     if (flyer.crouch > 0.5) return 'Sneaking';
     if (flyer.riding) return 'On the sky whale';
     return walkToggled && !padHints && !keys.has('ShiftLeft') && !keys.has('ShiftRight') ? 'Walking' : 'On foot';
@@ -1471,7 +1518,7 @@ function stateText() {
   if (flyer.landingWarning && flyer.landIn < 2 && flyer.landHeight < LAND_FROM && flyer.vel[1] < 0) {
     return LAND_WARNINGS[flyer.landingWarning];
   }
-  if (flyer.landAssist > 0.05) return landingText();
+  if (flyer.landAssist > 0.05 && flyer.touchdown) return landingText();
   if (flyer.airBrake > 0.3) return 'Air brake';
   if (flyer.updraft && flyer.lift > 2) return `${UPDRAFT_NAMES[flyer.updraft.kind]}  +${flyer.lift.toFixed(0)} m/s`;
   if (flyer.updraft) return `Drawn into a ${UPDRAFT_NAMES[flyer.updraft.kind].toLowerCase()}…`;
@@ -1481,14 +1528,15 @@ function stateText() {
   return 'Wingsuit';
 }
 const LAND_WARNINGS = {
-  speed: 'Too fast — brake', descent: 'Too steep — flare', tilt: 'Level out',
-  alignment: 'Line up with your flight path', clearance: 'No room to land',
+  speed: 'Too fast — brake', descent: 'Dropping too fast — flare', clearance: 'No room to land',
 };
 /** The auto-lander at work: how far she's still to come down, and close in, how she'll land. */
-const LANDS_AS = { soft: 'three-point', run: 'run it out', roll: 'roll', fourpoint: 'hands down', crash: 'crash landing!' } as const;
+const LANDS_AS = { soft: 'three-point', run: 'run it out', brace: 'two-foot catch', fourpoint: 'hands down', crash: 'crash landing!' } as const;
+const ROLLS = { shoulder: 'shoulder roll', dive: 'dive roll', tuck: 'tuck roll' } as const;
 function landingText() {
   const h = flyer.landHeight;
-  return h > 12 ? `Landing  ${Math.round(h)} m` : `Landing — ${LANDS_AS[flyer.landAs]}`;
+  const move = flyer.landAs === 'roll' ? ROLLS[flyer.rollStyle] : LANDS_AS[flyer.landAs];
+  return h > 12 ? `Landing  ${Math.round(h)} m` : `Landing — ${move}`;
 }
 function hudEvents(dt: number) {
   // (Lost below the clouds and put back: said, and not as a landing or a getting-up.)
@@ -1497,7 +1545,11 @@ function hudEvents(dt: number) {
     if (flyer.mode === 'crashed') banner(flyer.message);
     if (lastMode === 'crashed' && flyer.mode === 'flying') banner('Came round — flying again', 1.5);
     if (lastMode === 'crashed' && flyer.mode === 'ground') banner('Back on her feet', 1.5);
-    if (flyer.mode === 'ground' && (lastMode === 'flying' || (lastMode === 'air' && flyer.landing === 'fourpoint'))) banner({ roll: 'Landed — shoulder roll', fourpoint: 'Landed — four-point', run: 'Landed — ran it out', soft: 'Landed — three-point', getup: 'Back on her feet' }[flyer.landing]);
+    if (flyer.mode === 'ground' && (lastMode === 'flying' || (lastMode === 'air' && flyer.busy))) {
+      const move = flyer.landing === 'roll' ? ROLLS[flyer.rollStyle]
+        : { fourpoint: 'four-point', run: 'ran it out', soft: 'three-point', brace: 'two-foot catch', getup: 'back on her feet' }[flyer.landing];
+      banner(`Landed — ${move}`);
+    }
     if (flyer.justLanded) {
       banner(`Platform ${flyer.landed.size} of ${platformCount} — checkpoint`, 2.5);
       flyer.justLanded = null;
@@ -1524,7 +1576,9 @@ document.body.appendChild(markerEl);
 const markAt = new THREE.Vector3();
 function markExecutable() {
   // (Flying: one ahead of her. Just after a kill: the next, any way round, near enough to leap at.)
-  execTarget = flyer.canChain ? gunners.executable(flyer.pos, flyer.vel, CHAIN_RANGE, -2) : flyer.mode === 'flying' && !flyer.execution ? gunners.executable(flyer.pos, flyer.vel) : null;
+  execTarget = !flyer.canExecute ? null : flyer.canChain
+    ? gunners.executable(flyer.pos, flyer.vel, CHAIN_RANGE, -2)
+    : gunners.executable(flyer.pos, flyer.vel);
   const g = execTarget;
   if (g) {
     // (Over its chest, where it is on the screen; not when it's behind the camera.)
@@ -1598,7 +1652,7 @@ const NEAR_MISS = 8;
 const whizzed = new WeakSet<object>();
 const onScreen = new THREE.Frustum(), viewMatrix = new THREE.Matrix4();
 function nearMisses() {
-  const hitRadius = flyer.execution ? EXECUTE_HIT_RADIUS : HIT_RADIUS;
+  const hitRadius = flyer.executing ? EXECUTE_HIT_RADIUS : HIT_RADIUS;
   const p = flyer.pos, right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
   camera.updateMatrixWorld();
   onScreen.setFromProjectionMatrix(viewMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
@@ -1642,7 +1696,6 @@ function collisions() {
 }
 
 // --- The loop ---
-const STEP = 1 / 120;
 const timeScale = { value: 1 };
 let clock = 0, acc = 0, last: number | undefined = performance.now();
 /** The frame rate readout: over each half second, the frames a second, their mean time and the slowest, and the pixel ratio. */
@@ -1681,7 +1734,7 @@ function frame(now: number) {
   acc += dt;
   while (acc >= STEP) {
     const c = controls(held);
-    if (flyer.mode === 'flying' && !flyer.execution) flightLook.steer(c, flyer);
+    if (flyer.mode === 'flying' && !flyer.executing) flightLook.steer(c, flyer);
     if (interactPressed && roofProps) {
       const hp = flyer.health;
       if (roofProps.sites.open(flyer, clock)) {
@@ -1698,7 +1751,7 @@ function frame(now: number) {
     // another marked: F leaps at that one too, a chain.
     if (c.melee && execTarget) {
       const airborneChain = flyer.canChain && flyer.mode === 'air';
-      if (flyer.execute(execTarget.pos, execTarget.yaw)) {
+      if (flyer.execute(execTarget.pos, execTarget.yaw, !!execTarget.jet)) {
         gunners.pin(execTarget); executing = execTarget; execTarget = null; c.melee = false;
         if (airborneChain && !flyer.execution?.plant) chainJump();
       }
@@ -1709,13 +1762,14 @@ function frame(now: number) {
     const travel = approach?.travel ?? 0;
     whale.floor.time = clock - acc + STEP;
     flyer.step(c, STEP, gunnerBodies.ragdolls);
+    if (flyer.flyby && flyer.flyby.previous < -0.14 && flyer.flyby.t >= -0.14) sound.play('swing', 1, { rate: 0.84 });
     // Throw dust once as the rear boot pushes off, only if she really moved.
     if (approach && approach.gap >= 1 && travel < 0.16 && approach.travel >= 0.16) {
       const [x, y, z] = flyer.prevPos;
       effects.lungeDust([x, y - flyer.hip + 0.035, z], flyer.vel);
     }
     // (Cut short, knocked out of the sky on the way: the gunner's let go.)
-    if (executing && !flyer.execution) { if (executing.down === 0) gunners.unpin(executing); executing = null; }
+    if (executing && !flyer.executing) { if (executing.down === 0) gunners.unpin(executing); executing = null; }
     // (What her ragdoll hit in that step, heard after the steps: see collisions.)
     if (flyer.ragdoll) for (const hit of flyer.ragdoll.impacts) heardHits.push(hit.loss);
     // (The gunners on the rooftops: aiming, firing, and a bolt finding her.)
@@ -1754,22 +1808,35 @@ function frame(now: number) {
       if (far < 500) sound.play('shot', Math.min(1, 60 / Math.max(1, far)), { far: far / 400 });
     }
     // (Her own blows, on any gunner in reach.)
-    // (An execution's finisher kills it outright: sparks off it, the blow heard hard, and a moment of slow motion.)
+    // Only rooftop finishers stop the clock.
     if (flyer.strike && executing) {
-      const power = flyer.strike.dropkick;
+      const power = flyer.flyby?.power ?? flyer.strike.dropkick;
       gunners.kill(executing, flyer.pos, power, flyer.strike.blow);
       if (flyer.chainCount >= 2) banner(`Chain ×${flyer.chainCount}`, 1.2);
       const g = executing.pos, d = flyer.strike.dir;
-      effects.hit([g[0] - d[0] * 0.3, g[1] + 1.3, g[2] - d[2] * 0.3], [d[0], 0.4, d[2]], 1.4 + 0.8 * power);
-      sound.play('hit', 1); sound.play('slam', 0.7 + 0.3 * power, { delay: 0.05 });
-      shake.boom = Math.max(shake.boom, 0.45 + 0.15 * power);
-      hitStop = hitStopLength = HIT_STOP;
+      if (flyer.flyby) {
+        const { forward, up, left } = flyer.flyby;
+        const at: Vec3 = [g[0], g[1] + EXECUTE_CHEST + 0.12, g[2]];
+        for (let i = 0; i < 3; i++) at[i] -= 0.22 * d[i] + 0.36 * forward[i];
+        effects.kick(at, d, left, up);
+        sound.play('hit', 1); sound.play('slam', 1, { rate: 0.79, delay: 0.025 });
+        shake.boom = Math.max(shake.boom, 0.82);
+      } else {
+        effects.hit([g[0] - d[0] * 0.3, g[1] + 1.3, g[2] - d[2] * 0.3], [d[0], 0.4, d[2]], 1.4 + 0.8 * power);
+        sound.play('hit', 1); sound.play('slam', 0.7 + 0.3 * power, { delay: 0.05 });
+        shake.boom = Math.max(shake.boom, 0.45 + 0.15 * power);
+        hitStop = hitStopLength = HIT_STOP;
+      }
     } else if (flyer.strike) {
       const { at, dir, target, blow, reach = REACH } = flyer.strike;
       const hit = gunners.hit(at, dir, reach, target, blow);
       if (hit) {
-        const [x, , z] = hit.pos, hard = hit.down ? 1.2 : blow === 'punch' ? 0.65 : 0.9;
-        effects.hit([x - dir[0] * 0.3, at[1], z - dir[2] * 0.3], [dir[0], 0.25, dir[2]], hard);
+        const clip = flyer.attack && !flyer.attack.advancing ? ATTACKS[flyer.attack.move].clip : null;
+        const standingPunch = clip === 'punch1' || clip === 'punch2';
+        const hard = hit.down ? 1.2 : standingPunch ? 1 : blow === 'punch' ? 0.65 : 0.9;
+        // At the height of the standing fist the robot's waist sits behind its chest plate.
+        const [x, , z] = hit.pos, inset = standingPunch ? 0.16 : 0.3;
+        effects.hit([x - dir[0] * inset, at[1], z - dir[2] * inset], [dir[0], 0.25, dir[2]], hard);
         sound.play('hit', Math.min(1, hard + 0.2));
         if (hit.down) sound.play('slam', 0.55, { delay: 0.04 });
         shake.boom = Math.max(shake.boom, 0.32 * hard);
@@ -1779,7 +1846,7 @@ function frame(now: number) {
     // (A bolt that's gone past her close without finding her: the whiz of it going by.)
     if (flyer.mode !== 'crashed') nearMisses();
     // And they're solid: on her feet she's stopped by one (walked round, not through); flying into one knocks her down.
-    if (flyer.mode !== 'crashed' && !flyer.execution && !flyer.climb) {
+    if (flyer.mode !== 'crashed' && !flyer.executing && !flyer.climb) {
       const inWay = gunners.touching(flyer.pos, 0.35, flyer.pos[1] - flyer.hip, flyer.height);
       if (inWay && flyer.mode === 'flying') flyer.knock('Flew into a gunner');
       else if (inWay) { flyer.pos[0] += inWay.push[0]; flyer.pos[2] += inWay.push[1]; }
@@ -1793,7 +1860,7 @@ function frame(now: number) {
   nessa.update(flyer, dt);
   view.update(dt, camera.position);
   if (hurtFlash > 0) { hurtFlash = Math.max(0, hurtFlash - dt * 2.2); hurtEl.style.opacity = String(hurtFlash * hurtFlash); }
-  const soldiers = gunnerBodies.update(gunners, camera.position, dt, a);
+  const soldiers = gunnerBodies.update(gunners, camera.position, dt, a, effects);
   gunnersView.update(soldiers);
   // (The effects' colours as they're to come out on the screen, at the exposure there is: a mid grey solved back through the tone curve.)
   const unit = picture.screenColour(MID_GREY, midGreyScene).g / MID_GREY.g;
@@ -1804,7 +1871,6 @@ function frame(now: number) {
   view.markLanded(flyer.landed);
   updateStreaks();
   const rp = flyer.renderPos;
-  // (The camera keeps real time, so it still follows in slow motion.)
   placeCamera(dt / Math.max(timeScale.value, 1e-3));
   whale.update(Math.max(0, clock - STEP));
   if (roofsReady && roofProps?.update(camera.position, Math.min(ROOF_REACH, options.draw), clock)) {
@@ -1815,6 +1881,7 @@ function frame(now: number) {
   picture.playerAt(rp[0], rp[1], rp[2], options.shadows && options.shadowStrength > 0, movingShadows);
   updateLoot();
   updateHud(dt);
+  markLanding();
   markExecutable();
   // (Who's after her: the detection ring round the middle of the picture. Not while she's down, or the HUD's off.)
   threat.update(gunners, camera, renderer.domElement, dt / Math.max(timeScale.value, 1e-3), flyer.mode !== 'crashed');

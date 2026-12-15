@@ -282,6 +282,20 @@ export class Effects {
     }
   }
 
+  /** A brief radial burst across the flight path where her heel connects. */
+  kick(at: Vec3, dir: Vec3, left: Vec3, up: Vec3) {
+    this.hit(at, dir, 2);
+    for (let i = 0; i < 20; i++) {
+      const angle = (i + rnd(-0.28, 0.28)) * Math.PI / 10;
+      const speed = i % 2 ? rnd(7, 12) : rnd(14, 20);
+      const x = speed * Math.cos(angle), y = speed * Math.sin(angle);
+      const v: Vec3 = [0, 0, 0];
+      for (let j = 0; j < 3; j++) v[j] = x * left[j] + y * up[j];
+      this.glow.add({ p: [...at], v, age: 0, life: rnd(0.11, 0.18), s0: rnd(0.028, 0.047), s1: 0.006,
+        c0: [5, 3.5, 1.7], c1: [3.4, 0.68, 0.07], a0: 1, a1: 0, drag: 6, lift: 0, streak: 0.042 });
+    }
+  }
+
   /** A missile going off (`size` 1: the usual blast, out to about eight metres). */
   explosion(at: Vec3, size = 1) {
     const s = size;
@@ -301,6 +315,20 @@ export class Effects {
       const d = around([0, 1, 0], 0.8), sp = rnd(1.5, 4.5) * s;
       this.smoke.add({ p: [at[0] + d[0] * 0.5, at[1] + d[1] * 0.5, at[2] + d[2] * 0.5], v: scaled(d, sp), age: 0, life: rnd(2.2, 3.5), s0: rnd(0.7, 1.1) * s, s1: rnd(2.4, 3.6) * s, c0: [0.07, 0.065, 0.06], c1: [0.38, 0.37, 0.36], a0: 0.7, a1: 0, drag: 1.8, lift: 1.0, streak: 0 });
     }
+  }
+
+  /** Blue-white exhaust at the moving nozzle and a short fading wake.
+   * Place the core at the end of this frame's particle step even at low fps. */
+  jet(at: Vec3, velocity: Vec3, dt: number) {
+    const [x, y, z] = velocity;
+    const flow: Vec3 = [-0.55 * x, -26 - 0.25 * y, -0.55 * z];
+    const v = scaled(flow, rnd(0.86, 1.12));
+    const p: Vec3 = [at[0] - v[0] * dt, at[1] - v[1] * dt, at[2] - v[2] * dt];
+    this.glow.add({ p, v, age: 0, life: dt * 1.5, s0: 0.26, s1: 0.15,
+      c0: [2, 6, 7], c1: [0.08, 1.6, 4], a0: 1, a1: 0.7, drag: 0, lift: 0, streak: -0.029 });
+    this.smoke.add({ p: [...at], v: scaled(flow, 0.47), age: 0, life: rnd(0.18, 0.32),
+      s0: 0.13, s1: 0.42, c0: [0.15, 0.65, 0.83], c1: [0.29, 0.43, 0.52],
+      a0: Math.min(0.55, dt * 19), a1: 0, drag: 6, lift: 1, streak: 0.024 });
   }
 
   /** A missile in flight: the flame at its tail, and a puff of smoke every so far it goes. */

@@ -65,7 +65,8 @@ export function gardenShade(capacity: number, reach: number) {
         float contact = 1. - smoothstep(0.08, 0.57, length(p) * (1. + broken));
         float wash = 1. - smoothstep(0.14, 0.64, length(pull) * (1. - broken));
         float beam = castStrength * smoothstep(0., 0.25, shadowSun.y);
-        float shade = (0.38 * contact + 0.22 * wash * beam) * vLight.z;
+        // Several roots can multiply the same patch of shaded moss.
+        float shade = (0.22 * contact + 0.13 * wash * beam) * vLight.z;
         gl_FragColor = vec4(1. - shade * vec3(1., 0.85, 0.51), 1.);
       }`,
   });

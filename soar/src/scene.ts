@@ -336,8 +336,8 @@ const UPDRAFT_VISIBILITY = /* glsl */ `
     #ifdef AFTER_CLOUDS
       vec2 uv = gl_FragCoord.xy / uRes;
       if (here > sceneDistance(uv)) discard;
-      float air = hazeDepth(hazeSpan(here), here, hazeBeta);
       vec3 ray = (vWorld - cameraPosition) / max(here, 1e-5);
+      float air = hazeDepth(hazeSpan(here), here, hazeBeta, hazeHeightScale(cameraPosition.y, ray.y * here));
       float mist = cloudHazePath(cameraPosition, ray, here).x;
       a *= exp(-(air + mist)) * (1.0 - smoothstep(hazeFar * ${FADE_FROM.toFixed(3)}, hazeFar * ${FADE_TO.toFixed(3)}, here));
       a *= 1.0 - cloudFogAmount(cameraPosition, ray, here);

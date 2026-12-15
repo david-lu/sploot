@@ -130,13 +130,26 @@ function onLoop(out: THREE.Vector3, route: Route, t: number, along = 0, side = 0
   return out.set(x + r * Math.sin(a), y + 0.15 * radius * Math.sin(2 * a + phase) + up, z + r * Math.cos(a));
 }
 
+// Ease into short surges and glides. The same clock drives the whole school
+// and its visibility bounds, even after a long spell offscreen.
+function schoolTime(route: Route, t: number) {
+  return t + 0.24 * Math.sin(0.45 * t + route.start) + 0.08 * Math.sin(0.78 * t + route.phase);
+}
+
 function swim(out: THREE.Vector3, route: Route, f: Fish, t: number) {
   const beat = t * (0.85 + 0.2 * f.size) + f.phase;
-  const along = f.along * route.scale + 0.85 * Math.sin(beat * 0.6);
-  const wave = 1.5 * t + 0.14 * along + route.phase;
-  const side = f.side * route.spread + SWAY * Math.sin(wave) + DRIFT * Math.sin(beat);
-  const up = f.up * route.scale + SWAY * Math.sin(0.78 * wave + route.phase) + DRIFT * Math.cos(1.3 * beat);
-  return onLoop(out, route, t, along, side, up);
+  const glide = Math.sin(beat * 0.6);
+  const along = f.along * route.scale + 0.85 * glide;
+  // A slower meander changes the timing of each turn and rise. Fish on
+  // different sides follow a little out of step, within the same clearance.
+  const meander = Math.sin(0.53 * t + 0.055 * along + route.start);
+  const wave = 1.5 * t + 0.14 * along + route.phase + 0.12 * glide;
+  const turn = Math.sin(wave + 0.55 * meander + 0.06 * f.up);
+  const rise = Math.sin(0.78 * wave + route.phase - 0.65 * meander + 0.06 * f.side);
+  const side = f.side * route.spread + SWAY * (0.7 * turn + 0.3 * meander) + DRIFT * Math.sin(beat);
+  const up = f.up * route.scale + SWAY * rise + DRIFT * Math.cos(1.3 * beat);
+  onLoop(out, route, t, along, side, up);
+  return turn;
 }
 
 const offset = new THREE.Vector3(), relative = new THREE.Vector3();
@@ -227,7 +240,6 @@ export class SkyFish extends THREE.Group {
   // Cover the curve with up to three spheres. Use one distance for the entire
   // school so the fade stays continuous as its ends enter and leave the frame.
   private visibleDistance(route: Route, t: number, eye: THREE.Vector3) {
-    if (eye.distanceToSquared(route) > reach(route.radius, route.extent) ** 2) return Infinity;
     const sections = Math.ceil(route.scale);
     this.bounds.radius = route.extent;
     let nearest = Infinity, visible = false;
@@ -246,8 +258,11 @@ export class SkyFish extends THREE.Group {
     this.frustum.setFromProjectionMatrix(this.clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     let used = 0;
     for (const route of this.nearby) {
-      const distance = this.visibleDistance(route, t, camera.position);
+      if (camera.position.distanceToSquared(route) > reach(route.radius, route.extent) ** 2) continue;
+      const now = schoolTime(route, t);
+      const distance = this.visibleDistance(route, now, camera.position);
       if (distance >= RANGE) continue;
+      const next = schoolTime(route, t + 0.05);
       const mesh = this.batches[used] ?? this.batch();
       used++;
       mesh.visible = true;
@@ -256,12 +271,11 @@ export class SkyFish extends THREE.Group {
       const fade = 1 - THREE.MathUtils.smoothstep(distance, 200, RANGE);
       for (let i = 0; i < mesh.count; i++) {
         const f = this.fish[i];
-        swim(pos, route, f, t);
-        swim(velocity, route, f, t + 0.05).sub(pos).multiplyScalar(20);
+        const turn = swim(pos, route, f, now);
+        swim(velocity, route, f, next);
+        velocity.sub(pos).multiplyScalar(20);
         avoid(pos, velocity, hero, flight);
-        // +Z is the nose. Roll a little as each wave turns the school.
-        const wave = 1.5 * t + f.along * route.scale * 0.14 + route.phase;
-        const roll = 0.3 * Math.sin(wave) + 0.12 * Math.sin(t * 3 + f.phase);
+        const roll = 0.3 * turn + 0.12 * Math.sin(t * 3 + f.phase);
         writeFish(mesh.instanceMatrix.array, i, roll, f.size * fade);
       }
       uploadPrefix(mesh.instanceMatrix, mesh.count * 16);

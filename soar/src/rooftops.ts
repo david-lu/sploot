@@ -1,14 +1,10 @@
 /** The equipment stays with a building, even as its crew moves or falls. */
 import type { Flyer } from './flight';
 import type { Gunner, Gunners } from './npcs';
-import { random, type Block, type Solid, type Vec3 } from './world';
+import { outpost, perimeter, SIZE, type Bay, type PropKind } from './outpost';
+import type { Block, Solid, Vec3 } from './world';
 
-// Metres in the baked kit. Leave the open sides of the dish free to fly through.
-const SIZE = {
-  cargo: [10.5, 5.5, 5.2], generator: [3.2, 4.22, 2], relay: [2, 4.1, 2],
-  base: [3.5, 2.5, 3.5], chest: [1.9, 0.8, 1.2],
-} satisfies Record<string, Vec3>;
-export type PropKind = keyof typeof SIZE;
+export type { PropKind } from './outpost';
 export interface Prop { kind: PropKind; foot: Vec3; yaw: number; scale: number }
 export interface Roof {
   block: Block;
@@ -49,53 +45,165 @@ function layout(roof: Roof, solid?: Solid) {
   const starts = roof.starts = crew.map(g => g.roofStart);
   props.length = 0;
   const [x, y, z] = starts[0];
-  // Private sequence per building, independent of patrols and streaming order.
-  const rnd = random(Math.imul(Math.round(block.min[0] * 10), 73856093) ^ Math.round(block.min[2] * 10));
-  const turn = Math.floor(rnd() * 4), side = rnd() < 0.5 ? -1 : 1;
-  const occupied: { x: number; z: number; w: number; d: number }[] = [];
+  const { plan, turn, mirror } = outpost(block);
+  const span = Math.min(block.max[0] - block.min[0], block.max[2] - block.min[2]);
+  const spacing = Math.min(1, Math.max(0.8, (span - 0.8) / 36.8));
+  type Footprint = { x: number; z: number; w: number; d: number };
+  const occupied: Footprint[] = [];
+  const across = turn % 2 !== 0;
 
-  // Align the long edges to the building. Search along each side of the
-  // clearing, then try the narrower strips near the crew on a broken roof.
-  function place(kind: PropKind, start: number, distance: number, scale = 1, maxDrop = 0.6) {
-    const [width, , depth] = size(kind, scale);
-    for (const r of [distance, distance * 0.72, distance * 1.35, distance * 0.5]) {
-      for (let i = 0; i < 4; i++) {
-        const yaw = (start + side * i) * Math.PI / 2;
-        const sin = Math.round(Math.sin(yaw)), cos = Math.round(Math.cos(yaw));
-        const w = sin ? depth : width, d = sin ? width : depth;
-        for (const offset of [0, 0.5, -0.5, 1, -1]) {
-          const a = x - sin * r + cos * offset * r, b = z - cos * r - sin * offset * r;
-          if (starts.some(p => Math.abs(a - p[0]) < w / 2 + 2 && Math.abs(b - p[2]) < d / 2 + 2)) continue;
-          if (occupied.some(o => Math.abs(o.x - a) < (w + o.w) / 2 + 0.8 && Math.abs(o.z - b) < (d + o.d) / 2 + 0.8)) continue;
-          const top = support(block, solid, [a, y, b], w, d, maxDrop);
-          if (top === null) continue;
-          occupied.push({ x: a, z: b, w, d });
-          const prop: Prop = { kind, foot: [a, top, b], yaw, scale };
-          props.push(prop);
-          return prop;
-        }
+  // A break at the side of the yard needn't close the entrance. Test the
+  // approach separately, including a stride beyond the two gate returns.
+  if (span >= 26 && support(block, solid, [x, y, z], 9, 9, 0.05) !== null) {
+    occupied.push({ x, z, w: 9, d: 9 });
+  }
+  const angle = turn * Math.PI / 2, length = 15.5 * spacing;
+  const ax = x + Math.sin(angle) * length / 2, az = z + Math.cos(angle) * length / 2;
+  const entrance = support(block, solid, [ax, y, az], across ? length : 3.2, across ? 3.2 : length, 0.1) !== null;
+  if (entrance) occupied.push({
+    x: ax, z: az, w: across ? length : 6 * spacing, d: across ? 6 * spacing : length,
+  });
+
+  // Try one rigid transform for the whole bay. Offsets are in plan metres,
+  // so the short ends of a container and its loading aisle turn together.
+  function fit(bay: Bay, rotation = turn, options: { du?: number; dv?: number; scale?: number; drop?: number; origin?: Vec3 } = {}) {
+    const { du = 0, dv = 0, scale = spacing, drop = 0.6, origin = starts[0] } = options;
+    const angle = rotation * Math.PI / 2;
+    const sin = Math.round(Math.sin(angle)), cos = Math.round(Math.cos(angle));
+    const count = props.length;
+    for (const [kind, u, v, facing = 0] of bay) {
+      const yaw = angle + mirror * facing * Math.PI / 2;
+      const a = origin[0] + (cos * mirror * (u + du) + sin * (v + dv)) * scale;
+      const b = origin[2] + (cos * (v + dv) - sin * mirror * (u + du)) * scale;
+      const unit = kind === 'chest' ? 1 : scale;
+      const [width, , depth] = size(kind, unit);
+      const turned = (rotation + facing) % 2 !== 0;
+      const w = turned ? depth : width, d = turned ? width : depth;
+      const clear = !starts.some(p => Math.abs(a - p[0]) < w / 2 + 2 && Math.abs(b - p[2]) < d / 2 + 2)
+        && !occupied.some(o => Math.abs(o.x - a) < (w + o.w) / 2 - 1e-5 && Math.abs(o.z - b) < (d + o.d) / 2 - 1e-5);
+      const top = clear ? support(block, solid, [a, origin[1], b], w, d, drop) : null;
+      if (top === null || (props.length > count && Math.abs(top - props[count].foot[1]) > 0.07)) {
+        if (props.length === count) return false;
+        continue;
+      }
+      occupied.push({ x: a, z: b, w, d });
+      props.push({ kind, foot: [a, top, b], yaw, scale: unit });
+    }
+    return true;
+  }
+
+  // On a narrow strip, align the first piece with the strip and face it
+  // back into the yard. Its neighbours retain their original offsets.
+  function onEdge(bay: Bay, radii: number[], scale: number, drop = 0.6) {
+    const [[, u, v, facing = 0]] = bay;
+    const sin = Math.round(Math.sin(facing * Math.PI / 2)), cos = Math.round(Math.cos(facing * Math.PI / 2));
+    for (let i = 0; i < 4; i++) for (const r of radii) {
+      // A shallow lip needs the row offset sideways past the whole crew.
+      const offsets = r <= 2 ? [3.5, -3.5, 4, -4, 5, -5] : [0, r / 2, -r / 2, r, -r];
+      if (r > 2 && r <= 7) offsets.push(2 * r, -2 * r);
+      for (const offset of offsets) {
+        const du = (offset * cos - r * sin) / scale - u;
+        const dv = (-offset * sin - r * cos) / scale - v;
+        if (fit(bay, turn + i, { du, dv, scale, drop })) return true;
+      }
+    }
+    return false;
+  }
+
+  // First choice is the loading apron. Try other sides before looking
+  // for a short ledge for just the case and a pallet behind it.
+  for (let i = 0; i < 4; i++) if (fit(plan.stores, turn + i)) break;
+  if (!props.length) {
+    const row: Bay = [['chest', 0, 0, 2], ['supplies', 0, 2.3, 2]];
+    if (!onEdge(row, [6.6, 4.8, 8.8, 3.2], 1)) onEdge(row, [4.8, 6.6, 3.2], 1, 1.5);
+  }
+
+  const chest = props.find(p => p.kind === 'chest');
+  const needsPallet = props.length === 1;
+
+  // Give the defining building first choice of a smaller plot if its
+  // original one is missing. Never scatter its accessories around the roof.
+  const [main, ...wings] = plan.bays;
+  if (!fit(main)) onEdge(main, [10, 8, 6, 4.5], 0.8);
+  const has = (kind: PropKind) => props.some(p => p.kind === kind);
+  const missing: Bay[] = [];
+  for (const bay of wings) if (!fit(bay)) missing.push(bay);
+
+  // Set the perimeter before retrying the missing wings, so a displaced
+  // building cannot break a fence run. Drop isolated panels.
+  if (props.some(p => ['shelter', 'cargo', 'tower', 'turbine', 'tanks', 'generator'].includes(p.kind))) {
+    for (const run of perimeter) {
+      if (!entrance && run[0][0] === 'barrier') continue;
+      const before = props.length;
+      if (fit(run) && props.length === before + 1) {
+        props.pop();
+        occupied.pop();
       }
     }
   }
 
-  const radius = crew.length > 1 ? 12 : 9;
-  // Reserve the prize first, close enough to reach without climbing the freight.
-  place('chest', turn, radius * 0.54) ?? place('chest', turn, radius * 0.54, 1, 1.5);
-  const cargo = place('cargo', turn, radius, 1 + 0.25 * rnd()) ?? place('cargo', turn, radius, 0.72);
+  for (const bay of missing) {
+    const [[kind]] = bay;
+    if (has(kind) || kind === 'mast' || kind === 'supplies') continue;
+    // Leave space for the wings already in place. A single rotated group
+    // can make use of a terrace too narrow for the full courtyard.
+    if (![1, 2, 3].some(i => fit(bay, turn + i))) onEdge(bay, [9, 7, 5], 0.8);
+  }
+
+  // Where the full unloading area was clipped, tuck one pallet against
+  // the back or either end of the case, keeping the opening side free.
+  if (chest && needsPallet) {
+    const facing = Math.round(chest.yaw / (Math.PI / 2));
+    for (const [u, v] of [[0, -2.5], [3.8, 0], [-3.8, 0]]) {
+      if (fit([['supplies', u, v]], facing, { scale: 0.8, drop: 0.07, origin: chest.foot })) break;
+    }
+  }
+  // Short service rows on split-level crowns can run along a narrow lip.
+  if (props.length < 5 && chest) {
+    const ledges = [6, 4, 8, 3.5, 2, 1.5, 1];
+    if (!has('generator')) onEdge([['generator', 0, 0], ['mast', 2.85, 0]], ledges, 0.8, 1.5);
+    if (!has('supplies')) onEdge([['supplies', 0, 0], ['supplies', 3.6, 0]], ledges, 0.8, 1.5);
+    if (props.length < 3 && !has('mast')) onEdge([['mast', 0, 0]], ledges, 0.8, 1.5);
+  }
+
+  // The communications container carries a rotating dish and an aerial.
+  // Separate the pivots so the reflector clears the aerial through a full turn.
+  const cargo = props.find(p => p.kind === 'cargo');
   if (cargo) {
-    // Both pieces sit on the roof of the container. The dish can turn
-    // through a full circle without its rim crossing the aerial.
     const { foot: [cx, cy, cz], yaw, scale } = cargo;
     for (const kind of ['base', 'relay'] as const) {
       const dx = (kind === 'base' ? -2.35 : 3.05) * scale;
       props.push({ kind, yaw, scale, foot: [cx + Math.cos(yaw) * dx, cy + (SIZE.cargo[1] - 0.18) * scale, cz - Math.sin(yaw) * dx] });
     }
-  } else {
-    place('base', turn, radius, 0.8);
-    place('relay', turn + side, radius * 0.78);
+  } else if (plan.bays.some(([[kind]]) => kind === 'cargo')) {
+    onEdge([['base', 0, 0], ['relay', 5.4, 0]], [10, 7, 5], 0.8);
   }
-  if (crew.length >= 3 && rnd() < 0.7) place('cargo', turn + 2, radius + 2);
-  place('generator', turn + side, radius * 0.85);
+}
+
+// Keep the approach under the tower's overhang and the air above the
+// sloping sides of the shelter open. Slender aerials are visual.
+function colliders(roof: Roof, solid: Solid) {
+  if (!solid.addRoofProp) return;
+  for (const { kind, scale, foot: [x, y, z], yaw } of roof.props) {
+    const box = (w: number, h: number, d: number, lift = 0) =>
+      roof.release.push(solid.addRoofProp!([x, y + lift * scale, z], [w * scale, h * scale, d * scale], yaw));
+    switch (kind) {
+      case 'tower':
+        box(3.2, 2, 3.2);
+        box(2, 4, 2, 2);
+        box(4.8, 2.5, 4.8, 6);
+        break;
+      case 'shelter':
+        box(7.2, 2.9, 8.4);
+        box(5.6, 1.5, 8.4, 2.9);
+        break;
+      case 'mast':
+        box(1.8, 1.6, 1.8);
+        box(0.8, 6, 0.8, 1.6);
+        break;
+      default: box(...SIZE[kind]);
+    }
+  }
 }
 
 export const LOOT_TIME = 1.2;
@@ -133,9 +241,7 @@ export class Rooftops {
       for (const release of roof.release) release();
       roof.release.length = 0;
       if (moved) layout(roof, solid);
-      if (active && solid?.addRoofProp) for (const p of roof.props) {
-        roof.release.push(solid.addRoofProp(p.foot, size(p.kind, p.scale), p.yaw));
-      }
+      if (active && solid) colliders(roof, solid);
     }
     if (changed) {
       this.active.length = 0;

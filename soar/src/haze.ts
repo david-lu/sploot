@@ -6,6 +6,7 @@ import { sampleVolumetric, VOLUMETRIC_MAX_BLUR, type Volumetric, type Volumetric
 export type HazePoint = VolumetricKey & { opacity: number };
 export type HazeProfile = Omit<Volumetric, 'keys'> & { keys: HazePoint[] };
 export const HAZE_BETA = 1.5e-5;
+export const HAZE_HEIGHT = { hazeHeightDropOff: false, hazeHalfHeight: 1200 };
 export const MAX_HAZE_RANGE = 20000;
 
 // Leave the first few roofs clear. The metres, opacity, tint and pixel radius
@@ -57,7 +58,12 @@ export class DistanceHaze {
     hazePoints: new THREE.Uniform(this.points), hazeColours: new THREE.Uniform(this.colours),
     hazeCount: new THREE.Uniform(0), hazeBlend: new THREE.Uniform(0),
     hazeExposure: new THREE.Uniform(1), hazeHasBlur: new THREE.Uniform(false),
+    hazeHeightRate: new THREE.Uniform(0),
   };
+
+  setHeight({ hazeHeightDropOff, hazeHalfHeight }: typeof HAZE_HEIGHT) {
+    this.uniforms.hazeHeightRate.value = hazeHeightDropOff && hazeHalfHeight > 0 ? Math.LN2 / hazeHalfHeight : 0;
+  }
 
   set(profile: HazeProfile | null, sceneColour: (target: THREE.Color) => THREE.Color) {
     const keys = profile?.enabled ? [...profile.keys].sort((a, b) => a.position - b.position) : [];
@@ -79,7 +85,7 @@ export const HAZE_GLSL = /* glsl */ `
   uniform vec4 hazePoints[${MAX_HAZE_POINTS}];
   uniform vec3 hazeColours[${MAX_HAZE_POINTS}];
   uniform int hazeCount, hazeBlend;
-  uniform float hazeExposure;
+  uniform float hazeExposure, hazeHeightRate;
   uniform bool hazeHasBlur;
   // Find the bracketing points and blend weight once for all channels.
   vec3 hazeSpan(float metres) {
@@ -98,18 +104,37 @@ export const HAZE_GLSL = /* glsl */ `
   vec4 hazeAt(vec3 span) {
     return mix(hazePoints[int(span.x)], hazePoints[int(span.y)], span.z);
   }
-  // Convert opacity to optical depth so both modes use the same shadow weighting.
-  float hazeDepth(vec3 span, float metres, float density) {
-    if (hazeCount == 0) return metres * density;
-    return -log(max(1.0 - hazeAt(span).y, 1e-8));
+  float hazeDensityAt(float y) {
+    return exp(-max(y, 0.0) * hazeHeightRate);
   }
-  vec3 hazeTint(vec3 span, vec3 base, vec3 light) {
+  // Average exponential density along the sightline. Air below world zero
+  // stays at full strength. Integrating from the lower end works in either
+  // direction, including a view back down into the city from high up.
+  float hazeHeightScale(float eyeY, float rise) {
+    if (hazeHeightRate == 0.0) return 1.0;
+    float low = eyeY + min(rise, 0.0);
+    float height = abs(rise);
+    float below = clamp(-low, 0.0, height);
+    float x = (height - below) * hazeHeightRate;
+    // Limit of (1 - exp(-x)) / x for a nearly level ray.
+    float mean = x < 0.001 ? 1.0 - 0.5 * x : (1.0 - exp(-x)) / x;
+    mean *= hazeDensityAt(low);
+    return mix(mean, 1.0, below / max(height, 1e-5));
+  }
+  // Scale distance haze before adding the independent cloud-top layer.
+  float hazeDepth(vec3 span, float metres, float density, float heightScale) {
+    float depth = hazeCount == 0 ? metres * density : -log(max(1.0 - hazeAt(span).y, 1e-8));
+    return depth * heightScale;
+  }
+  // The painted tint belongs to the air at the distance of the key.
+  // Keep it over low roofs while the high air takes on the open sky colour.
+  vec3 hazeTint(vec3 span, vec3 base, vec3 light, float y) {
     if (hazeCount == 0) return base;
     vec3 colour = mix(hazeColours[int(span.x)], hazeColours[int(span.y)], span.z);
-    return mix(base, colour * light / hazeExposure, hazeAt(span).w);
+    return mix(base, colour * light / hazeExposure, hazeAt(span).w * hazeDensityAt(y));
   }
-  float hazeBlur(float metres) {
-    return hazeAt(hazeSpan(metres)).z;
+  float hazeBlur(float metres, float eyeY, float rayY) {
+    return hazeAt(hazeSpan(metres)).z * hazeHeightScale(eyeY, rayY * metres);
   }
 `;
 

@@ -50,11 +50,18 @@ explain the observations. The formulas, limits and controls are Soar’s choices
    together. Sunlight warms thin tips after the shadow maps have attenuated the beam.
    The [root shade](src/gardenShade.ts) draws once per visible garden, multiplying
    the slab colour while preserving its coverage. Check the bases of clumps on a
-   parapet in **Wind garden** and **Apricot sky**. The shade should stay on the slab
-   as the leaves move, then recede with them by 48 m.
+   parapet in **Wind garden** and **Apricot sky**. Keep the moss visible where
+   the canopy shade and several root shadows overlap. The shade should stay on
+   the slab as the leaves move, then recede with them by 48 m.
    [Nessa's charcoal shader](src/charcoal.ts) also shades the soldiers, their
    equipment, rooftop props and fish. The shared half-tones and soft contours
    use the light left after the cast shadow, including reflected skylight.
+   On planes facing away from both sun and skylight, the shader lifts the
+   paint partway toward a reference based on the open sky and full daylight.
+   This lift keeps the hue of the skylight. In **Blue hour**, look for the same
+   blue-violet light on the silver hair, skin, armour and cargo panels.
+   The two shadow tones still shape the folds. Grain and contour ink go on
+   last. In **Wind garden**, check the shawl and cargo panels in a shaded aisle.
    The imported rooftop models use a 1.8× multiplier on their linear base
    colours before lighting, shared across detail levels.
    The cloud pass preserves the same diffuse fill on all charcoal surfaces.
@@ -71,7 +78,12 @@ explain the observations. The formulas, limits and controls are Soar’s choices
    integrates only the portion above the bank and below the ceiling.
    Player distance controls local density. Camera distance controls how
    much air the sightline crosses.
-4. [Haze lighting](src/hazeLighting.ts) adds the two optical depths. Their
+4. [Distance haze](src/haze.ts) can thin with world height. With **Volumetric
+   height drop off** on, the density halves every **Drop-off height** metres
+   above world zero. Scale distance optical depth and blur by the mean density
+   along the sightline. Scale the painted tint by the density at the far end
+   so low roofs keep their warm air when seen from above. The cloud-top
+   integral stays independent. [Haze lighting](src/hazeLighting.ts) adds the two optical depths. Their
    relative contributions determine the scattering colour and where to
    sample light. Clouds and buildings use the same directional sky colour
    without the sun disc. **Sky colour in haze** can reduce this to neutral

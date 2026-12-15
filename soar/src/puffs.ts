@@ -21,6 +21,10 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
   const out: Puff[] = [];
   const rnd = random(seed);
   const drift = random(seed + 1);
+  // Give the small curls their own stream so changing their number doesn't
+  // change the larger rolls or the shapes of subsequent banks.
+  const curl = random(seed + 2);
+  const curlRange = (a: number, b: number) => a + (b - a) * curl();
   const range = (a: number, b: number) => a + (b - a) * rnd();
   for (const [ci, b] of clouds.entries()) {
     const [x, floor, z] = b.min;
@@ -63,17 +67,22 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
       });
     };
 
-    const folds = (p: Puff, count: number, kind: 'shoulder' | 'fine' | 'skirt' = 'shoulder', start = rnd() * Math.PI * 2) => {
-      const fine = kind !== 'shoulder';
+    const folds = (
+      p: Puff, count: number, kind: 'shoulder' | 'fine' | 'skirt' | 'flank' = 'shoulder',
+      start = rnd() * Math.PI * 2, pick = range,
+    ) => {
+      const fine = kind !== 'shoulder', flank = kind === 'flank';
       for (let i = 0; i < count; i++) {
-        const angle = start + i * 2.4 + range(-0.35, 0.35);
+        const angle = start + i * 2.4 + pick(-0.35, 0.35);
         const dx = Math.cos(angle), dz = Math.sin(angle);
-        const up = range(fine ? -0.34 : -0.14, 0.98);
+        // Wrap the flank on both sides of its widest point. Round these
+        // curls out vertically even when their parent is shallow.
+        const up = flank ? pick(-0.52, 0.78) : pick(fine ? -0.34 : -0.14, 0.98);
         const side = Math.sqrt(1 - up * up);
         // Let the smaller scallops push out further, leaving an irregular
         // fringe of little sunlit lobes around each broad shoulder.
-        const reach = fine ? range(0.89, 0.99) : range(0.79, 0.95);
-        const k = fine ? range(0.22, 0.46) : range(0.26, 0.49);
+        const reach = flank ? pick(0.81, 0.94) : fine ? pick(0.89, 0.99) : pick(0.79, 0.95);
+        const k = fine ? pick(0.22, 0.46) : pick(0.26, 0.49);
         // Tuck the deeper curls into their roll to leave air under the cap.
         const lift = kind === 'skirt' ? -Math.abs(up) * (1 - 0.65 * k) : up;
         const rx = k * p.rx, ry = k * Math.min(p.ry, Math.max(p.rx, p.rz)), rz = k * p.rz;
@@ -81,8 +90,9 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
           x: p.x + dx * side * reach * p.rx,
           y: p.y + lift * reach * p.ry,
           z: p.z + dz * side * reach * p.rz,
-          rx, ry, rz,
+          rx, ry: flank ? 0.60 * rx + 0.35 * ry : ry, rz,
         });
+        if (flank && rx > 40) folds(q, 4, 'fine', curlRange(0, Math.PI * 2), curlRange);
         if (!fine && Math.min(rx, rz) > 32) folds(q, 3 + Math.floor(rnd() * 3), 'fine');
       }
     };
@@ -130,16 +140,18 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
     }
 
     // A second, lower shoulder can spill out to either side of the crown.
-    // Stagger the lobes along the bend and tuck smaller curls into its edge.
+    // Carry some of each roll's sideways offset into the next to keep
+    // the shoulder connected as the longer ones taper to a smaller tip.
     if (!sea) {
       const count = 2 + Math.floor(rnd() * 4), side = range(-0.42, 0.42);
-      let u = 0.48;
+      let u = 0.48, v = side;
       for (let i = 0; i < count; i++) {
-        const v = side + range(-0.13, 0.13);
-        const width = range(0.31, 0.51) * (1 - 0.07 * i);
+        v += 0.5 * (side - v) + range(-0.135, 0.135);
+        const tip = count > 2 && i === count - 1;
+        const width = range(0.31, 0.51) * (1 - 0.075 * i) * (tip ? 0.8 : 1);
         const rise = range(0.55, 1.1) * width;
-        folds(mass(u, rise * range(0.32, 0.78), v, width, rise, width), 8, 'fine');
-        u += width * range(0.58, 0.82);
+        folds(mass(u, rise * range(0.32, 0.78), v, width, rise, width), 8, 'flank');
+        u += width * range(0.57, 0.79);
       }
     }
     const peak = range(-0.44, -0.04), across = range(-0.28, 0.28);

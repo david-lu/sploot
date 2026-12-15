@@ -10,6 +10,8 @@ interface Settings extends CloudHaze {
   cloudPalette: string;
   haze: number;
   hazeShadows: number;
+  hazeHeightDropOff: boolean;
+  hazeHalfHeight: number;
   draw: number;
   hazeProfile: HazeProfile | null;
   customHaze: HazeProfile | null;
@@ -118,6 +120,16 @@ export function hazePanel(panel: Panel, options: Settings, apply: () => void) {
     value: options.hazeShadows, min: 0, max: 3, step: 0.05, reset: 1, ...percent,
     set: v => { options.hazeShadows = v; apply(); },
   });
+  panel.toggle(section, {
+    label: 'Volumetric height drop off', value: options.hazeHeightDropOff,
+    tip: 'Thin distance haze in high air, including when looking up from below. Cloud-top haze stays unchanged.',
+    set: on => { options.hazeHeightDropOff = on; halfHeight.disabled = !on; apply(); },
+  });
+  const halfHeight = panel.slider(section, {
+    label: 'Drop-off height', value: options.hazeHalfHeight, min: 100, max: 4000, step: 50, suffix: ' m',
+    tip: 'How far you climb to halve the distance haze, tint and blur in a level view. Lower values clear the air faster.',
+    set: v => { options.hazeHalfHeight = v; apply(); },
+  });
   const enabled = panel.toggle(section, {
     label: 'Haze by distance', value: false,
     tip: 'Draw the haze opacity in metres from the camera. Turn off to return to the single percentage.',
@@ -224,6 +236,7 @@ export function hazePanel(panel: Panel, options: Settings, apply: () => void) {
 
   function sync() {
     syncLayer();
+    halfHeight.disabled = !options.hazeHeightDropOff;
     const v = options.hazeProfile;
     restore.hidden = !options.customHaze;
     enabled.checked = !!v?.enabled;

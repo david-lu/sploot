@@ -1,0 +1,66 @@
+/** One sortie from a staffed roof. Metres, seconds, Y up. */
+import type { Gunner } from './npcs';
+import type { Vec3 } from './world';
+
+export const JET_SPEED = 36, JET_ACCEL = 12;
+const LIFT = 5, LAND = 4, STAND_OFF = 15;
+const APPROACH_HEIGHT = 13; // clear the tower and antennae before descending
+
+export interface Jetpack {
+  phase: 'launch' | 'chase' | 'return' | 'land';
+  vel: Vec3;
+  age: number;
+  launchY: number;
+}
+
+export function takeOff(y: number): Jetpack {
+  return { phase: 'launch', vel: [0, 0, 0], age: 0, launchY: y };
+}
+
+/** Brake early enough to stop at the chosen distance. A single acceleration
+ * limit applies to both speed changes and turns, even if she doubles back. */
+function steer(vel: Vec3, dx: number, dy: number, dz: number, gap: number, speed: number, dt: number) {
+  const d = Math.hypot(dx, dy, dz), left = Math.max(0, d - gap);
+  const scale = Math.min(speed, 1.8 * left, Math.sqrt(1.6 * JET_ACCEL * left)) / Math.max(d, 0.001);
+  const x = dx * scale - vel[0], y = dy * scale - vel[1], z = dz * scale - vel[2];
+  const k = Math.min(1, JET_ACCEL * dt / Math.max(1e-6, Math.hypot(x, y, z)));
+  vel[0] += x * k; vel[1] += y * k; vel[2] += z * k;
+}
+
+/** Lift straight up, follow the last visible position, then fly back over
+ * the original post and lower the boots to the slab. True on touchdown. */
+export function flyJet(g: Gunner, jet: Jetpack, dt: number, clear: (from: Vec3, to: Vec3) => boolean): boolean {
+  const v = jet.vel, [x, y, z] = g.pos, [hx, hy, hz] = g.roofStart;
+  if (g.pinned) { v.fill(0); return false; }
+  jet.age += dt;
+  if (jet.phase === 'launch') {
+    if (y >= jet.launchY + 4) jet.phase = 'chase';
+    else steer(v, 0, 5, 0, 0, LIFT, dt);
+  }
+  if (jet.phase === 'chase') {
+    const [tx, ty, tz] = g.at;
+    steer(v, tx - x, ty - y, tz - z, STAND_OFF, JET_SPEED, dt);
+  }
+  if (jet.phase === 'return') {
+    const above = hy + APPROACH_HEIGHT;
+    if (Math.hypot(hx - x, above - y, hz - z) < 0.18) jet.phase = 'land';
+    else steer(v, hx - x, above - y, hz - z, 0, JET_SPEED, dt);
+  }
+  if (jet.phase === 'land') {
+    if (Math.hypot(hx - x, hy - y, hz - z) < 0.04) {
+      g.pos = [...g.roofStart];
+      return true;
+    }
+    steer(v, hx - x, hy - y, hz - z, 0, LAND, dt);
+  }
+
+  const next: Vec3 = [x + v[0] * dt, y + v[1] * dt, z + v[2] * dt];
+  if (clear(g.pos, next)) g.pos = next;
+  else {
+    // Climb over a parapet rather than sliding sideways through the wall.
+    const up: Vec3 = [x, y + LIFT * dt, z];
+    v.fill(0);
+    if (clear(g.pos, up)) { g.pos = up; v[1] = LIFT; }
+  }
+  return false;
+}

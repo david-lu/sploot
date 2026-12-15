@@ -385,6 +385,15 @@
     picture.setCloudHaze({ ...day, cloudHazeOn: true, cloudHazeNearStrength: 0.2, cloudHazeFarStrength: 0.2,
       cloudHazeHeight: 600, cloudHazeTintAmount: 1, cloudHazeTint: day.skyHorizon });
     const evenMist = hazeSample(0, 0), mist = hazeSample(0, 1), together = hazeSample(beta, 1);
+    // Looking straight down through two half-heights to y = 0, compare
+    // with the mean density of that column and check the mist separately.
+    const reduced = hazeSample(beta * 0.75 / Math.log(4), 1);
+    picture.clouds.haze.setHeight({ hazeHeightDropOff: true, hazeHalfHeight: 390 });
+    const mistOnly = hazeSample(0, 1), faded = hazeSample(beta, 1);
+    picture.clouds.haze.setHeight(day);
+    const dropOK = ['sun', 'wall', 'cast'].every(k => matches(mistOnly[k], mist[k]) && matches(faded[k], reduced[k]))
+      && ['wall', 'cast'].every(k => brightness(faded[k]) < brightness(faded.sun));
+    output.textContent += `${dropOK ? 'PASS' : 'FAIL'}  height drop off affects distance density only, with cloud-top mist unchanged\n`;
     const contrast = (s, k) => brightness(s.sun) - brightness(s[k]);
     const groups = ['wall', 'cast'].every(k => brightness(mist[k]) > brightness(evenMist[k]) + 1
       && contrast(clear, k) > contrast(mist, k) && contrast(mist, k) > contrast(together, k)
@@ -657,6 +666,7 @@
     picture.tone.punch = preset.punch;
     picture.tone.setGrade(preset.gradeBright, preset.gradeContrast, preset.gradeSat, preset.gradeTint, preset.gradeTintAmount);
     picture.clouds.setHaze(1.5e-5 * preset.haze, preset.draw);
+    picture.clouds.haze.setHeight(preset);
     picture.clouds.setShadowHaze(preset.hazeShadows);
     picture.setHazeProfile(preset.hazeProfile);
     LOCAL_SHADOW_FADE.value = preset.localShadowFade;
@@ -925,14 +935,12 @@
   // caster and a cloud across it without changing the camera or exposure.
   {
     const position = caster.position.clone();
-    useLook(SKIES['Apricot sky']);
     roof.visible = false;
-    caster.position.copy(sun.position).multiplyScalar(1.65);
     caster.castShadow = true;
     const cloud = picture.cloudShadows;
-    const offset = sun.position.clone().multiplyScalar(100).subScalar(1050);
     const geometry = new THREE.PlaneGeometry(4, 4);
-    function sample(name) {
+    function sample(name, measure = brightness) {
+      const offset = sun.position.clone().multiplyScalar(100).subScalar(1050);
       const material = charcoalMaterial(new THREE.MeshLambertMaterial({ color: 0x454545 }), name);
       const patch = new THREE.Mesh(geometry, material);
       patch.rotation.x = -Math.PI / 2;
@@ -947,23 +955,59 @@
         let value = 0;
         for (let y = 96; y < 104; y++) for (let x = 156; x < 164; x++) {
           const i = 4 * (x + 320 * y);
-          value += brightness(pixels.subarray(i, i + 3)) / 64;
+          value += measure(pixels.subarray(i, i + 3)) / 64;
         }
         return value;
       }
       const direct = read(false), shade = read(true);
       for (const k of ['puffMin', 'puffMax']) cloud.u(k).value.add(offset);
       const covered = read(true), cloudy = read(false);
+
+      // Turn away from both the beam (+X) and the probe's side light
+      // (+Z). Keep the eye square to the paint to exclude contour ink.
+      function side(x, z) {
+        camera.position.set(x, 0, z).setLength(4);
+        camera.up.set(0, 1, 0);
+        camera.lookAt(0, 0, 0);
+        patch.lookAt(camera.position);
+      }
+      side(-0.6, -0.8);
+      const deepCloud = read(false);
       for (const k of ['puffMin', 'puffMax']) cloud.u(k).value.sub(offset);
+      const deep = read(false);
+      side(0.22, -1);
+      const grazing = read(false), grazingCast = read(true);
+      camera.position.set(0, 4, 0);
+      camera.up.set(0, 0, -1);
+      camera.lookAt(0, 0, 0);
       scene.remove(patch);
       material.dispose();
-      return [direct, shade, cloudy, covered];
+      return [direct, shade, cloudy, covered, deep, deepCloud, grazing, grazingCast];
     }
-    const values = ['', 'metal', 'prop'].map(sample);
-    const pass = values.every(([direct, shade, cloudy, covered]) =>
-      direct > shade && direct > cloudy && cloudy >= covered && shade >= covered && covered > 10)
-      && values.slice(1).every(row => row.every((v, i) => Math.abs(v - values[0][i]) < 2));
-    output.textContent += `${pass ? 'PASS' : 'FAIL'}  Apricot sky, Nessa / soldier / prop in sun, shade, cloud and both  ${values.map(row => row.map(Math.round)).join(' / ')}\n`;
+    for (const [name, preset] of Object.entries(SKIES)) {
+      useLook(preset);
+      caster.position.copy(sun.position).multiplyScalar(1.65);
+      const values = ['', 'metal', 'prop'].map(material => sample(material));
+      const daylight = preset.sunHeight > 0;
+      const pass = values.every(([direct, shade, cloudy, covered, deep, deepCloud, grazing, grazingCast]) =>
+        direct - shade >= (daylight ? 5 : 0) && direct > cloudy && cloudy >= covered && shade >= covered && covered > 10
+        && direct > deep && deep >= (daylight ? 20 : 10) && deep >= deepCloud && deepCloud > 8 && grazing >= grazingCast)
+        && values.slice(1).every(row => row.every((v, i) => Math.abs(v - values[0][i]) < 2));
+      output.textContent += `${pass ? 'PASS' : 'FAIL'}  ${name}, Nessa / soldier / prop in sun, shade, cloud, both, deep, deep cloud, grazing and cast  ${values.map(row => row.map(Math.round)).join(' / ')}\n`;
+    }
+    // Neutral paint isolates the colour of the light from the atlas.
+    // Blue hour has only skylight. In daylight a caster should replace
+    // the warm beam with cool fill, including on the deepest folds.
+    const surfaces = ['hair', 'portrait', 'skin', '', 'metal', 'prop'];
+    function temperatures(look) {
+      useLook(SKIES[look]);
+      caster.position.copy(sun.position).multiplyScalar(1.65);
+      return surfaces.map(material => sample(material, warmth));
+    }
+    const blue = temperatures('Blue hour'), day = temperatures('Clear day');
+    const tinted = blue.every(([sky, , , , deep]) => sky < -25 && deep < -20)
+      && day.every(([lit, shade, , , deep]) => lit > 20 && shade < -15 && deep < -20);
+    output.textContent += `${tinted ? 'PASS' : 'FAIL'}  charcoal red minus blue in Blue hour, daylight and shade  ${blue.map(([sky], i) => [sky, ...day[i].slice(0, 2)].map(Math.round)).join(' / ')}\n`;
     geometry.dispose();
     picture.playerShadow([caster, foot]);
     caster.visible = true;
@@ -1341,13 +1385,14 @@
     }
     const stone = roofLight(false, 0), bright = roofLight(false, 2);
     const garden = roofLight(true, 0), highlights = roofLight(true, 2);
-    let mossPixels = 0, shinyStone = 0, strongest = 0;
+    let mossPixels = 0, mossLight = 0, shinyStone = 0, strongest = 0;
     for (let i = 0; i < garden.length; i += 4) {
       if (bright[i] - stone[i] < 8) continue;
       const gain = highlights[i] - garden[i];
       if (garden[i] === stone[i] && gain >= 8) shinyStone++;
       if (garden[i + 1] > garden[i] * 1.25 && stone[i] - garden[i] > 12) {
         mossPixels++;
+        mossLight += brightness(garden.subarray(i, i + 3));
         strongest = Math.max(strongest, gain);
       }
     }
@@ -1393,6 +1438,16 @@
     const open = foliageFrame();
     marks.visible = true;
     const grounded = still.every((v, i) => v <= open[i]) && difference(still, open) > 0.01;
+    // Check the moss under the overhead light, then how much light the
+    // slab keeps where the most root shadows overlap in this cluster.
+    const meanMoss = mossLight / (255 * mossPixels);
+    let rootFill = 1;
+    for (let i = 0; i < open.length; i += 4) {
+      const lit = brightness(open.subarray(i, i + 3));
+      if (lit > 0) rootFill = Math.min(rootFill, brightness(still.subarray(i, i + 3)) / lit);
+    }
+    const soft = meanMoss > 0.09 && rootFill > 0.18 && rootFill < 0.9;
+    output.textContent += `${soft ? 'PASS' : 'FAIL'}  mean moss value and minimum light under roots  ${meanMoss.toFixed(3)} / ${rootFill.toFixed(3)}\n`;
     BRUSHWORK.value = 0;
     const paintChange = difference(still, foliageFrame());
     BRUSHWORK.value = 1;
@@ -1417,7 +1472,14 @@
     key.castShadow = true;
     Object.assign(key.shadow.camera, { left: -0.2, right: 0.2, bottom: -0.2, top: 0.2, near: 0.1, far: 3 });
     key.shadow.camera.updateProjectionMatrix();
-    const hair = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 0.1), charcoalMaterial(new THREE.MeshLambertMaterial(), 'hair'));
+    // One pencil line, one texel wide, running through the sunlit locks.
+    const swatch = new Uint8Array(80 * 4).fill(255);
+    swatch.fill(48, 68 * 4, 68 * 4 + 3);
+    const map = new THREE.DataTexture(swatch, 80, 1);
+    map.generateMipmaps = true;
+    map.minFilter = THREE.LinearMipmapLinearFilter;
+    map.needsUpdate = true;
+    const hair = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 0.1), charcoalMaterial(new THREE.MeshLambertMaterial({ map }), 'hair'));
     hair.receiveShadow = true;
     const cover = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.2, 0.1), new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false }));
     cover.castShadow = true;
@@ -1440,8 +1502,25 @@
     const shift = Math.max(...reference.map((v, i) => Math.abs(v - biased[i])));
     const pass = biased[24] < 2 && biased[72] > 100 && shift < 2 && gl.getError() === gl.NO_ERROR;
     output.textContent += `${pass ? 'PASS' : 'FAIL'}  hair in shade, sun and change with wall bias  ${biased[24]}, ${biased[72]}, ${shift}\n`;
+    // Sample the crown in bind space. Keep the pencil distinct even at
+    // full brush strength. Strokes must stay put and disappear in darkness.
+    hair.geometry.translate(0, 4.07, 0);
+    hair.position.y = -4.07;
+    key.intensity = Math.PI * 0.36;
+    const brush = BRUSHWORK.value;
+    BRUSHWORK.value = 0;
+    const plain = strip(0);
+    BRUSHWORK.value = 1;
+    const painted = strip(0), repeat = strip(0);
+    BRUSHWORK.value = brush;
+    const changes = Array.from(painted, (v, i) => v - plain[i]).slice(60);
+    const spread = Math.max(...changes) - Math.min(...changes);
+    const sharp = painted[68] < 0.4 * Math.min(painted[67], painted[69]);
+    const strokes = sharp && spread > 5 && painted.every((v, i) => v === repeat[i] && (i >= 48 || v < 2));
+    output.textContent += `${strokes ? 'PASS' : 'FAIL'}  steady hair brushwork in sun and darkness, range and pencil  ${spread}, ${painted.slice(67, 70)}\n`;
     renderer.setRenderTarget(null);
     target.dispose();
+    map.dispose();
     key.dispose();
     for (const mesh of [hair, cover]) { mesh.geometry.dispose(); mesh.material.dispose(); }
   }

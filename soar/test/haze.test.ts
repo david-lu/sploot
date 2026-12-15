@@ -13,6 +13,20 @@ describe('cloud-top haze', () => {
 });
 
 describe('haze by distance', () => {
+  it('keeps the height rate independent of curve edits and restores full strength when disabled', () => {
+    const effect = new DistanceHaze();
+    const rate = effect.uniforms.hazeHeightRate;
+    expect(rate.value).toBe(0);
+    effect.setHeight({ hazeHeightDropOff: true, hazeHalfHeight: 1000 });
+    effect.set(hazeFromDensity(5, 7000), c => c);
+    expect(Math.exp(-1000 * rate.value)).toBeCloseTo(0.5);
+    effect.setHeight({ hazeHeightDropOff: true, hazeHalfHeight: 500 });
+    effect.set(null, c => c);
+    expect(Math.exp(-1000 * rate.value)).toBeCloseTo(0.25);
+    effect.setHeight({ hazeHeightDropOff: false, hazeHalfHeight: 500 });
+    expect(rate.value).toBe(0);
+  });
+
   it('starts on the current density curve with no tint or blur', () => {
     for (const density of [0, 7, 16, 100]) {
       const v = hazeFromDensity(density, 7000);

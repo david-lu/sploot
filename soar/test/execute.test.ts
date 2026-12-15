@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { BURST, CHAIN_RANGE, CREW, EXECUTE_CHEST, EXECUTE_RANGE, Gunners } from '../src/npcs';
 import { AERIAL_ATTACKS, ATTACKS, CHAIN_WINDOW, EXECUTE_REACH, type Flyer } from '../src/flight';
 import type { Block, World } from '../src/world';
-import { DT, empty, flying, keys, run, wrap } from './helpers';
+import { DT, dot, empty, flying, keys, len, run, wrap } from './helpers';
 import { useCharacter } from './character';
 
 /** One building with a flat roof, in an empty world, and its gunner. */
@@ -18,6 +18,87 @@ const approach = (far: number) => {
 };
 
 describe('executions', () => {
+  it.each([28, 55, 120])('brakes from %i m/s, drives into one kick, then builds speed back up', speed => {
+    const f = flying(empty, [0, 500, -40], [0, 0, speed]);
+    expect(f.execute([0, 500 - EXECUTE_CHEST, 0], 0, true)).toBe(true);
+    let slow = 0, hits = 0, drive = 0;
+    run(f, 3, keys(), () => {
+      const vz = (f.pos[2] - f.prevPos[2]) / DT;
+      expect(vz).toBeGreaterThan(0);
+      if (f.flyby && f.flyby.t < 0 && vz < 5 && f.pos[2] > -2) slow += DT;
+      if (f.flyby && f.flyby.t > -0.08 && f.flyby.t < 0) drive = Math.max(drive, vz);
+      if (f.strike) {
+        expect(f.vel[2]).toBeLessThan(3);
+        hits++;
+      }
+      return !f.flyby;
+    });
+    expect(hits).toBe(1);
+    expect(slow).toBeGreaterThan(0.22);
+    expect(drive).toBeGreaterThan(7);
+    expect(f.flyby).toBeNull();
+    expect(f.vel[2] / speed).toBeCloseTo(0.6, 1);
+  });
+
+  it.each([
+    { name: 'glide', vel: [0, -9, 55], target: [6, 492, 40] },
+    { name: 'fast dive', vel: [30, -80, 95], target: [-5, 470, 32] },
+    { name: 'vertical dive', vel: [0, -90, 0], target: [0, 462, 0] },
+    { name: 'close pass', vel: [0, 0, 110], target: [-1, 499, 4] },
+    { name: 'point-blank pass', vel: [0, 0, 80], target: [0.6, 500 - EXECUTE_CHEST, 0.9] },
+  ] as const)('flies through a $name with the suit open and the original heading', ({ vel, target }) => {
+    const f = flying(empty, [0, 500, 0], [...vel]);
+    expect(f.execute([...target], 0, true)).toBe(true);
+    expect(f.gunnerTarget.executing).toBe(true);
+    expect(f.execute([...target], 0, true)).toBe(false);
+    run(f, 2, keys(), () => {
+      expect(f.mode).toBe('flying');
+      expect(f.suit).toBe(1);
+      expect(dot(f.vel, [...vel])).toBeGreaterThan(0);
+      expect(dot(f.bodyForward, f.bodyUp)).toBeCloseTo(0);
+      return !!f.strike;
+    });
+    expect(f.strike).toMatchObject({ blow: 'kick', dropkick: 0 });
+    expect(len(f.vel)).toBeLessThan(3);
+    expect(f.airspeed).toBeCloseTo(len(f.vel));
+    expect(f.canChain).toBe(false);
+    f.step(keys({ right: true }), DT);
+    expect(f.lean).toBeGreaterThan(0);
+    expect(f.gunnerTarget.executing).toBe(false);
+    run(f, 0.5, keys(), () => {
+      expect(f.strike).toBeNull();
+      return false;
+    });
+    expect(f.flyby).toBeNull();
+    expect(f.mode).toBe('flying');
+    expect(dot(f.vel, [...vel]) / (len(f.vel) * len([...vel]))).toBeGreaterThan(0.95);
+    expect(len(f.vel) / len([...vel])).toBeCloseTo(0.6, 1);
+  });
+
+  it('lets the pilot brake out of the kick and stay slow on release', () => {
+    const f = flying(empty, [0, 500, -20], [0, 0, 80]);
+    f.execute([0, 500 - EXECUTE_CHEST, 0], 0, true);
+    run(f, 2, keys(), () => !!f.strike);
+    f.step(keys({ brakeTrigger: true }), DT);
+    run(f, 0.5);
+    expect(f.flyby).toBeNull();
+    expect(len(f.vel)).toBeLessThan(12);
+  });
+
+  it('cuts the pass short on hitting a wall and clears the kick on respawn', () => {
+    const f = flying(town, [0, 45, -30], [0, 0, 55]);
+    f.execute([0, 44, 10], 0, true);
+    run(f, 1, keys(), () => !f.executing);
+    expect(f.mode).toBe('crashed');
+    expect(f.strike).toBeNull();
+    expect(f.flyby).toBeNull();
+    f.placeAt([0, 120, -30], 0, true, [0, 0, 55]);
+    expect(f.execute([0, 120, 10], 0, true)).toBe(true);
+    f.respawn();
+    expect(f.executing).toBe(false);
+    expect(f.flyby).toBeNull();
+  });
+
   it('a gunner ahead and near enough can be executed; one too far, or behind her, cannot', () => {
     const { g, n, f } = approach(50);
     expect(g.executable(f.pos, f.vel)).toBe(n);
@@ -375,6 +456,31 @@ describe('executions', () => {
 describe('combo animation on the character rig', () => {
   const nessa = useCharacter();
   const joint = (name: string) => nessa.root.getObjectByName(name)!;
+
+  it.each(['L', 'R'])('draws the %s knee in and drives the boot to the airborne guard’s chest', side => {
+    const f = flying(empty, [0, 500, -40], [0, 0, 85]);
+    const x = side === 'L' ? 5 : -5;
+    const chest = new Vector3(x, 500, 0);
+    const at = (name: string) => joint(name).getWorldPosition(new Vector3());
+    for (let i = 0; i < 60; i++) nessa.update(f, 1 / 60);
+    f.execute([x, 500 - EXECUTE_CHEST, 0], 0, true);
+    let bent = 0, knee = 0;
+    const foot = side === 'L' ? 'footR' : 'footL';
+    run(f, 2, keys(), () => {
+      nessa.update(f, DT);
+      if (f.flyby && f.flyby.t < -0.1) bent = at(foot).distanceTo(at('hips'));
+      if (f.flyby && f.flyby.t < -0.15) {
+        const raised = at(side === 'L' ? 'lowerLegR' : 'lowerLegL');
+        knee = (raised.x - at('hips').x) * f.flyby.side;
+      }
+      return !!f.strike;
+    });
+    expect(knee).toBeGreaterThan(0.25);
+    expect(at(foot).distanceTo(chest)).toBeLessThan(0.24);
+    expect(at(foot).distanceTo(at('hips')) - bent).toBeGreaterThan(0.32);
+    expect(at('foot' + side).distanceTo(chest)).toBeGreaterThan(0.9);
+    expect(nessa.state.suit).toBe(0);
+  });
 
   it.each(['R', 'L'])('spins through a %s jumping heel kick and catches on the other foot', side => {
     const { f, g, n } = approach(20);
@@ -859,6 +965,43 @@ describe('combo animation on the character rig', () => {
     }
     expect(lift).toBeGreaterThan(0.08);
     expect(at('toe' + other).y).toBeLessThan(60.03);
+  });
+
+  it('arcs both standing punches sideways and drives through the target at shoulder height', () => {
+    const { f } = approach(20);
+    f.hip = nessa.hipHeight;
+    f.placeAt([0, 60 + f.hip, 0], 0, false, [0, 0, 0]);
+    const paths: { time: number; fist: Vector3 }[][] = [[], []];
+    for (let i = 0; i < 120; i++) {
+      f.step(keys({ melee: i === 0 || i === 24 }), DT);
+      nessa.update(f, DT);
+      const { index, move, time } = f.attack!;
+      const side = index === 0 ? 'R' : 'L';
+      const fist = joint('middle1' + side).getWorldPosition(new Vector3());
+      if (f.strike) {
+        const shoulder = joint('upperArm' + side).getWorldPosition(new Vector3());
+        const elbow = joint('lowerArm' + side).getWorldPosition(new Vector3());
+        expect(Math.abs(fist.y - shoulder.y)).toBeLessThan(0.04);
+        expect(Math.abs(fist.y - elbow.y)).toBeLessThan(0.03);
+        expect(fist.y).toBeCloseTo(f.strike.at[1], 1);
+      }
+      if (index === 0) fist.x *= -1; // Positive is outwards for either hand.
+      paths[index].push({ time: time - ATTACKS[move].hits, fist });
+    }
+    for (const path of paths) {
+      const at = (t: number) => path.find(p => p.time >= t)!.fist;
+      const guard = at(-0.13), wide = at(-0.06), hit = at(0);
+      expect(wide.x - guard.x).toBeGreaterThan(0.2);
+      expect(Math.abs(wide.y - hit.y)).toBeLessThan(0.09);
+      expect(Math.abs(hit.x)).toBeLessThan(0.05);
+      // Most of the reach arrives in the final 60 ms. Brace briefly before
+      // the follow-through crosses the centreline and the elbow folds back.
+      expect(hit.z - wide.z).toBeGreaterThan(0.45);
+      expect(hit.z).toBeGreaterThan(0.95);
+      expect(at(0.025).distanceTo(hit)).toBeLessThan(0.06);
+      expect(at(0.08).x).toBeLessThan(-0.15);
+      expect(at(0.15).z).toBeLessThan(0.55);
+    }
   });
 
   it('alternates the actual striking limbs through two full ground combos, including the restart', () => {

@@ -144,6 +144,23 @@ describe('sky fish', () => {
     expect(moved.some(d => d.distanceTo(moved[0]) > 2)).toBe(true);
   });
 
+  it('eases between faster and slower swimming without sudden changes of pace', () => {
+    const fish = new SkyFish(launch), camera = view();
+    camera.position.set(0, 750, 0);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld();
+    // Measure forward progress on the 62 m loop independently of lateral sway.
+    const progress = (t: number) => {
+      fish.update(t, camera, far, still);
+      const pts = positions(drawn(fish).find(m => m.count < 800)!);
+      return 62 * pts.reduce((sum, p) => sum + Math.atan2(p.x, p.z), 0) / pts.length;
+    };
+    const path = Array.from({ length: 81 }, (_, i) => progress(i / 4));
+    const speeds = path.slice(1).map((p, i) => (p - path[i]) * 4);
+    expect(Math.max(...speeds) - Math.min(...speeds)).toBeGreaterThan(1);
+    expect(speeds.every((v, i) => v > 0 && (!i || Math.abs(v - speeds[i - 1]) < 0.4))).toBe(true);
+  });
+
   it('rejects a loop crossing even a thin wall, and ignores the same volume of cloud', () => {
     const camera = view(), min: Vec3 = [42, 400, 42], max: Vec3 = [42.1, 700, 42.1];
     const clear = new SkyFish(launch);

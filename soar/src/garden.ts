@@ -15,9 +15,11 @@ export const FOLIAGE_GLSL = /* glsl */ `
   vec3 foliage(vec2 roof, float variation, float value) {
     float warmth = 0.44 + 0.23 * sin(dot(roof, vec2(28.0, 14.0)))
                          + 0.19 * cos(dot(roof, vec2(-13.0, 33.0)));
-    vec3 green = mix(vec3(0.025, 0.153, 0.123), vec3(0.32, 0.445, 0.092),
+    // Keep some sage in the deepest beds. Both the moss and the lower
+    // leaves still receive cast shadows and cloud cover after this wash.
+    vec3 green = mix(vec3(0.04, 0.195, 0.135), vec3(0.32, 0.445, 0.092),
                      clamp(warmth + variation, 0.0, 1.0));
-    return mix(vec3(0.013, 0.048, 0.048), green, value);
+    return mix(vec3(0.032, 0.10, 0.074), green, value);
   }
 `;
 
@@ -281,7 +283,7 @@ export function gardenMaterial(time: THREE.Uniform<number>) {
           vec3 green = foliage(root.xz, bloom.y + warmth, ink.z);
           // Group the cooler inner leaves beneath a few yellow-green tips.
           float crown = smoothstep(0.018, 0.35, position.y);
-          vec3 shade = mix(vec3(0.34, 0.50, 0.71), vec3(0.89, 0.97, 0.88), crown);
+          vec3 shade = mix(vec3(0.45, 0.61, 0.75), vec3(0.89, 0.97, 0.88), crown);
           vColor.rgb = green * shade * mix(vec3(0.65, 0.74, 0.86), vec3(1.04, 1.02, 0.85), open);
           vColor.rgb += vec3(0.052, 0.052, 0.012) * open * open * ink.z * crown;
         } else {

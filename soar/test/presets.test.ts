@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CLOUD_HAZE } from '../src/cloudHaze';
-import { hazeFromDensity, presetHaze, validHazeProfile } from '../src/haze';
+import { HAZE_HEIGHT, hazeFromDensity, presetHaze, validHazeProfile } from '../src/haze';
 import * as v3 from '../src/looksV3';
 import * as legacy from '../src/legacyLooks';
 import { LIGHT_AND_SHADE } from '../src/shadowColour';
@@ -111,6 +111,26 @@ describe('painted presets', () => {
     }
   });
 
+  it('keeps height drop off optional in existing looks and restores the preset after edits', () => {
+    const saved: Record<string, unknown> = { ...CLEAR, cloudPalette: 'Clear day', cloudRev: PALETTE_REV };
+    delete saved.hazeHeightDropOff;
+    delete saved.hazeHalfHeight;
+    upgradeLighting(saved);
+    expect(saved).toMatchObject({ hazeHeightDropOff: false, hazeHalfHeight: 1200 });
+    const edits = { hazeHeightDropOff: true, hazeHalfHeight: 650 };
+    const options = { ...structuredClone(CLEAR), ...edits, cloudPalette: 'Clear day', cloudRev: PALETTE_REV, customHaze: null };
+    upgradeLighting(options);
+    expect(options).toMatchObject({ ...CLEAR, ...edits });
+    expect(currentLook(options)).toBe('');
+    applyLook(options, 'Clear day');
+    expect(options).toMatchObject({ ...CLEAR, customHaze: null });
+    applyLook(options, 'Last embers');
+    expect(options.hazeHeightDropOff).toBe(true);
+    options.hazeHeightDropOff = false;
+    upgradeLighting(options);
+    expect(options.hazeHeightDropOff).toBe(false);
+  });
+
   it('adds cloud-top haze to existing looks and keeps edits separate from distance haze', () => {
     const saved: Record<string, unknown> = { ...v3.CLEAR, cloudPalette: 'Clear day', cloudRev: 3, skyFill: 3.5 };
     for (const key of Object.keys(CLOUD_HAZE)) delete saved[key];
@@ -136,10 +156,11 @@ describe('painted presets', () => {
     delete saved.cloudSpecularOn;
     delete saved.cloudSpecular;
     upgradeLighting(saved);
-    expect(saved).toMatchObject({ gardens: false, cloudDryLight: 0.32, cloudSpecularOn: false, cloudSpecular: CLEAR.cloudSpecular });
+    expect(saved).toMatchObject({ gardens: true, cloudDryLight: 0.32, cloudSpecularOn: false, cloudSpecular: CLEAR.cloudSpecular });
 
     const options = { ...CLEAR, cloudPalette: 'Clear day', cloudRev: PALETTE_REV, customHaze: null };
-    for (const name of ['Wind garden', 'Apricot sky']) {
+    for (const name of Object.keys(SKIES)) {
+      options.gardens = false;
       applyLook(options, name);
       expect(options.gardens).toBe(true);
       expect(options.cloudDryLight).toBeGreaterThan(0);
@@ -151,8 +172,19 @@ describe('painted presets', () => {
         expect(currentLook(restored)).toBe('');
       }
     }
-    applyLook(options, 'Clear day');
-    expect(options).toMatchObject({ gardens: false, cloudDryLight: 0.32 });
+  });
+
+  it('enables gardens on unchanged revision 4 presets and preserves custom looks', () => {
+    for (const [cloudPalette, preset] of Object.entries(SKIES)) {
+      const gardens = cloudPalette === 'Wind garden' || cloudPalette === 'Apricot sky';
+      const saved = { ...preset, cloudPalette, cloudRev: 4, gardens, fov: 72 };
+      const edited = { ...saved, gardens: false, brushwork: 0.17 };
+      upgradeLighting(saved);
+      expect(saved).toMatchObject({ ...preset, gardens: true, fov: 72 });
+      expect(currentLook(saved)).toBe(cloudPalette);
+      upgradeLighting(edited);
+      expect(edited).toMatchObject({ gardens: false, brushwork: 0.17 });
+    }
   });
 
   it('keeps a saved cloud specular strength while leaving the effect off until enabled', () => {
@@ -213,7 +245,7 @@ describe('painted presets', () => {
     options.hazeProfile!.keys[2].opacity = 0.17;
     const original = structuredClone(options);
     upgradeLighting(options);
-    expect(options).toEqual({ ...original, cloudPalette: 'v3:Morning mist', ...textureDefaults });
+    expect(options).toEqual({ ...original, cloudPalette: 'v3:Morning mist', ...textureDefaults, ...HAZE_HEIGHT });
     options.cloudRev = PALETTE_REV;
     options.cloudColDeep = '#102030';
     upgradeLighting(options);
@@ -286,7 +318,7 @@ describe('painted presets', () => {
     for (const edit of [{ skyFill: 3.5 }, { skyShadowDarkenFactor: 0 }, { hazeProfile: curve }]) {
       const custom = { ...previous, ...edit };
       upgradeLighting(custom);
-      expect(custom).toEqual({ ...previous, ...edit, cloudPalette: 'v3:Clear day', ...textureDefaults });
+      expect(custom).toEqual({ ...previous, ...edit, cloudPalette: 'v3:Clear day', ...textureDefaults, ...HAZE_HEIGHT });
     }
     const disabled = { ...previous, hazeProfile: { ...curve, enabled: false } };
     upgradeLighting(disabled);

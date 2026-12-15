@@ -1,4 +1,4 @@
-import { presetHaze as haze, validHazeProfile, type HazeProfile } from './haze';
+import { HAZE_HEIGHT, presetHaze as haze, validHazeProfile, type HazeProfile } from './haze';
 import { CLOUD_HAZE } from './cloudHaze';
 import { HOUR_KEYS, cloudColoursAt, hourColours, pigments, skyColoursAt } from './lookColours';
 import * as legacy from './legacyLooks';
@@ -19,7 +19,7 @@ const WATERCOLOUR = {
 // breaks up the colour transitions. Keep grain and the all-over stroke pass off.
 const BASE = {
   draw: 7000, detail: 1, sharp: Math.min(globalThis.devicePixelRatio ?? 1, 2), cloudSharp: false,
-  paintedWalls: true, gardens: false, paintFilter: 2.5, paintFrom: 45, washWidth: 1, washStrength: 0.8,
+  paintedWalls: true, gardens: true, paintFilter: 2.5, paintFrom: 45, washWidth: 1, washStrength: 0.8,
   edges: true, edgeDebug: false, edgeWidth: 3, edgeWobble: 0, edgeSketch: 1, edgeReach: 300,
   autoExposure: true, manualExposure: 8, exposureComp: 0, bloomOn: false, bloom: 0.05,
   punch: 1, ao: 1, aoRadius: 2, glare: false, glareBloom: 1, glareWash: 1, glareGhosts: 1,
@@ -28,7 +28,7 @@ const BASE = {
   shadowByHeight: true, skySingle: false, cloudHazeOn: true, skyHazeMix: 1,
   arrows: false, wispDraw: 2500, cloudBlend: 0.85, cloudBillows: 1, cloudLitNoise: 0,
   cloudTextureStrength: 1, cloudTextureSize: 1,
-  ...WATERCOLOUR, ...SHADOW_BRUSH, ...WALL_AO,
+  ...HAZE_HEIGHT, ...WATERCOLOUR, ...SHADOW_BRUSH, ...WALL_AO,
   cloudStrokes: 0, cloudStrokeSoft: 0.6, cloudBands: 0, cloudEdgeSoft: 0.5, cloudDryLight: 0.32,
   cloudSpecularOn: false, cloudSpecular: 0.22,
   cloudLine: true, cloudOutlineWidth: 1.6, cloudOutlineByDist: 0.7, cloudLineDark: 0, cloudOutlineGrain: 0.35,
@@ -166,6 +166,7 @@ export const SKIES: Record<string, Look> = {
   // between the player and the red strip at the horizon.
   'Last embers': {
     ...BASE, sunHeight: 3, sunTurn: 35, sunSize: 1.75, sunGlow: 1.85, exposureComp: -0.3,
+    hazeHeightDropOff: true,
     skyZenith: '#25254d', skyMid: '#804d65', skyHorizon: '#ff9160', skyGlow: '#ffb455', skyAnti: '#80567d', skySun: '#ff6132',
     sunlightColour: '#ff9552', sunlightMix: 0.84, ambientBounceColour: '#8d78a4', ambientBounceMix: 0.45,
     sunIntensity: 1.15, distantSunlight: 1.5, buildingSpecular: 1.32, skyFill: 2.55, lightSoftness: 0.36,
@@ -205,7 +206,7 @@ export const SKIES: Record<string, Look> = {
   // Clean air over the rooftop planting. The cool mist separates the
   // green silhouettes without reflecting orange light into the walls.
   'Wind garden': {
-    ...BASE, gardens: true, sunHeight: 39, sunTurn: 14, sunSize: 0.95, sunGlow: 0.9,
+    ...BASE, sunHeight: 39, sunTurn: 14, sunSize: 0.95, sunGlow: 0.9,
     skyZenith: '#11468e', skyMid: '#188ebc', skyHorizon: '#9be0de', skyGlow: '#d6f7ea', skyAnti: '#62c5d3', skySun: '#fff1ac',
     sunlightColour: '#ffedac', sunlightMix: 0.51, ambientBounceColour: '#88c1cf', ambientBounceMix: 0.7,
     sunIntensity: 1.09, distantSunlight: 0.98, buildingSpecular: 0.52, skyFill: 2.75, lightSoftness: 0.34,
@@ -224,7 +225,7 @@ export const SKIES: Record<string, Look> = {
     ...pigments('#547f9f', '#9ccddb', '#e0f0df', '#fffcd6', '#a4ebd6'),
   },
   'Apricot sky': {
-    ...BASE, gardens: true, sunHeight: 17, sunTurn: 46, sunSize: 1.2, sunGlow: 1.28,
+    ...BASE, sunHeight: 17, sunTurn: 46, sunSize: 1.2, sunGlow: 1.28,
     skyZenith: '#424588', skyMid: '#958ac8', skyHorizon: '#ffb282', skyGlow: '#ffe198', skyAnti: '#eb9eac', skySun: '#ff975f',
     sunlightColour: '#ffb45e', sunlightMix: 0.73, ambientBounceColour: '#a091c6', ambientBounceMix: 0.36,
     sunIntensity: 1.1, distantSunlight: 0.95, buildingSpecular: 0.74, skyFill: 2.65, lightSoftness: 0.46,
@@ -268,7 +269,7 @@ export function setSunHeight(look: Pick<Look, 'sunHeight' | typeof HOUR_KEYS[num
   look.sunHeight = height;
 }
 
-export const PALETTE_REV = 4;
+export const PALETTE_REV = 5;
 const replacements: Record<string, string> = {
   'Sunset fire': 'Last embers', 'Violet dusk': 'Blue hour', Dreamscape: 'First light', 'Emerald world': 'High summer',
 };
@@ -317,7 +318,7 @@ const previousLighting: Record<string, Partial<Look> | Partial<Look>[]> = {
 
 export function upgradeLighting(saved: Record<string, unknown>) {
   const name = typeof saved.cloudPalette === 'string' ? saved.cloudPalette : '';
-  const current = saved.cloudRev === PALETTE_REV;
+  const current = saved.cloudRev === PALETTE_REV || saved.cloudRev === 4;
   const looks = current ? SKIES : v3.SKIES;
   const preset = Object.hasOwn(looks, name) ? looks[name] : undefined;
   saved.cloudTextureStrength ??= CLEAR.cloudTextureStrength;
@@ -327,8 +328,8 @@ export function upgradeLighting(saved: Record<string, unknown>) {
   // Older saves without a curve use their density slider. Do not inherit
   // the new Clear day curve when merging a custom look into fresh options.
   if (!current && saved.hazeProfile === undefined) saved.hazeProfile = null;
-  const defaults = { ...SUN_DEFAULTS, gardens: false, cloudDryLight: current ? CLEAR.cloudDryLight : 0, cloudSpecularOn: false,
-    cloudSpecular: v3.CLEAR.cloudSpecular, ...CLOUD_HAZE, ...LIGHT_AND_SHADE, ...WATERCOLOUR, ...WALL_AO };
+  const defaults = { ...SUN_DEFAULTS, gardens: current ? CLEAR.gardens : false, cloudDryLight: current ? CLEAR.cloudDryLight : 0, cloudSpecularOn: false,
+    cloudSpecular: v3.CLEAR.cloudSpecular, ...HAZE_HEIGHT, ...CLOUD_HAZE, ...LIGHT_AND_SHADE, ...WATERCOLOUR, ...WALL_AO };
   for (const key of Object.keys(defaults) as (keyof typeof defaults)[]) {
     saved[key] ??= current && preset ? SKIES[name][key] : defaults[key];
   }
@@ -340,10 +341,13 @@ export function upgradeLighting(saved: Record<string, unknown>) {
       saved.skySingle ??= false;
     }
     if (!preset) return;
+    // Revision 4 left gardens off in eight looks. Only upgrade an untouched
+    // preset, so switching gardens off by hand still survives a reload.
+    const bareRoof = saved.cloudRev === 4 && saved.gardens === false && name !== 'Wind garden' && name !== 'Apricot sky';
     const curve = saved.hazeProfile as HazeProfile | null;
     const matches = (look: Look | typeof v3.CLEAR) => Object.entries(look).every(([k, v]) =>
       k === 'hazeProfile' ? (v == null ? curve == null : validHazeProfile(curve) && curve.enabled && sameHaze(curve, look.hazeProfile))
-        : (k === 'distantSunlight' && missingDistantSun) || saved[k] === v);
+        : (k === 'distantSunlight' && missingDistantSun) || (k === 'gardens' && bareRoof) || saved[k] === v);
     if (current) {
       const cloudDryLight = name === 'Apricot sky' ? 0.42 : name === 'Wind garden' ? 0.32 : 0;
       const oldShade = previousShade[name];
@@ -351,7 +355,7 @@ export function upgradeLighting(saved: Record<string, unknown>) {
       const matchesOldWash = (look: Look) => previousWashes.some(wash => matchesLighting({
         ...look, ...wash, cloudDryLight, cloudFoldWash: 0.42, cloudEdgeTextureSize: 1, cloudEdgeSizeJitter: 0.55,
       }));
-      if ((oldShade && matches({ ...SKIES[name], ...oldShade })) || matchesOldWash(SKIES[name])) {
+      if ((bareRoof && matches(preset)) || (oldShade && matches({ ...SKIES[name], ...oldShade })) || matchesOldWash(SKIES[name])) {
         Object.assign(saved, structuredClone(preset));
         return;
       }

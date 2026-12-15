@@ -4,6 +4,7 @@ import { ChaseCamera, chaseAimHeight, keepCameraClear } from '../src/camera';
 import { HERO_HEIGHT } from '../src/figureSize';
 import { CitySolid, type SolidPiece } from '../src/solid';
 import { Flyer } from '../src/flight';
+import { clearRunout } from '../src/landingGuide';
 import { Ragdoll, ragdollReady } from '../src/ragdoll';
 import { Gunners, blocked as sightBlocked } from '../src/npcs';
 import { floorBelow, hitBlock, type Vec3, type World } from '../src/world';
@@ -288,6 +289,22 @@ describe('the buildings as what is solid', () => {
     expect(g.fired).toBeGreaterThan(0);
   });
 
+  it('keeps a stationary player at exactly the same height on a high roof', () => {
+    const solid = new CitySolid([box(0, 0, 566, 566.47)]);
+    onTestFinished(() => solid.rapier.free());
+    const pos: Vec3 = [2, 566.47, -3];
+    solid.focus(pos, true);
+    const f = new Flyer({ ...world, blocks: [], updrafts: [], solid, spawn: { pos, yaw: 0 } });
+    run(f, 0.5);
+    expect(f.mode).toBe('ground');
+    expect(f.pos[1] - f.hip).toBeCloseTo(566.47, 3);
+    const height = f.pos[1];
+    for (let i = 0; i < 120; i++) {
+      f.step(keys(), DT);
+      expect(f.pos[1]).toBe(height);
+    }
+  });
+
   it('she steps up and down a small rise smoothly: no jump in her height from one step of the clock to the next', () => {
     // (A roof at 100 with a 0.3 m higher part beyond x = 3.)
     const s = new CitySolid([box(0, 0, 0, 100), box(13, 0, 99, 100.3, 10)]);
@@ -479,6 +496,65 @@ describe('the buildings as what is solid', () => {
     expect(f.pos[2]).toBeLessThan(-0.49);
     expect(f.crashVel[2]).toBeGreaterThan(29);
     solid.rapier.free();
+  });
+
+  it('guides a braked approach past a thin mesh wall to an offset roof', () => {
+    const solid = new CitySolid([box(18, 75, 95, 100, 17), {
+      centre: [0, 115, 38], reach: 35, mesh: () => ({
+        vertices: new Float32Array([-4, 85, 38, 4, 85, 38, 4, 145, 38, -4, 145, 38]),
+        indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+      }),
+    }]);
+    onTestFinished(() => solid.rapier.free());
+    solid.focus([0, 120, 0], true);
+    const f = flying({ ...world, blocks: [], updrafts: [], solid, bottom: -90 }, [0, 120, 0], [0, -12, 50]);
+    const assist = keys({ brakeTrigger: true });
+    run(f, 0.25, assist);
+    expect(f.touchdown?.[0]).toBeGreaterThan(5);
+    expect(f.touchdown?.[1]).toBeCloseTo(100, 2);
+    const spot = f.landingMarker;
+    run(f, 5, assist, g => g.mode !== 'flying');
+    expect(f.mode).toBe('ground');
+    expect(spot).toEqual([f.pos[0], f.pos[1] - f.hip, f.pos[2]]);
+    expect(f.pos[1] - f.hip).toBeCloseTo(100, 2);
+    run(f, 2);
+    expect(f.mode).toBe('ground');
+  });
+
+  it('waits for the full flight path to load and drops a marker when a thin obstacle appears', () => {
+    const solid = new CitySolid([box(0, 75, 94, 100, 23), box(0, 86, 96, 99, 21)]);
+    onTestFinished(() => solid.rapier.free());
+    const f = flying({ ...world, blocks: [], updrafts: [], solid, bottom: -90 }, [0, 120, 0], [0, -12, 50]);
+    const assist = keys({ brakeTrigger: true });
+    solid.focus(f.pos);
+    expect(solid.count).toBe(1);
+    f.step(assist, DT);
+    expect(f.landingMarker).toBeNull();
+    solid.focus(f.pos);
+    run(f, 0.16, assist);
+    expect(f.landingMarker).not.toBeNull();
+    const remove = solid.addRoofProp([0, 104, 28.2], [80, 36, 0.02], 0);
+    solid.focus(f.pos);
+    f.step(assist, DT);
+    expect(f.landingMarker).toBeNull();
+    remove();
+    solid.focus(f.pos);
+    f.step(assist, DT);
+    expect(f.landingMarker).not.toBeNull();
+  });
+
+  it('rejects a low beam between clear endpoints and a gap in the run-out', () => {
+    const solid = new CitySolid([box(0, 0, 90, 100), box(0, 2.5, 101.4, 102, 0.15)]);
+    onTestFinished(() => solid.rapier.free());
+    solid.focus([0, 101, 0], true);
+    const room = { ...world, blocks: [], solid };
+    expect(clearRunout(room, [0, 100, 0], [0, -3, 38], 6)).toBe(false);
+    expect(clearRunout(room, [2, 100, 0], [0, -3, 38], 6)).toBe(true);
+    const gap: World = { ...world, blocks: [
+      { kind: 'platform', min: [-3, 90, -2], max: [3, 100, 2.3] },
+      { kind: 'platform', min: [-3, 90, 3.7], max: [3, 100, 8] },
+    ] };
+    expect(clearRunout(gap, [0, 100, 0], [0, -3, 38], 6)).toBe(false);
   });
 
   it('needs room to stand on the mesh and cannot land underneath a low overhang', () => {

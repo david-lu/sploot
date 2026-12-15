@@ -72,6 +72,10 @@ export interface SurfaceHit { fraction: number; point: Vec3; normal: Vec3 }
 
 /** What's solid, asked of something other than the blocks. */
 export interface Solid {
+  /** Is the entire ball inside the region with all its walls loaded? */
+  loadedAround?(point: Vec3, radius: number): boolean;
+  /** Recheck an approach as soon as the rooftop equipment changes. */
+  readonly propRevision?: number;
   /** Ignore rooftop props when looking for the building's own top slab. */
   floorBelow(x: number, y: number, z: number, buildingsOnly?: boolean): number | null;
   /** The actual top storey is loaded before the rest of this building. */
@@ -82,8 +86,8 @@ export interface Solid {
   touches(x: number, y: number, z: number, r: number): boolean;
   /** Sweep a ball, or an upright capsule of the given total height, between two centres. */
   sweep(from: Vec3, to: Vec3, radius: number, height?: number): SurfaceHit | null;
-  /** Room for an upright capsule with its feet just above the floor. */
-  canStand(x: number, floor: number, z: number, height: number, radius: number): boolean;
+  /** Room for an upright capsule. Ignore equipment when restoring a rooftop crew. */
+  canStand(x: number, floor: number, z: number, height: number, radius: number, buildingsOnly?: boolean): boolean;
   /** How far (x, z) a ball of radius r has to move sideways to be out of the wall it's in; null if it's in none. */
   pushOut(x: number, y: number, z: number, r: number): [number, number] | null;
   /** Whether anything's in the way between two points. */

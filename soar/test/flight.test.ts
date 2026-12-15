@@ -423,7 +423,7 @@ describe('landing', () => {
   };
 
   it('steps down, runs out or rolls with increasing speed on a clear approach', () => {
-    for (const [forward, sink, how] of [[7, 2, 'soft'], [22, 3, 'run'], [42, 4, 'run'], [60, 8, 'roll'], [60, 2, 'roll']] as const) {
+    for (const [forward, sink, how] of [[1, 2, 'brace'], [7, 2, 'run'], [22, 3, 'run'], [42, 4, 'run'], [60, 8, 'roll'], [60, 2, 'roll']] as const) {
       const f = land([0, -sink, forward]);
       expect(f.mode).toBe('ground');
       expect(f.landing).toBe(how);
@@ -458,27 +458,31 @@ describe('landing', () => {
     expect(f.vel[2]).toBeCloseTo(f.runSpeed, 1);
   });
 
-  it('can take a moderate drop on both hands, but a harder one needs a shallow approach', () => {
-    expect(landingFor(12, 9)).toBe('fourpoint');
-    expect(landingFor(35, 9)).toBe('roll');
-    expect(landingFor(35, 14)).toBe('crash');
+  it('reserves both hand plants for a nearly stationary touchdown', () => {
+    expect(landingFor(Math.hypot(1, 2), 2)).toBe('soft');
+    expect(landingFor(Math.hypot(1, 3), 3)).toBe('fourpoint');
+    expect(landingFor(Math.hypot(2, 3), 3)).toBe('brace');
+    expect(landingFor(5, 5)).toBe('brace');
+    expect(landingFor(12, 9)).toBe('roll');
+    expect(landingFor(35, 14)).toBe('roll');
     expect(landingFor(45, 14)).toBe('roll');
-    expect(landingFor(15, 13)).toBe('crash');
+    expect(landingFor(15, 13)).toBe('roll');
     const f = land([0, -7, 10]);
-    expect(f.landing).toBe('fourpoint');
+    expect(f.landing).toBe('roll');
+    expect(f.rollStyle).toBe('tuck');
     expect(f.busy).toBe(true);
-    run(f, LANDING_TIME.fourpoint + 0.1);
+    run(f, LANDING_TIME.roll + 0.1);
     expect(f.busy).toBe(false);
   });
 
   it('a crash on a platform earns no checkpoint, with or without the suit', () => {
     const f = new Flyer(field);
-    f.pos = [0, 100 + f.hip + 7.5, 0]; f.vel = [0, 0, 0];
+    f.pos = [0, 100 + f.hip + 2, 0]; f.vel = [0, -20, 0];
     (f as unknown as { mode: string }).mode = 'air';
     run(f, 4, keys(), (g) => g.mode !== 'air');
     expect(f.mode).toBe('crashed');
     expect(f.message).toMatch(/crash landing/i);
-    const g = land([0, -16, 8]);
+    const g = land([0, -20, 8]);
     expect(g.mode).toBe('crashed');
     expect(g.message).toMatch(/crash landing/i);
     for (const flyer of [f, g]) {
@@ -494,7 +498,7 @@ describe('landing', () => {
     expect(landingFor(60, 17.9)).toBe('roll');
     expect(landingFor(60, 18)).toBe('crash');
     for (const [forward, sink, warning] of [
-      [70, 2, 'speed'], [55, 20, 'descent'], [35, 14, 'descent'], [2, 8, 'descent'], [20, 55, 'descent'],
+      [70, 2, 'speed'], [55, 20, 'descent'], [20, 55, 'descent'],
     ] as const) {
       const f = land([0, -sink, forward]);
       expect(f.mode).toBe('crashed');
@@ -505,36 +509,38 @@ describe('landing', () => {
     }
   });
 
-  it('rejects a deep bank, inverted flight and sideways or backwards approaches even at low speed', () => {
-    for (const [up, forward, warning] of [
-      [[0.866, 0.5, 0], [0, 0, 1], 'tilt'], [[0, -1, 0], [0, 0, 1], 'tilt'],
-      [[0, 1, 0], [1, 0, 0], 'alignment'], [[0, 1, 0], [0, 0, -1], 'alignment'],
-    ] as [Vec3, Vec3, string][]) {
+  it('folds and runs out of banked, inverted, sideways and backwards approaches at safe speeds', () => {
+    for (const [up, forward] of [
+      [[0.866, 0.5, 0], [0, 0, 1]], [[0, -1, 0], [0, 0, 1]],
+      [[0, 1, 0], [1, 0, 0]], [[0, 1, 0], [0, 0, -1]],
+    ] as [Vec3, Vec3][]) {
       const f = flying(field, [0, 100.8, 0], [0, -4, 22]);
       f.bodyUp = up;
       f.bodyForward = forward;
       f.step(keys(), DT);
-      expect(f.landAs).toBe('crash');
-      expect(f.landingWarning).toBe(warning);
-      expect(f.contactIn).toBe(Infinity);
+      expect(f.landAs).toBe('run');
+      expect(f.landingWarning).toBeNull();
+      expect(f.contactIn).toBeLessThan(f.foldLead);
       f.step(keys(), DT);
-      expect(f.mode).toBe('crashed');
+      expect(f.mode).toBe('ground');
+      expect(f.landing).toBe('run');
+      expect(f.yaw).toBeCloseTo(heading(f.vel), 3);
     }
   });
 
-  it('clears the warning and folds again once she levels the wings', () => {
-    const f = flying(field, [0, 100.9, 0], [0, -4, 22]);
-    f.bodyUp = [1, 0, 0];
-    f.bodyForward = [0, 0, 1];
-    f.step(keys(), DT);
-    expect(f.landingWarning).toBe('tilt');
-    f.bodyUp = [0.5, Math.sqrt(0.75), 0];
-    f.bodyForward = [0, 0, 1];
-    f.step(keys(), DT);
-    expect(f.landingWarning).toBeNull();
-    expect(f.contactIn).toBeLessThan(0.08);
-    run(f, 0.1);
-    expect(f.mode).toBe('ground');
+  it('accepts steep and vertical arrivals with and without the wingsuit', () => {
+    for (const v of [[0, -14, 35], [0, -8, 2], [0, -12, 0]] as Vec3[]) {
+      const f = land(v);
+      expect(f.mode).toBe('ground');
+      expect(f.landingWarning).toBeNull();
+      expect(f.landed.size).toBe(1);
+    }
+    const jump = new Flyer(field);
+    jump.mode = 'air';
+    jump.pos = [0, 100 + jump.hip + 7.5, 0];
+    run(jump, 4, keys(), g => g.mode !== 'air');
+    expect(jump.landing).toBe('brace');
+    expect(jump.landed.size).toBe(1);
   });
 
   it('clipping a roof edge hits the wall and never lifts her onto the platform', () => {
@@ -608,14 +614,33 @@ describe('the auto-lander (Space held, coming in)', () => {
     const f = come(wide, [0, 130, -1500], [0, -35, 70]);
     expect(f.mode).toBe('ground');
     expect(f.landDrop).toBeLessThan(11);
-    expect(come(wide, [0, 110, -1500], [0, -35, 70]).mode).toBe('crashed');
+    const late = flying(wide, [0, 110, -1500], [0, -35, 70]);
+    run(late, 1, space(), g => {
+      expect(g.landingMarker).toBeNull();
+      return g.mode !== 'flying';
+    });
+    expect(late.mode).toBe('crashed');
   });
 
   it('lifts her over a roof edge she would have clipped, onto the roof', () => {
     const ledge: World = { ...world, updrafts: [], blocks: [{ kind: 'platform', min: [-50, 90, 20], max: [50, 100, 120] }], spawn: { pos: [0, 100, 50], yaw: 0 } };
-    for (const [pos, vel] of [[[0, 97.5, -40], [0, -1, 40]], [[0, 99, -60], [0, -2, 55]]] as [Vec3, Vec3][]) {
-      const f = come(ledge, pos, vel);
+    for (const [pos, vel] of [
+      [[0, 97.5, -40], [0, -1, 40]], [[0, 99, -60], [0, -2, 55]],
+      // Starts above the roof but dips below it before the flare.
+      [[0, 103, -32], [0, -6.8, 43]],
+    ] as [Vec3, Vec3][]) {
+      const f = flying(ledge, pos, vel);
+      let contact: Vec3 | null = null;
+      run(f, 5, space(), g => {
+        if (contact && g.mode === 'flying') expect(g.landingMarker).toEqual(contact);
+        if (g.landingMarker) {
+          expect(g.landingMarker[1]).toBeLessThan(g.pos[1]);
+          contact ??= g.landingMarker;
+        }
+        return g.mode !== 'flying';
+      });
       expect(f.mode).toBe('ground');
+      expect(contact).toEqual([f.pos[0], 100, f.pos[2]]);
       expect(f.pos[1] - f.hip).toBeCloseTo(100, 1);
       expect(f.landed.size).toBe(1);
     }
@@ -633,6 +658,80 @@ describe('the auto-lander (Space held, coming in)', () => {
     expect(len(f.vel)).toBeLessThan(0.05);
   });
 
+  it.each([-1, 1])('turns around a wall to reach a clear roof on side %i while braking', side => {
+    const w: World = { ...empty, bottom: -90, blocks: [
+      { kind: 'rock', min: [-4, 70, 38], max: [4, 180, 39] },
+      { kind: 'platform', min: [20 * side - 15, 93, 56], max: [20 * side + 15, 100, 114] },
+    ] };
+    const start: Vec3 = [0, 120, 0], v: Vec3 = [0, -12, 50];
+    expect(come(w, start, v, keys()).mode).toBe('crashed');
+    const f = flying(w, start, v);
+    run(f, 0.3, space());
+    const spot = f.landingMarker!;
+    expect(spot[0] * side).toBeGreaterThan(6);
+    expect(spot[1]).toBe(100);
+    expect(spot[2]).toBeGreaterThan(56);
+    expect(f.vel[0] * side).toBeGreaterThan(0);
+    run(f, 5, keys({ brake: true }), g => g.mode !== 'flying');
+    expect(f.mode).toBe('ground');
+    expect(f.landed.size).toBe(1);
+    expect([f.pos[0], f.pos[1] - f.hip, f.pos[2]]).toEqual(spot);
+    expect(f.landingMarker).toBeNull();
+    expect(f.touchdown).toBeNull();
+    run(f, 2);
+    expect(f.mode).toBe('ground');
+  });
+
+  it('does not steer to an unreachable roof or hold the target after release', () => {
+    const roof: World = { ...empty, bottom: -90, blocks: [
+      { kind: 'platform', min: [8, 90, 55], max: [30, 100, 104] },
+    ] };
+    const f = flying(roof, [0, 118, 0], [0, -10, 45]);
+    run(f, 0.1, space());
+    expect(f.touchdown?.[0]).toBeGreaterThan(8);
+    expect(f.landingMarker).toEqual(f.touchdown);
+    f.step(keys(), DT);
+    expect(f.touchdown).toBeNull();
+    expect(f.landingMarker).toBeNull();
+    const sealed: World = { ...roof, blocks: [...roof.blocks, { kind: 'tower', min: [-50, 60, 35], max: [50, 200, 35.1] }] };
+    const g = flying(sealed, [0, 118, 0], [0, -10, 45]);
+    run(g, 0.4, space());
+    expect(g.touchdown).toBeNull();
+    expect(g.vel[0]).toBeCloseTo(0, 4);
+  });
+
+  it('never marks a roof above her, one she sinks below before the edge, or one past braking range', () => {
+    const tryRoof = (height: number, sink: number, start: number) => {
+      const w: World = { ...empty, bottom: -90, blocks: [
+        { kind: 'platform', min: [-15, 93, start], max: [15, 100, start + 50] },
+      ] };
+      const f = flying(w, [0, height, 0], [0, -sink, 50]);
+      run(f, 4, space(), g => {
+        expect(g.landingMarker).toBeNull();
+        return g.mode !== 'flying';
+      });
+    };
+    tryRoof(98, 9, 60);
+    tryRoof(104, 15, 60);
+    tryRoof(120, 12, 175);
+  });
+
+  it('marks first contact on a slow vertical arrival and clears the marker on manual steering', () => {
+    const f = flying(wide, [0, 104, 0], [0, -3, 0.8]);
+    run(f, 0.15, space());
+    const spot = f.landingMarker;
+    run(f, 3, keys({ brake: true }), g => g.mode !== 'flying');
+    expect(f.mode).toBe('ground');
+    expect(spot).toEqual([f.pos[0], 100, f.pos[2]]);
+    const g = flying(wide, [0, 120, 0], [0, -12, 50]);
+    run(g, 0.1);
+    expect(g.landingMarker).toBeNull();
+    g.step(keys({ brake: true }), DT);
+    expect(g.landingMarker).not.toBeNull();
+    g.step(keys({ brake: true, left: true }), DT);
+    expect(g.landingMarker).toBeNull();
+  });
+
   it('shows where and how she will come down', () => {
     const f = flying(wide, [0, 130, -1500], [0, -14, 58]);
     run(f, 1, space());
@@ -640,7 +739,7 @@ describe('the auto-lander (Space held, coming in)', () => {
     expect(f.touchdown![1]).toBe(100);
     expect(f.touchdown![2]).toBeGreaterThan(f.pos[2]);
     expect(f.landIn).toBeLessThan(5);
-    expect(['soft', 'run', 'roll', 'fourpoint', 'crash']).toContain(f.landAs);
+    expect(['soft', 'run', 'roll', 'fourpoint', 'brace', 'crash']).toContain(f.landAs);
   });
 
   it('works only while Space is held, and only with somewhere to land', () => {

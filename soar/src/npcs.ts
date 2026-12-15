@@ -1,8 +1,6 @@
 /**
- * The gunners: figures on the rooftops who shoot at her with lasers. They
- * can't fly, and each crew keeps to its own roof. They patrol together
- * and run to get a shot. (No renderer in here: who they are and what
- * they do; scene code draws them.)
+ * Each crew patrols its own rooftop. One soldier on a staffed base can
+ * lift off with a jetpack, pursue a sighting and land back at its post.
  *
  * They recognise her more quickly up close. Each investigates a glimpse,
  * and shares a confirmed sighting with its crew. They search their roof
@@ -24,14 +22,14 @@
  * reaches a few metres. Once its own has gone off, the soldier can lock on
  * again.
  *
- * Built to scale, in how many there are and how far the world goes: each
- * step only the gunners in the cells of a grid round her are thought about
- * at all (the rest stand as they were, costing nothing), and sight lines
- * and bolts are tested against only the blocks in the grid cells they pass
- * through.
+ * Only nearby rooftop crews and active jetpack soldiers take a step.
+ * Sight lines and bolts are tested against only the blocks in the grid
+ * cells they pass through.
  */
 import { floorBelow, type Solid, type Block, type Vec3, type World } from './world';
+import { outpost } from './outpost';
 import { GUNNER_HEIGHT, GUNNER_SCALE } from './figureSize';
+import { flyJet, takeOff, type Jetpack } from './jetpack';
 
 /** How far (m) a gunner can see and shoot. */
 export const GUNNER_RANGE = 280;
@@ -127,6 +125,8 @@ export const CREW = 4, ROOF_EACH = 700, CREW_APART = 6;
 const PATROL_RADIUS = 4, POST_GAP = 2.5, PERSONAL_SPACE = 1.3;
 /** The grid they're kept in (m to a cell): the ones in the cells round her are awake. */
 const CELL = GUNNER_RANGE;
+/** Seconds of pursuit, recovery on the roof, and time between airborne bursts. */
+const JET_DURATION = 18, JET_REST = 10, JET_RELOAD = 3.2;
 
 type Sighting = { pos: Vec3; vel: Vec3; confirmed: boolean; lostFor: number; scanYaw?: number; side?: number };
 
@@ -135,13 +135,17 @@ export interface Gunner {
   kind: 'rifle' | 'rocket';
   /** Its missile in the air (null: none: it can lock on again once its reload's done). */
   missile: Missile | null;
-  /** Feet, on its roof. */
+  /** World position at the boots. */
   pos: Vec3;
   /** First footing on this slab, kept still while the crew patrols. */
   roofStart: Vec3;
   block: Block;
   /** Its place on patrol relative to the crew's centre (x, z). */
   offset: [number, number];
+  /** The pack stays on its owner. Flight starts and ends on this roof. */
+  jetpack?: boolean;
+  jet: Jetpack | null;
+  jetReady: number;
   /** Heading in radians about y (0 along +z). While moving this follows the feet. */
   yaw: number;
   /** The burst's charge (0-1), and the time (s) until it can start another. */
@@ -211,10 +215,15 @@ export function blocked(world: World, a: Vec3, b: Vec3): boolean {
   // (Where the buildings' own walls are what's solid, it's those that are in the way or aren't: a gunner doesn't
   // see her, and a bolt doesn't pass, through a wall that's there to look at.)
   if (world.solid) return a[1] < (world.bottom ?? 0) || b[1] < (world.bottom ?? 0) || world.solid.blocked(a, b);
-  if (a[1] < 0 || b[1] < 0) return true;
+  return a[1] < 0 || b[1] < 0 || crossesBlock(world, a, b);
+}
+
+/** A ray for sight lines, or the swept volume of an upright soldier.
+ * Expand the grid search and the slabs together for a nonzero radius. */
+export function crossesBlock(world: World, a: Vec3, b: Vec3, radius = 0, height = 0): boolean {
   const g = gridOf(world), d = sub(b, a), stamp = ++g.stamp;
-  const i0 = Math.floor(Math.min(a[0], b[0]) / g.cell), i1 = Math.floor(Math.max(a[0], b[0]) / g.cell);
-  const j0 = Math.floor(Math.min(a[2], b[2]) / g.cell), j1 = Math.floor(Math.max(a[2], b[2]) / g.cell);
+  const i0 = Math.floor((Math.min(a[0], b[0]) - radius) / g.cell), i1 = Math.floor((Math.max(a[0], b[0]) + radius) / g.cell);
+  const j0 = Math.floor((Math.min(a[2], b[2]) - radius) / g.cell), j1 = Math.floor((Math.max(a[2], b[2]) + radius) / g.cell);
   for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
     const at = g.cells.get(key(i, j));
     if (!at) continue;
@@ -224,8 +233,9 @@ export function blocked(world: World, a: Vec3, b: Vec3): boolean {
       // (The stretch of the line inside the block's slabs, if any.)
       let t0 = 0, t1 = 1;
       for (let c = 0; c < 3 && t0 <= t1; c++) {
-        if (Math.abs(d[c]) < 1e-9) { if (a[c] < k.min[c] || a[c] > k.max[c]) t0 = 2; continue; }
-        const u = (k.min[c] - a[c]) / d[c], v = (k.max[c] - a[c]) / d[c];
+        const min = k.min[c] - (c === 1 ? height : radius), max = k.max[c] + (c === 1 ? 0 : radius);
+        if (Math.abs(d[c]) < 1e-9) { if (a[c] < min || a[c] > max) t0 = 2; continue; }
+        const u = (min - a[c]) / d[c], v = (max - a[c]) / d[c];
         t0 = Math.max(t0, Math.min(u, v)); t1 = Math.min(t1, Math.max(u, v));
       }
       if (t0 <= t1) return true;
@@ -239,7 +249,7 @@ type GunnerStart = Pick<Gunner, 'kind' | 'block' | 'pos' | 'offset' | 'yaw' | 'c
 function atStart(start: GunnerStart): Gunner {
   const [x, y, z] = start.pos;
   return {
-    ...start, pos: [x, y, z], roofStart: start.pos, offset: [...start.offset], missile: null,
+    ...start, pos: [x, y, z], roofStart: start.pos, offset: [...start.offset], missile: null, jet: null, jetReady: 0,
     detection: 0, hostile: false, aim: 0, sees: false, at: [x, y + MUZZLE, z + 1], since: 99,
     goal: null, speed: 0, lastSeen: null, burst: 0, gap: 0, meant: false,
     hp: GUNNER_HP, reel: 0, down: 0, launch: 0, blow: 'punch', knockback: null, pinned: false,
@@ -273,6 +283,8 @@ function turnTowards(g: Gunner, yaw: number, maxTurn: number) {
 
 export class Gunners {
   readonly gunners: Gunner[] = [];
+  /** Keep airborne members awake even after the player leaves their home grid cell. */
+  private readonly airborne = new Set<Gunner>();
   private readonly starts: GunnerStart[] = [];
   private readonly startSeed: number;
   readonly bolts: Bolt[] = [];
@@ -293,7 +305,7 @@ export class Gunners {
    */
   onWalls = false;
 
-  /** Whether a gunner's standing on something: always, unless it's on walls (onWalls) and not yet been put on top of its building. */
+  /** A roof guard needs its building to be loaded before it can appear. */
   grounded(g: Gunner): boolean { return !this.onWalls || this.topped.has(g); }
   /** The gunners thought about last step: the ones in the grid cells round her. */
   awake: Gunner[] = [];
@@ -328,7 +340,7 @@ export class Gunners {
       taken++;
       // Even on a broad roof they start in a group, with room to close ranks on patrol.
       const w = b.max[0] - b.min[0], d = b.max[2] - b.min[2];
-      const crew = Math.max(1, Math.min(CREW, Math.floor((w * d) / ROOF_EACH)));
+      const crew = Math.max(1, Math.min(CREW, outpost(b).plan.crew, Math.floor((w * d) / ROOF_EACH)));
       const spots: Vec3[] = [middle];
       const turn = crew > 1 ? rnd() * Math.PI * 2 : 0;
       for (let k = 1; k < crew; k++) {
@@ -337,7 +349,14 @@ export class Gunners {
         // (Apart, and none of them any nearer where she starts than a roof's middle may be.)
         if (spots.every((o) => Math.hypot(o[0] - p[0], o[2] - p[2]) >= CREW_APART) && Math.hypot(p[0] - world.spawn.pos[0], p[2] - world.spawn.pos[2]) > 300) spots.push(p);
       }
-      this.crews.set(b, spots.map((pos) => this.place(b, pos, middle)));
+      const team = spots.map(pos => this.place(b, pos, middle));
+      // Keep a guard on the roof. Prefer a follower so the patrol leader stays put.
+      if (team.length > 1) {
+        const last = team[team.length - 1];
+        const pilot = last.kind === 'rifle' ? last : team[team.length - 2];
+        pilot.jetpack = true;
+      }
+      this.crews.set(b, team);
     }
     this.startSeed = this.seed;
   }
@@ -347,6 +366,7 @@ export class Gunners {
     this.gunners.forEach((g, i) => Object.assign(g, atStart(this.starts[i])));
     this.seed = this.startSeed;
     this.clock = 0;
+    this.airborne.clear();
     this.topped = new WeakSet();
     this.retry = new WeakMap();
     this.awakeCell = undefined;
@@ -383,10 +403,14 @@ export class Gunners {
     return [p[0] + miss(), p[1] + miss(), p[2] + miss()];
   }
 
-  /** The gunners in the grid cells round a point (the only ones that could reach it, or be seen moving from it). */
+  /** Airborne soldiers stay in their crew but leave the roof's spatial cell. */
   near(x: number, z: number): Gunner[] {
     const out: Gunner[] = [], i = Math.floor(x / CELL), j = Math.floor(z / CELL);
-    for (let a = i - 1; a <= i + 1; a++) for (let b = j - 1; b <= j + 1; b++) { const at = this.cells.get(key(a, b)); if (at) for (const g of at) out.push(g); }
+    for (let a = i - 1; a <= i + 1; a++) for (let b = j - 1; b <= j + 1; b++) {
+      const at = this.cells.get(key(a, b));
+      if (at) for (const g of at) if (!g.jet) out.push(g);
+    }
+    for (const g of this.airborne) out.push(g);
     return out;
   }
 
@@ -405,8 +429,11 @@ export class Gunners {
     let best: Vec3 | null = null, score = -Infinity;
     // On a ruin the roof's middle can be a hole. Once one has footing, try level spots around it
     // before searching the whole roof again. Look at where the others are now, as they may have moved.
-    const claimed = crew.filter((o) => this.topped.has(o)).map((o) => o.pos);
+    const claimed = crew.filter((o) => this.topped.has(o)).map((o) => o.jet ? o.roofStart : o.pos);
     const first = claimed[0];
+    // A level point can still be tight against a parapet or a raised lip.
+    // Check against the bare building so respawns keep the original layout.
+    const room = (x: number, y: number, z: number) => solid.canStand(x, y, z, GUNNER_HEIGHT, GIRTH, true);
     const level = (x: number, y: number, z: number) => [[1, 0], [-1, 0], [0, 1], [0, -1]].every(([u, v]) => Math.abs((solid.floorBelow(x + u, over, z + v, true) ?? -1e9) - y) < 0.5);
     if (first) {
       const angle = Math.atan2(g.offset[1], g.offset[0]);
@@ -415,7 +442,7 @@ export class Gunners {
         const [x, z] = this.onRoof(g, first[0] + Math.cos(a) * PATROL_RADIUS, first[2] + Math.sin(a) * PATROL_RADIUS);
         if (claimed.some((o) => Math.hypot(o[0] - x, o[2] - z) < PATROL_RADIUS - 0.5)) continue;
         const y = solid.floorBelow(x, over, z, true);
-        if (y !== null && Math.abs(y - first[1]) < 0.5 && level(x, y, z)) { best = [x, y, z]; break; }
+        if (y !== null && Math.abs(y - first[1]) < 0.5 && level(x, y, z) && room(x, y, z)) { best = [x, y, z]; break; }
       }
     }
     for (let pass = 0; pass < 2 && !best; pass++) for (let i = 1; i <= 7; i++) for (let j = 1; j <= 7; j++) {
@@ -426,7 +453,7 @@ export class Gunners {
       // (Level: what's a stride away each way is at about the same height. A level place beats a higher point;
       // of those as good, the nearer where it was meant to stand.)
       const k = Math.round(y) + (level(x, y, z) ? 1000 : 0) - Math.hypot(x - g.pos[0], z - g.pos[2]) * 0.01;
-      if (k > score) { score = k; best = [x, y, z]; }
+      if (k > score && room(x, y, z)) { score = k; best = [x, y, z]; }
     }
     if (!best) return;
     g.roofStart = [...best];
@@ -444,7 +471,7 @@ export class Gunners {
    * crosses. A sighting above this roof lands directly under her instead. */
   private edgePost(g: Gunner, crew: Gunner[], target: Vec3): [number, number] {
     let sumX = 0, sumZ = 0, count = 0;
-    for (const o of crew) if (!o.down && this.grounded(o)) {
+    for (const o of crew) if (!o.jet && !o.down && this.grounded(o)) {
       sumX += o.pos[0]; sumZ += o.pos[2]; count++;
     }
     const [cx, cz] = this.onRoof(g, sumX / count, sumZ / count);
@@ -465,7 +492,7 @@ export class Gunners {
     const start = Math.max(min, Math.min(max - width, post[along] - width / 2));
     let rank = 0;
     for (const o of crew) {
-      if (o.down || !this.grounded(o)) continue;
+      if (o.jet || o.down || !this.grounded(o)) continue;
       const delta = o.offset[along] - g.offset[along];
       if (delta < 0 || (delta === 0 && o.offset[1 - along] < g.offset[1 - along])) rank++;
     }
@@ -476,7 +503,7 @@ export class Gunners {
   /** The first one still on its feet chooses the route. The rest follow its actual steps, so a wall
    * that stops the leader doesn't send the others on to the far side of the roof. */
   private patrol(g: Gunner, crew: Gunner[], dt: number) {
-    const leader = crew.find((o) => o.down === 0 && !o.pinned && o.reel <= 0 && this.grounded(o));
+    const leader = crew.find((o) => !o.jet && o.down === 0 && !o.pinned && o.reel <= 0 && this.grounded(o));
     if (leader && leader !== g) {
       if (!g.goal && (g.wait -= dt) > 0) return;
       const [x, z] = this.onRoof(g, leader.pos[0] + g.offset[0] - leader.offset[0], leader.pos[2] + g.offset[1] - leader.offset[1]);
@@ -516,7 +543,7 @@ export class Gunners {
         const vx = ux * c - uz * s, vz = uz * c + ux * s;
         const [x, z] = this.onRoof(g, g.pos[0] + vx * go, g.pos[2] + vz * go);
         if (Math.hypot(x - g.pos[0], z - g.pos[2]) < go * 0.99) continue;
-        if (crew.some(o => o !== g && !o.down && this.grounded(o) && Math.hypot(o.pos[0] - x, o.pos[2] - z) < PERSONAL_SPACE)) continue;
+        if (crew.some(o => o !== g && !o.jet && !o.down && this.grounded(o) && Math.hypot(o.pos[0] - x, o.pos[2] - z) < PERSONAL_SPACE)) continue;
         if (!this.clearStep(g, solid, vx, vz)) continue;
         seen.side = side;
         g.pos = [x, g.pos[1], z];
@@ -535,7 +562,7 @@ export class Gunners {
     let ux = dx / left, uz = dz / left;
     let [x, z] = this.onRoof(g, g.pos[0] + ux * go, g.pos[2] + uz * go);
     for (const other of crew) {
-      if (other === g || other.down > 0 || !this.grounded(other) || Math.abs(other.pos[1] - g.pos[1]) > GUNNER_HEIGHT) continue;
+      if (other === g || other.jet || other.down > 0 || !this.grounded(other) || Math.abs(other.pos[1] - g.pos[1]) > GUNNER_HEIGHT) continue;
       const ox = other.pos[0] - g.pos[0], oz = other.pos[2] - g.pos[2], d = Math.hypot(ox, oz);
       if (Math.hypot(other.pos[0] - x, other.pos[2] - z) >= Math.min(d, PERSONAL_SPACE)) continue;
       // Take the shorter way round, staying on the roof at a corner.
@@ -620,6 +647,88 @@ export class Gunners {
     turnTowards(g, seen.scanYaw + sweep, Math.PI * dt);
   }
 
+  private moveOnRoof(g: Gunner, target: Target, dt: number) {
+    const crew = this.crews.get(g.block)!;
+    const engaged = g.sees && g.hostile;
+    // Only direct, confirmed contact can refresh a report. Hearing one
+    // gives a destination without changing the listener's own detection.
+    const report = !engaged && crew.find(o => !o.jet && o.sees && o.hostile)?.lastSeen;
+    if (report) remember(g, report, true);
+
+    if (g.jetpack && !g.pinned && (engaged || report) && target.mode === 'flying' &&
+        !target.executing && this.clock >= g.jetReady) {
+      const [x, y, z] = g.pos;
+      if (this.clearFlight(g.pos, [x, y + 5, z])) {
+        g.jet = takeOff(y);
+        g.goal = null; g.speed = 0;
+        this.airborne.add(g);
+        return;
+      }
+      g.jetReady = this.clock + 0.5;
+    }
+
+    // Close on a visible flyer between attacks, leaving time to plant both feet.
+    const advance = engaged && Math.abs(g.at[1] - g.pos[1]) >= 4 && !g.burst &&
+      (g.missile || g.cool > (g.kind === 'rocket' ? LOCK_TIME : AIM_TIME));
+    if (g.pinned) {
+      g.yaw = Math.atan2(target.pos[0] - g.pos[0], target.pos[2] - g.pos[2]);
+    } else if (report || advance) {
+      g.goal = this.edgePost(g, crew, g.at);
+      g.speed = RUN;
+    } else if (g.sees && !g.hostile) {
+      // Turn to investigate more quickly as suspicion builds, without taking aim.
+      g.goal = null;
+      turnTowards(g, Math.atan2(g.at[0] - g.pos[0], g.at[2] - g.pos[2]), Math.PI * g.detection * dt);
+    } else if (engaged) {
+      g.goal = null;
+      const here = Math.hypot(target.pos[0] - g.pos[0], target.pos[2] - g.pos[2]) < 5 && Math.abs(target.pos[1] - g.pos[1]) < 4;
+      if (here && g.burst === 0) {
+        const ax = g.pos[0] - target.pos[0], az = g.pos[2] - target.pos[2], al = Math.hypot(ax, az) || 1;
+        const [x, z] = this.onRoof(g, target.pos[0] + (ax / al) * 6, target.pos[2] + (az / al) * 6);
+        if (Math.hypot(x - g.pos[0], z - g.pos[2]) > 0.5) { g.goal = [x, z]; g.speed = BACK_OFF; }
+      }
+    } else if (g.lastSeen) {
+      this.search(g, crew, g.lastSeen, dt);
+    } else {
+      this.patrol(g, crew, dt);
+    }
+    this.move(g, crew, dt);
+  }
+
+  /** Sweep the pack and boots, starting just clear of the launch slab. */
+  private clearFlight = (from: Vec3, to: Vec3) => {
+    const radius = 0.68, solid = this.world.solid;
+    if (to[1] < (this.world.bottom ?? 0) + 0.25) return false;
+    const a: Vec3 = [from[0], from[1] + 0.03, from[2]];
+    const b: Vec3 = [to[0], to[1] + 0.03, to[2]];
+    if (!solid) return !crossesBlock(this.world, a, b, radius, GUNNER_HEIGHT);
+    a[1] += GUNNER_HEIGHT / 2; b[1] += GUNNER_HEIGHT / 2;
+    return !solid.sweep(a, b, radius, GUNNER_HEIGHT);
+  };
+
+  private fly(g: Gunner, jet: Jetpack, target: Target, dt: number) {
+    if (g.lastSeen && !g.sees) g.lastSeen.lostFor += dt;
+    if (!g.pinned && (jet.phase === 'launch' || jet.phase === 'chase') &&
+        (target.mode === 'ground' || target.mode === 'crashed' || jet.age >= JET_DURATION ||
+          (g.lastSeen?.lostFor ?? 0) >= FORGET_TIME)) {
+      forget(g);
+      jet.phase = 'return';
+    }
+    if (flyJet(g, jet, dt, this.clearFlight)) {
+      this.endFlight(g);
+      g.jetReady = this.clock + JET_REST;
+      g.wait = 0.6;
+    } else if (!g.sees && Math.hypot(jet.vel[0], jet.vel[2]) > 0.5) {
+      turnTowards(g, Math.atan2(jet.vel[0], jet.vel[2]), Math.PI * dt);
+    }
+  }
+
+  private endFlight(g: Gunner) {
+    g.jet = null;
+    this.airborne.delete(g);
+    this.awakeCell = undefined;
+  }
+
   /**
    * A step of time: they patrol, look, run for a shot, aim and fire, and the
    * bolts fly. Returns the velocity of a bolt that hit her this step (null:
@@ -644,9 +753,10 @@ export class Gunners {
       const crew = this.crews.get(g.block)!;
       g.cool = Math.max(0, g.cool - dt);
       g.since += dt;
+      if (g.down === Infinity) continue;
       // Where the buildings' own walls are what's solid, it's on top of its building: put there once the walls are
       // in the physics (the highest place on it with level footing), and its feet kept on what's under them after.
-      if (this.world.solid) {
+      if (!g.jet && this.world.solid) {
         const solid = this.world.solid;
         if (!this.topped.has(g)) {
           this.seat(g, crew, solid);
@@ -673,46 +783,15 @@ export class Gunners {
       if (!fair || g.down > 0) forget(g);
       if (g.down > 0) { if ((g.down -= dt) <= 0) { g.down = 0; g.hp = GUNNER_HP; } g.goal = null; g.speed = 0; continue; }
       const m = this.muzzle(g);
-      this.observe(g, m, target, len(sub(target.pos, m)), dt);
+      if (g.jet?.phase !== 'return' && g.jet?.phase !== 'land') this.observe(g, m, target, len(sub(target.pos, m)), dt);
       if (g.reel > 0) { g.reel -= dt; g.aim = 0; g.burst = 0; g.speed = 0; continue; }
       ready.push(g);
     }
     for (const g of ready) {
-      const crew = this.crews.get(g.block)!;
+      if (!g.jet) this.moveOnRoof(g, target, dt);
+      if (g.jet) this.fly(g, g.jet, target, dt);
       const engaged = g.sees && g.hostile;
-      // Only direct, confirmed contact can refresh a report. Hearing one
-      // gives a destination without changing the listener's own detection.
-      const report = !engaged && crew.find(o => o.sees && o.hostile)?.lastSeen;
-      if (report) remember(g, report, true);
-
-      // Close on a visible flyer between attacks, leaving time to plant both feet.
-      const advance = engaged && Math.abs(g.at[1] - g.pos[1]) >= 4 && !g.burst &&
-        (g.missile || g.cool > (g.kind === 'rocket' ? LOCK_TIME : AIM_TIME));
-      if (g.pinned) {
-        g.yaw = Math.atan2(target.pos[0] - g.pos[0], target.pos[2] - g.pos[2]);
-      } else if (report || advance) {
-        g.goal = this.edgePost(g, crew, g.at);
-        g.speed = RUN;
-      } else if (g.sees && !g.hostile) {
-        // Turn to investigate more quickly as suspicion builds, without taking aim.
-        g.goal = null;
-        turnTowards(g, Math.atan2(g.at[0] - g.pos[0], g.at[2] - g.pos[2]), Math.PI * g.detection * dt);
-      } else if (engaged) {
-        g.goal = null;
-        const here = Math.hypot(target.pos[0] - g.pos[0], target.pos[2] - g.pos[2]) < 5 && Math.abs(target.pos[1] - g.pos[1]) < 4;
-        if (here && g.burst === 0) {
-          const ax = g.pos[0] - target.pos[0], az = g.pos[2] - target.pos[2], al = Math.hypot(ax, az) || 1;
-          const [x, z] = this.onRoof(g, target.pos[0] + (ax / al) * 6, target.pos[2] + (az / al) * 6);
-          if (Math.hypot(x - g.pos[0], z - g.pos[2]) > 0.5) { g.goal = [x, z]; g.speed = BACK_OFF; }
-        }
-      } else if (g.lastSeen) {
-        this.search(g, crew, g.lastSeen, dt);
-      } else {
-        this.patrol(g, crew, dt);
-      }
-      this.move(g, crew, dt);
-
-      // Standing with her in sight: the aim, then the burst.
+      // A jetpack stabilises the soldier in flight. Roof guards must stop first.
       const steady = engaged && !g.goal;
       if (!engaged) g.burst = 0;
       if (!steady && g.burst === 0) { g.aim = Math.max(0, g.aim - dt * (engaged ? 0.5 : 2)); continue; }
@@ -755,7 +834,7 @@ export class Gunners {
         this.bolts.push({ pos: m, vel: [(aim[0] / al) * BOLT_SPEED, (aim[1] / al) * BOLT_SPEED, (aim[2] / al) * BOLT_SPEED], life: BOLT_LIFE });
         this.fired++;
         g.since = 0; g.gap = BURST_GAP;
-        if (--g.burst === 0) { g.cool = RELOAD; g.aim = 0.3; }
+        if (--g.burst === 0) { g.cool = g.jet ? JET_RELOAD : RELOAD; g.aim = 0.3; }
       }
     }
     // The bolts: straight on, until they find her, hit something or fade.
@@ -886,7 +965,7 @@ export class Gunners {
   }
 
   /**
-   * Which gunner she could execute from where she is, flying at `vel`: one on its feet within EXECUTE_RANGE,
+   * Which gunner she could execute from where she is, flying at `vel`: a live one within EXECUTE_RANGE,
    * ahead of her (within EXECUTE_CONE of the way she's going), not much above her, and in plain sight. The best is
    * the nearest, counting one off to the side as further. Null: none.
    */
@@ -913,7 +992,7 @@ export class Gunners {
     const feet = pos[1] - hip, fx = Math.sin(yaw), fz = Math.cos(yaw);
     let best: Gunner | null = null, score = Infinity;
     for (const g of this.near(pos[0], pos[2])) {
-      if (g.down > 0 || g.pinned || !this.grounded(g) || Math.abs(g.pos[1] - feet) > 0.4) continue;
+      if (g.jet || g.down > 0 || g.pinned || !this.grounded(g) || Math.abs(g.pos[1] - feet) > 0.4) continue;
       const dx = g.pos[0] - pos[0], dz = g.pos[2] - pos[2], d = Math.hypot(dx, dz);
       if (d > (lunge ? LUNGE_RANGE : MELEE_RANGE) + 1e-6 || d < 0.01) continue;
       const facing = (fx * dx + fz * dz) / d, cost = d + 1.5 * (1 - facing);
@@ -948,7 +1027,7 @@ export class Gunners {
       if (floor === null || Math.abs(floor - y) > 0.4 || !solid.canStand(x, floor, z, GUNNER_HEIGHT, GIRTH)) return;
     }
     for (const other of crew) {
-      if (other === g || other.down > 0 || !this.grounded(other) || Math.abs(other.pos[1] - y) > 1) continue;
+      if (other === g || other.jet || other.down > 0 || !this.grounded(other) || Math.abs(other.pos[1] - y) > 1) continue;
       if (Math.hypot(x - other.pos[0], z - other.pos[2]) < 2 * GIRTH) return;
     }
     g.pos = [x, y, z];
@@ -961,6 +1040,7 @@ export class Gunners {
   /** Executed: down for good, knocked away from `from`. */
   kill(g: Gunner, from: Vec3, launch = 0, blow: Blow = launch ? 'kick' : 'punch') {
     forget(g);
+    if (g.jet) this.endFlight(g);
     g.pinned = false; g.hp = 0; g.reel = 0; g.down = Infinity; g.goal = null; g.speed = 0;
     g.launch = launch; g.blow = blow; g.knockback = null;
     g.yaw = Math.atan2(from[0] - g.pos[0], from[2] - g.pos[2]);
@@ -975,7 +1055,7 @@ export class Gunners {
   hit(at: Vec3, dir: Vec3, reach: number, aimed?: Gunner, blow: Blow = 'punch'): Gunner | null {
     let best: Gunner | null = null, near = Infinity;
     for (const g of this.near(at[0], at[2])) {
-      if (g.down > 0 || !this.grounded(g) || Math.abs(at[1] - (g.pos[1] + 1)) > 1.6) continue;
+      if (g.jet || g.down > 0 || !this.grounded(g) || Math.abs(at[1] - (g.pos[1] + 1)) > 1.6) continue;
       const dx = g.pos[0] - at[0], dz = g.pos[2] - at[2], d = Math.hypot(dx, dz);
       if (d > reach + GIRTH || (g !== aimed && d >= near)) continue;
       // (In front of her: within about 70 degrees of where she's facing. Right on top of her counts.)

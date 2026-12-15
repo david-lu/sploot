@@ -3,6 +3,8 @@ import * as THREE from 'three';
 import { CHARCOAL_STENCIL, SOLDIER_LAYER } from '../src/actorShadows';
 import { Flyer } from '../src/flight';
 import { Gunners } from '../src/npcs';
+import { capacity, outpost, perimeter, SIZE } from '../src/outpost';
+import { OUTPOST_MODELS, outpostMesh } from '../src/outpostMesh';
 import { RoofProps, ROOF_REACH } from '../src/roofProps';
 import { Rooftops } from '../src/rooftops';
 import { CitySolid } from '../src/solid';
@@ -34,7 +36,7 @@ function station(preload = false) {
 
 function render(npcs: Gunners) {
   const kit = new THREE.Group();
-  for (const kind of ['cargo', 'base', 'dish', 'chest', 'generator', 'relay', 'lid', 'core']) {
+  for (const kind of ['base', 'dish', 'chest', 'lid', 'core']) {
     const m = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
     m.name = kind;
     kit.add(m);
@@ -53,6 +55,160 @@ function render(npcs: Gunners) {
 
 describe('robot rooftops', () => {
   beforeAll(async () => { await CitySolid.ready; });
+
+  it('varies the compound and its crew even on identical slabs, retaining a central yard', () => {
+    const blocks = Array.from({ length: 32 }, (_, i): Block => ({
+      kind: 'rock', min: [i * 100 - 30, 0, -30], max: [i * 100 + 30, 80, 30],
+    }));
+    const npcs = new Gunners({ ...town, blocks, spawn: { pos: [0, 0, 5000], yaw: 0 } });
+    const sites = new Rooftops(npcs);
+    sites.update(...eye, 5000);
+    expect(sites.active).toHaveLength(blocks.length);
+    const plans = new Set<string>(), counts = new Set<number>();
+    for (const { block, crew, props } of sites.active) {
+      const { plan, turn } = outpost(block);
+      plans.add(plan.name);
+      counts.add(crew.length);
+      expect(crew.length).toBe(plan.crew);
+      expect(props.filter(p => p.kind === 'chest')).toHaveLength(1);
+      expect(props.map(p => p.kind)).not.toContain('pad');
+      const pieces = props.filter(p => p.foot[1] === block.max[1]);
+      const [[landmark]] = plan.bays[0];
+      expect(pieces.some(p => p.kind === landmark)).toBe(true);
+      const panels = perimeter.flat().filter(([kind]) => kind === 'fence');
+      expect(pieces.filter(p => p.kind === 'fence')).toHaveLength(panels.length);
+      const chest = pieces.find(p => p.kind === 'chest')!;
+      expect(pieces.some(p => p.kind === 'supplies' &&
+        Math.hypot(p.foot[0] - chest.foot[0], p.foot[2] - chest.foot[2]) < 4)).toBe(true);
+      const bounds = pieces.map(({ kind, scale, foot, yaw }) => {
+        const [w, , d] = SIZE[kind], turned = Math.round(Math.sin(yaw)) !== 0;
+        return { kind, foot, dx: (turned ? d : w) * scale / 2, dz: (turned ? w : d) * scale / 2 };
+      });
+      // Follow the actual entrance through all rotations and reflections.
+      const [cx, cy, cz] = crew[0].roofStart, angle = turn * Math.PI / 2;
+      const lane: Vec3 = [cx + 8 * Math.sin(angle), cy, cz + 8 * Math.cos(angle)];
+      for (const [i, { kind, foot: [x, , z], dx, dz }] of bounds.entries()) {
+        const clear = ([a, , b]: Vec3, w: number, d: number) =>
+          Math.abs(a - x) >= dx + w || Math.abs(b - z) >= dz + d;
+        expect(crew.every(g => clear(g.roofStart, 2, 2))).toBe(true);
+        expect(clear(crew[0].roofStart, 4.5, 4.5)).toBe(true);
+        expect(clear(lane, turn % 2 ? 8 : 3, turn % 2 ? 3 : 8)).toBe(true);
+        // Each panel joins the next panel or a concrete return.
+        if (kind === 'fence') expect(bounds.some((b, j) => i !== j &&
+          (b.kind === 'fence' || b.kind === 'barrier') && !clear(b.foot, b.dx + 0.01, b.dz + 0.01))).toBe(true);
+        // Adjacent fence panels share a boundary after the plan rotates.
+        expect(bounds.slice(i + 1).every(b => clear(b.foot, b.dx - 1e-7, b.dz - 1e-7))).toBe(true);
+      }
+    }
+    expect(plans.size).toBe(4);
+    expect(counts).toEqual(new Set([2, 3, 4]));
+  });
+
+  it('keeps the defining building and the case on narrow roof strips', () => {
+    const blocks = Array.from({ length: 24 }, (_, i): Block => ({
+      kind: 'rock', min: [i * 100 - 6, 0, -27], max: [i * 100 + 6, 80, 27],
+    }));
+    const sites = new Rooftops(new Gunners({ ...town, blocks, spawn: { pos: [0, 0, 5000], yaw: 0 } }));
+    sites.update(...eye, 5000);
+    expect(sites.active).toHaveLength(blocks.length);
+    for (const { block, props } of sites.active) {
+      const [[landmark]] = outpost(block).plan.bays[0];
+      expect(props.some(p => p.kind === landmark), landmark).toBe(true);
+      expect(props.filter(p => p.kind === 'chest')).toHaveLength(1);
+      for (const p of props) {
+        expect(props.filter(q => q.kind === p.kind).length).toBeLessThanOrEqual(capacity(p.kind));
+      }
+    }
+  });
+
+  it('fits both detail levels inside the placement bounds and allocates every repeated bay', () => {
+    const { mesh } = render(new Gunners(town));
+    for (const kind of OUTPOST_MODELS) {
+      const [w, h, d] = SIZE[kind];
+      for (const m of [mesh(kind), mesh(kind + 'Far')]) {
+        m.geometry.computeBoundingBox();
+        const { min, max } = m.geometry.boundingBox!;
+        expect(Math.max(-min.x, max.x), kind).toBeLessThanOrEqual(w / 2 + 0.025);
+        expect(Math.max(-min.z, max.z), kind).toBeLessThanOrEqual(d / 2 + 0.025);
+        expect(min.y, kind).toBeCloseTo(0, 1);
+        expect(max.y, kind).toBeCloseTo(h, 1);
+        expect(m.geometry.hasAttribute('color')).toBe(true);
+        expect(m.castShadow).toBe(true);
+        expect(m.instanceMatrix.count).toBe(capacity(kind));
+      }
+      const near = mesh(kind).geometry, far = mesh(kind + 'Far').geometry;
+      expect(near.attributes.edges.count).toBe(near.attributes.position.count);
+      expect(near.attributes.edges.itemSize).toBe(4);
+      expect(far.hasAttribute('edges')).toBe(false);
+      expect(far.attributes.position.count).toBeLessThan(near.attributes.position.count);
+    }
+    expect(mesh('shelter').instanceMatrix.count).toBe(3);
+    expect(mesh('supplies').instanceMatrix.count).toBe(10);
+  });
+
+  it('keeps a single visible face at the garage feet and freight frame joints', () => {
+    const ray = new THREE.Raycaster();
+    function check(kind: 'shelter' | 'cargo', far: boolean, xs: number[], heights: number[]) {
+      const model = new THREE.Mesh(outpostMesh(kind, far));
+      for (const side of [-1, 1]) for (const x of xs) for (const y of heights) {
+        ray.set(new THREE.Vector3(x, y, side * 6), new THREE.Vector3(0, 0, -side));
+        const [first, next] = ray.intersectObject(model);
+        expect(first).toBeDefined();
+        if (next) expect(next.distance - first.distance, `${kind} at ${x}, ${y}, side ${side}`).toBeGreaterThan(0.001);
+      }
+    }
+    check('shelter', false, [-3.27, 3.19], [0.18, 0.63]);
+    for (const far of [false, true]) check('cargo', far, [-5.12, 1.72, 5.12], [0.32, 5.12]);
+  });
+
+  it('keeps one continuous bottom rail across the roof line on both garage doors', () => {
+    for (const far of [false, true]) {
+      const garage = new THREE.Mesh(outpostMesh('shelter', far));
+      for (const side of [-1, 1]) {
+        // Only sample the shutter assembly in front of its recessed backing.
+        const ray = new THREE.Raycaster(new THREE.Vector3(), new THREE.Vector3(0, 0, -side), 0, 0.45);
+        for (const x of [-2.4, 0, 1.3]) for (const height of [-0.01, 0.13, 0.22]) {
+          ray.ray.origin.set(x, height, side * 4.5);
+          const hits = ray.intersectObject(garage);
+          expect(hits).toHaveLength(1);
+          expect(hits[0].point.z * side).toBeCloseTo(4.17, 3);
+        }
+      }
+    }
+  });
+
+  it('can use a lower terrace for the case', () => {
+    const { solid, npcs, sites } = station();
+    tick(npcs);
+    solid.floorBelow = (x, _y, z) => Math.abs(x) < 1 && Math.abs(z) < 1 ? 86 : 84.8;
+    sites.update(...eye, 320);
+    const { props } = sites.active[0];
+    expect(props.find(p => p.kind === 'chest')!.foot[1]).toBe(84.8);
+  });
+
+  it('moves a crew off an otherwise level spot that lacks clearance', () => {
+    const { solid, npcs, sites } = station();
+    solid.canStand = (x, _floor, z) => Math.hypot(x, z) > 1;
+    tick(npcs);
+    sites.update(...eye, 320);
+    expect(sites.active).toHaveLength(1);
+    for (const { roofStart: [x, , z] } of npcs.gunners) expect(Math.hypot(x, z)).toBeGreaterThan(1);
+  });
+
+  it('leaves the area under the tower canopy clear and removes its colliders on departure', () => {
+    const { solid, npcs, sites } = station();
+    tick(npcs);
+    sites.update(...eye, 320);
+    solid.focus(eye);
+    const [x, y, z] = sites.active[0].props.find(p => p.kind === 'tower')!.foot;
+    expect(solid.canStand(x, y, z, 2, 0.4)).toBe(false);
+    expect(solid.canStand(x, y, z, 2, 0.4, true)).toBe(true);
+    expect(solid.canStand(x + 2.1, y, z, 2, 0.4)).toBe(true);
+    expect(solid.floorBelow(x + 2.1, y + 12, z)).toBeCloseTo(y + 8.5);
+    sites.update(1000, 90, 0, 320);
+    solid.focus(eye);
+    expect(solid.floorBelow(x, y + 12, z)).toBeCloseTo(y);
+  });
 
   it('keeps the charcoal paint and cloud fill on every moving and static detail level', () => {
     const { view, mesh } = render(new Gunners(town));

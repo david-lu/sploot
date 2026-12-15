@@ -31,6 +31,9 @@ export class CitySolid implements Solid {
   private ball = new RAPIER.Ball(1);
   private level = { x: 0, y: 0, z: 0, w: 1 };
   private stale = false;
+  private focusPoint: Vec3 = [0, 0, 0];
+  private loadedRadius = 0;
+  propRevision = 0;
 
   /** (Wait for the engine first: `await CitySolid.ready`.) */
   static ready: Promise<void> = RAPIER.init();
@@ -51,6 +54,11 @@ export class CitySolid implements Solid {
   /** How many storeys are in the engine now. */
   get count() { return this.held.size; }
 
+  loadedAround(p: Vec3, radius: number) {
+    const [x, y, z] = this.focusPoint;
+    return Math.hypot(p[0] - x, p[1] - y, p[2] - z) + radius <= this.loadedRadius;
+  }
+
   /**
    * Where she is: the storeys round there are put in, the ones left behind taken out. `all`: every one within
    * reach at once (starting, or put somewhere new), however long it takes.
@@ -70,6 +78,10 @@ export class CitySolid implements Solid {
     });
     if (!wanted.length && next >= 0) wanted.push([nearest, next]);
     wanted.sort((a, b) => a[0] - b[0]);
+    // A clear cast past the nearest unstreamed piece isn't proof that the
+    // entire approach is clear. Only certify the fully populated region.
+    this.focusPoint = [...at];
+    this.loadedRadius = all ? REACH : wanted[AT_ONCE]?.[0] ?? REACH;
     for (const [, i] of all ? wanted : wanted.slice(0, AT_ONCE)) {
       const { vertices, indices } = this.pieces[i].mesh();
       this.held.set(i, this.rapier.createCollider(RAPIER.ColliderDesc.trimesh(vertices, indices).setFriction(0.8).setRestitution(0)));
@@ -98,13 +110,18 @@ export class CitySolid implements Solid {
       .setFriction(0.8).setCollisionGroups(0x0002ffff);
     const prop = this.rapier.createCollider(box);
     this.stale = true;
-    return () => { this.rapier.removeCollider(prop, false); this.stale = true; };
+    this.propRevision++;
+    return () => { this.rapier.removeCollider(prop, false); this.stale = true; this.propRevision++; };
   }
 
   floorBelow(x: number, y: number, z: number, buildingsOnly = false): number | null {
-    this.ray.origin.x = x; this.ray.origin.y = y + 0.01; this.ray.origin.z = z;
+    // Rapier casts from a float32 origin. Subtract the hit distance from
+    // that same height or the rounding error feeds back into the next
+    // footing check and shakes the camera even when standing still.
+    const fromY = Math.fround(y + 0.01);
+    this.ray.origin.x = x; this.ray.origin.y = fromY; this.ray.origin.z = z;
     const hit = this.rapier.castRay(this.ray, 4000, true, RAPIER.QueryFilterFlags.ONLY_FIXED, buildingsOnly ? 0xffff0001 : undefined);
-    return hit ? y + 0.01 - hit.timeOfImpact : null;
+    return hit ? fromY - hit.timeOfImpact : null;
   }
 
   blocked(a: Vec3, b: Vec3): boolean {
@@ -132,10 +149,10 @@ export class CitySolid implements Solid {
     return { fraction: hit.time_of_impact, point: [p.x, p.y, p.z], normal: [n.x, n.y, n.z] };
   }
 
-  canStand(x: number, floor: number, z: number, height: number, radius: number): boolean {
+  canStand(x: number, floor: number, z: number, height: number, radius: number, buildingsOnly?: boolean): boolean {
     const body = new RAPIER.Capsule(height / 2 - radius, radius);
     const centre = { x, y: floor + height / 2 + 0.02, z };
-    return !this.rapier.intersectionWithShape(centre, this.level, body, RAPIER.QueryFilterFlags.ONLY_FIXED);
+    return !this.rapier.intersectionWithShape(centre, this.level, body, RAPIER.QueryFilterFlags.ONLY_FIXED, buildingsOnly ? 0xffff0001 : undefined);
   }
 
   pushOut(x: number, y: number, z: number, r: number): [number, number] | null {

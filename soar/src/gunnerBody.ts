@@ -5,6 +5,8 @@ import { clone as cloneRigged } from 'three/examples/jsm/utils/SkeletonUtils.js'
 import { GunnerMotion } from './gunnerMotion';
 import { charcoalMaterial, charcoalMesh, ROOFTOP_PAINT } from './charcoal';
 import type { Gunner, Gunners } from './npcs';
+import type { Effects } from './effects';
+import { exhaust, jetpackGeometry } from './jetpackView';
 import { GunnerFall } from './gunnerFall';
 import { GUNNER_HEIGHT } from './figureSize';
 import { SOLDIER_LAYER } from './actorShadows';
@@ -24,6 +26,7 @@ interface Body {
   who: Gunner | null;
   rifle: THREE.Mesh;
   launcher: THREE.Mesh;
+  pack: THREE.Mesh;
 }
 
 export class GunnerBodies {
@@ -62,6 +65,7 @@ export class GunnerBodies {
       return mesh;
     };
     const smg = template('ScifiSMG'), rocketLauncher = template('RocketLauncher');
+    const turbines = jetpackGeometry();
     for (let i = 0; i < BODIES; i++) {
       const copy = cloneRigged(model) as THREE.Group;
       copy.scale.multiplyScalar(scale);
@@ -70,6 +74,11 @@ export class GunnerBodies {
       copy.traverse(o => { if (o instanceof THREE.Bone) skeleton.push(o); });
       const rifle = smg.clone(), launcher = rocketLauncher.clone();
       copy.getObjectByName('hand_r')!.add(rifle, launcher);
+      const pack = new THREE.Mesh(turbines, finish);
+      pack.name = 'Jetpack';
+      pack.scale.setScalar(1 / scale);
+      pack.visible = false;
+      copy.getObjectByName('spine_03')!.add(pack);
       const root = new THREE.Group();
       // Cloning a prop on release preserves its shadow layer.
       copy.traverse(o => {
@@ -91,7 +100,7 @@ export class GunnerBodies {
       root.visible = false;
       this.group.add(root);
       const motion = new GunnerMotion(root, skeleton, scale, rifle);
-      this.bodies.push({ root, motion, skeleton, rifle, launcher, who: null });
+      this.bodies.push({ root, motion, skeleton, rifle, launcher, pack, who: null });
     }
     this.ready = true;
   }
@@ -116,14 +125,14 @@ export class GunnerBodies {
   }
 
   /** Choose the nearby soldiers once for both the animated bodies and npcsView. */
-  update(npcs: Gunners, eye: THREE.Vector3, dt: number, alpha = 1): GunnerDrawList {
+  update(npcs: Gunners, eye: THREE.Vector3, dt: number, alpha = 1, effects?: Effects): GunnerDrawList {
     this.ragdolls.length = 0;
     const nearby = npcs.gunners
       .map(g => {
         const fall = this.falls.get(g);
         const d = fall ? fall.position.distanceTo(eye) : Math.hypot(g.pos[0] - eye.x, g.pos[1] - eye.y, g.pos[2] - eye.z);
         // Reserve a rig through impact, even if the camera passes other soldiers mid-swoop.
-        const priority = g.pinned || (g.down === Infinity && !fall) || !!fall?.ragdoll;
+        const priority = (!!g.jet && !g.down) || g.pinned || (g.down === Infinity && !fall) || !!fall?.ragdoll;
         return { g, d, priority };
       })
       .filter(({ g, d }) => d < CREW_REACH && npcs.grounded(g) && this.falls.get(g) !== null)
@@ -140,10 +149,12 @@ export class GunnerBodies {
         b.motion.reset(g);
       }
       b.root.visible = true;
+      b.pack.visible = !!g.jetpack;
       b.rifle.visible = !dead && g.kind === 'rifle';
       b.launcher.visible = !dead && g.kind === 'rocket';
       if (!dead) {
         b.motion.draw(g, dt);
+        if (g.jet && effects && dt > 0) exhaust(b.pack, g.jet, effects, dt);
         continue;
       }
       let fall = this.falls.get(g);

@@ -1190,12 +1190,13 @@ const BALL_FRAG = /* glsl */ `
   uniform float brushShadow, cloudAO, brushSoft, cloudBounce, bounceTexture, edgeSoft, litNoise, puffBlend, billows;
   // At a join, both puffs share the field's outward normal (xyz). The
   // gradient magnitude (w) fades to zero outside the field's surface band.
-  vec4 unionFacing(vec3 p, float underside) {
+  vec4 unionFacing(vec3 p, float detail) {
     vec3 span = puffMax - puffMin, uvw = (p - puffMin) / span;
     if (any(lessThan(uvw, vec3(0.0))) || any(greaterThan(uvw, vec3(1.0)))) return vec4(0.0);
-    // The folds underneath can be smaller than one coarse field texel.
-    vec3 e = vec3(mix(42.0, 26.0, underside)) / span;
-    float lod = mix(1.45, 0.7, underside);
+    // Smaller folds under the bank and along its flanks can fit inside
+    // one coarse texel. Narrow the gradient there to keep their curvature.
+    vec3 e = vec3(mix(42.0, 26.0, detail)) / span;
+    float lod = mix(1.45, 0.7, detail);
     vec3 g = vec3(
       textureLod(tPuff, (uvw + vec3(e.x, 0.0, 0.0)).yxz, lod).r - textureLod(tPuff, (uvw - vec3(e.x, 0.0, 0.0)).yxz, lod).r,
       textureLod(tPuff, (uvw + vec3(0.0, e.y, 0.0)).yxz, lod).r - textureLod(tPuff, (uvw - vec3(0.0, e.y, 0.0)).yxz, lod).r,
@@ -1349,12 +1350,14 @@ const BALL_FRAG = /* glsl */ `
     // These lookups all use explicit mip levels, so they can wait until
     // after the coverage test without losing derivatives at the silhouette.
     vec3 form = (vWorld - vFormC) / vFormE;
+    float deck = 1.0 - smoothstep(${(SEA_BASE + SEA_RELIEF).toFixed(1)}, ${(SEA_BASE + SEA_RELIEF + 100).toFixed(1)}, vFormC.y);
     // The nominal base is at form.y = -0.33 / 0.67. Keep the light on
     // the upper shoulders as the lower folds roll out from underneath.
     float underside = 1.0 - smoothstep(-0.69, -0.36, form.y);
+    float flank = (1.0 - deck) * (1.0 - underside);
     vec3 Nb = Ns;
     if (puffBlend > 0.0) {
-      vec4 u = unionFacing(vWorld, underside);
+      vec4 u = unionFacing(vWorld, max(underside, 0.72 * (1.0 - deck)));
       Nb = normalize(mix(Ns, u.xyz, puffBlend * smoothstep(0.03, 0.12, u.w)));
     }
     // The same lighting for an isolated cloud and for a continuous deck. The field
@@ -1384,9 +1387,13 @@ const BALL_FRAG = /* glsl */ `
     float openSky = 1.0 - smoothstep(0.02, 0.54, occ + 0.18 * cover);
     float sideLight = dot(N.xz, sunDir.xz);
     float margin = smoothstep(0.26, 1.08, length(form.xz));
-    float fill = (1.0 - smoothstep(-0.44, 0.08, form.y)) * (0.12 + 0.39 * margin);
+    // The low deck reflects light along the whole rim. On a floating
+    // bank the next roll can block that light even at the outer edge.
+    float deckFill = (1.0 - smoothstep(-0.44, 0.08, form.y)) * (0.12 + 0.39 * margin);
+    float fill = mix(0.06 + 0.09 * openSky, deckFill, deck);
     fill = mix(fill, 0.09 + openSky * (0.24 + 0.19 * sideLight), underside);
-    float dark = clamp(0.06 + 0.62 * exposed + 0.18 * diffuse + 0.10 * scatter + 0.08 * edge + fill, 0.0, 1.0);
+    float skyFill = mix(0.62, 0.39, flank) * exposed;
+    float dark = clamp(0.06 + skyFill + 0.18 * diffuse + 0.10 * scatter + 0.08 * edge + fill, 0.0, 1.0);
 
     // Lay in the large colour masses from the form and illumination alone.
     // Changing the brush must leave this reference image identical.
@@ -1406,6 +1413,10 @@ const BALL_FRAG = /* glsl */ `
     float sun = tones.x;
     float shade = 0.1 * dark + 0.25 * smoothstep(0.24, 0.56, dark)
                 + 0.39 * smoothstep(0.20, 0.49, dark) + 0.26 * smoothstep(0.49, 0.73, dark);
+    // Separate the sheltered creases from the open curves within the
+    // narrower range of skylight on the shaded side.
+    float sideShade = 0.08 * dark + 0.48 * smoothstep(0.20, 0.37, dark) + 0.44 * smoothstep(0.43, 0.62, dark);
+    shade = mix(shade, sideShade, flank);
     // Deep folds use the selected pigment. Soften all three channels equally
     // so a neutral or warm shadow swatch stays that way.
     vec3 deep = toonRamp[0] * mix(0.82, 1.0, lightSoftness);
@@ -1474,7 +1485,6 @@ const BALL_FRAG = /* glsl */ `
         pigmentLoad = clamp(mix(pigmentLoad, 0.5 + pressure, 0.76 * close), 0.0, 1.0);
       }
       float drops = 2.0 * smoothstep(0.27, 0.73, pigmentLoad) - 1.0;
-      float deck = 1.0 - smoothstep(${(SEA_BASE + SEA_RELIEF).toFixed(1)}, ${(SEA_BASE + SEA_RELIEF + 100).toFixed(1)}, vFormC.y);
       float amount = 1.0 - pow(1.0 - foldWash, 2.2 + 1.6 * deck);
       // A thin stain can remain on a shaded fold even where the outer
       // contour is dry. A whole small bank can fit within one dry patch.
@@ -2315,9 +2325,10 @@ const COMPOSITE_GLSL = /* glsl */ `
     // using the visible clouds' distance even in front of a much farther wall.
     float blur = 0.0;
     if (hazeHasBlur) {
-      float seaBlur = sea.a * hazeBlur(seaDist);
-      float cloudBlur = mix(hazeBlur(layers.y), hazeBlur(layers.x), layers.z);
-      float covered = mix(hazeBlur(here), seaBlur, fade);
+      float eyeY = ccViewInv[3].y;
+      float seaBlur = sea.a * hazeBlur(seaDist, eyeY, ray.y);
+      float cloudBlur = mix(hazeBlur(layers.y, eyeY, ray.y), hazeBlur(layers.x, eyeY, ray.y), layers.z);
+      float covered = mix(hazeBlur(here, eyeY, ray.y), seaBlur, fade);
       blur = mix(mix(seaBlur, cloudBlur, cl.a), mix(covered, cloudBlur, cl.a * visible), coverage);
     }
     outputColor = vec4(scene, 1.0 - blur);

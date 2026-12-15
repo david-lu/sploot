@@ -55,9 +55,9 @@ describe('the gunners', () => {
     }
   });
 
-  it('cannot fly, or leave their roofs: patrolling, or chasing a shot at her all round the building, each stays on top of its own', () => {
+  it('keeps every guard on its roof while she circles with the suit closed', () => {
     const g = new Gunners(world);
-    const n = g.gunners[0], c = n.pos, t: Target = { pos: [c[0] + 150, c[1] + 40, c[2]], vel: [0, 0, 0], mode: 'flying' };
+    const n = g.gunners[0], c = n.pos, t: Target = { pos: [c[0] + 150, c[1] + 40, c[2]], vel: [0, 0, 0], mode: 'air' };
     let moved = 0;
     for (let k = 0; k < 120 * 40; k++) {
       // (Round and round it, in sight.)
@@ -112,8 +112,8 @@ describe('the gunners', () => {
   });
 
   it('search along the last visible edge without piling up, then stay close when they return to patrol', () => {
-    const g = new Gunners(broadRoof), below = still([65, 10, 0]), far = still([GUNNER_RANGE + 80, 100, 0]);
-    steps(g, still([65, 80, 0]), 3);
+    const g = new Gunners(broadRoof), below = still([65, 10, 0], 'air'), far = still([GUNNER_RANGE + 80, 100, 0], 'air');
+    steps(g, still([65, 80, 0], 'air'), 3);
     for (const n of g.gunners) expect(n.hostile).toBe(true);
     let closest = Infinity, widest = 0;
     for (let k = 0; k < Math.round(30 / DT); k++) {
@@ -213,7 +213,7 @@ describe('the gunners', () => {
     down.down = Infinity;
     lookout.pos = [0, 60, 28];
     lookout.detection = 1;
-    const t = still([100, 150, 0]);
+    const t = still([100, 150, 0], 'air');
     t.vel[2] = 20;
     g.step(t, DT);
     expect(lookout).toMatchObject({ sees: true, hostile: true });
