@@ -1,0 +1,53 @@
+<!doctype html>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<title>Soar first combat frame regression</title>
+<pre id="results">Loading the game…</pre>
+<iframe src="../" width="640" height="360" title="Combat effects"></iframe>
+<script type="module">
+  // Use the game's actual startup, lights, render targets and layer order.
+  // Freeze the simulation to keep the projectiles still across frames.
+  const game = document.querySelector('iframe').contentWindow;
+  while (!game.soar) await new Promise(resolve => requestAnimationFrame(resolve));
+  const frame = () => new Promise(resolve => game.requestAnimationFrame(resolve));
+  const soar = game.soar;
+  soar.timeScale = 0;
+  while (!soar.picture.ready || !soar.gunnerBodies.ready || !soar.nessa.root.children.length) await frame();
+  const { camera, effects, gunners, renderer } = soar;
+  await frame();
+  const gl = renderer.getContext(), info = renderer.info;
+  const output = document.querySelector('#results');
+  output.textContent = '';
+  const pos = camera.getWorldDirection(camera.position.clone()).multiplyScalar(15).add(camera.position).toArray();
+  const vel = [1, 0, 0];
+  // Count only the test objects. The city can still load or refresh a shadow map.
+  const draw = renderer.renderBufferDirect, seen = new Set();
+  let added = 0;
+  renderer.renderBufferDirect = function (view, scene, geometry, material, object, group) {
+    const before = info.programs.length;
+    draw.call(this, view, scene, geometry, material, object, group);
+    const projectile = object.isInstancedMesh && object.count === 1 &&
+      pos.every((v, i) => object.instanceMatrix.array[12 + i] === Math.fround(v));
+    if (projectile || (object.parent === effects.group && geometry.instanceCount > 0)) {
+      seen.add(object);
+      added += info.programs.length - before;
+    }
+  };
+  async function check(name, expected) {
+    await frame();
+    const pass = seen.size === expected && added === 0 && gl.getError() === gl.NO_ERROR;
+    output.textContent += `${pass ? 'PASS' : 'FAIL'}  ${name}  batches ${seen.size}/${expected}, new programs ${added}\n`;
+    seen.clear();
+    added = 0;
+  }
+  gunners.bolts.push({ pos, vel, life: 1 });
+  await check('First laser', 1);
+  const missile = { pos, vel, age: 0 };
+  gunners.missiles.push(missile);
+  effects.missile(missile, 1 / 60);
+  await check('First missile and glow', 3);
+  effects.explosion(pos);
+  await check('First smoke', 4);
+  renderer.renderBufferDirect = draw;
+  output.textContent += 'Done';
+</script>

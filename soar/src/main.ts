@@ -328,10 +328,14 @@ let roofProps: RoofProps | undefined;
 void RoofProps.load(gunners, `${import.meta.env.BASE_URL}city/rooftops.glb`).then(props => {
   roofProps = props;
   scene.add(props.group);
+  picture.prepareShaders([props.group]);
 }).catch(e => console.warn('Rooftop props unavailable', e));
 const gunnersView = new GunnersView(gunners);
 const soldierHealth = new SoldierHealthBars(document.getElementById('app')!, world);
-gunnersView.loadFigures(`${import.meta.env.BASE_URL}characters/gunner-far.glb`).catch(e => console.error(e));
+let warmBatches = true;
+gunnersView.loadFigures(`${import.meta.env.BASE_URL}characters/gunner-far.glb`).then(() => {
+  warmBatches = true;
+}).catch(e => console.error(e));
 scene.add(gunnersView.group);
 gunnersView.drawBoltsAfterClouds(SEE_THROUGH_LAYER, picture.wisps.uniforms);
 // Use both shadow cascades on the pencil, just as on the walls below it.
@@ -385,18 +389,11 @@ nessa.load(nessaUrl, animationsUrl, `${import.meta.env.BASE_URL}animations/leap.
   flyer.walkSpeed = nessa.pace.walk;
   flyer.runSpeed = nessa.pace.run;
   flyer.sprintSpeed = nessa.pace.sprint;
-  // Everything that first shows mid-game (her wings as the suit opens, the speed streaks) has its shader built now:
-  // built on the frame it first appears, the picture stops for that frame.
-  const hidden = [nessa.wings, streaks, bowView.held].filter((o) => !o.visible);
-  for (const o of hidden) o.visible = true;
-  renderer.compile(scene, camera);
-  for (const o of hidden) o.visible = false;
+  picture.prepareShaders([nessa.root, nessa.wings, bowView.held, bowView.flying]);
 }).catch((e) => { console.error(e); banner('Couldn\'t load Nessa'); });
 // Nearby soldiers use a same-size fallback while the animated bodies load.
 gunnerBodies.load(`${import.meta.env.BASE_URL}characters/gunner.glb`).then(() => {
-  gunnerBodies.reveal(true);
-  renderer.compile(scene, camera);
-  gunnerBodies.reveal(false);
+  picture.prepareShaders([gunnerBodies.group]);
 }).catch((e) => console.error(e));
 
 // Wind streaks: thin ribbons hanging in the air round the camera, drawn
@@ -959,6 +956,7 @@ function applyOptions() {
   view.setDistantWisps(options.distantWisps);
   // The light on the world, from the air (and her shadow's and SSAO's shares).
   lightWorld();
+  if (sun.castShadow !== options.shadows) warmBatches = true;
   sun.castShadow = sunNear.castShadow = options.shadows;
   SHADOW_REACH = options.shadowReach;
   { const c = sun.shadow.camera; c.left = c.bottom = -SHADOW_REACH; c.right = c.top = SHADOW_REACH; c.updateProjectionMatrix(); }
@@ -1277,6 +1275,9 @@ let mouseLook: HTMLInputElement;
   applyOptions();
   resize();
 }
+picture.prepareShaders([streaks], SEE_THROUGH_LAYER);
+canvas.addEventListener('webglcontextrestored', () => { warmBatches = true; });
+
 canvas.addEventListener('pointerdown', (e) => {
   usePadHints(false);
   if (paused) return;
@@ -2123,6 +2124,14 @@ function frame(now: number) {
   view.setFlowUnit(unit);
   if (dt > 0) for (const m of gunners.missiles) effects.missile(m, dt);
   effects.update(dt, camera.position);
+  // Let Three set up the world and after-cloud draws once, including their buffers
+  // and textures. Empty batches have zero instances, so nothing extra appears.
+  // The next update hides them again until there's something to draw.
+  if (warmBatches) {
+    for (const mesh of gunnersView.group.children) mesh.visible = true;
+    for (const mesh of effects.group.children) mesh.visible = true;
+    warmBatches = false;
+  }
   view.markLanded(flyer.landed);
   updateStreaks();
   const rp = flyer.renderPos;

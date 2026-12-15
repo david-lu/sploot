@@ -106,9 +106,6 @@ export class GunnerBodies {
     this.ready = true;
   }
 
-  /** (All shown for a moment, so their shaders can be built before any is needed.) */
-  reveal(on: boolean) { for (const b of this.bodies) b.root.visible = on || !!b.who; }
-
   /** Follow the helmet through turns and flinches. Between rendered poses,
    * carry the same offset along with the soldier's physics position. */
   headCentre(g: Gunner, out: THREE.Vector3) {

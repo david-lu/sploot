@@ -113,6 +113,8 @@ export class GunnersView {
     this.figures.layers.enable(SOLDIER_LAYER);
     this.figures.renderOrder = 1;
     this.lamps = new THREE.InstancedMesh(new THREE.SphereGeometry(0.12, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffffff }), n);
+    // Allocate instance colours before the empty loading draw picks the shader.
+    if (n) this.lamps.setColorAt(0, RIFLE);
     this.figures.count = this.lamps.count = 0;
     this.figures.frustumCulled = false; this.lamps.frustumCulled = false;
     // A bolt: a white-hot core in a red glow, as a blaster's is. Two quads to each: one along the bolt, turned about

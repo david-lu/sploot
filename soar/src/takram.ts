@@ -736,6 +736,24 @@ export class Picture {
     return SEA.setRGB(sun.color.r * up + v.x, sun.color.g * up + v.y, sun.color.b * up + v.z, THREE.LinearSRGBColorSpace);
   }
 
+  /** Compile hidden models with the output colour space, depth convention and
+   * lights of their first draw. Three traverses hidden children too. */
+  prepareShaders(roots: readonly THREE.Object3D[], layer = 0) {
+    const r = this.renderer, view = this.worldCamera ?? this.camera;
+    const target = r.getRenderTarget(), depth = r.state.buffers.depth;
+    const reversed = depth.getReversed(), mask = view.layers.mask;
+    try {
+      r.setRenderTarget(this.composer.inputBuffer);
+      depth.setReversed(!!this.worldCamera);
+      view.layers.set(layer);
+      for (const root of roots) r.compile(root, view, this.scene);
+    } finally {
+      view.layers.mask = mask;
+      depth.setReversed(reversed);
+      r.setRenderTarget(target);
+    }
+  }
+
   /** Draws the frame (in place of renderer.render(scene, camera)). */
   render(dt: number) {
     // The atlas, world, pencil and wisps all use the same pose. Three

@@ -132,7 +132,21 @@ export class Sound {
     this.mix.connect(limiter).connect(this.master).connect(ctx.destination);
     for (const name of LOOPS) this.startLoop(name, synth(ctx, name, 0));
     void this.loadFiles();
+    void this.prepareBursts(ctx);
     this.apply();
+  }
+
+  /** Make the longest synthesized effects one idle period at a time. Playback
+   * can still fill any missing take immediately, including on browsers without idle callbacks. */
+  private async prepareBursts(ctx: AudioContext) {
+    if (!window.requestIdleCallback) return;
+    for (const cue of ['launch', 'boom'] as const) {
+      const takes = this.takesFor(cue);
+      for (let i = 0; i < takes.length; i++) {
+        await new Promise<void>(resolve => window.requestIdleCallback(() => resolve()));
+        takes[i] ??= synth(ctx, cue, i);
+      }
+    }
   }
 
   /** Sound on or off, and the volume (0 to 1). */
@@ -182,14 +196,18 @@ export class Sound {
     }
   }
 
-  private voice(cue: Cue, gain: number, t: number, o: PlayOptions) {
-    const ctx = this.ctx!;
-    // Only make a stand-in if we actually need it before the recording arrives.
+  private takesFor(cue: Cue) {
     let takes = this.buffers.get(cue);
     if (!takes) {
       takes = new Array<AudioBuffer>(TAKES[cue] ?? 1);
       this.buffers.set(cue, takes);
     }
+    return takes;
+  }
+
+  private voice(cue: Cue, gain: number, t: number, o: PlayOptions) {
+    const ctx = this.ctx!;
+    const takes = this.takesFor(cue);
     // (A different take from the last, where there's more than one.)
     let take = Math.floor(Math.random() * takes.length);
     if (takes.length > 1 && take === this.lastTake.get(cue)) take = (take + 1) % takes.length;
