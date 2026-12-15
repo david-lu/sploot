@@ -182,7 +182,7 @@ export class City {
         // (Lifted a little: the pack's concrete is dark, made for a lit scene with a bright sky in it.)
         // (UNTILE, laying a map on without its repeat showing, is off: with it the walls came out lighter and flatter,
         // their darks gone, for a reason not yet found. Pass true here to try it.)
-        const made = dissolving(new THREE.MeshLambertMaterial({ map: s.map, color: this.tone.clone(), alphaTest: cut ? 0.5 : 0, side: cut ? THREE.DoubleSide : THREE.FrontSide }), shelter, m.matrixWorld, concrete ? this.paint : undefined);
+        const made = dissolving(new THREE.MeshLambertMaterial({ map: s.map, color: this.tone.clone(), alphaTest: cut ? 0.5 : 0, side: cut ? THREE.DoubleSide : THREE.FrontSide }), shelter, m.matrixWorld, this.paint, concrete);
         // (The pack has colour maps only: a relief made from each, so the concrete's cracks and pitting catch a
         // raking light.)
         // (Sharp at a slant: the walls are mostly seen edge-on in flight, where plain mipmapping blurs and crawls.)
@@ -678,8 +678,8 @@ const BUILDING_COLOUR = /* glsl */ `
  * the screen are left out, in a pattern too fine to see as one. Positive, that share of them is kept; negative,
  * the others are: so one version at `t` and another at `-t` fill each other's holes exactly.
  */
-function dissolving<T extends THREE.Material>(m: T, shelter: Shelter, unpack: THREE.Matrix4, painted?: BuildingPaint, untile = false): T {
-  m.customProgramCacheKey = () => `city:${!!painted}:${untile}`;
+function dissolving<T extends THREE.Material>(m: T, shelter: Shelter, unpack: THREE.Matrix4, painted: BuildingPaint, concrete: boolean, untile = false): T {
+  m.customProgramCacheKey = () => `city:${concrete}:${untile}`;
   m.onBeforeCompile = (shader) => {
     surfaceShadows(shader);
     bindShelter(shader, shelter, unpack);
@@ -700,7 +700,18 @@ function dissolving<T extends THREE.Material>(m: T, shelter: Shelter, unpack: TH
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <color_fragment>', BUILDING_COLOUR)
       .replace('void main() {', 'uniform float saturation;\nvoid main() {');
-    if (painted) bindConcrete(shader, painted, shelter.garden.map);
+    if (concrete) bindConcrete(shader, painted, shelter.garden.map);
+    else {
+      // The exposed bars use a separate photographic rust map. Keep its
+      // cutouts and a little variation over a common steel undercoat.
+      shader.uniforms.paintConcrete = painted.paintConcrete;
+      shader.fragmentShader = 'uniform bool paintConcrete;\n' + shader.fragmentShader.replace('#include <color_fragment>', `
+        if (paintConcrete) {
+          float steel = mix(0.2, 0.68, smoothstep(70.0, 480.0, length(vViewPosition)));
+          diffuseColor.rgb = mix(diffuseColor.rgb, diffuse * vec3(0.044, 0.049, 0.055), steel);
+        }
+        #include <color_fragment>`);
+    }
   };
   return m;
 }
@@ -1095,9 +1106,9 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
           return ink * smoothstep(0.03, 0.08, min(v, 1.0 - v));
         }
         /** The line's coverage of this pixel (0-1). */
-        float stroke() {
+        float stroke(float taper) {
           vec3 s = vScreen.xyz / vScreen.w;
-          float w = width * ratio, end = min(s.y, s.z - s.y);
+          float w = width * ratio * taper, end = min(s.y, s.z - s.y);
           // (Three passes of the pencil, each its own way, each started and stopped a little differently.)
           float a = 0.0;
           for (int k = 0; k < 3; k++) {
@@ -1126,11 +1137,18 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
         }
         void main() {
           if (vFade <= 0.0) discard;
+          // Keep a nearby pencil stroke at its chosen width. Once a page
+          // pixel spans more than 15 cm of wall, narrow the stroke and
+          // fade it out before adjacent sills and jambs merge.
+          float metres = after > 0.5 && debug < 0.5
+            ? 2.0 * uProjInv[1][1] * (isOrthographic ? 1.0 : vViewPosition.z) * ratio / uRes.y : 0.0;
+          if (metres >= 0.60) discard;
           // Visibility bounds coverage. Skip all three pencil passes behind
           // walls and clouds, before computing their wobble and sampling ink.
           float visibility = seen();
           if (visibility < 0.01) discard;
-          float coverage = stroke() * vFade * visibility;
+          float taper = clamp(0.15 / max(metres, 0.15), 0.28, 1.0);
+          float coverage = stroke(taper) * (1.0 - smoothstep(0.27, 0.60, metres)) * vFade * visibility;
           if (coverage < 0.01) discard;
           #include <logdepthbuf_fragment>
           bool concave = vInnerFace.w > 0.5;

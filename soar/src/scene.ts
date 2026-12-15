@@ -143,6 +143,11 @@ export class WorldView {
   /** How far off (m) the wisps are drawn: they fade out over the last part of it. */
   setWispRange(m: number) { this.wispMat.uniforms.uRange.value = m; }
 
+  /** Leave nearby wind cues legible while quieting the view across the city. */
+  setDistantWisps(opacity: number) {
+    this.wispMat.uniforms.uDistantOpacity.value = THREE.MathUtils.clamp(opacity, 0, 1);
+  }
+
   /** The beacons over platforms landed on, green. */
   markLanded(landed: Set<number>) {
     const beacons = this.beacons;
@@ -350,6 +355,7 @@ function wispMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
       uTime: { value: 0 }, uRange: { value: 2500 }, uUnit: { value: 1 },
+      uDistantOpacity: { value: 1 },
       uSun: { value: new THREE.Color('#fff6e4') },
       uShade: { value: new THREE.Color('#6aa6f0') },
       uSunDir: { value: new THREE.Vector3(0.5, 1, 0.3).normalize() },
@@ -380,6 +386,7 @@ function wispMaterial(): THREE.ShaderMaterial {
     fragmentShader: /* glsl */ `
       ${UPDRAFT_VISIBILITY}
       uniform vec3 uSun, uShade, uSunDir;
+      uniform float uDistantOpacity;
       varying vec3 vRadial, vFlow;
       varying vec2 vTravel;
       flat varying vec3 vStrand;
@@ -413,7 +420,7 @@ function wispMaterial(): THREE.ShaderMaterial {
         float near = 1.0 - smoothstep(110.0, 290.0, here);
         if (!gl_FrontFacing) a *= mix(0.06, 1.0, near);
         a *= 1.0 - 0.62 * smoothstep(320.0, 1400.0, here);
-        a = min(1.0, a) * vStrand.z;
+        a = min(1.0, a) * vStrand.z * mix(1.0, uDistantOpacity, 1.0 - near);
         if (a * fade < 0.003) discard;
         float light = 0.5 + 0.5 * dot(normalize(vRadial), uSunDir);
         vec3 colour = mix(uShade, uSun, 0.14 + 0.25 * light + 0.32 * core + 0.22 * pulse) * (0.92 + 0.32 * glint);

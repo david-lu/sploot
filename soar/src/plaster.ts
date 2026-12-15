@@ -131,7 +131,7 @@ export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, p
   shader.uniforms.plaster = { value: plasterTexture() };
   shader.uniforms.washField = wash;
   const varyings = 'varying vec4 vConcrete; varying vec3 vWash; varying vec2 vToSun, vFacade;\n';
-  shader.vertexShader = 'flat varying vec3 vWallExtent; flat varying vec2 vWallX; attribute vec3 washScale; uniform float washWidth; uniform vec3 shadowSun;\n' + varyings + shader.vertexShader.replace('#include <fog_vertex>', `
+  shader.vertexShader = 'attribute vec3 washScale; uniform float washWidth; uniform vec3 shadowSun;\n' + varyings + shader.vertexShader.replace('#include <fog_vertex>', `
     #ifdef USE_INSTANCING
       vConcrete.xyz = (instanceMatrix * vec4(transformed, 1.0)).xyz;
       vFacade = (vConcrete.xz - fade.yw) * washScale.xz;
@@ -141,11 +141,6 @@ export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, p
       vFacade = (vConcrete.xz - inst[3].xz) * washScale.xz;
       mat3 axes = mat3(inst);
     #endif
-    // Map the normalized building volume back to metres, including the
-    // model's unpack and the instance's independent stretch and turn.
-    mat3 wallAxes = axes * inverse(mat3(shelterUV));
-    vWallExtent = vec3(length(wallAxes[0]), length(wallAxes[1]), length(wallAxes[2]));
-    vWallX = normalize(wallAxes[0].xz);
     vToSun = vec2(dot(normalize(axes[0]), shadowSun), dot(normalize(axes[2]), shadowSun));
     vConcrete.w = abs(inverseTransformDirection(transformedNormal, viewMatrix).y);
     vWash = vConcrete.xyz * washScale / max(washWidth, 0.01);

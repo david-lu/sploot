@@ -6,7 +6,7 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
   uniform mat4 cityWideMatrix;
   uniform float cityWideBias;
   uniform vec3 csSun, hazeFill, hazeBelow, hazeBeam;
-  uniform float cloudShade, hazeDaylight, hazeShadowStrength, hazeLiftLimit, skyHazeMix;
+  uniform float cloudShade, hazeDaylight, hazeShadowStrength, hazeLiftLimit, hazeHighlightFade, skyHazeMix;
 
   // The map moves in whole grid steps. Fade from the eye in the light's
   // plane, as on the buildings, so a step cannot relight a column of mist.
@@ -50,8 +50,16 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
     return 0.5 + light / (1.0 + light);
   }
 
-  vec3 bankTint() {
-    return mix(cloudFog, cloudHazeTint.rgb / hazeExposure, cloudHazeTint.a);
+  float hazeSide(vec3 ray) {
+    return sunSide(ray, vec3(0.0, 1.0, 0.0), sunWorld) * paintDirection.y * paintOn * paintDay;
+  }
+
+  vec3 bankTint(vec3 ray, float side) {
+    // Start with the same half-tone as the fog inside the bank. The
+    // independent mist swatch can still replace it completely.
+    vec3 fog = cloudStop(2, cloudAway(ray, sunWorld));
+    vec3 mist = mix(fog, cloudHazeTint.rgb / hazeExposure, cloudHazeTint.a);
+    return directionalPaint(mist, side, 1.0);
   }
 
   vec3 litHaze(vec3 colour, vec3 ray, float metres, vec3 skyCol, float shade, bool world, float fade) {
@@ -71,8 +79,13 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
     // depth already controls how much of this reaches the viewer.
     vec3 skyLight = skyCol * light;
     vec3 base = world ? mix(vec3(dot(skyLight, hazeLuma)), skyLight, skyHazeMix) : skyLight;
-    vec3 airColour = hazeTint(span, base, light, ccViewInv[3].y + ray.y * metres);
-    vec3 source = mix(airColour, bankTint() * light, mist.x / depth);
+    // The sky sample already carries its directional gradient. Light the
+    // two painted contributions separately so even a fully tinted column
+    // turns with the sun, without shading untinted air twice.
+    float side = hazeSide(ray);
+    vec3 tint = directionalPaint(hazePigment(span), side, 1.0) * light;
+    vec3 airColour = hazeTint(span, base, tint, ccViewInv[3].y + ray.y * metres);
+    vec3 source = mix(airColour, bankTint(ray, side) * light, mist.x / depth);
 
     // Transmission acts on the complete surface, including its specular
     // highlights. Protect lit planes and let shadows recede earlier in
@@ -94,14 +107,20 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
     // The same air contributes the same colour over light and dark paint.
     // Lift only value in shade, without amplifying the tint or dividing by
     // the vanishing gap when the paint and the air are equally bright.
-    return mix(source, colour + lift, through);
+    // A small HDR glint can still reach white through a whole bank. Roll
+    // off only its excess over the local air, in metered units. For a
+    // fixed path x / (1 + k*x) stays increasing, and at or below the
+    // air value (or in clear air) this leaves transmission unchanged.
+    float excess = max(value - sourceValue, 0.0) * hazeExposure;
+    float visible = through / (1.0 + hazeHighlightFade * (1.0 - through) * excess);
+    return mix(source, colour + lift, visible);
   }
 
   vec3 mistOverSky(vec3 sky, vec3 ray) {
     // The sky already includes the atmosphere. Only add the bank crossing.
     vec2 mist = cloudHazePath(ccViewInv[3].xyz, ray, hazeFar);
     if (mist.x < 1e-6) return sky;
-    vec3 source = bankTint() * hazeLight(ray, hazeFar, mist.y / mist.x, 1.0);
+    vec3 source = bankTint(ray, hazeSide(ray)) * hazeLight(ray, hazeFar, mist.y / mist.x, 1.0);
     return mix(source, sky, exp(-mist.x));
   }
 `;

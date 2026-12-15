@@ -35,6 +35,10 @@ explain the observations. The formulas, limits and controls are Soar’s choices
    reflected fill, occlusion and specular reflection. Local and distant shadows
    borrow hue from the cloud shadow and deep shadow swatches in a 65/35 mix.
    Normalizing that mixture to unit luminance keeps the material’s value.
+   **Facade bounce** mixes the opposite sky with this hue on shaded building
+   faces. Open walls recover up to 34% of the light lost to shade, limited
+   by the available skylight. Full shelter reduces the return to 24% of
+   that amount. Apply it before the wall wash, distance tint and glints.
    The material combines character and building coverage before applying the shadow
    strength. A single watercolour wash breaks up the transition, leaving solid shade
    and sunlit paint smooth. Cloud cover follows. The physical atmosphere sets aerial brightness and sky.
@@ -42,9 +46,21 @@ explain the observations. The formulas, limits and controls are Soar’s choices
    on nearby concrete. The [shelter volume](src/shelter.ts) stores sky cover in red
    and signed offsets to the closest nearly axis-aligned surfaces along X, Y and Z
    in the other channels. Each instance converts those offsets back to metres.
+   At the side and depth limits of the wide shadow map, sample the red channel at
+   two points toward the sun. Use the greater cover for the fraction of the map
+   that has faded out. This keeps shadow strength, reflections and **Distant sunlight**
+   on the same visibility estimate. Check the [covered floor](http://localhost:5181/test/interior-light.html)
+   through the fade and compare the two sides of an opening as the sun turns.
    Check a window reveal with **Wall occlusion → AO only**. Brush marks should
    follow the sill, turn up the jamb and stay on the plaster as the camera moves.
-   A covered slab keeps 54% of the indirect fill before the wall wash. Each colour
+   **Building lighting** uses the horizontal components of the view ray and sun
+   direction at each pixel. The away settings fade out toward the sun and overhead.
+   Apply the same sun tint and gain to the incident beam and its unoccluded reference
+   so the cast shadow stays in place. Keep the away shade tint local to the wall.
+   Interpolate between **Window depth** and **Away window depth** for the fraction
+   of indirect fill lost under a slab. From 35% to 100% of **Window fade distance**,
+   ease back to 54% fill under full cover so distant rooms share the broad shadow.
+   Apply the wall wash after that. Each colour
    channel transmits 1 / (1 + pigment) so even the densest joint keeps some light.
    The wash fades from 18 m to 65 m. Screen-space contacts remain independent.
    In [roof gardens](src/garden.ts), the wind bends each leaf and its shading normal
@@ -74,6 +90,9 @@ explain the observations. The formulas, limits and controls are Soar’s choices
    The [building pencil](src/city.ts) draws after the opaque cloud mask has
    cleared hidden surfaces. Test strokes against the cloud front at their own
    distance so a buried window grid cannot reappear below a tower.
+   Use the projected size of a page pixel to thin the pencil above 15 cm per
+   pixel and fade it between 27 and 60 cm. This keeps neighbouring strokes
+   from filling in the gaps between slabs as the tower recedes.
 3. [Cloud compositing](src/cloudvol.ts) evaluates a separate sightline to
    each visible wall, puff and bank. Low sunlight can reach a downward curve
    even under heavy overhead cover. Trace through the puffs toward the sun
@@ -102,6 +121,74 @@ explain the observations. The formulas, limits and controls are Soar’s choices
 5. Resolve partial coverage, draw the transparent wisps, then apply optional
    distance blur, bloom, tone mapping and paint. Keep texture at colour
    boundaries and broad areas quiet as distant contrast falls.
+
+**Directional sky and haze.** [The painted sky](src/paintsky.ts) projects the
+view and the visible sun onto the horizon. Their signed dot product keeps both
+projected lengths, so the contrast fades out looking straight up or down and
+when the sun is overhead. The sky and haze use the same smooth transition
+through the sideways view. At full strength a level view with a low sun gains
+0.28 stops toward it and loses 0.85 stops facing away. Match the luminance of
+the glow or opposite swatch to the local colour before borrowing its hue.
+Reduce the tint above the horizon band to keep the upper sky blue at sunset.
+
+**Sunward spread** sets the bearing where the sunward response drops to half
+its peak for a level ray at sunset. Bend only the positive half of the dot
+product. A spread of 60° restores the original curve. **Horizon band height**
+scales the transitions from the horizon to the middle sky and out of the
+two low tints. The zenith, sun disc and mist height stay fixed.
+
+Compare [Venice Sunset](https://polyhaven.com/a/venice_sunset) and
+[Joburg Central Sunset](https://polyhaven.com/a/sunset_jhbcentral) from Poly Haven.
+At 30° elevation, the median linear luminance in an 8° by 2.8° patch above
+the brightest heading was about 2.5 and 2.3 times the opposite patch,
+respectively. The warmth changed much faster with elevation in Venice.
+[Cloud cover at Cedar Bridge](https://polyhaven.com/a/cedar_bridge_sunset_1)
+even reverses the brightness ordering at 30°. Use the panoramas to judge the
+shape of the glow. The painted gradient keeps the opposite side darker in
+every preset, and the scene adds its own clouds.
+
+Untinted air already sees the directional sky. Apply **Directional haze** to
+the distance tints and cloud-top mist independently, before illuminating them
+with the shadowed beam and diffuse light. Use the same mist source over open
+sky. The new controls leave optical depth and blur unchanged. In
+[cloud edges](http://localhost:5181/test/cloud-edges.html), compare the upper
+sky, horizon, fully tinted air and bank mist facing toward, across and away from the
+sun for every look. With the disc, halo and direct beam off, each sequence
+should still get darker. Check the colours in the graded frame too. In
+Golden hour, Last embers and Apricot sky the horizon, haze and mist should
+all shift from warm to cool. A dark orange horizon can pass the grayscale
+check while losing the distinction between sunlit towers and the air.
+
+**Cloud lighting.** Keep the direction tied to each ray from the eye.
+The near puffs, low deck and distant banks share the [same palette blend](src/cloudLighting.ts).
+Project both the ray and the sun onto the horizontal plane, retaining their lengths.
+The opposite colours ease in past a right angle to the sun. Looking straight up or down,
+or putting the sun overhead, removes the bearing. Solve both sets of colours at the
+same exposure. The reflected colour is independent of the four direct paint stops.
+
+Check the same bearing on a wall, on a cloud and in the mist between them.
+Cloud colour in shadows uses each palette's shade and deep shadow at unit
+luminance. Untinted cloud-top mist follows the same half-tone as fog inside
+the bank. Apply the layer tint and directional air colour after that blend.
+On the far skyline, use the directional cloud shadows for fill and the
+building sun colour for direct light. Reduce the contrast of the whole
+opposite facade against the sky together. A brightness-dependent fade here
+can reverse the order of two sunlit surfaces after colour grading.
+
+**Distant cloud contrast** contracts each fold towards the directional sky without
+the sun disc. At a given depth, light and shade retain the same fraction of their
+difference. Contract the shaded fraction too, so the extra haze lift cannot separate
+colours that have already merged. Keep the first 15% of **Cloud fade distance**
+clear of this adjustment. By the selected distance, the remaining contrast equals
+the slider value. By 2.5 times that distance it equals the square of that value.
+The two haze layers and the final skyline fade still apply. Test the same bank
+at 260, 920, 1,700 and 3,300 m, then compare fully faded paint against open sky.
+
+**Highlight fade** reduces the contrast of a reflection or cloud crest above
+the local air value. For a fixed path, the positive excess in exposure-adjusted
+units follows `x / (1 + k * x)`, where `k` is the slider times the fraction
+lost to haze. This stays increasing and leaves clear air and dark silhouettes
+unchanged. Check the bright wall and cloud folds before increasing overall haze.
 
 **Distance and light.** The visible sun supplies the same incident light at
 every distance. For the painted look, **Distant sunlight** strengthens exposed

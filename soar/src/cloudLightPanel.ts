@@ -1,0 +1,58 @@
+import { AWAY_KEYS, CLOUD_LIGHT_DEFAULTS } from './lookColours';
+import { lookColours, SKIES, type Look } from './looks';
+import type { Panel } from './panel';
+
+export const CLOUD_LIGHT_KNOBS = {
+  directionalClouds: 'Directional clouds',
+  cloudAwayLit: 'Away light',
+  cloudAwayMid: 'Away half-tone',
+  cloudAwayShade: 'Away shadow',
+  cloudAwayDeep: 'Away deep shadow',
+  cloudAwayBounce: 'Away bounce',
+  cloudHalfToneWidth: 'Half-tone width',
+  cloudSkylight: 'Directional skylight',
+  cloudShadowSoftness: 'Cloud shadow softness',
+  distantCloudContrast: 'Distant cloud contrast',
+  cloudFadeDistance: 'Cloud fade distance',
+};
+
+export function cloudLightPanel(panel: Panel, options: Look & { cloudPalette: string }, apply: () => void) {
+  const section = panel.section('Cloud lighting');
+  type Setting = keyof typeof CLOUD_LIGHT_DEFAULTS;
+  const slider = (key: Exclude<Setting, 'cloudFadeDistance'>, tip: string) => panel.percentSlider(section, {
+    label: CLOUD_LIGHT_KNOBS[key], value: options[key], tip,
+    set: value => { options[key] = value; apply(); },
+  });
+
+  slider('directionalClouds', 'Blend towards the five colours below when facing away from the sun. At zero the colours in Clouds apply everywhere.');
+  const colour = (key: typeof AWAY_KEYS[number], tip: string) => panel.colour(section, {
+    label: CLOUD_LIGHT_KNOBS[key], value: options[key], tip,
+    set: value => { options[key] = value; apply(); },
+  });
+  colour('cloudAwayLit', 'Light on the brightest crests with the sun behind you.');
+  colour('cloudAwayMid', 'Half-tone on broad sunlit faces opposite the sun.');
+  colour('cloudAwayShade', 'Open folds in shade opposite the sun.');
+  colour('cloudAwayDeep', 'Sheltered creases and undersides opposite the sun.');
+  colour('cloudAwayBounce', 'Reflected colour under the clouds opposite the sun. Bounce strength in Clouds sets the amount.');
+  slider('cloudHalfToneWidth', 'Widen the transition between light and shade when looking away from the sun. The cloud outline stays sharp.');
+  slider('cloudSkylight', 'Let exposed folds pick up more light from the opposite sky. Deep creases stay shaded.');
+  slider('cloudShadowSoftness', 'Soften cast shadows on clouds, including the long bands cast by towers at sunset.');
+  slider('distantCloudContrast', 'Contrast left between cloud folds at the fade distance. Lower it to merge distant shadows into the sky sooner. At 100% only the existing haze and mist soften them.');
+  panel.slider(section, {
+    label: CLOUD_LIGHT_KNOBS.cloudFadeDistance, value: options.cloudFadeDistance,
+    min: 200, max: 12000, step: 10, suffix: ' m',
+    tip: 'Camera distance where clouds reach the selected contrast. The nearest 15% stays clear. Beyond this distance folds continue merging into the sky.',
+    set: value => { options.cloudFadeDistance = value; apply(); },
+  });
+  panel.button(section, {
+    label: 'Reset cloud lighting', tip: 'Restore cloud lighting for this preset and the five colours for the current sun height.',
+    click: () => {
+      const defaults = Object.hasOwn(SKIES, options.cloudPalette) ? SKIES[options.cloudPalette] : CLOUD_LIGHT_DEFAULTS;
+      const colours = lookColours(options.sunHeight, options.cloudPalette);
+      for (const k of Object.keys(CLOUD_LIGHT_DEFAULTS) as Setting[]) options[k] = defaults[k];
+      for (const k of AWAY_KEYS) options[k] = colours[k];
+      for (const k of Object.keys(CLOUD_LIGHT_KNOBS) as (keyof typeof CLOUD_LIGHT_KNOBS)[]) panel.show(CLOUD_LIGHT_KNOBS[k], options[k]);
+      apply();
+    },
+  });
+}

@@ -19,10 +19,8 @@
   const sky = new THREE.LightProbe(), sun = new THREE.DirectionalLight(0xffffff, 1.6);
   sky.sh.coefficients[0].set(0.32, 0.48, 0.9);
   sun.castShadow = true;
-  // Keep the room inside the unfaded shadow map even at the far sample.
-  Object.assign(sun.shadow.camera, { left: -1250, right: 1250, bottom: -1250, top: 1250, near: -32, far: 32 });
+  Object.assign(sun.shadow.camera, { near: -1200, far: 1200 });
   sun.shadow.mapSize.set(2048, 2048);
-  sun.shadow.camera.updateProjectionMatrix();
   sun.shadow.bias = -0.0001;
   scene.add(sun, sun.target, sky);
 
@@ -44,12 +42,14 @@
   room.castShadow = room.receiveShadow = true;
   scene.add(room);
 
-  function draw(z, strength, slope = 2) {
+  function draw(z, strength, slope = 2, reach = 1250, side = 0) {
     camera.position.set(0, z / 4, z);
     camera.lookAt(0, 0, 0);
     camera.fov = 360 / Math.PI * Math.atan(5 / z);
     camera.updateProjectionMatrix();
-    sun.position.set(0, slope, 1);
+    sun.position.set(side, slope, side ? 0 : 1);
+    Object.assign(sun.shadow.camera, { left: -reach, right: reach, bottom: -reach, top: reach });
+    sun.shadow.camera.updateProjectionMatrix();
     sun.shadow.intensity = strength;
     renderer.render(scene, camera);
     function patch(x) {
@@ -57,7 +57,7 @@
       gl.readPixels(Math.floor((v.x + 1) * 240), 120, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
       return pixel.slice(0, 3);
     }
-    return { room: patch(-4), open: patch(4) };
+    return { room: patch(-4), open: patch(4), lip: patch(-0.35) };
   }
   function check(name, pass, rgb) {
     output.textContent += `${pass && gl.getError() === gl.NO_ERROR ? 'PASS' : 'FAIL'}  ${name}  ${rgb.join(' / ')}\n`;
@@ -80,5 +80,42 @@
   const low = draw(8, 1, 0.3), lowOff = draw(8, 0, 0.3);
   check('sunlight through the opening', low.room[0] > full.room[0] + 20
     && low.room.every((v, c) => Math.abs(v - lowOff.room[c]) <= 1), [low.room, lowOff.room]);
+
+  // The view projects about 610 m across the light's plane. Move the
+  // map fade over the same patch without changing the camera or the sky.
+  const same = (a, b) => a.every((v, c) => Math.abs(v - b[c]) <= 2);
+  const fade = draw(780, 0.62, 2, 865), beyond = draw(780, 0.62, 2, 500);
+  check('covered floor stays in shade across the wide map edge',
+    [fade, beyond].every(p => same(p.room, far.room) && same(p.open, far.open)),
+    [far.room, fade.room, beyond.room, far.open, beyond.open]);
+  const dark = draw(780, 1, 2, 500), clear = draw(780, 0, 2, 500);
+  room.receiveShadow = false;
+  const disabled = draw(780, 1, 2, 500);
+  room.receiveShadow = true;
+  check('distant cover respects shadow strength and receiver opt-out',
+    brightness(dark.room) < brightness(beyond.room) && brightness(beyond.room) < brightness(clear.room)
+      && same(clear.room, disabled.room) && same(dark.open, clear.open),
+    [dark.room, beyond.room, clear.room, disabled.room]);
+
+  // The same strip just inside the lip sees clear sky to the right and
+  // a ceiling to the left. Its overhead cover alone cannot tell the two apart.
+  const left = draw(780, 1, 0.8, 500, -1), right = draw(780, 1, 0.8, 500, 1);
+  const rightOff = draw(780, 0, 0.8, 500, 1);
+  check('distant sunlight enters from the open side of the slab',
+    brightness(left.lip) + 15 < brightness(right.lip) && same(right.lip, rightOff.lip),
+    [left.lip, right.lip, rightOff.lip]);
+
+  // Omit the caster from the map so its reading differs from the room
+  // estimate. The map should win inside its bounds, then give way smoothly.
+  room.castShadow = false;
+  const mapped = draw(780, 1), mixed = draw(780, 1, 2, 865);
+  sun.shadow.camera.near = -500;
+  sun.shadow.camera.far = 500;
+  const pastDepth = draw(780, 1);
+  check('measured sunlight gives way to cover at the side and depth limits',
+    same(mapped.room, clear.room) && brightness(mapped.room) > brightness(mixed.room)
+      && brightness(mixed.room) > brightness(dark.room)
+      && same(pastDepth.room, dark.room) && same(pastDepth.open, clear.open),
+    [mapped.room, mixed.room, dark.room, pastDepth.room]);
   output.textContent += 'Done';
 </script>

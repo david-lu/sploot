@@ -1,13 +1,15 @@
 import { HAZE_HEIGHT, presetHaze as haze, validHazeProfile, type HazeProfile } from './haze';
 import { CLOUD_HAZE } from './cloudHaze';
-import { HOUR_KEYS, cloudColoursAt, hourColours, pigments, skyColoursAt } from './lookColours';
+import { AWAY_KEYS, CLOUD_LIGHT_DEFAULTS, HOUR_KEYS as ORIGINAL_KEYS, awayColoursAt, awayPigments,
+  cloudColoursAt, hourColours, pigments, skyColoursAt } from './lookColours';
 import * as legacy from './legacyLooks';
 import * as v3 from './looksV3';
 import { SKY_COLOURS, SUN_DEFAULTS } from './paintsky';
-import { LIGHT_AND_SHADE, SHADOW_BRUSH } from './shadowColour';
+import { BUILDING_LIGHT_DEFAULTS, LIGHT_AND_SHADE, SHADOW_BRUSH } from './shadowColour';
 import { WALL_AO } from './wallAO';
 
-export { CLOUD_KEYS, HOUR_KEYS } from './lookColours';
+export { CLOUD_KEYS } from './lookColours';
+export const HOUR_KEYS = [...ORIGINAL_KEYS, ...AWAY_KEYS];
 
 const WATERCOLOUR = {
   cloudWatercolour: true, cloudEdgeWash: 1, cloudBleed: 0.07, cloudBleedJitter: 0.55, cloudFoldWash: 0.58,
@@ -19,14 +21,14 @@ const WATERCOLOUR = {
 // breaks up the colour transitions. Keep grain and the all-over stroke pass off.
 const BASE = {
   draw: 7000, detail: 1, sharp: Math.min(globalThis.devicePixelRatio ?? 1, 2), cloudSharp: false,
-  paintedWalls: true, gardens: true, paintFilter: 2.5, paintFrom: 45, washWidth: 1, washStrength: 0.8,
+  paintedWalls: true, gardens: true, paintFilter: 1, paintFrom: 45, washWidth: 1, washStrength: 0.8,
   edges: true, edgeDebug: false, edgeWidth: 3, edgeWobble: 0, edgeSketch: 1, edgeReach: 300,
   autoExposure: true, manualExposure: 8, exposureComp: 0, bloomOn: false, bloom: 0.05,
   punch: 1, ao: 1, aoRadius: 2, glare: false, glareBloom: 1, glareWash: 1, glareGhosts: 1,
   gradeBright: 1, gradeTint: '#ffffff', gradeTintAmount: 0,
   shadows: true, shadowReach: 1000, localShadowOpacity: 1, matchShadowsToSky: true,
   shadowByHeight: true, skySingle: false, cloudHazeOn: true, skyHazeMix: 1,
-  arrows: false, wispDraw: 2500, cloudBlend: 0.85, cloudBillows: 1, cloudLitNoise: 0,
+  arrows: false, wispDraw: 2500, distantWisps: 0.2, cloudBlend: 0.85, cloudBillows: 1, cloudLitNoise: 0,
   cloudTextureStrength: 1, cloudTextureSize: 1,
   ...HAZE_HEIGHT, ...WATERCOLOUR, ...SHADOW_BRUSH, ...WALL_AO,
   cloudStrokes: 0, cloudStrokeSoft: 0.6, cloudBands: 0, cloudEdgeSoft: 0.5, cloudDryLight: 0.32,
@@ -39,23 +41,33 @@ const BASE = {
 // Let distance haze build as shadows take on the sky colour. Heavy haze
 // before this point hides the difference between shaded limestone and beams.
 const clearShadowStart = 1500, clearShadowEnd = 3000;
+const clearHaze = (farTint: number) => haze(
+  [100, 0, '#91c1eb', 0], [540, 0.02, '#95c9f1', 0.25], [clearShadowStart, 0.07, '#9acef1', 0.45],
+  [clearShadowEnd, 0.27, '#acdbf3', 0.8], [5550, 0.4, '#aed7f1', farTint]);
 export const CLEAR = {
   ...BASE, sunHeight: 49, sunTurn: 18, sunSize: 1, sunGlow: 1,
+  sunSpread: 55, horizonScale: 1, directionalSky: 0.58, directionalHaze: 0.52,
   skyZenith: '#174598', skyMid: '#289ad5', skyHorizon: '#abe2f3', skyGlow: '#e2f6fa', skyAnti: '#79c3ee', skySun: '#fff4bf',
   // Both bounce and the cloud swatches tint even the nearest shadows.
   // A pale fill keeps shaded limestone warm while the distant city turns blue.
   sunlightColour: '#ffe1ad', sunlightMix: 0.38, ambientBounceColour: '#e5edff', ambientBounceMix: 0.65,
-  sunIntensity: 1.23, distantSunlight: 1, buildingSpecular: 0.74, skyFill: 2.55, lightSoftness: 0.42,
-  shadowStrength: 0.9, cloudShadowStrength: 0.53, cloudShadeMix: 0.08, shadowEven: 0.6, localShadowDepth: 0.7,
+  sunIntensity: 1.23, distantSunlight: 1, buildingSpecular: 0.74, buildingBounce: 0.68, skyFill: 2.55, lightSoftness: 0.42,
+  shadowStrength: 0.9, cloudShadowStrength: 0.3, cloudShadeMix: 0.08, shadowEven: 0.6, localShadowDepth: 0.56,
   localShadowStart: clearShadowStart, localShadowFade: clearShadowEnd, localShadowOpacity: 0.98, lightSkyBlend: 0.08, lightSkyFade: 1080,
   skyShadowDarkenFactor: 0.34, skyShadowContrast: 0.48, skyShadowFill: 0.94,
   buildingTint: '#fff1da', buildingLight: 1.7, buildingSat: 0.66, gradeContrast: 1.04, gradeSat: 1.08,
-  haze: 7, hazeShadows: 1, hazeLiftLimit: 0.04, hazeProfile: haze(
-    [100, 0, '#91c1eb', 0], [540, 0.02, '#95c9f1', 0.25], [clearShadowStart, 0.07, '#9acef1', 0.45],
-    [clearShadowEnd, 0.27, '#acdbf3', 0.8], [5550, 0.4, '#aed7f1', 0.9]) as HazeProfile | null,
+  directionalBuildings: 0.78, buildingAwayLit: '#fffaed', buildingAwayShade: '#7a9cc0',
+  buildingAwaySunlight: 0.96, buildingAwayBounce: 0.78, buildingAwaySpecular: 0.9,
+  windowDepth: 0.59, buildingAwayWindowDepth: 0.74, windowFadeDistance: 2350,
+  // Let more of the sky through at the last key so grazing light still
+  // separates from shade through the skyline fade.
+  haze: 7, hazeShadows: 1, hazeLiftLimit: 0.04, hazeHighlightFade: 0.1, hazeProfile: clearHaze(0.7) as HazeProfile | null,
   cloudHazeHeight: 280, cloudHazeFalloff: 0.65, cloudHazeNear: 75, cloudHazeFar: 760,
   cloudHazeNearStrength: 0.06, cloudHazeFarStrength: 0.46, cloudHazeTint: '#b8dff8', cloudHazeTintAmount: 0.48,
   brushwork: 0.75, cloudDensity: 1.05, cloudBounceAmount: 0.95,
+  directionalClouds: 0.83, cloudHalfToneWidth: 0.31, cloudSkylight: 0.14, cloudShadowSoftness: 0.3,
+  distantCloudContrast: 0.66, cloudFadeDistance: 2850,
+  ...awayPigments('#617eb0', '#97bade', '#c8e2f6', '#fff7dc', '#81b1d6'),
   ...pigments('#89a9d1', '#bdd8f1', '#e8f1fa', '#fffcef', '#9bdbfc'),
 };
 export type Look = typeof CLEAR;
@@ -66,155 +78,209 @@ export const SKIES: Record<string, Look> = {
   // light striking the sides of the towers from behind the camera.
   'First light': {
     ...BASE, sunHeight: 4, sunTurn: 228, sunSize: 1.35, sunGlow: 1.35, exposureComp: -0.3,
-    skyZenith: '#273876', skyMid: '#698cce', skyHorizon: '#ffcdbd', skyGlow: '#ffe7b8', skyAnti: '#a3beef', skySun: '#ffb689',
+    sunSpread: 42, horizonScale: 0.85, directionalSky: 0.78, directionalHaze: 0.72,
+    skyZenith: '#273876', skyMid: '#698cce', skyHorizon: '#ffcdbd', skyGlow: '#ffe7b8', skyAnti: '#8eb6e5', skySun: '#ffb689',
     sunlightColour: '#ffc58a', sunlightMix: 0.74, ambientBounceColour: '#83a6ed', ambientBounceMix: 0.58,
-    sunIntensity: 0.95, distantSunlight: 1.25, buildingSpecular: 0.55, skyFill: 2.7, lightSoftness: 0.56,
-    shadowStrength: 0.85, cloudShadowStrength: 0.44, cloudShadeMix: 0.55, shadowEven: 0.55, localShadowDepth: 0.56,
+    sunIntensity: 0.95, distantSunlight: 1.25, buildingSpecular: 0.55, buildingBounce: 0.65, skyFill: 2.7, lightSoftness: 0.56,
+    shadowStrength: 0.85, cloudShadowStrength: 0.29, cloudShadeMix: 0.55, shadowEven: 0.55, localShadowDepth: 0.56,
     localShadowStart: 100, localShadowFade: 2460, lightSkyBlend: 0.2, lightSkyFade: 1160,
-    skyShadowDarkenFactor: 0.25, skyShadowContrast: 0.52, skyShadowFill: 0.72,
+    skyShadowDarkenFactor: 0.25, skyShadowContrast: 0.52, skyShadowFill: 0.8,
     buildingTint: '#ece4fc', buildingLight: 1.4, buildingSat: 0.4, gradeContrast: 1.06, gradeSat: 0.98,
-    haze: 10, hazeShadows: 1.15, hazeLiftLimit: 0.04, hazeProfile: haze(
+    directionalBuildings: 0.9, buildingAwayLit: '#ffe6dc', buildingAwayShade: '#8586ac',
+    buildingAwaySunlight: 0.85, buildingAwayBounce: 0.74, buildingAwaySpecular: 0.83,
+    windowDepth: 0.57, buildingAwayWindowDepth: 0.69, windowFadeDistance: 1920,
+    haze: 10, hazeShadows: 1.15, hazeLiftLimit: 0.04, hazeHighlightFade: 0.24, hazeProfile: haze(
       [95, 0, '#9592d2', 0], [520, 0.06, '#909cda', 0.48], [1250, 0.22, '#a4a6df', 0.63],
       [2550, 0.5, '#c1bcdf', 0.58], [4900, 0.81, '#ffc9b8', 0.68, 1]),
     cloudHazeHeight: 430, cloudHazeFalloff: 0.48, cloudHazeNear: 60, cloudHazeFar: 720,
     cloudHazeNearStrength: 0.1, cloudHazeFarStrength: 0.58, cloudHazeTint: '#a9b5ed', cloudHazeTintAmount: 0.77,
     edgeSketch: 0.8, brushwork: 0.55, cloudDensity: 0.9, cloudBillows: 0.9, cloudEdgeSoft: 0.65,
     cloudOutlineWidth: 1.35, cloudBrushAmount: 0.3, cloudBrushSoft: 1.65, cloudAOAmount: 0.5, cloudBounceAmount: 0.82,
+    directionalClouds: 0.94, cloudHalfToneWidth: 0.45, cloudSkylight: 0.18, cloudShadowSoftness: 0.44,
+    distantCloudContrast: 0.58, cloudFadeDistance: 2350,
+    ...awayPigments('#343962', '#6978aa', '#a9a8d1', '#ffd5bd', '#8e8ac0'),
     ...pigments('#4b568d', '#8596cd', '#c9b8dc', '#ffe3bb', '#ffbb9e'),
   },
   // Deepest layer. Keep air at arm's length transparent and let the
   // green-blue middle distance dissolve into warm pearl.
   'Morning mist': {
     ...BASE, sunHeight: 14, sunTurn: 151, sunSize: 1.45, sunGlow: 0.56, exposureComp: 0.1,
-    skyZenith: '#376e82', skyMid: '#83bbb8', skyHorizon: '#e8e6cc', skyGlow: '#fff5d1', skyAnti: '#a2d4d3', skySun: '#fffceb',
+    sunSpread: 66, horizonScale: 1.18, directionalSky: 0.36, directionalHaze: 0.32,
+    skyZenith: '#376e82', skyMid: '#83bbb8', skyHorizon: '#e8e6cc', skyGlow: '#fff5d1', skyAnti: '#91c9cc', skySun: '#fffceb',
     sunlightColour: '#ffe5b2', sunlightMix: 0.53, ambientBounceColour: '#a1d3ef', ambientBounceMix: 0.64,
-    sunIntensity: 0.96, distantSunlight: 1.1, buildingSpecular: 0.28, skyFill: 2.85, lightSoftness: 0.73,
-    shadowStrength: 0.91, cloudShadowStrength: 0.28, cloudShadeMix: 0.55, shadowEven: 0.75, localShadowDepth: 0.34,
+    sunIntensity: 0.96, distantSunlight: 1.1, buildingSpecular: 0.28, buildingBounce: 0.42, skyFill: 2.85, lightSoftness: 0.73,
+    shadowStrength: 0.91, cloudShadowStrength: 0.23, cloudShadeMix: 0.55, shadowEven: 0.75, localShadowDepth: 0.29,
     localShadowStart: 80, localShadowFade: 1800, localShadowOpacity: 0.94, lightSkyBlend: 0.36, lightSkyFade: 800,
     skyShadowDarkenFactor: 0.29, skyShadowContrast: 0.44, skyShadowFill: 0.68,
     buildingTint: '#eee9de', buildingLight: 1.4, buildingSat: 0.35, gradeContrast: 1.05, gradeSat: 1.02,
-    haze: 24, hazeShadows: 0.95, hazeLiftLimit: 0.01, hazeProfile: haze(
+    directionalBuildings: 0.56, buildingAwayLit: '#fffaf2', buildingAwayShade: '#819fa3',
+    buildingAwaySunlight: 0.95, buildingAwayBounce: 0.83, buildingAwaySpecular: 0.75,
+    windowDepth: 0.52, buildingAwayWindowDepth: 0.58, windowFadeDistance: 1330,
+    haze: 24, hazeShadows: 0.95, hazeLiftLimit: 0.01, hazeHighlightFade: 0.08, hazeProfile: haze(
       [70, 0, '#88b9be', 0], [360, 0.033, '#89bcbf', 0.55], [940, 0.19, '#a3cecb', 0.72],
       [1750, 0.47, '#c3e0d7', 0.76, 1], [3000, 0.82, '#deeade', 0.68, 2], [4550, 0.95, '#f6efd9', 0.72, 3]),
     cloudHazeHeight: 620, cloudHazeFalloff: 0.32, cloudHazeNear: 55, cloudHazeFar: 750,
     cloudHazeNearStrength: 0.1, cloudHazeFarStrength: 0.68, cloudHazeTint: '#add3d9', cloudHazeTintAmount: 0.7,
-    edgeSketch: 0.6, edgeReach: 190, punch: 0.95, ao: 0.7, paintFilter: 3, brushwork: 0.4,
+    edgeSketch: 0.6, edgeReach: 190, punch: 0.95, ao: 0.7, paintFilter: 1.5, brushwork: 0.4,
     cloudDensity: 0.86, cloudBillows: 0.75, cloudOutlineWidth: 1.2, cloudEdgeSoft: 0.8,
     cloudBrushAmount: 0.2, cloudBrushSoft: 1.9, cloudAOAmount: 0.35, cloudBounceAmount: 0.83,
+    directionalClouds: 0.7, cloudHalfToneWidth: 0.43, cloudSkylight: 0.17, cloudShadowSoftness: 0.55,
+    distantCloudContrast: 0.47, cloudFadeDistance: 1620,
+    ...awayPigments('#577687', '#8fb1b8', '#bdd6d6', '#fff1cf', '#97c2c6'),
     ...pigments('#67859c', '#9bbfc5', '#dde9db', '#fff1cd', '#ffe5b8'),
   },
   // Keep the deck shallow and the upper air clear through several ridges.
   'High summer': {
     ...BASE, sunHeight: 61, sunTurn: 309, sunSize: 0.85, sunGlow: 1.2, exposureComp: -0.1,
+    sunSpread: 48, horizonScale: 0.96, directionalSky: 0.74, directionalHaze: 0.64,
     skyZenith: '#102e80', skyMid: '#096ab6', skyHorizon: '#8ad2ea', skyGlow: '#c2f6f1', skyAnti: '#54b1df', skySun: '#e3fbff',
     sunlightColour: '#fff0bc', sunlightMix: 0.48, ambientBounceColour: '#63afe5', ambientBounceMix: 0.59,
-    sunIntensity: 1.18, distantSunlight: 1.04, buildingSpecular: 0.84, skyFill: 2.45, lightSoftness: 0.26,
-    shadowStrength: 0.94, cloudShadowStrength: 0.62, cloudShadeMix: 0.78, shadowEven: 0.45, localShadowDepth: 0.24,
+    sunIntensity: 1.18, distantSunlight: 1.04, buildingSpecular: 0.84, buildingBounce: 0.6, skyFill: 2.45, lightSoftness: 0.26,
+    shadowStrength: 0.94, cloudShadowStrength: 0.33, cloudShadeMix: 0.78, shadowEven: 0.59, localShadowDepth: 0.24,
     localShadowStart: 180, localShadowFade: 3800, localShadowOpacity: 0.97, lightSkyBlend: 0.04, lightSkyFade: 1900,
     skyShadowDarkenFactor: 0.31, skyShadowContrast: 0.58, skyShadowFill: 0.8,
     buildingTint: '#fff1d1', buildingLight: 1.7, buildingSat: 0.72, gradeContrast: 1.06, gradeSat: 1.03, ao: 1.1,
-    haze: 4, hazeShadows: 0.9, hazeLiftLimit: 0.05, hazeProfile: haze(
+    directionalBuildings: 0.7, buildingAwayLit: '#fff0d8', buildingAwayShade: '#719bc6',
+    buildingAwaySunlight: 1, buildingAwayBounce: 0.74, buildingAwaySpecular: 0.86,
+    windowDepth: 0.62, buildingAwayWindowDepth: 0.77, windowFadeDistance: 2610,
+    haze: 4, hazeShadows: 0.9, hazeLiftLimit: 0.05, hazeHighlightFade: 0.06, hazeProfile: haze(
       [180, 0, '#67badd', 0], [850, 0.046, '#68bdef', 0.32], [1750, 0.135, '#67c1ea', 0.51],
       [3400, 0.29, '#8acdf3', 0.58], [5950, 0.56, '#a0e5ed', 0.6]),
     cloudHazeHeight: 170, cloudHazeFalloff: 0.82, cloudHazeNear: 110, cloudHazeFar: 950,
     cloudHazeNearStrength: 0.02, cloudHazeFarStrength: 0.38, cloudHazeTint: '#80d7f7', cloudHazeTintAmount: 0.68,
-    edgeSketch: 1.12, edgeReach: 360, paintFilter: 2, brushwork: 0.78, cloudDensity: 1.18, cloudBillows: 1.15,
+    edgeSketch: 1.12, edgeReach: 360, brushwork: 0.78, cloudDensity: 1.18, cloudBillows: 1.15,
     cloudOutlineWidth: 1.85, cloudEdgeSoft: 0.35, cloudBrushSoft: 1.15, cloudAOAmount: 0.63,
+    directionalClouds: 0.87, cloudHalfToneWidth: 0.24, cloudSkylight: 0.09, cloudShadowSoftness: 0.24,
+    distantCloudContrast: 0.71, cloudFadeDistance: 3450,
+    ...awayPigments('#4568a2', '#749fd3', '#bad9f4', '#fff7dc', '#78b3e4'),
     ...pigments('#5a88bf', '#9bc6ed', '#d8f0fc', '#fffef1', '#83dbf6'),
   },
   // The shafts of warm light sit between dark, rain-coloured banks.
   'Storm light': {
     ...BASE, sunHeight: 19, sunTurn: 38, sunSize: 1.05, sunGlow: 1.6, exposureComp: -0.4,
-    skyZenith: '#182440', skyMid: '#364e67', skyHorizon: '#829f9c', skyGlow: '#ffdd83', skyAnti: '#546f88', skySun: '#ffedac',
-    sunlightColour: '#ffda78', sunlightMix: 0.79, ambientBounceColour: '#74a9c5', ambientBounceMix: 0.45,
-    sunIntensity: 1.25, distantSunlight: 1.06, buildingSpecular: 1.05, skyFill: 2.35, lightSoftness: 0.28,
-    shadowStrength: 0.96, cloudShadowStrength: 0.45, cloudShadeMix: 0.66, shadowEven: 0.4, localShadowDepth: 0.4,
+    sunSpread: 35, horizonScale: 0.9, directionalSky: 0.72, directionalHaze: 0.82,
+    skyZenith: '#182440', skyMid: '#364e67', skyHorizon: '#829f9c', skyGlow: '#ffdd83', skyAnti: '#507898', skySun: '#ffedac',
+    sunlightColour: '#ffda78', sunlightMix: 0.79, ambientBounceColour: '#74a9c5', ambientBounceMix: 0.56,
+    sunIntensity: 1.25, distantSunlight: 1.06, buildingSpecular: 1.05, buildingBounce: 0.67, skyFill: 2.35, lightSoftness: 0.28,
+    shadowStrength: 0.96, cloudShadowStrength: 0.32, cloudShadeMix: 0.66, shadowEven: 0.55, localShadowDepth: 0.31,
     localShadowStart: 100, localShadowFade: 2220, localShadowOpacity: 0.9, lightSkyBlend: 0.1, lightSkyFade: 1100,
     skyShadowDarkenFactor: 0.21, skyShadowContrast: 0.52, skyShadowFill: 0.76,
     buildingTint: '#dae6eb', buildingLight: 1.65, buildingSat: 0.43, gradeContrast: 1.09, gradeSat: 1.08,
-    haze: 15, hazeShadows: 1.1, hazeLiftLimit: 0.04, hazeProfile: haze(
+    directionalBuildings: 0.86, buildingAwayLit: '#fff5e5', buildingAwayShade: '#637e9c',
+    buildingAwaySunlight: 0.69, buildingAwayBounce: 0.74, buildingAwaySpecular: 0.65,
+    windowDepth: 0.6, buildingAwayWindowDepth: 0.75, windowFadeDistance: 1960,
+    haze: 15, hazeShadows: 1.1, hazeLiftLimit: 0.04, hazeHighlightFade: 0.15, hazeProfile: haze(
       [90, 0, '#507589', 0], [460, 0.055, '#59839a', 0.62], [1150, 0.22, '#79a0b4', 0.78],
       [2350, 0.53, '#90afb2', 0.7, 1], [4200, 0.85, '#d1d6b9', 0.68, 2], [5350, 0.92, '#eed698', 0.42, 2]),
     cloudHazeHeight: 490, cloudHazeFalloff: 0.68, cloudHazeNear: 90, cloudHazeFar: 860,
     cloudHazeNearStrength: 0.08, cloudHazeFarStrength: 0.65, cloudHazeTint: '#729aae', cloudHazeTintAmount: 0.84,
-    edgeSketch: 1.28, edgeReach: 380, ao: 1.2, aoRadius: 3, paintFilter: 2, brushwork: 0.8,
+    edgeSketch: 1.28, edgeReach: 380, ao: 1.2, aoRadius: 3, paintFilter: 1.5, brushwork: 0.8,
     cloudDensity: 1.7, cloudBillows: 1.22, cloudOutlineWidth: 2, cloudLineDark: 0.06,
     cloudBrushAmount: 0.45, cloudBrushSoft: 1.15, cloudAOAmount: 0.76, cloudBounceAmount: 0.75,
+    directionalClouds: 0.94, cloudHalfToneWidth: 0.27, cloudSkylight: 0.16, cloudShadowSoftness: 0.31,
+    distantCloudContrast: 0.64, cloudFadeDistance: 2150,
+    ...awayPigments('#182b48', '#425e7c', '#8296a2', '#ffd994', '#628eb6'),
     ...pigments('#223458', '#597990', '#98b4b7', '#ffe49c', '#62b3d1'),
   },
-  // Narrow amber reflections against mauve shade. Reserve the strongest
-  // gold for the sunward rim, with a cooler layer below the towers.
+  // Let the blue-violet sky fill the shaded concrete. A passing cloud
+  // should leave the ledges readable against the rooms behind them.
   'Golden hour': {
-    ...BASE, sunHeight: 9, sunTurn: 352, sunSize: 1.25, sunGlow: 1.5, exposureComp: -0.1,
-    skyZenith: '#354f88', skyMid: '#728fba', skyHorizon: '#ffbe75', skyGlow: '#ffe990', skyAnti: '#d3aba2', skySun: '#ffdc70',
-    sunlightColour: '#ffc05a', sunlightMix: 0.76, ambientBounceColour: '#a596cf', ambientBounceMix: 0.46,
-    sunIntensity: 1.22, distantSunlight: 1.1, buildingSpecular: 1.2, skyFill: 2.55, lightSoftness: 0.38,
-    shadowStrength: 0.93, cloudShadowStrength: 0.64, cloudShadeMix: 0.74, shadowEven: 0.5, localShadowDepth: 0.48,
-    localShadowStart: 120, localShadowFade: 2840, localShadowOpacity: 0.93, lightSkyBlend: 0.06, lightSkyFade: 1520,
-    skyShadowDarkenFactor: 0.3, skyShadowContrast: 0.55, skyShadowFill: 0.7,
-    buildingTint: '#fff0df', buildingLight: 1.6, buildingSat: 0.56, gradeContrast: 1.06, gradeSat: 1.07,
-    haze: 11, hazeShadows: 1.1, hazeLiftLimit: 0.03, hazeProfile: haze(
-      [120, 0, '#a898bf', 0], [490, 0.05, '#bba6b1', 0.36], [1300, 0.2, '#e7b48a', 0.52],
-      [2600, 0.45, '#ffc968', 0.62], [5250, 0.78, '#ffe3a3', 0.62, 1]),
-    cloudHazeHeight: 340, cloudHazeFalloff: 0.58, cloudHazeNear: 85, cloudHazeFar: 900,
-    cloudHazeNearStrength: 0.08, cloudHazeFarStrength: 0.56, cloudHazeTint: '#c2a6a8', cloudHazeTintAmount: 0.67,
-    edgeSketch: 0.9, edgeReach: 360, ao: 1.05, aoRadius: 2.5, brushwork: 0.72, cloudDensity: 1.06,
-    cloudOutlineWidth: 1.7, cloudBrushSoft: 1.3, cloudBounceAmount: 0.86, cloudAOAmount: 0.6,
-    ...pigments('#544d76', '#948da5', '#efb576', '#fff1a9', '#ffd07c'),
+    ...BASE, sunHeight: 9, sunTurn: 352, sunSize: 1.25, sunGlow: 1.5, exposureComp: -0.2,
+    sunSpread: 32, horizonScale: 0.76, directionalSky: 0.8, directionalHaze: 0.87,
+    skyZenith: '#163970', skyMid: '#356bb4', skyHorizon: '#e2d3cf', skyGlow: '#ffd478', skyAnti: '#89b9ef', skySun: '#fff4c1',
+    sunlightColour: '#ffc05a', sunlightMix: 0.76, ambientBounceColour: '#93a4e6', ambientBounceMix: 0.74,
+    sunIntensity: 1.22, distantSunlight: 1.05, buildingSpecular: 0.62, buildingBounce: 0.67, skyFill: 2.55, lightSoftness: 0.47,
+    shadowStrength: 0.93, cloudShadowStrength: 0.26, cloudShadeMix: 0.46, shadowEven: 0.58, localShadowDepth: 0.29,
+    localShadowStart: 240, localShadowFade: 2740, localShadowOpacity: 0.93, lightSkyBlend: 0.06, lightSkyFade: 1520,
+    skyShadowDarkenFactor: 0.39, skyShadowContrast: 0.55, skyShadowFill: 0.8,
+    buildingTint: '#fff0df', buildingLight: 1.61, buildingSat: 0.46, gradeContrast: 1.1, gradeSat: 1.06,
+    directionalBuildings: 0.94, buildingAwayLit: '#fff3ef', buildingAwayShade: '#868ab4',
+    buildingAwaySunlight: 0.86, buildingAwayBounce: 0.49, buildingAwaySpecular: 1.32,
+    windowDepth: 0.61, buildingAwayWindowDepth: 0.72, windowFadeDistance: 2240,
+    haze: 11, hazeShadows: 0.55, hazeLiftLimit: 0.035, hazeHighlightFade: 0.58, hazeProfile: haze(
+      [110, 0, '#728db4', 0], [470, 0.05, '#809ac5', 0.43], [1140, 0.155, '#829eca', 0.68],
+      [1950, 0.4, '#88a7d4', 0.62], [2870, 0.63, '#9fbbdb', 0.55], [4550, 0.92, '#f7dbc3', 0.5]),
+    cloudHazeHeight: 300, cloudHazeFalloff: 0.62, cloudHazeNear: 85, cloudHazeFar: 900,
+    cloudHazeNearStrength: 0.08, cloudHazeFarStrength: 0.62, cloudHazeTint: '#949aba', cloudHazeTintAmount: 0.66,
+    washStrength: 0.78, edgeSketch: 0.9, edgeReach: 360, ao: 0.86, aoRadius: 2.5, brushwork: 0.39, cloudDensity: 1.25, distantWisps: 0.08,
+    cloudBillows: 0.92, cloudEdgeSoft: 0.23, cloudOutlineWidth: 1.3, cloudBrushAmount: 0.13, cloudBrushSoft: 1.6,
+    cloudBounceAmount: 0.29, cloudAOAmount: 0.68,
+    directionalClouds: 1, cloudHalfToneWidth: 0.27, cloudSkylight: 0.11, cloudShadowSoftness: 0.34,
+    distantCloudContrast: 0.66, cloudFadeDistance: 2440,
+    ...awayPigments('#31416b', '#697bad', '#c8addb', '#ffe0b1', '#aab8f7'),
+    ...pigments('#263965', '#5c78aa', '#f4bf91', '#ffe3a4', '#ffda97'),
   },
   // The last orange light only grazes the crests. Keep violet depth
   // between the player and the red strip at the horizon.
   'Last embers': {
     ...BASE, sunHeight: 3, sunTurn: 35, sunSize: 1.75, sunGlow: 1.85, exposureComp: -0.3,
     hazeHeightDropOff: true,
-    skyZenith: '#25254d', skyMid: '#804d65', skyHorizon: '#ff9160', skyGlow: '#ffb455', skyAnti: '#80567d', skySun: '#ff6132',
-    sunlightColour: '#ff9552', sunlightMix: 0.84, ambientBounceColour: '#8d78a4', ambientBounceMix: 0.45,
-    sunIntensity: 1.15, distantSunlight: 1.5, buildingSpecular: 1.32, skyFill: 2.55, lightSoftness: 0.36,
-    shadowStrength: 0.92, cloudShadowStrength: 0.38, cloudShadeMix: 0.48, shadowEven: 0.6, localShadowDepth: 0.46,
+    sunSpread: 35, horizonScale: 0.82, directionalSky: 0.9, directionalHaze: 0.94,
+    skyZenith: '#25254d', skyMid: '#504f8d', skyHorizon: '#ff9160', skyGlow: '#ffb455', skyAnti: '#6166c1', skySun: '#ff6132',
+    sunlightColour: '#ff9552', sunlightMix: 0.84, ambientBounceColour: '#898cd7', ambientBounceMix: 0.64,
+    sunIntensity: 1.15, distantSunlight: 1.5, buildingSpecular: 1.32, buildingBounce: 0.68, skyFill: 2.55, lightSoftness: 0.36,
+    shadowStrength: 0.92, cloudShadowStrength: 0.27, cloudShadeMix: 0.48, shadowEven: 0.6, localShadowDepth: 0.34,
     localShadowStart: 100, localShadowFade: 2700, localShadowOpacity: 0.92, lightSkyBlend: 0.05, lightSkyFade: 1420,
-    skyShadowDarkenFactor: 0.28, skyShadowContrast: 0.4, skyShadowFill: 0.66,
+    skyShadowDarkenFactor: 0.28, skyShadowContrast: 0.4, skyShadowFill: 0.77,
     buildingTint: '#f2e3e8', buildingLight: 1.45, buildingSat: 0.43, gradeContrast: 1.04, gradeSat: 0.98,
-    haze: 14, hazeShadows: 0.7, hazeLiftLimit: 0.04, hazeProfile: haze(
+    directionalBuildings: 0.91, buildingAwayLit: '#fff3ec', buildingAwayShade: '#877496',
+    buildingAwaySunlight: 0.69, buildingAwayBounce: 0.66, buildingAwaySpecular: 0.55,
+    windowDepth: 0.58, buildingAwayWindowDepth: 0.7, windowFadeDistance: 1890,
+    haze: 14, hazeShadows: 0.7, hazeLiftLimit: 0.04, hazeHighlightFade: 0.25, hazeProfile: haze(
       [90, 0, '#815982', 0], [440, 0.065, '#a57185', 0.67], [1150, 0.23, '#cf8075', 0.7],
       [2350, 0.49, '#fb9460', 0.64, 1], [4650, 0.84, '#ffb472', 0.74, 2]),
     cloudHazeHeight: 390, cloudHazeFalloff: 0.72, cloudHazeNear: 70, cloudHazeFar: 680,
     cloudHazeNearStrength: 0.11, cloudHazeFarStrength: 0.64, cloudHazeTint: '#805c74', cloudHazeTintAmount: 0.78,
     edgeSketch: 1.05, edgeReach: 320, brushwork: 0.68, cloudDensity: 1.3, cloudBillows: 1.1,
     cloudOutlineWidth: 1.8, cloudBrushAmount: 0.4, cloudBrushSoft: 1.25, cloudAOAmount: 0.68, cloudBounceAmount: 0.75,
-    ...pigments('#353054', '#665273', '#be6350', '#ffbc5b', '#ff9567'),
+    directionalClouds: 0.96, cloudHalfToneWidth: 0.48, cloudSkylight: 0.14, cloudShadowSoftness: 0.53,
+    distantCloudContrast: 0.52, cloudFadeDistance: 2050,
+    ...awayPigments('#28234b', '#54487c', '#9876a0', '#ff946c', '#79689f'),
+    ...pigments('#353054', '#615179', '#c77762', '#ffbc5b', '#ff9567'),
   },
   // Below the horizon only directional skylight separates adjacent faces.
   'Blue hour': {
     ...BASE, sunHeight: -4, sunTurn: 60, sunSize: 1, sunGlow: 0.85, exposureComp: -0.1,
-    skyZenith: '#0d1840', skyMid: '#24468d', skyHorizon: '#568dcb', skyGlow: '#ffada2', skyAnti: '#355d97', skySun: '#ffacc6',
+    sunSpread: 51, horizonScale: 0.82, directionalSky: 0.52, directionalHaze: 0.56,
+    skyZenith: '#0d1840', skyMid: '#24468d', skyHorizon: '#568dcb', skyGlow: '#ffada2', skyAnti: '#4369a4', skySun: '#ffacc6',
     sunlightColour: '#ffc4af', sunlightMix: 0.39, ambientBounceColour: '#81aaff', ambientBounceMix: 0.64,
-    sunIntensity: 1, distantSunlight: 0, buildingSpecular: 0.45, skyFill: 3.5, lightSoftness: 0.59,
-    shadowStrength: 0.86, cloudShadowStrength: 0.38, cloudShadeMix: 0.42, shadowEven: 0.32, localShadowDepth: 0.56,
+    sunIntensity: 1, distantSunlight: 0, buildingSpecular: 0.45, buildingBounce: 0.65, skyFill: 3.5, lightSoftness: 0.59,
+    shadowStrength: 0.86, cloudShadowStrength: 0.26, cloudShadeMix: 0.34, shadowEven: 0.38, localShadowDepth: 0.56,
     localShadowStart: 80, localShadowFade: 2340, localShadowOpacity: 0.92, lightSkyBlend: 0, lightSkyFade: 1060,
-    skyShadowDarkenFactor: 0.44, skyShadowContrast: 0.5, skyShadowFill: 0.54,
-    buildingTint: '#d9e3ff', buildingLight: 1.3, buildingSat: 0.32, gradeContrast: 1.02, gradeSat: 0.98,
-    haze: 12, hazeShadows: 0.85, hazeLiftLimit: 0.02, hazeProfile: haze(
+    skyShadowDarkenFactor: 0.44, skyShadowContrast: 0.5, skyShadowFill: 0.58,
+    buildingTint: '#d9e3ff', buildingLight: 1.5, buildingSat: 0.32, gradeContrast: 1.02, gradeSat: 0.98,
+    directionalBuildings: 0.76, buildingAwayLit: '#efedff', buildingAwayShade: '#7289be',
+    buildingAwaySunlight: 1, buildingAwayBounce: 0.83, buildingAwaySpecular: 0.7,
+    windowDepth: 0.55, buildingAwayWindowDepth: 0.63, windowFadeDistance: 1710,
+    haze: 12, hazeShadows: 0.85, hazeLiftLimit: 0.02, hazeHighlightFade: 0.06, hazeProfile: haze(
       [75, 0, '#4766a3', 0], [420, 0.06, '#526fbd', 0.55], [1200, 0.2, '#6684ce', 0.72],
       [2500, 0.47, '#7f9cdb', 0.74, 1], [5200, 0.78, '#c5afdc', 0.55, 1]),
     cloudHazeHeight: 460, cloudHazeFalloff: 0.42, cloudHazeNear: 60, cloudHazeFar: 780,
     cloudHazeNearStrength: 0.08, cloudHazeFarStrength: 0.61, cloudHazeTint: '#7595cb', cloudHazeTintAmount: 0.8,
-    edgeSketch: 0.75, edgeReach: 240, ao: 0.85, paintFilter: 3, brushwork: 0.48, cloudDensity: 1.1,
+    edgeSketch: 0.75, edgeReach: 240, ao: 0.85, paintFilter: 1.5, brushwork: 0.48, cloudDensity: 1.1,
     cloudOutlineWidth: 1.4, cloudBillows: 0.86, cloudEdgeSoft: 0.7, cloudBrushAmount: 0.25, cloudBrushSoft: 1.75,
     cloudAOAmount: 0.46, cloudBounceAmount: 0.98,
+    directionalClouds: 0.78, cloudHalfToneWidth: 0.33, cloudSkylight: 0.11, cloudShadowSoftness: 0.63,
+    distantCloudContrast: 0.55, cloudFadeDistance: 1980,
+    ...awayPigments('#1c2c55', '#495e91', '#909acf', '#e6adcc', '#718dc3'),
     ...pigments('#223768', '#506fa7', '#969bd4', '#ffaeac', '#9bbcff'),
   },
   // Clean air over the rooftop planting. The cool mist separates the
   // green silhouettes without reflecting orange light into the walls.
   'Wind garden': {
     ...BASE, sunHeight: 39, sunTurn: 14, sunSize: 0.95, sunGlow: 0.9,
+    sunSpread: 56, horizonScale: 0.98, directionalSky: 0.56, directionalHaze: 0.46,
     skyZenith: '#11468e', skyMid: '#188ebc', skyHorizon: '#9be0de', skyGlow: '#d6f7ea', skyAnti: '#62c5d3', skySun: '#fff1ac',
     sunlightColour: '#ffedac', sunlightMix: 0.51, ambientBounceColour: '#88c1cf', ambientBounceMix: 0.7,
-    sunIntensity: 1.09, distantSunlight: 0.98, buildingSpecular: 0.52, skyFill: 2.75, lightSoftness: 0.34,
-    shadowStrength: 0.92, cloudShadowStrength: 0.5, cloudShadeMix: 0.74, shadowEven: 0.5, localShadowDepth: 0.21,
+    sunIntensity: 1.09, distantSunlight: 0.98, buildingSpecular: 0.52, buildingBounce: 0.56, skyFill: 2.75, lightSoftness: 0.34,
+    shadowStrength: 0.92, cloudShadowStrength: 0.32, cloudShadeMix: 0.74, shadowEven: 0.59, localShadowDepth: 0.21,
     localShadowStart: 100, localShadowFade: 1900, localShadowOpacity: 0.95, lightSkyBlend: 0.06, lightSkyFade: 900,
     skyShadowDarkenFactor: 0.25, skyShadowContrast: 0.55, skyShadowFill: 0.87,
     buildingTint: '#fff3da', buildingLight: 1.85, buildingSat: 0.78, gradeContrast: 1.05, gradeSat: 1.01, ao: 0.95,
-    haze: 6, hazeShadows: 0.95, hazeLiftLimit: 0.06, hazeProfile: haze(
+    directionalBuildings: 0.74, buildingAwayLit: '#ffffea', buildingAwayShade: '#759eaf',
+    buildingAwaySunlight: 0.9, buildingAwayBounce: 0.73, buildingAwaySpecular: 0.86,
+    windowDepth: 0.58, buildingAwayWindowDepth: 0.73, windowFadeDistance: 2410,
+    haze: 6, hazeShadows: 0.95, hazeLiftLimit: 0.06, hazeHighlightFade: 0.1, hazeProfile: haze(
       [145, 0, '#6eaec6', 0], [670, 0.045, '#70b9cc', 0.45], [1550, 0.18, '#68c7cd', 0.6],
       [3100, 0.39, '#96e2dd', 0.63], [5500, 0.72, '#cbf2dc', 0.52]),
     cloudHazeHeight: 240, cloudHazeFalloff: 0.76, cloudHazeNear: 120, cloudHazeFar: 1050,
@@ -222,26 +288,38 @@ export const SKIES: Record<string, Look> = {
     edgeSketch: 1.15, edgeReach: 340, washWidth: 0.7, washStrength: 1, brushwork: 0.85, paintFilter: 1.5,
     cloudDensity: 1.14, cloudBlend: 0.74, cloudBillows: 1.1,
     cloudOutlineWidth: 1.4, cloudEdgeSoft: 0.3, cloudBrushSoft: 1.1, cloudAOAmount: 0.58,
+    directionalClouds: 0.81, cloudHalfToneWidth: 0.26, cloudSkylight: 0.15, cloudShadowSoftness: 0.33,
+    distantCloudContrast: 0.66, cloudFadeDistance: 2420,
+    ...awayPigments('#406384', '#76aab9', '#c1dcdb', '#fff0bb', '#82b9cb'),
     ...pigments('#547f9f', '#9ccddb', '#e0f0df', '#fffcd6', '#a4ebd6'),
   },
+  // Keep apricot on the exposed edges. Let the last haze stop take the
+  // colour of the sky so the ridge disappears into the blue behind it.
   'Apricot sky': {
     ...BASE, sunHeight: 17, sunTurn: 46, sunSize: 1.2, sunGlow: 1.28,
-    skyZenith: '#424588', skyMid: '#958ac8', skyHorizon: '#ffb282', skyGlow: '#ffe198', skyAnti: '#eb9eac', skySun: '#ff975f',
-    sunlightColour: '#ffb45e', sunlightMix: 0.73, ambientBounceColour: '#a091c6', ambientBounceMix: 0.36,
-    sunIntensity: 1.1, distantSunlight: 0.95, buildingSpecular: 0.74, skyFill: 2.65, lightSoftness: 0.46,
-    shadowStrength: 0.91, cloudShadowStrength: 0.58, cloudShadeMix: 0.71, shadowEven: 0.55, localShadowDepth: 0.45,
-    localShadowStart: 100, localShadowFade: 2320, localShadowOpacity: 0.94, lightSkyBlend: 0.09, lightSkyFade: 1240,
-    skyShadowDarkenFactor: 0.29, skyShadowContrast: 0.5, skyShadowFill: 0.71,
+    sunSpread: 45, horizonScale: 0.87, directionalSky: 1, directionalHaze: 1,
+    skyZenith: '#424588', skyMid: '#4765ac', skyHorizon: '#ffb282', skyGlow: '#ffe198', skyAnti: '#539ed9', skySun: '#ff975f',
+    sunlightColour: '#ffb45e', sunlightMix: 0.73, ambientBounceColour: '#a091c6', ambientBounceMix: 0.54,
+    sunIntensity: 1.1, distantSunlight: 0.95, buildingSpecular: 0.74, buildingBounce: 0.63, skyFill: 2.65, lightSoftness: 0.46,
+    shadowStrength: 0.91, cloudShadowStrength: 0.3, cloudShadeMix: 0.71, shadowEven: 0.55, localShadowDepth: 0.34,
+    localShadowStart: 320, localShadowFade: 2620, localShadowOpacity: 0.94, lightSkyBlend: 0.09, lightSkyFade: 1240,
+    skyShadowDarkenFactor: 0.29, skyShadowContrast: 0.5, skyShadowFill: 0.8,
     buildingTint: '#fff1d5', buildingLight: 1.75, buildingSat: 0.79, gradeContrast: 1.05, gradeSat: 1.02, ao: 0.9,
-    haze: 9, hazeShadows: 1, hazeLiftLimit: 0.04, hazeProfile: haze(
-      [130, 0, '#b18ac4', 0], [580, 0.045, '#b68cbe', 0.42], [1450, 0.18, '#e9a990', 0.58],
-      [2950, 0.44, '#ffb58e', 0.6], [5350, 0.74, '#ffda9e', 0.62, 1]),
+    directionalBuildings: 1, buildingAwayLit: '#fff6f1', buildingAwayShade: '#7483ac',
+    buildingAwaySunlight: 0.59, buildingAwayBounce: 0.42, buildingAwaySpecular: 0.82,
+    windowDepth: 0.61, buildingAwayWindowDepth: 0.68, windowFadeDistance: 2130,
+    haze: 9, hazeShadows: 1, hazeLiftLimit: 0.03, hazeHighlightFade: 0.62, hazeProfile: haze(
+      [130, 0, '#b18ac4', 0], [630, 0.03, '#b68cbe', 0.42], [1450, 0.14, '#e9a990', 0.58],
+      [2750, 0.45, '#ffb58e', 0.6], [5000, 0.94, '#ffda9e', 0]),
     cloudHazeHeight: 320, cloudHazeFalloff: 0.54, cloudHazeNear: 95, cloudHazeFar: 810,
-    cloudHazeNearStrength: 0.05, cloudHazeFarStrength: 0.53, cloudHazeTint: '#efb593', cloudHazeTintAmount: 0.76,
-    brushwork: 0.8, washWidth: 0.8, cloudDensity: 1.15,
-    cloudBillows: 1.05, cloudEdgeSoft: 0.35, cloudBrushSoft: 1.15,
-    cloudAOAmount: 0.6, cloudBounceAmount: 0.83,
-    ...pigments('#645082', '#b08ba7', '#ffbc7a', '#fff1b1', '#ffc079'),
+    cloudHazeNearStrength: 0.05, cloudHazeFarStrength: 0.49, cloudHazeTint: '#efb593', cloudHazeTintAmount: 0.7,
+    brushwork: 0.8, washWidth: 0.8, cloudDensity: 1.15, distantWisps: 0.08,
+    cloudBillows: 0.92, cloudEdgeSoft: 0.35, cloudBrushAmount: 0.17, cloudBrushSoft: 1.15,
+    cloudAOAmount: 0.72, cloudBounceAmount: 0.56,
+    directionalClouds: 1, cloudHalfToneWidth: 0.28, cloudSkylight: 0.06, cloudShadowSoftness: 0.32,
+    distantCloudContrast: 0.64, cloudFadeDistance: 2360,
+    ...awayPigments('#1c2d57', '#51659a', '#c59dbe', '#ffce96', '#75638c'),
+    ...pigments('#645082', '#9786b1', '#feb998', '#fff1b1', '#ffc079'),
   },
 };
 
@@ -253,7 +331,7 @@ export function skyLook(sunHeight: number, name = 'Clear day') {
   return skyColoursAt(sunHeight, Object.hasOwn(SKIES, name) ? SKIES[name] : undefined);
 }
 
-export function lookColours(height: number, name = 'Clear day') {
+function originalColours(height: number, name: string) {
   if (name.startsWith('v3:')) {
     const previous = Object.hasOwn(v3.SKIES, name.slice(3)) && v3.SKIES[name.slice(3)];
     if (previous) return { ...cloudColoursAt(height, previous), ...skyColoursAt(height, previous) };
@@ -262,16 +340,147 @@ export function lookColours(height: number, name = 'Clear day') {
   return { ...cloudLook(height, name), ...skyLook(height, name) };
 }
 
+export function lookColours(height: number, name = 'Clear day') {
+  const preset = Object.hasOwn(SKIES, name) ? SKIES[name] : undefined;
+  return { ...originalColours(height, name), ...awayColoursAt(height, preset) };
+}
+
 /** Move unedited swatches with the sun, leaving hand-picked colours in place. */
-export function setSunHeight(look: Pick<Look, 'sunHeight' | typeof HOUR_KEYS[number]> & { cloudPalette: string }, height: number) {
+export function setSunHeight(look: Pick<Look, 'sunHeight' | typeof ORIGINAL_KEYS[number]> &
+  Partial<Pick<Look, typeof AWAY_KEYS[number]>> & { cloudPalette: string }, height: number) {
   const was = lookColours(look.sunHeight, look.cloudPalette), now = lookColours(height, look.cloudPalette);
   for (const k of HOUR_KEYS) if (look[k] === was[k]) look[k] = now[k];
   look.sunHeight = height;
 }
 
-export const PALETTE_REV = 5;
+export const PALETTE_REV = 9;
 const replacements: Record<string, string> = {
   'Sunset fire': 'Last embers', 'Violet dusk': 'Blue hour', Dreamscape: 'First light', 'Emerald world': 'High summer',
+};
+
+// The previous warm horizons turned brown when seen away from the sun.
+// These swatches follow the hour, so compare them at the saved sun height.
+const previousColours: Partial<Record<string, Partial<Look>>> = {
+  'Golden hour': {
+    skyMid: '#728fba', skyHorizon: '#ffbe75', skyAnti: '#d3aba2',
+    ...pigments('#544d76', '#948da5', '#efb576', '#fff1a9', '#ffd07c'),
+  },
+  'Last embers': { skyMid: '#804d65', skyAnti: '#80567d', cloudColShade: '#665273', cloudColMid: '#be6350' },
+  'Apricot sky': { skyMid: '#958ac8', skyAnti: '#eb9eac', cloudColShade: '#b08ba7', cloudColMid: '#ffbc7a' },
+};
+
+const goldenColoursV6 = {
+  skyZenith: '#354f88', skyMid: '#376cc0', skyHorizon: '#f5c28e', skyGlow: '#ffe990', skyAnti: '#57b7f0', skySun: '#ffdc70',
+  ...pigments('#2d3a6b', '#687aba', '#ebb699', '#fff2bc', '#ffc27b'),
+};
+// Non-colour settings are upgraded as a group only on an unedited look.
+const goldenLightingV6 = {
+  exposureComp: -0.1, directionalSky: 0.86, directionalHaze: 0.88, distantSunlight: 1.1, buildingSpecular: 1.2,
+  lightSoftness: 0.38, localShadowStart: 120, localShadowFade: 2840, skyShadowDarkenFactor: 0.3,
+  buildingLight: 1.6, gradeContrast: 1.06, gradeSat: 1.07, hazeShadows: 1.1, hazeLiftLimit: 0.03,
+  hazeProfile: haze(
+    [120, 0, '#a898bf', 0], [490, 0.05, '#bba6b1', 0.36], [1300, 0.2, '#e7b48a', 0.52],
+    [2600, 0.45, '#ffc968', 0.62], [5250, 0.78, '#ffe3a3', 0.62, 1]),
+  cloudHazeHeight: 340, cloudHazeFalloff: 0.58, cloudHazeFarStrength: 0.56, cloudHazeTint: '#c2a6a8',
+  cloudHazeTintAmount: 0.67, brushwork: 0.72, cloudDensity: 1.06, cloudOutlineWidth: 1.7, cloudBrushSoft: 1.3,
+  cloudBounceAmount: 0.86, cloudAOAmount: 0.6, cloudBillows: 1, cloudEdgeSoft: 0.5, cloudBrushAmount: 0.35,
+};
+const goldenColoursV7 = {
+  skyMid: '#3777b9', skyAnti: '#94c4ee',
+  ...pigments('#263c62', '#6886ac', '#e9bd9a', '#ffe3a4', '#ffda97'),
+};
+// Compare complete presets so a hand-painted wall or custom shadow survives a reload.
+const lightingV7: Record<string, Partial<Look>> = {
+  'Clear day': { buildingBounce: 0.56, cloudShadowStrength: 0.53, localShadowDepth: 0.7 },
+  'First light': { buildingBounce: 0.6, cloudShadowStrength: 0.44, skyShadowFill: 0.72 },
+  'Morning mist': { buildingBounce: 0.36, cloudShadowStrength: 0.28, localShadowDepth: 0.34 },
+  'High summer': { buildingBounce: 0.45, cloudShadowStrength: 0.62, shadowEven: 0.45 },
+  'Storm light': { buildingBounce: 0.59, cloudShadowStrength: 0.45, shadowEven: 0.4, localShadowDepth: 0.4, ambientBounceMix: 0.45 },
+  'Golden hour': {
+    ambientBounceColour: '#a596cf', ambientBounceMix: 0.46, buildingSpecular: 0.92, lightSoftness: 0.4,
+    cloudShadowStrength: 0.64, cloudShadeMix: 0.74, shadowEven: 0.5, localShadowDepth: 0.48,
+    skyShadowDarkenFactor: 0.49, skyShadowFill: 0.7, buildingLight: 1.34, buildingSat: 0.56, hazeLiftLimit: 0.02,
+    hazeShadows: 0.65, cloudHazeHeight: 340, cloudHazeFarStrength: 0.72, cloudHazeTint: '#b5acae',
+    cloudHazeTintAmount: 0.72, ao: 1.05, washStrength: 0.8,
+  },
+  'Last embers': {
+    ambientBounceColour: '#8d78a4', ambientBounceMix: 0.45, buildingBounce: 0.62, cloudShadowStrength: 0.38,
+    localShadowDepth: 0.46, skyShadowFill: 0.66,
+  },
+  'Blue hour': {
+    buildingBounce: 0.51, cloudShadowStrength: 0.38, shadowEven: 0.32, cloudShadeMix: 0.42, skyShadowFill: 0.54,
+    buildingLight: 1.3,
+  },
+  'Wind garden': { buildingBounce: 0.44, cloudShadowStrength: 0.5, shadowEven: 0.5 },
+  'Apricot sky': {
+    ambientBounceMix: 0.36, buildingBounce: 0.55, cloudShadowStrength: 0.58, localShadowDepth: 0.45,
+    skyShadowFill: 0.71,
+  },
+};
+
+// Only replace the former colours when every setting matches the old preset.
+const lightingV8: Record<string, Partial<Look>> = {
+  'Clear day': {
+    buildingAwayLit: '#fff4e1', buildingAwayShade: '#849bc1', buildingAwaySunlight: 1, cloudSkylight: 0.18,
+    ...awayPigments('#7895c3', '#aac9e8', '#d9eaf8', '#fff9e8', '#94c9f0'),
+  },
+  'First light': {
+    skyAnti: '#a3beef', buildingAwayShade: '#8784ae', buildingAwaySunlight: 0.94, cloudSkylight: 0.25,
+    ...awayPigments('#3c477b', '#7185bd', '#abb1d8', '#ffd4b0', '#a7b7ed'),
+  },
+  'Morning mist': {
+    skyAnti: '#a2d4d3', buildingAwayShade: '#92a3ac', buildingAwayBounce: 0.89,
+    ...awayPigments('#64819e', '#93b3c6', '#c7dce6', '#f4eddb', '#b1d3ed'),
+  },
+  'High summer': {
+    buildingAwayLit: '#fff6e8', buildingAwayShade: '#7298c9', cloudSkylight: 0.13,
+    ...awayPigments('#4e70ae', '#84b1e0', '#cce5fb', '#fffbed', '#87c4f1'),
+  },
+  'Storm light': {
+    skyAnti: '#546f88', buildingAwayLit: '#fff0ce', buildingAwayShade: '#6889a4', buildingAwaySunlight: 0.99,
+    buildingAwaySpecular: 0.86,
+    ...awayPigments('#1c3054', '#49648a', '#819eb1', '#ffd987', '#6a9fcc'),
+  },
+  'Golden hour': {
+    buildingAwayLit: '#fdf6ef', buildingAwayShade: '#a393af',
+  },
+  'Last embers': {
+    skyAnti: '#6768c0', buildingAwayLit: '#ffebe1', buildingAwayShade: '#a181a2', buildingAwaySunlight: 0.89,
+    buildingAwaySpecular: 0.68, cloudSkylight: 0.19,
+    ...awayPigments('#2c2e56', '#594f88', '#9a78ae', '#ffa37c', '#9385cf'),
+  },
+  'Blue hour': {
+    skyAnti: '#355d97', buildingAwayShade: '#7b92c4',
+    ...awayPigments('#203364', '#485f99', '#848bc7', '#eba7bd', '#819fed'),
+  },
+  'Wind garden': {
+    buildingAwayLit: '#fff6de', buildingAwayShade: '#7ea6b8', buildingAwaySunlight: 0.99,
+    ...awayPigments('#456992', '#81b4c7', '#cce2e0', '#fff4cd', '#91cce1'),
+  },
+  'Apricot sky': {
+    distantWisps: 0.2, cloudBillows: 1.05, cloudBrushAmount: 0.35, cloudAOAmount: 0.6,
+    cloudBounceAmount: 0.83, directionalSky: 0.8, directionalHaze: 0.84, skyMid: '#8187c6',
+    skyAnti: '#a39fea', localShadowStart: 100, localShadowFade: 2320,
+    directionalBuildings: 0.88, buildingAwayLit: '#fff0de', buildingAwayShade: '#9f8cb1',
+    buildingAwaySunlight: 0.96, buildingAwayBounce: 0.72, buildingAwaySpecular: 0.84,
+    buildingAwayWindowDepth: 0.73, hazeLiftLimit: 0.04, hazeHighlightFade: 0.32, cloudHazeFarStrength: 0.53,
+    cloudHazeTintAmount: 0.76, directionalClouds: 0.96, cloudHalfToneWidth: 0.46, cloudSkylight: 0.19,
+    cloudShadowSoftness: 0.48, distantCloudContrast: 0.55, cloudFadeDistance: 2100,
+    ...awayPigments('#53457f', '#877cb5', '#d3acce', '#ffd5ab', '#b09cde'),
+    hazeProfile: haze(
+      [130, 0, '#b18ac4', 0], [580, 0.045, '#b68cbe', 0.42], [1450, 0.18, '#e9a990', 0.58],
+      [2950, 0.44, '#ffb58e', 0.6], [5350, 0.74, '#ffda9e', 0.62, 1]),
+  },
+};
+
+const goldenBeforeBuildings = {
+  washStrength: 0.56, cloudBillows: 0.7, cloudAOAmount: 0.57, cloudHalfToneWidth: 0.43,
+  cloudSkylight: 0.18, cloudShadowSoftness: 0.46, distantCloudContrast: 0.57, cloudFadeDistance: 2150,
+  ...awayPigments('#31416b', '#657eaf', '#c7b7df', '#ffcead', '#aab8f7'),
+};
+
+const previousFilters: Record<string, number> = {
+  'High summer': 2, 'Storm light': 2, 'Morning mist': 3, 'Blue hour': 3, 'Wind garden': 1.5,
 };
 
 // Compare the entire saved look, including its curve and painted swatches.
@@ -318,61 +527,121 @@ const previousLighting: Record<string, Partial<Look> | Partial<Look>[]> = {
 
 export function upgradeLighting(saved: Record<string, unknown>) {
   const name = typeof saved.cloudPalette === 'string' ? saved.cloudPalette : '';
-  const current = saved.cloudRev === PALETTE_REV || saved.cloudRev === 4;
+  const before7 = saved.cloudRev === 6 || saved.cloudRev === 5 || saved.cloudRev === 4;
+  const before8 = saved.cloudRev === 7 || before7;
+  const current = saved.cloudRev === PALETTE_REV || saved.cloudRev === 8 || before8;
+  const missingBounce = saved.buildingBounce == null;
+  // The cloud and building controls arrived during revision 8. Compare
+  // only the fields that existed when this preset was saved, before we
+  // backfill the missing ones from the current palette.
+  const previousV8 = saved.cloudRev === 8 && Object.hasOwn(lightingV8, name)
+    ? Object.fromEntries(Object.entries({
+      ...lightingV8[name],
+      ...(name === 'Golden hour' && saved.directionalBuildings == null && goldenBeforeBuildings),
+    }).filter(([key]) => saved[key] != null)) : null;
   const looks = current ? SKIES : v3.SKIES;
   const preset = Object.hasOwn(looks, name) ? looks[name] : undefined;
   saved.cloudTextureStrength ??= CLEAR.cloudTextureStrength;
   saved.cloudTextureSize ??= CLEAR.cloudTextureSize;
   const missingDistantSun = saved.distantSunlight == null;
   const missingShadowBrush = saved.shadowBrush == null;
+  const missingDirection = saved.directionalSky == null && saved.directionalHaze == null;
   // Older saves without a curve use their density slider. Do not inherit
   // the new Clear day curve when merging a custom look into fresh options.
   if (!current && saved.hazeProfile === undefined) saved.hazeProfile = null;
-  const defaults = { ...SUN_DEFAULTS, gardens: current ? CLEAR.gardens : false, cloudDryLight: current ? CLEAR.cloudDryLight : 0, cloudSpecularOn: false,
+  // New fields are additive. Sample unedited colours at the saved hour,
+  // including saves made between the preset time and dusk.
+  const height = typeof saved.sunHeight === 'number' ? saved.sunHeight : preset?.sunHeight ?? CLEAR.sunHeight;
+  const away = awayColoursAt(height, current && preset ? SKIES[name] : undefined);
+  for (const k of AWAY_KEYS) saved[k] ??= away[k];
+  const defaults = { ...BUILDING_LIGHT_DEFAULTS, ...CLOUD_LIGHT_DEFAULTS, ...SUN_DEFAULTS, distantWisps: 1, gardens: current ? CLEAR.gardens : false, cloudDryLight: current ? CLEAR.cloudDryLight : 0, cloudSpecularOn: false,
     cloudSpecular: v3.CLEAR.cloudSpecular, ...HAZE_HEIGHT, ...CLOUD_HAZE, ...LIGHT_AND_SHADE, ...WATERCOLOUR, ...WALL_AO };
   for (const key of Object.keys(defaults) as (keyof typeof defaults)[]) {
     saved[key] ??= current && preset ? SKIES[name][key] : defaults[key];
   }
   if (current || saved.cloudRev === 3) {
     if (name && SKY_COLOURS.some(k => saved[k] === undefined)) {
-      const height = typeof saved.sunHeight === 'number' ? saved.sunHeight : preset?.sunHeight ?? CLEAR.sunHeight;
       const colours = lookColours(height, current ? name : 'v3:' + name);
       for (const k of SKY_COLOURS) saved[k] ??= colours[k];
       saved.skySingle ??= false;
     }
     if (!preset) return;
+    const legacySwatches = saved.cloudRev === 4 || saved.cloudRev === 5 ? previousColours[name] : undefined;
+    if (before8 && (legacySwatches || name === 'Golden hour')) {
+      const golden = before7 ? goldenColoursV6 : goldenColoursV7;
+      const old = { ...SKIES[name], ...(name === 'Golden hour' && golden), ...legacySwatches };
+      const was = { ...cloudColoursAt(height, old), ...skyColoursAt(height, old) };
+      const now = lookColours(height, name);
+      for (const k of ORIGINAL_KEYS) if (saved[k] === was[k]) saved[k] = now[k];
+    }
     // Revision 4 left gardens off in eight looks. Only upgrade an untouched
     // preset, so switching gardens off by hand still survives a reload.
     const bareRoof = saved.cloudRev === 4 && saved.gardens === false && name !== 'Wind garden' && name !== 'Apricot sky';
     const curve = saved.hazeProfile as HazeProfile | null;
+    const oldFilter = before7 && saved.paintFilter === (previousFilters[name] ?? 2.5);
     const matches = (look: Look | typeof v3.CLEAR) => Object.entries(look).every(([k, v]) =>
       k === 'hazeProfile' ? (v == null ? curve == null : validHazeProfile(curve) && curve.enabled && sameHaze(curve, look.hazeProfile))
-        : (k === 'distantSunlight' && missingDistantSun) || (k === 'gardens' && bareRoof) || saved[k] === v);
+        : (k === 'distantSunlight' && missingDistantSun) || (k === 'gardens' && bareRoof)
+          || (k === 'paintFilter' && oldFilter) || saved[k] === v);
     if (current) {
+      if (previousV8 && matches({ ...SKIES[name], ...previousV8 })) {
+        Object.assign(saved, structuredClone(SKIES[name]));
+        return;
+      }
+      // Earlier saves have already received today's default for any missing
+      // controls. Compare the remaining fields against the correct revision.
+      const reference = !before8 ? SKIES[name] : {
+        ...SKIES[name], ...lightingV7[name], ...(missingBounce && { buildingBounce: SKIES[name].buildingBounce }),
+      };
+      if (saved.cloudRev === 7) {
+        if (matches(reference)) Object.assign(saved, structuredClone(preset));
+        return;
+      }
       const cloudDryLight = name === 'Apricot sky' ? 0.42 : name === 'Wind garden' ? 0.32 : 0;
       const oldShade = previousShade[name];
       const matchesLighting = (look: Look) => matches(look) || (oldShade && matches({ ...look, ...oldShade }));
       const matchesOldWash = (look: Look) => previousWashes.some(wash => matchesLighting({
         ...look, ...wash, cloudDryLight, cloudFoldWash: 0.42, cloudEdgeTextureSize: 1, cloudEdgeSizeJitter: 0.55,
       }));
-      if ((bareRoof && matches(preset)) || (oldShade && matches({ ...SKIES[name], ...oldShade })) || matchesOldWash(SKIES[name])) {
+      if (before7 && name === 'Golden hour') {
+        const prior = { ...reference, ...goldenLightingV6 };
+        if (missingDirection) {
+          prior.directionalSky = SKIES[name].directionalSky;
+          prior.directionalHaze = SKIES[name].directionalHaze;
+        }
+        if (matchesLighting(prior) || matchesOldWash(prior)) {
+          Object.assign(saved, structuredClone(preset));
+          return;
+        }
+      }
+      if (((bareRoof || oldFilter) && matches(preset)) || (before7 && matches(reference))
+        || (oldShade && matches({ ...reference, ...oldShade })) || matchesOldWash(reference)) {
         Object.assign(saved, structuredClone(preset));
         return;
       }
       if (name === 'Morning mist') {
         // Keep hand edits, including explicit 85% shadows after the wash shipped.
-        const previousMist = { ...SKIES[name], hazeLiftLimit: 0.03 };
+        const previousMist = { ...reference, hazeLiftLimit: 0.03 };
         if (matches(previousMist) || matchesOldWash(previousMist)) {
           Object.assign(saved, structuredClone(preset));
           return;
         }
         if (!missingShadowBrush) return;
       }
+      // Only replace the former far tint on a complete old preset. A user
+      // who dials it back to 90% in the new controls keeps that edit.
+      if (missingDirection && name === 'Clear day') {
+        const old = { ...reference, hazeProfile: clearHaze(0.9) };
+        if ([old, { ...old, ...previousClearDay }].some(look => matches(look) || matchesOldWash(look))) {
+          Object.assign(saved, structuredClone(preset));
+          return;
+        }
+      }
       const previous = previousLighting[name];
       if (!previous) return;
       const versions = Array.isArray(previous) ? previous : [previous];
       if (versions.some(version => {
-        const look = { ...SKIES[name], ...version };
+        const look = { ...reference, ...version };
         return matchesLighting(look) || matchesOldWash(look);
       })) {
         Object.assign(saved, structuredClone(preset));

@@ -183,6 +183,18 @@
     drawDepth();
     visibility('both sides of the seam revealed', true, true);
     check('concave colour with faces reversed', sample(0), [[red, 0, 0.2], [red, 0.15, 0]]);
+    // Keep the projected corner identical while increasing the metres
+    // covered by each pixel. All three views are inside the reach fade.
+    function pencilCoverage(scale) {
+      camera.position.y = 4 * scale;
+      surfaces.scale.setScalar(scale);
+      test.group.scale.setScalar(scale);
+      drawDepth();
+      return renderSeam(0)[0][3];
+    }
+    const nearInk = pencilCoverage(1), middleInk = pencilCoverage(15), farInk = pencilCoverage(40);
+    const tapered = nearInk > middleInk && middleInk > 1000 && farInk === 0 && pencilCoverage(1) === nearInk;
+    output.textContent += `${tapered ? 'PASS' : 'FAIL'}  pencil coverage at 4, 60 and 160 m  ${nearInk}, ${middleInk}, ${farInk}\n`;
     fold.visible = false;
     drawDepth();
     visibility('no surfaces behind the seam', false, false);
@@ -659,8 +671,7 @@
     // the camera's X/Y plane so the box lands on the same strip of roof.
     const up = THREE.MathUtils.degToRad(preset.sunHeight);
     skySun.set(Math.cos(up), Math.sin(up), 0);
-    picture.clouds.customColours = true;
-    [preset.cloudColDeep, preset.cloudColShade, preset.cloudColMid, preset.cloudColLit].forEach((hex, i) => picture.clouds.custom[i].set(hex));
+    picture.clouds.setCloudLighting(preset);
     picture.setLightColours(preset);
     picture.setLightAndShade(preset);
     picture.tone.punch = preset.punch;
@@ -749,13 +760,13 @@
     useLook({ ...sunset, shadowStrength: 1 });
     caster.position.copy(picture.shadowDir).multiplyScalar(1.5);
     const slope = Math.tan(THREE.MathUtils.degToRad(sunset.sunHeight));
-    function glint(turn, occluder = '') {
+    function glint(turn, occluder = '', hazeHighlightFade = sunset.hazeHighlightFade) {
       camera.position.set(Math.sin(turn), -slope, Math.cos(turn)).normalize().multiplyScalar(4);
       camera.lookAt(0, 0, 0);
       caster.castShadow = occluder === 'building';
       picture.shadowsStale = true;
       function centre(buildingSpecular) {
-        picture.setLightAndShade({ ...sunset, buildingSpecular });
+        picture.setLightAndShade({ ...sunset, buildingSpecular, hazeHighlightFade });
         const pixels = frame(occluder === 'actor', false);
         let value = 0;
         for (let y = 98; y < 102; y++) for (let x = 158; x < 162; x++) {
@@ -771,6 +782,17 @@
     picture.setHazeProfile(null);
     picture.clouds.setHaze(0.5, sunset.draw);
     const softened = glint(0);
+    // The highlight control needs intervening air. Use the same reflection
+    // and verify that clear air and occluded paint remain unchanged.
+    const [full, faded] = [0, 1].map(fade => {
+      picture.clouds.setHaze(0, sunset.draw);
+      const clear = glint(0, '', fade);
+      picture.clouds.setHaze(0.5, sunset.draw);
+      return { clear, hazy: glint(0, '', fade), blocked: glint(0, 'building', fade) };
+    });
+    const separates = Math.abs(full.clear - faded.clear) < 1 && Math.abs(full.blocked - faded.blocked) < 1
+      && full.hazy > softened && softened > faded.hazy && faded.hazy > 0;
+    output.textContent += `${separates ? 'PASS' : 'FAIL'}  highlight fade through haze at zero, preset and maximum  ${[full.hazy, softened, faded.hazy].map(v => v.toFixed(1))}\n`;
     picture.clouds.setHaze(1, sunset.draw);
     const obscured = glint(0);
     const recedes = aligned > softened + 5 && softened > obscured + 5 && obscured >= 0;
@@ -1361,6 +1383,79 @@
     const withSky = compareWash();
     const absorbs = beamOnly.change < 0.01 && withSky.change > 0.01 && withSky.darker && gl.getError() === gl.NO_ERROR;
     output.textContent += `${absorbs ? 'PASS' : 'FAIL'}  wall AO on direct light and with sky fill  ${beamOnly.change.toFixed(3)} / ${withSky.change.toFixed(3)}\n`;
+
+    // Use an actual stack of windows, slabs and exposed steel. Compare
+    // the same facade in shade and direct light with the camera fixed.
+    {
+      const look = SKIES['Golden hour'];
+      useLook(look);
+      function facade(buildingBounce, side) {
+        picture.setLightAndShade({ ...look, buildingBounce, buildingSpecular: 0 });
+        wallSun.position.set(0, 0.45, side);
+        const pixels = wall(6);
+        let sum = 0;
+        for (let i = 0; i < pixels.length; i += 4) {
+          sum += 0.2126 * pixels[i] + 0.7152 * pixels[i + 1] + 0.0722 * pixels[i + 2];
+        }
+        return sum * 4 / pixels.length;
+      }
+      const shade = [0, look.buildingBounce, 1].map(f => facade(f, -1));
+      const lit = facade(1, 1);
+      wallSky.sh.coefficients[0].setScalar(0);
+      const unlit = Math.abs(facade(1, -1) - facade(0, -1));
+      const pass = shade[0] < shade[1] && shade[1] < shade[2] && shade[2] < lit && unlit < 0.01;
+      output.textContent += `${pass ? 'PASS' : 'FAIL'}  facade bounce off, preset, full, lit and change without skylight  ${[...shade, lit, unlit].map(v => v.toFixed(2))}\n`;
+    }
+
+    // Keep the same concrete, paint, lights and camera. Rotate only the
+    // visible sun to isolate the direction blend from physical lighting.
+    {
+      const look = SKIES['Golden hour'];
+      useLook(look);
+      wallSky.sh.coefficients[0].set(0.4, 0.55, 0.85);
+      wallSun.position.set(0, 0.3, 1);
+      const sample = (edit, d = 180) => {
+        picture.setLightAndShade({ ...look, ...edit });
+        return wall(d);
+      };
+      const off = { directionalBuildings: 0 }, on = { directionalBuildings: 1 };
+      const effect = () => difference(sample(off), sample(on));
+      skySun.set(0, 0.15, -1).normalize();
+      const toward = effect();
+      skySun.set(0, 1, 0);
+      const overhead = effect();
+      skySun.set(0, 0.15, 1).normalize();
+      const away = effect(), reference = sample(on);
+      const changes = [
+        { buildingAwayLit: '#84ddff' }, { buildingAwayShade: '#a8694a' }, { buildingAwaySunlight: 0.25 },
+        { buildingAwaySpecular: 0 }, { buildingAwayBounce: 0 }, { buildingAwayWindowDepth: 0 },
+      ].map(edit => difference(reference, sample({ ...on, ...edit })));
+      const directional = toward === 0 && overhead === 0 && away > 0.1 && changes.every(v => v > 0);
+      output.textContent += `${directional ? 'PASS' : 'FAIL'}  building lighting toward, overhead, away and individual controls  ${[toward, overhead, away, ...changes].map(v => v.toFixed(3))}\n`;
+      const windows = (settings, distance) => difference(...[0, 1].map(depth => sample({
+        ...settings, windowDepth: depth, buildingAwayWindowDepth: depth, windowFadeDistance: 400,
+      }, distance)));
+      const close = windows(off, 100), receding = windows(on, 270), merged = windows(on, 510);
+      const falls = close > receding && receding > 0 && merged === 0 && gl.getError() === gl.NO_ERROR;
+      output.textContent += `${falls ? 'PASS' : 'FAIL'}  window detail at 100, 270 and 510 m  ${[close, receding, merged].map(v => v.toFixed(3))}\n`;
+      // The cloud colour reflected by the concrete turns even with the
+      // separate building tint switched off. Zero cloud mix isolates it.
+      const reflected = (z, directionalClouds, cloudShadeMix) => {
+        skySun.set(0, 0.15, z).normalize();
+        const paint = ink => {
+          const settings = { ...look, ...off, cloudShadeMix, directionalClouds, cloudAwayDeep: ink, cloudAwayShade: ink };
+          picture.setLightAndShade(settings);
+          picture.clouds.setCloudLighting(settings);
+          picture.light(sun, sky, 20);
+          return wall(180);
+        };
+        return difference(paint('#bd5367'), paint('#4969aa'));
+      };
+      const ink = [reflected(-1, 1, 1), reflected(1, 0, 1), reflected(1, 1, 0), reflected(1, 1, 1)];
+      const follows = ink.slice(0, 3).every(v => v < 0.01) && ink[3] > 0.1;
+      output.textContent += `${follows ? 'PASS' : 'FAIL'}  reflected cloud colour toward, disabled, no mix, away  ${ink.map(v => v.toFixed(3))}\n`;
+      useLook(look);
+    }
 
     // Look straight down the reflection of an overhead sun. Compare the
     // same slab with the garden off and on, beyond the reach of the plants.

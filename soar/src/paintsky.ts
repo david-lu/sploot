@@ -24,26 +24,59 @@ export const PAINTED_SKY_GLSL = /* glsl */ `
   uniform vec3 paintGlow;
   uniform vec3 paintAnti;
   uniform vec4 paintAmount;
+  uniform vec2 paintDirection; // Sky gradient, then painted haze and mist.
+  uniform vec2 paintBand; // Inverse band height and sunward falloff.
   uniform vec3 paintSun;
   uniform vec2 paintSunShape; // Radius on the unit sphere and glow strength.
   uniform sampler2D skyBrush;
   uniform float skyBrushwork;
+
+  // Signed alignment along the horizon. Keep both projected lengths so
+  // the two sides meet smoothly overhead. Ease through zero so the change
+  // from one tint to the other leaves no line at right angles to the sun.
+  float sunSide(vec3 ray, vec3 up, vec3 sun) {
+    vec3 horizontal = sun - up * dot(sun, up);
+    float x = clamp(dot(ray, horizontal), -1.0, 1.0);
+    if (x > 0.0) {
+      // Shape the bearing alone. The sunward response is half strength at
+      // the selected angle for a level view and a sun on the horizon.
+      float h = dot(ray, up);
+      float span = sqrt(max(1e-10, (1.0 - h * h) * dot(horizontal, horizontal)));
+      x /= mix(paintBand.y, 1.0, min(x / span, 1.0));
+    }
+    return x * abs(x) * (3.0 - 2.0 * abs(x));
+  }
+
+  // Borrow hue at equal luminance. A bright horizon swatch mustn't bleach
+  // the upper sky or override a dark mist. Keep the far horizon luminous
+  // enough to silhouette the city even at the strongest setting.
+  vec3 directionalPaint(vec3 colour, float side, float tintStrength) {
+    float toward = max(side, 0.0), away = max(-side, 0.0);
+    const vec3 Y = vec3(0.2126, 0.7152, 0.0722);
+    vec3 tint = side > 0.0 ? paintGlow : paintAnti;
+    float value = dot(tint, Y);
+    if (!paintSingle && value > 1e-6) {
+      tint *= dot(colour, Y) / value;
+      colour = mix(colour, tint, tintStrength * (0.22 * toward + 0.82 * away));
+    }
+    return colour * exp2(0.28 * toward - 0.85 * away);
+  }
+
   vec3 paintedGradient(vec3 d, vec3 up, vec3 sun, bool textured) {
     if (paintSingle) return paintMid;
-    float elevation = dot(d, up), h = elevation;
-    // (Below the horizon, the sky again, mirrored: soar's world floats in it.)
-    // Use the actual angular distance for the halo so it falls away below the horizon.
+    // Mirror the gradient below the horizon, but use the real ray for the halo.
+    float elevation = dot(d, up), h = abs(elevation);
     float mu = clamp(dot(d, sun), 0.0, 1.0);
-    if (h < 0.0) { d -= 2.0 * h * up; h = -h; }
-    vec3 c = mix(paintHorizon, paintMid, smoothstep(0.0, 0.3, h));
+    float band = h * paintBand.x;
+    vec3 c = mix(paintHorizon, paintMid, smoothstep(0.0, 0.3, band));
     c = mix(c, paintZenith, smoothstep(0.2, 0.95, h));
-    vec3 sf = sun - up * dot(sun, up), df = d - up * h;
-    float az = dot(sf, sf) > 1e-8 && dot(df, df) > 1e-8 ? clamp(dot(normalize(sf), normalize(df)), -1.0, 1.0) : 0.0;
-    // (Clamped: a hair past -1, and the pow below would be a NaN.)
-    float low = 1.0 - smoothstep(0.0, 0.5, h);
+    float az = sunSide(d, up, sun);
+    float low = 1.0 - smoothstep(0.0, 0.5, band);
     // The sun's side warm and bright low down, the far side cooler.
     c = mix(c, paintGlow, low * pow(0.5 + 0.5 * az, 2.5) * paintAmount.x);
     c = mix(c, paintAnti, low * smoothstep(0.0, 1.0, -az) * paintAmount.y);
+    // Keep the upper bands' own blues above a warm sunset.
+    c = directionalPaint(c, az * paintDirection.x, mix(0.15, 1.0, low));
     // The visible sky carries the wash. Air over clouds and buildings
     // takes its directional colour without projecting strokes onto them.
     if (textured) {
@@ -80,7 +113,7 @@ export const PAINTED_SKY_GLSL = /* glsl */ `
  */
 export const FADE_FROM = 0.55, FADE_TO = 0.9;
 
-export const SUN_DEFAULTS = { sunSize: 1, sunGlow: 1 };
+export const SUN_DEFAULTS = { sunSize: 1, sunGlow: 1, directionalSky: 0, directionalHaze: 0, sunSpread: 60, horizonScale: 1 };
 // The previous 1.7° disc at 100%. The shader measures the chord between two unit directions.
 const SUN_RADIUS = THREE.MathUtils.degToRad(0.85);
 const sunChord = (scale: number) => 2 * Math.sin(SUN_RADIUS * scale / 2);
@@ -171,6 +204,8 @@ export class PaintedSky {
     ['paintOn', new THREE.Uniform(0)], ['paintDay', new THREE.Uniform(1)], ['paintSingle', new THREE.Uniform(false)],
     ...Object.values(SKY_UNIFORMS).map((k) => [k, new THREE.Uniform(new THREE.Color())] as [string, THREE.Uniform]),
     ['paintAmount', new THREE.Uniform(new THREE.Vector4())],
+    ['paintDirection', new THREE.Uniform(new THREE.Vector2())],
+    ['paintBand', new THREE.Uniform(new THREE.Vector2(1, 1))],
     ['paintSunShape', new THREE.Uniform(new THREE.Vector2(sunChord(SUN_DEFAULTS.sunSize), SUN_DEFAULTS.sunGlow))],
     ['skyBrush', new THREE.Uniform(brushTexture())],
     ['skyBrushwork', BRUSHWORK],
@@ -184,7 +219,13 @@ export class PaintedSky {
   /** Cache the chosen sRGB swatches in linear space. Exposure can still change every frame. */
   setColours(colours: SkyPalette & Partial<typeof SUN_DEFAULTS>, single = false) {
     this.uniforms.get('paintSingle')!.value = single;
-    const { sunSize = SUN_DEFAULTS.sunSize, sunGlow = SUN_DEFAULTS.sunGlow } = colours;
+    const { sunSize = SUN_DEFAULTS.sunSize, sunGlow = SUN_DEFAULTS.sunGlow,
+      directionalSky = SUN_DEFAULTS.directionalSky, directionalHaze = SUN_DEFAULTS.directionalHaze } = colours;
+    this.uniforms.get('paintDirection')!.value.set(directionalSky, directionalHaze);
+    const spread = THREE.MathUtils.clamp(colours.sunSpread ?? SUN_DEFAULTS.sunSpread, 15, 80);
+    const scale = THREE.MathUtils.clamp(colours.horizonScale ?? SUN_DEFAULTS.horizonScale, 0.4, 1.8);
+    const half = Math.cos(THREE.MathUtils.degToRad(spread));
+    this.uniforms.get('paintBand')!.value.set(1 / scale, half / (1 - half));
     this.uniforms.get('paintSunShape')!.value.set(sunChord(sunSize), sunGlow);
     for (const k of SKY_COLOURS) this.targets.set(k, new THREE.Color(colours[k]));
   }

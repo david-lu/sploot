@@ -19,6 +19,23 @@ export function pigments(cloudColDeep: string, cloudColShade: string, cloudColMi
   return { cloudColDeep, cloudColShade, cloudColMid, cloudColLit, cloudBounceColour };
 }
 
+export function awayPigments(cloudAwayDeep: string, cloudAwayShade: string, cloudAwayMid: string, cloudAwayLit: string, cloudAwayBounce: string) {
+  return { cloudAwayDeep, cloudAwayShade, cloudAwayMid, cloudAwayLit, cloudAwayBounce };
+}
+
+// Keep the same order as the four shader stops, followed by reflected light.
+export const AWAY_KEYS = ['cloudAwayDeep', 'cloudAwayShade', 'cloudAwayMid', 'cloudAwayLit', 'cloudAwayBounce'] as const;
+const awaySource = {
+  cloudAwayDeep: 'cloudColDeep', cloudAwayShade: 'cloudColShade', cloudAwayMid: 'cloudColMid',
+  cloudAwayLit: 'cloudColLit', cloudAwayBounce: 'cloudBounceColour',
+} as const;
+
+// Older custom palettes have a single ramp and no extra lighting treatment.
+export const CLOUD_LIGHT_DEFAULTS = {
+  directionalClouds: 0, cloudHalfToneWidth: 0, cloudSkylight: 0, cloudShadowSoftness: 0,
+  distantCloudContrast: 1, cloudFadeDistance: 2200,
+};
+
 // Follow the hour from the chosen look. Interpolate in the same sRGB space as
 // the painted keys. Clouds use an offset from their natural colour at that hour.
 function mixColour(natural: string, chosen: string, amount: number, base = natural) {
@@ -37,6 +54,18 @@ export function cloudColoursAt(sunHeight: number, source: Pick<Look, typeof CLOU
   const colours = hourColours(sunHeight);
   const base = hourColours(source.sunHeight), amount = lookWeight(sunHeight, source);
   for (const k of CLOUD_KEYS) colours[k] = mixColour(colours[k], source[k], amount, base[k]);
+  return colours;
+}
+
+export function awayColoursAt(sunHeight: number, source?: Pick<Look, typeof AWAY_KEYS[number] | 'sunHeight'>) {
+  const natural = hourColours(sunHeight);
+  const base = source && hourColours(source.sunHeight);
+  const amount = source ? lookWeight(sunHeight, source) : 0;
+  const colours = {} as ReturnType<typeof awayPigments>;
+  for (const key of AWAY_KEYS) {
+    const k = awaySource[key];
+    colours[key] = source && base ? mixColour(natural[k], source[key], amount, base[k]) : natural[k];
+  }
   return colours;
 }
 

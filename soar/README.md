@@ -54,7 +54,9 @@ Start on the tower. **Display → Instructions** shows a short row of controls f
 - The **sky whale** swims among the upper clouds, between about 1,940 and 2,640 m. Look up beyond the first thermal from the launch roof. Climb above it, glide along its back toward the head and hold **Space** or **LT / L2** to land. Nessa can ride, run across its back and jump off with the whale’s momentum. To [try the approach](http://localhost:5181/?at=130,2048,1430,-90,f,-45,-9,0&cam=-90,14,1.5), hold the brake as soon as the game opens.
 - **Updrafts** give you the strongest climb near the centre. As you move out, the lift drops and the air turns you around the column. The current fades at the outer edge and at both ends, so you can bank away or carry your speed out of the top.
 
-  Small wisps trace corkscrews around the column. Their direction and pitch show how the air moves. The gaps between them are still part of the current. **Display → Flow tubes** replaces the wisps with translucent tubes that show the full width of each updraft. Moving bands follow the flow. The colours show local wind speed, from blue at the edge through cyan at 14 m/s and yellow at 40 m/s to red at 100 m/s and above. **Wisp distance** sets the visible range for both views. The HUD shows the kind of updraft and the local lift.
+  Small wisps trace corkscrews around the column. Their direction and pitch show how the air moves. The gaps between them are still part of the current. **Display → Flow tubes** replaces the wisps with translucent tubes that show the full width of each updraft. Moving bands follow the flow. The colours show local wind speed, from blue at the edge through cyan at 14 m/s and yellow at 40 m/s to red at 100 m/s and above. **Wisp distance** sets the visible range for both views.
+  **Display → Distant wisp opacity** fades the wisps between 110 and 290 m. Beyond 290 m,
+  Golden hour keeps 8% of their original opacity. Nearby wisps and flow tubes stay unchanged. The HUD shows the kind of updraft and the local lift.
 
   - **Thermal** gives a gentle, winding climb.
   - **Twister** spins fastest around a calmer core.
@@ -225,24 +227,38 @@ brushwork, lighting, grading, draw distance, sharpness and updrafts. Editing any
 changes the selector to **Custom**. Selecting a look again restores all its values. Camera, HUD,
 controls and sound stay as you set them.
 
-Each look has its own distance curve and layer of mist. Near and far are the layer strengths
-at the two player distances. The sunlight column shows the extra direct light on distant buildings.
+Each look has its own distance curve and layer of mist. The two directional percentages
+set the strength of the sunward and opposite colours in the sky and haze. Near and far are
+the mist strengths at the two player distances. Extra sunlight applies to distant buildings.
 
-| Look | Lighting | Mist height | Near → far | Extra sunlight | Shadow fade ends |
-| --- | --- | ---: | ---: | ---: | ---: |
-| Clear day | Warm limestone over pale blue banks | 280 m | 6% → 46% | 100% | 3,000 m |
-| First light | Rose light above violet shade | 430 m | 10% → 58% | 125% | 2,460 m |
-| Morning mist | Green-blue folds dissolving into pearl | 620 m | 10% → 68% | 110% | 1,800 m |
-| High summer | Crisp sunlight against a deep blue sky | 170 m | 2% → 38% | 104% | 3,800 m |
-| Storm light | Gold rims on slate clouds | 490 m | 8% → 65% | 106% | 2,220 m |
-| Golden hour | Amber reflections over mauve shade | 340 m | 8% → 56% | 110% | 2,840 m |
-| Last embers | An orange horizon above smoky plum | 390 m | 11% → 64% | 150% | 2,700 m |
-| Blue hour | Cool skylight under a pink afterglow | 460 m | 8% → 61% | 0% | 2,340 m |
-| Wind garden | Ivory crests and teal shade around planted roofs | 240 m | 3% → 50% | 98% | 1,900 m |
-| Apricot sky | Apricot mist and lavender shadows | 320 m | 5% → 53% | 95% | 2,320 m |
+| Look | Lighting | Directional sky / haze | Mist height | Near → far | Extra sunlight | Shadow fade ends |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Clear day | Warm limestone over pale blue banks | 58% / 52% | 280 m | 6% → 46% | 100% | 3,000 m |
+| First light | Rose light above violet shade | 78% / 72% | 430 m | 10% → 58% | 125% | 2,460 m |
+| Morning mist | Green-blue folds dissolving into pearl | 36% / 32% | 620 m | 10% → 68% | 110% | 1,800 m |
+| High summer | Crisp sunlight against a deep blue sky | 74% / 64% | 170 m | 2% → 38% | 104% | 3,800 m |
+| Storm light | Gold rims on slate clouds | 72% / 82% | 490 m | 8% → 65% | 106% | 2,220 m |
+| Golden hour | Amber reflections against blue haze | 80% / 87% | 300 m | 8% → 62% | 105% | 2,740 m |
+| Last embers | An orange horizon fading to violet | 90% / 94% | 390 m | 11% → 64% | 150% | 2,700 m |
+| Blue hour | Cool skylight under a pink afterglow | 52% / 56% | 460 m | 8% → 61% | 0% | 2,340 m |
+| Wind garden | Ivory crests and teal shade around planted roofs | 56% / 46% | 240 m | 3% → 50% | 98% | 1,900 m |
+| Apricot sky | Peach light over blue-violet banks | 100% / 100% | 320 m | 5% → 49% | 95% | 2,620 m |
 
 Every preset enables rooftop vegetation. You can turn it off under **Picture → Roof gardens**.
 
+- **Cloud lighting → Directional clouds** blends from the colours in **Clouds** to the
+  five **Away** swatches as you look away from the sun. At 0% the original colours apply
+  in every direction. **Sun height** tracks both palettes and keeps hand-picked colours.
+  In **Golden hour**, look away from the sun to see peach crests above lilac half-tones.
+- **Half-tone width** widens the transition into sunlight on the opposite side of the sky.
+  **Directional skylight** fills exposed folds there with colour from the sky.
+  **Cloud shadow softness** softens shadows cast by clouds and towers onto the cloud deck.
+  Use **Clouds → Edge softness** separately to change the outer silhouettes.
+- **Distant cloud contrast** sets how much contrast remains between folds at **Cloud fade
+  distance**, before haze and mist. In **Golden hour** the first 366 m stay clear of this
+  fade. Contrast falls to 66% at 2,440 m and keeps falling beyond it. Set contrast to 0%
+  to merge both light and shade into the sky at that distance, or 100% to turn off the extra
+  fade. **Reset cloud lighting** restores this section for the current preset and sun height.
 - **Picture → Roof gardens** grows beds of wild oats, daisies, poppies and flowering sage
   along the rooftop margins, leaving a clear run to the parapet. Short grass and golden
   buttercups fill the gaps around the taller plants. Broad dock leaves fold along their midribs.
@@ -268,6 +284,20 @@ Select a preset to adopt the new lighting and mist.
   and **Horizon**. **Glow colour** and **Opposite the sun** tint the two sides of the horizon.
   Each look has its own palette. Moving **Lighting → Sun height** adjusts the unedited
   swatches. Exposure compensation and the final grade still apply to the whole picture.
+- **Sky → Directional sky** brightens the gradient toward the sun and deepens the colour
+  facing away. The two sides meet overhead. At zero, the horizon tints and sun glow remain.
+  Try turning **Lighting → Sun direction** by 180° in **Last embers** with the camera still.
+  **Single colour** keeps the background flat and remembers the slider setting.
+- **Sky → Sunward spread** controls how far the bright side extends around the skyline.
+  Try 32° in Golden hour for a narrow glow or 66° in Morning mist for softer light.
+  Haze follows the same spread. The disc size stays fixed.
+- **Sky → Horizon band height** sets how far the horizon colours climb into the sky and
+  extend below it in the reflected gradient. Lower it to keep more blue above a sunset.
+  Golden hour uses 76%. The physical height of the cloud-top mist is independent.
+- **Haze → Directional haze** applies that change to the distance curve’s tints and to
+  cloud-top mist, including mist against open sky. Untinted distance haze takes its colour
+  from the sky itself. With **Single colour** on, the slider still changes mist brightness.
+  Density, height and blur stay fixed as you turn.
 - **Sky → Sun colour** sets the disc and tints the optional **Sun glare**, even with **Single colour** on.
   Try the pale cyan of **High summer**, the gold of **Golden hour** or the orange of **Last embers**.
   A hand-picked colour stays put as the sun moves. **Lighting → Sunlight colour** controls
@@ -303,8 +333,9 @@ Select a preset to adopt the new lighting and mist.
   It blends smoothly to **Far strength** at **Far distance** (46% from 760 m on in Clear day).
   Both use the opacity through 500 m of air at the cloud surface before shadow weighting.
   Set the near strength to zero for clear air nearby, or match the strengths for
-  the same density at every distance. **Tint mix** at zero
-  follows the cloud half-tone. Pick a **Layer tint** to give it a colour of its own.
+  the same density at every distance. With **Tint mix** at zero, the mist follows the
+  cloud half-tone as you turn, including **Away half-tone**. At 100% the **Layer tint**
+  supplies the base colour. **Directional haze** applies to both.
   Switching the layer off keeps your edits. **Reset cloud-top haze** restores the selected
   preset’s layer and leaves the distance curve alone.
 - **Picture → Brushwork** controls the strokes in Nessa’s hair, the fine plaster texture on nearby walls and roofs, the paint
@@ -323,7 +354,10 @@ Select a preset to adopt the new lighting and mist.
   for a silhouette. An inside corner draws only where both faces turn toward the camera and the
   scene depth matches the seam and both sides. Each side contributes half its lit colour at that
   point, including the texture and storey tint. The pencil texture controls pressure and grain.
-  All looks use a 3 px line width and zero wobble.
+  All looks start with a 3 px line width and zero wobble. **Line width** sets the
+  width up close. The stroke narrows and fades as a window shrinks on screen.
+  In painted mode the rust on exposed bars shows through up close. The muted steel
+  undercoat grows stronger from 70 to 480 m so individual spots recede with the tower.
   Raise **Wobble** for a looser stroke. The pencil and the walls receive the same cast shadows
   before cloud cover and haze. The character and shawl mark the visible samples in the stencil
   buffer so even a broad stroke stays behind them. Open [the pencil test](http://localhost:5181/test/building-lines.html)
@@ -344,9 +378,23 @@ Select a preset to adopt the new lighting and mist.
   Both keep the same silhouettes as the camera crosses building detail bands.
 - **Interior light** (`src/shelter.ts`). At load time, the renderer projects the slabs of each building
   model from above and estimates how much sky reaches a point under them. All instances and levels of
-  detail share that model's volume. The shadow maps still decide where direct sunlight reaches the floor.
+  detail share that model's volume. The shadow maps decide where direct sunlight reaches nearby floors.
+  As the wide map fades, the renderer samples that volume toward the sun to estimate which rooms
+  stay shaded. Exposed roofs and edges can still catch light. Beyond the map this estimates cover
+  within one building section and cannot cast a shadow from one tower onto another.
   [The room test](http://localhost:5181/test/interior-light.html) checks a covered floor, exposed concrete
-  and a low sun shining in through an opening.
+  and a low sun shining in through an opening, including the transition to distant shade.
+- **Building lighting → Directional buildings** blends in the **Away** settings as you look
+  away from the sun. At 0% the regular settings apply everywhere. In **Golden hour**, turn
+  your back to the sun and check the concrete edges against the shaded rooms.
+  - **Away sun tint** filters the direct light. **Away shade tint** colours local shadows.
+    Use **Away sunlight**, **Away facade bounce** and **Away reflections** to scale the
+    corresponding light sources. At 100% each keeps its regular strength. Cast shadows
+    still determine which surfaces receive direct light.
+  - **Window depth** and **Away window depth** set how much indirect light a covered
+    floor loses. Raise them to separate openings from the surrounding concrete.
+    Reduce **Window fade distance** to let the openings blend together sooner.
+    **Reset building lighting** restores these nine settings for the selected look.
 - **Wall occlusion** adds a wash where nearby walls, ledges and floors meet. **Wall AO** switches
   between **Off**, **Smooth** and **Painted**. Every look starts with Painted, 72% strength,
   a 67 cm reach and indigo pigment. Adjust **AO brushwork** and **AO brush size** to break up the
@@ -367,7 +415,8 @@ Select a preset to adopt the new lighting and mist.
 - **Paint filter** (takram.ts `PaintEffect`; *Paint filter*, *Paint from*): the same filter over the finished
   picture, after the tone curve and before the antialiasing, falling away to nothing near the camera so she's a cel
   on a painted background. A far tower's windows go to brush dabs. The shader uses precomputed weights for
-  29 samples across eight sectors. Set **Paint filter** to 0 to skip this pass.
+  29 samples across eight sectors. The presets use a radius of 1–1.5 pixels to keep
+  narrow towers clear against distant clouds. Set **Paint filter** to 0 to skip this pass.
 - **Lighting** (Options → Lighting). **Shadow strength** controls the shadows cast by buildings, the character
   and clouds. At 0% the forms still have a shaded side. Raise **Light softness** to fill that side with
   skylight and broaden the transition into sunlight across the clouds. Each preset sets both controls.
@@ -399,21 +448,27 @@ Select a preset to adopt the new lighting and mist.
     The cloud watercolour controls work independently.
   - **Sun intensity** sets direct light on buildings, characters and haze from 0 to 200% (123% in Clear day).
     The exposure meter and cloud palette stay fixed. **Cloud shadow strength** sets how much of the
-    sun a cloud can block on surfaces and in the intervening air from 0 to 100% (53% in Clear day).
+    sun a cloud can block on surfaces and in the intervening air from 0 to 100% (30% in Clear day).
+    Golden hour uses 26% so the blue-violet fill on shaded balconies stays visible under cloud.
   - **Distant sunlight** adds 0 to 400% more direct sunlight to building faces that catch the sun.
     The extra light starts at 60 m and reaches full strength at 55% of **Draw distance**, where
     the skyline begins to fade. Clear day uses 100%, doubling the direct sunlight at 3,850 m.
     Shaded faces keep their colour. Blue hour has no direct sun, so skylight and haze carry the
     distance. The slider still works with **Blend with sky** off.
   - **Cloud colour in shadows** brings nearby and distant building shadows toward the two
-    cloud shade swatches. It preserves their brightness before tone mapping. Turn it down to
+    cloud shade swatches. With the sun behind you, **Directional clouds** blends in
+    **Away shadow** and **Away deep shadow** at the same brightness. Turn it down to
     keep more of the material colour. Clear day uses 8%. Both this tint and ambient bounce
     affect local shadows even before the fade toward the sky begins.
   - **Specular highlights** controls reflected sunlight on buildings from 0 to 200% (74% in Clear day).
     Try **Last embers** or **Golden hour** and fly past a sunlit wall. Narrow glints travel across
     the facade while roofs catch a softer sheen. Reflections follow the visible sun all the way
     to the horizon and fade out as it sets. Set the slider to zero to see the diffuse light alone.
-  - **Local shadow depth** adds contrast to near shadows from 0 to 100% (70% in Clear day).
+  - **Facade bounce** returns skylight to shaded walls. The colour follows the opposite
+    sky and the cloud shade palette. Window reveals and rooms receive less light than
+    exposed ledges. Golden hour uses 67% and Clear day uses 68%. At 0% the original
+    local shadow remains. The control leaves sky brightness and upward-facing roofs alone.
+  - **Local shadow depth** adds contrast to near shadows from 0 to 100% (56% in Clear day).
     At zero, natural shading remains. **Shadow fade start** sets how far local colour holds
     before blending toward the sky. It starts at 1,500 m in Clear day and stays at least 20 m below the end distance.
   - **Light blend distance** sets where sunlit surfaces reach the full **Light sky blend**
@@ -425,6 +480,9 @@ Select a preset to adopt the new lighting and mist.
     of it. All ten presets use 100% so the same sunward glow and cooler opposite horizon
     reach both city and clouds. At 0% the sky contributes only brightness over the city.
     Hand-edited older looks start there. The distance curve can still tint the result.
+  - **Highlight fade** softens bright cloud crests and reflections as they recede into
+    haze. Raise it to keep distant highlights from competing with the foreground.
+    At 0% only the usual haze attenuation applies. Golden hour uses 58%.
   - **Haze lift limit** caps the extra light that **Haze in shadows** can add across both layers
     from 0 to 10% of daylight (4% in Clear day). Lower it if distant shade looks washed out.
     At zero, the base haze still applies.

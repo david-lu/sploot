@@ -9,6 +9,7 @@ import { FADE_FROM, FADE_TO } from './paintsky';
 interface Settings extends CloudHaze {
   cloudPalette: string;
   haze: number;
+  directionalHaze: number;
   hazeShadows: number;
   hazeHeightDropOff: boolean;
   hazeHalfHeight: number;
@@ -114,6 +115,11 @@ export function hazePanel(panel: Panel, options: Settings, apply: () => void) {
     label: 'Haze', tip: 'How quickly haze thickens with distance across the city and clouds.',
     value: options.haze, min: 0, max: 100, step: 0.5, reset: CLEAR.haze, ...percent,
     set: v => { options.haze = v; apply(); },
+  });
+  panel.percentSlider(section, {
+    label: 'Directional haze', value: options.directionalHaze,
+    tip: 'Brighten distance tints and cloud-top mist toward the sun and darken them facing away. Untinted distance haze follows the sky.',
+    set: v => { options.directionalHaze = v; apply(); },
   });
   panel.number(section, {
     label: 'Haze in shadows', tip: 'Let shadows soften sooner than sunlit faces in both distance haze and cloud-top mist. At 0% both get the same density.',

@@ -25,6 +25,19 @@ function wisps(spin: number, speed = 50, middleWidth = 50) {
 }
 
 describe('updraft wisps', () => {
+  it('controls distant opacity independently of draw range and individual wisp opacity', () => {
+    const { view, surface, attributes } = wisps(25);
+    const { uDistantOpacity, uRange } = surface.material.uniforms;
+    const original = Array.from(attributes.aOpacity.array);
+    view.setWispRange(1600);
+    for (const level of [0.08, 0, 1]) {
+      view.setDistantWisps(level);
+      expect(uDistantOpacity.value).toBe(level);
+      expect(uRange.value).toBe(1600);
+      expect(Array.from(attributes.aOpacity.array)).toEqual(original);
+    }
+  });
+
   it('keeps both wisp colours half a stop above the clouds across lighting updates', () => {
     const { view, surface } = wisps(25);
     const sun = new THREE.Color('#e4ebf6'), shade = new THREE.Color('#abc6e5');

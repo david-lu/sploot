@@ -1,12 +1,67 @@
 import { SKIES, type Look } from './looks';
 import type { Panel } from './panel';
-import { LIGHT_AND_SHADE, SHADOW_FROM } from './shadowColour';
+import { BUILDING_LIGHT_DEFAULTS, LIGHT_AND_SHADE, SHADOW_FROM } from './shadowColour';
+
+type BuildingLight = typeof BUILDING_LIGHT_DEFAULTS;
+export const BUILDING_LIGHT_KNOBS: Record<keyof BuildingLight, string> = {
+  directionalBuildings: 'Directional buildings',
+  buildingAwayLit: 'Away sun tint',
+  buildingAwayShade: 'Away shade tint',
+  buildingAwaySunlight: 'Away sunlight',
+  buildingAwayBounce: 'Away facade bounce',
+  buildingAwaySpecular: 'Away reflections',
+  windowDepth: 'Window depth',
+  buildingAwayWindowDepth: 'Away window depth',
+  windowFadeDistance: 'Window fade distance',
+};
+
+export function buildingLightPanel(panel: Panel, options: Look & { cloudPalette: string }, apply: () => void) {
+  const section = panel.section('Building lighting');
+  const slider = (key: Exclude<keyof BuildingLight, 'buildingAwayLit' | 'buildingAwayShade' | 'windowFadeDistance'>, tip: string, max = 100) =>
+    panel.slider(section, {
+      label: BUILDING_LIGHT_KNOBS[key], value: options[key], tip,
+      min: 0, max, step: 1, scale: 100, suffix: '%',
+      set: value => { options[key] = value; apply(); },
+    });
+  const colour = (key: 'buildingAwayLit' | 'buildingAwayShade', tip: string) => panel.colour(section, {
+    label: BUILDING_LIGHT_KNOBS[key], value: options[key], tip,
+    set: value => { options[key] = value; apply(); },
+  });
+  slider('directionalBuildings', 'Blend in the Away settings on the side of the city opposite the sun. At zero the regular settings apply everywhere.');
+  colour('buildingAwayLit', 'Filter sunlight on buildings opposite the sun. White keeps the original sunlight colour.');
+  colour('buildingAwayShade', 'Tint shaded walls when the sun is behind you. The material keeps its brightness and fades into the sky with distance.');
+  slider('buildingAwaySunlight', 'Direct light on exposed building surfaces opposite the sun. At 100% the sun keeps its usual strength.', 200);
+  slider('buildingAwayBounce', 'Scale Facade bounce on the side opposite the sun. Lower it to separate walls in shade from their sunlit edges.', 200);
+  slider('buildingAwaySpecular', 'Scale Specular highlights when the sun is behind you. Lower it to soften glare on exposed concrete.', 200);
+  slider('windowDepth', 'How much reflected light sheltered floors lose. Higher values separate the openings from the facade.');
+  slider('buildingAwayWindowDepth', 'Window depth on the side of the city opposite the sun.');
+  panel.slider(section, {
+    label: BUILDING_LIGHT_KNOBS.windowFadeDistance, value: options.windowFadeDistance,
+    min: 200, max: 12000, step: 10, suffix: ' m',
+    tip: 'Distance where both window depth settings return to the usual distant shade. Lower this to group distant windows sooner.',
+    set: value => { options.windowFadeDistance = value; apply(); },
+  });
+  panel.button(section, {
+    label: 'Reset building lighting', tip: 'Restore only the building lighting controls for the selected preset.',
+    click: () => {
+      const defaults = Object.hasOwn(SKIES, options.cloudPalette) ? SKIES[options.cloudPalette] : BUILDING_LIGHT_DEFAULTS;
+      const lighting: BuildingLight = options;
+      const reset = <K extends keyof BuildingLight>(key: K) => {
+        lighting[key] = defaults[key];
+        panel.show(BUILDING_LIGHT_KNOBS[key], options[key]);
+      };
+      (Object.keys(BUILDING_LIGHT_KNOBS) as (keyof BuildingLight)[]).forEach(reset);
+      apply();
+    },
+  });
+}
 
 type Control = keyof typeof LIGHT_AND_SHADE;
 export const LIGHT_KNOBS: Record<Control, string> = {
   sunIntensity: 'Sun intensity',
   distantSunlight: 'Distant sunlight',
   buildingSpecular: 'Specular highlights',
+  buildingBounce: 'Facade bounce',
   shadowBrush: 'Watercolour shadows',
   shadowBrushAmount: 'Shadow wash strength',
   shadowBrushSize: 'Dab size',
@@ -21,6 +76,7 @@ export const LIGHT_KNOBS: Record<Control, string> = {
   skyShadowFill: 'Sky shadow fill',
   skyHazeMix: 'Sky colour in haze',
   hazeLiftLimit: 'Haze lift limit',
+  hazeHighlightFade: 'Highlight fade',
 };
 
 export function lightPanel(panel: Panel, options: Look & { cloudPalette: string }, apply: () => void) {
@@ -37,6 +93,7 @@ export function lightPanel(panel: Panel, options: Look & { cloudPalette: string 
   slider('sunIntensity', 'Direct sunlight on the city, characters and haze. Exposure and the painted sky stay fixed.', 200);
   const distant = slider('distantSunlight', `Extra sunlight on distant buildings. Rises from zero at ${SHADOW_FROM} m to the full amount where the skyline starts to fade. At 100% the direct sunlight doubles.`, 400);
   const specular = slider('buildingSpecular', 'Strength of sunlight reflected by buildings. Fly past a sunlit wall in Last embers to see the highlight move.', 200);
+  slider('buildingBounce', 'Light reflected onto shaded building faces from the opposite sky and cloud banks. Recesses receive less and upward-facing roofs stay unchanged.');
   const brush = panel.toggle(section, {
     label: LIGHT_KNOBS.shadowBrush, value: options.shadowBrush,
     tip: 'Soften the edges of building and character shadows with overlapping watercolour dabs. Turn off for smooth edges and keep your settings.',
@@ -55,6 +112,7 @@ export function lightPanel(panel: Panel, options: Look & { cloudPalette: string 
   const fill = slider('skyShadowFill', 'Reflected sky light in shaded areas of the world height gradient. Lower this to deepen dark windows and recesses.');
   slider('skyHazeMix', 'At 100% the city picks up the same sky colour as clouds in that direction. At 0% only sky brightness comes through. Distance tints apply on top.');
   const haze = slider('hazeLiftLimit', 'Cap the extra shadow lift from distance haze and cloud-top mist together, as a percentage of daylight. At 0% the base haze remains.', 10);
+  slider('hazeHighlightFade', 'Let bright cloud crests and reflections fade into the air sooner. Keeps dark silhouettes and clear air unchanged.');
   panel.button(section, {
     label: 'Reset light and shade', tip: 'Restore the controls in this section to the values in the selected preset.',
     click: () => {

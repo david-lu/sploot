@@ -38,12 +38,6 @@ export const WALL_AO_GLSL = /* glsl */ `
   uniform float wallStrength, wallReach, wallBrush, wallBrushSize;
   uniform vec3 wallDye;
   uniform bool wallMask, wallGray;
-  flat varying vec3 vWallExtent;
-  flat varying vec2 vWallX;
-  vec3 wallNormal(vec3 viewN) {
-    vec3 worldN = viewN * mat3(viewMatrix);
-    return vec3(dot(worldN.xz, vWallX), worldN.y, dot(worldN.xz, vec2(-vWallX.y, vWallX.x)));
-  }
 
   // A floor or wall can be much thinner than a cell. Choose the closer
   // plane from neighbouring cells before filtering *along* the joint.

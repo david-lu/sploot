@@ -127,12 +127,13 @@ export const HAZE_GLSL = /* glsl */ `
     float depth = hazeCount == 0 ? metres * density : -log(max(1.0 - hazeAt(span).y, 1e-8));
     return depth * heightScale;
   }
+  vec3 hazePigment(vec3 span) {
+    return mix(hazeColours[int(span.x)], hazeColours[int(span.y)], span.z) / hazeExposure;
+  }
   // The painted tint belongs to the air at the distance of the key.
   // Keep it over low roofs while the high air takes on the open sky colour.
-  vec3 hazeTint(vec3 span, vec3 base, vec3 light, float y) {
+  vec3 hazeTint(vec3 span, vec3 base, vec3 tint, float y) {
     if (hazeCount == 0) return base;
-    vec3 colour = mix(hazeColours[int(span.x)], hazeColours[int(span.y)], span.z);
-    vec3 tint = colour * light / hazeExposure;
     float amount = hazeAt(span).w * hazeDensityAt(y);
     // A bright sunset swatch can overpower the much darker overhead sky.
     // Give the slider the same weight for chromaticity as for luminance.

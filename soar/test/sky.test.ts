@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Color, Uniform } from 'three';
+import { cloudColoursAt, skyColoursAt } from '../src/lookColours';
 import { applyLook, CLEAR, currentLook, PALETTE_REV, SKIES, setSunHeight, skyLook, upgradeLighting } from '../src/looks';
 import { hourlySky, PaintedSky, SKY_COLOURS, SKY_GRADIENT } from '../src/paintsky';
 
@@ -60,6 +61,45 @@ describe('sky palettes', () => {
     expect(look).toEqual(original);
   });
 
+  it('refreshes the old sunset palettes at the saved hour and preserves hand-picked colours', () => {
+    const oldColours = {
+      'Golden hour': { skyAnti: '#d3aba2', cloudColShade: '#948da5' },
+      'Last embers': { skyAnti: '#80567d', cloudColShade: '#665273' },
+      'Apricot sky': { skyAnti: '#eb9eac', cloudColShade: '#b08ba7' },
+    };
+    for (const [cloudPalette, swatches] of Object.entries(oldColours)) {
+      const preset = SKIES[cloudPalette], old = { ...preset, ...swatches };
+      const saved = { ...old, cloudPalette, cloudRev: 5 };
+      upgradeLighting(saved);
+      expect(currentLook(saved)).toBe(cloudPalette);
+
+      const sunHeight = preset.sunHeight + 4;
+      const edits = { skyMid: '#123456', cloudColLit: '#fedcba', directionalHaze: 0 };
+      const custom = { ...old, cloudPalette, cloudRev: 4, sunHeight,
+        ...skyColoursAt(sunHeight, old), ...cloudColoursAt(sunHeight, old), ...edits };
+      upgradeLighting(custom);
+      setSunHeight(custom, preset.sunHeight);
+      expect(custom).toMatchObject({ ...preset, ...edits });
+
+      // Choosing a former default by hand in the new editor must still work.
+      const manual = { ...old, cloudPalette, cloudRev: PALETTE_REV };
+      upgradeLighting(manual);
+      expect(manual).toMatchObject(swatches);
+    }
+  });
+
+  it('updates revision 7 Golden hour colours at the saved height and leaves manual colours and lighting intact', () => {
+    const cloudPalette = 'Golden hour', preset = SKIES[cloudPalette];
+    const old = { ...preset, skyMid: '#3777b9', skyAnti: '#94c4ee', cloudColDeep: '#263c62', cloudColShade: '#6886ac', cloudColMid: '#e9bd9a' };
+    const sunHeight = preset.sunHeight + 4;
+    const edits = { skyAnti: '#93a5b8', cloudColShade: '#8299a3', buildingBounce: 0.31 };
+    const custom = { ...old, cloudPalette, cloudRev: 7, sunHeight,
+      ...skyColoursAt(sunHeight, old), ...cloudColoursAt(sunHeight, old), ...edits };
+    upgradeLighting(custom);
+    setSunHeight(custom, preset.sunHeight);
+    expect(custom).toMatchObject({ ...preset, ...edits });
+  });
+
   it('restores a missing sun at the saved height and keeps a custom disc independent of the glow', () => {
     const cloudPalette = 'Last embers';
     const saved: Record<string, unknown> = {
@@ -106,6 +146,26 @@ describe('sky palettes', () => {
     expect(sample(0, 1)).toMatchObject({ diameter: 0, halo: 0, opacity: 0 });
     expect(sample(1, 1, -1).opacity).toBe(0);
     expect(sample(3, 1, -1).opacity).toBeGreaterThan(0);
+  });
+
+  it('shares the horizon height and the sunward half angle with both haze layers', () => {
+    const sky = new PaintedSky(), air = new Map<string, Uniform>(), clouds = new Map<string, Uniform>();
+    sky.share(air);
+    sky.share(clouds);
+    const band = air.get('paintBand')!;
+    expect(band).toBe(clouds.get('paintBand'));
+    for (const { sunSpread, horizonScale } of Object.values(SKIES)) {
+      sky.setColours({ ...CLEAR, sunSpread, horizonScale });
+      expect(band.value.x * horizonScale).toBeCloseTo(1);
+      const x = Math.cos(sunSpread * Math.PI / 180);
+      expect(x / (band.value.y * (1 - x) + x)).toBeCloseTo(0.5);
+    }
+    sky.setColours({ ...CLEAR, horizonScale: 0, sunSpread: 0 });
+    expect(band.value.x).toBeCloseTo(2.5);
+    expect(Number.isFinite(band.value.y)).toBe(true);
+    sky.setColours({ ...CLEAR, horizonScale: undefined, sunSpread: undefined });
+    expect(band.value.x).toBe(1);
+    expect(band.value.y).toBeCloseTo(1);
   });
 
   it('shares the chosen colours with the atmosphere and cloud haze across mode switches', () => {

@@ -10,7 +10,7 @@ import { CloudField, CloudShadowEffect, CloudsEffect } from './cloudvol';
 import { cloudHazeDensity, type CloudHaze } from './cloudHaze';
 import { HazeBlur, type HazeProfile } from './haze';
 import { FADE_FROM, FADE_TO, PAINTED_SKY_GLSL, PaintedSky, paintedCards } from './paintsky';
-import { bindShadowSky, LIGHT_AND_SHADE, SHADOW_UNIFORMS } from './shadowColour';
+import { bindShadowSky, BUILDING_LIGHT_DEFAULTS, LIGHT_AND_SHADE, SHADOW_UNIFORMS } from './shadowColour';
 import { shapeSkyFill } from './skyFill';
 
 // The camera can approach a wall within centimetres while another facade is kilometres away.
@@ -51,6 +51,13 @@ export function createRenderer() {
         soarVisibility = (directLight.visible && receiveShadow && soarCascade > 0.0) ? ${call} : 1.0;
         soarReach = soarShadowEdge(vDirectionalShadowCoord[ i ], vSoarShadowEye[ i ]);
         #ifdef SOAR_CAST_RECEIVER
+          #if defined(CITY_SHELTER) && UNROLLED_LOOP_INDEX == 0
+            // Replace only the missing fraction of the wide map. This
+            // is coverage, not a new edge for the shadow brush.
+            if (receiveShadow && soarReach < 1.0 && soarCascade > 0.0 && dot(geometryNormal, directLight.direction) > 0.0) {
+              soarCast += soarCascade * (1.0 - soarReach) * distantShelter(directLight.direction);
+            }
+          #endif
           #if defined(SHADOWMAP_TYPE_PCF) && UNROLLED_LOOP_INDEX == 1
             // Resolve stair steps only in the close map. A wider filter
             // on the city-wide map can reach metres beyond an opening.
@@ -73,7 +80,7 @@ export function createRenderer() {
     );
     THREE.ShaderChunk.shadowmap_pars_fragment += `
       #if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
-        varying vec2 vSoarShadowEye[ NUM_DIR_LIGHT_SHADOWS ];
+        varying vec3 vSoarShadowEye[ NUM_DIR_LIGHT_SHADOWS ];
         #if defined(SOAR_CAST_RECEIVER) && defined(SHADOWMAP_TYPE_PCF) && NUM_DIR_LIGHT_SHADOWS > 1
           // A separable 1,2,3,2,1 tent with bilinear pairs. A narrower
           // ramp restores edge contrast after averaging across the grid.
@@ -98,17 +105,26 @@ export function createRenderer() {
         #endif
         // (The camera is never more than a sixteenth of the map's width, each way, from its middle: within 0.86 of
         // half its width from the camera is always inside it.)
-        float soarShadowEdge( vec4 c, vec2 eye ) { return 1.0 - smoothstep( 0.55, 0.86, length( c.xy / c.w - eye ) * 2.0 ); }
+        float soarShadowEdge(vec4 c, vec3 eye) {
+          vec3 offset = (c.xyz / c.w - eye) * 2.0;
+          float reach = 1.0 - smoothstep(0.55, 0.86, length(offset.xy));
+          #ifdef CITY_SHELTER
+            // A tower along the light ray can leave the depth range
+            // while still projecting near the middle of the map.
+            reach *= 1.0 - smoothstep(0.8, 0.92, abs(offset.z));
+          #endif
+          return reach;
+        }
       #endif`;
     THREE.ShaderChunk.shadowmap_pars_vertex += `
       #if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
-        varying vec2 vSoarShadowEye[ NUM_DIR_LIGHT_SHADOWS ];
+        varying vec3 vSoarShadowEye[ NUM_DIR_LIGHT_SHADOWS ];
       #endif`;
     THREE.ShaderChunk.shadowmap_vertex += `
       #if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
         #pragma unroll_loop_start
         for ( int i = 0; i < NUM_DIR_LIGHT_SHADOWS; i ++ ) {
-          vSoarShadowEye[ i ] = ( directionalShadowMatrix[ i ] * vec4( cameraPosition, 1.0 ) ).xy;
+          vSoarShadowEye[ i ] = ( directionalShadowMatrix[ i ] * vec4( cameraPosition, 1.0 ) ).xyz;
         }
         #pragma unroll_loop_end
       #endif`;
@@ -421,29 +437,27 @@ export class Picture {
     this.soldiersOn = soldiers;
   }
 
-  setLightAndShade(look: typeof LIGHT_AND_SHADE) {
+  setLightAndShade(look: typeof LIGHT_AND_SHADE & Partial<typeof BUILDING_LIGHT_DEFAULTS>) {
     this.sunIntensity = look.sunIntensity;
     this.cloudShadeMix = look.cloudShadeMix;
     this.cloudShadows.u('cloudShade').value = look.cloudShadowStrength;
     this.clouds.uniforms.get('skyHazeMix')!.value = look.skyHazeMix;
+    this.clouds.uniforms.get('hazeHighlightFade')!.value = look.hazeHighlightFade;
     this.hazeLiftLimit.value = look.hazeLiftLimit;
     SHADOW_UNIFORMS.shadowBrushAmount.value = look.shadowBrush ? look.shadowBrushAmount : 0;
-    for (const key of ['shadowBrushSize', 'shadowBrushSoft', 'shadowBrushVariation', 'buildingSpecular', 'distantSunlight', 'localShadowDepth', 'localShadowStart', 'lightSkyFade', 'skyShadowContrast', 'skyShadowFill'] as const) {
+    for (const key of ['shadowBrushSize', 'shadowBrushSoft', 'shadowBrushVariation', 'buildingSpecular', 'buildingBounce', 'distantSunlight', 'localShadowDepth', 'localShadowStart', 'lightSkyFade', 'skyShadowContrast', 'skyShadowFill'] as const) {
       SHADOW_UNIFORMS[key].value = look[key];
+    }
+    for (const key of Object.keys(BUILDING_LIGHT_DEFAULTS) as (keyof typeof BUILDING_LIGHT_DEFAULTS)[]) {
+      if (key === 'buildingAwayLit' || key === 'buildingAwayShade') {
+        unitColour(look[key] ?? BUILDING_LIGHT_DEFAULTS[key], SHADOW_UNIFORMS[key].value);
+      } else SHADOW_UNIFORMS[key].value = look[key] ?? BUILDING_LIGHT_DEFAULTS[key];
     }
   }
 
   setLightColours(look: Pick<Look, 'sunlightColour' | 'sunlightMix' | 'ambientBounceColour' | 'ambientBounceMix'>) {
-    // A swatch supplies hue and saturation. The current hour supplies luminance.
-    const unit = (hex: string, out: THREE.Vector3) => {
-      const c = new THREE.Color(hex);
-      out.set(c.r, c.g, c.b);
-      const value = out.dot(LUMA);
-      if (value > 0) out.divideScalar(value);
-      else out.setScalar(1);
-    };
-    unit(look.sunlightColour, this.sunlight);
-    unit(look.ambientBounceColour, this.bounce);
+    unitColour(look.sunlightColour, this.sunlight);
+    unitColour(look.ambientBounceColour, this.bounce);
     this.sunlightMix = THREE.MathUtils.clamp(look.sunlightMix, 0, 1);
     this.bounceMix = THREE.MathUtils.clamp(look.ambientBounceMix, 0, 1);
   }
@@ -659,17 +673,22 @@ export class Picture {
     const lift = this.clouds.shadowLift, mid = k.ramp[2];
     const lifted = (v: number[], n: number) => (n < 2 ? v.map((x, i) => x + (mid[i] - x) * lift) : v);
     k.ramp.forEach((v, n) => (this.clouds.customColours ? solve(PAL.copy(this.clouds.custom[n]), t.ramp[n]) : at(lifted(v, n), t.ramp[n])));
+    this.clouds.awayColours.forEach((c, i) => solve(c, this.clouds.awayRamp[i]));
     // The palette already follows the hour and the tone curve. Share its
     // shadow chromaticity at unit luminance, including hand-edited colours.
-    const anchor = PAL.copy(t.ramp[1]).lerp(t.ramp[0], 0.35);
-    const level = 0.2126 * anchor.r + 0.7152 * anchor.g + 0.0722 * anchor.b;
-    const shade = SHADOW_UNIFORMS.cloudShadowColour.value;
-    if (level > 1e-6 && this.clouds.customColours) {
-      shade.set(anchor.r / level, anchor.g / level, anchor.b / level, this.cloudShadeMix);
-    } else shade.set(1, 1, 1, 0);
+    const shadowTint = (ramp: THREE.Color[], out: THREE.Vector4, strength: number) => {
+      const anchor = PAL.copy(ramp[1]).lerp(ramp[0], 0.35);
+      const level = 0.2126 * anchor.r + 0.7152 * anchor.g + 0.0722 * anchor.b;
+      if (level > 1e-6 && this.clouds.customColours) {
+        out.set(anchor.r / level, anchor.g / level, anchor.b / level, strength);
+      } else out.set(1, 1, 1, 0);
+    };
+    shadowTint(t.ramp, SHADOW_UNIFORMS.cloudShadowColour.value, this.cloudShadeMix);
+    shadowTint(this.clouds.awayRamp, SHADOW_UNIFORMS.awayShadowColour.value, this.clouds.uniforms.get('directionalClouds')!.value);
     at(k.blue, t.blue);
     at(k.white, t.white);
     this.painted.update(true, elev, solve);
+    this.clouds.oppositeSky.copy(this.painted.uniforms.get('paintAnti')!.value);
   }
 
   /** The light on the sea of cloud: the sun's by its height and the sky's from above (before the bounce is added). */
@@ -1083,6 +1102,14 @@ function solve3(A: number[][], b: number[]): number[] | null {
 }
 
 const LUMA = new THREE.Vector3(0.2126, 0.7152, 0.0722);
+// A swatch supplies hue and saturation. The current hour supplies luminance.
+function unitColour(hex: string, out: THREE.Vector3) {
+  const c = new THREE.Color(hex);
+  out.set(c.r, c.g, c.b);
+  const value = out.dot(LUMA);
+  if (value > 0) out.divideScalar(value);
+  else out.setScalar(1);
+}
 const UP = new THREE.Vector3(0, 1, 0), DOWN = new THREE.Vector3(0, -1, 0), HORIZON = new THREE.Vector3(), HORIZON2 = new THREE.Vector3();
 const TMP = new THREE.Vector3(), SIZE = new THREE.Vector2(), SKY_UP = new THREE.Vector3(), SEA = new THREE.Color();
 /** The sea of cloud's albedo, for the light it bounces up. */

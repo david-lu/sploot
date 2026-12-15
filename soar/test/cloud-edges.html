@@ -1097,7 +1097,7 @@
         preset.cloudBounceAmount, look?.cloudBounceTexture ?? 0);
     }
     texture(preset);
-    [preset.cloudColDeep, preset.cloudColShade, preset.cloudColMid, preset.cloudColLit].forEach((c, i) => picture.clouds.custom[i].set(c));
+    picture.clouds.setCloudLighting(preset);
     const angle = THREE.MathUtils.degToRad(preset.sunHeight);
     const frames = [-1, 1].map(side => {
       sun.position.set(side * Math.cos(angle), Math.sin(angle), 0);
@@ -1219,5 +1219,211 @@
       picture.playerAt(...eye.toArray(), false);
     }
   }
+  // Hold the same low bank in view. A hand-painted opposite colour should
+  // take effect per sightline, with no switch at 90 degrees or overhead.
+  {
+    const look = SKIES['Golden hour'];
+    const clouds = picture.clouds;
+    BRUSHWORK.value = 0;
+    picture.painted.setColours({ ...look, sunSize: 0 });
+    picture.setLightAndShade(look);
+    picture.setLightColours(look);
+    picture.setHazeProfile(null);
+    picture.setCloudHaze({ ...look, cloudHazeOn: false });
+    clouds.setHaze(0, look.draw);
+    clouds.setShadowHaze(0);
+    clouds.paint(0, 0, 0, 0, 0);
+    clouds.setWatercolour(0, 0, 0);
+    clouds.outline(0, 0, 0, 0);
+    clouds.textureStrength = 0;
+    clouds.uniforms.get('seaOn').value = false;
+    camera.quaternion.identity();
+    camera.position.set(2420, 0, 260);
+    function sample(settings) {
+      clouds.setCloudLighting({ ...look, ...settings });
+      picture.light(sun, sky, 20);
+      return bankFrame();
+    }
+    const blue = { cloudAwayDeep: '#334cbd', cloudAwayShade: '#5371ca', cloudAwayMid: '#80a3e4', cloudAwayLit: '#a9cbfa' };
+    const change = [0, 90, 135, 180, 270].map(angle => {
+      const a = angle * Math.PI / 180;
+      if (angle === 270) sun.position.set(0, 1, 0);
+      else sun.position.set(Math.sin(a), 0.16, -Math.cos(a)).normalize();
+      const warm = settings => brightnessAt(sample(settings), 72, [1, 0, -1]);
+      return warm({}) - warm(blue);
+    });
+    const [front, side, diagonal, back, above] = change;
+    const turned = [front, side, above].every(v => Math.abs(v) < 2) && diagonal > 3 && back > diagonal + 5;
+    output.textContent += `opposite cloud palette  ${turned ? 'PASS' : 'FAIL'}  change at 0, 90, 135, 180 and overhead ${change.map(Math.round)}\n`;
+
+    sun.position.set(0, 0.16, 1).normalize();
+    const controls = ['cloudHalfToneWidth', 'cloudSkylight', 'cloudShadowSoftness'].map(key => {
+      const off = sample({ [key]: 0 }), on = sample({ [key]: 1 });
+      let count = 0;
+      for (let i = 0; i < off.length; i += 4) {
+        if (Math.abs(off[i] - on[i]) + Math.abs(off[i + 1] - on[i + 1]) + Math.abs(off[i + 2] - on[i + 2]) > 6) count++;
+      }
+      return count;
+    });
+    output.textContent += `cloud light controls  ${controls.every(n => n > 100) ? 'PASS' : 'FAIL'}  changed pixels for half-tones, skylight and shadow softness ${controls}\n`;
+
+    // Isolate the cloud fade from the two haze layers. Sample a fixed
+    // 4 by 4 patch at the centre so even the smallest bank fills it.
+    function patch(distance, paint, contrast, reach = 1650) {
+      camera.position.z = distance;
+      picture.playerAt(...camera.position.toArray(), false);
+      const pixels = sample({
+        cloudColDeep: paint, cloudColShade: paint, cloudColMid: paint, cloudColLit: paint,
+        directionalClouds: 0, cloudSkylight: 0, distantCloudContrast: contrast, cloudFadeDistance: reach,
+      });
+      let value = 0;
+      for (let y = 78; y < 82; y++) for (let x = 126; x < 130; x++) {
+        const i = 4 * (y * width + x);
+        value += 0.2126 * pixels[i] + 0.7152 * pixels[i + 1] + 0.0722 * pixels[i + 2];
+      }
+      return value / 16;
+    }
+    const dark = '#243161', light = '#4c6593';
+    const gaps = [260, 920, 1700, 3300].map(d => patch(d, light, 0.45) - patch(d, dark, 0.45));
+    const near = patch(260, dark, 1) - patch(260, dark, 0);
+    const full = patch(1700, dark, 0);
+    const merged = patch(1700, light, 0);
+    const farther = patch(1700, dark, 0, 3800);
+    // Slide sideways into clear sky without changing the view direction.
+    camera.position.x = -3000;
+    const horizon = patch(1700, dark, 1);
+    const fadeOK = Math.abs(near) < 1 && gaps[0] > 20 && gaps.every((v, i) => v >= 0 && (!i || v < gaps[i - 1] - 1))
+      && Math.abs(full - merged) < 1 && Math.abs(full - horizon) < 2 && full > farther + 8 && gl.getError() === gl.NO_ERROR;
+    output.textContent += `cloud shadow convergence  ${fadeOK ? 'PASS' : 'FAIL'}  gaps at 260, 920, 1700, 3300 m ${gaps.map(v => v.toFixed(1))}, near change ${near.toFixed(1)}, full fade, sky and longer reach ${[full, merged, horizon, farther].map(Math.round)}\n`;
+  }
+  // Hold the camera and material still. Remove the disc, halo and direct
+  // beam so the old forward glow alone can't pass these comparisons.
+  BRUSHWORK.value = 0;
+  picture.clouds.setShadowHaze(0);
+  picture.clouds.uniforms.get('seaOn').value = true;
+  camera.position.set(-2000, SEA_BASE + SEA_RELIEF * 128 / 255 + 40, 500);
+  picture.playerAt(...camera.position.toArray(), false);
+  wall.position.set(-2000, camera.position.y, 0);
+  function directions(height) {
+    const up = THREE.MathUtils.degToRad(height);
+    return [-1, 0, 1].map(z => {
+      sun.position.set(z === 0 ? Math.cos(up) : 0, Math.sin(up), z * Math.cos(up));
+      picture.light(sun, sky, 20);
+      const frame = bankFrame();
+      return { value: brightnessAt(frame, 72), warmth: brightnessAt(frame, 72, [1, 0, -1]) };
+    });
+  }
+  for (const [name, preset] of Object.entries(SKIES)) {
+    picture.clouds.setCloudLighting(preset);
+    picture.setLightAndShade({ ...preset, sunIntensity: 0 });
+    picture.setLightColours(preset);
+    picture.lightSoftness = preset.lightSoftness;
+    picture.skyLightScale = preset.skyFill;
+    picture.exposureSettings.compensation = preset.exposureComp;
+    picture.tone.punch = preset.punch;
+    picture.tone.setGrade(preset.gradeBright, preset.gradeContrast, preset.gradeSat, preset.gradeTint, preset.gradeTintAmount);
+    picture.painted.setColours({ ...preset, sunSize: 0 });
+    // This whole patch of sky is above the old horizon tints.
+    wall.visible = false;
+    picture.setCloudHaze({ ...preset, cloudHazeOn: false });
+    camera.rotation.set(THREE.MathUtils.degToRad(40), 0, 0);
+    const upper = directions(preset.sunHeight);
+    camera.rotation.set(THREE.MathUtils.degToRad(5), 0, 0);
+    const horizon = directions(preset.sunHeight);
+    // A fully tinted key hides the sky behind it. Test the cloud layer
+    // separately over the same black paint.
+    wall.visible = true;
+    camera.lookAt(wall.position);
+    picture.setHazeProfile({ enabled: true, range: 1000, blend: 'linear', keys: [
+      { position: 0, opacity: 1, tint: { color: preset.hazeProfile.keys.at(-1).tint.color, amount: 1 } },
+    ] });
+    const air = directions(preset.sunHeight);
+    picture.setHazeProfile(null);
+    picture.setCloudHaze({ ...preset, cloudHazeNearStrength: 0.8, cloudHazeFarStrength: 0.8 });
+    const mist = directions(preset.sunHeight);
+    const readings = [upper, horizon, air, mist].map(row => row.map(sample => sample.value));
+    const ordered = readings.every(([front, side, back]) => front > side && side > back && front - back > 5);
+    output.textContent += `${name} directional sky, horizon, haze and mist  ${ordered ? 'PASS' : 'FAIL'}  toward / across / away  ${readings.map(v => v.map(Math.round).join('/')).join(', ')}\n`;
+    // A dimmer orange can pass the value check while turning the entire
+    // skyline brown. Check the graded colours on both sides of the sky.
+    if (['Golden hour', 'Last embers', 'Apricot sky'].includes(name)) {
+      const warmth = [horizon, air, mist].map(row => row.map(sample => sample.warmth));
+      const separated = warmth.every(([front, , back]) => front > 10 && back < -10);
+      output.textContent += `${name} warm sun and cool opposite horizon, haze and mist  ${separated ? 'PASS' : 'FAIL'}  red minus blue  ${warmth.map(v => v.map(Math.round).join('/')).join(', ')}\n`;
+    }
+  }
+  // Look through the same mist at a black wall. Only an untinted bank
+  // should inherit the half-tone on its side of the sky.
+  {
+    const look = SKIES['Apricot sky'];
+    const mist = (cloudAwayMid, cloudHazeTintAmount, directionalClouds) => {
+      picture.clouds.setCloudLighting({ ...look, cloudAwayMid, directionalClouds });
+      picture.setCloudHaze({ ...look, cloudHazeTintAmount, cloudHazeNearStrength: 0.8, cloudHazeFarStrength: 0.8 });
+      return directions(look.sunHeight).map(sample => sample.warmth);
+    };
+    const change = (tint, strength) => {
+      const warm = mist('#f8b58b', tint, strength), cool = mist('#518bdf', tint, strength);
+      return warm.map((v, i) => v - cool[i]);
+    };
+    const [front, side, back] = change(0, 1);
+    const unaffected = [front, side, ...change(1, 1), ...change(0, 0)];
+    const ok = back > 5 && unaffected.every(v => Math.abs(v) < 2);
+    output.textContent += `mist follows the away half-tone  ${ok ? 'PASS' : 'FAIL'}  colour change toward, across, away ${[front, side, back].map(Math.round)}\n`;
+    picture.clouds.setCloudLighting(look);
+  }
+  wall.visible = false;
+  picture.setCloudHaze({ ...CLEAR, cloudHazeOn: false });
+  // One fixed skyline sample isolates distant concrete from the nearby
+  // meshes. Vary its recorded illumination from a recess to a sunlit slab.
+  {
+    const u = picture.clouds.uniforms, ridge = u.get('tSkyline'), tone = u.get('skylineTone');
+    const texture = ridge.value, colour = tone.value;
+    const data = new Float32Array([6800, 1, 0, 1]);
+    const test = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat, THREE.FloatType);
+    ridge.value = test;
+    tone.value = new THREE.Color(1.6, 1.6, 1.6);
+    camera.rotation.set(0.08, 0, 0);
+    picture.painted.setColours({ ...CLEAR, sunSize: 0 });
+    const sample = (z, light, gain, strength = 1) => {
+      data[1] = light;
+      test.needsUpdate = true;
+      sun.position.set(0, 0.65, z).normalize();
+      picture.setLightAndShade({ ...CLEAR, directionalBuildings: strength, buildingAwaySunlight: gain });
+      picture.light(sun, sky, 20);
+      return brightnessAt(bankFrame(), 72);
+    };
+    const toward = sample(-1, 1, 1) - sample(-1, 1, 0);
+    const ramp = [0.1, 0.45, 0.8, 1.1].map(light => sample(1, light, 1));
+    const shade = sample(1, 0.1, 0), unlit = sample(1, 1.1, 0), original = sample(1, 1.1, 1, 0);
+    const ok = Math.abs(toward) < 1 && Math.abs(shade - ramp[0]) < 1 && ramp[3] > unlit + 1
+      && ramp[3] < original && ramp.every((v, i) => !i || v >= ramp[i - 1]);
+    output.textContent += `skyline away light and ordering  ${ok ? 'PASS' : 'FAIL'}  toward change, steps, no beam, original ${[toward, ...ramp, unlit, original].map(v => v.toFixed(1))}\n`;
+    ridge.value = texture;
+    tone.value = colour;
+    test.dispose();
+  }
+  // Vary one dimension at a time. Spreading the light should warm a
+  // diagonal view without moving the centre or the opposite horizon.
+  const sunset = SKIES['Golden hour'];
+  picture.setLightAndShade({ ...sunset, sunIntensity: 0 });
+  function sunsetPatch(bearing, height, sunSpread, horizonScale) {
+    picture.painted.setColours({ ...sunset, sunSize: 0, sunSpread, horizonScale });
+    camera.rotation.set(THREE.MathUtils.degToRad(height), 0, 0);
+    const a = THREE.MathUtils.degToRad(bearing), up = THREE.MathUtils.degToRad(sunset.sunHeight);
+    sun.position.set(Math.sin(a) * Math.cos(up), Math.sin(up), -Math.cos(a) * Math.cos(up));
+    picture.light(sun, sky, 20);
+    return brightnessAt(bankFrame(), 72, [1, 0, -1]);
+  }
+  const spreadChange = [0, 45, 180].map(a => sunsetPatch(a, 5, 70, 1) - sunsetPatch(a, 5, 20, 1));
+  const bandChange = sunsetPatch(45, 12, 45, 1.3) - sunsetPatch(45, 12, 45, 0.45);
+  const spreadOK = Math.abs(spreadChange[0]) < 2 && spreadChange[1] > 10 && Math.abs(spreadChange[2]) < 2;
+  output.textContent += `sunward spread and horizon height  ${spreadOK && bandChange > 10 ? 'PASS' : 'FAIL'}  red minus blue change  ${spreadChange.map(Math.round).join('/')}  band ${Math.round(bandChange)}\n`;
+  camera.rotation.set(0, 0, 0);
+  picture.painted.setColours({ ...CLEAR, sunSize: 0 });
+  const noon = directions(90).map(sample => sample.value);
+  picture.painted.setColours({ ...CLEAR, sunSize: 0 }, true);
+  const flat = directions(10).map(sample => sample.value);
+  const uniform = [noon, flat].every(v => Math.min(...v) > 0 && Math.max(...v) - Math.min(...v) < 1);
+  output.textContent += `overhead sun and single colour sky  ${uniform && gl.getError() === gl.NO_ERROR ? 'PASS' : 'FAIL'}\n`;
   if (output.textContent.includes('FAIL')) throw new Error(output.textContent);
 </script>
