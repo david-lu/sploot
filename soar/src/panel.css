@@ -117,3 +117,45 @@ html.panel-collapsed #collapse svg { transform: rotate(90deg); }
 #panel .haze-curve button:disabled { opacity: 0.4; cursor: default; }
 #panel .haze-curve button:enabled:hover { border-color: var(--accent); }
 #panel .haze-blend button[aria-pressed=true] { background: var(--accent); color: #fff; border-color: var(--accent); }
+
+/* Both sky directions share stop positions. The two rows use the same
+   order on the ramp, split handles, swatches and active blend sample. */
+#panel .cloud-gradient { container-type: inline-size; }
+#panel .band-categories { display: flex; padding: 3px; margin-bottom: 6px; background: #37240f0b; border-radius: 8px; }
+#panel .band-categories button { flex: 1; padding: 6px 0; cursor: pointer; background: none; border: 0; border-radius: 6px; font-size: 12px; }
+#panel .band-categories button[aria-pressed=true] { color: var(--accent); background: #fffdf9; box-shadow: 0 1px 3px #0002; font-weight: 600; }
+#panel .band-categories button.enabled::after { content: ''; display: inline-block; background: var(--accent); width: 5px; height: 5px; border-radius: 50%; margin: 0 0 2px 5px; }
+#panel .band-caption, #panel .band-nav, #panel .band-colours { display: flex; align-items: center; justify-content: space-between; gap: 5px; }
+#panel .band-caption { color: var(--muted); font-size: 11px; margin: 9px 0 3px; }
+#panel .band-rail { margin: 0 8px; }
+#panel .band-ramp { border-radius: 6px; overflow: hidden; outline: 1px solid #0002; }
+#panel .band-strip { height: 23px; }
+#panel .band-strip + .band-strip { border-top: 1px solid #ffffff9c; }
+#panel .band-indicator { margin-top: 3px; height: 3px; border-radius: 2px; background: var(--accent); }
+#panel .band-handles { position: relative; height: 23px; margin-top: 2px; }
+#panel .band-handles button { width: 16px; height: 17px; margin-left: -8px; padding: 0; }
+#panel .band-handles button.picked { z-index: 1; }
+#panel .band-handles button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+#panel .band-card { padding: 8px; border-radius: 8px; background: #00000006; border: 1px solid var(--line); margin: 7px 0; }
+#panel .band-card button, #panel .band-position { background: #fffaf5; border: 1px solid #0002; border-radius: 5px; padding: 0 5px; font-size: 12px; cursor: pointer; height: 25px; min-width: 23px; }
+#panel .cloud-gradient button:disabled { opacity: 0.42; cursor: default; }
+#panel .band-card button:enabled:hover { border-color: var(--accent); }
+#panel .band-nav { margin-bottom: 7px; flex-wrap: wrap; }
+#panel .band-nav strong { font-size: 12px; font-weight: 600; margin-right: auto; }
+#panel .band-position { display: flex; gap: 1px; align-items: center; color: var(--accent); padding: 0 3px; }
+#panel .band-position input { width: 3.5ch; text-align: right; appearance: textfield; padding: 0; border: none; font: inherit; color: inherit; background: none; }
+#panel .band-position input::-webkit-inner-spin-button { appearance: none; }
+#panel .band-colours { align-items: flex-end; gap: 10px; }
+#panel .band-colours > div { flex: 1; display: flex; gap: 3px; align-items: flex-end; }
+#panel .band-colours label { flex: 1; font-size: 12px; color: var(--ink-2); }
+#panel .band-colours input { display: block; margin-top: 2px; height: 25px; max-width: none; cursor: pointer; }
+#panel .band-colours button, #panel .band-nav button[aria-label] { font-size: 16px; }
+#panel .band-sample { width: 32%; height: 22px; border-radius: 4px; border: 1px solid #0001; }
+#panel .band-card .row { grid-template-columns: 1fr minmax(0, 1.35fr); }
+#panel .band-card .slider { grid-template-columns: max-content minmax(36px, 1fr) auto; }
+#panel .band-card .row label { font-size: 12px; }
+@container (max-width: 245px) {
+  #panel .band-nav:has(.band-position) { display: grid; grid-template-columns: 1fr 1fr; }
+  #panel .band-position { justify-self: end; }
+  #panel .band-colours label { font-size: 11px; white-space: nowrap; }
+}

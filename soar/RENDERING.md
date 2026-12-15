@@ -166,6 +166,14 @@ The opposite colours ease in past a right angle to the sun. Looking straight up 
 or putting the sun overhead, removes the bearing. Solve both sets of colours at the
 same exposure. The reflected colour is independent of the four direct paint stops.
 
+In **Cloud gradient**, use **Cloud colour** to edit the transition from deep
+shadow to direct light. Use **Bounce light** to colour the light reflected
+onto the lower folds, from sheltered to fully exposed. Each tab keeps its own
+stops, blends and brushes. Unedited bounce colours follow the shadow and
+bounce swatches for each direction. **Bounce strength** scales the light
+after the gradient is sampled, so it leaves the stops in place. Switching
+looks disables both custom gradients and keeps their edits.
+
 Check the same bearing on a wall, on a cloud and in the mist between them.
 Cloud colour in shadows uses each palette's shade and deep shadow at unit
 luminance. Untinted cloud-top mist follows the same half-tone as fog inside
@@ -183,6 +191,18 @@ clear of this adjustment. By the selected distance, the remaining contrast equal
 the slider value. By 2.5 times that distance it equals the square of that value.
 The two haze layers and the final skyline fade still apply. Test the same bank
 at 260, 920, 1,700 and 3,300 m, then compare fully faded paint against open sky.
+
+**Horizon values.** From the rooftop, compare the open sky with a tower and a
+cloud at the same elevation and bearing. Use the sky through the full cloud-top
+mist column, excluding the sun disc. A long grazing path through distant mist
+picks up the sky colour so the bank does not draw a dark horizontal stripe.
+Keep the near mist and the reflections on nearby façades visible.
+
+Around eye level, ease distant highlights below this sky value from 1.9 to
+3.1 km. Apply the same increasing curve to walls and banks after lighting both
+haze layers. Fade the remaining silhouettes into the same sky. The
+[cloud checks](test/cloud-edges.html) compare the final graded pixels in
+each preset toward, across and away from the sun.
 
 **Highlight fade** reduces the contrast of a reflection or cloud crest above
 the local air value. For a fixed path, the positive excess in exposure-adjusted

@@ -10,6 +10,7 @@ export const CLOUD_LIGHT_KNOBS = {
   cloudAwayDeep: 'Away deep shadow',
   cloudAwayBounce: 'Away bounce',
   cloudHalfToneWidth: 'Half-tone width',
+  cloudHighlightSoftness: 'Highlight softness',
   cloudSkylight: 'Directional skylight',
   cloudShadowSoftness: 'Cloud shadow softness',
   distantCloudContrast: 'Distant cloud contrast',
@@ -35,6 +36,7 @@ export function cloudLightPanel(panel: Panel, options: Look & { cloudPalette: st
   colour('cloudAwayDeep', 'Sheltered creases and undersides opposite the sun.');
   colour('cloudAwayBounce', 'Reflected colour under the clouds opposite the sun. Bounce strength in Clouds sets the amount.');
   slider('cloudHalfToneWidth', 'Widen the transition between light and shade when looking away from the sun. The cloud outline stays sharp.');
+  slider('cloudHighlightSoftness', 'Soften the blend from half-tone to the brightest cloud tops. A custom cloud gradient uses its own final transition.');
   slider('cloudSkylight', 'Let exposed folds pick up more light from the opposite sky. Deep creases stay shaded.');
   slider('cloudShadowSoftness', 'Soften cast shadows on clouds, including the long bands cast by towers at sunset.');
   slider('distantCloudContrast', 'Contrast left between cloud folds at the fade distance. Lower it to merge distant shadows into the sky sooner. At 100% only the existing haze and mist soften them.');

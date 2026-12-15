@@ -32,7 +32,7 @@ const awaySource = {
 
 // Older custom palettes have a single ramp and no extra lighting treatment.
 export const CLOUD_LIGHT_DEFAULTS = {
-  directionalClouds: 0, cloudHalfToneWidth: 0, cloudSkylight: 0, cloudShadowSoftness: 0,
+  directionalClouds: 0, cloudHalfToneWidth: 0, cloudHighlightSoftness: 0, cloudSkylight: 0, cloudShadowSoftness: 0,
   distantCloudContrast: 1, cloudFadeDistance: 2200,
 };
 

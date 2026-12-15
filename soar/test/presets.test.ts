@@ -161,7 +161,7 @@ describe('painted presets', () => {
       ...preset, cloudPalette: 'Golden hour', cloudRev: 8, washStrength: 0.56, cloudBillows: 0.7,
       cloudAOAmount: 0.57, cloudHalfToneWidth: 0.43, cloudSkylight: 0.18, cloudShadowSoftness: 0.46,
       distantCloudContrast: 0.57, cloudFadeDistance: 2150, cloudAwayMid: '#c7b7df',
-      cloudAwayLit: '#ffcead', cloudAwayShade: '#657eaf',
+      cloudAwayLit: '#ffcead', cloudAwayShade: '#657eaf', cloudAwayDeep: '#31416b',
     };
     for (const key of Object.keys(BUILDING_LIGHT_DEFAULTS)) delete old[key];
     const custom = { ...old, buildingBounce: 0.75 };
@@ -212,10 +212,29 @@ describe('painted presets', () => {
     }
   });
 
+  it('softens revision 9 away clouds only on untouched presets', () => {
+    const old = {
+      ...SKIES['Apricot sky'], cloudPalette: 'Apricot sky', cloudRev: 9, cloudHalfToneWidth: 0.28, cloudSkylight: 0.06,
+      cloudAwayDeep: '#1c2d57', cloudAwayShade: '#51659a', cloudAwayMid: '#c59dbe', cloudAwayLit: '#ffce96',
+    };
+    const saved = structuredClone(old);
+    upgradeLighting(saved);
+    expect(currentLook(saved)).toBe('Apricot sky');
+    expect(saved.cloudHalfToneWidth).toBeGreaterThan(old.cloudHalfToneWidth);
+    expect(saved.cloudSkylight).toBeGreaterThan(old.cloudSkylight);
+    for (const edit of [{ cloudAwayLit: '#efba83' }, { cloudSkylight: 0 }, { cloudHalfToneWidth: 0.2 },
+      { buildingAwayBounce: 0 }, { cloudRev: PALETTE_REV }]) {
+      const custom = structuredClone({ ...old, ...edit });
+      upgradeLighting(custom);
+      expect(custom).toEqual({ ...old, ...edit });
+    }
+  });
+
   it('upgrades the revision 8 palette once and keeps hand-painted shade and mist', () => {
     const old = {
       ...SKIES['First light'], cloudPalette: 'First light', cloudRev: 8, fov: 70,
       skyAnti: '#a3beef', buildingAwayShade: '#8784ae', buildingAwaySunlight: 0.94, cloudSkylight: 0.25,
+      cloudHalfToneWidth: 0.45,
       cloudAwayDeep: '#3c477b', cloudAwayShade: '#7185bd', cloudAwayMid: '#abb1d8',
       cloudAwayLit: '#ffd4b0', cloudAwayBounce: '#a7b7ed',
     };

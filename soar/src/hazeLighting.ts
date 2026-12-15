@@ -116,11 +116,37 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
     return mix(source, colour + lift, visible);
   }
 
-  vec3 mistOverSky(vec3 sky, vec3 ray) {
-    // The sky already includes the atmosphere. Only add the bank crossing.
+  // A single full bank crossing for open sky and every silhouette on this
+  // ray. Keep the disc out of the reference that lights the distant city.
+  vec4 skyMist(vec3 sky, vec3 ray) {
     vec2 mist = cloudHazePath(ccViewInv[3].xyz, ray, hazeFar);
-    if (mist.x < 1e-6) return sky;
-    vec3 source = bankTint(ray, hazeSide(ray)) * hazeLight(ray, hazeFar, mist.y / mist.x, 1.0);
-    return mix(source, sky, exp(-mist.x));
+    if (mist.x < 1e-6) return vec4(0.0);
+    float centre = mist.y / mist.x;
+    vec3 source = bankTint(ray, hazeSide(ray)) * hazeLight(ray, hazeFar, centre, 1.0);
+    // A grazing ray can run through kilometres of distant mist. Let its
+    // scattered light approach the horizon instead of drawing a dark stripe
+    // where the ray first meets the bank. Keep the local layer intact.
+    float farMist = smoothstep(800.0, 3400.0, centre) * (1.0 - smoothstep(0.12, 0.32, abs(ray.y)));
+    source = mix(source, sky, 0.95 * farMist * paintOn * paintDay);
+    return vec4(source, 1.0 - exp(-mist.x));
+  }
+
+  const float horizonStart = 1900.0;
+  // horizon.rgb is the sky through the complete mist column. Its alpha
+  // selects the band around eye level, independently of the surface depth.
+  vec3 horizonPaint(vec3 colour, vec4 horizon, float metres) {
+    float weight = horizon.a * smoothstep(horizonStart, 3100.0, metres);
+    if (weight <= 0.0) return colour;
+    float skyY = max(dot(horizon.rgb, hazeLuma), 1e-6);
+    float y = max(dot(colour, hazeLuma), 1e-6);
+    float ratio = y / skyY;
+    if (ratio <= 0.52) return colour;
+    // Roll off the entire lit surface, including warm air and reflections.
+    // This increasing curve approaches 91% of the sky without flattening
+    // all bright faces to the same value. Borrow hue at equal luminance.
+    float excess = ratio - 0.52;
+    float level = 0.52 + 0.39 * excess / (0.39 + excess);
+    vec3 tint = mix(colour / y, horizon.rgb / skyY, 0.75 * smoothstep(0.62, 1.9, ratio));
+    return mix(colour, tint * (skyY * level), weight);
   }
 `;

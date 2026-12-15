@@ -9,6 +9,7 @@
   import { Picture, createRenderer, EDGE_LAYER } from '../src/takram';
   import { City } from '../src/city';
   import { CLEAR, SKIES } from '../src/looks';
+  import { addCloudStop, newBounceGradient, newCloudGradient, removeCloudStop } from '../src/cloudGradient';
   import { SEA_BASE } from '../src/world';
   import { SEA_RELIEF } from '../src/puffs';
   import { BRUSHWORK } from '../src/brushstroke';
@@ -776,10 +777,10 @@
   {
     const preset = SKIES['Last embers'];
     picture.clouds.specular = 0;
-    function underside(degrees, side = 1) {
+    function underside(degrees, side = 1, x = 150) {
       sun.position.set(side, Math.tan(THREE.MathUtils.degToRad(degrees)), 0);
       const pixels = lowBank(preset.cloudColDeep, preset.cloudColShade, preset.cloudColMid, preset.cloudColLit);
-      return brightnessAt(pixels, 72, undefined, 150);
+      return brightnessAt(pixels, 72, undefined, x);
     }
     camera.position.set(2420, -300, 0);
     camera.rotation.set(Math.PI / 2, 0, 0);
@@ -789,9 +790,11 @@
     output.textContent += `low sun under cloud  ${reaches ? 'PASS' : 'FAIL'}  day, evening, low, opposite, horizon, below ${[noon, evening, low, back, sunset, set].map(Math.round)}\n`;
     camera.position.set(3500, 450, 120);
     camera.lookAt(3500, 1100, 0);
-    const late = underside(-1), dusk = underside(-4);
-    const lingers = late > dusk + 12 && late > set + 8 && gl.getError() === gl.NO_ERROR;
-    output.textContent += `last light on high bank  ${lingers ? 'PASS' : 'FAIL'}  after sunset and at dusk ${[late, dusk].map(Math.round)}\n`;
+    // The high bank's broad base stays sheltered. The exposed shoulder
+    // on the right still catches the last sliver of direct light.
+    const base = underside(-1), late = underside(-1, 1, 198), dusk = underside(-4, 1, 198);
+    const lingers = late > dusk + 12 && late > set + 8 && late > base + 12 && gl.getError() === gl.NO_ERROR;
+    output.textContent += `last light on high bank  ${lingers ? 'PASS' : 'FAIL'}  base, shoulder and dusk ${[base, late, dusk].map(Math.round)}\n`;
     lowBank(CLEAR.cloudColDeep, CLEAR.cloudColShade, CLEAR.cloudColMid, CLEAR.cloudColLit);
   }
   // Aim at the same patch from two sides. Only the view aligned with
@@ -1161,6 +1164,120 @@
     output.textContent += `${name} boundary paint  ${confined && adjusts ? 'PASS' : 'FAIL'}  interior changes ${levels.map(v => v.leaks).join('/')}/${Math.max(...strong.map(v => v.leaks))} of ${normal.flats}, edges at 0/50/100/200% ${levels.map(v => v.edge.toFixed(2)).join('/')}\n`;
     const ordered = values[0] < values[1] && gl.getError() === gl.NO_ERROR;
     output.textContent += `${name} cloud fold, shade and light  ${ordered ? 'PASS' : 'FAIL'}  ${values.map(v => v.toFixed(1))}\n`;
+    if (name === 'Apricot sky') {
+      // Keep the camera fixed. Each edit has to invalidate the cached paint.
+      texture(null);
+      // Turn the lit face towards the camera so both sides of the
+      // brightest transition are visible at this low sun angle.
+      sun.position.set(0, Math.sin(angle), Math.cos(angle));
+      picture.light(sun, sky, 20);
+      picture.clouds.setCloudLighting({ ...preset, cloudHighlightSoftness: 0 });
+      const sharp = bankFrame();
+      picture.clouds.setCloudLighting(preset);
+      const soft = bankFrame();
+      // A wider transition lifts the half-tone side and tempers the bright side.
+      let lighter = 0, darker = 0;
+      for (let i = 1; i < soft.length; i += 4) {
+        if (soft[i] > sharp[i] + 1) lighter++;
+        if (soft[i] < sharp[i] - 1) darker++;
+      }
+      sun.position.set(Math.cos(angle), Math.sin(angle), 0);
+      picture.light(sun, sky, 20);
+      const softHighlight = lighter > 20 && darker > 20 && differences(clean, bankFrame(), 0, 1) === 0;
+      output.textContent += `Apricot sky highlight softness  ${softHighlight ? 'PASS' : 'FAIL'}  lighter ${lighter}, darker ${darker}\n`;
+      const g = newCloudGradient(preset.cloudHighlightSoftness);
+      g.enabled = true;
+      const renderGradient = () => {
+        picture.clouds.setCloudLighting({ ...preset, cloudGradient: g });
+        picture.light(sun, sky, 20);
+        return bankFrame();
+      };
+      const noBrush = renderGradient();
+      picture.clouds.textureStrength = 1;
+      for (const b of g.blends) Object.assign(b, { texture: 'Smooth', softness: 0.24 });
+      const base = renderGradient();
+      const brushTests = g.blends.map((b, i) => {
+        Object.assign(b, { texture: ['Grain', 'Dabs', 'Streaks'][i], strength: 1.5 });
+        const marks = brushChange(renderGradient(), base, 6);
+        b.texture = 'Smooth';
+        return marks;
+      });
+      const confined = brushTests.every(t => !t.leaks && t.flats > 100 && t.edge > 0);
+      output.textContent += `gradient brushes  ${confined ? 'PASS' : 'FAIL'}  interior changes ${brushTests.map(t => t.leaks)}, edge ${brushTests.map(t => t.edge.toFixed(3))}\n`;
+      const blend = g.blends[1];
+      Object.assign(blend, { texture: 'Dabs', size: 0.25 });
+      const fineBand = renderGradient();
+      blend.size = 4;
+      const resizedBand = differences(renderGradient(), fineBand, 0, 1);
+      blend.strength = 0;
+      const mutedBand = differences(renderGradient(), base, 0, 1);
+      const varied = resizedBand > 20 && mutedBand === 0;
+      output.textContent += `gradient mark size  ${varied ? 'PASS' : 'FAIL'}  changed ${resizedBand}, muted ${mutedBand}\n`;
+      const added = addCloudStop(g, preset, 0.48);
+      g.stops[added].toward = '#b688ac';
+      const fiveStops = renderGradient();
+      const inserted = differences(fiveStops, base, 0, 2);
+      g.stops[added].at = 0.56;
+      const moved = differences(renderGradient(), fiveStops, 0, 2);
+      removeCloudStop(g, added);
+      const joined = differences(renderGradient(), base, 0, 1);
+      const split = inserted > 20 && moved > 20 && joined === 0;
+      output.textContent += `gradient stop  ${split ? 'PASS' : 'FAIL'}  added ${inserted}, moved ${moved}, removed ${joined}\n`;
+      blend.bleed = 1;
+      const spread = differences(renderGradient(), base, 0, 2);
+      blend.bleed = 0.12;
+      blend.softness = 1;
+      const softened = differences(renderGradient(), base, 0, 2);
+      blend.softness = 0.24;
+      const reset = differences(renderGradient(), base, 0, 1);
+      const adjusts = spread > 100 && softened > 100 && reset === 0 && gl.getError() === gl.NO_ERROR;
+      output.textContent += `gradient blend  ${adjusts ? 'PASS' : 'FAIL'}  bleed ${spread}, softness ${softened}, reset ${reset}\n`;
+      picture.clouds.textureStrength = 0;
+      const graded = [-1, 1].map(side => {
+        sun.position.set(side * Math.cos(angle), Math.sin(angle), 0);
+        return brightnessAt(renderGradient(), 92, undefined, 156);
+      });
+      g.enabled = false;
+      const restored = differences(renderGradient(), clean, 0, 1);
+      const working = graded[1] > graded[0] && restored === 0 && differences(noBrush, clean, 0, 2) > 100;
+      output.textContent += `gradient shade and light  ${working ? 'PASS' : 'FAIL'}  ${graded.map(v => v.toFixed(1))}, off ${restored}\n`;
+      // Bounce can be painted without activating the main cloud ramp.
+      const reflected = newBounceGradient();
+      reflected.enabled = true;
+      const renderBounce = () => {
+        picture.clouds.setCloudLighting({ ...preset, cloudGradient: g, cloudBounceGradient: reflected });
+        picture.light(sun, sky, 20);
+        return bankFrame();
+      };
+      for (const stop of reflected.stops) stop.toward = '#4085fe';
+      const cool = renderBounce();
+      for (const stop of reflected.stops) stop.toward = '#ff833f';
+      const warm = renderBounce();
+      const shift = y => brightnessAt(warm, y, [1, 0, -1]) - brightnessAt(cool, y, [1, 0, -1]);
+      const tinted = shift(28) > 3 && Math.abs(shift(132)) < 2;
+      output.textContent += `bounce gradient  ${tinted ? 'PASS' : 'FAIL'}  underside ${shift(28).toFixed(1)}, crest ${shift(132).toFixed(1)}\n`;
+      reflected.stops[0].toward = reflected.stops[1].toward = '#27438e';
+      const smooth = renderBounce();
+      reflected.blends[1].softness = 0.02;
+      const banded = renderBounce();
+      const changed = differences(smooth, banded, 0, 1);
+      picture.clouds.textureStrength = 1;
+      reflected.blends[1].texture = 'Smooth';
+      const flatBounce = renderBounce();
+      Object.assign(reflected.blends[1], { texture: 'Dabs', strength: 1.5 });
+      const paintedBounce = brushChange(renderBounce(), flatBounce, 6);
+      const confinedBounce = !paintedBounce.leaks && paintedBounce.flats > 100 && paintedBounce.edge > 0;
+      output.textContent += `bounce brush  ${confinedBounce ? 'PASS' : 'FAIL'}  interior changes ${paintedBounce.leaks}, edge ${paintedBounce.edge.toFixed(3)}\n`;
+      picture.clouds.textureStrength = 0;
+      g.enabled = true;
+      const both = differences(banded, renderBounce(), 0, 1);
+      reflected.enabled = false;
+      const mainRestored = differences(renderBounce(), base, 0, 1);
+      g.enabled = false;
+      const stockRestored = differences(renderBounce(), clean, 0, 1);
+      const independent = changed > 20 && both > 100 && !mainRestored && !stockRestored;
+      output.textContent += `separate bounce blend  ${independent ? 'PASS' : 'FAIL'}  softness ${changed}, both ${both}, reset ${mainRestored}/${stockRestored}\n`;
+    }
     if (name === 'Golden hour') {
       // The small test target cannot show a full-width stroke. Compare the
       // painted area at gameplay size with the two washes enabled separately.
@@ -1288,12 +1405,14 @@
     const near = patch(260, dark, 1) - patch(260, dark, 0);
     const full = patch(1700, dark, 0);
     const merged = patch(1700, light, 0);
+    const dissolved = patch(3300, light, 0);
     const farther = patch(1700, dark, 0, 3800);
     // Slide sideways into clear sky without changing the view direction.
     camera.position.x = -3000;
     const horizon = patch(1700, dark, 1);
     const fadeOK = Math.abs(near) < 1 && gaps[0] > 20 && gaps.every((v, i) => v >= 0 && (!i || v < gaps[i - 1] - 1))
-      && Math.abs(full - merged) < 1 && Math.abs(full - horizon) < 2 && full > farther + 8 && gl.getError() === gl.NO_ERROR;
+      && Math.abs(full - merged) < 1 && Math.abs(full - horizon) < 2 && Math.abs(dissolved - horizon) < 2
+      && full > farther + 8 && gl.getError() === gl.NO_ERROR;
     output.textContent += `cloud shadow convergence  ${fadeOK ? 'PASS' : 'FAIL'}  gaps at 260, 920, 1700, 3300 m ${gaps.map(v => v.toFixed(1))}, near change ${near.toFixed(1)}, full fade, sky and longer reach ${[full, merged, horizon, farther].map(Math.round)}\n`;
   }
   // Hold the camera and material still. Remove the disc, halo and direct
@@ -1398,6 +1517,43 @@
     const ok = Math.abs(toward) < 1 && Math.abs(shade - ramp[0]) < 1 && ramp[3] > unlit + 1
       && ramp[3] < original && ramp.every((v, i) => !i || v >= ramp[i - 1]);
     output.textContent += `skyline away light and ordering  ${ok ? 'PASS' : 'FAIL'}  toward change, steps, no beam, original ${[toward, ...ramp, unlit, original].map(v => v.toFixed(1))}\n`;
+    // Same rooftop sightline, with and without a distant silhouette.
+    // Measure the graded image including the complete mist crossing.
+    const eye = camera.position.clone();
+    camera.position.y = 615;
+    camera.rotation.set(-0.035, 0, 0);
+    picture.playerAt(...camera.position.toArray(), false);
+    for (const [name, preset] of Object.entries(SKIES)) {
+      picture.clouds.setCloudLighting(preset);
+      picture.setLightAndShade(preset);
+      picture.setLightColours(preset);
+      picture.painted.setColours({ ...preset, sunSize: 0 });
+      picture.exposureSettings.compensation = preset.exposureComp;
+      picture.tone.punch = preset.punch;
+      picture.tone.setGrade(preset.gradeBright, preset.gradeContrast, preset.gradeSat, preset.gradeTint, preset.gradeTintAmount);
+      picture.clouds.haze.setHeight(preset);
+      picture.setHazeProfile(preset.hazeProfile);
+      picture.setCloudHaze(preset);
+      picture.clouds.setShadowHaze(preset.hazeShadows);
+      const up = THREE.MathUtils.degToRad(preset.sunHeight);
+      const readings = [-1, 0, 1].map(z => {
+        sun.position.set(z === 0 ? Math.cos(up) : 0, Math.sin(up), z * Math.cos(up));
+        picture.light(sun, sky, 20);
+        function at(coverage, bank, light) {
+          data.set([6400, light, bank, coverage]);
+          test.needsUpdate = true;
+          return brightnessAt(bankFrame(), 72);
+        }
+        const skyValue = at(0, 0, 0);
+        return [0, 1].map(bank => [skyValue, at(1, bank, 1.1), at(1, bank, 0.05)]);
+      }).flat();
+      const ordered = readings.every(([sky, lit, dark]) => sky > lit && lit >= dark);
+      output.textContent += `${name} horizon above distant towers and clouds  ${ordered ? 'PASS' : 'FAIL'}  sky/light/shade ${readings.map(set => set.map(v => v.toFixed(1)).join('/')).join(' ')}\n`;
+    }
+    camera.position.copy(eye);
+    picture.playerAt(...eye.toArray(), false);
+    picture.setCloudHaze({ ...CLEAR, cloudHazeOn: false });
+    picture.setHazeProfile(null);
     ridge.value = texture;
     tone.value = colour;
     test.dispose();

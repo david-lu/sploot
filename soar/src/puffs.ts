@@ -68,7 +68,7 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
     };
 
     const folds = (
-      p: Puff, count: number, kind: 'shoulder' | 'fine' | 'skirt' | 'flank' = 'shoulder',
+      p: Puff, count: number, kind: 'shoulder' | 'fine' | 'flank' = 'shoulder',
       start = rnd() * Math.PI * 2, pick = range,
     ) => {
       const fine = kind !== 'shoulder', flank = kind === 'flank';
@@ -83,12 +83,10 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
         // fringe of little sunlit lobes around each broad shoulder.
         const reach = flank ? pick(0.81, 0.94) : fine ? pick(0.89, 0.99) : pick(0.79, 0.95);
         const k = fine ? pick(0.22, 0.46) : pick(0.26, 0.49);
-        // Tuck the deeper curls into their roll to leave air under the cap.
-        const lift = kind === 'skirt' ? -Math.abs(up) * (1 - 0.65 * k) : up;
         const rx = k * p.rx, ry = k * Math.min(p.ry, Math.max(p.rx, p.rz)), rz = k * p.rz;
         const q = add({
           x: p.x + dx * side * reach * p.rx,
-          y: p.y + lift * reach * p.ry,
+          y: p.y + up * reach * p.ry,
           z: p.z + dz * side * reach * p.rz,
           rx, ry: flank ? 0.60 * rx + 0.35 * ry : ry, rz,
         });
@@ -97,8 +95,30 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
       }
     };
 
+    // Along the lower edge, sweep a thin fold out of the parent and
+    // taper it towards the wind. Keep the tip overlapping its root.
+    const skirt = (p: Puff, direction: number) => {
+      const t = direction + range(-0.38, 0.38);
+      const x = Math.cos(t), z = Math.sin(t);
+      const r = p.rx * range(0.33, 0.56);
+      const depth = Math.min(r * 0.44, p.ry * range(0.31, 0.42));
+      const q = add({
+        x: p.x + x * 0.56 * p.rx, z: p.z + z * 0.56 * p.rz,
+        y: p.y - range(0.69, 0.82) * p.ry,
+        rx: r, rz: r, ry: depth,
+      });
+      const arc = t + (x * dz > z * dx ? 1 : -1) * range(0.54, 2.1);
+      const tip = r * range(0.52, 0.77);
+      add({
+        x: q.x + r * (0.73 * Math.cos(arc) + 0.23 * dx),
+        z: q.z + r * (0.73 * Math.sin(arc) + 0.23 * dz),
+        y: q.y + depth * range(-0.32, 0.23),
+        rx: tip, rz: tip, ry: depth * range(0.56, 0.9),
+      });
+    };
+
     // Keep the core tucked inside the lower billows, even at their thin ends.
-    mass(0, sea ? 0.14 : 0.19, 0, 0.8, 0.22, 0.76);
+    mass(0, 0.14, 0, 0.8, sea ? 0.22 : 0.24, 0.76);
     if (sea && h < long * 0.68) {
       // In the troughs, sweep a low crest across the bank. Offset the
       // overlapping rolls sideways as they taper off into the next bank.
@@ -120,23 +140,23 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
       const reach = sea ? 1 : range(0.64, 1.05);
       const p = mass(reach * 0.68 * Math.cos(t), range(0.09, 0.2), reach * 0.64 * Math.sin(t),
         range(0.24, 0.39), range(0.11, 0.22), range(0.22, 0.42));
-      const drop = range(0.01, 0.53) * relief;
+      const drop = range(0.01, 0.23) * relief;
       if (sea) continue;
       // Keep the rim anchored in the core as its lower edge rolls down.
       p.y = Math.max(floor + 0.08 * h, p.y - drop * h * 0.5);
       p.ry += drop * h * 0.5;
       const turn = rnd() * Math.PI * 2;
-      folds(p, 2, 'skirt', turn);
+      skirt(p, Math.atan2(p.z - cz, p.x - cx));
 
-      // Stagger two rows of rolls beneath the core. Vary the drop separately
-      // from the width so the troughs cross the middle at different angles.
-      const u = (i % 4 - 1.5) * 0.31 + range(-0.1, 0.1);
+      // One low shelf beneath the rising head breaks up into a shallower
+      // trailing edge. Overlap the centres along the bend of the bank.
+      const u = (i % 4 - 1.5) * 0.29 + range(-0.09, 0.09);
       const v = (i < 4 ? -1 : 1) * range(0.04, 0.39);
       const width = range(0.23, 0.39);
-      const hang = relief * range(0.23, 1) * (1 - 0.5 * u);
-      const mid = Math.max(0.01, 0.14 - 0.5 * hang);
-      const roll = mass(u, mid, v, width, mid + hang, 1.16 * width);
-      folds(roll, 2, 'skirt', turn + Math.PI);
+      const hang = relief * range(0.66, 0.96) * Math.max(0.12, 0.60 - u + 0.32 * v);
+      const mid = 0.14 - 0.5 * hang;
+      const roll = mass(u, mid, v, width * 1.08, mid + hang, 1.16 * width);
+      skirt(roll, turn);
     }
 
     // A second, lower shoulder can spill out to either side of the crown.

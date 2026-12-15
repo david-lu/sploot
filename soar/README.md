@@ -205,6 +205,27 @@ Use **Clouds → Texture size** for finer marks at 25% or broader marks at up to
 Each preset starts at 100%. The size changes the spacing and scale of the brushwork
 along colour boundaries. The transition width and texture strength stay the same.
 
+**Cloud gradient** lets you paint each transition separately. The top strip faces
+the sun and the bottom strip faces away. Both run from deep shadow to light.
+Click either strip to add a stop, up to eight. Drag an interior handle or use the
+arrow keys to move it. **Remove** or Delete joins its neighbours. The two ends stay fixed.
+
+Pick a colour for either direction. The four original stops follow the preset and
+sun height until painted. Use the curved arrow beside a colour to relink it.
+The renderer limits shadow brightness if a darker stop would outshine a lighter one.
+The strips show the paint before bounce, skylight, mist and grading.
+
+The line under the strips marks the active blend. Use the arrows beside **Blend**
+to step between pairs. **Softness** ranges from a sharp step to a continuous gradient.
+**Bleed** spreads the lighter paint into the darker band. Each pair can be smooth or
+use dabs, streaks or grain with its own amount and mark size. The overall cloud
+texture controls still scale all the brushes. In gradient mode these blends replace
+the preset's shadow steps and internal strokes. The silhouette keeps its own wash.
+
+Editing turns on **Use cloud gradient**. Turn it off or pick another preset to see
+the original shading. Turn it back on to reuse your edits. The browser saves one
+gradient across looks. **Reset cloud gradient** clears it and restores preset shading.
+
 Turn **Clouds → Watercolour** on or off to compare the wash without losing your settings.
 **Wash variation** leaves stretches of the original outline between soft washes and
 distinct dapples. The patches stay on the cloud as you fly. **Edge wash** controls

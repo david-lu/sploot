@@ -28,6 +28,8 @@ import { Sky } from './sky';
 import { SunGlare } from './glare';
 import { Panel } from './panel';
 import { HAZE_BETA, validHazeProfile, type HazeProfile } from './haze';
+import { validCloudGradient, type CloudGradient } from './cloudGradient';
+import { cloudGradientPanel } from './cloudGradientPanel';
 import { CLOUD_HAZE_KNOBS, hazePanel } from './hazePanel';
 import { BRUSHWORK } from './brushstroke';
 import { applyLook, CLEAR, currentLook, HOUR_KEYS, type Look, PALETTE_REV, setSunHeight, SKIES, skyLook, upgradeLighting } from './looks';
@@ -698,10 +700,13 @@ function steerAxes(): [Vec3, Vec3] {
 // The options, in the panel at the right (panel.ts). Kept between visits where the browser lets it.
 /** Settings carried over from saves made before the current renderer. */
 const KEPT_ACROSS = new Set(['sick', 'steerWithCamera', 'help', 'anim', 'hud', 'fps', 'detail', 'draw', 'fov', 'sharp', 'shadows', 'shadowReach', 'sound', 'volume', 'shake', 'arrows', 'wispDraw']);
+const DEFAULT_LOOK = 'Apricot sky';
 const options = (() => {
   const o = {
-    ...structuredClone(CLEAR), cloudPalette: 'Clear day', cloudRev: PALETTE_REV, shadowRev: 1, edgeRev: 1, skyRev: 2, buildingRev: 2, air: 12,
+    ...structuredClone(SKIES[DEFAULT_LOOK]), cloudPalette: DEFAULT_LOOK, cloudRev: PALETTE_REV, shadowRev: 1, edgeRev: 1, skyRev: 2, buildingRev: 2, air: 12,
     customHaze: null as HazeProfile | null,
+    cloudGradient: null as CloudGradient | null,
+    cloudBounceGradient: null as CloudGradient | null,
     sick: false, steerWithCamera: true, help: true, anim: false, hud: true, fps: false, where: false,
     fov: 62, sound: true, volume: 0.8, shake: true,
   };
@@ -729,6 +734,8 @@ const options = (() => {
     Object.assign(o, saved);
     if (!validHazeProfile(o.hazeProfile)) o.hazeProfile = null;
     if (!validHazeProfile(o.customHaze)) o.customHaze = null;
+    if (!validCloudGradient(o.cloudGradient)) o.cloudGradient = null;
+    if (!validCloudGradient(o.cloudBounceGradient)) o.cloudBounceGradient = null;
     // (The shade lighter than it was kept: once, over what was saved before.)
     if (saved.skyRev !== 2) { if (saved.skyFill === undefined || saved.skyFill === 2.2) o.skyFill = 3.2; o.skyRev = 2; }
     // (The buildings paler and less coloured than they were kept: once, over what was saved before.)
@@ -803,6 +810,7 @@ const skyBlendControls: HTMLInputElement[] = [];
 const watercolourControls: HTMLInputElement[] = [];
 let cloudSpecularSlider: HTMLInputElement;
 let syncLightPanel: () => void;
+let syncCloudGradient: () => void;
 let syncWallPanel: () => void;
 const inspectWalls = { mask: false, gray: false };
 /** The options as they stand, put to work (and kept). */
@@ -884,6 +892,7 @@ function applyOptions() {
   );
   picture.clouds.strokes = options.cloudStrokes; picture.clouds.strokeSoft = options.cloudStrokeSoft; picture.clouds.bands = options.cloudBands;
   picture.clouds.setCloudLighting(options);
+  syncCloudGradient();
   picture.clouds.setLitNoise(options.cloudLitNoise);
   picture.clouds.setPuffBlend(options.cloudBlend);
   picture.clouds.setBillows(options.cloudBillows);
@@ -1093,6 +1102,7 @@ let mouseLook: HTMLInputElement;
   buildingLightPanel(panel, options, applyOptions);
   const showHaze = hazePanel(panel, options, applyOptions);
   cloudLightPanel(panel, options, applyOptions);
+  syncCloudGradient = cloudGradientPanel(panel, options, applyOptions);
   const clouds = panel.section('Clouds');
   panel.slider(clouds, {
     label: SKY_KNOBS.cloudTextureStrength, value: options.cloudTextureStrength,

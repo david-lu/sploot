@@ -1,4 +1,5 @@
 import { HAZE_HEIGHT, presetHaze as haze, validHazeProfile, type HazeProfile } from './haze';
+import type { GradientSettings } from './cloudGradient';
 import { CLOUD_HAZE } from './cloudHaze';
 import { AWAY_KEYS, CLOUD_LIGHT_DEFAULTS, HOUR_KEYS as ORIGINAL_KEYS, awayColoursAt, awayPigments,
   cloudColoursAt, hourColours, pigments, skyColoursAt } from './lookColours';
@@ -35,6 +36,7 @@ const BASE = {
   cloudSpecularOn: false, cloudSpecular: 0.22,
   cloudLine: true, cloudOutlineWidth: 1.6, cloudOutlineByDist: 0.7, cloudLineDark: 0, cloudOutlineGrain: 0.35,
   cloudBrush: true, cloudBrushAmount: 0.35, cloudBrushSoft: 1.45,
+  cloudHighlightSoftness: CLOUD_LIGHT_DEFAULTS.cloudHighlightSoftness,
   cloudAO: true, cloudAOAmount: 0.55, cloudBounce: true, cloudBounceAmount: 0.9, cloudBounceTexture: 0,
 };
 
@@ -65,9 +67,9 @@ export const CLEAR = {
   cloudHazeHeight: 280, cloudHazeFalloff: 0.65, cloudHazeNear: 75, cloudHazeFar: 760,
   cloudHazeNearStrength: 0.06, cloudHazeFarStrength: 0.46, cloudHazeTint: '#b8dff8', cloudHazeTintAmount: 0.48,
   brushwork: 0.75, cloudDensity: 1.05, cloudBounceAmount: 0.95,
-  directionalClouds: 0.83, cloudHalfToneWidth: 0.31, cloudSkylight: 0.14, cloudShadowSoftness: 0.3,
+  directionalClouds: 0.83, cloudHalfToneWidth: 0.56, cloudSkylight: 0.29, cloudShadowSoftness: 0.3,
   distantCloudContrast: 0.66, cloudFadeDistance: 2850,
-  ...awayPigments('#617eb0', '#97bade', '#c8e2f6', '#fff7dc', '#81b1d6'),
+  ...awayPigments('#829dc4', '#aecbe7', '#cce3f4', '#f2efdf', '#81b1d6'),
   ...pigments('#89a9d1', '#bdd8f1', '#e8f1fa', '#fffcef', '#9bdbfc'),
 };
 export type Look = typeof CLEAR;
@@ -96,9 +98,9 @@ export const SKIES: Record<string, Look> = {
     cloudHazeNearStrength: 0.1, cloudHazeFarStrength: 0.58, cloudHazeTint: '#a9b5ed', cloudHazeTintAmount: 0.77,
     edgeSketch: 0.8, brushwork: 0.55, cloudDensity: 0.9, cloudBillows: 0.9, cloudEdgeSoft: 0.65,
     cloudOutlineWidth: 1.35, cloudBrushAmount: 0.3, cloudBrushSoft: 1.65, cloudAOAmount: 0.5, cloudBounceAmount: 0.82,
-    directionalClouds: 0.94, cloudHalfToneWidth: 0.45, cloudSkylight: 0.18, cloudShadowSoftness: 0.44,
+    directionalClouds: 0.94, cloudHalfToneWidth: 0.5, cloudSkylight: 0.21, cloudShadowSoftness: 0.44,
     distantCloudContrast: 0.58, cloudFadeDistance: 2350,
-    ...awayPigments('#343962', '#6978aa', '#a9a8d1', '#ffd5bd', '#8e8ac0'),
+    ...awayPigments('#3f436e', '#7380b0', '#a7a8cd', '#f3cbba', '#8e8ac0'),
     ...pigments('#4b568d', '#8596cd', '#c9b8dc', '#ffe3bb', '#ffbb9e'),
   },
   // Deepest layer. Keep air at arm's length transparent and let the
@@ -124,9 +126,9 @@ export const SKIES: Record<string, Look> = {
     edgeSketch: 0.6, edgeReach: 190, punch: 0.95, ao: 0.7, paintFilter: 1.5, brushwork: 0.4,
     cloudDensity: 0.86, cloudBillows: 0.75, cloudOutlineWidth: 1.2, cloudEdgeSoft: 0.8,
     cloudBrushAmount: 0.2, cloudBrushSoft: 1.9, cloudAOAmount: 0.35, cloudBounceAmount: 0.83,
-    directionalClouds: 0.7, cloudHalfToneWidth: 0.43, cloudSkylight: 0.17, cloudShadowSoftness: 0.55,
+    directionalClouds: 0.7, cloudHalfToneWidth: 0.51, cloudSkylight: 0.22, cloudShadowSoftness: 0.55,
     distantCloudContrast: 0.47, cloudFadeDistance: 1620,
-    ...awayPigments('#577687', '#8fb1b8', '#bdd6d6', '#fff1cf', '#97c2c6'),
+    ...awayPigments('#648393', '#9ab8be', '#c0d5d6', '#eee7ce', '#97c2c6'),
     ...pigments('#67859c', '#9bbfc5', '#dde9db', '#fff1cd', '#ffe5b8'),
   },
   // Keep the deck shallow and the upper air clear through several ridges.
@@ -150,9 +152,9 @@ export const SKIES: Record<string, Look> = {
     cloudHazeNearStrength: 0.02, cloudHazeFarStrength: 0.38, cloudHazeTint: '#80d7f7', cloudHazeTintAmount: 0.68,
     edgeSketch: 1.12, edgeReach: 360, brushwork: 0.78, cloudDensity: 1.18, cloudBillows: 1.15,
     cloudOutlineWidth: 1.85, cloudEdgeSoft: 0.35, cloudBrushSoft: 1.15, cloudAOAmount: 0.63,
-    directionalClouds: 0.87, cloudHalfToneWidth: 0.24, cloudSkylight: 0.09, cloudShadowSoftness: 0.24,
+    directionalClouds: 0.87, cloudHalfToneWidth: 0.66, cloudSkylight: 0.35, cloudShadowSoftness: 0.24,
     distantCloudContrast: 0.71, cloudFadeDistance: 3450,
-    ...awayPigments('#4568a2', '#749fd3', '#bad9f4', '#fff7dc', '#78b3e4'),
+    ...awayPigments('#7599c3', '#a1c1e3', '#c2dcef', '#e7eff0', '#78b3e4'),
     ...pigments('#5a88bf', '#9bc6ed', '#d8f0fc', '#fffef1', '#83dbf6'),
   },
   // The shafts of warm light sit between dark, rain-coloured banks.
@@ -177,9 +179,9 @@ export const SKIES: Record<string, Look> = {
     edgeSketch: 1.28, edgeReach: 380, ao: 1.2, aoRadius: 3, paintFilter: 1.5, brushwork: 0.8,
     cloudDensity: 1.7, cloudBillows: 1.22, cloudOutlineWidth: 2, cloudLineDark: 0.06,
     cloudBrushAmount: 0.45, cloudBrushSoft: 1.15, cloudAOAmount: 0.76, cloudBounceAmount: 0.75,
-    directionalClouds: 0.94, cloudHalfToneWidth: 0.27, cloudSkylight: 0.16, cloudShadowSoftness: 0.31,
+    directionalClouds: 0.94, cloudHalfToneWidth: 0.41, cloudSkylight: 0.21, cloudShadowSoftness: 0.31,
     distantCloudContrast: 0.64, cloudFadeDistance: 2150,
-    ...awayPigments('#182b48', '#425e7c', '#8296a2', '#ffd994', '#628eb6'),
+    ...awayPigments('#203656', '#4c6682', '#8595a1', '#f2ba7b', '#628eb6'),
     ...pigments('#223458', '#597990', '#98b4b7', '#ffe49c', '#62b3d1'),
   },
   // Let the blue-violet sky fill the shaded concrete. A passing cloud
@@ -205,9 +207,9 @@ export const SKIES: Record<string, Look> = {
     washStrength: 0.78, edgeSketch: 0.9, edgeReach: 360, ao: 0.86, aoRadius: 2.5, brushwork: 0.39, cloudDensity: 1.25, distantWisps: 0.08,
     cloudBillows: 0.92, cloudEdgeSoft: 0.23, cloudOutlineWidth: 1.3, cloudBrushAmount: 0.13, cloudBrushSoft: 1.6,
     cloudBounceAmount: 0.29, cloudAOAmount: 0.68,
-    directionalClouds: 1, cloudHalfToneWidth: 0.27, cloudSkylight: 0.11, cloudShadowSoftness: 0.34,
+    directionalClouds: 1, cloudHalfToneWidth: 0.41, cloudSkylight: 0.17, cloudShadowSoftness: 0.34,
     distantCloudContrast: 0.66, cloudFadeDistance: 2440,
-    ...awayPigments('#31416b', '#697bad', '#c8addb', '#ffe0b1', '#aab8f7'),
+    ...awayPigments('#41527b', '#7587b7', '#bba9ce', '#f7d4ae', '#aab8f7'),
     ...pigments('#263965', '#5c78aa', '#f4bf91', '#ffe3a4', '#ffda97'),
   },
   // The last orange light only grazes the crests. Keep violet depth
@@ -233,9 +235,9 @@ export const SKIES: Record<string, Look> = {
     cloudHazeNearStrength: 0.11, cloudHazeFarStrength: 0.64, cloudHazeTint: '#805c74', cloudHazeTintAmount: 0.78,
     edgeSketch: 1.05, edgeReach: 320, brushwork: 0.68, cloudDensity: 1.3, cloudBillows: 1.1,
     cloudOutlineWidth: 1.8, cloudBrushAmount: 0.4, cloudBrushSoft: 1.25, cloudAOAmount: 0.68, cloudBounceAmount: 0.75,
-    directionalClouds: 0.96, cloudHalfToneWidth: 0.48, cloudSkylight: 0.14, cloudShadowSoftness: 0.53,
+    directionalClouds: 0.96, cloudHalfToneWidth: 0.53, cloudSkylight: 0.16, cloudShadowSoftness: 0.53,
     distantCloudContrast: 0.52, cloudFadeDistance: 2050,
-    ...awayPigments('#28234b', '#54487c', '#9876a0', '#ff946c', '#79689f'),
+    ...awayPigments('#2e2a51', '#5b4e7f', '#91749d', '#ec8e70', '#79689f'),
     ...pigments('#353054', '#615179', '#c77762', '#ffbc5b', '#ff9567'),
   },
   // Below the horizon only directional skylight separates adjacent faces.
@@ -288,9 +290,9 @@ export const SKIES: Record<string, Look> = {
     edgeSketch: 1.15, edgeReach: 340, washWidth: 0.7, washStrength: 1, brushwork: 0.85, paintFilter: 1.5,
     cloudDensity: 1.14, cloudBlend: 0.74, cloudBillows: 1.1,
     cloudOutlineWidth: 1.4, cloudEdgeSoft: 0.3, cloudBrushSoft: 1.1, cloudAOAmount: 0.58,
-    directionalClouds: 0.81, cloudHalfToneWidth: 0.26, cloudSkylight: 0.15, cloudShadowSoftness: 0.33,
+    directionalClouds: 0.81, cloudHalfToneWidth: 0.47, cloudSkylight: 0.26, cloudShadowSoftness: 0.33,
     distantCloudContrast: 0.66, cloudFadeDistance: 2420,
-    ...awayPigments('#406384', '#76aab9', '#c1dcdb', '#fff0bb', '#82b9cb'),
+    ...awayPigments('#5c839a', '#91bcc6', '#c3dfdc', '#f4edc2', '#82b9cb'),
     ...pigments('#547f9f', '#9ccddb', '#e0f0df', '#fffcd6', '#a4ebd6'),
   },
   // Keep apricot on the exposed edges. Let the last haze stop take the
@@ -315,10 +317,11 @@ export const SKIES: Record<string, Look> = {
     cloudHazeNearStrength: 0.05, cloudHazeFarStrength: 0.49, cloudHazeTint: '#efb593', cloudHazeTintAmount: 0.7,
     brushwork: 0.8, washWidth: 0.8, cloudDensity: 1.15, distantWisps: 0.08,
     cloudBillows: 0.92, cloudEdgeSoft: 0.35, cloudBrushAmount: 0.17, cloudBrushSoft: 1.15,
+    cloudHighlightSoftness: 0.74,
     cloudAOAmount: 0.72, cloudBounceAmount: 0.56,
-    directionalClouds: 1, cloudHalfToneWidth: 0.28, cloudSkylight: 0.06, cloudShadowSoftness: 0.32,
+    directionalClouds: 1, cloudHalfToneWidth: 0.44, cloudSkylight: 0.17, cloudShadowSoftness: 0.32,
     distantCloudContrast: 0.64, cloudFadeDistance: 2360,
-    ...awayPigments('#1c2d57', '#51659a', '#c59dbe', '#ffce96', '#75638c'),
+    ...awayPigments('#334475', '#6579a5', '#bb9dbb', '#f0bd94', '#75638c'),
     ...pigments('#645082', '#9786b1', '#feb998', '#fff1b1', '#ffc079'),
   },
 };
@@ -353,7 +356,7 @@ export function setSunHeight(look: Pick<Look, 'sunHeight' | typeof ORIGINAL_KEYS
   look.sunHeight = height;
 }
 
-export const PALETTE_REV = 9;
+export const PALETTE_REV = 10;
 const replacements: Record<string, string> = {
   'Sunset fire': 'Last embers', 'Violet dusk': 'Blue hour', Dreamscape: 'First light', 'Emerald world': 'High summer',
 };
@@ -419,6 +422,21 @@ const lightingV7: Record<string, Partial<Look>> = {
 };
 
 // Only replace the former colours when every setting matches the old preset.
+const cloudsV9 = (cloudHalfToneWidth: number, cloudSkylight: number, cloudAwayDeep: string,
+  cloudAwayShade: string, cloudAwayMid: string, cloudAwayLit: string) =>
+  ({ cloudHalfToneWidth, cloudSkylight, cloudAwayDeep, cloudAwayShade, cloudAwayMid, cloudAwayLit });
+const lightingV9: Record<string, Partial<Look>> = {
+  'Clear day': cloudsV9(0.31, 0.14, '#617eb0', '#97bade', '#c8e2f6', '#fff7dc'),
+  'First light': cloudsV9(0.45, 0.18, '#343962', '#6978aa', '#a9a8d1', '#ffd5bd'),
+  'Morning mist': cloudsV9(0.43, 0.17, '#577687', '#8fb1b8', '#bdd6d6', '#fff1cf'),
+  'High summer': cloudsV9(0.24, 0.09, '#4568a2', '#749fd3', '#bad9f4', '#fff7dc'),
+  'Storm light': cloudsV9(0.27, 0.16, '#182b48', '#425e7c', '#8296a2', '#ffd994'),
+  'Golden hour': cloudsV9(0.27, 0.11, '#31416b', '#697bad', '#c8addb', '#ffe0b1'),
+  'Last embers': cloudsV9(0.48, 0.14, '#28234b', '#54487c', '#9876a0', '#ff946c'),
+  'Wind garden': cloudsV9(0.26, 0.15, '#406384', '#76aab9', '#c1dcdb', '#fff0bb'),
+  'Apricot sky': cloudsV9(0.28, 0.06, '#1c2d57', '#51659a', '#c59dbe', '#ffce96'),
+};
+
 const lightingV8: Record<string, Partial<Look>> = {
   'Clear day': {
     buildingAwayLit: '#fff4e1', buildingAwayShade: '#849bc1', buildingAwaySunlight: 1, cloudSkylight: 0.18,
@@ -529,14 +547,14 @@ export function upgradeLighting(saved: Record<string, unknown>) {
   const name = typeof saved.cloudPalette === 'string' ? saved.cloudPalette : '';
   const before7 = saved.cloudRev === 6 || saved.cloudRev === 5 || saved.cloudRev === 4;
   const before8 = saved.cloudRev === 7 || before7;
-  const current = saved.cloudRev === PALETTE_REV || saved.cloudRev === 8 || before8;
+  const current = saved.cloudRev === PALETTE_REV || saved.cloudRev === 9 || saved.cloudRev === 8 || before8;
   const missingBounce = saved.buildingBounce == null;
   // The cloud and building controls arrived during revision 8. Compare
   // only the fields that existed when this preset was saved, before we
   // backfill the missing ones from the current palette.
   const previousV8 = saved.cloudRev === 8 && Object.hasOwn(lightingV8, name)
     ? Object.fromEntries(Object.entries({
-      ...lightingV8[name],
+      ...lightingV9[name], ...lightingV8[name],
       ...(name === 'Golden hour' && saved.directionalBuildings == null && goldenBeforeBuildings),
     }).filter(([key]) => saved[key] != null)) : null;
   const looks = current ? SKIES : v3.SKIES;
@@ -584,7 +602,8 @@ export function upgradeLighting(saved: Record<string, unknown>) {
         : (k === 'distantSunlight' && missingDistantSun) || (k === 'gardens' && bareRoof)
           || (k === 'paintFilter' && oldFilter) || saved[k] === v);
     if (current) {
-      if (previousV8 && matches({ ...SKIES[name], ...previousV8 })) {
+      const previousPalette = saved.cloudRev === 9 ? lightingV9[name] : previousV8;
+      if (previousPalette && matches({ ...SKIES[name], ...previousPalette })) {
         Object.assign(saved, structuredClone(SKIES[name]));
         return;
       }
@@ -677,7 +696,7 @@ export function upgradeLighting(saved: Record<string, unknown>) {
   if (profile) saved.customHaze = profile;
 }
 
-type Settings = Look & { cloudPalette: string; customHaze: HazeProfile | null };
+type Settings = Look & GradientSettings & { cloudPalette: string; customHaze: HazeProfile | null };
 
 function sameHaze(a: HazeProfile | null, b: HazeProfile | null) {
   if (!a || !b) return a === b;
@@ -688,7 +707,8 @@ function sameHaze(a: HazeProfile | null, b: HazeProfile | null) {
   });
 }
 
-export function currentLook(options: Look) {
+export function currentLook(options: Look & GradientSettings) {
+  if (options.cloudGradient?.enabled || options.cloudBounceGradient?.enabled) return '';
   const profile = options.hazeProfile?.enabled ? options.hazeProfile : null;
   return Object.keys(SKIES).find(name => {
     const preset = SKIES[name];
@@ -699,6 +719,8 @@ export function currentLook(options: Look) {
 
 export function applyLook(options: Settings, name: string) {
   if (!Object.hasOwn(SKIES, name)) return;
+  if (options.cloudGradient) options.cloudGradient.enabled = false;
+  if (options.cloudBounceGradient) options.cloudBounceGradient.enabled = false;
   const last = options.hazeProfile;
   if (last && !Object.values(SKIES).some(preset => sameHaze(last, preset.hazeProfile))) {
     options.customHaze = last;

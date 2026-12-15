@@ -674,6 +674,7 @@ export class Picture {
     const lifted = (v: number[], n: number) => (n < 2 ? v.map((x, i) => x + (mid[i] - x) * lift) : v);
     k.ramp.forEach((v, n) => (this.clouds.customColours ? solve(PAL.copy(this.clouds.custom[n]), t.ramp[n]) : at(lifted(v, n), t.ramp[n])));
     this.clouds.awayColours.forEach((c, i) => solve(c, this.clouds.awayRamp[i]));
+    this.clouds.bandPalette.solve(solve);
     // The palette already follows the hour and the tone curve. Share its
     // shadow chromaticity at unit luminance, including hand-edited colours.
     const shadowTint = (ramp: THREE.Color[], out: THREE.Vector4, strength: number) => {

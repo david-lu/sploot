@@ -9,10 +9,16 @@ export const CLOUD_DIRECTION_GLSL = /* glsl */ `
 export const CLOUD_LIGHTING_GLSL = /* glsl */ `
   ${CLOUD_DIRECTION_GLSL}
   uniform vec3 toonRamp[4], awayRamp[5];
-  uniform float directionalClouds, cloudHalfToneWidth, cloudSkylight;
+  uniform float directionalClouds, cloudHalfToneWidth, cloudHighlightSoftness, cloudSkylight;
 
   vec3 cloudStop(int index, float away) {
     return mix(toonRamp[index], awayRamp[index], directionalClouds * away);
+  }
+  // Widen the last blend around its centre. Distant banks already have
+  // a broader transition, so they need less extra feathering.
+  float cloudHighlight(float low, float high, float light) {
+    float spread = 0.5 * max(0.56 - (high - low), 0.0) * cloudHighlightSoftness;
+    return smoothstep(low - spread, high + spread, light);
   }
   // Let the open shoulders see the opposite sky. Never subtract light
   // from an already bright fold. The direct beam is added separately.
@@ -34,9 +40,17 @@ export const CLOUD_DISTANCE_GLSL = /* glsl */ `
     float nearContrast = 1.0 - loss * smoothstep(0.15, 1.0, t);
     return nearContrast * (1.0 - loss * smoothstep(1.0, 2.5, t));
   }
-  vec3 cloudInAir(vec3 colour, vec3 ray, float metres, vec3 sky, float shade) {
+  // At zero contrast the user has already dissolved the cloud. Rolling
+  // its value below the sky again would bring back a solid silhouette.
+  vec3 cloudAtHorizon(vec3 paint, vec4 horizon, float metres, float contrast) {
+    vec3 limited = horizonPaint(paint, horizon, metres);
+    float dissolved = horizon.a * (1.0 - smoothstep(0.0, 0.12, contrast));
+    return mix(limited, horizon.rgb, dissolved);
+  }
+  vec3 cloudInAir(vec3 colour, vec3 ray, float metres, vec3 sky, vec4 horizon, float shade) {
     float contrast = cloudContrastAt(metres);
     vec3 paint = mix(sky, colour, contrast);
-    return litHaze(paint, ray, metres, sky, shade * contrast, false, 0.0);
+    paint = litHaze(paint, ray, metres, sky, shade * contrast, false, 0.0);
+    return cloudAtHorizon(paint, horizon, metres, contrast);
   }
 `;
