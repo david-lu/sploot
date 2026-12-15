@@ -288,7 +288,7 @@ export class CloudShadowEffect extends Effect {
     this.u('tCity' + name).value = ready ? depth : this.u('tPlayer').value;
     if (ready) {
       this.u('city' + name + 'Matrix').value.copy(shadow.matrix);
-      this.u('city' + name + 'Bias').value = shadow.bias;
+      this.u('city' + name + 'Bias').value = shadow.camera.reversedDepth ? -shadow.bias : shadow.bias;
       if (name === 'Near') this.u('cityNearNormalBias').value = shadow.normalBias;
     }
   }
@@ -597,7 +597,7 @@ export class CloudsEffect extends Effect {
         viewProj: { value: new THREE.Matrix4() }, focal: { value: 1000 }, shadowFar: { value: 1000 }, tDetail: uniforms.tDetail, tPuff: uniforms.tPuff, puffMin: uniforms.puffMin, puffMax: uniforms.puffMax,
         camPos: uniforms.camPos, sunDir: uniforms.sunDir, cloudSize: cardUniforms.cloudSize,
         daylight: cardUniforms.daylight, cardShade: cardUniforms.cardShade,
-        shadowStrength: { value: 1 }, lightSoftness: { value: 0 }, dryLight: { value: 0 },
+        shadowBias: { value: -0.0008 }, shadowStrength: { value: 1 }, lightSoftness: { value: 0 }, dryLight: { value: 0 },
         cloudSpecular: this.u('cloudSpecular'), textureStrength: this.u('textureStrength'), textureScale: this.u('textureScale'),
         tDabs: this.u('tDabs'), edgeBrush: this.u('edgeBrush'), edgeWash: this.u('edgeWash'),
         foldWash: this.foldWash, washVariation: this.u('washVariation'),
@@ -873,14 +873,14 @@ export class CloudsEffect extends Effect {
    * resolves they have a single depth and full coverage. Clear just the samples behind opaque cloud
    * while the hardware can still test each one, leaving depth alone for the other effects.
    */
-  makeOccluder(logDepth: boolean) {
+  makeOccluder(logDepth: boolean, view = this.cam) {
     const mesh = new THREE.Mesh(this.quad.geometry, new THREE.RawShaderMaterial({
       glslVersion: THREE.GLSL3, vertexShader: QUAD_VERT, fragmentShader: OCCLUDER_FRAG,
-      defines: logDepth ? { USE_LOGARITHMIC_DEPTH_BUFFER: 1 } : {},
+      defines: logDepth ? { USE_LOGARITHMIC_DEPTH_BUFFER: 1 } : view.reversedDepth ? { USE_REVERSED_DEPTH_BUFFER: 1 } : {},
       depthWrite: false, blending: THREE.NoBlending,
       uniforms: {
         tCloudDist: this.u('tCloudDist'), tCloudNear: this.u('tCloudNear'), ccProjInv: this.u('ccProjInv'),
-        proj: new THREE.Uniform(this.cam.projectionMatrix), hazeFar: this.u('hazeFar'),
+        proj: new THREE.Uniform(view.projectionMatrix), hazeFar: this.u('hazeFar'),
       },
     }));
     mesh.frustumCulled = false;
@@ -889,9 +889,9 @@ export class CloudsEffect extends Effect {
   }
 
   prepare(r: THREE.WebGLRenderer, dt: number) {
-    // (At the page's resolution, or with \`sharp\` at the screen's own: on a sharp screen, two by two of its pixels
-    // to each of the page's, a page pixel's cloud shows as a block.)
-    const cam = this.cam, k = 1 / (this.sharp ? 1 : r.getPixelRatio());
+    // The page-resolution option caps the cost on Retina screens. When the
+    // drawing buffer shrinks below page size, never supersample the clouds.
+    const cam = this.cam, k = this.sharp ? 1 : 1 / Math.max(1, r.getPixelRatio());
     const cw = Math.max(1, Math.round(this.size.x * k)), ch = Math.max(1, Math.round(this.size.y * k));
     // Measure bleed in page pixels, including when the folds are rendered
     // at device resolution. Limit the reach on small views.
@@ -953,6 +953,7 @@ export class CloudsEffect extends Effect {
     if (shadow) {
       this.ballMat.uniforms.shadowFar.value = (shadow.camera as THREE.OrthographicCamera).right;
       this.ballMat.uniforms.shadowStrength.value = shadow.intensity;
+      this.ballMat.uniforms.shadowBias.value = shadow.camera.reversedDepth ? 0.0008 : -0.0008;
     }
     // (Their own near plane, metres out: the depth buffer's fineness spent on the kilometres the clouds are at.)
     const P = this.ballProj.copy(cam.projectionMatrix), near = BALL_NEAR, farZ = cam.far;
@@ -1327,27 +1328,28 @@ const BALL_FRAG = /* glsl */ `
   }
   #ifdef SHADOWS
     uniform highp sampler2DShadow tShadow;
+    uniform float shadowBias;
     uniform mat4 shadowMatrix;
     float buildingCover(vec3 p, float dist) {
       if (dist >= 0.86 * shadowFar) return 0.0;
       vec4 c = shadowMatrix * vec4(p, 1.0);
       vec3 sc = c.xyz / c.w;
-      if (sc.x < 0.0 || sc.y < 0.0 || sc.x > 1.0 || sc.y > 1.0 || sc.z > 1.0) return 0.0;
+      if (any(lessThan(sc, vec3(0.0))) || any(greaterThan(sc, vec3(1.0)))) return 0.0;
       float o = 1.5 / float(textureSize(tShadow, 0).x), lit = 0.0;
       // Average visibility before applying either colour. Only the shadow
     // cast onto the cloud widens, leaving the outer silhouette untouched.
     float radius = o * (0.5 + 2.5 * cloudShadowSoftness);
     for (int j = -1; j <= 1; j += 2) for (int i = -1; i <= 1; i += 2) {
-      lit += texture(tShadow, vec3(sc.xy + vec2(i, j) * radius, sc.z - 0.0008));
+      lit += texture(tShadow, vec3(sc.xy + vec2(i, j) * radius, sc.z + shadowBias));
     }
     lit *= 0.25;
     if (cloudShadowSoftness > 0.0) {
       float crossLight = 0.0;
       for (int i = -1; i <= 1; i += 2) {
-        crossLight += texture(tShadow, vec3(sc.xy + vec2(i, 0) * radius, sc.z - 0.0008));
-        crossLight += texture(tShadow, vec3(sc.xy + vec2(0, i) * radius, sc.z - 0.0008));
+        crossLight += texture(tShadow, vec3(sc.xy + vec2(i, 0) * radius, sc.z + shadowBias));
+        crossLight += texture(tShadow, vec3(sc.xy + vec2(0, i) * radius, sc.z + shadowBias));
       }
-      float centre = texture(tShadow, vec3(sc.xy, sc.z - 0.0008));
+      float centre = texture(tShadow, vec3(sc.xy, sc.z + shadowBias));
       lit = mix(lit, (lit + 0.5 * crossLight + centre) * 0.25, smoothstep(0.0, 0.3, cloudShadowSoftness));
     }
       // (Fading out toward as far as the shadow map reaches from the camera, so none appears at its edge all at once.)
@@ -1987,6 +1989,8 @@ const OCCLUDER_FRAG = /* glsl */ `
     vec4 clip = proj * vec4(ray * back, 1.0);
     #ifdef USE_LOGARITHMIC_DEPTH_BUFFER
       gl_FragDepth = log2(1.0 + clip.w) * logDepthBufFC * 0.5;
+    #elif defined(USE_REVERSED_DEPTH_BUFFER)
+      gl_FragDepth = clip.z / clip.w;
     #else
       gl_FragDepth = 0.5 + 0.5 * clip.z / clip.w;
     #endif
@@ -2419,13 +2423,16 @@ const COMPOSITE_GLSL = /* glsl */ `
     return 1.0 / mix(a, b, coverage) - resolveKnee;
   }
 
-  vec4 hazeCloud(vec4 cl, vec4 data, float front, vec3 ray, vec3 skyCol, vec4 horizon) {
-    if (cl.a > 0.001) {
-      cl.rgb = cl.a * cloudInAir(cl.rgb / cl.a, ray, front, skyCol, horizon, data.z / max(data.a, 0.001));
-      cl *= 1.0 - distanceFade(front);
-      if (seaOn) cl *= 1.0 - seaEdge(ccViewInv[3].xyz + ray * front, front, -ray.y);
-    } else cl = vec4(0.0);
-    return cl;
+  float cloudWeight(float front, vec3 ray) {
+    float weight = 1.0 - distanceFade(front);
+    if (seaOn) weight *= 1.0 - seaEdge(ccViewInv[3].xyz + ray * front, front, -ray.y);
+    return weight;
+  }
+
+  vec4 hazeCloud(vec4 cl, vec4 data, float front, float weight, vec3 ray, vec3 skyCol, vec4 horizon) {
+    if (cl.a <= 0.001 || weight <= 0.0) return vec4(0.0);
+    cl.rgb = cl.a * cloudInAir(cl.rgb / cl.a, ray, front, skyCol, horizon, data.z / max(data.a, 0.001));
+    return cl * weight;
   }
 
   void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth, out vec4 outputColor) {
@@ -2450,19 +2457,44 @@ const COMPOSITE_GLSL = /* glsl */ `
     float here = distAt(uv, surfaceDepth(uv, depth, coverage));
     float fade = distanceFade(here);
     float band = paintOn * paintDay * (1.0 - smoothstep(0.095, 0.265, abs(ray.y)));
-    // Opaque foreground needs no background lookup. At the horizon share
-    // one mist sample across the visible layers, even for partial coverage.
+    // Resolve contact before tracing the air. A fully covered wall in
+    // front of both layers needs no lighting from the hidden cloud column.
+    float farWeight = cloudWeight(layers.y, ray);
+    float nearWeight = layers.z > 0.0 ? cloudWeight(layers.x, ray) : farWeight;
+    float opacity = cl.a > 0.001 ? cl.a * mix(farWeight, nearWeight, layers.z) : 0.0;
+    float visible = 0.0, fogPath = here;
+    if (coverage > 0.0 && opacity > 0.0) {
+      float back, span = max(data.y / max(data.a, 0.001), 1.0);
+      visible = mix(cloudContact(uv, dc, layers, here, span, back), 1.0, fade);
+      // If all nearby depths belong to the masked background, a surviving sample is in front.
+      if (coverage < 1.0 && back > 0.0 && here > back) {
+        visible = 0.0;
+        // Pencil tips can overhang the wall. Without a surface depth,
+        // skip distance haze but keep the local fog up to the cloud front.
+        fogPath = layers.x;
+        here = 0.0;
+        fade = 0.0;
+      }
+    }
+
+    // The horizon borrows colour from the whole mist column. Elsewhere
+    // only trace it when a sample can see through to the background.
     vec4 mist = vec4(0.0);
-    if (coverage < 1.0 || fade > 0.0 || (band > 0.0 && here > horizonStart))
+    bool background = coverage < 1.0 || fade > 0.0;
+    if ((background && opacity < 1.0) || (band > 0.0 && (background || here > horizonStart)))
       mist = skyMist(skyCol, ray);
     vec4 horizon = vec4(mix(skyCol, mist.rgb, mist.a), band);
-    vec4 farCloud = hazeCloud(cl, data, layers.y, ray, skyCol, horizon);
-    vec4 nearCloud = layers.z > 0.0 ? hazeCloud(cl, data, layers.x, ray, skyCol, horizon) : farCloud;
+    vec4 farCloud = vec4(0.0), nearCloud = vec4(0.0);
+    if (coverage < 1.0 || visible > 0.0) {
+      farCloud = hazeCloud(cl, data, layers.y, farWeight, ray, skyCol, horizon);
+      nearCloud = layers.z > 0.0 ? hazeCloud(cl, data, layers.x, nearWeight, ray, skyCol, horizon) : farCloud;
+    }
     cl = mix(farCloud, nearCloud, layers.z);
     if (overlap.z > 0.001 && inputColor.a == 0.0) {
       vec4 fg = textureLod(tClouds, overlap.xy, 0.0);
       vec4 fd = textureLod(tCloudDist, overlap.xy, 0.0);
-      fg = hazeCloud(fg, fd, cloudFront(fd), ray, skyCol, horizon);
+      float front = cloudFront(fd);
+      fg = hazeCloud(fg, fd, front, cloudWeight(front, ray), ray, skyCol, horizon);
       cl = cl * (1.0 - fg.a * overlap.z) + fg * overlap.z;
     }
 
@@ -2472,24 +2504,7 @@ const COMPOSITE_GLSL = /* glsl */ `
     vec4 sea = cl.a < 1.0 && (coverage < 1.0 || fade > 0.0) ? distantView(uv, ray, skyCol, horizon, seaDist) : vec4(0.0);
     vec3 scene = inputColor.rgb;
     vec3 fogInk = cloudStop(2, cloudAway(ray, sunWorld));
-    float visible = 0.0;
     if (coverage > 0.0) {
-      float fogPath = here;
-      float span = max(data.y / max(data.a, 0.001), 1.0);
-      if (cl.a > 0.0) {
-        float back;
-        visible = cloudContact(uv, dc, layers, here, span, back);
-        visible = mix(visible, 1.0, fade);
-        // If all nearby depths belong to the masked background, a surviving sample is in front.
-        if (coverage < 1.0 && back > 0.0 && here > back) {
-          visible = 0.0;
-          // Pencil tips can overhang the wall. Without a surface depth,
-          // skip distance haze but keep the local fog up to the cloud front.
-          fogPath = layers.x;
-          here = 0.0;
-          fade = 0.0;
-        }
-      }
       // A wall between the layers receives just the foreground share.
       vec4 cover = nearCloud * min(visible, layers.z) + farCloud * max(0.0, visible - layers.z);
       if (cover.a < 1.0) {

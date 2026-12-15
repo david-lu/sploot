@@ -162,11 +162,13 @@
     gl.readPixels(w / 2, h / 2, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, b);
     const occluded = b[0] > foreground + 100;
     // A full-pixel pop in the right direction is still a failure.
-    const ok = gl.getError() === gl.NO_ERROR && occluded && changes >= h && reversals === 0 && largest < 110;
+    const size = picture.clouds.uniforms.get('cloudSize').value;
+    const fit = size.x === Math.min(w, sharp ? w : 256) && size.y === Math.min(h, sharp ? h : 160);
+    const ok = gl.getError() === gl.NO_ERROR && fit && occluded && changes >= h && reversals === 0 && largest < 110;
     output.textContent += `${stacked ? 'stacked' : 'single'} ${ratio}×${sharp ? ' sharp' : ''}  ${ok ? 'PASS' : 'FAIL'}  ${reversals} reversals in ${changes} forward changes, largest step ${largest}\n`;
   }
   for (const stacked of [true, false]) {
-    for (const [ratio, sharp] of [[1, false], [1.5, false], [2, false], [2, true]]) checkWall(stacked, ratio, sharp);
+    for (const [ratio, sharp] of [[0.5, false], [0.75, false], [1, false], [1.5, false], [2, false], [2, true]]) checkWall(stacked, ratio, sharp);
   }
 
   // The cloud mask clears the covered samples before the pencil pass.

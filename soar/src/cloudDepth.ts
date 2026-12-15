@@ -39,10 +39,15 @@ export const SCENE_DEPTH_GLSL = /* glsl */ `
   uniform mat4 uProjInv;
   float sceneViewDepth(vec2 uv) {
     float depth = texture2D(tSceneDepth, uv).r;
-    if (depth >= 1.0) return 1e9;
-    #ifdef USE_LOGARITHMIC_DEPTH_BUFFER
+    #ifdef USE_REVERSED_DEPTH_BUFFER
+      if (depth <= 0.0) return 1e9;
+      vec4 p = uProjInv * vec4(uv * 2.0 - 1.0, depth, 1.0);
+      return -p.z / p.w;
+    #elif defined(USE_LOGARITHMIC_DEPTH_BUFFER)
+      if (depth >= 1.0) return 1e9;
       return exp2(depth * 2.0 / logDepthBufFC) - 1.0;
     #else
+      if (depth >= 1.0) return 1e9;
       vec4 p = uProjInv * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
       return -p.z / p.w;
     #endif

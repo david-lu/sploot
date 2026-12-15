@@ -14,9 +14,26 @@ import { bindShadowSky, BUILDING_LIGHT_DEFAULTS, LIGHT_AND_SHADE, SHADOW_UNIFORM
 import { shapeSkyFill } from './skyFill';
 
 // The camera can approach a wall within centimetres while another facade is kilometres away.
-// Logarithmic depth keeps the windows and floor slabs separated across that range.
+// A floating-point reversed depth buffer keeps that precision while letting the GPU
+// reject hidden walls before running their fragment shaders. Keep logarithmic depth
+// where either zero-to-one clipping or the multisampled depth/stencil format is absent.
 export function createRenderer() {
-  return new THREE.WebGLRenderer({ antialias: true, logarithmicDepthBuffer: true });
+  const canvas = document.createElement('canvas');
+  const context = canvas.getContext('webgl2', { antialias: true, alpha: true });
+  if (!context) throw new Error('WebGL 2 is required');
+  const reverse = !!context.getExtension('EXT_clip_control') &&
+    context.getInternalformatParameter(context.RENDERBUFFER, context.DEPTH32F_STENCIL8, context.SAMPLES).includes(4);
+  const renderer = new THREE.WebGLRenderer({
+    canvas, context, antialias: true, reversedDepthBuffer: reverse, logarithmicDepthBuffer: !reverse,
+  });
+  // Cloud geometry, the skyline and the actor atlas have their own depth buffers.
+  renderer.state.buffers.depth.setReversed(false);
+  return renderer;
+}
+
+// Keep the simulation, culling and atmospheric reconstruction on their original projection.
+class WorldCamera extends THREE.PerspectiveCamera {
+  override get reversedDepth() { return true; }
 }
 
 // The sun's shadows fade out toward the edge of its shadow map, in every lit material: without this a building's
@@ -234,6 +251,8 @@ class FinalPass extends EffectPass {
 
 export class Picture {
   readonly composer: EffectComposer;
+  private readonly worldCamera?: WorldCamera;
+  private readonly worldPass: WorldPass;
   /** soar's clouds (cloudvol.ts), and their shadows on the world. */
   readonly clouds: CloudsEffect;
   readonly cloudShadows: CloudShadowEffect;
@@ -320,7 +339,9 @@ export class Picture {
     // The composer alternates buffers. Lighting and tone mapping write only full-screen
     // pixels to the second one. Clouds return to the first so wisps keep the world's MSAA.
     this.composer.outputBuffer.samples = 0;
-    const world = new WorldPass(scene, camera);
+    if (renderer.capabilities.reversedDepthBuffer) this.worldCamera = new WorldCamera();
+    const view = this.worldCamera ?? camera;
+    const world = this.worldPass = new WorldPass(scene, view);
     world.clearPass.stencil = true;
     this.composer.addPass(world);
 
@@ -334,10 +355,10 @@ export class Picture {
     const field = new CloudField(clouds);
     this.clouds = new CloudsEffect(camera, field, sunDir);
     // Keep the world's MSAA samples, including the player's pencil stencil.
-    this.edges = new LayerPass(scene, camera, EDGE_LAYER, this.clouds);
+    this.edges = new LayerPass(scene, view, EDGE_LAYER, this.clouds);
     this.composer.addPass(this.edges);
     renderer.domElement.addEventListener('webglcontextrestored', () => this.clouds.restart());
-    scene.add(this.clouds.makeOccluder(renderer.capabilities.logarithmicDepthBuffer));
+    scene.add(this.clouds.makeOccluder(renderer.capabilities.logarithmicDepthBuffer, view));
     bindShadowSky(this.painted, sunDir);
     this.cloudShadows = new CloudShadowEffect(camera, field, this.shadowDir);
 
@@ -363,7 +384,7 @@ export class Picture {
     aerialUniforms.set('soarFadeTo', new THREE.Uniform(6000));
     this.composer.addPass(new EffectPass(camera, this.ao, this.cloudShadows, this.aerial));
     this.composer.addPass(new EffectPass(camera, this.clouds));
-    this.wisps = new LayerPass(scene, camera, SEE_THROUGH_LAYER, this.clouds);
+    this.wisps = new LayerPass(scene, view, SEE_THROUGH_LAYER, this.clouds);
     this.composer.addPass(this.wisps);
     this.hazeBlur = [true, false].map(horizontal => {
       const pass = new EffectPass(camera, new HazeBlur(horizontal, this.hazeRatio));
@@ -381,10 +402,24 @@ export class Picture {
     this.composer.addPass(this.paintPass);
     // The silhouettes already have 4x MSAA. Full-strength SMAA can flip the blend direction as a thin
     // edge moves across a bright cloud, making pixels brighten again while the building covers them.
-    const smaa = new SMAAEffect();
-    smaa.blendMode.blendFunction = BlendFunction.NORMAL;
-    smaa.blendMode.opacity.value = 0.25;
-    this.composer.addPass(new FinalPass(camera, smaa, this.paintPass));
+    this.smaa = new SMAAEffect();
+    this.smaa.blendMode.blendFunction = BlendFunction.NORMAL;
+    this.composer.addPass(new FinalPass(camera, this.smaa, this.paintPass));
+    if (this.worldCamera) {
+      // The MSAA attachment, resolve and stable copy must have matching formats.
+      this.composer.inputBuffer.depthTexture!.type = THREE.FloatType;
+      this.composer.outputBuffer.depthTexture!.type = THREE.FloatType;
+      this.edges.uniforms.tSceneDepth.value!.type = THREE.FloatType;
+      for (const pass of this.composer.passes) {
+        if (!(pass instanceof EffectPass) || !pass.needsDepthTexture) continue;
+        // EffectPass.readDepth already converts reversed depth to conventional depth.
+        // Use the corresponding conventional getViewZ from Three's packing chunk.
+        pass.fullscreenMaterial.onBeforeCompile = shader => {
+          shader.fragmentShader = shader.fragmentShader.replace('#include <packing>',
+            '#undef USE_REVERSED_DEPTH_BUFFER\n#include <packing>\n#define USE_REVERSED_DEPTH_BUFFER');
+        };
+      }
+    }
   }
 
   setCloudHaze(look: CloudHaze) {
@@ -407,6 +442,7 @@ export class Picture {
     for (const pass of this.hazeBlur) pass.enabled = this.clouds.haze.uniforms.hazeHasBlur.value;
   }
 
+  private readonly smaa: SMAAEffect;
   /** The picture repainted in touches of paint (PaintEffect). */
   readonly paint: PaintEffect;
   private readonly paintPass: PaintPass;
@@ -759,13 +795,17 @@ export class Picture {
     this.paint.set(this.paintSet[0] * ratio, this.paintSet[1]);
     if (SIZE.x !== this.sized.w || SIZE.y !== this.sized.h || ratio !== this.sized.ratio) {
       this.sized = { w: SIZE.x, h: SIZE.y, ratio };
+      // At reduced resolution each SMAA tap reaches farther across the
+      // painted edge. Scale its weight down to keep moving sills stable.
+      this.smaa.blendMode.opacity.value = 0.25 * Math.min(1, ratio);
       this.composer.setSize(SIZE.x, SIZE.y, false);
     }
-    // EffectPass copies the clipping planes. Logarithmic depth must be decoded with the same far
-    // plane the world used, including after loading a saved draw distance or changing it in flight.
+    // EffectPass copies the clipping planes. Refresh them with the draw distance,
+    // keeping the reversed projection confined to the world and its layers.
     if (this.depthRange.near !== this.camera.near || this.depthRange.far !== this.camera.far) {
       this.depthRange = { near: this.camera.near, far: this.camera.far };
       this.composer.setMainCamera(this.camera);
+      if (this.worldCamera) this.worldPass.mainCamera = this.worldCamera;
     }
     // Have the cloud mask ready for the world's MSAA pass. The cloud draws must leave any
     // pending refresh of the directional shadow map to the world.
@@ -777,7 +817,15 @@ export class Picture {
     // below changes its contents for the next frame.
     const sun = this.clouds.shadowLight;
     if (updateShadows && sun?.castShadow && (sun.shadow.autoUpdate || sun.shadow.needsUpdate)) this.clouds.restart();
-    this.composer.render(dt);
+    if (!this.worldCamera) return this.composer.render(dt);
+    this.worldCamera.copy(this.camera, false);
+    this.worldCamera.updateProjectionMatrix();
+    r.state.buffers.depth.setReversed(true);
+    try {
+      this.composer.render(dt);
+    } finally {
+      r.state.buffers.depth.setReversed(false);
+    }
   }
 
 }

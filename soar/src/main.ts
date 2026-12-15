@@ -5,6 +5,7 @@
 
 import * as THREE from 'three';
 import { uploadPrefix } from './uploads';
+import { FramePace } from './framePace';
 import { fullscreenButton } from '../../demo/fullscreen';
 import { ChaseCamera, FlightLook, chaseAimHeight } from './camera';
 import { SCENE_DEPTH_GLSL } from './cloudDepth';
@@ -181,35 +182,11 @@ renderer.shadowMap.enabled = true;
 const FULL_RATIO = CLEAR.sharp;
 let MAX_RATIO = FULL_RATIO;
 renderer.setPixelRatio(MAX_RATIO);
-/**
- * The resolution it's drawn at, turned down when frames run late and back up
- * when there's room: sharp on a machine that keeps up, smooth on one that
- * doesn't. Judged every half second by how long frames took against the
- * quickest the display has shown it can go. A step back up that doesn't
- * hold isn't tried again for half a minute.
- */
-const pace = { ratio: MAX_RATIO, best: 1 / 30, sum: 0, n: 0, clock: 0, raisedAt: -1e9, holdUntil: 0, now: 0, lateRuns: 0, goodSince: 0 };
+const framePace = new FramePace();
 function keepPace(real: number) {
-  if (real <= 0 || real > 0.25) return;
-  pace.now += real; pace.sum += real; pace.n++; pace.clock += real;
-  if (pace.clock < 0.5) return;
-  const mean = pace.sum / pace.n;
-  // (The display's own interval: the quickest half second seen, never taken as slower than 30 a second.)
-  pace.best = Math.min(pace.best, mean);
-  pace.sum = pace.n = pace.clock = 0;
-  // (Every change of resolution rebuilds the picture's buffers, which starts the clouds' history over: a visible
-  // pop. So it changes rarely: down after a whole second late, up only after eight good ones, and a step up that
-  // doesn't hold isn't tried again for three minutes.)
-  const late = mean > pace.best * 1.3, set = (r: number) => { pace.ratio = r; renderer.setPixelRatio(r); pace.lateRuns = 0; pace.goodSince = pace.now; };
-  pace.lateRuns = late ? pace.lateRuns + 1 : 0;
-  if (!(mean < pace.best * 1.08)) pace.goodSince = pace.now;
-  if (pace.lateRuns >= 2 && pace.ratio > 1) {
-    if (pace.now - pace.raisedAt < 8) pace.holdUntil = pace.now + 180;
-    set(Math.max(1, pace.ratio - 0.25));
-  } else if (pace.now - pace.goodSince > 8 && pace.ratio < MAX_RATIO && pace.now > pace.holdUntil) {
-    pace.raisedAt = pace.now;
-    set(Math.min(MAX_RATIO, pace.ratio + 0.25));
-  }
+  const ratio = renderer.getPixelRatio();
+  const next = framePace.sample(real, ratio, MAX_RATIO);
+  if (next !== ratio) renderer.setPixelRatio(next);
 }
 document.getElementById('app')!.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
@@ -987,7 +964,7 @@ function applyOptions() {
   { const c = sun.shadow.camera; c.left = c.bottom = -SHADOW_REACH; c.right = c.top = SHADOW_REACH; c.updateProjectionMatrix(); }
   sound.set(options.sound, options.volume);
   MAX_RATIO = Math.min(FULL_RATIO, options.sharp);
-  if (pace.ratio > MAX_RATIO) { pace.ratio = MAX_RATIO; renderer.setPixelRatio(MAX_RATIO); }
+  if (renderer.getPixelRatio() > MAX_RATIO) renderer.setPixelRatio(MAX_RATIO);
   try { localStorage.setItem('soar.options', JSON.stringify(options)); } catch { /* (not kept, then) */ }
 }
 const panel = new Panel();
@@ -1075,7 +1052,7 @@ let mouseLook: HTMLInputElement;
   panel.number(picture, { label: SKY_KNOBS.shadowEven, tip: 'How evenly the sky lights different surfaces. At 100% a wall and a roof receive the same fill. At 0% each receives light according to the direction it faces.', value: options.shadowEven, min: 0, max: 1, step: 0.05, reset: CLEAR.shadowEven, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.shadowEven = v; applyOptions(); } });
   panel.number(picture, { label: SKY_KNOBS.ao, tip: 'How dark the corners, the floors under the slabs and the gaps between buildings go, in the sky\'s light (100%); above it, in the sun\'s too. 0: off', value: options.ao, min: 0, max: 2, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.ao = v; applyOptions(); } });
   panel.number(picture, { label: SKY_KNOBS.aoRadius, tip: 'How far the occlusion reaches from what casts it (m)', value: options.aoRadius, min: 0.5, max: 20, step: 0.5, reset: 2, format: (v) => `${v.toFixed(1)} m`, set: (v) => { options.aoRadius = v; applyOptions(); } });
-  panel.number(picture, { label: SKY_KNOBS.sharp, tip: 'The most device pixels drawn to a page pixel. It\'s turned down by itself when frames run late; this is as high as it goes.', value: options.sharp, min: 0.5, max: FULL_RATIO, step: 0.25, reset: FULL_RATIO, format: (v) => `${v.toFixed(2)}×`, set: (v) => { options.sharp = v; applyOptions(); } });
+  panel.number(picture, { label: SKY_KNOBS.sharp, tip: 'The most device pixels drawn to a page pixel. The game can temporarily drop to 0.75× during slow stretches and recover when frames are smooth.', value: options.sharp, min: 0.5, max: FULL_RATIO, step: 0.25, reset: FULL_RATIO, format: (v) => `${v.toFixed(2)}×`, set: (v) => { options.sharp = v; applyOptions(); } });
   syncWallPanel = wallPanel(panel, options, inspectWalls, applyOptions);
   const edgePanel = panel.section('Edges');
   panel.toggle(edgePanel, { label: SKY_KNOBS.edges, tip: 'Trace nearby buildings in coloured pencil. The strokes follow the light and shadow on each corner.', value: options.edges, set: (v) => { options.edges = v; applyOptions(); } });
@@ -1971,7 +1948,7 @@ function frame(now: number) {
   last ??= now;
   showPace(now, now - last);
   // (soar.timeScale slows everything down, to watch an animation: soar.timeScale = 0.1 in the console.)
-  keepPace((now - last) / 1000);
+  if (!paused && !waitingForCity) keepPace((now - last) / 1000);
   // Hold a hit briefly, then ease back up to speed. Counted in real time.
   const seconds = Math.min(0.1, (now - last) / 1000);
   if (hitStop > 0) hitStop = Math.max(0, hitStop - seconds);
