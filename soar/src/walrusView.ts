@@ -63,10 +63,10 @@ class Paint {
 // One continuous hide from the tail stock up the neck to the upper lip.
 // Each ring gives depth, half width, crown and underside in metres.
 const profile = [
-  [-1.54,0.001,-1.27,-1.272], [-1.44,0.26,-1.084,-1.46], [-1.25,0.39,-0.991,-1.565],
-  [-1.0,0.54,-0.82,-1.704], [-0.765,0.723,-0.614,-1.87], [-0.45,0.925,-0.395,-2.005],
-  [-0.08,1.016,-0.307,-2.068], [0.19,1.014,-0.31,-2.073], [0.47,0.975,-0.32,-2.04],
-  [0.64,0.93,-0.312,-1.98], [0.8,0.866,-0.268,-1.875], [0.94,0.778,-0.218,-1.751],
+  [-1.54,0.001,-1.27,-1.272], [-1.44,0.238,-1.084,-1.46], [-1.25,0.354,-0.991,-1.565],
+  [-1.0,0.48,-0.82,-1.704], [-0.765,0.63,-0.59,-1.87], [-0.45,0.805,-0.345,-2.005],
+  [-0.08,0.88,-0.235,-2.068], [0.19,0.878,-0.267,-2.073], [0.47,0.85,-0.324,-2.04],
+  [0.64,0.81,-0.312,-1.98], [0.8,0.763,-0.268,-1.875], [0.94,0.704,-0.218,-1.751],
   [1.12,0.655,-0.17,-1.562], [1.31,0.533,-0.208,-1.326], [1.45,0.477,-0.286,-1.192],
   [1.55,0.45,-0.413,-1.12], [1.656,0.451,-0.504,-1.064], [1.764,0.411,-0.557,-1.018],
   [1.85,0.322,-0.615,-0.969], [1.899,0.218,-0.684,-0.938], [1.925,0.002,-0.81,-0.815],
@@ -92,7 +92,7 @@ function bend(g: THREE.BufferGeometry, deform: (v: THREE.Vector3) => void) {
 }
 
 // The paddle roots follow the shoulders and tail stock in the profile.
-const FORE_X = 0.77, REAR_X = 0.18, REAR_Z = -1.18;
+const FORE_X = 0.66, REAR_X = 0.16, REAR_Z = -1.18;
 const sway = (z: number) => smoothstep(-z, 0, 1.47);
 // Scale the skull and its moving details around the crown under her hands.
 const HEAD_SCALE = 0.82;
@@ -122,10 +122,11 @@ function body() {
     const arc = (v: number) => Math.sign(v) * Math.abs(v) ** (1 - 0.28 * lip);
     const y = bottom + (crown - bottom) * (0.5 + 0.5 * arc(cos(a)) * sag);
     const socket = Math.exp(-(((z - 1.445) / 0.116) ** 2) - ((y + 0.52) / 0.078) ** 2);
-    // Narrow the top of the shoulder under the rider's calves.
-    const shoulder = 0.325 * Math.exp(-(((z - 0.94) / 0.31) ** 2));
-    const taper = (1 - neck) * 0.052 + shoulder * smoothstep(cos(a), 0.15, 0.7);
-    const x = (width - 0.046 * socket) * arc(sin(a)) * sag * (1 - taper * cos(a));
+    // A continuous oval along the trunk, full through the belly.
+    const brow = 0.325 * Math.exp(-(((z - 0.94) / 0.31) ** 2)) * smoothstep(cos(a), 0.15, 0.7) * cos(a);
+    const trunk = 0.08 + 0.28 * smoothstep(z, -0.36, 0.47);
+    const taper = trunk * smoothstep(cos(a), -0.08, 0.76) * (1 - neck) + brow * neck;
+    const x = (width - 0.046 * socket) * arc(sin(a)) * sag * (1 - taper);
     const groove = Math.exp(-((x / 0.04) ** 2)) * lip;
     coat.lerp(new THREE.Color(hide), neck).lerp(muzzle, lip * (1 - smoothstep(y,-0.76,-0.51)));
     coat.lerp(deep, Math.min(1, socket + groove * 0.48 + neck * smoothstep(-y,0.96,1.13) * 0.64));
@@ -312,7 +313,7 @@ export class WalrusView extends THREE.Group {
       // Tuck the paddle on the approach side and dip the feet under a
       // rear vault. Give her the space back before the next power stroke.
       const e = w.entry;
-      if (e && e.kind !== 'landing') {
+      if (e && !w.catching) {
         const fold = smoothstep(e.phase, 0, 0.19) * (1 - smoothstep(e.phase, 0.56, 0.84));
         const fin = e.kind === 'rear' ? rear : e.side === s ? fore : null;
         if (fin) {

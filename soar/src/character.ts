@@ -628,7 +628,7 @@ export class Character {
     const mount = f.mode === 'mounted' ? f.walrus : null;
     const entry = mount?.entry;
     const off = f.mode === 'air' && !f.climb && !f.jumpKick ? f.walrus?.departure : undefined;
-    this.seated = mount ? smooth01(f.modeTime / (entry?.kind === 'landing' ? 0.096 : 0.19)) : 0;
+    this.seated = mount ? smooth01(f.modeTime / (entry?.flying ? 0.15 : mount.catching ? 0.096 : 0.19)) : 0;
     if (off) {
       sampleClip(C['jumpOff' + off.kind]!, f.modeTime, J, P.key, false);
       if (off.side < 0) this.mirrorPose(P.key);
@@ -646,7 +646,7 @@ export class Character {
         P.key.copy(P.tmp);
       }
       if (entry) {
-        sampleClip(C['mount' + entry.kind]!, f.modeTime, J, P.from, false);
+        sampleClip(C['mount' + entry.kind]!, entry.phase * BOARDING[entry.kind].duration, J, P.from, false);
         if (entry.side < 0) this.mirrorPose(P.from);
         const settle = smooth01((entry.phase - 0.82) / 0.18);
         blendPoses(P.tmp, [[P.from, 1 - settle], [P.key, settle]]);

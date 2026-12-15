@@ -106,7 +106,9 @@ body:has(#inventory[open]) :is(#banner, #execute, #game-controls, #walrus-marker
   #inventory header { margin-bottom: 8px; }
   #inventory-info { margin-top: 8px; padding-top: 6px; font-size: 13px; }
 }
-html.fullscreen #app { cursor: none; }
+/* Pointer lock hides the cursor. When unlocked, show that the view can be dragged. */
+html.fullscreen #app canvas { cursor: grab; }
+html.fullscreen #app canvas:active { cursor: grabbing; }
 #hud.hidden { display: none; }
 #banner { position: fixed; top: 38%; left: 0; right: var(--panel-w, 0px); text-align: center; font-size: 28px; font-weight: bold; text-shadow: 0 2px 6px rgba(0, 0, 0, 0.5); pointer-events: none; opacity: 0; transition: opacity 0.3s; }
 #banner.show { opacity: 1; }

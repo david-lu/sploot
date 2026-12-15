@@ -1,5 +1,5 @@
 /** Fullscreen for the demo, Monet and Soar. Each page lays out its own controls on html.fullscreen. */
-export function fullscreenButton(btn: HTMLButtonElement, shortcut: 'F' | 'Tab' = 'F') {
+export function fullscreenButton(btn: HTMLButtonElement, shortcut: 'F' | 'Tab' = 'F', beforeEnter?: () => void) {
   type WebkitDoc = Document & { webkitFullscreenEnabled?: boolean; webkitFullscreenElement?: Element | null; webkitExitFullscreen?: () => void };
   type WebkitEl = HTMLElement & { webkitRequestFullscreen?: () => void };
   const doc = document as WebkitDoc;
@@ -13,8 +13,12 @@ export function fullscreenButton(btn: HTMLButtonElement, shortcut: 'F' | 'Tab' =
       if (isFull()) {
         if (doc.exitFullscreen) await doc.exitFullscreen();
         else doc.webkitExitFullscreen?.();
-      } else if (root.requestFullscreen) await root.requestFullscreen();
-      else root.webkitRequestFullscreen?.();
+      } else {
+        // Fullscreen consumes the user gesture. Request pointer lock first if the page needs it.
+        beforeEnter?.();
+        if (root.requestFullscreen) await root.requestFullscreen();
+        else root.webkitRequestFullscreen?.();
+      }
     } catch {
       // The browser can decline the request. Only its change event updates the UI.
     }

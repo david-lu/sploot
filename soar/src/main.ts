@@ -545,12 +545,23 @@ resize();
 
 // --- Input ---
 const fullscreen = document.getElementById('fullscreen') as HTMLButtonElement;
-fullscreenButton(fullscreen, 'Tab');
+// The lock can arrive several frames before fullscreenchange.
+let enteringFullscreen = false;
+fullscreenButton(fullscreen, 'Tab', () => {
+  enteringFullscreen = true;
+  syncPointerLock();
+});
 fullscreen.addEventListener('click', () => fullscreen.blur());
 fullscreen.addEventListener('keydown', (e) => {
   if (e.code === 'Space') e.stopPropagation();
 });
-document.addEventListener('fullscreenerror', () => banner('Full screen unavailable'));
+function fullscreenError() {
+  enteringFullscreen = false;
+  syncPointerLock();
+  banner('Full screen unavailable');
+}
+document.addEventListener('fullscreenerror', fullscreenError);
+document.addEventListener('webkitfullscreenerror', fullscreenError);
 
 const keys = new Set<string>();
 let walkToggled = false, capsLocked = false;
@@ -738,7 +749,7 @@ let pointerHeld = false;
 const cam = {
   /** 'path' follows her flight direction and 'body' follows her nose and roll. */
   mode: 'path' as 'path' | 'body', yaw: world.spawn.yaw, pitch: 0.25, zoom: 1,
-  get dragging() { return !paused && (pointerHeld || inFullscreen()); },
+  get dragging() { return !paused && (pointerHeld || (inFullscreen() && document.pointerLockElement === canvas)); },
   /** The Camera panel's Mouse look switch, independent of fullscreen. */
   free: false,
 };
@@ -1301,10 +1312,11 @@ canvas.addEventListener('webglcontextrestored', () => { warmProps = true; prepar
 
 canvas.addEventListener('pointerdown', (e) => {
   usePadHints(false);
-  if (paused) return;
-  if (inFullscreen()) { syncPointerLock(); return; }
+  if (paused || document.pointerLockElement === canvas) return;
+  // Capture first for drag fallback. A pending pointer lock blocks setPointerCapture.
   pointerHeld = true;
   canvas.setPointerCapture(e.pointerId);
+  if (inFullscreen()) syncPointerLock();
 });
 // Pointer events only report the first button down and the last one up.
 // Mouse events also report each left click while the right button is held.
@@ -1341,16 +1353,19 @@ canvas.addEventListener('lostpointercapture', e => {
   } else endDrag();
 });
 
-// Pointer lock allows unlimited turns. The drag handler still works if the browser declines it.
+function wantsPointerLock() {
+  return !paused && (cam.free || enteringFullscreen || inFullscreen() || bow.aiming);
+}
 function syncPointerLock() {
-  const wanted = !paused && (cam.free || inFullscreen() || bow.aiming);
+  const wanted = wantsPointerLock();
   if (wanted === (document.pointerLockElement === canvas)) return;
   if (!wanted) { document.exitPointerLock(); return; }
   try { canvas.requestPointerLock()?.catch(() => {}); } catch { /* No pointer lock. */ }
 }
 function fullscreenChanged() {
+  enteringFullscreen = false;
   endDrag();
-  syncPointerLock();
+  if (!inFullscreen()) syncPointerLock();
   updatePauseHint();
   hudClock = 1;
 }
@@ -1411,7 +1426,7 @@ const chase = new ChaseCamera();
 const eased = { q: new THREE.Quaternion(), hers: false, since: 0, settle: 0, roll: 0, kick: 0, kickSide: 0, dist: 5, lift: 0.55, follow: 20, aimY: 0, init: false, window: 0 };
 function placeCamera(dt: number) {
   const flying = flyer.mode === 'flying' && !bow.aiming;
-  const swim = !bow.aiming && flyer.mode === 'mounted' && (flyer.walrus?.cruising || flyer.walrus?.entry?.kind === 'landing') ? flyer.walrus : null;
+  const swim = !bow.aiming && flyer.mode === 'mounted' && (flyer.walrus?.cruising || flyer.walrus?.catching) ? flyer.walrus : null;
   const shoulder = bow.weight;
   // Coming round from a tumble, it follows her gently at first and catches up
   // as she does: no swinging round to her new heading, or jumping to where
@@ -1598,7 +1613,7 @@ function arrowImpact({ at, dir, robot }: ArrowImpact) {
 
 function updateReticle(seconds: number) {
   // Release a temporary lock on mouse-up, exhaustion, or cancellation.
-  if (!bow.aiming && !cam.free && !inFullscreen() && document.pointerLockElement === canvas) document.exitPointerLock();
+  if (document.pointerLockElement === canvas && !wantsPointerLock()) document.exitPointerLock();
   hitFlash = Math.max(0, hitFlash - seconds);
   reticle.hidden = !bow.aiming;
   reticle.classList.toggle('loading', !bow.ready);

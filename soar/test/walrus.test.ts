@@ -270,6 +270,143 @@ describe('sky walrus', () => {
     expect(Math.abs(f.pos[2] - f.walrus.seat[2])).toBeLessThan(0.8);
   });
 
+  it.each([[1.53, -0.35], [-1.5, 0.3], [0, -2.4], [0, 1.72]])(
+    'catches a drop on a rotated back at local (%i, %i)', (side, along) => {
+      const f = new Flyer(world);
+      call(f);
+      const w = f.walrus!;
+      w.yaw = Math.PI / 2;
+      f.mode = 'air';
+      f.pos = [w.seat[0] + along, w.seat[1] + 2.6, w.seat[2] - side];
+      run(f, 0.8);
+      expect(w.entry?.kind).toBe('landing');
+      run(f, 0.8);
+      expect(f.pos).toEqual(w.seat);
+    });
+
+  it.each([
+    [0, -3.2, 0, 15, 'glide', 1],
+    [0, -4, 0, 96, 'glide', 1],
+    [2.8, 0, -32, 0, 'swing', 1],
+    [-2.8, 0, 54, 0, 'swing', -1],
+    [-2.3, -1.2, 27, 14, 'swing', -1],
+    [0, 3.2, 0, -51, 'pivot', 1],
+  ] as const)('flies in at (%i,%i) with velocity (%i,%i) and uses %s', (x, z, vx, vz, kind, side) => {
+    const f = flying(empty, [x, 400.55, z], [vx, -0.4, vz]);
+    const waiting = new Flyer(world);
+    call(waiting);
+    const w = f.walrus = waiting.walrus!;
+    w.yaw = 0;
+    w.seat = [0, 400, 0];
+    run(f, 0.22, keys(), () => f.mode === 'mounted');
+    expect(w.entry?.kind).toBe(kind);
+    if (kind === 'swing') expect(w.entry!.side).toBe(side);
+    expect(Math.hypot(f.vel[0], f.vel[2])).toBeLessThanOrEqual(FAST_SWIM + 1e-6);
+    const time = run(f, 1.15, keys(), () => !w.entry);
+    if (vz === 96) expect(time).toBeLessThan(0.7);
+    if (vz === 15) expect(time).toBeGreaterThan(0.8);
+    expect(f.pos).toEqual(w.seat);
+  });
+
+  it('sweeps the whole interval and rejects overhead, upward and obstructed passes', () => {
+    const f = new Flyer(world);
+    call(f);
+    const w = f.walrus!;
+    w.yaw = 0;
+    w.previous = [0, 400, 0];
+    w.seat = [0, 400, 0];
+    f.mode = 'flying';
+    f.prevPos = [-3, 400.5, 0]; f.pos = [3, 400.5, 0];
+    expect(w.landed(f, 0.74)).toBe(true);
+    f.prevPos[1] = f.pos[1] = 400;
+    expect(w.landed(f, 0.74)).toBe(true);
+    f.prevPos[1] = f.pos[1] = 399.4;
+    expect(w.landed(f, 0.74)).toBe(false);
+    f.prevPos[1] = f.pos[1] = 402;
+    expect(w.landed(f, 0.74)).toBe(false);
+    f.prevPos = [0, 399.9, 0]; f.pos = [0, 400.4, 0];
+    expect(w.landed(f, 0.74)).toBe(false);
+    const blocked = new Flyer({ ...world, blocks: [{ kind: 'rock', min: [0.68,399,-4], max: [0.73,403,4] }] });
+    blocked.mode = 'air';
+    blocked.prevPos = [1.42, 401.4, 0]; blocked.pos = [1.42, 400.6, 0];
+    expect(w.landed(blocked, blocked.hip)).toBe(false);
+  });
+
+  it('tracks a runner through a turn until she can mount, then waits', () => {
+    const f = new Flyer(world);
+    f.step(keys({ summon: true }), DT);
+    run(f, 3.3, (_, t) => keys({ forward: true, shift: true, cameraYaw: t < 1 ? 0 : 1.4 }), () => f.canMount);
+    expect(Math.hypot(f.pos[0], f.pos[2])).toBeGreaterThan(10);
+    expect(f.canMount).toBe(true);
+    const at = [...f.walrus!.seat];
+    run(f, 0.6, keys({ forward: true }));
+    expect(f.walrus!.seat).toEqual(at);
+  });
+
+  it('meets a banking, diving wingsuit after a large course change', () => {
+    const f = flying(empty, [0, 600, 0], [0, -9, 48]);
+    f.step(keys({ summon: true }), DT);
+    run(f, 2.5, (_, t) => keys({ left: t < 1.1, forward: true }), () => f.mode === 'mounted');
+    expect(Math.abs(f.pos[0])).toBeGreaterThan(10);
+    expect(f.mode).toBe('mounted');
+    expect(f.walrus!.entry?.flying).toBe(true);
+  });
+
+  it('can swim through a narrow lane with the usual side approaches walled off', () => {
+    const f = new Flyer({ ...world, blocks: [
+      { kind: 'rock', min: [-40,0,-50], max: [-1.45,40,50] },
+      { kind: 'rock', min: [1.45,0,-50], max: [40,40,50] },
+    ] });
+    f.step(keys({ summon: true, inView: p => p[2] > -8 }), DT);
+    const w = f.walrus!;
+    expect(w.previous[2]).toBeLessThan(-8);
+    run(f, 3.4, () => {
+      expect(Math.abs(w.seat[0])).toBeLessThan(0.51);
+      return keys();
+    });
+    expect(f.canMount).toBe(true);
+  });
+
+  it('finds a vertical approach when the only opening is above the roof', () => {
+    const f = new Flyer(world);
+    f.step(keys({ summon: true, inView: ([x,y,z]) => y < 12 || Math.hypot(x,z) > 2 }), DT);
+    expect(f.walrus!.previous[1]).toBeGreaterThan(12);
+    run(f, 3.3);
+    expect(f.canMount).toBe(true);
+  });
+
+  it('changes course when a sprint brings a wall into the swim', () => {
+    const f = new Flyer({ ...world, blocks: [{ kind: 'rock', min: [6,0,7], max: [7,5,80] }] });
+    f.step(keys({ summon: true, inView: p => p[0] < 12 }), DT);
+    const w = f.walrus!;
+    expect(w.seat[0]).toBeGreaterThan(12);
+    let crossed = false;
+    run(f, 6, () => {
+      if (w.seat[0] > 5.06 && w.seat[0] < 7.94) {
+        expect(w.seat[2] < 6.06 || w.seat[1] >= 6.96).toBe(true);
+        crossed = true;
+      }
+      return keys({ forward: true, shift: true });
+    }, () => f.canMount);
+    expect(crossed).toBe(true);
+    expect(f.canMount).toBe(true);
+  });
+
+  it('recalls the visible walrus around a pillar from his actual position', () => {
+    const f = new Flyer({ ...world, blocks: [{ kind: 'rock', min: [-2,0,6], max: [2,55,8] }] });
+    call(f);
+    f.walrus!.seat = [0, 2.12, 15];
+    f.step(keys({ summon: true, inView: () => true }), DT);
+    const w = f.walrus!;
+    expect(w.arriving).toBe(true);
+    expect(w.previous).toEqual([0, 2.12, 15]);
+    run(f, 5, () => {
+      if (w.seat[2] >= 5.06 && w.seat[2] <= 8.94) expect(Math.abs(w.seat[0])).toBeGreaterThan(2.94);
+      return keys();
+    });
+    expect(f.canMount).toBe(true);
+  });
+
   it('ignores an off-centre drop and a pass through the back from below', () => {
     const f = new Flyer(world);
     call(f);
@@ -321,7 +458,7 @@ describe('seated pose', () => {
     }
   });
 
-  it('keeps her bareback, with her legs forward and her hands on the neck through a bank', () => {
+  it('keeps her heels under her hips, knees forward and palms on the neck through a bank', () => {
     const f = aboard(), view = new WalrusView();
     for (let i = 0; i < 45; i++) {
       run(f, 1 / 30, keys({ forward: true, right: i > 36, rise: true }));
@@ -340,7 +477,10 @@ describe('seated pose', () => {
     expect(gap('hips')).toBeCloseTo(0.115, 2);
     for (const side of ['L', 'R']) {
       const knee = joint('lowerLeg' + side);
-      expect(Math.abs(knee.x)).toBeLessThan(0.37);
+      const ankle = joint('foot' + side);
+      expect(Math.abs(ankle.x)).toBeLessThan(0.44);
+      expect(Math.abs(ankle.z)).toBeLessThan(0.08);
+      expect(Math.abs(knee.x)).toBeLessThan(0.33);
       expect(knee.z).toBeGreaterThan(0.24);
       expect(gap('toe' + side)).toBeGreaterThan(0.015);
       expect(Math.abs(gap('middle3' + side))).toBeLessThan(0.025);

@@ -16,8 +16,7 @@ export function roomToLand(world: World, x: number, floor: number, z: number, he
 
 /** Sweep the suit between samples, including thin walls and the underside
  * of overhangs. The box sweep takes the bottom, Rapier takes the centre. */
-export function clearFlight(world: World, a: Vec3, b: Vec3) {
-  const r = FLIGHT_RADIUS + 0.05;
+export function clearFlight(world: World, a: Vec3, b: Vec3, r = FLIGHT_RADIUS + 0.05) {
   if (world.solid) return world.solid.loadedAround?.(b, r) !== false && !world.solid.sweep(a, b, r);
   return !crossesBlock(world, [a[0], a[1] - r, a[2]], [b[0], b[1] - r, b[2]], r, 2 * r);
 }
