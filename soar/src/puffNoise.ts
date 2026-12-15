@@ -155,6 +155,7 @@ export class NoiseSlots {
   private readonly slots: Int32Array;
   private readonly owners: Int32Array;
   private readonly pinned: Uint8Array;
+  private readonly misses: Uint32Array;
   private next = 0;
   private sourceVersion = -1;
   private offsetVersion = -1;
@@ -165,6 +166,7 @@ export class NoiseSlots {
     this.slots = new Int32Array(balls);
     this.owners = new Int32Array(capacity);
     this.pinned = new Uint8Array(capacity);
+    this.misses = new Uint32Array(capacity);
     this.offsets = new THREE.InstancedBufferAttribute(new Float32Array(geo.getAttribute('iBall').count), 1)
       .setUsage(THREE.DynamicDrawUsage);
     geo.setAttribute('iNoise', this.offsets);
@@ -190,28 +192,37 @@ export class NoiseSlots {
     if (n <= this.valid && source.version === this.sourceVersion && this.offsets.version === this.offsetVersion)
       return cursor;
     const ids = source.array, offsets = this.offsets.array;
-    const { pinned, capacity, slots, owners, rows, top } = this;
+    const { pinned, capacity, slots, owners, rows, top, misses } = this;
     pinned.fill(0);
     const limit = Math.min(n, capacity);
+    // Most of a moving view is already cached. Write those offsets while
+    // pinning them, then revisit only the puffs that need a new slot.
+    let missing = 0;
     for (let i = 0; i < limit; i++) {
       const slot = slots[ids[i]];
-      if (slot >= 0) pinned[slot] = 1;
+      if (slot < 0) { misses[missing++] = i; continue; }
+      pinned[slot] = 1;
+      offsets[i] = 16 * (slot % COLUMNS) + (top + Math.floor(slot / COLUMNS) * rows) * WIDTH;
     }
-    for (let i = 0; i < limit; i++) {
-      const id = ids[i];
+    let next = this.next;
+    for (let j = 0; j < missing; j++) {
+      const i = misses[j], id = ids[i];
       let slot = slots[id];
       if (slot < 0) {
-        while (pinned[this.next]) this.next = (this.next + 1) % capacity;
-        slot = this.next;
+        while (pinned[next]) {
+          if (++next === capacity) next = 0;
+        }
+        slot = next;
         pinned[slot] = 1;
         if (owners[slot] >= 0) slots[owners[slot]] = -1;
         owners[slot] = id;
         slots[id] = slot;
         dirty.setXYZW(cursor++, 16 * (slot % COLUMNS), top + Math.floor(slot / COLUMNS) * rows, rows, id);
-        this.next = (slot + 1) % capacity;
+        if (++next === capacity) next = 0;
       }
       offsets[i] = 16 * (slot % COLUMNS) + (top + Math.floor(slot / COLUMNS) * rows) * WIDTH;
     }
+    this.next = next;
     offsets.fill(-1, limit, n);
     uploadPrefix(this.offsets, n);
     this.valid = n;

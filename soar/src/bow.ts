@@ -121,8 +121,7 @@ export class Bow {
     this.reload = Math.max(0, this.reload - seconds);
     if (!this.aiming && !this.raise) return;
 
-    // Lift the knee on takeoff, then reach for the ground just before
-    // contact. This clock also runs when she keeps aiming through a jump.
+    // Lift the knee in the air, then reach for the ground just before contact.
     const inAir = f.mode === 'air' || f.mode === 'flying';
     const touchingDown = f.mode === 'flying' ? f.contactIn < 0.08 :
       f.mode === 'air' && f.vel[1] < 0 && f.altitude - f.hip < -f.vel[1] * 0.08;
@@ -139,7 +138,7 @@ export class Bow {
     this.raise = this.reload = this.lift = this.elapsed = this.arrows.length = 0;
   }
 
-  /** Pick a point under the cursor, then launch from Nessa. A clear view
+  /** Pick a point under the cursor, then launch from Fey. A clear view
    * over a wall doesn't let her shoot through it. */
   fire(f: Flyer, eye: Vector3, look: Vec3) {
     if (!this.aiming || !this.ready || !canAim(f)) return false;

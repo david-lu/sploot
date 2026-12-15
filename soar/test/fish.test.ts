@@ -107,6 +107,16 @@ describe('sky fish', () => {
     expect(partial.count).toBeGreaterThan(0);
     expect(partial.count).toBeLessThan(800);
     const packed = partial.geometry.getAttribute('fishPaint');
+    // Compare the school's reduced plane mask with all six frustum planes.
+    const frustum = new THREE.Frustum().setFromProjectionMatrix(
+      new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    const body = new THREE.Sphere(new THREE.Vector3(), 1.2);
+    const expected: number[] = [];
+    for (let i = 0; i < poses.length / 16; i++) {
+      body.center.fromArray(poses, i * 16 + 12);
+      if (frustum.intersectsSphere(body)) expected.push(colours[i * 4 + 3]);
+    }
+    expect(Array.from({ length: partial.count }, (_, i) => packed.getW(i))).toEqual(expected);
     for (let i = 0; i < partial.count; i++) {
       const id = packed.getW(i) - 1;
       expect(packed.array.slice(i * 4, i * 4 + 4)).toEqual(colours.slice(id * 4, id * 4 + 4));
@@ -220,6 +230,34 @@ describe('sky fish', () => {
     expect(drawn(clear).length).toBeGreaterThan(0);
     expect(drawn(cloudy)[0].instanceMatrix.array).toEqual(drawn(clear)[0].instanceMatrix.array);
     expect(drawn(blocked)).toHaveLength(0);
+  });
+
+  it('staggers the dodge and return for fish facing the same pass', () => {
+    const fish = new SkyFish(launch), camera = view();
+    const t = 5.5, dt = 0.05;
+    fish.update(t, camera, far, still);
+    const school = drawn(fish)[0], baseline = positions(school).slice(0, 32);
+    fish.update(t + dt, camera, far, still);
+    const ahead = positions(school);
+    // Match each fish's own motion, then dive past it at 60 m/s.
+    const flights = baseline.map((p, i) => {
+      const velocity = ahead[i].sub(p).divideScalar(dt);
+      velocity.y -= 60;
+      return velocity.toArray();
+    });
+    const displacement = (along: number) => baseline.map((p, i) => {
+      fish.update(t, camera, [p.x, p.y + along, p.z], flights[i]);
+      return new THREE.Vector3().fromArray(school.instanceMatrix.array, i * 16 + 12).distanceTo(p);
+    });
+    const approach = displacement(20);
+    expect(Math.min(...approach)).toBe(0);
+    expect(Math.max(...approach)).toBeGreaterThan(0.3);
+    const passing = displacement(0), behind = displacement(-2);
+    expect(behind.every((d, i) => d > passing[i])).toBe(true);
+    const returning = displacement(-40);
+    expect(Math.min(...returning)).toBe(0);
+    expect(Math.max(...returning)).toBeGreaterThan(0.3);
+    expect(displacement(20)).toEqual(approach);
   });
 
   it('opens a gap even on a direct hit, leaves the far side alone and closes up again', () => {

@@ -12,11 +12,9 @@
  * along with it. The hips' moves (the bob, the sway, the drop into a
  * crouch) are scaled by how much longer the target's legs are.
  *
- * monet's characters take their idle, walk, run, air and landing clips
- * this way, when they have none of their own: from Kevin Iglesias's Human
- * Basic Motions (baked by scripts/bake-blender-animations.py; not in the
- * repository), or Quaternius's Universal Animation Library (CC0; cut down
- * by scripts/extract-animations.mjs).
+ * Fey’s motion comes from Kevin Iglesias’s Human Basic Motions (baked by
+ * scripts/bake-blender-animations.py) or Quaternius’s Universal Animation
+ * Library (CC0, trimmed by scripts/extract-animations.mjs).
  */
 import type { Vec3 } from 'sploot';
 import { Pose, decompose, qmul, sampleClip, worldMatrices, type Clip, type Joint, type Quat, type SkinnedModel, type Track } from './rig';
@@ -126,13 +124,49 @@ export const UAL_CLIPS: ClipPick[] = [
   { name: 'land', from: 'Jump_Land', lowest: true },
 ];
 
-export const IGLESIAS_CLIPS: ClipPick[] = [
-  { name: 'idle', from: 'Idle01', straighten: 0.7, thumbs: 0.4, wrists: 0.6, lineUpFeet: true },
-  { name: 'walk', from: 'Walk01', gait: true, wrists: 0.6 },
-  { name: 'run', from: 'Run01', gait: true, wrists: 0.6 },
-  { name: 'jump', from: 'Jump01', once: true },
-  { name: 'land', from: 'Land01', once: true },
-];
+/** Default on-foot clips. Keep the selectable Monet moves and Soar's rig in sync. */
+export const FEY_MOVES = {
+  idle: { name: 'idle', from: 'Idle01', straighten: 0.7, thumbs: 0.4, wrists: 0.6, lineUpFeet: true },
+  walk: { name: 'walk', from: 'Walk01', gait: true, arms: 0.45, torso: 0.45, wrists: 0.6 },
+  run: { name: 'run', from: 'Run01', gait: true, arms: 0.7, wrists: 0.6 },
+  sprint: { name: 'sprint', from: 'Sprint01', gait: true, wrists: 0.6 },
+  jump: { name: 'jump', from: 'Jump01', once: true },
+  fall: { name: 'fall', from: 'Fall01' },
+  land: { name: 'land', from: 'Land01', once: true },
+} satisfies Record<string, ClipPick>;
+export const IGLESIAS_CLIPS: ClipPick[] = Object.values(FEY_MOVES);
+
+/** Quaternius air loop on the Unreal mannequin rig (CC0). */
+export const UAL2_BONES: Record<string, string> = {
+  ...Object.fromEntries((['L', 'R'] as const).flatMap((s) => FINGERS.flatMap((f) => ([1, 2, 3] as const).map((k) => [`${f}${k}${s}`, `${f}_0${k}_${s.toLowerCase()}`])))),
+  hips: 'pelvis', spine: 'spine_01', chest: 'spine_03', neck: 'neck_01', head: 'Head',
+  ...Object.fromEntries((['L', 'R'] as const).flatMap((s) => {
+    const x = s.toLowerCase();
+    return [
+      [`shoulder${s}`, `clavicle_${x}`], [`upperArm${s}`, `upperarm_${x}`], [`lowerArm${s}`, `lowerarm_${x}`], [`hand${s}`, `hand_${x}`],
+      [`upperLeg${s}`, `thigh_${x}`], [`lowerLeg${s}`, `calf_${x}`], [`foot${s}`, `foot_${x}`], [`toe${s}`, `ball_${x}`],
+    ];
+  })),
+};
+
+export const AIR_CLIPS: ClipPick[] = [{ name: 'airIdle', from: 'Jump_Loop' }];
+
+/**
+ * Fey’s rig to the CMU motion capture skeleton (public/animations/leap.glb,
+ * made by soar/scripts/bvh-to-glb.mjs from its .bvh files). It has no fingers.
+ */
+export const CMU_BONES: Record<string, string> = {
+  hips: 'Hips', spine: 'Spine', chest: 'Spine1', neck: 'Neck1', head: 'Head',
+  ...Object.fromEntries((['L', 'R'] as const).flatMap((s) => {
+    const x = s === 'L' ? 'Left' : 'Right';
+    return [
+      [`shoulder${s}`, `${x}Shoulder`], [`upperArm${s}`, `${x}Arm`], [`lowerArm${s}`, `${x}ForeArm`], [`hand${s}`, `${x}Hand`],
+      [`upperLeg${s}`, `${x}UpLeg`], [`lowerLeg${s}`, `${x}Leg`], [`foot${s}`, `${x}Foot`], [`toe${s}`, `${x}ToeBase`],
+    ];
+  })),
+};
+
+export const LEAP_CLIPS: ClipPick[] = ['leapL', 'leapR'].map(name => ({ name, from: name, once: true }));
 
 /** A library of hand-keyed clips to retarget: where it is, its bones, and which clips are which. */
 export interface AnimationSet {
@@ -141,6 +175,8 @@ export interface AnimationSet {
   clips: ClipPick[];
 }
 export const ANIMATION_SETS: Record<string, AnimationSet> = {
+  air: { url: `${import.meta.env.BASE_URL}animations/air.glb`, bones: UAL2_BONES, clips: AIR_CLIPS },
+  leap: { url: `${import.meta.env.BASE_URL}animations/leap.glb`, bones: CMU_BONES, clips: LEAP_CLIPS },
   ual: { url: `${import.meta.env.BASE_URL}animations/ual.glb`, bones: UAL_BONES, clips: UAL_CLIPS },
   // (Baked from the pack's .blend by scripts/bake-blender-animations.py; licensed from its owner.)
   iglesias: { url: `${import.meta.env.BASE_URL}animations/iglesias.glb`, bones: IGLESIAS_BONES, clips: IGLESIAS_CLIPS },

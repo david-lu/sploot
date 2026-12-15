@@ -5,32 +5,32 @@ import { CitySolid } from '../src/solid';
 import { Flyer, FLIGHT_CONTACT, LANDING_TIME } from '../src/flight';
 import { DT, empty, flying, keys, run, wrap } from './helpers';
 
-const nessa = useCharacter();
-const joint = (name: string) => nessa.root.getObjectByName(name)!.getWorldPosition(new Vector3());
+const fey = useCharacter();
+const joint = (name: string) => fey.root.getObjectByName(name)!.getWorldPosition(new Vector3());
 
 function approach(speed: number, sink: number, brake = false, fps = 60, height = 2.45) {
   const f = flying(empty, [0, height, 0], [0, -sink, speed]);
-  f.hip = nessa.hipHeight;
-  f.runSpeed = nessa.pace.run;
-  f.sprintSpeed = nessa.pace.sprint;
+  f.hip = fey.hipHeight;
+  f.runSpeed = fey.pace.run;
+  f.sprintSpeed = fey.pace.sprint;
   f.landAssist = f.airBrake = brake ? 1 : 0;
   const input = keys({ brakeTrigger: brake });
   // Start in an established glide.
-  for (let i = 0; i < 30; i++) nessa.update(f, 1 / 30);
+  for (let i = 0; i < 30; i++) fey.update(f, 1 / 30);
   const advance = () => {
     for (let i = 0; i < 120 / fps; i++) f.step(input, DT);
-    nessa.update(f, 1 / fps);
+    fey.update(f, 1 / fps);
   };
   const prone = joint('head').sub(joint('hips'));
   expect(prone.dot(new Vector3(...f.bodyForward))).toBeGreaterThan(0.35);
-  expect(nessa.state.suit).toBeCloseTo(1);
+  expect(fey.state.suit).toBeCloseTo(1);
   let lead = '', gathered = false;
   for (let i = 0; i < 1.5 * fps && f.mode === 'flying'; i++) {
     const lower = joint('footL').y < joint('footR').y ? 'L' : 'R';
     advance();
-    if (f.mode === 'flying' && f.contactIn > f.foldLead) expect(nessa.state.land).toBe(0);
-    if (nessa.state.land > 0 && !lead) lead = lower;
-    if (f.mode === 'flying' && nessa.state.land > 0.25 && nessa.state.land < 0.8) gathered = true;
+    if (f.mode === 'flying' && f.contactIn > f.foldLead) expect(fey.state.land).toBe(0);
+    if (fey.state.land > 0 && !lead) lead = lower;
+    if (f.mode === 'flying' && fey.state.land > 0.25 && fey.state.land < 0.8) gathered = true;
   }
   expect(f.mode).toBe('ground');
   expect(f.flightLanding).toBe(true);
@@ -43,16 +43,16 @@ describe('landing from horizontal flight', () => {
     const f = flying({ ...empty, bottom: -90, blocks: [
       { kind: 'platform', min: [20 * side - 10, 93, 56], max: [20 * side + 10, 100, 114] },
     ] }, [0, 120, 0], [0, -12, 50]);
-    for (let i = 0; i < 30; i++) nessa.update(f, 1 / 30);
+    for (let i = 0; i < 30; i++) fey.update(f, 1 / 30);
     const brake = keys({ brakeTrigger: true });
     for (let i = 0; i < 15; i++) {
       run(f, 1 / 60, brake);
-      nessa.update(f, 1 / 60);
+      fey.update(f, 1 / 60);
     }
     // Flying toward +Z, her left hand is on the +X side.
     expect(f.vel[0] * side).toBeGreaterThan(0);
-    expect(nessa.state.bank * side).toBeLessThan(-0.15);
-    expect(new Vector3(1, 0, 0).applyQuaternion(nessa.root.quaternion).y * side).toBeLessThan(-0.12);
+    expect(fey.state.bank * side).toBeLessThan(-0.15);
+    expect(new Vector3(1, 0, 0).applyQuaternion(fey.root.quaternion).y * side).toBeLessThan(-0.12);
     expect((joint('handL').y - joint('handR').y) * side).toBeLessThan(-0.25);
   });
 
@@ -60,13 +60,13 @@ describe('landing from horizontal flight', () => {
     const { f, advance } = approach(0.7, 1, brake, 60, 0.91);
     expect(f.landing).toBe('soft');
     while (f.modeTime < 0.105) advance();
-    expect(nessa.state.suit).toBe(0);
+    expect(fey.state.suit).toBe(0);
     expect(joint('lowerLegR').y).toBeCloseTo(0.03, 2);
     expect(joint('handR').y).toBeLessThan(0.06);
     expect(joint('handL').y).toBeGreaterThan(joint('head').y);
     expect(joint('footL').x - joint('lowerLegR').x).toBeGreaterThan(0.9);
     while (f.modeTime < LANDING_TIME.soft + 0.05) advance();
-    expect(nessa.state.land).toBe(0);
+    expect(fey.state.land).toBe(0);
     expect(joint('hips').y).toBeCloseTo(f.hip, 1);
   });
 
@@ -87,7 +87,7 @@ describe('landing from horizontal flight', () => {
     expect(joint('footL').distanceTo(boot)).toBeLessThan(0.01);
     while (f.modeTime < LANDING_TIME.fourpoint) advance();
     expect(f.pos).toEqual(at);
-    expect(nessa.state.land).toBe(0);
+    expect(fey.state.land).toBe(0);
   });
 
   it.each([30, 60, 120])('plants both boots at impact and sits back without bouncing at %i fps', fps => {
@@ -140,14 +140,14 @@ describe('landing from horizontal flight', () => {
   it('gathers both feet before a hard fall lands with the suit closed', () => {
     const f = new Flyer(empty);
     f.mode = 'air';
-    f.hip = nessa.hipHeight;
+    f.hip = fey.hipHeight;
     f.pos = [0, 3, 0];
     f.vel = [0, -10, 0.6];
     let gathered = false;
     for (let i = 0; i < 30 && f.mode === 'air'; i++) {
       run(f, 1 / 60);
-      nessa.update(f, 1 / 60);
-      if (f.mode === 'air' && nessa.state.land > 0.5) gathered = true;
+      fey.update(f, 1 / 60);
+      if (f.mode === 'air' && fey.state.land > 0.5) gathered = true;
     }
     expect(gathered).toBe(true);
     expect(f.landing).toBe('brace');
@@ -183,8 +183,8 @@ describe('landing from horizontal flight', () => {
       expect(joint('hips').y).toBeLessThan(height - 0.04);
       expect(joint('foot' + trail).y).toBeGreaterThan(joint('foot' + lead).y + 0.1);
       while (f.modeTime < LANDING_TIME.run) advance();
-      expect(nessa.state.land).toBe(0);
-      expect(nessa.state.run + nessa.state.sprint).toBeGreaterThan(0.95);
+      expect(fey.state.land).toBe(0);
+      expect(fey.state.run + fey.state.sprint).toBeGreaterThan(0.95);
       expect(joint('foot' + trail).z).toBeGreaterThan(joint('foot' + lead).z + 0.5);
       while (f.modeTime < 0.38 && joint('toe' + trail).y > 0.055) advance();
       expect(joint('toe' + trail).y).toBeLessThan(0.055);
@@ -199,14 +199,14 @@ describe('landing from horizontal flight', () => {
       const z = f.pos[2];
       while (f.modeTime < 0.21) advance();
       expect(joint('footL').y).toBeGreaterThan(joint('head').y);
-      expect(nessa.state.roll).toBe(1);
+      expect(fey.state.roll).toBe(1);
       expect(joint('head').y).toBeGreaterThan(0.09);
       while (f.modeTime < LANDING_TIME.roll + 0.03) advance();
       expect(f.pos[2] - z).toBeGreaterThan(2);
       expect(f.busy).toBe(false);
-      expect(nessa.state.roll).toBe(0);
-      if (style !== 'tuck') expect(nessa.state.run + nessa.state.sprint).toBeGreaterThan(0.95);
-      else expect(nessa.state.walk + nessa.state.run).toBeGreaterThan(0.95);
+      expect(fey.state.roll).toBe(0);
+      if (style !== 'tuck') expect(fey.state.run + fey.state.sprint).toBeGreaterThan(0.95);
+      else expect(fey.state.walk + fey.state.run).toBeGreaterThan(0.95);
     });
 
   it('prepares for a roll when a shallow approach will steepen before impact', () => {
@@ -222,15 +222,15 @@ describe('landing from horizontal flight', () => {
 
   it('stays upright after a roof appears too late to reach for it in flight', () => {
     const f = flying(empty, [0, FLIGHT_CONTACT + 0.006, 0], [0, -2, 30]);
-    f.hip = nessa.hipHeight;
-    for (let i = 0; i < 30; i++) nessa.update(f, 1 / 30);
+    f.hip = fey.hipHeight;
+    for (let i = 0; i < 30; i++) fey.update(f, 1 / 30);
     for (let i = 0; i < 20; i++) {
       run(f, 2 * DT);
-      nessa.update(f, 2 * DT);
+      fey.update(f, 2 * DT);
       if (f.modeTime > 0.13) expect(joint('head').y).toBeGreaterThan(1.05);
     }
     expect(f.landing).toBe('run');
-    expect(nessa.state.suit).toBe(0);
+    expect(fey.state.suit).toBe(0);
   });
 
   it('keeps flying over a low pass and clears the landing on respawn', () => {
@@ -257,10 +257,10 @@ it('keeps the whole flight pose outside a thin wall through impact and recovery'
   }]);
   solid.focus([0, 100, 0], true);
   const f = flying({ ...empty, solid }, [0, 100, -0.62], [0, 0, 160]);
-  f.hip = nessa.hipHeight;
-  for (let i = 0; i < 30; i++) nessa.update(f, 1 / 30);
+  f.hip = fey.hipHeight;
+  for (let i = 0; i < 30; i++) fey.update(f, 1 / 30);
   f.step(keys(), DT);
-  nessa.update(f, DT);
+  fey.update(f, DT);
   expect(f.mode).toBe('crashed');
   expect(f.ragdoll!.points.crown.p[2]).toBeLessThan(-0.1);
   let closest = -Infinity;
@@ -282,29 +282,29 @@ describe('getting up from a ragdoll', () => {
   // solver doesn't have time to tip a balanced pose over onto another side.
   function wake(clip: string, pitch = 0, roll = 0) {
     const f = new Flyer(empty);
-    f.hip = nessa.hipHeight;
+    f.hip = fey.hipHeight;
     const height = { standUpSeated: 0.13, standUpFolded: 0.4, standUpKneeling: 0.48 }[clip] ?? 0.18;
     f.placeAt([0, height, 0], yaw, false, [0, 0, 0]);
-    nessa.preview = { clip, t: 0 };
-    nessa.update(f, 1 / 30);
-    nessa.preview = null;
+    fey.preview = { clip, t: 0 };
+    fey.update(f, 1 / 30);
+    fey.preview = null;
     // Leave the lower arm stretched overhead so the hand can sweep round to the plant.
     if (roll) {
       const s = roll < 0 ? 'L' : 'R';
-      nessa.root.getObjectByName('upperArm' + s)!.rotation.set(0, 0, -roll);
-      nessa.root.getObjectByName('lowerArm' + s)!.rotation.set(0.3, 0, 0);
+      fey.root.getObjectByName('upperArm' + s)!.rotation.set(0, 0, -roll);
+      fey.root.getObjectByName('lowerArm' + s)!.rotation.set(0.3, 0, 0);
     }
-    nessa.root.quaternion.setFromEuler(new Euler(pitch, yaw, roll, 'YXZ'));
-    nessa.root.updateMatrixWorld(true);
+    fey.root.quaternion.setFromEuler(new Euler(pitch, yaw, roll, 'YXZ'));
+    fey.root.updateMatrixWorld(true);
     f.mode = 'crashed';
-    nessa.update(f, DT);
+    fey.update(f, DT);
     expect(f.ragdoll).toBeTruthy();
     const joints = ['neck', 'hips', 'handL', 'handR', 'footL', 'footR'];
     const before = joints.map(joint);
     (f as unknown as { wake(to: 'ground'): void }).wake('ground');
     const seek = (time: number) => {
       run(f, time - f.modeTime);
-      nessa.update(f, 1 / 30);
+      fey.update(f, 1 / 30);
     };
     seek(0);
     joints.forEach((name, i) => expect(joint(name).distanceTo(before[i])).toBeLessThan(0.005));

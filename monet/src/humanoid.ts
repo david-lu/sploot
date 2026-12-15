@@ -436,7 +436,7 @@ export function hikerClips(model: SkinnedModel): Clip[] | null {
 
 /**
  * Nothing to draw yet: monet's skeleton with no mesh, the character's
- * stand-in until its model (Emma) is loaded.
+ * stand-in until Fey is loaded.
  */
 export function noFigure(): SkinnedModel {
   const joints: Joint[] = skeleton.map((j) => {

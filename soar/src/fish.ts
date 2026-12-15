@@ -7,7 +7,7 @@ import { random, type Block, type Vec3, type World } from './world';
 
 const MIN_COUNT = 200, MAX_COUNT = 800, MAX_SCALE = 3;
 const HALF_LENGTH = 26, WIDTH = 6, SWAY = 3.5, DRIFT = 0.5;
-const DODGE = 7, ALERT = 14, BEND = 0.07, TAU = 2 * Math.PI;
+const DODGE = 7, BEND = 0.07, TAU = 2 * Math.PI;
 const RANGE = 390, MAX_RADIUS = 200, PATCH = 400;
 // A metre along the loop moves at most 1.14 m including bend and climb.
 // Each section spans at most one standard length. Allow 16 m for waves, dodge and fins.
@@ -21,11 +21,12 @@ const cellKey = (x: number, y: number, z: number) => (x * 1009 + y) * 1009 + z;
 interface Route {
   x: number; y: number; z: number; radius: number;
   start: number; speed: number; phase: number;
-  count: number; scale: number; spread: number; extent: number; distance: number;
+  count: number; scale: number; spread: number; extent: number; distance: number; planes: number;
 }
 interface Fish {
   along: number; side: number; up: number;
   phase: number; size: number; tint: THREE.Color;
+  alert: number; delay: number; recovery: number; // Radius in metres, reaction and return times in seconds.
 }
 
 // The ruins project above their nominal roofs. Reserve the whole footprint
@@ -61,7 +62,7 @@ function routes(world: World) {
     const count = MIN_COUNT + Math.round(size * (MAX_COUNT - MIN_COUNT));
     const scale = 0.8 + (MAX_SCALE - 0.8) * size;
     const spread = Math.min(scale, maxSpread);
-    cell.push({ x, y, z, radius, start, speed, phase, count, scale, spread, extent: sectionRadius(scale), distance: Infinity });
+    cell.push({ x, y, z, radius, start, speed, phase, count, scale, spread, extent: sectionRadius(scale), distance: Infinity, planes: 0 });
     return true;
   };
   // One crossing visible from the launch roof, another down in the first dive.
@@ -100,7 +101,7 @@ function routes(world: World) {
 // A rounded leading edge tapering into a looser tail. Space the resting
 // positions once, before any school starts moving.
 function formation() {
-  const fish: Fish[] = [], rnd = random(391);
+  const fish: Fish[] = [], rnd = random(391), reaction = random(393);
   const warm = new THREE.Color(1.4, 0.74, 0.48);
   let retries = 0;
   while (fish.length < MAX_COUNT) {
@@ -118,6 +119,7 @@ function formation() {
     fish.push({
       along, side, up, phase: rnd() * TAU, size: 1.15 + 0.68 * rnd(),
       tint: new THREE.Color().lerp(warm, rnd() ** 3).multiplyScalar(0.78 + 0.6 * rnd()),
+      alert: 11 + 3 * reaction(), delay: 0.03 + 0.1 * reaction(), recovery: 0.42 + 0.24 * reaction(),
     });
   }
   return fish;
@@ -155,40 +157,61 @@ function swim(out: THREE.Vector3, route: Route, f: Fish, t: number) {
 const offset = new THREE.Vector3(), relative = new THREE.Vector3();
 /** Open a gap perpendicular to the passing direction. Reach ahead a little
  * at speed and leave a short wake, then return to the undisturbed path. */
-function avoid(pos: THREE.Vector3, velocity: THREE.Vector3, hero: Vec3, flight: Vec3) {
+function avoid(pos: THREE.Vector3, velocity: THREE.Vector3, hero: Vec3, flight: Vec3, f: Fish) {
   offset.set(pos.x - hero[0], pos.y - hero[1], pos.z - hero[2]);
   relative.fromArray(flight).sub(velocity);
   const speed = relative.length();
   if (speed > 0) relative.divideScalar(speed);
   const along = offset.dot(relative);
-  const reach = ALERT + Math.min(80, speed * (along > 0 ? 0.24 : 0.45));
-  if (Math.abs(along) >= reach) return;
+  const lead = f.alert + Math.min(80, speed * (0.24 - f.delay));
+  const wake = f.alert + Math.min(80, speed * f.recovery);
+  if (along >= lead || along <= -wake) return;
   offset.addScaledVector(relative, -along);
   const side = offset.length();
-  if (side >= ALERT) return;
+  if (side >= f.alert) return;
   if (side < 1e-5) {
     // Exactly on course, even in a vertical dive.
     if (Math.abs(relative.y) > 0.9) offset.set(1, 0, 0);
     else offset.set(0, 1, 0);
     offset.addScaledVector(relative, -offset.dot(relative)).normalize();
   } else offset.divideScalar(side);
-  const push = (1 - THREE.MathUtils.smoothstep(side, 0, ALERT)) * (1 - THREE.MathUtils.smoothstep(Math.abs(along), 0, reach));
+  // Peak just behind the flyer. Limit the lag so even the slowest responder
+  // has made over 90% of its dodge by the time a fast dive reaches it.
+  const lag = Math.min(speed * f.delay * 0.5, lead * 0.2);
+  const phase = (along + lag) / (along > -lag ? lead + lag : wake - lag);
+  const strength = 1 - THREE.MathUtils.smoothstep(side, 0, f.alert);
+  const push = strength * (1 - THREE.MathUtils.smoothstep(Math.abs(phase), 0, 1));
   pos.addScaledVector(offset, DODGE * push);
-  // Tip the nose out on approach and back in after the pass.
-  velocity.addScaledVector(offset, push * Math.tanh(along / 3) * 8);
+  // Follow the slope of the dodge, turning back in as the fish rejoins.
+  const turn = 4 * phase * (1 - Math.abs(phase));
+  velocity.addScaledVector(offset, 8 * strength * turn);
 }
 
 /** Rotate the first two basis vectors around the nose and write the
  * scaled frame directly. The affine bottom row stays at its initial identity. */
 function writeFish(target: THREE.TypedArray, i: number, roll: number, size: number) {
-  const basis = m.lookAt(velocity, origin, up).elements;
-  const c = Math.cos(roll), s = Math.sin(roll), start = i * 16;
-  for (let j = 0; j < 3; j++) {
-    const x = basis[j], y = basis[j + 4];
-    target[start + j] = (x * c + y * s) * size;
-    target[start + j + 4] = (y * c - x * s) * size;
-    target[start + j + 8] = basis[j + 8] * size;
+  // The up vector is always +Y. Build the same frame as lookAt straight
+  // into the instance buffer, including the vertical and stationary cases.
+  if (velocity.lengthSq() === 0) velocity.z = 1;
+  velocity.normalize();
+  if (velocity.x === 0 && velocity.z === 0) {
+    velocity.z = 0.0001;
+    velocity.normalize();
   }
+  const { x, y, z } = velocity;
+  const inv = 1 / Math.sqrt(x * x + z * z);
+  const rightX = z * inv, rightZ = -x * inv;
+  const upX = y * rightZ, upY = z * rightX - x * rightZ, upZ = -y * rightX;
+  const c = Math.cos(roll), s = Math.sin(roll), start = i * 16;
+  target[start] = (rightX * c + upX * s) * size;
+  target[start + 1] = upY * s * size;
+  target[start + 2] = (rightZ * c + upZ * s) * size;
+  target[start + 4] = (upX * c - rightX * s) * size;
+  target[start + 5] = upY * c * size;
+  target[start + 6] = (upZ * c - rightZ * s) * size;
+  target[start + 8] = x * size;
+  target[start + 9] = y * size;
+  target[start + 10] = z * size;
   pos.toArray(target, start + 12);
 }
 
@@ -271,9 +294,7 @@ export class SkyFish extends THREE.Group {
   private readonly batches: ReturnType<typeof schoolBatch>[] = [];
   private readonly frustum = new THREE.Frustum();
   private readonly clip = new THREE.Matrix4();
-  private readonly bounds = new THREE.Sphere();
-  // The longest fish at full tail swing fits inside 1.2 m.
-  private readonly body = new THREE.Sphere(pos, 1.2);
+  private readonly centre = new THREE.Vector3();
 
   constructor(world: World) {
     super();
@@ -317,15 +338,34 @@ export class SkyFish extends THREE.Group {
   // school so the fade stays continuous as its ends enter and leave the frame.
   private visibleDistance(route: Route, t: number, eye: THREE.Vector3) {
     const sections = Math.ceil(route.scale);
-    this.bounds.radius = route.extent;
+    const planes = this.frustum.planes;
+    route.planes = 0;
     let nearest = Infinity, visible = false;
     for (let i = 0; i < sections; i++) {
       const along = HALF_LENGTH * route.scale * ((2 * i + 1) / sections - 1);
-      const centre = onLoop(this.bounds.center, route, t, along);
+      const centre = onLoop(this.centre, route, t, along);
       nearest = Math.min(nearest, eye.distanceToSquared(centre));
-      visible ||= this.frustum.intersectsSphere(this.bounds);
+      // A plane that contains every section (including the wake) cannot
+      // clip an individual fish. Keep only the other planes for this school.
+      let outside = false;
+      for (let j = 0; j < planes.length; j++) {
+        const d = planes[j].distanceToPoint(centre);
+        if (d < route.extent) route.planes |= 1 << j;
+        if (d < -route.extent) outside = true;
+      }
+      visible ||= !outside;
     }
     return visible ? Math.sqrt(nearest) - route.extent : Infinity;
+  }
+
+  private inView(mask: number) {
+    // The longest fish at full tail swing fits inside 1.2 m.
+    while (mask) {
+      const i = 31 - Math.clz32(mask);
+      if (this.frustum.planes[i].distanceToPoint(pos) < -1.2) return false;
+      mask ^= 1 << i;
+    }
+    return true;
   }
 
   update(t: number, camera: THREE.Camera, hero: Vec3, flight: Vec3) {
@@ -360,12 +400,12 @@ export class SkyFish extends THREE.Group {
           interpolate(current, a, b, c, d, k + 1), interpolate(current, a, b, c, d, k + 2));
         // A fish in the wake can dodge into view. Test those after avoidance.
         const close = (pos.x - hero[0]) ** 2 + (pos.y - hero[1]) ** 2 + (pos.z - hero[2]) ** 2 <= 100 * 100;
-        if (!close && !this.frustum.intersectsSphere(this.body)) continue;
+        if (!close && !this.inView(route.planes)) continue;
         velocity.set(interpolate(ahead, a, b, c, d, k),
           interpolate(ahead, a, b, c, d, k + 1), interpolate(ahead, a, b, c, d, k + 2));
         if (close) {
-          avoid(pos, velocity, hero, flight);
-          if (!this.frustum.intersectsSphere(this.body)) continue;
+          avoid(pos, velocity, hero, flight, f);
+          if (!this.inView(route.planes)) continue;
         }
         const turn = interpolate(current, a, b, c, d, k + 3);
         const roll = 0.3 * turn + 0.12 * Math.sin(t * 3 + f.phase);
@@ -395,5 +435,4 @@ export class SkyFish extends THREE.Group {
 }
 
 const pos = new THREE.Vector3(), velocity = new THREE.Vector3();
-const origin = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
-const m = new THREE.Matrix4(), current = new THREE.Vector4(), ahead = new THREE.Vector4();
+const current = new THREE.Vector4(), ahead = new THREE.Vector4();

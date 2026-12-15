@@ -22,8 +22,13 @@
  */
 import type { Vec3 } from 'sploot';
 import { noFigure } from './humanoid';
+import { blendGaits, measureStride } from './gait';
+import { Hands } from './hands';
+import { SneakPose, TOE_HEIGHT, sneakClips } from './sneak';
+import { JumpPose, leapContact } from './runningJump';
+import { HERO_HEIGHT } from './locomotion';
 import { Dynamics } from './dynamics';
-import { Pose, blendPoses, mul, sampleClip, slotMatrices, worldMatrices, type Clip, type SkinnedModel } from './rig';
+import { Pose, blendPoses, mul, poseMirror, sampleClip, slotMatrices, worldMatrices, type Clip, type SkinnedModel } from './rig';
 import { SkinnedLayer } from './skinned';
 
 export interface CharacterInput {
@@ -36,6 +41,14 @@ export interface CharacterInput {
   /** Walking and running pace, world units a second (the speeds the walk and run cycles are for). */
   walkSpeed: number;
   runSpeed: number;
+  sprintSpeed: number;
+  /** Shared movement state when the controller drives the camera. Speeds in metres per second. */
+  motion?: { vel: Vec3; yaw: number };
+  crouch: number;
+  clearance: number;
+  groundedTime: number;
+  landingSpeed: number;
+  runningLanding: boolean;
   /** In the air (jumping, falling). */
   inAir: boolean;
 }
@@ -50,18 +63,23 @@ export class Character {
   /** Breathing and looking about when standing still (it costs a redraw every frame). */
   idleMotion = true;
   /** The blend now (read-only): weights of standing, walking, running, the air pose and the landing crouch, and the eased speed. */
-  readonly state = { idle: 1, walk: 0, run: 0, air: 0, land: 0, speed: 0 };
+  readonly state = { idle: 1, walk: 0, run: 0, sprint: 0, crouch: 0, air: 0, leap: 0, land: 0, speed: 0 };
   /** Stride lengths, heights per cycle (two steps), as measured from the clips. */
-  readonly stride = { walk: 1, run: 2 };
+  readonly stride = { walk: 1, run: 2, sprint: 3 };
   /**
    * The pace each gait was keyed at, heights a second (its stride over its
    * cycle's length), or 0 with no clip of its own: going at it, the clip
    * plays at the speed it was animated at.
    */
-  readonly pace = { walk: 0, run: 0 };
+  readonly pace = { walk: 0, run: 0, sprint: 0 };
 
   private model!: SkinnedModel;
-  private clips: Record<'idle' | 'walk' | 'run' | 'air' | 'land', Clip | null> = { idle: null, walk: null, run: null, air: null, land: null };
+  private clips!: Record<'idle' | 'walk' | 'run' | 'sprint' | 'air' | 'land' | 'fall' | 'airIdle' | 'leapL' | 'leapR' | 'crouch' | 'sneak', Clip | null>;
+  private index = new Map<string, number>();
+  private hands!: Hands;
+  private mirrorPose!: (p: Pose) => void;
+  private sneak = new SneakPose();
+  private jump!: JumpPose;
   private airAt = 0;
   /** A whole jump clip's moments (s): pushing off, the top, and the feet about to touch; null if it isn't one. */
   private jumpMarks: { rise: number; top: number; touch: number } | null = null;
@@ -71,8 +89,6 @@ export class Character {
   /** The landing: how long since it touched down, how deep, and where the air pose was. */
   private landClock = Infinity;
   private landDepth = 0;
-  private airT = 0;
-  private riseSpeed = 0;
   /** The model's space to a figure 1 tall, feet at 0, centred. */
   private norm: Float32Array = new Float32Array(IDENTITY);
   private feet: { joint: number; rest: number }[] = [];
@@ -80,14 +96,11 @@ export class Character {
   private hips: { joints: number[]; rest: number } = { joints: [], rest: 0 };
   /** Each part's height at rest, figure heights (for how near it's sorted). */
   private partHeights: number[] = [];
-  private pose!: { idle: Pose; walk: Pose; run: Pose; air: Pose; land: Pose; ground: Pose; out: Pose };
+  private pose!: { idle: Pose; walk: Pose; run: Pose; sprint: Pose; jump: Pose; fall: Pose; air: Pose; land: Pose; ground: Pose; key: Pose; tmp: Pose; out: Pose };
   private world = new Float32Array(0);
   private skin = new Float32Array(0);
   private phase = 0;
   private idleTime = 0;
-  private airTime = 0;
-  /** How long it's been in the air this time (kept as it lands, so the air pose fades out where it was). */
-  private airClock = 0;
   private facing: number | null = null;
   private fwdBefore: Vec3 | null = null;
   private speedBefore = 0;
@@ -95,10 +108,8 @@ export class Character {
   private last: Vec3 | null = null;
   private lastUp: number | null = null;
   private lastSkin: Float32Array | null = null;
-  /** Its hair and cloth, swinging (see dynamics.ts). */
+  /** Fey’s hair movement (see dynamics.ts). */
   private dynamics!: Dynamics;
-  /** Whether its cloth swings (setModel; false: carried as skinned, only its hair swings). */
-  cloth = true;
 
   constructor(model: SkinnedModel = noFigure()) {
     this.setModel(model);
@@ -107,15 +118,18 @@ export class Character {
   /** Animate and draw this model instead (clips found by name: idle, walk, run, jump or air, land). */
   setModel(model: SkinnedModel) {
     const n = model.joints.length;
-    this.pose = { idle: new Pose(n), walk: new Pose(n), run: new Pose(n), air: new Pose(n), land: new Pose(n), ground: new Pose(n), out: new Pose(n) };
+    this.pose = { idle: new Pose(n), walk: new Pose(n), run: new Pose(n), sprint: new Pose(n), jump: new Pose(n), fall: new Pose(n), air: new Pose(n), land: new Pose(n), ground: new Pose(n), key: new Pose(n), tmp: new Pose(n), out: new Pose(n) };
     this.world = new Float32Array(n * 16);
     this.lastSkin = null;
 
-    // Its hair and cloth (the cloth carried by a grid of slots of its own: the model drawn is a copy with them, see cloth.ts).
+    // Fey’s hair moves on its own joint chains.
     const rest = new Pose(n).rest(model.joints);
     worldMatrices(model.joints, rest, this.world);
-    this.dynamics = new Dynamics(model, this.world, this.cloth);
+    this.dynamics = new Dynamics(model, this.world, false);
     model = this.model = this.dynamics.model;
+    this.index = new Map(model.joints.map((j, i) => [j.name, i]));
+    this.hands = new Hands(model.joints, this.index);
+    this.mirrorPose = poseMirror(model.joints, this.index);
     this.skin = new Float32Array(model.slots.length * 16);
 
     // Its size and where its feet are, from the mesh skinned to the rest pose.
@@ -148,7 +162,8 @@ export class Character {
     if (!feet.length) feet = model.joints.map((_, i) => i).sort((a, c) => this.restY(a) - this.restY(c)).slice(0, 2);
     this.feet = feet.map((j) => ({ joint: j, rest: this.restY(j) }));
     const thighs = feet.map((j) => model.joints[model.joints[j].parent]?.parent ?? -1).filter((j) => j >= 0);
-    this.hips = { joints: thighs, rest: 0 };
+    const hips = this.index.get('hips');
+    this.hips = { joints: hips === undefined ? thighs : [hips], rest: 0 };
     this.hips.rest = this.hipsHeight();
 
     // The clips, by name.
@@ -161,11 +176,15 @@ export class Character {
     };
     const walk = find(/^walk/i, /walk(?!.*jump)/i);
     const run = find(/^run/i, /run|sprint|jog/i);
+    const sprint = find(/^sprint$/i);
     this.clips = {
       idle: find(/^idle$/i, /idle/i, /^stand/i),
-      walk, run: run ?? walk,
-      air: find(/^air$/i, /fall/i, /^jump$/i, /jump/i),
+      walk, run: run ?? walk, sprint: sprint ?? run ?? walk,
+      air: find(/^air$/i, /^jump$/i, /jump/i, /fall/i),
+      airIdle: find(/^airIdle$/i), fall: find(/^fall$/i),
       land: find(/^land/i),
+      leapL: find(/^leapL$/i), leapR: find(/^leapR$/i),
+      ...(model.positions.length && this.index.has('toeL') ? sneakClips(model.joints, HERO_HEIGHT / h) : { crouch: null, sneak: null }),
     };
     // A jump clip is the whole jump: the air pose is from it, by how it's rising or falling (or else from near its top).
     const air = this.clips.air;
@@ -176,8 +195,10 @@ export class Character {
       const h = this.heights(this.clips.land).slice(Math.round(this.landAt * 30));
       this.landDip = h.length ? Math.max(this.hips.rest - Math.min(...h.map((x) => x.hips)), 0) : 0;
     }
-    this.stride.walk = (walk && this.measureStride(walk)) || 1;
-    this.stride.run = (run && this.measureStride(run)) || this.stride.walk * 1.6;
+    this.stride.walk = (walk && measureStride(walk, model.joints, h)) || 1;
+    this.stride.run = (run && measureStride(run, model.joints, h)) || this.stride.walk * 1.6;
+    this.stride.sprint = (sprint && measureStride(sprint, model.joints, h)) || this.stride.run;
+    this.pace.sprint = sprint && sprint.duration > 0 ? this.stride.sprint / sprint.duration : 0;
     this.pace.walk = walk && walk.duration > 0 ? this.stride.walk / walk.duration : 0;
     this.pace.run = run && run.duration > 0 ? this.stride.run / run.duration : 0;
 
@@ -193,6 +214,11 @@ export class Character {
 
   /** Forget where it was (a new scene, a jump of the camera): no stride from there to here. */
   reset() {
+    this.sneak = new SneakPose();
+    this.jump = new JumpPose(this.model.joints, this.index, this.hands, this.clips.airIdle);
+    this.phase = this.speedBefore = 0;
+    this.landClock = Infinity;
+    Object.assign(this.state, { idle: 1, walk: 0, run: 0, sprint: 0, crouch: 0, air: 0, leap: 0, land: 0, speed: 0 });
     this.last = null;
     this.lastUp = null;
     this.facing = null;
@@ -221,11 +247,13 @@ export class Character {
   private heights(clip: Clip): { hips: number; foot: number }[] {
     const J = this.model.joints, pose = new Pose(J.length), world = new Float32Array(this.world.length);
     const out: { hips: number; foot: number }[] = [];
+    const left = this.index.get('footL'), right = this.index.get('footR');
     for (let f = 0, n = Math.round(clip.duration * 30); f < n; f++) {
       worldMatrices(J, sampleClip(clip, f / 30, J, pose), world);
       out.push({
         hips: this.hipsHeight(world),
-        foot: Math.min(...this.feet.map((ft) => this.heightOf(ft.joint, world))),
+        foot: left !== undefined && right !== undefined ? Math.min(this.heightOf(left, world), this.heightOf(right, world))
+          : Math.min(...this.feet.map((ft) => this.heightOf(ft.joint, world))),
       });
     }
     return out;
@@ -264,38 +292,6 @@ export class Character {
   }
 
   /**
-   * How far the figure goes in one cycle of a clip, figure heights: how
-   * fast its feet slide back while they're on the floor, times the cycle.
-   */
-  private measureStride(clip: Clip): number | null {
-    const N = 96, d = clip.duration;
-    if (!(d > 0)) return null;
-    const pose = new Pose(this.model.joints.length), world = new Float32Array(this.world.length);
-    const track = this.feet.map(() => [] as [number, number][]);
-    const nm = this.norm;
-    for (let i = 0; i < N; i++) {
-      worldMatrices(this.model.joints, sampleClip(clip, (i / N) * d, this.model.joints, pose), world);
-      this.feet.forEach((f, k) => {
-        const o = f.joint * 16;
-        const z = nm[2] * world[o + 12] + nm[6] * world[o + 13] + nm[10] * world[o + 14] + nm[14];
-        track[k].push([this.heightOf(f.joint, world), z]);
-      });
-    }
-    let sum = 0, count = 0;
-    for (const t of track) {
-      const low = Math.min(...t.map(([y]) => y));
-      for (let i = 0; i < N; i++) {
-        const a = t[i], b = t[(i + 1) % N];
-        if (a[0] > low + 0.012 || b[0] > low + 0.012) continue;
-        sum += Math.abs(b[1] - a[1]);
-        count++;
-      }
-    }
-    if (count < 3 || !sum) return null;
-    return (sum / count) * N;
-  }
-
-  /**
    * Move and pose it for this frame. `face` is the way to face standing
    * still the first time (the camera's level forward). Returns whether
    * anything moved (so the picture needs drawing again).
@@ -317,14 +313,24 @@ export class Character {
       if (Math.hypot(...vel) > k.runSpeed * 4) vel = [0, 0, 0];
     }
     this.last = [...k.feet];
-    const target = Math.hypot(...vel);
+    const m = H / HERO_HEIGHT;
+    const speed = k.motion ? Math.hypot(k.motion.vel[0], k.motion.vel[2]) * m : Math.hypot(...vel);
+    const pace = { walk: k.walkSpeed, run: k.runSpeed, sprint: k.sprintSpeed };
     const st = this.state;
+    if (k.inAir && this.jump.airTime === 0) {
+      const left = this.index.get('footL'), right = this.index.get('footR');
+      const leftHigher = left !== undefined && right !== undefined && this.heightOf(left) > this.heightOf(right);
+      this.jump.launch(speed, pace, leftHigher, !!(k.motion && this.clips.leapL && this.clips.leapR));
+    }
+    const landingStride = k.inAir ? 0 : this.jump.leap;
+    const target = Math.min(speed, pace.sprint * 1.7) * (k.inAir ? this.jump.leapAmount : 1);
     st.speed += (target - st.speed) * (1 - Math.exp(-dt * 10));
     if (st.speed < 1e-4 * H) st.speed = 0;
 
     // Face where it's going, or keep facing.
     if (this.facing === null) this.facing = angleOf(face);
-    if (target > 0.15 * k.walkSpeed) {
+    if (k.motion) this.facing = k.motion.yaw;
+    else if (target > 0.15 * k.walkSpeed) {
       let d = angleOf(vel) - this.facing;
       d -= TAU * Math.round(d / TAU);
       this.facing += d * (1 - Math.exp(-dt * 12));
@@ -332,33 +338,20 @@ export class Character {
     const a = this.facing;
     const fwd: Vec3 = [0, 1, 2].map((i) => Math.sin(a) * east[i] + Math.cos(a) * north[i]) as Vec3;
 
-    // The 1D blend space: standing → walking by speed up to walking pace, walking → running from there to running pace.
-    const w = Math.min(st.speed / k.walkSpeed, 1);
-    const r = Math.min(Math.max((st.speed - k.walkSpeed) / (k.runSpeed - k.walkSpeed), 0), 1);
-    st.idle = 1 - w;
-    st.walk = w * (1 - r);
-    st.run = w * r;
-    // One phase for both cycles: distance over the (blended) stride.
-    const stride = (this.stride.walk + (this.stride.run - this.stride.walk) * r) * H;
-    this.phase = (this.phase + (st.speed * dt) / stride) % 1;
+    const stride = blendGaits(st, pace, this.stride, H);
+    st.crouch = this.sneak.lower(k.crouch, dt);
+    this.phase = this.sneak.advance(this.phase, st.speed / stride, target / m, dt);
+    if (this.jump.airTime > 0 && landingStride > 0.3) {
+      this.phase = this.jump.landingPhase(st.speed, k.groundedTime, stride);
+    }
     if (this.idleMotion) this.idleTime += dt;
 
     // In the air, and landing.
-    const rise = this.lastUp === null || dt <= 0 ? 0 : (dot(k.feet, up) - this.lastUp) / dt / H;
+    const rise = k.motion ? k.motion.vel[1] : this.lastUp === null || dt <= 0 ? 0 : (dot(k.feet, up) - this.lastUp) / dt / m;
     this.lastUp = dot(k.feet, up);
-    if (k.inAir) {
-      if (this.airTime === 0) { this.airClock = 0; this.riseSpeed = 0; }
-      this.airTime += dt;
-      this.airClock += dt;
-      this.riseSpeed = Math.max(this.riseSpeed, Math.min(rise, 4));
-    }
-    else {
-      if (this.airTime > 0.15) {
-        // Deeper the longer it fell (all of it after a hop's 0.6 s), the hips dropping no more than 12% of its height (a deep squat for a hop looks silly), and half as deep on the move.
-        this.landDepth = Math.min(this.airTime / 0.6, 1) * Math.min(1, 0.12 / Math.max(this.landDip, 1e-3)) * (1 - 0.5 * (st.walk + st.run));
-        this.landClock = 0;
-      }
-      this.airTime = 0;
+    if (!k.inAir && this.jump.airTime > 0.15) {
+      this.landDepth = this.jump.landingDepth(this.landDip, st.speed, k.walkSpeed, k.landingSpeed, k.runningLanding ? 0.5 : 1, landingStride);
+      this.landClock = 0;
     }
     const land = this.clips.land;
     if (land && land.duration > 0) {
@@ -373,15 +366,9 @@ export class Character {
       st.land *= Math.exp(-dt * 5);
       if (st.land < 1e-3) st.land = 0;
     }
-    st.air += ((k.inAir && this.airTime > 0.06 ? 1 : 0) - st.air) * (1 - Math.exp(-dt * 12));
-    const J0 = this.jumpMarks;
-    if (J0 && k.inAir) {
-      // Rising: from pushing off to the top, falling: from the top to reaching for the ground (by its speed over the take-off's).
-      const ref = Math.max(this.riseSpeed, 1.6);
-      const s = Math.max(-1, Math.min(rise / ref, 1));
-      const want = s > 0 ? J0.top + (J0.rise - J0.top) * s : J0.top + (J0.touch - J0.top) * Math.min(-s * 1.4, 1);
-      this.airT = this.airTime <= dt ? want : this.airT + (want - this.airT) * (1 - Math.exp(-dt * 14));
-    }
+    const landed = k.inAir ? null : k.groundedTime;
+    st.air = this.jump.advance(dt, k.inAir, rise, k.groundedTime, landingStride);
+    st.leap = this.jump.leap * st.air;
 
     // The pose.
     const J = this.model.joints, P = this.pose, C = this.clips;
@@ -389,16 +376,21 @@ export class Character {
     at(C.idle, this.idleTime, P.idle);
     at(C.walk, this.phase * (C.walk?.duration ?? 0), P.walk);
     at(C.run, this.phase * (C.run?.duration ?? 0), P.run);
-    blendPoses(P.ground, [[P.idle, st.idle], [P.walk, st.walk], [P.run, st.run]]);
+    at(C.sprint, this.phase * (C.sprint?.duration ?? 0), P.sprint);
+    blendPoses(P.ground, [[P.idle, st.idle], [P.walk, st.walk], [P.run, st.run], [P.sprint, st.sprint]]);
+    if (st.crouch && C.crouch && C.sneak) {
+      this.phase = this.sneak.blend(dt, target / m, this.phase, this.idleTime, J, P, C.crouch, C.sneak, this.hands, this.mirrorPose);
+    } else this.sneak.stand(st.speed / m);
     if (st.land > 0 && (C.land || C.air)) {
       if (C.land) sampleClip(C.land, Math.min(this.landAt + this.landClock, C.land.duration), J, P.land, false);
       else at(C.air, this.jumpMarks ? this.jumpMarks.touch : this.airAt, P.land);
       blendPoses(P.out, [[P.ground, 1 - st.land], [P.land, st.land]]);
       P.ground.copy(P.out);
     }
-    if (st.air > 1e-3 && C.air) {
-      // (A whole jump: by how it's rising or falling. An air loop: played through while in the air.)
-      at(C.air, this.jumpMarks ? this.airT : this.airAt || this.airClock, P.air);
+    if ((k.inAir || st.air > 1e-3) && C.air) {
+      this.jump.pose(P, C.air, this.jumpMarks, C, {
+        dt, time: this.idleTime, rise, speed: st.speed / m, clearance: k.clearance, landed, fallback: this.airAt,
+      });
       blendPoses(P.out, [[P.ground, 1 - st.air], [P.air, st.air]]);
     } else P.out.copy(P.ground);
     worldMatrices(J, P.out, this.world);
@@ -410,7 +402,14 @@ export class Character {
     let drop = Infinity;
     for (const f of this.feet) drop = Math.min(drop, this.heightOf(f.joint) - f.rest);
     const lift = Math.max(this.hipsHeight() - this.hips.rest, 0);
-    const ground = (drop === Infinity ? 0 : (drop < 0 ? drop : drop * (1 - st.run)) * (1 - st.air)) + lift * st.air;
+    let ground = (drop === Infinity ? 0 : (drop < 0 ? drop : drop * (1 - st.run - st.sprint)) * (1 - st.air)) + lift * st.air;
+
+    if (k.crouch && C.crouch) {
+      const toe = Math.min(this.heightOf(this.index.get('toeL')!), this.heightOf(this.index.get('toeR')!));
+      ground += (toe - TOE_HEIGHT / HERO_HEIGHT - ground) * st.crouch;
+    } else if (st.leap > 1e-3 && Number.isFinite(drop)) {
+      ground += (drop - ground) * leapContact(this.jump.leapT, st.leap, landingStride, k.groundedTime);
+    }
 
     // Tilting into it: toward how it speeds up, slows down and turns (its acceleration across the ground, in heights a second²).
     let accel: Vec3 = [0, 0, 0];
@@ -434,7 +433,7 @@ export class Character {
     if (bl > 0.2) for (let i = 0; i < 3; i++) bank[i] *= 0.2 / bl;
     const p = Math.min(Math.max(pitch, -0.02), 0.08);
     const want: Vec3 = [0, 1, 2].map((i) => bank[i] + p * fwd[i]) as Vec3;
-    for (let i = 0; i < 3; i++) this.tilt[i] += (want[i] * (1 - st.air) - this.tilt[i]) * (1 - Math.exp(-dt * 6));
+    for (let i = 0; i < 3; i++) this.tilt[i] += (want[i] * (1 - st.air) * (1 - st.crouch) - this.tilt[i]) * (1 - Math.exp(-dt * 6));
     const u = norm([up[0] + this.tilt[0], up[1] + this.tilt[1], up[2] + this.tilt[2]]);
     const fu = dot(fwd, u);
     const f2 = norm([fwd[0] - u[0] * fu, fwd[1] - u[1] * fu, fwd[2] - u[2] * fu]);

@@ -427,7 +427,8 @@ const TOP_LOD = BALL_LODS.length - 1;
 // tile includes every source pixel. The second pass includes all eight
 // neighbours, giving even a pixel on the tile boundary a full tile of margin.
 const EDGE_TILE = 8;
-function edgeBounds(source: THREE.Texture, expand: boolean) {
+function edgeBounds(source: THREE.Texture, near?: THREE.Texture) {
+  const expand = !near;
   const start = expand ? -1 : 0, end = expand ? 2 : EDGE_TILE;
   const target = new THREE.WebGLRenderTarget(1, 1, {
     type: THREE.HalfFloatType, depthBuffer: false,
@@ -435,11 +436,11 @@ function edgeBounds(source: THREE.Texture, expand: boolean) {
   });
   const material = new THREE.RawShaderMaterial({
     glslVersion: THREE.GLSL3, depthTest: false, depthWrite: false,
-    uniforms: { source: { value: source } },
+    uniforms: { source: { value: source }, nearLayer: { value: near } },
     vertexShader: QUAD_VERT,
     fragmentShader: /* glsl */ `
       precision highp float;
-      uniform highp sampler2D source;
+      uniform highp sampler2D source, nearLayer;
       out vec4 bounds;
       void main() {
         ivec2 last = textureSize(source, 0) - 1;
@@ -448,8 +449,11 @@ function edgeBounds(source: THREE.Texture, expand: boolean) {
         bounds = vec4(1., 0., 65504., 0.);
         for (int y = ${start}; y < ${end}; ++y)
           for (int x = ${start}; x < ${end}; ++x) {
-            vec4 tap = texelFetch(source, clamp(base + ivec2(x, y), ivec2(0), last), 0);
-            bounds = min(bounds, ${expand ? 'tap' : 'vec4(tap.a, -tap.a, tap.x, -tap.x)'});
+            ivec2 at = clamp(base + ivec2(x, y), ivec2(0), last);
+            vec4 tap = texelFetch(source, at, 0);
+            // The second channel only distinguishes clear sky from some coverage.
+            // Reserve -2 for a tile that may contain the dissolving foreground.
+            bounds = min(bounds, ${expand ? 'tap' : 'vec4(tap.a, texelFetch(nearLayer, at, 0).y > 0.0 ? -2.0 : -tap.a, tap.x, -tap.x)'});
           }
       }`,
   });
@@ -462,8 +466,8 @@ export class CloudsEffect extends Effect {
   private readonly skyline: Skyline | null;
   /** The balls' picture as the composite reads it (colour with how much cloud, and the distances). */
   private readonly out = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, count: 3, depthBuffer: false });
-  private readonly edgeTiles = edgeBounds(this.out.textures[1], false);
-  private readonly edgeLimits = edgeBounds(this.edgeTiles.target.texture, true);
+  private readonly edgeTiles = edgeBounds(this.out.textures[1], this.out.textures[2]);
+  private readonly edgeLimits = edgeBounds(this.edgeTiles.target.texture);
   private readonly edgePasses = [this.edgeTiles, this.edgeLimits];
   /** The uniforms the balls share with the field (and so with the clouds' shadows on the world). */
   private readonly shared: Record<string, THREE.IUniform>;
@@ -474,6 +478,7 @@ export class CloudsEffect extends Effect {
   private readonly quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   private inCloud = 0;
   private frame = 0;
+  readonly brushes: Promise<void>;
   private size = new THREE.Vector2(1, 1);
   /** The light the clouds are lit by (main.ts sets it from takram's sun and sky light each frame). */
   readonly light: CloudLight = { sun: new THREE.Color(1, 1, 1), top: new THREE.Color(0.3, 0.35, 0.45), bottom: new THREE.Color(0.2, 0.2, 0.22), horizon: new THREE.Color(0.5, 0.55, 0.65) };
@@ -660,18 +665,7 @@ export class CloudsEffect extends Effect {
         cloudBounce: { value: 0 }, bounceTexture: { value: 0 }, bounceColour: { value: new THREE.Color(1, 0.9, 0.8) },
       },
     });
-    // (The brush's grain, tiled: see `paint`.)
-    new THREE.TextureLoader().load(charcoalUrl, (t) => {
-      t.wrapS = t.wrapT = THREE.RepeatWrapping;
-      t.colorSpace = THREE.NoColorSpace;
-      t.anisotropy = 4;
-      this.ballMat.uniforms.tBrush.value = t;
-      this.uniforms.get('tOlBrush')!.value = t;
-    });
-    new THREE.TextureLoader().load(dabsUrl, t => {
-      this.u('tDabs').value = watercolourDabs(t.image as HTMLImageElement);
-      t.dispose();
-    });
+    this.brushes = this.loadBrushes();
     const boundary = { tCur: this.basePigment, tCurDist: { value: null }, brushShadow: this.ballMat.uniforms.brushShadow };
     this.ballFixMat = new THREE.RawShaderMaterial({
       glslVersion: THREE.GLSL3, vertexShader: QUAD_VERT, fragmentShader: BALL_FIX_FRAG, depthTest: false, depthWrite: false,
@@ -928,6 +922,18 @@ export class CloudsEffect extends Effect {
       if ((changed & (1 << l)) || counts[l] > L.geo.instanceCount) uploadPrefix(L.ids, counts[l]);
       L.geo.instanceCount = counts[l]; L.mesh.visible = counts[l] > 0;
     }
+  }
+
+  private async loadBrushes() {
+    const loader = new THREE.TextureLoader();
+    const [grain, dabs] = await Promise.all([loader.loadAsync(charcoalUrl), loader.loadAsync(dabsUrl)]);
+    grain.wrapS = grain.wrapT = THREE.RepeatWrapping;
+    grain.colorSpace = THREE.NoColorSpace;
+    grain.anisotropy = 4;
+    this.ballMat.uniforms.tBrush.value = grain;
+    this.u('tOlBrush').value = grain;
+    this.u('tDabs').value = watercolourDabs(dabs.image as HTMLImageElement);
+    dabs.dispose();
   }
 
   private u(name: string) { return this.uniforms.get(name)!; }
@@ -2561,35 +2567,45 @@ const COMPOSITE_GLSL = /* glsl */ `
     vec3 skyCol = hazeColour;
     if (paintOn > 0.5) skyCol = mix(hazeColour, paintedGradient(ray, vec3(0.0, 1.0, 0.0), sunWorld, false), paintDay);
 
-    // Use the unpainted depths for the split. A wash can soften the contour
-    // but must not move the distant bank into the dissolving foreground.
-    vec4 cc = texture(tClouds, uv), dc = texture(tCloudDist, uv);
-    vec4 cl = cc, data = dc;
-    float wash = min(1.0, edgeWash.x * textureStrength);
     // The outer taps decide whether a filter can contribute. Wider
     // brushes always take the full path. Reserve one texel for filtering.
     vec4 bounds = texelFetch(tEdgeBounds, ivec2(uv * cloudSize) / ${EDGE_TILE}, 0);
+    float coverage = inputColor.a;
+    float here = distAt(uv, surfaceDepth(uv, depth, coverage));
+    float fade = distanceFade(here);
     bool sky = bounds.y == 0.0;
     bool solid = bounds.x == 1.0;
     float ratio = olRatio * max(cloudSize.x * texelSize.x, cloudSize.y * texelSize.y);
     const float margin = ${EDGE_TILE - 1}.0;
     bool silhouette = !(sky || solid) || softEdge * ratio > margin;
-    if (softEdge > 0.0 && silhouette) softenCloud(uv, cl, data);
+    // An opaque wall nearer than every contact sample receives no cloud.
+    // Mixed silhouettes, dissolves and wide brushes still take the full path.
+    bool blocked = solid && !silhouette && bounds.y >= -1.0 && coverage == 1.0 && fade == 0.0
+      && here + 1.0 < bounds.z && max(edgeWash.y, 3.0 * olWidth) * ratio <= margin;
+    vec4 dc = vec4(0.0), cl = vec4(0.0), data = vec4(0.0), layers = vec4(0.0);
     vec3 overlap = vec3(0.0);
-    // At full coverage, a wash only reaches from a nearer bank and
-    // pencil only marks a farther neighbour. Test each direction against
-    // this pixel, leaving headroom below the 8% and 10% shader thresholds.
-    // The layered wash only contributes over uncovered sky (see below).
-    bool wet = solid && inputColor.a == 0.0 && dc.x - bounds.z > 0.075 * min(dc.x, 520.0);
-    bool ink = solid && -bounds.w - dc.x > 0.095 * dc.x;
-    if (wash > 0.0 && (silhouette || wet || edgeWash.y * ratio > margin)) paintFringe(uv, wash, cl, data, overlap);
-    // The largest pencil is 2.5 times its width with another 20% of wobble.
-    if (olWidth > 0.0 && (silhouette || ink || 3.0 * olWidth * ratio > margin)) outlineCloud(uv, ray, cc, dc, wash, cl, data);
-    vec4 layers = contactLayers(uv, dc);
-    if (layers.z == 0.0) layers.xy = vec2(cloudFront(data));
-    float coverage = inputColor.a;
-    float here = distAt(uv, surfaceDepth(uv, depth, coverage));
-    float fade = distanceFade(here);
+    if (!blocked) {
+      vec4 cc = texture(tClouds, uv);
+      dc = texture(tCloudDist, uv);
+      cl = cc;
+      data = dc;
+      float wash = min(1.0, edgeWash.x * textureStrength);
+      if (softEdge > 0.0 && silhouette) softenCloud(uv, cl, data);
+      // At full coverage, a wash only reaches from a nearer bank and
+      // pencil only marks a farther neighbour. Test each direction against
+      // this pixel, leaving headroom below the 8% and 10% shader thresholds.
+      // The layered wash only contributes over uncovered sky (see below).
+      bool wet = solid && inputColor.a == 0.0 && dc.x - bounds.z > 0.075 * min(dc.x, 520.0);
+      if (wash > 0.0 && (silhouette || wet || edgeWash.y * ratio > margin)) paintFringe(uv, wash, cl, data, overlap);
+      // The largest pencil is 2.5 times its width with another 20% of wobble.
+      // At full coverage no neighbour can add ink. With darkening off the
+      // pencil would blend the original colour and depth back into themselves.
+      bool pencil = olDark > 0.0 || cc.a < 1.0 || cl.a < 1.0;
+      bool ink = solid && -bounds.w - dc.x > 0.095 * dc.x;
+      if (olWidth > 0.0 && pencil && (silhouette || ink || 3.0 * olWidth * ratio > margin)) outlineCloud(uv, ray, cc, dc, wash, cl, data);
+      layers = contactLayers(uv, dc);
+      if (layers.z == 0.0) layers.xy = vec2(cloudFront(data));
+    }
     float band = paintOn * paintDay * (1.0 - smoothstep(0.095, 0.265, abs(ray.y)));
     // Resolve contact before tracing the air. A fully covered wall in
     // front of both layers needs no lighting from the hidden cloud column.
@@ -2611,11 +2627,15 @@ const COMPOSITE_GLSL = /* glsl */ `
       }
     }
 
-    // The horizon borrows colour from the whole mist column. Elsewhere
-    // only trace it when a sample can see through to the background.
+    // Opaque foreground clouds can hide even the horizon. A low contrast
+    // setting can dissolve them into its colour before horizonStart.
+    // The two fades in cloudContrastAt bottom out at contrast squared.
+    // At 0.35 or more this stays above cloudAtHorizon's 0.12 dissolve.
     vec4 mist = vec4(0.0);
     bool background = coverage < 1.0 || fade > 0.0;
-    if ((background && opacity < 1.0) || (band > 0.0 && (background || here > horizonStart)))
+    bool hidesHorizon = coverage == 0.0 && opacity == 1.0 && overlap.z <= 0.001
+      && max(layers.x, layers.y) <= horizonStart && distantCloudContrast >= 0.35;
+    if ((background && opacity < 1.0) || (band > 0.0 && !hidesHorizon && (background || here > horizonStart)))
       mist = skyMist(skyCol, ray);
     vec4 horizon = vec4(mix(skyCol, mist.rgb, mist.a), band);
     vec4 farCloud = vec4(0.0), nearCloud = vec4(0.0);

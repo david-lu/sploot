@@ -290,7 +290,7 @@ export function castShadows(shader: THREE.WebGLProgramParametersWithUniforms) {
       #endif
       if (soarFacing > 0.0 && soarCast < 1.0 && playerOn > 0.5 && opacityCast > 0.0) {
         #ifdef CHARCOAL_PLAYER
-          // Use Nessa's skinned normals for the walrus and other moving
+          // Use Fey's skinned normals for the walrus and other moving
           // casters. Her own tile would shadow the hair against her face.
           float actorCast = 1.0 - pastSoldiers(castPoint);
         #else

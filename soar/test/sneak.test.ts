@@ -166,14 +166,14 @@ describe('sneak attacks', () => {
 });
 
 describe('crouch animation', () => {
-  const nessa = useCharacter();
-  const joint = (name: string) => nessa.root.getObjectByName(name)!.getWorldPosition(new Vector3());
+  const fey = useCharacter();
+  const joint = (name: string) => fey.root.getObjectByName(name)!.getWorldPosition(new Vector3());
   it.each([0.4, 1])('transfers weight over a fixed toe at %s stick input', moveForward => {
     const f = ground();
-    f.hip = nessa.hipHeight;
+    f.hip = fey.hipHeight;
     f.respawn();
     f.toggleCrouch();
-    const frame = () => { f.step(keys({ moveForward }), DT); nessa.update(f, DT); };
+    const frame = () => { f.step(keys({ moveForward }), DT); fey.update(f, DT); };
     for (let i = 0; i < 120; i++) frame();
     let low = Infinity, high = -Infinity;
     const plants = new Map<string, Vector3>();
@@ -184,7 +184,7 @@ describe('crouch animation', () => {
       low = Math.min(low, head);
       high = Math.max(high, head);
       for (const side of ['L', 'R']) {
-        const phase = (nessa.state.phase + (side === 'L' ? 0 : 0.5)) % 1;
+        const phase = (fey.state.phase + (side === 'L' ? 0 : 0.5)) % 1;
         if (phase < 0.05 || phase > 0.48) { plants.delete(side); continue; }
         const toe = joint('toe' + side);
         if (!plants.has(side)) plants.set(side, toe);
@@ -202,12 +202,12 @@ describe('crouch animation', () => {
 
   it('lowers her head and hips and alternates planted feet over a stride', () => {
     const f = ground();
-    f.hip = nessa.hipHeight;
+    f.hip = fey.hipHeight;
     f.respawn();
     const frames = (count: number, forward = false) => {
       for (let i = 0; i < count; i++) {
         run(f, 1 / 60, keys({ forward }));
-        nessa.update(f, 1 / 60);
+        fey.update(f, 1 / 60);
       }
     };
     frames(20);
@@ -230,7 +230,7 @@ describe('crouch animation', () => {
       expect(hips.y).toBeGreaterThan(idleHips.y + 0.1);
       expect(joint('neck').z - hips.z).toBeGreaterThan(0.3);
       // Check the actual soles. The ankle rises as the toes flex on push-off.
-      expect(Math.abs(new Box3().setFromObject(nessa.root, true).min.y)).toBeLessThan(0.01);
+      expect(Math.abs(new Box3().setFromObject(fey.root, true).min.y)).toBeLessThan(0.01);
       const left = joint('toeL').y, right = joint('toeR').y;
       // Keep both wrists beside her hips, clear of the passing knees.
       for (const [j, name] of ['handL', 'handR'].entries()) {

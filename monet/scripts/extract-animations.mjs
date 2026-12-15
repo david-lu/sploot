@@ -72,8 +72,13 @@ const nodes = keep.map((i) => {
 const chunks = [];
 let length = 0;
 const bufferViews = [], accessors = [];
+// Tracks exported on the same frames can share one time accessor.
+const shared = new Map();
 const add = ({ data, type }, minmax) => {
   const bytes = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+  const key = type + ':' + bytes.toString('base64');
+  if (shared.has(key)) return shared.get(key);
+  shared.set(key, accessors.length);
   bufferViews.push({ buffer: 0, byteOffset: length, byteLength: bytes.length });
   chunks.push(bytes);
   length += bytes.length;

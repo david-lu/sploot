@@ -454,20 +454,20 @@ describe('executions', () => {
 });
 
 describe('combo animation on the character rig', () => {
-  const nessa = useCharacter();
-  const joint = (name: string) => nessa.root.getObjectByName(name)!;
+  const fey = useCharacter();
+  const joint = (name: string) => fey.root.getObjectByName(name)!;
 
   it.each(['L', 'R'])('draws the %s knee in and drives the boot to the airborne guard’s chest', side => {
     const f = flying(empty, [0, 500, -40], [0, 0, 85]);
     const x = side === 'L' ? 5 : -5;
     const chest = new Vector3(x, 500, 0);
     const at = (name: string) => joint(name).getWorldPosition(new Vector3());
-    for (let i = 0; i < 60; i++) nessa.update(f, 1 / 60);
+    for (let i = 0; i < 60; i++) fey.update(f, 1 / 60);
     f.execute([x, 500 - EXECUTE_CHEST, 0], 0, true);
     let bent = 0, knee = 0;
     const foot = side === 'L' ? 'footR' : 'footL';
     run(f, 2, keys(), () => {
-      nessa.update(f, DT);
+      fey.update(f, DT);
       if (f.flyby && f.flyby.t < -0.1) bent = at(foot).distanceTo(at('hips'));
       if (f.flyby && f.flyby.t < -0.15) {
         const raised = at(side === 'L' ? 'lowerLegR' : 'lowerLegL');
@@ -479,16 +479,16 @@ describe('combo animation on the character rig', () => {
     expect(at(foot).distanceTo(chest)).toBeLessThan(0.24);
     expect(at(foot).distanceTo(at('hips')) - bent).toBeGreaterThan(0.32);
     expect(at('foot' + side).distanceTo(chest)).toBeGreaterThan(0.9);
-    expect(nessa.state.suit).toBe(0);
+    expect(fey.state.suit).toBe(0);
   });
 
   it.each(['R', 'L'])('spins through a %s jumping heel kick and catches on the other foot', side => {
     const { f, g, n } = approach(20);
-    f.hip = nessa.hipHeight;
+    f.hip = fey.hipHeight;
     f.placeAt([0, 60 + f.hip, 0], 0, false, [0, 0, 0]);
     const other = side === 'R' ? 'L' : 'R';
     const at = (bone: string) => joint(bone).getWorldPosition(new Vector3());
-    const step = (melee = false, jump = false) => { f.step(keys({ melee, jump }), DT); nessa.update(f, DT); };
+    const step = (melee = false, jump = false) => { f.step(keys({ melee, jump }), DT); fey.update(f, DT); };
     for (let i = 0; i < 30; i++) step();
     if (side === 'L') {
       step(true);
@@ -549,13 +549,13 @@ describe('combo animation on the character rig', () => {
 
   it('keeps the turn continuous on a late midair press and lands facing forward', () => {
     const { f } = approach(20);
-    f.hip = nessa.hipHeight;
+    f.hip = fey.hipHeight;
     f.placeAt([0, 60 + f.hip, 0], 0, false, [0, 0, 0]);
     const facing = () => {
       const look = joint('chest').getWorldDirection(new Vector3());
       return Math.atan2(look.x, look.z);
     };
-    const step = (jump = false, melee = false) => { f.step(keys({ jump, melee }), DT); nessa.update(f, DT); };
+    const step = (jump = false, melee = false) => { f.step(keys({ jump, melee }), DT); fey.update(f, DT); };
     step(true);
     for (let i = 0; i < 90 && f.reboundLandingIn > 0.31; i++) step();
     expect(f.canJumpKick).toBe(true);
@@ -575,16 +575,16 @@ describe('combo animation on the character rig', () => {
 
   it('keeps the free hand up and the lead foot still through both single F strikes', () => {
     const { f } = approach(20);
-    f.hip = nessa.hipHeight;
+    f.hip = fey.hipHeight;
     f.placeAt([0, 60 + f.hip, 0], 0, false, [0, 0, 0]);
     const at = (bone: string) => joint(bone).getWorldPosition(new Vector3());
-    for (let i = 0; i < 120; i++) { f.step(keys(), DT); nessa.update(f, DT); }
+    for (let i = 0; i < 120; i++) { f.step(keys(), DT); fey.update(f, DT); }
     for (const side of ['R', 'L']) {
       const guard = side === 'R' ? 'L' : 'R';
       let plant: Vector3 | undefined;
       for (let i = 0; i < 120; i++) {
         f.step(keys({ melee: i === 0 }), DT);
-        nessa.update(f, DT);
+        fey.update(f, DT);
         if (!f.attack) break;
         const offset = f.attack.time - ATTACKS[f.attack.move].hits;
         // Both toes stay under her while the hips and shoulders turn.
@@ -613,8 +613,8 @@ describe('combo animation on the character rig', () => {
     ['dropkick', 0, Math.PI, 115],
   ] as const)('loads the %s before extending, keeps looking at the robot and gathers the leg on rebound', (_, vx, yaw, vz) => {
     const f = flying(town, [0, 68, -27], [vx, -7, vz]);
-    f.hip = nessa.hipHeight;
-    const step = () => { f.step(keys(), DT); nessa.update(f, DT); };
+    f.hip = fey.hipHeight;
+    const step = () => { f.step(keys(), DT); fey.update(f, DT); };
     const at = (name: string) => joint(name).getWorldPosition(new Vector3());
     const reach = () => at('upperLegR').distanceTo(at('footR'));
     expect(f.execute([0, 60, 0], yaw)).toBe(true);
@@ -643,8 +643,8 @@ describe('combo animation on the character rig', () => {
 
   it.each([1, -1])('leads with the outside knee on fast flank %s, hits with both feet and chains into a rear kick', flank => {
     const f = flying(town, [0, 95, -20], [0, -80, 55]);
-    f.hip = nessa.hipHeight;
-    const step = () => { f.step(keys(), DT); nessa.update(f, DT); };
+    f.hip = fey.hipHeight;
+    const step = () => { f.step(keys(), DT); fey.update(f, DT); };
     expect(f.execute([0, 60, 0], flank * Math.PI / 2)).toBe(true);
     for (let i = 0; i < 240 && !f.strike; i++) step();
     expect(f.strike!.dropkick).toBeGreaterThan(0);
@@ -675,10 +675,10 @@ describe('combo animation on the character rig', () => {
     [-1, -5, 'kick2', 'toeL', 'toeR'],
   ] as const)('plants the matching foot and turns smoothly into the hit at (%s, %s)', (x, dz, clip, foot, limb) => {
     const { f } = approach(20);
-    f.hip = nessa.hipHeight;
+    f.hip = fey.hipHeight;
     f.execute([0, 60, 0]);
     run(f, 3, keys(), f => !!f.strike);
-    nessa.update(f, DT);
+    fey.update(f, DT);
     const z = f.pos[2] + dz;
     expect(f.execute([x, 60, z], Math.PI)).toBe(true);
     expect(AERIAL_ATTACKS[f.execution!.move].clip).toBe(clip);
@@ -689,7 +689,7 @@ describe('combo animation on the character rig', () => {
     let contacts = 0;
     for (let k = 0; k < 120 && !f.strike; k++) {
       f.step(keys(), DT);
-      nessa.update(f, DT);
+      fey.update(f, DT);
       if (joint(foot).getWorldPosition(new Vector3()).y < 60.025) contacts++;
       // The knee that came up at toe-off stays in front through the windup.
       if (clip !== 'kick2' && hop.t > hop.lead + 0.06) {
@@ -707,8 +707,8 @@ describe('combo animation on the character rig', () => {
 
   it.each([1, -1])('blends a rising kick straight into a side kick on flank %s without snapping the arm', sign => {
     const f = flying(town, [0, 68, -27], [-sign * 20, -7, 29]);
-    f.hip = nessa.hipHeight;
-    const step = () => { f.step(keys(), DT); nessa.update(f, DT); };
+    f.hip = fey.hipHeight;
+    const step = () => { f.step(keys(), DT); fey.update(f, DT); };
     const side = sign > 0 ? 'R' : 'L';
     f.execute([0, 60, 0], Math.PI);
     for (let i = 0; i < 240 && !f.strike; i++) step();
@@ -736,8 +736,8 @@ describe('combo animation on the character rig', () => {
 
   it.each([1, -1])('gathers on the rebound and catches her weight on the matching side after flank %s', sign => {
     const { f } = approach(20);
-    f.hip = nessa.hipHeight;
-    const step = () => { f.step(keys(), DT); nessa.update(f, DT); };
+    f.hip = fey.hipHeight;
+    const step = () => { f.step(keys(), DT); fey.update(f, DT); };
     const at = (name: string) => joint(name).getWorldPosition(new Vector3());
     const back = sign > 0 ? 'R' : 'L', front = sign > 0 ? 'L' : 'R';
     expect(f.execute([0, 60, 0], sign * Math.PI / 2)).toBe(true);
@@ -771,8 +771,8 @@ describe('combo animation on the character rig', () => {
 
   it('stays gathered when the rebound carries her off the roof', () => {
     const f = flying(town, [0, 68, -41], [0, -7, 35]);
-    f.hip = nessa.hipHeight;
-    const step = () => { f.step(keys(), DT); nessa.update(f, DT); };
+    f.hip = fey.hipHeight;
+    const step = () => { f.step(keys(), DT); fey.update(f, DT); };
     expect(f.execute([0, 60, -13])).toBe(true);
     for (let k = 0; k < 240 && !f.strike; k++) step();
     for (let k = 0; k < 94; k++) step();
@@ -787,8 +787,8 @@ describe('combo animation on the character rig', () => {
 
   it.each([2.7, 5])('carries a late airborne input smoothly into a follow-up %s metres ahead', gap => {
     const { f } = approach(20);
-    f.hip = nessa.hipHeight;
-    const step = () => { f.step(keys(), DT); nessa.update(f, DT); };
+    f.hip = fey.hipHeight;
+    const step = () => { f.step(keys(), DT); fey.update(f, DT); };
     f.execute([0, 60, 0]);
     for (let k = 0; k < 240 && !f.strike; k++) step();
     for (let k = 0; k < 60; k++) step();
@@ -812,9 +812,9 @@ describe('combo animation on the character rig', () => {
 
   it.each([4, 7.5])('plants the previous kicking foot and drives the opposite knee into a hit %s metres away', gap => {
     const { f } = approach(20);
-    f.hip = nessa.hipHeight;
+    f.hip = fey.hipHeight;
     const at = (name: string) => joint(name).getWorldPosition(new Vector3());
-    const step = () => { f.step(keys(), DT); nessa.update(f, DT); };
+    const step = () => { f.step(keys(), DT); fey.update(f, DT); };
     f.execute([0, 60, 0]);
     for (let k = 0; k < 240 && !f.strike; k++) step();
     expect(f.execution!.knee).toBe('R');
@@ -848,9 +848,9 @@ describe('combo animation on the character rig', () => {
 
   it('tucks the legs and pitches forward between hits, then reaches the next target', () => {
     const { f } = approach(20);
-    f.hip = nessa.hipHeight;
+    f.hip = fey.hipHeight;
     const at = (name: string) => joint(name).getWorldPosition(new Vector3());
-    const step = () => { f.step(keys(), DT); nessa.update(f, DT); };
+    const step = () => { f.step(keys(), DT); fey.update(f, DT); };
     const targets = [
       [0, 60, -5, 'kick1', 'toeR'], [2.6, 60, -5, 'punch1', 'middle1R'],
       [0, 60, -5, 'kick2', 'toeR'], [-2.6, 61, -5, 'punch3', 'middle1R'],
@@ -878,8 +878,8 @@ describe('combo animation on the character rig', () => {
 
   it.each([1, -1])('turns into a close elbow and then a high crescent from side %s', sign => {
     const f = flying(town, [0, 68, -27], [0, -7, 35]);
-    f.hip = nessa.hipHeight;
-    const step = () => { f.step(keys(), DT); nessa.update(f, DT); };
+    f.hip = fey.hipHeight;
+    const step = () => { f.step(keys(), DT); fey.update(f, DT); };
     f.execute([0, 60, 0], Math.PI / 2);
     for (let k = 0; k < 240 && !f.strike; k++) step();
     const side = sign > 0 ? 'R' : 'L', opposite = sign > 0 ? 'L' : 'R';
@@ -906,11 +906,11 @@ describe('combo animation on the character rig', () => {
 
   it.each(['R', 'L'])('plants, chambers and recovers the %s front kick without skating', side => {
     const { f, g, n } = approach(20);
-    f.hip = nessa.hipHeight;
+    f.hip = fey.hipHeight;
     f.placeAt([0, 60 + f.hip, 0], 0, false, [0, 0, 0]);
     const other = side === 'R' ? 'L' : 'R';
     const at = (name: string) => joint(name).getWorldPosition(new Vector3());
-    const step = (melee = false) => { f.step(keys({ melee, forward: melee && f.attack?.index === 1 }), DT); nessa.update(f, DT); };
+    const step = (melee = false) => { f.step(keys({ melee, forward: melee && f.attack?.index === 1 }), DT); fey.update(f, DT); };
     // A single completed strike changes which side opens the next combo.
     if (side === 'L') {
       step(true);
@@ -969,12 +969,12 @@ describe('combo animation on the character rig', () => {
 
   it('loops both standing haymakers over the shoulder and follows through across the body', () => {
     const { f } = approach(20);
-    f.hip = nessa.hipHeight;
+    f.hip = fey.hipHeight;
     f.placeAt([0, 60 + f.hip, 0], 0, false, [0, 0, 0]);
     const paths: { time: number; fist: Vector3 }[][] = [[], []];
     for (let i = 0; i < 120; i++) {
       f.step(keys({ melee: i === 0 || i === 24 }), DT);
-      nessa.update(f, DT);
+      fey.update(f, DT);
       const { index, move, time } = f.attack!;
       const side = index === 0 ? 'R' : 'L';
       const fist = joint('middle1' + side).getWorldPosition(new Vector3());
@@ -1009,7 +1009,7 @@ describe('combo animation on the character rig', () => {
 
   it('alternates the actual striking limbs through two full ground combos, including the restart', () => {
     const { f } = approach(20);
-    f.hip = nessa.hipHeight;
+    f.hip = fey.hipHeight;
     f.placeAt([0, 60 + f.hip, 0], 0, false, [0, 0, 0]);
     const at = (name: string) => joint(name).getWorldPosition(new Vector3());
     const moves: string[] = [];
@@ -1017,7 +1017,7 @@ describe('combo animation on the character rig', () => {
       let airborne = 0, height = 0;
       for (let k = 0; k < 4 / DT; k++) {
         f.step(keys({ melee: k % 24 === 0 }), DT);
-        nessa.update(f, DT);
+        fey.update(f, DT);
         if (!f.attack) break;
         if (ATTACKS[f.attack.move].clip === 'punch3' && f.attack.landed) {
           // Don't pull the pelvis down onto one ankle in mid-turn.
@@ -1050,13 +1050,13 @@ describe('combo animation on the character rig', () => {
 
   it('steps into every forward combo hit, alternating the boot that takes the weight', () => {
     const { f } = approach(20);
-    f.hip = nessa.hipHeight;
+    f.hip = fey.hipHeight;
     f.placeAt([0, 60 + f.hip, 0], 0, false, [0, 0, 0]);
-    for (let i = 0; i < 60; i++) { f.step(keys(), DT); nessa.update(f, DT); }
+    for (let i = 0; i < 60; i++) { f.step(keys(), DT); fey.update(f, DT); }
     let last = 0, hits = 0, lift = 0;
     for (let i = 0; i < 4 / DT && hits < ATTACKS.length; i++) {
       f.step(keys({ forward: true, melee: i % 24 === 0 }), DT);
-      nessa.update(f, DT);
+      fey.update(f, DT);
       const a = f.attack!;
       if (a.index !== hits) continue;
       const toe = joint(hits % 2 ? 'toeR' : 'toeL').getWorldPosition(new Vector3());
@@ -1076,9 +1076,9 @@ describe('combo animation on the character rig', () => {
 
   it.each(['R', 'L'])('plants the opposite boot through a moving %s strike and steps past it in recovery', side => {
     const { f } = approach(20);
-    f.hip = nessa.hipHeight;
+    f.hip = fey.hipHeight;
     f.placeAt([0, 60 + f.hip, 0], 0, false, [0, 0, 0]);
-    const step = (melee = false, forward = false) => { f.step(keys({ melee, forward }), DT); nessa.update(f, DT); };
+    const step = (melee = false, forward = false) => { f.step(keys({ melee, forward }), DT); fey.update(f, DT); };
     const at = (bone: string) => joint(bone).getWorldPosition(new Vector3());
     for (let i = 0; i < 60; i++) step();
     if (side === 'L') {
@@ -1111,13 +1111,13 @@ describe('combo animation on the character rig', () => {
 
   it.each([false, true])('carries a running step into the queued attack (jump = %s)', jump => {
     const { f } = approach(20);
-    f.hip = nessa.hipHeight;
+    f.hip = fey.hipHeight;
     f.placeAt([0, 60 + f.hip, 0], 0, false, [0, 0, 0]);
     const feet = () => ['footL', 'footR'].map(bone => joint(bone).getWorldPosition(new Vector3()));
     for (let i = -48; i < 90; i++) {
       const before = feet();
       f.step(keys({ forward: true, melee: i === 0 || i === 22, jump: jump && i === 22 }), DT);
-      nessa.update(f, DT);
+      fey.update(f, DT);
       if (!f.jumpKick && f.attack?.index !== 1) continue;
       feet().forEach((foot, k) => expect(foot.distanceTo(before[k])).toBeLessThan(0.12));
       return;
@@ -1129,7 +1129,7 @@ describe('combo animation on the character rig', () => {
     ['punch1', 3.2, 'L'], ['punch1', 5.5, 'L'], ['elbow', 3.5, 'R'],
   ] as const)('drives into a %s from %s m and holds a split stance through contact', (clip, distance, lead) => {
     const { f, g, n } = approach(20);
-    f.hip = nessa.hipHeight;
+    f.hip = fey.hipHeight;
     f.placeAt([0, 60 + f.hip, 0], 0, false, [0, 0, 0]);
     if (clip === 'elbow') {
       f.step(keys({ melee: true }), DT);
@@ -1141,7 +1141,7 @@ describe('combo animation on the character rig', () => {
     let lift = 0, lean = 0, width = 0, planted: Vector3 | undefined;
     for (let i = 0; i < 120 && !f.strike; i++) {
       f.step(keys({ melee: i === 0, forward: i === 0 }), DT);
-      nessa.update(f, DT);
+      fey.update(f, DT);
       const foot = at('foot' + lead);
       lift = Math.max(lift, foot.y - 60);
       lean = Math.max(lean, at('head').z - at('hips').z);
@@ -1171,19 +1171,19 @@ describe('combo animation on the character rig', () => {
       expect(at('hips').y).toBeLessThan(60.72);
       expect(at('head').z - at('hips').z).toBeGreaterThan(0.19);
       f.step(keys(), DT);
-      nessa.update(f, DT);
+      fey.update(f, DT);
     }
   });
 
   it('releases the advancing stride in time to kick with the free leg after a turn', () => {
     const { f, g, n } = approach(20);
-    f.hip = nessa.hipHeight;
+    f.hip = fey.hipHeight;
     f.placeAt([0, 60 + f.hip, 0], 0, false, [0, 0, 0]);
     f.opponents = g;
     n.pos = [0, 60, 1.1];
     for (let i = 0; i < 240; i++) {
       f.step(keys({ melee: i % 24 === 0, forward: i % 24 === 0 }), DT);
-      nessa.update(f, DT);
+      fey.update(f, DT);
       if (f.strike?.move === 1) n.pos = [2.4, 60, 1.8];
       if (f.strike?.move === 2) break;
     }
@@ -1198,13 +1198,13 @@ describe('combo animation on the character rig', () => {
 
   it('keeps the outgoing hand moving through a buffered follow-up, then releases the last pose smoothly', () => {
     const { f } = approach(20);
-    f.hip = nessa.hipHeight;
+    f.hip = fey.hipHeight;
     f.placeAt([0, 60 + f.hip, 0], 0, false, [0, 0, 0]);
     const hand = () => joint('handR').getWorldPosition(new Vector3());
     let previous = hand(), before = new Vector3(), links = 0;
     for (let k = 0; k < 4 / DT; k++) {
       f.step(keys({ melee: k % 24 === 0 }), DT);
-      nessa.update(f, DT);
+      fey.update(f, DT);
       const now = hand(), delta = now.clone().sub(previous);
       if (f.attack?.time === 0) {
         if (!links) {
@@ -1227,12 +1227,12 @@ describe('combo animation on the character rig', () => {
     f.execute([0, 60, -13]);
     run(f, 3, keys(), f => !!f.strike);
     expect(AERIAL_ATTACKS[f.strike!.move].clip).toBe('punch3');
-    nessa.update(f, DT);
+    fey.update(f, DT);
     const hips = joint('hips').quaternion, prior = hips.clone();
     expect(f.execute([5, 60, -13])).toBe(true);
     for (let k = 0; k < 120 && !f.strike; k++) {
       f.step(keys(), DT);
-      nessa.update(f, DT);
+      fey.update(f, DT);
       expect(hips.angleTo(prior)).toBeLessThan(0.4);
       prior.copy(hips);
     }

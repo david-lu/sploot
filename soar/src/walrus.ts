@@ -5,13 +5,14 @@ import { BODY_RADIUS, clearFlight } from './landingGuide';
 import { fits, SwimIn } from './walrusApproach';
 import { hitBlock, type Vec3, type World } from './world';
 
-// The origin is Nessa's seated hip, just behind the shoulders.
+// The origin is Fey's seated hip, just behind the shoulders.
 export const RIDER_Z = 0.39, RIDER_DROP = 0.20;
 const REACH = 4.2, BACK = 0.12;
 const CATCH_WIDTH = 1.68, CATCH_LENGTH = 2.36; // half axes, in metres
 export const SWIM_SPEED = 32, FAST_SWIM = 68;
 const KEEP_NEAR = 60;
 const ACCEL = 12, FAST_ACCEL = 17;
+const JUMP_SECTORS = ['leap', 'reach', 'side', 'twist', 'back'] as const;
 const LIFT_RATIO = 0.8, LIFT_ACCEL = 24;
 const ease = (rate: number, dt: number) => 1 - Math.exp(-rate * dt);
 const clamp = (x: number, limit: number) => Math.max(-limit, Math.min(limit, x));
@@ -42,7 +43,7 @@ export class Walrus {
     kind: Boarding; side: number; adjust: Vec3; phase: number; turn: number;
     yawOffset: number; flying: boolean; impact: number;
   };
-  departure?: { kind: Dismount; side: number; push: Vec3 };
+  departure?: { kind: Dismount; side: number; height: number };
 
   get cruising() {
     return !this.entry && (Math.hypot(this.velocity[0], this.velocity[2]) > 0.25 || Math.abs(this.yawRate) > 0.03);
@@ -56,7 +57,7 @@ export class Walrus {
 
   get dip() {
     if (!this.entry) return 0;
-    const contact = this.entry.flying ? 0.48 : this.catching ? 0.18 : 0.8;
+    const contact = this.entry.flying ? 0.48 : this.catching ? 0.36 : 0.8;
     const t = (this.entry.phase - contact) / (1 - contact);
     const depth = this.catching ? 0.19 + 0.09 * this.entry.impact : 0.09;
     return t <= 0 ? 0 : depth * Math.sin(2 * Math.PI * t) * (1 - t);
@@ -93,7 +94,7 @@ export class Walrus {
     const [x, y, z] = this.seat, p = f.pos;
     if (this.arriving || p[1] - f.hip >= y - BACK || p[1] - f.hip + f.height < y - 2) return;
     // Leave space for a standing approach at both ends, especially
-    // behind the webbed feet. This only affects Nessa on foot.
+    // behind the webbed feet. This only affects Fey on foot.
     const s = Math.sin(this.yaw), c = Math.cos(this.yaw);
     const along = Math.max(-1.24, Math.min(0.64, (p[0] - x) * s + (p[2] - z) * c));
     const dx = p[0] - x - along * s, dz = p[2] - z - along * c;
@@ -172,15 +173,19 @@ export class Walrus {
   jumpOff(f: Flyer, c: Controls) {
     // Jump where the player points, choosing the pose relative to the moving back.
     const angle = c.moveForward || c.moveRight ? Math.atan2(...cameraMove(c)) : this.yaw;
-    const across = Math.sin(angle - this.yaw);
-    const kind = Math.abs(across) > 0.65 ? 'side' : Math.cos(angle - this.yaw) < 0 ? 'back' : 'leap';
-    const side = across < 0 ? -1 : 1;
+    // Only the pose snaps to an octant. Preserve the exact stick direction
+    // and lock the leading side for the whole push, even if the view turns.
+    const turn = wrap(angle - this.yaw);
+    const kind = JUMP_SECTORS[Math.round(Math.abs(turn) * 4 / Math.PI)];
+    const side = turn < 0 ? -1 : 1;
     const kick = kind === 'leap' && Math.hypot(f.vel[0], f.vel[2]) > 5 ? 1.4 : 5.5;
-    const push: Vec3 = [kick * Math.sin(angle), 5.8, kick * Math.cos(angle)];
-    this.departure = { kind, side, push };
-    f.vel[0] += push[0];
-    f.vel[2] += push[2];
-    f.vel[1] = Math.max(0, f.vel[1]) + push[1];
+    this.departure = { kind, side, height: this.seat[1] };
+    f.vel[0] += kick * Math.sin(angle);
+    f.vel[2] += kick * Math.cos(angle);
+    f.vel[1] = Math.max(0, f.vel[1]) + 5.8;
+    // A backward spring keeps her facing the animal. On a vault she
+    // turns into the jump, including any speed inherited from the ride.
+    if (kind !== 'back' && Math.hypot(f.vel[0], f.vel[2]) > 0.5) f.yaw = Math.atan2(f.vel[0], f.vel[2]);
   }
 
   /** Float over a parapet or a raised roof seam without cancelling

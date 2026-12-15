@@ -1,4 +1,48 @@
 html, body { margin: 0; height: 100%; overflow: hidden; background: #9cc8ea; font: 13px/1.4 ui-monospace, Menlo, monospace; color: #fff; }
+
+/* Cover the entire window, including the settings panel, from first paint. */
+#loading {
+  position: fixed; inset: 0; z-index: 20;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: min(10vh, 18vw, 96px);
+  width: 100%; height: 100%; max-width: none; max-height: none; box-sizing: border-box;
+  margin: 0; padding: 0; border: 0; outline: none; overflow: hidden;
+  background: radial-gradient(ellipse, #fff 24%, #f7f1e5); color: #79541b;
+  text-align: center; font: 500 15px/1.4 system-ui, sans-serif;
+}
+#loading::backdrop { background: transparent; }
+/* Stretch the hairlines between the four square corners. */
+#loading::before {
+  content: ''; position: absolute; inset: max(12px, 2.8vmin); pointer-events: none; opacity: .84;
+  border: min(22vmin, 240px) solid transparent;
+  border-image: url(./loading-frame.svg) 160;
+}
+#loading-title {
+  margin: 0; font: 400 min(18vw, 15vh, 144px)/1 Georgia, 'Times New Roman', serif;
+  letter-spacing: .2em; padding-left: .2em; color: #aa7929;
+}
+.loading-info { width: min(47vw, 40vh, 290px); }
+.loading-track { height: 2px; background: #ede3d1; color: #aa7929; }
+.loading-track div { position: relative; width: var(--progress, 0%); height: 100%; background: currentColor; }
+.loading-track div::after {
+  content: ''; position: absolute; right: -4px; top: -3px; width: 8px; height: 8px;
+  transform: rotate(45deg); background: currentColor;
+}
+.loading-track:not([hidden]) + #loading-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+@media (prefers-reduced-motion: no-preference) {
+  .loading-track div { transition: width .18s ease-out; }
+  .loading-track div::after { animation: glint 1.2s ease-in-out infinite alternate; }
+  .loading-track:not([aria-valuenow]) div { width: 32%; animation: loading 1.4s ease-in-out infinite alternate; }
+}
+@keyframes glint { to { transform: rotate(45deg) scale(.7); opacity: .6; } }
+@keyframes loading { to { transform: translateX(212.5%); } }
+#loading button {
+  display: block; border: 1px solid currentColor; border-radius: 4px; margin: 12px auto 0; padding: 8px 22px;
+  background: transparent; color: inherit; font: inherit; cursor: pointer;
+}
+#loading button[hidden] { display: none; }
+#loading button:hover, #loading button:focus-visible { background: #79541b; color: #fff; }
+
 /* (The picture and what's laid over it keep to the left of the options' panel: see panel.css for --panel-w.) */
 #app { position: fixed; inset: 0 var(--panel-w, 0px) 0 0; }
 #app canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }

@@ -13,7 +13,10 @@
   const soar = game.soar;
   soar.timeScale = 0;
   game.focus();
-  while (!soar.picture.ready || !soar.gunnerBodies.ready || !soar.nessa.root.children.length) await frame();
+  while (game.document.querySelector('#loading')) {
+    if (game.document.querySelector('#loading button:not([hidden])')) throw new Error('Soar failed to load');
+    await frame();
+  }
   const { camera, effects, gunners, renderer } = soar;
   await frame();
   const gl = renderer.getContext(), info = renderer.info;
@@ -21,7 +24,7 @@
   output.textContent = '';
   const pos = camera.getWorldDirection(camera.position.clone()).multiplyScalar(15).add(camera.position).toArray();
   const vel = [1, 0, 0];
-  // Count only the test objects. The city can still load or refresh a shadow map.
+  // Count only the test objects. The city can still refresh a shadow map.
   const draw = renderer.renderBufferDirect, seen = new Set();
   let added = 0;
   renderer.renderBufferDirect = function (view, scene, geometry, material, object, group) {
@@ -54,7 +57,7 @@
   // leave the first vertex array and morph texture for the moment of use.
   const { picture } = soar;
   const playerParts = new Set();
-  soar.nessa.root.traverse(o => { if (o.isSkinnedMesh) playerParts.add(o); });
+  soar.fey.root.traverse(o => { if (o.isSkinnedMesh) playerParts.add(o); });
   const createArray = gl.createVertexArray, storage = gl.texStorage3D;
   let setups = 0;
   gl.createVertexArray = function () { setups++; return createArray.call(this); };
@@ -81,7 +84,7 @@
     };
     picture.playerAt(...pos, true, true);
     picture.render(1 / 60);
-    // The next shadow pass switches back from the bow to Nessa's merged skin.
+    // The next shadow pass switches back from the bow to Fey's merged skin.
     picture.render(1 / 60);
     const pass = colour.size > 0 && depth.size === colour.size &&
       new Set([...colour, ...depth]).size === parts.size && firstUse === 0 && gl.getError() === gl.NO_ERROR;

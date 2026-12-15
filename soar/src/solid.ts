@@ -63,9 +63,10 @@ export class CitySolid implements Solid {
 
   /**
    * Where she is: the storeys round there are put in, the ones left behind taken out. `all`: every one within
-   * reach at once (starting, or put somewhere new), however long it takes.
+   * reach at once (starting, or put somewhere new). At startup also bring in the staffed rooftops
+   * that would otherwise stream in one per frame.
    */
-  focus(at: Vec3, all = false) {
+  focus(at: Vec3, all: boolean | 'startup' = false) {
     const wanted: [number, number][] = [];
     // Only the top of a staffed building is needed ahead of time. Fill idle
     // frames nearest first, never delaying local walls or a teleport.
@@ -85,7 +86,8 @@ export class CitySolid implements Solid {
         }
       } else if (d < REACH) wanted.push([d, i]);
       else if (occupied && d < this.preload) {
-        if (d < nearest) { next = i; nearest = d; }
+        if (all === 'startup') wanted.push([d, i]);
+        else if (d < nearest) { next = i; nearest = d; }
       } else {
         // Pick just the closest boundary even if already cached, so hovering can't churn the cache.
         const remaining = d - (occupied ? this.preload : REACH);

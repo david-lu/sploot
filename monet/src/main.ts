@@ -43,7 +43,7 @@ openLink(shared);
 let camParam = params.get('cam');
 {
   const u = new URL(location.href);
-  for (const k of ['look', 'cam', 'mode']) u.searchParams.delete(k);
+  for (const k of ['look', 'cam', 'mode', 'model']) u.searchParams.delete(k);
   history.replaceState(null, '', u);
 }
 
@@ -56,7 +56,7 @@ const viewer = new MonetViewer({
 });
 (window as unknown as { viewer: MonetViewer }).viewer = viewer;
 // The physics and the camera: on or off, the collision shown and how it's
-// built, the boom's length, and her hair and cloth's swing (a link's; not
+// built, the boom's length, and her hair movement (a link's; not
 // saved between visits). How fast she walks and runs is her moves' own pace.
 const physicsLink = linked('physics', {
   on: true, showCollision: false, collision: viewer.collisionSettings, boom: viewer.boom, walls: true, swing: dynamicsKnobs,
@@ -71,36 +71,7 @@ if (physicsLink) {
   viewer.wallCollision = physicsLink.walls;
 }
 viewer.setPhysics(physicsLink?.on ?? true);
-// The character: a rigged glTF model, ?model=/path/to/model.glb, or else
-// the one picked in the panel (CHARACTERS), Emma at first, from
-// public/characters (in the repository, licensed from their owners).
-// (`cloth: false`: its cloth is carried as skinned, not swung; only its hair
-// swings. `drop`: boxes, in the model's own space, whose pieces are taken off
-// it, see dropPieces: the assistant's bag, and the wrist computer both wear.)
-const CHARACTERS: { key: string; label: string; url: string; title: string; cloth?: boolean; drop?: number[][] }[] = [
-  { key: 'emma', label: 'Ema', url: `${import.meta.env.BASE_URL}characters/emma.glb`, title: 'Emma, the detective', cloth: false },
-  { key: 'emma-trench', label: 'Ema (trench coat)', url: `${import.meta.env.BASE_URL}characters/emma-trench.glb`, title: 'Emma with a bob, in a trench coat to above the knee, belted in at the waist and open, over a turtleneck and baggy dark jeans, black gloves and Lass\'s shoes' },
-  { key: 'lass', label: 'Lass', url: `${import.meta.env.BASE_URL}characters/lass.glb`, title: 'A lass, in a sailor top and skirt' },
-  { key: 'nessa', label: 'Nessa', url: `${import.meta.env.BASE_URL}characters/nessa.glb`, title: 'Nessa, in her gym uniform' },
-  { key: 'nessa-dress', label: 'Nessa (pinafore)', url: `${import.meta.env.BASE_URL}characters/nessa-dress.glb`, title: 'Nessa in a brown check pinafore over a white blouse with a big bow at the neck, a black boater on wavy shoulder-length hair' },
-  { key: 'nessa-glider', label: 'Nessa (glider)', url: `${import.meta.env.BASE_URL}characters/nessa-glider.glb`, title: 'Nessa as Soar\'s glider: a choppy jaw-length crop with a fringe, a rust crop top, ochre shorts and an indigo sash, leather forearm guards, cloth wound round her shins' },
-  { key: 'sonia', label: 'Sonia', url: `${import.meta.env.BASE_URL}characters/sonia.glb`, title: 'Sonia, in her professor\'s coat', drop: [[-1.4, 3.08, -0.17, -1.1, 3.37, 0.12]] },
-  { key: 'sonia-assistant', label: 'Sonia (assistant)', url: `${import.meta.env.BASE_URL}characters/sonia-assistant.glb`, title: 'Sonia, as the professor\'s assistant', drop: [[-0.62, 1.76, -0.18, 0.18, 3.4, 0.37], [-1.4, 3.08, -0.17, -1.1, 3.37, 0.12]] },
-  { key: 'bea', label: 'Bea', url: `${import.meta.env.BASE_URL}characters/bea.glb`, title: 'Bea, in her gym uniform' },
-  { key: 'tommy', label: 'Tommy', url: `${import.meta.env.BASE_URL}characters/tommy.glb`, title: 'Tommy Vercetti, from Grand Theft Auto: Vice City, rigged to monet\'s skeleton', cloth: false },
-];
-const CHARACTER_KEY = 'monet.who';
-const savedWho = (() => { try { return localStorage.getItem(CHARACTER_KEY); } catch { return null; } })();
-const linkedWho = linked('who', CHARACTERS[0].key, (): unknown => who.key);
-let who = CHARACTERS.find((c) => c.key === (linkedWho ?? savedWho)) ?? CHARACTERS[0];
-if (linkedWho) { try { localStorage.setItem(CHARACTER_KEY, who.key); } catch { /* private mode */ } }
-/** Who's being put on (for the loading card). */
-let characterName = '';
-const loadCharacter = (url: string, c?: { label?: string; cloth?: boolean; drop?: number[][] }) => {
-  characterName = c?.label ?? url.split('/').pop() ?? url;
-  viewer.loadCharacter(url, { cloth: c?.cloth, drop: c?.drop }).catch((e) => console.error(`monet: couldn't load ${url}:`, e));
-};
-loadCharacter(params.get('model') ?? who.url, params.get('model') ? undefined : who);
+viewer.loadCharacter().catch((e) => console.error("monet: couldn't load Fey", e));
 
 // --- The dock at the right: its panels stacked (see panel-stack.ts). The
 // style: the sploot demo's panel of visual settings (see demo/visual-panel.ts),
@@ -352,13 +323,13 @@ function characterPanel(container: HTMLElement) {
   const lineRows = [
     el('div', { className: 'row', title: 'How wide the lines are, pixels in a 1000-pixel-high picture' }, el('label', { textContent: 'Width' }), width.el),
     el('div', { className: 'row', title: 'How much darker than the surface they\'re drawn on the lines are' }, el('label', { textContent: 'Darker' }), darken.el),
-    withHelpButton(el('div', { className: 'row', title: 'How far in front of what\'s behind it an edge must be to get a line, as a share of the character\'s height. Lower draws lines where parts nearly touch (a sleeve resting on the coat); higher, only where they\'re well apart (an arm swung across the body).' },
+    withHelpButton(el('div', { className: 'row', title: 'How far in front of what\'s behind it an edge must be to get a line, as a share of the character\'s height. Lower draws lines where parts nearly touch (a hand resting on the sash); higher, only where they\'re well apart (an arm swung across the body).' },
       el('label', { textContent: 'Threshold' }), gap.el)),
     withHelpButton(el('div', { className: 'row', title: 'How strong the line round the character\'s outer edge is, against the scene, as a drawing\'s outline: 0 for none (the pseudo-splats\' outline alone), 100% as strong as its other lines' },
       el('label', { textContent: 'Outer edge' }), outer.el)),
-    withHelpButton(el('div', { className: 'row', title: 'Lines where the surface turns sharply (a collar\'s fold, the hem of a coat) as well as along edges: 0 for none, more for gentler turns too.' },
+    withHelpButton(el('div', { className: 'row', title: 'Lines where the surface turns sharply (a fold in the sash, the hem of the top) as well as along edges: 0 for none, more for gentler turns too.' },
       el('label', { textContent: 'Creases' }), crease.el)),
-    withHelpButton(el('div', { className: 'row', title: 'Lines where the surface folds sharply inward, found on the picture: a sleeve sewn to the coat, a collar meeting the neck, where two parts run into each other. 0 for none, more for gentler folds too (from 75° to 30°). Not on the face.' },
+    withHelpButton(el('div', { className: 'row', title: 'Lines where the surface folds sharply inward, found on the picture: a guard meeting the arm, a strap meeting the shoulder, where two parts run into each other. 0 for none, more for gentler folds too (from 75° to 30°). Not on the face.' },
       el('label', { textContent: 'Folds' }), folds.el)),
     el('div', { className: 'row wide', title: 'What the lines are drawn with' }, el('label', { textContent: 'Brush' }), brush),
     el('div', { className: 'row', title: 'How far the lines wander off the true edge, pixels in a 1000-pixel-high picture' }, el('label', { textContent: 'Wobble' }), wobble.el),
@@ -501,7 +472,7 @@ function characterPanel(container: HTMLElement) {
     return d;
   };
   container.append(
-    group('Body', true, characterRow(), ...bodyRows()),
+    group('Body', true, ...bodyRows()),
     group('Animation', true, ...moveRows(), swingRow()),
     group('Shading', true,
       withHelpButton(el('div', { className: 'row wide', title: 'How the character is shaded' },
@@ -516,7 +487,7 @@ function characterPanel(container: HTMLElement) {
       ...lightBlocks.flatMap((b) => [b.head, ...b.rows])),
     group('Cast shadow', true, ...shadowRows()),
     group('Lines', false,
-      withHelpButton(el('label', { className: 'check', title: 'Lines where the character\'s parts overlap (an arm\'s edge over its coat), where its cloth ends (a hem, a cuff), and round its outer edge (Outer edge)' },
+      withHelpButton(el('label', { className: 'check', title: 'Lines where the character\'s parts overlap (an arm over the sash), where its cloth ends (a hem, a cuff), and round its outer edge (Outer edge)' },
         linesOn, 'Lines')),
       ...lineRows),
     group('Textures', false,
@@ -543,7 +514,7 @@ function characterPanel(container: HTMLElement) {
   }, el);
 }
 
-/** Whether the hair and cloth swing (see dynamics.ts; remembered between visits). */
+/** Whether Fey’s hair swings (see dynamics.ts; remembered between visits). */
 function swingRow() {
   const KEY = 'monet.swing';
   const saved = (() => { try { return localStorage.getItem(KEY); } catch { return null; } })();
@@ -555,7 +526,7 @@ function swingRow() {
     dynamicsKnobs.on = box.checked;
     try { localStorage.setItem(KEY, box.checked ? '1' : '0'); } catch { /* private mode */ }
   };
-  return withHelpButton(el('label', { className: 'check', title: 'Hair and cloth (skirts, a coat) swing as she moves, kept out of her body and limbs; off, they move stiffly with her' }, box, 'Hair and cloth swing'));
+  return withHelpButton(el('label', { className: 'check', title: 'Fey’s hair swings as she moves. Turn this off to keep it fixed in place.' }, box, 'Hair swing'));
 }
 
 /**
@@ -563,48 +534,23 @@ function swingRow() {
  * jump all scale with it), and how high it jumps, a multiple of its eye
  * height, so its size too (remembered between visits).
  */
-/**
- * Who the character is, from CHARACTERS (remembered between visits); each
- * moves with the same picked idle, walk, run and jump. One whose model
- * isn't in public/characters here is grayed out.
- */
-function characterRow() {
-  const select = el('select', { title: 'Who the character is: each moves the same' });
-  for (const c of CHARACTERS) select.append(el('option', { value: c.key, textContent: c.label, title: c.title }));
-  const fromUrl = params.get('model');
-  if (fromUrl) select.append(el('option', { value: '', textContent: fromUrl.split('/').pop() ?? fromUrl, title: fromUrl }));
-  select.value = fromUrl ? '' : who.key;
-  select.onchange = () => {
-    const c = CHARACTERS.find((x) => x.key === select.value);
-    if (!c) return;
-    who = c;
-    loadCharacter(c.url, c);
-    try { localStorage.setItem(CHARACTER_KEY, c.key); } catch { /* private mode */ }
-  };
-  // (Grayed out where its model isn't there: the dev server answers a missing file with the page.)
-  for (const option of select.options) {
-    const c = CHARACTERS.find((x) => x.key === option.value);
-    if (c) fetch(c.url, { method: 'HEAD' }).then((r) => {
-      if (!r.ok || r.headers.get('content-type')?.includes('text/html')) { option.disabled = true; option.title = `${c.title} (not in public/characters here)`; }
-    }).catch(() => { option.disabled = true; });
-  }
-  return withHelpButton(el('div', { className: 'row wide', title: 'Who the character is' }, el('label', { textContent: 'Character' }), select));
-}
-
 function bodyRows() {
   const KEY = 'monet.body';
   const saved = (() => { try { return JSON.parse(localStorage.getItem(KEY) ?? '{}'); } catch { return {}; } })();
   const base = { size: 1, jump: viewer.physics.jumpHeight, gravity: viewer.physics.gravity };
   const fromLink = linked('body', base, (): unknown => body);
+  // Old settings stored the former default hop even when only Size changed.
+  if (!fromLink && saved?.jump === 0.3 && !saved.soarJump) delete saved.jump;
   const body = { ...base, ...(fromLink ?? saved) };
-  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(body)); } catch { /* private mode */ } };
+  delete body.soarJump;
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify({ ...body, soarJump: true })); } catch { /* private mode */ } };
   if (fromLink) save();
   viewer.bodySize = body.size;
   viewer.physics.jumpHeight = body.jump;
   viewer.physics.gravity = body.gravity;
   const size = scrubNumber({ value: body.size, min: 0.25, max: 4.5, step: 0.05, reset: 1, label: 'Size', format: (v) => `${v.toFixed(2)}×`,
     onChange: (v) => { body.size = v; viewer.bodySize = v; save(); } });
-  const jump = scrubNumber({ value: body.jump, min: 0, max: 2, step: 0.05, reset: 0.3, label: 'Jump height', format: (v) => `${v.toFixed(2)}×`,
+  const jump = scrubNumber({ value: body.jump, min: 0, max: 2, step: 0.05, reset: base.jump, label: 'Jump height', format: (v) => `${v.toFixed(2)}×`,
     onChange: (v) => { body.jump = v; viewer.physics.jumpHeight = v; save(); } });
   const gravity = scrubNumber({ value: body.gravity, min: 0.05, max: 4, step: 0.05, reset: 1, label: 'Gravity', format: (v) => `${v.toFixed(2)}g`,
     onChange: (v) => { body.gravity = v; viewer.physics.gravity = v; save(); } });
@@ -689,9 +635,9 @@ function shadowRows() {
 function moveRows() {
   const kinds: [MoveKind, string, string][] = [
     ['idle', 'Idle', 'How the character stands still'],
-    ['walk', 'Walk', 'How the character walks'],
-    ['run', 'Run', 'How the character runs (Shift)'],
-    ['jump', 'Jump', 'How the character jumps (Space) and lands'],
+    ['walk', 'Walk', 'How Fey walks when Caps Lock is toggled on'],
+    ['run', 'Run', 'How Fey runs. Hold Shift to sprint.'],
+    ['jump', 'Jump', 'How Fey jumps from a standstill or a walk. Running and sprinting use a leap.'],
   ];
   return kinds.map(([kind, label, title]) => {
     const KEY = `monet.move.${kind}`;
@@ -776,7 +722,7 @@ const showLoading = (parts = viewer.loading, ready = viewer.ready) => {
   loadTitle.textContent = ready ? (failed ? sceneTitle : `${sceneTitle} · ready`) : `Loading ${sceneTitle}…`;
   loadTitle.title = sceneTitle;
   sceneRow(parts.scene);
-  charRow(parts.character, characterName);
+  charRow(parts.character, 'Fey');
   collisionRow(parts.collision);
   loadFoot.textContent = ready ? (failed ? 'Some of it failed: the rest works' : '') : 'Moving starts once all three are in';
   // (The times count up while anything loads; the card goes a moment after all's in.)
@@ -991,10 +937,24 @@ const setView = (v: CameraView) => {
 };
 viewButtons.forEach((b) => (b.onclick = () => setView(b.dataset.view as CameraView)));
 setView(viewer.view);
+let capsLocked = false;
+window.addEventListener('keyup', (e) => {
+  // Some keyboards report unlocking Caps Lock with only a keyup.
+  if (e.code === 'CapsLock' && capsLocked && !e.getModifierState('CapsLock')) {
+    capsLocked = false;
+    viewer.physics.walking = !viewer.physics.walking;
+  }
+}, { capture: true });
 window.addEventListener('keydown', (e) => {
   const t = e.target as HTMLElement | null;
-  if (e.code !== 'KeyV' || e.repeat || e.metaKey || e.ctrlKey || e.altKey || t?.closest?.('input, select, textarea')) return;
-  setView(viewer.view === 'third' ? 'first' : 'third');
+  if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || t?.closest?.('input, select, textarea, [contenteditable]')) return;
+  if (e.code === 'KeyC' && viewer.controls.driven && viewer.controls.enabled) viewer.physics.toggleCrouch();
+  if (e.code === 'CapsLock' && viewer.controls.driven && viewer.controls.enabled) {
+    viewer.physics.walking = !viewer.physics.walking;
+    capsLocked = e.getModifierState('CapsLock');
+    showToast(viewer.physics.walking ? 'Walking' : 'Running', 900);
+  }
+  if (e.code === 'KeyV') setView(viewer.view === 'third' ? 'first' : 'third');
 });
 
 const physicsOn = $<HTMLInputElement>('physics');
@@ -1037,8 +997,6 @@ async function shareLink() {
     if (!flip.checked) q.set('up', 'y');
   }
   if (sceneLod !== null) q.set('lod', String(sceneLod));
-  const model = params.get('model');
-  if (model) q.set('model', model);
   if (viewer.view === 'first') q.set('view', 'first');
   if (viewer.mode === 'splat') q.set('mode', 'splat');
   q.set('cam', viewParam(viewer));
@@ -1059,13 +1017,19 @@ const blendEl = $('blend');
 const bar = (w: number) => '█'.repeat(Math.round(w * 10)).padEnd(10, '·');
 setInterval(() => {
   const s = viewer.character.state, h = viewer.physics.eyeHeight;
+  const weight = (name: string, amount: number) => `${name.padEnd(7)}${bar(amount)} ${amount.toFixed(2)}`;
+  const ground = (1 - s.air) * (1 - s.land), upright = ground * (1 - s.crouch);
   blendEl.textContent = [
-    `stand ${bar(s.idle)} ${s.idle.toFixed(2)}`,
-    `walk  ${bar(s.walk)} ${s.walk.toFixed(2)}`,
-    `run   ${bar(s.run)} ${s.run.toFixed(2)}`,
-    `air   ${bar(s.air)} ${s.air.toFixed(2)}`,
-    `land  ${bar(s.land)} ${s.land.toFixed(2)}`,
-    `speed ${h ? (s.speed / h).toFixed(2) + ' eye heights/s' : '–'}`,
+    weight('stand', s.idle * upright),
+    weight('walk', s.walk * upright),
+    weight('run', s.run * upright),
+    weight('sprint', s.sprint * upright),
+    weight('crouch', s.crouch * ground),
+    weight('air', s.air - s.leap),
+    weight('leap', s.leap),
+    weight('land', s.land * (1 - s.air)),
+    `speed  ${h ? (s.speed / viewer.physics.metre).toFixed(2) + ' m/s' : '–'}`,
+    `stamina ${Math.round(100 * viewer.physics.stamina)}%`,
   ].join('\n');
 }, 100);
 

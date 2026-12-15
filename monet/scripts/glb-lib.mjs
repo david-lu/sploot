@@ -1,8 +1,7 @@
 /**
- * What the make-emma-* scripts share: a glb read into its JSON and binary
- * chunk, its accessors read, a primitive's pieces, a primitive cut from
- * another's triangles, PNGs made and read, and the glb written back with
- * only what it still uses.
+ * Helpers for building Fey. Read a GLB into its JSON and binary
+ * chunk, read accessors, split primitives, encode and decode PNGs, and
+ * write the GLB with only the data it still uses.
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { deflateSync, inflateSync } from 'node:zlib';

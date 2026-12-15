@@ -7,6 +7,16 @@
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
+    <dialog id="loading" aria-labelledby="loading-title" aria-describedby="loading-status">
+      <h1 id="loading-title">SOAR</h1>
+      <div class="loading-info">
+        <div class="loading-track" role="progressbar" aria-label="Loading Soar">
+          <div></div>
+        </div>
+        <span id="loading-status" role="status">Loading game</span>
+        <button type="button" hidden>Try again</button>
+      </div>
+    </dialog>
     <div id="app">
       <div id="walrus-marker" hidden aria-label="Sky walrus">
         <svg viewBox="-20 -20 40 40" width="36" height="36" aria-hidden="true">
@@ -70,6 +80,6 @@
       </button>
     </div>
     <pre id="anim" class="hidden" title="Animation blend"></pre>
-    <script type="module" src="/src/main.ts"></script>
+    <script type="module" src="/src/start.ts"></script>
   </body>
 </html>

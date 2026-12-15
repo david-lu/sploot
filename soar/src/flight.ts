@@ -19,7 +19,12 @@
 
 import { BACK_OFF, CHAIN_RANGE, EXECUTE_CHEST, canSneakAttack, type Blow, type Gunner, type Gunners, type Target } from './npcs';
 import { CROUCH_DROP, HERO_HEIGHT } from './figureSize';
-import { cameraMove } from './input';
+import {
+  BRAKE, DEFAULT_PACE, Endurance, GRAVITY as G, PHYSICS_STEP, SNEAK_SPEED, STAMINA as MOVEMENT_STAMINA,
+  STAMINA_EPS, STEP_DOWN, STEP_UP, airVelocity, cameraMove, crouchStep, groundVelocity, pace as groundPace,
+  runningLanding, stepRise, takeOff,
+} from '../../monet/src/locomotion';
+export { PHYSICS_STEP, SNEAK_SPEED };
 import { Inventory } from './inventory';
 import { CLIMB_TIME, climbPosition, findLedge, type Climb } from './ledge';
 import { type Approach, BODY_RADIUS, CLEAR, ENTRY_BRAKE, FLIGHT_CONTACT, FLIGHT_RADIUS, LAND_EVERY, LAND_LOOK, LAND_SINK, LEDGE, TIME_COST, clearFlight, clearRunout, entrySpeed, findLanding, roomToLand } from './landingGuide';
@@ -67,19 +72,12 @@ export interface Controls {
   look?: Vec3;
 }
 
-/** Keep the live physics loop and the brake prediction on the same clock. */
-export const PHYSICS_STEP = 1 / 120;
-const G = 9.81;
 /** Noclip: how fast she goes (m/s), with Shift, and with C; and how quickly (1/s) she comes up to it or stops. */
 export const NOCLIP_SPEED = 30, NOCLIP_FAST = 180, NOCLIP_SLOW = 4;
 const NOCLIP_RESPONSE = 9;
-/** Crouched pace in metres per second. */
-export const SNEAK_SPEED = 2;
 const HEAD_RADIUS = 0.25;
 /** Footing tolerances (m) at a seam, on a step, and when catching a ledge on descent. */
-const SEAM = 0.12, STEP_UP = 0.4, STEP_DOWN = 0.6, FOOT_REACH = 0.3;
-/** How fast (m/s) she rises onto a step or settles down one, at least (faster when she's moving fast). */
-const STEP_RATE = 3;
+const SEAM = 0.12, FOOT_REACH = 0.3;
 
 // Aerodynamics, per unit mass: 0.5 · air density · wing area / mass.
 const K_AREA = 0.0045;
@@ -107,12 +105,7 @@ const MIN_ROOF_NORMAL_Y = 0.9;
 /** What a bolt costs her (of a health of 1: the sixth knocks her down), how long (s) she has to be left alone before it starts coming back, and how long (s) it takes to come all the way back. */
 export const HIT_COST = 0.17, HEAL_AFTER = 2.5, HEAL_TIME = 4;
 /** Fractions of a full bar. Movement rates are per second, combat costs per move. */
-export const STAMINA = {
-  idle: 0.36, walk: 0.24, run: 0.12, air: 0.04,
-  sprint: 0.16, aim: 0.125, resume: 0.20, attack: 0.07, execute: 0.16,
-} as const;
-// Accumulated roundoff at 120 Hz shouldn't delay exhaustion or a move by a tick.
-const STAMINA_EPS = 1e-9;
+export const STAMINA = { ...MOVEMENT_STAMINA, aim: 0.125, attack: 0.07, execute: 0.16 } as const;
 /** The straight flying kick, in metres from the target and above its roof. */
 export const EXECUTE_REACH = 0.95, EXECUTE_HIGH = EXECUTE_CHEST - 0.05;
 /**
@@ -274,8 +267,6 @@ const GETUP_TURN = 6;
 export const LANDING_TIME = { soft: 0.48, run: 0.23, roll: 0.62, brace: 0.38, fourpoint: 0.54, getup: 0.95 };
 /** How long she takes to come round in the air after a tumble (s): limbs gathered in, the suit spread again. */
 export const RECOVER_TIME = 1.8;
-/** How hard she brakes on her feet (m/s²). */
-const BRAKE = 6.5;
 /** How fast a full bank turns her, beyond the lift's turn (radians a second). */
 const TURN_RATE = 1.02;
 /** Share of the turn driven by the requested bank while her body rolls into it. */
@@ -385,17 +376,11 @@ export class Flyer {
   /** Her health (0-1): what a bolt takes some of, and what's left before one knocks her down. And how long (s) since she was last hit. */
   health = 1;
   hurt = 99;
-  private staminaLeft = 1;
-  private exhausted = false;
-  get stamina() { return this.staminaLeft; }
-  set stamina(value: number) {
-    this.staminaLeft = value < STAMINA_EPS ? 0 : value > 1 - STAMINA_EPS ? 1 : value;
-    // A held sprint mustn't switch on and off every step at zero.
-    if (this.staminaLeft === 0) this.exhausted = true;
-    else if (this.staminaLeft + STAMINA_EPS >= STAMINA.resume) this.exhausted = false;
-  }
-  get canSprint() { return !this.exhausted; }
-  get canDrawBow() { return !this.exhausted; }
+  private readonly endurance = new Endurance();
+  get stamina() { return this.endurance.stamina; }
+  set stamina(value: number) { this.endurance.stamina = value; }
+  get canSprint() { return this.endurance.canSprint; }
+  get canDrawBow() { return this.endurance.canSprint; }
   get canAttack() { return this.stamina + STAMINA_EPS >= STAMINA.attack; }
   get canAffordExecution() { return this.stamina + STAMINA_EPS >= STAMINA.execute; }
   /** The way the last thing that hurt her was going (a unit vector, world), and how hard it was (0-1): what she flinches from. */
@@ -486,9 +471,9 @@ export class Flyer {
   }
   get height() { return HERO_HEIGHT - CROUCH_DROP * this.crouch; }
   /** Walking, running and sprinting pace (m/s; set from the character's clips). */
-  walkSpeed = 1.8;
-  runSpeed = 3.6;
-  sprintSpeed = 6;
+  walkSpeed = DEFAULT_PACE.walk;
+  runSpeed = DEFAULT_PACE.run;
+  sprintSpeed = DEFAULT_PACE.sprint;
   /** Where the hips were before the last step: the picture's drawn between that and pos (renderPos), so it doesn't stutter at the frame rate. */
   prevPos: Vec3 = [0, 0, 0];
   renderPos: Vec3 | null = null;
@@ -1006,6 +991,11 @@ export class Flyer {
   }
   get canMount() { return !!this.walrus && this.canSummon && this.walrus.withinReach(this); }
 
+  /** The same button can still board the walrus, open the wingsuit or brake while aiming. */
+  acceptsJumpPress(aimingBow = false) {
+    return !aimingBow || this.mode === 'air' || this.mode === 'flying' || this.canMount;
+  }
+
   private mount() {
     const walrus = this.walrus!;
     walrus.board(this);
@@ -1032,18 +1022,8 @@ export class Flyer {
   }
 
   private updateStamina(dt: number, sprinting: boolean) {
-    if (this.mode === 'crashed' || (!sprinting && this.stamina === 1)) return;
-    // Use her own speed on the surface, so standing on a moving platform counts as rest.
-    const speed = Math.hypot(this.vel[0], this.vel[2]);
-    if (sprinting && speed > 0.1) {
-      this.stamina -= STAMINA.sprint * dt;
-    } else if (!this.attack && !this.jumpKick && !this.executing) {
-      // Speed eases toward the new gait from either side. Switch rates halfway through the blend.
-      const running = speed > (Math.max(this.walkSpeed, SNEAK_SPEED) + this.runSpeed) / 2;
-      const rate = this.mode !== 'ground' ? STAMINA.air : speed < 0.1 ? STAMINA.idle
-        : running ? STAMINA.run : STAMINA.walk;
-      this.stamina += rate * dt;
-    }
+    if (this.mode !== 'crashed') this.endurance.step(this, dt, this.mode === 'ground', sprinting,
+      !this.attack && !this.jumpKick && !this.executing);
   }
 
   step(c: Controls, dt: number, others: readonly Ragdoll[] = []) {
@@ -1073,6 +1053,7 @@ export class Flyer {
     this.sinceExecution += dt;
     if (this.chainCount && !this.execution && !this.canChain) this.endChain();
     let sprinting = false;
+    if (c.jump && !this.acceptsJumpPress(c.aimingBow)) c = { ...c, jump: false };
     if (c.jump && !c.melee && this.canMount) this.mount();
     else if (this.flyby) this.flybyStep(this.flyby, c, dt);
     else if (this.climb) this.climbStep(this.climb, dt);
@@ -1231,11 +1212,10 @@ export class Flyer {
     const sneakTarget = c.melee ? this.sneakTarget(c) : null;
     const recovering = this.attack?.sneak && this.attack.landed;
     const action = c.jump || c.melee || (this.attack && !recovering) || this.jumpKick;
-    const sneak = this.crouchOn && !(c.shift && this.canSprint) && !action && !this.braking && !this.flightLanding;
-    const low = this.crouch > 0 && !sneak && !this.roomToStand();
-    if (low && action) c = { ...c, jump: false, melee: false };
-    this.crouch = sneak || low ? Math.min(1, this.crouch + dt / 0.24)
-      : action ? 0 : Math.max(0, this.crouch - dt / 0.18);
+    const stance = crouchStep(this.crouch, this.crouchOn && !this.braking && !this.flightLanding,
+      c.shift && this.canSprint, !!action, dt, () => this.roomToStand());
+    if (stance.blocked && action) c = { ...c, jump: false, melee: false };
+    this.crouch = stance.amount;
     let [wx, wz] = cameraMove(c);
     const wl = Math.hypot(wx, wz);
     // Melee: a strike, and pressed again while one's under way, the next of the combo as soon as this one's landed.
@@ -1314,8 +1294,8 @@ export class Flyer {
     }
     // Step through a moving strike. A targeted approach has already
     // closed the gap and planted before it reaches this recovery stride.
-    const sprint = c.shift && this.canSprint && !low;
-    const pace = sneak || low ? SNEAK_SPEED : sprint ? this.sprintSpeed : c.walk ? this.walkSpeed : this.runSpeed;
+    const sprint = c.shift && this.canSprint && !stance.blocked;
+    const pace = stance.sneaking ? SNEAK_SPEED : groundPace(this, !!c.walk, sprint);
     const opener = this.attack?.index === 0 ? this.attack : null;
     const speed = !this.attack ? pace : opener ? Math.min(this.sprintSpeed, pace * (opener.landed ? 1 : 1.28)) : pace * 0.65;
     // Cap keyboard diagonals without turning a slight tilt into a full run.
@@ -1326,41 +1306,15 @@ export class Flyer {
       const push = Math.max(0, 0.8 - Math.hypot(this.vel[0], this.vel[2]) / Math.hypot(wx, wz));
       this.vel[0] += wx * push; this.vel[2] += wz * push;
     }
-    // Coming in faster than she can run (a landing), she brakes over a few
-    // strides, steering a little, rather than stopping dead.
-    const hs = Math.hypot(this.vel[0], this.vel[2]);
-    this.braking = hs > this.sprintSpeed + 0.3 || (this.braking && hs > Math.max(Math.hypot(wx, wz), 1) + 0.3);
-    if (this.braking) {
-      const k = Math.max(0, hs - BRAKE * dt) / hs;
-      this.vel[0] *= k; this.vel[2] *= k;
-      if (wl > 0) {
-        // (A little steering: the velocity turned toward the keys, at most 0.6 radians a second.)
-        const want = Math.atan2(wx, wz), now = Math.atan2(this.vel[0], this.vel[2]);
-        let d = want - now; d = Math.atan2(Math.sin(d), Math.cos(d));
-        const t = Math.max(-0.6 * dt, Math.min(0.6 * dt, d)), n = Math.hypot(this.vel[0], this.vel[2]);
-        this.vel[0] = Math.sin(now + t) * n; this.vel[2] = Math.cos(now + t) * n;
-      }
-    } else {
-      this.vel[0] = ease(this.vel[0], wx, 10, dt);
-      this.vel[2] = ease(this.vel[2], wz, 10, dt);
-    }
-    const nhs = Math.hypot(this.vel[0], this.vel[2]);
-    // The recoil carries her backwards for a step. Keep facing the fight
-    // during that step unless the player is steering.
-    if (nhs > 0.3 && (wl > 0 || !this.canChain)) {
-      const want = Math.atan2(this.vel[0], this.vel[2]);
-      let d = want - this.yaw; d = Math.atan2(Math.sin(d), Math.cos(d));
-      // Finish a sideways or backward step facing the strike before contact.
-      const turn = opener && !opener.landed ? stepFraction(opener.time, dt, 0.16) : 1 - Math.exp(-12 * dt);
-      this.yaw += d * turn;
-    }
+    // A recoil can move her backwards while she keeps facing the opponent.
+    const turn = !wl && this.canChain ? 0 : opener && !opener.landed ? stepFraction(opener.time, dt, 0.16) : undefined;
+    const nhs = groundVelocity(this, wx, wz, dt, turn);
     // Stride length grows with pace: about 1.4 m walking, 2.6 running.
     this.stride += (nhs * dt) / (1.1 + nhs * 0.23);
     this.moveFeet(dt);
     if (c.jump && !this.attack) {
       if (this.tryClimb(this.keyed(c) ?? this.yaw)) return;
-      this.vel[1] = 5.2;
-      this.rise(0.05);
+      this.rise(takeOff(this));
       this.setMode('air');
     }
     return sprint && this.mode === 'ground' && !this.braking && wl * pace > this.runSpeed;
@@ -1455,8 +1409,8 @@ export class Flyer {
     else {
       // (Onto a step up or down she rises or settles over a moment, quicker the faster she's going: not all at
       // once, which jolted her and the camera with her.)
-      const to = floor + this.hip, by = Math.max(STEP_RATE, Math.hypot(this.vel[0], this.vel[2]) * 1.2) * dt;
-      p[1] = this.foothold || Math.abs(to - p[1]) <= by ? to : p[1] + Math.sign(to - p[1]) * by;
+      const to = floor + this.hip;
+      p[1] = this.foothold ? to : p[1] + stepRise(to - p[1], this.vel, dt);
       this.vel[1] = 0;
     }
   }
@@ -1566,11 +1520,7 @@ export class Flyer {
     const aim = this.keyed(c) ?? (v[1] > 0 && speed < 0.5 ? this.yaw : null);
     if (aim !== null && !this.execution && !k && v[1] > -6 && !(c.jump && this.canOpenSuit)
       && speed < 10 && this.tryClimb(aim)) return;
-    const drag = 0.0032 * len(v);
-    v[0] += (S[0] - v[0] * drag) * dt; v[1] += (S[1] - G - v[1] * drag) * dt; v[2] += (S[2] - v[2] * drag) * dt;
-    // A little steering.
-    const fx = c.moveForward;
-    v[0] += Math.sin(this.yaw) * fx * 2 * dt; v[2] += Math.cos(this.yaw) * fx * 2 * dt;
+    airVelocity(this, c.moveForward, dt, S);
     if (k) {
       k.time += dt;
       if (!k.landed) this.aimJumpKick(k, dt);
@@ -1615,8 +1565,7 @@ export class Flyer {
       if (how === 'crash') return this.crashLanding(floor, this.hip, speed);
       // Ordinary jumps keep their own upright landing and stride. A harder
       // fall can still fold into a brace or roll in the direction of travel.
-      const forward = this.vel[0] * Math.sin(this.yaw) + this.vel[2] * Math.cos(this.yaw);
-      this.landing = drop <= ROLL_DROP && how !== 'roll' ? (forward >= 0.9 * this.runSpeed ? 'run' : 'soft') : how;
+      this.landing = drop <= ROLL_DROP && how !== 'roll' ? (runningLanding(this) ? 'run' : 'soft') : how;
       if (this.landing === 'roll') this.rollStyle = rollFor(speed, drop);
       this.landDrop = drop; this.landSpeed = 0;
       p[1] = floor + this.hip; this.vel[1] = 0;

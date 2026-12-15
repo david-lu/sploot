@@ -167,9 +167,8 @@ export class RoofProps {
     for (const site of this.sites.active) {
       const d = site.distance;
       this.nearby ||= d < 360;
-      // A late asset load or teleport also eases in. Give the whole station
-      // the same pattern and opacity, including its moving parts.
-      const arrival = THREE.MathUtils.smoothstep(clock - site.entered, 0, 0.6);
+      // Roofs in the opening view are already in place. Ease in later arrivals together.
+      const arrival = site.entered === 0 ? 1 : THREE.MathUtils.smoothstep(clock - site.entered, 0, 0.6);
       const fade = Math.min(arrival, 1 - THREE.MathUtils.smoothstep(d, reach * 0.56, reach));
       const detail = 1 - THREE.MathUtils.smoothstep(d, 90, 140);
       // Near and far keep opposite ends of the same threshold range.

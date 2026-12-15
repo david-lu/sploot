@@ -9,7 +9,9 @@ import { FramePace } from './framePace';
 import { fullscreenButton } from '../../demo/fullscreen';
 import { ChaseCamera, FlightLook, chaseAimHeight } from './camera';
 import { SCENE_DEPTH_GLSL } from './cloudDepth';
-import nessaUrl from '../../monet/public/characters/nessa-glider.glb?url';
+import feyUrl from '../../monet/public/characters/fey.glb?url';
+import airUrl from '../../monet/public/animations/air.glb?url';
+import leapUrl from '../../monet/public/animations/leap.glb?url';
 import animationsUrl from '../../monet/public/animations/iglesias.glb?url';
 import { Character } from './character';
 import { Bow, canAim, type ArrowImpact } from './bow';
@@ -67,8 +69,6 @@ const linked = (() => {
   const view = c.length >= 3 && c.every(Number.isFinite) ? { yaw: c[0] / DEG, pitch: c[1] / DEG, zoom: c[2] } : null;
   return place || view ? { place, view } : null;
 })();
-/** Held still, opened from a link, till the buildings are in. */
-let waitingForCity = !!linked?.place;
 function placeLinked() {
   if (linked?.place) { flyer.placeAt(linked.place.pos, linked.place.yaw, linked.place.flying, linked.place.vel); flyer.setNoclip(linked.place.noclip); }
   if (linked?.view) { cam.yaw = linked.view.yaw; cam.pitch = Math.max(-1.2, Math.min(1.4, linked.view.pitch)); cam.zoom = Math.min(4, Math.max(0.4, linked.view.zoom)); }
@@ -125,8 +125,12 @@ function where() {
 }
 const wrapDeg = (a: number) => ((a % 360) + 540) % 360 - 180;
 type Where = ReturnType<typeof where>;
+// A paused window may still be visible beside another game window. Let
+// loading, camera moves and layout changes settle before keeping its last frame.
+let backgroundSince: number | undefined;
 /** Put her (and the camera) where a `where()` said: all of it, or the parts given. */
 function goTo(to: Partial<Omit<Where, 'camera'>> & { camera?: Partial<Where['camera']> }) {
+  backgroundSince = undefined;
   flightLook.reset();
   if (to.pos || to.vel || to.heading !== undefined || to.mode || to.noclip !== undefined) {
     bow.reset();
@@ -173,8 +177,6 @@ function setNoclip(on: boolean) {
 function showNoclip() { panel.show('Noclip', flyer.noclip); hudClock = 1; }
 // The sound (sound.ts): started on the first key or click, as browsers ask.
 const sound = new Sound(import.meta.env.BASE_URL);
-for (const type of ['pointerdown', 'keydown'] as const) window.addEventListener(type, () => sound.unlock(), { capture: true });
-
 // --- Rendering ---
 const renderer = createRenderer();
 renderer.shadowMap.enabled = true;
@@ -191,7 +193,6 @@ function keepPace(real: number) {
 }
 document.getElementById('app')!.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
-void loadCharcoal().catch(e => console.warn('Charcoal texture unavailable', e));
 // (No background and no fog: the sky, the air and the haze are drawn over it all after, takram.ts.)
 const camera = new THREE.PerspectiveCamera(65, 1, 0.1, 16000);
 // The sky's light on the world: its irradiance as spherical harmonics, worked out where the camera is from takram's
@@ -268,82 +269,78 @@ const whale = new SkyWhale();
 world.movingFloor = whale.floor;
 const walrus = new WalrusView();
 scene.add(fish, whale, walrus);
-// The buildings, in place of the plain boxes, when their file's there (city.ts).
 const city = new City([sun, sunNear]);
-city.loadStrokes(`${import.meta.env.BASE_URL}edges/pencil.png`);
 const MID_GREY = new THREE.Color(0.5, 0.5, 0.5), midGreyScene = new THREE.Color();
 const EDGE_RED = new THREE.Color(0.85, 0.01, 0.01), edgeScene = new THREE.Color(), bouncePick = new THREE.Color(), bounceScene = new THREE.Color();
 scene.add(city.group);
-/** What's solid, once the buildings are in: their own walls, in the physics (solid.ts). Till then, the boxes. */
-let solid: CitySolid | null = null;
-let roofsReady = false;
-let focused: Vec3 = [0, 0, 0];
+let solid: CitySolid;
+let focused: Vec3;
 let wallPending = false;
 function prepareWall(deadline: IdleDeadline) {
   wallPending = false;
   // Building a trimesh typically takes 3–5 ms. Skip short gaps and try again next frame.
-  if (deadline.timeRemaining() >= 7) solid?.prepareWall();
+  if (deadline.timeRemaining() >= 7) solid.prepareWall();
 }
-void city.load(`${import.meta.env.BASE_URL}city/buildings.glb`, world).then(async (there) => {
-  if (!there) return;
-  view.blocks.visible = false;
+
+function setUpCity() {
   picture.clouds.setSkyline(city.skylineSource());
-  await CitySolid.ready;
   solid = new CitySolid(city.solids(), gunners.rooftops, ROOF_REACH + 200);
-  // Where she starts: on the tower still, but on the building that's there now, somewhere she can stand and run:
-  // the walls round the tower's top first, then the spot on it with the most level floor round it (and clear air
-  // over it), facing the nearest edge she can run straight off.
-  const s = world.spawn.pos, on = solid;
-  on.focus([s[0], s[1], s[2]], true);
+  solid.focus(world.spawn.pos, true);
+  world.solid = solid;
+  gunners.onWalls = true;
+  world.spawn = towerSpawn();
+  flyer.toTower();
+  cam.yaw = world.spawn.yaw;
+  placeLinked();
+  showNoclip();
+  focused = [...flyer.pos];
+  solid.focus(focused, 'startup');
+}
+
+// Look out over the city from the flowered corner of the launch tower. Angles in radians.
+const TOWER_VIEW = { x: 9.36, z: 8.16, yaw: 1.045, pitch: 0.29 };
+
+function towerSpawn(): typeof world.spawn {
   const tower = world.blocks.find((b) => b.kind === 'tower')!;
   const floors = new Map<string, number | null>();
   const floor = (x: number, z: number) => {
     const k = `${x},${z}`;
-    if (!floors.has(k)) { const y = on.floorBelow(x, tower.max[1] + 60, z); floors.set(k, y !== null && y > tower.max[1] - 40 ? y : null); }
+    if (!floors.has(k)) { const y = solid.floorBelow(x, tower.max[1] + 60, z); floors.set(k, y !== null && y > tower.max[1] - 40 ? y : null); }
     return floors.get(k)!;
   };
+  const start = TOWER_VIEW;
+  const height = floor(start.x, start.z);
+  if (height !== null && !solid.touches(start.x, height + 1.3, start.z, 0.9)) {
+    return { pos: [start.x, height, start.z], yaw: start.yaw };
+  }
+
+  // If a different tower mesh removes or obstructs the ledge, find a clear run to the nearest edge.
   let best: Vec3 | null = null, most = 0;
   for (let x = Math.ceil(tower.min[0]) + 1; x <= tower.max[0] - 1; x++) for (let z = Math.ceil(tower.min[2]) + 1; z <= tower.max[2] - 1; z++) {
     const y = floor(x, z);
-    if (y === null || on.touches(x, y + 1.3, z, 0.9)) continue;
+    if (y === null || solid.touches(x, y + 1.3, z, 0.9)) continue;
     let room = 0;
     for (let i = -4; i <= 4; i++) for (let j = -4; j <= 4; j++) { const f = floor(x + i, z + j); if (f !== null && Math.abs(f - y) < 0.4) room++; }
     if (room > most) { most = room; best = [x, y, z]; }
   }
+  if (!best) throw new Error('No clear starting position on the launch tower');
   let yaw = world.spawn.yaw;
-  if (best) {
-    // (Each way in turn: level floor all the way to the tower's edge, and the shortest of those.)
-    let run = Infinity;
-    for (const [i, j, way] of [[0, 1, 0], [1, 0, Math.PI / 2], [0, -1, Math.PI], [-1, 0, -Math.PI / 2]] as const) {
-      let n = 0, x = best[0], z = best[2], level = true;
-      for (; level && x > tower.min[0] && x < tower.max[0] && z > tower.min[2] && z < tower.max[2]; x += i, z += j, n++) { const f = floor(Math.round(x), Math.round(z)); level = f !== null && Math.abs(f - best[1]) < 0.6; }
-      if (level && n < run) { run = n; yaw = way; }
-    }
+  // (Each way in turn: level floor all the way to the tower's edge, and the shortest of those.)
+  let run = Infinity;
+  for (const [i, j, way] of [[0, 1, 0], [1, 0, Math.PI / 2], [0, -1, Math.PI], [-1, 0, -Math.PI / 2]] as const) {
+    let n = 0, x = best[0], z = best[2], level = true;
+    for (; level && x > tower.min[0] && x < tower.max[0] && z > tower.min[2] && z < tower.max[2]; x += i, z += j, n++) { const f = floor(Math.round(x), Math.round(z)); level = f !== null && Math.abs(f - best[1]) < 0.6; }
+    if (level && n < run) { run = n; yaw = way; }
   }
-  const moved = flyer.mode === 'ground' && Math.hypot(flyer.pos[0] - s[0], flyer.pos[2] - s[2]) < 30 && Math.abs(flyer.pos[1] - flyer.hip - s[1]) < 5;
-  world.solid = solid;
-  // (The gunners stand on the walls now, each put on top of its building once its walls are in: till then, not drawn.)
-  gunners.onWalls = true;
-  if (best) world.spawn = { pos: best, yaw };
-  // (She's put there if she's still where she started; and that's where she starts again. Opened from a link, she's
-  // put back where the link says, now there's something there to stand on.)
-  if (linked?.place) { placeLinked(); flyer.checkpoint = world.spawn; } else if (moved || !best) flyer.toTower(); else flyer.checkpoint = world.spawn;
-}).finally(() => { roofsReady = true; waitingForCity = false; });
+  return { pos: best, yaw };
+}
+
 const gunners = new Gunners(world);
 flyer.opponents = gunners;
-let roofProps: RoofProps | undefined;
-void RoofProps.load(gunners, `${import.meta.env.BASE_URL}city/rooftops.glb`).then(props => {
-  roofProps = props;
-  scene.add(props.group);
-  picture.prepareShaders([props.group]);
-  warmProps = true;
-}).catch(e => console.warn('Rooftop props unavailable', e));
+let roofProps: RoofProps;
 const gunnersView = new GunnersView(gunners);
 const soldierHealth = new SoldierHealthBars(document.getElementById('app')!, world);
-let warmProps = false;
-gunnersView.loadFigures(`${import.meta.env.BASE_URL}characters/gunner-far.glb`).then(() => {
-  picture.prepareActors(gunnersView.group);
-}).catch(e => console.error(e));
+let warmProps = true;
 scene.add(gunnersView.group);
 gunnersView.drawBoltsAfterClouds(SEE_THROUGH_LAYER, picture.wisps.uniforms);
 // Use both shadow cascades on the pencil, just as on the walls below it.
@@ -356,13 +353,12 @@ const effects = new Effects();
 scene.add(effects.group);
 effects.drawAfterClouds(SEE_THROUGH_LAYER, picture.wisps.uniforms);
 
-const nessa = new Character();
+const fey = new Character();
 const bow = new Bow(gunners, gunnerBodies), bowView = new BowView();
-scene.add(nessa.root, nessa.wings, bowView.held, bowView.flying);
+scene.add(fey.root, fey.wings, bowView.held, bowView.flying);
 function prepareActors() {
   picture.prepareActors(whale, walrus, bowView.held, bowView.trail, gunnersView.group, gunnerBodies.group, effects.group);
 }
-prepareActors();
 // Session-only diagnostic. Nothing is added to the scene until enabled.
 let showLanding = false;
 let landingMarker: THREE.Group | undefined;
@@ -391,23 +387,7 @@ function markLanding() {
   landingMarker.scale.setScalar(Math.max(0.5, camera.position.distanceTo(landingMarker.position) * 0.032));
 }
 // (Her own shadow: in place of the dark spot she had under her.)
-picture.playerShadow([nessa.root, nessa.wings, bowView.held]);
-nessa.load(nessaUrl, animationsUrl, `${import.meta.env.BASE_URL}animations/leap.glb`, `${import.meta.env.BASE_URL}animations/ual1.glb`, `${import.meta.env.BASE_URL}animations/moves.glb`).then(() => {
-  picture.batchPlayerShadow(nessa.root);
-  // Her real hip height, and the paces her walk and run were keyed at (so the feet don't skate).
-  const was = flyer.hip;
-  flyer.hip = nessa.hipHeight;
-  if (flyer.mode === 'ground') flyer.pos[1] += flyer.hip - was;
-  flyer.walkSpeed = nessa.pace.walk;
-  flyer.runSpeed = nessa.pace.run;
-  flyer.sprintSpeed = nessa.pace.sprint;
-  picture.prepareShaders([nessa.root, nessa.wings]);
-}).catch((e) => { console.error(e); banner('Couldn\'t load Nessa'); });
-// Nearby soldiers use a same-size fallback while the animated bodies load.
-gunnerBodies.load(`${import.meta.env.BASE_URL}characters/gunner.glb`).then(() => {
-  picture.prepareActors(gunnerBodies.group);
-}).catch((e) => console.error(e));
-
+picture.playerShadow([fey.root, fey.wings, bowView.held]);
 // Wind streaks: thin ribbons hanging in the air round the camera, drawn
 // along her airflow and turned to face the camera, bright at the head and
 // fading to nothing at the tail. They come in from about 70 km/h, and the
@@ -532,6 +512,7 @@ function shakeOn(dt: number): boolean {
 
 let viewport: DOMRect;
 function resize() {
+  backgroundSince = undefined;
   // (The picture has the page but for the options' panel at the right.)
   const app = document.getElementById('app')!, w = Math.max(1, app.clientWidth), h = Math.max(1, app.clientHeight);
   renderer.setSize(w, h, false);
@@ -637,6 +618,10 @@ function usePadHints(on: boolean) {
 
 let paused = false, playerPaused = false;
 let summonPressed = false, jumpPressed = false, meleePressed = false, interactPressed = false;
+function pressJump() {
+  // Aim can end before the next physics step. Don't queue a blocked press.
+  if (flyer.acceptsJumpPress(bow.aiming)) jumpPressed = true;
+}
 function clearInput() {
   keys.clear();
   summonPressed = jumpPressed = meleePressed = interactPressed = false;
@@ -658,6 +643,7 @@ function togglePause() {
   syncPause();
 }
 function syncPause() {
+  backgroundSince = undefined;
   const on = playerPaused || inventory.open || document.hidden || !document.hasFocus();
   document.getElementById('paused')!.classList.toggle('show', on && !inventory.open);
   if (paused === on) return;
@@ -689,12 +675,12 @@ window.addEventListener('keydown', (e) => {
       capsLocked = e.getModifierState('CapsLock');
       usePadHints(false);
       return;
-    case 'KeyV': if (!waitingForCity) summonPressed = true; break;
-    case 'Space': jumpPressed = true; e.preventDefault(); break;
+    case 'KeyV': summonPressed = true; break;
+    case 'Space': pressJump(); e.preventDefault(); break;
     case 'KeyF': meleePressed = true; break;
     case 'KeyR': respawnAtCheckpoint(); break;
     case 'KeyT': bow.reset(); flyer.toTower(); break;
-    case 'KeyE': if (!flyer.noclip && !waitingForCity) interactPressed = true; break;
+    case 'KeyE': if (!flyer.noclip) interactPressed = true; break;
     case 'KeyQ': if (!flyer.noclip && flyer.mode !== 'mounted') return; break;
     case 'KeyC': flyer.toggleCrouch(); break;
     case 'KeyW': case 'KeyA': case 'KeyS': case 'KeyD':
@@ -730,10 +716,10 @@ function readController(seconds: number) {
   if (pad.active) usePadHints(true);
   if (pad.inventory || (inventory.open && pad.crouch)) { toggleInventory(); return; }
   if (pad.pause) { togglePause(); return; }
-  if (paused || waitingForCity) return;
+  if (paused) return;
   // A frame can run zero or many physics steps. Keep taps until the next step consumes them.
   summonPressed ||= pad.summon;
-  jumpPressed ||= pad.jump;
+  if (pad.jump) pressJump();
   meleePressed ||= pad.melee;
   interactPressed ||= pad.interact;
   if (pad.crouch) flyer.toggleCrouch();
@@ -748,12 +734,11 @@ function readController(seconds: number) {
 let pointerHeld = false;
 const cam = {
   /** 'path' follows her flight direction and 'body' follows her nose and roll. */
-  mode: 'path' as 'path' | 'body', yaw: world.spawn.yaw, pitch: 0.25, zoom: 1,
+  mode: 'path' as 'path' | 'body', yaw: TOWER_VIEW.yaw, pitch: TOWER_VIEW.pitch, zoom: 1,
   get dragging() { return !paused && (pointerHeld || (inFullscreen() && document.pointerLockElement === canvas)); },
   /** The Camera panel's Mouse look switch, independent of fullscreen. */
   free: false,
 };
-placeLinked();
 const canvas = renderer.domElement;
 
 function cameraLook(): Vec3 {
@@ -884,6 +869,7 @@ let syncWallPanel: () => void;
 const inspectWalls = { mask: false, gray: false };
 /** The options as they stand, put to work (and kept). */
 function applyOptions() {
+  backgroundSince = undefined;
   cam.mode = options.sick ? 'body' : 'path';
   for (const id of ['help', 'anim', 'hud', 'fps', 'where'] as const) document.getElementById(id)!.classList.toggle('hidden', !options[id]);
   // Draw distance: nothing's drawn past it (the haze has nearly all of it by then).
@@ -1039,7 +1025,7 @@ let mouseLook: HTMLInputElement;
   panel.toggle(debug, { label: 'Noclip', tip: 'Move through the world without gravity or collisions. Switch off to resume here.', value: flyer.noclip, set: setNoclip });
   overlay(debug, 'fps', 'Frame rate', 'Show frame rate, frame times and pixel ratio.');
   overlay(debug, 'anim', 'Animation state', 'Show the current animation blend.');
-  panel.toggle(debug, { label: 'Landing marker', tip: 'While braking, show where Nessa will touch down if you keep holding the brake.', value: showLanding, set: (on) => { showLanding = on; markLanding(); } });
+  panel.toggle(debug, { label: 'Landing marker', tip: 'While braking, show where Fey will touch down if you keep holding the brake.', value: showLanding, set: (on) => { showLanding = on; markLanding(); } });
   overlay(debug, 'where', 'Position readout', 'Show player and camera coordinates.');
   panel.button(debug, { label: 'Copy position', tip: 'Copy player and camera state as JSON for soar.goTo().', click: () => void copyWhere() });
 
@@ -1062,7 +1048,7 @@ let mouseLook: HTMLInputElement;
   });
   panel.percentSlider(picture, {
     label: SKY_KNOBS.brushwork, value: options.brushwork,
-    tip: 'Strength of the brush marks on Nessa’s hair, nearby plaster, rooftop equipment, the sky, the whale, the walrus, cast shadow edges and transitions between cloud colours. Bounce texture controls the reflected light separately.',
+    tip: 'Strength of the brush marks on Fey’s hair, nearby plaster, rooftop equipment, the sky, the whale, the walrus, cast shadow edges and transitions between cloud colours. Bounce texture controls the reflected light separately.',
     set: (v) => { options.brushwork = v; applyOptions(); },
   });
   panel.number(picture, { label: SKY_KNOBS.paintFilter, tip: 'The finished picture repainted in flat touches of colour with their edges kept (a Kuwahara filter): how broad the touches are, in pixels. Fine detail far off, a tower’s hundred windows, goes to brushwork (0: off, and it costs nothing)', value: options.paintFilter, min: 0, max: 8, step: 0.5, reset: CLEAR.paintFilter, format: (v) => `${v.toFixed(1)} px`, set: (v) => { options.paintFilter = v; applyOptions(); } });
@@ -1322,7 +1308,7 @@ canvas.addEventListener('pointerdown', (e) => {
 // Mouse events also report each left click while the right button is held.
 canvas.addEventListener('contextmenu', e => e.preventDefault());
 canvas.addEventListener('mousedown', e => {
-  if (paused || waitingForCity || !canAim(flyer)) return;
+  if (paused || !canAim(flyer)) return;
   if (e.button === 2) {
     e.preventDefault();
     const [x, y, z] = cameraLook();
@@ -1670,10 +1656,9 @@ const bannerEl = $('banner');
 const lootEl = $('loot');
 let lootUntil = 0, lootText = '';
 function updateLoot() {
-  const sites = roofProps?.sites;
   const text = paused ? '' : clock < lootUntil ? lootText :
     flyer.canMount ? `[${padHints ? 'A/×' : 'Space'}]  Ride walrus` :
-    sites?.nearbyChest(flyer) ? `[${padHints ? 'Y/△' : 'E'}]  Open crate` : '';
+    roofProps.sites.nearbyChest(flyer) ? `[${padHints ? 'Y/△' : 'E'}]  Open crate` : '';
   if (lootEl.textContent !== text) lootEl.textContent = text;
 }
 const whereEl = $('where');
@@ -1784,8 +1769,6 @@ function hudEvents(dt: number) {
     }
     lastMode = flyer.mode;
   }
-  // (Opened from a link, held still till the buildings are in: saying so, so it doesn't look stuck.)
-  if (waitingForCity && !bannerEl.classList.contains('show')) banner('Loading the city, to put her where the link says…', 0.6);
   if (bannerTimer > 0 && (bannerTimer -= dt) <= 0) bannerEl.classList.remove('show');
 }
 
@@ -1883,7 +1866,7 @@ function listen() {
     heard.mode = mode;
   }
   // Footsteps: as each foot comes down (the lower foot changes over), on her feet and going somewhere. Harder at a run.
-  const st = nessa.state, feet = nessa.feet;
+  const st = fey.state, feet = fey.feet;
   if (mode === 'ground' && !flyer.busy && st.speed > 0.4 && st.jump + st.fall < 0.3) {
     const lower = feet < -0.008 ? 'L' : feet > 0.008 ? 'R' : heard.foot;
     if (heard.foot && lower !== heard.foot) {
@@ -1974,32 +1957,41 @@ function showPace(now: number, took: number) {
   rate.since = now; rate.frames = 0; rate.worst = 0;
 }
 function frame(now: number) {
-  last ??= now;
+  if (paused && (document.hidden || !document.hasFocus()) && !warmProps) {
+    backgroundSince ??= now;
+    if (now - backgroundSince > 1000) {
+      last = undefined;
+      requestAnimationFrame(frame);
+      return;
+    }
+  } else backgroundSince = undefined;
+  if (last === undefined) {
+    rate.since = now; rate.frames = 0; rate.worst = 0;
+    last = now;
+  }
   showPace(now, now - last);
   // (soar.timeScale slows everything down, to watch an animation: soar.timeScale = 0.1 in the console.)
-  if (!paused && !waitingForCity) keepPace((now - last) / 1000);
+  if (!paused) keepPace((now - last) / 1000);
   // Hold a hit briefly, then ease back up to speed. Counted in real time.
   const seconds = Math.min(0.1, (now - last) / 1000);
   if (hitStop > 0) hitStop = Math.max(0, hitStop - seconds);
   const pad = readController(seconds);
   const held = heldControls(keys, pad, { walk: walkToggled, noclip: flyer.noclip });
   const pace = 1 - (1 - HIT_STOP_PACE) * THREE.MathUtils.smoothstep(hitStop, 0, hitStopLength);
-  const inputTime = paused || waitingForCity ? 0 : seconds;
+  const inputTime = paused ? 0 : seconds;
   if (meleePressed) bow.aiming = false;
   const dt = inputTime * timeScale.value * pace * bow.pace(flyer);
   last = now;
   clock += dt;
   // (The buildings' walls round where she is, into the physics: one a frame as she goes, all of them at once
   // where she's been put somewhere new.)
-  if (solid) {
-    const jumped = Math.hypot(flyer.pos[0] - focused[0], flyer.pos[1] - focused[1], flyer.pos[2] - focused[2]) > 150;
-    solid.focus(flyer.pos, jumped);
-    if (!wallPending && solid.canPrepareWall && typeof requestIdleCallback === 'function') {
-      wallPending = true;
-      requestIdleCallback(prepareWall);
-    }
-    focused = [flyer.pos[0], flyer.pos[1], flyer.pos[2]];
+  const jumped = Math.hypot(flyer.pos[0] - focused[0], flyer.pos[1] - focused[1], flyer.pos[2] - focused[2]) > 150;
+  solid.focus(flyer.pos, jumped);
+  if (!wallPending && solid.canPrepareWall && typeof requestIdleCallback === 'function') {
+    wallPending = true;
+    requestIdleCallback(prepareWall);
   }
+  focused = [...flyer.pos];
   acc += dt;
   while (acc >= STEP) {
     const c = controls(held);
@@ -2009,7 +2001,7 @@ function frame(now: number) {
       if (c.jump && c.brake && flightLook.steering) flightLook.reset();
       flightLook.steer(c, flyer);
     }
-    if (interactPressed && roofProps) {
+    if (interactPressed) {
       const hp = flyer.health;
       if (roofProps.sites.open(flyer, clock)) {
         const { item, quantity } = CRATE_LOOT;
@@ -2133,6 +2125,11 @@ function frame(now: number) {
     }
     acc -= STEP;
   }
+  draw(held, dt, inputTime, pace);
+  requestAnimationFrame(frame);
+}
+
+function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: number, pace: number) {
   // Drawn between the last two steps, by how far the clock is into the next: smooth at any frame rate.
   const a = acc / STEP, pp = flyer.prevPos, p = flyer.pos;
   flyer.renderAlpha = a;
@@ -2142,8 +2139,8 @@ function frame(now: number) {
   bow.update(flyer, inputTime);
   if (wasAiming && !flyer.canDrawBow) banner('Out of stamina', 0.85);
   const bowPose = bow.pose(flyer, cam.yaw, cam.pitch);
-  nessa.update(flyer, dt, bowPose);
-  bowView.update(nessa, bowPose, bow, a);
+  fey.update(flyer, dt, bowPose);
+  bowView.update(fey, bowPose, bow, a);
   view.update(dt, camera.position);
   if (hurtFlash > 0) { hurtFlash = Math.max(0, hurtFlash - dt * 2.2); hurtEl.style.opacity = String(hurtFlash * hurtFlash); }
   const soldiers = gunnerBodies.update(gunners, camera.position, dt, a, effects);
@@ -2159,17 +2156,17 @@ function frame(now: number) {
   const rp = flyer.renderPos;
   placeCamera(inputTime * pace);
   whale.update(Math.max(0, clock - STEP));
-  if (roofsReady && roofProps?.update(camera.position, Math.min(ROOF_REACH, options.draw), clock)) {
+  if (roofProps.update(camera.position, Math.min(ROOF_REACH, options.draw), clock)) {
     sun.shadow.needsUpdate = sunNear.shadow.needsUpdate = picture.shadowsStale = true;
   }
   // Let Three set up the rooftop buffers even for batches with zero instances.
   // The next update hides them again until there's something to draw.
   if (warmProps) {
-    if (roofProps) for (const mesh of roofProps.group.children) mesh.visible = true;
+    for (const mesh of roofProps.group.children) mesh.visible = true;
     warmProps = false;
   }
   // The dish continues to turn even after the last robot has fallen.
-  const movingShadows = !!flyer.walrus || soldiers.nearby.length > 0 || !!roofProps?.nearby || camera.position.distanceToSquared(whale.position) < 1020 ** 2;
+  const movingShadows = !!flyer.walrus || soldiers.nearby.length > 0 || roofProps.nearby || camera.position.distanceToSquared(whale.position) < 1020 ** 2;
   picture.playerAt(rp[0], rp[1], rp[2], options.shadows && options.shadowStrength > 0, movingShadows);
   updateLoot();
   updateReticle(inputTime);
@@ -2201,17 +2198,78 @@ function frame(now: number) {
   // (The clouds' bounce light the colour picked, on the screen, whatever the exposure.)
   picture.clouds.setBounceColour(picture.screenColour(bouncePick.set(options.cloudBounceColour), bounceScene));
   picture.clouds.outline(options.cloudLine ? options.cloudOutlineWidth : 0, options.cloudLineDark, options.cloudOutlineGrain, renderer.getPixelRatio(), options.cloudOutlineByDist);
-  if (inspectWalls.mask && city.ready) city.drawWallAO(renderer, scene, camera);
+  if (inspectWalls.mask) city.drawWallAO(renderer, scene, camera);
   else picture.render(dt || 1 / 60);
   if (shaking) camera.quaternion.copy(shake.saved);
+}
+
+const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+
+/** Load in parallel. Neither the input loop nor the simulation runs behind the loading screen. */
+export async function prepare(progress: (label: string, fraction: number) => void) {
+  const base = import.meta.env.BASE_URL;
+  const assets = [
+    picture.atmosphere, picture.clouds.brushes, loadCharcoal(),
+    city.loadStrokes(`${base}edges/pencil.png`),
+    city.load(`${base}city/buildings.glb`, world), CitySolid.ready,
+    RoofProps.load(gunners, `${base}city/rooftops.glb`).then(props => { roofProps = props; }),
+    gunnersView.loadFigures(`${base}characters/gunner-far.glb`),
+    gunnerBodies.load(`${base}characters/gunner.glb`),
+    fey.load(feyUrl, animationsUrl, leapUrl, airUrl, `${base}animations/moves.glb`),
+  ];
+  // One step for the game module, then the assets, placement and first render.
+  let done = 1;
+  const total = assets.length + 3;
+  const loading = () => progress('Loading the world', done / total);
+  loading();
+  sound.prepare();
+  await Promise.all(assets.map(async asset => {
+    await asset;
+    done++;
+    loading();
+  }));
+
+  progress('Preparing the city', done / total);
+  await nextFrame();
+  flyer.hip = fey.hipHeight;
+  flyer.walkSpeed = fey.pace.walk;
+  flyer.runSpeed = fey.pace.run;
+  flyer.sprintSpeed = fey.pace.sprint;
+  setUpCity();
+  scene.add(roofProps.group);
+  picture.batchPlayerShadow(fey.root);
+  picture.prepareShaders([fey.root, fey.wings, roofProps.group]);
+  prepareActors();
+
+  // Start the camera at its final distance, including when opening a saved view in flight.
+  const flying = flyer.mode === 'flying';
+  eased.dist = (flying ? 4.2 : 4.5) * cam.zoom;
+  if (flying) {
+    if (!linked?.view) cam.yaw = flyer.yaw;
+    camera.lookAt(orbitDirection());
+  }
+  camera.fov = options.fov;
+  placeCamera(0);
+  syncPause();
+  progress('Drawing the sky', ++done / total);
+  const held = heldControls(keys, undefined, { walk: false, noclip: flyer.noclip });
+  // The first pass builds the shadow maps and seats the rooftop crews. The second
+  // uses those maps for the clouds and draws the crews with their final poses.
+  await nextFrame();
+  draw(held, 0, 0, 1);
+  await nextFrame();
+  draw(held, 0, 0, 1);
+}
+
+export function play() {
+  for (const type of ['pointerdown', 'keydown'] as const) window.addEventListener(type, () => sound.unlock(), { capture: true });
+  gamepads.poll(connectedPads());
+  syncPause();
   requestAnimationFrame(frame);
 }
-syncPause();
-sound.prepare();
-requestAnimationFrame(frame);
 
 // For poking at in the console.
-Object.assign(window, { soar: { picture, flyer, world, camera, cam, nessa, view, gunners, gunnerBodies, effects, renderer, where, goTo, get noclip() { return flyer.noclip; }, set noclip(on: boolean) { setNoclip(on); }, get timeScale() { return timeScale.value; }, set timeScale(v: number) { timeScale.value = v; } } });
+Object.assign(window, { soar: { picture, flyer, world, camera, cam, fey, view, gunners, gunnerBodies, effects, renderer, where, goTo, get noclip() { return flyer.noclip; }, set noclip(on: boolean) { setNoclip(on); }, get timeScale() { return timeScale.value; }, set timeScale(v: number) { timeScale.value = v; } } });
 
 // --- The animation's state, as monet shows its pose blend, for watching the mechanics.
 const animEl = $('anim');
@@ -2222,7 +2280,7 @@ const signed = (w: number) => {
 };
 setInterval(() => {
   if (!options.anim) return;
-  const s = nessa.state;
+  const s = fey.state;
   const lines = [
     `stand ${bar(s.idle * (1 - s.jump - s.fall) * (1 - s.suit))} ${s.idle.toFixed(2)}`,
     `walk  ${bar(s.walk * (1 - s.jump - s.fall) * (1 - s.suit))} ${s.walk.toFixed(2)}`,
@@ -2279,7 +2337,7 @@ function followShadows() {
   if (nearKey !== shadowNearKey) { shadowNearKey = nearKey; picture.shadowsStale = true; sunNear.shadow.needsUpdate = true; }
   sunNearRig.position.copy(q);
   // (Her and the gunners' meshes come and go as they load: looked over now and then, not every frame.)
-  if (shadowLook++ % 30 === 0) for (const root of [nessa.root, nessa.wings, gunnerBodies.group, gunnersView.group]) root.traverse((o) => { o.receiveShadow = true; });
+  if (shadowLook++ % 30 === 0) for (const root of [fey.root, fey.wings, gunnerBodies.group, gunnersView.group]) root.traverse((o) => { o.receiveShadow = true; });
 }
 let shadowKey = '', shadowNearKey = '', shadowLook = 0;
 const SHADOW_TMP = { dir: new THREE.Vector3(), zero: new THREE.Vector3(), up: new THREE.Vector3(0, 1, 0), north: new THREE.Vector3(0, 0, 1), rot: new THREE.Matrix4(), inv: new THREE.Matrix4(), p: new THREE.Vector3() };

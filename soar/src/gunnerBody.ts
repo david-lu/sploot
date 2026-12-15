@@ -46,7 +46,7 @@ export class GunnerBodies {
     ]);
     const model = gltf.scene;
     model.updateMatrixWorld(true);
-    // Measure the actual rest mesh, just as for Nessa. Keep the boots at roof level.
+    // Measure the actual rest mesh, just as for Fey. Keep the boots at roof level.
     const bounds = new THREE.Box3().setFromObject(model, true);
     const sole = bounds.min.y, scale = GUNNER_HEIGHT / (bounds.max.y - sole);
     // Paint once before cloning. All eight rigs and the dropped props share their materials.

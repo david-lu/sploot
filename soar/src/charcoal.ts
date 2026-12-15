@@ -8,7 +8,7 @@ import { castShadows } from './shadowColour';
 import charcoalUrl from '../../src/brushes/charcoal.png?url';
 
 // Bring the darker imported armour and equipment into the range of
-// Nessa's paint before lighting. Keep the same swatch across detail levels.
+// Fey's paint before lighting. Keep the same swatch across detail levels.
 export const ROOFTOP_PAINT = new THREE.Color().setScalar(1.8);
 
 // Every material uses the same paper, even the stand-ins drawn before
@@ -37,7 +37,7 @@ const coordinates = /* glsl */ `
 const vertex = /* glsl */ `
   #ifdef CHARCOAL_METAL
     // The other models are authored in metres. Match the
-    // density of Nessa's marks in her larger bind pose, even after a drop.
+    // density of Fey's marks in her larger bind pose, even after a drop.
     vPaper = position * 2.4;
     vProjection = abs(normal);
   #elif defined(CHARCOAL_HAIR)
@@ -66,7 +66,7 @@ const marks = /* glsl */ `
   #endif
 
   // Blend along all three planes on the models authored in metres.
-  // Nessa keeps her original two-dimensional paper coordinates.
+  // Fey keeps her original two-dimensional paper coordinates.
   float charcoal(vec3 p, vec3 w) {
     #ifdef CHARCOAL_METAL
       return dot(w, vec3(texture2D(tCharcoal, p.zy).r, texture2D(tCharcoal, p.xz).r, texture2D(tCharcoal, p.xy).r));
@@ -162,7 +162,7 @@ const shade = /* glsl */ `
     const float features = 0.0, plane = 0.0, wash = 0.0;
   #endif
 
-  // Nessa's feathered half-tone on cloth, armour and painted props.
+  // Fey's feathered half-tone on cloth, armour and painted props.
   float distanceToLight = light - 0.285 + 0.24 * plane;
   float transition = 1.0 - smoothstep(0.03, 0.29, abs(distanceToLight));
   float shadowGrain = 0.45 * grain;
@@ -261,7 +261,7 @@ export function charcoalMaterial(material: THREE.MeshLambertMaterial, surface: s
   material.onBeforeCompile = (shader) => {
     if (metal || player) castShadows(shader);
     if (!metal) {
-      // Nessa never casts into the city maps. Offsetting a sample along
+      // Fey never casts into the city maps. Offsetting a sample along
       // each lock's normal by the wall bias splits a single shadow edge.
       shader.vertexShader = shader.vertexShader.replace('#include <shadowmap_vertex>',
         '#undef HAS_NORMAL\n#include <shadowmap_vertex>');

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
-// Four tiles share one comparison sampler. Nessa keeps her original 8 m
+// Four tiles share one comparison sampler. Fey keeps her original 8 m
 // square. The other three cover the robots out to their 320 m draw limit.
 export const SOLDIER_LAYER = 10;
 export const PLAYER_LAYER = 7;
@@ -30,7 +30,7 @@ export class ActorShadows {
     this.camera.layers.set(SOLDIER_LAYER);
   }
 
-  /** Nessa's textured parts are always worn together. The depth atlas
+  /** Fey's textured parts are always worn together. The depth atlas
    * needs only one copy of the skinning inputs, with no material splits.
    * Leave independent transforms, cutouts and morph targets alone. */
   batchPlayer(root: THREE.Object3D) {

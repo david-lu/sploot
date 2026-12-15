@@ -21,7 +21,7 @@
  * wobbles; both are noise anchored to the body, so they move with it and
  * don't swim. The fragment shader paints the ribbon with a brush.
  */
-import type { SkinnedModel } from './rig';
+import { MAX_TEXTURES, type SkinnedModel } from './rig';
 import { CharacterEffects, GRADE_GLSL } from './effects';
 
 /** The brushes a stroke can be drawn with. */
@@ -516,7 +516,7 @@ layout(location = 9) in float aPart; // which part of the mesh it's on (see part
 uniform mat4 uModel, uView, uProj;
 uniform vec4 uViewport;              // the target's pixels: x y w h
 uniform highp sampler2D uEdges;      // the figure's view depth (0: not it) and normal
-uniform float uSoft[8];
+uniform float uSoft[${MAX_TEXTURES}];
 uniform vec4 uA;  // width px, gap (view units), wobble px, waves a model unit
 uniform vec4 uB;  // px a model unit, taper px, boil seed, pressure
 uniform float uTol;  // how far behind what's drawn there a point may be and still show (view units)
@@ -695,7 +695,7 @@ uniform highp sampler2DArray uTextures;
 uniform vec3 uBite;  // the silhouette's bites (see SkinnedLayer.ragged): how deep (px), how far into the lines (0-1), the paint's step
 uniform bool uHasTex;
 uniform bool uUseTex;
-uniform float uCutoff[8];
+uniform float uCutoff[${MAX_TEXTURES}];
 uniform int uBrush;
 uniform float uDarken;
 out vec4 o;

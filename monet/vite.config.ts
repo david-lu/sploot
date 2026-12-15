@@ -22,8 +22,7 @@ export default defineConfig(({ mode }) => ({
 }));
 
 /**
- * What's in public/ but ignored by git (the characters, the animation bakes
- * whose licenses don't allow handing them on) taken back out of the build,
+ * Remove ignored animation bakes from the site build,
  * so a build made here, where they are, publishes no more than one made from
  * the repository. Each `public/…` line of .gitignore is a plain path (a
  * pattern with a wildcard stops the build rather than leaking what it misses).

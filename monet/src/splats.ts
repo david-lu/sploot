@@ -28,7 +28,7 @@
  * scene's strokes (see Layer.splats).
  */
 import { COV_SCALE, RANK_TABLE, TEX_WIDTH, type LayerFrameContext } from 'sploot';
-import type { SkinnedModel } from './rig';
+import { MAX_TEXTURES, type SkinnedModel } from './rig';
 import { EDGE_GLSL } from './strokes';
 import { CharacterEffects, GRADE_GLSL } from './effects';
 import { LIGHT_BLEND_GLSL } from './sidelight';
@@ -130,8 +130,8 @@ uniform highp sampler2D uJoints;
 uniform highp sampler2D uEdges;  // the figure's front surface: view depth (x; 0: not the figure) and normal (yzw, view space)
 uniform highp sampler2DArray uTextures;
 uniform bool uHasTex, uUseTex;
-uniform float uSoft[8];    // how soft each texture's material is (a face, skin: none of them there)
-uniform float uCutoff[8];  // each texture's alpha cutoff (cut-out hair cards: less opaque isn't drawn)
+uniform float uSoft[${MAX_TEXTURES}];    // how soft each texture's material is (a face, skin: none of them there)
+uniform float uCutoff[${MAX_TEXTURES}];  // each texture's alpha cutoff (cut-out hair cards: less opaque isn't drawn)
 uniform bool uFacing;    // facing the camera (else lying in the surface)
 uniform bool uOutline;   // the outline's splats (else the fill's)
 uniform float uBand;     // the outline's: how far from edge-on, the cosine toward the camera
@@ -314,7 +314,7 @@ void main() {
   if (uHasTex && aUV.z >= 0.0) {
     // (Where its texture is cut out, a hair card's see-through part, there's
     // nothing there to splat: faded out by the texture's opacity round it.)
-    int tex = clamp(int(aUV.z + 0.5), 0, 7);
+    int tex = clamp(int(aUV.z + 0.5), 0, ${MAX_TEXTURES - 1});
     // (None on soft materials, a face, skin, eyes: their painting's features are kept as they are.)
     seen *= 1.0 - uSoft[tex];
     if (seen < 0.02) { none(world); return; }
@@ -480,9 +480,8 @@ export class PseudoSplats {
     gl.activeTexture(gl.TEXTURE0);
     gl.uniform1i(u.uHasTex, o.textures ? 1 : 0);
     gl.uniform1i(u.uUseTex, o.useTex ? 1 : 0);
-    const eight = (a: Float32Array) => { const b = new Float32Array(8); b.set(a.subarray(0, 8)); return b; };
-    gl.uniform1fv(u.uCutoff, eight(o.cutoffs));
-    gl.uniform1fv(u.uSoft, eight(o.softs));
+    gl.uniform1fv(u.uCutoff, o.cutoffs);
+    gl.uniform1fv(u.uSoft, o.softs);
     gl.uniform1i(u.uLit, s.shading === 'lit' ? 1 : 0);
     gl.uniform1f(u.uGradeSize, o.grade);
     gl.uniform3fv(u.uSideDir, o.sideDir);

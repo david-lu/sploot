@@ -20,7 +20,7 @@ function clearSwim(w: World, a: Vec3, b: Vec3) {
   return b[1] >= (w.bottom ?? 0) + HOVER && clear(-1.02, BELLY) && clear(0.43, HEAD);
 }
 
-// Offsets from Nessa, including the bend. The curve ends with zero
+// Offsets from Fey, including the bend. The curve ends with zero
 // relative velocity so the last stroke matches her current motion.
 interface Course {
   origin: Vec3;

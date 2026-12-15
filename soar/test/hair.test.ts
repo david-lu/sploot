@@ -1,31 +1,27 @@
-// Nessa's layered hair on its chains, swung by monet's dynamics in the wind as soar steps it. It hangs still when
+// Fey's layered hair on its chains, swung by monet's dynamics in the wind as soar steps it. It hangs still when
 // the air is still, and streams back off her head (staying outside it) when she flies into the air at speed.
 import { Raycaster, SkinnedMesh, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
 import { Dynamics } from '../../monet/src/dynamics';
-import { loadGltf } from '../../monet/src/gltf';
+import { parseGltf } from '../../monet/src/gltf';
 import { Pose, worldMatrices } from '../../monet/src/rig';
 import { Flyer } from '../src/flight';
 import { useCharacter } from './character';
 import { DT, empty, keys } from './helpers';
 
-const GLB = decodeURIComponent(new URL('../../monet/public/characters/nessa-glider.glb', import.meta.url).pathname);
+const GLB = decodeURIComponent(new URL('../../monet/public/characters/fey.glb', import.meta.url).pathname);
 // (Node's fs, without its types in this project's tsconfig.)
 const readFileSync = async (p: string): Promise<Uint8Array> => (await import(/* @vite-ignore */ 'node:fs' as string)).readFileSync(p);
 
 async function setup() {
-  const real = globalThis.fetch;
   const bytes = await readFileSync(GLB);
-  globalThis.fetch = (async () => new Response(new Blob([bytes as BlobPart]))) as typeof fetch;
-  try {
-    const model = await loadGltf('nessa-glider.glb', { images: false });
-    const J = model.joints, rest = new Float32Array(J.length * 16);
-    worldMatrices(J, new Pose(J.length).rest(J), rest);
-    let lo = Infinity, hi = -Infinity;
-    for (let v = 1; v < model.positions.length; v += 3) { lo = Math.min(lo, model.positions[v]); hi = Math.max(hi, model.positions[v]); }
-    const s = 1.7 / (hi - lo), M = new Float32Array([s, 0, 0, 0, 0, s, 0, 0, 0, 0, s, 0, 0, 0, 0, 1]);
-    return { model, J, rest, M, s };
-  } finally { globalThis.fetch = real; }
+  const model = await parseGltf(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer, GLB, { images: false });
+  const J = model.joints, rest = new Float32Array(J.length * 16);
+  worldMatrices(J, new Pose(J.length).rest(J), rest);
+  let lo = Infinity, hi = -Infinity;
+  for (let v = 1; v < model.positions.length; v += 3) { lo = Math.min(lo, model.positions[v]); hi = Math.max(hi, model.positions[v]); }
+  const s = 1.7 / (hi - lo), M = new Float32Array([s, 0, 0, 0, 0, s, 0, 0, 0, 0, s, 0, 0, 0, 0, 1]);
+  return { model, J, rest, M, s };
 }
 const LONG = Array.from({ length: 7 }, (_, i) => 'hair_Long' + i + '_end');
 const ENDS = ['hair_HairA3_end', 'hair_HairB3_end', 'hair_LHairA3_end', 'hair_RHairA3_end', 'hair_LHairB3_end', 'hair_RHairB3_end', ...LONG];
@@ -66,41 +62,41 @@ describe('her hair in the wind', () => {
 });
 
 describe('her hair on the rig', () => {
-  const nessa = useCharacter();
+  const fey = useCharacter();
 
   it('rests close to the upper back throughout the idle sway', () => {
     const f = new Flyer(empty);
-    const shawl = nessa.wings;
+    const shawl = fey.wings;
     const ray = new Raycaster();
     for (let frame = 1; frame <= 120; frame++) {
-      nessa.update(f, 1 / 60);
+      fey.update(f, 1 / 60);
       if (frame % 30) continue;
-      nessa.root.updateMatrixWorld(true);
+      fey.root.updateMatrixWorld(true);
       shawl.updateMatrixWorld(true);
       // Find the back of the cloth, then measure out to the skinned hair surface.
       const forward = new Vector3(0, 0, 1).applyQuaternion(shawl.quaternion);
       ray.set(shawl.localToWorld(new Vector3(0, -0.06, -0.5)), forward);
       const [cloth] = ray.intersectObject(shawl);
       ray.set(cloth.point, forward.negate());
-      const [hair] = ray.intersectObject(nessa.root);
+      const [hair] = ray.intersectObject(fey.root);
       expect(hair.distance).toBeLessThan(0.025);
     }
   });
 
   it('keeps hair over both ears as she crouches and strides forward', () => {
     const f = new Flyer({ ...empty, spawn: { pos: [0, 0, 0], yaw: 0 } });
-    f.hip = nessa.hipHeight;
+    f.hip = fey.hipHeight;
     f.respawn();
     f.toggleCrouch();
-    const head = nessa.root.getObjectByName('head')!;
+    const head = fey.root.getObjectByName('head')!;
     const ray = new Raycaster();
     for (let frame = 1; frame <= 180; frame++) {
       f.step(keys({ forward: frame > 60 }), DT);
-      nessa.update(f, DT);
+      fey.update(f, DT);
       if (frame % 12) continue;
-      nessa.root.updateMatrixWorld(true);
+      fey.root.updateMatrixWorld(true);
       // Refresh the rest-pose bounds for raycasting as her head drops and moves forward.
-      nessa.root.traverse(mesh => {
+      fey.root.traverse(mesh => {
         if (mesh instanceof SkinnedMesh) {
           mesh.computeBoundingBox();
           mesh.boundingBox.getBoundingSphere(mesh.boundingSphere);
@@ -111,7 +107,7 @@ describe('her hair on the rig', () => {
         const from = head.localToWorld(new Vector3(0.55 * side, 0.13, 0.03));
         const inward = head.localToWorld(new Vector3(0, 0.13, 0.03)).sub(from).normalize();
         ray.set(from, inward);
-        const [surface] = ray.intersectObject(nessa.root);
+        const [surface] = ray.intersectObject(fey.root);
         expect(surface).toBeDefined();
         expect(side * head.worldToLocal(surface.point).x).toBeGreaterThan(0.26);
       }

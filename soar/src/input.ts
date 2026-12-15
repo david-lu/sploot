@@ -1,10 +1,4 @@
-import type { Controls } from './flight';
-
-/** Level movement on foot and on the walrus. Looking along +Z, screen right is -X. */
-export function cameraMove({ moveForward, moveRight, cameraYaw }: Controls): [number, number] {
-  const s = Math.sin(cameraYaw), c = Math.cos(cameraYaw);
-  return [s * moveForward - c * moveRight, c * moveForward + s * moveRight];
-}
+export { cameraMove } from '../../monet/src/locomotion';
 
 /** Browser gamepads use the standard layout. Axes point right and down. */
 type Pad = Pick<Gamepad, 'mapping' | 'connected' | 'axes' | 'buttons'>;

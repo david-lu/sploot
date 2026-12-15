@@ -4,26 +4,26 @@ import { Flyer } from '../src/flight';
 import { useCharacter } from './character';
 import { DT, empty, keys } from './helpers';
 
-const nessa = useCharacter();
-const joint = (name: string) => nessa.root.getObjectByName(name)!.getWorldPosition(new Vector3());
+const fey = useCharacter();
+const joint = (name: string) => fey.root.getObjectByName(name)!.getWorldPosition(new Vector3());
 
 function approach(gait: 'idle' | 'walk' | 'run' | 'sprint', phase: number, fps: number) {
   const f = new Flyer({ ...empty, spawn: { pos: [0, 0, 0], yaw: 0 } });
-  f.hip = nessa.hipHeight;
+  f.hip = fey.hipHeight;
   f.respawn();
-  f.walkSpeed = nessa.pace.walk;
-  f.runSpeed = nessa.pace.run;
-  f.sprintSpeed = nessa.pace.sprint;
-  f.vel[2] = nessa.state.speed = gait === 'idle' ? 0 : nessa.pace[gait];
+  f.walkSpeed = fey.pace.walk;
+  f.runSpeed = fey.pace.run;
+  f.sprintSpeed = fey.pace.sprint;
+  f.vel[2] = fey.state.speed = gait === 'idle' ? 0 : fey.pace[gait];
   const advance = (jump = false) => {
     for (let i = 0; i < 120 / fps; i++) {
       const moving = gait !== 'idle' && f.mode !== 'flying';
       f.step(keys({ forward: moving, shift: moving && gait === 'sprint', walk: gait === 'walk', jump: jump && i === 0 }), DT);
     }
-    nessa.update(f, 1 / fps);
+    fey.update(f, 1 / fps);
   };
   for (let i = 0; i < fps / 2; i++) advance();
-  nessa.state.phase = phase;
+  fey.state.phase = phase;
   advance();
   return { f, advance };
 }
@@ -34,12 +34,12 @@ it('keeps both hands below the shoulders and the shawl over the upper arms throu
   advance(true);
   expect(f.mode).toBe('air');
   for (let i = 0; i < 75; i++) {
-    nessa.wings.updateMatrixWorld();
+    fey.wings.updateMatrixWorld();
     for (const side of ['L', 'R']) {
       const shoulder = joint('upperArm' + side);
       expect(joint('hand' + side).y).toBeLessThan(shoulder.y);
       ray.set(shoulder.lerp(joint('lowerArm' + side), 0.3), up);
-      const [cover] = ray.intersectObject(nessa.wings);
+      const [cover] = ray.intersectObject(fey.wings);
       expect(cover?.distance).toBeGreaterThan(0.045);
     }
     advance();
@@ -64,7 +64,7 @@ describe('running jumps', () => {
     const drive = foot().z - hips().z;
     for (let i = 0; i < 0.5 * fps; i++) advance();
     expect(foot().z - hips().z).toBeGreaterThan(drive + 0.1);
-    expect(nessa.state.leap).toBeGreaterThan(0.98);
+    expect(fey.state.leap).toBeGreaterThan(0.98);
 
     for (let i = 0; i < fps && f.mode === 'air'; i++) advance();
     expect(f.mode).toBe('ground');
@@ -77,16 +77,16 @@ describe('running jumps', () => {
     }
     expect(hips().y).toBeLessThan(height - 0.05);
     for (let i = 0; i < fps / 5; i++) advance();
-    expect(nessa.state.leap).toBeCloseTo(0);
-    expect(nessa.state.run + nessa.state.sprint).toBeGreaterThan(0.95);
+    expect(fey.state.leap).toBeCloseTo(0);
+    expect(fey.state.run + fey.state.sprint).toBeGreaterThan(0.95);
   });
 
   it('keeps a walking jump on the ordinary clip even as she gains speed in the air', () => {
     const { advance } = approach('walk', 0.1, 60);
     advance(true);
     for (let i = 0; i < 40; i++) advance();
-    expect(nessa.state.jump).toBeGreaterThan(0.99);
-    expect(nessa.state.leap).toBeCloseTo(0);
+    expect(fey.state.jump).toBeGreaterThan(0.99);
+    expect(fey.state.leap).toBeCloseTo(0);
   });
 
   it.each([0.15, 0.5, 1])('carries the stride into flight when the suit opens %f s after takeoff', delay => {
@@ -106,7 +106,7 @@ describe('running jumps', () => {
       const now = pose();
       if (i === 17) {
         // Halfway through deployment her chest should already be tipping forward.
-        expect(nessa.state.suit).toBeCloseTo(0.5);
+        expect(fey.state.suit).toBeCloseTo(0.5);
         expect(now[0].z).toBeGreaterThan(0.16);
       }
       const step = now.map((v, j) => v.clone().sub(before[j]));
@@ -118,7 +118,7 @@ describe('running jumps', () => {
       velocity = step;
     }
     expect(f.mode).toBe('flying');
-    expect(nessa.state.suit).toBeCloseTo(1);
+    expect(fey.state.suit).toBeCloseTo(1);
     expect(maxStep).toBeLessThan(0.12);
     expect(maxChange).toBeLessThan(0.035);
   });

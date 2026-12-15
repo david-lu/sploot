@@ -11,6 +11,9 @@
  */
 import type { Vec3 } from 'sploot';
 
+// Shared by the texture array and every shader that indexes its material data.
+export const MAX_TEXTURES = 16;
+
 export type Quat = [number, number, number, number];  // x y z w
 
 export interface Joint {
@@ -299,4 +302,21 @@ export function decompose(m: ArrayLike<number>): { t: Vec3; r: Quat; s: Vec3 } {
     q = [(r02 + r20) / s, (r12 + r21) / s, 0.25 * s, (r10 - r01) / s];
   }
   return { t: [m[12], m[13], m[14]], r: q, s: [sx, sy, sz] };
+}
+
+/** Reflect a pose about Fey's centre and swap left and right joints. */
+export function poseMirror(joints: Joint[], index: Map<string, number>) {
+  const pairs = joints.flatMap(({ name }, i) => {
+    const other = index.get(name.replace(/L$/, 'R'));
+    return other === undefined || other === i ? [] : [[i * 4, other * 4] as [number, number]];
+  });
+  return (p: Pose) => {
+    const r = p.r;
+    const hips = index.get('hips')!;
+    p.t[hips * 3] = 2 * joints[hips].t[0] - p.t[hips * 3];
+    for (let i = 0; i < r.length; i += 4) { r[i + 1] *= -1; r[i + 2] *= -1; }
+    for (const [l, r0] of pairs) for (let k = 0; k < 4; k++) {
+      const v = r[l + k]; r[l + k] = r[r0 + k]; r[r0 + k] = v;
+    }
+  };
 }

@@ -70,16 +70,37 @@ describe('bow time and input', () => {
     expect(bow.pose(f, 0, 0)).toBeUndefined();
   });
 
-  it('slows the jump only, including when aim is held through takeoff and landing', () => {
+  it('ignores jump while aiming and requires a fresh press after release', () => {
     const { f, bow } = range();
     bow.aiming = true;
+    f.step(keys({ aimingBow: bow.aiming, jump: true }), DT);
+    expect(f.mode).toBe('ground');
+    expect(f.vel[1]).toBe(0);
     expect(bow.pace(f)).toBe(1);
+    bow.aiming = false;
+    f.step(keys({ aimingBow: bow.aiming }), DT);
+    expect(f.mode).toBe('ground');
     f.step(keys({ jump: true }), DT);
     expect(f.mode).toBe('air');
+  });
+
+  it('allows aiming after takeoff and restores full speed on landing', () => {
+    const { f, bow } = range();
+    f.step(keys({ jump: true }), DT);
+    expect(f.mode).toBe('air');
+    bow.aiming = true;
     expect(bow.pace(f)).toBe(0.2);
-    run(f, 2, keys(), p => p.mode === 'ground');
+    run(f, 2, keys({ aimingBow: bow.aiming }), p => p.mode === 'ground');
     expect(f.mode).toBe('ground');
     expect(bow.pace(f)).toBe(1);
+  });
+
+  it('still lets the jump button open the wingsuit while aiming in midair', () => {
+    const { f } = range();
+    f.step(keys({ jump: true }), DT);
+    f.pos[1] += 10;
+    f.step(keys({ jump: true, aimingBow: true }), DT);
+    expect(f.mode).toBe('flying');
   });
 
   it('restores full speed immediately on release or a crash and leaves noclip alone', () => {
@@ -169,7 +190,7 @@ describe('arrows', () => {
     expect(bow.arrows).toHaveLength(0);
   });
 
-  it('stops at a thin piece of cover between Nessa and a robot visible to the camera', async () => {
+  it('stops at a thin piece of cover between Fey and a robot visible to the camera', async () => {
     await CitySolid.ready;
     const { crew, world, bow, fire, step, hits } = range();
     const solid = world.solid = new CitySolid([]);

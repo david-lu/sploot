@@ -1,25 +1,19 @@
 import type { CollisionGrid } from './collision';
 import { normalize, cross, type OrbitControls, type Vec3 } from 'sploot';
 
+import {
+  CROUCH_DROP, SNEAK_SPEED, DEFAULT_PACE, Endurance, GRAVITY, JUMP_LIFT, JUMP_SPEED, PHYSICS_STEP, STEP_DOWN, STEP_UP,
+  airVelocity, cameraMove, crouchStep, groundVelocity, pace, runningLanding, stepRise, takeOff, type Motion,
+} from './locomotion';
+
+const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+/** Nominal jump height in eye heights. The initial lift is part of the arc. */
+export const DEFAULT_JUMP_HEIGHT = (JUMP_LIFT + JUMP_SPEED ** 2 / (2 * GRAVITY)) / 1.5;
+
 /**
- * Walking on the scene's collision (see collision.ts), the way SuperSplat's
- * walk mode does it: the camera rides in an upright body that floats a
- * step's height over the floor on a spring, so steps and stairs up to that
- * height lift it smoothly, and slides along walls. Off the edge of a floor
- * it falls; over a hole in the collision (no floor in reach) it stays level.
- * Flying, it's a ball that slides along walls, with no gravity.
- *
- * A scene has no units the viewer knows, so the body is sized from the eye
- * height: how high the camera was over the floor when physics came on (or
- * the scene's collision was ready). The body's radius and the step height
- * are 0.13 of it, as SuperSplat's 0.2 m for 1.5 m, and walking speed, jump
- * height and gravity scale with it too. `size` scales the body from there:
- * 2 is twice as tall (and as wide, and strides and jumps twice as far).
- *
- * Walking, physics moves the camera itself, once a frame (`step`): the keys
- * set a velocity it eases toward (so it starts and stops in a tenth of a
- * second rather than at once, and with little say in the air), Space jumps,
- * and the moves go through the walls.
+ * Soar's movement runs at 120 Hz in metres, with Y up. A captured scene
+ * can have any scale or up direction. Project the motion into its level
+ * plane and resolve each step against the captured floor and walls.
  */
 export class Physics {
   enabled = false;
@@ -36,31 +30,55 @@ export class Physics {
   get eyeHeight() {
     return this.measured === null ? null : this.measured * this.size;
   }
-  /** Walking speed, a multiple of the eye height a second. */
-  walkSpeed = 2.2;
-  /** Running (Shift) is this many times walking speed. */
-  runFactor = 2;
-  /** Jump height, a multiple of the eye height. */
-  jumpHeight = 0.3;
-  /**
-   * Gravity, a multiple of Earth's (9.8 m/s² for a 1.5 m eye height, so it
-   * scales with the body too). Jumps still reach `jumpHeight`; lower is
-   * floatier (0.17 is the Moon's), higher falls faster.
-   */
+  /** Eye height in metres on Fey's rig. The measured height sets the scene scale. */
+  eyeMetres = 1.5;
+  get metre() { return (this.eyeHeight ?? this.controls.distance * 0.2) / this.eyeMetres; }
+  readonly motion: Motion = {
+    vel: [0, 0, 0], yaw: 0, braking: false,
+    walkSpeed: DEFAULT_PACE.walk, runSpeed: DEFAULT_PACE.run, sprintSpeed: DEFAULT_PACE.sprint,
+  };
+  walking = false;
+  private crouchOn = false;
+  crouch = 0;
+  get crouchDrop() { return this.crouch * CROUCH_DROP * this.metre; }
+  toggleCrouch() {
+    if (this.active && this.eyeHeight && this.controls.mode === 'walk' && !this.inAir) this.crouchOn = !this.crouchOn;
+  }
+  jumpHeight = DEFAULT_JUMP_HEIGHT;
   gravity = 1;
+  private readonly endurance = new Endurance();
+  get stamina() { return this.endurance.stamina; }
+  private accumulated = 0;
+  private pendingJump = false;
+  private positioned = false;
+  private lastFloor: number | null = null;
+  /** Foot clearance and time on the ground for the running jump pose. */
+  clearance = 0;
+  groundedTime = 0;
+  landingSpeed = 0;
+  runningLanding = false;
   /** How long the last `step` took, and an average over recent ones (ms). */
   lastMs = 0;
   avgMs = 0;
-  /** Vertical speed (up), and horizontal velocity (world units a second). */
-  private vel = 0;
-  private hvel: Vec3 = [0, 0, 0];
+  private east: Vec3 = [1, 0, 0];
+  private north: Vec3 = [0, 0, 1];
   private airborne = false;
   /** Standing on something under the body that the floor's footprint doesn't count (a post, a lip's flat top): see walk. */
   private perched = false;
   /** A hop without physics: how far up it is, its speed and gravity. */
   private hop: { z: number; v: number; g: number } | null = null;
-  private jumpAt = -Infinity;
-  private lastStepAt = -Infinity;
+  private resetMotion() {
+    this.motion.vel = [0, 0, 0];
+    this.motion.braking = false;
+    this.endurance.stamina = 1;
+    this.crouchOn = false;
+    this.crouch = 0;
+    this.accumulated = this.clearance = this.groundedTime = this.landingSpeed = 0;
+    this.runningLanding = false;
+    this.pendingJump = this.airborne = this.perched = this.positioned = false;
+    this.lastFloor = null;
+    this.hop = null;
+  }
 
   constructor(private controls: OrbitControls) {}
 
@@ -70,19 +88,20 @@ export class Physics {
 
   /** Whether the body is in the air, walking: jumping or falling. */
   get inAir() {
-    return this.airborne;
+    return this.airborne || !!this.hop;
   }
 
   /** The body's horizontal velocity walking, world units a second (zero otherwise). */
   get velocity(): Vec3 {
-    return [this.hvel[0], this.hvel[1], this.hvel[2]];
+    const [x, , z] = this.motion.vel, m = this.metre;
+    return this.east.map((v, i) => (x * v + z * this.north[i]) * m) as Vec3;
   }
 
   private up(): Vec3 {
     return normalize(this.controls.up);
   }
 
-  /** Body radius (and step height), at least a voxel and a half of `grid` (the one walked on, by default). */
+  /** Body radius, at least a voxel and a half of `grid` (the one walked on, by default). */
   radius(grid = this.grid) {
     const v = grid!.voxel;
     return Math.max(this.eyeHeight ? this.eyeHeight * 0.13 : 3 * v, 1.5 * v);
@@ -107,7 +126,8 @@ export class Physics {
     const up = this.up(), down: Vec3 = [-up[0], -up[1], -up[2]];
     const ref: Vec3 = Math.abs(up[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
     const a = normalize(cross(up, ref)), b = cross(a, up);
-    const r = this.radius();
+    // Keep eye coordinates at standing height, even when the ray starts under a low ceiling.
+    const r = this.radius(), drop = this.crouchDrop;
     const hits: [number, number][] = [];
     let total = 0;
     for (const [ring, n] of FOOTPRINT) {
@@ -115,19 +135,20 @@ export class Physics {
       for (let k = 0; k < n; k++) {
         const t = (2 * Math.PI * (k + 0.5 * ring)) / n;
         const s = ring * r * Math.cos(t), u = ring * r * Math.sin(t);
-        const p: Vec3 = [0, 1, 2].map((i) => eye[i] + s * a[i] + u * b[i]) as Vec3;
-        const d = g.raycast(p, down, max);
+        const p: Vec3 = [0, 1, 2].map((i) => eye[i] - up[i] * drop + s * a[i] + u * b[i]) as Vec3;
+        const d = g.raycast(p, down, max - drop);
         if (d === null || d < 1e-6) continue;
-        hits.push([d, w]);
+        hits.push([d + drop, w]);
         total += w;
       }
     }
     if (!hits.length) return null;
     hits.sort((p, q) => p[0] - q[0]);
     // From the highest level down: the first whose window (it and a step below) holds enough.
+    const step = this.eyeHeight ? Math.max(r, STEP_UP * this.metre) : r;
     for (let i = 0; i < hits.length; i++) {
       let sum = 0, wsum = 0;
-      for (let j = i; j < hits.length && hits[j][0] <= hits[i][0] + r; j++) {
+      for (let j = i; j < hits.length && hits[j][0] <= hits[i][0] + step; j++) {
         sum += hits[j][0] * hits[j][1];
         wsum += hits[j][1];
       }
@@ -143,7 +164,7 @@ export class Physics {
     // (At the size the body is now: its height at size 1.)
     const h = this.floorBelow(this.controls.eye(), reach);
     this.measured = h === null ? null : h / this.size;
-    this.vel = 0;
+    this.resetMotion();
     return this.eyeHeight;
   }
 
@@ -153,14 +174,24 @@ export class Physics {
     const h = this.eyeHeight;
     if (this.controls.mode !== 'walk' || !h) return [eye];
     const up = this.up();
-    const low = h - r - r;  // the lowest centre: its bottom a step (r) over the floor
+    const low = Math.max(0, h - r - STEP_UP * this.metre);
     const out: Vec3[] = [];
-    for (let k = 0; ; k += r) {
+    for (let k = this.crouchDrop; ; k += r) {
       const t = Math.min(k, low);
       out.push([eye[0] - up[0] * t, eye[1] - up[1] * t, eye[2] - up[2] * t]);
       if (t >= low) break;
     }
     return out;
+  }
+
+  /** Test only the space above her head, so a step at her feet cannot trap her. */
+  private roomToStand(eye: Vec3, up: Vec3) {
+    const r = this.radius();
+    for (let t = 0; t < this.crouchDrop; t += r) {
+      const p: Vec3 = [eye[0] - t * up[0], eye[1] - t * up[1], eye[2] - t * up[2]];
+      if (this.grid!.sphere(p, r)) return false;
+    }
+    return true;
   }
 
   private hits(eye: Vec3, push?: Vec3) {
@@ -224,17 +255,7 @@ export class Physics {
     return p;
   }
 
-  /**
-   * Walking, once a frame: move the body by the keys and gravity. Its
-   * horizontal velocity eases toward where the keys point (quickly on the
-   * ground, slowly in the air) and goes through `resolve`, so walls stop it
-   * and it slides along them. Its height floats at the eye height over the
-   * floor on a critically damped spring (smoothing over the voxels, easing
-   * onto steps); a floor more than a step below, or a jump, makes it
-   * airborne, falling under gravity until it's back at the eye height, where
-   * the spring takes it, with a small dip, as a landing. Returns whether it
-   * moved the camera.
-   */
+  /** Advance the fixed clock, retaining fractional ticks between rendered frames. */
   step(dt: number): boolean {
     const t0 = performance.now();
     const moved = this.walk(dt);
@@ -271,74 +292,87 @@ export class Physics {
     const c = this.controls;
     const walking = this.active && c.mode === 'walk' && !!this.eyeHeight;
     c.driven = walking;
-    if (!walking || dt <= 0) {
-      if (!walking) {
-        this.vel = 0; this.hvel = [0, 0, 0]; this.airborne = false;
-        this.lastStepAt = performance.now();
-        return this.hopStep(dt);
-      }
-      return false;
+    if (!walking) {
+      if (this.positioned) this.resetMotion();
+      return this.hopStep(dt);
     }
+    if (!c.enabled || dt <= 0) return false;
     this.hop = null;
-    const h = this.eyeHeight!, r = this.radius(), up = this.up();
-    const gravity = 9.8 * (h / 1.5) * Math.max(this.gravity, 0.01);  // 9.8 m/s² for a 1.5 m eye height, times `gravity`
-    const eye = c.eye();
-    const floor = this.floorBelow(eye, h * 4);
-    // How far under the eye height the eye is (negative: over it).
-    let e = floor === null ? 0 : h - floor;
-    if (floor === null) { this.vel = 0; this.airborne = false; }
-    // A jump: pressed since the last step, or up to 150 ms before landing.
-    const now = performance.now();
-    const pressed = c.takeJump();
-    if (pressed !== null) this.jumpAt = pressed;
-    const fresh = this.jumpAt >= this.lastStepAt || now - this.jumpAt < 150;
-    if (fresh && floor !== null && !this.airborne && (Math.abs(e) < r || this.perched)) {
-      this.vel = Math.sqrt(2 * gravity * this.jumpHeight * h);
-      this.airborne = true;
-      this.jumpAt = -Infinity;
-    }
-    this.lastStepAt = now;
-    if (floor !== null && !this.airborne && -e > r) this.airborne = true;  // off an edge
-
-    // Where the keys want to go, along the ground.
+    const up = this.up(), { forward } = c.levelAxes();
+    const ref: Vec3 = Math.abs(up[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+    this.east = normalize(cross(up, ref));
+    this.north = cross(this.east, up);
+    const cameraYaw = Math.atan2(dot(forward, this.east), dot(forward, this.north));
+    if (!this.positioned) { this.motion.yaw = cameraYaw; this.positioned = true; }
     const { move, fast } = c.input();
-    const { right, forward } = c.levelAxes();
-    const wish: Vec3 = [0, 1, 2].map((i) => move[0] * right[i] + move[2] * forward[i]) as Vec3;
-    const wl = Math.hypot(...wish);
-    const speed = this.walkSpeed * h * (fast ? this.runFactor : 1);
-    if (wl > 0) for (let i = 0; i < 3; i++) wish[i] *= speed / wl;
-
-    const n = Math.max(1, Math.ceil(dt * 240));
-    const sdt = dt / n;
-    const shift: Vec3 = [0, 0, 0];
-    let dz = 0;
-    for (let k = 0; k < n; k++) {
-      const a = 1 - Math.exp(-(this.airborne ? AIR_ACCEL : GROUND_ACCEL) * sdt);
-      for (let i = 0; i < 3; i++) {
-        this.hvel[i] += (wish[i] - this.hvel[i]) * a;
-        shift[i] += this.hvel[i] * sdt;
-      }
-      let z = 0;
-      if (this.airborne) {
-        this.vel -= gravity * sdt;
-        z = this.vel * sdt;
-        if (this.vel < 0 && e - z >= 0) this.airborne = false;  // landed: the spring takes over
-      } else if (floor !== null) {
-        this.vel += (SPRING * SPRING * e - 2 * SPRING * this.vel) * sdt;
-        z = this.vel * sdt;
-      }
-      e -= z;
-      dz += z;
+    const [x, z] = cameraMove({ moveRight: move[0], moveForward: move[2], cameraYaw });
+    if (c.takeJump() !== null) this.pendingJump = true;
+    const from = c.eye();
+    let at = from;
+    this.accumulated += dt;
+    while (this.accumulated + 1e-12 >= PHYSICS_STEP) {
+      at = this.tick(at, up, x, z, move[2], fast);
+      this.pendingJump = false;
+      this.accumulated -= PHYSICS_STEP;
     }
+    if (Math.hypot(at[0] - from[0], at[1] - from[1], at[2] - from[2]) < this.eyeHeight! * 1e-8) return false;
+    c.setEye(at);
+    return true;
+  }
 
-    // Across: through the walls, sliding along them (and keeping only the speed that's left).
+  private tick(eye: Vec3, up: Vec3, x: number, z: number, forward: number, shift: boolean): Vec3 {
+    const dt = PHYSICS_STEP, m = this.metre, h = this.eyeHeight!, body = this.motion;
+    const gravity = Math.max(this.gravity, 0.01);
+    const wasGrounded = !this.airborne;
+    const sprint = shift && this.endurance.canSprint;
+    const stance = crouchStep(this.crouch, this.crouchOn && !body.braking, sprint,
+      this.pendingJump || !wasGrounded, dt, () => this.roomToStand(eye, up));
+    this.crouch = stance.amount;
+    const speed = stance.sneaking ? SNEAK_SPEED : pace(body, this.walking, sprint);
+    const amount = Math.hypot(x, z), factor = speed / Math.max(1, amount);
+    if (wasGrounded) groundVelocity(body, x * factor, z * factor, dt);
+    else airVelocity(body, forward, dt, undefined, gravity);
+
+    // Keep only the velocity that survived wall sliding.
+    const v = body.vel, reach = Math.hypot(v[0], v[2]) * dt * m;
     let at = eye;
-    if (Math.hypot(...shift) > h * 1e-6) {
-      const to: Vec3 = [eye[0] + shift[0], eye[1] + shift[1], eye[2] + shift[2]];
+    if (reach > h * 1e-8) {
+      const to = eye.map((e, i) => e + (v[0] * this.east[i] + v[2] * this.north[i]) * dt * m) as Vec3;
       at = this.resolve(eye, to);
       const done: Vec3 = [at[0] - eye[0], at[1] - eye[1], at[2] - eye[2]];
-      if (Math.hypot(...done) < Math.hypot(...shift) * 0.999) this.hvel = done.map((x) => x / dt) as Vec3;
+      if (Math.hypot(...done) < reach * 0.999) {
+        v[0] = dot(done, this.east) / (dt * m);
+        v[2] = dot(done, this.north) / (dt * m);
+      }
     }
+    const floor = this.floorBelow(at, h * 4);
+    const feet = dot(at, up) - h;
+    // A hole in a scan is not evidence of a bottomless drop. Keep a known
+    // floor through a jump, and stay level over gaps with no measured floor.
+    if (floor !== null) this.lastFloor = dot(at, up) - floor;
+    else if (wasGrounded) this.lastFloor = feet;
+    const gap = (feet - (this.lastFloor ?? feet)) / m;
+    let dz = 0;
+    if (wasGrounded) {
+      this.groundedTime += dt;
+      if (gap > STEP_DOWN) this.airborne = true;
+      else dz = stepRise(-gap, v, dt);
+      if (this.pendingJump && !stance.blocked && this.jumpHeight > 0 && (floor !== null || this.perched)) {
+        dz += takeOff(body, this.jumpHeight / DEFAULT_JUMP_HEIGHT, gravity);
+        this.airborne = true;
+      }
+    } else {
+      dz = v[1] * dt;
+      if (v[1] <= 0 && gap + dz <= 0) {
+        dz = -gap;
+        this.landingSpeed = -v[1];
+        this.runningLanding = body.braking = runningLanding(body);
+        v[1] = 0;
+        this.airborne = false;
+        this.groundedTime = 0;
+      }
+    }
+    dz *= m;
     // Up and down, not into anything: a head hitting a ceiling stops rising,
     // and the body settles onto a bump rather than into it.
     const along = (p: Vec3, z: number): Vec3 => [p[0] + up[0] * z, p[1] + up[1] * z, p[2] + up[2] * z];
@@ -349,7 +383,7 @@ export class Physics {
       for (let k = 1; k <= 4; k++) if (clear(dz * (1 - 2 ** -k))) ok = dz * (1 - 2 ** -k); else break;
       const rest = dz - ok;
       dz = ok;
-      if (rest >= 0) this.vel = Math.min(this.vel, 0);
+      if (rest >= 0) v[1] = Math.min(v[1], 0);
       else {
         // Coming down onto something the floor doesn't count, as it holds
         // up too little of the footprint (a rock's lip, a post): the body's
@@ -374,16 +408,22 @@ export class Physics {
           }
         }
         if (!slid) {
-          this.vel = 0;
+          this.landingSpeed = Math.max(0, -v[1]);
+          this.runningLanding = body.braking = runningLanding(body);
+          v[1] = this.groundedTime = 0;
           this.airborne = false;
           this.perched = true;
         }
       }
     }
-    const out: Vec3 = [at[0] + up[0] * dz, at[1] + up[1] * dz, at[2] + up[2] * dz];
-    if (Math.hypot(out[0] - eye[0], out[1] - eye[1], out[2] - eye[2]) < h * 1e-6) return false;
-    c.setEye(out);
-    return true;
+    if (this.airborne) {
+      this.groundedTime = 0;
+      this.crouchOn = false;
+    }
+    this.clearance = Math.max(0, gap + dz / m);
+    const sprinting = wasGrounded && !this.airborne && sprint && !stance.sneaking && !body.braking && amount * speed > body.runSpeed;
+    this.endurance.step(body, dt, !this.airborne, sprinting);
+    return along(at, dz);
   }
 }
 
@@ -396,8 +436,3 @@ const FOOTPRINT: [number, number][] = [[0, 1], [0.5, 6], [1, 12]];
 const SUPPORT = 0.3;
 /** How far from flat (the sine of its tilt) what the body comes down on is to be slid off, not stood on: about 10°. */
 const SLIP = 0.17;
-/** How quickly walking speeds up and slows down, on the ground and in the air (1/s). */
-const GROUND_ACCEL = 10;
-const AIR_ACCEL = 1.5;
-/** How quickly the eye follows the floor (critically damped, rad/s): about 0.4 s to settle. */
-const SPRING = 10;

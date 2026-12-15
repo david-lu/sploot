@@ -303,6 +303,7 @@ export class Picture {
   private readonly sunCalc = new SunDirectionalLight();
   private readonly skyCalc = new SkyLightProbe();
   private ready = false;
+  readonly atmosphere: Promise<void>;
 
   exposure = 10;
   exposureSettings: ExposureSettings = { auto: true, compensation: 0, manual: 10, speed: 1.5 };
@@ -337,9 +338,6 @@ export class Picture {
     Ellipsoid.WGS84.getNorthUpEastFrame(origin, this.worldToECEF);
     this.ecefRotation.setFromMatrix4(this.worldToECEF);
 
-    const assets = `${base}takram`;
-    const textures = new PrecomputedTexturesLoader({ format: 'exr' }).setType(renderer).load(assets, () => { this.ready = true; });
-
     // (The world's frame cleared to nothing, alpha too: where there's no world, only what's see-through is in it.)
     renderer.setClearColor(0x000000, 0);
     // (4x MSAA on the world: its rebar, window grids and far towers are finer than a pixel, and shimmer without it.)
@@ -355,9 +353,13 @@ export class Picture {
 
     this.aerial = new AerialPerspectiveEffect(camera, { sky: true, sun: true, moon: true, correctGeometricError: false });
     paintTheSky(this.aerial);
-    for (const e of [this.aerial, this.sunCalc, this.skyCalc] as const) Object.assign(e, textures);
-    this.sunCalc.transmittanceTexture = textures.transmittanceTexture;
-    this.skyCalc.irradianceTexture = textures.irradianceTexture;
+    this.atmosphere = new Promise<void>((resolve, reject) => {
+      const loader = new PrecomputedTexturesLoader({ format: 'exr' }).setType(renderer);
+      const textures = loader.load(`${base}takram`, () => { this.ready = true; resolve(); }, undefined, reject);
+      for (const e of [this.aerial, this.sunCalc, this.skyCalc]) Object.assign(e, textures);
+      this.sunCalc.transmittanceTexture = textures.transmittanceTexture;
+      this.skyCalc.irradianceTexture = textures.irradianceTexture;
+    });
     for (const e of [this.aerial, this.sunCalc, this.skyCalc]) e.worldToECEFMatrix.copy(this.worldToECEF);
 
     const field = new CloudField(clouds);

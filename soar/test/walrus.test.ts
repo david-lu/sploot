@@ -48,7 +48,7 @@ describe('sky walrus', () => {
     expect(w.leftBehind(f, outside)).toBe(true);
   });
 
-  it('lets a distant recall finish if Nessa looks away during the swim', () => {
+  it('lets a distant recall finish if Fey looks away during the swim', () => {
     const f = new Flyer(world);
     call(f);
     f.pos[0] += 90;
@@ -214,19 +214,44 @@ describe('sky walrus', () => {
       expect(f.pos).toEqual(w.seat);
     });
 
-  it.each([['leap', {}], ['back', {back:true}], ['side', {left:true}], ['side', {right:true}]] as const)(
-    'pushes off into a %s dismount', (kind, c) => {
+  it.each([
+    ['leap', 0, 0], ['leap', 1, 0], ['back', -1, 0],
+    ['reach', 1, -1], ['reach', 1, 1], ['side', 0, -1], ['side', 0, 1],
+    ['twist', -1, -1], ['twist', -1, 1],
+  ] as const)(
+    'pushes off into a %s dismount for forward %i, right %i', (kind, moveForward, moveRight) => {
       const f = aboard();
-      f.step(keys({ ...c, jump: true }), DT);
-      expect(f.walrus!.departure?.kind).toBe(kind);
+      f.step(keys({ moveForward, moveRight, jump: true }), DT);
+      const jump = f.walrus!.departure!;
+      expect(jump.kind).toBe(kind);
+      if (moveRight) expect(jump.side).toBe(-moveRight);
       expect(f.mode).toBe('air');
       expect(f.vel[1]).toBeGreaterThan(5);
-      if ('left' in c) expect(f.vel[0]).toBeGreaterThan(4);
-      if ('right' in c) expect(f.vel[0]).toBeLessThan(-4);
-      if ('back' in c) expect(f.vel[2]).toBeLessThan(-4);
-      run(f, 0.8);
+      const forward = moveRight || moveForward ? moveForward : 1;
+      const scale = 5.5 / Math.hypot(forward, moveRight);
+      expect(f.vel[0] - f.walrus!.velocity[0]).toBeCloseTo(-moveRight * scale);
+      expect(f.vel[2] - f.walrus!.velocity[2]).toBeCloseTo(forward * scale);
+      run(f, 0.2, keys({ moveRight: -moveRight, back: true }));
+      expect(f.walrus!.departure).toBe(jump);
+      run(f, 0.6);
       expect(f.walrus!.departure).toBeUndefined();
     });
+
+  it('preserves the stick angle across the yaw seam while choosing the leading arm', () => {
+    const f = aboard();
+    f.walrus!.yaw = f.yaw = 3;
+    f.step(keys({ cameraYaw: 3, moveForward: 0.8, moveRight: -0.5, jump: true }), DT);
+    expect(f.walrus!.departure).toMatchObject({ kind: 'reach', side: 1 });
+    expect(Math.atan2(f.vel[0], f.vel[2])).toBeCloseTo(3 + Math.atan2(0.5, 0.8) - 2 * Math.PI);
+  });
+
+  it('stays mounted when jump is pressed while aiming the bow', () => {
+    const f = aboard();
+    f.step(keys({ jump: true, aimingBow: true }), DT);
+    expect(f.mode).toBe('mounted');
+    f.step(keys({ jump: true }), DT);
+    expect(f.mode).toBe('air');
+  });
 
   it('jumps toward the camera-relative input and chooses the pose on that side of the mount', () => {
     const f = aboard();
@@ -492,18 +517,95 @@ describe('sky walrus', () => {
 });
 
 describe('seated pose', () => {
-  const nessa = useCharacter();
+  const fey = useCharacter();
+
+  it('keeps the push on the moving back as the walrus starts coasting', () => {
+    const f = aboard(), view = new WalrusView();
+    run(f, 4.3, keys({ forward: true, shift: true }));
+    fey.update(f, 1 / 60);
+    f.step(keys({ jump: true }), DT);
+    run(f, 0.075);
+    fey.update(f, 1 / 60);
+    view.update(f);
+    const hips = view.worldToLocal(fey.root.getObjectByName('hips')!.getWorldPosition(new Vector3()));
+    expect(Math.abs(hips.z)).toBeLessThan(0.035);
+    expect(Math.abs(hips.y)).toBeLessThan(0.055);
+  });
+
+  it('lets her spring up when the walrus dives out from under her', () => {
+    const f = aboard(), w = f.walrus!;
+    w.seat[1] = 150;
+    run(f, 2, keys({ shift: true, sink: true }));
+    fey.update(f, 1 / 60);
+    f.step(keys({ jump: true, right: true }), DT);
+    const launch = w.seat[1];
+    run(f, 0.1);
+    fey.update(f, 1 / 60);
+    expect(w.seat[1]).toBeLessThan(launch - 3);
+    expect(fey.root.position.y).toBeGreaterThan(launch - 0.07);
+  });
+
+  it.each([-1, 1])('releases the leading hand first on a diagonal jump to side %i', moveRight => {
+    const f = aboard();
+    fey.update(f, 1 / 60);
+    f.step(keys({ moveRight, forward: true, jump: true }), DT);
+    run(f, 0.14);
+    fey.update(f, 1 / 60);
+    const palm = (side: string) => fey.root.getObjectByName('middle3' + side)!.getWorldPosition(new Vector3());
+    expect((palm('R').y - palm('L').y) * moveRight).toBeGreaterThan(0.24);
+  });
+
+  it.each([
+    ['landing', 0, 2, 0, 0, -6, 0],
+    ['glide', 0, 0.99, -4, 0, -4, 33],
+    ['swing', 4, 0.9, 0, -40, -3, 0],
+    ['pivot', 0, 0.93, 4, 0, -3, -50],
+  ] as const)('keeps both knees moving smoothly through a %s', (kind, x, y, z, vx, vy, vz) => {
+    const waiting = new Flyer(world);
+    call(waiting);
+    const f = kind === 'landing' ? waiting : flying(empty, [x, 300 + y, z], [vx, vy, vz]);
+    if (kind === 'landing') {
+      f.mode = 'air';
+      f.modeTime = 0.3;
+      f.pos = [x, 300 + y, z];
+      f.vel = [vx, vy, vz];
+    }
+    f.hip = fey.hipHeight;
+    const w = f.walrus = waiting.walrus!;
+    w.yaw = 0;
+    w.seat = [0, 300, 0];
+    w.previous = [...w.seat];
+    const knees = ['lowerLegL', 'lowerLegR'].map(name => fey.root.getObjectByName(name)!);
+    let previous: Vector3[] | undefined, largestStep = 0, spread = 0;
+    for (let i = 0; i < 80; i++) {
+      run(f, 1 / 60);
+      fey.update(f, 1 / 60);
+      if (!w.entry || w.entry.phase < 0.12) continue;
+      expect(w.entry.kind).toBe(kind);
+      // Measure in her turning frame so the pivot and the walrus's speed
+      // don't mask a knee flipping as the heel swings under the hip.
+      const current = knees.map(knee => fey.root.worldToLocal(knee.getWorldPosition(new Vector3())));
+      for (const [j, p] of current.entries()) {
+        if (previous) largestStep = Math.max(largestStep, p.distanceTo(previous[j]));
+        spread = Math.max(spread, Math.abs(p.x));
+      }
+      previous = current;
+    }
+    expect(previous).toBeDefined();
+    expect(largestStep).toBeLessThan(0.1);
+    if (kind === 'landing') expect(spread).toBeLessThan(0.33);
+  });
 
   it('keeps the full cape over both shoulders and clear of the moving back', () => {
-    const f = aboard(), view = new WalrusView(), cape = nessa.wings;
+    const f = aboard(), view = new WalrusView(), cape = fey.wings;
     const ray = new Raycaster();
-    const joint = (name: string) => nessa.root.getObjectByName(name)!.getWorldPosition(new Vector3());
+    const joint = (name: string) => fey.root.getObjectByName(name)!.getWorldPosition(new Vector3());
     const { uv, position } = cape.geometry.attributes;
     const centre = Array.from({ length: uv.count }, (_, i) => i).filter(i => uv.getX(i) === 0.5);
     for (const controls of [keys(), keys({ right: true, rise: true }), keys({ left: true, sink: true })]) {
       for (let i = 0; i < 20; i++) {
         run(f, 1 / 30, controls);
-        nessa.update(f, 1 / 30);
+        fey.update(f, 1 / 30);
       }
       view.update(f);
       view.updateMatrixWorld();
@@ -541,11 +643,11 @@ describe('seated pose', () => {
     for (let i = 0; i < 27; i++) {
       run(f, 1 / 30);
       view.update(f);
-      nessa.update(f, 1 / 30);
+      fey.update(f, 1 / 30);
       if (i < 9 || i % 4 !== 0) continue;
       view.updateMatrixWorld();
       for (const bone of ['lowerLegL', 'lowerLegR']) {
-        const knee = view.worldToLocal(nessa.root.getObjectByName(bone)!.getWorldPosition(new Vector3()));
+        const knee = view.worldToLocal(fey.root.getObjectByName(bone)!.getWorldPosition(new Vector3()));
         const ray = new Raycaster(view.localToWorld(new Vector3(knee.x, 1, knee.z)), new Vector3(0, -1, 0).applyQuaternion(view.quaternion));
         const hit = ray.intersectObject(view)[0];
         if (hit) expect(knee.y - (1 - hit.distance)).toBeGreaterThan(0.025);
@@ -558,12 +660,12 @@ describe('seated pose', () => {
     for (let i = 0; i < 45; i++) {
       run(f, 1 / 30, keys({ forward: true, right: i > 36, rise: true }));
       view.update(f);
-      nessa.update(f, 1 / 30);
+      fey.update(f, 1 / 30);
     }
     view.updateMatrixWorld();
-    const joint = (name: string) => view.worldToLocal(nessa.root.getObjectByName(name)!.getWorldPosition(new Vector3()));
+    const joint = (name: string) => view.worldToLocal(fey.root.getObjectByName(name)!.getWorldPosition(new Vector3()));
     expect(joint('hips').length()).toBeLessThan(0.01);
-    expect(nessa.state.suit).toBe(0);
+    expect(fey.state.suit).toBe(0);
     const gap = (name: string) => {
       const v = joint(name);
       const ray = new Raycaster(view.localToWorld(new Vector3(v.x, 1, v.z)), new Vector3(0, -1, 0).applyQuaternion(view.quaternion));

@@ -1,7 +1,7 @@
 /**
- * Nessa, animated. On foot and in a jump she moves as monet's Emma does: Kevin
- * Iglesias's hand-keyed idle, walk, run, jump, fall and landing, retargeted
- * onto her by monet's own code (../monet/src/retarget.ts, rig.ts). Flying,
+ * Fey uses the same animations on foot and in a jump as in Monet. Monet’s
+ * retarget.ts and rig.ts adapt Kevin Iglesias’s idle, walk, run, jump, fall
+ * and landing to her skeleton. Flying,
  * she's posed by hand each frame, spread in the suit, and the two are blended
  * by how open the suit is, so it sweeps open out of the jump and folds back
  * into the landing.
@@ -25,11 +25,13 @@
 
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { JumpPose, leapContact, smooth01, turnInBody } from '../../monet/src/runningJump';
+import { blendGaits, measureStride } from '../../monet/src/gait';
 import { Dynamics } from '../../monet/src/dynamics';
-import { loadGltf } from '../../monet/src/gltf';
-import { IGLESIAS_BONES, retargetClips, type ClipPick } from '../../monet/src/retarget';
-import { Pose, blendPoses, sampleClip, worldMatrices, type Clip, type Joint, type Quat } from '../../monet/src/rig';
-import { FLIGHT_CONTACT, EXECUTE_FOLD_TIME, FLYBY_RECOVERY, LANDING_TIME, AERIAL_ATTACKS, ATTACKS, SNEAK_SPEED, type AirPose, type Flyer, type GroundStep } from './flight';
+import { fetchGltf, loadGltf, parseGltf } from '../../monet/src/gltf';
+import { CMU_BONES, LEAP_CLIPS, IGLESIAS_BONES, IGLESIAS_CLIPS, AIR_CLIPS, UAL2_BONES, retargetClips } from '../../monet/src/retarget';
+import { Pose, blendPoses, poseMirror, sampleClip, worldMatrices, type Clip, type Joint, type Quat } from '../../monet/src/rig';
+import { FLIGHT_CONTACT, EXECUTE_FOLD_TIME, FLYBY_RECOVERY, LANDING_TIME, AERIAL_ATTACKS, ATTACKS, type AirPose, type Flyer, type GroundStep } from './flight';
 
 import { strikeClips, STRIKE_CONTACT, REBOUND_TOUCH } from './airKicks';
 import { getUpClips } from './getup';
@@ -37,34 +39,16 @@ import { climbKeys, wallKeys, CLIMB_TIME, climbReach, climbRelease } from './led
 import { supportArm, supportBaker, type SupportKey } from './support';
 import { BOARDING, DISMOUNT, JUMP_OFF_TIME, RIDE_PITCH, RIDE_TURN, SEATED } from './mounting';
 import { BowHand, bowTargets, type BowPose } from './bowPose';
-import { SNEAK_STRIDE, TOE_HEIGHT, sneakKeys } from './sneak';
-import { CMU_BONES, UAL2_BONES } from './clips';
+import { SneakPose, TOE_HEIGHT, sneakClips } from '../../monet/src/sneak';
+import { Hands, FINGERS } from '../../monet/src/hands';
 import { RAG_POINTS, Ragdoll, ragdollReady, warmRagdoll, type RagName, type RagPart } from './ragdoll';
 import { Shawl } from './shawl';
 import { charcoalMaterial, charcoalMesh } from './charcoal';
 import { HERO_HEIGHT as HEIGHT } from './figureSize';
 import type { Vec3 } from './world';
 
-/** The clips she uses, as monet's Character panel picks them by default. */
-const PICKS: ClipPick[] = [
-  { name: 'idle', from: 'Idle01', straighten: 0.7, thumbs: 0.4, wrists: 0.6, lineUpFeet: true },
-  { name: 'walk', from: 'Walk01', gait: true, arms: 0.45, torso: 0.45, wrists: 0.6 },
-  { name: 'run', from: 'Run01', gait: true, arms: 0.7, wrists: 0.6 },
-  { name: 'sprint', from: 'Sprint01', gait: true, wrists: 0.6 },
-  { name: 'jump', from: 'Jump01', once: true },
-  { name: 'fall', from: 'Fall01' },
-  { name: 'land', from: 'Land01', once: true },
-];
-
-/** The air loop's movement over a jump: how much of it (1: as the animator keyed it), and how fast it's played. */
-const AIR_LIFE = 1.7, AIR_PACE = 1.25;
 /** How long (s) she takes to go into the flight pose as the suit opens, and out of it. */
 const SUIT_OPENS = 0.6, SUIT_SHUTS = 0.3;
-/** Seconds in the CMU take. Start with the knee driving up and land as the lead foot sweeps back. */
-const LEAP_DRIVE = 0.09, LEAP_TOUCH = 0.6;
-/** Time to pass the weight from the landing stride to her run (s). */
-const LEAP_RECOVER = 0.16;
-
 /** The blend now, for the HUD: each part's weight (0-1), and what the flight pose is doing. */
 export interface AnimState {
   climb: number;
@@ -84,7 +68,7 @@ export class Character {
   /** The pace (m/s) her walk, run and sprint were keyed at, once loaded. */
   readonly pace = { walk: 1.7, run: 3.6, sprint: 6 };
   ready = false;
-  /** For looking at a clip on her (from the console: soar.nessa.preview = { clip: 'leapR', t: 0.5 }). */
+  /** For looking at a clip on her (from the console: soar.fey.preview = { clip: 'leapR', t: 0.5 }). */
   preview: { clip: string; t: number } | null = null;
 
   private bones = new Map<string, THREE.Bone>();
@@ -92,7 +76,7 @@ export class Character {
   private boneOf: (THREE.Bone | null)[] = [];
   private J: Joint[] = [];
   private index = new Map<string, number>();
-  private mirrorPairs: [number, number][] = [];
+  private mirrorPose!: (p: Pose) => void;
   private clips: Record<string, Clip | null> = {};
   private strikes!: ReturnType<typeof strikeClips>;
   private P!: Record<'idle' | 'walk' | 'run' | 'sprint' | 'ground' | 'jump' | 'fall' | 'air' | 'land' | 'fly' | 'out' | 'tmp' | 'key' | 'limp' | 'strike' | 'from', Pose>;
@@ -117,12 +101,8 @@ export class Character {
   private readonly v3 = new THREE.Vector3();
   private readonly s3 = new THREE.Vector3();
   private idleTime = 0;
-  private crouchBlend = 0;
-  private sneakBlend = 0;
-  private rightFootForward = false;
-  private airTime = 0;
-  private airT = 0;
-  private riseSpeed = 0;
+  private readonly sneak = new SneakPose();
+  private jump!: JumpPose;
   private landClock = Infinity;
   private comboCatch = { knee: 'R' as 'L' | 'R', t: 0, weight: 0 };
   private landDepth = 0;
@@ -151,29 +131,25 @@ export class Character {
   private recoil = { a: [0, 0, 0] as V3, v: [0, 0, 0] as V3, since: 99 };
   private flinchPoses: { from: Pose; key: Pose } | null = null;
   private wasFlying = false;
-  private airClock = 0;
-  private airLife = 0;
-  /** The air loop's first frame: its movement is measured from here. */
-  private airRef!: Pose;
   /** The suit's opening as she shows it: a clock (0-1) and its eased value. */
   private opening = 0;
   private opened = 0;
   private lastBank = 0;
   private bankRate = 0;
-  /** The running stride chosen at takeoff, its current weight and the time in the capture. */
-  private leapLead: 'L' | 'R' = 'R';
-  private leapAmount = 0;
-  private leapFast = 0;
-  private leap = 0;
-  private leapT = 0;
   private restWorld!: Float32Array;
   /** The flight pose's springs (each limb's aim, and the head's look). */
   private springs = new Map<string, { p: V3; v: V3 }>();
   /** Each hand's axes in its own frame: along the fingers, the line they curl about, out of the palm, and the thumb's curl. */
-  private handAxes = new Map<string, { curl: V3; normal: V3; thumb: V3 }>();
+  private hands!: Hands;
 
   async load(modelUrl: string, animationsUrl: string, leapUrl: string, airUrl: string, movesUrl?: string) {
-    const [gltf, target, source, leaps, airs] = await Promise.all([new GLTFLoader().loadAsync(modelUrl), loadGltf(modelUrl, { images: false }), loadGltf(animationsUrl), loadGltf(leapUrl), loadGltf(airUrl), ragdollReady]);
+    // Three draws Fey and Monet animates her. Both read the same GLB.
+    const modelData = fetchGltf(modelUrl);
+    const [gltf, target, source, leaps, airs] = await Promise.all([
+      modelData.then(data => new GLTFLoader().parseAsync(data, THREE.LoaderUtils.extractUrlBase(modelUrl))),
+      modelData.then(data => parseGltf(data, modelUrl, { images: false })),
+      loadGltf(animationsUrl), loadGltf(leapUrl), loadGltf(airUrl), ragdollReady,
+    ]);
     try { warmRagdoll(); } catch { /* (She'll crash without it, a frame slower the first time.) */ }
     charcoalMaterial(this.wings.material, 'shawl', true);
     const model = gltf.scene;
@@ -189,19 +165,15 @@ export class Character {
     // The clips, retargeted onto her skeleton as monet does (her arched back straightened by 40%, as monet's straightenBack).
     const J = (this.J = target.joints);
     J.forEach((j, i) => this.index.set(j.name, i));
-    this.mirrorPairs = J.flatMap(({ name }, i) => {
-      const other = this.index.get(name.replace(/L$/, 'R'));
-      return other === undefined || other === i ? [] : [[i * 4, other * 4] as [number, number]];
-    });
+    this.mirrorPose = poseMirror(J, this.index);
     this.boneOf = J.map((j) => this.bones.get(j.name) ?? null);
-    const clips = retargetClips(source, target, PICKS, IGLESIAS_BONES, 0.4);
-    if (!clips) throw new Error('soar: Emma or the animations are missing a bone');
+    const clips = retargetClips(source, target, IGLESIAS_CLIPS, IGLESIAS_BONES, 0.4);
+    if (!clips) throw new Error('soar: Fey or the animations are missing a bone');
     for (const c of clips) this.clips[c.name] = c;
     // An animator's air loop (Quaternius's Universal Animation Library, CC0): only its movement is used, laid over a running jump's stride.
-    const air = retargetClips(airs, target, [{ name: 'airIdle', from: 'Jump_Loop' }], UAL2_BONES, 0.4);
-    if (!air) throw new Error('soar: Emma or the air loop is missing a bone');
+    const air = retargetClips(airs, target, AIR_CLIPS, UAL2_BONES, 0.4);
+    if (!air) throw new Error('soar: Fey or the air loop is missing a bone');
     for (const c of air) this.clips[c.name] = c;
-    this.airRef = sampleClip(this.clips.airIdle!, 0, J, new Pose(J.length));
     // More of Kevin Iglesias's moves, if they're there (public/animations/moves.glb, baked from his Human Basic
     // Motions and Human Melee Animations packs): a landing roll,
     // her punches, spinning kick and flinch. The front kick is keyed on her own rig.
@@ -213,28 +185,15 @@ export class Character {
         if (moves) for (const c of moves) this.clips[c.name] = c;
       } catch { /* (none: she does without) */ }
     }
-    const mocap = retargetClips(leaps, target, ['leapL', 'leapR'].map((n) => ({ name: n, from: n, once: true })), CMU_BONES, 0.4);
-    if (!mocap) throw new Error('soar: Emma or the leap is missing a bone');
+    const mocap = retargetClips(leaps, target, LEAP_CLIPS, CMU_BONES, 0.4);
+    if (!mocap) throw new Error('soar: Fey or the leap is missing a bone');
     for (const c of mocap) this.clips[c.name] = c;
     const n = J.length;
     this.P = { idle: new Pose(n), walk: new Pose(n), run: new Pose(n), sprint: new Pose(n), ground: new Pose(n), jump: new Pose(n), fall: new Pose(n), air: new Pose(n), land: new Pose(n), fly: new Pose(n), out: new Pose(n), tmp: new Pose(n), key: new Pose(n), limp: new Pose(n), strike: new Pose(n), from: new Pose(n) };
     this.world = new Float32Array(n * 16);
 
-    // Each hand's axes (her joints rest unturned, so they're the same in the hand's frame as in hers).
-    for (const side of ['L', 'R']) {
-      const t = (n: string) => this.J[this.index.get(n + side)!].t as unknown as V3;
-      const along = norm(t('middle1'));
-      const a = sub3(t('index1'), t('pinky1'));
-      const across = norm(sub3(a, scale3(along, dot3(a, along))));
-      // (Curling bends a finger toward the palm: about the knuckle line, the way that turns it toward the palm's side, down at rest.)
-      let curl = across, normal = norm(cross3(along, across));
-      if (normal[1] > 0) normal = scale3(normal, -1);
-      if (dot3(cross3(curl, along), normal) < 0) curl = scale3(curl, -1);
-      const thumbDir = norm(t('thumb2'));
-      let thumb = norm(cross3(thumbDir, normal));
-      if (dot3(cross3(thumb, thumbDir), along) < 0) thumb = scale3(thumb, -1);
-      this.handAxes.set(side, { curl, normal, thumb });
-    }
+    this.hands = new Hands(J, this.index);
+    this.jump = new JumpPose(J, this.index, this.hands, this.clips.airIdle!);
 
     // Her size, from the mesh; scaled to 1.7 m, her hips at the root's origin.
     model.updateMatrixWorld(true);
@@ -260,7 +219,7 @@ export class Character {
     const palm = (s: string) => new THREE.Quaternion(...this.handTurn(s, norm([s === 'L' ? 0.18 : -0.18, -0.14, 1]), [0, -1, 0]));
     // Let her spread her fingers for support and tuck the thumbs in under the palms.
     const hands = this.P.tmp.rest(J);
-    for (const s of ['L', 'R']) this.fingers(hands, s, s === 'L' ? 1 : -1, { curl: 0.02, spread: 0.18, time: 0, flutter: 0, plant: true });
+    for (const s of ['L', 'R']) this.hands.fingers(hands, s, s === 'L' ? 1 : -1, { curl: 0.02, spread: 0.18, time: 0, flutter: 0, plant: true });
     const fingers = J.flatMap((j, i) => FINGERS.some(f => j.name.startsWith(f)) ? [{
       joint: i, path: 'rotation' as const, times: new Float32Array([0]), values: hands.r.slice(i * 4, i * 4 + 4), interp: 'LINEAR' as const,
     }] : []);
@@ -272,14 +231,12 @@ export class Character {
       this.clips['mount' + name] = bake('mount' + name, move.poses, move.duration, { inPlace: true, release: move.release });
     }
     for (const [name, keys] of Object.entries(DISMOUNT)) {
+      const oneHand = name === 'reach' || name === 'side' || name === 'twist';
       this.clips['jumpOff' + name] = bake('jumpOff' + name, keys, JUMP_OFF_TIME, {
-        inPlace: true, release: t => smooth01((t - 0.2) / 0.16),
+        inPlace: true, release: (t, side) => smooth01((t - (oneHand && side === 'L' ? 0.05 : 0.19)) / 0.14),
       });
     }
-    const toe = J[this.index.get('toeL')!].t.map(v => v * scale * 100);
-    const { crouch, sneak } = sneakKeys(toe);
-    this.clips.crouch = bake('crouch', crouch, 3.6, { loop: true });
-    this.clips.sneak = bake('sneak', sneak, SNEAK_STRIDE / SNEAK_SPEED, { loop: true });
+    Object.assign(this.clips, sneakClips(J, scale, bake));
     this.clips.runOut = bake('runOut', RUN_KEYS, LANDING_TIME.run, { inPlace: true });
     // Turn the palms down as the hands reach out for balance.
     const brace = { release: (t: number) => 1 - 0.65 * smooth01((t - 0.08) / 0.22) * (1 - smooth01((t - 0.4) / 0.32)) };
@@ -309,11 +266,11 @@ export class Character {
     }
 
     // What the clips are like: their strides, the jump's moments, where the landing touches down.
-    this.stride.walk = this.measureStride(this.clips.walk!) ?? 0.8;
-    this.stride.run = this.measureStride(this.clips.run!) ?? 1.5;
+    this.stride.walk = measureStride(this.clips.walk!, this.J, height) ?? 0.8;
+    this.stride.run = measureStride(this.clips.run!, this.J, height) ?? 1.5;
     this.pace.walk = (this.stride.walk * HEIGHT) / this.clips.walk!.duration;
     this.pace.run = (this.stride.run * HEIGHT) / this.clips.run!.duration;
-    this.stride.sprint = this.measureStride(this.clips.sprint!) ?? 2.2;
+    this.stride.sprint = measureStride(this.clips.sprint!, this.J, height) ?? 2.2;
     this.pace.sprint = (this.stride.sprint * HEIGHT) / this.clips.sprint!.duration;
     this.jumpMarks = this.measureJump(this.clips.jump!);
     const land = this.clips.land!;
@@ -368,15 +325,11 @@ export class Character {
     // --- On foot: the blend space by speed (stand → walk → run → sprint), one phase for all three gaits.
     const hs = Math.hypot(f.vel[0], f.vel[2]);
     const pc = this.pace, clamp = (x: number) => Math.min(Math.max(x, 0), 1);
-    if (inAir && this.airTime === 0) {
+    if (inAir && this.jump.airTime === 0) {
       // Pick the free knee once, before advancing the run underneath the leap.
-      this.leapLead = this.feet > 0 ? 'L' : 'R';
-      this.leapAmount = flying || f.execution || f.noclip ? 0 : smooth01((hs - pc.walk) / (pc.run - pc.walk));
-      this.leap = this.leapAmount;
-      this.leapFast = clamp((hs - pc.run) / (pc.sprint - pc.run));
-      this.leapT = LEAP_DRIVE;
+      this.jump.launch(hs, pc, this.feet > 0, !flying && !f.execution && !f.noclip);
     }
-    const landingStride = f.mode === 'ground' && !landed && !f.busy ? this.leap : 0;
+    const landingStride = f.mode === 'ground' && !landed && !f.busy ? this.jump.leap : 0;
     const runningOut = landed && f.landing === 'run';
     const firstStep = runningOut && this.lastMode !== 'ground';
     // Lead with the lower foot. Keep that choice through the fold.
@@ -392,7 +345,7 @@ export class Character {
     const opener = f.mode === 'ground' && f.attack?.index === 0 ? f.attack : null;
     // Keep running under the leap so the launch and first step share her momentum.
     const backingOff = f.sinceExecution < 0.3 && f.vel[0] * Math.sin(f.yaw) + f.vel[2] * Math.cos(f.yaw) < 0;
-    const gait = f.mode === 'ground' && !aiming && !backingOff ? 1 : inAir ? this.leapAmount * (1 - st.suit) : 0;
+    const gait = f.mode === 'ground' && !aiming && !backingOff ? 1 : inAir ? this.jump.leapAmount * (1 - st.suit) : 0;
     const at = f.renderPos ?? f.pos;
     // Collision can stop her short of the requested stride, especially
     // when she follows a hit into a target that is still on its feet.
@@ -406,19 +359,12 @@ export class Character {
     }
     if (firstStep) st.speed = target;
     else st.speed += (target - st.speed) * (1 - Math.exp(-dt * (opener ? 22 : 10)));
-    const w = Math.min(st.speed / pc.walk, 1);
-    const r = clamp((st.speed - pc.walk) / (pc.run - pc.walk));
-    const sp = clamp((st.speed - pc.run) / (pc.sprint - pc.run));
-    st.idle = 1 - w; st.walk = w * (1 - r); st.run = w * r * (1 - sp); st.sprint = w * r * sp;
+    const stride = blendGaits(st, pc, this.stride, HEIGHT);
     const run = st.run + st.sprint;
-    const stride = w > 1e-3 ? ((this.stride.walk * st.walk + this.stride.run * st.run + this.stride.sprint * st.sprint) / w) * HEIGHT : this.stride.walk * HEIGHT;
     // Match the step to travel even during the initial push and braking.
     const rate = (opener ? target : st.speed) / stride;
-    // Keep a brief extension into jumps and strikes even when the simulation
-    // must raise the collision shape immediately.
-    this.crouchBlend = Math.max(f.crouch, this.crouchBlend - dt / 0.12);
-    const low = smooth01(this.crouchBlend);
-    st.phase = (st.phase + THREE.MathUtils.lerp(rate, target / SNEAK_STRIDE, low) * dt) % 1;
+    const low = this.sneak.lower(f.crouch, dt);
+    st.phase = this.sneak.advance(st.phase, rate, target, dt);
     // Only line up the recovery step once the lunge has taken both legs.
     if (opener && aiming && aiming.elapsed >= aiming.plantAt) st.phase = aiming.lead === 'L' ? 0.96 : 0.46;
     // Match the planted foot before sampling the first grounded frame.
@@ -431,9 +377,8 @@ export class Character {
       // Match the recovery stride to the foot that pushed out of the roll.
       const phase = (this.runLead === 'R' ? 0.78 : 0.28) - (LANDING_TIME.roll - f.modeTime) * st.speed / stride;
       st.phase = phase - Math.floor(phase);
-    } else if (this.airTime > 0 && landingStride > 0.3) {
-      const contact = this.leapLead === 'R' ? 0.46 : 0.96;
-      st.phase = (contact + st.speed * f.modeTime / stride) % 1;
+    } else if (this.jump.airTime > 0 && landingStride > 0.3) {
+      st.phase = this.jump.landingPhase(st.speed, f.modeTime, stride);
     }
     this.idleTime += dt;
     sampleClip(C.idle!, this.idleTime, J, P.idle);
@@ -442,42 +387,14 @@ export class Character {
     sampleClip(C.sprint!, st.phase * C.sprint!.duration, J, P.sprint);
     blendPoses(P.ground, [[P.idle, st.idle], [P.walk, st.walk], [P.run, st.run], [P.sprint, st.sprint]]);
     if (low > 0 && C.crouch && C.sneak) {
-      // Settle on the foot that's already forward. Start the next stride
-      // from the same stance instead of crossing both legs on the spot.
-      // Give her hips time to rise into the stride even on a full stick push.
-      const moving = clamp((target - 0.04) / 0.31);
-      this.sneakBlend += THREE.MathUtils.clamp(moving - this.sneakBlend, -dt / 0.21, dt / 0.2);
-      const step = smooth01(this.sneakBlend);
-      if (step === 1) this.rightFootForward = st.phase > 0.25 && st.phase < 0.75;
-      if (!step && !opener) st.phase = this.rightFootForward ? 0.5 : 0;
-      sampleClip(C.crouch, this.idleTime, J, P.idle);
-      if (this.rightFootForward) this.mirrorPose(P.idle);
-      sampleClip(C.sneak, st.phase * C.sneak.duration, J, P.walk);
-      for (const s of ['L', 'R']) {
-        const sign = s === 'L' ? 1 : -1;
-        this.fingers(P.idle, s, sign, { curl: 0.43, spread: 0.06, time: 0, flutter: 0 });
-        this.fingers(P.walk, s, sign, { curl: 0.51, spread: 0.05, time: 0, flutter: 0 });
-      }
-      blendPoses(P.tmp, [[P.ground, 1 - low], [P.idle, low * (1 - step)], [P.walk, low * step]]);
-      P.ground.copy(P.tmp);
-    } else this.sneakBlend = clamp(st.speed / 0.7);
+      st.phase = this.sneak.blend(dt, target, st.phase, this.idleTime, J, P, C.crouch, C.sneak, this.hands, this.mirrorPose, !!opener);
+    } else this.sneak.stand(st.speed);
 
     // --- In the air, and landing.
-    if (inAir) {
-      if (this.airTime === 0) this.riseSpeed = 0;
-      this.airTime += dt;
-      this.riseSpeed = Math.max(this.riseSpeed, Math.min(f.vel[1], 8));
-    } else {
-      if (this.airTime > 0.15 && !landed && !f.climb && f.mode === 'ground') {
-        // Deeper the longer the fall (all of it after a 0.6 s hop), the hips
-        // dropping no more than 12% of her height, half as deep on the move.
-        const moving = Math.min(1, st.speed / this.pace.walk);
-        const kind = f.landing === 'soft' ? 1 : f.landing === 'run' ? 0.5 : 0;
-        const hard = Math.min(1, 0.35 + f.landDrop / 12);
-        this.landDepth = Math.min(this.airTime / 0.6, 1) * Math.min(1, 0.12 / Math.max(this.landDip, 1e-3)) * (1 - 0.4 * moving) * kind * hard * (1 - landingStride);
-        this.landClock = 0;
-      }
-      this.airTime = 0;
+    if (!inAir && this.jump.airTime > 0.15 && !landed && !f.climb && f.mode === 'ground') {
+      const kind = f.landing === 'soft' ? 1 : f.landing === 'run' ? 0.5 : 0;
+      this.landDepth = this.jump.landingDepth(this.landDip, st.speed, this.pace.walk, f.landDrop, kind, landingStride);
+      this.landClock = 0;
     }
     const land = C.land!;
     this.landClock += dt;
@@ -488,65 +405,24 @@ export class Character {
       blendPoses(P.tmp, [[P.ground, 1 - st.land], [P.land, st.land]]);
       P.ground.copy(P.tmp);
     }
-    const air = inAir && this.airTime > 0.06 ? 1 : 0;
-    let airW = landed ? 0 : (st.jump + st.fall) + (air - (st.jump + st.fall)) * (1 - Math.exp(-dt * 12));
-    if (inAir) airW = THREE.MathUtils.lerp(airW, smooth01(this.airTime / 0.18), this.leapAmount);
-    else if (landingStride) airW = THREE.MathUtils.lerp(airW, 1 - smooth01(f.modeTime / LEAP_RECOVER), landingStride);
-    // The jump by how fast she's rising or falling; the fall loop once she's been falling a while.
-    const J0 = this.jumpMarks;
-    if (J0 && inAir) {
-      const ref = Math.max(this.riseSpeed, 3);
-      const s = Math.max(-1, Math.min(f.vel[1] / ref, 1));
-      const want = s > 0 ? J0.top + (J0.rise - J0.top) * s : J0.top + (J0.touch - J0.top) * Math.min(-s * 1.4, 1);
-      this.airT = this.airTime <= dt ? want : this.airT + (want - this.airT) * (1 - Math.exp(-dt * 14));
-    }
-    const falling = inAir ? Math.min(1, Math.max(0, (-f.vel[1] - 6) / 6)) : 0;
-    st.fall = airW * falling;
+    const airW = this.jump.advance(dt, inAir, f.vel[1], f.modeTime, landingStride, landed, flying);
+    st.fall = airW * this.jump.falling;
     st.jump = airW - st.fall;
-    sampleClip(C.jump!, J0 ? this.airT : 0, J, P.jump, false);
-    // Ease the shoulders and elbows down after the apex so the shawl stays over both arms.
-    if (J0 && st.jump > 1e-3 && this.airT > J0.top) {
-      const lower = 0.58 * smooth01((this.airT - J0.top) / (J0.touch - J0.top));
-      const q = new THREE.Quaternion(), rest = new THREE.Quaternion();
-      for (const name of ['shoulderL', 'shoulderR', 'upperArmL', 'upperArmR']) {
-        const i = this.index.get(name)! * 4;
-        q.fromArray(P.jump.r, i).slerp(rest.fromArray(P.idle.r, i), lower).toArray(P.jump.r, i);
-      }
-    }
-    if (inAir) this.airClock += dt;
-    sampleClip(C.fall!, this.time, J, P.fall);
-    blendPoses(P.air, [[P.jump, 1 - falling], [P.fall, falling]]);
-    // Keep the stride under the opening suit. A long drop hands over to the fall loop.
-    if (inAir && !flying) this.leap = this.leapAmount * (1 - falling);
-    else if (!inAir && airW < 1e-3) this.leap = 0;
-    st.leap = this.leap * airW;
-    if (st.leap > 1e-3 && !(flying && this.opening === 1)) {
-      this.runningJump(f, dt, P.key);
-      blendPoses(P.tmp, [[P.air, 1 - this.leap], [P.key, this.leap]]);
-      P.air.copy(P.tmp);
-    }
-    // Alive up there, any jump: the movement of an animator's air loop (how each joint moves about where the loop
-    // starts: the arms riding and settling, the legs working, the trunk swaying) laid over the pose she's in, and
-    // played up a little so it reads. Only the movement: she doesn't leave her jump for the loop's own pose. It
-    // comes in as she leaves the ground, and a long fall's own clip takes over from it.
-    if (inAir) this.airLife = smooth01((this.airTime - 0.08) / 0.4) * (1 - falling)
-      * (1 - this.leap * (0.5 + 0.5 * smooth01((this.leapT - 0.4) / 0.18)));
-    if (this.airLife > 1e-3 && airW > 1e-3) {
-      sampleClip(C.airIdle!, this.airClock * AIR_PACE, J, P.tmp);
-      const k = P.air.r, l = P.tmp.r, r0 = this.airRef.r, much = AIR_LIFE * this.airLife;
-      for (let j = 0; j < J.length; j++) {
-        const o = j * 4;
-        const d = qmul(conj([r0[o], r0[o + 1], r0[o + 2], r0[o + 3]]), [l[o], l[o + 1], l[o + 2], l[o + 3]]);
-        // (Its turn, by `much`: the same axis, that share of the angle.)
-        const sgn = d[3] < 0 ? -1 : 1, sn = Math.hypot(d[0], d[1], d[2]);
-        if (sn < 1e-6) continue;
-        const half = Math.atan2(sn, d[3] * sgn) * much, f2 = (Math.sin(half) / sn) * sgn;
-        k.set(qnormal(qmul([k[o], k[o + 1], k[o + 2], k[o + 3]], [d[0] * f2, d[1] * f2, d[2] * f2, Math.cos(half)])), o);
-      }
-    }
+    st.leap = this.jump.leap * airW;
+    const clearance = f.mode === 'air' && !f.execution && !f.climb ? f.altitude - f.hip : Infinity;
+    this.jump.pose(P, C.jump!, this.jumpMarks, C, {
+      dt, time: this.time, rise: f.vel[1], speed: st.speed, clearance,
+      landed: f.mode === 'ground' ? f.modeTime : null, skipLeap: flying && this.opening === 1,
+    });
     blendPoses(P.out, [[P.ground, 1 - airW], [P.air, airW]]);
 
     // --- Flying: the suit pose, blended in as the suit opens.
+    // An in-flight link starts with the suit already open. Skip the takeoff
+    // animation on that first pose, even while the game clock is stopped.
+    if (this.lastMode === '' && flying && f.suit === 1) {
+      this.opening = this.lay = 1;
+      this.flyClock = 1;
+    }
     this.flyClock = flying ? this.flyClock + dt : 0;
     // Bring the feet under her before contact. Limit the rate on a surprise ledge.
     if (inAir) {
@@ -629,22 +505,15 @@ export class Character {
     const entry = mount?.entry;
     const off = f.mode === 'air' && !f.climb && !f.jumpKick ? f.walrus?.departure : undefined;
     this.seated = mount ? smooth01(f.modeTime / (entry?.flying ? 0.15 : mount.catching ? 0.096 : 0.19)) : 0;
-    if (off) {
-      sampleClip(C['jumpOff' + off.kind]!, f.modeTime, J, P.key, false);
-      if (off.side < 0) this.mirrorPose(P.key);
-      const release = smooth01((f.modeTime / JUMP_OFF_TIME - 0.56) / 0.44);
-      blendPoses(P.tmp, [[P.key, 1 - release], [P.out, release]]);
-      P.out.copy(P.tmp);
-    } else if (this.seated) {
-      sampleClip(C.seated!, (f.walrus?.beat ?? 0) / (2 * Math.PI), J, P.key);
-      if (mount) {
-        const bank = 0.72 * mount.steer, pitch = 0.66 * Math.abs(mount.trim);
-        sampleClip(C.rideTurn!, 0, J, P.from, false);
-        if (bank < 0) this.mirrorPose(P.from);
-        sampleClip(C.ridePitch!, (1 + mount.trim) / 2, J, P.idle, false);
-        blendPoses(P.tmp, [[P.key, 1 - Math.max(Math.abs(bank), pitch)], [P.from, Math.abs(bank)], [P.idle, pitch]]);
-        P.key.copy(P.tmp);
-      }
+    if (this.seated || off) {
+      // Start a push from the actual lean and bank of the ride.
+      const w = f.walrus!, bank = 0.72 * w.steer, pitch = 0.66 * Math.abs(w.trim);
+      sampleClip(C.seated!, w.beat / (2 * Math.PI), J, P.key);
+      sampleClip(C.rideTurn!, 0, J, P.from, false);
+      if (bank < 0) this.mirrorPose(P.from);
+      sampleClip(C.ridePitch!, (1 + w.trim) / 2, J, P.idle, false);
+      blendPoses(P.tmp, [[P.key, 1 - Math.max(Math.abs(bank), pitch)], [P.from, Math.abs(bank)], [P.idle, pitch]]);
+      P.key.copy(P.tmp);
       if (entry) {
         sampleClip(C['mount' + entry.kind]!, entry.phase * BOARDING[entry.kind].duration, J, P.from, false);
         if (entry.side < 0) this.mirrorPose(P.from);
@@ -652,8 +521,14 @@ export class Character {
         blendPoses(P.tmp, [[P.from, 1 - settle], [P.key, settle]]);
         P.key.copy(P.tmp);
       }
-      for (const s of ['L', 'R']) this.fingers(P.key, s, s === 'L' ? 1 : -1, { curl: 0.12, spread: 0.11, time: 0, flutter: 0, plant: true });
-      blendPoses(P.tmp, [[P.out, 1 - this.seated], [P.key, this.seated]]);
+      for (const s of ['L', 'R']) this.hands.fingers(P.key, s, s === 'L' ? 1 : -1, { curl: 0.12, spread: 0.11, time: 0, flutter: 0, plant: true });
+      if (off) {
+        const phase = f.modeTime / JUMP_OFF_TIME;
+        const press = smooth01(phase / 0.12), release = smooth01((phase - 0.62) / 0.38);
+        sampleClip(C['jumpOff' + off.kind]!, f.modeTime, J, P.from, false);
+        if (off.side < 0) this.mirrorPose(P.from);
+        blendPoses(P.tmp, [[P.key, 1 - press], [P.from, press - release], [P.out, release]]);
+      } else blendPoses(P.tmp, [[P.out, 1 - this.seated], [P.key, this.seated]]);
       P.out.copy(P.tmp);
       st.suit = this.opened *= 1 - this.seated;
     }
@@ -711,7 +586,7 @@ export class Character {
       this.lay += ((flying ? sw : 0) - this.lay) * (1 - Math.exp(-(flying ? 14 : 6) * dt));
       // Start tipping as the arms spread. The root already trails its target,
       // so a second lag here would bring the chest upright midway through a leap.
-      if (flying && !f.recover) this.lay = THREE.MathUtils.lerp(this.lay, smooth01(this.opening), this.leap);
+      if (flying && !f.recover) this.lay = THREE.MathUtils.lerp(this.lay, smooth01(this.opening), this.jump.leap);
     }
     const upright = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), f.yaw)
       .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), this.lean * (1 - plantWeight) * (1 - low)));
@@ -826,8 +701,7 @@ export class Character {
       y = THREE.MathUtils.lerp(y, at[1] - f.hip + TOE_HEIGHT - toe, low);
     } else if (st.leap > 1e-3 && !f.execution && !f.jumpKick && !flying) {
       // Follow the sole through compression, then let the run lift her off it.
-      const contact = landingStride ? landingStride * (1 - smooth01((f.modeTime - 0.06) / 0.07))
-        : st.leap * smooth01((this.leapT - 0.49) / (LEAP_TOUCH - 0.49));
+      const contact = leapContact(this.jump.leapT, st.leap, landingStride, f.modeTime);
       if (contact) y = THREE.MathUtils.lerp(y, at[1] - f.hip - this.lowest(this.root.quaternion), contact);
     }
     if (mount) {
@@ -842,8 +716,17 @@ export class Character {
       // Keep the palms down for the push, then catch up with the ballistic
       // path. Another Space press is free to deploy the suit immediately.
       const t = f.modeTime, plant = 1 - smooth01((t - 0.075) / 0.24);
-      this.root.position.y = THREE.MathUtils.lerp(y, at[1] + f.walrus!.heave + 4.9 * t * t, plant);
-      this.root.position.addScaledVector(this.v3.fromArray(off.push), -t * plant);
+      const w = f.walrus!;
+      // Turn the hips once the trailing leg is clear. Release the bank
+      // sooner than the heading so she can level out above the flippers.
+      const face = 1 - smooth01((t - 0.14) / (off.kind === 'twist' ? 0.39 : 0.31));
+      const seat = new THREE.Quaternion().setFromEuler(new THREE.Euler(w.nod * plant, w.yaw, w.bank * plant, 'YXZ'));
+      this.root.quaternion.slerp(seat, face);
+      // Push from the rendered back as it slows. A dive can take the
+      // walrus below the launch point before her palms have released.
+      const anchor = this.v3.fromArray(w.previous).lerp(this.s3.fromArray(w.seat), f.renderAlpha);
+      anchor.y = Math.max(off.height, anchor.y) + w.heave + 4.9 * t * t;
+      this.root.position.addScaledVector(anchor.sub(this.root.position).clampLength(0, 1.4), plant);
     }
     // Bank the pose about the planted foot. Ease across triangle edges
     // and level out again when she jumps away from the moving surface.
@@ -920,7 +803,7 @@ export class Character {
       turn('lowerArm' + side, fore, arm);
       turn('hand' + side, hand, fore);
       const curl = left ? 1.15 : 1.08 - 0.78 * follow;
-      this.fingers(key, side, left ? 1 : -1, { curl, spread: 0.02, time: 0, flutter: 0 });
+      this.hands.fingers(key, side, left ? 1 : -1, { curl, spread: 0.02, time: 0, flutter: 0 });
       const sign = left ? 1 : -1;
       key.r.set(euler(0.14, sign * 0.2, sign * 0.11), 4 * index('thumb1' + side));
       for (const name of ['thumb2', 'thumb3']) key.r.set(euler(0.3, sign * 0.61, sign * 0.24), 4 * index(name + side));
@@ -961,56 +844,6 @@ export class Character {
       set('lowerLeg', euler(1.48 + 0.65 * lead + 0.11 * Math.sin(2.25 * time - 1.7), 0, 0));
       set('foot', euler(0.34 - 0.22 * lead + 0.08 * Math.sin(2.25 * time - 2.1), 0, 0));
       set('toe', euler(0.06, 0, 0));
-    }
-  }
-
-  /** Carry the captured stride through the arc, then catch the weight on the leading leg. */
-  private runningJump(f: Flyer, dt: number, pose: Pose) {
-    const fast = this.leapFast, lead = this.leapLead;
-    // Let the initial knee drive slow into the split. Only reach for a surface
-    // on the way down. Crossing an edge mustn't rewind the take or skip a pose.
-    const hang = 0.42 + 0.05 * fast;
-    const stride = THREE.MathUtils.lerp(LEAP_DRIVE, hang, 1 - Math.exp(-2 * this.airTime));
-    const near = f.mode === 'air' && f.vel[1] < 0 && !f.execution && !f.climb
-      ? THREE.MathUtils.clamp(1 - (f.altitude - f.hip) / 1.2, 0, 1) : 0;
-    const reach = smooth01(-f.vel[1] / 2) * near * near * (1.5 - 0.5 * near);
-    const target = f.mode === 'ground' ? LEAP_TOUCH + f.modeTime : THREE.MathUtils.lerp(stride, LEAP_TOUCH, reach);
-    this.leapT += THREE.MathUtils.clamp(target - this.leapT, 0, 1.5 * dt);
-    const t = this.leapT;
-    sampleClip(this.clips[`leap${lead}`]!, t, this.J, pose, false);
-
-    // Keep the heel tucked under the driving knee before the shin swings
-    // out. The shoulders carry on forward as the foot comes back under her.
-    const lift = smooth01((t - 0.1) / 0.13) * (1 - smooth01((t - 0.24) / 0.21));
-    const planted = Math.max(0, t - LEAP_TOUCH);
-    const bend = 0.31 * (1 - Math.max(0, 1 - planted / 0.085) ** 2);
-    // The captured foot moves back at about 2.5 m/s. Sweep it farther
-    // under the hip at game speed, counter-rotating the ankle to stay flat.
-    const sweep = Math.min(0.44, Math.max(0, this.state.speed - 2.5) * planted / 0.72);
-    const pitch = (name: string, angle: number) => this.turnInBody(pose, name, euler(angle, 0, 0));
-    pitch('upperLeg' + lead, -0.36 * lift - bend + sweep);
-    pitch('lowerLeg' + lead, 0.7 * lift + 2 * bend);
-    const point = smooth01((t - 0.13) / 0.18) * (1 - smooth01((t - 0.39) / 0.15));
-    pitch('foot' + lead, 0.14 * lift + 0.52 * point - bend - sweep);
-    pitch('lowerLeg' + (lead === 'L' ? 'R' : 'L'), 0.41 * point);
-    const lean = 0.12 + 0.21 * fast + 0.4 * smooth01((t - 0.3) / 0.31);
-    pitch('spine', lean * 0.55);
-    pitch('chest', lean * 0.45);
-    pitch('neck', -0.6 * lean);
-    // The capture has no fingers. Relax the running fists as the arms open for balance.
-    const open = smooth01((t - 0.14) / 0.25);
-    for (const s of ['L', 'R']) this.fingers(pose, s, s === 'L' ? 1 : -1,
-      { curl: 0.55 - 0.39 * open, spread: 0.09 * open, flutter: 0, time: 0 });
-  }
-
-  /** Reflect the pose across the sagittal plane, including the hip turn and the striking limb. */
-  private mirrorPose(p: Pose) {
-    const r = p.r;
-    const hips = this.index.get('hips')!;
-    p.t[hips * 3] = 2 * this.J[hips].t[0] - p.t[hips * 3];
-    for (let i = 0; i < r.length; i += 4) { r[i + 1] *= -1; r[i + 2] *= -1; }
-    for (const [l, r0] of this.mirrorPairs) for (let k = 0; k < 4; k++) {
-      const v = r[l + k]; r[l + k] = r[r0 + k]; r[r0 + k] = v;
     }
   }
 
@@ -1277,7 +1110,7 @@ export class Character {
     const hand = { curl: 0.42 + grip * (tight ? 0.99 : 0.85), spread: 0.04 * (1 - grip), time: 0, flutter: 0 };
     for (const side of ['L', 'R']) {
       const sign = side === 'L' ? 1 : -1;
-      this.fingers(p, side, sign, hand);
+      this.hands.fingers(p, side, sign, hand);
       // Bring the base of the thumb up to the fingers as the fist tightens.
       const base = tight ? euler(0.27 * grip, sign * 0.2 * grip, sign * 0.11 * grip)
         : euler(0, sign * 0.28 * grip, -sign * 0.31 * grip);
@@ -1512,7 +1345,7 @@ export class Character {
       sampleClip(this.clips.brace!, t, this.J, tmp, false);
       blendPoses(land, [[key, 1 - load], [tmp, load]]);
       const relax = smooth(0.15, 0.32);
-      for (const s of ['L', 'R']) this.fingers(land, s, s === 'L' ? 1 : -1,
+      for (const s of ['L', 'R']) this.hands.fingers(land, s, s === 'L' ? 1 : -1,
         { curl: 0.1 + 0.32 * relax, spread: 0.14 - 0.1 * relax, flutter: 0, time: 0 });
       if (this.runLead === 'R') this.mirrorPose(land);
     } else if (kind === 'fourpoint') {
@@ -1523,7 +1356,7 @@ export class Character {
       sampleClip(clip, clip.duration * step, this.J, this.P.land, false);
       // Open hands for balance, closing into the running swing as the heel lifts.
       const curl = 0.15 + 0.6 * smooth01(step);
-      for (const s of ['L', 'R']) this.fingers(this.P.land, s, s === 'L' ? 1 : -1,
+      for (const s of ['L', 'R']) this.hands.fingers(this.P.land, s, s === 'L' ? 1 : -1,
         { curl, spread: 0.08 * (1 - step), flutter: 0, time: 0 });
       if (this.runLead === 'R') this.mirrorPose(this.P.land);
     } else keyed(THREEPOINT_KEYS);
@@ -1630,16 +1463,8 @@ export class Character {
     }
   }
 
-  /** Apply a rotation in the character’s frame through the joint’s parent transforms. */
   private turnInBody(out: Pose, name: string, q: Quat) {
-    const j = this.index.get(name);
-    if (j === undefined) return;
-    let fp: Quat = [0, 0, 0, 1];
-    const chain: number[] = [];
-    for (let p = this.J[j].parent; p >= 0; p = this.J[p].parent) chain.unshift(p);
-    for (const p of chain) fp = qmul(fp, [out.r[p * 4], out.r[p * 4 + 1], out.r[p * 4 + 2], out.r[p * 4 + 3]]);
-    const local: Quat = [out.r[j * 4], out.r[j * 4 + 1], out.r[j * 4 + 2], out.r[j * 4 + 3]];
-    out.r.set(qnormal(qmul(qmul(qmul(conj(fp), q), fp), local)), j * 4);
+    turnInBody(out, this.J, this.index, name, q);
   }
 
   private climbHands(start: number, reach: number, t: number) {
@@ -1647,7 +1472,7 @@ export class Character {
     for (const s of ['L', 'R'] as const) {
       const side = s === 'L' ? 1 : -1;
       const release = climbRelease(t, s);
-      this.fingers(clip, s, side, { curl: 0.02 + 0.35 * release, spread: 0.16 - 0.12 * release,
+      this.hands.fingers(clip, s, side, { curl: 0.02 + 0.35 * release, spread: 0.16 - 0.12 * release,
         plant: true, time: 0, flutter: 0 });
       if (reach >= 1) continue;
 
@@ -1683,7 +1508,7 @@ export class Character {
     const palm = norm(sub3(down, scale3(along, dot3(along, down))));
     const basis = (x: V3, y: V3) => new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3(...x), new THREE.Vector3(...y), new THREE.Vector3(...cross3(x, y))));
     const rest = norm(this.J[this.index.get('middle1' + side)!].t as unknown as V3);
-    const q = basis(along, palm).multiply(basis(rest, this.handAxes.get(side)!.normal).invert());
+    const q = basis(along, palm).multiply(basis(rest, this.hands.axes.get(side)!.normal).invert());
     return [q.x, q.y, q.z, q.w];
   }
 
@@ -1707,7 +1532,7 @@ export class Character {
       const side = name.endsWith('L') ? 'L' : 'R';
       const plant = name.startsWith('hand') && k.plant?.includes(side);
       const world = plant ? this.handTurn(side, norm(dir), [0, -1, 0]) : fromTo(norm(this.J[c].t as unknown as V3), norm(dir));
-      if (plant) this.fingers(out, side, side === 'L' ? 1 : -1, { curl: 0, spread: 0.24, time: 0, flutter: 0, plant: true });
+      if (plant) this.hands.fingers(out, side, side === 'L' ? 1 : -1, { curl: 0, spread: 0.24, time: 0, flutter: 0, plant: true });
       out.r.set(qnormal(qmul(conj(frameOf(this.J[j].parent)), world)), j * 4);
       frames.set(j, world);
     }
@@ -1952,7 +1777,7 @@ export class Character {
       aim('upperArm' + s, 'lowerArm' + s, tucked(upper, [side * 0.22, -1, -0.12]), 70);
       aim('lowerArm' + s, 'hand' + s, tucked(fore, [side * 0.14, -1, -0.08]), 50);
       aimHand(s, tucked(hand, [side * 0.1, -1, 0]), roll * (1 - tuck));
-      this.fingers(p, s, side, {
+      this.hands.fingers(p, s, side, {
         // Flat and together diving; a soft curl gliding; spread to catch the air flaring; the inside hand of a turn cupped.
         curl: Math.max(0, 0.05 + 0.1 * flare - 0.05 * dive + 0.15 * inside + 0.35 * tuck + drift(side * 10) * 0.03 + 0.5 * gather),
         spread: Math.max(0, 0.03 + 0.12 * flare - 0.03 * dive - 0.03 * tuck + drift(side * 11) * 0.02 + 0.3 * fling + 0.45 * brake),
@@ -1977,32 +1802,6 @@ export class Character {
       aim('lowerLeg' + s, 'foot' + s, shin, 16);
       aim('foot' + s, 'toe' + s, foot, 12);
     }
-  }
-
-  /** Her fingers in flight: each finger curled (about its hand's knuckle line) and spread (about the palm), fluttering a little. */
-  private fingers(p: Pose, s: string, side: 1 | -1, h: { curl: number; spread: number; flutter: number; time: number; plant?: boolean }) {
-    const axes = this.handAxes.get(s);
-    if (!axes) return;
-    FINGERS.forEach((f, fi) => {
-      for (let k = 1; k <= 3; k++) {
-        const j = this.index.get(`${f}${k}${s}`);
-        if (j === undefined) continue;
-        const flutter = h.flutter * 0.03 * Math.sin(h.time * (6.3 + fi * 0.9) + k + fi * 1.7);
-        let q: Quat;
-        if (f === 'thumb') {
-          // The thumb along the hand's side, curling in across the palm.
-          // (Laid along the side of the hand, not sticking out.)
-          const curl = h.plant ? [0.79, 0.32, 0][k - 1] : (0.3 + h.curl * 0.5) * (k === 1 ? 0.7 : 0.6);
-          q = axisAngle(axes.thumb, curl + flutter * 0.5);
-        } else {
-          // Curled more at the middle joint, a little less at the tip; fanned out from the middle finger at the knuckle.
-          const curl = (h.curl + flutter) * (k === 1 ? 0.8 : k === 2 ? 1.2 : 0.9);
-          q = axisAngle(axes.curl, curl);
-          if (k === 1) q = qmul(axisAngle(axes.normal, h.spread * FAN[f] * side), q);
-        }
-        p.r.set(q, j * 4);
-      }
-    });
   }
 
   // --- Measuring the clips (model units, figure heights).
@@ -2042,29 +1841,6 @@ export class Character {
     return k > 0 ? (k - 1) / 30 : 0;
   }
 
-  /** How far a gait clip goes in one cycle, figure heights: how fast a planted foot slides back, times the cycle. */
-  private measureStride(clip: Clip): number | null {
-    const N = 96, d = clip.duration, pose = new Pose(this.J.length), m = new Float32Array(this.world.length);
-    const feet = ['footL', 'footR'].map((n) => this.index.get(n)!);
-    const track = feet.map(() => [] as [number, number][]);
-    for (let i = 0; i < N; i++) {
-      worldMatrices(this.J, sampleClip(clip, (i / N) * d, this.J, pose), m);
-      feet.forEach((j, k) => track[k].push([m[j * 16 + 13], m[j * 16 + 14]]));
-    }
-    let sum = 0, count = 0;
-    const near = 0.012 * this.unit.height;
-    for (const t of track) {
-      const low = Math.min(...t.map(([y]) => y));
-      for (let i = 0; i < N; i++) {
-        const a = t[i], b = t[(i + 1) % N];
-        if (a[0] > low + near || b[0] > low + near) continue;
-        sum += Math.abs(b[1] - a[1]);
-        count++;
-      }
-    }
-    return count < 3 || !sum ? null : ((sum / count) * N) / this.unit.height;
-  }
-
   private updateWings(f: Flyer, dt: number) {
     const open = f.mode === 'crashed' ? 0 : this.opened;
     const roll = this.state.roll * (1 - smooth01((f.modeTime - 0.3) / 0.23));
@@ -2085,7 +1861,7 @@ const BONE_PARTS: Record<string, RagPart> = {
 };
 /** Distance from the ankle to the sole while standing (m). */
 const SOLE = 0.07;
-/** Joint clearances (m), with Nessa's bent knees, flat palms and angled feet measured separately. */
+/** Joint clearances (m), with Fey's bent knees, flat palms and angled feet measured separately. */
 type Rest = [joint: string, radius: number, planted?: number];
 const RESTS: Rest[] = [
   ...['L', 'R'].flatMap((s): Rest[] => [
@@ -2101,7 +1877,6 @@ const UPPER = new Map<string, 'trunk' | 'arm'>([
   ...['spine', 'chest', 'neck', 'head'].map((n) => [n, 'trunk'] as [string, 'trunk']),
   ...['shoulder', 'upperArm', 'lowerArm', 'hand'].flatMap((n) => ['L', 'R'].map((s) => [n + s, 'arm'] as [string, 'arm'])),
 ]);
-const smooth01 = (k: number) => { const x = Math.min(1, Math.max(0, k)); return x * x * (3 - 2 * x); };
 /** Start moving immediately and ease out of the sprawl over the first 30% of the rise. */
 function getUpReach(phase: number) {
   const u = Math.min(1, phase / 0.3);
@@ -2109,9 +1884,6 @@ function getUpReach(phase: number) {
 }
 // --- Quaternions ([x, y, z, w]).
 type V3 = [number, number, number];
-const FINGERS = ['thumb', 'index', 'middle', 'ring', 'pinky'] as const;
-/** How far each finger fans out from the middle one as the hand spreads. */
-const FAN: Record<string, number> = { thumb: 0, index: 1, middle: 0.15, ring: -0.6, pinky: -1.2 };
 const sub3 = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const scale3 = (a: V3, k: number): V3 => [a[0] * k, a[1] * k, a[2] * k];
 const dot3 = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];

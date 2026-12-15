@@ -1,4 +1,4 @@
-/** The world drawn as blocks, ground and wisps winding around each updraft. */
+/** Ground, platform markers and wisps winding around each updraft. City draws the buildings. */
 
 import * as THREE from 'three';
 import { CLOUD_VISIBILITY_GLSL } from './cloudDepth';
@@ -44,8 +44,6 @@ export class WorldView {
       tube?.layers.set(layer);
     }
   }
-  /** The world's blocks as plain boxes (hidden once the buildings are drawn in their place: city.ts). */
-  blocks!: THREE.InstancedMesh;
   private beacons?: THREE.InstancedMesh;
   private beaconOf: number[] = [];
   private landedShown = 0;
@@ -54,7 +52,7 @@ export class WorldView {
     // (With a bottom there's no ground and no floor: the sky goes on all the way down, under the puffs of the sea
     // of cloud, takram.ts and cloudvol.ts.)
     if (world.bottom === undefined) this.addGround();
-    this.addBlocks();
+    this.addPlatformMarks();
     this.addUpdrafts();
   }
 
@@ -75,28 +73,6 @@ export class WorldView {
     ground.material.onBeforeCompile = surfaceShadows;
     ground.rotation.x = -Math.PI / 2;
     this.group.add(ground);
-  }
-
-  private addBlocks() {
-    const blocks = this.world.blocks;
-    const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial(), blocks.length);
-    mesh.material.onBeforeCompile = surfaceShadows;
-    this.blocks = mesh;
-    // (The buildings: the only things that cast the sun's shadows.)
-    mesh.castShadow = mesh.receiveShadow = true;
-    const rnd = random(3);
-    const m = new THREE.Matrix4(), col = new THREE.Color();
-    blocks.forEach((b, i) => {
-      const sx = b.max[0] - b.min[0], sy = b.max[1] - b.min[1], sz = b.max[2] - b.min[2];
-      m.makeScale(sx, sy, sz).setPosition((b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2);
-      mesh.setMatrixAt(i, m);
-      if (b.kind === 'tower') col.set(0x5a6070);
-      else if (b.kind === 'platform') col.set(0x3d8f9a);
-      else col.setHSL(0.07 + rnd() * 0.04, 0.18 + rnd() * 0.12, 0.42 + rnd() * 0.14);
-      mesh.setColorAt(i, col);
-    });
-    this.group.add(mesh);
-    this.addPlatformMarks();
   }
 
   /** Each sky platform: a yellow border on top, and a beacon over it (green once you've landed there). */

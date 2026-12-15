@@ -13,11 +13,12 @@
 import { SplootViewer, cross, lookAt, normalize, type CastShadow, type CastShadowBlend, type LoadOptions, type SplatData, type ViewerOptions, type Vec3 } from 'sploot';
 import { buildCollision, defaultCollision, splatSize, type CollisionGrid, type CollisionSettings } from './collision';
 import { Physics } from './physics';
+import { DEFAULT_PACE, HERO_HEIGHT } from './locomotion';
 import { Character } from './character';
 import { hikerClips } from './humanoid';
-import { ANIMATION_SETS, retargetClips, type ClipPick } from './retarget';
+import { ANIMATION_SETS, FEY_MOVES, retargetClips, type ClipPick } from './retarget';
 import type { Clip, SkinnedModel } from './rig';
-import { dropPieces, loadGltf } from './gltf';
+import { loadGltf } from './gltf';
 import { VoxelOverlay } from './voxels';
 import { ColourVolume, PictureSides } from './sidelight';
 import { SHADOW_MAP_SIZE } from './skinned';
@@ -219,9 +220,6 @@ export class MonetViewer extends SplootViewer {
     super({ sort: 'gpu', ...opts });
     this.viewMode = opts.view ?? 'third';
     this.physics = new Physics(this.controls);
-    // A walk the legs can keep up with (sploot's was nearer a jog), and a run.
-    this.physics.walkSpeed = 1.2;
-    this.physics.runFactor = 2.6;
     this.controls.collide = (from, to) => this.physics.resolve(from, to);
     this.overlay = new VoxelOverlay(this.renderer.gl);
     this.character.layer.visible = false;
@@ -369,18 +367,22 @@ export class MonetViewer extends SplootViewer {
   }
 
   protected step(dt: number, now: number) {
+    const before = this.physics.crouch;
     this.physics.step(dt);
+    if (this.physics.crouch !== before) this.dirty = true;
     const c = this.controls, up = normalize(c.up), h = this.eyeHeight;
     const eye = c.eye();
     const { forward } = c.levelAxes();
-    const run = this.physics.walkSpeed * h;
+    const { motion, metre, clearance, groundedTime, landingSpeed, runningLanding } = this.physics;
     const t0 = performance.now();
     const moved = this.character.update(dt, {
       feet: [eye[0] - up[0] * h, eye[1] - up[1] * h, eye[2] - up[2] * h],
       up,
       height: h / this.character.eye,
-      walkSpeed: run,
-      runSpeed: run * this.physics.runFactor,
+      walkSpeed: motion.walkSpeed * metre,
+      runSpeed: motion.runSpeed * metre,
+      sprintSpeed: motion.sprintSpeed * metre,
+      motion: c.driven ? motion : undefined, crouch: this.physics.crouch, clearance, groundedTime, landingSpeed, runningLanding,
       inAir: this.physics.inAir,
     }, forward);
     const t1 = performance.now();
@@ -391,7 +393,7 @@ export class MonetViewer extends SplootViewer {
     // Whatever's between the camera and the character fades: in the cone
     // from the camera to a circle round its middle, the whole figure wide,
     // up to a little short of it (what it stands on and next to stays).
-    const H = h / this.character.eye, m = h - H / 2;
+    const H = h / this.character.eye - this.physics.crouchDrop, m = h - H / 2;
     const mid: Vec3 = [eye[0] - up[0] * m, eye[1] - up[1] * m, eye[2] - up[2] * m];
     const shown = this.character.layer.visible;
     this.seeThrough = shown ? { to: mid, radius: H * 0.6, stop: H * 0.55, opacity: this.seeThroughOpacity } : null;
@@ -519,7 +521,13 @@ export class MonetViewer extends SplootViewer {
   }
 
   protected viewMatrix(): Float32Array {
-    return (this.lastView = this.viewMode === 'third' ? this.thirdPerson() : this.controls.view());
+    if (this.viewMode === 'third') return (this.lastView = this.thirdPerson());
+    const view = this.controls.view(), drop = this.physics.crouchDrop;
+    if (drop) {
+      const [x, y, z] = normalize(this.controls.up);
+      for (let i = 0; i < 3; i++) view[12 + i] += drop * (view[i] * x + view[4 + i] * y + view[8 + i] * z);
+    }
+    return (this.lastView = view);
   }
 
   /** The third-person view: from the boom behind the eyes, looking the way the controls look. */
@@ -528,7 +536,7 @@ export class MonetViewer extends SplootViewer {
     const up = normalize(c.up), h = this.eyeHeight;
     const eye = c.eye();
     const fwd: Vec3 = [-v[2], -v[6], -v[10]];
-    const lift = this.boomRise * h;
+    const lift = this.boomRise * h - this.physics.crouchDrop;
     const now = performance.now(), dt = Math.min((now - this.boomAt) / 1000, 0.1);
     this.boomAt = now;
     // What the camera turns round: over her eyes, following her on a spring
@@ -798,54 +806,41 @@ export class MonetViewer extends SplootViewer {
     this.ensureCollision();
   }
 
-  /**
-   * Swap the character for a rigged glTF model (.glb or .gltf): its clips
-   * are found by name (idle, walk, run, jump), and it's sized to the body.
-   * One with no clips, rigged to monet's skeleton (its joint names),
-   * gets hand-keyed ones, retargeted onto it (see retarget.ts): an idle,
-   * walk, run and jump picked from MOVES (`setMove`): Kevin Iglesias's
-   * (where they've been baked into public/animations; they aren't in the
-   * repository) or Quaternius's. If none can be had, monet's
-   * own, fitted to it (see hikerClips). A model animated
-   * by hand walks and runs at the pace its clips were keyed at.
-   */
-  async loadCharacter(url: string, { cloth = true, drop = [] as number[][] } = {}) {
-    // (Only the latest asked for is put on: one switched to quickly isn't overtaken by one still loading.)
-    const asked = ++this.characterAsked;
+  /** Load Fey once per viewer, including simultaneous requests from the UI and callers. */
+  loadCharacter(): Promise<void> {
+    return this.characterPromise ??= this.loadFey();
+  }
+
+  private async loadFey() {
     const since = performance.now();
     this.characterLoad = { state: 'loading', since };
     this.loadChanged();
     try {
-      await this.putOnCharacter(url, cloth, drop, asked);
+      const model = await loadGltf(`${import.meta.env.BASE_URL}characters/fey.glb`);
+      if (this.disposed) return;
+      const clips = await this.keyedClips(model);
+      if (this.disposed) return;
+      if (clips?.length) {
+        model.clips = clips;
+        this.retargeted = model;
+      } else {
+        model.clips = hikerClips(model) ?? [];
+      }
+      this.character.setModel(model);
+      this.characterLoaded = true;
+      this.paceTo(!!clips?.length);
+      this.showCharacter();
+      this.layerChanged();
     } catch (e) {
-      if (!this.disposed && asked === this.characterAsked) {
+      this.characterPromise = undefined;
+      if (!this.disposed) {
         this.characterLoad = { state: 'failed', note: (e as Error).message };
         this.loadChanged();
       }
       throw e;
     }
-    if (this.disposed || asked !== this.characterAsked) return;
     this.characterLoad = { state: 'ready', ms: performance.now() - since };
     this.loadChanged();
-  }
-  private async putOnCharacter(url: string, cloth: boolean, drop: number[][], asked: number) {
-    const model = dropPieces(await loadGltf(url), drop);
-    if (this.disposed || asked !== this.characterAsked) return;
-    let keyed = model.clips.length > 0;
-    this.retargeted = null;
-    this.walkPlayback = 1;
-    if (!keyed) {
-      const clips = await this.keyedClips(model);
-      if (this.disposed || asked !== this.characterAsked) return;
-      if (clips?.length) { model.clips = clips; keyed = true; this.retargeted = model; }
-      else model.clips = hikerClips(model) ?? [];
-    }
-    this.character.cloth = cloth;
-    this.character.setModel(model);
-    this.characterLoaded = true;
-    this.paceTo(keyed);
-    this.showCharacter();
-    this.layerChanged();
   }
 
   /**
@@ -859,22 +854,22 @@ export class MonetViewer extends SplootViewer {
    */
   static readonly MOVES: Record<MoveKind, Record<string, Move>> = {
     idle: {
-      'iglesias-1': { set: 'iglesias', picks: [{ name: 'idle', from: 'Idle01', straighten: 0.7, thumbs: 0.4, wrists: 0.6, lineUpFeet: true }], label: 'Iglesias', title: 'Kevin Iglesias\'s Idle01, its soft knees straightened a little, its feet lined up and its thumbs brought in' },
+      'iglesias-1': { set: 'iglesias', picks: [FEY_MOVES.idle], label: 'Iglesias', title: 'Kevin Iglesias\'s Idle01, its soft knees straightened a little, its feet lined up and its thumbs brought in' },
       'iglesias-2': { set: 'iglesias', picks: [{ name: 'idle', from: 'Idle02', straighten: 0.7, wrists: 0.6 }], label: 'Iglesias 2', title: 'Kevin Iglesias\'s Idle02, its soft knees straightened a little' },
       ual: { set: 'ual', picks: [{ name: 'idle', from: 'Idle_Loop' }], label: 'Quaternius', title: 'Quaternius\'s idle' },
     },
     walk: {
-      iglesias: { set: 'iglesias', picks: [{ name: 'walk', from: 'Walk01', gait: true, arms: 0.45, torso: 0.45, wrists: 0.6 }], label: 'Iglesias', title: 'Kevin Iglesias\'s feminine walk, its shoulders turning and arms swinging 55% less' },
+      iglesias: { set: 'iglesias', picks: [FEY_MOVES.walk], label: 'Iglesias', title: 'Kevin Iglesias\'s feminine walk, its shoulders turning and arms swinging 55% less' },
       ual: { set: 'ual', picks: [{ name: 'walk', from: 'Walk_Loop', gait: true }], playback: 1.2, label: 'Quaternius', title: 'Quaternius\'s easy stroll' },
     },
     run: {
-      'iglesias-run': { set: 'iglesias', picks: [{ name: 'run', from: 'Run01', gait: true, arms: 0.7, wrists: 0.6 }], label: 'Iglesias run', title: 'Kevin Iglesias\'s easy, even run, its arms swinging 30% less' },
+      'iglesias-run': { set: 'iglesias', picks: [FEY_MOVES.run], label: 'Iglesias run', title: 'Kevin Iglesias\'s easy, even run, its arms swinging 30% less' },
       'iglesias-sprint': { set: 'iglesias', picks: [{ name: 'run', from: 'Sprint01', gait: true, wrists: 0.6 }], label: 'Iglesias sprint', title: 'Kevin Iglesias\'s fast, driving sprint' },
       'ual-jog': { set: 'ual', picks: [{ name: 'run', from: 'Jog_Fwd_Loop', gait: true }], label: 'Quaternius jog', title: 'Quaternius\'s upright jog' },
       'ual-sprint': { set: 'ual', picks: [{ name: 'run', from: 'Sprint_Loop', gait: true }], label: 'Quaternius sprint', title: 'Quaternius\'s full sprint' },
     },
     jump: {
-      iglesias: { set: 'iglesias', picks: [{ name: 'jump', from: 'Jump01', once: true }, { name: 'land', from: 'Land01', once: true }], label: 'Iglesias', title: 'Kevin Iglesias\'s tuck jump and landing' },
+      iglesias: { set: 'iglesias', picks: [FEY_MOVES.jump, FEY_MOVES.land], label: 'Iglesias', title: 'Kevin Iglesias\'s tuck jump and landing' },
       ual: { set: 'ual', picks: [{ name: 'air', from: 'Jump_Loop' }, { name: 'land', from: 'Jump_Land', lowest: true }], label: 'Quaternius', title: 'Quaternius\'s jump loop and landing crouch' },
     },
   };
@@ -901,22 +896,25 @@ export class MonetViewer extends SplootViewer {
   }
   /** The model whose clips were retargeted here (and are again when a move changes). */
   private retargeted: SkinnedModel | null = null;
-  /** How many characters have been asked for (loadCharacter): only the latest is put on. */
-  private characterAsked = 0;
+  private characterPromise?: Promise<void>;
   /** Whether a character's been put on (until then none is drawn, so it casts no shadow). */
   private characterLoaded = false;
 
-  /** How much of the character's resting arch every move straightens out (`retargetClips`' `back`): Ema rests with her spine and chest leaning back. */
+  /** How much of Fey’s resting back arch to straighten when retargeting a move. */
   straightenBack = 0.4;
 
   /**
    * The hand-keyed clips, retargeted onto `model` (null if it isn't rigged
    * to monet's joint names, or there are none to be had): each move as
-   * picked, or where its library isn't there (Iglesias's isn't in the
-   * repository), the first of its kind whose library is.
+   * picked, falling back to the first available move of its kind.
    */
   private async keyedClips(model: SkinnedModel): Promise<Clip[] | null> {
     const clips: Clip[] = [];
+    const extra = (['leap', 'air'] as const).map(async name => {
+      const library = await this.animationLibrary(name);
+      const set = ANIMATION_SETS[name];
+      return library && retargetClips(library, model, set.clips, set.bones, this.straightenBack);
+    });
     this.walkPlayback = this.runPlayback = 1;
     for (const kind of ['idle', 'walk', 'run', 'jump'] as MoveKind[]) {
       const choices = MonetViewer.MOVES[kind];
@@ -930,6 +928,13 @@ export class MonetViewer extends SplootViewer {
         break;
       }
     }
+    const library = await this.animationLibrary('iglesias');
+    if (library) {
+      const moves = retargetClips(library, model, [FEY_MOVES.sprint, FEY_MOVES.fall],
+        ANIMATION_SETS.iglesias.bones, this.straightenBack);
+      if (moves) clips.push(...moves);
+    }
+    for (const moves of await Promise.all(extra)) if (moves) clips.push(...moves);
     return clips.some((c) => c.name === 'walk') ? clips : null;
   }
 
@@ -949,17 +954,14 @@ export class MonetViewer extends SplootViewer {
   walkPlayback = 1;
   runPlayback = 1;
 
-  /** Walking and running speeds: the clips' own paces (keyed), or the hiker's. */
+  /** Measure each gait on the same 1.7 m rig used by Soar. */
   private paceTo(keyed: boolean) {
-    const { walk, run } = this.character.pace, eye = this.character.eye;
-    if (keyed && walk > 0 && run > walk) {
-      // (Paces are figure heights a second; physics' speeds, eye heights.)
-      this.physics.walkSpeed = (walk * this.walkPlayback) / eye;
-      this.physics.runFactor = Math.max((run * this.runPlayback) / (walk * this.walkPlayback), 1.2);
-    } else {
-      this.physics.walkSpeed = 1.2;
-      this.physics.runFactor = 2.6;
-    }
+    const { walk, run, sprint } = this.character.pace;
+    const { motion } = this.physics;
+    this.physics.eyeMetres = HERO_HEIGHT * this.character.eye;
+    motion.walkSpeed = keyed && walk ? walk * HERO_HEIGHT * this.walkPlayback : DEFAULT_PACE.walk;
+    motion.runSpeed = Math.max(motion.walkSpeed * 1.2, keyed && run ? run * HERO_HEIGHT * this.runPlayback : DEFAULT_PACE.run);
+    motion.sprintSpeed = Math.max(motion.runSpeed * 1.05, sprint ? sprint * HERO_HEIGHT : DEFAULT_PACE.sprint);
   }
 
   // --- Physics and the collision.

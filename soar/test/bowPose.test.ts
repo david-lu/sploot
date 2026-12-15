@@ -8,19 +8,19 @@ import { Gunners } from '../src/npcs';
 import { useCharacter } from './character';
 import { DT, empty, flying, keys, run } from './helpers';
 
-describe('bow animation on Nessa’s rig', () => {
-  const nessa = useCharacter();
+describe('bow animation on Fey’s rig', () => {
+  const fey = useCharacter();
   const view = new BowView();
   const arrow = view.held.getObjectByName('Arrow')!;
   const cords = ['Upper string', 'Lower string'].map(name => view.held.getObjectByName(name)!);
-  const joint = (name: string) => nessa.root.getObjectByName(name)!.getWorldPosition(new Vector3());
+  const joint = (name: string) => fey.root.getObjectByName(name)!.getWorldPosition(new Vector3());
   const ground = new Flyer(empty);
   ground.placeAt([0, ground.hip, 0], 0, false, [0, 0, 0]);
   const air = flying(empty, [30, 200, -15], [20, -8, 50]);
 
   function render(f: Flyer, bow: Bow, pose?: BowPose) {
-    nessa.update(f, DT, pose);
-    view.update(nessa, pose, bow, 1);
+    fey.update(f, DT, pose);
+    view.update(fey, pose, bow, 1);
     view.held.updateMatrixWorld(true);
   }
 
@@ -109,7 +109,7 @@ describe('bow animation on Nessa’s rig', () => {
       expect(local('handL').z).toBeLessThan(-0.06);
       expect(arrow.visible).toBe(true);
       const nock = arrow.localToWorld(new Vector3(0, 0, -0.795));
-      expect(nock.distanceTo(nessa.pinch.getWorldPosition(new Vector3()))).toBeLessThan(0.001);
+      expect(nock.distanceTo(fey.pinch.getWorldPosition(new Vector3()))).toBeLessThan(0.001);
       for (const cord of cords) {
         expect(cord.localToWorld(new Vector3(0, -0.5, 0)).distanceTo(nock)).toBeLessThan(0.001);
       }

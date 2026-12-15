@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { pieces, subPrim, normals, pngDecode, pngEncode } from './glb-lib.mjs';
 
-// A frontal projection in Nessa's rest coordinates. Drawing across the lid
+// A frontal projection in Fey's rest coordinates. Drawing across the lid
 // and its surroundings in the same UV space keeps fine marks continuous.
 const extent = 0.72, top = 4.24;
 const uv = (x, y) => [0.5 + x / extent, (top - y) / extent];

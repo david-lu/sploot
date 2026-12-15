@@ -414,6 +414,8 @@ describe('robot rooftops', () => {
     const camera = new THREE.Vector3(60, 90, 0);
     expect(view.update(camera, 320, 0)).toBe(true);
     expect(mesh('chest').count).toBe(2);
+    expect(fade('chest', 0)).toBe(1);
+    expect(fade('chest', 1)).toBe(1);
     expect(mesh('cargo').castShadow).toBe(true);
     expect(mesh('dish').castShadow).toBe(false);
     expect(mesh('dish').layers.isEnabled(SOLDIER_LAYER)).toBe(true);

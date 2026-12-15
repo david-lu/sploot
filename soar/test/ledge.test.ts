@@ -6,8 +6,8 @@ import type { World } from '../src/world';
 import { useCharacter } from './character';
 import { DT, empty, keys, run } from './helpers';
 
-const nessa = useCharacter();
-const joint = (name: string) => nessa.root.getObjectByName(name)!.getWorldPosition(new Vector3());
+const fey = useCharacter();
+const joint = (name: string) => fey.root.getObjectByName(name)!.getWorldPosition(new Vector3());
 
 function ledge(height: number, yaw = 0): World {
   return {
@@ -99,13 +99,13 @@ describe('climbing a ledge', () => {
     const w = ledge(height);
     w.blocks[0].max[2] = 0.3;
     const f = new Flyer(w);
-    f.hip = nessa.hipHeight;
+    f.hip = fey.hipHeight;
     f.respawn();
-    for (let i = 0; i < 20; i++) nessa.update(f, 1 / 60);
+    for (let i = 0; i < 20; i++) fey.update(f, 1 / 60);
     let caught = false, bend = 0, under = 0;
     for (let i = 0; i < 180; i++) {
       f.step(keys({ jump: i === 0 }), DT);
-      nessa.update(f, DT);
+      fey.update(f, DT);
       if (!f.climb) continue;
       caught = true;
       for (const side of ['L', 'R']) {
@@ -123,9 +123,9 @@ describe('climbing a ledge', () => {
   it.each([[4, 0.31], [0.25, 0.09]])('plants both hands then steps onto a %s m deep ledge', (depth, plant) => {
     const height = 1.74, f = new Flyer(ledge(height));
     f.world.blocks[0].max[2] = depth;
-    f.hip = nessa.hipHeight;
+    f.hip = fey.hipHeight;
     f.respawn();
-    for (let i = 0; i < 20; i++) nessa.update(f, 1 / 60);
+    for (let i = 0; i < 20; i++) fey.update(f, 1 / 60);
     f.step(keys({ jump: true }), DT);
     let palms = 0, steps = 0;
     for (let i = 0; i < 80; i++) {
@@ -133,7 +133,7 @@ describe('climbing a ledge', () => {
       f.step(keys(), DT);
       f.renderAlpha = 0.35;
       f.renderPos = [0, 1, 2].map(j => f.prevPos[j] + (f.pos[j] - f.prevPos[j]) * f.renderAlpha) as typeof f.pos;
-      nessa.update(f, 2 * DT);
+      fey.update(f, 2 * DT);
       const t = f.climb?.time ?? 1;
       if (t > 0.21 && t < 0.35) {
         for (const side of ['L', 'R']) {
@@ -160,8 +160,8 @@ describe('climbing a ledge', () => {
     }
     expect(palms).toBeGreaterThan(7);
     expect(steps).toBeGreaterThan(8);
-    expect(nessa.state.climb).toBe(0);
-    expect(nessa.state.land).toBe(0);
+    expect(fey.state.climb).toBe(0);
+    expect(fey.state.land).toBe(0);
     expect(joint('hips').y).toBeCloseTo(f.pos[1], 1);
   });
 });

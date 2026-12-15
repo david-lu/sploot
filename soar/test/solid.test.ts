@@ -220,6 +220,21 @@ describe('chase camera clearance', () => {
 describe('the buildings as what is solid', () => {
   beforeAll(async () => { await CitySolid.ready; await ragdollReady; });
 
+  it('prepares all nearby staffed roofs at startup without loading their lower storeys', () => {
+    const roofs = [500, 800, 2000].map(x => ({
+      kind: 'rock' as const, min: [x - 10, 0, -10] as Vec3, max: [x + 10, 100, 10] as Vec3,
+    }));
+    const pieces = roofs.flatMap(roof => {
+      const x = roof.min[0] + 10;
+      return [{ ...box(x, 50, 80, 100), roof }, box(x, 0, 0, 80)];
+    });
+    const solid = new CitySolid(pieces, new Map(roofs.map(roof => [roof, true])), 1200);
+    onTestFinished(() => solid.rapier.free());
+    solid.focus([0, 100, 0], 'startup');
+    expect(roofs.map(roof => solid.roofReady(roof))).toEqual([true, true, false]);
+    expect(solid.count).toBe(2);
+  });
+
   it('only the walls near her are in the physics: put in as she comes, taken out when she has gone', () => {
     const s = new CitySolid([box(0, 0, 0, 100), box(2000, 0, 0, 100), box(0, 3000, 0, 100)]);
     s.focus([0, 120, 0], true);

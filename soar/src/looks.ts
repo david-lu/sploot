@@ -86,7 +86,7 @@ export const SKIES: Record<string, Look> = {
     skyZenith: '#221029', skyMid: '#5a1f35', skyHorizon: '#fc281a', skyGlow: '#ff6925', skyAnti: '#c95e63', skySun: '#ffd89c',
     sunlightColour: '#ff321c', sunlightMix: 0.91, ambientBounceColour: '#cd5965', ambientBounceMix: 0.66,
     sunIntensity: 1, distantSunlight: 1.08, buildingSpecular: 0.66, buildingBounce: 0.62, skyFill: 2.6, lightSoftness: 0.48,
-    // Keep Nessa's long shadow distinct against the red light on the roof.
+    // Keep Fey's long shadow distinct against the red light on the roof.
     shadowStrength: 1, cloudShadowStrength: 0.28, cloudShadeMix: 0.56, shadowEven: 0.6, localShadowDepth: 0.8,
     localShadowStart: 180, localShadowFade: 2380, localShadowOpacity: 0.98, lightSkyBlend: 0.13, lightSkyFade: 1220,
     skyShadowDarkenFactor: 0.24, skyShadowContrast: 0.46, skyShadowFill: 0.86,

@@ -15,8 +15,6 @@
  *
  * The buildings are also what she hits and stands on: `solids` hands each storey's walls (the near version's,
  * what she sees close to) to the physics (solid.ts), in place of the boxes.
- *
- * Without the file the boxes stay as they were.
  */
 import * as THREE from 'three';
 import { bindConcrete, BuildingPaint } from './plaster';
@@ -152,14 +150,9 @@ export class City {
     }
   }
 
-  /** The buildings, if the file's there: fitted to the world's boxes. Says whether it was. */
-  async load(url: string, world: World): Promise<boolean> {
-    let scene: THREE.Group;
-    try {
-      const res = await fetch(url, { method: 'HEAD' });
-      if (!res.ok || (res.headers.get('content-type') ?? '').startsWith('text/html')) return false;
-      scene = (await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync(url)).scene;
-    } catch { return false; }
+  /** Fit the building models to the world footprints. The same geometry supplies the collision meshes. */
+  async load(url: string, world: World) {
+    const { scene } = await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync(url);
 
     // Collect only the parts we draw, so older bakes with window panes also leave the openings clear.
     const found = new Map<number, Partial<Record<string, THREE.Mesh>>>();
@@ -236,7 +229,7 @@ export class City {
       made.push({ size, box, seat: Math.min(1, Math.max(0.5, ring[Math.floor(ring.length * 0.3)])), parts });
       this.walls.push({ at: walls.geometry.getAttribute('position') as THREE.BufferAttribute, index: Uint32Array.from(walls.geometry.getIndex()!.array), unpack: walls.matrixWorld.clone() });
     }
-    if (!made.length) return false;
+    if (!made.length) throw new Error('No building meshes in ' + url);
     const shelters = made.map(k => buildingShelter(k.parts.building0!));
 
     // The storeys: for each box, buildings one on another from the cloud up to its top.
@@ -310,6 +303,7 @@ export class City {
       });
     }
 
+    if (!this.storeys.length) throw new Error('No buildings fit the world');
     made.forEach((k, i) => {
       const shelter = shelters[i];
       // A tower far up the sun ray can shade a nearby bank even behind
@@ -347,7 +341,6 @@ export class City {
       this.kinds.push({ size: k.size, shelter, seat: k.seat, lods: [set(0), set(1), set(2)], edges });
     });
     this.ready = true;
-    return true;
   }
 
   /** Inspect only window reveals, walls and slabs. Skip the post chain
@@ -445,13 +438,12 @@ export class City {
   }
 
   /** The pencil strokes the edges are drawn with (an image of four, one to a row: see scripts/make_pencil_texture.py). */
-  loadStrokes(url: string) {
-    new THREE.TextureLoader().load(url, (t) => {
-      t.wrapS = THREE.RepeatWrapping;
-      t.wrapT = THREE.ClampToEdgeWrapping;
-      t.anisotropy = 8;
-      EDGE_UNIFORMS.strokeMap.value = t;
-    });
+  async loadStrokes(url: string) {
+    const t = await new THREE.TextureLoader().loadAsync(url);
+    t.wrapS = THREE.RepeatWrapping;
+    t.wrapT = THREE.ClampToEdgeWrapping;
+    t.anisotropy = 8;
+    EDGE_UNIFORMS.strokeMap.value = t;
   }
 
   /** The drawing buffer's size and its pixels to a page pixel, for the edges' widths (main.ts, each frame). */

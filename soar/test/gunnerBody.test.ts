@@ -48,7 +48,7 @@ beforeAll(async () => {
 afterEach(() => bodies.update(new Gunners(empty), away, 0));
 
 describe('the rooftop soldiers', () => {
-  it('fits the robot to 133% of Nessa’s height with its boots on the roof', () => {
+  it('fits the robot to 133% of Fey’s height with its boots on the roof', () => {
     const rig = bodies.group.children[0];
     const robot = rig.getObjectByProperty('isSkinnedMesh', true)!;
     rig.updateMatrixWorld(true);

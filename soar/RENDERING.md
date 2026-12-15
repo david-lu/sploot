@@ -74,7 +74,7 @@ explain the observations. The formulas, limits and controls are Soar’s choices
    the canopy shade and several root shadows overlap. The shade should stay on
    the slab as the leaves move, then recede with them by 48 m. The moss keeps its
    broad wash and canopy shade as its last brush strokes fade from 90 to 180 m.
-   [Nessa's charcoal shader](src/charcoal.ts) also shades soldiers, equipment,
+   [Fey's charcoal shader](src/charcoal.ts) also shades soldiers, equipment,
    rooftop props, fish, the whale and the walrus. It binds their shared paper,
    brushwork and shadow inputs. [Animal paint and motion](src/animalPaint.ts)
    supply only the extra strokes and deformation each animal needs.
@@ -93,7 +93,7 @@ explain the observations. The formulas, limits and controls are Soar’s choices
    The imported rooftop models use a 1.8× multiplier on their linear base
    colours before lighting, shared across detail levels.
    The cloud pass preserves the same diffuse fill on all charcoal surfaces.
-   Nessa's materials use her surface normals to receive shadows from the
+   Fey's materials use her surface normals to receive shadows from the
    walrus and soldiers before MSAA resolves. They skip her own atlas tile.
    Check a moving edge across the crown and shawl together, especially
    while passing under the walrus. In **Apricot sky**, compare the shaded side

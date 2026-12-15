@@ -2,7 +2,7 @@ import { Bone, Box3, Raycaster, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
 import { Shawl } from '../src/shawl';
 
-// Nessa's joint positions relative to the neck, in metres. The garment
+// Fey's joint positions relative to the neck, in metres. The garment
 // only needs the world matrices, so these checks don't need WebGL.
 interface Motion {
   stride?: boolean;
@@ -71,7 +71,7 @@ function backPoint(shawl: Shawl, t: number) {
 
 const hemTip = (shawl: Shawl) => backPoint(shawl, 1);
 
-describe('Nessa’s shawl', () => {
+describe('Fey’s shawl', () => {
   it('matches indexed area-weighted normals and joins the two UV edges', () => {
     const shawl = new Shawl();
     for (const open of [0, 0.5, 1]) {

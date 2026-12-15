@@ -267,7 +267,7 @@
   }
   // Hold the same patch of roof in frame while moving through the three
   // soldier shadow ranges. The soldier must move its shadow even when the
-  // camera and sun stay put. Nessa's tile remains live throughout.
+  // camera and sun stay put. Fey's tile remains live throughout.
   renderer.setPixelRatio(1);
   const soldier = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.3, 0.9), player);
   soldier.layers.enable(SOLDIER_LAYER);
@@ -964,7 +964,7 @@
     roof.geometry.computeVertexNormals();
     frameRoof(4);
   }
-  // Compare the same dark paint on Nessa, armour and a prop. Move a
+  // Compare the same dark paint on Fey, armour and a prop. Move a
   // caster and a cloud across it without changing the camera or exposure.
   {
     const position = caster.position.clone();
@@ -1026,7 +1026,7 @@
         direct - shade >= (daylight ? 5 : 0) && direct > cloudy && cloudy >= covered && shade >= covered && covered > 10
         && direct > deep && deep >= (daylight ? 20 : 10) && deep >= deepCloud && deepCloud > 8 && grazing >= grazingCast)
         && values.slice(1).every(row => row.every((v, i) => Math.abs(v - values[0][i]) < 2));
-      output.textContent += `${pass ? 'PASS' : 'FAIL'}  ${name}, Nessa / soldier / prop in sun, shade, cloud, both, deep, deep cloud, grazing and cast  ${values.map(row => row.map(Math.round)).join(' / ')}\n`;
+      output.textContent += `${pass ? 'PASS' : 'FAIL'}  ${name}, Fey / soldier / prop in sun, shade, cloud, both, deep, deep cloud, grazing and cast  ${values.map(row => row.map(Math.round)).join(' / ')}\n`;
     }
     // Neutral paint isolates the colour of the light from the atlas.
     // Blue hour has only skylight. In daylight a caster should replace
@@ -1105,7 +1105,7 @@
     output.textContent += `${ratio}×  ${pass ? 'PASS' : 'FAIL'}  self shadow, soldier on player, player on roof  ${[self, other, floor].map(Math.round).join(', ')}\n`;
   }
   renderer.setPixelRatio(1);
-  // Cover a piece of Nessa's double-sided cloth with the walrus. The
+  // Cover a piece of Fey's double-sided cloth with the walrus. The
   // cloth must still cast into the atlas without sampling its own tile.
   {
     const walrus = new WalrusView();

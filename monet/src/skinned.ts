@@ -12,7 +12,7 @@
  * on the near side stays in front of it.
  */
 import type { Layer, LayerDrawContext, LayerFrameContext, LayerSplats, Vec3 } from 'sploot';
-import type { SkinnedModel } from './rig';
+import { MAX_TEXTURES, type SkinnedModel } from './rig';
 import { Contours, StrokeRenderer, linkProgram, partsOf, type Brush } from './strokes';
 import { PseudoSplats, splatStyle, type PseudoSplatStyle } from './splats';
 import { CharacterEffects, GRADE_GLSL } from './effects';
@@ -78,8 +78,8 @@ flat in float vTexture;
 flat in float vPart;
 flat in vec3 vFlatColor;
 uniform highp sampler2DArray uTextures;
-uniform float uCutoff[8];  // each texture's alpha cutoff
-uniform float uSoft[8];    // and how soft it's painted (skin, a face: 1)
+uniform float uCutoff[${MAX_TEXTURES}];  // each texture's alpha cutoff
+uniform float uSoft[${MAX_TEXTURES}];    // and how soft it's painted (skin, a face: 1)
 uniform vec3 uLight;   // toward the key light, view space
 uniform vec3 uUp;      // the world's up, view space
 uniform bool uFlat;
@@ -376,7 +376,7 @@ precision highp float;
 in vec2 vUV;
 flat in float vTexture;
 uniform highp sampler2DArray uTextures;
-uniform float uCutoff[8];
+uniform float uCutoff[${MAX_TEXTURES}];
 void main() {
   if (vTexture >= 0.0 && texture(uTextures, vec3(vUV, vTexture)).a < uCutoff[int(vTexture + 0.5)]) discard;
 }`;
@@ -1155,9 +1155,6 @@ export class SkinnedLayer implements Layer {
 }
 
 const IDENTITY = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
-
-/** The most textures a model draws from (more are left untextured). */
-const MAX_TEXTURES = 8;
 
 /**
  * A model's textures as one texture array, all at the size of the biggest

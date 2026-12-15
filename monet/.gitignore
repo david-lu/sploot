@@ -2,3 +2,7 @@ node_modules
 dist
 # Unity-chan's motions, baked (© Unity Technologies Japan/UCL; licensed for use in a game, not as extractable files)
 public/animations/unitychan.glb
+# Fey is the only character asset shared by Monet and Soar.
+!/public/characters/
+/public/characters/*
+!/public/characters/fey.glb

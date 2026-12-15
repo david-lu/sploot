@@ -1,25 +1,27 @@
 #!/usr/bin/env node
 /**
- * Build Nessa for Soar. Her six original hair chains carry the swept
+ * Build Fey for Monet and Soar. Her six original hair chains carry the swept
  * fringe and face-framing locks. Seven additional chains carry the long waves
  * down her back. A fitted inner shell closes the gaps in the original
  * head mesh when the hair lifts away.
  *
  * Her clothes carry simple pencil marks on flax, leather and dark cloth.
- * Her feet come from Bea, fitted to Nessa and tinted to match her skin.
+ * The second source supplies bare feet, fitted and tinted to match her skin.
  * Soar adds the moving shawl at runtime in soar/src/shawl.ts.
  *
- *   node scripts/make-nessa-glider.mjs public/characters/nessa.glb public/characters/nessa-glider.glb [public/characters/bea.glb]
+ *   node scripts/make-fey.mjs <base.glb> <feet.glb> public/characters/fey.glb
  */
 import { loadGlb, readPrim, pieces, subPrim, normals, glbWriter, pngEncode, pngDecode, rayHits, read } from './glb-lib.mjs';
 import { gliderFace } from './glider-face.mjs';
 
-const [src, out, beaSrc = src.replace(/nessa\.glb$/, 'bea.glb')] = process.argv.slice(2);
-if (!src || !out) {
-  console.error('usage: node scripts/make-nessa-glider.mjs <nessa.glb> <out.glb> [bea.glb]');
+const [src, feetSrc, out] = process.argv.slice(2);
+if (!src || !feetSrc || !out) {
+  console.error('usage: node scripts/make-fey.mjs <base.glb> <feet.glb> <out.glb>');
   process.exit(1);
 }
 const [g, bin] = loadGlb(src);
+g.meshes[0].name = 'Fey';
+g.nodes.find(n => n.mesh === 0).name = 'Fey';
 const W = glbWriter(g, bin);
 
 // ---- The skeleton at rest (translations only).
@@ -441,12 +443,10 @@ function tube(m, set, weights, axis, s0, s1, ROWS, COLS, clear, thick, ridge = (
   m.rim(layers[0][ROWS], layers[1][ROWS], along);
 }
 
-// ---- Bare feet. Hers are mostly sandal (her skin there is only what shows between the straps), so they're Bea's (bare: same skeleton),
-// ---- each fitted to where her sandal was: as long and as wide as it, on the ground, up to her ankle; their weights carried over by
-// ---- joint name; in Bea's own skin texture, tinted to Nessa's skin. Bea's leg is cut, and Nessa's, a little above the ankle, the join
-// ---- under the bottom of her shin wraps.
-const CUT = 0.84, LEGEND = 0.86; // (how far down from knee to ankle Bea's feet start, and Nessa's legs stop)
-const [gb, binB] = loadGlb(beaSrc);
+// Fit the bare feet to the sandals' bounds and match weights by joint name.
+// Join the meshes above the ankle, under the shin wraps.
+const CUT = 0.84, LEGEND = 0.86;
+const [gb, binB] = loadGlb(feetSrc);
 const bPrims = gb.meshes[0].primitives, bSkinPrim = bPrims.find((q) => gb.materials[q.material].name === 'body_skin');
 const bSk = readPrim(gb, binB, bSkinPrim);
 const bNode = (n) => gb.nodes.findIndex((x) => x.name === n), bParent = new Map();
@@ -458,7 +458,7 @@ const bareFeet = [];
 for (const side of ['L', 'R']) {
   const sg = side === 'L' ? 1 : -1;
   const yCutB = lerp(bAt('lowerLeg' + side)[1], bAt('foot' + side)[1], CUT), yCutN = lerp(at('lowerLeg' + side)[1], at('foot' + side)[1], CUT);
-  // (Bea's foot below her ankle, and Nessa's sandal: their boxes, side to side and front to back.)
+  // Compare the foot and sandal bounds, side to side and front to back.
   const fvs = []; for (let v = 0; v < bSk.P.length / 3; v++) if (Math.sign(bSk.P[v * 3]) === sg && bSk.P[v * 3 + 1] < 0.12) fvs.push(v);
   const bx = range(bSk, fvs, 0), bz = range(bSk, fvs, 2), [nx, , nz] = sandalBox(side);
   const sx = (nx[1] - nx[0]) / (bx[1] - bx[0]) * 0.94, sz = (nz[1] - nz[0]) / (bz[1] - bz[0]) * 0.97, sy = yCutN / yCutB;
@@ -472,7 +472,7 @@ for (const side of ['L', 'R']) {
   const keep = []; for (let t = 0; t < bSk.I.length; t += 3) if ([0, 1, 2].every((c) => Math.sign(bSk.P[bSk.I[t + c] * 3]) === sg && bSk.P[bSk.I[t + c] * 3 + 1] < yCutB)) keep.push(t);
   bareFeet.push(subPrim(bSk, keep, (j) => joint(bJointName(j)), move));
 }
-/** Bea's skin texture tinted to Nessa's: each channel by the ratio of their legs' average colours there. */
+/** Tint each channel by the ratio of the two legs' average colours. */
 function feetTexture() {
   const img = (gl, bn, prim) => { const im = gl.images[gl.textures[gl.materials[prim.material].pbrMetallicRoughness.baseColorTexture.index].source], bv = gl.bufferViews[im.bufferView]; return pngDecode(Buffer.from(bn.buffer, bn.byteOffset + (bv.byteOffset ?? 0), bv.byteLength)); };
   const mean = (d, tex, test) => { const m = [0, 0, 0]; let n = 0; for (let v = 0; v < d.P.length / 3; v++) if (test(v)) { const x = Math.min(tex.W - 1, Math.floor(d.UV[v * 2] * tex.W)), y = Math.min(tex.H - 1, Math.floor(d.UV[v * 2 + 1] * tex.H)); for (let k = 0; k < 3; k++) m[k] += tex.px[(y * tex.W + x) * tex.ch + k]; n++; } return m.map((c) => c / n); };
@@ -482,7 +482,7 @@ function feetTexture() {
   const ratio = mN.map((c, k) => Math.min(1.4, c / mB[k]));
   const px = new Uint8Array(bT.W * bT.H * 3);
   for (let i = 0; i < bT.W * bT.H; i++) for (let k = 0; k < 3; k++) px[i * 3 + k] = Math.min(255, Math.round(bT.px[i * bT.ch + k] * ratio[k]));
-  console.log(`  bare feet: Bea's, her skin x ${ratio.map((r) => r.toFixed(2)).join(' ')}`);
+  console.log(`  bare feet: skin x ${ratio.map((r) => r.toFixed(2)).join(' ')}`);
   return pngEncode(bT.W, bT.H, 3, px);
 }
 
@@ -529,7 +529,7 @@ for (const leg of legs) {
   const vs = skPc.all.get(leg), side = range(sk, vs, 0)[0] > 0 ? 'L' : 'R', K = at('lowerLeg' + side), F = at('foot' + side);
   const along = unit(sub(F, K)), e1 = [1, 0, 0], e2 = unit(cross(along, e1));
   const axis = (s) => [add3(K, scale(sub(F, K), s)), e1, e2];
-  // (Fitted over her leg and, at its bottom, Bea's ankle, which is her ankle now.)
+  // Fit the wrap over the leg and the new ankle.
   const foot = bareFeet[side === 'L' ? 0 : 1];
   const set = castSet([[sk, tris(leg)], [foot, Array.from({ length: foot.I.length / 3 }, (_, k) => k * 3)]]), w = weigher([[sk, vs]]);
   const TURN = 0.8 / 11;
@@ -965,6 +965,21 @@ const newPrims = [
   }, 128, 256))),
 ];
 g.meshes[0].primitives = newPrims;
+// Keep only the materials and base colour images the finished mesh uses.
+// The GLB writer will omit the unused images' binary data as well.
+function compact(entries, refs, key) {
+  const indices = new Map();
+  for (const ref of refs) {
+    const old = ref[key];
+    if (!indices.has(old)) indices.set(old, indices.size);
+    ref[key] = indices.get(old);
+  }
+  return [...indices.keys()].map(i => entries[i]);
+}
+g.materials = compact(g.materials, newPrims, 'material');
+const maps = g.materials.map(m => m.pbrMetallicRoughness.baseColorTexture).filter(Boolean);
+g.textures = compact(g.textures, maps, 'index');
+g.images = compact(g.images, g.textures, 'source');
 skin.inverseBindMatrices = W.addAccessor(Float32Array.from(bind), 'MAT4', 5126);
 W.save(out);
 const count = (d) => d.I.length / 3;

@@ -12,7 +12,7 @@ BASIC=$1; MELEE=$2; SOLDIER=$3
 BIN=${FBX2GLTF:-FBX2glTF}
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 TMP=$(mktemp -d)
-# Keep the idle at its original 30 fps. The walk is built on Nessa's rig in sneak.ts.
+# Keep the idle at its original 30 fps. The walk is built on Fey's rig in sneak.ts.
 one() { "$BIN" --anim-framerate "${3:-bake24}" -b -i "$1" -o "$TMP/$2" >/dev/null 2>&1; echo "$2=$TMP/$2.glb"; }
 F=Animations/Female; M=Animations/Male
 python3 "$HERE/scripts/merge-clips.py" "$HERE/public/animations/moves.glb" \
