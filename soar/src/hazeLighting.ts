@@ -35,7 +35,7 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
       vec3 p = ccViewInv[3].xyz + ray * centre;
       float reach = min(centre, metres - centre);
       // The broad light in the air can use coarser steps than the ground.
-      float cloud = cloudShade > 0.0 ? mix(1.0, puffTransmission(p, csSun, 42.0, 1.45, 12), cloudShade) : 1.0;
+      float cloud = cloudShade > 0.0 ? mix(1.0, puffTransmission(p, csSun), cloudShade) : 1.0;
       sun = mix(1.0, citySun(ray, centre, reach) * cloud, hazeShadowStrength);
     }
     // A broad glow toward the sun. A cast shadow removes the beam but

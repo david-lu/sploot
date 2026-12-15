@@ -175,7 +175,7 @@ export class Character {
   async load(modelUrl: string, animationsUrl: string, leapUrl: string, airUrl: string, movesUrl?: string) {
     const [gltf, target, source, leaps, airs] = await Promise.all([new GLTFLoader().loadAsync(modelUrl), loadGltf(modelUrl, { images: false }), loadGltf(animationsUrl), loadGltf(leapUrl), loadGltf(airUrl), ragdollReady]);
     try { warmRagdoll(); } catch { /* (She'll crash without it, a frame slower the first time.) */ }
-    charcoalMaterial(this.wings.material);
+    charcoalMaterial(this.wings.material, 'shawl', true);
     const model = gltf.scene;
     model.traverse((o) => {
       if ((o as THREE.Bone).isBone) this.bones.set(o.name, o as THREE.Bone);

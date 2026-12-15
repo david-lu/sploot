@@ -103,6 +103,7 @@ export class Sound {
   private buffers = new Map<Cue, AudioBuffer[]>();
   private loops: Partial<Record<Loop, { gain: GainNode; filter: BiquadFilterNode; src: AudioBufferSourceNode; trim: GainNode }>> = {};
   private on = true;
+  private unlocked = false;
   private level = 0.8;
   private paused = false;
   /** When each cue last played (s, the audio clock), so none stutters; and the take last played, so none repeats. */
@@ -111,13 +112,17 @@ export class Sound {
 
   constructor(private readonly base: string) {}
 
-  /** Start the audio (from a key or a click: browsers allow it no sooner). Safe to call again. */
-  unlock() {
-    if (!this.on) return;
-    if (this.ctx) { this.apply(); return; }
+  /** Opening the audio device and synthesizing the stereo wind can take several
+   * frames. Do both during loading with the audio clock stopped. */
+  prepare() {
+    if (!this.on || this.ctx) return;
     const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!Ctx) return;
-    const ctx = this.ctx = new Ctx();
+    let ctx: AudioContext;
+    // Some browsers require a gesture even to create the context. Retry on input.
+    try { ctx = new Ctx(); } catch { return; }
+    this.ctx = ctx;
+    void ctx.suspend();
     // Leave the mix linear until a loud transient overlaps the wind. Feed
     // the shaper at one third level so peaks above 1 can round off smoothly.
     this.mix = ctx.createGain();
@@ -130,9 +135,20 @@ export class Sound {
     this.master = ctx.createGain();
     this.master.gain.value = this.level;
     this.mix.connect(limiter).connect(this.master).connect(ctx.destination);
-    for (const name of LOOPS) this.startLoop(name, synth(ctx, name, 0));
+    for (const name of LOOPS) this.setLoop(name, synth(ctx, name, 0));
     void this.loadFiles();
     void this.prepareBursts(ctx);
+  }
+
+  /** Only a key or click may start playback. */
+  unlock() {
+    if (!this.on) return;
+    this.prepare();
+    if (!this.ctx) return;
+    if (!this.unlocked) {
+      this.unlocked = true;
+      for (const name of LOOPS) this.loops[name]!.src.start();
+    }
     this.apply();
   }
 
@@ -140,7 +156,7 @@ export class Sound {
    * can still fill any missing take immediately, including on browsers without idle callbacks. */
   private async prepareBursts(ctx: AudioContext) {
     if (!window.requestIdleCallback) return;
-    for (const cue of ['launch', 'boom'] as const) {
+    for (const cue of ['launch', 'boom', 'bow', 'push', 'land'] as const) {
       const takes = this.takesFor(cue);
       for (let i = 0; i < takes.length; i++) {
         await new Promise<void>(resolve => window.requestIdleCallback(() => resolve()));
@@ -153,7 +169,7 @@ export class Sound {
   set(on: boolean, volume: number) {
     const enabling = on && !this.on;
     this.on = on; this.level = volume;
-    if (enabling && !this.ctx) { this.unlock(); return; }
+    if (enabling) { this.unlock(); return; }
     this.apply();
   }
 
@@ -162,7 +178,7 @@ export class Sound {
 
   private apply() {
     const ctx = this.ctx;
-    if (!ctx) return;
+    if (!ctx || !this.unlocked) return;
     this.master.gain.setTargetAtTime(this.level, ctx.currentTime, 0.05);
     if (this.on && !this.paused) void ctx.resume();
     else void ctx.suspend();
@@ -186,7 +202,8 @@ export class Sound {
   /** An effect, once (gain on top of its own level). */
   play(cue: Cue, gain = 1, o: PlayOptions = {}) {
     const ctx = this.ctx;
-    if (!ctx || ctx.state !== 'running' || gain <= 0.01) return;
+    // Queue even the first cue while resume() is still in flight.
+    if (!ctx || !this.unlocked || !this.on || this.paused || gain <= 0.01) return;
     const t = ctx.currentTime + (o.delay ?? 0);
     if (!o.delay && t - (this.last.get(cue) ?? -1) < 0.05) return;
     this.last.set(cue, t);
@@ -239,7 +256,7 @@ export class Sound {
     src.start(t);
   }
 
-  private startLoop(name: Loop, buffer: AudioBuffer) {
+  private setLoop(name: Loop, buffer: AudioBuffer) {
     const ctx = this.ctx!, old = this.loops[name];
     const filter = old?.filter ?? ctx.createBiquadFilter();
     const gain = old?.gain ?? ctx.createGain();
@@ -260,20 +277,24 @@ export class Sound {
     const trim = ctx.createGain();
     const t = ctx.currentTime;
     const scale = 1 / Math.max(0.01, rms);
-    trim.gain.value = old ? 0 : scale;
+    trim.gain.value = scale;
     const src = ctx.createBufferSource();
     src.buffer = buffer;
     src.loop = true;
     src.connect(trim).connect(filter);
-    if (old) {
+    if (old && this.unlocked) {
       src.playbackRate.value = old.src.playbackRate.value;
       trim.gain.setValueAtTime(0, t);
       trim.gain.linearRampToValueAtTime(scale, t + 0.18);
       old.trim.gain.setValueAtTime(old.trim.gain.value, t);
       old.trim.gain.linearRampToValueAtTime(0, t + 0.18);
       old.src.stop(t + 0.18);
+    } else if (old) {
+      // A recording arrived before the first input. Nothing to crossfade.
+      old.src.disconnect();
+      old.trim.disconnect();
     }
-    src.start(t);
+    if (this.unlocked) src.start(t);
     this.loops[name] = { gain, filter, src, trim };
   }
 
@@ -291,7 +312,7 @@ export class Sound {
     const wind = (Object.keys(WIND_FILES) as (keyof typeof WIND_FILES)[]).map(async (name) => {
       const file = WIND_FILES[name];
       const buffer = await decode(file + '.ogg') ?? await decode(file + '.mp3');
-      if (buffer) this.startLoop(name, buffer);
+      if (buffer) this.setLoop(name, buffer);
     });
     const effects = (Object.keys(TAKE_FILES) as Cue[]).map(async (name) => {
       const takes = await Promise.all(TAKE_FILES[name]!.map(decode));

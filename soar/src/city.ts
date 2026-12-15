@@ -76,6 +76,11 @@ const WALL_LAYER = 13; // 11 and 12 belong to the two shadow cascades.
 const NEAR_SOLID = new THREE.MeshBasicMaterial({ shadowSide: THREE.FrontSide });
 export const NEAR_SHADOW_FILTER = { bias: -0.000006, normalBias: 0.065, radius: 1.1 };
 function bounds(s: Storey) { return BALL.set(s.centre, s.reach * 1.1 + 20); }
+// A tall storey's sphere can reach into the small shadow map even when
+// every wall and piece of rebar misses it. Use the same box for all LODs.
+function intersectsStorey(frustum: THREE.Frustum | THREE.FrustumArray, s: Storey) {
+  return frustum.intersectsSphere(bounds(s)) && frustum.intersectsBox(s.box);
+}
 
 export class City {
   readonly group = new THREE.Group();
@@ -117,7 +122,7 @@ export class City {
       if (cascade === 0 && lod !== this.wideLod) return false;
       let n = 0;
       for (const s of casters) {
-        if (!s.casting || !frustum.intersectsSphere(bounds(s))) continue;
+        if (!s.casting || !intersectsStorey(frustum, s)) continue;
         mesh.setMatrixAt(n++, M.multiplyMatrices(s.matrix, source.userData.unpack));
       }
       mesh.count = n;
@@ -481,6 +486,7 @@ export class City {
     if (!this.ready) return false;
     // Only visible storeys need colour, fade and pencil data for the main view.
     if (camera) FRUSTUM.setFromProjectionMatrix(VIEW.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    const pencil = this.edges.on && camera instanceof THREE.PerspectiveCamera ? pencilFrustum(VIEW) : null;
     let changed = false;
     // A camera LOD dissolve cannot blend two depth maps. Keep the near
     // map at full detail and choose one mesh for the wide map at the
@@ -498,7 +504,7 @@ export class City {
       // Only invalidate a cached map if this storey could affect it.
       // followShadows handles the light moving to a new volume.
       for (const { shadow } of this.suns) {
-        if (!shadow.map || shadow.getFrustum().intersectsSphere(bounds(s))) {
+        if (!shadow.map || intersectsStorey(shadow.getFrustum(), s)) {
           shadow.needsUpdate = true;
           changed = true;
         }
@@ -570,10 +576,11 @@ export class City {
       const between = (full > 0 && full < 1) || (mid > 0 && mid < 1);
       const inRange = !camera || FRUSTUM.intersectsSphere(bounds(s));
       const seen = inRange && (!camera || FRUSTUM.intersectsBox(s.box));
-      // A ribbon can extend past the viewport boundary, so keep the loose
-      // frustum test. Its fade uses distance to the unexpanded edge itself.
+      // A ribbon can extend past the viewport boundary. Only boxes outside
+      // the main view need the extra check against the wider pencil view.
       const edges = this.kinds[s.kind].edges;
-      if (edges && inRange && d < edgeReach && s.box.distanceToPoint(eye) < this.edges.reach) {
+      if (edges && inRange && d < edgeReach && s.box.distanceToPoint(eye) < this.edges.reach
+          && (seen || !pencil || pencil.intersectsBox(s.box))) {
         const slot = edges.count++;
         if (edges.slots[slot] !== s) {
           edges.slots[slot] = s;
@@ -616,6 +623,20 @@ export class City {
   }
 }
 const FRUSTUM = new THREE.Frustum(), VIEW = new THREE.Matrix4(), BALL = new THREE.Sphere();
+const PENCIL = new THREE.Frustum(), WIDEN = new THREE.Matrix4();
+function pencilFrustum(view: THREE.Matrix4) {
+  const { width, wobble, sketch, resolution, ratio } = EDGE_UNIFORMS;
+  const { x, y } = resolution.value;
+  if (x <= 0 || y <= 0) return null;
+  // Bound the half width, maximum wobble and end overshoot in edgeMaterial.
+  const w = width.value, sway = wobble.value > 0 ? 3 * w + 6 : 0;
+  const pad = 2 + ratio.value * (1.2 * w + sway + sketch.value * (2.5 * w + 5));
+  WIDEN.makeScale(x / (x + 2 * pad), y / (y + 2 * pad), 1);
+  PENCIL.setFromProjectionMatrix(WIDEN.multiply(view));
+  // Endpoints are pulled toward the eye before clipping. Test only the sides.
+  PENCIL.planes[4].constant = PENCIL.planes[5].constant = Infinity;
+  return PENCIL;
+}
 
 /** How much brighter than its texture a building's drawn. */
 const LIFT = 1.7;

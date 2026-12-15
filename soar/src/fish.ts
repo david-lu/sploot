@@ -157,7 +157,6 @@ const offset = new THREE.Vector3(), relative = new THREE.Vector3();
  * at speed and leave a short wake, then return to the undisturbed path. */
 function avoid(pos: THREE.Vector3, velocity: THREE.Vector3, hero: Vec3, flight: Vec3) {
   offset.set(pos.x - hero[0], pos.y - hero[1], pos.z - hero[2]);
-  if (offset.lengthSq() > 100 * 100) return;
   relative.fromArray(flight).sub(velocity);
   const speed = relative.length();
   if (speed > 0) relative.divideScalar(speed);
@@ -193,6 +192,63 @@ function writeFish(target: THREE.TypedArray, i: number, roll: number, size: numb
   pos.toArray(target, start + 12);
 }
 
+// Both poses needed for the heading lie inside the same four uniform
+// samples. Interpolate the undisturbed path only. The player's wake and
+// the basis are evaluated at display time, even on a repeated frame.
+const PATH_RATE = 20; // The heading looks 50 ms ahead.
+class SwimPath {
+  private readonly samples = Array.from({ length: 4 }, () => new Float64Array(MAX_COUNT * 4));
+  private readonly ticks = [NaN, NaN, NaN, NaN];
+  route?: Route;
+
+  sample(route: Route, fish: Fish[], tick: number) {
+    if (route !== this.route) {
+      this.route = route;
+      this.ticks.fill(NaN);
+    }
+    const slot = tick & 3, data = this.samples[slot];
+    if (this.ticks[slot] !== tick) {
+      const t = schoolTime(route, tick / PATH_RATE);
+      for (let i = 0; i < route.count; i++) {
+        data[4 * i + 3] = swim(pos, route, fish[i], t);
+        pos.toArray(data, 4 * i);
+      }
+      this.ticks[slot] = tick;
+    }
+    return data;
+  }
+}
+
+// Lagrange weights at u for samples at -1, 0, 1, 2.
+function weights(w: THREE.Vector4, u: number) {
+  return w.set(-u * (u - 1) * (u - 2) / 6, (u + 1) * (u - 1) * (u - 2) / 2,
+    -(u + 1) * u * (u - 2) / 2, (u + 1) * u * (u - 1) / 6);
+}
+
+function interpolate(w: THREE.Vector4, a: Float64Array, b: Float64Array, c: Float64Array, d: Float64Array, i: number) {
+  return w.x * a[i] + w.y * b[i] + w.z * c[i] + w.w * d[i];
+}
+
+// Each batch shares the original vertices and indices at both levels of
+// detail. Only the compacted school colours and tail phases are private.
+function withFish(source: THREE.BufferGeometry, fish: THREE.InstancedBufferAttribute) {
+  const g = new THREE.BufferGeometry();
+  for (const name in source.attributes) g.setAttribute(name, source.attributes[name]);
+  g.setIndex(source.index);
+  return g.setAttribute('fishPaint', fish);
+}
+
+function schoolBatch(detail: THREE.BufferGeometry, distant: THREE.BufferGeometry, material: THREE.Material) {
+  const paint = new THREE.InstancedBufferAttribute(new Float32Array(MAX_COUNT * 4), 4).setUsage(THREE.DynamicDrawUsage);
+  const near = withFish(detail, paint), far = withFish(distant, paint);
+  const mesh = new THREE.InstancedMesh(near, material, MAX_COUNT);
+  mesh.renderOrder = 1;
+  mesh.frustumCulled = false;
+  mesh.receiveShadow = true;
+  mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  return { mesh, near, far, paint };
+}
+
 /** One instanced draw per visible school. Offscreen schools need no simulation. */
 export class SkyFish extends THREE.Group {
   private readonly routes: Map<number, Route[]>;
@@ -203,10 +259,13 @@ export class SkyFish extends THREE.Group {
   private readonly geometry = fishGeometry();
   private readonly distant = distantFishGeometry();
   private readonly material = fishMaterial(this.time);
-  private readonly batches: THREE.InstancedMesh[] = [];
+  private readonly paths: SwimPath[] = [];
+  private readonly batches: ReturnType<typeof schoolBatch>[] = [];
   private readonly frustum = new THREE.Frustum();
   private readonly clip = new THREE.Matrix4();
   private readonly bounds = new THREE.Sphere();
+  // The longest fish at full tail swing fits inside 1.2 m.
+  private readonly body = new THREE.Sphere(pos, 1.2);
 
   constructor(world: World) {
     super();
@@ -214,15 +273,24 @@ export class SkyFish extends THREE.Group {
   }
 
   private batch() {
-    const mesh = new THREE.InstancedMesh(this.geometry, this.material, MAX_COUNT);
-    mesh.renderOrder = 1;
-    mesh.frustumCulled = false;
-    mesh.receiveShadow = true;
-    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.fish.forEach((f, i) => mesh.setColorAt(i, f.tint));
-    this.add(mesh);
-    this.batches.push(mesh);
-    return mesh;
+    const batch = schoolBatch(this.geometry, this.distant, this.material);
+    this.add(batch.mesh);
+    this.batches.push(batch);
+    return batch;
+  }
+
+  // Preserve the other schools' samples when one enters or leaves the view.
+  private path(route: Route, index: number) {
+    const path = this.paths[index] ??= new SwimPath();
+    if (path.route !== route) {
+      for (let i = index + 1; i < this.paths.length; i++) {
+        if (this.paths[i].route !== route) continue;
+        this.paths[index] = this.paths[i];
+        this.paths[i] = path;
+        break;
+      }
+    }
+    return this.paths[index];
   }
 
   private collectNearbyRoutes(eye: THREE.Vector3) {
@@ -256,34 +324,61 @@ export class SkyFish extends THREE.Group {
     this.time.value = t;
     this.collectNearbyRoutes(camera.position);
     this.frustum.setFromProjectionMatrix(this.clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
-    let used = 0;
+    const tick = Math.floor(t * PATH_RATE), u = t * PATH_RATE - tick;
+    weights(current, u);
+    weights(ahead, u + 1).sub(current).multiplyScalar(PATH_RATE);
+    let used = 0, paths = 0;
     for (const route of this.nearby) {
       if (camera.position.distanceToSquared(route) > reach(route.radius, route.extent) ** 2) continue;
       const now = schoolTime(route, t);
       const distance = this.visibleDistance(route, now, camera.position);
       if (distance >= RANGE) continue;
-      const next = schoolTime(route, t + 0.05);
-      const mesh = this.batches[used] ?? this.batch();
-      used++;
-      mesh.visible = true;
-      mesh.geometry = distance > 115 ? this.distant : this.geometry;
-      mesh.count = route.count;
+      const path = this.path(route, paths++);
+      const a = path.sample(route, this.fish, tick - 1), b = path.sample(route, this.fish, tick);
+      const c = path.sample(route, this.fish, tick + 1), d = path.sample(route, this.fish, tick + 2);
       const fade = 1 - THREE.MathUtils.smoothstep(distance, 200, RANGE);
-      for (let i = 0; i < mesh.count; i++) {
-        const f = this.fish[i];
-        const turn = swim(pos, route, f, now);
-        swim(velocity, route, f, next);
-        velocity.sub(pos).multiplyScalar(20);
-        avoid(pos, velocity, hero, flight);
+      // Only allocate a draw when the first fish enters the view.
+      let batch = this.batches[used], count = 0, repaint = false;
+      for (let i = 0; i < route.count; i++) {
+        const f = this.fish[i], k = i * 4;
+        pos.set(interpolate(current, a, b, c, d, k),
+          interpolate(current, a, b, c, d, k + 1), interpolate(current, a, b, c, d, k + 2));
+        // A fish in the wake can dodge into view. Test those after avoidance.
+        const close = (pos.x - hero[0]) ** 2 + (pos.y - hero[1]) ** 2 + (pos.z - hero[2]) ** 2 <= 100 * 100;
+        if (!close && !this.frustum.intersectsSphere(this.body)) continue;
+        velocity.set(interpolate(ahead, a, b, c, d, k),
+          interpolate(ahead, a, b, c, d, k + 1), interpolate(ahead, a, b, c, d, k + 2));
+        if (close) {
+          avoid(pos, velocity, hero, flight);
+          if (!this.frustum.intersectsSphere(this.body)) continue;
+        }
+        const turn = interpolate(current, a, b, c, d, k + 3);
         const roll = 0.3 * turn + 0.12 * Math.sin(t * 3 + f.phase);
-        writeFish(mesh.instanceMatrix.array, i, roll, f.size * fade);
+        batch ??= this.batch();
+        const { mesh, paint } = batch;
+        const slot = count++;
+        writeFish(mesh.instanceMatrix.array, slot, roll, f.size * fade);
+        // Slot order changes as neighbours leave the screen. Keep the same
+        // tint and swim beat, and upload only when the mapping changes.
+        if (paint.getW(slot) !== i + 1) {
+          paint.setXYZW(slot, f.tint.r, f.tint.g, f.tint.b, i + 1);
+          repaint = true;
+        }
       }
+      if (!count) continue;
+      used++;
+      const { mesh, paint, near, far } = batch;
+      mesh.geometry = distance > 115 ? far : near;
+      mesh.count = count;
+      mesh.userData.schoolSize = route.count;
+      mesh.visible = true;
+      if (repaint) uploadPrefix(paint, mesh.count * 4);
       uploadPrefix(mesh.instanceMatrix, mesh.count * 16);
     }
-    while (used < this.batches.length) this.batches[used++].visible = false;
+    while (used < this.batches.length) this.batches[used++].mesh.visible = false;
   }
 }
 
 const pos = new THREE.Vector3(), velocity = new THREE.Vector3();
 const origin = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
-const m = new THREE.Matrix4();
+const m = new THREE.Matrix4(), current = new THREE.Vector4(), ahead = new THREE.Vector4();

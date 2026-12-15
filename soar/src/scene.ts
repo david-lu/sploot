@@ -22,6 +22,7 @@ export const SKY_FILL = 0x9bb8e0;
 // Metres from the nearest edge of the updraft's bounds. Keep the full path
 // close by, then join every second, third or fifth sample as it recedes.
 const WISP_LODS = [{ distance: 400, step: 2 }, { distance: 1000, step: 3 }, { distance: 2200, step: 5 }];
+const DISTANT_WISPS = 290;
 
 export class WorldView {
   readonly group = new THREE.Group();
@@ -173,13 +174,14 @@ export class WorldView {
   }
 
   update(dt: number, eye?: THREE.Vector3) {
-    const { uTime, uRange } = this.wispMat.uniforms;
+    const { uTime, uRange, uDistantOpacity } = this.wispMat.uniforms;
     uTime.value += dt;
+    const range = uDistantOpacity.value === 0 ? Math.min(uRange.value, DISTANT_WISPS) : uRange.value;
     for (const flow of this.flows) {
       const wisps = flow.wisps;
       const distance = eye ? wisps.geometry.boundingBox!.distanceToPoint(eye) : 0;
       const visible = distance < uRange.value;
-      wisps.visible = visible && !this.showTubes;
+      wisps.visible = !this.showTubes && distance < range;
       if (wisps.visible) {
         // Leave a margin on the way back in so a small camera movement can't flicker between levels.
         let level = flow.level;
@@ -340,13 +342,16 @@ const UPDRAFT_VISIBILITY = /* glsl */ `
     float a = 1.0;
     #ifdef AFTER_CLOUDS
       vec2 uv = gl_FragCoord.xy / uRes;
-      if (here > sceneDistance(uv)) discard;
+      if (here >= hazeFar * ${FADE_TO.toFixed(3)} || here > sceneDistance(uv)) discard;
+      // Avoid tracing both volumes for strands behind opaque cloud.
+      float transmission = throughCloud(uv, here, 30.0);
+      if (transmission <= 0.0) discard;
       vec3 ray = (vWorld - cameraPosition) / max(here, 1e-5);
       float air = hazeDepth(hazeSpan(here), here, hazeBeta, hazeHeightScale(cameraPosition.y, ray.y * here));
       float mist = cloudHazePath(cameraPosition, ray, here).x;
       a *= exp(-(air + mist)) * (1.0 - smoothstep(hazeFar * ${FADE_FROM.toFixed(3)}, hazeFar * ${FADE_TO.toFixed(3)}, here));
       a *= 1.0 - cloudFogAmount(cameraPosition, ray, here);
-      a *= throughCloud(uv, here, 30.0);
+      a *= transmission;
     #endif
     return a;
   }`;
@@ -401,7 +406,10 @@ function wispMaterial(): THREE.ShaderMaterial {
         float pixel = max(0.0001, fwidth(vFlow.y));
         float id = vStrand.x, n = vStrand.y;
         float x = vFlow.y;
-        if (fade < 0.003 || abs(x) > 0.15 + 0.5 * pixel) discard;
+        float near = 1.0 - smoothstep(110.0, ${DISTANT_WISPS}.0, here);
+        float opacity = vStrand.z * mix(1.0, uDistantOpacity, 1.0 - near);
+        // The stroke is clamped to one before its opacity and fade.
+        if (opacity * fade < 0.003 || abs(x) > 0.15 + 0.5 * pixel) discard;
 
         // Each moving wisp has a different length. Fade to zero before the next one.
         float seed = fract(0.318 + id * 0.618034);
@@ -417,10 +425,9 @@ function wispMaterial(): THREE.ShaderMaterial {
         float a = (0.20 * mist + 0.95 * core) * pulse * (1.0 + 0.16 * glint);
 
         // An outside view sees the far wall through the near one. Inside, keep that wall legible.
-        float near = 1.0 - smoothstep(110.0, 290.0, here);
         if (!gl_FrontFacing) a *= mix(0.06, 1.0, near);
         a *= 1.0 - 0.62 * smoothstep(320.0, 1400.0, here);
-        a = min(1.0, a) * vStrand.z * mix(1.0, uDistantOpacity, 1.0 - near);
+        a = min(1.0, a) * opacity;
         if (a * fade < 0.003) discard;
         float light = 0.5 + 0.5 * dot(normalize(vRadial), uSunDir);
         vec3 colour = mix(uShade, uSun, 0.14 + 0.25 * light + 0.32 * core + 0.22 * pulse) * (0.92 + 0.32 * glint);

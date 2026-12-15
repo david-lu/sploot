@@ -288,15 +288,21 @@ export function castShadows(shader: THREE.WebGLProgramParametersWithUniforms) {
       #else
         float opacityCast = castStrength;
       #endif
-      if (soarCast < 1.0 && playerOn > 0.5 && opacityCast > 0.0) {
-        float actorCast = 1.0 - pastActors(castPoint);
+      if (soarFacing > 0.0 && soarCast < 1.0 && playerOn > 0.5 && opacityCast > 0.0) {
+        #ifdef CHARCOAL_PLAYER
+          // Use Nessa's skinned normals for the walrus and other moving
+          // casters. Her own tile would shadow the hair against her face.
+          float actorCast = 1.0 - pastSoldiers(castPoint);
+        #else
+          float actorCast = 1.0 - pastActors(castPoint);
+        #endif
         if (actorCast > soarCast) {
           soarCast = actorCast;
           soarBoundary = actorCast * (1.0 - actorCast);
         }
       }
       soarCast = brushedCast(clamp(soarCast, 0.0, 1.0), soarBoundary, castPoint, soarFar) * opacityCast;
-      soarCast *= smoothstep(0.0, 0.10, dot(geometryNormal, directionalLights[0].direction));
+      soarCast *= smoothstep(0.0, 0.10, soarFacing);
       reflectedLight.directDiffuse *= 1.0 - soarCast;
     #endif`);
 }

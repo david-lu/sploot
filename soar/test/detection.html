@@ -24,7 +24,7 @@
   const npc = crew.gunners[0];
   camera.position.set(0, crew.muzzle(npc)[1], 100);
   const target = { pos: camera.position.toArray(), vel: [0, 0, 0], mode: 'flying' };
-  const checks = [];
+  const checks = [], bounds = over.getBoundingClientRect();
   for (const kind of ['rifle', 'rocket']) {
     crew.reset();
     npc.look = 0;
@@ -34,7 +34,7 @@
     document.body.append(row);
     for (const seconds of [0.3, 1.5, DETECTION_TIME - 0.1, DETECTION_TIME, DETECTION_TIME + 1.8]) {
       while (ticks < Math.round(seconds * 120)) { crew.step(target, 1 / 120); ticks++; }
-      ring.update(crew, camera, over, 1 / 60);
+      ring.update(crew, camera, bounds, 1 / 60);
       // Sample the arc directly ahead, inside the radius of any arrowheads.
       const scale = Math.min(devicePixelRatio, 2), w = Math.round(160 * scale), h = Math.round(80 * scale);
       const x = Math.round((ring.el.width - w) / 2), y = Math.round(ring.el.height / 2 + 40 * scale);
@@ -67,6 +67,22 @@
         ? g > r * 0.75 && r > brightness && count > area
         : g < r * 0.25 && r > 240);
       checks.push(pass);
+      if (seconds === 1.5) {
+        // Compare clipped arcs and their halos to a full draw with the
+        // same uniforms, including bearings across the viewport axes.
+        const { width, height } = ring.el;
+        const clipped = new Uint8Array(width * height * 4), full = new Uint8Array(clipped.length);
+        for (const angle of [0.7, 1.6, -2.4, 0]) {
+          camera.rotation.y = angle;
+          ring.update(crew, camera, bounds, 0);
+          gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, clipped);
+          checks.push(!gl.isEnabled(gl.SCISSOR_TEST));
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          gl.drawArrays(gl.TRIANGLES, 0, 3);
+          gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, full);
+          checks.push(full.every((value, i) => clipped[i] === value));
+        }
+      }
       area = count;
       brightness = r;
       const frame = document.createElement('figure'), image = document.createElement('canvas');

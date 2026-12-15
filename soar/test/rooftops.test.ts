@@ -210,6 +210,31 @@ describe('robot rooftops', () => {
     expect(solid.floorBelow(x, y + 12, z)).toBeCloseTo(y);
   });
 
+  it('shares matching paint without sharing the fade or the case and dish tints', () => {
+    const { mesh } = render(new Gunners(town));
+    const paint = (name: string) => mesh(name).material as THREE.MeshLambertMaterial;
+    expect(paint('cargo')).toBe(paint('tower'));
+    expect(paint('cargo')).not.toBe(paint('cargoFar'));
+    expect(mesh('cargo').geometry.getAttribute('fade')).not.toBe(mesh('tower').geometry.getAttribute('fade'));
+    expect(paint('base')).toBe(paint('dish'));
+    expect(paint('lid')).toBe(paint('chest'));
+    expect(paint('dish')).not.toBe(paint('chest'));
+
+    // Both use one program, but switching between them must update the paint.
+    const compile = (m: THREE.MeshLambertMaterial) => {
+      const shader = { ...THREE.ShaderLib.lambert, uniforms: {} } as THREE.WebGLProgramParametersWithUniforms;
+      m.onBeforeCompile(shader, {} as THREE.WebGLRenderer);
+      return shader;
+    };
+    const dish = compile(paint('dish')), chest = compile(paint('chest'));
+    expect(paint('dish').defines).toEqual(paint('chest').defines);
+    expect(paint('dish').customProgramCacheKey()).toBe(paint('chest').customProgramCacheKey());
+    expect(dish.vertexShader).toBe(chest.vertexShader);
+    expect(dish.fragmentShader).toBe(chest.fragmentShader);
+    expect(dish.uniforms.panelTint.value).not.toEqual(chest.uniforms.panelTint.value);
+    expect(dish.uniforms.tActorBrush.value).toBe(chest.uniforms.tActorBrush.value);
+  });
+
   it('keeps the charcoal paint and cloud fill on every moving and static detail level', () => {
     const { view, mesh } = render(new Gunners(town));
     const near = mesh('cargo').material as THREE.MeshLambertMaterial;
@@ -351,7 +376,9 @@ describe('robot rooftops', () => {
     const { view, mesh } = render(new Gunners({ ...town, blocks: [roof, other] }));
     const eye = new THREE.Vector3(60, 90, 0);
     view.update(eye, 320, 0);
+    const lidVersion = mesh('lid').instanceMatrix.version;
     view.update(eye, 320, 1);
+    expect(mesh('lid').instanceMatrix.version).toBe(lidVersion);
     const dish = mesh('dish');
     expect(dish.count).toBe(2);
     const fade = dish.geometry.getAttribute('fade') as THREE.BufferAttribute;
@@ -397,9 +424,11 @@ describe('robot rooftops', () => {
     expect(view.update(camera, 320, 0.65)).toBe(false);
     expect(at('dish')).not.toEqual(dish);
     expect(at('lid')).not.toEqual(lid);
+    const openVersion = mesh('lid').instanceMatrix.version;
     expect(mesh('metalScraps').count).toBe(1);
     expect(at('metalScraps').elements[13]).toBeGreaterThan(at('chest').elements[13] + 0.8);
     view.update(camera, 320, 2);
+    expect(mesh('lid').instanceMatrix.version).toBe(openVersion);
     expect(mesh('metalScraps').visible).toBe(false);
     expect(mesh('cargo').instanceMatrix.version).toBe(version);
     expect(view.update(camera.set(-25, 90, 0), 320, 2)).toBe(true);

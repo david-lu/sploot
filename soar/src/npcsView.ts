@@ -30,6 +30,7 @@ function publish(mesh: THREE.InstancedMesh) {
 export class SoldierHealthBars {
   private layer = document.createElement('div');
   private bars: HTMLDivElement[] = [];
+  private visible = 0;
   private point = new THREE.Vector3();
 
   constructor(into: HTMLElement, private world: World) {
@@ -56,14 +57,16 @@ export class SoldierHealthBars {
       if (g.down || !g.hp) continue;
       const [x, y, z] = g.pos;
       const p = this.point.set(x, y + GUNNER_HEIGHT + 0.45, z);
-      const distance = p.distanceTo(camera.position);
-      if (distance >= 55) continue;
+      const distanceSq = p.distanceToSquared(camera.position);
+      if (distanceSq >= 55 * 55) continue;
       p.project(camera);
       if (Math.abs(p.z) > 1 || Math.abs(p.x) > 1 || Math.abs(p.y) > 1) continue;
       if (blocked(this.world, eye, [x, y + GUNNER_HEIGHT - 0.25, z])) continue;
 
-      const bar = this.bars[count++] ?? this.create();
-      bar.hidden = false;
+      const distance = Math.sqrt(distanceSq);
+      const bar = this.bars[count] ?? this.create();
+      if (count >= this.visible) bar.hidden = false;
+      count++;
       bar.style.left = `${50 * (1 + p.x)}%`;
       bar.style.top = `${50 * (1 - p.y)}%`;
       bar.style.scale = String(1 - 0.48 * THREE.MathUtils.smoothstep(distance, 6, 32));
@@ -75,7 +78,8 @@ export class SoldierHealthBars {
       // Leave a brief pale trace in the segment just lost, timed to the stagger.
       bar.style.setProperty('--hit', String(1 - THREE.MathUtils.smoothstep(REEL - g.reel, 0.06, 0.34)));
     }
-    for (; count < this.bars.length; count++) this.bars[count].hidden = true;
+    for (let i = count; i < this.visible; i++) this.bars[i].hidden = true;
+    this.visible = count;
   }
 }
 

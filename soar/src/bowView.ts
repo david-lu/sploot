@@ -81,11 +81,13 @@ export class BowView {
   private readonly limbs = new THREE.Mesh(bowGeometry(), this.arrow.material);
   private readonly string = new THREE.Mesh(new THREE.CylinderGeometry(0.003, 0.003, 1, 5), new THREE.MeshBasicMaterial({ color: LINEN }));
   private readonly other = this.string.clone();
-  private readonly trail = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0, 1, 6).rotateX(Math.PI / 2).translate(0, 0, -0.5),
+  // Prepare the trail's shared geometry and material before any arrows fly.
+  readonly trail = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0, 1, 6).rotateX(Math.PI / 2).translate(0, 0, -0.5),
     new THREE.MeshBasicMaterial({ color: new THREE.Color(4, 1.9, 0.4), transparent: true, opacity: 0.8, depthWrite: false }));
 
   constructor() {
     this.held.name = 'Bow';
+    this.trail.name = 'Arrow trail';
     this.held.visible = false;
     this.arrow.name = 'Arrow';
     this.string.name = 'Upper string';

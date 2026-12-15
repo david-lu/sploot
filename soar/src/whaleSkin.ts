@@ -1,61 +1,9 @@
 import * as THREE from 'three';
-import { BRUSHWORK, brushTexture } from './brushstroke';
 import { charcoalMaterial } from './charcoal';
 import { random } from './world';
 
-/** Lay in long strokes along the flank. Smaller dry marks drag the edges
- * of the pigment, with a lighter touch around the eye and throat pleats.
- * The last passes wrap across the spine in rest space, so the rider can
- * follow individual brush marks without a mirror seam underfoot. */
 export function whaleMaterial(map: THREE.Texture) {
-  const material = charcoalMaterial(new THREE.MeshLambertMaterial({ map, vertexColors: true }), 'prop');
-  const charcoal = material.onBeforeCompile;
-  material.onBeforeCompile = (shader, renderer) => {
-    charcoal(shader, renderer);
-    shader.uniforms.whaleBrush = { value: brushTexture() };
-    shader.uniforms.whaleBrushwork = BRUSHWORK;
-    shader.vertexShader = 'attribute vec3 blade; varying vec3 vBlade;\n' +
-      shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvBlade = blade;');
-    shader.fragmentShader = /* glsl */ `
-      varying vec3 vBlade;
-      uniform sampler2D whaleBrush;
-      uniform float whaleBrushwork;
-      vec2 strokeAt(vec2 uv) { return texture2D(whaleBrush, uv).rg - 0.5; }
-    ` + shader.fragmentShader.replace('#include <map_fragment>', /* glsl */ `{
-      vec2 uv = vMapUv;
-      vec2 flow = mix(uv, vBlade.xy, vBlade.z);
-      flow.y += 0.035 * sin(flow.x * 14.0 + flow.y * 5.0);
-      vec2 wash = strokeAt(flow * vec2(3.4, 1.85));
-      vec2 dry = strokeAt(flow * vec2(11.0, 6.0) + wash * 0.075);
-      float awayFromEye = smoothstep(0.02, 0.08, length(uv - vec2(0.274, 0.636)));
-      float strength = whaleBrushwork * mix(0.24, 1.0, awayFromEye);
-      vec2 drag = (wash.yx * 0.017 + dry * 0.012) * strength;
-      // Keep both sides of the atlas border clean.
-      drag.y *= smoothstep(0.0, 0.02, abs(uv.y - 0.2));
-      vec3 paint = textureGrad(map, uv + drag, dFdx(uv), dFdy(uv)).rgb;
-
-      vec3 fin = textureGrad(map, vBlade.xy + drag, dFdx(vBlade.xy), dFdy(vBlade.xy)).rgb;
-      paint = mix(paint, fin, vBlade.z);
-      vec2 detail = vPaper.zx + vec2(-0.46, 0.57) * vPaper.y;
-      vec2 scumble = strokeAt(detail * 0.058 + dry * 0.052);
-      vec2 bristles = strokeAt(detail * vec2(0.32, 0.41) + scumble * 0.06);
-      vec2 pigment = 0.78 * wash + 0.62 * dry + 0.46 * scumble + 0.32 * bristles;
-      paint *= 1.0 + strength * (pigment.x + vec3(0.45, 0.02, -0.38) * pigment.y);
-      // The cornea uses its own coordinates in the plane of the eyelids.
-      if (uv.x < 0.0) {
-        vec2 p = vec2(uv.x + 2.91, 1.0 - uv.y);
-        float r = length(p);
-        float ray = sin(56.0 * atan(p.y, p.x) + 9.0 * r);
-        float iris = smoothstep(0.395, 0.455, r) * (1.0 - smoothstep(0.57, 0.69, r));
-        vec3 amber = vec3(0.69, 0.33, 0.115) * (0.62 - p.y * 0.55 + 0.12 * ray);
-        paint = vec3(0.018, 0.014, 0.017) + amber * iris;
-        paint += vec3(0.12, 0.17, 0.21) * smoothstep(0.06, 0.39, p.y - 0.2 * p.x) * (1.0 - smoothstep(.59, .87, r));
-        paint += vec3(2.1, 2.2, 2.3) * (1.0 - smoothstep(0.08, 0.125, length(p - vec2(.23,.23))));
-      }
-      diffuseColor.rgb *= max(paint, vec3(0.0));
-    }`);
-  };
-  return material;
+  return charcoalMaterial(new THREE.MeshLambertMaterial({ map, vertexColors: true }), { kind: 'whale' });
 }
 
 /** One flank from nose to tail stock, with a strip below for the fins.

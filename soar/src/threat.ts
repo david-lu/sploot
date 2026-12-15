@@ -76,7 +76,8 @@ void main() {
       float soft = mix(0.05, 0.006, h);
       float tri = (1.0 - smoothstep(-soft, soft, sdf)) * show * mix(0.45, 1.0, k) * blink;
       vec3 mc = mix(vec3(1.0, 0.45, 0.25), vec3(1.0, 0.16, 0.1), k);
-      float glow = exp(-pow(max(sdf, 0.0) / mix(0.08, 0.03, h), 2.0)) * show * blink * 0.4;
+      float halo = max(sdf, 0.0) / mix(0.08, 0.03, h);
+      float glow = exp(-halo * halo) * show * blink * 0.4;
       col += mc * (tri + glow * 0.5);
       cover = max(cover, max(tri, glow * 0.5));
     }
@@ -100,6 +101,9 @@ export class ThreatRing {
   private marks = new Float32Array(MAX * 4);
   private states = new Float32Array(MAX * 3);
   private drawn = false;
+  private bounds?: DOMRectReadOnly;
+  private pixelRatio = 0;
+  private radius = 0;
 
   constructor() {
     this.el = document.createElement('canvas');
@@ -132,8 +136,8 @@ export class ThreatRing {
 
   reset() { this.shown.clear(); }
 
-  /** Each frame: the ring over the picture (`over`: the canvas it's drawn over), from the camera. */
-  update(gunners: Gunners, camera: THREE.Camera, over: HTMLCanvasElement, dt: number, on = true) {
+  /** Use the bounds captured at resize so HUD writes don't force a layout during combat. */
+  update(gunners: Gunners, camera: THREE.Camera, r: DOMRectReadOnly, dt: number, on = true) {
     this.clock += dt;
     const gl = this.gl;
     if (!gl || !this.prog) return;
@@ -181,8 +185,41 @@ export class ThreatRing {
     if (!n && !this.drawn) return;
     this.drawn = n > 0;
     if (!n) { gl.clear(gl.COLOR_BUFFER_BIT); return; }
-    const r = over.getBoundingClientRect(), dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (r !== this.bounds || dpr !== this.pixelRatio) this.resize(gl, r, dpr);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    // Arrowheads come first and have a diffuse halo. With arcs alone
+    // we can bound every contributing fragment by the shader's chord test.
+    const arcsOnly = this.marks[3] < 1.5;
+    if (arcsOnly) this.clipArcs(gl, n);
+    gl.uniform1i(this.u.uCount, n);
+    gl.uniform4fv(this.u.uMark, this.marks);
+    gl.uniform3fv(this.u.uState, this.states);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    if (arcsOnly) gl.disable(gl.SCISSOR_TEST);
+  }
+
+  private clipArcs(gl: WebGLRenderingContext, n: number) {
+    let left = 1, right = -1, bottom = 1, top = -1;
+    for (let i = 0; i < n * 4; i += 4) {
+      const chord = Math.sqrt(13) * (0.09 + 0.25 * this.marks[i + 2]);
+      const x = this.marks[i], y = this.marks[i + 1];
+      left = Math.min(left, x - chord); right = Math.max(right, x + chord);
+      bottom = Math.min(bottom, y - chord); top = Math.max(top, y + chord);
+    }
+    // The shader only visits radii from 0.5 to 1.7. Round outward
+    // with a pixel of slack for the CPU and shader float difference.
+    const min = (v: number) => Math.floor(v * (v < 0 ? 1.7 : 0.5) * this.radius) - 1;
+    const x = min(left), y = min(bottom);
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor(this.el.width / 2 + x, this.el.height / 2 + y, -min(-right) - x, -min(-top) - y);
+  }
+
+  private resize(gl: WebGLRenderingContext, r: DOMRectReadOnly, dpr: number) {
+    this.bounds = r;
+    this.pixelRatio = dpr;
     const R = Math.max(64, Math.min(110, Math.min(r.width, r.height) * 0.14)) * dpr;
+    this.radius = R;
     const side = Math.ceil(1.7 * R) * 2;
     const W = Math.min(side, Math.max(1, Math.round(r.width * dpr)));
     const H = Math.min(side, Math.max(1, Math.round(r.height * dpr)));
@@ -191,14 +228,8 @@ export class ThreatRing {
       left: `${r.left + (r.width - W / dpr) / 2}px`, top: `${r.top + (r.height - H / dpr) / 2}px`,
       width: `${W / dpr}px`, height: `${H / dpr}px`,
     });
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.useProgram(this.prog);
     gl.viewport(0, 0, W, H);
     gl.uniform2f(this.u.uCentre, W / 2, H / 2);
     gl.uniform1f(this.u.uR, R);
-    gl.uniform1i(this.u.uCount, n);
-    gl.uniform4fv(this.u.uMark, this.marks);
-    gl.uniform3fv(this.u.uState, this.states);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 }

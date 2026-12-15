@@ -41,7 +41,7 @@ describe('sky fish', () => {
         const schools = drawn(fish);
         if (schools.length) sightings++;
         peak = Math.max(peak, schools.length);
-        for (const school of schools) sizes.add(school.count);
+        for (const school of schools) sizes.add(school.userData.schoolSize);
       }
       expect(sightings).toBeGreaterThan(12);
     }
@@ -85,7 +85,39 @@ describe('sky fish', () => {
     camera.lookAt(end);
     camera.updateMatrixWorld();
     fish.update(9, camera, far, still);
-    expect(drawn(fish).some(m => m.count === 800)).toBe(true);
+    const tip = drawn(fish).find(m => m.userData.schoolSize === 800)!;
+    expect(tip.count).toBeLessThan(800);
+    expect(positions(tip).some(p => p.equals(end))).toBe(true);
+  });
+
+  it('keeps each visible tint, tail phase and pose while packing a partial school', () => {
+    const fish = new SkyFish(launch), camera = view();
+    camera.position.set(0, 502, 160);
+    camera.lookAt(0, 502, 56);
+    camera.updateMatrixWorld();
+    const t = 9.037;
+    fish.update(t, camera, far, still);
+    const full = drawn(fish).find(m => m.count === 800)!;
+    const poses = full.instanceMatrix.array.slice();
+    const colours = full.geometry.getAttribute('fishPaint').array.slice();
+    camera.fov = 6;
+    camera.updateProjectionMatrix();
+    fish.update(t, camera, far, still);
+    const partial = drawn(fish).find(m => m.userData.schoolSize === 800)!;
+    expect(partial.count).toBeGreaterThan(0);
+    expect(partial.count).toBeLessThan(800);
+    const packed = partial.geometry.getAttribute('fishPaint');
+    for (let i = 0; i < partial.count; i++) {
+      const id = packed.getW(i) - 1;
+      expect(packed.array.slice(i * 4, i * 4 + 4)).toEqual(colours.slice(id * 4, id * 4 + 4));
+      expect(partial.instanceMatrix.array.slice(i * 16, i * 16 + 16)).toEqual(poses.slice(id * 16, id * 16 + 16));
+    }
+    // The sampling window can be refilled after an arbitrary jump.
+    fish.update(40.19, camera, far, still);
+    camera.fov = 55;
+    camera.updateProjectionMatrix();
+    fish.update(t, camera, far, still);
+    expect(drawn(fish).find(m => m.count === 800)!.instanceMatrix.array).toEqual(poses);
   });
 
   it('narrows the 800-fish school to fit a tight route around a building', () => {
@@ -93,7 +125,8 @@ describe('sky fish', () => {
       ...launch.blocks, { kind: 'tower', min: [84, 0, -10], max: [94, 600, 10] },
     ] });
     const camera = view();
-    camera.position.set(0, 502, 0);
+    // See the entire arc, including both ends at right angles to the centre.
+    camera.position.set(-100, 502, 0);
     camera.lookAt(84, 502, 0);
     camera.updateMatrixWorld();
     // The 56 m loop passes the wall at +X. Leave room for dodge, fins and overhang.
@@ -146,7 +179,8 @@ describe('sky fish', () => {
 
   it('eases between faster and slower swimming without sudden changes of pace', () => {
     const fish = new SkyFish(launch), camera = view();
-    camera.position.set(0, 750, 0);
+    // Keep the full school in view as it turns.
+    camera.position.set(0, 810, 0);
     camera.lookAt(0, 0, 0);
     camera.updateMatrixWorld();
     // Measure forward progress on the 62 m loop independently of lateral sway.

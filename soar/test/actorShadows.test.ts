@@ -23,6 +23,7 @@ it('draws the player skin once in the atlas and keeps cutouts separate', () => {
   expect(casters).toHaveLength(2);
   expect(casters).toContain(cutout);
   const merged = casters.find(o => o !== cutout)!;
+  expect(merged.material).toMatchObject({ colorWrite: false, allowOverride: false });
   expect(merged.layers.isEnabled(0)).toBe(false);
   expect(merged.skeleton).toBe(parts[0].skeleton);
   expect(parts.every(o => o.layers.isEnabled(0))).toBe(true);

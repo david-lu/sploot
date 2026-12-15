@@ -70,8 +70,15 @@ explain the observations. The formulas, limits and controls are Soar’s choices
    parapet in **Wind garden** and **Apricot sky**. Keep the moss visible where
    the canopy shade and several root shadows overlap. The shade should stay on
    the slab as the leaves move, then recede with them by 48 m.
-   [Nessa's charcoal shader](src/charcoal.ts) also shades the soldiers, their
-   equipment, rooftop props and fish. The shared half-tones and soft contours
+   [Nessa's charcoal shader](src/charcoal.ts) also shades soldiers, equipment,
+   rooftop props, fish, the whale and the walrus. It binds their shared paper,
+   brushwork and shadow inputs. [Animal paint and motion](src/animalPaint.ts)
+   supply only the extra strokes and deformation each animal needs.
+   Keep changes to shader source reflected in the material defines so Three
+   can cache each program correctly. Use uniforms for changes in paint alone,
+   as on the radar dishes and cases. Batches with matching paint and textures
+   share a material while each geometry holds its own fade attributes.
+   The shared half-tones and soft contours
    use the light left after the cast shadow, including reflected skylight.
    On planes facing away from both sun and skylight, the shader lifts the
    paint partway toward a reference based on the open sky and full daylight.
@@ -82,9 +89,10 @@ explain the observations. The formulas, limits and controls are Soar’s choices
    The imported rooftop models use a 1.8× multiplier on their linear base
    colours before lighting, shared across detail levels.
    The cloud pass preserves the same diffuse fill on all charcoal surfaces.
-   It handles soldier shadows on Nessa separately so she can cast into the
-   actor atlas without sampling her own shadow. Check a moving edge across
-   the crown and shawl together. In **Apricot sky**, compare the shaded side
+   Nessa's materials use her surface normals to receive shadows from the
+   walrus and soldiers before MSAA resolves. They skip her own atlas tile.
+   Check a moving edge across the crown and shawl together, especially
+   while passing under the walrus. In **Apricot sky**, compare the shaded side
    of a cargo container and a soldier under cloud cover. The armour plates
    and recessed panels should remain distinct.
    The [building pencil](src/city.ts) draws after the opaque cloud mask has
@@ -95,10 +103,16 @@ explain the observations. The formulas, limits and controls are Soar’s choices
    from filling in the gaps between slabs as the tower recedes.
 3. [Cloud compositing](src/cloudvol.ts) evaluates a separate sightline to
    each visible wall, puff and bank. Before lighting the puffs, the renderer
-   draws depth for the three largest projected size ranges. Both draws use
-   the same shader to select covered samples, so a dissolving puff still
-   reveals the bank behind it. The cloud edges test compares the finished
-   pixels with and without the depth pass.
+   draws depth for the four largest projected size ranges. The depth shader
+   skips lighting and shares the colour shader's vertex positions and
+   coverage test, so a dissolving puff still reveals the bank behind it.
+   Both draws read the same [two noise samples per vertex](src/puffNoise.ts).
+   Their positions in the noise volume depend only on the puff and the
+   vertex direction. Keep camera distance, subdivision blending and lighting
+   outside the cache. Each detail level has a fixed number of slots. Puffs
+   beyond that limit sample the volume directly, as do GPUs without a
+   floating-point colour target. The cloud edges test compares the finished
+   pixels with and without the cache and with and without the depth pass.
    Low sunlight can reach a downward curve
    even under heavy overhead cover. Trace through the puffs toward the sun
    and apply building shadows to that light before choosing the cloud colours.

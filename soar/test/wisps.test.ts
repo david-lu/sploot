@@ -25,6 +25,21 @@ function wisps(spin: number, speed = 50, middleWidth = 50) {
 }
 
 describe('updraft wisps', () => {
+  it('skips fully transparent distant strands but keeps nearby strands and debug tubes', () => {
+    const { view, surface, tube } = wisps(25);
+    const eye = new THREE.Vector3(300, 400, surface.geometry.boundingBox!.max.z + 291);
+    view.setDistantWisps(0);
+    view.update(0, eye);
+    expect(surface.visible).toBe(false);
+    view.setFlowTubes(true);
+    view.update(0, eye);
+    expect(tube()!.visible).toBe(true);
+    view.setFlowTubes(false);
+    eye.z -= 30;
+    view.update(0, eye);
+    expect(surface.visible).toBe(true);
+  });
+
   it('controls distant opacity independently of draw range and individual wisp opacity', () => {
     const { view, surface, attributes } = wisps(25);
     const { uDistantOpacity, uRange } = surface.material.uniforms;

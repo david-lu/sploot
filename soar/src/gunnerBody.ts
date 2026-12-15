@@ -140,16 +140,20 @@ export class GunnerBodies {
   /** Choose the nearby soldiers once for both the animated bodies and npcsView. */
   update(npcs: Gunners, eye: THREE.Vector3, dt: number, alpha = 1, effects?: Effects): GunnerDrawList {
     this.ragdolls.length = 0;
-    const nearby = npcs.gunners
-      .map(g => {
-        const fall = this.falls.get(g);
-        const d = fall ? fall.position.distanceTo(eye) : Math.hypot(g.pos[0] - eye.x, g.pos[1] - eye.y, g.pos[2] - eye.z);
-        // Reserve a rig through impact, even if the camera passes other soldiers mid-swoop.
-        const priority = (!!g.jet && !g.down) || g.pinned || (g.down === Infinity && !fall) || !!fall?.ragdoll;
-        return { g, d, priority };
-      })
-      .filter(({ g, d }) => d < CREW_REACH && npcs.grounded(g) && this.falls.get(g) !== null)
-      .sort((a, b) => Number(b.priority) - Number(a.priority) || a.d - b.d).map(x => x.g);
+    // Most of the city is out of range. Only allocate sort entries for
+    // visible crews, keeping the same priority and nearest-first order.
+    const candidates: { g: Gunner; distanceSq: number; priority: boolean }[] = [];
+    for (const g of npcs.gunners) {
+      const fall = this.falls.get(g);
+      if (fall === null) continue;
+      const x = g.pos[0] - eye.x, y = g.pos[1] - eye.y, z = g.pos[2] - eye.z;
+      const distanceSq = fall ? fall.position.distanceToSquared(eye) : x * x + y * y + z * z;
+      if (distanceSq >= CREW_REACH * CREW_REACH || !npcs.grounded(g)) continue;
+      // Reserve a rig through impact, even if the camera passes other soldiers mid-swoop.
+      const priority = (!!g.jet && !g.down) || !!g.pinned || (g.down === Infinity && !fall) || !!fall?.ragdoll;
+      candidates.push({ g, distanceSq, priority });
+    }
+    const nearby = candidates.sort((a, b) => Number(b.priority) - Number(a.priority) || a.distanceSq - b.distanceSq).map(x => x.g);
     const rigged = this.ready ? nearby.slice(0, BODIES) : [];
     // A fall that has left the loaded city can no longer collide with its walls.
     for (const b of this.bodies) if (b.who && !rigged.includes(b.who)) this.release(b);

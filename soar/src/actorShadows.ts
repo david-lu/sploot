@@ -53,7 +53,12 @@ export class ActorShadows {
       return skin;
     }));
     if (!geometry) return;
-    const first = parts[0], caster = new THREE.SkinnedMesh(geometry, this.playerDepth);
+    // This merged skin has no vertex normals. Keep its program separate
+    // from the atlas override used by the bow and the unmerged clothing.
+    // Otherwise the first pose after drawing the bow can recompile the skin.
+    const depth = this.playerDepth.clone();
+    depth.allowOverride = false;
+    const first = parts[0], caster = new THREE.SkinnedMesh(geometry, depth);
     caster.position.copy(first.position);
     caster.quaternion.copy(first.quaternion);
     caster.scale.copy(first.scale);

@@ -182,8 +182,9 @@ renderer.shadowMap.enabled = true;
 const FULL_RATIO = CLEAR.sharp;
 let MAX_RATIO = FULL_RATIO;
 renderer.setPixelRatio(MAX_RATIO);
-const framePace = new FramePace();
+let framePace: FramePace | undefined;
 function keepPace(real: number) {
+  if (!framePace) return;
   const ratio = renderer.getPixelRatio();
   const next = framePace.sample(real, ratio, MAX_RATIO);
   if (next !== ratio) renderer.setPixelRatio(next);
@@ -329,12 +330,13 @@ void RoofProps.load(gunners, `${import.meta.env.BASE_URL}city/rooftops.glb`).the
   roofProps = props;
   scene.add(props.group);
   picture.prepareShaders([props.group]);
+  warmProps = true;
 }).catch(e => console.warn('Rooftop props unavailable', e));
 const gunnersView = new GunnersView(gunners);
 const soldierHealth = new SoldierHealthBars(document.getElementById('app')!, world);
-let warmBatches = true;
+let warmProps = false;
 gunnersView.loadFigures(`${import.meta.env.BASE_URL}characters/gunner-far.glb`).then(() => {
-  warmBatches = true;
+  picture.prepareActors(gunnersView.group);
 }).catch(e => console.error(e));
 scene.add(gunnersView.group);
 gunnersView.drawBoltsAfterClouds(SEE_THROUGH_LAYER, picture.wisps.uniforms);
@@ -351,6 +353,10 @@ effects.drawAfterClouds(SEE_THROUGH_LAYER, picture.wisps.uniforms);
 const nessa = new Character();
 const bow = new Bow(gunners, gunnerBodies), bowView = new BowView();
 scene.add(nessa.root, nessa.wings, bowView.held, bowView.flying);
+function prepareActors() {
+  picture.prepareActors(whale, walrus, bowView.held, bowView.trail, gunnersView.group, gunnerBodies.group, effects.group);
+}
+prepareActors();
 // Session-only diagnostic. Nothing is added to the scene until enabled.
 let showLanding = false;
 let landingMarker: THREE.Group | undefined;
@@ -389,11 +395,11 @@ nessa.load(nessaUrl, animationsUrl, `${import.meta.env.BASE_URL}animations/leap.
   flyer.walkSpeed = nessa.pace.walk;
   flyer.runSpeed = nessa.pace.run;
   flyer.sprintSpeed = nessa.pace.sprint;
-  picture.prepareShaders([nessa.root, nessa.wings, bowView.held, bowView.flying]);
+  picture.prepareShaders([nessa.root, nessa.wings]);
 }).catch((e) => { console.error(e); banner('Couldn\'t load Nessa'); });
 // Nearby soldiers use a same-size fallback while the animated bodies load.
 gunnerBodies.load(`${import.meta.env.BASE_URL}characters/gunner.glb`).then(() => {
-  picture.prepareShaders([gunnerBodies.group]);
+  picture.prepareActors(gunnerBodies.group);
 }).catch((e) => console.error(e));
 
 // Wind streaks: thin ribbons hanging in the air round the camera, drawn
@@ -518,10 +524,12 @@ function shakeOn(dt: number): boolean {
 }
 
 
+let viewport: DOMRect;
 function resize() {
   // (The picture has the page but for the options' panel at the right.)
   const app = document.getElementById('app')!, w = Math.max(1, app.clientWidth), h = Math.max(1, app.clientHeight);
   renderer.setSize(w, h, false);
+  viewport = renderer.domElement.getBoundingClientRect();
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
 }
@@ -743,7 +751,7 @@ function steerAxes(): [Vec3, Vec3] {
 
 // The options, in the panel at the right (panel.ts). Kept between visits where the browser lets it.
 /** Settings carried over from saves made before the current renderer. */
-const KEPT_ACROSS = new Set(['sick', 'steerWithCamera', 'help', 'anim', 'hud', 'fps', 'detail', 'draw', 'fov', 'sharp', 'shadows', 'shadowReach', 'sound', 'volume', 'shake', 'arrows', 'wispDraw']);
+const KEPT_ACROSS = new Set(['sick', 'steerWithCamera', 'help', 'anim', 'hud', 'fps', 'detail', 'draw', 'fov', 'sharp', 'adaptiveSharpness', 'shadows', 'shadowReach', 'sound', 'volume', 'shake', 'arrows', 'wispDraw']);
 const DEFAULT_LOOK = 'Apricot sky';
 const options = (() => {
   const o = {
@@ -752,7 +760,7 @@ const options = (() => {
     cloudGradient: null as CloudGradient | null,
     cloudBounceGradient: null as CloudGradient | null,
     sick: false, steerWithCamera: true, help: true, anim: false, hud: true, fps: false, where: false,
-    fov: 62, sound: true, volume: 0.8, shake: true,
+    fov: 62, adaptiveSharpness: false, sound: true, volume: 0.8, shake: true,
   };
   try {
     if (localStorage.getItem('soar.camera') === 'body') o.sick = true;
@@ -956,13 +964,19 @@ function applyOptions() {
   view.setDistantWisps(options.distantWisps);
   // The light on the world, from the air (and her shadow's and SSAO's shares).
   lightWorld();
-  if (sun.castShadow !== options.shadows) warmBatches = true;
+  if (sun.castShadow !== options.shadows) { warmProps = true; prepareActors(); }
   sun.castShadow = sunNear.castShadow = options.shadows;
   SHADOW_REACH = options.shadowReach;
   { const c = sun.shadow.camera; c.left = c.bottom = -SHADOW_REACH; c.right = c.top = SHADOW_REACH; c.updateProjectionMatrix(); }
   sound.set(options.sound, options.volume);
-  MAX_RATIO = Math.min(FULL_RATIO, options.sharp);
-  if (renderer.getPixelRatio() > MAX_RATIO) renderer.setPixelRatio(MAX_RATIO);
+  // Keep the chosen size through loading, camera cuts and combat. Only
+  // use frame time to vary it when the player enables adaptive sharpness.
+  const limit = Math.min(FULL_RATIO, options.sharp);
+  if (limit !== MAX_RATIO || options.adaptiveSharpness !== !!framePace) {
+    MAX_RATIO = limit;
+    framePace = options.adaptiveSharpness ? new FramePace() : undefined;
+    if (renderer.getPixelRatio() !== limit) renderer.setPixelRatio(limit);
+  }
   try { localStorage.setItem('soar.options', JSON.stringify(options)); } catch { /* (not kept, then) */ }
 }
 const panel = new Panel();
@@ -1050,7 +1064,8 @@ let mouseLook: HTMLInputElement;
   panel.number(picture, { label: SKY_KNOBS.shadowEven, tip: 'How evenly the sky lights different surfaces. At 100% a wall and a roof receive the same fill. At 0% each receives light according to the direction it faces.', value: options.shadowEven, min: 0, max: 1, step: 0.05, reset: CLEAR.shadowEven, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.shadowEven = v; applyOptions(); } });
   panel.number(picture, { label: SKY_KNOBS.ao, tip: 'How dark the corners, the floors under the slabs and the gaps between buildings go, in the sky\'s light (100%); above it, in the sun\'s too. 0: off', value: options.ao, min: 0, max: 2, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.ao = v; applyOptions(); } });
   panel.number(picture, { label: SKY_KNOBS.aoRadius, tip: 'How far the occlusion reaches from what casts it (m)', value: options.aoRadius, min: 0.5, max: 20, step: 0.5, reset: 2, format: (v) => `${v.toFixed(1)} m`, set: (v) => { options.aoRadius = v; applyOptions(); } });
-  panel.number(picture, { label: SKY_KNOBS.sharp, tip: 'The most device pixels drawn to a page pixel. The game can temporarily drop to 0.75× during slow stretches and recover when frames are smooth.', value: options.sharp, min: 0.5, max: FULL_RATIO, step: 0.25, reset: FULL_RATIO, format: (v) => `${v.toFixed(2)}×`, set: (v) => { options.sharp = v; applyOptions(); } });
+  panel.number(picture, { label: SKY_KNOBS.sharp, tip: 'Device pixels drawn per page pixel. With adaptive sharpness enabled, this sets the upper limit.', value: options.sharp, min: 0.5, max: FULL_RATIO, step: 0.25, reset: FULL_RATIO, format: (v) => `${v.toFixed(2)}×`, set: (v) => { options.sharp = v; applyOptions(); } });
+  panel.toggle(picture, { label: 'Adaptive sharpness', tip: 'Temporarily lower resolution when frames stay slow. Turn off to keep your selected sharpness.', value: options.adaptiveSharpness, set: (v) => { options.adaptiveSharpness = v; applyOptions(); } });
   syncWallPanel = wallPanel(panel, options, inspectWalls, applyOptions);
   const edgePanel = panel.section('Edges');
   panel.toggle(edgePanel, { label: SKY_KNOBS.edges, tip: 'Trace nearby buildings in coloured pencil. The strokes follow the light and shadow on each corner.', value: options.edges, set: (v) => { options.edges = v; applyOptions(); } });
@@ -1276,7 +1291,7 @@ let mouseLook: HTMLInputElement;
   resize();
 }
 picture.prepareShaders([streaks], SEE_THROUGH_LAYER);
-canvas.addEventListener('webglcontextrestored', () => { warmBatches = true; });
+canvas.addEventListener('webglcontextrestored', () => { warmProps = true; prepareActors(); });
 
 canvas.addEventListener('pointerdown', (e) => {
   usePadHints(false);
@@ -1774,8 +1789,7 @@ function markWalrus() {
   const w = flyer.walrus;
   companion.hidden = !options.hud || !w || flyer.mode === 'mounted' || flyer.mode === 'crashed';
   if (companion.hidden || !w) return;
-  const canvas = renderer.domElement;
-  const halfW = canvas.clientWidth / 2, halfH = canvas.clientHeight / 2;
+  const halfW = viewport.width / 2, halfH = viewport.height / 2;
   pin.copy(walrus.position);
   const d = Math.hypot(pin.x - flyer.pos[0], pin.y - flyer.pos[1], pin.z - flyer.pos[2]);
   pin.y += 0.45;
@@ -1811,7 +1825,7 @@ function markExecutable(held: ReturnType<typeof heldControls>) {
     if (markAt.z < 1) {
       const key = padHints ? 'X/□' : 'F';
       setReadout(markerKey, execTarget ? key : `${key} · Sneak attack`);
-      const r = renderer.domElement.getBoundingClientRect();
+      const r = viewport;
       markerEl.style.left = `${r.left + ((markAt.x + 1) / 2) * r.width}px`;
       markerEl.style.top = `${r.top + ((1 - markAt.y) / 2) * r.height}px`;
       markerEl.classList.add('show');
@@ -1942,7 +1956,7 @@ function showPace(now: number, took: number) {
   const span = now - rate.since;
   if (span < 500) return;
   const ms = span / rate.frames;
-  fpsEl.textContent = `${(1000 / ms).toFixed(0)} fps · ${ms.toFixed(1)} ms (${rate.worst.toFixed(0)}) · ${renderer.getPixelRatio().toFixed(2)}×`;
+  if (options.fps) fpsEl.textContent = `${(1000 / ms).toFixed(0)} fps · ${ms.toFixed(1)} ms (${rate.worst.toFixed(0)}) · ${renderer.getPixelRatio().toFixed(2)}×`;
   rate.since = now; rate.frames = 0; rate.worst = 0;
 }
 function frame(now: number) {
@@ -2124,14 +2138,6 @@ function frame(now: number) {
   view.setFlowUnit(unit);
   if (dt > 0) for (const m of gunners.missiles) effects.missile(m, dt);
   effects.update(dt, camera.position);
-  // Let Three set up the world and after-cloud draws once, including their buffers
-  // and textures. Empty batches have zero instances, so nothing extra appears.
-  // The next update hides them again until there's something to draw.
-  if (warmBatches) {
-    for (const mesh of gunnersView.group.children) mesh.visible = true;
-    for (const mesh of effects.group.children) mesh.visible = true;
-    warmBatches = false;
-  }
   view.markLanded(flyer.landed);
   updateStreaks();
   const rp = flyer.renderPos;
@@ -2139,6 +2145,12 @@ function frame(now: number) {
   whale.update(Math.max(0, clock - STEP));
   if (roofsReady && roofProps?.update(camera.position, Math.min(ROOF_REACH, options.draw), clock)) {
     sun.shadow.needsUpdate = sunNear.shadow.needsUpdate = picture.shadowsStale = true;
+  }
+  // Let Three set up the rooftop buffers even for batches with zero instances.
+  // The next update hides them again until there's something to draw.
+  if (warmProps) {
+    if (roofProps) for (const mesh of roofProps.group.children) mesh.visible = true;
+    warmProps = false;
   }
   // The dish continues to turn even after the last robot has fallen.
   const movingShadows = !!flyer.walrus || soldiers.nearby.length > 0 || !!roofProps?.nearby || camera.position.distanceToSquared(whale.position) < 1020 ** 2;
@@ -2148,7 +2160,7 @@ function frame(now: number) {
   updateHud(dt, inputTime);
   markLanding();
   // (Who's after her: the detection ring round the middle of the picture. Not while she's down, or the HUD's off.)
-  threat.update(gunners, camera, renderer.domElement, dt / Math.max(timeScale.value, 1e-3), flyer.mode !== 'crashed');
+  threat.update(gunners, camera, viewport, dt / Math.max(timeScale.value, 1e-3), flyer.mode !== 'crashed');
   listen();
   collisions();
   sky.follow(camera, skySun);
@@ -2165,6 +2177,7 @@ function frame(now: number) {
   soldierHealth.update(soldiers.nearby, camera);
   fish.update(clock, camera, rp, flyer.vel);
   city.wind.value = clock;
+  city.setEdgeScreen(renderer.domElement.width, renderer.domElement.height, renderer.getPixelRatio());
   if (city.update(camera.position, options.draw, dt || 1 / 60, options.detail, camera, sun.castShadow ? SHADOW_REACH : 0)) picture.shadowsStale = true;
   picture.edges.enabled = city.hasEdges;
   // (The buildings' edge lines bright red on the screen, whatever the exposure: solved back through the tone curve.)
@@ -2172,13 +2185,13 @@ function frame(now: number) {
   // (The clouds' bounce light the colour picked, on the screen, whatever the exposure.)
   picture.clouds.setBounceColour(picture.screenColour(bouncePick.set(options.cloudBounceColour), bounceScene));
   picture.clouds.outline(options.cloudLine ? options.cloudOutlineWidth : 0, options.cloudLineDark, options.cloudOutlineGrain, renderer.getPixelRatio(), options.cloudOutlineByDist);
-  city.setEdgeScreen(renderer.domElement.width, renderer.domElement.height, renderer.getPixelRatio());
   if (inspectWalls.mask && city.ready) city.drawWallAO(renderer, scene, camera);
   else picture.render(dt || 1 / 60);
   if (shaking) camera.quaternion.copy(shake.saved);
   requestAnimationFrame(frame);
 }
 syncPause();
+sound.prepare();
 requestAnimationFrame(frame);
 
 // For poking at in the console.

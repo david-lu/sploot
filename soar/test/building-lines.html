@@ -14,6 +14,7 @@
   import { BRUSHWORK } from '../src/brushstroke';
   import { gardenMap, gardenMaterial, RoofGarden } from '../src/garden';
   import { charcoalMaterial } from '../src/charcoal';
+  import { WalrusView } from '../src/walrusView';
   import { LIGHT_AND_SHADE, LOCAL_SHADOW_FADE, LOCAL_SHADOW_OPACITY, surfaceShadows } from '../src/shadowColour';
   import { SKIES } from '../src/looks';
   import { FADE_FROM } from '../src/paintsky';
@@ -1032,6 +1033,11 @@
     const red = dawn.every(([lit, shade]) => lit > shade + 10 && shade > 0);
     output.textContent += `${red ? 'PASS' : 'FAIL'}  Blood dawn red minus blue in sunlight and cast shadow  ${dawn.map(row => row.slice(0, 2).map(Math.round)).join(' / ')}\n`;
     const blue = temperatures('Blue hour'), day = temperatures('Clear day');
+    // Portrait and cloth share a shader. Losing the skin uniform makes
+    // the same neutral patch shade identically on both surfaces.
+    const portrait = surfaces.indexOf('portrait'), cloth = surfaces.indexOf('');
+    const distinct = [blue, day].some(rows => Math.abs(rows[portrait][0] - rows[cloth][0]) > 2);
+    output.textContent += `${distinct ? 'PASS' : 'FAIL'}  portrait keeps its own half-tone in the shared charcoal shader\n`;
     const tinted = blue.every(([sky, , , , deep]) => sky < -25 && deep < -20)
       && day.every(([lit, shade, , , deep]) => lit > 20 && shade < -15 && deep < -20);
     output.textContent += `${tinted ? 'PASS' : 'FAIL'}  charcoal red minus blue in Blue hour, daylight and shade  ${blue.map(([sky], i) => [sky, ...day[i].slice(0, 2)].map(Math.round)).join(' / ')}\n`;
@@ -1091,6 +1097,32 @@
     output.textContent += `${ratio}×  ${pass ? 'PASS' : 'FAIL'}  self shadow, soldier on player, player on roof  ${[self, other, floor].map(Math.round).join(', ')}\n`;
   }
   renderer.setPixelRatio(1);
+  // Cover a piece of Nessa's double-sided cloth with the walrus. The
+  // cloth must still cast into the atlas without sampling its own tile.
+  {
+    const walrus = new WalrusView();
+    const cloth = new THREE.Mesh(new THREE.PlaneGeometry(0.6, 0.6),
+      charcoalMaterial(new THREE.MeshLambertMaterial({ side: THREE.DoubleSide }), 'shawl', true));
+    cloth.rotation.x = -Math.PI / 2;
+    cloth.position.y = 0.1;
+    cloth.receiveShadow = true;
+    walrus.position.copy(picture.shadowDir).multiplyScalar(6);
+    walrus.position.y += 1.2;
+    scene.add(cloth, walrus);
+    picture.playerShadow([cloth]);
+    const lit = frame(true, false, true);
+    walrus.visible = true;
+    const shaded = frame(true, false, true);
+    walrus.visible = false;
+    const restored = frame(true, false, true);
+    const drop = shadowDrop(lit, shaded, 100), drift = shadowDrop(lit, restored, 100);
+    const pass = drop > 5 && Math.abs(drift) < 2;
+    output.textContent += `${pass ? 'PASS' : 'FAIL'}  walrus shadow on shawl and after leaving  ${drop.toFixed(1)}, ${drift.toFixed(1)}\n`;
+    scene.remove(cloth, walrus);
+    cloth.geometry.dispose();
+    cloth.material.dispose();
+    picture.playerShadow([caster, foot]);
+  }
   // Aim the actor's shadow at the corner of a ledge. Its top faces the sun,
   // but the wall below it only receives the shadow when the sun moves around.
   {
@@ -1159,7 +1191,8 @@
     const step = new THREE.InstancedMesh(new THREE.BoxGeometry(2, 0.17, 3), roof.material, 1);
     step.userData.unpack = new THREE.Matrix4();
     const centre = new THREE.Vector3(1, 0.085, 0);
-    steps.shadowMesh(step, [{ centre, reach: 2, casting: true, matrix: new THREE.Matrix4().setPosition(centre) }], 1);
+    const box = new THREE.Box3().setFromCenterAndSize(centre, new THREE.Vector3(2, 0.17, 3));
+    steps.shadowMesh(step, [{ centre, box, reach: 2, casting: true, matrix: new THREE.Matrix4().setPosition(centre) }], 1);
     scene.add(near, near.target, steps.group);
     for (const name of ['Clear day', 'Golden hour']) {
       useLook(SKIES[name]);

@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import { CHARCOAL_STENCIL } from './actorShadows';
+import { fishBend, fishMotion, hideWash, whalePaint } from './animalPaint';
 import { BRUSHWORK, brushTexture } from './brushstroke';
+import { bindDissolve } from './dissolve';
+import { bindOutpostFinish, type OutpostFinish } from './outpostFinish';
 import { castShadows } from './shadowColour';
 import charcoalUrl from '../../src/brushes/charcoal.png?url';
 
@@ -53,23 +56,45 @@ const vertex = /* glsl */ `
 
 const marks = /* glsl */ `
   uniform sampler2D tCharcoal;
-  uniform float skin;
-  #ifdef CHARCOAL_HAIR
-    uniform sampler2D hairBrush;
-    uniform float brushwork;
+  // Three defines USE_SKINNING only in the vertex shader. The portrait
+  // and the other atlas regions share a program and differ by skin weight.
+  #if defined(CHARCOAL_METAL) || defined(CHARCOAL_HAIR)
+    const float skin = 0.0;
+  #else
+    #define CHARCOAL_PORTRAIT
+    uniform float skin;
   #endif
 
-  // Blend along the three planes, including on the foreshortened sides
-  // of the face. The same stroke can cross a seam in the colour atlas.
-  float charcoal(vec3 p) {
-    #if (defined(USE_SKINNING) && !defined(CHARCOAL_HAIR)) || defined(CHARCOAL_METAL)
-      vec3 w = pow(vProjection, vec3(4.0));
-      w /= max(0.001, w.x + w.y + w.z);
+  // Blend along all three planes on the models authored in metres.
+  // Nessa keeps her original two-dimensional paper coordinates.
+  float charcoal(vec3 p, vec3 w) {
+    #ifdef CHARCOAL_METAL
       return dot(w, vec3(texture2D(tCharcoal, p.zy).r, texture2D(tCharcoal, p.xz).r, texture2D(tCharcoal, p.xy).r));
     #else
       return texture2D(tCharcoal, p.xy).r;
     #endif
   }
+`;
+
+// Reuse the same projection for pigment and all three grain samples.
+const projection = /* glsl */ `
+  #ifdef CHARCOAL_METAL
+    vec3 paperWeights = pow(vProjection, vec3(4.0));
+    paperWeights /= max(0.001, paperWeights.x + paperWeights.y + paperWeights.z);
+  #else
+    const vec3 paperWeights = vec3(0.0, 0.0, 1.0);
+  #endif
+`;
+
+const brush = /* glsl */ `
+  uniform sampler2D tActorBrush;
+  uniform float brushwork;
+  #ifdef CHARCOAL_WALRUS
+    // Blend fine bristle tracks into each stroke at riding distance.
+    vec2 strokeAt(vec2 uv) { return texture2D(tActorBrush, uv, 0.85).rg - 0.5; }
+  #else
+    vec2 strokeAt(vec2 uv) { return texture2D(tActorBrush, uv).rg - 0.5; }
+  #endif
 `;
 
 // Mute the olive paint before lighting, keeping the orange visor and cool joints.
@@ -86,7 +111,7 @@ const armor = /* glsl */ `
 const silver = /* glsl */ `
   #ifdef CHARCOAL_HAIR
     vec2 flow = vPaper.yx + vec2(0.34, 0.11) * vProjection.xz;
-    vec2 sweep = texture2D(hairBrush, flow * vec2(0.74, 1.42)).rg - 0.5;
+    vec2 sweep = strokeAt(flow * vec2(0.74, 1.42));
     float crest = vProjection.y + 0.17 * vProjection.x + 0.10 * sweep.g;
     float chalk = (1.0 - smoothstep(0.03, 0.10, abs(crest - 4.07)))
                 * smoothstep(-0.04, 0.14, sweep.r);
@@ -99,12 +124,12 @@ const silver = /* glsl */ `
 // Retain Soar's directional light, sky irradiance and shadow maps. Break
 // the boundaries of the light and half-tone with the same dry grain.
 const shade = /* glsl */ `
-  float tooth = charcoal(vPaper * 1.24) - 0.5;
-  float smudge = charcoal(vPaper * 0.34 + 0.14) - 0.5;
+  float tooth = charcoal(vPaper * 1.24, paperWeights) - 0.5;
+  float smudge = charcoal(vPaper * 0.34 + 0.14, paperWeights) - 0.5;
   vec3 drag = vPaper;
   drag.x += drag.y * (0.52 * (1.0 - hair));
   drag.z -= drag.y * (0.46 * (1.0 - hair));
-  float stroke = charcoal(drag * vec3(0.92, 0.062, 0.88) + 0.32) - 0.5;
+  float stroke = charcoal(drag * vec3(0.92, 0.062, 0.88) + 0.32, paperWeights) - 0.5;
   #ifdef CHARCOAL_HAIR
     float grain = 0.21 * tooth + 0.15 * smudge + 0.89 * stroke;
   #else
@@ -122,6 +147,7 @@ const shade = /* glsl */ `
   #endif
   float viewDot = dot(normal, geometryViewDir);
   float facing = abs(viewDot);
+  #ifdef CHARCOAL_PORTRAIT
   float face = smoothstep(0.83, 1.0, skin);
   // The portrait has flattened lighting normals. Seen from the side the
   // whole nose reads as an edge, so reserve contour ink for the outer jaw
@@ -132,6 +158,9 @@ const shade = /* glsl */ `
   // light. Fade it out above the drawn tip and towards the cheekbones.
   float wash = face * (1.0 - smoothstep(0.04, 0.19, abs(vPaper.x)))
     * smoothstep(3.71, 3.77, vPaper.y) * (1.0 - smoothstep(3.89, 4.05, vPaper.y));
+  #else
+    const float features = 0.0, plane = 0.0, wash = 0.0;
+  #endif
 
   // Nessa's feathered half-tone on cloth, armour and painted props.
   float distanceToLight = light - 0.285 + 0.24 * plane;
@@ -194,26 +223,44 @@ export function charcoalMesh(mesh: THREE.SkinnedMesh, surface?: string) {
     if (s.map) s.map.anisotropy = 8;
     const flat = new THREE.MeshLambertMaterial({ map: s.map, color: s.color, alphaTest: s.alphaTest, side: s.side });
     if (surface === 'metal') flat.color.multiply(ROOFTOP_PAINT);
-    return charcoalMaterial(flat, surface ?? s.name);
+    return charcoalMaterial(flat, surface ?? s.name, surface === undefined);
   };
   mesh.material = Array.isArray(mesh.material) ? mesh.material.map(draw) : draw(mesh.material);
 }
 
-export function charcoalMaterial(material: THREE.MeshLambertMaterial, name = '') {
+type PropFinish =
+  | { kind: 'walrus' | 'whale' }
+  | { kind: 'fish'; time: THREE.Uniform<number> }
+  | { kind: 'outpost'; paint: OutpostFinish; edges: boolean };
+
+// Three already keys programs by defines, geometry, lights and target. Keep
+// the key independent of callback source, texture identity and paint values.
+const charcoalKey = () => 'soar-charcoal';
+
+export function charcoalMaterial(material: THREE.MeshLambertMaterial, surface: string | PropFinish = '', player = false) {
+  const detail = typeof surface === 'string' ? undefined : surface;
+  const name = typeof surface === 'string' ? surface : 'prop';
   const metal = name === 'metal' || name === 'prop';
   material.defines = { ...material.defines };
-  if (metal) {
-    material.defines.CHARCOAL_METAL = '';
-    // The cloud pass preserves Nessa's skylight on this paint too.
+  if (metal) material.defines.CHARCOAL_METAL = '';
+  if (player) material.defines.CHARCOAL_PLAYER = '';
+  if (metal || player) {
+    // Receive moving shadows in the material, before the MSAA resolve.
     material.stencilWrite = true;
     material.stencilRef = CHARCOAL_STENCIL;
     material.stencilZPass = THREE.ReplaceStencilOp;
   }
   if (name === 'prop') material.defines.CHARCOAL_PROP = '';
   if (name === 'hair') material.defines.CHARCOAL_HAIR = '';
+  if (detail) material.defines['CHARCOAL_' + detail.kind.toUpperCase()] = '';
+  if (detail?.kind === 'outpost') {
+    if (detail.edges) material.defines.OUTPOST_EDGES = '';
+    if (detail.paint !== 'panel') material.defines.OUTPOST_IMPORTED = '';
+  }
+  material.customProgramCacheKey = charcoalKey;
   material.onBeforeCompile = (shader) => {
-    if (metal) castShadows(shader);
-    else {
+    if (metal || player) castShadows(shader);
+    if (!metal) {
       // Nessa never casts into the city maps. Offsetting a sample along
       // each lock's normal by the wall bias splits a single shadow edge.
       shader.vertexShader = shader.vertexShader.replace('#include <shadowmap_vertex>',
@@ -228,9 +275,12 @@ export function charcoalMaterial(material: THREE.MeshLambertMaterial, name = '')
         shader.fragmentShader = shader.fragmentShader.replace(`#include <${fs}>`, THREE.ShaderChunk[fs].replaceAll('varying ', 'centroid varying '));
       }
     }
-    if (name === 'hair') {
-      shader.uniforms.hairBrush = { value: brushTexture() };
+    if (name === 'hair' || (detail && detail.kind !== 'fish')) {
+      shader.uniforms.tActorBrush = { value: brushTexture() };
       shader.uniforms.brushwork = BRUSHWORK;
+      shader.fragmentShader = brush + shader.fragmentShader;
+    }
+    if (name === 'hair') {
       // Light neighbouring strips as one mass. Blend in the rounded
       // crown in bind space so the normals follow the skinned locks.
       shader.vertexShader = shader.vertexShader.replace('#include <beginnormal_vertex>', /* glsl */ `
@@ -238,11 +288,28 @@ export function charcoalMaterial(material: THREE.MeshLambertMaterial, name = '')
         vec3 objectNormal = mix(normal, crown * inversesqrt(max(dot(crown, crown), 1e-6)), 0.72);
       `);
     }
+    if (detail?.kind === 'fish') {
+      shader.uniforms.swimTime = detail.time;
+      shader.vertexShader = 'attribute vec4 fishPaint; uniform float swimTime;\n' + shader.vertexShader
+        .replace('#include <color_vertex>', '#include <color_vertex>\nvColor.rgb *= fishPaint.rgb;')
+        .replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\n' + fishBend)
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\n' + fishMotion);
+    } else if (detail?.kind === 'whale') {
+      shader.vertexShader = 'attribute vec3 blade; varying vec3 vBlade;\n' + shader.vertexShader
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvBlade = blade;');
+      shader.fragmentShader = 'varying vec3 vBlade;\n' + shader.fragmentShader;
+    } else if (detail?.kind === 'outpost') {
+      bindOutpostFinish(shader, detail.paint);
+      bindDissolve(shader);
+    }
     shader.uniforms.tCharcoal = paper;
-    shader.uniforms.skin = { value: name === 'portrait' ? 1 : /^(skin|feet|face)$/.test(name) ? 0.72 : 0 };
+    if (!metal && name !== 'hair') {
+      shader.uniforms.skin = { value: name === 'portrait' ? 1 : /^(skin|feet|face)$/.test(name) ? 0.72 : 0 };
+    }
     shader.vertexShader = coordinates + shader.vertexShader.replace('#include <begin_vertex>', vertex + '\n#include <begin_vertex>');
     shader.fragmentShader = coordinates + marks + shader.fragmentShader
-      .replace('#include <color_fragment>', '#include <color_fragment>\n' + armor + silver)
+      .replace('#include <map_fragment>', projection + (detail?.kind === 'whale' ? whalePaint : '#include <map_fragment>'))
+      .replace('#include <color_fragment>', '#include <color_fragment>\n' + (detail?.kind === 'walrus' ? hideWash : armor + silver))
       .replace('#include <opaque_fragment>', shade + '\n#include <opaque_fragment>');
   };
   return material;

@@ -96,27 +96,5 @@ export function distantFishGeometry() {
 }
 
 export function fishMaterial(time: THREE.Uniform<number>) {
-  const material = charcoalMaterial(new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, vertexColors: true }), 'prop');
-  const charcoal = material.onBeforeCompile;
-  material.onBeforeCompile = (shader, renderer) => {
-    charcoal(shader, renderer);
-    shader.uniforms.swimTime = time;
-    shader.vertexShader = 'uniform float swimTime;\n' + shader.vertexShader
-      .replace('#include <beginnormal_vertex>', /* glsl */ `
-        #include <beginnormal_vertex>
-        float id = float(gl_InstanceID);
-        float beat = swimTime * (10.0 + 3.0 * fract(id * 0.618)) + id * 2.4;
-        float tail = max(0.0, 0.18 - position.z);
-        float wave = sin(beat - 3.5 * tail);
-        float swing = 0.29 * tail * tail * wave;
-        float slope = 0.29 * tail * (2.0 * wave - 3.5 * tail * cos(beat - 3.5 * tail));
-        objectNormal.z += slope * objectNormal.x;
-      `)
-      .replace('#include <begin_vertex>', /* glsl */ `
-        #include <begin_vertex>
-        transformed.x += swing;
-        transformed.y += max(0.0, abs(position.x) - 0.084) * 0.32 * sin(0.5 * beat);
-      `);
-  };
-  return material;
+  return charcoalMaterial(new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, vertexColors: true }), { kind: 'fish', time });
 }

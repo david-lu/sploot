@@ -12,6 +12,7 @@
   const frame = () => new Promise(resolve => game.requestAnimationFrame(resolve));
   const soar = game.soar;
   soar.timeScale = 0;
+  game.focus();
   while (!soar.picture.ready || !soar.gunnerBodies.ready || !soar.nessa.root.children.length) await frame();
   const { camera, effects, gunners, renderer } = soar;
   await frame();
@@ -48,6 +49,63 @@
   await check('First missile and glow', 3);
   effects.explosion(pos);
   await check('First smoke', 4);
+
+  // Force every part through its real layer. A shader-only preload can still
+  // leave the first vertex array and morph texture for the moment of use.
+  const { picture } = soar;
+  const playerParts = new Set();
+  soar.nessa.root.traverse(o => { if (o.isSkinnedMesh) playerParts.add(o); });
+  const createArray = gl.createVertexArray, storage = gl.texStorage3D;
+  let setups = 0;
+  gl.createVertexArray = function () { setups++; return createArray.call(this); };
+  gl.texStorage3D = function (...args) { setups++; return storage.apply(this, args); };
+  function checkActor(name) {
+    const root = picture.scene.getObjectByName(name);
+    const parts = new Set(), colour = new Set(), depth = new Set();
+    const original = root.position.clone(), restore = [];
+    let firstUse = 0;
+    root.position.fromArray(pos);
+    root.traverse(o => {
+      const { visible, frustumCulled } = o;
+      restore.push(() => { o.visible = visible; o.frustumCulled = frustumCulled; });
+      o.visible = true;
+      o.frustumCulled = false;
+      if (o.isMesh) parts.add(o);
+    });
+    renderer.renderBufferDirect = function (view, scene, geometry, material, object, group) {
+      const before = info.programs.length + setups;
+      draw.call(this, view, scene, geometry, material, object, group);
+      if (parts.has(object)) (view.isOrthographicCamera ? depth : colour).add(object);
+      else if (!playerParts.has(object) || !view.isOrthographicCamera) return;
+      firstUse += info.programs.length + setups - before;
+    };
+    picture.playerAt(...pos, true, true);
+    picture.render(1 / 60);
+    // The next shadow pass switches back from the bow to Nessa's merged skin.
+    picture.render(1 / 60);
+    const pass = colour.size > 0 && depth.size === colour.size &&
+      new Set([...colour, ...depth]).size === parts.size && firstUse === 0 && gl.getError() === gl.NO_ERROR;
+    output.textContent += `${pass ? 'PASS' : 'FAIL'}  ${name}  colour ${colour.size}, shadows ${depth.size}, new GPU resources ${firstUse}\n`;
+    root.position.copy(original);
+    for (const undo of restore) undo();
+  }
+  checkActor('Bow');
+  checkActor('Sky walrus');
+  checkActor('Sky whale');
+  // The trail is cloned from a template only when a shot leaves the bow.
+  renderer.renderBufferDirect = function (view, scene, geometry, material, object, group) {
+    const before = info.programs.length + setups;
+    draw.call(this, view, scene, geometry, material, object, group);
+    if (object.name === 'Arrow trail') {
+      seen.add(object);
+      added += info.programs.length + setups - before;
+    }
+  };
+  for (const button of [2, 0]) renderer.domElement.dispatchEvent(new game.MouseEvent('mousedown', { button }));
+  await check('First arrow trail', 1);
+  game.dispatchEvent(new game.MouseEvent('mouseup', { button: 2 }));
+  gl.createVertexArray = createArray;
+  gl.texStorage3D = storage;
   renderer.renderBufferDirect = draw;
   output.textContent += 'Done';
 </script>

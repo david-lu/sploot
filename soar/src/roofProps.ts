@@ -5,10 +5,8 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { SOLDIER_LAYER } from './actorShadows';
 import { charcoalMaterial, ROOFTOP_PAINT } from './charcoal';
-import { bindDissolve } from './dissolve';
 import type { Gunners } from './npcs';
 import { capacity, type PropKind } from './outpost';
-import { bindOutpostFinish } from './outpostFinish';
 import { OUTPOST_MODELS, outpostMesh } from './outpostMesh';
 import { CRATE_LOOT, LOOT_TIME, Rooftops, type Prop, type Roof } from './rooftops';
 import { uploadPrefix } from './uploads';
@@ -19,6 +17,7 @@ interface Batch {
   fade: THREE.InstancedBufferAttribute;
   moving: boolean;
   props: Prop[];
+  poses: number[];
   count: number;
   dirty: boolean;
   fadeDirty: boolean;
@@ -34,6 +33,8 @@ function cullProps(mesh: THREE.InstancedMesh) {
   const matrix = new THREE.Matrix4(), sphere = new THREE.Sphere();
   if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere();
   mesh.intersectsFrustum = frustum => {
+    // Empty batches are only visible for the initial shader and buffer upload.
+    if (!mesh.count) return true;
     for (let i = 0; i < mesh.count; i++) {
       mesh.getMatrixAt(i, matrix);
       sphere.copy(mesh.geometry.boundingSphere!).applyMatrix4(matrix).applyMatrix4(mesh.matrixWorld);
@@ -60,6 +61,9 @@ export class RoofProps {
   constructor(npcs: Gunners, models: THREE.Object3D) {
     this.group.name = 'Rooftop stations';
     this.sites = new Rooftops(npcs);
+    // Store per-instance fades on geometry. Batches with the same textures
+    // and finish can then share the entire material across the station.
+    const paints = new Map<string, THREE.MeshLambertMaterial>();
     const batch = (kind: Model, moving: boolean, far: boolean, geometry?: THREE.BufferGeometry) => {
       const name = kind + (far ? 'Far' : '');
       let map = null, normalMap = null;
@@ -70,20 +74,16 @@ export class RoofProps {
         ({ map, normalMap } = model.material as THREE.MeshStandardMaterial);
         if (map) map.anisotropy = 4;
       }
-      const paint = charcoalMaterial(new THREE.MeshLambertMaterial({
-        color: ROOFTOP_PAINT, map, normalMap: far ? null : normalMap, vertexColors: geometry.hasAttribute('color'),
-      }), 'prop');
-      // Keep separate shader variants for weathered panels and imported paint.
-      const defines = paint.defines ??= {};
-      if (geometry.hasAttribute('edges')) defines.OUTPOST_EDGES = '';
-      if (kind === 'chest' || kind === 'lid') defines.OUTPOST_CASE = '';
-      if (kind === 'base' || kind === 'dish') defines.OUTPOST_DISH = '';
-      const charcoal = paint.onBeforeCompile;
-      paint.onBeforeCompile = (shader, renderer) => {
-        charcoal(shader, renderer);
-        bindOutpostFinish(shader);
-        bindDissolve(shader);
-      };
+      if (far) normalMap = null;
+      const finish = kind === 'chest' || kind === 'lid' ? 'case' : kind === 'base' || kind === 'dish' ? 'dish' : 'panel';
+      const vertexColors = geometry.hasAttribute('color'), edges = geometry.hasAttribute('edges');
+      const key = [finish, map?.id, normalMap?.id, vertexColors, edges].join('/');
+      let paint = paints.get(key);
+      if (!paint) {
+        paint = charcoalMaterial(new THREE.MeshLambertMaterial({ color: ROOFTOP_PAINT, map, normalMap, vertexColors }),
+          { kind: 'outpost', paint: finish, edges });
+        paints.set(key, paint);
+      }
       const copies = capacity(kind);
       const mesh = new THREE.InstancedMesh(geometry, paint, npcs.rooftops.size * copies);
       mesh.name = name;
@@ -97,7 +97,7 @@ export class RoofProps {
       cullProps(mesh);
       const fade = new THREE.InstancedBufferAttribute(new Float32Array(mesh.instanceMatrix.count * 4), 4);
       mesh.geometry.setAttribute('fade', fade.setUsage(THREE.DynamicDrawUsage));
-      this.batches.set(name, { mesh, fade, moving, props: [], count: 0, dirty: false, fadeDirty: false });
+      this.batches.set(name, { mesh, fade, moving, props: [], poses: [], count: 0, dirty: false, fadeDirty: false });
       this.group.add(mesh);
     };
     for (const far of [false, true]) {
@@ -112,13 +112,25 @@ export class RoofProps {
     return this.matrix.makeRotationY(yaw).scale(this.scale.setScalar(scale)).setPosition(...foot);
   }
 
-  private put(site: Roof, prop: Prop, kind: Model, matrix: THREE.Matrix4, far: boolean, amount: number) {
+  private put(site: Roof, prop: Prop, kind: Model, far: boolean, amount: number, pose = 0) {
     const batch = this.batches.get(kind + (far ? 'Far' : ''))!;
     const i = batch.count++;
     // Layout creates fresh prop objects if a crew changes floors.
     const replaced = batch.props[i] !== prop;
-    if (replaced || batch.moving) {
+    // A lid only moves while it opens. Keep settled transforms and their
+    // instance buffers even when the camera is changing the fade.
+    if (replaced || batch.poses[i] !== pose) {
       batch.props[i] = prop;
+      batch.poses[i] = pose;
+      const matrix = this.at(prop);
+      if (kind === 'dish') matrix.multiply(this.pivot.makeRotationY(0.45 * pose + prop.foot[0]));
+      else if (kind === 'lid') matrix.multiply(this.pivot.makeRotationX(pose).setPosition(0, 0.8, -0.57));
+      else if (kind === CRATE_LOOT.item) {
+        const rise = THREE.MathUtils.smoothstep(pose, 0.2, LOOT_TIME);
+        const s = Math.sin(Math.PI * (pose - 0.2) / (LOOT_TIME - 0.2));
+        const loot = this.pivot.makeRotationY((pose - 0.7) * 5).setPosition(0, 0.86 + rise * 1.65, 0);
+        matrix.multiply(loot).scale(this.scale.setScalar(s));
+      }
       batch.mesh.setMatrixAt(i, matrix);
       batch.dirty = true;
     }
@@ -130,19 +142,14 @@ export class RoofProps {
 
   private draw(site: Roof, far: boolean, fade: number, clock: number) {
     for (const p of site.props) {
-      this.put(site, p, p.kind, this.at(p), far, fade);
+      this.put(site, p, p.kind, far, fade);
       if (p.kind === 'base') {
-        this.put(site, p, 'dish', this.at(p).multiply(this.pivot.makeRotationY(0.45 * clock + p.foot[0])), far, fade);
+        this.put(site, p, 'dish', far, fade, clock);
       } else if (p.kind === 'chest') {
         const t = site.opened === undefined ? 0 : clock - site.opened;
         const angle = -1.86 * THREE.MathUtils.smootherstep(t, 0, 0.5);
-        this.put(site, p, 'lid', this.at(p).multiply(this.pivot.makeRotationX(angle).setPosition(0, 0.8, -0.57)), far, fade);
-        if (!far && t > 0.2 && t < LOOT_TIME) {
-          const rise = THREE.MathUtils.smoothstep(t, 0.2, LOOT_TIME);
-          const s = Math.sin(Math.PI * (t - 0.2) / (LOOT_TIME - 0.2));
-          const loot = this.pivot.makeRotationY((t - 0.7) * 5).setPosition(0, 0.86 + rise * 1.65, 0);
-          this.put(site, p, CRATE_LOOT.item, this.at(p).multiply(loot).scale(this.scale.setScalar(s)), false, 1);
-        }
+        this.put(site, p, 'lid', far, fade, angle);
+        if (!far && t > 0.2 && t < LOOT_TIME) this.put(site, p, CRATE_LOOT.item, false, 1, t);
       }
     }
   }

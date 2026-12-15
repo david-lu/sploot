@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { SOLDIER_LAYER } from './actorShadows';
-import { BRUSHWORK, brushTexture } from './brushstroke';
 import { charcoalMaterial } from './charcoal';
 import type { Flyer } from './flight';
 import { RIDER_Z, RIDER_DROP } from './walrus';
@@ -11,40 +10,6 @@ const { sin, cos, PI } = Math;
 const { smoothstep } = THREE.MathUtils;
 const hide = 0x835e50, russet = 0x513b38, cocoa = 0x3e2b2a, chin = 0xb98b6a;
 const ink = 0x17161b, ivory = 0xffefc7;
-
-/** One broad wash in rest space, so the pigment follows the swimming skin. */
-function paintedHide() {
-  const mat = charcoalMaterial(new THREE.MeshLambertMaterial({ vertexColors: true }), 'prop');
-  const charcoal = mat.onBeforeCompile;
-  mat.onBeforeCompile = (shader, renderer) => {
-    charcoal(shader, renderer);
-    shader.uniforms.walrusBrush = { value: brushTexture() };
-    shader.uniforms.walrusBrushwork = BRUSHWORK;
-    shader.fragmentShader = /* glsl */ `
-      uniform sampler2D walrusBrush;
-      uniform float walrusBrushwork;
-      // Blend fine bristle tracks into each stroke at riding distance.
-      vec2 daub(vec2 p) { return texture2D(walrusBrush, p, 0.85).rg - 0.5; }
-    ` + shader.fragmentShader.replace('#include <color_fragment>', /* glsl */ `
-      #include <color_fragment>
-      {
-        vec3 p = vPaper / 2.4;
-        vec3 w = pow(vProjection, vec3(4.0));
-        w /= max(0.001, w.x + w.y + w.z);
-        p.y += 0.11 * p.z * p.z + 0.045 * sin(p.x * 3.0 + p.z * 5.0);
-        p.x += 0.055 * sin(3.6 * p.z + p.y);
-        vec2 wash = w.x * daub(p.zy * vec2(0.22, 0.32))
-                  + w.y * daub(p.zx * vec2(0.24, 0.34) + 0.35)
-                  + w.z * daub(p.xy * vec2(0.25, 0.33) - 0.4);
-        float hide = smoothstep(0.025, 0.09, diffuseColor.r) * (1.0 - smoothstep(0.42, 0.95, diffuseColor.r));
-        float load = walrusBrushwork * mix(0.17, 1.0, hide);
-        vec3 tone = vec3(0.54, 0.58, 0.64) * wash.x + vec3(0.32, 0.05, -0.29) * wash.y;
-        diffuseColor.rgb *= max(vec3(0.21), 1.0 + load * tone);
-      }
-    `);
-  };
-  return mat;
-}
 
 // Stack closed rings along +Z, with a shared vertex at each seam.
 function loft(steps: number, sides: number, point: (t: number, a: number) => [number, number, number, THREE.Color]) {
@@ -261,7 +226,7 @@ export class WalrusView extends THREE.Group {
     super();
     this.name = 'Sky walrus';
     this.visible = false;
-    const mat = paintedHide();
+    const mat = charcoalMaterial(new THREE.MeshLambertMaterial({ vertexColors: true }), { kind: 'walrus' });
     // As on the whale, use the far side of the skin for the atlas so
     // grazing light doesn't leave a grid of shadow dots on the flippers.
     const depth = new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.BackSide });

@@ -17,29 +17,43 @@ export function cloudHazeDensity(strength: number) {
 }
 
 // The camera crosses the same puff field that casts shadows on the city and the air.
-export const PUFF_TRANSMISSION_GLSL = /* glsl */ `
+export const PUFF_FIELD_GLSL = /* glsl */ `
   uniform highp sampler3D tPuff;
   uniform vec3 puffMin, puffMax;
   uniform float densityScale;
   const float SIGMA = 0.07;
-  float puffTransmission(vec3 p, vec3 ray, float stride, float growth, int steps) {
-    float od = 0.0, at = 0.0;
-    for (int j = 0; j < steps; ++j) {
-      vec3 uvw = (p + ray * (at + 0.5 * stride) - puffMin) / (puffMax - puffMin);
-      if (uvw.y > 1.0 && ray.y > 0.0) break;
-      if (all(greaterThanEqual(uvw, vec3(0.0))) && all(lessThanEqual(uvw, vec3(1.0)))) {
-        float puff = textureLod(tPuff, uvw.yxz, log2(max(stride / 22.0, 1.0))).r;
-        od += clamp((puff - 0.3) / 0.4, 0.0, 1.0) * stride;
-      }
-      at += stride;
-      stride *= growth;
-    }
+`;
+
+// These two lighting passes always take the same geometric series of
+// samples. Bake the midpoints, lengths and mip levels into each shader so
+// the texture reads are independent. Keep the original float step sizes.
+export function puffTransmissionGLSL(stride: number, growth: number, steps: number) {
+  let at = 0, samples = '';
+  for (let j = 0; j < steps; j++) {
+    const mid = Math.fround(at + stride * 0.5);
+    const lod = Math.log2(Math.max(stride / 22, 1));
+    samples += `    od += puffDensity(origin + delta * ${mid.toFixed(8)}, ${lod.toFixed(8)}) * ${stride.toFixed(8)};\n`;
+    at = Math.fround(at + stride);
+    stride = Math.fround(stride * Math.fround(growth));
+  }
+  return /* glsl */ `
+  float puffDensity(vec3 uvw, float lod) {
+    if (any(greaterThan(abs(uvw - 0.5), vec3(0.5)))) return 0.0;
+    float puff = textureLod(tPuff, uvw.yxz, lod).r;
+    return clamp((puff - 0.3) / 0.4, 0.0, 1.0);
+  }
+  float puffTransmission(vec3 p, vec3 ray) {
+    vec3 invSpan = 1.0 / (puffMax - puffMin);
+    vec3 origin = (p - puffMin) * invSpan, delta = ray * invSpan;
+    float od = 0.0;
+${samples}
     return exp(-od * SIGMA * densityScale);
   }`;
+}
 
 // Share the same height map and optical depth between the cloud composite and the wisps.
 export const CLOUD_HAZE_GLSL = /* glsl */ `
-  ${PUFF_TRANSMISSION_GLSL}
+  ${PUFF_FIELD_GLSL}
   uniform float inCloud;
   uniform bool fogInReach;
   // Sample the full stretch where the surface dissolves. Stopping partway
@@ -72,11 +86,11 @@ export const CLOUD_HAZE_GLSL = /* glsl */ `
 
   // Height relative to the bank directly below this point. Smooth the small
   // folds over distance to keep the mist continuous across distant banks.
-  float heightAboveBank(vec3 eye, vec3 ray, float t) {
-    vec3 p = eye + ray * t;
+  float heightAboveBank(vec3 origin, vec3 delta, float t) {
+    vec3 p = origin + delta * t;
     float lod = min(5.5, log2(2.0 + t * 0.012));
-    float top = seaBase + relief * textureLod(tSea, p.xz / seaSize + 0.5, lod).r;
-    return (p.y - top) / cloudHazeLayer.z;
+    float top = relief * textureLod(tSea, p.xy, lod).r;
+    return (p.z - top) / cloudHazeLayer.z;
   }
 
   // Integral of smoothstep(0, 1, t). Average the transition across each
@@ -105,7 +119,8 @@ export const CLOUD_HAZE_GLSL = /* glsl */ `
       from = (clamp(h0, 0.0, 1.0) - h0) / (h1 - h0);
       to = (clamp(h1, 0.0, 1.0) - h0) / (h1 - h0);
     }
-    float density = playerDensity(mix(d0, d1, from), mix(d0, d1, to));
+    float density = min(d0, d1) >= max(cloudHazeRange.x + 1.0, cloudHazeRange.y) ? cloudHazeLayer.y
+        : playerDensity(mix(d0, d1, from), mix(d0, d1, to));
     // Integrate density and t * density over the clipped segment, t = 0..1.
     // The middle of the original step can lie completely outside a thin bank.
     float mean = (a + b) * 0.5;
@@ -134,15 +149,19 @@ export const CLOUD_HAZE_GLSL = /* glsl */ `
     float stride = 64.0, stopAt = start + stride;
     // Split at closest approach so a zoomed-out camera can see into and
     // back out of the near region before the first regular sample.
-    float closest = dot(cloudHazePlayer - eye, ray);
-    float prev = heightAboveBank(eye, ray, start);
+    vec3 relativeEye = eye - cloudHazePlayer;
+    float closest = -dot(relativeEye, ray);
+    // Trace in map coordinates, with z in metres above the sea datum.
+    vec3 origin = vec3(eye.xz / seaSize + 0.5, eye.y - seaBase);
+    vec3 delta = vec3(ray.xz / seaSize, ray.y);
+    float prev = heightAboveBank(origin, delta, start);
     vec2 sum = vec2(0.0);
-    float d0 = distance(eye + ray * start, cloudHazePlayer);
+    float d0 = length(relativeEye + ray * start);
     for (int i = 0; i < 12; ++i) {
       float next = min(stopAt, end);
       if (closest > start) next = min(next, closest);
-      float h = heightAboveBank(eye, ray, next);
-      float d1 = distance(eye + ray * next, cloudHazePlayer);
+      float h = heightAboveBank(origin, delta, next);
+      float d1 = length(relativeEye + ray * next);
       sum += bankSegment(prev, h, d0, d1, start, next);
       if (next >= end) break;
       start = next;

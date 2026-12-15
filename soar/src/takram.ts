@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { ActorShadows, PLAYER_LAYER, PLAYER_STENCIL } from './actorShadows';
+import { ActorShadows, CHARCOAL_STENCIL, PLAYER_LAYER, PLAYER_STENCIL } from './actorShadows';
 import { SURFACE_DEPTH_GLSL, SURFACE_NORMAL_GLSL } from './cloudDepth';
 import { BlendFunction, BloomEffect, Effect, EffectAttribute, EffectComposer, EffectPass, Pass, RenderPass, SMAAEffect } from 'postprocessing';
 import { AerialPerspectiveEffect, PrecomputedTexturesLoader, SkyLightProbe, SunDirectionalLight } from '@takram/three-atmosphere';
@@ -19,12 +19,14 @@ import { shapeSkyFill } from './skyFill';
 // where either zero-to-one clipping or the multisampled depth/stencil format is absent.
 export function createRenderer() {
   const canvas = document.createElement('canvas');
-  const context = canvas.getContext('webgl2', { antialias: true, alpha: true });
+  // The world and cloud targets have their own MSAA. Only the final
+  // full-screen triangle reaches the canvas, with no edges to resolve.
+  const context = canvas.getContext('webgl2', { antialias: false, alpha: true, powerPreference: 'high-performance' });
   if (!context) throw new Error('WebGL 2 is required');
   const reverse = !!context.getExtension('EXT_clip_control') &&
     context.getInternalformatParameter(context.RENDERBUFFER, context.DEPTH32F_STENCIL8, context.SAMPLES).includes(4);
   const renderer = new THREE.WebGLRenderer({
-    canvas, context, antialias: true, reversedDepthBuffer: reverse, logarithmicDepthBuffer: !reverse,
+    canvas, context, reversedDepthBuffer: reverse, logarithmicDepthBuffer: !reverse,
   });
   // Cloud geometry, the skyline and the actor atlas have their own depth buffers.
   renderer.state.buffers.depth.setReversed(false);
@@ -55,7 +57,10 @@ class WorldCamera extends THREE.PerspectiveCamera {
       .replace('DirectionalLight directionalLight;', `
         DirectionalLight directionalLight;
         float soarCast = 0.0, soarBoundary = 0.0, soarVisibility, soarReach, soarCascade = 1.0;
-        float soarFar = smoothstep(30.0, 39.0, length(geometryPosition));`)
+        float soarFar = smoothstep(30.0, 39.0, length(geometryPosition));
+        #ifdef SOAR_CAST_RECEIVER
+          float soarFacing = dot(geometryNormal, directionalLights[0].direction);
+        #endif`)
       .replace(light, `${light}
         #if NUM_DIR_LIGHTS > 1
           soarCascade = UNROLLED_LOOP_INDEX == 0 ? soarFar : (UNROLLED_LOOP_INDEX == 1 ? 1.0 - soarFar : 1.0);
@@ -64,6 +69,8 @@ class WorldCamera extends THREE.PerspectiveCamera {
       .replace(sample, `
         #ifdef SOAR_CAST_RECEIVER
           directionalLightShadow.shadowIntensity = 1.0;
+          // Both maps cover one sun. A face in its own shade takes no cast shadow.
+          if (soarFacing <= 0.0) soarCascade = 0.0;
         #endif
         soarVisibility = (directLight.visible && receiveShadow && soarCascade > 0.0) ? ${call} : 1.0;
         soarReach = soarShadowEdge(vDirectionalShadowCoord[ i ], vSoarShadowEye[ i ]);
@@ -71,7 +78,7 @@ class WorldCamera extends THREE.PerspectiveCamera {
           #if defined(CITY_SHELTER) && UNROLLED_LOOP_INDEX == 0
             // Replace only the missing fraction of the wide map. This
             // is coverage, not a new edge for the shadow brush.
-            if (receiveShadow && soarReach < 1.0 && soarCascade > 0.0 && dot(geometryNormal, directLight.direction) > 0.0) {
+            if (receiveShadow && soarReach < 1.0 && soarCascade > 0.0) {
               soarCast += soarCascade * (1.0 - soarReach) * distantShelter(directLight.direction);
             }
           #endif
@@ -317,6 +324,7 @@ export class Picture {
   /** The same roots mask the building lines and cast the independent player shadow. */
   private player?: { roots: THREE.Object3D[]; at: THREE.Vector3; on: boolean };
   private readonly actors: ActorShadows;
+  private readonly pendingActors = new Set<THREE.Object3D>();
   private readonly playerParts = new WeakSet<THREE.Object3D>();
   private soldiersOn = false;
   // (Its depth from 3 m sunward of her to 150 m past her: tight, so its bias is centimetres, not tens of them, and
@@ -357,7 +365,6 @@ export class Picture {
     // Keep the world's MSAA samples, including the player's pencil stencil.
     this.edges = new LayerPass(scene, view, EDGE_LAYER, this.clouds);
     this.composer.addPass(this.edges);
-    renderer.domElement.addEventListener('webglcontextrestored', () => this.clouds.restart());
     scene.add(this.clouds.makeOccluder(renderer.capabilities.logarithmicDepthBuffer, view));
     bindShadowSky(this.painted, sunDir);
     this.cloudShadows = new CloudShadowEffect(camera, field, this.shadowDir);
@@ -465,6 +472,9 @@ export class Picture {
 
   playerShadow(roots: THREE.Object3D[]) { this.player = { roots, at: new THREE.Vector3(), on: false }; }
   batchPlayerShadow(root: THREE.Object3D) { this.actors.batchPlayer(root); }
+  prepareActors(...roots: THREE.Object3D[]) {
+    for (const root of roots) this.pendingActors.add(root);
+  }
   playerAt(x: number, y: number, z: number, on: boolean, soldiers = false) {
     this.clouds.uniforms.get('cloudHazePlayer')!.value.set(x, y, z);
     if (!this.player) return;
@@ -746,10 +756,79 @@ export class Picture {
       r.setRenderTarget(this.composer.inputBuffer);
       depth.setReversed(!!this.worldCamera);
       view.layers.set(layer);
-      for (const root of roots) r.compile(root, view, this.scene);
+      const programs = r.info.programs, first = programs?.length ?? 0;
+      for (const root of roots) {
+        // Compilation alone leaves the first texture upload until the
+        // model enters view. Upload the shared maps while loading the rig.
+        for (const material of r.compile(root, view, this.scene)) {
+          if (!(material instanceof THREE.MeshLambertMaterial)) continue;
+          if (material.map) r.initTexture(material.map);
+          if (material.normalMap) r.initTexture(material.normalMap);
+        }
+      }
+      // Three defers shader reflection until the first draw. Finish the
+      // new programs together, after all the compile requests are queued.
+      if (programs) for (let i = first; i < programs.length; i++) programs[i].getUniforms();
     } finally {
       view.layers.mask = mask;
       depth.setReversed(reversed);
+      r.setRenderTarget(target);
+    }
+  }
+
+  /** Compile alone misses the atlas overrides, morph textures and the GPU's
+   * first actual draw. Use the same passes before their normal clears, with
+   * just the newly loaded actors, including hidden equipment and empty pools. */
+  private drawPendingActors() {
+    const r = this.renderer, view = this.worldCamera ?? this.camera;
+    const stage = new THREE.Scene(), restore: (() => void)[] = [];
+    // Borrow the world transforms and lights without reparenting anything.
+    stage.matrixWorldAutoUpdate = false;
+    this.scene.traverseVisible(o => { if (o instanceof THREE.Light) stage.children.push(o); });
+    const target = r.getRenderTarget(), input = this.composer.inputBuffer;
+    const viewport = input.viewport.clone(), mask = view.layers.mask;
+    const auto = r.autoClear, refresh = r.shadowMap.needsUpdate;
+    const depth = r.state.buffers.depth, reversed = depth.getReversed();
+    const atlas = this.cloudShadows.u('tPlayer'), texture = atlas.value;
+    try {
+      for (const root of this.pendingActors) {
+        stage.children.push(root);
+        root.traverse(o => {
+          if (!o.visible) { o.visible = true; restore.push(() => { o.visible = false; }); }
+          if (!(o instanceof THREE.Mesh)) return;
+          if (o.frustumCulled) { o.frustumCulled = false; restore.push(() => { o.frustumCulled = true; }); }
+          if (o instanceof THREE.InstancedMesh && !o.count) {
+            o.count = 1;
+            restore.push(() => { o.count = 0; });
+          }
+          const geo = o.geometry;
+          if (geo instanceof THREE.InstancedBufferGeometry && !geo.instanceCount) {
+            geo.instanceCount = 1;
+            restore.push(() => { geo.instanceCount = 0; });
+          }
+        });
+      }
+      r.autoClear = r.shadowMap.needsUpdate = false;
+      input.viewport.set(0, 0, 1, 1);
+      r.setRenderTarget(input);
+      depth.setReversed(!!this.worldCamera);
+      for (const layer of [0, SEE_THROUGH_LAYER]) {
+        view.layers.set(layer);
+        r.render(stage, view);
+      }
+      depth.setReversed(false);
+      atlas.value = null;
+      this.playerCam.layers.set(PLAYER_LAYER);
+      this.actors.draw(r, stage, this.playerCam, true, this.camera.position, this.shadowDir);
+      this.pendingActors.clear();
+    } finally {
+      for (const undo of restore) undo();
+      atlas.value = texture;
+      depth.setReversed(reversed);
+      view.layers.mask = mask;
+      input.viewport.copy(viewport);
+      r.autoClear = auto;
+      r.shadowMap.needsUpdate = refresh;
       r.setRenderTarget(target);
     }
   }
@@ -790,10 +869,13 @@ export class Picture {
         // replacing solid front faces with the atlas depth material.
         if (material.side !== THREE.FrontSide || material.alphaTest || material.transparent) material.allowOverride = false;
         material.stencilWrite = true;
-        material.stencilRef = PLAYER_STENCIL;
+        // Charcoal already receives moving shadows. Only unlit parts
+        // still need the actor shadow applied in the cloud pass.
+        if (material.stencilRef !== CHARCOAL_STENCIL) material.stencilRef = PLAYER_STENCIL;
         material.stencilZPass = THREE.ReplaceStencilOp;
       }
     });
+    if (this.pendingActors.size) this.drawPendingActors();
     if (pl && on) {
       const pc = this.playerCam, dir = this.shadowDir;
       pc.up.set(0, 1, 0);
@@ -803,7 +885,17 @@ export class Picture {
       pc.updateMatrixWorld();
       pc.layers.set(PLAYER_LAYER);
       (cs.get('playerViewProj')!.value as THREE.Matrix4).multiplyMatrices(pc.projectionMatrix, pc.matrixWorldInverse);
-      this.actors.draw(r, this.scene, pc, this.soldiersOn, this.camera.position, dir);
+      // Two-sided cloth and cutouts keep their own shader in the depth
+      // pass. Never sample the atlas while it is bound for drawing.
+      const atlas = this.cloudShadows.u('tPlayer');
+      atlas.value = null;
+      cs.get('playerOn')!.value = 0;
+      try {
+        this.actors.draw(r, this.scene, pc, this.soldiersOn, this.camera.position, dir);
+      } finally {
+        atlas.value = this.actors.target.depthTexture;
+        cs.get('playerOn')!.value = 1;
+      }
     }
     // (The composer's buffers follow the canvas: its size, and the pixel ratio the pace sets.)
     r.getSize(SIZE);
