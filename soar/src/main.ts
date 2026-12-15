@@ -11,22 +11,27 @@ import { SCENE_DEPTH_GLSL } from './cloudDepth';
 import nessaUrl from '../../monet/public/characters/nessa-glider.glb?url';
 import animationsUrl from '../../monet/public/animations/iglesias.glb?url';
 import { Character } from './character';
+import { Bow, canAim, type ArrowImpact } from './bow';
+import { BowView } from './bowView';
 import { loadCharcoal } from './charcoal';
 import { ATTACKS, type Controls, Flyer, LAND_FROM, LAND_LOOK, LANDING_TIME, PHYSICS_STEP as STEP, REACH } from './flight';
 import { connectedPads, Gamepads, heldControls } from './input';
+import { ITEMS } from './inventory';
 import { HAZE, SKY, WorldView } from './scene';
 import { CHAIN_RANGE, EXECUTE_CHEST, EXECUTE_HIT_RADIUS, Gunners, HIT_RADIUS, type Gunner } from './npcs';
 import { GunnersView, SoldierHealthBars } from './npcsView';
 import { GunnerBodies } from './gunnerBody';
 import { RoofProps, ROOF_REACH } from './roofProps';
+import { CRATE_LOOT } from './rooftops';
 import { CROUCH_DROP } from './figureSize';
 import { SkyFish } from './fish';
 import { SkyWhale } from './whale';
+import { WalrusView } from './walrusView';
 import { Effects } from './effects';
 import { ThreatRing } from './threat';
 import { Sky } from './sky';
 import { SunGlare } from './glare';
-import { Panel } from './panel';
+import { el, Panel } from './panel';
 import { HAZE_BETA, validHazeProfile, type HazeProfile } from './haze';
 import { validCloudGradient, type CloudGradient } from './cloudGradient';
 import { cloudGradientPanel } from './cloudGradientPanel';
@@ -123,6 +128,7 @@ type Where = ReturnType<typeof where>;
 function goTo(to: Partial<Omit<Where, 'camera'>> & { camera?: Partial<Where['camera']> }) {
   flightLook.reset();
   if (to.pos || to.vel || to.heading !== undefined || to.mode || to.noclip !== undefined) {
+    bow.reset();
     const noclip = to.noclip ?? flyer.noclip, yaw = to.heading !== undefined ? to.heading / DEG : flyer.yaw;
     const flying = !noclip && (to.mode ?? flyer.mode) === 'flying', vel = (to.vel ?? flyer.vel).slice(0, 3) as Vec3;
     flyer.setNoclip(false);
@@ -159,6 +165,7 @@ async function copyWhere() {
 }
 function setNoclip(on: boolean) {
   if (on === flyer.noclip) return;
+  bow.reset();
   flyer.setNoclip(on);
   showNoclip();
 }
@@ -281,7 +288,8 @@ scene.add(view.group);
 const fish = new SkyFish(world);
 const whale = new SkyWhale();
 world.movingFloor = whale.floor;
-scene.add(fish, whale);
+const walrus = new WalrusView();
+scene.add(fish, whale, walrus);
 // The buildings, in place of the plain boxes, when their file's there (city.ts).
 const city = new City([sun, sunNear]);
 city.loadStrokes(`${import.meta.env.BASE_URL}edges/pencil.png`);
@@ -360,7 +368,8 @@ scene.add(effects.group);
 effects.drawAfterClouds(SEE_THROUGH_LAYER, picture.wisps.uniforms);
 
 const nessa = new Character();
-scene.add(nessa.root, nessa.wings);
+const bow = new Bow(gunners, gunnerBodies), bowView = new BowView();
+scene.add(nessa.root, nessa.wings, bowView.held, bowView.flying);
 // Session-only diagnostic. Nothing is added to the scene until enabled.
 let showLanding = false;
 let landingMarker: THREE.Group | undefined;
@@ -389,7 +398,7 @@ function markLanding() {
   landingMarker.scale.setScalar(Math.max(0.5, camera.position.distanceTo(landingMarker.position) * 0.032));
 }
 // (Her own shadow: in place of the dark spot she had under her.)
-picture.playerShadow([nessa.root, nessa.wings]);
+picture.playerShadow([nessa.root, nessa.wings, bowView.held]);
 nessa.load(nessaUrl, animationsUrl, `${import.meta.env.BASE_URL}animations/leap.glb`, `${import.meta.env.BASE_URL}animations/ual1.glb`, `${import.meta.env.BASE_URL}animations/moves.glb`).then(() => {
   picture.batchPlayerShadow(nessa.root);
   // Her real hip height, and the paces her walk and run were keyed at (so the feet don't skate).
@@ -401,7 +410,7 @@ nessa.load(nessaUrl, animationsUrl, `${import.meta.env.BASE_URL}animations/leap.
   flyer.sprintSpeed = nessa.pace.sprint;
   // Everything that first shows mid-game (her wings as the suit opens, the speed streaks) has its shader built now:
   // built on the frame it first appears, the picture stops for that frame.
-  const hidden = [nessa.wings, streaks].filter((o) => !o.visible);
+  const hidden = [nessa.wings, streaks, bowView.held].filter((o) => !o.visible);
   for (const o of hidden) o.visible = true;
   renderer.compile(scene, camera);
   for (const o of hidden) o.visible = false;
@@ -472,7 +481,7 @@ function updateStreaks() {
   const clamp = (x: number) => Math.max(0, Math.min(1, x));
   const airborne = flyer.mode === 'flying' || flyer.mode === 'air';
   // (show: whether they're there at all, from 20 m/s; fast: how far into the full effect, from 40 to 120 m/s.)
-  const show = airborne ? clamp((speed - 20) / 20) : 0, fast = clamp((speed - 40) / 80);
+  const show = airborne && !bow.aiming ? clamp((speed - 20) / 20) : 0, fast = clamp((speed - 40) / 80);
   streaks.visible = show > 0.01;
   if (!streaks.visible) { streakAt.length = 0; return; }
   const count = Math.round(STREAKS * (0.2 + 0.5 * fast));
@@ -525,7 +534,7 @@ function shakeOn(dt: number): boolean {
   // (And a blast near her: a jolt, dying away quickly, wherever she is.)
   shake.boom = Math.max(0, shake.boom - dt * 2.5);
   const boom = options.shake ? shake.boom * shake.boom * (options.sick ? 0.4 : 1) : 0;
-  if (amount < 0.002 && boom < 0.002) return false;
+  if (bow.aiming || (amount < 0.002 && boom < 0.002)) return false;
   const t = (shake.t += dt), a = 0.007 * amount + 0.03 * boom;
   shake.saved.copy(camera.quaternion);
   camera.rotateX(a * (0.55 * Math.sin(t * 41) + 0.3 * Math.sin(t * 67 + 1.3) + 0.15 * Math.sin(t * 113 + 2.9)));
@@ -559,6 +568,59 @@ const keys = new Set<string>();
 let walkToggled = false, capsLocked = false;
 const gamepads = new Gamepads();
 let padHints = false;
+const inventory = document.querySelector<HTMLDialogElement>('#inventory')!;
+const inventoryButton = document.getElementById('open-inventory')!;
+const closeInventory = document.getElementById('close-inventory')!;
+const inventoryItems = document.getElementById('inventory-items')!;
+const inventoryInfo = document.getElementById('inventory-info')!;
+function fillInventoryGrid() {
+  inventoryItems.replaceChildren();
+  for (const [item, count] of flyer.inventory.entries()) {
+    const { name, category } = ITEMS[item];
+    const first = !inventoryItems.childElementCount;
+    const choice = el('input', { type: 'radio', name: 'inventory-item', value: item, checked: first });
+    choice.setAttribute('aria-label', `${name}, ${count}`);
+    const describe = () => inventoryInfo.replaceChildren(el('strong', {}, name), category);
+    choice.addEventListener('change', describe);
+    if (first) describe();
+    const slot = el('li', {}, choice, el('b', { ariaHidden: 'true' }, `×${count}`));
+    slot.dataset.item = item;
+    inventoryItems.append(slot);
+  }
+  if (!inventoryItems.childElementCount) {
+    inventoryInfo.replaceChildren(el('strong', {}, 'Your inventory is empty.'), 'Look for orange crates on rooftops.');
+  }
+  // Fill out the grid without limiting how many stacks the player can carry.
+  while (inventoryItems.childElementCount < 20) inventoryItems.append(el('li', { ariaHidden: 'true' }));
+}
+let resumeMouseLook = false;
+function toggleInventory() {
+  if (inventory.open) {
+    inventory.close();
+    syncPause();
+    if (resumeMouseLook && !paused) mouseMode(true);
+    return;
+  }
+  resumeMouseLook = cam.free;
+  fillInventoryGrid();
+  inventory.showModal();
+  syncPause();
+}
+inventoryButton.addEventListener('click', () => {
+  inventoryButton.blur();
+  usePadHints(false);
+  toggleInventory();
+});
+closeInventory.addEventListener('click', toggleInventory);
+inventory.addEventListener('cancel', e => { e.preventDefault(); toggleInventory(); });
+// Cycle between the selected stack and Close without toggling fullscreen.
+inventory.addEventListener('keydown', e => {
+  if (e.code !== 'Tab') return;
+  e.preventDefault();
+  const selected = inventoryItems.querySelector<HTMLInputElement>('input:checked');
+  if (selected && document.activeElement === closeInventory) selected.focus();
+  else closeInventory.focus();
+});
 const inFullscreen = () => document.documentElement.classList.contains('fullscreen');
 function updatePauseHint() {
   const key = padHints ? 'Menu / Options' : inFullscreen() ? 'P' : 'Esc';
@@ -567,19 +629,22 @@ function updatePauseHint() {
 function usePadHints(on: boolean) {
   if (padHints === on) return;
   padHints = on;
+  inventoryButton.querySelector('kbd')!.textContent = on ? 'View/Share' : 'I';
+  closeInventory.querySelector('kbd')!.textContent = on ? 'B/○' : 'I';
   updatePauseHint();
   hudClock = 1;
   if (on && options.sound) sound.unlock();
 }
 
 let paused = false, playerPaused = false;
-let jumpPressed = false, meleePressed = false, interactPressed = false;
+let summonPressed = false, jumpPressed = false, meleePressed = false, interactPressed = false;
 function clearInput() {
   keys.clear();
-  jumpPressed = meleePressed = interactPressed = false;
+  summonPressed = jumpPressed = meleePressed = interactPressed = false;
   if (flightLook.steering) flightLook.reset();
 }
 function respawnAtCheckpoint() {
+  bow.reset();
   flyer.respawn();
   gunners.reset();
   gunnerBodies.reset();
@@ -589,11 +654,13 @@ function respawnAtCheckpoint() {
   hitStop = 0;
 }
 function togglePause() {
+  if (inventory.open) { toggleInventory(); return; }
   playerPaused = !playerPaused;
   syncPause();
 }
 function syncPause() {
-  const on = playerPaused || document.hidden || !document.hasFocus();
+  const on = playerPaused || inventory.open || document.hidden || !document.hasFocus();
+  document.getElementById('paused')!.classList.toggle('show', on && !inventory.open);
   if (paused === on) return;
   paused = on;
   sound.pause(paused);
@@ -601,11 +668,11 @@ function syncPause() {
   else last = undefined; // Don't simulate time spent in another tab.
   if (inFullscreen()) syncPointerLock();
   mouseLook.disabled = paused;
-  document.getElementById('paused')!.classList.toggle('show', paused);
   clearInput();
 }
 window.addEventListener('keydown', (e) => {
   if (e.repeat || e.altKey || e.metaKey || e.ctrlKey) return;
+  if (e.code === 'KeyI') { usePadHints(false); toggleInventory(); return; }
   // The browser reserves Escape to leave fullscreen.
   if (e.code === 'KeyP' || (e.code === 'Escape' && !inFullscreen())) {
     usePadHints(false); togglePause(); return;
@@ -623,12 +690,13 @@ window.addEventListener('keydown', (e) => {
       capsLocked = e.getModifierState('CapsLock');
       usePadHints(false);
       return;
+    case 'KeyV': if (!waitingForCity) summonPressed = true; break;
     case 'Space': jumpPressed = true; e.preventDefault(); break;
     case 'KeyF': meleePressed = true; break;
     case 'KeyR': respawnAtCheckpoint(); break;
-    case 'KeyT': flyer.toTower(); break;
+    case 'KeyT': bow.reset(); flyer.toTower(); break;
     case 'KeyE': if (!flyer.noclip && !waitingForCity) interactPressed = true; break;
-    case 'KeyQ': if (!flyer.noclip) return; break;
+    case 'KeyQ': if (!flyer.noclip && flyer.mode !== 'mounted') return; break;
     case 'KeyC': flyer.toggleCrouch(); break;
     case 'KeyW': case 'KeyA': case 'KeyS': case 'KeyD':
     case 'ArrowUp': case 'ArrowLeft': case 'ArrowDown': case 'ArrowRight':
@@ -661,15 +729,17 @@ function readController(seconds: number) {
   const pad = gamepads.poll(connectedPads());
   if (!pad) { usePadHints(false); return; }
   if (pad.active) usePadHints(true);
+  if (pad.inventory || (inventory.open && pad.crouch)) { toggleInventory(); return; }
   if (pad.pause) { togglePause(); return; }
   if (paused || waitingForCity) return;
   // A frame can run zero or many physics steps. Keep taps until the next step consumes them.
+  summonPressed ||= pad.summon;
   jumpPressed ||= pad.jump;
   meleePressed ||= pad.melee;
   interactPressed ||= pad.interact;
   if (pad.crouch) flyer.toggleCrouch();
   if (pad.respawn) respawnAtCheckpoint();
-  if (pad.tower) flyer.toTower();
+  if (pad.tower) { bow.reset(); flyer.toTower(); }
   if (pad.lookX || pad.lookY) lookAround(pad.lookX * 3 * seconds, pad.lookY * 2 * seconds);
   if (pad.zoom) zoomBy(pad.zoom * 1.3 * seconds);
   return pad;
@@ -986,7 +1056,7 @@ let mouseLook: HTMLInputElement;
   });
   panel.percentSlider(picture, {
     label: SKY_KNOBS.brushwork, value: options.brushwork,
-    tip: 'Strength of the brush marks on Nessa’s hair, nearby plaster, rooftop equipment, the sky, the whale, cast shadow edges and transitions between cloud colours. Bounce texture controls the reflected light separately.',
+    tip: 'Strength of the brush marks on Nessa’s hair, nearby plaster, rooftop equipment, the sky, the whale, the walrus, cast shadow edges and transitions between cloud colours. Bounce texture controls the reflected light separately.',
     set: (v) => { options.brushwork = v; applyOptions(); },
   });
   panel.number(picture, { label: SKY_KNOBS.paintFilter, tip: 'The finished picture repainted in flat touches of colour with their edges kept (a Kuwahara filter): how broad the touches are, in pixels. Fine detail far off, a tower’s hundred windows, goes to brushwork (0: off, and it costs nothing)', value: options.paintFilter, min: 0, max: 8, step: 0.5, reset: CLEAR.paintFilter, format: (v) => `${v.toFixed(1)} px`, set: (v) => { options.paintFilter = v; applyOptions(); } });
@@ -1232,17 +1302,49 @@ let mouseLook: HTMLInputElement;
 }
 canvas.addEventListener('pointerdown', (e) => {
   usePadHints(false);
+  if (paused) return;
   if (inFullscreen()) { syncPointerLock(); return; }
   pointerHeld = true;
   canvas.setPointerCapture(e.pointerId);
 });
-function endDrag() { pointerHeld = false; }
+// Pointer events only report the first button down and the last one up.
+// Mouse events also report each left click while the right button is held.
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+canvas.addEventListener('mousedown', e => {
+  if (paused || waitingForCity || !canAim(flyer)) return;
+  if (e.button === 2) {
+    e.preventDefault();
+    const [x, y, z] = cameraLook();
+    cam.yaw = Math.atan2(x, z);
+    cam.pitch = Math.asin(THREE.MathUtils.clamp(-y, -1, 1));
+    flightLook.reset();
+    eased.hers = false;
+    eased.settle = 0;
+    bow.aiming = true;
+    syncPointerLock();
+  } else if (e.button === 0 && bow.aiming) {
+    // Include mouse motion since the last rendered frame.
+    if (bow.fire(flyer, camera.position, orbitDirection().toArray())) sound.play('bow');
+  }
+});
+window.addEventListener('mouseup', e => {
+  if (e.button === 2) bow.aiming = false;
+});
+function endDrag() { pointerHeld = false; bow.aiming = false; }
 canvas.addEventListener('pointerup', endDrag);
-canvas.addEventListener('lostpointercapture', endDrag);
+canvas.addEventListener('pointercancel', endDrag);
+canvas.addEventListener('lostpointercapture', e => {
+  // Entering pointer lock also releases ordinary drag capture.
+  if (bow.aiming && document.pointerLockElement === canvas) return;
+  // Chromium can release capture after a left click with RMB still down.
+  if (bow.aiming && (e.buttons & 2)) {
+    if (!document.pointerLockElement) canvas.setPointerCapture(e.pointerId);
+  } else endDrag();
+});
 
 // Pointer lock allows unlimited turns. The drag handler still works if the browser declines it.
 function syncPointerLock() {
-  const wanted = !paused && (cam.free || inFullscreen());
+  const wanted = !paused && (cam.free || inFullscreen() || bow.aiming);
   if (wanted === (document.pointerLockElement === canvas)) return;
   if (!wanted) { document.exitPointerLock(); return; }
   try { canvas.requestPointerLock()?.catch(() => {}); } catch { /* No pointer lock. */ }
@@ -1264,24 +1366,33 @@ function mouseMode(on: boolean) {
   document.body.classList.toggle('mouse', on);
 }
 // (Left by the browser: Escape, or the window losing focus.)
-document.addEventListener('pointerlockchange', () => { if (document.pointerLockElement !== canvas && cam.free) mouseMode(false); });
+document.addEventListener('pointerlockchange', () => {
+  if (document.pointerLockElement !== canvas) { endDrag(); mouseMode(false); }
+});
 canvas.addEventListener('pointermove', (e) => {
-  if (!cam.dragging && !cam.free) return;
+  if (!cam.dragging && !cam.free && !bow.aiming) return;
   usePadHints(false);
   lookAround(e.movementX * 0.005, e.movementY * 0.005);
 });
 canvas.addEventListener('wheel', (e) => { usePadHints(false); zoomBy(e.deltaY * 0.001); e.preventDefault(); }, { passive: false });
 function lookAround(dx: number, dy: number) {
-  if (flyer.mode === 'flying') flightLook.move(dx, dy);
+  if (bow.aiming) { cam.yaw -= dx * 0.45; cam.pitch = THREE.MathUtils.clamp(cam.pitch + dy * 0.45, -1.5, 1.55); }
+  else if (flyer.mode === 'flying' || (flyer.mode === 'mounted' && flyer.walrus?.cruising)) flightLook.move(dx, dy);
   else { cam.yaw -= dx; cam.pitch += dy; }
 }
 function zoomBy(delta: number) {
   cam.zoom = Math.min(4, Math.max(0.4, cam.zoom * Math.exp(delta)));
 }
+function orbitDirection() {
+  const { yaw, pitch } = cam;
+  return new THREE.Vector3(Math.sin(yaw) * Math.cos(pitch), -Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch));
+}
 
 const controls = (held: ReturnType<typeof heldControls>): Controls => ({
   ...held,
-  jump: jumpPressed,
+  summon: summonPressed, jump: jumpPressed,
+  aimingBow: bow.aiming,
+  inView: walrusInView,
   melee: meleePressed,
   cameraYaw: cam.yaw,
   // (Noclip: up and down, and along the way the camera really looks.)
@@ -1300,7 +1411,9 @@ const CAMERA_SETTLES = 1.2;
 const chase = new ChaseCamera();
 const eased = { q: new THREE.Quaternion(), hers: false, since: 0, settle: 0, roll: 0, kick: 0, kickSide: 0, dist: 5, lift: 0.55, follow: 20, aimY: 0, init: false, window: 0 };
 function placeCamera(dt: number) {
-  const flying = flyer.mode === 'flying';
+  const flying = flyer.mode === 'flying' && !bow.aiming;
+  const swim = !bow.aiming && flyer.mode === 'mounted' && (flyer.walrus?.cruising || flyer.walrus?.entry?.kind === 'landing') ? flyer.walrus : null;
+  const shoulder = bow.weight;
   // Coming round from a tumble, it follows her gently at first and catches up
   // as she does: no swinging round to her new heading, or jumping to where
   // she's been set down, the instant she wakes.
@@ -1313,9 +1426,11 @@ function placeCamera(dt: number) {
   // back to the ordinary view once she is inside.
   eased.window = Math.max(1 - THREE.MathUtils.smoothstep(flyer.windowIn, 0.15, 0.55), eased.window * Math.exp(-8 * dt));
   // (What changes between on foot and flying is eased across, not switched: where it looks on her, and how closely it follows.)
-  eased.lift += ((flying ? 0.6 : 0.55 - CROUCH_DROP * flyer.crouch) - eased.lift) * k(3);
+  const mounted = flyer.mode === 'mounted';
+  eased.lift += ((mounted ? -0.26 : flying ? 0.6 : 0.55 - CROUCH_DROP * flyer.crouch) - eased.lift) * k(3);
   eased.follow += ((flying ? 12 : 20) - eased.follow) * k(3);
-  eased.dist += ((flying ? 4.2 : 4.5) * cam.zoom - eased.dist) * k(2);
+  const framing = mounted ? (6.7 + 0.85 * flyer.walrus!.effort) * Math.max(0.7, cam.zoom) : (flying ? 4.2 : 4.5) * cam.zoom;
+  eased.dist += (framing - eased.dist) * k(mounted ? 5 : 2);
   // Frame the kick without changing the steering frame or the comfort camera.
   const kick = flyer.flyby ? THREE.MathUtils.smoothstep(flyer.flyby.t, -0.5, -0.14)
     * (1 - THREE.MathUtils.smoothstep(flyer.flyby.t, 0.06, 0.33)) : 0;
@@ -1324,10 +1439,10 @@ function placeCamera(dt: number) {
     eased.kickSide += (kick * (flyer.flyby?.side ?? 0) - eased.kickSide) * k(10);
   } else eased.kick = eased.kickSide = 0;
   let target: THREE.Vector3, look: THREE.Vector3;
-  if (flying) {
+  if (flying || swim) {
     // With camera steering, centre the resting view on her actual glide.
     // Free look and the nose-mounted view keep their usual downward tilt.
-    const above = flightLook.steering && cam.mode === 'path' ? 0 : CAMERA_ABOVE;
+    const above = swim ? 0.18 : flightLook.steering && cam.mode === 'path' ? 0 : CAMERA_ABOVE;
     // Flying, the camera has a frame of its own (a turn in space, not a compass heading and a pitch about the
     // upright), so there's no pole for it to flip at when she points straight up or goes over the top.
     // (Picked up from wherever it's looking as she takes off.)
@@ -1340,7 +1455,14 @@ function placeCamera(dt: number) {
     }
     eased.since += dt;
     const into = Math.min(1, eased.since / CAMERA_SETTLES), turns = CAMERA_TURNS * into * into * (3 - 2 * into);
-    if (cam.mode === 'body') {
+    if (swim) {
+      // Chase the nose, even when backing up. Leave the eye free to
+      // orbit again once he comes to a hover.
+      const body = cam.mode === 'body';
+      const heading = new THREE.Quaternion().setFromEuler(new THREE.Euler(
+        -swim.pitch * (body ? 1 : 0.8), swim.yaw + Math.PI, body ? -swim.bank : 0, 'YXZ'));
+      eased.q.slerp(heading, k(swim.entry ? 3.2 : 5.8));
+    } else if (cam.mode === 'body') {
       // Hers: behind and above her by her own nose and back, turning as she turns, roll and all. The world
       // spins when she does.
       const f = new THREE.Vector3(...flyer.bodyForward), u = new THREE.Vector3(...flyer.bodyUp);
@@ -1381,7 +1503,7 @@ function placeCamera(dt: number) {
     target = new THREE.Vector3(at[0], at[1], at[2]).addScaledVector(new THREE.Vector3(0, 1, 0).applyQuaternion(eased.q), eased.lift - 0.4 * eased.kick - 0.52 * eased.window);
     if (eased.kickSide) target.addScaledVector(new THREE.Vector3(-1, 0, 0).applyQuaternion(eased.q), 0.4 * eased.kickSide);
     // (A little of her bank in the picture, on top: not part of the frame she's flown by.)
-    eased.roll += ((cam.mode === 'path' ? flyer.bank * 0.3 : 0) - eased.roll) * k(3);
+    eased.roll += ((cam.mode === 'path' ? (swim?.bank ?? flyer.bank) * 0.3 : 0) - eased.roll) * k(3);
   } else {
     if (eased.hers) {
       // Back on her feet (or falling without the suit): the camera goes back to turning about the upright, from where it's looking now.
@@ -1389,21 +1511,32 @@ function placeCamera(dt: number) {
       cam.yaw = Math.atan2(now.x, now.z); cam.pitch = Math.asin(Math.max(-1, Math.min(1, -now.y)));
       flightLook.reset(); eased.settle = 2;
     }
-    cam.pitch = Math.max(-1.2, Math.min(1.4, cam.pitch));
-    const { yaw, pitch } = cam;
+    if (!bow.aiming) cam.pitch = THREE.MathUtils.clamp(cam.pitch, -1.2, 1.4);
     // (For a couple of seconds after a flight it comes back to looking a little down on her, from however the flight left it.)
     eased.settle = Math.max(0, eased.settle - dt);
     if (eased.settle > 0 && !cam.dragging) cam.pitch += (0.25 - cam.pitch) * k(3);
-    look = new THREE.Vector3(Math.sin(yaw) * Math.cos(pitch), -Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch));
+    look = orbitDirection();
     target = new THREE.Vector3(at[0], at[1] + eased.lift, at[2]);
   }
-  const want = target.clone().addScaledVector(look, -eased.dist * (1 - 0.25 * eased.kick));
+  // Slide the pivot over her shoulder before probing behind it. If a wall
+  // pushes the eye in close, the bow stays clear of the reticle.
+  if (shoulder) {
+    // Show the tucked knee and the trailing foot as she rolls into aim.
+    target.y += shoulder * (mounted ? 0.82 : -0.39 * bow.airborne);
+    const side = mounted ? 1.1 : 0.81 + 0.1 * bow.airborne;
+    const offset = new THREE.Vector3().crossVectors(look, camera.up).normalize().multiplyScalar(side * shoulder);
+    const wall = world.solid?.sweep(target.toArray(), target.clone().add(offset).toArray(), 0.3);
+    target.addScaledVector(offset, wall?.fraction ?? 1);
+  }
+  const distance = THREE.MathUtils.lerp(eased.dist * (1 - 0.25 * eased.kick), mounted ? 3.5 : 2.48 + 0.78 * bow.airborne, shoulder);
+  const want = target.clone().addScaledVector(look, -distance);
   want.y = THREE.MathUtils.lerp(want.y, target.y + 0.1, eased.window);
   if (!eased.init) { chase.reset(want); eased.aimY = target.y; eased.init = true; }
   // Close behind, tracked tightly; the follow lags only a little at speed.
   // (In the air it keeps up with her all the same: only where it looks from eases. On the ground she isn't going anywhere.)
   // (Noclip, it's fixed to her: at those speeds any lag is her left behind or run into.)
-  const follow = flying ? 1 - Math.exp(-eased.follow * dt) : k(eased.follow);
+  const chaseRate = flying ? 1 - Math.exp(-eased.follow * dt) : k(eased.follow);
+  const follow = THREE.MathUtils.lerp(chaseRate, 1, shoulder);
   if (!flyer.noclip && (flyer.mode === 'air' || flyer.mode === 'ground')) {
     target.y = chaseAimHeight(eased.aimY, target.y, follow);
   }
@@ -1414,7 +1547,11 @@ function placeCamera(dt: number) {
   } else {
     chase.follow(world, target, want, camera.position, follow, dt, flyer.mode === 'ground' ? at[1] - flyer.hip : undefined);
   }
-  if (flying) {
+  if (bow.aiming) {
+    camera.up.set(0, 1, 0);
+    camera.quaternion.setFromEuler(new THREE.Euler(-cam.pitch, cam.yaw + Math.PI, 0, 'YXZ'));
+    eased.roll = 0;
+  } else if (flying || swim) {
     camera.lookAt(target);
     camera.rotateZ(-eased.roll);
     flightLook.aim(camera);
@@ -1431,7 +1568,9 @@ function placeCamera(dt: number) {
     eased.roll += (0 - eased.roll) * k(3);
     camera.rotateZ(-eased.roll);
   }
-  camera.fov += ((flying ? options.fov + Math.min(22, flyer.airspeed * 0.25) : options.fov) - camera.fov) * k(2);
+  const wide = flyer.mode === 'flying' || swim ? options.fov + Math.min(22, flyer.airspeed * 0.25) : options.fov;
+  const fov = THREE.MathUtils.lerp(wide, options.fov * 0.72, shoulder);
+  camera.fov += (fov - camera.fov) * k(bow.aiming ? 14 : shoulder ? 7 : 2);
   camera.updateProjectionMatrix();
 }
 
@@ -1441,23 +1580,56 @@ const healthBar = $('health'), staminaBar = $('stamina'), hurtEl = $('hurt');
 let hurtFlash = 0;
 const hud = { alt: $('alt'), spd: $('spd'), vs: $('vs'), glide: $('glide'), plat: $('plat'), state: $('state') };
 const help = $('help');
+const reticle = $('reticle');
+let hitFlash = 0;
+function arrowImpact({ at, dir, robot }: ArrowImpact) {
+  effects.hit(at, dir, robot ? 1 : 0.35);
+  if (robot) {
+    hitFlash = 0.18;
+    sound.play('hit', 0.85);
+    if (robot.lastHit === 'headshot') {
+      banner('Headshot', 0.7);
+      sound.play('slam', 0.55, { delay: 0.04 });
+    }
+  } else {
+    const distance = camera.position.distanceTo(new THREE.Vector3(...at));
+    sound.play('bump', 0.5 * Math.min(1, 12 / distance));
+  }
+}
+
+function updateReticle(seconds: number) {
+  // Release a temporary lock on mouse-up, exhaustion, or cancellation.
+  if (!bow.aiming && !cam.free && !inFullscreen() && document.pointerLockElement === canvas) document.exitPointerLock();
+  hitFlash = Math.max(0, hitFlash - seconds);
+  reticle.hidden = !bow.aiming;
+  reticle.classList.toggle('loading', !bow.ready);
+  reticle.classList.toggle('hit', hitFlash > 0);
+  canvas.classList.toggle('aiming', bow.aiming);
+}
+
 // Only show actions that apply now. The target marker already prompts for a swoop.
-const onFoot = [['WASD', 'Move'], ['Caps Lock', 'Toggle walk'], ['Shift', 'Sprint'], ['C', 'Toggle crouch'], ['Space', 'Jump / climb'], ['F', 'Strike']] as const;
+const aimHint = ['Hold RMB', 'Aim bow'] as const;
+const onFoot = [['WASD', 'Move'], ['Caps Lock', 'Toggle walk'], ['Shift', 'Sprint'], ['C', 'Toggle crouch'], ['Space', 'Jump / climb'], ['F', 'Strike'], ['V', 'Call walrus'], aimHint] as const;
 const hints = {
   keys: {
+    bow: [['Mouse', 'Aim'], ['LMB', 'Shoot'], ['Release RMB', 'Lower bow']],
     ground: [...onFoot, ['Drag', 'Look'], ['Esc', 'Pause']],
     mouse: [...onFoot, ['Esc', 'Release mouse']],
-    air: [['Space', 'Open wingsuit']],
-    jump: [['F', 'Jump kick']],
-    flying: [['W', 'Dive'], ['S', 'Flare'], ['A/D', 'Bank'], ['Shift', 'Tuck'], ['Hold Space', 'Brake / land']],
+    mounted: [['W/S', 'Forward / reverse'], ['A/D', 'Turn'], ['E/Q', 'Up / down'], ['Shift', 'Fast'], ['Space', 'Jump off'], aimHint],
+    nearby: [['Space', 'Ride walrus'], ['V', 'Call again'], ['WASD', 'Move']],
+    air: [['Space', 'Open wingsuit'], ['V', 'Call walrus'], aimHint],
+    jump: [['F', 'Jump kick'], aimHint],
+    flying: [['W', 'Dive'], ['S', 'Flare'], ['A/D', 'Bank'], ['Shift', 'Tuck'], ['Hold Space', 'Brake / land'], ['V', 'Call walrus'], aimHint],
     crashed: [['WASD', 'Recover'], ['R', 'Respawn']],
     noclip: [['WASD', 'Move'], ['E/Q', 'Up / down'], ['Shift', 'Fast'], ['C', 'Slow']],
   },
   pad: {
-    ground: [['LS', 'Move'], ['RT/R2', 'Sprint'], ['B/○', 'Toggle crouch'], ['A/×', 'Jump / climb'], ['X/□', 'Strike'], ['RS', 'Look'], ['Menu', 'Pause']],
-    air: [['A/×', 'Open wingsuit']],
+    ground: [['LS', 'Move'], ['RT/R2', 'Sprint'], ['B/○', 'Toggle crouch'], ['A/×', 'Jump / climb'], ['X/□', 'Strike'], ['L3', 'Call walrus'], ['RS', 'Look'], ['Menu', 'Pause']],
+    mounted: [['LS', 'Swim / turn'], ['Y/△', 'Up'], ['B/○', 'Down'], ['RT/R2', 'Fast'], ['A/×', 'Jump off']],
+    nearby: [['A/×', 'Ride walrus'], ['L3', 'Call again'], ['LS', 'Move']],
+    air: [['A/×', 'Open wingsuit'], ['L3', 'Call walrus']],
     jump: [['X/□', 'Jump kick']],
-    flying: [['LS', 'Dive / flare / bank'], ['RT/R2', 'Tuck'], ['LT/L2', 'Brake / land']],
+    flying: [['LS', 'Dive / flare / bank'], ['RT/R2', 'Tuck'], ['LT/L2', 'Brake / land'], ['L3', 'Call walrus']],
     crashed: [['LS', 'Recover'], ['D-pad ←', 'Respawn']],
     noclip: [['LS', 'Move'], ['A/×', 'Up'], ['B/○', 'Down'], ['RT/R2', 'Fast'], ['LT/L2', 'Slow']],
   },
@@ -1466,11 +1638,14 @@ let lastHints: readonly (readonly [string, string])[] | undefined;
 let lastLookKey = '', lastSteering = false;
 function updateHelp() {
   const mode = flyer.noclip ? 'noclip' : flyer.mode;
-  const current = flyer.canJumpKick ? (padHints ? hints.pad.jump : hints.keys.jump)
+  const current = bow.aiming ? hints.keys.bow
+    : flyer.canMount ? (padHints ? hints.pad.nearby : hints.keys.nearby)
+    : flyer.canJumpKick ? (padHints ? hints.pad.jump : hints.keys.jump)
     : mode === 'air' && !flyer.canOpenSuit ? undefined
     : padHints ? hints.pad[mode]
     : mode === 'ground' && cam.free ? hints.keys.mouse : hints.keys[mode];
-  const lookKey = mode === 'flying' ? (padHints ? 'RS' : cam.free ? 'Mouse' : 'Drag') : '';
+  const lookKey = (mode === 'flying' || (mode === 'mounted' && flyer.walrus?.cruising)) && !bow.aiming
+    ? (padHints ? 'RS' : cam.free ? 'Mouse' : 'Drag') : '';
   if (current === lastHints && lookKey === lastLookKey && flightLook.steering === lastSteering) return;
   lastHints = current;
   lastLookKey = lookKey;
@@ -1485,12 +1660,13 @@ function updateHelp() {
   }));
 }
 const bannerEl = $('banner');
-const lootEl = $('loot'), coreCount = $('cores');
+const lootEl = $('loot');
 let lootUntil = 0, lootText = '';
 function updateLoot() {
   const sites = roofProps?.sites;
-  const text = paused || !sites ? '' : clock < lootUntil ? lootText :
-    sites.nearbyChest(flyer) ? `[${padHints ? 'Y/△' : 'E'}]  Open chest` : '';
+  const text = paused ? '' : clock < lootUntil ? lootText :
+    flyer.canMount ? `[${padHints ? 'A/×' : 'Space'}]  Ride walrus` :
+    sites?.nearbyChest(flyer) ? `[${padHints ? 'Y/△' : 'E'}]  Open crate` : '';
   if (lootEl.textContent !== text) lootEl.textContent = text;
 }
 const whereEl = $('where');
@@ -1517,11 +1693,11 @@ const platformCount = world.blocks.filter((b) => b.kind === 'platform').length;
 if (!platformCount) document.getElementById('plat')!.parentElement!.style.display = 'none';
 let lastMode = flyer.mode;
 
-function updateHud(dt: number) {
+function updateHud(dt: number, seconds: number) {
   const v = flyer.vel;
   const hs = Math.hypot(v[0], v[2]);
   // (The numbers ten times a second: writing them every frame is the page laid out again every frame.)
-  if ((hudClock += dt / Math.max(timeScale.value, 1e-3)) >= 0.1 || flyer.mode !== lastMode) { hudClock = 0; hudNumbers(v, hs); }
+  if ((hudClock += seconds) >= 0.1 || flyer.mode !== lastMode) { hudClock = 0; hudNumbers(v, hs); }
   hudEvents(dt);
 }
 let hudClock = 1;
@@ -1551,6 +1727,7 @@ function hudNumbers(v: readonly number[], hs: number) {
 function stateText() {
   if (flyer.noclip) return 'Noclip';
   if (flyer.climb) return 'Climbing';
+  if (flyer.mode === 'mounted') return 'Riding the sky walrus';
   if (flyer.mode === 'ground') {
     if (!flyer.canSprint) return 'Catching breath';
     if (flyer.crouch > 0.5) return 'Sneaking';
@@ -1613,6 +1790,30 @@ const HIT_STOP = 0.24, HIT_STOP_PACE = 0.2;
 let hitStop = 0, hitStopLength = HIT_STOP;
 const threat = new ThreatRing();
 document.body.appendChild(threat.el);
+const companion = $('walrus-marker'), pointer = companion.querySelector('i')!, metres = companion.querySelector('span')!;
+const pin = new THREE.Vector3();
+function markWalrus() {
+  const w = flyer.walrus;
+  companion.hidden = !options.hud || !w || flyer.mode === 'mounted' || flyer.mode === 'crashed';
+  if (companion.hidden || !w) return;
+  const canvas = renderer.domElement;
+  const halfW = canvas.clientWidth / 2, halfH = canvas.clientHeight / 2;
+  pin.copy(walrus.position);
+  const d = Math.hypot(pin.x - flyer.pos[0], pin.y - flyer.pos[1], pin.z - flyer.pos[2]);
+  pin.y += 0.45;
+  pin.applyMatrix4(camera.matrixWorldInverse);
+  // Keep the direction in camera space. Dividing by a negative depth
+  // would put a companion behind the right shoulder on the left edge.
+  const lens = camera.projectionMatrix.elements;
+  const dx = pin.x * lens[0] * halfW;
+  const dy = pin.z > 0 && Math.abs(pin.x) < 0.01 ? Math.abs(pin.y) + 1 : -pin.y * lens[5] * halfH;
+  const edge = Math.max(Math.abs(dx) / Math.max(1, halfW - 46), Math.abs(dy) / Math.max(1, halfH - 85));
+  const scale = Math.max(edge, -pin.z, 0.001);
+  companion.style.transform = `translate(${halfW + dx / scale}px, ${halfH + dy / scale}px)`;
+  pointer.style.transform = edge > -pin.z ? `rotate(${Math.atan2(-dx, dy)}rad)` : '';
+  setReadout(metres, d < 4.3 ? '' : d < 1000 ? Math.round(d) + ' m' : (d / 1000).toFixed(1) + ' km');
+}
+
 const markerEl = document.createElement('div');
 markerEl.id = 'execute';
 markerEl.innerHTML = '<i></i><b>F</b>';
@@ -1620,6 +1821,7 @@ const markerKey = markerEl.querySelector('b')!;
 document.body.appendChild(markerEl);
 const markAt = new THREE.Vector3();
 function markExecutable(held: ReturnType<typeof heldControls>) {
+  if (bow.aiming) { execTarget = null; markerEl.classList.remove('show'); return; }
   // (Flying: one ahead of her. Just after a kill: the next, any way round, near enough to leap at.)
   execTarget = !flyer.canExecute ? null : flyer.canChain
     ? gunners.executable(flyer.pos, flyer.vel, CHAIN_RANGE, -2)
@@ -1655,7 +1857,8 @@ function listen() {
     // (Knocked out: her body slamming into whatever it was, and the concrete under it.)
     if (mode === 'crashed') { sound.play('slam', 1); sound.play('concrete', 0.8, { delay: 0.01 }); }
     // A jump: the push off the roof (harder off a run), and a breath of air.
-    if (mode === 'air' && heard.mode === 'ground' && v[1] > 1) {
+    if (mode === 'mounted') sound.play('land', 0.7, { rate: 0.76 });
+    if (mode === 'air' && (heard.mode === 'ground' || heard.mode === 'mounted') && v[1] > 1) {
       const running = Math.min(1, Math.hypot(v[0], v[2]) / 7);
       sound.play('push', 0.75 + 0.25 * running);
       sound.play('jump', 0.6 + 0.6 * running, { delay: 0.03 });
@@ -1698,6 +1901,13 @@ function listen() {
 const NEAR_MISS = 8;
 const whizzed = new WeakSet<object>();
 const onScreen = new THREE.Frustum(), viewMatrix = new THREE.Matrix4();
+const swimBounds = new THREE.Sphere(new THREE.Vector3(), 3.3);
+function walrusInView(seat: Vec3) {
+  swimBounds.center.fromArray(seat);
+  swimBounds.center.y -= 0.8;
+  onScreen.setFromProjectionMatrix(viewMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+  return onScreen.intersectsSphere(swimBounds);
+}
 function nearMisses() {
   const hitRadius = flyer.executing ? EXECUTE_HIT_RADIUS : HIT_RADIUS;
   const p = flyer.pos, right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
@@ -1744,7 +1954,7 @@ function collisions() {
 
 // --- The loop ---
 const timeScale = { value: 1 };
-let clock = 0, acc = 0, last: number | undefined = performance.now();
+let clock = 0, acc = 0, last: number | undefined;
 /** The frame rate readout: over each half second, the frames a second, their mean time and the slowest, and the pixel ratio. */
 const fpsEl = document.getElementById('fps')!;
 const rate = { since: performance.now(), frames: 0, worst: 0 };
@@ -1768,7 +1978,9 @@ function frame(now: number) {
   const pad = readController(seconds);
   const held = heldControls(keys, pad, { walk: walkToggled, noclip: flyer.noclip });
   const pace = 1 - (1 - HIT_STOP_PACE) * THREE.MathUtils.smoothstep(hitStop, 0, hitStopLength);
-  const dt = paused || waitingForCity ? 0 : seconds * timeScale.value * pace;
+  const inputTime = paused || waitingForCity ? 0 : seconds;
+  if (meleePressed) bow.aiming = false;
+  const dt = inputTime * timeScale.value * pace * bow.pace(flyer);
   last = now;
   clock += dt;
   // (The buildings' walls round where she is, into the physics: one a frame as she goes, all of them at once
@@ -1781,24 +1993,25 @@ function frame(now: number) {
   acc += dt;
   while (acc >= STEP) {
     const c = controls(held);
-    if (flyer.mode === 'flying' && !flyer.executing) {
+    if (flyer.mode === 'flying' && !flyer.executing && !bow.aiming) {
       // A fresh brake press cancels any unfinished camera gesture. Further
       // mouse movement still takes over steering from the landing guide.
       if (c.jump && c.brake && flightLook.steering) flightLook.reset();
       flightLook.steer(c, flyer);
+    } else if (flyer.mode === 'mounted' && flyer.walrus?.cruising && !bow.aiming) {
+      flightLook.steerWalrus(c, flyer.walrus.yawRate);
     }
     if (interactPressed && roofProps) {
       const hp = flyer.health;
       if (roofProps.sites.open(flyer, clock)) {
-        const cores = roofProps.sites.cores;
-        coreCount.textContent = String(cores);
+        const { item, quantity } = CRATE_LOOT;
         const heal = Math.round(100 * (flyer.health - hp));
-        lootText = `+1 power core · ${cores} collected` + (heal ? ` · +${heal}% health` : '');
+        lootText = `+${quantity} ${ITEMS[item].name} · ${flyer.inventory.count(item)} in inventory` + (heal ? ` · +${heal}% health` : '');
         lootUntil = clock + 2;
         sound.play('loot');
       }
     }
-    jumpPressed = meleePressed = interactPressed = false;
+    summonPressed = jumpPressed = meleePressed = interactPressed = false;
     // Flying with a gunner marked: F swoops on it (the keys are hers again once it's done). Just after a kill, with
     // another marked: F leaps at that one too, a chain.
     if (c.melee && execTarget) {
@@ -1813,7 +2026,12 @@ function frame(now: number) {
     const approach = flyer.attack?.aim;
     const travel = approach?.travel ?? 0;
     whale.floor.time = clock - acc + STEP;
+    const called = c.summon && flyer.canSummon, waiting = flyer.walrus;
     flyer.step(c, STEP, gunnerBodies.ragdolls);
+    if (called) {
+      if (waiting === flyer.walrus) banner('The walrus needs more room', 1.3);
+      else sound.play('jump', 0.85, { rate: 0.58 });
+    }
     if (flyer.flyby && flyer.flyby.previous < -0.14 && flyer.flyby.t >= -0.14) sound.play('swing', 1, { rate: 0.84 });
     // Throw dust once as the rear boot pushes off, only if she really moved.
     if (approach && approach.gap >= 1 && travel < 0.16 && approach.travel >= 0.16) {
@@ -1828,6 +2046,7 @@ function frame(now: number) {
     // (Down, or getting up, she's left alone.)
     const firedBefore = gunners.fired, launchedBefore = gunners.launched;
     const struck = gunners.step(flyer.gunnerTarget, STEP);
+    bow.step(STEP, arrowImpact);
     if (struck) {
       // (Where it found her: her middle, on the side it came from.)
       const l = Math.hypot(...struck) || 1, dir: Vec3 = [struck[0] / l, struck[1] / l, struck[2] / l];
@@ -1899,7 +2118,7 @@ function frame(now: number) {
     // (A bolt that's gone past her close without finding her: the whiz of it going by.)
     if (flyer.mode !== 'crashed') nearMisses();
     // And they're solid: on her feet she's stopped by one (walked round, not through); flying into one knocks her down.
-    if (flyer.mode !== 'crashed' && !flyer.executing && !flyer.climb) {
+    if (flyer.mode !== 'crashed' && flyer.mode !== 'mounted' && !flyer.executing && !flyer.climb) {
       const inWay = gunners.touching(flyer.pos, 0.35, flyer.pos[1] - flyer.hip, flyer.height);
       if (inWay && flyer.mode === 'flying') flyer.knock('Flew into a gunner');
       else if (inWay) { flyer.pos[0] += inWay.push[0]; flyer.pos[2] += inWay.push[1]; }
@@ -1910,7 +2129,13 @@ function frame(now: number) {
   const a = acc / STEP, pp = flyer.prevPos, p = flyer.pos;
   flyer.renderAlpha = a;
   flyer.renderPos = [pp[0] + (p[0] - pp[0]) * a, pp[1] + (p[1] - pp[1]) * a, pp[2] + (p[2] - pp[2]) * a];
-  nessa.update(flyer, dt);
+  if (flyer.lost !== lostBefore) bow.reset();
+  const wasAiming = bow.aiming;
+  bow.update(flyer, inputTime);
+  if (wasAiming && !flyer.canDrawBow) banner('Out of stamina', 0.85);
+  const bowPose = bow.pose(flyer, cam.yaw, cam.pitch);
+  nessa.update(flyer, dt, bowPose);
+  bowView.update(nessa, bowPose, bow, a);
   view.update(dt, camera.position);
   if (hurtFlash > 0) { hurtFlash = Math.max(0, hurtFlash - dt * 2.2); hurtEl.style.opacity = String(hurtFlash * hurtFlash); }
   const soldiers = gunnerBodies.update(gunners, camera.position, dt, a, effects);
@@ -1924,16 +2149,17 @@ function frame(now: number) {
   view.markLanded(flyer.landed);
   updateStreaks();
   const rp = flyer.renderPos;
-  placeCamera(dt / Math.max(timeScale.value, 1e-3));
+  placeCamera(inputTime * pace);
   whale.update(Math.max(0, clock - STEP));
   if (roofsReady && roofProps?.update(camera.position, Math.min(ROOF_REACH, options.draw), clock)) {
     sun.shadow.needsUpdate = sunNear.shadow.needsUpdate = picture.shadowsStale = true;
   }
   // The dish continues to turn even after the last robot has fallen.
-  const movingShadows = soldiers.nearby.length > 0 || !!roofProps?.nearby || camera.position.distanceToSquared(whale.position) < 1020 ** 2;
+  const movingShadows = !!flyer.walrus || soldiers.nearby.length > 0 || !!roofProps?.nearby || camera.position.distanceToSquared(whale.position) < 1020 ** 2;
   picture.playerAt(rp[0], rp[1], rp[2], options.shadows && options.shadowStrength > 0, movingShadows);
   updateLoot();
-  updateHud(dt);
+  updateReticle(inputTime);
+  updateHud(dt, inputTime);
   markLanding();
   // (Who's after her: the detection ring round the middle of the picture. Not while she's down, or the HUD's off.)
   threat.update(gunners, camera, renderer.domElement, dt / Math.max(timeScale.value, 1e-3), flyer.mode !== 'crashed');
@@ -1946,6 +2172,9 @@ function frame(now: number) {
   const shaking = shakeOn(dt);
   // Cull against this frame's view, including any camera shake.
   camera.updateMatrixWorld();
+  if (flyer.walrus?.leftBehind(flyer, walrusInView)) flyer.walrus = null;
+  walrus.update(flyer);
+  markWalrus();
   markExecutable(held);
   soldierHealth.update(soldiers.nearby, camera);
   fish.update(clock, camera, rp, flyer.vel);

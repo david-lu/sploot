@@ -24,10 +24,10 @@ describe('controller input', () => {
   });
 
   it('taps only once per press even if the browser mutates the same buttons', () => {
-    const pads = new Gamepads(), p = pad([], 0, 2, 3, 9, 14);
+    const pads = new Gamepads(), p = pad([], 0, 2, 3, 8, 9, 14);
     const poll = () => pads.poll([null, p])!;
-    expect(poll()).toMatchObject({ jump: true, melee: true, interact: true, pause: true, respawn: true });
-    expect(poll()).toMatchObject({ jump: false, melee: false, interact: false, pause: false, respawn: false, jumpHeld: true });
+    expect(poll()).toMatchObject({ jump: true, melee: true, interact: true, inventory: true, pause: true, respawn: true });
+    expect(poll()).toMatchObject({ jump: false, melee: false, interact: false, inventory: false, pause: false, respawn: false, jumpHeld: true });
     p.buttons[0].pressed = false;
     expect(poll().jumpHeld).toBe(false);
     p.buttons[0].pressed = true;
@@ -41,6 +41,16 @@ describe('controller input', () => {
     expect(unused).not.toHaveProperty('noclip');
     expect(sample(pad([], 14))).toMatchObject({ respawn: true, tower: false });
     expect(sample(pad([], 15))).toMatchObject({ respawn: false, tower: true });
+  });
+
+  it('calls the walrus once per stick click and reads held altitude controls', () => {
+    const pads = new Gamepads(), p = pad([], 10, 3);
+    expect(pads.poll([p])?.summon).toBe(true);
+    expect(pads.poll([p])?.summon).toBe(false);
+    expect(controls(p).rise).toBe(true);
+    expect(controls(pad([], 1)).sink).toBe(true);
+    expect(heldControls(new Set(['KeyE'])).rise).toBe(true);
+    expect(heldControls(new Set(['KeyQ'])).sink).toBe(true);
   });
 
   it('finds an active pad, releases its inputs on disconnect and accepts a replacement', () => {

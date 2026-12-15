@@ -2,6 +2,20 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #9cc8ea; fon
 /* (The picture and what's laid over it keep to the left of the options' panel: see panel.css for --panel-w.) */
 #app { position: fixed; inset: 0 var(--panel-w, 0px) 0 0; }
 #app canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+#walrus-marker {
+  position: absolute; z-index: 1; width: 36px; height: 36px; left: -18px; top: -18px;
+  pointer-events: none; filter: drop-shadow(0 1px 2px #111b28b3);
+}
+#walrus-marker i { position: absolute; inset: -10px; }
+#walrus-marker i::after {
+  content: ''; position: absolute; bottom: 0; left: 22px;
+  border-top: 7px solid #ffd895; border-inline: 6px solid transparent;
+}
+#walrus-marker span {
+  position: absolute; left: 50%; bottom: 47px; transform: translateX(-50%); padding: 1px 6px;
+  font-size: 12px; font-weight: bold; white-space: nowrap; background: #192435db; border-radius: 4px; color: #fff4d9;
+}
+#walrus-marker span:empty { display: none; }
 #hud { position: fixed; top: 12px; left: 12px; padding: 8px 12px; background: rgba(0, 0, 0, 0.35); border-radius: 6px; min-width: 170px; pointer-events: none; }
 #hud .row { display: flex; gap: 6px; }
 #hud .row span { flex: 1; opacity: 0.75; }
@@ -17,7 +31,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #9cc8ea; fon
 }
 #help { display: flex; flex-wrap: wrap; gap: 6px 14px; }
 #help span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
-#game-controls kbd { padding: 1px 5px; border: 1px solid #ffffff50; border-radius: 4px; background: #ffffff16; font: 600 12px/1.4 ui-monospace, Menlo, monospace; }
+#game-controls kbd, #open-inventory kbd, #inventory kbd { padding: 1px 5px; border: 1px solid #ffffff50; border-radius: 4px; background: #ffffff16; font: 600 12px/1.4 ui-monospace, Menlo, monospace; }
 #help.hidden, #help:empty { display: none; }
 #fullscreen {
   display: flex; align-items: center; gap: 9px; margin-left: auto; flex: none;
@@ -29,7 +43,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #9cc8ea; fon
 #fullscreen .exit, #fullscreen[aria-pressed=true] .enter { display: none; }
 #fullscreen[aria-pressed=true] .exit { display: block; }
 /* Keep stamina in fullscreen only while it's being spent or recovering. */
-html.fullscreen body > :not(#app, #hud, #threat, #execute, #loot, #paused),
+html.fullscreen body > :not(#app, #hud, #threat, #execute, #loot, #inventory, #paused),
 html.fullscreen #hud .row:not(.stamina),
 html.fullscreen #hud:has(#stamina[aria-valuenow="100"]) { display: none; }
 #loot {
@@ -38,6 +52,60 @@ html.fullscreen #hud:has(#stamina[aria-valuenow="100"]) { display: none; }
   background: #131e2be6; border: 1px solid #efb452; border-radius: 6px; font-weight: 600;
 }
 #loot:empty { display: none; }
+#open-inventory, #close-inventory {
+  display: flex; align-items: center; gap: 6px; border: 0; border-radius: 4px; cursor: pointer;
+  font: 500 13px/1.4 system-ui, sans-serif; color: inherit; background: #0e141e66;
+}
+#open-inventory { width: 100%; margin-top: 6px; padding: 4px 7px; pointer-events: auto; }
+#open-inventory kbd { margin-left: auto; font-size: 11px; }
+#open-inventory svg { color: #ffd48b; }
+#close-inventory { padding: 5px 7px; background: transparent; color: #e1e7ec; }
+#open-inventory:hover { background: #0e141ecc; }
+#close-inventory:hover { background: #ffffff16; }
+#open-inventory:focus-visible, #close-inventory:focus-visible { outline: 2px solid #efb452; outline-offset: 1px; }
+#inventory {
+  /* Centre on the game, overlapping the options only on narrow screens. */
+  --bag-width: clamp(300px, 100dvh - 60px, 430px);
+  inset: 0 clamp(0px, 100% - var(--bag-width) - 24px, var(--panel-w, 0px)) 0 0; margin: auto; box-sizing: border-box;
+  width: var(--bag-width); max-width: calc(100% - 24px); max-height: calc(100% - 24px); padding: 18px;
+  border: 1px solid #ffffff38; border-radius: 10px; box-shadow: 0 12px 40px #08101955;
+  color: #fff6db; background: #131e2bf7; font: 14px/1.45 system-ui, sans-serif;
+}
+#inventory::backdrop { background: #0b132155; }
+body:has(#inventory[open]) :is(#banner, #execute, #game-controls, #walrus-marker) { visibility: hidden; }
+#inventory header { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 14px; }
+#inventory h2 { margin: 0; font-size: 22px; font-weight: 650; }
+#inventory-items {
+  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px;
+  margin: 0; padding: 0; list-style: none;
+}
+@media (max-width: 420px) and (min-height: 640px) {
+  #inventory-items { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+#inventory-items li {
+  position: relative; aspect-ratio: 1; border-radius: 6px;
+  background: #0c141fa6; box-shadow: inset 0 0 0 1px #99b5cb33;
+}
+#inventory-items input {
+  appearance: none; position: absolute; inset: 0; margin: 0; width: 100%; height: 100%;
+  border: 1px solid #99b5cb77; border-radius: inherit; cursor: pointer;
+  background: #ffffff0a center 22% / 77% no-repeat;
+}
+#inventory-items [data-item="metalScraps"] input { background-image: url(./metalScraps.svg); }
+#inventory-items input:hover { border-color: #fff6db; }
+#inventory-items input:checked { border: 2px solid #efb452; background-color: #efb4521a; }
+#inventory-items input:focus-visible { outline: 2px solid #fff6db; outline-offset: 2px; }
+#inventory-items b {
+  position: absolute; bottom: 4px; right: 6px; pointer-events: none; color: #fff6db;
+  font: 600 14px ui-monospace, Menlo, monospace; text-shadow: 0 1px 3px #000;
+}
+#inventory-info { margin: 16px 0 0; border-top: 1px solid #ffffff24; padding-top: 12px; color: #b8c8d6; }
+#inventory-info strong { display: block; margin-bottom: 2px; font-size: 16px; color: #fff6db; }
+@media (max-height: 510px) {
+  #inventory { padding-block: 10px; }
+  #inventory header { margin-bottom: 8px; }
+  #inventory-info { margin-top: 8px; padding-top: 6px; font-size: 13px; }
+}
 html.fullscreen #app { cursor: none; }
 #hud.hidden { display: none; }
 #banner { position: fixed; top: 38%; left: 0; right: var(--panel-w, 0px); text-align: center; font-size: 28px; font-weight: bold; text-shadow: 0 2px 6px rgba(0, 0, 0, 0.5); pointer-events: none; opacity: 0; transition: opacity 0.3s; }
@@ -50,7 +118,16 @@ html.fullscreen #app { cursor: none; }
 #paused b { font-size: 34px; letter-spacing: 0.05em; }
 #paused span { opacity: 0.8; }
 
-body.mouse canvas { cursor: none; }
+body.mouse canvas, #app canvas.aiming { cursor: none; }
+#reticle {
+  position: absolute; left: 50%; top: 50%; translate: -50% -50%; z-index: 1;
+  pointer-events: none; color: #fff8da; filter: drop-shadow(0 1px 1px #132133) drop-shadow(0 0 2px #13213399);
+}
+#reticle svg { display: block; }
+#reticle .wings { transition: transform 0.12s, opacity 0.12s; }
+#reticle.loading .wings { transform: scale(1.32); opacity: 0.4; }
+#reticle .confirm { opacity: 0; transition: opacity 0.12s; }
+#reticle.hit .confirm { opacity: 1; stroke: #ffc45e; transition: none; }
 
 #hud .meter i { flex: 0 0 84px; height: 8px; align-self: center; background: rgba(255, 255, 255, 0.18); border-radius: 4px; overflow: hidden; }
 #hud .meter u { display: block; height: 100%; width: 100%; background: #7be08a; border-radius: 4px; transition: width 0.12s linear, background 0.2s; }
@@ -63,7 +140,7 @@ body.mouse canvas { cursor: none; }
 #fps { position: fixed; top: 12px; left: 218px; padding: 4px 10px; background: rgba(0, 0, 0, 0.35); border-radius: 6px; font: 12px/1.35 ui-monospace, Menlo, monospace; pointer-events: none; white-space: pre; }
 #fps.hidden { display: none; }
 /* The position readout (Debug): under the flight readout. */
-#where { position: fixed; top: 202px; left: 12px; margin: 0; padding: 6px 10px; background: rgba(0, 0, 0, 0.45); border-radius: 6px; font: 12px/1.4 ui-monospace, Menlo, monospace; pointer-events: none; white-space: pre; }
+#where { position: fixed; top: 220px; left: 12px; margin: 0; padding: 6px 10px; background: rgba(0, 0, 0, 0.45); border-radius: 6px; font: 12px/1.4 ui-monospace, Menlo, monospace; pointer-events: none; white-space: pre; }
 #where.hidden { display: none; }
 
 #soldier-health { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }

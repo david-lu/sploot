@@ -207,13 +207,13 @@ function colliders(roof: Roof, solid: Solid) {
 }
 
 export const LOOT_TIME = 1.2;
+export const CRATE_LOOT = { item: 'metalScraps', quantity: 1 } as const;
 
 /** Only deployed sites take part in collision queries and interaction. The
  * opened state belongs to the roof for this run, like the platform tally. */
 export class Rooftops {
   private readonly roofs: Roof[] = [];
   readonly active: Roof[] = [];
-  cores = 0;
   constructor(private readonly npcs: Gunners) {
     for (const [block, crew] of npcs.rooftops) this.roofs.push({ block, crew, props: [], release: [], active: false, distance: Infinity, entered: 0 });
   }
@@ -266,8 +266,8 @@ export class Rooftops {
   open(flyer: Flyer, clock: number) {
     const roof = this.nearbyChest(flyer);
     if (!roof) return false;
+    flyer.inventory.add(CRATE_LOOT.item, CRATE_LOOT.quantity);
     roof.opened = clock;
-    this.cores++;
     flyer.health = Math.min(1, flyer.health + 0.5);
     return true;
   }

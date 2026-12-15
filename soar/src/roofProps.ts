@@ -1,5 +1,5 @@
-/** Instanced city props. Only rotating dishes, hinged lids and collected
- * cores use the moving shadow atlas. The cargo stays in the cached sun maps. */
+/** Instanced city props. Only rotating dishes, hinged lids and loot use
+ * the moving shadow atlas. The cargo stays in the cached sun maps. */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
@@ -10,7 +10,7 @@ import type { Gunners } from './npcs';
 import { capacity, type PropKind } from './outpost';
 import { bindOutpostFinish } from './outpostFinish';
 import { OUTPOST_MODELS, outpostMesh } from './outpostMesh';
-import { LOOT_TIME, Rooftops, type Prop, type Roof } from './rooftops';
+import { CRATE_LOOT, LOOT_TIME, Rooftops, type Prop, type Roof } from './rooftops';
 import { uploadPrefix } from './uploads';
 
 export const ROOF_REACH = 1250;
@@ -25,8 +25,8 @@ interface Batch {
 }
 
 const STATIC = ['base', 'chest'] as const;
-const MOVING = ['dish', 'lid', 'core'] as const;
-type Model = PropKind | typeof MOVING[number];
+const MOVING = ['dish', 'lid'] as const;
+type Model = PropKind | typeof MOVING[number] | typeof CRATE_LOOT.item;
 
 // A batch can span the whole city while a shadow tile covers just one roof.
 // Test the instances before submitting the batch to each camera.
@@ -73,17 +73,15 @@ export class RoofProps {
       const paint = charcoalMaterial(new THREE.MeshLambertMaterial({
         color: ROOFTOP_PAINT, map, normalMap: far ? null : normalMap, vertexColors: geometry.hasAttribute('color'),
       }), 'prop');
-      // Defines keep Three's shader cache separate for weathered panels,
-      // imported paint and the untouched reward core.
+      // Keep separate shader variants for weathered panels and imported paint.
       const defines = paint.defines ??= {};
       if (geometry.hasAttribute('edges')) defines.OUTPOST_EDGES = '';
-      if (kind === 'core') defines.OUTPOST_CORE = '';
       if (kind === 'chest' || kind === 'lid') defines.OUTPOST_CASE = '';
       if (kind === 'base' || kind === 'dish') defines.OUTPOST_DISH = '';
       const charcoal = paint.onBeforeCompile;
       paint.onBeforeCompile = (shader, renderer) => {
         charcoal(shader, renderer);
-        if (kind !== 'core') bindOutpostFinish(shader);
+        bindOutpostFinish(shader);
         bindDissolve(shader);
       };
       const copies = capacity(kind);
@@ -105,8 +103,9 @@ export class RoofProps {
     for (const far of [false, true]) {
       for (const kind of OUTPOST_MODELS) batch(kind, false, far, outpostMesh(kind, far));
       for (const kind of STATIC) batch(kind, false, far);
-      for (const kind of MOVING) if (!far || kind !== 'core') batch(kind, true, far);
+      for (const kind of MOVING) batch(kind, true, far);
     }
+    batch(CRATE_LOOT.item, true, false);
   }
 
   private at({ foot, yaw, scale }: Prop) {
@@ -141,8 +140,8 @@ export class RoofProps {
         if (!far && t > 0.2 && t < LOOT_TIME) {
           const rise = THREE.MathUtils.smoothstep(t, 0.2, LOOT_TIME);
           const s = Math.sin(Math.PI * (t - 0.2) / (LOOT_TIME - 0.2));
-          const core = this.pivot.makeRotationY(t * 7).setPosition(0, 0.86 + rise * 1.65, 0);
-          this.put(site, p, 'core', this.at(p).multiply(core).scale(this.scale.setScalar(s)), false, 1);
+          const loot = this.pivot.makeRotationY((t - 0.7) * 5).setPosition(0, 0.86 + rise * 1.65, 0);
+          this.put(site, p, CRATE_LOOT.item, this.at(p).multiply(loot).scale(this.scale.setScalar(s)), false, 1);
         }
       }
     }

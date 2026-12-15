@@ -111,7 +111,7 @@ export function outpost(block: Block) {
 }
 
 export function capacity(kind: string) {
-  // The turntable, relay and core each occur at most once per roof.
+  // The turntable, relay and loot each occur at most once per roof.
   return Math.max(1, ...plans.map(p =>
     [p.stores, ...p.bays, ...perimeter].flat().filter(([item]) => item === kind).length));
 }

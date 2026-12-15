@@ -21,6 +21,7 @@ export interface GunnerDrawList { nearby: Gunner[]; riggedCount: number }
 
 interface Body {
   root: THREE.Group;
+  head: THREE.Object3D;
   motion: GunnerMotion;
   skeleton: THREE.Bone[];
   who: Gunner | null;
@@ -100,13 +101,28 @@ export class GunnerBodies {
       root.visible = false;
       this.group.add(root);
       const motion = new GunnerMotion(root, skeleton, scale, rifle);
-      this.bodies.push({ root, motion, skeleton, rifle, launcher, pack, who: null });
+      this.bodies.push({ root, head: copy.getObjectByName('Head')!, motion, skeleton, rifle, launcher, pack, who: null });
     }
     this.ready = true;
   }
 
   /** (All shown for a moment, so their shaders can be built before any is needed.) */
   reveal(on: boolean) { for (const b of this.bodies) b.root.visible = on || !!b.who; }
+
+  /** Follow the helmet through turns and flinches. Between rendered poses,
+   * carry the same offset along with the soldier's physics position. */
+  headCentre(g: Gunner, out: THREE.Vector3) {
+    const body = this.bodies.find(b => b.who === g);
+    if (!body) return false;
+    const { head, root } = body;
+    head.updateWorldMatrix(true, false);
+    // Centre of the helmet mesh in the Head joint's local coordinates.
+    out.set(0, 0.077, 0.013).applyMatrix4(head.matrixWorld);
+    out.x += g.pos[0] - root.position.x;
+    out.z += g.pos[2] - root.position.z;
+    if (g.jet) out.y += g.pos[1] - root.position.y;
+    return true;
+  }
 
   private release(b: Body) {
     if (!b.who) return;

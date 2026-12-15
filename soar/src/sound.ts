@@ -11,7 +11,7 @@
 
 import type { Mode } from './flight';
 
-export type Cue = 'jump' | 'push' | 'step' | 'land' | 'roll' | 'crash' | 'bump' | 'slam' | 'concrete' | 'shot' | 'whiz' | 'hurt' | 'swing' | 'hit' | 'launch' | 'boom' | 'loot';
+export type Cue = 'jump' | 'push' | 'step' | 'land' | 'roll' | 'crash' | 'bump' | 'slam' | 'concrete' | 'shot' | 'whiz' | 'hurt' | 'swing' | 'hit' | 'launch' | 'boom' | 'loot' | 'bow';
 const LOOPS = ['bed', 'rush', 'roar'] as const;
 type Loop = typeof LOOPS[number];
 
@@ -34,7 +34,7 @@ const TAKE_FILES: Partial<Record<Cue, string[]>> = {
 
 /** The primary sound of each event. */
 const LEVEL: Record<Cue, number> = {
-  jump: 0.18, push: 0.2, step: 0.55, loot: 0.23,
+  jump: 0.18, push: 0.2, step: 0.55, loot: 0.23, bow: 0.56,
   land: 0.75, roll: 0.24, crash: 0.8, bump: 0.46, slam: 0.72, concrete: 0.5,
   shot: 0.6, whiz: 0.86, hurt: 0.73, swing: 0.55, hit: 0.8, launch: 0.55, boom: 0.92,
 };
@@ -72,7 +72,7 @@ const clamp = (v: number) => Math.max(0, Math.min(1, v));
  * A steady glide is about 60 m/s. A long dive can carry her past 140 m/s. */
 export function windMix(h: Hearing) {
   const high = clamp(h.altitude / 800);
-  const speed = h.mode === 'flying' || h.mode === 'air' ? h.speed : 0;
+  const speed = h.mode === 'flying' || h.mode === 'air' || h.mode === 'mounted' ? h.speed : 0;
   const glide = clamp((speed - 10) / 70);
   const fast = clamp((speed - 35) / 115);
   const spread = clamp(h.brake) * glide;
@@ -356,8 +356,16 @@ function footfall(d: Float32Array, rate: number, r: () => number, at: number, lo
 function synth(ctx: AudioContext, name: Cue | Loop, take: number): AudioBuffer {
   const seed = name.length * 977 + take * 131 + name.charCodeAt(0);
   switch (name) {
+    case 'bow': return make(ctx, 0.38, seed, (d, rate, r) => {
+      // A short snap and a plucked note that drops as it rings out.
+      for (let i = 0; i < d.length; i++) {
+        const t = i / rate, phase = 2 * Math.PI * (172 * t - 1.8 * Math.exp(-53 * t));
+        d[i] = (2 * r() - 1) * Math.exp(-84 * t) + Math.sin(phase) * Math.exp(-19 * t)
+          + 0.42 * Math.sin(phase * 3.04) * Math.exp(-31 * t);
+      }
+    });
     case 'loot': return make(ctx, 0.85, seed, (d, rate, r) => {
-      // Latch click, then two notes as the core rises.
+      // Latch click, then two notes as the loot rises.
       for (let i = 0; i < d.length; i++) {
         const t = i / rate;
         d[i] = (2 * r() - 1) * Math.exp(-120 * t);

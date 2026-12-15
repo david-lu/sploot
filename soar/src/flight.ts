@@ -19,12 +19,14 @@
 
 import { BACK_OFF, CHAIN_RANGE, EXECUTE_CHEST, canSneakAttack, type Blow, type Gunner, type Gunners, type Target } from './npcs';
 import { CROUCH_DROP, HERO_HEIGHT } from './figureSize';
+import { Inventory } from './inventory';
 import { CLIMB_TIME, climbPosition, findLedge, type Climb } from './ledge';
 import { type Approach, BODY_RADIUS, CLEAR, ENTRY_BRAKE, FLIGHT_CONTACT, FLIGHT_RADIUS, LAND_EVERY, LAND_LOOK, LAND_SINK, LEDGE, TIME_COST, clearFlight, clearRunout, entrySpeed, findLanding, roomToLand } from './landingGuide';
 import { Ragdoll, type RagName } from './ragdoll';
+import { Walrus } from './walrus';
 import { type Block, type Footing, type SurfaceHit, type Updraft, type Vec3, type World, blockBelow, fixedBelow, floorBelow, hitBlock, movingBelow, streamAt } from './world';
 
-export type Mode = 'ground' | 'air' | 'flying' | 'crashed';
+export type Mode = 'ground' | 'air' | 'flying' | 'mounted' | 'crashed';
 /** A controlled landing move, or getting up after a crash. */
 export type Landing = 'soft' | 'run' | 'roll' | 'brace' | 'fourpoint' | 'getup';
 export type RollStyle = 'shoulder' | 'tuck' | 'dive';
@@ -35,10 +37,15 @@ export interface Controls {
   moveRight: number;
   /** Sprint on foot, tuck in the air. */
   shift: boolean;
+  /** Holding the bow uses the input clock and prevents recovery. */
+  aimingBow?: boolean;
   /** Walk on foot (held). */
   walk?: boolean;
   /** Pressed this step (an edge, not held). */
   jump: boolean;
+  summon?: boolean;
+  /** Used only when calling the walrus to keep the start of his swim out of view. */
+  inView?: (seat: Vec3) => boolean;
   /** The jump button held (Space or A). It brakes after release and a second press. */
   brake?: boolean;
   /** A separate brake can slow her even while the jump button is still held. */
@@ -53,8 +60,10 @@ export interface Controls {
    * screen and S and W up and down it, whichever way up or round she is. Without them, up is the world's.
    */
   steer?: [Vec3, Vec3];
-  /** Noclip: up and down (held; Space, the brake, is up too). */
+  /** Up and down on the walrus or in noclip. */
   rise?: boolean; sink?: boolean;
+  /** Analogue climb or dive from camera steering, independent of throttle. */
+  swimLift?: number;
   /** Noclip: the way the camera looks (world, unit): W goes along it, up or down as it points. Without it, level along cameraYaw. */
   look?: Vec3;
 }
@@ -91,7 +100,7 @@ const BRAKE_DRAG = K_AREA * (CD0 + AIR_BRAKE);
 const RUN_MIN_FORWARD = 3.5, ROLL_SPEED = 46, ROLL_DROP = 8;
 const PLANT_SPEED = 1.5, PLANT_DROP = 4.5;
 export { FLIGHT_CONTACT, LAND_LOOK };
-/** Seconds to gather the suit. Reaching ahead with one foot takes longer than bracing. */
+/** Seconds to gather the suit. Feet-first entries need time to swing the legs underneath her. */
 export const LAND_FOLD_LEAD = 0.08, RUN_FOLD_LEAD = 0.18;
 const CRASH_SPEED = 65, CRASH_DROP = 18;
 /** Minimum upward component of a roof contact normal. */
@@ -101,7 +110,7 @@ export const HIT_COST = 0.17, HEAL_AFTER = 2.5, HEAL_TIME = 4;
 /** Fractions of a full bar. Movement rates are per second, combat costs per move. */
 export const STAMINA = {
   idle: 0.36, walk: 0.24, run: 0.12, air: 0.04,
-  sprint: 0.16, resume: 0.20, attack: 0.07, execute: 0.16,
+  sprint: 0.16, aim: 0.125, resume: 0.20, attack: 0.07, execute: 0.16,
 } as const;
 // Accumulated roundoff at 120 Hz shouldn't delay exhaustion or a move by a tick.
 const STAMINA_EPS = 1e-9;
@@ -356,6 +365,7 @@ function getUpFor(points: Ragdoll['points']): { clip: GetUp; yaw: number } {
 
 export class Flyer {
   mode: Mode = 'ground';
+  walrus: Walrus | null = null;
   /** The hips. */
   pos: Vec3 = [0, 0, 0];
   vel: Vec3 = [0, 0, 0];
@@ -386,6 +396,7 @@ export class Flyer {
     else if (this.staminaLeft + STAMINA_EPS >= STAMINA.resume) this.exhausted = false;
   }
   get canSprint() { return !this.exhausted; }
+  get canDrawBow() { return !this.exhausted; }
   get canAttack() { return this.stamina + STAMINA_EPS >= STAMINA.attack; }
   get canAffordExecution() { return this.stamina + STAMINA_EPS >= STAMINA.execute; }
   /** The way the last thing that hurt her was going (a unit vector, world), and how hard it was (0-1): what she flinches from. */
@@ -396,7 +407,9 @@ export class Flyer {
   lean = 0;
   /** Her bank as it is (about her own length, from the horizon), and the angle of attack and sideslip she's actually at. */
   bank = 0;
-  visualBank = 0;
+  /** Extra roll about her length for the landing guide's turn, in radians. */
+  guideBank = 0;
+  get visualBank() { return this.bank + this.guideBank; }
   alpha = 0;
   slip = 0;
   /** How fast her body's turning (radians a second, about each world axis). */
@@ -423,7 +436,12 @@ export class Flyer {
   /** Seconds to imminent contact, or Infinity. Independent of the brake’s distant target. */
   contactIn = Infinity;
   landAs: ReturnType<typeof landingFor> = 'soft';
-  get foldLead() { return this.landAs === 'run' ? RUN_FOLD_LEAD : LAND_FOLD_LEAD; }
+  get foldLead() { return this.landAs === 'run' || this.landAs === 'brace' ? RUN_FOLD_LEAD : LAND_FOLD_LEAD; }
+  /** Turn into the travel direction unless she's dropping almost straight down. */
+  get landingYaw() {
+    const [vx, , vz] = this.vel;
+    return Math.hypot(vx, vz) > 1 ? Math.atan2(vx, vz) : this.yaw;
+  }
   /** What to correct before contact, for the HUD. */
   landingWarning: 'speed' | 'descent' | 'clearance' | null = null;
   /** The spot she's coming in on, once the auto-lander's found it on her path: held to while Space is. */
@@ -566,13 +584,14 @@ export class Flyer {
     return this.canAffordExecution && !this.noclip && (this.canChain || (this.mode === 'flying' && !this.executing));
   }
 
-  /** They lose track of her while she's down. A swoop or rebound only spoils their aim. */
+  /** A controlled landing protects her briefly without losing an airborne pursuer. */
   get gunnerTarget(): Target {
-    const mode = this.noclip || (this.mode === 'ground' && this.busy) ? 'crashed' : this.mode;
+    const busy = this.mode === 'ground' && this.busy;
+    const mode = this.noclip || (busy && this.landing === 'getup') ? 'crashed' : this.mode === 'mounted' ? 'flying' : this.mode;
     const crouch = mode === 'ground' ? this.crouch : 0;
     const pos: Vec3 = crouch ? [this.pos[0], this.pos[1] - CROUCH_DROP * crouch, this.pos[2]] : this.pos;
     const sneakAttack = this.strike?.sneak || (this.attack?.sneak && !this.attack.landed);
-    return { pos, vel: this.vel, mode, crouch, executing: this.executing, sneakAttack };
+    return { pos, vel: this.vel, mode, landing: busy && mode === 'ground', crouch, executing: this.executing, sneakAttack };
   }
 
   /**
@@ -592,6 +611,7 @@ export class Flyer {
   checkpoint: { pos: Vec3; yaw: number };
   /** The sky platforms landed on so far (indices into world.blocks). */
   readonly landed = new Set<number>();
+  readonly inventory = new Inventory();
   /** The platform just landed on, for the HUD (cleared once it's shown). */
   justLanded: Block | null = null;
 
@@ -617,6 +637,7 @@ export class Flyer {
   }
 
   respawn() {
+    this.walrus = null;
     this.foothold = null;
     this.clearLandingTarget();
     this.landingWarning = null;
@@ -651,6 +672,7 @@ export class Flyer {
    */
   setNoclip(on: boolean) {
     if (on === this.noclip) return;
+    this.walrus = null;
     this.foothold = null;
     this.clearLandingTarget();
     this.climb = null;
@@ -786,7 +808,7 @@ export class Flyer {
     this.bodyForward = norm(this.vel);
     this.bodyUp = norm(cross(this.bodyForward, pass.left));
     if (Math.hypot(this.bodyForward[0], this.bodyForward[2]) > 0.25) this.yaw = Math.atan2(this.vel[0], this.vel[2]);
-    this.omega = [0, 0, 0]; this.spin = this.bank = this.visualBank = this.lean = 0;
+    this.omega = [0, 0, 0]; this.spin = this.bank = this.lean = 0;
     this.tuck = ease(this.tuck, 0, 10, dt);
     // Keep the sideways push out of her flight frame.
     for (let i = 0; i < 3; i++) this.vel[i] += pass.left[i] * thrust;
@@ -945,7 +967,7 @@ export class Flyer {
       const f: Vec3 = [v[0] / s, v[1] / s, v[2] / s];
       this.bodyForward = f;
       this.bodyUp = norm(cross(f, [Math.cos(this.yaw), 0, -Math.sin(this.yaw)]));
-      this.bank = 0; this.lean = 0; this.omega = [0, 0, 0];
+      this.bank = this.guideBank = 0; this.lean = 0; this.omega = [0, 0, 0];
       this.tuck = Math.min(1, Math.max(0, (u - 0.3) / 0.3));
       if (this.mode === 'flying' && (u >= EXECUTE_FOLD || T - e.t <= EXECUTE_FOLD_TIME)) this.setMode('air');
       if (down || u < 1) return;
@@ -968,6 +990,7 @@ export class Flyer {
 
   private setMode(m: Mode) {
     if (m === this.mode) return;
+    if (this.mode === 'mounted') this.walrus?.leave();
     this.crouchOn = false;
     this.crouch = 0;
     if (m !== 'air') this.jumpKick = null;
@@ -979,6 +1002,31 @@ export class Flyer {
   get altitude() { return this.pos[1] - floorBelow(this.world, this.pos[0], this.pos[1], this.pos[2]); }
   /** The control hint and the simulation use the same clearance above a roof. */
   get canOpenSuit() { return this.mode === 'air' && !this.noclip && !this.climb && this.altitude > 6; }
+  get canSummon() {
+    return !this.noclip && this.mode !== 'crashed' && !this.busy && !this.attack && !this.jumpKick && !this.execution && !this.flyby;
+  }
+  get canMount() { return !!this.walrus && this.canSummon && this.walrus.withinReach(this); }
+
+  private mount() {
+    const walrus = this.walrus!;
+    walrus.board(this);
+    this.endChain();
+    this.foothold = null;
+    this.braking = false;
+    this.landingWarning = null;
+    this.airBrake = this.tuck = this.bank = this.lean = 0;
+    this.setMode('mounted');
+    walrus.carry(this);
+  }
+
+  private rideWalrus(c: Controls) {
+    this.walrus!.carry(this);
+    if (!c.jump || this.walrus!.entry) return;
+    // Push clear of the back even from a hover. A second tap in open
+    // sky deploys the wings instead of pulling her back into the seat.
+    this.walrus!.jumpOff(this, c);
+    this.setMode('air');
+  }
   get canJumpKick() {
     return this.canAttack && this.mode === 'air' && !this.noclip && !this.climb && !this.execution && !this.jumpKick
       && this.altitude <= this.hip + 1.8 && this.reboundLandingIn >= 0.27;
@@ -1012,6 +1060,8 @@ export class Flyer {
     if (this.mode !== 'ground' || this.busy) { this.attack = null; this.attackNext = null; this.strike = null; }
     this.modeTime += dt;
     if (this.noclip) { this.ghost(c, dt); return; }
+    if (c.summon && this.canSummon) this.walrus = Walrus.summon(this, c.cameraYaw, c.inView) ?? this.walrus;
+    this.walrus?.step(this, c, dt);
     // Walk in the surface's frame. Move the old foothold first, including
     // the turn and the flex at that triangle, then apply her own stride.
     const ride = this.foothold;
@@ -1024,23 +1074,25 @@ export class Flyer {
     this.sinceExecution += dt;
     if (this.chainCount && !this.execution && !this.canChain) this.endChain();
     let sprinting = false;
-    if (this.flyby) this.flybyStep(this.flyby, c, dt);
+    if (c.jump && !c.melee && this.canMount) this.mount();
+    else if (this.flyby) this.flybyStep(this.flyby, c, dt);
     else if (this.climb) this.climbStep(this.climb, dt);
     else if (this.execution) this.executeStep(dt);
     else switch (this.mode) {
       case 'ground': sprinting = !!this.walk(c, dt); break;
       case 'air': this.fall(c, dt); break;
       case 'flying': this.fly(c, dt); break;
+      case 'mounted': this.rideWalrus(c); break;
       case 'crashed': this.tumble(c, dt); break;
     }
-    this.updateStamina(dt, sprinting);
+    if (!c.aimingBow || sprinting) this.updateStamina(dt, sprinting);
     if (this.mode === 'ground') {
       const feet = this.pos[1] - this.hip;
       const spot = movingBelow(this.world, this.pos[0], feet + 0.05, this.pos[2]);
       this.foothold = spot && Math.abs(spot.point[1] - feet) < 0.05 ? spot : null;
     } else {
       // A jump or a step over the edge keeps the motion of the launch point.
-      if (ride && carried && dt > 0) {
+      if (ride && carried && this.mode !== 'mounted' && dt > 0) {
         for (let i = 0; i < 3; i++) this.vel[i] += (carried[i] - ride.point[i]) / dt;
       }
       this.foothold = null;
@@ -1063,7 +1115,7 @@ export class Flyer {
 
   /** A planted hand holds her only through impact. She can move as soon as she pushes off. */
   get busy() {
-    if (this.climb) return true;
+    if (this.climb || this.mode === 'mounted') return true;
     if (this.landing === 'soft') return this.flightLanding && this.modeTime < 0.19;
     return this.landing !== 'run' && this.mode === 'ground' && this.modeTime < LANDING_TIME[this.landing];
   }
@@ -1397,6 +1449,7 @@ export class Flyer {
   private moveFeet(dt: number) {
     const p = this.pos;
     this.moveAcross(dt, STEP_UP);
+    this.walrus?.walkAround(this);
     this.pushOut();
     const feet = p[1] - this.hip;
     // (Across the seam between two blocks side by side she's on one or the other: a little past a block's edge
@@ -1554,6 +1607,7 @@ export class Flyer {
     else p[1] += dy;
     this.pushOut();
     const feet = p[1] - this.hip;
+    if (this.walrus && this.canSummon && this.walrus.landed(this, this.hip)) return this.mount();
     let floor = this.footing(FOOT_REACH + Math.max(0, -dy), -0.05);
     const contact = this.movingContact(this.hip, dt);
     if (contact && contact.gap <= 0 && contact.floor > floor) {
@@ -1573,6 +1627,17 @@ export class Flyer {
       p[1] = floor + this.hip; this.vel[1] = 0;
       this.setMode('ground');
       this.touchedDown();
+    } else if (dy < 0 && !this.jumpKick && !this.execution) {
+      // On a hard fall without the suit, gather the feet just before impact.
+      // Preview only over a continuous floor. The actual hit still decides the move.
+      const [vx, vy, vz] = this.vel;
+      const drop = Math.sqrt(vy * vy + 2 * G * (feet - floor));
+      const t = (drop + vy) / G;
+      if (t < RUN_FOLD_LEAD && drop > ROLL_DROP && landingFor(Math.hypot(vx, drop, vz), drop) === 'brace'
+        && Math.abs(fixedBelow(this.world, p[0] + vx * t, feet, p[2] + vz * t) - floor) < 0.05) {
+        this.landAs = 'brace';
+        this.contactIn = t;
+      }
     }
   }
 
@@ -1583,7 +1648,7 @@ export class Flyer {
     if (this.landSpeed > 0 || this.landing === 'roll' || this.landing === 'brace') {
       const v = this.vel, hs = Math.hypot(v[0], v[2]);
       const out = runoutSpeed(this.landing, this.rollStyle, hs, !!this.landingPlan?.via);
-      if (hs > 1) this.yaw = Math.atan2(v[0], v[2]);
+      this.yaw = this.landingYaw;
       const keep = Math.min(1, out / Math.max(hs, 1e-3));
       v[0] *= keep; v[2] *= keep;
     }
@@ -1620,7 +1685,7 @@ export class Flyer {
   }
 
   private clearLandingTarget() {
-    this.landAssist = this.nextLandingScan = 0;
+    this.landAssist = this.guideBank = this.nextLandingScan = 0;
     this.touchdown = null;
     this.landingPlan = null;
     this.landHeight = this.landIn = Infinity;
@@ -1691,7 +1756,11 @@ export class Flyer {
       }
       this.touchdown = this.landingMarker;
     }
-    this.advanceFlight(c, dt, braking, this.landingPlan?.aim ?? null, this.landingPlan?.via);
+    const guideRate = this.advanceFlight(c, dt, braking, this.landingPlan?.aim ?? null, this.landingPlan?.via);
+    // The guide already turned the velocity. Show half the coordinated bank
+    // in the pose without steering twice. Positive yaw turns to her left.
+    const bank = -0.5 * Math.atan(hs0 * guideRate / G);
+    this.guideBank = ease(this.guideBank, bank, BANK_RESPONSE, dt);
     this.checkApproach();
     this.flightContact(dt, hs0, drop0);
   }
@@ -1767,7 +1836,7 @@ export class Flyer {
       ? Math.atan2((via[0] - p0[0]) * v[2] - (via[2] - p0[2]) * v[0], entry * hs0)
       : aim && ahead > 1 ? Math.atan2(aside, ahead) : 0;
     const gain = entry > 1 ? Math.max(6, 2 * hs0 / entry) : 6;
-    const guide = Math.max(-1.15, Math.min(1.15, error * gain)) * (1 - Math.abs(c.moveRight)) * dt;
+    const guideRate = Math.max(-1.15, Math.min(1.15, error * gain)) * (1 - Math.abs(c.moveRight));
     // (The sink she's let have here: LAND_SINK at the surface, more the higher she is.)
     const sinkTo = -(LAND_SINK + SINK_PER_M * Math.max(0, h));
     // Track a fixed roof in both directions. Over a moving surface or lifting
@@ -1911,7 +1980,6 @@ export class Flyer {
     const flat = len(across);
     const uH = norm(across), rH = cross(f, uH);
     this.bank = Math.atan2(dot(cross(uH, u), f), dot(uH, u)) * Math.min(1, flat * 3);
-    this.visualBank = this.bank;
     // (The bend's own pull, that is: not each nudge back toward the line's middle as she drifts a metre either
     // side of it. Leaning to every one of those, she weaves across the line, wider each time, and off it.)
     const push = dot(this.bend, rH);
@@ -1950,6 +2018,7 @@ export class Flyer {
     const Y = A, turned = this.spin * dt;
     f = spun(f, Y, turned); u = spun(u, Y, turned);
     { const t = spun(v, Y, turned); v[0] = t[0]; v[1] = t[1]; v[2] = t[2]; } this.omega = spun(w, Y, turned);
+    const guide = guideRate * dt;
     if (guide) {
       const up: Vec3 = [0, 1, 0];
       f = spun(f, up, guide); u = spun(u, up, guide);
@@ -1964,6 +2033,7 @@ export class Flyer {
 
     const p = this.pos;
     p[0] += v[0] * dt; p[1] += v[1] * dt; p[2] += v[2] * dt;
+    return guideRate;
   }
 
   /** Guided passes and free flight use the same swept collisions and landing rules. */
@@ -1983,6 +2053,7 @@ export class Flyer {
       return this.crash(hit.kind === 'platform' ? 'Flew into the side of a platform' : hit.kind === 'tower' ? 'Flew into the tower' : 'Flew into a rock');
     }
 
+    if (this.walrus && this.canSummon && this.walrus.landed(this, FLIGHT_CONTACT)) return this.mount();
     // A rising back can meet her even as she levels off. Use the approach
     // relative to that part of the skin for the fold, impact and run-out.
     const contact = this.movingContact(FLIGHT_CONTACT, dt);

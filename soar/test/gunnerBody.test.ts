@@ -1,6 +1,7 @@
 import { Box3, type InstancedMesh, Matrix4, Mesh, MeshLambertMaterial, SkinnedMesh, Texture, TextureLoader, Vector3 } from 'three';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { SOLDIER_LAYER } from '../src/actorShadows';
+import { Bow } from '../src/bow';
 import { Effects } from '../src/effects';
 import { GUNNER_HEIGHT, HERO_HEIGHT } from '../src/figureSize';
 import { REACH } from '../src/flight';
@@ -55,6 +56,24 @@ describe('the rooftop soldiers', () => {
     expect(bounds.min.y).toBeCloseTo(0, 4);
     expect(bounds.max.y / HERO_HEIGHT).toBeCloseTo(1.33, 4);
     expect(robot.layers.isEnabled(SOLDIER_LAYER)).toBe(true);
+  });
+
+  it('follows the animated helmet for a one-arrow defeat', () => {
+    const crew = new Gunners(roof), g = crew.gunners[0];
+    g.speed = RUN;
+    g.yaw = Math.PI / 2;
+    for (let i = 0; i < 40; i++) bodies.update(crew, eye, DT);
+    const centre = new Vector3();
+    expect(bodies.headCentre(g, centre)).toBe(true);
+    expect(centre.distanceTo(joint('Head'))).toBeLessThan(0.12);
+    const f = flying(roof, [0, 46, -10], [0, -1, 20]);
+    const bow = new Bow(crew, bodies);
+    bow.aiming = true;
+    const camera = new Vector3(-0.72, 47, -12);
+    bow.fire(f, camera, centre.sub(camera).toArray());
+    for (let i = 0; i < 10; i++) bow.step(DT, () => {});
+    expect(g).toMatchObject({ hp: 0, lastHit: 'headshot' });
+    expect(crew.killed).toBe(1);
   });
 
   it('keeps the right prop on each idle robot until it gets an animated rig', () => {
@@ -385,6 +404,36 @@ describe('the rooftop soldiers', () => {
     expect(Math.abs(travel.z)).toBeLessThan(1);
     crew.reset();
     expect(g.launch).toBe(0);
+  });
+
+  it('stops a thrown soldier at rooftop cargo and supports its armour and dropped prop', () => {
+    const solid = new CitySolid([]);
+    solid.addRoofProp([0, 39, 0], [24, 1, 24], 0);
+    solid.addRoofProp([0, 40, -3], [12, 6, 1], 0);
+    solid.focus([0, 42, 0]);
+    const crew = new Gunners({ ...roof, solid }), g = crew.gunners[0];
+    g.yaw = 0;
+    try {
+      bodies.update(crew, eye, DT);
+      crew.kill(g, [0, 41, 1], 1);
+      bodies.update(crew, eye, DT);
+      const drop = bodies.group.children.find(o => o instanceof Mesh)!;
+      let clearance = Infinity;
+      for (let i = 0; i < 120 * 4 && bodies.ragdolls.length; i++) {
+        Ragdoll.stepAll(DT, bodies.ragdolls);
+        const [, y, z] = bodies.ragdolls[0].points.neck.p;
+        clearance = Math.min(clearance, y - 40, z + 2.5);
+        bodies.update(crew, eye, DT);
+      }
+      expect(clearance).toBeGreaterThan(0.22);
+      expect(joint('pelvis').y).toBeGreaterThan(40);
+      expect(joint('pelvis').z).toBeGreaterThan(-2.5);
+      expect(drop.position.y).toBeGreaterThan(39.99);
+      expect(drop.position.y).toBeLessThan(40.15);
+    } finally {
+      bodies.reset();
+      solid.rapier.free();
+    }
   });
 
   it.each([

@@ -36,11 +36,11 @@ function station(preload = false) {
 
 function render(npcs: Gunners) {
   const kit = new THREE.Group();
-  for (const kind of ['base', 'dish', 'chest', 'lid', 'core']) {
+  for (const kind of ['base', 'dish', 'chest', 'lid', 'metalScraps']) {
     const m = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
     m.name = kind;
     kit.add(m);
-    if (kind !== 'core') {
+    if (kind !== 'metalScraps') {
       const far = m.clone();
       far.geometry = m.geometry.clone();
       far.name += 'Far';
@@ -236,6 +236,8 @@ describe('robot rooftops', () => {
     solid.focus(eye);
     expect(solid.floorBelow(x, 100, z)!).toBeGreaterThan(90);
     expect(solid.floorBelow(x, 100, z, true)).toBeCloseTo(86);
+    expect(solid.canStand(x, 86, z, 2.3, 0.5)).toBe(false);
+    expect(solid.canStand(x, 86, z, 2.3, 0.5, true)).toBe(true);
     for (const { pos: [a, b, c] } of npcs.gunners) expect(solid.canStand(a, b, c, 2.3, 0.5)).toBe(true);
     npcs.gunners[0].pos[0] += 3;
     expect(sites.update(...eye, 320)).toBe(false);
@@ -263,7 +265,7 @@ describe('robot rooftops', () => {
     expect(unstaffed.active).toHaveLength(0);
   });
 
-  it('requires a reachable chest on foot, and grants one core per roof across revisits', () => {
+  it('only awards Metal Scraps from a reachable crate on foot, once per roof', () => {
     const { solid, npcs, sites } = station();
     tick(npcs);
     sites.update(...eye, 320);
@@ -283,14 +285,36 @@ describe('robot rooftops', () => {
     expect(sites.open(f, 0)).toBe(false);
     remove();
     solid.focus(eye);
+    expect(f.inventory.count('metalScraps')).toBe(0);
     f.health = 0.75;
     expect(sites.open(f, 0)).toBe(true);
     expect(f.health).toBe(1);
+    expect(f.inventory.count('metalScraps')).toBe(1);
     expect(sites.open(f, 1)).toBe(false);
     sites.update(0, 800, 0, 320);
     sites.update(...eye, 320);
     expect(sites.open(f, 2)).toBe(false);
-    expect(sites.cores).toBe(1);
+    expect(f.inventory.count('metalScraps')).toBe(1);
+  });
+
+  it('stacks loot across rooftops and keeps it through respawns and tower returns', () => {
+    const other: Block = { kind: 'rock', min: [90, 0, -30], max: [150, 80, 30] };
+    const npcs = new Gunners({ ...town, blocks: [roof, other] });
+    const sites = new Rooftops(npcs);
+    const f = new Flyer(npcs.world);
+    sites.update(...eye, 320);
+    expect(sites.active).toHaveLength(2);
+    for (const site of sites.active) {
+      const chest = site.props.find(p => p.kind === 'chest')!;
+      beside(f, chest.foot);
+      expect(sites.open(f, 0)).toBe(true);
+      f.respawn();
+      beside(f, chest.foot);
+      expect(sites.open(f, 1)).toBe(false);
+    }
+    f.toTower();
+    expect([...f.inventory.entries()]).toEqual([['metalScraps', 2]]);
+    expect(new Flyer(npcs.world).inventory.count('metalScraps')).toBe(0);
   });
 
   it('prepares only the roof outside AI range and fades the entire station both ways', () => {
@@ -351,7 +375,7 @@ describe('robot rooftops', () => {
     }
   });
 
-  it('batches roofs together and animates the dish, lid and core without rebuilding static shadows', () => {
+  it('batches roofs together and animates the dish, lid and scraps without rebuilding static shadows', () => {
     const other: Block = { kind: 'rock', min: [90, 0, -30], max: [150, 80, 30] };
     const npcs = new Gunners({ ...town, blocks: [roof, other] });
     const { view, mesh, fade } = render(npcs);
@@ -373,9 +397,10 @@ describe('robot rooftops', () => {
     expect(view.update(camera, 320, 0.65)).toBe(false);
     expect(at('dish')).not.toEqual(dish);
     expect(at('lid')).not.toEqual(lid);
-    expect(mesh('core').count).toBe(1);
+    expect(mesh('metalScraps').count).toBe(1);
+    expect(at('metalScraps').elements[13]).toBeGreaterThan(at('chest').elements[13] + 0.8);
     view.update(camera, 320, 2);
-    expect(mesh('core').visible).toBe(false);
+    expect(mesh('metalScraps').visible).toBe(false);
     expect(mesh('cargo').instanceMatrix.version).toBe(version);
     expect(view.update(camera.set(-25, 90, 0), 320, 2)).toBe(true);
     expect(mesh('chest').count).toBe(1);

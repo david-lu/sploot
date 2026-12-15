@@ -672,12 +672,17 @@ describe('the auto-lander (Space held, coming in)', () => {
     expect(spot[1]).toBe(100);
     expect(spot[2]).toBeGreaterThan(56);
     expect(f.vel[0] * side).toBeGreaterThan(0);
+    expect(f.visualBank * side).toBeLessThan(-0.15);
+    run(f, 1, keys({ brake: true }));
+    expect(f.mode).toBe('flying');
+    expect(Math.abs(f.visualBank)).toBeLessThan(0.05);
     run(f, 5, keys({ brake: true }), g => g.mode !== 'flying');
     expect(f.mode).toBe('ground');
     expect(f.landed.size).toBe(1);
     expect([f.pos[0], f.pos[1] - f.hip, f.pos[2]]).toEqual(spot);
     expect(f.landingMarker).toBeNull();
     expect(f.touchdown).toBeNull();
+    expect(f.visualBank).toBe(f.bank);
     run(f, 2);
     expect(f.mode).toBe('ground');
   });
@@ -690,14 +695,21 @@ describe('the auto-lander (Space held, coming in)', () => {
     run(f, 0.1, space());
     expect(f.touchdown?.[0]).toBeGreaterThan(8);
     expect(f.landingMarker).toEqual(f.touchdown);
+    const bank = f.visualBank;
+    expect(bank).toBeLessThan(-0.1);
     f.step(keys(), DT);
     expect(f.touchdown).toBeNull();
     expect(f.landingMarker).toBeNull();
+    expect(f.visualBank).toBeGreaterThan(bank);
+    expect(f.visualBank).toBeLessThan(0);
+    run(f, 0.5);
+    expect(f.visualBank).toBeCloseTo(f.bank, 2);
     const sealed: World = { ...roof, blocks: [...roof.blocks, { kind: 'tower', min: [-50, 60, 35], max: [50, 200, 35.1] }] };
     const g = flying(sealed, [0, 118, 0], [0, -10, 45]);
     run(g, 0.4, space());
     expect(g.touchdown).toBeNull();
     expect(g.vel[0]).toBeCloseTo(0, 4);
+    expect(g.visualBank).toBe(g.bank);
   });
 
   it('never marks a roof above her, one she sinks below before the edge, or one past braking range', () => {

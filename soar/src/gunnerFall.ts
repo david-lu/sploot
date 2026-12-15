@@ -2,9 +2,10 @@ import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { Pose } from '../../monet/src/rig';
 import { UAL2_BONES } from './clips';
+import { COLLISION } from './collisionGroups';
 import { GUNNER_SCALE } from './figureSize';
 import type { Blow } from './npcs';
-import { PROP_GROUP, RAG_POINTS, Ragdoll, type RagName, type RagPart } from './ragdoll';
+import { RAG_POINTS, Ragdoll, type RagName, type RagPart } from './ragdoll';
 import type { Vec3, World } from './world';
 
 // Only the first bone of each rigid part needs a new local rotation. The fingers, for example,
@@ -93,7 +94,7 @@ export class GunnerFall {
       .setTranslation(position.x, position.y, position.z).setRotation(quaternion)
       .setLinvel(x + z, 1, z - x).setAngvel({ x: 3, y: 5, z: -4 }).setCcdEnabled(true));
     physics.createCollider(RAPIER.ColliderDesc.cuboid(half.x, half.y, half.z)
-      .setCollisionGroups(PROP_GROUP).setFriction(0.8), this.loose);
+      .setCollisionGroups(COLLISION.dropped).setFriction(0.8), this.loose);
   }
 
   draw(root: THREE.Group, bones: THREE.Bone[], alpha: number, dt: number) {

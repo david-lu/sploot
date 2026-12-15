@@ -1,6 +1,7 @@
 /**
  * Each crew patrols its own rooftop. One soldier on a staffed base can
- * lift off with a jetpack, pursue a sighting and land back at its post.
+ * lift off with a jetpack and keep attacking from above after she lands.
+ * It returns to its post when it loses her or she crashes.
  *
  * They recognise her more quickly up close. Each investigates a glimpse,
  * and shares a confirmed sighting with its crew. They search their roof
@@ -79,7 +80,7 @@ const EDGE = 1.2;
 const STEP_HEIGHT = 0.7;
 /** Health points and damage per hit. REEL and the recoverable fall animation use seconds. */
 export const GUNNER_HP = 3, REEL = 0.7, DOWN = 12;
-export const GUNNER_DAMAGE = { strike: 1, sneak: GUNNER_HP, execution: GUNNER_HP } as const;
+export const GUNNER_DAMAGE = { strike: 1, arrow: 1, headshot: GUNNER_HP, sneak: GUNNER_HP, execution: GUNNER_HP } as const;
 type HitKind = keyof typeof GUNNER_DAMAGE;
 export type Blow = 'punch' | 'kick' | 'uppercut';
 /** Keep a stagger within a follow-up step. A lethal hit hands motion to the ragdoll. */
@@ -126,10 +127,10 @@ export const CREW = 4, ROOF_EACH = 700, CREW_APART = 6;
 const PATROL_RADIUS = 4, POST_GAP = 2.5, PERSONAL_SPACE = 1.3;
 /** The grid they're kept in (m to a cell): the ones in the cells round her are awake. */
 const CELL = GUNNER_RANGE;
-/** Seconds of pursuit, recovery on the roof, and time between airborne bursts. */
-const JET_DURATION = 18, JET_REST = 10, JET_RELOAD = 3.2;
+/** Seconds of recovery on the roof and time between airborne bursts. */
+const JET_REST = 10, JET_RELOAD = 3.2;
 
-type Sighting = { pos: Vec3; vel: Vec3; confirmed: boolean; lostFor: number; scanYaw?: number; side?: number };
+type Sighting = { pos: Vec3; vel: Vec3; mode: string; confirmed: boolean; lostFor: number; scanYaw?: number; side?: number };
 
 export interface Gunner {
   /** A rifle (bursts of bolts) or a launcher (one missile at a time). */
@@ -199,8 +200,8 @@ export interface Missile { pos: Vec3; vel: Vec3; turn: Vec3; age: number; owner:
  * (0: out of reach) and the shove (m/s, away from it).
  */
 export interface Blast { pos: Vec3; direct: boolean; hurt: number; push: Vec3 }
-/** What they shoot at: where it is, how it's moving, and what it's doing ('crashed': down, and left alone). */
-export interface Target { pos: Vec3; vel: Vec3; mode: string; executing?: boolean; crouch?: number; sneakAttack?: boolean }
+/** A crash clears contact. During the protected part of a landing, pilots can still track her. */
+export interface Target { pos: Vec3; vel: Vec3; mode: string; landing?: boolean; executing?: boolean; crouch?: number; sneakAttack?: boolean }
 
 const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const len = (a: Vec3) => Math.hypot(a[0], a[1], a[2]);
@@ -276,13 +277,14 @@ function forget(g: Gunner) {
 }
 
 /** Copy both vectors. The player can reuse them and each robot searches independently. */
-function remember(g: Gunner, from: Pick<Target, 'pos' | 'vel'>, confirmed: boolean) {
-  const seen = g.lastSeen ??= { pos: [0, 0, 0], vel: [0, 0, 0], confirmed, lostFor: 0 };
+function remember(g: Gunner, from: Pick<Target, 'pos' | 'vel' | 'mode'>, confirmed: boolean) {
+  const seen = g.lastSeen ??= { pos: [0, 0, 0], vel: [0, 0, 0], mode: from.mode, confirmed, lostFor: 0 };
   if (seen.lostFor) {
     g.goal = null; g.speed = 0;
     seen.lostFor = 0; seen.scanYaw = seen.side = undefined;
   }
   seen.confirmed ||= confirmed;
+  seen.mode = from.mode;
   for (let i = 0; i < 3; i++) {
     g.at[i] = seen.pos[i] = from.pos[i];
     seen.vel[i] = from.vel[i];
@@ -605,7 +607,7 @@ export class Gunners {
     // She rises into the elbow. Keep the approach quiet through contact,
     // but check the guard's facing every tick in case the patrol turns.
     const quiet = target.mode === 'ground' && (target.crouch || target.sneakAttack);
-    if (d > GUNNER_RANGE || g.reel > 0 || target.mode === 'crashed' || (quiet && inBlindSpot(g, target.pos))) {
+    if (d > GUNNER_RANGE || g.reel > 0 || (quiet && inBlindSpot(g, target.pos))) {
       g.sees = false;
     } else {
       const close = d <= INSTANT_RANGE;
@@ -722,13 +724,16 @@ export class Gunners {
     return !solid.sweep(a, b, radius, GUNNER_HEIGHT);
   };
 
-  private fly(g: Gunner, jet: Jetpack, target: Target, dt: number) {
-    if (g.lastSeen && !g.sees) g.lastSeen.lostFor += dt;
-    if (!g.pinned && (jet.phase === 'launch' || jet.phase === 'chase') &&
-        (target.mode === 'ground' || target.mode === 'crashed' || jet.age >= JET_DURATION ||
-          (g.lastSeen?.lostFor ?? 0) >= FORGET_TIME)) {
-      forget(g);
-      jet.phase = 'return';
+  private fly(g: Gunner, jet: Jetpack, dt: number) {
+    if (!g.pinned) {
+      if (g.lastSeen && !g.sees) {
+        g.lastSeen.lostFor += dt;
+        if (g.lastSeen.lostFor >= FORGET_TIME) forget(g);
+      }
+      // Keep looking all the way home. A fresh sighting interrupts even the final descent.
+      if (jet.phase === 'return' || jet.phase === 'land') {
+        if (g.sees) jet.phase = 'chase';
+      } else if (!g.lastSeen) jet.phase = 'return';
     }
     if (flyJet(g, jet, dt, this.clearFlight)) {
       this.endFlight(g);
@@ -751,7 +756,7 @@ export class Gunners {
    * none did).
    */
   step(target: Target, dt: number): Vec3 | null {
-    const fair = target.mode !== 'crashed';
+    const fair = target.mode !== 'crashed' && !target.landing;
     const hitRadius = target.executing ? EXECUTE_HIT_RADIUS : HIT_RADIUS;
     this.blasts.length = 0;
     this.clock += dt;
@@ -795,17 +800,19 @@ export class Gunners {
       }
       if (!this.grounded(g)) continue;
       if (g.knockback) this.recoil(g, g.knockback, crew, dt);
-      // A stagger interrupts its aim without restoring any health.
-      if (!fair || g.down > 0) forget(g);
-      if (g.down > 0) { g.down = Math.max(0, g.down - dt); g.goal = null; g.speed = 0; continue; }
-      const m = this.muzzle(g);
-      if (g.jet?.phase !== 'return' && g.jet?.phase !== 'land') this.observe(g, m, target, len(sub(target.pos, m)), dt);
+      if (g.down > 0) { forget(g); g.down = Math.max(0, g.down - dt); g.goal = null; g.speed = 0; continue; }
+      if (target.mode === 'crashed' || (target.landing && !g.jet)) forget(g);
+      else {
+        const m = this.muzzle(g);
+        this.observe(g, m, target, len(sub(target.pos, m)), dt);
+      }
       if (g.reel > 0) { g.reel -= dt; g.aim = 0; g.burst = 0; g.speed = 0; continue; }
       ready.push(g);
     }
     for (const g of ready) {
       if (!g.jet) this.moveOnRoof(g, target, dt);
-      if (g.jet) this.fly(g, g.jet, target, dt);
+      if (g.jet) this.fly(g, g.jet, dt);
+      if (!fair) continue;
       const engaged = g.sees && g.hostile;
       // A jetpack stabilises the soldier in flight. Roof guards must stop first.
       const steady = engaged && !g.goal;

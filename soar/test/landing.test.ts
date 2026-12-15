@@ -39,6 +39,23 @@ function approach(speed: number, sink: number, brake = false, fps = 60, height =
 }
 
 describe('landing from horizontal flight', () => {
+  it.each([-1, 1])('banks the body and dips the inside hand when the brake steers toward side %i', side => {
+    const f = flying({ ...empty, bottom: -90, blocks: [
+      { kind: 'platform', min: [20 * side - 10, 93, 56], max: [20 * side + 10, 100, 114] },
+    ] }, [0, 120, 0], [0, -12, 50]);
+    for (let i = 0; i < 30; i++) nessa.update(f, 1 / 30);
+    const brake = keys({ brakeTrigger: true });
+    for (let i = 0; i < 15; i++) {
+      run(f, 1 / 60, brake);
+      nessa.update(f, 1 / 60);
+    }
+    // Flying toward +Z, her left hand is on the +X side.
+    expect(f.vel[0] * side).toBeGreaterThan(0);
+    expect(nessa.state.bank * side).toBeLessThan(-0.15);
+    expect(new Vector3(1, 0, 0).applyQuaternion(nessa.root.quaternion).y * side).toBeLessThan(-0.12);
+    expect((joint('handL').y - joint('handR').y) * side).toBeLessThan(-0.25);
+  });
+
   it.each([false, true])('folds straight into the wide one-hand plant (brake %s)', (brake) => {
     const { f, advance } = approach(0.7, 1, brake, 60, 0.91);
     expect(f.landing).toBe('soft');
@@ -73,21 +90,69 @@ describe('landing from horizontal flight', () => {
     expect(nessa.state.land).toBe(0);
   });
 
-  it('absorbs a fast vertical drop with both boots and keeps her hands free', () => {
-    const { f, advance } = approach(1, 9, false, 60, 1.6);
+  it.each([30, 60, 120])('plants both boots at impact and sits back without bouncing at %i fps', fps => {
+    const { f, advance, lead, gathered } = approach(1, 9, false, fps, 2.7);
     expect(f.landing).toBe('brace');
-    while (f.modeTime < 0.105) advance();
-    expect(joint('hips').y).toBeLessThan(0.5);
-    const boot = joint('footL');
-    for (const side of ['L', 'R']) {
-      expect(joint('foot' + side).y).toBeCloseTo(0.07, 2);
-      expect(joint('hand' + side).y).toBeGreaterThan(0.4);
+    expect(gathered).toBe(true);
+    const rear = lead === 'L' ? 'R' : 'L';
+    const front = joint('foot' + lead), back = joint('foot' + rear);
+    expect(front.z).toBeGreaterThan(back.z);
+    expect(front.y).toBeCloseTo(0.07, 2);
+    expect(back.y).toBeCloseTo(0.07, 2);
+    let hips = joint('hips');
+    while (f.modeTime < 0.22) {
+      advance();
+      expect(joint('foot' + lead).distanceTo(front)).toBeLessThan(0.01);
+      expect(joint('foot' + rear).distanceTo(back)).toBeLessThan(0.01);
+      const next = joint('hips');
+      if (f.modeTime <= 0.10) expect(next.y).toBeLessThan(hips.y + 0.001);
+      if (f.modeTime >= 0.10 && f.modeTime < 0.14) {
+        expect(next.y).toBeLessThan(0.5);
+        expect(next.z).toBeLessThan(back.z - 0.05);
+        for (const side of ['L', 'R']) {
+          expect(joint('hand' + side).y).toBeGreaterThan(0.4);
+          expect(joint('hand' + side).z).toBeGreaterThan(joint('lowerLeg' + side).z);
+        }
+      }
+      hips = next;
     }
-    while (f.modeTime < 0.22) advance();
-    expect(joint('footL').distanceTo(boot)).toBeLessThan(0.02);
+    while (f.modeTime < 0.27) advance();
+    expect(joint('foot' + lead).y).toBeGreaterThan(front.y + 0.02);
+    expect(joint('foot' + rear).distanceTo(back)).toBeLessThan(0.01);
     while (f.modeTime < LANDING_TIME.brace) advance();
     expect(f.busy).toBe(false);
     expect(joint('hips').y).toBeCloseTo(f.hip, 1);
+  });
+
+  it('bends less on a gentle catch than on a steep drop', () => {
+    const dip = (speed: number, sink: number, height: number) => {
+      const { f, advance } = approach(speed, sink, false, 60, height);
+      expect(f.landing).toBe('brace');
+      const start = joint('hips').y;
+      while (f.modeTime < 0.105) advance();
+      return start - joint('hips').y;
+    };
+    const light = dip(2.4, 1, 1.47);
+    expect(light).toBeGreaterThan(0.08);
+    expect(dip(1, 9, 1.6)).toBeGreaterThan(light + 0.1);
+  });
+
+  it('gathers both feet before a hard fall lands with the suit closed', () => {
+    const f = new Flyer(empty);
+    f.mode = 'air';
+    f.hip = nessa.hipHeight;
+    f.pos = [0, 3, 0];
+    f.vel = [0, -10, 0.6];
+    let gathered = false;
+    for (let i = 0; i < 30 && f.mode === 'air'; i++) {
+      run(f, 1 / 60);
+      nessa.update(f, 1 / 60);
+      if (f.mode === 'air' && nessa.state.land > 0.5) gathered = true;
+    }
+    expect(gathered).toBe(true);
+    expect(f.landing).toBe('brace');
+    expect(f.flightLanding).toBe(false);
+    for (const side of ['L', 'R']) expect(joint('foot' + side).y).toBeCloseTo(0.07, 2);
   });
 
   it('stays prone when the roof ends before contact', () => {

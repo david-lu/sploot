@@ -3,7 +3,7 @@ import type { Gunner } from './npcs';
 import type { Vec3 } from './world';
 
 export const JET_SPEED = 36, JET_ACCEL = 12;
-const LIFT = 5, LAND = 4, STAND_OFF = 15;
+const LIFT = 5, LAND = 4, STAND_OFF = 15, HOVER_HEIGHT = 8;
 const APPROACH_HEIGHT = 13; // clear the tower and antennae before descending
 
 export interface Jetpack {
@@ -39,7 +39,12 @@ export function flyJet(g: Gunner, jet: Jetpack, dt: number, clear: (from: Vec3, 
   }
   if (jet.phase === 'chase') {
     const [tx, ty, tz] = g.at;
-    steer(v, tx - x, ty - y, tz - z, STAND_OFF, JET_SPEED, dt);
+    const dx = tx - x, dz = tz - z;
+    if (g.lastSeen?.mode === 'ground') {
+      // Brake short horizontally but keep climbing even when she lands right underneath.
+      const approach = 1 - STAND_OFF / Math.max(STAND_OFF, Math.hypot(dx, dz));
+      steer(v, dx * approach, ty + HOVER_HEIGHT - y, dz * approach, 0, JET_SPEED, dt);
+    } else steer(v, dx, ty - y, dz, STAND_OFF, JET_SPEED, dt);
   }
   if (jet.phase === 'return') {
     const above = hy + APPROACH_HEIGHT;

@@ -35,6 +35,8 @@ import { strikeClips, STRIKE_CONTACT, REBOUND_TOUCH } from './airKicks';
 import { getUpClips } from './getup';
 import { climbKeys, wallKeys, CLIMB_TIME, climbReach, climbRelease } from './ledge';
 import { supportArm, supportBaker, type SupportKey } from './support';
+import { BOARDING, DISMOUNT, JUMP_OFF_TIME, RIDE_PITCH, RIDE_TURN, SEATED } from './mounting';
+import { BowHand, bowTargets, type BowPose } from './bowPose';
 import { SNEAK_STRIDE, TOE_HEIGHT, sneakKeys } from './sneak';
 import { CMU_BONES, UAL2_BONES } from './clips';
 import { RAG_POINTS, Ragdoll, ragdollReady, warmRagdoll, type RagName, type RagPart } from './ragdoll';
@@ -76,6 +78,8 @@ export interface AnimState {
 export class Character {
   readonly root = new THREE.Group();
   readonly wings = new Shawl();
+  readonly grip = new BowHand('L');
+  readonly pinch = new BowHand('R');
   readonly state: AnimState = { idle: 1, walk: 0, run: 0, sprint: 0, jump: 0, leap: 0, climb: 0, roll: 0, brake: 0, fall: 0, land: 0, suit: 0, speed: 0, phase: 0, sweep: 0, bank: 0, tuck: 0, buffet: 0, gust: 0 };
   /** The pace (m/s) her walk, run and sprint were keyed at, once loaded. */
   readonly pace = { walk: 1.7, run: 3.6, sprint: 6 };
@@ -131,6 +135,7 @@ export class Character {
   private runTravel = 0;
   private bodyQ = new THREE.Quaternion();
   private readonly rideTilt = new THREE.Quaternion();
+  private seated = 0;
   private lean = 0;
   private speedBefore = 0;
   private gust = 0;
@@ -236,6 +241,11 @@ export class Character {
     const box = new THREE.Box3().setFromObject(model);
     const height = box.max.y - box.min.y;
     const scale = HEIGHT / height;
+    for (const point of [this.grip, this.pinch]) {
+      const side = point.side;
+      const turn = this.handTurn(side, [0, 0, 1], [side === 'L' ? -1 : 1, 0, 0]);
+      point.attachTo(this.bones.get('hand' + side)!, new THREE.Quaternion(...turn), scale);
+    }
     this.strikes = strikeClips(this.index, J, scale);
     Object.assign(this.clips, this.strikes.ground);
     worldMatrices(J, new Pose(n).rest(J), this.world);
@@ -255,12 +265,26 @@ export class Character {
       joint: i, path: 'rotation' as const, times: new Float32Array([0]), values: hands.r.slice(i * 4, i * 4 + 4), interp: 'LINEAR' as const,
     }] : []);
     const bake = supportBaker(J, scale, palm);
+    this.clips.seated = bake('seated', SEATED, 1, { inPlace: true, loop: true, release: () => 0 });
+    this.clips.rideTurn = bake('rideTurn', RIDE_TURN, 1, { inPlace: true, release: () => 0 });
+    this.clips.ridePitch = bake('ridePitch', RIDE_PITCH, 1, { inPlace: true, release: () => 0 });
+    for (const [name, move] of Object.entries(BOARDING)) {
+      this.clips['mount' + name] = bake('mount' + name, move.poses, move.duration, { inPlace: true, release: move.release });
+    }
+    for (const [name, keys] of Object.entries(DISMOUNT)) {
+      this.clips['jumpOff' + name] = bake('jumpOff' + name, keys, JUMP_OFF_TIME, {
+        inPlace: true, release: t => smooth01((t - 0.2) / 0.16),
+      });
+    }
     const toe = J[this.index.get('toeL')!].t.map(v => v * scale * 100);
     const { crouch, sneak } = sneakKeys(toe);
     this.clips.crouch = bake('crouch', crouch, 3.6, { loop: true });
     this.clips.sneak = bake('sneak', sneak, SNEAK_STRIDE / SNEAK_SPEED, { loop: true });
     this.clips.runOut = bake('runOut', RUN_KEYS, LANDING_TIME.run, { inPlace: true });
-    this.clips.brace = bake('brace', BRACE_KEYS, LANDING_TIME.brace, { inPlace: true });
+    // Turn the palms down as the hands reach out for balance.
+    const brace = { release: (t: number) => 1 - 0.65 * smooth01((t - 0.08) / 0.22) * (1 - smooth01((t - 0.4) / 0.32)) };
+    this.clips.brace = bake('brace', braceKeys(1), LANDING_TIME.brace, brace);
+    this.clips.braceLight = bake('braceLight', braceKeys(0), LANDING_TIME.brace, brace);
     this.clips.fourpoint = bake('fourpoint', FOURPOINT_KEYS, LANDING_TIME.fourpoint, { inPlace: true });
     this.clips.fourpoint.tracks.push(...fingers);
     for (const clip of getUpClips(bake)) {
@@ -305,7 +329,7 @@ export class Character {
   /** How much higher her left foot is than her right, in the pose just drawn (figure heights): it changes sign as each foot comes down. */
   get feet() { return this.ready ? (this.y('footL') - this.y('footR')) / this.unit.height : 0; }
 
-  update(f: Flyer, dt: number) {
+  update(f: Flyer, dt: number, bow?: BowPose) {
     if (!this.ready) return;
     this.time += dt;
     this.state.climb = 0;
@@ -355,8 +379,8 @@ export class Character {
     const landingStride = f.mode === 'ground' && !landed && !f.busy ? this.leap : 0;
     const runningOut = landed && f.landing === 'run';
     const firstStep = runningOut && this.lastMode !== 'ground';
-    // Catch on the lower foot in the last flight pose. Keep that choice through the fold.
-    if (this.fold === 0 && (firstStep || (flying && f.contactIn < f.foldLead))) {
+    // Lead with the lower foot. Keep that choice through the fold.
+    if (this.fold === 0 && (firstStep || (inAir && f.contactIn < f.foldLead))) {
       const height = (side: string) => this.bones.get('foot' + side)!.matrixWorld.elements[13];
       this.runLead = height('R') < height('L') ? 'R' : 'L';
     }
@@ -444,7 +468,7 @@ export class Character {
       this.airTime += dt;
       this.riseSpeed = Math.max(this.riseSpeed, Math.min(f.vel[1], 8));
     } else {
-      if (this.airTime > 0.15 && !landed && !f.climb) {
+      if (this.airTime > 0.15 && !landed && !f.climb && f.mode === 'ground') {
         // Deeper the longer the fall (all of it after a 0.6 s hop), the hips
         // dropping no more than 12% of her height, half as deep on the move.
         const moving = Math.min(1, st.speed / this.pace.walk);
@@ -524,13 +548,13 @@ export class Character {
 
     // --- Flying: the suit pose, blended in as the suit opens.
     this.flyClock = flying ? this.flyClock + dt : 0;
-    // Bring the leg forward in time for contact. Limit the rate if the roof edge appears late.
-    if (flying) {
+    // Bring the feet under her before contact. Limit the rate on a surprise ledge.
+    if (inAir) {
       const reach = clamp(1 - f.contactIn / f.foldLead);
-      this.fold = f.landAs === 'run' ? Math.min(reach, this.fold + dt / 0.15) : 0.6 * reach;
-    } else if (landed) {
-      // Even on a surprise ledge, finish the fold before the stride blends into the run.
-      this.fold = Math.min(1, this.fold + dt / (runningOut ? 0.09 : 0.13));
+      if (f.landAs === 'brace') this.fold = Math.min(reach, this.fold + dt / 0.09);
+      else this.fold = f.landAs === 'run' ? Math.min(reach, this.fold + dt / 0.15) : 0.6 * reach;
+    } else if (landed || (f.mode === 'ground' && f.landing === 'brace' && f.busy)) {
+      this.fold = Math.min(1, this.fold + dt / (runningOut || f.landing === 'brace' ? 0.09 : 0.13));
     } else this.fold = 0;
     // Into the flight pose, and out of it, eased at both ends: a set time over a smooth curve (slow away, slow in),
     // not a rush at the start that trails off. (Coming round from a tumble, the suit's own slower opening leads.)
@@ -599,7 +623,53 @@ export class Character {
       P.out.copy(P.tmp);
       st.suit = this.opened = sw * (1 - kickWeight);
     }
+    // Fold onto her mount in the same beat as the hop or the catch.
+    // Keep the feet apart for the first part of the jump back off.
+    const mount = f.mode === 'mounted' ? f.walrus : null;
+    const entry = mount?.entry;
+    const off = f.mode === 'air' && !f.climb && !f.jumpKick ? f.walrus?.departure : undefined;
+    this.seated = mount ? smooth01(f.modeTime / (entry?.kind === 'landing' ? 0.096 : 0.19)) : 0;
+    if (off) {
+      sampleClip(C['jumpOff' + off.kind]!, f.modeTime, J, P.key, false);
+      if (off.side < 0) this.mirrorPose(P.key);
+      const release = smooth01((f.modeTime / JUMP_OFF_TIME - 0.56) / 0.44);
+      blendPoses(P.tmp, [[P.key, 1 - release], [P.out, release]]);
+      P.out.copy(P.tmp);
+    } else if (this.seated) {
+      sampleClip(C.seated!, (f.walrus?.beat ?? 0) / (2 * Math.PI), J, P.key);
+      if (mount) {
+        const bank = 0.72 * mount.steer, pitch = 0.66 * Math.abs(mount.trim);
+        sampleClip(C.rideTurn!, 0, J, P.from, false);
+        if (bank < 0) this.mirrorPose(P.from);
+        sampleClip(C.ridePitch!, (1 + mount.trim) / 2, J, P.idle, false);
+        blendPoses(P.tmp, [[P.key, 1 - Math.max(Math.abs(bank), pitch)], [P.from, Math.abs(bank)], [P.idle, pitch]]);
+        P.key.copy(P.tmp);
+      }
+      if (entry) {
+        sampleClip(C['mount' + entry.kind]!, f.modeTime, J, P.from, false);
+        if (entry.side < 0) this.mirrorPose(P.from);
+        const settle = smooth01((entry.phase - 0.82) / 0.18);
+        blendPoses(P.tmp, [[P.from, 1 - settle], [P.key, settle]]);
+        P.key.copy(P.tmp);
+      }
+      for (const s of ['L', 'R']) this.fingers(P.key, s, s === 'L' ? 1 : -1, { curl: 0.12, spread: 0.11, time: 0, flutter: 0, plant: true });
+      blendPoses(P.tmp, [[P.out, 1 - this.seated], [P.key, this.seated]]);
+      P.out.copy(P.tmp);
+      st.suit = this.opened *= 1 - this.seated;
+    }
     this.flinch(f, P.out, dt);
+    let bowHeading = 0;
+    if (bow) {
+      // Keep her hips travelling with the glide, even while the player
+      // pans the reticle sideways. A vertical jump has no travel heading.
+      const travel = Math.atan2(f.vel[0], f.vel[2]) - bow.yaw;
+      // Let the feet swing further than the waist. The continuous turn
+      // through a backwards shot keeps her spine from flipping sides.
+      const turn = 0.75 * Math.cos(travel) + 0.96 * Math.sin(travel) - 0.42;
+      bowHeading = bow.yaw - BOW_STANCE + turn * bow.air * smooth01(hs / 4);
+      this.bowPose(bow, f, bowHeading);
+      st.suit = this.opened *= 1 - bow.weight;
+    }
     if (this.preview && this.clips[this.preview.clip]) sampleClip(this.clips[this.preview.clip]!, this.preview.t, J, P.out, false);
     // --- Where she is: the root at her hips, the lowest foot kept on the floor.
     worldMatrices(J, P.out, this.world);
@@ -647,6 +717,7 @@ export class Character {
       .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), this.lean * (1 - plantWeight) * (1 - low)));
     const fwd = new THREE.Vector3(...f.bodyForward);
     const z = new THREE.Vector3(...f.bodyUp).negate(); // her front faces the ground
+    if (f.guideBank) z.applyAxisAngle(fwd, f.guideBank);
     const xa = new THREE.Vector3().crossVectors(fwd, z).normalize();
     const lying = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(xa, fwd, z));
     const want = upright.clone().slerp(lying, this.lay);
@@ -691,12 +762,18 @@ export class Character {
     }
     // (Her hips are at the root; standing, the flyer's hips are HIP_HEIGHT over the floor, hers hipHeight.)
     if (move.weight > 0 && move.kind !== 'getup') {
-      const facing = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), f.yaw);
+      const yaw = inAir && move.kind === 'brace' ? f.landingYaw : f.yaw;
+      const facing = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
       this.root.quaternion.slerp(facing, move.weight);
       // A late catch can finish folding on the first frame of the fade into the run.
       if (move.weight === 1 || (runningOut && !folding && this.lay > 0)) { this.bodyQ.copy(facing); this.lay = 0; }
     }
     if (move.turn) this.root.quaternion.multiply(move.turn);
+    if (bow && !mount) {
+      // Keep the simulated heading and the underlying flight pose intact.
+      const turn = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), bowHeading);
+      this.root.quaternion.slerp(turn, bow.turn);
+    }
     let y = at[1] - ground * (1 - st.climb);
     if (f.attack && f.mode === 'ground' && !f.busy) {
       const attack = ATTACKS[f.attack.move], since = f.attack.time - attack.hits;
@@ -753,7 +830,21 @@ export class Character {
         : st.leap * smooth01((this.leapT - 0.49) / (LEAP_TOUCH - 0.49));
       if (contact) y = THREE.MathUtils.lerp(y, at[1] - f.hip - this.lowest(this.root.quaternion), contact);
     }
+    if (mount) {
+      const seat = new THREE.Quaternion().setFromEuler(new THREE.Euler(mount.nod, mount.yaw, mount.bank, 'YXZ'));
+      if (entry?.turn) seat.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), entry.turn));
+      this.root.quaternion.slerp(seat, this.seated);
+      if (this.seated === 1) { this.bodyQ.copy(seat); this.lay = 0; }
+      y = THREE.MathUtils.lerp(y, at[1] + mount.heave * (entry ? smooth01(entry.phase * 2) : 1), this.seated);
+    }
     this.root.position.set(at[0], y, at[2]);
+    if (off) {
+      // Keep the palms down for the push, then catch up with the ballistic
+      // path. Another Space press is free to deploy the suit immediately.
+      const t = f.modeTime, plant = 1 - smooth01((t - 0.075) / 0.24);
+      this.root.position.y = THREE.MathUtils.lerp(y, at[1] + f.walrus!.heave + 4.9 * t * t, plant);
+      this.root.position.addScaledVector(this.v3.fromArray(off.push), -t * plant);
+    }
     // Bank the pose about the planted foot. Ease across triangle edges
     // and level out again when she jumps away from the moving surface.
     if (f.rideNormal || this.rideTilt.w < 1) {
@@ -771,6 +862,106 @@ export class Character {
     this.root.updateMatrixWorld(true);
     this.updateWings(f, dt);
     this.swingHair(f, dt);
+  }
+
+  /** Roll out of the glide, gathering the legs a little later than the
+   * shoulders. Keep the stride and the landing compression underneath. */
+  private bowPose(pose: BowPose, f: Flyer, heading: number) {
+    const { pitch, weight, draw, release, air, time } = pose;
+    const { key, out, tmp } = this.P;
+    key.copy(out);
+    const { grip, pinch, follow } = bowTargets(pose);
+    const gather = 1 - draw - release;
+    const drift = Math.sin(time * 2.25) * 0.07 + Math.sin(time * 3.6 + 0.8) * 0.025;
+    const bank = Math.sin(f.bank) * 0.13 + drift;
+    if (air) {
+      this.bowLegs(key, time, bank, gather, follow, f.vel, heading);
+      const tuck = air * (0.3 + 0.7 * smooth01((pose.turn - 0.14) / 0.68));
+      blendPoses(tmp, [[out, 1 - tuck], [key, tuck]]);
+      key.copy(tmp);
+    }
+    const index = (name: string) => this.index.get(name)!;
+    const turn = (name: string, q: THREE.Quaternion, parent?: THREE.Quaternion) =>
+      (parent ? parent.clone().invert().multiply(q) : q).toArray(key.r, 4 * index(name));
+    const angle = (x: number, y: number) => new THREE.Quaternion().setFromEuler(new THREE.Euler(x, y, 0, 'YXZ'));
+    const roll = (z: number) => new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), z);
+    const hips = new THREE.Quaternion().fromArray(key.r, index('hips') * 4);
+    const mount = f.mode === 'mounted' ? f.walrus : null;
+    // Leave her hips and boots on the moving saddle. Express the aim
+    // relative to its bank, pitch and heading before posing the spine.
+    const facing = mount
+      ? new THREE.Quaternion().setFromEuler(new THREE.Euler(mount.nod, mount.yaw, mount.bank, 'YXZ')).invert().multiply(angle(0, pose.yaw))
+      : angle(0, pose.yaw - heading);
+    const sight = facing.clone().multiply(angle(pitch, 0));
+    // Bank the shoulders under a steadier head. All the idle movement
+    // turns around the sight line, leaving the reticle where she aimed.
+    const lean = air * (0.36 + bank + 0.11 * gather - 0.1 * follow);
+    const chest = facing.multiply(angle(pitch * 0.56 + 0.32 * air, 0)).multiply(roll(lean)).multiply(angle(0, -1.04));
+    const head = sight.clone().multiply(roll(lean * 0.35));
+    const spine = hips.clone().slerp(chest, 0.52 - 0.11 * air), neck = chest.clone().slerp(head, 0.5);
+    turn('spine', spine, hips);
+    turn('chest', chest, spine);
+    turn('neck', neck, chest);
+    turn('head', head, neck);
+
+    // Both hands work in one tilted frame relative to the shoulders.
+    const cant = 0.12 + 0.15 * follow + air * (0.74 + bank - 0.28 * gather) + (mount ? 0.45 : 0);
+    const frame = sight.clone().multiply(new THREE.Quaternion().setFromEuler(
+      new THREE.Euler((0.12 + air * 0.24) * gather, 0, cant)));
+    for (const side of ['L', 'R'] as const) {
+      const left = side === 'L';
+      const bone = (name: string) => new THREE.Vector3(...this.J[index(name + side)].t).multiplyScalar(this.unit.scale);
+      const shoulder = bone('shoulder').add(bone('upperArm'));
+      shoulder.set(shoulder.x, 0, 0).applyQuaternion(chest);
+      const { arm, fore, hand } = (left ? this.grip : this.pinch).reach(
+        left ? grip : pinch, frame, shoulder, bone('lowerArm'), bone('hand'), chest);
+      turn('shoulder' + side, new THREE.Quaternion());
+      turn('upperArm' + side, arm, chest);
+      turn('lowerArm' + side, fore, arm);
+      turn('hand' + side, hand, fore);
+      const curl = left ? 1.15 : 1.08 - 0.78 * follow;
+      this.fingers(key, side, left ? 1 : -1, { curl, spread: 0.02, time: 0, flutter: 0 });
+      const sign = left ? 1 : -1;
+      key.r.set(euler(0.14, sign * 0.2, sign * 0.11), 4 * index('thumb1' + side));
+      for (const name of ['thumb2', 'thumb3']) key.r.set(euler(0.3, sign * 0.61, sign * 0.24), 4 * index(name + side));
+    }
+    blendPoses(tmp, [[out, 1 - weight], [key, weight]]);
+    // Reach with the bow first. On the return the free arm catches the
+    // air first, then the bow arm follows as the shawl spreads.
+    if (air && weight < 1) {
+      const arm = new THREE.Quaternion(), free = new THREE.Quaternion();
+      for (const name of ['upperArmR', 'lowerArmR', 'handR']) {
+        const i = 4 * index(name);
+        arm.fromArray(tmp.r, i).slerp(free.fromArray(out.r, i), 0.7 * air * (1 - weight)).toArray(tmp.r, i);
+      }
+    }
+    out.copy(tmp);
+  }
+
+  /** Each leg swings from the hip. Bend the knee in the thigh's own
+   * plane so the heel and toes follow it around a turn. */
+  private bowLegs(key: Pose, time: number, bank: number, gather: number, follow: number, [vx, vy, vz]: Vec3, heading: number) {
+    const speed = Math.max(4, Math.hypot(vx, vz));
+    const side = (vx * Math.cos(heading) - vz * Math.sin(heading)) / speed;
+    const forward = (vx * Math.sin(heading) + vz * Math.cos(heading)) / speed;
+    const left = smooth01((side - 0.26) / 0.55);
+    const swing = 0.12 * Math.sin(2.25 * time - 0.6) + 0.1 * follow - 0.26 * gather;
+    const trail = 0.12 * Math.sin(2.25 * time - 1.35) + 0.1 * Math.tanh(-vy / 12);
+    const hips = euler(0.56 + 0.29 * forward + trail * 0.4 + 0.1 * gather, -0.08 + bank, 0.26 + bank - side * 0.42);
+    key.r.set(hips, 4 * this.index.get('hips')!);
+    for (const s of ['L', 'R'] as const) {
+      const sign = s === 'L' ? 1 : -1, lead = s === 'L' ? left : 1 - left;
+      const set = (name: string, q: Quat) => key.r.set(q, 4 * this.index.get(name + s)!);
+      // Draw one knee up under the ribs. Fold the other heel back
+      // behind the hips, passing through a compact tuck as they trade.
+      const lift = THREE.MathUtils.lerp(-0.04 - trail, 1.28 + swing, lead);
+      const swivel = 0.32 * side + sign * (0.1 + 0.17 * lead);
+      const thigh = qmul(euler(0, swivel, sign * 0.15), euler(-lift, 0, 0));
+      set('upperLeg', qmul(conj(hips), thigh));
+      set('lowerLeg', euler(1.48 + 0.65 * lead + 0.11 * Math.sin(2.25 * time - 1.7), 0, 0));
+      set('foot', euler(0.34 - 0.22 * lead + 0.08 * Math.sin(2.25 * time - 2.1), 0, 0));
+      set('toe', euler(0.06, 0, 0));
+    }
   }
 
   /** Carry the captured stride through the arc, then catch the weight on the leading leg. */
@@ -1242,16 +1433,16 @@ export class Character {
     }
   }
 
-  /** Sample the entry during the last instants of flight, then play the recovery on the ground. */
+  /** Sample the entry on approach, then play the recovery on the ground. */
   private landingMove(f: Flyer) {
-    const flying = f.mode === 'flying';
-    const kind = flying ? f.landAs : f.landing;
+    const inAir = f.mode === 'flying' || f.mode === 'air';
+    const kind = inAir ? f.landAs : f.landing;
     const none = { kind, weight: 0, turn: null };
-    if (kind === 'crash' || f.climb) return none;
-    if (flying ? this.fold === 0 : !f.flightLanding && !f.busy) return none;
-    const t = flying ? 0 : f.modeTime, end = LANDING_TIME[kind];
+    if (kind === 'crash' || f.climb || f.mode === 'mounted') return none;
+    if (inAir ? this.fold === 0 : !f.flightLanding && !f.busy) return none;
+    const t = inAir ? 0 : f.modeTime, end = LANDING_TIME[kind];
     const smooth = (a: number, b: number) => smooth01((t - a) / (b - a));
-    const entry = flying || f.flightLanding ? smooth01(this.fold) : kind === 'getup' ? 1 : smooth(0, 0.09);
+    const entry = inAir || f.flightLanding || kind === 'brace' ? smooth01(this.fold) : kind === 'getup' ? 1 : smooth(0, 0.09);
     const fade = { soft: 0.19, run: 0.14, fourpoint: 0.2, brace: 0.13, roll: 0.16, getup: 0.14 }[kind];
     const weight = entry * (1 - smooth(end - fade, end));
     /** The keyed pose at t, into P.land. */
@@ -1312,11 +1503,23 @@ export class Character {
         return { kind, weight, turn };
       }
       if (mirror) this.mirrorPose(this.P.land);
-    } else if (kind === 'brace' || kind === 'fourpoint') {
+    } else if (kind === 'brace') {
+      // Both takes share the contact pose. Let the drop relative to the
+      // surface decide how far she sits back and how hard the arms swing.
+      const load = smooth01((f.landDrop - 3) / 9);
+      const { key, tmp, land } = this.P;
+      sampleClip(this.clips.braceLight!, t, this.J, key, false);
+      sampleClip(this.clips.brace!, t, this.J, tmp, false);
+      blendPoses(land, [[key, 1 - load], [tmp, load]]);
+      const relax = smooth(0.15, 0.32);
+      for (const s of ['L', 'R']) this.fingers(land, s, s === 'L' ? 1 : -1,
+        { curl: 0.1 + 0.32 * relax, spread: 0.14 - 0.1 * relax, flutter: 0, time: 0 });
+      if (this.runLead === 'R') this.mirrorPose(land);
+    } else if (kind === 'fourpoint') {
       sampleClip(this.clips[kind]!, t, this.J, this.P.land, false);
     } else if (kind === 'run') {
       const clip = this.clips.runOut!;
-      const step = flying ? 0 : Math.min(1, this.runTravel / RUN_STEP);
+      const step = inAir ? 0 : Math.min(1, this.runTravel / RUN_STEP);
       sampleClip(clip, clip.duration * step, this.J, this.P.land, false);
       // Open hands for balance, closing into the running swing as the heel lifts.
       const curl = 0.15 + 0.6 * smooth01(step);
@@ -1631,8 +1834,10 @@ export class Character {
     const dive = Math.max(0, -sweep), flare = Math.max(0, sweep);
     // Steering shows before the turn's built: her pose goes by the bank she has and how fast she's rolling into more
     // (the arm's already dipped and her head turned as she starts to roll), so every push on the stick reads at once.
-    const rolling = (f.visualBank - this.lastBank) / Math.max(dt, 1e-3);
-    this.lastBank = f.visualBank;
+    // The guide already leads the body. Anticipating its return to level
+    // would dip the opposite arm as she lines up with the roof.
+    const rolling = (f.bank - this.lastBank) / Math.max(dt, 1e-3);
+    this.lastBank = f.bank;
     this.bankRate += (Math.max(-3, Math.min(3, rolling)) - this.bankRate) * (1 - Math.exp(-dt * 10));
     const bank = Math.max(-1.5, Math.min(1.5, f.visualBank + 0.3 * this.bankRate));
     // Pull the hands and boots in ahead of the frame, leaving time for
@@ -1867,7 +2072,8 @@ export class Character {
     const rising = f.landing === 'getup' && f.busy;
     const upright = this.bones.get('chest')!.matrixWorld.elements[5] / this.unit.scale;
     const gather = rising ? 0.8 * (1 - smooth01((upright + 0.4) / 1.1)) : roll;
-    const support = f.mode === 'ground' && (roll > 0 || rising) ? { weight: gather, floor: f.pos[1] - f.hip } : undefined;
+    const support = f.mode === 'mounted' && this.seated > 0.5 ? { weight: 0.62, floor: this.root.position.y - 0.1 }
+      : f.mode === 'ground' && (roll > 0 || rising) ? { weight: gather, floor: f.pos[1] - f.hip } : undefined;
     this.wings.pose(this.bones, f, open, this.state.buffet, this.time, dt, support);
   }
 }
@@ -1946,6 +2152,8 @@ const LIMBS: [string, string][] = (['L', 'R'] as const).flatMap((s) => [
 interface KeyPose { aim: Record<string, V3>; turn: Record<string, V3>; plant?: 'L' | 'R' | 'LR' }
 const both = (name: string, left: V3, right?: V3): Record<string, V3> => ({ [name + 'L']: left, [name + 'R']: right ?? [-left[0], left[1], left[2]] });
 const pose = (parts: Record<string, V3>[], turn: Record<string, V3>, plant?: KeyPose['plant']): KeyPose => ({ aim: Object.assign({}, ...parts), turn, plant });
+
+const BOW_STANCE = 0.46;
 
 /** A running step between distant targets. The left foot sweeps back as the hips pass over it. */
 const STEP_IN = pose([
@@ -2047,18 +2255,28 @@ const TUCK_KEYS: [number, KeyPose][] = [
   [0.31, ROLL_KEYS[3][1]], [0.41, ROLL_KEYS[4][1]], ROLL_KEYS[5],
 ];
 
-// Catch on staggered boots. Keep both ankles in place as the knees bend,
-// swing the arms forward as a counterweight, then push back to standing.
-const BRACE_KEYS: SupportKey[] = [
-  [0, [0, 71, 0], [22, 0, 0], [60, 0, 0], [12, 0, 0],
-    [19, 7, 10, -15, 12, 0], [-19, 7, -7, -15, -12, 0], [58, 74, 7, 2, 0, -2], [-58, 74, 7, -2, 0, -2]],
-  [0.28, [0, 46, 0], [35, 0, 0], [69, 0, 0], [16, 0, 0],
-    [19, 7, 10, -15, 12, 0], [-19, 7, -7, -15, -12, 0], [39, 52, 81, 2, -1, -2], [-39, 52, 81, -2, -1, -2]],
-  [0.56, [0, 57, 0], [27, 0, 0], [47, 0, 0], [7, 0, 0],
-    [19, 7, 10, -15, 12, 0], [-19, 7, -7, -15, -12, 0], [34, 79, 71, 2, -1, -2], [-34, 79, 71, -2, -1, -2]],
-  [1, [0, 87, 0], [6, 0, 0], [10, 0, 0], [0, 0, 0],
-    [19, 7, 10, -15, 12, 0], [-19, 7, -7, -15, -12, 0], [34, 85, 12, 1, 0, -2], [-34, 85, 12, -1, 0, -2]],
-];
+// Catch with the lower boot slightly ahead. The hips travel back over
+// fixed soles, the chest follows, then the hands finish their swing.
+// Shift onto the rear foot and lift the lead foot back into her idle stance.
+function braceKeys(deep: number): SupportKey[] {
+  const left: SupportKey[5] = [18, 7, 6, -15, 14, 0], right: SupportKey[6] = [-10, 7, -3, -15, -8, 0];
+  return [
+    [0, [0, 74, 0], [17, -4, 0], [49, 6, 2], [9, 0, 0], left, right,
+      [43, 72, -1, 1, 0, -2], [-40, 69, 13, -1, 0, -2]],
+    [0.08, [1, 67 - 9 * deep, -3], [23, -5, 0], [52, 7, 2], [11, 0, 0], left, right,
+      [43, 65 - 9 * deep, 10, 2, 0, -3], [-37, 62 - 9 * deep, 24, -2, 0, -3]],
+    [0.26, [2, 60 - 18 * deep, -7 - 5 * deep], [26 + 9 * deep, -6, 0], [53 + 11 * deep, 9, 3], [14, 1, 0], left, right,
+      [36, 58 - 10 * deep, 31 + 10 * deep, 2, -1, -2], [-27, 65 - 9 * deep, 41 + 10 * deep, -2, -1, -2]],
+    [0.39, [2, 62 - 18 * deep, -7 - 5 * deep], [24 + 9 * deep, -5, 0], [50 + 15 * deep, 9, 3], [9, 1, 0], left, right,
+      [31, 67 - 6 * deep, 40 + 8 * deep, 2, -2, -2], [-21, 75 - 6 * deep, 46 + 8 * deep, -2, -2, -2]],
+    [0.61, [-2, 74 - 9 * deep, -7], [19, -3, 0], [38 + 6 * deep, 4, 1], [2, 0, 0], left, right,
+      [34, 76, 34, 2, -1, -3], [-26, 84, 42, -2, -1, -3]],
+    [0.77, [-5, 81, -4], [10, 0, 0], [21, -2, -1], [-2, 0, 0], [15, 12, 3, -7, 9, 0], right,
+      [30, 77, 14, 1, 0, -3], [-32, 78, 23, -1, 0, -3]],
+    [1, [0, 87, 0], [3, 0, 0], [5, 0, 0], [0, 0, 0], [10, 7, -2, -15, 0, 0], right,
+      [24, 81, 1, 1, 0, -3], [-25, 81, 5, -1, 0, -3]],
+  ];
+}
 
 // Catch the glide with the hips still folded and the head looking down the path.
 // One knee drives down while the opposite foot slides out to the side.
@@ -2125,3 +2343,4 @@ const FOURPOINT_KEYS: SupportKey[] = [
   [1, [0, 85, 0], [9, 0, 0], [14, 0, 0], [0, 0, 0],
     [24, 7, 4, -15, 20, 0], [-24, 7, 4, -15, -20, 0], [38, 83, 20, 1, 0, -2], [-38, 83, 20, -1, 0, -2]],
 ];
+

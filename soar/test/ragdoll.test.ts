@@ -1,5 +1,6 @@
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { RAG_POINTS, Ragdoll, ragdollReady, type RagName } from '../src/ragdoll';
+import { CitySolid } from '../src/solid';
 import type { Vec3, World } from '../src/world';
 import { DT, STANCE, world } from './helpers';
 
@@ -56,6 +57,37 @@ describe('ragdoll', () => {
         expect(p[2], n).toBeLessThan(3.1);
       }
     });
+  });
+
+  it('settles on top of rooftop cargo and falls when the cargo is removed', () => {
+    const solid = new CitySolid([]);
+    onTestFinished(() => solid.rapier.free());
+    const remove = solid.addRoofProp([0, 10, 0], [8, 2, 8], Math.PI / 4);
+    solid.focus([0, 14, 0]);
+    const r = new Ragdoll({ ...flat, solid }, standing([0, 14, 0]), [0, -2, 0], DT, [1, 0, 0]);
+    step(r, 2);
+    for (const n of RAG_POINTS) expect(r.points[n].p[1], n).toBeGreaterThan(11.97);
+    expect(r.centre[1]).toBeLessThan(12.5);
+    remove();
+    step(r, 1);
+    expect(r.centre[1]).toBeLessThan(10);
+  });
+
+  it.each([35, 60, 100])('stops the whole body at a thin, rotated rooftop prop at %i m/s', speed => {
+    const solid = new CitySolid([]);
+    onTestFinished(() => solid.rapier.free());
+    const yaw = Math.PI / 6, x = Math.sin(yaw), z = Math.cos(yaw);
+    solid.addRoofProp([3 * x, 0, 3 * z], [12, 10, 0.1], yaw);
+    solid.focus([0, 5, 0]);
+    const r = new Ragdoll({ ...flat, solid }, standing([0, 5, 0]), [speed * x, 0, speed * z], DT);
+    let furthest = 0;
+    step(r, 0.4, () => {
+      for (const n of RAG_POINTS) {
+        const [px, , pz] = r.points[n].p;
+        furthest = Math.max(furthest, px * x + pz * z);
+      }
+    });
+    expect(furthest).toBeLessThan(3.05);
   });
 
   it('comes to rest, and stays there', () => {

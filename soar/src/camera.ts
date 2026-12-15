@@ -59,6 +59,19 @@ export class FlightLook {
     if (this.down) c.moveForward = MathUtils.clamp(4 * this.down, -1, 1);
   }
 
+  /** Same gesture and chase as the wingsuit, with W/S left for thrust.
+   * Allow for the walrus's slower roll back to level after releasing a turn. */
+  steerWalrus(c: Controls, yawRate: number) {
+    if (!this.steering) return;
+    if (c.moveRight) this.right = 0;
+    if (c.rise || c.sink) this.down = this.pendingPitch = 0;
+    if (this.right) {
+      const left = Math.max(0, Math.abs(this.right) + 0.32 * yawRate * Math.sign(this.right));
+      c.moveRight = Math.sign(this.right) * Math.min(1, left * 2.6);
+    }
+    if (this.down) c.swimLift = MathUtils.clamp(-3 * this.down, -1, 1);
+  }
+
   /** Pan from the eye toward a point in the screen's X/Y plane. The camera
    * stays behind her. Limit the lead so she stays in view during a hard turn. */
   aim(camera: PerspectiveCamera) {

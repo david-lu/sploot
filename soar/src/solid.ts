@@ -10,6 +10,7 @@
  * question costs the same however many there are.
  */
 import RAPIER from '@dimforge/rapier3d-compat';
+import { COLLISION } from './collisionGroups';
 import type { Block, Solid, SurfaceHit, Vec3 } from './world';
 
 /** A storey's walls: where it is and how far it reaches (m), and its triangles (world space) when they're wanted. */
@@ -84,7 +85,9 @@ export class CitySolid implements Solid {
     this.loadedRadius = all ? REACH : wanted[AT_ONCE]?.[0] ?? REACH;
     for (const [, i] of all ? wanted : wanted.slice(0, AT_ONCE)) {
       const { vertices, indices } = this.pieces[i].mesh();
-      this.held.set(i, this.rapier.createCollider(RAPIER.ColliderDesc.trimesh(vertices, indices).setFriction(0.8).setRestitution(0)));
+      const walls = RAPIER.ColliderDesc.trimesh(vertices, indices)
+        .setCollisionGroups(COLLISION.building).setFriction(0.8).setRestitution(0);
+      this.held.set(i, this.rapier.createCollider(walls));
       this.stale = true;
     }
     this.settle();
@@ -101,13 +104,11 @@ export class CitySolid implements Solid {
     this.rapier.timestep = dt;
   }
 
-  // Buildings use Rapier's default membership in every group. Props belong
-  // only to group 2, so a group 1 query still finds bare concrete on reset.
   addRoofProp([x, y, z]: Vec3, [w, h, d]: Vec3, yaw: number) {
     const box = RAPIER.ColliderDesc.cuboid(w / 2, h / 2, d / 2)
       .setTranslation(x, y + h / 2, z)
       .setRotation({ x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) })
-      .setFriction(0.8).setCollisionGroups(0x0002ffff);
+      .setFriction(0.8).setCollisionGroups(COLLISION.roofProp);
     const prop = this.rapier.createCollider(box);
     this.stale = true;
     this.propRevision++;
@@ -120,7 +121,7 @@ export class CitySolid implements Solid {
     // footing check and shakes the camera even when standing still.
     const fromY = Math.fround(y + 0.01);
     this.ray.origin.x = x; this.ray.origin.y = fromY; this.ray.origin.z = z;
-    const hit = this.rapier.castRay(this.ray, 4000, true, RAPIER.QueryFilterFlags.ONLY_FIXED, buildingsOnly ? 0xffff0001 : undefined);
+    const hit = this.rapier.castRay(this.ray, 4000, true, RAPIER.QueryFilterFlags.ONLY_FIXED, buildingsOnly ? COLLISION.buildingsOnly : undefined);
     return hit ? fromY - hit.timeOfImpact : null;
   }
 
@@ -152,7 +153,7 @@ export class CitySolid implements Solid {
   canStand(x: number, floor: number, z: number, height: number, radius: number, buildingsOnly?: boolean): boolean {
     const body = new RAPIER.Capsule(height / 2 - radius, radius);
     const centre = { x, y: floor + height / 2 + 0.02, z };
-    return !this.rapier.intersectionWithShape(centre, this.level, body, RAPIER.QueryFilterFlags.ONLY_FIXED, buildingsOnly ? 0xffff0001 : undefined);
+    return !this.rapier.intersectionWithShape(centre, this.level, body, RAPIER.QueryFilterFlags.ONLY_FIXED, buildingsOnly ? COLLISION.buildingsOnly : undefined);
   }
 
   pushOut(x: number, y: number, z: number, r: number): [number, number] | null {

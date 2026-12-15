@@ -128,10 +128,26 @@ function tint(g, hex) {
   g.deleteAttribute('uv');
   return g.setAttribute('color', a);
 }
-add('core', mergeGeometries([
-  tint(new THREE.OctahedronGeometry(0.225), 0x72dff6),
-  tint(new THREE.TorusGeometry(0.3, 0.028, 8, 36).toNonIndexed().rotateX(Math.PI / 2), 0xf6a331),
-]), doc.createMaterial('core').setMetallicFactor(0));
+
+// A copper strap holds three offcuts together. The top plate still has
+// its bolt holes and a torn corner. Only visible up close, as the lid opens.
+const plate = new THREE.Shape([
+  [-0.38, -0.16], [0.27, -0.16], [0.23, -0.08], [0.38, -0.05],
+  [0.32, 0.02], [0.4, 0.16], [-0.32, 0.16], [-0.38, 0.1],
+].map(([x, y]) => new THREE.Vector2(x, y)));
+for (const y of [-0.075, 0.075]) plate.holes.push(new THREE.Path().absarc(-0.27, y, 0.039, 0, Math.PI * 2, true));
+const top = new THREE.ExtrudeGeometry(plate, { depth: 0.055, bevelEnabled: false, curveSegments: 6 });
+const bar = (w, h, d) => new THREE.BoxGeometry(w, h, d).toNonIndexed();
+const scraps = mergeGeometries([
+  tint(bar(0.72, 0.065, 0.36).rotateY(0.16).translate(0.04, -0.065, 0), 0x74899b),
+  tint(bar(0.86, 0.065, 0.27).rotateY(-0.22), 0xa05434),
+  tint(top.rotateX(-Math.PI / 2).translate(0, 0.0325, 0), 0xc2d1d4),
+  ...[-1, 1].flatMap(s => [
+    tint(bar(0.1, 0.02, 0.42).translate(-0.04, 0.103 * s - 0.005, 0), 0xef9b3e),
+    tint(bar(0.1, 0.19, 0.02).translate(-0.04, -0.005, s * 0.2), 0xd17830),
+  ]),
+]);
+add('metalScraps', scraps.rotateX(0.45).rotateZ(0.25), doc.createMaterial('metalScraps').setMetallicFactor(0));
 
 // Leave positions in metres so instance transforms can use the baked pivots.
 await doc.transform(prune(), weld(), reorder({ encoder: MeshoptEncoder }),

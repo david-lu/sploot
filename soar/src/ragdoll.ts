@@ -27,6 +27,7 @@
  */
 
 import RAPIER from '@dimforge/rapier3d-compat';
+import { COLLISION } from './collisionGroups';
 import { floorBelow, type Vec3, type World } from './world';
 
 /** Resolves once the physics engine's loaded: wait for it before building a ragdoll. */
@@ -77,13 +78,6 @@ const JOINTS = {
 } as const;
 
 const TONE = 12;
-
-// Rapier membership and filter masks. All groups touch the scenery (all bits).
-// A newly released prop initially overlaps the hands, so it mustn't collide with limbs.
-const BODY_GROUP = 0x00010001;
-export const PROP_GROUP = 0x00020002;
-// Thick outer plates can overlap one another and the limbs beneath them.
-const ARMOR_GROUP = 0x00040008;
 
 const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -185,7 +179,8 @@ export class Ragdoll {
 
     // What she can hit: the ground and the blocks.
     const still = (hx: number, hy: number, hz: number, x: number, y: number, z: number) =>
-      R.createCollider(RAPIER.ColliderDesc.cuboid(hx, hy, hz).setTranslation(x, y, z).setFriction(0.8).setRestitution(0));
+      R.createCollider(RAPIER.ColliderDesc.cuboid(hx, hy, hz).setTranslation(x, y, z)
+        .setCollisionGroups(COLLISION.building).setFriction(0.8).setRestitution(0));
     if (world.bottom === undefined && !shared) still(1e5, 10, 1e5, 0, -10, 0);
     // (Only what's near enough to reach: she doesn't tumble more than a few hundred metres.)
     const c0 = at.hips, REACH = 400;
@@ -235,7 +230,7 @@ export class Ragdoll {
       const x = square(Math.abs(y[0]) < 0.9 ? [1, 0, 0] : [0, 0, 1], y), rot = frameQuat(x, y, cross(x, y));
       const col = R.createCollider(RAPIER.ColliderDesc.capsule(Math.max(0.005, l / 2), r)
         .setTranslation(c[0], c[1], c[2]).setRotation({ x: rot[0], y: rot[1], z: rot[2], w: rot[3] })
-        .setCollisionGroups(BODY_GROUP).setMass(mass).setFriction(0.8).setRestitution(0), b);
+        .setCollisionGroups(COLLISION.body).setMass(mass).setFriction(0.8).setRestitution(0), b);
       this.mine.add(col.handle);
     };
     /** A world point in a body's own frame. */
@@ -322,7 +317,7 @@ export class Ragdoll {
   armor(point: RagName, radius: number) {
     const { part, local } = this.at[point];
     const shape = RAPIER.ColliderDesc.ball(radius).setTranslation(...local)
-      .setMass(0).setFriction(0.8).setCollisionGroups(ARMOR_GROUP);
+      .setMass(0).setFriction(0.8).setCollisionGroups(COLLISION.armor);
     this.mine.add(this.rapier.createCollider(shape, this.body[part]).handle);
   }
 
