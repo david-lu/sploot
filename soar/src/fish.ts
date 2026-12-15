@@ -21,7 +21,7 @@ const cellKey = (x: number, y: number, z: number) => (x * 1009 + y) * 1009 + z;
 interface Route {
   x: number; y: number; z: number; radius: number;
   start: number; speed: number; phase: number;
-  count: number; scale: number; spread: number; extent: number;
+  count: number; scale: number; spread: number; extent: number; distance: number;
 }
 interface Fish {
   along: number; side: number; up: number;
@@ -61,7 +61,7 @@ function routes(world: World) {
     const count = MIN_COUNT + Math.round(size * (MAX_COUNT - MIN_COUNT));
     const scale = 0.8 + (MAX_SCALE - 0.8) * size;
     const spread = Math.min(scale, maxSpread);
-    cell.push({ x, y, z, radius, start, speed, phase, count, scale, spread, extent: sectionRadius(scale) });
+    cell.push({ x, y, z, radius, start, speed, phase, count, scale, spread, extent: sectionRadius(scale), distance: Infinity });
     return true;
   };
   // One crossing visible from the launch roof, another down in the first dive.
@@ -197,23 +197,30 @@ function writeFish(target: THREE.TypedArray, i: number, roll: number, size: numb
 // the basis are evaluated at display time, even on a repeated frame.
 const PATH_RATE = 20; // The heading looks 50 ms ahead.
 class SwimPath {
-  private readonly samples = Array.from({ length: 4 }, () => new Float64Array(MAX_COUNT * 4));
-  private readonly ticks = [NaN, NaN, NaN, NaN];
+  // Four samples determine the pose. Build the fifth a few fish at a
+  // time between ticks so every school doesn't refresh on the same frame.
+  private readonly samples = Array.from({ length: 5 }, () => new Float64Array(MAX_COUNT * 4));
+  private readonly ticks = [NaN, NaN, NaN, NaN, NaN];
+  private readonly filled = new Uint16Array(5);
   route?: Route;
 
-  sample(route: Route, fish: Fish[], tick: number) {
+  sample(route: Route, fish: Fish[], tick: number, count = route.count) {
     if (route !== this.route) {
       this.route = route;
       this.ticks.fill(NaN);
     }
-    const slot = tick & 3, data = this.samples[slot];
+    const slot = THREE.MathUtils.euclideanModulo(tick, 5), data = this.samples[slot];
     if (this.ticks[slot] !== tick) {
+      this.ticks[slot] = tick;
+      this.filled[slot] = 0;
+    }
+    if (this.filled[slot] < count) {
       const t = schoolTime(route, tick / PATH_RATE);
-      for (let i = 0; i < route.count; i++) {
+      for (let i = this.filled[slot]; i < count; i++) {
         data[4 * i + 3] = swim(pos, route, fish[i], t);
         pos.toArray(data, 4 * i);
       }
-      this.ticks[slot] = tick;
+      this.filled[slot] = count;
     }
     return data;
   }
@@ -260,6 +267,7 @@ export class SkyFish extends THREE.Group {
   private readonly distant = distantFishGeometry();
   private readonly material = fishMaterial(this.time);
   private readonly paths: SwimPath[] = [];
+  private readonly visibleRoutes: Route[] = [];
   private readonly batches: ReturnType<typeof schoolBatch>[] = [];
   private readonly frustum = new THREE.Frustum();
   private readonly clip = new THREE.Matrix4();
@@ -279,18 +287,18 @@ export class SkyFish extends THREE.Group {
     return batch;
   }
 
-  // Preserve the other schools' samples when one enters or leaves the view.
-  private path(route: Route, index: number) {
-    const path = this.paths[index] ??= new SwimPath();
-    if (path.route !== route) {
-      for (let i = index + 1; i < this.paths.length; i++) {
-        if (this.paths[i].route !== route) continue;
-        this.paths[index] = this.paths[i];
-        this.paths[i] = path;
-        break;
-      }
+  // Reserve paths for all schools still in view before taking a spare.
+  // A school entering early in draw order mustn't evict the ones after it.
+  private path(route: Route) {
+    let spare: SwimPath | undefined;
+    for (const path of this.paths) {
+      if (path.route === route) return path;
+      if (!path.route || path.route.distance >= RANGE) spare = path;
     }
-    return this.paths[index];
+    if (spare) return spare;
+    const path = new SwimPath();
+    this.paths.push(path);
+    return path;
   }
 
   private collectNearbyRoutes(eye: THREE.Vector3) {
@@ -327,15 +335,22 @@ export class SkyFish extends THREE.Group {
     const tick = Math.floor(t * PATH_RATE), u = t * PATH_RATE - tick;
     weights(current, u);
     weights(ahead, u + 1).sub(current).multiplyScalar(PATH_RATE);
-    let used = 0, paths = 0;
+    for (const route of this.visibleRoutes) route.distance = Infinity;
+    this.visibleRoutes.length = 0;
     for (const route of this.nearby) {
       if (camera.position.distanceToSquared(route) > reach(route.radius, route.extent) ** 2) continue;
       const now = schoolTime(route, t);
-      const distance = this.visibleDistance(route, now, camera.position);
-      if (distance >= RANGE) continue;
-      const path = this.path(route, paths++);
+      route.distance = this.visibleDistance(route, now, camera.position);
+      if (route.distance < RANGE) this.visibleRoutes.push(route);
+    }
+    let used = 0;
+    for (const route of this.visibleRoutes) {
+      const distance = route.distance;
+      const path = this.path(route);
+      const continuing = path.route === route;
       const a = path.sample(route, this.fish, tick - 1), b = path.sample(route, this.fish, tick);
       const c = path.sample(route, this.fish, tick + 1), d = path.sample(route, this.fish, tick + 2);
+      if (continuing) path.sample(route, this.fish, tick + 3, Math.floor(u * route.count));
       const fade = 1 - THREE.MathUtils.smoothstep(distance, 200, RANGE);
       // Only allocate a draw when the first fish enters the view.
       let batch = this.batches[used], count = 0, repaint = false;

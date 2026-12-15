@@ -567,7 +567,7 @@ export class City {
           this.gardens.push(garden);
           this.group.add(garden);
         }
-        this.gardens[gardens++].show(s.garden.moss, s.garden.matrix);
+        this.gardens[gardens++].show(s.garden.moss, s.garden.matrix, eye, camera ? FRUSTUM : undefined);
       }
       // By how far off it is, and nothing else: the full version's share against the middle one's, and the middle
       // one's against the far one's (the two bands are well apart).

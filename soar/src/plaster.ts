@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { BRUSHWORK } from './brushstroke';
-import { FOLIAGE_GLSL } from './garden';
+import { FOLIAGE_GLSL, GARDEN_FROM } from './garden';
 import { CLEAR } from './looks';
 import { random } from './world';
 import { WallAO, WALL_AO_GLSL } from './wallAO';
@@ -240,12 +240,7 @@ const CONCRETE_PAINT = /* glsl */ `
     }
   }
   if (gardens) {
-    // The underpainting remains after the individual blades recede. Run
-    // thin trails down the face with gravity, with broken edges in the wash.
-    vec2 roof = gardenSample(texture(gardenMap, vShelter.xz));
-    vec2 canopy = gardenSample(texture(gardenMap, vShelter.xz + vToSun * 0.025, 0.8));
-    float depth = abs(roof.g - vShelter.y);
-    float gap = abs(canopy.g - vShelter.y);
+    vec2 roofX = dFdx(vShelter.xz), roofY = dFdy(vShelter.xz);
     // Take derivatives before skipping the unplanted parts of the city.
     vec3 p = vConcrete.xyz;
     vec2 along = vec2(p.x - p.z + p.y, 0.57 * p.x + p.z - 0.22 * p.y);
@@ -255,50 +250,71 @@ const CONCRETE_PAINT = /* glsl */ `
     vec3 patchUV = vec3(vFacade.x, vShelter.y, vFacade.y) * 0.11 + p * 0.0026;
     patchUV += patchUV.zxy * vec3(0.21, -0.37, 0.29);
     vec3 patchX = dFdx(patchUV), patchY = dFdy(patchUV);
-    if ((roof.r > 0.0 && depth < 0.36) || (canopy.r > 0.0 && gap < 0.045)) {
-      // Warp the strokes with the broad wash. Turn the second brush across
-      // the first and let its fine marks recede as the camera climbs.
-      vec2 drift = textureGrad(washField, patchUV, patchX, patchY).rg - 0.5;
-      vec2 wash = textureGrad(skyBrush, 0.115 * along + 0.68 * drift, 0.115 * dx, 0.115 * dy).rg - 0.5;
-      float closeUp = 1.0 - smoothstep(12.0, 65.0, length(vViewPosition));
-      vec2 pigment = 0.48 * wash;
-      if (closeUp > 0.0) {
-        mat2 turn = mat2(0.27, 0.17, -0.21, 0.31);
-        vec2 dabs = textureGrad(skyBrush, turn * along - drift.yx + 0.11 * wash, turn * dx, turn * dy).rg - 0.5;
-        pigment += closeUp * (0.24 * wash + 0.43 * dabs);
+    // Only the crown can grow moss. Include the longest trail down
+    // the wall, with room for rounding in the filtered height map.
+    if (vShelter.y > ${GARDEN_FROM} - 0.36 - 0.02) {
+      vec2 roof = gardenSample(textureGrad(gardenMap, vShelter.xz, roofX, roofY));
+      float depth = abs(roof.g - vShelter.y);
+      vec2 canopy = vec2(0.0);
+      if (vShelter.y > ${GARDEN_FROM} - 0.045 - 0.02) {
+        // The sunlight offset is constant on each instance. Scale the
+        // gradients to retain the canopy's 0.8 mip bias inside the branch.
+        canopy = gardenSample(textureGrad(gardenMap, vShelter.xz + vToSun * 0.025,
+                                            roofX * exp2(0.8), roofY * exp2(0.8)));
       }
-      pigment *= brushwork;
-      float pool = roof.r + 0.58 * pigment.g + 0.24 * pigment.r
-                 + 0.48 * drift.g * (1.0 - smoothstep(0.12, 0.36, roof.r));
-      float reach = 0.017 + 0.23 * max(0.0, pool - 0.25);
-      float cover = smoothstep(0.055, 0.41, pool) * smoothstep(0.0, 0.15, roof.r)
-                  * (1.0 - smoothstep(0.0, reach, depth));
-      // Cool, deeper cushions under the taller growth with a lighter
-      // yellow-green fringe where the moss breaks back into bare stone.
-      float cushion = smoothstep(0.36, 0.94, pool + 0.54 * drift.r);
-      vec3 moss = foliage(vShelter.xz + 0.095 * drift,
-                          pigment.g + 0.5 * drift.g + 0.09 - 0.32 * cushion,
-                          clamp(0.67 + 0.44 * drift.r + 0.82 * pigment.r - 0.23 * cushion, 0.2, 1.0));
-      if (closeUp > 0.0 && brushwork > 0.0) {
-        // Ground the blades in darker cushions, with brighter groups of
-        // small shoots on their edges. The strokes stay fixed in metres.
-        vec2 marks = along * 0.39 + 0.16 * drift;
-        float sprigs = textureGrad(plaster, marks, 0.39 * dx, 0.39 * dy).a - 0.502;
-        float soil = smoothstep(-0.03, 0.17, pigment.g - 0.47 * drift.r);
-        float fine = closeUp * brushwork;
-        moss *= 1. + fine * (min(0., sprigs) * vec3(1.09, 0.84, 0.61)
-                           - soil * vec3(0.32, 0.21, 0.05));
-        moss += fine * max(0., sprigs) * vec3(0.32, 0.35, 0.115);
-        cover *= 1. + fine * min(0., sprigs) * 0.55 * (1. - cover);
+      float gap = abs(canopy.g - vShelter.y);
+      if ((roof.r > 0.0 && depth < 0.36) || (canopy.r > 0.0 && gap < 0.045)) {
+        // Keep the roof wash and projected shade beyond the reach of
+        // individual strokes. Let each layer of brushwork recede smoothly.
+        vec2 drift = textureGrad(washField, patchUV, patchX, patchY).rg - 0.5;
+        float distanceM = length(vViewPosition);
+        float closeUp = 1.0 - smoothstep(12.0, 65.0, distanceM);
+        float strokes = brushwork * (1.0 - smoothstep(90.0, 180.0, distanceM));
+        vec2 pigment = vec2(0.0);
+        if (strokes > 0.0) {
+          vec2 wash = textureGrad(skyBrush, 0.115 * along + 0.68 * drift, 0.115 * dx, 0.115 * dy).rg - 0.5;
+          pigment = 0.48 * wash;
+          if (closeUp > 0.0) {
+            mat2 turn = mat2(0.27, 0.17, -0.21, 0.31);
+            vec2 dabs = textureGrad(skyBrush, turn * along - drift.yx + 0.11 * wash, turn * dx, turn * dy).rg - 0.5;
+            pigment += closeUp * (0.24 * wash + 0.43 * dabs);
+          }
+          pigment *= strokes;
+        }
+        float pool = roof.r + 0.58 * pigment.g + 0.24 * pigment.r
+                   + 0.48 * drift.g * (1.0 - smoothstep(0.12, 0.36, roof.r));
+        float reach = 0.017 + 0.23 * max(0.0, pool - 0.25);
+        float cover = smoothstep(0.055, 0.41, pool) * smoothstep(0.0, 0.15, roof.r)
+                    * (1.0 - smoothstep(0.0, reach, depth));
+        if (cover > 0.0) {
+          // Cool, deeper cushions under the taller growth with a lighter
+          // yellow-green fringe where the moss breaks back into bare stone.
+          float cushion = smoothstep(0.36, 0.94, pool + 0.54 * drift.r);
+          vec3 moss = foliage(vShelter.xz + 0.095 * drift,
+                              pigment.g + 0.5 * drift.g + 0.09 - 0.32 * cushion,
+                              clamp(0.67 + 0.44 * drift.r + 0.82 * pigment.r - 0.23 * cushion, 0.2, 1.0));
+          if (closeUp > 0.0 && brushwork > 0.0) {
+            // Ground the blades in darker cushions, with brighter groups of
+            // small shoots on their edges. The strokes stay fixed in metres.
+            vec2 marks = along * 0.39 + 0.16 * drift;
+            float sprigs = textureGrad(plaster, marks, 0.39 * dx, 0.39 * dy).a - 0.502;
+            float soil = smoothstep(-0.03, 0.17, pigment.g - 0.47 * drift.r);
+            float fine = closeUp * brushwork;
+            moss *= 1. + fine * (min(0., sprigs) * vec3(1.09, 0.84, 0.61)
+                               - soil * vec3(0.32, 0.21, 0.05));
+            moss += fine * max(0., sprigs) * vec3(0.32, 0.35, 0.115);
+            cover *= 1. + fine * min(0., sprigs) * 0.55 * (1. - cover);
+          }
+          diffuseColor.rgb = mix(diffuseColor.rgb, moss, cover);
+          // Lose the concrete relief under moss. End both the broad reflection
+          // and the sharp glint in the thin outer fringe of the wash.
+          paintDetail *= 1.0 - cover;
+          bareConcrete = 1.0 - smoothstep(0.0, 0.18, cover);
+        }
+        // Project the canopy toward the sun for a soft contact shadow.
+        float contact = smoothstep(0.08, 0.8, canopy.r + 0.32 * pigment.g)
+                      * (1.0 - smoothstep(0.015, 0.045, gap));
+        diffuseColor.rgb *= 1.0 - contact * vec3(0.20, 0.16, 0.10);
       }
-      diffuseColor.rgb = mix(diffuseColor.rgb, moss, cover);
-      // Lose the concrete relief under moss. End both the broad reflection
-      // and the sharp glint in the thin outer fringe of the wash.
-      paintDetail *= 1.0 - cover;
-      bareConcrete = 1.0 - smoothstep(0.0, 0.18, cover);
-      // Project the canopy toward the sun for a soft contact shadow.
-      float contact = smoothstep(0.08, 0.8, canopy.r + 0.32 * pigment.g)
-                    * (1.0 - smoothstep(0.015, 0.045, gap));
-      diffuseColor.rgb *= 1.0 - contact * vec3(0.20, 0.16, 0.10);
     }
   }`;

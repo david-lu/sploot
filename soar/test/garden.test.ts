@@ -7,10 +7,11 @@ const width = 48, height = 160;
 function makeView() {
   const view = new RoofGarden(new THREE.MeshLambertMaterial());
   const meshes = view.children as THREE.Mesh<THREE.InstancedBufferGeometry>[];
-  const plants = meshes.filter(m => m.name !== 'root shade').map(m => m.geometry);
+  const plants = meshes.filter(m => m.name !== 'root shade' && !m.name.endsWith(' distant')).map(m => m.geometry);
+  const distant = meshes.filter(m => m.name.endsWith(' distant')).map(m => m.geometry);
   const shade = meshes.find(m => m.name === 'root shade')!.geometry;
   const layout = () => plants.map(g => g.getAttribute('root').array.slice(0, g.instanceCount * 4));
-  return { view, plants, layout, shade };
+  return { view, plants, distant, layout, shade };
 }
 
 it('keeps every species on one slab, clear of holes, steps and lower floors', () => {
@@ -149,4 +150,66 @@ it('builds seven species with unit fold normals and continuous brush coordinates
       }
     }
   }
+});
+
+it('keeps the same roots and shadows when switching to cheaper distant strips', () => {
+  const { view, plants, distant, layout, shade } = makeView();
+  const other = makeView();
+  const moss = gardenMap(new Float32Array(width * width).fill(height), width, height);
+  const roof = new THREE.Matrix4().makeScale(20, 20, 20);
+  const eye = new THREE.Vector3(10, 21, 10);
+  view.show(moss, roof, eye);
+  const close = layout();
+  const marks = shade.getAttribute('root') as THREE.InstancedBufferAttribute;
+  const version = marks.version;
+  expect(distant).toHaveLength(plants.length);
+  expect(distant.every(g => !g.instanceCount)).toBe(true);
+
+  view.show(moss, roof, eye.setY(56));
+  for (const [i, g] of distant.entries()) {
+    expect(plants[i].instanceCount).toBe(0);
+    expect(g.getAttribute('root').array.slice(0, g.instanceCount * 4)).toEqual(close[i]);
+    expect(g.getAttribute('position')).toBe(plants[i].getAttribute('position'));
+    expect(g.getAttribute('normal')).toBe(plants[i].getAttribute('normal'));
+    expect(g.index).toBe(other.distant[i].index);
+    expect(g.getAttribute('root')).not.toBe(other.distant[i].getAttribute('root'));
+    expect(other.distant[i].instanceCount).toBe(0);
+    expect(g.index!.count).toBeLessThanOrEqual(plants[i].index!.count / 2);
+    expect(Math.max(...g.index!.array)).toBeLessThan(g.getAttribute('position').count);
+  }
+  expect(marks.version).toBe(version);
+  const roots = distant[0].getAttribute('root') as THREE.InstancedBufferAttribute;
+  const uploaded = roots.version;
+  view.show(moss, roof, eye.setY(57));
+  expect(roots.version).toBe(uploaded);
+  view.show(moss, roof, eye.setY(21));
+  expect(layout()).toEqual(close);
+  expect(marks.version).toBe(version);
+});
+
+it('culls plants with their contacts and keeps gusts and shade at the view edge', () => {
+  const { view, plants, distant, shade } = makeView();
+  const moss = gardenMap(new Float32Array(width * width).fill(height), width, height);
+  const roof = new THREE.Matrix4().makeScale(20, 20, 20);
+  const eye = new THREE.Vector3(10, 21, 10);
+  view.show(moss, roof, eye);
+  const total = shade.instanceCount;
+  const marks = shade.getAttribute('root');
+  const crossing = marks.getX(0);
+  const frustum = new THREE.Frustum();
+  // Move a plane just beyond the first root, through its contact mark.
+  frustum.planes[0].setComponents(1, 0, 0, -20 * crossing - marks.getW(0) / 2);
+  view.show(moss, roof, eye, frustum);
+  expect(marks.getX(0)).toBe(crossing);
+  frustum.planes[0].constant = -10;
+  view.show(moss, roof, eye.setY(34), frustum);
+  const active = [...plants, ...distant];
+  expect(shade.instanceCount).toBeGreaterThan(0);
+  expect(shade.instanceCount).toBeLessThan(total);
+  expect(active.reduce((n, g) => n + g.instanceCount, 0)).toBe(shade.instanceCount);
+  view.show(moss, roof, eye.setY(68));
+  expect(shade.instanceCount).toBe(0);
+  expect(active.every(g => !g.instanceCount)).toBe(true);
+  view.show(moss, roof, eye.setY(21));
+  expect(shade.instanceCount).toBe(total);
 });

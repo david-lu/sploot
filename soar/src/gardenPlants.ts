@@ -12,10 +12,30 @@ const coral = new THREE.Color(0xe83743), lavender = new THREE.Color(0x9872f2);
 const plum = new THREE.Color(0x713043), amber = new THREE.Color(0xd57920);
 const oat = new THREE.Color(0xe4b665);
 
-/** One mesh per species. Keep the silhouette and fold in the geometry, so
- * a petal stays attached even when its painted detail is smaller than a pixel. */
+const species = new Map<Plant, ReturnType<typeof buildPlant>>();
+
+/** Two index buffers per species share the same vertices, fold normals and
+ * brush coordinates. Both levels bend around exactly the same roots. */
 export function plantGeometry(kind: Plant) {
+  let shape = species.get(kind);
+  if (!shape) {
+    shape = buildPlant(kind);
+    species.set(kind, shape);
+  }
+  const { attributes, near, far, radius, height } = shape;
+  // A second roof needs private instance attributes and counts only.
+  const batch = (index: THREE.BufferAttribute) => {
+    const geometry = new THREE.InstancedBufferGeometry();
+    geometry.setIndex(index);
+    for (const name in attributes) geometry.setAttribute(name, attributes[name]);
+    return geometry;
+  };
+  return { near: batch(near), far: batch(far), radius, height };
+}
+
+function buildPlant(kind: Plant) {
   const vertices: number[] = [], colours: number[] = [], uv: number[] = [], indices: number[] = [], ink: number[] = [];
+  const distant: number[] = [];
   const rnd = random(734 + kind.charCodeAt(0) * 13 + kind.length);
   function vertex(p: Vec3, t: number, side: number, part: number, row: number, light: number, paint?: THREE.Color) {
     vertices.push(...p);
@@ -31,6 +51,7 @@ export function plantGeometry(kind: Plant) {
                  angle: number, width: number, light: Vec3, twist = 0, fold = 0, paint?: THREE.Color) {
     const row = Math.floor(rnd() * STROKE_ROWS), across = fold ? 2 : 1;
     const tilt = (rnd() - 0.5) * 0.25;
+    const base = vertices.length / 3;
     for (let i = 0; i < profile.length; ++i) {
       const t = i / (profile.length - 1), p = centre(t), a = angle + twist * t;
       const w = width * profile[i], value = t < 0.5 ? mix(light[0], light[1], 2 * t) : mix(light[1], light[2], 2 * t - 1);
@@ -43,6 +64,18 @@ export function plantGeometry(kind: Plant) {
           indices.push(prev - 1, prev, b - 1, b - 1, prev, b);
         }
       }
+    }
+    // Keep the arch and both ends, spanning the midrib once it is too
+    // narrow to see. The stalk keeps all its attachment points.
+    if (part === PART.pollen) return;
+    const last = profile.length - 1;
+    const segments = part === PART.stem ? last : Math.ceil(last / 2);
+    let prev = base;
+    for (let i = 1; i <= segments; i++) {
+      const next = base + Math.floor(i * last / segments) * (across + 1);
+      distant.push(prev, prev + across, next);
+      if (i < segments || profile[last] > 0.04) distant.push(next, prev + across, next + across);
+      prev = next;
     }
   }
 
@@ -88,6 +121,8 @@ export function plantGeometry(kind: Plant) {
       vertex([x + dx, y + 0.006 + dx * 0.25, z + dz], 0, 0, PART.pollen, 0, 0.67, poppy ? coral : paint);
       const k = base + 1 + 2 * i, next = base + 1 + 2 * ((i + 1) % count);
       indices.push(base, next, k, k, next, k + 1, k + 1, next, next + 1);
+      // The flower centre still catches the light without separate grains.
+      if (i % 2 === 0) distant.push(base, base + 2 + 2 * ((i + 2) % count), k + 1);
     }
     for (let i = 0; i < 10; i++) {
       const a = i * 2.4, rad = r * (poppy ? 0.8 : 0.22 + i * 0.051);
@@ -178,12 +213,17 @@ export function plantGeometry(kind: Plant) {
       t => [x + c * r * t * t, -0.012 + t * h + 1.65 * r * t * (1 - t), z + s * r * t * t],
       a, 0.01 + 0.016 * rnd(), [0.08, 0.57, 0.77 + 0.45 * rnd()], rnd() - 0.5);
   }
-  const geo = new THREE.InstancedBufferGeometry();
+  const geo = new THREE.BufferGeometry();
   geo.setIndex(indices);
   geo.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(colours, 3));
   geo.setAttribute('ink', new THREE.Float32BufferAttribute(ink, 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
   geo.computeVertexNormals();
-  return geo;
+  let radius = 0, height = 0;
+  for (let i = 0; i < vertices.length; i += 3) {
+    radius = Math.max(radius, Math.hypot(vertices[i], vertices[i + 2]));
+    height = Math.max(height, Math.abs(vertices[i + 1]));
+  }
+  return { attributes: geo.attributes, near: geo.index!, far: new THREE.Uint16BufferAttribute(distant, 1), radius, height };
 }

@@ -65,11 +65,15 @@ explain the observations. The formulas, limits and controls are Soar’s choices
    The wash fades from 18 m to 65 m. Screen-space contacts remain independent.
    In [roof gardens](src/garden.ts), the wind bends each leaf and its shading normal
    together. Sunlight warms thin tips after the shadow maps have attenuated the beam.
+   Each root stays visible while its wind envelope or its contact shadow intersects
+   the view. From 16 m, individual plants switch to simpler strips drawn from the
+   same vertices. Check for sudden changes along the edge of the bed during a turn.
    The [root shade](src/gardenShade.ts) draws once per visible garden, multiplying
    the slab colour while preserving its coverage. Check the bases of clumps on a
    parapet in **Wind garden** and **Apricot sky**. Keep the moss visible where
    the canopy shade and several root shadows overlap. The shade should stay on
-   the slab as the leaves move, then recede with them by 48 m.
+   the slab as the leaves move, then recede with them by 48 m. The moss keeps its
+   broad wash and canopy shade as its last brush strokes fade from 90 to 180 m.
    [Nessa's charcoal shader](src/charcoal.ts) also shades soldiers, equipment,
    rooftop props, fish, the whale and the walrus. It binds their shared paper,
    brushwork and shadow inputs. [Animal paint and motion](src/animalPaint.ts)

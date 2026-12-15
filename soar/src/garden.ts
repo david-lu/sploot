@@ -66,6 +66,43 @@ export function gardenMap(top: Float32Array, width: number, height: number) {
   return { map, top, height };
 }
 
+// Keep the seeded layout when the camera moves. Reuse these records when
+// the same garden slot is assigned to another roof.
+class PlantRoot {
+  readonly root = new THREE.Vector4();
+  readonly bloom = new THREE.Vector3();
+  readonly bounds = new THREE.Sphere();
+  shade = 0;
+  nearSq = 0;
+  level = 0;
+}
+
+function plantBatch(geometry: THREE.InstancedBufferGeometry, material: THREE.Material, name: string, room: number) {
+  const roots = new THREE.InstancedBufferAttribute(new Float32Array(room * 4), 4).setUsage(THREE.DynamicDrawUsage);
+  const blooms = new THREE.InstancedBufferAttribute(new Float32Array(room * 3), 3).setUsage(THREE.DynamicDrawUsage);
+  geometry.setAttribute('root', roots);
+  geometry.setAttribute('bloom', blooms);
+  geometry.instanceCount = 0;
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.name = name;
+  mesh.frustumCulled = mesh.matrixAutoUpdate = false;
+  mesh.receiveShadow = true;
+  return {
+    mesh,
+    add({ root, bloom }: PlantRoot) {
+      const i = geometry.instanceCount++;
+      roots.setXYZW(i, root.x, root.y, root.z, root.w);
+      blooms.setXYZ(i, bloom.x, bloom.y, bloom.z);
+    },
+    upload() {
+      mesh.visible = geometry.instanceCount > 0;
+      if (!mesh.visible) return;
+      uploadPrefix(roots, 4 * geometry.instanceCount);
+      uploadPrefix(blooms, 3 * geometry.instanceCount);
+    },
+  };
+}
+
 // A building only carries the moss and the roof projection. Fill reusable
 // draw buffers from its position when it comes into view, never in the map.
 export class RoofGarden extends THREE.Group {
@@ -78,31 +115,61 @@ export class RoofGarden extends THREE.Group {
     this.visible = false;
     this.matrixAutoUpdate = false;
     const layer = (kind: Plant, patches: number, radius: number, count: number) => {
-      const geometry = plantGeometry(kind);
+      const shape = plantGeometry(kind);
       const room = patches * count;
-      const roots = new THREE.InstancedBufferAttribute(new Float32Array(room * 4), 4).setUsage(THREE.DynamicDrawUsage);
-      const blooms = new THREE.InstancedBufferAttribute(new Float32Array(room * 3), 3).setUsage(THREE.DynamicDrawUsage);
-      geometry.setAttribute('root', roots);
-      geometry.setAttribute('bloom', blooms);
-      geometry.instanceCount = 0;
-      const mesh = new THREE.Mesh(geometry, material);
-      mesh.name = kind;
-      mesh.frustumCulled = mesh.matrixAutoUpdate = false;
-      mesh.receiveShadow = true;
-      this.add(mesh);
-      return { mesh, roots, blooms, patches, radius, count };
+      const near = plantBatch(shape.near, material, kind, room);
+      const far = plantBatch(shape.far, material, kind + ' distant', room);
+      this.add(near.mesh, far.mesh);
+      const spreadM = kind === 'dock' ? 0.62 : kind === 'grass' ? 0.56 : 0.45;
+      return { near, far, shape, patches, radius, count, spreadM, plants: [] as PlantRoot[], used: 0 };
     };
     this.batches = [
       layer('grass', 142, 1.75, 11), layer('dock', 60, 1.68, 6), layer('oats', 41, 1.6, 6),
       layer('daisy', 58, 1.7, 8), layer('poppy', 45, 1.5, 6), layer('sage', 38, 1.35, 7),
       layer('buttercup', 76, 1.28, 7),
     ];
-    this.shade = gardenShade(this.batches.reduce((n, b) => n + b.roots.count, 0), GARDEN_REACH);
+    this.shade = gardenShade(this.batches.reduce((n, b) => n + b.patches * b.count, 0), GARDEN_REACH);
     this.add(this.shade.mesh);
   }
 
-  show(moss: ReturnType<typeof gardenMap>, matrix: THREE.Matrix4) {
-    if (this.source === moss && this.matrix.equals(matrix)) return;
+  show(moss: ReturnType<typeof gardenMap>, matrix: THREE.Matrix4, eye?: THREE.Vector3, frustum?: THREE.Frustum) {
+    const rebuild = this.source !== moss || !this.matrix.equals(matrix);
+    if (rebuild) this.seed(moss, matrix);
+    let shadeChanged = rebuild;
+    for (const { plants, used, near, far } of this.batches) {
+      let changed = rebuild;
+      for (let i = 0; i < used; i++) {
+        const plant = plants[i];
+        const d2 = eye ? plant.bounds.center.distanceToSquared(eye) : 0;
+        const visible = d2 < GARDEN_REACH ** 2 && (!frustum || frustum.intersectsSphere(plant.bounds));
+        const level = !visible ? 0 : d2 < plant.nearSq ? 1 : 2;
+        if (plant.level === level) continue;
+        if (!plant.level || !level) shadeChanged = true;
+        plant.level = level;
+        changed = true;
+      }
+      if (!changed) continue;
+      near.mesh.geometry.instanceCount = far.mesh.geometry.instanceCount = 0;
+      for (let i = 0; i < used; i++) {
+        const plant = plants[i];
+        if (plant.level) (plant.level === 1 ? near : far).add(plant);
+      }
+      near.upload();
+      far.upload();
+    }
+    // Detail switches leave the contact marks in their original order.
+    if (!shadeChanged) return;
+    let total = 0;
+    for (const { plants, used } of this.batches) {
+      for (let i = 0; i < used; i++) {
+        const { root, level, shade } = plants[i];
+        if (level) this.shade.roots.setXYZW(total++, root.x, root.y, root.z, shade);
+      }
+    }
+    this.shade.set(moss.map, total);
+  }
+
+  private seed(moss: ReturnType<typeof gardenMap>, matrix: THREE.Matrix4) {
     this.source = moss;
     this.matrix.copy(matrix);
     this.matrixWorldNeedsUpdate = true;
@@ -115,9 +182,10 @@ export class RoofGarden extends THREE.Group {
 
     // Loose drifts share a species, colour and height. A thinner wash
     // produces shorter, more widely separated plants around the margins.
-    let total = 0;
-    for (const { mesh, roots, blooms, patches, radius, count } of this.batches) {
-      const spreadM = mesh.name === 'dock' ? 0.62 : mesh.name === 'grass' ? 0.56 : 0.45;
+    const size = new THREE.Vector3().setFromMatrixScale(matrix);
+    const metres = THREE.MathUtils.clamp(Math.sqrt(size.x * size.z) / 20, 0.6, 2.4);
+    for (const batch of this.batches) {
+      const { plants, shape, patches, radius, count, spreadM } = batch;
       let used = 0;
       for (let j = 0; j < patches; j++) {
         const cx = rnd() * width, cz = rnd() * width, angle = rnd() * 2 * Math.PI;
@@ -141,23 +209,32 @@ export class RoofGarden extends THREE.Group {
           const growth = THREE.MathUtils.lerp(upper, lower, v - 0.5 - iz) / 255;
           if (growth < 0.31 + 0.34 * rnd()) continue;
           const scale = heightScale * (0.38 + 0.8 * growth) * (0.88 + 0.47 * rnd() - 0.27 * t);
-          roots.setXYZW(used, u / width, y / height, v / width, scale);
-          this.shade.roots.setXYZW(total++, u / width, y / height, v / width, spreadM * (0.42 + 0.58 * scale));
-          blooms.setXYZ(used++, rnd() * Math.PI * 2, 0.54 * (warmth - 0.5) + 0.19 * (rnd() - 0.5), 0.76 + 0.53 * rnd());
+          const plant = plants[used] ??= new PlantRoot();
+          used++;
+          plant.root.set(u / width, y / height, v / width, scale);
+          plant.bloom.set(rnd() * Math.PI * 2, 0.54 * (warmth - 0.5) + 0.19 * (rnd() - 0.5), 0.76 + 0.53 * rnd());
+          const breadth = 0.42 + 0.58 * scale;
+          plant.shade = spreadM * breadth;
+          // Bound the full gust plus lean from gardenMaterial, and the
+          // corners of the shade quad. Both shrink with the same fade.
+          const h = shape.height * scale;
+          const r = shape.radius * breadth * plant.bloom.z + h * (0.32 + 0.56 * h) * 0.58;
+          plant.bounds.center.set(u / width, y / height, v / width).applyMatrix4(matrix);
+          plant.bounds.radius = metres * Math.max(Math.hypot(h, r), Math.SQRT2 * plant.shade) + 0.002;
+          // Stagger changes by the seeded orientation so a whole bed never
+          // changes at once. Taller plants keep their folds for longer.
+          plant.nearSq = (16 + 0.7 * plant.bloom.x) ** 2 * Math.max(1, metres ** 2 * scale);
         }
       }
-      mesh.geometry.instanceCount = used;
-      mesh.visible = used > 0;
-      if (used) for (const attribute of [roots, blooms]) uploadPrefix(attribute, used * attribute.itemSize);
+      batch.used = used;
     }
-    this.shade.set(map, total);
   }
 
   hide() {
     this.shade.set(null, 0);
     this.source = undefined;
     this.visible = false;
-    for (const { mesh } of this.batches) mesh.geometry.instanceCount = 0;
+    for (const { near, far } of this.batches) near.mesh.geometry.instanceCount = far.mesh.geometry.instanceCount = 0;
   }
 }
 
@@ -190,34 +267,38 @@ export function gardenMaterial(time: THREE.Uniform<number>) {
         float pixel = max(fwidth(t), 0.5 * fwidth(side));
         float detail = brushwork * (1. - smoothstep(0.09, 0.52, pixel));
         vec2 coords = vec2(0.12 + t * 0.74, (vStroke.w + 0.5 + 0.38 * side) / ${STROKE_ROWS}.);
-        vec2 stroke = texture2D(strokeMap, coords).rg;
-        float bristle = stroke.y - 0.44 * stroke.x;
-        float rim = smoothstep(0.68, 0.98, side + bristle);
-        float mid = 1. - smoothstep(0.018, 0.09 + pixel, abs(side - 0.07 * bristle));
-        float dab = smoothstep(0.51, 0.64, stroke.x + 0.24 * bristle);
-        // Cut a different slice of the watercolour dabs for each blade.
-        // Sample in leaf coordinates so the marks move with the gust.
-        float pool = textureSize(tDabs, 0).x > 1 ? texture(tDabs, vDab).r - 0.5 : 0.;
-        float patchLight = smoothstep(0.055, 0.15, pool) - smoothstep(0.06, 0.17, -pool);
-        float raised = 0.;
-        if (part < ${PART.stem}.0 - 0.5) {
-          // Branching veins are soft, broken and confined to broad leaves.
-          float veins = 0.;
-          if (part > 0.5) {
-            float fork = t * 5.5 - 1.45 * abs(side) + 0.41 * side * side + 0.2 * bristle;
-            float line = abs(fract(fork) - 0.5);
-            veins = (1. - smoothstep(0.015, 0.105, line)) * (1. - smoothstep(0.025, 0.12, pixel))
-                  * (1. - abs(side)) * smoothstep(0.1, 0.32, t) * (1. - smoothstep(0.67, 0.95, t));
+        // Keep the thin-tip lighting even when the brush no longer
+        // resolves. Take gradients before the per-fragment detail test.
+        vec2 strokeX = dFdx(coords), strokeY = dFdy(coords);
+        vec3 dabX = dFdx(vDab), dabY = dFdy(vDab);
+        if (detail > 0. && part < ${PART.pollen}. - 0.5) {
+          vec2 stroke = textureGrad(strokeMap, coords, strokeX, strokeY).rg;
+          float bristle = stroke.y - 0.44 * stroke.x;
+          float rim = smoothstep(0.68, 0.98, side + bristle);
+          float mid = 1. - smoothstep(0.018, 0.09 + pixel, abs(side - 0.07 * bristle));
+          float dab = smoothstep(0.51, 0.64, stroke.x + 0.24 * bristle);
+          // Cut a different slice of the watercolour dabs for each blade.
+          // Sample in leaf coordinates so the marks move with the gust.
+          float pool = textureSize(tDabs, 0).x > 1 ? textureGrad(tDabs, vDab, dabX, dabY).r - 0.5 : 0.;
+          float patchLight = smoothstep(0.055, 0.15, pool) - smoothstep(0.06, 0.17, -pool);
+          float raised = 0.;
+          if (part < ${PART.stem}.0 - 0.5) {
+            // Branching veins are soft, broken and confined to broad leaves.
+            float veins = 0.;
+            if (part > 0.5) {
+              float fork = t * 5.5 - 1.45 * abs(side) + 0.41 * side * side + 0.2 * bristle;
+              float line = abs(fract(fork) - 0.5);
+              veins = (1. - smoothstep(0.015, 0.105, line)) * (1. - smoothstep(0.025, 0.12, pixel))
+                    * (1. - abs(side)) * smoothstep(0.1, 0.32, t) * (1. - smoothstep(0.67, 0.95, t));
+            }
+            raised = (mid * 0.43 + veins * 0.52) * (0.8 + bristle) + rim * 0.27;
+            float halfTone = smoothstep(0.44, 0.49, t + 0.22 * pool + 0.055 * side);
+            diffuseColor.rgb *= 1. + detail * (0.28 * (smoothstep(-0.05, 0.06, side) - 0.5)
+                              + 0.23 * (halfTone - 0.5) + patchLight * vec3(0.32, 0.21, 0.09));
+          } else if (part > ${PART.petal}.0 - 0.5 && part < ${PART.poppyPetal}.0 + 0.5) {
+            // Deeper pleats radiate out of the cup, with a broken dry edge.
+            raised = 0.18 * patchLight + 0.23 * rim + 0.18 * mid - 0.21 * (1. - smoothstep(0.18, 0.8, t)) * dab;
           }
-          raised = (mid * 0.43 + veins * 0.52) * (0.8 + bristle) + rim * 0.27;
-          float halfTone = smoothstep(0.44, 0.49, t + 0.22 * pool + 0.055 * side);
-          diffuseColor.rgb *= 1. + detail * (0.28 * (smoothstep(-0.05, 0.06, side) - 0.5)
-                            + 0.23 * (halfTone - 0.5) + patchLight * vec3(0.32, 0.21, 0.09));
-        } else if (part > ${PART.petal}.0 - 0.5 && part < ${PART.poppyPetal}.0 + 0.5) {
-          // Deeper pleats radiate out of the cup, with a broken dry edge.
-          raised = 0.18 * patchLight + 0.23 * rim + 0.18 * mid - 0.21 * (1. - smoothstep(0.18, 0.8, t)) * dab;
-        }
-        if (part < ${PART.pollen}. - 0.5) {
           diffuseColor.rgb *= 1. + detail * (0.66 * bristle + 0.16 * (dab - 0.5)
                               + raised * vec3(1.0, 0.87, 0.54));
         }

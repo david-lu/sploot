@@ -120,6 +120,22 @@ describe('sky fish', () => {
     expect(drawn(fish).find(m => m.count === 800)!.instanceMatrix.array).toEqual(poses);
   });
 
+  it('matches a fresh swim path across partial samples, skipped frames and rewinds', () => {
+    const camera = view(), fish = new SkyFish(launch);
+    camera.position.set(0, 502, 160);
+    camera.lookAt(0, 502, 56);
+    camera.updateMatrixWorld();
+    for (const t of [0, 0.016, 0.033, 0.051, 0.065, 0.2, 0.234, 0.23, 0.253, 0.017]) {
+      const fresh = new SkyFish(launch);
+      for (const scene of [fish, fresh]) scene.update(t, camera, far, still);
+      const expected = drawn(fresh).find(m => m.userData.schoolSize === 800)!;
+      const actual = drawn(fish).find(m => m.userData.schoolSize === 800)!;
+      expect(actual.count).toBe(expected.count);
+      const poses = actual.instanceMatrix.array.subarray(0, actual.count * 16);
+      expect(poses.every((value, i) => value === expected.instanceMatrix.array[i])).toBe(true);
+    }
+  });
+
   it('narrows the 800-fish school to fit a tight route around a building', () => {
     const fish = new SkyFish({ ...launch, blocks: [
       ...launch.blocks, { kind: 'tower', min: [84, 0, -10], max: [94, 600, 10] },
