@@ -513,6 +513,20 @@
       return puffFrame(1900);
     };
     const clean = wash(0, 0, 0), narrow = wash(1, 0, 0), wide = wash(1, 1, 0);
+    // Mark every tile as containing both sky and cloud to force the full
+    // filters. Compare every pixel, including the tile boundaries and corners.
+    const bounds = picture.clouds.uniforms.get('tEdgeBounds'), saved = bounds.value;
+    const { width: cols, height: rows } = saved.image;
+    const mixed = new Float32Array(cols * rows * 4);
+    for (let i = 1; i < mixed.length; i += 4) mixed[i] = -1;
+    bounds.value = new THREE.DataTexture(mixed, cols, rows, THREE.RGBAFormat, THREE.FloatType);
+    bounds.value.needsUpdate = true;
+    const fullNarrow = wash(1, 0, 0), fullWide = wash(1, 1, 0);
+    bounds.value.dispose();
+    bounds.value = saved;
+    let mismatches = 0;
+    for (let i = 0; i < wide.length; i++) if (wide[i] !== fullWide[i] || narrow[i] !== fullNarrow[i]) mismatches++;
+    output.textContent += `cloud edge tiles  ${!mismatches && gl.getError() === gl.NO_ERROR ? 'PASS' : 'FAIL'}  ${mismatches} changed channels\n`;
     let rim = 0, leaks = 0;
     for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
       const radius = Math.hypot(x - width / 2, y - height / 2);

@@ -115,8 +115,16 @@ explain the observations. The formulas, limits and controls are Soar’s choices
    vertex direction. Keep camera distance, subdivision blending and lighting
    outside the cache. Each detail level has a fixed number of slots. Puffs
    beyond that limit sample the volume directly, as do GPUs without a
-   floating-point colour target. The cloud edges test compares the finished
-   pixels with and without the cache and with and without the depth pass.
+   floating-point colour target. A detail level can reuse its GPU buffers
+   while the same puffs remain visible in the same order.
+
+   The composite checks coverage and depth across each 8 × 8 tile and its
+   eight neighbours. It can skip a filter only when the entire sampling
+   area lies in open sky or a continuous cloud surface. A wider brush
+   always runs the full filter. The [cloud edges test](test/cloud-edges.html)
+   compares the finished pixels with each optimization disabled in turn,
+   including the noise cache, the depth pass and the tile checks.
+
    Low sunlight can reach a downward curve
    even under heavy overhead cover. Trace through the puffs toward the sun
    and apply building shadows to that light before choosing the cloud colours.

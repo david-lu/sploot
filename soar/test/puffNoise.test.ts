@@ -14,6 +14,7 @@ describe('cloud vertex noise cache', () => {
     function draw(...puffs: number[]) {
       geo.instanceCount = puffs.length;
       ids.array.set(puffs);
+      ids.needsUpdate = true;
       const count = slots.collect(dirty, 0);
       return Array.from({ length: count }, (_, i) => dirty.getW(i));
     }
@@ -29,5 +30,32 @@ describe('cloud vertex noise cache', () => {
     slots.reset();
     expect(offsets.getX(0)).toBe(-1);
     expect(draw(6, 2)).toEqual([6, 2]);
+  });
+
+  it('reuses unchanged offsets, including shorter prefixes, and restores them after a reset', () => {
+    const geo = new THREE.InstancedBufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(12 * 3), 3));
+    const ids = new THREE.InstancedBufferAttribute(new Uint32Array([3, 5, 1]), 1);
+    geo.setAttribute('iBall', ids);
+    const slots = new NoiseSlots(geo, 6, 3, 0);
+    const offsets = geo.getAttribute('iNoise') as THREE.InstancedBufferAttribute;
+    const dirty = new THREE.InstancedBufferAttribute(new Float32Array(12), 4);
+    geo.instanceCount = 3;
+    expect(slots.collect(dirty, 0)).toBe(3);
+    const first = offsets.version;
+    expect(slots.collect(dirty, 2)).toBe(2);
+    geo.instanceCount = 2;
+    expect(slots.collect(dirty, 0)).toBe(0);
+    expect(offsets.version).toBe(first);
+    ids.setX(1, 2);
+    ids.needsUpdate = true;
+    expect(slots.collect(dirty, 0)).toBe(1);
+    expect(dirty.getW(0)).toBe(2);
+    offsets.array.fill(-1);
+    offsets.needsUpdate = true;
+    expect(slots.collect(dirty, 0)).toBe(0);
+    expect(offsets.getX(1)).toBeGreaterThanOrEqual(0);
+    slots.reset();
+    expect(slots.collect(dirty, 0)).toBe(2);
   });
 });

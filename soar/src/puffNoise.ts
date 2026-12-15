@@ -156,6 +156,9 @@ export class NoiseSlots {
   private readonly owners: Int32Array;
   private readonly pinned: Uint8Array;
   private next = 0;
+  private sourceVersion = -1;
+  private offsetVersion = -1;
+  private valid = 0;
 
   constructor(private geo: THREE.InstancedBufferGeometry, balls: number, private capacity: number, private top: number) {
     this.rows = Math.ceil(geo.getAttribute('position').count / 16);
@@ -175,12 +178,18 @@ export class NoiseSlots {
     this.slots.fill(-1);
     this.owners.fill(-1);
     this.next = 0;
+    this.valid = 0;
   }
 
   collect(dirty: THREE.InstancedBufferAttribute, cursor: number) {
     const n = this.geo.instanceCount;
     if (!n) return cursor;
-    const ids = this.geo.getAttribute('iBall').array, offsets = this.offsets.array;
+    // Each level owns its slots. Its mapping stays valid until the visible
+    // list changes, the cache resets or the direct sampling path runs.
+    const source = this.geo.getAttribute('iBall') as THREE.InstancedBufferAttribute;
+    if (n <= this.valid && source.version === this.sourceVersion && this.offsets.version === this.offsetVersion)
+      return cursor;
+    const ids = source.array, offsets = this.offsets.array;
     const { pinned, capacity, slots, owners, rows, top } = this;
     pinned.fill(0);
     const limit = Math.min(n, capacity);
@@ -205,6 +214,9 @@ export class NoiseSlots {
     }
     offsets.fill(-1, limit, n);
     uploadPrefix(this.offsets, n);
+    this.valid = n;
+    this.sourceVersion = source.version;
+    this.offsetVersion = this.offsets.version;
     return cursor;
   }
 }

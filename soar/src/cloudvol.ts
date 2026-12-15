@@ -329,7 +329,7 @@ export class CloudShadowEffect extends Effect {
 // Four RGBA texels per puff. The field is immutable, so the two draws
 // share one copy and only their ordered instance indices need streaming.
 const BALLS_PER_ROW = 512, BALL_STRIDE = 16;
-const BALL_SAMPLES = 4, BALL_NEAR = 4, NEAR_LAYER_END = 160;
+const BALL_SAMPLES = 4, BALL_NEAR = 4, FADE_START = 22, NEAR_LAYER_END = 160;
 export interface Balls { data: Float32Array; radius: Float32Array; start: Int32Array; count: Int32Array; at: Float32Array }
 function ballData(puffs: readonly Puff[], meta: PuffMeta): Balls {
   const n = puffs.length, R = new Float32Array(n);
@@ -359,6 +359,11 @@ function ballData(puffs: readonly Puff[], meta: PuffMeta): Balls {
       data[o + 8 + j] = meta.form[c * 6 + j];
       data[o + 12 + j] = meta.form[c * 6 + 3 + j];
     }
+    // This part of rim displacement depends only on the bank and puff.
+    // Pack it beside the radii so the depth pass skips both form texels.
+    const deck = SEA_BASE + SEA_RELIEF;
+    data[o + 7] = THREE.MathUtils.smoothstep(data[o + 9], deck, deck + 100)
+      * (1 - THREE.MathUtils.smoothstep(r / Math.max(data[o + 12], data[o + 14]), 0.65, 1));
     radius[k] = r;
   });
   close();
@@ -418,12 +423,48 @@ function ballGeometry(level: number, threshold: number) {
 const BALL_LODS = [{ cap: 220000, px: 2.5 }, { cap: 110000, px: 8 }, { cap: 30000, px: 25 }, { cap: 6000, px: 85 }, { cap: 1024, px: 310 }];
 const TOP_LOD = BALL_LODS.length - 1;
 
+// Conservative bounds for the silhouette, pencil and wet brush. Each
+// tile includes every source pixel. The second pass includes all eight
+// neighbours, giving even a pixel on the tile boundary a full tile of margin.
+const EDGE_TILE = 8;
+function edgeBounds(source: THREE.Texture, expand: boolean) {
+  const start = expand ? -1 : 0, end = expand ? 2 : EDGE_TILE;
+  const target = new THREE.WebGLRenderTarget(1, 1, {
+    type: THREE.HalfFloatType, depthBuffer: false,
+    minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
+  });
+  const material = new THREE.RawShaderMaterial({
+    glslVersion: THREE.GLSL3, depthTest: false, depthWrite: false,
+    uniforms: { source: { value: source } },
+    vertexShader: QUAD_VERT,
+    fragmentShader: /* glsl */ `
+      precision highp float;
+      uniform highp sampler2D source;
+      out vec4 bounds;
+      void main() {
+        ivec2 last = textureSize(source, 0) - 1;
+        ivec2 base = ivec2(gl_FragCoord.xy) * ${expand ? 1 : EDGE_TILE};
+        // Minima of (alpha, -alpha, distance, -distance).
+        bounds = vec4(1., 0., 65504., 0.);
+        for (int y = ${start}; y < ${end}; ++y)
+          for (int x = ${start}; x < ${end}; ++x) {
+            vec4 tap = texelFetch(source, clamp(base + ivec2(x, y), ivec2(0), last), 0);
+            bounds = min(bounds, ${expand ? 'tap' : 'vec4(tap.a, -tap.a, tap.x, -tap.x)'});
+          }
+      }`,
+  });
+  return { target, material };
+}
+
 /** The clouds themselves, painted and laid over the finished picture with the haze. */
 export class CloudsEffect extends Effect {
   readonly haze = new DistanceHaze();
   private readonly skyline: Skyline | null;
   /** The balls' picture as the composite reads it (colour with how much cloud, and the distances). */
   private readonly out = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, count: 3, depthBuffer: false });
+  private readonly edgeTiles = edgeBounds(this.out.textures[1], false);
+  private readonly edgeLimits = edgeBounds(this.edgeTiles.target.texture, true);
+  private readonly edgePasses = [this.edgeTiles, this.edgeLimits];
   /** The uniforms the balls share with the field (and so with the clouds' shadows on the world). */
   private readonly shared: Record<string, THREE.IUniform>;
   /** The size and lighting of the clouds' picture. */
@@ -559,6 +600,7 @@ export class CloudsEffect extends Effect {
         softEdge: new THREE.Uniform(0), olWidth: new THREE.Uniform(0), olByDist: new THREE.Uniform(0.7), olDark: new THREE.Uniform(0.35), olGrain: new THREE.Uniform(0.5), olRatio: new THREE.Uniform(1), tOlBrush: new THREE.Uniform(null),
       })),
     });
+    this.uniforms.set('tEdgeBounds', new THREE.Uniform(this.edgeLimits.target.texture));
     this.skyline = field.sea ? new Skyline(this.u('sunWorld'), field.uniforms.tDetail) : null;
     this.uniforms.set('tSkyline', new THREE.Uniform(this.skyline?.target.texture ?? null));
     this.uniforms.set('skylineTone', new THREE.Uniform(new THREE.Color()));
@@ -818,7 +860,10 @@ export class CloudsEffect extends Effect {
     const strokePx = brush > 0 ? BALL_LODS.map(() => 0) : null;
     const lods = this.ballLods, counts = this.ballCounts.fill(0), data = B.data, radius = B.radius;
     const minRadius = 30 * BALL_LODS[0].px / focal;
-    const maxDistance = 1 + focal / BALL_LODS[0].px;
+    // BALL_VERT collapses the mesh at this centre distance. Keep the old
+    // front-of-sphere bound for bristles, which have their own size test.
+    const maxDistance = focal / BALL_LODS[0].px + (brush > 0 ? 1 : 0);
+    let changed = 0;
     let nearPuffs = false;
     for (let k = 0; k < m; k++) {
       const c = seen[k] % 32768, o = c * 4;
@@ -851,7 +896,11 @@ export class CloudsEffect extends Effect {
         if (counts[l] >= BALL_LODS[l].cap) continue;
         // Keep a conservative upper bound even when a full LOD spills into another.
         if (strokePx) strokePx[l] = Math.max(strokePx[l], r * focal / Math.max(dist, 1));
-        lods[l].ids.array[counts[l]++] = j;
+        const ids = lods[l].ids.array, slot = counts[l]++;
+        if (ids[slot] !== j) {
+          ids[slot] = j;
+          changed |= 1 << l;
+        }
       }
     }
     this.u('nearPuffs').value = nearPuffs;
@@ -863,8 +912,9 @@ export class CloudsEffect extends Effect {
         const strokes = 1 + Math.floor((strokePx[l] + 0.01) * STROKE_SCALE / (brush * STROKE_LENGTH * STROKE_SPACING));
         this.strokeGeos[l].setDrawRange(0, Math.min(strokes, STROKES_A_BALL) * 6);
       }
+      // The view can move without changing a level's visible list.
+      if ((changed & (1 << l)) || counts[l] > L.geo.instanceCount) uploadPrefix(L.ids, counts[l]);
       L.geo.instanceCount = counts[l]; L.mesh.visible = counts[l] > 0;
-      uploadPrefix(L.ids, counts[l]);
     }
   }
 
@@ -1014,6 +1064,12 @@ export class CloudsEffect extends Effect {
     this.quad.material = this.ballFixMat;
     r.setRenderTarget(this.out);
     r.render(this.quadScene, this.quadCam);
+    for (const pass of this.edgePasses) {
+      pass.target.setSize(Math.ceil(cw / EDGE_TILE), Math.ceil(ch / EDGE_TILE));
+      this.quad.material = pass.material;
+      r.setRenderTarget(pass.target);
+      r.render(this.quadScene, this.quadCam);
+    }
     if (painting) this.paintStrokes(r, cam, cw, ch, clearAlpha, brush);
     r.setRenderTarget(target);
     r.autoClear = autoClear;
@@ -1082,7 +1138,9 @@ export class CloudsEffect extends Effect {
       const focal = uniforms.focal.value as number;
       const pixelsPerRadian = focal + size.lengthSq() / (4 * focal);
       const turn = this.orientation.angleTo(this.paintedOrientation);
-      const travel = position.distanceTo(this.paintedPosition) / BALL_NEAR;
+      // Puffs are transparent up to the start of the fly-through fade.
+      // The projection's near plane is much closer than any paint.
+      const travel = position.distanceTo(this.paintedPosition) / FADE_START;
       const zoom = 0.5 * (size.x * Math.abs(projection[0] / this.paintedScale.x - 1)
                         + size.y * Math.abs(projection[5] / this.paintedScale.y - 1));
       if ((turn + travel) * pixelsPerRadian + zoom < 1 / 32) return true;
@@ -1096,6 +1154,10 @@ export class CloudsEffect extends Effect {
   }
 
   override dispose() {
+    for (const pass of this.edgePasses) {
+      pass.target.dispose();
+      pass.material.dispose();
+    }
     this.noise.dispose();
     super.dispose();
   }
@@ -1111,13 +1173,15 @@ const BALL_INPUTS = /* glsl */ `
   uniform highp sampler2D tBalls;
   in highp uint iBall;
   vec3 iAt, iRad, iFormC, iFormE;
-  float iSeed;
+  float iSeed, iSuspended;
   void readBall() {
     ivec2 p = ivec2((iBall % ${BALLS_PER_ROW}u) * 4u, iBall / ${BALLS_PER_ROW}u);
     vec4 centre = texelFetch(tBalls, p, 0);
     iAt = centre.xyz;
     iSeed = centre.w;
-    iRad = texelFetchOffset(tBalls, p, 0, ivec2(1, 0)).xyz;
+    vec4 radii = texelFetchOffset(tBalls, p, 0, ivec2(1, 0));
+    iRad = radii.xyz;
+    iSuspended = radii.w;
     iFormC = texelFetchOffset(tBalls, p, 0, ivec2(2, 0)).xyz;
     iFormE = texelFetchOffset(tBalls, p, 0, ivec2(3, 0)).xyz;
   }`;
@@ -1142,10 +1206,10 @@ const BALL_VERT = /* glsl */ `
   invariant gl_Position;
   invariant vWorld;
   invariant vFacing;
-  out vec3 vFormC;
-  out vec3 vFormE;
+  flat out vec3 vFormC;
+  flat out vec3 vFormE;
   flat out float vSuspended;
-  out float vR;
+  flat out float vR;
   in vec4 edgeA;
   in vec4 edgeB;
   ${READ_NOISE_GLSL}
@@ -1162,12 +1226,11 @@ const BALL_VERT = /* glsl */ `
     readBall();
     float r = max(iRad.x, max(iRad.y, iRad.z));
     float dist = length(iAt - camPos), px = r * focal / max(dist, 1.0);
-    vec3 scale = smoothstep(2.5, 6.0, px) * vec3(1.08, 0.34 * smoothstep(3.0, 8.0, px), 0.19 * smoothstep(8.0, 22.0, px));
+    vec3 scale = smoothstep(${BALL_LODS[0].px.toFixed(1)}, 6.0, px) * vec3(1.08, 0.34 * smoothstep(3.0, 8.0, px), 0.19 * smoothstep(8.0, 22.0, px));
     // Give the smaller lobes above the deck a ragged rim only once
     // their mesh can resolve it. The large core stays continuous.
-    vSuspended = smoothstep(${(SEA_BASE + SEA_RELIEF).toFixed(1)}, ${(SEA_BASE + SEA_RELIEF + 100).toFixed(1)}, iFormC.y)
-               * (1.0 - smoothstep(0.65, 1.0, r / max(iFormE.x, iFormE.z)));
     float lodPx = r * focal / max(dist - r, 30.0);
+    vSuspended = iSuspended;
     scale.yz *= 1.0 + 0.45 * vSuspended * smoothstep(85.0, 140.0, lodPx);
     surface(gl_VertexID, position, r, scale, vWorld, vNs, vFacing);
     if (edgeA.w > 0.0 && lodPx < 1.65 * edgeA.w) {
@@ -1258,10 +1321,10 @@ const BALL_FRAG = /* glsl */ `
   in vec3 vWorld;
   in vec3 vNs;
   in float vFacing;
-  in vec3 vFormC;
-  in vec3 vFormE;
+  flat in vec3 vFormC;
+  flat in vec3 vFormE;
   flat in float vSuspended;
-  in float vR;
+  flat in float vR;
   uniform sampler3D tDetail, tPuff, tWash;
   uniform vec3 puffMin, puffMax;
   uniform vec3 camPos, sunDir;
@@ -1439,7 +1502,7 @@ const BALL_FRAG = /* glsl */ `
   float puffCoverage(float rim, float metres) {
     const float samples = ${BALL_SAMPLES}.0;
     float a = smoothstep(0.02, 0.30 + 0.45 * edgeSoft, rim);
-    float fade = smoothstep(22.0, ${CLOUD_FADE_END.toFixed(1)}, metres);
+    float fade = smoothstep(${FADE_START}.0, ${CLOUD_FADE_END.toFixed(1)}, metres);
     float threshold = 0.5;
     if (metres < ${NEAR_LAYER_END}.0) {
       const mat3 order = mat3(0, 7, 3, 6, 5, 2, 4, 1, 8);
@@ -2034,7 +2097,7 @@ const OCCLUDER_FRAG = /* glsl */ `
 /** Light the haze at the depth of each contributor before resolving silhouettes. */
 const COMPOSITE_GLSL = /* glsl */ `
   uniform highp sampler2D tClouds;
-  uniform highp sampler2D tSkyline;
+  uniform highp sampler2D tSkyline, tEdgeBounds;
   uniform vec3 skylineTone;
   uniform float distantSunlight;
   ${BUILDING_SUN_GLSL}
@@ -2324,6 +2387,8 @@ const COMPOSITE_GLSL = /* glsl */ `
     if (!seaOn || ray.y >= 0.0 || altitude <= 0.0) return vec4(0.0);
     float down = max(-ray.y, 0.001);
     float dist = altitude / down;
+    // There is no deck contribution past the end of the horizon fade.
+    if (dist >= 22000.0) return vec4(0.0);
     vec2 p = eye.xz + ray.xz * dist;
     vec2 uv = p / seaSize + 0.5;
     // Keep the first tile aligned with the puffs, then bend the long ridges
@@ -2382,6 +2447,7 @@ const COMPOSITE_GLSL = /* glsl */ `
     if (data.a <= 0.001) return vec4(0.0);
     vec3 surface = data.rgb / data.a;
     d = surface.x;
+    if (d >= ${SKYLINE_END}.0) return vec4(0.0);
     float light = surface.y, bank = surface.z;
     vec3 p = ccViewInv[3].xyz + ray * d;
     float base = seaBase + relief * textureLod(tSea, p.xz / seaSize + 0.5, 3.0).r;
@@ -2488,10 +2554,23 @@ const COMPOSITE_GLSL = /* glsl */ `
     vec4 cc = texture(tClouds, uv), dc = texture(tCloudDist, uv);
     vec4 cl = cc, data = dc;
     float wash = min(1.0, edgeWash.x * textureStrength);
-    if (softEdge > 0.0) softenCloud(uv, cl, data);
+    // The outer taps decide whether a filter can contribute. Wider
+    // brushes always take the full path. Reserve one texel for filtering.
+    vec4 bounds = texelFetch(tEdgeBounds, ivec2(uv * cloudSize) / ${EDGE_TILE}, 0);
+    float spread = -bounds.w - bounds.z;
+    bool sky = bounds.y == 0.0;
+    bool solid = bounds.x == 1.0;
+    float ratio = olRatio * max(cloudSize.x * texelSize.x, cloudSize.y * texelSize.y);
+    const float margin = ${EDGE_TILE - 1}.0;
+    bool silhouette = !(sky || solid) || softEdge * ratio > margin;
+    if (softEdge > 0.0 && silhouette) softenCloud(uv, cl, data);
     vec3 overlap = vec3(0.0);
-    if (wash > 0.0) paintFringe(uv, wash, cl, data, overlap);
-    if (olWidth > 0.0) outlineCloud(uv, ray, cc, dc, wash, cl, data);
+    // Flat coverage can still have a nearer bank crossing it. Use the
+    // smaller of the depth steps in fringeCoverage and outlineCloud.
+    bool fold = silhouette || (solid && spread > 0.075 * min(bounds.z, 520.0));
+    if (wash > 0.0 && (fold || edgeWash.y * ratio > margin)) paintFringe(uv, wash, cl, data, overlap);
+    // The largest pencil is 2.5 times its width with another 20% of wobble.
+    if (olWidth > 0.0 && (fold || 3.0 * olWidth * ratio > margin)) outlineCloud(uv, ray, cc, dc, wash, cl, data);
     vec4 layers = contactLayers(uv, dc);
     if (layers.z == 0.0) layers.xy = vec2(cloudFront(data));
     float coverage = inputColor.a;
