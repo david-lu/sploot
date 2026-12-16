@@ -21,6 +21,12 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #9cc8ea; fon
   margin: 0; font: 400 min(18vw, 15vh, 144px)/1 Georgia, 'Times New Roman', serif;
   letter-spacing: .2em; padding-left: .2em; color: #aa7929;
 }
+@supports (background-clip: text) {
+  #loading-title {
+    background: linear-gradient(#bc8b36 15%, #96651e 85%);
+    background-clip: text; color: transparent;
+  }
+}
 .loading-info { width: min(47vw, 40vh, 290px); }
 .loading-track { height: 2px; background: #ede3d1; color: #aa7929; }
 .loading-track div { position: relative; width: var(--progress, 0%); height: 100%; background: currentColor; }

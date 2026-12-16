@@ -10,6 +10,7 @@ import { floorBelow, hitBlock, type Vec3, type World } from './world';
 export const RIDER_Z = 0.39, RIDER_DROP = 0.20;
 const REACH = 4.2, BACK = 0.12;
 const CATCH_WIDTH = 1.68, CATCH_LENGTH = 2.36; // half axes, in metres
+const GRAB_WIDTH = 1.46, GRAB_LENGTH = 2.24; // body plus a jumping rider's reach
 export const SWIM_SPEED = 32, FAST_SWIM = 68;
 const KEEP_NEAR = 60;
 const ACCEL = 12, FAST_ACCEL = 17;
@@ -184,15 +185,16 @@ export class Walrus {
     if (x * f.vel[0] + z * f.vel[2] >= 0) return null;
     const dx = f.pos[0] - this.seat[0] - x, dz = f.pos[2] - this.seat[2] - z;
     const s = Math.sin(this.yaw), c = Math.cos(this.yaw);
-    const side = (x * c - z * s) / 1.46, along = (x * s + z * c + 0.2) / 2.24;
-    const across = (dx * c - dz * s) / 1.46, forward = (dx * s + dz * c) / 2.24;
+    const side = (x * c - z * s) / GRAB_WIDTH, along = (x * s + z * c + 0.2) / GRAB_LENGTH;
+    const across = (dx * c - dz * s) / GRAB_WIDTH, forward = (dx * s + dz * c) / GRAB_LENGTH;
+    // Intersect the time inside the oval with the time within reach vertically.
     const a = across * across + forward * forward, b = side * across + along * forward;
-    const d = side * side + along * along - 1;
-    if (b >= 0 || b * b < a * d) return null;
-    const enter = d <= 0 ? 0 : d / (Math.sqrt(b * b - a * d) - b);
-    const t = Math.max(enter, y < low ? (low - y) / dy : y > high ? (high - y) / dy : 0);
-    if (t > 1 || y + dy * t < low || y + dy * t > high
-      || (side + across * t) ** 2 + (along + forward * t) ** 2 > 1.000001) return null;
+    const discriminant = b * b - a * (side * side + along * along - 1);
+    if (b >= 0 || discriminant < 0) return null;
+    const root = Math.sqrt(discriminant);
+    const t = Math.max((-b - root) / a, y < low ? (low - y) / dy : y > high ? (high - y) / dy : 0);
+    const exit = Math.min((-b + root) / a, y + dy < low ? (low - y) / dy : y + dy > high ? (high - y) / dy : 1);
+    if (t > exit) return null;
     const at: Vec3 = [this.seat[0] + x + dx * t, this.seat[1] + y + dy * t, this.seat[2] + z + dz * t];
     if (!clearFlight(f.world, f.prevPos, at) || !clearFlight(f.world, at, this.seat)) return null;
     if (y + dy * t <= -1.86 && !this.underSide(f, at)) return null;
@@ -495,6 +497,13 @@ export class Walrus {
     const lift = e.adjust[1] < 0 && this.catching ? 1 - smooth(t / 0.16) : blend;
     let x = (path[0] / 100 + blend * e.adjust[0]) * e.side, z = path[2] / 100 + blend * e.adjust[2];
     let y = path[1] / 100 + lift * e.adjust[1];
+    if (e.kind === 'front' && e.start) {
+      // A head-on jump joins the shoulder climb from in front of the
+      // tusks. Swing outside the nearer tusk before moving down the neck.
+      const arc = smooth(-e.adjust[0]) * Math.sin(Math.PI * blend);
+      x += e.side * 0.34 * arc;
+      z += 0.56 * arc;
+    }
     e.turn = e.side * move.turn(t) + blend * e.yawOffset;
     f.yaw += e.turn;
     if (rear) {
