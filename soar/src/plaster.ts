@@ -12,6 +12,7 @@ export class BuildingPaint {
   readonly gardens = new THREE.Uniform(CLEAR.gardens);
   readonly washWidth = new THREE.Uniform(CLEAR.washWidth);
   readonly washStrength = new THREE.Uniform(CLEAR.washStrength);
+  readonly rain = new THREE.Uniform(new THREE.Vector2()); // rainfall and simulation time
 }
 
 // Small paired strokes of moss. Place them in loose sprays, leaving the
@@ -149,6 +150,7 @@ export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, p
     #define CITY_CONCRETE
     uniform highp sampler3D washField;
     uniform sampler2D plaster, gardenMap;
+    uniform vec2 rain;
     uniform bool paintConcrete, gardens;
     uniform float brushwork, washStrength;
     // Alpha is the fraction of the filter footprint on solid roof. Recover
@@ -156,6 +158,23 @@ export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, p
     // at the rim while keeping full patches lush over the lip.
     vec2 gardenSample(vec4 texel) {
       return vec2(texel.r * (2.0 - texel.a), texel.g / max(texel.a, 1e-5));
+    }
+    // Pools follow the plaster. Break the reflection with short-lived
+    // rings in world metres, fading them out before they become subpixel.
+    float roofGloss(vec2 p, float range) {
+      float pool = textureLod(plaster, p * vec2(0.075, 0.12), log2(max(1.0, range * 0.24))).r;
+      float gloss = 0.7 + 3.6 * smoothstep(0.44, 0.55, pool);
+      if (rain.x > 0.0 && range < 16.0) {
+        vec2 cell = p * 1.7;
+        vec3 seed = fract(floor(cell).xyx * vec3(0.1031, 0.11369, 0.13787));
+        seed += dot(seed, seed.yzx + 19.19);
+        vec3 rnd = fract((seed.xxy + seed.yzz) * seed.zyx);
+        float age = fract(rain.y * (0.86 + 0.54 * rnd.x) + rnd.z) * 2.4;
+        float radius = length(fract(cell) - 0.28 - 0.44 * rnd.xy);
+        float ring = 1.0 - smoothstep(0.006, 0.035, abs(radius - 0.24 * age));
+        gloss += 6.0 * rain.x * ring * max(0.0, 1.0 - age) * (1.0 - smoothstep(7.0, 16.0, range));
+      }
+      return mix(gloss, 1.0, smoothstep(20.0, 55.0, range));
     }
     ${FOLIAGE_GLSL}
   ` + shader.fragmentShader

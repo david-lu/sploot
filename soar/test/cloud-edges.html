@@ -918,6 +918,22 @@
     && Math.abs(mistLift(-40)) < 1 && mistLift(400, 40) > 5 && mistLift(150, 150, { cloudHazeFalloff: 1 }) < midLift
     && gl.getError() === gl.NO_ERROR;
   output.textContent += `cloud-top haze  ${mistOK ? 'PASS' : 'FAIL'}  base +${bottomLift.toFixed(1)}, middle +${midLift.toFixed(1)}, above +${highLift.toFixed(1)}\n`;
+  // The upper layer starts at a fixed altitude, independent of the bank.
+  // Compare a horizontal view with crossings in both directions.
+  function upperLift(eye, target = eye, start = 500) {
+    camera.position.set(-2000, eye, 500);
+    wall.position.set(-2000, target, 0);
+    camera.lookAt(wall.position);
+    picture.clouds.haze.setUpperAtmosphere(0.85, start);
+    const hazy = brightnessAt(bankFrame(), 72);
+    picture.clouds.haze.setUpperAtmosphere(0, start);
+    return hazy - brightnessAt(bankFrame(), 72);
+  }
+  const low = upperLift(400), rising = upperLift(900), high = upperLift(1400);
+  const upperOK = Math.abs(low) < 1 && rising > 5 && high > rising + 5
+    && Math.abs(upperLift(1400, 1400, 1600)) < 1 && upperLift(400, 1400) > 5 && upperLift(1400, 400) > 5
+    && gl.getError() === gl.NO_ERROR;
+  output.textContent += `upper atmosphere  ${upperOK ? 'PASS' : 'FAIL'}  below, inside, above rise ${[low, rising, high].map(Math.round)}\n`;
   // Keep the camera fixed. Moving just the player should swap the near and far strengths.
   const farOnly = { cloudHazeNear: 550, cloudHazeFar: 950, cloudHazeNearStrength: 0, cloudHazeFarStrength: 0.5 };
   const nearOnly = { ...farOnly, cloudHazeNearStrength: 0.5, cloudHazeFarStrength: 0 };

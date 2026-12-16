@@ -51,10 +51,10 @@ export const CLOUD_DISTANCE_GLSL = /* glsl */ `
     float dissolved = horizon.a * (1.0 - smoothstep(0.0, 0.12, contrast));
     return mix(limited, horizon.rgb, dissolved);
   }
-  vec3 cloudInAir(vec3 colour, vec3 ray, float metres, vec3 sky, vec4 horizon, float shade) {
+  vec3 cloudInAir(vec3 colour, vec3 ray, float metres, HazeView v, vec4 horizon, float shade) {
     float contrast = cloudContrastAt(metres);
-    vec3 paint = mix(sky, colour, contrast);
-    paint = litHaze(paint, ray, metres, sky, shade * contrast, false, 0.0);
+    vec3 paint = mix(v.sky, colour, contrast);
+    paint = litHaze(paint, ray, metres, v, shade * contrast, false, 0.0);
     return cloudAtHorizon(paint, horizon, metres, contrast);
   }
 `;

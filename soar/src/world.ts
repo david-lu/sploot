@@ -13,6 +13,8 @@ export interface Box { min: Vec3; max: Vec3 }
 export interface Block extends Box { kind: 'rock' | 'tower' | 'platform' }
 /** One cloud's main footprint and height. Its outer folds can reach beyond the box. */
 export interface Cloud extends Box {
+  /** Reproduce this silhouette independently of neighbouring clouds. */
+  seed?: number;
   shape?: 'heap' | 'streak' | 'sea' | 'bed' | 'ball';
 }
 
@@ -22,6 +24,8 @@ export type UpdraftKind = 'thermal' | 'twister' | 'column' | 'pulse' | 'ribbon' 
 export interface Updraft {
   kind: UpdraftKind;
   points: UpdraftPoint[];
+  /** The original radius before narrowing the rideable air. */
+  capRadius?: number;
 }
 
 export interface UpdraftPoint {
@@ -190,9 +194,7 @@ export function makeWorld(seed = 7): World {
   }
 
   const updrafts = specs.map(makeUpdraft);
-  // Keep the broad cloud caps and spacing independent of the narrower rideable air.
-  const caps = updrafts.map((u, i) => ({ pos: u.points[u.points.length - 1].pos, radius: specs[i].radius }));
-  const clouds = cloudsOver(seed, size, caps);
+  const clouds = cloudsOver(seed, size, updrafts);
   return { size, blocks, clouds, updrafts, spawn: { pos: [0, towerH, 0], yaw: 0 }, bottom: BOTTOM };
 }
 
@@ -234,7 +236,7 @@ function makeUpdraft(s: PathSpec): Updraft {
       rotationIntensity: swirl * (1 + (s.kind === 'ribbon' ? 0.45 : 0.15) * wave),
     });
   }
-  return { kind: s.kind, points };
+  return { kind: s.kind, points, capRadius: s.radius };
 }
 
 const smooth = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
@@ -467,7 +469,7 @@ function lineCtrl(p: Vec3[]): Vec3[] {
   return c;
 }
 /** Lay out whole clouds independently of flight and city placement. */
-function cloudsOver(seed: number, size: number, caps: { pos: Vec3; radius: number }[]): Cloud[] {
+export function cloudsOver(seed: number, size: number, updrafts: readonly Updraft[]): Cloud[] {
   const rnd = random(seed * 31 + 5), half = size / 2;
   const range = (a: number, b: number) => a + (b - a) * rnd();
   const clouds: Cloud[] = [];
@@ -477,7 +479,9 @@ function cloudsOver(seed: number, size: number, caps: { pos: Vec3; radius: numbe
 
   // Leave room for the rounded billows below each cap so the current
   // still carries the rider to the cloud's edge.
-  for (const { pos: [x, y, z], radius } of caps) {
+  for (const u of updrafts) {
+    const { pos: [x, y, z], width: rim } = u.points.at(-1)!;
+    const radius = u.capRadius ?? rim;
     const span = radius * range(3.4, 6.7);
     const depth = span * range(0.72, 0.91), width = span * range(0.81, 0.96);
     const height = span * range(0.22, 0.51);

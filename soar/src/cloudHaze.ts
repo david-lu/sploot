@@ -134,8 +134,7 @@ export const CLOUD_HAZE_GLSL = /* glsl */ `
 
   // Optical depth and its first moment along the ray. The latter places
   // the light probe inside the mist even when the camera is well above it.
-  vec2 cloudHazePath(vec3 eye, vec3 ray, float metres) {
-    float side = hazeAway(ray);
+  vec2 cloudHazePath(vec3 eye, vec3 ray, float metres, float side) {
     vec4 layer = mix(cloudHazeLayer, awayHazeLayer, side);
     vec2 distances = mix(cloudHazeRange, awayHazeRange, side);
     if (!seaOn || max(layer.x, layer.y) <= 0.0) return vec2(0.0);

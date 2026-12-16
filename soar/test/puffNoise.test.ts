@@ -30,6 +30,10 @@ describe('cloud vertex noise cache', () => {
     slots.reset();
     expect(offsets.getX(0)).toBe(-1);
     expect(draw(6, 2)).toEqual([6, 2]);
+    // A new map can reuse an ID for a different shape and add more IDs.
+    slots.reset(12);
+    expect(draw(6, 11)).toEqual([6, 11]);
+    expect(draw(11, 6)).toEqual([]);
   });
 
   it('reuses unchanged offsets, including shorter prefixes, and restores them after a reset', () => {

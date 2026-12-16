@@ -46,7 +46,7 @@ export function bindFishLight(shader: THREE.WebGLProgramParametersWithUniforms, 
         vec3 bounce = min(outgoingLight, shadowSky * 0.015);
         float blocked = cloud * smoothstep(0.0, 0.1, soarFacing) * (1.0 - soarCast);
         outgoingLight = paintShadow(outgoingLight, cloud * sunShare, blocked, shadowSky,
-          castPoint - cameraPosition, castPoint.y, up, 0.0, 1.0, 0.0);
+          shadowView(castPoint - cameraPosition), castPoint.y, up, 0.0, 1.0, 0.0);
         outgoingLight += 0.75 * max(bounce - outgoingLight, 0.0);
       }
     #endif

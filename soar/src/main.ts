@@ -31,29 +31,30 @@ import { SkyFish } from './fish';
 import { SkyWhale } from './whale';
 import { WalrusView } from './walrusView';
 import { Effects } from './effects';
+import { makeRain } from './rain';
 import { ThreatRing } from './threat';
 import { Sky } from './sky';
 import { SunGlare } from './glare';
 import { el, Panel } from './panel';
 import { PERSONAL, PITCH_RANGE, validPitchStrength } from './share';
 import { sharePanel } from './sharePanel';
-import { HAZE_BETA, validHazeProfile, type HazeProfile } from './haze';
-import { readAwayGradients, validCloudGradient, type CloudGradient, type GradientSettings } from './cloudGradient';
-import { cloudGradientPanel } from './cloudGradientPanel';
+import { HAZE_BETA, UPPER_RISE, validHazeProfile, type HazeProfile } from './haze';
+import { readAwayGradients, validCloudGradient, type CloudColourKey, type CloudGradient, type GradientSettings } from './cloudGradient';
 import { CLOUD_HAZE_KNOBS, hazePanel } from './hazePanel';
 import { BRUSHWORK } from './brushstroke';
-import { applyLook, CLEAR, copyViewHaze, currentLook, matchingAir, validViewHaze, HOUR_KEYS, type Look, PALETTE_REV, presetViews, setSunHeight, SKIES, skyLook, upgradeLighting } from './looks';
-import type { SkyPalette } from './paintsky';
+import { applyLook, CLEAR, copyViewHaze, currentLook, matchingAir, validViewHaze, type Look, PALETTE_REV, presetViews, setSunHeight, SKIES, skyLook, upgradeLighting } from './looks';
+import { SKY_COLOURS, type SkyPalette } from './paintsky';
 import { SKY_SIDES, validSkyStops, type SkyStop } from './skyGradient';
 import { skyGradientPanel } from './skyGradientPanel';
 import { LOCAL_SHADOW_FADE, LOCAL_SHADOW_OPACITY } from './shadowColour';
+import { cloudGeneratorPanel } from './cloudGeneratorPanel';
 import { CLOUD_LIGHT_KNOBS, cloudLightPanel } from './cloudLightPanel';
 import { BUILDING_LIGHT_KNOBS, buildingLightPanel, LIGHT_KNOBS, lightPanel } from './lightPanel';
 import { WALL_KNOBS, wallPanel } from './wallPanel';
 import { City, NEAR_SHADOW_FILTER, SATURATION as BUILDING_SATURATION } from './city';
 import { CitySolid } from './solid';
 import { EDGE_LAYER, SEE_THROUGH_LAYER, Picture, createRenderer } from './takram';
-import { Sound } from './sound';
+import { AMBIENT_SOUNDS, Sound, validAmbientSound } from './sound';
 import { UPDRAFT_NAMES, makeWorld, type Vec3 } from './world';
 
 const world = makeWorld();
@@ -252,6 +253,10 @@ const glare = new SunGlare(document.getElementById('app')!, world);
 // The picture (takram.ts): takram's atmosphere and volumetric clouds (soar's own clouds, as its weather), the
 // aerial perspective, bloom and AgX, through pmndrs' postprocessing.
 const picture = new Picture(renderer, scene, camera, skySun, import.meta.env.BASE_URL, world.clouds);
+const mapClouds = picture.clouds;
+const rain = makeRain(world.blocks, picture.wisps.uniforms, picture.cloudShadows.u('shadowSky'));
+rain.mesh.layers.set(SEE_THROUGH_LAYER);
+scene.add(rain.mesh);
 
 const view = new WorldView(world);
 view.drawWispsAfterClouds(SEE_THROUGH_LAYER, {
@@ -782,6 +787,7 @@ const options = (() => {
     const stored = localStorage.getItem('soar.options');
     if (stored === null) return Object.assign(o, presetViews(DEFAULT_LOOK));
     const saved = JSON.parse(stored) as Record<string, unknown>;
+    if (!validAmbientSound(saved.ambientSound)) delete saved.ambientSound;
     for (const key of ['diveStrength', 'flareStrength']) if (!validPitchStrength(saved[key])) delete saved[key];
     // (Kept from before the renderer was takram's: only the settings that aren't the look carry over.)
     if (saved.air !== 12) {
@@ -816,8 +822,8 @@ const options = (() => {
   return o;
 })();
 const flightLook = new FlightLook(options.steerWithCamera);
-/** What each of a look's settings is called in the panel (to show a picked one's values in their knobs). */
-const SKY_KNOBS: Record<Exclude<keyof Look, 'hazeProfile'>, string> = {
+/** Curves and cloud colours refresh through their editors instead of individual controls. */
+const SKY_KNOBS: Record<Exclude<keyof Look, 'hazeProfile' | CloudColourKey>, string> = {
   ...LIGHT_KNOBS,
   ...BUILDING_LIGHT_KNOBS,
   ...CLOUD_LIGHT_KNOBS,
@@ -837,6 +843,8 @@ const SKY_KNOBS: Record<Exclude<keyof Look, 'hazeProfile'>, string> = {
   edgeWobble: 'Wobble', edgeSketch: 'Sketchiness', edgeReach: 'Edge distance',
   gradeContrast: 'Contrast', gradeSat: 'Colour', gradeBright: 'Brightness',
   gradeTint: 'Tint', gradeTintAmount: 'Tint amount',
+  rain: 'Rainfall', wetness: 'Surface wetness', specularity: 'Specularity',
+  upperAtmosphere: 'Upper atmosphere', upperAltitude: 'Start altitude',
   skySingle: 'Single colour', skyMid: 'Base middle sky', skyZenith: 'Base overhead', skyHorizon: 'Base horizon',
   directionalSky: 'Sun–shade contrast', directionalHaze: 'Directional haze',
   sunSpread: 'Sunward spread', horizonScale: 'Horizon band height',
@@ -906,6 +914,7 @@ function applyOptions() {
   picture.skyLightScale = options.skyFill;
   syncLightPanel();
   picture.setLightAndShade(options);
+  rain.setAmount(options.rain);
   picture.setLightColours(options);
   picture.lightSoftness = options.lightSoftness;
   sun.shadow.intensity = sunNear.shadow.intensity = options.shadows ? options.shadowStrength : 0;
@@ -949,6 +958,7 @@ function applyOptions() {
   picture.clouds.setLook({ density: options.cloudDensity });
   picture.clouds.setHaze(HAZE_BETA * options.haze, options.draw);
   picture.clouds.haze.setHeight(options, options.awayHaze);
+  picture.clouds.haze.setUpperAtmosphere(options.upperAtmosphere, options.upperAltitude);
   picture.setHazeProfile(options.hazeProfile, matchingAir(options, options.awayHaze) ? undefined : options.awayHaze);
   picture.setCloudHaze(options, options.awayHaze);
   picture.clouds.shadowLight = sun;
@@ -971,7 +981,7 @@ function applyOptions() {
   picture.clouds.setBillows(options.cloudBillows);
   picture.clouds.dryLight = options.cloudDryLight;
   cloudSpecularSlider.disabled = !options.cloudSpecularOn || options.sunHeight <= 0;
-  picture.clouds.specular = options.cloudSpecularOn ? options.cloudSpecular : 0;
+  picture.clouds.specular = options.cloudSpecularOn ? options.cloudSpecular * options.specularity : 0;
   picture.clouds.setShadowHaze(options.hazeShadows, options.awayHaze.hazeShadows, options.awayHaze.directionalHaze);
   picture.clouds.sharp = options.cloudSharp;
   picture.clouds.paint(
@@ -1013,7 +1023,7 @@ let mouseLook: HTMLInputElement;
 
   // (First of all, as sploot's panel has its presets: a whole look to pick.)
   const preset = panel.tabs();
-  panel.choice(preset, { label: 'Look', tip: 'Set the full picture, including sky colours, pencil lines, cloud brushwork, lighting and updrafts. Camera, readouts and sound stay as you set them.', value: skyNow(), choices: Object.keys(SKIES), set: (name) => {
+  panel.choice(preset, { label: 'Look', tip: 'Set the full picture, including weather, sky colours, pencil lines, cloud brushwork, lighting and updrafts. Camera, readouts and sound stay as you set them.', value: skyNow(), choices: Object.keys(SKIES), set: (name) => {
     applyLook(options, name);
     refreshLook();
   } });
@@ -1032,6 +1042,33 @@ let mouseLook: HTMLInputElement;
     set: v => { options.distantWisps = v; applyOptions(); },
   });
   panel.toggle(display, { label: SKY_KNOBS.arrows, tip: 'Show the full width of each updraft. Blue marks the edge, cyan 14 m/s, yellow 40 m/s and red 100 m/s or more. Moving bands show the flow direction.', value: options.arrows, set: (v) => { options.arrows = v; applyOptions(); } });
+
+  const weather = panel.section('Weather', false);
+  panel.percentSlider(weather, {
+    label: SKY_KNOBS.rain, value: options.rain,
+    tip: 'Change how much rain falls around you. Set it to zero to stop the rain and keep the wet surfaces.',
+    set: v => { options.rain = v; applyOptions(); },
+  });
+  panel.percentSlider(weather, {
+    label: SKY_KNOBS.wetness, value: options.wetness,
+    tip: 'Add a reflective film to buildings, foliage and characters, with pools on exposed roofs.',
+    set: v => { options.wetness = v; applyOptions(); },
+  });
+  panel.slider(weather, {
+    label: SKY_KNOBS.specularity, value: options.specularity, min: 0, max: 200, step: 1, scale: 100, suffix: '%',
+    tip: 'Scale highlights on buildings, wet surfaces and sunlit clouds. At 100% each material uses its own setting.',
+    set: v => { options.specularity = v; applyOptions(); },
+  });
+  panel.percentSlider(weather, {
+    label: SKY_KNOBS.upperAtmosphere, value: options.upperAtmosphere,
+    tip: 'Build haze overhead and around high towers. Set to zero to clear this layer without changing cloud-top mist.',
+    set: v => { options.upperAtmosphere = v; applyOptions(); },
+  });
+  panel.slider(weather, {
+    label: SKY_KNOBS.upperAltitude, value: options.upperAltitude, min: 0, max: 4000, step: 10, suffix: ' m',
+    tip: `Altitude where the upper atmosphere starts. It thickens gradually over the next ${UPPER_RISE} m.`,
+    set: v => { options.upperAltitude = v; applyOptions(); },
+  });
 
   const flight = panel.section('Flight', false);
   const pitchLabels = { diveStrength: 'Dive strength', flareStrength: 'Flare strength' };
@@ -1068,6 +1105,7 @@ let mouseLook: HTMLInputElement;
   overlay(debug, 'where', 'Position readout', 'Show player and camera coordinates.');
   panel.button(debug, { label: 'Copy position', tip: 'Copy player and camera state as JSON for soar.goTo().', click: () => void copyWhere() });
 
+  cloudGeneratorPanel(panel, world, mapClouds);
   const picture = panel.section('Picture');
   panel.number(picture, { label: SKY_KNOBS.draw, tip: 'How far you can see (m): past it everything is lost in the haze, and isn\'t drawn. Lower is quicker.', value: options.draw, min: 1500, max: 16000, step: 250, reset: 7000, format: (v) => `${Math.round(v)} m`, set: (v) => { options.draw = v; showHaze(); applyOptions(); } });
   panel.toggle(picture, { label: SKY_KNOBS.paintedWalls, tip: 'Paint each building with broad washes of colour and bring out the worn plaster up close.', value: options.paintedWalls, set: (v) => { options.paintedWalls = v; applyOptions(); } });
@@ -1228,8 +1266,7 @@ let mouseLook: HTMLInputElement;
   panel.number(disc, { label: SKY_KNOBS.glareGhosts, tip: 'How strong the faint rings strung across the picture from the sun are', value: options.glareGhosts, min: 0, max: 4, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.glareGhosts = v; applyOptions(); } });
   syncLightPanel = lightPanel(panel, options, applyOptions);
   const showHaze = hazePanel(panel, options, applyOptions);
-  cloudLightPanel(panel, options, applyOptions);
-  syncCloudGradient = cloudGradientPanel(panel, options, applyOptions);
+  syncCloudGradient = cloudLightPanel(panel, options, applyOptions);
   buildingLightPanel(panel, options, applyOptions);
   const clouds = panel.section('Clouds');
   panel.slider(clouds, {
@@ -1269,7 +1306,7 @@ let mouseLook: HTMLInputElement;
   }
   panel.toggle(clouds, {
     label: SKY_KNOBS.cloudSpecularOn, value: options.cloudSpecularOn,
-    tip: 'Add a soft sheen that moves over sunlit folds as you fly. It follows Cloud light and fades at sunset.',
+    tip: 'Add a soft sheen that moves over sunlit folds as you fly. It follows the 100% cloud colour and fades at sunset.',
     set: (v) => { options.cloudSpecularOn = v; applyOptions(); },
   });
   cloudSpecularSlider = panel.percentSlider(clouds, {
@@ -1313,7 +1350,7 @@ let mouseLook: HTMLInputElement;
   const deg = (v: number) => `${Math.round(v)}°`;
   panel.number(light, { label: SKY_KNOBS.sunHeight, tip: 'Low sun reaches beneath clouds. High banks catch the last light after sunset. Building and character shadows lengthen down to 16°.', value: options.sunHeight, min: -8, max: 90, step: 1, reset: CLEAR.sunHeight, format: deg, set: (v) => {
     setSunHeight(options, v);
-    for (const k of HOUR_KEYS) panel.show(SKY_KNOBS[k], options[k]);
+    for (const k of SKY_COLOURS) panel.show(SKY_KNOBS[k], options[k]);
     applyOptions();
   } });
   panel.number(light, { label: SKY_KNOBS.sunTurn, tip: 'Which way the sun is, round the horizon (degrees)', value: options.sunTurn, min: 0, max: 360, step: 1, reset: CLEAR.sunTurn, format: deg, set: (v) => { options.sunTurn = v; applyOptions(); } });
@@ -1348,14 +1385,19 @@ let mouseLook: HTMLInputElement;
     value: options.lightSoftness, reset: CLEAR.lightSoftness, set: (v) => { options.lightSoftness = v; applyOptions(); } });
   panel.number(light, { label: SKY_KNOBS.shadowReach, tip: 'How far from the camera shadows are drawn (m). Further reaches more, with softer, blockier edges.', value: options.shadowReach, min: 300, max: 4000, step: 100, reset: 1000, format: (v) => `${Math.round(v)} m`, set: (v) => { options.shadowReach = v; applyOptions(); } });
   const audio = panel.section('Sound');
-  panel.toggle(audio, { label: 'Sound', tip: 'Press M to toggle wind and sound effects.', value: options.sound, set: (v) => { options.sound = v; applyOptions(); } });
+  panel.toggle(audio, { label: 'Sound', tip: 'Press M to mute or unmute all sound.', value: options.sound, set: (v) => { options.sound = v; applyOptions(); } });
+  panel.choice(audio, {
+    label: 'Ambient sound', value: options.ambientSound, choices: [...AMBIENT_SOUNDS], none: false,
+    tip: 'Auto blends wind and rain with Rainfall. Pick a fixed background or turn it off. Flight sounds and effects stay on.',
+    set: v => { if (validAmbientSound(v)) { options.ambientSound = v; applyOptions(); } },
+  });
   panel.number(audio, { label: 'Volume', tip: 'How loud everything is', value: options.volume, min: 0, max: 1, step: 0.05, reset: 0.8, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.volume = v; applyOptions(); } });
 
   const personalLabels: Record<keyof typeof PERSONAL, string> = {
     ...pitchLabels,
     help: 'Instructions', hud: 'Flight readout', fps: 'Frame rate', anim: 'Animation state', where: 'Position readout',
     steerWithCamera: 'Steer with camera', fov: 'Field of view', shake: 'Screen shake', sick: 'Motion sickness mode',
-    adaptiveSharpness: 'Adaptive sharpness', sound: 'Sound', volume: 'Volume',
+    adaptiveSharpness: 'Adaptive sharpness', sound: 'Sound', ambientSound: 'Ambient sound', volume: 'Volume',
   };
   const refreshSettings = () => {
     for (const key of Object.keys(PERSONAL) as (keyof typeof PERSONAL)[]) panel.show(personalLabels[key], options[key]);
@@ -1917,7 +1959,7 @@ function chainJump() {
 }
 function listen() {
   const v = flyer.vel, speed = Math.hypot(v[0], v[1], v[2]);
-  sound.update({ mode: flyer.mode, speed, altitude: flyer.altitude, brake: flyer.airBrake });
+  sound.update({ mode: flyer.mode, speed, altitude: flyer.altitude, brake: flyer.airBrake }, options.ambientSound, options.rain);
   const mode = flyer.mode;
   if (mode !== heard.mode) {
     // (Knocked out: her body slamming into whatever it was, and the concrete under it.)
@@ -2267,7 +2309,9 @@ function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: numb
   markExecutable(held);
   soldierHealth.update(soldiers.nearby, camera);
   fish.update(clock, camera, rp, flyer.vel);
+  rain.update(clock, camera.position, flyer.vel);
   city.wind.value = clock;
+  city.paint.rain.value.set(options.rain, clock);
   city.setEdgeScreen(renderer.domElement.width, renderer.domElement.height, renderer.getPixelRatio());
   if (city.update(camera.position, options.draw, dt || 1 / 60, options.detail, camera, sun.castShadow ? SHADOW_REACH : 0)) picture.shadowsStale = true;
   picture.edges.enabled = city.hasEdges;

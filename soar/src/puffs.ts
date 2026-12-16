@@ -19,14 +19,18 @@ export interface PuffMeta { cloud: number[]; form: number[] }
  */
 export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], meta?: PuffMeta): Puff[] {
   const out: Puff[] = [];
-  const rnd = random(seed);
-  const drift = random(seed + 1);
+  const rolls = random(seed), turns = random(seed + 1);
   // Give the small curls their own stream so changing their number doesn't
   // change the larger rolls or the shapes of subsequent banks.
-  const curl = random(seed + 2);
-  const curlRange = (a: number, b: number) => a + (b - a) * curl();
-  const range = (a: number, b: number) => a + (b - a) * rnd();
+  const curls = random(seed + 2);
   for (const [ci, b] of clouds.entries()) {
+    // Authored skies keep the original streams. A generated bank can also
+    // be grown in isolation to check how far its outer folds reach.
+    const rnd = b.seed === undefined ? rolls : random(seed + b.seed);
+    const drift = b.seed === undefined ? turns : random(seed + b.seed + 1);
+    const curl = b.seed === undefined ? curls : random(seed + b.seed + 2);
+    const curlRange = (a: number, b: number) => a + (b - a) * curl();
+    const range = (a: number, b: number) => a + (b - a) * rnd();
     const [x, floor, z] = b.min;
     const a = (b.max[0] - x) * 0.5, h = b.max[1] - floor, c = (b.max[2] - z) * 0.5;
     const cx = x + a, cz = z + c, long = Math.max(a, c);

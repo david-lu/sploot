@@ -29,7 +29,41 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
     return 1.0 - shadow / 6.0;
   }
 
-  vec3 hazeLight(vec3 ray, float metres, float centre, float bankShare) {
+  float hazeSide(vec3 ray) {
+    float side = sunSide(ray, vec3(0.0, 1.0, 0.0), sunWorld);
+    float strength = side < 0.0 && awayHazeLight.y >= 0.0 ? awayHazeLight.y : paintDirection.y;
+    return side * strength * paintOn * paintDay;
+  }
+
+  // Clouds, walls and open sky on one ray share the bearing, phase and
+  // palette. Sample the actual illumination and depth at each front.
+  struct HazeView {
+    vec3 sky;
+    vec3 fog;
+    vec3 bank;
+    vec3 upper;
+    float away;
+    float side;
+    float phase;
+    float weight;
+  };
+  HazeView hazeView(vec3 ray, vec3 sky) {
+    float away = hazeAway(ray);
+    float side = hazeSide(ray);
+    float mu = max(0.0, dot(ray, sunWorld));
+    float phase = 0.9 + 0.6 * pow(mu, 6.0) + 0.7 * pow(mu, 32.0);
+    float weight = mix(shadowHaze, awayHazeLight.x, away);
+    // Both mist swatches start at the fog half-tone. Only the upper
+    // layer borrows the overhead sky directly.
+    vec3 fog = cloudStop(2, cloudAway(ray, sunWorld));
+    vec3 mist = mix(fog, cloudHazeTint.rgb / hazeExposure, cloudHazeTint.a);
+    vec3 other = mix(fog, awayHazeTint.rgb / hazeExposure, awayHazeTint.a);
+    vec3 bank = directionalPaint(mix(mist, other, away), side, 1.0);
+    vec3 upper = mix(sky, directionalPaint(fog, side, 1.0), 0.65);
+    return HazeView(sky, fog, bank, upper, away, side, phase, weight);
+  }
+
+  vec3 hazeLight(vec3 ray, float metres, float centre, float bankShare, float phase) {
     float sun = 1.0;
     if (hazeShadowStrength > 0.0 && any(greaterThan(hazeBeam, vec3(0.0)))) {
       vec3 p = ccViewInv[3].xyz + ray * centre;
@@ -41,8 +75,6 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
     // A broad glow toward the sun. A cast shadow removes the beam but
     // skylight continues to illuminate the air. Compress around the metered
     // daylight so the artist's palette still reads at low sun.
-    float mu = max(0.0, dot(ray, sunWorld));
-    float phase = 0.9 + 0.6 * pow(mu, 6.0) + 0.7 * pow(mu, 32.0);
     // Near the bright banks the lower hemisphere supplies diffuse light,
     // even where a tower blocks the direct beam.
     vec3 fill = mix(hazeFill, hazeBelow, 0.5 * bankShare);
@@ -50,54 +82,39 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
     return 0.5 + light / (1.0 + light);
   }
 
-  float hazeSide(vec3 ray) {
-    float side = sunSide(ray, vec3(0.0, 1.0, 0.0), sunWorld);
-    float strength = side < 0.0 && awayHazeLight.y >= 0.0 ? awayHazeLight.y : paintDirection.y;
-    return side * strength * paintOn * paintDay;
-  }
-
-  vec3 bankTint(vec3 ray, float side) {
-    // Start with the same half-tone as the fog inside the bank. The
-    // independent mist swatch can still replace it completely.
-    vec3 fog = cloudStop(2, cloudAway(ray, sunWorld));
-    vec3 mist = mix(fog, cloudHazeTint.rgb / hazeExposure, cloudHazeTint.a);
-    vec3 other = mix(fog, awayHazeTint.rgb / hazeExposure, awayHazeTint.a);
-    mist = mix(mist, other, hazeAway(ray));
-    return directionalPaint(mist, side, 1.0);
-  }
-
-  vec3 litHaze(vec3 colour, vec3 ray, float metres, vec3 skyCol, float shade, bool world, float fade) {
+  vec3 litHaze(vec3 colour, vec3 ray, float metres, HazeView v, float shade, bool world, float fade) {
     // A surface dissolves into the actual sky at the draw limit. Match
     // the open-sky column there, including its complete bank crossing.
     vec3 span = hazeSpan(metres, false);
-    float rate = hazeRate(ray);
+    float rate = hazeRate(v.away);
     float heightScale = hazeHeightScale(ccViewInv[3].y, ray.y * metres, rate);
     float air = hazeDepth(span, metres, hazeBeta, heightScale) * (1.0 - fade);
     vec3 opposite = span;
     float share = 0.0;
-    if (hazeAwayCount >= 0) {
+    if (hazeAwayCount >= 0 && v.away > 0.0 && fade < 1.0) {
       opposite = hazeSpan(metres, true);
-      float w = hazeAway(ray);
+      float w = v.away;
       float otherAir = hazeDepth(opposite, metres, hazeBeta, heightScale) * (1.0 - fade);
       air = mix(air, otherAir, w);
       // Clear air contributes no pigment even if its curve has a tint.
       share = w * otherAir / max(air, 1e-8);
     }
     float end = mix(min(metres, hazeFar), hazeFar, fade);
-    vec2 mist = cloudHazePath(ccViewInv[3].xyz, ray, end);
-    float depth = air + mist.x;
+    vec2 mist = cloudHazePath(ccViewInv[3].xyz, ray, end, v.away);
+    vec2 upper = upperHazePath(ccViewInv[3].y, ray.y, end);
+    float depth = air + mist.x + upper.x;
     if (depth < 1e-6) return colour;
-    float centre = (0.5 * metres * air + mist.y) / depth;
-    vec3 light = hazeLight(ray, max(metres, end), centre, mist.x / depth);
+    float centre = (0.5 * metres * air + mist.y + upper.y) / depth;
+    vec3 light = hazeLight(ray, max(metres, end), centre, mist.x / depth, v.phase);
     // A tower and a cloud on the same sightline see the same sunward
     // glow. Fade only the chroma for older, neutral city haze. Optical
     // depth already controls how much of this reaches the viewer.
-    vec3 skyLight = skyCol * light;
+    vec3 skyLight = v.sky * light;
     vec3 base = world ? mix(vec3(dot(skyLight, hazeLuma)), skyLight, skyHazeMix) : skyLight;
     // The sky sample already carries its directional gradient. Light the
     // two painted contributions separately so even a fully tinted column
     // turns with the sun, without shading untinted air twice.
-    float side = hazeSide(ray);
+    float side = v.side;
     vec3 tint = directionalPaint(hazePigment(span), side, 1.0) * light;
     float density = exp(-max(ccViewInv[3].y + ray.y * metres, 0.0) * rate);
     vec3 airColour = hazeTint(span, base, tint, density);
@@ -105,13 +122,14 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
       vec3 otherTint = directionalPaint(hazePigment(opposite), side, 1.0) * light;
       airColour = mix(airColour, hazeTint(opposite, base, otherTint, density), share);
     }
-    vec3 source = mix(airColour, bankTint(ray, side) * light, mist.x / depth);
+    if (upper.x > 0.0) airColour = mix(airColour, v.upper * light, upper.x / (air + upper.x));
+    vec3 source = mix(airColour, v.bank * light, mist.x / depth);
 
     // Transmission acts on the complete surface, including its specular
     // highlights. Protect lit planes and let shadows recede earlier in
-    // both layers. The city uses value relative to this hour's daylight.
+    // all layers. The city uses value relative to this hour's daylight.
     // The clouds already carry the fraction in shadow before their sheen.
-    float weight = mix(shadowHaze, awayHazeLight.x, hazeAway(ray)) * (1.0 - fade);
+    float weight = v.weight * (1.0 - fade);
     float hold = 0.55 * min(weight, 1.0);
     float through = exp(-depth * (1.0 - hold));
     float value = dot(colour, hazeLuma);
@@ -136,19 +154,24 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
     return mix(source, colour + lift, visible);
   }
 
-  // A single full bank crossing for open sky and every silhouette on this
+  // A single full mist crossing for open sky and every silhouette on this
   // ray. Keep the disc out of the reference that lights the distant city.
-  vec4 skyMist(vec3 sky, vec3 ray) {
-    vec2 mist = cloudHazePath(ccViewInv[3].xyz, ray, hazeFar);
-    if (mist.x < 1e-6) return vec4(0.0);
-    float centre = mist.y / mist.x;
-    vec3 source = bankTint(ray, hazeSide(ray)) * hazeLight(ray, hazeFar, centre, 1.0);
+  vec4 skyMist(HazeView v, vec3 ray) {
+    vec2 mist = cloudHazePath(ccViewInv[3].xyz, ray, hazeFar, v.away);
+    vec2 upper = upperHazePath(ccViewInv[3].y, ray.y, hazeFar);
+    float depth = mist.x + upper.x;
+    if (depth < 1e-6) return vec4(0.0);
+    float centre = (mist.y + upper.y) / depth;
+    vec3 light = hazeLight(ray, hazeFar, centre, mist.x / depth, v.phase);
+    vec3 source = v.bank * light;
     // A grazing ray can run through kilometres of distant mist. Let its
     // scattered light approach the horizon instead of drawing a dark stripe
     // where the ray first meets the bank. Keep the local layer intact.
-    float farMist = smoothstep(800.0, 3400.0, centre) * (1.0 - smoothstep(0.12, 0.32, abs(ray.y)));
-    source = mix(source, sky, 0.95 * farMist * paintOn * paintDay);
-    return vec4(source, 1.0 - exp(-mist.x));
+    float bankCentre = mist.y / max(mist.x, 1e-6);
+    float farMist = smoothstep(800.0, 3400.0, bankCentre) * (1.0 - smoothstep(0.12, 0.32, abs(ray.y)));
+    source = mix(source, v.sky, 0.95 * farMist * paintOn * paintDay);
+    if (upper.x > 0.0) source = mix(source, v.upper * light, upper.x / depth);
+    return vec4(source, 1.0 - exp(-depth));
   }
 
   const float horizonStart = 1900.0;

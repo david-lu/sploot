@@ -420,6 +420,11 @@
       && contrast(clear, k) > contrast(mist, k) && contrast(mist, k) > contrast(together, k)
       && contrast(together, k) > 5);
     output.textContent += `${groups ? 'PASS' : 'FAIL'}  wall and cast shadow through cloud-top mist, contrast in clear air, even mist, weighted mist and both layers  ${[clear, evenMist, mist, together].map(s => ['wall', 'cast'].map(k => Math.round(contrast(s, k))).join('/'))}\n`;
+    picture.clouds.haze.setUpperAtmosphere(0.9, 100);
+    const allLayers = hazeSample(beta, 1);
+    picture.clouds.haze.setUpperAtmosphere(0, day.upperAltitude);
+    const upperOK = ['wall', 'cast'].every(k => contrast(allLayers, k) > 0 && contrast(allLayers, k) < contrast(together, k));
+    output.textContent += `${upperOK ? 'PASS' : 'FAIL'}  upper atmosphere reduces contrast without reversing wall or cast shadows\n`;
     picture.setCloudHaze({ ...day, cloudHazeOn: false });
     sea.value = oldSea;
     enabled.value = oldEnabled;
@@ -769,13 +774,14 @@
     useLook({ ...sunset, shadowStrength: 1 });
     caster.position.copy(picture.shadowDir).multiplyScalar(1.5);
     const slope = Math.tan(THREE.MathUtils.degToRad(sunset.sunHeight));
-    function glint(turn, occluder = '', hazeHighlightFade = sunset.hazeHighlightFade) {
+    function glint(turn, occluder = '', hazeHighlightFade = sunset.hazeHighlightFade, film) {
       camera.position.set(Math.sin(turn), -slope, Math.cos(turn)).normalize().multiplyScalar(4);
       camera.lookAt(0, 0, 0);
       caster.castShadow = occluder === 'building';
       picture.shadowsStale = true;
-      function centre(buildingSpecular) {
-        picture.setLightAndShade({ ...sunset, buildingSpecular, hazeHighlightFade });
+      function centre(strength) {
+        const reflection = film === undefined ? { buildingSpecular: strength } : { wetness: film, specularity: strength };
+        picture.setLightAndShade({ ...sunset, ...reflection, hazeHighlightFade });
         const pixels = frame(occluder === 'actor', false);
         let value = 0;
         for (let y = 98; y < 102; y++) for (let x = 158; x < 162; x++) {
@@ -787,6 +793,9 @@
       return centre(1) - centre(0);
     }
     const aligned = glint(0), turned = glint(-0.6), shadow = glint(0, 'building'), actor = glint(0, 'actor');
+    const dry = glint(0, '', undefined, 0), wet = glint(0, '', undefined, 1);
+    const specOK = dry > 5 && wet > dry && Math.abs(glint(0, 'building', undefined, 0)) < 2;
+    output.textContent += `${specOK ? 'PASS' : 'FAIL'}  specularity on dry and wet paint  ${[dry, wet].map(Math.round)}\n`;
     // Hold the reflection angle fixed. Only the amount of intervening air changes.
     picture.setHazeProfile(null);
     picture.clouds.setHaze(0.5, sunset.draw);

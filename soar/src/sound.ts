@@ -1,7 +1,7 @@
 /**
- * Three winds play together: the air over the city, the slipstream of a
- * glide and the turbulent roar of a dive. The last is made here and keeps
- * playing as long as she carries speed, even after she pulls out.
+ * Wind and rain over the city can follow the weather or be picked by hand.
+ * The slipstream of a glide and the turbulent roar of a dive follow her
+ * speed, even after she pulls out.
  * Effects layer the takes in public/audio/ (see CREDITS.md) over sweeps,
  * scuffs and rumbles. Missing recordings have synthesized stand-ins.
  *
@@ -12,7 +12,13 @@
 import type { Mode } from './flight';
 
 export type Cue = 'jump' | 'push' | 'step' | 'land' | 'roll' | 'crash' | 'bump' | 'slam' | 'concrete' | 'shot' | 'whiz' | 'hurt' | 'swing' | 'hit' | 'launch' | 'boom' | 'loot' | 'bow' | 'whistle';
-const LOOPS = ['bed', 'rush', 'roar'] as const;
+export const AMBIENT_SOUNDS = ['Auto', 'Wind', 'Rain', 'Off'] as const;
+export type AmbientSound = typeof AMBIENT_SOUNDS[number];
+export function validAmbientSound(value: unknown): value is AmbientSound {
+  return AMBIENT_SOUNDS.some(name => name === value);
+}
+
+const LOOPS = ['bed', 'rain', 'rush', 'roar'] as const;
 type Loop = typeof LOOPS[number];
 
 const WIND_FILES = { bed: 'wind-loop', rush: 'wind-woosh-loop' } as const;
@@ -70,14 +76,17 @@ const clamp = (v: number) => Math.max(0, Math.min(1, v));
 
 /** Levels are RMS amplitudes before filtering and the player's volume setting.
  * A steady glide is about 60 m/s. A long dive can carry her past 140 m/s. */
-export function windMix(h: Hearing) {
+export function windMix(h: Hearing, ambient: AmbientSound = 'Auto', rainfall = 0) {
   const high = clamp(h.altitude / 800);
   const speed = h.mode === 'flying' || h.mode === 'air' || h.mode === 'mounted' ? h.speed : 0;
   const glide = clamp((speed - 10) / 70);
   const fast = clamp((speed - 35) / 115);
   const spread = clamp(h.brake) * glide;
+  const rain = ambient === 'Auto' ? clamp(rainfall) : ambient === 'Rain' ? 1 : 0;
+  const breeze = ambient === 'Auto' ? 1 - 0.7 * rain : ambient === 'Wind' ? 1 : 0;
   return {
-    bed: { level: 0.044 + 0.034 * high, hz: 900 + 1600 * high, rate: 1 },
+    bed: { level: (0.044 + 0.034 * high) * breeze, hz: 900 + 1600 * high, rate: 1 },
+    rain: { level: 0.052 * Math.sqrt(rain), hz: 4600 + 3800 * rain, rate: 1 },
     rush: { level: 0.1 * glide ** 0.8 + 0.035 * spread, hz: 650 + 4200 * glide, rate: 0.8 + 0.45 * glide },
     roar: { level: 0.24 * fast ** 0.85 + 0.035 * spread, hz: 1000 + 8500 * fast, rate: 0.78 + 0.58 * fast },
   };
@@ -184,18 +193,19 @@ export class Sound {
     else void ctx.suspend();
   }
 
-  /** The wind, as she is now: called each frame. */
-  update(h: Hearing) {
+  /** Follow the weather and her speed without restarting any loops. */
+  update(h: Hearing, ambient: AmbientSound, rainfall: number) {
     const ctx = this.ctx;
     if (!ctx || ctx.state !== 'running') return;
-    const t = ctx.currentTime, wind = windMix(h);
+    const t = ctx.currentTime, wind = windMix(h, ambient, rainfall);
     for (const name of LOOPS) {
       const { gain, filter, src } = this.loops[name]!;
       const { level, hz, rate } = wind[name];
-      const smooth = name === 'bed' ? 0.5 : level === 0 ? 0.06 : 0.14;
+      const background = name === 'bed' || name === 'rain';
+      const smooth = background ? 0.32 : level === 0 ? 0.06 : 0.14;
       gain.gain.setTargetAtTime(level, t, smooth);
       filter.frequency.setTargetAtTime(hz, t, smooth);
-      if (name !== 'bed') src.playbackRate.setTargetAtTime(rate, t, 0.24);
+      if (!background) src.playbackRate.setTargetAtTime(rate, t, 0.24);
     }
   }
 
@@ -432,6 +442,7 @@ function synth(ctx: AudioContext, name: Cue | Loop, take: number): AudioBuffer {
       }
     });
     case 'bed': return windLoop(ctx, 4, 140, 0.35);
+    case 'rain': return rainLoop(ctx);
     case 'rush': return windLoop(ctx, 3, 480, 0.15);
     case 'roar': return windLoop(ctx, 9, 260, 0.2, true);
     // (The air of a jump: soft and quick, rising. The push off the roof is 'push', played with it.)
@@ -536,6 +547,50 @@ function synth(ctx: AudioContext, name: Cue | Loop, take: number): AudioBuffer {
       }
     });
   }
+}
+
+/** A wash of distant rain with individual drops striking the roof and leaves.
+ * Synthesize once during loading so a downpour costs one looping voice. */
+function rainLoop(ctx: AudioContext): AudioBuffer {
+  const rate = 24000, seconds = 17, n = seconds * rate;
+  const buffer = ctx.createBuffer(2, n, rate);
+  const left = buffer.getChannelData(0), right = buffer.getChannelData(1);
+  const r = rng(2731);
+  const bass = pole(110, rate), mid = pole(780, rate), top = pole(5300, rate);
+  for (const d of [left, right]) {
+    let low = 0, body = 0, spray = 0;
+    // Warm the filters with the last few milliseconds of the same noise.
+    for (let i = 0; i < n; i++) d[i] = 2 * r() - 1;
+    for (let i = -480; i < n; i++) {
+      const x = d[i < 0 ? i + n : i];
+      low += bass * (x - low);
+      body += mid * (x - body);
+      spray += top * (x - spray);
+      if (i >= 0) d[i] = 0.23 * (body - low) + 0.09 * (spray - body);
+    }
+  }
+  // Larger drops are rarer, lower and longer. Keep the brief splash and
+  // the hollow tap in the same place in stereo. Wrap tails across the seam.
+  for (let drop = 0; drop < seconds * 165; drop++) {
+    const at = Math.floor(r() * n), pan = r(), size = r() ** 5;
+    const level = 0.035 + 0.36 * size;
+    const l = level * Math.sqrt(1 - pan), rr = level * Math.sqrt(pan);
+    const tone = (600 + r() * 3100) / (1 + 1.6 * size);
+    const step = 2 * Math.PI * tone / rate;
+    const decay = Math.exp(-1 / (rate * (0.002 + 0.006 * size)));
+    const cutoff = pole(2400 + r() * 5600, rate);
+    let splash = 0, envelope = 1, phase = 0;
+    for (let i = 0; envelope > 0.002; i++) {
+      const j = (at + i) % n;
+      splash += cutoff * (2 * r() - 1 - splash);
+      phase += step * (1 - 0.22 * envelope);
+      const v = envelope * Math.min(1, i / 9) * (splash + 0.36 * Math.sin(phase) * envelope);
+      left[j] += l * v;
+      right[j] += rr * v;
+      envelope *= decay;
+    }
+  }
+  return buffer;
 }
 
 /**

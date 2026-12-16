@@ -1,8 +1,35 @@
 import { describe, expect, it } from 'vitest';
-import { windMix, type Hearing } from '../src/sound';
+import { AMBIENT_SOUNDS, windMix, type Hearing } from '../src/sound';
 
 const wind = (speed: number, overrides: Partial<Hearing> = {}) =>
   windMix({ speed, mode: 'flying', altitude: 800, brake: 0, ...overrides });
+
+describe('ambient sound', () => {
+  const hearing: Hearing = { mode: 'flying', speed: 95, altitude: 400, brake: 0 };
+
+  it('blends in rain as rainfall increases and restores the original wind when it clears', () => {
+    const dry = windMix(hearing), light = windMix(hearing, 'Auto', 0.2), heavy = windMix(hearing, 'Auto', 1);
+    expect(dry).toEqual(windMix(hearing, 'Wind', 1));
+    expect(dry.rain.level).toBe(0);
+    expect(light.rain.level).toBeGreaterThan(0);
+    expect(heavy.rain.level).toBeGreaterThan(light.rain.level);
+    expect(heavy.bed.level).toBeLessThan(light.bed.level);
+    expect(light.bed.level).toBeLessThan(dry.bed.level);
+  });
+
+  it('keeps an explicit choice across weather changes and preserves flight audio even with ambience off', () => {
+    const dry = windMix(hearing);
+    for (const name of AMBIENT_SOUNDS) {
+      const mix = windMix(hearing, name, 1);
+      if (name !== 'Auto') expect(mix).toEqual(windMix(hearing, name, 0));
+      expect(mix.rush).toEqual(dry.rush);
+      expect(mix.roar).toEqual(dry.roar);
+    }
+    expect(windMix(hearing, 'Off')).toMatchObject({ bed: { level: 0 }, rain: { level: 0 } });
+    expect(windMix(hearing, 'Rain').bed.level).toBe(0);
+    expect(windMix(hearing, 'Rain').rain.level).toBeGreaterThan(0);
+  });
+});
 
 describe('flight wind', () => {
   it('keeps building past 90 m/s and dominates the ambient wind in a dive', () => {

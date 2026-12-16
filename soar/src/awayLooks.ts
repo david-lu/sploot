@@ -68,6 +68,16 @@ export const AWAY: Record<string, Away> = {
       cloudHazeNearStrength: 0.07, cloudHazeFarStrength: 0.52, cloudHazeTint: '#517693', cloudHazeTintAmount: 0.86,
     },
   },
+  'Rain': {
+    sky: [[0, '#8da6bf'], [9, '#607d9b'], [20, '#395673'], [36, '#253d59'], [58], [90]],
+    air: {
+      directionalHaze: 0.38, hazeProfile: haze(
+        [55, 0, '#435f79', 0], [320, 0.06, '#506e90', 0.56], [860, 0.24, '#5b799a', 0.76],
+        [1750, 0.56, '#728fa9', 0.78, 1], [3650, 0.93, '#95adc4', 0.6, 2]),
+      cloudHazeHeight: 485, cloudHazeFalloff: 0.57, cloudHazeFar: 930,
+      cloudHazeNearStrength: 0.07, cloudHazeFarStrength: 0.55, cloudHazeTint: '#587798', cloudHazeTintAmount: 0.83,
+    },
+  },
   'Golden hour': {
     sky: [[0, '#dbbfd8'], [9, '#c5add5'], [16, '#859bd6'], [27, '#4276ba'], [44, '#2e4ba5'], [68], [90]],
     air: {

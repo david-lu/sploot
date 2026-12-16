@@ -4,11 +4,12 @@ import type { ViewHaze } from './haze';
 import { CLEAR, copyViewHaze, validViewHaze, type Look } from './looks';
 import { PIGMENTS, WALL_MODES } from './wallAO';
 import { validSkyStops, type SkyStop } from './skyGradient';
+import { validAmbientSound, type AmbientSound } from './sound';
 
 export const PERSONAL = {
   sick: false, steerWithCamera: true, help: true, anim: false, hud: true, fps: false, where: false,
   diveStrength: 1, flareStrength: 1,
-  fov: 62, adaptiveSharpness: false, sound: true, volume: 0.8, shake: true,
+  fov: 62, adaptiveSharpness: false, sound: true, volume: 0.8, ambientSound: 'Auto' as AmbientSound, shake: true,
 };
 
 export const PITCH_RANGE = { min: 0.25, max: 1.5 };
@@ -27,7 +28,8 @@ type PictureSettings = Look & {
   awayHaze: ViewHaze;
 };
 export type Options = PictureSettings & typeof PERSONAL;
-export type InRange = (key: Exclude<keyof Look, 'hazeProfile'>, value: number) => boolean;
+type NumericLookKey = { [K in keyof Look]: Look[K] extends number ? K : never }[keyof Look];
+export type InRange = (key: NumericLookKey, value: number) => boolean;
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const colour = (v: unknown): v is string => typeof v === 'string' && /^#[a-f0-9]{6}$/i.test(v);
 const gradients = (g: GradientSettings) => ({
@@ -66,6 +68,9 @@ const LINK_FIELDS_V1 = [
   'cloudFadeDistance', 'cloudAwayDeep', 'cloudAwayShade', 'cloudAwayMid', 'cloudAwayLit', 'cloudAwayBounce',
   'cloudColDeep', 'cloudColShade', 'cloudColMid', 'cloudColLit', 'cloudBounceColour',
 ] as const satisfies readonly (keyof Look)[];
+const WEATHER_FIELDS = [...LINK_FIELDS_V1, 'rain', 'wetness'] as const;
+const LIGHTING_FIELDS = ['specularity', 'upperAtmosphere', 'upperAltitude'] as const;
+const LINK_FIELDS = [...WEATHER_FIELDS, ...LIGHTING_FIELDS] as const;
 
 // Only the settings themselves travel. The editor's restore history, storage
 // metadata and unrelated debug fields all stay on the sender's device.
@@ -88,7 +93,9 @@ export function settingsFile(o: Options, personal: boolean) {
 }
 export async function settingsCode(o: Options, personal: boolean) {
   const state = snapshot(o, personal);
-  const packed = { ...state, look: LINK_FIELDS_V1.map(k => state.look[k]) };
+  const keys = LIGHTING_FIELDS.some(k => o[k] !== CLEAR[k]) ? LINK_FIELDS
+    : o.rain || o.wetness ? WEATHER_FIELDS : LINK_FIELDS_V1;
+  const packed = { ...state, look: keys.map(k => state.look[k]) };
   return encodeLook({ soar: diff(packed, null) });
 }
 
@@ -112,7 +119,7 @@ function readSnapshot(data: Record<string, unknown> | null, inRange: InRange) {
       if (k !== 'hazeProfile') {
         const example = CLEAR[k];
         if (typeof value !== typeof example ||
-            (typeof value === 'number' && (!Number.isFinite(value) || !inRange(k, value))) ||
+            (typeof value === 'number' && (!Number.isFinite(value) || !inRange(k as NumericLookKey, value))) ||
             (typeof value === 'string' && !(k === 'wallAO' ? WALL_MODES.includes(value)
               : k === 'wallPigment' ? Object.hasOwn(PIGMENTS, value) : colour(value)))) return false;
       }
@@ -120,6 +127,13 @@ function readSnapshot(data: Record<string, unknown> | null, inRange: InRange) {
     }
     return true;
   };
+  // Fill only whole groups absent from older files and links. A partially
+  // missing group still fails validation.
+  if (!('rain' in s.look) && !('wetness' in s.look)) Object.assign(s.look, { rain: 0, wetness: 0 });
+  const fields = s.look;
+  if (LIGHTING_FIELDS.every(k => !(k in fields))) {
+    for (const k of LIGHTING_FIELDS) fields[k] = CLEAR[k];
+  }
   if (!readFields(look, s.look)) return null;
   const awayHaze = copyViewHaze(look);
   if (!validViewHaze(awayHaze) || !readFields(awayHaze, s.awayHaze) || !validViewHaze(awayHaze)) return null;
@@ -135,9 +149,11 @@ function readSnapshot(data: Record<string, unknown> | null, inRange: InRange) {
     if (!record(s.personal)) return null;
     for (const k of Object.keys(PERSONAL) as (keyof typeof PERSONAL)[]) {
       const value = s.personal[k];
-      if (k === 'diveStrength' || k === 'flareStrength') {
-        // Older links didn't include pitch controls. Keep the player's own settings.
-        if (value === undefined) continue;
+      // Leave personal choices alone when a link predates the control.
+      if (value === undefined && (k === 'ambientSound' || k === 'diveStrength' || k === 'flareStrength')) continue;
+      if (k === 'ambientSound') {
+        if (!validAmbientSound(value)) return null;
+      } else if (k === 'diveStrength' || k === 'flareStrength') {
         if (!validPitchStrength(value)) return null;
       } else if (typeof value !== typeof PERSONAL[k] || (typeof value === 'number' &&
           (!Number.isFinite(value) || (k === 'fov' ? value < 45 || value > 90 : value < 0 || value > 1)))) return null;
@@ -158,7 +174,9 @@ export async function openSettingsCode(code: string, inRange: InRange) {
   const data = await decodeLook(code);
   if (!record(data?.soar)) return null;
   const values = data.soar.look;
-  if (!Array.isArray(values) || values.length !== LINK_FIELDS_V1.length) return null;
-  data.soar.look = Object.fromEntries(LINK_FIELDS_V1.map((key, i) => [key, values[i]]));
+  if (!Array.isArray(values)) return null;
+  const keys = [LINK_FIELDS_V1, WEATHER_FIELDS, LINK_FIELDS].find(fields => fields.length === values.length);
+  if (!keys) return null;
+  data.soar.look = Object.fromEntries(keys.map((key, i) => [key, values[i]]));
   return restore(data, inRange);
 }

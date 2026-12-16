@@ -44,6 +44,8 @@ export const SHADOW_UNIFORMS = {
   distantSunlight: new THREE.Uniform(LIGHT_AND_SHADE.distantSunlight),
   soarFadeFrom: new THREE.Uniform(4000),
   buildingSpecular: new THREE.Uniform(LIGHT_AND_SHADE.buildingSpecular),
+  surfaceWetness: new THREE.Uniform(0),
+  surfaceSpecularity: new THREE.Uniform(1),
   buildingBounce: new THREE.Uniform(LIGHT_AND_SHADE.buildingBounce),
   directionalBuildings: new THREE.Uniform(BUILDING_LIGHT_DEFAULTS.directionalBuildings),
   buildingAwayLit: new THREE.Uniform(new THREE.Vector3(1, 1, 1)),
@@ -109,8 +111,19 @@ export const SHADOW_COLOUR_GLSL = /* glsl */ `
     return skyWithEdits(mix(paintHorizon, paintMid, band), ray, vec3(0.0, 1.0, 0.0),
       normalize(shadowSun), 0.3 * band / paintBand.x);
   }
+  // Share the view across the facade, its outlines and the sky tint.
+  struct ShadowView {
+    vec3 ray;
+    float distanceToEye;
+    float bearing;
+  };
+  ShadowView shadowView(vec3 fromEye) {
+    float distanceToEye = length(fromEye);
+    vec3 ray = fromEye / max(distanceToEye, 1e-6);
+    return ShadowView(ray, distanceToEye, cloudAway(ray, shadowSun));
+  }
   const float lightStart = ${SHADOW_FROM.toFixed(1)};
-  vec3 paintShadow(vec3 lit, float strength, float blocked, vec3 sky, vec3 fromEye, float height, float normalY, float shelter, float coverage, float daylight) {
+  vec3 paintShadow(vec3 lit, float strength, float blocked, vec3 sky, ShadowView view, float height, float normalY, float shelter, float coverage, float daylight) {
     // Only the surface pass supplies daylight. Cloud cover must never add
     // the light blend a second time.
     float shade = smoothstep(0.0, 0.65, strength);
@@ -129,8 +142,7 @@ export const SHADOW_COLOUR_GLSL = /* glsl */ `
     // Keep the material's value and the contrast of its recesses. Only the
     // hue of the shadow follows the bank. Direct glints are added later.
     const vec3 Y = vec3(0.2126, 0.7152, 0.0722);
-    float bearing = cloudAway(normalize(fromEye), shadowSun);
-    vec3 cloudInk = mix(cloudShadowColour.rgb, awayShadowColour.rgb, bearing * awayShadowColour.a);
+    vec3 cloudInk = mix(cloudShadowColour.rgb, awayShadowColour.rgb, view.bearing * awayShadowColour.a);
     float matchCloud = cloudShadowColour.a * shade;
     local = mix(local, cloudInk * dot(local, Y), matchCloud * localShadowOpacity);
     #ifdef CITY_SHELTER
@@ -141,7 +153,7 @@ export const SHADOW_COLOUR_GLSL = /* glsl */ `
       // The probe gives irradiance, daylight is divided by pi. Ease
       // the return to zero below roughly one third sky contribution.
       float available = clamp(dot(sky, Y) / max(daylight, 1e-6), 0.0, 1.0);
-      float away = directionalBuildings * bearing;
+      float away = directionalBuildings * view.bearing;
       float bounceGain = mix(1.0, buildingAwayBounce, away);
       float amount = min(1.0, buildingBounce * bounceGain) * wall * available * paintOn * paintDay;
       float oppositeValue = dot(paintAnti, Y);
@@ -157,16 +169,16 @@ export const SHADOW_COLOUR_GLSL = /* glsl */ `
       // distance blend below takes both shadow colours to the same sky.
       local = mix(local, buildingAwayShade * dot(local, Y), 0.65 * away * shade * localShadowOpacity);
     #endif
-    float distanceToEye = length(fromEye);
+    float distanceToEye = view.distanceToEye;
     // A long local shadow range must not delay the independent light tint.
     if ((!skyShadows || distanceToEye <= localShadowStart)
         && (lightAmount <= 0.0 || distanceToEye <= lightStart)) return local;
 
     // The far endpoint uses the painted sky, falling back to the light probe at night.
     vec3 tint = max(sky, 0.0) / 3.14159265;
-    if (paintOn > 0.5) {
-      vec3 painted = shadowByHeight ? skyAtHeight(height, fromEye / distanceToEye)
-        : paintedSky(fromEye / distanceToEye, vec3(0.0, 1.0, 0.0), normalize(shadowSun), false);
+    if (paintOn > 0.5 && paintDay > 0.0) {
+      vec3 painted = shadowByHeight ? skyAtHeight(height, view.ray)
+        : paintedSky(view.ray, vec3(0.0, 1.0, 0.0), normalize(shadowSun), false);
       tint = mix(tint, painted, paintDay);
     }
     tint *= coverage;
@@ -230,6 +242,34 @@ const SUN_REFLECTION_GLSL = /* glsl */ `
   }
 `;
 
+// A thin film catches the sky at grazing angles even under a cast shadow.
+// Only the directional highlight needs a clear path to the sun. All inputs
+// are world space, before the common cloud cover, air and tone passes.
+const WET_REFLECTION_GLSL = /* glsl */ `
+  uniform float surfaceWetness, surfaceSpecularity;
+  uniform vec3 wetSun;
+  vec3 wetReflection(vec3 n, vec3 eye, vec3 sky, vec3 beam, float gloss) {
+    vec3 reflected = reflect(-eye, n);
+    float edge = 1.0 - clamp(dot(n, eye), 0.0, 1.0);
+    float fresnel = 0.044 + 0.72 * edge * edge * edge * edge;
+    float openSky = smoothstep(-0.55, 0.14, reflected.y);
+    vec3 shine = max(sky, 0.0) * (0.31831 * fresnel * openSky);
+    float beamSide = smoothstep(0.0, 0.12, dot(n, wetSun)) * smoothstep(0.0, 0.04, wetSun.y);
+    vec3 gap = reflected - wetSun;
+    float lobe = exp2(-12.0 * dot(gap, gap));
+    float core = lobe * lobe * lobe;
+    shine += beam * (beamSide * (0.055 * lobe + 0.46 * core * core) * (1.0 + 3.0 * fresnel));
+    return surfaceSpecularity * surfaceWetness * gloss * shine;
+  }
+`;
+
+export function wetSurface(shader: THREE.WebGLProgramParametersWithUniforms) {
+  shader.uniforms.surfaceWetness = SHADOW_UNIFORMS.surfaceWetness;
+  shader.uniforms.surfaceSpecularity = SHADOW_UNIFORMS.surfaceSpecularity;
+  shader.uniforms.wetSun = SHADOW_UNIFORMS.shadowSun;
+  shader.fragmentShader = WET_REFLECTION_GLSL + shader.fragmentShader;
+}
+
 // Perturb the transition in coverage, before applying shadow opacity, so
 // reducing the strength never brings grain into a solid patch of shade.
 const CAST_GLSL = /* glsl */ `
@@ -280,6 +320,7 @@ const CAST_GLSL = /* glsl */ `
 /** The maps have different resolutions and update rates, but block one sun. */
 export function castShadows(shader: THREE.WebGLProgramParametersWithUniforms) {
   Object.assign(shader.uniforms, SHADOW_UNIFORMS);
+  wetSurface(shader);
   shader.fragmentShader = '#define SOAR_CAST_RECEIVER\n' + ACTOR_SHADOW_GLSL + CAST_GLSL
     + shader.fragmentShader.replace('#include <lights_fragment_begin>', /* glsl */ `
     #include <lights_fragment_begin>
@@ -327,10 +368,11 @@ export function surfaceShadows(shader: THREE.WebGLProgramParametersWithUniforms)
       vec3 sunDir = directionalLights[0].direction;
       vec3 sunlight = directionalLights[0].color;
       vec3 fromEye = -vViewPosition * mat3(viewMatrix);
-      float distanceToEye = length(fromEye);
+      ShadowView view = shadowView(fromEye);
+      float distanceToEye = view.distanceToEye;
       float reflectionStrength = buildingSpecular;
       #ifdef CITY_SHELTER
-        float away = directionalBuildings * cloudAway(normalize(fromEye), shadowSun);
+        float away = directionalBuildings * view.bearing;
         // Tint the incident beam and its unoccluded reference together.
         // A colour change must never create a beam under a cast shadow.
         vec3 gainRGB = buildingSunGain(sunlight, away);
@@ -374,10 +416,13 @@ export function surfaceShadows(shader: THREE.WebGLProgramParametersWithUniforms)
       blocked = mix(blocked, 1.0, soarCast);
       float exposureToSun = (1.0 - shelter) * (1.0 - soarCast);
       vec3 reflection = vec3(0.0);
+      vec3 film = vec3(0.0);
+      float gloss = 0.65;
       #ifdef CITY_CONCRETE
+        gloss = mix(0.22, 0.34 + 1.25 * polish, bareConcrete);
         reflectionStrength *= bareConcrete;
       #endif
-      if (reflectionStrength > 0.0 && exposureToSun > 0.0) {
+      if ((reflectionStrength > 0.0 && exposureToSun > 0.0) || surfaceWetness > 0.0) {
         vec3 n = geometryNormal;
         #ifdef USE_NORMALMAP
           // Fine relief should break the sheen without scattering it into sparks.
@@ -386,10 +431,19 @@ export function surfaceShadows(shader: THREE.WebGLProgramParametersWithUniforms)
         #ifndef CITY_CONCRETE
           float polish = 0.25;
         #endif
-        reflection = reflectionStrength * sunReflection(n * mat3(viewMatrix),
-          geometryViewDir * mat3(viewMatrix), sunlight, polish);
+        n = n * mat3(viewMatrix);
+        vec3 eye = geometryViewDir * mat3(viewMatrix);
+        reflection = surfaceSpecularity * reflectionStrength * sunReflection(n, eye, sunlight, polish);
+        if (surfaceWetness > 0.0) {
+          #if defined(CITY_CONCRETE) && !defined(CITY_EDGE)
+            if (n.y > 0.85 && distanceToEye < 55.0 && bareConcrete > 0.0)
+              gloss *= mix(1.0, roofGloss(vConcrete.xz, distanceToEye), bareConcrete);
+          #endif
+          film = wetReflection(n, eye, sky, sunlight * (1.0 - soarCast) * reflectionStrength,
+            gloss * (1.0 - shelter));
+        }
       }
-      outgoingLight = paintShadow(lit, strength, blocked, sky, fromEye, cameraPosition.y + fromEye.y,
+      outgoingLight = paintShadow(lit, strength, blocked, sky, view, cameraPosition.y + fromEye.y,
         dot(geometryNormal, viewMatrix[1].xyz), shelter, 1.0, luminance(daylight) * RECIPROCAL_PI) + totalEmissiveRadiance;
       #ifdef CITY_CONCRETE
         // Attenuate only the remaining indirect share after shelter. The
@@ -402,7 +456,7 @@ export function surfaceShadows(shader: THREE.WebGLProgramParametersWithUniforms)
       // before haze. Reach full strength as the skyline begins to fade.
       float gain = distantSunlight * smoothstep(lightStart, soarFadeFrom, distanceToEye);
       vec3 extraSun = diffuseColor.rgb * sunlight * (RECIPROCAL_PI * facing * gain);
-      outgoingLight += (extraSun + reflection) * exposureToSun;
+      outgoingLight += (extraSun + reflection) * exposureToSun + film;
     #endif
     #if defined(CITY_CONCRETE) && !defined(CITY_EDGE)
       if (wallMask) outgoingLight = wallGray ? vec3(luminance(wallAO)) : wallAO;

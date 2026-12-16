@@ -113,10 +113,17 @@ export function skyRamp(side: SkySide, edits: SkyStop[] | null | undefined, scal
   return {
     stops, sample,
     swatches: stops.map((s, i) => s.colour ?? (weights[i] === 1 ? s.preset!.colour : paint.display(colours[i]))),
-    write(out: Vector4[]) {
+    write(out: Vector4[], cuts: Float32Array, first: number) {
+      // A fully linked ramp is identical to the procedural sky at every angle.
+      if (!edits || linked.every(Boolean)) return 0;
       // Negative positions mark an untouched anchor. Offset by one to
       // distinguish the two kinds of 0° stop without another uniform.
-      colours.forEach((c, i) => out[i].set(c.r, c.g, c.b, linked[i] ? -1 - stops[i].angle : stops[i].angle));
+      colours.forEach((c, i) => {
+        const angle = stops[i].angle;
+        out[i].set(c.r, c.g, c.b, linked[i] ? -1 - angle : angle);
+        if (i > 0 && i < stops.length - 1) cuts[first + i - 1] = angle;
+      });
+      return stops.length;
     },
   };
 }

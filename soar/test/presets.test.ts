@@ -7,7 +7,7 @@ import * as v3 from '../src/looksV3';
 import * as legacy from '../src/legacyLooks';
 import { BUILDING_LIGHT_DEFAULTS, LIGHT_AND_SHADE } from '../src/shadowColour';
 import {
-  applyLook, CLEAR, CLOUD_KEYS, currentLook, HOUR_KEYS, lookColours, PALETTE_REV,
+  applyLook, CLEAR, CLOUD_KEYS, currentLook, HOUR_KEYS, lookColours, PALETTE_REV, presetViews,
   setSunHeight, SKIES, upgradeLighting,
 } from '../src/looks';
 
@@ -25,7 +25,8 @@ describe('painted presets', () => {
     { cloudEdgeWash: 0.61, cloudBleed: 0.17, cloudBleedJitter: 1 },
   ])('updates untouched presets with bleed $cloudBleed and preserves custom looks', oldWash => {
     for (const [name, preset] of Object.entries(SKIES)) {
-      expect(preset).toMatchObject({ ...textureDefaults, cloudDryLight: 0.32, cloudSharp: false, cloudSpecularOn: false, cloudSpecular: 0.22 });
+      expect(preset).toMatchObject({ ...textureDefaults, cloudDryLight: 0.32, cloudSharp: false });
+      if (name !== 'Rain') expect(preset).toMatchObject({ cloudSpecularOn: false, cloudSpecular: 0.22 });
       expect(preset).not.toHaveProperty('cloudRough');
       expect(preset).not.toHaveProperty('cloudRoughAmount');
       const saved = {
@@ -476,7 +477,7 @@ describe('painted presets', () => {
       expect(options.gardens).toBe(true);
       expect(options.cloudDryLight).toBeGreaterThan(0);
       expect(options.cloudSpecular).toBeGreaterThan(0);
-      for (const edit of [{ gardens: false }, { cloudDryLight: 0 }, { cloudSpecularOn: true }, { cloudSpecular: 0 }]) {
+      for (const edit of [{ gardens: false }, { cloudDryLight: 0 }, { cloudSpecularOn: !options.cloudSpecularOn }, { cloudSpecular: 0 }]) {
         const restored = { ...structuredClone(options), ...edit };
         upgradeLighting(restored);
         expect(restored).toEqual({ ...options, ...edit });
@@ -498,12 +499,56 @@ describe('painted presets', () => {
     }
   });
 
-  it('keeps a saved cloud specular strength while leaving the effect off until enabled', () => {
+  it('keeps a saved cloud specular strength and enables the effect only for Rain', () => {
     const saved: Record<string, unknown> = { ...CLEAR, cloudRev: PALETTE_REV, cloudSpecular: 0.47 };
     delete saved.cloudSpecularOn;
     upgradeLighting(saved);
     expect(saved).toMatchObject({ cloudSpecularOn: false, cloudSpecular: 0.47 });
-    for (const look of Object.values(SKIES)) expect(look.cloudSpecularOn).toBe(false);
+    for (const [name, look] of Object.entries(SKIES)) expect(look.cloudSpecularOn).toBe(name === 'Rain');
+  });
+
+  it('restores colour and lighter shadows to untouched Rain saves while preserving custom paint and air', () => {
+    const old = {
+      ...SKIES.Rain, cloudRev: 13, cloudPalette: 'Rain', ...presetViews('Rain'), volume: 0.35,
+      cloudShadowStrength: 0.38, buildingSat: 0.21, gradeContrast: 1.08, gradeSat: 0.22, gradeTintAmount: 0.68,
+      cloudAOAmount: 0.64, cloudBounceAmount: 0.52, cloudSkylight: 0.19,
+      cloudAwayDeep: '#13243e', cloudAwayShade: '#304865', cloudAwayMid: '#577897',
+      cloudColDeep: '#243957', cloudColShade: '#4a6885',
+    };
+    const saved = structuredClone(old);
+    upgradeLighting(saved);
+    expect(currentLook(saved)).toBe('Rain');
+    expect(saved.gradeSat).toBeGreaterThan(old.gradeSat);
+    expect(saved.cloudShadowStrength).toBeLessThan(old.cloudShadowStrength);
+    expect(saved.volume).toBe(old.volume);
+    for (const edit of [{ gradeSat: 0.16 }, { specularity: 1.2 }, { upperAtmosphere: 0.4 },
+      { awayHaze: { ...old.awayHaze, cloudHazeHeight: 320 } }]) {
+      const custom = structuredClone({ ...old, ...edit });
+      upgradeLighting(custom);
+      expect(custom).toEqual({ ...old, ...edit });
+    }
+  });
+
+  it('keeps weather controls independent through edits, reloads and look changes', () => {
+    const settings = { ...CLEAR, cloudPalette: 'Clear day', cloudRev: PALETTE_REV, customHaze: null };
+    applyLook(settings, 'Rain');
+    expect(settings.rain).toBeGreaterThan(0);
+    expect(settings.wetness).toBeGreaterThan(0);
+    expect(settings.buildingSpecular).toBeGreaterThan(CLEAR.buildingSpecular);
+    expect(settings.gradeSat).toBeLessThan(CLEAR.gradeSat);
+    for (const edit of [{ rain: 0 }, { wetness: 0 }, { specularity: 0 }, { upperAtmosphere: 0.45 }, { upperAltitude: 0 }]) {
+      const restored = structuredClone({ ...settings, ...edit });
+      upgradeLighting(restored);
+      expect(restored).toMatchObject({ ...settings, ...edit });
+      expect(currentLook(restored)).toBe('');
+      applyLook(restored, 'Rain');
+      expect(currentLook(restored)).toBe('Rain');
+    }
+    for (const name of Object.keys(SKIES)) {
+      if (name === 'Rain') continue;
+      applyLook(settings, name);
+      expect(settings).toMatchObject({ rain: 0, wetness: 0, specularity: 1, upperAtmosphere: 0, upperAltitude: 650 });
+    }
   });
 
   it('loads earlier lighting defaults, keeps edited sliders including zeroes and resets them on preset selection', () => {
@@ -556,7 +601,8 @@ describe('painted presets', () => {
     options.hazeProfile!.keys[2].opacity = 0.17;
     const original = structuredClone(options);
     upgradeLighting(options);
-    expect(options).toEqual({ ...original, cloudPalette: 'v3:Morning mist', ...textureDefaults, ...HAZE_HEIGHT,
+    expect(options).toEqual({ ...original, cloudPalette: 'v3:Morning mist', rain: 0, wetness: 0,
+      specularity: 1, upperAtmosphere: 0, upperAltitude: 650, ...textureDefaults, ...HAZE_HEIGHT,
       ...BUILDING_LIGHT_DEFAULTS, ...CLOUD_LIGHT_DEFAULTS, ...awayColoursAt(original.sunHeight),
       directionalSky: 0, directionalHaze: 0, sunSpread: 60, horizonScale: 1, hazeHighlightFade: 0, buildingBounce: 0, distantWisps: 1 });
     options.cloudRev = PALETTE_REV;
@@ -631,7 +677,8 @@ describe('painted presets', () => {
     for (const edit of [{ skyFill: 3.5 }, { skyShadowDarkenFactor: 0 }, { hazeProfile: curve }]) {
       const custom = { ...previous, ...edit };
       upgradeLighting(custom);
-      expect(custom).toEqual({ ...previous, ...edit, cloudPalette: 'v3:Clear day', ...textureDefaults, ...HAZE_HEIGHT,
+      expect(custom).toEqual({ ...previous, ...edit, cloudPalette: 'v3:Clear day', rain: 0, wetness: 0,
+        specularity: 1, upperAtmosphere: 0, upperAltitude: 650, ...textureDefaults, ...HAZE_HEIGHT,
         ...BUILDING_LIGHT_DEFAULTS, ...CLOUD_LIGHT_DEFAULTS, ...awayColoursAt(previous.sunHeight),
         directionalSky: 0, directionalHaze: 0, sunSpread: 60, horizonScale: 1, hazeHighlightFade: 0, buildingBounce: 0, distantWisps: 1 });
     }
@@ -708,7 +755,7 @@ describe('painted presets', () => {
       names.add(saved.cloudPalette);
     }
     expect(names.size).toBe(Object.keys(legacy.SKIES).length);
-    expect(Object.keys(SKIES).filter(name => !names.has(name))).toEqual(['Blood dawn', 'Wind garden', 'Apricot sky']);
+    expect(Object.keys(SKIES).filter(name => !names.has(name))).toEqual(['Blood dawn', 'Rain', 'Wind garden', 'Apricot sky']);
   });
 
   it('keeps custom looks and their sun tracking, including those based on retired colours', () => {

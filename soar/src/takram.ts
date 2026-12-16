@@ -492,7 +492,7 @@ export class Picture {
     this.soldiersOn = soldiers;
   }
 
-  setLightAndShade(look: typeof LIGHT_AND_SHADE & Partial<typeof BUILDING_LIGHT_DEFAULTS>) {
+  setLightAndShade(look: typeof LIGHT_AND_SHADE & Partial<typeof BUILDING_LIGHT_DEFAULTS & Pick<Look, 'wetness' | 'specularity'>>) {
     this.sunIntensity = look.sunIntensity;
     this.cloudShadeMix = look.cloudShadeMix;
     this.cloudShadows.u('cloudShade').value = look.cloudShadowStrength;
@@ -500,6 +500,8 @@ export class Picture {
     this.clouds.uniforms.get('hazeHighlightFade')!.value = look.hazeHighlightFade;
     this.hazeLiftLimit.value = look.hazeLiftLimit;
     SHADOW_UNIFORMS.shadowBrushAmount.value = look.shadowBrush ? look.shadowBrushAmount : 0;
+    SHADOW_UNIFORMS.surfaceWetness.value = look.wetness ?? 0;
+    SHADOW_UNIFORMS.surfaceSpecularity.value = look.specularity ?? 1;
     for (const key of ['shadowBrushSize', 'shadowBrushSoft', 'shadowBrushVariation', 'buildingSpecular', 'buildingBounce', 'distantSunlight', 'localShadowDepth', 'localShadowStart', 'lightSkyFade', 'skyShadowContrast', 'skyShadowFill'] as const) {
       SHADOW_UNIFORMS[key].value = look[key];
     }
@@ -729,7 +731,7 @@ export class Picture {
     const lifted = (v: number[], n: number) => (n < 2 ? v.map((x, i) => x + (mid[i] - x) * lift) : v);
     k.ramp.forEach((v, n) => (this.clouds.customColours ? solve(PAL.copy(this.clouds.custom[n]), t.ramp[n]) : at(lifted(v, n), t.ramp[n])));
     this.clouds.awayColours.forEach((c, i) => solve(c, this.clouds.awayRamp[i]));
-    this.clouds.bandPalette.solve(solve);
+    this.clouds.bandPalette.solve(solve, t.ramp, this.clouds.awayRamp);
     // The palette already follows the hour and the tone curve. Share its
     // shadow chromaticity at unit luminance, including hand-edited colours.
     const shadowTint = (ramp: THREE.Color[], out: THREE.Vector4, strength: number) => {

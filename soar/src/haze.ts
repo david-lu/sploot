@@ -9,6 +9,7 @@ export type HazeProfile = Omit<Volumetric, 'keys'> & { keys: HazePoint[] };
 export type ViewHaze = CloudHaze & typeof HAZE_HEIGHT & { directionalHaze: number; hazeShadows: number; haze: number; hazeProfile: HazeProfile | null; customHaze: HazeProfile | null };
 export const HAZE_BETA = 1.5e-5;
 export const HAZE_HEIGHT = { hazeHeightDropOff: false, hazeHalfHeight: 1200 };
+export const UPPER_RISE = 800;
 export const MAX_HAZE_RANGE = 20000;
 
 // Leave the first few roofs clear. The metres, opacity, tint and pixel radius
@@ -61,6 +62,7 @@ export class DistanceHaze {
     hazeCount: new THREE.Uniform(0), hazeBlend: new THREE.Uniform(0),
     hazeExposure: new THREE.Uniform(1), hazeHasBlur: new THREE.Uniform(false),
     hazeHeightRate: new THREE.Uniform(0), awayHeightRate: new THREE.Uniform(0),
+    upperHaze: new THREE.Uniform(new THREE.Vector2()),
     hazeAwayCount: new THREE.Uniform(-1), hazeAwayBlend: new THREE.Uniform(0), hazeAwayBeta: new THREE.Uniform(0),
   };
 
@@ -68,6 +70,11 @@ export class DistanceHaze {
     const rate = (v: typeof HAZE_HEIGHT) => v.hazeHeightDropOff && v.hazeHalfHeight > 0 ? Math.LN2 / v.hazeHalfHeight : 0;
     this.uniforms.hazeHeightRate.value = rate(toward);
     this.uniforms.awayHeightRate.value = rate(away);
+  }
+
+  // Strength is the opacity of 2 km through the fully developed layer.
+  setUpperAtmosphere(strength: number, altitude: number) {
+    this.uniforms.upperHaze.value.set(altitude, -Math.log(Math.max(1 - strength, 1e-5)) / 2000);
   }
 
   set(profile: HazeProfile | null, sceneColour: (target: THREE.Color) => THREE.Color,
@@ -112,6 +119,7 @@ export const HAZE_GLSL = /* glsl */ `
     return mix(0.5, smoothstep(-1.0, 1.0, -x), smoothstep(0.0, 0.45, span));
   }
   uniform float hazeExposure, hazeHeightRate, awayHeightRate;
+  uniform vec2 upperHaze; // start altitude and extinction per metre
   uniform bool hazeHasBlur;
   const vec3 hazeLuma = vec3(0.2126, 0.7152, 0.0722);
   // Find the bracketing points and blend weight once for all channels.
@@ -134,8 +142,8 @@ export const HAZE_GLSL = /* glsl */ `
   vec4 hazeAt(vec3 span) {
     return mix(hazePoints[int(span.x)], hazePoints[int(span.y)], span.z);
   }
-  float hazeRate(vec3 ray) {
-    return mix(hazeHeightRate, awayHeightRate, hazeAway(ray));
+  float hazeRate(float away) {
+    return mix(hazeHeightRate, awayHeightRate, away);
   }
   // Average exponential density along the sightline. Air below world zero
   // stays at full strength. Integrating from the lower end works in either
@@ -150,6 +158,27 @@ export const HAZE_GLSL = /* glsl */ `
     float mean = x < 0.001 ? 1.0 - 0.5 * x : (1.0 - exp(-x)) / x;
     mean *= exp(-max(low, 0.0) * rate);
     return mix(mean, 1.0, below / max(height, 1e-5));
+  }
+  // Optical depth and its first moment. Clip the ray to the linear rise
+  // and the constant density above it, in either direction of travel.
+  vec2 upperHazePath(float eyeY, float rayY, float metres) {
+    if (upperHaze.y <= 0.0) return vec2(0.0);
+    const float rise = ${UPPER_RISE.toFixed(1)};
+    float h = eyeY - upperHaze.x;
+    float change = rayY * metres;
+    if (max(h, h + change) <= 0.0) return vec2(0.0);
+    if (abs(change) < 0.001) {
+      float density = clamp((h + change * 0.5) / rise, 0.0, 1.0);
+      return upperHaze.y * density * metres * vec2(1.0, 0.5 * metres);
+    }
+    vec2 bounds = clamp((vec2(0.0, rise) - h) / rayY, 0.0, metres);
+    float start = min(bounds.x, bounds.y), span = abs(bounds.x - bounds.y);
+    float a = clamp(h / rise, 0.0, 1.0), b = clamp((h + change) / rise, 0.0, 1.0);
+    float mass = span * (a + b) * 0.5;
+    float moment = start * mass + span * span * (a + 2.0 * b) / 6.0;
+    float full = rayY > 0.0 ? metres - bounds.y : bounds.y;
+    float centre = rayY > 0.0 ? metres - 0.5 * full : 0.5 * full;
+    return upperHaze.y * vec2(mass + full, moment + full * centre);
   }
   float opticalDepth(float opacity) {
     return -log(max(1.0 - opacity, 1e-8));
@@ -185,10 +214,10 @@ export const HAZE_GLSL = /* glsl */ `
     if (min(skyY, tintY) < 1e-6) return mix(base, tint, amount);
     return mix(base / skyY, tint / tintY, amount) * mix(skyY, tintY, amount);
   }
-  float hazeBlur(float metres, float eyeY, vec3 ray) {
+  float hazeBlur(float metres, float eyeY, vec3 ray, float away) {
     float blur = hazeAt(hazeSpan(metres, false)).z;
-    if (hazeAwayCount >= 0) blur = mix(blur, hazeAt(hazeSpan(metres, true)).z, hazeAway(ray));
-    return blur * hazeHeightScale(eyeY, ray.y * metres, hazeRate(ray));
+    if (hazeAwayCount >= 0) blur = mix(blur, hazeAt(hazeSpan(metres, true)).z, away);
+    return blur * hazeHeightScale(eyeY, ray.y * metres, hazeRate(away));
   }
 `;
 

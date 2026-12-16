@@ -4,11 +4,19 @@ export const MAX_CLOUD_STOPS = 8;
 export const STOP_GAP = 0.04;
 export const BRUSHES = ['Smooth', 'Dabs', 'Streaks', 'Grain'] as const;
 export type Bearing = 'toward' | 'away';
-const swatches = {
-  toward: ['cloudColDeep', 'cloudColShade', 'cloudColMid', 'cloudColLit'],
-  away: ['cloudAwayDeep', 'cloudAwayShade', 'cloudAwayMid', 'cloudAwayLit'],
+// Preserve the palette fields used by presets, saved settings and shared links.
+export const CLOUD_SOURCES = {
+  toward: {
+    cloudGradient: ['cloudColDeep', 'cloudColShade', 'cloudColMid', 'cloudColLit'],
+    cloudBounceGradient: ['cloudBounceColour'],
+  },
+  away: {
+    cloudGradient: ['cloudAwayDeep', 'cloudAwayShade', 'cloudAwayMid', 'cloudAwayLit'],
+    cloudBounceGradient: ['cloudAwayBounce'],
+  },
 } as const;
-const anchors = [0, 0.32, 0.66, 1];
+export type CloudColourKey = typeof CLOUD_SOURCES[Bearing][GradientKey][number];
+export const CLOUD_VALUES = [0, 0.32, 0.66, 1];
 
 // 'source' stays put when a handle moves. Unpainted stops follow the hour
 // and the selected look, independently on either side of the sky.
@@ -54,7 +62,7 @@ export function newCloudGradient(highlightSoftness = 0): CloudGradient {
   const softness = Math.round(62 + 38 * highlightSoftness) / 100;
   return {
     enabled: false,
-    stops: anchors.map(at => ({ at, source: at, toward: null, away: null })),
+    stops: CLOUD_VALUES.map(at => ({ at, source: at, toward: null, away: null })),
     blends: [
       { softness: 0.92, bleed: 0, texture: 'Smooth', strength: 0.5, size: 1 },
       { softness: 0.68, bleed: 0.12, texture: 'Dabs', strength: 0.72, size: 1 },
@@ -68,13 +76,20 @@ export function newBounceGradient(): CloudGradient {
   // bank. Reflected light has its own contours, independent of direct sun.
   return {
     enabled: false,
-    stops: anchors.map(at => ({ at, source: at, toward: null, away: null })),
+    stops: CLOUD_VALUES.map(at => ({ at, source: at, toward: null, away: null })),
     blends: [
       { softness: 0.95, bleed: 0, texture: 'Smooth', strength: 0.5, size: 1 },
       { softness: 0.78, bleed: 0.07, texture: 'Streaks', strength: 0.45, size: 1.25 },
       { softness: 0.88, bleed: 0.06, texture: 'Smooth', strength: 0.5, size: 1 },
     ],
   };
+}
+
+/** A disabled gradient is saved for reuse. Editing starts from the visible preset. */
+export function editableGradient(settings: GradientSettings, key: GradientKey, highlightSoftness: number) {
+  const saved = settings[key];
+  if (saved?.enabled) return saved;
+  return key === 'cloudGradient' ? newCloudGradient(highlightSoftness) : newBounceGradient();
 }
 
 export function validCloudGradient(input: unknown): input is CloudGradient {
@@ -99,13 +114,13 @@ export function mixHex(a: string, b: string, t: number) {
 
 export function stopColour(look: Look, stop: CloudStop, side: Bearing, key: GradientKey = 'cloudGradient') {
   if (stop[side]) return stop[side];
-  const keys = swatches[side], x = stop.source;
+  const keys = CLOUD_SOURCES[side].cloudGradient, x = stop.source;
   if (key === 'cloudBounceGradient') {
-    const bounce = side === 'away' ? look.cloudAwayBounce : look.cloudBounceColour;
+    const bounce = look[CLOUD_SOURCES[side].cloudBounceGradient[0]];
     return mixHex(look[keys[1]], bounce, x);
   }
-  const i = x <= anchors[1] ? 0 : x <= anchors[2] ? 1 : 2;
-  return mixHex(look[keys[i]], look[keys[i + 1]], (x - anchors[i]) / (anchors[i + 1] - anchors[i]));
+  const i = x <= CLOUD_VALUES[1] ? 0 : x <= CLOUD_VALUES[2] ? 1 : 2;
+  return mixHex(look[keys[i]], look[keys[i + 1]], (x - CLOUD_VALUES[i]) / (CLOUD_VALUES[i + 1] - CLOUD_VALUES[i]));
 }
 
 // Bleed carries the lighter paint into the darker band. Even at full bleed

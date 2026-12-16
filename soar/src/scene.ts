@@ -324,10 +324,11 @@ const UPDRAFT_VISIBILITY = /* glsl */ `
       float transmission = throughCloud(uv, here, 30.0);
       if (transmission <= 0.0) discard;
       vec3 ray = (vWorld - cameraPosition) / max(here, 1e-5);
-      float scale = hazeHeightScale(cameraPosition.y, ray.y * here, hazeRate(ray));
+      float away = hazeAway(ray);
+      float scale = hazeHeightScale(cameraPosition.y, ray.y * here, hazeRate(away));
       float air = hazeDepth(hazeSpan(here, false), here, hazeBeta, scale);
-      if (hazeAwayCount >= 0) air = mix(air, hazeDepth(hazeSpan(here, true), here, hazeBeta, scale), hazeAway(ray));
-      float mist = cloudHazePath(cameraPosition, ray, here).x;
+      if (hazeAwayCount >= 0 && away > 0.0) air = mix(air, hazeDepth(hazeSpan(here, true), here, hazeBeta, scale), away);
+      float mist = cloudHazePath(cameraPosition, ray, here, away).x + upperHazePath(cameraPosition.y, ray.y, here).x;
       a *= exp(-(air + mist)) * (1.0 - smoothstep(hazeFar * ${FADE_FROM.toFixed(3)}, hazeFar * ${FADE_TO.toFixed(3)}, here));
       a *= 1.0 - cloudFogAmount(cameraPosition, ray, here);
       a *= transmission;

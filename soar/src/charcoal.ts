@@ -5,7 +5,7 @@ import { BRUSHWORK, brushTexture } from './brushstroke';
 import { bindDissolve } from './dissolve';
 import { bindOutpostFinish, type OutpostFinish } from './outpostFinish';
 import { bindFishLight } from './fishLight';
-import { castShadows } from './shadowColour';
+import { castShadows, wetSurface } from './shadowColour';
 import charcoalUrl from '../../src/brushes/charcoal.png?url';
 
 // Bring the darker imported armour and equipment into the range of
@@ -211,6 +211,13 @@ const shade = /* glsl */ `
     // Lift only the missing light, keeping the two shadow tones distinct.
     vec3 shadedPaint = diffuseColor.rgb * shadow * fill * (1.5 * RECIPROCAL_PI);
     outgoingLight += 0.46 * max(shadedPaint - outgoingLight, 0.0);
+    if (surfaceWetness > 0.0) {
+      // Keep the portrait soft and let the hair and cloth catch the sky.
+      float gloss = (0.64 + 0.26 * hair - 0.44 * skin) * (1.0 + 0.38 * stroke);
+      float visibility = clamp(light / max(0.001, dot(normal, directionalLights[0].direction)), 0.0, 1.0);
+      outgoingLight += wetReflection(normal * mat3(viewMatrix), geometryViewDir * mat3(viewMatrix),
+        sky, directionalLights[0].color * visibility, gloss);
+    }
   #endif
   // Draw the grain and contour over the reflected light too.
   float graphite = 1.0 + pressure * mix(grain, shadowGrain, max(transition, 1.0 - lit)) * (1.0 - 0.45 * hair);
@@ -261,6 +268,7 @@ export function charcoalMaterial(material: THREE.MeshLambertMaterial, surface: s
   material.customProgramCacheKey = charcoalKey;
   material.onBeforeCompile = (shader) => {
     if (metal || player) castShadows(shader);
+    else wetSurface(shader);
     if (!metal) {
       // Fey never casts into the city maps. Offsetting a sample along
       // each lock's normal by the wall bias splits a single shadow edge.
@@ -268,9 +276,11 @@ export function charcoalMaterial(material: THREE.MeshLambertMaterial, surface: s
         '#undef HAS_NORMAL\n#include <shadowmap_vertex>');
     }
     if (name === 'hair' || name === 'prop') {
-      // A strand or shutter edge can cover just one MSAA sample. Use
-      // that coverage for depth and lighting, especially at the roof line.
-      for (const part of ['logdepthbuf', 'shadowmap', 'normal'] as const) {
+      // A strand or shutter edge can cover just one MSAA sample. Fish
+      // need colour there too. At the pixel centre a thin fin can
+      // extrapolate its vertex colours far beyond the painted range.
+      for (const part of ['logdepthbuf', 'shadowmap', 'normal', 'color'] as const) {
+        if (part === 'color' && detail?.kind !== 'fish') continue;
         const vs = `${part}_pars_vertex` as const, fs = `${part}_pars_fragment` as const;
         shader.vertexShader = shader.vertexShader.replace(`#include <${vs}>`, THREE.ShaderChunk[vs].replaceAll('varying ', 'centroid varying '));
         shader.fragmentShader = shader.fragmentShader.replace(`#include <${fs}>`, THREE.ShaderChunk[fs].replaceAll('varying ', 'centroid varying '));

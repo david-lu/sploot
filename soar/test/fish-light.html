@@ -93,4 +93,54 @@
   const off = draw(0, 0), close = draw(0, 1);
   check('turning off shadows overrides the stored coverage', off[0] === lit[0] && Math.abs(contrast(close)) <= 1,
     [off, close]);
+
+  // The canvas above is single-sampled. Use the world's 4x MSAA and HDR
+  // format so out-of-range fin colours survive the resolve for inspection.
+  const size = 256, count = 512;
+  const target = new THREE.WebGLRenderTarget(size, size, { samples: 4, type: THREE.HalfFloatType });
+  const data = new Uint16Array(size * size * 4);
+  const view = new THREE.PerspectiveCamera(60, 1, 0.1, 1200);
+  const time = new THREE.Uniform(0), pose = new THREE.Object3D();
+  const batch = new THREE.InstancedMesh(geometry, fishMaterial(time, light.uniforms), count);
+  const paint = new THREE.InstancedBufferAttribute(new Float32Array(count * 4), 4);
+  for (let i = 0; i < count; i++) paint.setXYZW(i, 1, 1, 1, i + 1);
+  geometry.setAttribute('fishPaint', paint);
+  geometry.setAttribute('school', new THREE.InstancedBufferAttribute(new Float32Array(3), 3, false, count));
+  batch.frustumCulled = false;
+  scene.remove(fish, slab);
+  scene.add(batch);
+  renderer.setClearColor(0, 0);
+  dissolveRes.value.set(size, size);
+  const linear = THREE.DataUtils.fromHalfFloat;
+  for (const [detail, distance] of [[1, 55], [0.5, 120], [0, 200], [0, 350]]) {
+    setFishDetail(batch, near, far, detail);
+    const metre = 2 * distance * Math.tan(Math.PI / 6) / size;
+    let covered = 0, invalid = 0;
+    for (let frame = 0; frame < 4; frame++) {
+      time.value = frame * 0.087;
+      for (let i = 0; i < count; i++) {
+        pose.position.set((8 * (i % 32) - 124 + 0.23 * frame) * metre,
+          (16 * Math.floor(i / 32) - 120 + 0.16 * frame) * metre, -distance);
+        pose.rotation.set(0.38 * Math.sin(i), i * 0.28, 0.27 * Math.cos(i));
+        pose.scale.setScalar(1.6);
+        pose.updateMatrix();
+        batch.setMatrixAt(i, pose.matrix);
+      }
+      batch.instanceMatrix.needsUpdate = true;
+      renderer.setRenderTarget(target);
+      renderer.render(scene, view);
+      renderer.setRenderTarget(null);
+      renderer.readRenderTargetPixels(target, 0, 0, size, size, data);
+      for (let i = 0; i < data.length; i += 4) {
+        const a = linear(data[i + 3]);
+        if (!a) continue;
+        covered++;
+        // Remove coverage. The teal stripe has blue close to green.
+        const r = linear(data[i]) / a, g = linear(data[i + 1]) / a, b = linear(data[i + 2]) / a;
+        if (!Number.isFinite(r + g + b) || Math.min(r, g, b) < -0.003 || g > Math.max(r, b) + 0.2) invalid++;
+      }
+    }
+    check(`moving fins at ${distance} m, invalid / covered pixels`, covered > 100 && !invalid, [invalid, covered]);
+  }
+  target.dispose();
 </script>

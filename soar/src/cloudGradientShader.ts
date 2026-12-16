@@ -1,5 +1,5 @@
 import { Color, Uniform, Vector2, Vector4 } from 'three';
-import { BRUSHES, MAX_CLOUD_STOPS, stopColour, type GradientKey, type DirectionalGradients } from './cloudGradient';
+import { bandWeight, BRUSHES, CLOUD_VALUES, MAX_CLOUD_STOPS, stopColour, type GradientKey, type DirectionalGradients } from './cloudGradient';
 import type { Look } from './looks';
 
 // Keep the bounce ramp in the second half. Adding a stop to one ramp
@@ -20,6 +20,7 @@ export class CloudBandPalette {
   };
   private readonly targets = slots(() => [new Color(), new Color()]);
   private readonly scene = slots(() => [new Color(), new Color()]);
+  private readonly samples = [0, 1].map(() => CLOUD_VALUES.map(() => ({ left: 0, weight: 0 })));
 
   set(look: Look & DirectionalGradients) {
     const u = this.uniforms;
@@ -33,6 +34,18 @@ export class CloudBandPalette {
     const u = this.uniforms;
     const g = (away ? look.awayGradients ?? look : look)[key];
     if (!g?.enabled) return 0;
+    // Mist, skyline, shadow tint and sheen still need four reference colours.
+    // Locate them by light value, even when points have moved or been removed.
+    if (key === 'cloudGradient') {
+      let left = 0;
+      CLOUD_VALUES.forEach((value, j) => {
+        while (value > g.stops[left + 1].at) left++;
+        const a = g.stops[left].at, b = g.stops[left + 1].at;
+        const sample = this.samples[away ? 1 : 0][j];
+        sample.left = left;
+        sample.weight = bandWeight((value - a) / (b - a), g.blends[left]);
+      });
+    }
     const ramp = away ? u.bandAway : u.bandToward, style = away ? u.awayBandStyle : u.bandStyle;
     g.stops.forEach((stop, j) => {
       const i = first + j;
@@ -46,7 +59,7 @@ export class CloudBandPalette {
     return g.stops.length;
   }
 
-  solve(solveColour: (target: Color, out: Color) => Color) {
+  solve(solveColour: (target: Color, out: Color) => Color, toward?: Color[], away?: Color[]) {
     const u = this.uniforms;
     for (let first = 0; first < capacity; first += MAX_CLOUD_STOPS) {
       for (let side = 0; side < 2; side++) {
@@ -61,6 +74,13 @@ export class CloudBandPalette {
           if (y > ceiling) c.multiplyScalar(ceiling / y);
           ceiling = Math.min(y, ceiling);
           ramp[i].set(c.r, c.g, c.b, ramp[i].w);
+        }
+        // Interpolate in the same scene light as bandSample, after limiting shadows.
+        const palette = side ? away : toward;
+        if (first === 0 && count && palette) {
+          this.samples[side].forEach(({ left, weight }, j) => {
+            palette[j].lerpColors(this.scene[left][side], this.scene[left + 1][side], weight);
+          });
         }
       }
     }
@@ -92,11 +112,6 @@ export const CLOUD_GRADIENT_GLSL = /* glsl */ `
   // A single custom ramp fades back to preset shading at the other end.
   float bandShare(int towardCount, int awayCount, float away) {
     return mix(towardCount > 0 ? 1.0 : 0.0, awayCount > 0 ? 1.0 : 0.0, directionalClouds * away);
-  }
-  vec3 bandCrest(float away) {
-    if (bandCount == 0) return bandAway[awayBandCount - 1].rgb;
-    if (awayBandCount == 0) return bandToward[bandCount - 1].rgb;
-    return mix(bandToward[bandCount - 1].rgb, bandAway[awayBandCount - 1].rgb, directionalClouds * away);
   }
   // World-anchored pigment. The puff pass sends pressure through the same
   // depth and colour boundary test as the ordinary brush. The distant

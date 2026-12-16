@@ -1,12 +1,55 @@
 import { describe, expect, it } from 'vitest';
+import { Color } from 'three';
 import {
-  addCloudStop, bandWeight, MAX_CLOUD_STOPS, moveCloudStop, newBounceGradient, newCloudGradient, removeCloudStop,
+  addCloudStop, bandWeight, editableGradient, MAX_CLOUD_STOPS, moveCloudStop, newBounceGradient, newCloudGradient, removeCloudStop,
   stopColour, validCloudGradient,
 } from '../src/cloudGradient';
 import { CloudBandPalette } from '../src/cloudGradientShader';
 import { applyLook, CLEAR, currentLook, PALETTE_REV, setSunHeight, SKIES, upgradeLighting } from '../src/looks';
 
 describe('cloud gradient', () => {
+  it('shows the current palette at its light values while a previous edit is disabled', () => {
+    const cloudGradient = newCloudGradient();
+    cloudGradient.enabled = true;
+    cloudGradient.stops[3].away = '#ffd650';
+    addCloudStop(cloudGradient, CLEAR, 0.51);
+    const look = { ...CLEAR, awayGradients: { cloudGradient }, customHaze: null, cloudPalette: 'Clear day' };
+    const visible = () => editableGradient(look.awayGradients, 'cloudGradient', look.cloudHighlightSoftness);
+    expect(visible()).toBe(cloudGradient);
+    applyLook(look, 'Apricot sky');
+    const preset = visible();
+    expect(preset.stops.map(s => s.at)).toEqual([0, 0.32, 0.66, 1]);
+    expect(preset.stops.map(s => stopColour(look, s, 'away'))).toEqual([
+      look.cloudAwayDeep, look.cloudAwayShade, look.cloudAwayMid, look.cloudAwayLit,
+    ]);
+    expect(preset.blends).toEqual(newCloudGradient(look.cloudHighlightSoftness).blends);
+    moveCloudStop(preset, 1, 0.25);
+    cloudGradient.enabled = true;
+    expect(visible().stops.map(s => s.at)).toEqual([0, 0.32, 0.51, 0.66, 1]);
+    expect(stopColour(look, visible().stops.at(-1)!, 'away')).toBe('#ffd650');
+  });
+
+  it('samples the edited values for shadow, mist and sheen after limiting bright shadows', () => {
+    const g = newCloudGradient();
+    g.enabled = true;
+    removeCloudStop(g, 1);
+    moveCloudStop(g, 1, 0.50);
+    g.stops[0].away = '#ffffff';
+    g.stops[1].away = '#808080';
+    g.stops[2].away = '#fff0b0';
+    const p = new CloudBandPalette();
+    p.set({ ...CLEAR, awayGradients: { cloudGradient: g } });
+    const toward = Array.from({ length: 4 }, () => new Color(0));
+    const away = Array.from({ length: 4 }, () => new Color(0));
+    p.solve((target, out) => out.copy(target), toward, away);
+    expect(toward.every(c => c.getHex() === 0)).toBe(true);
+    expect(away.map(c => c.getHexString()).slice(0, 2)).toEqual(['808080', '808080']);
+    const halfTone = new Color('#808080').lerp(new Color('#fff0b0'), bandWeight(0.32, g.blends[1]));
+    expect(away[2].getHex()).toBe(halfTone.getHex());
+    expect(away[3].getHexString()).toBe('fff0b0');
+    expect(g.stops[0].away).toBe('#ffffff');
+  });
+
   it('links bounce to its own two swatches and keeps hand-painted bounce stops across look changes', () => {
     const key = 'cloudBounceGradient';
     const g = newBounceGradient();

@@ -5,7 +5,7 @@ import { CloudBandPalette } from '../src/cloudGradientShader';
 import { DistanceHaze, MAX_HAZE_POINTS, presetHaze } from '../src/haze';
 import { applyLook, copyViewHaze, currentLook, presetViews, setSunHeight, SKIES, upgradeLighting, validViewHaze } from '../src/looks';
 import { PaintedSky } from '../src/paintsky';
-import { initialSkyStops, moveSkyStop, validSkyStops, type SkyStop } from '../src/skyGradient';
+import { initialSkyStops, moveSkyStop, SKY_STOP_LIMIT, validSkyStops, type SkyStop } from '../src/skyGradient';
 
 const preset = SKIES['Apricot sky'];
 const settings = () => ({ ...structuredClone(preset), cloudPalette: 'Apricot sky', customHaze: null,
@@ -21,6 +21,41 @@ describe('direction controls', () => {
       expect(sky.uniforms.get('paintRamps')!.value.toArray()).toEqual([0, 0, 1]);
       expect(skyToward.stops).not.toBe(skyAway.stops);
     }
+  });
+
+  it('keeps the two sky searches independent as stops are added and removed', () => {
+    const sky = new PaintedSky();
+    const stops = (n: number): SkyStop[] => Array.from({ length: n }, (_, i) => {
+      const angle = Math.round(i * 90 / (n - 1));
+      return { angle, source: angle, colour: i === 0 ? '#84aacc' : null };
+    });
+    const cuts: Float32Array = sky.uniforms.get('paintCuts')!.value;
+    const width = cuts.length / 2;
+    for (let n = 2; n <= SKY_STOP_LIMIT; n++) {
+      const skyToward = stops(n), skyAway = stops(SKY_STOP_LIMIT + 2 - n);
+      sky.setColours({ ...preset, skyToward, skyAway });
+      expect(sky.uniforms.get('paintRamps')!.value.toArray()).toEqual([n, skyAway.length, 1]);
+      for (const [side, ramp] of [skyToward, skyAway].entries()) {
+        const boundaries = cuts.slice(side * width, (side + 1) * width);
+        expect(Array.from(boundaries).filter(a => a <= 90)).toEqual(ramp.slice(1, -1).map(s => s.angle));
+      }
+    }
+    sky.setColours(preset);
+    expect(cuts.every(a => a > 90)).toBe(true);
+  });
+
+  it('skips fully linked sky stops until an anchor is moved or recoloured', () => {
+    const sky = new PaintedSky(), skyToward = initialSkyStops(1);
+    const count = () => sky.uniforms.get('paintRamps')!.value.x;
+    sky.setColours({ ...preset, skyToward });
+    expect(count()).toBe(0);
+    moveSkyStop(skyToward, 1, skyToward[1].angle + 1);
+    sky.setColours({ ...preset, skyToward });
+    expect(count()).toBe(skyToward.length);
+    skyToward[1].angle = skyToward[1].source;
+    skyToward[0].colour = '#84aacc';
+    sky.setColours({ ...preset, skyToward });
+    expect(count()).toBe(skyToward.length);
   });
 
   it.each(Object.keys(SKIES))('loads independent sky, haze and mist for %s without sharing mutable stops', name => {

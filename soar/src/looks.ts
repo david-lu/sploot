@@ -29,6 +29,7 @@ const BASE = {
   autoExposure: true, manualExposure: 8, exposureComp: 0, bloomOn: false, bloom: 0.05,
   punch: 1, ao: 1, aoRadius: 2, glare: false, glareBloom: 1, glareWash: 1, glareGhosts: 1,
   gradeBright: 1, gradeTint: '#ffffff', gradeTintAmount: 0,
+  rain: 0, wetness: 0, specularity: 1, upperAtmosphere: 0, upperAltitude: 650,
   shadows: true, shadowReach: 1000, localShadowOpacity: 1, matchShadowsToSky: true,
   shadowByHeight: true, skySingle: false, cloudHazeOn: true, skyHazeMix: 1,
   arrows: false, wispDraw: 2500, distantWisps: 0.2, cloudBlend: 0.85, cloudBillows: 1, cloudLitNoise: 0,
@@ -219,6 +220,35 @@ export const SKIES: Record<string, Look> = {
     ...awayPigments('#14223a', '#314864', '#628490', '#ffc882', '#a0cedf'),
     ...pigments('#223458', '#597990', '#98b4b7', '#ffe49c', '#62b3d1'),
   },
+  // A silver break in the overcast. Keep the blue wash translucent enough
+  // for the roof gardens and the cloth to show their own colours in shade.
+  'Rain': {
+    ...BASE, rain: 0.8, wetness: 1, sunHeight: 17, sunTurn: 33, sunSize: 0, sunGlow: 0, exposureComp: -0.7,
+    sunSpread: 72, horizonScale: 1.14, directionalSky: 0.46, directionalHaze: 0.42,
+    skyZenith: '#192b46', skyMid: '#476985', skyHorizon: '#a3bbcd', skyGlow: '#d8e4ed', skyAnti: '#5d7896', skySun: '#ebf8ff',
+    sunlightColour: '#dcefff', sunlightMix: 0.92, ambientBounceColour: '#749cc7', ambientBounceMix: 0.79,
+    sunIntensity: 0.84, distantSunlight: 1.24, buildingSpecular: 1.48, buildingBounce: 0.52, skyFill: 2.32, lightSoftness: 0.76,
+    shadowStrength: 0.88, cloudShadowStrength: 0.24, cloudShadeMix: 0.78, shadowEven: 0.62, localShadowDepth: 0.48,
+    localShadowStart: 95, localShadowFade: 1810, localShadowOpacity: 0.95, lightSkyBlend: 0.12, lightSkyFade: 920,
+    skyShadowDarkenFactor: 0.32, skyShadowContrast: 0.52, skyShadowFill: 0.73,
+    buildingTint: '#b3cbde', buildingLight: 1.23, buildingSat: 0.46,
+    gradeContrast: 1.04, gradeSat: 0.58, gradeTint: '#4075b5', gradeTintAmount: 0.48,
+    directionalBuildings: 0.78, buildingAwayLit: '#cadfee', buildingAwayShade: '#4d6890',
+    buildingAwaySunlight: 0.81, buildingAwayBounce: 0.73, buildingAwaySpecular: 0.92,
+    windowDepth: 0.61, buildingAwayWindowDepth: 0.72, windowFadeDistance: 1490,
+    haze: 22, hazeShadows: 0.92, hazeLiftLimit: 0.012, hazeHighlightFade: 0.28, hazeProfile: haze(
+      [55, 0, '#597892', 0], [290, 0.07, '#6788a4', 0.48], [810, 0.27, '#7699b8', 0.72],
+      [1650, 0.62, '#8eadc5', 0.77, 1], [3350, 0.96, '#b4cadb', 0.69, 2]),
+    cloudHazeHeight: 560, cloudHazeFalloff: 0.51, cloudHazeNear: 60, cloudHazeFar: 780,
+    cloudHazeNearStrength: 0.09, cloudHazeFarStrength: 0.68, cloudHazeTint: '#7e9ebc', cloudHazeTintAmount: 0.78,
+    edgeSketch: 0.82, edgeReach: 230, ao: 1.12, brushwork: 0.48, cloudDensity: 1.48, distantWisps: 0.08,
+    cloudBillows: 1.08, cloudOutlineWidth: 1.25, cloudEdgeSoft: 0.71, cloudBrushAmount: 0.18, cloudBrushSoft: 1.75,
+    cloudSpecularOn: true, cloudSpecular: 0.42, cloudAOAmount: 0.45, cloudBounceAmount: 0.66,
+    directionalClouds: 0.86, cloudHalfToneWidth: 0.52, cloudSkylight: 0.32, cloudShadowSoftness: 0.56,
+    cloudAwaySoftness: 0.96, distantCloudContrast: 0.46, cloudFadeDistance: 1750,
+    ...awayPigments('#344f71', '#4c6e91', '#688eab', '#a2bbd0', '#80a7c9'),
+    ...pigments('#425f83', '#6288a5', '#89a5ba', '#e0edf5', '#9abbd8'),
+  },
   // Let the blue-violet sky fill the shaded concrete. A passing cloud
   // should leave the ledges readable against the rooms behind them.
   'Golden hour': {
@@ -394,7 +424,13 @@ export function setSunHeight(look: Pick<Look, 'sunHeight' | typeof ORIGINAL_KEYS
   look.sunHeight = height;
 }
 
-export const PALETTE_REV = 13;
+export const PALETTE_REV = 14;
+const rainV13 = {
+  cloudShadowStrength: 0.38, buildingSat: 0.21, gradeContrast: 1.08, gradeSat: 0.22, gradeTintAmount: 0.68,
+  cloudAOAmount: 0.64, cloudBounceAmount: 0.52, cloudSkylight: 0.19,
+  cloudAwayDeep: '#13243e', cloudAwayShade: '#304865', cloudAwayMid: '#577897',
+  cloudColDeep: '#243957', cloudColShade: '#4a6885',
+};
 const replacements: Record<string, string> = {
   'Sunset fire': 'Last embers', 'Violet dusk': 'Blue hour', Dreamscape: 'First light', 'Emerald world': 'High summer',
 };
@@ -686,8 +722,20 @@ const previousLighting: Record<string, Partial<Look> | Partial<Look>[]> = {
 };
 
 export function upgradeLighting(saved: Record<string, unknown>) {
+  for (const key of ['rain', 'wetness', 'specularity', 'upperAtmosphere', 'upperAltitude'] as const) {
+    saved[key] ??= CLEAR[key];
+  }
   const prior = saved.cloudRev !== PALETTE_REV;
   const oldAway = saved.awayHaze as ViewHaze | undefined;
+  if (saved.cloudRev === 13) {
+    if (saved.cloudPalette === 'Rain' && !saved.skyToward && !usesGradient(saved)
+      && validSkyStops(saved.skyAway) && isPresetSky('Rain', saved.skyAway)
+      && validViewHaze(oldAway) && sameAir(oldAway, views.Rain.awayHaze)
+      && matchesLook(saved as Look, { ...SKIES.Rain, ...rainV13 })) {
+      Object.assign(saved, structuredClone(SKIES.Rain));
+    }
+    return;
+  }
   if (saved.cloudRev === 12) {
     const name = saved.cloudPalette;
     if (name !== 'Apricot sky' || saved.skyToward || usesGradient(saved)

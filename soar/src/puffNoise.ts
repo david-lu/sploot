@@ -117,6 +117,10 @@ export class PuffNoise {
     this.invalidate();
   };
 
+  replaceBalls(count: number) {
+    for (const level of this.levels) level.reset(count);
+  }
+
   bind(renderer: THREE.WebGLRenderer) {
     if (renderer !== this.renderer) {
       this.renderer?.domElement.removeEventListener('webglcontextrestored', this.reset);
@@ -152,7 +156,7 @@ export class PuffNoise {
 export class NoiseSlots {
   readonly rows: number;
   private readonly offsets: THREE.InstancedBufferAttribute;
-  private readonly slots: Int32Array;
+  private slots: Int32Array;
   private readonly owners: Int32Array;
   private readonly pinned: Uint8Array;
   private readonly misses: Uint32Array;
@@ -173,7 +177,8 @@ export class NoiseSlots {
     this.reset();
   }
 
-  reset() {
+  reset(balls = this.slots.length) {
+    if (this.slots.length !== balls) this.slots = new Int32Array(balls);
     this.offsets.array.fill(-1);
     this.offsets.clearUpdateRanges();
     this.offsets.needsUpdate = true;

@@ -48,18 +48,39 @@ describe('sharing Soar settings', () => {
     source.diveStrength = 0.25;
     source.flareStrength = 1.5;
     source.sound = false;
+    source.ambientSound = 'Rain';
     expect(await openSettingsCode(await settingsCode(source, true), range)).toEqual(source);
     expect(openSettingsFile(settingsFile(source, true), range)).toEqual(source);
   });
 
-  it('leaves pitch controls alone when opening older personal settings', () => {
+  it('opens older dry looks and preserves independent weather edits in a link', async () => {
+    const source = settings();
+    const file = JSON.parse(settingsFile(source, true));
+    delete file.soar.look.specularity;
+    delete file.soar.look.upperAtmosphere;
+    delete file.soar.look.upperAltitude;
+    expect(openSettingsFile(JSON.stringify(file), range)).toEqual(source);
+    delete file.soar.look.rain;
+    delete file.soar.look.wetness;
+    expect(openSettingsFile(JSON.stringify(file), range)).toEqual(source);
+    for (const weather of [{ rain: 0, wetness: 0.5 }, { rain: 0.17, wetness: 0 }, { specularity: 0 },
+      { upperAltitude: 0 }, { upperAtmosphere: 1 }, { rain: 0.7, wetness: 1, specularity: 1.8, upperAtmosphere: 0.6, upperAltitude: 840 }]) {
+      const custom = { ...source, ...weather };
+      expect(await openSettingsCode(await settingsCode(custom, true), range)).toEqual(custom);
+      expect(openSettingsFile(settingsFile(custom, true), range)).toEqual(custom);
+    }
+  });
+
+  it('leaves pitch and ambient sound choices alone when opening older personal settings', () => {
     const file = JSON.parse(settingsFile(settings(), true));
     delete file.soar.personal.diveStrength;
     delete file.soar.personal.flareStrength;
+    delete file.soar.personal.ambientSound;
     const restored = openSettingsFile(JSON.stringify(file), range);
     expect(restored).toHaveProperty('fov', 62);
     expect(restored).not.toHaveProperty('diveStrength');
     expect(restored).not.toHaveProperty('flareStrength');
+    expect(restored).not.toHaveProperty('ambientSound');
   });
 
   it('keeps local history and unknown fields private and can leave out personal settings', async () => {
@@ -72,6 +93,7 @@ describe('sharing Soar settings', () => {
     expect(look).not.toHaveProperty('fov');
     expect(look).not.toHaveProperty('diveStrength');
     expect(look).not.toHaveProperty('flareStrength');
+    expect(look).not.toHaveProperty('ambientSound');
     expect(look).not.toHaveProperty('debug');
     expect(look?.awayHaze.customHaze).toBeNull();
     expect(look?.hazeProfile).not.toBe(look?.awayHaze.hazeProfile);
@@ -89,6 +111,7 @@ describe('sharing Soar settings', () => {
       (s: Options) => { s.hazeProfile!.keys = []; },
       (s: Options) => { s.awayGradients.cloudGradient = { ...newCloudGradient(), blends: [] }; },
       (s: Options) => { s.volume = 5; },
+      (s: Options) => { Object.assign(s, { ambientSound: 'invalid' }); },
       (s: Options) => { s.diveStrength = 0.24; },
       (s: Options) => { s.flareStrength = 1.51; },
     ]) {

@@ -15,7 +15,8 @@ import { HAZE_LIGHTING_GLSL } from './hazeLighting';
 import { Skyline, SKYLINE_END, type SkylineSource } from './skyline';
 import { CLOUD_LAYERS_GLSL, SURFACE_DEPTH_GLSL, SURFACE_NORMAL_GLSL } from './cloudDepth';
 import { BUILDING_SUN_GLSL, LIGHT_AND_SHADE, SHADOW_COLOUR_GLSL, SHADOW_UNIFORMS } from './shadowColour';
-import { bakePuffs, bakeSea, puffsOf, SEA_RELIEF, type Card, type Puff, type PuffField, type PuffMeta } from './puffs';
+import { SEA_RELIEF } from './puffs';
+import { bakeClouds, BALLS_PER_ROW, BALL_STRIDE, CX, CY, CZ, SEA_RESOLUTION, type CloudBake } from './cloudBake';
 import { PuffNoise, READ_NOISE_GLSL } from './puffNoise';
 import { SEA_BASE, random, type Cloud } from './world';
 // Charcoal grain for the silhouette line and brushed shadows.
@@ -29,32 +30,29 @@ import { BRUSHWORK, brushStrokes, brushTexture, cloudPaint, watercolourDabs, STR
  * Otherwise a single depth sample can cut a moving hole through several pixels of cloud, its strokes and outline.
  */
 
-const CX = 256, CY = 112, CZ = 256;
-
+export type { Balls } from './cloudBake';
 export interface CloudLight { sun: THREE.Color; top: THREE.Color; bottom: THREE.Color; horizon: THREE.Color }
 
 /** The coverage map and the noise, shared by both effects. */
 export class CloudField {
-  readonly cover: THREE.Data3DTexture;
+  readonly cover = new THREE.Data3DTexture();
   readonly shape = worleyTexture(64, [4, 8, 16], [0.6, 0.28, 0.12], 11);
   readonly detail = worleyTexture(32, [3, 6, 12], [0.55, 0.3, 0.15], 17, true);
-  readonly min: THREE.Vector3;
-  readonly max: THREE.Vector3;
-  readonly floorLow: number;
-  readonly floorHigh: number;
-  /** The clouds as the Ghibli look draws them: clusters of round puffs, baked into a distance field (puffs.ts). */
-  readonly puffs: THREE.Data3DTexture;
-  readonly puffMin: THREE.Vector3;
-  readonly puffMax: THREE.Vector3;
-  /** The Ghibli Cloud blend's cards for the same clouds (puffs.ts), grown with the puffs so they're where they are. */
-  readonly cards: Card[] = [];
-  /** The same puffs as balls to draw (the Ghibli look's own way: see BALL_FRAG), cloud by cloud, biggest first. */
-  readonly balls: Balls;
+  readonly min = new THREE.Vector3();
+  readonly max = new THREE.Vector3();
+  // The distant sea is painted behind the world. Only the local puffs cast shadows and carry fog.
+  readonly floorLow = 1e9;
+  readonly floorHigh = 1e9;
+  readonly puffs = new THREE.Data3DTexture();
+  readonly puffMin = new THREE.Vector3();
+  readonly puffMax = new THREE.Vector3();
   readonly sea: THREE.DataTexture | null = null;
-  private readonly puffField: PuffField;
+  private baked: CloudBake;
+  get cards() { return this.baked.cards; }
+  get balls() { return this.baked.balls; }
   /** Match the GPU's trilinear sampling at texel centres, including on a slow crossing of the cloud skin. */
   puffAt(x: number, y: number, z: number): number {
-    const { min, max, nx, ny, nz, data } = this.puffField;
+    const { min, max, nx, ny, nz, data } = this.baked.field;
     const u = (x - min[0]) * nx / (max[0] - min[0]) - 0.5;
     const v = (y - min[1]) * ny / (max[1] - min[1]) - 0.5;
     const w = (z - min[2]) * nz / (max[2] - min[2]) - 0.5;
@@ -70,7 +68,7 @@ export class CloudField {
   /** Skip per-pixel fog sampling in clear air. Include both neighbours of
    * every trilinear lookup, even at the very end of the dissolve. */
   fogInReach(eye: THREE.Vector3) {
-    const { min, max, nx, ny, nz, data } = this.puffField;
+    const { min, max, nx, ny, nz, data } = this.baked.field;
     const vx = nx / (max[0] - min[0]), vy = ny / (max[1] - min[1]), vz = nz / (max[2] - min[2]);
     const x = (eye.x - min[0]) * vx - 0.5, y = (eye.y - min[1]) * vy - 0.5, z = (eye.z - min[2]) * vz - 0.5;
     const lo = (a: number, v: number) => Math.max(0, Math.floor(a - CLOUD_FADE_END * v));
@@ -87,39 +85,51 @@ export class CloudField {
   /** The field's uniforms, one set shared by the clouds and their shadows (so they're the same clouds). */
   readonly uniforms: Record<string, THREE.Uniform>;
   constructor(boxes: readonly Cloud[]) {
-    const { cover, min, max } = coverage(boxes);
-    this.cover = cover; this.min = min; this.max = max;
-    // The distant sea is painted behind the world. Only the local puffs cast shadows and carry fog.
-    this.floorLow = this.floorHigh = 1e9;
-    const meta: PuffMeta = { cloud: [], form: [] };
-    const list = puffsOf(boxes, 11, this.cards, meta);
-    const size = 1024, sea = bakeSea(boxes, list, meta, size);
-    if (sea) {
-      const t = new THREE.DataTexture(sea, size, size, THREE.RedFormat);
+    this.baked = bakeClouds(boxes);
+    if (this.baked.sea) {
+      const t = new THREE.DataTexture(this.baked.sea, SEA_RESOLUTION, SEA_RESOLUTION, THREE.RedFormat);
       t.wrapS = t.wrapT = THREE.RepeatWrapping;
       t.magFilter = THREE.LinearFilter;
       t.minFilter = THREE.LinearMipmapLinearFilter;
       t.generateMipmaps = true;
-      t.needsUpdate = true;
       this.sea = t;
     }
-    const pf = bakePuffs(list);
-    this.balls = ballData(list, meta);
-    // (Stored y fastest, so it's laid out as y by x by z: sampled .yxz.)
-    const t = new THREE.Data3DTexture(pf.data, pf.ny, pf.nx, pf.nz);
-    t.format = THREE.RedFormat;
-    // (With mips: the shadows read it coarsely, far along the sun's way.)
-    t.minFilter = THREE.LinearMipmapLinearFilter;
-    t.magFilter = THREE.LinearFilter;
-    t.generateMipmaps = true;
-    t.wrapS = t.wrapT = t.wrapR = THREE.ClampToEdgeWrapping;
-    t.unpackAlignment = 1;
-    this.puffField = pf;
-    t.needsUpdate = true;
-    this.puffs = t;
-    this.puffMin = new THREE.Vector3(...pf.min);
-    this.puffMax = new THREE.Vector3(...pf.max);
+    for (const t of [this.cover, this.puffs]) {
+      t.format = THREE.RedFormat;
+      t.minFilter = t.magFilter = THREE.LinearFilter;
+      t.wrapS = t.wrapT = t.wrapR = THREE.ClampToEdgeWrapping;
+      t.unpackAlignment = 1;
+    }
+    this.puffs.minFilter = THREE.LinearMipmapLinearFilter;
+    this.puffs.generateMipmaps = true;
+    this.upload();
     this.uniforms = fieldUniforms(this);
+  }
+
+  /** Keep the uniforms and their textures shared by fog, shadows, fish and wisps.
+   * The distance field dimensions can change, so release its old GPU storage. */
+  replace(baked: CloudBake) {
+    if (!!this.sea !== !!baked.sea) throw new Error('Cloud layout must retain the same horizon layer');
+    this.puffs.dispose();
+    this.baked = baked;
+    this.upload();
+  }
+
+  private upload() {
+    const { field, cover, sea } = this.baked;
+    this.min.fromArray(cover.min);
+    this.max.fromArray(cover.max);
+    this.cover.image = { data: cover.data, width: CX, height: CY, depth: CZ };
+    this.cover.needsUpdate = true;
+    this.puffMin.fromArray(field.min);
+    this.puffMax.fromArray(field.max);
+    // Stored y fastest, sampled .yxz.
+    this.puffs.image = { data: field.data, width: field.ny, height: field.nx, depth: field.nz };
+    this.puffs.needsUpdate = true;
+    if (this.sea && sea) {
+      this.sea.image.data = sea;
+      this.sea.needsUpdate = true;
+    }
   }
 }
 
@@ -252,7 +262,7 @@ export class CloudShadowEffect extends Effect {
         }
         // The input still carries the MSAA coverage of the world.
         outputColor.rgb = paintShadow(inputColor.rgb, (1.0 - sun) * sunShare, blocked, shadowSky,
-          mat3(csViewInv) * viewPos, p.y, normalY, 0.0, inputColor.a, 0.0);
+          shadowView(mat3(csViewInv) * viewPos), p.y, normalY, 0.0, inputColor.a, 0.0);
         if (mask.g > 0.5 && sun < 1.0) {
           // Preserve the same diffuse fill on characters and props under
           // dense cloud. Cap it at the original paint so ink stays dark.
@@ -328,49 +338,7 @@ export class CloudShadowEffect extends Effect {
   }
 }
 
-// Four RGBA texels per puff. The field is immutable, so the two draws
-// share one copy and only their ordered instance indices need streaming.
-const BALLS_PER_ROW = 512, BALL_STRIDE = 16;
 const BALL_SAMPLES = 4, BALL_NEAR = 4, FADE_START = 22, NEAR_LAYER_END = 160;
-export interface Balls { data: Float32Array; radius: Float32Array; start: Int32Array; count: Int32Array; at: Float32Array }
-function ballData(puffs: readonly Puff[], meta: PuffMeta): Balls {
-  const n = puffs.length, R = new Float32Array(n);
-  for (let i = 0; i < n; i++) R[i] = Math.max(puffs[i].rx, puffs[i].ry, puffs[i].rz);
-  const order = Array.from({ length: n }, (_, i) => i).sort((a, b) => meta.cloud[a] - meta.cloud[b] || R[b] - R[a]);
-  const rows = Math.max(1, Math.ceil(n / BALLS_PER_ROW));
-  const data = new Float32Array(rows * BALLS_PER_ROW * BALL_STRIDE), radius = new Float32Array(n);
-  const start: number[] = [], count: number[] = [], at: number[] = [];
-  let last = -1, lo = [0, 0, 0], hi = [0, 0, 0];
-  const close = () => {
-    if (!start.length) return;
-    const c = start.length - 1, cx = (lo[0] + hi[0]) / 2, cy = (lo[1] + hi[1]) / 2, cz = (lo[2] + hi[2]) / 2;
-    at[c * 4] = cx; at[c * 4 + 1] = cy; at[c * 4 + 2] = cz; at[c * 4 + 3] = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2;
-  };
-  order.forEach((i, k) => {
-    const p = puffs[i], c = meta.cloud[i], o = k * BALL_STRIDE, r = R[i];
-    if (c !== last) { close(); last = c; start.push(k); count.push(0); lo = [1e9, 1e9, 1e9]; hi = [-1e9, -1e9, -1e9]; }
-    count[count.length - 1]++;
-    // (As far as its roughening can push it out.)
-    const e = r * 1.5;
-    lo[0] = Math.min(lo[0], p.x - e); lo[1] = Math.min(lo[1], p.y - e); lo[2] = Math.min(lo[2], p.z - e);
-    hi[0] = Math.max(hi[0], p.x + e); hi[1] = Math.max(hi[1], p.y + e); hi[2] = Math.max(hi[2], p.z + e);
-    data[o] = p.x; data[o + 1] = p.y; data[o + 2] = p.z;
-    data[o + 3] = (Math.sin(i * 12.9898) * 43758.5453) % 1;
-    data[o + 4] = p.rx; data[o + 5] = p.ry; data[o + 6] = p.rz;
-    for (let j = 0; j < 3; j++) {
-      data[o + 8 + j] = meta.form[c * 6 + j];
-      data[o + 12 + j] = meta.form[c * 6 + 3 + j];
-    }
-    // This part of rim displacement depends only on the bank and puff.
-    // Pack it beside the radii so the depth pass skips both form texels.
-    const deck = SEA_BASE + SEA_RELIEF;
-    data[o + 7] = THREE.MathUtils.smoothstep(data[o + 9], deck, deck + 100)
-      * (1 - THREE.MathUtils.smoothstep(r / Math.max(data[o + 12], data[o + 14]), 0.65, 1));
-    radius[k] = r;
-  });
-  close();
-  return { data, radius, start: Int32Array.from(start), count: Int32Array.from(count), at: Float32Array.from(at) };
-}
 
 // The finer mesh starts exactly on the preceding mesh. Each new vertex knows
 // which edge to interpolate, including its noise and lighting normal.
@@ -501,7 +469,7 @@ export class CloudsEffect extends Effect {
   private readonly ballFixMat: THREE.RawShaderMaterial;
   private readonly ballLods: { geo: THREE.InstancedBufferGeometry; ids: THREE.InstancedBufferAttribute; mesh: THREE.Mesh }[] = [];
   private ballSeen = new Uint32Array(1);
-  private readonly bankPlanes: Uint8Array;
+  private bankPlanes: Uint8Array;
   private readonly ballProj = new THREE.Matrix4();
   /**
    * The clouds painted in brush strokes (`strokes`: the broadest brush's width in pixels, for a picture 800 high; 0,
@@ -942,6 +910,21 @@ export class CloudsEffect extends Effect {
   }
 
   private u(name: string) { return this.uniforms.get(name)!; }
+
+  /** Commit the complete bake between frames, including the cached outlines. */
+  replaceClouds(baked: CloudBake) {
+    this.field.replace(baked);
+    const { data, start, radius } = baked.balls;
+    const balls: THREE.DataTexture = this.ballMat.uniforms.tBalls.value;
+    balls.dispose();
+    balls.image = { data, width: BALLS_PER_ROW * 4, height: data.length / (BALL_STRIDE * BALLS_PER_ROW) };
+    balls.needsUpdate = true;
+    this.noise.replaceBalls(radius.length);
+    this.ballSeen = new Uint32Array(start.length);
+    this.bankPlanes = new Uint8Array(start.length * 7);
+    this.inCloud = 0;
+    this.restart();
+  }
 
   setSkyline(source: SkylineSource) {
     this.u('skylineTone').value = source.tone;
@@ -1672,7 +1655,6 @@ const BALL_FRAG = /* glsl */ `
     if (custom > 0.0) {
       float value = cloudBandValue(shade, light, away);
       shadePaint = mix(shadePaint, sqrt(cloudBandPaint(value, away, vWorld, foot, false, pressure)), custom);
-      crestInk = mix(crestInk, bandCrest(away), custom);
       shadeInk = min(shadeInk, crestInk);
     }
     float bounce = 0.0, bouncePressure = 0.0;
@@ -2409,7 +2391,7 @@ const COMPOSITE_GLSL = /* glsl */ `
 
   // Continue the low banks under the whole sky. Project in world space so they
   // stay put as the camera moves. At grazing angles one pixel spans many billows.
-  vec4 distantSea(vec3 ray, vec3 skyCol, vec4 horizon) {
+  vec4 distantSea(vec3 ray, HazeView v, vec4 horizon) {
     vec3 eye = ccViewInv[3].xyz;
     float altitude = eye.y - seaBase;
     if (!seaOn || ray.y >= 0.0 || altitude <= 0.0) return vec4(0.0);
@@ -2459,18 +2441,17 @@ const COMPOSITE_GLSL = /* glsl */ `
       float value = cloudBandValue(smoothstep(-0.46, 0.24, light), light, away);
       float pressure;
       colour = mix(colour, cloudBandPaint(value, away, vec3(p.x, seaBase + height * relief, p.y), footprint, true, pressure), custom);
-      crest = mix(crest, bandCrest(away), custom);
     }
     float sheen = cloudSheen(normal, sunWorld, -ray) * sun;
     // The sea uses linear colour, so square the pigment gain.
     colour += max(sheenGain * sheenGain * crest - colour, vec3(0.0)) * sheen;
-    colour = cloudInAir(colour, ray, dist, skyCol, horizon, 1.0 - sun);
+    colour = cloudInAir(colour, ray, dist, v, horizon, 1.0 - sun);
     return vec4(colour, smoothstep(0.0, 0.16, down) * (1.0 - smoothstep(6000.0, 22000.0, dist)));
   }
 
   // The skyline has depth of its own, beyond the playable draw limit.
   // Its lower floors disappear into the bank directly underneath them.
-  vec4 skylineLayer(vec2 uv, vec3 ray, vec3 skyCol, vec4 horizon, out float d) {
+  vec4 skylineLayer(vec2 uv, vec3 ray, HazeView v, vec4 horizon, out float d) {
     vec4 data = textureLod(tSkyline, uv, 0.0);
     d = 0.0;
     if (data.a <= 0.001) return vec4(0.0);
@@ -2511,7 +2492,7 @@ const COMPOSITE_GLSL = /* glsl */ `
     vec3 wall = (fill + 0.29 * beam) * skylineTone;
     vec3 colour = mix(wall, cloud, bank);
     float contrast = mix(1.0, cloudContrastAt(d), bank);
-    colour = litHaze(mix(skyCol, colour, contrast), ray, d, skyCol, (1.0 - sun) * contrast, bank < 0.5, 0.0);
+    colour = litHaze(mix(v.sky, colour, contrast), ray, d, v, (1.0 - sun) * contrast, bank < 0.5, 0.0);
     // The last editable haze key can be well inside the playable city.
     // Keep losing contrast beyond it, through to the last visible ridge.
     float air = smoothstep(3000.0, ${SKYLINE_END}.0, d);
@@ -2526,12 +2507,12 @@ const COMPOSITE_GLSL = /* glsl */ `
   }
 
   // Only trace the height field where it is visible through the skyline.
-  vec4 distantView(vec2 uv, vec3 ray, vec3 skyCol, vec4 horizon, out float dist) {
+  vec4 distantView(vec2 uv, vec3 ray, HazeView v, vec4 horizon, out float dist) {
     dist = 0.0;
     if (!seaOn) return vec4(0.0);
-    vec4 ridge = skylineLayer(uv, ray, skyCol, horizon, dist);
+    vec4 ridge = skylineLayer(uv, ray, v, horizon, dist);
     if (ridge.a >= 1.0) return ridge;
-    vec4 sea = distantSea(ray, skyCol, horizon);
+    vec4 sea = distantSea(ray, v, horizon);
     float coverage = ridge.a + sea.a * (1.0 - ridge.a);
     float share = ridge.a / max(coverage, 1e-6);
     float deck = (ccViewInv[3].y - seaBase) / max(-ray.y, 0.001);
@@ -2566,9 +2547,9 @@ const COMPOSITE_GLSL = /* glsl */ `
     return weight;
   }
 
-  vec4 hazeCloud(vec4 cl, vec4 data, float front, float weight, vec3 ray, vec3 skyCol, vec4 horizon) {
+  vec4 hazeCloud(vec4 cl, vec4 data, float front, float weight, vec3 ray, HazeView v, vec4 horizon) {
     if (cl.a <= 0.001 || weight <= 0.0) return vec4(0.0);
-    cl.rgb = cl.a * cloudInAir(cl.rgb / cl.a, ray, front, skyCol, horizon, data.z / max(data.a, 0.001));
+    cl.rgb = cl.a * cloudInAir(cl.rgb / cl.a, ray, front, v, horizon, data.z / max(data.a, 0.001));
     return cl * weight;
   }
 
@@ -2643,38 +2624,39 @@ const COMPOSITE_GLSL = /* glsl */ `
     // setting can dissolve them into its colour before horizonStart.
     // The two fades in cloudContrastAt bottom out at contrast squared.
     // At 0.35 or more this stays above cloudAtHorizon's 0.12 dissolve.
+    HazeView v = hazeView(ray, skyCol);
     vec4 mist = vec4(0.0);
     bool background = coverage < 1.0 || fade > 0.0;
     bool hidesHorizon = coverage == 0.0 && opacity == 1.0 && overlap.z <= 0.001
       && max(layers.x, layers.y) <= horizonStart && distantCloudContrast >= 0.35;
     if ((background && opacity < 1.0) || (band > 0.0 && !hidesHorizon && (background || here > horizonStart)))
-      mist = skyMist(skyCol, ray);
+      mist = skyMist(v, ray);
     vec4 horizon = vec4(mix(skyCol, mist.rgb, mist.a), band);
     vec4 farCloud = vec4(0.0), nearCloud = vec4(0.0);
     if (coverage < 1.0 || visible > 0.0) {
-      farCloud = hazeCloud(cl, data, layers.y, farWeight, ray, skyCol, horizon);
-      nearCloud = layers.z > 0.0 ? hazeCloud(cl, data, layers.x, nearWeight, ray, skyCol, horizon) : farCloud;
+      farCloud = hazeCloud(cl, data, layers.y, farWeight, ray, v, horizon);
+      nearCloud = layers.z > 0.0 ? hazeCloud(cl, data, layers.x, nearWeight, ray, v, horizon) : farCloud;
     }
     cl = mix(farCloud, nearCloud, layers.z);
     if (overlap.z > 0.001 && inputColor.a == 0.0) {
       vec4 fg = textureLod(tClouds, overlap.xy, 0.0);
       vec4 fd = textureLod(tCloudDist, overlap.xy, 0.0);
       float front = cloudFront(fd);
-      fg = hazeCloud(fg, fd, front, cloudWeight(front, ray), ray, skyCol, horizon);
+      fg = hazeCloud(fg, fd, front, cloudWeight(front, ray), ray, v, horizon);
       cl = cl * (1.0 - fg.a * overlap.z) + fg * overlap.z;
     }
 
     // MSAA coverage is independent of which sample won the depth resolve. The uncovered samples always
     // see the cloud. For the covered samples, fade the cloud into the surface over the puff's own scale.
     float seaDist = 0.0;
-    vec4 sea = cl.a < 1.0 && (coverage < 1.0 || fade > 0.0) ? distantView(uv, ray, skyCol, horizon, seaDist) : vec4(0.0);
+    vec4 sea = cl.a < 1.0 && (coverage < 1.0 || fade > 0.0) ? distantView(uv, ray, v, horizon, seaDist) : vec4(0.0);
     vec3 scene = inputColor.rgb;
-    vec3 fogInk = cloudStop(2, cloudAway(ray, sunWorld));
+    vec3 fogInk = v.fog;
     if (coverage > 0.0) {
       // A wall between the layers receives just the foreground share.
       vec4 cover = nearCloud * min(visible, layers.z) + farCloud * max(0.0, visible - layers.z);
       if (cover.a < 1.0) {
-        scene = litHaze(scene, ray, here, skyCol, 0.0, true, fade);
+        scene = litHaze(scene, ray, here, v, 0.0, true, fade);
         scene = mix(horizonPaint(scene, horizon, here), horizon.rgb, fade * band);
         scene = mix(scene, sea.rgb, sea.a * fade);
       }
@@ -2696,56 +2678,14 @@ const COMPOSITE_GLSL = /* glsl */ `
     float blur = 0.0;
     if (hazeHasBlur) {
       float eyeY = ccViewInv[3].y;
-      float seaBlur = sea.a * hazeBlur(seaDist, eyeY, ray);
-      float cloudBlur = mix(hazeBlur(layers.y, eyeY, ray), hazeBlur(layers.x, eyeY, ray), layers.z);
-      float covered = mix(hazeBlur(here, eyeY, ray), seaBlur, fade);
+      float seaBlur = sea.a * hazeBlur(seaDist, eyeY, ray, v.away);
+      float cloudBlur = hazeBlur(layers.y, eyeY, ray, v.away);
+      if (layers.z > 0.0) cloudBlur = mix(cloudBlur, hazeBlur(layers.x, eyeY, ray, v.away), layers.z);
+      float covered = mix(hazeBlur(here, eyeY, ray, v.away), seaBlur, fade);
       blur = mix(mix(seaBlur, cloudBlur, cl.a), mix(covered, cloudBlur, cl.a * visible), coverage);
     }
     outputColor = vec4(scene, 1.0 - blur);
   }`;
-
-/**
- * Approximate the banks with soft half ellipsoids. The high streaks and
- * submerged bed taper both above and below their centre.
- */
-function coverage(boxes: readonly Cloud[]) {
-  const min = new THREE.Vector3(Infinity, Infinity, Infinity), max = new THREE.Vector3(-Infinity, -Infinity, -Infinity);
-  const shapes = boxes.map((b) => {
-    const w = b.max[0] - b.min[0], h = b.max[1] - b.min[1], d = b.max[2] - b.min[2];
-    const rounded = b.shape === 'streak' || b.shape === 'bed' || b.shape === 'ball';
-    const s = { cx: (b.min[0] + b.max[0]) / 2, cz: (b.min[2] + b.max[2]) / 2, rx: w * 0.6, rz: d * 0.6, base: b.min[1], tall: h, rounded };
-    min.min(new THREE.Vector3(s.cx - s.rx, s.base - h * 0.3, s.cz - s.rz));
-    max.max(new THREE.Vector3(s.cx + s.rx, s.base + h * 1.1, s.cz + s.rz));
-    return s;
-  });
-  min.subScalar(120);
-  max.addScalar(120);
-  const size = max.clone().sub(min);
-  const vox = new THREE.Vector3(size.x / CX, size.y / CY, size.z / CZ);
-  const data = new Uint8Array(CX * CY * CZ);
-  for (const s of shapes) {
-    const i0 = Math.max(0, Math.floor((s.cx - s.rx - min.x) / vox.x)), i1 = Math.min(CX - 1, Math.ceil((s.cx + s.rx - min.x) / vox.x));
-    const k0 = Math.max(0, Math.floor((s.cz - s.rz - min.z) / vox.z)), k1 = Math.min(CZ - 1, Math.ceil((s.cz + s.rz - min.z) / vox.z));
-    const j0 = Math.max(0, Math.floor((s.base - s.tall * 0.3 - min.y) / vox.y)), j1 = Math.min(CY - 1, Math.ceil((s.base + s.tall * 1.1 - min.y) / vox.y));
-    for (let k = k0; k <= k1; k++) for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
-      const x = min.x + (i + 0.5) * vox.x, y = min.y + (j + 0.5) * vox.y, z = min.z + (k + 0.5) * vox.z;
-      const rho2 = ((x - s.cx) / s.rx) ** 2 + ((z - s.cz) / s.rz) ** 2;
-      const yy = (y - s.base) / s.tall;
-      const q = s.rounded ? rho2 + ((yy - 0.5) / 0.6) ** 2 : rho2 + (yy < 0 ? (yy / 0.25) ** 2 : yy * yy);
-      const c = 1 - smoothstep(0.3, 1.0, q);
-      if (c <= 0) continue;
-      const o = (k * CY + j) * CX + i, v = Math.round(c * 255);
-      if (v > data[o]) data[o] = v;
-    }
-  }
-  const cover = new THREE.Data3DTexture(data, CX, CY, CZ);
-  cover.format = THREE.RedFormat;
-  cover.minFilter = cover.magFilter = THREE.LinearFilter;
-  cover.wrapS = cover.wrapT = cover.wrapR = THREE.ClampToEdgeWrapping;
-  cover.unpackAlignment = 1;
-  cover.needsUpdate = true;
-  return { cover, min, max };
-}
 
 /** Tiling billowy noise: inverted Worley at a few frequencies, summed. */
 function worleyTexture(N: number, cells: number[], weights: number[], seed: number, slopes = false) {
@@ -2792,9 +2732,4 @@ function worleyTexture(N: number, cells: number[], weights: number[], seed: numb
   tex.unpackAlignment = 1;
   tex.needsUpdate = true;
   return tex;
-}
-
-function smoothstep(a: number, b: number, x: number) {
-  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
-  return t * t * (3 - 2 * t);
 }

@@ -13,6 +13,19 @@ describe('cloud-top haze', () => {
 });
 
 describe('haze by distance', () => {
+  it('keeps upper air independent of distance and height falloff, including at full strength', () => {
+    const effect = new DistanceHaze();
+    const upper = effect.uniforms.upperHaze.value;
+    for (const strength of [0, 0.4, 1]) {
+      effect.setUpperAtmosphere(strength, 450);
+      effect.setHeight({ hazeHeightDropOff: true, hazeHalfHeight: 1200 });
+      effect.set(hazeFromDensity(5, 7000), c => c);
+      expect(upper.x).toBe(450);
+      expect(Number.isFinite(upper.y)).toBe(true);
+      expect(1 - Math.exp(-2000 * upper.y)).toBeCloseTo(strength, 4);
+    }
+  });
+
   it('keeps the height rate independent of curve edits and restores full strength when disabled', () => {
     const effect = new DistanceHaze();
     const rate = effect.uniforms.hazeHeightRate;

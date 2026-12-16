@@ -101,8 +101,11 @@ explain the observations. The formulas, limits and controls are Soar’s choices
    toward the current coverage with a 0.18 s time constant. Apply the shadow
    strength controls after this blend. Fish receive cloud cover in the
    material, so the blue actor mask skips the second pass for those pixels.
-   Check [fish lighting](test/fish-light.html) for a pair crossing shade
-   together and then receiving different amounts of light up close.
+   Use centroid interpolation for fish vertex colours. A thin fin can cover
+   a single MSAA sample while missing the pixel centre. Sampling there
+   extrapolates the paint and can flash green. [Fish lighting](test/fish-light.html)
+   checks moving fins at 55–350 m in the multisampled HDR buffer and a pair
+   crossing shade together before receiving individual light up close.
    The cloud pass preserves the same diffuse fill on other charcoal surfaces.
    Fey's materials use her surface normals to receive shadows from the
    walrus and soldiers before MSAA resolves. They skip her own atlas tile.
@@ -149,8 +152,12 @@ explain the observations. The formulas, limits and controls are Soar’s choices
    height drop off** on, the density halves every **Half-density height** metres
    above world zero. Scale distance optical depth and blur by the mean density
    along the sightline. Scale the painted tint by the density at the far end
-   so low roofs keep their warm air when seen from above. The cloud-top
-   integral stays independent. [Haze lighting](src/hazeLighting.ts) adds the two optical depths. Their
+   so low roofs keep their warm air when seen from above.
+   **Upper atmosphere** rises linearly from zero at **Start altitude** to
+   full density 800 m higher. Strength sets the opacity of 2 km at full
+   density. Integrate both parts of the path, including on descent.
+   The cloud-top integral stays independent. [Haze lighting](src/hazeLighting.ts)
+   adds the three optical depths. Their
    relative contributions determine the scattering colour and where to
    sample light. Clouds and buildings use the same directional sky colour
    without the sun disc. **Sky colour in haze** can reduce this to neutral
@@ -159,10 +166,20 @@ explain the observations. The formulas, limits and controls are Soar’s choices
    bright gold tint from overpowering the blue sky above the launch roof.
    The height gradient colours the wall itself. The resulting pixel is the
    transmitted surface colour plus light scattered into the view. Open sky
-   receives only the bank crossing because it already includes the atmosphere.
-5. Resolve partial coverage, draw the transparent wisps, then apply optional
+   receives the bank and upper layers because it already includes distance scattering.
+5. Resolve partial coverage, draw the transparent wisps and rain, then apply optional
    distance blur, bloom, tone mapping and paint. Keep texture at colour
    boundaries and broad areas quiet as distant contrast falls.
+
+**Rain.** Wet surfaces reflect the sky probe more strongly at grazing angles.
+The direct highlight follows the visible sun and the same shadow coverage as
+the underlying paint. **Specularity** scales both reflections, dry building
+glints and enabled cloud sheen before haze. Cloud sheen saturates at its
+full highlight colour. Check the launch
+roof with **Rainfall** at zero, then vary **Surface wetness** while looking
+across the concrete and the flowers. With both controls up, watch for small
+rings in the puddles. [Falling drops](src/rain.ts) use the simulation clock,
+world depth and cloud coverage. Nearby tower boxes approximate shelter indoors.
 
 **Editing each direction.** The panel tabs select controls. The renderer always samples
 both directions using the view ray and sun. [Away presets](src/awayLooks.ts) supply
@@ -237,18 +254,20 @@ or putting the sun overhead, removes the bearing. Solve both sets of colours at 
 same exposure. The reflected colour is independent of the four direct paint stops.
 
 When neighbouring away-facing cloud bands differ strongly in value and hue,
-soften the boundary with **Away band softness** in **Cloud lighting**.
+soften the preset boundary with **Away band softness** in **Away from sun → Cloud gradient**.
 Compare the warm tops and cool half-tones at cloud level and from above.
 Keep the shadow shapes distinct, the outline crisp and the sun-facing view
 unchanged. Check the final image in colour and grayscale.
 
-In **Cloud gradient**, use **Cloud colour** to edit the transition from deep
-shadow to direct light. Use **Bounce light** to colour the light reflected
-onto the lower folds, from sheltered to fully exposed. Each tab keeps its own
-stops, blends and brushes. Unedited bounce colours follow the shadow and
-bounce swatches for each direction. **Bounce strength** scales the light
-after the gradient is sampled, so it leaves the stops in place. Switching
-looks disables both custom gradients and keeps their edits.
+In **Cloud gradient**, the black-to-white scale represents the light reaching
+each fold. **Cloud colour** maps that value to paint. The preset points start
+at 0%, 32%, 66% and 100%. After solving and limiting shadow brightness, sample
+the edited gradient at those same values for shadow tint, mist and sheen.
+Use the blend between neighbouring points even if a point has moved or been
+removed. **Bounce light** maps reflected light on the lower folds independently.
+**Bounce strength** scales the light after the gradient is sampled. Switching
+looks shows the new preset’s points and keeps the last edits available under
+**Restore edits**.
 
 Check the same bearing on a wall, on a cloud and in the mist between them.
 Cloud colour in shadows uses each palette's shade and deep shadow at unit

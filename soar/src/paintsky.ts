@@ -2,6 +2,9 @@ import * as THREE from 'three';
 import { BRUSHWORK, brushTexture } from './brushstroke';
 import { SKY_STOP_LIMIT, skyPaint, skyRamp, type SkyGradients } from './skyGradient';
 
+// Two vec4s per side hold all boundaries between the horizon and zenith.
+const CUTS_PER_SIDE = 8;
+
 /**
  * The painted sky (the Ghibli look's): a sky the way background painters lay one in, rather than the air's physics.
  *
@@ -29,6 +32,7 @@ export const PAINTED_SKY_GLSL = /* glsl */ `
   uniform vec2 paintBand; // Inverse band height and sunward falloff.
   uniform vec4 paintTowardStops[${SKY_STOP_LIMIT}];
   uniform vec4 paintAwayStops[${SKY_STOP_LIMIT}];
+  uniform vec4 paintCuts[4]; // Up to eight interior stops per direction.
   uniform vec3 paintRamps; // Toward and away stop counts, then inverse exposure.
   uniform vec3 paintSun;
   uniform vec2 paintSunShape; // Radius on the unit sphere and glow strength.
@@ -72,14 +76,15 @@ export const PAINTED_SKY_GLSL = /* glsl */ `
     vec4 s = toward ? paintTowardStops[index] : paintAwayStops[index];
     return s.w < 0.0 ? vec4(base, -1.0 - s.w) : vec4(s.rgb * paintRamps.z, s.w);
   }
-  vec3 skyStopColour(bool toward, int count, float angle, vec3 base) {
-    vec4 a = skyStop(toward, 0, base);
-    for (int i = 1; i < ${SKY_STOP_LIMIT}; ++i) {
-      vec4 b = skyStop(toward, i, base);
-      if (angle <= b.w || i == count - 1) return mix(a.rgb, b.rgb, smoothstep(a.w, b.w, angle));
-      a = b;
-    }
-    return a.rgb;
+  vec3 skyStopColour(bool toward, float count, float angle, vec3 base) {
+    // Count the boundaries at or below the angle. Two stops need no
+    // search, and the usual three to six stops fit in one comparison.
+    float index = 0.0;
+    if (count > 2.0) index = dot(step(paintCuts[toward ? 0 : 2], vec4(angle)), vec4(1.0));
+    if (count > 6.0) index += dot(step(paintCuts[toward ? 1 : 3], vec4(angle)), vec4(1.0));
+    vec4 a = skyStop(toward, int(index), base);
+    vec4 b = skyStop(toward, int(index) + 1, base);
+    return mix(a.rgb, b.rgb, smoothstep(a.w, b.w, angle));
   }
 
   // The gradient colours already include the preset tints. The disc, halo
@@ -95,8 +100,8 @@ export const PAINTED_SKY_GLSL = /* glsl */ `
     if (x > 0.0) x /= mix(paintBand.y, 1.0, x);
     float blend = 0.5 + 0.5 * sign(x) * smoothstep(0.0, 1.0, abs(x)) * smoothstep(0.0, 0.45, span);
     vec3 toward = base, away = base;
-    if (paintRamps.x > 0.0) toward = skyStopColour(true, int(paintRamps.x), angle, base);
-    if (paintRamps.y > 0.0) away = skyStopColour(false, int(paintRamps.y), angle, base);
+    if (paintRamps.x > 0.0) toward = skyStopColour(true, paintRamps.x, angle, base);
+    if (paintRamps.y > 0.0) away = skyStopColour(false, paintRamps.y, angle, base);
     return mix(away, toward, blend);
   }
 
@@ -241,6 +246,7 @@ const lerp3 = (a: RGB, b: RGB, t: number): [number, number, number] => [a[0] + (
 export class PaintedSky {
   private readonly toward = Array.from({ length: SKY_STOP_LIMIT }, () => new THREE.Vector4());
   private readonly away = Array.from({ length: SKY_STOP_LIMIT }, () => new THREE.Vector4());
+  private readonly cuts = new Float32Array(2 * CUTS_PER_SIDE);
   private readonly ramps = new THREE.Vector3();
   readonly uniforms = new Map<string, THREE.Uniform>([
     ['paintOn', new THREE.Uniform(0)], ['paintDay', new THREE.Uniform(1)], ['paintSingle', new THREE.Uniform(false)],
@@ -250,6 +256,7 @@ export class PaintedSky {
     ['paintBand', new THREE.Uniform(new THREE.Vector2(1, 1))],
     ['paintTowardStops', new THREE.Uniform(this.toward)],
     ['paintAwayStops', new THREE.Uniform(this.away)],
+    ['paintCuts', new THREE.Uniform(this.cuts)],
     ['paintRamps', new THREE.Uniform(this.ramps)],
     ['paintSunShape', new THREE.Uniform(new THREE.Vector2(sunChord(SUN_DEFAULTS.sunSize), SUN_DEFAULTS.sunGlow))],
     ['skyBrush', new THREE.Uniform(brushTexture())],
@@ -284,9 +291,11 @@ export class PaintedSky {
       skyToward: skyRamp('skyToward', skyToward, scale, paint),
       skyAway: skyRamp('skyAway', skyAway, scale, paint),
     };
-    this.ramps.set(skyToward?.length ?? 0, skyAway?.length ?? 0, 1);
-    if (skyToward) previews.skyToward.write(this.toward);
-    if (skyAway) previews.skyAway.write(this.away);
+    // Keep unused lanes above the zenith, including after removing a stop.
+    this.cuts.fill(91);
+    const toward = previews.skyToward.write(this.toward, this.cuts, 0);
+    const away = previews.skyAway.write(this.away, this.cuts, CUTS_PER_SIDE);
+    this.ramps.set(toward, away, 1);
     return previews;
   }
 

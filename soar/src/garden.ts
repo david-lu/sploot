@@ -312,6 +312,15 @@ export function gardenMaterial(time: THREE.Uniform<number>) {
           float thin = smoothstep(0.34, 0.94, t) * (0.45 + 0.55 * abs(side));
           reflectedLight.directDiffuse *= 1. + vec3(0.68, 0.43, 0.06) * thin * towardSun * towardSun;
         #endif
+      `).replace('#include <opaque_fragment>', /* glsl */ `
+        #if defined(USE_LIGHT_PROBES) && NUM_DIR_LIGHTS > 0
+          if (surfaceWetness > 0.0) {
+            vec3 sky = shGetIrradianceAt(vec3(0., 1., 0.), lightProbe);
+            outgoingLight += wetReflection(normal * mat3(viewMatrix), geometryViewDir * mat3(viewMatrix),
+              sky, directionalLights[0].color * (1.0 - soarCast), 0.48);
+          }
+        #endif
+        #include <opaque_fragment>
       `);
     shader.vertexShader = varyings + /* glsl */ `
       uniform float windTime;
