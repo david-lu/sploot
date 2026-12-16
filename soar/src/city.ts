@@ -569,7 +569,8 @@ export class City {
         // Only the roofs in this view need plant buffers. Reuse a slot as
         // we fly between buildings, leaving just the moss in the distance.
         if (gardens === this.gardens.length) {
-          const garden = new RoofGarden(this.grass ??= gardenMaterial(this.wind));
+          this.grass ??= gardenMaterial(this.wind, SATURATION, this.paint.plantShadows);
+          const garden = new RoofGarden(this.grass, this.paint.plantShadows);
           this.gardens.push(garden);
           this.group.add(garden);
         }

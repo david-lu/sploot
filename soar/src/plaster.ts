@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { FOLIAGE_GLSL, GARDEN_FROM } from './garden';
+import { MOSS_PALETTE, MOSS_DABS, GARDEN_FROM, MOSS_COORDS, MOSS_WASH, MOSS_COLOUR, mossDabs } from './moss';
 import { CLEAR } from './looks';
 import { random } from './world';
 import { WallAO, WALL_AO_GLSL } from './wallAO';
@@ -9,45 +9,24 @@ export class BuildingPaint {
   readonly paintConcrete = new THREE.Uniform(true);
   readonly occlusion = new WallAO();
   readonly gardens = new THREE.Uniform(CLEAR.gardens);
+  readonly plantShadows = new THREE.Uniform(CLEAR.plantShadows);
   readonly washWidth = new THREE.Uniform(CLEAR.washWidth);
   readonly washStrength = new THREE.Uniform(CLEAR.washStrength);
   readonly rain = new THREE.Uniform(new THREE.Vector2()); // rainfall and simulation time
 }
 
-// Small paired strokes of moss. Place them in loose sprays, leaving the
-// middle grey between patches. The plaster's spare alpha channel lets the
-// close moss use the same filtering and texture unit as the concrete.
-function mossSprays(data: Uint8ClampedArray, size: number) {
-  const rand = random(9812);
-  function dab(cx: number, cy: number, angle: number, length: number, width: number, value: number) {
-    const c = Math.cos(angle), s = Math.sin(angle);
-    const extent = Math.ceil(length + width);
-    for (let y = -extent; y <= extent; y++) for (let x = -extent; x <= extent; x++) {
-      const t = (x * c + y * s) / length, v = (y * c - x * s) / width - 0.32 * t * t;
-      const radius = t * t + v * v * (1.1 + 0.53 * t);
-      if (radius > 1) continue;
-      const at = 4 * (((cx + x + size) % size) + size * ((cy + y + size) % size)) + 3;
-      const amount = 1 - THREE.MathUtils.smoothstep(radius, 0.56, 1);
-      data[at] = THREE.MathUtils.lerp(data[at], value + 24 * t, amount);
-    }
-  }
-  for (let patch = 0; patch < 126; patch++) {
-    const px = rand() * size, py = rand() * size, direction = rand() * Math.PI * 2;
-    const n = 2 + Math.floor(rand() * 6);
-    for (let i = 0; i < n; ++i) {
-      const x = Math.round(px + (rand() - 0.5) * 53), y = Math.round(py + (rand() - 0.5) * 40);
-      const angle = direction + rand() - 0.5, length = 3.4 + rand() * 6;
-      dab(x, y, angle, length * 1.36, length * 0.76, 54 + rand() * 36);
-      for (const side of [-1, 1]) {
-        const a = angle + side * (0.42 + 0.51 * rand());
-        const r = length * (0.53 + 0.44 * rand());
-        dab(Math.round(x + r * Math.cos(a)), Math.round(y + r * Math.sin(a)), a, r, r * 0.45, 155 + rand() * 76);
-      }
-    }
-  }
-}
+let plaster: THREE.DataTexture | undefined, stipple: THREE.DataTexture | undefined;
 
-let plaster: THREE.DataTexture | undefined;
+function paintTexture(data: Uint8Array, size: number, format: THREE.PixelFormat) {
+  const texture = new THREE.DataTexture(data, size, size, format);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.magFilter = THREE.LinearFilter;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.generateMipmaps = true;
+  texture.anisotropy = 4;
+  texture.needsUpdate = true;
+  return texture;
+}
 
 /**
  * Overlapping patches of flat colour. Red is value, green is warmth and blue
@@ -94,14 +73,7 @@ function plasterTexture() {
     data[out + 2] = 128 + 210 * noise(x, y, 32) + 115 * noise(x, y, 8) + 65 * noise(x, y, 2) + grain * 30;
     data[out + 3] = 128;
   }
-  mossSprays(data, size);
-  plaster = new THREE.DataTexture(new Uint8Array(data.buffer), size, size);
-  plaster.wrapS = plaster.wrapT = THREE.RepeatWrapping;
-  plaster.magFilter = THREE.LinearFilter;
-  plaster.minFilter = THREE.LinearMipmapLinearFilter;
-  plaster.generateMipmaps = true;
-  plaster.anisotropy = 4;
-  plaster.needsUpdate = true;
+  plaster = paintTexture(new Uint8Array(data.buffer), size, THREE.RGBAFormat);
   return plaster;
 }
 
@@ -120,27 +92,33 @@ function washTexture() {
   texture.needsUpdate = true;
   return texture;
 }
-const wash = new THREE.Uniform(washTexture());
+export const washField = new THREE.Uniform(washTexture());
+
+function bindMossTextures(shader: THREE.WebGLProgramParametersWithUniforms) {
+  if (!stipple) {
+    const { data, size } = mossDabs();
+    stipple = paintTexture(data, size, THREE.RGFormat);
+  }
+  shader.uniforms.mossDabs = { value: stipple };
+  shader.uniforms.washField = washField;
+}
 
 // Use the same position on the wall and on its pencil line, before lighting.
 export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, painted: BuildingPaint, garden: THREE.Texture) {
-  const { occlusion, ...uniforms } = painted;
+  const { occlusion, plantShadows: _rootMarks, ...uniforms } = painted;
   Object.assign(shader.uniforms, uniforms, occlusion);
   shader.uniforms.gardenMap = { value: garden };
   shader.uniforms.plaster = { value: plasterTexture() };
-  shader.uniforms.washField = wash;
-  const varyings = 'varying vec4 vConcrete; varying vec3 vWash; varying vec2 vToSun, vFacade;\n';
-  shader.vertexShader = 'attribute vec3 washScale; uniform float washWidth; uniform vec3 shadowSun;\n' + varyings + shader.vertexShader.replace('#include <fog_vertex>', `
+  bindMossTextures(shader);
+  const varyings = 'varying vec4 vConcrete; varying vec3 vWash; varying vec2 vFacade;\n';
+  shader.vertexShader = 'attribute vec3 washScale; uniform float washWidth;\n' + varyings + shader.vertexShader.replace('#include <fog_vertex>', `
     #ifdef USE_INSTANCING
       vConcrete.xyz = (instanceMatrix * vec4(transformed, 1.0)).xyz;
       vFacade = (vConcrete.xz - fade.yw) * washScale.xz;
-      mat3 axes = mat3(instanceMatrix);
     #else
       vConcrete.xyz = worldPosition.xyz;
       vFacade = (vConcrete.xz - inst[3].xz) * washScale.xz;
-      mat3 axes = mat3(inst);
     #endif
-    vToSun = vec2(dot(normalize(axes[0]), shadowSun), dot(normalize(axes[2]), shadowSun));
     vConcrete.w = abs(inverseTransformDirection(transformedNormal, viewMatrix).y);
     vWash = vConcrete.xyz * washScale / max(washWidth, 0.01);
     #include <fog_vertex>`);
@@ -174,7 +152,8 @@ export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, p
       }
       return mix(gloss, 1.0, smoothstep(20.0, 55.0, range));
     }
-    ${FOLIAGE_GLSL}
+    ${MOSS_PALETTE}
+    ${MOSS_DABS}
   ` + shader.fragmentShader
     .replace('#include <common>', '#include <common>\n' + WALL_AO_GLSL)
     .replace('#include <color_fragment>', CONCRETE_PAINT + '\n#include <color_fragment>')
@@ -183,6 +162,12 @@ export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, p
         vec3 flatNormal = normal;
         #include <normal_fragment_maps>
         normal = normalize(mix(flatNormal, normal, paintDetail));
+      #endif
+      #ifndef CITY_EDGE
+        if (dot(mossTilt, mossTilt) > 0.) {
+          vec3 tilt = mat3(viewMatrix) * mossTilt;
+          normal = normalize(normal + tilt - normal * dot(normal, tilt));
+        }
       #endif`);
 }
 
@@ -202,6 +187,7 @@ const CONCRETE_PAINT = /* glsl */ `
   float paintDetail = 1.0;
   float polish = 0.5;
   float bareConcrete = 1.0;
+  vec3 mossTilt = vec3(0.);
   if (paintConcrete) {
     // Skew the broad shapes across the floors.
     vec3 q = (vWash + vWash.yzx * vec3(0.14, -0.27, 0.33)) / ${WASH_SIZE}.0;
@@ -258,80 +244,35 @@ const CONCRETE_PAINT = /* glsl */ `
   }
   if (gardens) {
     vec2 roofX = dFdx(vShelter.xz), roofY = dFdy(vShelter.xz);
-    // Take derivatives before skipping the unplanted parts of the city.
-    vec3 p = vConcrete.xyz;
-    vec2 along = vec2(p.x - p.z + p.y, 0.57 * p.x + p.z - 0.22 * p.y);
-    vec2 dx = dFdx(along), dy = dFdy(along);
-    // The roof gives even small gardens a few changes of colour. World
-    // position breaks up long stretches and varies repeated building models.
-    vec3 patchUV = vec3(vFacade.x, vShelter.y, vFacade.y) * 0.11 + p * 0.0026;
-    patchUV += patchUV.zxy * vec3(0.21, -0.37, 0.29);
-    vec3 patchX = dFdx(patchUV), patchY = dFdy(patchUV);
+    ${MOSS_COORDS}
     // Only the crown can grow moss. Include the longest trail down
     // the wall, with room for rounding in the filtered height map.
     if (vShelter.y > ${GARDEN_FROM} - 0.36 - 0.02) {
       vec2 roof = gardenSample(textureGrad(gardenMap, vShelter.xz, roofX, roofY));
       float depth = abs(roof.g - vShelter.y);
-      vec2 canopy = vec2(0.0);
-      if (vShelter.y > ${GARDEN_FROM} - 0.045 - 0.02) {
-        // The sunlight offset is constant on each instance. Scale the
-        // gradients to retain the canopy's 0.8 mip bias inside the branch.
-        canopy = gardenSample(textureGrad(gardenMap, vShelter.xz + vToSun * 0.025,
-                                            roofX * exp2(0.8), roofY * exp2(0.8)));
-      }
-      float gap = abs(canopy.g - vShelter.y);
-      if ((roof.r > 0.0 && depth < 0.36) || (canopy.r > 0.0 && gap < 0.045)) {
-        // Keep the roof wash and projected shade beyond the reach of
-        // individual strokes. Let each layer of brushwork recede smoothly.
-        vec2 drift = textureGrad(washField, patchUV, patchX, patchY).rg - 0.5;
-        float distanceM = length(vViewPosition);
-        float closeUp = 1.0 - smoothstep(12.0, 65.0, distanceM);
-        float strokes = brushwork * (1.0 - smoothstep(90.0, 180.0, distanceM));
-        vec2 pigment = vec2(0.0);
-        if (strokes > 0.0) {
-          vec2 wash = textureGrad(skyBrush, 0.115 * along + 0.68 * drift, 0.115 * dx, 0.115 * dy).rg - 0.5;
-          pigment = 0.48 * wash;
-          if (closeUp > 0.0) {
-            mat2 turn = mat2(0.27, 0.17, -0.21, 0.31);
-            vec2 dabs = textureGrad(skyBrush, turn * along - drift.yx + 0.11 * wash, turn * dx, turn * dy).rg - 0.5;
-            pigment += closeUp * (0.24 * wash + 0.43 * dabs);
-          }
-          pigment *= strokes;
-        }
-        float pool = roof.r + 0.58 * pigment.g + 0.24 * pigment.r
-                   + 0.48 * drift.g * (1.0 - smoothstep(0.12, 0.36, roof.r));
-        float reach = 0.017 + 0.23 * max(0.0, pool - 0.25);
-        float cover = smoothstep(0.055, 0.41, pool) * smoothstep(0.0, 0.15, roof.r)
-                    * (1.0 - smoothstep(0.0, reach, depth));
+      if (roof.r > 0.0 && depth < 0.36) {
+        ${MOSS_WASH}
         if (cover > 0.0) {
-          // Cool, deeper cushions under the taller growth with a lighter
-          // yellow-green fringe where the moss breaks back into bare stone.
-          float cushion = smoothstep(0.36, 0.94, pool + 0.54 * drift.r);
-          vec3 moss = foliage(vShelter.xz + 0.095 * drift,
-                              pigment.g + 0.5 * drift.g + 0.09 - 0.32 * cushion,
-                              clamp(0.67 + 0.44 * drift.r + 0.82 * pigment.r - 0.23 * cushion, 0.2, 1.0));
-          if (closeUp > 0.0 && brushwork > 0.0) {
-            // Ground the blades in darker cushions, with brighter groups of
-            // small shoots on their edges. The strokes stay fixed in metres.
-            vec2 marks = along * 0.39 + 0.16 * drift;
-            float sprigs = textureGrad(plaster, marks, 0.39 * dx, 0.39 * dy).a - 0.502;
-            float soil = smoothstep(-0.03, 0.17, pigment.g - 0.47 * drift.r);
-            float fine = closeUp * brushwork;
-            moss *= 1. + fine * (min(0., sprigs) * vec3(1.09, 0.84, 0.61)
-                               - soil * vec3(0.32, 0.21, 0.05));
-            moss += fine * max(0., sprigs) * vec3(0.32, 0.35, 0.115);
-            cover *= 1. + fine * min(0., sprigs) * 0.55 * (1. - cover);
-          }
+          ${MOSS_COLOUR}
+          #ifndef CITY_EDGE
+            float relief = cover * (1. - smoothstep(8., 34., distanceM));
+            if (relief > 0.) {
+              // Fine nap at the scale of the dabs, independent of the wash.
+              const float napScale = 0.68;
+              vec3 q = vec3(along * napScale, 0.5);
+              vec3 du = vec3(dx * napScale, 0.), dv = vec3(dy * napScale, 0.);
+              vec3 stepU = vec3(0.6 / ${WASH_SIZE}.0, 0., 0.), stepV = stepU.yxz;
+              float u = textureGrad(washField, q - stepU, du, dv).r - textureGrad(washField, q + stepU, du, dv).r;
+              float v = textureGrad(washField, q - stepV, du, dv).r - textureGrad(washField, q + stepV, du, dv).r;
+              mossTilt = relief * 0.065 * (u * mossU + v * mossV);
+            }
+          #endif
           diffuseColor.rgb = mix(diffuseColor.rgb, moss, cover);
           // Lose the concrete relief under moss. End both the broad reflection
           // and the sharp glint in the thin outer fringe of the wash.
           paintDetail *= 1.0 - cover;
           bareConcrete = 1.0 - smoothstep(0.0, 0.18, cover);
         }
-        // Project the canopy toward the sun for a soft contact shadow.
-        float contact = smoothstep(0.08, 0.8, canopy.r + 0.32 * pigment.g)
-                      * (1.0 - smoothstep(0.015, 0.045, gap));
-        diffuseColor.rgb *= 1.0 - contact * vec3(0.20, 0.16, 0.10);
       }
     }
   }`;

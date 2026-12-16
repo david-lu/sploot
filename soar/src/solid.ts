@@ -175,6 +175,16 @@ export class CitySolid implements Solid {
     return hit ? fromY - hit.timeOfImpact : null;
   }
 
+  footContact(x: number, y: number, z: number) {
+    // Keep the expensive normal query local to the character's stance.
+    const from = Math.fround(y + 0.15);
+    this.ray.origin.x = x; this.ray.origin.y = from; this.ray.origin.z = z;
+    const hit = this.rapier.castRayAndGetNormal(this.ray, 0.3, true, RAPIER.QueryFilterFlags.ONLY_FIXED);
+    if (!hit || hit.normal.y < 0.6) return null;
+    const n = hit.normal;
+    return { point: [x, from - hit.timeOfImpact, z] as Vec3, normal: [n.x, n.y, n.z] as Vec3 };
+  }
+
   propGapFloor(x: number, y: number, z: number, radius: number, floor: number): number {
     // Find both rims even off centre, where the far one can be a full
     // body width away. Allow a millimetre for float32 city coordinates.

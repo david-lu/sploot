@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { STROKE_ROWS } from './brushstroke';
 import { random, type Vec3 } from './world';
 
-export type Plant = 'grass' | 'dock' | 'daisy' | 'poppy' | 'oats' | 'sage' | 'buttercup';
+export type Plant = 'grass' | 'dock' | 'daisy' | 'poppy' | 'oats' | 'sage' | 'buttercup' | 'fern';
 export const PART = { blade: 0, leaf: 1, stem: 2, petal: 3, poppyPetal: 4, seed: 5, pollen: 6 };
 
 const turn = Math.PI * 2;
@@ -37,10 +37,11 @@ function buildPlant(kind: Plant) {
   const vertices: number[] = [], colours: number[] = [], uv: number[] = [], indices: number[] = [], ink: number[] = [];
   const distant: number[] = [];
   const rnd = random(734 + kind.charCodeAt(0) * 13 + kind.length);
-  function vertex(p: Vec3, t: number, side: number, part: number, row: number, light: number, paint?: THREE.Color) {
+  function vertex(p: Vec3, t: number, side: number, part: number, row: number, light: number,
+                  paint?: THREE.Color, attachment = p[1], halfWidth = 0) {
     vertices.push(...p);
     uv.push(t, side);
-    ink.push(part, row, light);
+    ink.push(part, row, attachment, halfWidth);
     if (paint) colours.push(paint.r * light, paint.g * light, paint.b * light);
     else colours.push(1, 1, 1);
   }
@@ -52,13 +53,17 @@ function buildPlant(kind: Plant) {
     const row = Math.floor(rnd() * STROKE_ROWS), across = fold ? 2 : 1;
     const tilt = (rnd() - 0.5) * 0.25;
     const base = vertices.length / 3;
+    // The whole leaf inherits the shade at its node, even when its tip
+    // curls back down. The stem itself tracks height along its centreline.
+    const node = centre(0)[1];
     for (let i = 0; i < profile.length; ++i) {
       const t = i / (profile.length - 1), p = centre(t), a = angle + twist * t;
       const w = width * profile[i], value = t < 0.5 ? mix(light[0], light[1], 2 * t) : mix(light[1], light[2], 2 * t - 1);
       for (let j = 0; j <= across; ++j) {
         const s = 2 * j / across - 1, b = vertices.length / 3;
         const lift = fold * Math.abs(s) + (part === PART.stem ? 0 : s * (tilt + twist * (t - 0.5)));
-        vertex([p[0] - Math.sin(a) * w * s, p[1] + lift * w, p[2] + Math.cos(a) * w * s], t, s, part, row, value, paint);
+        vertex([p[0] - Math.sin(a) * w * s, p[1] + lift * w, p[2] + Math.cos(a) * w * s],
+          t, s, part, row, value, paint, part === PART.stem ? p[1] : node, w);
         if (i && j) {
           const prev = b - across - 1;
           indices.push(prev - 1, prev, b - 1, b - 1, prev, b);
@@ -79,6 +84,9 @@ function buildPlant(kind: Plant) {
     }
   }
 
+  const dock = kind === 'dock', grass = kind === 'grass';
+  const buttercup = kind === 'buttercup', fern = kind === 'fern';
+  const bladeProfile = fern ? [0.26, 1, 0.86, 0.52, 0.018] : [0.32, 0.86, 1, 0.84, 0.55, 0.018];
   function leaf(start: Vec3, angle: number, reach: number, rise: number, width: number, arch: number, broad: boolean) {
     const x = Math.cos(angle), z = Math.sin(angle), curl = (rnd() - 0.5) * reach * 0.48;
     const light = 0.68 + 0.44 * rnd(), twist = (rnd() - 0.5) * 1.18;
@@ -91,14 +99,12 @@ function buildPlant(kind: Plant) {
       strip(PART.leaf, [0.08, 0.37, 0.83, 1, 0.92, 0.74, 0.43, 0.03], centre, angle, width,
         [0.17, 0.66 * light, light], twist, 0.21);
     } else {
-      strip(PART.blade, [0.32, 0.86, 1, 0.84, 0.55, 0.018], centre, angle, width,
+      strip(PART.blade, bladeProfile, centre, angle, width,
         [0.14, 0.61 * light, 1.09 * light], twist);
     }
   }
 
-  const dock = kind === 'dock', grass = kind === 'grass';
-  const buttercup = kind === 'buttercup';
-  const leaves = buttercup ? 0 : grass ? 13 : dock ? 8 : 5;
+  const leaves = buttercup || fern ? 0 : grass ? 13 : dock ? 8 : 5;
   for (let i = 0; i < leaves; ++i) {
     const a = i * 2.4 + 0.58 * rnd(), flat = (i + rnd()) / leaves;
     const r = (0.09 + 0.38 * flat) * (0.86 + 0.26 * rnd());
@@ -133,7 +139,32 @@ function buildPlant(kind: Plant) {
     }
   }
 
-  if (buttercup) {
+  if (fern) {
+    // Inner fronds stand up while the longer outer ones bow over the moss.
+    // Keep each pair of leaflets on a vertex of the curved stem so they
+    // stay attached through the wind shear and both levels of detail.
+    const spine = [1, 0.95, 0.9, 0.84, 0.76, 0.68, 0.6, 0.5, 0.38, 0.25];
+    for (let i = 0; i < 5; i++) {
+      const a = 2.4 * i + 0.32 * rnd(), c = Math.cos(a), s = Math.sin(a);
+      const reach = 0.22 + 0.073 * i + 0.035 * rnd();
+      const rise = 0.37 - 0.076 * i, curl = 0.055 * (rnd() - 0.5);
+      const rib = (t: number): Vec3 => {
+        const bow = 4 * t * (1 - t), r = reach * t * (0.66 + 0.34 * t);
+        return [c * r - s * curl * bow, mix(-0.024, rise, t) + 0.14 * bow, s * r + c * curl * bow];
+      };
+      strip(PART.stem, spine, rib, a, 0.007, [1, 1, 1]);
+      for (let node = 2; node < spine.length - 1; node++) {
+        const t = node / (spine.length - 1);
+        const size = Math.sin(Math.PI * (0.13 + 0.81 * t));
+        for (const side of [-1, 1]) {
+          const angle = a + side * (1.36 - 0.53 * t + 0.14 * rnd());
+          leaf(rib(t), angle, size * (0.10 + 0.045 * rnd()), 0.035 - 0.049 * t,
+            0.022 * size, 0.012, false);
+        }
+      }
+      leaf(rib(1), a, 0.064, rise * 0.16 - 0.045, 0.015, 0.005, false);
+    }
+  } else if (buttercup) {
     // Low round leaves with little cups of yellow above them. A spray
     // uses one root and one soft contact even when seen from overhead.
     for (let i = 0; i < 8; ++i) {
@@ -204,7 +235,7 @@ function buildPlant(kind: Plant) {
   }
   // Low grass shares the root, contact shadow and draw call of the plant
   // above it. The outer blades turn down onto the moss between clumps.
-  const blades = grass ? 18 : buttercup ? 8 : 12;
+  const blades = grass ? 18 : fern ? 4 : buttercup ? 8 : 12;
   for (let i = 0; i < blades; i++) {
     const a = i * 2.4 + rnd() * 0.65, c = Math.cos(a), s = Math.sin(a);
     const r = 0.08 + 0.14 * rnd(), h = 0.06 + 0.16 * rnd();
@@ -217,7 +248,7 @@ function buildPlant(kind: Plant) {
   geo.setIndex(indices);
   geo.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(colours, 3));
-  geo.setAttribute('ink', new THREE.Float32BufferAttribute(ink, 3));
+  geo.setAttribute('ink', new THREE.Float32BufferAttribute(ink, 4));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
   geo.computeVertexNormals();
   let radius = 0, height = 0;

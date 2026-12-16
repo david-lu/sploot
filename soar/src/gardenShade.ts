@@ -1,7 +1,19 @@
 import * as THREE from 'three';
-import { BRUSHWORK } from './brushstroke';
 import { SHADOW_UNIFORMS } from './shadowColour';
 import { uploadPrefix } from './uploads';
+
+// One colour and falloff for the moss and the foot of each stem. The
+// two soft lobes meet the leaf at p = 0 and fade out inside the quad.
+export const ROOT_LIGHT = /* glsl */ `
+  vec3 rootLight(vec2 p, vec3 sun, float strength, float amount) {
+    vec2 pull = p + 0.26 * sun.xz;
+    float contact = exp(-12. * dot(p, p));
+    float wash = exp(-8. * dot(pull, pull));
+    float beam = strength * smoothstep(0., 0.25, sun.y);
+    float shade = (0.22 * contact + 0.13 * wash * beam) * amount;
+    return 1. - shade * vec3(1., 0.85, 0.51);
+  }
+`;
 
 // A single batch per visible roof. Anchor a cool patch at each root and
 // pull a second, softer mark away from the sun. Moving leaves never
@@ -14,11 +26,10 @@ export function gardenShade(capacity: number, reach: number) {
   geometry.setAttribute('root', roots);
   geometry.instanceCount = 0;
   const material = new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, premultipliedAlpha: true, blending: THREE.MultiplyBlending,
+    depthWrite: false, premultipliedAlpha: true, blending: THREE.MultiplyBlending,
     uniforms: {
       gardenMap: new THREE.Uniform<THREE.Texture | null>(null),
       shadowSun: SHADOW_UNIFORMS.shadowSun, castStrength: SHADOW_UNIFORMS.castStrength,
-      brushwork: BRUSHWORK,
     },
     vertexShader: /* glsl */ `
       #include <common>
@@ -48,30 +59,27 @@ export function gardenShade(capacity: number, reach: number) {
       #include <common>
       #include <logdepthbuf_pars_fragment>
       uniform sampler2D gardenMap;
-      uniform float brushwork, castStrength;
+      uniform float castStrength;
       uniform vec3 shadowSun;
       varying vec3 vRoof;
       varying vec2 vMark;
       flat varying vec3 vLight;
+      ${ROOT_LIGHT}
       void main() {
         #include <logdepthbuf_fragment>
         // Stop at parapets, holes and the step down to a lower slab.
         if (any(lessThan(vRoof.xz, vec2(0.))) || any(greaterThanEqual(vRoof.xz, vec2(1.)))) discard;
         ivec2 cell = ivec2(vRoof.xz * vec2(textureSize(gardenMap, 0)));
         if (abs(texelFetch(gardenMap, cell, 0).g - vRoof.y) > 0.5 / 255. + 1e-5) discard;
-        vec2 p = vMark;
-        vec2 pull = p + vLight.xy * 0.31;
-        float broken = brushwork * (0.08 * sin(17. * p.x + 7. * p.y) + 0.07 * sin(24. * p.y - 9. * p.x));
-        float contact = 1. - smoothstep(0.08, 0.57, length(p) * (1. + broken));
-        float wash = 1. - smoothstep(0.14, 0.64, length(pull) * (1. - broken));
-        float beam = castStrength * smoothstep(0., 0.25, shadowSun.y);
-        // Several roots can multiply the same patch of shaded moss.
-        float shade = (0.22 * contact + 0.13 * wash * beam) * vLight.z;
-        gl_FragColor = vec4(1. - shade * vec3(1., 0.85, 0.51), 1.);
+        vec3 sun = vec3(vLight.x, shadowSun.y, vLight.y);
+        gl_FragColor = vec4(rootLight(vMark, sun, castStrength, vLight.z), 1.);
       }`,
   });
   const mesh = new THREE.Mesh(geometry, material);
   mesh.name = 'root shade';
+  // Paint after the slab and before the leaves (order 1). The translucent
+  // bristles then reveal the shaded moss underneath their silhouette.
+  mesh.renderOrder = 0.5;
   mesh.frustumCulled = mesh.matrixAutoUpdate = false;
   return {
     mesh, roots,

@@ -118,6 +118,36 @@ export function brushStrokes(size = 256): { data: Uint8Array; size: number } {
   return { data, size };
 }
 
+/** Red holds the bristle opacity. Green carries the stem shade along
+ * the stroke, with the same smooth fade across the full blade width. */
+export function leafStrokes() {
+  const size = 256, data = new Uint8Array(size * size * 2), height = size / STROKE_ROWS;
+  for (let row = 0; row < STROKE_ROWS; row++) {
+    const rand = rng(2368 + row * 997);
+    const edge = Float32Array.from({ length: 128 }, rand);
+    const bristles = Float32Array.from({ length: 128 }, rand);
+    for (let x = 0; x < size; x++) {
+      const t = (x + 0.5) / size;
+      const shade = Math.round(255 * (1 - smooth(0, 0.68, t)));
+      for (let y = 0; y < height; y++) {
+        const v = 2 * (y + 0.5) / height - 1;
+        const u = t + (v > 0 ? 0 : 7.2);
+        const sweep = 0.17 * (noise1(edge, u * 6) - 0.5);
+        const strand = y + 24 * sweep + 0.45 * noise1(edge, u * 18);
+        const load = noise1(bristles, strand) - 0.5;
+        const gap = noise1(edge, u * 9 + Math.floor(strand) * 17);
+        const reach = 0.78 + sweep + 0.4 * load + 0.32 * (gap - 0.5)
+          + 0.09 * (noise1(edge, u * 61) - 0.5) - 0.16 * smooth(0.62, 1, t);
+        const alpha = smooth(-0.14, 0.15, Math.max(0.46, reach) - Math.abs(v)) * (1 - smooth(0.85, 1, Math.abs(v)));
+        const at = 2 * ((row * height + y) * size + x);
+        data[at] = Math.round(255 * alpha);
+        data[at + 1] = shade;
+      }
+    }
+  }
+  return { data, size };
+}
+
 /**
  * A flat repeat of the same brushes for the scenery. Red carries value, green
  * carries warmth, both centred on grey. Lay down broad sweeps first, then

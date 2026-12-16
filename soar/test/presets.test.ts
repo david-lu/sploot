@@ -13,7 +13,7 @@ import {
 
 describe('painted presets', () => {
   const textureDefaults = {
-    edgeOpacity: 0.5,
+    edgeOpacity: 0.5, plantShadows: false,
     wallAO: 'Painted', wallStrength: 0.72, wallReach: 0.67, wallBrush: 1.18, wallBrushSize: 1.24, wallPigment: 'Indigo',
     shadowBrush: true, shadowBrushAmount: 0.8, shadowBrushSize: 1, shadowBrushSoft: 0.65, shadowBrushVariation: 0.9,
     cloudTextureStrength: 1, cloudTextureSize: 1, cloudWatercolour: true,
@@ -465,20 +465,23 @@ describe('painted presets', () => {
   it('supplies missing defaults and remembers garden and cloud edits separately', () => {
     const saved: Record<string, unknown> = { ...CLEAR, cloudPalette: 'Clear day', cloudRev: PALETTE_REV };
     delete saved.gardens;
+    delete saved.plantShadows;
     delete saved.cloudDryLight;
     delete saved.cloudSpecularOn;
     delete saved.cloudSpecular;
     upgradeLighting(saved);
-    expect(saved).toMatchObject({ gardens: true, cloudDryLight: 0.32, cloudSpecularOn: false, cloudSpecular: CLEAR.cloudSpecular });
+    expect(saved).toMatchObject({ gardens: true, plantShadows: false, cloudDryLight: 0.32, cloudSpecularOn: false, cloudSpecular: CLEAR.cloudSpecular });
 
     const options = { ...CLEAR, cloudPalette: 'Clear day', cloudRev: PALETTE_REV, customHaze: null };
     for (const name of Object.keys(SKIES)) {
       options.gardens = false;
+      options.plantShadows = true;
       applyLook(options, name);
       expect(options.gardens).toBe(true);
+      expect(options.plantShadows).toBe(false);
       expect(options.cloudDryLight).toBeGreaterThan(0);
       expect(options.cloudSpecular).toBeGreaterThan(0);
-      for (const edit of [{ gardens: false }, { cloudDryLight: 0 }, { cloudSpecularOn: !options.cloudSpecularOn }, { cloudSpecular: 0 }]) {
+      for (const edit of [{ gardens: false }, { plantShadows: true }, { cloudDryLight: 0 }, { cloudSpecularOn: !options.cloudSpecularOn }, { cloudSpecular: 0 }]) {
         const restored = { ...structuredClone(options), ...edit };
         upgradeLighting(restored);
         expect(restored).toEqual({ ...options, ...edit });

@@ -72,7 +72,8 @@ const WEATHER_FIELDS = [...LINK_FIELDS_V1, 'rain', 'wetness'] as const;
 const LIGHTING_FIELDS = ['specularity', 'upperAtmosphere', 'upperAltitude'] as const;
 const LIT_FIELDS = [...WEATHER_FIELDS, ...LIGHTING_FIELDS] as const;
 const FACADE_FIELDS = [...LIT_FIELDS, 'facadeContrast'] as const;
-const LINK_FIELDS = [...FACADE_FIELDS, 'edgeOpacity'] as const;
+const EDGE_FIELDS = [...FACADE_FIELDS, 'edgeOpacity'] as const;
+const LINK_FIELDS = [...EDGE_FIELDS, 'plantShadows'] as const;
 
 // Only the settings themselves travel. The editor's restore history, storage
 // metadata and unrelated debug fields all stay on the sender's device.
@@ -95,7 +96,8 @@ export function settingsFile(o: Options, personal: boolean) {
 }
 export async function settingsCode(o: Options, personal: boolean) {
   const state = snapshot(o, personal);
-  const keys = o.edgeOpacity !== CLEAR.edgeOpacity ? LINK_FIELDS
+  const keys = o.plantShadows ? LINK_FIELDS
+    : o.edgeOpacity !== CLEAR.edgeOpacity ? EDGE_FIELDS
     : o.facadeContrast !== CLEAR.facadeContrast ? FACADE_FIELDS
     : LIGHTING_FIELDS.some(k => o[k] !== CLEAR[k]) ? LIT_FIELDS
     : o.rain || o.wetness ? WEATHER_FIELDS : LINK_FIELDS_V1;
@@ -137,6 +139,7 @@ function readSnapshot(data: Record<string, unknown> | null, inRange: InRange) {
   const fields = s.look;
   if (!('facadeContrast' in fields)) fields.facadeContrast = CLEAR.facadeContrast;
   if (!('edgeOpacity' in fields)) fields.edgeOpacity = CLEAR.edgeOpacity;
+  if (!('plantShadows' in fields)) fields.plantShadows = CLEAR.plantShadows;
   if (LIGHTING_FIELDS.every(k => !(k in fields))) {
     for (const k of LIGHTING_FIELDS) fields[k] = CLEAR[k];
   }
@@ -181,7 +184,7 @@ export async function openSettingsCode(code: string, inRange: InRange) {
   if (!record(data?.soar)) return null;
   const values = data.soar.look;
   if (!Array.isArray(values)) return null;
-  const keys = [LINK_FIELDS_V1, WEATHER_FIELDS, LIT_FIELDS, FACADE_FIELDS, LINK_FIELDS].find(fields => fields.length === values.length);
+  const keys = [LINK_FIELDS_V1, WEATHER_FIELDS, LIT_FIELDS, FACADE_FIELDS, EDGE_FIELDS, LINK_FIELDS].find(fields => fields.length === values.length);
   if (!keys) return null;
   data.soar.look = Object.fromEntries(keys.map((key, i) => [key, values[i]]));
   return restore(data, inRange);

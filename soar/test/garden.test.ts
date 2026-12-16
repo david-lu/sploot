@@ -1,11 +1,14 @@
 import * as THREE from 'three';
 import { expect, it } from 'vitest';
 import { gardenMap, RoofGarden } from '../src/garden';
+import { PART, plantGeometry } from '../src/gardenPlants';
+import { leafStrokes, STROKE_ROWS } from '../src/brushstroke';
+import { mossDabs } from '../src/moss';
 
 const width = 48, height = 160;
 
-function makeView() {
-  const view = new RoofGarden(new THREE.MeshLambertMaterial());
+function makeView(shadows?: THREE.Uniform<boolean>) {
+  const view = new RoofGarden(new THREE.MeshLambertMaterial(), shadows);
   const meshes = view.children as THREE.Mesh<THREE.InstancedBufferGeometry>[];
   const plants = meshes.filter(m => m.name !== 'root shade' && !m.name.endsWith(' distant')).map(m => m.geometry);
   const distant = meshes.filter(m => m.name.endsWith(' distant')).map(m => m.geometry);
@@ -84,6 +87,26 @@ it('leaves open moss between clusters and grows nothing on bare concrete', () =>
   expect(plants.every(g => g.instanceCount === 0)).toBe(true);
 });
 
+it('carries the filtered moss density at each root into both plant detail levels', () => {
+  const moss = gardenMap(new Float32Array(width * width).fill(height), width, height);
+  const data = moss.map.image.data!;
+  // A linear ramp has a known value between texel centres.
+  for (let i = 0; i < width * width; i++) data[4 * i] = 96 + 2 * (i % width) + Math.floor(i / width);
+  const { view, plants, distant } = makeView();
+  const roof = new THREE.Matrix4().makeScale(20, 20, 20);
+  for (const group of [plants, distant]) {
+    view.show(moss, roof, new THREE.Vector3(10, group === plants ? 21 : 56, 10));
+    for (const g of group) {
+      const roots = g.getAttribute('root'), blooms = g.getAttribute('bloom');
+      expect(g.instanceCount).toBeGreaterThan(0);
+      for (let i = 0; i < g.instanceCount; i++) {
+        const x = roots.getX(i) * width - 0.5, z = roots.getZ(i) * width - 0.5;
+        expect(blooms.getW(i)).toBeCloseTo((96 + 2 * x + z) / 255, 6);
+      }
+    }
+  }
+});
+
 it('frames the run to the parapet with plants on both sides of an open path', () => {
   const moss = gardenMap(new Float32Array(width * width).fill(height), width, height);
   const { view, plants } = makeView();
@@ -102,10 +125,86 @@ it('frames the run to the parapet with plants on both sides of an open path', ()
   expect(sides).toEqual(new Set([-1, 1]));
 });
 
-it('keeps one soft contact at each root and releases the shade batch with the garden', () => {
-  const { view, plants, shade } = makeView();
+it('leaves gaps between touches of the same green without alternating light and dark speckles', () => {
+  const { data: texture, size } = mossDabs();
+  expect(texture.length).toBe(size * size * 2);
+  const data = texture.filter((_, i) => i % 2 === 0);
+  let untouched = 0, light = 0, dark = 0, sum = 0, opposites = 0;
+  for (let i = 0; i < data.length; i++) {
+    const value = data[i];
+    if (value === 128) untouched++;
+    if (value > 160) light++;
+    if (value < 96) dark++;
+    sum += value;
+    // Compare marks a brush radius apart, wrapping at the tile boundary.
+    const next = i % size + 4 < size ? i + 4 : i + 4 - size;
+    if ((value - 128) * (data[next] - 128) < 0) opposites++;
+  }
+  expect(untouched).toBeGreaterThan(data.length / 2);
+  expect(opposites).toBeLessThan(data.length * 0.06);
+  expect(Math.min(light, dark)).toBeGreaterThan(data.length / 12);
+  // Mipmap filtering should return to the base green at a distance.
+  expect(Math.abs(sum / data.length - 128)).toBeLessThan(4);
+});
+
+it('groups the moss fringe into tufts with gaps and a neutral average at a distance', () => {
+  const { data, size } = mossDabs();
+  const heights = data.filter((_, i) => i % 2 === 1);
+  let sum = 0, tips = 0, gaps = 0, isolated = 0;
+  for (let i = 0; i < heights.length; i++) {
+    sum += heights[i];
+    if (heights[i] < 32) gaps++;
+    if (heights[i] <= 200) continue;
+    tips++;
+    // Near a tuft's centre, adjacent samples should also carry moss.
+    const next = i % size === size - 1 ? i + 1 - size : i + 1;
+    if (heights[next] < 32) isolated++;
+  }
+  expect(Math.min(tips, gaps)).toBeGreaterThan(heights.length / 5);
+  expect(isolated).toBeLessThan(tips * 0.01);
+  expect(Math.abs(sum / heights.length - 128)).toBeLessThan(4);
+});
+
+it('paints translucent bristle edges around a continuous leaf centre', () => {
+  const { data: texture, size } = leafStrokes(), height = size / STROKE_ROWS;
+  expect(texture.length).toBe(size * size * 2);
+  const data = texture.filter((_, i) => i % 2 === 0);
+  for (let row = 0; row < STROKE_ROWS; row++) {
+    for (const side of [-1, 1]) {
+      let clear = 0, partial = 0;
+      for (let x = 0; x < size; x++) {
+        const centre = (row + 0.5) * height * size + x;
+        expect(data[centre]).toBe(255);
+        const edge = data[centre + side * Math.round(height * 0.4) * size];
+        if (!edge) clear++;
+        if (edge > 0 && edge < 255) partial++;
+      }
+      expect(clear).toBeGreaterThan(0);
+      expect(partial).toBeGreaterThan(size / 5);
+    }
+  }
+});
+
+it('fades the stem shade along each leaf texture independently of the bristle opacity', () => {
+  const { data, size } = leafStrokes();
+  const shade = data.filter((_, i) => i % 2 === 1);
+  const ramp = shade.subarray(0, size);
+  expect(ramp[0]).toBe(255);
+  expect(Math.abs(ramp[Math.floor(size * 0.34)] - 128)).toBeLessThan(3);
+  expect(ramp.slice(Math.ceil(size * 0.68)).every(value => value === 0)).toBe(true);
+  expect(ramp.every((value, i) => !i || (value <= ramp[i - 1] && ramp[i - 1] - value <= 3))).toBe(true);
+  expect(shade.every((value, i) => value === ramp[i % size])).toBe(true);
+});
+
+it('toggles contacts without moving the plants and releases them with the garden', () => {
+  const shadows = new THREE.Uniform(false);
+  const { view, plants, shade, layout } = makeView(shadows);
   const moss = gardenMap(new Float32Array(width * width).fill(height), width, height);
   view.show(moss, new THREE.Matrix4().makeScale(20, 110, 20));
+  expect(shade.instanceCount).toBe(0);
+  const before = layout();
+  shadows.value = true;
+  view.show(moss, view.matrix.clone());
   const marks = shade.getAttribute('root') as THREE.InstancedBufferAttribute;
   const version = marks.version;
   let n = 0;
@@ -122,13 +221,20 @@ it('keeps one soft contact at each root and releases the shade batch with the ga
   expect(shade.instanceCount).toBe(n);
   view.show(moss, view.matrix.clone());
   expect(marks.version).toBe(version);
+  shadows.value = false;
+  view.show(moss, view.matrix.clone());
+  expect(shade.instanceCount).toBe(0);
+  expect(layout()).toEqual(before);
+  shadows.value = true;
+  view.show(moss, view.matrix.clone());
+  expect(shade.instanceCount).toBe(n);
   view.hide();
   expect(shade.instanceCount).toBe(0);
 });
 
-it('builds seven species with unit fold normals and continuous brush coordinates', () => {
+it('builds eight species with unit fold normals and continuous brush coordinates', () => {
   const { plants } = makeView();
-  expect(plants).toHaveLength(7);
+  expect(plants).toHaveLength(8);
   const normal = new THREE.Vector3();
   for (const plant of plants) {
     const p = plant.getAttribute('position'), uv = plant.getAttribute('uv');
@@ -140,6 +246,7 @@ it('builds seven species with unit fold normals and continuous brush coordinates
       expect(uv.getX(i)).toBeGreaterThanOrEqual(0);
       expect(uv.getX(i)).toBeLessThanOrEqual(1);
       expect(Math.abs(uv.getY(i))).toBeLessThanOrEqual(1);
+      if (ink.getX(i) < PART.stem) expect(ink.getW(i)).toBeGreaterThan(0);
     }
     const indices = plant.index!;
     for (let i = 0; i < indices.count; i += 3) {
@@ -147,13 +254,37 @@ it('builds seven species with unit fold normals and continuous brush coordinates
       for (let j = 1; j < 3; j++) {
         expect(ink.getX(indices.getX(i + j))).toBe(ink.getX(start));
         expect(ink.getY(indices.getX(i + j))).toBe(ink.getY(start));
+        // A bent leaf keeps its stem attachment along the entire paint
+        // stroke. Only the stem itself samples a new height at every node.
+        const index = indices.getX(i + j);
+        if (ink.getX(start) === PART.stem) expect(ink.getZ(index)).toBe(p.getY(index));
+        if (ink.getX(start) < PART.stem) expect(ink.getZ(index)).toBe(ink.getZ(start));
       }
     }
   }
 });
 
+it('keeps fern leaflets attached to their curved stems at both detail levels', () => {
+  const { near, far } = plantGeometry('fern');
+  const p = near.getAttribute('position'), uv = near.getAttribute('uv'), ink = near.getAttribute('ink');
+  const visible = new Set(far.index!.array);
+  const nodes: THREE.Vector3[] = [], leaflets: THREE.Vector3[] = [];
+  // Each row has two sides. Only the little grass blades start below the moss.
+  for (let i = 0; i < p.count; i += 2) {
+    const stem = ink.getX(i) === PART.stem;
+    if (!stem && (uv.getX(i) !== 0 || ink.getZ(i) < 0)) continue;
+    expect(visible.has(i) && visible.has(i + 1)).toBe(true);
+    const centre = new THREE.Vector3().fromBufferAttribute(p, i)
+      .lerp(new THREE.Vector3().fromBufferAttribute(p, i + 1), 0.5);
+    if (stem) nodes.push(centre);
+    else leaflets.push(centre);
+  }
+  expect(leaflets.length).toBeGreaterThan(0);
+  for (const leaf of leaflets) expect(nodes.some(node => node.distanceTo(leaf) < 1e-6)).toBe(true);
+});
+
 it('keeps the same roots and shadows when switching to cheaper distant strips', () => {
-  const { view, plants, distant, layout, shade } = makeView();
+  const { view, plants, distant, layout, shade } = makeView(new THREE.Uniform(true));
   const other = makeView();
   const moss = gardenMap(new Float32Array(width * width).fill(height), width, height);
   const roof = new THREE.Matrix4().makeScale(20, 20, 20);
@@ -188,7 +319,7 @@ it('keeps the same roots and shadows when switching to cheaper distant strips', 
 });
 
 it('culls plants with their contacts and keeps gusts and shade at the view edge', () => {
-  const { view, plants, distant, shade } = makeView();
+  const { view, plants, distant, shade } = makeView(new THREE.Uniform(true));
   const moss = gardenMap(new Float32Array(width * width).fill(height), width, height);
   const roof = new THREE.Matrix4().makeScale(20, 20, 20);
   const eye = new THREE.Vector3(10, 21, 10);

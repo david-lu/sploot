@@ -81,6 +81,16 @@ describe('sharing Soar settings', () => {
     expect(openSettingsFile(settingsFile(source, true), range)).toEqual(source);
   });
 
+  it('leaves plant shadows off in older saves and shares an explicit opt-in', async () => {
+    const source = settings();
+    const file = JSON.parse(settingsFile(source, true));
+    delete file.soar.look.plantShadows;
+    expect(openSettingsFile(JSON.stringify(file), range)?.plantShadows).toBe(false);
+    source.plantShadows = true;
+    expect(await openSettingsCode(await settingsCode(source, true), range)).toEqual(source);
+    expect(openSettingsFile(settingsFile(source, true), range)).toEqual(source);
+  });
+
   it('defaults older files to pencil strength and round-trips line opacity', async () => {
     const source = settings();
     const file = JSON.parse(settingsFile(source, true));

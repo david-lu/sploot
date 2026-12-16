@@ -84,12 +84,22 @@ explain the observations. The formulas, limits and controls are Soar’s choices
    Each root stays visible while its wind envelope or its contact shadow intersects
    the view. From 16 m, individual plants switch to simpler strips drawn from the
    same vertices. Check for sudden changes along the edge of the bed during a turn.
-   The [root shade](src/gardenShade.ts) draws once per visible garden, multiplying
-   the slab colour while preserving its coverage. Check the bases of clumps on a
-   parapet in **Wind garden** and **Apricot sky**. Keep the moss visible where
-   the canopy shade and several root shadows overlap. The shade should stay on
-   the slab as the leaves move, then recede with them by 48 m. The moss keeps its
-   broad wash and canopy shade as its last brush strokes fade from 90 to 180 m.
+   Each stem takes a single colour from the two [moss washes](src/moss.ts) at its
+   root. Check the smooth gradients to the tips and the translucent leaf edges
+   against the sky and darker foliage. The smaller wash should break up the broad,
+   soft cushions. Look for groups of dabs where greens meet and check for repeated
+   patches from above. Fern leaflets should stay on their stems as they bend.
+   Varying **Brushwork** should leave the leaf and petal gradients unchanged.
+   **Plant shadows** is off by default. The [root shade](src/gardenShade.ts) draws
+   once per visible garden, before the translucent leaf edges. Match each stem
+   to the centre of its soft ground mark. A little of the shaded moss should
+   show through the base, especially where marks overlap. Each leaf inherits
+   the shade at its attachment. The green channel of the [leaf texture](src/brushstroke.ts)
+   fades that shade along the stroke before lighting, even on a downward curl.
+   The red channel controls only the bristle opacity.
+   Check the roots on a parapet in **Wind garden** and **Apricot sky**. The marks
+   should stay anchored as the leaves move, then recede with them by 48 m.
+   The small dabs fade by 65 m.
    [Fey's charcoal shader](src/charcoal.ts) also shades soldiers, equipment,
    rooftop props, fish, the whale and the walrus. It binds their shared paper,
    brushwork and shadow inputs. [Animal paint and motion](src/animalPaint.ts)

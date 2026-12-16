@@ -24,7 +24,7 @@ const WATERCOLOUR = {
 // breaks up the colour transitions. Keep grain and the all-over stroke pass off.
 const BASE = {
   draw: 7000, detail: 1, sharp: Math.min(globalThis.devicePixelRatio ?? 1, 2), cloudSharp: false,
-  paintedWalls: true, gardens: true, paintFilter: 1, paintFrom: 45, washWidth: 1, washStrength: 0.8,
+  paintedWalls: true, gardens: true, plantShadows: false, paintFilter: 1, paintFrom: 45, washWidth: 1, washStrength: 0.8,
   edges: true, edgeDebug: false, edgeWidth: 5, edgeOpacity: 0.5, edgeWobble: 0, edgeSketch: 1, edgeReach: 300,
   autoExposure: true, manualExposure: 8, exposureComp: 0, bloomOn: false, bloom: 0.05,
   punch: 1, ao: 1, aoRadius: 2, glare: false, glareBloom: 1, glareWash: 1, glareGhosts: 1,
@@ -799,7 +799,7 @@ function upgradePalette(saved: Record<string, unknown>) {
   const away = awayColoursAt(height, current && preset ? SKIES[name] : undefined);
   for (const k of AWAY_KEYS) saved[k] ??= away[k];
   const defaults = { ...BUILDING_LIGHT_DEFAULTS, ...CLOUD_LIGHT_DEFAULTS, ...SUN_DEFAULTS, distantWisps: 1, gardens: current ? CLEAR.gardens : false, cloudDryLight: current ? CLEAR.cloudDryLight : 0, cloudSpecularOn: false,
-    cloudSpecular: v3.CLEAR.cloudSpecular, ...HAZE_HEIGHT, ...CLOUD_HAZE, ...LIGHT_AND_SHADE, ...WATERCOLOUR, ...WALL_AO };
+    plantShadows: CLEAR.plantShadows, cloudSpecular: v3.CLEAR.cloudSpecular, ...HAZE_HEIGHT, ...CLOUD_HAZE, ...LIGHT_AND_SHADE, ...WATERCOLOUR, ...WALL_AO };
   for (const key of Object.keys(defaults) as (keyof typeof defaults)[]) {
     saved[key] ??= current && preset ? SKIES[name][key] : defaults[key];
   }

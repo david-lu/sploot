@@ -1,28 +1,16 @@
 import * as THREE from 'three';
 import { maskBuildingLines } from './actorShadows';
 import { uploadPrefix } from './uploads';
-import { brushStrokes, STROKE_ROWS } from './brushstroke';
-import { castShadows } from './shadowColour';
+import { leafStrokes, STROKE_ROWS } from './brushstroke';
+import { surfaceShadows } from './shadowColour';
 import { random } from './world';
 import { PART, plantGeometry, type Plant } from './gardenPlants';
-import { gardenShade } from './gardenShade';
+import { gardenShade, ROOT_LIGHT } from './gardenShade';
+import { GARDEN_FROM, MOSS_PALETTE } from './moss';
+import { washField } from './plaster';
 
-export const GARDEN_FROM = 0.64;
+export { GARDEN_FROM };
 export const GARDEN_REACH = 48;
-
-// The moss and living leaves share a wash of cool sage through warm olive.
-// Use roof coordinates so the colour follows each patch around a corner.
-export const FOLIAGE_GLSL = /* glsl */ `
-  vec3 foliage(vec2 roof, float variation, float value) {
-    float warmth = 0.44 + 0.23 * sin(dot(roof, vec2(28.0, 14.0)))
-                         + 0.19 * cos(dot(roof, vec2(-13.0, 33.0)));
-    // Keep some sage in the deepest beds. Both the moss and the lower
-    // leaves still receive cast shadows and cloud cover after this wash.
-    vec3 green = mix(vec3(0.04, 0.195, 0.135), vec3(0.32, 0.445, 0.092),
-                     clamp(warmth + variation, 0.0, 1.0));
-    return mix(vec3(0.032, 0.10, 0.074), green, value);
-  }
-`;
 
 // Sample the same roof projection as shelter. The wall shader needs only
 // approximate heights, but the stems must meet the original slab exactly.
@@ -71,7 +59,7 @@ export function gardenMap(top: Float32Array, width: number, height: number) {
 // the same garden slot is assigned to another roof.
 class PlantRoot {
   readonly root = new THREE.Vector4();
-  readonly bloom = new THREE.Vector3();
+  readonly bloom = new THREE.Vector4(); // rotation, warmth, spread, moss density
   readonly bounds = new THREE.Sphere();
   shade = 0;
   nearSq = 0;
@@ -80,7 +68,7 @@ class PlantRoot {
 
 function plantBatch(geometry: THREE.InstancedBufferGeometry, material: THREE.Material, name: string, room: number) {
   const roots = new THREE.InstancedBufferAttribute(new Float32Array(room * 4), 4).setUsage(THREE.DynamicDrawUsage);
-  const blooms = new THREE.InstancedBufferAttribute(new Float32Array(room * 3), 3).setUsage(THREE.DynamicDrawUsage);
+  const blooms = new THREE.InstancedBufferAttribute(new Float32Array(room * 4), 4).setUsage(THREE.DynamicDrawUsage);
   geometry.setAttribute('root', roots);
   geometry.setAttribute('bloom', blooms);
   geometry.instanceCount = 0;
@@ -94,13 +82,13 @@ function plantBatch(geometry: THREE.InstancedBufferGeometry, material: THREE.Mat
     add({ root, bloom }: PlantRoot) {
       const i = geometry.instanceCount++;
       roots.setXYZW(i, root.x, root.y, root.z, root.w);
-      blooms.setXYZ(i, bloom.x, bloom.y, bloom.z);
+      blooms.setXYZW(i, bloom.x, bloom.y, bloom.z, bloom.w);
     },
     upload() {
       mesh.visible = geometry.instanceCount > 0;
       if (!mesh.visible) return;
       uploadPrefix(roots, 4 * geometry.instanceCount);
-      uploadPrefix(blooms, 3 * geometry.instanceCount);
+      uploadPrefix(blooms, 4 * geometry.instanceCount);
     },
   };
 }
@@ -112,7 +100,7 @@ export class RoofGarden extends THREE.Group {
   private readonly shade;
   private source?: ReturnType<typeof gardenMap>;
 
-  constructor(material: THREE.Material) {
+  constructor(material: THREE.Material, private readonly plantShadows = new THREE.Uniform(false)) {
     super();
     this.visible = false;
     this.matrixAutoUpdate = false;
@@ -128,7 +116,7 @@ export class RoofGarden extends THREE.Group {
     this.batches = [
       layer('grass', 142, 1.75, 11), layer('dock', 60, 1.68, 6), layer('oats', 41, 1.6, 6),
       layer('daisy', 58, 1.7, 8), layer('poppy', 45, 1.5, 6), layer('sage', 38, 1.35, 7),
-      layer('buttercup', 76, 1.28, 7),
+      layer('buttercup', 76, 1.28, 7), layer('fern', 36, 1.15, 3),
     ];
     this.shade = gardenShade(this.batches.reduce((n, b) => n + b.patches * b.count, 0), GARDEN_REACH);
     this.add(this.shade.mesh);
@@ -160,7 +148,11 @@ export class RoofGarden extends THREE.Group {
       far.upload();
     }
     // Detail switches leave the contact marks in their original order.
-    if (!shadeChanged) return;
+    if (!this.plantShadows.value) {
+      if (this.shade.mesh.visible) this.shade.set(null, 0);
+      return;
+    }
+    if (!shadeChanged && this.shade.mesh.visible) return;
     let total = 0;
     for (const { plants, used } of this.batches) {
       for (let i = 0; i < used; i++) {
@@ -214,7 +206,7 @@ export class RoofGarden extends THREE.Group {
           const plant = plants[used] ??= new PlantRoot();
           used++;
           plant.root.set(u / width, y / height, v / width, scale);
-          plant.bloom.set(rnd() * Math.PI * 2, 0.54 * (warmth - 0.5) + 0.19 * (rnd() - 0.5), 0.76 + 0.53 * rnd());
+          plant.bloom.set(rnd() * Math.PI * 2, 0.54 * (warmth - 0.5) + 0.19 * (rnd() - 0.5), 0.76 + 0.53 * rnd(), growth);
           const breadth = 0.42 + 0.58 * scale;
           plant.shade = spreadM * breadth;
           // Bound the full gust plus lean from gardenMaterial, and the
@@ -240,96 +232,91 @@ export class RoofGarden extends THREE.Group {
   }
 }
 
-export function gardenMaterial(time: THREE.Uniform<number>) {
-  const strokes = brushStrokes();
-  const brush = new THREE.DataTexture(strokes.data, strokes.size, strokes.size);
+export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value: 1 }, shadows = new THREE.Uniform(false)) {
+  const strokes = leafStrokes();
+  const brush = new THREE.DataTexture(strokes.data, strokes.size, strokes.size, THREE.RGFormat);
   brush.magFilter = THREE.LinearFilter;
   brush.minFilter = THREE.LinearMipmapLinearFilter;
   brush.generateMipmaps = true;
   brush.needsUpdate = true;
-  // Solid edges let the world's MSAA handle fine stems. Use the dry brush
-  // for colour inside the leaf so it can't erase the tip or cut a stalk.
-  const material = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  // Keep the opaque draw order and depth test for overlapping leaves.
+  // The roots and bristle edges blend over the shaded moss.
+  const material = new THREE.MeshLambertMaterial({
+    vertexColors: true, side: THREE.DoubleSide, alphaTest: 0.08,
+    blending: THREE.CustomBlending, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
+    blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
+  });
+  const viewport = new THREE.Vector4(), viewportHeight = new THREE.Uniform(1);
+  material.onBeforeRender = renderer => {
+    viewportHeight.value = renderer.getCurrentViewport(viewport).w;
+  };
   material.onBeforeCompile = shader => {
-    castShadows(shader);
+    surfaceShadows(shader);
+    shader.uniforms.washField = washField;
+    shader.uniforms.buildingSpecular = { value: 0 }; // moss is matte
+    shader.uniforms.saturation = saturation;
+    shader.uniforms.plantShadows = shadows;
     shader.uniforms.windTime = time;
-    shader.uniforms.strokeMap = { value: brush };
+    shader.uniforms.leafStroke = { value: brush };
+    shader.uniforms.viewportHeight = viewportHeight;
     const varyings = /* glsl */ `
-      varying vec4 vStroke; // length, signed width, part, brush row
+      centroid varying vec4 vStroke; // length, signed width, part, brush row
       varying vec3 vLeafNormal;
-      varying vec3 vDab;
+      flat varying vec3 vStem;
+      centroid varying vec3 vRoot; // attachment height, distance fade, blade width in pixels
     `;
     shader.fragmentShader = varyings + /* glsl */ `
-      uniform sampler2D strokeMap;
+      uniform sampler2D leafStroke;
+      uniform float saturation;
+      uniform bool plantShadows;
+      ${ROOT_LIGHT}
     ` + shader.fragmentShader.replace('#include <color_fragment>', /* glsl */ `
         #include <color_fragment>
-        float t = vStroke.x, side = vStroke.y, part = vStroke.z;
-        float pixel = max(fwidth(t), 0.5 * fwidth(side));
-        float detail = brushwork * (1. - smoothstep(0.09, 0.52, pixel));
-        vec2 coords = vec2(0.12 + t * 0.74, (vStroke.w + 0.5 + 0.38 * side) / ${STROKE_ROWS}.);
-        // Keep the thin-tip lighting even when the brush no longer
-        // resolves. Take gradients before the per-fragment detail test.
-        vec2 strokeX = dFdx(coords), strokeY = dFdy(coords);
-        vec3 dabX = dFdx(vDab), dabY = dFdy(vDab);
-        float wetDab = 0.;
-        if (detail > 0. && part < ${PART.pollen}. - 0.5) {
-          vec2 stroke = textureGrad(strokeMap, coords, strokeX, strokeY).rg;
-          float bristle = stroke.y - 0.44 * stroke.x;
-          float rim = smoothstep(0.68, 0.98, side + bristle);
-          float mid = 1. - smoothstep(0.018, 0.09 + pixel, abs(side - 0.07 * bristle));
-          float dab = smoothstep(0.51, 0.64, stroke.x + 0.24 * bristle);
-          // Cut a different slice of the watercolour dabs for each blade.
-          // Sample in leaf coordinates so the marks move with the gust.
-          float pool = textureSize(tDabs, 0).x > 1 ? textureGrad(tDabs, vDab, dabX, dabY).r - 0.5 : 0.;
-          float patchLight = smoothstep(0.055, 0.15, pool) - smoothstep(0.06, 0.17, -pool);
-          wetDab = detail * patchLight;
-          float raised = 0.;
-          if (part < ${PART.stem}.0 - 0.5) {
-            // Branching veins are soft, broken and confined to broad leaves.
-            float veins = 0.;
-            if (part > 0.5) {
-              float fork = t * 5.5 - 1.45 * abs(side) + 0.41 * side * side + 0.2 * bristle;
-              float line = abs(fract(fork) - 0.5);
-              veins = (1. - smoothstep(0.015, 0.105, line)) * (1. - smoothstep(0.025, 0.12, pixel))
-                    * (1. - abs(side)) * smoothstep(0.1, 0.32, t) * (1. - smoothstep(0.67, 0.95, t));
-            }
-            raised = (mid * 0.43 + veins * 0.52) * (0.8 + bristle) + rim * 0.27;
-            float halfTone = smoothstep(0.44, 0.49, t + 0.22 * pool + 0.055 * side);
-            diffuseColor.rgb *= 1. + detail * (0.28 * (smoothstep(-0.05, 0.06, side) - 0.5)
-                              + 0.23 * (halfTone - 0.5) + patchLight * vec3(0.32, 0.21, 0.09));
-          } else if (part > ${PART.petal}.0 - 0.5 && part < ${PART.poppyPetal}.0 + 0.5) {
-            // Deeper pleats radiate out of the cup, with a broken dry edge.
-            raised = 0.18 * patchLight + 0.23 * rim + 0.18 * mid - 0.21 * (1. - smoothstep(0.18, 0.8, t)) * dab;
+        float t = clamp(vStroke.x, 0., 1.), side = clamp(vStroke.y, -1., 1.), part = vStroke.z;
+        bool blade = part < ${PART.stem}.0 - 0.5;
+        if (part < ${PART.stem}.0 + 0.5) {
+          vec3 base = max(mix(vec3(luminance(vStem)), vStem, saturation), 0.) * 0.93;
+          diffuseColor.rgb = base;
+          // Pick up the actual shaded moss, including overlapping root
+          // shadows, in the first few centimetres of a stem or low blade.
+          float fromRoot = max(vRoot.x, 0.) + (blade ? 0.40 * t : 0.);
+          diffuseColor.a *= mix(0.16, 1., smoothstep(0., 0.11, fromRoot));
+          float stemShade = 1.;
+          if (blade) {
+            vec2 coords = vec2(t, (vStroke.w + 0.5 + 0.5 * side) / ${STROKE_ROWS}.);
+            // Thin triangles give unstable UV derivatives. Filter by blade
+            // width and keep at least 16 samples along the shade ramp.
+            float pixel = 1. / max(vRoot.z, 1.);
+            float lod = clamp(log2(${strokes.size / STROKE_ROWS}. * pixel), 0., 4.);
+            vec2 stroke = textureLod(leafStroke, coords, lod).rg;
+            diffuseColor.a *= mix(1., stroke.r, 1. - smoothstep(0.09, 0.44, pixel));
+            stemShade = stroke.g;
+            diffuseColor.rgb = base * (1. + vColor.rgb * mix(t, t * t, 0.7));
           }
-          diffuseColor.rgb *= 1. + detail * (0.66 * bristle + 0.16 * (dab - 0.5)
-                              + raised * vec3(1.0, 0.87, 0.54));
+          if (plantShadows) {
+            // Tint the pigment at the stem attachment before lighting.
+            float shade = stemShade * vRoot.y * (1. - smoothstep(0., 0.25, vRoot.x));
+            diffuseColor.rgb *= rootLight(vec2(0.), shadowSun, castStrength, shade);
+          }
         }
       `).replace('#include <normal_fragment_begin>', 'vec3 normal = normalize(vLeafNormal);')
       .replace('#include <lights_fragment_end>', /* glsl */ `
         #include <lights_fragment_end>
-        // Thin tips warm in transmitted sunlight. Modulate only the beam
-        // left by the city and actor shadow maps, never the ambient fill.
         #if NUM_DIR_LIGHTS > 0
           float towardSun = max(0., -dot(geometryViewDir, directionalLights[0].direction));
-          float thin = smoothstep(0.34, 0.94, t) * (0.45 + 0.55 * abs(side));
-          reflectedLight.directDiffuse *= 1. + vec3(0.68, 0.43, 0.06) * thin * towardSun * towardSun;
+          float thin = blade ? t : smoothstep(0.34, 0.94, t);
+          if (abs(part - ${PART.stem}.0) < 0.5) thin = 0.;
+          reflectedLight.directDiffuse *= 1. + vec3(0.68, 0.43, 0.06) * thin * (0.45 + 0.55 * abs(side)) * towardSun * towardSun;
         #endif
-      `).replace('#include <opaque_fragment>', /* glsl */ `
-        #if defined(USE_LIGHT_PROBES) && NUM_DIR_LIGHTS > 0
-          if (surfaceWetness > 0.0) {
-            vec3 sky = shGetIrradianceAt(vec3(0., 1., 0.), lightProbe);
-            outgoingLight += wetReflection(normal * mat3(viewMatrix), geometryViewDir * mat3(viewMatrix),
-              sky, directionalLights[0].color * (1.0 - soarCast), 0.48, wetDab);
-          }
-        #endif
-        #include <opaque_fragment>
       `);
     shader.vertexShader = varyings + /* glsl */ `
       uniform float windTime;
+      uniform float viewportHeight;
+      uniform highp sampler3D washField;
+      ${MOSS_PALETTE}
       attribute vec4 root;
-      attribute vec3 bloom;
-      attribute vec3 ink;
-      ${FOLIAGE_GLSL}
+      attribute vec4 bloom;
+      attribute vec4 ink;
     ` + shader.vertexShader
       // Keep the shadow-map offset vertical. The folds have their own
       // lighting normals, shared by both sides of each translucent leaf.
@@ -365,19 +352,20 @@ export function gardenMaterial(time: THREE.Uniform<number>) {
         float form = ink.x < 1.5 ? 0.46 : 0.31;
         if (ink.x > 1.5) tuft = vec3(0., 1., 0.);
         vec3 litNormal = mix(tuft, n, form) + vec3(0., 0.13, 0.);
-        vLeafNormal = mat3(modelViewMatrix) * (litNormal / size);
         vStroke = vec4(uv, ink.xy);
-        vDab = vec3(root.x * 7.0 + 0.71 * uv.x, root.z * 9.0 + 0.17 * uv.y, ink.y * 0.23 + bloom.y);
+        vRoot = vec3(ink.z, fade, ink.w * spread * scale);
         if (ink.x <= ${PART.stem}.0) {
-          float open = smoothstep(0.05, 0.9, uv.x);
-          float warmth = 0.18 * (open - 0.75) + 0.095 * (ink.y - 1.5);
-          warmth -= 0.36 * (1. - smoothstep(0.12, 0.44, position.y));
-          vec3 green = foliage(root.xz, bloom.y + warmth, ink.z);
-          // Group the cooler inner leaves beneath a few yellow-green tips.
-          float crown = smoothstep(0.018, 0.35, position.y);
-          vec3 shade = mix(vec3(0.45, 0.61, 0.75), vec3(0.89, 0.97, 0.88), crown);
-          vColor.rgb = green * shade * mix(vec3(0.65, 0.74, 0.86), vec3(1.04, 1.02, 0.85), open);
-          vColor.rgb += vec3(0.052, 0.052, 0.012) * open * open * ink.z * crown;
+          // Anchor the whole gradient to the moss colour under the stem.
+          vec2 facade = mat2(modelMatrix[0].xz / size.x, modelMatrix[2].xz / size.z) * (root.xz - 0.5);
+          vec3 bed = washCoords(place, facade, root.y);
+          float value = cushionValue(mossWash(bed, vec3(0.), vec3(0.)).r, bloom.w);
+          vStem = mossGreen(value);
+          float tip = ink.x == ${PART.stem}.0 ? 0. : uv.x;
+          litNormal = mix(vec3(0., 1., 0.), litNormal, tip);
+          // All blades on one plant share a positive lift, from pale green to gold.
+          float light = fract(bloom.x * 1.73);
+          float crown = smoothstep(-0.12, 0.16, value);
+          vColor.rgb = (0.5 + (1.15 + 0.98 * crown) * light * light) * vec3(1.85, 1., 0.36);
         } else {
           vColor.rgb *= vec3(1.0 + 0.22 * bloom.y, 1.0, 1.0 - 0.27 * bloom.y);
           if (ink.x == ${PART.poppyPetal}.) {
@@ -387,6 +375,10 @@ export function gardenMaterial(time: THREE.Uniform<number>) {
             vColor.rgb += smoothstep(0.6, 1., uv.x) * vec3(0.15, 0.05, 0.034);
           }
         }
+        vLeafNormal = mat3(modelViewMatrix) * (litNormal / size);
+      `).replace('#include <project_vertex>', /* glsl */ `
+        #include <project_vertex>
+        vRoot.z *= projectionMatrix[1][1] * viewportHeight / max(gl_Position.w, 1e-5);
       `);
   };
   return material;

@@ -88,6 +88,8 @@ export interface Solid {
   readonly propRevision?: number;
   /** Ignore rooftop props when looking for the building's own top slab. */
   floorBelow(x: number, y: number, z: number, buildingsOnly?: boolean): number | null;
+  /** Nearby fixed surface at a foot's expected height, including the triangle's orientation. */
+  footContact?(x: number, y: number, z: number): { point: Vec3; normal: Vec3 } | null;
   /** The actual top storey is loaded before the rest of this building. */
   roofReady?(block: Block): boolean;
   /** Fixed box standing on the slab. Release it when its roof streams out. */

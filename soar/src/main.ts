@@ -849,7 +849,7 @@ const SKY_KNOBS: Record<Exclude<keyof Look, 'hazeProfile' | CloudColourKey>, str
   ...WALL_KNOBS,
   ...CLOUD_HAZE_KNOBS,
   draw: 'Draw distance', paintedWalls: 'Painted buildings', brushwork: 'Brushwork', paintFilter: 'Paint filter',
-  washWidth: 'Wash width', washStrength: 'Wash strength', gardens: 'Roof gardens',
+  washWidth: 'Wash width', washStrength: 'Wash strength', gardens: 'Roof gardens', plantShadows: 'Plant shadows',
   paintFrom: 'Paint from', detail: 'Building detail', buildingLight: 'Building brightness',
   buildingTint: 'Building tint', buildingSat: 'Building saturation', exposureComp: 'Exposure compensation',
   autoExposure: 'Auto exposure', manualExposure: 'Fixed exposure', bloomOn: 'Bloom on',
@@ -961,6 +961,7 @@ function applyOptions() {
   city.setEdges(options.edges && options.edgeOpacity > 0, options.edgeReach);
   city.setPainted(options.paintedWalls);
   city.paint.gardens.value = options.gardens;
+  city.paint.plantShadows.value = options.plantShadows;
   city.paint.washWidth.value = options.washWidth;
   city.paint.washStrength.value = options.washStrength;
   city.paint.occlusion.set(options);
@@ -1130,6 +1131,7 @@ let mouseLook: HTMLInputElement;
   panel.number(picture, { label: SKY_KNOBS.draw, tip: 'How far you can see (m): past it everything is lost in the haze, and isn\'t drawn. Lower is quicker.', value: options.draw, min: 1500, max: 16000, step: 250, reset: 7000, format: (v) => `${Math.round(v)} m`, set: (v) => { options.draw = v; showHaze(); applyOptions(); } });
   panel.toggle(picture, { label: SKY_KNOBS.paintedWalls, tip: 'Paint each building with broad washes of colour and bring out the worn plaster up close.', value: options.paintedWalls, set: (v) => { options.paintedWalls = v; applyOptions(); } });
   panel.toggle(picture, { label: SKY_KNOBS.gardens, tip: 'Let moss spill over the ruined walls and grow patches of wildflowers on exposed roofs.', value: options.gardens, set: (v) => { options.gardens = v; applyOptions(); } });
+  panel.toggle(picture, { label: SKY_KNOBS.plantShadows, tip: 'Blend a soft shadow from the moss up each stem and along the bases of the leaves.', value: options.plantShadows, set: (v) => { options.plantShadows = v; applyOptions(); } });
   panel.number(picture, {
     label: SKY_KNOBS.washWidth, value: options.washWidth, min: 0.25, max: 2, step: 0.05, reset: CLEAR.washWidth,
     tip: 'Size of the broad colour patches. At 100% a wash spans the width of the building.',
@@ -1143,7 +1145,7 @@ let mouseLook: HTMLInputElement;
   });
   panel.percentSlider(picture, {
     label: SKY_KNOBS.brushwork, value: options.brushwork,
-    tip: 'Adjust the dabs in highlights and the brush marks on Fey’s hair, plaster, rooftop equipment, the sky, the whale, the walrus, shadow edges and cloud transitions. Bounce texture controls cloud bounce separately.',
+    tip: 'Adjust the dabs in highlights and the brush marks on Fey’s hair, moss, plaster, rooftop equipment, the sky, the whale, the walrus, shadow edges and cloud transitions. Bounce texture controls cloud bounce separately.',
     set: (v) => { options.brushwork = v; applyOptions(); },
   });
   panel.number(picture, { label: SKY_KNOBS.paintFilter, tip: 'The finished picture repainted in flat touches of colour with their edges kept (a Kuwahara filter): how broad the touches are, in pixels. Fine detail far off, a tower’s hundred windows, goes to brushwork (0: off, and it costs nothing)', value: options.paintFilter, min: 0, max: 8, step: 0.5, reset: CLEAR.paintFilter, format: (v) => `${v.toFixed(1)} px`, set: (v) => { options.paintFilter = v; applyOptions(); } });

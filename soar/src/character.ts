@@ -43,6 +43,7 @@ import { SneakPose, TOE_HEIGHT, sneakClips } from '../../monet/src/sneak';
 import { Hands, FINGERS } from '../../monet/src/hands';
 import { RAG_POINTS, Ragdoll, ragdollReady, warmRagdoll, type RagName, type RagPart } from './ragdoll';
 import { Shawl } from './shawl';
+import { SlopeIdle } from './slopeIdle';
 import { charcoalMaterial, charcoalMesh } from './charcoal';
 import { HERO_HEIGHT as HEIGHT } from './figureSize';
 import type { Vec3 } from './world';
@@ -115,6 +116,8 @@ export class Character {
   private runTravel = 0;
   private bodyQ = new THREE.Quaternion();
   private readonly rideTilt = new THREE.Quaternion();
+  private slope!: SlopeIdle;
+  private balance = 0;
   private seated = 0;
   private lean = 0;
   private speedBefore = 0;
@@ -200,6 +203,7 @@ export class Character {
     const box = new THREE.Box3().setFromObject(model);
     const height = box.max.y - box.min.y;
     const scale = HEIGHT / height;
+    this.slope = new SlopeIdle(J, this.index, scale);
     for (const point of [this.grip, this.pinch]) {
       const side = point.side;
       const turn = this.handTurn(side, [0, 0, 1], [side === 'L' ? -1 : 1, 0, 0]);
@@ -322,11 +326,12 @@ export class Character {
   bootClearance(f: Flyer, side: 'L' | 'R') {
     const at = f.renderPos ?? f.pos;
     const up = this.v3.set(0, 1, 0).applyQuaternion(this.rideTilt);
+    if (this.balance) up.lerp(this.slope.normal, this.balance).normalize();
     const height = (name: string) => {
       const m = this.bones.get(name + side)!.matrixWorld.elements;
       return (m[12] - at[0]) * up.x + (m[13] - at[1] + f.hip) * up.y + (m[14] - at[2]) * up.z;
     };
-    const toe = THREE.MathUtils.lerp(0.02, TOE_HEIGHT, smooth01(f.crouch));
+    const toe = THREE.MathUtils.lerp(0.02, TOE_HEIGHT, smooth01(f.crouch) + this.balance);
     return Math.min(height('foot') - SOLE, height('toe') - toe);
   }
 
@@ -427,10 +432,13 @@ export class Character {
     }
     this.idleTime += dt;
     sampleClip(C.idle!, this.idleTime, J, P.idle);
+    const standing = this.preview || low === 1 ? 0 : st.idle * (1 - (bow?.weight ?? 0));
+    const slope = this.slope.weight(f, dt, standing);
+    if (slope > 0) this.slope.pose(f, this.idleTime, P.tmp.copy(P.idle));
     sampleClip(C.walk!, st.phase * C.walk!.duration, J, P.walk);
     sampleClip(C.run!, st.phase * C.run!.duration, J, P.run);
     sampleClip(C.sprint!, st.phase * C.sprint!.duration, J, P.sprint);
-    blendPoses(P.ground, [[P.idle, st.idle], [P.walk, st.walk], [P.run, st.run], [P.sprint, st.sprint]]);
+    blendPoses(P.ground, [[P.idle, st.idle - slope], [P.tmp, slope], [P.walk, st.walk], [P.run, st.run], [P.sprint, st.sprint]]);
     if (low > 0 && C.crouch && C.sneak) {
       st.phase = this.sneak.blend(dt, target, st.phase, this.idleTime, J, P, C.crouch, C.sneak, this.hands, this.mirrorPose, !!opener);
     } else this.sneak.stand(st.speed);
@@ -603,6 +611,7 @@ export class Character {
     // --- Where she is: the root at her hips, the lowest foot kept on the floor.
     worldMatrices(J, P.out, this.world);
     const onFoot = (1 - airW) * (1 - sw);
+    this.balance = slope * onFoot * (1 - low) * (1 - st.land);
     const drop = this.lowestFoot() - this.unit.foot;
     const rise = Math.max(this.y('hips') - this.unit.hips, 0);
     // Let the hips travel over the stride while both feet are in transit.
@@ -767,6 +776,8 @@ export class Character {
         : entry?.kind === 'rear' ? smooth01(entry.phase / 0.19) : entry ? smooth01(entry.phase * 2) : 1;
       y = THREE.MathUtils.lerp(y, at[1] + mount.heave * follow, this.seated);
     }
+    // The slope pose already places both feet against their individual contacts.
+    y = THREE.MathUtils.lerp(y, at[1] - f.hip + this.slope.height, this.balance);
     this.root.position.set(at[0], y, at[2]);
     if (off) {
       // Keep the palms down for the push, then catch up with the ballistic
@@ -798,8 +809,10 @@ export class Character {
       this.rideTilt.slerp(tilt, 1 - Math.exp(-18 * dt));
       if (!f.rideNormal && this.rideTilt.w > 0.99999) this.rideTilt.identity();
       const floor = at[1] - f.hip;
-      this.root.position.set(at[0], floor, at[2]).addScaledVector(up.applyQuaternion(this.rideTilt), y - floor);
-      this.root.quaternion.premultiply(this.rideTilt);
+      // The balancing stance is solved upright. Only bank the remaining gait.
+      tilt.identity().slerp(this.rideTilt, 1 - this.balance);
+      this.root.position.set(at[0], floor, at[2]).addScaledVector(up.applyQuaternion(tilt), y - floor);
+      this.root.quaternion.premultiply(tilt);
     }
     if (move.kind === 'getup' && move.weight > 0) {
       this.root.position.addScaledVector(this.getUpOffset, 1 - getUpReach(f.modeTime / LANDING_TIME.getup));

@@ -15,6 +15,7 @@
   import { SEA_SIZE } from '../src/world';
   import { BRUSHWORK } from '../src/brushstroke';
   import { gardenMap, gardenMaterial, RoofGarden } from '../src/garden';
+  import { PART } from '../src/gardenPlants';
   import { charcoalMaterial } from '../src/charcoal';
   import { WalrusView } from '../src/walrusView';
   import { LIGHT_AND_SHADE, LOCAL_SHADOW_FADE, LOCAL_SHADOW_OPACITY, surfaceShadows } from '../src/shadowColour';
@@ -271,7 +272,7 @@
   const dock = new RoofGarden(gardenMaterial(new THREE.Uniform(0))).getObjectByName('dock');
   dock.geometry.instanceCount = 1;
   dock.geometry.attributes.root.setXYZW(0, 0, 0, 0, 0.35);
-  dock.geometry.attributes.bloom.setXYZ(0, 0, 0, 3);
+  dock.geometry.attributes.bloom.setXYZW(0, 0, 0, 3, 1);
   const bar = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.01, 0.25), new THREE.MeshBasicMaterial({ color: 0x102e55 }));
   maskBuildingLines(bar);
   for (const ratio of [1, 1.5, 2]) {
@@ -308,16 +309,19 @@
     dock.matrix.makeTranslation(0.85, -1, 0);
     const behind = frame(false, true);
     scene.remove(dock);
-    // Measure only leaf interiors. SMAA can blend an exposed strip of
-    // pencil into adjacent pixels, including diagonals.
+    // Measure leaf interiors by contrast with the slab in any channel.
+    // The tips can be brighter than the slab. SMAA can blend an exposed
+    // strip of pencil into adjacent pixels, including diagonals.
     const patch = [-w - 1, -w, -w + 1, -1, 0, 1, w - 1, w, w + 1];
+    const onLeaf = i => Math.max(Math.abs(bare[i] - leaves[i]),
+      Math.abs(bare[i + 1] - leaves[i + 1]), Math.abs(bare[i + 2] - leaves[i + 2])) > 40;
     let blocked = 0, overdraw = 0, holes = 0;
     for (let y = h / 2 - 4 * ratio; y < h / 2 + 4 * ratio; y++) {
       for (let x = w / 2; x < w - 1; x++) {
         const i = (x + y * w) * 4;
         if (uncovered[i] <= bare[i] + 30) continue;
         if (behind[i] < uncovered[i] - 3) holes++;
-        if (!patch.every(d => bare[i + 4 * d] - leaves[i + 4 * d] > 40)) continue;
+        if (!patch.every(d => onLeaf(i + 4 * d))) continue;
         blocked++;
         if (withLine[i] > leaves[i] + 3) overdraw++;
       }
@@ -1760,11 +1764,12 @@
       if (garden[i + 1] > garden[i] * 1.1 && stone[i] - garden[i] > 12) rimPixels++;
     }
     output.textContent += `${rimPixels > 50 ? 'PASS' : 'FAIL'}  moss on the outer lip of the parapet  ${rimPixels}\n`;
-    // A flat roof with the camera above the same cluster. Isolate the
-    // root wash from the opaque leaves and keep the light independent.
-    const wind = new THREE.Uniform(0), growth = new RoofGarden(gardenMaterial(wind));
+    // A flat roof with the camera above the same cluster.
+    const wind = new THREE.Uniform(0), plantShadows = new THREE.Uniform(false);
+    const growth = new RoofGarden(gardenMaterial(wind, SATURATION, plantShadows), plantShadows);
     const moss = gardenMap(new Float32Array(48 * 48).fill(160), 48, 160);
-    growth.show(moss, new THREE.Matrix4().makeScale(20, 20, 20).setPosition(-10, -20, -10));
+    const gardenMatrix = new THREE.Matrix4().makeScale(20, 20, 20).setPosition(-10, -20, -10);
+    growth.show(moss, gardenMatrix);
     const roofPlane = new THREE.Mesh(new THREE.PlaneGeometry(20, 20), new THREE.MeshBasicMaterial({ color: 0xabb790 }));
     roofPlane.rotation.x = -Math.PI / 2;
     const root = growth.getObjectByName('dock').geometry.getAttribute('root');
@@ -1785,24 +1790,48 @@
     }
     const brush = BRUSHWORK.value;
     BRUSHWORK.value = 1;
-    const still = foliageFrame(), repeat = difference(still, foliageFrame());
     const marks = growth.getObjectByName('root shade');
-    marks.visible = false;
+    // Isolate the shade painted into the leaves from the soft ground mark.
+    const disabled = foliageFrame();
+    marks.layers.set(1);
+    plantShadows.value = true;
+    growth.show(moss, gardenMatrix);
     const open = foliageFrame();
+    const leafShade = difference(open, disabled);
+    const darkerBases = leafShade > 0.01 && open.reduce((sum, v, i) => sum + v - disabled[i], 0) < 0;
+    output.textContent += `${darkerBases ? 'PASS' : 'FAIL'}  plant shade without ground marks  ${leafShade.toFixed(4)}\n`;
+    // Check the ground pass alone on the same slab. In the full scene,
+    // the translucent edges of the plants are drawn over this wash.
+    roofPlane.layers.enable(1);
+    top.layers.set(1);
+    marks.visible = false;
+    const bareGround = foliageFrame();
     marks.visible = true;
-    const grounded = still.every((v, i) => v <= open[i]) && difference(still, open) > 0.01;
+    const shadedGround = foliageFrame();
+    top.layers.set(0);
+    marks.layers.set(0);
+    const still = foliageFrame();
+    const redraw = foliageFrame(), repeat = difference(still, redraw);
+    // A few overlapping translucent fringes can differ by several 8-bit
+    // steps between draws. Bound both the frame error and the worst channel.
+    const steady = repeat < 0.002 && still.every((v, i) => Math.abs(v - redraw[i]) <= 8);
+    const grounded = shadedGround.every((v, i) => v <= bareGround[i]) && difference(still, open) > 0.01;
     // Check the moss under the overhead light, then how much light the
     // slab keeps where the most root shadows overlap in this cluster.
     const meanMoss = mossLight / (255 * mossPixels);
     let rootFill = 1;
-    for (let i = 0; i < open.length; i += 4) {
-      const lit = brightness(open.subarray(i, i + 3));
-      if (lit > 0) rootFill = Math.min(rootFill, brightness(still.subarray(i, i + 3)) / lit);
+    for (let i = 0; i < bareGround.length; i += 4) {
+      const lit = brightness(bareGround.subarray(i, i + 3));
+      if (lit > 0) rootFill = Math.min(rootFill, brightness(shadedGround.subarray(i, i + 3)) / lit);
     }
-    const soft = meanMoss > 0.09 && rootFill > 0.18 && rootFill < 0.9;
+    // Overlapping roots must leave some light even at the densest point.
+    const soft = meanMoss > 0.09 && rootFill > 0.20 && rootFill < 0.40;
     output.textContent += `${soft ? 'PASS' : 'FAIL'}  mean moss value and minimum light under roots  ${meanMoss.toFixed(3)} / ${rootFill.toFixed(3)}\n`;
+    // Only the plants and a flat receiver are in this scene. Changing moss
+    // brushwork must not put a pattern inside a leaf or petal.
     BRUSHWORK.value = 0;
     const paintChange = difference(still, foliageFrame());
+    output.textContent += `${paintChange < 0.002 ? 'PASS' : 'FAIL'}  untextured plant gradients at both brush settings  ${paintChange.toFixed(4)}\n`;
     BRUSHWORK.value = 1;
     wind.value = 1.2;
     const bend = difference(still, foliageFrame());
@@ -1810,8 +1839,42 @@
     growth.hide();
     const fade = difference(distant, foliageFrame(60));
     BRUSHWORK.value = brush;
-    const foliagePass = repeat === 0 && grounded && paintChange > 0.05 && bend > 0.1 && fade === 0 && gl.getError() === gl.NO_ERROR;
-    output.textContent += `${foliagePass ? 'PASS' : 'FAIL'}  garden repeat, root shade, brush, wind, fade  ${[repeat, difference(still, open), paintChange, bend, fade].map(n => n.toFixed(3))}\n`;
+    const foliagePass = steady && grounded && bend > 0.1 && fade === 0 && gl.getError() === gl.NO_ERROR;
+    output.textContent += `${foliagePass ? 'PASS' : 'FAIL'}  garden repeat, root shade, wind, fade  ${[repeat, difference(still, open), bend, fade].map(n => n.toFixed(3))}\n`;
+    // Reverse just the UVs of a stationary leaf. Its dark end must swap
+    // sides even with the ground mark hidden and the light held still.
+    const leaf = new THREE.PlaneGeometry(1.8, 0.72).rotateX(-Math.PI / 2);
+    const uv = leaf.attributes.uv;
+    function leafInput(name, values) {
+      leaf.setAttribute(name, new THREE.Float32BufferAttribute(Array(uv.count).fill(values).flat(), values.length));
+    }
+    leafInput('ink', [PART.leaf, 0, 0, 0.36]);
+    leafInput('root', [0, 0, 0, 1]);
+    leafInput('bloom', [0, 0, 1, 1]);
+    leafInput('color', [1, 1, 1]);
+    for (let i = 0; i < uv.count; i++) uv.setY(i, 2 * uv.getY(i) - 1);
+    const strip = new THREE.Mesh(leaf, growth.getObjectByName('dock').material);
+    strip.position.copy(focus);
+    strip.position.y += 0.015;
+    strip.scale.setScalar(20);
+    world.add(strip);
+    function leafFalloff(start, end) {
+      plantShadows.value = false;
+      const lit = foliageFrame();
+      plantShadows.value = true;
+      const shaded = foliageFrame();
+      function drop(x) {
+        const i = 4 * (64 * 128 + x);
+        return 1 - brightness(shaded.subarray(i, i + 3)) / brightness(lit.subarray(i, i + 3));
+      }
+      return drop(start) > drop(64) && drop(64) > 0.01 && drop(end) === 0;
+    }
+    const forward = leafFalloff(33, 94);
+    for (let i = 0; i < uv.count; i++) uv.setX(i, 1 - uv.getX(i));
+    uv.needsUpdate = true;
+    const followsLeaf = forward && leafFalloff(94, 33) && gl.getError() === gl.NO_ERROR;
+    output.textContent += `${followsLeaf ? 'PASS' : 'FAIL'}  stem shade follows the leaf texture in either direction\n`;
+    leaf.dispose();
     renderer.setRenderTarget(null);
     target.dispose();
   }
