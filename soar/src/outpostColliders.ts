@@ -155,7 +155,9 @@ export const OUTPOST_COLLIDERS: Record<PropKind, Part[]> = {
   ],
   fence: [
     box(0, 0, 0, 7.89, 0.34, 0.52),
-    box(0, 0.34, 0, 7.67, 2.16, 0.13),
+    box(0, 0.34, 0, 7.67, 2.08, 0.13),
+    // Give her a continuous foothold across panel joints, even at 80% scale.
+    box(0, 2.42, 0, SIZE.fence[0], 0.08, 0.44),
     ...[-3.76, 0, 3.76].map(x => box(x, 0, 0, 0.48, 0.71, 0.8)),
   ],
 };

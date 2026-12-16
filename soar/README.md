@@ -336,8 +336,9 @@ properties independently along each cloud.
 brushwork, lighting and grading. Selecting the style again restores those values.
 Quality, camera, HUD, controls and sound stay as you set them.
 
-Choose **Rain** for silver-blue light, softly shaded clouds and wet highlights. Turn around on the
-launch tower to see the sky catch in puddles between the flowers. Under **General → Weather**,
+Choose **Rain** for silver-blue light under an overcast sky or **Sunshower** for
+light rain in golden sunlight. Turn around on the launch tower to see the sky
+catch in puddles between the flowers. Under **General → Weather**,
 **Rainfall** controls the number of drops and **Surface wetness** controls the sheen on buildings,
 plants, characters, animals and props. Set rainfall to zero to leave the city wet after the shower.
 With **Sound → Ambient sound** on **Auto**, the rain fades back to wind as the sky clears.
@@ -372,6 +373,13 @@ to distant buildings.
 | Blue hour | Cool skylight under a pink afterglow | 52% / 56% | 460 m | 8% → 61% | 0% | 2,340 m |
 | Wind garden | Ivory crests and teal shade around planted roofs | 56% / 46% | 240 m | 3% → 50% | 98% | 1,900 m |
 | Apricot sky | Warm yellow crests over blue-violet banks | 100% / 100% | 320 m | 5% → 49% | 95% | 2,620 m |
+| Porcelain | Ivory crests above powder-blue folds | 53% / 46% | 220 m | 5% → 39% | 112% | 2,920 m |
+| Jade tide | Gold light over deep teal banks | 88% / 82% | 360 m | 7% → 57% | 125% | 2,580 m |
+| Wild rose | Peach light across raspberry clouds | 94% / 86% | 315 m | 7% → 50% | 135% | 2,450 m |
+| Moonstone | A pale disc casting silver light over indigo clouds | 90% / 78% | 390 m | 6% → 52% | 100% | 2,770 m |
+| Sunshower | Golden light through rain over wet rooftops | 97% / 91% | 460 m | 8% → 62% | 135% | 2,320 m |
+| Wisteria | Cream light and pink cloud edges in lavender mist | 74% / 67% | 345 m | 6% → 50% | 114% | 2,760 m |
+| Polar glow | Mint twilight above blue mist | 83% / 72% | 425 m | 7% → 58% | 0% | 2,420 m |
 
 Facing away, the colour of the sky above the skyline changes independently of the mist
 among the towers. The **Away** tab edits the following defaults.
@@ -390,6 +398,13 @@ among the towers. The **Away** tab edits the following defaults.
 | Blue hour | A trace of lilac above the towers, fading into deep blue | 53% | 380 m | 5% → 47% |
 | Wind garden | Mint horizon and turquoise sky over sunlit cream clouds | 38% | 205 m | 3% → 38% |
 | Apricot sky | Peach and rose fading to slate blue above violet mist and orange cloud tops | 26% | 1,125 m | 80% → 12% |
+| Porcelain | A blush horizon and periwinkle shadows | 40% | 195 m | 3% → 32% |
+| Jade tide | Emerald sky and golden crests above turquoise mist | 54% | 335 m | 6% → 47% |
+| Wild rose | Pink fading into plum above violet banks | 52% | 270 m | 5% → 39% |
+| Moonstone | Lilac horizon with silver edges against midnight blue | 53% | 330 m | 4% → 41% |
+| Sunshower | A thin band of peach beneath the blue storm clouds | 58% | 380 m | 6% → 48% |
+| Wisteria | Peach cloud tops against a lilac sky | 50% | 285 m | 4% → 35% |
+| Polar glow | Turquoise horizon above violet mist | 46% | 340 m | 5% → 44% |
 
 Every preset enables rooftop vegetation. You can turn it off under **Picture → Roof gardens**.
 
@@ -623,8 +638,8 @@ Select a preset to adopt the new lighting and mist.
   - **Distant sunlight** adds 0 to 400% more direct sunlight to building faces that catch the sun.
     The extra light starts at 60 m and reaches full strength at 55% of **Draw distance**, where
     the skyline begins to fade. Clear day uses 100%, doubling the direct sunlight at 3,850 m.
-    Shaded faces keep their colour. Blue hour has no direct sun, so skylight and haze carry the
-    distance. The slider still works with **Blend surfaces with sky** off.
+    Shaded faces keep their colour. In Blue hour and Polar glow the sun is below the horizon,
+    so skylight and haze light the distant towers. The slider still works with **Blend surfaces with sky** off.
   - **Cloud colour in shadows** brings nearby and distant building shadows toward the two
     cloud colours at 0% and 32% light. With the sun behind you, **Directional clouds** blends in
     the opposite gradient at the same brightness. Turn it down to

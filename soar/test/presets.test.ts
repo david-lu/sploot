@@ -615,8 +615,13 @@ describe('painted presets', () => {
       applyLook(restored, 'Rain');
       expect(currentLook(restored)).toBe('Rain');
     }
+    applyLook(settings, 'Sunshower');
+    expect(settings.rain).toBeGreaterThan(0);
+    expect(settings.rain).toBeLessThan(SKIES.Rain.rain);
+    expect(settings.wetness).toBeGreaterThan(settings.rain);
+    expect(settings.sunSize).toBeGreaterThan(0);
     for (const name of Object.keys(SKIES)) {
-      if (name === 'Rain') continue;
+      if (name === 'Rain' || name === 'Sunshower') continue;
       applyLook(settings, name);
       expect(settings).toMatchObject({ rain: 0, wetness: 0, specularity: 1, upperAtmosphere: 0, upperAltitude: 650 });
     }
@@ -849,7 +854,10 @@ describe('painted presets', () => {
       names.add(saved.cloudPalette);
     }
     expect(names.size).toBe(Object.keys(legacy.SKIES).length);
-    expect(Object.keys(SKIES).filter(name => !names.has(name))).toEqual(['Blood dawn', 'Rain', 'Wind garden', 'Apricot sky']);
+    expect(Object.keys(SKIES).filter(name => !names.has(name))).toEqual([
+      'Blood dawn', 'Rain', 'Wind garden', 'Apricot sky', 'Porcelain', 'Jade tide', 'Wild rose', 'Moonstone',
+      'Sunshower', 'Wisteria', 'Polar glow',
+    ]);
   });
 
   it('keeps custom looks and their sun tracking, including those based on retired colours', () => {

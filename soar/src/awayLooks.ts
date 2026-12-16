@@ -128,6 +128,78 @@ export const AWAY: Record<string, Away> = {
       cloudHazeNearStrength: 0.8, cloudHazeFarStrength: 0.12, cloudHazeTint: '#7079bd', cloudHazeTintAmount: 0.86,
     },
   },
+  'Porcelain': {
+    sky: [[0, '#f9dfdc'], [8, '#e7d5eb'], [18, '#b4c2ec'], [34, '#809fd8'], [52, '#587bbd'], [70], [90]],
+    air: {
+      directionalHaze: 0.4, hazeProfile: haze(
+        [150, 0, '#acb9df', 0], [640, 0.025, '#92a6dc', 0.45], [1650, 0.11, '#adbfea', 0.67],
+        [3200, 0.29, '#c0c7ed', 0.63], [5600, 0.72, '#f6dfeb', 0.32]),
+      cloudHazeHeight: 195, cloudHazeFalloff: 0.72, cloudHazeFar: 960,
+      cloudHazeNearStrength: 0.03, cloudHazeFarStrength: 0.32, cloudHazeTint: '#a6b6ec', cloudHazeTintAmount: 0.7,
+    },
+  },
+  'Jade tide': {
+    sky: [[0, '#92d7b8'], [7, '#53b9aa'], [17, '#1e858a'], [31, '#15556e'], [48, '#193d5a'], [65], [90]],
+    air: {
+      directionalHaze: 0.54, hazeProfile: haze(
+        [100, 0, '#397484', 0], [500, 0.04, '#317c83', 0.57], [1320, 0.16, '#3c9a95', 0.76],
+        [2680, 0.4, '#64bfa7', 0.74], [5100, 0.86, '#ade6bd', 0.37]),
+      cloudHazeHeight: 335, cloudHazeFalloff: 0.58, cloudHazeFar: 970,
+      cloudHazeNearStrength: 0.06, cloudHazeFarStrength: 0.47, cloudHazeTint: '#439398', cloudHazeTintAmount: 0.83,
+    },
+  },
+  'Wild rose': {
+    sky: [[0, '#ffafc2'], [6, '#f180b3'], [15, '#b25aa9'], [27, '#664190'], [45, '#3b3179'], [66], [90]],
+    air: {
+      directionalHaze: 0.52, hazeProfile: haze(
+        [90, 0, '#9154a3', 0], [480, 0.036, '#8753a5', 0.56], [1260, 0.15, '#ae67b1', 0.74],
+        [2480, 0.39, '#d876b3', 0.68], [4850, 0.88, '#ffa7c6', 0.22]),
+      cloudHazeHeight: 270, cloudHazeFalloff: 0.62, cloudHazeFar: 920,
+      cloudHazeNearStrength: 0.05, cloudHazeFarStrength: 0.39, cloudHazeTint: '#9253aa', cloudHazeTintAmount: 0.82,
+    },
+  },
+  'Moonstone': {
+    sky: [[0, '#858dc7'], [6, '#55599c'], [16, '#2b3673'], [30, '#161f50'], [47, '#101433'], [65], [90]],
+    air: {
+      directionalHaze: 0.53, hazeProfile: haze(
+        [120, 0, '#354577', 0], [560, 0.033, '#303f83', 0.49], [1580, 0.12, '#434e9b', 0.72],
+        [3000, 0.3, '#525da4', 0.74], [5450, 0.72, '#969ed6', 0.36]),
+      cloudHazeHeight: 330, cloudHazeFalloff: 0.66, cloudHazeFar: 1020,
+      cloudHazeNearStrength: 0.04, cloudHazeFarStrength: 0.41, cloudHazeTint: '#4b56a2', cloudHazeTintAmount: 0.85,
+    },
+  },
+  'Sunshower': {
+    sky: [[0, '#ffc696'], [6, '#e0b1ae'], [13, '#8c98bb'], [22, '#416f9c'], [38, '#254070'], [61], [90]],
+    air: {
+      directionalHaze: 0.58, hazeProfile: haze(
+        [85, 0, '#435a82', 0], [450, 0.046, '#426992', 0.58], [1150, 0.17, '#6585b0', 0.73],
+        [2250, 0.45, '#94a0c3', 0.68], [4600, 0.9, '#f8bcac', 0.28]),
+      cloudHazeHeight: 380, cloudHazeFalloff: 0.61, cloudHazeFar: 930,
+      cloudHazeNearStrength: 0.06, cloudHazeFarStrength: 0.48, cloudHazeTint: '#587ba8', cloudHazeTintAmount: 0.88,
+    },
+  },
+  'Wisteria': {
+    sky: [[0, '#ffcbd3'], [5, '#ffbcd6'], [12, '#d291ed'], [20, '#9978da'], [36, '#6352af'], [53, '#464093'], [72], [90]],
+    air: {
+      directionalHaze: 0.5, hazeProfile: haze(
+        [120, 0, '#776ec1', 0], [560, 0.028, '#7d72d2', 0.6], [1420, 0.11, '#9d7dd8', 0.76],
+        [2850, 0.32, '#dc99e1', 0.62], [5200, 0.85, '#ffd4d5', 0.29]),
+      cloudHazeHeight: 285, cloudHazeFalloff: 0.64, cloudHazeFar: 960,
+      cloudHazeNearStrength: 0.04, cloudHazeFarStrength: 0.35, cloudHazeTint: '#9385df', cloudHazeTintAmount: 0.83,
+    },
+  },
+  'Polar glow': {
+    // Keep the brightest mint on the horizon so the mirrored sky below
+    // the city fades continuously into the violet mist.
+    sky: [[0, '#8ce3cf'], [7, '#43c4c9'], [15, '#287ea7'], [25, '#464190'], [40, '#251b5f'], [64], [90]],
+    air: {
+      directionalHaze: 0.46, hazeProfile: haze(
+        [95, 0, '#443d90', 0], [510, 0.04, '#413c8a', 0.62], [1360, 0.145, '#5755b3', 0.75],
+        [2650, 0.35, '#6272b7', 0.68], [5100, 0.8, '#71c3d2', 0.46]),
+      cloudHazeHeight: 340, cloudHazeFalloff: 0.58, cloudHazeFar: 940,
+      cloudHazeNearStrength: 0.05, cloudHazeFarStrength: 0.44, cloudHazeTint: '#6157bf', cloudHazeTintAmount: 0.88,
+    },
+  },
 };
 
 // Match the complete previous view before replacing a saved Apricot sky.

@@ -1853,6 +1853,8 @@
       picture.clouds.setCloudLighting(preset);
       picture.setLightAndShade(preset);
       picture.setLightColours(preset);
+      picture.lightSoftness = preset.lightSoftness;
+      picture.skyLightScale = preset.skyFill;
       picture.painted.setColours({ ...preset, sunSize: 0 });
       picture.exposureSettings.compensation = preset.exposureComp;
       picture.tone.punch = preset.punch;

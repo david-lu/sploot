@@ -228,7 +228,7 @@ describe('robot rooftops', () => {
     check('mast', [0.6, 0], [0.79, 0.79]);
     check('relay', [0.54, 0], [0.5, 0.5]);
     check('barrier', [0, 0], [0, 0.38]);
-    check('fence', [1, 0.2], [0, 0.35]);
+    check('fence', [1, 0.24], [0, 0.35]);
     const pipes = sites.active[0].props.find(p => p.kind === 'pipes')!;
     expect(solid.touches(...local(pipes, 0, 0.5, 0), 0.15)).toBe(false);
     const shelter = sites.active[0].props.find(p => p.kind === 'shelter')!;
@@ -237,6 +237,30 @@ describe('robot rooftops', () => {
     const base = sites.active[0].props.find(p => p.kind === 'base')!;
     expect(solid.touches(...local(base, 1.12, 1, 0), 0.3)).toBe(false);
     expect(solid.touches(...local(base, 1, 1, 1), 0.1)).toBe(true);
+  });
+
+  it.each([[-1, 1], [1, 1], [-1, 0.8], [1, 0.8]])('hops onto the fence from side %i and crosses a joint at scale %s', (side, scale) => {
+    const { solid, npcs, sites } = station(false, scale === 1 ? roof : { kind: 'rock', min: [-29, 0, -30], max: [5, 80, 0] });
+    tick(npcs);
+    sites.update(...eye, 320);
+    solid.focus(eye);
+    const p = sites.active[0].props.find(p => p.kind === 'fence')!;
+    expect(p.scale).toBe(scale);
+    expect(solid.touches(...local(p, -2.5, 1, 0.2), 0.08)).toBe(false);
+    const f = new Flyer(npcs.world);
+    const yaw = p.yaw + (side > 0 ? Math.PI : 0);
+    f.placeAt(local(p, -2.5, f.hip / scale, side * 0.6), yaw, false, [0, 0, 0]);
+    run(f, 0.3, keys({ cameraYaw: yaw, forward: true }));
+    f.step(keys({ cameraYaw: yaw, jump: true }), DT);
+    run(f, 0.6, keys(), g => !!g.climb);
+    expect(f.climb?.narrow).toBe(true);
+    run(f, 1.4);
+    expect(f.mode).toBe('ground');
+    expect(f.pos[1] - f.hip).toBeCloseTo(p.foot[1] + 2.5 * scale);
+    run(f, 1.5, keys({ cameraYaw: p.yaw - Math.PI / 2, forward: true, walk: true }));
+    expect(f.mode).toBe('ground');
+    expect(f.pos[1] - f.hip).toBeCloseTo(p.foot[1] + 2.5 * scale);
+    expect(Math.hypot(f.pos[0] - p.foot[0], f.pos[2] - p.foot[2])).toBeGreaterThan(4.5 * scale);
   });
 
   it('steps from the crate down to the drums, crosses the seam and steps back up', () => {
