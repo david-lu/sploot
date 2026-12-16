@@ -13,6 +13,7 @@ import {
 
 describe('painted presets', () => {
   const textureDefaults = {
+    edgeOpacity: 0.5,
     wallAO: 'Painted', wallStrength: 0.72, wallReach: 0.67, wallBrush: 1.18, wallBrushSize: 1.24, wallPigment: 'Indigo',
     shadowBrush: true, shadowBrushAmount: 0.8, shadowBrushSize: 1, shadowBrushSoft: 0.65, shadowBrushVariation: 0.9,
     cloudTextureStrength: 1, cloudTextureSize: 1, cloudWatercolour: true,
@@ -688,12 +689,35 @@ describe('painted presets', () => {
     expect(disabled.hazeProfile).toEqual({ ...curve, enabled: false });
   });
 
+  it('widens saved preset lines once and keeps custom widths', () => {
+    for (const [cloudPalette, preset] of Object.entries(SKIES)) {
+      const saved = { ...preset, cloudPalette, cloudRev: PALETTE_REV, edgeRev: 1, edgeWidth: 3 };
+      const custom = { ...saved, edgeWidth: 4.2 };
+      upgradeLighting(saved);
+      expect(currentLook(saved)).toBe(cloudPalette);
+      upgradeLighting(custom);
+      expect(custom.edgeWidth).toBe(4.2);
+      const edited = { ...saved, edgeRev: 2, edgeWidth: 3 };
+      upgradeLighting(edited);
+      expect(edited.edgeWidth).toBe(3);
+    }
+  });
+
+  it('preserves a faded pencil on reload and restores the preset opacity on selection', () => {
+    const saved = { ...CLEAR, cloudPalette: 'Clear day', cloudRev: PALETTE_REV, edgeOpacity: 0, customHaze: null };
+    upgradeLighting(saved);
+    expect(saved.edgeOpacity).toBe(0);
+    expect(currentLook(saved)).toBe('');
+    applyLook(saved, 'Clear day');
+    expect(saved.edgeOpacity).toBe(0.5);
+  });
+
   it('sets an entire look and honours hand edits when the sun moves', () => {
     const options = { ...CLEAR, cloudPalette: 'Clear day', customHaze: null, fov: 73, sound: false };
     for (const [name, preset] of Object.entries(SKIES)) {
       expect(Object.keys(preset).sort()).toEqual(Object.keys(CLEAR).sort());
       expect(preset).toMatchObject({
-        edges: true, edgeDebug: false, edgeWidth: 3, edgeWobble: 0, cloudLine: true, cloudBrush: true,
+        edges: true, edgeDebug: false, edgeWidth: 5, edgeWobble: 0, cloudLine: true, cloudBrush: true,
         cloudBounce: true, shadows: true, shadowByHeight: true, matchShadowsToSky: true,
       });
       expect(preset.sunlightMix).toBeGreaterThan(0);

@@ -188,6 +188,29 @@ export const SEE_THROUGH_LAYER = 8;
 /** Transparent pencil ribbons share the building lighting and precede haze. */
 export const EDGE_LAYER = 9;
 
+/** The composer already copied world depth for the pencil's centre-line test
+ * and later effects. In the live MSAA buffer keep only the depth of actors,
+ * plants and rebar. This lets a stroke span its own walls while nearer
+ * objects clip it sample by sample. Draw before the transparent ribbons. */
+function pencilDepthMask() {
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
+    colorWrite: false, depthFunc: THREE.AlwaysDepth,
+    stencilWrite: true, stencilFunc: THREE.EqualStencilFunc, stencilRef: 0,
+    vertexShader: `
+      void main() {
+        #ifdef USE_REVERSED_DEPTH_BUFFER
+          gl_Position = vec4(position.xy, 0.0, 1.0);
+        #else
+          gl_Position = vec4(position.xy, 1.0, 1.0);
+        #endif
+      }`,
+    fragmentShader: 'void main() { gl_FragColor = vec4(0.0); }',
+  }));
+  mesh.layers.set(EDGE_LAYER);
+  mesh.frustumCulled = false;
+  return mesh;
+}
+
 /** The composer copies depth and stencil immediately after the world.
  * Later draws into the same multisampled target only need colour resolved. */
 class WorldPass extends RenderPass {
@@ -371,7 +394,7 @@ export class Picture {
     const field = new CloudField(clouds);
     this.cityShadow = new CityShadow(renderer);
     this.clouds = new CloudsEffect(camera, field, sunDir, this.cityShadow.uniforms);
-    // Keep the world's MSAA samples, including the player's pencil stencil.
+    scene.add(pencilDepthMask());
     this.edges = new LayerPass(scene, view, EDGE_LAYER, this.clouds);
     this.composer.addPass(this.edges);
     scene.add(this.clouds.makeOccluder(renderer.capabilities.logarithmicDepthBuffer, view));

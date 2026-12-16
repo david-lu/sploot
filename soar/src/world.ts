@@ -165,30 +165,32 @@ export function makeWorld(seed = 7): World {
   // straight away, then scattered; each a kind of corkscrew.
   const specs: PathSpec[] = [];
   const kinds: UpdraftKind[] = ['thermal', 'twister', 'column', 'pulse', 'ribbon', 'jet', 'jet', 'rail', 'rail', 'staircase', 'staircase'];
+  // Keep the full rise and fall of each band within the strong 80–95 m/s range.
+  const flow = (amplitude = 0) => ({ strength: range(80 + amplitude, 95 - amplitude), amplitude });
   const updraft = (kind: UpdraftKind, x: number, z: number, big = false): PathSpec => {
     const spin = rnd() < 0.5 ? 1 : -1;
-    const base = { kind, x, z, turn: rnd() * Math.PI * 2, bands: 0, bandGap: 150, tilt: [0, 0] as [number, number] };
+    const base = { kind, x, z, turn: rnd() * Math.PI * 2, bandGap: 150, tilt: [0, 0] as [number, number] };
     const height = big ? range(1600, 2200) : range(900, 3200);
     switch (kind) {
-      // A broad, gentle corkscrew with a little banding.
-      case 'thermal': return { ...base, height, radius: range(140, 200), strength: range(60, 72), swirl: spin * range(22, 32), wobble: range(40, 90), pitch: range(500, 800), bands: 0.25, bandGap: range(180, 260) };
+      // A broad corkscrew with a little banding.
+      case 'thermal': return { ...base, height, radius: range(140, 200), ...flow(4), swirl: spin * range(22, 32), wobble: range(40, 90), pitch: range(500, 800), bandGap: range(180, 260) };
       // A wide spiral with fast-spinning outer air.
-      case 'twister': return { ...base, height, radius: range(190, 260), strength: range(80, 95), swirl: spin * range(58, 78), wobble: range(150, 240), pitch: range(420, 640) };
+      case 'twister': return { ...base, height, radius: range(190, 260), ...flow(), swirl: spin * range(58, 78), wobble: range(150, 240), pitch: range(420, 640) };
       // Wide and steady, nearly straight.
-      case 'column': return { ...base, height, radius: range(160, 230), strength: range(55, 65), swirl: spin * range(10, 16), wobble: range(15, 35), pitch: range(700, 1000), bands: 0.1, bandGap: 300 };
-      // Strong bands one above another: surge, lull, surge.
-      case 'pulse': return { ...base, height, radius: range(130, 180), strength: range(60, 75), swirl: spin * range(26, 36), wobble: range(40, 80), pitch: range(450, 650), bands: 0.48, bandGap: range(110, 170) };
+      case 'column': return { ...base, height, radius: range(160, 230), ...flow(1.5), swirl: spin * range(10, 16), wobble: range(15, 35), pitch: range(700, 1000), bandGap: 300 };
+      // The largest swings in speed from band to band.
+      case 'pulse': return { ...base, height, radius: range(130, 180), ...flow(7), swirl: spin * range(26, 36), wobble: range(40, 80), pitch: range(450, 650), bandGap: range(110, 170) };
       // Width and rotation change most along a ribbon.
-      case 'ribbon': return { ...base, height, radius: range(140, 190), strength: range(65, 78), swirl: spin * range(33, 47), wobble: range(50, 100), pitch: range(350, 550), bands: 0.22, bandGap: range(210, 320) };
-      // Narrow and fierce: it shoots you up (150 m/s at its core), held tight in its middle.
-      case 'jet': return { ...base, height: range(1500, 3400), radius: range(95, 140), strength: range(130, 170), swirl: spin * range(18, 30), wobble: range(5, 20), pitch: range(800, 1200) };
+      case 'ribbon': return { ...base, height, radius: range(140, 190), ...flow(3.5), swirl: spin * range(33, 47), wobble: range(50, 100), pitch: range(350, 550), bandGap: range(210, 320) };
+      // Narrow, steep and steady.
+      case 'jet': return { ...base, height: range(1500, 3400), radius: range(95, 140), ...flow(), swirl: spin * range(18, 30), wobble: range(5, 20), pitch: range(800, 1200) };
       // A slanted column: the air runs up it like a rail, carrying you along as you climb.
       case 'rail': {
         const a = rnd() * Math.PI * 2, k = range(0.6, 1.3);
-        return { ...base, height: range(800, 1700), radius: range(80, 120), strength: range(55, 70), swirl: spin * range(2, 5), wobble: 0, pitch: 1000, tilt: [Math.cos(a) * k, Math.sin(a) * k] };
+        return { ...base, height: range(800, 1700), radius: range(80, 120), ...flow(), swirl: spin * range(2, 5), wobble: 0, pitch: 1000, tilt: [Math.cos(a) * k, Math.sin(a) * k] };
       }
-      // A wide, slow corkscrew to spiral up, a staircase round the sky.
-      case 'staircase': return { ...base, height, radius: range(170, 230), strength: range(72, 86), swirl: spin * range(25, 40), wobble: range(220, 360), pitch: range(500, 800), bands: 0.2, bandGap: 200 };
+      // A wide corkscrew to spiral up, a staircase round the sky.
+      case 'staircase': return { ...base, height, radius: range(170, 230), ...flow(3), swirl: spin * range(25, 40), wobble: range(220, 360), pitch: range(500, 800), bandGap: 200 };
     }
   };
   const first: [number, number, UpdraftKind][] = [[0, 700, 'thermal'], [260, 1900, 'twister'], [-320, 3200, 'ribbon']];
@@ -211,7 +213,7 @@ interface PathSpec {
   x: number; z: number; height: number; radius: number;
   strength: number; swirl: number;
   wobble: number; pitch: number; turn: number;
-  bands: number; bandGap: number;
+  amplitude: number; bandGap: number;
   tilt: [number, number];
 }
 
@@ -219,9 +221,9 @@ interface PathSpec {
 export const TURN_LOAD = 40;
 
 function makeUpdraft(s: PathSpec): Updraft {
-  // Give even the steepest paths enough sideways motion to bank away from the axis.
-  const wobble = s.wobble + (s.kind === 'column' ? 35 : s.kind === 'jet' ? 40 : 0);
-  const speed = s.strength * (1 + s.bands);
+  // Keep at least a 60 m spiral radius on steep columns and jets so the rider can hold a bank.
+  const wobble = s.wobble + (s.kind === 'column' ? 45 : s.kind === 'jet' ? 55 : 0);
+  const speed = s.strength + s.amplitude;
   // Halve only the extra radius above 75 m. Scale rim speed with it so
   // narrowing a broad current keeps the same angular speed and wisp pitch.
   const baseWidth = 0.45 * s.radius;
@@ -238,7 +240,7 @@ function makeUpdraft(s: PathSpec): Updraft {
     const wave = Math.sin(a * 1.5);
     points.push({
       pos: [s.x + wobble * Math.cos(a) + s.tilt[0] * y, y, s.z + wobble * Math.sin(a) + s.tilt[1] * y],
-      directionIntensity: s.strength * (1 + s.bands * band),
+      directionIntensity: s.strength + s.amplitude * band,
       width: width * (1 + (s.kind === 'ribbon' ? 0.18 : 0.07) * wave),
       rotationIntensity: swirl * (1 + (s.kind === 'ribbon' ? 0.45 : 0.15) * wave),
     });

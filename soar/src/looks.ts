@@ -25,11 +25,11 @@ const WATERCOLOUR = {
 const BASE = {
   draw: 7000, detail: 1, sharp: Math.min(globalThis.devicePixelRatio ?? 1, 2), cloudSharp: false,
   paintedWalls: true, gardens: true, paintFilter: 1, paintFrom: 45, washWidth: 1, washStrength: 0.8,
-  edges: true, edgeDebug: false, edgeWidth: 3, edgeWobble: 0, edgeSketch: 1, edgeReach: 300,
+  edges: true, edgeDebug: false, edgeWidth: 5, edgeOpacity: 0.5, edgeWobble: 0, edgeSketch: 1, edgeReach: 300,
   autoExposure: true, manualExposure: 8, exposureComp: 0, bloomOn: false, bloom: 0.05,
   punch: 1, ao: 1, aoRadius: 2, glare: false, glareBloom: 1, glareWash: 1, glareGhosts: 1,
   gradeBright: 1, gradeTint: '#ffffff', gradeTintAmount: 0,
-  rain: 0, wetness: 0, specularity: 1, upperAtmosphere: 0, upperAltitude: 650,
+  rain: 0, wetness: 0, specularity: 1, upperAtmosphere: 0, upperAltitude: 650, facadeContrast: 0.42,
   shadows: true, shadowReach: 1000, localShadowOpacity: 1, matchShadowsToSky: true,
   shadowByHeight: true, skySingle: false, cloudHazeOn: true, skyHazeMix: 1,
   arrows: false, wispDraw: 2500, distantWisps: 0.2, cloudBlend: 0.85, cloudBillows: 1, cloudLitNoise: 0,
@@ -722,11 +722,20 @@ const previousLighting: Record<string, Partial<Look> | Partial<Look>[]> = {
 };
 
 export function upgradeLighting(saved: Record<string, unknown>) {
-  for (const key of ['rain', 'wetness', 'specularity', 'upperAtmosphere', 'upperAltitude'] as const) {
+  // Earlier palettes still need the original width to recognise untouched presets.
+  if (saved.edgeRev === 1 && saved.edgeWidth === 3 && typeof saved.cloudRev === 'number' && saved.cloudRev >= 4) {
+    saved.edgeWidth = CLEAR.edgeWidth;
+  }
+  // Pick up the softer preset once for browsers that saved the first
+  // facade setting. Keep other strengths, including an explicit zero.
+  if (saved.buildingRev === 2 && saved.facadeContrast === 0.7) saved.facadeContrast = CLEAR.facadeContrast;
+  for (const key of ['rain', 'wetness', 'specularity', 'upperAtmosphere', 'upperAltitude', 'edgeOpacity'] as const) {
     saved[key] ??= CLEAR[key];
   }
   const prior = saved.cloudRev !== PALETTE_REV;
   const oldAway = saved.awayHaze as ViewHaze | undefined;
+  // These revisions compare the whole preset before the usual building defaults are filled in.
+  if (saved.cloudRev === 12 || saved.cloudRev === 13) saved.facadeContrast ??= CLEAR.facadeContrast;
   if (saved.cloudRev === 13) {
     if (saved.cloudPalette === 'Rain' && !saved.skyToward && !usesGradient(saved)
       && validSkyStops(saved.skyAway) && isPresetSky('Rain', saved.skyAway)

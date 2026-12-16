@@ -4,6 +4,7 @@ import { BUILDING_LIGHT_DEFAULTS, LIGHT_AND_SHADE, SHADOW_FROM } from './shadowC
 
 type BuildingLight = typeof BUILDING_LIGHT_DEFAULTS;
 export const BUILDING_LIGHT_KNOBS: Record<keyof BuildingLight, string> = {
+  facadeContrast: 'Facade contrast',
   directionalBuildings: 'Directional buildings',
   buildingAwayLit: 'Away sun tint',
   buildingAwayShade: 'Away shade tint',
@@ -20,7 +21,7 @@ export function buildingLightPanel(panel: Panel, options: Look & { cloudPalette:
   const view = panel.viewSection('Buildings');
   const away = panel.only(view, 'away'), toward = panel.only(view, 'toward');
   const slider = (key: Exclude<keyof BuildingLight, 'buildingAwayLit' | 'buildingAwayShade' | 'windowFadeDistance'>, tip: string, max = 100) =>
-    panel.slider(key === 'windowDepth' ? toward : away, {
+    panel.slider(key === 'facadeContrast' ? section : key === 'windowDepth' ? toward : away, {
       label: BUILDING_LIGHT_KNOBS[key], value: options[key], tip,
       min: 0, max, step: 1, scale: 100, suffix: '%',
       set: value => { options[key] = value; apply(); },
@@ -29,6 +30,7 @@ export function buildingLightPanel(panel: Panel, options: Look & { cloudPalette:
     label: BUILDING_LIGHT_KNOBS[key], value: options[key], tip,
     set: value => { options[key] = value; apply(); },
   });
+  slider('facadeContrast', 'Separate the brightness of neighbouring walls in sunlight and shade. At 0% only the natural lighting difference remains.');
   slider('directionalBuildings', 'Blend in the Away settings when facing away from the sun. At zero the regular settings apply everywhere.');
   panel.tip(toward, 'Window depth sets the base shade inside each opening. General → Light and shade controls the light on all buildings.');
   colour('buildingAwayLit', 'Filter sunlight on buildings opposite the sun. White keeps the original sunlight colour.');
@@ -45,7 +47,7 @@ export function buildingLightPanel(panel: Panel, options: Look & { cloudPalette:
     set: value => { options.windowFadeDistance = value; apply(); },
   });
   panel.button(section, {
-    label: 'Reset building lighting', tip: 'Restore window depth, fade and away lighting for this preset.',
+    label: 'Reset building lighting', tip: 'Restore facade contrast, window depth, fade and away lighting for this preset.',
     click: () => {
       const defaults = Object.hasOwn(SKIES, options.cloudPalette) ? SKIES[options.cloudPalette] : BUILDING_LIGHT_DEFAULTS;
       const lighting: BuildingLight = options;

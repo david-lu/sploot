@@ -35,6 +35,15 @@ describe('wall occlusion', () => {
     expect(plane(4.57, 8, 5.7, 1)).toBeNull();
   });
 
+  it('softens the first facade preset once and preserves edited strengths', () => {
+    const name = 'Apricot sky';
+    for (const [buildingRev, facadeContrast, expected] of [[2, 0.7, 0.42], [2, 0, 0], [2, 0.55, 0.55], [3, 0.7, 0.7]]) {
+      const saved = { ...SKIES[name], cloudPalette: name, cloudRev: PALETTE_REV, buildingRev, facadeContrast };
+      upgradeLighting(saved);
+      expect(saved.facadeContrast).toBe(expected);
+    }
+  });
+
   it('softens the old presets while preserving hand-edited wall and shadow settings', () => {
     const previous = {
       'High summer': { localShadowOpacity: 1 },

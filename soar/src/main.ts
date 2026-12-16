@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import { uploadPrefix } from './uploads';
 import { FramePace } from './framePace';
 import { fullscreenButton } from '../../demo/fullscreen';
-import { ChaseCamera, FlightLook, chaseAimHeight } from './camera';
+import { ChaseCamera, FlightLook } from './camera';
 import { SCENE_DEPTH_GLSL } from './cloudDepth';
 import feyUrl from '../../monet/public/characters/fey.glb?url';
 import airUrl from '../../monet/public/animations/air.glb?url';
@@ -167,7 +167,6 @@ function goTo(to: Partial<Omit<Where, 'camera'>> & { camera?: Partial<Where['cam
     camera.lookAt(c.pos[0] + c.look[0], c.pos[1] + c.look[1], c.pos[2] + c.look[2]);
     if (c.roll) camera.rotateZ(-c.roll / DEG);
     chase.reset(camera.position); eased.init = true; eased.hers = false; eased.roll = 0; eased.settle = 0;
-    eased.aimY = flyer.pos[1] + eased.lift;
   } else if (to.pos) eased.init = false;
   return where();
 }
@@ -524,7 +523,10 @@ function updateStreaks() {
 const shake = { t: 0, saved: new THREE.Quaternion(), boom: 0 };
 function shakeOn(dt: number): boolean {
   const speed = Math.hypot(flyer.vel[0], flyer.vel[1], flyer.vel[2]);
-  const amount = options.shake && !options.sick && !flyer.noclip && (flyer.mode === 'flying' || flyer.mode === 'air') ? Math.pow(Math.max(0, Math.min(1, (speed - 28) / 100)), 1.5) : 0;
+  // A fast dismount already has flight speed. Bring the wind shake in
+  // with the flight camera once she's clear of the walrus.
+  const amount = options.shake && !options.sick && !flyer.noclip && (flyer.mode === 'flying' || flyer.mode === 'air')
+    ? (1 - chase.rideBlend) * Math.pow(Math.max(0, Math.min(1, (speed - 28) / 100)), 1.5) : 0;
   // (And a blast near her: a jolt, dying away quickly, wherever she is.)
   shake.boom = Math.max(0, shake.boom - dt * 2.5);
   const boom = options.shake ? shake.boom * shake.boom * (options.sick ? 0.4 : 1) : 0;
@@ -786,7 +788,7 @@ const KEPT_ACROSS = new Set(['sick', 'steerWithCamera', 'help', 'anim', 'hud', '
 const DEFAULT_LOOK = 'Apricot sky';
 const options = (() => {
   const o = {
-    ...structuredClone(SKIES[DEFAULT_LOOK]), cloudPalette: DEFAULT_LOOK, cloudRev: PALETTE_REV, shadowRev: 1, edgeRev: 1, skyRev: 2, buildingRev: 2, air: 12,
+    ...structuredClone(SKIES[DEFAULT_LOOK]), cloudPalette: DEFAULT_LOOK, cloudRev: PALETTE_REV, shadowRev: 1, edgeRev: 2, skyRev: 2, buildingRev: 3, air: 12,
     customHaze: null as HazeProfile | null, awayHaze: copyViewHaze(SKIES[DEFAULT_LOOK]),
     skyToward: null as SkyStop[] | null, skyAway: null as SkyStop[] | null, skyFlat: null as string | null,
     awayGradients: {} as GradientSettings,
@@ -812,6 +814,7 @@ const options = (() => {
     delete saved.cloudRough;
     delete saved.cloudRoughAmount;
     delete saved.cloudRev; // Keep the current revision even when upgrading an existing palette.
+    delete saved.edgeRev;
     // Older custom mixes followed the unmodified hourly palette.
     if (saved.cloudPalette === undefined && saved.cloudColDeep !== undefined) {
       o.cloudPalette = '';
@@ -829,7 +832,11 @@ const options = (() => {
     // (The shade lighter than it was kept: once, over what was saved before.)
     if (saved.skyRev !== 2) { if (saved.skyFill === undefined || saved.skyFill === 2.2) o.skyFill = 3.2; o.skyRev = 2; }
     // (The buildings paler and less coloured than they were kept: once, over what was saved before.)
-    if (saved.buildingRev !== 2) { if (saved.buildingLight === undefined || saved.buildingLight === 1.35) o.buildingLight = 1.6; if (saved.buildingSat === undefined || saved.buildingSat === 0.85) o.buildingSat = 0.55; o.buildingRev = 2; }
+    if (saved.buildingRev !== 2 && saved.buildingRev !== 3) {
+      if (saved.buildingLight === undefined || saved.buildingLight === 1.35) o.buildingLight = 1.6;
+      if (saved.buildingSat === undefined || saved.buildingSat === 0.85) o.buildingSat = 0.55;
+    }
+    o.buildingRev = 3;
   } catch { Object.assign(o, presetViews(DEFAULT_LOOK)); }
   return o;
 })();
@@ -851,7 +858,7 @@ const SKY_KNOBS: Record<Exclude<keyof Look, 'hazeProfile' | CloudColourKey>, str
   ambientBounceColour: 'Ambient bounce colour', ambientBounceMix: 'Ambient bounce mix',
   shadowEven: 'Even shadows', ao: 'Ambient occlusion', aoRadius: 'Occlusion radius',
   sharp: 'Sharpness',
-  edges: 'Building edges', edgeDebug: 'Red debug lines', edgeWidth: 'Line width',
+  edges: 'Building edges', edgeDebug: 'Red debug lines', edgeWidth: 'Line width', edgeOpacity: 'Line opacity',
   edgeWobble: 'Wobble', edgeSketch: 'Sketchiness', edgeReach: 'Edge distance',
   gradeContrast: 'Contrast', gradeSat: 'Colour', gradeBright: 'Brightness',
   gradeTint: 'Tint', gradeTintAmount: 'Tint amount',
@@ -951,7 +958,7 @@ function applyOptions() {
   BUILDING_SATURATION.value = options.buildingSat;
   BRUSHWORK.value = THREE.MathUtils.clamp(options.brushwork, 0, 1);
   city.setTone(options.buildingLight, options.buildingTint);
-  city.setEdges(options.edges, options.edgeReach);
+  city.setEdges(options.edges && options.edgeOpacity > 0, options.edgeReach);
   city.setPainted(options.paintedWalls);
   city.paint.gardens.value = options.gardens;
   city.paint.washWidth.value = options.washWidth;
@@ -961,7 +968,7 @@ function applyOptions() {
   city.paint.occlusion.wallGray.value = picture.tone.grayscale = inspectWalls.gray;
   syncWallPanel();
   picture.setPaint(options.paintFilter, options.paintFrom);
-  city.setEdgeStyle(options.edgeDebug, options.edgeWidth, options.edgeSketch, options.edgeWobble);
+  city.setEdgeStyle(options.edgeDebug, options.edgeWidth, options.edgeSketch, options.edgeWobble, options.edgeOpacity);
   // (In the tone curve's pass, on the finished picture: not CSS filters on the canvas, which cost a pass of their own.)
   picture.tone.setGrade(options.gradeBright, options.gradeContrast, options.gradeSat, options.gradeTint, options.gradeTintAmount);
   panel.show('Look', skyNow());
@@ -1162,8 +1169,13 @@ let mouseLook: HTMLInputElement;
   panel.toggle(edgePanel, { label: SKY_KNOBS.edges, tip: 'Trace nearby buildings in coloured pencil. The strokes follow the light and shadow on each corner.', value: options.edges, set: (v) => { options.edges = v; applyOptions(); } });
   panel.toggle(edgePanel, { label: SKY_KNOBS.edgeDebug, tip: 'The pencil in bright red, sketchy as set but without the wobble, to see exactly where the edges are', value: options.edgeDebug, set: (v) => { options.edgeDebug = v; applyOptions(); } });
   panel.number(edgePanel, { label: SKY_KNOBS.edgeWidth, tip: 'Width in page pixels up close. The pencil narrows as the building recedes.', value: options.edgeWidth, min: 0.5, max: 8, step: 0.1, reset: CLEAR.edgeWidth, format: (v) => `${v.toFixed(1)} px`, set: (v) => { options.edgeWidth = v; applyOptions(); } });
+  panel.percentSlider(edgePanel, {
+    label: SKY_KNOBS.edgeOpacity, value: options.edgeOpacity,
+    tip: 'At 0% lines disappear. At 50% you get the original pencil texture. At 100% each stroke has a solid centre.',
+    set: (v) => { options.edgeOpacity = v; applyOptions(); },
+  });
   panel.number(edgePanel, { label: SKY_KNOBS.edgeWobble, tip: 'How far the pencil strays from the corner in metres. At zero the centre stays on the edge while the grain and pressure vary.', value: options.edgeWobble, min: 0, max: 2, step: 0.01, reset: CLEAR.edgeWobble, format: (v) => `${v.toFixed(2)} m`, set: (v) => { options.edgeWobble = v; applyOptions(); } });
-  panel.number(edgePanel, { label: SKY_KNOBS.edgeSketch, tip: 'How sketchy the pencil is: the extra passes, running on past the corners and lifting off the paper (0: one stroke, edge to edge)', value: options.edgeSketch, min: 0, max: 3, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.edgeSketch = v; applyOptions(); } });
+  panel.number(edgePanel, { label: SKY_KNOBS.edgeSketch, tip: 'Adds extra pencil passes and breaks between the corners. At 0% the pencil draws one continuous stroke.', value: options.edgeSketch, min: 0, max: 3, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.edgeSketch = v; applyOptions(); } });
   panel.number(edgePanel, { label: SKY_KNOBS.edgeReach, tip: 'How far from the camera (m) the buildings\' edges are drawn: they fade out over the last third of it. Never past where buildings are drawn in full.', value: options.edgeReach, min: 50, max: 900, step: 10, reset: 300, format: (v) => `${Math.round(v)} m`, set: (v) => { options.edgeReach = v; applyOptions(); } });
   const grade = panel.section('Grade');
   panel.number(grade, { label: SKY_KNOBS.gradeContrast, tip: 'The finished picture\'s contrast', value: options.gradeContrast, min: 0.5, max: 2, step: 0.01, reset: CLEAR.gradeContrast, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.gradeContrast = v; applyOptions(); } });
@@ -1545,7 +1557,7 @@ const CAMERA_LEVELS = 2.5;
 /** How long (s) after she takes off the flight camera takes to come up to its full turning rate. */
 const CAMERA_SETTLES = 1.2;
 const chase = new ChaseCamera();
-const eased = { q: new THREE.Quaternion(), hers: false, since: 0, settle: 0, roll: 0, kick: 0, kickSide: 0, dist: 5, lift: 0.55, follow: 20, aimY: 0, init: false, window: 0 };
+const eased = { q: new THREE.Quaternion(), hers: false, since: 0, settle: 0, roll: 0, kick: 0, kickSide: 0, dist: 5, lift: 0.55, follow: 20, init: false, window: 0 };
 function placeCamera(dt: number) {
   const flying = flyer.mode === 'flying' && !bow.aiming;
   const shoulder = bow.weight;
@@ -1659,22 +1671,18 @@ function placeCamera(dt: number) {
   const distance = THREE.MathUtils.lerp(eased.dist * (1 - 0.25 * eased.kick), mounted ? 3.5 : 2.48 + 0.78 * bow.airborne, shoulder);
   const want = target.clone().addScaledVector(look, -distance);
   want.y = THREE.MathUtils.lerp(want.y, target.y + 0.1, eased.window);
-  if (!eased.init) { chase.reset(want); eased.aimY = target.y; eased.init = true; }
+  if (!eased.init) { chase.reset(want); eased.init = true; }
   // Close behind, tracked tightly; the follow lags only a little at speed.
   // (In the air it keeps up with her all the same: only where it looks from eases. On the ground she isn't going anywhere.)
   // (Noclip, it's fixed to her: at those speeds any lag is her left behind or run into.)
   const chaseRate = flying ? 1 - Math.exp(-eased.follow * dt) : k(eased.follow);
   const follow = THREE.MathUtils.lerp(chaseRate, 1, shoulder);
-  if (!flyer.noclip && (flyer.mode === 'air' || flyer.mode === 'ground')) {
-    target.y = chaseAimHeight(eased.aimY, target.y, follow);
-  }
-  eased.aimY = target.y;
   if (flyer.noclip) {
     camera.position.copy(want);
     chase.reset(want);
   } else {
-    chase.follow(world, target, want, camera.position, follow, dt,
-      flyer.mode === 'ground' ? at[1] - flyer.hip : undefined, mounted && !flyer.walrus!.entry);
+    target = chase.follow(world, target, want, camera.position, follow, dt,
+      flyer.mode === 'ground' ? at[1] - flyer.hip : undefined, flyer);
   }
   if (bow.aiming) {
     camera.up.set(0, 1, 0);

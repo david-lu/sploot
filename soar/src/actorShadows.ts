@@ -8,6 +8,17 @@ export const PLAYER_LAYER = 7;
 export const PLAYER_STENCIL = 1;
 export const CHARCOAL_STENCIL = 2;
 export const FISH_STENCIL = 3;
+const SCENERY_STENCIL = 4;
+
+/** Draw after concrete so only visible samples retain their depth for the pencil. A separate
+ * value keeps this scenery out of the actor masks in CloudShadowEffect. */
+export function maskBuildingLines(mesh: THREE.Mesh<THREE.BufferGeometry, THREE.Material>) {
+  mesh.renderOrder = 1;
+  mesh.material.stencilWrite = true;
+  mesh.material.stencilRef = SCENERY_STENCIL;
+  mesh.material.stencilZPass = THREE.ReplaceStencilOp;
+}
+
 const TILE = 1024, SIZE = 2 * TILE;
 const REACH = 14, STEP = 5, DEPTH = 800;
 

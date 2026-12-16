@@ -17,6 +17,7 @@
  * what she sees close to) to the physics (solid.ts), in place of the boxes.
  */
 import * as THREE from 'three';
+import { maskBuildingLines } from './actorShadows';
 import { bindConcrete, BuildingPaint } from './plaster';
 import { GARDEN_FROM, GARDEN_REACH, RoofGarden, gardenMaterial } from './garden';
 import { CLOUD_LAYERS_GLSL, SCENE_DEPTH_GLSL } from './cloudDepth';
@@ -327,6 +328,7 @@ export class City {
           // A dissolving storey appears once in each of two different batches.
           const inst = new THREE.InstancedMesh(mesh.geometry.clone(), plain(mesh, p === 'building', shelter), room);
           if (p === 'building') inst.layers.enable(WALL_LAYER);
+          else maskBuildingLines(inst); // Exposed rebar can cross the edge of a slab.
           inst.userData.unpack = mesh.matrixWorld.clone();
           inst.instanceColor = colour;
           inst.geometry.setAttribute('fade', fade);
@@ -395,7 +397,7 @@ export class City {
     this.edges.materials.push(material);
     const lines = new THREE.Mesh(geo, material);
     lines.receiveShadow = true;
-    if (this.edges.layer >= 0) { lines.layers.set(this.edges.layer); material.depthTest = false; }
+    if (this.edges.layer >= 0) lines.layers.set(this.edges.layer);
     lines.frustumCulled = false;
     lines.visible = this.edges.on;
     this.group.add(lines);
@@ -413,14 +415,11 @@ export class City {
   /** The edge lines' colour, as a scene value (main.ts gives the one that comes out bright red on the screen). */
   setEdgeColour(c: THREE.Color) { EDGE_UNIFORMS.debugColour.value.copy(c); }
 
-  /**
-   * The pencil in red for debugging (sketchy, but not wobbling off the edge); how wide either is drawn (page pixels); how
-   * sketchy the pencil is (its passes, pressure, run-on past the corners, breaks and grain: 1 as tuned, 0 none); and
-   * how far it wobbles off the edge (m, in the world).
-   */
-  setEdgeStyle(debug: boolean, width: number, sketch = CLEAR.edgeSketch, wobble = CLEAR.edgeWobble) {
+  /** Width is in page pixels and wobble in metres. Sketchiness adds passes and breaks within the edge. */
+  setEdgeStyle(debug: boolean, width: number, sketch = CLEAR.edgeSketch, wobble = CLEAR.edgeWobble, opacity = CLEAR.edgeOpacity) {
     EDGE_UNIFORMS.debug.value = debug ? 1 : 0;
     EDGE_UNIFORMS.width.value = width;
+    EDGE_UNIFORMS.edgeOpacity.value = opacity;
     EDGE_UNIFORMS.sketch.value = sketch;
     EDGE_UNIFORMS.wobble.value = wobble;
     for (const material of this.edges.materials) edgeWobble(material, wobble);
@@ -434,13 +433,13 @@ export class City {
     for (const k of this.kinds) if (k.edges) k.edges.lines.visible = on;
   }
 
-  /** The ribbon can extend beyond its building. The spine test keeps that
-   * silhouette intact, while the player stencil clips each pencil sample. */
+  /** The spine test uses the saved world depth. The live depth buffer
+   * holds the objects that can cover individual samples of the stroke. */
   drawEdgesAfterWorld(layer: number, uniforms: Record<string, THREE.IUniform>) {
     this.edges.layer = layer;
     for (const k of ['tSceneDepth', 'tCloudDist', 'tCloudNear', 'uRes', 'uProjInv'] as const) (EDGE_UNIFORMS as Record<string, THREE.IUniform>)[k] = uniforms[k];
     EDGE_UNIFORMS.after.value = 1;
-    for (const k of this.kinds) if (k.edges) { k.edges.lines.layers.set(layer); k.edges.lines.material.depthTest = false; }
+    for (const k of this.kinds) k.edges?.lines.layers.set(layer);
   }
 
   /** The pencil strokes the edges are drawn with (an image of four, one to a row: see scripts/make_pencil_texture.py). */
@@ -632,15 +631,15 @@ export class City {
 const FRUSTUM = new THREE.Frustum(), VIEW = new THREE.Matrix4(), BALL = new THREE.Sphere();
 const PENCIL = new THREE.Frustum(), WIDEN = new THREE.Matrix4();
 function pencilFrustum(view: THREE.Matrix4) {
-  const { width, wobble, sketch, resolution, ratio } = EDGE_UNIFORMS;
+  const { width, wobble, resolution, ratio } = EDGE_UNIFORMS;
   const { x, y } = resolution.value;
   if (x <= 0 || y <= 0) return null;
-  // Bound the half width, maximum wobble and end overshoot in edgeMaterial.
+  // Bound the half width and maximum wobble in edgeMaterial.
   const w = width.value, sway = wobble.value > 0 ? 3 * w + 6 : 0;
-  const pad = 2 + ratio.value * (1.2 * w + sway + sketch.value * (2.5 * w + 5));
+  const pad = 2 + ratio.value * (1.2 * w + sway);
   WIDEN.makeScale(x / (x + 2 * pad), y / (y + 2 * pad), 1);
   PENCIL.setFromProjectionMatrix(WIDEN.multiply(view));
-  // Endpoints are pulled toward the eye before clipping. Test only the sides.
+  // The shader clips edges crossing the eye. Test only the sides.
   PENCIL.planes[4].constant = PENCIL.planes[5].constant = Infinity;
   return PENCIL;
 }
@@ -880,6 +879,7 @@ function ribbons(creases: Creases): THREE.InstancedBufferGeometry {
 /** The edges' settings, shared by every building's lines (see edgeMaterial). */
 const EDGE_UNIFORMS = {
   reach: { value: CLEAR.edgeReach }, width: { value: CLEAR.edgeWidth }, sketch: { value: CLEAR.edgeSketch }, wobble: { value: CLEAR.edgeWobble },
+  edgeOpacity: { value: CLEAR.edgeOpacity },
   ratio: { value: 1 }, resolution: dissolveRes,
   debug: { value: 0 }, debugColour: { value: new THREE.Color(1, 0, 0) },
   /** The pencil strokes (public/edges/pencil.png): four rows, each a stroke along it, white, its darkness in the alpha. */
@@ -911,18 +911,17 @@ function edgeWobble(material: THREE.MeshLambertMaterial, wobble: number) {
  * The stroke is a drawn pencil line, a texture laid along the edge, as WYSIWYG NPR draws its strokes (the image's own
  * graphite streaks, pressure and paper tooth: public/edges/pencil.png, made by scripts/make_pencil_texture.py). It
  * follows the true edge unless `wobble` is raised. The pencil tapers at the corners and lifts off the paper
- * between strokes. The `sketch` control adds two fainter passes and lets the pencil run past the corners. The
+ * between strokes. The `sketch` control adds two fainter passes within the same endpoints. The
  * texture, wobble and breaks are keyed to the distance along the edge in the world, so they stay on the building
  * as the camera moves rather than crawling. All of it is drawn within the ribbon: no extra geometry.
  *
- * Each end is drawn a little toward the camera, so the faces it lies on don't hide it (the further off, the more, as
- * the depth buffer coarsens), and an end behind the camera is brought forward along its segment to just in front.
+ * In the world pass a small depth bias keeps faces from hiding their own lines.
+ * In the separate pencil pass use the exact depth to test against other objects.
  */
 function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: BuildingPaint, shelter?: Shelter) {
   const m = new THREE.MeshLambertMaterial({
     map, color: tone.clone(), vertexColors: true, transparent: true, depthWrite: false,
-    // Read the player mask written in the world pass. All stencil ops keep it.
-    stencilWrite: true, stencilFunc: THREE.EqualStencilFunc, stencilRef: 0,
+    depthFunc: THREE.LessDepth,
   });
   edgeWobble(m, EDGE_UNIFORMS.wobble.value);
   m.customProgramCacheKey = () => `city-edge:${!!shelter}`;
@@ -945,7 +944,7 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
           }
         #endif
         attribute vec2 corner;
-        uniform float reach, width, ratio, debug, sketch, wobble;
+        uniform float reach, width, ratio, debug, wobble, after;
         uniform vec2 resolution;
         varying float vFade, vAlong;
         // The stroke hash must be constant across both triangles of the ribbon.
@@ -957,6 +956,7 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
         // The direction across the edge on screen for the spine test.
         varying vec2 vSide;
         vec4 pulled(vec4 v) {
+          if (after > 0.5) return v;
           float far = length(v.xyz);
           v.xyz -= v.xyz / max(far, 1e-3) * (0.04 + far * 0.0015);
           return v;
@@ -1023,14 +1023,13 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
               s2 = dot(p2.xy / p2.w * resolution * 0.5 - se, side);
             }
             #endif
-            // The ribbon: wide enough for the stroke and its wobble, run on past each end for the overshoot (pixels).
+            // Widen the ribbon across the edge only, keeping its projected endpoints fixed.
             float w = width * ratio, sway = wobble * 1.3 * (abs(s1) + abs(s2)), hw = 1.2 * w + min(sway, 3.0 * w + 6.0 * ratio) + 1.5;
-            float over = min(sketch * (2.5 * w + 5.0 * ratio), 0.35 * px);
             vec4 c = corner.x < 0.5 ? ca : cb;
-            c.xy += (vec2(-dir.y, dir.x) * corner.y * hw + dir * (corner.x < 0.5 ? -over : over)) * 2.0 / resolution * c.w;
+            c.xy += side * corner.y * hw * 2.0 / resolution * c.w;
             gl_Position = c;
             // (Across from the edge, along it from its start, and its length: pixels.)
-            vScreen = vec4(corner.y * hw, corner.x < 0.5 ? -over : px + over, px, 1.0) * c.w;
+            vScreen = vec4(corner.y * hw, corner.x * px, px, 1.0) * c.w;
             vSway = vec3(s1, s2, 1.0) * c.w;
             vSide = side;
           }
@@ -1043,7 +1042,7 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
     shader.fragmentShader = shader.fragmentShader
       .replace('void main() {', /* glsl */ `
         #define CITY_EDGE
-        uniform float width, ratio, debug, sketch, wobble, saturation;
+        uniform float width, ratio, debug, sketch, wobble, edgeOpacity, saturation;
         uniform vec3 debugColour;
         uniform sampler2D strokeMap;
         flat varying vec4 vInnerFace;
@@ -1146,26 +1145,26 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
           float v = 0.5 + (across - off) / w * (9.0 / 64.0);
           float row = floor(hash1(seed * 17.3) * 4.0);
           float ink = texture2D(strokeMap, vec2(vAlong / STROKE_LENGTH + hash1(seed * 29.1), (row + v) / 4.0)).a;
-          return ink * smoothstep(0.03, 0.08, min(v, 1.0 - v));
+          ink *= smoothstep(0.03, 0.08, min(v, 1.0 - v));
+          // Above the original pencil strength, fill the core while keeping the ragged fringe.
+          float core = 1.0 - smoothstep(0.5 * w - 0.5, 0.5 * w + 0.5, abs(across - off));
+          return mix(ink, max(ink, core), max(2.0 * edgeOpacity - 1.0, 0.0));
         }
         /** The line's coverage of this pixel (0-1). */
         float stroke(float taper) {
           vec3 s = vScreen.xyz / vScreen.w;
           float w = width * ratio * taper, end = min(s.y, s.z - s.y);
-          // (Three passes of the pencil, each its own way, each started and stopped a little differently.)
+          // Keep the tips identical even when the pencil lifts off in the middle.
+          float breaks = min(sketch, 1.0) * smoothstep(0.5 * w, 1.5 * w, end);
+          float extra = breaks * (0.7 + 0.15 * clamp(sketch - 1.0, 0.0, 2.0));
           float a = 0.0;
           for (int k = 0; k < 3; k++) {
             float seed = vSeed + float(k) * 0.37, gone = noise1(vAlong * 0.18 + seed * 53.0);
-            float start = (hash1(seed * 3.1) - 0.3) * sketch * (2.5 * w + 5.0 * ratio), stop = (hash1(seed * 5.7) - 0.3) * sketch * (2.5 * w + 5.0 * ratio);
-            float lead = min(s.y + start, s.z - s.y + stop);
-            float p = pass(s.x, seed, w * (1.0 - 0.15 * float(k))) * (k == 0 ? 1.0 : 0.7 * min(sketch, 1.0))
-              * smoothstep(-0.5 * w, 1.5 * w, lead)
-              // (Lifted off the paper now and then.)
-              * mix(1.0, smoothstep(0.18, 0.38, gone), min(sketch, 1.0));
+            float p = pass(s.x, seed, w * (1.0 - 0.15 * float(k))) * (k == 0 ? 1.0 : extra)
+              * mix(1.0, smoothstep(0.18, 0.38, gone), breaks);
             a = max(a, p);
           }
-          // (The paper's tooth.)
-          return a;
+          return a * smoothstep(-0.5 * w, 1.5 * w, end);
         }
         vec3 shadeFace(vec3 normal, vec3 texel) {`)
       .replace('#include <logdepthbuf_fragment>', '')
@@ -1197,8 +1196,7 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
           bool concave = vInnerFace.w > 0.5;
           vec3 first = vec3(1.0), second = vec3(1.0);
           #ifdef USE_MAP
-            // Follow the actual edge in perspective. The pencil can run past a corner,
-            // but that extra length mustn't stretch the concrete texture along the line.
+            // Follow the actual edge in perspective.
             float x = clamp(vScreen.y / max(vScreen.z, 1e-5), 0.0, 1.0);
             float t = x * vSurface.y / mix(vSurface.z, vSurface.y, x);
             vec4 coords = mix(vUvStart, vUvEnd, t);
@@ -1218,7 +1216,8 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
           if (concave) colour = 0.5 * (colour + shadeFace(vInnerFace.xyz, second));
           gl_FragColor.rgb = colour;
           // Pencil pressure changes coverage. Keep the corner's full Lambert colour.
-          gl_FragColor.a = debug > 0.5 ? coverage : coverage * (1.38 - 0.38 * coverage);`);
+          float alpha = debug > 0.5 ? coverage : coverage * (1.38 - 0.38 * coverage);
+          gl_FragColor.a = alpha * min(2.0 * edgeOpacity, 1.0);`);
     if (shelter) bindConcrete(shader, painted, shelter.garden.map);
   };
   return m;

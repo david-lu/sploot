@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { CELL_STEPS, type Shelter } from './shelter';
 import { puffsOf, type PuffMeta } from './puffs';
+import { FACADE_LIGHT_GLSL, SHADOW_UNIFORMS } from './shadowColour';
 import { random, SEA_BASE, SEA_SIZE, type Cloud } from './world';
 
 // A repeating patch, wide enough that the wrap is always out of sight.
@@ -166,6 +167,7 @@ const FRAG = /* glsl */ `
     flat in vec3 vEye, vRadius;
   #else
     uniform highp sampler2DArray tFacades;
+    ${FACADE_LIGHT_GLSL}
     in vec3 vUv;
     flat in vec3 vNormal;
     flat in int vSide;
@@ -195,7 +197,9 @@ const FRAG = /* glsl */ `
       if (wall < 0.16) discard;
       float facing = dot(vNormal, sun);
       float light = (0.32 + 0.28 * facing + 0.66 * max(facing, 0.0)) * wall * wall;
-      sampleData = vec4(dist, light, 0.0, 1.0);
+      // Keep the sunlight threshold independent of the wall's value.
+      float value = abs(vNormal.y) > 0.5 ? 1.0 : facadeValue(vNormal.xz, sun.xz);
+      sampleData = vec4(dist, light, value - 1.0, 1.0);
     #endif
     // Submerged fragments must not erase the ridge behind them.
     if (cameraPosition.y + vRay.y * dist / length(vRay) < -65.0) discard;
@@ -207,7 +211,7 @@ export function skylineTowers({ towers, profiles }: SkylineSource, sun: THREE.IU
   if (!layout.length) return;
   const material = new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3, vertexShader: VERT, fragmentShader: FRAG,
-    uniforms: { sun, tFacades: { value: facades(profiles) } },
+    uniforms: { sun, facadeContrast: SHADOW_UNIFORMS.facadeContrast, tFacades: { value: facades(profiles) } },
   });
   const count = layout.reduce((n, t) => n + t.stack.length, 0);
   const profile = new THREE.InstancedBufferAttribute(new Float32Array(count * 4), 4);

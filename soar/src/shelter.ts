@@ -121,6 +121,16 @@ const SHELTER_GLSL = /* glsl */ `
     return vec3(dot(worldN.xz, vWallX), worldN.y, dot(worldN.xz, vec2(-vWallX.y, vWallX.x)));
   }
 
+  // Sample one shelter radius each way along a surface. Convert the
+  // world tangent to cells before measuring it on a stretched instance.
+  float shelterChange(vec2 tangent) {
+    vec2 stepUV = tangent / vWallExtent.xz;
+    float cells = length(stepUV * vec2(textureSize(tShelter, 0).xz));
+    vec3 offset = vec3(stepUV.x, 0.0, stepUV.y) * (${RADIUS.toFixed(1)} / max(cells, 1e-6));
+    return textureLod(tShelter, vShelter - offset, 0.0).r
+         - textureLod(tShelter, vShelter + offset, 0.0).r;
+  }
+
   float distantShelter(vec3 sun, vec3 viewPos, vec3 viewN) {
     if (cityBakedOn) {
       vec3 world = cameraPosition + (viewPos + viewN * cityBakedBias.y) * mat3(viewMatrix);

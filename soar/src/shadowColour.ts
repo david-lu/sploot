@@ -16,8 +16,9 @@ export const LIGHT_AND_SHADE = {
   localShadowStart: SHADOW_FROM, lightSkyFade: 780,
   skyShadowContrast: 0.45, skyShadowFill: 1, hazeLiftLimit: 0.07, hazeHighlightFade: 0, cloudShadeMix: 0, skyHazeMix: 0,
 };
-// Neutral settings also reproduce the previous treatment of custom scenes.
+// Neutral defaults for older custom scenes and standalone materials.
 export const BUILDING_LIGHT_DEFAULTS = {
+  facadeContrast: 0,
   directionalBuildings: 0, buildingAwayLit: '#ffffff', buildingAwayShade: '#ffffff',
   buildingAwaySunlight: 1, buildingAwayBounce: 1, buildingAwaySpecular: 1,
   windowDepth: 0.46, buildingAwayWindowDepth: 0.46, windowFadeDistance: 2000,
@@ -46,6 +47,7 @@ export const SHADOW_UNIFORMS = {
   surfaceWetness: new THREE.Uniform(0),
   surfaceSpecularity: new THREE.Uniform(1),
   buildingBounce: new THREE.Uniform(LIGHT_AND_SHADE.buildingBounce),
+  facadeContrast: new THREE.Uniform(BUILDING_LIGHT_DEFAULTS.facadeContrast),
   directionalBuildings: new THREE.Uniform(BUILDING_LIGHT_DEFAULTS.directionalBuildings),
   buildingAwayLit: new THREE.Uniform(new THREE.Vector3(1, 1, 1)),
   buildingAwayShade: new THREE.Uniform(new THREE.Vector3(1, 1, 1)),
@@ -78,6 +80,24 @@ export function bindShadowSky(sky: PaintedSky, sun: THREE.Vector3) {
   SHADOW_UNIFORMS.shadowSun.value = sun;
 }
 
+// The bright patch of sky in shapeSkyFill is perpendicular to the sun.
+// Use the same bearing on both sides of a tower, including in full shade.
+export const FACADE_LIGHT_GLSL = /* glsl */ `
+  uniform float facadeContrast;
+  float facadeValue(vec2 wall, vec2 sun) {
+    // Follow the projected sun on lit planes and the side of the sky
+    // in shade. The side light breaks ties when sunlight is symmetric.
+    float horizontal = length(sun);
+    vec2 azimuth = sun / max(0.001, horizontal);
+    float facing = dot(wall, azimuth);
+    float side = dot(wall, vec2(azimuth.y, -azimuth.x));
+    float direct = 1.0 - smoothstep(0.44, 0.91, facing - 0.30 * side);
+    float fill = smoothstep(-0.72, 0.72, side);
+    float weight = mix(fill, direct, smoothstep(-0.50, 0.45, facing));
+    return 1.0 - 0.65 * facadeContrast * weight * smoothstep(0.0, 0.45, horizontal);
+  }
+`;
+
 // Both the detailed city and the skyline receive the same incident sunlight.
 // Preserve its luminance when filtering the hue, then apply the artist's gain.
 export const BUILDING_SUN_GLSL = /* glsl */ `
@@ -101,9 +121,33 @@ export const SHADOW_COLOUR_GLSL = /* glsl */ `
   uniform vec4 cloudShadowColour, awayShadowColour;
   #ifdef CITY_SHELTER
     ${BUILDING_SUN_GLSL}
+    ${FACADE_LIGHT_GLSL}
     uniform float buildingAwayBounce, buildingAwaySpecular;
     uniform float windowDepth, buildingAwayWindowDepth, windowFadeDistance;
     uniform vec3 buildingAwayShade;
+
+    struct WallLight {
+      float value;
+      float transmission;
+    };
+    WallLight wallLight(vec3 n, vec2 sun, float facing) {
+      float vertical = 1.0 - abs(n.y);
+      if (vertical <= 0.001 || dot(n.xz, n.xz) < 1e-6) return WallLight(1.0, 1.0);
+      // Look along the surface in both directions. A jamb runs from
+      // sheltered space to open sky. Its opening faces the less covered
+      // end. An exposed wall keeps its own normal at any orientation.
+      vec2 tangent = normalize(vec2(-n.z, n.x));
+      float change = shelterChange(tangent);
+      float recess = smoothstep(0.25, 0.70, abs(change)) * vertical;
+      vec2 opening = tangent * sign(change);
+      float value = facadeValue(n.xz, sun);
+      if (recess > 0.0) value = mix(value, facadeValue(opening, sun), recess);
+      value = mix(1.0, value, vertical) * (1.0 - 0.45 * facadeContrast * recess);
+      // Limit the beam on a return to the projected area of its opening.
+      // A wall facing away from the sun admits no direct light through it.
+      float aperture = clamp(dot(opening, sun) / max(facing, 1e-5), 0.0, 1.0);
+      return WallLight(value, mix(1.0, aperture, recess));
+    }
   #endif
   vec3 skyAtHeight(float height, vec3 ray) {
     float band = mix(0.25, 0.80, smoothstep(0.0, 1000.0, height));
@@ -126,6 +170,11 @@ export const SHADOW_COLOUR_GLSL = /* glsl */ `
     // Only the surface pass supplies daylight. Cloud cover must never add
     // the light blend a second time.
     float shade = smoothstep(0.0, 0.65, strength);
+    #ifdef CITY_SHELTER
+      // A small projected area reduces irradiance without turning the
+      // sun's colour into the shadow swatch.
+      shade *= mix(blocked, 1.0, abs(normalY));
+    #endif
     float lightAmount = daylight > 0.0 ? lightSkyBlend * (1.0 - shade) : 0.0;
     if (strength <= 0.0 && lightAmount <= 0.0) return lit;
     float light = max(1.0 - strength, 0.0);
@@ -412,8 +461,21 @@ export function surfaceShadows(shader: THREE.WebGLProgramParametersWithUniforms)
         reflectionStrength *= mix(1.0, buildingAwaySpecular, away);
       #endif
       float facing = max(0.0, dot(geometryNormal, sunDir));
+      #ifdef CITY_SHELTER
+        vec3 plane = geometryNormal;
+        #ifdef USE_NORMALMAP
+          plane = nonPerturbedNormal;
+        #endif
+        WallLight wall = wallLight(wallNormal(plane), wallNormal(sunDir).xz, facing);
+        facing *= wall.transmission;
+        reflectedLight.directDiffuse *= wall.transmission;
+        reflectionStrength *= wall.transmission;
+      #endif
       float beam = max(dot(viewMatrix[1].xyz, sunDir), facing);
       float blocked = 1.0 - facing / max(beam, 1e-6);
+      #ifdef CITY_SHELTER
+        blocked = mix(1.0 - smoothstep(0.0, 0.10, facing), blocked, abs(dot(plane, viewMatrix[1].xyz)));
+      #endif
       vec3 sky = shGetIrradianceAt(vec3(0.0, 1.0, 0.0), lightProbe);
       vec3 daylight = max(sky + beam * sunlight, 0.0);
       vec3 lit = diffuseColor.rgb * daylight * RECIPROCAL_PI;
@@ -490,6 +552,11 @@ export function surfaceShadows(shader: THREE.WebGLProgramParametersWithUniforms)
       float gain = distantSunlight * smoothstep(lightStart, soarFadeFrom, distanceToEye);
       vec3 extraSun = diffuseColor.rgb * sunlight * (RECIPROCAL_PI * facing * gain);
       outgoingLight += (extraSun + reflection) * exposureToSun + film;
+      #ifdef CITY_SHELTER
+        // Scale all of the light leaving a wall together. Feeding this
+        // into the shadow mask would turn a dim sunlit wall cool.
+        outgoingLight *= wall.value;
+      #endif
     #endif
     #if defined(CITY_CONCRETE) && !defined(CITY_EDGE)
       if (wallMask) outgoingLight = wallGray ? vec3(luminance(wallAO)) : wallAO;

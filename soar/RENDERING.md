@@ -57,7 +57,19 @@ explain the observations. The formulas, limits and controls are Soar’s choices
    through the fade and watch the neighbour's shadow move as the sun turns.
    Check a window reveal with **Wall occlusion → AO only**. Brush marks should
    follow the sill, turn up the jamb and stay on the plaster as the camera moves.
-   **Building lighting** uses the horizontal components of the view ray and sun
+   **Facade contrast** uses the surface normal and the direction of the sun
+   and side lighting. The same adjustment scales diffuse and reflected light
+   after shadow colour and before haze. Keep it separate from shadow coverage.
+   A wall at a shallow angle to the sun should stay warm while getting dimmer.
+   On the skyline, apply the adjustment after separating the beam from the fill.
+   To estimate the direction of a window opening, sample shelter along the
+   wall in both directions. A sharp drop in cover along a jamb points outside.
+   Limit the direct light on that jamb to the light entering the opening.
+   The estimate needs overhead geometry. Open ruins with little change in
+   cover use their own surface normals and the usual shadow maps.
+   Check the rotated L-shaped building in [Building lines](http://localhost:5181/test/building-lines.html)
+   in grazing sunlight, under a cast shadow and with both walls facing away.
+   The **Away** controls in **Building lighting** use the horizontal components of the view ray and sun
    direction at each pixel. The away settings fade out toward the sun and overhead.
    Apply the same sun tint and gain to the incident beam and its unoccluded reference
    so the cast shadow stays in place. Keep the away shade tint local to the wall.

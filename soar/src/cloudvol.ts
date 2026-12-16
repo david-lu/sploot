@@ -2474,7 +2474,10 @@ const COMPOSITE_GLSL = /* glsl */ `
     vec3 surface = data.rgb / data.a;
     d = surface.x;
     if (d >= ${SKYLINE_END}.0) return vec4(0.0);
-    float light = surface.y, bank = surface.z;
+    // Positive values identify cloud banks. Towers store their
+    // brightness adjustment below zero, separate from light exposure.
+    float light = surface.y, bank = max(surface.z, 0.0);
+    float wallValue = 1.0 + min(surface.z, 0.0);
     vec3 p = ccViewInv[3].xyz + ray * d;
     float base = seaBase + relief * textureLod(tSea, p.xz / seaSize + 0.5, 3.0).r;
     float above = p.y - base;
@@ -2505,7 +2508,7 @@ const COMPOSITE_GLSL = /* glsl */ `
     vec3 fill = mix(cloudStop(0, away), cloudStop(1, away), 0.55) * (0.04 + 0.92 * max(light, 0.0));
     vec3 sunlight = hazeBeam * buildingSunGain(hazeBeam, directionalBuildings * away);
     vec3 beam = hazeDaylight * sunlight * max(light - 0.32, 0.0) * (1.0 + distantSunlight);
-    vec3 wall = (fill + 0.29 * beam) * skylineTone;
+    vec3 wall = (fill + 0.29 * beam) * skylineTone * wallValue;
     vec3 colour = mix(wall, cloud, bank);
     float contrast = mix(1.0, cloudContrastAt(d), bank);
     colour = litHaze(mix(v.sky, colour, contrast), ray, d, v, (1.0 - sun) * contrast, bank < 0.5, 0.0);

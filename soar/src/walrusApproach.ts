@@ -46,16 +46,16 @@ function clearSwim(w: World, a: Vec3, b: Vec3) {
   return b[1] >= (w.bottom ?? 0) + HOVER && clear(BELLY_Y, BELLY) && clear(HEAD_Y, HEAD);
 }
 
-// Offsets from Fey, including the bend. The curve ends with zero
-// relative velocity so the last stroke matches her current motion.
+// The offsets follow a smoothed point on foot. Only a wingsuit intercept
+// uses Fey's instantaneous position and velocity for the final stroke.
 interface Course {
+  ground: Vec3 | null;
   origin: Vec3;
   goal: Vec3;
   bend: Vec3;
   rise: number;
   riseTime: number;
   swimTime: number;
-  air: boolean;
   duration: number;
   elapsed: number;
 }
@@ -64,7 +64,7 @@ function sample(route: Course, f: Flyer, ahead: number): Vec3 {
   const elapsed = route.elapsed + ahead;
   const time = Math.max(0, Math.min(1, (elapsed - route.riseTime) / route.swimTime));
   const t = time * (1.35 + time * (0.3 - 0.65 * time)), u = 1 - t;
-  const axis = (i: number) => f.pos[i] + f.vel[i] * ahead
+  const axis = (i: number) => (route.ground ? route.ground[i] : f.pos[i] + f.vel[i] * ahead)
     + (route.goal[i] + u * (route.origin[i] - route.goal[i] + 2 * t * route.bend[i]));
   // Clear a nearby lip before travelling across it. Raising the middle
   // of a long curve to clear the first few centimetres can send him skyward.
@@ -80,12 +80,12 @@ function openCourse(f: Flyer, start: Vec3, route: Course) {
   let prev = start;
   // Only project the next part of a long flight. A bank can change the
   // rest of her path completely. Check each actual step again below.
-  const horizon = Math.min(route.duration, 34 / Math.max(1, hypot(...f.vel)));
+  const horizon = route.ground ? route.duration : Math.min(route.duration, 34 / Math.max(1, hypot(...f.vel)));
   const steps = Math.ceil((distance(route.origin, route.goal) + hypot(...route.bend)) / 3) + 2;
   function clearTo(time: number) {
     const p = sample(route, f, time);
-    if (!route.air && p[1] < f.pos[1] + 2.9 &&
-        hypot(p[0] - f.pos[0] - f.vel[0] * time, p[2] - f.pos[2] - f.vel[2] * time) < 1.9) return false;
+    const ground = route.ground;
+    if (ground && p[1] < ground[1] + 2.9 && hypot(p[0] - ground[0], p[2] - ground[2]) < 1.9) return false;
     if (!clearSwim(f.world, prev, p)) return false;
     prev = p;
     return true;
@@ -99,24 +99,39 @@ function openCourse(f: Flyer, start: Vec3, route: Course) {
   return across === horizon || clearTo(horizon);
 }
 
-const airborne = (f: Flyer) => f.mode === 'flying' || (f.mode === 'air' && f.altitude > HOVER + 1);
-const bearing = (f: Flyer, heading: number) => hypot(f.vel[0], f.vel[2]) > 1 ? Math.atan2(f.vel[0], f.vel[2]) : heading;
+// A whistle partway through a jump still belongs to the roof. Over a
+// drop, stay near the call until the suit opens instead of aiming far below.
+function groundAnchor(f: Flyer): Vec3 {
+  const [x, y, z] = f.pos;
+  const altitude = f.altitude;
+  const onRoof = f.mode === 'air' && altitude <= HOVER + 1;
+  return [x, onRoof || altitude < f.hip ? y - altitude + f.hip : y, z];
+}
+
+function followGround(ground: Vec3, f: Flyer, dt: number) {
+  const blend = 1 - Math.exp(-10 * dt);
+  ground[0] += (f.pos[0] - ground[0]) * blend;
+  ground[2] += (f.pos[2] - ground[2]) * blend;
+  // Hold the last support height from takeoff to touchdown.
+  if (f.mode === 'ground') ground[1] += (f.pos[1] - ground[1]) * blend;
+}
+
 const offset = ([x,y,z]: Vec3, angle: number, radius: number, height: number): Vec3 =>
   [x + radius * sin(angle), y + height, z + radius * cos(angle)];
 
 // Pick a space beside her on the roof, or bring the back up underneath
 // the suit. A wall can rule out the centre without ruling out a flank.
-function meetings(f: Flyer, heading: number, air: boolean) {
+function meetings(f: Flyer, centre: Vec3, heading: number, air: boolean) {
   const spots: Vec3[] = [];
   const add = (p: Vec3) => {
     if (fits(f.world, p) && clearFlight(f.world, f.pos, p)) spots.push(p);
   };
-  const dy = air ? -0.52 : HOVER - Math.min(f.hip, f.altitude);
-  if (air) add(offset(f.pos, 0, 0, dy));
+  const dy = air ? -0.52 : HOVER - f.hip;
+  if (air) add(offset(centre, 0, 0, dy));
   for (const radius of air ? [1.05] : [3.15, 2.1]) {
     for (let i = 0; i < 16; i++) {
       const angle = heading + i * PI / 8;
-      add(offset(f.pos, angle, radius, dy));
+      add(offset(centre, angle, radius, dy));
     }
     if (spots.length) break;
   }
@@ -125,25 +140,28 @@ function meetings(f: Flyer, heading: number, air: boolean) {
 
 // Fan out in azimuth and elevation independently of the meeting point.
 // Shorter radii fit narrow walkways. A vertical start works in a shaft.
-function* starts(f: Flyer, heading: number, air: boolean) {
+function* starts(f: Flyer, centre: Vec3, heading: number, air: boolean) {
   const first = Math.floor((f.modeTime + (f.walrus?.age ?? 0)) * 2) % 16;
   const radius = air ? 13 : 16;
   for (const height of air ? [-5, 0, 6, -11, 12] : [4, HOVER - f.hip, 12, -6]) {
     for (let i = 0; i < 16; i++) {
       const angle = heading + (first + 5 + i * 7) * PI / 8;
-      yield offset(f.pos, angle, radius, height);
+      yield offset(centre, angle, radius, height);
     }
   }
-  for (const height of [14, -14]) yield offset(f.pos, 0, 0, height);
-  for (let i = 0; i < 16; i++) yield offset(f.pos, heading + i * PI / 8, 8, air ? 0 : HOVER - f.hip);
+  for (const height of [14, -14]) yield offset(centre, 0, 0, height);
+  for (let i = 0; i < 16; i++) yield offset(centre, heading + i * PI / 8, 8, air ? 0 : HOVER - f.hip);
 }
 
 function plot(f: Flyer, heading: number, current?: Vec3, inView?: (point: Vec3) => boolean) {
-  const air = airborne(f), angle = bearing(f, heading), goals = meetings(f, angle, air);
+  const air = f.mode === 'flying';
+  const ground = air ? null : groundAnchor(f), centre = ground ?? f.pos;
+  const angle = air && hypot(f.vel[0], f.vel[2]) > 1 ? Math.atan2(f.vel[0], f.vel[2]) : heading;
+  const goals = meetings(f, centre, angle, air);
   if (!goals.length) return;
-  const [x, y, z] = f.pos;
+  const [x, y, z] = centre;
   const intercept = air ? Math.max(0.55, Math.min(1.85, (f.altitude - 3) / Math.max(1, -f.vel[1] + 6))) : 0;
-  for (const start of current ? [current] : starts(f, angle, air)) {
+  for (const start of current ? [current] : starts(f, centre, angle, air)) {
     if (!current && (inView?.(start) || !fits(f.world, start))) continue;
     const origin: Vec3 = [start[0] - x, start[1] - y, start[2] - z];
     const side = origin[0] * cos(angle) - origin[2] * sin(angle) < 0 ? -1 : 1;
@@ -151,7 +169,7 @@ function plot(f: Flyer, heading: number, current?: Vec3, inView?: (point: Vec3) 
     // Prefer a spot in view just ahead of her. Coming from behind,
     // swing wide of the runner before turning in towards her shoulder.
     if (!air) {
-      const preferred = offset(f.pos, angle + side * PI / 8, 3.15, HOVER - f.hip);
+      const preferred = offset(centre, angle + side * PI / 8, 3.15, HOVER - f.hip);
       goals.sort((a, b) => distance(preferred, a) - distance(preferred, b));
     }
     const turn = angle + side * (behind && !air ? 1.35 : -0.26);
@@ -163,7 +181,7 @@ function plot(f: Flyer, heading: number, current?: Vec3, inView?: (point: Vec3) 
       // Smoothstep peaks at 1.5 times the average speed. Keep any
       // extra lift below 6 m/s, independent of the time to intercept.
       const riseTime = rise ? Math.max(0.26, Math.abs(rise) / 4) : 0;
-      const route = { origin, goal, bend, rise, riseTime, swimTime, air, duration: swimTime + 2 * riseTime, elapsed: 0 };
+      const route = { ground, origin, goal, bend, rise, riseTime, swimTime, duration: swimTime + 2 * riseTime, elapsed: 0 };
       if (openCourse(f, start, route)) return { start, route };
     };
     const straight: Vec3 = [0,0,0];
@@ -195,7 +213,7 @@ function plot(f: Flyer, heading: number, current?: Vec3, inView?: (point: Vec3) 
 }
 
 /** A call lasts until he has met the moving player or run out of clear
- * routes. Replot from his real position on takeoff, landing or a blockage. */
+ * routes. Replot from his real position on suit changes or a blockage. */
 export class SwimIn {
   private retry = 0;
   private blocked = 0;
@@ -214,12 +232,30 @@ export class SwimIn {
   }
 
   advance(f: Flyer, seat: Vec3, velocity: Vec3, dt: number) {
+    const wait = () => {
+      velocity.fill(0);
+      this.blocked += dt;
+      return { done: this.blocked > 2, heading: null };
+    };
+    // Plot and take the first step in the same frame. Otherwise a newly
+    // opened suit advances twice relative to the start of the curve.
+    const changeCourse = this.route.ground ? f.mode === 'flying' : f.mode !== 'flying';
+    this.retry -= dt;
+    if (this.blocked || changeCourse) {
+      if (this.blocked && this.retry > 0) return wait();
+      const plan = plot(f, f.yaw, seat);
+      this.retry = 0.18;
+      if (!plan) return wait();
+      this.route = plan.route;
+      this.lookAhead = 0;
+    }
     const route = this.route;
+    if (route.ground) followGround(route.ground, f, dt);
     const target = sample(route, f, dt);
     // Distinguish a discontinuity in her position from a tight turn.
     // The peak derivative of the easing curve is less than 1.4.
     const travel = distance(route.origin, route.goal) + 2 * hypot(...route.bend);
-    const limit = (Math.max(24, 1.5 * travel / route.swimTime) + hypot(...f.vel)) * dt;
+    const limit = (Math.max(24, 1.5 * travel / route.swimTime) + (route.ground ? 0 : hypot(...f.vel))) * dt;
     const remain = route.duration - route.elapsed;
     const next = route.elapsed < route.riseTime ? route.riseTime - route.elapsed
       : remain > route.riseTime ? remain - route.riseTime : remain;
@@ -229,26 +265,16 @@ export class SwimIn {
     this.lookAhead -= dt;
     const obstructed = this.lookAhead <= 0 && !clearSwim(f.world, seat, ahead);
     if (this.lookAhead <= 0) this.lookAhead = 0.1;
-    if (this.blocked || obstructed || route.air !== airborne(f) || distance(seat, target) > limit
+    if (obstructed || distance(seat, target) > limit
         || !clearSwim(f.world, seat, target) || (remain <= dt && !clearFlight(f.world, f.pos, target))) {
-      velocity.fill(0);
-      this.blocked += dt;
-      this.retry -= dt;
-      if (this.retry <= 0) {
-        const plan = plot(f, f.yaw, seat);
-        if (plan) {
-          this.route = plan.route;
-          this.blocked = 0;
-        }
-        this.retry = 0.18;
-      }
-      return { done: this.blocked > 2, heading: null };
+      return wait();
     }
+    this.blocked = 0;
     route.elapsed += dt;
     const done = route.elapsed >= route.duration;
     const dx = ahead[0] - seat[0], dz = ahead[2] - seat[2];
     for (let i = 0; i < 3; i++) {
-      velocity[i] = done && !route.air ? 0 : (target[i] - seat[i]) / dt;
+      velocity[i] = done && route.ground ? 0 : (target[i] - seat[i]) / dt;
       seat[i] = target[i];
     }
     return { done, heading: hypot(dx, dz) < 0.005 ? null : Math.atan2(dx, dz) };

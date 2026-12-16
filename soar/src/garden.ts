@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { maskBuildingLines } from './actorShadows';
 import { uploadPrefix } from './uploads';
 import { brushStrokes, STROKE_ROWS } from './brushstroke';
 import { castShadows } from './shadowColour';
@@ -84,6 +85,7 @@ function plantBatch(geometry: THREE.InstancedBufferGeometry, material: THREE.Mat
   geometry.setAttribute('bloom', blooms);
   geometry.instanceCount = 0;
   const mesh = new THREE.Mesh(geometry, material);
+  maskBuildingLines(mesh);
   mesh.name = name;
   mesh.frustumCulled = mesh.matrixAutoUpdate = false;
   mesh.receiveShadow = true;

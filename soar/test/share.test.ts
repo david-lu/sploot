@@ -5,7 +5,7 @@ import { presetViews, SKIES } from '../src/looks';
 import { openSettingsCode, openSettingsFile, PERSONAL, settingsCode, settingsFile, type InRange, type Options } from '../src/share';
 import { initialSkyStops } from '../src/skyGradient';
 
-const range: InRange = (k, n) => k !== 'draw' || (n >= 1500 && n <= 16000);
+const range: InRange = (k, n) => k === 'edgeOpacity' ? n >= 0 && n <= 1 : k !== 'draw' || (n >= 1500 && n <= 16000);
 function settings(cloudPalette = 'Apricot sky'): Options {
   const look = SKIES[cloudPalette];
   return {
@@ -71,6 +71,28 @@ describe('sharing Soar settings', () => {
     }
   });
 
+  it('opens files saved before facade contrast and shares an explicit zero', async () => {
+    const source = settings();
+    const file = JSON.parse(settingsFile(source, false));
+    delete file.soar.look.facadeContrast;
+    expect(openSettingsFile(JSON.stringify(file), range)?.facadeContrast).toBe(source.facadeContrast);
+    source.facadeContrast = 0;
+    expect(await openSettingsCode(await settingsCode(source, true), range)).toEqual(source);
+    expect(openSettingsFile(settingsFile(source, true), range)).toEqual(source);
+  });
+
+  it('defaults older files to pencil strength and round-trips line opacity', async () => {
+    const source = settings();
+    const file = JSON.parse(settingsFile(source, true));
+    delete file.soar.look.edgeOpacity;
+    expect(openSettingsFile(JSON.stringify(file), range)).toEqual(source);
+    for (const edgeOpacity of [0, 0.25, 0.75, 1]) {
+      const edited = { ...source, edgeOpacity };
+      expect(await openSettingsCode(await settingsCode(edited, true), range)).toEqual(edited);
+      expect(openSettingsFile(settingsFile(edited, true), range)).toEqual(edited);
+    }
+  });
+
   it('leaves pitch and ambient sound choices alone when opening older personal settings', () => {
     const file = JSON.parse(settingsFile(settings(), true));
     delete file.soar.personal.diveStrength;
@@ -104,6 +126,7 @@ describe('sharing Soar settings', () => {
     const file = settingsFile(settings(), true);
     for (const apply of [
       (s: Options) => { s.draw = 90000; },
+      (s: Options) => { s.edgeOpacity = 1.01; },
       (s: Options) => { s.wallPigment = 'constructor'; },
       (s: Options) => { s.skyAnti = 'grey'; },
       (s: Options) => { s.skyAway = []; },

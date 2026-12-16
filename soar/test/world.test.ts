@@ -77,6 +77,16 @@ describe('makeWorld', () => {
     }
   });
 
+  it('keeps every updraft core in the strong range, including the peaks and troughs of a pulse', () => {
+    for (const u of world.updrafts) {
+      const speeds = u.points.map(p => p.directionIntensity);
+      const low = Math.min(...speeds), high = Math.max(...speeds);
+      expect(low, u.kind).toBeGreaterThanOrEqual(80);
+      expect(high, u.kind).toBeLessThanOrEqual(95);
+      if (u.kind === 'pulse') expect(high - low).toBeGreaterThan(10);
+    }
+  });
+
   it('keeps bends wide enough for the cylinder and the rider', () => {
     for (const u of world.updrafts) {
       let load = 0, width = 0;
