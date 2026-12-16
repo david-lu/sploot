@@ -9,7 +9,7 @@ import { DistanceHaze, HAZE_GLSL } from './haze';
 import { CLOUD_FADE_END, CLOUD_HAZE_GLSL, PUFF_FIELD_GLSL, puffTransmissionGLSL } from './cloudHaze';
 import { CLOUD_DISTANCE_GLSL, CLOUD_LIGHTING_GLSL } from './cloudLighting';
 import { CloudBandPalette, CLOUD_GRADIENT_GLSL } from './cloudGradientShader';
-import type { DirectionalGradients } from './cloudGradient';
+import { usesGradient, type DirectionalGradients } from './cloudGradient';
 import { AWAY_KEYS, CLOUD_LIGHT_DEFAULTS } from './lookColours';
 import type { Look } from './looks';
 import { HAZE_LIGHTING_GLSL } from './hazeLighting';
@@ -528,6 +528,14 @@ export class CloudsEffect extends Effect {
 
   setCloudLighting(look: Look & DirectionalGradients) {
     this.bandPalette.set(look);
+    // Keep the two editable palettes out of the puff shader for ordinary
+    // styles. Moving a stop or turning the camera only changes uniforms.
+    const gradients = !!usesGradient(look);
+    if (gradients !== ('CUSTOM_BANDS' in this.ballMat.defines)) {
+      if (gradients) this.ballMat.defines.CUSTOM_BANDS = 1;
+      else delete this.ballMat.defines.CUSTOM_BANDS;
+      this.ballMat.needsUpdate = true;
+    }
     this.customColours = true;
     [look.cloudColDeep, look.cloudColShade, look.cloudColMid, look.cloudColLit].forEach((c, i) => this.custom[i].set(c));
     AWAY_KEYS.forEach((key, i) => this.awayColours[i].set(look[key]));
@@ -1457,8 +1465,10 @@ const BALL_FRAG = /* glsl */ `
   // The field has 22 m voxels. Average a larger neighbourhood as the probes spread out.
   float volumeAt(vec3 p, float lod) {
     vec3 uvw = (p - puffMin) / (puffMax - puffMin);
-    if (any(lessThan(uvw, vec3(0.0))) || any(greaterThan(uvw, vec3(1.0)))) return 0.0;
-    return textureLod(tPuff, uvw.yxz, lod).r;
+    // Issue the independent sunlight and occlusion reads together. Mask
+    // out-of-volume samples so clamped edge texels never cast a shadow.
+    float density = textureLod(tPuff, uvw.yxz, lod).r;
+    return any(lessThan(uvw, vec3(0.0))) || any(greaterThan(uvw, vec3(1.0))) ? 0.0 : density;
   }
   float cloudAt(vec3 p, float reach, float width) {
     float density = volumeAt(p, log2(max(reach / 44.0, 1.0)));
@@ -1579,8 +1589,8 @@ const BALL_FRAG = /* glsl */ `
     float strength = billows * (1.0 - smoothstep(1.8, 6.5, foot));
     if (strength > 0.0) {
       vec4 broad = textureLod(tDetail, p / 265.0, 0.0);
-      vec4 small = textureLod(tDetail, p.zxy / 93.0 + 0.43, 0.0);
       float detail = (1.0 - smoothstep(0.8, 2.9, foot)) * smoothstep(0.24, 0.62, broad.r);
+      vec4 small = detail > 0.0 ? textureLod(tDetail, p.zxy / 93.0 + 0.43, 0.0) : vec4(0.5);
       vec3 slope = 3.25 * (broad.gba - 0.5) + 2.4 * detail * (small.bag - 0.5);
       slope -= dot(slope, n) * n;
       drag = strength * (broad.r - 0.5 + 0.62 * detail * (small.r - 0.5)
@@ -1592,11 +1602,11 @@ const BALL_FRAG = /* glsl */ `
       float strokes = 1.45 * brushwork * (grain.y + 0.5 * grain.z);
       drag += min(brushShadow * 2.2, 2.5) * (wash * (1.0 + bounce * bounceTexture) + strokes);
     }
-    if (litNoise > 0.0) {
+    if (litNoise > 0.0 && foot < 1.5 && sun > 0.0) {
       float noise = textureLod(tDetail, p / 43.0, 0.0).r - 0.5;
       drag += litNoise * sun * noise * (1.0 - smoothstep(0.4, 1.5, foot));
     }
-    if (dryLight > 0.0) {
+    if (dryLight > 0.0 && beam > 0.0) {
       vec3 sweep = vec3(p.x + 0.47 * p.z, p.y, p.z - 0.47 * p.x);
       float lod = log2(foot * float(textureSize(tWash, 0).x) / 320.0);
       float dab = textureLod(tWash, sweep * vec3(0.54, 1.6, 1.0) / 320.0, lod).r - 0.5;
@@ -1730,8 +1740,12 @@ const BALL_FRAG = /* glsl */ `
     float feather = 0.008 + 0.015 * brushSoft + 0.04 * lightSoftness + min(0.075, 0.006 * foot);
     float away = cloudAway(-V, sunDir);
     float width = away * cloudHalfToneWidth;
-    float custom = bandShare(bandCount, awayBandCount, away);
-    float customBounce = bandShare(bounceBandCount, awayBounceCount, away);
+    #ifdef CUSTOM_BANDS
+      float custom = bandShare(bandCount, awayBandCount, away);
+      float customBounce = bandShare(bounceBandCount, awayBounceCount, away);
+    #else
+      const float custom = 0.0, customBounce = 0.0;
+    #endif
     float soft = (1.0 - custom) * awayBandSoftness(away);
     vec3 tones = cloudTones(light, feather, width, soft);
     // Attenuating the beam before the palette steps makes a whole fold
