@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { solveAgx } from './agx';
 import { ActorShadows, CHARCOAL_STENCIL, PLAYER_LAYER, PLAYER_STENCIL } from './actorShadows';
+import { CityShadow } from './cityShadow';
 import { SURFACE_DEPTH_GLSL, SURFACE_NORMAL_GLSL } from './cloudDepth';
 import { BlendFunction, BloomEffect, Effect, EffectAttribute, EffectComposer, EffectPass, Pass, RenderPass, SMAAEffect } from 'postprocessing';
 import { AerialPerspectiveEffect, PrecomputedTexturesLoader, SkyLightProbe, SunDirectionalLight } from '@takram/three-atmosphere';
@@ -74,14 +75,15 @@ class WorldCamera extends THREE.PerspectiveCamera {
           // Both maps cover one sun. A face in its own shade takes no cast shadow.
           if (soarFacing <= 0.0) soarCascade = 0.0;
         #endif
-        soarVisibility = (directLight.visible && receiveShadow && soarCascade > 0.0) ? ${call} : 1.0;
         soarReach = soarShadowEdge(vDirectionalShadowCoord[ i ], vSoarShadowEye[ i ]);
+        soarVisibility = (directLight.visible && receiveShadow && soarCascade > 0.0 && soarReach > 0.0) ? ${call} : 1.0;
         #ifdef SOAR_CAST_RECEIVER
           #if defined(CITY_SHELTER) && UNROLLED_LOOP_INDEX == 0
             // Replace only the missing fraction of the wide map. This
             // is coverage, not a new edge for the shadow brush.
             if (receiveShadow && soarReach < 1.0 && soarCascade > 0.0) {
-              soarCast += soarCascade * (1.0 - soarReach) * distantShelter(directLight.direction);
+              soarCast += soarCascade * (1.0 - soarReach) *
+                distantShelter(directLight.direction, geometryPosition, geometryNormal);
             }
           #endif
           #if defined(SHADOWMAP_TYPE_PCF) && UNROLLED_LOOP_INDEX == 1
@@ -264,6 +266,7 @@ export class Picture {
   private readonly worldPass: WorldPass;
   /** soar's clouds (cloudvol.ts), and their shadows on the world. */
   readonly clouds: CloudsEffect;
+  readonly cityShadow: CityShadow;
   readonly cloudShadows: CloudShadowEffect;
   schoolLight?: SchoolLight;
   readonly shadowDir = new THREE.Vector3();
@@ -366,7 +369,8 @@ export class Picture {
     for (const e of [this.aerial, this.sunCalc, this.skyCalc]) e.worldToECEFMatrix.copy(this.worldToECEF);
 
     const field = new CloudField(clouds);
-    this.clouds = new CloudsEffect(camera, field, sunDir);
+    this.cityShadow = new CityShadow(renderer);
+    this.clouds = new CloudsEffect(camera, field, sunDir, this.cityShadow.uniforms);
     // Keep the world's MSAA samples, including the player's pencil stencil.
     this.edges = new LayerPass(scene, view, EDGE_LAYER, this.clouds);
     this.composer.addPass(this.edges);
@@ -860,6 +864,9 @@ export class Picture {
 
   private drawFrame(dt: number) {
     const r = this.renderer;
+    const sun = this.clouds.shadowLight;
+    const shadowsOn = r.shadowMap.enabled && !!sun?.castShadow && sun.shadow.intensity > 0;
+    if (this.cityShadow.update(this.shadowDir, shadowsOn)) this.clouds.restart();
     if (r.shadowMap.enabled) { r.shadowMap.autoUpdate = false; r.shadowMap.needsUpdate = this.shadowsStale; this.shadowsStale = !this.shadowsKept; }
     // Moving figures have their own depth pass, separate from the cached city.
     const pl = this.player, on = !!pl && pl.on;
@@ -937,7 +944,6 @@ export class Picture {
     r.shadowMap.needsUpdate = updateShadows;
     // Clouds read the last completed map. A refresh in the world pass
     // below changes its contents for the next frame.
-    const sun = this.clouds.shadowLight;
     if (updateShadows && sun?.castShadow && (sun.shadow.autoUpdate || sun.shadow.needsUpdate)) this.clouds.restart();
     if (!this.worldCamera) return this.composer.render(dt);
     this.worldCamera.copy(this.camera, false);

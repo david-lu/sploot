@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { CITY_SHADOW_GLSL, cityShadowUniforms } from './cityShadow';
 import { gardenMap } from './garden';
 
 // In the building model's own coordinates, shared by all its instances and
@@ -47,10 +48,15 @@ function projectFace(data: Uint8Array, a: THREE.Vector3, b: THREE.Vector3, c: TH
   }
 }
 
-export interface Shelter { texture: THREE.Data3DTexture; toUV: THREE.Matrix4; garden: ReturnType<typeof gardenMap> }
+export interface Shelter {
+  texture: THREE.Data3DTexture;
+  toUV: THREE.Matrix4;
+  garden: ReturnType<typeof gardenMap>;
+  shadows: ReturnType<typeof cityShadowUniforms>;
+}
 
 /** Project the solid triangles from above. Leave missing slabs and light wells open. */
-export function buildingShelter(mesh: THREE.Mesh): Shelter {
+export function buildingShelter(mesh: THREE.Mesh, shadows = cityShadowUniforms()): Shelter {
   const geometry = mesh.geometry, position = geometry.getAttribute('position'), index = geometry.index;
   if (!geometry.boundingBox) geometry.computeBoundingBox();
   const box = geometry.boundingBox!.clone().applyMatrix4(mesh.matrixWorld);
@@ -97,7 +103,7 @@ export function buildingShelter(mesh: THREE.Mesh): Shelter {
   texture.format = THREE.RGBAFormat;
   texture.minFilter = texture.magFilter = THREE.LinearFilter;
   texture.needsUpdate = true;
-  return { texture, toUV, garden: gardenMap(top, WIDTH, HEIGHT) };
+  return { texture, toUV, garden: gardenMap(top, WIDTH, HEIGHT), shadows };
 }
 
 const VOLUME = /* glsl */ `
@@ -108,16 +114,19 @@ const VOLUME = /* glsl */ `
 
 const SHELTER_GLSL = /* glsl */ `
   #define CITY_SHELTER
+  ${CITY_SHADOW_GLSL}
   uniform highp sampler3D tShelter;
   vec3 wallNormal(vec3 viewN) {
     vec3 worldN = viewN * mat3(viewMatrix);
     return vec3(dot(worldN.xz, vWallX), worldN.y, dot(worldN.xz, vec2(-vWallX.y, vWallX.x)));
   }
 
-  // Beyond the shadow map, treat the slabs above a room as a single
-  // mass. Probe one filter radius through the opening and a quarter of
-  // the way across the model to catch cover behind a broken wall.
-  float distantShelter(vec3 sun) {
+  float distantShelter(vec3 sun, vec3 viewPos, vec3 viewN) {
+    if (cityBakedOn) {
+      vec3 world = cameraPosition + (viewPos + viewN * cityBakedBias.y) * mat3(viewMatrix);
+      return bakedCover(world);
+    }
+    // Standalone buildings without a city map can still shade their own openings.
     vec3 ray = wallNormal(sun) / vWallExtent;
     ray /= max(length(ray.xz), abs(ray.y));
     float nearCover = textureLod(tShelter, vShelter + ${RADIUS / WIDTH} * ray, 0.0).r;
@@ -128,6 +137,7 @@ const SHELTER_GLSL = /* glsl */ `
 
 /** Packed meshes need their unpacking matrix. Pencil vertices are already in model space. */
 export function bindShelter(shader: THREE.WebGLProgramParametersWithUniforms, shelter: Shelter, unpack?: THREE.Matrix4) {
+  Object.assign(shader.uniforms, shelter.shadows);
   shader.uniforms.shelterUV = { value: unpack ? shelter.toUV.clone().multiply(unpack) : shelter.toUV };
   shader.uniforms.tShelter = { value: shelter.texture };
   shader.vertexShader = 'uniform mat4 shelterUV;\n' + VOLUME + shader.vertexShader.replace(

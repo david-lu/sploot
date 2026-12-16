@@ -2,6 +2,8 @@
 
 The game loads recordings fetched by `scripts/fetch-sounds.sh`. In `src/sound.ts` it synthesizes the jump, cloth movement, high-speed stereo wind, roll scrape, impacts on robot armour and stand-ins for missing recordings.
 
+The sky walrus uses [Balloon Hit 09 M](https://www.soundsnap.com/balloon_hit_09_m_wav) from Soundsnap when a downloaded copy is present at `soar/src/balloon_hit_09_m.wav` or `soar/src/balloon_hit_09_m.mp3`. Vite bundles the recording with the game. The source file stays out of Git. Without it the game synthesizes the balloon hit.
+
 | File | What | From | Licence |
 |---|---|---|---|
 | `wind-loop.ogg` | The wind bed, always there | "Wind Loop" by AntumDeluge, from Jonathan Shaw (InspectorJ)'s recording (https://freesound.org/people/InspectorJ/sounds/376415/) — https://opengameart.org/content/wind-loop | CC BY 3.0: credit "Wind by InspectorJ (freesound.org), looped by AntumDeluge" |

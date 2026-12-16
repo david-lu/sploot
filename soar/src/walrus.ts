@@ -3,7 +3,7 @@ import { cameraMove } from './input';
 import { BOARDING, JUMP_OFF_TIME, type Boarding, type Dismount } from './mounting';
 import { GRAVITY } from '../../monet/src/locomotion';
 import { BODY_RADIUS, clearFlight, roomToLand } from './landingGuide';
-import { fits, SKIM_HEIGHT, SwimIn } from './walrusApproach';
+import { fits, SKIM_HEIGHT, swimHit, SwimIn } from './walrusApproach';
 import { floorBelow, hitBlock, type Vec3, type World } from './world';
 
 // The origin is Fey's seated hip, just behind the shoulders.
@@ -18,6 +18,7 @@ const ACCEL = 12, FAST_ACCEL = 17;
 const JUMP_SECTORS = ['leap', 'reach', 'side', 'twist', 'back'] as const;
 const HOP_LIFT = 2.65, MAX_HOP_DROP = 2.55, MAX_HOP_SPEED = 2, MAX_HOP_TURN = 0.8;
 const LIFT_RATIO = 0.8, LIFT_ACCEL = 24;
+const BOUNCE_SPEED = 4, RESTITUTION = 0.82;
 const ease = (rate: number, dt: number) => 1 - Math.exp(-rate * dt);
 const clamp = (x: number, limit: number) => Math.max(-limit, Math.min(limit, x));
 const smooth = (x: number) => x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x);
@@ -47,6 +48,8 @@ export class Walrus {
   /** Signed shoulder fold. Positive is the left foreflipper. */
   foreFold = 0;
   tailFold = 0;
+  /** Strongest inward speed that produced a bounce this step (m/s). */
+  bounceSpeed = 0;
   private bump = 0;
   private skimBase?: number;
   private arrival?: SwimIn;
@@ -340,24 +343,58 @@ export class Walrus {
 
   /** Float over a parapet or a raised roof seam without cancelling
    * the whole stroke. A wall or a low ceiling still blocks the move. */
-  private skim(world: World, axis: number) {
-    const p = this.seat, [x, y, z] = p;
+  private skim(world: World, end: Vec3) {
+    const [x, y, z] = end;
     if (hitBlock(world, x, y + 0.43, z, 0.38)) return false;
-    const prevX = axis === 0 ? this.previous[0] : x;
-    const prevZ = axis === 2 ? this.previous[2] : z;
+    const [prevX, , prevZ] = this.seat;
     // The visible bob settles quickly, but a slope is still the same
-    // obstacle. Both axes share one allowance until he clears it.
+    // obstacle. Share one allowance until he clears it.
     const base = this.skimBase ?? y;
     const room = SKIM_HEIGHT - Math.max(this.bump, y - base);
     for (let dy = 0.09; dy <= room + 1e-6; dy += 0.09) {
       if (hitBlock(world, prevX, y + dy + 0.43, prevZ, 0.38)) break;
       if (!fits(world, [x, y + dy, z])) continue;
-      p[1] += dy;
+      end[1] += dy;
       this.skimBase = base;
       this.bump += dy;
       return true;
     }
     return false;
+  }
+
+  /** Spend the rest of the step travelling along or away from the surface.
+   * A corner can bring a second face into reach during that same step. */
+  private move(world: World, dt: number) {
+    const p = this.seat, v = this.velocity;
+    for (let i = 0; i < 3; i++) if (Math.abs(v[i]) < 0.005) v[i] = 0;
+    for (let pass = 0; pass < 3 && dt > 0; pass++) {
+      if (!v[0] && !v[1] && !v[2]) break;
+      const end: Vec3 = [p[0] + v[0] * dt, p[1] + v[1] * dt, p[2] + v[2] * dt];
+      const hit = swimHit(world, p, end);
+      // A cast along a wall can report the face we just pushed off at
+      // time zero. Let a clear step away finish without lifting the seat.
+      const clear = hit && fits(world, end);
+      if (!hit || (hit.fraction === 0 && clear)
+          || (!clear && Math.abs(hit.normal[1]) < 0.99 && v[1] > -BOUNCE_SPEED && this.skim(world, end))) {
+        for (let i = 0; i < 3; i++) p[i] = end[i];
+        break;
+      }
+      const n = hit.normal;
+      const inward = Math.max(0, -(v[0] * n[0] + v[1] * n[1] + v[2] * n[2]));
+      const travel = dt * hit.fraction;
+      // A shallow cast can start slightly inside a triangle. Give the
+      // next sweep room to slide without pushing off level ground.
+      const clearance = hit.depth === undefined ? 0 : Math.max(0, hit.depth + 0.005);
+      // A fast brush can have very little speed into the wall. Cancel
+      // only that component, leaving the entire sideways stroke intact.
+      const rebound = inward >= BOUNCE_SPEED ? RESTITUTION * inward : 0;
+      if (rebound) this.bounceSpeed = Math.max(this.bounceSpeed, inward);
+      for (let i = 0; i < 3; i++) {
+        p[i] += v[i] * travel + clearance * n[i];
+        v[i] += n[i] * (inward + rebound);
+      }
+      dt -= travel;
+    }
   }
 
   /** Move in the camera's frame while the body banks into the new heading.
@@ -398,15 +435,7 @@ export class Walrus {
       v[2] *= coast;
     }
     v[1] = adjust(v[1], top * LIFT_RATIO * lift, LIFT_ACCEL, 1.85);
-    for (let i = 0; i < 3; i++) {
-      if (Math.abs(v[i]) < 0.005) { v[i] = 0; continue; }
-      const start = p[i];
-      p[i] += v[i] * dt;
-      if (!fits(f.world, p) && !(i !== 1 && this.skim(f.world, i))) {
-        p[i] = start;
-        v[i] = 0;
-      }
-    }
+    this.move(f.world, dt);
     if (this.skimBase !== undefined && (v[1] > 0 || p[1] <= this.skimBase
         || fits(f.world, [p[0], this.skimBase, p[2]]))) this.skimBase = undefined;
     return amount ? Math.atan2(x, z) : null;
@@ -432,6 +461,7 @@ export class Walrus {
   /** The approach and the pilot feed the same yaw, roll, pitch and stroke
    * dynamics. Animate from the resulting motion, even against a wall. */
   step(f: Flyer, c: Controls, dt: number) {
+    this.bounceSpeed = 0;
     if (dt <= 0) return;
     const riding = f.mode === 'mounted', p = this.seat, v = this.velocity;
     this.age += dt;

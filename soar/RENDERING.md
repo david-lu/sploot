@@ -46,11 +46,15 @@ explain the observations. The formulas, limits and controls are Soar’s choices
    on nearby concrete. The [shelter volume](src/shelter.ts) stores sky cover in red
    and signed offsets to the closest nearly axis-aligned surfaces along X, Y and Z
    in the other channels. Each instance converts those offsets back to metres.
-   At the side and depth limits of the wide shadow map, sample the red channel at
-   two points toward the sun. Use the greater cover for the fraction of the map
-   that has faded out. This keeps shadow strength, reflections and **Distant sunlight**
-   on the same visibility estimate. Check the [covered floor](http://localhost:5181/test/interior-light.html)
-   through the fade and compare the two sides of an opening as the sun turns.
+   At the side and depth limits of the wide shadow map, blend into the
+   [baked city shadows](src/cityShadow.ts). Bake every storey at full detail so
+   slabs and window openings cast across buildings, even outside the draw distance.
+   The first draw with shadows enabled builds the map. Rebuild it when the shadow
+   direction changes or the city replaces its casters. Flying, changing detail
+   and adjusting **Shadow reach** leave the bake intact. Moving objects keep their
+   live shadows. Blend coverage before applying shadow strength, reflections and
+   **Distant sunlight**. Check the [covered floor](http://localhost:5181/test/interior-light.html)
+   through the fade and watch the neighbour's shadow move as the sun turns.
    Check a window reveal with **Wall occlusion → AO only**. Brush marks should
    follow the sill, turn up the jamb and stay on the plaster as the camera moves.
    **Building lighting** uses the horizontal components of the view ray and sun
@@ -326,8 +330,9 @@ should keep a cool tint under the same air as the pale belly.
 At 0% every surface gets the same optical depth. The city
 estimates shade from luminance relative to daylight, so dark paint can
 respond like shade. Clouds supply their shaded fraction before sheen.
-The air uses six city shadow samples and one cloud visibility estimate
-at the density-weighted centre. Thin or separated shafts can be missed.
+The air samples six points along the ray and estimates cloud visibility
+at the density-weighted centre. Both the mist and the cloud fronts use
+the baked city shadows beyond the wide map. Thin or separated shafts can be missed.
 
 ## Review a change
 

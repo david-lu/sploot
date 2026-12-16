@@ -16,7 +16,7 @@ function key(t: number, path: Vec3, pitch: number, twist: number, lean: number,
 
 // Knees forward, heels tucked back and insteps against the rounded back.
 const footL: Foot = [39, -20, -8, 48, 8, 35], footR: Foot = [-39, -20, -8, 48, -8, -35];
-const palmL: Vec3 = [12, -14, 31], palmR: Vec3 = [-12, -14, 31];
+const palmL: Vec3 = [12, -5.3, 36], palmR: Vec3 = [-12, -5.3, 36];
 function seated(t: number, pitch: number): SupportKey {
   return [t, [0, 0, 0], [5, 0, 0], [pitch, 0, 0], [2, 0, 0], footL, footR,
     [...palmL, 0.9, -1, -1], [...palmR, -0.9, -1, -1]];
@@ -134,7 +134,7 @@ export const BOARDING = {
   ], [
     ['L',0.15,0.385,paddleHold(17,132,14),0.045], ['R',0.17,0.515,paddleHold(-17,132,14),0.05],
     ['L',0.46,0.59,paddleHold(16,114,15),0.04], ['R',0.585,0.64,paddleHold(-19,71,16),0.04],
-    ['L',0.72,0.755,[38,-29,29],0.055], ['R',0.747,0.774,[35,-17,-6],0.04],
+    ['L',0.72,0.755,[38,-21,29],0.055], ['R',0.747,0.774,[35,-17,-6],0.04],
     ['L',0.81,0.86,[20,-7,32],0.04], ['L',0.92,0.95,palmL,0.03], ['R',0.935,0.97,palmR,0.05],
   ], [0.69,0.885]),
 

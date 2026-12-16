@@ -25,9 +25,9 @@ export class SkinFloor {
   private readonly triangle = new THREE.Triangle();
   private readonly ray = new THREE.Ray(new THREE.Vector3(), new THREE.Vector3(0, -1, 0));
 
-  constructor(private readonly geometry: THREE.BufferGeometry, private readonly skeleton: THREE.Skeleton,
+  constructor(readonly geometry: THREE.BufferGeometry, private readonly skeleton: THREE.Skeleton,
     private readonly pose: (root: THREE.Object3D, skeleton: THREE.Skeleton, t: number) => void,
-    private readonly radius: number, readonly minHeight: number) {
+    readonly radius: number, readonly minHeight: number) {
     this.root.add(skeleton.bones[0]);
     this.root.updateMatrixWorld();
     skeleton.calculateInverses();
@@ -89,9 +89,14 @@ export class SkinFloor {
     this.transforms.forEach((m, i) => m.multiplyMatrices(bones[i].matrixWorld, boneInverses[i]));
   }
 
+  /** Restore the physics pose after any predictive probes. */
+  currentPose() {
+    this.prepare(0);
+    return this.root;
+  }
+
   // The whale uses at most two joints per vertex.
-  private vertex(out: THREE.Vector3, index: number) {
-    const i = this.geometry.index!.getX(index);
+  vertex(out: THREE.Vector3, i: number) {
     const { position, skinIndex, skinWeight } = this.geometry.attributes;
     out.fromBufferAttribute(position, i);
     const blend = skinWeight.getY(i);
@@ -100,16 +105,34 @@ export class SkinFloor {
     if (blend) out.lerp(this.q, blend);
   }
 
-  private patchContains(patch: Patch, x: number, z: number) {
+  private triangleAt(hit: number) {
+    const { a, b, c } = this.triangle, index = this.geometry.index!;
+    this.vertex(a, index.getX(hit));
+    this.vertex(b, index.getX(hit + 1));
+    this.vertex(c, index.getX(hit + 2));
+  }
+
+  private patchContains(patch: Patch, x: number, z: number, y?: number, reach = 0) {
     // Every blend lies between the two transformed spheres.
-    const r = patch.radius * this.root.scale.x;
-    let left = Infinity, right = -Infinity, near = Infinity, far = -Infinity;
+    const r = patch.radius * this.root.scale.x + reach;
+    let left = Infinity, right = -Infinity, near = Infinity, far = -Infinity, bottom = Infinity, top = -Infinity;
     for (const i of patch.bones) {
       const p = this.p.copy(patch.centre).applyMatrix4(this.transforms[i]);
       left = Math.min(left, p.x); right = Math.max(right, p.x);
       near = Math.min(near, p.z); far = Math.max(far, p.z);
+      bottom = Math.min(bottom, p.y); top = Math.max(top, p.y);
     }
-    return x >= left - r && x <= right + r && z >= near - r && z <= far + r;
+    return x >= left - r && x <= right + r && z >= near - r && z <= far + r
+      && (y === undefined || (y >= bottom - r && y <= top + r));
+  }
+
+  /** Preserve full resolution around the player, including the underside. */
+  nearby([x, y, z]: Vec3, reach: number, visit: (id: number) => void) {
+    for (let j = 0; j < this.patches.length;) {
+      const patch = this.patches[j++];
+      if (!this.patchContains(patch, x, z, y, reach)) { j = patch.skip; continue; }
+      for (let i = patch.start; i < patch.end; i++) visit(this.geometry.index!.getX(i));
+    }
   }
 
   sample(x: number, z: number, ahead = 0): Footing | null {
@@ -125,7 +148,7 @@ export class SkinFloor {
       const patch = this.patches[j++];
       if (!this.patchContains(patch, x, z)) { j = patch.skip; continue; }
       for (let i = patch.start; i < patch.end; i += 3) {
-        this.vertex(a, i); this.vertex(b, i + 1); this.vertex(c, i + 2);
+        this.triangleAt(i);
         if (this.ray.intersectTriangle(a, b, c, true, this.p) && this.p.y > best) {
           hit = i;
           best = this.p.y;
@@ -133,7 +156,7 @@ export class SkinFloor {
       }
     }
     if (hit < 0) return null;
-    this.vertex(a, hit); this.vertex(b, hit + 1); this.vertex(c, hit + 2);
+    this.triangleAt(hit);
     const weights = this.triangle.getBarycoord(this.p.set(x, best, z), new THREE.Vector3())!;
     const normal = this.triangle.getNormal(this.p).toArray();
     this.lastTime = this.time + ahead;
@@ -141,7 +164,7 @@ export class SkinFloor {
       point: [x, best, z], normal,
       at: (offset): Vec3 => {
         this.prepare(offset);
-        this.vertex(a, hit); this.vertex(b, hit + 1); this.vertex(c, hit + 2);
+        this.triangleAt(hit);
         return this.p.copy(a).multiplyScalar(weights.x).addScaledVector(b, weights.y).addScaledVector(c, weights.z).toArray();
       },
     };

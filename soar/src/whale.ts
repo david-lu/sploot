@@ -3,6 +3,7 @@ import { SOLDIER_LAYER } from './actorShadows';
 import { whaleMaterial, whaleSkin } from './whaleSkin';
 import { whaleGeometry } from './whaleGeometry';
 import { SkinFloor } from './skinFloor';
+import { SkinCollider } from './skinCollider';
 
 const TAU = 2 * Math.PI;
 
@@ -31,26 +32,26 @@ function rig() {
 
 const SCALE = 7.5;
 const BOUNDS = 62 * SCALE;
-const HEIGHT = 2290, SWELL = 350;
+const HEIGHT = 1964, SWELL = 24;
 
-// The low pass crosses beyond the first thermal. The other side of the
-// orbit rises into the cloud banks. The nose follows the tangent.
+// Keep the pass beyond the first thermal at 1940 m. Stay nearly level
+// around the far side so a rider can follow the turn without a big climb.
 function swim(root: THREE.Object3D, skeleton: THREE.Skeleton, t: number) {
   const a = TAU * (t - 8) / 256, beat = TAU * t / 16;
   const s = Math.sin(a), c = Math.cos(a);
   root.scale.setScalar(SCALE);
-  root.position.set(-800 * s, HEIGHT - SWELL * c + 2 * Math.sin(beat), 840 + 600 * c);
+  root.position.set(-800 * s, HEIGHT - SWELL * c + Math.sin(beat), 840 + 600 * c);
   const pitch = Math.atan2(-SWELL * s, Math.hypot(800 * c, 600 * s));
-  root.rotation.set(pitch - 0.025 * Math.sin(beat + 1.2), Math.atan2(-800 * c, -600 * s),
+  root.rotation.set(pitch - 0.009 * Math.sin(beat + 1.2), Math.atan2(-800 * c, -600 * s),
     0.12 + 0.06 * Math.sin(2 * a) + 0.035 * Math.cos(beat), 'YXZ');
 
   // Pass a slow vertical wave along the spine. The flukes feather back
   // against the stroke as the tail stock rises and falls.
   const bones = skeleton.bones;
-  bones[1].rotation.x = 0.09 * Math.sin(beat);
-  bones[2].rotation.x = 0.14 * Math.sin(beat - 0.7);
-  bones[3].rotation.x = 0.23 * Math.sin(beat - 1.5);
-  bones[4].rotation.x = 0.48 * Math.sin(beat - 3.4);
+  bones[1].rotation.x = 0.04 * Math.sin(beat);
+  bones[2].rotation.x = 0.08 * Math.sin(beat - 0.7);
+  bones[3].rotation.x = 0.14 * Math.sin(beat - 1.5);
+  bones[4].rotation.x = 0.34 * Math.sin(beat - 3.4);
   for (const i of [5, 7]) {
     const side = i === 5 ? -1 : 1;
     const stroke = 0.5 * beat + side * 0.36;
@@ -70,9 +71,11 @@ function swim(root: THREE.Object3D, skeleton: THREE.Skeleton, t: number) {
 
 export class SkyWhale extends THREE.SkinnedMesh {
   readonly floor: SkinFloor;
+  readonly collider: SkinCollider;
 
   constructor(map: THREE.Texture = whaleSkin()) {
-    super(whaleGeometry(), whaleMaterial(map));
+    const coarse: number[] = [];
+    super(whaleGeometry(coarse), whaleMaterial(map));
     this.name = 'Sky whale';
     const skeleton = rig();
     this.add(skeleton.bones[0]);
@@ -92,7 +95,8 @@ export class SkyWhale extends THREE.SkinnedMesh {
     caster.layers.set(SOLDIER_LAYER);
     this.add(caster);
 
-    this.floor = new SkinFloor(this.geometry, rig(), swim, BOUNDS, HEIGHT - SWELL - 2 - BOUNDS);
+    this.floor = new SkinFloor(this.geometry, rig(), swim, BOUNDS, HEIGHT - SWELL - 1 - BOUNDS);
+    this.collider = new SkinCollider(this.floor, new Uint32Array(coarse));
     this.update(0);
   }
 

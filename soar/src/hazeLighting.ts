@@ -1,6 +1,9 @@
+import { CITY_SHADOW_GLSL } from './cityShadow';
+
 // Shared by opaque paint, the cloud fronts, the distant banks and open sky.
 // All colours here are scene-linear, before bloom or display mapping.
 export const HAZE_LIGHTING_GLSL = /* glsl */ `
+  ${CITY_SHADOW_GLSL}
   uniform highp sampler2DShadow tCityWide;
   uniform bool cityWideOn;
   uniform mat4 cityWideMatrix;
@@ -14,16 +17,20 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
     if (!cityWideOn) return 1.0;
     vec3 eye = (cityWideMatrix * ccViewInv[3]).xyz;
     vec3 direction = mat3(cityWideMatrix) * ray;
+    vec3 bakedEye = (cityBakedMatrix * ccViewInv[3]).xyz;
+    vec3 bakedRay = mat3(cityBakedMatrix) * ray;
     float across = 2.0 * length(direction.xy);
     float shadow = 0.0;
     for (int i = 0; i < 6; ++i) {
       float d = centre + reach * ((float(i) + 0.5) / 3.0 - 1.0);
-      float fade = smoothstep(0.55, 0.86, d * across);
-      if (fade >= 1.0) break;
+      float wide = 1.0 - smoothstep(0.55, 0.86, d * across);
+      wide *= 1.0 - smoothstep(0.8, 0.92, abs(2.0 * d * direction.z));
+      if (wide < 1.0) shadow += (1.0 - wide) * bakedCoverAt(bakedEye + bakedRay * d);
+      if (wide <= 0.0) continue;
       vec3 q = eye + direction * d;
       if (all(greaterThan(q, vec3(0.0))) && all(lessThan(q, vec3(1.0)))) {
         float sun = texture(tCityWide, vec3(q.xy, q.z + cityWideBias));
-        shadow += (1.0 - fade) * (1.0 - sun);
+        shadow += wide * (1.0 - sun);
       }
     }
     return 1.0 - shadow / 6.0;

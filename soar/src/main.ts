@@ -53,6 +53,7 @@ import { BUILDING_LIGHT_KNOBS, buildingLightPanel, LIGHT_KNOBS, lightPanel } fro
 import { WALL_KNOBS, wallPanel } from './wallPanel';
 import { City, NEAR_SHADOW_FILTER, SATURATION as BUILDING_SATURATION } from './city';
 import { CitySolid } from './solid';
+import { PhysicsDebug } from './physicsDebug';
 import { EDGE_LAYER, SEE_THROUGH_LAYER, Picture, createRenderer } from './takram';
 import { ActionSounds } from './actionSounds';
 import { AMBIENT_SOUNDS, Sound, validAmbientSound } from './sound';
@@ -288,7 +289,7 @@ const whale = new SkyWhale();
 world.movingFloor = whale.floor;
 const walrus = new WalrusView();
 scene.add(fish, whale, walrus);
-const city = new City([sun, sunNear]);
+const city = new City([sun, sunNear], picture.cityShadow);
 const MID_GREY = new THREE.Color(0.5, 0.5, 0.5), midGreyScene = new THREE.Color();
 const EDGE_RED = new THREE.Color(0.85, 0.01, 0.01), edgeScene = new THREE.Color(), bouncePick = new THREE.Color(), bounceScene = new THREE.Color();
 scene.add(city.group);
@@ -380,6 +381,14 @@ function prepareActors() {
 }
 // Session-only diagnostic. Nothing is added to the scene until enabled.
 let showLanding = false;
+let physicsDebug: PhysicsDebug | undefined;
+function showPhysics(on: boolean) {
+  if (on && !physicsDebug) {
+    physicsDebug = new PhysicsDebug();
+    scene.add(physicsDebug);
+  }
+  if (physicsDebug) physicsDebug.visible = on;
+}
 let landingMarker: THREE.Group | undefined;
 function markLanding() {
   const target = flyer.landingMarker;
@@ -1104,6 +1113,7 @@ let mouseLook: HTMLInputElement;
   panel.toggle(debug, { label: 'Noclip', tip: 'Move through the world without gravity or collisions. Switch off to resume here.', value: flyer.noclip, set: setNoclip });
   overlay(debug, 'fps', 'Frame rate', 'Show frame rate, frame times and pixel ratio.');
   overlay(debug, 'anim', 'Animation state', 'Show the current animation blend.');
+  panel.toggle(debug, { label: 'Physics objects', tip: 'Show the collision shapes currently loaded near Fey.', value: !!physicsDebug?.visible, set: showPhysics });
   panel.toggle(debug, { label: 'Landing marker', tip: 'While braking, show where Fey will touch down if you keep holding the brake.', value: showLanding, set: (on) => { showLanding = on; markLanding(); } });
   overlay(debug, 'where', 'Position readout', 'Show player and camera coordinates.');
   panel.button(debug, { label: 'Copy position', tip: 'Copy player and camera state as JSON for soar.goTo().', click: () => void copyWhere() });
@@ -1386,7 +1396,7 @@ let mouseLook: HTMLInputElement;
     value: options.shadowStrength, reset: CLEAR.shadowStrength, set: (v) => { options.shadowStrength = v; applyOptions(); } });
   panel.number(light, { ...percent, label: SKY_KNOBS.lightSoftness, tip: 'Higher values spread more skylight onto shaded faces and soften the transition from sun to shade across clouds.',
     value: options.lightSoftness, reset: CLEAR.lightSoftness, set: (v) => { options.lightSoftness = v; applyOptions(); } });
-  panel.number(light, { label: SKY_KNOBS.shadowReach, tip: 'How far from the camera shadows are drawn (m). Further reaches more, with softer, blockier edges.', value: options.shadowReach, min: 300, max: 4000, step: 100, reset: 1000, format: (v) => `${Math.round(v)} m`, set: (v) => { options.shadowReach = v; applyOptions(); } });
+  panel.number(light, { label: SKY_KNOBS.shadowReach, tip: 'How far detailed shadows reach from the camera (m). Beyond that, buildings use the baked city shadows.', value: options.shadowReach, min: 300, max: 4000, step: 100, reset: 1000, format: (v) => `${Math.round(v)} m`, set: (v) => { options.shadowReach = v; applyOptions(); } });
   const audio = panel.section('Sound');
   panel.toggle(audio, { label: 'Sound', tip: 'Press M to mute or unmute all sound.', value: options.sound, set: (v) => { options.sound = v; applyOptions(); } });
   panel.choice(audio, {
@@ -2110,6 +2120,7 @@ function frame(now: number) {
     const approach = flyer.attack?.aim;
     const travel = approach?.travel ?? 0;
     whale.floor.time = clock - acc + STEP;
+    whale.collider.update(solid.rapier, flyer.pos);
     const called = c.summon && flyer.canSummon, waiting = flyer.walrus;
     flyer.step(c, STEP, gunnerBodies.ragdolls);
     actions.step(flyer, before, c.jump, STEP);
@@ -2253,6 +2264,7 @@ function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: numb
   updateReticle(inputTime);
   updateHud(dt, inputTime);
   markLanding();
+  if (physicsDebug?.visible) physicsDebug.update(solid.rapier, flyer.pos);
   // (Who's after her: the detection ring round the middle of the picture. Not while she's down, or the HUD's off.)
   threat.update(gunners, camera, viewport, dt / Math.max(timeScale.value, 1e-3), flyer.mode !== 'crashed');
   sound.update({ mode: flyer.mode, speed: Math.hypot(...flyer.vel), altitude: flyer.altitude, brake: flyer.airBrake }, options.ambientSound, options.rain);
@@ -2270,7 +2282,7 @@ function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: numb
   markWalrus();
   markExecutable(held);
   soldierHealth.update(soldiers.nearby, camera);
-  fish.update(clock, camera, rp, flyer.vel);
+  fish.update(clock, camera, rp, flyer.vel, !flyer.noclip && (flyer.mode === 'flying' || flyer.mode === 'mounted'));
   rain.update(clock, camera.position, flyer.vel);
   city.wind.value = clock;
   city.paint.rain.value.set(options.rain, clock);

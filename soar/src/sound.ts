@@ -11,7 +11,7 @@
 
 import type { Mode } from './flight';
 
-export type Cue = 'jump' | 'rustle' | 'step' | 'land' | 'roll' | 'bump' | 'slam' | 'concrete' | 'shot' | 'whiz' | 'hurt' | 'swing' | 'hit' | 'launch' | 'boom' | 'loot' | 'bow' | 'whistle';
+export type Cue = 'jump' | 'rustle' | 'step' | 'land' | 'roll' | 'bump' | 'slam' | 'concrete' | 'shot' | 'whiz' | 'hurt' | 'swing' | 'hit' | 'launch' | 'boom' | 'loot' | 'bow' | 'whistle' | 'balloon';
 export const AMBIENT_SOUNDS = ['Auto', 'Wind', 'Rain', 'Off'] as const;
 export type AmbientSound = typeof AMBIENT_SOUNDS[number];
 export function validAmbientSound(value: unknown): value is AmbientSound {
@@ -34,11 +34,15 @@ const TAKE_FILES: Partial<Record<Cue, string[]>> = {
   bump: takes('bump', 7),
   slam: takes('slam', 6),
   concrete: takes('concrete', 3),
+  // Bundle the local Soundsnap take with the game when available.
+  balloon: Object.values(import.meta.glob<string>('./balloon_hit_09_m.{wav,mp3}', {
+    eager: true, query: '?inline', import: 'default',
+  })),
 };
 
 /** The primary sound of each event. */
 const LEVEL: Record<Cue, number> = {
-  jump: 0.36, rustle: 0.16, step: 0.55, loot: 0.23, bow: 0.56, whistle: 0.18,
+  jump: 0.36, rustle: 0.16, step: 0.55, loot: 0.23, bow: 0.56, whistle: 0.18, balloon: 0.56,
   land: 0.48, roll: 0.22, bump: 0.42, slam: 0.53, concrete: 0.5,
   shot: 0.6, whiz: 0.86, hurt: 0.73, swing: 0.5, hit: 0.8, launch: 0.55, boom: 0.92,
 };
@@ -52,7 +56,7 @@ const LAYERS: Partial<Record<Cue, { cue: Cue; gain: number; rate: number; delay:
 };
 
 /** How many takes of each sound made here (one picked at random each time). */
-const TAKES: Partial<Record<Cue, number>> = { boom: 3, step: 8, jump: 4, rustle: 3, land: 3, shot: 4, hit: 3, hurt: 2, bump: 3, slam: 2 };
+const TAKES: Partial<Record<Cue, number>> = { boom: 3, step: 8, jump: 4, rustle: 3, land: 3, shot: 4, hit: 3, hurt: 2, bump: 3, slam: 2, balloon: 3 };
 
 export interface Hearing {
   mode: Mode;
@@ -158,7 +162,7 @@ export class Sound {
    * can still fill any missing take immediately, including on browsers without idle callbacks. */
   private async prepareBursts(ctx: AudioContext) {
     if (!window.requestIdleCallback) return;
-    for (const cue of ['whistle', 'launch', 'boom', 'bow', 'jump', 'rustle', 'land', 'roll', 'hit', 'loot'] as const) {
+    for (const cue of ['whistle', 'balloon', 'launch', 'boom', 'bow', 'jump', 'rustle', 'land', 'roll', 'hit', 'loot'] as const) {
       const takes = this.takesFor(cue);
       for (let i = 0; i < takes.length; i++) {
         await new Promise<void>(resolve => window.requestIdleCallback(() => resolve()));
@@ -333,7 +337,7 @@ export class Sound {
     const ctx = this.ctx!;
     const decode = async (file: string) => {
       try {
-        const res = await fetch(`${this.base}audio/${file}`);
+        const res = await fetch(file.startsWith('data:') ? file : `${this.base}audio/${file}`);
         // (Vite's dev server answers a missing file with the page: not audio.)
         if (!res.ok || (res.headers.get('content-type') ?? '').includes('text/html')) return null;
         return await ctx.decodeAudioData(await res.arrayBuffer());
@@ -471,6 +475,21 @@ function synth(ctx: AudioContext, name: Cue | Loop, take: number): AudioBuffer {
         phase += 2 * Math.PI / rate * (hz + 14 * Math.sin(t * 36) + 52 * breath);
         const envelope = Math.min(1, t / 0.032) * Math.min(1, (duration - t) / 0.075);
         d[i] = envelope * (Math.sin(phase) + 0.06 * Math.sin(2 * phase) + 0.16 * breath);
+      }
+    });
+    case 'balloon': return make(ctx, 0.32, seed, (d, rate, r) => {
+      // A soft slap excites the stretched skin. Its pitch drops as the
+      // balloon springs back, with a little wobble in the hollow note.
+      const pitch = 130 + 18 * r(), filter = pole(2600, rate);
+      let phase = 0, slap = 0;
+      for (let i = 0; i < d.length; i++) {
+        const t = i / rate;
+        slap += filter * (2 * r() - 1 - slap);
+        const hz = pitch + 195 * Math.exp(-50 * t) + 35 * Math.sin(92 * t) * Math.exp(-16 * t);
+        phase += 2 * Math.PI * hz / rate;
+        const skin = 0.53 * Math.sin(1.59 * phase) + 0.28 * Math.sin(2.14 * phase);
+        d[i] = Math.min(1, t / 0.0015) * (1.6 * slap * Math.exp(-110 * t)
+          + Math.sin(phase) * Math.exp(-21 * t) + skin * Math.exp(-32 * t));
       }
     });
     case 'bow': return make(ctx, 0.38, seed, (d, rate, r) => {

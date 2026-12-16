@@ -5,6 +5,8 @@
  * flies in it. Metres, y up.
  */
 
+import type RAPIER from '@dimforge/rapier3d-compat';
+
 export type Vec3 = [number, number, number];
 
 /** An axis-aligned box. */
@@ -72,7 +74,11 @@ export interface Footing {
 }
 
 /** First contact along a move. The normal points back towards the moving shape. */
-export interface SurfaceHit { fraction: number; point: Vec3; normal: Vec3 }
+export interface SurfaceHit {
+  fraction: number; point: Vec3; normal: Vec3; moving?: boolean;
+  /** Signed overlap at contact, measured when refining a ball's normal. */
+  depth?: number;
+}
 
 /** What's solid, asked of something other than the blocks. */
 export interface Solid {
@@ -90,8 +96,9 @@ export interface Solid {
   propGapFloor?(x: number, y: number, z: number, radius: number, floor: number): number;
   /** Whether a ball of radius r at a point touches anything. */
   touches(x: number, y: number, z: number, r: number): boolean;
-  /** Sweep a ball, or an upright capsule of the given total height, between two centres. */
-  sweep(from: Vec3, to: Vec3, radius: number, height?: number): SurfaceHit | null;
+  /** Sweep a ball, or an upright capsule of the given total height, between two centres.
+   * For a bouncing ball, refine the normal against the struck surface. */
+  sweep(from: Vec3, to: Vec3, radius: number, height?: number, refineNormal?: boolean): SurfaceHit | null;
   /** Room for an upright capsule. Ignore equipment when restoring a rooftop crew. */
   canStand(x: number, floor: number, z: number, height: number, radius: number, buildingsOnly?: boolean): boolean;
   /** How far (x, z) a ball of radius r has to move sideways to be out of the wall it's in; null if it's in none. */
@@ -99,7 +106,7 @@ export interface Solid {
   /** Whether anything's in the way between two points. */
   blocked(a: Vec3, b: Vec3): boolean;
   /** The physics world it's all in (the engine's own; the ragdoll tumbles in it). */
-  readonly rapier?: unknown;
+  readonly rapier?: RAPIER.World;
 }
 
 /** How far down the world goes (m): below it, in the cloud, she's lost. */

@@ -122,6 +122,40 @@ describe('action sounds', () => {
       expect(events[4].modeTime).toBeLessThan(0.37);
     });
 
+  it('sounds one balloon hit per rebound and stays quiet while rubbing or resting against a surface', () => {
+    const { f, step, cues, events } = listen(new Flyer({ ...floor,
+      blocks: [{ kind: 'tower', min: [-200, 0, 12], max: [200, 20, 13] }],
+    }));
+    step(keys({ summon: true }));
+    for (let i = 0; i < 390; i++) step();
+    step(keys({ jump: true }));
+    for (let i = 0; i < 200; i++) step();
+    expect(f.mode).toBe('mounted');
+    events.length = 0;
+    const w = f.walrus!;
+    w.seat = [0, 2.12, 11.05];
+    w.velocity[0] = 50;
+    w.velocity[2] = 3;
+    for (let i = 0; i < 120; i++) step(keys({ sink: true, left: true, shift: true }));
+    expect(f.pos[0]).toBeGreaterThan(50);
+    expect(f.vel[2]).toBe(0);
+    expect(f.vel[1]).toBe(0);
+    expect(cues()).toEqual([]);
+
+    // A wall and the ground in one step make a single sound.
+    w.velocity[2] = 22;
+    w.velocity[1] = -12;
+    step();
+    expect(f.vel[2]).toBeLessThan(0);
+    expect(f.vel[1]).toBeGreaterThan(0);
+    expect(cues()).toEqual(['balloon']);
+    for (let i = 0; i < 60; i++) step();
+    expect(cues()).toEqual(['balloon']);
+    for (let i = 0; i < 120 && events.length < 2; i++) step(keys({ sink: true }));
+    expect(f.vel[1]).toBeGreaterThan(0);
+    expect(cues()).toEqual(['balloon', 'balloon']);
+  });
+
   it('waits for the whistle pose and the saddle taking her weight', () => {
     const { f, step, cues, events } = listen();
     step(keys({ summon: true }));

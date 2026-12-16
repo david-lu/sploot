@@ -43,7 +43,7 @@
 
   const light = new SchoolLight(2, shadows);
   const { geometry, near, far } = fishMeshes();
-  const school = new THREE.InstancedBufferAttribute(new Float32Array(3), 3, false, 2);
+  const school = new THREE.InstancedBufferAttribute(new Float32Array(4), 4, false, 2);
   geometry.setAttribute('school', school);
   geometry.setAttribute('fishPaint', new THREE.InstancedBufferAttribute(new Float32Array(8).fill(1), 4));
   const fish = new THREE.InstancedMesh(geometry, fishMaterial(new THREE.Uniform(0), light.uniforms), 2);
@@ -105,7 +105,7 @@
   const paint = new THREE.InstancedBufferAttribute(new Float32Array(count * 4), 4);
   for (let i = 0; i < count; i++) paint.setXYZW(i, 1, 1, 1, i + 1);
   geometry.setAttribute('fishPaint', paint);
-  geometry.setAttribute('school', new THREE.InstancedBufferAttribute(new Float32Array(3), 3, false, count));
+  geometry.setAttribute('school', new THREE.InstancedBufferAttribute(new Float32Array(4), 4, false, count));
   batch.frustumCulled = false;
   scene.remove(fish, slab);
   scene.add(batch);

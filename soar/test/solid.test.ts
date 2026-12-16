@@ -3,6 +3,7 @@ import { Vector3 } from 'three';
 import { ChaseCamera, chaseAimHeight, keepCameraClear } from '../src/camera';
 import { HERO_HEIGHT } from '../src/figureSize';
 import { CitySolid, type SolidPiece } from '../src/solid';
+import { PhysicsDebug } from '../src/physicsDebug';
 import { Flyer } from '../src/flight';
 import { BODY_RADIUS, clearRunout } from '../src/landingGuide';
 import { Ragdoll, ragdollReady } from '../src/ragdoll';
@@ -219,6 +220,24 @@ describe('chase camera clearance', () => {
 
 describe('the buildings as what is solid', () => {
   beforeAll(async () => { await CitySolid.ready; await ragdollReady; });
+
+  it('draws nearby active colliders and drops cached and distant meshes from the debug view', () => {
+    const solid = new CitySolid([box(0, 0, 0, 100), box(280, 0, 0, 100)]);
+    onTestFinished(() => solid.rapier.free());
+    solid.focus([0, 100, 0], true);
+    expect(solid.count).toBe(2);
+    const debug = new PhysicsDebug();
+    debug.update(solid.rapier, [0, 100, 0]);
+    const { geometry } = debug, count = geometry.drawRange.count;
+    expect(count).toBeGreaterThan(0);
+    const vertices = geometry.getAttribute('position');
+    expect(Number.isInteger(vertices.count)).toBe(true);
+    for (let i = 0; i < count; i++) expect(Math.abs(vertices.getX(i))).toBeLessThanOrEqual(10);
+    solid.focus([1000, 100, 0], true);
+    expect(solid.rapier.colliders.len()).toBe(2);
+    debug.update(solid.rapier, [0, 100, 0]);
+    expect(geometry.drawRange.count).toBe(0);
+  });
 
   it('prepares all nearby staffed roofs at startup without loading their lower storeys', () => {
     const roofs = [500, 800, 2000].map(x => ({

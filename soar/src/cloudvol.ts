@@ -12,6 +12,7 @@ import type { DirectionalGradients } from './cloudGradient';
 import { AWAY_KEYS, CLOUD_LIGHT_DEFAULTS } from './lookColours';
 import type { Look } from './looks';
 import { HAZE_LIGHTING_GLSL } from './hazeLighting';
+import { CITY_SHADOW_GLSL, cityShadowUniforms } from './cityShadow';
 import { Skyline, SKYLINE_END, type SkylineSource } from './skyline';
 import { CLOUD_LAYERS_GLSL, SURFACE_DEPTH_GLSL, SURFACE_NORMAL_GLSL } from './cloudDepth';
 import { BUILDING_SUN_GLSL, LIGHT_AND_SHADE, SHADOW_COLOUR_GLSL, SHADOW_UNIFORMS } from './shadowColour';
@@ -549,10 +550,12 @@ export class CloudsEffect extends Effect {
   /** How many balls were drawn last frame, coarsest to finest. */
   ballCounts = BALL_LODS.map(() => 0);
 
-  constructor(private cam: THREE.PerspectiveCamera, private field: CloudField, private sunDir: THREE.Vector3) {
+  constructor(private cam: THREE.PerspectiveCamera, private field: CloudField, private sunDir: THREE.Vector3,
+              cityShadows = cityShadowUniforms()) {
     super('SoarCloudsEffect', COMPOSITE_GLSL, {
       attributes: EffectAttribute.DEPTH,
       uniforms: new Map<string, THREE.Uniform>(Object.entries({
+        ...cityShadows,
         resolveKnee: new THREE.Uniform(0.25), tClouds: new THREE.Uniform(null), tCloudDist: new THREE.Uniform(null), tCloudNear: new THREE.Uniform(null),
         nearPuffs: new THREE.Uniform(false), cloudSize: new THREE.Uniform(new THREE.Vector2(1, 1)),
         ccProjInv: new THREE.Uniform(new THREE.Matrix4()), ccViewInv: new THREE.Uniform(new THREE.Matrix4()),
@@ -621,6 +624,7 @@ export class CloudsEffect extends Effect {
     this.ballMat = new THREE.RawShaderMaterial({
       ...ballShader,
       uniforms: {
+        ...cityShadows,
         ...this.bandPalette.uniforms,
         viewProj: { value: new THREE.Matrix4() }, focal: { value: 1000 }, shadowFar: { value: 1000 }, tDetail: uniforms.tDetail, tPuff: uniforms.tPuff, puffMin: uniforms.puffMin, puffMax: uniforms.puffMax,
         camPos: uniforms.camPos, sunDir: uniforms.sunDir, cloudSize: cardUniforms.cloudSize,
@@ -1132,7 +1136,7 @@ export class CloudsEffect extends Effect {
     for (const uniform of Object.values(uniforms)) {
       if (uniform === uniforms.viewProj || uniform === uniforms.camPos || uniform === uniforms.focal) continue;
       const { value } = uniform;
-      if (typeof value === 'number') a.push(value);
+      if (typeof value === 'number' || typeof value === 'boolean') a.push(Number(value));
       else if (value == null) a.push(-1);
       else if (value.isTexture) a.push(value.id, value.version);
       else if (Array.isArray(value)) for (const c of value) c.toArray(a, a.length);
@@ -1425,14 +1429,16 @@ const BALL_FRAG = /* glsl */ `
     return (broad - 0.5) * 1.8 + (cross - 0.5) * 0.82;
   }
   #ifdef SHADOWS
+    ${CITY_SHADOW_GLSL}
     uniform highp sampler2DShadow tShadow;
     uniform float shadowBias;
     uniform mat4 shadowMatrix;
     float buildingCover(vec3 p, float dist) {
-      if (dist >= 0.86 * shadowFar) return 0.0;
+      float fade = smoothstep(0.55 * shadowFar, 0.86 * shadowFar, dist);
+      if (fade >= 1.0) return bakedCover(p);
       vec4 c = shadowMatrix * vec4(p, 1.0);
       vec3 sc = c.xyz / c.w;
-      if (any(lessThan(sc, vec3(0.0))) || any(greaterThan(sc, vec3(1.0)))) return 0.0;
+      if (any(lessThan(sc, vec3(0.0))) || any(greaterThan(sc, vec3(1.0)))) return bakedCover(p);
       float o = 1.5 / float(textureSize(tShadow, 0).x), lit = 0.0;
       // Average visibility before applying either colour. Only the shadow
     // cast onto the cloud widens, leaving the outer silhouette untouched.
@@ -1450,8 +1456,7 @@ const BALL_FRAG = /* glsl */ `
       float centre = texture(tShadow, vec3(sc.xy, sc.z + shadowBias));
       lit = mix(lit, (lit + 0.5 * crossLight + centre) * 0.25, smoothstep(0.0, 0.3, cloudShadowSoftness));
     }
-      // (Fading out toward as far as the shadow map reaches from the camera, so none appears at its edge all at once.)
-      return (1.0 - lit) * (1.0 - smoothstep(0.55 * shadowFar, 0.86 * shadowFar, dist));
+      return fade > 0.0 ? mix(1.0 - lit, bakedCover(p), fade) : 1.0 - lit;
     }
   #endif
   // Shape the edge of the ivory cap independently of the lower bands.

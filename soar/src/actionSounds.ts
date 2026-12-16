@@ -66,6 +66,12 @@ export class ActionSounds {
         this.seated = e;
         this.sound.play('bump', 0.75 + 0.45 * e.impact, { rate: 0.85 });
       }
+      if (walrus.bounceSpeed > 0) {
+        const hard = Math.min(1, walrus.bounceSpeed / 40);
+        const [x, y, z] = walrus.seat;
+        const distance = Math.hypot(x - f.pos[0], y - f.pos[1], z - f.pos[2]);
+        this.sound.play('balloon', (0.33 + 0.87 * hard) * 8 / Math.max(8, distance), { far: distance / 80 });
+      }
     }
 
     if (mode === 'ground') {

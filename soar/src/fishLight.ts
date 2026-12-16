@@ -22,11 +22,11 @@ export function bindFishLight(shader: THREE.WebGLProgramParametersWithUniforms, 
   Object.assign(shader.uniforms, uniforms);
   bindDissolve(shader, 'vec4(school.z == 0.0 ? 1.0 : fishLevel * school.z, instanceMatrix[3].xyz)');
   shader.vertexShader = /* glsl */ `
-    attribute vec3 school;
+    attribute vec4 school;
     attribute float fishLevel;
     flat varying vec3 vSchool;
   ` + shader.vertexShader.replace('#include <begin_vertex>', /* glsl */ `
-    vSchool = school;
+    vSchool = school.xyz;
     vDissolveAt.x += fishPaint.w;
     #include <begin_vertex>`);
   shader.fragmentShader = /* glsl */ `

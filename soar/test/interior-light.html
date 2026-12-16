@@ -6,6 +6,7 @@
 <script type="module">
   import * as THREE from 'three';
   import { createRenderer } from '../src/takram';
+  import { CityShadow } from '../src/cityShadow';
   import { buildingShelter, bindShelter } from '../src/shelter';
   import { surfaceShadows } from '../src/shadowColour';
 
@@ -34,7 +35,8 @@
   geo.setIndex([0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6]);
   geo.computeVertexNormals();
   const paint = new THREE.MeshLambertMaterial({ color: '#c39663' });
-  const room = new THREE.Mesh(geo, paint), shelter = buildingShelter(room);
+  const cityShadow = new CityShadow(renderer);
+  const room = new THREE.Mesh(geo, paint), shelter = buildingShelter(room, cityShadow.uniforms);
   paint.onBeforeCompile = shader => {
     surfaceShadows(shader);
     bindShelter(shader, shelter, room.matrixWorld);
@@ -42,6 +44,7 @@
   room.castShadow = room.receiveShadow = true;
   scene.add(room);
 
+  let bakes = 0;
   function draw(z, strength, slope = 2, reach = 1250, side = 0) {
     camera.position.set(0, z / 4, z);
     camera.lookAt(0, 0, 0);
@@ -51,6 +54,7 @@
     Object.assign(sun.shadow.camera, { left: -reach, right: reach, bottom: -reach, top: reach });
     sun.shadow.camera.updateProjectionMatrix();
     sun.shadow.intensity = strength;
+    if (cityShadow.update(sun.position.clone().normalize(), strength > 0)) bakes++;
     renderer.render(scene, camera);
     function patch(x) {
       const v = new THREE.Vector3(x, 0, 0).project(camera), pixel = new Uint8Array(4);
@@ -117,5 +121,32 @@
       && brightness(mixed.room) > brightness(dark.room)
       && same(pastDepth.room, dark.room) && same(pastDepth.open, clear.open),
     [mapped.room, mixed.room, dark.room, pastDepth.room]);
+
+  // A separate storey above the open patch is absent from both the live
+  // map and the room's shelter volume. Only the city bake can see it.
+  const floor = { mesh: room, storeys: [{ matrix: new THREE.Matrix4(), box: new THREE.Box3().setFromObject(room) }] };
+  const neighbour = new THREE.Mesh(new THREE.BoxGeometry(4, 1, 4));
+  const matrix = new THREE.Matrix4().makeTranslation(4, 10, 5);
+  const box = new THREE.Box3().setFromObject(neighbour).applyMatrix4(matrix);
+  cityShadow.setCasters([floor, { mesh: neighbour, storeys: [{ matrix, box }] }]);
+  const depth = draw(780, 1);
+  Object.assign(sun.shadow.camera, { near: -1200, far: 1200 });
+  const live = draw(780, 1), blend = draw(780, 1, 2, 865), baked = draw(780, 1, 2, 500);
+  check('offscreen neighbour casts across both wide map limits',
+    same(live.open, clear.open) && same(depth.open, baked.open)
+      && brightness(live.open) > brightness(blend.open) && brightness(blend.open) > brightness(baked.open)
+      && same(baked.room, dark.room), [live.open, blend.open, baked.open, depth.open]);
+  draw(8, 1);
+  const unlit = draw(780, 0, 2, 500), restored = draw(780, 1, 2, 500);
+  check('moving, changing reach and toggling shadows reuse one bake',
+    bakes === 1 && same(unlit.open, clear.open) && same(restored.open, baked.open), [bakes, unlit.open, restored.open]);
+  const turned = draw(780, 1, 2, 500, 1);
+  const returned = draw(780, 1, 2, 500);
+  check('turning the sun moves the neighbour shadow',
+    bakes === 3 && same(turned.open, clear.open) && same(returned.open, baked.open), [bakes, turned.open, returned.open]);
+  cityShadow.setCasters([floor]);
+  const removed = draw(780, 1, 2, 500);
+  check('replacing city geometry clears the old shadow',
+    bakes === 4 && same(removed.open, clear.open) && same(removed.room, dark.room), [bakes, removed.open, removed.room]);
   output.textContent += 'Done';
 </script>

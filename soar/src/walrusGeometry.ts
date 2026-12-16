@@ -19,10 +19,10 @@ export const span = (hind: boolean) => hind ? 1 : 1.37;
 const profile = [
   [-1.54,0.001,-1.27,-1.272], [-1.44,0.238,-1.084,-1.46], [-1.25,0.354,-0.991,-1.565],
   [-1.0,0.48,-0.82,-1.704], [-0.765,0.63,-0.59,-1.87], [-0.45,0.805,-0.345,-2.005],
-  [-0.08,0.88,-0.247,-2.068], [0.19,0.878,-0.207,-2.073], [0.47,0.85,-0.224,-2.04],
-  [0.64,0.81,-0.238,-1.98], [0.8,0.763,-0.246,-1.875], [0.94,0.704,-0.218,-1.751],
-  [1.12,0.655,-0.17,-1.562], [1.31,0.533,-0.208,-1.326], [1.45,0.477,-0.286,-1.192],
-  [1.55,0.45,-0.413,-1.12], [1.656,0.451,-0.504,-1.064], [1.764,0.411,-0.557,-1.018],
+  [-0.08,0.88,-0.247,-2.068], [0.19,0.878,-0.21,-2.073], [0.47,0.85,-0.214,-2.04],
+  [0.64,0.825,-0.17,-1.98], [0.8,0.79,-0.14,-1.875], [0.94,0.738,-0.133,-1.797],
+  [1.12,0.655,-0.154,-1.705], [1.31,0.533,-0.208,-1.545], [1.45,0.477,-0.286,-1.385],
+  [1.55,0.45,-0.413,-1.215], [1.656,0.451,-0.504,-1.098], [1.764,0.411,-0.557,-1.018],
   [1.85,0.322,-0.615,-0.969], [1.899,0.218,-0.684,-0.938], [1.925,0.002,-0.81,-0.815],
 ];
 
@@ -34,16 +34,16 @@ const jaw = new THREE.CatmullRomCurve3(profile.map(([,,,y]) => new THREE.Vector3
 const heel = { i: 10, j: 21, w: 8, h: 7, blend: 10 };
 const shoulder = { i: 84, j: 21, w: 15, h: 5, blend: 10 };
 const eye = { i: 129, j: 14, w: 10, h: 4, blend: 6 };
-const canine = { i: 161, j: 30, w: 13, h: 7, blend: 4 };
+const canine = { i: 161, j: 30, w: 13, h: 7, blend: 6 };
 const nostril = { i: 166, j: 4, w: 9, h: 3, blend: 3 };
 const holes = [heel, shoulder, eye, canine, nostril];
 
-// Shape the old underside into the chin. Double back inside the mouth
-// before coming forward again to the upper lip. Ring, height, depth.
+// Carry the throat up to a full lower lip, then double back inside
+// the mouth before reaching the upper lip. Ring, height, depth.
 const jawLine = [
-  [120,-1.326,1.31], [131,-1.218,1.47], [143,-1.205,1.593],
-  [153,-1.193,1.756], [158,-1.104,1.815], [161,-1.036,1.852],
-  [163,-1.009,1.836], [166,-.998,1.758], [167,-.994,1.744],
+  [120,-1.545,1.31], [131,-1.38,1.47], [143,-1.228,1.605],
+  [153,-1.155,1.736], [158,-1.111,1.81], [161,-1.065,1.85],
+  [163,-1.032,1.84], [166,-1.008,1.758], [167,-.998,1.744],
   [169,-.984,1.754], [172,-.969,1.873], [175,-.941,1.906],
   [179,-.886,1.906], [184,-.81,1.925],
 ];
@@ -53,16 +53,21 @@ const lipColour = new THREE.Color(0x815741);
 export const headPivot = new THREE.Vector3(0, -.23, 1.06);
 const headScale = .76;
 
-// Raise the centre and corners of the mouth around two rounded pads.
-// Both lips and the gums follow the same curve across the cheek seams.
-function smile(p: THREE.Vector3, weight = 1) {
-  weight *= smoothstep(p.z, 1.49, 1.76) * (1 - smoothstep(p.y, -.96, -.68)) * smoothstep(p.y, -1.33, -1.04);
-  if (!weight) return;
-  const x = Math.abs(p.x);
-  const pad = bell(x - .163, .134);
-  const lift = .128 * bell(x, .043) + .102 * bell(x - .363, .056) - .043 * bell(x - .219, .087);
-  p.y += lift * weight;
-  p.z += .028 * pad * weight;
+function roundLip(p: THREE.Vector3, weight: number) {
+  // Round the front and underside of each pad around the same centre.
+  const x = Math.abs(p.x), dx = x - .246, dy = p.y + .921, dz = p.z - 1.833;
+  const radius = Math.max(.001, Math.hypot(dx, dy, dz));
+  const depth = .345 - radius;
+  const lift = .5 * (depth + Math.hypot(depth, .068)) / radius * weight
+    * smoothstep(dz, -.044, .082) * smoothstep(p.y, -1.26, -1.135);
+  const edge = smoothstep(p.z, 1.67, 1.9) * smoothstep(p.y, -1.24, -1.09) * weight;
+  const part = bell(x, .102);
+  p.x += Math.sign(p.x) * dx * lift * smoothstep(x, .035, .235) * .91;
+  p.y += dy * lift * (1 - .22 * smoothstep(dy, 0, .18))
+    + (.05 * part - .075 * bell(dx - .055, .17)) * edge * smoothstep(-dy, .02, .13);
+  p.z += dz * lift - .063 * part * edge;
+  // Roll the underside back over the gum, leaving the chin behind it untouched.
+  p.z -= .082 * smoothstep(-p.y, .98, 1.21) * smoothstep(p.z, 1.93, 2.1);
 }
 
 function trunk(i: number, j: number, side: number) {
@@ -84,23 +89,33 @@ function trunk(i: number, j: number, side: number) {
   const brow = .325 * bell(z - .94, .31) * smoothstep(c, .15, .7) * c;
   const taper = (.08 + .28 * smoothstep(z, -.36, .47)) * smoothstep(c, -.08, .76) * (1 - neck) + brow * neck;
   const x = (width - .046 * socket) * arc(s) * sag * (1 - taper);
-  const groove = bell(x, .04) * lip;
+  const groove = bell(x, .07) * lip;
   coat.lerp(hide, neck).lerp(muzzle, lip * (1 - smoothstep(y, -.76, -.51)));
-  coat.lerp(russet, Math.min(1, socket + groove * .48 + neck * smoothstep(-y, .96, 1.13) * .64));
-  const p = new THREE.Vector3(side * x, y, z - groove * .024);
+  coat.lerp(russet, Math.min(1, socket + groove * .23 + neck * smoothstep(-y, .96, 1.13) * .64));
+  const p = new THREE.Vector3(side * x, y, z - groove * .012);
   if (i > 120 && j > 23) {
     const blend = smoothstep(j, 23, 36) * smoothstep(i, 120, 142) * (1 - smoothstep(i, 175, 184));
     const [height, depth] = chin.evaluate(i);
     const lower = 1 - smoothstep(i, 162, 170);
     p.y = lerp(p.y, height - .50 * x * x, blend);
     p.z = lerp(p.z, depth - (.8 + .8 * lower) * x * x, blend);
-    coat.lerp(lipColour, blend * lower)
+    coat.lerp(lipColour, blend * lower * smoothstep(i, 144, 160))
       .lerp(ink, smoothstep(i, 162, 165) * (1 - smoothstep(i, 171, 174)) * smoothstep(j, 25, 33));
   }
-  smile(p);
+  const cheek = smoothstep(p.z, 1.24, 1.68) * (1 - smoothstep(p.y, -.84, -.52));
+  if (cheek) {
+    p.x *= 1 + .3 * cheek * (1 - .6 * smoothstep(p.y, -.93, -.58));
+    p.z += .05 * cheek;
+    p.y += .2 * Math.max(-.62, p.y + .58) * cheek;
+    roundLip(p, cheek);
+  }
   const scale = 1 - (1 - headScale) * neck;
   p.sub(headPivot).multiplyScalar(scale).add(headPivot);
-  return { p, coat, neck };
+  // Keep the crest under her palms steady through a nod. Spread the
+  // bend over the breast so the throat doesn't buckle as he tucks.
+  const nod = lerp(neck, smoothstep(z, .74, 1.35), smoothstep(c, .66, .98));
+  const throat = smoothstep(-y, .65, 1.06);
+  return { p, coat, neck: lerp(nod, smoothstep(z, .32, 1.63), throat) };
 }
 
 // One indexed surface. Leave openings in each cheek and flank, then
@@ -158,6 +173,11 @@ export function walrusGeometry() {
           for (const hole of holes) {
             const gap = Math.max(Math.abs(hole.i - i) - hole.w, Math.abs(hole.j - j) - hole.h);
             if (gap < 5) soften.set(row[j], 1 - smoothstep(gap, 0, 5));
+          }
+          // Blend the pads into the nose and cheeks, preserving the lower lip.
+          if (i > 142) {
+            const pad = smoothstep(i, 142, 155) * (1 - smoothstep(j, 28, 39) * (1 - smoothstep(i, 171, 178)));
+            soften.set(row[j], Math.max(soften.get(row[j]) ?? 0, pad));
           }
         }
         if (i && j && rows[i - 1][j - 1] !== undefined && rows[i - 1][j] !== undefined && row[j - 1] !== undefined) {
@@ -260,16 +280,19 @@ export function walrusGeometry() {
       [.134, .044, .04], [.122, .043, .01], [.115, .031, 0],
       [.112, .007, 0], [.11, -.006, 0], [.106, -.009, 0], [.103, -.006, 0],
     ];
-    const tusk = new THREE.CatmullRomCurve3([
-      [.226,-1.007,1.779], [.26,-1.156,1.866], [.315,-1.387,1.99],
-      [.396,-1.543,2.12], [.492,-1.554,2.308], [.565,-1.428,2.448],
-      [.604,-1.228,2.481], [.596,-1.097,2.441],
-    ].map(([x,y,z]) => new THREE.Vector3(x,y,z)));
+    // A circular sweep canted out from the face. Start the curve inside
+    // the gum and bring the tip back towards the muzzle.
+    const arc = (angle: number) => new THREE.Vector3(-.174 * cos(angle), -.4 * sin(angle), -.36 * cos(angle));
+    const pivot = new THREE.Vector3(.44, -1.194, 2.23);
     const honey = new THREE.Color(0xa67547), tip = new THREE.Color(0xf9e1af);
     const segments = 42;
     patch(canine, gum.length + 1 + segments, (k, a, root) => {
       const t = Math.max(0, (k - gum.length - 1) / segments);
-      const centre = tusk.getPointAt(t), tangent = tusk.getTangentAt(t);
+      const angle = lerp(-.32, PI + .44, t);
+      const centre = arc(angle).add(pivot);
+      // The lip faces forward and rolls down to meet the tooth.
+      const tilt = lerp(.48, angle, smoothstep(k, 2, gum.length));
+      const tangent = arc(tilt + PI / 2).normalize();
       const across = new THREE.Vector3(1,0,0).projectOnPlane(tangent).normalize();
       const out = new THREE.Vector3().crossVectors(tangent, across);
       const [radius, offset, blend] = gum[k - 1] ?? [.102 * (1 - t) ** .68, 0, 0];
@@ -277,11 +300,17 @@ export function walrusGeometry() {
       const upper = smoothstep(v - .07 * u, -.1, .97);
       centre.addScaledVector(tangent, offset * upper)
         .addScaledVector(across, -u * radius * .88).addScaledVector(out, v * radius);
-      smile(centre, 1 - smoothstep(t, 0, .24));
+      if (k < canine.blend) {
+        // Wrap the outer cheek around the root and lift the corner of the lip.
+        const edge = 1 - smoothstep(k, 1, canine.blend);
+        centre.x += edge * .057 * smoothstep(-u, -.45, .98);
+        centre.y += edge * .04 * smoothstep(-v, 0, .85);
+        roundLip(centre, upper * edge);
+      }
       const p = skull(centre.x, centre.y, centre.z);
       if (k <= gum.length) {
         const lower = smoothstep(-v, .26, .85);
-        const shade = smoothstep(k, 2.1 * upper + 3 * lower - .8, 1.2 + 3 * upper + 5 * lower);
+        const shade = smoothstep(k, 2.1 * upper + 3 * lower - .8, 1.2 + 5 * upper + 5 * lower);
         const lip = lipColour.clone().lerp(muzzle, upper * .84).lerp(paint(root), blend);
         return vertex(p.lerp(point(root), blend), lip.lerp(ink, shade));
       }

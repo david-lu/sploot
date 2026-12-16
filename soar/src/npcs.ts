@@ -27,7 +27,7 @@
  * Sight lines and bolts are tested against only the blocks in the grid
  * cells they pass through.
  */
-import { floorBelow, type Solid, type Block, type Vec3, type World } from './world';
+import { floorBelow, type Solid, type Block, type SurfaceHit, type Vec3, type World } from './world';
 import { outpost } from './outpost';
 import { GUNNER_HEIGHT, GUNNER_SCALE } from './figureSize';
 import { flyJet, takeOff, type Jetpack } from './jetpack';
@@ -232,10 +232,12 @@ export function blocked(world: World, a: Vec3, b: Vec3): boolean {
   return a[1] < 0 || b[1] < 0 || crossesBlock(world, a, b);
 }
 
-/** A ray for sight lines, or the swept volume of an upright soldier.
- * Expand the grid search and the slabs together for a nonzero radius. */
-export function crossesBlock(world: World, a: Vec3, b: Vec3, radius = 0, height = 0): boolean {
+/** A ray or swept volume. Pass a contact to find the first face entered
+ * along the move. Sight lines can stop at any obstruction. */
+export function crossesBlock(world: World, a: Vec3, b: Vec3, radius = 0, height = 0,
+    first?: Pick<SurfaceHit, 'fraction' | 'normal'>): boolean {
   const g = gridOf(world), d = sub(b, a), stamp = ++g.stamp;
+  let found = false;
   const i0 = Math.floor((Math.min(a[0], b[0]) - radius) / g.cell), i1 = Math.floor((Math.max(a[0], b[0]) + radius) / g.cell);
   const j0 = Math.floor((Math.min(a[2], b[2]) - radius) / g.cell), j1 = Math.floor((Math.max(a[2], b[2]) + radius) / g.cell);
   for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
@@ -245,17 +247,25 @@ export function crossesBlock(world: World, a: Vec3, b: Vec3, radius = 0, height 
       if (g.seen.get(k) === stamp) continue;
       g.seen.set(k, stamp);
       // (The stretch of the line inside the block's slabs, if any.)
-      let t0 = 0, t1 = 1;
+      let t0 = 0, t1 = 1, axis = -1;
       for (let c = 0; c < 3 && t0 <= t1; c++) {
         const min = k.min[c] - (c === 1 ? height : radius), max = k.max[c] + (c === 1 ? 0 : radius);
         if (Math.abs(d[c]) < 1e-9) { if (a[c] < min || a[c] > max) t0 = 2; continue; }
         const u = (min - a[c]) / d[c], v = (max - a[c]) / d[c];
-        t0 = Math.max(t0, Math.min(u, v)); t1 = Math.min(t1, Math.max(u, v));
+        const enter = Math.min(u, v);
+        if (enter >= t0) { t0 = enter; axis = c; }
+        t1 = Math.min(t1, Math.max(u, v));
       }
-      if (t0 <= t1) return true;
+      if (t0 > t1) continue;
+      if (!first) return true;
+      if (axis < 0 || t0 > first.fraction) continue;
+      first.fraction = t0;
+      first.normal = [0, 0, 0];
+      first.normal[axis] = -Math.sign(d[axis]);
+      found = true;
     }
   }
-  return false;
+  return found;
 }
 
 type GunnerStart = Pick<Gunner, 'kind' | 'block' | 'pos' | 'offset' | 'yaw' | 'cool' | 'look' | 'wait'>;

@@ -2,7 +2,8 @@
 // Both colliders must accept the other for contact, including during a fast sweep.
 const groups = (member: number, accepts: number) => ((member << 16) | accepts) >>> 0;
 const BODY = 1, ARMOR = 2, DROPPED = 4, ROOF_PROP = 8, BUILDING = 16;
-const SCENERY = ROOF_PROP | BUILDING, ALL = 0xffff;
+const WHALE = 32;
+const SCENERY = ROOF_PROP | BUILDING | WHALE, ALL = 0xffff;
 
 export const COLLISION = {
   body: groups(BODY, BODY | SCENERY),
@@ -11,6 +12,7 @@ export const COLLISION = {
   dropped: groups(DROPPED, DROPPED | SCENERY),
   roofProp: groups(ROOF_PROP, ALL),
   building: groups(BUILDING, ALL),
+  whale: groups(WHALE, ALL),
   // Crew placement needs the bare slab even when equipment is already loaded.
   buildingsOnly: groups(ALL, BUILDING),
   roofPropsOnly: groups(ALL, ROOF_PROP),

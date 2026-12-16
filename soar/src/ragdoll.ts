@@ -148,6 +148,7 @@ export class Ragdoll {
   private limpFor = 0;
   private dragging = false;
   private touching = false;
+  private carrier?: RAPIER.RigidBody;
   private tick = 0;
   private was = {} as Partial<Record<RagPart, Quat>>;
   private wasAt: Vec3 | null = null;
@@ -171,7 +172,7 @@ export class Ragdoll {
    */
   constructor(world: World, at: Record<RagName, Vec3>, vel: Vec3, frame: number, spin: Vec3 = [0, 0, 0], scale = 1) {
     // (Where the buildings' walls are in the physics already (solid.ts), she tumbles in that world, against them.)
-    const shared = world.solid?.rapier as RAPIER.World | undefined;
+    const shared = world.solid?.rapier;
     this.owned = !shared;
     const R = (this.rapier = shared ?? new RAPIER.World({ x: 0, y: -9.81, z: 0 }));
     R.timestep = frame;
@@ -333,8 +334,12 @@ export class Ragdoll {
   }
 
   /** All the bodies in the city share one physics clock. On the block map each has its own world. */
-  static stepAll(frame: number, dolls: readonly Ragdoll[]) {
-    if (dolls.length === 0) return;
+  static stepAll(frame: number, dolls: readonly Ragdoll[], city?: RAPIER.World) {
+    if (dolls.length === 0) {
+      // A kinematic body still needs its step when nobody is tumbling.
+      if (city?.bodies.len()) { city.timestep = frame; city.step(); }
+      return;
+    }
     if (dolls.length === 1) return dolls[0].step(frame);
     const worlds = new Set<RAPIER.World>();
     for (const doll of dolls) {
@@ -385,16 +390,23 @@ export class Ragdoll {
     let touching = this.touching;
     if (this.tick++ % 2 === 0) {
       touching = false;
+      this.carrier = undefined;
       for (const part of RAG_PARTS) {
         const b = this.body[part];
-        for (let i = 0; i < b.numColliders() && !touching; i++) this.rapier.contactPairsWith(b.collider(i), (other) => { if (!this.mine.has(other.handle)) touching = true; });
+        for (let i = 0; i < b.numColliders() && !touching; i++) this.rapier.contactPairsWith(b.collider(i), other => {
+          if (this.mine.has(other.handle)) return;
+          touching = true;
+          const body = other.parent();
+          if (body?.isKinematic()) this.carrier = body;
+        });
         if (touching) break;
       }
       this.touching = touching;
     }
     this.sinceTouch = touching ? 0 : this.sinceTouch + dt;
-    // (Rough ground: sliding or rolling along it she loses speed faster than its friction alone takes, and doesn't skid for half a kilometre.)
-    if (touching !== this.dragging) { this.dragging = touching; for (const part of RAG_PARTS) this.body[part].setLinearDamping(touching ? 0.9 : 0.05); }
+    // Extra drag on rough ground would pull her off a moving surface.
+    const drag = touching && !this.carrier;
+    if (drag !== this.dragging) { this.dragging = drag; for (const part of RAG_PARTS) this.body[part].setLinearDamping(drag ? 0.9 : 0.05); }
     this.limpFor = this.sinceTouch < 0.5 ? this.limpFor + dt : 0;
     this.muscles();
   }
@@ -464,7 +476,7 @@ export class Ragdoll {
       for (let i = 0; i < b.numColliders(); i++) {
         const collider = b.collider(i);
         this.rapier.contactPairsWith(collider, other => {
-          if (contact || other.parent()?.isFixed() === false) return;
+          if (contact || other.parent()?.isDynamic()) return;
           this.rapier.contactPair(collider, other, m => { if (m.numContacts()) contact = true; });
         });
         if (contact) return true;
@@ -479,7 +491,16 @@ export class Ragdoll {
   }
   speed(_frame?: number) {
     let most = 0;
-    for (const part of RAG_PARTS) { const b = this.body[part]; if (b.isSleeping()) continue; const v = b.linvel(), w = b.angvel(); most = Math.max(most, Math.hypot(v.x, v.y, v.z) + 0.3 * Math.hypot(w.x, w.y, w.z)); }
+    // A resting ragdoll can still be travelling at the whale's full speed.
+    const carrier = this.carrier?.isValid() ? this.carrier : undefined;
+    for (const part of RAG_PARTS) {
+      const b = this.body[part];
+      if (b.isSleeping()) continue;
+      const v = b.linvel(), w = b.angvel();
+      const ride = carrier?.velocityAtPoint(b.translation());
+      if (ride) { v.x -= ride.x; v.y -= ride.y; v.z -= ride.z; }
+      most = Math.max(most, Math.hypot(v.x, v.y, v.z) + 0.3 * Math.hypot(w.x, w.y, w.z));
+    }
     return most;
   }
 

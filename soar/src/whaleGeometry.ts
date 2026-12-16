@@ -41,7 +41,7 @@ const trunk = profile([
 const eyeZ = 22.2, eyeY = -.35;
 const eyeLine = (z: number) => eyeY - .115 * (z - eyeZ);
 
-export function whaleGeometry() {
+export function whaleGeometry(coarse: number[] = []) {
   const positions: number[] = [], uv: number[] = [], indices: number[] = [];
   const blade: number[] = [];
   const joints: number[] = [], weights: number[] = [], tint: number[] = [];
@@ -66,12 +66,22 @@ export function whaleGeometry() {
 
   // A single continuous surface across the back, jaw, belly and nose.
   // Share indices along the symmetry plane and collapse poles to one vertex.
-  function grid(rows: number, cols: number, point: (i: number, j: number) => number, reverse: boolean) {
+  function grid(rows: number, cols: number, point: (i: number, j: number) => number, reverse: boolean,
+    rowCuts: number[] = [], colCuts: number[] = []) {
+    // The physics mesh can collapse distant vertices to a coarser grid.
+    // Keep the seams and the corners of the shoulder openings in both.
+    const coarseCols: number[] = [];
     const row: number[] = [];
     for (let i = 0; i <= rows; i++) {
-      let previous = -1;
+      const keepRow = i % 8 === 0 || i === rows || rowCuts.includes(i);
+      let previous = -1, corner = -1;
       for (let j = 0; j <= cols; j++) {
         const a = previous, b = previous = row[j], d = row[j - 1], c = row[j] = point(i, j);
+        if (keepRow) {
+          if (j % 8 === 0 || j === cols || colCuts.includes(j)) corner = c;
+          coarseCols[j] = corner;
+        }
+        if (c >= 0) coarse[c] ??= coarse[coarseCols[j]] ?? coarseCols[j];
         if (!i || !j || a < 0 || b < 0 || c < 0 || d < 0) continue;
         if (a !== b && a !== d) reverse ? indices.push(a, d, b) : indices.push(a, b, d);
         if (b !== c && c !== d) reverse ? indices.push(b, d, c) : indices.push(b, c, d);
@@ -173,29 +183,35 @@ export function whaleGeometry() {
         shoulders[side < 0 ? 0 : 1].push({ id, angle });
       }
       return id;
-    }, side < 0);
+    }, side < 0, [nose, front, rear], [upper, lower]);
   }
 
   // A convex cornea set inside overlapping upper and lower eyelids.
-  // Negative U carries local coordinates for the iris rather than paint.
+  // Negative U marks the cornea. Keep the iris coordinates continuous
+  // across the lid seam so it can't repeat the highlight during a blink.
   const eye = profile([
     [0, 10.78], [.48, 10.705], [.84, 10.505], [1, 10.38],
     [1.06, 10.63], [1.18, 10.81], [1.32, 10.82], [1.53, 10.68], [1.88, 9.72],
   ]);
   for (const side of [-1, 1]) {
     let start = 0, pupil = 0;
-    grid(25, 64, (i, j) => {
+    const socket = vertex(side * 8.5, eyeY, eyeZ, .274, .365, 0);
+    grid(26, 64, (i, j) => {
+      // Close the eye behind the cheek, including while the lids move.
+      if (i === 26) return socket;
       if (!i && j) return pupil;
       if (j === 64) return start;
-      const r = i <= 12 ? i / 12 : 1 + .88 * (i - 13) / 12;
+      const r = i <= 12 ? i / 12 : lerp(1.01, 1.88, (i - 13) / 12);
       const a = j * PI / 32, dz = 1.42 * r * Math.cos(a);
       const dy = .766 * r * Math.sin(a) * (1 - .27 * Math.cos(a) ** 2);
       const z = eyeZ + dz, y = eyeLine(z) + dy;
       const x = eye(r)[0] + .105 * dy - .037 * dz;
       const id = i <= 12
-        ? vertex(side * x, y, z, dz - 3, dy, 0)
+        ? vertex(side * x, y, z, -.274, .365, 0)
         : vertex(side * x, y, z, (46.8 - z) / 89.8, .365 - .026 * dy, 0,
           .21 + .87 * smoothstep(r, 1.05, 1.32));
+      blade[3 * id] = dz;
+      blade[3 * id + 1] = dy;
       if (i > 12) {
         const lid = (side < 0 ? 9 : 11) + (dy < 0 ? 1 : 0);
         const influence = Math.abs(dy) / (.766 * r) * (1 - smoothstep(r, 1.16, 1.87));
@@ -204,7 +220,7 @@ export function whaleGeometry() {
       if (!i) pupil = id;
       if (!j) start = id;
       return id;
-    }, side < 0);
+    }, side < 0, [12, 13]);
   }
 
   // Span, leading and trailing edges, camber, half thickness and twist.
@@ -229,10 +245,12 @@ export function whaleGeometry() {
       const rim = shoulders[side < 0 ? 0 : 1].sort((a, b) => a.angle - b.angle);
       const base = tail ? 0 : 10, sides = tail ? 40 : rim.length;
       grid(100, sides, (i, j) => {
-        if (tail && !i && side === 1) return centre[j];
+        // The shared root rings bypass vertex creation. Wrap their last
+        // column to their own first vertex too, never to the head.
+        if (!i && tail && side === 1) return centre[j % sides];
+        if (!i && !tail) return rim[j % sides].id;
         if (i === 100 && j) return tip;
         if (j === sides) return start;
-        if (!tail && !i) return rim[j].id;
         const span = Math.sin(Math.max(i - base, 0) * PI / (2 * (100 - base)));
         const x = tail ? 22.8 * span : 13.8 + 21.8 * span;
         const [front, back, y, h, twist] = (tail ? fluke : flipper)(x);

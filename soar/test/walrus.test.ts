@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { Mesh, Quaternion, Raycaster, SkinnedMesh, Vector3 } from 'three';
 import { ChaseCamera } from '../src/camera';
 import { Flyer } from '../src/flight';
 import { BOARDING, WHISTLE } from '../src/mounting';
 import { Gunners } from '../src/npcs';
+import { CitySolid } from '../src/solid';
 import { FAST_SWIM, RIDER_DROP, SWIM_SPEED } from '../src/walrus';
 import { WalrusView } from '../src/walrusView';
 import type { World } from '../src/world';
@@ -60,40 +61,83 @@ describe('sky walrus', () => {
     expect(reached.size).toBe(count);
   });
 
-  it('rounds the back up under the rider between the waist and shoulders', () => {
+  it('rounds the back across the seat and rises into the neck under her palms', () => {
     const view = new WalrusView();
     view.updateMatrixWorld();
-    const top = (z: number) => {
-      const ray = new Raycaster(new Vector3(0, 1, z), new Vector3(0, -1, 0));
+    const top = (z: number, x = 0) => {
+      const ray = new Raycaster(new Vector3(x, 1, z), new Vector3(0, -1, 0));
       return ray.intersectObject(view)[0].point.y;
     };
-    expect(top(0)).toBeGreaterThan((top(-0.35) + top(0.35)) / 2 + 0.012);
+    for (const x of [-.2, .2]) expect(top(0)).toBeGreaterThan(top(0, x) + .04);
+    const seat = top(0), shoulder = top(.36), neck = top(.5), brow = top(.72);
+    expect(shoulder).toBeGreaterThan(seat + .04);
+    expect(neck).toBeGreaterThan(shoulder);
+    expect(neck).toBeGreaterThan(brow + .015);
   });
 
-  it('projects both tusks out of the mouth past the upper lip before they curl up', () => {
+  function faceDepth() {
     const view = new WalrusView();
     view.updateMatrixWorld();
-    const front = (x: number, y: number) => {
+    return (x: number, y: number) => {
       // Sample the face in model space, independent of the seated hip height.
       const ray = new Raycaster(new Vector3(x, y + RIDER_DROP, 3), new Vector3(0, 0, -1));
       return ray.intersectObject(view)[0]?.point.z;
     };
-    // The middle of the smile sits above the lip on either side.
-    const mouth = front(0, -.76);
-    const chin = front(0, -.93);
+  }
+
+  it('rounds both muzzle pads into the cheeks and leaves a soft centre crease', () => {
+    const front = faceDepth();
+    const centre = front(0, -.76);
     for (const side of [-1, 1]) {
-      const lip = front(.18 * side, -.80);
-      const root = front(.18 * side, -.85);
-      const shaft = front(.20 * side, -.93);
+      const pad = front(.2 * side, -.76);
+      expect(pad).toBeGreaterThan(centre + .12);
+      expect(front(.04 * side, -.76) - centre).toBeLessThan(.05);
+      // On a rounded pad, the surface recedes evenly on all four sides.
+      const rim = [
+        front(.2 * side, -.62), front(.2 * side, -.9),
+        front(.08 * side, -.76), front(.32 * side, -.76),
+      ];
+      expect(Math.min(...rim)).toBeGreaterThan(1.4);
+      expect(Math.max(...rim) - Math.min(...rim)).toBeLessThan(.025);
+      expect(pad).toBeGreaterThan(Math.max(...rim) + .03);
+      expect(pad).toBeGreaterThan(front(.2 * side, -.92) + .08);
+    }
+  });
+
+  it('fills out the chin and slopes smoothly back into the chest', () => {
+    const front = faceDepth();
+    for (const x of [-.08, 0, .08]) {
+      const chin = front(x, -1.02);
+      const throat = front(x, -1.09);
+      expect(chin).toBeGreaterThan(1.16);
+      expect(front(x, -.96)).toBeGreaterThan(chin + .04);
+      expect(chin).toBeGreaterThan(throat + .08);
+      expect(throat).toBeGreaterThan(front(x, -1.16) + .08);
+    }
+  });
+
+  it('keeps both tusks in narrow C-shaped arcs that curl back towards the face', () => {
+    const front = faceDepth();
+    const mouth = front(0, -.90);
+    const chin = front(0, -.97);
+    for (const side of [-1, 1]) {
+      const lip = front(.2 * side, -.88);
+      const root = front(.2 * side, -.96);
       expect(root).toBeLessThan(lip);
       expect(root).toBeGreaterThan(mouth + .05);
+      // The first part of the tusk bows behind the chord from the lip
+      // to the bend, then turns forward under the muzzle.
+      const bend = front(.2 * side, -1.14);
+      expect(front(.2 * side, -1.05)).toBeLessThan((root + bend) / 2 - .006);
+      const shaft = front(.28 * side, -1.225);
       expect(shaft).toBeGreaterThan(lip + .025);
       expect(shaft).toBeGreaterThan(chin + .08);
-      const tip = front(.45 * side, -.96);
+      const tip = front(.46 * side, -.88);
       expect(tip).toBeGreaterThan(shaft + .25);
-      expect(front(.45 * side, -1.07)).toBeGreaterThan(tip + .01);
+      expect(front(.46 * side, -1)).toBeGreaterThan(tip + .01);
+      expect(front(.54 * side, -1)).toBeLessThan(1);
     }
-    expect(front(0, -1.07)).toBeLessThan(1);
+    expect(front(0, -1.16)).toBeLessThan(1);
   });
 
   it('allows one successful whistle per ten seconds even if the walrus disappears', () => {
@@ -871,12 +915,72 @@ describe('sky walrus', () => {
     expect(f.mode).toBe('ground');
   });
 
-  it('does not summon through walls and stops at a wall even at top speed', () => {
-    const f = aboard({ ...world, blocks: [{ kind: 'rock', min: [-50, 0, 12], max: [50, 20, 12.1] }] });
-    run(f, 2, keys({ forward: true, shift: true, sink: true }));
-    expect(f.pos[2]).toBeGreaterThan(9);
-    expect(f.pos[2]).toBeLessThan(11.1);
+  it('bounces off a thin wall at top speed even while swimming into it', () => {
+    const f = aboard({ ...world, blocks: [{ kind: 'tower', min: [-50, 0, 160], max: [50, 20, 160.1] }] });
+    const drive = keys({ forward: true, shift: true, sink: true });
+    run(f, 5, drive, () => f.vel[2] < 0);
+    expect(f.mode).toBe('mounted');
+    expect(f.pos[2]).toBeGreaterThan(158);
+    expect(f.pos[2]).toBeLessThan(159.1);
     expect(f.pos[1]).toBeGreaterThan(2);
+    expect(f.walrus!.bounceSpeed).toBeCloseTo(FAST_SWIM);
+    expect(f.vel[2]).toBeLessThan(-0.7 * FAST_SWIM);
+    run(f, 0.15, drive);
+    expect(f.pos[2]).toBeLessThan(155);
+    expect(f.walrus!.bounceSpeed).toBe(0);
+  });
+
+  it.each([0, 20])('springs up from a dive onto a surface at %i m and keeps moving forward', height => {
+    const f = aboard({ ...world, blocks: height ? [{ kind: 'platform', min: [-30, 0, 10], max: [30, height, 100] }] : [] });
+    const w = f.walrus!;
+    w.seat = [0, height + 18, 20];
+    run(f, 1.5, keys({ sink: true, forward: true }), () => f.vel[1] > 0);
+    expect(f.pos).toEqual(w.seat);
+    expect(f.pos[1] - height).toBeGreaterThan(1.95);
+    expect(f.pos[1] - height).toBeLessThan(2.4);
+    expect(f.vel[1]).toBeGreaterThan(18);
+    expect(f.vel[2]).toBeGreaterThan(12);
+    run(f, 0.2);
+    expect(f.pos[1] - height).toBeGreaterThan(5);
+  });
+
+  it.each([3.8, 4.2])('judges a 50 m/s pass by the speed into a diagonal wall (%f m/s)', async inward => {
+    await CitySolid.ready;
+    const solid = new CitySolid([{
+      centre: [0, 10, 0], reach: 50, mesh: () => ({
+        vertices: new Float32Array([-30, 0, 30, 30, 0, -30, 30, 20, -30, -30, 20, 30]),
+        indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+      }),
+    }]);
+    onTestFinished(() => solid.rapier.free());
+    const f = aboard({ ...world }), w = f.walrus!, s = Math.SQRT1_2;
+    f.world.solid = solid;
+    w.seat = [-0.95 * s, 10, -0.95 * s];
+    solid.focus(w.seat, true);
+    w.velocity[0] = (inward + 50) * s;
+    w.velocity[2] = (inward - 50) * s;
+    f.step(keys(), DT);
+    const across = (f.vel[0] + f.vel[2]) * s;
+    expect((f.vel[0] - f.vel[2]) * s).toBeGreaterThan(49);
+    if (inward < 4) {
+      expect(across).toBeCloseTo(0, 2);
+      expect(w.bounceSpeed).toBe(0);
+      // Keep pressing slightly into the same face for another 25 metres.
+      const rub = keys({ forward: true, shift: true, cameraYaw: 3 * Math.PI / 4 - 0.05 });
+      for (let i = 0; i < 60; i++) {
+        f.step(rub, DT);
+        expect(w.bounceSpeed).toBe(0);
+        expect(f.pos[0] - f.prevPos[0]).toBeGreaterThan(0.25);
+      }
+      expect(f.pos[1]).toBeCloseTo(10, 2);
+      expect(-(f.pos[0] + f.pos[2]) * s).toBeCloseTo(0.94, 1);
+    } else {
+      expect(across).toBeLessThan(-3);
+      expect(w.bounceSpeed).toBeGreaterThan(4);
+    }
+  });
+
+  it('does not summon through walls', () => {
     const closed = new Flyer({ ...world, blocks: [{ kind: 'rock', min: [-5, 2.05, -5], max: [5, 3, 5] }] });
     closed.step(keys({ summon: true }), DT);
     expect(closed.walrus).toBeNull();
@@ -1194,6 +1298,24 @@ describe('seated pose', () => {
         const ray = new Raycaster(view.localToWorld(new Vector3(knee.x, 1, knee.z)), new Vector3(0, -1, 0).applyQuaternion(view.quaternion));
         const hit = ray.intersectObject(view)[0];
         if (hit) expect(knee.y - (1 - hit.distance)).toBeGreaterThan(0.025);
+      }
+    }
+  });
+
+  it('keeps both palms on the raised neck as the head pitches up and down', () => {
+    const f = aboard(), view = new WalrusView();
+    for (const controls of [keys(), keys({ rise: true }), keys({ sink: true })]) {
+      run(f, 1, controls);
+      view.update(f);
+      view.updateMatrixWorld();
+      fey.update(f, 1 / 30);
+      const down = new Vector3(0, -1, 0).applyQuaternion(view.quaternion);
+      for (const side of ['L', 'R']) for (const bone of ['middle1', 'middle3', 'index3']) {
+        const joint = fey.root.getObjectByName(bone + side)!.getWorldPosition(new Vector3());
+        const ray = new Raycaster(joint.addScaledVector(down, -1), down);
+        const gap = ray.intersectObject(view)[0].distance - 1;
+        expect(gap).toBeGreaterThan(-.005);
+        expect(gap).toBeLessThan(.03);
       }
     }
   });

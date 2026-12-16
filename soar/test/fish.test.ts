@@ -15,6 +15,13 @@ function view() {
   camera.updateMatrixWorld();
   return camera;
 }
+function overhead() {
+  const camera = view();
+  camera.position.set(0, 860, 0);
+  camera.lookAt(0, 0, 0);
+  camera.updateMatrixWorld();
+  return camera;
+}
 function drawn(fish: SkyFish) {
   return fish.children.filter((m): m is THREE.InstancedMesh => m.visible && m instanceof THREE.InstancedMesh);
 }
@@ -307,6 +314,68 @@ describe('sky fish', () => {
     expect(displaced.every((p, i) => p.distanceTo(baseline[i]) < 7.01)).toBe(true);
     fish.update(5.5, camera, far, still);
     expect(positions(school)).toEqual(baseline);
+  });
+
+  it('requires sustained flight near the same school, ignoring pauses and separate flybys', () => {
+    const fish = new SkyFish(launch), calm = new SkyFish(launch), camera = overhead();
+    const hero: Vec3 = [0, 620, 62], passing: Vec3 = [7, 0, 0];
+    for (let i = 0; i <= 20; i++) fish.update(2 + i / 10, camera, hero, passing, false);
+    for (let i = 0; i <= 12; i++) fish.update(4 + i / 10, camera, hero, passing, true);
+    fish.update(5.3, camera, far, passing, true);
+    for (let i = 0; i < 100; i++) fish.update(5.4, camera, hero, passing, true);
+    for (let i = 0; i <= 12; i++) fish.update(5.4 + i / 10, camera, hero, passing, true);
+    for (const scene of [fish, calm]) scene.update(8, camera, far, still);
+    expect(positions(drawn(fish)[0])).toEqual(positions(drawn(calm)[0]));
+  });
+
+  it('accelerates away, beats its tails faster and keeps the ground gained after slowing down', () => {
+    const fish = new SkyFish(launch), calm = new SkyFish(launch), camera = overhead();
+    for (let i = 0; i <= 30; i++) fish.update(4 + i / 20, camera, [0, 620, 62], [7, -6, 0], true);
+    // Compare angular travel on the launch loop to its undisturbed path.
+    const gain = (t: number) => {
+      for (const scene of [fish, calm]) scene.update(t, camera, far, still);
+      const [school, other] = drawn(fish);
+      const pts = positions(school), base = positions(drawn(calm)[0]);
+      const ahead = pts.map((p, i) => 62 * Math.atan2(p.x * base[i].z - p.z * base[i].x,
+        p.x * base[i].x + p.z * base[i].z));
+      return { min: Math.min(...ahead), max: Math.max(...ahead), y: pts.reduce((s, p) => s + p.y, 0) / pts.length,
+        beat: school.geometry.getAttribute('school').getW(0), other };
+    };
+    const early = gain(6), sprint = gain(7);
+    expect(early.min).toBeGreaterThan(0);
+    expect(early.max).toBeLessThan(12);
+    expect(sprint.min).toBeGreaterThan(40);
+    expect(sprint.max - sprint.min).toBeGreaterThan(4);
+    expect(sprint.y).toBeGreaterThan(635);
+    expect(sprint.beat).toBeGreaterThan(early.beat);
+    expect(positions(sprint.other)).toEqual(positions(drawn(calm)[1]));
+    const escaped = gain(9), settled = gain(12);
+    expect(escaped.min).toBeGreaterThan(120);
+    expect(settled.max).toBeCloseTo(escaped.min, 2);
+    expect(settled.y).toBeLessThan(630);
+  });
+
+  it('reacts near the end of a long school and continues the escape while out of view', () => {
+    const a = new SkyFish(launch), b = new SkyFish(launch), camera = overhead();
+    const large = (fish: SkyFish) => drawn(fish).find(m => m.count === 800)!;
+    a.update(9, camera, far, still);
+    const tip = positions(large(a)).reduce((p, q) => p.x > q.x ? p : q);
+    expect(tip.x).toBeGreaterThan(50);
+    for (let i = 0; i <= 30; i++) for (const scene of [a, b]) {
+      scene.update(9 + i / 20, camera, tip.toArray(), [0, 12, 0], true);
+    }
+    const hidden = overhead();
+    hidden.position.y += 1000;
+    hidden.updateMatrixWorld();
+    for (let i = 1; i < 30; i++) {
+      a.update(10.5 + i / 20, camera, far, still);
+      b.update(10.5 + i / 20, hidden, far, still);
+    }
+    expect(drawn(b)).toHaveLength(0);
+    for (const scene of [a, b]) scene.update(12.017, camera, far, still);
+    const pts = positions(large(a));
+    expect(pts.reduce((sum, p) => sum + p.y, 0) / pts.length).toBeLessThan(490);
+    expect(positions(large(b))).toEqual(pts);
   });
 
   it('keeps the launch schools clear of the tower through a full circuit, including a fly-through', () => {

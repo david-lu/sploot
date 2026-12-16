@@ -1,24 +1,49 @@
 import type { Flyer } from './flight';
 import { clearFlight } from './landingGuide';
-import { hitBlock, type Vec3, type World } from './world';
+import { crossesBlock } from './npcs';
+import { hitBlock, type SurfaceHit, type Vec3, type World } from './world';
 
 const HOVER = 2.12;
 export const SKIM_HEIGHT = 0.72;
-const BELLY = 0.94, HEAD = 0.38;
+const BELLY = 0.94, HEAD = 0.38, BELLY_Y = -1.02, HEAD_Y = 0.43;
 const { sin, cos, hypot, PI } = Math;
 const distance = (a: Vec3, b: Vec3) => hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 
 // Swim and ride with the same two round colliders. Sweep both spheres
 // on approach, including when the wingsuit travels a metre in one step.
 export function fits(w: World, [x, y, z]: Vec3) {
-  return y >= (w.bottom ?? 0) + HOVER && !hitBlock(w, x, y - 1.02, z, BELLY)
-    && !hitBlock(w, x, y + 0.43, z, HEAD);
+  return y >= (w.bottom ?? 0) + HOVER && !hitBlock(w, x, y + BELLY_Y, z, BELLY)
+    && !hitBlock(w, x, y + HEAD_Y, z, HEAD);
+}
+
+/** Earliest contact of the two spheres or the lower limit of the sky. */
+export function swimHit(w: World, a: Vec3, b: Vec3) {
+  const floor = (w.bottom ?? 0) + HOVER;
+  let first: Pick<SurfaceHit, 'fraction' | 'normal' | 'depth'> | null = null;
+  if (b[1] <= floor && b[1] < a[1]) {
+    first = { fraction: Math.max(0, (a[1] - floor) / (a[1] - b[1])), normal: [0, 1, 0] };
+  }
+  function sweep(dy: number, r: number) {
+    // Block queries start at the bottom of the sphere, Rapier at its centre.
+    const y = w.solid ? dy : dy - r;
+    const from: Vec3 = [a[0], a[1] + y, a[2]], to: Vec3 = [b[0], b[1] + y, b[2]];
+    if (w.solid) {
+      const hit = w.solid.sweep(from, to, r, undefined, true);
+      if (hit && (!first || hit.fraction < first.fraction)) first = hit;
+    } else {
+      const hit = first ?? { fraction: 1, normal: [0, 0, 0] as Vec3 };
+      if (crossesBlock(w, from, to, r, 2 * r, hit)) first = hit;
+    }
+  }
+  sweep(BELLY_Y, BELLY);
+  sweep(HEAD_Y, HEAD);
+  return first;
 }
 
 function clearSwim(w: World, a: Vec3, b: Vec3) {
   const clear = (dy: number, r: number) =>
     clearFlight(w, [a[0], a[1] + dy, a[2]], [b[0], b[1] + dy, b[2]], r);
-  return b[1] >= (w.bottom ?? 0) + HOVER && clear(-1.02, BELLY) && clear(0.43, HEAD);
+  return b[1] >= (w.bottom ?? 0) + HOVER && clear(BELLY_Y, BELLY) && clear(HEAD_Y, HEAD);
 }
 
 // Offsets from Fey, including the bend. The curve ends with zero

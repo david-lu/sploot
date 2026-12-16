@@ -10,6 +10,10 @@ import { random, type Block, type Vec3, type World } from './world';
 const MIN_COUNT = 200, MAX_COUNT = 800, MAX_SCALE = 3;
 const HALF_LENGTH = 26, WIDTH = 6, SWAY = 3.5, DRIFT = 0.5;
 const DODGE = 7, BEND = 0.07, TAU = 2 * Math.PI;
+const FLEE_AFTER = 1.5, FLEE_RADIUS = 16;
+// An extra 132 m over three seconds peaks at 66 m/s above cruising speed.
+const SPRINT_TIME = 3, SPRINT_DISTANCE = 132, LIFT = 26, RECOVER = 6;
+const REACTION = 0.14, LAST_REACTION = REACTION + 0.11;
 const RANGE = 390, MAX_RADIUS = 200, PATCH = 400;
 // A metre along the loop moves at most 1.14 m including bend and climb.
 // Each section spans at most one standard length. Allow 16 m for waves, dodge and fins.
@@ -17,13 +21,15 @@ const sectionRadius = (scale: number) => (1.14 * HALF_LENGTH / Math.ceil(scale) 
 // Even the widest loop fits within 1.1 radii of its origin, including
 // the horizontal bend and vertical swell. Only adjacent cells can reach us.
 const reach = (radius: number, extent: number) => RANGE + extent + radius * 1.1;
-const CELL = reach(MAX_RADIUS, sectionRadius(MAX_SCALE));
+const CELL = reach(MAX_RADIUS, sectionRadius(MAX_SCALE)) + LIFT;
 const cellKey = (x: number, y: number, z: number) => (x * 1009 + y) * 1009 + z;
 
 interface Route {
   x: number; y: number; z: number; radius: number;
   start: number; speed: number; phase: number;
   id: number; sampled: number;
+  nearSince: number; lastNear: number;
+  escape?: { start: number; previousDistance: number; lift: number };
   count: number; scale: number; spread: number; extent: number; distance: number; planes: number;
 }
 interface Fish {
@@ -66,7 +72,8 @@ function routes(world: World) {
     const count = MIN_COUNT + Math.round(size * (MAX_COUNT - MIN_COUNT));
     const scale = 0.8 + (MAX_SCALE - 0.8) * size;
     const spread = Math.min(scale, maxSpread);
-    cell.push({ id: routeCount++, sampled: -Infinity, x, y, z, radius, start, speed, phase,
+    cell.push({ id: routeCount++, sampled: -Infinity, nearSince: Infinity, lastNear: -Infinity,
+      x, y, z, radius, start, speed, phase,
       count, scale, spread, extent: sectionRadius(scale), distance: Infinity, planes: 0 });
     return true;
   };
@@ -143,7 +150,27 @@ function schoolTime(route: Route, t: number) {
   return t + 0.24 * Math.sin(0.45 * t + route.start) + 0.08 * Math.sin(0.78 * t + route.phase);
 }
 
-function swim(out: THREE.Vector3, route: Route, f: Fish, t: number) {
+// Keep the distance gained after a sprint. Only the vertical detour returns
+// to zero. Both can be evaluated directly after the school goes out of view.
+function escaping(route: Route, t: number) {
+  return route.escape && t >= route.escape.start && t < route.escape.start + RECOVER + LAST_REACTION;
+}
+
+function runProgress(route: Route, t: number) {
+  return route.escape ? THREE.MathUtils.smoothstep(t - route.escape.start - REACTION, 0, SPRINT_TIME) : 0;
+}
+
+function runDistance(route: Route, t: number) {
+  return route.escape ? route.escape.previousDistance + SPRINT_DISTANCE * runProgress(route, t) : 0;
+}
+
+function runLift(route: Route, t: number) {
+  if (!route.escape) return 0;
+  const age = t - route.escape.start - REACTION;
+  return route.escape.lift * (THREE.MathUtils.smoothstep(age, 0, 1.8) - THREE.MathUtils.smoothstep(age, SPRINT_TIME, RECOVER));
+}
+
+function swim(out: THREE.Vector3, route: Route, f: Fish, t: number, distance: number, lift: number) {
   const beat = t * (0.85 + 0.2 * f.size) + f.phase;
   const glide = Math.sin(beat * 0.6);
   const along = f.along * route.scale + 0.85 * glide;
@@ -155,7 +182,7 @@ function swim(out: THREE.Vector3, route: Route, f: Fish, t: number) {
   const rise = Math.sin(0.78 * wave + route.phase - 0.65 * meander + 0.06 * f.side);
   const side = f.side * route.spread + SWAY * (0.7 * turn + 0.3 * meander) + DRIFT * Math.sin(beat);
   const up = f.up * route.scale + SWAY * rise + DRIFT * Math.cos(1.3 * beat);
-  onLoop(out, route, t, along, side, up);
+  onLoop(out, route, t, along + distance, side, up + lift);
   return turn;
 }
 
@@ -230,11 +257,14 @@ class SwimPath {
   private readonly samples = Array.from({ length: 5 }, () => new Float64Array(MAX_COUNT * 4));
   private readonly ticks = [NaN, NaN, NaN, NaN, NaN];
   private readonly filled = new Uint16Array(5);
+  private escape?: Route['escape'];
   route?: Route;
 
   sample(route: Route, fish: Fish[], tick: number, count = route.count) {
-    if (route !== this.route) {
+    // The lookahead may already contain cruising poses past a new escape.
+    if (route !== this.route || this.escape !== route.escape) {
       this.route = route;
+      this.escape = route.escape;
       this.ticks.fill(NaN);
     }
     const slot = THREE.MathUtils.euclideanModulo(tick, 5), data = this.samples[slot];
@@ -243,9 +273,17 @@ class SwimPath {
       this.filled[slot] = 0;
     }
     if (this.filled[slot] < count) {
-      const t = schoolTime(route, tick / PATH_RATE);
+      const seconds = tick / PATH_RATE;
+      const t = schoolTime(route, seconds), distance = runDistance(route, seconds);
+      const fleeing = escaping(route, seconds);
       for (let i = this.filled[slot]; i < count; i++) {
-        data[4 * i + 3] = swim(pos, route, fish[i], t);
+        const f = fish[i];
+        // The front reacts first. Reuse each fish's dodge delay to break up
+        // the wave, at most 110 ms either side of the school's response.
+        if (fleeing) {
+          const at = seconds + 0.06 * f.along / HALF_LENGTH + (0.08 - f.delay);
+          data[4 * i + 3] = swim(pos, route, f, t, runDistance(route, at), runLift(route, at));
+        } else data[4 * i + 3] = swim(pos, route, f, t, distance, 0);
         pos.toArray(data, 4 * i);
       }
       this.filled[slot] = count;
@@ -264,11 +302,11 @@ function interpolate(w: THREE.Vector4, a: Float64Array, b: Float64Array, c: Floa
   return w.x * a[i] + w.y * b[i] + w.z * c[i] + w.w * d[i];
 }
 
-// All fish in a draw use the same light texel and detail blend. A single
+// All fish in a draw share a light texel, detail blend and extra tail beats. A single
 // instanced attribute keeps those values private while sharing the material.
 function schoolBatch(source: THREE.BufferGeometry, material: THREE.Material) {
   const paint = new THREE.InstancedBufferAttribute(new Float32Array(MAX_COUNT * 4), 4).setUsage(THREE.DynamicDrawUsage);
-  const school = new THREE.InstancedBufferAttribute(new Float32Array(3), 3, false, MAX_COUNT).setUsage(THREE.DynamicDrawUsage);
+  const school = new THREE.InstancedBufferAttribute(new Float32Array(4), 4, false, MAX_COUNT).setUsage(THREE.DynamicDrawUsage);
   const geometry = new THREE.BufferGeometry();
   for (const name in source.attributes) geometry.setAttribute(name, source.attributes[name]);
   geometry.setIndex(source.index);
@@ -343,20 +381,23 @@ export class SkyFish extends THREE.Group {
   // school so the fade stays continuous as its ends enter and leave the frame.
   private visibleDistance(route: Route, t: number, eye: THREE.Vector3) {
     const sections = Math.ceil(route.scale);
+    const now = schoolTime(route, t), distance = runDistance(route, t), lift = runLift(route, t);
+    // During the stagger, allow for 110 ms at peak sprint and climb speeds.
+    const extent = route.extent + (escaping(route, t) ? 12 : 0);
     const planes = this.frustum.planes;
     route.planes = 0;
     let nearest = Infinity, visible = false;
     for (let i = 0; i < sections; i++) {
       const along = HALF_LENGTH * route.scale * ((2 * i + 1) / sections - 1);
-      const centre = onLoop(this.centre, route, t, along);
+      const centre = onLoop(this.centre, route, now, along + distance, 0, lift);
       nearest = Math.min(nearest, eye.distanceToSquared(centre));
       // A plane that contains every section (including the wake) cannot
       // clip an individual fish. Keep only the other planes for this school.
       let outside = false;
       for (let j = 0; j < planes.length; j++) {
         const d = planes[j].distanceToPoint(centre);
-        if (d < route.extent) route.planes |= 1 << j;
-        if (d < -route.extent) outside = true;
+        if (d < extent) route.planes |= 1 << j;
+        if (d < -extent) outside = true;
       }
       visible ||= !outside;
     }
@@ -373,7 +414,27 @@ export class SkyFish extends THREE.Group {
     return true;
   }
 
-  update(t: number, camera: THREE.Camera, hero: Vec3, flight: Vec3) {
+  private updateEncounter(route: Route, t: number, previous: number, hero: Vec3, flight: Vec3, near: boolean) {
+    if (!near || escaping(route, t)) {
+      route.lastNear = -Infinity;
+      return;
+    }
+    // A gap in visibility or proximity breaks the continuous encounter.
+    if (route.lastNear !== previous || t < previous) route.nearSince = t;
+    route.lastNear = t;
+    if (t - route.nearSince < FLEE_AFTER) return;
+
+    const previousDistance = runDistance(route, t);
+    const centre = onLoop(this.centre, route, schoolTime(route, t), previousDistance);
+    // Break away vertically from the flyer's projected path, even if she's
+    // directly ahead. The horizontal sprint stays on the cleared loop.
+    const lift = centre.y >= hero[1] + 0.55 * flight[1] ? LIFT : -LIFT;
+    route.escape = { start: t, previousDistance, lift };
+    route.lastNear = -Infinity;
+  }
+
+  update(t: number, camera: THREE.Camera, hero: Vec3, flight: Vec3, flying = true) {
+    const previous = this.time.value;
     this.time.value = t;
     this.lighting.begin();
     this.collectNearbyRoutes(camera.position);
@@ -384,9 +445,9 @@ export class SkyFish extends THREE.Group {
     for (const route of this.visibleRoutes) route.distance = Infinity;
     this.visibleRoutes.length = 0;
     for (const route of this.nearby) {
-      if (camera.position.distanceToSquared(route) > reach(route.radius, route.extent) ** 2) continue;
-      const now = schoolTime(route, t);
-      route.distance = this.visibleDistance(route, now, camera.position);
+      const range = reach(route.radius, route.extent) + (escaping(route, t) ? LIFT : 0);
+      if (camera.position.distanceToSquared(route) > range * range) continue;
+      route.distance = this.visibleDistance(route, t, camera.position);
       if (route.distance < RANGE) this.visibleRoutes.push(route);
     }
     let used = 0;
@@ -399,13 +460,15 @@ export class SkyFish extends THREE.Group {
       if (continuing) path.sample(route, this.fish, tick + 3, Math.floor(u * route.count));
       const fade = 1 - THREE.MathUtils.smoothstep(distance, 200, RANGE);
       // Only allocate a draw when the first fish enters the view.
-      let batch = this.batches[used], count = 0, repaint = false;
+      let batch = this.batches[used], count = 0, repaint = false, near = false;
       for (let i = 0; i < route.count; i++) {
         const f = this.fish[i], k = i * 4;
         pos.set(interpolate(current, a, b, c, d, k),
           interpolate(current, a, b, c, d, k + 1), interpolate(current, a, b, c, d, k + 2));
         // A fish in the wake can dodge into view. Test those after avoidance.
-        const close = (pos.x - hero[0]) ** 2 + (pos.y - hero[1]) ** 2 + (pos.z - hero[2]) ** 2 <= 100 * 100;
+        const separation = (pos.x - hero[0]) ** 2 + (pos.y - hero[1]) ** 2 + (pos.z - hero[2]) ** 2;
+        const close = separation <= 100 * 100;
+        if (separation <= FLEE_RADIUS * FLEE_RADIUS) near = true;
         if (!close && !this.inView(route.planes)) continue;
         velocity.set(interpolate(ahead, a, b, c, d, k),
           interpolate(ahead, a, b, c, d, k + 1), interpolate(ahead, a, b, c, d, k + 2));
@@ -426,6 +489,7 @@ export class SkyFish extends THREE.Group {
           repaint = true;
         }
       }
+      this.updateEncounter(route, t, previous, hero, flight, flying && near);
       if (!count) continue;
       used++;
       const { mesh, paint, school } = batch;
@@ -433,10 +497,11 @@ export class SkyFish extends THREE.Group {
       // and tail phases even when only part of a school is in view.
       const detail = 1 - THREE.MathUtils.smoothstep(distance, 95, 135);
       if (detail < 1) {
-        const centre = onLoop(this.centre, route, schoolTime(route, t));
+        const centre = onLoop(this.centre, route, schoolTime(route, t), runDistance(route, t), 0, runLift(route, t));
         this.lighting.sample(route.id, centre, t - route.sampled, school);
         route.sampled = t;
       }
+      school.setW(0, runProgress(route, t) * 6 * TAU);
       setFishDetail(mesh, this.meshes.near, this.meshes.far, detail);
       mesh.count = count;
       mesh.userData.schoolSize = route.count;

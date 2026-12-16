@@ -15,13 +15,13 @@ import type { Block, Solid, SurfaceHit, Vec3 } from './world';
 export interface SolidPiece { roof?: Block; centre: Vec3; reach: number; mesh: () => { vertices: Float32Array; indices: Uint32Array } }
 
 /** How near her (m, to its nearest side) a storey is put in the engine, and how far before it's taken out. */
-const REACH = 320, LET_GO = 420;
+export const REACH = 320, LET_GO = 420;
 /** How many are put in in one go (each takes some tens of milliseconds to sort its triangles). */
 const AT_ONCE = 1;
 const CACHE_SIZE = 16;
 
 export class CitySolid implements Solid {
-  /** The physics world: the buildings' walls, and the ragdoll when there is one. */
+  /** Shared by the walls, rooftop equipment, whale and ragdolls. */
   readonly rapier: RAPIER.World;
   private pieces: SolidPiece[];
   private roofPieces = new Map<Block, number>();
@@ -165,6 +165,7 @@ export class CitySolid implements Solid {
   }
 
   floorBelow(x: number, y: number, z: number, buildingsOnly = false): number | null {
+    // Keep this fixed. The moving skin has its own time-aware floor query.
     // Rapier casts from a float32 origin. Subtract the hit distance from
     // that same height or the rounding error feeds back into the next
     // footing check and shakes the camera even when standing still.
@@ -206,34 +207,49 @@ export class CitySolid implements Solid {
     if (l < 1e-6) return false;
     this.sight.origin.x = a[0]; this.sight.origin.y = a[1]; this.sight.origin.z = a[2];
     this.sight.dir.x = dx / l; this.sight.dir.y = dy / l; this.sight.dir.z = dz / l;
-    return this.rapier.castRay(this.sight, l, true, RAPIER.QueryFilterFlags.ONLY_FIXED) !== null;
+    return this.rapier.castRay(this.sight, l, true, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC) !== null;
   }
 
   touches(x: number, y: number, z: number, r: number): boolean {
     this.ball.radius = r;
-    return this.rapier.intersectionWithShape({ x, y, z }, this.level, this.ball, RAPIER.QueryFilterFlags.ONLY_FIXED) !== null;
+    return this.rapier.intersectionWithShape({ x, y, z }, this.level, this.ball, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC) !== null;
   }
 
-  sweep(from: Vec3, to: Vec3, radius: number, height?: number): SurfaceHit | null {
+  sweep(from: Vec3, to: Vec3, radius: number, height?: number, refineNormal = false): SurfaceHit | null {
     const [x, y, z] = from;
     const delta = { x: to[0] - x, y: to[1] - y, z: to[2] - z };
     this.ball.radius = radius;
     const shape = height === undefined ? this.ball : new RAPIER.Capsule(height / 2 - radius, radius);
     // Walking along a wall or away from it can start in contact.
-    const hit = this.rapier.castShape({ x, y, z }, this.level, delta, shape, 0, 1, height === undefined, RAPIER.QueryFilterFlags.ONLY_FIXED);
+    const hit = this.rapier.castShape({ x, y, z }, this.level, delta, shape, 0, 1, height === undefined, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC);
     if (!hit) return null;
+    // At grazing angles the cast normal can tilt into the path of travel.
+    // Project the centre onto the collider to recover the sphere's radius
+    // vector before using that normal to reflect a high velocity.
+    if (refineNormal && height === undefined) {
+      const t = hit.time_of_impact;
+      const centre = { x: x + t * delta.x, y: y + t * delta.y, z: z + t * delta.z };
+      const point = hit.collider.projectPoint(centre, false)?.point;
+      if (point) {
+        const dx = centre.x - point.x, dy = centre.y - point.y, dz = centre.z - point.z;
+        const d = Math.hypot(dx, dy, dz);
+        if (d > 1e-6) return { fraction: t, depth: radius - d, point: [point.x, point.y, point.z],
+          normal: [dx / d, dy / d, dz / d], moving: hit.collider.parent()?.isKinematic() };
+      }
+    }
     const { witness1: p, normal1: n } = hit;
-    return { fraction: hit.time_of_impact, point: [p.x, p.y, p.z], normal: [n.x, n.y, n.z] };
+    return { fraction: hit.time_of_impact, point: [p.x, p.y, p.z], normal: [n.x, n.y, n.z],
+      moving: hit.collider.parent()?.isKinematic() };
   }
 
   canStand(x: number, floor: number, z: number, height: number, radius: number, buildingsOnly?: boolean): boolean {
     const body = new RAPIER.Capsule(height / 2 - radius, radius);
     const centre = { x, y: floor + height / 2 + 0.02, z };
-    return !this.rapier.intersectionWithShape(centre, this.level, body, RAPIER.QueryFilterFlags.ONLY_FIXED, buildingsOnly ? COLLISION.buildingsOnly : undefined);
+    return !this.rapier.intersectionWithShape(centre, this.level, body, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC, buildingsOnly ? COLLISION.buildingsOnly : undefined);
   }
 
   pushOut(x: number, y: number, z: number, r: number): [number, number] | null {
-    const near = this.rapier.projectPoint({ x, y, z }, false, RAPIER.QueryFilterFlags.ONLY_FIXED);
+    const near = this.rapier.projectPoint({ x, y, z }, false, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC);
     if (!near) return null;
     const dx = x - near.point.x, dy = y - near.point.y, dz = z - near.point.z, d = Math.hypot(dx, dy, dz);
     // (A wall, not the floor she's on or a ceiling: what's nearest is off to the side of her.)

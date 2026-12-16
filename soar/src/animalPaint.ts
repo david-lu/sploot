@@ -42,7 +42,7 @@ export const whalePaint = /* glsl */ `
     paint *= 1.0 + strength * (pigment.x + vec3(0.45, 0.02, -0.38) * pigment.y);
     // The cornea uses its own coordinates in the plane of the eyelids.
     if (uv.x < 0.0) {
-      vec2 p = vec2(uv.x + 2.91, 1.0 - uv.y);
+      vec2 p = vBlade.xy - vec2(0.09, 0.0);
       float r = length(p);
       float ray = sin(56.0 * atan(p.y, p.x) + 9.0 * r);
       float iris = smoothstep(0.395, 0.455, r) * (1.0 - smoothstep(0.57, 0.69, r));
@@ -58,7 +58,7 @@ export const whalePaint = /* glsl */ `
 // Move the normal with the tail so the light follows the swimming fish.
 export const fishBend = /* glsl */ `
   float id = fishPaint.w - 1.0;
-  float beat = swimTime * (10.0 + 3.0 * fract(id * 0.618)) + id * 2.4;
+  float beat = swimTime * (10.0 + 3.0 * fract(id * 0.618)) + id * 2.4 + school.w;
   float tail = max(0.0, 0.18 - position.z);
   float wave = sin(beat - 3.5 * tail);
   float swing = 0.29 * tail * tail * wave;

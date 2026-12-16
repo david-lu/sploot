@@ -22,6 +22,7 @@ import { GARDEN_FROM, GARDEN_REACH, RoofGarden, gardenMaterial } from './garden'
 import { CLOUD_LAYERS_GLSL, SCENE_DEPTH_GLSL } from './cloudDepth';
 import { CLEAR } from './looks';
 import { bindShelter, buildingShelter, type Shelter } from './shelter';
+import type { CityShadow, CityShadowBatch } from './cityShadow';
 import { bindDissolve, dissolveRes } from './dissolve';
 import { surfaceShadows } from './shadowColour';
 import { uploadPrefix } from './uploads';
@@ -101,7 +102,7 @@ export class City {
   private edges = { on: true, reach: 300, materials: [] as THREE.MeshLambertMaterial[], layer: -1 };
   get hasEdges() { return this.kinds.some(k => k.edges?.lines.visible); }
 
-  constructor(private readonly suns: THREE.DirectionalLight[] = []) {
+  constructor(private readonly suns: THREE.DirectionalLight[] = [], private readonly cityShadow?: CityShadow) {
     suns.forEach((sun, i) => sun.shadow.camera.layers.enable(SHADOW_LAYER + i));
   }
 
@@ -230,7 +231,7 @@ export class City {
       this.walls.push({ at: walls.geometry.getAttribute('position') as THREE.BufferAttribute, index: Uint32Array.from(walls.geometry.getIndex()!.array), unpack: walls.matrixWorld.clone() });
     }
     if (!made.length) throw new Error('No building meshes in ' + url);
-    const shelters = made.map(k => buildingShelter(k.parts.building0!));
+    const shelters = made.map(k => buildingShelter(k.parts.building0!, this.cityShadow?.uniforms));
 
     // The storeys: for each box, buildings one on another from the cloud up to its top.
     const rnd = random(11), cloud = world.bottom === undefined ? 0 : world.bottom - 60;
@@ -304,6 +305,7 @@ export class City {
     }
 
     if (!this.storeys.length) throw new Error('No buildings fit the world');
+    const staticBatches: CityShadowBatch[] = [];
     made.forEach((k, i) => {
       const shelter = shelters[i];
       // A tower far up the sun ray can shade a nearby bank even behind
@@ -319,6 +321,9 @@ export class City {
         for (const p of PARTS) {
           const mesh = k.parts[`${p}${lod}`] ?? k.parts[`${p}${lod - 1}`];
           if (!mesh || !counts[i]) continue;
+          // Even a distant wall needs the full slabs and reveals as casters.
+          // Simplifying those openings lets sunlight leak through whole floors.
+          if (lod === 0 && this.cityShadow) staticBatches.push({ mesh, storeys: casters });
           // A dissolving storey appears once in each of two different batches.
           const inst = new THREE.InstancedMesh(mesh.geometry.clone(), plain(mesh, p === 'building', shelter), room);
           if (p === 'building') inst.layers.enable(WALL_LAYER);
@@ -340,6 +345,7 @@ export class City {
       const edges = counts[i] ? this.makeEdges(k.parts.building0!, counts[i], shelter) : undefined;
       this.kinds.push({ size: k.size, shelter, seat: k.seat, lods: [set(0), set(1), set(2)], edges });
     });
+    this.cityShadow?.setCasters(staticBatches);
     this.ready = true;
   }
 

@@ -216,20 +216,24 @@ export class Character {
     this.figure = model;
 
     // Support poses use the scaled lengths of her own limbs.
-    const palm = (s: string) => new THREE.Quaternion(...this.handTurn(s, norm([s === 'L' ? 0.18 : -0.18, -0.14, 1]), [0, -1, 0]));
+    // Follow the rise of the neck and roll each palm around its curved sides.
+    const ridePalm = (s: string) => {
+      const side = s === 'L' ? 1 : -1;
+      return new THREE.Quaternion(...this.handTurn(s, norm([side * 0.18, -0.04, 1]), [-side * 0.46, -1, 0]));
+    };
     // Let her spread her fingers for support and tuck the thumbs in under the palms.
     const hands = this.P.tmp.rest(J);
     for (const s of ['L', 'R']) this.hands.fingers(hands, s, s === 'L' ? 1 : -1, { curl: 0.02, spread: 0.18, time: 0, flutter: 0, plant: true });
     const fingers = J.flatMap((j, i) => FINGERS.some(f => j.name.startsWith(f)) ? [{
       joint: i, path: 'rotation' as const, times: new Float32Array([0]), values: hands.r.slice(i * 4, i * 4 + 4), interp: 'LINEAR' as const,
     }] : []);
-    const bake = supportBaker(J, scale, palm);
-    this.clips.seated = bake('seated', SEATED, 1, { inPlace: true, loop: true, release: () => 0 });
-    this.clips.rideTurn = bake('rideTurn', RIDE_TURN, 1, { inPlace: true, release: () => 0 });
-    this.clips.ridePitch = bake('ridePitch', RIDE_PITCH, 1, { inPlace: true, release: () => 0 });
+    const bakeRide = supportBaker(J, scale, ridePalm);
+    this.clips.seated = bakeRide('seated', SEATED, 1, { inPlace: true, loop: true, release: () => 0 });
+    this.clips.rideTurn = bakeRide('rideTurn', RIDE_TURN, 1, { inPlace: true, release: () => 0 });
+    this.clips.ridePitch = bakeRide('ridePitch', RIDE_PITCH, 1, { inPlace: true, release: () => 0 });
     for (const [name, move] of Object.entries(BOARDING)) {
       const hand = name === 'under' ? hoistHand : name === 'rear' ? climbingHand : undefined;
-      this.clips['mount' + name] = bake('mount' + name, move.poses, move.duration, {
+      this.clips['mount' + name] = bakeRide('mount' + name, move.poses, move.duration, {
         inPlace: true, release: move.release,
         poseHand: hand && ((phase, s, forearm, finger) => {
           const { sign, along, normal, free, grip } = hand(phase, s);
@@ -239,12 +243,13 @@ export class Character {
           }, finger);
           const planted = new THREE.Quaternion(...this.handTurn(s, norm(along), normal));
           const reach = norm([forearm.x, 0.5 * forearm.y + along[1], 1]);
-          return planted.slerp(new THREE.Quaternion(...this.handTurn(s, reach, normal)), free * 0.75);
+          const reaching = planted.slerp(new THREE.Quaternion(...this.handTurn(s, reach, normal)), free * 0.75);
+          return reaching.slerp(ridePalm(s), smooth01((phase - 0.8) / 0.12));
         }),
       });
     }
     for (const [name, keys] of Object.entries(DISMOUNT)) {
-      this.clips['jumpOff' + name] = bake('jumpOff' + name, keys, JUMP_OFF_TIME, {
+      this.clips['jumpOff' + name] = bakeRide('jumpOff' + name, keys, JUMP_OFF_TIME, {
         inPlace: true,
         poseHand: (phase, s, forearm, finger) => {
           // Peel off the hide, let the wrist trail the swing, then open
@@ -260,10 +265,12 @@ export class Character {
           const normal = new THREE.Vector3(-sign * inward, -1, 0).projectOnPlane(forearm).normalize();
           const along = forearm.clone().addScaledVector(normal, 0.34 * gather - 0.13 * fan).normalize();
           const free = new THREE.Quaternion(...this.handTurn(s, along.toArray(), normal.toArray()));
-          return palm(s).slerp(free, lift);
+          return ridePalm(s).slerp(free, lift);
         },
       });
     }
+    const palm = (s: string) => new THREE.Quaternion(...this.handTurn(s, norm([s === 'L' ? 0.18 : -0.18, -0.14, 1]), [0, -1, 0]));
+    const bake = supportBaker(J, scale, palm);
     Object.assign(this.clips, sneakClips(J, scale, bake));
     this.clips.runOut = bake('runOut', RUN_KEYS, LANDING_TIME.run, { inPlace: true });
     // Turn the palms down as the hands reach out for balance.

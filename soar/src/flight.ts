@@ -1071,7 +1071,7 @@ export class Flyer {
     // Down through the cloud at the bottom of the world, she's lost: back where she last started from.
     if (!this.noclip && this.world.bottom !== undefined && this.pos[1] < this.world.bottom) { this.lost++; this.respawn(); }
     // Draw from the same step even if several gunners are tumbling with her.
-    Ragdoll.stepAll(dt, this.ragdoll ? [this.ragdoll, ...others] : others);
+    Ragdoll.stepAll(dt, this.ragdoll ? [this.ragdoll, ...others] : others, this.world.solid?.rapier);
     this.prevPos = [...this.pos];
     this.contactIn = Infinity;
     // (Her health, coming back once she's been left alone a moment.)
@@ -2062,13 +2062,19 @@ export class Flyer {
     // A single step can carry her through both sides of a thin wall. Stop
     // at first contact, preserving the incoming velocity for the tumble.
     const surface = this.world.solid?.sweep(this.prevPos, p, FLIGHT_RADIUS);
-    if (surface) {
+    // On a moving surface, test the whole step against the current skin.
+    // A rising back can already overlap the start of the sweep.
+    const contact = this.movingContact(FLIGHT_CONTACT, dt);
+    const landingOnSkin = surface?.moving && contact && contact.gap <= 0;
+    if (surface && !landingOnSkin) {
       for (let i = 0; i < 3; i++) p[i] = this.prevPos[i] + (p[i] - this.prevPos[i]) * surface.fraction;
     }
 
     // A wall or ceiling wins even with a floor in reach on the very same step.
     const hit = this.world.solid ? null : hitBlock(this.world, ...p, FLIGHT_RADIUS);
-    if (surface && (surface.normal[1] < MIN_ROOF_NORMAL_Y || v[1] >= 0)) return this.crash('Flew into a wall', surface);
+    if (surface && !landingOnSkin && (surface.moving || surface.normal[1] < MIN_ROOF_NORMAL_Y || v[1] >= 0)) {
+      return this.crash(surface.moving ? 'Flew into the sky whale' : 'Flew into a wall', surface);
+    }
     if (hit && (this.prevPos[1] < hit.max[1] + FLIGHT_RADIUS || v[1] >= 0)) {
       return this.crash(hit.kind === 'platform' ? 'Flew into the side of a platform' : hit.kind === 'tower' ? 'Flew into the tower' : 'Flew into a rock');
     }
@@ -2076,7 +2082,6 @@ export class Flyer {
     if (this.catchWalrus(FLIGHT_CONTACT)) return;
     // A rising back can meet her even as she levels off. Use the approach
     // relative to that part of the skin for the fold, impact and run-out.
-    const contact = this.movingContact(FLIGHT_CONTACT, dt);
     if (contact) {
       const { floor, relative, gap } = contact;
       const t = Math.max(0, gap / -relative[1]);
@@ -2129,7 +2134,8 @@ export class Flyer {
     const skin = movingBelow(this.world, x, y + LEDGE, z);
     if (!skin) return null;
     const floor = skin.point[1];
-    const gap = (y - height - floor) * skin.normal[1];
+    const clearance = this.mode === 'flying' ? FLIGHT_RADIUS : 0;
+    const gap = (y - floor) * skin.normal[1] - Math.max(height * skin.normal[1], clearance);
     if (gap > LAND_FROM) return null;
     const was = skin.at(-dt);
     const relative = mix(this.vel, 1, mix(skin.point, 1, was, -1), -1 / dt);
