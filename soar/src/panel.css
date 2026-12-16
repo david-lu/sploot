@@ -28,7 +28,7 @@ html.panel-resizing, html.panel-resizing * { cursor: col-resize !important; user
 html.panel-collapsed #panel-resize { display: none; }
 #panel > header { padding: 12px 14px 10px; border-bottom: 1px solid var(--line); }
 /* Long lists of controls must leave room for the pinned preview actions. */
-#controls { overflow-y: auto; overscroll-behavior: contain; flex: 1 1 0; min-height: 0; }
+#controls { display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain; flex: 1 1 0; min-height: 0; }
 
 /* Hidden: a thin rail with the button to bring it back, and the name. */
 html.panel-collapsed #controls { display: none; }
@@ -136,7 +136,7 @@ html.panel-collapsed #about .help { display: none; }
 #panel .cloud-actions button:disabled { opacity: 0.45; cursor: default; }
 
 /* Distance haze. The active point is also editable without dragging the plot. */
-#panel .row[hidden], #panel button.action[hidden] { display: none; }
+#panel :is(.row, button.action)[hidden] { display: none; }
 #panel .haze-curve { margin-top: 8px; }
 #panel .haze-plot { display: block; width: 100%; height: 110px; background: #fffdf9; box-shadow: inset 0 0 0 1px #0002; border-radius: 7px; cursor: crosshair; touch-action: none; }
 #panel .haze-plot:active { cursor: grabbing; }
@@ -245,25 +245,53 @@ html.panel-collapsed #about .help { display: none; }
   #panel .sky-edit .sky-hex { font-size: 11px; }
 }
 
-/* Keep the look and direction reachable while adjusting a long curve. */
-#panel .pinned-preset { flex: none; padding: 10px 14px 0; }
-#panel .pinned-preset .row { grid-template-columns: auto 1fr; gap: 12px; margin: 0; }
-#panel .pinned-preset select { max-width: none; }
+/* The two panels share the sidebar. Keep both headings within reach
+   while their controls scroll independently. */
+#panel .settings-panel { flex: none; display: flex; flex-direction: column; }
+#panel .settings-panel.expanded { flex: 1 1 0; min-height: 150px; }
+#panel .settings-panel + .settings-panel { border-top: 1px solid #36240e26; }
+#panel .panel-heading {
+  display: flex; align-items: center; gap: 10px; flex: none;
+  padding: 0 14px; background: #f5efe6; border-bottom: 1px solid var(--line);
+}
+#panel .panel-heading h2 { margin: 0; flex: 1; font-size: 15px; font-weight: 650; letter-spacing: -0.02em; }
+#panel .panel-heading button {
+  display: flex; align-items: center; gap: 10px; padding: 0; border: 0; background: none;
+  width: 100%; min-height: 46px; cursor: pointer; letter-spacing: inherit;
+}
+#panel .panel-heading button::before {
+  content: ''; width: 6px; height: 6px; border: solid var(--accent); border-width: 0 1.7px 1.7px 0;
+  transform: rotate(-45deg);
+}
+#panel .panel-heading button[aria-expanded=true]::before { transform: rotate(45deg) translateY(-2px); }
+#panel .panel-heading button:hover { color: var(--accent); }
+#panel .preset { flex: 0 1 62%; min-width: 0; }
+#panel .preset .row { display: block; margin: 0; }
+#panel .preset label { display: none; }
+#panel .preset select { max-width: none; min-width: 0; }
+#panel .panel-body:not([hidden]) { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+#panel .panel-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+#quality-options { container-type: inline-size; }
+#quality-options .group:last-child { border-bottom: none; }
+#quality-options .group .row { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); }
+#quality-options .row label { white-space: normal; }
+#quality-options .row select { min-width: 0; padding-inline: 3px; }
+@container (max-width: 270px) {
+  #quality-options .group .row { grid-template-columns: minmax(0, 1fr) minmax(103px, 1fr); font-size: 12px; }
+}
 #panel .view-tabs { display: flex; gap: 2px; flex: none; padding: 5px 9px 0; border-bottom: 1px solid #36240e22; }
-#panel .view-tabs button { flex: 1 0 auto; border: none; background: none; border-bottom: 2px solid transparent; padding: 8px 3px; font-size: 12px; cursor: pointer; font-weight: 500; color: var(--ink-2); }
+#panel .view-tabs button { flex: 1 1 auto; border: none; background: none; border-bottom: 2px solid transparent; padding: 8px 2px; font-size: 12px; cursor: pointer; font-weight: 500; color: var(--ink-2); }
 #panel .view-tabs button[aria-selected=true] { border-bottom-color: var(--accent); color: var(--accent); font-weight: 650; }
 #panel .view-tabs button:hover { background: #b5562e0a; border-radius: 5px 5px 0 0; }
 #panel .view-tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 #direction-options:not([data-side=away]) .away-only,
 #direction-options[data-side=away] .toward-only { display: none; }
-html.panel-collapsed #panel > :is(.pinned-preset, .view-tabs) { display: none; }
 
 #panel #direction-options .tip { color: #746658; }
 #panel #direction-options .row:not(.slider) label { white-space: normal; }
 #panel #direction-options .row:has(> input[type=checkbox]) { grid-template-columns: minmax(0, max-content) 1fr; }
 #panel #direction-options .group .body { padding-bottom: 8px; }
 
-/* Share stays within reach while editing either direction. */
 #panel button.share-toggle { margin: 0 8px 0 auto; border: 1px solid #b5562e45; border-radius: 6px; padding: 3px 10px; background: transparent; color: #9d4623; font-weight: 550; cursor: pointer; }
 #panel .share-toggle:hover, #panel .share-toggle[aria-expanded=true] { background: #b5562e12; }
 .soar-share { overscroll-behavior: contain; }

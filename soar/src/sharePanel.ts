@@ -1,3 +1,4 @@
+import { keepQuality } from './quality';
 import { closePopup, togglePopup } from '../../demo/popup';
 import { el, type Panel } from './panel';
 import {
@@ -21,14 +22,14 @@ export function sharePanel(panel: Panel, options: Options, inRange: InRange, ref
     clearMessage();
     return togglePopup(share, menu, { className: 'soar-share', width: 300 });
   }
-  panel.header.querySelector('h1')!.after(share);
+  panel.header.querySelector('#collapse')!.before(share);
   const preview = el('div', { className: 'share-preview', hidden: true });
   panel.header.after(preview);
 
   panel.tip(menu, 'The link stores the full look for both directions. No upload needed.');
   const personal = panel.toggle(menu, {
     label: 'Include personal settings', value: true, set: clearMessage,
-    tip: 'Include flight and camera controls, readouts, adaptive sharpness and sound in links and files.',
+    tip: 'Include flight and camera controls, readouts, rendering quality, resolution and sound in links and files.',
   });
   const here = panel.toggle(menu, {
     label: 'Include current view in link', value: false, set: clearMessage,
@@ -113,7 +114,7 @@ export function sharePanel(panel: Panel, options: Options, inRange: InRange, ref
     if (previous) Object.assign(options, structuredClone(previous));
     else previous = structuredClone(options);
     next.awayHaze.customHaze = options.awayHaze.customHaze;
-    Object.assign(options, next);
+    Object.assign(options, next, 'sound' in next ? {} : keepQuality(options));
     note.textContent = 'sound' in next ? 'Previewing look and personal settings' : 'Previewing shared look';
     preview.hidden = false;
     refresh();

@@ -100,7 +100,8 @@ export class RoofGarden extends THREE.Group {
   private readonly shade;
   private source?: ReturnType<typeof gardenMap>;
 
-  constructor(material: THREE.Material, private readonly plantShadows = new THREE.Uniform(false)) {
+  constructor(material: THREE.Material, private readonly plantShadows = new THREE.Uniform(false),
+    private readonly reach = new THREE.Uniform(GARDEN_REACH)) {
     super();
     this.visible = false;
     this.matrixAutoUpdate = false;
@@ -118,11 +119,11 @@ export class RoofGarden extends THREE.Group {
       layer('daisy', 58, 1.7, 8), layer('poppy', 45, 1.5, 6), layer('sage', 38, 1.35, 7),
       layer('buttercup', 76, 1.28, 7), layer('fern', 36, 1.15, 3),
     ];
-    this.shade = gardenShade(this.batches.reduce((n, b) => n + b.patches * b.count, 0), GARDEN_REACH);
+    this.shade = gardenShade(this.batches.reduce((n, b) => n + b.patches * b.count, 0), this.reach);
     this.add(this.shade.mesh);
   }
 
-  show(moss: ReturnType<typeof gardenMap>, matrix: THREE.Matrix4, eye?: THREE.Vector3, frustum?: THREE.Frustum) {
+  show(moss: ReturnType<typeof gardenMap>, matrix: THREE.Matrix4, eye?: THREE.Vector3, frustum?: THREE.Frustum, full = false) {
     const rebuild = this.source !== moss || !this.matrix.equals(matrix);
     if (rebuild) this.seed(moss, matrix);
     let shadeChanged = rebuild;
@@ -131,8 +132,8 @@ export class RoofGarden extends THREE.Group {
       for (let i = 0; i < used; i++) {
         const plant = plants[i];
         const d2 = eye ? plant.bounds.center.distanceToSquared(eye) : 0;
-        const visible = d2 < GARDEN_REACH ** 2 && (!frustum || frustum.intersectsSphere(plant.bounds));
-        const level = !visible ? 0 : d2 < plant.nearSq ? 1 : 2;
+        const visible = d2 < this.reach.value ** 2 && (!frustum || frustum.intersectsSphere(plant.bounds));
+        const level = !visible ? 0 : full || d2 < plant.nearSq ? 1 : 2;
         if (plant.level === level) continue;
         if (!plant.level || !level) shadeChanged = true;
         plant.level = level;
@@ -232,7 +233,8 @@ export class RoofGarden extends THREE.Group {
   }
 }
 
-export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value: 1 }, shadows = new THREE.Uniform(false)) {
+export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value: 1 }, shadows = new THREE.Uniform(false),
+  reach = new THREE.Uniform(GARDEN_REACH)) {
   const strokes = leafStrokes();
   const brush = new THREE.DataTexture(strokes.data, strokes.size, strokes.size, THREE.RGFormat);
   brush.magFilter = THREE.LinearFilter;
@@ -257,6 +259,7 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
     shader.uniforms.saturation = saturation;
     shader.uniforms.plantShadows = shadows;
     shader.uniforms.windTime = time;
+    shader.uniforms.gardenReach = reach;
     shader.uniforms.leafStroke = { value: brush };
     shader.uniforms.viewportHeight = viewportHeight;
     const varyings = /* glsl */ `
@@ -311,6 +314,7 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
       `);
     shader.vertexShader = varyings + /* glsl */ `
       uniform float windTime;
+      uniform float gardenReach;
       uniform float viewportHeight;
       uniform highp sampler3D washField;
       ${MOSS_PALETTE}
@@ -324,7 +328,7 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
       .replace('#include <begin_vertex>', /* glsl */ `
         vec3 place = (modelMatrix * vec4(root.xyz, 1.0)).xyz;
         vec3 size = vec3(length(modelMatrix[0].xyz), length(modelMatrix[1].xyz), length(modelMatrix[2].xyz));
-        float fade = 1.0 - smoothstep(16.0, ${GARDEN_REACH}.0, distance(place, cameraPosition));
+        float fade = 1.0 - smoothstep(16.0, gardenReach, distance(place, cameraPosition));
         float scale = clamp(sqrt(size.x * size.z) / 20.0, 0.6, 2.4) * fade;
         float c = cos(bloom.x), s = sin(bloom.x);
         mat2 turn = mat2(c, s, -s, c);

@@ -6,6 +6,7 @@
 <script type="module">
   // Run at /test/cloud-edges.html on Soar's Vite server. This needs WebGL2 with real MSAA resolves.
   import * as THREE from 'three';
+  import { QUALITY_PRESETS } from '../src/quality';
   import { Picture, createRenderer, EDGE_LAYER } from '../src/takram';
   import { City } from '../src/city';
   import { CLEAR, SKIES, presetViews } from '../src/looks';
@@ -171,6 +172,25 @@
     for (const [ratio, sharp] of [[0.5, false], [0.75, false], [1, false], [1.5, false], [2, false], [2, true]]) checkWall(stacked, ratio, sharp);
   }
 
+  // Exercise the faster cloud and paint shaders with a moving occluder
+  // at the original resolution, then restore the full passes in place.
+  {
+    picture.setQuality(QUALITY_PRESETS.Low);
+    output.textContent += 'Low quality  ';
+    checkWall(true, 1, false);
+    output.textContent += 'Low quality  ';
+    checkWall(false, 2, true);
+    picture.setQuality(QUALITY_PRESETS.Medium);
+    output.textContent += 'Medium outlines without pigment  ';
+    checkWall(true, 1, false);
+    picture.setQuality({ ...QUALITY_PRESETS.High, cloudInk: false, cloudLight: false, separateHaze: false });
+    output.textContent += 'Pigment without outlines  ';
+    checkWall(true, 1, false);
+    picture.setQuality(QUALITY_PRESETS.High);
+    output.textContent += 'Full detail restored  ';
+    checkWall(false, 2, true);
+  }
+
   // The cloud mask clears the covered samples before the pencil pass.
   // Drawing the edges of a buried wall must leave those samples empty.
   {
@@ -292,6 +312,35 @@
     const blurOK = edge(soft) < edge(sharp) * 0.5 && edge(background) > edge(sharp) * 0.7
       && plain.every((v, i) => Math.abs(v - off[i]) <= 1) && gl.getError() === gl.NO_ERROR;
     output.textContent += `distance blur and restore  ${blurOK ? 'PASS' : 'FAIL'}  edge contrast ${[sharp, background, soft].map(edge)}\n`;
+    // Exercise all four SMAA / effect sampling combinations with paint,
+    // bloom and both blur passes. Each path should restore the same image.
+    for (const [name, q] of Object.entries({
+      Low: QUALITY_PRESETS.Low,
+      Medium: QUALITY_PRESETS.Medium,
+      High: QUALITY_PRESETS.High,
+      Custom: { ...QUALITY_PRESETS.High, smaa: false },
+    })) {
+      picture.setQuality(q);
+      for (const bloom of [true, false]) {
+        picture.setBloom(bloom);
+        picture.setHazeProfile(null);
+        const direct = samplePaint(0), filtered = samplePaint(2.5);
+        close.blur = far.blur = 0.5;
+        far.opacity = 0;
+        picture.setHazeProfile(profile);
+        const blurred = samplePaint(0);
+        picture.setHazeProfile(null);
+        const again = samplePaint(0);
+        const pass = edge(direct) > 40 && edge(blurred) < 0.6 * edge(direct)
+          && direct.some((v, i) => Math.abs(v - filtered[i]) > 5)
+          && direct.every((v, i) => Math.abs(v - again[i]) <= 1) && gl.getError() === gl.NO_ERROR;
+        output.textContent += `${name} bloom ${bloom} paint and blur  ${pass ? 'PASS' : 'FAIL'}  contrast ${[direct, filtered, blurred, again].map(edge)}\n`;
+      }
+    }
+    picture.setQuality(QUALITY_PRESETS.High);
+    const full = samplePaint(0);
+    const restoredImage = full.every((v, i) => Math.abs(v - plain[i]) <= 1) && gl.getError() === gl.NO_ERROR;
+    output.textContent += `Full detail after output changes  ${restoredImage ? 'PASS' : 'FAIL'}\n`;
     picture.setPaint(2.5, 45);
   }
 
@@ -309,19 +358,23 @@
     for (let p = 0; p < strip.length; p += 4) total += strip[p];
     return total / 80;
   }
-  for (const stacked of [true, false]) {
-    backdrop.visible = stacked;
-    wall.visible = false;
-    const clear = brightness();
-    wall.visible = true;
-    let lost = 0;
-    for (let i = 0; i <= 16; i++) {
-      wall.position.set(i / 8 * metresPerPixel, 400, 520);
-      if (clear - brightness() < 20) lost++;
+  for (const fast of [false, true]) {
+    picture.setQuality(fast ? QUALITY_PRESETS.Low : QUALITY_PRESETS.High);
+    for (const stacked of [true, false]) {
+      backdrop.visible = stacked;
+      wall.visible = false;
+      const clear = brightness();
+      wall.visible = true;
+      let lost = 0;
+      for (let i = 0; i <= 16; i++) {
+        wall.position.set(i / 8 * metresPerPixel, 400, 520);
+        if (clear - brightness() < 20) lost++;
+      }
+      const ok = gl.getError() === gl.NO_ERROR && lost === 0;
+      output.textContent += `${fast ? 'fast' : 'full'} ${stacked ? 'stacked' : 'single'} thin post  ${ok ? 'PASS' : 'FAIL'}  ${lost} missing frames\n`;
     }
-    const ok = gl.getError() === gl.NO_ERROR && lost === 0;
-    output.textContent += `${stacked ? 'stacked' : 'single'} thin post  ${ok ? 'PASS' : 'FAIL'}  ${lost} missing frames\n`;
   }
+  picture.setQuality(QUALITY_PRESETS.High);
 
   // A draw-distance change must update every pass. Otherwise the postprocessing passes
   // reconstruct the foreground wall behind the cloud.

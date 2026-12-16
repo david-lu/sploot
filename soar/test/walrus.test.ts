@@ -1,11 +1,15 @@
 import { describe, expect, it, onTestFinished } from 'vitest';
-import { Mesh, Quaternion, Raycaster, SkinnedMesh, Vector3 } from 'three';
+import {
+  type Camera, Group, type Material, Mesh, OrthographicCamera, PerspectiveCamera, Quaternion,
+  Raycaster, Scene, SkinnedMesh, Vector3, type Vector4, type WebGLRenderer,
+} from 'three';
 import { ChaseCamera } from '../src/camera';
 import { Flyer } from '../src/flight';
 import { BOARDING, WHISTLE } from '../src/mounting';
 import { Gunners } from '../src/npcs';
 import { CitySolid } from '../src/solid';
 import { FAST_SWIM, RIDER_DROP, SWIM_SPEED } from '../src/walrus';
+import { setWalrusDetail } from '../src/walrusDetail';
 import { WalrusView } from '../src/walrusView';
 import type { World } from '../src/world';
 import { useCharacter } from './character';
@@ -59,6 +63,62 @@ describe('sky walrus', () => {
     const reached = new Set([0]);
     for (const a of reached) for (const b of neighbours[a]) reached.add(b);
     expect(reached.size).toBe(count);
+  });
+
+  it('shares a closed skin across camera distances and shadow tiles without rebuilding it', async () => {
+    const view = new WalrusView();
+    const body = view.children.find((part): part is SkinnedMesh => part instanceof SkinnedMesh)!;
+    const caster = body.children[0] as SkinnedMesh;
+    const geometry = body.geometry, full = geometry.index!.count;
+    const original = geometry.index!.array;
+    const fs = await import(/* @vite-ignore */ 'node:fs' as string);
+    const data = new Uint8Array(fs.readFileSync('public/characters/walrus-lods.bin'));
+    setWalrusDetail(body, caster, data.buffer.slice(0, 16));
+    expect(geometry.index!.array).toBe(original);
+    setWalrusDetail(body, caster, data.buffer, () => view.fullDetail);
+    const index = geometry.index!;
+    expect(caster.geometry).toBe(geometry);
+    expect(caster.skeleton).toBe(body.skeleton);
+    expect(caster.morphTargetInfluences).toBe(body.morphTargetInfluences);
+    expect(index.array.subarray(0, full).every((id, i) => id === original[i])).toBe(true);
+
+    const scene = new Scene(), group = new Group();
+    const renderer = { getCurrentViewport: (v: Vector4) => v.set(0, 0, 1024, 1024) } as WebGLRenderer;
+    function draw(mesh: SkinnedMesh, camera: Camera) {
+      const args = [renderer, scene, camera, geometry, mesh.material as Material, group] as const;
+      mesh.onBeforeRender(...args);
+      const { start, count } = geometry.drawRange;
+      mesh.onAfterRender(...args);
+      expect(geometry.index).toBe(index);
+      expect(geometry.drawRange).toEqual({ start: 0, count: full });
+      return { start, count };
+    }
+    const close = draw(body, new PerspectiveCamera(60, 1));
+    const medium = draw(caster, new OrthographicCamera(-14, 14, 14, -14));
+    const distant = draw(caster, new OrthographicCamera(-70, 70, 70, -70));
+    expect(close).toEqual({ start: 0, count: full });
+    expect(medium.count).toBeLessThan(full / 2);
+    expect(distant.count).toBeLessThan(medium.count);
+    const farCamera = new PerspectiveCamera(60, 1);
+    farCamera.position.z = 100;
+    farCamera.updateMatrixWorld();
+    expect(draw(body, farCamera)).toEqual(distant);
+    view.fullDetail = true;
+    expect(draw(body, farCamera)).toEqual(close);
+    expect(draw(caster, new OrthographicCamera(-70, 70, 70, -70))).toEqual(close);
+    view.fullDetail = false;
+    expect(draw(body, farCamera)).toEqual(distant);
+    for (const { start, count } of [medium, distant]) {
+      const ids = index.array.subarray(start, start + count);
+      const n = geometry.attributes.position.count, edges = new Set<number>();
+      expect(count).toBeGreaterThan(0);
+      expect(ids.every(id => id < n)).toBe(true);
+      for (let i = 0; i < count; i += 3) for (let k = 0; k < 3; k++) {
+        edges.add(ids[i + k] * n + ids[i + (k + 1) % 3]);
+      }
+      expect(edges.size).toBe(count);
+      expect([...edges].every(e => edges.has((e % n) * n + Math.floor(e / n)))).toBe(true);
+    }
   });
 
   it('rounds the back across the seat and rises into the neck under her palms', () => {

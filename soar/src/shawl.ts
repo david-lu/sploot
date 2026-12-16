@@ -144,35 +144,58 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
     // the wider outer layers where the shoulders lift the cloth.
     const clearance = lerp(0.016, 0.04, smoothstep(Math.abs(p.x), 0.04, 0.1));
     let angle = -0.65;
-    for (let i = 0; i <= ROWS; i += 2) for (let j = (ARM + 1) * SUB; j <= COLS - (ARM + 1) * SUB; j += 2) {
-      const v = 3 * (i * (COLS + 1) + j);
-      const x = a[v] - p.x;
-      if (Math.abs(x) > 0.08) continue;
-      const y = p.y - a[v + 1], z = p.z - a[v + 2];
-      const r2 = y * y + z * z;
-      if (r2 > 0.24 ** 2 || (y < 0 && z < 0)) continue;
-      const r = Math.sqrt(r2);
-      const pad = clearance - x * x * 2;
-      const tangent = Math.atan2(z, y) + Math.asin(Math.min(1, pad / Math.max(r, 1e-5)));
-      angle = Math.max(angle, tangent - 5 * Math.max(0, r - 0.09));
+    // The same contact grid in both meshes. Step by packed xyz offsets
+    // so checking each link doesn't need a division per contact point.
+    const width = COLS / this.stride + 1;
+    const step = 6 / this.stride, edge = (ARM + 1) * SUB / 2;
+    for (let row = 0; row <= ROWS / 2; row++) {
+      const end = (row * width + COLS / 2 - edge) * step;
+      for (let v = (row * width + edge) * step; v <= end; v += step) {
+        const x = a[v] - p.x;
+        if (Math.abs(x) > 0.08) continue;
+        const y = p.y - a[v + 1], z = p.z - a[v + 2];
+        const r2 = y * y + z * z;
+        if (r2 > 0.24 ** 2 || (y < 0 && z < 0)) continue;
+        const r = Math.sqrt(r2);
+        const pad = clearance - x * x * 2;
+        const tangent = Math.atan2(z, y) + Math.asin(Math.min(1, pad / Math.max(r, 1e-5)));
+        angle = Math.max(angle, tangent - 5 * Math.max(0, r - 0.09));
+      }
     }
     return Math.min(1.75, angle);
   }
 
-  constructor() {
-    const geo = new THREE.BufferGeometry(), count = (COLS + 1) * (ROWS + 1);
-    super(geo, new THREE.MeshLambertMaterial({ map: clothTexture(), side: THREE.DoubleSide }));
+  private readonly full: THREE.BufferGeometry;
+  private readonly coarse = Shawl.surface(2);
+  private stride = 1;
+
+  // Both meshes use the same guides, cloth simulation and contact points.
+  // Only the interpolated surface between the guides changes.
+  setPerformanceMode(on: boolean) {
+    this.stride = on ? 2 : 1;
+    this.geometry = on ? this.coarse : this.full;
+  }
+
+  private static surface(stride: number) {
+    const cols = COLS / stride, rows = ROWS / stride;
+    const geo = new THREE.BufferGeometry(), count = (cols + 1) * (rows + 1);
     const uv = new Float32Array(count * 2), index: number[] = [];
-    for (let i = 0; i <= ROWS; i++) for (let j = 0; j <= COLS; j++) {
-      const a = i * (COLS + 1) + j, c = a + COLS + 1;
-      uv[2 * a] = j / COLS;
-      uv[2 * a + 1] = i / ROWS;
-      if (i < ROWS && j < COLS) index.push(a, c, a + 1, a + 1, c, c + 1);
+    for (let i = 0; i <= rows; i++) for (let j = 0; j <= cols; j++) {
+      const a = i * (cols + 1) + j, c = a + cols + 1;
+      uv[2 * a] = j / cols;
+      uv[2 * a + 1] = i / rows;
+      if (i < rows && j < cols) index.push(a, c, a + 1, a + 1, c, c + 1);
     }
     geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(count * 3), 3).setUsage(THREE.DynamicDrawUsage));
     geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(count * 3), 3).setUsage(THREE.DynamicDrawUsage));
     geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
     geo.setIndex(index);
+    return geo;
+  }
+
+  constructor() {
+    super(Shawl.surface(1), new THREE.MeshLambertMaterial({ map: clothTexture(), side: THREE.DoubleSide }));
+    this.full = this.geometry;
     this.visible = false;
     this.frustumCulled = false;
   }
@@ -378,7 +401,9 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
     this.bounds.update(limbs);
     const position = this.geometry.getAttribute('position') as THREE.BufferAttribute;
     const p = new V(), ring = this.ring, n = ring.length;
-    for (let i = 0; i <= ROWS; i++) {
+    const stride = this.stride, cols = COLS / stride;
+    let vertex = 0;
+    for (let i = 0; i <= ROWS; i += stride) {
       const t = i / ROWS;
       const billow = camber * Math.sin(t * Math.PI);
       const lip = smoothstep(t, 0.14, 0.31) * (1 - smoothstep(t, 0.31, 0.39));
@@ -386,7 +411,7 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
       // Let the fixed pleats fade into the moving folds below the yoke.
       const ripple = Math.sin(t * 2.45) * (1 - 0.55 * (1 - deploy) * smoothstep(t, 0.3, 0.95));
       for (let k = 0; k < n; k++) sample(rails[k], t, ring[k]);
-      for (let j = 0; j <= COLS; j++) {
+      for (let j = 0; j <= COLS; j += stride) {
         // A periodic cubic spline across the folds, including both centres.
         const { k, w0, w1, w2, w3, rear, chest, fold } = columns[j];
         p.set(0, 0, 0)
@@ -403,15 +428,15 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
         this.bounds.clear(p, limbs);
         if (ground) p.addScaledVector(ground.up, Math.max(0, ground.floor - p.dot(ground.up)));
         if (rear) back?.(p);
-        position.setXYZ(i * (COLS + 1) + j, p.x, p.y, p.z);
+        position.setXYZ(vertex++, p.x, p.y, p.z);
       }
     }
     position.needsUpdate = true;
     surfaceNormals(this.geometry);
     // The two UVs at the front fold share one surface normal.
     const normals = this.geometry.getAttribute('normal') as THREE.BufferAttribute;
-    for (let i = 0; i <= ROWS; i++) {
-      const a = i * (COLS + 1), b = a + COLS;
+    for (let i = 0; i <= ROWS / stride; i++) {
+      const a = i * (cols + 1), b = a + cols;
       p.fromBufferAttribute(normals, a).add(ring[0].fromBufferAttribute(normals, b)).normalize();
       normals.setXYZ(a, p.x, p.y, p.z);
       normals.setXYZ(b, p.x, p.y, p.z);

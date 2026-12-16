@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
+import { QUALITY_PRESETS } from '../src/quality';
 import { SkyFish } from '../src/fish';
 import { makeWorld, type Vec3, type World } from '../src/world';
 
@@ -34,6 +35,44 @@ function positions(mesh: THREE.InstancedMesh) {
 }
 
 describe('sky fish', () => {
+  it('controls distant mesh detail and light sampling independently of fish count', () => {
+    const fish = new SkyFish(launch), camera = overhead();
+    for (const fishDetail of [true, false]) for (const fishLight of [false, true]) {
+      fish.setQuality({ ...QUALITY_PRESETS.Low, fishDetail, fishLight });
+      fish.update(9, camera, far, still);
+      const school = drawn(fish).find(m => m.userData.schoolSize === 800)!;
+      expect(school.count).toBe(400);
+      expect(school.geometry.drawRange.start === 0).toBe(fishDetail);
+      expect(school.receiveShadow).toBe(fishLight);
+      expect(fish.lighting.uniforms.fullFishMesh.value).toBe(fishDetail);
+      expect(fish.lighting.uniforms.individualFishLight.value).toBe(fishLight);
+    }
+  });
+
+  it('thins distant schools without moving the survivors and restores all nearby fish', () => {
+    const fish = new SkyFish(launch), camera = overhead();
+    const school = () => drawn(fish).find(m => m.userData.schoolSize === 800)!;
+    fish.update(9, camera, far, still);
+    const poses = school().instanceMatrix.array.slice();
+    expect(school().count).toBe(800);
+    fish.setQuality(QUALITY_PRESETS.Low);
+    fish.update(9, camera, far, still);
+    expect(school().count).toBe(400);
+    expect(school().instanceMatrix.array.slice(0, 400 * 16)).toEqual(poses.slice(0, 400 * 16));
+    // After several path-cache rotations, approach the same school.
+    for (let i = 1; i <= 12; i++) fish.update(9 + i / 30, camera, far, still);
+    camera.fov = 90;
+    camera.updateProjectionMatrix();
+    camera.position.set(0, 608, 0);
+    camera.updateMatrixWorld();
+    fish.update(9.4, camera, far, still);
+    const near = school().instanceMatrix.array.slice();
+    expect(school().count).toBe(800);
+    fish.setQuality(QUALITY_PRESETS.High);
+    fish.update(9.4, camera, far, still);
+    expect(school().instanceMatrix.array).toEqual(near);
+  });
+
   it('varies school sizes across the city and high sky, reusing batches between views', () => {
     const fish = new SkyFish(makeWorld()), camera = view();
     const sizes = new Set<number>();

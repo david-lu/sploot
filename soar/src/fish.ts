@@ -1,3 +1,4 @@
+import type { Quality } from './quality';
 /** A school follows one winding loop. Each fish samples the loop a little
  * earlier or later, so turns travel down the school without tracking neighbours in flight. */
 import * as THREE from 'three';
@@ -260,7 +261,7 @@ class SwimPath {
   private escape?: Route['escape'];
   route?: Route;
 
-  sample(route: Route, fish: Fish[], tick: number, count = route.count) {
+  sample(route: Route, fish: Fish[], tick: number, count: number) {
     // The lookahead may already contain cruising poses past a new escape.
     if (route !== this.route || this.escape !== route.escape) {
       this.route = route;
@@ -322,6 +323,13 @@ function schoolBatch(source: THREE.BufferGeometry, material: THREE.Material) {
 /** One instanced draw per visible school. Offscreen schools need no simulation. */
 export class SkyFish extends THREE.Group {
   readonly lighting: SchoolLight;
+  private thinSchools = false;
+
+  setQuality(q: Quality) {
+    this.thinSchools = !q.denseFish;
+    this.lighting.uniforms.fullFishMesh.value = q.fishDetail;
+    this.lighting.uniforms.individualFishLight.value = q.fishLight;
+  }
   private readonly routes: Map<number, Route[]>;
   private cell = NaN;
   private readonly nearby: Route[] = [];
@@ -437,6 +445,7 @@ export class SkyFish extends THREE.Group {
     const previous = this.time.value;
     this.time.value = t;
     this.lighting.begin();
+    const { fullFishMesh, individualFishLight } = this.lighting.uniforms;
     this.collectNearbyRoutes(camera.position);
     this.frustum.setFromProjectionMatrix(this.clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     const tick = Math.floor(t * PATH_RATE), u = t * PATH_RATE - tick;
@@ -453,15 +462,21 @@ export class SkyFish extends THREE.Group {
     let used = 0;
     for (const route of this.visibleRoutes) {
       const distance = route.distance;
+      // The formation is built in random order. Retain a stable half in
+      // the distance and shrink the rest out of view before dropping their
+      // path samples. Keep the complete school near the player's wake.
+      const thin = this.thinSchools ? THREE.MathUtils.smoothstep(distance, 75, 145) : 0;
+      const keep = Math.ceil(route.count / 2);
+      const population = thin === 1 ? keep : route.count;
       const path = this.path(route);
       const continuing = path.route === route;
-      const a = path.sample(route, this.fish, tick - 1), b = path.sample(route, this.fish, tick);
-      const c = path.sample(route, this.fish, tick + 1), d = path.sample(route, this.fish, tick + 2);
-      if (continuing) path.sample(route, this.fish, tick + 3, Math.floor(u * route.count));
+      const a = path.sample(route, this.fish, tick - 1, population), b = path.sample(route, this.fish, tick, population);
+      const c = path.sample(route, this.fish, tick + 1, population), d = path.sample(route, this.fish, tick + 2, population);
+      if (continuing) path.sample(route, this.fish, tick + 3, Math.floor(u * population));
       const fade = 1 - THREE.MathUtils.smoothstep(distance, 200, RANGE);
       // Only allocate a draw when the first fish enters the view.
       let batch = this.batches[used], count = 0, repaint = false, near = false;
-      for (let i = 0; i < route.count; i++) {
+      for (let i = 0; i < population; i++) {
         const f = this.fish[i], k = i * 4;
         pos.set(interpolate(current, a, b, c, d, k),
           interpolate(current, a, b, c, d, k + 1), interpolate(current, a, b, c, d, k + 2));
@@ -481,7 +496,7 @@ export class SkyFish extends THREE.Group {
         batch ??= this.batch();
         const { mesh, paint } = batch;
         const slot = count++;
-        writeFish(mesh.instanceMatrix.array, slot, roll, f.size * fade);
+        writeFish(mesh.instanceMatrix.array, slot, roll, f.size * fade * (i < keep ? 1 : 1 - thin));
         // Slot order changes as neighbours leave the screen. Keep the same
         // tint and swim beat, and upload only when the mapping changes.
         if (paint.getW(slot) !== i + 1) {
@@ -496,13 +511,13 @@ export class SkyFish extends THREE.Group {
       // Centre the dissolve at 115 m. Both models use the same poses
       // and tail phases even when only part of a school is in view.
       const detail = 1 - THREE.MathUtils.smoothstep(distance, 95, 135);
-      if (detail < 1) {
+      if (!individualFishLight.value && detail < 1) {
         const centre = onLoop(this.centre, route, schoolTime(route, t), runDistance(route, t), 0, runLift(route, t));
         this.lighting.sample(route.id, centre, t - route.sampled, school);
         route.sampled = t;
       }
       school.setW(0, runProgress(route, t) * 6 * TAU);
-      setFishDetail(mesh, this.meshes.near, this.meshes.far, detail);
+      setFishDetail(mesh, this.meshes.near, this.meshes.far, detail, fullFishMesh.value, individualFishLight.value);
       mesh.count = count;
       mesh.userData.schoolSize = route.count;
       mesh.visible = true;

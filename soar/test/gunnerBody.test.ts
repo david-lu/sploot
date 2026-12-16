@@ -58,6 +58,24 @@ describe('the rooftop soldiers', () => {
     expect(robot.layers.isEnabled(SOLDIER_LAYER)).toBe(true);
   });
 
+  it('skips idle skeletons and updates them again on their first visible frame', () => {
+    const rig = bodies.group.children[0];
+    const head = rig.getObjectByName('Head')!;
+    const visit = vi.spyOn(head, 'updateMatrixWorld');
+    try {
+      expect(rig.visible).toBe(false);
+      bodies.group.updateMatrixWorld(true);
+      expect(visit).not.toHaveBeenCalled();
+      bodies.update(new Gunners(roof), eye, DT);
+      expect(rig.visible).toBe(true);
+      visit.mockClear();
+      bodies.group.updateMatrixWorld(true);
+      expect(visit).toHaveBeenCalled();
+    } finally {
+      visit.mockRestore();
+    }
+  });
+
   it('follows the animated helmet for a one-arrow defeat', () => {
     const crew = new Gunners(roof), g = crew.gunners[0];
     g.speed = RUN;
@@ -190,6 +208,21 @@ describe('the rooftop soldiers', () => {
     expect(bodies.group.children.filter(o => o.visible)).toHaveLength(8);
     expect(figures.count).toBe(4);
     expect(lamps.count).toBe(12);
+    expect(bodies.setDetail(true)).toBe(true);
+    try {
+      const expanded = bodies.update(crew, eye, DT);
+      view.update(expanded);
+      expect(expanded.riggedCount).toBe(12);
+      expect(figures.count).toBe(0);
+      expect(lamps.count).toBe(12);
+      expect(expanded.nearby.filter(g => bodies.headCentre(g, new Vector3()))).toHaveLength(8);
+      expect(bodies.setDetail(true)).toBe(false);
+    } finally {
+      bodies.setDetail(false);
+    }
+    view.update(bodies.update(crew, eye, DT));
+    expect(figures.count).toBe(4);
+    expect(bodies.group.children.filter(o => o.visible)).toHaveLength(8);
   });
 
   it.each(['rifle', 'rocket'] as const)('keeps both hands on the %s through idle, movement and raising it', (kind) => {

@@ -118,8 +118,14 @@ export class WorldView {
   /** Which way the sun is (for the light on the wisps). */
   setWispSun(dir: THREE.Vector3) { this.wispMat.uniforms.uSunDir.value.copy(dir).normalize(); }
 
+  fullWisps = false;
+
   /** How far off (m) the wisps are drawn: they fade out over the last part of it. */
-  setWispRange(m: number) { this.wispMat.uniforms.uRange.value = m; }
+  setWispRange(m: number, fast = false) {
+    // Keep the nearby lift cues. Cull at the same distance the shader
+    // fades to zero. Leave the debug tubes at the requested range.
+    this.wispMat.uniforms.uRange.value = fast && !this.showTubes ? Math.min(m, Math.max(900, m * 0.5)) : m;
+  }
 
   /** Leave nearby wind cues legible while quieting the view across the city. */
   setDistantWisps(opacity: number) {
@@ -161,8 +167,8 @@ export class WorldView {
       wisps.visible = !this.showTubes && distance < range;
       if (wisps.visible) {
         // Leave a margin on the way back in so a small camera movement can't flicker between levels.
-        let level = flow.level;
-        while (level < WISP_LODS.length && distance >= WISP_LODS[level].distance) level++;
+        let level = this.fullWisps ? 0 : flow.level;
+        while (!this.fullWisps && level < WISP_LODS.length && distance >= WISP_LODS[level].distance) level++;
         while (level > 0 && distance < WISP_LODS[level - 1].distance * 0.9) level--;
         wisps.geometry = flow.levels[level];
         flow.level = level;

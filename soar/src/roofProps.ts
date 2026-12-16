@@ -156,8 +156,11 @@ export class RoofProps {
 
   /** Fades change coverage in the colour pass. Only changes to the set of
    * static instances or their transforms invalidate the cached sun maps. */
-  update(eye: THREE.Vector3, reach: number, clock: number) {
+  update(eye: THREE.Vector3, reach: number, clock: number, fast = false, earlyDetail = fast) {
     this.sites.update(eye.x, eye.y, eye.z, reach, clock);
+    // Keep streaming, interaction and collisions independent of the
+    // visual cutoff. Start fading beyond the crew's 320 m draw range.
+    const draw = fast ? Math.min(reach, 650) : reach;
     for (const batch of this.batches.values()) {
       batch.count = 0;
       batch.dirty = false;
@@ -166,11 +169,12 @@ export class RoofProps {
     this.nearby = false;
     for (const site of this.sites.active) {
       const d = site.distance;
+      if (d >= draw) continue;
       this.nearby ||= d < 360;
       // Roofs in the opening view are already in place. Ease in later arrivals together.
       const arrival = site.entered === 0 ? 1 : THREE.MathUtils.smoothstep(clock - site.entered, 0, 0.6);
-      const fade = Math.min(arrival, 1 - THREE.MathUtils.smoothstep(d, reach * 0.56, reach));
-      const detail = 1 - THREE.MathUtils.smoothstep(d, 90, 140);
+      const fade = Math.min(arrival, 1 - THREE.MathUtils.smoothstep(d, draw * 0.56, draw));
+      const detail = 1 - THREE.MathUtils.smoothstep(d, earlyDetail ? 55 : 90, earlyDetail ? 90 : 140);
       // Near and far keep opposite ends of the same threshold range.
       // At full visibility they meet exactly, even on a moving dish.
       if (detail > 0) this.draw(site, false, fade * detail, clock);

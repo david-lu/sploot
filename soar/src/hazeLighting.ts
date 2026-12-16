@@ -11,29 +11,41 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
   uniform vec3 csSun, hazeFill, hazeBelow, hazeBeam;
   uniform float cloudShade, hazeDaylight, hazeShadowStrength, hazeLiftLimit, hazeHighlightFade, skyHazeMix;
 
-  // The map moves in whole grid steps. Fade from the eye in the light's
-  // plane, as on the buildings, so a step cannot relight a column of mist.
-  float citySun(vec3 ray, float centre, float reach) {
+  // The light-space direction and the transition between maps are shared
+  // by every column on this ray. Only the sample depths vary.
+  struct CityRay {
+    vec3 live;
+    vec3 baked;
+    vec2 rate;
+  };
+  CityRay cityRay(vec3 ray) {
+    vec3 live = mat3(cityWideMatrix) * ray;
+    return CityRay(live, mat3(cityBakedMatrix) * ray, 2.0 * vec2(length(live.xy), abs(live.z)));
+  }
+
+  float citySun(CityRay path, float centre, float reach) {
     if (!cityWideOn) return 1.0;
     vec3 eye = (cityWideMatrix * ccViewInv[3]).xyz;
-    vec3 direction = mat3(cityWideMatrix) * ray;
     vec3 bakedEye = (cityBakedMatrix * ccViewInv[3]).xyz;
-    vec3 bakedRay = mat3(cityBakedMatrix) * ray;
-    float across = 2.0 * length(direction.xy);
     float shadow = 0.0;
-    for (int i = 0; i < 6; ++i) {
-      float d = centre + reach * ((float(i) + 0.5) / 3.0 - 1.0);
-      float wide = 1.0 - smoothstep(0.55, 0.86, d * across);
-      wide *= 1.0 - smoothstep(0.8, 0.92, abs(2.0 * d * direction.z));
-      if (wide < 1.0) shadow += (1.0 - wide) * bakedCoverAt(bakedEye + bakedRay * d);
-      if (wide <= 0.0) continue;
-      vec3 q = eye + direction * d;
-      if (all(greaterThan(q, vec3(0.0))) && all(lessThan(q, vec3(1.0)))) {
-        float sun = texture(tCityWide, vec3(q.xy, q.z + cityWideBias));
-        shadow += wide * (1.0 - sun);
+    #ifdef FAST_HAZE
+      const int taps = 2;
+    #else
+      const int taps = 6;
+    #endif
+    for (int i = 0; i < taps; ++i) {
+      float d = centre + reach * ((float(i) + 0.5) / (0.5 * float(taps)) - 1.0);
+      vec2 fade = smoothstep(vec2(0.55, 0.80), vec2(0.86, 0.92), path.rate * d);
+      float wide = (1.0 - fade.x) * (1.0 - fade.y);
+      if (wide < 1.0) shadow += (1.0 - wide) * bakedCoverAt(bakedEye + path.baked * d);
+      if (wide > 0.0) {
+        vec3 q = eye + path.live * d;
+        if (all(greaterThan(q, vec3(0.0))) && all(lessThan(q, vec3(1.0)))) {
+          shadow += wide * (1.0 - texture(tCityWide, vec3(q.xy, q.z + cityWideBias)));
+        }
       }
     }
-    return 1.0 - shadow / 6.0;
+    return 1.0 - shadow / float(taps);
   }
 
   float hazeSide(vec3 ray) {
@@ -45,6 +57,7 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
   // Clouds, walls and open sky on one ray share the bearing, phase and
   // palette. Sample the actual illumination and depth at each front.
   struct HazeView {
+    CityRay city;
     vec3 sky;
     vec3 fog;
     vec3 bank;
@@ -67,17 +80,17 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
     vec3 other = mix(fog, awayHazeTint.rgb / hazeExposure, awayHazeTint.a);
     vec3 bank = directionalPaint(mix(mist, other, away), side, 1.0);
     vec3 upper = mix(sky, directionalPaint(fog, side, 1.0), 0.65);
-    return HazeView(sky, fog, bank, upper, away, side, phase, weight);
+    return HazeView(cityRay(ray), sky, fog, bank, upper, away, side, phase, weight);
   }
 
-  vec3 hazeLight(vec3 ray, float metres, float centre, float bankShare, float phase) {
+  vec3 hazeLight(vec3 ray, float metres, float centre, float bankShare, HazeView v) {
     float sun = 1.0;
     if (hazeShadowStrength > 0.0 && any(greaterThan(hazeBeam, vec3(0.0)))) {
       vec3 p = ccViewInv[3].xyz + ray * centre;
       float reach = min(centre, metres - centre);
       // The broad light in the air can use coarser steps than the ground.
       float cloud = cloudShade > 0.0 ? mix(1.0, puffTransmission(p, csSun), cloudShade) : 1.0;
-      sun = mix(1.0, citySun(ray, centre, reach) * cloud, hazeShadowStrength);
+      sun = mix(1.0, citySun(v.city, centre, reach) * cloud, hazeShadowStrength);
     }
     // A broad glow toward the sun. A cast shadow removes the beam but
     // skylight continues to illuminate the air. Compress around the metered
@@ -85,7 +98,7 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
     // Near the bright banks the lower hemisphere supplies diffuse light,
     // even where a tower blocks the direct beam.
     vec3 fill = mix(hazeFill, hazeBelow, 0.5 * bankShare);
-    vec3 light = max(fill + hazeBeam * (sun * phase), 0.0);
+    vec3 light = max(fill + hazeBeam * (sun * v.phase), 0.0);
     return 0.5 + light / (1.0 + light);
   }
 
@@ -112,7 +125,7 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
     float depth = air + mist.x + upper.x;
     if (depth < 1e-6) return colour;
     float centre = (0.5 * metres * air + mist.y + upper.y) / depth;
-    vec3 light = hazeLight(ray, max(metres, end), centre, mist.x / depth, v.phase);
+    vec3 light = hazeLight(ray, max(metres, end), centre, mist.x / depth, v);
     // A tower and a cloud on the same sightline see the same sunward
     // glow. Fade only the chroma for older, neutral city haze. Optical
     // depth already controls how much of this reaches the viewer.
@@ -169,7 +182,7 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
     float depth = mist.x + upper.x;
     if (depth < 1e-6) return vec4(0.0);
     float centre = (mist.y + upper.y) / depth;
-    vec3 light = hazeLight(ray, hazeFar, centre, mist.x / depth, v.phase);
+    vec3 light = hazeLight(ray, hazeFar, centre, mist.x / depth, v);
     vec3 source = v.bank * light;
     // A grazing ray can run through kilometres of distant mist. Let its
     // scattered light approach the horizon instead of drawing a dark stripe

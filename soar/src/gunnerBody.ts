@@ -25,9 +25,18 @@ interface Body {
   motion: GunnerMotion;
   skeleton: THREE.Bone[];
   who: Gunner | null;
+  visualOnly: boolean;
   rifle: THREE.Mesh;
   launcher: THREE.Mesh;
   pack: THREE.Mesh;
+}
+
+// Three normally updates every bone even when its parent is hidden.
+// Inactive pool entries need no pose until the next assignment.
+class BodyRoot extends THREE.Group {
+  override updateMatrixWorld(force?: boolean) {
+    if (this.visible) super.updateMatrixWorld(force);
+  }
 }
 
 export class GunnerBodies {
@@ -37,6 +46,17 @@ export class GunnerBodies {
   /** The active falls step alongside the flyer at the game's fixed rate. */
   readonly ragdolls: Ragdoll[] = [];
   private falls = new WeakMap<Gunner, GunnerFall | null>();
+
+  private limit = BODIES;
+  private createBody?: () => void;
+
+  /** Grow on demand. Reuse the parked rigs when switching back and forth. */
+  setDetail(expanded: boolean) {
+    this.limit = expanded ? 2 * BODIES : BODIES;
+    if (!this.createBody || this.bodies.length >= this.limit) return false;
+    while (this.bodies.length < this.limit) this.createBody();
+    return true;
+  }
 
   async load(url: string) {
     const loader = new GLTFLoader();
@@ -49,7 +69,7 @@ export class GunnerBodies {
     // Measure the actual rest mesh, just as for Fey. Keep the boots at roof level.
     const bounds = new THREE.Box3().setFromObject(model, true);
     const sole = bounds.min.y, scale = GUNNER_HEIGHT / (bounds.max.y - sole);
-    // Paint once before cloning. All eight rigs and the dropped props share their materials.
+    // Paint once before cloning. All rigs and the dropped props share their materials.
     model.traverse(o => {
       if (o instanceof THREE.SkinnedMesh) {
         charcoalMesh(o, 'metal');
@@ -67,7 +87,7 @@ export class GunnerBodies {
     };
     const smg = template('ScifiSMG'), rocketLauncher = template('RocketLauncher');
     const turbines = jetpackGeometry();
-    for (let i = 0; i < BODIES; i++) {
+    this.createBody = () => {
       const copy = cloneRigged(model) as THREE.Group;
       copy.scale.multiplyScalar(scale);
       copy.position.y = -sole * scale;
@@ -80,7 +100,7 @@ export class GunnerBodies {
       pack.scale.setScalar(1 / scale);
       pack.visible = false;
       copy.getObjectByName('spine_03')!.add(pack);
-      const root = new THREE.Group();
+      const root = new BodyRoot();
       // Cloning a prop on release preserves its shadow layer.
       copy.traverse(o => {
         if (!(o instanceof THREE.Mesh)) return;
@@ -98,11 +118,14 @@ export class GunnerBodies {
         }
       });
       root.add(copy);
-      root.visible = false;
       this.group.add(root);
+      // Establish the scaled rest pose for bounds before parking the rig.
+      root.updateMatrixWorld(true);
+      root.visible = false;
       const motion = new GunnerMotion(root, skeleton, scale, rifle);
-      this.bodies.push({ root, head: copy.getObjectByName('Head')!, motion, skeleton, rifle, launcher, pack, who: null });
-    }
+      this.bodies.push({ root, head: copy.getObjectByName('Head')!, motion, skeleton, rifle, launcher, pack, who: null, visualOnly: false });
+    };
+    while (this.bodies.length < this.limit) this.createBody();
     this.ready = true;
   }
 
@@ -110,7 +133,7 @@ export class GunnerBodies {
    * carry the same offset along with the soldier's physics position. */
   headCentre(g: Gunner, out: THREE.Vector3) {
     const body = this.bodies.find(b => b.who === g);
-    if (!body) return false;
+    if (!body || body.visualOnly) return false;
     const { head, root } = body;
     head.updateWorldMatrix(true, false);
     // Centre of the helmet mesh in the Head joint's local coordinates.
@@ -154,14 +177,24 @@ export class GunnerBodies {
       candidates.push({ g, distanceSq, priority });
     }
     const nearby = candidates.sort((a, b) => Number(b.priority) - Number(a.priority) || a.distanceSq - b.distanceSq).map(x => x.g);
-    const rigged = this.ready ? nearby.slice(0, BODIES) : [];
+    const rigged = this.ready ? nearby.slice(0, this.limit) : [];
     // A fall that has left the loaded city can no longer collide with its walls.
     for (const b of this.bodies) if (b.who && !rigged.includes(b.who)) this.release(b);
-    for (const g of rigged) {
+    for (let i = 0; i < rigged.length; i++) {
+      const g = rigged[i];
       const current = this.bodies.find(b => b.who === g);
-      const b = current ?? this.bodies.find(b => !b.who)!;
+      // Extra animated figures must leave gameplay and the pool of
+      // simulated falls unchanged when the player switches quality.
+      const visualOnly = i >= BODIES;
       const dead = g.down === Infinity;
-      if (!current) {
+      if (visualOnly && dead) {
+        if (current) this.release(current);
+        continue;
+      }
+      const b = current ?? this.bodies.find(b => !b.who)!;
+      const reset = !current || b.visualOnly !== visualOnly;
+      b.visualOnly = visualOnly;
+      if (reset) {
         b.who = g;
         b.motion.reset(g);
       }
@@ -171,13 +204,13 @@ export class GunnerBodies {
       b.launcher.visible = !dead && g.kind === 'rocket';
       if (!dead) {
         b.motion.draw(g, dt);
-        if (g.jet && effects && dt > 0) exhaust(b.pack, g.jet, effects, dt);
+        if (!visualOnly && g.jet && effects && dt > 0) exhaust(b.pack, g.jet, effects, dt);
         continue;
       }
       let fall = this.falls.get(g);
       if (!fall) {
         // Usually the pinned robot is already on screen. A newly assigned rig needs a pose first.
-        if (!current) b.motion.draw({ ...g, down: 0 }, 0);
+        if (reset) b.motion.draw({ ...g, down: 0 }, 0);
         const prop = g.kind === 'rocket' ? b.launcher : b.rifle;
         fall = new GunnerFall(npcs.world, b.root, b.skeleton, g.yaw, prop, g.launch, g.blow, b.motion.releasedHands());
         this.falls.set(g, fall);

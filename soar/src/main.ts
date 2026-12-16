@@ -3,6 +3,8 @@
  * chase camera and the HUD.
  */
 
+import { QUALITY_LABELS, QUALITY_PRESETS, validQuality } from './quality';
+import { buildingLabels, qualityPanel } from './qualityPanel';
 import * as THREE from 'three';
 import { uploadPrefix } from './uploads';
 import { FramePace } from './framePace';
@@ -51,6 +53,7 @@ import { cloudGeneratorPanel } from './cloudGeneratorPanel';
 import { CLOUD_LIGHT_KNOBS, cloudLightPanel } from './cloudLightPanel';
 import { BUILDING_LIGHT_KNOBS, buildingLightPanel, LIGHT_KNOBS, lightPanel } from './lightPanel';
 import { WALL_KNOBS, wallPanel } from './wallPanel';
+import { buildingLevels, validLodDistance, validReduction, type BuildingLevels } from './buildingLod';
 import { City, NEAR_SHADOW_FILTER, SATURATION as BUILDING_SATURATION } from './city';
 import { CitySolid } from './solid';
 import { PhysicsDebug } from './physicsDebug';
@@ -376,7 +379,7 @@ const fey = new Character();
 const bow = new Bow(gunners, gunnerBodies), bowView = new BowView();
 scene.add(fey.root, fey.wings, bowView.held, bowView.flying);
 function prepareActors() {
-  picture.prepareActors(whale, walrus, bowView.held, bowView.trail, gunnersView.group, gunnerBodies.group, effects.group);
+  picture.prepareActors(whale, walrus, bowView.held, bowView.trail, gunnersView.group, gunnerBodies.group, effects.group, streaks);
 }
 // Session-only diagnostic. Nothing is added to the scene until enabled.
 let showLanding = false;
@@ -423,25 +426,44 @@ picture.playerShadow([fey.root, fey.wings, bowView.held]);
 // past the picture. (Ribbons, not lines: a line is a pixel wide, however
 // fast she's going.)
 const STREAKS = 1400;
-const streakGeo = new THREE.BufferGeometry();
-streakGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(STREAKS * 4 * 3), 3).setUsage(THREE.DynamicDrawUsage));
-streakGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(STREAKS * 4 * 3), 3).setUsage(THREE.DynamicDrawUsage));
-{
-  const index = new Uint32Array(STREAKS * 6);
-  for (let i = 0; i < STREAKS; i++) index.set([i * 4, i * 4 + 1, i * 4 + 2, i * 4 + 2, i * 4 + 1, i * 4 + 3], i * 6);
-  streakGeo.setIndex(new THREE.BufferAttribute(index, 1));
-}
-// (Drawn after the clouds, takram.ts's SeeThroughPass, or the clouds would be laid over them: so hidden behind the
-// world by the world's depth, read here.)
+// All streaks share one tapered ribbon. Only the head positions change
+// as the camera moves. The airflow and brightness apply to the whole draw.
+const streakGeo = new THREE.InstancedBufferGeometry();
+streakGeo.setAttribute('position', new THREE.Float32BufferAttribute([
+  1, 1, 0, -1, 1, 0, 1, 0, 0, -1, 0, 0,
+], 3));
+streakGeo.setIndex([0, 1, 2, 2, 1, 3]);
+streakGeo.instanceCount = 0;
+const streakHeads = new THREE.InstancedBufferAttribute(new Float32Array(STREAKS * 3), 3).setUsage(THREE.DynamicDrawUsage);
+streakGeo.setAttribute('aHead', streakHeads);
 const streakMat = new THREE.ShaderMaterial({
-  vertexColors: true, transparent: true, depthWrite: false, depthTest: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
-  uniforms: { tSceneDepth: { value: null }, uRes: { value: new THREE.Vector2(1, 1) }, uProjInv: { value: new THREE.Matrix4() } },
+  transparent: true, depthWrite: false, depthTest: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+  uniforms: {
+    tSceneDepth: { value: null }, uRes: { value: new THREE.Vector2(1, 1) }, uProjInv: { value: new THREE.Matrix4() },
+    uAir: { value: new THREE.Vector3() }, uEye: { value: new THREE.Vector3() }, uAround: { value: 1 },
+    uLongest: { value: 0 }, uWidest: { value: 0 }, uBright: { value: 0 }, uSmooth: { value: false },
+  },
   vertexShader: /* glsl */ `
-    varying vec3 vCol;
-    varying float vDepth;
+    attribute vec3 aHead;
+    attribute vec2 aShape;
+    uniform vec3 uAir, uEye;
+    uniform float uAround, uLongest, uWidest, uBright;
+    uniform bool uSmooth;
+    uniform vec2 uRes;
+    varying float vBright, vDepth;
+    varying vec2 vBand;
     void main() {
-      vCol = color;
-      vec4 mv = modelViewMatrix * vec4(position, 1.0);
+      vec3 ray = aHead - uEye;
+      vec3 side = cross(uAir, ray);
+      side /= max(length(side), 1e-6);
+      vec3 centre = aHead - uAir * (uLongest * aShape.x * (1.0 - position.y));
+      float width = uWidest * aShape.y * mix(0.3, 1.0, position.y);
+      // Cover an extra half pixel on each side in the single-sample pass.
+      float depth = -(modelViewMatrix * vec4(centre, 1.0)).z;
+      float pad = uSmooth ? max(depth, 0.0) / (projectionMatrix[1][1] * uRes.y) : 0.0;
+      vBand = vec2(position.x * (width + pad), width);
+      vBright = position.y * uBright * (1.0 - 0.6 * length(ray) / uAround) * (0.6 + 0.4 * aShape.x);
+      vec4 mv = modelViewMatrix * vec4(centre + side * vBand.x, 1.0);
       vDepth = -mv.z;
       gl_Position = projectionMatrix * mv;
     }`,
@@ -449,68 +471,66 @@ const streakMat = new THREE.ShaderMaterial({
     #include <logdepthbuf_pars_fragment>
     ${SCENE_DEPTH_GLSL}
     uniform vec2 uRes;
-    varying vec3 vCol;
-    varying float vDepth;
+    uniform bool uSmooth;
+    varying float vBright, vDepth;
+    varying vec2 vBand;
     void main() {
+      float coverage = 1.0;
+      if (uSmooth) {
+        // Fraction of the pixel spanned by the ribbon, including when
+        // both edges fit inside a single pixel near the tail.
+        float pixel = max(length(vec2(dFdx(vBand.x), dFdy(vBand.x))), 1e-6);
+        coverage = clamp(0.5 + (vBand.y - abs(vBand.x)) / pixel, 0.0, min(1.0, 2.0 * vBand.y / pixel));
+      }
       vec2 suv = gl_FragCoord.xy / uRes;
       if (vDepth > sceneViewDepth(suv)) discard;
-      gl_FragColor = vec4(vCol, 1.0);
+      gl_FragColor = vec4(vec3(vBright * coverage), 1.0);
     }`,
 });
 const streaks = new THREE.Mesh(streakGeo, streakMat);
+streaks.name = 'Wind streaks';
 streaks.frustumCulled = false;
 scene.add(streaks);
 Object.assign(streakMat.uniforms, { tSceneDepth: picture.wisps.uniforms.tSceneDepth, uRes: picture.wisps.uniforms.uRes, uProjInv: picture.wisps.uniforms.uProjInv });
 streaks.layers.set(SEE_THROUGH_LAYER);
-const streakAt: THREE.Vector3[] = [];
-
-/** Each streak's own length and width (shares of the longest and widest), so they're not all alike. */
-const streakLen = Array.from({ length: STREAKS }, () => 0.3 + Math.random() * 0.7);
-const streakWide = Array.from({ length: STREAKS }, () => 0.5 + Math.random() * 0.5);
-const STREAK_TMP = { side: new THREE.Vector3(), mid: new THREE.Vector3(), tail: new THREE.Vector3(), dir: new THREE.Vector3() };
+const streakShape = new THREE.InstancedBufferAttribute(new Float32Array(STREAKS * 2), 2);
+for (let i = 0; i < STREAKS; i++) streakShape.setX(i, 0.3 + Math.random() * 0.7);
+for (let i = 0; i < STREAKS; i++) streakShape.setY(i, 0.5 + Math.random() * 0.5);
+streakGeo.setAttribute('aShape', streakShape);
+const streakPoint = new THREE.Vector3(), streakRay = new THREE.Vector3();
+let placedStreaks = 0;
 function updateStreaks() {
-  const { side, mid, tail, dir } = STREAK_TMP;
+  const u = streakMat.uniforms;
+  const dir: THREE.Vector3 = u.uAir.value;
   const speed = dir.fromArray(flyer.vel).length();
   const clamp = (x: number) => Math.max(0, Math.min(1, x));
   const airborne = flyer.mode === 'flying' || flyer.mode === 'air';
   // (show: whether they're there at all, from 20 m/s; fast: how far into the full effect, from 40 to 120 m/s.)
   const show = airborne && !bow.aiming ? clamp((speed - 20) / 20) : 0, fast = clamp((speed - 40) / 80);
   streaks.visible = show > 0.01;
-  if (!streaks.visible) { streakAt.length = 0; return; }
+  if (!streaks.visible) { placedStreaks = 0; return; }
   const count = Math.round(STREAKS * (0.2 + 0.5 * fast));
-  streakGeo.setDrawRange(0, count * 6);
+  streakGeo.instanceCount = count;
   // (Closer round the camera the faster she goes, so they sweep across the picture rather than hang in the distance.)
   const around = 36 - 20 * fast, c = camera.position;
   dir.divideScalar(speed);
-  const longest = Math.min(45, speed * (0.08 + 0.22 * fast));
-  const widest = 0.014 + 0.034 * fast;
-  const bright = show * (0.22 + 0.24 * fast);
-  const pos = streakGeo.getAttribute('position') as THREE.BufferAttribute, col = streakGeo.getAttribute('color') as THREE.BufferAttribute;
+  u.uEye.value.copy(c);
+  u.uAround.value = around;
+  u.uLongest.value = Math.min(45, speed * (0.08 + 0.22 * fast));
+  u.uWidest.value = 0.014 + 0.034 * fast;
+  u.uBright.value = show * (0.22 + 0.24 * fast);
+  u.uSmooth.value = !options.quality.effectAA;
+  let changed = false;
   for (let i = 0; i < count; i++) {
-    let p = streakAt[i];
-    // (Spread through a box round the camera, put back ahead of it once it's passed or strayed.)
-    if (!p || p.distanceToSquared(c) > around * around || mid.subVectors(p, c).dot(dir) < -around * 0.3) {
-      p ??= streakAt[i] = new THREE.Vector3();
-      p.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(around * 1.6).add(c).addScaledVector(dir, around * (0.2 + Math.random() * 0.6));
-    }
-    const len = longest * streakLen[i];
-    tail.copy(p).addScaledVector(dir, -len);
-    // (Its width across the line from the camera to it, so it faces the camera.)
-    mid.copy(p).add(tail).multiplyScalar(0.5).sub(c);
-    side.crossVectors(dir, mid);
-    const sl = side.length();
-    if (sl < 1e-6) side.set(0, 0, 0); else side.multiplyScalar((widest * streakWide[i]) / sl);
-    // (Fainter the further from the camera; the head bright, the tail dark: added on, dark is nothing.)
-    const k = bright * (1 - 0.6 * p.distanceTo(c) / around) * (0.6 + 0.4 * streakLen[i]);
-    pos.setXYZ(i * 4, p.x + side.x, p.y + side.y, p.z + side.z);
-    pos.setXYZ(i * 4 + 1, p.x - side.x, p.y - side.y, p.z - side.z);
-    pos.setXYZ(i * 4 + 2, tail.x + side.x * 0.3, tail.y + side.y * 0.3, tail.z + side.z * 0.3);
-    pos.setXYZ(i * 4 + 3, tail.x - side.x * 0.3, tail.y - side.y * 0.3, tail.z - side.z * 0.3);
-    col.setXYZ(i * 4, k, k, k); col.setXYZ(i * 4 + 1, k, k, k);
-    col.setXYZ(i * 4 + 2, 0, 0, 0); col.setXYZ(i * 4 + 3, 0, 0, 0);
+    const p = streakPoint.fromBufferAttribute(streakHeads, i);
+    // Put a streak back ahead of the camera once it has passed or strayed.
+    if (i < placedStreaks && p.distanceToSquared(c) <= around * around && streakRay.subVectors(p, c).dot(dir) >= -around * 0.3) continue;
+    p.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(around * 1.6).add(c).addScaledVector(dir, around * (0.2 + Math.random() * 0.6));
+    streakHeads.setXYZ(i, p.x, p.y, p.z);
+    changed = true;
   }
-  uploadPrefix(pos, count * 12);
-  uploadPrefix(col, count * 12);
+  placedStreaks = Math.max(placedStreaks, count);
+  if (changed) uploadPrefix(streakHeads, count * 3);
 }
 
 /**
@@ -784,7 +804,7 @@ function steerAxes(): [Vec3, Vec3] {
 
 // The options, in the panel at the right (panel.ts). Kept between visits where the browser lets it.
 /** Settings carried over from saves made before the current renderer. */
-const KEPT_ACROSS = new Set(['sick', 'steerWithCamera', 'help', 'anim', 'hud', 'fps', 'detail', 'draw', 'fov', 'sharp', 'adaptiveSharpness', 'shadows', 'shadowReach', 'sound', 'volume', 'shake', 'arrows', 'wispDraw']);
+const KEPT_ACROSS = new Set(['sick', 'steerWithCamera', 'help', 'anim', 'hud', 'fps', 'detail', 'draw', 'fov', 'sharp', 'quality', 'adaptiveSharpness', 'shadows', 'shadowReach', 'sound', 'volume', 'shake', 'arrows', 'wispDraw']);
 const DEFAULT_LOOK = 'Apricot sky';
 const options = (() => {
   const o = {
@@ -801,6 +821,12 @@ const options = (() => {
     const stored = localStorage.getItem('soar.options');
     if (stored === null) return Object.assign(o, presetViews(DEFAULT_LOOK));
     const saved = JSON.parse(stored) as Record<string, unknown>;
+    if (!validReduction(saved.buildingReduction)) delete saved.buildingReduction;
+    for (const key of ['simplifyAt', 'lowPolyAt'] as const) if (!validLodDistance(saved[key], key)) delete saved[key];
+    if (!validQuality(saved.quality)) {
+      saved.quality = saved.performanceMode === false ? QUALITY_PRESETS.High : QUALITY_PRESETS.Low;
+    }
+    delete saved.performanceMode;
     if (!validAmbientSound(saved.ambientSound)) delete saved.ambientSound;
     for (const key of ['diveStrength', 'flareStrength']) if (!validPitchStrength(saved[key])) delete saved[key];
     // (Kept from before the renderer was takram's: only the settings that aren't the look carry over.)
@@ -848,16 +874,16 @@ const SKY_KNOBS: Record<Exclude<keyof Look, 'hazeProfile' | CloudColourKey>, str
   ...CLOUD_LIGHT_KNOBS,
   ...WALL_KNOBS,
   ...CLOUD_HAZE_KNOBS,
-  draw: 'Draw distance', paintedWalls: 'Painted buildings', brushwork: 'Brushwork', paintFilter: 'Paint filter',
+  ...QUALITY_LABELS,
+  paintedWalls: 'Painted buildings', brushwork: 'Brushwork', paintFilter: 'Paint filter',
   washWidth: 'Wash width', washStrength: 'Wash strength', gardens: 'Roof gardens', plantShadows: 'Plant shadows',
-  paintFrom: 'Paint from', detail: 'Building detail', buildingLight: 'Building brightness',
+  paintFrom: 'Paint from', buildingLight: 'Building brightness',
   buildingTint: 'Building tint', buildingSat: 'Building saturation', exposureComp: 'Exposure compensation',
   autoExposure: 'Auto exposure', manualExposure: 'Fixed exposure', bloomOn: 'Bloom on',
   bloom: 'Bloom', punch: 'Film look', skyFill: 'Sky light',
   sunlightColour: 'Sunlight colour', sunlightMix: 'Sunlight mix',
   ambientBounceColour: 'Ambient bounce colour', ambientBounceMix: 'Ambient bounce mix',
   shadowEven: 'Even shadows', ao: 'Ambient occlusion', aoRadius: 'Occlusion radius',
-  sharp: 'Sharpness',
   edges: 'Building edges', edgeDebug: 'Red debug lines', edgeWidth: 'Line width', edgeOpacity: 'Line opacity',
   edgeWobble: 'Wobble', edgeSketch: 'Sketchiness', edgeReach: 'Edge distance',
   gradeContrast: 'Contrast', gradeSat: 'Colour', gradeBright: 'Brightness',
@@ -879,7 +905,7 @@ const SKY_KNOBS: Record<Exclude<keyof Look, 'hazeProfile' | CloudColourKey>, str
   cloudBleedJitter: 'Bleed width jitter', cloudWashVariation: 'Wash variation',
   cloudEdgeTextureSize: 'Edge texture size', cloudEdgeBlur: 'Edge blur',
   cloudEdgeSizeJitter: 'Edge size jitter', cloudEdgeBlurJitter: 'Edge blur jitter',
-  cloudSharp: 'Screen resolution', cloudStrokes: 'Brush strokes', cloudStrokeSoft: 'Stroke softness',
+  cloudStrokes: 'Brush strokes', cloudStrokeSoft: 'Stroke softness',
   cloudBands: 'Shadow bands', cloudEdgeSoft: 'Edge softness',
   cloudBlend: 'Blend overlaps', cloudBillows: 'Billows', cloudLitNoise: 'Transition noise', cloudDryLight: 'Dry highlights',
   cloudSpecularOn: 'Cloud specular', cloudSpecular: 'Specular strength',
@@ -890,8 +916,8 @@ const SKY_KNOBS: Record<Exclude<keyof Look, 'hazeProfile' | CloudColourKey>, str
   cloudBounce: 'Bounce light', cloudBounceAmount: 'Bounce strength', cloudBounceTexture: 'Bounce texture',
   cloudDensity: 'Density',
   sunHeight: 'Sun height', sunTurn: 'Sun direction', shadows: 'Shadows',
-  shadowStrength: 'Shadow strength', lightSoftness: 'Light softness', shadowReach: 'Shadow reach',
-  wispDraw: 'Wisp distance', distantWisps: 'Distant wisp opacity', arrows: 'Flow tubes',
+  shadowStrength: 'Shadow strength', lightSoftness: 'Light softness',
+  distantWisps: 'Distant wisp opacity', arrows: 'Flow tubes',
 };
 const SKY_KEYS = Object.keys(SKY_KNOBS) as (keyof typeof SKY_KNOBS)[];
 /** The look that's set, if it's one of those as it stands ('': none of them). */
@@ -910,6 +936,8 @@ let cloudSpecularSlider: HTMLInputElement;
 let syncLightPanel: () => void;
 let syncCloudGradient: () => void;
 let syncWallPanel: () => void;
+let syncQualityPanel: ReturnType<typeof qualityPanel>;
+let buildingDetail: BuildingLevels;
 const inspectWalls = { mask: false, gray: false };
 /** The options as they stand, put to work (and kept). */
 function applyOptions() {
@@ -958,7 +986,16 @@ function applyOptions() {
   BUILDING_SATURATION.value = options.buildingSat;
   BRUSHWORK.value = THREE.MathUtils.clamp(options.brushwork, 0, 1);
   city.setTone(options.buildingLight, options.buildingTint);
-  city.setEdges(options.edges && options.edgeOpacity > 0, options.edgeReach);
+  const q = options.quality;
+  city.setQuality(q);
+  buildingDetail = buildingLevels(options.detail, !q.longBuildings, options);
+  syncQualityPanel(buildingDetail);
+  picture.setQuality(q);
+  fish.setQuality(q);
+  walrus.fullDetail = q.walrusDetail;
+  if (gunnerBodies.setDetail(q.npcDetail)) prepareActors();
+  fey.wings.setPerformanceMode(!q.shawlDetail);
+  city.setEdges(options.edges && options.edgeOpacity > 0, options.edgeReach * (q.fullEdges ? 1 : 0.25));
   city.setPainted(options.paintedWalls);
   city.paint.gardens.value = options.gardens;
   city.paint.plantShadows.value = options.plantShadows;
@@ -972,8 +1009,7 @@ function applyOptions() {
   city.setEdgeStyle(options.edgeDebug, options.edgeWidth, options.edgeSketch, options.edgeWobble, options.edgeOpacity);
   // (In the tone curve's pass, on the finished picture: not CSS filters on the canvas, which cost a pass of their own.)
   picture.tone.setGrade(options.gradeBright, options.gradeContrast, options.gradeSat, options.gradeTint, options.gradeTintAmount);
-  panel.show('Look', skyNow());
-  // The clouds (takram's: their quality preset first, as it sets much of the rest).
+  panel.show('Style preset', skyNow());
   // The clouds (cloudvol.ts) and the haze: at 100%, about half of what's 45 km off gone into it.
   picture.clouds.setLook({ density: options.cloudDensity });
   picture.clouds.setHaze(HAZE_BETA * options.haze, options.draw);
@@ -1011,7 +1047,8 @@ function applyOptions() {
   );
   // Keep the saved preference from the old arrow display.
   view.setFlowTubes(options.arrows);
-  view.setWispRange(options.wispDraw);
+  view.setWispRange(options.wispDraw, !q.longWisps);
+  view.fullWisps = q.wispDetail;
   view.setDistantWisps(options.distantWisps);
   // The light on the world, from the air (and her shadow's and SSAO's shares).
   lightWorld();
@@ -1041,12 +1078,13 @@ let mouseLook: HTMLInputElement;
     applyOptions();
   }
 
-  // (First of all, as sploot's panel has its presets: a whole look to pick.)
-  const preset = panel.tabs();
-  panel.choice(preset, { label: 'Look', tip: 'Set the full picture, including weather, sky colours, pencil lines, cloud brushwork, lighting and updrafts. Camera, readouts and sound stay as you set them.', value: skyNow(), choices: Object.keys(SKIES), set: (name) => {
-    applyLook(options, name);
-    refreshLook();
-  } });
+  const stylePreset = panel.tabs();
+  panel.choice(stylePreset, {
+    label: 'Style preset', tip: 'Set the weather, colours, lighting and brushwork. Quality stays as you set it.',
+    value: skyNow(), choices: Object.keys(SKIES),
+    set: name => { applyLook(options, name); refreshLook(); },
+  });
+  syncQualityPanel = qualityPanel(panel, options, applyOptions, refreshLook);
 
   // Keep the in-game controls within reach above the long rendering sections.
   const overlay = (section: HTMLElement, key: 'help' | 'hud' | 'fps' | 'anim' | 'where', label: string, tip: string) =>
@@ -1055,7 +1093,6 @@ let mouseLook: HTMLInputElement;
   const display = panel.section('Display', false);
   overlay(display, 'help', 'Instructions', 'Show controls for the current movement mode.');
   overlay(display, 'hud', 'Flight readout', 'Show altitude, speed, glide, health and stamina.');
-  panel.number(display, { label: SKY_KNOBS.wispDraw, tip: 'How far away wisps and flow tubes are drawn (m). They fade over the last third of this distance.', value: options.wispDraw, min: 300, max: 8000, step: 50, reset: 2500, format: (v) => `${Math.round(v)} m`, set: (v) => { options.wispDraw = v; applyOptions(); } });
   panel.percentSlider(display, {
     label: SKY_KNOBS.distantWisps, value: options.distantWisps,
     tip: `Wisps stay at full strength out to ${WISP_FADE.start} m, then fade to this opacity by ${WISP_FADE.end} m. Flow tubes are independent.`,
@@ -1128,7 +1165,6 @@ let mouseLook: HTMLInputElement;
 
   cloudGeneratorPanel(panel, world, mapClouds);
   const picture = panel.section('Picture');
-  panel.number(picture, { label: SKY_KNOBS.draw, tip: 'How far you can see (m): past it everything is lost in the haze, and isn\'t drawn. Lower is quicker.', value: options.draw, min: 1500, max: 16000, step: 250, reset: 7000, format: (v) => `${Math.round(v)} m`, set: (v) => { options.draw = v; showHaze(); applyOptions(); } });
   panel.toggle(picture, { label: SKY_KNOBS.paintedWalls, tip: 'Paint each building with broad washes of colour and bring out the worn plaster up close.', value: options.paintedWalls, set: (v) => { options.paintedWalls = v; applyOptions(); } });
   panel.toggle(picture, { label: SKY_KNOBS.gardens, tip: 'Let moss spill over the ruined walls and grow patches of wildflowers on exposed roofs.', value: options.gardens, set: (v) => { options.gardens = v; applyOptions(); } });
   panel.toggle(picture, { label: SKY_KNOBS.plantShadows, tip: 'Blend a soft shadow from the moss up each stem and along the bases of the leaves.', value: options.plantShadows, set: (v) => { options.plantShadows = v; applyOptions(); } });
@@ -1148,9 +1184,8 @@ let mouseLook: HTMLInputElement;
     tip: 'Adjust the dabs in highlights and the brush marks on Fey’s hair, moss, plaster, rooftop equipment, the sky, the whale, the walrus, shadow edges and cloud transitions. Bounce texture controls cloud bounce separately.',
     set: (v) => { options.brushwork = v; applyOptions(); },
   });
-  panel.number(picture, { label: SKY_KNOBS.paintFilter, tip: 'The finished picture repainted in flat touches of colour with their edges kept (a Kuwahara filter): how broad the touches are, in pixels. Fine detail far off, a tower’s hundred windows, goes to brushwork (0: off, and it costs nothing)', value: options.paintFilter, min: 0, max: 8, step: 0.5, reset: CLEAR.paintFilter, format: (v) => `${v.toFixed(1)} px`, set: (v) => { options.paintFilter = v; applyOptions(); } });
+  panel.number(picture, { label: SKY_KNOBS.paintFilter, tip: 'Width of the paint filter in pixels. Choose the filter in Quality. Set to zero to skip the pass.', value: options.paintFilter, min: 0, max: 8, step: 0.5, reset: CLEAR.paintFilter, format: (v) => `${v.toFixed(1)} px`, set: (v) => { options.paintFilter = v; applyOptions(); } });
   panel.number(picture, { label: SKY_KNOBS.paintFrom, tip: 'How far off the paint filter is at its full breadth: nearer, it falls away to nothing (at a fifth of this), so she and what’s right by her are drawn as they are', value: options.paintFrom, min: 5, max: 400, step: 5, reset: 45, format: (v) => `${Math.round(v)} m`, set: (v) => { options.paintFrom = v; applyOptions(); } });
-  panel.number(picture, { label: SKY_KNOBS.detail, tip: 'How far off buildings are drawn in full (900 m at 100%) and at a third (2,600 m); past that they\'re drawn roughly. Lower is quicker.', value: options.detail, min: 0.25, max: 4, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.detail = v; applyOptions(); } });
   panel.number(picture, { label: SKY_KNOBS.buildingLight, tip: 'How bright the buildings\' concrete is drawn (100%: as the textures are, which is dark)', value: options.buildingLight, min: 0.1, max: 3, step: 0.05, reset: CLEAR.buildingLight, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.buildingLight = v; applyOptions(); } });
   panel.colour(picture, { label: SKY_KNOBS.buildingTint, tip: 'A colour over the buildings\' concrete (white: none)', value: options.buildingTint, set: (v) => { options.buildingTint = v; applyOptions(); } });
   panel.number(picture, { label: SKY_KNOBS.buildingSat, tip: 'Colour intensity of the plaster and exposed metal. At 0% they appear in greyscale.', value: options.buildingSat, min: 0, max: 1.5, step: 0.05, reset: 0.55, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.buildingSat = v; applyOptions(); } });
@@ -1164,8 +1199,6 @@ let mouseLook: HTMLInputElement;
   panel.number(picture, { label: SKY_KNOBS.shadowEven, tip: 'How evenly the sky lights different surfaces. At 100% a wall and a roof receive the same fill. At 0% each receives light according to the direction it faces.', value: options.shadowEven, min: 0, max: 1, step: 0.05, reset: CLEAR.shadowEven, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.shadowEven = v; applyOptions(); } });
   panel.number(picture, { label: SKY_KNOBS.ao, tip: 'How dark the corners, the floors under the slabs and the gaps between buildings go, in the sky\'s light (100%); above it, in the sun\'s too. 0: off', value: options.ao, min: 0, max: 2, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.ao = v; applyOptions(); } });
   panel.number(picture, { label: SKY_KNOBS.aoRadius, tip: 'How far the occlusion reaches from what casts it (m)', value: options.aoRadius, min: 0.5, max: 20, step: 0.5, reset: 2, format: (v) => `${v.toFixed(1)} m`, set: (v) => { options.aoRadius = v; applyOptions(); } });
-  panel.number(picture, { label: SKY_KNOBS.sharp, tip: 'Device pixels drawn per page pixel. With adaptive sharpness enabled, this sets the upper limit.', value: options.sharp, min: 0.5, max: FULL_RATIO, step: 0.25, reset: FULL_RATIO, format: (v) => `${v.toFixed(2)}×`, set: (v) => { options.sharp = v; applyOptions(); } });
-  panel.toggle(picture, { label: 'Adaptive sharpness', tip: 'Temporarily lower resolution when frames stay slow. Turn off to keep your selected sharpness.', value: options.adaptiveSharpness, set: (v) => { options.adaptiveSharpness = v; applyOptions(); } });
   syncWallPanel = wallPanel(panel, options, inspectWalls, applyOptions);
   const edgePanel = panel.section('Edges');
   panel.toggle(edgePanel, { label: SKY_KNOBS.edges, tip: 'Trace nearby buildings in coloured pencil. The strokes follow the light and shadow on each corner.', value: options.edges, set: (v) => { options.edges = v; applyOptions(); } });
@@ -1178,7 +1211,7 @@ let mouseLook: HTMLInputElement;
   });
   panel.number(edgePanel, { label: SKY_KNOBS.edgeWobble, tip: 'How far the pencil strays from the corner in metres. At zero the centre stays on the edge while the grain and pressure vary.', value: options.edgeWobble, min: 0, max: 2, step: 0.01, reset: CLEAR.edgeWobble, format: (v) => `${v.toFixed(2)} m`, set: (v) => { options.edgeWobble = v; applyOptions(); } });
   panel.number(edgePanel, { label: SKY_KNOBS.edgeSketch, tip: 'Adds extra pencil passes and breaks between the corners. At 0% the pencil draws one continuous stroke.', value: options.edgeSketch, min: 0, max: 3, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.edgeSketch = v; applyOptions(); } });
-  panel.number(edgePanel, { label: SKY_KNOBS.edgeReach, tip: 'How far from the camera (m) the buildings\' edges are drawn: they fade out over the last third of it. Never past where buildings are drawn in full.', value: options.edgeReach, min: 50, max: 900, step: 10, reset: 300, format: (v) => `${Math.round(v)} m`, set: (v) => { options.edgeReach = v; applyOptions(); } });
+  panel.number(edgePanel, { label: SKY_KNOBS.edgeReach, tip: 'Pencil lines fade over the last third of this distance. Quality can shorten this distance to a quarter. Lines stop at the limit of full building detail.', value: options.edgeReach, min: 50, max: 900, step: 10, reset: 300, format: (v) => `${Math.round(v)} m`, set: (v) => { options.edgeReach = v; applyOptions(); } });
   const grade = panel.section('Grade');
   panel.number(grade, { label: SKY_KNOBS.gradeContrast, tip: 'The finished picture\'s contrast', value: options.gradeContrast, min: 0.5, max: 2, step: 0.01, reset: CLEAR.gradeContrast, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.gradeContrast = v; applyOptions(); } });
   panel.number(grade, { label: SKY_KNOBS.gradeSat, tip: 'The finished picture\'s saturation: how rich all its colours are', value: options.gradeSat, min: 0, max: 2.5, step: 0.01, reset: CLEAR.gradeSat, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.gradeSat = v; applyOptions(); } });
@@ -1218,7 +1251,7 @@ let mouseLook: HTMLInputElement;
   });
   const base = el('details', { className: 'sky-base' }, el('summary', {}, 'Shared colours for linked stops'));
   heavens.append(base);
-  panel.tip(base, 'These colours shape linked stops in both directions. Use the Toward sun and Away from sun tabs to edit one side.');
+  panel.tip(base, 'These colours shape linked stops in both directions. Use the Towards and Away tabs to edit one side.');
   const skyPicker = (into: HTMLElement, key: keyof SkyPalette, tip: string) => panel.colour(into, {
     label: SKY_KNOBS[key], value: options[key], tip, set: (v) => { options[key] = v; applyOptions(); },
   });
@@ -1310,7 +1343,7 @@ let mouseLook: HTMLInputElement;
   });
   panel.toggle(clouds, {
     label: SKY_KNOBS.cloudWatercolour, value: options.cloudWatercolour,
-    tip: 'Add pools of pigment along cloud edges and folds. Switch off to compare while keeping your wash settings.',
+    tip: 'Add pools of pigment along cloud edges and folds. Set Cloud brushwork to Full in Quality for local strokes.',
     set: (v) => { options.cloudWatercolour = v; applyOptions(); },
   });
   for (const [key, tip] of [
@@ -1347,7 +1380,6 @@ let mouseLook: HTMLInputElement;
     set: (v) => { options.cloudDryLight = v; applyOptions(); },
   });
   // (takram's volumetric clouds, shaped by soar's own: the caps over the updrafts, the heaps, the sea below.)
-  panel.toggle(clouds, { label: SKY_KNOBS.cloudSharp, tip: 'The clouds drawn at the screen\'s own resolution, not the page\'s: on a sharp (Retina) screen twice as fine each way, so their edges against the sky aren\'t blocky. Slower: up to four times the clouds\' work', value: options.cloudSharp, set: (v) => { options.cloudSharp = v; applyOptions(); } });
   panel.number(clouds, { label: SKY_KNOBS.cloudStrokes, tip: 'Width of the bristle marks at 100% texture size. Zero turns them off.', value: options.cloudStrokes, min: 0, max: 24, step: 0.5, reset: CLEAR.cloudStrokes, format: (v) => (v < 0.5 ? 'off' : `${v.toFixed(1)} px`), parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v : (/off/i.test(t) ? 0 : undefined); }, set: (v) => { options.cloudStrokes = v; applyOptions(); } });
   panel.number(clouds, { label: SKY_KNOBS.cloudStrokeSoft, tip: 'How far the strokes\' edges melt into what\'s under them, as wet paint does. 0: each stroke cut out crisply', value: options.cloudStrokeSoft, min: 0, max: 2, step: 0.05, reset: 0.6, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudStrokeSoft = v; applyOptions(); } });
   panel.number(clouds, { label: SKY_KNOBS.cloudBands, tip: 'The clouds\' shadow in this many flat tones, stepped from its deepest to its lightest as a cel painter would, the steps broken up by the strokes. 0: smooth', value: options.cloudBands, min: 0, max: 6, step: 1, reset: 0, format: (v) => (v < 0.5 ? 'smooth' : `${Math.round(v)}`), parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v : (/smooth/i.test(t) ? 0 : undefined); }, set: (v) => { options.cloudBands = v; applyOptions(); } });
@@ -1355,7 +1387,7 @@ let mouseLook: HTMLInputElement;
   panel.number(clouds, { label: SKY_KNOBS.cloudBlend, tip: 'Where puffs overlap or cut into each other: lit as one smooth surface (the puffs’ blended field) rather than each its own ball, so the seams between them melt away. 0: every ball shaded on its own', value: options.cloudBlend, min: 0, max: 1, step: 0.05, reset: 0.85, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudBlend = v; applyOptions(); } });
   panel.number(clouds, { label: SKY_KNOBS.cloudBillows, tip: 'Curl the boundary between light and shade on nearby clouds. Broad patches of colour stay smooth.', value: options.cloudBillows, min: 0, max: 2, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudBillows = v; applyOptions(); } });
   panel.number(clouds, { label: SKY_KNOBS.cloudLitNoise, tip: 'Break up the transitions from half-tone to light. Solid patches stay smooth.', value: options.cloudLitNoise, min: 0, max: 1, step: 0.05, reset: CLEAR.cloudLitNoise, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudLitNoise = v; applyOptions(); } });
-  panel.toggle(clouds, { label: SKY_KNOBS.cloudLine, tip: 'A pencil line drawn along each cloud\'s silhouette, where a heap meets the sky or what\'s behind it, and along a nearer heap\'s edge over a farther: in the nearest cloud\'s own colour (darker, by Silhouette line darkness), its width wandering as a hand\'s does, broken by the paper\'s grain', value: options.cloudLine, set: (v) => { options.cloudLine = v; applyOptions(); } });
+  panel.toggle(clouds, { label: SKY_KNOBS.cloudLine, tip: 'Select Use style for Cloud outlines in Quality. A pencil line drawn along each cloud\'s silhouette, where a heap meets the sky or what\'s behind it, and along a nearer heap\'s edge over a farther: in the nearest cloud\'s own colour (darker, by Silhouette line darkness), its width wandering as a hand\'s does, broken by the paper\'s grain', value: options.cloudLine, set: (v) => { options.cloudLine = v; applyOptions(); } });
   panel.number(clouds, { label: SKY_KNOBS.cloudOutlineWidth, tip: 'How thick the pencil line along the clouds\' silhouette is (page pixels)', value: options.cloudOutlineWidth, min: 0.5, max: 8, step: 0.1, reset: 2, format: (v) => `${v.toFixed(1)} px`, set: (v) => { options.cloudOutlineWidth = v; applyOptions(); } });
   panel.number(clouds, { label: SKY_KNOBS.cloudOutlineByDist, tip: 'How much thinner the outline is on a cloud further off, and thicker on a near one (0: the same width everywhere; at 1,500 m it\'s the width set)', value: options.cloudOutlineByDist, min: 0, max: 1, step: 0.05, reset: 0.7, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudOutlineByDist = v; applyOptions(); } });
   panel.number(clouds, { label: SKY_KNOBS.cloudLineDark, tip: 'How much darker than the cloud its silhouette line is (0: the cloud\'s own colour)', value: options.cloudLineDark, min: 0, max: 1, step: 0.05, reset: 0, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudLineDark = v; applyOptions(); } });
@@ -1410,7 +1442,6 @@ let mouseLook: HTMLInputElement;
     value: options.shadowStrength, reset: CLEAR.shadowStrength, set: (v) => { options.shadowStrength = v; applyOptions(); } });
   panel.number(light, { ...percent, label: SKY_KNOBS.lightSoftness, tip: 'Higher values spread more skylight onto shaded faces and soften the transition from sun to shade across clouds.',
     value: options.lightSoftness, reset: CLEAR.lightSoftness, set: (v) => { options.lightSoftness = v; applyOptions(); } });
-  panel.number(light, { label: SKY_KNOBS.shadowReach, tip: 'How far detailed shadows reach from the camera (m). Beyond that, buildings use the baked city shadows.', value: options.shadowReach, min: 300, max: 4000, step: 100, reset: 1000, format: (v) => `${Math.round(v)} m`, set: (v) => { options.shadowReach = v; applyOptions(); } });
   const audio = panel.section('Sound');
   panel.toggle(audio, { label: 'Sound', tip: 'Press M to mute or unmute all sound.', value: options.sound, set: (v) => { options.sound = v; applyOptions(); } });
   panel.choice(audio, {
@@ -1420,14 +1451,14 @@ let mouseLook: HTMLInputElement;
   });
   panel.number(audio, { label: 'Volume', tip: 'How loud everything is', value: options.volume, min: 0, max: 1, step: 0.05, reset: 0.8, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.volume = v; applyOptions(); } });
 
-  const personalLabels: Record<keyof typeof PERSONAL, string> = {
-    ...pitchLabels,
+  const personalLabels: Record<Exclude<keyof typeof PERSONAL, 'quality'>, string> = {
+    ...pitchLabels, ...buildingLabels,
     help: 'Instructions', hud: 'Flight readout', fps: 'Frame rate', anim: 'Animation state', where: 'Position readout',
     steerWithCamera: 'Steer with camera', fov: 'Field of view', shake: 'Screen shake', sick: 'Motion sickness mode',
     adaptiveSharpness: 'Adaptive sharpness', sound: 'Sound', ambientSound: 'Ambient sound', volume: 'Volume',
   };
   const refreshSettings = () => {
-    for (const key of Object.keys(PERSONAL) as (keyof typeof PERSONAL)[]) panel.show(personalLabels[key], options[key]);
+    for (const key of Object.keys(personalLabels) as (keyof typeof personalLabels)[]) panel.show(personalLabels[key], options[key]);
     if (flightLook.steering !== options.steerWithCamera) {
       flightLook.steering = options.steerWithCamera;
       flightLook.reset();
@@ -1443,7 +1474,6 @@ let mouseLook: HTMLInputElement;
   applyOptions();
   resize();
 }
-picture.prepareShaders([streaks], SEE_THROUGH_LAYER);
 canvas.addEventListener('webglcontextrestored', () => { warmProps = true; prepareActors(); });
 
 canvas.addEventListener('pointerdown', (e) => {
@@ -2258,7 +2288,7 @@ function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: numb
   const rp = flyer.renderPos;
   placeCamera(inputTime * pace);
   whale.update(Math.max(0, clock - STEP));
-  if (roofProps.update(camera.position, Math.min(ROOF_REACH, options.draw), clock)) {
+  if (roofProps.update(camera.position, Math.min(ROOF_REACH, options.draw), clock, !options.quality.longProps, !options.quality.propDetail)) {
     sun.shadow.needsUpdate = sunNear.shadow.needsUpdate = picture.shadowsStale = true;
   }
   // Let Three set up the rooftop buffers even for batches with zero instances.
@@ -2297,7 +2327,7 @@ function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: numb
   city.wind.value = clock;
   city.paint.rain.value.set(options.rain, clock);
   city.setEdgeScreen(renderer.domElement.width, renderer.domElement.height, renderer.getPixelRatio());
-  if (city.update(camera.position, options.draw, dt || 1 / 60, options.detail, camera, sun.castShadow ? SHADOW_REACH : 0)) picture.shadowsStale = true;
+  if (city.update(camera.position, options.draw, dt || 1 / 60, buildingDetail, camera, sun.castShadow ? SHADOW_REACH : 0)) picture.shadowsStale = true;
   picture.edges.enabled = city.hasEdges;
   // (The buildings' edge lines bright red on the screen, whatever the exposure: solved back through the tone curve.)
   city.setEdgeColour(picture.screenColour(EDGE_RED, edgeScene));
@@ -2316,6 +2346,7 @@ export async function prepare(progress: (label: string, fraction: number) => voi
   const base = import.meta.env.BASE_URL;
   const assets = [
     sharing.openLink(),
+    walrus.loadDetail(`${base}characters/walrus-lods.bin`),
     picture.atmosphere, picture.clouds.brushes, loadCharcoal(),
     city.loadStrokes(`${base}edges/pencil.png`),
     city.load(`${base}city/buildings.glb`, world), CitySolid.ready,

@@ -1,3 +1,4 @@
+import type { Quality } from './quality';
 import * as THREE from 'three';
 import { solveAgx } from './agx';
 import { ActorShadows, CHARCOAL_STENCIL, PLAYER_LAYER, PLAYER_STENCIL } from './actorShadows';
@@ -224,6 +225,7 @@ class WorldPass extends RenderPass {
 
 /** Draw a layer using the world's resolved depth and the current cloud distances. */
 class LayerPass extends Pass {
+  inputOverride?: THREE.WebGLRenderTarget;
   readonly uniforms = {
     tSceneDepth: { value: null as THREE.Texture | null }, tCloudDist: { value: null as THREE.Texture | null },
     tCloudNear: { value: null as THREE.Texture | null },
@@ -238,6 +240,7 @@ class LayerPass extends Pass {
   }
   override setDepthTexture(t: THREE.Texture) { this.uniforms.tSceneDepth.value = t; }
   override render(r: THREE.WebGLRenderer, input: THREE.WebGLRenderTarget) {
+    input = this.inputOverride ?? input;
     const u = this.uniforms;
     u.uRes.value.set(input.width, input.height);
     u.uProjInv.value.copy(this.cam.projectionMatrixInverse);
@@ -252,6 +255,17 @@ class LayerPass extends Pass {
     r.shadowMap.needsUpdate = shadows;
     this.world.background = bg;
     this.cam.layers.mask = mask;
+  }
+}
+
+/** After lighting, alternate with a colour-only target instead of
+ * resolving the world's multisample buffer again on each fullscreen pass. */
+class ColourPass extends EffectPass {
+  inputOverride?: THREE.WebGLRenderTarget;
+  outputOverride?: THREE.WebGLRenderTarget;
+
+  override render(r: THREE.WebGLRenderer, input: THREE.WebGLRenderTarget, output: THREE.WebGLRenderTarget, dt?: number) {
+    super.render(r, this.inputOverride ?? input, this.outputOverride ?? output, dt);
   }
 }
 
@@ -296,7 +310,7 @@ export class Picture {
   readonly aerial: AerialPerspectiveEffect;
   readonly bloom: BloomEffect;
   /** The pass the tone curve is in, with the bloom when that's on (see setBloom). */
-  private tonePass: EffectPass;
+  private tonePass: ColourPass;
   private bloomOn = false;
   /** Ambient occlusion (see OcclusionEffect). */
   readonly ao: OcclusionEffect;
@@ -349,7 +363,8 @@ export class Picture {
   readonly edges: LayerPass;
   readonly wisps: LayerPass;
   private readonly hazeRatio = new THREE.Uniform(1);
-  private readonly hazeBlur: EffectPass[];
+  private readonly cloudPass: ColourPass;
+  private readonly hazeBlur: ColourPass[];
 
   /** The same roots mask the building lines and cast the independent player shadow. */
   private player?: { roots: THREE.Object3D[]; at: THREE.Vector3; on: boolean };
@@ -372,7 +387,7 @@ export class Picture {
     // (4x MSAA on the world: its rebar, window grids and far towers are finer than a pixel, and shimmer without it.)
     this.composer = new EffectComposer(renderer, { frameBufferType: THREE.HalfFloatType, multisampling: 4, stencilBuffer: true });
     // The composer alternates buffers. Lighting and tone mapping write only full-screen
-    // pixels to the second one. Clouds return to the first so wisps keep the world's MSAA.
+    // pixels to the second one. At full detail wisps use the first buffer's MSAA.
     this.composer.outputBuffer.samples = 0;
     if (renderer.capabilities.reversedDepthBuffer) this.worldCamera = new WorldCamera();
     const view = this.worldCamera ?? camera;
@@ -422,17 +437,18 @@ export class Picture {
     aerialUniforms.set('soarFadeFrom', SHADOW_UNIFORMS.soarFadeFrom);
     aerialUniforms.set('soarFadeTo', new THREE.Uniform(6000));
     this.composer.addPass(new EffectPass(camera, this.ao, this.cloudShadows, this.aerial));
-    this.composer.addPass(new EffectPass(camera, this.clouds));
+    this.cloudPass = new ColourPass(camera, this.clouds);
+    this.composer.addPass(this.cloudPass);
     this.wisps = new LayerPass(scene, view, SEE_THROUGH_LAYER, this.clouds);
     this.composer.addPass(this.wisps);
     this.hazeBlur = [true, false].map(horizontal => {
-      const pass = new EffectPass(camera, new HazeBlur(horizontal, this.hazeRatio));
+      const pass = new ColourPass(camera, new HazeBlur(horizontal, this.hazeRatio));
       pass.enabled = false;
       this.composer.addPass(pass);
       return pass;
     });
     // (Without the bloom by default: it's a good share of the frame for a faint glow round the sun. See setBloom.)
-    this.tonePass = new EffectPass(camera, this.tone);
+    this.tonePass = new ColourPass(camera, this.tone);
     this.composer.addPass(this.tonePass);
     // (The picture repainted, over the finished colours and before the antialiasing: see PaintEffect.)
     this.paint = new PaintEffect(this.clouds);
@@ -443,7 +459,8 @@ export class Picture {
     // edge moves across a bright cloud, making pixels brighten again while the building covers them.
     this.smaa = new SMAAEffect();
     this.smaa.blendMode.blendFunction = BlendFunction.NORMAL;
-    this.composer.addPass(new FinalPass(camera, this.smaa, this.paintPass));
+    this.finalPass = new FinalPass(camera, this.smaa, this.paintPass);
+    this.composer.addPass(this.finalPass);
     if (this.worldCamera) {
       // The MSAA attachment, resolve and stable copy must have matching formats.
       this.composer.inputBuffer.depthTexture!.type = THREE.FloatType;
@@ -486,19 +503,49 @@ export class Picture {
   }
 
   private readonly smaa: SMAAEffect;
+  private readonly finalPass: FinalPass;
   /** The picture repainted in touches of paint (PaintEffect). */
   readonly paint: PaintEffect;
   private readonly paintPass: PaintPass;
+
+  private effectAA = true;
+
+  setQuality(q: Quality) {
+    this.clouds.setQuality(q);
+    this.paint.setPerformanceMode(!q.richPaint);
+    this.finalPass.enabled = q.smaa;
+    this.effectAA = q.effectAA;
+    this.updateOutput();
+  }
+
   /**
    * The paint filter: how broad its touches are (page pixels; 0: off, and its pass not run at all), and from how far
    * off it's at its full breadth (m: nothing nearer than a fifth of that is touched, so she's drawn as she is).
    */
   setPaint(radius: number, from: number) {
     this.paintPass.enabled = radius > 0.05;
+    this.updateOutput();
     this.paintSet = [radius, from];
     this.paint.set(radius * this.renderer.getPixelRatio(), from);
   }
   private paintSet: [number, number] = [0, 40];
+
+  // Geometry keeps four coverage samples. SMAA controls which pass
+  // writes to the canvas independently of translucent effect sampling.
+  private updateOutput() {
+    const direct = !this.finalPass.enabled;
+    // Tone mapping consumes the composite before paint needs this target.
+    // Both blur passes run together, leaving tone mapping the same input.
+    const scratch = this.effectAA ? undefined : this.paintPass.target;
+    this.cloudPass.outputOverride = scratch;
+    this.wisps.inputOverride = scratch;
+    this.hazeBlur[0].inputOverride = scratch;
+    this.hazeBlur[1].outputOverride = scratch;
+    this.tonePass.inputOverride = scratch;
+    this.finalPass.renderToScreen = !direct;
+    this.paintPass.renderToScreen = direct && this.paintPass.enabled;
+    this.tonePass.renderToScreen = direct && !this.paintPass.enabled;
+  }
 
   /** The Ghibli look's painted sky (paintsky.ts). */
   readonly painted = new PaintedSky();
@@ -731,8 +778,9 @@ export class Picture {
     const passes = this.composer.passes, at = passes.indexOf(this.tonePass);
     // (Not disposed: that would dispose its effects too, the tone curve and the bloom, which are kept.)
     this.composer.removePass(this.tonePass);
-    this.tonePass = on ? new EffectPass(this.camera, this.bloom, this.tone) : new EffectPass(this.camera, this.tone);
+    this.tonePass = on ? new ColourPass(this.camera, this.bloom, this.tone) : new ColourPass(this.camera, this.tone);
     this.composer.addPass(this.tonePass, at);
+    this.updateOutput();
   }
 
   /** The scene colour that comes out on the screen as `target` (linear) through the tone curve at the exposure in use. */
@@ -1030,6 +1078,13 @@ const PAINT_KERNEL = paintKernel();
  * drawn as she is. Over the screen's own colours (after the tone curve), so it weighs evenness as the eye does.
  */
 export class PaintEffect extends Effect {
+  setPerformanceMode(on: boolean) {
+    if (on === this.defines.has('FAST_PAINT')) return;
+    if (on) this.defines.set('FAST_PAINT', '1');
+    else this.defines.delete('FAST_PAINT');
+    this.setChanged();
+  }
+
   constructor(clouds: CloudsEffect) {
     super('PaintEffect', /* glsl */ `
       uniform float paintRadius, paintFrom;
@@ -1040,6 +1095,20 @@ export class PaintEffect extends Effect {
         // (How far off this is: the sky and the clouds, with no depth, as far as can be.)
         float far = depth >= 1.0 ? 1e6 : -getViewZ(depth);
         float radius = paintRadius * smoothstep(0.2 * paintFrom, paintFrom, far);
+        #ifdef FAST_PAINT
+          // A cross-shaped filter follows the depth ramp of the full
+          // brush. Reduce each tap's weight at a colour boundary.
+          if (radius < 0.6) { outputColor = inputColor; return; }
+          vec2 stepPx = texelSize * min(0.72 * radius, 1.0);
+          vec4 sum = vec4(inputColor.rgb, 1.0);
+          for (int i = 0; i < 4; i++) {
+            vec2 axis = i < 2 ? vec2(stepPx.x, 0.0) : vec2(0.0, stepPx.y);
+            vec3 tap = texture(inputBuffer, uv + (i % 2 == 0 ? axis : -axis)).rgb;
+            vec3 delta = tap - inputColor.rgb;
+            sum += vec4(tap, 1.0) / (1.0 + 2.0 * dot(delta, delta));
+          }
+          outputColor = vec4(sum.rgb / sum.a, inputColor.a);
+        #else
         // Preserve individual drops at a painted silhouette. A full
         // Kuwahara sector here would replace them with the flat sky.
         float wash = min(1.0, edgeWash.x * textureStrength);
@@ -1079,6 +1148,7 @@ export class PaintEffect extends Effect {
         }
         vec3 painted = acc.rgb / acc.w;
         outputColor = vec4(painted * painted, inputColor.a);
+        #endif
       }`, {
       attributes: EffectAttribute.CONVOLUTION | EffectAttribute.DEPTH,
       uniforms: new Map<string, THREE.Uniform>([

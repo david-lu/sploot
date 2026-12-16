@@ -46,9 +46,9 @@ function aboutButton() {
 }
 
 export class Panel {
-  private controls = el('div', { id: 'controls' });
-  private general = el('div', { id: 'general-options', role: 'tabpanel' });
+  private style = el('div', { id: 'style-options', role: 'tabpanel' });
   private directional = el('div', { id: 'direction-options', role: 'tabpanel' });
+  private pages = el('div', { className: 'panel-scroll' }, this.style, this.directional);
   private changes: (() => void)[] = [];
   get direction(): Direction { return this.directional.dataset.side === 'away' ? 'away' : 'toward'; }
   onDirectionChange(sync: () => void) { this.changes.push(sync); }
@@ -63,58 +63,88 @@ export class Panel {
   }
 
   readonly header = el('header');
+  private readonly stylePanel = this.settingsPanel('Style');
+  readonly qualityPanel = this.settingsPanel('Quality');
+
   constructor() {
-    this.controls.append(this.general, this.directional);
+    const controls = el('div', { id: 'controls' }, this.stylePanel.root, this.qualityPanel.root);
     const collapse = el('button', { id: 'collapse', type: 'button' });
     collapse.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>';
     const resizer = el('div', { id: 'panel-resize', tabIndex: 0, title: 'Drag to resize; double-click for the default width' });
     resizer.setAttribute('role', 'separator');
     resizer.setAttribute('aria-orientation', 'vertical');
     this.header.append(el('div', { className: 'title' }, el('h1', { className: 'title-name' }, aboutButton()), collapse));
-    const panel = el('aside', { id: 'panel' }, resizer, this.header, this.controls);
-    panel.setAttribute('aria-label', 'Options');
+    const panel = el('aside', { id: 'panel' }, resizer, this.header, controls);
+    panel.setAttribute('aria-label', 'Soar options');
     // (Nothing done in the panel is the game's: no look-round from a drag in it, no keys from typing in it.)
     for (const type of ['keydown', 'keyup'] as const) panel.addEventListener(type, (e) => { if ((e as KeyboardEvent).code !== 'Escape') e.stopPropagation(); });
     document.body.append(panel);
     dock(collapse, resizer);
   }
 
-  /** Pin the look and one direction switch above every group of controls.
-   * The active tab only selects an editor. It never turns the camera or sun. */
+  /** Each panel keeps its own fold state. Closing one gives the other the available height. */
+  private settingsPanel(title: 'Style' | 'Quality') {
+    const id = title.toLowerCase();
+    const key = 'panel.' + id;
+    const toggle = el('button', { id: id + '-toggle', type: 'button' }, title);
+    const preset = el('div', { id: id + '-preset', className: 'preset' });
+    const heading = el('div', { className: 'panel-heading' }, el('h2', {}, toggle), preset);
+    const body = el('div', { id: id + '-body', className: 'panel-body' });
+    const root = el('section', { id: id + '-panel', className: 'settings-panel' }, heading, body);
+    root.setAttribute('aria-labelledby', toggle.id);
+    toggle.setAttribute('aria-controls', preset.id + ' ' + body.id);
+    const expand = (open: boolean) => {
+      toggle.setAttribute('aria-expanded', String(open));
+      root.classList.toggle('expanded', open);
+      body.hidden = preset.hidden = !open;
+    };
+    expand(this.open[key] ?? true);
+    toggle.onclick = () => {
+      this.open[key] = !!body.hidden;
+      expand(this.open[key]);
+      write(KEY + '.open', this.open);
+    };
+    return { root, preset, body };
+  }
+
+  /** The two directional tabs share one editor. Switching tabs never turns the camera. */
   tabs() {
-    const preset = el('div', { className: 'pinned-preset' });
-    const list = el('div', { className: 'view-tabs', role: 'tablist', ariaLabel: 'Settings' });
-    this.controls.before(preset, list);
-    const names = ['General', 'Toward sun', 'Away from sun'];
-    const ids = ['general', 'toward', 'away'] as const;
+    const list = el('div', { className: 'view-tabs', role: 'tablist', ariaLabel: 'Style' });
+    this.stylePanel.body.append(list, this.pages);
+    const views = [
+      { id: 'general', name: 'General', pane: this.style, tip: 'Shared style and gameplay settings.' },
+      { id: 'toward', name: 'Towards', pane: this.directional, tip: 'Edit the view facing the sun.' },
+      { id: 'away', name: 'Away', pane: this.directional, tip: 'Edit the view with the sun behind you.' },
+    ];
     const saved = read(KEY + '.tab', { id: 'general' });
     let active = -1;
-    const scroll = [0, 0, 0];
+    const scroll = views.map(() => 0);
     const select = (i: number) => {
       if (i === active) return;
-      if (active >= 0) scroll[active] = this.controls.scrollTop;
+      if (active >= 0) scroll[active] = this.pages.scrollTop;
       active = i;
-      this.general.hidden = i !== 0;
-      this.directional.hidden = i === 0;
-      if (i) this.directional.dataset.side = ids[i];
-      const pane = i ? this.directional : this.general;
+      const { pane, id } = views[i];
+      this.style.hidden = pane !== this.style;
+      this.directional.hidden = pane !== this.directional;
       pane.setAttribute('aria-labelledby', tabs[i].id);
       tabs.forEach((tab, j) => {
         tab.setAttribute('aria-selected', String(i === j));
         tab.tabIndex = i === j ? 0 : -1;
       });
-      if (i) for (const sync of this.changes) sync();
-      this.controls.scrollTop = scroll[i];
-      write(KEY + '.tab', { id: ids[i] });
+      if (pane === this.directional) {
+        this.directional.dataset.side = id;
+        for (const sync of this.changes) sync();
+      }
+      this.pages.scrollTop = scroll[i];
+      write(KEY + '.tab', { id });
     };
-    const tabs = ids.map((id, i) => {
-      const tip = i === 0 ? 'Gameplay and settings shared by both views.' :
-        i === 1 ? 'Edit the view facing the sun.' : 'Edit the view with the sun behind you.';
-      const tab = el('button', { type: 'button', role: 'tab', id: 'view-' + id, title: tip }, names[i]);
-      tab.setAttribute('aria-controls', (i ? this.directional : this.general).id);
+    const tabs = views.map(({ id, pane, tip, name }, i) => {
+      const tab = el('button', { type: 'button', role: 'tab', id: 'view-' + id, title: tip }, name);
+      tab.setAttribute('aria-controls', pane.id);
       tab.onclick = () => select(i);
       tab.onkeydown = e => {
-        const to = { ArrowRight: (i + 1) % 3, ArrowLeft: (i + 2) % 3, Home: 0, End: 2 }[e.key];
+        const n = tabs.length;
+        const to = { ArrowRight: (i + 1) % n, ArrowLeft: (i + n - 1) % n, Home: 0, End: n - 1 }[e.key];
         if (to === undefined) return;
         e.preventDefault();
         select(to);
@@ -123,15 +153,16 @@ export class Panel {
       list.append(tab);
       return tab;
     });
-    select(Math.max(0, ids.findIndex(id => id === saved.id)));
-    return preset;
+    // Older Style and Quality tabs fall back to General.
+    select(Math.max(0, views.findIndex(view => view.id === saved.id)));
+    return this.stylePanel.preset;
   }
 
   /** A section that folds (and stays as you left it). */
-  section(title: string, openByDefault = true, into = this.general) {
+  section(title: string, openByDefault = true, into = this.style, key = title) {
     const body = el('div', { className: 'body' });
-    const d = el('details', { className: 'group', open: this.open[title] ?? openByDefault }, el('summary', {}, title), body);
-    d.addEventListener('toggle', () => { this.open[title] = d.open; write(KEY + '.open', this.open); });
+    const d = el('details', { className: 'group', open: this.open[key] ?? openByDefault }, el('summary', {}, title), body);
+    d.addEventListener('toggle', () => { this.open[key] = d.open; write(KEY + '.open', this.open); });
     into.append(d);
     return body;
   }
@@ -226,7 +257,7 @@ export class Panel {
   choice(into: HTMLElement, o: { label: string; tip: string; value: string; choices: string[]; none?: string | false; set: (v: string) => void }) {
     const pick = el('select', {}, ...o.choices.map((c) => el('option', { value: c, textContent: c })));
     pick.setAttribute('aria-label', o.label);
-    if (o.none !== false) pick.prepend(el('option', { value: '', textContent: o.none ?? 'Custom' }));
+    if (o.none !== false) pick.prepend(el('option', { value: '', disabled: true, textContent: o.none ?? 'Custom' }));
     pick.value = o.value;
     pick.addEventListener('change', () => { if (pick.value) o.set(pick.value); pick.blur(); });
     into.append(el('div', { className: 'row', title: o.tip }, el('label', { textContent: o.label }), pick));

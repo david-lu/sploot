@@ -1,5 +1,8 @@
 import * as THREE from 'three';
-import { CELL_STEPS } from './shelter';
+
+// GBA hold the nearest perpendicular surfaces. Offsets from the cell centre
+// retain sub-cell precision at the base of a wall. Zero means open space.
+export const CELL_STEPS = 16;
 
 export const WALL_AO = {
   wallAO: 'Painted', wallStrength: 0.72, wallReach: 0.67, wallBrush: 1.18, wallBrushSize: 1.24, wallPigment: 'Indigo',
@@ -83,15 +86,24 @@ export const WALL_AO_GLSL = /* glsl */ `
     return 1. / (1. + pigment);
   }
 
-  vec3 wallOcclusion(vec3 normal, bool inside, float eye) {
+  // At the centre of a recess both falloffs are one. The brush only
+  // changes their transition, so no plane search or paint samples apply.
+  vec3 insideJoint(float eye) {
+    if (wallMode == 0 || wallStrength <= 0. || eye >= 65.) return vec3(1.);
+    float strength = wallStrength * (1. - smoothstep(18., 65., eye));
+    if (wallMode == 1) return wallTransmission(vec3(strength * (0.67 + 0.22)));
+    return wallTransmission(mix(wallDye, vec3(1.), 0.45) * (strength * (0.70 + 0.215)));
+  }
+
+  vec3 wallOcclusion(vec3 normal, float eye) {
     vec3 face = sign(normal) * step(0.99, abs(normal));
     vec3 p = vConcrete.xyz;
     vec2 uv = abs(face.y) > 0.5 ? p.xz : vec2(p.x - p.z, p.y);
     float reach = max(0.05, wallReach);
     vec2 dx = dFdx(uv), dy = dFdy(uv);
     if (wallMode == 0 || wallStrength <= 0. || eye >= 65.) return vec3(1.);
-    if (!inside && dot(face, face) == 0.) return vec3(1.);
-    vec3 dist = inside ? vec3(0.) : wallDistances(face);
+    if (dot(face, face) == 0.) return vec3(1.);
+    vec3 dist = wallDistances(face);
     float horizontal = min(dist.x, dist.z);
     float nearest = min(dist.y, horizontal);
     if (nearest >= reach) return vec3(1.);

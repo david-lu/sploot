@@ -10,6 +10,87 @@ studies. The [chapter summary](https://www.bookey.app/book/color-and-light)
 gives an overview of light, materials and colour. The linked studies below
 explain the observations. The formulas, limits and controls are Soar’s choices.
 
+## Rendering quality
+
+Expand **Quality** in the Soar sidebar and choose a preset. Selecting a preset restores
+its detail controls and distances, including automatic building transitions.
+Resolution stays under manual control. Both the world and cloud geometry keep
+four samples per pixel. Applying a **Style preset** preserves quality settings.
+
+| Preset | What changes |
+| --- | --- |
+| Low | The default. Uses the same settings as the old Performance mode. |
+| Medium | Restores fine cloud geometry and outlines, six haze samples, final SMAA, 8× wall filtering, finer rooftop props and shawl, full schools and longer wisp range. |
+| High | Matches the old mode switched off. Restores full brushwork, cloud lighting, separate haze layers, wall relief, longer building and prop ranges and four samples on translucent effects. |
+| Ultra | Keeps full building, Walrus, wisp, plant and fish meshes. Extends plants to 96 m, lights fish individually and animates up to 16 nearby NPCs. This can be expensive over a dense skyline. |
+
+An individual override shows **Custom** until the controls match a preset again.
+For example, start with **Low** and set **Cloud outlines** to **Use style** to
+bring back the style’s pencil lines. The style still sets the line width and colour.
+To share a custom quality mix, leave **Include personal settings** on.
+
+### Low settings
+
+- Distant schools keep a stable half of their fish. The others shrink
+  between 75 and 145 m from the school boundary. Nearby schools retain
+  their full size, individual swimming paths and reactions.
+- Wisps fade out at half their normal distance. This limit stays at or
+  above 900 m unless the chosen distance is shorter. Debug tubes retain
+  the selected range.
+- The shawl uses every other row and column of the surface. Its cloth
+  simulation, guides and the points used to keep hair clear stay the same.
+- The cloud pass omits the unused pigment buffer and its multisample
+  resolve. Both contact depths and the colour buffer retain four samples.
+- Automatic building transitions use 35% of the preset distances. Pencil lines
+  use 25% of the selected reach. Only nearby storeys draw exposed rebar.
+  Wall paint uses 2× anisotropic filtering and skips the relief map.
+  Rooftop props switch to simpler models between 55 and 90 m and fade
+  out by 650 m. Collision geometry and interaction distances stay the same.
+- Clouds use coarser meshes. The depth and colour passes use the same
+  subdivision thresholds. Local clouds keep their shaded folds and soft
+  edges but skip the extra pigment pass and silhouette line. A shorter
+  light ray march estimates cloud shadows.
+- Two overlapping clouds keep separate contact depths for objects crossing
+  between them. Their air lighting uses one coverage-weighted distance.
+  City shadows in the air use two samples. Narrow shafts can disappear.
+- The final paint filter takes four neighbouring samples and favours colours
+  close to the centre. The full mode uses the eight-sector Kuwahara filter.
+- The cloud composite and translucent effects share the full-size paint
+  buffer. Wisps and particles use one sample per pixel here. The last
+  active colour pass draws directly to the canvas, skipping SMAA. Thin
+  translucent edges may look sharper in motion. Wind streaks use the
+  fraction of the pixel covered by each ribbon to soften narrow tails.
+
+## Building geometry
+
+In **Quality → Buildings**, **Triangle reduction** sets how much wall geometry to
+remove as each storey recedes. The percentages describe the baked meshes.
+Across the nine designs the full models contain 161,054 wall triangles,
+the medium ones 96,433, and the low ones 31,575. Rebar is counted separately.
+
+| Reduction | Simplify at | Low poly at |
+| --- | --- | --- |
+| Off | Keep the full mesh | — |
+| 40% | Switch to medium | — |
+| 40% → 80% (default) | Switch to medium | Switch to low |
+| 80% | Switch straight to low | — |
+
+Distances are measured from the camera to the bounding sphere of each
+storey. Each transition fades over 6% either side of its centre. Moving the
+first distance too close to the second pushes the second fade back to
+prevent a third mesh drawing at once.
+
+At **Building detail** 100%, the default centres are 315 and 910 m in
+**Low** and **Medium**, or 900 and 2,600 m in **High**. Drag or type a distance
+to override it in metres. Enter 0 or Alt-click on a value to return it to
+automatic. **Use preset distances** restores both to the automatic scale.
+The reduction and overrides are personal settings. They survive changes
+of look, and travel only when including personal settings in a link or file.
+
+The wide moving shadow uses the mesh at its fade distance. Collisions, the
+near shadow map and the baked city shadow always use the full mesh. At very
+short distances simplified openings may differ from the surface Fey hits.
+
 ## What changes the picture
 
 | Observation | Renderer decision | Check in flight |
@@ -142,6 +223,12 @@ explain the observations. The formulas, limits and controls are Soar’s choices
    while passing under the walrus. In **Apricot sky**, compare the shaded side
    of a cargo container and a soldier under cloud cover. The armour plates
    and recessed panels should remain distinct.
+   The [walrus](src/walrusDetail.ts) shares its skinned vertices and morph
+   targets across the camera and all shadow tiles. Each draw selects an
+   index range by pixels per metre in that viewport. Check that the full
+   skin returns at boarding distance. After editing the procedural mesh,
+   run `npm run bake:walrus` in `soar` and check in the updated
+   `public/characters/walrus-lods.bin` alongside the geometry.
    The [building pencil](src/city.ts) draws after the opaque cloud mask has
    cleared hidden surfaces. Test strokes against the cloud front at their own
    distance so a buried window grid cannot reappear below a tower.
@@ -288,7 +375,7 @@ or putting the sun overhead, removes the bearing. Solve both sets of colours at 
 same exposure. The reflected colour is independent of the four direct paint stops.
 
 When neighbouring away-facing cloud bands differ strongly in value and hue,
-soften the preset boundary with **Away band softness** in **Away from sun → Cloud gradient**.
+soften the preset boundary with **Away band softness** in **Away → Cloud gradient**.
 Compare the warm tops and cool half-tones at cloud level and from above.
 Keep the shadow shapes distinct, the outline crisp and the sun-facing view
 unchanged. Check the final image in colour and grayscale.
@@ -355,7 +442,7 @@ should keep a cool tint under the same air as the pale belly.
 At 0% every surface gets the same optical depth. The city
 estimates shade from luminance relative to daylight, so dark paint can
 respond like shade. Clouds supply their shaded fraction before sheen.
-The air samples six points along the ray and estimates cloud visibility
+At full detail the air samples six points along the ray and estimates cloud visibility
 at the density-weighted centre. Both the mist and the cloud fronts use
 the baked city shadows beyond the wide map. Thin or separated shafts can be missed.
 

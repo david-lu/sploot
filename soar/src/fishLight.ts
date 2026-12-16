@@ -20,13 +20,14 @@ const FISH_CLOUD_GLSL = /* glsl */ `
 // parts of the pattern even when each covers only a couple of pixels.
 export function bindFishLight(shader: THREE.WebGLProgramParametersWithUniforms, uniforms: Record<string, THREE.Uniform>) {
   Object.assign(shader.uniforms, uniforms);
-  bindDissolve(shader, 'vec4(school.z == 0.0 ? 1.0 : fishLevel * school.z, instanceMatrix[3].xyz)');
+  bindDissolve(shader, 'vec4((fullFishMesh || school.z == 0.0) ? 1.0 : fishLevel * school.z, instanceMatrix[3].xyz)');
   shader.vertexShader = /* glsl */ `
+    uniform bool fullFishMesh, individualFishLight;
     attribute vec4 school;
     attribute float fishLevel;
     flat varying vec3 vSchool;
   ` + shader.vertexShader.replace('#include <begin_vertex>', /* glsl */ `
-    vSchool = school.xyz;
+    vSchool = vec3(school.xy, individualFishLight ? 1.0 : school.z);
     vDissolveAt.x += fishPaint.w;
     #include <begin_vertex>`);
   shader.fragmentShader = /* glsl */ `
@@ -60,7 +61,10 @@ export class SchoolLight {
   private readonly centres: THREE.BufferAttribute;
   private readonly samples: THREE.BufferAttribute;
   private readonly points: THREE.Points<THREE.BufferGeometry, THREE.ShaderMaterial>;
-  readonly uniforms: Record<string, THREE.Uniform> = {};
+  readonly uniforms: Record<string, THREE.Uniform> = {
+    fullFishMesh: new THREE.Uniform(false),
+    individualFishLight: new THREE.Uniform(false),
+  };
   private count = 0;
 
   constructor(routes: number, shadows?: CloudShadowEffect) {

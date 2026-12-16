@@ -107,6 +107,22 @@
   for (const button of [2, 0]) renderer.domElement.dispatchEvent(new game.MouseEvent('mousedown', { button }));
   await check('First arrow trail', 1);
   game.dispatchEvent(new game.MouseEvent('mouseup', { button: 2 }));
+  // The first dive should reuse the ribbon geometry prepared at startup.
+  const wind = picture.scene.getObjectByName('Wind streaks');
+  renderer.renderBufferDirect = function (view, scene, geometry, material, object, group) {
+    const before = info.programs.length + setups;
+    draw.call(this, view, scene, geometry, material, object, group);
+    if (object === wind && geometry.instanceCount > 0) {
+      seen.add(object);
+      added += info.programs.length + setups - before;
+    }
+  };
+  soar.goTo({ pos: [0, 500, 0], vel: [0, -60, 40], mode: 'flying', noclip: false });
+  await check('First wind streaks', 1);
+  soar.goTo({ vel: [0, -10, 0], mode: 'flying' });
+  await check('Below streak speed', 0);
+  soar.goTo({ vel: [0, -100, 60], mode: 'flying' });
+  await check('Streaks resume at higher speed', 1);
   gl.createVertexArray = createArray;
   gl.texStorage3D = storage;
   renderer.renderBufferDirect = draw;

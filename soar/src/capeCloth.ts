@@ -29,7 +29,9 @@ interface Link {
   a: Knot;
   b: Knot;
   length: number;
-  stiffness: number;
+  // Stiffness and mass shares are fixed for the life of the cloth.
+  pullA: number;
+  pullB: number;
 }
 
 /**
@@ -56,7 +58,10 @@ export class CapeCloth {
       const a = new Knot(col, row, drop, loose * drop ** 1.2);
       const link = (offset: number, stiffness: number) => {
         const b = this.knots[this.knots.length - offset];
-        if (a.weight + b.weight > 0) this.links.push({ a, b, length: 0, stiffness });
+        const total = a.weight + b.weight;
+        if (total > 0) this.links.push({
+          a, b, length: 0, pullA: stiffness * a.weight / total, pullB: stiffness * b.weight / total,
+        });
       };
       if (col > first) link(1, 0.38);
       // Gentle bending resistance keeps the long folds from kinking.
@@ -165,7 +170,8 @@ export class CapeCloth {
   }
 
   private constrain(spread: number, slack: number, delta: Vector3, contact?: (p: Vector3) => void) {
-    for (const { a, b, length, stiffness } of this.links) {
+    const gather = 0.18 + 0.82 * spread, shear = 1 - 0.7 * slack;
+    for (const { a, b, length, pullA, pullB } of this.links) {
       delta.subVectors(b.pos, a.pos);
       const distance = delta.length();
       if (distance < 1e-6) continue;
@@ -173,18 +179,20 @@ export class CapeCloth {
       // while the long threads still hold the length of each fold.
       let resistance = 1;
       if (a.row === b.row) {
-        if (distance < length) resistance = 0.18 + 0.82 * spread;
-      } else if (a.column !== b.column) resistance = 1 - 0.7 * slack;
-      const scale = (1 - length / distance) * stiffness * resistance / (a.weight + b.weight);
-      a.pos.addScaledVector(delta, scale * a.weight);
-      b.pos.addScaledVector(delta, -scale * b.weight);
+        if (distance < length) resistance = gather;
+      } else if (a.column !== b.column) resistance = shear;
+      const scale = (1 - length / distance) * resistance;
+      a.pos.addScaledVector(delta, scale * pullA);
+      b.pos.addScaledVector(delta, -scale * pullB);
     }
     // Follow the back and the raised heel immediately. The final
     // surface also clears the limb capsules between these knots.
     for (const k of this.knots) {
       if (!k.weight) continue;
       const travel = k.weight * (k.weight + 0.2 * (1 - k.weight) * slack);
-      delta.subVectors(k.pos, k.guide).clampLength(0, travel * (0.62 - 0.52 * spread));
+      const limit = travel * (0.62 - 0.52 * spread);
+      const d2 = delta.subVectors(k.pos, k.guide).lengthSq();
+      if (d2 > limit * limit) delta.multiplyScalar(limit / Math.sqrt(d2));
       delta.z = Math.min(delta.z, (0.025 + 0.04 * slack) * travel);
       k.pos.copy(k.guide).add(delta);
       contact?.(k.pos);

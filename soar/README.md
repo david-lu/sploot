@@ -88,7 +88,7 @@ Start on the tower. **Display → Instructions** shows a short row of controls f
   - **Jet** carries you steeply upward in a narrow current.
   - **Rail** carries you sideways as you climb.
   - **Staircase** follows a wide, rising spiral.
-- **Share → Copy settings link** embeds a compressed snapshot in the link. It includes the full look for both directions, even if you changed only one slider. Turn off **Include personal settings** to leave flight and camera controls, readouts, adaptive sharpness and sound up to the recipient. Turn on **Include current view in link** to share the position, movement and camera angle too.
+- **Share → Copy settings link** embeds a compressed snapshot in the link. It includes the full look for both directions, even if you changed only one slider. Turn off **Include personal settings** to leave flight and camera controls, readouts, quality, resolution and sound up to the recipient. Turn on **Include current view in link** to share the position, movement and camera angle too.
 - Open a settings link to preview it. **Keep** saves the preview and any further edits on this device. **Revert** restores your previous settings. Reloading before you choose also discards the preview.
 - **Export JSON** and **Import JSON** share the same settings as a file. Use a file if the link is too long for a message or the recipient cannot reach your local development server.
 - **Share → Copy link to here** saves the current position, velocity, movement mode and camera view in a link. A link saved in noclip opens in noclip.
@@ -200,7 +200,7 @@ Enable **Debug → Animation state** to see the animation blend, movement speed 
 - **Brush strokes** adds bristle marks along the same boundaries as the wash. Both passes use the original
   smooth colours to find those boundaries. Set the width to zero to leave just the washes. **Stroke softness**
   blends the ends of the strokes. **Silhouette line** and **Edge softness** control the
-  outline. **Screen resolution** increases cloud resolution on high-density displays.
+  outline. **Quality → Resolution → Native cloud resolution** increases cloud resolution on high-density displays.
 - **Moving shadows.** `src/actorShadows.ts` renders the characters from the sun each frame, independently of the cached building maps. Fey keeps a 1024 × 1024 tile. Three more tiles cover the soldiers, their props and fallen bodies at increasing distances. On the same surface, the deeper of the building and character shadows determines how much sunlight reaches the paint. Overlaps keep the same value. The material applies one watercolour wash to the combined edge before computing the shadow colour and reflections.
 - **Step contact.** The close map records the sunlit faces of solid buildings. On a low step the upper tread blocks the light all the way to the foot of the riser. The wash follows the outer edge of the shadow and leaves solid shade intact.
 - **Near shadows.** Two shadow maps for the one sun, as cascaded shadow maps have it (Microsoft's "Cascaded Shadow Maps"; Valient's stable cascades: each box moved in whole texels so edges don't crawl): the far one as it was (4096 over Shadow reach, about half a metre a texel at 1,000 m), and a near one close about the camera (`sunNear` in `src/main.ts`: 4096 over 72 m either way, about 3.5 cm a texel). Within 30 m of the camera the world's lit by the near sun, past 39 m by the far, between by a share of each (the split's in every lit material: `soarCascade` in `src/takram.ts`). Each map's made again only when its own box steps (the near one's every 9 m), the sun moves, or what casts changes.
@@ -241,11 +241,23 @@ Use **Clouds → Texture size** for finer marks at 25% or broader marks at up to
 Each preset starts at 100%. The size changes the spacing and scale of the brushwork
 along colour boundaries. The transition width and texture strength stay the same.
 
-The three tabs under **Look** choose which settings you edit. **General** holds gameplay
-and lighting shared by both directions. **Toward sun** edits the view facing the sun.
-**Away from sun** edits the view with the sun behind you. Use the left and right arrows
-on a focused tab to switch. The camera stays still. The two views blend as you turn.
-Each tab remembers its edits between visits. Selecting a look applies it to both sides.
+The Soar sidebar holds two panels, **Style** and **Quality**. Click either heading to
+collapse or expand it. Each panel remembers its state and scrolls independently.
+
+**Style** has three tabs. Use the left and right arrow keys on a focused tab
+to switch. The camera stays still and the two views blend as you turn.
+
+- **General** holds the shared art settings, gameplay controls and sound.
+- **Towards** edits the view facing the sun.
+- **Away** edits the view with the sun behind you.
+
+In **Quality**, choose **Low** (default), **Medium**, **High** or **Ultra**,
+then expand a section to adjust individual settings.
+To keep the original building geometry at every distance, set **Buildings → Triangle reduction**
+to **Off**. See [Rendering quality](RENDERING.md#rendering-quality) for the tradeoffs.
+
+Each preset shows **Custom** when you change one of its values.
+Style applies to both directions. Neither preset changes resolution.
 
 Each direction has its own **Sky**, **Haze**, **Cloud-top mist**,
 **Cloud gradient** and **Buildings**. Older saves start with copies of their original
@@ -255,7 +267,7 @@ a thick mist without changing the preset's overall lighting.
 **Cloud gradient** maps incoming light to colour. Under **Cloud colour**, the
 black-to-white scale runs from 0% in deep shadow to 100% in full light. Each
 point shows the paint at that light value. To change the brightest crests with
-the sun behind you, open **Away from sun → Cloud gradient**, select the 100%
+the sun behind you, open **Away → Cloud gradient**, select the 100%
 point and pick a colour or enter a hex code. The thin strip previews the blends
 before bounce, skylight, mist and grading. The renderer limits shadow brightness
 if a darker point would outshine a lighter one.
@@ -296,10 +308,9 @@ softens their rims. **Edge size jitter** and **Edge blur jitter** vary those two
 properties independently along each cloud.
 **Edge softness** still controls the underlying silhouette, even with the wash off.
 
-**Options → Preset → Look** sets the whole picture, including weather, sky colours, building strokes, cloud outlines and
-brushwork, lighting, grading, draw distance, sharpness and updrafts. Editing any of these controls
-changes the selector to **Custom**. Selecting a look again restores all its values. Camera, HUD,
-controls and sound stay as you set them.
+**Style preset** sets weather, sky colours, building strokes, cloud outlines,
+brushwork, lighting and grading. Selecting the style again restores those values.
+Quality, camera, HUD, controls and sound stay as you set them.
 
 Choose **Rain** for silver-blue light, softly shaded clouds and wet highlights. Turn around on the
 launch tower to see the sky catch in puddles between the flowers. Under **General → Weather**,
@@ -319,7 +330,7 @@ preset or 200% for brighter reflections. The building and cloud settings keep th
 clear. The layer thickens over 800 m as you climb. All presets start with it at 0%.
 
 Each look has separate distance curves and mist layers for its two directions.
-The table gives the shared sky contrast and the **Toward sun** haze and mist settings.
+The table gives the shared sky contrast and the **Towards** haze and mist settings.
 Near and far are the mist strengths at the two player distances. Extra sunlight applies
 to distant buildings.
 
@@ -339,7 +350,7 @@ to distant buildings.
 | Apricot sky | Warm yellow crests over blue-violet banks | 100% / 100% | 320 m | 5% → 49% | 95% | 2,620 m |
 
 Facing away, the colour of the sky above the skyline changes independently of the mist
-among the towers. The **Away from sun** tab edits the following defaults.
+among the towers. The **Away** tab edits the following defaults.
 
 | Look | Away sky and clouds | Directional haze | Mist height | Near → far |
 | --- | --- | ---: | ---: | ---: |
@@ -358,7 +369,7 @@ among the towers. The **Away from sun** tab edits the following defaults.
 
 Every preset enables rooftop vegetation. You can turn it off under **Picture → Roof gardens**.
 
-- **Away from sun → Cloud gradient → Directional clouds** blends the sunward colours into the
+- **Away → Cloud gradient → Directional clouds** blends the sunward colours into the
   opposite gradients as you look away from the sun. At 0% the sunward colours apply
   in every direction. **Sun height** tracks both palettes and keeps hand-picked colours.
 - **Away band softness** softens the transitions inside each cloud while keeping its outline.
@@ -419,7 +430,7 @@ Select a preset to adopt the new lighting and mist.
   cloud-top mist, including mist against open sky. Untinted distance haze takes its colour
   from the sky itself. With **Single colour** on, the slider still changes mist brightness.
   Density, height and blur stay fixed as you turn.
-- **Toward sun → Sun disc and glare → Sun disc colour** sets the disc and tints the optional **Sun glare**, even with **Single colour** on.
+- **Towards → Sun disc and glare → Sun disc colour** sets the disc and tints the optional **Sun glare**, even with **Single colour** on.
   Try the pale cyan of **High summer**, the gold of **Golden hour** or the orange of **Last embers**.
   A hand-picked colour stays put as the sun moves. **Lighting → Sunlight colour** controls
   the light on buildings and characters.
@@ -443,7 +454,7 @@ Select a preset to adopt the new lighting and mist.
   zero to use the sky behind the surface. Set **Haze in shadows** to zero for even haze on sun and shade.
   **Smooth** eases between points, **Linear** changes evenly and **Step** holds each value until
   the next point. **Haze range** stretches the curve in metres from the camera, up to 20,000 m.
-  The last point holds beyond the range. **Picture → Draw distance** still limits visibility.
+  The last point holds beyond the range. **Quality → View distances → Draw distance** still limits visibility.
   Turning the curve off keeps the points. After switching presets, **Restore custom curve**
   brings back the last curve you edited in this direction. **Reset distance haze** restores this side’s preset curve and haze controls. **Reset curve from density**
   rebuilds the curve from the current percentage and draw distance.
@@ -518,7 +529,7 @@ Select a preset to adopt the new lighting and mist.
   Try **Apricot sky** and turn the sun across a corner. Both faces stay warm while they catch
   sunlight. When the sun moves behind the building, the corner should still read in grayscale.
   A recessed window edge receives direct light only through its opening.
-- **Away from sun → Buildings → Directional buildings** blends in the **Away** settings as you look
+- **Away → Buildings → Directional buildings** blends in the **Away** settings as you look
   away from the sun. At 0% the regular settings apply everywhere. In **Golden hour**, turn
   your back to the sun and check the concrete edges against the shaded rooms.
   - **Away sun tint** filters the direct light. **Away shade tint** colours local shadows.

@@ -9,6 +9,10 @@ import { MISSILE_TRACK_TIME, type Gunners, type Missile } from './npcs';
 
 /** The most marks drawn at once, and how far off (m) a missile's arrowhead starts to show. */
 const MAX = 16, MISSILE_SEEN = 400;
+// The tip, notch and halo fit within this chord of the arrow bearing.
+// At SDF 0.4 even the widest glow is down to exp(-25). Inside it the
+// forward distance is at least 0.86 and the lateral offset at most 0.52.
+const ARROW_CHORD = 0.6;
 
 const VERT = /* glsl */ `
 attribute vec2 aPos;
@@ -64,6 +68,8 @@ void main() {
       if (uState[i].y > 0.5) red = max(red, mark);
       else yellow = max(yellow, mark);
     } else {
+      vec2 delta = direction - m.xy;
+      if (dot(delta, delta) > ${ARROW_CHORD ** 2}) continue;
       float h = k * k;
       // A missile: an arrowhead outside the ring pointing out at it; sharper, brighter and blinking faster the
       // nearer it is (its danger).
@@ -111,7 +117,7 @@ export class ThreatRing {
     // Setting a live WebGL canvas's width can wait for all queued GPU work.
     // Create the drawing buffer at its final size, before acquiring the context.
     if (initial) this.size(initial, Math.min(window.devicePixelRatio || 1, 2));
-    this.gl = this.el.getContext('webgl', { premultipliedAlpha: true, alpha: true, antialias: false });
+    this.gl = this.el.getContext('webgl', { premultipliedAlpha: true, alpha: true, antialias: false, depth: false });
     const gl = this.gl;
     if (!gl) return;
     const shader = (type: number, src: string) => {
@@ -191,21 +197,20 @@ export class ThreatRing {
     if (r !== this.bounds || dpr !== this.pixelRatio) this.resize(gl, r, dpr);
     gl.clear(gl.COLOR_BUFFER_BIT);
     if (!n && !first) return;
-    // Arrowheads come first and have a diffuse halo. With arcs alone
-    // we can bound every contributing fragment by the shader's chord test.
-    const arcsOnly = n > 0 && this.marks[3] < 1.5;
-    if (arcsOnly) this.clipArcs(gl, n);
+    // Clear the old position first, then shade only the bounds of this
+    // frame's marks, including mixed arcs and arrowheads.
+    if (n) this.clipMarks(gl, n);
     gl.uniform1i(this.u.uCount, n);
     gl.uniform4fv(this.u.uMark, this.marks);
     gl.uniform3fv(this.u.uState, this.states);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
-    if (arcsOnly) gl.disable(gl.SCISSOR_TEST);
+    if (n) gl.disable(gl.SCISSOR_TEST);
   }
 
-  private clipArcs(gl: WebGLRenderingContext, n: number) {
+  private clipMarks(gl: WebGLRenderingContext, n: number) {
     let left = 1, right = -1, bottom = 1, top = -1;
     for (let i = 0; i < n * 4; i += 4) {
-      const chord = Math.sqrt(13) * (0.09 + 0.25 * this.marks[i + 2]);
+      const chord = this.marks[i + 3] === 2 ? ARROW_CHORD : Math.sqrt(13) * (0.09 + 0.25 * this.marks[i + 2]);
       const x = this.marks[i], y = this.marks[i + 1];
       left = Math.min(left, x - chord); right = Math.max(right, x + chord);
       bottom = Math.min(bottom, y - chord); top = Math.max(top, y + chord);

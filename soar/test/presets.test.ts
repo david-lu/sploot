@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { BUILDING_DEFAULTS } from '../src/buildingLod';
+import { applyQuality, currentQuality, QUALITY_KEYS, QUALITY_NAMES, QUALITY_PRESETS, QUALITY_RANGES } from '../src/quality';
 import { AWAY_KEYS, CLOUD_LIGHT_DEFAULTS, awayColoursAt } from '../src/lookColours';
 import { CLOUD_HAZE } from '../src/cloudHaze';
 import { newCloudGradient } from '../src/cloudGradient';
@@ -10,6 +12,47 @@ import {
   applyLook, CLEAR, CLOUD_KEYS, currentLook, HOUR_KEYS, lookColours, PALETTE_REV, presetViews,
   setSunHeight, SKIES, upgradeLighting,
 } from '../src/looks';
+
+describe('quality presets', () => {
+  const settings = () => ({
+    ...structuredClone(SKIES.Rain), ...presetViews('Rain'), cloudPalette: 'Rain', customHaze: null,
+    ...BUILDING_DEFAULTS, quality: { ...QUALITY_PRESETS.Low },
+  });
+
+  it.each(QUALITY_NAMES)('applies %s independently of style and resolution', name => {
+    const o = { ...settings(), sharp: 0.75, cloudSharp: true, adaptiveSharpness: true, draw: 2000,
+      simplifyAt: 150, lowPolyAt: 450, detail: 0.6 };
+    expect(currentQuality(o)).toBe('');
+    applyQuality(o, name);
+    expect(currentQuality(o)).toBe(name);
+    expect(currentLook(o)).toBe('Rain');
+    expect(o).toMatchObject({ ...QUALITY_RANGES, sharp: 0.75, cloudSharp: true, adaptiveSharpness: true,
+      simplifyAt: 0, lowPolyAt: 0, buildingReduction: name === 'Ultra' ? 'Off' : BUILDING_DEFAULTS.buildingReduction });
+    for (const key of QUALITY_KEYS) {
+      o.quality[key] = !o.quality[key];
+      expect(currentQuality(o)).toBe('');
+      expect(o.quality[key]).not.toBe(QUALITY_PRESETS[name][key]);
+      o.quality[key] = !o.quality[key];
+    }
+    expect(currentQuality(o)).toBe(name);
+  });
+
+  it('preserves manual distances, quality and resolution across every style', () => {
+    const custom = { draw: 3200, detail: 0.8, sharp: 0.75, cloudSharp: true, shadowReach: 700,
+      wispDraw: 1250, simplifyAt: 170, lowPolyAt: 510, quality: { ...QUALITY_PRESETS.High, smaa: false } };
+    const o = { ...settings(), ...structuredClone(custom) };
+    for (const name of Object.keys(SKIES)) {
+      applyLook(o, name);
+      expect(currentLook(o)).toBe(name);
+      expect(currentQuality(o)).toBe('');
+      expect(o).toMatchObject(custom);
+    }
+    o.gradeBright = 0.31;
+    applyQuality(o, 'Medium');
+    expect(currentLook(o)).toBe('');
+    expect(o.gradeBright).toBe(0.31);
+  });
+});
 
 describe('painted presets', () => {
   const textureDefaults = {

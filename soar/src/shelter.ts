@@ -1,14 +1,13 @@
 import * as THREE from 'three';
 import { CITY_SHADOW_GLSL, cityShadowUniforms } from './cityShadow';
 import { gardenMap } from './garden';
+import { CELL_STEPS } from './wallAO';
+export { CELL_STEPS };
 
 // In the building model's own coordinates, shared by all its instances and
 // levels of detail. The supplied models are roughly 15 m wide and up to 96 m tall.
 const WIDTH = 48, HEIGHT = 160, RADIUS = 3;
 
-// GBA hold the nearest perpendicular surfaces. Offsets from the cell centre
-// retain sub-cell precision at the base of a wall. Zero means open space.
-export const CELL_STEPS = 16;
 const REACH = 127 / CELL_STEPS;
 const dimensions = [WIDTH, HEIGHT, WIDTH], strides = [1, WIDTH, WIDTH * HEIGHT];
 

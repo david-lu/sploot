@@ -99,12 +99,13 @@ export function fishMeshes() {
   return { geometry: mergeGeometries([near, far])!, near: near.index!.count, far: far.index!.count };
 }
 
-export function setFishDetail(mesh: THREE.InstancedMesh, near: number, far: number, detail: number) {
+export function setFishDetail(mesh: THREE.InstancedMesh, near: number, far: number, detail: number, fullMesh = false, individualLight = false) {
   // The two index ranges share a single draw only while dissolving.
-  const start = detail === 0 ? near : 0;
-  const end = detail === 1 ? near : near + far;
+  const geometryShare = fullMesh ? 1 : detail;
+  const start = geometryShare === 0 ? near : 0;
+  const end = geometryShare === 1 ? near : near + far;
   mesh.geometry.setDrawRange(start, end - start);
-  mesh.receiveShadow = detail > 0; // The far model reads the school's shadow texel.
+  mesh.receiveShadow = individualLight || detail > 0; // The far model reads the school's shadow texel.
   const school = mesh.geometry.getAttribute('school');
   school.setZ(0, detail);
   school.needsUpdate = true;

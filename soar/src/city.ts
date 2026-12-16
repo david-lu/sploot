@@ -8,7 +8,7 @@
  * one's seat is the box's top.
  *
  * There are a thousand or so storeys, so each building is kept three times: nearly as modelled for the ones near
- * the camera, at a third of that further off, and cut right down for the rest, each drawn as instances. A storey
+ * the camera, at about 60% of that further off, and 20% for the rest, each drawn as instances. A storey
  * goes from one to the next by how far off it is: over a band of distance about each boundary both are drawn, each
  * through the holes in the other, the better one's share growing as it nears. So detail fades in as she flies
  * toward it and never arrives all at once. Nothing past the draw distance is drawn at all.
@@ -16,7 +16,9 @@
  * The buildings are also what she hits and stands on: `solids` hands each storey's walls (the near version's,
  * what she sees close to) to the physics (solid.ts), in place of the boxes.
  */
+import { QUALITY_PRESETS, type Quality } from './quality';
 import * as THREE from 'three';
+import { buildingLevels, detailShare, type BuildingLevels } from './buildingLod';
 import { maskBuildingLines } from './actorShadows';
 import { bindConcrete, BuildingPaint } from './plaster';
 import { GARDEN_FROM, GARDEN_REACH, RoofGarden, gardenMaterial } from './garden';
@@ -33,15 +35,8 @@ import type { SolidPiece } from './solid';
 import type { SkylineSource } from './skyline';
 import { random, type Block, type World } from './world';
 
-/** How near (m, to its nearest side) a storey is drawn in full, and at a third; `detail` in update scales both. */
-const NEAR = 900, MID = 2600;
-/**
- * How wide the band is over which one version fades into the next (a share of the boundary's distance, to either
- * side of it), and how far past the draw distance a storey goes before it's dropped or taken up again (the same).
- * Narrow: a storey in the band is drawn as two versions through each other's holes, ragged where they differ, and
- * at a sixth either way a quarter of the city stood in a band all the time.
- */
-const BAND = 0.06, SLACK = 0.08;
+// Hysteresis at the draw distance keeps storeys from flickering in and out.
+const SLACK = 0.08;
 const PARTS = ['building', 'rebar'];
 const WHITE = new THREE.Color(1, 1, 1), M = new THREE.Matrix4();
 
@@ -95,6 +90,8 @@ export class City {
   private clock = 1;
   /** The buildings' materials (their concrete's colour is the texture's, times a brightness and a tint: setTone). */
   private materials: THREE.MeshLambertMaterial[] = [];
+  private quality: Quality = QUALITY_PRESETS.High;
+  private readonly gardenReach = new THREE.Uniform(GARDEN_REACH);
   private tone = new THREE.Color(LIFT, LIFT, LIFT);
   /**
    * A stand-in for bevelled edges, the low-poly buildings' hard corners picked out (see `creases`): for now just a
@@ -152,6 +149,32 @@ export class City {
     }
   }
 
+  setQuality(q: Quality) {
+    const previous = this.quality;
+    this.quality = q;
+    this.gardenReach.value = q.longPlants ? 2 * GARDEN_REACH : GARDEN_REACH;
+    if (previous.wallFiltering === q.wallFiltering && previous.wallRelief === q.wallRelief) return;
+    for (const material of this.materials) this.surfaceDetail(material);
+  }
+
+  // Keep the painted colour and its lighting. Skip the extra normal texture
+  // and use fewer samples along walls seen at a grazing angle.
+  private surfaceDetail(material: THREE.MeshLambertMaterial) {
+    const map = material.map;
+    if (!map) return;
+    const samples = this.quality.wallFiltering ? 8 : 2;
+    if (map.anisotropy !== samples) {
+      map.anisotropy = samples;
+      map.needsUpdate = true;
+    }
+    const bumps = this.quality.wallRelief ? relief(map) : null;
+    if (bumps !== material.normalMap) {
+      material.normalMap = bumps;
+      material.normalScale.set(RELIEF, RELIEF);
+      material.needsUpdate = true;
+    }
+  }
+
   /** Fit the building models to the world footprints. The same geometry supplies the collision meshes. */
   async load(url: string, world: World) {
     const { scene } = await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync(url);
@@ -191,12 +214,7 @@ export class City {
         // (UNTILE, laying a map on without its repeat showing, is off: with it the walls came out lighter and flatter,
         // their darks gone, for a reason not yet found. Pass true here to try it.)
         const made = dissolving(new THREE.MeshLambertMaterial({ map: s.map, color: this.tone.clone(), alphaTest: cut ? 0.5 : 0, side: cut ? THREE.DoubleSide : THREE.FrontSide }), shelter, m.matrixWorld, this.paint, concrete);
-        // (The pack has colour maps only: a relief made from each, so the concrete's cracks and pitting catch a
-        // raking light.)
-        // (Sharp at a slant: the walls are mostly seen edge-on in flight, where plain mipmapping blurs and crawls.)
-        if (s.map) { s.map.anisotropy = 8; s.map.needsUpdate = true; }
-        const bumps = s.map ? relief(s.map) : null;
-        if (bumps) { made.normalMap = bumps; made.normalScale.set(RELIEF, RELIEF); }
+        this.surfaceDetail(made);
         this.materials.push(made);
         lit.set(m, made);
       }
@@ -484,22 +502,25 @@ export class City {
     }));
   }
 
-  /**
-   * Which version each storey's drawn as by how far it is (none at all past `far`, m; `detail` scales how far the
-   * better ones reach), one fading into the next across a band of distance.
-   */
-  update(eye: THREE.Vector3, far: number, dt: number, detail = 1, camera?: THREE.Camera, shadowReach = Infinity): boolean {
+  /** Draw visible storeys up to the draw distance. Callers can use the
+   * look's detail scale alone or supply the resolved mesh transitions. */
+  update(
+    eye: THREE.Vector3, far: number, dt: number, detail: number | BuildingLevels = 1,
+    camera?: THREE.Camera, shadowReach = Infinity,
+  ): boolean {
     if (!this.ready) return false;
     // Only visible storeys need colour, fade and pencil data for the main view.
     if (camera) FRUSTUM.setFromProjectionMatrix(VIEW.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     const pencil = this.edges.on && camera instanceof THREE.PerspectiveCamera ? pencilFrustum(VIEW) : null;
     let changed = false;
+    const { near, far: lowPoly, next } = typeof detail === 'number'
+      ? buildingLevels(detail, !this.quality.longBuildings) : detail;
     // A camera LOD dissolve cannot blend two depth maps. Keep the near
     // map at full detail and choose one mesh for the wide map at the
     // distance where its shadows start to fade (soarShadowEdge).
     const wide = this.suns[0]?.shadow;
     const range = 0.55 * (wide?.camera.right ?? 0);
-    const wideLod = range < NEAR * detail ? 0 : range < MID * detail ? 1 : 2;
+    const wideLod = range < near ? 0 : range < lowPoly ? next : 2;
     if (wide && wideLod !== this.wideLod) {
       this.wideLod = wideLod;
       wide.needsUpdate = changed = true;
@@ -527,7 +548,7 @@ export class City {
     }
     let gardens = 0;
     // (Edges only on what's drawn in full, and no further than that.)
-    const edgeReach = this.edges.on ? Math.min(this.edges.reach, NEAR * detail) : -Infinity;
+    const edgeReach = this.edges.on ? Math.min(this.edges.reach, near) : -Infinity;
     const put = (s: Storey, lod: number, fade: number) => {
       const batch = this.kinds[s.kind].lods[lod];
       const at = batch.count++;
@@ -549,11 +570,6 @@ export class City {
         if (scale) scale.setXYZ(at, s.washScale.x, s.washScale.y, s.washScale.z);
       }
     };
-    // (The nearer version's share at `d` about a boundary: all of it nearer than the band, none past it, eased between.)
-    const share = (d: number, at: number) => {
-      const t = Math.min(Math.max((at * (1 + BAND) - d) / (2 * BAND * at), 0), 1);
-      return t * t * (3 - 2 * t);
-    };
     for (const s of this.storeys) {
       const d = s.centre.distanceTo(eye) - s.reach;
       // (Into sight or out of it at the draw distance, the haze has it: no fade, and a little slack so it isn't
@@ -564,23 +580,18 @@ export class City {
       }
       setCasting(s, s.lod >= 0 && shadowReach > 0);
       if (s.lod < 0) continue;
-      if (this.paint.gardens.value && s.garden && d < GARDEN_REACH
-          && s.garden.bounds.distanceToPoint(eye) < GARDEN_REACH && (!camera || FRUSTUM.intersectsBox(s.garden.bounds))) {
+      if (this.paint.gardens.value && s.garden && d < this.gardenReach.value
+          && s.garden.bounds.distanceToPoint(eye) < this.gardenReach.value && (!camera || FRUSTUM.intersectsBox(s.garden.bounds))) {
         // Only the roofs in this view need plant buffers. Reuse a slot as
         // we fly between buildings, leaving just the moss in the distance.
         if (gardens === this.gardens.length) {
-          this.grass ??= gardenMaterial(this.wind, SATURATION, this.paint.plantShadows);
-          const garden = new RoofGarden(this.grass, this.paint.plantShadows);
+          this.grass ??= gardenMaterial(this.wind, SATURATION, this.paint.plantShadows, this.gardenReach);
+          const garden = new RoofGarden(this.grass, this.paint.plantShadows, this.gardenReach);
           this.gardens.push(garden);
           this.group.add(garden);
         }
-        this.gardens[gardens++].show(s.garden.moss, s.garden.matrix, eye, camera ? FRUSTUM : undefined);
+        this.gardens[gardens++].show(s.garden.moss, s.garden.matrix, eye, camera ? FRUSTUM : undefined, this.quality.plantDetail);
       }
-      // By how far off it is, and nothing else: the full version's share against the middle one's, and the middle
-      // one's against the far one's (the two bands are well apart).
-      const full = share(d, NEAR * detail), mid = share(d, MID * detail);
-      s.lod = full > 0 ? 0 : mid > 0 ? 1 : 2;
-      const between = (full > 0 && full < 1) || (mid > 0 && mid < 1);
       const inRange = !camera || FRUSTUM.intersectsSphere(bounds(s));
       const seen = inRange && (!camera || FRUSTUM.intersectsBox(s.box));
       // A ribbon can extend past the viewport boundary. Only boxes outside
@@ -596,11 +607,15 @@ export class City {
         }
       }
       if (!seen) continue;
-      // (The nearer one through the holes in the further: `fade` positive keeps that share of its dots, negative all but.)
-      if (between) {
-        const fade = Math.max(s.lod === 0 ? full : mid, 1e-3);
+      // Positive and negative shares keep complementary pixels. A direct
+      // 80% reduction dissolves from mesh 0 to mesh 2, skipping mesh 1.
+      const full = detailShare(d, near);
+      const share = full > 0 ? full : detailShare(d, lowPoly);
+      s.lod = full > 0 ? 0 : share > 0 ? next : 2;
+      if (share > 0 && share < 1) {
+        const fade = Math.max(share, 1e-3);
         put(s, s.lod, fade);
-        put(s, s.lod + 1, -fade);
+        put(s, full > 0 ? next : 2, -fade);
       } else put(s, s.lod, 1);
     }
     for (let i = gardens; i < this.gardens.length && this.gardens[i].visible; i++) this.gardens[i].hide();
@@ -619,7 +634,10 @@ export class City {
       if (changed && colour) uploadPrefix(colour, count * 3);
       for (const mesh of batch.meshes) {
         mesh.count = count;
-        mesh.visible = count > 0;
+        // Keep exposed bars on nearby storeys. The complementary fades
+        // already take the full mesh down to zero at the first transition.
+        const distantBars = !this.quality.distantRebar && batch !== k.lods[0] && !mesh.layers.isEnabled(WALL_LAYER);
+        mesh.visible = count > 0 && !distantBars;
         if (!changed) continue;
         uploadPrefix(mesh.instanceMatrix, count * 16);
         const scale = mesh.geometry.getAttribute('washScale');
@@ -1167,7 +1185,7 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
           }
           return a * smoothstep(-0.5 * w, 1.5 * w, end);
         }
-        vec3 shadeFace(vec3 normal, vec3 texel) {`)
+        vec3 shadeFace(vec3 normal, vec3 texel, vec3 wallAO, float shelterAtEdge) {`)
       .replace('#include <logdepthbuf_fragment>', '')
       .replace('#include <map_fragment>', 'diffuseColor.rgb *= texel;')
       .replace('#include <color_fragment>', BUILDING_COLOUR)
@@ -1213,8 +1231,26 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
               first = (a.rgb * weights.x + b.rgb * weights.y) / max(alpha, 1e-5);
             }
           #endif
-          vec3 colour = shadeFace(normalize(vNormal), first);
-          if (concave) colour = 0.5 * (colour + shadeFace(vInnerFace.xyz, second));
+          if (coverage <= 0.0) discard;
+          vec3 n = normalize(vNormal);
+          vec3 joint = vec3(1.0);
+          float shelterAtEdge = 0.0;
+          #ifdef CITY_CONCRETE
+            // A recess has one contact and one shelter value, even though
+            // its two faces can have different colours and sun exposure.
+            shelterAtEdge = texture(tShelter, vShelter).r;
+            float eye = length(vViewPosition);
+            if (concave) {
+              joint = insideJoint(eye);
+            } else {
+              // Recover the other face by reflecting about the bevel.
+              vec3 outer = reflect(-vInnerFace.xyz, n);
+              joint = min(wallOcclusion(wallNormal(outer), eye),
+                          wallOcclusion(wallNormal(vInnerFace.xyz), eye));
+            }
+          #endif
+          vec3 colour = shadeFace(n, first, joint, shelterAtEdge);
+          if (concave) colour = 0.5 * (colour + shadeFace(vInnerFace.xyz, second, joint, shelterAtEdge));
           gl_FragColor.rgb = colour;
           // Pencil pressure changes coverage. Keep the corner's full Lambert colour.
           float alpha = debug > 0.5 ? coverage : coverage * (1.38 - 0.38 * coverage);

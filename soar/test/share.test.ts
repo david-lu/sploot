@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { newBounceGradient, newCloudGradient } from '../src/cloudGradient';
 import { hazeFromDensity } from '../src/haze';
+import { QUALITY_PRESETS } from '../src/quality';
 import { presetViews, SKIES } from '../src/looks';
 import { openSettingsCode, openSettingsFile, PERSONAL, settingsCode, settingsFile, type InRange, type Options } from '../src/share';
 import { initialSkyStops } from '../src/skyGradient';
@@ -101,6 +102,59 @@ describe('sharing Soar settings', () => {
       expect(await openSettingsCode(await settingsCode(edited, true), range)).toEqual(edited);
       expect(openSettingsFile(settingsFile(edited, true), range)).toEqual(edited);
     }
+  });
+
+  it('shares optional building controls with personal settings and accepts earlier links', async () => {
+    const source = settings();
+    const lod = { buildingReduction: '80%', simplifyAt: 150, lowPolyAt: 450 };
+    Object.assign(source, lod);
+    expect(await openSettingsCode(await settingsCode(source, true), range)).toMatchObject(lod);
+    const file = JSON.parse(settingsFile(source, true));
+    for (const key of Object.keys(lod)) delete file.soar.personal[key];
+    const previous = openSettingsFile(JSON.stringify(file), range);
+    expect(previous).not.toBeNull();
+    const lookOnly = openSettingsFile(settingsFile(source, false), range);
+    for (const key of Object.keys(lod)) {
+      expect(previous).not.toHaveProperty(key);
+      expect(lookOnly).not.toHaveProperty(key);
+    }
+    for (const bad of [{ buildingReduction: '99%' }, { simplifyAt: -1 }, { simplifyAt: 0.5 }, { lowPolyAt: 17000 }]) {
+      file.soar.personal = { ...file.soar.personal, ...lod, ...bad };
+      expect(openSettingsFile(JSON.stringify(file), range)).toBeNull();
+    }
+  });
+
+  it('round trips individual quality choices only with personal settings', async () => {
+    const source = settings();
+    expect(source.quality).toEqual(QUALITY_PRESETS.Low);
+    const styleOnly = settingsFile(source, false);
+    source.quality = { ...QUALITY_PRESETS.Medium, fishLight: true };
+    Object.assign(source, { draw: 4300, sharp: 0.75, cloudSharp: true, wispDraw: 1200, shadowReach: 400, detail: 0.8 });
+    expect(settingsFile(source, false)).toEqual(styleOnly);
+    const code = await settingsCode(source, true);
+    expect(await openSettingsCode(code, range)).toEqual(source);
+    expect(openSettingsFile(settingsFile(source, true), range)).toEqual(source);
+    expect(openSettingsFile(settingsFile(source, false), range)).not.toHaveProperty('quality');
+    const file = JSON.parse(settingsFile(source, true));
+    file.soar.personal.quality.smaa = 'false';
+    expect(openSettingsFile(JSON.stringify(file), range)).toBeNull();
+    delete file.soar.personal.quality.smaa;
+    expect(openSettingsFile(JSON.stringify(file), range)).toBeNull();
+  });
+
+  it('migrates both old performance modes and accepts earlier personal settings', () => {
+    const file = JSON.parse(settingsFile(settings(), true));
+    delete file.soar.personal.quality;
+    const previous = openSettingsFile(JSON.stringify(file), range);
+    expect(previous).toHaveProperty('fov', 62);
+    expect(previous).not.toHaveProperty('quality');
+    for (const mode of [false, true]) {
+      file.soar.personal.performanceMode = mode;
+      expect(openSettingsFile(JSON.stringify(file), range)?.quality)
+        .toEqual(mode ? QUALITY_PRESETS.Low : QUALITY_PRESETS.High);
+    }
+    file.soar.personal.performanceMode = 'false';
+    expect(openSettingsFile(JSON.stringify(file), range)).toBeNull();
   });
 
   it('leaves pitch and ambient sound choices alone when opening older personal settings', () => {

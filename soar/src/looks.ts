@@ -1,3 +1,4 @@
+import { keepQuality, QUALITY_LABELS, QUALITY_RANGES } from './quality';
 import { HAZE_HEIGHT, presetHaze as haze, validHazeProfile, type HazeProfile, type ViewHaze } from './haze';
 import { usesGradient, type DirectionalGradients } from './cloudGradient';
 import { sameSky, validSkyStops, type SkyGradients, type SkyStop } from './skyGradient';
@@ -23,16 +24,16 @@ const WATERCOLOUR = {
 // and the bank layer for the air around its lower storeys. Cloud brushwork
 // breaks up the colour transitions. Keep grain and the all-over stroke pass off.
 const BASE = {
-  draw: 7000, detail: 1, sharp: Math.min(globalThis.devicePixelRatio ?? 1, 2), cloudSharp: false,
+  ...QUALITY_RANGES, sharp: Math.min(globalThis.devicePixelRatio ?? 1, 2), cloudSharp: false,
   paintedWalls: true, gardens: true, plantShadows: false, paintFilter: 1, paintFrom: 45, washWidth: 1, washStrength: 0.8,
   edges: true, edgeDebug: false, edgeWidth: 5, edgeOpacity: 0.5, edgeWobble: 0, edgeSketch: 1, edgeReach: 300,
   autoExposure: true, manualExposure: 8, exposureComp: 0, bloomOn: false, bloom: 0.05,
   punch: 1, ao: 1, aoRadius: 2, glare: false, glareBloom: 1, glareWash: 1, glareGhosts: 1,
   gradeBright: 1, gradeTint: '#ffffff', gradeTintAmount: 0,
   rain: 0, wetness: 0, specularity: 1, upperAtmosphere: 0, upperAltitude: 650, facadeContrast: 0.42,
-  shadows: true, shadowReach: 1000, localShadowOpacity: 1, matchShadowsToSky: true,
+  shadows: true, localShadowOpacity: 1, matchShadowsToSky: true,
   shadowByHeight: true, skySingle: false, cloudHazeOn: true, skyHazeMix: 1,
-  arrows: false, wispDraw: 2500, distantWisps: 0.2, cloudBlend: 0.85, cloudBillows: 1, cloudLitNoise: 0,
+  arrows: false, distantWisps: 0.2, cloudBlend: 0.85, cloudBillows: 1, cloudLitNoise: 0,
   cloudTextureStrength: 1, cloudTextureSize: 1,
   ...HAZE_HEIGHT, ...WATERCOLOUR, ...SHADOW_BRUSH, ...WALL_AO,
   cloudStrokes: 0, cloudStrokeSoft: 0.6, cloudBands: 0, cloudEdgeSoft: 0.5, cloudDryLight: 0.32,
@@ -989,15 +990,15 @@ export function isPresetSky(name: string, sky: SkyStop[] | null | undefined) {
   return sameSky(sky, Object.hasOwn(views, name) ? views[name].skyAway : null);
 }
 
-function matchesLook(options: Look, preset: Look) {
+function matchesLook(options: Look, preset: Look, styleOnly = false) {
   const profile = options.hazeProfile?.enabled ? options.hazeProfile : null;
   return sameHaze(profile, preset.hazeProfile) && (Object.keys(preset) as (keyof Look)[])
-    .every(k => k === 'hazeProfile' || options[k] === preset[k]);
+    .every(k => k === 'hazeProfile' || options[k] === preset[k] || (styleOnly && Object.hasOwn(QUALITY_LABELS, k)));
 }
 
 export function currentLook(options: Look & DirectionalGradients & ViewSettings) {
   if (usesGradient(options) || options.skyToward) return '';
-  return Object.keys(SKIES).find(name => matchesLook(options, SKIES[name])
+  return Object.keys(SKIES).find(name => matchesLook(options, SKIES[name], true)
     && (options.skyAway === undefined || isPresetSky(name, options.skyAway))
     && (!options.awayHaze || sameAir(options.awayHaze, views[name].awayHaze))) ?? '';
 }
@@ -1016,5 +1017,5 @@ export function applyLook(options: Settings, name: string) {
   };
   remember(options);
   if (options.awayHaze) remember(options.awayHaze);
-  Object.assign(options, structuredClone(SKIES[name]), presetViews(name, options.awayHaze?.customHaze), { cloudPalette: name });
+  Object.assign(options, structuredClone(SKIES[name]), presetViews(name, options.awayHaze?.customHaze), { cloudPalette: name }, keepQuality(options));
 }

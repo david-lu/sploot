@@ -1,3 +1,4 @@
+import { keepQuality, QUALITY_KEYS, QUALITY_PRESETS, validQuality } from './quality';
 import { decodeLook, diff, encodeLook, readSettings, settingsJson } from '../../demo/share';
 import { validCloudGradient, type CloudGradient, type GradientSettings } from './cloudGradient';
 import type { ViewHaze } from './haze';
@@ -5,11 +6,13 @@ import { CLEAR, copyViewHaze, validViewHaze, type Look } from './looks';
 import { PIGMENTS, WALL_MODES } from './wallAO';
 import { validSkyStops, type SkyStop } from './skyGradient';
 import { validAmbientSound, type AmbientSound } from './sound';
+import { BUILDING_DEFAULTS, validLodDistance, validReduction } from './buildingLod';
 
 export const PERSONAL = {
+  ...BUILDING_DEFAULTS,
   sick: false, steerWithCamera: true, help: true, anim: false, hud: true, fps: false, where: false,
   diveStrength: 1, flareStrength: 1,
-  fov: 62, adaptiveSharpness: false, sound: true, volume: 0.8, ambientSound: 'Auto' as AmbientSound, shake: true,
+  fov: 62, quality: QUALITY_PRESETS.Low, adaptiveSharpness: false, sound: true, volume: 0.8, ambientSound: 'Auto' as AmbientSound, shake: true,
 };
 
 export const PITCH_RANGE = { min: 0.25, max: 1.5 };
@@ -80,9 +83,13 @@ const LINK_FIELDS = [...EDGE_FIELDS, 'plantShadows'] as const;
 function snapshot(o: Options, personal: boolean) {
   const take = <T extends object>(source: T, template: T) => Object.fromEntries(
     (Object.keys(template) as (keyof T)[]).filter(k => k !== 'customHaze').map(k => [k, source[k]]));
+  const look = take(o, CLEAR);
+  // Older links require these fields. Keep the sender's device settings
+  // private when sharing style alone, including the display pixel ratio.
+  if (!personal) Object.assign(look, keepQuality(CLEAR), { sharp: 1 });
   return {
     cloudPalette: o.cloudPalette,
-    look: take(o, CLEAR),
+    look,
     skyToward: o.skyToward, skyAway: o.skyAway, skyFlat: o.skyFlat,
     ...gradients(o), awayGradients: gradients(o.awayGradients),
     awayHaze: take(o.awayHaze, copyViewHaze(o)),
@@ -101,7 +108,9 @@ export async function settingsCode(o: Options, personal: boolean) {
     : o.facadeContrast !== CLEAR.facadeContrast ? FACADE_FIELDS
     : LIGHTING_FIELDS.some(k => o[k] !== CLEAR[k]) ? LIT_FIELDS
     : o.rain || o.wetness ? WEATHER_FIELDS : LINK_FIELDS_V1;
-  const packed = { ...state, look: keys.map(k => state.look[k]) };
+  // Links store flags in QUALITY_KEYS order. Files keep descriptive names.
+  const personalFields = state.personal && { ...state.personal, quality: QUALITY_KEYS.map(k => Number(o.quality[k])).join('') };
+  const packed = { ...state, personal: personalFields, look: keys.map(k => state.look[k]) };
   return encodeLook({ soar: diff(packed, null) });
 }
 
@@ -156,11 +165,23 @@ function readSnapshot(data: Record<string, unknown> | null, inRange: InRange) {
   const personal: Partial<typeof PERSONAL> = {};
   if (s.personal !== undefined) {
     if (!record(s.personal)) return null;
+    const legacy = s.personal.performanceMode;
+    if (legacy !== undefined) {
+      if (typeof legacy !== 'boolean') return null;
+      personal.quality = legacy ? QUALITY_PRESETS.Low : QUALITY_PRESETS.High;
+    }
     for (const k of Object.keys(PERSONAL) as (keyof typeof PERSONAL)[]) {
       const value = s.personal[k];
       // Leave personal choices alone when a link predates the control.
-      if (value === undefined && (k === 'ambientSound' || k === 'diveStrength' || k === 'flareStrength')) continue;
-      if (k === 'ambientSound') {
+      if (value === undefined && (Object.hasOwn(BUILDING_DEFAULTS, k) || k === 'quality'
+          || k === 'ambientSound' || k === 'diveStrength' || k === 'flareStrength')) continue;
+      if (k === 'quality') {
+        if (!validQuality(value)) return null;
+      } else if (k === 'buildingReduction') {
+        if (!validReduction(value)) return null;
+      } else if (k === 'simplifyAt' || k === 'lowPolyAt') {
+        if (!validLodDistance(value, k)) return null;
+      } else if (k === 'ambientSound') {
         if (!validAmbientSound(value)) return null;
       } else if (k === 'diveStrength' || k === 'flareStrength') {
         if (!validPitchStrength(value)) return null;
@@ -182,6 +203,12 @@ export async function openSettingsCode(code: string, inRange: InRange) {
   if (code.length > (code.startsWith('j') ? MAX_SETTINGS_BYTES * 2 : 16384)) return null;
   const data = await decodeLook(code);
   if (!record(data?.soar)) return null;
+  const personal = data.soar.personal;
+  if (record(personal) && typeof personal.quality === 'string') {
+    const bits = personal.quality;
+    if (bits.length !== QUALITY_KEYS.length || /[^01]/.test(bits)) return null;
+    personal.quality = Object.fromEntries(QUALITY_KEYS.map((k, i) => [k, bits[i] === '1']));
+  }
   const values = data.soar.look;
   if (!Array.isArray(values)) return null;
   const keys = [LINK_FIELDS_V1, WEATHER_FIELDS, LIT_FIELDS, FACADE_FIELDS, EDGE_FIELDS, LINK_FIELDS].find(fields => fields.length === values.length);

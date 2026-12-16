@@ -371,6 +371,30 @@ describe('robot rooftops', () => {
     expect(solid.roofReady(roof)).toBe(false);
   });
 
+  it('shortens the visual fade without unloading distant roofs or their collision shapes', () => {
+    const { solid, npcs } = station(true);
+    const { view, mesh, fade } = render(npcs);
+    const eye = new THREE.Vector3(975, 86, 0);
+    solid.focus(eye.toArray());
+    view.update(eye, ROOF_REACH, 0);
+    expect(mesh('cargoFar').visible).toBe(true);
+    const site = view.sites.active[0];
+    const shapes = site.release.slice();
+    expect(shapes.length).toBeGreaterThan(0);
+    expect(view.update(eye, ROOF_REACH, 1, true)).toBe(true);
+    expect(mesh('cargoFar').visible).toBe(false);
+    expect(view.sites.active[0]).toBe(site);
+    expect(site.release).toEqual(shapes);
+    view.update(eye.setX(520), ROOF_REACH, 2, true);
+    expect(fade('cargoFar')).toBeGreaterThan(0);
+    expect(fade('cargoFar')).toBeLessThan(1);
+    view.update(eye.setX(320), ROOF_REACH, 3, true);
+    expect(fade('cargoFar')).toBe(1);
+    view.update(eye.setX(975), ROOF_REACH, 4);
+    expect(mesh('cargoFar').visible).toBe(true);
+    expect(site.release).toEqual(shapes);
+  });
+
   it('skips empty shadow tiles between roofs and reuses settled fades', () => {
     const other: Block = { kind: 'rock', min: [90, 0, -30], max: [150, 80, 30] };
     const { view, mesh } = render(new Gunners({ ...town, blocks: [roof, other] }));

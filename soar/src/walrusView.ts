@@ -4,14 +4,17 @@ import { charcoalMaterial } from './charcoal';
 import type { Flyer } from './flight';
 import { hoistAngle } from './mounting';
 import { RIDER_Z, RIDER_DROP, TAIL_KICK, TAIL_SWEEP, tailSway } from './walrus';
+import { setWalrusDetail } from './walrusDetail';
 import { foreRoot, headPivot, rearRoot, span, spread, walrusGeometry } from './walrusGeometry';
 
 const { sin, cos, PI } = Math;
 const { smoothstep } = THREE.MathUtils;
 
 export class WalrusView extends THREE.Group {
+  fullDetail = false;
   private readonly scratch = new THREE.Vector3();
   private readonly body: THREE.SkinnedMesh;
+  private readonly caster: THREE.SkinnedMesh;
   private readonly head = new THREE.Bone();
   private readonly fins: THREE.Bone[] = [];
 
@@ -47,12 +50,23 @@ export class WalrusView extends THREE.Group {
     // share every joint, blink and stroke.
     const depth = new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.BackSide });
     depth.allowOverride = false;
-    const caster = new THREE.SkinnedMesh(body.geometry, depth);
+    const caster = this.caster = new THREE.SkinnedMesh(body.geometry, depth);
     caster.layers.set(SOLDIER_LAYER);
     caster.morphTargetInfluences = body.morphTargetInfluences;
     caster.boundingSphere = body.boundingSphere;
     caster.bind(body.skeleton, body.bindMatrix);
     body.add(caster);
+  }
+
+  async loadDetail(url: string) {
+    // The full procedural mesh is already usable if this optional bake is missing.
+    let data: ArrayBuffer;
+    try {
+      const response = await fetch(url);
+      if (!response.ok) return;
+      data = await response.arrayBuffer();
+    } catch { return; }
+    setWalrusDetail(this.body, this.caster, data, () => this.fullDetail);
   }
 
   update(f: Flyer) {

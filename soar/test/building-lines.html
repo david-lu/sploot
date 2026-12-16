@@ -10,6 +10,7 @@
   import * as THREE from 'three';
   import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
   import { City, NEAR_SHADOW_FILTER, SATURATION } from '../src/city';
+  import { buildingLevels } from '../src/buildingLod';
   import { skylineTowers } from '../src/skyline';
   import { bindShelter, buildingShelter } from '../src/shelter';
   import { SEA_SIZE } from '../src/world';
@@ -1325,6 +1326,7 @@
   // cloth must still cast into the atlas without sampling its own tile.
   {
     const walrus = new WalrusView();
+    await walrus.loadDetail('/characters/walrus-lods.bin');
     const cloth = new THREE.Mesh(new THREE.PlaneGeometry(0.6, 0.6),
       charcoalMaterial(new THREE.MeshLambertMaterial({ side: THREE.DoubleSide }), 'shawl', true));
     cloth.rotation.x = -Math.PI / 2;
@@ -1539,6 +1541,31 @@
     });
     const continuous = !visible && casts.every(n => n === wide) && gl.getError() === gl.NO_ERROR;
     output.textContent += `${continuous ? 'PASS' : 'FAIL'}  offscreen towers casting across detail bands  ${casts.join(', ')}\n`;
+
+    // Check the actual storey slots and signed fades, including the direct
+    // switch from full to low poly and changes to the wide shadow mesh.
+    {
+      const storey = buildings.storeys[0], batches = buildings.kinds[storey.kind].lods;
+      const collision = buildings.solids()[0].mesh().indices;
+      const sample = (buildingReduction, d) => {
+        const levels = buildingLevels(1, true, { buildingReduction, simplifyAt: 150, lowPolyAt: 500 });
+        const at = storey.centre.clone();
+        at.z += storey.reach + d;
+        buildings.update(at, 7000, 1, levels, undefined, 500);
+        return batches.map(b => {
+          const slot = b.slots.indexOf(storey);
+          return slot < 0 ? 0 : b.fade.getX(slot);
+        }).join();
+      };
+      lights[0].shadow.needsUpdate = false;
+      const direct = sample('80%', 150) === '0.5,0,-0.5' && buildings.wideLod === 2
+        && lights[0].shadow.needsUpdate && sample('80%', 165) === '0,0,1';
+      const staged = sample('40% → 80%', 150) === '0.5,-0.5,0' && buildings.wideLod === 1
+        && sample('40% → 80%', 500) === '0,0.5,-0.5' && sample('40%', 900) === '0,1,0';
+      const full = sample('Off', 900) === '1,0,0' && buildings.wideLod === 0;
+      const lod = direct && staged && full && buildings.solids()[0].mesh().indices === collision;
+      output.textContent += `${lod ? 'PASS' : 'FAIL'}  building transitions, wide shadows and fixed collision mesh  ${[direct, staged, full]}\n`;
+    }
 
     // Keep the same patch of wall exactly in frame under flat light. Beyond
     // the detail range the wash should stay fixed as the camera moves.

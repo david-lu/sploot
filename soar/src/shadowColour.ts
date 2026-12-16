@@ -136,12 +136,15 @@ export const SHADOW_COLOUR_GLSL = /* glsl */ `
       // Look along the surface in both directions. A jamb runs from
       // sheltered space to open sky. Its opening faces the less covered
       // end. An exposed wall keeps its own normal at any orientation.
-      vec2 tangent = normalize(vec2(-n.z, n.x));
+      // shelterChange normalizes in cell space. Only the opening itself
+      // needs a unit tangent in metres.
+      vec2 tangent = vec2(-n.z, n.x);
       float change = shelterChange(tangent);
-      float recess = smoothstep(0.25, 0.70, abs(change)) * vertical;
-      vec2 opening = tangent * sign(change);
       float value = facadeValue(n.xz, sun);
-      if (recess > 0.0) value = mix(value, facadeValue(opening, sun), recess);
+      if (abs(change) <= 0.25) return WallLight(mix(1.0, value, vertical), 1.0);
+      float recess = smoothstep(0.25, 0.70, abs(change)) * vertical;
+      vec2 opening = normalize(tangent) * sign(change);
+      value = mix(value, facadeValue(opening, sun), recess);
       value = mix(1.0, value, vertical) * (1.0 - 0.45 * facadeContrast * recess);
       // Limit the beam on a return to the projected area of its opening.
       // A wall facing away from the sun admits no direct light through it.
@@ -254,12 +257,7 @@ export const SHADOW_COLOUR_GLSL = /* glsl */ `
 
 const SUN_REFLECTION_GLSL = /* glsl */ `
   uniform float buildingSpecular, distantSunlight, soarFadeFrom;
-  vec3 sunReflection(vec3 n, vec3 eye, vec3 beam, float polish, float dab) {
-    // Reflect the visible sun. The direction used for shadow projection
-    // stops descending at 16 degrees, well before the disc reaches the skyline.
-    vec3 sun = normalize(shadowSun);
-    float facing = min(dot(n, sun), dot(n, eye));
-    if (facing <= 0.0 || sun.y <= 0.0) return vec3(0.0);
+  vec3 sunReflection(vec3 n, vec3 eye, vec3 beam, float polish, float dab, vec3 sun, float facing) {
     float wall = 1.0 - smoothstep(0.15, 0.75, abs(n.y));
     #ifdef CITY_CONCRETE
       // Keep the strong glints outside. Window reveals and cut floors
@@ -485,7 +483,11 @@ export function surfaceShadows(shader: THREE.WebGLProgramParametersWithUniforms)
       #ifdef CITY_SHELTER
         // Leave some bounce in window recesses. Cover affects the room's
         // illumination once, while the air in front still gets the full sky.
-        shelter = texture(tShelter, vShelter).r;
+        #ifdef CITY_CONCRETE
+          shelter = wallShelter;
+        #else
+          shelter = texture(tShelter, vShelter).r;
+        #endif
         // Carve the openings out of reflected light only. Let the added
         // definition give way to the old broad shadow before the skyline.
         float depth = mix(windowDepth, buildingAwayWindowDepth, away);
@@ -527,8 +529,14 @@ export function surfaceShadows(shader: THREE.WebGLProgramParametersWithUniforms)
         #endif
         n = n * mat3(viewMatrix);
         vec3 eye = geometryViewDir * mat3(viewMatrix);
-        float dab = reflectionDabs(castPoint, footprint);
-        reflection = surfaceSpecularity * reflectionStrength * sunReflection(n, eye, sunlight, polish, dab);
+        // The visible sun can be below the horizon while the shadow
+        // projector is still raised. Only wet paint also reflects the sky.
+        vec3 sun = normalize(shadowSun);
+        float sunFacing = min(dot(n, sun), dot(n, eye));
+        bool glint = sunFacing > 0.0 && sun.y > 0.0 && reflectionStrength > 0.0 && exposureToSun > 0.0;
+        float dab = (glint || surfaceWetness > 0.0) ? reflectionDabs(castPoint, footprint) : 0.0;
+        if (glint) reflection = surfaceSpecularity * reflectionStrength
+          * sunReflection(n, eye, sunlight, polish, dab, sun, sunFacing);
         if (surfaceWetness > 0.0) {
           #if defined(CITY_CONCRETE) && !defined(CITY_EDGE)
             if (n.y > 0.85 && distanceToEye < 55.0 && bareConcrete > 0.0)

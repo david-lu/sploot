@@ -17,9 +17,16 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #9cc8ea; fon
   border: min(22vmin, 240px) solid transparent;
   border-image: url(./loading-frame.svg) 160;
 }
+/* SOAR glyphs from https://www.dafont.com/black-chancery.font (public domain). */
+@font-face {
+  font-family: 'Black Chancery';
+  src: url(./black-chancery-soar.woff2) format('woff2');
+  font-display: swap;
+}
 #loading-title {
-  margin: 0; font: 400 min(18vw, 15vh, 144px)/1 Georgia, 'Times New Roman', serif;
-  letter-spacing: .2em; padding-left: .2em; color: #aa7929;
+  margin: 0; font: 400 min(18vw, 15vh, 144px)/1 'Black Chancery', Georgia, 'Times New Roman', serif;
+  /* Keep the R's flourish inside the gradient. */
+  padding: 0 .45em .08em 0; color: #aa7929;
 }
 @supports (background-clip: text) {
   #loading-title {

@@ -72,6 +72,25 @@ function backPoint(shawl: Shawl, t: number) {
 const hemTip = (shawl: Shawl) => backPoint(shawl, 1);
 
 describe('Fey’s shawl', () => {
+  it('keeps the cloth guides and hair contact points on the cheaper surface', () => {
+    const detailed = new Shawl(), fast = new Shawl();
+    const original = fast.geometry;
+    fast.setPerformanceMode(true);
+    expect(fast.geometry.index!.count * 4).toBe(original.index!.count);
+    for (const open of [0, 0.45, 1, 0.78, 0]) {
+      for (const cape of [detailed, fast]) pose(cape, open, { vel: [4, -1, 19] });
+      for (const t of [0, 0.25, 0.5, 1]) expect(backPoint(fast, t)).toEqual(backPoint(detailed, t));
+      for (const x of [-0.1, 0, 0.1]) {
+        const p = new Vector3(x, -0.06, -0.1);
+        expect(fast.hairClearance(p)).toBe(detailed.hairClearance(p));
+      }
+    }
+    fast.setPerformanceMode(false);
+    expect(fast.geometry).toBe(original);
+    for (const cape of [detailed, fast]) pose(cape, 0.9);
+    expect(fast.geometry.attributes.position.array).toEqual(detailed.geometry.attributes.position.array);
+  });
+
   it('matches indexed area-weighted normals and joins the two UV edges', () => {
     const shawl = new Shawl();
     for (const open of [0, 0.5, 1]) {

@@ -173,16 +173,11 @@ export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, p
 
 const CONCRETE_PAINT = /* glsl */ `
   #ifdef CITY_EDGE
-    // A bevel bisects two faces. Recover the first normal by reflecting
-    // the second about that bisector, so a stroke meeting a third wall
-    // picks up the wash even if the wall and slab don't share an edge.
-    bool inner = vInnerFace.w > 0.5;
-    vec3 firstN = inner ? normal : reflect(-vInnerFace.xyz, normal);
-    vec3 wallAO = wallOcclusion(wallNormal(firstN), inner, length(vViewPosition));
-    if (!inner) wallAO = min(wallAO, wallOcclusion(wallNormal(vInnerFace.xyz), false, length(vViewPosition)));
+    float wallShelter = shelterAtEdge;
   #else
+    float wallShelter = texture(tShelter, vShelter).r;
     vec3 slope = cross(dFdx(vShelter), dFdy(vShelter));
-    vec3 wallAO = wallOcclusion(slope / max(length(slope), 1e-20), false, length(vViewPosition));
+    vec3 wallAO = wallOcclusion(slope / max(length(slope), 1e-20), length(vViewPosition));
   #endif
   float paintDetail = 1.0;
   float polish = 0.5;
@@ -213,7 +208,7 @@ const CONCRETE_PAINT = /* glsl */ `
     ground *= 1.0 + 0.21 * pigment.x + 0.31 * pools.r + 0.16 * chalk;
     ground = mix(base, ground, washStrength);
     // The exposed faces weather most. Keep the recesses behind windows quiet.
-    ground = mix(ground, vec3(0.122, 0.122, 0.125), 0.8 * texture(tShelter, vShelter).r);
+    ground = mix(ground, vec3(0.122, 0.122, 0.125), 0.8 * wallShelter);
 
     // Measure each point on the wall so a long facade fades continuously.
     // Keep just the grain of the concrete map (mean linear luminance 0.117).

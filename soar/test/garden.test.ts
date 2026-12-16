@@ -7,8 +7,8 @@ import { mossDabs } from '../src/moss';
 
 const width = 48, height = 160;
 
-function makeView(shadows?: THREE.Uniform<boolean>) {
-  const view = new RoofGarden(new THREE.MeshLambertMaterial(), shadows);
+function makeView(shadows?: THREE.Uniform<boolean>, reach?: THREE.Uniform<number>) {
+  const view = new RoofGarden(new THREE.MeshLambertMaterial(), shadows, reach);
   const meshes = view.children as THREE.Mesh<THREE.InstancedBufferGeometry>[];
   const plants = meshes.filter(m => m.name !== 'root shade' && !m.name.endsWith(' distant')).map(m => m.geometry);
   const distant = meshes.filter(m => m.name.endsWith(' distant')).map(m => m.geometry);
@@ -281,6 +281,28 @@ it('keeps fern leaflets attached to their curved stems at both detail levels', (
   }
   expect(leaflets.length).toBeGreaterThan(0);
   for (const leaf of leaflets) expect(nodes.some(node => node.distanceTo(leaf) < 1e-6)).toBe(true);
+});
+
+it('changes plant reach and mesh detail independently on an existing roof', () => {
+  const reach = new THREE.Uniform(48);
+  const { view, plants, distant, shade } = makeView(new THREE.Uniform(true), reach);
+  const moss = gardenMap(new Float32Array(width * width).fill(height), width, height);
+  const roof = new THREE.Matrix4().makeScale(20, 20, 20);
+  const eye = new THREE.Vector3(10, 84, 10);
+  view.show(moss, roof, eye);
+  expect(shade.instanceCount).toBe(0);
+  reach.value = 96;
+  view.show(moss, roof, eye);
+  const total = shade.instanceCount;
+  expect(total).toBeGreaterThan(0);
+  expect(distant.some(g => g.instanceCount > 0)).toBe(true);
+  view.show(moss, roof, eye, undefined, true);
+  expect(shade.instanceCount).toBe(total);
+  expect(distant.every(g => !g.instanceCount)).toBe(true);
+  expect(plants.some(g => g.instanceCount > 0)).toBe(true);
+  reach.value = 48;
+  view.show(moss, roof, eye, undefined, true);
+  expect(shade.instanceCount).toBe(0);
 });
 
 it('keeps the same roots and shadows when switching to cheaper distant strips', () => {

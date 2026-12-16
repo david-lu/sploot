@@ -100,5 +100,24 @@
       row.append(frame);
     }
   }
+  // Compare clipped warning arrows with an unrestricted draw at several
+  // bearings, with and without a second mark. Keep the halo intact.
+  const clipped = new Uint8Array(width * height * 4), full = new Uint8Array(clipped.length);
+  const arrow = { pos: [0, 0, 0], age: 0 };
+  for (const mixed of [false, true]) for (const distance of [25, 210, 380]) {
+    const group = { missiles: [arrow], awake: mixed ? [npc] : [], grounded: () => true };
+    npc.detection = 0.3;
+    arrow.pos[2] = camera.position.z - distance;
+    for (const angle of [-2.6, -1.5, 0, 0.8, Math.PI]) {
+      camera.rotation.y = angle;
+      ring.update(group, camera, bounds, 0.1);
+      gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, clipped);
+      checks.push(!gl.isEnabled(gl.SCISSOR_TEST));
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, full);
+      checks.push(full.every((value, i) => clipped[i] === value));
+    }
+  }
   results.textContent = checks.every(Boolean) ? 'PASS' : 'FAIL';
 </script>

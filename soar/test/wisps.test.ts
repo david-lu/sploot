@@ -25,6 +25,29 @@ function wisps(spin: number, speed = 50, middleWidth = 50) {
 }
 
 describe('updraft wisps', () => {
+  it('matches the shorter fade to culling and respects smaller user limits', () => {
+    const { view, surface } = wisps(25);
+    const full = surface.geometry;
+    const range = surface.material.uniforms.uRange;
+    const eye = new THREE.Vector3(300, 400, surface.geometry.boundingBox!.max.z + 1400);
+    view.setWispRange(2500, true);
+    view.update(0, eye);
+    expect(range.value).toBe(1250);
+    expect(surface.visible).toBe(false);
+    view.setWispRange(2500, false);
+    view.update(0, eye);
+    expect(surface.visible).toBe(true);
+    expect(surface.geometry).not.toBe(full);
+    view.fullWisps = true;
+    view.update(0, eye);
+    expect(surface.geometry).toBe(full);
+    view.fullWisps = false;
+    view.update(0, eye);
+    expect(surface.geometry).not.toBe(full);
+    view.setWispRange(500, true);
+    expect(range.value).toBe(500);
+  });
+
   it('skips fully transparent distant strands but keeps nearby strands and debug tubes', () => {
     const { view, surface, tube } = wisps(25);
     const edge = surface.geometry.boundingBox!.max.z;
