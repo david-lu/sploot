@@ -5,18 +5,24 @@ import {
 import type { Look } from './looks';
 import { el, type Panel } from './panel';
 
-const sides: Bearing[] = ['toward', 'away'];
-
-export function cloudGradientPanel(panel: Panel, options: Look & GradientSettings, apply: () => void) {
-  const section = panel.section('Cloud gradient');
+export function cloudGradientPanel(panel: Panel, options: Look & GradientSettings & { awayGradients: GradientSettings }, apply: () => void) {
+  const section = panel.viewSection('Cloud gradient');
+  let side: Bearing = panel.direction;
+  const edits = () => side === 'away' ? options.awayGradients : options;
+  const selections = { toward: { cloudGradient: 1, cloudBounceGradient: 1 }, away: { cloudGradient: 1, cloudBounceGradient: 1 } };
+  panel.onDirectionChange(() => {
+    side = panel.direction;
+    selected = selections[side][channel];
+    sync();
+  });
   let channel: GradientKey = 'cloudGradient';
-  const active = () => options[channel] ?? (channel === 'cloudGradient'
+  const active = () => edits()[channel] ?? (channel === 'cloudGradient'
     ? newCloudGradient(options.cloudHighlightSoftness) : newBounceGradient());
   let gradient = active();
   let selected = 1, edge = Math.min(1, gradient.blends.length - 1);
   const commit = (enabled = true) => {
     gradient.enabled = enabled;
-    options[channel] = gradient;
+    edits()[channel] = gradient;
     apply();
   };
   const categories = el('div', { className: 'band-categories' });
@@ -27,17 +33,16 @@ export function cloudGradientPanel(panel: Panel, options: Look & GradientSetting
     const row = el('div');
     section.append(row);
     const toggle = panel.toggle(row, { label, tip, value: false, set: commit });
-    let last = 1;
     button.onclick = () => {
       if (key === channel) return;
       channel = key;
-      selected = last;
+      selected = selections[side][channel];
       sync();
     };
     return () => {
-      if (channel === key) last = selected;
+      if (channel === key) selections[side][channel] = selected;
       row.hidden = channel !== key;
-      toggle.checked = !!options[key]?.enabled;
+      toggle.checked = !!edits()[key]?.enabled;
       button.setAttribute('aria-pressed', String(channel === key));
       button.classList.toggle('enabled', toggle.checked);
     };
@@ -49,15 +54,15 @@ export function cloudGradientPanel(panel: Panel, options: Look & GradientSetting
   const editor = el('div', { className: 'cloud-gradient' });
   section.append(editor);
   const bar = el('div', { className: 'band-ramp', title: 'Click to insert a colour stop' });
-  const rows = sides.map(side => el('div', { className: 'band-strip', title: side === 'toward' ? 'Toward the sun' : 'Away from the sun' }));
-  bar.append(...rows);
+  const row = el('div', { className: 'band-strip' });
+  bar.append(row);
   const handles = el('div', { className: 'band-handles' });
   const indicator = el('div', { className: 'band-indicator' });
   const rail = el('div', { className: 'band-rail' }, bar, indicator, handles);
   const low = el('span'), high = el('span');
   const note = el('p', { className: 'tip' });
   editor.append(note, el('div', { className: 'band-caption' }, low, high), rail);
-  panel.tip(editor, 'Top faces the sun. Bottom faces away. Click a strip to add a stop or drag a handle to move it.');
+  panel.tip(editor, 'Click the strip to add a stop. Drag a handle to move it. Edits apply only to this direction.');
 
   const button = (label: string, tip: string, click: () => void) => {
     const b = el('button', { type: 'button', title: tip }, label);
@@ -80,16 +85,11 @@ export function cloudGradientPanel(panel: Panel, options: Look & GradientSetting
   const stopCard = el('div', { className: 'band-card' },
     el('div', { className: 'band-nav' }, stopLabel, el('span', { className: 'band-position' }, position, '%'), add, drop));
   const colours = el('div', { className: 'band-colours' });
-  const pickers = sides.map(side => {
-    const name = side === 'toward' ? 'Toward sun' : 'Away';
-    const input = el('input', { type: 'color' });
-    input.setAttribute('aria-label', name + ' stop colour');
-    input.oninput = () => { gradient.stops[selected][side] = input.value; commit(); };
-    const relink = button('↺', 'Follow the preset and sun height again', () => { gradient.stops[selected][side] = null; commit(); });
-    relink.setAttribute('aria-label', 'Relink ' + name.toLowerCase() + ' colour');
-    colours.append(el('div', {}, el('label', {}, name, input), relink));
-    return { input, relink };
-  });
+  const input = el('input', { type: 'color' });
+  input.oninput = () => { gradient.stops[selected][side] = input.value; commit(); };
+  const relink = button('Follow sun', 'Use the palette colour for this sun height.', () => { gradient.stops[selected][side] = null; commit(); });
+  const title = el('span');
+  colours.append(el('div', {}, el('label', {}, title, input), relink));
   stopCard.append(colours);
   const blendLabel = el('strong');
   const previous = button('‹', 'Previous transition', () => selectStop(edge - 1));
@@ -117,7 +117,7 @@ export function cloudGradientPanel(panel: Panel, options: Look & GradientSetting
   const reset = panel.button(editor, {
     label: 'Reset cloud gradient', tip: 'Return to four linked colours and restore the preset shading.',
     click: () => {
-      options[channel] = null;
+      edits()[channel] = null;
       selected = 1;
       apply();
     },
@@ -198,8 +198,8 @@ export function cloudGradientPanel(panel: Panel, options: Look & GradientSetting
       : 'To see this gradient, enable Bounce light in Clouds and raise Bounce strength above zero.';
     reset.textContent = reflected ? 'Reset bounce gradient' : 'Reset cloud gradient';
     reset.title = reflected ? 'Restore the preset’s reflected light and linked bounce colours.' : 'Restore the preset cloud colours and shading.';
-    reset.disabled = !options[channel];
-    const colours = sides.map(side => stops.map(s => stopColour(options, s, side, channel)));
+    reset.disabled = !edits()[channel];
+    const colours = stops.map(s => stopColour(options, s, side, channel));
     // Sample each interval separately so even a short, sharp band is visible.
     const strip = (row: string[], start: number, end: number) => {
       const paint = [];
@@ -212,12 +212,12 @@ export function cloudGradientPanel(panel: Panel, options: Look & GradientSetting
       }
       return 'linear-gradient(to right,' + paint.join(',') + ')';
     };
-    rows.forEach((row, i) => { row.style.background = strip(colours[i], 0, last); });
+    row.style.background = strip(colours, 0, last);
     if (handles.childElementCount !== stops.length) handles.replaceChildren(...stops.map((_, i) => makeHandle(i)));
     stops.forEach((s, i) => {
       const key = handles.children[i] as HTMLButtonElement;
       key.style.left = s.at * 100 + '%';
-      key.style.background = 'linear-gradient(' + colours[0][i] + ' 50%, ' + colours[1][i] + ' 50%)';
+      key.style.background = colours[i];
       key.classList.toggle('picked', i === selected);
       key.setAttribute('aria-pressed', String(i === selected));
       key.setAttribute('aria-label', (reflected ? 'Bounce' : 'Cloud') + ' stop ' + (i + 1) + ' at ' + Math.round(s.at * 100) + '%');
@@ -230,14 +230,14 @@ export function cloudGradientPanel(panel: Panel, options: Look & GradientSetting
     add.disabled = stops.length === MAX_CLOUD_STOPS;
     bar.style.cursor = add.disabled ? 'pointer' : 'copy';
     bar.title = add.disabled ? 'Eight stops in use. Remove a stop to add another.' : 'Click to insert a colour stop';
-    pickers.forEach(({ input, relink }, i) => {
-      input.value = colours[i][selected];
-      relink.disabled = stops[selected][sides[i]] === null;
-    });
+    title.textContent = reflected ? 'Reflected colour' : 'Cloud colour';
+    input.setAttribute('aria-label', (side === 'away' ? 'Away' : 'Toward sun') + ' stop colour');
+    input.value = colours[selected];
+    relink.disabled = stops[selected][side] === null;
     blendLabel.textContent = 'Blend ' + (edge + 1) + ' → ' + (edge + 2);
     indicator.style.marginLeft = stops[edge].at * 100 + '%';
     indicator.style.width = (stops[edge + 1].at - stops[edge].at) * 100 + '%';
-    sample.style.background = strip(colours[0], edge, edge + 1) + ' top/100% 50% no-repeat,' + strip(colours[1], edge, edge + 1) + ' bottom/100% 50% no-repeat';
+    sample.style.background = strip(colours, edge, edge + 1);
     previous.disabled = edge === 0;
     next.disabled = edge === last - 1;
     const b = blends[edge];

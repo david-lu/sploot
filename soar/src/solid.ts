@@ -174,6 +174,33 @@ export class CitySolid implements Solid {
     return hit ? fromY - hit.timeOfImpact : null;
   }
 
+  propGapFloor(x: number, y: number, z: number, radius: number, floor: number): number {
+    // Find both rims even off centre, where the far one can be a full
+    // body width away. Allow a millimetre for float32 city coordinates.
+    const width = 2 * radius + 0.001;
+    const at = { x: Math.fround(x), y: (y + floor) / 2, z: Math.fround(z) };
+    const column = new RAPIER.Cuboid(width, (y - floor) / 2, width);
+    const edges: { dx: number; dz: number; bottom: number; top: number; underfoot: boolean }[] = [];
+    this.rapier.intersectionsWithShape(at, this.level, column, box => {
+      const centre = box.translation().y, half = box.halfExtents()!.y;
+      const bottom = centre - half, top = centre + half;
+      const p = box.projectPoint(at, true)!.point;
+      const dx = p.x - at.x, dz = p.z - at.z;
+      const underfoot = Math.hypot(dx, dz) <= width / 2;
+      for (const edge of edges) {
+        // Only opposing faces can trap her. A lone ledge stays a drop.
+        if (edge.dx * dx + edge.dz * dz >= 0 || Math.hypot(dx - edge.dx, dz - edge.dz) >= width) continue;
+        if (Math.min(top, edge.top) <= Math.max(bottom, edge.bottom)) continue;
+        // Catch the higher rim first if the body overlaps it on descent.
+        if (underfoot && top <= y) floor = Math.max(floor, top);
+        if (edge.underfoot && edge.top <= y) floor = Math.max(floor, edge.top);
+      }
+      edges.push({ dx, dz, bottom, top, underfoot });
+      return true;
+    }, RAPIER.QueryFilterFlags.ONLY_FIXED, COLLISION.roofPropsOnly);
+    return floor;
+  }
+
   blocked(a: Vec3, b: Vec3): boolean {
     const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], l = Math.hypot(dx, dy, dz);
     if (l < 1e-6) return false;

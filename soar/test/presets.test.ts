@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { AWAY_KEYS, CLOUD_LIGHT_DEFAULTS, awayColoursAt } from '../src/lookColours';
 import { CLOUD_HAZE } from '../src/cloudHaze';
+import { newCloudGradient } from '../src/cloudGradient';
 import { HAZE_HEIGHT, hazeFromDensity, presetHaze, validHazeProfile } from '../src/haze';
 import * as v3 from '../src/looksV3';
 import * as legacy from '../src/legacyLooks';
@@ -207,6 +208,7 @@ describe('painted presets', () => {
       cloudAOAmount: 0.57, cloudHalfToneWidth: 0.43, cloudSkylight: 0.18, cloudShadowSoftness: 0.46,
       distantCloudContrast: 0.57, cloudFadeDistance: 2150, cloudAwayMid: '#c7b7df',
       cloudAwayLit: '#ffcead', cloudAwayShade: '#657eaf', cloudAwayDeep: '#31416b',
+      cloudAwayBounce: '#aab8f7', cloudAwaySoftness: 0.78,
     };
     for (const key of Object.keys(BUILDING_LIGHT_DEFAULTS)) delete old[key];
     const custom = { ...old, buildingBounce: 0.75 };
@@ -257,24 +259,63 @@ describe('painted presets', () => {
     }
   });
 
-  it('restores away band softness for contrasting palettes and respects a saved zero', () => {
-    for (const cloudPalette of ['Blood dawn', 'First light', 'Morning mist', 'Storm light', 'Golden hour', 'Last embers', 'Blue hour', 'Wind garden']) {
-      const preset = SKIES[cloudPalette];
+  it('restores away band softness in every preset and respects a saved zero', () => {
+    for (const [cloudPalette, preset] of Object.entries(SKIES)) {
       const saved: Record<string, unknown> = { ...preset, cloudPalette, cloudRev: PALETTE_REV };
       delete saved.cloudAwaySoftness;
       upgradeLighting(saved);
       expect(preset.cloudAwaySoftness).toBeGreaterThan(0);
       expect(saved.cloudAwaySoftness).toBe(preset.cloudAwaySoftness);
-      expect(saved.cloudHighlightSoftness).toBe(0);
+      expect(saved.cloudHighlightSoftness).toBe(preset.cloudHighlightSoftness);
       saved.cloudAwaySoftness = 0;
       upgradeLighting(saved);
       expect(saved.cloudAwaySoftness).toBe(0);
     }
   });
 
+  it('softens away folds and increases reflected light on unedited revision 10 looks', () => {
+    const previous = [
+      ['Clear day', 0, '#81b1d6', {}],
+      ['Blood dawn', 0.8, '#b84446', {}],
+      ['First light', 0.74, '#8e8ac0', { distantCloudContrast: 0.58, cloudHazeFarStrength: 0.58 }],
+      ['Morning mist', 0.48, '#97c2c6', {}],
+      ['High summer', 0, '#78b3e4', {}],
+      ['Storm light', 0.74, '#628eb6', { cloudHalfToneWidth: 0.41, cloudAwayLit: '#f2ba7b' }],
+      ['Golden hour', 0.78, '#aab8f7', { cloudHalfToneWidth: 0.41 }],
+      ['Last embers', 0.72, '#79689f', {}],
+      ['Blue hour', 0.56, '#718dc3', { cloudHalfToneWidth: 0.33 }],
+      ['Wind garden', 0.55, '#82b9cb', { cloudHalfToneWidth: 0.47 }],
+      ['Apricot sky', 0, '#75638c', {
+        skyAnti: '#539ed9', buildingAwayLit: '#fff6f1', buildingAwayShade: '#7483ac',
+        buildingAwaySunlight: 0.59, buildingAwayBounce: 0.42, cloudHalfToneWidth: 0.44, cloudSkylight: 0.17,
+        cloudAwayDeep: '#334475', cloudAwayShade: '#6579a5', cloudAwayMid: '#bb9dbb', cloudAwayLit: '#f0bd94',
+      }],
+    ] as const;
+    const gradient = { ...newCloudGradient(), enabled: true };
+    for (const [cloudPalette, cloudAwaySoftness, cloudAwayBounce, lighting] of previous) {
+      const preset = SKIES[cloudPalette];
+      const old = { ...preset, cloudPalette, cloudRev: 10, fov: 74, cloudAwaySoftness, cloudAwayBounce, ...lighting };
+      const saved = structuredClone(old);
+      upgradeLighting(saved);
+      expect(currentLook(saved)).toBe(cloudPalette);
+      expect(saved.fov).toBe(74);
+      expect(saved.cloudAwaySoftness).toBeGreaterThan(cloudAwaySoftness);
+      expect(saved.cloudAwayBounce).not.toBe(cloudAwayBounce);
+      for (const edit of [{ cloudAwaySoftness: 0.13 }, { cloudAwayBounce: '#e38495' }, { cloudHazeFarStrength: 0 },
+        { cloudGradient: gradient }, { cloudBounceGradient: gradient }, { cloudRev: PALETTE_REV }]) {
+        const custom = structuredClone({ ...old, ...edit });
+        upgradeLighting(custom);
+        expect(custom).toEqual({ ...old, ...edit });
+      }
+    }
+    expect(SKIES['First light']).toMatchObject({ distantCloudContrast: 0.85, cloudHazeFarStrength: 0.4, cloudFadeDistance: 2350 });
+  });
+
   it('softens revision 9 away clouds only on untouched presets', () => {
     const old = {
       ...SKIES['Apricot sky'], cloudPalette: 'Apricot sky', cloudRev: 9, cloudHalfToneWidth: 0.28, cloudSkylight: 0.06,
+      cloudAwaySoftness: 0, cloudAwayBounce: '#75638c', skyAnti: '#539ed9',
+      buildingAwayLit: '#fff6f1', buildingAwayShade: '#7483ac', buildingAwaySunlight: 0.59, buildingAwayBounce: 0.42,
       cloudAwayDeep: '#1c2d57', cloudAwayShade: '#51659a', cloudAwayMid: '#c59dbe', cloudAwayLit: '#ffce96',
     };
     const saved = structuredClone(old);
@@ -293,6 +334,7 @@ describe('painted presets', () => {
   it('upgrades the revision 8 palette once and keeps hand-painted shade and mist', () => {
     const old = {
       ...SKIES['First light'], cloudPalette: 'First light', cloudRev: 8, fov: 70,
+      cloudAwaySoftness: 0.74, cloudHazeFarStrength: 0.58, distantCloudContrast: 0.58,
       skyAnti: '#a3beef', buildingAwayShade: '#8784ae', buildingAwaySunlight: 0.94, cloudSkylight: 0.25,
       cloudHalfToneWidth: 0.45,
       cloudAwayDeep: '#3c477b', cloudAwayShade: '#7185bd', cloudAwayMid: '#abb1d8',

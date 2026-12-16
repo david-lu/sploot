@@ -1,6 +1,13 @@
 import { qmul, type Joint, type Pose, type Quat } from './rig';
 
 type V3 = [number, number, number];
+type FingerPose = {
+  curl: number; spread: number; flutter: number; time: number;
+  /** Weight on the thumb, from free to supporting the palm. */
+  plant?: boolean | number;
+  /** Extra bend per finger from index to pinky in a loose grip. */
+  curlStep?: number;
+};
 export const FINGERS = ['thumb', 'index', 'middle', 'ring', 'pinky'] as const;
 /** How far each finger fans out from the middle one as the hand spreads. */
 const FAN: Record<string, number> = { thumb: 0, index: 1, middle: 0.15, ring: -0.6, pinky: -1.2 };
@@ -37,27 +44,34 @@ export class Hands {
   }
 
   /** Her fingers: each finger curled (about its hand's knuckle line) and spread (about the palm), fluttering a little. */
-  fingers(p: Pose, s: string, side: 1 | -1, h: { curl: number; spread: number; flutter: number; time: number; plant?: boolean }) {
+  fingers(p: Pose, s: string, side: 1 | -1, h: FingerPose) {
+    this.turnFingers(s, side, h, (name, q) => {
+      const j = this.index.get(name);
+      if (j !== undefined) p.r.set(q, j * 4);
+    });
+  }
+
+  /** The same local rotations can be written straight to a clip as it bakes. */
+  turnFingers(s: string, side: 1 | -1, h: FingerPose, turn: (name: string, q: Quat) => void) {
     const axes = this.axes.get(s);
     if (!axes) return;
     FINGERS.forEach((f, fi) => {
       for (let k = 1; k <= 3; k++) {
-        const j = this.index.get(`${f}${k}${s}`);
-        if (j === undefined) continue;
         const flutter = h.flutter * 0.03 * Math.sin(h.time * (6.3 + fi * 0.9) + k + fi * 1.7);
         let q: Quat;
         if (f === 'thumb') {
           // The thumb along the hand's side, curling in across the palm.
           // (Laid along the side of the hand, not sticking out.)
-          const curl = h.plant ? [0.79, 0.32, 0][k - 1] : (0.3 + h.curl * 0.5) * (k === 1 ? 0.7 : 0.6);
+          const free = (0.3 + h.curl * 0.5) * (k === 1 ? 0.7 : 0.6);
+          const curl = free + Number(h.plant ?? 0) * ([0.79, 0.32, 0][k - 1] - free);
           q = axisAngle(axes.thumb, curl + flutter * 0.5);
         } else {
           // Curled more at the middle joint, a little less at the tip; fanned out from the middle finger at the knuckle.
-          const curl = (h.curl + flutter) * (k === 1 ? 0.8 : k === 2 ? 1.2 : 0.9);
+          const curl = (h.curl + (h.curlStep ?? 0) * (fi - 1) + flutter) * (k === 1 ? 0.8 : k === 2 ? 1.2 : 0.9);
           q = axisAngle(axes.curl, curl);
           if (k === 1) q = qmul(axisAngle(axes.normal, h.spread * FAN[f] * side), q);
         }
-        p.r.set(q, j * 4);
+        turn(`${f}${k}${s}`, q);
       }
     });
   }

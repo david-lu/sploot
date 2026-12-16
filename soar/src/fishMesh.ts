@@ -1,10 +1,12 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { charcoalMaterial } from './charcoal';
 import type { Vec3 } from './world';
 
 /** One metre from the nose (+Z) to the tips of the fork. A dark mantle,
  * a flash of gold along the lateral line and a pearl belly. */
-export function fishGeometry() {
+function fishGeometry(detail: 'near' | 'far') {
+  const far = detail === 'far';
   const positions: number[] = [], colours: number[] = [], indices: number[] = [];
   const ink = 0x163249, blue = 0x21617b, jade = 0x39a29e, gold = 0xffbc50;
   const pearl = 0xffedc1, coral = 0xe55830, vermilion = 0xb83623;
@@ -18,16 +20,24 @@ export function fishGeometry() {
   }
 
   // Sections from snout to tail stock, with a hard edge between painted bands.
-  const sections = [
+  // In the distance, two full sections and pointed ends keep the silhouette.
+  // Keep the gold stripe, belly and fins separate at both levels so their
+  // colours and lighting normals never interpolate into the back.
+  const sections = far ? [
+    [0.28, 0.084, 0.137, 0.009], [-0.095, 0.073, 0.123, 0.006],
+  ] : [
     // z, half breadth, half depth, centre height
     [0.47, 0, 0.012, 0.009], [0.34, 0.066, 0.096, 0.012],
     [0.17, 0.084, 0.139, 0.006], [-0.025, 0.072, 0.124, 0.005],
     [-0.195, 0.036, 0.063, 0.014], [-0.31, 0, 0.033, 0.012],
   ];
-  const profile = [[0, 1], [0.81, 0.63], [1, 0.12], [1, -0.07], [0.76, -0.66], [0, -1]];
-  const bands = [[ink, blue], [blue, jade], [gold, gold], [pearl, 0xffce8d], [pearl, pearl]];
+  const profile = far ? [[0, 1], [1, 0.12], [1, -0.07], [0, -1]]
+    : [[0, 1], [0.81, 0.63], [1, 0.12], [1, -0.07], [0.76, -0.66], [0, -1]];
+  const bands = far ? [[ink, 0x328985], [gold, gold], [pearl, 0xffce8d]]
+    : [[ink, blue], [blue, jade], [gold, gold], [pearl, 0xffce8d], [pearl, pearl]];
   for (const side of [-1, 1]) {
     for (let i = 0; i < bands.length; i++) {
+      const start = positions.length / 3;
       for (let j = 0; j < sections.length; j++) {
         const [z, w, h, y] = sections[j];
         for (let k = 0; k < 2; k++) {
@@ -37,18 +47,25 @@ export function fishGeometry() {
         const n = positions.length / 3 - 2;
         if (j) indices.push(n - 2, n - 1, n, n, n - 1, n + 1);
       }
-    }
-    // A small inky eye inset into the sloping cheek.
-    const eye = (x: number, y: number, z: number, radius: number, paint: number) => {
-      const centre = point([side * x, y, z], paint);
-      for (let i = 0; i < 8; i++) {
-        const a = i * Math.PI / 4, dy = radius * Math.sin(a), dz = radius * Math.cos(a);
-        point([side * (x - 0.23 * dy - 0.22 * dz), y + dy, z + dz], paint);
-        indices.push(centre, centre + 1 + i, centre + 1 + (i + 1) % 8);
+      if (far) {
+        const paint = [blue, gold, pearl][i];
+        indices.push(start, point([0, 0.009, 0.47], paint), start + 1);
+        indices.push(start + 2, start + 3, point([0, 0.012, -0.31], paint));
       }
-    };
-    eye(0.065, 0.052, 0.318, 0.026, 0x091529);
-    eye(0.064, 0.061, 0.325, 0.008, pearl);
+    }
+    if (!far) {
+      // A small inky eye inset into the sloping cheek.
+      const eye = (x: number, y: number, z: number, radius: number, paint: number) => {
+        const centre = point([side * x, y, z], paint);
+        for (let i = 0; i < 8; i++) {
+          const a = i * Math.PI / 4, dy = radius * Math.sin(a), dz = radius * Math.cos(a);
+          point([side * (x - 0.23 * dy - 0.22 * dz), y + dy, z + dz], paint);
+          indices.push(centre, centre + 1 + i, centre + 1 + (i + 1) % 8);
+        }
+      };
+      eye(0.065, 0.052, 0.318, 0.026, 0x091529);
+      eye(0.064, 0.061, 0.325, 0.008, pearl);
+    }
 
     // Long, swept pectoral fins with a bright leading ray.
     const shoulder: Vec3 = [side * 0.068, 0, 0.21], elbow: Vec3 = [side * 0.19, 0.03, 0.015];
@@ -56,12 +73,12 @@ export function fishGeometry() {
     fin(shoulder, elbow, tip, gold, pearl);
     fin(shoulder, root, elbow, vermilion, gold);
     fin(root, elbow, tip, coral, gold);
-    fin([side * 0.025, -0.077, -0.095], [0, -0.055, -0.16], [side * 0.05, -0.13, -0.25], coral, gold);
+    if (!far) fin([side * 0.025, -0.077, -0.095], [0, -0.055, -0.16], [side * 0.05, -0.13, -0.25], coral, gold);
 
     // The two scimitar-shaped lobes of the tail, above and below the spine.
     const fork: Vec3 = [0, 0.012, -0.406], edge: Vec3 = [0, 0.012 + side * 0.125, -0.398];
-    const base: Vec3 = [0, 0.012 + side * 0.024, -0.275];
-    fin(base, [0, 0.012, -0.275], fork, vermilion, coral);
+    const base: Vec3 = [0, 0.012 + (far ? 0 : side * 0.024), -0.275];
+    if (!far) fin(base, [0, 0.012, -0.275], fork, vermilion, coral);
     fin(base, fork, edge, coral, gold);
     fin(fork, edge, [0, 0.012 + side * 0.175, -0.535], coral, gold);
   }
@@ -70,31 +87,29 @@ export function fishGeometry() {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(colours, 3));
+  geo.setAttribute('fishLevel', new THREE.Float32BufferAttribute(new Float32Array(positions.length / 3).fill(far ? -1 : 1), 1));
   geo.setIndex(indices);
   geo.computeVertexNormals();
   return geo;
 }
 
-/** At a few pixels long, keep the two-tone body, swept fins and moving fork. */
-export function distantFishGeometry() {
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute([
-    0, 0, 0.47,  0, 0.16, 0.13,  0.09, 0, 0.13,  0, -0.13, 0.13,  -0.09, 0, 0.13,
-    0, 0, -0.31,  0, 0, -0.41,  0, 0.175, -0.535,  0, -0.175, -0.535,
-    0.31, 0.07, -0.22,  -0.31, 0.07, -0.22,
-  ], 3));
-  const colours = [0x21617b, 0x163249, 0x39a29e, 0xffedc1, 0x39a29e,
-    0xe55830, 0xe55830, 0xffbc50, 0xffbc50, 0xffbc50, 0xffbc50];
-  geo.setAttribute('color', new THREE.Float32BufferAttribute(colours.flatMap(c => new THREE.Color(c).toArray()), 3));
-  geo.setIndex([
-    0, 1, 2,  0, 2, 3,  0, 3, 4,  0, 4, 1,
-    5, 2, 1,  5, 3, 2,  5, 4, 3,  5, 1, 4,
-    5, 6, 7,  5, 8, 6,  2, 5, 9,  4, 10, 5,
-  ]);
-  geo.computeVertexNormals();
-  return geo;
+// Adjacent index ranges can draw either model or both in one call.
+export function fishMeshes() {
+  const near = fishGeometry('near'), far = fishGeometry('far');
+  return { geometry: mergeGeometries([near, far])!, near: near.index!.count, far: far.index!.count };
 }
 
-export function fishMaterial(time: THREE.Uniform<number>) {
-  return charcoalMaterial(new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, vertexColors: true }), { kind: 'fish', time });
+export function setFishDetail(mesh: THREE.InstancedMesh, near: number, far: number, detail: number) {
+  // The two index ranges share a single draw only while dissolving.
+  const start = detail === 0 ? near : 0;
+  const end = detail === 1 ? near : near + far;
+  mesh.geometry.setDrawRange(start, end - start);
+  mesh.receiveShadow = detail > 0; // The far model reads the school's shadow texel.
+  const school = mesh.geometry.getAttribute('school');
+  school.setZ(0, detail);
+  school.needsUpdate = true;
+}
+
+export function fishMaterial(time: THREE.Uniform<number>, lighting: Record<string, THREE.Uniform>) {
+  return charcoalMaterial(new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, vertexColors: true }), { kind: 'fish', time, lighting });
 }

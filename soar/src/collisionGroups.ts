@@ -13,4 +13,5 @@ export const COLLISION = {
   building: groups(BUILDING, ALL),
   // Crew placement needs the bare slab even when equipment is already loaded.
   buildingsOnly: groups(ALL, BUILDING),
+  roofPropsOnly: groups(ALL, ROOF_PROP),
 };

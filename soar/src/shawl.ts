@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { Flyer } from './flight';
 import { CapeCloth, sample } from './capeCloth';
-import { RIDER_DROP, RIDER_Z, type Walrus } from './walrus';
+import { RIDER_DROP, RIDER_Z, TAIL_KICK, TAIL_SWEEP, tailSway, type Walrus } from './walrus';
 
 /**
  * One continuous wrap. The top edge sits around the neck, the lower edge
@@ -66,9 +66,9 @@ function walrusBack(w: Walrus, alpha: number, neck: Point, chest: THREE.Quaterni
   return (p: Point) => {
     if (p.dot(up) + origin.y > -0.18) return;
     const { x, y, z } = q.copy(p).applyQuaternion(local).add(origin);
-    const sway = smoothstep(-z, 0, 1.47);
-    const across = x - 0.27 * sweep * sway, along = z + 0.08;
-    const crown = -0.223 - (along < 0 ? 0.83 : 0.32) * along * along + 0.16 * kick * sway;
+    const sway = tailSway(z);
+    const across = x - TAIL_SWEEP * sweep * sway, along = z + 0.08;
+    const crown = -0.223 - (along < 0 ? 0.83 : 0.32) * along * along + TAIL_KICK * kick * sway;
     const surface = crown - (0.70 + 0.59 * smoothstep(z, -0.36, 0.47)) * across * across;
     if (y < surface) p.addScaledVector(up, surface - y);
   };
@@ -197,7 +197,10 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
       ground = { up, floor };
     }
     const w = f.walrus;
-    const back = w && (f.mode === 'mounted' || w.departure)
+    // The back projects cloth upwards. Keep the cape hanging freely
+    // beneath him until the paddle has lifted Fey past his shoulder.
+    const below = w?.entry?.kind === 'under' && w.entry.phase < 0.64;
+    const back = w && !below && (f.mode === 'mounted' || w.departure)
       ? walrusBack(w, f.renderAlpha ?? 1, this.position, this.quaternion) : undefined;
     const folds = this.cloth.step(rails, inv, f, deploy, spread, buffet, time, dt, reset, back);
     const camber = 0.044 + 0.08 * f.airBrake + 0.05 * clamp(f.lift / 8, 0, 1);

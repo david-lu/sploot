@@ -71,6 +71,7 @@ export function heldControls(keys: ReadonlySet<string>, pad?: ReturnType<typeof 
     moveForward: forward || back ? Number(forward) - Number(back) : pad?.moveForward ?? 0,
     moveRight: right || left ? Number(right) - Number(left) : pad?.moveRight ?? 0,
     shift: keys.has('ShiftLeft') || keys.has('ShiftRight') || !!pad?.fast,
+    finePitch: keys.has('KeyC'),
     walk: (noclip ? keys.has('KeyC') : walk) || !!pad?.slow,
     brake: keys.has('Space') || !!pad?.jumpHeld,
     brakeTrigger: !!pad?.slow,

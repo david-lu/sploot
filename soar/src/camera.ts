@@ -2,6 +2,25 @@ import { MathUtils, type PerspectiveCamera, Quaternion, Vector3 } from 'three';
 import type { Controls, Flyer } from './flight';
 import { floorBelow, type Solid, type Vec3, type World } from './world';
 
+/** A critically damped pan reaches 95% of a new angle in about 160 ms. */
+class PanAxis {
+  private angle = 0;
+  private velocity = 0;
+
+  reset() {
+    this.angle = this.velocity = 0;
+  }
+
+  step(target: number, dt: number) {
+    const rate = 30, decay = Math.exp(-rate * dt);
+    const gap = this.angle - target, v = this.velocity + rate * gap;
+    this.angle = target + (gap + v * dt) * decay;
+    this.velocity = (this.velocity - rate * v * dt) * decay;
+    if (!target && Math.abs(this.angle) < 1e-5 && Math.abs(this.velocity) < 1e-3) this.reset();
+    return this.angle;
+  }
+}
+
 /** How far the player is aiming ahead of the chase camera, in radians.
  * Only look input can start a manoeuvre. The chase, framing tilt, roll, shake
  * and collision corrections must never start one on their own. */
@@ -12,10 +31,19 @@ export class FlightLook {
   private pitchIdle = 0;
   private pendingPitch = 0;
   private readonly previous = new Quaternion();
+  private readonly panRight = new PanAxis();
+  private readonly panDown = new PanAxis();
 
   constructor(public steering: boolean) {}
 
   reset() {
+    this.cancel();
+    this.panRight.reset();
+    this.panDown.reset();
+  }
+
+  /** Stop steering immediately, leaving the view to ease back to centre. */
+  cancel() {
     this.right = this.down = this.idle = 0;
     this.pitchIdle = this.pendingPitch = 0;
   }
@@ -61,17 +89,22 @@ export class FlightLook {
 
   /** Pan from the eye toward a point in the screen's X/Y plane. The camera
    * stays behind her. Limit the lead so she stays in view during a hard turn. */
-  aim(camera: PerspectiveCamera) {
-    if (!this.steering || !(this.right || this.down)) return;
+  aim(camera: PerspectiveCamera, dt: number) {
+    if (!this.steering) return;
     const halfHeight = Math.tan(camera.fov * Math.PI / 360);
     const horizontal = Math.min(0.35, Math.atan(0.4 * halfHeight * camera.aspect));
     const vertical = Math.min(0.2, Math.atan(0.3 * halfHeight));
+    // Ease only the visible angles, after limiting the lead. Steering still
+    // gets the full drag immediately, including a sudden pull out of a dive.
+    const yaw = this.panRight.step(horizontal * Math.tanh(this.right / horizontal), dt);
+    const pitch = this.panDown.step(vertical * Math.tanh(this.down / vertical), dt);
+    if (!yaw && !pitch) return;
     // Keep the horizon steady in a glide. Near vertical, turn about screen
     // up instead so a sideways drag still looks sideways through a loop.
     const up = new Vector3(0, 1, 0).applyQuaternion(camera.quaternion);
     up.lerp(new Vector3(0, 1, 0), MathUtils.smoothstep(up.y, 0.5, 0.85)).normalize();
-    camera.rotateOnWorldAxis(up, -horizontal * Math.tanh(this.right / horizontal));
-    camera.rotateX(-vertical * Math.tanh(this.down / vertical));
+    camera.rotateOnWorldAxis(up, -yaw);
+    camera.rotateX(-pitch);
   }
 
   follow(frame: Quaternion, dt: number, held: boolean) {

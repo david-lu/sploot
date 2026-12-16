@@ -118,6 +118,17 @@ describe('controller input', () => {
     expect(half.tuck).toBeGreaterThan(0.95);
   });
 
+  it.each(['KeyW', 'KeyS'])('holding C with %s gives one-third pitch without weakening the bank', code => {
+    const held = new Set([code, 'KeyD', 'KeyC']);
+    const fine = gliding(), analogue = gliding();
+    run(fine, 0.5, keys(heldControls(held)));
+    run(analogue, 0.5, keys({ moveForward: code === 'KeyW' ? 1 / 3 : -1 / 3, right: true }));
+    expect(fine.vel).toEqual(analogue.vel);
+    held.delete('KeyC');
+    run(fine, 0.5, keys(heldControls(held)));
+    expect(fine.work).toBeGreaterThan(0.95);
+  });
+
   it('lets the trigger brake immediately even while holding the button that opened the suit', () => {
     const f = flying(empty, [0, 5000, 0], [0, -14, 58]);
     run(f, 0.3, controls(pad([], 0)));

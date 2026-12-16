@@ -2,7 +2,9 @@
  * earlier or later, so turns travel down the school without tracking neighbours in flight. */
 import * as THREE from 'three';
 import { uploadPrefix } from './uploads';
-import { distantFishGeometry, fishGeometry, fishMaterial } from './fishMesh';
+import { fishMeshes, fishMaterial, setFishDetail } from './fishMesh';
+import { SchoolLight } from './fishLight';
+import type { CloudShadowEffect } from './cloudvol';
 import { random, type Block, type Vec3, type World } from './world';
 
 const MIN_COUNT = 200, MAX_COUNT = 800, MAX_SCALE = 3;
@@ -21,6 +23,7 @@ const cellKey = (x: number, y: number, z: number) => (x * 1009 + y) * 1009 + z;
 interface Route {
   x: number; y: number; z: number; radius: number;
   start: number; speed: number; phase: number;
+  id: number; sampled: number;
   count: number; scale: number; spread: number; extent: number; distance: number; planes: number;
 }
 interface Fish {
@@ -49,6 +52,7 @@ function availableSpread(blocks: Block[], x: number, z: number, radius: number, 
 
 function routes(world: World) {
   const grid = new Map<number, Route[]>(), rnd = random(390), sizes = random(392);
+  let routeCount = 0;
   const add = (x: number, y: number, z: number, radius: number, start: number, speed: number, phase: number, size?: number) => {
     const border = world.size / 2 - Math.max(Math.abs(x), Math.abs(z));
     if (radius + 40 > border) return false;
@@ -62,7 +66,8 @@ function routes(world: World) {
     const count = MIN_COUNT + Math.round(size * (MAX_COUNT - MIN_COUNT));
     const scale = 0.8 + (MAX_SCALE - 0.8) * size;
     const spread = Math.min(scale, maxSpread);
-    cell.push({ x, y, z, radius, start, speed, phase, count, scale, spread, extent: sectionRadius(scale), distance: Infinity, planes: 0 });
+    cell.push({ id: routeCount++, sampled: -Infinity, x, y, z, radius, start, speed, phase,
+      count, scale, spread, extent: sectionRadius(scale), distance: Infinity, planes: 0 });
     return true;
   };
   // One crossing visible from the launch roof, another down in the first dive.
@@ -95,7 +100,7 @@ function routes(world: World) {
       }
     }
   }
-  return grid;
+  return { grid, routeCount };
 }
 
 // A rounded leading edge tapering into a looser tail. Space the resting
@@ -259,36 +264,33 @@ function interpolate(w: THREE.Vector4, a: Float64Array, b: Float64Array, c: Floa
   return w.x * a[i] + w.y * b[i] + w.z * c[i] + w.w * d[i];
 }
 
-// Each batch shares the original vertices and indices at both levels of
-// detail. Only the compacted school colours and tail phases are private.
-function withFish(source: THREE.BufferGeometry, fish: THREE.InstancedBufferAttribute) {
-  const g = new THREE.BufferGeometry();
-  for (const name in source.attributes) g.setAttribute(name, source.attributes[name]);
-  g.setIndex(source.index);
-  return g.setAttribute('fishPaint', fish);
-}
-
-function schoolBatch(detail: THREE.BufferGeometry, distant: THREE.BufferGeometry, material: THREE.Material) {
+// All fish in a draw use the same light texel and detail blend. A single
+// instanced attribute keeps those values private while sharing the material.
+function schoolBatch(source: THREE.BufferGeometry, material: THREE.Material) {
   const paint = new THREE.InstancedBufferAttribute(new Float32Array(MAX_COUNT * 4), 4).setUsage(THREE.DynamicDrawUsage);
-  const near = withFish(detail, paint), far = withFish(distant, paint);
-  const mesh = new THREE.InstancedMesh(near, material, MAX_COUNT);
+  const school = new THREE.InstancedBufferAttribute(new Float32Array(3), 3, false, MAX_COUNT).setUsage(THREE.DynamicDrawUsage);
+  const geometry = new THREE.BufferGeometry();
+  for (const name in source.attributes) geometry.setAttribute(name, source.attributes[name]);
+  geometry.setIndex(source.index);
+  geometry.setAttribute('fishPaint', paint);
+  geometry.setAttribute('school', school);
+  const mesh = new THREE.InstancedMesh(geometry, material, MAX_COUNT);
   mesh.renderOrder = 1;
   mesh.frustumCulled = false;
-  mesh.receiveShadow = true;
   mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-  return { mesh, near, far, paint };
+  return { mesh, paint, school };
 }
 
 /** One instanced draw per visible school. Offscreen schools need no simulation. */
 export class SkyFish extends THREE.Group {
+  readonly lighting: SchoolLight;
   private readonly routes: Map<number, Route[]>;
   private cell = NaN;
   private readonly nearby: Route[] = [];
   private readonly fish = formation();
   private readonly time = new THREE.Uniform(0);
-  private readonly geometry = fishGeometry();
-  private readonly distant = distantFishGeometry();
-  private readonly material = fishMaterial(this.time);
+  private readonly meshes = fishMeshes();
+  private readonly material: THREE.Material;
   private readonly paths: SwimPath[] = [];
   private readonly visibleRoutes: Route[] = [];
   private readonly batches: ReturnType<typeof schoolBatch>[] = [];
@@ -296,13 +298,16 @@ export class SkyFish extends THREE.Group {
   private readonly clip = new THREE.Matrix4();
   private readonly centre = new THREE.Vector3();
 
-  constructor(world: World) {
+  constructor(world: World, shadows?: CloudShadowEffect) {
     super();
-    this.routes = routes(world);
+    const { grid, routeCount } = routes(world);
+    this.routes = grid;
+    this.lighting = new SchoolLight(routeCount, shadows);
+    this.material = fishMaterial(this.time, this.lighting.uniforms);
   }
 
   private batch() {
-    const batch = schoolBatch(this.geometry, this.distant, this.material);
+    const batch = schoolBatch(this.meshes.geometry, this.material);
     this.add(batch.mesh);
     this.batches.push(batch);
     return batch;
@@ -370,6 +375,7 @@ export class SkyFish extends THREE.Group {
 
   update(t: number, camera: THREE.Camera, hero: Vec3, flight: Vec3) {
     this.time.value = t;
+    this.lighting.begin();
     this.collectNearbyRoutes(camera.position);
     this.frustum.setFromProjectionMatrix(this.clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     const tick = Math.floor(t * PATH_RATE), u = t * PATH_RATE - tick;
@@ -422,8 +428,16 @@ export class SkyFish extends THREE.Group {
       }
       if (!count) continue;
       used++;
-      const { mesh, paint, near, far } = batch;
-      mesh.geometry = distance > 115 ? far : near;
+      const { mesh, paint, school } = batch;
+      // Centre the dissolve at 115 m. Both models use the same poses
+      // and tail phases even when only part of a school is in view.
+      const detail = 1 - THREE.MathUtils.smoothstep(distance, 95, 135);
+      if (detail < 1) {
+        const centre = onLoop(this.centre, route, schoolTime(route, t));
+        this.lighting.sample(route.id, centre, t - route.sampled, school);
+        route.sampled = t;
+      }
+      setFishDetail(mesh, this.meshes.near, this.meshes.far, detail);
       mesh.count = count;
       mesh.userData.schoolSize = route.count;
       mesh.visible = true;

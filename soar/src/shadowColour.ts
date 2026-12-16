@@ -104,8 +104,10 @@ export const SHADOW_COLOUR_GLSL = /* glsl */ `
     uniform float windowDepth, buildingAwayWindowDepth, windowFadeDistance;
     uniform vec3 buildingAwayShade;
   #endif
-  vec3 skyAtHeight(float height) {
-    return mix(paintHorizon, paintMid, mix(0.25, 0.80, smoothstep(0.0, 1000.0, height)));
+  vec3 skyAtHeight(float height, vec3 ray) {
+    float band = mix(0.25, 0.80, smoothstep(0.0, 1000.0, height));
+    return skyWithEdits(mix(paintHorizon, paintMid, band), ray, vec3(0.0, 1.0, 0.0),
+      normalize(shadowSun), 0.3 * band / paintBand.x);
   }
   const float lightStart = ${SHADOW_FROM.toFixed(1)};
   vec3 paintShadow(vec3 lit, float strength, float blocked, vec3 sky, vec3 fromEye, float height, float normalY, float shelter, float coverage, float daylight) {
@@ -163,7 +165,7 @@ export const SHADOW_COLOUR_GLSL = /* glsl */ `
     // The far endpoint uses the painted sky, falling back to the light probe at night.
     vec3 tint = max(sky, 0.0) / 3.14159265;
     if (paintOn > 0.5) {
-      vec3 painted = shadowByHeight ? skyAtHeight(height)
+      vec3 painted = shadowByHeight ? skyAtHeight(height, fromEye / distanceToEye)
         : paintedSky(fromEye / distanceToEye, vec3(0.0, 1.0, 0.0), normalize(shadowSun), false);
       tint = mix(tint, painted, paintDay);
     }
@@ -288,6 +290,10 @@ export function castShadows(shader: THREE.WebGLProgramParametersWithUniforms) {
       #else
         float opacityCast = castStrength;
       #endif
+      #ifdef CHARCOAL_FISH
+        vec2 schoolShade = vSchool.z < 1.0 ? texelFetch(tSchool, ivec2(vSchool.xy), 0).rg : vec2(0.0);
+        if (vSchool.z > 0.0) {
+      #endif
       if (soarFacing > 0.0 && soarCast < 1.0 && playerOn > 0.5 && opacityCast > 0.0) {
         #ifdef CHARCOAL_PLAYER
           // Use Fey's skinned normals for the walrus and other moving
@@ -302,6 +308,10 @@ export function castShadows(shader: THREE.WebGLProgramParametersWithUniforms) {
         }
       }
       soarCast = brushedCast(clamp(soarCast, 0.0, 1.0), soarBoundary, castPoint, soarFar) * opacityCast;
+      #ifdef CHARCOAL_FISH
+        }
+        soarCast = mix(schoolShade.r * opacityCast, soarCast, vSchool.z);
+      #endif
       soarCast *= smoothstep(0.0, 0.10, soarFacing);
       reflectedLight.directDiffuse *= 1.0 - soarCast;
     #endif`);

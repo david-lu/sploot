@@ -17,17 +17,20 @@ export const BUILDING_LIGHT_KNOBS: Record<keyof BuildingLight, string> = {
 
 export function buildingLightPanel(panel: Panel, options: Look & { cloudPalette: string }, apply: () => void) {
   const section = panel.section('Building lighting');
+  const view = panel.viewSection('Buildings');
+  const away = panel.only(view, 'away'), toward = panel.only(view, 'toward');
   const slider = (key: Exclude<keyof BuildingLight, 'buildingAwayLit' | 'buildingAwayShade' | 'windowFadeDistance'>, tip: string, max = 100) =>
-    panel.slider(section, {
+    panel.slider(key === 'windowDepth' ? toward : away, {
       label: BUILDING_LIGHT_KNOBS[key], value: options[key], tip,
       min: 0, max, step: 1, scale: 100, suffix: '%',
       set: value => { options[key] = value; apply(); },
     });
-  const colour = (key: 'buildingAwayLit' | 'buildingAwayShade', tip: string) => panel.colour(section, {
+  const colour = (key: 'buildingAwayLit' | 'buildingAwayShade', tip: string) => panel.colour(away, {
     label: BUILDING_LIGHT_KNOBS[key], value: options[key], tip,
     set: value => { options[key] = value; apply(); },
   });
-  slider('directionalBuildings', 'Blend in the Away settings on the side of the city opposite the sun. At zero the regular settings apply everywhere.');
+  slider('directionalBuildings', 'Blend in the Away settings when facing away from the sun. At zero the regular settings apply everywhere.');
+  panel.tip(toward, 'Window depth sets the base shade inside each opening. General → Light and shade controls the light on all buildings.');
   colour('buildingAwayLit', 'Filter sunlight on buildings opposite the sun. White keeps the original sunlight colour.');
   colour('buildingAwayShade', 'Tint shaded walls when the sun is behind you. The material keeps its brightness and fades into the sky with distance.');
   slider('buildingAwaySunlight', 'Direct light on exposed building surfaces opposite the sun. At 100% the sun keeps its usual strength.', 200);
@@ -42,7 +45,7 @@ export function buildingLightPanel(panel: Panel, options: Look & { cloudPalette:
     set: value => { options.windowFadeDistance = value; apply(); },
   });
   panel.button(section, {
-    label: 'Reset building lighting', tip: 'Restore only the building lighting controls for the selected preset.',
+    label: 'Reset building lighting', tip: 'Restore window depth, fade and away lighting for this preset.',
     click: () => {
       const defaults = Object.hasOwn(SKIES, options.cloudPalette) ? SKIES[options.cloudPalette] : BUILDING_LIGHT_DEFAULTS;
       const lighting: BuildingLight = options;
@@ -106,8 +109,8 @@ export function lightPanel(panel: Panel, options: Look & { cloudPalette: string 
   const clouds = slider('cloudShadowStrength', 'How much sunlight clouds block on surfaces and in the air. Skylight still fills the haze.');
   slider('cloudShadeMix', 'Pull shaded walls and cast shadows toward the cloud shadow colours while keeping their brightness. At 0% the colours are independent.');
   slider('localShadowDepth', 'Adds contrast to local shadows. At 0% they keep their natural depth. Use Local shadow opacity in Sky to fade them out.');
-  const start = slider('localShadowStart', 'Keep local colour up to here. The fade ends at Local → sky distance in Sky.', 20000, true);
-  const light = slider('lightSkyFade', `Distance where sunlit surfaces reach the full Light sky blend set in Sky. The tint starts at ${SHADOW_FROM} m.`, 20000, true);
+  const start = slider('localShadowStart', 'Keep local colour up to here. The fade ends at Shadow fade end in Sky.', 20000, true);
+  const light = slider('lightSkyFade', `Distance where sunlit surfaces reach the full Sky tint in sunlight set in Sky. The tint starts at ${SHADOW_FROM} m.`, 20000, true);
   const contrast = slider('skyShadowContrast', 'Separate faces that catch different amounts of sun in the world height gradient. Increase this when distant walls look flat.');
   const fill = slider('skyShadowFill', 'Reflected sky light in shaded areas of the world height gradient. Lower this to deepen dark windows and recesses.');
   slider('skyHazeMix', 'At 100% the city picks up the same sky colour as clouds in that direction. At 0% only sky brightness comes through. Distance tints apply on top.');

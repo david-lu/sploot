@@ -167,11 +167,11 @@ describe('sky fish', () => {
   it('keeps the same fish across cell and detail changes and stops updating them out of view', () => {
     const fish = new SkyFish(launch), camera = view();
     fish.update(5, camera, far, still);
-    const [school] = drawn(fish), near = positions(school), detail = school.geometry;
+    const [school] = drawn(fish), near = positions(school), detail = school.geometry.drawRange.count;
     camera.position.z = -140;
     camera.updateMatrixWorld();
     fish.update(5, camera, far, still);
-    expect(school.geometry.index!.count).toBeLessThan(detail.index!.count / 4);
+    expect(school.geometry.drawRange.count).toBeLessThan(detail / 4);
     expect(positions(school)).toEqual(near);
     const version = school.instanceMatrix.version;
     camera.lookAt(0, 616, -200);
@@ -179,6 +179,41 @@ describe('sky fish', () => {
     fish.update(6, camera, far, still);
     expect(drawn(fish)).toHaveLength(0);
     expect(school.instanceMatrix.version).toBe(version);
+  });
+
+  it('dissolves both ways in one draw without changing the fish or the shared light sample', () => {
+    const fish = new SkyFish(launch), camera = view();
+    fish.update(5, camera, far, still);
+    const [mesh] = drawn(fish);
+    const { geometry } = mesh, paint = geometry.getAttribute('fishPaint');
+    const poses = mesh.instanceMatrix.array.slice(), colours = paint.array.slice();
+    const school = geometry.getAttribute('school') as THREE.InstancedBufferAttribute;
+    const near = geometry.drawRange.count, total = geometry.index!.count;
+    expect(school.meshPerAttribute).toBeGreaterThanOrEqual(mesh.count);
+    const approach: number[] = [];
+    let texel;
+    for (const z of [-140, -120, -110, -100, -90, -80, -60, -80, -90, -100, -110, -120, -140]) {
+      camera.position.z = z;
+      camera.updateMatrixWorld();
+      fish.update(5, camera, far, still);
+      expect(drawn(fish).filter(m => m.userData.schoolSize === mesh.userData.schoolSize)).toHaveLength(1);
+      const detail = school.getZ(0);
+      approach.push(detail);
+      expect(mesh.receiveShadow).toBe(detail > 0);
+      if (detail < 1) {
+        texel ??= [school.getX(0), school.getY(0)];
+        expect([school.getX(0), school.getY(0)]).toEqual(texel);
+      }
+      expect(geometry.drawRange.start).toBe(detail === 0 ? near : 0);
+      expect(geometry.drawRange.count).toBe(detail === 0 ? total - near : detail === 1 ? near : total);
+      expect(mesh.instanceMatrix.array).toEqual(poses);
+      expect(paint.array).toEqual(colours);
+    }
+    expect(approach[0]).toBe(0);
+    expect(approach[6]).toBe(1);
+    expect(new Set(approach).size).toBeGreaterThanOrEqual(5);
+    expect(approach.slice(0, 7)).toEqual(approach.slice(6).reverse());
+    expect(approach.slice(0, 7)).toEqual(approach.slice(0, 7).sort((a, b) => a - b));
   });
 
   it('draws hundreds in one batch, bends the formation and resumes at the same phase after culling', () => {

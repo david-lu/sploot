@@ -1,34 +1,33 @@
 import { percent, scrubNumber, type ScrubNumber } from '../../demo/scrub-number';
 import { rgbToHex, VOLUMETRIC_MAX_BLUR } from '../../src/volumetric';
-import { CLEAR, SKIES } from './looks';
+import { CLEAR, presetViews, SKIES } from './looks';
 import { CLOUD_HAZE, type CloudHaze } from './cloudHaze';
-import { hazeFromDensity, MAX_HAZE_POINTS, MAX_HAZE_RANGE, sampleHaze, type HazePoint, type HazeProfile } from './haze';
+import { hazeFromDensity, MAX_HAZE_POINTS, MAX_HAZE_RANGE, sampleHaze, type HazePoint, type ViewHaze } from './haze';
 import { el, type Panel } from './panel';
 import { FADE_FROM, FADE_TO } from './paintsky';
 
-interface Settings extends CloudHaze {
+interface Settings extends ViewHaze {
+  awayHaze: ViewHaze;
   cloudPalette: string;
-  haze: number;
-  directionalHaze: number;
-  hazeShadows: number;
-  hazeHeightDropOff: boolean;
-  hazeHalfHeight: number;
   draw: number;
-  hazeProfile: HazeProfile | null;
-  customHaze: HazeProfile | null;
 }
 
 export const CLOUD_HAZE_KNOBS = {
-  cloudHazeOn: 'Cloud-top haze', cloudHazeHeight: 'Layer height', cloudHazeFalloff: 'Height falloff',
+  cloudHazeOn: 'Cloud-top mist', cloudHazeHeight: 'Layer height', cloudHazeFalloff: 'Height falloff',
   cloudHazeNear: 'Near distance', cloudHazeFar: 'Far distance',
   cloudHazeNearStrength: 'Near strength', cloudHazeFarStrength: 'Far strength',
   cloudHazeTint: 'Layer tint', cloudHazeTintAmount: 'Tint mix',
 } satisfies Record<keyof CloudHaze, string>;
 
-function cloudHazeControls(panel: Panel, section: HTMLElement, options: Settings, apply: () => void) {
+function cloudHazeControls(panel: Panel, section: HTMLElement, settings: Settings, apply: () => void) {
+  let options: ViewHaze = settings;
   const names = CLOUD_HAZE_KNOBS;
   const layer = el('div', { className: 'haze-point' });
-  const sync = () => { layer.hidden = !options.cloudHazeOn; };
+  const sync = () => {
+    options = panel.direction === 'away' ? settings.awayHaze : settings;
+    layer.hidden = !options.cloudHazeOn;
+    for (const k of Object.keys(names) as (keyof CloudHaze)[]) panel.show(names[k], options[k]);
+  };
   panel.toggle(section, {
     label: names.cloudHazeOn, value: options.cloudHazeOn,
     tip: 'Add a layer of mist above the low cloud banks. Turning it off keeps your settings.',
@@ -37,7 +36,7 @@ function cloudHazeControls(panel: Panel, section: HTMLElement, options: Settings
   section.append(layer);
   panel.tip(layer, 'Thickest at the cloud tops. The air clears at the layer height.');
   panel.slider(layer, {
-    label: names.cloudHazeHeight, value: options.cloudHazeHeight, min: 20, max: 1500, step: 10, suffix: ' m',
+    label: names.cloudHazeHeight, value: options.cloudHazeHeight, min: 20, max: 1500, step: 5, suffix: ' m',
     tip: 'Height above each bank where the mist disappears.',
     set: v => { options.cloudHazeHeight = v; apply(); },
   });
@@ -96,9 +95,10 @@ function cloudHazeControls(panel: Panel, section: HTMLElement, options: Settings
     set: v => { options.cloudHazeTintAmount = v; apply(); },
   });
   panel.button(layer, {
-    label: 'Reset cloud-top haze', tip: 'Restore the selected preset’s layer without changing the distance haze.',
+    label: 'Reset cloud-top mist', tip: 'Restore the selected preset’s layer without changing the distance haze.',
     click: () => {
-      const defaults = Object.hasOwn(SKIES, options.cloudPalette) ? SKIES[options.cloudPalette] : CLOUD_HAZE;
+      const defaults = !Object.hasOwn(SKIES, settings.cloudPalette) ? CLOUD_HAZE
+        : panel.direction === 'away' ? presetViews(settings.cloudPalette).awayHaze : SKIES[settings.cloudPalette];
       for (const key of Object.keys(names) as (keyof CloudHaze)[]) {
         Object.assign(options, { [key]: defaults[key] });
         panel.show(names[key], options[key]);
@@ -109,8 +109,11 @@ function cloudHazeControls(panel: Panel, section: HTMLElement, options: Settings
   return sync;
 }
 
-export function hazePanel(panel: Panel, options: Settings, apply: () => void) {
-  const section = panel.section('Haze');
+export function hazePanel(panel: Panel, settings: Settings, apply: () => void) {
+  const section = panel.viewSection('Haze');
+  let options: ViewHaze = settings;
+  const selection = new WeakMap<ViewHaze, HazePoint>();
+  panel.tip(section, 'Set how buildings and clouds fade with distance. Directional haze and Haze in shadows also affect this side’s cloud-top mist.');
   const density = panel.number(section, {
     label: 'Haze', tip: 'How quickly haze thickens with distance across the city and clouds.',
     value: options.haze, min: 0, max: 100, step: 0.5, reset: CLEAR.haze, ...percent,
@@ -118,7 +121,7 @@ export function hazePanel(panel: Panel, options: Settings, apply: () => void) {
   });
   panel.percentSlider(section, {
     label: 'Directional haze', value: options.directionalHaze,
-    tip: 'Brighten distance tints and cloud-top mist toward the sun and darken them facing away. Untinted distance haze follows the sky.',
+    tip: 'How strongly the horizon tint lights the haze and mist on this side. Toward gets brighter, Away gets darker. Untinted haze follows the sky.',
     set: v => { options.directionalHaze = v; apply(); },
   });
   panel.number(section, {
@@ -127,12 +130,12 @@ export function hazePanel(panel: Panel, options: Settings, apply: () => void) {
     set: v => { options.hazeShadows = v; apply(); },
   });
   panel.toggle(section, {
-    label: 'Volumetric height drop off', value: options.hazeHeightDropOff,
-    tip: 'Thin distance haze in high air, including when looking up from below. Cloud-top haze stays unchanged.',
+    label: 'Thin haze with height', value: options.hazeHeightDropOff,
+    tip: 'Thin distance haze in high air, including when looking up from below. Cloud-top mist stays unchanged.',
     set: on => { options.hazeHeightDropOff = on; halfHeight.disabled = !on; apply(); },
   });
   const halfHeight = panel.slider(section, {
-    label: 'Drop-off height', value: options.hazeHalfHeight, min: 100, max: 4000, step: 50, suffix: ' m',
+    label: 'Half-density height', value: options.hazeHalfHeight, min: 100, max: 4000, step: 50, suffix: ' m',
     tip: 'How far you climb to halve the distance haze, tint and blur in a level view. Lower values clear the air faster.',
     set: v => { options.hazeHalfHeight = v; apply(); },
   });
@@ -151,7 +154,7 @@ export function hazePanel(panel: Panel, options: Settings, apply: () => void) {
   const profile = () => options.hazeProfile!;
   const sorted = () => [...profile().keys].sort((a, b) => a.position - b.position);
   const reset = () => {
-    options.hazeProfile = hazeFromDensity(options.haze, options.draw);
+    options.hazeProfile = hazeFromDensity(options.haze, settings.draw);
     selected = profile().keys[2];
     commit();
   };
@@ -208,7 +211,7 @@ export function hazePanel(panel: Panel, options: Settings, apply: () => void) {
   card.append(distanceRow);
   let exact: ScrubNumber;
   panel.percentSlider(card, {
-    label: 'Haze opacity', tip: 'Distance haze before the shadow adjustment. At 0% the atmosphere and cloud-top haze still apply.', value: 0,
+    label: 'Haze opacity', tip: 'Distance haze before the shadow adjustment. At 0% the atmosphere and cloud-top mist still apply.', value: 0,
     set: v => { selected.opacity = v; commit(); },
   });
   panel.colour(card, {
@@ -229,7 +232,7 @@ export function hazePanel(panel: Panel, options: Settings, apply: () => void) {
   body.append(card);
   panel.number(body, {
     label: 'Haze range', tip: 'Stretch all the points together. Beyond this distance the last point holds. Draw distance still limits visibility.',
-    value: options.draw, min: 100, max: MAX_HAZE_RANGE, reset: CLEAR.draw, step: 50, format: v => Math.round(v) + ' m',
+    value: settings.draw, min: 100, max: MAX_HAZE_RANGE, reset: CLEAR.draw, step: 50, format: v => Math.round(v) + ' m',
     set: v => { profile().range = v; commit(); },
   });
   const blends = (['smooth', 'linear', 'step'] as const).map(mode =>
@@ -238,10 +241,31 @@ export function hazePanel(panel: Panel, options: Settings, apply: () => void) {
   const limit = el('p', { className: 'tip' });
   body.append(limit);
   panel.button(body, { label: 'Reset curve from density', tip: 'Rebuild from the saved haze percentage and current draw distance.', click: reset });
-  const syncLayer = cloudHazeControls(panel, section, options, apply);
+  panel.button(section, {
+    label: 'Reset distance haze', tip: 'Restore this side’s distance curve and haze sliders. Keep the cloud-top mist layer.',
+    click: () => {
+      const preset = !Object.hasOwn(SKIES, settings.cloudPalette) ? CLEAR
+        : panel.direction === 'away' ? presetViews(settings.cloudPalette).awayHaze : SKIES[settings.cloudPalette];
+      const { haze, hazeShadows, hazeHeightDropOff, hazeHalfHeight, directionalHaze, hazeProfile } = preset;
+      Object.assign(options, { haze, hazeShadows, hazeHeightDropOff, hazeHalfHeight, directionalHaze, hazeProfile: structuredClone(hazeProfile) });
+      commit();
+    },
+  });
+  const syncLayer = cloudHazeControls(panel, panel.viewSection('Cloud-top mist'), settings, apply);
 
   function sync() {
+    const next = panel.direction === 'away' ? settings.awayHaze : settings;
+    if (options !== next) {
+      if (selected) selection.set(options, selected);
+      options = next;
+      selected = selection.get(next)!;
+    }
     syncLayer();
+    density.set(options.haze);
+    panel.show('Directional haze', options.directionalHaze);
+    panel.show('Haze in shadows', options.hazeShadows);
+    panel.show('Thin haze with height', options.hazeHeightDropOff);
+    panel.show('Half-density height', options.hazeHalfHeight);
     halfHeight.disabled = !options.hazeHeightDropOff;
     const v = options.hazeProfile;
     restore.hidden = !options.customHaze;
@@ -268,8 +292,8 @@ export function hazePanel(panel: Panel, options: Settings, apply: () => void) {
     panel.show('Blur', (selected.blur ?? 0) * VOLUMETRIC_MAX_BLUR);
     panel.show('Haze range', v.range);
     end.textContent = metres(v.range);
-    limit.hidden = v.range < options.draw * FADE_FROM;
-    limit.textContent = 'Buildings fade out from ' + metres(options.draw * FADE_FROM) + ' to ' + metres(options.draw * FADE_TO) + ' at this draw distance.';
+    limit.hidden = v.range < settings.draw * FADE_FROM;
+    limit.textContent = 'Buildings fade out from ' + metres(settings.draw * FADE_FROM) + ' to ' + metres(settings.draw * FADE_TO) + ' at this draw distance.';
     blends.forEach(b => b.setAttribute('aria-pressed', String(b.textContent?.toLowerCase() === v.blend)));
     draw();
   }
@@ -335,6 +359,7 @@ export function hazePanel(panel: Panel, options: Settings, apply: () => void) {
     commit();
   };
   new ResizeObserver(draw).observe(canvas);
+  panel.onDirectionChange(sync);
   sync();
   return sync;
 }

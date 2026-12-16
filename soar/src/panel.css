@@ -18,8 +18,8 @@ html.fullscreen { --panel-w: 0px; }
   background: #fbf7f0; border-left: 1px solid #0000001f;
   font: 13px/1.4 ui-sans-serif, system-ui, -apple-system, sans-serif; color: var(--ink);
 }
-#panel * { box-sizing: border-box; }
-#panel button { font: inherit; color: inherit; }
+:is(#panel, .soar-share) * { box-sizing: border-box; }
+:is(#panel, .soar-share) button { font: inherit; color: inherit; }
 #panel-resize { position: absolute; left: -4px; top: 0; bottom: 0; width: 8px; z-index: 2; cursor: col-resize; touch-action: none; }
 #panel-resize::after { content: ''; position: absolute; left: 3px; top: 0; bottom: 0; width: 2px; background: transparent; transition: background 0.15s; }
 #panel-resize:hover::after, #panel-resize:focus-visible::after, #panel-resize.dragging::after { background: #8a5a2b; }
@@ -27,7 +27,8 @@ html.fullscreen { --panel-w: 0px; }
 html.panel-resizing, html.panel-resizing * { cursor: col-resize !important; user-select: none; }
 html.panel-collapsed #panel-resize { display: none; }
 #panel > header { padding: 12px 14px 10px; border-bottom: 1px solid var(--line); }
-#controls { overflow-y: auto; overscroll-behavior: contain; flex: 1 1 auto; min-height: 0; }
+/* Long lists of controls must leave room for the pinned preview actions. */
+#controls { overflow-y: auto; overscroll-behavior: contain; flex: 1 1 0; min-height: 0; }
 
 /* Hidden: a thin rail with the button to bring it back, and the name. */
 html.panel-collapsed #controls { display: none; }
@@ -41,6 +42,28 @@ html.panel-collapsed #collapse svg { transform: rotate(90deg); }
 #panel .title { display: flex; align-items: center; justify-content: space-between; }
 #panel h1 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -0.02em; }
 #panel .title-text { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 3px; text-decoration-color: #0000003d; }
+#about {
+  display: flex; align-items: center; gap: 6px; margin: -3px -5px; padding: 3px 5px; border: 0; border-radius: 8px;
+  background: transparent; letter-spacing: inherit; cursor: pointer;
+}
+#about .help {
+  display: grid; place-items: center; width: 17px; height: 17px; border: 1px solid #0000002a;
+  border-radius: 50%; color: var(--muted); font-size: 11px; line-height: 1;
+}
+#panel #about:is(:hover, .on) .title-text { text-decoration-color: currentColor; }
+#about:is(:hover, .on) .help { background: var(--ink); color: #fff; }
+html.panel-collapsed #about { margin: 0; }
+html.panel-collapsed #about .help { display: none; }
+.soar-about, .soar-share {
+  position: fixed; z-index: 100; box-sizing: border-box; max-width: calc(100vw - 16px); overflow-y: auto;
+  padding: 10px 12px; border: 1px solid #0000001a; border-radius: 12px; background: #fbf7f0; box-shadow: 0 14px 36px #0003;
+  color: var(--ink-2); font: 12.5px/1.45 ui-sans-serif, system-ui, -apple-system, sans-serif;
+}
+.soar-about p { margin: 0 0 10px; }
+.soar-about .about-links { display: flex; flex-wrap: wrap; gap: 8px 16px; padding-top: 8px; border-top: 1px solid var(--line); }
+.soar-about a { display: inline-flex; align-items: center; gap: 6px; color: inherit; font-weight: 500; text-decoration: none; }
+.soar-about a:first-child::before { content: ''; width: 16px; height: 16px; background: currentColor; mask: url('./github.svg') center / contain no-repeat; }
+.soar-about a:hover { color: var(--accent); }
 #collapse { display: grid; place-items: center; width: 26px; height: 26px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); cursor: pointer; }
 #collapse:hover { background: #0000000c; color: var(--ink); }
 
@@ -62,7 +85,7 @@ html.panel-collapsed #collapse svg { transform: rotate(90deg); }
 #panel .row:has(> input[type=checkbox]) { grid-template-columns: minmax(150px, max-content) 1fr; }
 #panel .row label { color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #panel input[type=color] { width: 100%; max-width: 120px; height: 24px; padding: 1px 2px; border: 1px solid #0002; border-radius: 6px; background: #fff; }
-#panel input[type=checkbox] { accent-color: var(--accent); margin: 0; justify-self: start; }
+:is(#panel, .soar-share) input[type=checkbox] { accent-color: var(--accent); margin: 0; justify-self: start; }
 #panel .row.slider { grid-template-columns: minmax(0, max-content) minmax(72px, 1fr) auto; }
 #panel .row.slider label { white-space: normal; }
 #panel input[type=range] { accent-color: var(--accent); width: 100%; margin: 0; cursor: pointer; }
@@ -98,7 +121,7 @@ html.panel-collapsed #collapse svg { transform: rotate(90deg); }
 #panel .grad-key.going { opacity: 0.3; }
 #panel .grad-ends { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
 
-#panel button.action { display: block; width: 100%; margin: 6px 0; padding: 5px 8px; border: 1px solid var(--line, rgba(127, 127, 127, 0.35)); border-radius: 6px; background: transparent; cursor: pointer; }
+:is(#panel, .soar-share) button.action { display: block; width: 100%; margin: 6px 0; padding: 5px 8px; border: 1px solid var(--line, rgba(127, 127, 127, 0.35)); border-radius: 6px; background: transparent; cursor: pointer; }
 #panel button.action:hover { background: rgba(127, 127, 127, 0.12); }
 
 /* Distance haze. The active point is also editable without dragging the plot. */
@@ -159,3 +182,77 @@ html.panel-collapsed #collapse svg { transform: rotate(90deg); }
   #panel .band-position { justify-self: end; }
   #panel .band-colours label { font-size: 11px; white-space: nowrap; }
 }
+
+/* Elevation runs left to right on both sky strips. */
+#panel .sky-gradients { container-type: inline-size; margin-top: 8px; }
+#panel .sky-gradients .tip { color: #746658; line-height: 1.4; }
+#panel .sky-ramp { background: #fffdf9; border-color: #37240f1c; padding: 10px; margin: 10px 0; }
+#panel .sky-ramp .band-nav { margin: 0; }
+#panel .sky-ramp .band-nav strong, #panel .sky-subhead { font-size: 13px; font-weight: 600; }
+#panel .sky-ramp .band-caption { margin: 3px 0; color: #746658; }
+#panel .sky-ramp .band-handles { margin-top: 4px; }
+#panel .sky-ramp .band-handles button { border: 2px solid #fff; min-width: 0; height: 17px; border-radius: 3px 3px 7px 7px; }
+#panel .sky-ramp .band-handles button:hover { z-index: 2; border-color: var(--accent); }
+#panel .sky-ramp button:disabled { opacity: 0.45; cursor: default; }
+#panel .sky-ramp .band-nav button[aria-label] { border-color: transparent; background: none; color: var(--accent); font-size: 12px; }
+#panel .sky-ramp .band-nav button:enabled:hover { background: #b5562e0f; }
+#panel .sky-edit, #panel .sky-edit label { display: flex; gap: 5px; align-items: center; font-size: 12px; color: var(--ink-2); }
+#panel .sky-edit { justify-content: space-between; flex-wrap: wrap; margin-top: 6px; }
+#panel .sky-edit label:last-child { margin-left: auto; }
+#panel .sky-edit label:first-child:has(.band-position) { margin-right: auto; }
+#panel .sky-edit input[type=color] { width: 39px; cursor: pointer; }
+#panel .sky-edit .sky-hex { width: 8.5ch; padding: 4px; border: 1px solid #0002; border-radius: 5px; font: 12px ui-monospace, monospace; color: var(--ink-2); }
+#panel .sky-edit .band-position:has(:disabled) { background: none; border-color: transparent; color: var(--muted); cursor: default; }
+#panel .sky-base { margin-top: 10px; }
+#panel .sky-base summary { color: var(--ink-2); cursor: pointer; font-size: 12px; font-weight: 600; margin-bottom: 6px; }
+#panel .sky-subhead { margin: 12px 0 6px; border-top: 1px solid var(--line); padding-top: 10px; }
+@container (max-width: 250px) {
+  #panel .sky-ramp { padding: 7px; }
+  #panel .sky-ramp .band-handles button { width: 13px; margin-left: -6.5px; }
+  #panel .sky-edit { gap: 4px; }
+  #panel .sky-edit label, #panel .sky-edit button { font-size: 11px; gap: 3px; }
+  #panel .sky-edit button { padding: 0 3px; }
+  #panel .sky-edit input[type=color] { width: 27px; }
+  #panel .sky-edit .sky-hex { font-size: 11px; }
+}
+
+/* Keep the look and direction reachable while adjusting a long curve. */
+#panel .pinned-preset { flex: none; padding: 10px 14px 0; }
+#panel .pinned-preset .row { grid-template-columns: auto 1fr; gap: 12px; margin: 0; }
+#panel .pinned-preset select { max-width: none; }
+#panel .view-tabs { display: flex; gap: 2px; flex: none; padding: 5px 9px 0; border-bottom: 1px solid #36240e22; }
+#panel .view-tabs button { flex: 1 0 auto; border: none; background: none; border-bottom: 2px solid transparent; padding: 8px 3px; font-size: 12px; cursor: pointer; font-weight: 500; color: var(--ink-2); }
+#panel .view-tabs button[aria-selected=true] { border-bottom-color: var(--accent); color: var(--accent); font-weight: 650; }
+#panel .view-tabs button:hover { background: #b5562e0a; border-radius: 5px 5px 0 0; }
+#panel .view-tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+#direction-options:not([data-side=away]) .away-only,
+#direction-options[data-side=away] .toward-only { display: none; }
+html.panel-collapsed #panel > :is(.pinned-preset, .view-tabs) { display: none; }
+
+#panel #direction-options .tip { color: #746658; }
+#panel #direction-options .row:not(.slider) label { white-space: normal; }
+#panel #direction-options .row:has(> input[type=checkbox]) { grid-template-columns: minmax(0, max-content) 1fr; }
+#panel #direction-options .band-colours button { font-size: 12px; }
+#panel #direction-options .band-colours label { display: flex; align-items: center; gap: 6px; }
+#panel #direction-options .band-colours input { min-width: 32px; }
+#panel #direction-options .group .body { padding-bottom: 8px; }
+
+/* Share stays within reach while editing either direction. */
+#panel button.share-toggle { margin: 0 8px 0 auto; border: 1px solid #b5562e45; border-radius: 6px; padding: 3px 10px; background: transparent; color: #9d4623; font-weight: 550; cursor: pointer; }
+#panel .share-toggle:hover, #panel .share-toggle[aria-expanded=true] { background: #b5562e12; }
+.soar-share { overscroll-behavior: contain; }
+.soar-share .tip { margin: 0 0 8px; color: #746658; font-size: 12px; }
+.soar-share .row { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin: 8px 0; }
+.soar-share :is(label, input[type=checkbox]) { cursor: pointer; }
+.soar-share input[readonly] { width: 100%; padding: 5px; margin-bottom: 6px; border: 1px solid #0002; border-radius: 5px; }
+.soar-share [role=status]:empty { display: none; }
+#panel .share-preview { padding: 10px 14px 7px; border-bottom: 1px solid #36240e22; overflow-y: auto; background: #f7eadc; }
+#panel .share-preview p { font-weight: 550; margin: 0 0 6px; }
+:is(#panel .share-preview, .soar-share) .share-actions { display: flex; gap: 6px; }
+:is(#panel .share-preview, .soar-share) .share-actions .action { margin: 0; }
+:is(#panel .share-preview, .soar-share) button.action { background: #fff9; border-color: #36240e24; }
+:is(#panel .share-preview, .soar-share) button.action:not(.primary):hover { background: #f0e5d9; }
+:is(#panel .share-preview, .soar-share) button.action.primary { background: #ab4c27; color: white; border-color: transparent; }
+:is(#panel .share-preview, .soar-share) button.action.primary:hover { background: #963e1d; }
+:is(#panel .share-preview, .soar-share) button.action:last-child { margin-bottom: 0; }
+html.panel-collapsed #panel :is(.share-toggle, .share-preview) { display: none; }

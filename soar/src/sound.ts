@@ -11,7 +11,7 @@
 
 import type { Mode } from './flight';
 
-export type Cue = 'jump' | 'push' | 'step' | 'land' | 'roll' | 'crash' | 'bump' | 'slam' | 'concrete' | 'shot' | 'whiz' | 'hurt' | 'swing' | 'hit' | 'launch' | 'boom' | 'loot' | 'bow';
+export type Cue = 'jump' | 'push' | 'step' | 'land' | 'roll' | 'crash' | 'bump' | 'slam' | 'concrete' | 'shot' | 'whiz' | 'hurt' | 'swing' | 'hit' | 'launch' | 'boom' | 'loot' | 'bow' | 'whistle';
 const LOOPS = ['bed', 'rush', 'roar'] as const;
 type Loop = typeof LOOPS[number];
 
@@ -34,7 +34,7 @@ const TAKE_FILES: Partial<Record<Cue, string[]>> = {
 
 /** The primary sound of each event. */
 const LEVEL: Record<Cue, number> = {
-  jump: 0.18, push: 0.2, step: 0.55, loot: 0.23, bow: 0.56,
+  jump: 0.18, push: 0.2, step: 0.55, loot: 0.23, bow: 0.56, whistle: 0.18,
   land: 0.75, roll: 0.24, crash: 0.8, bump: 0.46, slam: 0.72, concrete: 0.5,
   shot: 0.6, whiz: 0.86, hurt: 0.73, swing: 0.55, hit: 0.8, launch: 0.55, boom: 0.92,
 };
@@ -156,7 +156,7 @@ export class Sound {
    * can still fill any missing take immediately, including on browsers without idle callbacks. */
   private async prepareBursts(ctx: AudioContext) {
     if (!window.requestIdleCallback) return;
-    for (const cue of ['launch', 'boom', 'bow', 'push', 'land'] as const) {
+    for (const cue of ['whistle', 'launch', 'boom', 'bow', 'push', 'land'] as const) {
       const takes = this.takesFor(cue);
       for (let i = 0; i < takes.length; i++) {
         await new Promise<void>(resolve => window.requestIdleCallback(() => resolve()));
@@ -395,6 +395,23 @@ function footfall(d: Float32Array, rate: number, r: () => number, at: number, lo
 function synth(ctx: AudioContext, name: Cue | Loop, take: number): AudioBuffer {
   const seed = name.length * 977 + take * 131 + name.charCodeAt(0);
   switch (name) {
+    case 'whistle': return make(ctx, 0.78, seed, (d, rate, r) => {
+      // A short rising note, a breath, then a longer call bending down.
+      let phase = 0, breath = 0;
+      const air = pole(2800, rate);
+      for (let i = 0; i < d.length; i++) {
+        const second = i / rate > 0.29;
+        const t = i / rate - (second ? 0.29 : 0);
+        const duration = second ? 0.48 : 0.24;
+        if (t >= duration) continue;
+        const u = t / duration;
+        const hz = second ? 1740 - 280 * Math.exp(-27 * u) - 590 * u ** 2 : 1120 + 540 * Math.sin(u * 1.8);
+        breath += air * (2 * r() - 1 - breath);
+        phase += 2 * Math.PI / rate * (hz + 14 * Math.sin(t * 36) + 52 * breath);
+        const envelope = Math.min(1, t / 0.032) * Math.min(1, (duration - t) / 0.075);
+        d[i] = envelope * (Math.sin(phase) + 0.06 * Math.sin(2 * phase) + 0.16 * breath);
+      }
+    });
     case 'bow': return make(ctx, 0.38, seed, (d, rate, r) => {
       // A short snap and a plucked note that drops as it rings out.
       for (let i = 0; i < d.length; i++) {

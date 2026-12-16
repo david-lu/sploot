@@ -5,14 +5,15 @@ export const dissolveRes = new THREE.Uniform(new THREE.Vector2(1, 1));
 /** Anchor the pattern to an instance's centre, rounded to a whole pixel.
  * A fixed screen pattern would crawl across the building as the camera turns.
  * Two versions at t and -t fill each other's holes exactly. Both write depth. */
-export function bindDissolve(shader: THREE.WebGLProgramParametersWithUniforms) {
+export function bindDissolve(shader: THREE.WebGLProgramParametersWithUniforms, instanceFade?: string) {
   shader.uniforms.dissolveRes = dissolveRes;
   shader.vertexShader = shader.vertexShader.replace('void main() {', `
-    attribute vec4 fade;
+    ${instanceFade ? '' : 'attribute vec4 fade;'}
     uniform vec2 dissolveRes;
     varying float vFade;
     varying vec2 vDissolveAt;
     void main() {
+      ${instanceFade ? 'vec4 fade = ' + instanceFade + ';' : ''}
       vFade = fade.x;
       vec4 centre = projectionMatrix * viewMatrix * vec4(fade.yzw, 1.0);
       vec2 pixel = (centre.xy / max(abs(centre.w), 1e-4) * 0.5 + 0.5) * dissolveRes;

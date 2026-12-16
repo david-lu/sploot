@@ -1,5 +1,5 @@
 import { CubicInterpolant, Euler, MathUtils, Matrix4, Quaternion, Vector3, WrapAroundEnding, ZeroSlopeEnding } from 'three';
-import type { Clip, Joint, Track } from './rig';
+import type { Clip, Joint, Quat, Track } from './rig';
 
 // Positions in cm from the support surface, +x left and +z forward. Turns in degrees.
 // Key the supports in floor space so a planted foot stays put as her weight travels over it.
@@ -9,6 +9,13 @@ type Foot = Ankle | [...Ankle, toePitch: number];
 type Hand = [x: number, y: number, z: number, elbowX: number, elbowY: number, elbowZ: number];
 type Targets = [hips: XYZ, pelvis: XYZ, chest: XYZ, head: XYZ, footL: Foot, footR: Foot, handL: Hand, handR: Hand];
 export type SupportKey = [phase: number, ...Targets];
+type Side = 'L' | 'R';
+type SupportOptions = {
+  mirror?: boolean; inPlace?: boolean; loop?: boolean;
+  release?: (phase: number, side: Side) => number;
+  /** Aim the palm in support space and key the knuckles in their local frames. */
+  poseHand?: (phase: number, side: Side, direction: Vector3, finger: (name: string, q: Quat) => void) => Quaternion;
+};
 
 const angle = ([x, y, z]: XYZ) => new Quaternion().setFromEuler(
   new Euler(MathUtils.degToRad(x), MathUtils.degToRad(y), MathUtils.degToRad(z), 'ZYX'));
@@ -28,7 +35,7 @@ function reach(start: Vector3, end: Vector3, pole: Vector3, a: number, b: number
 export function supportArm(shoulder: Vector3, wrist: Vector3, pole: Vector3, upper: Vector3, lower: Vector3, chest: Quaternion) {
   const elbow = reach(shoulder, wrist, pole, upper.length(), lower.length());
   const aim = (rest: Vector3, dir: Vector3, parent: Quaternion) =>
-    new Quaternion().setFromUnitVectors(rest.normalize().applyQuaternion(parent), dir.normalize()).multiply(parent);
+    new Quaternion().setFromUnitVectors(rest.clone().normalize().applyQuaternion(parent), dir.normalize()).multiply(parent);
   const arm = aim(upper, elbow.clone().sub(shoulder), chest);
   const fore = aim(lower, wrist.clone().sub(elbow), arm);
   return { arm, fore };
@@ -60,14 +67,15 @@ export function supportBaker(joints: Joint[], scale: number, palm: (side: string
   const offset = (name: string) => at(joints[index.get(name)!].t).multiplyScalar(cm);
   const palms = { L: palm('L'), R: palm('R') };
   return (name: string, keys: SupportKey[], duration: number, {
-    mirror = false, inPlace = false, loop = false, release,
-  }: { mirror?: boolean; inPlace?: boolean; loop?: boolean; release?: (phase: number, side: 'L' | 'R') => number } = {}): Clip => {
+    mirror = false, inPlace = false, loop = false, release, poseHand,
+  }: SupportOptions = {}): Clip => {
     const frames = Math.ceil(duration * 60);
     const times = Float32Array.from({ length: frames + 1 }, (_, i) => duration * i / frames);
     const tracks = new Map<string, Track>();
     const curves = keys[0].slice(1).map((_, i) => supportCurve(keys, i + 1, loop));
     for (let i = 0; i < times.length; i++) {
-      const [xyz, pelvis, chest, head, footL, footR, handL, handR] = curves.map(sample => sample(times[i] / duration)) as Targets;
+      const phase = times[i] / duration;
+      const [xyz, pelvis, chest, head, footL, footR, handL, handR] = curves.map(sample => sample(phase)) as Targets;
       const write = (bone: string, path: Track['path'], value: number[]) => {
         const id = bone + path;
         let track = tracks.get(id);
@@ -110,9 +118,18 @@ export function supportBaker(joints: Joint[], scale: number, palm: (side: string
         const shoulder = trunk.clone().add(offset('shoulder' + s).add(offset('upperArm' + s)).applyQuaternion(c));
         const wrist = at(hand), upper = offset('lowerArm' + s), lower = offset('hand' + s);
         const { arm, fore } = supportArm(shoulder, wrist, at(hand.slice(3)), upper, lower, c);
+        let palm: Quaternion;
+        if (poseHand) {
+          const direction = lower.clone().normalize().applyQuaternion(fore);
+          palm = poseHand(phase, s, direction, (name, q) => turn(name, new Quaternion(...q)));
+          // Roll the forearm with the palm, keeping the elbow and wrist on their marks.
+          fore.setFromUnitVectors(lower.normalize().applyQuaternion(palm), direction).multiply(palm);
+        } else {
+          const free = release ? release(phase, s) : MathUtils.smoothstep(hand[1], 5, 25);
+          palm = fore.clone().slerp(palms[s], 1 - free);
+        }
         turn('upperArm' + s, arm, c); turn('lowerArm' + s, fore, arm);
-        const free = release ? release(times[i] / duration, s) : MathUtils.smoothstep(hand[1], 5, 25);
-        turn('hand' + s, fore.clone().slerp(palms[s], 1 - free), fore);
+        turn('hand' + s, palm, fore);
       }
     }
     return { name, duration, tracks: [...tracks.values()] };

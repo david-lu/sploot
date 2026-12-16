@@ -622,6 +622,18 @@ describe('the auto-lander (Space held, coming in)', () => {
     expect(late.mode).toBe('crashed');
   });
 
+  it('predicts touchdown immediately after releasing a strong dive', () => {
+    const f = flying(wide, [0, 145, 0], [0, -14, 58]);
+    f.diveStrength = 1.5;
+    run(f, 0.3, keys({ forward: true }));
+    const brake = keys({ brake: true });
+    f.step(brake, DT);
+    const marker = f.landingMarker;
+    run(f, 6, brake, g => g.mode !== 'flying');
+    expect(f.mode).toBe('ground');
+    expect(marker).toEqual([f.pos[0], 100, f.pos[2]]);
+  });
+
   it('lifts her over a roof edge she would have clipped, onto the roof', () => {
     const ledge: World = { ...world, updrafts: [], blocks: [{ kind: 'platform', min: [-50, 90, 20], max: [50, 100, 120] }], spawn: { pos: [0, 100, 50], yaw: 0 } };
     for (const [pos, vel] of [
@@ -930,6 +942,45 @@ describe('leaning into a bend', () => {
 });
 
 describe('pitching', () => {
+  it.each([1, -1])('scales a short pitch input (%i) independently of the opposite control', (moveForward) => {
+    const change = (dive: number, flare: number, amount = 1) => {
+      const f = gliding(), start = climb(f.vel);
+      f.diveStrength = dive;
+      f.flareStrength = flare;
+      run(f, 0.3, keys({ moveForward: moveForward * amount }));
+      return moveForward * deg(start - climb(f.vel));
+    };
+    const normal = change(1, 1);
+    expect(normal).toBeGreaterThan(4);
+    expect(change(1, 1, 0.5)).toBeCloseTo(normal / 2, 0);
+    expect(change(0.5, 0.5)).toBeCloseTo(change(1, 1, 0.5));
+    expect(change(1.5, 1.5)).toBeGreaterThan(normal + 1);
+    expect(moveForward > 0 ? change(1, 0.25) : change(0.25, 1)).toBeCloseTo(normal);
+  });
+
+  it('holds a long dive on heading and can pull out decisively even near vertical', () => {
+    const f = gliding();
+    run(f, 8, keys({ forward: true }));
+    expect(deg(climb(f.vel))).toBeLessThan(-80);
+    expect(f.vel[2]).toBeGreaterThan(0);
+    const height = f.pos[1];
+    run(f, 2, keys({ back: true }), g => g.vel[1] >= 0);
+    expect(f.vel[1]).toBeGreaterThanOrEqual(0);
+    expect(height - f.pos[1]).toBeLessThan(120);
+    expect(f.vel[2]).toBeGreaterThan(70);
+  });
+
+  it('gives a partial flare more lift than the automatic pullout from vertical', () => {
+    const after = (amount: number) => {
+      const f = flying(empty, [0, 5000, 0], [0, -100, 0]);
+      run(f, 0.5, keys({ moveForward: -amount }));
+      return deg(climb(f.vel));
+    };
+    const gentle = after(0.5);
+    expect(gentle).toBeGreaterThan(after(0) + 5);
+    expect(after(1)).toBeGreaterThan(gentle + 5);
+  });
+
   it('steepens promptly and starts pulling out within half a second of releasing forward', () => {
     const f = gliding(), start = climb(f.vel);
     run(f, 1, keys({ forward: true }));

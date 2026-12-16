@@ -1,9 +1,10 @@
 import * as THREE from 'three';
-import { CHARCOAL_STENCIL } from './actorShadows';
+import { CHARCOAL_STENCIL, FISH_STENCIL } from './actorShadows';
 import { fishBend, fishMotion, hideWash, whalePaint } from './animalPaint';
 import { BRUSHWORK, brushTexture } from './brushstroke';
 import { bindDissolve } from './dissolve';
 import { bindOutpostFinish, type OutpostFinish } from './outpostFinish';
+import { bindFishLight } from './fishLight';
 import { castShadows } from './shadowColour';
 import charcoalUrl from '../../src/brushes/charcoal.png?url';
 
@@ -230,7 +231,7 @@ export function charcoalMesh(mesh: THREE.SkinnedMesh, surface?: string) {
 
 type PropFinish =
   | { kind: 'walrus' | 'whale' }
-  | { kind: 'fish'; time: THREE.Uniform<number> }
+  | { kind: 'fish'; time: THREE.Uniform<number>; lighting: Record<string, THREE.Uniform> }
   | { kind: 'outpost'; paint: OutpostFinish; edges: boolean };
 
 // Three already keys programs by defines, geometry, lights and target. Keep
@@ -247,7 +248,7 @@ export function charcoalMaterial(material: THREE.MeshLambertMaterial, surface: s
   if (metal || player) {
     // Receive moving shadows in the material, before the MSAA resolve.
     material.stencilWrite = true;
-    material.stencilRef = CHARCOAL_STENCIL;
+    material.stencilRef = detail?.kind === 'fish' ? FISH_STENCIL : CHARCOAL_STENCIL;
     material.stencilZPass = THREE.ReplaceStencilOp;
   }
   if (name === 'prop') material.defines.CHARCOAL_PROP = '';
@@ -311,6 +312,7 @@ export function charcoalMaterial(material: THREE.MeshLambertMaterial, surface: s
       .replace('#include <map_fragment>', projection + (detail?.kind === 'whale' ? whalePaint : '#include <map_fragment>'))
       .replace('#include <color_fragment>', '#include <color_fragment>\n' + (detail?.kind === 'walrus' ? hideWash : armor + silver))
       .replace('#include <opaque_fragment>', shade + '\n#include <opaque_fragment>');
+    if (detail?.kind === 'fish') bindFishLight(shader, detail.lighting);
   };
   return material;
 }

@@ -82,6 +82,8 @@ export interface Solid {
   roofReady?(block: Block): boolean;
   /** Fixed box standing on the slab. Release it when its roof streams out. */
   addRoofProp?(foot: Vec3, size: Vec3, yaw: number): () => void;
+  /** Raise the floor under a body spanning a gap between rooftop props. */
+  propGapFloor?(x: number, y: number, z: number, radius: number, floor: number): number;
   /** Whether a ball of radius r at a point touches anything. */
   touches(x: number, y: number, z: number, r: number): boolean;
   /** Sweep a ball, or an upright capsule of the given total height, between two centres. */

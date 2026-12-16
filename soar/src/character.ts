@@ -37,7 +37,7 @@ import { strikeClips, STRIKE_CONTACT, REBOUND_TOUCH } from './airKicks';
 import { getUpClips } from './getup';
 import { climbKeys, wallKeys, CLIMB_TIME, climbReach, climbRelease } from './ledge';
 import { supportArm, supportBaker, type SupportKey } from './support';
-import { BOARDING, DISMOUNT, JUMP_OFF_TIME, RIDE_PITCH, RIDE_TURN, SEATED } from './mounting';
+import { BOARDING, climbingHand, DISMOUNT, hoistHand, JUMP_OFF_TIME, RIDE_PITCH, RIDE_TURN, SEATED } from './mounting';
 import { BowHand, bowTargets, type BowPose } from './bowPose';
 import { SneakPose, TOE_HEIGHT, sneakClips } from '../../monet/src/sneak';
 import { Hands, FINGERS } from '../../monet/src/hands';
@@ -228,12 +228,40 @@ export class Character {
     this.clips.rideTurn = bake('rideTurn', RIDE_TURN, 1, { inPlace: true, release: () => 0 });
     this.clips.ridePitch = bake('ridePitch', RIDE_PITCH, 1, { inPlace: true, release: () => 0 });
     for (const [name, move] of Object.entries(BOARDING)) {
-      this.clips['mount' + name] = bake('mount' + name, move.poses, move.duration, { inPlace: true, release: move.release });
+      const hand = name === 'under' ? hoistHand : name === 'rear' ? climbingHand : undefined;
+      this.clips['mount' + name] = bake('mount' + name, move.poses, move.duration, {
+        inPlace: true, release: move.release,
+        poseHand: hand && ((phase, s, forearm, finger) => {
+          const { sign, along, normal, free, grip } = hand(phase, s);
+          this.hands.turnFingers(s, sign, {
+            curl: 0.1 + 0.18 * grip, curlStep: 0.05 * grip, spread: 0.12 + 0.13 * free,
+            plant: 1 - free, time: phase, flutter: 0,
+          }, finger);
+          const planted = new THREE.Quaternion(...this.handTurn(s, norm(along), normal));
+          const reach = norm([forearm.x, 0.5 * forearm.y + along[1], 1]);
+          return planted.slerp(new THREE.Quaternion(...this.handTurn(s, reach, normal)), free * 0.75);
+        }),
+      });
     }
     for (const [name, keys] of Object.entries(DISMOUNT)) {
-      const oneHand = name === 'reach' || name === 'side' || name === 'twist';
       this.clips['jumpOff' + name] = bake('jumpOff' + name, keys, JUMP_OFF_TIME, {
-        inPlace: true, release: (t, side) => smooth01((t - (oneHand && side === 'L' ? 0.05 : 0.19)) / 0.14),
+        inPlace: true,
+        poseHand: (phase, s, forearm, finger) => {
+          // Peel off the hide, let the wrist trail the swing, then open
+          // the fingers for balance. Mirror together with the leading arm.
+          const lead = name !== 'leap' && s === 'L', sign = s === 'L' ? 1 : -1;
+          const t = phase - (lead ? 0.05 : 0.19);
+          const lift = smooth01(t / 0.13), fan = smooth01((t - 0.12) / 0.17), gather = lift - fan;
+          this.hands.turnFingers(s, sign, {
+            curl: 0.09 + 0.35 * gather + 0.15 * smooth01((phase - 0.58) / 0.2), curlStep: 0.06 * gather,
+            spread: 0.12 - 0.09 * gather + 0.12 * fan, plant: 1 - lift, time: phase, flutter: fan,
+          }, finger);
+          const inward = name === 'leap' ? 0.18 : lead ? 0.38 : 0.58;
+          const normal = new THREE.Vector3(-sign * inward, -1, 0).projectOnPlane(forearm).normalize();
+          const along = forearm.clone().addScaledVector(normal, 0.34 * gather - 0.13 * fan).normalize();
+          const free = new THREE.Quaternion(...this.handTurn(s, along.toArray(), normal.toArray()));
+          return palm(s).slerp(free, lift);
+        },
       });
     }
     Object.assign(this.clips, sneakClips(J, scale, bake));
@@ -244,10 +272,7 @@ export class Character {
     this.clips.braceLight = bake('braceLight', braceKeys(0), LANDING_TIME.brace, brace);
     this.clips.fourpoint = bake('fourpoint', FOURPOINT_KEYS, LANDING_TIME.fourpoint, { inPlace: true });
     this.clips.fourpoint.tracks.push(...fingers);
-    for (const clip of getUpClips(bake)) {
-      clip.tracks.push(...fingers);
-      this.clips[clip.name] = clip;
-    }
+    for (const clip of getUpClips(bake, this.hands, this.handTurn.bind(this))) this.clips[clip.name] = clip;
     const climb = { inPlace: true, release: climbRelease };
     this.clips.climb = bake('climb', climbKeys, CLIMB_TIME, climb);
     this.clips.climbWall = bake('climbWall', wallKeys, CLIMB_TIME, climb);
@@ -313,7 +338,7 @@ export class Character {
       // beside her. Carry the actual hip position into the first push.
       worldMatrices(this.J, this.P.limp, this.world);
       this.bones.get('hips')!.getWorldPosition(this.getUpOffset).sub(new THREE.Vector3(...f.pos));
-      this.getUpOffset.y += f.hip + this.lowest(this.bodyQ);
+      this.getUpOffset.y += f.hip + this.lowest(this.bodyQ, 'getup');
       this.lean = 0;
       // The ragdoll has already played out the impact. Don't replay the old recoil over its final pose.
       this.recoil = { a: [0, 0, 0], v: [0, 0, 0], since: f.hurt };
@@ -327,7 +352,8 @@ export class Character {
     const pc = this.pace, clamp = (x: number) => Math.min(Math.max(x, 0), 1);
     if (inAir && this.jump.airTime === 0) {
       // Pick the free knee once, before advancing the run underneath the leap.
-      this.jump.launch(hs, pc, this.feet > 0, !flying && !f.execution && !f.noclip);
+      const steppingOff = f.walrusJump && f.walrus?.departure?.kind === 'hop';
+      this.jump.launch(hs, pc, this.feet > 0, !steppingOff && !flying && !f.execution && !f.noclip);
     }
     const landingStride = f.mode === 'ground' && !landed && !f.busy ? this.jump.leap : 0;
     const runningOut = landed && f.landing === 'run';
@@ -434,7 +460,8 @@ export class Character {
     } else this.fold = 0;
     // Into the flight pose, and out of it, eased at both ends: a set time over a smooth curve (slow away, slow in),
     // not a rush at the start that trails off. (Coming round from a tumble, the suit's own slower opening leads.)
-    this.opening = landed ? 0 : clamp(this.opening + (flying ? dt / SUIT_OPENS : -dt / SUIT_SHUTS));
+    const openTime = f.walrusJump ? 0.26 : SUIT_OPENS;
+    this.opening = landed ? 0 : clamp(this.opening + (flying ? dt / openTime : -dt / SUIT_SHUTS));
     const eased = this.opening ** 3 * (this.opening * (this.opening * 6 - 15) + 10);
     const folding = landed && this.fold < 1;
     const sw = folding ? 1 : f.recover > 0 ? f.suit : Math.min(eased, f.mode === 'ground' ? f.suit : 1);
@@ -503,8 +530,9 @@ export class Character {
     // Keep the feet apart for the first part of the jump back off.
     const mount = f.mode === 'mounted' ? f.walrus : null;
     const entry = mount?.entry;
-    const off = f.mode === 'air' && !f.climb && !f.jumpKick ? f.walrus?.departure : undefined;
-    this.seated = mount ? smooth01(f.modeTime / (entry?.flying ? 0.15 : mount.catching ? 0.096 : 0.19)) : 0;
+    const off = f.walrusJump && !f.climb && !f.jumpKick && !pass ? f.walrus?.departure : undefined;
+    const pushWeight = flying ? 1 - smooth01(f.modeTime / 0.21) : 1;
+    this.seated = mount ? smooth01(f.modeTime / (entry?.flying ? 0.15 : entry?.start || mount.catching ? 0.096 : 0.19)) : 0;
     if (this.seated || off) {
       // Start a push from the actual lean and bank of the ride.
       const w = f.walrus!, bank = 0.72 * w.steer, pitch = 0.66 * Math.abs(w.trim);
@@ -517,17 +545,21 @@ export class Character {
       if (entry) {
         sampleClip(C['mount' + entry.kind]!, entry.phase * BOARDING[entry.kind].duration, J, P.from, false);
         if (entry.side < 0) this.mirrorPose(P.from);
-        const settle = smooth01((entry.phase - 0.82) / 0.18);
+        const blend = entry.kind === 'under' ? 0.08 : 0.18;
+        const settle = smooth01((entry.phase - 1 + blend) / blend);
         blendPoses(P.tmp, [[P.from, 1 - settle], [P.key, settle]]);
         P.key.copy(P.tmp);
       }
-      for (const s of ['L', 'R']) this.hands.fingers(P.key, s, s === 'L' ? 1 : -1, { curl: 0.12, spread: 0.11, time: 0, flutter: 0, plant: true });
+      if (entry?.kind !== 'rear' && entry?.kind !== 'under') {
+        for (const s of ['L', 'R']) this.hands.fingers(P.key, s, s === 'L' ? 1 : -1, { curl: 0.12, spread: 0.11, time: 0, flutter: 0, plant: true });
+      }
       if (off) {
-        const phase = f.modeTime / JUMP_OFF_TIME;
+        const phase = off.time / JUMP_OFF_TIME;
         const press = smooth01(phase / 0.12), release = smooth01((phase - 0.62) / 0.38);
-        sampleClip(C['jumpOff' + off.kind]!, f.modeTime, J, P.from, false);
+        sampleClip(C['jumpOff' + off.kind]!, off.time, J, P.from, false);
         if (off.side < 0) this.mirrorPose(P.from);
-        blendPoses(P.tmp, [[P.key, 1 - press], [P.from, press - release], [P.out, release]]);
+        blendPoses(P.tmp, [[P.key, pushWeight * (1 - press)], [P.from, pushWeight * (press - release)],
+          [P.out, 1 - pushWeight * (1 - release)]]);
       } else blendPoses(P.tmp, [[P.out, 1 - this.seated], [P.key, this.seated]]);
       P.out.copy(P.tmp);
       st.suit = this.opened *= 1 - this.seated;
@@ -546,6 +578,9 @@ export class Character {
       st.suit = this.opened *= 1 - bow.weight;
     }
     if (this.preview && this.clips[this.preview.clip]) sampleClip(this.clips[this.preview.clip]!, this.preview.t, J, P.out, false);
+    if (f.mode === 'ground' && f.walrus && f.walrus.age < 1.16 && !f.attack && !f.busy && !bow && !this.preview) {
+      this.whistle(f.walrus.age);
+    }
     // --- Where she is: the root at her hips, the lowest foot kept on the floor.
     worldMatrices(J, P.out, this.world);
     const onFoot = (1 - airW) * (1 - sw);
@@ -687,7 +722,7 @@ export class Character {
       y = Math.max(y, f.pos[1] - f.altitude - this.lowest(this.root.quaternion));
     } else if (move.weight > 0) {
       // Plant the actual lowest part throughout the move, including a roll over her shoulders.
-      const planted = at[1] - f.hip - this.lowest(this.root.quaternion, move.kind === 'soft');
+      const planted = at[1] - f.hip - this.lowest(this.root.quaternion, move.kind);
       if (folding) {
         const contact = at[1] - f.hip + FLIGHT_CONTACT;
         y = Math.max(planted, THREE.MathUtils.lerp(contact, planted, move.weight));
@@ -709,23 +744,31 @@ export class Character {
       if (entry?.turn) seat.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), entry.turn));
       this.root.quaternion.slerp(seat, this.seated);
       if (this.seated === 1) { this.bodyQ.copy(seat); this.lay = 0; }
-      y = THREE.MathUtils.lerp(y, at[1] + mount.heave * (entry ? smooth01(entry.phase * 2) : 1), this.seated);
+      const follow = entry?.kind === 'under' ? smooth01((entry.phase - entry.start) / 0.15)
+        : entry?.kind === 'rear' ? smooth01(entry.phase / 0.19) : entry ? smooth01(entry.phase * 2) : 1;
+      y = THREE.MathUtils.lerp(y, at[1] + mount.heave * follow, this.seated);
     }
     this.root.position.set(at[0], y, at[2]);
     if (off) {
       // Keep the palms down for the push, then catch up with the ballistic
       // path. Another Space press is free to deploy the suit immediately.
-      const t = f.modeTime, plant = 1 - smooth01((t - 0.075) / 0.24);
+      const t = off.time, hop = off.kind === 'hop';
+      const plant = pushWeight * (1 - (hop ? smooth01((t - 0.04) / 0.19) : smooth01((t - 0.075) / 0.24)));
       const w = f.walrus!;
-      // Turn the hips once the trailing leg is clear. Release the bank
-      // sooner than the heading so she can level out above the flippers.
-      const face = 1 - smooth01((t - 0.14) / (off.kind === 'twist' ? 0.39 : 0.31));
-      const seat = new THREE.Quaternion().setFromEuler(new THREE.Euler(w.nod * plant, w.yaw, w.bank * plant, 'YXZ'));
-      this.root.quaternion.slerp(seat, face);
-      // Push from the rendered back as it slows. A dive can take the
-      // walrus below the launch point before her palms have released.
+      // Follow the signed turn chosen at launch. A banking walrus can
+      // otherwise reverse a half-turn while her feet are in the air.
+      const turn = smooth01((t - 0.1) / (0.14 + 0.16 * Math.abs(off.turn) / Math.PI));
+      const yaw = f.yaw - off.turn * (1 - turn);
+      const push = new THREE.Quaternion().setFromEuler(new THREE.Euler(w.nod * plant, yaw, w.bank * plant, 'YXZ'));
+      this.root.quaternion.slerp(push, pushWeight * (1 - smooth01((t - 0.4) / 0.12)));
+      // Follow the back only along the launch line. A turn or dive
+      // underneath her shouldn't pull the visible pose away from it.
       const anchor = this.v3.fromArray(w.previous).lerp(this.s3.fromArray(w.seat), f.renderAlpha);
-      anchor.y = Math.max(off.height, anchor.y) + w.heave + 4.9 * t * t;
+      const dx = Math.sin(f.yaw), dz = Math.cos(f.yaw);
+      const along = hop ? 0 : Math.max(0, (anchor.x - off.from[0]) * dx + (anchor.z - off.from[2]) * dz);
+      anchor.x = off.from[0] + along * dx;
+      anchor.z = off.from[2] + along * dz;
+      anchor.y = (hop ? off.from[1] : Math.max(off.from[1], anchor.y)) + w.heave + 4.9 * t * t;
       this.root.position.addScaledVector(anchor.sub(this.root.position).clampLength(0, 1.4), plant);
     }
     // Bank the pose about the planted foot. Ease across triangle edges
@@ -1375,6 +1418,9 @@ export class Character {
     const aim = (heading: number, height: number) =>
       new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.asin(THREE.MathUtils.clamp(height, -1, 1)), heading, 0, 'YXZ'));
     for (const [bone, child] of LIMBS) {
+      // Keep the wrist bend local. Sweeping the hand independently can
+      // send it the opposite way around from the forearm.
+      if (bone.startsWith('hand')) continue;
       const j = this.index.get(bone)!, rest = this.J[this.index.get(child)!].t;
       const read = (pose: Pose) => {
         const q = rotation(pose, j), d = new THREE.Vector3(...rest).normalize().applyQuaternion(q);
@@ -1386,17 +1432,40 @@ export class Character {
       const world = aim(yaw, THREE.MathUtils.lerp(a.height, b.height, t)).multiply(a.twist.slerp(b.twist, t));
       rotation(land, this.J[j].parent).invert().multiply(world).toArray(land.r, j * 4);
     }
+
+    // The ragdoll's arm capsule stops at the knuckles. As the palm rolls
+    // over, lift the forearm about the elbow just enough to clear the pads.
+    worldMatrices(this.J, land, this.world);
+    const floor = this.unit.hips + (this.lowest(this.bodyQ, 'sweep') - this.getUpOffset.y * (1 - t)) / this.unit.scale;
+    const point = (name: string) => new THREE.Vector3().fromArray(this.world, 16 * this.index.get(name)! + 12);
+    for (const s of ['L', 'R']) {
+      const elbow = point('lowerArm' + s);
+      let lift = 0;
+      for (const finger of FINGERS) {
+        const tip = point(finger + '3' + s);
+        const target = floor + (finger === 'thumb' ? 0.028 : 0.022) / this.unit.scale;
+        if (tip.y >= target) continue;
+        const reach = tip.distanceTo(elbow);
+        const angle = (y: number) => Math.asin(THREE.MathUtils.clamp((y - elbow.y) / reach, -1, 1));
+        lift = Math.max(lift, angle(target) - angle(tip.y));
+      }
+      if (!lift) continue;
+      const arm = point('middle1' + s).sub(elbow);
+      const axis = norm([-arm.z, 0, arm.x]);
+      this.turnInBody(land, 'lowerArm' + s, axisAngle(axis, Math.min(0.48, lift, t * 2)));
+    }
   }
 
   /** How far below her root her lowest part is (m, negative), her body turned by q: feet, knees, hands, elbows, hips, chest or head. */
-  private lowest(q: THREE.Quaternion, plant = false) {
+  private lowest(q: THREE.Quaternion, kind?: Flyer['landing'] | 'crash' | 'sweep') {
     // (From her root: where her hips rest, which a clip may move them from.)
     const m = this.world, v = new THREE.Vector3();
     let low = Infinity;
-    for (const [name, r, planted = r] of RESTS) {
+    for (const [name, r, planted = r, rising = r] of RESTS) {
+      if (kind === 'sweep' && name.startsWith('hand')) continue;
       const j = this.index.get(name)! * 16;
       v.set(m[j + 12], m[j + 13] - this.unit.hips, m[j + 14]).applyQuaternion(q);
-      low = Math.min(low, v.y * this.unit.scale - (plant ? planted : r));
+      low = Math.min(low, v.y * this.unit.scale - (kind === 'soft' ? planted : kind === 'getup' ? rising : r));
     }
     return low;
   }
@@ -1501,6 +1570,29 @@ export class Character {
       guide('lowerArm', arm.clone().invert().multiply(fore));
       guide('hand', fore.invert().multiply(hand));
     }
+  }
+
+  /** Cup the hand beside her mouth without stopping her stride. */
+  private whistle(t: number) {
+    const { out, tmp, key } = this.P;
+    const weight = smooth01(t / 0.23) * (1 - smooth01((t - 0.9) / 0.26));
+    const world = worldMatrices(this.J, out, this.world);
+    const frame = (name: string) => new THREE.Matrix4().fromArray(world, this.index.get(name)! * 16);
+    const chest = frame('chest').invert();
+    const local = (name: string) => new THREE.Vector3().setFromMatrixPosition(chest.clone().multiply(frame(name)))
+      .multiplyScalar(this.unit.scale);
+    const bone = (name: string) => new THREE.Vector3(...this.J[this.index.get(name)!].t).multiplyScalar(this.unit.scale);
+    const wrist = local('head').add(new THREE.Vector3(-0.145, 0.011, 0.18));
+    const { arm, fore } = supportArm(local('upperArmR'), wrist, new THREE.Vector3(-0.7, -1, 0.6),
+      bone('lowerArmR'), bone('handR'), new THREE.Quaternion());
+    const hand = new THREE.Quaternion(...this.handTurn('R', norm([0.6, 0.76, -0.31]), [0.6, 0, -1]));
+    key.copy(out);
+    arm.toArray(key.r, this.index.get('upperArmR')! * 4);
+    arm.invert().multiply(fore).toArray(key.r, this.index.get('lowerArmR')! * 4);
+    fore.invert().multiply(hand).toArray(key.r, this.index.get('handR')! * 4);
+    this.hands.fingers(key, 'R', -1, { curl: 0.24, curlStep: 0.07, spread: 0.045, flutter: 0, time: 0 });
+    blendPoses(tmp, [[out, 1 - weight], [key, weight]]);
+    out.copy(tmp);
   }
 
   /** Align the fingers with the reach and roll the palm toward the support surface. */
@@ -1862,11 +1954,11 @@ const BONE_PARTS: Record<string, RagPart> = {
 /** Distance from the ankle to the sole while standing (m). */
 const SOLE = 0.07;
 /** Joint clearances (m), with Fey's bent knees, flat palms and angled feet measured separately. */
-type Rest = [joint: string, radius: number, planted?: number];
+type Rest = [joint: string, radius: number, planted?: number, rising?: number];
 const RESTS: Rest[] = [
   ...['L', 'R'].flatMap((s): Rest[] => [
     ['foot' + s, SOLE, 0.14], ['toe' + s, 0.02, 0.069], ['lowerLeg' + s, 0.06, 0.03],
-    ['hand' + s, 0.03, 0.043], ['lowerArm' + s, 0.05], ['upperArm' + s, 0.07],
+    ['hand' + s, 0.03, 0.043, 0.05], ['lowerArm' + s, 0.05], ['upperArm' + s, 0.07],
   ]),
   ['hips', 0.12], ['chest', 0.12], ['head', 0.1],
 ];

@@ -51,7 +51,9 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
   }
 
   float hazeSide(vec3 ray) {
-    return sunSide(ray, vec3(0.0, 1.0, 0.0), sunWorld) * paintDirection.y * paintOn * paintDay;
+    float side = sunSide(ray, vec3(0.0, 1.0, 0.0), sunWorld);
+    float strength = side < 0.0 && awayHazeLight.y >= 0.0 ? awayHazeLight.y : paintDirection.y;
+    return side * strength * paintOn * paintDay;
   }
 
   vec3 bankTint(vec3 ray, float side) {
@@ -59,15 +61,28 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
     // independent mist swatch can still replace it completely.
     vec3 fog = cloudStop(2, cloudAway(ray, sunWorld));
     vec3 mist = mix(fog, cloudHazeTint.rgb / hazeExposure, cloudHazeTint.a);
+    vec3 other = mix(fog, awayHazeTint.rgb / hazeExposure, awayHazeTint.a);
+    mist = mix(mist, other, hazeAway(ray));
     return directionalPaint(mist, side, 1.0);
   }
 
   vec3 litHaze(vec3 colour, vec3 ray, float metres, vec3 skyCol, float shade, bool world, float fade) {
     // A surface dissolves into the actual sky at the draw limit. Match
     // the open-sky column there, including its complete bank crossing.
-    vec3 span = hazeSpan(metres);
-    float heightScale = hazeHeightScale(ccViewInv[3].y, ray.y * metres);
+    vec3 span = hazeSpan(metres, false);
+    float rate = hazeRate(ray);
+    float heightScale = hazeHeightScale(ccViewInv[3].y, ray.y * metres, rate);
     float air = hazeDepth(span, metres, hazeBeta, heightScale) * (1.0 - fade);
+    vec3 opposite = span;
+    float share = 0.0;
+    if (hazeAwayCount >= 0) {
+      opposite = hazeSpan(metres, true);
+      float w = hazeAway(ray);
+      float otherAir = hazeDepth(opposite, metres, hazeBeta, heightScale) * (1.0 - fade);
+      air = mix(air, otherAir, w);
+      // Clear air contributes no pigment even if its curve has a tint.
+      share = w * otherAir / max(air, 1e-8);
+    }
     float end = mix(min(metres, hazeFar), hazeFar, fade);
     vec2 mist = cloudHazePath(ccViewInv[3].xyz, ray, end);
     float depth = air + mist.x;
@@ -84,14 +99,19 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
     // turns with the sun, without shading untinted air twice.
     float side = hazeSide(ray);
     vec3 tint = directionalPaint(hazePigment(span), side, 1.0) * light;
-    vec3 airColour = hazeTint(span, base, tint, ccViewInv[3].y + ray.y * metres);
+    float density = exp(-max(ccViewInv[3].y + ray.y * metres, 0.0) * rate);
+    vec3 airColour = hazeTint(span, base, tint, density);
+    if (share > 0.0) {
+      vec3 otherTint = directionalPaint(hazePigment(opposite), side, 1.0) * light;
+      airColour = mix(airColour, hazeTint(opposite, base, otherTint, density), share);
+    }
     vec3 source = mix(airColour, bankTint(ray, side) * light, mist.x / depth);
 
     // Transmission acts on the complete surface, including its specular
     // highlights. Protect lit planes and let shadows recede earlier in
     // both layers. The city uses value relative to this hour's daylight.
     // The clouds already carry the fraction in shadow before their sheen.
-    float weight = shadowHaze * (1.0 - fade);
+    float weight = mix(shadowHaze, awayHazeLight.x, hazeAway(ray)) * (1.0 - fade);
     float hold = 0.55 * min(weight, 1.0);
     float through = exp(-depth * (1.0 - hold));
     float value = dot(colour, hazeLuma);

@@ -35,6 +35,19 @@ export interface GradientSettings {
   cloudBounceGradient?: CloudGradient | null;
 }
 export type GradientKey = keyof GradientSettings;
+export type DirectionalGradients = GradientSettings & { awayGradients?: GradientSettings };
+
+/** A missing second layout denotes a legacy gradient with both colours on each stop. */
+export function readAwayGradients(look: DirectionalGradients): GradientSettings {
+  const saved = look.awayGradients ?? look;
+  const read = (g?: CloudGradient | null) => validCloudGradient(g) ? structuredClone(g) : null;
+  return { cloudGradient: read(saved.cloudGradient), cloudBounceGradient: read(saved.cloudBounceGradient) };
+}
+
+export function usesGradient(look: DirectionalGradients) {
+  const active = (side?: GradientSettings) => side?.cloudGradient?.enabled || side?.cloudBounceGradient?.enabled;
+  return active(look) || active(look.awayGradients);
+}
 
 export function newCloudGradient(highlightSoftness = 0): CloudGradient {
   // The gradient's top blend starts at 62% and becomes linear at 100%.

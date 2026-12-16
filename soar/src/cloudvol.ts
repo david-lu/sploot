@@ -1,14 +1,14 @@
 import * as THREE from 'three';
 import { uploadPrefix } from './uploads';
 import { FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
-import { ACTOR_SHADOW_GLSL, CHARCOAL_STENCIL, PLAYER_STENCIL } from './actorShadows';
+import { ACTOR_SHADOW_GLSL, CHARCOAL_STENCIL, FISH_STENCIL, PLAYER_STENCIL } from './actorShadows';
 import { Effect, EffectAttribute } from 'postprocessing';
 import { FADE_FROM, FADE_TO, PAINTED_SKY_GLSL } from './paintsky';
 import { DistanceHaze, HAZE_GLSL } from './haze';
 import { CLOUD_FADE_END, CLOUD_HAZE_GLSL, PUFF_FIELD_GLSL, puffTransmissionGLSL } from './cloudHaze';
 import { CLOUD_DISTANCE_GLSL, CLOUD_LIGHTING_GLSL } from './cloudLighting';
 import { CloudBandPalette, CLOUD_GRADIENT_GLSL } from './cloudGradientShader';
-import type { GradientSettings } from './cloudGradient';
+import type { DirectionalGradients } from './cloudGradient';
 import { AWAY_KEYS, CLOUD_LIGHT_DEFAULTS } from './lookColours';
 import type { Look } from './looks';
 import { HAZE_LIGHTING_GLSL } from './hazeLighting';
@@ -195,10 +195,11 @@ export class CloudShadowEffect extends Effect {
   cityNear?: THREE.DirectionalLight;
   cityWide?: THREE.DirectionalLight;
   // Green preserves skylight on charcoal. Red marks player parts that
-  // don't already receive moving shadows in their own material.
-  private readonly masks = [PLAYER_STENCIL, CHARCOAL_STENCIL].map(stencilRef =>
-    new FullScreenQuad(new THREE.MeshBasicMaterial({
-      color: stencilRef === PLAYER_STENCIL ? 0xffff00 : 0x00ff00,
+  // don't already receive moving shadows. Blue marks fish which have
+  // already received cloud cover along with the school's cast shadows.
+  private readonly masks = [[PLAYER_STENCIL, 0xffff00], [CHARCOAL_STENCIL, 0x00ff00], [FISH_STENCIL, 0x0000ff]]
+    .map(([stencilRef, color]) => new FullScreenQuad(new THREE.MeshBasicMaterial({
+      color,
       depthTest: false, depthWrite: false, stencilWrite: true, stencilWriteMask: 0,
       stencilFunc: THREE.EqualStencilFunc, stencilRef,
     })));
@@ -219,6 +220,8 @@ export class CloudShadowEffect extends Effect {
         outputColor = inputColor;
         float dSurface = surfaceDepth(uv, depth, inputColor.a);
         if (dSurface >= 1.0 || sunShare <= 0.0) return;
+        vec3 mask = playerOn > 0.5 ? texelFetch(tActorMask, ivec2(gl_FragCoord.xy), 0).rgb : vec3(0.0);
+        if (mask.b > 0.5) return;
         vec3 viewPos = surfaceViewAt(uv, dSurface, csProjInv);
         vec3 p = (csViewInv * vec4(viewPos, 1.0)).xyz;
         float d = length(viewPos);
@@ -226,7 +229,6 @@ export class CloudShadowEffect extends Effect {
         // for a figure to cast a distinct shadow, even under a dense cloud.
         float sun = d > csFar || cloudShade <= 0.0 ? 1.0 : mix(1.0, sunThrough(p + csSun * 2.0, csSun), cloudShade);
         // Unlit player parts still need the moving casters, excluding self.
-        vec2 mask = playerOn > 0.5 ? texelFetch(tActorMask, ivec2(gl_FragCoord.xy), 0).rg : vec2(0.0);
         bool onPlayer = mask.r > 0.5;
         float actor = onPlayer ? pastSoldiers(p) : 1.0;
         float blocked = 1.0 - sun, normalY = 1.0;
@@ -552,7 +554,7 @@ export class CloudsEffect extends Effect {
   readonly oppositeSky = new THREE.Color();
   readonly bandPalette = new CloudBandPalette();
 
-  setCloudLighting(look: Look & GradientSettings) {
+  setCloudLighting(look: Look & DirectionalGradients) {
     this.bandPalette.set(look);
     this.customColours = true;
     [look.cloudColDeep, look.cloudColShade, look.cloudColMid, look.cloudColLit].forEach((c, i) => this.custom[i].set(c));
@@ -592,6 +594,8 @@ export class CloudsEffect extends Effect {
         edgeBrush: new THREE.Uniform(new THREE.Vector4(1, 0, 0, 0)), washVariation: new THREE.Uniform(1),
         tDabs: SHADOW_UNIFORMS.tDabs,
         cloudHazeLayer: new THREE.Uniform(new THREE.Vector4(0, 0, 1, 0)), cloudHazeTint: new THREE.Uniform(new THREE.Vector4(0, 0, 0, 0)),
+        awayHazeLayer: new THREE.Uniform(new THREE.Vector4(0, 0, 1, 0)), awayHazeRange: new THREE.Uniform(new THREE.Vector2()),
+        awayHazeTint: new THREE.Uniform(new THREE.Vector4()), awayHazeLight: new THREE.Uniform(new THREE.Vector2(1, -1)),
         cloudHazePlayer: new THREE.Uniform(new THREE.Vector3()), cloudHazeRange: new THREE.Uniform(new THREE.Vector2()),
         hazeFill: new THREE.Uniform(new THREE.Vector3(1, 1, 1)), hazeBeam: new THREE.Uniform(new THREE.Vector3()),
         hazeBelow: new THREE.Uniform(new THREE.Vector3(1, 1, 1)),
@@ -622,6 +626,7 @@ export class CloudsEffect extends Effect {
     this.uniforms.set('distantCloudContrast', new THREE.Uniform(CLOUD_LIGHT_DEFAULTS.distantCloudContrast));
     this.uniforms.set('cloudFadeDistance', new THREE.Uniform(CLOUD_LIGHT_DEFAULTS.cloudFadeDistance));
     this.uniforms.set('foldWash', this.foldWash);
+    this.uniforms.set('hazeSun', this.u('sunWorld'));
     for (const [name, uniform] of Object.entries(this.haze.uniforms)) this.uniforms.set(name, uniform);
     for (const t of this.out.textures) { t.minFilter = THREE.LinearFilter; t.magFilter = THREE.LinearFilter; t.generateMipmaps = false; }
     const uniforms: Record<string, THREE.IUniform> = {
@@ -947,7 +952,10 @@ export class CloudsEffect extends Effect {
   /** The clouds' look: how dense (thicker, darker in their shade). */
   setLook(o: CloudLook) { this.shared.densityScale.value = o.density; }
   /** Bias both haze layers toward shade. Zero gives lit and shaded surfaces equal density. */
-  setShadowHaze(v: number) { this.u('shadowHaze').value = Math.max(v, 0); }
+  setShadowHaze(v: number, away = v, direction = -1) {
+    this.u('shadowHaze').value = Math.max(v, 0);
+    this.u('awayHazeLight').value.set(Math.max(away, 0), direction);
+  }
 
   /** Distance haze per metre and the draw distance where everything fades into the sky. */
   setHaze(beta: number, far: number) { this.u('hazeBeta').value = beta; this.u('hazeFar').value = far; this.shared.fogFar.value = far; }
@@ -1046,7 +1054,7 @@ export class CloudsEffect extends Effect {
     P.elements[10] = -(farZ + near) / (farZ - near); P.elements[14] = (-2 * farZ * near) / (farZ - near);
     (this.ballMat.uniforms.viewProj.value as THREE.Matrix4).multiplyMatrices(P, cam.matrixWorldInverse);
     // A global bristle pass would stamp over intervals marked Smooth.
-    const painting = this.bandPalette.uniforms.bandCount.value === 0 && this.strokes > 0.25 && this.u('textureStrength').value > 0;
+    const painting = (this.bandPalette.uniforms.bandCount.value === 0 || this.bandPalette.uniforms.awayBandCount.value === 0) && this.strokes > 0.25 && this.u('textureStrength').value > 0;
     this.u('tClouds').value = painting ? this.painted.texture : this.out.textures[0];
     this.u('tCloudDist').value = this.out.textures[1];
     this.u('tCloudNear').value = this.out.textures[2];
@@ -1632,7 +1640,9 @@ const BALL_FRAG = /* glsl */ `
     float feather = 0.008 + 0.015 * brushSoft + 0.04 * lightSoftness + min(0.075, 0.006 * foot);
     float away = cloudAway(-V, sunDir);
     float width = away * cloudHalfToneWidth;
-    float soft = bandCount == 0 ? awayBandSoftness(away) : 0.0;
+    float custom = bandShare(bandCount, awayBandCount, away);
+    float customBounce = bandShare(bounceBandCount, awayBounceCount, away);
+    float soft = (1.0 - custom) * awayBandSoftness(away);
     vec3 tones = cloudTones(light, feather, width, soft);
     // Attenuating the beam before the palette steps makes a whole fold
     // cross a threshold together as the camera descends into shadow range.
@@ -1659,10 +1669,10 @@ const BALL_FRAG = /* glsl */ `
     float skylight = smoothstep(-0.26, 0.41, 0.34 * Nb.y);
     shadePaint = mix(shadePaint, sqrt(deep), 0.27 * (1.0 - skylight));
     float pressure = 0.0;
-    if (bandCount > 0) {
+    if (custom > 0.0) {
       float value = cloudBandValue(shade, light, away);
-      shadePaint = sqrt(cloudBandPaint(value, away, vWorld, foot, false, pressure));
-      crestInk = bandInk(bandCount - 1, away);
+      shadePaint = mix(shadePaint, sqrt(cloudBandPaint(value, away, vWorld, foot, false, pressure)), custom);
+      crestInk = mix(crestInk, bandCrest(away), custom);
       shadeInk = min(shadeInk, crestInk);
     }
     float bounce = 0.0, bouncePressure = 0.0;
@@ -1688,29 +1698,28 @@ const BALL_FRAG = /* glsl */ `
       float incoming = 0.44 * reflected + 0.19 * wrap;
       float lift = min(0.65, incoming * strength);
       vec3 reflectedInk = mix(bounceColour, awayRamp[4], directionalClouds * away);
-      if (bounceBandCount > 0 && lift > 0.0) {
+      if (customBounce > 0.0 && lift > 0.0) {
         // The amount of incident bounce selects the colour. The strength
         // control scales the result without moving any transition.
         float value = clamp(incoming / 0.44, 0.0, 1.0);
         vec3 tint = bandPaint(bounceStart, bounceBandCount, value, away, vWorld, foot, false, bouncePressure);
-        float undersideWeight = smoothstep(0.0, 0.38, below);
+        float undersideWeight = customBounce * smoothstep(0.0, 0.38, below);
         reflectedInk = mix(reflectedInk, tint, undersideWeight);
         bouncePressure *= smoothstep(0.0, 0.14, lift) * (1.0 - sun) * undersideWeight;
       }
       vec3 reflectedLight = sqrt(reflectedInk) * lift;
-      if (bandCount > 0 || bounceBandCount > 0)
-        reflectedLight = min(reflectedLight, max(sqrt(crestInk) - shadePaint, vec3(0.0)));
+      reflectedLight = mix(reflectedLight, min(reflectedLight, max(sqrt(crestInk) - shadePaint, vec3(0.0))), max(custom, customBounce));
       shadePaint += reflectedLight;
       bounce = (1.0 - sun) * (strength * (0.15 + 0.21 * openness) + lift);
     }
     vec3 filled = openCloudShade(shadePaint, sqrt(oppositeSky), sqrt(shadeInk), away, (0.28 + 0.72 * exposed) * openSky);
-    shadePaint = bandCount > 0 ? min(filled, max(shadePaint, sqrt(crestInk))) : filled;
+    shadePaint = mix(filled, min(filled, max(shadePaint, sqrt(crestInk))), custom);
     float face = tones.y, highlight = tones.z;
     vec3 cool = mix(midPaint, sqrt(shadeInk), 0.60 - 0.38 * face);
     cool = mix(cool, sqrt(deepInk), 0.19 * (1.0 - face));
     vec3 high = mix(cool, sqrt(crestInk), highlight);
     // Adding direct light cannot take reflected light away from a fold.
-    vec3 pigment = bandCount > 0 ? shadePaint : mix(shadePaint, max(shadePaint, high), sun);
+    vec3 pigment = mix(shadePaint, max(shadePaint, high), sun * (1.0 - custom));
     float sheen = cloudSheen(N, sunDir, V) * beam * sun;
     pigment += max(sheenGain * sqrt(crestInk) - pigment, vec3(0.0)) * sheen;
     vec3 c = pigment * pigment;
@@ -1720,7 +1729,7 @@ const BALL_FRAG = /* glsl */ `
     c = mix(c, max(c, crestInk), crest * 0.56 * smoothstep(-0.34, 0.45, diffuse) * daylight);
     // (Alpha to coverage: the colour as it is, on as many of the pixel's samples as its alpha.)
     outColour = vec4(c, a);
-    float drag = bandCount > 0 ? pressure : brushDrag(paintPos, Nb, foot / textureScale, sun, beam, bounce);
+    float drag = custom >= 1.0 ? pressure : brushDrag(paintPos, Nb, foot / textureScale, sun, beam, bounce);
     float pigmentLoad = 0.5, moisture = 0.5, breadth = 1.0;
     if (textureStrength > 0.0 && (edgeWash.x > 0.0 || foldWash > 0.0) && textureSize(tDabs, 0).x > 1) {
       float size = textureLod(tWash, vFormC / 815.0, 1.0).r;
@@ -1745,11 +1754,11 @@ const BALL_FRAG = /* glsl */ `
       // A thin stain can remain on a shaded fold even where the outer
       // contour is dry. A whole small bank can fit within one dry patch.
       float stain = mix(0.48, 1.0, washCoverage(moisture));
-      if (bandCount == 0) drag = mix(drag, drops * stain, amount);
+      drag = mix(drag, drops * stain, amount);
     }
     // Ease the paint out before the coverage resolve starts mixing it
     // with the bank behind it.
-    drag += bouncePressure;
+    drag = mix(drag, pressure, custom) + bouncePressure;
     drag *= smoothstep(106.0, 136.0, fragD);
     // Byte 128 is neutral. Only the later colour-boundary test admits drag.
     outDrag = vec4((128.0 + 127.0 * clamp(drag * (1.65 * textureStrength), -1.0, 1.0)) / 255.0,
@@ -2128,7 +2137,8 @@ const COMPOSITE_GLSL = /* glsl */ `
   uniform sampler2D tFringe;
   uniform float foldWash, washVariation;
   ${WATERCOLOUR_GLSL}
-  uniform vec4 cloudHazeTint;
+  uniform vec4 cloudHazeTint, awayHazeTint;
+  uniform vec2 awayHazeLight;
   ${CLOUD_LIGHTING_GLSL}
   ${CLOUD_GRADIENT_GLSL}
   ${CLOUD_SHEEN_GLSL}
@@ -2437,18 +2447,19 @@ const COMPOSITE_GLSL = /* glsl */ `
     float bank = textureLod(tSea, uv, max(lod, 4.5)).r;
     float light = dot(normal, sunWorld) * 0.52 + 0.62 * height + 0.28 * (bank - 0.36)
                 - 0.34 - 0.11 * sunWorld.y + bend.x * 0.18;
-    if (bandCount == 0) light = seaWash(uv, height, lod, footprint, light, normal);
     float away = cloudAway(ray, sunWorld);
+    float custom = bandShare(bandCount, awayBandCount, away);
+    if (custom < 1.0) light = mix(seaWash(uv, height, lod, footprint, light, normal), light, custom);
     vec3 crest = cloudStop(3, away);
     vec3 shade = distantShade(away, smoothstep(-0.46, 0.24, light));
     vec3 lit = mix(cloudStop(2, away), crest, cloudHighlight(0.26, 0.65, light, awayBandSoftness(away)));
     float sun = distantBeam(away, light, smoothstep(0.03, 0.3, light));
     vec3 colour = mix(shade, max(shade, lit), sun);
-    if (bandCount > 0) {
+    if (custom > 0.0) {
       float value = cloudBandValue(smoothstep(-0.46, 0.24, light), light, away);
       float pressure;
-      colour = cloudBandPaint(value, away, vec3(p.x, seaBase + height * relief, p.y), footprint, true, pressure);
-      crest = bandInk(bandCount - 1, away);
+      colour = mix(colour, cloudBandPaint(value, away, vec3(p.x, seaBase + height * relief, p.y), footprint, true, pressure), custom);
+      crest = mix(crest, bandCrest(away), custom);
     }
     float sheen = cloudSheen(normal, sunWorld, -ray) * sun;
     // The sea uses linear colour, so square the pigment gain.
@@ -2475,21 +2486,22 @@ const COMPOSITE_GLSL = /* glsl */ `
 
     // Let the same watercolour break up the half-tone and highlight
     // boundaries as on the local billows. Leave solid colour untouched.
-    if (bandCount == 0 && bank > 0.0 && foldWash * textureStrength > 0.0 && light > -0.12 && light < 0.62 && textureSize(tDabs, 0).x > 1) {
+    float away = cloudAway(ray, sunWorld);
+    float custom = bandShare(bandCount, awayBandCount, away);
+    if (custom < 1.0 && bank > 0.0 && foldWash * textureStrength > 0.0 && light > -0.12 && light < 0.62 && textureSize(tDabs, 0).x > 1) {
       float foot = 2.0 * ccProjInv[1][1] * texelSize.y * d;
       float edge = smoothstep(-0.12, 0.08, light) * (1.0 - smoothstep(0.41, 0.62, light));
       float ink = dapple(p, 0.002 / (textureScale * edgeBrush.x), foot, 0.0);
-      light += 1.35 * (ink - 0.5) * edge * foldWash * textureStrength * bank;
+      light += 1.35 * (ink - 0.5) * edge * foldWash * textureStrength * bank * (1.0 - custom);
     }
-    float away = cloudAway(ray, sunWorld);
     vec3 shade = distantShade(away, smoothstep(-0.68, 0.18, light));
     vec3 lit = mix(cloudStop(2, away), cloudStop(3, away), cloudHighlight(0.24, 0.58, light, awayBandSoftness(away)));
     float sun = distantBeam(away, light, smoothstep(0.04, 0.25, light));
     vec3 cloud = mix(shade, max(shade, lit), sun);
-    if (bandCount > 0 && bank > 0.0) {
+    if (custom > 0.0 && bank > 0.0) {
       float value = cloudBandValue(smoothstep(-0.68, 0.18, light), light, away);
       float pressure;
-      cloud = cloudBandPaint(value, away, p, 2.0 * ccProjInv[1][1] * texelSize.y * d, true, pressure);
+      cloud = mix(cloud, cloudBandPaint(value, away, p, 2.0 * ccProjInv[1][1] * texelSize.y * d, true, pressure), custom);
     }
     // Recesses hold cool light. The exposed slabs and strips of concrete
     // facing the sun take the city's tint and distance boost.
@@ -2684,9 +2696,9 @@ const COMPOSITE_GLSL = /* glsl */ `
     float blur = 0.0;
     if (hazeHasBlur) {
       float eyeY = ccViewInv[3].y;
-      float seaBlur = sea.a * hazeBlur(seaDist, eyeY, ray.y);
-      float cloudBlur = mix(hazeBlur(layers.y, eyeY, ray.y), hazeBlur(layers.x, eyeY, ray.y), layers.z);
-      float covered = mix(hazeBlur(here, eyeY, ray.y), seaBlur, fade);
+      float seaBlur = sea.a * hazeBlur(seaDist, eyeY, ray);
+      float cloudBlur = mix(hazeBlur(layers.y, eyeY, ray), hazeBlur(layers.x, eyeY, ray), layers.z);
+      float covered = mix(hazeBlur(here, eyeY, ray), seaBlur, fade);
       blur = mix(mix(seaBlur, cloudBlur, cl.a), mix(covered, cloudBlur, cl.a * visible), coverage);
     }
     outputColor = vec4(scene, 1.0 - blur);

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { BRUSHWORK, brushTexture } from './brushstroke';
+import { SKY_STOP_LIMIT, skyPaint, skyRamp, type SkyGradients } from './skyGradient';
 
 /**
  * The painted sky (the Ghibli look's): a sky the way background painters lay one in, rather than the air's physics.
@@ -26,6 +27,9 @@ export const PAINTED_SKY_GLSL = /* glsl */ `
   uniform vec4 paintAmount;
   uniform vec2 paintDirection; // Sky gradient, then painted haze and mist.
   uniform vec2 paintBand; // Inverse band height and sunward falloff.
+  uniform vec4 paintTowardStops[${SKY_STOP_LIMIT}];
+  uniform vec4 paintAwayStops[${SKY_STOP_LIMIT}];
+  uniform vec3 paintRamps; // Toward and away stop counts, then inverse exposure.
   uniform vec3 paintSun;
   uniform vec2 paintSunShape; // Radius on the unit sphere and glow strength.
   uniform sampler2D skyBrush;
@@ -62,6 +66,40 @@ export const PAINTED_SKY_GLSL = /* glsl */ `
     return colour * exp2(0.28 * toward - 0.85 * away);
   }
 
+  // A linked stop fades the edit back into the exact procedural sky
+  // along this ray. Editing one band leaves all other bands intact.
+  vec4 skyStop(bool toward, int index, vec3 base) {
+    vec4 s = toward ? paintTowardStops[index] : paintAwayStops[index];
+    return s.w < 0.0 ? vec4(base, -1.0 - s.w) : vec4(s.rgb * paintRamps.z, s.w);
+  }
+  vec3 skyStopColour(bool toward, int count, float angle, vec3 base) {
+    vec4 a = skyStop(toward, 0, base);
+    for (int i = 1; i < ${SKY_STOP_LIMIT}; ++i) {
+      vec4 b = skyStop(toward, i, base);
+      if (angle <= b.w || i == count - 1) return mix(a.rgb, b.rgb, smoothstep(a.w, b.w, angle));
+      a = b;
+    }
+    return a.rgb;
+  }
+
+  // The gradient colours already include the preset tints. The disc, halo
+  // and paper texture still go over the artist's paint. Ease the bearing
+  // toward the mean at either pole, where a compass direction disappears.
+  vec3 skyWithEdits(vec3 base, vec3 ray, vec3 up, vec3 sun, float h) {
+    if (paintRamps.x + paintRamps.y == 0.0 || paintSingle) return base;
+    float angle = degrees(asin(clamp(h, 0.0, 1.0)));
+    vec3 horizontal = sun - up * dot(sun, up);
+    float elevation = dot(ray, up);
+    float span = sqrt(max(0.0, (1.0 - elevation * elevation) * dot(horizontal, horizontal)));
+    float x = clamp(dot(ray, horizontal) / max(1e-5, span), -1.0, 1.0);
+    if (x > 0.0) x /= mix(paintBand.y, 1.0, x);
+    float blend = 0.5 + 0.5 * sign(x) * smoothstep(0.0, 1.0, abs(x)) * smoothstep(0.0, 0.45, span);
+    vec3 toward = base, away = base;
+    if (paintRamps.x > 0.0) toward = skyStopColour(true, int(paintRamps.x), angle, base);
+    if (paintRamps.y > 0.0) away = skyStopColour(false, int(paintRamps.y), angle, base);
+    return mix(away, toward, blend);
+  }
+
   vec3 paintedGradient(vec3 d, vec3 up, vec3 sun, bool textured) {
     if (paintSingle) return paintMid;
     // Mirror the gradient below the horizon, but use the real ray for the halo.
@@ -77,6 +115,7 @@ export const PAINTED_SKY_GLSL = /* glsl */ `
     c = mix(c, paintAnti, low * smoothstep(0.0, 1.0, -az) * paintAmount.y);
     // Keep the upper bands' own blues above a warm sunset.
     c = directionalPaint(c, az * paintDirection.x, mix(0.15, 1.0, low));
+    c = skyWithEdits(c, d, up, sun, h);
     // The visible sky carries the wash. Air over clouds and buildings
     // takes its directional colour without projecting strokes onto them.
     if (textured) {
@@ -200,12 +239,18 @@ const lerp3 = (a: RGB, b: RGB, t: number): [number, number, number] => [a[0] + (
 
 /** The painted sky's uniforms (the same objects, put on every effect that draws it) and its colours for the hour. */
 export class PaintedSky {
+  private readonly toward = Array.from({ length: SKY_STOP_LIMIT }, () => new THREE.Vector4());
+  private readonly away = Array.from({ length: SKY_STOP_LIMIT }, () => new THREE.Vector4());
+  private readonly ramps = new THREE.Vector3();
   readonly uniforms = new Map<string, THREE.Uniform>([
     ['paintOn', new THREE.Uniform(0)], ['paintDay', new THREE.Uniform(1)], ['paintSingle', new THREE.Uniform(false)],
     ...Object.values(SKY_UNIFORMS).map((k) => [k, new THREE.Uniform(new THREE.Color())] as [string, THREE.Uniform]),
     ['paintAmount', new THREE.Uniform(new THREE.Vector4())],
     ['paintDirection', new THREE.Uniform(new THREE.Vector2())],
     ['paintBand', new THREE.Uniform(new THREE.Vector2(1, 1))],
+    ['paintTowardStops', new THREE.Uniform(this.toward)],
+    ['paintAwayStops', new THREE.Uniform(this.away)],
+    ['paintRamps', new THREE.Uniform(this.ramps)],
     ['paintSunShape', new THREE.Uniform(new THREE.Vector2(sunChord(SUN_DEFAULTS.sunSize), SUN_DEFAULTS.sunGlow))],
     ['skyBrush', new THREE.Uniform(brushTexture())],
     ['skyBrushwork', BRUSHWORK],
@@ -217,7 +262,7 @@ export class PaintedSky {
   private readonly targets = new Map<keyof SkyPalette, THREE.Color>();
 
   /** Cache the chosen sRGB swatches in linear space. Exposure can still change every frame. */
-  setColours(colours: SkyPalette & Partial<typeof SUN_DEFAULTS>, single = false) {
+  setColours(colours: SkyPalette & Partial<typeof SUN_DEFAULTS> & SkyGradients & { sunHeight?: number; punch?: number }, single = false) {
     this.uniforms.get('paintSingle')!.value = single;
     const { sunSize = SUN_DEFAULTS.sunSize, sunGlow = SUN_DEFAULTS.sunGlow,
       directionalSky = SUN_DEFAULTS.directionalSky, directionalHaze = SUN_DEFAULTS.directionalHaze } = colours;
@@ -227,7 +272,22 @@ export class PaintedSky {
     const half = Math.cos(THREE.MathUtils.degToRad(spread));
     this.uniforms.get('paintBand')!.value.set(1 / scale, half / (1 - half));
     this.uniforms.get('paintSunShape')!.value.set(sunChord(sunSize), sunGlow);
-    for (const k of SKY_COLOURS) this.targets.set(k, new THREE.Color(colours[k]));
+    for (const k of SKY_COLOURS) {
+      const hex = single && k === 'skyMid' ? colours.skyFlat ?? colours[k] : colours[k];
+      this.targets.set(k, new THREE.Color(hex));
+    }
+    const { sunHeight = 0, punch = 1, skyToward, skyAway } = colours;
+    const { a, b, t } = skyKeys(Math.sin(THREE.MathUtils.degToRad(sunHeight)));
+    const [glow, anti] = lerp3(a.amount, b.amount, t);
+    const paint = skyPaint(colours, punch, sunHeight, scale, directionalSky, glow, anti);
+    const previews = {
+      skyToward: skyRamp('skyToward', skyToward, scale, paint),
+      skyAway: skyRamp('skyAway', skyAway, scale, paint),
+    };
+    this.ramps.set(skyToward?.length ?? 0, skyAway?.length ?? 0, 1);
+    if (skyToward) previews.skyToward.write(this.toward);
+    if (skyAway) previews.skyAway.write(this.away);
+    return previews;
   }
 
   /**
@@ -235,10 +295,11 @@ export class PaintedSky {
    * through the tone curve at the exposure in use, so the screen shows these colours whatever it is); fading to the
    * physical sky (takram's) as it gets dark.
    */
-  update(on: boolean, elev: number, solve: (target: THREE.Color, out: THREE.Color) => void) {
+  update(on: boolean, elev: number, solve: (target: THREE.Color, out: THREE.Color) => void, exposure = 1) {
     const u = this.uniforms;
     u.get('paintOn')!.value = on ? 1 : 0;
     if (!on) return;
+    this.ramps.z = 1 / exposure;
     const { a, b, t } = skyKeys(elev);
     const single = u.get('paintSingle')!.value;
     if (single) {

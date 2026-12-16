@@ -16,7 +16,7 @@
   import { charcoalMaterial } from '../src/charcoal';
   import { WalrusView } from '../src/walrusView';
   import { LIGHT_AND_SHADE, LOCAL_SHADOW_FADE, LOCAL_SHADOW_OPACITY, surfaceShadows } from '../src/shadowColour';
-  import { SKIES } from '../src/looks';
+  import { SKIES, presetViews } from '../src/looks';
   import { FADE_FROM } from '../src/paintsky';
   import { Picture, createRenderer, EDGE_LAYER } from '../src/takram';
   import { SOLDIER_LAYER } from '../src/actorShadows';
@@ -675,7 +675,7 @@
   renderer.shadowMap.enabled = sun.castShadow = true;
   Object.assign(sun.shadow.camera, { left: -8, right: 8, top: 8, bottom: -8, near: -5, far: 6 });
   sun.shadow.camera.updateProjectionMatrix();
-  function useLook(preset) {
+  function useLook(preset, away = undefined) {
     // All samples face the same way relative to the sun. Keep the beam in
     // the camera's X/Y plane so the box lands on the same strip of roof.
     const up = THREE.MathUtils.degToRad(preset.sunHeight);
@@ -686,9 +686,9 @@
     picture.tone.punch = preset.punch;
     picture.tone.setGrade(preset.gradeBright, preset.gradeContrast, preset.gradeSat, preset.gradeTint, preset.gradeTintAmount);
     picture.clouds.setHaze(1.5e-5 * preset.haze, preset.draw);
-    picture.clouds.haze.setHeight(preset);
-    picture.clouds.setShadowHaze(preset.hazeShadows);
-    picture.setHazeProfile(preset.hazeProfile);
+    picture.clouds.haze.setHeight(preset, away);
+    picture.clouds.setShadowHaze(preset.hazeShadows, away?.hazeShadows, away?.directionalHaze);
+    picture.setHazeProfile(preset.hazeProfile, away);
     LOCAL_SHADOW_FADE.value = preset.localShadowFade;
     LOCAL_SHADOW_OPACITY.value = preset.localShadowOpacity;
     picture.skyShadows.value = preset.matchShadowsToSky;
@@ -912,8 +912,9 @@
     caster.castShadow = false;
     for (const [name, preset] of Object.entries(SKIES)) {
       frameRoof(4);
-      useLook(preset);
-      picture.setCloudHaze(preset);
+      const { skyAway, awayHaze } = presetViews(name);
+      useLook({ ...preset, skyAway }, awayHaze);
+      picture.setCloudHaze(preset, awayHaze);
       // Put the box upstream from the centre of the sample at x = -1.
       caster.position.copy(sun.position).multiplyScalar(1.65);
       caster.position.x -= 1;

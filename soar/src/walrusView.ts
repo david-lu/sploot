@@ -3,7 +3,8 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { SOLDIER_LAYER } from './actorShadows';
 import { charcoalMaterial } from './charcoal';
 import type { Flyer } from './flight';
-import { RIDER_Z, RIDER_DROP } from './walrus';
+import { FORE_ROOT, hoistAngle } from './mounting';
+import { RIDER_Z, RIDER_DROP, TAIL_KICK, TAIL_SWEEP, tailSway } from './walrus';
 import type { Vec3 } from './world';
 
 const { sin, cos, PI } = Math;
@@ -92,8 +93,7 @@ function bend(g: THREE.BufferGeometry, deform: (v: THREE.Vector3) => void) {
 }
 
 // The paddle roots follow the shoulders and tail stock in the profile.
-const FORE_X = 0.66, REAR_X = 0.16, REAR_Z = -1.18;
-const sway = (z: number) => smoothstep(-z, 0, 1.47);
+const REAR_X = 0.16, REAR_Z = -1.18;
 // Scale the skull and its moving details around the crown under her hands.
 const HEAD_SCALE = 0.82;
 const pivot = new THREE.Vector3(0, -0.23, 1.06);
@@ -135,8 +135,8 @@ function body() {
   });
   skin.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(indices, 4));
   skin.setAttribute('skinWeight', new THREE.Float32BufferAttribute(weights, 4));
-  bend(skin, v => { v.x += 0.27 * sway(v.z); });
-  bend(skin, v => { v.y += 0.16 * sway(v.z); });
+  bend(skin, v => { v.x += TAIL_SWEEP * tailSway(v.z); });
+  bend(skin, v => { v.y += TAIL_KICK * tailSway(v.z); });
   bend(skin, v => {
     const breath = 1 - smoothstep(v.z, 0.25, 1.25);
     v.x *= 1 + 0.027 * breath;
@@ -261,7 +261,9 @@ export class WalrusView extends THREE.Group {
       this.head.add(mesh);
     }
     const fore = paddle(false), rear = paddle(true);
-    for (const s of [-1, 1]) this.fins.push(part(fore, s * FORE_X, -1.13, 0.675), part(rear, s * REAR_X, -1.24, REAR_Z));
+    for (const s of [-1, 1]) this.fins.push(
+      part(fore, s * FORE_ROOT[0], FORE_ROOT[1] - RIDER_DROP, FORE_ROOT[2] + RIDER_Z),
+      part(rear, s * REAR_X, -1.24, REAR_Z));
   }
 
   update(f: Flyer) {
@@ -303,25 +305,42 @@ export class WalrusView extends THREE.Group {
         -s * THREE.MathUtils.clamp(fan, 0.24, 1.95),
         s * (0.19 + direction * pull * sin(beat - 0.5) + 0.5 * brake - 0.41 * w.trim), 'YXZ');
       fore.morphTargetInfluences![0] = (0.34 + 0.65 * effort) * direction * cos(beat - 0.5) + 0.25 * inside;
-      rear.position.x = s * REAR_X + 0.27 * sweep * sway(REAR_Z);
-      rear.position.y = RIDER_DROP - 1.24 + 0.16 * kick * sway(REAR_Z);
+      rear.position.x = s * REAR_X + TAIL_SWEEP * sweep * tailSway(REAR_Z);
+      rear.position.y = RIDER_DROP - 1.24 + TAIL_KICK * kick * tailSway(REAR_Z);
       rear.rotation.set(0.09 + (0.19 + 0.32 * effort) * sin(2 * t - 2.5 + s * 0.36) - 0.49 * w.pitch,
         -0.51 * sweep - s * (0.46 + 0.19 * cos(2 * t - 1.4) + 0.29 * brake - 0.19 * tuck),
         s * 0.24 + 0.3 * sweep + 0.52 * w.rudder, 'YXZ');
       rear.morphTargetInfluences![0] = (0.3 + 0.46 * effort) * sin(2 * t - 3.8) - 0.37 * w.pitch;
-      // Tuck the paddle on the approach side and dip the feet under a
-      // rear vault. Give her the space back before the next power stroke.
+      // Pivot at the shoulder, roll the broad face alongside the ribs
+      // and curl the webbing around the belly. Keep the root fixed.
+      const fold = smoothstep(s * w.foreFold, 0, 1);
+      if (fold) {
+        fore.rotation.x += (-0.22 - fore.rotation.x) * fold;
+        fore.rotation.y += (-s * 0.5 - fore.rotation.y) * fold;
+        fore.rotation.z += (s * 1.52 - fore.rotation.z) * fold;
+        fore.morphTargetInfluences![0] = THREE.MathUtils.lerp(fore.morphTargetInfluences![0], 0.88, fold);
+      }
       const e = w.entry;
-      if (e && !w.catching) {
-        const fold = smoothstep(e.phase, 0, 0.19) * (1 - smoothstep(e.phase, 0.56, 0.84));
-        const fin = e.kind === 'rear' ? rear : e.side === s ? fore : null;
-        if (fin) {
-          fin.rotation.x += (-0.79 - fin.rotation.x) * fold;
-          fin.rotation.y += (-s * 0.12 - fin.rotation.y) * fold;
-          fin.rotation.z *= 1 - fold;
-          if (fin === fore) fin.position.x = s * (FORE_X - 0.23 * fold);
-        }
-      } else fore.position.x = s * FORE_X;
+      if (e?.kind === 'under' && e.side === s) {
+        // Offer the edge, then flatten the web to support her knee.
+        const lift = smoothstep(e.phase, e.start, e.start + 0.12) * (1 - smoothstep(e.phase, 0.775, 0.96));
+        fore.rotation.x += (hoistAngle(e.phase) - fore.rotation.x) * lift;
+        fore.rotation.y += (-s * PI / 2 - fore.rotation.y) * lift;
+        fore.rotation.z *= 1 - lift;
+        fore.morphTargetInfluences![0] *= 1 - lift;
+      }
+      if (e?.kind === 'rear' || w.tailFold) {
+        // Open a gap for the legs. On the way up, lift the webbing
+        // under her shin. On the way down, fan it clear of her heels.
+        const climbing = e?.kind === 'rear';
+        const dip = climbing ? smoothstep(e.phase, e.start, e.start + 0.12) * (1 - smoothstep(e.phase, 0.54, 0.8))
+          : smoothstep(w.tailFold, 0, 1);
+        const lift = climbing ? smoothstep(e.phase, 0.28, 0.47) : 0;
+        rear.rotation.x += ((climbing ? -1.06 + 0.83 * lift : -0.67) - rear.rotation.x) * dip;
+        rear.rotation.y += (-s * (climbing ? 0.58 - 0.36 * lift : 1.18) - rear.rotation.y) * dip;
+        rear.rotation.z *= 1 - dip;
+        rear.morphTargetInfluences![0] *= 1 - dip;
+      }
     }
   }
 }

@@ -7,6 +7,7 @@ export const SOLDIER_LAYER = 10;
 export const PLAYER_LAYER = 7;
 export const PLAYER_STENCIL = 1;
 export const CHARCOAL_STENCIL = 2;
+export const FISH_STENCIL = 3;
 const TILE = 1024, SIZE = 2 * TILE;
 const REACH = 14, STEP = 5, DEPTH = 800;
 

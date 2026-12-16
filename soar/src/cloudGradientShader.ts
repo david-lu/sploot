@@ -1,5 +1,5 @@
-import { Color, Uniform, Vector4 } from 'three';
-import { BRUSHES, MAX_CLOUD_STOPS, stopColour, type GradientKey, type GradientSettings } from './cloudGradient';
+import { Color, Uniform, Vector2, Vector4 } from 'three';
+import { BRUSHES, MAX_CLOUD_STOPS, stopColour, type GradientKey, type DirectionalGradients } from './cloudGradient';
 import type { Look } from './looks';
 
 // Keep the bounce ramp in the second half. Adding a stop to one ramp
@@ -14,39 +14,44 @@ const luminance = (c: Color) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
 export class CloudBandPalette {
   readonly uniforms = {
     bandCount: new Uniform(0), bounceBandCount: new Uniform(0),
-    bandToward: vectors(), bandAway: vectors(), bandStyle: vectors(),
+    awayBandCount: new Uniform(0), awayBounceCount: new Uniform(0),
+    bandToward: vectors(), bandAway: vectors(), bandStyle: vectors(), awayBandStyle: vectors(),
+    bandBrush: new Uniform(slots(() => new Vector2())),
   };
   private readonly targets = slots(() => [new Color(), new Color()]);
   private readonly scene = slots(() => [new Color(), new Color()]);
 
-  set(look: Look & GradientSettings) {
-    this.uniforms.bandCount.value = this.write(look, 'cloudGradient', 0);
-    this.uniforms.bounceBandCount.value = this.write(look, 'cloudBounceGradient', MAX_CLOUD_STOPS);
+  set(look: Look & DirectionalGradients) {
+    const u = this.uniforms;
+    u.bandCount.value = this.write(look, 'cloudGradient', 0, false);
+    u.bounceBandCount.value = this.write(look, 'cloudBounceGradient', MAX_CLOUD_STOPS, false);
+    u.awayBandCount.value = this.write(look, 'cloudGradient', 0, true);
+    u.awayBounceCount.value = this.write(look, 'cloudBounceGradient', MAX_CLOUD_STOPS, true);
   }
 
-  private write(look: Look & GradientSettings, key: GradientKey, first: number) {
-    const { bandStyle, bandToward, bandAway } = this.uniforms;
-    const g = look[key];
+  private write(look: Look & DirectionalGradients, key: GradientKey, first: number, away: boolean) {
+    const u = this.uniforms;
+    const g = (away ? look.awayGradients ?? look : look)[key];
     if (!g?.enabled) return 0;
+    const ramp = away ? u.bandAway : u.bandToward, style = away ? u.awayBandStyle : u.bandStyle;
     g.stops.forEach((stop, j) => {
       const i = first + j;
-      this.targets[i][0].set(stopColour(look, stop, 'toward', key));
-      this.targets[i][1].set(stopColour(look, stop, 'away', key));
-      bandToward.value[i].w = stop.at;
+      this.targets[i][away ? 1 : 0].set(stopColour(look, stop, away ? 'away' : 'toward', key));
+      ramp.value[i].w = stop.at;
       const blend = g.blends[j];
       if (!blend) return;
-      bandAway.value[i].w = BRUSHES.indexOf(blend.texture);
-      bandStyle.value[i].set(blend.softness, blend.bleed, blend.strength, blend.size);
+      u.bandBrush.value[i].setComponent(away ? 1 : 0, BRUSHES.indexOf(blend.texture));
+      style.value[i].set(blend.softness, blend.bleed, blend.strength, blend.size);
     });
     return g.stops.length;
   }
 
   solve(solveColour: (target: Color, out: Color) => Color) {
-    const { bandCount, bounceBandCount, bandToward, bandAway } = this.uniforms;
+    const u = this.uniforms;
     for (let first = 0; first < capacity; first += MAX_CLOUD_STOPS) {
-      const count = first ? bounceBandCount.value : bandCount.value;
       for (let side = 0; side < 2; side++) {
-        const ramp = side ? bandAway.value : bandToward.value;
+        const count = (first ? (side ? u.awayBounceCount : u.bounceBandCount) : (side ? u.awayBandCount : u.bandCount)).value;
+        const ramp = side ? u.bandAway.value : u.bandToward.value;
         // Limit an overly bright shadow in scene light without changing the
         // artist's stored hue. A linear directional mix preserves this order.
         let ceiling = Infinity;
@@ -63,9 +68,12 @@ export class CloudBandPalette {
 }
 
 export const CLOUD_GRADIENT_GLSL = /* glsl */ `
-  uniform int bandCount, bounceBandCount;
+  uniform int bandCount, bounceBandCount, awayBandCount, awayBounceCount;
   const int bounceStart = ${MAX_CLOUD_STOPS};
   uniform vec4 bandToward[${capacity}], bandAway[${capacity}], bandStyle[${capacity}];
+
+  uniform vec4 awayBandStyle[${capacity}];
+  uniform vec2 bandBrush[${capacity}];
 
   // The shadow end follows exposure to the sky. Let increasing direct
   // illumination take over monotonically, before the original cel steps.
@@ -81,8 +89,14 @@ export const CLOUD_GRADIENT_GLSL = /* glsl */ `
     float wash = style.x * style.x + 0.24 * style.y * (1.0 - style.x);
     return mix(core, u, wash);
   }
-  vec3 bandInk(int i, float away) {
-    return mix(bandToward[i].rgb, bandAway[i].rgb, directionalClouds * away);
+  // A single custom ramp fades back to preset shading at the other end.
+  float bandShare(int towardCount, int awayCount, float away) {
+    return mix(towardCount > 0 ? 1.0 : 0.0, awayCount > 0 ? 1.0 : 0.0, directionalClouds * away);
+  }
+  vec3 bandCrest(float away) {
+    if (bandCount == 0) return bandAway[awayBandCount - 1].rgb;
+    if (awayBandCount == 0) return bandToward[bandCount - 1].rgb;
+    return mix(bandToward[bandCount - 1].rgb, bandAway[awayBandCount - 1].rgb, directionalClouds * away);
   }
   // World-anchored pigment. The puff pass sends pressure through the same
   // depth and colour boundary test as the ordinary brush. The distant
@@ -98,18 +112,22 @@ export const CLOUD_GRADIENT_GLSL = /* glsl */ `
     float ink = dapple(world, unit, foot, 0.0);
     return style.z * (2.0 * smoothstep(0.25, 0.75, ink) - 1.0);
   }
-  vec3 bandPaint(int first, int count, float value, float away, vec3 world, float foot, bool distant, out float pressure) {
+  vec4 bandPoint(int i, bool back) {
+    return back ? bandAway[i] : bandToward[i];
+  }
+  vec3 bandSample(int first, int count, float value, bool back, vec3 world, float foot, bool distant, out float pressure) {
     int i = first;
     for (int j = 1; j < ${MAX_CLOUD_STOPS - 1}; ++j) {
-      if (j >= count - 1 || value < bandToward[first + j].w) break;
+      if (j >= count - 1 || value < bandPoint(first + j, back).w) break;
       i = first + j;
     }
-    float start = bandToward[i].w;
-    float t = clamp((value - start) / (bandToward[i + 1].w - start), 0.0, 1.0);
-    vec4 style = bandStyle[i];
-    vec3 low = bandInk(i, away), high = bandInk(i + 1, away);
+    vec4 a = bandPoint(i, back), b = bandPoint(i + 1, back);
+    float t = clamp((value - a.w) / (b.w - a.w), 0.0, 1.0);
+    vec4 style = back ? awayBandStyle[i] : bandStyle[i];
+    vec3 low = a.rgb, high = b.rgb;
+    float brush = back ? bandBrush[i].y : bandBrush[i].x;
     pressure = 0.0;
-    if (any(notEqual(low, high))) pressure = bandPressure(bandAway[i].w, style, world, foot);
+    if (any(notEqual(low, high))) pressure = bandPressure(brush, style, world, foot);
     if (first == bounceStart) pressure *= 4.0 * t * (1.0 - t);
     if (distant) {
       // Taper the displacement to zero at the stops. A single solid
@@ -117,6 +135,17 @@ export const CLOUD_GRADIENT_GLSL = /* glsl */ `
       t += 0.55 * clamp(pressure * textureStrength, -1.0, 1.0) * t * (1.0 - t);
     }
     return mix(low, high, cloudBandMix(t, style));
+  }
+  vec3 bandPaint(int first, int count, float value, float away, vec3 world, float foot, bool distant, out float pressure) {
+    int other = first == 0 ? awayBandCount : awayBounceCount;
+    float w = directionalClouds * away;
+    if (other == 0 || w <= 0.0) return bandSample(first, count, value, false, world, foot, distant, pressure);
+    if (count == 0 || w >= 1.0) return bandSample(first, other, value, true, world, foot, distant, pressure);
+    float p, q;
+    vec3 a = bandSample(first, count, value, false, world, foot, distant, p);
+    vec3 b = bandSample(first, other, value, true, world, foot, distant, q);
+    pressure = mix(p, q, w);
+    return mix(a, b, w);
   }
   vec3 cloudBandPaint(float value, float away, vec3 world, float foot, bool distant, out float pressure) {
     return bandPaint(0, bandCount, value, away, world, foot, distant, pressure);

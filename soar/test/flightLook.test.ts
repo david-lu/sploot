@@ -6,6 +6,13 @@ import { DT, climb, gliding, heading, keys, run } from './helpers';
 const right = new Vector3(1, 0, 0), up = new Vector3(0, 1, 0);
 const atRest = { spin: 0, lean: 0 };
 
+// The chase sets the base view afresh each frame before applying the pan.
+function pan(look: FlightLook, dt: number) {
+  const camera = new PerspectiveCamera(62, 1.5);
+  look.aim(camera, dt);
+  return camera.getWorldDirection(new Vector3());
+}
+
 describe('steering with the flight camera', () => {
   it('leaves the controls alone when only the chase camera moves', () => {
     const look = new FlightLook(true);
@@ -24,7 +31,7 @@ describe('steering with the flight camera', () => {
     const before = camera.getWorldDirection(new Vector3());
     const look = new FlightLook(true);
     look.move(0.5, 0);
-    look.aim(camera);
+    look.aim(camera, 0.1);
     const after = camera.getWorldDirection(new Vector3());
     expect(camera.position.toArray()).toEqual([4, 10, 2]);
     expect(after.x).toBeGreaterThan(0.1);
@@ -39,9 +46,65 @@ describe('steering with the flight camera', () => {
       const screenRight = right.clone().applyQuaternion(camera.quaternion);
       const look = new FlightLook(true);
       look.move(-0.5, 0);
-      look.aim(camera);
+      look.aim(camera, 0.1);
       expect(camera.getWorldDirection(new Vector3()).dot(screenRight)).toBeLessThan(-0.1);
     }
+  });
+
+  it('eases a large drag into view while steering immediately', () => {
+    const look = new FlightLook(true), c = keys();
+    look.move(1, 0.4);
+    look.steer(c, atRest);
+    expect(c.moveRight).toBe(1);
+    expect(c.moveForward).toBe(1);
+    const first = pan(look, 1 / 60);
+    const later = pan(look, 5 / 60);
+    expect(first.x).toBeGreaterThan(0);
+    expect(first.x).toBeLessThan(0.06);
+    expect(first.y).toBeLessThan(0);
+    expect(first.y).toBeGreaterThan(-0.04);
+    expect(later.x).toBeGreaterThan(0.2);
+    expect(later.y).toBeLessThan(-0.1);
+  });
+
+  it('eases through a dive reversal and a keyboard takeover', () => {
+    const look = new FlightLook(true);
+    look.move(0.5, 0.4);
+    pan(look, 0.2);
+    look.move(0, -0.175);
+    const c = keys({ left: true });
+    look.steer(c, atRest);
+    expect(c.moveForward).toBe(-1);
+    expect(look.right).toBe(0);
+    const first = pan(look, 1 / 60);
+    expect(first.x).toBeGreaterThan(0.2);
+    expect(first.y).toBeLessThan(-0.1);
+    const later = pan(look, 0.2);
+    expect(later.x).toBeCloseTo(0);
+    expect(later.y).toBeGreaterThan(0.1);
+  });
+
+  it('eases back after braking but clears the view immediately on reset', () => {
+    const look = new FlightLook(true);
+    look.move(0.5, 0);
+    const before = pan(look, 0.2);
+    look.cancel();
+    expect(pan(look, 0).x).toBeCloseTo(before.x);
+    const returning = pan(look, 1 / 60);
+    expect(returning.x).toBeLessThan(before.x);
+    expect(returning.x).toBeGreaterThan(0.2);
+    look.reset();
+    expect(pan(look, 1 / 60).x).toBeCloseTo(0, 8);
+  });
+
+  it('shows the same pan after the same time at different frame rates', () => {
+    const after = (fps: number) => {
+      const look = new FlightLook(true);
+      look.move(0.5, -0.2);
+      for (let i = 1; i < fps / 15; i++) pan(look, 1 / fps);
+      return pan(look, 1 / fps);
+    };
+    expect(after(30).distanceTo(after(120))).toBeLessThan(1e-6);
   });
 
   it.each([-0.5, 0.5])('banks toward a %s radian pan and levels out even while the mouse stays held', (angle) => {

@@ -1,9 +1,10 @@
 import type { Controls, Flyer } from './flight';
 import { cameraMove } from './input';
 import { BOARDING, JUMP_OFF_TIME, type Boarding, type Dismount } from './mounting';
-import { BODY_RADIUS, clearFlight } from './landingGuide';
+import { GRAVITY } from '../../monet/src/locomotion';
+import { BODY_RADIUS, clearFlight, roomToLand } from './landingGuide';
 import { fits, SwimIn } from './walrusApproach';
-import { hitBlock, type Vec3, type World } from './world';
+import { floorBelow, hitBlock, type Vec3, type World } from './world';
 
 // The origin is Fey's seated hip, just behind the shoulders.
 export const RIDER_Z = 0.39, RIDER_DROP = 0.20;
@@ -13,12 +14,17 @@ export const SWIM_SPEED = 32, FAST_SWIM = 68;
 const KEEP_NEAR = 60;
 const ACCEL = 12, FAST_ACCEL = 17;
 const JUMP_SECTORS = ['leap', 'reach', 'side', 'twist', 'back'] as const;
+const HOP_LIFT = 2.65, MAX_HOP_DROP = 2.55, MAX_HOP_SPEED = 2, MAX_HOP_TURN = 0.8;
 const LIFT_RATIO = 0.8, LIFT_ACCEL = 24;
 const ease = (rate: number, dt: number) => 1 - Math.exp(-rate * dt);
 const clamp = (x: number, limit: number) => Math.max(-limit, Math.min(limit, x));
 const smooth = (x: number) => x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x);
 const wrap = (x: number) => Math.atan2(Math.sin(x), Math.cos(x));
 const distance = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+
+// Shared by the skin, paddles, cape and rider. Z is measured in model space.
+export const tailSway = (z: number) => smooth(-z / 1.47);
+export const TAIL_SWEEP = 0.27, TAIL_KICK = 0.16;
 
 /** One companion. He waits nearby and swims back when called. */
 export class Walrus {
@@ -36,14 +42,17 @@ export class Walrus {
   reverse = 0;
   effort = 0;
   braking = 0;
+  /** Signed shoulder fold. Positive is the left foreflipper. */
+  foreFold = 0;
+  tailFold = 0;
   private bump = 0;
   private arrival?: SwimIn;
   private launch = false;
   entry?: {
-    kind: Boarding; side: number; adjust: Vec3; phase: number; turn: number;
+    kind: Boarding; side: number; adjust: Vec3; start: number; phase: number; turn: number;
     yawOffset: number; flying: boolean; impact: number;
   };
-  departure?: { kind: Dismount; side: number; height: number };
+  departure?: { kind: Dismount; side: number; turn: number; from: Vec3; time: number };
 
   get cruising() {
     return !this.entry && (Math.hypot(this.velocity[0], this.velocity[2]) > 0.25 || Math.abs(this.yawRate) > 0.03);
@@ -66,7 +75,15 @@ export class Walrus {
   get nod() { return this.pitch + 0.032 * Math.sin(this.beat - 0.8) + this.dip * 0.54; }
   // The moving hide and the cloth resting on it follow the same stroke.
   get sweep() { return (0.15 + 0.58 * this.effort) * Math.sin(this.beat - 0.8) + 0.89 * this.rudder; }
-  get kick() { return (0.21 + 0.57 * this.effort) * Math.sin(2 * this.beat - 1.5) + 0.75 * this.trim; }
+  get kick() {
+    const swim = (0.21 + 0.57 * this.effort) * Math.sin(2 * this.beat - 1.5) + 0.75 * this.trim;
+    const e = this.entry;
+    if (e?.kind !== 'rear') return swim;
+    // Offer the tail, yield under both hands, then help the first pull.
+    const t = e.phase;
+    const offer = 0.4 - 0.84 * smooth((t - 0.19) / 0.09) + 0.87 * smooth((t - 0.28) / 0.13);
+    return swim + (offer - swim) * smooth((t - e.start) / 0.1) * (1 - smooth((t - 0.41) / 0.18));
+  }
 
   private constructor(public seat: Vec3, public yaw: number, readonly velocity: Vec3 = [0, 0, 0]) {
     this.previous = [...seat];
@@ -86,6 +103,100 @@ export class Walrus {
     const [x, y, z] = this.seat;
     return !this.arrival && !this.launch && Math.abs(f.pos[1] - y) < 2.6
       && Math.hypot(x - f.pos[0], z - f.pos[2]) <= REACH && clearFlight(f.world, f.pos, this.seat);
+  }
+
+  /** A jump and a direction pressed together have almost no running
+   * momentum yet. Give a short approach its ordinary running takeoff. */
+  approachJump(f: Flyer, x: number, z: number) {
+    const dx = this.seat[0] - f.pos[0], dz = this.seat[2] - f.pos[2];
+    const length = Math.hypot(x, z);
+    if (!length || dx * x + dz * z < 0.9 * length * Math.hypot(dx, dz)) return;
+    const speed = Math.max(f.runSpeed, Math.hypot(f.vel[0], f.vel[2]));
+    f.vel[0] = speed * x / length;
+    f.vel[2] = speed * z / length;
+    f.yaw = Math.atan2(x, z);
+  }
+
+  private underStart(f: Flyer, at: Vec3) {
+    // The full hang takes her hips almost three metres below the seat.
+    // Over a low roof, catch the flipper on its way back up.
+    const clearance = this.seat[1] - floorBelow(f.world, ...at);
+    if (clearance < 3.7) return 0.39;
+    return 0.31 * smooth((at[1] - this.seat[1] + 2.76) / 0.8);
+  }
+
+  private underSide(f: Flyer, at = f.pos) {
+    const dx = at[0] - this.seat[0], dz = at[2] - this.seat[2];
+    const s = Math.sin(this.yaw), c = Math.cos(this.yaw);
+    const x = dx * c - dz * s, z = dx * s + dz * c;
+    const length = f.mode === 'air' ? 2.32 : 1.46;
+    if ((x / 1.55) ** 2 + ((z + 0.18) / length) ** 2 > 1 || !clearFlight(f.world, at, this.seat)) return 0;
+    // Leave room to swing out around the shoulder. At the centre use
+    // the direction she faces to choose between the two paddles.
+    const near = Math.sign(Math.abs(x) > 0.1 ? x : Math.sin(this.yaw - f.yaw)) || 1;
+    const start = this.underStart(f, at);
+    for (const side of [near, -near]) {
+      let from = at;
+      // Sweep the curved route through the hang, swing and knee plant.
+      for (const phase of [0.225, 0.36, 0.415, 0.465, 0.565, 0.66, 0.81, 1]) {
+        if (phase <= start) continue;
+        const [out, up, along] = BOARDING.under.path(phase);
+        const to: Vec3 = [this.seat[0] + (side * out * c + along * s) / 100,
+          this.seat[1] + up / 100, this.seat[2] + (along * c - side * out * s) / 100];
+        if (!clearFlight(f.world, from, to)) break;
+        if (phase === 1) return side;
+        from = to;
+      }
+    }
+    return 0;
+  }
+
+  /** Catch a rising rider under the belly or a low jump into the flank.
+   * A level flyby or a jump away from him stays free. */
+  canGrab(f: Flyer) {
+    if (this.launch || this.arriving || f.vel[1] < -4) return false;
+    const y = f.pos[1] - this.seat[1];
+    const dx = f.pos[0] - this.seat[0], dz = f.pos[2] - this.seat[2];
+    if (y >= -3.06 && y <= -1.86 && f.vel[1] > 0) {
+      const vx = f.vel[0] - this.velocity[0], vz = f.vel[2] - this.velocity[2];
+      const speed = Math.hypot(vx, vz);
+      return f.vel[1] >= 0.28 * speed && dx * vx + dz * vz <= 0.25 * speed && !!this.underSide(f);
+    }
+    if (f.mode === 'flying' || y < -0.86 || y > 0.36) return false;
+    const d = Math.hypot(dx, dz), speed = Math.hypot(f.vel[0], f.vel[2]);
+    if (d < 1 || speed < 0.4 || dx * f.vel[0] + dz * f.vel[2] > -0.55 * speed * d) return false;
+    const s = Math.sin(this.yaw), c = Math.cos(this.yaw);
+    const side = dx * c - dz * s, along = dx * s + dz * c + RIDER_Z;
+    return (side / 2.04) ** 2 + (along / 3.1) ** 2 <= 1 && clearFlight(f.world, f.pos, this.seat);
+  }
+
+  /** A running jump can hit the body before she reaches the handholds,
+   * or on the way down. Sweep in the walrus's frame and start the climb
+   * at the first contact, even if the step ends past the centreline. */
+  grabPoint(f: Flyer): Vec3 | null {
+    if (this.canGrab(f)) return f.pos;
+    if (this.launch || f.mode !== 'air' || Math.hypot(f.vel[0], f.vel[2]) < 0.4) return null;
+    const x = f.prevPos[0] - this.previous[0], z = f.prevPos[2] - this.previous[2];
+    const y = f.prevPos[1] - this.previous[1], dy = f.pos[1] - this.seat[1] - y;
+    const low = -2.45, high = 0.6;
+    if (Math.max(y, y + dy) < low || Math.min(y, y + dy) > high) return null;
+    // Don't pull her back when she is jumping away or running parallel.
+    if (x * f.vel[0] + z * f.vel[2] >= 0) return null;
+    const dx = f.pos[0] - this.seat[0] - x, dz = f.pos[2] - this.seat[2] - z;
+    const s = Math.sin(this.yaw), c = Math.cos(this.yaw);
+    const side = (x * c - z * s) / 1.46, along = (x * s + z * c + 0.2) / 2.24;
+    const across = (dx * c - dz * s) / 1.46, forward = (dx * s + dz * c) / 2.24;
+    const a = across * across + forward * forward, b = side * across + along * forward;
+    const d = side * side + along * along - 1;
+    if (b >= 0 || b * b < a * d) return null;
+    const enter = d <= 0 ? 0 : d / (Math.sqrt(b * b - a * d) - b);
+    const t = Math.max(enter, y < low ? (low - y) / dy : y > high ? (high - y) / dy : 0);
+    if (t > 1 || y + dy * t < low || y + dy * t > high
+      || (side + across * t) ** 2 + (along + forward * t) ** 2 > 1.000001) return null;
+    const at: Vec3 = [this.seat[0] + x + dx * t, this.seat[1] + y + dy * t, this.seat[2] + z + dz * t];
+    if (!clearFlight(f.world, f.prevPos, at) || !clearFlight(f.world, at, this.seat)) return null;
+    if (y + dy * t <= -1.86 && !this.underSide(f, at)) return null;
+    return at;
   }
 
   /** Slide around the waiting animal on foot. Keep the landing area
@@ -132,15 +243,19 @@ export class Walrus {
     return (side + t * across) ** 2 + (along + t * forward) ** 2 <= 1 && clearFlight(f.world, f.pos, this.seat);
   }
 
-  board(f: Flyer) {
+  board(f: Flyer, jumping = false) {
     this.arrival = undefined;
     const s = Math.sin(this.yaw), c = Math.cos(this.yaw);
     const dx = f.pos[0] - this.seat[0], dz = f.pos[2] - this.seat[2], y = f.pos[1] - this.seat[1];
     const x = dx * c - dz * s, z = dx * s + dz * c;
-    const flying = f.mode === 'flying';
+    const under = y <= -1.86 && (jumping || f.mode === 'ground') ? this.underSide(f) : 0;
+    const flying = !under && f.mode === 'flying';
     const impact = flying ? smooth((Math.hypot(...f.vel) - 8) / 66) : 0;
     let kind: Boarding, side = x < -0.01 ? -1 : 1;
-    if (flying) {
+    if (under) {
+      kind = 'under';
+      side = under;
+    } else if (flying) {
       // Blend the point of contact with the direction of travel. This
       // distinguishes a cross-body pass from overtaking a moving back.
       const flat = Math.max(1, Math.hypot(f.vel[0], f.vel[2]));
@@ -154,14 +269,21 @@ export class Walrus {
       this.velocity[0] = f.vel[0] * keep;
       this.velocity[2] = f.vel[2] * keep;
     } else {
-      kind = f.mode === 'air' || y >= 0 ? 'landing'
-        : Math.abs(x) > Math.abs(z) * 0.85 ? 'flank' : z > 0 ? 'front' : 'rear';
+      const flank = Math.abs(x) > Math.abs(z) * 0.85;
+      kind = !jumping && (f.mode === 'air' || y >= 0) ? 'landing'
+        : flank ? (jumping ? 'clamber' : 'flank') : z > 0 ? 'front' : 'rear';
     }
-    const move = BOARDING[kind], start = move.path(0);
-    const adjust: Vec3 = [x * side - start[0] / 100, y - start[1] / 100, z - start[2] / 100];
-    const turn = side * move.turn(0);
-    const yawOffset = flying ? wrap(f.yaw - this.yaw - turn) : 0;
-    this.entry = { kind, side, adjust, phase: 0, turn, yawOffset, flying, impact };
+    // A low jump still catches the tail. Higher approaches start partway
+    // up the rump so she doesn't dive down to reach a lower handhold.
+    const height = smooth((y + 0.86) / 1.22);
+    const start = under ? this.underStart(f, f.pos)
+      : !jumping ? 0 : kind === 'rear' ? 0.1 + 0.42 * height
+      : (kind === 'front' ? 0.35 : 0.01) + height * 0.13;
+    const move = BOARDING[kind], origin = move.path(start);
+    const adjust: Vec3 = [x * side - origin[0] / 100, y - origin[1] / 100, z - origin[2] / 100];
+    const turn = side * move.turn(start);
+    const yawOffset = flying || jumping || under ? wrap(f.yaw - this.yaw - turn) : 0;
+    this.entry = { kind, side, adjust, start, phase: start, turn, yawOffset, flying, impact };
     this.velocity[1] = 0;
   }
 
@@ -170,22 +292,45 @@ export class Walrus {
     this.launch = true;
   }
 
-  jumpOff(f: Flyer, c: Controls) {
-    // Jump where the player points, choosing the pose relative to the moving back.
-    const angle = c.moveForward || c.moveRight ? Math.atan2(...cameraMove(c)) : this.yaw;
-    // Only the pose snaps to an octant. Preserve the exact stick direction
-    // and lock the leading side for the whole push, even if the view turns.
-    const turn = wrap(angle - this.yaw);
-    const kind = JUMP_SECTORS[Math.round(Math.abs(turn) * 4 / Math.PI)];
+  /** Aim just beyond the silhouette. The landing needs a supported step
+   * in the camera direction, even when the seat is still over a roof. */
+  private hopSpeed(f: Flyer, turn: number, dx: number, dz: number, along: number) {
+    if (Math.hypot(...this.velocity) > MAX_HOP_SPEED || Math.abs(this.yawRate) > MAX_HOP_TURN
+      || f.altitude - f.hip > MAX_HOP_DROP) return 0;
+    // Leave a little room for the walrus to coast under her.
+    const facing = Math.cos(turn), coast = 0.23 * Math.max(0, along);
+    const distance = 2.1 + (facing > 0 ? 0.65 : 1) * facing * facing + coast;
+    const [x, y, z] = this.seat;
+    const px = x + dx * distance, pz = z + dz * distance;
+    const floor = floorBelow(f.world, px, y, pz);
+    const drop = y - f.hip - floor;
+    if (drop < 0.35 || drop > MAX_HOP_DROP || !roomToLand(f.world, px, floor, pz)) return 0;
+    for (const sign of [-1, 1]) {
+      const step = floorBelow(f.world, px + sign * dx * BODY_RADIUS, y, pz + sign * dz * BODY_RADIUS);
+      if (Math.abs(step - floor) > 0.35) return 0;
+    }
+    const time = (HOP_LIFT + Math.sqrt(HOP_LIFT ** 2 + 2 * GRAVITY * drop)) / GRAVITY;
+    const mid: Vec3 = [(x + px) / 2, y + (HOP_LIFT - GRAVITY * time / 4) * time / 2, (z + pz) / 2];
+    if (!clearFlight(f.world, this.seat, mid) || !clearFlight(f.world, mid, [px, floor + f.hip, pz])) return 0;
+    return distance / time;
+  }
+
+  jumpOff(f: Flyer, { cameraYaw }: Controls, fighting: boolean) {
+    // Only the animation snaps to an octant. Lock it to the view at takeoff.
+    const turn = wrap(cameraYaw - this.yaw);
+    const x = Math.sin(cameraYaw), z = Math.cos(cameraYaw);
+    const along = f.vel[0] * x + f.vel[2] * z;
+    const hop = fighting ? 0 : this.hopSpeed(f, turn, x, z, along);
+    const kind = hop ? 'hop' : JUMP_SECTORS[Math.round(Math.abs(turn) * 4 / Math.PI)];
     const side = turn < 0 ? -1 : 1;
-    const kick = kind === 'leap' && Math.hypot(f.vel[0], f.vel[2]) > 5 ? 1.4 : 5.5;
-    this.departure = { kind, side, height: this.seat[1] };
-    f.vel[0] += kick * Math.sin(angle);
-    f.vel[2] += kick * Math.cos(angle);
-    f.vel[1] = Math.max(0, f.vel[1]) + 5.8;
-    // A backward spring keeps her facing the animal. On a vault she
-    // turns into the jump, including any speed inherited from the ride.
-    if (kind !== 'back' && Math.hypot(f.vel[0], f.vel[2]) > 0.5) f.yaw = Math.atan2(f.vel[0], f.vel[2]);
+    this.departure = { kind, side, turn, from: [...this.seat], time: 0 };
+    // Carry speed along the camera heading. A sideways or backward swim
+    // must still let her clear the back in the direction she's looking.
+    const speed = hop || Math.max(5.5, along + 1.4);
+    f.vel[0] = speed * x;
+    f.vel[2] = speed * z;
+    f.vel[1] = hop ? HOP_LIFT : Math.max(0, f.vel[1]) + 5.8;
+    f.yaw = wrap(cameraYaw);
   }
 
   /** Float over a parapet or a raised roof seam without cancelling
@@ -255,6 +400,23 @@ export class Walrus {
     return amount ? Math.atan2(x, z) : null;
   }
 
+  /** Start making room before a jumping rider reaches the paddle. */
+  private boardingSide(f: Flyer) {
+    const e = this.entry;
+    if (e) return !this.catching && e.kind !== 'rear' && e.kind !== 'under' && e.phase < 0.56 ? e.side : 0;
+    if (this.departure?.kind === 'hop' && Math.abs(Math.sin(this.departure.turn)) > 0.4) return this.departure.side;
+    if (this.arriving || this.launch || (f.mode !== 'ground' && f.mode !== 'air')) return 0;
+    const dx = f.pos[0] - this.seat[0], dy = f.pos[1] - this.seat[1], dz = f.pos[2] - this.seat[2];
+    if (dy < -1.8 || dy > 0.45) return 0;
+    const c = Math.cos(this.yaw), s = Math.sin(this.yaw);
+    const side = dx * c - dz * s, along = dx * s + dz * c;
+    if (Math.abs(along) > 1.35 || Math.abs(side) < 1) return 0;
+    const closing = -Math.sign(side) * (f.vel[0] * c - f.vel[2] * s);
+    // Allow one sweep of lead at up to a sprint, even on a short hop.
+    const reach = 2.05 + 0.2 * Math.max(0, Math.min(f.sprintSpeed, closing));
+    return Math.abs(side) < reach ? Math.sign(side) : 0;
+  }
+
   /** The approach and the pilot feed the same yaw, roll, pitch and stroke
    * dynamics. Animate from the resulting motion, even against a wall. */
   step(f: Flyer, c: Controls, dt: number) {
@@ -262,7 +424,13 @@ export class Walrus {
     const riding = f.mode === 'mounted', p = this.seat, v = this.velocity;
     this.age += dt;
     this.bump *= Math.exp(-11 * dt);
-    if (this.departure && (f.mode !== 'air' || f.modeTime >= JUMP_OFF_TIME)) this.departure = undefined;
+    // Keep the push on its own clock while the suit starts to open.
+    // For a short hop, hold the flippers clear through touchdown.
+    if (this.departure) {
+      this.departure.time += dt;
+      const limit = this.departure.kind === 'hop' ? 1.1 : JUMP_OFF_TIME;
+      if (!f.walrusJump || this.departure.time >= limit) this.departure = undefined;
+    }
     if (this.launch && (f.mode === 'ground' || Math.hypot(p[0] - f.pos[0], p[2] - f.pos[2]) > REACH)) this.launch = false;
     for (let i = 0; i < 3; i++) this.previous[i] = p[i];
     const before = Math.hypot(...v);
@@ -294,6 +462,10 @@ export class Walrus {
     this.pitch += (-0.68 * this.trim - this.pitch) * ease(5, dt);
     this.bank += (bank - this.bank) * ease(6, dt);
     this.rudder += (this.yawRate / rate - this.rudder) * ease(4, dt);
+    const side = this.boardingSide(f);
+    this.foreFold += clamp(side - this.foreFold, dt / (side ? 0.18 : 0.32));
+    const overTail = this.departure?.kind === 'hop' && Math.cos(this.departure.turn) < -0.55;
+    this.tailFold += clamp(Number(overTail) - this.tailFold, dt / (overTail ? 0.3 : 0.4));
     this.braking += (smooth((before - speed) / (dt * 74)) - this.braking) * ease(9, dt);
     const pull = Math.min(1, speed / 48 + 0.24 * Math.abs(this.steer) + 0.18 * Math.abs(this.trim));
     this.effort += (pull - this.effort) * ease(4, dt);
@@ -309,23 +481,32 @@ export class Walrus {
     const e = this.entry;
     if (!e) return;
     const move = BOARDING[e.kind];
-    const duration = move.duration * (1 - 0.19 * e.impact);
-    const t = e.phase = Math.min(1, f.modeTime / duration);
+    const rear = e.kind === 'rear';
+    const duration = move.duration * (rear && e.start ? 0.76 : 1 - 0.19 * e.impact);
+    const t = e.phase = Math.min(1, e.start + f.modeTime / duration);
     if (t === 1) { this.entry = undefined; return; }
     // Start at the actual approach point. By the first hand plant every
     // rider is following the authored arc relative to the moving animal.
     const path = move.path(t);
     const close = e.kind === 'flank' && e.adjust[0] < -0.4;
-    const blend = 1 - smooth(t / (close ? 0.235 : e.flying ? 0.37 : this.catching ? 0.28 : 0.31));
+    const approach = e.kind === 'under' ? 0.15 : rear ? (e.start ? 0.12 : 0.195)
+      : e.start ? 0.2 : close ? 0.235 : e.flying ? 0.37 : this.catching ? 0.28 : 0.31;
+    const blend = 1 - smooth((t - e.start) / approach);
     const lift = e.adjust[1] < 0 && this.catching ? 1 - smooth(t / 0.16) : blend;
     let x = (path[0] / 100 + blend * e.adjust[0]) * e.side, z = path[2] / 100 + blend * e.adjust[2];
     let y = path[1] / 100 + lift * e.adjust[1];
     e.turn = e.side * move.turn(t) + blend * e.yawOffset;
     f.yaw += e.turn;
-    // Follow the same roll and pitch as the animated back by the first
-    // palm plant, without rotating the incoming position on contact.
-    if (this.catching) {
-      const align = smooth(t / 0.28), roll = align * this.bank, pitch = align * this.nod;
+    if (rear) {
+      // Follow the bend at the loaded hand as her weight moves up the spine.
+      const hold = -1.81 + 1.68 * smooth((t - 0.33) / 0.41);
+      const follow = (1 - blend) * tailSway(hold + RIDER_Z);
+      x += TAIL_SWEEP * this.sweep * follow;
+      y += TAIL_KICK * this.kick * follow;
+    }
+    // Match the roll and pitch of the back by the first palm plant.
+    if (this.catching || rear || e.kind === 'under') {
+      const align = this.catching ? smooth(t / 0.28) : 1 - blend, roll = align * this.bank, pitch = align * this.nod;
       const up = x * Math.sin(roll) + y * Math.cos(roll);
       x = x * Math.cos(roll) - y * Math.sin(roll);
       y = up * Math.cos(pitch) - z * Math.sin(pitch);

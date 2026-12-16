@@ -1,4 +1,4 @@
-import { Euler, Vector3 } from 'three';
+import { Euler, Quaternion, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
 import { useCharacter } from './character';
 import { CitySolid } from '../src/solid';
@@ -299,7 +299,7 @@ describe('getting up from a ragdoll', () => {
     f.mode = 'crashed';
     fey.update(f, DT);
     expect(f.ragdoll).toBeTruthy();
-    const joints = ['neck', 'hips', 'handL', 'handR', 'footL', 'footR'];
+    const joints = ['neck', 'hips', 'handL', 'handR', 'middle3L', 'middle3R', 'footL', 'footR'];
     const before = joints.map(joint);
     (f as unknown as { wake(to: 'ground'): void }).wake('ground');
     const seek = (time: number) => {
@@ -311,11 +311,45 @@ describe('getting up from a ragdoll', () => {
     return { f, seek, before: before[0].sub(before[1]) };
   }
 
-  it.each([
+  const starts = [
     ['idle', -Math.PI / 2, 0], ['idle', Math.PI / 2, 0],
     ['idle', 0, -Math.PI / 2], ['idle', 0, Math.PI / 2],
     ['standUpSeated', 0, 0], ['standUpFolded', 0, 0], ['standUpKneeling', 0, 0],
-  ] as const)('moves from the first tenth of a second through to standing (%s, %s, %s)', (clip, pitch, roll) => {
+  ] as const;
+
+  it.each(starts)('articulates both hands through the rise from %s, pitch %s, roll %s', (clip, pitch, roll) => {
+    const { seek } = wake(clip, pitch, roll);
+    const identity = new Quaternion();
+    const hands = ['L', 'R'].map(s => {
+      const wrist = fey.root.getObjectByName('hand' + s)!;
+      const fingers = ['thumb', 'index', 'middle', 'ring', 'pinky'].map(name => ({
+        bone: fey.root.getObjectByName(name + (name === 'thumb' ? '1' : '2') + s)!,
+        tip: name + '3' + s,
+        angles: [] as number[],
+      }));
+      return { wrist, fingers, previous: wrist.getWorldQuaternion(new Quaternion()) };
+    });
+    // Stop before the fade to idle so a static hand followed by a crossfade can't pass.
+    for (let i = 1; i <= 48; i++) {
+      seek(i / 60);
+      for (const { wrist, fingers, previous } of hands) {
+        const rotation = wrist.getWorldQuaternion(new Quaternion());
+        expect(rotation.angleTo(previous)).toBeLessThan(0.55);
+        previous.copy(rotation);
+        expect(wrist.quaternion.angleTo(identity)).toBeLessThan(Math.PI / 2);
+        for (const { bone, tip, angles } of fingers) {
+          // Allow the first two frames to clear the original sprawl.
+          if (i >= 3) expect(joint(tip).y).toBeGreaterThan(0);
+          if (i >= 18) angles.push(bone.quaternion.angleTo(identity));
+        }
+      }
+    }
+    for (const { fingers } of hands) for (const { bone, angles } of fingers) {
+      expect(Math.max(...angles) - Math.min(...angles), bone.name).toBeGreaterThan(0.04);
+    }
+  });
+
+  it.each(starts)('moves from the first tenth of a second through to standing (%s, %s, %s)', (clip, pitch, roll) => {
     const { f, seek } = wake(clip, pitch, roll);
     const joints = () => ['head', 'hips', 'handL', 'handR', 'footL', 'footR'].map(joint);
     let last = joints();
@@ -344,6 +378,8 @@ describe('getting up from a ragdoll', () => {
     seek(0.42);
     expect(joint('hand' + side).y).toBeLessThan(0.07);
     expect(joint('hand' + other).y).toBeGreaterThan(0.18);
+    expect(joint('middle3' + side).y).toBeLessThan(0.03);
+    expect(joint('middle3' + other).y).toBeGreaterThan(0.1);
     expect(joint('foot' + other).y).toBeLessThan(0.09);
     expect(f.busy).toBe(true);
     seek(LANDING_TIME.getup + 0.05);
@@ -357,7 +393,12 @@ describe('getting up from a ragdoll', () => {
     seek(0.2);
     expect(joint('hips').y).toBeLessThan(0.2);
     expect(joint('head').y).toBeGreaterThan(0.5);
-    for (const s of ['L', 'R']) expect(joint('hand' + s).y).toBeLessThan(0.07);
+    for (const s of ['L', 'R']) {
+      const wrist = joint('hand' + s);
+      expect(wrist.y).toBeLessThan(0.07);
+      const across = new Vector3(s === 'L' ? 1 : -1, 0, 0).applyQuaternion(fey.root.quaternion);
+      expect(joint('middle3' + s).sub(wrist).dot(across)).toBeGreaterThan(0.13);
+    }
     seek(0.45);
     const left = joint('footL'), right = joint('footR');
     seek(0.69);
@@ -398,7 +439,13 @@ describe('getting up from a ragdoll', () => {
     seek(0.23);
     const left = joint('handL'), right = joint('handR'), head = joint('head');
     expect(Math.max(left.y, right.y)).toBeLessThan(0.06);
+    seek(0.27);
+    const pads = ['index3L', 'pinky3L', 'index3R', 'pinky3R'].map(name => ({ name, position: joint(name) }));
     seek(0.31);
+    for (const { name, position } of pads) {
+      expect(joint(name).distanceTo(position)).toBeLessThan(0.01);
+      expect(joint(name).y).toBeLessThan(0.035);
+    }
     expect(joint('head').y).toBeGreaterThan(head.y + 0.08);
     expect(joint('handL').distanceTo(left)).toBeLessThan(0.05);
     expect(joint('handR').distanceTo(right)).toBeLessThan(0.05);

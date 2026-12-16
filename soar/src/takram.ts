@@ -1,14 +1,16 @@
 import * as THREE from 'three';
+import { solveAgx } from './agx';
 import { ActorShadows, CHARCOAL_STENCIL, PLAYER_LAYER, PLAYER_STENCIL } from './actorShadows';
 import { SURFACE_DEPTH_GLSL, SURFACE_NORMAL_GLSL } from './cloudDepth';
 import { BlendFunction, BloomEffect, Effect, EffectAttribute, EffectComposer, EffectPass, Pass, RenderPass, SMAAEffect } from 'postprocessing';
 import { AerialPerspectiveEffect, PrecomputedTexturesLoader, SkyLightProbe, SunDirectionalLight } from '@takram/three-atmosphere';
 import { Ellipsoid } from '@takram/three-geospatial';
 import type { Cloud } from './world';
+import type { SchoolLight } from './fishLight';
 import type { Look } from './looks';
 import { CloudField, CloudShadowEffect, CloudsEffect } from './cloudvol';
 import { cloudHazeDensity, type CloudHaze } from './cloudHaze';
-import { HazeBlur, type HazeProfile } from './haze';
+import { HazeBlur, type HazeProfile, type ViewHaze } from './haze';
 import { FADE_FROM, FADE_TO, PAINTED_SKY_GLSL, PaintedSky, paintedCards } from './paintsky';
 import { bindShadowSky, BUILDING_LIGHT_DEFAULTS, LIGHT_AND_SHADE, SHADOW_UNIFORMS } from './shadowColour';
 import { shapeSkyFill } from './skyFill';
@@ -263,6 +265,7 @@ export class Picture {
   /** soar's clouds (cloudvol.ts), and their shadows on the world. */
   readonly clouds: CloudsEffect;
   readonly cloudShadows: CloudShadowEffect;
+  schoolLight?: SchoolLight;
   readonly shadowDir = new THREE.Vector3();
   readonly aerial: AerialPerspectiveEffect;
   readonly bloom: BloomEffect;
@@ -431,23 +434,27 @@ export class Picture {
     }
   }
 
-  setCloudHaze(look: CloudHaze) {
+  setCloudHaze(look: CloudHaze, away = look) {
     const u = this.clouds.uniforms;
-    const near = look.cloudHazeOn ? cloudHazeDensity(look.cloudHazeNearStrength) : 0;
-    const far = look.cloudHazeOn ? cloudHazeDensity(look.cloudHazeFarStrength) : 0;
-    u.get('cloudHazeLayer')!.value.set(near, far, look.cloudHazeHeight, look.cloudHazeFalloff);
-    u.get('cloudHazeRange')!.value.set(look.cloudHazeNear, look.cloudHazeFar);
-    const tint = solveAgx(new THREE.Color(look.cloudHazeTint), 1, this.tone.power, this.tone.sat, new THREE.Color());
-    u.get('cloudHazeTint')!.value.set(tint.r, tint.g, tint.b, look.cloudHazeTintAmount);
+    const write = (layer: CloudHaze, prefix: string) => {
+      const near = layer.cloudHazeOn ? cloudHazeDensity(layer.cloudHazeNearStrength) : 0;
+      const far = layer.cloudHazeOn ? cloudHazeDensity(layer.cloudHazeFarStrength) : 0;
+      u.get(prefix + 'Layer')!.value.set(near, far, layer.cloudHazeHeight, layer.cloudHazeFalloff);
+      u.get(prefix + 'Range')!.value.set(layer.cloudHazeNear, layer.cloudHazeFar);
+      const tint = solveAgx(new THREE.Color(layer.cloudHazeTint), 1, this.tone.power, this.tone.sat, new THREE.Color());
+      u.get(prefix + 'Tint')!.value.set(tint.r, tint.g, tint.b, layer.cloudHazeTintAmount);
+    };
+    write(look, 'cloudHaze');
+    write(away, 'awayHaze');
   }
 
   private hazeKey = '';
-  setHazeProfile(profile: HazeProfile | null) {
-    const key = profile?.enabled ? JSON.stringify([profile, this.tone.power, this.tone.sat]) : '';
+  setHazeProfile(profile: HazeProfile | null, away?: Pick<ViewHaze, 'hazeProfile' | 'haze'>) {
+    const key = JSON.stringify([profile, away?.hazeProfile, away?.haze, this.tone.power, this.tone.sat]);
     if (key === this.hazeKey) return;
     this.hazeKey = key;
     // Bake tints at unit exposure. The shader follows the light without rebaking the curve.
-    this.clouds.haze.set(profile, c => solveAgx(c, 1, this.tone.power, this.tone.sat, new THREE.Color()));
+    this.clouds.haze.set(profile, c => solveAgx(c, 1, this.tone.power, this.tone.sat, new THREE.Color()), away);
     for (const pass of this.hazeBlur) pass.enabled = this.clouds.haze.uniforms.hazeHasBlur.value;
   }
 
@@ -736,7 +743,7 @@ export class Picture {
     shadowTint(this.clouds.awayRamp, SHADOW_UNIFORMS.awayShadowColour.value, this.clouds.uniforms.get('directionalClouds')!.value);
     at(k.blue, t.blue);
     at(k.white, t.white);
-    this.painted.update(true, elev, solve);
+    this.painted.update(true, elev, solve, ex);
     this.clouds.oppositeSky.copy(this.painted.uniforms.get('paintAnti')!.value);
   }
 
@@ -923,6 +930,7 @@ export class Picture {
     // pending refresh of the directional shadow map to the world.
     const updateShadows = r.shadowMap.needsUpdate;
     r.shadowMap.needsUpdate = false;
+    this.schoolLight?.draw(r, this.camera, dt);
     this.clouds.prepare(r, dt);
     r.shadowMap.needsUpdate = updateShadows;
     // Clouds read the last completed map. A refresh in the world pass
@@ -1204,63 +1212,6 @@ vec3 soarSky(vec3 dir, float shadowLength, float fragmentAngle, bool disc) {
 }
 
 const PAL = new THREE.Color();
-
-/** AgxEffect's curve on the CPU, starting with the already exposed scene colour. */
-function agxForward(x: number[], power: number, sat: number): number[] {
-  const a = x.map((v) => Math.max(v, 1e-10));
-  // (GLSL's mat3 is by columns.)
-  const inset = [[0.842479062253094, 0.0423282422610123, 0.0423756549057051], [0.0784335999999992, 0.878468636469772, 0.0784336], [0.0792237451477643, 0.0791661274605434, 0.879142973793104]];
-  const outset = [[1.19687900512017, -0.0528968517574562, -0.0529716355144438], [-0.0980208811401368, 1.15190312990417, -0.0980434501171241], [-0.0990297440797205, -0.0989611768448433, 1.15107367264116]];
-  const mul = (m: number[][], v: number[]) => [0, 1, 2].map((r) => m[0][r] * v[0] + m[1][r] * v[1] + m[2][r] * v[2]);
-  const minEv = -12.47393, maxEv = 4.026069;
-  let v = mul(inset, a).map((c) => (Math.min(maxEv, Math.max(minEv, Math.log2(Math.max(c, 1e-10)))) - minEv) / (maxEv - minEv));
-  v = v.map((c) => { const c2 = c * c, c4 = c2 * c2; return 15.5 * c4 * c2 - 40.14 * c4 * c + 31.96 * c4 - 6.868 * c2 * c + 0.4298 * c2 + 0.1191 * c - 0.00232; });
-  v = v.map((c) => Math.pow(Math.max(c, 0), power));
-  const l = 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
-  v = v.map((c) => l + sat * (c - l));
-  return mul(outset, v).map((c) => Math.pow(Math.max(c, 0), 2.2));
-}
-
-// Exposure is a scalar before the curve. Solve each swatch at unit exposure
-// once, then rescale it as the eye adapts. Store a separate answer because
-// the caller can reuse or modify its output colour between frames.
-const swatches = new WeakMap<THREE.Color, { target: THREE.Color; power: number; sat: number; scene: THREE.Color }>();
-function solveAgx(target: THREE.Color, exposure: number, power: number, sat: number, out: THREE.Color): THREE.Color {
-  let cached = swatches.get(out);
-  if (!cached || !cached.target.equals(target) || cached.power !== power || cached.sat !== sat) {
-    cached = { target: target.clone(), power, sat, scene: invertAgx(target, power, sat) };
-    swatches.set(out, cached);
-  }
-  return out.copy(cached.scene).multiplyScalar(1 / exposure);
-}
-
-/** Invert the tone curve by Newton's method in log space. */
-function invertAgx(target: THREE.Color, power: number, sat: number) {
-  const T = [target.r, target.g, target.b].map((v) => Math.max(v, 1e-4));
-  let y = T.map(Math.log);
-  for (let it = 0; it < 12; it++) {
-    const f = agxForward(y.map(Math.exp), power, sat).map((v, i) => v - T[i]);
-    if (Math.max(...f.map(Math.abs)) < 1e-5) break;
-    const J: number[][] = [[], [], []];
-    for (let j = 0; j < 3; j++) {
-      const yj = y.slice(); yj[j] += 1e-3;
-      const fj = agxForward(yj.map(Math.exp), power, sat);
-      for (let i = 0; i < 3; i++) J[i][j] = (fj[i] - T[i] - f[i]) / 1e-3;
-    }
-    const d = solve3(J, f.map((v) => -v));
-    if (!d) break;
-    y = y.map((v, i) => v + Math.max(-2, Math.min(2, d[i])));
-  }
-  const x = y.map(Math.exp);
-  return new THREE.Color(x[0], x[1], x[2]);
-}
-function solve3(A: number[][], b: number[]): number[] | null {
-  const [a, bb, c] = A, det = a[0] * (bb[1] * c[2] - bb[2] * c[1]) - a[1] * (bb[0] * c[2] - bb[2] * c[0]) + a[2] * (bb[0] * c[1] - bb[1] * c[0]);
-  if (Math.abs(det) < 1e-12) return null;
-  const col = (k: number) => A.map((r, i) => r.map((v, j) => (j === k ? b[i] : v)));
-  const d3 = (m: number[][]) => m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
-  return [d3(col(0)) / det, d3(col(1)) / det, d3(col(2)) / det];
-}
 
 const LUMA = new THREE.Vector3(0.2126, 0.7152, 0.0722);
 // A swatch supplies hue and saturation. The current hour supplies luminance.

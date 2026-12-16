@@ -1,0 +1,164 @@
+import { decodeLook, diff, encodeLook, readSettings, settingsJson } from '../../demo/share';
+import { validCloudGradient, type CloudGradient, type GradientSettings } from './cloudGradient';
+import type { ViewHaze } from './haze';
+import { CLEAR, copyViewHaze, validViewHaze, type Look } from './looks';
+import { PIGMENTS, WALL_MODES } from './wallAO';
+import { validSkyStops, type SkyStop } from './skyGradient';
+
+export const PERSONAL = {
+  sick: false, steerWithCamera: true, help: true, anim: false, hud: true, fps: false, where: false,
+  diveStrength: 1, flareStrength: 1,
+  fov: 62, adaptiveSharpness: false, sound: true, volume: 0.8, shake: true,
+};
+
+export const PITCH_RANGE = { min: 0.25, max: 1.5 };
+export function validPitchStrength(value: unknown): value is number {
+  return typeof value === 'number' && value >= PITCH_RANGE.min && value <= PITCH_RANGE.max;
+}
+
+type PictureSettings = Look & {
+  cloudPalette: string;
+  skyToward: SkyStop[] | null;
+  skyAway: SkyStop[] | null;
+  skyFlat: string | null;
+  cloudGradient: CloudGradient | null;
+  cloudBounceGradient: CloudGradient | null;
+  awayGradients: GradientSettings;
+  awayHaze: ViewHaze;
+};
+export type Options = PictureSettings & typeof PERSONAL;
+export type InRange = (key: Exclude<keyof Look, 'hazeProfile'>, value: number) => boolean;
+const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+const colour = (v: unknown): v is string => typeof v === 'string' && /^#[a-f0-9]{6}$/i.test(v);
+const gradients = (g: GradientSettings) => ({
+  cloudGradient: g.cloudGradient ?? null, cloudBounceGradient: g.cloudBounceGradient ?? null,
+});
+
+// Frozen wire order. Sending the values alone saves over 1,000 URL characters.
+// Never reorder these when a preset changes. Files use the full field names.
+const LINK_FIELDS_V1 = [
+  'draw', 'detail', 'sharp', 'cloudSharp', 'paintedWalls', 'gardens', 'paintFilter', 'paintFrom', 'washWidth',
+  'washStrength', 'edges', 'edgeDebug', 'edgeWidth', 'edgeWobble', 'edgeSketch', 'edgeReach', 'autoExposure',
+  'manualExposure', 'exposureComp', 'bloomOn', 'bloom', 'punch', 'ao', 'aoRadius', 'glare', 'glareBloom',
+  'glareWash', 'glareGhosts', 'gradeBright', 'gradeTint', 'gradeTintAmount', 'shadows', 'shadowReach',
+  'localShadowOpacity', 'matchShadowsToSky', 'shadowByHeight', 'skySingle', 'cloudHazeOn', 'skyHazeMix', 'arrows',
+  'wispDraw', 'distantWisps', 'cloudBlend', 'cloudBillows', 'cloudLitNoise', 'cloudTextureStrength',
+  'cloudTextureSize', 'hazeHeightDropOff', 'hazeHalfHeight', 'cloudWatercolour', 'cloudEdgeWash', 'cloudBleed',
+  'cloudBleedJitter', 'cloudFoldWash', 'cloudEdgeTextureSize', 'cloudEdgeSizeJitter', 'cloudEdgeBlur',
+  'cloudEdgeBlurJitter', 'cloudWashVariation', 'shadowBrush', 'shadowBrushAmount', 'shadowBrushSize',
+  'shadowBrushSoft', 'shadowBrushVariation', 'wallAO', 'wallStrength', 'wallReach', 'wallBrush', 'wallBrushSize',
+  'wallPigment', 'cloudStrokes', 'cloudStrokeSoft', 'cloudBands', 'cloudEdgeSoft', 'cloudDryLight',
+  'cloudSpecularOn', 'cloudSpecular', 'cloudLine', 'cloudOutlineWidth', 'cloudOutlineByDist', 'cloudLineDark',
+  'cloudOutlineGrain', 'cloudBrush', 'cloudBrushAmount', 'cloudBrushSoft', 'cloudHighlightSoftness',
+  'cloudAwaySoftness', 'cloudAO', 'cloudAOAmount', 'cloudBounce', 'cloudBounceAmount', 'cloudBounceTexture',
+  'sunHeight', 'sunTurn', 'sunSize', 'sunGlow', 'sunSpread', 'horizonScale', 'directionalSky', 'directionalHaze',
+  'skyZenith', 'skyMid', 'skyHorizon', 'skyGlow', 'skyAnti', 'skySun', 'sunlightColour', 'sunlightMix',
+  'ambientBounceColour', 'ambientBounceMix', 'sunIntensity', 'distantSunlight', 'buildingSpecular',
+  'buildingBounce', 'skyFill', 'lightSoftness', 'shadowStrength', 'cloudShadowStrength', 'cloudShadeMix',
+  'shadowEven', 'localShadowDepth', 'localShadowStart', 'localShadowFade', 'lightSkyBlend', 'lightSkyFade',
+  'skyShadowDarkenFactor', 'skyShadowContrast', 'skyShadowFill', 'buildingTint', 'buildingLight', 'buildingSat',
+  'gradeContrast', 'gradeSat', 'directionalBuildings', 'buildingAwayLit', 'buildingAwayShade',
+  'buildingAwaySunlight', 'buildingAwayBounce', 'buildingAwaySpecular', 'windowDepth', 'buildingAwayWindowDepth',
+  'windowFadeDistance', 'haze', 'hazeShadows', 'hazeLiftLimit', 'hazeHighlightFade', 'hazeProfile',
+  'cloudHazeHeight', 'cloudHazeFalloff', 'cloudHazeNear', 'cloudHazeFar', 'cloudHazeNearStrength',
+  'cloudHazeFarStrength', 'cloudHazeTint', 'cloudHazeTintAmount', 'brushwork', 'cloudDensity',
+  'directionalClouds', 'cloudHalfToneWidth', 'cloudSkylight', 'cloudShadowSoftness', 'distantCloudContrast',
+  'cloudFadeDistance', 'cloudAwayDeep', 'cloudAwayShade', 'cloudAwayMid', 'cloudAwayLit', 'cloudAwayBounce',
+  'cloudColDeep', 'cloudColShade', 'cloudColMid', 'cloudColLit', 'cloudBounceColour',
+] as const satisfies readonly (keyof Look)[];
+
+// Only the settings themselves travel. The editor's restore history, storage
+// metadata and unrelated debug fields all stay on the sender's device.
+function snapshot(o: Options, personal: boolean) {
+  const take = <T extends object>(source: T, template: T) => Object.fromEntries(
+    (Object.keys(template) as (keyof T)[]).filter(k => k !== 'customHaze').map(k => [k, source[k]]));
+  return {
+    cloudPalette: o.cloudPalette,
+    look: take(o, CLEAR),
+    skyToward: o.skyToward, skyAway: o.skyAway, skyFlat: o.skyFlat,
+    ...gradients(o), awayGradients: gradients(o.awayGradients),
+    awayHaze: take(o.awayHaze, copyViewHaze(o)),
+    personal: personal ? take(o, PERSONAL) : undefined,
+  };
+}
+
+export const MAX_SETTINGS_BYTES = 128 * 1024;
+export function settingsFile(o: Options, personal: boolean) {
+  return settingsJson({ soar: snapshot(o, personal) });
+}
+export async function settingsCode(o: Options, personal: boolean) {
+  const state = snapshot(o, personal);
+  const packed = { ...state, look: LINK_FIELDS_V1.map(k => state.look[k]) };
+  return encodeLook({ soar: diff(packed, null) });
+}
+
+function restore(data: Record<string, unknown> | null, inRange: InRange) {
+  // Invalid nested input can also fail while cloning or validating a curve.
+  // A malformed link must never stop the game from starting.
+  try { return readSnapshot(data, inRange); } catch { return null; }
+}
+
+function readSnapshot(data: Record<string, unknown> | null, inRange: InRange) {
+  if (data?.v !== 1 || !record(data.soar)) return null;
+  const s = data.soar;
+  if (typeof s.cloudPalette !== 'string' || s.cloudPalette.length > 80 ||
+      !record(s.look) || !record(s.awayHaze) || !record(s.awayGradients)) return null;
+  const look = structuredClone(CLEAR);
+  const readFields = (target: Look | ViewHaze, fields: Record<string, unknown>) => {
+    if (Object.keys(target).some(k => k !== 'customHaze' && !Object.hasOwn(fields, k))) return false;
+    for (const [key, value] of Object.entries(fields)) {
+      if (!Object.hasOwn(target, key) || key === 'customHaze') return false;
+      const k = key as keyof Look;
+      if (k !== 'hazeProfile') {
+        const example = CLEAR[k];
+        if (typeof value !== typeof example ||
+            (typeof value === 'number' && (!Number.isFinite(value) || !inRange(k, value))) ||
+            (typeof value === 'string' && !(k === 'wallAO' ? WALL_MODES.includes(value)
+              : k === 'wallPigment' ? Object.hasOwn(PIGMENTS, value) : colour(value)))) return false;
+      }
+      Object.assign(target, { [key]: value });
+    }
+    return true;
+  };
+  if (!readFields(look, s.look)) return null;
+  const awayHaze = copyViewHaze(look);
+  if (!validViewHaze(awayHaze) || !readFields(awayHaze, s.awayHaze) || !validViewHaze(awayHaze)) return null;
+  const { skyToward, skyAway, skyFlat } = s;
+  if ((skyToward !== null && !validSkyStops(skyToward)) || (skyAway !== null && !validSkyStops(skyAway)) ||
+      (skyFlat !== null && !colour(skyFlat))) return null;
+  const valid = (value: unknown): value is CloudGradient | null => value === null || validCloudGradient(value);
+  const { cloudGradient, cloudBounceGradient } = s;
+  const away = s.awayGradients;
+  if (!valid(cloudGradient) || !valid(cloudBounceGradient) || !valid(away.cloudGradient) || !valid(away.cloudBounceGradient)) return null;
+  const personal: Partial<typeof PERSONAL> = {};
+  if (s.personal !== undefined) {
+    if (!record(s.personal)) return null;
+    for (const k of Object.keys(PERSONAL) as (keyof typeof PERSONAL)[]) {
+      const value = s.personal[k];
+      if (k === 'diveStrength' || k === 'flareStrength') {
+        // Older links didn't include pitch controls. Keep the player's own settings.
+        if (value === undefined) continue;
+        if (!validPitchStrength(value)) return null;
+      } else if (typeof value !== typeof PERSONAL[k] || (typeof value === 'number' &&
+          (!Number.isFinite(value) || (k === 'fov' ? value < 45 || value > 90 : value < 0 || value > 1)))) return null;
+      Object.assign(personal, { [k]: value });
+    }
+  }
+  return {
+    ...look, ...personal, cloudPalette: s.cloudPalette, skyToward, skyAway, skyFlat,
+    cloudGradient, cloudBounceGradient, awayGradients: gradients(away), awayHaze,
+  } satisfies PictureSettings & Partial<typeof PERSONAL>;
+}
+
+export function openSettingsFile(text: string, inRange: InRange) {
+  return text.length > MAX_SETTINGS_BYTES ? null : restore(readSettings(text), inRange);
+}
+export async function openSettingsCode(code: string, inRange: InRange) {
+  if (code.length > (code.startsWith('j') ? MAX_SETTINGS_BYTES * 2 : 16384)) return null;
+  const data = await decodeLook(code);
+  if (!record(data?.soar)) return null;
+  const values = data.soar.look;
+  if (!Array.isArray(values) || values.length !== LINK_FIELDS_V1.length) return null;
+  data.soar.look = Object.fromEntries(LINK_FIELDS_V1.map((key, i) => [key, values[i]]));
+  return restore(data, inRange);
+}

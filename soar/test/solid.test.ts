@@ -4,7 +4,7 @@ import { ChaseCamera, chaseAimHeight, keepCameraClear } from '../src/camera';
 import { HERO_HEIGHT } from '../src/figureSize';
 import { CitySolid, type SolidPiece } from '../src/solid';
 import { Flyer } from '../src/flight';
-import { clearRunout } from '../src/landingGuide';
+import { BODY_RADIUS, clearRunout } from '../src/landingGuide';
 import { Ragdoll, ragdollReady } from '../src/ragdoll';
 import { Gunners, blocked as sightBlocked } from '../src/npcs';
 import { floorBelow, hitBlock, type Vec3, type World } from '../src/world';
@@ -406,6 +406,57 @@ describe('the buildings as what is solid', () => {
     solid.rapier.free();
   });
 
+  function jumpBetweenProps(gap: number, x: number, rightHeight = 5.5) {
+    const solid = new CitySolid([box(0, 0, 99, 100), box(0, -5, 100, 105.5, 5, 3)]);
+    onTestFinished(() => solid.rapier.free());
+    // The freight depot's parallel containers, with their short ends facing the takeoff.
+    const offset = 2.6 + gap / 2;
+    solid.addRoofProp([-offset, 100, 3.25], [10.5, 5.5, 5.2], Math.PI / 2);
+    solid.addRoofProp([offset, 100, 3.25], [10.5, rightHeight, 5.2], Math.PI / 2);
+    solid.focus([0, 105, 0], true);
+    const f = new Flyer({ ...world, blocks: [], updrafts: [], solid, spawn: { pos: [x, 105.5, -3], yaw: 0 } });
+    f.vel[2] = f.runSpeed;
+    f.step(keys({ jump: true, forward: true }), DT);
+    expect(f.mode).toBe('air');
+    run(f, 2, keys(), g => g.mode === 'ground');
+    expect(f.mode).toBe('ground');
+    expect(f.pos[2]).toBeGreaterThan(0);
+    return f;
+  }
+
+  it.each([0, 0.24])('lands across a 65 cm crack between containers at x = %s and can walk off it', x => {
+    const f = jumpBetweenProps(0.65, x);
+    expect(f.pos[1] - f.hip).toBeCloseTo(105.5);
+    run(f, 0.75);
+    expect(f.mode).toBe('ground');
+    expect(f.pos[1] - f.hip).toBeCloseTo(105.5);
+    expect(f.altitude).toBeCloseTo(f.hip);
+    f.step(keys({ jump: true }), DT);
+    run(f, 0.5);
+    expect(f.mode).toBe('air');
+    expect(f.canOpenSuit).toBe(false);
+    run(f, 0.75);
+    expect(f.mode).toBe('ground');
+    run(f, 0.75, keys({ left: true }));
+    expect(f.pos[0]).toBeGreaterThan(1);
+    expect(f.pos[1] - f.hip).toBeCloseTo(105.5);
+  });
+
+  it.each([[0, 105.5], [0.24, 104.6]])('lands on the highest rim under her feet at x = %s between uneven props', (x, top) => {
+    const f = jumpBetweenProps(0.65, x, 4.6);
+    expect(f.pos[1] - f.hip).toBeCloseTo(top);
+    expect(f.world.solid!.canStand(f.pos[0], top, f.pos[2], HERO_HEIGHT, BODY_RADIUS)).toBe(true);
+  });
+
+  it('can still drop into a passage wide enough to walk between containers', () => {
+    const f = jumpBetweenProps(0.8, 0.1);
+    expect(f.pos[1] - f.hip).toBeCloseTo(100);
+    const z = f.pos[2];
+    run(f, 1, keys({ forward: true }));
+    expect(f.pos[2]).toBeGreaterThan(z + 1);
+    expect(f.pos[1] - f.hip).toBeCloseTo(100);
+  });
+
   it.each([[1.5, 0], [1.8, 0], [1.8, 0.3]])('checks %s m of headroom after a %s m step', (gap, rise) => {
     const solid = new CitySolid([box(0, -5, 99, 100, 5), box(0, 5, 99, 100 + rise, 5),
       box(0, 5, 100 + gap, 100 + gap + 0.1, 5)]);
@@ -682,29 +733,269 @@ describe('the buildings as what is solid', () => {
     expect(f.message).toMatch(/ground|landing/i);
   });
 
+  // Replay motion at a controlled speed so brief pauses, slow slides and
+  // pivots can all be tested against the same real collision geometry.
+  function replayTumble(f: Flyer) {
+    const pose = { hips: f.pos, shoulder: 0, inContact: true, speed: 0 };
+    f.ragdoll = {
+      get centre() { return pose.hips; },
+      get touchingScenery() { return pose.inContact; },
+      get points() {
+        const [x, y, z] = pose.hips;
+        return Object.fromEntries(Object.entries(STANCE).map(([n, [dx, dy, dz]]) =>
+          [n, { p: [x + dx, y + dy, z + dz + (n.startsWith('upperArm') ? pose.shoulder : 0)] }]));
+      },
+      speed: () => pose.speed,
+      step() {}, dispose() {},
+    } as unknown as Ragdoll;
+    return pose;
+  }
+
+  function waitForRescue(f: Flyer) {
+    replayTumble(f);
+    run(f, 1.9);
+    expect(f.mode).toBe('crashed');
+    run(f, 0.5, keys(), g => g.mode !== 'crashed');
+  }
+
+  it.each(['slide', 'rock', 'lose contact'])('keeps simulating a body that can still %s under a beam', motion => {
+    const solid = new CitySolid([box(0, 0, 99, 100), box(0, 0, 101, 102, 2)]);
+    onTestFinished(() => solid.rapier.free());
+    solid.focus([0, 100, 0], true);
+    const f = new Flyer({ ...world, blocks: [], updrafts: [], solid });
+    f.mode = 'crashed';
+    f.pos = [0, 100.15, 0];
+    const pose = replayTumble(f);
+    pose.speed = motion === 'slide' ? 0.06 : 1;
+    run(f, 10, (_, t) => {
+      if (motion === 'slide') pose.hips = [0, 100.15, t * pose.speed];
+      if (motion === 'rock') pose.shoulder = Math.sin(t * Math.PI) * 0.15;
+      if (motion === 'lose contact') pose.inContact = t % 1 < 0.8;
+      return keys();
+    }, g => g.mode !== 'crashed');
+    expect(f.mode).toBe('crashed');
+    expect(f.pos).toEqual(pose.hips);
+    pose.inContact = true;
+    run(f, 2.1, keys(), g => g.mode !== 'crashed');
+    expect(f.mode).toBe('ground');
+  });
+
+  it('lets her keep falling down a shaft where no glide fits', () => {
+    const solid = new CitySolid([box(0, 0, 0, 200, 2.5)]);
+    onTestFinished(() => solid.rapier.free());
+    solid.focus([0, 150, 0], true);
+    const f = new Flyer({ ...world, blocks: [], updrafts: [], solid });
+    f.mode = 'crashed';
+    f.pos = [0, 150, 0];
+    const at = Object.fromEntries(Object.entries(STANCE).map(([n, [x, y, z]]) => [n, [x, y + 150, z]])) as typeof STANCE;
+    f.ragdoll = new Ragdoll(f.world, at, [0, -3, 0], DT);
+    run(f, 3);
+    expect(f.mode).toBe('crashed');
+    expect(f.pos).toEqual(f.ragdoll!.centre);
+    expect(f.ragdoll!.touchingScenery).toBe(false);
+    const height = f.pos[1];
+    run(f, 7, keys(), g => g.mode !== 'crashed');
+    expect(f.mode).toBe('crashed');
+    expect(f.pos[1]).toBeLessThan(height - 35);
+    run(f, 10, keys(), g => g.mode !== 'crashed');
+    expect(f.mode).toBe('ground');
+    expect(f.pos[1]).toBeCloseTo(f.hip);
+  });
+
+  it('lets her slide down a wall and reopen the suit in place once it fits', () => {
+    const solid = new CitySolid([box(0, 40, 0, 200, 40)]);
+    onTestFinished(() => solid.rapier.free());
+    solid.focus([0, 100, 0], true);
+    const f = flying({ ...world, blocks: [], updrafts: [], solid }, [0, 100, -0.15], [0, -4, 0]);
+    f.mode = 'crashed';
+    const pose = replayTumble(f);
+    pose.speed = 4;
+    run(f, 3, (_, t) => {
+      pose.hips = [0, 100 - 4 * t, -0.15];
+      return keys();
+    }, g => g.mode !== 'crashed');
+    expect(f.mode).toBe('crashed');
+    expect(f.pos).toEqual(pose.hips);
+    pose.hips = [0, 88, -1];
+    f.step(keys(), DT);
+    expect(f.mode).toBe('flying');
+    expect(f.pos).toEqual([0, 88, -1]);
+  });
+
   it('flies clear of the real wall even with the keys held into it', () => {
     const s = new CitySolid([box(0, 0, 0, 200, 40)]);
     s.focus([0, 100, 0], true);
     const f = flying({ ...world, blocks: [], updrafts: [], solid: s }, [0, 100, -40.15], [0, -10, 0]);
     f.mode = 'crashed';
     f.comeRound = 0;
-    (f as unknown as { wake(to: 'flying'): void }).wake('flying');
+    waitForRescue(f);
     expect(f.vel[2]).toBeLessThan(0);
     expect(f.pos[2]).toBeLessThan(-40.5);
+    expect(f.pos[2]).toBeGreaterThan(-41);
     run(f, 1);
     expect(f.mode).toBe('flying');
   });
 
-  it('clears both faces when she wakes inside a corner', () => {
+  it.each([null, 0, 25, 90])('clears both faces when she wakes inside a corner with heading %s degrees', heading => {
     const s = new CitySolid([box(0, 40, 0, 200, 40), box(40, 0, 0, 200, 40)]);
+    onTestFinished(() => s.rapier.free());
     s.focus([0, 100, 0], true);
-    const f = flying({ ...world, blocks: [], updrafts: [], solid: s }, [-0.16, 100, -0.15], [0, -10, 0]);
+    const f = flying({ ...world, blocks: [], updrafts: [], solid: s }, [-0.16, 100, -0.15], [0, heading === null ? -10 : -23, 0]);
     f.mode = 'crashed';
-    (f as unknown as { wake(to: 'flying'): void }).wake('flying');
+    f.comeRound = heading === null ? null : heading * Math.PI / 180;
+    waitForRescue(f);
     expect(f.pos[0]).toBeLessThan(-0.5);
     expect(f.pos[2]).toBeLessThan(-0.5);
-    run(f, 1);
+    run(f, 2, keys(), g => g.mode !== 'flying');
     expect(f.mode).toBe('flying');
+  });
+
+  it('gets up and walks out when a limb keeps twitching between containers', () => {
+    const solid = new CitySolid([box(0, 0, 99, 100)]);
+    onTestFinished(() => solid.rapier.free());
+    for (const side of [-1, 1]) solid.addRoofProp([side * 1.35, 100, 0], [2, 2, 3], 0);
+    solid.focus([0, 103, 0], true);
+    const f = new Flyer({ ...world, blocks: [], updrafts: [], solid });
+    f.mode = 'crashed';
+    f.pos = [0, 103, 0];
+    // Drop sideways into the 70 cm gap. Her feet can move after her hips are pinned.
+    const at = Object.fromEntries(Object.entries(STANCE).map(([n, [x, y, z]]) => [n, [z, y + 103, -x]])) as typeof STANCE;
+    f.ragdoll = new Ragdoll(f.world, at, [0, -5, 0], DT, [0.3, 0, 0]);
+    run(f, 4);
+    expect(f.mode).toBe('crashed');
+    run(f, 2, keys(), g => g.mode !== 'crashed');
+    expect(f.mode).toBe('ground');
+    expect(f.landing).toBe('getup');
+    expect(f.ragdoll).toBeNull();
+    expect(f.pos[1] - f.hip).toBeCloseTo(100);
+    expect(solid.canStand(f.pos[0], 100, f.pos[2], HERO_HEIGHT, BODY_RADIUS)).toBe(true);
+    const z = Math.abs(f.pos[2]);
+    run(f, 1.5, keys({ moveForward: Math.sign(f.pos[2]) }));
+    expect(f.busy).toBe(false);
+    expect(Math.abs(f.pos[2])).toBeGreaterThan(z + 1);
+  });
+
+  it('gets up on the adjacent roof when her hips hang over a deep crack', () => {
+    const solid = new CitySolid([box(-5.15, 0, 50, 100, 5), box(5.15, 0, 50, 100, 5)]);
+    onTestFinished(() => solid.rapier.free());
+    solid.focus([0, 100, 0], true);
+    const f = new Flyer({ ...world, blocks: [], updrafts: [], bottom: -90, solid });
+    f.mode = 'crashed';
+    f.pos = [0, 101, 0];
+    const at = Object.fromEntries(Object.entries(STANCE).map(([n, [x, y, z]]) => [n, [x, y + 101, z]])) as typeof STANCE;
+    f.ragdoll = new Ragdoll(f.world, at, [0, -1, 0], DT, [0.3, 0, 0]);
+    run(f, 5, keys(), g => g.mode !== 'crashed');
+    expect(f.mode).toBe('ground');
+    expect(f.landing).toBe('getup');
+    expect(Math.abs(f.pos[0])).toBeGreaterThan(0.15);
+    expect(f.pos[1] - f.hip).toBeCloseTo(100);
+  });
+
+  it('recognises a free step along a narrow passage at an angle', () => {
+    const solid = new CitySolid([box(0, 0, 99, 100)]);
+    onTestFinished(() => solid.rapier.free());
+    const yaw = 0.3;
+    for (const side of [-1, 1]) {
+      solid.addRoofProp([side * 1.4 * Math.cos(yaw), 100, -side * 1.4 * Math.sin(yaw)], [2, 3, 12], yaw);
+    }
+    solid.focus([0, 100, 0], true);
+    const f = new Flyer({ ...world, blocks: [], updrafts: [], solid });
+    f.mode = 'crashed';
+    f.pos = [0, 100.2, 0];
+    (f as unknown as { wake(to: 'ground'): void }).wake('ground');
+    expect(f.pos).toEqual([0, 100 + f.hip, 0]);
+    run(f, 1.5, keys({ forward: true, cameraYaw: yaw }));
+    expect(f.pos[2]).toBeGreaterThan(1);
+  });
+
+  it('restores her just outside a sealed pocket on the same roof', () => {
+    const solid = new CitySolid([box(0, 0, 99, 100), box(0, 0, 100, 104, 0.5)]);
+    onTestFinished(() => solid.rapier.free());
+    solid.focus([0, 100, 0], true);
+    const f = new Flyer({ ...world, blocks: [], updrafts: [], solid, spawn: { pos: [5, 100, 0], yaw: 0 } });
+    f.mode = 'crashed';
+    f.pos = [0, 100.15, 0];
+    expect(solid.canStand(0, 100, 0, HERO_HEIGHT, BODY_RADIUS)).toBe(true);
+    waitForRescue(f);
+    expect(f.mode).toBe('ground');
+    expect(f.pos[1]).toBeCloseTo(100 + f.hip);
+    expect(Math.hypot(f.pos[0], f.pos[2])).toBeLessThan(2);
+    expect(Math.max(Math.abs(f.pos[0]), Math.abs(f.pos[2]))).toBeGreaterThan(0.5 + BODY_RADIUS);
+    expect(f.prevPos).toEqual(f.pos);
+    expect(f.checkpoint).toBe(f.world.spawn);
+    run(f, 0.5, keys({ forward: true }));
+    expect(f.pos[2]).toBeGreaterThan(1);
+  });
+
+  it('slows down in a courtyard where a full-speed recovery would hit every wall', () => {
+    const solid = new CitySolid([box(0, 0, 0, 200, 12)]);
+    onTestFinished(() => solid.rapier.free());
+    solid.focus([0, 100, 0], true);
+    const f = flying({ ...world, blocks: [], updrafts: [], solid }, [0, 100, 0], [0, -12, 30]);
+    f.mode = 'crashed';
+    (f as unknown as { wake(to: 'flying'): void }).wake('flying');
+    expect(f.mode).toBe('flying');
+    expect(f.pos).toEqual([0, 100, 0]);
+    expect(f.recover).toBe(1);
+    run(f, 1.8, keys(), g => g.mode !== 'flying');
+    expect(f.mode).toBe('flying');
+  });
+
+  it('restores her on top of a low slab if there is no way to stand beside it', () => {
+    const solid = new CitySolid([box(0, 0, 99, 100), box(0, 0, 101, 101.5)]);
+    onTestFinished(() => solid.rapier.free());
+    solid.focus([0, 100, 0], true);
+    const f = new Flyer({ ...world, blocks: [], updrafts: [], solid });
+    f.mode = 'crashed';
+    f.pos = [0, 100.15, 0];
+    waitForRescue(f);
+    expect(f.pos).toEqual([0, 101.5 + f.hip, 0]);
+    expect(f.prevPos).toEqual(f.pos);
+    expect(f.busy).toBe(false);
+  });
+
+  it('finds open air close to the last ragdoll position when wedged inside a pillar', () => {
+    const solid = new CitySolid([box(0, 0, 0, 200, 0.35)]);
+    onTestFinished(() => solid.rapier.free());
+    solid.focus([0, 100, 0], true);
+    const f = flying({ ...world, blocks: [], updrafts: [], solid }, [0, 100, 0], [0, -10, 0]);
+    f.mode = 'crashed';
+    waitForRescue(f);
+    expect(f.mode).toBe('flying');
+    expect(f.pos[1]).toBeCloseTo(100);
+    expect(Math.hypot(f.pos[0], f.pos[2])).toBeLessThan(3);
+    expect(solid.touches(...f.pos, 0.5)).toBe(false);
+    expect(f.prevPos).toEqual(f.pos);
+    run(f, 1.8, keys(), g => g.mode !== 'flying');
+    expect(f.mode).toBe('flying');
+  });
+
+  it('rechecks the pre-impact position before resorting to the checkpoint', () => {
+    const solid = new CitySolid([box(0, 0, 99, 100, 40)]);
+    onTestFinished(() => solid.rapier.free());
+    solid.addRoofProp([0, 100, 0], [20, 20, 20], 0);
+    solid.focus([0, 100, 0], true);
+    const f = new Flyer({ ...world, blocks: [], updrafts: [], solid, spawn: { pos: [35, 100, 0], yaw: 0 } });
+    f.placeAt([12, 100 + f.hip, 0], 0, false, [0, 0, 0]);
+    f.shot([1, 0, 0], 1);
+    f.pos = [0, 100.2, 0];
+    waitForRescue(f);
+    expect(f.pos).toEqual([12, 100 + f.hip, 0]);
+    expect(f.checkpoint.pos).toEqual([35, 100, 0]);
+    f.respawn();
+    expect(f.pos).toEqual([35, 100 + f.hip, 0]);
+  });
+
+  it('still uses the checkpoint when the whole search area is solid', () => {
+    const solid = new CitySolid([box(0, 0, 99, 100, 40)]);
+    onTestFinished(() => solid.rapier.free());
+    solid.addRoofProp([0, 100, 0], [20, 20, 20], 0);
+    solid.focus([0, 100, 0], true);
+    const f = new Flyer({ ...world, blocks: [], updrafts: [], solid, spawn: { pos: [35, 100, 0], yaw: 0 } });
+    f.mode = 'crashed';
+    f.pos = [0, 100.2, 0];
+    waitForRescue(f);
+    expect(f.pos).toEqual([35, 100 + f.hip, 0]);
   });
 
   it('finds room to stand beside a low overhang after a tumble', () => {
@@ -713,7 +1004,7 @@ describe('the buildings as what is solid', () => {
     const f = new Flyer({ ...world, blocks: [], updrafts: [], solid: s });
     f.mode = 'crashed';
     f.pos = [0, 100.15, 0];
-    (f as unknown as { wake(to: 'ground'): void }).wake('ground');
+    waitForRescue(f);
     expect(f.mode).toBe('ground');
     expect(f.pos[1]).toBeCloseTo(100 + f.hip, 2);
     expect(s.touches(...f.pos, 0.35)).toBe(false);

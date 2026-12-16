@@ -92,7 +92,18 @@ explain the observations. The formulas, limits and controls are Soar’s choices
    last. In **Wind garden**, check the shawl and cargo panels in a shaded aisle.
    The imported rooftop models use a 1.8× multiplier on their linear base
    colours before lighting, shared across detail levels.
-   The cloud pass preserves the same diffuse fill on all charcoal surfaces.
+   [Sky fish](src/fish.ts) blend from individual lighting to one shadow
+   sample per school over the same 95–135 m interval as the mesh dissolve.
+   Measure from the nearest edge of the school's bounds. The two meshes use
+   complementary pixels anchored to each fish and the same pose and tint.
+   [School lighting](src/fishLight.ts) tracks city and moving shadows in red
+   and cloud cover in green, with one persistent texel per route. Both ease
+   toward the current coverage with a 0.18 s time constant. Apply the shadow
+   strength controls after this blend. Fish receive cloud cover in the
+   material, so the blue actor mask skips the second pass for those pixels.
+   Check [fish lighting](test/fish-light.html) for a pair crossing shade
+   together and then receiving different amounts of light up close.
+   The cloud pass preserves the same diffuse fill on other charcoal surfaces.
    Fey's materials use her surface normals to receive shadows from the
    walrus and soldiers before MSAA resolves. They skip her own atlas tile.
    Check a moving edge across the crown and shawl together, especially
@@ -135,7 +146,7 @@ explain the observations. The formulas, limits and controls are Soar’s choices
    Player distance controls local density. Camera distance controls how
    much air the sightline crosses.
 4. [Distance haze](src/haze.ts) can thin with world height. With **Volumetric
-   height drop off** on, the density halves every **Drop-off height** metres
+   height drop off** on, the density halves every **Half-density height** metres
    above world zero. Scale distance optical depth and blur by the mean density
    along the sightline. Scale the painted tint by the density at the far end
    so low roofs keep their warm air when seen from above. The cloud-top
@@ -152,6 +163,30 @@ explain the observations. The formulas, limits and controls are Soar’s choices
 5. Resolve partial coverage, draw the transparent wisps, then apply optional
    distance blur, bloom, tone mapping and paint. Keep texture at colour
    boundaries and broad areas quiet as distant contrast falls.
+
+**Editing each direction.** The panel tabs select controls. The renderer always samples
+both directions using the view ray and sun. [Away presets](src/awayLooks.ts) supply
+the opposite sky stops, distance curve and mist. Linked stops follow the preset as its
+sun height changes. A manual swatch overrides that stop until **Follow sun** is enabled.
+The highest stops keep the shared zenith. Share links carry the preset colours and
+their reference sun height alongside manual edits.
+[Sky gradients](src/skyGradient.ts) sample the preset at each stop’s elevation before
+the halo, brushwork and grade. Moving a linked stop carries its source elevation along.
+When a stop is painted, its two adjacent intervals blend back into the original sky at
+untouched neighbours. The background, haze and surface shaders share these samples.
+
+[Distance haze](src/haze.ts) holds two independently sorted curves. When they match,
+the shader uses one lookup. Otherwise, blend the optical depths and weight each tint
+by its contribution to the air. For a stop above 98% opacity, ease the optical depth
+into the stop before thinning the air by height or direction. This keeps a fully
+opaque stop from drawing a ring on the cloud deck. **Step** keeps its abrupt change.
+Check all four corners from 1,900 m in **Apricot sky**.
+
+The same directional blend applies to blur, height falloff and wisp transmission.
+For mist, blend the near and far densities,
+distances, ceiling and falloff before tracing the bank. Use the selected tints on
+both surfaces and open sky. The cloud and bounce editors can have different stop
+counts on each side. Sample each gradient separately and blend its paint in linear light.
 
 **Directional sky and haze.** [The painted sky](src/paintsky.ts) projects the
 view and the visible sun onto the horizon. Their signed dot product keeps both
@@ -181,14 +216,16 @@ every preset, and the scene adds its own clouds.
 Untinted air already sees the directional sky. Apply **Directional haze** to
 the distance tints and cloud-top mist independently, before illuminating them
 with the shadowed beam and diffuse light. Use the same mist source over open
-sky. The new controls leave optical depth and blur unchanged. In
+sky. Changing the directional tint alone leaves optical depth and blur unchanged. In
 [cloud edges](http://localhost:5181/test/cloud-edges.html), compare the upper
 sky, horizon, fully tinted air and bank mist facing toward, across and away from the
 sun for every look. With the disc, halo and direct beam off, each sequence
 should still get darker. Check the colours in the graded frame too. In
-Golden hour, Last embers and Apricot sky the horizon, haze and mist should
-all shift from warm to cool. In Blood dawn, keep orange around the sun
-and carry the scarlet light into darker burgundy shadows and crimson mist opposite
+Golden hour and Last embers, keep rose light over the skyline with cooler
+shadows below it. In Apricot sky, compare the peach horizon at 5° with the
+blue sky at 25°. Warm light should catch the crests and towers. The mist over
+a dark surface should stay cool. In Blood dawn, keep orange around the sun
+and carry scarlet light into darker burgundy shadows and plum mist opposite
 the sun. A dark orange horizon can pass the grayscale
 check while losing the distinction between sunlit towers and the air.
 
@@ -277,8 +314,8 @@ paint where the grade can change the apparent value. A distant pair
 can merge as both dissolve into the air.
 
 Tune **Ambient bounce mix** and **Local shadow depth** for a nearby reversal.
-Check **Sky shadow fill** and **Sky shadow darken factor** as the surface
-recedes. With **World height gradient** off, the raw sky tint can be much
+Check **Sky shadow fill** and **Darken distant shade** as the surface
+recedes. With **Tint by world height** off, the raw sky tint can be much
 brighter than the wall. Deepen the tint until the shadow reads correctly.
 If the reversal appears only in mist, lower **Haze lift limit** to retain
 the colour and depth of the air while keeping the lit plane lighter.

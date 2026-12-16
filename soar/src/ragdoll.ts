@@ -454,6 +454,24 @@ export class Ragdoll {
     return w ? [w[0] + (n[0] - w[0]) * a, w[1] + (n[1] - w[1]) * a, w[2] + (n[2] - w[2]) * a] : n;
   }
   get centre(): Vec3 { const t = this.body.pelvis.translation(); return [t.x, t.y, t.z]; }
+  /** A building can be a contact pair even in open air inside it.
+   * Require a contact point with scenery, including at rest. */
+  get touchingScenery() {
+    if (!this.touching) return false;
+    let contact = false;
+    for (const part of RAG_PARTS) {
+      const b = this.body[part];
+      for (let i = 0; i < b.numColliders(); i++) {
+        const collider = b.collider(i);
+        this.rapier.contactPairsWith(collider, other => {
+          if (contact || other.parent()?.isFixed() === false) return;
+          this.rapier.contactPair(collider, other, m => { if (m.numContacts()) contact = true; });
+        });
+        if (contact) return true;
+      }
+    }
+    return false;
+  }
   get middle(): Vec3 {
     let m = 0; const c: Vec3 = [0, 0, 0];
     for (const part of RAG_PARTS) { const b = this.body[part], k = b.mass(), w = b.worldCom(); m += k; c[0] += w.x * k; c[1] += w.y * k; c[2] += w.z * k; }

@@ -8,9 +8,9 @@
   import * as THREE from 'three';
   import { Picture, createRenderer, EDGE_LAYER } from '../src/takram';
   import { City } from '../src/city';
-  import { CLEAR, SKIES } from '../src/looks';
+  import { CLEAR, SKIES, presetViews } from '../src/looks';
   import { addCloudStop, newBounceGradient, newCloudGradient, removeCloudStop } from '../src/cloudGradient';
-  import { SEA_BASE } from '../src/world';
+  import { SEA_BASE, SEA_SIZE } from '../src/world';
   import { SEA_RELIEF } from '../src/puffs';
   import { BRUSHWORK } from '../src/brushstroke';
 
@@ -709,6 +709,9 @@
     gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
     return pixels;
   }
+  function luma(pixels, i) {
+    return 0.2126 * pixels[i] + 0.7152 * pixels[i + 1] + 0.0722 * pixels[i + 2];
+  }
   function differences(a, b, shift, tolerance) {
     let changes = 0;
     for (let y = 8; y < height - 8; y++) for (let x = 8; x < width - 8; x++) {
@@ -1119,7 +1122,8 @@
   // Keep the silhouette line smooth while comparing interior paint.
   picture.clouds.outline(2, 0, 0, 1);
   for (const [name, preset] of Object.entries(SKIES)) {
-    picture.painted.setColours(preset, preset.skySingle);
+    const { skyAway, awayHaze } = presetViews(name);
+    picture.painted.setColours({ ...preset, skyAway }, preset.skySingle);
     picture.setLightAndShade(preset);
     picture.setLightColours(preset);
     picture.lightSoftness = preset.lightSoftness;
@@ -1127,10 +1131,10 @@
     picture.exposureSettings.compensation = preset.exposureComp;
     picture.tone.punch = preset.punch;
     picture.tone.setGrade(preset.gradeBright, preset.gradeContrast, preset.gradeSat, preset.gradeTint, preset.gradeTintAmount);
-    picture.setHazeProfile(preset.hazeProfile);
-    picture.clouds.haze.setHeight(preset);
-    picture.setCloudHaze(preset);
-    picture.clouds.setShadowHaze(preset.hazeShadows);
+    picture.setHazeProfile(preset.hazeProfile, awayHaze);
+    picture.clouds.haze.setHeight(preset, awayHaze);
+    picture.setCloudHaze(preset, awayHaze);
+    picture.clouds.setShadowHaze(preset.hazeShadows, awayHaze.hazeShadows, awayHaze.directionalHaze);
     picture.clouds.setLook({ density: preset.cloudDensity });
     picture.clouds.setPuffBlend(preset.cloudBlend);
     picture.clouds.textureStrength = preset.cloudTextureStrength;
@@ -1229,15 +1233,31 @@
       }
       const toward = differences(...pair(-1), 0, 0);
       const manual = differences(...pair(1, custom), 0, 0);
+      if (name === 'Apricot sky') {
+        const opposite = newCloudGradient();
+        opposite.enabled = true;
+        addCloudStop(opposite, preset, 0.51);
+        opposite.stops[2].away = '#8f8cda';
+        const change = z => {
+          sun.position.set(0, Math.sin(angle), z * Math.cos(angle));
+          const frames = [null, opposite].map(cloudGradient => {
+            picture.clouds.setCloudLighting({ ...preset, awayGradients: { cloudGradient } });
+            picture.light(sun, sky, 20);
+            return bankFrame();
+          });
+          return differences(...frames, 0, 0);
+        };
+        const front = change(-1), back = change(1);
+        output.textContent += `independent cloud gradient layouts  ${!front && back > 100 ? 'PASS' : 'FAIL'}  changed pixels ${front}/${back}\n`;
+      }
       const [sharp, soft] = pair(1);
-      // Sum squared colour steps inside the fold, excluding its silhouette.
+      // Measure value steps inside the fold. A warm edge against cool mist
+      // can gain red contrast even as its light-to-shade transition softens.
       function contrast(pixels) {
         let total = 0;
         for (let y = 32; y < 128; y++) for (let x = 54; x < 202; x++) {
-          for (let c = 0; c < 3; c++) {
-            const i = 4 * (y * width + x) + c;
-            total += (pixels[i] - pixels[i - 4]) ** 2 + (pixels[i] - pixels[i - 4 * width]) ** 2;
-          }
+          const i = 4 * (y * width + x), value = luma(pixels, i);
+          total += (value - luma(pixels, i - 4)) ** 2 + (value - luma(pixels, i - 4 * width)) ** 2;
         }
         return total;
       }
@@ -1245,6 +1265,15 @@
       const changed = differences(sharp, soft, 0, 0);
       const ok = !toward && !manual && changed > 20 && ratio < 1;
       output.textContent += `${name} away band softness  ${ok ? 'PASS' : 'FAIL'}  contrast ${ratio.toFixed(3)}, changed away/toward/custom ${changed}/${toward}/${manual}\n`;
+      // Isolate the reflected pigment from the skylight already in the fold.
+      // The sun is behind the camera. The crest should keep its direct light.
+      picture.clouds.setCloudLighting({ ...preset, cloudAwayBounce: '#000000' });
+      picture.light(sun, sky, 20);
+      const unpainted = bankFrame();
+      const lower = brightnessAt(soft, 28), upper = brightnessAt(soft, 132);
+      const lift = lower - brightnessAt(unpainted, 28), crest = upper - brightnessAt(unpainted, 132);
+      const reflected = lift > 0.25 && Math.abs(crest) < 1 && upper > lower;
+      output.textContent += `${name} away bounce  ${reflected ? 'PASS' : 'FAIL'}  underside +${lift.toFixed(2)}, crest ${crest.toFixed(2)}\n`;
       picture.clouds.setCloudLighting(preset);
       sun.position.set(Math.cos(angle), Math.sin(angle), 0);
       picture.light(sun, sky, 20);
@@ -1260,15 +1289,17 @@
       const sharp = bankFrame();
       picture.clouds.setCloudLighting(preset);
       const soft = bankFrame();
+      // Count changes that round to at least one grey level through the mist.
       // A wider transition lifts the half-tone side and tempers the bright side.
       let lighter = 0, darker = 0;
-      for (let i = 1; i < soft.length; i += 4) {
-        if (soft[i] > sharp[i] + 1) lighter++;
-        if (soft[i] < sharp[i] - 1) darker++;
+      for (let i = 0; i < soft.length; i += 4) {
+        const change = Math.round(luma(soft, i) - luma(sharp, i));
+        if (change > 0) lighter++;
+        if (change < 0) darker++;
       }
       sun.position.set(Math.cos(angle), Math.sin(angle), 0);
       picture.light(sun, sky, 20);
-      const softHighlight = lighter > 20 && darker > 20 && differences(clean, bankFrame(), 0, 1) === 0;
+      const softHighlight = lighter > 100 && darker > 100 && differences(clean, bankFrame(), 0, 1) === 0;
       output.textContent += `Apricot sky highlight softness  ${softHighlight ? 'PASS' : 'FAIL'}  lighter ${lighter}, darker ${darker}\n`;
       const g = newCloudGradient(preset.cloudHighlightSoftness);
       g.enabled = true;
@@ -1514,7 +1545,8 @@
       sun.position.set(z === 0 ? Math.cos(up) : 0, Math.sin(up), z * Math.cos(up));
       picture.light(sun, sky, 20);
       const frame = bankFrame();
-      return { value: brightnessAt(frame, 72), warmth: brightnessAt(frame, 72, [1, 0, -1]) };
+      return { value: brightnessAt(frame, 72), warmth: brightnessAt(frame, 72, [1, 0, -1]),
+        yellow: brightnessAt(frame, 72, [0, 1, -1]) };
     });
   }
   for (const [name, preset] of Object.entries(SKIES)) {
@@ -1555,11 +1587,37 @@
       const warmth = [horizon, air, mist].map(row => row.map(sample => sample.warmth));
       const rosy = warmth.every(([front, , back]) => front > back + 10 && back > 10);
       output.textContent += `${name} orange glow and red opposite horizon, haze and mist  ${rosy ? 'PASS' : 'FAIL'}  red minus blue  ${warmth.map(v => v.map(Math.round).join('/')).join(', ')}\n`;
-    } else if (['Golden hour', 'Last embers', 'Apricot sky'].includes(name)) {
+    } else if (name === 'Apricot sky') {
+      // Isolate the base tint first, before adding the preset's opposite gradient.
+      const gold = [horizon, air, mist].map(row => row[2]);
+      const warm = gold.every(v => v.warmth > v.yellow && v.yellow > 10);
+      output.textContent += `Apricot sky base gold tint  ${warm ? 'PASS' : 'FAIL'}  green minus blue ${gold.map(v => Math.round(v.yellow))}\n`;
+    } else if (['Golden hour', 'Last embers'].includes(name)) {
       const warmth = [horizon, air, mist].map(row => row.map(sample => sample.warmth));
       const separated = warmth.every(([front, , back]) => front > 10 && back < -10);
       output.textContent += `${name} warm sun and cool opposite horizon, haze and mist  ${separated ? 'PASS' : 'FAIL'}  red minus blue  ${warmth.map(v => v.map(Math.round).join('/')).join(', ')}\n`;
     }
+  }
+  // In the finished look, peach should stay near the horizon and on the crests.
+  // The graded sky above it and the bank mist over black should both turn cool.
+  {
+    const preset = SKIES['Apricot sky'], { skyAway, awayHaze } = presetViews('Apricot sky');
+    picture.painted.setColours({ ...preset, skyAway, sunSize: 0 });
+    picture.clouds.setShadowHaze(preset.hazeShadows, awayHaze.hazeShadows, awayHaze.directionalHaze);
+    wall.visible = false;
+    picture.setCloudHaze({ ...preset, cloudHazeOn: false });
+    const warmth = [5, 25].map(angle => {
+      camera.rotation.set(THREE.MathUtils.degToRad(angle), 0, 0);
+      return directions(preset.sunHeight)[2].warmth;
+    });
+    wall.visible = true;
+    camera.lookAt(wall.position);
+    picture.setCloudHaze(preset, awayHaze);
+    const bank = directions(preset.sunHeight)[2].warmth;
+    const separated = warmth[0] > 20 && warmth[1] < -15 && bank < -5;
+    output.textContent += `Apricot sky peach horizon, blue sky and cool mist  ${separated ? 'PASS' : 'FAIL'}  red minus blue ${[...warmth, bank].map(Math.round)}\n`;
+    picture.clouds.setShadowHaze(preset.hazeShadows);
+    picture.painted.setColours({ ...preset, sunSize: 0 });
   }
   // Look through the same mist at a black wall. Only an untinted bank
   // should inherit the half-tone on its side of the sky.
@@ -1664,6 +1722,50 @@
   const bandChange = sunsetPatch(45, 12, 45, 1.3) - sunsetPatch(45, 12, 45, 0.45);
   const spreadOK = Math.abs(spreadChange[0]) < 2 && spreadChange[1] > 10 && Math.abs(spreadChange[2]) < 2;
   output.textContent += `sunward spread and horizon height  ${spreadOK && bandChange > 10 ? 'PASS' : 'FAIL'}  red minus blue change  ${spreadChange.map(Math.round).join('/')}  band ${Math.round(bandChange)}\n`;
+  // Turn the sun over a fixed camera. Check separate low and high keys,
+  // plus the same direction through untinted haze on a black surface.
+  {
+    const warm = '#ffc180', cool = '#558dd8';
+    const ramp = (a, b, angle) => [0, angle, 90].map((v, i) => ({ angle: v, source: v, colour: i ? b : a }));
+    const skyToward = ramp(warm, cool, 33), skyAway = ramp(cool, warm, 50);
+    const sample = (degrees, edits, height = 10, flat = false) => {
+      picture.painted.setColours({ ...sunset, sunSize: 0, sunHeight: height, ...edits }, flat);
+      camera.rotation.set(THREE.MathUtils.degToRad(degrees), 0, 0);
+      return directions(height).map(s => s.warmth);
+    };
+    const original = sample(2, {}), away = sample(2, { skyAway }), toward = sample(2, { skyToward });
+    const both = { skyToward, skyAway }, low = sample(2, both), high = sample(55, both);
+    const separate = Math.abs(away[0] - original[0]) < 1 && Math.abs(toward[2] - original[2]) < 1
+      && low[0] > 50 && low[2] < -50 && high[0] < -50 && high[2] > 50
+      && low[0] > low[1] && low[1] > low[2] && high[0] < high[1] && high[1] < high[2];
+    output.textContent += `independent sky gradients  ${separate ? 'PASS' : 'FAIL'}  warm minus cool ${[original, away, toward, low, high].map(r => r.map(Math.round).join('/')).join(' ')}\n`;
+    const poles = [sample(90, both), sample(12, both, 90), sample(12, both, 10, true)];
+    const even = poles.every(v => Math.max(...v) - Math.min(...v) < 2);
+    output.textContent += `sky gradients converge overhead and yield to single colour  ${even ? 'PASS' : 'FAIL'}  ${poles.map(r => r.map(Math.round).join('/')).join(' ')}\n`;
+    wall.visible = true;
+    picture.setHazeProfile({ enabled: true, range: 1000, blend: 'linear', keys: [{ position: 0, opacity: 1 }] });
+    const air = sample(0, both);
+    output.textContent += `sky gradients colour distance haze  ${air[0] > 30 && air[2] < -30 ? 'PASS' : 'FAIL'}  ${air.map(Math.round)}\n`;
+    const curve = color => ({ enabled: true, range: 1000, blend: 'linear',
+      keys: [{ position: 0, opacity: 1, tint: { color, amount: 1 } }] });
+    const layer = cloudHazeTint => ({ ...sunset, cloudHazeOn: true, cloudHazeNearStrength: 0.97,
+      cloudHazeFarStrength: 0.97, cloudHazeTintAmount: 1, cloudHazeTint });
+    for (const kind of ['distance haze', 'cloud-top mist']) {
+      function read(a, b) {
+        if (kind === 'distance haze') picture.setHazeProfile(curve(a), { hazeProfile: curve(b), haze: 0 });
+        else picture.setCloudHaze(layer(a), layer(b));
+        return sample(0, { directionalHaze: 0 });
+      }
+      const same = read(warm, warm), split = read(warm, cool), reversed = read(cool, warm);
+      const isolated = Math.abs(same[0] - split[0]) < 1 && Math.abs(same[2] - reversed[2]) < 1
+        && split[0] > 20 && split[2] < -20 && reversed[0] < -20 && reversed[2] > 20;
+      output.textContent += `independent ${kind}  ${isolated ? 'PASS' : 'FAIL'}  ${[same, split, reversed].map(r => r.map(Math.round).join('/')).join(' ')}\n`;
+      picture.setHazeProfile(null);
+    }
+    picture.setCloudHaze({ ...CLEAR, cloudHazeOn: false });
+    wall.visible = false;
+    picture.setHazeProfile(null);
+  }
   camera.rotation.set(0, 0, 0);
   picture.painted.setColours({ ...CLEAR, sunSize: 0 });
   const noon = directions(90).map(sample => sample.value);
@@ -1671,5 +1773,47 @@
   const flat = directions(10).map(sample => sample.value);
   const uniform = [noon, flat].every(v => Math.min(...v) > 0 && Math.max(...v) - Math.min(...v) < 1);
   output.textContent += `overhead sun and single colour sky  ${uniform && gl.getError() === gl.NO_ERROR ? 'PASS' : 'FAIL'}\n`;
+  // Aim at each corner of the flat deck with the opaque haze key right
+  // on the corner. Only an intentional step should draw a ring across it.
+  {
+    const preset = SKIES['Apricot sky'], { skyAway, awayHaze } = presetViews('Apricot sky');
+    picture.painted.setColours({ ...preset, skyAway });
+    picture.setLightAndShade(preset);
+    picture.setLightColours(preset);
+    picture.clouds.setCloudLighting(preset);
+    picture.clouds.haze.setHeight(preset, awayHaze);
+    picture.clouds.setShadowHaze(preset.hazeShadows, awayHaze.hazeShadows, awayHaze.directionalHaze);
+    picture.setCloudHaze(preset, awayHaze);
+    const altitude = 1909, corner = SEA_SIZE / 2;
+    const start = corner - Math.sqrt((awayHaze.hazeProfile.range ** 2 - (altitude - SEA_BASE) ** 2) / 2);
+    // Resolve the last part of the fade even in this 256 × 160 target.
+    camera.zoom = 5;
+    camera.updateProjectionMatrix();
+    sun.position.set(1, 0.3, 0.3).normalize();
+    function largestStep(blend) {
+      picture.setHazeProfile(preset.hazeProfile, { ...awayHaze, hazeProfile: { ...awayHaze.hazeProfile, blend } });
+      let peak = 0;
+      for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+        camera.position.set(sx * start, altitude, sz * start);
+        camera.lookAt(sx * corner, SEA_BASE, sz * corner);
+        picture.playerAt(...camera.position.toArray(), false);
+        picture.light(sun, sky, 20);
+        const pixels = bankFrame();
+        // Compare adjacent rows at the centre and both sides of the view.
+        for (const column of [12, width / 2, width - 12]) for (let y = 8; y < height - 8; y++) {
+          let change = 0;
+          for (let x = column - 4; x < column + 4; x++) {
+            const i = 4 * (y * width + x);
+            change += luma(pixels, i) - luma(pixels, i - 4 * width);
+          }
+          peak = Math.max(peak, Math.abs(change) / 8);
+        }
+      }
+      return peak;
+    }
+    const steps = ['linear', 'smooth', 'step'].map(largestStep);
+    const smooth = steps[0] < 2 && steps[1] < 2 && steps[2] > 3 && gl.getError() === gl.NO_ERROR;
+    output.textContent += `high altitude haze  ${smooth ? 'PASS' : 'FAIL'}  largest change for linear, smooth and step ${steps.map(v => v.toFixed(2))}\n`;
+  }
   if (output.textContent.includes('FAIL')) throw new Error(output.textContent);
 </script>
