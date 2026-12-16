@@ -3,6 +3,7 @@ import { clearFlight } from './landingGuide';
 import { hitBlock, type Vec3, type World } from './world';
 
 const HOVER = 2.12;
+export const SKIM_HEIGHT = 0.72;
 const BELLY = 0.94, HEAD = 0.38;
 const { sin, cos, hypot, PI } = Math;
 const distance = (a: Vec3, b: Vec3) => hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
@@ -26,17 +27,28 @@ interface Course {
   origin: Vec3;
   goal: Vec3;
   bend: Vec3;
+  rise: number;
+  riseTime: number;
+  swimTime: number;
   air: boolean;
   duration: number;
   elapsed: number;
 }
 
 function sample(route: Course, f: Flyer, ahead: number): Vec3 {
-  const time = Math.min(1, (route.elapsed + ahead) / route.duration);
+  const elapsed = route.elapsed + ahead;
+  const time = Math.max(0, Math.min(1, (elapsed - route.riseTime) / route.swimTime));
   const t = time * (1.35 + time * (0.3 - 0.65 * time)), u = 1 - t;
   const axis = (i: number) => f.pos[i] + f.vel[i] * ahead
     + (route.goal[i] + u * (route.origin[i] - route.goal[i] + 2 * t * route.bend[i]));
-  return [axis(0), axis(1), axis(2)];
+  // Clear a nearby lip before travelling across it. Raising the middle
+  // of a long curve to clear the first few centimetres can send him skyward.
+  let y = axis(1);
+  if (route.rise) {
+    const h = Math.max(0, Math.min(1, elapsed / route.riseTime, (route.duration - elapsed) / route.riseTime));
+    y += route.rise * h * h * (3 - 2 * h);
+  }
+  return [axis(0), y, axis(2)];
 }
 
 function openCourse(f: Flyer, start: Vec3, route: Course) {
@@ -45,15 +57,21 @@ function openCourse(f: Flyer, start: Vec3, route: Course) {
   // rest of her path completely. Check each actual step again below.
   const horizon = Math.min(route.duration, 34 / Math.max(1, hypot(...f.vel)));
   const steps = Math.ceil((distance(route.origin, route.goal) + hypot(...route.bend)) / 3) + 2;
-  for (let i = 1; i <= steps; i++) {
-    const time = horizon * i / steps;
+  function clearTo(time: number) {
     const p = sample(route, f, time);
     if (!route.air && p[1] < f.pos[1] + 2.9 &&
         hypot(p[0] - f.pos[0] - f.vel[0] * time, p[2] - f.pos[2] - f.vel[2] * time) < 1.9) return false;
     if (!clearSwim(f.world, prev, p)) return false;
     prev = p;
+    return true;
   }
-  return true;
+  // Sweep each leg separately so a chord doesn't cut through the lip.
+  const up = Math.min(horizon, route.riseTime), across = Math.min(horizon, route.duration - route.riseTime);
+  if (up && !clearTo(up)) return false;
+  for (let i = 1; i <= steps && across > up; i++) {
+    if (!clearTo(up + (across - up) * i / steps)) return false;
+  }
+  return across === horizon || clearTo(horizon);
 }
 
 const airborne = (f: Flyer) => f.mode === 'flying' || (f.mode === 'air' && f.altitude > HOVER + 1);
@@ -112,24 +130,40 @@ function plot(f: Flyer, heading: number, current?: Vec3, inView?: (point: Vec3) 
       goals.sort((a, b) => distance(preferred, a) - distance(preferred, b));
     }
     const turn = angle + side * (behind && !air ? 1.35 : -0.26);
-    for (const end of goals) {
+    const course = (end: Vec3, bend: Vec3, rise = 0) => {
       const goal: Vec3 = [end[0] - x, end[1] - y, end[2] - z];
       const span = distance(start, end);
-      const bends: Vec3[] = [offset([0,0,0], turn, Math.min(span * 0.45, 7), air ? -1.2 : 1.6), [0,0,0]];
-      // A companion already on screen must go around the obstruction
-      // from where he is, even when a new swim could start elsewhere.
-      if (current) {
+      const swimTime = air ? intercept : Math.min(6, Math.max(current ? 0.65 : 2.25,
+        0.6 + span / 7.8, (span + 2 * hypot(...bend)) / 16));
+      // Smoothstep peaks at 1.5 times the average speed. Keep any
+      // extra lift below 6 m/s, independent of the time to intercept.
+      const riseTime = rise ? Math.max(0.26, Math.abs(rise) / 4) : 0;
+      const route = { origin, goal, bend, rise, riseTime, swimTime, air, duration: swimTime + 2 * riseTime, elapsed: 0 };
+      if (openCourse(f, start, route)) return { start, route };
+    };
+    const straight: Vec3 = [0,0,0];
+    for (const end of goals) {
+      const bend = offset(straight, turn, Math.min(distance(start, end) * 0.45, 7), air ? -1.2 : 1.6);
+      const direct = course(end, bend) ?? course(end, straight);
+      if (direct) return direct;
+      if (!current) continue;
+      const skim = course(end, straight, 0.3) ?? course(end, straight, SKIM_HEIGHT);
+      if (skim) return skim;
+    }
+    if (!current) continue;
+    // A visible companion needs a way around from his actual position.
+    // Try different meeting spots and lateral bends before a large climb.
+    for (const reach of [3, 6, 16, 32]) {
+      for (const end of goals) {
         const across = Math.atan2(end[0] - start[0], end[2] - start[2]) + PI / 2;
-        for (const reach of [6, 16, 32]) {
-          bends.push([0,reach,0], offset([0,0,0], across, reach, 0), offset([0,0,0], across, -reach, 0));
-          if (air) bends.push([0,-reach,0]);
-        }
+        const around = course(end, offset(straight, across, reach, 0)) ?? course(end, offset(straight, across, -reach, 0));
+        if (around) return around;
       }
-      for (const bend of bends) {
-        const duration = air ? intercept : Math.min(6, Math.max(current ? 0.65 : 2.25,
-          0.6 + span / 7.8, (span + 2 * hypot(...bend)) / 16));
-        const route = { origin, goal, bend, air, duration, elapsed: 0 };
-        if (openCourse(f, start, route)) return { start, route };
+    }
+    for (const rise of [2, 5, 9, 16]) {
+      for (const end of goals) {
+        const over = course(end, straight, rise) ?? (air && course(end, straight, -rise));
+        if (over) return over;
       }
     }
   }
@@ -160,9 +194,11 @@ export class SwimIn {
     // Distinguish a discontinuity in her position from a tight turn.
     // The peak derivative of the easing curve is less than 1.4.
     const travel = distance(route.origin, route.goal) + 2 * hypot(...route.bend);
-    const limit = (Math.max(24, 1.5 * travel / route.duration) + hypot(...f.vel)) * dt;
+    const limit = (Math.max(24, 1.5 * travel / route.swimTime) + hypot(...f.vel)) * dt;
     const remain = route.duration - route.elapsed;
-    const ahead = sample(route, f, Math.min(0.24, remain));
+    const next = route.elapsed < route.riseTime ? route.riseTime - route.elapsed
+      : remain > route.riseTime ? remain - route.riseTime : remain;
+    const ahead = sample(route, f, Math.min(0.24, next));
     // Look far enough round the next bend to turn away from a wall
     // before he's pressed against it. Always sweep the immediate step.
     this.lookAhead -= dt;

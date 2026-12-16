@@ -3,11 +3,12 @@ import { cameraMove } from './input';
 import { BOARDING, JUMP_OFF_TIME, type Boarding, type Dismount } from './mounting';
 import { GRAVITY } from '../../monet/src/locomotion';
 import { BODY_RADIUS, clearFlight, roomToLand } from './landingGuide';
-import { fits, SwimIn } from './walrusApproach';
+import { fits, SKIM_HEIGHT, SwimIn } from './walrusApproach';
 import { floorBelow, hitBlock, type Vec3, type World } from './world';
 
 // The origin is Fey's seated hip, just behind the shoulders.
-export const RIDER_Z = 0.39, RIDER_DROP = 0.20;
+const CROWN_RISE = 0.10;
+export const RIDER_Z = 0.39, RIDER_DROP = 0.20 - CROWN_RISE;
 const REACH = 4.2, BACK = 0.12;
 const CATCH_WIDTH = 1.68, CATCH_LENGTH = 2.36; // half axes, in metres
 const GRAB_WIDTH = 1.46, GRAB_LENGTH = 2.24; // body plus a jumping rider's reach
@@ -47,6 +48,7 @@ export class Walrus {
   foreFold = 0;
   tailFold = 0;
   private bump = 0;
+  private skimBase?: number;
   private arrival?: SwimIn;
   private launch = false;
   entry?: {
@@ -65,9 +67,10 @@ export class Walrus {
     return f.mode !== 'mounted' && !this.arriving && distance(this.seat, f.pos) > KEEP_NEAR && !inView(this.seat);
   }
 
+  get seatContact() { return this.entry?.flying ? 0.48 : this.catching ? 0.36 : 0.8; }
   get dip() {
     if (!this.entry) return 0;
-    const contact = this.entry.flying ? 0.48 : this.catching ? 0.36 : 0.8;
+    const contact = this.seatContact;
     const t = (this.entry.phase - contact) / (1 - contact);
     const depth = this.catching ? 0.19 + 0.09 * this.entry.impact : 0.09;
     return t <= 0 ? 0 : depth * Math.sin(2 * Math.PI * t) * (1 - t);
@@ -342,10 +345,15 @@ export class Walrus {
     if (hitBlock(world, x, y + 0.43, z, 0.38)) return false;
     const prevX = axis === 0 ? this.previous[0] : x;
     const prevZ = axis === 2 ? this.previous[2] : z;
-    for (let dy = 0.09; dy <= 0.74 - this.bump; dy += 0.09) {
+    // The visible bob settles quickly, but a slope is still the same
+    // obstacle. Both axes share one allowance until he clears it.
+    const base = this.skimBase ?? y;
+    const room = SKIM_HEIGHT - Math.max(this.bump, y - base);
+    for (let dy = 0.09; dy <= room + 1e-6; dy += 0.09) {
       if (hitBlock(world, prevX, y + dy + 0.43, prevZ, 0.38)) break;
       if (!fits(world, [x, y + dy, z])) continue;
       p[1] += dy;
+      this.skimBase = base;
       this.bump += dy;
       return true;
     }
@@ -399,6 +407,8 @@ export class Walrus {
         v[i] = 0;
       }
     }
+    if (this.skimBase !== undefined && (v[1] > 0 || p[1] <= this.skimBase
+        || fits(f.world, [p[0], this.skimBase, p[2]]))) this.skimBase = undefined;
     return amount ? Math.atan2(x, z) : null;
   }
 
@@ -512,6 +522,8 @@ export class Walrus {
       const follow = (1 - blend) * tailSway(hold + RIDER_Z);
       x += TAIL_SWEEP * this.sweep * follow;
       y += TAIL_KICK * this.kick * follow;
+      // Her hands stay on the tail until the last pull over the higher crown.
+      y -= CROWN_RISE * (1 - blend) * (1 - smooth((t - 0.64) / 0.12));
     }
     // Match the roll and pitch of the back by the first palm plant.
     if (this.catching || rear || e.kind === 'under') {

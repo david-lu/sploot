@@ -1,5 +1,5 @@
 import { Euler, MathUtils, Object3D, Quaternion, Vector3 } from 'three';
-import { supportArm } from './support';
+import { reachHand } from './support';
 
 export interface BowPose {
   yaw: number;
@@ -42,15 +42,8 @@ export class BowHand extends Object3D {
     const left = this.side === 'L';
     const wrist = target.clone().sub(this.offset).applyQuaternion(frame);
     const pole = left ? new Vector3(0.55, -1, 0) : new Vector3(-0.4, 0.19, -1.25);
-    const { arm, fore } = supportArm(shoulder, wrist, pole.applyQuaternion(frame), upper.clone(), lower.clone(), chest);
     const hand = frame.clone().multiply(this.quaternion.clone().invert());
-    // Keep the elbow and wrist positions but roll the forearm with the
-    // palm. Otherwise the folded arm can put a half turn into the wrist.
-    const align = (axis: Vector3, from: Quaternion, to: Quaternion) =>
-      new Quaternion().setFromUnitVectors(axis.clone().applyQuaternion(from), axis.clone().applyQuaternion(to)).multiply(from);
-    fore.copy(align(lower.normalize(), hand, fore));
-    arm.slerp(align(upper.normalize(), fore, arm), 0.55);
-    return { arm, fore, hand };
+    return reachHand(shoulder, wrist, pole.applyQuaternion(frame), upper, lower, chest, hand);
   }
 }
 

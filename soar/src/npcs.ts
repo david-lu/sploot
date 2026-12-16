@@ -306,6 +306,9 @@ export class Gunners {
   readonly missiles: Missile[] = [];
   /** The missiles that went off in the last step (cleared at the start of each). */
   readonly blasts: Blast[] = [];
+  /** Origins this step, including projectiles that immediately hit a surface. */
+  readonly shots: Vec3[] = [];
+  readonly launches: Vec3[] = [];
   /** The gunners that have been put on top of their buildings (where the buildings' own walls are what's solid). */
   private topped = new WeakSet<Gunner>();
   /** Only the few on the same roof move together. */
@@ -386,6 +389,7 @@ export class Gunners {
     this.retry = new WeakMap();
     this.awakeCell = undefined;
     this.awake.length = this.bolts.length = this.missiles.length = this.blasts.length = 0;
+    this.shots.length = this.launches.length = 0;
     this.fired = this.hits = this.launched = this.killed = 0;
   }
 
@@ -758,7 +762,7 @@ export class Gunners {
   step(target: Target, dt: number): Vec3 | null {
     const fair = target.mode !== 'crashed' && !target.landing;
     const hitRadius = target.executing ? EXECUTE_HIT_RADIUS : HIT_RADIUS;
-    this.blasts.length = 0;
+    this.blasts.length = this.shots.length = this.launches.length = 0;
     this.clock += dt;
     // Off-grid crews stop ticking, so clear their memory before they go to sleep.
     const cell = key(Math.floor(target.pos[0] / CELL), Math.floor(target.pos[2] / CELL));
@@ -855,6 +859,7 @@ export class Gunners {
         }
         const al = len(aim) || 1;
         this.bolts.push({ pos: m, vel: [(aim[0] / al) * BOLT_SPEED, (aim[1] / al) * BOLT_SPEED, (aim[2] / al) * BOLT_SPEED], life: BOLT_LIFE });
+        this.shots.push(m);
         this.fired++;
         g.since = 0; g.gap = BURST_GAP;
         if (--g.burst === 0) { g.cool = g.jet ? JET_RELOAD : RELOAD; g.aim = 0.3; }
@@ -890,6 +895,7 @@ export class Gunners {
     const dl = len(dir); dir = [dir[0] / dl, dir[1] / dl, dir[2] / dl];
     g.missile = { pos: from, vel: [dir[0] * MISSILE_LAUNCH, dir[1] * MISSILE_LAUNCH, dir[2] * MISSILE_LAUNCH], turn: [0, 0, 0], age: 0, owner: g };
     this.missiles.push(g.missile);
+    this.launches.push(from);
     this.launched++;
     g.since = 0; g.aim = 0; g.cool = MISSILE_RELOAD;
   }

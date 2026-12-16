@@ -36,8 +36,8 @@ import { FLIGHT_CONTACT, EXECUTE_FOLD_TIME, FLYBY_RECOVERY, LANDING_TIME, AERIAL
 import { strikeClips, STRIKE_CONTACT, REBOUND_TOUCH } from './airKicks';
 import { getUpClips } from './getup';
 import { climbKeys, wallKeys, CLIMB_TIME, climbReach, climbRelease } from './ledge';
-import { supportArm, supportBaker, type SupportKey } from './support';
-import { BOARDING, climbingHand, DISMOUNT, hoistHand, JUMP_OFF_TIME, RIDE_PITCH, RIDE_TURN, SEATED } from './mounting';
+import { reachHand, supportArm, supportBaker, type SupportKey } from './support';
+import { BOARDING, climbingHand, DISMOUNT, hoistHand, JUMP_OFF_TIME, RIDE_PITCH, RIDE_TURN, SEATED, WHISTLE } from './mounting';
 import { BowHand, bowTargets, type BowPose } from './bowPose';
 import { SneakPose, TOE_HEIGHT, sneakClips } from '../../monet/src/sneak';
 import { Hands, FINGERS } from '../../monet/src/hands';
@@ -311,6 +311,18 @@ export class Character {
   /** How much higher her left foot is than her right, in the pose just drawn (figure heights): it changes sign as each foot comes down. */
   get feet() { return this.ready ? (this.y('footL') - this.y('footR')) / this.unit.height : 0; }
 
+  /** Distance in metres from the posed heel or toe to the supporting plane. */
+  bootClearance(f: Flyer, side: 'L' | 'R') {
+    const at = f.renderPos ?? f.pos;
+    const up = this.v3.set(0, 1, 0).applyQuaternion(this.rideTilt);
+    const height = (name: string) => {
+      const m = this.bones.get(name + side)!.matrixWorld.elements;
+      return (m[12] - at[0]) * up.x + (m[13] - at[1] + f.hip) * up.y + (m[14] - at[2]) * up.z;
+    };
+    const toe = THREE.MathUtils.lerp(0.02, TOE_HEIGHT, smooth01(f.crouch));
+    return Math.min(height('foot') - SOLE, height('toe') - toe);
+  }
+
   update(f: Flyer, dt: number, bow?: BowPose) {
     if (!this.ready) return;
     this.time += dt;
@@ -578,7 +590,7 @@ export class Character {
       st.suit = this.opened *= 1 - bow.weight;
     }
     if (this.preview && this.clips[this.preview.clip]) sampleClip(this.clips[this.preview.clip]!, this.preview.t, J, P.out, false);
-    if (f.mode === 'ground' && f.walrus && f.walrus.age < 1.16 && !f.attack && !f.busy && !bow && !this.preview) {
+    if (f.mode === 'ground' && f.walrus && f.walrus.age < WHISTLE.end && !f.attack && !f.busy && !bow && !this.preview) {
       this.whistle(f.walrus.age);
     }
     // --- Where she is: the root at her hips, the lowest foot kept on the floor.
@@ -1572,27 +1584,48 @@ export class Character {
     }
   }
 
-  /** Cup the hand beside her mouth without stopping her stride. */
+  /** Bring the thumb and forefinger to her lips without stopping her stride. */
   private whistle(t: number) {
-    const { out, tmp, key } = this.P;
-    const weight = smooth01(t / 0.23) * (1 - smooth01((t - 0.9) / 0.26));
-    const world = worldMatrices(this.J, out, this.world);
-    const frame = (name: string) => new THREE.Matrix4().fromArray(world, this.index.get(name)! * 16);
-    const chest = frame('chest').invert();
-    const local = (name: string) => new THREE.Vector3().setFromMatrixPosition(chest.clone().multiply(frame(name)))
-      .multiplyScalar(this.unit.scale);
-    const bone = (name: string) => new THREE.Vector3(...this.J[this.index.get(name)!].t).multiplyScalar(this.unit.scale);
-    const wrist = local('head').add(new THREE.Vector3(-0.145, 0.011, 0.18));
-    const { arm, fore } = supportArm(local('upperArmR'), wrist, new THREE.Vector3(-0.7, -1, 0.6),
-      bone('lowerArmR'), bone('handR'), new THREE.Quaternion());
-    const hand = new THREE.Quaternion(...this.handTurn('R', norm([0.6, 0.76, -0.31]), [0.6, 0, -1]));
-    key.copy(out);
-    arm.toArray(key.r, this.index.get('upperArmR')! * 4);
-    arm.invert().multiply(fore).toArray(key.r, this.index.get('lowerArmR')! * 4);
-    fore.invert().multiply(hand).toArray(key.r, this.index.get('handR')! * 4);
-    this.hands.fingers(key, 'R', -1, { curl: 0.24, curlStep: 0.07, spread: 0.045, flutter: 0, time: 0 });
-    blendPoses(tmp, [[out, 1 - weight], [key, weight]]);
-    out.copy(tmp);
+    const { out } = this.P;
+    const { contact, release, end } = WHISTLE;
+    const ease = (a: number, b: number) => smooth01((t - a) / (b - a));
+    const reach = ease(0, contact) - ease(release, end);
+    const gather = ease(0.02, contact - 0.06) - ease(release + 0.04, end);
+    const joint = (name: string) => this.index.get(name)!;
+    const bone = (name: string) => new THREE.Vector3().fromArray(out.t, joint(name) * 3).multiplyScalar(this.unit.scale);
+    const turn = (name: string) => new THREE.Quaternion().fromArray(out.r, joint(name) * 4);
+    const blend = (name: string, q: THREE.Quaternion, w: number) =>
+      turn(name).slerp(q, w).toArray(out.r, joint(name) * 4);
+
+    // The shoulder leads. She dips her chin to meet the fingers, then
+    // lifts it a little on the long note while the shoulder relaxes.
+    const settle = ease(contact, contact + 0.38);
+    const shrug = (ease(0, contact - 0.07) - ease(release, end)) * (1 - 0.24 * settle);
+    const nod = (ease(0.055, contact) - ease(release - 0.06, end - 0.09)) * (1 - 0.35 * settle);
+    this.turnInBody(out, 'shoulderR', euler(0, 0.14 * shrug, -0.38 * shrug));
+    this.turnInBody(out, 'neck', euler(0.18 * nod, -0.06 * nod, 0.06 * nod));
+    this.turnInBody(out, 'head', euler(0.025 * nod, 0, 0));
+
+    // Solve in chest space after the nod and shrug. The wrist offset
+    // puts the pinched fingertips at the mouth in the head's frame.
+    const neck = turn('neck'), head = neck.clone().multiply(turn('head'));
+    const shoulder = turn('shoulderR');
+    const start = bone('upperArmR').applyQuaternion(shoulder).add(bone('shoulderR'));
+    const wrist = new THREE.Vector3(-0.09, -0.085, 0.183)
+      .addScaledVector(new THREE.Vector3(-0.085, 0, 0.08), 1 - reach).applyQuaternion(head)
+      .add(bone('head').applyQuaternion(neck)).add(bone('neck'));
+    const pole = new THREE.Vector3(-1, -0.6, 0.18).applyQuaternion(head);
+    const hand = head.multiply(new THREE.Quaternion(...this.handTurn('R', norm([0.8, 0.55, 0.1]), [0.18, 0.06, -1])));
+    const { arm, fore } = reachHand(start, wrist, pole, bone('lowerArmR'), bone('handR'), shoulder, hand);
+    blend('upperArmR', shoulder.invert().multiply(arm), reach);
+    blend('lowerArmR', arm.invert().multiply(fore), reach);
+    blend('handR', fore.invert().multiply(hand), gather);
+
+    this.hands.turnFingers('R', -1, { curl: 0.64, curlStep: 0.1, spread: 0.06, flutter: 0, time: 0 },
+      (name, q) => { if (!name.startsWith('thumb')) blend(name, new THREE.Quaternion(...q), gather); });
+    blend('thumb1R', new THREE.Quaternion(...euler(0.23, -0.08, -0.19)), gather);
+    blend('thumb2R', new THREE.Quaternion(...euler(0.02, -0.16, -0.08)), gather);
+    blend('thumb3R', new THREE.Quaternion(...euler(0, -0.2, -0.05)), gather);
   }
 
   /** Align the fingers with the reach and roll the palm toward the support surface. */

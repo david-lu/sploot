@@ -11,7 +11,7 @@
 
 import type { Mode } from './flight';
 
-export type Cue = 'jump' | 'push' | 'step' | 'land' | 'roll' | 'crash' | 'bump' | 'slam' | 'concrete' | 'shot' | 'whiz' | 'hurt' | 'swing' | 'hit' | 'launch' | 'boom' | 'loot' | 'bow' | 'whistle';
+export type Cue = 'jump' | 'rustle' | 'step' | 'land' | 'roll' | 'bump' | 'slam' | 'concrete' | 'shot' | 'whiz' | 'hurt' | 'swing' | 'hit' | 'launch' | 'boom' | 'loot' | 'bow' | 'whistle';
 export const AMBIENT_SOUNDS = ['Auto', 'Wind', 'Rain', 'Off'] as const;
 export type AmbientSound = typeof AMBIENT_SOUNDS[number];
 export function validAmbientSound(value: unknown): value is AmbientSound {
@@ -26,12 +26,10 @@ const WIND_FILES = { bed: 'wind-loop', rush: 'wind-woosh-loop' } as const;
 /** Each take loads once, including the ones shared by several effects. */
 const takes = (name: string, n: number) => Array.from({ length: n }, (_, k) => `hl2-${name}-${k}.mp3`);
 const TAKE_FILES: Partial<Record<Cue, string[]>> = {
-  jump: ['jump.mp3'],
   step: takes('step', 4),
   shot: takes('shot', 1),
   whiz: takes('whiz', 11),
   hurt: takes('hurt', 5),
-  hit: takes('hit', 6),
   swing: takes('swing', 1),
   bump: takes('bump', 7),
   slam: takes('slam', 6),
@@ -40,27 +38,21 @@ const TAKE_FILES: Partial<Record<Cue, string[]>> = {
 
 /** The primary sound of each event. */
 const LEVEL: Record<Cue, number> = {
-  jump: 0.18, push: 0.2, step: 0.55, loot: 0.23, bow: 0.56, whistle: 0.18,
-  land: 0.75, roll: 0.24, crash: 0.8, bump: 0.46, slam: 0.72, concrete: 0.5,
-  shot: 0.6, whiz: 0.86, hurt: 0.73, swing: 0.55, hit: 0.8, launch: 0.55, boom: 0.92,
+  jump: 0.36, rustle: 0.16, step: 0.55, loot: 0.23, bow: 0.56, whistle: 0.18,
+  land: 0.48, roll: 0.22, bump: 0.42, slam: 0.53, concrete: 0.5,
+  shot: 0.6, whiz: 0.86, hurt: 0.73, swing: 0.5, hit: 0.8, launch: 0.55, boom: 0.92,
 };
 
 /** Short HL2SFX accents. Delays are relative to the event, in seconds. */
 const LAYERS: Partial<Record<Cue, { cue: Cue; gain: number; rate: number; delay: number }[]>> = {
-  push: [{ cue: 'step', gain: 0.78, rate: 0.88, delay: 0 }],
-  jump: [{ cue: 'swing', gain: 0.28, rate: 1.24, delay: 0 }],
-  // Shoulder, hip, then back on her feet in the 0.62 s landing animation.
-  roll: [
-    { cue: 'bump', gain: 0.55, rate: 0.85, delay: 0 },
-    { cue: 'bump', gain: 0.38, rate: 1.08, delay: 0.2 },
-    { cue: 'step', gain: 0.58, rate: 0.94, delay: 0.47 },
-  ],
+  land: [{ cue: 'step', gain: 0.4, rate: 0.94, delay: 0 }],
+  roll: [{ cue: 'bump', gain: 0.3, rate: 1.15, delay: 0 }],
   launch: [{ cue: 'shot', gain: 0.46, rate: 0.62, delay: 0 }],
   boom: [{ cue: 'concrete', gain: 0.62, rate: 0.54, delay: 0.04 }],
 };
 
 /** How many takes of each sound made here (one picked at random each time). */
-const TAKES: Partial<Record<Cue, number>> = { boom: 3, step: 8, push: 3, land: 3, shot: 4, hit: 3, hurt: 2, bump: 3, slam: 2 };
+const TAKES: Partial<Record<Cue, number>> = { boom: 3, step: 8, jump: 4, rustle: 3, land: 3, shot: 4, hit: 3, hurt: 2, bump: 3, slam: 2 };
 
 export interface Hearing {
   mode: Mode;
@@ -99,7 +91,7 @@ export interface PlayOptions {
   delay?: number;
   /** 0 to 1: how far off it sounds (quieter in its highs). */
   far?: number;
-  /** Where it is, left (-1) to right (1); and, if it moves, where it ends up by the time it's played out. */
+  /** Where it starts, left (-1) to right (1), and where the pass ends. */
   pan?: number; panTo?: number;
   /** Its pitch at the end against the start (a Doppler drop as it goes past: under 1). */
   glide?: number;
@@ -115,6 +107,7 @@ export class Sound {
   private unlocked = false;
   private level = 0.8;
   private paused = false;
+  private voices = new Set<AudioBufferSourceNode>();
   /** When each cue last played (s, the audio clock), so none stutters; and the take last played, so none repeats. */
   private last = new Map<Cue, number>();
   private lastTake = new Map<Cue, number>();
@@ -129,7 +122,7 @@ export class Sound {
     if (!Ctx) return;
     let ctx: AudioContext;
     // Some browsers require a gesture even to create the context. Retry on input.
-    try { ctx = new Ctx(); } catch { return; }
+    try { ctx = new Ctx({ latencyHint: 'interactive' }); } catch { return; }
     this.ctx = ctx;
     void ctx.suspend();
     // Leave the mix linear until a loud transient overlaps the wind. Feed
@@ -165,7 +158,7 @@ export class Sound {
    * can still fill any missing take immediately, including on browsers without idle callbacks. */
   private async prepareBursts(ctx: AudioContext) {
     if (!window.requestIdleCallback) return;
-    for (const cue of ['whistle', 'launch', 'boom', 'bow', 'push', 'land'] as const) {
+    for (const cue of ['whistle', 'launch', 'boom', 'bow', 'jump', 'rustle', 'land', 'roll', 'hit', 'loot'] as const) {
       const takes = this.takesFor(cue);
       for (let i = 0; i < takes.length; i++) {
         await new Promise<void>(resolve => window.requestIdleCallback(() => resolve()));
@@ -177,9 +170,25 @@ export class Sound {
   /** Sound on or off, and the volume (0 to 1). */
   set(on: boolean, volume: number) {
     const enabling = on && !this.on;
+    // Play continues while muted. Don't resume an old impact, queued
+    // accent or dive when the player turns the sound back on.
+    if (!on && this.on) this.reset();
     this.on = on; this.level = volume;
     if (enabling) { this.unlock(); return; }
     this.apply();
+  }
+
+  /** Cut the previous action while retaining loaded takes and ambience. */
+  reset() {
+    for (const src of this.voices) src.stop();
+    this.voices.clear();
+    this.last.clear();
+    if (!this.ctx) return;
+    for (const name of ['rush', 'roar'] as const) {
+      const gain = this.loops[name]!.gain.gain;
+      gain.cancelScheduledValues(this.ctx.currentTime);
+      gain.setValueAtTime(0, this.ctx.currentTime);
+    }
   }
 
   /** Paused, it's silent (and costs nothing). */
@@ -196,7 +205,7 @@ export class Sound {
   /** Follow the weather and her speed without restarting any loops. */
   update(h: Hearing, ambient: AmbientSound, rainfall: number) {
     const ctx = this.ctx;
-    if (!ctx || ctx.state !== 'running') return;
+    if (!ctx || !this.on || this.paused || ctx.state !== 'running') return;
     const t = ctx.currentTime, wind = windMix(h, ambient, rainfall);
     for (const name of LOOPS) {
       const { gain, filter, src } = this.loops[name]!;
@@ -215,8 +224,13 @@ export class Sound {
     // Queue even the first cue while resume() is still in flight.
     if (!ctx || !this.unlocked || !this.on || this.paused || gain <= 0.01) return;
     const t = ctx.currentTime + (o.delay ?? 0);
-    if (!o.delay && t - (this.last.get(cue) ?? -1) < 0.05) return;
-    this.last.set(cue, t);
+    // A queued accent mustn't suppress the next real contact. In a
+    // roll the shoulder and hip can be just one frame apart.
+    if (!o.delay) {
+      const gap = cue === 'bump' ? 0.02 : 0.05;
+      if (t - (this.last.get(cue) ?? -1) < gap) return;
+      this.last.set(cue, t);
+    }
     this.voice(cue, LEVEL[cue] * gain, t, o);
     for (const layer of LAYERS[cue] ?? []) {
       this.voice(layer.cue, layer.gain * gain, t + layer.delay, { ...o, rate: (o.rate ?? 1) * layer.rate });
@@ -254,7 +268,11 @@ export class Sound {
     if (o.pan !== undefined) {
       const p = ctx.createStereoPanner();
       p.pan.setValueAtTime(o.pan, t);
-      if (o.panTo !== undefined) p.pan.linearRampToValueAtTime(o.panTo, t + takes[take].duration / src.playbackRate.value);
+      if (o.panTo !== undefined) {
+        // Cross the listener during the pass, not halfway through its echo.
+        const sweep = Math.min(0.065, takes[take].duration) / src.playbackRate.value;
+        p.pan.linearRampToValueAtTime(o.panTo, t + sweep);
+      }
       out = out.connect(p);
     }
     if (o.glide) {
@@ -263,6 +281,8 @@ export class Sound {
       src.playbackRate.exponentialRampToValueAtTime(r0 * o.glide, t + takes[take].duration / r0);
     }
     out.connect(g).connect(this.mix);
+    this.voices.add(src);
+    src.onended = () => this.voices.delete(src);
     src.start(t);
   }
 
@@ -327,13 +347,44 @@ export class Sound {
     const effects = (Object.keys(TAKE_FILES) as Cue[]).map(async (name) => {
       const takes = await Promise.all(TAKE_FILES[name]!.map(decode));
       const got = takes.filter((b): b is AudioBuffer => !!b);
-      // Match the peak used by the synthesized effects. In particular, the
-      // concrete footsteps were far below the body impacts.
-      for (const b of got) normalizePeak(b);
-      if (got.length) this.buffers.set(name, got);
+      if (got.length) this.buffers.set(name, got.map(b => prepareTake(ctx, name, b)));
     });
     await Promise.all([...wind, ...effects]);
   }
+}
+
+/** Cut the lead-in on contact sounds. Some takes have a quiet shuffle
+ * more than 100 ms before the impact. Measure short windows so a single
+ * stray sample doesn't set the start. Keep the windup of a swing intact. */
+function prepareTake(ctx: AudioContext, cue: Cue, buffer: AudioBuffer) {
+  const rate = buffer.sampleRate;
+  const block = Math.round(rate * 0.004);
+  const power = new Float32Array(Math.ceil(buffer.length / block));
+  for (let c = 0; c < buffer.numberOfChannels; c++) {
+    const d = buffer.getChannelData(c);
+    for (let i = 0; i < d.length; i++) power[Math.floor(i / block)] += d[i] * d[i];
+  }
+  const peak = Math.max(...power);
+  const attack = power.findIndex(v => v >= 0.42 * peak);
+  const start = cue === 'swing' ? 0 : cue === 'whiz'
+    ? Math.max(0, power.indexOf(peak) * block - Math.round(0.025 * rate))
+    : Math.max(0, (attack - 1) * block);
+  // The longer step recordings include another scuff well into the next stride.
+  const length = Math.min(buffer.length - start, cue === 'step' ? Math.round(0.18 * rate) : Infinity);
+  const take = start || length < buffer.length ? ctx.createBuffer(buffer.numberOfChannels, length, rate) : buffer;
+  if (take !== buffer) {
+    for (let c = 0; c < take.numberOfChannels; c++) {
+      const d = take.getChannelData(c);
+      d.set(buffer.getChannelData(c).subarray(start, start + length));
+      if (start) for (let i = 0; i < Math.min(block, length); i++) d[i] *= i / block;
+      if (length + start < buffer.length) {
+        const fade = Math.min(8 * block, length);
+        for (let i = 0; i < fade; i++) d[length - 1 - i] *= i / fade;
+      }
+    }
+  }
+  normalizePeak(take);
+  return take;
 }
 
 // --- Made here ---
@@ -415,7 +466,7 @@ function synth(ctx: AudioContext, name: Cue | Loop, take: number): AudioBuffer {
         const duration = second ? 0.48 : 0.24;
         if (t >= duration) continue;
         const u = t / duration;
-        const hz = second ? 1740 - 280 * Math.exp(-27 * u) - 590 * u ** 2 : 1120 + 540 * Math.sin(u * 1.8);
+        const hz = second ? 2320 - 375 * Math.exp(-27 * u) - 790 * u ** 2 : 1490 + 720 * Math.sin(u * 1.8);
         breath += air * (2 * r() - 1 - breath);
         phase += 2 * Math.PI / rate * (hz + 14 * Math.sin(t * 36) + 52 * breath);
         const envelope = Math.min(1, t / 0.032) * Math.min(1, (duration - t) / 0.075);
@@ -435,7 +486,7 @@ function synth(ctx: AudioContext, name: Cue | Loop, take: number): AudioBuffer {
       for (let i = 0; i < d.length; i++) {
         const t = i / rate;
         d[i] = (2 * r() - 1) * Math.exp(-120 * t);
-        for (const [start, hz] of [[0.16, 660], [0.29, 990]]) {
+        for (const [start, hz] of [[0.2, 660], [0.33, 990]]) {
           const u = t - start;
           if (u > 0) d[i] += Math.sin(2 * Math.PI * hz * u) * Math.exp(-9 * u);
         }
@@ -445,36 +496,39 @@ function synth(ctx: AudioContext, name: Cue | Loop, take: number): AudioBuffer {
     case 'rain': return rainLoop(ctx);
     case 'rush': return windLoop(ctx, 3, 480, 0.15);
     case 'roar': return windLoop(ctx, 9, 260, 0.2, true);
-    // (The air of a jump: soft and quick, rising. The push off the roof is 'push', played with it.)
-    case 'jump': return whoosh(ctx, 0.45, 700, 2600, 0.35);
-    case 'swing': return whoosh(ctx, 0.25, 900, 5000, 0.35);
+    case 'swing': return whoosh(ctx, 0.16, 900, 5000, 0.33);
     // (A bolt going by: a quick, bright rush, loudest as it passes.)
-    case 'whiz': return whoosh(ctx, 0.4, 1500, 6000, 0.45);
+    case 'whiz': return whoosh(ctx, 0.2, 1500, 6000, 0.14);
     case 'step': return make(ctx, 0.3, seed, (d, rate, r) => footfall(d, rate, r, 0, 1, 0.2 + r() * 0.2));
-    // Pushing off: the ball of the foot driven into the roof, a hard scuff back along it.
-    case 'push': return make(ctx, 0.4, seed, (d, rate, r) => {
-      footfall(d, rate, r, 0, 1, 0.6);
-      let a = 0, b2 = 0;
+    case 'jump': {
+      const air = whoosh(ctx, 0.32, 150, 560, 0.18);
+      normalizePeak(air);
+      return air;
+    }
+    case 'rustle': return make(ctx, 0.23, seed, (d, rate, r) => {
+      const body = pole(340 + 100 * r(), rate), mid = pole(1100 + 400 * r(), rate);
+      let b = 0, c = 0;
       for (let i = 0; i < d.length; i++) {
         const t = i / rate, x = r() * 2 - 1;
-        a += (x - a) * pole(1800, rate); b2 += (x - b2) * pole(300, rate);
-        d[i] += (a - b2) * Math.pow(Math.min(1, t / 0.03), 2) * Math.exp(-t / 0.06) * 0.8;
+        b += body * (x - b); c += mid * (x - c);
+        const cloth = (c - b) * (t / 0.053) ** 2 * Math.exp(2 - 2 * t / 0.053);
+        d[i] = 0.55 * cloth * clamp(t / 0.002) * clamp((0.23 - t) / 0.05);
       }
     });
     // Landing: both feet, one just after the other, heavy; a scuff as she takes the weight. No tone at all.
-    case 'land': return make(ctx, 0.6, seed, (d, rate, r) => {
+    case 'land': return make(ctx, 0.32, seed, (d, rate, r) => {
       footfall(d, rate, r, 0, 1, 1);
       footfall(d, rate, r, Math.floor(rate * (0.018 + r() * 0.02)), 0.85, 1);
       let a = 0, b2 = 0;
-      const from = 0.05, len = 0.12 + r() * 0.08;
+      const from = 0.025, len = 0.045 + r() * 0.02;
       for (let i = Math.floor(rate * from); i < d.length; i++) {
         const s = i / rate - from, x = r() * 2 - 1;
         a += (x - a) * pole(1600, rate); b2 += (x - b2) * pole(350, rate);
-        d[i] += (a - b2) * (s / len) * Math.exp(1 - s / len) * 0.45;
+        d[i] += (a - b2) * (s / len) * Math.exp(1 - s / len) * 0.4 * clamp((0.32 - i / rate) / 0.04);
       }
     });
     // A short scrape underneath the shoulder, hip and step samples.
-    case 'roll': return make(ctx, 0.56, seed, (d, rate, r) => {
+    case 'roll': return make(ctx, 0.31, seed, (d, rate, r) => {
       let a = 0, b2 = 0;
       for (let i = 0; i < d.length; i++) {
         const t = i / rate, x = r() * 2 - 1;
@@ -484,11 +538,26 @@ function synth(ctx: AudioContext, name: Cue | Loop, take: number): AudioBuffer {
     });
     // Knocked down: a body on the roof (or the air knocked out of her): heavy, dull, gritty.
     case 'bump': return make(ctx, 0.3, seed, (d, rate, r) => footfall(d, rate, r, 0, 1, 0.9));
-    case 'slam': case 'concrete': case 'crash': return make(ctx, 0.7, seed, (d, rate, r) => {
+    case 'slam': case 'concrete': return make(ctx, 0.7, seed, (d, rate, r) => {
       footfall(d, rate, r, 0, 1, 1.6);
       footfall(d, rate, r, Math.floor(rate * 0.07), 0.6, 1.2);
     });
-    case 'hit': case 'hurt': return make(ctx, 0.3, seed, (d, rate, r) => {
+    // The robots' armour gives a low knock and a brief, damped metal ring.
+    // Vary the plate resonances independently so repeated hits don't play a tune.
+    case 'hit': return make(ctx, 0.24, seed, (d, rate, r) => {
+      const body = pole(280, rate), edge = pole(3900, rate);
+      let low = 0, high = 0;
+      for (let i = 0; i < d.length; i++) {
+        const t = i / rate, x = r() * 2 - 1;
+        low += (x - low) * body; high += (x - high) * edge;
+        d[i] = 4 * low * Math.exp(-t / 0.035) + (high - low) * Math.exp(-t / 0.009);
+      }
+      for (const [hz, level, decay] of [[165, 0.4, 0.026], [470, 0.19, 0.021], [1160, 0.13, 0.042], [2670, 0.1, 0.025]]) {
+        const step = 2 * Math.PI * hz * (0.9 + 0.2 * r()) / rate;
+        for (let i = 0; i < d.length; i++) d[i] += level * Math.sin(i * step) * Math.exp(-i / (rate * decay));
+      }
+    });
+    case 'hurt': return make(ctx, 0.3, seed, (d, rate, r) => {
       let lo = 0, mid = 0;
       for (let i = 0; i < d.length; i++) {
         const t = i / rate, x = r() * 2 - 1;

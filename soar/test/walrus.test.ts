@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { Raycaster, Vector3 } from 'three';
+import { Mesh, Quaternion, Raycaster, SkinnedMesh, Vector3 } from 'three';
 import { ChaseCamera } from '../src/camera';
 import { Flyer } from '../src/flight';
-import { BOARDING } from '../src/mounting';
+import { BOARDING, WHISTLE } from '../src/mounting';
 import { Gunners } from '../src/npcs';
-import { FAST_SWIM, SWIM_SPEED } from '../src/walrus';
+import { FAST_SWIM, RIDER_DROP, SWIM_SPEED } from '../src/walrus';
 import { WalrusView } from '../src/walrusView';
 import type { World } from '../src/world';
 import { useCharacter } from './character';
@@ -33,6 +33,69 @@ function aboard(w = world) {
 }
 
 describe('sky walrus', () => {
+  it('joins the face and all four flippers to one closed skin', () => {
+    const meshes: Mesh[] = [];
+    new WalrusView().traverse(part => {
+      if (part instanceof Mesh && part.layers.isEnabled(0)) meshes.push(part);
+    });
+    expect(meshes).toHaveLength(1);
+    expect(meshes[0]).toBeInstanceOf(SkinnedMesh);
+    const { index, attributes } = meshes[0].geometry;
+    const count = attributes.position.count;
+    const neighbours = Array.from({ length: count }, () => [] as number[]);
+    const edges = new Set<number>();
+    for (let i = 0; i < index!.count; i += 3) {
+      for (let j = 0; j < 3; j++) {
+        const a = index!.getX(i + j), b = index!.getX(i + (j + 1) % 3);
+        neighbours[a].push(b);
+        edges.add(a * count + b);
+      }
+    }
+    // Each directed edge occurs once and has an opposite face.
+    expect(edges.size).toBe(index!.count);
+    expect(neighbours.every((row, a) => row.every(b => a !== b && edges.has(b * count + a)))).toBe(true);
+    // Merging disconnected shapes into one draw would also pass the edge check.
+    const reached = new Set([0]);
+    for (const a of reached) for (const b of neighbours[a]) reached.add(b);
+    expect(reached.size).toBe(count);
+  });
+
+  it('rounds the back up under the rider between the waist and shoulders', () => {
+    const view = new WalrusView();
+    view.updateMatrixWorld();
+    const top = (z: number) => {
+      const ray = new Raycaster(new Vector3(0, 1, z), new Vector3(0, -1, 0));
+      return ray.intersectObject(view)[0].point.y;
+    };
+    expect(top(0)).toBeGreaterThan((top(-0.35) + top(0.35)) / 2 + 0.012);
+  });
+
+  it('projects both tusks out of the mouth past the upper lip before they curl up', () => {
+    const view = new WalrusView();
+    view.updateMatrixWorld();
+    const front = (x: number, y: number) => {
+      // Sample the face in model space, independent of the seated hip height.
+      const ray = new Raycaster(new Vector3(x, y + RIDER_DROP, 3), new Vector3(0, 0, -1));
+      return ray.intersectObject(view)[0]?.point.z;
+    };
+    // The middle of the smile sits above the lip on either side.
+    const mouth = front(0, -.76);
+    const chin = front(0, -.93);
+    for (const side of [-1, 1]) {
+      const lip = front(.18 * side, -.80);
+      const root = front(.18 * side, -.85);
+      const shaft = front(.20 * side, -.93);
+      expect(root).toBeLessThan(lip);
+      expect(root).toBeGreaterThan(mouth + .05);
+      expect(shaft).toBeGreaterThan(lip + .025);
+      expect(shaft).toBeGreaterThan(chin + .08);
+      const tip = front(.45 * side, -.96);
+      expect(tip).toBeGreaterThan(shaft + .25);
+      expect(front(.45 * side, -1.07)).toBeGreaterThan(tip + .01);
+    }
+    expect(front(0, -1.07)).toBeLessThan(1);
+  });
+
   it('allows one successful whistle per ten seconds even if the walrus disappears', () => {
     const f = new Flyer(world);
     f.step(keys({ summon: true }), DT);
@@ -511,6 +574,33 @@ describe('sky walrus', () => {
     expect(f.pos[1]).toBeGreaterThan(2.45);
   });
 
+  it('slides along a stepped slope without climbing it from repeated grazing hits', () => {
+    const blocks: World['blocks'] = Array.from({ length: 40 }, (_, i) => ({
+      kind: 'rock', min: [-100, 0, 7 + i * 0.4], max: [100, (i + 1) * 0.22, 7.4 + i * 0.4],
+    }));
+    const f = aboard({ ...world, blocks });
+    const y = f.pos[1];
+    const diagonal = keys({ forward: true, cameraYaw: 1.1 });
+    run(f, 2, diagonal);
+    const x = f.pos[0];
+    run(f, 1, diagonal);
+    expect(f.pos[0] - x).toBeGreaterThan(4);
+    expect(f.pos[1] - y).toBeLessThan(0.75);
+    expect(f.vel[1]).toBe(0);
+    run(f, 0.6, keys({ rise: true }));
+    expect(f.pos[1] - y).toBeGreaterThan(3);
+  });
+
+  it('can skim a second ledge after clearing the first one', () => {
+    const f = aboard({ ...world, blocks: [
+      { kind: 'rock', min: [-50, 0, 8], max: [50, 0.53, 8.25] },
+      { kind: 'rock', min: [-50, 0, 14], max: [50, 1.05, 14.25] },
+    ] });
+    run(f, 1.9, keys({ forward: true }));
+    expect(f.pos[2]).toBeGreaterThan(19);
+    expect(f.pos[1]).toBeGreaterThan(3);
+  });
+
   it('jumps clear with momentum and can open the wings on the next tap', () => {
     const f = aboard();
     run(f, 2.3, keys({ rise: true, forward: true }));
@@ -728,6 +818,29 @@ describe('sky walrus', () => {
     expect(f.canMount).toBe(true);
   });
 
+  it.each([
+    // A 19 cm stone just off the approach line, then a parapet and a real wall.
+    [-0.95, -0.85, 0.19, 1], [-50, 50, 0.6, 1], [-50, 50, 4.9, 5.1],
+  ])('takes a bounded detour past an obstacle from x=%f to %f, height %fm', (left, right, height, limit) => {
+    const f = new Flyer({ ...world, blocks: [{ kind: 'rock', min: [left, 0, 13.95], max: [right, height, 14.05] }] });
+    call(f);
+    run(f, f.walrusCooldown);
+    f.walrus!.seat = [0, 2.12, 15];
+    f.step(keys({ summon: true, inView: () => true }), DT);
+    const w = f.walrus!;
+    expect(w.arriving).toBe(true);
+    let peak = w.seat[1], fastest = Math.abs(w.velocity[1]);
+    run(f, 5, () => {
+      peak = Math.max(peak, w.seat[1]);
+      fastest = Math.max(fastest, Math.abs(w.velocity[1]));
+      return keys();
+    }, () => f.canMount);
+    expect(f.canMount).toBe(true);
+    expect(peak - 2.12).toBeLessThan(limit);
+    expect(fastest).toBeLessThanOrEqual(6);
+    expect(w.seat[1]).toBeCloseTo(2.12);
+  });
+
   it('recalls the visible walrus around a pillar from his actual position', () => {
     const f = new Flyer({ ...world, blocks: [{ kind: 'rock', min: [-2,0,6], max: [2,55,8] }] });
     call(f);
@@ -774,17 +887,33 @@ describe('sky walrus', () => {
 describe('seated pose', () => {
   const fey = useCharacter();
 
-  it('cups a hand at her face during the whistle and lowers it while he approaches', () => {
+  it('lifts her right shoulder and dips her chin into the whistle, then eases back down', () => {
     const f = new Flyer(world);
-    f.step(keys({ summon: true }), DT);
-    const hand = fey.root.getObjectByName('index3R')!, head = fey.root.getObjectByName('head')!;
-    const gap = () => hand.getWorldPosition(new Vector3()).distanceTo(head.getWorldPosition(new Vector3()));
-    run(f, 0.4);
     fey.update(f, 1 / 60);
-    expect(gap()).toBeLessThan(0.21);
-    run(f, 1);
-    fey.update(f, 1 / 60);
-    expect(gap()).toBeGreaterThan(0.45);
+    const joint = (name: string) => fey.root.getObjectByName(name)!;
+    const lips = () => joint('head').localToWorld(new Vector3(0, 0.036, 0.288));
+    const shoulder = () => joint('upperArmR').getWorldPosition(new Vector3()).y;
+    const fingertip = () => joint('index3R').localToWorld(new Vector3(-0.09, -0.008, 0.004));
+    const resting = { mouth: lips().y, shoulder: shoulder() };
+    let last = fingertip();
+    for (let frame = 1; frame <= Math.ceil(60 * WHISTLE.end); frame++) {
+      f.step(keys({ summon: frame === 1 }), DT);
+      f.step(keys(), DT);
+      fey.update(f, 1 / 60);
+      const tip = fingertip(), t = f.walrus!.age;
+      expect(tip.distanceTo(last)).toBeLessThan(0.085);
+      if (t >= WHISTLE.contact && t < WHISTLE.contact + 1 / 60) {
+        expect(shoulder()).toBeGreaterThan(resting.shoulder + 0.015);
+        expect(lips().y).toBeLessThan(resting.mouth - 0.012);
+      }
+      if (t >= WHISTLE.contact && t <= WHISTLE.release) {
+        expect(tip.distanceTo(lips())).toBeLessThan(0.015);
+        const thumb = joint('thumb3R').localToWorld(new Vector3(-0.056, -0.071, 0.031));
+        expect(thumb.distanceTo(lips())).toBeLessThan(0.015);
+      }
+      last = tip;
+    }
+    expect(last.distanceTo(lips())).toBeGreaterThan(0.45);
   });
 
   it('curls and opens the fingers, then blends straight into the wingsuit', () => {
@@ -963,11 +1092,13 @@ describe('seated pose', () => {
       view.update(f);
       view.updateMatrixWorld();
     };
-    const gap = (bone: string, surface = fin) => {
-      const p = surface.worldToLocal(joint(bone));
-      const ray = new Raycaster(surface.localToWorld(new Vector3(p.x, 1, p.z)),
-        new Vector3(0, -1, 0).transformDirection(surface.matrixWorld));
-      return p.y - (1 - ray.intersectObject(surface)[0].distance);
+    // The shoulder joint defines the measuring frame. Both the web and
+    // the shoulder she climbs onto belong to the same skinned surface.
+    const gap = (bone: string, frame = fin) => {
+      const p = frame.worldToLocal(joint(bone));
+      const ray = new Raycaster(frame.localToWorld(new Vector3(p.x, 1, p.z)),
+        new Vector3(0, -1, 0).transformDirection(frame.matrixWorld));
+      return p.y - (1 - ray.intersectObject(view)[0].distance);
     };
     pose(0.2);
     const grip = ['L', 'R'].map(s => fin.worldToLocal(joint('hand' + s)));
@@ -1067,7 +1198,7 @@ describe('seated pose', () => {
     }
   });
 
-  it('keeps her heels under her hips, knees forward and palms on the neck through a bank', () => {
+  it('keeps her heels tucked, inner feet against the hide and palms on the neck through a bank', () => {
     const f = aboard(), view = new WalrusView();
     for (let i = 0; i < 45; i++) {
       run(f, 1 / 30, keys({ forward: true, right: i > 36, rise: true }));
@@ -1088,10 +1219,22 @@ describe('seated pose', () => {
       const knee = joint('lowerLeg' + side);
       const ankle = joint('foot' + side);
       expect(Math.abs(ankle.x)).toBeLessThan(0.44);
-      expect(Math.abs(ankle.z)).toBeLessThan(0.08);
+      expect(ankle.z).toBeLessThan(-0.075);
+      expect(ankle.y).toBeGreaterThan(-0.30);
       expect(Math.abs(knee.x)).toBeLessThan(0.33);
+      expect(knee.y).toBeGreaterThan(-0.16);
       expect(knee.z).toBeGreaterThan(0.24);
       expect(gap('toe' + side)).toBeGreaterThan(0.015);
+      // From the centre of the arch, the hide should be half a foot-width
+      // away along the inward axis, with its normal facing the inner edge.
+      const foot = fey.root.getObjectByName('foot' + side)!;
+      const rotation = foot.getWorldQuaternion(new Quaternion());
+      const arch = new Vector3(0, -0.11, 0.064).applyQuaternion(rotation).add(foot.getWorldPosition(new Vector3()));
+      const inward = new Vector3(side === 'L' ? -1 : 1, 0, 0).applyQuaternion(rotation);
+      const [hit] = new Raycaster(arch, inward).intersectObject(view);
+      expect(hit.distance).toBeGreaterThan(0.05);
+      expect(hit.distance).toBeLessThan(0.10);
+      expect(hit.face!.normal.dot(inward.applyQuaternion(view.quaternion.clone().invert()))).toBeLessThan(-0.85);
       expect(Math.abs(gap('middle3' + side))).toBeLessThan(0.025);
     }
   });

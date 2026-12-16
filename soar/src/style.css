@@ -37,11 +37,9 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #9cc8ea; fon
 .loading-track:not([hidden]) + #loading-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 @media (prefers-reduced-motion: no-preference) {
   .loading-track div { transition: width .18s ease-out; }
-  .loading-track div::after { animation: glint 1.2s ease-in-out infinite alternate; }
-  .loading-track:not([aria-valuenow]) div { width: 32%; animation: loading 1.4s ease-in-out infinite alternate; }
+  .loading-track[aria-valuenow] div::after { animation: glint 1.2s ease-in-out infinite alternate; }
 }
 @keyframes glint { to { transform: rotate(45deg) scale(.7); opacity: .6; } }
-@keyframes loading { to { transform: translateX(212.5%); } }
 #loading button {
   display: block; border: 1px solid currentColor; border-radius: 4px; margin: 12px auto 0; padding: 8px 22px;
   background: transparent; color: inherit; font: inherit; cursor: pointer;

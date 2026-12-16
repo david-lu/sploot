@@ -467,7 +467,7 @@
   BRUSHWORK.value = 1;
   const brushed = puffFrame(1400);
   BRUSHWORK.value = originalBrushwork;
-  function brushChange(pixels, reference = smooth, radius = 2) {
+  function brushChange(pixels, reference = smooth, radius = 2, unpainted = reference) {
     let flat = 0, edge = 0, flats = 0, edges = 0, leaks = 0;
     const offsets = [];
     for (let r = 2; r <= radius; r += 2) offsets.push(-4 * r, 4 * r, -4 * r * width, 4 * r * width);
@@ -477,7 +477,7 @@
       for (let k = i; k < i + 3; k++) {
         change += Math.abs(pixels[k] - reference[k]) / 3;
         for (const offset of offsets) {
-          span = Math.max(span, Math.abs(reference[k + offset] - reference[k]));
+          span = Math.max(span, Math.abs(unpainted[k + offset] - unpainted[k]));
         }
       }
       if (span <= 2) { flat += change; flats++; if (change > 1) leaks++; }
@@ -499,6 +499,33 @@
   // The sparse bristle pass covers only a fraction of the transitions.
   // Expect virtually no change outside them, even with a broad brush.
   checkBrush('wide bristles', puffFrame(1400), 0.01, 0.05);
+  // Isolate the pressure from reflected sunlight. Dabs must break up
+  // highlight boundaries without marking a flat fill or a matte cloud.
+  {
+    picture.clouds.strokes = 0;
+    picture.clouds.paint(0, CLEAR.cloudAOAmount, CLEAR.cloudBrushSoft, CLEAR.cloudBounceAmount, 0);
+    picture.clouds.setWatercolour(0, CLEAR.cloudBleed, 1);
+    function sheenMarks(specular) {
+      picture.clouds.specular = specular;
+      BRUSHWORK.value = 0;
+      // Find the colour breaks before the final paint filter flattens
+      // narrow transitions. Compare the two finished images with it on.
+      picture.clouds.textureStrength = 0;
+      picture.setPaint(0, 45);
+      const unpainted = puffFrame(1400);
+      picture.setPaint(2.5, 45);
+      picture.clouds.textureStrength = 1;
+      const base = puffFrame(1400);
+      BRUSHWORK.value = 1;
+      return brushChange(puffFrame(1400), base, 6, unpainted);
+    }
+    const on = sheenMarks(1), off = sheenMarks(0);
+    const confined = on.edge > 0.05 && !on.leaks && on.flats > 100 && off.edge < 0.01 && !off.leaks;
+    output.textContent += `cloud sheen dabs  ${confined ? 'PASS' : 'FAIL'}  edges ${on.edge.toFixed(3)}, interior changes ${on.leaks}, matte ${off.edge.toFixed(3)}\n`;
+    picture.clouds.specular = CLEAR.cloudSpecular;
+    picture.clouds.setWatercolour(0, 0, 0);
+    bounce(CLEAR.cloudBounceAmount);
+  }
   picture.clouds.strokes = originalStrokes;
   BRUSHWORK.value = originalBrushwork;
   // Keep the wider reference wash for individual marks and overlaps on

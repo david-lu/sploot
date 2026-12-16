@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { uploadPrefix } from './uploads';
-import { BRUSHWORK, brushStrokes, STROKE_ROWS } from './brushstroke';
+import { brushStrokes, STROKE_ROWS } from './brushstroke';
 import { castShadows } from './shadowColour';
 import { random } from './world';
 import { PART, plantGeometry, type Plant } from './gardenPlants';
@@ -251,7 +251,6 @@ export function gardenMaterial(time: THREE.Uniform<number>) {
   material.onBeforeCompile = shader => {
     castShadows(shader);
     shader.uniforms.windTime = time;
-    shader.uniforms.brushwork = BRUSHWORK;
     shader.uniforms.strokeMap = { value: brush };
     const varyings = /* glsl */ `
       varying vec4 vStroke; // length, signed width, part, brush row
@@ -260,7 +259,6 @@ export function gardenMaterial(time: THREE.Uniform<number>) {
     `;
     shader.fragmentShader = varyings + /* glsl */ `
       uniform sampler2D strokeMap;
-      uniform float brushwork;
     ` + shader.fragmentShader.replace('#include <color_fragment>', /* glsl */ `
         #include <color_fragment>
         float t = vStroke.x, side = vStroke.y, part = vStroke.z;
@@ -271,6 +269,7 @@ export function gardenMaterial(time: THREE.Uniform<number>) {
         // resolves. Take gradients before the per-fragment detail test.
         vec2 strokeX = dFdx(coords), strokeY = dFdy(coords);
         vec3 dabX = dFdx(vDab), dabY = dFdy(vDab);
+        float wetDab = 0.;
         if (detail > 0. && part < ${PART.pollen}. - 0.5) {
           vec2 stroke = textureGrad(strokeMap, coords, strokeX, strokeY).rg;
           float bristle = stroke.y - 0.44 * stroke.x;
@@ -281,6 +280,7 @@ export function gardenMaterial(time: THREE.Uniform<number>) {
           // Sample in leaf coordinates so the marks move with the gust.
           float pool = textureSize(tDabs, 0).x > 1 ? textureGrad(tDabs, vDab, dabX, dabY).r - 0.5 : 0.;
           float patchLight = smoothstep(0.055, 0.15, pool) - smoothstep(0.06, 0.17, -pool);
+          wetDab = detail * patchLight;
           float raised = 0.;
           if (part < ${PART.stem}.0 - 0.5) {
             // Branching veins are soft, broken and confined to broad leaves.
@@ -317,7 +317,7 @@ export function gardenMaterial(time: THREE.Uniform<number>) {
           if (surfaceWetness > 0.0) {
             vec3 sky = shGetIrradianceAt(vec3(0., 1., 0.), lightProbe);
             outgoingLight += wetReflection(normal * mat3(viewMatrix), geometryViewDir * mat3(viewMatrix),
-              sky, directionalLights[0].color * (1.0 - soarCast), 0.48);
+              sky, directionalLights[0].color * (1.0 - soarCast), 0.48, wetDab);
           }
         #endif
         #include <opaque_fragment>

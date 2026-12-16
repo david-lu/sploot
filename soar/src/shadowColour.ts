@@ -29,7 +29,6 @@ export const LOCAL_SHADOW_OPACITY = new THREE.Uniform(1);
 // The surface materials and the later actor/cloud pass shade the same point.
 export const SHADOW_UNIFORMS = {
   castStrength: new THREE.Uniform(1),
-  shadowBrushwork: BRUSHWORK,
   tDabs: new THREE.Uniform<THREE.Data3DTexture | null>(null),
   shadowBrushAmount: new THREE.Uniform(SHADOW_BRUSH.shadowBrushAmount),
   shadowBrushSize: new THREE.Uniform(SHADOW_BRUSH.shadowBrushSize),
@@ -206,7 +205,7 @@ export const SHADOW_COLOUR_GLSL = /* glsl */ `
 
 const SUN_REFLECTION_GLSL = /* glsl */ `
   uniform float buildingSpecular, distantSunlight, soarFadeFrom;
-  vec3 sunReflection(vec3 n, vec3 eye, vec3 beam, float polish) {
+  vec3 sunReflection(vec3 n, vec3 eye, vec3 beam, float polish, float dab) {
     // Reflect the visible sun. The direction used for shadow projection
     // stops descending at 16 degrees, well before the disc reaches the skyline.
     vec3 sun = normalize(shadowSun);
@@ -230,6 +229,7 @@ const SUN_REFLECTION_GLSL = /* glsl */ `
     // smooth patches. Stretch the latter vertically along the facade.
     float sheen = exp2(-14.0 * dot(gap, gap));
     float streak = exp2(-90.0 * dot(gap.xz, gap.xz) - 10.0 * gap.y * gap.y);
+    streak = brushedLobe(streak, dab);
     float glint = streak * streak * streak * streak;
     float edge = 1.0 - facing;
     float fresnel = 1.0 + 2.0 * edge * edge * edge;
@@ -237,44 +237,75 @@ const SUN_REFLECTION_GLSL = /* glsl */ `
     // Preserve the low sun's colour as the tone curve rolls the core toward white.
     float peak = max(max(beam.r, beam.g), max(beam.b, 1e-5));
     beam *= mix(vec3(1.0), beam / peak, 0.85 * low);
-    return beam * visible * fresnel * (0.026 * sheen
-      + wall * mix(0.015, 1.0, low) * polish * (0.8 * streak + 8.0 * glint));
+    return beam * visible * fresnel * (0.026 * brushedLobe(sheen, dab)
+      + wall * mix(0.015, 1.0, low) * polish * (1.0 + 0.85 * dab) * (0.8 * streak + 8.0 * glint));
   }
 `;
 
-// A thin film catches the sky at grazing angles even under a cast shadow.
-// Only the directional highlight needs a clear path to the sun. All inputs
-// are world space, before the common cloud cover, air and tone passes.
-const WET_REFLECTION_GLSL = /* glsl */ `
-  uniform float surfaceWetness, surfaceSpecularity;
+// Surface paint shared by the city, characters, props and foliage.
+const SURFACE_PAINT_GLSL = /* glsl */ `
+  uniform highp sampler3D tDabs;
+  uniform float brushwork, surfaceWetness, surfaceSpecularity;
   uniform vec3 wetSun;
-  vec3 wetReflection(vec3 n, vec3 eye, vec3 sky, vec3 beam, float gloss) {
+  // The same patch of paint catches both the sun and the sky. Crossfade
+  // fixed sizes as the drops, pools and finally whole storeys recede.
+  float dabLayer(vec3 p, float scale, float texels) {
+    return textureLod(tDabs, p * scale, log2(max(1.0, texels * scale))).r;
+  }
+  float reflectionDabs(vec3 p, float footprint) {
+    float size = float(textureSize(tDabs, 0).x);
+    if (brushwork <= 0.0 || size < 2.0 || footprint >= 5.0) return 0.0;
+    vec3 q = p + 0.31 * p.yzx - 0.19 * p.zxy;
+    float texels = size * footprint;
+    float far = smoothstep(0.22, 0.95, footprint);
+    float ink = 0.5;
+    if (far < 1.0) ink = dabLayer(q, 0.105, texels);
+    if (far > 0.0) ink = mix(ink, dabLayer(q.yzx, 0.018, texels), far);
+    if (footprint < 0.16) {
+      float drops = dabLayer(q.zxy + 0.49, 0.76, texels);
+      ink = mix(ink, drops, 0.68 * (1.0 - smoothstep(0.025, 0.16, footprint)));
+    }
+    float strength = brushwork * (1.0 - smoothstep(2.0, 5.0, footprint));
+    return strength * (2.0 * smoothstep(0.34, 0.66, ink) - 1.0);
+  }
+  // Widen and narrow the shoulder of a highlight. This stays monotone
+  // from zero to the peak, without throwing light far off the mirror angle.
+  float brushedLobe(float lobe, float dab) {
+    return lobe + 0.85 * dab * lobe * (1.0 - lobe);
+  }
+  // A thin film catches the sky at grazing angles even under a cast shadow.
+  // Only the directional highlight needs a clear path to the sun.
+  vec3 wetReflection(vec3 n, vec3 eye, vec3 sky, vec3 beam, float gloss, float dab) {
     vec3 reflected = reflect(-eye, n);
     float edge = 1.0 - clamp(dot(n, eye), 0.0, 1.0);
     float fresnel = 0.044 + 0.72 * edge * edge * edge * edge;
     float openSky = smoothstep(-0.55, 0.14, reflected.y);
-    vec3 shine = max(sky, 0.0) * (0.31831 * fresnel * openSky);
+    // Keep the faint head-on fill quiet. The paint shows in the stronger
+    // sky reflection seen across a wet roof or around a curved surface.
+    float skyDab = dab * smoothstep(0.0, 0.45, edge);
+    vec3 shine = max(sky, 0.0) * (0.31831 * fresnel * openSky * (1.0 + 0.85 * skyDab));
     float beamSide = smoothstep(0.0, 0.12, dot(n, wetSun)) * smoothstep(0.0, 0.04, wetSun.y);
     vec3 gap = reflected - wetSun;
-    float lobe = exp2(-12.0 * dot(gap, gap));
+    float lobe = brushedLobe(exp2(-12.0 * dot(gap, gap)), dab);
     float core = lobe * lobe * lobe;
-    shine += beam * (beamSide * (0.055 * lobe + 0.46 * core * core) * (1.0 + 3.0 * fresnel));
+    shine += beam * (beamSide * (0.055 * lobe + 0.46 * core * core) * (1.0 + 3.0 * fresnel) * (1.0 + 0.85 * dab));
     return surfaceSpecularity * surfaceWetness * gloss * shine;
   }
 `;
 
-export function wetSurface(shader: THREE.WebGLProgramParametersWithUniforms) {
+export function surfacePaint(shader: THREE.WebGLProgramParametersWithUniforms) {
+  shader.uniforms.tDabs = SHADOW_UNIFORMS.tDabs;
+  shader.uniforms.brushwork = BRUSHWORK;
   shader.uniforms.surfaceWetness = SHADOW_UNIFORMS.surfaceWetness;
   shader.uniforms.surfaceSpecularity = SHADOW_UNIFORMS.surfaceSpecularity;
   shader.uniforms.wetSun = SHADOW_UNIFORMS.shadowSun;
-  shader.fragmentShader = WET_REFLECTION_GLSL + shader.fragmentShader;
+  shader.fragmentShader = SURFACE_PAINT_GLSL + shader.fragmentShader;
 }
 
 // Perturb the transition in coverage, before applying shadow opacity, so
 // reducing the strength never brings grain into a solid patch of shade.
 const CAST_GLSL = /* glsl */ `
-  uniform highp sampler3D tDabs;
-  uniform float castStrength, shadowBrushwork, shadowBrushAmount, shadowBrushSize, shadowBrushSoft;
+  uniform float castStrength, shadowBrushAmount, shadowBrushSize, shadowBrushSoft;
   uniform float shadowBrushVariation;
   // Cut through the same volume of round, drying dabs as the clouds.
   // A second, thinner wash breaks up the rims without directional grain.
@@ -298,7 +329,7 @@ const CAST_GLSL = /* glsl */ `
     return (pigment - 0.5) * mix(1.0, 0.62 + 0.94 * load, variation);
   }
   float brushedCast(float cover, float boundary, vec3 p, float farMix) {
-    float amount = shadowBrushwork * shadowBrushAmount * smoothstep(0.0, 0.08, boundary);
+    float amount = brushwork * shadowBrushAmount * smoothstep(0.0, 0.08, boundary);
     // Measure the pixel footprint before branching on coverage. Sample in
     // metres so a wash wraps around a corner and stays put as the eye moves.
     vec3 q = p * (1.5 / max(0.25, shadowBrushSize));
@@ -320,7 +351,6 @@ const CAST_GLSL = /* glsl */ `
 /** The maps have different resolutions and update rates, but block one sun. */
 export function castShadows(shader: THREE.WebGLProgramParametersWithUniforms) {
   Object.assign(shader.uniforms, SHADOW_UNIFORMS);
-  wetSurface(shader);
   shader.fragmentShader = '#define SOAR_CAST_RECEIVER\n' + ACTOR_SHADOW_GLSL + CAST_GLSL
     + shader.fragmentShader.replace('#include <lights_fragment_begin>', /* glsl */ `
     #include <lights_fragment_begin>
@@ -356,6 +386,7 @@ export function castShadows(shader: THREE.WebGLProgramParametersWithUniforms) {
       soarCast *= smoothstep(0.0, 0.10, soarFacing);
       reflectedLight.directDiffuse *= 1.0 - soarCast;
     #endif`);
+  surfacePaint(shader);
 }
 
 /** Apply the same lighting to concrete, pencil edges and the fallback blocks. */
@@ -422,7 +453,8 @@ export function surfaceShadows(shader: THREE.WebGLProgramParametersWithUniforms)
         gloss = mix(0.22, 0.34 + 1.25 * polish, bareConcrete);
         reflectionStrength *= bareConcrete;
       #endif
-      if ((reflectionStrength > 0.0 && exposureToSun > 0.0) || surfaceWetness > 0.0) {
+      float footprint = max(length(dFdx(fromEye)), length(dFdy(fromEye)));
+      if (surfaceSpecularity > 0.0 && ((reflectionStrength > 0.0 && exposureToSun > 0.0) || surfaceWetness > 0.0)) {
         vec3 n = geometryNormal;
         #ifdef USE_NORMALMAP
           // Fine relief should break the sheen without scattering it into sparks.
@@ -433,14 +465,15 @@ export function surfaceShadows(shader: THREE.WebGLProgramParametersWithUniforms)
         #endif
         n = n * mat3(viewMatrix);
         vec3 eye = geometryViewDir * mat3(viewMatrix);
-        reflection = surfaceSpecularity * reflectionStrength * sunReflection(n, eye, sunlight, polish);
+        float dab = reflectionDabs(castPoint, footprint);
+        reflection = surfaceSpecularity * reflectionStrength * sunReflection(n, eye, sunlight, polish, dab);
         if (surfaceWetness > 0.0) {
           #if defined(CITY_CONCRETE) && !defined(CITY_EDGE)
             if (n.y > 0.85 && distanceToEye < 55.0 && bareConcrete > 0.0)
               gloss *= mix(1.0, roofGloss(vConcrete.xz, distanceToEye), bareConcrete);
           #endif
           film = wetReflection(n, eye, sky, sunlight * (1.0 - soarCast) * reflectionStrength,
-            gloss * (1.0 - shelter));
+            gloss * (1.0 - shelter), dab);
         }
       }
       outgoingLight = paintShadow(lit, strength, blocked, sky, view, cameraPosition.y + fromEye.y,

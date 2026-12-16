@@ -30,6 +30,10 @@ describe('the gunners', () => {
     g.step(still([80, 100, 0]), DT);
     expect(g.bolts.length).toBeGreaterThan(0);
     expect(g.missiles.length).toBeGreaterThan(0);
+    expect(g.shots).toHaveLength(g.fired);
+    expect(g.launches).toHaveLength(g.launched);
+    expect(g.shots[0]).not.toEqual(g.bolts[0].pos);
+    expect(g.launches[0]).not.toEqual(g.missiles[0].pos);
     g.kill(leader, [0, 61, 1]);
     g.pin(second);
     leader.pos[0] += 5;
@@ -37,7 +41,7 @@ describe('the gunners', () => {
     g.reset();
     expect(g.gunners).toEqual(fresh.gunners);
     expect(g.near(0, 0)[0]).toBe(leader);
-    expect(g).toMatchObject({ awake: [], bolts: [], missiles: [], blasts: [], fired: 0, hits: 0, launched: 0, killed: 0 });
+    expect(g).toMatchObject({ awake: [], bolts: [], missiles: [], blasts: [], shots: [], launches: [], fired: 0, hits: 0, launched: 0, killed: 0 });
 
     const far = still([GUNNER_RANGE + 80, 100, 0]);
     steps(g, far, 6);

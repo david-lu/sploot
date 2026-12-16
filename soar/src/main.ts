@@ -54,6 +54,7 @@ import { WALL_KNOBS, wallPanel } from './wallPanel';
 import { City, NEAR_SHADOW_FILTER, SATURATION as BUILDING_SATURATION } from './city';
 import { CitySolid } from './solid';
 import { EDGE_LAYER, SEE_THROUGH_LAYER, Picture, createRenderer } from './takram';
+import { ActionSounds } from './actionSounds';
 import { AMBIENT_SOUNDS, Sound, validAmbientSound } from './sound';
 import { UPDRAFT_NAMES, makeWorld, type Vec3 } from './world';
 
@@ -186,6 +187,7 @@ function setNoclip(on: boolean) {
 function showNoclip() { panel.show('Noclip', flyer.noclip); hudClock = 1; }
 // The sound (sound.ts): started on the first key or click, as browsers ask.
 const sound = new Sound(import.meta.env.BASE_URL);
+const actions = new ActionSounds(sound);
 // --- Rendering ---
 const renderer = createRenderer();
 renderer.shadowMap.enabled = true;
@@ -647,6 +649,7 @@ function clearInput() {
 function respawnAtCheckpoint() {
   bow.reset();
   flyer.respawn();
+  sound.reset();
   gunners.reset();
   gunnerBodies.reset();
   effects.reset();
@@ -696,7 +699,7 @@ window.addEventListener('keydown', (e) => {
     case 'Space': pressJump(); e.preventDefault(); break;
     case 'KeyF': meleePressed = true; break;
     case 'KeyR': respawnAtCheckpoint(); break;
-    case 'KeyT': bow.reset(); flyer.toTower(); break;
+    case 'KeyT': bow.reset(); sound.reset(); flyer.toTower(); break;
     case 'KeyE': if (!flyer.noclip) interactPressed = true; break;
     case 'KeyQ': if (!flyer.noclip && flyer.mode !== 'mounted') return; break;
     case 'KeyC': flyer.toggleCrouch(); break;
@@ -741,7 +744,7 @@ function readController(seconds: number) {
   interactPressed ||= pad.interact;
   if (pad.crouch) flyer.toggleCrouch();
   if (pad.respawn) respawnAtCheckpoint();
-  if (pad.tower) { bow.reset(); flyer.toTower(); }
+  if (pad.tower) { bow.reset(); sound.reset(); flyer.toTower(); }
   if (pad.lookX || pad.lookY) lookAround(pad.lookX * 3 * seconds, pad.lookY * 2 * seconds);
   if (pad.zoom) zoomBy(pad.zoom * 1.3 * seconds);
   return pad;
@@ -1056,7 +1059,7 @@ let mouseLook: HTMLInputElement;
   });
   panel.slider(weather, {
     label: SKY_KNOBS.specularity, value: options.specularity, min: 0, max: 200, step: 1, scale: 100, suffix: '%',
-    tip: 'Scale highlights on buildings, wet surfaces and sunlit clouds. At 100% each material uses its own setting.',
+    tip: 'Scale highlights on buildings, wet surfaces and sunlit clouds. At 100% each material uses its own setting. Adjust the watercolour dabs with Picture → Brushwork.',
     set: v => { options.specularity = v; applyOptions(); },
   });
   panel.percentSlider(weather, {
@@ -1123,7 +1126,7 @@ let mouseLook: HTMLInputElement;
   });
   panel.percentSlider(picture, {
     label: SKY_KNOBS.brushwork, value: options.brushwork,
-    tip: 'Strength of the brush marks on Fey’s hair, nearby plaster, rooftop equipment, the sky, the whale, the walrus, cast shadow edges and transitions between cloud colours. Bounce texture controls the reflected light separately.',
+    tip: 'Adjust the dabs in highlights and the brush marks on Fey’s hair, plaster, rooftop equipment, the sky, the whale, the walrus, shadow edges and cloud transitions. Bounce texture controls cloud bounce separately.',
     set: (v) => { options.brushwork = v; applyOptions(); },
   });
   panel.number(picture, { label: SKY_KNOBS.paintFilter, tip: 'The finished picture repainted in flat touches of colour with their edges kept (a Kuwahara filter): how broad the touches are, in pixels. Fine detail far off, a tower’s hundred windows, goes to brushwork (0: off, and it costs nothing)', value: options.paintFilter, min: 0, max: 8, step: 0.5, reset: CLEAR.paintFilter, format: (v) => `${v.toFixed(1)} px`, set: (v) => { options.paintFilter = v; applyOptions(); } });
@@ -1702,14 +1705,14 @@ function arrowImpact({ at, dir, robot }: ArrowImpact) {
   effects.hit(at, dir, robot ? 1 : 0.35);
   if (robot) {
     hitFlash = 0.18;
-    sound.play('hit', 0.85);
+    sound.play('hit', 0.85, { rate: 1.28 });
     if (robot.lastHit === 'headshot') {
       banner('Headshot', 0.7);
-      sound.play('slam', 0.55, { delay: 0.04 });
+      sound.play('slam', 0.55);
     }
   } else {
     const distance = camera.position.distanceTo(new THREE.Vector3(...at));
-    sound.play('bump', 0.5 * Math.min(1, 12 / distance));
+    sound.play('concrete', 0.5 * Math.min(1, 12 / distance));
   }
 }
 
@@ -1951,53 +1954,13 @@ function markExecutable(held: ReturnType<typeof heldControls>) {
   markerEl.classList.remove('show');
 }
 
-// --- Sound: the wind as she goes, and what happens, heard as it happens ---
-const heard = { mode: flyer.mode, move: -1, foot: '' as '' | 'L' | 'R' };
-function chainJump() {
-  sound.play('push', 1);
-  sound.play('jump', 0.8, { delay: 0.03 });
-}
-function listen() {
-  const v = flyer.vel, speed = Math.hypot(v[0], v[1], v[2]);
-  sound.update({ mode: flyer.mode, speed, altitude: flyer.altitude, brake: flyer.airBrake }, options.ambientSound, options.rain);
-  const mode = flyer.mode;
-  if (mode !== heard.mode) {
-    // (Knocked out: her body slamming into whatever it was, and the concrete under it.)
-    if (mode === 'crashed') { sound.play('slam', 1); sound.play('concrete', 0.8, { delay: 0.01 }); }
-    // A jump: the push off the roof (harder off a run), and a breath of air.
-    if (mode === 'mounted') sound.play('land', 0.7, { rate: 0.76 });
-    if (mode === 'air' && (heard.mode === 'ground' || heard.mode === 'mounted') && v[1] > 1) {
-      const running = Math.min(1, Math.hypot(v[0], v[2]) / 7);
-      sound.play('push', 0.75 + 0.25 * running);
-      sound.play('jump', 0.6 + 0.6 * running, { delay: 0.03 });
-    }
-    // On a run-out the stride below supplies the second footfall.
-    if (mode === 'ground' && (heard.mode === 'flying' || heard.mode === 'air')) {
-      const hard = Math.min(1, 0.4 + (flyer.landSpeed + flyer.landDrop) / 35);
-      sound.play('step', 1.2 + 0.8 * hard, { rate: 0.92 - 0.1 * hard });
-      if (flyer.landing !== 'run') sound.play('step', 1 + 0.7 * hard, { rate: 0.9 - 0.1 * hard, delay: 0.022 + Math.random() * 0.015 });
-      if (flyer.landing === 'roll') sound.play('roll', 1, { delay: 0.055 });
-      // The palm hits a beat after her foot.
-      if (flyer.landing === 'fourpoint' || (heard.mode === 'flying' && flyer.landing === 'soft')) {
-        sound.play('step', flyer.landing === 'fourpoint' ? 1.1 : 0.8, { delay: 0.085, rate: 1.15 });
-      }
-    }
-    heard.mode = mode;
-  }
-  // Footsteps: as each foot comes down (the lower foot changes over), on her feet and going somewhere. Harder at a run.
-  const st = fey.state, feet = fey.feet;
-  if (mode === 'ground' && !flyer.busy && st.speed > 0.4 && st.jump + st.fall < 0.3) {
-    const lower = feet < -0.008 ? 'L' : feet > 0.008 ? 'R' : heard.foot;
-    if (heard.foot && lower !== heard.foot) {
-      const gain = (0.45 + 0.55 * Math.min(1, st.speed / 7)) * (1 - 0.65 * flyer.crouch);
-      sound.play('step', gain, { rate: 0.95 + Math.min(0.12, st.speed * 0.015) });
-    }
-    heard.foot = lower;
-  } else heard.foot = '';
-  // (Each strike of her combo as it starts.)
-  const move = flyer.attack?.move ?? flyer.jumpKick?.move ?? -1;
-  if (move >= 0 && move !== heard.move) sound.play('swing');
-  heard.move = move;
+// Simultaneous shots share a voice. Use the nearest source even if its
+// projectile already hit something and vanished in this step.
+function nearestSound(origins: Vec3[]) {
+  const p = camera.position;
+  let distance = Infinity;
+  for (const [x, y, z] of origins) distance = Math.min(distance, Math.hypot(x - p.x, y - p.y, z - p.z));
+  return distance;
 }
 
 /**
@@ -2017,24 +1980,30 @@ function walrusInView(seat: Vec3) {
   return onScreen.intersectsSphere(swimBounds);
 }
 function nearMisses() {
+  if (!gunners.bolts.length) return;
   const hitRadius = flyer.executing ? EXECUTE_HIT_RADIUS : HIT_RADIUS;
   const p = flyer.pos, right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+  const travel = new THREE.Vector3(...p).sub(new THREE.Vector3(...flyer.prevPos));
   camera.updateMatrixWorld();
   onScreen.setFromProjectionMatrix(viewMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
   for (const b of gunners.bolts) {
     if (whizzed.has(b)) continue;
+    // The closest point must fall inside this tick of relative motion.
+    // A fast dive can carry her across the path of the bolt.
     const rel = new THREE.Vector3(b.pos[0] - p[0], b.pos[1] - p[1], b.pos[2] - p[2]);
-    const dir = new THREE.Vector3(...b.vel).normalize();
-    const along = rel.dot(dir);
-    // (Not yet past her, or long gone.)
-    if (along < 0 || along > 20) continue;
+    const path = new THREE.Vector3(...b.vel).multiplyScalar(STEP).sub(travel);
+    const lengthSq = path.lengthSq(), past = rel.dot(path);
+    if (!lengthSq || past < 0 || past > lengthSq) continue;
     whizzed.add(b);
-    const miss = rel.clone().addScaledVector(dir, -along).length();
+    const fraction = past / lengthSq;
+    rel.addScaledVector(path, -fraction);
+    const miss = rel.length();
     if (miss < hitRadius || miss > NEAR_MISS) continue;
-    // (On the screen: somewhere along the 20 m of its path around where it passed her closest, inside the picture.)
-    const at = new THREE.Vector3(...b.pos), seen = [0, 0.25, 0.5, 0.75, 1].some((k) => onScreen.containsPoint(at.clone().addScaledVector(dir, -(along + 20 * (k - 0.5)))));
-    if (!seen) continue;
-    const side = rel.clone().addScaledVector(dir, -along).dot(right) / Math.max(miss, 1e-3), across = dir.dot(right);
+    const dir = new THREE.Vector3(...b.vel);
+    const at = new THREE.Vector3(...b.pos).addScaledVector(dir, -fraction * STEP);
+    dir.normalize();
+    if (![-10, -5, 0, 5, 10].some(d => onScreen.containsPoint(at.clone().addScaledVector(dir, d)))) continue;
+    const side = rel.dot(right) / miss, across = path.normalize().dot(right);
     const clamp = (x: number) => Math.max(-1, Math.min(1, x));
     sound.play('whiz', 0.35 + 0.65 * (1 - miss / NEAR_MISS), { pan: clamp(-across * 0.8 + side * 0.3), panTo: clamp(across * 0.8 + side * 0.3), glide: 0.8 });
   }
@@ -2113,7 +2082,7 @@ function frame(now: number) {
   focused = [...flyer.pos];
   acc += dt;
   while (acc >= STEP) {
-    const c = controls(held);
+    const c = controls(held), before = flyer.mode;
     if (flyer.mode === 'flying' && !flyer.executing && !bow.aiming) {
       // A fresh brake press cancels any unfinished camera gesture. Further
       // mouse movement still takes over steering from the landing guide.
@@ -2134,25 +2103,20 @@ function frame(now: number) {
     // Flying with a gunner marked: F swoops on it (the keys are hers again once it's done). Just after a kill, with
     // another marked: F leaps at that one too, a chain.
     if (c.melee && execTarget) {
-      const airborneChain = flyer.canChain && flyer.mode === 'air';
       if (flyer.execute(execTarget.pos, execTarget.yaw, !!execTarget.jet)) {
         gunners.pin(execTarget); executing = execTarget; execTarget = null; c.melee = false;
-        if (airborneChain && !flyer.execution?.plant) chainJump();
       }
     }
-    const hop = flyer.execution;
-    if (hop?.phase === 'swoop' && hop.plant && hop.t < hop.lead && hop.t + STEP >= hop.lead) chainJump();
     const approach = flyer.attack?.aim;
     const travel = approach?.travel ?? 0;
     whale.floor.time = clock - acc + STEP;
     const called = c.summon && flyer.canSummon, waiting = flyer.walrus;
     flyer.step(c, STEP, gunnerBodies.ragdolls);
-    if (c.summon) {
-      if (flyer.walrus && waiting !== flyer.walrus) sound.play('whistle', 1, { delay: flyer.mode === 'ground' ? 0.2 : 0 });
-      else if (called) banner('The walrus needs more room', 1.3);
+    actions.step(flyer, before, c.jump, STEP);
+    if (c.summon && waiting === flyer.walrus) {
+      if (called) banner('The walrus needs more room', 1.3);
       else if (flyer.walrusCooldown && flyer.mode !== 'mounted') banner(`Whistle again in ${Math.ceil(flyer.walrusCooldown)}s`, 1);
     }
-    if (flyer.flyby && flyer.flyby.previous < -0.14 && flyer.flyby.t >= -0.14) sound.play('swing', 1, { rate: 0.84 });
     // Throw dust once as the rear boot pushes off, only if she really moved.
     if (approach && approach.gap >= 1 && travel < 0.16 && approach.travel >= 0.16) {
       const [x, y, z] = flyer.prevPos;
@@ -2164,7 +2128,6 @@ function frame(now: number) {
     if (flyer.ragdoll) for (const hit of flyer.ragdoll.impacts) heardHits.push(hit.loss);
     // (The gunners on the rooftops: aiming, firing, and a bolt finding her.)
     // (Down, or getting up, she's left alone.)
-    const firedBefore = gunners.fired, launchedBefore = gunners.launched;
     const struck = gunners.step(flyer.gunnerTarget, STEP);
     bow.step(STEP, arrowImpact);
     if (struck) {
@@ -2174,9 +2137,8 @@ function frame(now: number) {
       flyer.shot(struck); hurtFlash = 1; sound.play('hurt');
     }
     // (A missile away: the launch heard by how near it is, and a warning if it's after her.)
-    if (gunners.launched > launchedBefore) {
-      const m = gunners.missiles[gunners.missiles.length - 1];
-      const far = m ? camera.position.distanceTo(new THREE.Vector3(...m.pos)) : Infinity;
+    if (gunners.launches.length) {
+      const far = nearestSound(gunners.launches);
       if (far < 600) sound.play('launch', Math.min(1, 80 / Math.max(1, far)), { far: far / 500 });
       if (flyer.mode !== 'crashed') banner('Missile!', 1.2);
     }
@@ -2193,9 +2155,8 @@ function frame(now: number) {
       }
     }
     // (A bolt fired: heard by how near it is.)
-    if (gunners.fired > firedBefore) {
-      const b = gunners.bolts[gunners.bolts.length - 1];
-      const far = b ? camera.position.distanceTo(new THREE.Vector3(...b.pos)) : Infinity;
+    if (gunners.shots.length) {
+      const far = nearestSound(gunners.shots);
       if (far < 500) sound.play('shot', Math.min(1, 60 / Math.max(1, far)), { far: far / 400 });
     }
     // (Her own blows, on any gunner in reach.)
@@ -2210,11 +2171,11 @@ function frame(now: number) {
         const at: Vec3 = [g[0], g[1] + EXECUTE_CHEST + 0.12, g[2]];
         for (let i = 0; i < 3; i++) at[i] -= 0.22 * d[i] + 0.36 * forward[i];
         effects.kick(at, d, left, up);
-        sound.play('hit', 1); sound.play('slam', 1, { rate: 0.79, delay: 0.025 });
+        sound.play('hit', 1); sound.play('slam', 1, { rate: 0.79 });
         shake.boom = Math.max(shake.boom, 0.82);
       } else {
         effects.hit([g[0] - d[0] * 0.3, g[1] + 1.3, g[2] - d[2] * 0.3], [d[0], 0.4, d[2]], 1.4 + 0.8 * power);
-        sound.play('hit', 1); sound.play('slam', 0.7 + 0.3 * power, { delay: 0.05 });
+        sound.play('hit', 1); sound.play('slam', 0.7 + 0.3 * power);
         shake.boom = Math.max(shake.boom, 0.45 + 0.15 * power);
         hitStop = hitStopLength = HIT_STOP;
       }
@@ -2229,8 +2190,8 @@ function frame(now: number) {
         // At the height of the standing fist the robot's waist sits behind its chest plate.
         const [x, , z] = hit.pos, inset = standingPunch ? 0.16 : 0.3;
         effects.hit([x - dir[0] * inset, at[1], z - dir[2] * inset], [dir[0], 0.25, dir[2]], hard);
-        sound.play('hit', Math.min(1, hard + 0.2));
-        if (hit.down) sound.play('slam', 0.55, { delay: 0.04 });
+        sound.play('hit', Math.min(1, hard + 0.2), { rate: blow === 'kick' ? 0.88 : 1 });
+        if (hit.down) sound.play('slam', 0.55);
         shake.boom = Math.max(shake.boom, 0.32 * hard);
         hitStop = hitStopLength = 0.09 * hard;
       }
@@ -2240,7 +2201,7 @@ function frame(now: number) {
     // And they're solid: on her feet she's stopped by one (walked round, not through); flying into one knocks her down.
     if (flyer.mode !== 'crashed' && flyer.mode !== 'mounted' && !flyer.executing && !flyer.climb) {
       const inWay = gunners.touching(flyer.pos, 0.35, flyer.pos[1] - flyer.hip, flyer.height);
-      if (inWay && flyer.mode === 'flying') flyer.knock('Flew into a gunner');
+      if (inWay && flyer.mode === 'flying') { flyer.knock('Flew into a gunner'); sound.play('slam'); }
       else if (inWay) { flyer.pos[0] += inWay.push[0]; flyer.pos[2] += inWay.push[1]; }
     }
     acc -= STEP;
@@ -2254,7 +2215,7 @@ function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: numb
   const a = acc / STEP, pp = flyer.prevPos, p = flyer.pos;
   flyer.renderAlpha = a;
   flyer.renderPos = [pp[0] + (p[0] - pp[0]) * a, pp[1] + (p[1] - pp[1]) * a, pp[2] + (p[2] - pp[2]) * a];
-  if (flyer.lost !== lostBefore) bow.reset();
+  if (flyer.lost !== lostBefore) { bow.reset(); sound.reset(); }
   const wasAiming = bow.aiming;
   bow.update(flyer, inputTime);
   if (wasAiming && !flyer.canDrawBow) banner('Out of stamina', 0.85);
@@ -2294,7 +2255,8 @@ function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: numb
   markLanding();
   // (Who's after her: the detection ring round the middle of the picture. Not while she's down, or the HUD's off.)
   threat.update(gunners, camera, viewport, dt / Math.max(timeScale.value, 1e-3), flyer.mode !== 'crashed');
-  listen();
+  sound.update({ mode: flyer.mode, speed: Math.hypot(...flyer.vel), altitude: flyer.altitude, brake: flyer.airBrake }, options.ambientSound, options.rain);
+  actions.stride(flyer, fey);
   collisions();
   sky.follow(camera, skySun);
   lightWorld(dt || 1 / 60);

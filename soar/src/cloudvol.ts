@@ -1713,12 +1713,16 @@ const BALL_FRAG = /* glsl */ `
     outColour = vec4(c, a);
     float drag = custom >= 1.0 ? pressure : brushDrag(paintPos, Nb, foot / textureScale, sun, beam, bounce);
     float pigmentLoad = 0.5, moisture = 0.5, breadth = 1.0;
+    float sheenDabs = 0.0;
     if (textureStrength > 0.0 && (edgeWash.x > 0.0 || foldWash > 0.0) && textureSize(tDabs, 0).x > 1) {
       float size = textureLod(tWash, vFormC / 815.0, 1.0).r;
       float unit = 0.009 * (1.0 + (size - 0.5) * 1.25 * edgeBrush.z) / (textureScale * edgeBrush.x);
       moisture = wetness(vWorld, washVariation);
       breadth = bleedScale(vWorld);
       pigmentLoad = dapple(vWorld, unit, foot, diffusion(moisture, washVariation));
+      // Keep round dabs in the glint even where close strokes take over.
+      // The resolve admits this pressure only across a real colour break.
+      sheenDabs = foldWash * (2.0 * smoothstep(0.34, 0.66, pigmentLoad) - 1.0);
       // As the broad dabs fill the view, pick out smaller sweeps of the
       // same brush. These affect pressure only, never the base colours.
       float close = closePaint(fragD);
@@ -1741,6 +1745,7 @@ const BALL_FRAG = /* glsl */ `
     // Ease the paint out before the coverage resolve starts mixing it
     // with the bank behind it.
     drag = mix(drag, pressure, custom) + bouncePressure;
+    drag += 4.0 * brushwork * sheenDabs * sheen * (1.0 - sheen);
     drag *= smoothstep(106.0, 136.0, fragD);
     // Byte 128 is neutral. Only the later colour-boundary test admits drag.
     outDrag = vec4((128.0 + 127.0 * clamp(drag * (1.65 * textureStrength), -1.0, 1.0)) / 255.0,
@@ -2357,7 +2362,8 @@ const COMPOSITE_GLSL = /* glsl */ `
 
   // The distant deck is a height field with no silhouette against the
   // sky. Borrow pigment only across a real change of light on its slopes.
-  float seaWash(vec2 uv, float height, float lod, float footprint, float light, vec3 normal) {
+  float seaWash(vec2 uv, float height, float lod, float footprint, float light, vec3 normal, out float sheenDabs) {
+    sheenDabs = 0.0;
     float strength = min(1.0, textureStrength * (edgeWash.x + (1.0 - edgeWash.x) * 0.6 * foldWash));
     if (strength <= 0.0 || textureSize(tDabs, 0).x < 2) return light;
     vec2 along = sunWorld.xz + vec2(0.32, 0.45);
@@ -2376,6 +2382,7 @@ const COMPOSITE_GLSL = /* glsl */ `
     float wet = wetness(world, washVariation);
     float ink = dapple(world, unit, footprint, diffusion(wet, washVariation));
     float drag = smoothstep(0.24, 0.74, ink) * 2.0 - 1.0;
+    sheenDabs = drag * edge * min(1.0, foldWash * textureStrength);
     float pull = drag > 0.0 ? max(0.0, max(a, b)) : min(0.0, min(a, b));
     return light + clamp(pull, -0.24, 0.24) * abs(drag) * edge * strength * washCoverage(wet);
   }
@@ -2431,7 +2438,8 @@ const COMPOSITE_GLSL = /* glsl */ `
                 - 0.34 - 0.11 * sunWorld.y + bend.x * 0.18;
     float away = cloudAway(ray, sunWorld);
     float custom = bandShare(bandCount, awayBandCount, away);
-    if (custom < 1.0) light = mix(seaWash(uv, height, lod, footprint, light, normal), light, custom);
+    float sheenDabs = 0.0;
+    if (custom < 1.0) light = mix(seaWash(uv, height, lod, footprint, light, normal, sheenDabs), light, custom);
     vec3 crest = cloudStop(3, away);
     vec3 shade = distantShade(away, smoothstep(-0.46, 0.24, light));
     vec3 lit = mix(cloudStop(2, away), crest, cloudHighlight(0.26, 0.65, light, awayBandSoftness(away)));
@@ -2443,6 +2451,9 @@ const COMPOSITE_GLSL = /* glsl */ `
       colour = mix(colour, cloudBandPaint(value, away, vec3(p.x, seaBase + height * relief, p.y), footprint, true, pressure), custom);
     }
     float sheen = cloudSheen(normal, sunWorld, -ray) * sun;
+    // The distant deck has no boundary pass. Use the slope break measured
+    // by seaWash and taper to zero at either end of the reflection.
+    sheen += skyBrushwork * (1.0 - custom) * sheenDabs * sheen * (1.0 - sheen);
     // The sea uses linear colour, so square the pigment gain.
     colour += max(sheenGain * sheenGain * crest - colour, vec3(0.0)) * sheen;
     colour = cloudInAir(colour, ray, dist, v, horizon, 1.0 - sun);

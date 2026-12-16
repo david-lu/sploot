@@ -796,6 +796,45 @@
     const dry = glint(0, '', undefined, 0), wet = glint(0, '', undefined, 1);
     const specOK = dry > 5 && wet > dry && Math.abs(glint(0, 'building', undefined, 0)) < 2;
     output.textContent += `${specOK ? 'PASS' : 'FAIL'}  specularity on dry and wet paint  ${[dry, wet].map(Math.round)}\n`;
+    // A plain wall isolates the reflection from the plaster and cast wash.
+    // Check the dry glint and the wet sky independently, then shift the
+    // projection by four pixels and compare the same points on the wall.
+    const brush = BRUSHWORK.value;
+    const wallPaint = roof.material.color.clone();
+    roof.material.color.set('#303343');
+    caster.castShadow = false;
+    picture.shadowsStale = true;
+    for (const film of [0, 1]) {
+      if (film) {
+        // At grazing incidence the sky shows clearly even with the sun glint off.
+        camera.position.set(-0.46, -slope, 0.89).setLength(4);
+        camera.lookAt(0, 0, 0);
+      }
+      function paint(amount, specularity = 1) {
+        BRUSHWORK.value = amount;
+        picture.setLightAndShade({ ...sunset, wetness: film, buildingSpecular: 1 - film, specularity });
+        return frame(false, false);
+      }
+      const plain = paint(0, 0), matte = paint(1, 0);
+      const smooth = paint(0), dabs = paint(1);
+      camera.setViewOffset(320, 200, 4, 0, 320, 200);
+      const moved = paint(1);
+      camera.clearViewOffset();
+      let lighter = 0, darker = 0, drift = 0, off = 0;
+      for (let y = 60; y < 140; y++) for (let x = 132; x < 188; x++) {
+        const i = 4 * (320 * y + x);
+        const value = (pixels, at = i) => brightness(pixels.subarray(at, at + 3));
+        const change = value(dabs) - value(smooth);
+        if (change > 2) lighter++;
+        if (change < -2) darker++;
+        if (Math.abs(value(moved, i - 16) - value(dabs)) > 2) drift++;
+        off = Math.max(off, Math.abs(value(matte) - value(plain)));
+      }
+      const stable = Math.min(lighter, darker) > 50 && drift < 10 && off < 2;
+      output.textContent += `${stable ? 'PASS' : 'FAIL'}  ${film ? 'wet sky' : 'dry sun'} dabs, lighter, darker, drift and off  ${[lighter, darker, drift, off]}\n`;
+    }
+    BRUSHWORK.value = brush;
+    roof.material.color.copy(wallPaint);
     // Hold the reflection angle fixed. Only the amount of intervening air changes.
     picture.setHazeProfile(null);
     picture.clouds.setHaze(0.5, sunset.draw);

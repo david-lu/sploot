@@ -1,11 +1,11 @@
 import * as THREE from 'three';
 import { CHARCOAL_STENCIL, FISH_STENCIL } from './actorShadows';
 import { fishBend, fishMotion, hideWash, whalePaint } from './animalPaint';
-import { BRUSHWORK, brushTexture } from './brushstroke';
+import { brushTexture } from './brushstroke';
 import { bindDissolve } from './dissolve';
 import { bindOutpostFinish, type OutpostFinish } from './outpostFinish';
 import { bindFishLight } from './fishLight';
-import { castShadows, wetSurface } from './shadowColour';
+import { castShadows, surfacePaint } from './shadowColour';
 import charcoalUrl from '../../src/brushes/charcoal.png?url';
 
 // Bring the darker imported armour and equipment into the range of
@@ -89,7 +89,6 @@ const projection = /* glsl */ `
 
 const brush = /* glsl */ `
   uniform sampler2D tActorBrush;
-  uniform float brushwork;
   #ifdef CHARCOAL_WALRUS
     // Blend fine bristle tracks into each stroke at riding distance.
     vec2 strokeAt(vec2 uv) { return texture2D(tActorBrush, uv, 0.85).rg - 0.5; }
@@ -211,12 +210,13 @@ const shade = /* glsl */ `
     // Lift only the missing light, keeping the two shadow tones distinct.
     vec3 shadedPaint = diffuseColor.rgb * shadow * fill * (1.5 * RECIPROCAL_PI);
     outgoingLight += 0.46 * max(shadedPaint - outgoingLight, 0.0);
-    if (surfaceWetness > 0.0) {
+    if (surfaceWetness > 0.0 && surfaceSpecularity > 0.0) {
       // Keep the portrait soft and let the hair and cloth catch the sky.
       float gloss = (0.64 + 0.26 * hair - 0.44 * skin) * (1.0 + 0.38 * stroke);
       float visibility = clamp(light / max(0.001, dot(normal, directionalLights[0].direction)), 0.0, 1.0);
+      float dab = reflectionDabs(vPaper, max(length(dFdx(vPaper)), length(dFdy(vPaper))));
       outgoingLight += wetReflection(normal * mat3(viewMatrix), geometryViewDir * mat3(viewMatrix),
-        sky, directionalLights[0].color * visibility, gloss);
+        sky, directionalLights[0].color * visibility, gloss, dab * (1.0 - 0.75 * skin));
     }
   #endif
   // Draw the grain and contour over the reflected light too.
@@ -268,7 +268,7 @@ export function charcoalMaterial(material: THREE.MeshLambertMaterial, surface: s
   material.customProgramCacheKey = charcoalKey;
   material.onBeforeCompile = (shader) => {
     if (metal || player) castShadows(shader);
-    else wetSurface(shader);
+    else surfacePaint(shader);
     if (!metal) {
       // Fey never casts into the city maps. Offsetting a sample along
       // each lock's normal by the wall bias splits a single shadow edge.
@@ -276,11 +276,11 @@ export function charcoalMaterial(material: THREE.MeshLambertMaterial, surface: s
         '#undef HAS_NORMAL\n#include <shadowmap_vertex>');
     }
     if (name === 'hair' || name === 'prop') {
-      // A strand or shutter edge can cover just one MSAA sample. Fish
-      // need colour there too. At the pixel centre a thin fin can
-      // extrapolate its vertex colours far beyond the painted range.
+      // A strand or shutter edge can cover just one MSAA sample. On
+      // fins and eyelids, sampling at the pixel centre can extrapolate
+      // vertex colours far beyond the painted range as well.
       for (const part of ['logdepthbuf', 'shadowmap', 'normal', 'color'] as const) {
-        if (part === 'color' && detail?.kind !== 'fish') continue;
+        if (part === 'color' && detail?.kind !== 'fish' && detail?.kind !== 'walrus') continue;
         const vs = `${part}_pars_vertex` as const, fs = `${part}_pars_fragment` as const;
         shader.vertexShader = shader.vertexShader.replace(`#include <${vs}>`, THREE.ShaderChunk[vs].replaceAll('varying ', 'centroid varying '));
         shader.fragmentShader = shader.fragmentShader.replace(`#include <${fs}>`, THREE.ShaderChunk[fs].replaceAll('varying ', 'centroid varying '));
@@ -288,7 +288,6 @@ export function charcoalMaterial(material: THREE.MeshLambertMaterial, surface: s
     }
     if (name === 'hair' || (detail && detail.kind !== 'fish')) {
       shader.uniforms.tActorBrush = { value: brushTexture() };
-      shader.uniforms.brushwork = BRUSHWORK;
       shader.fragmentShader = brush + shader.fragmentShader;
     }
     if (name === 'hair') {

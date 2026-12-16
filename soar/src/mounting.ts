@@ -1,6 +1,10 @@
 import { supportCurve, type SupportKey } from './support';
 import type { Vec3 } from './world';
 
+// Seconds after calling the walrus on foot. Keep the fingers at her lips
+// through both notes, including the longer tail of a slower take.
+export const WHISTLE = { contact: 0.32, release: 1.14, end: 1.52 };
+
 // The path is in the walrus's frame. Limb targets are in Fey's turning
 // frame, in cm from her hips. Positive X is her left, positive Z is forward.
 type Foot = [number, number, number, number, number, number];
@@ -10,14 +14,14 @@ function key(t: number, path: Vec3, pitch: number, twist: number, lean: number,
     left, right, [...palmL, 0.9, -1, -1], [...palmR, -0.9, -1, -1]];
 }
 
-// Heels under the hips, knees forward against the shoulders.
-const footL: Foot = [42, -33, -4, -6, 11, -5], footR: Foot = [-42, -33, -4, -6, -11, 5];
-const palmL: Vec3 = [16, -1.6, 46], palmR: Vec3 = [-16, -1.6, 46];
+// Knees forward, heels tucked back and insteps against the rounded back.
+const footL: Foot = [39, -20, -8, 48, 8, 35], footR: Foot = [-39, -20, -8, 48, -8, -35];
+const palmL: Vec3 = [12, -14, 31], palmR: Vec3 = [-12, -14, 31];
 function seated(t: number, pitch: number): SupportKey {
   return [t, [0, 0, 0], [5, 0, 0], [pitch, 0, 0], [2, 0, 0], footL, footR,
     [...palmL, 0.9, -1, -1], [...palmR, -0.9, -1, -1]];
 }
-export const SEATED = [seated(0, 36), seated(0.5, 42), seated(1, 36)];
+export const SEATED = [seated(0, 45), seated(0.5, 51), seated(1, 45)];
 
 // Keep the support points fixed as she looks into the bend, lowers
 // herself over the shoulders on a climb and sits back on the descent.
@@ -130,7 +134,7 @@ export const BOARDING = {
   ], [
     ['L',0.15,0.385,paddleHold(17,132,14),0.045], ['R',0.17,0.515,paddleHold(-17,132,14),0.05],
     ['L',0.46,0.59,paddleHold(16,114,15),0.04], ['R',0.585,0.64,paddleHold(-19,71,16),0.04],
-    ['L',0.72,0.755,[38,-22,29],0.055], ['R',0.747,0.774,[35,-17,-6],0.04],
+    ['L',0.72,0.755,[38,-29,29],0.055], ['R',0.747,0.774,[35,-17,-6],0.04],
     ['L',0.81,0.86,[20,-7,32],0.04], ['L',0.92,0.95,palmL,0.03], ['R',0.935,0.97,palmR,0.05],
   ], [0.69,0.885]),
 

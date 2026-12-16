@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { BRUSHWORK } from './brushstroke';
 import { FOLIAGE_GLSL, GARDEN_FROM } from './garden';
 import { CLEAR } from './looks';
 import { random } from './world';
@@ -128,7 +127,6 @@ export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, p
   const { occlusion, ...uniforms } = painted;
   Object.assign(shader.uniforms, uniforms, occlusion);
   shader.uniforms.gardenMap = { value: garden };
-  shader.uniforms.brushwork = BRUSHWORK;
   shader.uniforms.plaster = { value: plasterTexture() };
   shader.uniforms.washField = wash;
   const varyings = 'varying vec4 vConcrete; varying vec3 vWash; varying vec2 vToSun, vFacade;\n';
@@ -152,7 +150,7 @@ export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, p
     uniform sampler2D plaster, gardenMap;
     uniform vec2 rain;
     uniform bool paintConcrete, gardens;
-    uniform float brushwork, washStrength;
+    uniform float washStrength;
     // Alpha is the fraction of the filter footprint on solid roof. Recover
     // its height without averaging in air. Ease the moss density to zero
     // at the rim while keeping full patches lush over the lip.

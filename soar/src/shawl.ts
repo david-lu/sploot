@@ -64,11 +64,11 @@ function walrusBack(w: Walrus, alpha: number, neck: Point, chest: THREE.Quaterni
   const up = new V(0, 1, 0).applyQuaternion(local.clone().invert());
   const q = new V(), { sweep, kick } = w;
   return (p: Point) => {
-    if (p.dot(up) + origin.y > -0.18) return;
+    if (p.dot(up) + origin.y > -0.17) return;
     const { x, y, z } = q.copy(p).applyQuaternion(local).add(origin);
     const sway = tailSway(z);
-    const across = x - TAIL_SWEEP * sweep * sway, along = z + 0.08;
-    const crown = -0.223 - (along < 0 ? 0.83 : 0.32) * along * along + TAIL_KICK * kick * sway;
+    const across = x - TAIL_SWEEP * sweep * sway, along = z - 0.24;
+    const crown = -0.19 - 0.3 * along * along - 0.58 * Math.min(0, z + 0.45) ** 2 + TAIL_KICK * kick * sway;
     const surface = crown - (0.70 + 0.59 * smoothstep(z, -0.36, 0.47)) * across * across;
     if (y < surface) p.addScaledVector(up, surface - y);
   };
@@ -295,6 +295,8 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
         hem.z -= trail * (1 - s * s);
         hem.x += hips.x * s;
         hem.z = Math.min(hem.z, hips.z - 0.146);
+        // Let the long folds fall onto the back as she leans forward to reach the neck.
+        if (riding) hem.z += 0.2 * s * s;
         // Draw the point around the hips as the shoulders turn under her.
         if (roll > 0) hem.lerp(at(0.19 * (1 - s * s), -0.16 - 0.14 * s, -0.12).addScaledVector(hips, 0.42 * s), roll);
         const wing = grip.clone().lerp(midCalf, s);

@@ -13,16 +13,11 @@ echo "Wind loops (OpenGameArt)"
 get "https://opengameart.org/sites/default/files/wind-01_0.ogg" wind-loop.ogg
 get "https://opengameart.org/sites/default/files/wind%20woosh%20loop.ogg" wind-woosh-loop.ogg
 
-echo "Effects (Mixkit)"
-mixkit() { get "https://assets.mixkit.co/active_storage/sfx/$1/$1-preview.mp3" "$2"; }
-mixkit 1461 jump.mp3        # Short wind swoosh
-
 echo "Half-Life 2's (hl2sfx.com)"
 hl2() { local n=$1; shift; local k=0; for p in "$@"; do echo "  $n-$k.mp3"; curl -fsSL -o "$n-$k.mp3" "https://hl2sfx.com/play/$p"; k=$((k + 1)); done; }
 hl2 hl2-step player/footsteps/concrete{1,2,3,4}.wav
 hl2 hl2-shot weapons/ar2/fire1.wav
 hl2 hl2-hurt physics/flesh/flesh_impact_bullet{1,2,3,4,5}.wav
-hl2 hl2-hit physics/flesh/flesh_impact_hard{1,2,3,4,5,6}.wav
 hl2 hl2-swing weapons/iceaxe/iceaxe_swing1.wav
 hl2 hl2-bump physics/body/body_medium_impact_soft{1,2,3,4,5,6,7}.wav
 hl2 hl2-slam physics/body/body_medium_impact_hard{1,2,3,4,5,6}.wav
