@@ -1,7 +1,8 @@
 /** The equipment stays with a building, even as its crew moves or falls. */
 import type { Flyer } from './flight';
 import type { Gunner, Gunners } from './npcs';
-import { outpost, perimeter, SIZE, type Bay, type PropKind } from './outpost';
+import { CARGO_DECK, outpost, perimeter, SIZE, type Bay, type PropKind } from './outpost';
+import { OUTPOST_COLLIDERS } from './outpostColliders';
 import type { Block, Solid, Vec3 } from './world';
 
 export type { PropKind } from './outpost';
@@ -12,6 +13,7 @@ export interface Roof {
   starts?: Vec3[];
   props: Prop[];
   release: (() => void)[];
+  releaseLid?: () => void;
   active: boolean;
   distance: number;
   entered: number;
@@ -173,35 +175,25 @@ function layout(roof: Roof, solid?: Solid) {
     const { foot: [cx, cy, cz], yaw, scale } = cargo;
     for (const kind of ['base', 'relay'] as const) {
       const dx = (kind === 'base' ? -2.35 : 3.05) * scale;
-      props.push({ kind, yaw, scale, foot: [cx + Math.cos(yaw) * dx, cy + (SIZE.cargo[1] - 0.18) * scale, cz - Math.sin(yaw) * dx] });
+      props.push({ kind, yaw, scale, foot: [cx + Math.cos(yaw) * dx, cy + CARGO_DECK * scale, cz - Math.sin(yaw) * dx] });
     }
   } else if (plan.bays.some(([[kind]]) => kind === 'cargo')) {
     onEdge([['base', 0, 0], ['relay', 5.4, 0]], [10, 7, 5], 0.8);
   }
 }
 
-// Keep the approach under the tower's overhang and the air above the
-// sloping sides of the shelter open. Slender aerials are visual.
+const LID_HEIGHT = 0.4;
+
 function colliders(roof: Roof, solid: Solid) {
   if (!solid.addRoofProp) return;
   for (const { kind, scale, foot: [x, y, z], yaw } of roof.props) {
-    const box = (w: number, h: number, d: number, lift = 0) =>
-      roof.release.push(solid.addRoofProp!([x, y + lift * scale, z], [w * scale, h * scale, d * scale], yaw));
-    switch (kind) {
-      case 'tower':
-        box(3.2, 2, 3.2);
-        box(2, 4, 2, 2);
-        box(4.8, 2.5, 4.8, 6);
-        break;
-      case 'shelter':
-        box(7.2, 2.9, 8.4);
-        box(5.6, 1.5, 8.4, 2.9);
-        break;
-      case 'mast':
-        box(1.8, 1.6, 1.8);
-        box(0.8, 6, 0.8, 1.6);
-        break;
-      default: box(...SIZE[kind]);
+    const cos = Math.cos(yaw) * scale, sin = Math.sin(yaw) * scale;
+    for (const { foot: [u, v, w], shape } of OUTPOST_COLLIDERS[kind]) {
+      const foot: Vec3 = [x + cos * u + sin * w, y + scale * v, z + cos * w - sin * u];
+      roof.release.push(solid.addRoofProp(foot, shape, yaw, scale));
+    }
+    if (kind === 'chest' && roof.opened === undefined) {
+      roof.releaseLid = solid.addRoofProp([x, y + SIZE.chest[1], z], [1.77, LID_HEIGHT, 1.12], yaw);
     }
   }
 }
@@ -238,6 +230,8 @@ export class Rooftops {
       if (active === roof.active && !moved) continue;
       changed = true;
       roof.active = active;
+      roof.releaseLid?.();
+      roof.releaseLid = undefined;
       for (const release of roof.release) release();
       roof.release.length = 0;
       if (moved) layout(roof, solid);
@@ -259,7 +253,8 @@ export class Rooftops {
       if (!chest) continue;
       const [a, b, c] = chest.foot;
       if (Math.abs(y - flyer.hip - b) > 0.6 || Math.hypot(a - x, c - z) > 2.7) continue;
-      if (!this.npcs.world.solid?.blocked([x, y + 0.4, z], [a, b + 0.95, c])) return roof;
+      const aboveLid = b + SIZE.chest[1] + LID_HEIGHT + 0.05;
+      if (!this.npcs.world.solid?.blocked([x, y + 0.4, z], [a, aboveLid, c])) return roof;
     }
   }
 
@@ -268,6 +263,8 @@ export class Rooftops {
     if (!roof) return false;
     flyer.inventory.add(CRATE_LOOT.item, CRATE_LOOT.quantity);
     roof.opened = clock;
+    roof.releaseLid?.();
+    roof.releaseLid = undefined;
     flyer.health = Math.min(1, flyer.health + 0.5);
     return true;
   }

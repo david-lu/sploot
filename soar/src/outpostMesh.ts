@@ -2,6 +2,7 @@
  * the centre of the footprint, with +Z facing into the yard. */
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { BARRIER_PROFILE, CARGO_DECK, shelterProfile } from './outpost';
 
 const black = 0x1e201e, iron = 0x393b37, steel = 0x555752, zinc = 0x77796f;
 const olive = 0x52553f, field = 0x666a53, faded = 0x81836c, canvas = 0x95866a;
@@ -80,9 +81,7 @@ function shelter(p: Parts) {
   // A shallow folded roof with a raised ridge on one side. The
   // load-bearing ribs run down the bevels into broad concrete feet.
   const shell = (c: number, z: number, depth: number, inset: number) => {
-    const a = 3.49 - inset, b = 4.12 - inset;
-    p.add(c, p.profile([[-a, 0], [a, 0], [a, 2.74], [a - 1.25, b], [1.3, b],
-      [0.97, b - 0.29], [-a + 1.16, b - 0.29], [-a, 2.74]], depth), 0, 0, z);
+    p.add(c, p.profile(shelterProfile(inset), depth), 0, 0, z);
   };
   shell(field, 0, 7.7, 0.14);
   p.box(iron, 0, 0.25, 0, 7.1, 0.5, 7.8);
@@ -142,7 +141,7 @@ function shelter(p: Parts) {
 
 function cargo(p: Parts) {
   // The communications rack bolts to the 5.32 m deck between the rails.
-  p.box(iron, 0, 2.66, 0, 10.19, 5.32, 4.94);
+  p.box(iron, 0, CARGO_DECK / 2, 0, 10.19, CARGO_DECK, 4.94);
   p.box(field, 0, 2.66, 0, 10.3, 4.63, 4.98);
   for (const s of sides) {
     // Step the rails, posts and corner castings out by 1 cm at each joint.
@@ -379,9 +378,7 @@ function mast(p: Parts) {
 }
 
 function barrier(p: Parts) {
-  const profile = [[-0.5, 0], [0.5, 0], [0.5, 0.21], [0.238, 0.58], [0.171, 1.2],
-    [-0.171, 1.2], [-0.238, 0.58], [-0.5, 0.21]];
-  p.add(concrete, p.profile(profile, 4.4).rotateY(halfPi), 0, 0, 0);
+  p.add(concrete, p.profile(BARRIER_PROFILE, 4.4).rotateY(halfPi), 0, 0, 0);
   if (p.far) return;
   for (const s of sides) {
     p.box(iron, 1.24 * s, 0.079, 0, 0.42, 0.158, 1.007);

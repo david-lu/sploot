@@ -9,7 +9,7 @@
  */
 import RAPIER from '@dimforge/rapier3d-compat';
 import { COLLISION } from './collisionGroups';
-import type { Block, Solid, SurfaceHit, Vec3 } from './world';
+import type { Block, RoofShape, Solid, SurfaceHit, Vec3 } from './world';
 
 /** A storey's walls: where it is and how far it reaches (m), and its triangles (world space) when they're wanted. */
 export interface SolidPiece { roof?: Block; centre: Vec3; reach: number; mesh: () => { vertices: Float32Array; indices: Uint32Array } }
@@ -153,12 +153,24 @@ export class CitySolid implements Solid {
     this.rapier.timestep = dt;
   }
 
-  addRoofProp([x, y, z]: Vec3, [w, h, d]: Vec3, yaw: number) {
-    const box = RAPIER.ColliderDesc.cuboid(w / 2, h / 2, d / 2)
-      .setTranslation(x, y + h / 2, z)
+  addRoofProp([x, y, z]: Vec3, shape: RoofShape, yaw: number, scale = 1) {
+    let desc: RAPIER.ColliderDesc;
+    if (Array.isArray(shape)) {
+      const [w, h, d] = shape;
+      desc = RAPIER.ColliderDesc.cuboid(w * scale / 2, h * scale / 2, d * scale / 2);
+      y += h * scale / 2;
+    } else if ('radius' in shape) {
+      desc = RAPIER.ColliderDesc.cylinder(shape.height * scale / 2, shape.radius * scale);
+      y += shape.height * scale / 2;
+    } else {
+      const hull = RAPIER.ColliderDesc.convexHull(scale === 1 ? shape.vertices : shape.vertices.map(v => v * scale));
+      if (!hull) throw new Error('Degenerate rooftop hull');
+      desc = hull;
+    }
+    desc.setTranslation(x, y, z)
       .setRotation({ x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) })
       .setFriction(0.8).setCollisionGroups(COLLISION.roofProp);
-    const prop = this.rapier.createCollider(box);
+    const prop = this.rapier.createCollider(desc);
     this.stale = true;
     this.propRevision++;
     return () => { this.rapier.removeCollider(prop, false); this.stale = true; this.propRevision++; };
@@ -192,19 +204,22 @@ export class CitySolid implements Solid {
     const at = { x: Math.fround(x), y: (y + floor) / 2, z: Math.fround(z) };
     const column = new RAPIER.Cuboid(width, (y - floor) / 2, width);
     const edges: { dx: number; dz: number; bottom: number; top: number; underfoot: boolean }[] = [];
-    this.rapier.intersectionsWithShape(at, this.level, column, box => {
-      const centre = box.translation().y, half = box.halfExtents()!.y;
-      const bottom = centre - half, top = centre + half;
-      const p = box.projectPoint(at, true)!.point;
+    const above = { ...at, y: Math.fround(y) }, below = { ...at, y: Math.fround(floor) };
+    this.rapier.intersectionsWithShape(at, this.level, column, prop => {
+      // Project both ends of the column onto the actual surface. The
+      // highest point of a pitched roof can be metres away from this gap.
+      const p = prop.projectPoint(above, true)!.point;
+      const top = p.y, bottom = prop.projectPoint(below, true)!.point.y;
       const dx = p.x - at.x, dz = p.z - at.z;
-      const underfoot = Math.hypot(dx, dz) <= width / 2;
+      // A wall continuing above the probe can oppose a rim but isn't a floor.
+      const underfoot = top < above.y && Math.hypot(dx, dz) <= width / 2;
       for (const edge of edges) {
         // Only opposing faces can trap her. A lone ledge stays a drop.
         if (edge.dx * dx + edge.dz * dz >= 0 || Math.hypot(dx - edge.dx, dz - edge.dz) >= width) continue;
         if (Math.min(top, edge.top) <= Math.max(bottom, edge.bottom)) continue;
         // Catch the higher rim first if the body overlaps it on descent.
-        if (underfoot && top <= y) floor = Math.max(floor, top);
-        if (edge.underfoot && edge.top <= y) floor = Math.max(floor, edge.top);
+        if (underfoot) floor = Math.max(floor, top);
+        if (edge.underfoot) floor = Math.max(floor, edge.top);
       }
       edges.push({ dx, dz, bottom, top, underfoot });
       return true;

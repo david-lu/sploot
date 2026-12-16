@@ -1,6 +1,6 @@
 import { random, type Block, type Vec3 } from './world';
 
-// Width, height and depth in metres. The dish's open sides stay clear.
+// Placement bounds in metres. The individual contact surfaces fit inside these.
 export const SIZE = {
   cargo: [10.5, 5.5, 5.2], generator: [3.2, 4.22, 2], relay: [2, 4.1, 2],
   base: [3.5, 2.5, 3.5], chest: [1.9, 0.8, 1.2],
@@ -9,6 +9,16 @@ export const SIZE = {
   barrier: [4.4, 1.2, 1], supplies: [3.3, 2, 2.3], fence: [8, 2.5, 0.8],
 } satisfies Record<string, Vec3>;
 export type PropKind = keyof typeof SIZE;
+
+// Cross sections shared by the metalwork and its collision hulls.
+export function shelterProfile(inset: number) {
+  const a = 3.49 - inset, b = 4.12 - inset;
+  return [[-a, 0], [a, 0], [a, 2.74], [a - 1.25, b], [1.3, b],
+    [0.97, b - 0.29], [-a + 1.16, b - 0.29], [-a, 2.74]];
+}
+export const BARRIER_PROFILE = [[-0.5, 0], [0.5, 0], [0.5, 0.21], [0.238, 0.58], [0.171, 1.2],
+  [-0.171, 1.2], [-0.238, 0.58], [-0.5, 0.21]];
+export const CARGO_DECK = 5.32;
 
 // Local metres and quarter turns. +Z is the main entrance, the origin
 // is the open yard. Pieces in a bay share the first piece's placement.

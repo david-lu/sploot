@@ -80,6 +80,9 @@ export interface SurfaceHit {
   depth?: number;
 }
 
+/** A box's dimensions, an upright drum, or the points of a convex hull in local metres. */
+export type RoofShape = Vec3 | { radius: number; height: number } | { vertices: Float32Array };
+
 /** What's solid, asked of something other than the blocks. */
 export interface Solid {
   /** Is the entire ball inside the region with all its walls loaded? */
@@ -92,8 +95,8 @@ export interface Solid {
   footContact?(x: number, y: number, z: number, reach?: number): { point: Vec3; normal: Vec3 } | null;
   /** The actual top storey is loaded before the rest of this building. */
   roofReady?(block: Block): boolean;
-  /** Fixed box standing on the slab. Release it when its roof streams out. */
-  addRoofProp?(foot: Vec3, size: Vec3, yaw: number): () => void;
+  /** One fixed piece of equipment. Release it when its roof streams out. */
+  addRoofProp?(foot: Vec3, shape: RoofShape, yaw: number, scale?: number): () => void;
   /** Raise the floor under a body spanning a gap between rooftop props. */
   propGapFloor?(x: number, y: number, z: number, radius: number, floor: number): number;
   /** Whether a ball of radius r at a point touches anything. */

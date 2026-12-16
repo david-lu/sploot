@@ -7,10 +7,10 @@ import { capacity, outpost, perimeter, SIZE } from '../src/outpost';
 import { OUTPOST_MODELS, outpostMesh } from '../src/outpostMesh';
 import { QUALITY_PRESETS } from '../src/quality';
 import { RoofProps, ROOF_REACH } from '../src/roofProps';
-import { Rooftops } from '../src/rooftops';
+import { Rooftops, type Prop } from '../src/rooftops';
 import { CitySolid } from '../src/solid';
 import type { Block, Vec3, World } from '../src/world';
-import { DT, empty } from './helpers';
+import { DT, empty, keys, run } from './helpers';
 
 const roof: Block = { kind: 'rock', min: [-30, 0, -30], max: [30, 80, 30] };
 const town: World = { ...empty, blocks: [roof], spawn: { pos: [600, 0, 0], yaw: 0 } };
@@ -18,21 +18,26 @@ const eye: Vec3 = [0, 90, 0];
 const tick = (npcs: Gunners) => npcs.step({ pos: eye, vel: [0, 0, 0], mode: 'crashed' }, DT);
 const beside = (f: Flyer, [x, y, z]: Vec3) => f.placeAt([x, y + f.hip, z + 1.8], 0, false, [0, 0, 0]);
 
-function station(preload = false) {
+function station(preload = false, block = roof) {
   const solid = new CitySolid([{
-    roof,
+    roof: block,
     centre: [0, 86, 0], reach: 50,
     mesh: () => ({
       vertices: new Float32Array([-30,86,-30, 30,86,-30, 30,86,30, -30,86,30]),
       indices: new Uint32Array([0,2,1, 2,0,3]),
     }),
-  }], preload ? new Map([[roof, true]]) : undefined, ROOF_REACH + 200);
+  }], preload ? new Map([[block, true]]) : undefined, ROOF_REACH + 200);
   onTestFinished(() => solid.rapier.free());
-  const npcs = new Gunners({ ...town, solid });
+  const npcs = new Gunners({ ...town, blocks: [block], solid });
   npcs.onWalls = true;
   const sites = new Rooftops(npcs);
   if (!preload) solid.focus(eye, true);
   return { solid, npcs, sites };
+}
+
+function local(p: Prop, x: number, y: number, z: number): Vec3 {
+  return new THREE.Vector3(x, y, z).applyAxisAngle(new THREE.Vector3(0, 1, 0), p.yaw)
+    .multiplyScalar(p.scale).add(new THREE.Vector3(...p.foot)).toArray();
 }
 
 function render(npcs: Gunners) {
@@ -196,6 +201,86 @@ describe('robot rooftops', () => {
     for (const { roofStart: [x, , z] } of npcs.gunners) expect(Math.hypot(x, z)).toBeGreaterThan(1);
   });
 
+  it('matches the visible decks, bevels and round tops on the barracks roof', () => {
+    const { solid, npcs, sites } = station();
+    tick(npcs);
+    sites.update(...eye, 320);
+    solid.focus(eye);
+    function check(kind: typeof OUTPOST_MODELS[number], ...samples: [number, number][]) {
+      const p = sites.active[0].props.find(p => p.kind === kind)!;
+      const mesh = new THREE.Mesh(outpostMesh(kind, false));
+      const ray = new THREE.Raycaster(new THREE.Vector3(), new THREE.Vector3(0, -1, 0));
+      for (const [u, v] of samples) {
+        ray.ray.origin.set(u, 12, v);
+        const h = ray.intersectObject(mesh)[0].point.y;
+        const floor = solid.floorBelow(...local(p, u, 12, v))!;
+        const height = (floor - p.foot[1]) / p.scale;
+        expect(Math.abs(height - h), `${kind} at ${u}, ${v} (mesh ${h}, collider ${height})`).toBeLessThan(0.07);
+      }
+    }
+    check('supplies', [-0.58, 0], [1.08, 0.53], [1.08, -0.53], [1.53, 0.94]);
+    check('shelter', [-2.8, 1], [0, 1], [2.86, 1], [-0.65, -1.87]);
+    check('generator', [0, 0], [1.02, 0.43], [1.02, -0.43]);
+    check('cargo', [-0.5, 0], [-0.5, 2.45]);
+    check('tower', [0, 1.8], [0, 2.1], [0.69, -0.75]);
+    check('tanks', [1.255, 0], [-2.18, 0], [0, 0]);
+    check('pipes', [0.01, 0.01], [0.98, 0.5], [0.5, 0]);
+    check('mast', [0.6, 0], [0.79, 0.79]);
+    check('relay', [0.54, 0], [0.5, 0.5]);
+    check('barrier', [0, 0], [0, 0.38]);
+    check('fence', [1, 0.2], [0, 0.35]);
+    const pipes = sites.active[0].props.find(p => p.kind === 'pipes')!;
+    expect(solid.touches(...local(pipes, 0, 0.5, 0), 0.15)).toBe(false);
+    const shelter = sites.active[0].props.find(p => p.kind === 'shelter')!;
+    const slope = solid.footContact(...local(shelter, -2.8, 3.25, 1));
+    expect(slope?.normal[1]).toBeCloseTo(0.76, 1);
+    const base = sites.active[0].props.find(p => p.kind === 'base')!;
+    expect(solid.touches(...local(base, 1.12, 1, 0), 0.3)).toBe(false);
+    expect(solid.touches(...local(base, 1, 1, 1), 0.1)).toBe(true);
+  });
+
+  it('steps from the crate down to the drums, crosses the seam and steps back up', () => {
+    const { solid, npcs, sites } = station();
+    tick(npcs);
+    sites.update(...eye, 320);
+    solid.focus(eye);
+    const [p, outer] = sites.active[0].props.filter(p => p.kind === 'supplies');
+    // The corner beyond the round rim is a drop unless the neighbouring
+    // crate leaves too little space for the body to fit between them.
+    const corner = (prop: Prop) => {
+      const [x, y, z] = local(prop, 1.53, 2.5, 0.94);
+      return solid.propGapFloor(x, y, z, 0.35, solid.floorBelow(x, y, z)!) - prop.foot[1];
+    };
+    expect(corner(p)).toBeCloseTo(1.64);
+    expect(corner(outer)).toBeCloseTo(0.22);
+    const f = new Flyer(npcs.world);
+    f.placeAt(local(p, -0.58, 2 + f.hip, -0.53), p.yaw, false, [0, 0, 0]);
+    const walk = (angle: number, distance: number) => {
+      run(f, distance / f.walkSpeed, keys({ forward: true, walk: true, cameraYaw: p.yaw + angle }));
+      run(f, 0.6);
+      expect(f.mode).toBe('ground');
+      return f.pos[1] - f.hip - p.foot[1];
+    };
+    expect(walk(Math.PI / 2, 1.66)).toBeCloseTo(1.64);
+    expect(walk(0, 0.53)).toBeCloseTo(1.64);
+    expect(walk(0, 0.53)).toBeCloseTo(1.64);
+    expect(walk(-Math.PI / 2, 1.66)).toBeCloseTo(2);
+  });
+
+  it('scales and turns the curved turbine housing and side platforms with their outpost', () => {
+    const { solid, npcs, sites } = station(false, { kind: 'rock', min: [-29, 0, -30], max: [1, 80, 0] });
+    tick(npcs);
+    sites.update(...eye, 320);
+    solid.focus(eye);
+    const p = sites.active[0].props.find(p => p.kind === 'turbine')!;
+    expect(p.scale).toBe(0.8);
+    expect(Math.abs(Math.sin(p.yaw))).toBeCloseTo(1);
+    for (const [u, v, height] of [[0, 0, 3.88], [0, 2.46, 4.1], [2.2, 0, 2.1]]) {
+      expect(solid.floorBelow(...local(p, u, 5, v))).toBeCloseTo(p.foot[1] + height * p.scale);
+    }
+    expect(solid.touches(...local(p, 2.2, 3.4, 0), 0.25)).toBe(false);
+  });
+
   it('leaves the area under the tower canopy clear and removes its colliders on departure', () => {
     const { solid, npcs, sites } = station();
     tick(npcs);
@@ -205,9 +290,12 @@ describe('robot rooftops', () => {
     expect(solid.canStand(x, y, z, 2, 0.4)).toBe(false);
     expect(solid.canStand(x, y, z, 2, 0.4, true)).toBe(true);
     expect(solid.canStand(x + 2.1, y, z, 2, 0.4)).toBe(true);
-    expect(solid.floorBelow(x + 2.1, y + 12, z)).toBeCloseTo(y + 8.5);
+    // The balcony extends beyond the edge of the cabin roof.
+    expect(solid.floorBelow(x + 1.8, y + 12, z)).toBeCloseTo(y + 8.5);
+    expect(solid.floorBelow(x + 2.1, y + 12, z)).toBeCloseTo(y + 6.255);
     sites.update(1000, 90, 0, 320);
     solid.focus(eye);
+    expect(solid.rapier.colliders.len()).toBe(1);
     expect(solid.floorBelow(x, y + 12, z)).toBeCloseTo(y);
   });
 
@@ -306,6 +394,7 @@ describe('robot rooftops', () => {
     f.setNoclip(false);
     beside(f, chest.foot);
     const [x, y, z] = chest.foot;
+    expect(solid.floorBelow(x, y + 2, z)).toBeCloseTo(y + 1.2);
     const remove = solid.addRoofProp([x, y, z + 1.2], [4, 3, 0.1], 0);
     solid.focus(eye);
     expect(sites.open(f, 0)).toBe(false);
@@ -314,11 +403,15 @@ describe('robot rooftops', () => {
     expect(f.inventory.count('metalScraps')).toBe(0);
     f.health = 0.75;
     expect(sites.open(f, 0)).toBe(true);
+    solid.focus(eye);
+    expect(solid.floorBelow(x, y + 2, z)).toBeCloseTo(y + 0.8);
     expect(f.health).toBe(1);
     expect(f.inventory.count('metalScraps')).toBe(1);
     expect(sites.open(f, 1)).toBe(false);
     sites.update(0, 800, 0, 320);
     sites.update(...eye, 320);
+    solid.focus(eye);
+    expect(solid.floorBelow(x, y + 2, z)).toBeCloseTo(y + 0.8);
     expect(sites.open(f, 2)).toBe(false);
     expect(f.inventory.count('metalScraps')).toBe(1);
   });
