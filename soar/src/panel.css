@@ -26,7 +26,7 @@ html.fullscreen { --panel-w: 0px; }
 #panel-resize:focus-visible { outline: none; }
 html.panel-collapsed #panel-resize { display: none; }
 #panel > header { padding: 12px 14px 10px; border-bottom: 1px solid var(--line); }
-#controls { display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain; flex: 1 1 0; min-height: 0; }
+#controls { display: grid; align-content: start; overflow-y: auto; overscroll-behavior: contain; flex: 1 1 0; min-height: 0; }
 
 /* Hidden: a thin rail with the button to bring it back, and the name. */
 html.panel-collapsed #controls { display: none; }
@@ -79,31 +79,32 @@ html.panel-collapsed #about .help { display: none; }
 #panel .group > summary:hover { color: var(--ink); }
 #panel .group .body { padding: 0 14px 10px; }
 
-#panel .row { display: grid; grid-template-columns: 150px 1fr; gap: 6px; align-items: center; margin: 4px 0; }
-#panel .row:has(> input[type=checkbox]) { grid-template-columns: minmax(150px, max-content) 1fr; }
-#panel .row label { color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#panel .row { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 6px; align-items: center; margin: 4px 0; }
+#panel .row label { color: var(--ink-2); overflow-wrap: anywhere; }
 #panel input[type=color] { width: 100%; max-width: 120px; height: 24px; padding: 1px 2px; border: 1px solid #0002; border-radius: 6px; background: #fff; }
 :is(#panel, .soar-share) input[type=checkbox] { accent-color: var(--accent); margin: 0; justify-self: start; }
-#panel .row.slider { grid-template-columns: minmax(0, max-content) minmax(72px, 1fr) auto; }
-#panel .row.slider label { white-space: normal; }
-#panel input[type=range] { accent-color: var(--accent); width: 100%; margin: 0; cursor: pointer; }
-#panel .slider output { text-align: right; color: var(--accent); font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
 #panel .tip { margin: 2px 0 8px; color: var(--muted); font-size: 12px; }
 
-/* Numbers to drag, as in After Effects: a tinted chip with a mark says it can be dragged up or down; a click types in it. */
+/* Slide horizontally, drag vertically for fine changes or click to type. */
 #panel input[type=text].scrub {
-  width: 9ch; min-width: 4ch; max-width: 100%; padding: 1px 15px 1px 5px; margin: 0; justify-self: start;
-  border: 1px solid #b5562e33; border-radius: 4px;
-  background: #b5562e0f url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 6 10'%3E%3Cpath d='M1 3.8 3 1.8 5 3.8M1 6.2l2 2 2-2' fill='none' stroke='%23b5562e' stroke-width='1.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 4px center / 6px 10px;
-  color: var(--accent); font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums;
-  text-align: left; cursor: ns-resize; user-select: none; touch-action: none;
+  width: 100%; min-width: 0; height: 25px; padding: 2px 5px; margin: 0;
+  border: 1px solid #b5562e33; border-radius: 6px; background: #b5562e0f no-repeat;
+  color: var(--ink); font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums;
+  text-align: center; user-select: none; touch-action: none;
 }
-@supports (field-sizing: content) { #panel input[type=text].scrub { field-sizing: content; width: auto; } }
 #panel input[type=text].scrub:hover { background-color: #b5562e1f; border-color: #b5562e73; }
 #panel input[type=text].scrub[data-dragging] { background-color: #b5562e2e; border-color: var(--accent); }
-#panel input[type=text].scrub[data-editing] { cursor: text; user-select: text; background: #fff; padding-right: 5px; border-color: var(--accent); color: var(--ink); }
+#panel input[type=text].scrub[data-editing] { cursor: text; user-select: text; background: #fff; border-color: var(--accent); }
+#panel input[type=text].number-slider:not([data-editing]) {
+  cursor: ew-resize;
+  /* Keep the handle visible even when the filled portion is empty. */
+  background-image: linear-gradient(var(--accent), var(--accent)),
+    linear-gradient(var(--accent), var(--accent)), linear-gradient(#b5562e26, #b5562e26);
+  background-size: 5px 5px, var(--scrub-fill) 2px, var(--scrub-fill) 100%;
+  background-position: var(--scrub-fill) bottom, left bottom, left bottom;
+}
 #panel input[type=text].scrub:focus-visible { outline: 1px solid var(--accent); outline-offset: 0; }
-#panel input[type=color]:disabled, #panel input[type=range]:disabled { opacity: 0.35; cursor: default; }
+#panel input[type=color]:disabled, #panel input[type=text].number-slider:disabled { opacity: 0.5; cursor: default; }
 #panel select { width: 100%; max-width: 160px; font: inherit; padding: 3px 6px; border: 1px solid #0002; border-radius: 6px; background: #fff; color: var(--ink); }
 /* A gradient with its colours' keypoints under it (panel.ts: gradient), after sploot's volumetric bar. */
 #panel .grad { margin: 6px 0 8px; }
@@ -140,8 +141,7 @@ html.panel-collapsed #about .help { display: none; }
 #panel .haze-plot:active { cursor: grabbing; }
 #panel .haze-point { padding: 8px; border-radius: 8px; background: #00000006; border: 1px solid var(--line); margin-bottom: 8px; }
 #panel .haze-point .row { grid-template-columns: 1fr 1fr; }
-#panel .haze-point .slider { grid-template-columns: max-content minmax(35px, 1fr) auto; }
-#panel .haze-point .slider:last-child { margin-bottom: 0; }
+#panel .haze-point .row:last-child { margin-bottom: 0; }
 #panel .haze-nav, #panel .haze-blend { display: flex; gap: 3px; align-items: center; margin-bottom: 7px; }
 #panel .haze-nav strong { font-size: 12px; font-weight: 600; margin-right: auto; }
 #panel .haze-nav button, #panel .haze-blend button { cursor: pointer; background: #fffaf5; border: 1px solid #0002; font-size: 12px; border-radius: 5px; min-width: 25px; height: 24px; }
@@ -165,18 +165,15 @@ html.panel-collapsed #about .help { display: none; }
 #panel .band-handles button.picked { z-index: 1; }
 #panel .band-handles button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 #panel .band-card { padding: 8px; border-radius: 8px; background: #00000006; border: 1px solid var(--line); margin: 7px 0; }
-#panel .band-card button, #panel .band-position { background: #fffaf5; border: 1px solid #0002; border-radius: 5px; padding: 0 5px; font-size: 12px; cursor: pointer; height: 25px; min-width: 23px; }
+#panel .band-card button { background: #fffaf5; border: 1px solid #0002; border-radius: 5px; padding: 0 5px; font-size: 12px; cursor: pointer; height: 25px; min-width: 23px; }
 #panel .cloud-gradient button:disabled { opacity: 0.42; cursor: default; }
 #panel .band-card button:enabled:hover { border-color: var(--accent); }
 #panel .band-nav { margin-bottom: 7px; flex-wrap: wrap; }
 #panel .band-nav strong { font-size: 12px; font-weight: 600; margin-right: auto; }
-#panel .band-position { display: flex; gap: 1px; align-items: center; color: var(--accent); padding: 0 3px; }
-#panel .band-position input { width: 3.5ch; text-align: right; appearance: textfield; padding: 0; border: none; font: inherit; color: inherit; background: none; }
-#panel .band-position input::-webkit-inner-spin-button { appearance: none; }
+#panel .band-position { width: 58px; flex: none; }
 #panel .band-nav button[aria-label] { font-size: 16px; }
 #panel .band-sample { width: 32%; height: 22px; border-radius: 4px; border: 1px solid #0001; }
 #panel .band-card .row { grid-template-columns: 1fr minmax(0, 1.35fr); }
-#panel .band-card .slider { grid-template-columns: max-content minmax(36px, 1fr) auto; }
 #panel .band-card .row label { font-size: 12px; }
 /* The rail measures incoming light. The thin strip below shows the mapped paint. */
 #panel .cloud-gradient .band-caption { margin: 10px 0 6px; color: var(--ink-2); font-size: 12px; }
@@ -195,8 +192,6 @@ html.panel-collapsed #about .help { display: none; }
 #panel .band-indicator { margin-top: 3px; height: 2px; border-radius: 2px; background: var(--accent); }
 #panel .band-colours input[type=color] { min-width: 28px; flex: 1; height: 25px; max-width: none; cursor: pointer; }
 #panel .band-hex { width: 8.5ch; padding: 4px; border: 1px solid #0002; border-radius: 5px; font: 12px ui-monospace, monospace; color: var(--ink-2); }
-#panel .cloud-gradient .band-position:has(:disabled) { background: none; border-color: transparent; color: var(--ink-2); cursor: default; }
-#panel .cloud-gradient .band-position input:disabled { opacity: 1; -webkit-text-fill-color: currentColor; }
 #panel .band-actions { display: flex; gap: 5px; margin: 6px 0 10px; }
 #panel .band-actions button { flex: 1 1 auto; border-radius: 6px; border: 1px solid #0002; padding: 5px; background: none; font-size: 12px; cursor: pointer; }
 #panel .band-actions button:enabled:hover { background: #b5562e0f; border-color: var(--accent); }
@@ -229,7 +224,6 @@ html.panel-collapsed #about .help { display: none; }
 #panel .sky-edit label:first-child:has(.band-position) { margin-right: auto; }
 #panel .sky-edit input[type=color] { width: 39px; cursor: pointer; }
 #panel .sky-edit .sky-hex { width: 8.5ch; padding: 4px; border: 1px solid #0002; border-radius: 5px; font: 12px ui-monospace, monospace; color: var(--ink-2); }
-#panel .sky-edit .band-position:has(:disabled) { background: none; border-color: transparent; color: var(--muted); cursor: default; }
 #panel .sky-base { margin-top: 10px; }
 #panel .sky-base summary { color: var(--ink-2); cursor: pointer; font-size: 12px; font-weight: 600; margin-bottom: 6px; }
 #panel .sky-subhead { margin: 12px 0 6px; border-top: 1px solid var(--line); padding-top: 10px; }
@@ -243,24 +237,21 @@ html.panel-collapsed #about .help { display: none; }
   #panel .sky-edit .sky-hex { font-size: 11px; }
 }
 
-/* The two panels share the sidebar. Keep both headings within reach
-   while their controls scroll independently. */
-#panel .settings-panel { flex: none; display: flex; flex-direction: column; }
-#panel .settings-panel.expanded { flex: var(--grow, 1) 1 0; min-height: var(--panel-min-height); }
-#controls.columns { flex-direction: row; }
-#controls.columns .settings-panel { min-width: 240px; }
-#panel-divider {
-  flex: 0 0 var(--panel-divider); position: relative; cursor: row-resize; touch-action: none;
+/* Each panel scrolls independently. A folded heading spans the open columns. */
+#panel .settings-panel { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+#controls.columns .settings-panel:not(.expanded) { grid-column: 1 / -1; }
+.panel-divider {
+  position: relative; cursor: row-resize; touch-action: none;
   background: #eee5d8; outline: none;
 }
-#panel-divider::after {
+.panel-divider::after {
   content: ''; position: absolute; inset: 0; margin: auto; width: 32px; height: 3px;
   border-radius: 3px; background: #b3a491;
 }
-#controls.columns #panel-divider { cursor: col-resize; }
-#controls.columns #panel-divider::after { width: 3px; height: 32px; }
-#panel-divider:is(:hover, :focus-visible, .dragging) { background: #e4c9b6; }
-#panel-divider:is(:hover, :focus-visible, .dragging)::after { background: var(--accent); }
+#controls.columns .panel-divider { cursor: col-resize; }
+#controls.columns .panel-divider::after { width: 3px; height: 32px; }
+.panel-divider:is(:hover, :focus-visible, .dragging) { background: #e4c9b6; }
+.panel-divider:is(:hover, :focus-visible, .dragging)::after { background: var(--accent); }
 #controls .moving { opacity: 0.5; outline: 1px dashed var(--accent); outline-offset: -1px; }
 #controls .panel-chip, #controls .panel-target {
   position: fixed; z-index: 4; pointer-events: none; border-radius: 4px; background: var(--accent);
@@ -291,14 +282,11 @@ html.panel-collapsed #about .help { display: none; }
 #panel .preset label { display: none; }
 #panel .preset select { max-width: none; min-width: 0; }
 #panel .panel-body:not([hidden]) { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-#panel .panel-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-#quality-options { container-type: inline-size; }
-#quality-options .group:last-child { border-bottom: none; }
-#quality-options .group .row:not(.slider) { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); }
-#quality-options .row label { white-space: normal; }
-#quality-options .row select { min-width: 0; padding-inline: 3px; }
+#panel .panel-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; container-type: inline-size; }
+#quality-options .group:last-child, #debug-options .group:last-child { border-bottom: none; }
+#panel .row select { min-width: 0; padding-inline: 3px; }
 @container (max-width: 270px) {
-  #quality-options .group .row:not(.slider) { grid-template-columns: minmax(0, 1fr) minmax(103px, 1fr); font-size: 12px; }
+  #panel .group .row { grid-template-columns: minmax(0, 1fr) minmax(92px, 1fr); font-size: 12px; }
 }
 #panel .view-tabs { display: flex; gap: 2px; flex: none; padding: 5px 9px 0; border-bottom: 1px solid #36240e22; }
 #panel .view-tabs button { flex: 1 1 auto; border: none; background: none; border-bottom: 2px solid transparent; padding: 8px 2px; font-size: 12px; cursor: pointer; font-weight: 500; color: var(--ink-2); }
@@ -309,8 +297,6 @@ html.panel-collapsed #about .help { display: none; }
 #direction-options[data-side=away] .toward-only { display: none; }
 
 #panel #direction-options .tip { color: #746658; }
-#panel #direction-options .row:not(.slider) label { white-space: normal; }
-#panel #direction-options .row:has(> input[type=checkbox]) { grid-template-columns: minmax(0, max-content) 1fr; }
 #panel #direction-options .group .body { padding-bottom: 8px; }
 
 #panel button.share-toggle { margin: 0 8px 0 auto; border: 1px solid #b5562e45; border-radius: 6px; padding: 3px 10px; background: transparent; color: #9d4623; font-weight: 550; cursor: pointer; }

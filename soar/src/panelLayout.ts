@@ -1,18 +1,43 @@
-/** Layout preferences are local to the sidebar, independent of either preset. */
-export const defaultLayout = {
-  width: 300, collapsed: false, qualityFirst: false, columns: false,
-  columnWidth: 600, heightShare: 0.5, widthShare: 0.5,
-};
-type Layout = typeof defaultLayout;
-type Section = { root: HTMLElement; toggle: HTMLButtonElement };
+/** Layout preferences are local to the sidebar, independent of presets. */
+const names = ['Style', 'Quality', 'Debug'] as const;
+export type PanelName = typeof names[number];
+type Shares = Record<PanelName, number>;
+type Section = { title: PanelName; root: HTMLElement; toggle: HTMLButtonElement };
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));
 const MIN_WIDTH = 240, MIN_HEIGHT = 140, DIVIDER = 7;
 
-export function sidebarSize(layout: Layout, viewport: number, bothOpen: boolean) {
-  const max = Math.max(MIN_WIDTH, Math.min(640, Math.floor(viewport * 0.6)));
-  const columns = layout.columns && bothOpen && max >= MIN_WIDTH * 2 + DIVIDER + 1;
-  const key = columns ? 'columnWidth' : 'width';
-  const min = columns ? MIN_WIDTH * 2 + DIVIDER + 1 : MIN_WIDTH;
+export const defaultLayout = {
+  width: 300, collapsed: false, columns: false, columnWidth: 600, tripleWidth: 900,
+  order: [...names],
+  heights: { Style: 0.5, Quality: 0.5, Debug: 0.5 },
+  widths: { Style: 0.5, Quality: 0.5, Debug: 0.5 },
+};
+type Layout = typeof defaultLayout;
+type SavedLayout = Partial<Layout> & { qualityFirst?: boolean; heightShare?: number; widthShare?: number };
+
+// The previous sidebar saved Style's share of the space and which panel came first.
+export function restoreLayout({ qualityFirst, heightShare, widthShare, ...saved }: SavedLayout): Layout {
+  const { order, heights, widths } = saved;
+  const shares = (values: Shares | undefined, old = 0.5): Shares => {
+    if (values && names.every(n => Number.isFinite(values[n]) && values[n] > 0)) return { ...values };
+    const style = Number.isFinite(old) && old > 0 && old < 1 ? old : 0.5;
+    return { Style: style, Quality: 1 - style, Debug: 0.5 };
+  };
+  return {
+    ...defaultLayout, ...saved,
+    order: Array.isArray(order) && order.length === names.length && names.every(n => order.includes(n))
+      ? [...order] : qualityFirst ? ['Quality', 'Style', 'Debug'] : [...names],
+    heights: shares(heights, heightShare), widths: shares(widths, widthShare),
+  };
+}
+
+export function sidebarSize(layout: Layout, viewport: number, open: number) {
+  const limit = Math.floor(viewport * 0.6);
+  const required = open * MIN_WIDTH + (open - 1) * DIVIDER + 1;
+  const columns = layout.columns && open >= 2 && limit >= required;
+  const key = !columns ? 'width' : open === 3 ? 'tripleWidth' : 'columnWidth';
+  const min = columns ? required : MIN_WIDTH;
+  const max = Math.max(min, Math.min(key === 'tripleWidth' ? 960 : 640, limit));
   const width = Number.isFinite(layout[key]) ? layout[key] : defaultLayout[key];
   return { min, max, columns, key, width: clamp(Math.round(width), min, max) } as const;
 }
@@ -39,39 +64,54 @@ function track(handle: HTMLElement, start: PointerEvent, move: (event: PointerEv
   }, { ...options, capture: true });
 }
 
-export function dock(controls: HTMLElement, style: Section, quality: Section, collapse: HTMLElement, edge: HTMLElement,
+export function dock(controls: HTMLElement, panels: Section[], collapse: HTMLElement, edge: HTMLElement,
   state: Layout, save: () => void) {
   const root = document.documentElement;
-  const divider = document.createElement('div');
-  divider.id = 'panel-divider';
-  divider.tabIndex = 0;
-  divider.role = 'separator';
-  divider.ariaLabel = 'Resize Style and Quality';
-  divider.title = 'Drag to resize or double-click to split evenly';
-  controls.style.setProperty('--panel-divider', DIVIDER + 'px');
-  controls.style.setProperty('--panel-min-height', MIN_HEIGHT + 'px');
-  for (const key of ['heightShare', 'widthShare'] as const) {
-    if (!(Number.isFinite(state[key]) && state[key] > 0 && state[key] < 1)) state[key] = 0.5;
-  }
+  const expanded = (p: Section) => p.root.classList.contains('expanded');
+  const ordered = () => state.order.map(name => panels.find(p => p.title === name)!);
+  const open = () => ordered().filter(expanded);
+  const size = () => sidebarSize(state, window.innerWidth, open().length);
+  const dividers: HTMLElement[] = panels.slice(1).map((_, i) => {
+    const divider = document.createElement('div');
+    divider.id = i ? 'panel-divider-' + i : 'panel-divider';
+    divider.className = 'panel-divider';
+    divider.tabIndex = 0;
+    divider.role = 'separator';
+    divider.title = 'Drag to resize or double-click to split evenly';
+    return divider;
+  });
 
-  const bothOpen = () => style.root.classList.contains('expanded') && quality.root.classList.contains('expanded');
-  const size = () => sidebarSize(state, window.innerWidth, bothOpen());
-  const split = (columns: boolean) => {
-    const share = columns ? state.widthShare : state.heightShare;
-    style.root.style.setProperty('--grow', String(share * 100));
-    quality.root.style.setProperty('--grow', String((1 - share) * 100));
-    divider.setAttribute('aria-valuenow', String(Math.round(100 * (state.qualityFirst ? 1 - share : share))));
-  };
   const apply = () => {
     const { columns, width, min, max } = size();
-    const first = state.qualityFirst ? quality : style;
-    const last = state.qualityFirst ? style : quality;
-    // Move the sections, including their controls, so Tab follows their visible order.
-    if (controls.firstChild !== first.root || !divider.parentNode) controls.append(first.root, divider, last.root);
-    divider.hidden = !bothOpen();
-    divider.setAttribute('aria-orientation', columns ? 'vertical' : 'horizontal');
+    const active = open(), weights = columns ? state.widths : state.heights;
+    // In columns, folded headings span the row beneath the open panels.
+    const sections = columns ? [...active, ...ordered().filter(p => !expanded(p))] : ordered();
+    const tracks: string[] = [];
+    const nodes: HTMLElement[] = [];
+    for (const p of sections) {
+      const i = active.indexOf(p);
+      if (i > 0) {
+        const divider = dividers[i - 1], before = active[i - 1];
+        divider.ariaLabel = 'Resize ' + before.title + ' and ' + p.title;
+        divider.setAttribute('aria-controls', before.root.id + ' ' + p.root.id);
+        divider.setAttribute('aria-orientation', columns ? 'vertical' : 'horizontal');
+        const fraction = weights[before.title] / (weights[before.title] + weights[p.title]);
+        divider.setAttribute('aria-valuenow', String(Math.round(100 * fraction)));
+        nodes.push(divider);
+        tracks.push(DIVIDER + 'px');
+      }
+      nodes.push(p.root);
+      if (i >= 0) tracks.push('minmax(' + (columns ? MIN_WIDTH : MIN_HEIGHT) + 'px, ' + weights[p.title] * 100 + 'fr)');
+      else if (!columns) tracks.push('auto');
+    }
+    // Preserve focus, scroll and pointer capture when only the split changes.
+    for (const d of dividers) if (!nodes.includes(d)) d.remove();
+    nodes.forEach((node, i) => {
+      if (controls.children[i] !== node) controls.insertBefore(node, controls.children[i] ?? null);
+    });
     controls.classList.toggle('columns', columns);
-    split(columns);
+    controls.style.gridTemplateColumns = columns ? tracks.join(' ') : 'minmax(0, 1fr)';
+    controls.style.gridTemplateRows = columns ? 'minmax(' + MIN_HEIGHT + 'px, 1fr) auto' : tracks.join(' ');
     root.style.setProperty('--panel-open-w', width + 'px');
     root.classList.toggle('panel-collapsed', state.collapsed);
     edge.setAttribute('aria-valuemin', String(min));
@@ -86,29 +126,39 @@ export function dock(controls: HTMLElement, style: Section, quality: Section, co
   window.addEventListener('resize', apply);
   collapse.onclick = () => { state.collapsed = !state.collapsed; commit(); collapse.blur(); };
 
-  // The outer edge changes the viewport. The inner divider only changes the panel split.
-  for (const handle of [edge, divider]) {
+  // Each divider edits the two adjacent open panels, even across a folded heading.
+  for (const handle of [edge, ...dividers]) {
     function resize() {
       const { columns, key, width, min, max } = size();
-      if (handle === edge) return { key, vertical: true, start: width, min, max,
+      const savedWidth = state[key];
+      if (handle === edge) return { vertical: true, start: width, min, max, reset: defaultLayout[key],
+        restore: () => { state[key] = savedWidth; },
         set: (value: number) => { state[key] = clamp(value, min, max); apply(); } };
-      const total = (columns ? controls.clientWidth : controls.clientHeight) - DIVIDER;
-      const first = state.qualityFirst ? quality : style;
-      const start = columns ? first.root.offsetWidth : first.root.offsetHeight;
+      const active = open(), i = dividers.indexOf(handle);
+      const first = active[i].title, second = active[i + 1].title;
+      const length = (p: Section) => columns ? p.root.offsetWidth : p.root.offsetHeight;
+      const start = length(active[i]), total = start + length(active[i + 1]);
       const limit = columns ? MIN_WIDTH : MIN_HEIGHT;
-      const share = columns ? 'widthShare' : 'heightShare';
-      return { key: share, vertical: columns, start, min: limit, max: total - limit,
+      const weights = columns ? state.widths : state.heights;
+      const before = { ...weights };
+      // Use actual sizes so a third panel at its minimum stays put.
+      const sum = active.reduce((s, p) => s + weights[p.title], 0);
+      const unit = sum / active.reduce((s, p) => s + length(p), 0);
+      const sizes = active.map(length);
+      return { vertical: columns, start, min: limit, max: total - limit, reset: total / 2,
+        restore: () => Object.assign(weights, before),
         set: (value: number) => {
           if (total <= limit * 2) return;
-          const fraction = clamp(value, limit, total - limit) / total;
-          state[share] = state.qualityFirst ? 1 - fraction : fraction;
-          split(columns);
-        } } as const;
+          active.forEach((p, j) => { weights[p.title] = sizes[j] * unit; });
+          weights[first] = clamp(value, limit, total - limit) * unit;
+          weights[second] = total * unit - weights[first];
+          apply();
+        } };
     }
     handle.onpointerdown = e => {
       if (!e.isPrimary || e.button !== 0) return;
       e.preventDefault();
-      const { key, vertical, start, set } = resize(), before = state[key];
+      const { vertical, start, set, restore } = resize();
       handle.classList.add('dragging');
       track(handle, e, p => {
         const delta = vertical ? p.clientX - e.clientX : p.clientY - e.clientY;
@@ -116,10 +166,10 @@ export function dock(controls: HTMLElement, style: Section, quality: Section, co
       }, ok => {
         handle.classList.remove('dragging');
         if (ok) save();
-        else { state[key] = before; apply(); }
+        else { restore(); apply(); }
       });
     };
-    handle.ondblclick = () => { const { key } = resize(); state[key] = defaultLayout[key]; commit(); };
+    handle.ondblclick = () => { const r = resize(); r.set(r.reset); save(); };
     handle.onkeydown = e => {
       const { start, min, max, set, vertical } = resize();
       const step = (e.shiftKey ? 40 : 10) * (handle === edge ? -1 : 1);
@@ -133,22 +183,32 @@ export function dock(controls: HTMLElement, style: Section, quality: Section, co
     };
   }
 
-  for (const section of [style, quality]) {
-    const { toggle, root: panel } = section;
-    const other = section === style ? quality : style;
-    const place = (first: boolean, columns: boolean) => {
-      state.qualityFirst = first === (section === quality);
+  for (const section of panels) {
+    const { title, toggle, root: panel } = section;
+    const place = (index: number, columns: boolean) => {
+      state.order = state.order.filter(name => name !== title);
+      state.order.splice(index, 0, title);
       state.columns = columns;
       commit();
       toggle.focus({ preventScroll: true });
+      toggle.scrollIntoView({ block: 'nearest' });
     };
     toggle.setAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown Alt+ArrowLeft Alt+ArrowRight');
     toggle.title = 'Click to fold. Drag or use Alt + arrows to arrange panels. Drop at a side edge for columns.';
-    toggle.addEventListener('click', apply);
+    toggle.addEventListener('click', () => {
+      const focused = document.activeElement === toggle;
+      apply();
+      // Moving a folded heading below the columns can drop keyboard focus.
+      if (focused) toggle.focus({ preventScroll: true });
+    });
     toggle.onkeydown = e => {
       if (!e.altKey || !['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) return;
       e.preventDefault();
-      place(e.key === 'ArrowUp' || e.key === 'ArrowLeft', e.key === 'ArrowLeft' || e.key === 'ArrowRight');
+      const columns = e.key === 'ArrowLeft' || e.key === 'ArrowRight';
+      const by = e.key === 'ArrowUp' || e.key === 'ArrowLeft' ? -1 : 1;
+      const targets = columns && expanded(section) ? open() : ordered();
+      const neighbor = targets[targets.indexOf(section) + by];
+      place(state.order.indexOf(neighbor?.title ?? title), columns);
     };
     toggle.onpointerdown = e => {
       if (!e.isPrimary || e.button !== 0) return;
@@ -157,10 +217,9 @@ export function dock(controls: HTMLElement, style: Section, quality: Section, co
       chip.className = 'panel-chip';
       marker.className = 'panel-target';
       chip.textContent = toggle.textContent;
-      let drop: { first: boolean; columns: boolean } | undefined;
-      const canSplit = sidebarSize({ ...state, columns: true }, window.innerWidth, bothOpen()).columns;
-      const bounds = controls.getBoundingClientRect(), target = other.root.getBoundingClientRect();
-      const bottom = Math.min(bounds.bottom, Math.max(target.bottom, panel.getBoundingClientRect().bottom));
+      let drop: { index: number; columns: boolean } | undefined;
+      const canSplit = expanded(section) && sidebarSize({ ...state, columns: true }, window.innerWidth, open().length).columns;
+      const bounds = controls.getBoundingClientRect();
       const wasColumns = size().columns;
       const preventFold = (click: MouseEvent) => {
         if (click.detail) { click.stopImmediatePropagation(); click.preventDefault(); }
@@ -171,7 +230,6 @@ export function dock(controls: HTMLElement, style: Section, quality: Section, co
           if (Math.hypot(x - e.clientX, y - e.clientY) < 5) return;
           panel.classList.add('moving');
           controls.append(chip, marker);
-          // A completed drag must never also trigger the heading's fold action.
           toggle.addEventListener('click', preventFold, true);
         }
         chip.style.left = Math.min(window.innerWidth - 94, x + 12) + 'px';
@@ -179,14 +237,27 @@ export function dock(controls: HTMLElement, style: Section, quality: Section, co
         drop = undefined;
         marker.hidden = true;
         if (x < bounds.left - 16 || x > bounds.right + 16 || y < bounds.top - 16 || y > bounds.bottom + 16) return;
-        const side = canSplit && Math.abs(x - e.clientX) > 32 && (x < bounds.left + 45 || x > bounds.right - 45);
-        const columns = side || (wasColumns && y > bounds.top + 64 && y < bounds.bottom - 64);
-        const first = columns ? x < bounds.left + bounds.width / 2 : y < target.top + target.height / 2;
-        if (columns === wasColumns && first === (controls.firstChild === panel)) return;
-        drop = { first, columns };
+        const side = Math.abs(x - e.clientX) > 32 && (x < bounds.left + 45 || x > bounds.right - 45);
+        // Drag across the headings to reorder columns, or to the top/bottom edge to stack.
+        const columns = canSplit && (side || (wasColumns && y > bounds.top + 12 && y < bounds.bottom - 45));
+        const siblings = columns && wasColumns ? open() : ordered();
+        const others = siblings.filter(p => p !== section);
+        let index = 0;
+        if (columns !== wasColumns) {
+          if (columns ? x > bounds.left + bounds.width / 2 : y > bounds.top + bounds.height / 2) index = others.length;
+        } else {
+          const next = others.find(other => {
+            const rect = other.root.getBoundingClientRect();
+            return columns ? x < rect.left + rect.width / 2 : y < rect.top + rect.height / 2;
+          });
+          index = next ? others.indexOf(next) : others.length;
+          if (index === siblings.indexOf(section)) return;
+        }
+        drop = { index: state.order.indexOf(siblings[index].title), columns };
+        const next = others[index]?.root.getBoundingClientRect();
+        const left = columns ? (index === 0 ? bounds.left : next?.left ?? bounds.right - 4) : bounds.left;
+        const top = columns ? bounds.top : (index === 0 ? bounds.top : next?.top ?? bounds.bottom - 4);
         marker.hidden = false;
-        const left = columns && !first ? bounds.right - 4 : bounds.left;
-        const top = !columns && !first ? bottom - 4 : bounds.top;
         Object.assign(marker.style, { left: left + 'px', top: top + 'px',
           width: columns ? '4px' : bounds.width + 'px', height: columns ? bounds.height + 'px' : '4px' });
       }, ok => {
@@ -194,7 +265,7 @@ export function dock(controls: HTMLElement, style: Section, quality: Section, co
         chip.remove();
         marker.remove();
         panel.classList.remove('moving');
-        if (ok && drop) place(drop.first, drop.columns);
+        if (ok && drop) place(drop.index, drop.columns);
       });
     };
   }

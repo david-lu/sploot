@@ -1,3 +1,4 @@
+import { scrubNumber } from '../../demo/scrub-number';
 import { el } from './panel';
 import { isPresetSky, presetViews, SKIES } from './looks';
 import { moveSkyStop, SKY_SIDES, SKY_STOP_GAP, SKY_STOP_LIMIT, type SkyGradients, type skyRamp } from './skyGradient';
@@ -26,9 +27,10 @@ export function skyGradientPanel(into: HTMLElement, options: SkyGradients & { cl
     });
     const bar = el('div', { className: 'band-ramp band-strip' });
     const keys = el('div', { className: 'band-handles' });
-    const angle = el('input', { type: 'number', step: '1' });
-    label(angle, 'Elevation in degrees', 'Angle above the horizon. The horizon and overhead stops stay at 0° and 90°.');
-    angle.onchange = () => move(angle.valueAsNumber);
+    const angle = scrubNumber({
+      label: name + ' · Elevation in degrees', min: 0, max: 90, value: 0, slider: true,
+      format: v => v + '°', onChange: move,
+    });
     const colour = el('input', { type: 'color' });
     label(colour, 'Stop colour', 'Pick a colour for the selected stop. This pins its colour as the sun moves.');
     colour.oninput = () => setColour(colour.value);
@@ -59,7 +61,8 @@ export function skyGradientPanel(into: HTMLElement, options: SkyGradients & { cl
       el('div', { className: 'band-nav' }, el('strong', {}, name), reset),
       el('div', { className: 'band-caption' }, el('span', {}, 'Horizon 0°'), el('span', {}, 'Overhead 90°')),
       el('div', { className: 'band-rail' }, bar, keys),
-      el('div', { className: 'sky-edit' }, el('label', {}, 'Elevation', el('span', { className: 'band-position' }, angle, '°')), add, remove),
+      el('div', { className: 'sky-edit' }, el('label', { title: 'The horizon and overhead stops stay at 0° and 90°.' },
+        'Elevation', el('span', { className: 'band-position' }, angle.el)), add, remove),
       el('div', { className: 'sky-edit' }, el('label', {}, 'Colour', colour), hex, el('label', {}, follow, 'Follow sun')));
     card.setAttribute('role', 'group');
     card.setAttribute('aria-label', name + ' sky gradient');
@@ -78,7 +81,7 @@ export function skyGradientPanel(into: HTMLElement, options: SkyGradients & { cl
       const old = ramp.stops[selected].angle;
       moveSkyStop(ramp.stops, selected, deg);
       if (ramp.stops[selected].angle !== old) commit();
-      else angle.valueAsNumber = old;
+      else angle.set(old);
     }
     function select(i: number) {
       selected = i;
@@ -111,8 +114,10 @@ export function skyGradientPanel(into: HTMLElement, options: SkyGradients & { cl
       key.onclick = () => select(i);
       key.onpointerdown = e => {
         if (e.button !== 0) return;
+        angle.el.blur();
+        hex.blur();
         select(i);
-        if (angle.disabled) return;
+        if (angle.el.disabled) return;
         const start = ramp.stops[i].angle, width = bar.getBoundingClientRect().width;
         key.setPointerCapture(e.pointerId);
         key.onpointermove = p => {
@@ -142,10 +147,9 @@ export function skyGradientPanel(into: HTMLElement, options: SkyGradients & { cl
         label(key, 'Stop at ' + s.angle + '°', s.angle + '° · ' + swatches[i] +
           (fixed ? ' · Select to edit this endpoint.' : ' · Drag or use the arrow keys to move. Delete removes this stop.'));
       });
-      remove.disabled = angle.disabled = selected === 0 || selected === stops.length - 1;
-      angle.min = String(selected === 0 ? 0 : stops[selected - 1].angle + SKY_STOP_GAP);
-      angle.max = String(selected === stops.length - 1 ? 90 : stops[selected + 1].angle - SKY_STOP_GAP);
-      angle.valueAsNumber = stop.angle;
+      remove.disabled = angle.el.disabled = selected === 0 || selected === stops.length - 1;
+      angle.set(stop.angle, selected === 0 ? 0 : stops[selected - 1].angle + SKY_STOP_GAP,
+        selected === stops.length - 1 ? 90 : stops[selected + 1].angle - SKY_STOP_GAP);
       colour.value = hex.value = swatches[selected];
       follow.checked = stop.colour === null;
     }

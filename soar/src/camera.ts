@@ -169,12 +169,14 @@ export class ChaseCamera {
   private readonly arm = new CameraArm();
   private readonly pivot = new Vector3();
   private previousPosition?: Vector3;
+  private lastSpawn?: symbol;
   private rideTime = 0;
 
   get rideBlend() { return MathUtils.smoothstep(this.rideTime, 0, RIDE_RELEASE); }
 
-  reset(eye: Vector3) {
-    this.orbit.copy(eye);
+  /** Clear tracking history. Supply an eye position to move the camera immediately. */
+  reset(eye?: Vector3) {
+    if (eye) this.orbit.copy(eye);
     this.arm.reset();
     this.previousPosition = undefined;
     this.rideTime = 0;
@@ -184,6 +186,11 @@ export class ChaseCamera {
    * Ease the pivot with the eye so the individual pulls and changes of
    * vertical speed don't pitch or swing the view. */
   private track(f: Flyer, target: Vector3, blend: number, dt: number) {
+    if (this.lastSpawn !== f.spawnId) {
+      // Drop the walrus's motion and let the camera ease back from its current position.
+      this.lastSpawn = f.spawnId;
+      this.reset();
+    }
     const mounted = f.mode === 'mounted', boarding = mounted && f.walrus!.entry;
     const riding = mounted || (f.mode === 'air' && f.walrusJump);
     this.rideTime = riding ? RIDE_RELEASE : Math.max(0, this.rideTime - dt);

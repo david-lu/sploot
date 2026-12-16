@@ -1,4 +1,4 @@
-import { percent, scrubNumber, type ScrubNumber } from '../../demo/scrub-number';
+import { percent } from '../../demo/scrub-number';
 import { rgbToHex, VOLUMETRIC_MAX_BLUR } from '../../src/volumetric';
 import { CLEAR, presetViews, SKIES } from './looks';
 import { CLOUD_HAZE, type CloudHaze } from './cloudHaze';
@@ -203,13 +203,11 @@ export function hazePanel(panel: Panel, settings: Settings, apply: () => void) {
   });
   card.append(el('div', { className: 'haze-nav' }, title,
     button('Previous haze point', '‹', () => step(-1)), button('Next haze point', '›', () => step(1)), add, remove));
-  // A pixel on a long range may cover hundreds of metres. Keep an exact entry beside the slider.
-  const dist = el('input', { type: 'range', min: 0, step: 1, ariaLabel: 'Distance' });
-  const move = (metres: number) => { selected.position = metres / profile().range; commit(); };
-  dist.oninput = () => move(dist.valueAsNumber);
-  const distanceRow = el('div', { className: 'row slider', title: 'Distance from the camera in metres.' }, el('label', {}, 'Distance'), dist);
-  card.append(distanceRow);
-  let exact: ScrubNumber;
+  const distance = panel.number(card, {
+    label: 'Distance', tip: 'Distance from the camera in metres.',
+    value: 0, min: 0, max: MAX_HAZE_RANGE, step: 1, format: n => n + ' m',
+    set: metres => { selected.position = metres / profile().range; commit(); },
+  });
   panel.percentSlider(card, {
     label: 'Haze opacity', tip: 'Distance haze before the shadow adjustment. At 0% the atmosphere and cloud-top mist still apply.', value: 0,
     set: v => { selected.opacity = v; commit(); },
@@ -277,15 +275,7 @@ export function hazePanel(panel: Panel, settings: Settings, apply: () => void) {
     title.textContent = 'Point ' + (sorted().indexOf(selected) + 1) + ' of ' + v.keys.length;
     add.disabled = v.keys.length >= MAX_HAZE_POINTS;
     remove.disabled = v.keys.length === 1;
-    if (dist.max !== String(v.range)) {
-      dist.max = String(v.range);
-      exact?.el.remove();
-      exact = scrubNumber({ label: 'Distance in metres', min: 0, max: v.range, value: 0, step: 1, format: n => n + ' m', onChange: move });
-      distanceRow.append(exact.el);
-    }
-    dist.valueAsNumber = Math.round(selected.position * v.range);
-    dist.setAttribute('aria-valuetext', dist.value + ' m');
-    exact.set(dist.valueAsNumber);
+    distance.set(Math.round(selected.position * v.range), 0, v.range);
     panel.show('Haze opacity', selected.opacity);
     panel.show('Haze tint', selected.tint?.color ?? '#ffe1b5');
     panel.show('Tint strength', selected.tint?.amount ?? 0);

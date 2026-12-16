@@ -571,6 +571,7 @@ export class CloudsEffect extends Effect {
         nearPuffs: new THREE.Uniform(false), cloudSize: new THREE.Uniform(new THREE.Vector2(1, 1)),
         ccProjInv: new THREE.Uniform(new THREE.Matrix4()), ccViewInv: new THREE.Uniform(new THREE.Matrix4()),
         tSea: new THREE.Uniform(field.sea), seaOn: new THREE.Uniform(!!field.sea), cloudSpecular: new THREE.Uniform(0),
+        seaSteps: new THREE.Uniform(12), hazeSamples: new THREE.Uniform(6),
         textureStrength: new THREE.Uniform(1), textureScale: new THREE.Uniform(1),
         edgeWash: new THREE.Uniform(new THREE.Vector3()), tFringe: new THREE.Uniform(null),
         edgeBrush: new THREE.Uniform(new THREE.Vector4(1, 0, 0, 0)), washVariation: new THREE.Uniform(1),
@@ -818,8 +819,9 @@ export class CloudsEffect extends Effect {
     }
     toggle('SKIP_INK', !q.cloudInk && !nearby);
     toggle('FAST_CLOUD_LIGHT', !q.cloudLight, this.ballMat);
-    toggle('FAST_HAZE', !q.hazeLight);
-    toggle('FAST_SEA', !q.distantClouds);
+    // Vary the composite's loop counts without compiling a shader per slider position.
+    this.u('hazeSamples').value = q.hazeLight;
+    this.u('seaSteps').value = q.distantClouds;
     toggle('FAST_LAYERS', !q.separateHaze && !nearby);
     toggle('NEAR_LAYERS', !q.separateHaze && nearby);
     if (changed) this.setChanged();
@@ -2252,6 +2254,7 @@ const COMPOSITE_GLSL = /* glsl */ `
   uniform float distantSunlight;
   ${BUILDING_SUN_GLSL}
   uniform vec2 cloudSize;
+  uniform int seaSteps;
   uniform mat4 ccProjInv, ccViewInv;
   uniform vec3 hazeColour, sunWorld;
   uniform float hazeBeta, shadowHaze, resolveKnee;
@@ -2565,17 +2568,12 @@ const COMPOSITE_GLSL = /* glsl */ `
     // Trace toward the base from the tops, interpolating the first crossing.
     // Limit the sideways travel as the view levels out.
     vec2 offset = ray.xz * min(altitude, relief) * 0.5 / ((down + 0.27) * seaSize);
-    #ifdef FAST_SEA
-      const int steps = 5;
-    #else
-      const int steps = 12;
-    #endif
     float height = 1.0, gap = 1.0;
-    for (int i = 0; i <= steps; i++) {
-      height = 1.0 - float(i) / float(steps);
+    for (int i = 0; i <= seaSteps; i++) {
+      height = 1.0 - float(i) / float(seaSteps);
       float above = height - textureLod(tSea, uv - height * offset, lod).r;
       if (above <= 0.0) {
-        height += (-above / (gap - above)) / float(steps);
+        height += (-above / (gap - above)) / float(seaSteps);
         break;
       }
       gap = above;

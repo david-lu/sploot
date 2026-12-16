@@ -1,4 +1,4 @@
-import { keepQuality, QUALITY_KEYS, QUALITY_PRESETS, validNearCloudRange, validQuality } from './quality';
+import { keepQuality, QUALITY_KEYS, QUALITY_PRESETS, readQuality, validNearCloudRange } from './quality';
 import { decodeLook, diff, encodeLook, readSettings, settingsJson } from '../../demo/share';
 import { validCloudGradient, type CloudGradient, type GradientSettings } from './cloudGradient';
 import type { ViewHaze } from './haze';
@@ -108,8 +108,13 @@ export async function settingsCode(o: Options, personal: boolean) {
     : o.facadeContrast !== CLEAR.facadeContrast ? FACADE_FIELDS
     : LIGHTING_FIELDS.some(k => o[k] !== CLEAR[k]) ? LIT_FIELDS
     : o.rain || o.wetness ? WEATHER_FIELDS : LINK_FIELDS_V1;
-  // Links store flags in QUALITY_KEYS order. Files keep descriptive names.
-  const personalFields = state.personal && { ...state.personal, quality: QUALITY_KEYS.map(k => Number(o.quality[k])).join('') };
+  // Keep compact flag links for the original endpoints. Intermediate
+  // settings carry the actual values in that same order.
+  const q = o.quality;
+  const quality = QUALITY_KEYS.every(k => q[k] === QUALITY_PRESETS.Low[k] || q[k] === QUALITY_PRESETS.Ultra[k])
+    ? QUALITY_KEYS.map(k => Number(q[k] === QUALITY_PRESETS.Ultra[k])).join('')
+    : QUALITY_KEYS.map(k => q[k]);
+  const personalFields = state.personal && { ...state.personal, quality };
   const packed = { ...state, personal: personalFields, look: keys.map(k => state.look[k]) };
   return encodeLook({ soar: diff(packed, null) });
 }
@@ -176,7 +181,10 @@ function readSnapshot(data: Record<string, unknown> | null, inRange: InRange) {
       if (value === undefined && (Object.hasOwn(BUILDING_DEFAULTS, k) || k === 'quality' || k === 'nearCloudRange'
           || k === 'ambientSound' || k === 'diveStrength' || k === 'flareStrength')) continue;
       if (k === 'quality') {
-        if (!validQuality(value)) return null;
+        const quality = readQuality(value);
+        if (!quality) return null;
+        personal.quality = quality;
+        continue;
       } else if (k === 'nearCloudRange') {
         if (!validNearCloudRange(value)) return null;
       } else if (k === 'buildingReduction') {
@@ -210,6 +218,10 @@ export async function openSettingsCode(code: string, inRange: InRange) {
     const bits = personal.quality;
     if (bits.length !== QUALITY_KEYS.length || /[^01]/.test(bits)) return null;
     personal.quality = Object.fromEntries(QUALITY_KEYS.map((k, i) => [k, bits[i] === '1']));
+  } else if (record(personal) && Array.isArray(personal.quality)) {
+    const values = personal.quality;
+    if (values.length !== QUALITY_KEYS.length) return null;
+    personal.quality = Object.fromEntries(QUALITY_KEYS.map((k, i) => [k, values[i]]));
   }
   const values = data.soar.look;
   if (!Array.isArray(values)) return null;

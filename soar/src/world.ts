@@ -89,7 +89,7 @@ export interface Solid {
   /** Ignore rooftop props when looking for the building's own top slab. */
   floorBelow(x: number, y: number, z: number, buildingsOnly?: boolean): number | null;
   /** Nearby fixed surface at a foot's expected height, including the triangle's orientation. */
-  footContact?(x: number, y: number, z: number): { point: Vec3; normal: Vec3 } | null;
+  footContact?(x: number, y: number, z: number, reach?: number): { point: Vec3; normal: Vec3 } | null;
   /** The actual top storey is loaded before the rest of this building. */
   roofReady?(block: Block): boolean;
   /** Fixed box standing on the slab. Release it when its roof streams out. */
@@ -301,7 +301,7 @@ export function rotationRate(p: UpdraftPoint, fraction: number) {
   return p.width > 0 ? p.rotationIntensity * fraction / p.width : 0;
 }
 
-/** Strength of the current at a distance from its axis, shared with the debug tubes. */
+/** Strength of the current at a distance from its axis. */
 export function updraftWeights(width: number, power: number, distance: number) {
   const f = width > 0 ? power * (1 - smooth(0.72, 1, distance / width)) : 0;
   // Give one crossing about the push of one old line. Keep a little lift out to the wisps.

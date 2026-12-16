@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { newBounceGradient, newCloudGradient } from '../src/cloudGradient';
 import { hazeFromDensity } from '../src/haze';
-import { QUALITY_PRESETS } from '../src/quality';
+import { QUALITY_KEYS, QUALITY_PRESETS } from '../src/quality';
 import { presetViews, SKIES } from '../src/looks';
 import { openSettingsCode, openSettingsFile, PERSONAL, settingsCode, settingsFile, type InRange, type Options } from '../src/share';
 import { initialSkyStops } from '../src/skyGradient';
@@ -129,7 +129,9 @@ describe('sharing Soar settings', () => {
     expect(source.quality).toEqual(QUALITY_PRESETS.Low);
     const styleOnly = settingsFile(source, false);
     source.nearCloudRange = 973;
-    source.quality = { ...QUALITY_PRESETS.Medium, fishLight: true };
+    source.quality = { ...QUALITY_PRESETS.Medium, fishLight: true, hazeLight: 4, distantClouds: 8,
+      longBuildings: 62, fullEdges: 70, wallFiltering: 5, longProps: 980, propDetail: 111,
+      longPlants: 66, denseFish: 81, longWisps: 73, npcDetail: 11 };
     Object.assign(source, { draw: 4300, sharp: 0.75, cloudSharp: true, wispDraw: 1200, shadowReach: 400, detail: 0.8 });
     expect(settingsFile(source, false)).toEqual(styleOnly);
     const code = await settingsCode(source, true);
@@ -137,6 +139,12 @@ describe('sharing Soar settings', () => {
     expect(openSettingsFile(settingsFile(source, true), range)).toEqual(source);
     expect(openSettingsFile(settingsFile(source, false), range)).not.toHaveProperty('quality');
     const file = JSON.parse(settingsFile(source, true));
+    for (const bad of [{ hazeLight: 1 }, { hazeLight: true }, { npcDetail: 16.5 }, { effectAA: 3 },
+      { propDetail: '90' }, { longPlants: 97 }, { fullEdges: 0 }]) {
+      file.soar.personal.quality = { ...source.quality, ...bad };
+      expect(openSettingsFile(JSON.stringify(file), range)).toBeNull();
+    }
+    file.soar.personal.quality = { ...source.quality };
     for (const distance of [0, 200, 400, 800, 1000, 1600, 2000]) {
       file.soar.personal.nearCloudRange = distance;
       expect(openSettingsFile(JSON.stringify(file), range)?.nearCloudRange).toBe(distance);
@@ -151,6 +159,15 @@ describe('sharing Soar settings', () => {
     expect(openSettingsFile(JSON.stringify(file), range)).toBeNull();
     delete file.soar.personal.quality.smaa;
     expect(openSettingsFile(JSON.stringify(file), range)).toBeNull();
+  });
+
+  it('opens older flag settings at the matching slider endpoints', async () => {
+    const source = settings();
+    source.quality = { ...QUALITY_PRESETS.Low, hazeLight: 6, longProps: 1250, npcDetail: 16 };
+    const file = JSON.parse(settingsFile(source, true));
+    file.soar.personal.quality = Object.fromEntries(QUALITY_KEYS.map(k => [k, ['hazeLight', 'longProps', 'npcDetail'].includes(k)]));
+    expect(openSettingsFile(JSON.stringify(file), range)).toEqual(source);
+    expect(await openSettingsCode(await settingsCode(source, true), range)).toEqual(source);
   });
 
   it('migrates both old performance modes and accepts earlier personal settings', () => {

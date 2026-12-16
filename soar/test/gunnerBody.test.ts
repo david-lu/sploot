@@ -208,7 +208,7 @@ describe('the rooftop soldiers', () => {
     expect(bodies.group.children.filter(o => o.visible)).toHaveLength(8);
     expect(figures.count).toBe(4);
     expect(lamps.count).toBe(12);
-    expect(bodies.setDetail(true)).toBe(true);
+    expect(bodies.setDetail(16)).toBe(true);
     try {
       const expanded = bodies.update(crew, eye, DT);
       view.update(expanded);
@@ -216,9 +216,12 @@ describe('the rooftop soldiers', () => {
       expect(figures.count).toBe(0);
       expect(lamps.count).toBe(12);
       expect(expanded.nearby.filter(g => bodies.headCentre(g, new Vector3()))).toHaveLength(8);
-      expect(bodies.setDetail(true)).toBe(false);
+      expect(bodies.setDetail(16)).toBe(false);
+      expect(bodies.setDetail(10)).toBe(false);
+      view.update(bodies.update(crew, eye, DT));
+      expect(figures.count).toBe(2);
     } finally {
-      bodies.setDetail(false);
+      bodies.setDetail(8);
     }
     view.update(bodies.update(crew, eye, DT));
     expect(figures.count).toBe(4);

@@ -29,13 +29,24 @@ export function qualityPanel(panel: Panel, options: Options, applyOptions: () =>
   const qualityGroup = (title: string, keys: QualityKey[]) => {
     const group = section(title);
     for (const key of keys) {
-      const [label, low, high, tip] = QUALITY_CONTROLS[key];
+      const control = QUALITY_CONTROLS[key];
+      const { label, tip } = control;
+      const set = (value: number | boolean) => {
+        options.quality = { ...options.quality, [key]: value };
+        applyOptions();
+      };
+      if ('min' in control) {
+        const { min, max, step, suffix } = control;
+        panel.number(group, {
+          label, tip, min, max, step, value: Number(options.quality[key]), reset: min, set,
+          format: v => v === 1 && key === 'effectAA' ? '1 sample' : v + suffix,
+        });
+        continue;
+      }
+      const { low, high } = control;
       panel.choice(group, {
         label, tip, choices: [low, high], none: false, value: options.quality[key] ? high : low,
-        set: value => {
-          options.quality = { ...options.quality, [key]: value === high };
-          applyOptions();
-        },
+        set: value => set(value === high),
       });
     }
     return group;
@@ -43,8 +54,9 @@ export function qualityPanel(panel: Panel, options: Options, applyOptions: () =>
   qualityGroup('Image', ['richPaint', 'smaa', 'effectAA']);
   const clouds = qualityGroup('Clouds and haze', ['cloudMesh', 'cloudInk', 'cloudPaint', 'cloudLight', 'hazeLight', 'separateHaze', 'distantClouds']);
   const nearLabel = 'Nearby clouds';
-  panel.slider(clouds, {
-    label: nearLabel, value: options.nearCloudRange, min: 0, max: MAX_NEAR_CLOUD_RANGE, step: 1, suffix: ' m',
+  panel.number(clouds, {
+    label: nearLabel, value: options.nearCloudRange, min: 0, max: MAX_NEAR_CLOUD_RANGE, step: 1, speed: 5, reset: 0,
+    format: v => `${v} m`,
     tip: 'Keep High cloud detail within this distance. Fade back to your cloud settings over the next half of that distance. Set to 0 m to turn off.',
     set: v => { options.nearCloudRange = v; applyOptions(); },
   });
@@ -157,8 +169,8 @@ export function qualityPanel(panel: Panel, options: Options, applyOptions: () =>
   return (levels: BuildingLevels) => {
     panel.show('Quality preset', currentQuality(options));
     for (const key of QUALITY_KEYS) {
-      const [label, low, high] = QUALITY_CONTROLS[key];
-      panel.show(label, options.quality[key] ? high : low);
+      const control = QUALITY_CONTROLS[key], value = options.quality[key];
+      panel.show(control.label, 'min' in control ? value : value ? control.high : control.low);
     }
     panel.show(nearLabel, options.nearCloudRange);
     syncDistances(levels);

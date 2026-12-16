@@ -1,22 +1,45 @@
 import { describe, expect, it } from 'vitest';
-import { defaultLayout, sidebarSize } from '../src/panelLayout';
+import { defaultLayout, restoreLayout, sidebarSize } from '../src/panelLayout';
 
 describe('Soar sidebar', () => {
   it('keeps the old sidebar width until the user requests columns', () => {
-    expect(sidebarSize(defaultLayout, 1440, true)).toMatchObject({ columns: false, width: 300 });
-    expect(sidebarSize({ ...defaultLayout, width: 410 }, 1440, true).width).toBe(410);
+    expect(sidebarSize(defaultLayout, 1440, 2)).toMatchObject({ columns: false, width: 300 });
+    expect(sidebarSize({ ...defaultLayout, width: 410 }, 1440, 2).width).toBe(410);
   });
 
   it('stacks for folded or narrow panels without losing either width', () => {
     const layout = { ...defaultLayout, columns: true, width: 280, columnWidth: 580 };
-    expect(sidebarSize(layout, 1440, false)).toMatchObject({ columns: false, width: 280 });
-    expect(sidebarSize(layout, 800, true)).toMatchObject({ columns: false, width: 280 });
-    expect(sidebarSize(layout, 850, true)).toMatchObject({ columns: true, width: 510 });
-    expect(sidebarSize(layout, 1440, true)).toMatchObject({ columns: true, width: 580 });
+    expect(sidebarSize(layout, 1440, 1)).toMatchObject({ columns: false, width: 280 });
+    expect(sidebarSize(layout, 800, 2)).toMatchObject({ columns: false, width: 280 });
+    expect(sidebarSize(layout, 850, 2)).toMatchObject({ columns: true, width: 510 });
+    expect(sidebarSize(layout, 1440, 2)).toMatchObject({ columns: true, width: 580 });
   });
 
   it('allows both panels to fit at the minimum, even with a bad stored width', () => {
-    expect(sidebarSize({ ...defaultLayout, width: NaN }, 1440, true).width).toBe(300);
-    expect(sidebarSize({ ...defaultLayout, columns: true, columnWidth: 99 }, 1440, true).width).toBeGreaterThanOrEqual(487);
+    expect(sidebarSize({ ...defaultLayout, width: NaN }, 1440, 2).width).toBe(300);
+    expect(sidebarSize({ ...defaultLayout, columns: true, columnWidth: 99 }, 1440, 2).width).toBeGreaterThanOrEqual(487);
+  });
+
+  it('fits a third column only when there is room and remembers each width', () => {
+    const layout = { ...defaultLayout, columns: true, columnWidth: 530, tripleWidth: 910 };
+    expect(sidebarSize(layout, 1200, 3)).toMatchObject({ columns: false, width: 300 });
+    expect(sidebarSize(layout, 1440, 3)).toMatchObject({ columns: true, width: 864, min: 735 });
+    expect(sidebarSize(layout, 1600, 3)).toMatchObject({ columns: true, width: 910 });
+    expect(sidebarSize(layout, 1200, 2)).toMatchObject({ columns: true, width: 530 });
+  });
+
+  it('preserves the old order and Style/Quality split with Debug folded', () => {
+    const layout = restoreLayout({ qualityFirst: true, heightShare: 0.65, widthShare: 0.3 });
+    expect(layout.order).toEqual(['Quality', 'Style', 'Debug']);
+    expect(layout.heights).toEqual({ Quality: 0.35, Style: 0.65, Debug: 0.5 });
+    expect(layout.widths).toEqual({ Quality: 0.7, Style: 0.3, Debug: 0.5 });
+    expect(restoreLayout(layout)).toEqual(layout);
+  });
+
+  it('recovers missing panels and invalid splits in saved preferences', () => {
+    const layout = restoreLayout({
+      order: ['Quality', 'Style', 'Style'], heights: { Style: 1, Quality: -1, Debug: 0 }, widthShare: NaN,
+    });
+    expect(layout).toEqual(defaultLayout);
   });
 });

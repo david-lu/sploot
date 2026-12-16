@@ -54,9 +54,11 @@ export class Walrus {
   private skimBase?: number;
   private arrival?: SwimIn;
   private launch = false;
+  private seatedAt = -Infinity;
+  private compression = 0;
   entry?: {
     kind: Boarding; side: number; adjust: Vec3; start: number; phase: number; turn: number;
-    yawOffset: number; flying: boolean; impact: number;
+    yawOffset: number; flying: boolean; impact: number; duration: number; floor?: number;
   };
   departure?: { kind: Dismount; side: number; turn: number; from: Vec3; time: number };
 
@@ -70,16 +72,37 @@ export class Walrus {
     return f.mode !== 'mounted' && !this.arriving && distance(this.seat, f.pos) > KEEP_NEAR && !inView(this.seat);
   }
 
-  get seatContact() { return this.entry?.flying ? 0.48 : this.catching ? 0.36 : 0.8; }
-  get dip() {
-    if (!this.entry) return 0;
-    const contact = this.seatContact;
-    const t = (this.entry.phase - contact) / (1 - contact);
-    const depth = this.catching ? 0.19 + 0.09 * this.entry.impact : 0.09;
-    return t <= 0 ? 0 : depth * Math.sin(2 * Math.PI * t) * (1 - t);
+  get seatContact() { return this.entry ? BOARDING[this.entry.kind].seat : 1; }
+
+  // Her feet are still on the roof at the start. Bring both the hip path
+  // and the posed skeleton into the moving frame by the first handhold.
+  get follow() {
+    const e = this.entry;
+    if (!e) return 1;
+    const from = e.kind === 'flank' ? 0.2 : e.start;
+    return smooth((e.phase - from) / Math.max(0.1, BOARDING[e.kind].grip - from));
   }
-  get heave() { return 0.064 * Math.sin(this.beat) - this.dip - this.bump; }
-  get nod() { return this.pitch + 0.032 * Math.sin(this.beat - 0.8) + this.dip * 0.54; }
+
+  // He takes her weight on the catch, then levels out as she moves
+  // inboard. A partial climb can join after the first handhold.
+  get brace() {
+    const e = this.entry;
+    if (!e) return 0;
+    const { grip, seat } = BOARDING[e.kind];
+    const since = (e.phase - Math.max(grip, e.start)) * e.duration;
+    return smooth(since / 0.19) * smooth((seat - e.phase) * e.duration / 0.32);
+  }
+
+  // The second compression follows her hips. His recovery runs on his
+  // own clock, so even a fast vault leaves a slow settling stroke.
+  get dip() {
+    const t = this.age - this.seatedAt;
+    if (t >= 0.79) return 0;
+    return this.compression * (smooth(t / 0.16) - 1.12 * smooth((t - 0.16) / 0.35)
+      + 0.12 * smooth((t - 0.51) / 0.28));
+  }
+  get heave() { return 0.064 * Math.sin(this.beat) - 0.046 * this.brace - this.dip - this.bump; }
+  get nod() { return this.pitch + 0.032 * Math.sin(this.beat - 0.8) + this.dip * 0.32; }
   // The moving hide and the cloth resting on it follow the same stroke.
   get sweep() { return (0.15 + 0.58 * this.effort) * Math.sin(this.beat - 0.8) + 0.89 * this.rudder; }
   get kick() {
@@ -258,7 +281,8 @@ export class Walrus {
     const x = dx * c - dz * s, z = dx * s + dz * c;
     const under = y <= -1.86 && (jumping || f.mode === 'ground') ? this.underSide(f) : 0;
     const flying = !under && f.mode === 'flying';
-    const impact = flying ? smooth((Math.hypot(...f.vel) - 8) / 66) : 0;
+    const impact = flying ? smooth((Math.hypot(...f.vel) - 8) / 66)
+      : !jumping && f.mode === 'air' ? smooth((this.velocity[1] - f.vel[1] - 3) / 15) : 0;
     let kind: Boarding, side = x < -0.01 ? -1 : 1;
     if (under) {
       kind = 'under';
@@ -290,8 +314,13 @@ export class Walrus {
     const move = BOARDING[kind], origin = move.path(start);
     const adjust: Vec3 = [x * side - origin[0] / 100, y - origin[1] / 100, z - origin[2] / 100];
     const turn = side * move.turn(start);
-    const yawOffset = flying || jumping || under ? wrap(f.yaw - this.yaw - turn) : 0;
-    this.entry = { kind, side, adjust, start, phase: start, turn, yawOffset, flying, impact };
+    // Face the shoulder when he stops off to one side.
+    const yawOffset = kind === 'flank' ? side * Math.atan2(-adjust[2], Math.max(0.5, x * side - 0.94))
+      : kind === 'front' && !jumping ? wrap(Math.atan2(1.1 * side - x, 1.96 - z) - turn)
+      : flying || jumping || under ? wrap(f.yaw - this.yaw - turn) : 0;
+    const duration = move.duration * (kind === 'rear' && start ? 0.76 : flying ? 1 - 0.19 * impact : 1);
+    const floor = f.mode === 'ground' ? f.pos[1] - f.hip : undefined;
+    this.entry = { kind, side, adjust, start, phase: start, turn, yawOffset, flying, impact, duration, floor };
     this.velocity[1] = 0;
   }
 
@@ -444,7 +473,7 @@ export class Walrus {
   /** Start making room before a jumping rider reaches the paddle. */
   private boardingSide(f: Flyer) {
     const e = this.entry;
-    if (e) return !this.catching && e.kind !== 'rear' && e.kind !== 'under' && e.phase < 0.56 ? e.side : 0;
+    if (e) return !this.catching && e.kind !== 'rear' && e.kind !== 'under' && e.phase < 0.66 ? e.side : 0;
     if (this.departure?.kind === 'hop' && Math.abs(Math.sin(this.departure.turn)) > 0.4) return this.departure.side;
     if (this.arriving || this.launch || (f.mode !== 'ground' && f.mode !== 'air')) return 0;
     const dx = f.pos[0] - this.seat[0], dy = f.pos[1] - this.seat[1], dz = f.pos[2] - this.seat[2];
@@ -501,8 +530,17 @@ export class Walrus {
     const incline = clamp(Math.atan2(v[1], flat + 4) / 0.71, 1);
     this.reverse += (smooth(-forward / 6) - this.reverse) * ease(6, dt);
     this.trim += (incline - this.trim) * ease(9, dt);
-    this.pitch += (-0.68 * this.trim - this.pitch) * ease(5, dt);
-    this.bank += (bank - this.bank) * ease(6, dt);
+    // Load the shoulder she's actually on. The long body pitches less
+    // than it rolls, and both lag her motion across the back.
+    const load = this.brace;
+    const dx = f.pos[0] - this.previous[0], dz = f.pos[2] - this.previous[2];
+    const across = dx * Math.cos(this.yaw) - dz * Math.sin(this.yaw);
+    const along = dx * Math.sin(this.yaw) + dz * Math.cos(this.yaw);
+    this.pitch += (-0.68 * this.trim + load * clamp(0.06 * along, 0.065) - this.pitch) * ease(5, dt);
+    // During the hoist the web itself yields. Keep the shoulder high
+    // enough to swing her clear of his belly.
+    const roll = this.entry?.kind === 'under' ? 0.048 : 0.13;
+    this.bank += (bank - load * clamp(0.16 * across, roll) - this.bank) * ease(6, dt);
     this.rudder += (this.yawRate / rate - this.rudder) * ease(4, dt);
     const side = this.boardingSide(f);
     this.foreFold += clamp(side - this.foreFold, dt / (side ? 0.18 : 0.32));
@@ -524,16 +562,19 @@ export class Walrus {
     if (!e) return;
     const move = BOARDING[e.kind];
     const rear = e.kind === 'rear';
-    const duration = move.duration * (rear && e.start ? 0.76 : 1 - 0.19 * e.impact);
-    const t = e.phase = Math.min(1, e.start + f.modeTime / duration);
+    const previous = e.phase;
+    const t = e.phase = Math.min(1, e.start + f.modeTime / e.duration);
+    if (previous < move.seat && t >= move.seat) {
+      this.seatedAt = this.age - (t - move.seat) * e.duration;
+      this.compression = this.catching ? 0.085 + 0.065 * e.impact : 0.059;
+    }
     if (t === 1) { this.entry = undefined; return; }
     // Start at the actual approach point. By the first hand plant every
     // rider is following the authored arc relative to the moving animal.
     const path = move.path(t);
-    const close = e.kind === 'flank' && e.adjust[0] < -0.4;
-    const approach = e.kind === 'under' ? 0.15 : rear ? (e.start ? 0.12 : 0.195)
-      : e.start ? 0.2 : close ? 0.235 : e.flying ? 0.37 : this.catching ? 0.28 : 0.31;
-    const blend = 1 - smooth((t - e.start) / approach);
+    const approach = e.kind === 'under' ? 0.15 : rear && e.start ? 0.12 : e.kind === 'front' ? (e.start ? 0.2 : 0.31) : 0;
+    const align = this.follow;
+    const blend = 1 - (approach ? smooth((t - e.start) / approach) : align);
     const lift = e.adjust[1] < 0 && this.catching ? 1 - smooth(t / 0.16) : blend;
     let x = (path[0] / 100 + blend * e.adjust[0]) * e.side, z = path[2] / 100 + blend * e.adjust[2];
     let y = path[1] / 100 + lift * e.adjust[1];
@@ -544,7 +585,8 @@ export class Walrus {
       x += e.side * 0.34 * arc;
       z += 0.56 * arc;
     }
-    e.turn = e.side * move.turn(t) + blend * e.yawOffset;
+    const face = e.kind === 'front' && !e.start ? 1 - smooth((t - 0.11) / 0.25) : blend;
+    e.turn = e.side * move.turn(t) + face * e.yawOffset;
     f.yaw += e.turn;
     if (rear) {
       // Follow the bend at the loaded hand as her weight moves up the spine.
@@ -555,14 +597,11 @@ export class Walrus {
       // Her hands stay on the tail until the last pull over the higher crown.
       y -= CROWN_RISE * (1 - blend) * (1 - smooth((t - 0.64) / 0.12));
     }
-    // Match the roll and pitch of the back by the first palm plant.
-    if (this.catching || rear || e.kind === 'under') {
-      const align = this.catching ? smooth(t / 0.28) : 1 - blend, roll = align * this.bank, pitch = align * this.nod;
-      const up = x * Math.sin(roll) + y * Math.cos(roll);
-      x = x * Math.cos(roll) - y * Math.sin(roll);
-      y = up * Math.cos(pitch) - z * Math.sin(pitch);
-      z = up * Math.sin(pitch) + z * Math.cos(pitch);
-    }
+    const roll = align * this.bank, pitch = align * this.nod;
+    const up = x * Math.sin(roll) + y * Math.cos(roll);
+    x = x * Math.cos(roll) - y * Math.sin(roll);
+    y = up * Math.cos(pitch) - z * Math.sin(pitch);
+    z = up * Math.sin(pitch) + z * Math.cos(pitch);
     f.pos[0] += x * Math.cos(this.yaw) + z * Math.sin(this.yaw);
     f.pos[1] += y;
     f.pos[2] += z * Math.cos(this.yaw) - x * Math.sin(this.yaw);

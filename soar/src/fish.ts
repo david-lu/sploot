@@ -323,10 +323,10 @@ function schoolBatch(source: THREE.BufferGeometry, material: THREE.Material) {
 /** One instanced draw per visible school. Offscreen schools need no simulation. */
 export class SkyFish extends THREE.Group {
   readonly lighting: SchoolLight;
-  private thinSchools = false;
+  private distantPercent = 100;
 
   setQuality(q: Quality) {
-    this.thinSchools = !q.denseFish;
+    this.distantPercent = q.denseFish;
     this.lighting.uniforms.fullFishMesh.value = q.fishDetail;
     this.lighting.uniforms.individualFishLight.value = q.fishLight;
   }
@@ -462,11 +462,11 @@ export class SkyFish extends THREE.Group {
     let used = 0;
     for (const route of this.visibleRoutes) {
       const distance = route.distance;
-      // The formation is built in random order. Retain a stable half in
+      // The formation is built in random order. Retain a stable subset in
       // the distance and shrink the rest out of view before dropping their
       // path samples. Keep the complete school near the player's wake.
-      const thin = this.thinSchools ? THREE.MathUtils.smoothstep(distance, 75, 145) : 0;
-      const keep = Math.ceil(route.count / 2);
+      const thin = this.distantPercent < 100 ? THREE.MathUtils.smoothstep(distance, 75, 145) : 0;
+      const keep = Math.ceil(route.count * this.distantPercent / 100);
       const population = thin === 1 ? keep : route.count;
       const path = this.path(route);
       const continuing = path.route === route;

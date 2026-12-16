@@ -1,3 +1,4 @@
+import { scrubNumber } from '../../demo/scrub-number';
 import {
   addCloudStop, bandWeight, BRUSHES, CLOUD_SOURCES, CLOUD_VALUES, editableGradient, MAX_CLOUD_STOPS, mixHex,
   moveCloudStop, removeCloudStop, stopColour, STOP_GAP, type CloudBlend, type GradientKey,
@@ -48,8 +49,9 @@ export function cloudGradientPanel(panel: Panel, section: HTMLElement, options: 
   editor.append(note, el('div', { className: 'band-caption' }, low, high), rail);
   panel.tip(editor, 'Click the scale to add a colour. Drag a point to change its light value.');
 
-  const position = el('input', { type: 'number', step: '1' });
-  position.onchange = () => move(position.valueAsNumber / 100);
+  const position = scrubNumber({
+    min: 0, max: 100, value: 0, slider: true, format: v => v + '%', onChange: v => move(v / 100),
+  });
   const add = button('+ Point', 'Add a point in the widest gap', () => {
     let width = 0, centre = 0;
     gradient.blends.forEach((_, i) => {
@@ -88,7 +90,7 @@ export function cloudGradientPanel(panel: Panel, section: HTMLElement, options: 
   });
   const valueLabel = el('strong');
   const stopCard = el('div', { className: 'band-card' },
-    el('div', { className: 'band-nav' }, valueLabel, el('span', { className: 'band-position' }, position, '%'), add, drop),
+    el('div', { className: 'band-nav' }, valueLabel, el('span', { className: 'band-position' }, position.el), add, drop),
     el('div', { className: 'band-colours' }, input, hex, relink));
   const blendLabel = el('strong');
   const previous = button('‹', 'Previous transition', () => selectStop(edge - 1));
@@ -170,7 +172,7 @@ export function cloudGradientPanel(panel: Panel, section: HTMLElement, options: 
       if (e.button !== 0) return;
       // Pointerdown precedes the change event on the previously focused field.
       // Commit its text to the old point before selecting or dragging the next.
-      position.blur();
+      position.el.blur();
       hex.blur();
       selectStop(i);
       if (i === 0 || i === gradient.stops.length - 1) return;
@@ -258,11 +260,11 @@ export function cloudGradientPanel(panel: Panel, section: HTMLElement, options: 
     });
     labelPoints();
     valueLabel.textContent = reflected ? 'Bounce value' : 'Light value';
-    position.setAttribute('aria-label', valueLabel.textContent + ' (%)');
-    drop.disabled = position.disabled = selected === 0 || selected === last;
-    position.min = String(selected === 0 ? 0 : Math.round((stops[selected - 1].at + STOP_GAP) * 100));
-    position.max = String(selected === last ? 100 : Math.round((stops[selected + 1].at - STOP_GAP) * 100));
-    position.valueAsNumber = Math.round(stops[selected].at * 100);
+    position.el.setAttribute('aria-label', valueLabel.textContent + ' (%)');
+    drop.disabled = position.el.disabled = selected === 0 || selected === last;
+    position.set(Math.round(stops[selected].at * 100),
+      selected === 0 ? 0 : Math.round((stops[selected - 1].at + STOP_GAP) * 100),
+      selected === last ? 100 : Math.round((stops[selected + 1].at - STOP_GAP) * 100));
     add.disabled = stops.length === MAX_CLOUD_STOPS;
     scale.style.cursor = preview.style.cursor = add.disabled ? 'pointer' : 'copy';
     scale.title = preview.title = add.disabled ? 'Eight points in use. Remove a point to add another.' : 'Click to add a colour at this value.';

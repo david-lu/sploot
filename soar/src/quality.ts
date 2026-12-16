@@ -1,51 +1,59 @@
 import { BUILDING_DEFAULTS } from './buildingLod';
 
+const choice = (label: string, low: string, high: string, tip: string) => ({ label, low, high, tip });
+const slider = (label: string, min: number, max: number, suffix: string, tip: string, step = 1) =>
+  ({ label, min, max, step, suffix, tip });
+
 // Shared links use this order. Append new controls at the end.
-// Each entry gives the label, cheaper option, detailed option and help text.
+// Slider bounds are also the two endpoints used by older on/off settings.
 export const QUALITY_CONTROLS = {
-  richPaint: ['Paint method', '4 taps', 'Kuwahara', 'Choose the filter used for the paint width in Style.'],
-  smaa: ['Edge smoothing', 'MSAA', '+ SMAA', 'Apply a final antialiasing pass. World and cloud geometry keep four samples.'],
-  effectAA: ['Effect smoothing', '1 sample', '4 samples', 'Smooth the edges of wisps, rain and combat effects.'],
-  cloudMesh: ['Cloud geometry', 'Coarse', 'Fine', 'Use more triangles for cloud contours.'],
-  cloudInk: ['Cloud outlines', 'Skip', 'Use style', 'Allow the cloud pencil lines configured in Style.'],
-  cloudPaint: ['Cloud brushwork', 'Distant', 'Full', 'Include local pigment, fold washes and feathered edges.'],
-  cloudLight: ['Cloud lighting', 'Fast', 'Detailed', 'Take more light samples through the clouds.'],
-  hazeLight: ['Haze shadows', '2 samples', '6 samples', 'Resolve thinner shafts of light between buildings.'],
-  separateHaze: ['Cloud layers', 'Combined', 'Separate', 'Light the air at both distances where two cloud banks overlap.'],
-  distantClouds: ['Cloud sea', '5 steps', '12 steps', 'Trace more steps across the distant clouds.'],
-  longBuildings: ['Mesh distances', '35%', '100%', 'Scale automatic building distances. Manual distances stay in metres.'],
-  fullEdges: ['Pencil distance', '25%', '100%', 'Use a quarter or all of the line distance selected in Style.'],
-  distantRebar: ['Exposed rebar', 'Nearby', 'All meshes', 'Keep metal rods on simplified buildings.'],
-  wallFiltering: ['Wall filtering', '2×', '8×', 'Keep texture detail on surfaces seen at a shallow angle.'],
-  wallRelief: ['Wall relief', 'Off', 'On', 'Use a normal map to bring out the painted surface.'],
-  longProps: ['Rooftop props', '650 m', '1,250 m', 'Distance where rooftop equipment fades out.'],
-  propDetail: ['Prop detail', '55–90 m', '90–140 m', 'Range over which equipment changes to its simpler mesh.'],
-  plantDetail: ['Plant geometry', 'Adaptive', 'Full', 'Keep detailed flowers and stems throughout the visible range.'],
-  longPlants: ['Plant distance', '48 m', '96 m', 'Fade plants and their contact shadows over a longer distance.'],
-  denseFish: ['Distant fish', 'Half', 'All', 'Choose how many fish remain visible beyond 145 m from the school boundary.'],
-  fishDetail: ['Fish geometry', 'Adaptive', 'Full', 'Keep the close-up mesh on distant fish.'],
-  fishLight: ['Fish lighting', 'Adaptive', 'Individual', 'Sample shadows on individual fish even in distant schools.'],
-  longWisps: ['Wisp range', 'Reduced', 'Full', 'Reduced halves the wisp distance, with a 900 m minimum unless you set a shorter distance.'],
-  wispDetail: ['Wisp geometry', 'Adaptive', 'Full', 'Keep all ribbon segments at a distance.'],
-  shawlDetail: ['Shawl surface', 'Coarse', 'Fine', 'Use every row and column of the cloth surface. Physics stays the same.'],
-  walrusDetail: ['Walrus geometry', 'Adaptive', 'Full', 'Keep the full mesh in the camera and shadow maps.'],
-  npcDetail: ['Animated NPCs', '8 nearest', '16 nearest', 'Other visible characters use simplified figures. Active falls take priority.'],
-} as const;
+  richPaint: choice('Paint method', '4 taps', 'Kuwahara', 'Choose the filter used for the paint width in Style.'),
+  smaa: choice('Edge smoothing', 'MSAA', '+ SMAA', 'Apply a final antialiasing pass. World and cloud geometry keep four samples.'),
+  effectAA: slider('Effect smoothing', 1, 4, ' samples', 'Use 1 or 4 samples per pixel for wisps, rain and combat effects.', 3),
+  cloudMesh: choice('Cloud geometry', 'Coarse', 'Fine', 'Use more triangles for cloud contours.'),
+  cloudInk: choice('Cloud outlines', 'Skip', 'Use style', 'Allow the cloud pencil lines configured in Style.'),
+  cloudPaint: choice('Cloud brushwork', 'Distant', 'Full', 'Include local pigment, fold washes and feathered edges.'),
+  cloudLight: choice('Cloud lighting', 'Fast', 'Detailed', 'Take more light samples through the clouds.'),
+  hazeLight: slider('Haze shadows', 2, 6, ' samples', 'Resolve thinner shafts of light between buildings.'),
+  separateHaze: choice('Cloud layers', 'Combined', 'Separate', 'Light the air at both distances where two cloud banks overlap.'),
+  distantClouds: slider('Cloud sea', 5, 12, ' steps', 'Trace more steps across the distant clouds.'),
+  longBuildings: slider('Mesh distances', 35, 100, '%', 'Scale automatic building distances. Manual distances stay in metres.'),
+  fullEdges: slider('Pencil distance', 25, 100, '%', 'Scale the line distance selected in Style.'),
+  distantRebar: choice('Exposed rebar', 'Nearby', 'All meshes', 'Keep metal rods on simplified buildings.'),
+  wallFiltering: slider('Wall filtering', 2, 8, '×', 'Keep texture detail on surfaces seen at a shallow angle.'),
+  wallRelief: choice('Wall relief', 'Off', 'On', 'Use a normal map to bring out the painted surface.'),
+  longProps: slider('Rooftop props', 650, 1250, ' m', 'Distance where rooftop equipment fades out.'),
+  propDetail: slider('Prop detail', 90, 140, ' m', 'Distance where rooftop equipment finishes switching to its simpler mesh. The fade starts at 55 to 90 m.'),
+  plantDetail: choice('Plant geometry', 'Adaptive', 'Full', 'Keep detailed flowers and stems throughout the visible range.'),
+  longPlants: slider('Plant distance', 48, 96, ' m', 'Fade plants and their contact shadows over this distance.'),
+  denseFish: slider('Distant fish', 50, 100, '%', 'Share of fish visible beyond 145 m from the school boundary.'),
+  fishDetail: choice('Fish geometry', 'Adaptive', 'Full', 'Keep the close-up mesh on distant fish.'),
+  fishLight: choice('Fish lighting', 'Adaptive', 'Individual', 'Sample shadows on individual fish even in distant schools.'),
+  longWisps: slider('Wisp range', 50, 100, '%', 'Scale Wisp distance, with a 900 m minimum unless you set a shorter distance.'),
+  wispDetail: choice('Wisp geometry', 'Adaptive', 'Full', 'Keep all ribbon segments at a distance.'),
+  shawlDetail: choice('Shawl surface', 'Coarse', 'Fine', 'Use every row and column of the cloth surface. Physics stays the same.'),
+  walrusDetail: choice('Walrus geometry', 'Adaptive', 'Full', 'Keep the full mesh in the camera and shadow maps.'),
+  npcDetail: slider('Animated NPCs', 8, 16, ' nearest', 'Other visible characters use simplified figures. Active falls take priority.'),
+};
 
 export type QualityKey = keyof typeof QUALITY_CONTROLS;
-export type Quality = Record<QualityKey, boolean>;
+export type Quality = { [K in QualityKey]: typeof QUALITY_CONTROLS[K] extends ReturnType<typeof slider> ? number : boolean };
 export const QUALITY_KEYS = Object.keys(QUALITY_CONTROLS) as QualityKey[];
-const flags = (value: boolean) => Object.fromEntries(QUALITY_KEYS.map(k => [k, value])) as Quality;
-const low = flags(false);
-const high = { ...flags(true), fishDetail: false, fishLight: false, walrusDetail: false, npcDetail: false,
-  plantDetail: false, longPlants: false, wispDetail: false };
+
+function endpoint(key: QualityKey, high: boolean) {
+  const control = QUALITY_CONTROLS[key];
+  return 'min' in control ? (high ? control.max : control.min) : high;
+}
+const endpoints = (high: boolean) => Object.fromEntries(QUALITY_KEYS.map(k => [k, endpoint(k, high)])) as Quality;
+const low = endpoints(false), ultra = endpoints(true);
 
 export const QUALITY_PRESETS = {
   Low: low,
-  Medium: { ...low, cloudMesh: true, cloudInk: true, hazeLight: true, wallFiltering: true,
-    shawlDetail: true, denseFish: true, smaa: true, propDetail: true, longWisps: true },
-  High: high,
-  Ultra: flags(true),
+  Medium: { ...low, cloudMesh: true, cloudInk: true, hazeLight: ultra.hazeLight, wallFiltering: ultra.wallFiltering,
+    shawlDetail: true, denseFish: ultra.denseFish, smaa: true, propDetail: ultra.propDetail, longWisps: ultra.longWisps },
+  High: { ...ultra, fishDetail: false, fishLight: false, walrusDetail: false, npcDetail: low.npcDetail,
+    plantDetail: false, longPlants: low.longPlants, wispDetail: false },
+  Ultra: ultra,
 } satisfies Record<string, Quality>;
 export type QualityPreset = keyof typeof QUALITY_PRESETS;
 export const QUALITY_NAMES = Object.keys(QUALITY_PRESETS) as QualityPreset[];
@@ -85,7 +93,18 @@ export function currentQuality(o: Settings) {
     && QUALITY_KEYS.every(k => o.quality[k] === QUALITY_PRESETS[name][k])) ?? '';
 }
 
-export function validQuality(value: unknown): value is Quality {
-  return !!value && typeof value === 'object' && Object.keys(value).length === QUALITY_KEYS.length
-    && QUALITY_KEYS.every(k => typeof (value as Quality)[k] === 'boolean');
+// Old files, saved settings and unpacked links stored every control as a flag.
+export function readQuality(value: unknown): Quality | null {
+  if (!value || typeof value !== 'object' || Object.keys(value).length !== QUALITY_KEYS.length) return null;
+  const fields = value as Record<QualityKey, unknown>;
+  if (QUALITY_KEYS.every(k => typeof fields[k] === 'boolean')) {
+    return Object.fromEntries(QUALITY_KEYS.map(k => [k, endpoint(k, fields[k] === true)])) as Quality;
+  }
+  for (const key of QUALITY_KEYS) {
+    const control = QUALITY_CONTROLS[key], v = fields[key];
+    if ('min' in control) {
+      if (typeof v !== 'number' || !Number.isInteger(v) || v < control.min || v > control.max || (v - control.min) % control.step) return null;
+    } else if (typeof v !== 'boolean') return null;
+  }
+  return value as Quality;
 }

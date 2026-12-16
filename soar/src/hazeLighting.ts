@@ -6,6 +6,7 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
   ${CITY_SHADOW_GLSL}
   uniform highp sampler2DShadow tCityWide;
   uniform bool cityWideOn;
+  uniform int hazeSamples;
   uniform mat4 cityWideMatrix;
   uniform float cityWideBias;
   uniform vec3 csSun, hazeFill, hazeBelow, hazeBeam;
@@ -28,13 +29,8 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
     vec3 eye = (cityWideMatrix * ccViewInv[3]).xyz;
     vec3 bakedEye = (cityBakedMatrix * ccViewInv[3]).xyz;
     float shadow = 0.0;
-    #ifdef FAST_HAZE
-      const int taps = 2;
-    #else
-      const int taps = 6;
-    #endif
-    for (int i = 0; i < taps; ++i) {
-      float d = centre + reach * ((float(i) + 0.5) / (0.5 * float(taps)) - 1.0);
+    for (int i = 0; i < hazeSamples; ++i) {
+      float d = centre + reach * ((float(i) + 0.5) / (0.5 * float(hazeSamples)) - 1.0);
       vec2 fade = smoothstep(vec2(0.55, 0.80), vec2(0.86, 0.92), path.rate * d);
       float wide = (1.0 - fade.x) * (1.0 - fade.y);
       if (wide < 1.0) shadow += (1.0 - wide) * bakedCoverAt(bakedEye + path.baked * d);
@@ -45,7 +41,7 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
         }
       }
     }
-    return 1.0 - shadow / float(taps);
+    return 1.0 - shadow / float(hazeSamples);
   }
 
   float hazeSide(vec3 ray) {

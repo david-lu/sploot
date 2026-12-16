@@ -9,11 +9,13 @@ export interface ScrubOptions {
   value: number;
   min?: number;
   max?: number;
-  /** How far an arrow key moves. Dragging, and typing unless `snap` is off, land on a multiple of it. */
+  /** Step size for keys, dragging and (unless `snap` is off) typing. Sliders count steps from min. */
   step?: number;
   snap?: boolean;
   /** Steps a pixel of dragging moves. Otherwise any range is crossed in about a thousand pixels. */
   speed?: number;
+  /** Also slide horizontally through the full range over one field width. Requires finite bounds. */
+  slider?: boolean;
   format?: (v: number) => string;
   /** The value typed text stands for. */
   parse?: (text: string) => number | undefined;
@@ -34,27 +36,43 @@ export const plainParse = (text: string) => (/^\s*[+-]?(\d+\.?\d*|\.\d+)\s*[a-z%
 export const percent = { format: (v: number) => `${Math.round(v * 100)}%`, parse: (t: string) => { const v = plainParse(t); return v === undefined ? v : v / 100; } };
 
 export function scrubNumber(o: ScrubOptions) {
-  const min = o.min ?? -Infinity, max = o.max ?? Infinity, step = o.step ?? 1;
+  let min = o.min ?? -Infinity, max = o.max ?? Infinity;
+  const step = o.step ?? 1;
   const format = o.format ?? plainFormat, parse = o.parse ?? plainParse;
   const live = o.live ?? true, snap = o.snap ?? true;
-  const span = (max - min) / step;
-  const perPixel = o.speed ?? (Number.isFinite(span) ? Math.max(1, Math.min(24, Math.round(span / 1200))) : 1);
+  const span = () => (max - min) / step;
+  const slider = o.slider && Number.isFinite(span()) && span() > 0;
+  const perPixel = () => o.speed ?? (Number.isFinite(span()) ? Math.max(1, Math.min(24, Math.round(span() / 1200))) : 1);
   const clamp = (v: number) => Math.max(min, Math.min(max, v));
-  const snapped = (v: number) => tidy(clamp(tidy(Math.round(tidy(v / step)) * step)));
+  const snapped = (v: number) => {
+    const origin = slider ? min : 0;
+    return tidy(clamp(tidy(origin + Math.round(tidy((v - origin) / step)) * step)));
+  };
 
   let value = o.value;
   let editing = false;
-  let drag: { pointer: number; startY: number; y: number; from: number; at: number; value: number; moved: boolean } | null = null;
+  let drag: {
+    pointer: number; x: number; y: number; axis?: 'x' | 'y'; horizontalSpeed: number;
+    from: number; at: number; value: number;
+  } | null = null;
 
   const input = document.createElement('input');
   Object.assign(input, { type: 'text', inputMode: 'decimal', autocomplete: 'off', spellcheck: false, className: 'scrub' });
   input.setAttribute('role', 'spinbutton');
   if (o.label) input.setAttribute('aria-label', o.label);
-  input.title = o.title ?? `Drag up or down to change (Shift: faster, ${navigator.platform.startsWith('Mac') ? 'Cmd' : 'Ctrl'}: finer), or click to type${o.reset !== undefined ? '. Alt-click to reset' : ''}`;
+  if (slider) input.classList.add('number-slider');
+  const direction = slider ? 'horizontally or vertically' : 'up or down';
+  const fineKey = navigator.platform.startsWith('Mac') ? 'Cmd' : 'Ctrl';
+  input.title = o.title ?? `Drag ${direction} or click to type. Hold Shift to go faster or ${fineKey} for finer control.${o.reset !== undefined ? ' Alt-click to reset.' : ''}`;
 
   const show = (v: number) => {
     input.value = format(v);
     input.setAttribute('aria-valuenow', String(v));
+    if (slider) {
+      input.setAttribute('aria-valuetext', input.value);
+      const fill = max > min ? (clamp(v) - min) / (max - min) : 0;
+      input.style.setProperty('--scrub-fill', `${100 * fill}%`);
+    }
   };
   const setEditing = (on: boolean) => {
     editing = on;
@@ -78,7 +96,7 @@ export function scrubNumber(o: ScrubOptions) {
   /** Ends a drag where it began. */
   const cancel = () => {
     const d = stop();
-    if (!d?.moved) return;
+    if (!d?.axis) return;
     show(d.from);
     if (live && value !== d.from) {
       value = d.from;
@@ -87,7 +105,8 @@ export function scrubNumber(o: ScrubOptions) {
   };
   const finish = (save: boolean) => {
     if (!editing) return;
-    const typed = save ? parse(input.value) : undefined;
+    // Focusing a rounded display value must preserve the preset's full precision.
+    const typed = save && input.value !== format(value) ? parse(input.value) : undefined;
     setEditing(false);
     if (typed !== undefined && Number.isFinite(typed)) commit(typed, true);
     else show(value);
@@ -103,16 +122,23 @@ export function scrubNumber(o: ScrubOptions) {
     }
     input.focus({ preventScroll: true });
     input.setPointerCapture(e.pointerId);
-    drag = { pointer: e.pointerId, startY: e.clientY, y: e.clientY, from: value, at: value, value, moved: false };
+    const horizontalSpeed = slider ? span() / Math.max(1, input.clientWidth) : 0;
+    drag = { pointer: e.pointerId, x: e.clientX, y: e.clientY, horizontalSpeed, from: value, at: value, value };
     input.setAttribute('data-dragging', '');
   });
   input.addEventListener('pointermove', (e) => {
     const d = drag;
     if (!d || e.pointerId !== d.pointer) return;
-    if (!d.moved && Math.abs(e.clientY - d.startY) < 3) return;
-    d.at = clamp(d.at + (d.y - e.clientY) * perPixel * step * (e.shiftKey ? 10 : e.ctrlKey || e.metaKey ? 0.1 : 1));
+    const dx = slider ? e.clientX - d.x : 0, dy = d.y - e.clientY;
+    if (!d.axis) {
+      if (Math.max(Math.abs(dx), Math.abs(dy)) < 3) return;
+      // Lock the first deliberate motion so a diagonal drag never switches scale.
+      d.axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
+    }
+    const steps = d.axis === 'x' ? dx * d.horizontalSpeed : dy * perPixel();
+    d.at = clamp(d.at + steps * step * (e.shiftKey ? 10 : e.ctrlKey || e.metaKey ? 0.1 : 1));
+    d.x = e.clientX;
     d.y = e.clientY;
-    d.moved = true;
     const next = snapped(d.at);
     if (next === d.value) return;
     d.value = next;
@@ -125,7 +151,7 @@ export function scrubNumber(o: ScrubOptions) {
   input.addEventListener('pointerup', () => {
     const d = stop();
     if (!d) return;
-    if (!d.moved) {
+    if (!d.axis) {
       setEditing(true);
       input.select();
     } else if (!live && d.value !== value) {
@@ -145,25 +171,34 @@ export function scrubNumber(o: ScrubOptions) {
     } else if (e.key === 'Enter') {
       finish(true);
       input.blur();
-    } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+    } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown'
+        || (slider && !editing && (e.key === 'ArrowLeft' || e.key === 'ArrowRight'))) {
       if (drag) return;
       const from = editing ? parse(input.value) ?? value : value;
       setEditing(false);
-      commit(from + (e.key === 'ArrowUp' ? 1 : -1) * (e.shiftKey ? 10 : 1) * step);
+      commit(from + (e.key === 'ArrowUp' || e.key === 'ArrowRight' ? 1 : -1) * (e.shiftKey ? 10 : 1) * step);
     } else return;
     e.preventDefault();
     e.stopPropagation();
   });
-  if (Number.isFinite(min)) input.setAttribute('aria-valuemin', String(min));
-  if (Number.isFinite(max)) input.setAttribute('aria-valuemax', String(max));
+  const showBounds = () => {
+    if (Number.isFinite(min)) input.setAttribute('aria-valuemin', String(min));
+    if (Number.isFinite(max)) input.setAttribute('aria-valuemax', String(max));
+  };
+  showBounds();
   show(value);
 
   return {
     el: input,
     get value() { return value; },
-    /** Show a value from elsewhere (not while it's being dragged or typed in). */
-    set(v: number) {
+    /** A selected point or another slider may change the valid range as well as the value. */
+    set(v: number, lower = min, upper = max) {
       if (drag || editing) return;
+      if (lower !== min || upper !== max) {
+        min = lower;
+        max = upper;
+        showBounds();
+      }
       value = v;
       show(v);
     },

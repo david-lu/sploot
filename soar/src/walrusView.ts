@@ -88,12 +88,12 @@ export class WalrusView extends THREE.Group {
     weights[2] = (1 - 0.65 * effort) * sin(w.age * 2.18) + w.dip * 4;
     // Rotate around the crown under the palms. Let the shoulders carry
     // the roll with a rider, and counter-roll the head when swimming free.
-    const ridden = f.mode === 'mounted';
-    const idle = (1 - effort) * (ridden ? 0.22 : 1);
+    const ridden = f.mode === 'mounted' ? w.follow : 0;
+    const idle = (1 - effort) * (1 - 0.78 * ridden);
     this.head.rotation.set(-0.049 * sin(t + 0.6) + 0.077 * idle * cos(1.4 * w.age) - w.dip * 0.7
       - 0.21 * w.trim - 0.16 * w.pitch - 0.1 * brake,
-      (ridden ? 0.17 : 0.28) * steer + 0.18 * idle * sin(1.27 * w.age),
-      0.046 * sin(t * 0.5) * idle - w.bank * (ridden ? 0.025 : 0.38), 'YXZ');
+      (0.28 - 0.11 * ridden) * steer + 0.18 * idle * sin(1.27 * w.age),
+      0.046 * sin(t * 0.5) * idle - w.bank * (0.38 - 0.355 * ridden + 0.45 * w.brace), 'YXZ');
     const open = smoothstep(Math.abs(w.age % 4.8 - 3.2), 0.01, 0.135);
     weights[3] = 1 - open * (1 - THREE.MathUtils.clamp(w.dip * 3, 0, 1));
     for (let i = 0; i < 2; i++) {
@@ -103,8 +103,10 @@ export class WalrusView extends THREE.Group {
       const inside = steer * s;
       const beat = t - 0.31 * cos(t) + s * 0.15 + inside * 0.46;
       const pull = (0.22 + 0.39 * effort) * (1 - 0.54 * brake) * (1 - 0.64 * tuck) * (1 - 0.32 * inside);
-      const fan = 0.94 + pull * cos(beat) + 0.54 * brake + 0.39 * inside + 0.28 * climb - 0.51 * tuck;
-      const scoop = direction * pull * sin(beat);
+      // Spread the free paddle to steady the roll, then push down as
+      // the rider settles. The folded or lifting paddle overrides this.
+      const fan = 0.94 + pull * cos(beat) + 0.54 * brake + 0.39 * inside + 0.28 * climb - 0.51 * tuck + 0.23 * w.brace;
+      const scoop = direction * pull * sin(beat) + 1.4 * w.dip;
       fore.rotation.set(-0.19 - scoop - 0.36 * inside + 0.38 * climb - 0.27 * tuck,
         -s * THREE.MathUtils.clamp(fan, 0.24, 1.95),
         s * (0.19 + direction * pull * sin(beat - 0.5) + 0.5 * brake - 0.41 * w.trim), 'YXZ');

@@ -8,10 +8,11 @@ import { charcoalMaterial, ROOFTOP_PAINT } from './charcoal';
 import type { Gunners } from './npcs';
 import { capacity, type PropKind } from './outpost';
 import { OUTPOST_MODELS, outpostMesh } from './outpostMesh';
+import { QUALITY_PRESETS, type Quality } from './quality';
 import { CRATE_LOOT, LOOT_TIME, Rooftops, type Prop, type Roof } from './rooftops';
 import { uploadPrefix } from './uploads';
 
-export const ROOF_REACH = 1250;
+export const ROOF_REACH = QUALITY_PRESETS.Ultra.longProps;
 interface Batch {
   mesh: THREE.InstancedMesh;
   fade: THREE.InstancedBufferAttribute;
@@ -156,11 +157,13 @@ export class RoofProps {
 
   /** Fades change coverage in the colour pass. Only changes to the set of
    * static instances or their transforms invalidate the cached sun maps. */
-  update(eye: THREE.Vector3, reach: number, clock: number, fast = false, earlyDetail = fast) {
+  update(eye: THREE.Vector3, reach: number, clock: number, quality: Pick<Quality, 'longProps' | 'propDetail'> = QUALITY_PRESETS.Ultra) {
     this.sites.update(eye.x, eye.y, eye.z, reach, clock);
     // Keep streaming, interaction and collisions independent of the
     // visual cutoff. Start fading beyond the crew's 320 m draw range.
-    const draw = fast ? Math.min(reach, 650) : reach;
+    const draw = Math.min(reach, quality.longProps);
+    // Interpolate the original 55–90 m and 90–140 m transitions.
+    const end = quality.propDetail, start = 55 + (end - 90) * 0.7;
     for (const batch of this.batches.values()) {
       batch.count = 0;
       batch.dirty = false;
@@ -174,7 +177,7 @@ export class RoofProps {
       // Roofs in the opening view are already in place. Ease in later arrivals together.
       const arrival = site.entered === 0 ? 1 : THREE.MathUtils.smoothstep(clock - site.entered, 0, 0.6);
       const fade = Math.min(arrival, 1 - THREE.MathUtils.smoothstep(d, draw * 0.56, draw));
-      const detail = 1 - THREE.MathUtils.smoothstep(d, earlyDetail ? 55 : 90, earlyDetail ? 90 : 140);
+      const detail = 1 - THREE.MathUtils.smoothstep(d, start, end);
       // Near and far keep opposite ends of the same threshold range.
       // At full visibility they meet exactly, even on a moving dish.
       if (detail > 0) this.draw(site, false, fade * detail, clock);

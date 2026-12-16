@@ -37,8 +37,8 @@ export function usesFarWalls(levels: BuildingLevels) {
 
 /** Zero follows the automatic detail scale. Explicit distances are in metres
  * from the storey bounds and ignore the scale. */
-export function buildingLevels(detail: number, fast: boolean, overrides = BUILDING_DEFAULTS): BuildingLevels {
-  const scale = detail * (fast ? 0.35 : 1);
+export function buildingLevels(detail: number, meshPercent: number, overrides = BUILDING_DEFAULTS): BuildingLevels {
+  const scale = detail * (meshPercent / 100);
   const { buildingReduction, simplifyAt, lowPolyAt } = overrides;
   const stepped = buildingReduction === '40% → 80%';
   const near = buildingReduction === 'Off' ? Infinity : simplifyAt || 900 * scale;

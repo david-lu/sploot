@@ -55,6 +55,10 @@ describe('sky fish', () => {
     fish.update(9, camera, far, still);
     const poses = school().instanceMatrix.array.slice();
     expect(school().count).toBe(800);
+    fish.setQuality({ ...QUALITY_PRESETS.Low, denseFish: 75 });
+    fish.update(9, camera, far, still);
+    expect(school().count).toBe(600);
+    expect(school().instanceMatrix.array.slice(0, 600 * 16)).toEqual(poses.slice(0, 600 * 16));
     fish.setQuality(QUALITY_PRESETS.Low);
     fish.update(9, camera, far, still);
     expect(school().count).toBe(400);

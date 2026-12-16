@@ -111,7 +111,12 @@ export function lightPanel(panel: Panel, options: Look & { cloudPalette: string 
   const clouds = slider('cloudShadowStrength', 'How much sunlight clouds block on surfaces and in the air. Skylight still fills the haze.');
   slider('cloudShadeMix', 'Pull shaded walls and cast shadows toward the cloud shadow colours while keeping their brightness. At 0% the colours are independent.');
   slider('localShadowDepth', 'Adds contrast to local shadows. At 0% they keep their natural depth. Use Local shadow opacity in Sky to fade them out.');
-  const start = slider('localShadowStart', 'Keep local colour up to here. The fade ends at Shadow fade end in Sky.', 20000, true);
+  const start = panel.number(section, {
+    label: LIGHT_KNOBS.localShadowStart, value: options.localShadowStart, min: 0, max: 20000, step: 20,
+    tip: 'Keep local colour up to here. The fade ends at Shadow fade end in Sky.',
+    format: v => Math.round(v) + ' m',
+    set: value => { options.localShadowStart = value; apply(); },
+  });
   const light = slider('lightSkyFade', `Distance where sunlit surfaces reach the full Sky tint in sunlight set in Sky. The tint starts at ${SHADOW_FROM} m.`, 20000, true);
   const contrast = slider('skyShadowContrast', 'Separate faces that catch different amounts of sun in the world height gradient. Increase this when distant walls look flat.');
   const fill = slider('skyShadowFill', 'Reflected sky light in shaded areas of the world height gradient. Lower this to deepen dark windows and recesses.');
@@ -136,12 +141,11 @@ export function lightPanel(panel: Panel, options: Look & { cloudPalette: string 
     // Keep the two shadow endpoints at least one slider step apart, including
     // when a different preset loads or the end moves inside the old start.
     const limit = options.localShadowFade - 20;
-    start.max = String(limit);
     options.localShadowStart = Math.min(options.localShadowStart, limit);
-    panel.show(LIGHT_KNOBS.localShadowStart, options.localShadowStart);
-    start.disabled = !options.matchShadowsToSky;
-    light.disabled = start.disabled || options.lightSkyBlend === 0;
-    contrast.disabled = fill.disabled = start.disabled || !options.shadowByHeight;
+    start.set(options.localShadowStart, 0, limit);
+    start.el.disabled = !options.matchShadowsToSky;
+    light.disabled = start.el.disabled || options.lightSkyBlend === 0;
+    contrast.disabled = fill.disabled = start.el.disabled || !options.shadowByHeight;
     clouds.disabled = !options.shadows || options.shadowStrength === 0;
     brush.disabled = clouds.disabled || options.brushwork === 0;
     amount.disabled = brush.disabled || !options.shadowBrush;

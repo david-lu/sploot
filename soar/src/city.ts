@@ -154,7 +154,7 @@ export class City {
   setQuality(q: Quality) {
     const previous = this.quality;
     this.quality = q;
-    this.gardenReach.value = q.longPlants ? 2 * GARDEN_REACH : GARDEN_REACH;
+    this.gardenReach.value = q.longPlants;
     if (previous.wallFiltering === q.wallFiltering && previous.wallRelief === q.wallRelief) return;
     for (const material of this.materials) this.surfaceDetail(material);
   }
@@ -164,7 +164,7 @@ export class City {
   private surfaceDetail(material: THREE.MeshLambertMaterial) {
     const map = material.map;
     if (!map) return;
-    const samples = this.quality.wallFiltering ? 8 : 2;
+    const samples = this.quality.wallFiltering;
     if (map.anisotropy !== samples) {
       map.anisotropy = samples;
       map.needsUpdate = true;
@@ -525,7 +525,7 @@ export class City {
     const pencil = this.edges.on && camera instanceof THREE.PerspectiveCamera ? pencilFrustum(VIEW) : null;
     let changed = false;
     const { near, far: lowPoly, next } = typeof detail === 'number'
-      ? buildingLevels(detail, !this.quality.longBuildings) : detail;
+      ? buildingLevels(detail, this.quality.longBuildings) : detail;
     // A camera LOD dissolve cannot blend two depth maps. Keep the near
     // map at full detail and choose one mesh for the wide map at the
     // distance where its shadows start to fade (soarShadowEdge).

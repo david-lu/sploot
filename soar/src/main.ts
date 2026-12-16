@@ -3,7 +3,7 @@
  * chase camera and the HUD.
  */
 
-import { QUALITY_LABELS, QUALITY_PRESETS, validNearCloudRange, validQuality } from './quality';
+import { QUALITY_LABELS, QUALITY_PRESETS, readQuality, validNearCloudRange } from './quality';
 import { buildingLabels, qualityPanel } from './qualityPanel';
 import * as THREE from 'three';
 import { uploadPrefix } from './uploads';
@@ -519,7 +519,7 @@ function updateStreaks() {
   u.uLongest.value = Math.min(45, speed * (0.08 + 0.22 * fast));
   u.uWidest.value = 0.014 + 0.034 * fast;
   u.uBright.value = show * (0.22 + 0.24 * fast);
-  u.uSmooth.value = !options.quality.effectAA;
+  u.uSmooth.value = options.quality.effectAA === 1;
   let changed = false;
   for (let i = 0; i < count; i++) {
     const p = streakPoint.fromBufferAttribute(streakHeads, i);
@@ -672,12 +672,16 @@ function pressJump() {
   // Aim can end before the next physics step. Don't queue a blocked press.
   if (flyer.acceptsJumpPress(bow.aiming)) jumpPressed = true;
 }
+function clearPresses() {
+  summonPressed = jumpPressed = meleePressed = interactPressed = false;
+}
 function clearInput() {
   keys.clear();
-  summonPressed = jumpPressed = meleePressed = interactPressed = false;
+  clearPresses();
   if (flightLook.steering) flightLook.cancel();
 }
 function respawnAtCheckpoint() {
+  clearPresses();
   bow.reset();
   flyer.respawn();
   sound.reset();
@@ -686,7 +690,14 @@ function respawnAtCheckpoint() {
   effects.reset();
   threat.reset();
   execTarget = executing = null;
-  hitStop = 0;
+  hitStop = hitFlash = hurtFlash = 0;
+  hurtEl.style.opacity = '0';
+  // Skip the landing banner and clear any old whistle countdown.
+  lastMode = flyer.mode;
+  hudClock = 1;
+  bannerTimer = 0;
+  bannerEl.textContent = '';
+  bannerEl.classList.remove('show');
 }
 function togglePause() {
   if (inventory.open) { toggleInventory(); return; }
@@ -824,9 +835,7 @@ const options = (() => {
     if (!validReduction(saved.buildingReduction)) delete saved.buildingReduction;
     for (const key of ['simplifyAt', 'lowPolyAt'] as const) if (!validLodDistance(saved[key], key)) delete saved[key];
     if (!validNearCloudRange(saved.nearCloudRange)) delete saved.nearCloudRange;
-    if (!validQuality(saved.quality)) {
-      saved.quality = saved.performanceMode === false ? QUALITY_PRESETS.High : QUALITY_PRESETS.Low;
-    }
+    saved.quality = readQuality(saved.quality) ?? (saved.performanceMode === false ? QUALITY_PRESETS.High : QUALITY_PRESETS.Low);
     delete saved.performanceMode;
     if (!validAmbientSound(saved.ambientSound)) delete saved.ambientSound;
     for (const key of ['diveStrength', 'flareStrength']) if (!validPitchStrength(saved[key])) delete saved[key];
@@ -989,14 +998,14 @@ function applyOptions() {
   city.setTone(options.buildingLight, options.buildingTint);
   const q = options.quality;
   city.setQuality(q);
-  buildingDetail = buildingLevels(options.detail, !q.longBuildings, options);
+  buildingDetail = buildingLevels(options.detail, q.longBuildings, options);
   syncQualityPanel(buildingDetail);
   picture.setQuality(q, options.nearCloudRange);
   fish.setQuality(q);
   walrus.fullDetail = q.walrusDetail;
   if (gunnerBodies.setDetail(q.npcDetail)) prepareActors();
   fey.wings.setPerformanceMode(!q.shawlDetail);
-  city.setEdges(options.edges && options.edgeOpacity > 0, options.edgeReach * (q.fullEdges ? 1 : 0.25));
+  city.setEdges(options.edges && options.edgeOpacity > 0, options.edgeReach * q.fullEdges / 100);
   city.setPainted(options.paintedWalls);
   city.paint.gardens.value = options.gardens;
   city.paint.plantShadows.value = options.plantShadows;
@@ -1048,7 +1057,7 @@ function applyOptions() {
   );
   // Keep the saved preference from the old arrow display.
   view.setFlowTubes(options.arrows);
-  view.setWispRange(options.wispDraw, !q.longWisps);
+  view.setWispRange(options.wispDraw, q.longWisps);
   view.fullWisps = q.wispDetail;
   view.setDistantWisps(options.distantWisps);
   // The light on the world, from the air (and her shadow's and SSAO's shares).
@@ -1087,19 +1096,12 @@ let mouseLook: HTMLInputElement;
   });
   syncQualityPanel = qualityPanel(panel, options, applyOptions, refreshLook, city.facades);
 
-  // Keep the in-game controls within reach above the long rendering sections.
-  const overlay = (section: HTMLElement, key: 'help' | 'hud' | 'fps' | 'anim' | 'where', label: string, tip: string) =>
-    panel.toggle(section, { label, tip, value: options[key], set: (on) => { options[key] = on; hudClock = 1; applyOptions(); } });
-
   const display = panel.section('Display', false);
-  overlay(display, 'help', 'Instructions', 'Show controls for the current movement mode.');
-  overlay(display, 'hud', 'Flight readout', 'Show altitude, speed, glide, health and stamina.');
   panel.percentSlider(display, {
     label: SKY_KNOBS.distantWisps, value: options.distantWisps,
     tip: `Wisps stay at full strength out to ${WISP_FADE.start} m, then fade to this opacity by ${WISP_FADE.end} m. Flow tubes are independent.`,
     set: v => { options.distantWisps = v; applyOptions(); },
   });
-  panel.toggle(display, { label: SKY_KNOBS.arrows, tip: 'Show the full width of each updraft. Blue marks the edge, cyan 14 m/s, yellow 40 m/s and red 100 m/s or more. Moving bands show the flow direction.', value: options.arrows, set: (v) => { options.arrows = v; applyOptions(); } });
 
   const weather = panel.section('Weather', false);
   panel.percentSlider(weather, {
@@ -1140,7 +1142,7 @@ let mouseLook: HTMLInputElement;
       set: v => { options[key] = v; applyOptions(); },
     });
     // Give WASD back to the game after dragging. Keep keyboard adjustments focused.
-    slider.addEventListener('pointerup', () => slider.blur());
+    slider.addEventListener('pointerup', () => { if (!slider.hasAttribute('data-editing')) slider.blur(); });
   }
 
   const view = panel.section('Camera', false);
@@ -1155,14 +1157,32 @@ let mouseLook: HTMLInputElement;
   panel.toggle(view, { label: 'Screen shake', tip: 'The picture shakes a little with speed (from about 100 km/h, building to its strongest by 460). Never in motion sickness mode.', value: options.shake, set: (v) => { options.shake = v; applyOptions(); } });
   panel.toggle(view, { label: 'Motion sickness mode', tip: 'The flight camera locked to her, roll and all (off: it follows her path and stays level where it can)', value: options.sick, set: (v) => { options.sick = v; applyOptions(); } });
 
-  const debug = panel.section('Debug', false);
-  panel.toggle(debug, { label: 'Noclip', tip: 'Move through the world without gravity or collisions. Switch off to resume here.', value: flyer.noclip, set: setNoclip });
-  overlay(debug, 'fps', 'Frame rate', 'Show frame rate, frame times and pixel ratio.');
-  overlay(debug, 'anim', 'Animation state', 'Show the current animation blend.');
-  panel.toggle(debug, { label: 'Physics objects', tip: 'Show the collision shapes currently loaded near Fey.', value: !!physicsDebug?.visible, set: showPhysics });
-  panel.toggle(debug, { label: 'Landing marker', tip: 'While braking, show where Fey will touch down if you keep holding the brake.', value: showLanding, set: (on) => { showLanding = on; markLanding(); } });
-  overlay(debug, 'where', 'Position readout', 'Show player and camera coordinates.');
-  panel.button(debug, { label: 'Copy position', tip: 'Copy player and camera state as JSON for soar.goTo().', click: () => void copyWhere() });
+  const readouts = panel.debugSection('Readouts');
+  const overlay = (key: 'help' | 'hud' | 'fps' | 'anim' | 'where', label: string, tip: string) =>
+    panel.toggle(readouts, { label, tip, value: options[key], set: (on) => { options[key] = on; hudClock = 1; applyOptions(); } });
+  overlay('help', 'Instructions', 'Show controls for the current movement mode.');
+  overlay('hud', 'Flight readout', 'Show altitude, speed, glide, health and stamina in the top left.');
+  overlay('fps', 'Frame rate', 'Show frame rate, frame times and pixel ratio.');
+  overlay('anim', 'Animation state', 'Show the current animation blend.');
+  overlay('where', 'Position readout', 'Show player and camera coordinates.');
+  panel.button(readouts, { label: 'Copy position', tip: 'Copy player and camera state as JSON for soar.goTo().', click: () => void copyWhere() });
+
+  const movement = panel.debugSection('Movement');
+  panel.toggle(movement, { label: 'Noclip', tip: 'Move through the world without gravity or collisions. Switch off to resume here.', value: flyer.noclip, set: setNoclip });
+  panel.toggle(movement, { label: 'Physics objects', tip: 'Show the collision shapes currently loaded near Fey.', value: !!physicsDebug?.visible, set: showPhysics });
+  panel.toggle(movement, { label: 'Landing marker', tip: 'While braking, show where Fey will touch down if you keep holding the brake.', value: showLanding, set: (on) => { showLanding = on; markLanding(); } });
+  panel.toggle(movement, { label: SKY_KNOBS.arrows, tip: 'Trace updrafts with wireframes that fade with distance. Blue rings show width, cyan pulses follow the flow and the centreline shows wind speed.', value: options.arrows, set: (v) => { options.arrows = v; applyOptions(); } });
+
+  const rendering = panel.debugSection('Rendering');
+  panel.toggle(rendering, { label: SKY_KNOBS.edgeDebug, tip: 'The pencil in bright red, sketchy as set but without the wobble, to see exactly where the edges are', value: options.edgeDebug, set: (v) => { options.edgeDebug = v; applyOptions(); } });
+  panel.toggle(rendering, {
+    label: 'AO only', value: inspectWalls.mask, tip: 'Isolate the wall wash on white. Reload or reset Wall occlusion to clear it.',
+    set: v => { inspectWalls.mask = v; applyOptions(); },
+  });
+  panel.toggle(rendering, {
+    label: 'Grayscale', value: inspectWalls.gray, tip: 'Check values on the finished scene or the wall wash alone. Clears on reload.',
+    set: v => { inspectWalls.gray = v; applyOptions(); },
+  });
 
   cloudGeneratorPanel(panel, world, mapClouds);
   const picture = panel.section('Picture');
@@ -1203,7 +1223,6 @@ let mouseLook: HTMLInputElement;
   syncWallPanel = wallPanel(panel, options, inspectWalls, applyOptions);
   const edgePanel = panel.section('Edges');
   panel.toggle(edgePanel, { label: SKY_KNOBS.edges, tip: 'Trace nearby buildings in coloured pencil. The strokes follow the light and shadow on each corner.', value: options.edges, set: (v) => { options.edges = v; applyOptions(); } });
-  panel.toggle(edgePanel, { label: SKY_KNOBS.edgeDebug, tip: 'The pencil in bright red, sketchy as set but without the wobble, to see exactly where the edges are', value: options.edgeDebug, set: (v) => { options.edgeDebug = v; applyOptions(); } });
   panel.number(edgePanel, { label: SKY_KNOBS.edgeWidth, tip: 'Width in page pixels up close. The pencil narrows as the building recedes.', value: options.edgeWidth, min: 0.5, max: 8, step: 0.1, reset: CLEAR.edgeWidth, format: (v) => `${v.toFixed(1)} px`, set: (v) => { options.edgeWidth = v; applyOptions(); } });
   panel.percentSlider(edgePanel, {
     label: SKY_KNOBS.edgeOpacity, value: options.edgeOpacity,
@@ -1689,7 +1708,7 @@ function placeCamera(dt: number) {
     eased.settle = Math.max(0, eased.settle - dt);
     if (eased.settle > 0 && !cam.dragging) cam.pitch += (0.25 - cam.pitch) * k(3);
     look = orbitDirection();
-    target = new THREE.Vector3(at[0], at[1] + eased.lift, at[2]);
+    target = new THREE.Vector3(at[0], at[1] + fey.stepOffset + eased.lift, at[2]);
   }
   // Slide the pivot over her shoulder before probing behind it. If a wall
   // pushes the eye in close, the bow stays clear of the reticle.
@@ -2150,7 +2169,7 @@ function frame(now: number) {
         sound.play('loot');
       }
     }
-    summonPressed = jumpPressed = meleePressed = interactPressed = false;
+    clearPresses();
     // Flying with a gunner marked: F swoops on it (the keys are hers again once it's done). Just after a kill, with
     // another marked: F leaps at that one too, a chain.
     if (c.melee && execTarget) {
@@ -2281,7 +2300,7 @@ function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: numb
   // (The effects' colours as they're to come out on the screen, at the exposure there is: a mid grey solved back through the tone curve.)
   const unit = picture.screenColour(MID_GREY, midGreyScene).g / MID_GREY.g;
   effects.setUnit(unit);
-  view.setFlowUnit(unit);
+  view.setFlowDisplay(unit, renderer.getPixelRatio());
   if (dt > 0) for (const m of gunners.missiles) effects.missile(m, dt);
   effects.update(dt, camera.position);
   view.markLanded(flyer.landed);
@@ -2289,7 +2308,7 @@ function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: numb
   const rp = flyer.renderPos;
   placeCamera(inputTime * pace);
   whale.update(Math.max(0, clock - STEP));
-  if (roofProps.update(camera.position, Math.min(ROOF_REACH, options.draw), clock, !options.quality.longProps, !options.quality.propDetail)) {
+  if (roofProps.update(camera.position, Math.min(ROOF_REACH, options.draw), clock, options.quality)) {
     sun.shadow.needsUpdate = sunNear.shadow.needsUpdate = picture.shadowsStale = true;
   }
   // Let Three set up the rooftop buffers even for batches with zero instances.

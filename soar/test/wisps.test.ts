@@ -30,11 +30,15 @@ describe('updraft wisps', () => {
     const full = surface.geometry;
     const range = surface.material.uniforms.uRange;
     const eye = new THREE.Vector3(300, 400, surface.geometry.boundingBox!.max.z + 1400);
-    view.setWispRange(2500, true);
+    view.setWispRange(2500, 50);
     view.update(0, eye);
     expect(range.value).toBe(1250);
     expect(surface.visible).toBe(false);
-    view.setWispRange(2500, false);
+    view.setWispRange(2500, 75);
+    view.update(0, eye);
+    expect(range.value).toBe(1875);
+    expect(surface.visible).toBe(true);
+    view.setWispRange(2500, 100);
     view.update(0, eye);
     expect(surface.visible).toBe(true);
     expect(surface.geometry).not.toBe(full);
@@ -44,7 +48,7 @@ describe('updraft wisps', () => {
     view.fullWisps = false;
     view.update(0, eye);
     expect(surface.geometry).not.toBe(full);
-    view.setWispRange(500, true);
+    view.setWispRange(500, 50);
     expect(range.value).toBe(500);
   });
 
@@ -204,7 +208,18 @@ describe('updraft wisps', () => {
     expect(surface.geometry).not.toBe(full);
     view.setFlowTubes(true);
     view.update(0, eye);
-    expect(tube()!.geometry.index).toBe(full.index);
+    const wire = tube()!.geometry;
+    const { centreA, centreB, flowA, flowB } = wire.attributes;
+    let segment = 0;
+    for (let i = 0; i < wire.instanceCount; i++) {
+      if (flowA.getX(i) === flowB.getX(i)) continue; // Ring
+      const j = 2 * segment++;
+      expect(centreA.getY(i)).toBe(full.attributes.position.getY(j));
+      expect(centreB.getY(i)).toBe(full.attributes.position.getY(j + 2));
+      expect(flowA.getY(i)).toBe(full.attributes.aFlow.getY(j));
+      expect(flowB.getY(i)).toBe(full.attributes.aFlow.getY(j + 2));
+    }
+    expect(segment).toBe(full.index!.count / 6);
   });
 
   it('swaps wisps for tubes only in range and reuses the tube across toggles', () => {
@@ -218,46 +233,57 @@ describe('updraft wisps', () => {
     view.update(0.5, far);
     expect(tube()).toBeUndefined();
     view.update(0, near);
-    const mesh = tube()!;
-    expect(mesh.visible).toBe(true);
+    const wire = tube()!;
+    expect(wire.visible).toBe(true);
     expect(surface.visible).toBe(false);
-    expect(mesh.material.uniforms.uTime.value).toBeCloseTo(1.5);
-    expect(mesh.material.uniforms.uRange.value).toBe(300);
-    expect(mesh.material.defines).toHaveProperty('AFTER_CLOUDS');
-    expect(mesh.material.depthWrite).toBe(false);
+    expect(wire.material.uniforms.uTime.value).toBeCloseTo(1.5);
+    expect(wire.material.uniforms.uRange.value).toBe(300);
+    expect(wire.material.defines).toHaveProperty('AFTER_CLOUDS');
+    expect(wire.material.depthWrite).toBe(false);
     view.update(0, far);
-    expect(mesh.visible).toBe(false);
+    expect(wire.visible).toBe(false);
     view.setFlowTubes(false);
     view.update(0, near);
     expect(surface.visible).toBe(true);
-    expect(mesh.visible).toBe(false);
+    expect(wire.visible).toBe(false);
     view.setFlowTubes(true);
     view.update(0, near);
-    expect(tube()).toBe(mesh);
-    expect(mesh.visible).toBe(true);
+    expect(tube()).toBe(wire);
+    expect(wire.visible).toBe(true);
   });
 
-  it('sweeps the full varying radius and colours each shell by the local wind including spin and end fade', () => {
-    const { view, tube, attributes } = wisps(-65, 90, 100);
+  it('draws eight rails, a centreline and a ring for each second of flow', () => {
+    const { view, tube } = wisps(-65, 90, 100);
     view.setFlowTubes(true);
     view.update(0);
-    const geo = tube()!.geometry;
-    const { position, aNormal, aFlow, aOuter, aInner } = geo.attributes;
-    const radii = geo.getAttribute('aRadius') as THREE.InstancedBufferAttribute;
-    expect(radii.getX(0)).toBe(1);
-    expect(radii.getX(radii.count - 1)).toBeLessThan(0.15);
-    expect(geo.instanceCount).toBe(radii.count * radii.meshPerAttribute);
-    expect(aFlow).toBe(attributes.aFlow);
-    for (const j of [0, 4, position.count / 2 - 1, position.count - 1]) {
-      const width = new THREE.Vector3().fromBufferAttribute(aNormal, j).length();
-      expect(width).toBeCloseTo(50 + Math.min(position.getY(j), 800 - position.getY(j)) / 8);
-      const speeds = [aOuter, aInner].flatMap(a => [a.getX(j), a.getY(j), a.getZ(j)]);
-      for (let k = 0; k < radii.count; k++) {
-        const s = streamAt(view.world, position.getX(j), position.getY(j), width * radii.getX(k), [0, 0, 0]);
-        // On this rail the tangent is (0.6, 0.8, 0) and the spin at +z points along (0.8, -0.6, 0).
-        const axial = 90 * s.line, swirl = (0.8 * axial - s.lift) / 0.6;
-        expect(speeds[k]).toBeCloseTo(Math.hypot(axial, swirl), 3);
+    const wire = tube()!;
+    const geo = wire.geometry;
+    const { position, centreA, normalA, flowA, flowB } = geo.attributes;
+    // Each wire has a quad with two sides at each endpoint.
+    expect(geo.index!.count).toBe(9 * 6);
+    for (let rail = 0; rail < 9; rail++) {
+      for (let c = 0; c < 4; c++) {
+        const j = 4 * rail + c;
+        expect(position.getX(j)).toBe(c >> 1);
+        expect(position.getY(j)).toBe(c % 2 ? 1 : -1);
+        expect(position.getZ(j)).toBeCloseTo(rail < 8 ? rail * Math.PI / 4 : -1);
       }
+    }
+    let rings = 0;
+    for (let i = 0; i < geo.instanceCount; i++) {
+      if (flowA.getX(i) !== flowB.getX(i)) continue;
+      rings++;
+      expect(flowA.getX(i)).toBeGreaterThanOrEqual(rings);
+      expect(flowA.getX(i - 1)).toBeCloseTo(flowA.getX(i));
+      expect(flowB.getY(i) - flowA.getY(i)).toBeCloseTo(Math.PI / 4);
+    }
+    expect(rings).toBe(11); // 1000 m at 90 m/s
+    for (const j of [0, 2, Math.floor(geo.instanceCount / 2), geo.instanceCount - 1]) {
+      const width = new THREE.Vector3().fromBufferAttribute(normalA, j).length();
+      expect(width).toBeCloseTo(50 + Math.min(centreA.getY(j), 800 - centreA.getY(j)) / 8);
+      const sample = (z: number) => streamAt(view.world, centreA.getX(j), centreA.getY(j), z, [0, 0, 0]);
+      expect(sample(width).line).toBeCloseTo(0);
+      expect(sample(0).line * 90).toBeCloseTo(flowA.getW(j) * flowA.getZ(j), 3);
     }
   });
 });

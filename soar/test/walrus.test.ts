@@ -218,6 +218,18 @@ describe('sky walrus', () => {
     expect(f.walrusCooldown).toBe(10);
   });
 
+  it('lets her whistle again on the first step after respawning', () => {
+    const f = aboard();
+    expect(f.walrusCooldown).toBeGreaterThan(0);
+    f.respawn();
+    expect(f.walrus).toBeNull();
+    expect(f.walrusCooldown).toBe(0);
+    expect(f.canSummon).toBe(true);
+    f.step(keys({ summon: true }), DT);
+    expect(f.walrus).not.toBeNull();
+    expect(f.walrusCooldown).toBe(10);
+  });
+
   it('keeps him nearby or on camera and dismisses him as soon as both conditions end', () => {
     const f = new Flyer(world);
     call(f);
@@ -377,6 +389,21 @@ describe('sky walrus', () => {
     expect(eye.x - target.x).toBeCloseTo(1);
   });
 
+  it('eases the camera back to the checkpoint when respawning mid-ride', () => {
+    const f = aboard(), chase = new ChaseCamera();
+    run(f, 2, keys({ right: true, rise: true }));
+    const back = new Vector3(0, 2, -7);
+    const eye = new Vector3(...f.pos).add(back);
+    chase.reset(eye);
+    chase.follow(world, new Vector3(...f.pos), eye.clone(), eye, 0.25, 1 / 60, undefined, f);
+    const before = eye.clone();
+    f.respawn();
+    const target = new Vector3(...f.pos), want = target.clone().add(back);
+    const aim = chase.follow(world, target, want, eye, 0.25, 1 / 60, 0, f);
+    expect(aim.distanceTo(target)).toBeLessThan(1e-6);
+    expect(eye.distanceTo(before.lerp(want, 0.25))).toBeLessThan(1e-6);
+  });
+
   it.each([30, 60, 120])('holds the viewing angle through boarding and hopping back down at %i fps', fps => {
     const f = new Flyer(world);
     call(f);
@@ -463,6 +490,53 @@ describe('sky walrus', () => {
       run(f, BOARDING[kind].duration * 0.31);
       expect(f.pos).toEqual(w.seat);
     });
+
+  it.each([-1, 1])('loads shoulder %i before the seat and recovers after the climb', side => {
+    const f = new Flyer(world);
+    call(f);
+    const w = f.walrus!;
+    w.yaw = w.steer = w.yawRate = w.bank = 0;
+    f.pos = [w.seat[0] + 2.7 * side, f.hip, w.seat[2]];
+    f.step(keys({ jump: true }), DT);
+    const { grip, seat, duration } = BOARDING.flank;
+    run(f, grip * duration - DT);
+    expect(w.bank).toBeCloseTo(0, 5);
+    expect(w.brace).toBe(0);
+    run(f, 0.28);
+    expect(w.bank * side).toBeLessThan(-0.04);
+    expect(w.bank * side).toBeGreaterThan(-0.14);
+    expect(w.dip).toBe(0);
+    run(f, duration, keys(), () => w.dip > 0);
+    expect(w.entry!.phase).toBeCloseTo(seat, 1);
+    run(f, 0.16);
+    const low = w.dip;
+    expect(low).toBeGreaterThan(0.04);
+    run(f, 0.1);
+    expect(w.entry).toBeUndefined();
+    expect(w.dip).toBeGreaterThan(0);
+    expect(w.dip).toBeLessThan(low);
+    expect(f.pos).toEqual(w.seat);
+    run(f, 0.6);
+    expect(w.dip).toBe(0);
+    expect(w.bank).toBeCloseTo(0, 3);
+  });
+
+  it('absorbs a faster vertical drop more deeply without moving the flight path', () => {
+    const drop = (speed: number) => {
+      const f = new Flyer(world);
+      call(f);
+      const w = f.walrus!, [x, y, z] = w.seat;
+      f.mode = 'air';
+      f.pos = [x, y + 1.6, z];
+      f.vel = [0, -speed, 0];
+      run(f, 1, keys(), () => w.dip > 0);
+      expect(w.entry?.kind).toBe('landing');
+      run(f, 0.16);
+      expect(w.seat).toEqual([x, y, z]);
+      return w.dip;
+    };
+    expect(drop(18)).toBeGreaterThan(drop(3) + 0.04);
+  });
 
   it.each([
     [2.8, 0, 'clamber', 1], [-2.8, 0, 'clamber', -1],
@@ -1356,6 +1430,47 @@ describe('seated pose', () => {
         if (!controls.moveRight) expect(gap).toBeLessThan(0.065);
       }
     }
+  });
+
+  it.each([[-1, false], [1, true]] as const)('holds both wrists through the pull on side %i (jumping %s)', (side, jumping) => {
+    const f = new Flyer(world), view = new WalrusView();
+    f.hip = fey.hipHeight;
+    call(f);
+    const w = f.walrus!;
+    w.yaw = 0;
+    f.pos = [w.seat[0] + 2.7 * side, f.hip, w.seat[2]];
+    f.yaw = -side * Math.PI / 2;
+    fey.update(f, 1 / 60);
+    f.step(keys({ jump: true, forward: jumping, cameraYaw: f.yaw }), DT);
+    if (jumping) run(f, 0.9, keys(), () => !!w.entry);
+    const kind = jumping ? 'clamber' : 'flank';
+    expect(w.entry?.kind).toBe(kind);
+    const pose = (phase: number) => {
+      while (w.entry && w.entry.phase < phase) {
+        run(f, 1 / 60);
+        fey.update(f, 1 / 60);
+      }
+      view.update(f);
+      view.updateMatrixWorld();
+    };
+    const joint = (name: string) => fey.root.getObjectByName(name)!.getWorldPosition(new Vector3());
+    if (!jumping) {
+      pose(0.15);
+      expect(joint('hips').y).toBeLessThan(f.hip - 0.16);
+      expect(Math.abs(Math.min(joint('toeL').y, joint('toeR').y) - 0.02)).toBeLessThan(0.02);
+    }
+    const { grip, duration } = BOARDING[kind];
+    const holds = () => ['L', 'R'].map(s => {
+      const down = new Vector3(0, -1, 0).applyQuaternion(view.quaternion);
+      const ray = new Raycaster(joint('middle3' + s).addScaledVector(down, -1), down);
+      expect(Math.abs(ray.intersectObject(view)[0].distance - 1)).toBeLessThan(0.04);
+      return view.worldToLocal(joint('hand' + s));
+    });
+    pose(grip + 0.02);
+    const palms = holds(), hips = view.worldToLocal(joint('hips'));
+    pose(grip + 0.14 / duration);
+    holds().forEach((p, i) => expect(p.distanceTo(palms[i])).toBeLessThan(0.02));
+    expect(side * (hips.x - view.worldToLocal(joint('hips')).x)).toBeGreaterThan(0.09);
   });
 
   it.each([-1, 1])('hangs on the lowered flipper, then kneels on the web and climbs the shoulder (side %i)', side => {

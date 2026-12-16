@@ -29,11 +29,18 @@ For example, start with **Low** and set **Cloud outlines** to **Use style** to
 bring back the style’s pencil lines. The style still sets the line width and colour.
 To share a custom quality mix, leave **Include personal settings** on.
 
+Drag a number left or right, or click it to type a value. **Haze shadows**
+runs from 2 to 6 samples and **Cloud sea** from 5 to 12 steps. **Effect
+smoothing** snaps to the two available sample counts, 1 and 4.
+**Prop detail** sets the end of the mesh transition. Moving it from 90 to
+140 m also moves the start of the fade from 55 to 90 m.
+
 ### Nearby clouds
 
-In **Quality → Clouds and haze**, drag **Nearby clouds** to set how far
-High cloud detail extends from the camera. The slider runs from 0 to
-2,000 m. Use the arrow keys for 1 m steps. **Medium** starts at 2,000 m.
+In **Quality → Clouds and haze**, click the **Nearby clouds** number to
+type a distance in metres and press Enter. Drag left or right to slide
+between 0 and 2,000 m, or drag up or down for finer adjustments. The
+arrow keys move in 1 m steps. **Medium** starts at 2,000 m.
 Detail fades smoothly over the next half of the selected distance, so
 Medium returns to its usual cloud settings by 3,000 m.
 
@@ -225,7 +232,7 @@ well as triangle counts before replacing the game asset.
    live shadows. Blend coverage before applying shadow strength, reflections and
    **Distant sunlight**. Check the [covered floor](http://localhost:5181/test/interior-light.html)
    through the fade and watch the neighbour's shadow move as the sun turns.
-   Check a window reveal with **Wall occlusion → AO only**. Brush marks should
+   Check a window reveal with **Debug → Rendering → AO only**. Brush marks should
    follow the sill, turn up the jamb and stay on the plaster as the camera moves.
    **Facade contrast** uses the surface normal and the direction of the sun
    and side lighting. The same adjustment scales diffuse and reflected light

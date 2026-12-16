@@ -175,12 +175,12 @@ export class CitySolid implements Solid {
     return hit ? fromY - hit.timeOfImpact : null;
   }
 
-  footContact(x: number, y: number, z: number) {
+  footContact(x: number, y: number, z: number, reach = 0.15) {
     // Keep the expensive normal query local to the character's stance.
-    const from = Math.fround(y + 0.15);
+    const from = Math.fround(y + reach + 0.001);
     this.ray.origin.x = x; this.ray.origin.y = from; this.ray.origin.z = z;
-    const hit = this.rapier.castRayAndGetNormal(this.ray, 0.3, true, RAPIER.QueryFilterFlags.ONLY_FIXED);
-    if (!hit || hit.normal.y < 0.6) return null;
+    const hit = this.rapier.castRayAndGetNormal(this.ray, 2 * reach + 0.002, true, RAPIER.QueryFilterFlags.ONLY_FIXED);
+    if (!hit || !hit.timeOfImpact || hit.normal.y < 0.6) return null;
     const n = hit.normal;
     return { point: [x, from - hit.timeOfImpact, z] as Vec3, normal: [n.x, n.y, n.z] as Vec3 };
   }

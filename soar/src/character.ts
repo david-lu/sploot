@@ -37,12 +37,13 @@ import { strikeClips, STRIKE_CONTACT, REBOUND_TOUCH } from './airKicks';
 import { getUpClips } from './getup';
 import { climbKeys, wallKeys, CLIMB_TIME, climbReach, climbRelease } from './ledge';
 import { reachHand, supportArm, supportBaker, type SupportKey } from './support';
-import { BOARDING, climbingHand, DISMOUNT, hoistHand, JUMP_OFF_TIME, RIDE_PITCH, RIDE_TURN, SEATED, WHISTLE } from './mounting';
+import { BOARDING, type Boarding, boardingHand, DISMOUNT, JUMP_OFF_TIME, RIDE_PITCH, RIDE_TURN, SEATED, WHISTLE } from './mounting';
 import { BowHand, bowTargets, type BowPose } from './bowPose';
 import { SneakPose, TOE_HEIGHT, sneakClips } from '../../monet/src/sneak';
 import { Hands, FINGERS } from '../../monet/src/hands';
 import { RAG_POINTS, Ragdoll, ragdollReady, warmRagdoll, type RagName, type RagPart } from './ragdoll';
 import { Shawl } from './shawl';
+import { FootPlacement, SOLE } from './footPlacement';
 import { SlopeIdle } from './slopeIdle';
 import { charcoalMaterial, charcoalMesh } from './charcoal';
 import { HERO_HEIGHT as HEIGHT } from './figureSize';
@@ -60,12 +61,17 @@ export interface AnimState {
   sweep: number; bank: number; tuck: number; buffet: number; gust: number;
 }
 
+const IDLE_STATE: AnimState = {
+  idle: 1, walk: 0, run: 0, sprint: 0, jump: 0, leap: 0, climb: 0, roll: 0, brake: 0, fall: 0, land: 0,
+  suit: 0, speed: 0, phase: 0, sweep: 0, bank: 0, tuck: 0, buffet: 0, gust: 0,
+};
+
 export class Character {
   readonly root = new THREE.Group();
   readonly wings = new Shawl();
   readonly grip = new BowHand('L');
   readonly pinch = new BowHand('R');
-  readonly state: AnimState = { idle: 1, walk: 0, run: 0, sprint: 0, jump: 0, leap: 0, climb: 0, roll: 0, brake: 0, fall: 0, land: 0, suit: 0, speed: 0, phase: 0, sweep: 0, bank: 0, tuck: 0, buffet: 0, gust: 0 };
+  readonly state = { ...IDLE_STATE };
   /** The pace (m/s) her walk, run and sprint were keyed at, once loaded. */
   readonly pace = { walk: 1.7, run: 3.6, sprint: 6 };
   ready = false;
@@ -102,7 +108,8 @@ export class Character {
   private readonly v3 = new THREE.Vector3();
   private readonly s3 = new THREE.Vector3();
   private idleTime = 0;
-  private readonly sneak = new SneakPose();
+  private lastSpawn?: symbol;
+  private sneak!: SneakPose;
   private jump!: JumpPose;
   private landClock = Infinity;
   private comboCatch = { knee: 'R' as 'L' | 'R', t: 0, weight: 0 };
@@ -117,6 +124,7 @@ export class Character {
   private bodyQ = new THREE.Quaternion();
   private readonly rideTilt = new THREE.Quaternion();
   private slope!: SlopeIdle;
+  private placement!: FootPlacement;
   private balance = 0;
   private seated = 0;
   private lean = 0;
@@ -196,14 +204,12 @@ export class Character {
     this.world = new Float32Array(n * 16);
 
     this.hands = new Hands(J, this.index);
-    this.jump = new JumpPose(J, this.index, this.hands, this.clips.airIdle!);
 
     // Her size, from the mesh; scaled to 1.7 m, her hips at the root's origin.
     model.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(model);
     const height = box.max.y - box.min.y;
     const scale = HEIGHT / height;
-    this.slope = new SlopeIdle(J, this.index, scale);
     for (const point of [this.grip, this.pinch]) {
       const side = point.side;
       const turn = this.handTurn(side, [0, 0, 1], [side === 'L' ? -1 : 1, 0, 0]);
@@ -235,12 +241,12 @@ export class Character {
     this.clips.seated = bakeRide('seated', SEATED, 1, { inPlace: true, loop: true, release: () => 0 });
     this.clips.rideTurn = bakeRide('rideTurn', RIDE_TURN, 1, { inPlace: true, release: () => 0 });
     this.clips.ridePitch = bakeRide('ridePitch', RIDE_PITCH, 1, { inPlace: true, release: () => 0 });
-    for (const [name, move] of Object.entries(BOARDING)) {
-      const hand = name === 'under' ? hoistHand : name === 'rear' ? climbingHand : undefined;
+    for (const name of Object.keys(BOARDING) as Boarding[]) {
+      const move = BOARDING[name];
       this.clips['mount' + name] = bakeRide('mount' + name, move.poses, move.duration, {
-        inPlace: true, release: move.release,
-        poseHand: hand && ((phase, s, forearm, finger) => {
-          const { sign, along, normal, free, grip } = hand(phase, s);
+        inPlace: true,
+        poseHand: (phase, s, forearm, finger) => {
+          const { sign, along, normal, free, grip } = boardingHand(name, phase, s);
           this.hands.turnFingers(s, sign, {
             curl: 0.1 + 0.18 * grip, curlStep: 0.05 * grip, spread: 0.12 + 0.13 * free,
             plant: 1 - free, time: phase, flutter: 0,
@@ -249,7 +255,7 @@ export class Character {
           const reach = norm([forearm.x, 0.5 * forearm.y + along[1], 1]);
           const reaching = planted.slerp(new THREE.Quaternion(...this.handTurn(s, reach, normal)), free * 0.75);
           return reaching.slerp(ridePalm(s), smooth01((phase - 0.8) / 0.12));
-        }),
+        },
       });
     }
     for (const [name, keys] of Object.entries(DISMOUNT)) {
@@ -319,11 +325,16 @@ export class Character {
   /** Her hips' height over her soles, standing (m). */
   get hipHeight() { return (this.unit.hips - this.unit.foot) * this.unit.scale + SOLE; }
 
+  /** Let the chase camera share the body's climb without following the gait's bob. */
+  get stepOffset() { return this.placement?.stepOffset ?? 0; }
+
   /** How much higher her left foot is than her right, in the pose just drawn (figure heights): it changes sign as each foot comes down. */
   get feet() { return this.ready ? (this.y('footL') - this.y('footR')) / this.unit.height : 0; }
 
   /** Distance in metres from the posed heel or toe to the supporting plane. */
   bootClearance(f: Flyer, side: 'L' | 'R') {
+    const contact = this.placement.clearance(side);
+    if (contact !== undefined) return contact;
     const at = f.renderPos ?? f.pos;
     const up = this.v3.set(0, 1, 0).applyQuaternion(this.rideTilt);
     if (this.balance) up.lerp(this.slope.normal, this.balance).normalize();
@@ -335,11 +346,36 @@ export class Character {
     return Math.min(height('foot') - SOLE, height('toe') - toe);
   }
 
+  /** Start from the new pose on the first frame, even if no time has elapsed. */
+  private resetPose() {
+    this.lastMode = '';
+    Object.assign(this.state, IDLE_STATE);
+    this.jump = new JumpPose(this.J, this.index, this.hands, this.clips.airIdle!);
+    this.sneak = new SneakPose();
+    this.slope = new SlopeIdle(this.J, this.index, this.unit.scale);
+    this.placement = new FootPlacement(this.index, this.unit.scale, this.unit.hips);
+    this.landClock = Infinity;
+    this.comboCatch.weight = 0;
+    this.lean = this.speedBefore = this.lay = this.fold = this.opening = 0;
+    this.flyClock = this.lastBank = this.bankRate = this.gust = 0;
+    this.rideTilt.identity();
+    this.springs.clear();
+    this.recoil = { a: [0, 0, 0], v: [0, 0, 0], since: 99 };
+    this.dynamics?.reset();
+    this.velBefore = null;
+    this.wings.visible = false; // Re-seed the cloth on this frame, even for a short teleport.
+  }
+
   update(f: Flyer, dt: number, bow?: BowPose) {
     if (!this.ready) return;
+    if (this.lastSpawn !== f.spawnId) {
+      this.lastSpawn = f.spawnId;
+      this.resetPose();
+    }
     this.time += dt;
     this.state.climb = 0;
     if (f.mode === 'crashed') {
+      this.placement.reset();
       this.dynamics?.reset(); this.velBefore = null;
       // (If her ragdoll can't be built or stepped, say why once and carry on without it: the flyer then puts her back at
       // the checkpoint after a moment, instead of the whole game stopping on the error.)
@@ -572,12 +608,12 @@ export class Character {
       if (entry) {
         sampleClip(C['mount' + entry.kind]!, entry.phase * BOARDING[entry.kind].duration, J, P.from, false);
         if (entry.side < 0) this.mirrorPose(P.from);
-        const blend = entry.kind === 'under' ? 0.08 : 0.18;
+        // Let her chest follow her hips down before resuming the swimming rhythm.
+        const blend = Math.min(0.16, (1 - mount.seatContact) * 0.65);
         const settle = smooth01((entry.phase - 1 + blend) / blend);
         blendPoses(P.tmp, [[P.from, 1 - settle], [P.key, settle]]);
         P.key.copy(P.tmp);
-      }
-      if (entry?.kind !== 'rear' && entry?.kind !== 'under') {
+      } else {
         for (const s of ['L', 'R']) this.hands.fingers(P.key, s, s === 'L' ? 1 : -1, { curl: 0.12, spread: 0.11, time: 0, flutter: 0, plant: true });
       }
       if (off) {
@@ -631,7 +667,6 @@ export class Character {
       P.out.copy(P.tmp);
       worldMatrices(J, P.out, this.world);
     }
-    this.write(P.out);
 
     // Which way she faces and lies: upright (leaning into speeding up or a run), or along her flight.
     const accel = dt > 0 ? (st.speed - this.speedBefore) / dt : 0;
@@ -768,13 +803,18 @@ export class Character {
       if (contact) y = THREE.MathUtils.lerp(y, at[1] - f.hip - this.lowest(this.root.quaternion), contact);
     }
     if (mount) {
-      const seat = new THREE.Quaternion().setFromEuler(new THREE.Euler(mount.nod, mount.yaw, mount.bank, 'YXZ'));
+      const follow = mount.follow;
+      const seat = new THREE.Quaternion().setFromEuler(new THREE.Euler(mount.nod * follow, mount.yaw, mount.bank * follow, 'YXZ'));
       if (entry?.turn) seat.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), entry.turn));
       this.root.quaternion.slerp(seat, this.seated);
       if (this.seated === 1) { this.bodyQ.copy(seat); this.lay = 0; }
-      const follow = entry?.kind === 'under' ? smooth01((entry.phase - entry.start) / 0.15)
-        : entry?.kind === 'rear' ? smooth01(entry.phase / 0.19) : entry ? smooth01(entry.phase * 2) : 1;
       y = THREE.MathUtils.lerp(y, at[1] + mount.heave * follow, this.seated);
+      if (entry?.floor !== undefined && (entry.kind === 'flank' || entry.kind === 'front')) {
+        // Push from the actual sole, including the roll up onto the toe.
+        const takeoff = entry.kind === 'flank' ? 0.21 : 0.25;
+        const release = smooth01((entry.phase - takeoff) / 0.035);
+        if (release < 1) y = THREE.MathUtils.lerp(entry.floor - this.lowest(this.root.quaternion), y, release);
+      }
     }
     // The slope pose already places both feet against their individual contacts.
     y = THREE.MathUtils.lerp(y, at[1] - f.hip + this.slope.height, this.balance);
@@ -817,6 +857,13 @@ export class Character {
     if (move.kind === 'getup' && move.weight > 0) {
       this.root.position.addScaledVector(this.getUpOffset, 1 - getUpReach(f.modeTime / LANDING_TIME.getup));
     }
+    // Work in the final heading, including lean and render interpolation.
+    const stridePose = f.mode === 'ground' || (f.mode === 'air' && f.modeTime < 0.15);
+    if (stridePose && !f.busy && !f.attack && !f.jumpKick && !catchWeight && !this.preview && !move.weight
+        && this.balance < 1 && (f.world.solid || f.world.blocks.length || f.world.movingFloor)) {
+      if (this.placement.apply(f, dt, this.root, P.out, this.world, low, this.balance)) worldMatrices(J, P.out, this.world);
+    } else this.placement.reset();
+    this.write(P.out);
     this.root.updateMatrixWorld(true);
     this.updateWings(f, dt);
     this.swingHair(f, dt);
@@ -2004,8 +2051,6 @@ const BONE_PARTS: Record<string, RagPart> = {
   upperArmL: 'upperArmL', lowerArmL: 'forearmL', upperArmR: 'upperArmR', lowerArmR: 'forearmR',
   upperLegL: 'thighL', lowerLegL: 'shinL', footL: 'footL', upperLegR: 'thighR', lowerLegR: 'shinR', footR: 'footR',
 };
-/** Distance from the ankle to the sole while standing (m). */
-const SOLE = 0.07;
 /** Joint clearances (m), with Fey's bent knees, flat palms and angled feet measured separately. */
 type Rest = [joint: string, radius: number, planted?: number, rising?: number];
 const RESTS: Rest[] = [

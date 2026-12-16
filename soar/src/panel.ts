@@ -6,8 +6,8 @@
  * is and what changing it does; what's set is kept between visits.
  */
 import { togglePopup } from '../../demo/popup';
-import { scrubNumber, type ScrubOptions } from '../../demo/scrub-number';
-import { defaultLayout, dock } from './panelLayout';
+import { plainParse, scrubNumber, type ScrubOptions } from '../../demo/scrub-number';
+import { dock, restoreLayout, type PanelName } from './panelLayout';
 import './panel.css';
 
 export const el = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, unknown> = {}, ...kids: (Node | string)[]): HTMLElementTagNameMap[K] => {
@@ -21,7 +21,7 @@ const KEY = 'soar.panel';
 const read = <T>(key: string, or: T): T => { try { return { ...or, ...JSON.parse(localStorage.getItem(key) ?? '{}') }; } catch { return or; } };
 const write = (key: string, v: unknown) => { try { localStorage.setItem(key, JSON.stringify(v)); } catch { /* (not kept, then) */ } };
 
-export interface NumberOption extends Omit<ScrubOptions, 'value' | 'onChange'> { label: string; tip: string; value: number; set: (v: number) => void }
+export interface NumberOption extends Omit<ScrubOptions, 'value' | 'onChange' | 'slider'> { label: string; tip: string; value: number; set: (v: number) => void }
 interface SliderOption { label: string; tip: string; value: number; set: (v: number) => void }
 /** A colour at a place along a gradient (0-1). */
 export interface GradientStop { at: number; colour: string }
@@ -66,9 +66,12 @@ export class Panel {
   readonly header = el('header');
   private readonly stylePanel = this.settingsPanel('Style');
   readonly qualityPanel = this.settingsPanel('Quality');
+  private readonly debugPanel = this.settingsPanel('Debug');
+  private readonly debug = el('div', { id: 'debug-options', className: 'panel-scroll' });
 
   constructor() {
-    const controls = el('div', { id: 'controls' }, this.stylePanel.root, this.qualityPanel.root);
+    this.debugPanel.body.append(this.debug);
+    const controls = el('div', { id: 'controls' });
     const collapse = el('button', { id: 'collapse', type: 'button' });
     collapse.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>';
     const resizer = el('div', { id: 'panel-resize', tabIndex: 0, ariaLabel: 'Resize sidebar', title: 'Drag to resize or double-click for the default width' });
@@ -80,33 +83,34 @@ export class Panel {
     // (Nothing done in the panel is the game's: no look-round from a drag in it, no keys from typing in it.)
     for (const type of ['keydown', 'keyup'] as const) panel.addEventListener(type, (e) => { if ((e as KeyboardEvent).code !== 'Escape') e.stopPropagation(); });
     document.body.append(panel);
-    const state = read(KEY, { ...defaultLayout });
-    dock(controls, this.stylePanel, this.qualityPanel, collapse, resizer, state, () => write(KEY, state));
+    const state = restoreLayout(read(KEY, {}));
+    dock(controls, [this.stylePanel, this.qualityPanel, this.debugPanel], collapse, resizer, state, () => write(KEY, state));
   }
 
-  /** Each panel keeps its own fold state. Closing one gives the other the available height. */
-  private settingsPanel(title: 'Style' | 'Quality') {
+  /** Each panel keeps its own fold state. Debug inherits the old section's preference. */
+  private settingsPanel(title: PanelName) {
     const id = title.toLowerCase();
     const key = 'panel.' + id;
     const toggle = el('button', { id: id + '-toggle', type: 'button' }, title);
     const preset = el('div', { id: id + '-preset', className: 'preset' });
-    const heading = el('div', { className: 'panel-heading' }, el('h2', {}, toggle), preset);
+    const heading = el('div', { className: 'panel-heading' }, el('h2', {}, toggle));
+    if (title !== 'Debug') heading.append(preset);
     const body = el('div', { id: id + '-body', className: 'panel-body' });
     const root = el('section', { id: id + '-panel', className: 'settings-panel' }, heading, body);
     root.setAttribute('aria-labelledby', toggle.id);
-    toggle.setAttribute('aria-controls', preset.id + ' ' + body.id);
+    toggle.setAttribute('aria-controls', title === 'Debug' ? body.id : preset.id + ' ' + body.id);
     const expand = (open: boolean) => {
       toggle.setAttribute('aria-expanded', String(open));
       root.classList.toggle('expanded', open);
       body.hidden = preset.hidden = !open;
     };
-    expand(this.open[key] ?? true);
+    expand(this.open[key] ?? (title === 'Debug' ? this.open.Debug ?? false : true));
     toggle.onclick = () => {
       this.open[key] = !!body.hidden;
       expand(this.open[key]);
       write(KEY + '.open', this.open);
     };
-    return { root, preset, body, toggle };
+    return { title, root, preset, body, toggle };
   }
 
   /** The two directional tabs share one editor. Switching tabs never turns the camera. */
@@ -173,6 +177,10 @@ export class Panel {
     return this.section(title, open, this.directional);
   }
 
+  debugSection(title: string) {
+    return this.section(title, true, this.debug, 'debug.' + title);
+  }
+
   only(into: HTMLElement, side: Direction) {
     const content = el('div', { className: side + '-only' });
     into.append(content);
@@ -182,7 +190,7 @@ export class Panel {
   /** A number to drag or type. */
   number(into: HTMLElement, o: NumberOption) {
     this.ranges.set(o.label, [o.min ?? -Infinity, o.max ?? Infinity]);
-    const scrub = scrubNumber({ ...o, reset: o.reset ?? o.value, title: undefined, onChange: o.set });
+    const scrub = scrubNumber({ ...o, slider: true, reset: o.reset ?? o.value, title: undefined, onChange: o.set });
     into.append(el('div', { className: 'row', title: o.tip }, el('label', { textContent: o.label }), scrub.el));
     this.shows.set(o.label, ((v: number) => scrub.set(v)) as (v: never) => void);
     return scrub;
@@ -193,28 +201,18 @@ export class Panel {
     return this.slider(into, { ...o, min: 0, max: 100, step: 1, scale: 100, suffix: '%' });
   }
 
-  /** A slider in whole display units, with room for the widest reading. */
+  /** Slider limits and input text use display units, e.g. 75% for a stored 0.75. */
   slider(into: HTMLElement, o: SliderOption & { min: number; max: number; step: number; suffix: string; scale?: number }) {
     const scale = o.scale ?? 1;
-    this.ranges.set(o.label, [o.min / scale, o.max / scale]);
-    const range = el('input', { type: 'range', min: String(o.min), max: String(o.max), step: String(o.step) });
-    range.setAttribute('aria-label', o.label);
-    const output = el('output');
-    output.style.minWidth = (o.max + o.suffix).length + 'ch';
-    const show = (value: number) => {
-      range.valueAsNumber = Math.round(value * scale);
-      output.value = range.value + o.suffix;
-      range.setAttribute('aria-valuetext', output.value);
-    };
-    show(o.value);
-    range.addEventListener('input', () => {
-      const value = range.valueAsNumber / scale;
-      show(value);
-      o.set(value);
-    });
-    into.append(el('div', { className: 'row slider', title: o.tip }, el('label', { textContent: o.label }), range, output));
-    this.shows.set(o.label, show);
-    return range;
+    return this.number(into, {
+      label: o.label, tip: o.tip, value: o.value, set: o.set,
+      min: o.min / scale, max: o.max / scale, step: o.step / scale,
+      format: v => Math.round(v * scale) + o.suffix,
+      parse: text => {
+        const v = plainParse(text);
+        return v === undefined ? undefined : v / scale;
+      },
+    }).el;
   }
 
   /** A button. */

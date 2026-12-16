@@ -611,6 +611,8 @@ export class Flyer {
 
   /** Where you start again after a crash or R: the tower, or the last sky platform you landed on. */
   checkpoint: { pos: Vec3; yaw: number };
+  /** Distinguish a fresh spawn from a landing, even at the same position. */
+  spawnId!: symbol;
   /** The sky platforms landed on so far (indices into world.blocks). */
   readonly landed = new Set<number>();
   readonly inventory = new Inventory();
@@ -639,7 +641,9 @@ export class Flyer {
   }
 
   respawn() {
+    this.spawnId = Symbol();
     this.walrus = null;
+    this.walrusCooldown = 0;
     this.walrusJump = false;
     this.foothold = null;
     this.clearLandingTarget();
@@ -653,18 +657,22 @@ export class Flyer {
     this.pos = [s.pos[0], s.pos[1] + this.hip, s.pos[2]];
     this.vel = [0, 0, 0];
     this.yaw = s.yaw;
+    this.airBrake = this.recover = this.airspeed = 0;
     this.bank = 0; this.lean = 0; this.aoa = AOA_GLIDE; this.suit = 0; this.tuck = 0; this.omega = [0, 0, 0];
     this.bodyForward = [Math.sin(this.yaw), 0, Math.cos(this.yaw)];
     this.bodyUp = [0, 1, 0];
     this.prevPos = [...this.pos];
+    this.renderPos = null;
     this.ragdoll?.dispose(); this.ragdoll = null;
     this.endChain();
     this.recentExecutions.length = 0;
     this.nextLeft = false;
     this.attack = null; this.jumpKick = null; this.attackNext = null; this.strike = null;
     this.landing = 'soft'; this.landSpeed = this.landDrop = 0;
+    this.justLanded = null;
     this.contactIn = Infinity;
     this.braking = false;
+    this.modeTime = 0;
     this.setMode('ground');
   }
 

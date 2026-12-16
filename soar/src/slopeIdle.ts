@@ -2,21 +2,11 @@ import { Euler, MathUtils, Quaternion, Vector3 } from 'three';
 import type { Joint, Pose } from '../../monet/src/rig';
 import { TOE_HEIGHT } from '../../monet/src/sneak';
 import type { Flyer } from './flight';
-import { movingBelow } from './world';
+import { footSupport, legPose } from './footPlacement';
 
 const up = new Vector3(0, 1, 0);
 const turn = (pitch: number, yaw = 0, roll = 0) =>
   new Quaternion().setFromEuler(new Euler(pitch, yaw, roll, 'YXZ'));
-
-// Bend in the direction of the toes. Keep the knee a hinge even when
-// the ankles are tilted in different directions.
-function legPose(hip: Vector3, ankle: Vector3, heading: number, upper: number, lower: number) {
-  const leg = hip.clone().sub(ankle), length = leg.length();
-  const aim = new Quaternion().setFromUnitVectors(up, leg.normalize()).multiply(turn(0, heading));
-  const angle = (a: number, b: number) =>
-    Math.acos(MathUtils.clamp((a * a + length * length - b * b) / (2 * a * length), -1, 1));
-  return { thigh: aim.clone().multiply(turn(-angle(upper, lower))), shin: aim.multiply(turn(angle(lower, upper))) };
-}
 
 /** Stand against gravity. The floor chooses the ankle positions, the shorter
  * reach limits the pelvis height, and the knees absorb the difference. */
@@ -74,10 +64,9 @@ export class SlopeIdle {
       // Probe the same collision surface the flyer is standing on. Keep
       // the tangent estimate at an edge instead of reaching for a lower roof.
       const p = ball.clone().applyQuaternion(yaw).add(new Vector3(x, y - f.hip, z));
-      const hit = f.mode !== 'ground' ? null : f.riding ? movingBelow(f.world, p.x, p.y + 0.15, p.z)
-        : f.world.solid?.footContact?.(p.x, p.y, p.z);
+      const hit = f.mode === 'ground' ? footSupport(f, p.x, p.y, p.z) : null;
       const n = normal.clone();
-      if (hit && Math.abs(hit.point[1] - p.y) < 0.15) {
+      if (hit) {
         ball.y += hit.point[1] - p.y;
         n.fromArray(hit.normal).applyQuaternion(inverse);
       }

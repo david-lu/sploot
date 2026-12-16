@@ -51,8 +51,8 @@ export class GunnerBodies {
   private createBody?: () => void;
 
   /** Grow on demand. Reuse the parked rigs when switching back and forth. */
-  setDetail(expanded: boolean) {
-    this.limit = expanded ? 2 * BODIES : BODIES;
+  setDetail(limit: number) {
+    this.limit = limit;
     if (!this.createBody || this.bodies.length >= this.limit) return false;
     while (this.bodies.length < this.limit) this.createBody();
     return true;

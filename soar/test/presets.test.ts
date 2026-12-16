@@ -30,12 +30,24 @@ describe('quality presets', () => {
       nearCloudRange: name === 'Medium' ? 2000 : 0, simplifyAt: 0, lowPolyAt: 0,
       buildingReduction: name === 'Ultra' ? 'Off' : BUILDING_DEFAULTS.buildingReduction });
     for (const key of QUALITY_KEYS) {
-      o.quality[key] = !o.quality[key];
+      const original = o.quality;
+      const opposite = original[key] === QUALITY_PRESETS.Low[key] ? QUALITY_PRESETS.Ultra : QUALITY_PRESETS.Low;
+      o.quality = { ...original, [key]: opposite[key] };
       expect(currentQuality(o)).toBe('');
       expect(o.quality[key]).not.toBe(QUALITY_PRESETS[name][key]);
-      o.quality[key] = !o.quality[key];
+      o.quality = original;
     }
     expect(currentQuality(o)).toBe(name);
+  });
+
+  it('recognises a preset again when its last numeric override is restored', () => {
+    const o = settings();
+    applyQuality(o, 'Medium');
+    expect(o.quality).toMatchObject({ hazeLight: 6, wallFiltering: 8, longBuildings: 35, propDetail: 140, npcDetail: 8 });
+    o.quality.hazeLight = 4;
+    expect(currentQuality(o)).toBe('');
+    o.quality.hazeLight = 6;
+    expect(currentQuality(o)).toBe('Medium');
   });
 
   it('recognises Medium again when the nearby cloud slider returns to 2000 m', () => {

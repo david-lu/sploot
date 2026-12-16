@@ -514,7 +514,7 @@ export class Picture {
     this.clouds.setQuality(q, nearCloudRange);
     this.paint.setPerformanceMode(!q.richPaint);
     this.finalPass.enabled = q.smaa;
-    this.effectAA = q.effectAA;
+    this.effectAA = q.effectAA === 4;
     this.updateOutput();
   }
 

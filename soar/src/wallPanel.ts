@@ -34,14 +34,6 @@ export function wallPanel(panel: Panel, options: Look & { cloudPalette: string }
     panel.show('AO only', false);
     panel.show('Grayscale', false);
   }
-  panel.toggle(section, {
-    label: 'AO only', value: false, tip: 'Isolate the wall wash on white until you reload or reset this section.',
-    set: v => { inspect.mask = v; apply(); },
-  });
-  panel.toggle(section, {
-    label: 'Grayscale', value: false, tip: 'Check values on the finished scene or the wall wash alone. Clears on reload.',
-    set: v => { inspect.gray = v; apply(); },
-  });
   panel.button(section, {
     label: 'Reset wall occlusion', tip: 'Restore this look’s wall settings and leave inspection mode.',
     click: () => {

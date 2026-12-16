@@ -1548,7 +1548,7 @@
       const storey = buildings.storeys[0], batches = buildings.kinds[storey.kind].lods;
       const collision = buildings.solids()[0].mesh().indices;
       const sample = (buildingReduction, d) => {
-        const levels = buildingLevels(1, true, { buildingReduction, simplifyAt: 150, lowPolyAt: 500 });
+        const levels = buildingLevels(1, 35, { buildingReduction, simplifyAt: 150, lowPolyAt: 500 });
         const at = storey.centre.clone();
         at.z += storey.reach + d;
         buildings.update(at, 7000, 1, levels, undefined, 500);
