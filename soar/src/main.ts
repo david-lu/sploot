@@ -3,7 +3,7 @@
  * chase camera and the HUD.
  */
 
-import { QUALITY_LABELS, QUALITY_PRESETS, validQuality } from './quality';
+import { QUALITY_LABELS, QUALITY_PRESETS, validNearCloudRange, validQuality } from './quality';
 import { buildingLabels, qualityPanel } from './qualityPanel';
 import * as THREE from 'three';
 import { uploadPrefix } from './uploads';
@@ -823,6 +823,7 @@ const options = (() => {
     const saved = JSON.parse(stored) as Record<string, unknown>;
     if (!validReduction(saved.buildingReduction)) delete saved.buildingReduction;
     for (const key of ['simplifyAt', 'lowPolyAt'] as const) if (!validLodDistance(saved[key], key)) delete saved[key];
+    if (!validNearCloudRange(saved.nearCloudRange)) delete saved.nearCloudRange;
     if (!validQuality(saved.quality)) {
       saved.quality = saved.performanceMode === false ? QUALITY_PRESETS.High : QUALITY_PRESETS.Low;
     }
@@ -990,7 +991,7 @@ function applyOptions() {
   city.setQuality(q);
   buildingDetail = buildingLevels(options.detail, !q.longBuildings, options);
   syncQualityPanel(buildingDetail);
-  picture.setQuality(q);
+  picture.setQuality(q, options.nearCloudRange);
   fish.setQuality(q);
   walrus.fullDetail = q.walrusDetail;
   if (gunnerBodies.setDetail(q.npcDetail)) prepareActors();
@@ -1084,7 +1085,7 @@ let mouseLook: HTMLInputElement;
     value: skyNow(), choices: Object.keys(SKIES),
     set: name => { applyLook(options, name); refreshLook(); },
   });
-  syncQualityPanel = qualityPanel(panel, options, applyOptions, refreshLook);
+  syncQualityPanel = qualityPanel(panel, options, applyOptions, refreshLook, city.facades);
 
   // Keep the in-game controls within reach above the long rendering sections.
   const overlay = (section: HTMLElement, key: 'help' | 'hud' | 'fps' | 'anim' | 'where', label: string, tip: string) =>
@@ -1165,7 +1166,7 @@ let mouseLook: HTMLInputElement;
 
   cloudGeneratorPanel(panel, world, mapClouds);
   const picture = panel.section('Picture');
-  panel.toggle(picture, { label: SKY_KNOBS.paintedWalls, tip: 'Paint each building with broad washes of colour and bring out the worn plaster up close.', value: options.paintedWalls, set: (v) => { options.paintedWalls = v; applyOptions(); } });
+  panel.toggle(picture, { label: SKY_KNOBS.paintedWalls, tip: 'Paint broad washes on the walls, worn plaster up close and brush strokes on distant façades.', value: options.paintedWalls, set: (v) => { options.paintedWalls = v; applyOptions(); } });
   panel.toggle(picture, { label: SKY_KNOBS.gardens, tip: 'Let moss spill over the ruined walls and grow patches of wildflowers on exposed roofs.', value: options.gardens, set: (v) => { options.gardens = v; applyOptions(); } });
   panel.toggle(picture, { label: SKY_KNOBS.plantShadows, tip: 'Blend a soft shadow from the moss up each stem and along the bases of the leaves.', value: options.plantShadows, set: (v) => { options.plantShadows = v; applyOptions(); } });
   panel.number(picture, {
@@ -1181,7 +1182,7 @@ let mouseLook: HTMLInputElement;
   });
   panel.percentSlider(picture, {
     label: SKY_KNOBS.brushwork, value: options.brushwork,
-    tip: 'Adjust the dabs in highlights and the brush marks on Fey’s hair, moss, plaster, rooftop equipment, the sky, the whale, the walrus, shadow edges and cloud transitions. Bounce texture controls cloud bounce separately.',
+    tip: 'Adjust the dabs in highlights and the brush marks on Fey’s hair, moss, plaster, baked façades, rooftop equipment, the sky, the whale, the walrus, shadow edges and cloud transitions. Bounce texture controls cloud bounce separately.',
     set: (v) => { options.brushwork = v; applyOptions(); },
   });
   panel.number(picture, { label: SKY_KNOBS.paintFilter, tip: 'Width of the paint filter in pixels. Choose the filter in Quality. Set to zero to skip the pass.', value: options.paintFilter, min: 0, max: 8, step: 0.5, reset: CLEAR.paintFilter, format: (v) => `${v.toFixed(1)} px`, set: (v) => { options.paintFilter = v; applyOptions(); } });
@@ -1451,7 +1452,7 @@ let mouseLook: HTMLInputElement;
   });
   panel.number(audio, { label: 'Volume', tip: 'How loud everything is', value: options.volume, min: 0, max: 1, step: 0.05, reset: 0.8, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.volume = v; applyOptions(); } });
 
-  const personalLabels: Record<Exclude<keyof typeof PERSONAL, 'quality'>, string> = {
+  const personalLabels: Record<Exclude<keyof typeof PERSONAL, 'quality' | 'nearCloudRange'>, string> = {
     ...pitchLabels, ...buildingLabels,
     help: 'Instructions', hud: 'Flight readout', fps: 'Frame rate', anim: 'Animation state', where: 'Position readout',
     steerWithCamera: 'Steer with camera', fov: 'Field of view', shake: 'Screen shake', sick: 'Motion sickness mode',

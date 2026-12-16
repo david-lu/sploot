@@ -7,6 +7,7 @@
  */
 import { togglePopup } from '../../demo/popup';
 import { scrubNumber, type ScrubOptions } from '../../demo/scrub-number';
+import { defaultLayout, dock } from './panelLayout';
 import './panel.css';
 
 export const el = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, unknown> = {}, ...kids: (Node | string)[]): HTMLElementTagNameMap[K] => {
@@ -70,7 +71,7 @@ export class Panel {
     const controls = el('div', { id: 'controls' }, this.stylePanel.root, this.qualityPanel.root);
     const collapse = el('button', { id: 'collapse', type: 'button' });
     collapse.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>';
-    const resizer = el('div', { id: 'panel-resize', tabIndex: 0, title: 'Drag to resize; double-click for the default width' });
+    const resizer = el('div', { id: 'panel-resize', tabIndex: 0, ariaLabel: 'Resize sidebar', title: 'Drag to resize or double-click for the default width' });
     resizer.setAttribute('role', 'separator');
     resizer.setAttribute('aria-orientation', 'vertical');
     this.header.append(el('div', { className: 'title' }, el('h1', { className: 'title-name' }, aboutButton()), collapse));
@@ -79,7 +80,8 @@ export class Panel {
     // (Nothing done in the panel is the game's: no look-round from a drag in it, no keys from typing in it.)
     for (const type of ['keydown', 'keyup'] as const) panel.addEventListener(type, (e) => { if ((e as KeyboardEvent).code !== 'Escape') e.stopPropagation(); });
     document.body.append(panel);
-    dock(collapse, resizer);
+    const state = read(KEY, { ...defaultLayout });
+    dock(controls, this.stylePanel, this.qualityPanel, collapse, resizer, state, () => write(KEY, state));
   }
 
   /** Each panel keeps its own fold state. Closing one gives the other the available height. */
@@ -104,7 +106,7 @@ export class Panel {
       expand(this.open[key]);
       write(KEY + '.open', this.open);
     };
-    return { root, preset, body };
+    return { root, preset, body, toggle };
   }
 
   /** The two directional tabs share one editor. Switching tabs never turns the camera. */
@@ -342,35 +344,4 @@ export class Panel {
   }
 
   tip(into: HTMLElement, text: string) { into.append(el('p', { className: 'tip', textContent: text })); }
-}
-
-/** Hidden and shown by its button, resized by its edge (as demo/visual-panel.ts's dockPanel). */
-function dock(collapse: HTMLElement, resizer: HTMLElement) {
-  const WIDTH = 300, MIN = 240;
-  const max = () => Math.max(MIN, Math.min(640, window.innerWidth * 0.6));
-  const state = read(KEY, { width: WIDTH, collapsed: false });
-  const root = document.documentElement;
-  const apply = () => {
-    const w = Math.round(Math.min(Math.max(state.width, MIN), max()));
-    root.style.setProperty('--panel-open-w', `${w}px`);
-    root.classList.toggle('panel-collapsed', state.collapsed);
-    collapse.setAttribute('aria-expanded', String(!state.collapsed));
-    collapse.title = state.collapsed ? 'Show the options' : 'Hide the options';
-    collapse.setAttribute('aria-label', collapse.title);
-    window.dispatchEvent(new Event('resize'));
-  };
-  apply();
-  collapse.onclick = () => { state.collapsed = !state.collapsed; apply(); write(KEY, state); collapse.blur(); };
-  resizer.addEventListener('pointerdown', (e) => {
-    e.preventDefault();
-    resizer.setPointerCapture(e.pointerId);
-    resizer.classList.add('dragging');
-    root.classList.add('panel-resizing');
-    const move = (m: PointerEvent) => { state.width = Math.min(Math.max(window.innerWidth - m.clientX, MIN), max()); apply(); };
-    const up = () => { resizer.removeEventListener('pointermove', move); resizer.classList.remove('dragging'); root.classList.remove('panel-resizing'); write(KEY, state); };
-    resizer.addEventListener('pointermove', move);
-    resizer.addEventListener('pointerup', up, { once: true });
-    resizer.addEventListener('pointercancel', up, { once: true });
-  });
-  resizer.ondblclick = () => { state.width = WIDTH; apply(); write(KEY, state); };
 }

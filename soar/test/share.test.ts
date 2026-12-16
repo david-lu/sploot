@@ -128,6 +128,7 @@ describe('sharing Soar settings', () => {
     const source = settings();
     expect(source.quality).toEqual(QUALITY_PRESETS.Low);
     const styleOnly = settingsFile(source, false);
+    source.nearCloudRange = 973;
     source.quality = { ...QUALITY_PRESETS.Medium, fishLight: true };
     Object.assign(source, { draw: 4300, sharp: 0.75, cloudSharp: true, wispDraw: 1200, shadowReach: 400, detail: 0.8 });
     expect(settingsFile(source, false)).toEqual(styleOnly);
@@ -136,6 +137,16 @@ describe('sharing Soar settings', () => {
     expect(openSettingsFile(settingsFile(source, true), range)).toEqual(source);
     expect(openSettingsFile(settingsFile(source, false), range)).not.toHaveProperty('quality');
     const file = JSON.parse(settingsFile(source, true));
+    for (const distance of [0, 200, 400, 800, 1000, 1600, 2000]) {
+      file.soar.personal.nearCloudRange = distance;
+      expect(openSettingsFile(JSON.stringify(file), range)?.nearCloudRange).toBe(distance);
+    }
+    for (const distance of [-1, 1.5, '1000', 2001]) {
+      file.soar.personal.nearCloudRange = distance;
+      expect(openSettingsFile(JSON.stringify(file), range)).toBeNull();
+    }
+    delete file.soar.personal.nearCloudRange;
+    expect(openSettingsFile(JSON.stringify(file), range)?.quality).toEqual(source.quality);
     file.soar.personal.quality.smaa = 'false';
     expect(openSettingsFile(JSON.stringify(file), range)).toBeNull();
     delete file.soar.personal.quality.smaa;

@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Soar · Building detail</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; color: #322a22; background: #fbf7f0; font: 14px system-ui; height: 100dvh; display: flex; flex-direction: column }
+  header, footer { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 14px 20px }
+  h1 { font-size: 19px; letter-spacing: -.03em; margin: 0 auto 0 0 }
+  button, select { font: inherit; background: white; border: 1px solid #cfc2b2; color: inherit; padding: 5px 8px; border-radius: 6px }
+  button { color: #a4411a; cursor: pointer }
+  label { display: flex; align-items: center; gap: 6px }
+  input { width: 92px; accent-color: #a4411a }
+  main { position: relative; min-height: 220px; flex: 1; border-block: 1px solid #cfc2b2; background: #dce6eb }
+  canvas { position: absolute; width: 100%; height: 100%; cursor: grab }
+  canvas:active { cursor: grabbing }
+  section { pointer-events: none; position: absolute; inset: 0; display: grid; grid-template-columns: repeat(4, 1fr); text-align: center }
+  @media (max-width: 850px) {
+    section { grid-template-columns: repeat(2, 1fr) }
+    article:nth-child(n+3) { border-top: 1px solid #263a4929 }
+  }
+  a { color: #a4411a; text-underline-offset: 3px }
+  article { border-left: 1px solid #263a4929; padding: 16px 4px }
+  article:first-child { border: none }
+  strong { display: block; margin-bottom: 3px; font-size: 16px }
+  output, footer { font-size: 13px; color: #504c46; font-variant-numeric: tabular-nums }
+  footer { justify-content: space-between }
+  @media (max-width: 690px) {
+    header, footer { gap: 6px; padding: 9px }
+    h1 { width: 100% }
+    body, strong { font-size: 12px }
+    output { font-size: 11px }
+  }
+</style>
+<header>
+  <h1>Soar · Building detail</h1>
+  <select id="building" aria-label="Building"></select>
+  <select id="level" aria-label="Detail level">
+    <option value="2">Far · 80% reduction</option>
+    <option value="1">Middle · 40% reduction</option>
+  </select>
+  <select id="budget" aria-label="Visible surface triangle budget">
+    <option value="">Match reduced mesh</option>
+    <option value="40,15">Keep 40% middle · 15% far</option>
+    <option value="35,12">Keep 35% middle · 12% far</option>
+  </select>
+  <select id="material" aria-label="Surface">
+    <option>Concrete</option>
+    <option>Silhouette</option>
+    <option>Wireframe</option>
+  </select>
+  <label>Façade brushwork <input id="brush" type="range" min="0" max="100" value="75"></label>
+  <button id="reset">Reset view</button>
+</header>
+<main>
+  <canvas aria-label="Four synchronized views of the selected building"></canvas>
+  <section>
+    <article><strong>Full detail</strong><output></output></article>
+    <article><strong>Reduced mesh</strong><output></output></article>
+    <article><strong>Visible surfaces</strong><output></output></article>
+    <article><strong>Baked façades</strong><output></output></article>
+  </section>
+</main>
+<footer><span>Drag to orbit · Scroll to zoom · Right-drag to pan</span><a href="/">See façades in flight ↗</a><span id="status" role="status">Loading buildings…</span></footer>
+<script type="module">
+  import * as THREE from 'three';
+  import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+  import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+  import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+  import { bindFacadePaint, loadFacades, FACADE_CUTOFF } from '../src/facades';
+  import { exteriorIndices, rankExterior } from '../scripts/building-visibility.mjs';
+
+  const $ = id => document.getElementById(id);
+  const canvas = document.querySelector('canvas');
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+  renderer.setPixelRatio(devicePixelRatio);
+  renderer.setClearColor(0xdce6eb);
+  const scene = new THREE.Scene();
+  const sun = new THREE.DirectionalLight(0xffeed4, 3.2);
+  sun.position.set(-3, 4, 5);
+  scene.add(sun, new THREE.HemisphereLight(0xd8edff, 0xb2a49b, 1.2));
+  const materials = [
+    new THREE.MeshLambertMaterial({ color: 0xc7bba9 }),
+    new THREE.MeshBasicMaterial({ color: 0x2a333a }),
+    new THREE.MeshBasicMaterial({ color: 0x434a52, wireframe: true }),
+  ];
+  const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.01, 20);
+  camera.position.set(1.4, 0.68, 3.2);
+  const orbit = new OrbitControls(camera, canvas);
+  orbit.minZoom = 0.6;
+  orbit.maxZoom = 16;
+  const [{ scene: city }, facades] = await Promise.all([
+    new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync('/city/buildings.glb'),
+    loadFacades('/city/facades.glb'),
+  ]);
+  const cutouts = materials.map(m => {
+    const copy = m.clone();
+    copy.side = THREE.DoubleSide;
+    if (!copy.wireframe) copy.alphaTest = FACADE_CUTOFF;
+    return copy;
+  });
+  const brush = new THREE.Uniform(Number($('brush').value) / 100);
+  for (const material of cutouts) {
+    if (material.wireframe) continue;
+    material.onBeforeCompile = shader => {
+      shader.uniforms.brushwork = brush;
+      shader.fragmentShader = 'uniform float brushwork;\n' + shader.fragmentShader;
+      bindFacadePaint(shader, 'brushwork', material.isMeshBasicMaterial);
+    };
+  }
+  city.updateMatrixWorld(true);
+  const buildings = city.children.filter(m => /_building_lod0$/.test(m.name)).sort((a, b) => a.name.localeCompare(b.name));
+  buildings.forEach((m, i) => $('building').add(new Option('Building ' + (i + 1), m.name)));
+  $('building').selectedIndex = 3;
+  const outputs = document.querySelectorAll('output');
+  const rankings = new Map();
+  const models = Array.from({ length: 4 }, () => new THREE.Mesh());
+  for (const m of models) { m.matrixAutoUpdate = false; scene.add(m); }
+
+  function render() {
+    const width = canvas.clientWidth, height = canvas.clientHeight;
+    const columns = matchMedia('(max-width: 850px)').matches ? 2 : 4;
+    const w = width / columns, h = height / (4 / columns);
+    const aspect = w / h, half = Math.max(0.63 + 28 / h, 0.34 / aspect);
+    camera.top = half;
+    camera.bottom = -half;
+    camera.right = half * aspect;
+    camera.left = -camera.right;
+    camera.setViewOffset(w, h, 0, -25, w, h);
+    renderer.setScissorTest(true);
+    for (let i = 0; i < models.length; i++) {
+      models.forEach((m, j) => { m.visible = i === j; });
+      models[i].material = (i === 3 ? cutouts : materials)[$('material').selectedIndex];
+      const x = Math.round(w * (i % columns)), y = Math.round(height - (Math.floor(i / columns) + 1) * h);
+      renderer.setViewport(x, y, Math.ceil(w), Math.ceil(h));
+      renderer.setScissor(x, y, Math.ceil(w), Math.ceil(h));
+      renderer.render(scene, camera);
+    }
+  }
+  function update() {
+    const source = city.getObjectByName($('building').value);
+    const current = city.getObjectByName(source.name.slice(0, -1) + $('level').value);
+    const full = source.geometry;
+    if (!rankings.has(full)) {
+      const pos = full.getAttribute('position'), values = new Float32Array(pos.count * 3);
+      for (let i = 0; i < values.length; i++) values[i] = pos.getComponent(Math.floor(i / 3), i % 3);
+      rankings.set(full, rankExterior(values, full.index.array));
+    }
+    const share = Number($('budget').value.split(',')[Number($('level').value) - 1]);
+    const budget = share ? Math.floor(full.index.count / 3 * share / 100) : current.geometry.index.count / 3;
+    const selection = exteriorIndices(full.index.array, rankings.get(full), budget);
+    models[2].geometry.dispose();
+    const preview = full.clone().setIndex(new THREE.BufferAttribute(selection, 1));
+    const box = new THREE.Box3().setFromObject(source), centre = box.getCenter(new THREE.Vector3());
+    const scale = 1 / box.getSize(new THREE.Vector3()).y;
+    const fit = new THREE.Matrix4().makeScale(scale, scale, scale).multiply(new THREE.Matrix4().makeTranslation(centre.negate()));
+    const facade = facades.get(Number(source.name.match(/^b(\d+)/)[1]));
+    for (const m of cutouts) if (!m.wireframe) m.alphaMap = facade.material.alphaMap;
+    [full, current.geometry, preview, facade.geometry].forEach((geometry, i) => {
+      const mesh = models[i];
+      mesh.geometry = geometry;
+      mesh.matrix.multiplyMatrices(fit, [source, current, source, facade][i].matrixWorld);
+      mesh.matrixWorldNeedsUpdate = true;
+      outputs[i].value = (geometry.index.count / 3).toLocaleString() + ' triangles';
+    });
+    $('status').textContent = share ? 'Walls only · Visible surfaces keep ' + share + '% of full detail'
+      : 'Walls only · Visible surfaces match the reduced mesh triangle count';
+    render();
+  }
+  $('budget').onchange = $('level').onchange = $('building').onchange = update;
+  $('brush').oninput = () => { brush.value = Number($('brush').value) / 100; render(); };
+  $('material').onchange = () => { $('brush').disabled = $('material').value === 'Wireframe'; render(); };
+  $('reset').onclick = () => orbit.reset();
+  orbit.addEventListener('change', render);
+  new ResizeObserver(() => {
+    renderer.setSize(canvas.clientWidth, canvas.clientHeight, false);
+    render();
+  }).observe(canvas);
+  update();
+</script>
+</html>

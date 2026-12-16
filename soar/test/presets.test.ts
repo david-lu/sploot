@@ -16,18 +16,19 @@ import {
 describe('quality presets', () => {
   const settings = () => ({
     ...structuredClone(SKIES.Rain), ...presetViews('Rain'), cloudPalette: 'Rain', customHaze: null,
-    ...BUILDING_DEFAULTS, quality: { ...QUALITY_PRESETS.Low },
+    ...BUILDING_DEFAULTS, nearCloudRange: 0, quality: { ...QUALITY_PRESETS.Low },
   });
 
   it.each(QUALITY_NAMES)('applies %s independently of style and resolution', name => {
     const o = { ...settings(), sharp: 0.75, cloudSharp: true, adaptiveSharpness: true, draw: 2000,
-      simplifyAt: 150, lowPolyAt: 450, detail: 0.6 };
+      nearCloudRange: 400, simplifyAt: 150, lowPolyAt: 450, detail: 0.6 };
     expect(currentQuality(o)).toBe('');
     applyQuality(o, name);
     expect(currentQuality(o)).toBe(name);
     expect(currentLook(o)).toBe('Rain');
     expect(o).toMatchObject({ ...QUALITY_RANGES, sharp: 0.75, cloudSharp: true, adaptiveSharpness: true,
-      simplifyAt: 0, lowPolyAt: 0, buildingReduction: name === 'Ultra' ? 'Off' : BUILDING_DEFAULTS.buildingReduction });
+      nearCloudRange: name === 'Medium' ? 2000 : 0, simplifyAt: 0, lowPolyAt: 0,
+      buildingReduction: name === 'Ultra' ? 'Off' : BUILDING_DEFAULTS.buildingReduction });
     for (const key of QUALITY_KEYS) {
       o.quality[key] = !o.quality[key];
       expect(currentQuality(o)).toBe('');
@@ -37,9 +38,20 @@ describe('quality presets', () => {
     expect(currentQuality(o)).toBe(name);
   });
 
+  it('recognises Medium again when the nearby cloud slider returns to 2000 m', () => {
+    const o = settings();
+    applyQuality(o, 'Medium');
+    for (const distance of [0, 1000, 1999]) {
+      o.nearCloudRange = distance;
+      expect(currentQuality(o)).toBe('');
+    }
+    o.nearCloudRange = 2000;
+    expect(currentQuality(o)).toBe('Medium');
+  });
+
   it('preserves manual distances, quality and resolution across every style', () => {
     const custom = { draw: 3200, detail: 0.8, sharp: 0.75, cloudSharp: true, shadowReach: 700,
-      wispDraw: 1250, simplifyAt: 170, lowPolyAt: 510, quality: { ...QUALITY_PRESETS.High, smaa: false } };
+      wispDraw: 1250, nearCloudRange: 800, simplifyAt: 170, lowPolyAt: 510, quality: { ...QUALITY_PRESETS.High, smaa: false } };
     const o = { ...settings(), ...structuredClone(custom) };
     for (const name of Object.keys(SKIES)) {
       applyLook(o, name);

@@ -510,8 +510,8 @@ export class Picture {
 
   private effectAA = true;
 
-  setQuality(q: Quality) {
-    this.clouds.setQuality(q);
+  setQuality(q: Quality, nearCloudRange = 0) {
+    this.clouds.setQuality(q, nearCloudRange);
     this.paint.setPerformanceMode(!q.richPaint);
     this.finalPass.enabled = q.smaa;
     this.effectAA = q.effectAA;

@@ -1,8 +1,9 @@
-import { LOD_LIMITS, REDUCTIONS, validReduction, type BuildingLevels } from './buildingLod';
+import { LOD_LIMITS, REDUCTIONS, usesFarWalls, validReduction, type BuildingLevels } from './buildingLod';
+import type { BakedFacades } from './facades';
 import { CLEAR } from './looks';
 import { el, type Panel } from './panel';
 import {
-  applyQuality, currentQuality, QUALITY_CONTROLS, QUALITY_KEYS, QUALITY_LABELS, QUALITY_NAMES,
+  applyQuality, currentQuality, MAX_NEAR_CLOUD_RANGE, QUALITY_CONTROLS, QUALITY_KEYS, QUALITY_LABELS, QUALITY_NAMES,
   QUALITY_PRESETS, QUALITY_RANGES, type QualityKey, type QualityPreset,
 } from './quality';
 import type { Options } from './share';
@@ -11,7 +12,7 @@ export const buildingLabels = {
   buildingReduction: 'Triangle reduction', simplifyAt: 'Simplify at', lowPolyAt: 'Low poly at',
 };
 
-export function qualityPanel(panel: Panel, options: Options, applyOptions: () => void, refreshLook: () => void) {
+export function qualityPanel(panel: Panel, options: Options, applyOptions: () => void, refreshLook: () => void, facades: BakedFacades) {
   const { body, preset } = panel.qualityPanel;
   const container = el('div', { id: 'quality-options', className: 'panel-scroll' });
   body.append(container);
@@ -40,13 +41,48 @@ export function qualityPanel(panel: Panel, options: Options, applyOptions: () =>
     return group;
   };
   qualityGroup('Image', ['richPaint', 'smaa', 'effectAA']);
-  qualityGroup('Clouds and haze', ['cloudMesh', 'cloudInk', 'cloudPaint', 'cloudLight', 'hazeLight', 'separateHaze', 'distantClouds']);
+  const clouds = qualityGroup('Clouds and haze', ['cloudMesh', 'cloudInk', 'cloudPaint', 'cloudLight', 'hazeLight', 'separateHaze', 'distantClouds']);
+  const nearLabel = 'Nearby clouds';
+  panel.slider(clouds, {
+    label: nearLabel, value: options.nearCloudRange, min: 0, max: MAX_NEAR_CLOUD_RANGE, step: 1, suffix: ' m',
+    tip: 'Keep High cloud detail within this distance. Fade back to your cloud settings over the next half of that distance. Set to 0 m to turn off.',
+    set: v => { options.nearCloudRange = v; applyOptions(); },
+  });
   const buildings = qualityGroup('Buildings', ['longBuildings', 'fullEdges', 'distantRebar', 'wallFiltering', 'wallRelief']);
   panel.choice(buildings, {
     label: buildingLabels.buildingReduction, value: options.buildingReduction, choices: [...REDUCTIONS], none: false,
     tip: 'Approximate share of wall triangles removed. The two-step setting keeps medium detail on the way to low poly. Off draws full meshes at every distance.',
     set: value => { if (validReduction(value)) { options.buildingReduction = value; applyOptions(); } },
   });
+  // Only an explicit opt-out needs a URL flag. Leave regular startup and
+  // transient download failures out of the page history.
+  const baked = panel.toggle(buildings, {
+    label: 'Baked façades', tip: 'Use textured window cutouts for the far walls. Turn off to use the 80% mesh.',
+    value: new URLSearchParams(location.search).get('facades') !== '0',
+    set: on => {
+      const url = new URL(location.href);
+      if (on) url.searchParams.delete('facades');
+      else url.searchParams.set('facades', '0');
+      history.replaceState(history.state, '', url);
+      void switchFacades(on);
+    },
+  });
+  const status = el('p', { className: 'tip', role: 'status', hidden: true });
+  buildings.append(status);
+  async function switchFacades(on: boolean) {
+    status.hidden = !on;
+    status.textContent = 'Loading façade masks…';
+    baked.disabled = true;
+    try {
+      await facades.setEnabled(on);
+      status.hidden = true;
+    } catch {
+      baked.checked = false;
+      status.textContent = 'Could not load the façades. The original meshes are still active.';
+    } finally {
+      baked.disabled = false;
+    }
+  }
   const scale = panel.number(buildings, {
     label: QUALITY_LABELS.detail, value: options.detail, min: 0.25, max: 4, step: 0.05, reset: 1,
     tip: 'Scale both automatic transitions from the selected mesh distances.',
@@ -70,6 +106,11 @@ export function qualityPanel(panel: Panel, options: Options, applyOptions: () =>
   const syncDistances = (levels: BuildingLevels) => {
     resolved = levels;
     const { near, far } = levels;
+    const farWalls = usesFarWalls(levels);
+    baked.parentElement!.hidden = !farWalls;
+    if (!farWalls) status.hidden = true;
+    const useFacades = farWalls && baked.checked;
+    if (facades.enabled !== useFacades) void switchFacades(useFacades);
     const manual = options.simplifyAt > 0 || (Number.isFinite(far) && options.lowPolyAt > 0);
     scale.el.parentElement!.hidden = manual || !Number.isFinite(near);
     resetDistances.hidden = !manual || !Number.isFinite(near);
@@ -119,6 +160,7 @@ export function qualityPanel(panel: Panel, options: Options, applyOptions: () =>
       const [label, low, high] = QUALITY_CONTROLS[key];
       panel.show(label, options.quality[key] ? high : low);
     }
+    panel.show(nearLabel, options.nearCloudRange);
     syncDistances(levels);
     panel.show(buildingLabels.buildingReduction, options.buildingReduction);
   };

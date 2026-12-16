@@ -20,7 +20,7 @@ four samples per pixel. Applying a **Style preset** preserves quality settings.
 | Preset | What changes |
 | --- | --- |
 | Low | The default. Uses the same settings as the old Performance mode. |
-| Medium | Restores fine cloud geometry and outlines, six haze samples, final SMAA, 8× wall filtering, finer rooftop props and shawl, full schools and longer wisp range. |
+| Medium | Uses High cloud detail within 2,000 m. Restores fine cloud geometry and outlines at all distances, six haze samples, final SMAA, 8× wall filtering, finer rooftop props and shawl, full schools and longer wisp range. |
 | High | Matches the old mode switched off. Restores full brushwork, cloud lighting, separate haze layers, wall relief, longer building and prop ranges and four samples on translucent effects. |
 | Ultra | Keeps full building, Walrus, wisp, plant and fish meshes. Extends plants to 96 m, lights fish individually and animates up to 16 nearby NPCs. This can be expensive over a dense skyline. |
 
@@ -28,6 +28,29 @@ An individual override shows **Custom** until the controls match a preset again.
 For example, start with **Low** and set **Cloud outlines** to **Use style** to
 bring back the style’s pencil lines. The style still sets the line width and colour.
 To share a custom quality mix, leave **Include personal settings** on.
+
+### Nearby clouds
+
+In **Quality → Clouds and haze**, drag **Nearby clouds** to set how far
+High cloud detail extends from the camera. The slider runs from 0 to
+2,000 m. Use the arrow keys for 1 m steps. **Medium** starts at 2,000 m.
+Detail fades smoothly over the next half of the selected distance, so
+Medium returns to its usual cloud settings by 3,000 m.
+
+**0 m** disables the override. Low, High and Ultra start at 0 m. Changing
+style keeps the distance, and personal settings include it in shared links
+and files.
+
+Nearby puffs use finer geometry, six sunlight samples, the style’s outlines
+and brushwork, and separate lighting where two layers overlap. Settings
+already at High stay there. Haze shadows, the distant cloud sea and
+resolution keep their own settings.
+
+The renderer chooses a mesh from the distance to the front of each puff.
+Depth and colour use the same subdivision blend. Lighting and washes fade
+by distance to the visible surface. Enabling nearby brushwork on Low or Medium uses
+the extra multisampled pigment buffer, even when all clouds are far away.
+Crossing the distance in flight reuses the same buffers and shaders.
 
 ### Low settings
 
@@ -39,7 +62,7 @@ To share a custom quality mix, leave **Include personal settings** on.
   the selected range.
 - The shawl uses every other row and column of the surface. Its cloth
   simulation, guides and the points used to keep hair clear stay the same.
-- The cloud pass omits the unused pigment buffer and its multisample
+- With **Nearby clouds** set to **0 m**, the cloud pass omits the unused pigment buffer and its multisample
   resolve. Both contact depths and the colour buffer retain four samples.
 - Automatic building transitions use 35% of the preset distances. Pencil lines
   use 25% of the selected reach. Only nearby storeys draw exposed rebar.
@@ -64,16 +87,17 @@ To share a custom quality mix, leave **Include personal settings** on.
 ## Building geometry
 
 In **Quality → Buildings**, **Triangle reduction** sets how much wall geometry to
-remove as each storey recedes. The percentages describe the baked meshes.
+remove as each storey recedes. The percentages describe the original meshes.
 Across the nine designs the full models contain 161,054 wall triangles,
-the medium ones 96,433, and the low ones 31,575. Rebar is counted separately.
+the medium ones 96,433, and the original far ones 31,575. Baked façades
+replace the far walls by default with 1,068 triangles. Rebar is counted separately.
 
 | Reduction | Simplify at | Low poly at |
 | --- | --- | --- |
 | Off | Keep the full mesh | — |
 | 40% | Switch to medium | — |
-| 40% → 80% (default) | Switch to medium | Switch to low |
-| 80% | Switch straight to low | — |
+| 40% → 80% (default) | Switch to medium | Switch to far walls |
+| 80% | Switch straight to far walls | — |
 
 Distances are measured from the camera to the bounding sphere of each
 storey. Each transition fades over 6% either side of its centre. Moving the
@@ -90,6 +114,71 @@ of look, and travel only when including personal settings in a link or file.
 The wide moving shadow uses the mesh at its fade distance. Collisions, the
 near shadow map and the baked city shadow always use the full mesh. At very
 short distances simplified openings may differ from the surface Fey hits.
+
+### Comparing building meshes
+
+Open the [building comparison](http://localhost:5181/test/building-detail.html)
+with the local dev server running. It shows the full walls, the reduced mesh,
+a selection of visible triangles and the baked façades from the same angle.
+The budget selector affects the visible triangles only. Try **Silhouette** to
+check for missing wall sections and **Wireframe** to see the planes behind
+the masks. Drag **Façade brushwork** to compare the paint on the fourth
+model in **Concrete** or the cutouts alone in **Silhouette**. The viewer
+omits rebar and uses simple lighting.
+
+#### Baked façades
+
+**Quality → Buildings → Baked façades** starts on for **40% → 80%** and **80%**.
+Only the far walls change, at the usual transition distance. **Off** and **40%**
+skip the façade download. Turn the switch off to [use the original far mesh](http://localhost:5181/?facades=0).
+The opt-out stays in the page URL and leaves saved presets alone.
+
+The bake groups nearly coplanar wall and floor faces and builds a complete
+RGBA texture for each design. It samples the concrete through the original
+triangles’ UVs and records the window openings in alpha. Each layer has its
+own depth, so the rooms behind openings shift as the camera moves. Thin walls
+lose their thickness and broken edges can look flat or flicker up close.
+The original transforms, shadow casters and collision geometry stay in use.
+
+A single paint pass over the finished texture lays down short, staggered
+strokes. Each stroke averages the plaster under it and drags paint across
+openings. Narrow windows can shrink or change shape. Red holds the stroke
+value, green the original cutout and blue the painted cutout. The shader
+reads all three channels in one texture lookup and blends the cutouts
+before lighting.
+
+Use **Style → General → Picture → Brushwork** to adjust the strokes on both
+the façades and the rest of the painted concrete. At zero the façade keeps
+its window mask without the strokes. Turning off **Painted buildings** uses
+the original concrete texture.
+
+The nine designs use 1,068 triangles for the far walls. The masks and planes
+load on first use from `public/city/facades.glb` and stay cached for the page.
+After changing `buildings.glb`, run `node scripts/bake-facades.mjs` from
+`soar/` with the offline dependencies listed in `scripts/bake-city.mjs`.
+
+#### Visible surfaces
+
+The city bake already skips glass. Windows are openings between wall and floor
+triangles. The optional visibility bake samples the opaque walls from 60 angles,
+giving extra weight to surfaces with nothing behind them. It keeps original
+triangles, including their texture coordinates, so it cannot stretch a wall
+across a window. Thin frames and interior surfaces may drop out, exposing sky.
+The comparison runs separately from the game.
+
+With the dependencies listed in `scripts/rebake-lods.mjs` installed, create a
+separate preview asset with either command.
+
+```sh
+node scripts/rebake-lods.mjs public/city/buildings.glb matched.glb --visibility
+node scripts/rebake-lods.mjs public/city/buildings.glb smaller.glb --visibility=35,12
+```
+
+The two numbers are percentages of the full triangle count to **keep** for
+middle and far meshes. An omitted pair matches each existing mesh's triangle
+count. This option leaves the near geometry and rebar in place. Rendering cost
+also depends on vertex count and pixel coverage, so compare flight times as
+well as triangle counts before replacing the game asset.
 
 ## What changes the picture
 

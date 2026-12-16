@@ -7,8 +7,8 @@
  * where that one's walls still stand most of the way round (its "seat"), not on the tips of what's left; the top
  * one's seat is the box's top.
  *
- * There are a thousand or so storeys, so each building is kept three times: nearly as modelled for the ones near
- * the camera, at about 60% of that further off, and 20% for the rest, each drawn as instances. A storey
+ * The thousand or so storeys share instanced meshes. Near buildings keep full detail, the middle meshes retain
+ * about 60% of the triangles and far walls use baked façades by default, with a 20% mesh as fallback. A storey
  * goes from one to the next by how far off it is: over a band of distance about each boundary both are drawn, each
  * through the holes in the other, the better one's share growing as it nears. So detail fades in as she flies
  * toward it and never arrives all at once. Nothing past the draw distance is drawn at all.
@@ -16,6 +16,7 @@
  * The buildings are also what she hits and stands on: `solids` hands each storey's walls (the near version's,
  * what she sees close to) to the physics (solid.ts), in place of the boxes.
  */
+import { BakedFacades, bindFacadePaint } from './facades';
 import { QUALITY_PRESETS, type Quality } from './quality';
 import * as THREE from 'three';
 import { buildingLevels, detailShare, type BuildingLevels } from './buildingLod';
@@ -79,6 +80,7 @@ function intersectsStorey(frustum: THREE.Frustum | THREE.FrustumArray, s: Storey
 
 export class City {
   readonly group = new THREE.Group();
+  readonly facades = new BakedFacades();
   readonly wind = new THREE.Uniform(0);
   private grass?: THREE.Material;
   private readonly gardens: RoofGarden[] = [];
@@ -213,7 +215,10 @@ export class City {
         // (Lifted a little: the pack's concrete is dark, made for a lit scene with a bright sky in it.)
         // (UNTILE, laying a map on without its repeat showing, is off: with it the walls came out lighter and flatter,
         // their darks gone, for a reason not yet found. Pass true here to try it.)
-        const made = dissolving(new THREE.MeshLambertMaterial({ map: s.map, color: this.tone.clone(), alphaTest: cut ? 0.5 : 0, side: cut ? THREE.DoubleSide : THREE.FrontSide }), shelter, m.matrixWorld, this.paint, concrete);
+        const made = dissolving(new THREE.MeshLambertMaterial({
+          map: s.map, alphaMap: s.alphaMap, color: this.tone.clone(),
+          alphaTest: s.alphaMap ? s.alphaTest : cut ? 0.5 : 0, side: cut ? THREE.DoubleSide : THREE.FrontSide,
+        }), shelter, m.matrixWorld, this.paint, concrete);
         this.surfaceDetail(made);
         this.materials.push(made);
         lit.set(m, made);
@@ -223,8 +228,8 @@ export class City {
     // (The file's positions are packed small, each mesh unpacked by its node's own matrix: kept, and put on every
     // instance of it.)
     scene.updateMatrixWorld(true);
-    const made: { size: THREE.Vector3; box: THREE.Box3; /** How far up it (0-1) its outer walls still stand most of the way round: where the next can sit. */ seat: number; parts: Partial<Record<string, THREE.Mesh>> }[] = [];
-    for (const parts of found.values()) {
+    const made: { id: number; size: THREE.Vector3; box: THREE.Box3; /** How far up it (0-1) its outer walls still stand most of the way round: where the next can sit. */ seat: number; parts: Partial<Record<string, THREE.Mesh>> }[] = [];
+    for (const [id, parts] of found) {
       // (What she can hit and stand on is the near version's walls: what she sees when she's close enough to touch.)
       const body = parts.building0, walls = parts.building0;
       if (!body || !walls) continue;
@@ -246,7 +251,7 @@ export class City {
         if (!part.geometry.boundingBox) part.geometry.computeBoundingBox();
         box.union(part.geometry.boundingBox!.clone().applyMatrix4(part.matrixWorld));
       }
-      made.push({ size, box, seat: Math.min(1, Math.max(0.5, ring[Math.floor(ring.length * 0.3)])), parts });
+      made.push({ id, size, box, seat: Math.min(1, Math.max(0.5, ring[Math.floor(ring.length * 0.3)])), parts });
       this.walls.push({ at: walls.geometry.getAttribute('position') as THREE.BufferAttribute, index: Uint32Array.from(walls.geometry.getIndex()!.array), unpack: walls.matrixWorld.clone() });
     }
     if (!made.length) throw new Error('No building meshes in ' + url);
@@ -359,6 +364,12 @@ export class City {
           this.group.add(inst);
           meshes.push(inst);
           this.suns.forEach((_, j) => this.shadowMesh(inst, casters, j, lod));
+          if (p === 'building' && lod === 2) {
+            this.facades.register(k.id, inst, facade => {
+              facade.material.map = (mesh.material as THREE.MeshStandardMaterial).map;
+              return plain(facade, true, shelter);
+            });
+          }
         }
         return { meshes, slots: [], count: 0, changed: false, fade, fading: false };
       };
@@ -746,8 +757,12 @@ function dissolving<T extends THREE.Material>(m: T, shelter: Shelter, unpack: TH
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <color_fragment>', BUILDING_COLOUR)
       .replace('void main() {', 'uniform float saturation;\nvoid main() {');
-    if (concrete) bindConcrete(shader, painted, shelter.garden.map);
-    else {
+    if (concrete) {
+      bindConcrete(shader, painted, shelter.garden.map);
+      if (m instanceof THREE.MeshLambertMaterial && m.alphaMap) {
+        bindFacadePaint(shader, 'paintConcrete ? brushwork * bareConcrete : 0.0');
+      }
+    } else {
       // The exposed bars use a separate photographic rust map. Keep its
       // cutouts and a little variation over a common steel undercoat.
       shader.uniforms.paintConcrete = painted.paintConcrete;

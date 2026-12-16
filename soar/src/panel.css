@@ -24,10 +24,8 @@ html.fullscreen { --panel-w: 0px; }
 #panel-resize::after { content: ''; position: absolute; left: 3px; top: 0; bottom: 0; width: 2px; background: transparent; transition: background 0.15s; }
 #panel-resize:hover::after, #panel-resize:focus-visible::after, #panel-resize.dragging::after { background: #8a5a2b; }
 #panel-resize:focus-visible { outline: none; }
-html.panel-resizing, html.panel-resizing * { cursor: col-resize !important; user-select: none; }
 html.panel-collapsed #panel-resize { display: none; }
 #panel > header { padding: 12px 14px 10px; border-bottom: 1px solid var(--line); }
-/* Long lists of controls must leave room for the pinned preview actions. */
 #controls { display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain; flex: 1 1 0; min-height: 0; }
 
 /* Hidden: a thin rail with the button to bring it back, and the name. */
@@ -248,8 +246,26 @@ html.panel-collapsed #about .help { display: none; }
 /* The two panels share the sidebar. Keep both headings within reach
    while their controls scroll independently. */
 #panel .settings-panel { flex: none; display: flex; flex-direction: column; }
-#panel .settings-panel.expanded { flex: 1 1 0; min-height: 150px; }
-#panel .settings-panel + .settings-panel { border-top: 1px solid #36240e26; }
+#panel .settings-panel.expanded { flex: var(--grow, 1) 1 0; min-height: var(--panel-min-height); }
+#controls.columns { flex-direction: row; }
+#controls.columns .settings-panel { min-width: 240px; }
+#panel-divider {
+  flex: 0 0 var(--panel-divider); position: relative; cursor: row-resize; touch-action: none;
+  background: #eee5d8; outline: none;
+}
+#panel-divider::after {
+  content: ''; position: absolute; inset: 0; margin: auto; width: 32px; height: 3px;
+  border-radius: 3px; background: #b3a491;
+}
+#controls.columns #panel-divider { cursor: col-resize; }
+#controls.columns #panel-divider::after { width: 3px; height: 32px; }
+#panel-divider:is(:hover, :focus-visible, .dragging) { background: #e4c9b6; }
+#panel-divider:is(:hover, :focus-visible, .dragging)::after { background: var(--accent); }
+#controls .moving { opacity: 0.5; outline: 1px dashed var(--accent); outline-offset: -1px; }
+#controls .panel-chip, #controls .panel-target {
+  position: fixed; z-index: 4; pointer-events: none; border-radius: 4px; background: var(--accent);
+}
+#controls .panel-chip { padding: 6px 12px; color: white; font-weight: 600; box-shadow: 0 2px 8px #2b262033; }
 #panel .panel-heading {
   display: flex; align-items: center; gap: 10px; flex: none;
   padding: 0 14px; background: #f5efe6; border-bottom: 1px solid var(--line);
@@ -257,13 +273,18 @@ html.panel-collapsed #about .help { display: none; }
 #panel .panel-heading h2 { margin: 0; flex: 1; font-size: 15px; font-weight: 650; letter-spacing: -0.02em; }
 #panel .panel-heading button {
   display: flex; align-items: center; gap: 10px; padding: 0; border: 0; background: none;
-  width: 100%; min-height: 46px; cursor: pointer; letter-spacing: inherit;
+  width: 100%; min-height: 46px; cursor: grab; letter-spacing: inherit; touch-action: none; user-select: none;
 }
 #panel .panel-heading button::before {
   content: ''; width: 6px; height: 6px; border: solid var(--accent); border-width: 0 1.7px 1.7px 0;
   transform: rotate(-45deg);
 }
 #panel .panel-heading button[aria-expanded=true]::before { transform: rotate(45deg) translateY(-2px); }
+#panel .panel-heading button::after {
+  content: ''; width: 8px; height: 12px; color: var(--muted);
+  background: radial-gradient(circle, currentColor 1px, transparent 1.2px) 0 0 / 4px 4px;
+}
+#panel .panel-heading button:active { cursor: grabbing; }
 #panel .panel-heading button:hover { color: var(--accent); }
 #panel .preset { flex: 0 1 62%; min-width: 0; }
 #panel .preset .row { display: block; margin: 0; }
@@ -273,11 +294,11 @@ html.panel-collapsed #about .help { display: none; }
 #panel .panel-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 #quality-options { container-type: inline-size; }
 #quality-options .group:last-child { border-bottom: none; }
-#quality-options .group .row { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); }
+#quality-options .group .row:not(.slider) { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); }
 #quality-options .row label { white-space: normal; }
 #quality-options .row select { min-width: 0; padding-inline: 3px; }
 @container (max-width: 270px) {
-  #quality-options .group .row { grid-template-columns: minmax(0, 1fr) minmax(103px, 1fr); font-size: 12px; }
+  #quality-options .group .row:not(.slider) { grid-template-columns: minmax(0, 1fr) minmax(103px, 1fr); font-size: 12px; }
 }
 #panel .view-tabs { display: flex; gap: 2px; flex: none; padding: 5px 9px 0; border-bottom: 1px solid #36240e22; }
 #panel .view-tabs button { flex: 1 1 auto; border: none; background: none; border-bottom: 2px solid transparent; padding: 8px 2px; font-size: 12px; cursor: pointer; font-weight: 500; color: var(--ink-2); }

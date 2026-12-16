@@ -1,4 +1,4 @@
-import { keepQuality, QUALITY_KEYS, QUALITY_PRESETS, validQuality } from './quality';
+import { keepQuality, QUALITY_KEYS, QUALITY_PRESETS, validNearCloudRange, validQuality } from './quality';
 import { decodeLook, diff, encodeLook, readSettings, settingsJson } from '../../demo/share';
 import { validCloudGradient, type CloudGradient, type GradientSettings } from './cloudGradient';
 import type { ViewHaze } from './haze';
@@ -9,7 +9,7 @@ import { validAmbientSound, type AmbientSound } from './sound';
 import { BUILDING_DEFAULTS, validLodDistance, validReduction } from './buildingLod';
 
 export const PERSONAL = {
-  ...BUILDING_DEFAULTS,
+  ...BUILDING_DEFAULTS, nearCloudRange: 0,
   sick: false, steerWithCamera: true, help: true, anim: false, hud: true, fps: false, where: false,
   diveStrength: 1, flareStrength: 1,
   fov: 62, quality: QUALITY_PRESETS.Low, adaptiveSharpness: false, sound: true, volume: 0.8, ambientSound: 'Auto' as AmbientSound, shake: true,
@@ -173,10 +173,12 @@ function readSnapshot(data: Record<string, unknown> | null, inRange: InRange) {
     for (const k of Object.keys(PERSONAL) as (keyof typeof PERSONAL)[]) {
       const value = s.personal[k];
       // Leave personal choices alone when a link predates the control.
-      if (value === undefined && (Object.hasOwn(BUILDING_DEFAULTS, k) || k === 'quality'
+      if (value === undefined && (Object.hasOwn(BUILDING_DEFAULTS, k) || k === 'quality' || k === 'nearCloudRange'
           || k === 'ambientSound' || k === 'diveStrength' || k === 'flareStrength')) continue;
       if (k === 'quality') {
         if (!validQuality(value)) return null;
+      } else if (k === 'nearCloudRange') {
+        if (!validNearCloudRange(value)) return null;
       } else if (k === 'buildingReduction') {
         if (!validReduction(value)) return null;
       } else if (k === 'simplifyAt' || k === 'lowPolyAt') {

@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { BAND, BUILDING_DEFAULTS, buildingLevels, detailShare, LOD_LIMITS } from '../src/buildingLod';
+import { BAND, BUILDING_DEFAULTS, buildingLevels, detailShare, LOD_LIMITS, usesFarWalls } from '../src/buildingLod';
 
 describe('building mesh transitions', () => {
+  it('uses far walls by default and skips them for full or medium detail alone', () => {
+    expect(usesFarWalls(buildingLevels(1, true))).toBe(true);
+    for (const buildingReduction of ['Off', '40%', '40% → 80%', '80%'] as const) {
+      const levels = buildingLevels(1, false, { ...BUILDING_DEFAULTS, buildingReduction });
+      expect(usesFarWalls(levels)).toBe(buildingReduction === '40% → 80%' || buildingReduction === '80%');
+    }
+  });
+
   it('keeps the look scale and both existing distance presets', () => {
     expect(buildingLevels(1, false)).toEqual({ near: 900, far: 2600, next: 1 });
     expect(buildingLevels(1, true)).toEqual({ near: 315, far: expect.closeTo(910, 6), next: 1 });

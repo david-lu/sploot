@@ -242,7 +242,14 @@ Each preset starts at 100%. The size changes the spacing and scale of the brushw
 along colour boundaries. The transition width and texture strength stay the same.
 
 The Soar sidebar holds two panels, **Style** and **Quality**. Click either heading to
-collapse or expand it. Each panel remembers its state and scrolls independently.
+collapse or expand it. Drag a heading above or below the other panel to reorder
+them, or to a side edge of the sidebar to arrange them side by side. You can
+also focus a heading and press **Alt + an arrow key**. Columns stack temporarily
+when a panel is folded or the window is too narrow.
+
+Drag the divider or focus it and use the arrow keys to resize the panels.
+Double-click it to split the space evenly. **Esc** cancels a drag. The sidebar
+remembers the layout and each panel scrolls independently.
 
 **Style** has three tabs. Use the left and right arrow keys on a focused tab
 to switch. The camera stays still and the two views blend as you turn.
@@ -253,8 +260,17 @@ to switch. The camera stays still and the two views blend as you turn.
 
 In **Quality**, choose **Low** (default), **Medium**, **High** or **Ultra**,
 then expand a section to adjust individual settings.
+Use the **Clouds and haze → Nearby clouds** slider to set the distance
+for High cloud detail. **Medium** keeps it through 2,000 m and fades back
+to its usual cloud settings by 3,000 m. Set the slider to **0 m** to turn
+the override off.
+
 To keep the original building geometry at every distance, set **Buildings → Triangle reduction**
-to **Off**. See [Rendering quality](RENDERING.md#rendering-quality) for the tradeoffs.
+to **Off**. Both 80% options use **Baked façades** by default for distant walls.
+Turn the switch off to compare the original far mesh. The URL keeps that choice.
+Use **Style → General → Picture → Brushwork** to adjust the painted strokes
+on concrete, including the baked façades.
+See [Rendering quality](RENDERING.md#rendering-quality) for the tradeoffs.
 
 Each preset shows **Custom** when you change one of its values.
 Style applies to both directions. Neither preset changes resolution.

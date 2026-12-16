@@ -6,7 +6,8 @@
 <script type="module">
   // Run at /test/cloud-edges.html on Soar's Vite server. This needs WebGL2 with real MSAA resolves.
   import * as THREE from 'three';
-  import { QUALITY_PRESETS } from '../src/quality';
+  import { BALL_STRIDE } from '../src/cloudBake';
+  import { NEAR_CLOUD_DEFAULTS, QUALITY_PRESETS } from '../src/quality';
   import { Picture, createRenderer, EDGE_LAYER } from '../src/takram';
   import { City } from '../src/city';
   import { CLEAR, SKIES, presetViews } from '../src/looks';
@@ -179,6 +180,12 @@
     output.textContent += 'Low quality  ';
     checkWall(true, 1, false);
     output.textContent += 'Low quality  ';
+    checkWall(false, 2, true);
+    picture.setQuality(QUALITY_PRESETS.Low, 400);
+    output.textContent += 'Low with nearby clouds  ';
+    checkWall(true, 1, false);
+    picture.setQuality(QUALITY_PRESETS.Medium, NEAR_CLOUD_DEFAULTS.Medium);
+    output.textContent += 'Medium with nearby clouds  ';
     checkWall(false, 2, true);
     picture.setQuality(QUALITY_PRESETS.Medium);
     output.textContent += 'Medium outlines without pigment  ';
@@ -718,7 +725,9 @@
     sun.position.set(1, 0.5, 0);
     picture.light(sun, sky, 20);
     const pixel = new Uint8Array(4);
-    for (const mode of ['wall', 'haze', 'fog']) {
+    for (const mode of ['wall', 'haze', 'short range', 'fog']) {
+      if (mode === 'short range') picture.setQuality(QUALITY_PRESETS.Medium, 100);
+      else picture.setQuality(QUALITY_PRESETS.High);
       wall.visible = mode !== 'haze';
       picture.clouds.setLook({ density: mode === 'fog' ? 1 : 0.25 });
       picture.setHazeProfile(mode === 'haze' ? { enabled: true, range: 1000, blend: 'step', keys: [
@@ -799,6 +808,79 @@
       if (Math.abs(a[i + 4 * shift] - b[i]) > tolerance) changes++;
     }
     return changes;
+  }
+  // Align the small puff with the bank behind it so one view includes
+  // both an upgraded silhouette and a distant cloud that stays coarse.
+  {
+    const clouds = picture.clouds;
+    camera.position.set(3020, -100, 0);
+    camera.lookAt(0, 400, 0);
+    const sample = (q, range) => {
+      picture.setQuality(q, range);
+      const pixels = bankFrame();
+      const levels = new Uint8Array(clouds.field.balls.radius.length);
+      clouds.ballLods.forEach(({ ids, geo }, level) => {
+        for (let i = 0; i < geo.instanceCount; i++) levels[ids.array[i]] = level + 1;
+      });
+      return { pixels, levels };
+    };
+    const low = QUALITY_PRESETS.Low;
+    const plain = sample(low, 0);
+    const far = sample(low, 200);
+    const target = clouds.ballRT;
+    const partial = sample(low, 400);
+    const close = sample(low, 800);
+    const reused = target === clouds.ballRT;
+    const detail = sample({ ...low, cloudMesh: true, cloudLight: true, cloudInk: true, cloudPaint: true, separateHaze: true }, 0);
+    const restored = sample(low, 0);
+    const { radius, data } = clouds.field.balls;
+    let nearby = 0, distant = 0, errors = 0;
+    for (let j = 0; j < radius.length; j++) {
+      const min = plain.levels[j], max = detail.levels[j];
+      const front = camera.position.distanceTo(new THREE.Vector3().fromArray(data, j * BALL_STRIDE)) - radius[j];
+      if (front <= 800 && min !== max) nearby++;
+      if (front >= 1200 && min !== max) distant++;
+      if (far.levels[j] !== min || partial.levels[j] < min || partial.levels[j] > close.levels[j]
+          || close.levels[j] > max || (front <= 800 && close.levels[j] !== max)
+          || (front >= 1200 && close.levels[j] !== min)) errors++;
+    }
+    const ok = reused && nearby && distant && !errors
+      && differences(plain.pixels, far.pixels, 0, 2) === 0
+      && differences(plain.pixels, restored.pixels, 0, 2) === 0
+      && differences(plain.pixels, close.pixels, 0, 2) > 100
+      && gl.getError() === gl.NO_ERROR;
+    output.textContent += `nearby cloud detail  ${ok ? 'PASS' : 'FAIL'}  ${nearby} near, ${distant} far, ${errors} wrong levels\n`;
+    picture.setQuality(QUALITY_PRESETS.High);
+    camera.position.copy(eye);
+    camera.lookAt(3500, 1200, 0);
+  }
+  // Hold the bank still in the Medium transition. Compare each pixel
+  // against the same view with the entire bank at either quality level.
+  {
+    // Move the bank into the 2–3 km fade and keep it large enough to sample.
+    const zoom = camera.zoom;
+    camera.translateZ(1150);
+    camera.zoom = 2;
+    camera.updateProjectionMatrix();
+    const medium = QUALITY_PRESETS.Medium;
+    picture.setQuality(medium, 0);
+    const far = bankFrame();
+    picture.setQuality({ ...medium, cloudLight: true, cloudPaint: true, separateHaze: true });
+    const close = bankFrame();
+    picture.setQuality(medium, NEAR_CLOUD_DEFAULTS.Medium);
+    const fading = bankFrame();
+    const range = picture.clouds.nearDetailRange.value;
+    let blended = 0;
+    for (let i = 0; i < far.length; i += 4) {
+      const a = luma(far, i), b = luma(close, i), c = luma(fading, i);
+      if (c > Math.min(a, b) + 1 && c < Math.max(a, b) - 1) blended++;
+    }
+    const ok = range.x === 2000 && range.y === 3000 && blended > 50 && gl.getError() === gl.NO_ERROR;
+    output.textContent += `Medium cloud transition  ${ok ? 'PASS' : 'FAIL'}  ${blended} intermediate pixels\n`;
+    picture.setQuality(QUALITY_PRESETS.High);
+    camera.position.copy(eye);
+    camera.zoom = zoom;
+    camera.updateProjectionMatrix();
   }
   const bank = bankFrame();
   const step = new THREE.Vector3(0.001, 0.002, -0.003);

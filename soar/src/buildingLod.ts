@@ -30,6 +30,11 @@ export interface BuildingLevels {
   next: 1 | 2;
 }
 
+/** The far walls can be reached directly or after the middle mesh. */
+export function usesFarWalls(levels: BuildingLevels) {
+  return levels.next === 2 || Number.isFinite(levels.far);
+}
+
 /** Zero follows the automatic detail scale. Explicit distances are in metres
  * from the storey bounds and ignore the scale. */
 export function buildingLevels(detail: number, fast: boolean, overrides = BUILDING_DEFAULTS): BuildingLevels {

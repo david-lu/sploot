@@ -62,18 +62,26 @@ export function keepQuality<T extends Record<keyof typeof QUALITY_LABELS, unknow
 }
 
 export const QUALITY_RANGES = { draw: 7000, detail: 1, wispDraw: 2500, shadowReach: 1000 };
-type Settings = typeof BUILDING_DEFAULTS & typeof QUALITY_RANGES & { quality: Quality };
+// Kept outside the ordered flags so old quality links still decode.
+export const MAX_NEAR_CLOUD_RANGE = 2000;
+export const NEAR_CLOUD_DEFAULTS: Record<QualityPreset, number> = { Low: 0, Medium: 2000, High: 0, Ultra: 0 };
+export function validNearCloudRange(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= MAX_NEAR_CLOUD_RANGE;
+}
+type Settings = typeof BUILDING_DEFAULTS & typeof QUALITY_RANGES & { quality: Quality; nearCloudRange: number };
 
 export function applyQuality(o: Settings, name: QualityPreset) {
   Object.assign(o, QUALITY_RANGES, BUILDING_DEFAULTS);
   if (name === 'Ultra') o.buildingReduction = 'Off';
+  o.nearCloudRange = NEAR_CLOUD_DEFAULTS[name];
   o.quality = { ...QUALITY_PRESETS[name] };
 }
 
 export function currentQuality(o: Settings) {
   if (o.simplifyAt || o.lowPolyAt || Object.entries(QUALITY_RANGES).some(([k, v]) => o[k as keyof typeof QUALITY_RANGES] !== v)) return '';
   return QUALITY_NAMES.find(name =>
-    o.buildingReduction === (name === 'Ultra' ? 'Off' : BUILDING_DEFAULTS.buildingReduction)
+    o.nearCloudRange === NEAR_CLOUD_DEFAULTS[name]
+    && o.buildingReduction === (name === 'Ultra' ? 'Off' : BUILDING_DEFAULTS.buildingReduction)
     && QUALITY_KEYS.every(k => o.quality[k] === QUALITY_PRESETS[name][k])) ?? '';
 }
 
