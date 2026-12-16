@@ -1764,6 +1764,23 @@
       if (garden[i + 1] > garden[i] * 1.1 && stone[i] - garden[i] > 12) rimPixels++;
     }
     output.textContent += `${rimPixels > 50 ? 'PASS' : 'FAIL'}  moss on the outer lip of the parapet  ${rimPixels}\n`;
+    // Beyond the plaster brushwork range the camera can still resolve
+    // groups of moss dabs. Zoom out until even those are subpixel.
+    const brush = BRUSHWORK.value;
+    view.position.y = 360;
+    function roofBrush(zoom) {
+      view.zoom = zoom;
+      view.updateProjectionMatrix();
+      view.updateMatrixWorld();
+      buildings.update(view.position, 7000, 1, 1, view, 0);
+      BRUSHWORK.value = 0;
+      const smooth = roofLight(true, 0);
+      BRUSHWORK.value = 1;
+      return difference(smooth, roofLight(true, 0));
+    }
+    const dabs = roofBrush(1), subpixel = roofBrush(0.25);
+    const detail = dabs > 0.1 && subpixel < 0.01;
+    output.textContent += `${detail ? 'PASS' : 'FAIL'}  moss strokes at flight height and beyond pixel resolution  ${dabs.toFixed(3)} / ${subpixel.toFixed(3)}\n`;
     // A flat roof with the camera above the same cluster.
     const wind = new THREE.Uniform(0), plantShadows = new THREE.Uniform(false);
     const growth = new RoofGarden(gardenMaterial(wind, SATURATION, plantShadows), plantShadows);
@@ -1788,7 +1805,6 @@
       renderer.readRenderTargetPixels(target, 0, 0, 128, 128, pixels);
       return pixels;
     }
-    const brush = BRUSHWORK.value;
     BRUSHWORK.value = 1;
     const marks = growth.getObjectByName('root shade');
     // Isolate the shade painted into the leaves from the soft ground mark.

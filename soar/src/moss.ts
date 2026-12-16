@@ -12,13 +12,14 @@ export const MOSS_PALETTE = /* glsl */ `
 
   // Turn a second, smaller wash across the first. It shifts the shape
   // and value of a cushion before we choose its green.
-  vec3 mossWash(vec3 uv, vec3 dx, vec3 dy) {
+  vec3 mossWash(vec3 uv, vec3 dx, vec3 dy, float farPaint) {
     const mat3 turn = 3.2 * mat3(0.8, 0., 0.6, 0., 1., 0., -0.6, 0., 0.8);
     vec2 broad = textureGrad(washField, uv, dx, dy).rg - 0.5;
     vec2 smaller = textureGrad(washField, turn * uv, turn * dx, turn * dy).rg - 0.5;
     // Leave room for the smaller shapes even at the lightest crowns.
     broad.r /= 1. + 1.8 * abs(broad.r);
-    return vec3(0.70 * broad.r + 0.50 * smaller.r, broad.g, smaller.g);
+    // From above, group the smaller patches into the broad wash.
+    return vec3(0.70 * broad.r + mix(0.50, 0.20, farPaint) * smaller.r, broad.g, smaller.g);
   }
 
   // The broad wash follows the rise from the skirt of a cushion to its top.
@@ -52,7 +53,10 @@ export const MOSS_DABS = /* glsl */ `
   // Blend the three corners of a triangular grid, all at the same scale.
   // Neighbours share both samples on their common edge. Unit-length weights
   // keep the dabs from washing out wherever the samples overlap.
-  vec2 stipple(vec2 uv, vec2 dx, vec2 dy) {
+  vec2 stipple(float scale, vec2 along, vec2 dx, vec2 dy) {
+    vec2 uv = scale * along;
+    dx *= scale;
+    dy *= scale;
     vec2 grid = mat2(1., 0., -0.57735, 1.1547) * uv * 1.7;
     vec2 cell = floor(grid), f = fract(grid);
     float w = 1. - f.x - f.y;
@@ -148,6 +152,8 @@ if (face.y < max(face.x, face.z)) {
 }
 vec2 along = vec2(dot(p, mossU), dot(p, mossV));
 vec2 dx = dFdx(along), dy = dFdy(along);
+// Width of a pixel on this surface, including zoom and foreshortening.
+float footprint = sqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 // The roof gives even small gardens a few changes of colour. World
 // position breaks up long stretches and varies repeated building models.
 vec3 patchUV = washCoords(p, vFacade, vShelter.y);
@@ -155,12 +161,14 @@ vec3 patchX = dFdx(patchUV), patchY = dFdy(patchUV);
 `;
 
 export const MOSS_WASH = /* glsl */ `
-vec3 drift = mossWash(patchUV, patchX, patchY);
+// A fine dab spans about 5 cm. Hand off to groups of strokes as it
+// shrinks from several pixels down to one.
+float farPaint = smoothstep(0.010, 0.052, footprint);
+vec3 drift = mossWash(patchUV, patchX, patchY, farPaint);
 float distanceM = length(vViewPosition);
-float closeUp = 1.0 - smoothstep(12.0, 65.0, distanceM);
 // The smaller wash scallops the lip and breaks the long trails down
 // the sides. Let some lobes feather out farther than others.
-float fringe = smoothstep(-0.19, 0.19, drift.b) - 0.5;
+float fringe = (smoothstep(-0.19, 0.19, drift.b) - 0.5) * (1. - 0.20 * farPaint);
 float pool = roof.r + 0.48 * (drift.g + fringe);
 float reach = 0.017 + 0.23 * max(0.0, pool - 0.25);
 float feather = mix(0.10, 0.29, smoothstep(-0.16, 0.18, drift.r));
@@ -175,25 +183,28 @@ export const MOSS_COLOUR = /* glsl */ `
 // Let small groups of strokes cross the boundary of each broad shape.
 float value = cushionValue(drift.r, roof.r);
 float dab = 0.;
-if (closeUp > 0. && brushwork > 0.) {
-  const float dabScale = 0.38;
+float paint = brushwork * (1. - smoothstep(0.22, 0.62, footprint));
+if (paint > 0.) {
+  // Cross-fade two fixed scales so the paint stays anchored in flight.
+  vec2 marks = vec2(0.);
+  if (farPaint < 1.) marks = stipple(0.38, along, dx, dy);
+  if (farPaint > 0.) marks = mix(marks, stipple(0.043, along, dx, dy), farPaint);
   // Follow the transition between greens and the edge of the moss.
   // Leave the interiors of broad light and dark shapes nearly untouched.
   float transition = 1. - smoothstep(0.055, 0.23, abs(value - 0.06));
   float rim = 4. * cover * (1. - cover);
-  // Coverage already fades to zero on bare stone. Keep the tufts
-  // legible even where only the thinnest wash reaches the rim.
-  float paint = closeUp * brushwork;
-  vec2 marks = stipple(dabScale * along, dabScale * dx, dabScale * dy);
-  dab = paint * marks.r * mix(0.26, 1., max(rim, transition));
+  dab = paint * marks.r * mix(0.26, 1., max(rim, transition)) * (1. + 0.6 * farPaint);
   // Break the soft skirt into overlapping tufts. Keep the same fine
   // strokes across their tips, with deeper green between them.
-  float tuft = cover + rim * (0.56 * marks.g + 0.58 * marks.r);
+  float tuft = cover + rim * (0.56 * marks.g + 0.58 * marks.r - 0.10 * farPaint);
   float tip = smoothstep(0.25, 0.70, tuft);
   // Let the centres catch light above the cooler recesses of the rim.
   value += paint * rim * (0.29 * marks.g - 0.12 * (1. - tip));
   cover = mix(cover, tip, paint);
 }
 // Push the same soft colour boundary through the little strokes.
-vec3 moss = mossGreen(value + 0.18 * dab) * (1. + 0.22 * dab);
+value += 0.18 * dab;
+// Group the distant greens into lighter crowns and darker recesses.
+float crown = smoothstep(0.008, 0.11, value) - 0.5;
+vec3 moss = mossGreen(mix(value, 0.24 * crown, 0.30 * farPaint)) * (1. + 0.22 * dab);
 `;

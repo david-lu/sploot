@@ -99,7 +99,10 @@ explain the observations. The formulas, limits and controls are Soar’s choices
    The red channel controls only the bristle opacity.
    Check the roots on a parapet in **Wind garden** and **Apricot sky**. The marks
    should stay anchored as the leaves move, then recede with them by 48 m.
-   The small dabs fade by 65 m.
+   As the camera rises, the fine moss dabs should give way to larger groups of
+   strokes. Both stay fixed on the surface. Check a large roof from above and
+   at a grazing angle. Zooming out should soften the last marks before they
+   start to shimmer.
    [Fey's charcoal shader](src/charcoal.ts) also shades soldiers, equipment,
    rooftop props, fish, the whale and the walrus. It binds their shared paper,
    brushwork and shadow inputs. [Animal paint and motion](src/animalPaint.ts)

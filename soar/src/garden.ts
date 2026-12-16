@@ -358,7 +358,7 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
           // Anchor the whole gradient to the moss colour under the stem.
           vec2 facade = mat2(modelMatrix[0].xz / size.x, modelMatrix[2].xz / size.z) * (root.xz - 0.5);
           vec3 bed = washCoords(place, facade, root.y);
-          float value = cushionValue(mossWash(bed, vec3(0.), vec3(0.)).r, bloom.w);
+          float value = cushionValue(mossWash(bed, vec3(0.), vec3(0.), 0.).r, bloom.w);
           vStem = mossGreen(value);
           float tip = ink.x == ${PART.stem}.0 ? 0. : uv.x;
           litNormal = mix(vec3(0., 1., 0.), litNormal, tip);
