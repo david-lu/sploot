@@ -35,6 +35,7 @@ interface Item {
   instances: number;
   kind: Kind;
   distance: number;
+  offset?: number;
 }
 const scratch = new THREE.Matrix4();
 const centre = new THREE.Vector3();
@@ -57,6 +58,7 @@ export class SceneDraw {
   private readonly material: GPUBindGroupLayout;
   private readonly frustum = new THREE.Frustum();
   private readonly solid: Item[] = [];
+  private readonly buildings: Item[] = [];
   private readonly translucent: Item[] = [];
   private readonly uniform: GPUBuffer;
   private readonly values = new Float32Array((4096 * uniformStride) / 4);
@@ -136,6 +138,8 @@ export class SceneDraw {
       primitive: { cullMode: 'back' },
     });
     // Warm the common variants before the first combat encounter.
+    this.pipeline('back', false, false, true);
+    this.pipeline('none', false, false, true);
     this.pipeline('back', false, false);
     this.pipeline('none', false, false);
     this.pipeline('none', true, false);
@@ -192,8 +196,8 @@ export class SceneDraw {
     return pipeline;
   }
 
-  private pipeline(cullMode: GPUCullMode, transparent: boolean, additive: boolean) {
-    const key = cullMode + (transparent && additive ? '+' : transparent ? 'a' : '');
+  private pipeline(cullMode: GPUCullMode, transparent: boolean, additive: boolean, depthOnly = false) {
+    const key = cullMode + (depthOnly ? ' depth' : transparent && additive ? '+' : transparent ? 'a' : '');
     let pipeline = this.pipelines.get(key);
     if (!pipeline) {
       const blend: GPUBlendState | undefined = transparent
@@ -209,9 +213,9 @@ export class SceneDraw {
         vertex: { module, entryPoint: 'meshVertex', buffers: layouts },
         fragment: {
           module,
-          entryPoint: transparent ? 'effectColour' : 'meshColour',
-          constants: { translucent: +transparent },
-          targets: [{ format: 'rgba16float', blend }],
+          entryPoint: depthOnly ? 'buildingDepth' : transparent ? 'effectColour' : 'meshColour',
+          constants: depthOnly ? undefined : { translucent: +transparent },
+          targets: [{ format: 'rgba16float', blend, writeMask: depthOnly ? 0 : GPUColorWrite.ALL }],
         },
         primitive: { cullMode },
         multisample: { count: 4 },
@@ -466,11 +470,23 @@ export class SceneDraw {
     pass.end();
   }
 
+  drawWorld(pass: GPURenderPassEncoder) {
+    // Resolve building visibility in the same multisampled depth attachment.
+    // Keep the original order for colour, including coplanar surfaces.
+    this.buildings.length = 0;
+    for (const item of this.solid) {
+      if (item.kind === Kind.Solid && item.mesh.geometry.attributes.fade) this.buildings.push(item);
+    }
+    this.draw(pass, false, -1, this.buildings, true);
+    this.draw(pass);
+  }
+
   draw(
     pass: GPURenderPassEncoder,
     transparent = false,
     cascade = -1,
-    items = transparent ? this.translucent : this.solid
+    items = transparent ? this.translucent : this.solid,
+    depthOnly = false
   ) {
     let previous: GPURenderPipeline | undefined;
     for (const item of items) {
@@ -485,7 +501,7 @@ export class SceneDraw {
       let pipeline: GPURenderPipeline;
       if (kind === Kind.Pencil && cascade < 0) pipeline = this.pencil;
       else if (cascade < 0) {
-        pipeline = this.pipeline(cull, transparent, material.blending === THREE.AdditiveBlending);
+        pipeline = this.pipeline(cull, transparent, material.blending === THREE.AdditiveBlending, depthOnly);
       } else {
         // Three reverses the default side when generating directional
         // shadows. The static city and actor cameras render depth directly.
@@ -511,7 +527,8 @@ export class SceneDraw {
       if (previous !== pipeline) pass.setPipeline(pipeline);
       previous = pipeline;
       const map = material.map;
-      pass.setBindGroup(1, this.binding(item, map), [this.parameters(item, cascade, map)]);
+      item.offset ??= this.parameters(item, cascade, map);
+      pass.setBindGroup(1, this.binding(item, map), [item.offset]);
       pass.setVertexBuffer(0, this.geometry.vertex(g));
       pass.setVertexBuffer(1, this.geometry.instance(mesh, instances, kind));
       if (g.index) {

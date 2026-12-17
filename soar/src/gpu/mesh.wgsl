@@ -330,6 +330,26 @@ fn wallJoint(v: Surface, metres: f32) -> vec3f {
   return 1./(1.+strength*dye*(.67*wide+.22*exp(-d/.052)));
 }
 
+// Both passes must leave the exact same holes in windows and at LOD joins.
+fn checkCoverage(v: Surface, alpha: f32) {
+  if alpha < max(.001, draw.flags.y) { discard; }
+  if v.fade.x < 1. {
+    let t = fract(52.9829189*fract(dot(vec2f(v.clip.x,f.screen.y-v.clip.y)-v.fade.yz,vec2f(.06711056,.00583715))));
+    if select((t < -v.fade.x),(t >= v.fade.x),v.fade.x >= 0) { discard; }
+  }
+}
+
+fn facadeAlpha(maskValue: vec3f) -> f32 {
+  return mix(maskValue.g,maskValue.b,f.wall.x);
+}
+
+@fragment fn buildingDepth(v: Surface) {
+  var alpha = v.colour.a;
+  if draw.features.w>0. { alpha *= textureSample(albedo,filtering,v.uv).a; }
+  if draw.uv0.w>0. { alpha *= facadeAlpha(textureSample(mask,clampLinear,v.uv1).rgb); }
+  checkCoverage(v,alpha);
+}
+
 override translucent: bool = false;
 fn shadeMesh(v: Surface, front: bool) -> vec4f {
   let kind = i32(draw.flags.x);
@@ -343,7 +363,7 @@ fn shadeMesh(v: Surface, front: bool) -> vec4f {
     let facade = textureSample(mask,clampLinear,v.uv1).rgb;
     let stroke = (facade.r*255.-128.)/126.;
     let pigment = max(vec3f(.22),1.+vec3f(1.15,.77,.38)*stroke*f.wall.x);
-    base = vec4f(base.rgb*pigment,base.a*mix(facade.g,facade.b,f.wall.x));
+    base = vec4f(base.rgb*pigment,base.a*facadeAlpha(facade));
   }
   let d = distance(v.p,f.eye.xyz);
   var joint = vec3f(1.);
@@ -412,11 +432,7 @@ fn shadeMesh(v: Surface, front: bool) -> vec4f {
       } else { colour = shadow; }
     }
   }
-  if base.a < max(.001, draw.flags.y) { discard; }
-  if v.fade.x < 1. {
-    let t = fract(52.9829189*fract(dot(vec2f(v.clip.x,f.screen.y-v.clip.y)-v.fade.yz,vec2f(.06711056,.00583715))));
-    if select((t < -v.fade.x),(t >= v.fade.x),v.fade.x >= 0) { discard; }
-  }
+  checkCoverage(v,base.a);
   if f.wallAO.w > 0 { return vec4f(joint,1); }
   return vec4f(colour,select(1.,base.a,translucent));
 }

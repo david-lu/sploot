@@ -485,7 +485,7 @@ export class GpuPicture extends Lighting {
     world.setBindGroup(0, this.frameGroup);
     world.setBindGroup(2, lighting);
     world.setBindGroup(3, size.backdrop);
-    sceneDraw.draw(world);
+    sceneDraw.drawWorld(world);
     world.end();
     sceneDraw.drawLines(encoder, size.surface, this.frameGroup, lighting, size.visibility);
     if (!sceneDraw.mask) {
