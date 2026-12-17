@@ -12,7 +12,7 @@ export const PERSONAL = {
   ...BUILDING_DEFAULTS, nearCloudRange: NEAR_CLOUD_DEFAULTS.Medium, quality: QUALITY_PRESETS.Medium as Quality,
   sick: false, steerWithCamera: true, help: true, anim: false, hud: true, fps: false, where: false,
   diveStrength: 1, flareStrength: 1,
-  fov: 62, adaptiveSharpness: false, sound: true, volume: 0.8, ambientSound: 'Auto' as AmbientSound, shake: true,
+  fov: 62, adaptiveSharpness: true, sound: true, volume: 0.8, ambientSound: 'Auto' as AmbientSound, shake: true,
 };
 
 export const PITCH_RANGE = { min: 0.25, max: 1.5 };

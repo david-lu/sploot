@@ -127,7 +127,9 @@ describe('sharing Soar settings', () => {
   it('round trips individual quality choices only with personal settings', async () => {
     const source = settings();
     expect(currentQuality(source)).toBe('Medium');
+    expect(source.adaptiveSharpness).toBe(true);
     const styleOnly = settingsFile(source, false);
+    source.adaptiveSharpness = false;
     source.nearCloudRange = 973;
     source.quality = { ...QUALITY_PRESETS.Medium, fishLight: true, hazeLight: 4, distantClouds: 8,
       longBuildings: 62, fullEdges: 70, wallFiltering: 5, longProps: 980, propDetail: 111,
