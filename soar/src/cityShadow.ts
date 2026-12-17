@@ -32,22 +32,11 @@ export interface CityShadowBatch {
 
 /** One fixed sun view of the complete city. Only the two live cascades
  * follow the eye, change detail or include moving objects. */
-export class CityShadow {
+export class CityShadowScene {
   readonly uniforms = cityShadowUniforms();
-  private readonly scene = new THREE.Scene();
+  readonly scene = new THREE.Scene();
   private readonly boxes = new Set<THREE.Box3>();
-  private readonly direction = new THREE.Vector3();
-  private readonly target: THREE.WebGLRenderTarget;
-
-  constructor(private readonly renderer: THREE.WebGLRenderer) {
-    const size = Math.min(shadowSize, renderer.capabilities.maxTextureSize);
-    const depthTexture = new THREE.DepthTexture(size, size, THREE.UnsignedShortType);
-    depthTexture.compareFunction = THREE.LessEqualCompare;
-    depthTexture.minFilter = depthTexture.magFilter = THREE.LinearFilter;
-    this.target = new THREE.WebGLRenderTarget(size, size, { format: THREE.RedFormat, depthTexture });
-    renderer.domElement.addEventListener('webglcontextrestored', () => this.direction.setScalar(0));
-  }
-
+  protected readonly direction = new THREE.Vector3();
   /** Snapshot all the transforms, including buildings outside the draw distance. */
   setCasters(batches: readonly CityShadowBatch[]) {
     for (const mesh of this.scene.children) {
@@ -79,10 +68,10 @@ export class CityShadow {
 
   /** Called before the world switches to reversed depth. The cache always
    * uses ordinary depth, including when sampled by a reversed-depth camera. */
-  update(sun: THREE.Vector3, enabled: boolean) {
-    const u = this.uniforms, r = this.renderer;
+  prepare(sun: THREE.Vector3, enabled: boolean) {
+    const u = this.uniforms;
     u.cityBakedOn.value = enabled && this.boxes.size > 0 && sun.lengthSq() > 0;
-    if (!u.cityBakedOn.value || this.direction.distanceToSquared(sun) < 1e-12) return false;
+    if (!u.cityBakedOn.value || this.direction.distanceToSquared(sun) < 1e-12) return;
 
     const camera = new THREE.OrthographicCamera();
     camera.position.copy(sun);
@@ -99,6 +88,33 @@ export class CityShadow {
     camera.near = -max.z; camera.far = -min.z;
     camera.updateProjectionMatrix();
 
+    u.cityBakedMatrix.value.makeScale(0.5, 0.5, 0.5).setPosition(0.5, 0.5, 0.5)
+      .multiply(camera.projectionMatrix).multiply(camera.matrixWorldInverse);
+    // Match the wide map's 0.8 m depth and 0.4 m normal bias through the blend.
+    // Air samples only need the former, expressed in texture coordinates.
+    u.cityBakedBias.value.set(0.8 / (max.z - min.z), 0.4);
+    this.direction.copy(sun);
+    return camera;
+  }
+}
+
+export class CityShadow extends CityShadowScene {
+  private readonly target: THREE.WebGLRenderTarget;
+
+  constructor(private readonly renderer: THREE.WebGLRenderer) {
+    super();
+    const size = Math.min(shadowSize, renderer.capabilities.maxTextureSize);
+    const depthTexture = new THREE.DepthTexture(size, size, THREE.UnsignedShortType);
+    depthTexture.compareFunction = THREE.LessEqualCompare;
+    depthTexture.minFilter = depthTexture.magFilter = THREE.LinearFilter;
+    this.target = new THREE.WebGLRenderTarget(size, size, { format: THREE.RedFormat, depthTexture });
+    renderer.domElement.addEventListener('webglcontextrestored', () => this.direction.setScalar(0));
+  }
+
+  update(sun: THREE.Vector3, enabled: boolean) {
+    const u = this.uniforms, r = this.renderer;
+    const camera = this.prepare(sun, enabled);
+    if (!camera) return false;
     const previous = r.getRenderTarget(), { autoClear, shadowMap } = r;
     const { autoUpdate, needsUpdate } = shadowMap;
     try {
@@ -114,12 +130,6 @@ export class CityShadow {
       shadowMap.needsUpdate = needsUpdate;
     }
     u.tCityBaked.value = this.target.depthTexture;
-    u.cityBakedMatrix.value.makeScale(0.5, 0.5, 0.5).setPosition(0.5, 0.5, 0.5)
-      .multiply(camera.projectionMatrix).multiply(camera.matrixWorldInverse);
-    // Match the wide map's 0.8 m depth and 0.4 m normal bias through the blend.
-    // Air samples only need the former, expressed in texture coordinates.
-    u.cityBakedBias.value.set(0.8 / (max.z - min.z), 0.4);
-    this.direction.copy(sun);
     return true;
   }
 }

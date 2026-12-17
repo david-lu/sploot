@@ -233,6 +233,8 @@ export class RoofGarden extends THREE.Group {
   }
 }
 
+export const leafBrush = new WeakMap<THREE.Material, THREE.DataTexture>();
+
 export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value: 1 }, shadows = new THREE.Uniform(false),
   reach = new THREE.Uniform(GARDEN_REACH)) {
   const strokes = leafStrokes();
@@ -248,6 +250,7 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
     blending: THREE.CustomBlending, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
     blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
   });
+  leafBrush.set(material, brush);
   const viewport = new THREE.Vector4(), viewportHeight = new THREE.Uniform(1);
   material.onBeforeRender = renderer => {
     viewportHeight.value = renderer.getCurrentViewport(viewport).w;

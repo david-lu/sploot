@@ -1,0 +1,592 @@
+// Resolved multisample buffers. Coverage is stored independently from
+// alpha-to-coverage, which also attenuates the colour target's alpha.
+@group(1) @binding(0) var cloudRGB: texture_2d<f32>;
+@group(1) @binding(1) var cloudNear: texture_2d<f32>;
+@group(1) @binding(2) var cloudDrag: texture_2d<f32>;
+@group(1) @binding(3) var opaque: texture_2d<f32>;
+@group(1) @binding(4) var worldDepth: texture_depth_multisampled_2d;
+@group(3) @binding(3) var cloudDist: texture_2d<f32>;
+
+struct Paint { rgb: vec3f, data: vec4f }
+fn depthAt(uv: vec2f) -> vec4f { return textureSampleLevel(cloudDist,clampLinear,uv,0); }
+fn colourAt(uv: vec2f) -> vec3f { return textureSampleLevel(cloudRGB,clampLinear,uv,0).rgb; }
+fn frontOf(d: vec4f) -> f32 { return select(6e4,d.x/max(.001,d.a),d.a>.001); }
+// The first pass reads the multisample resolves. Keep paint, the two
+// depths and real sample coverage together for every subsequent tap.
+@group(1) @binding(3) var rawDist: texture_2d<f32>;
+struct Pull { delta: vec4f, edge: f32 }
+fn colourBoundary(uv: vec2f, paint: Paint, direction: f32, radius: f32) -> Pull {
+  let data = paint.data;
+  if data.a<.5 { return Pull(vec4f(0),0); }
+  var boundary = 0.;
+  let centre = vec4f(sqrt(max(vec3f(0),paint.rgb/data.a)),data.z/data.a);
+  var weight = 0.;
+  var pull = vec4f(0);
+  for (var i=0; i<4; i++) {
+    let axis = select(vec2f(0,1),vec2f(1,0),i<2);
+    let q = uv+axis*select(-radius,radius,i%2==0)/f.screen.xy;
+    let tap = textureSampleLevel(rawDist,clampLinear,q,0);
+    let coverage = max(.001,tap.a);
+    let other = vec4f(sqrt(max(vec3f(0),colourAt(q)/coverage)),tap.z/coverage);
+    let gap = abs(tap.x*data.a-data.x*tap.a);
+    let reach = tap.y*data.a+data.y*tap.a;
+    let same = tap.a*(1.-smoothstep(.5,1.5,gap/max(reach,.001)));
+    let delta = other-centre;
+    let scale = max(length(other.rgb+centre.rgb),1e-5);
+    let contrast = length(delta.rgb)/scale;
+    let shade = min(centre.a,other.a);
+    let edge = same*smoothstep(.018+.024*shade,.055+.05*shade,contrast);
+    boundary = max(boundary,edge);
+    let value = dot(delta.rgb,luma)/scale;
+    let w = edge*smoothstep(0.,.01,sign(direction)*value);
+    pull += w*delta*min(1.,.12/max(contrast,.001));
+    weight += w;
+  }
+  return Pull(pull/max(weight,1.),boundary);
+}
+struct Resolved {
+  @location(0) colour: vec4f,
+  @location(1) data: vec4f,
+  @location(2) near: vec2f,
+}
+@fragment fn resolveCloud(@builtin(position) pixel: vec4f) -> Resolved {
+  let uv = pixel.xy/f.screen.xy;
+  let px = vec2i(pixel.xy);
+  var c = Paint(textureLoad(cloudRGB,px,0).rgb,textureLoad(rawDist,px,0));
+  var near = textureLoad(cloudNear,px,0).rg;
+  let press = textureSampleLevel(cloudDrag,clampLinear,uv,0);
+  let drag = (press.r*255.-128.*c.data.a)/127.;
+  if abs(drag)>.001 && c.data.a>=.5 {
+    let wet = smoothstep(0.,.4,f.folds.z);
+    let breadth = press.a/max(c.data.a,.001);
+    let close = 1.-smoothstep(110.,460.,frontOf(c.data));
+    var radius = mix(f.folds.x,f.folds.y,close);
+    radius = mix(min(3.,radius),radius,breadth);
+    let dry = min(clamp(f.screen.y/165.,3.,5.)*(.86+.4*f.strokes.x),6.);
+    let reach = mix(dry,radius*(.28+.72*abs(drag)),wet);
+    var pull = colourBoundary(uv,c,drag,reach).delta;
+    if wet>0. && reach>5. {
+      let body = colourBoundary(uv,c,drag,min(6.,reach*.41));
+      let taper = smoothstep(5.,13.,reach)*.64*wet;
+      let localEdge = mix(1.,body.edge,smoothstep(5.,10.,reach));
+      pull = mix(pull*localEdge,body.delta,taper);
+    }
+    let pigment = sqrt(max(vec3f(0),c.rgb/c.data.a))+abs(drag)*pull.rgb;
+    c.rgb = pigment*pigment*c.data.a;
+    c.data.z += abs(drag)*pull.a*c.data.a;
+  }
+  // Fill pinholes inside a bank with the same 3x3 box as the reference.
+  {
+    var nearSum = vec2f(0);
+    var outer = vec4f(0);
+    var next = vec4f(0);
+    for (var y=-1;y<=1;y+=2) { for (var x=-1;x<=1;x+=2) {
+      let q = uv+vec2f(f32(x),f32(y))*(2./3.)/f.screen.xy;
+      outer += textureSampleLevel(cloudRGB,clampLinear,q,0)*.25;
+      next += textureSampleLevel(rawDist,clampLinear,q,0)*.25;
+      nearSum += textureSampleLevel(cloudNear,clampLinear,q,0).rg*.25;
+    }}
+    let weight = smoothstep(0.,.02,next.a-outer.a);
+    c.rgb = mix(c.rgb,outer.rgb,weight);
+    c.data = mix(c.data,next,weight);
+    near = mix(near,nearSum,weight);
+  }
+  return Resolved(vec4f(c.rgb,c.data.a),c.data,near);
+}
+
+fn soften(uv: vec2f, c: Paint) -> Paint {
+  let radius = f.folds.w*f.layers.y/f.screen.xy;
+  var outer = vec4f(0);
+  var lo = c.data.a;
+  var hi = lo;
+  for (var k=0;k<8;k++) {
+    let a = f32(k)*.7853982+.39;
+    let d = depthAt(uv+vec2f(cos(a),sin(a))*radius);
+    outer += d;
+    lo = min(lo,d.a);
+    hi = max(hi,d.a);
+  }
+  let partial = 1.-abs(c.data.a*2.-1.);
+  let amount = max(smoothstep(.02,.2,hi-lo),smoothstep(.05,.4,partial));
+  if amount<=0. { return c; }
+  var rgb = c.rgb;
+  var data = c.data+outer*.35;
+  for (var k=0;k<8;k++) {
+    let a = f32(k)*.7853982;
+    let outside = uv+vec2f(cos(a+.39),sin(a+.39))*radius;
+    let q = uv+vec2f(cos(a),sin(a))*radius*.5;
+    rgb += colourAt(outside)*.35+colourAt(q)*.7;
+    data += depthAt(q)*.7;
+  }
+  return Paint(mix(c.rgb,rgb/9.4,amount),mix(c.data,data/9.4,amount));
+}
+
+// Four bilinear samples approximate the two rings in soften. Keep depth,
+// coverage and pigment together so nearby walls stay out of the wash.
+fn softRim(uv: vec2f, c: Paint, sky: bool) -> Paint {
+  // Switch to the full filter for extra-wide strokes to avoid double edges.
+  if f.folds.w>4.5 { return soften(uv,c); }
+  let r = .54*f.folds.w*f.layers.y/f.screen.xy;
+  var data = vec4f(0);
+  var colour = vec4f(0);
+  var variation = 0.;
+  var separation = 0.;
+  for (var k=0;k<4;k++) {
+    let q = uv+select(-r,r,vec2(k<2,k%2==0));
+    let tap = depthAt(q);
+    variation = max(variation,abs(tap.a-c.data.a));
+    separation = max(separation,abs(tap.x*c.data.a-c.data.x*tap.a));
+    data += tap;
+    colour += textureSampleLevel(cloudRGB,clampLinear,q,0);
+  }
+  let rim = .85*smoothstep(.01,.16,variation);
+  // A second bank can fill every uncovered sample. Look for a depth
+  // discontinuity or partial MSAA coverage in the colour target. Avoid
+  // interpolating two different cloud depths across a solid object.
+  let split = smoothstep(0.,.08,data.a-colour.a);
+  let overlap = smoothstep(.04,.14,separation/max(c.data.x,1.));
+  let w = max(rim,select(0.,.85*max(split,overlap),sky));
+  return Paint(mix(c.rgb,colour.rgb*.25,w),mix(c.data,data*.25,w));
+}
+
+// Against another bank, retain only the nearer puff in the stroke.
+fn fringeCoverage(tap: vec4f, back: f32) -> f32 {
+  let separation = (back-frontOf(tap))/max(1.,min(back,520.));
+  return tap.a*smoothstep(.08,.23,separation);
+}
+fn localWash(uv: vec2f) -> vec3f {
+  return vec3f(textureSampleLevel(cloudDrag,clampLinear,uv,0).ba,depthAt(uv).a);
+}
+struct Fringe { paint: Paint, wash: f32, overlap: vec3f }
+// Cached lighting resolves brush weights alongside colour. Reconstruct
+// the visible surface in world space so paint stays anchored to the bank.
+fn cloudInkAt(uv: vec2f, data: vec4f) -> vec4f {
+  let dist = frontOf(data);
+  let p = f.eye.xyz+rayAt(uv*f.screen.xy)*dist;
+  let foot = dist/f.eye.w;
+  let signal = textureSampleLevel(cloudDrag,clampLinear,uv,0)/max(data.a,.001);
+  let moisture = wetness(p,f.edgeWash.w);
+  let breadth = bleedScale(p);
+  let unit = .009*(1.+(signal.g-.5)*1.25*f.edgeBrush.z)/(f.pigment.y*f.edgeBrush.x);
+  let soft = f.edgeWash.w*(1.-smoothstep(.51,.76,moisture));
+  var pigment = dapple(p,unit,foot,soft);
+  if dist<460. {
+    let close = 1.-smoothstep(110.,460.,dist);
+    let fine = unit*4.5;
+    let tip = log2(max(1.,foot*fine*f32(textureDimensions(dabs).x))+edgeBlur(p));
+    let sweep = textureSampleLevel(dabs,repeatLinear,edgePoint(p,fine),tip).r;
+    pigment = saturate(mix(pigment,.5+2.4*(sweep-.5),.76*close));
+  }
+  let drops = 2.*smoothstep(.27,.73,pigment)-1.;
+  let stain = mix(.48,1.,smoothstep(.29,.55,moisture));
+  let broad = textureSampleLevel(detail,repeatLinear,p/(265.*f.pigment.y),0);
+  let band = (signal.x*255.-128.)/127.;
+  let drag = (broad.r-.5)*signal.z*4.+drops*stain*signal.w+band;
+  let pressure = clamp(drag*1.65*f.pigment.x*smoothstep(106.,136.,dist),-1.,1.);
+  return vec4f(pressure,pigment,moisture,breadth);
+}
+// Reuse the same four neighbours for the colour folds, silhouettes and
+// overlapping banks. All deltas are premultiplied by both coverages.
+fn paintedEdges(uv: vec2f, c: Paint, alpha: f32, wash: f32, sky: bool) -> Fringe {
+  var result = Fringe(c,wash,vec3f(0));
+  let centre = frontOf(c.data);
+  let close = 1.-smoothstep(110.,460.,centre);
+  let width = mix(f.folds.x,f.folds.y,close);
+  let reachPx = mix(f.edgeWash.y*f.layers.y,width,smoothstep(0.,.4,f.folds.z));
+  let radius = reachPx/f.screen.xy;
+  var inward = vec2f(0);
+  var nearer = vec2f(0);
+  var light = vec4f(0);
+  var dark = vec4f(0);
+  var change = min(c.data.a,1.-c.data.a);
+  var split = c.data.a-alpha;
+  let base = vec4f(c.rgb,c.data.z);
+  for (var k=0;k<4;k++) {
+    let axis = select(vec2f(0,1),vec2f(1,0),k<2);
+    let dir = select(axis,-axis,k%2==0);
+    let q = uv+dir*radius;
+    let tap = depthAt(q);
+    change = max(change,abs(tap.a-c.data.a));
+    let gap = abs(tap.x*c.data.a-c.data.x*tap.a);
+    let reach = tap.y*c.data.a+c.data.y*tap.a;
+    let same = 1.-smoothstep(.5,1.5,gap/max(reach,.001));
+    let colour = textureSampleLevel(cloudRGB,clampLinear,q,0);
+    split = max(split,max(tap.a-colour.a,1.-same));
+    let delta = (vec4f(colour.rgb,tap.z)*c.data.a-base*tap.a)*same;
+    let value = dot(delta.rgb,luma);
+    light = select(light,delta,value>dot(light.rgb,luma));
+    dark = select(dark,delta,value<dot(dark.rgb,luma));
+    inward += dir*tap.a;
+    nearer += dir*fringeCoverage(tap,centre);
+  }
+  // Reuse the brush taps to skip filtering across flat areas.
+  let silhouette = change>0. || f.folds.w*f.layers.y>reachPx;
+  if f.folds.w>0. && (silhouette || (sky && split>.001)) {
+    result.paint = softRim(uv,c,sky);
+  }
+  let contour = length(inward);
+  let layered = contour<.25;
+  let stroke = select(inward,nearer,layered);
+  let span = length(stroke);
+  result.wash *= select(smoothstep(.25,.55,contour),smoothstep(.99,1.,c.data.a)*(1.-smoothstep(0.,.25,contour)),layered);
+  let rim = result.wash>0. && span>.1 && (sky || !layered);
+  let scale = max(dot(c.rgb,luma),1e-5);
+  let contrast = max(dot(light.rgb,luma),-dot(dark.rgb,luma))/scale;
+  let shade = c.data.z/max(c.data.a,.001);
+  let edge = smoothstep(.072+.096*shade,.22+.20*shade,contrast);
+  if !rim && (edge<=0. || c.data.a<.5) { return result; }
+  var dist = 0.;
+  var inside = 0.;
+  var outside = 0.;
+  var root = uv;
+  var d = c.data;
+  if rim {
+    // Integrate across the silhouette to locate the edge. Start each
+    // brush stroke just inside the cloud, including at bank overlaps.
+    let back = select(1e6,centre,layered);
+    let step = stroke/span*(f.edgeWash.y*f.layers.y/f.screen.xy);
+    root = uv+step*.75;
+    d = depthAt(root);
+    inside = fringeCoverage(depthAt(uv+step*.25),back);
+    var covered = inside+fringeCoverage(d,back);
+    if !layered {
+      outside = depthAt(uv-step*.25).a;
+      covered += outside+depthAt(uv-step*.75).a;
+    }
+    dist = 1.-.5*covered;
+  }
+  let quality = max(f.cloud.z,nearby(frontOf(d)));
+  result.wash *= quality;
+  if d.a<=.001 || quality==0. { return result; }
+  let marks = cloudInkAt(root,d);
+  if edge>0. && c.data.a>=.5 {
+    let pull = select(dark,light,marks.r>0.);
+    let strength = edge*quality*abs(marks.r)*min(1.,.38*scale/max(abs(dot(pull.rgb,luma)),1e-5));
+    let delta = pull*(strength*mix(.25,1.,marks.a));
+    let feather = 1.-smoothstep(0.,.55,abs(result.paint.data.a-c.data.a));
+    let coverage = min(1.,result.paint.data.a/c.data.a)*feather;
+    result.paint.rgb += delta.rgb*coverage;
+    result.paint.data.z += delta.a*coverage;
+  }
+  if rim {
+    let soft = f.edgeWash.w*(1.-smoothstep(.51,.76,marks.b));
+    let ink = mix(smoothstep(.28,.72,marks.g),.5,.64*soft);
+    let reach = mix(select(.03,.5,layered),1.,marks.a);
+    result.wash *= smoothstep(.29,.55,marks.b);
+    let pressure = result.wash*smoothstep(.1,1.25,span)*smoothstep(0.,.7,d.a);
+    // A stroke has to touch its source. The closer sample prevents a
+    // detached stripe when the outer sample hits a different puff.
+    let add = ink*(1.-smoothstep(0.,reach,dist))*inside;
+    let lift = (1.-ink)*(1.-smoothstep(0.,.74*reach,-dist))*(1.-outside);
+    if layered {
+      result.overlap = vec3f(root,pressure*add*fringeCoverage(d,centre));
+    } else {
+      let lay = pressure*add*(1.-result.paint.data.a);
+      let keep = 1.-lay-.73*pressure*lift;
+      result.paint = Paint(result.paint.rgb*keep+colourAt(root)*lay,result.paint.data*keep+d*lay);
+    }
+  }
+  return result;
+}
+fn paintFringe(uv: vec2f, c: Paint, wash: f32, sky: bool) -> Fringe {
+  var result = Fringe(c,wash,vec3f(0));
+  let centre = frontOf(c.data);
+  let radius = f.edgeWash.y*f.layers.y/f.screen.xy;
+  var inward = vec2f(0);
+  var nearer = vec2f(0);
+  for (var k=0;k<8;k++) {
+    let a = f32(k)*.7853982;
+    let dir = vec2f(cos(a),sin(a));
+    let tap = depthAt(uv+dir*radius);
+    inward += dir*tap.a;
+    nearer += dir*fringeCoverage(tap,centre);
+  }
+  let contour = length(inward);
+  let layered = contour<.25;
+  if layered {
+    if !sky || c.data.a<.99 || dot(nearer,nearer)<.001 { return result; }
+    result.wash *= smoothstep(.99,1.,c.data.a)*(1.-smoothstep(0.,.25,contour));
+    inward = nearer;
+  } else {
+    result.wash *= smoothstep(.25,.55,contour);
+  }
+  let back = select(1e6,centre,layered);
+  for (var k=0;k<8;k++) {
+    let a = (f32(k)+.5)*.7853982;
+    let dir = vec2f(cos(a),sin(a));
+    inward += dir*fringeCoverage(depthAt(uv+dir*radius*.56),back);
+  }
+  let span = length(inward);
+  if span<.05 { return result; }
+  // Find the contour coarsely, then refine it within a few cloud texels.
+  let n = inward/span;
+  let stroke = n*radius;
+  var inside = 0.;
+  for (var k=0;k<8;k++) {
+    inside += fringeCoverage(depthAt(uv+stroke*(f32(k)*.25-.875)),back);
+  }
+  var dist = 1.-.25*inside;
+  var fine = 0.;
+  for (var k=0;k<6;k++) {
+    fine += fringeCoverage(depthAt(uv+stroke*(dist+(f32(k)-2.5)*.052)),back);
+  }
+  dist += (3.-fine)*.052;
+  let root = uv+stroke*(dist+.24);
+  let tap = depthAt(root);
+  result.wash *= max(f.cloud.z,nearby(frontOf(tap)));
+  if result.wash<=0. { return result; }
+  let along = vec2f(-n.y,n.x)*radius*.38;
+  let local = localWash(root)+.6*(localWash(root-along)+localWash(root+along));
+  let wet = local.x/max(local.z,.001);
+  var width = clamp(local.y/max(local.z,.001),.03,1.);
+  if layered { width = mix(min(.5,5./f.edgeWash.y),1.,width); }
+  result.wash *= smoothstep(.29,.55,wet);
+  if result.wash<=0. || abs(dist)>=width { return result; }
+  let tip = uv+stroke*.76;
+  let pool = uv+stroke*.37;
+  let tipMask = depthAt(tip).a;
+  let poolMask = depthAt(pool).a;
+  let pigment = (textureSampleLevel(cloudDrag,clampLinear,tip,0).g
+                +.65*textureSampleLevel(cloudDrag,clampLinear,pool,0).g)/max(tipMask+.65*poolMask,.001);
+  let soft = f.edgeWash.w*(1.-smoothstep(.51,.76,wet));
+  let ink = mix(smoothstep(.28,.72,pigment),.5,.64*soft);
+  let pressure = result.wash*smoothstep(.1,3.2,span)*max(tipMask,poolMask);
+  let add = ink*(1.-smoothstep(0.,width,dist));
+  let lift = (1.-ink)*(1.-smoothstep(0.,.74*width,-dist));
+  if layered {
+    // Apply the other bank's own lighting and haze in compose.
+    result.overlap = vec3f(root,pressure*add*fringeCoverage(tap,back));
+  } else {
+    let lay = pressure*add*(1.-c.data.a);
+    let keep = 1.-lay-.73*pressure*lift;
+    result.paint = Paint(c.rgb*keep+colourAt(root)*lay,c.data*keep+tap*lay);
+  }
+  return result;
+}
+
+fn outline(uv: vec2f, ray: vec3f, centre: Paint, c: Paint, wash: f32) -> Paint {
+  let d0 = frontOf(centre.data);
+  let byD = mix(1.,clamp(pow(1500./max(d0,1.),.7),.3,2.5),f.outline.w);
+  let wob = outlineNoise((ray.xy+ray.z*vec2f(.73,-.42))*7.)-.5;
+  let r = max(f.outline.x*byD*f.layers.y*(1.+.4*wob),.6);
+  var edge = 0.;
+  var ink = centre;
+  for (var k=0;k<4;k++) {
+    let a = f32(k)*1.5707964+.3927;
+    let q = uv+vec2f(cos(a),sin(a))*r/f.screen.xy;
+    let tap = depthAt(q);
+    let silhouette = abs(tap.a-centre.data.a);
+    let overlap = centre.data.a*tap.a*smoothstep(.1,.25,(frontOf(tap)-d0)/max(d0,1.));
+    edge += max(silhouette,overlap);
+    if tap.a>centre.data.a {
+      let extra = tap.a-centre.data.a;
+      ink.rgb += colourAt(q)*extra;
+      ink.data += tap*extra;
+    }
+  }
+  edge = smoothstep(.12,3.7,edge*2.);
+  if edge<=0. || ink.data.a<.001 { return c; }
+  let w = ray*ray*ray*ray;
+  let q = ray*(2./f.pigment.y);
+  let lod = log2(max(1.,2.*f32(textureDimensions(grain).x)/(f.eye.w*f.pigment.y)));
+  let tooth = dot(w,vec3f(textureSampleLevel(grain,repeatLinear,q.zy,lod).r,
+                       textureSampleLevel(grain,repeatLinear,q.xz,lod).r,
+                       textureSampleLevel(grain,repeatLinear,q.xy,lod).r))/(w.x+w.y+w.z);
+  let grainAmount = min(1.,f.outline.z*f.pigment.x);
+  let line = edge*mix(.48,1.,smoothstep(0.,.25,f.outline.y))*mix(1.-grainAmount,1.,smoothstep(.25,.75,tooth));
+  let strength = line*mix(1.,smoothstep(.5,1.,c.data.a),wash)*max(f.shadows.w,nearby(frontOf(ink.data)));
+  return Paint(mix(c.rgb,ink.rgb*(1.-f.outline.y)/ink.data.a,strength),mix(c.data,ink.data/ink.data.a,strength));
+}
+
+fn layersAt(uv: vec2f, data: vec4f) -> vec4f {
+  return splitLayers(textureSampleLevel(cloudNear,clampLinear,uv,0).rg,data);
+}
+fn splitLayers(close: vec2f, data: vec4f) -> vec4f {
+  let other = data.a-close.y;
+  let mean = data.x/max(data.a,.001);
+  if min(close.y,other)<.001 || abs(close.x-mean*close.y)<.25*data.a { return vec4f(mean,mean,0,1); }
+  return vec4f(close.x/close.y,(data.x-close.x)/other,close.y/data.a,other/data.a);
+}
+fn contact(pair: vec4f, here: f32, d: vec4f) -> f32 {
+  let span = max(d.y/max(d.a,.001),1.);
+  return dot(pair.zw,saturate((here-pair.xy)/span));
+}
+fn cloudContact(uv: vec2f, here: f32, pair: vec4f, data: vec4f) -> f32 {
+  var sum = 2.*contact(pair,here,data);
+  var weight = 2.;
+  for (var y=-1;y<=1;y+=2) { for (var x=-1;x<=1;x+=2) {
+    let q = uv+vec2f(f32(x),f32(y))*.75/f.screen.xy;
+    let tap = depthAt(q);
+    sum += tap.a*contact(layersAt(q,tap),here,tap);
+    weight += tap.a;
+  }}
+  return sum/weight;
+}
+fn layerWeight(ray: vec3f, d: f32) -> f32 {
+  let p = f.eye.xyz+ray*d;
+  let edge = max(abs(p.x),abs(p.z))-.5*f.sea.z;
+  let blend = smoothstep(-800.,0.,edge)*(1.-smoothstep(f.sea.x+f.sea.y,f.sea.x+f.sea.y+100.,p.y))
+             *smoothstep(400.,1400.,d)*smoothstep(0.,.2,-ray.y);
+  return (1.-smoothstep(.55,.9,d/f.air.y))*(1.-blend*f.sea.w);
+}
+fn resolveEdge(bg: vec3f, fg: vec3f, coverage: f32) -> vec3f {
+  if coverage<=0. { return bg; }
+  if coverage>=1. { return fg; }
+  let a = 1./(max(bg,vec3f(0))+f.layers.z);
+  let b = 1./(max(fg,vec3f(0))+f.layers.z);
+  return 1./mix(a,b,coverage)-f.layers.z;
+}
+
+@fragment fn compose(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
+  let uv = pixel.xy/f.screen.xy;
+  viewUV = uv;
+  let ray = rayAt(pixel.xy);
+  let xy = vec2i(pixel.xy);
+  let surface = textureLoad(opaque,xy,0);
+  var here = 6e4;
+  var scene = vec3f(0);
+  if surface.a>0. {
+    var z = textureLoad(worldDepth,xy,0);
+    if surface.a<1. {
+      for (var i=1;i<4;i++) { z = max(z,textureLoad(worldDepth,xy,i)); }
+    }
+    let norm = length((pixel.xy-f.screen.xy*.5)/f.eye.w);
+    here = min(6e4,f.screen.z*sqrt(1.+norm*norm)/max(z,1e-8));
+    if fastLighting { scene = surface.rgb/surface.a; }
+    else { scene = surface.rgb*occlusion(pixel.xy,z)/surface.a; }
+  }
+  let v = hazeView(ray);
+  // Skip the cloud neighbourhood behind fully covered foreground pixels.
+  if fastLighting && surface.a==1. && here<=PUFF_FADE_START && here<=.55*f.air.y {
+    let shaded = viewHaze(scene,ray,here,v,0.,true,0.);
+    var blur = 0.;
+    if f.blur.y>0. { blur = hazeBlurAt(here,ray,v.away); }
+    return vec4f(mix(shaded,v.fog,nearFog(ray,here)),1.-blur);
+  }
+  let cloud = textureSampleLevel(cloudRGB,clampLinear,uv,0);
+  let raw = Paint(cloud.rgb,depthAt(uv));
+  var c = raw;
+  if f.folds.w>0. && !fastLighting { c = soften(uv,c); }
+  var fringe = Fringe(c,0.,vec3f(0));
+  let wash = min(1.,f.edgeWash.x*f.pigment.x);
+  if (wash>0. || (fastLighting && f.pigment.x>0.)) && (f.cloud.z>0. || f.transition.y>0.) {
+    if fastLighting { fringe = paintedEdges(uv,c,cloud.a,wash,surface.a==0.); }
+    else { fringe = paintFringe(uv,c,wash,surface.a==0.); }
+    c = fringe.paint;
+  } else if fastLighting && f.folds.w>0. { c = softRim(uv,c,surface.a==0.); }
+  if f.outline.x>0. && (f.outline.y>0. || raw.data.a<1. || c.data.a<1.) {
+    c = outline(uv,ray,raw,c,fringe.wash);
+  }
+  let fade = smoothstep(.55,.9,here/f.air.y);
+  let band = f.atmosphere.x*(1.-smoothstep(.095,.265,abs(ray.y)));
+  var pair = layersAt(uv,raw.data);
+  if pair.z==0. { pair = vec4f(vec2f(frontOf(c.data)),0,1); }
+  let farWeight = layerWeight(ray,pair.y);
+  var nearWeight = farWeight;
+  if pair.z>0. { nearWeight = layerWeight(ray,pair.x); }
+  let opacity = c.data.a*mix(farWeight,nearWeight,pair.z);
+  var visible = 0.;
+  if surface.a>0. && opacity>0. {
+    visible = mix(cloudContact(uv,here,pair,c.data),1.,fade);
+  }
+  let open = surface.a<1. || fade>0.;
+  let hides = surface.a==0. && opacity==1. && fringe.overlap.z<=.001
+              && max(pair.x,pair.y)<=1900. && f.fog.z>=.35;
+  var mist = vec4f(0);
+  if (open && opacity<1.) || (band>0. && !hides && (open || here>1900.)) {
+    if fastLighting {
+      mist = textureSampleLevel(airGrid,clampLinear,vec3f(uv,1.),0);
+    } else { mist = skyMist(v,ray); }
+  }
+  let horizon = vec4f(mix(v.sky,mist.rgb,mist.a),band);
+  var near = vec4f(0);
+  var far = vec4f(0);
+  if c.data.a>.001 && (surface.a<1. || visible>0.) {
+    let nearShare = max(f.layers.x,nearby(pair.x));
+    let depths = mix(vec2f(mix(pair.y,pair.x,pair.z)),pair.xy,nearShare);
+    let paint = c.rgb/c.data.a;
+    let shade = c.data.z/c.data.a;
+    let lit = vec4f(cloudInAir(paint,ray,depths.y,v,horizon,shade),1)*c.data.a;
+    far = lit*farWeight;
+    near = lit*nearWeight;
+    if pair.z>0. && depths.x!=depths.y {
+      near = vec4f(cloudInAir(paint,ray,depths.x,v,horizon,shade),1)*nearWeight*c.data.a;
+    }
+  }
+  var layer = mix(far,near,pair.z);
+  if fringe.overlap.z>.001 {
+    let root = fringe.overlap.xy;
+    let fd = depthAt(root);
+    let front = frontOf(fd);
+    let fg = cloudInAir(colourAt(root)/fd.a,ray,front,v,horizon,fd.z/fd.a);
+    layer = mix(layer,vec4f(fg,1),fd.a*fringe.overlap.z*layerWeight(ray,front));
+  }
+  var farView = Distant(vec4f(0),0);
+  if layer.a<1. && open { farView = distantView(pixel.xy,ray,v,horizon); }
+  let distant = farView.colour;
+  if surface.a>0. {
+    let cover = near*min(visible,pair.z)+far*max(0.,visible-pair.z);
+    if cover.a<1. {
+      scene = viewHaze(scene,ray,here,v,0.,true,fade);
+      scene = mix(horizonPaint(scene,horizon.rgb,band,here),horizon.rgb,fade*band);
+      scene = mix(scene,distant.rgb,distant.a*fade);
+    }
+    if cover.a>0. { scene = resolveEdge(scene,cover.rgb/cover.a,cover.a); }
+    scene = mix(scene,v.fog,nearFog(ray,here));
+  }
+  if surface.a<1. {
+    var bg = layer.rgb;
+    if layer.a<1. {
+      let sky = mix(background(ray),mist.rgb,mist.a);
+      bg += mix(sky,distant.rgb,distant.a)*(1.-layer.a);
+    }
+    scene = resolveEdge(mix(bg,v.fog,nearFog(ray,6e4)),scene,surface.a);
+  }
+  var blur = 0.;
+  if f.blur.y>0. {
+    let seaBlur = distant.a*hazeBlurAt(farView.metres,ray,v.away);
+    var cloudBlur = hazeBlurAt(pair.y,ray,v.away);
+    if pair.z>0. { cloudBlur = mix(cloudBlur,hazeBlurAt(pair.x,ray,v.away),pair.z); }
+    let covered = mix(hazeBlurAt(here,ray,v.away),seaBlur,fade);
+    blur = mix(mix(seaBlur,cloudBlur,layer.a),mix(covered,cloudBlur,layer.a*visible),surface.a);
+  }
+  return vec4f(scene,1.-blur);
+}
+
+// View-space occlusion follows the smaller depth discontinuity at a ledge.
+fn viewAt(pixel: vec2f, z: f32) -> vec3f {
+  return vec3f((pixel-.5*f.screen.xy)*vec2f(1,-1)/f.eye.w,-1)*f.screen.z/max(z,1e-8);
+}
+fn neighbour(pixel: vec2f) -> vec3f {
+  let q = clamp(vec2i(pixel),vec2i(0),vec2i(f.screen.xy)-1);
+  return viewAt(pixel,textureLoad(worldDepth,q,0));
+}
+fn slopeAt(pixel: vec2f, delta: vec2f, centre: vec3f) -> vec3f {
+  let a = centre-neighbour(pixel-delta);
+  let b = neighbour(pixel+delta)-centre;
+  return select(b,a,abs(a.z)<abs(b.z));
+}
+fn occlusion(pixel: vec2f, z: f32) -> f32 {
+  let p = viewAt(pixel,z);
+  let far = -p.z;
+  if far>400. || f.post.w<=0. { return 1.; }
+  let projected = f.eye.w/max(far,.1);
+  let span = f.options.w*projected/(.1*f.screen.y);
+  let reach = f.options.w*inverseSqrt(1.+span*span);
+  let radius = reach*projected;
+  if radius<1.5 { return 1.; }
+  let n = normalize(cross(slopeAt(pixel,vec2f(1,0),p),slopeAt(pixel,vec2f(0,-1),p)));
+  let angle = 6.2831853*fract(52.9829189*fract(dot(vec2f(pixel.x,f.screen.y-pixel.y),vec2f(.06711056,.00583715))));
+  var occ = 0.;
+  for (var i=0;i<12;i++) {
+    let a = angle+f32(i)*2.39996;
+    let q = pixel+vec2f(cos(a),-sin(a))*radius*((f32(i)+.5)/12.);
+    if any(q<vec2f(0)) || any(q>=f.screen.xy) { continue; }
+    let delta = neighbour(q)-p;
+    let l = length(delta);
+    occ += max(dot(delta,n)/max(l,.001)-.15,0.)*(1.-smoothstep(reach*.4,reach*1.4,l));
+  }
+  let open = 1.-min(occ/12.*1.6,1.);
+  let ao = mix(1.,open*open,min(f.post.w,1.)*(1.-smoothstep(250.,400.,far)));
+  return 1.-min(f.shadows.x*f.post.w,1.)*(1.-ao);
+}

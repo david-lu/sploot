@@ -438,7 +438,7 @@ function edgeBounds(source: THREE.Texture, near?: THREE.Texture) {
 /** The clouds themselves, painted and laid over the finished picture with the haze. */
 export class CloudsEffect extends Effect {
   readonly haze = new DistanceHaze();
-  private readonly skyline: Skyline | null;
+  readonly skyline: Skyline | null;
   /** The balls' picture as the composite reads it (colour with how much cloud, and the distances). */
   private readonly out = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, count: 3, depthBuffer: false });
   private readonly edgeTiles = edgeBounds(this.out.textures[1], this.out.textures[2]);
@@ -498,7 +498,7 @@ export class CloudsEffect extends Effect {
   readonly basePigment = new THREE.Uniform<THREE.Texture | null>(null);
   readonly foldWash = new THREE.Uniform(0);
   private bleedWidth = 0;
-  private readonly foldRadius = new THREE.Uniform(new THREE.Vector2());
+  readonly foldRadius = new THREE.Uniform(new THREE.Vector2());
   /** Watercolour brush scale and softness, and how much each varies across a bank. */
   setEdgeTexture(size: number, blur: number, sizeJitter: number, blurJitter: number) {
     this.u('edgeBrush').value.set(THREE.MathUtils.clamp(size, 0.25, 4), THREE.MathUtils.clamp(blur, 0, 1),
@@ -562,7 +562,7 @@ export class CloudsEffect extends Effect {
   /** How many balls were drawn last frame, coarsest to finest. */
   ballCounts = BALL_LODS.map(() => 0);
 
-  constructor(private cam: THREE.PerspectiveCamera, private field: CloudField, private sunDir: THREE.Vector3,
+  constructor(private cam: THREE.PerspectiveCamera, readonly field: CloudField, private sunDir: THREE.Vector3,
               cityShadows = cityShadowUniforms()) {
     super('SoarCloudsEffect', COMPOSITE_GLSL, {
       attributes: EffectAttribute.DEPTH,
@@ -859,6 +859,22 @@ export class CloudsEffect extends Effect {
   /** The clouds as last drawn: their colour (premultiplied, its alpha how much cloud) and their distances. */
   get drawn() { return { colour: this.u('tClouds').value as THREE.Texture | null, dist: this.u('tCloudDist').value as THREE.Texture | null }; }
 
+  updateFog(cp: THREE.Vector3, dt: number) {
+    // (In a cloud: its fog.)
+    const deep = THREE.MathUtils.smoothstep(this.field.puffAt(cp.x, cp.y, cp.z), 0.4, 0.75);
+    this.inCloud += (deep - this.inCloud) * Math.min(1, dt * 6);
+    this.u('inCloud').value = this.inCloud;
+    this.u('fogInReach').value = this.inCloud < 0.9999 && this.field.fogInReach(cp);
+  }
+
+  /** Share the exact bank culling, LOD selection and transition widths between backends. */
+  visiblePuffs(focal: number) {
+    this.placeBalls(this.cam, this.cam.position, focal, 0);
+    return this.ballLods;
+  }
+
+  get puffSettings() { return this.ballMat.uniforms; }
+
   /**
    * The balls in sight into their lists: cloud by cloud (nearest first, so the near hide the far before those are
    * shaded), each cloud's balls by how big they'd be on the screen: the finest for the biggest, none for those
@@ -941,7 +957,7 @@ export class CloudsEffect extends Effect {
         let puffFocal = detailFocal;
         if (close) {
           // Keep this blend identical to BALL_VERT, including the depth draw.
-          puffFocal = focal * (1 - 0.5 * THREE.MathUtils.smoothstep(front, range.x, range.y));
+          puffFocal = THREE.MathUtils.lerp(focal, detailFocal, THREE.MathUtils.smoothstep(front, range.x, range.y));
           if (dist > r * (puffFocal / BALL_LODS[0].px + margin)) continue;
         }
         const px = r * puffFocal / Math.max(front, 30);
@@ -1044,14 +1060,10 @@ export class CloudsEffect extends Effect {
     return mesh;
   }
 
-  prepare(r: THREE.WebGLRenderer, dt: number) {
-    // The page-resolution option caps the cost on Retina screens. When the
-    // drawing buffer shrinks below page size, never supersample the clouds.
-    const cam = this.cam, k = this.sharp ? 1 : 1 / Math.max(1, r.getPixelRatio());
-    const cw = Math.max(1, Math.round(this.size.x * k)), ch = Math.max(1, Math.round(this.size.y * k));
+  setPaintSize(pagePixels: number, ch: number) {
     // Measure bleed in page pixels, including when the folds are rendered
     // at device resolution. Limit the reach on small views.
-    const pageHeight = Math.max(1, this.size.y / r.getPixelRatio());
+    const pageHeight = Math.max(1, pagePixels);
     const width = 3 + 28 * this.bleedWidth;
     this.u('edgeWash').value.y = width * Math.min(1, pageHeight / 320);
     // A close fold takes a broader wash. Keep the same minimum and maximum
@@ -1059,6 +1071,14 @@ export class CloudsEffect extends Effect {
     const closeWidth = 3 + 28 * Math.sqrt(this.bleedWidth);
     const scale = Math.min(1, pageHeight / 850);
     this.foldRadius.value.set(Math.max(3, width * scale), Math.max(3, closeWidth * scale)).multiplyScalar(ch / pageHeight);
+  }
+
+  prepare(r: THREE.WebGLRenderer, dt: number) {
+    // The page-resolution option caps the cost on Retina screens. When the
+    // drawing buffer shrinks below page size, never supersample the clouds.
+    const cam = this.cam, k = this.sharp ? 1 : 1 / Math.max(1, r.getPixelRatio());
+    const cw = Math.max(1, Math.round(this.size.x * k)), ch = Math.max(1, Math.round(this.size.y * k));
+    this.setPaintSize(this.size.y / r.getPixelRatio(), ch);
     if (this.out.width !== cw || this.out.height !== ch) this.out.setSize(cw, ch);
     cam.updateMatrixWorld();
     const u = this.shared;
@@ -1078,12 +1098,8 @@ export class CloudsEffect extends Effect {
     // (After sunset the light's still from where the sun went down, weaker: the clouds keep their shape.)
     cu.daylight.value = 0.55 + 0.45 * THREE.MathUtils.smoothstep(this.sunDir.y / Math.max(this.sunDir.length(), 1e-6), -0.04, 0.1);
     cu.cardShade.value = Math.pow(Math.max(u.densityScale.value as number, 0.1), -0.9);
-    // (In a cloud: its fog.)
     const cp = u.camPos.value as THREE.Vector3;
-    const deep = THREE.MathUtils.smoothstep(this.field.puffAt(cp.x, cp.y, cp.z), 0.4, 0.75);
-    this.inCloud += (deep - this.inCloud) * Math.min(1, dt * 6);
-    this.u('inCloud').value = this.inCloud;
-    this.u('fogInReach').value = this.inCloud < 0.9999 && this.field.fogInReach(cp);
+    this.updateFog(cp, dt);
     // The balls, into a target of their own with a depth buffer (they hide each other by it) and four samples a pixel
     // (their feathered rims are how many of the four they cover).
     if (!this.ballRT) {

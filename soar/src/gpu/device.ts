@@ -1,0 +1,111 @@
+/** Own a single native presentation surface. The WebGL fallback gets a fresh canvas. */
+export class GpuRenderer {
+  readonly isWebGPURenderer = true;
+  private ratio = 1;
+  private width = 1;
+  private height = 1;
+
+  static async create() {
+    if (!navigator.gpu) return null;
+    try {
+      const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+      if (!adapter) return null;
+      const canvas = document.createElement('canvas');
+      const context = canvas.getContext('webgpu');
+      if (!context) return null;
+      const device = await adapter.requestDevice();
+      const format = navigator.gpu.getPreferredCanvasFormat();
+      context.configure({ device, format, alphaMode: 'opaque' });
+      device.lost.then((info) => {
+        if (info.reason !== 'destroyed') fallback('Device lost. ' + info.message);
+      });
+      device.addEventListener('uncapturederror', (e) => fallback(e.error.constructor.name + ' • ' + e.error.message));
+      return new GpuRenderer(device, canvas, context, format);
+    } catch (error) {
+      console.warn('WebGPU unavailable, using WebGL', error);
+      return null;
+    }
+  }
+
+  private constructor(
+    readonly device: GPUDevice,
+    readonly domElement: HTMLCanvasElement,
+    readonly context: GPUCanvasContext,
+    readonly format: GPUTextureFormat
+  ) {}
+
+  getPixelRatio() {
+    return this.ratio;
+  }
+  setPixelRatio(value: number) {
+    this.setDrawingBufferSize(this.width, this.height, value);
+  }
+  setSize(width: number, height: number, updateStyle = true) {
+    this.setDrawingBufferSize(width, height, this.ratio);
+    if (updateStyle) Object.assign(this.domElement.style, { width: width + 'px', height: height + 'px' });
+  }
+  setDrawingBufferSize(width: number, height: number, ratio: number) {
+    this.width = width;
+    this.height = height;
+    this.ratio = ratio;
+    this.domElement.width = Math.max(1, Math.floor(width * ratio));
+    this.domElement.height = Math.max(1, Math.floor(height * ratio));
+  }
+}
+
+// A failed device needs a new canvas and scene. Only use WebGL for the
+// recovery load. A normal refresh should try the native renderer again.
+const recoveryKey = 'soar.webgpu.recovery';
+export function takeGpuFailure(): string | null {
+  try {
+    const saved = sessionStorage.getItem(recoveryKey);
+    if (!saved) return null;
+    sessionStorage.removeItem(recoveryKey);
+    const { url, reason } = JSON.parse(saved);
+    if (url === location.href && typeof reason === 'string') {
+      console.warn('Soar recovered in WebGL after a WebGPU error.', reason);
+      return reason;
+    }
+  } catch {
+    // Storage can be disabled in embedded browsers.
+  }
+  return null;
+}
+
+let restarting = false;
+export function fallback(reason: string) {
+  if (restarting) return;
+  restarting = true;
+  console.warn('Switching Soar to WebGL', reason);
+  try {
+    sessionStorage.setItem(recoveryKey, JSON.stringify({ url: location.href, reason }));
+  } catch {
+    // Avoid a reload loop if the browser cannot store the recovery flag.
+    const url = new URL(location.href);
+    url.searchParams.set('renderer', 'webgl');
+    location.replace(url);
+    return;
+  }
+  location.reload();
+}
+
+export function buffer(device: GPUDevice, label: string, size: number, usage: GPUBufferUsageFlags) {
+  return device.createBuffer({
+    label,
+    size: Math.max(4, Math.ceil(size / 4) * 4),
+    usage: usage | GPUBufferUsage.COPY_DST,
+  });
+}
+
+export function upload(device: GPUDevice, data: ArrayBufferView, usage: GPUBufferUsageFlags, label: string) {
+  const result = buffer(device, label, data.byteLength, usage);
+  const bytes = new Uint8Array(data.buffer as ArrayBuffer, data.byteOffset, data.byteLength);
+  const padded = bytes.length === result.size ? bytes : new Uint8Array(result.size);
+  if (padded !== bytes) padded.set(bytes);
+  device.queue.writeBuffer(result, 0, padded);
+  return result;
+}
+
+export function bind(device: GPUDevice, layout: GPUBindGroupLayout, ...resources: GPUBindingResource[]) {
+  return device.createBindGroup({ layout, entries: resources.map((resource, binding) => ({ binding, resource })) });
+}

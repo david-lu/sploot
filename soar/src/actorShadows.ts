@@ -23,12 +23,33 @@ export function maskBuildingLines(mesh: THREE.Mesh<THREE.BufferGeometry, THREE.M
 const TILE = layout ? 512 : 1024, SIZE = 2 * TILE;
 const REACH = 14, STEP = 5, DEPTH = 800;
 
+export const actorTile = TILE;
+export function soldierCamera() {
+  return new THREE.OrthographicCamera(-REACH, REACH, REACH, -REACH, 0, DEPTH);
+}
+
+export function positionSoldierCamera(cam: THREE.OrthographicCamera, centre: THREE.Vector3, eye: THREE.Vector3, sun: THREE.Vector3) {
+  // Rotate into the sun's frame and snap to a whole far texel. Each
+  // smaller tile has an integer number of texels per far texel.
+  cam.up.set(0, 1, 0);
+  if (Math.abs(sun.y) > 0.99) cam.up.set(0, 0, 1);
+  cam.position.copy(sun).multiplyScalar(DEPTH / 2);
+  cam.lookAt(0, 0, 0);
+  cam.updateMatrixWorld();
+  const unit = 2 * REACH * STEP * STEP / TILE;
+  const c = centre.copy(eye).applyMatrix4(cam.matrixWorldInverse);
+  c.x = Math.round(c.x / unit) * unit;
+  c.y = Math.round(c.y / unit) * unit;
+  cam.position.add(c.applyMatrix4(cam.matrixWorld));
+  cam.updateMatrixWorld();
+}
+
 export class ActorShadows {
   readonly target = new THREE.WebGLRenderTarget(SIZE, SIZE, {
     depthTexture: new THREE.DepthTexture(SIZE, SIZE, THREE.FloatType),
   });
   readonly soldierViewProj = new THREE.Matrix4();
-  private camera = new THREE.OrthographicCamera(-REACH, REACH, REACH, -REACH, 0, DEPTH);
+  private camera = soldierCamera();
   private playerDepth = new THREE.MeshBasicMaterial({ colorWrite: false });
   private readonly batched = new WeakSet<THREE.Object3D>();
   private depth = new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.DoubleSide });
@@ -108,20 +129,8 @@ export class ActorShadows {
       r.render(scene, player);
       if (!soldiers) return;
 
-      // Rotate into the sun's frame and snap to a whole far texel. Each
-      // smaller tile has an integer number of texels per far texel.
       const cam = this.camera;
-      cam.up.set(0, 1, 0);
-      if (Math.abs(sun.y) > 0.99) cam.up.set(0, 0, 1);
-      cam.position.copy(sun).multiplyScalar(DEPTH / 2);
-      cam.lookAt(0, 0, 0);
-      cam.updateMatrixWorld();
-      const unit = 2 * REACH * STEP * STEP / TILE;
-      const c = this.centre.copy(eye).applyMatrix4(cam.matrixWorldInverse);
-      c.x = Math.round(c.x / unit) * unit;
-      c.y = Math.round(c.y / unit) * unit;
-      cam.position.add(c.applyMatrix4(cam.matrixWorld));
-      cam.updateMatrixWorld();
+      positionSoldierCamera(cam, this.centre, eye, sun);
       scene.overrideMaterial = this.depth;
       for (let i = 0; i < 3; i++) {
         cam.zoom = STEP ** -i;

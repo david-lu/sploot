@@ -1,0 +1,463 @@
+// The same painted surfaces and probe coefficients used by the Three materials.
+@group(1) @binding(8) var washField: texture_3d<f32>;
+@group(1) @binding(9) var plaster: texture_2d<f32>;
+@group(1) @binding(10) var mossDabs: texture_2d<f32>;
+
+const invPi = .318309886;
+fn irradiance(n: vec3f) -> vec3f {
+  return f.probe[0].rgb*.886227
+    + 1.023328*(f.probe[1].rgb*n.y+f.probe[2].rgb*n.z+f.probe[3].rgb*n.x)
+    + .858086*(f.probe[4].rgb*n.x*n.y+f.probe[5].rgb*n.y*n.z+f.probe[7].rgb*n.x*n.z)
+    + f.probe[6].rgb*(.743125*n.z*n.z-.247708)
+    + f.probe[8].rgb*(.429043*(n.x*n.x-n.y*n.y));
+}
+
+fn washCoords(p: vec3f, facade: vec2f, height: f32) -> vec3f {
+  let q = vec3f(facade.x,height,facade.y)*.135+p*.0088;
+  return q+q.zxy*vec3f(.21,-.37,.29);
+}
+fn mossWash(uv: vec3f, dx: vec3f, dy: vec3f, far: f32) -> vec3f {
+  let turn = 3.2*mat3x3f(.8,0,.6,0,1,0,-.6,0,.8);
+  let broad = textureSampleGrad(washField,repeatLinear,uv,dx,dy).rg-.5;
+  let small = textureSampleGrad(washField,repeatLinear,turn*uv,turn*dx,turn*dy).rg-.5;
+  return vec3f(.70*broad.r/(1.+1.8*abs(broad.r))+mix(.50,.20,far)*small.r,broad.g,small.g);
+}
+fn mossGreen(value: f32) -> vec3f {
+  let green = mix(vec3f(.024,.088,.039),vec3f(.063,.191,.042),smoothstep(-.26,.015,value));
+  return mix(green,vec3f(.164,.336,.058),smoothstep(-.025,.255,value));
+}
+fn dabSample(cell: vec2f, uv: vec2f, dx: vec2f, dy: vec2f) -> vec2f {
+  var h = fract(cell.xyx*vec3f(.1031,.1030,.0973));
+  h += dot(h,h.yzx+33.33);
+  let seed = fract((h.xxy+h.yzz)*h.zyx);
+  let a = 6.2831853*seed.z;
+  let turn = mat2x2f(cos(a),sin(a),-sin(a),cos(a));
+  return textureSampleGrad(mossDabs,repeatLinear,turn*uv+seed.xy,turn*dx,turn*dy).rg-128./255.;
+}
+fn stipple(scale: f32, along: vec2f, dx: vec2f, dy: vec2f) -> vec2f {
+  let uv = scale*along;
+  let grid = mat2x2f(1,0,-.57735,1.1547)*uv*1.7;
+  let cell = floor(grid);
+  let k = fract(grid);
+  let w = 1.-k.x-k.y;
+  let corner = select(cell,cell+1.,w<0.);
+  let t = vec3f(abs(w),select(k,1.-k.yx,w<0.));
+  let weight = normalize(t*t);
+  return weight.x*dabSample(corner,uv,dx*scale,dy*scale)
+       + weight.y*dabSample(cell+vec2f(1,0),uv,dx*scale,dy*scale)
+       + weight.z*dabSample(cell+vec2f(0,1),uv,dx*scale,dy*scale);
+}
+fn roofPaint(v: Surface) -> vec4f {
+  let face = abs(cross(dpdx(v.p),dpdy(v.p)));
+  var u = vec3f(1,1,-1);
+  var w = vec3f(.57,-.22,1);
+  if face.y<max(face.x,face.z) {
+    u = select(vec3f(1.25,0,0),vec3f(0,0,1.25),face.x>face.z);
+    w = vec3f(0,1.25,0);
+  }
+  let along = vec2f(dot(v.p,u),dot(v.p,w));
+  let dx = dpdx(along);
+  let dy = dpdy(along);
+  let foot = sqrt(.5*(dot(dx,dx)+dot(dy,dy)));
+  let patchUV = washCoords(v.p,v.projection.xy,v.volume.y);
+  let px = dpdx(patchUV);
+  let py = dpdy(patchUV);
+  let roof = textureSample(garden,clampLinear,v.volume.xz);
+  let depth = abs(roof.g/max(roof.a,1e-5)-v.volume.y);
+  if v.volume.y<=.26 || roof.r<=0. || depth>=.36 { return vec4f(0); }
+  let growth = roof.r*(2.-roof.a);
+  let far = smoothstep(.010,.052,foot);
+  let drift = mossWash(patchUV,px,py,far);
+  let fringe = (smoothstep(-.19,.19,drift.b)-.5)*(1.-.20*far);
+  let pool = growth+.48*(drift.g+fringe);
+  let reach = .017+.23*max(0.,pool-.25);
+  let feather = mix(.10,.29,smoothstep(-.16,.18,drift.r));
+  let cushion = smoothstep(.43-feather,.43+feather,pool+.38*drift.r);
+  let base = .56*smoothstep(.27,.58,growth);
+  var cover = mix(base,1.,cushion)*smoothstep(0.,.15,growth)*(1.-smoothstep(0.,reach,depth));
+  var value = drift.r+.23*(growth-.67);
+  var dab = 0.;
+  let paint = f.material.x*(1.-smoothstep(.22,.62,foot));
+  if paint>0. && cover>0. {
+    var marks = vec2f(0);
+    if far<1. { marks = stipple(.38,along,dx,dy); }
+    if far>0. { marks = mix(marks,stipple(.043,along,dx,dy),far); }
+    let edge = 1.-smoothstep(.055,.23,abs(value-.06));
+    let rim = 4.*cover*(1.-cover);
+    dab = paint*marks.x*mix(.26,1.,max(rim,edge))*(1.+.6*far);
+    let tuft = cover+rim*(.56*marks.y+.58*marks.x-.10*far);
+    let tip = smoothstep(.25,.70,tuft);
+    value += paint*rim*(.29*marks.y-.12*(1.-tip));
+    cover = mix(cover,tip,paint);
+  }
+  value += .18*dab;
+  let crown = smoothstep(.008,.11,value)-.5;
+  return vec4f(mossGreen(mix(value,.24*crown,.30*far))*(1.+.22*dab),cover);
+}
+
+fn washPosition(paper: vec3f) -> vec3f {
+  return (paper+paper.yzx*vec3f(.14,-.27,.33))/32.;
+}
+fn plasterUV(paper: vec3f) -> vec2f {
+  return vec2f(paper.x-paper.z,paper.y+dot(paper.xz,vec2f(.09,.15)));
+}
+fn washGround(pigment: vec2f, pools: vec3f, recess: f32) -> vec3f {
+  let pale = smoothstep(.066,.137,pigment.x);
+  let dark = 1.-smoothstep(-.171,-.095,pigment.x);
+  let cool = 1.-smoothstep(-.22,-.133,pigment.y);
+  let ochre = smoothstep(.13,.218,pigment.y);
+  let grey = vec3f(.207,.201,.192);
+  var ground = mix(grey,vec3f(.157,.166,.19),dark);
+  ground = mix(ground,vec3f(.271,.262,.222),pale);
+  ground *= 1.+ochre*vec3f(.19,-.14,-.32)+cool*vec3f(-.25,-.11,.23);
+  let chalk = smoothstep(.22,.30,pools.b+.24*pigment.x);
+  ground *= 1.+.21*pigment.x+.31*pools.r+.16*chalk;
+  ground = mix(grey,ground,f.wash.z);
+  ground = mix(ground,vec3f(.122,.122,.125),.8*recess);
+  return ground;
+}
+fn concreteGrain(base: vec3f, strength: f32) -> vec3f {
+  let grain = dot(base,luma)/max(.117*dot(draw.base.rgb,luma),.0001);
+  return select(base,draw.base.rgb*mix(1.,grain,.26*strength),draw.features.w>0.);
+}
+
+fn concrete(v: Surface, base: vec3f, d: f32, recess: f32) -> vec4f {
+  let q = washPosition(v.paper);
+  var pigment = textureSample(washField,repeatLinear,q).rg-.5;
+  pigment += .36*(textureSample(washField,repeatLinear,q*2.37).rg-.5);
+  let uv = plasterUV(v.paper);
+  let pools = textureSample(plaster,repeatLinear,uv*.48+.12*pigment).rgb-.5;
+  let polish = .16+.84*smoothstep(-.14,.16,pools.r);
+  pigment += .35*pools.rg;
+  let ground = washGround(pigment,pools,recess);
+  let strength = 1.-smoothstep(20.,145.,d);
+  let colour = concreteGrain(base,strength);
+  let wall = textureSample(plaster,repeatLinear,vec2f(v.p.x-v.p.z,v.p.y)/17.+.23*pigment).rgb;
+  let roof = textureSample(plaster,repeatLinear,(v.p.xz+v.p.y*vec2f(.31,.73))/9.+.23*pigment).rgb;
+  let coat = mix(wall,roof,smoothstep(.45,.85,v.projection.z))-.5;
+  let worn = smoothstep(.20,.29,coat.b+.28*pigment.x);
+  let tint = .52*coat.r+vec3f(.62,-.08,-.68)*coat.g+worn*vec3f(.25,.33,.41);
+  return vec4f(colour*ground*(1.+tint*f.wall.x*strength),polish);
+}
+
+// shadowColour.ts applies the local tint before borrowing light from the sky.
+// The second call, for cloud cover, has no direct daylight contribution.
+fn paintShadow(lit: vec3f, strength: f32, blocked: f32, ray: vec3f, d: f32, normalY: f32,
+               recess: f32, daylight: f32, wall: bool) -> vec3f {
+  var shade = smoothstep(0.,.65,strength);
+  if wall { shade *= mix(blocked,1.,abs(normalY)); }
+  var amount = select(0.,f.local.w*(1.-shade),daylight>0.);
+  if strength<=0. && amount<=0. { return lit; }
+  let light = max(1.-strength,0.);
+  let localLight = mix(pow(light,1.+f.shade.x),light,recess);
+  let below = .5*(1.-normalY)*(1.-recess);
+  let bounce = mix(vec3f(1),f.gain.rgb*(1.+below*f.shift.rgb),blocked);
+  var local = lit*mix(vec3f(1),localLight*bounce,f.local.z);
+  let bearing = cloudAway(ray);
+  let ink = mix(f.cloudInk.rgb,f.awayInk.rgb,bearing*f.awayInk.a);
+  let matchCloud = f.cloudInk.a*shade;
+  local = mix(local,ink*dot(local,luma),matchCloud*f.local.z);
+  if wall {
+    let vertical = 1.-smoothstep(.65,.98,normalY);
+    let available = saturate(dot(f.fill.rgb,luma)/max(daylight,1e-6));
+    let away = f.shift.w*bearing;
+    let gain = mix(1.,f.awayShade.w,away);
+    let reflected = min(1.,f.surface.x*gain)*vertical*available*f.atmosphere.x;
+    let value = dot(f.anti.rgb,luma);
+    let opposite = select(vec3f(1),f.anti.rgb/max(value,1e-6),value>1e-6);
+    let hue = mix(vec3f(1),mix(opposite,ink,f.cloudInk.a),.48);
+    let y = dot(local,luma);
+    local = mix(local,hue*y,reflected*shade*f.local.z);
+    let gap = max(dot(lit,luma)-y,0.);
+    local += hue*(gap*.34*reflected*(1.-.76*recess));
+    local = mix(local,f.awayShade.rgb*dot(local,luma),.65*away*shade*f.local.z);
+  }
+  if (f.shadowStyle.x==0. || d<=f.local.x) && (amount<=0. || d<=60.) { return local; }
+  var tint = max(f.fill.rgb,vec3f(0))*invPi;
+  if f.atmosphere.x>0. {
+    let h = f.eye.y+ray.y*d;
+    let band = mix(.25,.80,smoothstep(0.,1000.,h));
+    var painted = skyWithEdits(ray,.3*band/f.sky.x,mix(f.horizon.rgb,f.mid.rgb,band));
+    if f.shadowStyle.y==0. { painted = skyLight(ray); }
+    tint = mix(tint,painted,f.atmosphere.x);
+  }
+  var lightTint = tint;
+  tint = mix(tint,ink*dot(tint,luma),matchCloud);
+  if f.shadowStyle.y>0. || f.atmosphere.x<=0. {
+    let value = dot(lit,luma);
+    let skyValue = dot(tint,luma);
+    let fill = f.shade.z*min(.11*skyValue,.35*value);
+    tint *= min(1.-f.shade.w*strength,(value*light+fill)/max(skyValue,1e-6));
+    lightTint *= min(1.,.4*daylight/max(skyValue,1e-6));
+    amount *= .65*f.atmosphere.x;
+  }
+  let skyShadow = mix(lit*light,tint*(1.-f.shadowStyle.z),shade);
+  let shadow = mix(local,skyShadow,f.shadowStyle.x*smoothstep(f.local.x,f.local.y,d));
+  return mix(shadow,lightTint,amount*smoothstep(60.,f.shade.y,d));
+}
+fn wallLight(v: Surface, n: vec3f, facing: f32) -> vec2f {
+  let vertical = 1.-abs(n.y);
+  if vertical<=.001 { return vec2f(1); }
+  let axis = mat2x2f(v.axis.x,-v.axis.y,v.axis.y,v.axis.x);
+  let sun = axis*f.sun.xz;
+  let plane = axis*n.xz;
+  let tangent = vec2f(-plane.y,plane.x);
+  let uv = tangent/v.extent.xz;
+  let cells = length(uv*vec2f(textureDimensions(shelter).xz));
+  let offset = vec3f(uv.x,0,uv.y)*(3./max(cells,1e-6));
+  let change = textureSampleLevel(shelter,clampLinear,v.volume-offset,0).r
+              -textureSampleLevel(shelter,clampLinear,v.volume+offset,0).r;
+  var value = facadeValue(plane,sun);
+  if abs(change)<=.25 { return vec2f(mix(1.,value,vertical),1); }
+  let recess = smoothstep(.25,.70,abs(change))*vertical;
+  let opening = normalize(tangent)*sign(change);
+  value = mix(value,facadeValue(opening,sun),recess);
+  value = mix(1.,value,vertical)*(1.-.45*f.gain.w*recess);
+  let aperture = saturate(dot(opening,sun)/max(facing,1e-5));
+  return vec2f(value,mix(1.,aperture,recess));
+}
+
+fn wetReflection(n: vec3f, eye: vec3f, beam: vec3f, gloss: f32) -> vec3f {
+  let reflected = reflect(-eye,n);
+  let edge = 1.-saturate(dot(n,eye));
+  let fresnel = .044+.72*edge*edge*edge*edge;
+  let open = smoothstep(-.55,.14,reflected.y);
+  let shine = max(f.fill.rgb,vec3f(0))*(invPi*fresnel*open);
+  let side = smoothstep(0.,.12,dot(n,f.sun.xyz))*smoothstep(0.,.04,f.sun.y);
+  let gap = reflected-f.sun.xyz;
+  let lobe = exp2(-12.*dot(gap,gap));
+  let core = lobe*lobe*lobe;
+  let sun = beam*(side*(.055*lobe+.46*core*core)*(1.+3.*fresnel));
+  return f.surface.z*f.surface.w*gloss*(shine+sun);
+}
+fn sunReflection(v: Surface, n: vec3f, eye: vec3f, sunlight: vec3f, polish: f32) -> vec3f {
+  let facing = min(dot(n,f.sun.xyz),dot(n,eye));
+  if facing<=0. || f.sun.y<=0. { return vec3f(0); }
+  let wall = 1.-smoothstep(.15,.75,abs(n.y));
+  let tangent = vec2f(-n.z,n.x);
+  let across = dot(v.projection.xy,tangent);
+  let tilt = wall*tangent*across*(.28+1.5*across*across);
+  let normal = normalize(n+vec3f(tilt.x,0,tilt.y));
+  let gap = reflect(-f.sun.xyz,normal)-eye;
+  let low = 1.-smoothstep(.08,.55,f.sun.y);
+  let sheen = exp2(-14.*dot(gap,gap));
+  let streak = exp2(-90.*dot(gap.xz,gap.xz)-10.*gap.y*gap.y);
+  let glint = streak*streak*streak*streak;
+  let edge = 1.-facing;
+  let fresnel = 1.+2.*edge*edge*edge;
+  let visible = smoothstep(0.,.09,facing)*smoothstep(0.,.035,f.sun.y);
+  let peak = max(max(sunlight.r,sunlight.g),max(sunlight.b,1e-5));
+  let beam = sunlight*mix(vec3f(1),sunlight/peak,.85*low);
+  let gloss = polish*smoothstep(.20,.43,dot(n.xz,v.projection.xy));
+  return beam*visible*fresnel*(.026*sheen+wall*mix(.015,1.,low)*gloss*(.8*streak+8.*glint));
+}
+
+fn paintedSurface(v: Surface, n: vec3f, plane: vec3f, base: vec3f, d: f32, ray: vec3f,
+                  occluded: f32, recess: f32, joint: vec3f, polish: f32, bare: f32) -> vec3f {
+  let wall = draw.uv1.w>0.;
+  let away = f.shift.w*cloudAway(ray);
+  var sun = f.beam.rgb;
+  var facing = saturate(dot(n,f.sun.xyz));
+  var facade = vec2f(1);
+  if wall {
+    let filterRGB = f.awaySun.rgb*(dot(sun,luma)/max(dot(sun*f.awaySun.rgb,luma),1e-6));
+    sun *= mix(vec3f(1),filterRGB*f.awaySun.w,away);
+    facade = wallLight(v,plane,facing);
+    facing *= facade.y;
+  }
+  let beam = max(f.sun.y,facing);
+  var blocked = 1.-facing/max(beam,1e-6);
+  if wall { blocked = mix(1.-smoothstep(0.,.10,facing),blocked,abs(plane.y)); }
+  let daylight = max(f.fill.rgb+beam*sun,vec3f(0));
+  let lit = base*daylight*invPi;
+  let direct = base*sun*(facing*invPi);
+  var received = direct*(1.-occluded);
+  if draw.flags.x==2. {
+    let t = saturate(v.uv.x);
+    var thin = select(smoothstep(.34,.94,t),t,v.uv1.x<1.5);
+    if abs(v.uv1.x-2.)<.5 { thin = 0.; }
+    let toward = max(0.,dot(ray,f.sun.xyz));
+    received *= 1.+vec3f(.68,.43,.06)*thin*(.45+.55*abs(v.uv.y))*toward*toward;
+  }
+  let indirect = base*irradiance(n)*invPi;
+  let depth = mix(f.windows.x,f.windows.y,away);
+  let fade = smoothstep(.35,1.,d/max(1.,f.windows.z));
+  let cover = mix(depth,.46,fade)*recess;
+  let lost = max(direct-received,vec3f(0));
+  // Performance walls combine cloud cover with the cast shadow. Inferring
+  // indirect light from that combined loss would darken unshadowed windows
+  // when only the city shadow is switched off.
+  var fill = indirect;
+  if !fastLighting || !wall {
+    fill += min(received,lost*((1.-f.sun.w)/max(f.sun.w,.35)));
+  }
+  let shaded = received+indirect-cover*fill;
+  let strength = max(.5*occluded,saturate((dot(lit,luma)-dot(shaded,luma))/max(dot(lit,luma),1e-6)));
+  blocked = mix(blocked,1.,occluded);
+  var c = paintShadow(lit,strength,blocked,ray,d,n.y,recess,dot(daylight,luma)*invPi,wall);
+  let share = min(vec3f(1),(1.-cover)*fill/max(shaded,vec3f(1e-6)));
+  c *= 1.-share*(1.-joint);
+  let exposed = (1.-recess)*(1.-occluded);
+  let gain = f.surface.y*smoothstep(60.,.55*f.air.y,d);
+  c += direct*gain*exposed;
+  if wall {
+    let normal = normalize(mix(plane,n,.2));
+    let reflection = f.wall.w*mix(1.,f.windows.w,away)*facade.y*bare;
+    c += f.surface.z*reflection*exposed*sunReflection(v,normal,-ray,sun,polish);
+    if f.surface.w>0. {
+      let gloss = mix(.22,.34+1.25*polish,bare)*(1.-recess);
+      c += wetReflection(normal,-ray,sun*(1.-occluded)*reflection,gloss);
+    }
+  }
+  return c*facade.x;
+}
+
+// The charcoal materials bind paper and the actor brush to the two
+// texture slots used for relief and the roof on concrete.
+fn charcoalSample(p: vec3f, weights: vec3f) -> f32 {
+  let flat = textureSample(bump,repeatLinear,p.xy).r;
+  if draw.charcoal.w==0. { return flat-.5; }
+  let yz = textureSample(bump,repeatLinear,p.zy).r;
+  let xz = textureSample(bump,repeatLinear,p.xz).r;
+  return dot(weights,vec3f(yz,xz,flat))-.5;
+}
+fn actorStroke(uv: vec2f) -> vec2f {
+  return textureSampleBias(garden,repeatLinear,uv,.85*select(0.,1.,draw.features.x==1.)).rg-.5;
+}
+// The flank and flippers use different regions of the same atlas.
+// Keep the stroke coordinates in the rest pose as the whale swims.
+fn whalePaint(v: Surface) -> vec3f {
+  let uv = v.uv;
+  let blade = v.root;
+  var flow = mix(uv,blade.xy,blade.z);
+  flow.y += .035*sin(flow.x*14.+flow.y*5.);
+  let wash = actorStroke(flow*vec2f(3.4,1.85));
+  let dry = actorStroke(flow*vec2f(11,6)+wash*.075);
+  let away = smoothstep(.02,.08,length(uv-vec2f(.274,.636)));
+  let strength = f.material.x*mix(.24,1.,away);
+  var drag = (wash.yx*.017+dry*.012)*strength;
+  drag.y *= smoothstep(0.,.02,abs(uv.y-.2));
+  let body = textureSampleGrad(albedo,filtering,uv+drag,dpdx(uv),dpdy(uv)).rgb;
+  let fin = textureSampleGrad(albedo,filtering,blade.xy+drag,dpdx(blade.xy),dpdy(blade.xy)).rgb;
+  let detail = v.paper.zx+vec2f(-.46,.57)*v.paper.y;
+  let scumble = actorStroke(detail*.058+dry*.052);
+  let bristles = actorStroke(detail*vec2f(.32,.41)+scumble*.06);
+  let pigment = .78*wash+.62*dry+.46*scumble+.32*bristles;
+  var paint = mix(body,fin,blade.z)*(1.+strength*(pigment.x+vec3f(.45,.02,-.38)*pigment.y));
+  if uv.x<0. {
+    let p = blade.xy-vec2f(.09,0);
+    let r = length(p);
+    let ray = sin(56.*atan2(p.y,p.x)+9.*r);
+    let iris = smoothstep(.395,.455,r)*(1.-smoothstep(.57,.69,r));
+    let amber = vec3f(.69,.33,.115)*(.62-p.y*.55+.12*ray);
+    paint = vec3f(.018,.014,.017)+amber*iris;
+    paint += vec3f(.12,.17,.21)*smoothstep(.06,.39,p.y-.2*p.x)*(1.-smoothstep(.59,.87,r));
+    paint += vec3f(2.1,2.2,2.3)*(1.-smoothstep(.08,.125,length(p-vec2f(.23,.23))));
+  }
+  return max(paint,vec3f(0));
+}
+fn actorPaint(v: Surface, base: vec3f, w: vec3f) -> vec3f {
+  if draw.features.x==1. {
+    var p = v.paper/2.4;
+    p.y += .11*p.z*p.z+.045*sin(p.x*3.+p.z*5.);
+    p.x += .055*sin(3.6*p.z+p.y);
+    let wash = w.x*actorStroke(p.zy*vec2f(.22,.32))
+             + w.y*actorStroke(p.zx*vec2f(.24,.34)+.35)
+             + w.z*actorStroke(p.xy*vec2f(.25,.33)-.4);
+    let hide = smoothstep(.025,.09,base.r)*(1.-smoothstep(.42,.95,base.r));
+    let load = f.material.x*mix(.17,1.,hide);
+    let tint = vec3f(.54,.58,.64)*wash.x+vec3f(.32,.05,-.29)*wash.y;
+    return base*max(vec3f(.21),1.+load*tint);
+  }
+  if draw.charcoal.w==1. {
+    let olive = smoothstep(0.,.12,(base.g-max(base.r,base.b))/max(.001,base.g));
+    return mix(base,vec3f(dot(base,luma)),.62*olive);
+  }
+  if draw.charcoal.y>0. {
+    let flow = v.paper.yx+vec2f(.34,.11)*v.projection.xz;
+    let sweep = actorStroke(flow*vec2f(.74,1.42));
+    let crest = v.projection.y+.17*v.projection.x+.10*sweep.g;
+    let chalk = (1.-smoothstep(.03,.10,abs(crest-4.07)))*smoothstep(-.04,.14,sweep.r);
+    let paint = sweep.r*vec3f(.50,.46,.40)+sweep.g*vec3f(.26,.07,-.16)+chalk*vec3f(.27,.24,.19);
+    return base*(1.+f.material.x*paint);
+  }
+  return base;
+}
+fn charcoal(v: Surface, n: vec3f, eye: vec3f, albedo: vec3f, occluded: f32) -> vec3f {
+  let hair = draw.charcoal.y;
+  let skin = draw.charcoal.z;
+  let p = v.paper;
+  let weights = pow(abs(v.projection),vec3f(4));
+  let w = weights/max(.001,weights.x+weights.y+weights.z);
+  let base = actorPaint(v,albedo,w);
+  let tooth = charcoalSample(p*1.24,w);
+  let smudge = charcoalSample(p*.34+.14,w);
+  let drag = p+p.y*(1.-hair)*vec3f(.52,0,-.46);
+  let stroke = charcoalSample(drag*vec3f(.92,.062,.88)+.32,w);
+  let grain = mix(.61*tooth+.31*smudge+.52*stroke,.21*tooth+.15*smudge+.89*stroke,hair);
+  let light = dot(n,f.sun.xyz)*(1.-occluded);
+  let direct = base*f.beam.rgb*(max(light,0.)*invPi);
+  let indirect = base*irradiance(n)*invPi;
+  let viewDot = dot(n,eye);
+  let facing = abs(viewDot);
+  let face = smoothstep(.83,1.,skin);
+  let features = face*smoothstep(.105,.228,p.z)*smoothstep(3.5,3.63,p.y);
+  let plane = max(face*smoothstep(.15,.76,facing),.9*features);
+  let wash = face*(1.-smoothstep(.04,.19,abs(p.x)))*smoothstep(3.71,3.77,p.y)*(1.-smoothstep(3.89,4.05,p.y));
+  let gap = light-.285+.24*plane;
+  let transition = 1.-smoothstep(.03,.29,abs(gap));
+  let shadowGrain = .45*grain;
+  let feather = clamp(.5*fwidth(gap),.065,.13);
+  let rubbed = gap+(.56-.23*skin+.17*stroke)*shadowGrain;
+  let lit = smoothstep(-feather,feather,rubbed);
+  let deep = 1.-smoothstep(-.29,-.02,light+.22*shadowGrain);
+  let shadow = vec3f(.68,.59,.57)-deep*vec3f(.19,.17,.12);
+  var tone = mix(shadow,vec3f(1.12,1.05,.96),lit);
+  tone = mix(tone,vec3f(1.03,1,.96),.19*skin+.52*plane+.26*wash);
+  let pressure = (.14+.16*(1.-lit)+.79*transition)*(1.-.46*skin-.26*plane-.23*wash);
+  let coverage = .16/(.16+fwidth(viewDot));
+  let rim = 1.-smoothstep(0.,.32,facing);
+  let edge = (.65-.25*hair)*(1.-features)*rim*coverage;
+  tone *= mix(vec3f(1),vec3f(.94,1.08,1.24),hair*(1.-lit));
+  let bounce = (.30+.16*deep)*(1.05-.5*n.y);
+  let reflected = .22+.24*plane+bounce*(1.-lit)*(1.-plane);
+  let skyEdge = (1.-smoothstep(.02,.55,facing))*smoothstep(-.32,.63,n.y);
+  var c = direct+indirect*(1.+reflected+vec3f(.58,.73,1)*skyEdge*(1.-plane));
+  c *= .78*tone;
+  let sky = max(f.fill.rgb,vec3f(0));
+  let fill = sky*sqrt(1.+dot(f.beam.rgb,luma)/max(dot(sky,luma),1e-6));
+  let shaded = base*shadow*fill*(1.5*invPi);
+  c += .46*max(shaded-c,vec3f(0));
+  if f.surface.w>0. {
+    let gloss = (.64+.26*hair-.44*skin)*(1.+.38*stroke);
+    c += wetReflection(n,eye,f.beam.rgb*saturate(light/max(.001,dot(n,f.sun.xyz))),gloss);
+  }
+  let graphite = 1.+pressure*mix(grain,shadowGrain,max(transition,1.-lit))*(1.-.45*hair);
+  return c*max(.035,graphite*(1.-edge));
+}
+fn plantPaint(v: Surface) -> vec4f {
+  if v.uv1.x>=2.5 { return v.colour; }
+  let t = saturate(v.uv.x);
+  let side = clamp(v.uv.y,-1.,1.);
+  let blade = v.uv1.x<1.5;
+  var base = max(mix(vec3f(dot(v.paper,luma)),v.paper,f.wall.y),vec3f(0))*.93;
+  let height = max(v.root.x,0.)+select(0.,.40*t,blade);
+  var alpha = mix(.16,1.,smoothstep(0.,.11,height));
+  var shadow = 1.;
+  if blade {
+    let uv = vec2f(t,(v.uv1.y+.5+.5*side)/4.);
+    let pixel = 1./max(v.root.z,1.);
+    let lod = clamp(log2(64.*pixel),0.,4.);
+    let stroke = textureSampleLevel(mask,clampLinear,uv,lod).rg;
+    alpha *= mix(1.,stroke.r,1.-smoothstep(.09,.44,pixel));
+    shadow = stroke.g;
+    base *= 1.+v.colour.rgb*mix(t,t*t,.7);
+  }
+  if f.material.z>0. {
+    let pull = .26*f.sun.xz;
+    let beam = f.sun.w*smoothstep(0.,.25,f.sun.y);
+    let strength = shadow*v.root.y*(1.-smoothstep(0.,.25,v.root.x));
+    base *= 1.-(.22+.13*exp(-8.*dot(pull,pull))*beam)*strength*vec3f(1,.85,.51);
+  }
+  return vec4f(base,alpha);
+}

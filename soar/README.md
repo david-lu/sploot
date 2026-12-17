@@ -8,6 +8,35 @@ npm install
 npm run dev          # http://localhost:5181
 ```
 
+### WebGPU on this branch
+
+The city and movement park try WebGPU first. When the main checkout is using port 5181, run `npm run dev -- --port 5182` here. Compare [the WebGPU city](http://localhost:5182/) with [the WebGL city](http://localhost:5182/?renderer=webgl). Use `?debug=1` for the sidebar and `?renderer=webgl&debug=1` to open it in WebGL.
+
+[Play on High at native resolution](http://localhost:5182/?performance=high) or [try Low](http://localhost:5182/?performance=1). Both links turn adaptive sharpness off, use full pixel density for the world and clouds, and show the FPS counter. They leave saved preferences untouched. The desktop pixel ratio limit is 2×, which draws 3024 × 1964 pixels on a 1512 × 982 Retina screen in full screen mode. Windowed mode uses the available area.
+
+High keeps the detailed building paint, roof gardens, normal maps, four-sample coverage, eight-sector Kuwahara filter and SMAA. It uses 4× wall filtering, halves the automatic building mesh and pencil distances, and draws exposed rebar only on nearby meshes. Manual mesh distances still override the automatic setting.
+
+Under **Quality → Image**, WebGPU materials and atmosphere can be adjusted independently.
+
+- **Cached** atmosphere on High and Low shares scattered light and cloud shadows through two view-aligned volumes. The GPU interpolates cloud lighting from vertices, adjusts tessellation to pixel density, uses fewer shadow and paint samples, and simplifies boundary washes. It skips screen-space ambient occlusion. **Per pixel** on Medium and Ultra restores the full atmosphere, geometry thresholds, brushwork and screen-space occlusion.
+- **Detailed** materials on Medium, High and Ultra keep the full concrete and roof shaders. Low uses **Performance** materials.
+
+To match the previous High, start with High and choose Per pixel. Under Buildings, set Mesh distances and Pencil distance to 100%, Exposed rebar to All meshes, and Wall filtering to 8×. The WebGPU controls leave the WebGL shader paths unchanged.
+
+Check `soar.renderer.domElement.dataset.renderer` in the city console. Without a WebGPU adapter the game starts in WebGL. If GPU validation fails or the device is lost, the city restarts the run in WebGL and logs the reason. Inspect `soar.gpuFailure` after the restart. A refresh retries WebGPU. When session storage is disabled, the recovery URL includes `?renderer=webgl` to avoid a reload loop. Removing that parameter retries WebGPU.
+
+The city keeps Three.js for scene management, rigging, animation, culling and asset loading. The native passes in `src/gpu/` share lighting, palette, cloud placement, shadow cameras and fish sampling with WebGL. They draw the skyline, cloud layers, shadows, opaque surfaces, pencil lines and effects, then apply haze blur, bloom, tone mapping, paint and SMAA. The park uses Three’s WebGPU renderer for standard materials.
+
+Visual parity is still in progress. The native renderer uses a painted sky where WebGL can blend in atmospheric scattering at night. Some outpost materials, shadow edges and brushwork can differ. Native effects share the world’s four-sample depth buffer even when the separate effects antialiasing option is off.
+
+Run `npm run test:webgpu` with Chrome installed, or set `CHROME_PATH` to a Chromium executable with hardware WebGPU access. The isolated Vite server exercises both maps, flight, mounting Walrus, rain, combat effects, quality changes and resizing. The recovery check deliberately submits an invalid shader labelled `Recovery probe`, verifies WebGL recovery and then reloads back into WebGPU.
+
+- `npm run test:webgpu -- --native --high` measures the live Chrome animation loop at 3024 × 1964 pixels on High. Omit `--high` to test Low. It verifies the preset, checks the canvas dimensions throughout, counts rendered frames, and waits for GPU completion at the end of each sample. The five samples cover spawn, both cloud views, calling Walrus, and a missile trail with an explosion while mounted. It prints the mean FPS, 95th percentile frame interval, peak interval, number above 25 ms and final GPU wait. Timings vary with hardware, power source and display refresh rate.
+- `npm run test:webgpu -- --compare` checks 16 matched views at 1280 × 720 on each of Medium and High, including both sun directions at several times of day. It measures absolute RGB channel differences against live WebGL frames with matched exposure. It requires a preset mean below 2 and each view below 4 on a 0–255 scale. This measures image agreement only for these cameras and settings.
+- `npm run test:webgpu -- --benchmark` compares High at 1920 × 1080 with adaptive sharpness off. The three scene timings include simulation and rendering, waiting for GPU completion after each four-frame batch. The reported scene p95 describes the batch averages. The Walrus, mount and missile checks wait after every frame so that brief stalls stay visible. The missile test triggers an explosion and animates a smoke trail in front of the camera.
+
+### Movement park
+
 Open the [movement park](http://localhost:5181/course/) to practice in a separate map. Select an area at the top or press **1–7** for the plaza, bowl, banks, boulders, climbing wall, flight deck or [Ridge](http://localhost:5181/course/?area=ridge). The URL keeps your chosen starting point. **R** resets there, **T** returns to the plaza, and **City** opens the main game. Drag to orbit, scroll to zoom and press **Esc** to pause.
 
 On the Ridge, follow the dirt path under the stone bridge to the summit, or traverse the fractured rock on either side. Try the curved quarter pipes and stairs, the [30° to 90° banks](http://localhost:5181/course/?area=banks), or the [wall](http://localhost:5181/course/?area=wall) with an overhang and a gap in the climbing surface. On the [flight deck](http://localhost:5181/course/?area=flight), press **E** or tap **Launch toward wall** for a repeatable wingsuit approach. Hold **Space** to grab the wall. The park uses the same movement, character rig and Rapier surface queries as the city. Coloured grips mark the gym walls visually. The collision mesh determines where Fey can climb.

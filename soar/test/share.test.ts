@@ -163,6 +163,29 @@ describe('sharing Soar settings', () => {
     expect(openSettingsFile(JSON.stringify(file), range)).toBeNull();
   });
 
+  it('keeps earlier quality files on detailed lighting and saves the performance option', async () => {
+    const source = settings();
+    const file = JSON.parse(settingsFile(source, true));
+    delete file.soar.personal.quality.fullShading;
+    expect(openSettingsFile(JSON.stringify(file), range)).toEqual(source);
+    source.quality = { ...source.quality, fullShading: false };
+    expect(openSettingsFile(settingsFile(source, true), range)).toEqual(source);
+    expect(await openSettingsCode(await settingsCode(source, true), range)).toEqual(source);
+  });
+
+  it('preserves both historic WebGPU lighting modes and round-trips the split High preset', async () => {
+    const source = settings();
+    for (const fullShading of [false, true]) {
+      const file = JSON.parse(settingsFile(source, true));
+      file.soar.personal.quality.fullShading = fullShading;
+      delete file.soar.personal.quality.perPixelAir;
+      expect(openSettingsFile(JSON.stringify(file), range)?.quality).toMatchObject({ fullShading, perPixelAir: fullShading });
+    }
+    source.quality = { ...QUALITY_PRESETS.High };
+    expect(source.quality).toMatchObject({ fullShading: true, perPixelAir: false, richPaint: true, smaa: true });
+    expect(await openSettingsCode(await settingsCode(source, true), range)).toEqual(source);
+  });
+
   it('opens older flag settings at the matching slider endpoints', async () => {
     const source = settings();
     source.quality = { ...QUALITY_PRESETS.Low, hazeLight: 6, longProps: 1250, npcDetail: 16 };

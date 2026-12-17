@@ -3,7 +3,7 @@
  * chase camera and the HUD.
  */
 
-import { QUALITY_LABELS, QUALITY_PRESETS, readQuality, validNearCloudRange } from './quality';
+import { applyQuality, QUALITY_LABELS, QUALITY_PRESETS, readQuality, validNearCloudRange } from './quality';
 import { buildingLabels, qualityPanel } from './qualityPanel';
 import * as THREE from 'three';
 import { uploadPrefix } from './uploads';
@@ -60,6 +60,8 @@ import { buildingLevels, validLodDistance, validReduction, type BuildingLevels }
 import { City, NEAR_SHADOW_FILTER, SATURATION as BUILDING_SATURATION } from './city';
 import { CitySolid } from './solid';
 import { PhysicsDebug } from './physicsDebug';
+import { GpuRenderer, fallback, takeGpuFailure } from './gpu/device';
+import { GpuPicture } from './gpu/picture';
 import { EDGE_LAYER, SEE_THROUGH_LAYER, Picture, createRenderer } from './takram';
 import { ActionSounds } from './actionSounds';
 import { AMBIENT_SOUNDS, Sound, validAmbientSound } from './sound';
@@ -198,8 +200,12 @@ function showNoclip() { panel.show('Noclip', flyer.noclip); hudClock = 1; }
 const sound = new Sound(import.meta.env.BASE_URL);
 const actions = new ActionSounds(sound);
 // --- Rendering ---
-const renderer = createRenderer();
-renderer.shadowMap.enabled = true;
+const gpuFailure = takeGpuFailure();
+const gpu = gpuFailure || query.get('renderer') === 'webgl' ? null : await GpuRenderer.create();
+const renderer = gpu ?? createRenderer();
+if (renderer instanceof THREE.WebGLRenderer) renderer.shadowMap.enabled = true;
+renderer.domElement.dataset.renderer = gpu ? 'webgpu' : 'webgl';
+gpu?.device.pushErrorScope('validation');
 /** The sharpest it's drawn (device pixels to a page pixel): the display's own, up to 2, or less if the options say. */
 let requestedRatio = CLEAR.sharp;
 let MAX_RATIO = layout ? mobileRatio(innerWidth, innerHeight) : requestedRatio;
@@ -260,12 +266,15 @@ sky.mesh.visible = false;
 scene.add(sky.mesh);
 // (And what looking at the sun does: its glare over the picture. glare.ts.)
 const glare = new SunGlare(document.getElementById('app')!, world);
-// The picture (takram.ts): takram's atmosphere and volumetric clouds (soar's own clouds, as its weather), the
-// aerial perspective, bloom and AgX, through pmndrs' postprocessing.
-const picture = new Picture(renderer, scene, camera, skySun, import.meta.env.BASE_URL, world.clouds);
+// Both backends share the atmospheric tables, exposure and palette solver.
+// The WebGPU pass graph and the WebGL composer own separate drawing resources.
+const picture = renderer instanceof GpuRenderer
+  ? new GpuPicture(renderer, scene, camera, skySun, import.meta.env.BASE_URL, world.clouds)
+  : new Picture(renderer, scene, camera, skySun, import.meta.env.BASE_URL, world.clouds);
 const mapClouds = picture.clouds;
 const rain = makeRain(world.blocks, picture.wisps.uniforms, picture.cloudShadows.u('shadowSky'));
 rain.mesh.layers.set(SEE_THROUGH_LAYER);
+if (picture instanceof GpuPicture) picture.rain = rain.mesh.material.uniforms;
 scene.add(rain.mesh);
 
 const view = new WorldView(world);
@@ -297,6 +306,7 @@ world.movingFloor = whale.floor;
 const walrus = new WalrusView();
 scene.add(fish, whale, walrus);
 const city = new City([sun, sunNear], picture.cityShadow);
+if (picture instanceof GpuPicture) picture.buildings = city.paint;
 const MID_GREY = new THREE.Color(0.5, 0.5, 0.5), midGreyScene = new THREE.Color();
 const EDGE_RED = new THREE.Color(0.85, 0.01, 0.01), edgeScene = new THREE.Color(), bouncePick = new THREE.Color(), bounceScene = new THREE.Color();
 scene.add(city.group);
@@ -991,6 +1001,16 @@ const options = (() => {
   } catch { Object.assign(o, presetViews(DEFAULT_LOOK)); }
   return o;
 })();
+// A native-resolution run should not replace the player's saved preferences.
+const performanceMode = query.get('performance');
+const nativeRun = performanceMode === '1' || performanceMode === 'high';
+if (nativeRun) {
+  applyQuality(options, performanceMode === 'high' ? 'High' : 'Low');
+  options.sharp = CLEAR.sharp;
+  options.cloudSharp = true;
+  options.fps = true;
+  options.adaptiveSharpness = false;
+}
 const flightLook = new FlightLook(options.steerWithCamera);
 /** Curves and cloud colours refresh through their editors instead of individual controls. */
 const SKY_KNOBS: Record<Exclude<keyof Look, 'hazeProfile' | CloudColourKey>, string> = {
@@ -1072,7 +1092,7 @@ function applyOptions() {
   flyer.diveStrength = options.diveStrength;
   flyer.flareStrength = options.flareStrength;
   for (const id of ['help', 'anim', 'hud', 'fps', 'where'] as const) {
-    const visible = debug ? options[id] : id === 'hud';
+    const visible = debug || (nativeRun && id === 'fps') ? options[id] : id === 'hud';
     document.getElementById(id)!.classList.toggle('hidden', !visible);
   }
   // Draw distance: nothing's drawn past it (the haze has nearly all of it by then).
@@ -1197,7 +1217,7 @@ function applyOptions() {
     if (renderer.getPixelRatio() !== limit) renderer.setPixelRatio(limit);
   }
   if (sharing.previewing) return;
-  try { localStorage.setItem('soar.options', JSON.stringify(options)); } catch { /* (not kept, then) */ }
+  try { if (!nativeRun) localStorage.setItem('soar.options', JSON.stringify(options)); } catch { /* (not kept, then) */ }
 }
 const panel = new Panel(debug);
 let sharing: ReturnType<typeof sharePanel>;
@@ -2280,7 +2300,7 @@ function frame(now: number) {
     rate.since = now; rate.frames = 0; rate.worst = 0;
     last = now;
   }
-  if (debug) showPace(now, now - last);
+  if (debug || nativeRun) showPace(now, now - last);
   // (soar.timeScale slows everything down, to watch an animation: soar.timeScale = 0.1 in the console.)
   if (!paused) keepPace((now - last) / 1000);
   // Hold a hit briefly, then ease back up to speed. Counted in real time.
@@ -2500,6 +2520,7 @@ function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: numb
   markWalrus();
   markExecutable(held);
   soldierHealth.update(soldiers.nearby, camera);
+  if (picture instanceof GpuPicture) picture.time = clock;
   fish.update(clock, camera, rp, flyer.vel, !flyer.noclip && (flyer.mode === 'flying' || flyer.mode === 'mounted'));
   rain.update(clock, camera.position, flyer.vel);
   city.wind.value = clock;
@@ -2512,7 +2533,7 @@ function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: numb
   // (The clouds' bounce light the colour picked, on the screen, whatever the exposure.)
   picture.clouds.setBounceColour(picture.screenColour(bouncePick.set(options.cloudBounceColour), bounceScene));
   picture.clouds.outline(options.cloudLine ? options.cloudOutlineWidth : 0, options.cloudLineDark, options.cloudOutlineGrain, renderer.getPixelRatio(), options.cloudOutlineByDist);
-  if (inspectWalls.mask) city.drawWallAO(renderer, scene, camera);
+  if (inspectWalls.mask && renderer instanceof THREE.WebGLRenderer) city.drawWallAO(renderer, scene, camera);
   else picture.render(dt || 1 / 60);
   if (shaking) camera.quaternion.copy(shake.saved);
 }
@@ -2526,6 +2547,7 @@ export async function prepare(progress: (label: string, fraction: number) => voi
     sharing.openLink(),
     walrus.loadDetail(`${base}characters/walrus-lods.bin`),
     picture.atmosphere, picture.clouds.brushes, loadCharcoal(),
+    ...(picture instanceof GpuPicture ? [picture.finish.ready] : []),
     city.loadStrokes(`${base}edges/pencil.png`),
     city.load(`${base}city/buildings.glb`, world), CitySolid.ready,
     RoofProps.load(gunners, `${base}city/rooftops.glb`).then(props => { roofProps = props; }),
@@ -2554,7 +2576,9 @@ export async function prepare(progress: (label: string, fraction: number) => voi
   flyer.sprintSpeed = fey.pace.sprint;
   setUpCity();
   scene.add(roofProps.group);
-  picture.batchPlayerShadow(fey.root);
+  if (picture instanceof Picture) picture.batchPlayerShadow(fey.root);
+  // Upload static walls and pencil ribbons before a new building enters view.
+  if (picture instanceof GpuPicture) picture.prepareShaders([city.group]);
   picture.prepareShaders([fey.root, fey.wings, roofProps.group]);
   prepareActors();
 
@@ -2578,9 +2602,14 @@ export async function prepare(progress: (label: string, fraction: number) => voi
   await nextFrame();
   await landscapeReady();
   draw(held, 0, 0, 1);
+  if (gpu) {
+    const error = await gpu.device.popErrorScope();
+    if (error) fallback('WebGPU startup validation • ' + error.message);
+  }
 }
 
 export function play() {
+  if (gpuFailure) banner('WebGPU stopped. Running in WebGL. Reload to retry WebGPU.', 8);
   if (layout) {
     const collapse = document.getElementById('collapse');
     collapse?.addEventListener('click', syncPause);
@@ -2612,7 +2641,7 @@ export function play() {
 }
 
 // For poking at in the console.
-Object.assign(window, { soar: { picture, flyer, world, camera, cam, fey, view, gunners, gunnerBodies, effects, renderer, where, goTo, get noclip() { return flyer.noclip; }, set noclip(on: boolean) { setNoclip(on); }, get timeScale() { return timeScale.value; }, set timeScale(v: number) { timeScale.value = v; } } });
+Object.assign(window, { soar: { gpuFailure, picture, flyer, world, camera, cam, fey, view, gunners, gunnerBodies, effects, renderer, where, goTo, get noclip() { return flyer.noclip; }, set noclip(on: boolean) { setNoclip(on); }, get timeScale() { return timeScale.value; }, set timeScale(v: number) { timeScale.value = v; } } });
 
 // --- The animation's state, as monet shows its pose blend, for watching the mechanics.
 const animEl = $('anim');

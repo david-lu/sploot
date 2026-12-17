@@ -51,7 +51,7 @@ export function qualityPanel(panel: Panel, options: Options, applyOptions: () =>
     }
     return group;
   };
-  qualityGroup('Image', ['richPaint', 'smaa', 'effectAA']);
+  qualityGroup('Image', ['richPaint', 'smaa', 'effectAA', 'fullShading', 'perPixelAir']);
   const clouds = qualityGroup('Clouds and haze', ['cloudMesh', 'cloudInk', 'cloudPaint', 'cloudLight', 'hazeLight', 'separateHaze', 'distantClouds']);
   const nearLabel = 'Nearby clouds';
   panel.number(clouds, {

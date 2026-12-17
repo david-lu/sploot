@@ -58,8 +58,8 @@ export function bindFishLight(shader: THREE.WebGLProgramParametersWithUniforms, 
  * new coverage into that texel on the GPU, without reading a shadow map back. */
 export class SchoolLight {
   private readonly target: THREE.WebGLRenderTarget;
-  private readonly centres: THREE.BufferAttribute;
-  private readonly samples: THREE.BufferAttribute;
+  readonly centres: THREE.BufferAttribute;
+  readonly samples: THREE.BufferAttribute;
   private readonly points: THREE.Points<THREE.BufferGeometry, THREE.ShaderMaterial>;
   readonly uniforms: Record<string, THREE.Uniform> = {
     fullFishMesh: new THREE.Uniform(false),
@@ -120,6 +120,9 @@ export class SchoolLight {
     this.points = new THREE.Points(geometry, material);
     this.points.frustumCulled = false;
   }
+
+  get width() { return this.target.width; }
+  get sampleCount() { return this.count; }
 
   begin() { this.count = 0; }
 

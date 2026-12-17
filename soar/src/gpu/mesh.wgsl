@@ -1,0 +1,572 @@
+// The bindings for a material are common to the shadow and forward pipelines.
+struct Draw {
+  model: mat4x4f,
+  bindPose: mat4x4f,
+  base: vec4f,
+  flags: vec4f,  // kind, alpha test, shadow cascade, unlit
+  fx: vec4f,
+  params: vec4f,
+  uv0: vec4f,
+  uv1: vec4f,
+  charcoal: vec4f,  // painted, hair, skin, metal or prop
+  features: vec4f,  // animal (1 Walrus, 2 whale), player, vertex colours, texture map
+}
+@group(1) @binding(0) var<uniform> draw: Draw;
+@group(1) @binding(1) var<storage,read> bones: array<mat4x4f>;
+@group(1) @binding(2) var albedo: texture_2d<f32>;
+@group(1) @binding(3) var filtering: sampler;
+@group(1) @binding(4) var mask: texture_2d<f32>;
+@group(1) @binding(5) var shelter: texture_3d<f32>;
+@group(1) @binding(6) var garden: texture_2d<f32>;
+@group(1) @binding(7) var bump: texture_2d<f32>;
+struct Vertex {
+  @location(0) pos: vec3f,
+  @location(1) normal: vec3f,
+  @location(2) uv: vec2f,
+  @location(3) colour: vec4f,
+  @location(4) a: vec4f,
+  @location(5) b: vec4f,
+  @location(6) m0: vec4f,
+  @location(7) m1: vec4f,
+  @location(8) m2: vec4f,
+  @location(9) m3: vec4f,
+  @location(10) tint: vec4f,
+  @location(11) data: vec4f,
+  @builtin(vertex_index) index: u32,
+  @builtin(instance_index) instance: u32,
+}
+struct Surface {
+  @builtin(position) clip: vec4f,
+  @location(0) p: vec3f,
+  @location(1) normal: vec3f,
+  @location(2) uv: vec2f,
+  @location(3) colour: vec4f,
+  @location(4) @interpolate(flat) fade: vec3f,
+  @location(5) uv1: vec2f,
+  @location(6) volume: vec3f,
+  @location(7) @interpolate(flat) extent: vec3f,
+  @location(8) face: vec3f,
+  @location(9) paper: vec3f,
+  @location(10) projection: vec3f,
+  @location(11) @interpolate(flat) axis: vec2f,
+  @location(12) root: vec3f,
+}
+fn transform(v: Vertex) -> mat4x4f {
+  if draw.flags.x == 1 {
+    let id = vec4u(v.a);
+    let skin = bones[id.x]*v.b.x + bones[id.y]*v.b.y + bones[id.z]*v.b.z + bones[id.w]*v.b.w;
+    return draw.model*skin*draw.bindPose;
+  }
+  if draw.flags.x >= 2 && draw.flags.x != 7 { return draw.model; }
+  return draw.model*mat4x4f(vec4f(v.m0.xyz,0),vec4f(v.m1.xyz,0),vec4f(v.m2.xyz,0),v.m3);
+}
+
+@vertex fn depthVertex(v: Vertex) -> @builtin(position) vec4f {
+  let clip = f.shadow[u32(draw.flags.z)]*transform(v)*vec4f(v.pos,1);
+  return vec4f(clip.xy,(clip.z+clip.w)*.5,clip.w);
+}
+
+struct ShadowVertex {
+  @builtin(position) clip: vec4f,
+  @location(0) uv: vec2f,
+}
+@vertex fn cutoutVertex(v: Vertex) -> ShadowVertex {
+  let clip = f.shadow[u32(draw.flags.z)]*transform(v)*vec4f(v.pos,1);
+  let uv = vec3f(v.uv,1);
+  return ShadowVertex(vec4f(clip.xy,(clip.z+clip.w)*.5,clip.w),vec2f(dot(draw.uv0.xyz,uv),dot(draw.uv1.xyz,uv)));
+}
+@fragment fn cutoutDepth(v: ShadowVertex) {
+  var a = textureSample(albedo,filtering,v.uv).a;
+  if draw.uv0.w>0. { a *= textureSample(mask,filtering,v.uv).g; }
+  if a<draw.flags.y { discard; }
+}
+
+@group(1) @binding(11) var<storage, read> schoolShade: array<vec2f>;
+
+fn dissolvePixel(centre: vec3f) -> vec2f {
+  let c = f.vp*vec4f(centre,1);
+  let px = (c.xy/max(.0001,abs(c.w))*.5+.5)*f.screen.xy;
+  return clamp(floor(px+.5),vec2f(-8192),vec2f(8192));
+}
+
+@vertex fn meshVertex(v: Vertex) -> Surface {
+  let kind = i32(draw.flags.x);
+  let m = transform(v);
+  let axes = mat3x3f(m[0].xyz,m[1].xyz,m[2].xyz);
+  let scales = vec3f(dot(m[0].xyz,m[0].xyz), dot(m[1].xyz,m[1].xyz), dot(m[2].xyz,m[2].xyz));
+  var normal = normalize(axes*(v.normal/max(vec3f(.000001),scales)));
+  var p = (m*vec4f(v.pos,1)).xyz;
+  if draw.params.z > 0 && kind == 0 {
+    let id = v.data.y-1.;
+    let beat = f.screen.w*(10.+3.*fract(id*.618))+id*2.4+draw.params.w;
+    let tail = max(0.,.18-v.pos.z);
+    let wave = sin(beat-3.5*tail);
+    let slope = .29*tail*(2.*wave-3.5*tail*cos(beat-3.5*tail));
+    normal = normalize(axes*(v.normal+vec3f(0,0,slope*v.normal.x)));
+    p += axes*vec3f(.29*tail*tail*wave,max(0.,abs(v.pos.x)-.084)*.32*sin(.5*beat),0);
+  }
+  var colour = draw.base*v.tint*select(vec4f(1),v.colour,draw.features.z>0.);
+  var paper = v.pos;
+  var projection = abs(v.normal);
+  var rootInfo = vec3f(0);
+  if draw.features.x==2. {
+    rootInfo = v.colour.gba;
+    colour = draw.base*v.tint*vec4f(vec3f(v.colour.r),1);
+  }
+  var axis = vec2f(1,0);
+  if draw.charcoal.w>0. {
+    paper *= 2.4;
+  } else if draw.charcoal.y>0. {
+    paper = vec3f(v.uv*vec2f(.93,1.24),0);
+    projection = v.pos;
+  } else if kind!=1 {
+    paper = vec3f(v.uv*vec2f(4,2.8),0);
+    projection = vec3f(0,0,1);
+  }
+  let uv = vec3f(v.uv,1);
+  var tex = vec2f(dot(draw.uv0.xyz,uv),dot(draw.uv1.xyz,uv));
+  var fade = vec3f(1,0,0);
+  switch kind {
+    case 2: { // garden
+
+      let root = v.m0;
+      let bloom = v.m1;
+      let place = (draw.model*vec4f(root.xyz,1)).xyz;
+      let reach = 1.-smoothstep(16.,f.quality.x,distance(place,f.eye.xyz));
+      let scale = clamp(sqrt(draw.params.x*draw.params.z)/20.,.6,2.4)*reach;
+      let angle = bloom.x;
+      let turn = mat2x2f(cos(angle),sin(angle),-sin(angle),cos(angle));
+      let wave = dot(place.xz,vec2f(1.1,.64))-f.screen.w*2.4;
+      let gust = .22+.19*sin(wave)+.065*sin(wave*2.3+bloom.x);
+      let wind = vec2f(.82,.57);
+      let size = draw.params.xyz;
+      let push = gust*vec2f(dot(wind,m[0].xz),dot(wind,m[2].xz))/size.xz+turn[0]*(.25*bloom.y);
+      let spread = bloom.z*(.42+.58*root.w);
+      let h = max(0.,v.pos.y*root.w);
+      let xz = turn*v.pos.xz*spread+push*h*(.32+.56*h);
+      let plant = vec3f(xz.x,v.pos.y*root.w,xz.y);
+      p = place+axes*(plant*scale/size);
+      let slope = turn*v.normal.xz/spread;
+      let n = normalize(vec3f(slope.x,v.normal.y/root.w-(.32+1.12*h)*dot(slope,push),slope.y));
+      let tuft = normalize(vec3f(plant.x,.12+.42*h,plant.z));
+      let up = vec3f(0,1,0);
+      var lit = mix(select(tuft,up,v.a.x>1.5),n,select(.31,.46,v.a.x<1.5))+.13*up;
+      if v.a.x<=2. {
+        let facade = mat2x2f(m[0].xz/size.x,m[2].xz/size.z)*(root.xz-.5);
+        let bed = washCoords(place,facade,root.y);
+        let value = mossWash(bed,vec3f(0),vec3f(0),0.).r+.23*(bloom.w-.67);
+        paper = mossGreen(value);
+        lit = mix(up,lit,select(v.uv.x,0.,v.a.x==2.));
+        let light = fract(bloom.x*1.73);
+        let crown = smoothstep(-.12,.16,value);
+        colour = vec4f((.5+(1.15+.98*crown)*light*light)*vec3f(1.85,1,.36),1);
+      } else {
+        var rgb = colour.rgb*vec3f(1.+.22*bloom.y,1,1.-.27*bloom.y);
+        if v.a.x==4. {
+          rgb += v.colour.r*mix(vec3f(0,.012,.14),vec3f(.17,.13,0),saturate(.5+1.9*bloom.y));
+          rgb += smoothstep(.6,1.,v.uv.x)*vec3f(.15,.05,.034);
+        }
+        colour = vec4f(rgb,1);
+      }
+      normal = axes*(lit/size);
+      rootInfo = vec3f(v.a.z,reach,v.a.w*spread*scale*2.*f.eye.w/max((f.vp*vec4f(p,1)).w,1e-5));
+    }
+    case 3: { // sparks and ribbons
+      let origin = v.m0.xyz;
+      let size = v.m0.w;
+      let stretch = v.m1.xyz;
+      p = origin + (f.world*vec4f(v.pos.xy*size,0,0)).xyz;
+      let sl = length(stretch);
+      if sl > .0001 {
+        let axis = stretch/sl;
+        let side = cross(axis,normalize(f.eye.xyz-origin));
+        let s = length(side);
+        let across = select(f.world[0].xyz,side/max(.0001,s),s>.0001);
+        let reach = sl*.5*s+size;
+        p = origin-stretch*.5+axis*v.pos.y*reach+across*v.pos.x*size;
+        rootInfo.x = reach/max(size,1e-6);
+      }
+      let angle = v.m1.w*6.2832;
+      let spin = mat2x2f(cos(angle),-sin(angle),sin(angle),cos(angle));
+      paper = vec3f(spin*v.pos.xy*.1+v.m1.w*vec2f(2.31,3.73),0);
+      tex = v.pos.xy;
+      colour = v.tint;
+    }
+    case 4: { // updraft filaments
+      let strand = f32(v.instance/2u);
+      let across = .5*f32((v.instance%2u)+(v.index%2u))-.5;
+      let seed = strand+v.data.w;
+      let offset = .70*(fract(.37*seed*seed*seed)-.5);
+      let breadth = mix(.95,1.75,fract(.43*seed*seed));
+      let phase = v.a.y + (strand+offset+breadth*.4*across)*.523599;
+      let radial = v.normal*cos(phase)+cross(v.b.xyz,v.normal)*sin(phase);
+      p = v.pos+v.data.x*radial;
+      normal = normalize(radial);
+      tex = vec2f(across*.4,strand);
+      let speed = (v.a.x-draw.fx.x*vec2f(.415,.78))*v.data.z + v.data.w;
+      colour = vec4f(speed,seed,v.a.z*v.data.y);
+    }
+    case 5: { // rain
+      let fall = vec3f(2.1,-8.-4.*v.data.w,1.45);
+      let offset = fract(v.data.xyz+(fall*draw.fx.w-f.eye.xyz)/36.+.5)*36.-18.;
+      let view = transpose(mat3x3f(f.world[0].xyz,f.world[1].xyz,f.world[2].xyz));
+      let centre = view*offset;
+      let dist = length(offset);
+      var hidden = centre.z>-.6 || dist>=18.;
+      let world = offset+f.eye.xyz;
+      for (var i=0;i<i32(draw.params.x);i++) {
+        if all(world>f.roofMin[i].xyz) && all(world<f.roofMax[i].xyz) { hidden = true; }
+      }
+      let relative = view*(fall-draw.fx.xyz);
+      let trail = relative*((.018+.014*v.data.w)/(1.+.042*length(draw.fx.xyz)));
+      let tangent = trail.xy*(-centre.z)+centre.xy*trail.z;
+      let across = vec2f(tangent.y,-tangent.x)/max(length(tangent),1e-5);
+      let width = max(.0065,.87*(-centre.z)/f.eye.w);
+      p = world+transpose(view)*(v.pos.y*trail+vec3f(v.pos.x*across*width,0));
+      tex = vec2f(v.pos.x,v.pos.y+.5);
+      let alpha = smoothstep(.7,2.8,dist)*(1.-smoothstep(7.,18.,dist))*(.065+.21*v.data.w*v.data.w);
+      colour = vec4f(max(f.fill.rgb,vec3f(0))*.72,select(alpha,0.,hidden));
+    }
+    case 6: { // wind streaks
+      let axis = draw.fx.xyz;
+      let ray = v.m0.xyz-f.eye.xyz;
+      let crossAxis = cross(axis,ray);
+      let side = crossAxis/max(length(crossAxis),1e-6);
+      let centre = v.m0.xyz-axis*(draw.fx.w*v.m1.x*(1.-v.pos.y));
+      let width = draw.params.x*v.m1.y*mix(.3,1.,v.pos.y);
+      let depth = dot(f.world[2].xyz,f.eye.xyz-centre);
+      let pad = draw.params.w*max(depth,0.)/(2.*f.eye.w);
+      tex = vec2f(v.pos.x*(width+pad),width);
+      p = centre+side*tex.x;
+      let bright = v.pos.y*draw.params.y*(1.-.6*length(ray)/draw.params.z)*(.6+.4*v.m1.x);
+      colour = vec4f(vec3f(bright),1);
+    }
+    case 8: { // Updraft debug wires use two endpoint frames per instance.
+      let rail = v.pos.z >= 0;
+      let angle = v.pos.z+vec2f(v.m0.w,v.m3.w);
+      let a = v.m0.xyz + select(vec3f(0),v.m1.xyz*cos(angle.x)+cross(v.m2.xyz,v.m1.xyz)*sin(angle.x),rail);
+      let b = v.m3.xyz + select(vec3f(0),v.tint.xyz*cos(angle.y)+cross(v.data.xyz,v.tint.xyz)*sin(angle.y),rail);
+      p = mix(a,b,v.pos.x);
+      let eye = normalize(p-f.eye.xyz);
+      let across = normalize(cross(b-a,eye));
+      let dist = distance(p,f.eye.xyz);
+      p += across*v.pos.y*dist*f.quality.w*1.5/f.eye.w;
+      let pulse = .5+.5*cos(3.14159*(mix(v.m2.w,v.tint.w,v.pos.x)-f.screen.w));
+      let heat = mix(vec3f(0,.85,.65),vec3f(1.,.15,.005),smoothstep(14.,80.,v.m1.w));
+      let ink = select(heat,vec3f(.005,.18,1.2)+vec3f(.2,1.1,.8)*pulse*pulse,rail);
+      colour = vec4f(ink/f.tone.x,v.data.w*(1.-.78*smoothstep(120.,2200.,dist)));
+    }
+    default: {
+      if kind==0 && draw.params.z>0. && draw.fx.z==0. && draw.fx.y>0. {
+        fade = vec3f(v.a.x*draw.fx.y,dissolvePixel(v.m3.xyz)+vec2f(v.data.y,0));
+      } else if v.data.x < 1. {
+        fade = vec3f(v.data.x,dissolvePixel(v.data.yzw));
+      }
+    }
+  }
+  var clip = f.vp*vec4f(p,1);
+  // On walls the pose slot holds the model-to-shelter transform.
+  var volume = vec3f(0);
+  var extent = vec3f(0);
+  var face = vec3f(0);
+  if draw.uv1.w > 0 {
+    let t = draw.bindPose;
+    volume = (t*vec4f(v.pos,1)).xyz;
+    let det = dot(t[0].xyz,cross(t[1].xyz,t[2].xyz));
+    let x = axes*cross(t[1].xyz,t[2].xyz)/det;
+    let y = axes*cross(t[2].xyz,t[0].xyz)/det;
+    let z = axes*cross(t[0].xyz,t[1].xyz)/det;
+    extent = vec3f(length(x),length(y),length(z));
+    axis = normalize(x.xz);
+    let washScale = vec3f(v.m0.w,v.m1.w,v.m2.w);
+    paper = p*washScale/max(.01,f.wash.y);
+    projection = vec3f((p.xz-v.data.yw)*washScale.xz,abs(normal.y));
+    face = normalize((t*vec4f(v.normal,0)).xyz);
+  }
+  return Surface(clip,p,normal,tex,colour,fade,v.a.xy,volume,extent,face,paper,projection,axis,rootInfo);
+}
+fn stroke(x: f32, width: f32, pixel: f32) -> f32 {
+  let edge = smoothstep(max(0.,.25*width-.5*pixel),width+.5*pixel,abs(x));
+  return (1.-edge)*min(1.,2.*width/pixel);
+}
+fn wisp(v: Surface, pixel: f32, front: bool, d: f32) -> vec4f {
+  let fade = smoothstep(2.,20.,d)*(1.-smoothstep(draw.fx.y*.65,draw.fx.y,d));
+  let near = 1.-smoothstep(300.,600.,d);
+  let seed = fract(.318+v.uv.y*.618034);
+  let travel = v.colour.x*(.8+.4*seed)+seed;
+  let phase = fract(travel)/mix(.50,.98,fract((floor(travel)+v.colour.z)*.7548777));
+  let pulse = smoothstep(0.,.52,phase)*(1.-smoothstep(.7,1.,phase));
+  let glint = pow(.5+.5*cos(6.2831853*(1.45*v.colour.y+v.uv.y*.36)),4.);
+  let width = mix(.045,.145,pulse);
+  let mist = stroke(v.uv.x,width,pixel);
+  let core = stroke(v.uv.x,mix(.12,.24,near)*width+.005+min(.028,.46*pixel),pixel);
+  var a = (mix(.20,.32,near)*mist+.95*core)*pulse*(1.+.16*glint);
+  if !front { a *= mix(.06,1.,near); }
+  a *= 1.-.62*smoothstep(320.,1400.,d);
+  a = min(1.,a)*v.colour.a*mix(draw.fx.z,1.,near)*fade;
+  let light = .5+.5*dot(normalize(v.normal),draw.bindPose[2].xyz);
+  let rgb = mix(draw.bindPose[0].xyz,draw.bindPose[1].xyz,.14+.25*light+.32*core+.22*pulse);
+  return vec4f(rgb*(.92+.32*glint)*(1.+near*core),a);
+}
+// Green, blue and alpha store the nearest perpendicular planes in sixteenths of a cell.
+fn wallJoint(v: Surface, metres: f32) -> vec3f {
+  if f.wallAO.x < 1 || metres >= 65. || f.wallAO.y == 0 { return vec3f(1); }
+  let size = vec3f(textureDimensions(shelter));
+  let p = v.volume*size;
+  let face = sign(v.face)*step(vec3f(.99),abs(v.face));
+  let cell = floor(p+.51*face);
+  let planes = textureLoad(shelter,vec3i(cell),0).gba*255.;
+  let offset = abs((planes-128.)/16.+cell+.5-p);
+  let dist = select(offset*v.extent/size,vec3f(100),(planes<vec3f(.5)) | (abs(face)>vec3f(.5)));
+  let d = min(dist.x,min(dist.y,dist.z))/max(.05,f.wallAO.z);
+  let strength = f.wallAO.y*(1.-smoothstep(18.,65.,metres));
+  var wide = 1.-smoothstep(0.,1.,sqrt(d));
+  var dye = vec3f(1.);
+  if f.wallAO.x > 1 {
+    let noise = textureSampleLevel(detail,repeatLinear,v.p/max(f.wash.x,.22),0).r-.5;
+    wide = saturate(wide+noise*wide*(1.-wide)*f.dye.w);
+    dye = f.dye.rgb;
+  }
+  return 1./(1.+strength*dye*(.67*wide+.22*exp(-d/.052)));
+}
+
+// Both passes must leave the exact same holes in windows and at LOD joins.
+fn checkCoverage(v: Surface, alpha: f32) {
+  if alpha < max(.001, draw.flags.y) { discard; }
+  if v.fade.x < 1. {
+    let t = fract(52.9829189*fract(dot(vec2f(v.clip.x,f.screen.y-v.clip.y)-v.fade.yz,vec2f(.06711056,.00583715))));
+    if select((t < -v.fade.x),(t >= v.fade.x),v.fade.x >= 0) { discard; }
+  }
+}
+
+fn facadeAlpha(maskValue: vec3f) -> f32 {
+  return mix(maskValue.g,maskValue.b,f.wall.x);
+}
+
+@fragment fn buildingDepth(v: Surface) {
+  var alpha = v.colour.a;
+  if draw.features.w>0. { alpha *= textureSample(albedo,filtering,v.uv).a; }
+  if draw.uv0.w>0. { alpha *= facadeAlpha(textureSample(mask,clampLinear,v.uv1).rgb); }
+  checkCoverage(v,alpha);
+}
+
+@group(3) @binding(4) var sunGrid: texture_3d<f32>;
+fn meshSunlight(pixel: vec2f, p: vec3f, d: f32) -> f32 {
+  if cachedSun {
+    let count = f32(textureDimensions(sunGrid).z);
+    let z = sqrt(saturate(d/max(1.,f.cloudRay.w)));
+    return textureSampleLevel(sunGrid,clampLinear,vec3f(pixel/f.screen.xy,(z*(count-1.)+.5)/count),0).r;
+  }
+  return sunlight(p+f.cloudRay.xyz*2.,select(18,5,fastLighting));
+}
+
+override translucent: bool = false;
+fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
+  let kind = i32(draw.flags.x);
+  var base = v.colour;
+  if draw.features.x==2. {
+    base = vec4f(base.rgb*whalePaint(v),base.a);
+  } else {
+    base *= textureSample(albedo,filtering,v.uv);
+  }
+  if draw.uv0.w > 0 {
+    let facade = textureSample(mask,clampLinear,v.uv1).rgb;
+    let stroke = (facade.r*255.-128.)/126.;
+    let pigment = max(vec3f(.22),1.+vec3f(1.15,.77,.38)*stroke*f.wall.x);
+    base = vec4f(base.rgb*pigment,base.a*facadeAlpha(facade));
+  }
+  let d = distance(v.p,f.eye.xyz);
+  var joint = vec3f(1.);
+  var recess = 0.;
+  var polish = .5;
+  var bare = 1.;
+  var surfaceNormal = v.normal;
+  if draw.uv1.w > 0 && fastLighting && f.wallAO.w==0. {
+    let n = normalize(select(-v.normal,v.normal,front));
+    let ray = normalize(v.p-f.eye.xyz);
+    let recess = textureSampleLevel(shelter,clampLinear,v.volume,0).r;
+    var paint = base.rgb;
+    if f.material.y>0. {
+      let pools = textureSample(plaster,repeatLinear,vec2f(v.paper.x-v.paper.z,v.paper.y)/64.).rgb-.5;
+      let coat = vec3f(.207,.201,.192)*(1.+pools.r*.42+vec3f(.27,-.05,-.36)*pools.g);
+      let grain = dot(base.rgb,luma)/max(.117*dot(draw.base.rgb,luma),.0001);
+      let colour = select(base.rgb,draw.base.rgb*mix(1.,grain,.26*(1.-smoothstep(20.,145.,d))),draw.features.w>0.);
+      paint = colour*mix(coat,vec3f(.122,.122,.125),.8*recess);
+    }
+    if f.wall.z>0. {
+      let roof = textureSample(garden,clampLinear,v.volume.xz);
+      let depth = abs(roof.g/max(roof.a,1e-5)-v.volume.y);
+      let cover = smoothstep(.15,.58,roof.r)*(1.-smoothstep(.02,.12,depth))*smoothstep(.26,.29,v.volume.y);
+      paint = mix(paint,mossGreen(roof.r-.67),cover);
+    }
+    paint = max(vec3f(0),mix(vec3f(dot(paint,luma)),paint,f.wall.y));
+    let visibility = castLight(v.p,n,true,false);
+    var sun = visibility;
+    if d<f.cloudRay.w && f.shadowStyle.w>0. && f.air.w>0. {
+      sun *= mix(1.,cover,f.shadowStyle.w);
+    }
+    let blocked = (1.-sun)*smoothstep(0.,.1,dot(n,f.sun.xyz));
+    let colour = paintedSurface(v,n,n,paint,d,ray,blocked,recess,vec3f(1),.5,1.);
+    checkCoverage(v,base.a);
+    return vec4f(colour,select(1.,base.a,translucent));
+  }
+  if draw.uv1.w > 0 {
+    joint = wallJoint(v,d);
+    if draw.fx.x > 0 {
+      let uvx = dpdx(v.uv);
+      let uvy = dpdy(v.uv);
+      let dx = cross(dpdy(v.p),v.normal);
+      let dy = cross(v.normal,dpdx(v.p));
+      let tangent = dx*uvx.x+dy*uvy.x;
+      let binormal = dx*uvx.y+dy*uvy.y;
+      let size = sqrt(max(.00000001,max(dot(tangent,tangent),dot(binormal,binormal))));
+      let relief = textureSample(bump,filtering,v.uv).xy*2.-1.;
+      let weight = draw.fx.x*(1.-smoothstep(20.,145.,d));
+      surfaceNormal += (tangent*relief.x+binormal*relief.y)*(weight/size);
+    }
+    recess = textureSampleLevel(shelter,clampLinear,v.volume,0).r;
+    var paint = base.rgb;
+    if f.material.y>0. {
+      let wash = concrete(v,paint,d,recess);
+      paint = wash.rgb;
+      polish = wash.a;
+    }
+    if f.wall.z>0. {
+      let moss = roofPaint(v);
+      paint = mix(paint,moss.rgb,moss.a);
+      surfaceNormal = mix(surfaceNormal,v.normal,moss.a);
+      bare = 1.-smoothstep(0.,.18,moss.a);
+    }
+    base = vec4f(max(vec3f(0),mix(vec3f(dot(paint,luma)),paint,f.wall.y)),base.a);
+  }
+  if kind==2 { base = plantPaint(v); }
+  let plane = normalize(select(-v.normal,v.normal,front || kind==2));
+  let normal = normalize(select(-surfaceNormal,surfaceNormal,front || kind==2));
+  let ray = normalize(v.p-f.eye.xyz);
+  var colour = base.rgb;
+  if draw.flags.w==0. {
+    let detail = select(1.,max(f.school.w,draw.fx.y),kind==0 && draw.params.z>0.);
+    var sharedShadow = vec2f(0);
+    if detail<1. { sharedShadow = schoolShade[u32(draw.fx.x)]; }
+    var visibility = 1.-sharedShadow.r*f.sun.w;
+    if detail>0. {
+      visibility = mix(visibility,castLight(v.p,plane,draw.uv1.w>0.,draw.features.y>0.),detail);
+    }
+    let occluded = (1.-visibility)*smoothstep(0.,.10,dot(normal,f.sun.xyz));
+    if draw.charcoal.x>0. {
+      colour = charcoal(v,normal,-ray,base.rgb,occluded);
+    } else if draw.uv1.w>0. || kind==2 {
+      colour = paintedSurface(v,normal,plane,base.rgb,d,ray,occluded,recess,joint,polish,bare);
+    } else {
+      colour = base.rgb*(irradiance(normal)+f.beam.rgb*saturate(dot(normal,f.sun.xyz))*(1.-occluded))*invPi;
+    }
+    if d<f.cloudRay.w && f.shadowStyle.w>0. && f.air.w>0. {
+      var cloud = 1.-sharedShadow.g;
+      if detail>0. { cloud = mix(cloud,cover,detail); }
+      let exposed = smoothstep(0.,.1,dot(normal,f.sun.xyz))*visibility;
+      let shadow = paintShadow(colour,(1.-cloud)*f.shadowStyle.w,(1.-cloud)*exposed,ray,d,normal.y,0.,0.,false);
+      if draw.charcoal.x>0. {
+        let bounce = min(colour,f.fill.rgb*.015);
+        colour = shadow+.75*max(bounce-shadow,vec3f(0));
+      } else { colour = shadow; }
+    }
+  }
+  checkCoverage(v,base.a);
+  if f.wallAO.w > 0 { return vec4f(joint,1); }
+  return vec4f(colour,select(1.,base.a,translucent));
+}
+@fragment fn meshColour(v: Surface, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  let d = distance(v.p,f.eye.xyz);
+  // The world prepass already wrote depth. Skip wall paint well behind
+  // a solid bank, retaining the contact band, split layers and horizon.
+  if cachedSun && draw.uv1.w>0. && f.wallAO.w==0. {
+    let bank = textureLoad(cloudDist,vec2i(v.clip.xy),0);
+    if bank.a==1. && bank.x>160. && bank.x+2.*bank.y<d && bank.x<.5*f.air.y { discard; }
+  }
+  var cover = 1.;
+  if d<f.cloudRay.w && f.shadowStyle.w>0. && f.air.w>0. {
+    cover = meshSunlight(v.clip.xy,v.p,d);
+  }
+  return shadeMesh(v,front,cover);
+}
+
+// Shared depth inputs for the pencil and see-through passes.
+@group(3) @binding(0) var effectDepth: texture_depth_multisampled_2d;
+@group(3) @binding(1) var effectNear: texture_2d<f32>;
+fn sceneDepth(xy: vec2f) -> f32 {
+  let q = clamp(vec2i(xy),vec2i(0),vec2i(f.screen.xy)-1);
+  return f.screen.z/max(1e-10,textureLoad(effectDepth,q,0));
+}
+fn throughCloud(uv: vec2f, d: f32, softness: f32) -> f32 {
+  let cloud = depthAt(uv);
+  if cloud.a<=.01 { return 1.; }
+  let layers = splitLayers(textureSampleLevel(effectNear,clampLinear,uv,0).rg,cloud);
+  let covered = smoothstep(vec2f(-softness),vec2f(softness),d-layers.xy);
+  return 1.-cloud.a*dot(layers.zw,covered);
+}
+// Sparks, smoke and trails need no surface lighting or volumetric haze.
+// Reject outside the sprite before sampling the scene and both cloud layers.
+@fragment fn particleColour(v: Surface) -> @location(0) vec4f {
+  var q = v.uv;
+  let stretch = v.root.x;
+  let dx = dpdx(v.paper.xy);
+  let dy = dpdy(v.paper.xy);
+  if stretch>1. { q.y = max(abs(q.y)*stretch-(stretch-1.),0.); }
+  var r = length(q);
+  if r>1. { discard; }
+  var n = .5;
+  if stretch<=1. { n = textureSampleGrad(mask,repeatLinear,v.paper.xy,dx,dy).r; }
+  r += (n-.5)*.55;
+  if r>=1. { discard; }
+  let uv = v.clip.xy/f.screen.xy;
+  let d = distance(v.p,f.eye.xyz);
+  let scene = sceneDepth(v.clip.xy)*length(vec3f((v.clip.xy-.5*f.screen.xy)/f.eye.w,1));
+  let seen = smoothstep(0.,.5,scene-d)*throughCloud(uv,d,10.);
+  if draw.fx.y>0. {
+    let k = (exp(-r*r*3.)+.5*(1.-smoothstep(0.,.35,r)))*(1.-smoothstep(.7,1.,r));
+    return vec4f(v.colour.rgb*draw.fx.x*k*v.colour.a*(.75+.5*n)*seen,1);
+  }
+  let colour = v.colour.rgb*draw.fx.x*(.82+.3*v.uv.y+.25*(n-.5));
+  return vec4f(colour,(1.-smoothstep(.2,1.,r))*v.colour.a*seen);
+}
+
+@fragment fn effectColour(v: Surface, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  let kind = i32(draw.flags.x);
+  let uv = v.clip.xy/f.screen.xy;
+  let d = distance(v.p,f.eye.xyz);
+  let z = sceneDepth(v.clip.xy);
+  let scene = z*length(vec3f((v.clip.xy-.5*f.screen.xy)/f.eye.w,1));
+  let pixel = vec2f(dpdx(v.uv.x),dpdy(v.uv.x));
+  if kind==4 {
+    if d>=.9*f.air.y || d>scene { discard; }
+    let width = max(.0001,abs(pixel.x)+abs(pixel.y));
+    let c = wisp(v,width,front,d);
+    if c.a<.003 { discard; }
+    let transmission = throughCloud(uv,d,30.);
+    if transmission<=0. { discard; }
+    let ray = normalize(v.p-f.eye.xyz);
+    let away = hazeAway(ray);
+    let scale = heightScale(ray.y*d,mix(f.height.x,f.height.y,away));
+    var air = profile(d,0,i32(f.profile.x),i32(f.profile.y),f.air.x).depth;
+    if f.profile.z>=0. && away>0. { air = mix(air,profile(d,32,i32(f.profile.z),i32(f.profile.w),f.haze.w).depth,away); }
+    let mist = cloudHazePath(ray,d,away).x+upperHazePath(ray.y,d).x;
+    let visibility = exp(-air*scale-mist)*(1.-smoothstep(.55,.9,d/f.air.y))*(1.-nearFog(ray,d));
+    return vec4f(c.rgb,c.a*visibility*transmission);
+  }
+  if kind==5 {
+    if v.colour.a==0. || 1./v.clip.w>z { discard; }
+    let shape = (1.-v.uv.x*v.uv.x)*smoothstep(0.,.8,v.uv.y);
+    return vec4f(v.colour.rgb,v.colour.a*shape*throughCloud(uv,d,.5));
+  }
+  if kind==6 {
+    if 1./v.clip.w>z { discard; }
+    let span = max(length(pixel),1e-6);
+    let weight = clamp(.5+(v.uv.y-abs(v.uv.x))/span,0.,min(1.,2.*v.uv.y/span));
+    return vec4f(v.colour.rgb*select(1.,weight,draw.params.w>0.),1);
+  }
+  let base = shadeMesh(v,front,sunlight(v.p+f.cloudRay.xyz*2.,select(18,5,fastLighting)));
+  let ray = normalize(v.p-f.eye.xyz);
+  let view = hazeView(ray);
+  let colour = litHaze(base.rgb,ray,d,view,0.,true,smoothstep(.55,.9,d/f.air.y));
+  return vec4f(mix(colour,view.fog,nearFog(ray,d)),base.a*throughCloud(uv,d,10.));
+}

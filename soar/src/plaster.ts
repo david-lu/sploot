@@ -32,7 +32,7 @@ function paintTexture(data: Uint8Array, size: number, format: THREE.PixelFormat)
  * Overlapping patches of flat colour. Red is value, green is warmth and blue
  * is where the top coat has worn away. Wrap everything at the tile boundary.
  */
-function plasterTexture() {
+export function plasterTexture() {
   if (plaster) return plaster;
   const size = 512, rnd = random(3489);
   const patches = new Uint8Array(size * size * 2).fill(128);
@@ -94,12 +94,16 @@ function washTexture() {
 }
 export const washField = new THREE.Uniform(washTexture());
 
-function bindMossTextures(shader: THREE.WebGLProgramParametersWithUniforms) {
+export function stippleTexture() {
   if (!stipple) {
     const { data, size } = mossDabs();
     stipple = paintTexture(data, size, THREE.RGFormat);
   }
-  shader.uniforms.mossDabs = { value: stipple };
+  return stipple;
+}
+
+function bindMossTextures(shader: THREE.WebGLProgramParametersWithUniforms) {
+  shader.uniforms.mossDabs = { value: stippleTexture() };
   shader.uniforms.washField = washField;
 }
 
