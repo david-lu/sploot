@@ -20,6 +20,7 @@ import { CLOUD_LAYERS_GLSL, SURFACE_DEPTH_GLSL, SURFACE_NORMAL_GLSL } from './cl
 import { BUILDING_SUN_GLSL, LIGHT_AND_SHADE, SHADOW_COLOUR_GLSL, SHADOW_UNIFORMS } from './shadowColour';
 import { SEA_RELIEF } from './puffs';
 import { bakeClouds, BALLS_PER_ROW, BALL_STRIDE, CX, CY, CZ, SEA_RESOLUTION, type CloudBake } from './cloudBake';
+import { curvedPuffGeometry } from './puffCurves';
 import { PuffNoise, READ_NOISE_GLSL } from './puffNoise';
 import { SEA_BASE, random, type Cloud } from './world';
 // Charcoal grain for the silhouette line and brushed shadows.
@@ -396,6 +397,11 @@ function ballGeometry(level: number, threshold: number) {
 const BALL_LODS = [{ cap: 220000, px: 2.5 }, { cap: 110000, px: 8 }, { cap: 30000, px: 25 }, { cap: 6000, px: 85 }, { cap: 1024, px: 310 }];
 const TOP_LOD = BALL_LODS.length - 1;
 
+// Only floating puffs with long projected edges get an extra geometric
+// split. Finish blending it in before the next noise level starts.
+const FIRST_CURVE = 2, CURVE_OFFSET = BALL_LODS.length - FIRST_CURVE;
+const PUFF_LODS = [...BALL_LODS, { cap: 4096, px: 48 }, ...BALL_LODS.slice(FIRST_CURVE + 1)];
+
 // Conservative bounds for the silhouette, pencil and wet brush. Each
 // tile includes every source pixel. The second pass includes all eight
 // neighbours, giving even a pixel on the tile boundary a full tile of margin.
@@ -559,8 +565,8 @@ export class CloudsEffect extends Effect {
   private readonly strokeMat: THREE.RawShaderMaterial;
   private readonly strokeFixMat: THREE.RawShaderMaterial;
   private readonly strokeGeos: THREE.InstancedBufferGeometry[] = [];
-  /** How many balls were drawn last frame, coarsest to finest. */
-  ballCounts = BALL_LODS.map(() => 0);
+  /** Instance counts for the ordinary meshes, then the curved meshes. */
+  ballCounts = PUFF_LODS.map(() => 0);
 
   constructor(private cam: THREE.PerspectiveCamera, readonly field: CloudField, private sunDir: THREE.Vector3,
               cityShadows = cityShadowUniforms()) {
@@ -714,8 +720,10 @@ export class CloudsEffect extends Effect {
       ...ballShader, colorWrite: false, defines: { DEPTH_ONLY: 1 },
       uniforms: this.ballMat.uniforms,
     });
-    for (const [level, lod] of BALL_LODS.entries()) {
-      const geo = ballGeometry(level, lod.px);
+    let curved: ReturnType<typeof curvedPuffGeometry> | undefined;
+    for (const [level, lod] of PUFF_LODS.entries()) {
+      if (level > TOP_LOD) curved = curvedPuffGeometry(this.ballLods[level - CURVE_OFFSET].geo, lod.px, curved?.weights);
+      const geo = curved?.geo ?? ballGeometry(level, lod.px);
       const ids = new THREE.InstancedBufferAttribute(new Uint32Array(lod.cap), 1).setUsage(THREE.DynamicDrawUsage);
       geo.setAttribute('iBall', ids);
       geo.instanceCount = 0;
@@ -727,7 +735,7 @@ export class CloudsEffect extends Effect {
       if (lod.px >= 8) {
         const depth = new THREE.Mesh(geo, this.ballDepth);
         depth.frustumCulled = false;
-        depth.renderOrder = -BALL_LODS.length - level;
+        depth.renderOrder = -PUFF_LODS.length - level;
         mesh.add(depth);
       }
       mesh.renderOrder = -level;
@@ -745,6 +753,7 @@ export class CloudsEffect extends Effect {
       this.strokeGeos.push(sg);
     }
     this.noise = new PuffNoise(this.ballLods, balls, field.balls.radius.length, BALLS_PER_ROW, field.detail, () => this.restart());
+    this.ballMat.uniforms.tDirections = { value: this.noise.directions };
     this.ballMat.uniforms.tNoise = this.noise.texture;
     this.ballSeen = new Uint32Array(field.balls.start.length);
     this.bankPlanes = new Uint8Array(field.balls.start.length * 7);
@@ -907,7 +916,7 @@ export class CloudsEffect extends Effect {
       seen[m++] = Math.min(131071, (d * q) | 0) * 32768 + (c & 32767);
     }
     seen.subarray(0, m).sort();
-    const strokePx = brush > 0 ? BALL_LODS.map(() => 0) : null;
+    const strokePx = brush > 0 ? PUFF_LODS.map(() => 0) : null;
     const lods = this.ballLods, counts = this.ballCounts.fill(0), data = B.data, radius = B.radius;
     const detailFocal = focal * this.detailScale.value;
     const range = this.nearDetailRange.value;
@@ -968,6 +977,10 @@ export class CloudsEffect extends Effect {
         while (l < TOP_LOD && px >= BALL_LODS[l + 1].px) l++;
         while (l > 0 && counts[l] >= BALL_LODS[l].cap) l--;
         if (counts[l] >= BALL_LODS[l].cap) continue;
+        if (l >= FIRST_CURVE && data[p + 7] > 0) {
+          const curve = l + CURVE_OFFSET;
+          if (px >= PUFF_LODS[curve].px && counts[curve] < PUFF_LODS[curve].cap) l = curve;
+        }
         // Keep a conservative upper bound even when a full LOD spills into another.
         if (strokePx) strokePx[l] = Math.max(strokePx[l], r * focal / Math.max(dist, 1));
         const ids = lods[l].ids.array, slot = counts[l]++;
@@ -978,7 +991,7 @@ export class CloudsEffect extends Effect {
       }
     }
     this.u('nearPuffs').value = nearPuffs;
-    for (let l = 0; l <= TOP_LOD; l++) {
+    for (let l = 0; l < PUFF_LODS.length; l++) {
       const L = lods[l];
       if (strokePx) {
         // A stroke whose weight is zero for the entire batch needs no vertices.
@@ -1325,6 +1338,8 @@ const BALL_VERT = /* glsl */ `
   in vec4 edgeA;
   in vec4 edgeB;
   ${READ_NOISE_GLSL}
+  uniform highp sampler2D tDirections;
+  in vec4 coarseA, coarseB;
   // Apply all displacement before subdividing. Interpolating sphere directions
   // first would sample fresh noise and pop even on an otherwise flat triangle.
   void surface(int index, vec3 dir, float r, vec3 scale, out vec3 w, out vec3 ns, out float facing) {
@@ -1333,6 +1348,19 @@ const BALL_VERT = /* glsl */ `
     w = iAt + dir * iRad * (scale.x + roll);
     ns = normalize(dir / iRad);
     facing = dot(dir, normalize((camPos - w) / iRad));
+  }
+  void curved(vec4 first, vec4 last, float r, vec3 scale, out vec3 w, out vec3 ns, out float facing) {
+    w = vec3(0.0); ns = vec3(0.0); facing = 0.0;
+    for (int i = 0; i < 7; ++i) {
+      int tap = int(i < 4 ? first[i] : last[i - 4]);
+      if (tap == 0) break;
+      int j = tap / 256;
+      float weight = float(tap % 256) / 128.0;
+      vec3 dir = texelFetch(tDirections, ivec2(j % 64, j / 64), 0).xyz;
+      vec3 a, n; float f;
+      surface(j, dir, r, scale, a, n, f);
+      w += a * weight; ns += n * weight; facing += f * weight;
+    }
   }
   void main() {
     readBall();
@@ -1348,8 +1376,18 @@ const BALL_VERT = /* glsl */ `
     float lodPx = r * focal / max(dist - r, 30.0);
     vSuspended = iSuspended;
     scale.yz *= 1.0 + 0.45 * vSuspended * smoothstep(85.0, 140.0, lodPx);
-    surface(gl_VertexID, position, r, scale, vWorld, vNs, vFacing);
     lodPx *= detail;
+    if (edgeA.w < 0.0) {
+      curved(edgeB, edgeA, r, scale, vWorld, vNs, vFacing);
+      if (lodPx < -1.65 * edgeA.w) {
+        vec3 a, n; float f;
+        curved(coarseB, coarseA, r, scale, a, n, f);
+        float t = smoothstep(-edgeA.w, -1.65 * edgeA.w, lodPx);
+        vWorld = mix(a, vWorld, t);
+        vNs = mix(n, vNs, t);
+        vFacing = mix(f, vFacing, t);
+      }
+    } else surface(gl_VertexID, position, r, scale, vWorld, vNs, vFacing);
     if (edgeA.w > 0.0 && lodPx < 1.65 * edgeA.w) {
       vec3 a, b, na, nb;
       float fa, fb;

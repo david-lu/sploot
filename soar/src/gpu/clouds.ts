@@ -22,6 +22,7 @@ export class Clouds {
   readonly sunVolume: GPUTextureView;
   readonly airVolume: GPUTextureView;
   private readonly detail: GPUTexture;
+  private readonly directions: GPUBuffer;
   private wash!: GPUTextureView;
   private dabs!: GPUTextureView;
   private brush!: GPUTextureView;
@@ -98,6 +99,7 @@ export class Clouds {
     this.contents = device.createBindGroupLayout({
       entries: [
         { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+        { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
         ...[...paper, image(8, '3d')].map((entry) => ({ ...entry, visibility: fragment | GPUShaderStage.VERTEX })),
       ],
     });
@@ -125,7 +127,9 @@ export class Clouds {
             { arrayStride: 12, attributes: [{ shaderLocation: 0, format: 'float32x3', offset: 0 }] },
             { arrayStride: 16, attributes: [{ shaderLocation: 1, format: 'float32x4', offset: 0 }] },
             { arrayStride: 16, attributes: [{ shaderLocation: 2, format: 'float32x4', offset: 0 }] },
-            { arrayStride: 4, stepMode: 'instance', attributes: [{ shaderLocation: 3, format: 'uint32', offset: 0 }] },
+            { arrayStride: 16, attributes: [{ shaderLocation: 3, format: 'float32x4', offset: 0 }] },
+            { arrayStride: 16, attributes: [{ shaderLocation: 4, format: 'float32x4', offset: 0 }] },
+            { arrayStride: 4, stepMode: 'instance', attributes: [{ shaderLocation: 5, format: 'uint32', offset: 0 }] },
           ],
         },
         fragment: { module, entryPoint: 'cloudColour', constants: { fastLighting }, targets },
@@ -154,6 +158,7 @@ export class Clouds {
     );
     this.textures = new Textures(device);
     this.detail = volume(device, clouds.field.detail, 4);
+    this.directions = upload(device, clouds.puffSettings.tDirections.value.image.data, GPUBufferUsage.STORAGE, 'Puff directions');
     this.samplers = [
       device.createSampler({ minFilter: 'linear', magFilter: 'linear', mipmapFilter: 'linear' }),
       device.createSampler({
@@ -257,6 +262,7 @@ export class Clouds {
       layout: this.contents,
       entries: [
         { binding: 0, resource: { buffer: data } },
+        { binding: 1, resource: { buffer: this.directions } },
         { binding: 5, resource: this.brush },
         { binding: 6, resource: this.grain },
         { binding: 7, resource: this.dabs },
@@ -310,9 +316,9 @@ export class Clouds {
       if (!geo.instanceCount) continue;
       const index = geo.index!;
       const lod = (this.lods[i] ??= {
-        vertices: ['position', 'edgeA', 'edgeB'].map((k) =>
-          upload(this.device, geo.attributes[k].array, GPUBufferUsage.VERTEX, k)
-        ),
+        vertices: ['position', 'edgeA', 'edgeB', 'coarseA', 'coarseB']
+          .filter((k) => geo.hasAttribute(k))
+          .map((k) => upload(this.device, geo.attributes[k].array, GPUBufferUsage.VERTEX, k)),
         indices: upload(this.device, index.array, GPUBufferUsage.INDEX, 'Cloud indices'),
         ids: buffer(this.device, 'Visible puffs', ids.array.byteLength, GPUBufferUsage.VERTEX),
         version: -1,
@@ -328,7 +334,12 @@ export class Clouds {
         lod.version = ids.version;
       }
       lod.vertices.forEach((v, j) => pass.setVertexBuffer(j, v));
-      pass.setVertexBuffer(3, lod.ids);
+      // Ordinary puffs ignore the curve inputs but the pipeline still needs valid bindings.
+      if (lod.vertices.length === 3) {
+        pass.setVertexBuffer(3, lod.vertices[1]);
+        pass.setVertexBuffer(4, lod.vertices[2]);
+      }
+      pass.setVertexBuffer(5, lod.ids);
       pass.setIndexBuffer(lod.indices, index.array instanceof Uint32Array ? 'uint32' : 'uint16');
       pass.drawIndexed(index.count, geo.instanceCount);
     }

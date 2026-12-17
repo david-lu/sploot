@@ -6,7 +6,11 @@ import { uploadPrefix } from './uploads';
 const WIDTH = 2048, COLUMNS = WIDTH / 16;
 // Leave headroom over a moving 720p view and cap the RG32F atlas at
 // 2048 x 2048 (32 MiB). Larger views can always sample the volume directly.
-const CAPACITY = [57344, 24576, 6144, 1024, 128];
+const CAPACITY = [57344, 24576, 3584, 512, 128, 1024, 384, 128];
+
+function sampleDirections(geo: THREE.InstancedBufferGeometry) {
+  return geo.getAttribute('samples') ?? geo.getAttribute('position');
+}
 
 const PUFF_NOISE_GLSL = /* glsl */ `
   vec2 puffNoise(sampler3D field, vec3 point, float radius, float seed) {
@@ -31,7 +35,7 @@ export const READ_NOISE_GLSL = /* glsl */ `
 export class PuffNoise {
   readonly texture = new THREE.Uniform<THREE.Texture | null>(null);
   private readonly target: THREE.WebGLRenderTarget;
-  private readonly directions: THREE.DataTexture;
+  readonly directions: THREE.DataTexture;
   private readonly material: THREE.RawShaderMaterial;
   private readonly mesh: THREE.Mesh<THREE.InstancedBufferGeometry>;
   private readonly dirty: THREE.InstancedBufferAttribute;
@@ -52,9 +56,9 @@ export class PuffNoise {
       format: THREE.RGFormat, type: THREE.FloatType, depthBuffer: false,
       minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
     });
-    // Subdivision only appends vertices. All five meshes are prefixes of
-    // the finest one, including the parent indices used during a transition.
-    const dir = lods[lods.length - 1].geo.getAttribute('position');
+    // Curved meshes only need the original puff samples. Every level
+    // uses a prefix of the same table, including the subdivision parents.
+    const dir = sampleDirections(lods[lods.length - 1].geo);
     const data = new Float32Array(64 * Math.ceil(dir.count / 64) * 4);
     for (let i = 0; i < dir.count; i++) {
       data[4 * i] = dir.getX(i);
@@ -166,7 +170,7 @@ export class NoiseSlots {
   private valid = 0;
 
   constructor(private geo: THREE.InstancedBufferGeometry, balls: number, private capacity: number, private top: number) {
-    this.rows = Math.ceil(geo.getAttribute('position').count / 16);
+    this.rows = Math.ceil(sampleDirections(geo).count / 16);
     this.slots = new Int32Array(balls);
     this.owners = new Int32Array(capacity);
     this.pinned = new Uint8Array(capacity);

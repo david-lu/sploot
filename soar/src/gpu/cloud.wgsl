@@ -247,6 +247,7 @@ fn background(d: vec3f) -> vec3f {
 
 struct Ball { centre: vec4f, radii: vec4f, form: vec4f, extent: vec4f }
 @group(1) @binding(0) var<storage, read> balls: array<Ball>;
+@group(1) @binding(1) var<storage, read> puffDirections: array<vec4f>;
 struct PuffVertex {
   @builtin(position) clip: vec4f,
   @location(0) p: vec3f,
@@ -270,7 +271,25 @@ fn surface(b: Ball, dir: vec3f, scale: vec3f, r: f32) -> vec3f {
            + scale.z*(textureSampleLevel(detail,repeatLinear,fine,0).r-.55);
   return b.centre.xyz + offset * (scale.x+roll);
 }
-@vertex fn cloudVertex(@location(0) dir: vec3f, @location(1) a: vec4f, @location(2) e: vec4f, @location(3) id: u32) -> PuffVertex {
+// Subdivide after displacement, using the same samples and weights as WebGL.
+struct PuffPoint { p: vec3f, n: vec3f, facing: f32 }
+fn curvedPuff(b: Ball, first: vec4f, last: vec4f, scale: vec3f, r: f32) -> PuffPoint {
+  var point: PuffPoint;
+  for (var i=0u; i<7u; i++) {
+    var tap: u32;
+    if i<4u { tap = u32(first[i]); } else { tap = u32(last[i-4u]); }
+    if tap==0u { break; }
+    let dir = puffDirections[tap/256u].xyz;
+    let weight = f32(tap%256u)/128.;
+    let p = surface(b,dir,scale,r);
+    point.p += p*weight;
+    point.n += normalize(dir/b.radii.xyz)*weight;
+    point.facing += dot(dir,normalize((f.eye.xyz-p)/b.radii.xyz))*weight;
+  }
+  return point;
+}
+@vertex fn cloudVertex(@location(0) dir: vec3f, @location(1) a: vec4f, @location(2) e: vec4f,
+                       @location(3) coarseA: vec4f, @location(4) coarseB: vec4f, @location(5) id: u32) -> PuffVertex {
   let b = balls[id];
   let r = max(max(b.radii.x,b.radii.y), b.radii.z);
   let dist = distance(b.centre.xyz,f.eye.xyz);
@@ -279,9 +298,26 @@ fn surface(b: Ball, dir: vec3f, scale: vec3f, r: f32) -> vec3f {
   let quality = mix(f.cloud.x,1.,nearby(dist-r));
   let rim = (1.+.45*b.radii.w*smoothstep(85.,140.,lod));
   let scale = smoothstep(2.5,6.,px*quality)*vec3f(1.08,.34*rim*smoothstep(3.,8.,px),.19*rim*smoothstep(8.,22.,px));
-  var p = surface(b,dir,scale,r);
-  var n = normalize(dir/b.radii.xyz);
-  var facing = dot(dir,normalize((f.eye.xyz-p)/b.radii.xyz));
+  var p: vec3f;
+  var n: vec3f;
+  var facing: f32;
+  if a.w<0. {
+    let fine = curvedPuff(b,e,a,scale,r);
+    p = fine.p;
+    n = fine.n;
+    facing = fine.facing;
+    if lod*quality < -1.65*a.w {
+      let coarse = curvedPuff(b,coarseB,coarseA,scale,r);
+      let t = smoothstep(-a.w,-1.65*a.w,lod*quality);
+      p = mix(coarse.p,p,t);
+      n = mix(coarse.n,n,t);
+      facing = mix(coarse.facing,facing,t);
+    }
+  } else {
+    p = surface(b,dir,scale,r);
+    n = normalize(dir/b.radii.xyz);
+    facing = dot(dir,normalize((f.eye.xyz-p)/b.radii.xyz));
+  }
   if a.w>0 && lod*quality<1.65*a.w {
     let pa = surface(b,a.xyz,scale,r);
     let pb = surface(b,e.xyz,scale,r);
