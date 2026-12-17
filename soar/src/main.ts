@@ -7,6 +7,8 @@ import { QUALITY_LABELS, QUALITY_PRESETS, readQuality, validNearCloudRange } fro
 import { buildingLabels, qualityPanel } from './qualityPanel';
 import * as THREE from 'three';
 import { uploadPrefix } from './uploads';
+import { landscapeReady, layout, mobileRatio, portrait, shadowSize } from './mobile';
+import { touchControls } from './touch';
 import { FramePace } from './framePace';
 import { fullscreenButton } from '../../demo/fullscreen';
 import { ChaseCamera, FlightLook } from './camera';
@@ -195,8 +197,8 @@ const actions = new ActionSounds(sound);
 const renderer = createRenderer();
 renderer.shadowMap.enabled = true;
 /** The sharpest it's drawn (device pixels to a page pixel): the display's own, up to 2, or less if the options say. */
-const FULL_RATIO = CLEAR.sharp;
-let MAX_RATIO = FULL_RATIO;
+let requestedRatio = CLEAR.sharp;
+let MAX_RATIO = layout ? mobileRatio(innerWidth, innerHeight) : requestedRatio;
 renderer.setPixelRatio(MAX_RATIO);
 let framePace: FramePace | undefined;
 function keepPace(real: number) {
@@ -224,9 +226,8 @@ sunRig.add(sun, sun.target);
 scene.add(sunRig);
 /** How far (m) from the camera, either way, the shadows reach. */
 let SHADOW_REACH = 1000;
-const SHADOW_MAP = 4096;
 sun.castShadow = true;
-sun.shadow.mapSize.set(SHADOW_MAP, SHADOW_MAP);
+sun.shadow.mapSize.setScalar(shadowSize);
 { const c = sun.shadow.camera; c.left = c.bottom = -SHADOW_REACH; c.right = c.top = SHADOW_REACH; c.near = -4000; c.far = 4000; c.updateProjectionMatrix(); }
 sun.shadow.bias = -0.0001;
 sun.shadow.normalBias = 0.4;
@@ -235,13 +236,13 @@ sun.shadow.normalBias = 0.4;
 // camera the world's lit by this one, further off by the first (takram.ts: the split, in every lit material), so
 // the two are one sun. Its box moves in steps of whole texels, as the first's does, and each map's made again only
 // when its own box steps, the sun moves, or what casts shadows changes.
-const NEAR_REACH = 72, NEAR_MAP = 4096;
+const NEAR_REACH = 72;
 const sunNear = new THREE.DirectionalLight(0xffffff, 1);
 const sunNearRig = new THREE.Group();
 sunNearRig.add(sunNear, sunNear.target);
 scene.add(sunNearRig);
 sunNear.castShadow = true;
-sunNear.shadow.mapSize.set(NEAR_MAP, NEAR_MAP);
+sunNear.shadow.mapSize.setScalar(shadowSize);
 { const c = sunNear.shadow.camera; c.left = c.bottom = -NEAR_REACH; c.right = c.top = NEAR_REACH; c.near = -1500; c.far = 1500; c.updateProjectionMatrix(); }
 Object.assign(sunNear.shadow, NEAR_SHADOW_FILTER);
 sun.shadow.autoUpdate = sunNear.shadow.autoUpdate = false;
@@ -562,10 +563,16 @@ function shakeOn(dt: number): boolean {
 
 let viewport: DOMRect;
 function resize() {
+  if (portrait?.matches) return;
   backgroundSince = undefined;
   // (The picture has the page but for the options' panel at the right.)
   const app = document.getElementById('app')!, w = Math.max(1, app.clientWidth), h = Math.max(1, app.clientHeight);
-  renderer.setSize(w, h, false);
+  if (layout) {
+    const limit = Math.min(requestedRatio, mobileRatio(w, h));
+    const ratio = limit === MAX_RATIO ? renderer.getPixelRatio() : limit;
+    MAX_RATIO = limit;
+    renderer.setDrawingBufferSize(w, h, ratio);
+  } else renderer.setSize(w, h, false);
   viewport = renderer.domElement.getBoundingClientRect();
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
@@ -654,7 +661,7 @@ inventory.addEventListener('keydown', e => {
 const inFullscreen = () => document.documentElement.classList.contains('fullscreen');
 function updatePauseHint() {
   const key = padHints ? 'Menu / Options' : inFullscreen() ? 'P' : 'Esc';
-  document.querySelector('#paused span')!.textContent = `${key} to carry on`;
+  document.querySelector('#paused span')!.textContent = layout && !padHints ? 'Tap to resume' : `${key} to carry on`;
 }
 function usePadHints(on: boolean) {
   if (padHints === on) return;
@@ -667,6 +674,7 @@ function usePadHints(on: boolean) {
 }
 
 let paused = false, playerPaused = false;
+let touch: ReturnType<typeof touchControls> | undefined;
 let summonPressed = false, jumpPressed = false, meleePressed = false, interactPressed = false;
 function pressJump() {
   // Aim can end before the next physics step. Don't queue a blocked press.
@@ -676,6 +684,7 @@ function clearPresses() {
   summonPressed = jumpPressed = meleePressed = interactPressed = false;
 }
 function clearInput() {
+  touch?.clear();
   keys.clear();
   clearPresses();
   if (flightLook.steering) flightLook.cancel();
@@ -706,8 +715,10 @@ function togglePause() {
 }
 function syncPause() {
   backgroundSince = undefined;
-  const on = playerPaused || inventory.open || document.hidden || !document.hasFocus();
-  document.getElementById('paused')!.classList.toggle('show', on && !inventory.open);
+  const settingsOpen = !!layout && !inFullscreen() && !document.documentElement.classList.contains('panel-collapsed');
+  const on = playerPaused || settingsOpen || inventory.open || !!portrait?.matches || document.hidden || !document.hasFocus();
+  document.getElementById('paused')!.classList.toggle('show', on && !inventory.open && !settingsOpen);
+  touch?.setPaused(on);
   if (paused === on) return;
   paused = on;
   sound.pause(paused);
@@ -765,6 +776,7 @@ window.addEventListener('keyup', (e) => {
 // Focus and visibility can change in either order. Neither changes the player's pause.
 window.addEventListener('blur', syncPause);
 document.addEventListener('visibilitychange', syncPause);
+portrait?.addEventListener('change', () => { syncPause(); resize(); });
 window.addEventListener('focus', () => {
   // A button pressed in another tab shouldn't trigger a jump or reset on return.
   gamepads.poll(connectedPads());
@@ -797,7 +809,7 @@ let pointerHeld = false;
 const cam = {
   /** 'path' follows her flight direction and 'body' follows her nose and roll. */
   mode: 'path' as 'path' | 'body', yaw: TOWER_VIEW.yaw, pitch: TOWER_VIEW.pitch, zoom: 1,
-  get dragging() { return !paused && (pointerHeld || (inFullscreen() && document.pointerLockElement === canvas)); },
+  get dragging() { return !paused && (pointerHeld || !!touch?.looking || (inFullscreen() && document.pointerLockElement === canvas)); },
   /** The Camera panel's Mouse look switch, independent of fullscreen. */
   free: false,
 };
@@ -835,7 +847,12 @@ const options = (() => {
     if (!validReduction(saved.buildingReduction)) delete saved.buildingReduction;
     for (const key of ['simplifyAt', 'lowPolyAt'] as const) if (!validLodDistance(saved[key], key)) delete saved[key];
     if (!validNearCloudRange(saved.nearCloudRange)) delete saved.nearCloudRange;
-    saved.quality = readQuality(saved.quality) ?? (saved.performanceMode === false ? QUALITY_PRESETS.High : QUALITY_PRESETS.Low);
+    const quality = readQuality(saved.quality) ?? (typeof saved.performanceMode === 'boolean'
+      ? saved.performanceMode ? QUALITY_PRESETS.Low : QUALITY_PRESETS.High
+      : null);
+    // Saves with a quality choice predating Nearby clouds had no distance override.
+    if (quality) o.nearCloudRange = 0;
+    saved.quality = quality ?? PERSONAL.quality;
     delete saved.performanceMode;
     if (!validAmbientSound(saved.ambientSound)) delete saved.ambientSound;
     for (const key of ['diveStrength', 'flareStrength']) if (!validPitchStrength(saved[key])) delete saved[key];
@@ -1069,7 +1086,8 @@ function applyOptions() {
   sound.set(options.sound, options.volume);
   // Keep the chosen size through loading, camera cuts and combat. Only
   // use frame time to vary it when the player enables adaptive sharpness.
-  const limit = Math.min(FULL_RATIO, options.sharp);
+  requestedRatio = Math.min(CLEAR.sharp, options.sharp);
+  const limit = layout ? Math.min(requestedRatio, mobileRatio(innerWidth, innerHeight)) : requestedRatio;
   if (limit !== MAX_RATIO || options.adaptiveSharpness !== !!framePace) {
     MAX_RATIO = limit;
     framePace = options.adaptiveSharpness ? new FramePace() : undefined;
@@ -1498,6 +1516,7 @@ canvas.addEventListener('webglcontextrestored', () => { warmProps = true; prepar
 
 canvas.addEventListener('pointerdown', (e) => {
   usePadHints(false);
+  if (touch && e.pointerType !== 'mouse') return;
   if (paused || document.pointerLockElement === canvas) return;
   // Capture first for drag fallback. A pending pointer lock blocks setPointerCapture.
   pointerHeld = true;
@@ -1507,30 +1526,41 @@ canvas.addEventListener('pointerdown', (e) => {
 // Pointer events only report the first button down and the last one up.
 // Mouse events also report each left click while the right button is held.
 canvas.addEventListener('contextmenu', e => e.preventDefault());
+function raiseBow() {
+  if (!canAim(flyer)) return;
+  const [x, y, z] = cameraLook();
+  cam.yaw = Math.atan2(x, z);
+  cam.pitch = Math.asin(THREE.MathUtils.clamp(-y, -1, 1));
+  flightLook.reset();
+  eased.hers = false;
+  eased.settle = 0;
+  bow.aiming = true;
+  syncPointerLock();
+}
+function shoot() {
+  if (bow.fire(flyer, camera.position, orbitDirection().toArray())) sound.play('bow');
+}
 canvas.addEventListener('mousedown', e => {
   if (paused || !canAim(flyer)) return;
   if (e.button === 2) {
     e.preventDefault();
-    const [x, y, z] = cameraLook();
-    cam.yaw = Math.atan2(x, z);
-    cam.pitch = Math.asin(THREE.MathUtils.clamp(-y, -1, 1));
-    flightLook.reset();
-    eased.hers = false;
-    eased.settle = 0;
-    bow.aiming = true;
-    syncPointerLock();
+    raiseBow();
   } else if (e.button === 0 && bow.aiming) {
     // Include mouse motion since the last rendered frame.
-    if (bow.fire(flyer, camera.position, orbitDirection().toArray())) sound.play('bow');
+    shoot();
   }
 });
 window.addEventListener('mouseup', e => {
   if (e.button === 2) bow.aiming = false;
 });
 function endDrag() { pointerHeld = false; bow.aiming = false; }
-canvas.addEventListener('pointerup', endDrag);
-canvas.addEventListener('pointercancel', endDrag);
+function endMouseDrag(e: PointerEvent) {
+  if (!touch || e.pointerType === 'mouse') endDrag();
+}
+canvas.addEventListener('pointerup', endMouseDrag);
+canvas.addEventListener('pointercancel', endMouseDrag);
 canvas.addEventListener('lostpointercapture', e => {
+  if (touch && e.pointerType !== 'mouse') return;
   // Entering pointer lock also releases ordinary drag capture.
   if (bow.aiming && document.pointerLockElement === canvas) return;
   // Chromium can release capture after a left click with RMB still down.
@@ -1540,7 +1570,7 @@ canvas.addEventListener('lostpointercapture', e => {
 });
 
 function wantsPointerLock() {
-  return !paused && (cam.free || enteringFullscreen || inFullscreen() || bow.aiming);
+  return !layout && !paused && (cam.free || enteringFullscreen || inFullscreen() || bow.aiming);
 }
 function syncPointerLock() {
   const wanted = wantsPointerLock();
@@ -1553,6 +1583,7 @@ function fullscreenChanged() {
   endDrag();
   if (!inFullscreen()) syncPointerLock();
   updatePauseHint();
+  if (layout) syncPause();
   hudClock = 1;
 }
 document.addEventListener('fullscreenchange', fullscreenChanged);
@@ -1570,6 +1601,7 @@ document.addEventListener('pointerlockchange', () => {
   if (document.pointerLockElement !== canvas) { endDrag(); mouseMode(false); }
 });
 canvas.addEventListener('pointermove', (e) => {
+  if (touch && e.pointerType !== 'mouse') return;
   if (!cam.dragging && !cam.free && !bow.aiming) return;
   usePadHints(false);
   lookAround(e.movementX * 0.005, e.movementY * 0.005);
@@ -1849,8 +1881,10 @@ const bannerEl = $('banner');
 const lootEl = $('loot');
 let lootUntil = 0, lootText = '';
 function updateLoot() {
+  const crate = !!roofProps.sites.nearbyChest(flyer);
+  touch?.sync(flyer, bow.aiming, crate, flightLook.steering);
   const text = paused ? '' : clock < lootUntil ? lootText :
-    roofProps.sites.nearbyChest(flyer) ? `[${padHints ? 'Y/△' : 'E'}]  Open crate` : '';
+    crate && (!touch || padHints) ? `[${padHints ? 'Y/△' : 'E'}]  Open crate` : '';
   if (lootEl.textContent !== text) lootEl.textContent = text;
 }
 const whereEl = $('where');
@@ -1905,7 +1939,7 @@ function hudNumbers(v: readonly number[], hs: number) {
   setMeter(healthBar, flyer.health, flyer.health < 0.4);
   setMeter(staminaBar, flyer.stamina, !flyer.canSprint || !flyer.canAffordExecution);
   if (options.where) setReadout(whereEl, whereText());
-  if (options.help) updateHelp();
+  if (options.help && !touch) updateHelp();
   setReadout(hud.state, stateText());
 }
 function stateText() {
@@ -1928,7 +1962,7 @@ function stateText() {
   if (flyer.updraft && flyer.lift > 2) return `${UPDRAFT_NAMES[flyer.updraft.kind]}  +${flyer.lift.toFixed(0)} m/s`;
   if (flyer.updraft) return `Drawn into a ${UPDRAFT_NAMES[flyer.updraft.kind].toLowerCase()}…`;
   if (flyer.touchdown && flyer.landIn < LAND_LOOK && flyer.landHeight < LAND_FROM) {
-    return padHints ? 'Wingsuit — hold LT/L2 to land' : 'Wingsuit — hold Space to land';
+    return padHints ? 'Wingsuit — hold LT/L2 to land' : touch ? 'Hold Brake to land' : 'Wingsuit — hold Space to land';
   }
   return 'Wingsuit';
 }
@@ -2012,7 +2046,7 @@ function markExecutable(held: ReturnType<typeof heldControls>) {
     // (Over its chest, where it is on the screen; not when it's behind the camera.)
     markAt.set(g.pos[0], g.pos[1] + EXECUTE_CHEST, g.pos[2]).project(camera);
     if (markAt.z < 1) {
-      const key = padHints ? 'X/□' : 'F';
+      const key = padHints ? 'X/□' : touch ? 'Strike' : 'F';
       setReadout(markerKey, execTarget ? key : `${key} · Sneak attack`);
       const r = viewport;
       markerEl.style.left = `${r.left + ((markAt.x + 1) / 2) * r.width}px`;
@@ -2115,6 +2149,11 @@ function showPace(now: number, took: number) {
   rate.since = now; rate.frames = 0; rate.worst = 0;
 }
 function frame(now: number) {
+  if (portrait?.matches) {
+    last = undefined;
+    void landscapeReady().then(() => requestAnimationFrame(frame));
+    return;
+  }
   if (paused && (document.hidden || !document.hasFocus()) && !warmProps) {
     backgroundSince ??= now;
     if (now - backgroundSince > 1000) {
@@ -2135,6 +2174,7 @@ function frame(now: number) {
   if (hitStop > 0) hitStop = Math.max(0, hitStop - seconds);
   const pad = readController(seconds);
   const held = heldControls(keys, pad, { walk: walkToggled, noclip: flyer.noclip });
+  if (!paused) touch?.apply(held, seconds);
   const pace = 1 - (1 - HIT_STOP_PACE) * THREE.MathUtils.smoothstep(hitStop, 0, hitStopLength);
   const inputTime = paused ? 0 : seconds;
   if (meleePressed) bow.aiming = false;
@@ -2389,6 +2429,7 @@ export async function prepare(progress: (label: string, fraction: number) => voi
 
   progress('Preparing the city', done / total);
   await nextFrame();
+  await landscapeReady();
   flyer.hip = fey.hipHeight;
   flyer.walkSpeed = fey.pace.walk;
   flyer.runSpeed = fey.pace.run;
@@ -2414,12 +2455,39 @@ export async function prepare(progress: (label: string, fraction: number) => voi
   // The first pass builds the shadow maps and seats the rooftop crews. The second
   // uses those maps for the clouds and draws the crews with their final poses.
   await nextFrame();
+  await landscapeReady();
   draw(held, 0, 0, 1);
   await nextFrame();
+  await landscapeReady();
   draw(held, 0, 0, 1);
 }
 
 export function play() {
+  if (layout) {
+    const collapse = document.getElementById('collapse')!;
+    collapse.addEventListener('click', syncPause);
+    document.getElementById('paused')!.onclick = () => { if (playerPaused) togglePause(); };
+    touch = touchControls(canvas, {
+      pause: togglePause,
+      settings: () => collapse.click(),
+      look: (x, y) => { if (!paused) lookAround(x, y); },
+      press(action) {
+        if (paused) return;
+        usePadHints(false);
+        switch (action) {
+          case 'primary': pressJump(); break;
+          case 'attack': if (bow.aiming) shoot(); else meleePressed = true; break;
+          case 'aim': if (bow.aiming) bow.aiming = false; else raiseBow(); break;
+          case 'stance': flyer.toggleCrouch(); break;
+          case 'call': summonPressed = true; break;
+          case 'use': interactPressed = true; break;
+          case 'reset': respawnAtCheckpoint(); break;
+        }
+      },
+    });
+    updatePauseHint();
+    updateLoot();
+  }
   for (const type of ['pointerdown', 'keydown'] as const) window.addEventListener(type, () => sound.unlock(), { capture: true });
   gamepads.poll(connectedPads());
   syncPause();

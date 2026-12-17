@@ -6,12 +6,13 @@ export const CX = 256, CY = 112, CZ = 256, SEA_RESOLUTION = 1024;
 
 /** CPU-only. Startup and the generator must produce the same volumes,
  * draw lists and horizon for a given layout. */
-export function bakeClouds(boxes: readonly Cloud[]) {
+export function bakeClouds(boxes: readonly Cloud[], compact = false) {
   const cards: Card[] = [], meta: PuffMeta = { cloud: [], form: [] };
   const list = puffsOf(boxes, 11, cards, meta);
   return {
     cover: coverage(boxes), cards, sea: bakeSea(boxes, list, meta, SEA_RESOLUTION),
-    field: bakePuffs(list), balls: ballData(list, meta),
+    // Keep all visible puffs. Limit the fog and shadow volume to 9 MiB on mobile.
+    field: compact ? bakePuffs(list, 32, [256, 144, 256]) : bakePuffs(list), balls: ballData(list, meta),
   };
 }
 export type CloudBake = ReturnType<typeof bakeClouds>;

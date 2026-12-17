@@ -1,3 +1,4 @@
+import { layout } from './mobile';
 import { keepQuality, QUALITY_LABELS, QUALITY_RANGES } from './quality';
 import { HAZE_HEIGHT, presetHaze as haze, validHazeProfile, type HazeProfile, type ViewHaze } from './haze';
 import { usesGradient, type DirectionalGradients } from './cloudGradient';
@@ -24,7 +25,7 @@ const WATERCOLOUR = {
 // and the bank layer for the air around its lower storeys. Cloud brushwork
 // breaks up the colour transitions. Keep grain and the all-over stroke pass off.
 const BASE = {
-  ...QUALITY_RANGES, sharp: Math.min(globalThis.devicePixelRatio ?? 1, 2), cloudSharp: false,
+  ...QUALITY_RANGES, sharp: Math.min(globalThis.devicePixelRatio ?? 1, layout ? 1 : 2), cloudSharp: false,
   paintedWalls: true, gardens: true, plantShadows: false, paintFilter: 1, paintFrom: 45, washWidth: 1, washStrength: 0.8,
   edges: true, edgeDebug: false, edgeWidth: 5, edgeOpacity: 0.5, edgeWobble: 0, edgeSketch: 1, edgeReach: 300,
   autoExposure: true, manualExposure: 8, exposureComp: 0, bloomOn: false, bloom: 0.05,

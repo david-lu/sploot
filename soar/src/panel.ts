@@ -33,15 +33,16 @@ function aboutButton() {
     id: 'about', type: 'button', title: 'About soar', ariaHasPopup: 'dialog', ariaExpanded: 'false',
   }, el('span', { className: 'title-text' }, 'soar'), el('span', { className: 'help', ariaHidden: 'true' }, '?'));
   const link = (href: string, text: string) => el('a', { href, target: '_blank', rel: 'noopener' }, text);
+  const feature = link('https://luguowei.com/', 'animated feature');
   const source = link('https://github.com/david-lu/sploot/tree/main/soar', 'soar on GitHub');
   const about = el('div', { role: 'dialog', ariaLabel: 'About soar' },
-    el('p', {}, 'Fly a wingsuit between towers and ride updrafts above the clouds.'),
+    el('p', {}, 'Soar is an ', feature, " that I've been developing for five years. However the studios keep rejecting so I'm turning into a video game."),
     el('div', { className: 'about-links' }, source, link('https://david-lu.com', 'david-lu.com')));
   // The popup lives outside the panel. Tab between links without entering fullscreen.
   about.addEventListener('keydown', e => e.stopPropagation());
   button.onclick = e => {
     const open = togglePopup(button, about, { className: 'soar-about', width: 300 });
-    if (open && !e.detail) source.focus();
+    if (open && !e.detail) feature.focus();
   };
   return button;
 }
@@ -84,6 +85,7 @@ export class Panel {
     for (const type of ['keydown', 'keyup'] as const) panel.addEventListener(type, (e) => { if ((e as KeyboardEvent).code !== 'Escape') e.stopPropagation(); });
     document.body.append(panel);
     const state = restoreLayout(read(KEY, {}));
+    if (document.documentElement.dataset.touch) state.collapsed = true;
     dock(controls, [this.stylePanel, this.qualityPanel, this.debugPanel], collapse, resizer, state, () => write(KEY, state));
   }
 

@@ -1,3 +1,5 @@
+import { landscapeReady, layout, portrait } from './mobile';
+
 const loading = document.querySelector<HTMLDialogElement>('#loading')!;
 const message = loading.querySelector<HTMLElement>('#loading-status')!;
 const track = loading.querySelector<HTMLElement>('.loading-track')!;
@@ -21,10 +23,27 @@ loading.showModal();
 loading.addEventListener('cancel', event => event.preventDefault());
 window.addEventListener('keydown', blockKeys, true);
 
+if (layout && portrait) {
+  document.documentElement.dataset.touch = layout;
+  const rotate = document.querySelector<HTMLDialogElement>('#rotate')!;
+  rotate.addEventListener('cancel', event => event.preventDefault());
+  rotate.addEventListener('keydown', event => event.stopPropagation());
+  const sync = () => {
+    if (portrait?.matches) rotate.showModal();
+    else rotate.close();
+  };
+  portrait.addEventListener('change', sync);
+  sync();
+}
+
 async function start() {
   try {
+    // Importing main constructs the world and WebGL renderer.
+    await landscapeReady();
     const game = await import('./main');
+    await landscapeReady();
     await game.prepare(progress);
+    await landscapeReady();
     progress('Ready', 1);
     // Let the browser present a complete frame under the opaque screen first.
     await new Promise(requestAnimationFrame);

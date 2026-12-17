@@ -17,10 +17,15 @@ its detail controls and distances, including automatic building transitions.
 Resolution stays under manual control. Both the world and cloud geometry keep
 four samples per pixel. Applying a **Style preset** preserves quality settings.
 
+Phones and tablets keep the Medium default. To limit graphics memory use,
+the drawing buffer stays within 540,000 pixels at up to one pixel per CSS
+pixel. Shadow maps are half the desktop width and height. The fog and shadow
+volume uses up to 256 × 144 × 256 cells with the same visible cloud geometry.
+
 | Preset | What changes |
 | --- | --- |
-| Low | The default. Uses the same settings as the old Performance mode. |
-| Medium | Uses High cloud detail within 2,000 m. Restores fine cloud geometry and outlines at all distances, six haze samples, final SMAA, 8× wall filtering, finer rooftop props and shawl, full schools and longer wisp range. |
+| Low | Uses the same settings as the old Performance mode. |
+| Medium (default) | Uses High cloud detail within 2,000 m. Restores fine cloud geometry and outlines at all distances, six haze samples, final SMAA, 8× wall filtering, finer rooftop props and shawl, full schools and longer wisp range. |
 | High | Matches the old mode switched off. Restores full brushwork, cloud lighting, separate haze layers, wall relief, longer building and prop ranges and four samples on translucent effects. |
 | Ultra | Keeps full building, Walrus, wisp, plant and fish meshes. Extends plants to 96 m, lights fish individually and animates up to 16 nearby NPCs. This can be expensive over a dense skyline. |
 

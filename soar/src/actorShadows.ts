@@ -1,3 +1,4 @@
+import { layout } from './mobile';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
@@ -19,7 +20,7 @@ export function maskBuildingLines(mesh: THREE.Mesh<THREE.BufferGeometry, THREE.M
   mesh.material.stencilZPass = THREE.ReplaceStencilOp;
 }
 
-const TILE = 1024, SIZE = 2 * TILE;
+const TILE = layout ? 512 : 1024, SIZE = 2 * TILE;
 const REACH = 14, STEP = 5, DEPTH = 800;
 
 export class ActorShadows {

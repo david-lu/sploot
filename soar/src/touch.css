@@ -1,0 +1,159 @@
+/* The settings sheet covers the view without resizing the render targets. */
+html[data-touch] {
+  --panel-w: 0px;
+  --ivory: #fff9eb;
+  --gold: #ffda8d;
+  --glass: linear-gradient(155deg, #333346a6, #191f32bc);
+  --rim: 1px solid #fff6e778;
+  --lift: 0 2px 6px #1a203525, inset 0 1px 1px #ffffff20;
+  --inset: clamp(12px, 3vh, 24px);
+  overscroll-behavior: none;
+}
+html[data-touch] #panel { width: var(--panel-open-w, 300px); }
+html[data-touch].panel-collapsed #panel,
+html[data-touch]:not(.panel-collapsed, .fullscreen) #touch-controls,
+html[data-touch] :is(#game-controls, #inventory kbd) { display: none; }
+html[data-touch] #collapse, html[data-touch] #about { min-height: 40px; min-width: 44px; }
+html[data-touch] #close-inventory { min-height: 40px; padding-inline: 12px; }
+html[data-touch] :is(#app, #touch-controls, #paused, #hud) {
+  touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+}
+html[data-touch] #paused { background: #141e3466; font-family: system-ui, sans-serif; }
+html[data-touch] #banner { font-size: clamp(16px, 3vw, 26px); }
+html[data-touch] #loot { bottom: 22%; font-size: 12px; }
+
+/* Flight instruments and the top row share a common height. */
+html[data-touch] #hud, .touch-tools {
+  position: fixed; top: var(--inset); height: 46px; box-sizing: border-box;
+  background: var(--glass); color: var(--ivory); box-shadow: var(--lift);
+  border: 1px solid #fff8e856; border-radius: 23px;
+}
+html[data-touch] #hud {
+  left: var(--inset); min-width: 0; padding: 4px 16px;
+  font: 500 11px/1 system-ui, sans-serif; font-variant-numeric: tabular-nums;
+}
+html[data-touch] #hud:not(.hidden) {
+  display: grid; grid-template-columns: clamp(71px, 9vw + 17px, 113px) auto auto; grid-template-rows: 1fr 1fr;
+  align-items: center; gap: 2px 15px;
+}
+html[data-touch] #hud .row:is(:nth-child(3), :nth-child(4), :nth-child(5), .state) { display: none; }
+html[data-touch] #hud .row { align-items: center; gap: 4px; }
+html[data-touch] #hud .row span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+html[data-touch] #hud .row b { min-width: 0; font-size: 14px; font-weight: 650; }
+html[data-touch] #hud .row:first-child { grid-area: 1 / 2 / 3 / 3; }
+html[data-touch] #hud .row:nth-child(2) { grid-area: 1 / 3 / 3 / 4; }
+html[data-touch] #hud .meter { grid-column: 1; }
+html[data-touch] #hud .meter i { flex: 1; height: 5px; background: #10162780; }
+html[data-touch] #hud .meter svg { flex: none; width: 13px; height: 13px; fill: currentColor; color: inherit; stroke-width: 1.3; }
+html[data-touch] #hud .health { color: #ff9789; }
+html[data-touch] #hud .stamina { color: #89e3f2; }
+html[data-touch] #hud .meter:not(.low) u { background: currentColor; }
+html[data-touch] #hud .meter.low { color: #ffcc61; }
+html[data-touch] #hud svg, #touch-controls svg {
+  width: 19px; height: 19px; color: var(--gold); fill: none; stroke: currentColor;
+  stroke-width: 1.85; stroke-linecap: round; stroke-linejoin: round;
+}
+
+#touch-controls {
+  --pad: clamp(98px, 30vh, 124px);
+  --key: clamp(46px, 13vh, 56px);
+  --space: clamp(16px, 5vh, 26px);
+  --gap: 12px;
+  --primary: calc(var(--key) * 1.36);
+  position: fixed; z-index: 4; inset: 0; pointer-events: none;
+  color: var(--ivory); font: 600 12px/1.1 system-ui, sans-serif;
+  -webkit-tap-highlight-color: transparent;
+}
+#touch-controls button, .touch-stick {
+  position: absolute; box-sizing: border-box; pointer-events: auto;
+  width: var(--key); height: var(--key); padding: 0; margin: 0;
+  display: grid; place-items: center; appearance: none;
+  background: var(--glass); border: var(--rim); border-radius: 50%;
+  color: inherit; font: inherit; box-shadow: var(--lift);
+}
+#touch-controls button svg { width: 51%; height: 51%; color: inherit; pointer-events: none; }
+#touch-controls [hidden], #touch-controls kbd, html.fullscreen #touch-controls #touch-settings,
+#touch-controls.paused #touch-pause svg:first-child,
+#touch-controls:not(.paused) #touch-pause svg:last-child { display: none; }
+#touch-controls button.held, #touch-controls button.selected, #touch-controls .touch-tools button:active {
+  background: var(--gold); color: #282335; border-color: #fff1cb;
+}
+#touch-controls button.held { transform: scale(.93); }
+.touch-tools { right: var(--inset); display: flex; align-items: center; padding-inline: 3px; }
+#touch-controls .touch-tools button:not([hidden]) {
+  position: relative; display: flex; justify-content: center; gap: 0;
+  width: 44px; height: 44px; background: transparent; border: none; font-size: 0;
+  box-shadow: none;
+}
+#touch-controls .touch-tools button svg { width: 21px; height: 21px; flex: none; }
+#touch-controls .touch-tools #touch-pause { color: var(--gold); }
+#touch-controls .touch-tools #touch-pause::before {
+  content: ''; position: absolute; left: 0; width: 1px; height: 18px; background: #fff5;
+}
+.touch-left, .touch-right { position: absolute; bottom: var(--space); }
+.touch-left { left: var(--space); }
+.touch-right { right: var(--space); }
+.touch-stick {
+  width: var(--pad); height: var(--pad); bottom: 0;
+  background: radial-gradient(circle, #2720336b, #18213736 65%, #10172c60);
+  border: var(--rim); box-shadow: var(--lift);
+}
+#touch-move { left: 0; }
+#touch-look { right: 0; }
+#touch-controls .directions { width: 100%; height: 100%; color: #fffaeddf; stroke-width: 2.3; }
+.touch-stick i {
+  position: absolute; inset: 29%; border-radius: 50%; display: grid; place-items: center;
+  background: linear-gradient(140deg, #fffdf4ef, #fff3d6ae); border: 1px solid var(--ivory);
+  box-shadow: 0 2px 6px #12172538, inset 0 0 0 3px #fff7;
+}
+#touch-controls .touch-stick i svg { color: #262537cc; width: 52%; height: 52%; }
+.touch-stick.held { border-color: var(--gold); }
+.touch-stick.held i { background: var(--gold); }
+#touch-call { bottom: calc(var(--pad) + var(--gap)); left: 0; }
+#touch-stance { bottom: calc(var(--pad) + 6px); left: calc(var(--key) + var(--gap)); }
+#touch-controls #touch-primary {
+  bottom: 0; right: 0; width: var(--primary); height: var(--primary);
+  background: linear-gradient(145deg, #ffeba8, #ffbd6d);
+  color: #402b28; border: 2px solid #fff6d6;
+  box-shadow: 0 0 0 3px #38233140, 0 3px 8px #17193240, inset 0 0 0 4px #fff9e35c;
+}
+#touch-controls #touch-primary svg { stroke-width: 2.1; }
+#touch-controls #touch-primary.held { background: var(--ivory); }
+#touch-attack { right: calc(var(--primary) + var(--gap)); bottom: 2px; }
+#touch-aim { right: calc(var(--primary) + 5px); bottom: calc(var(--key) + var(--gap) + 2px); }
+#touch-fast { right: 1px; bottom: calc(var(--primary) + var(--gap)); }
+#touch-use { right: calc(var(--primary) + var(--key) + 2 * var(--gap)); bottom: 4px; }
+#touch-controls #touch-use[aria-label="Open crate"] { border: 2px solid var(--gold); color: var(--gold); }
+#touch-controls #touch-reset { left: 50%; bottom: 22%; translate: -50% 0; border-color: var(--gold); }
+
+/* iPad and larger tablets have a dedicated right stick. Actions arc around it. */
+html[data-touch=tablet] #touch-controls {
+  --pad: clamp(126px, 19vh, 170px); --key: clamp(56px, 8vh, 72px);
+  --space: clamp(20px, 5vh, 56px); --gap: 16px;
+}
+html[data-touch=tablet] #touch-controls #touch-primary { right: calc(var(--pad) + var(--gap)); bottom: 0; }
+html[data-touch=tablet] #touch-attack { right: calc(var(--pad) + 4px); bottom: calc(var(--primary) + var(--gap)); }
+html[data-touch=tablet] #touch-use { right: calc(var(--pad) + var(--primary) + 2 * var(--gap)); bottom: 8px; }
+html[data-touch=tablet] #touch-fast { bottom: calc(var(--pad) + var(--gap)); right: 0; }
+html[data-touch=tablet] #touch-aim { bottom: calc(var(--pad) + 6px); right: calc(var(--key) + var(--gap)); }
+
+/* Pausing doubles as the control key, with names attached to the current icons. */
+#touch-controls.paused :is(.touch-left, .touch-right) :is(button, .touch-stick),
+#touch-controls.paused #touch-reset { pointer-events: none; }
+#touch-controls.paused :is(.touch-left, .touch-right) [aria-label]::after {
+  content: attr(aria-label); position: absolute; bottom: -5px; left: 50%; translate: -50% 0;
+  font-size: 11px; padding: 2px 5px; color: white; white-space: nowrap; background: #1c2035ee; border-radius: 5px;
+}
+@media (max-height: 520px) {
+  html[data-touch] #loot { bottom: 10%; max-width: 32vw; text-align: center; }
+}
+@media (max-width: 680px) {
+  html[data-touch] #hud { gap: 2px 9px; padding-inline: 10px; }
+  html[data-touch] #hud .row b { font-size: 12px; }
+}
+@media (max-height: 320px) {
+  #touch-controls { --pad: 88px; --key: 44px; --gap: 8px; --space: 12px; }
+}
+@media (max-width: 480px) {
+  html[data-touch] #hud .row:not(.meter) { display: none; }
+}

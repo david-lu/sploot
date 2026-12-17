@@ -59,8 +59,9 @@ html.panel-collapsed #about .help { display: none; }
 }
 .soar-about p { margin: 0 0 10px; }
 .soar-about .about-links { display: flex; flex-wrap: wrap; gap: 8px 16px; padding-top: 8px; border-top: 1px solid var(--line); }
-.soar-about a { display: inline-flex; align-items: center; gap: 6px; color: inherit; font-weight: 500; text-decoration: none; }
-.soar-about a:first-child::before { content: ''; width: 16px; height: 16px; background: currentColor; mask: url('./github.svg') center / contain no-repeat; }
+.soar-about a { color: inherit; font-weight: 500; text-underline-offset: 2px; }
+.soar-about .about-links a { display: inline-flex; align-items: center; gap: 6px; text-decoration: none; }
+.soar-about .about-links a:first-child::before { content: ''; width: 16px; height: 16px; background: currentColor; mask: url('./github.svg') center / contain no-repeat; }
 .soar-about a:hover { color: var(--accent); }
 #collapse { display: grid; place-items: center; width: 26px; height: 26px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); cursor: pointer; }
 #collapse:hover { background: #0000000c; color: var(--ink); }

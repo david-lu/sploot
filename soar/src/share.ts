@@ -1,4 +1,4 @@
-import { keepQuality, QUALITY_KEYS, QUALITY_PRESETS, readQuality, validNearCloudRange } from './quality';
+import { keepQuality, NEAR_CLOUD_DEFAULTS, QUALITY_KEYS, QUALITY_PRESETS, readQuality, validNearCloudRange, type Quality } from './quality';
 import { decodeLook, diff, encodeLook, readSettings, settingsJson } from '../../demo/share';
 import { validCloudGradient, type CloudGradient, type GradientSettings } from './cloudGradient';
 import type { ViewHaze } from './haze';
@@ -9,10 +9,10 @@ import { validAmbientSound, type AmbientSound } from './sound';
 import { BUILDING_DEFAULTS, validLodDistance, validReduction } from './buildingLod';
 
 export const PERSONAL = {
-  ...BUILDING_DEFAULTS, nearCloudRange: 0,
+  ...BUILDING_DEFAULTS, nearCloudRange: NEAR_CLOUD_DEFAULTS.Medium, quality: QUALITY_PRESETS.Medium as Quality,
   sick: false, steerWithCamera: true, help: true, anim: false, hud: true, fps: false, where: false,
   diveStrength: 1, flareStrength: 1,
-  fov: 62, quality: QUALITY_PRESETS.Low, adaptiveSharpness: false, sound: true, volume: 0.8, ambientSound: 'Auto' as AmbientSound, shake: true,
+  fov: 62, adaptiveSharpness: false, sound: true, volume: 0.8, ambientSound: 'Auto' as AmbientSound, shake: true,
 };
 
 export const PITCH_RANGE = { min: 0.25, max: 1.5 };

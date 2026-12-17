@@ -114,6 +114,20 @@ Start on the tower. In **Debug → Readouts**, **Instructions** shows controls f
 
   **R** puts Fey back at the checkpoint instantly as the camera sweeps back to her. It clears the walrus whistle cooldown and restores every rooftop crew to its starting state. T returns to the tower and Esc pauses. `soar.timeScale = 0.1` in the console plays everything in slow motion.
 
+### Phones and tablets
+
+Turn the device sideways to load Soar. Rotating upright pauses play and
+turning back resumes it. Tap **Pause** to see the names of the current icons.
+
+- Move with the left stick. Drag the view to look around or steer in flight.
+  On iPad and larger tablets the right stick also controls the camera.
+- Tap the gold arrow to jump. Once clear of the roof, tap the wings to glide.
+  Hold the parachute to brake and land. Push the left stick forward to dive,
+  pull back to flare, or move sideways to bank.
+- Tap the crosshair to aim, then the bow to shoot. Tap the X to lower the bow.
+- The top row opens the inventory, fullscreen where available, settings and pause.
+  Opening settings pauses the game. Close the sidebar to continue.
+
 ### Controller
 
 Connect a gamepad, focus the game and press a button. The help and HUD switch to controller prompts when you use the pad and back when you use the keyboard or mouse. Soar uses the browser's standard gamepad mapping. The labels below show Xbox and PlayStation buttons.
@@ -266,7 +280,7 @@ to switch. The camera stays still and the two views blend as you turn.
 - **Towards** edits the view facing the sun.
 - **Away** edits the view with the sun behind you.
 
-In **Quality**, choose **Low** (default), **Medium**, **High** or **Ultra**,
+In **Quality**, choose **Low**, **Medium** (default), **High** or **Ultra**,
 then expand a section to adjust individual settings.
 
 **Clouds and haze → Nearby clouds** sets the distance for High cloud detail.

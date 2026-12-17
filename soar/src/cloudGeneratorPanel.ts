@@ -1,3 +1,4 @@
+import { layout } from './mobile';
 import type { CloudRequest, CloudResult } from './cloudWorker';
 import type { CloudsEffect } from './cloudvol';
 import { el, type Panel } from './panel';
@@ -61,7 +62,7 @@ async function prepare(request: CloudRequest) {
     return await new Promise<CloudResult>((resolve, reject) => {
       worker.onmessage = ({ data }) => resolve(data);
       worker.onerror = worker.onmessageerror = reject;
-      worker.postMessage(request);
+      worker.postMessage({ ...request, compact: !!layout });
     });
   } finally {
     worker.terminate();

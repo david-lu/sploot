@@ -1,3 +1,4 @@
+import { shadowSize } from './mobile';
 import * as THREE from 'three';
 
 export function cityShadowUniforms() {
@@ -39,7 +40,7 @@ export class CityShadow {
   private readonly target: THREE.WebGLRenderTarget;
 
   constructor(private readonly renderer: THREE.WebGLRenderer) {
-    const size = Math.min(4096, renderer.capabilities.maxTextureSize);
+    const size = Math.min(shadowSize, renderer.capabilities.maxTextureSize);
     const depthTexture = new THREE.DepthTexture(size, size, THREE.UnsignedShortType);
     depthTexture.compareFunction = THREE.LessEqualCompare;
     depthTexture.minFilter = depthTexture.magFilter = THREE.LinearFilter;

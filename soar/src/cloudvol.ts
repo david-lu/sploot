@@ -1,3 +1,4 @@
+import { layout } from './mobile';
 import type { Quality } from './quality';
 import * as THREE from 'three';
 import { uploadPrefix } from './uploads';
@@ -87,7 +88,7 @@ export class CloudField {
   /** The field's uniforms, one set shared by the clouds and their shadows (so they're the same clouds). */
   readonly uniforms: Record<string, THREE.Uniform>;
   constructor(boxes: readonly Cloud[]) {
-    this.baked = bakeClouds(boxes);
+    this.baked = bakeClouds(boxes, !!layout);
     if (this.baked.sea) {
       const t = new THREE.DataTexture(this.baked.sea, SEA_RESOLUTION, SEA_RESOLUTION, THREE.RedFormat);
       t.wrapS = t.wrapT = THREE.RepeatWrapping;

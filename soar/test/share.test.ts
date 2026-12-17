@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { newBounceGradient, newCloudGradient } from '../src/cloudGradient';
 import { hazeFromDensity } from '../src/haze';
-import { QUALITY_KEYS, QUALITY_PRESETS } from '../src/quality';
+import { currentQuality, QUALITY_KEYS, QUALITY_PRESETS } from '../src/quality';
 import { presetViews, SKIES } from '../src/looks';
 import { openSettingsCode, openSettingsFile, PERSONAL, settingsCode, settingsFile, type InRange, type Options } from '../src/share';
 import { initialSkyStops } from '../src/skyGradient';
@@ -126,7 +126,7 @@ describe('sharing Soar settings', () => {
 
   it('round trips individual quality choices only with personal settings', async () => {
     const source = settings();
-    expect(source.quality).toEqual(QUALITY_PRESETS.Low);
+    expect(currentQuality(source)).toBe('Medium');
     const styleOnly = settingsFile(source, false);
     source.nearCloudRange = 973;
     source.quality = { ...QUALITY_PRESETS.Medium, fishLight: true, hazeLight: 4, distantClouds: 8,
