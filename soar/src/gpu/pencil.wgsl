@@ -15,6 +15,7 @@ struct Pencil {
   @location(10) volume: vec3f,
   @location(11) @interpolate(flat) extent: vec3f,
   @location(12) @interpolate(flat) axis: vec2f,
+  @location(13) paper: vec3f,
 }
 fn projectLine(c: vec4f) -> vec2f { return c.xy/c.w*.5*f.screen.xy; }
 fn lineUV(t: vec2f) -> vec2f {
@@ -75,6 +76,8 @@ fn lineUV(t: vec2f) -> vec2f {
     out.volume = (uv*vec4f(mix(v.pos,v.a.xyz,t),1)).xyz;
     out.extent = sqrt(scales)/max(abs(vec3f(uv[0].x,uv[1].y,uv[2].z)),vec3f(.0001));
     out.axis = normalize(m[0].xz);
+    let washScale = vec3f(v.m0.w,v.m1.w,v.m2.w);
+    out.paper = p*washScale/max(.01,f.wash.y);
   }
   return out;
 }
@@ -91,28 +94,38 @@ fn faceAt(v: Pencil, xy: vec2f, side: f32) -> f32 {
   let pixel = depth/f.eye.w;
   return 1.-smoothstep(.6*pixel+.001,1.2*pixel+.002,gap);
 }
+// Check the wall depth before sampling the clouds. A visible ridge or
+// an occluded recess needs just the centre tap.
+fn spineVisibility(v: Pencil, d: f32) -> f32 {
+  let spine = v.clip.xy-v.side*v.screen.x;
+  if v.features.y>0. {
+    let centre = faceAt(v,spine,0.);
+    if centre<.01 { return 0.; }
+    let side = .95*v.side;
+    let sides = min(faceAt(v,spine+side,1.),faceAt(v,spine-side,-1.));
+    return min(centre,sides);
+  }
+  let tolerance = .15+d*.006;
+  let edge = d-.5*tolerance;
+  var far = sceneDepth(spine)*length(vec3f((spine-.5*f.screen.xy)/f.eye.w,1));
+  if far>=edge { return 1.; }
+  for (var i=-1;i<=1;i+=2) {
+    let p = spine+v.side*f32(i)*1.5*f.quality.w;
+    far = max(far,sceneDepth(p)*length(vec3f((p-.5*f.screen.xy)/f.eye.w,1)));
+  }
+  return smoothstep(d-1.5*tolerance,edge,far);
+}
 fn seen(v: Pencil, d: f32) -> f32 {
+  let visible = spineVisibility(v,d);
+  if visible<.01 { return 0.; }
   let uv = v.clip.xy/f.screen.xy;
   let data = depthAt(uv);
+  if data.a==0. { return visible; }
   let near = textureSampleLevel(effectNear,clampLinear,uv,0).rg;
   let pair = splitLayers(near,data);
   let inside = (d-pair.xy)*data.a;
   let covered = smoothstep(vec2f(0),vec2f(max(data.y,.001)),inside);
-  let ink = 1.-data.a*dot(pair.zw,covered);
-  if ink<.01 { return 0.; }
-  let spine = v.clip.xy-v.side*v.screen.x;
-  if v.features.y>0. {
-    let side = .95*v.side;
-    let sides = min(faceAt(v,spine+side,1.),faceAt(v,spine-side,-1.));
-    return ink*min(sides,faceAt(v,spine,0.));
-  }
-  let tolerance = .15+d*.006;
-  var far = 0.;
-  for (var i=-1;i<=1;i++) {
-    let p = spine+v.side*f32(i)*1.5*f.quality.w;
-    far = max(far,sceneDepth(p)*length(vec3f((p-.5*f.screen.xy)/f.eye.w,1)));
-  }
-  return ink*smoothstep(d-1.5*tolerance,d-.5*tolerance,far);
+  return visible*(1.-data.a*dot(pair.zw,covered));
 }
 
 fn pencilHash(x: f32) -> f32 { return fract(sin(x*127.1)*43758.5453); }
@@ -128,6 +141,7 @@ fn lineStroke(v: Pencil, taper: f32, footprint: f32) -> f32 {
   let breaks = min(draw.fx.z,1.)*smoothstep(.5*width,1.5*width,end);
   let extra = breaks*(.7+.15*clamp(draw.fx.z-1.,0.,2.));
   let along = v.stroke.x;
+  let footprintPx = footprint*f32(textureDimensions(mask).x)/6.;
   var alpha = 0.;
   for (var k=0;k<3;k++) {
     let seed = v.features.x+f32(k)*.37;
@@ -142,53 +156,121 @@ fn lineStroke(v: Pencil, taper: f32, footprint: f32) -> f32 {
     let y = .5+across/w*(9./64.);
     let row = floor(pencilHash(seed*17.3)*4.);
     let uv = vec2f(along/6.+pencilHash(seed*29.1),(row+y)*.25);
-    let lod = log2(max(9./w,footprint*f32(textureDimensions(mask).x)/6.));
+    let lod = log2(max(9./w,footprintPx));
     var ink = textureSampleLevel(mask,repeatLinear,uv,lod).a*smoothstep(.03,.08,min(y,1.-y));
     let core = 1.-smoothstep(.5*w-.5,.5*w+.5,abs(across));
     ink = mix(ink,max(ink,core),max(2.*draw.base.a-1.,0.));
     alpha = max(alpha,ink*select(extra,1.,k==0)*mix(1.,smoothstep(.18,.38,gone),breaks));
-    if extra<=0. { break; }
+    // Every later stroke is bounded by extra.
+    if alpha>=extra { break; }
   }
   return alpha*smoothstep(-.5*width,1.5*width,end);
 }
-fn pencilFace(v: Pencil, n: vec3f, texel: vec3f, d: f32, ray: vec3f) -> vec3f {
-  let blocked = (1.-castLight(v.p,n,true,false))*smoothstep(0.,.1,dot(n,f.sun.xyz));
-  if draw.params.x>0. { return draw.base.rgb*(1.-.65*blocked); }
-  var surface: Surface;
-  surface.p = v.p;
-  surface.volume = v.volume;
-  surface.extent = v.extent;
-  surface.axis = v.axis;
-  surface.face = vec3f(dot(n.xz,v.axis),n.y,dot(n.xz,vec2f(-v.axis.y,v.axis.x)));
-  let base = v.colour*texel;
-  let tint = mix(vec3f(dot(base,luma)),base,f.wall.y);
+fn localFace(n: vec3f, axis: vec2f) -> vec3f {
+  return vec3f(dot(n.xz,axis),n.y,dot(n.xz,vec2f(-axis.y,axis.x)));
+}
+fn pencilJoint(v: Pencil, surface: Surface, d: f32) -> vec3f {
+  if fastLighting || f.wallAO.x<1. || f.wallAO.y<=0. || d>=65. { return vec3f(1); }
+  if v.features.y>0. {
+    let strength = f.wallAO.y*(1.-smoothstep(18.,65.,d));
+    let dye = select(vec3f(.67+.22),mix(f.dye.rgb,vec3f(1),.45)*(.70+.215),f.wallAO.x>1.);
+    return 1./(1.+strength*dye);
+  }
+  // Recover the first face from the bevel, as in city.ts.
+  var face = surface;
+  face.face = localFace(reflect(-v.second,v.normal),v.axis);
+  let first = wallJoint(face,d);
+  face.face = localFace(v.second,v.axis);
+  return min(first,wallJoint(face,d));
+}
+// Share the broad wash, roof coverage and contact shadow across both
+// faces. Leave the fine plaster coat and individual moss dabs on the mesh.
+struct Ink {
+  ground: vec3f,
+  moss: vec4f,
+  recess: f32,
+  joint: vec3f,
+}
+fn inkAt(v: Pencil, surface: Surface, d: f32) -> Ink {
   let recess = textureSampleLevel(shelter,clampLinear,v.volume,0).r;
-  return paintedSurface(surface,n,n,tint,d,ray,blocked,recess,wallJoint(surface,d),0.,0.);
+  var ground = vec3f(1);
+  if f.material.y>0. {
+    let q = washPosition(v.paper);
+    let uv = plasterUV(v.paper);
+    let pigment = textureSampleLevel(washField,repeatLinear,q,0.).rg-.5;
+    let pools = textureSampleLevel(plaster,repeatLinear,uv*.48+.12*pigment,1.).rgb-.5;
+    ground = washGround(pigment+.35*pools.rg,pools,recess);
+  }
+  var moss = vec4f(0);
+  if f.wall.z>0. && v.volume.y>.26 {
+    let roof = textureSampleLevel(garden,clampLinear,v.volume.xz,0.);
+    let growth = roof.r*(2.-roof.a);
+    let depth = abs(roof.g/max(roof.a,1e-5)-v.volume.y);
+    let reach = .017+.23*max(0.,growth-.25);
+    let cover = smoothstep(.15,.55,growth)*(1.-smoothstep(0.,reach,depth));
+    moss = vec4f(mossGreen(.23*(growth-.67)),cover);
+  }
+  return Ink(ground,moss,recess,pencilJoint(v,surface,d));
+}
+fn pencilFace(surface: Surface, ink: Ink, n: vec3f, base: vec3f,
+              d: f32, ray: vec3f, cover: f32) -> vec4f {
+  let visibility = castLight(surface.p,n,true,false);
+  let facing = smoothstep(0.,.1,dot(n,f.sun.xyz));
+  let sun = select(visibility,visibility*mix(1.,cover,f.shadowStyle.w),fastLighting);
+  let blocked = (1.-sun)*facing;
+  if draw.params.x>0. { return vec4f(draw.base.rgb*(1.-.65*blocked),0.); }
+  var paint = base;
+  if f.material.y>0. { paint = concreteGrain(base,1.-smoothstep(20.,145.,d))*ink.ground; }
+  paint = mix(paint,ink.moss.rgb,ink.moss.a);
+  let tint = max(vec3f(0),mix(vec3f(dot(paint,luma)),paint,f.wall.y));
+  let colour = paintedSurface(surface,n,n,tint,d,ray,blocked,ink.recess,ink.joint,0.,0.);
+  // Carry sun exposure so a recessed line receives cloud shade only once.
+  return vec4f(colour,visibility*facing);
 }
 @fragment fn pencilColour(v: Pencil) -> @location(0) vec4f {
   let footprint = max(abs(dpdx(v.stroke.x)),abs(dpdy(v.stroke.x)));
   let dx = dpdx(v.uv);
   let dy = dpdy(v.uv);
   let metres = select(f.quality.w/(v.clip.w*f.eye.w),0.,draw.params.x>0.);
-  if metres>=.60 || v.stroke.y<=0. { discard; }
+  // This pass only alpha-blends. Return transparent to stop work on
+  // hidden fragments before the paint samples, even on GPUs where
+  // discard leaves the invocation running for derivatives.
+  if metres>=.60 || v.stroke.y<=0. { return vec4f(0); }
   let d = distance(f.eye.xyz,v.p);
   let visibility = seen(v,d);
-  if visibility<.01 { discard; }
+  if visibility<.01 { return vec4f(0); }
   let taper = clamp(.15/max(metres,.15),.28,1.);
   var coverage = lineStroke(v,taper,footprint)*(1.-smoothstep(.27,.60,metres))*v.stroke.y*visibility;
-  if coverage<.01 { discard; }
+  if coverage<.01 { return vec4f(0); }
   let a = textureSampleGrad(albedo,filtering,v.uv.xy,dx.xy,dy.xy);
   let b = textureSampleGrad(albedo,filtering,v.uv.zw,dx.zw,dy.zw);
+  let inside = v.features.y>0.;
+  let weights = vec2f(1.-v.features.z,v.features.z)*vec2f(a.a,b.a);
+  let alpha = weights.x+weights.y;
+  coverage *= smoothstep(.25,.75,select(alpha,min(a.a,b.a),inside));
+  if coverage<=0. { return vec4f(0); }
+  let texel = select((a.rgb*weights.x+b.rgb*weights.y)/max(.00001,alpha),a.rgb,inside);
   let ray = normalize(v.p-f.eye.xyz);
-  var colour: vec3f;
-  if v.features.y>0. {
-    coverage *= smoothstep(.25,.75,min(a.a,b.a));
-    colour = .5*(pencilFace(v,v.normal,a.rgb,d,ray)+pencilFace(v,v.second,b.rgb,d,ray));
-  } else {
-    let weights = vec2f(1.-v.features.z,v.features.z)*vec2f(a.a,b.a);
-    let alpha = weights.x+weights.y;
-    coverage *= smoothstep(.25,.75,alpha);
-    colour = pencilFace(v,v.normal,(a.rgb*weights.x+b.rgb*weights.y)/max(.00001,alpha),d,ray);
+  var surface: Surface;
+  surface.p = v.p;
+  surface.volume = v.volume;
+  surface.extent = v.extent;
+  surface.axis = v.axis;
+  var ink: Ink;
+  var cover = 1.;
+  if draw.params.x==0. {
+    ink = inkAt(v,surface,d);
+    if d<f.cloudRay.w && f.shadowStyle.w>0. && f.air.w>0. {
+      cover = meshSunlight(v.clip.xy,v.p,d);
+    }
+  }
+  var lit = pencilFace(surface,ink,v.normal,v.colour*texel,d,ray,cover);
+  if inside {
+    lit = .5*(lit+pencilFace(surface,ink,v.second,v.colour*b.rgb,d,ray,cover));
+  }
+  var colour = lit.rgb;
+  if !fastLighting && cover<1. {
+    colour = paintShadow(colour,(1.-cover)*f.shadowStyle.w,(1.-cover)*lit.a,ray,d,v.normal.y,0.,0.,false);
   }
   if draw.params.x==0. { coverage *= 1.38-.38*coverage; }
   return vec4f(colour,coverage*min(2.*draw.base.a,1.));

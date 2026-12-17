@@ -72,7 +72,7 @@ function targets(
     post,
     surface,
     cloud,
-    visibility: sceneDraw.visibility(depthView, cloud.close, cloud.dist),
+    visibility: sceneDraw.visibility(depthView, cloud.close, cloud.dist, cloudDraw.sunVolume),
     ridge: ridge.createView(),
     ridgeDepth: ridgeDepth.createView(),
     layer,
@@ -507,7 +507,7 @@ export class GpuPicture extends Lighting {
     world.setBindGroup(3, size.world);
     sceneDraw.drawWorld(world);
     world.end();
-    sceneDraw.drawLines(encoder, size.surface, this.frameGroup, lighting, size.visibility);
+    sceneDraw.drawLines(encoder, size.surface, this.frameGroup, lighting, size.visibility.pencil);
     if (!sceneDraw.mask) {
       const mix = encoder.beginRenderPass({
         label: 'Cloud contact, air and translucent effects',
@@ -518,7 +518,7 @@ export class GpuPicture extends Lighting {
       mix.setBindGroup(2, lighting);
       mix.setBindGroup(3, size.backdrop);
       this.cloudDraw.compose(mix, size.cloud);
-      mix.setBindGroup(3, size.visibility);
+      mix.setBindGroup(3, size.visibility.effects);
       sceneDraw.draw(mix, true);
       mix.end();
     }

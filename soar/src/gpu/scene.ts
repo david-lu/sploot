@@ -12,7 +12,7 @@ import { leafBrush } from '../garden';
 import { plasterTexture, stippleTexture, washField } from '../plaster';
 
 const uniformStride = 256;
-type WorldPass = 'buildingDepth' | 'meshColour' | 'effectColour' | 'particleColour';
+type WorldPass = 'buildingDepth' | 'meshColour' | 'effectColour' | 'particleColour' | 'pencilColour';
 type Material = THREE.Material & {
   color?: THREE.Color;
   map?: THREE.Texture;
@@ -51,7 +51,10 @@ export class SceneDraw {
   private readonly geometry: Geometry;
   private readonly textures: Textures;
   private readonly pipelines = new Map<string, GPURenderPipeline>();
-  private readonly pencil: GPURenderPipeline;
+  private readonly pencilLayout: GPUPipelineLayout;
+  private readonly pencilMaterial: GPUBindGroupLayout;
+  private readonly effectDepth: GPUBindGroupLayout;
+  private readonly pencilDepth: GPUBindGroupLayout;
   private readonly lines: Item[] = [];
   private readonly shadowLayout: GPUPipelineLayout;
   private readonly layout: GPUPipelineLayout;
@@ -101,50 +104,42 @@ export class SceneDraw {
     this.uniform = buffer(device, 'Draw parameters', this.values.byteLength, GPUBufferUsage.UNIFORM);
     const vertex = GPUShaderStage.VERTEX,
       fragment = GPUShaderStage.FRAGMENT;
+    // The pencil samples both cloud layers and the sun grid. Omitting
+    // the moss brush keeps its fragment stage within the 16-texture limit.
+    const common: GPUBindGroupLayoutEntry[] = [
+      { binding: 0, visibility: vertex | fragment, buffer: { hasDynamicOffset: true } },
+      { binding: 1, visibility: vertex, buffer: { type: 'read-only-storage' } },
+      { binding: 2, visibility: fragment, texture: {} },
+      { binding: 3, visibility: fragment, sampler: {} },
+      { binding: 4, visibility: fragment, texture: {} },
+      { binding: 5, visibility: fragment, texture: { viewDimension: '3d' } },
+      { binding: 6, visibility: fragment, texture: {} },
+      { binding: 7, visibility: fragment, texture: {} },
+      { binding: 8, visibility: vertex | fragment, texture: { viewDimension: '3d' } },
+      { binding: 9, visibility: fragment, texture: {} },
+    ];
+    this.pencilMaterial = device.createBindGroupLayout({ entries: common });
     this.material = device.createBindGroupLayout({
       entries: [
-        { binding: 0, visibility: vertex | fragment, buffer: { hasDynamicOffset: true } },
-        { binding: 1, visibility: vertex, buffer: { type: 'read-only-storage' } },
-        { binding: 2, visibility: fragment, texture: {} },
-        { binding: 3, visibility: fragment, sampler: {} },
-        { binding: 4, visibility: fragment, texture: {} },
-        { binding: 5, visibility: fragment, texture: { viewDimension: '3d' } },
-        { binding: 6, visibility: fragment, texture: {} },
-        { binding: 7, visibility: fragment, texture: {} },
-        { binding: 8, visibility: vertex | fragment, texture: { viewDimension: '3d' } },
-        { binding: 9, visibility: fragment, texture: {} },
+        ...common,
         { binding: 10, visibility: fragment, texture: {} },
         { binding: 11, visibility: fragment, buffer: { type: 'read-only-storage' } },
       ],
     });
     this.shadowLayout = device.createPipelineLayout({ bindGroupLayouts: [frame, this.material] });
     this.layout = device.createPipelineLayout({ bindGroupLayouts: [frame, this.material, world, fog] });
-    const edgeDepth = device.createBindGroupLayout({
-      entries: [
-        { binding: 0, visibility: fragment, texture: { sampleType: 'depth', multisampled: true } },
-        { binding: 1, visibility: fragment, texture: {} },
-        { binding: 3, visibility: fragment, texture: {} },
-      ],
+    const depth: GPUBindGroupLayoutEntry[] = [
+      { binding: 0, visibility: fragment, texture: { sampleType: 'depth', multisampled: true } },
+      { binding: 1, visibility: fragment, texture: {} },
+      { binding: 3, visibility: fragment, texture: {} },
+    ];
+    this.effectDepth = device.createBindGroupLayout({ entries: depth });
+    this.pencilDepth = device.createBindGroupLayout({
+      entries: [...depth, { binding: 4, visibility: fragment, texture: { viewDimension: '3d' } }],
     });
-    this.effects = device.createPipelineLayout({ bindGroupLayouts: [frame, this.material, world, edgeDepth] });
-    this.pencil = device.createRenderPipeline({
-      label: 'City pencil',
-      layout: this.effects,
-      vertex: { module, entryPoint: 'pencilVertex', buffers: layouts },
-      fragment: {
-        module,
-        entryPoint: 'pencilColour',
-        targets: [
-          {
-            format: 'rgba16float',
-            blend: {
-              color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' },
-              alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
-            },
-          },
-        ],
-      },
-      primitive: { cullMode: 'back' },
+    this.effects = device.createPipelineLayout({ bindGroupLayouts: [frame, this.material, world, this.effectDepth] });
+    this.pencilLayout = device.createPipelineLayout({
+      bindGroupLayouts: [frame, this.pencilMaterial, world, this.pencilDepth],
     });
     // Warm the common variants before the first combat encounter.
     this.pipeline('back', 'buildingDepth');
@@ -153,6 +148,7 @@ export class SceneDraw {
   }
 
   private warmWorld() {
+    this.pipeline('back', 'pencilColour');
     this.pipeline('back', 'meshColour');
     this.pipeline('none', 'meshColour');
     for (const pass of ['effectColour', 'particleColour'] as const) {
@@ -213,9 +209,10 @@ export class SceneDraw {
 
   private pipeline(cullMode: GPUCullMode, entryPoint: WorldPass, additive = false) {
     const depthOnly = entryPoint === 'buildingDepth';
-    const transparent = entryPoint === 'effectColour' || entryPoint === 'particleColour';
-    const shaded = entryPoint === 'meshColour' || entryPoint === 'effectColour';
-    const cachedSun = this.cachedSun && entryPoint === 'meshColour';
+    const pencil = entryPoint === 'pencilColour';
+    const transparent = pencil || entryPoint === 'effectColour' || entryPoint === 'particleColour';
+    const shaded = pencil || entryPoint === 'meshColour' || entryPoint === 'effectColour';
+    const cachedSun = this.cachedSun && (pencil || entryPoint === 'meshColour');
     const key =
       cullMode +
       ' ' +
@@ -234,8 +231,8 @@ export class SceneDraw {
       const module = this.module;
       pipeline = this.device.createRenderPipeline({
         label: 'World ' + key,
-        layout: transparent ? this.effects : this.layout,
-        vertex: { module, entryPoint: 'meshVertex', buffers: layouts },
+        layout: pencil ? this.pencilLayout : transparent ? this.effects : this.layout,
+        vertex: { module, entryPoint: pencil ? 'pencilVertex' : 'meshVertex', buffers: layouts },
         fragment: {
           module,
           entryPoint,
@@ -245,8 +242,10 @@ export class SceneDraw {
           targets: [{ format: 'rgba16float', blend, writeMask: depthOnly ? 0 : GPUColorWrite.ALL }],
         },
         primitive: { cullMode },
-        multisample: { count: 4 },
-        depthStencil: { format: 'depth32float', depthWriteEnabled: !transparent, depthCompare: 'greater-equal' },
+        multisample: { count: pencil ? 1 : 4 },
+        depthStencil: pencil
+          ? undefined
+          : { format: 'depth32float', depthWriteEnabled: !transparent, depthCompare: 'greater-equal' },
       });
       this.pipelines.set(key, pipeline);
     }
@@ -357,9 +356,10 @@ export class SceneDraw {
     const old = cache.get(bones);
     if (old && old.view === view && old.mask === mask && old.bump === bump && old.sampler === sampler) return old.group;
     const wall = wallSurfaces.get(material);
+    const pencil = item.kind === Kind.Pencil;
     const group = bind(
       this.device,
-      this.material,
+      pencil ? this.pencilMaterial : this.material,
       { buffer: this.uniform, size: uniformStride },
       { buffer: bones },
       view,
@@ -370,8 +370,7 @@ export class SceneDraw {
       bump,
       this.wash,
       this.textures.view(wall && plasterTexture()),
-      this.textures.view(wall && stippleTexture()),
-      { buffer: this.schools.output }
+      ...(pencil ? [] : [this.textures.view(wall && stippleTexture()), { buffer: this.schools.output }])
     );
     cache.set(bones, { group, view, sampler, mask, bump });
     return group;
@@ -469,15 +468,19 @@ export class SceneDraw {
     return at * 4;
   }
 
-  visibility(depth: GPUTextureView, near: GPUTextureView, dist: GPUTextureView) {
-    return this.device.createBindGroup({
-      layout: this.pencil.getBindGroupLayout(3),
-      entries: [
-        { binding: 0, resource: depth },
-        { binding: 1, resource: near },
-        { binding: 3, resource: dist },
-      ],
-    });
+  visibility(depth: GPUTextureView, near: GPUTextureView, dist: GPUTextureView, sun: GPUTextureView) {
+    const entries = [
+      { binding: 0, resource: depth },
+      { binding: 1, resource: near },
+      { binding: 3, resource: dist },
+    ];
+    return {
+      effects: this.device.createBindGroup({ layout: this.effectDepth, entries }),
+      pencil: this.device.createBindGroup({
+        layout: this.pencilDepth,
+        entries: [...entries, { binding: 4, resource: sun }],
+      }),
+    };
   }
 
   drawLines(
@@ -528,7 +531,7 @@ export class SceneDraw {
             ? 'front'
             : 'back';
       let pipeline: GPURenderPipeline;
-      if (kind === Kind.Pencil && cascade < 0) pipeline = this.pencil;
+      if (kind === Kind.Pencil && cascade < 0) pipeline = this.pipeline('back', 'pencilColour');
       else if (cascade < 0) {
         const entry = depthOnly
           ? 'buildingDepth'

@@ -245,7 +245,7 @@ async function capture(backend, quality) {
   const clip = { x: 0, y: 0, width: 1280, height: 720 };
   const page = await startCity('&renderer=' + backend, backend, false, quality, clip.width, clip.height);
   const frames = [];
-  async function snapshot(name) {
+  async function snapshot(name, edges = false) {
     const state = await page.evaluate(async () => {
       advance(6);
       await drain();
@@ -260,8 +260,20 @@ async function capture(backend, quality) {
     });
     assert.equal(state.renderer, backend);
     assert.deepEqual([state.width, state.height], [clip.width, clip.height]);
-    const png = await page.screenshot({ clip });
-    frames.push({ name, state, png: png.toString('base64') });
+    const screenshot = async () => (await page.screenshot({ clip })).toString('base64');
+    const png = await screenshot();
+    let debug;
+    if (edges) {
+      const toggle = () => page.evaluate(() => document.querySelector('[aria-label="Red debug lines"]').click());
+      await toggle();
+      await page.evaluate(async () => {
+        advance(3);
+        await drain();
+      });
+      debug = await screenshot();
+      await toggle();
+    }
+    frames.push({ name, state, png, debug });
   }
   async function move(y, heading, relative = false) {
     await page.evaluate(
@@ -280,6 +292,11 @@ async function capture(backend, quality) {
   await snapshot('Above');
   await move(19, 210);
   await snapshot('Within');
+  await page.evaluate(() => {
+    soar.goTo({ pos: [12, 614, 15], heading: -145, noclip: true, vel: [0, 0, 0], camera: { orbit: [-145, 25, 1] } });
+    advance(15);
+  });
+  await snapshot('Roof edges', true);
   for (const style of ['Clear day', 'Golden hour', 'Last embers']) {
     await page.evaluate((style) => {
       select('Style preset', style);
@@ -322,17 +339,25 @@ async function compareViews(quality) {
           bitmap.close();
           pixels.push(ctx.getImageData(0, 0, canvas.width, canvas.height).data);
         }
-        const [a, b] = pixels;
+        const [a, b, redA, redB] = pixels;
+        // A few bright strokes can disappear in a full-frame average. Restrict
+        // this close-up to pixels covered by both renderers' red debug strokes.
+        const marked = (red, normal, i) => red[i] - normal[i] - red[i + 1] + normal[i + 1] > 60;
         let sum = 0;
+        let count = 0;
         for (let i = 0; i < a.length; i += 4) {
+          if (redA && !(marked(redA, a, i) && marked(redB, b, i))) continue;
           sum += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]);
+          count++;
         }
-        return sum / (canvas.width * canvas.height * 3);
+        if (redA && count < 1000) throw Error('Missing building pencil strokes');
+        return sum / (count * 3);
       },
-      [a.png, b.png]
+      a.debug ? [a.png, b.png, a.debug, b.debug] : [a.png, b.png]
     );
     console.log(a.name, error.toFixed(2));
-    errors.push(error);
+    if (a.debug) assert.ok(error < 15, 'Building edge colours diverged from WebGL');
+    else errors.push(error);
   }
   await page.close();
   const mean = errors.reduce((a, b) => a + b, 0) / errors.length;

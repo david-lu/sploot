@@ -194,12 +194,6 @@ export class Geometry {
       if (matrix) {
         for (let k = 0; k < 16; k++) data[j + k] = matrix.array[i * 16 + k];
       }
-      // Store facade scale in the unused affine row of the instance.
-      if (matrix && a.washScale) {
-        data[j + 3] = a.washScale.getX(i);
-        data[j + 7] = a.washScale.getY(i);
-        data[j + 11] = a.washScale.getZ(i);
-      }
       if (colour) read(data, j + 16, colour, i);
       if (a.fishPaint) {
         data[j + 21] = data[j + 19];
@@ -248,6 +242,12 @@ export class Geometry {
           read(data, j + 8, a.m2, i);
           read(data, j + 12, a.m3, i);
           break;
+      }
+      // Store facade scale in the unused affine row of the instance.
+      if (a.washScale) {
+        data[j + 3] = a.washScale.getX(i);
+        data[j + 7] = a.washScale.getY(i);
+        data[j + 11] = a.washScale.getZ(i);
       }
     }
     this.device.queue.writeBuffer(stream.gpu, 0, data, 0, count * 24);

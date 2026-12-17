@@ -95,14 +95,13 @@ fn roofPaint(v: Surface) -> vec4f {
   return vec4f(mossGreen(mix(value,.24*crown,.30*far))*(1.+.22*dab),cover);
 }
 
-fn concrete(v: Surface, base: vec3f, d: f32, recess: f32) -> vec4f {
-  let q = (v.paper+v.paper.yzx*vec3f(.14,-.27,.33))/32.;
-  var pigment = textureSample(washField,repeatLinear,q).rg-.5;
-  pigment += .36*(textureSample(washField,repeatLinear,q*2.37).rg-.5);
-  let uv = vec2f(v.paper.x-v.paper.z,v.paper.y+dot(v.paper.xz,vec2f(.09,.15)));
-  let pools = textureSample(plaster,repeatLinear,uv*.48+.12*pigment).rgb-.5;
-  let polish = .16+.84*smoothstep(-.14,.16,pools.r);
-  pigment += .35*pools.rg;
+fn washPosition(paper: vec3f) -> vec3f {
+  return (paper+paper.yzx*vec3f(.14,-.27,.33))/32.;
+}
+fn plasterUV(paper: vec3f) -> vec2f {
+  return vec2f(paper.x-paper.z,paper.y+dot(paper.xz,vec2f(.09,.15)));
+}
+fn washGround(pigment: vec2f, pools: vec3f, recess: f32) -> vec3f {
   let pale = smoothstep(.066,.137,pigment.x);
   let dark = 1.-smoothstep(-.171,-.095,pigment.x);
   let cool = 1.-smoothstep(-.22,-.133,pigment.y);
@@ -115,9 +114,24 @@ fn concrete(v: Surface, base: vec3f, d: f32, recess: f32) -> vec4f {
   ground *= 1.+.21*pigment.x+.31*pools.r+.16*chalk;
   ground = mix(grey,ground,f.wash.z);
   ground = mix(ground,vec3f(.122,.122,.125),.8*recess);
-  let strength = 1.-smoothstep(20.,145.,d);
+  return ground;
+}
+fn concreteGrain(base: vec3f, strength: f32) -> vec3f {
   let grain = dot(base,luma)/max(.117*dot(draw.base.rgb,luma),.0001);
-  let colour = select(base,draw.base.rgb*mix(1.,grain,.26*strength),draw.features.w>0.);
+  return select(base,draw.base.rgb*mix(1.,grain,.26*strength),draw.features.w>0.);
+}
+
+fn concrete(v: Surface, base: vec3f, d: f32, recess: f32) -> vec4f {
+  let q = washPosition(v.paper);
+  var pigment = textureSample(washField,repeatLinear,q).rg-.5;
+  pigment += .36*(textureSample(washField,repeatLinear,q*2.37).rg-.5);
+  let uv = plasterUV(v.paper);
+  let pools = textureSample(plaster,repeatLinear,uv*.48+.12*pigment).rgb-.5;
+  let polish = .16+.84*smoothstep(-.14,.16,pools.r);
+  pigment += .35*pools.rg;
+  let ground = washGround(pigment,pools,recess);
+  let strength = 1.-smoothstep(20.,145.,d);
+  let colour = concreteGrain(base,strength);
   let wall = textureSample(plaster,repeatLinear,vec2f(v.p.x-v.p.z,v.p.y)/17.+.23*pigment).rgb;
   let roof = textureSample(plaster,repeatLinear,(v.p.xz+v.p.y*vec2f(.31,.73))/9.+.23*pigment).rgb;
   let coat = mix(wall,roof,smoothstep(.45,.85,v.projection.z))-.5;
