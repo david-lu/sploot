@@ -11,30 +11,15 @@ const turn = (pitch: number, yaw = 0, roll = 0) =>
 /** Stand against gravity. The floor chooses the ankle positions, the shorter
  * reach limits the pelvis height, and the knees absorb the difference. */
 export class SlopeIdle {
-  readonly normal = up.clone();
   height = 0;
-  private amount = 0;
 
   constructor(private joints: Joint[], private index: Map<string, number>, private scale: number) {}
 
-  weight(f: Flyer, dt: number, idle: number) {
-    const [x, y, z] = f.pos;
-    const standing = f.mode === 'ground' && !f.busy && !f.attack && !f.jumpKick && idle > 1e-4;
-    const n = standing && (f.rideNormal ?? f.world.solid?.footContact?.(x, y - f.hip, z)?.normal);
-    // Ease across triangle seams. On takeoff release the pose from the
-    // last support plane, so the feet don't first swivel through level.
-    if (n) this.normal.lerp(new Vector3(...n), this.amount ? 1 - Math.exp(-16 * dt) : 1).normalize();
-    const grade = n ? Math.hypot(this.normal.x, this.normal.z) : 0;
-    const target = MathUtils.clamp((grade - 0.04) / 0.13, 0, 1);
-    this.amount += MathUtils.clamp(target - this.amount, -dt / 0.14, dt / 0.18);
-    return idle * MathUtils.smoothstep(this.amount, 0, 1);
-  }
-
   /** In her upright heading frame, +X left and +Z forward. Keep the
    * contact points still through a slow transfer of weight and a breath. */
-  pose(f: Flyer, time: number, out: Pose) {
+  pose(f: Flyer, time: number, out: Pose, surface: Vector3) {
     const yaw = turn(0, f.yaw), inverse = yaw.clone().invert();
-    const normal = this.normal.clone().applyQuaternion(inverse);
+    const normal = surface.clone().applyQuaternion(inverse);
     const slope = new Quaternion().setFromUnitVectors(up, normal);
     const { x: across, z: down } = normal;
     const breath = Math.sin(1.85 * time), shift = Math.sin(1.17 * time + 0.4);

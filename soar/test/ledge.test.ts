@@ -1,10 +1,11 @@
 import { Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
+import { ChaseCamera } from '../src/camera';
 import { Flyer } from '../src/flight';
 import { CLIMB_TIME } from '../src/ledge';
 import type { World } from '../src/world';
 import { useCharacter } from './character';
-import { DT, empty, keys, run } from './helpers';
+import { DT, empty, keys, run, wrap } from './helpers';
 
 const fey = useCharacter();
 const joint = (name: string) => fey.root.getObjectByName(name)!.getWorldPosition(new Vector3());
@@ -17,6 +18,67 @@ function ledge(height: number, yaw = 0): World {
 }
 
 describe('climbing a ledge', () => {
+  it('turns over a crouched edge, hangs through held input and can climb down or back up', () => {
+    const world = ledge(5, Math.PI);
+    world.spawn.pos = [0, 5, 2];
+    const f = new Flyer(world);
+    f.toggleCrouch();
+    const approach = keys({ forward: true, cameraYaw: Math.PI });
+    run(f, 2, approach, g => !!g.climb);
+    expect(f.climb?.lower).toBeTruthy();
+    const duration = run(f, 1, approach, g => !!g.wall);
+    expect(duration).toBeCloseTo(0.65, 1);
+    run(f, 1, approach);
+    expect(f.wall).toBeTruthy();
+    expect(f.pos[2]).toBeCloseTo(-0.4);
+    expect(f.yaw).toBeCloseTo(0);
+    const y = f.pos[1];
+    run(f, 0.5, keys({ back: true }));
+    expect(f.pos[1]).toBeLessThan(y - 0.5);
+    run(f, 2, keys({ forward: true }));
+    expect(f.mode).toBe('ground');
+    expect(f.pos[1]).toBeCloseTo(5 + f.hip);
+  });
+
+  it.each([
+    ['forward', Math.PI, keys({ forward: true }), true],
+    ['sideways', Math.PI / 2, keys({ left: true }), true],
+    ['across the yaw seam', Math.PI * 1.4, keys({ right: true }), true],
+    ['backwards', 0, keys({ back: true }), false],
+    ['over the shoulder', -0.47, keys({ back: true }), false],
+  ] as const)('keeps a continuous view during a crouched drop %s', (_, yaw, input, pan) => {
+    const world = ledge(5, yaw);
+    world.spawn.pos = [0, 5, 1];
+    const f = new Flyer(world), chase = new ChaseCamera();
+    const orbit = { yaw, pitch: 0.38 };
+    const eye = new Vector3();
+    let travel = 0;
+    f.toggleCrouch();
+    for (let i = 0; i < 2 / DT && !f.wall; i++) {
+      const previousYaw = f.climbHeading, before = { ...orbit }, lastEye = eye.clone();
+      f.step({ ...input, cameraYaw: orbit.yaw }, DT);
+      chase.followClimb(orbit, f, previousYaw);
+      const aim = new Vector3(...f.pos);
+      const { yaw: a, pitch: p } = orbit;
+      const dir = new Vector3(Math.sin(a) * Math.cos(p), -Math.sin(p), Math.cos(a) * Math.cos(p));
+      const want = aim.clone().addScaledVector(dir, -5);
+      if (!i) chase.reset(want);
+      chase.follow(world, aim, want, eye, 0.12, DT, undefined, f);
+      if (!f.climbing) continue;
+      if (!pan || previousYaw === undefined) expect(orbit).toEqual(before);
+      expect(Math.abs(a - before.yaw)).toBeLessThan(0.07);
+      expect(Math.abs(p - before.pitch)).toBeLessThan(0.01);
+      expect(eye.distanceTo(lastEye)).toBeLessThan(0.36);
+      expect(eye.distanceTo(aim)).toBeGreaterThan(4);
+      travel += Math.abs(a - before.yaw);
+    }
+    expect(f.wall).toBeTruthy();
+    expect(travel).toBeCloseTo(pan ? Math.abs(wrap(yaw)) : 0);
+    expect(wrap(orbit.yaw)).toBeCloseTo(pan ? 0 : yaw);
+    expect(orbit.pitch).toBeCloseTo(pan ? 0 : 0.38);
+    expect(eye.z).toBeLessThan(f.pos[2] - 4);
+  });
+
   it.each([0.55, 1.2, 1.7])('pulls up a %s m step and only earns the checkpoint on top', height => {
     const f = new Flyer(ledge(height, -0.42));
     f.step(keys({ jump: true }), DT);

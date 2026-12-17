@@ -159,9 +159,18 @@ export class SkinFloor {
     this.triangleAt(hit);
     const weights = this.triangle.getBarycoord(this.p.set(x, best, z), new THREE.Vector3())!;
     const normal = this.triangle.getNormal(this.p).toArray();
+    // Follow the object's forward axis. A triangle can flex or change
+    // underneath a walker without the animal itself turning.
+    const m = this.root.matrixWorld.elements;
+    const heading = Math.atan2(m[8], m[10]);
     this.lastTime = this.time + ahead;
     return this.last = {
       point: [x, best, z], normal,
+      turn: (offset) => {
+        this.prepare(offset);
+        const change = Math.atan2(m[8], m[10]) - heading;
+        return Math.atan2(Math.sin(change), Math.cos(change));
+      },
       at: (offset): Vec3 => {
         this.prepare(offset);
         this.triangleAt(hit);

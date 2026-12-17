@@ -190,11 +190,17 @@ export class CitySolid implements Solid {
   footContact(x: number, y: number, z: number, reach = 0.15) {
     // Keep the expensive normal query local to the character's stance.
     const from = Math.fround(y + reach + 0.001);
-    this.ray.origin.x = x; this.ray.origin.y = from; this.ray.origin.z = z;
-    const hit = this.rapier.castRayAndGetNormal(this.ray, 2 * reach + 0.002, true, RAPIER.QueryFilterFlags.ONLY_FIXED);
-    if (!hit || !hit.timeOfImpact || hit.normal.y < 0.6) return null;
-    const n = hit.normal;
-    return { point: [x, from - hit.timeOfImpact, z] as Vec3, normal: [n.x, n.y, n.z] as Vec3 };
+    return this.fixedHit([x, from, z], [0, -1, 0], 2 * reach + 0.002);
+  }
+
+  fixedHit(from: Vec3, direction: Vec3, reach: number) {
+    const r = this.sight;
+    [r.origin.x, r.origin.y, r.origin.z] = from;
+    [r.dir.x, r.dir.y, r.dir.z] = direction;
+    const hit = this.rapier.castRayAndGetNormal(r, reach, true, RAPIER.QueryFilterFlags.ONLY_FIXED);
+    if (!hit || !hit.timeOfImpact) return null;
+    const p = r.pointAt(hit.timeOfImpact), n = hit.normal;
+    return { point: [p.x, p.y, p.z] as Vec3, normal: [n.x, n.y, n.z] as Vec3 };
   }
 
   propGapFloor(x: number, y: number, z: number, radius: number, floor: number): number {

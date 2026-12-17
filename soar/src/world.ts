@@ -9,6 +9,11 @@ import type RAPIER from '@dimforge/rapier3d-compat';
 
 export type Vec3 = [number, number, number];
 
+/** 45 degrees from level. Allow for float32 mesh normals at the boundary. */
+export const WALKABLE_Y = Math.SQRT1_2;
+export const NORMAL_EPS = 1e-4;
+export const walkable = (normal: Vec3) => normal[1] >= WALKABLE_Y - NORMAL_EPS;
+
 /** An axis-aligned box. */
 export interface Box { min: Vec3; max: Vec3 }
 
@@ -71,6 +76,8 @@ export interface Footing {
   point: Vec3;
   normal: Vec3;
   at(ahead: number): Vec3;
+  /** Change in the support's heading since this contact was sampled, in radians. */
+  turn?(ahead: number): number;
 }
 
 /** First contact along a move. The normal points back towards the moving shape. */
@@ -93,6 +100,8 @@ export interface Solid {
   floorBelow(x: number, y: number, z: number, buildingsOnly?: boolean): number | null;
   /** Nearby fixed surface at a foot's expected height, including the triangle's orientation. */
   footContact?(x: number, y: number, z: number, reach?: number): { point: Vec3; normal: Vec3 } | null;
+  /** First fixed surface in a unit direction, including steep faces. */
+  fixedHit?(from: Vec3, direction: Vec3, reach: number): { point: Vec3; normal: Vec3 } | null;
   /** The actual top storey is loaded before the rest of this building. */
   roofReady?(block: Block): boolean;
   /** One fixed piece of equipment. Release it when its roof streams out. */
@@ -560,7 +569,16 @@ export function cloudsOver(seed: number, size: number, updrafts: readonly Updraf
 export function movingBelow(world: World, x: number, y: number, z: number, ahead = 0) {
   if (!world.movingFloor || y < world.movingFloor.minHeight) return null;
   const spot = world.movingFloor.sample(x, z, ahead);
-  return spot && spot.point[1] <= y + 0.01 && spot.normal[1] >= 0.6 ? spot : null;
+  return spot && spot.point[1] <= y + 0.01 && walkable(spot.normal) ? spot : null;
+}
+
+/** Fixed footing within reach of a contact target. Feet, palms on a lip
+ * and the final step onto a roof all require the same support. */
+export function fixedFooting(world: World, x: number, y: number, z: number, reach: number) {
+  const hit = world.solid?.footContact
+    ? world.solid.footContact(x, y, z, reach)
+    : { point: [x, fixedBelow(world, x, y + reach, z), z] as Vec3, normal: [0, 1, 0] as Vec3 };
+  return hit && walkable(hit.normal) && Math.abs(hit.point[1] - y) <= reach + 0.001 ? hit : null;
 }
 
 export function floorBelow(world: World, x: number, y: number, z: number, r = 0): number {

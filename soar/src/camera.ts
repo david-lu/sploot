@@ -171,15 +171,45 @@ export class ChaseCamera {
   private previousPosition?: Vector3;
   private lastSpawn?: symbol;
   private rideTime = 0;
+  private lowerPan?: { yaw: number; pitch: number };
 
   get rideBlend() { return MathUtils.smoothstep(this.rideTime, 0, RIDE_RELEASE); }
 
   /** Clear tracking history. Supply an eye position to move the camera immediately. */
   reset(eye?: Vector3) {
     if (eye) this.orbit.copy(eye);
+    this.lowerPan = undefined;
     this.arm.reset();
     this.previousPosition = undefined;
     this.rideTime = 0;
+  }
+
+  /** Orbit around the lip as she lowers herself. A view already behind
+   * her on the wall keeps its yaw and pitch, including off-centre views. */
+  followClimb(orbit: { yaw: number; pitch: number }, flyer: Flyer, previousYaw?: number) {
+    const yaw = flyer.climbHeading;
+    if (yaw === undefined) return;
+    const climb = flyer.climb;
+    const turn = yaw - (previousYaw ?? orbit.yaw);
+    const delta = Math.atan2(Math.sin(turn), Math.cos(turn));
+    if (previousYaw !== undefined) {
+      // Carry the player's view around corners with the surface.
+      orbit.yaw += delta;
+    } else if (climb?.lower) {
+      // Leave the rear 60° on either side alone. Ease into the full
+      // correction as the view approaches a side profile.
+      const weight = MathUtils.smoothstep(Math.abs(delta), Math.PI / 3, Math.PI / 2);
+      this.lowerPan = weight ? {
+        yaw: delta * weight,
+        pitch: (climb.lower.wall.face.tilt - orbit.pitch) * weight,
+      } : undefined;
+    }
+    if (!climb?.lower || !this.lowerPan) return;
+    // The clip runs backwards. Add only this step's motion so manual look
+    // still works, and let the chase settle before she takes the grip.
+    const step = MathUtils.smoothstep(climb.previous, 0.1, 1) - MathUtils.smoothstep(climb.time, 0.1, 1);
+    orbit.yaw += this.lowerPan.yaw * step;
+    orbit.pitch += this.lowerPan.pitch * step;
   }
 
   /** Keep the camera angle steady as she climbs aboard or jumps off.

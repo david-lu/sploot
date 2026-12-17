@@ -12,7 +12,10 @@ export default defineConfig(({ mode }) => ({
     fs: { allow: [resolve(__dirname, '..')] },
   },
   assetsInclude: ['**/*.glb'],
-  ...(mode === 'site'
-    ? { base: '/soar/', build: { outDir: '../demo-dist/soar', emptyOutDir: true, chunkSizeWarningLimit: 1000 } }
-    : { build: { outDir: 'dist', chunkSizeWarningLimit: 1000 } }),
+  base: mode === 'site' ? '/soar/' : '/',
+  build: {
+    ...(mode === 'site' ? { outDir: '../demo-dist/soar', emptyOutDir: true } : { outDir: 'dist' }),
+    chunkSizeWarningLimit: 1000,
+    rollupOptions: { input: { main: resolve(__dirname, 'index.html'), course: resolve(__dirname, 'course/index.html') } },
+  },
 }));

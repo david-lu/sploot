@@ -754,7 +754,7 @@ window.addEventListener('keydown', (e) => {
     case 'KeyR': respawnAtCheckpoint(); break;
     case 'KeyT': bow.reset(); sound.reset(); flyer.toTower(); break;
     case 'KeyE': if (!flyer.noclip) interactPressed = true; break;
-    case 'KeyQ': if (!flyer.noclip && flyer.mode !== 'mounted') return; break;
+    case 'KeyQ': if (!flyer.noclip && flyer.mode !== 'mounted' && !flyer.wall) return; break;
     case 'KeyC': flyer.toggleCrouch(); break;
     case 'KeyW': case 'KeyA': case 'KeyS': case 'KeyD':
     case 'ArrowUp': case 'ArrowLeft': case 'ArrowDown': case 'ArrowRight':
@@ -1839,7 +1839,8 @@ const hints = {
     mounted: [['WASD', 'Move'], ['E/Q', 'Up / down'], ['Caps Lock', 'Toggle slow'], ['Shift', 'Fast'], ['Space', 'Jump off'], aimHint],
     air: [['Space', 'Open wingsuit'], ['V', 'Call walrus'], aimHint],
     jump: [['F', 'Jump kick'], aimHint],
-    flying: [['W', 'Dive'], ['S', 'Flare'], ['Hold C', 'Fine pitch'], ['A/D', 'Bank'], ['Shift', 'Tuck'], ['Hold Space', 'Brake / land'], ['V', 'Call walrus'], aimHint],
+    wall: [['WASD', 'Climb'], ['Space', 'Leap'], ['S + Space', 'Jump away'], ['C', 'Let go']],
+    flying: [['W', 'Dive'], ['S', 'Flare'], ['Hold C', 'Fine pitch'], ['A/D', 'Bank'], ['Shift', 'Tuck'], ['Hold Space', 'Brake / land / grab wall'], ['V', 'Call walrus'], aimHint],
     crashed: [['WASD', 'Recover'], ['R', 'Respawn']],
     noclip: [['WASD', 'Move'], ['E/Q', 'Up / down'], ['Shift', 'Fast'], ['C', 'Slow']],
   },
@@ -1848,7 +1849,8 @@ const hints = {
     mounted: [['LS', 'Move'], ['Y/△', 'Up'], ['B/○', 'Down'], ['LT/L2', 'Slow'], ['RT/R2', 'Fast'], ['A/×', 'Jump off']],
     air: [['A/×', 'Open wingsuit'], ['L3', 'Call walrus']],
     jump: [['X/□', 'Jump kick']],
-    flying: [['LS', 'Dive / flare / bank'], ['RT/R2', 'Tuck'], ['LT/L2', 'Brake / land'], ['L3', 'Call walrus']],
+    wall: [['LS', 'Climb'], ['A/×', 'Leap'], ['LS ↓ + A/×', 'Jump away'], ['B/○', 'Let go']],
+    flying: [['LS', 'Dive / flare / bank'], ['RT/R2', 'Tuck'], ['LT/L2', 'Brake / land'], ['Hold A/×', 'Grab wall'], ['L3', 'Call walrus']],
     crashed: [['LS', 'Recover'], ['D-pad ←', 'Respawn']],
     noclip: [['LS', 'Move'], ['A/×', 'Up'], ['B/○', 'Down'], ['RT/R2', 'Fast'], ['LT/L2', 'Slow']],
   },
@@ -1858,6 +1860,7 @@ let lastLookKey = '', lastSteering = false;
 function updateHelp() {
   const mode = flyer.noclip ? 'noclip' : flyer.mode;
   const current = bow.aiming ? hints.keys.bow
+    : flyer.wall ? (padHints ? hints.pad.wall : hints.keys.wall)
     : flyer.canJumpKick ? (padHints ? hints.pad.jump : hints.keys.jump)
     : mode === 'air' && !flyer.canOpenSuit ? undefined
     : padHints ? hints.pad[mode]
@@ -1944,7 +1947,7 @@ function hudNumbers(v: readonly number[], hs: number) {
 }
 function stateText() {
   if (flyer.noclip) return 'Noclip';
-  if (flyer.climb) return 'Climbing';
+  if (flyer.climbing) return 'Climbing';
   if (flyer.mode === 'mounted') return 'Riding the sky walrus';
   if (flyer.mode === 'ground') {
     if (!flyer.canSprint) return 'Catching breath';
@@ -2222,7 +2225,11 @@ function frame(now: number) {
     whale.floor.time = clock - acc + STEP;
     whale.collider.update(solid.rapier, flyer.pos);
     const called = c.summon && flyer.canSummon, waiting = flyer.walrus;
+    const rideYaw = flyer.rideYaw;
+    const wallYaw = flyer.climbHeading;
     flyer.step(c, STEP, gunnerBodies.ragdolls);
+    chase.followClimb(cam, flyer, wallYaw);
+    cam.yaw += flyer.rideYaw - rideYaw;
     actions.step(flyer, before, c.jump, STEP);
     if (c.summon && waiting === flyer.walrus) {
       if (called) banner('The walrus needs more room', 1.3);
@@ -2310,7 +2317,7 @@ function frame(now: number) {
     // (A bolt that's gone past her close without finding her: the whiz of it going by.)
     if (flyer.mode !== 'crashed') nearMisses();
     // And they're solid: on her feet she's stopped by one (walked round, not through); flying into one knocks her down.
-    if (flyer.mode !== 'crashed' && flyer.mode !== 'mounted' && !flyer.executing && !flyer.climb) {
+    if (flyer.mode !== 'crashed' && flyer.mode !== 'mounted' && !flyer.executing && !flyer.climbing) {
       const inWay = gunners.touching(flyer.pos, 0.35, flyer.pos[1] - flyer.hip, flyer.height);
       if (inWay && flyer.mode === 'flying') { flyer.knock('Flew into a gunner'); sound.play('slam'); }
       else if (inWay) { flyer.pos[0] += inWay.push[0]; flyer.pos[2] += inWay.push[1]; }

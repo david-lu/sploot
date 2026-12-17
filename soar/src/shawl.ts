@@ -200,7 +200,8 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
     this.frustumCulled = false;
   }
 
-  pose(bones: ReadonlyMap<string, THREE.Bone>, f: Air, open: number, buffet: number, time: number, dt: number, roll?: { weight: number; floor: number }) {
+  pose(bones: ReadonlyMap<string, THREE.Bone>, f: Air, open: number, buffet: number, time: number, dt: number,
+      roll?: { weight: number; floor: number }, climb = 0) {
     bones.get('neck')!.getWorldPosition(this.position);
     bones.get('chest')!.getWorldQuaternion(this.quaternion);
     const inv = this.quaternion.clone().invert();
@@ -211,7 +212,7 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
     const reset = !this.visible || hip.distanceTo(this.lastHip) > 3 + Math.hypot(...f.vel) * dt;
     if (reset) this.hemAngle = 0;
     this.lastHip.copy(hip);
-    const { rails, limbs } = this.drape(bone, deploy, spread, dt, roll?.weight ?? 0, f.mode === 'mounted');
+    const { rails, limbs } = this.drape(bone, deploy, spread, dt, roll?.weight ?? 0, f.mode === 'mounted', climb);
     let ground;
     if (roll) {
       // In the roll the roof supports the cloth, too. Project it in the chest frame.
@@ -225,14 +226,14 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
     const below = w?.entry?.kind === 'under' && w.entry.phase < 0.64;
     const back = w && !below && (f.mode === 'mounted' || w.departure)
       ? walrusBack(w, f.renderAlpha ?? 1, this.position, this.quaternion) : undefined;
-    const folds = this.cloth.step(rails, inv, f, deploy, spread, buffet, time, dt, reset, back);
+    const folds = this.cloth.step(rails, inv, f, deploy, spread, buffet, time, dt, reset, back, climb);
     const camber = 0.044 + 0.08 * f.airBrake + 0.05 * clamp(f.lift / 8, 0, 1);
     this.updateSurface(folds, limbs, deploy, spread, camber, ground, back);
     this.visible = true;
   }
 
   /** The guide curves of the wrap, and the limbs it has to clear between them. */
-  private drape(bone: (name: string) => Point, deploy: number, spread: number, dt: number, roll: number, riding: boolean) {
+  private drape(bone: (name: string) => Point, deploy: number, spread: number, dt: number, roll: number, riding: boolean, climb: number) {
     const hips = bone('hips'), spine = bone('spine');
     const bend = smoothstep(hips.z, 0.12, 0.2);
     const rails: Rail[] = [], seat = hips.clone().add(new V(0, -0.08, 0));
@@ -240,6 +241,10 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
     // Below the waist the cloth swings in an arc over the trailing foot.
     // Lift with the heel immediately, then settle as the foot comes down.
     const clearance = (p: Point) => Math.atan2(-p.z, Math.max(0.2, -p.y - 0.28));
+    // When she pitches over a lip, the free end hangs from the hips,
+    // not along the chest. Limit its swing by the two supporting legs.
+    const gravity = new V(0, -1, 0).applyQuaternion(this.quaternion.clone().invert());
+    let hang = Math.atan2(gravity.z, -gravity.y) - 0.12;
     let kick = 0;
     const leg = (side: string) => {
       const knee = bone('lowerLeg' + side), ankle = bone('foot' + side), toe = bone('toe' + side);
@@ -249,6 +254,9 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
         limbs.push(capsule(heel, toe, 0.105, 0.095));
       }
       kick = Math.max(kick, clearance(knee), clearance(ankle), clearance(toe));
+      if (climb) for (const point of [knee, ankle]) {
+        if (point.y < hips.y - 0.04) hang = Math.min(hang, Math.atan2(point.z - hips.z, hips.y - point.y));
+      }
       return knee.clone().lerp(ankle, 0.55);
     };
     const midCalf = leg('L').lerp(leg('R'), 0.5);
@@ -287,7 +295,10 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
         }
         rails[column(j)] = points;
       };
-      const arm = (t: number, x: number, z: number) => shoulder.clone().lerp(elbow, t).addScaledVector(out, x).addScaledVector(front, z);
+      // The climbing folds cover the shoulder but end above the elbow.
+      const sleeve = 1 - 0.4 * climb;
+      const arm = (t: number, x: number, z: number) => shoulder.clone().lerp(elbow, t * sleeve)
+        .addScaledVector(out, x).addScaledVector(front, z);
       const forearm = (t: number, x: number, z: number) => elbow.clone().lerp(wrist, t).addScaledVector(out, x).addScaledVector(front, z);
       const onArm = (t: number, x: number, z: number, wing: Point) => arm(t, 0.84 * x, 0.86 * z).lerp(wing, spread);
 
@@ -311,13 +322,18 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
 
       // The rear of the same fold opens away from the arm in a long
       // diagonal to the tip. A backswing carries the fold with the elbow.
-      const trail = Math.max(0, -elbow.z - 0.025);
+      const trail = Math.max(0, -elbow.z - 0.025) * (1 - climb);
       const back = (k: number) => {
         const s = (k - ARM) / (HALF - ARM), drop = 0.83 * s;
         const hem = at(0.26 * (1 - s ** 2.25), -0.235 - drop * down, -0.124 - 0.026 * s - drop * rearward);
         hem.z -= trail * (1 - s * s);
         hem.x += hips.x * s;
         hem.z = Math.min(hem.z, hips.z - 0.146);
+        if (climb) {
+          const length = Math.max(0, hips.y + 0.235 + drop);
+          hem.y = lerp(hem.y, hips.y - length * Math.cos(hang), climb);
+          hem.z = lerp(hem.z, hips.z - 0.19 + length * Math.sin(hang), climb);
+        }
         // Let the long folds fall onto the back as she leans forward to reach the neck.
         if (riding) hem.z += 0.2 * s * s;
         // Draw the point around the hips as the shoulders turn under her.
@@ -328,7 +344,11 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
         return hem.lerp(wing, spread);
       };
       const elbowFold = arm(0.86, 0.065, -0.08);
-      elbowFold.z = Math.min(elbowFold.z, elbow.z - 0.075);
+      // As an arm turns overhead the local outside direction rotates
+      // inwards. Let the rear edge hang over the upper arm instead.
+      const cover = lerp(shoulder.x, elbow.x, 0.52);
+      elbowFold.x += sign * climb * Math.max(0, (cover - elbowFold.x) * sign);
+      elbowFold.z = Math.min(elbowFold.z, lerp(shoulder.z, elbow.z, sleeve) - 0.075);
       set(6, at(0.057, 0.023, -0.017), at(0.139, 0.003, -0.051),
         onArm(0.26, 0.057, -0.055, arm(0.45, 0.04, -0.063)),
         onArm(0.61, 0.073, -0.08, arm(0.97, 0.01, -0.114)),
@@ -345,6 +365,10 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
         waist.x += spine.x;
         const mid = waist.clone().lerp(hem, 0.5);
         mid.z = Math.min(mid.z, hips.z - 0.167 - trail * u ** 3);
+        if (climb) {
+          const drop = Math.max(0, hips.y - mid.y);
+          mid.z = lerp(mid.z, hips.z - 0.18 + drop * Math.sin(hang), climb);
+        }
         const neckline = at(0.049 * u, 0.021, -0.064 + 0.019 * u * u);
         waist.lerp(yoke.clone().lerp(hem, 0.31), spread);
         mid.lerp(yoke.clone().lerp(hem, 0.64), spread);
@@ -365,7 +389,7 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
       // shoulders covered. Only a genuine overhead lift gathers the wrap.
       const reaching = riding ? 0 : smoothstep(along.z, 0.65, 0.9) * smoothstep(along.y, -0.33, -0.23)
         * (1 - smoothstep(elbow.x * sign, 0.16, 0.2) * (1 - smoothstep(shoulder.y, -0.015, -0.006)));
-      const raised = Math.max(reaching, smoothstep(along.y, 0.04, 0.5)) * (1 - spread);
+      const raised = Math.max(reaching, smoothstep(along.y, 0.04, 0.5)) * (1 - spread) * (1 - climb);
       if (raised > 0) {
         const gather = (j: number, edge: Point) => {
           const path = rails[column(j)];

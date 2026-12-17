@@ -35,7 +35,8 @@ import { FLIGHT_CONTACT, EXECUTE_FOLD_TIME, FLYBY_RECOVERY, LANDING_TIME, AERIAL
 
 import { strikeClips, STRIKE_CONTACT, REBOUND_TOUCH } from './airKicks';
 import { getUpClips } from './getup';
-import { climbKeys, wallKeys, CLIMB_TIME, climbReach, climbRelease } from './ledge';
+import { climbKeys, wallKeys, CLIMB_TIME, climbReach, climbRelease, climbTilt, slopedKeys, type Climb } from './ledge';
+import { wallPose } from './wallPose';
 import { reachHand, supportArm, supportBaker, type SupportKey } from './support';
 import { BOARDING, type Boarding, boardingHand, DISMOUNT, JUMP_OFF_TIME, RIDE_PITCH, RIDE_TURN, SEATED, WHISTLE } from './mounting';
 import { BowHand, bowTargets, type BowPose } from './bowPose';
@@ -44,6 +45,7 @@ import { Hands, FINGERS } from '../../monet/src/hands';
 import { RAG_POINTS, Ragdoll, ragdollReady, warmRagdoll, type RagName, type RagPart } from './ragdoll';
 import { Shawl } from './shawl';
 import { FootPlacement, SOLE } from './footPlacement';
+import { SlopeGait } from './slopeGait';
 import { SlopeIdle } from './slopeIdle';
 import { charcoalMaterial, charcoalMesh } from './charcoal';
 import { HERO_HEIGHT as HEIGHT } from './figureSize';
@@ -122,8 +124,13 @@ export class Character {
   private runLead: 'L' | 'R' = 'L';
   private runTravel = 0;
   private bodyQ = new THREE.Quaternion();
+  private rideYaw = 0;
   private readonly rideTilt = new THREE.Quaternion();
   private slope!: SlopeIdle;
+  private wallStance!: Pose;
+  private pullUp!: (c: Climb) => Clip;
+  private gripWeight = 0;
+  private hill!: SlopeGait;
   private placement!: FootPlacement;
   private balance = 0;
   private seated = 0;
@@ -293,6 +300,20 @@ export class Character {
     const climb = { inPlace: true, release: climbRelease };
     this.clips.climb = bake('climb', climbKeys, CLIMB_TIME, climb);
     this.clips.climbWall = bake('climbWall', wallKeys, CLIMB_TIME, climb);
+    const slopes = new WeakMap<Climb, Clip>();
+    this.pullUp = c => {
+      if (c.normal[1] > 0.99999) return c.narrow ? this.clips.climbWall! : this.clips.climb!;
+      let clip = slopes.get(c);
+      if (!clip) {
+        const up = new THREE.Vector3(0, 1, 0);
+        const normal = new THREE.Vector3(...c.normal).applyAxisAngle(up, -c.yaw);
+        const tilt = new THREE.Quaternion().setFromUnitVectors(up, normal);
+        const fit = supportBaker(J, scale, s => palm(s).premultiply(tilt));
+        clip = fit('climb', slopedKeys(c), CLIMB_TIME, climb);
+        slopes.set(c, clip);
+      }
+      return clip;
+    };
 
     // Her hair's chains (hair_*), swung by monet's dynamics: only the hair (no cloth here).
     this.hairJoints = J.map((j, i) => (/^hair_/.test(j.name) && this.boneOf[i] && j.parent >= 0 ? i : -1)).filter((i) => i >= 0);
@@ -337,7 +358,7 @@ export class Character {
     if (contact !== undefined) return contact;
     const at = f.renderPos ?? f.pos;
     const up = this.v3.set(0, 1, 0).applyQuaternion(this.rideTilt);
-    if (this.balance) up.lerp(this.slope.normal, this.balance).normalize();
+    if (this.balance) up.lerp(this.hill.normal, this.balance).normalize();
     const height = (name: string) => {
       const m = this.bones.get(name + side)!.matrixWorld.elements;
       return (m[12] - at[0]) * up.x + (m[13] - at[1] + f.hip) * up.y + (m[14] - at[2]) * up.z;
@@ -352,7 +373,10 @@ export class Character {
     Object.assign(this.state, IDLE_STATE);
     this.jump = new JumpPose(this.J, this.index, this.hands, this.clips.airIdle!);
     this.sneak = new SneakPose();
+    this.hill = new SlopeGait();
     this.slope = new SlopeIdle(this.J, this.index, this.unit.scale);
+    this.wallStance = new Pose(this.J.length);
+    this.gripWeight = 0;
     this.placement = new FootPlacement(this.index, this.unit.scale, this.unit.hips);
     this.landClock = Infinity;
     this.comboCatch.weight = 0;
@@ -375,6 +399,7 @@ export class Character {
     this.time += dt;
     this.state.climb = 0;
     if (f.mode === 'crashed') {
+      this.gripWeight = 0;
       this.placement.reset();
       this.dynamics?.reset(); this.velBefore = null;
       // (If her ragdoll can't be built or stepped, say why once and carry on without it: the flyer then puts her back at
@@ -405,7 +430,7 @@ export class Character {
     }
     const st = this.state, C = this.clips, P = this.P, J = this.J;
     const flying = f.mode === 'flying', landed = f.flightLanding;
-    const inAir = (f.mode === 'air' && !f.climb) || flying;
+    const inAir = (f.mode === 'air' && !f.climbing) || flying;
 
     // --- On foot: the blend space by speed (stand → walk → run → sprint), one phase for all three gaits.
     const hs = Math.hypot(f.vel[0], f.vel[2]);
@@ -436,7 +461,10 @@ export class Character {
     // Collision can stop her short of the requested stride, especially
     // when she follows a hit into a target that is still on its feet.
     const groundSpeed = (opener || f.crouch) && dt > 0 ? Math.hypot(at[0] - this.root.position.x, at[2] - this.root.position.z) / dt : hs;
-    const target = Math.min(hs, groundSpeed, pc.sprint * 1.7) * gait;
+    const incline = this.hill.update(f, dt);
+    const n = this.hill.normal;
+    const grade = f.mode === 'ground' && hs && !f.attack ? (f.vel[0] * n.x + f.vel[2] * n.z) / (hs * n.y) : 0;
+    const target = Math.min(Math.min(hs, groundSpeed) * Math.hypot(1, grade), pc.sprint * 1.7) * gait;
     // From a standstill, push off the rear foot so the opposite foot
     // supports the striking arm at contact. Keep an existing run in phase.
     if (opener && !opener.aim && !opener.step && st.speed < 0.1 && target > 0.3) {
@@ -450,7 +478,8 @@ export class Character {
     // Match the step to travel even during the initial push and braking.
     const rate = (opener ? target : st.speed) / stride;
     const low = this.sneak.lower(f.crouch, dt);
-    st.phase = this.sneak.advance(st.phase, rate, target, dt);
+    const length = gait && !inAir && !f.attack ? this.hill.strideScale : 1;
+    st.phase = this.sneak.advance(st.phase, rate / length, target / length, dt);
     // Only line up the recovery step once the lunge has taken both legs.
     if (opener && aiming && aiming.elapsed >= aiming.plantAt) st.phase = aiming.lead === 'L' ? 0.96 : 0.46;
     // Match the planted foot before sampling the first grounded frame.
@@ -469,8 +498,8 @@ export class Character {
     this.idleTime += dt;
     sampleClip(C.idle!, this.idleTime, J, P.idle);
     const standing = this.preview || low === 1 ? 0 : st.idle * (1 - (bow?.weight ?? 0));
-    const slope = this.slope.weight(f, dt, standing);
-    if (slope > 0) this.slope.pose(f, this.idleTime, P.tmp.copy(P.idle));
+    const slope = incline * standing;
+    if (slope > 0) this.slope.pose(f, this.idleTime, P.tmp.copy(P.idle), n);
     sampleClip(C.walk!, st.phase * C.walk!.duration, J, P.walk);
     sampleClip(C.run!, st.phase * C.run!.duration, J, P.run);
     sampleClip(C.sprint!, st.phase * C.sprint!.duration, J, P.sprint);
@@ -498,7 +527,7 @@ export class Character {
     st.fall = airW * this.jump.falling;
     st.jump = airW - st.fall;
     st.leap = this.jump.leap * airW;
-    const clearance = f.mode === 'air' && !f.execution && !f.climb ? f.altitude - f.hip : Infinity;
+    const clearance = f.mode === 'air' && !f.execution && !f.climbing ? f.altitude - f.hip : Infinity;
     this.jump.pose(P, C.jump!, this.jumpMarks, C, {
       dt, time: this.time, rise: f.vel[1], speed: st.speed, clearance,
       landed: f.mode === 'ground' ? f.modeTime : null, skipLeap: flying && this.opening === 1,
@@ -644,6 +673,10 @@ export class Character {
     if (f.mode === 'ground' && f.walrus && f.walrus.age < WHISTLE.end && !f.attack && !f.busy && !bow && !this.preview) {
       this.whistle(f.walrus.age);
     }
+    const stridePose = f.mode === 'ground' || (f.mode === 'air' && f.modeTime < 0.15);
+    const walking = stridePose && !f.busy && !f.attack && !f.jumpKick && !catchWeight && !this.preview && !move.weight;
+    this.hill.animate(st.phase, run, st.sprint, low, 1 - st.idle);
+    if (walking && incline && !bow?.weight) this.hill.lean(P.out, this.index, incline * (1 - st.idle) * (1 - low * 0.5));
     // --- Where she is: the root at her hips, the lowest foot kept on the floor.
     worldMatrices(J, P.out, this.world);
     const onFoot = (1 - airW) * (1 - sw);
@@ -655,15 +688,38 @@ export class Character {
     const drive = aiming ? smooth01(hs / 6) * smooth01((aiming.plantAt - aiming.elapsed) / 0.075) : 0;
     const ground = ((drop < 0 ? drop : drop * (1 - Math.max(run, drive))) * onFoot + rise * airW * (1 - sw)) * this.unit.scale;
 
+    // Keep the last grip beneath the pull-up so the hands can reach
+    // straight onto the lip without swinging down into a standing pose.
+    const lowering = f.climb?.lower;
+    const wall = f.wall ?? f.wallReach ?? lowering?.wall;
+    if (wall) {
+      wallPose(f.world, wall, lowering ? f.climb!.from : f.pos, this.wallStance, J, this.index, this.unit.scale, this.hands, this.handTurn.bind(this));
+      const reach = f.wallReach ? 0.86 * smooth01((3.1 - f.vel[1]) / 2.3) : 1;
+      this.gripWeight = lowering ? 1 - smooth01(climbReach(f.climb!, f.climb!.time))
+        : Math.max(smooth01(wall.age / 0.18), Math.min(reach, this.gripWeight + dt / 0.18));
+    } else if (!f.climb) this.gripWeight = f.noclip ? 0 : Math.max(0, this.gripWeight - dt / 0.18);
+    if (this.gripWeight) {
+      st.climb = this.gripWeight;
+      blendPoses(P.tmp, [[P.out, 1 - st.climb], [this.wallStance, st.climb]]);
+      P.out.copy(P.tmp);
+      worldMatrices(J, P.out, this.world);
+    }
+
     // Sample between the same two steps as renderPos. The hands stay on the
     // lip while the hips rise, even when both feet are below the upper floor.
+    // The hands can reach over a gentler grade a step before she
+    // stands. Keep her chest up as the ground levels out.
+    let wallTilt = Math.min(wall?.face.tilt ?? 0, Math.PI / 4);
     if (f.climb) {
       const t = THREE.MathUtils.lerp(f.climb.previous, f.climb.time, f.renderAlpha);
+      wallTilt = climbTilt(f.climb, t);
       const reach = climbReach(f.climb, t);
       st.climb = smooth01(reach) * (1 - smooth01((t - 0.86) / 0.14));
-      sampleClip(f.climb.narrow ? C.climbWall! : C.climb!, t * CLIMB_TIME, J, P.key, false);
-      this.climbHands(f.climb.start, reach, t);
+      sampleClip(this.pullUp(f.climb), t * CLIMB_TIME, J, P.key, false);
+      this.climbHands(f.climb.start, this.gripWeight ? 1 : reach, t);
       blendPoses(P.tmp, [[P.out, 1 - st.climb], [P.key, st.climb]]);
+      if (reach >= 1) this.gripWeight = 0;
+      st.climb += (1 - st.climb) * this.gripWeight;
       P.out.copy(P.tmp);
       worldMatrices(J, P.out, this.world);
     }
@@ -695,6 +751,11 @@ export class Character {
     const lying = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(xa, fwd, z));
     const want = upright.clone().slerp(lying, this.lay);
     if (this.lastMode === '') this.bodyQ.copy(want);
+    // Rotate with the floor before smoothing her own turn. Several
+    // physics ticks can pass between consecutive character poses.
+    else if (f.rideYaw !== this.rideYaw) this.bodyQ.premultiply(
+      new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), f.rideYaw - this.rideYaw));
+    this.rideYaw = f.rideYaw;
     // (A touch of lag: she rolls into a bank, not snaps.)
     // (Coming round after a tumble, she turns back to her flight slowly.)
     this.bodyQ.slerp(want, 1 - Math.exp(-(flying ? 12 * (1 - limpW) ** 2 + 0.8 : 14) * dt));
@@ -703,7 +764,10 @@ export class Character {
     if (aiming) this.bodyQ.slerp(upright, smooth01(aiming.elapsed / 0.12));
     else if (opener?.advancing && !opener.landed) this.bodyQ.slerp(upright, smooth01(opener.time / 0.16));
     if (f.jumpKick) this.bodyQ.slerp(upright, smooth01(f.jumpKick.time / f.jumpKick.hits));
-    if (f.climb) this.bodyQ.slerp(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), f.climb.yaw), st.climb);
+    if (wall || f.climb) {
+      const facing = new THREE.Quaternion().setFromEuler(new THREE.Euler(wallTilt, lowering ? f.yaw : wall?.face.yaw ?? f.yaw, 0, 'YXZ'));
+      this.bodyQ.slerp(facing, st.climb);
+    }
     this.lastMode = f.mode;
     // Never quite still in the air: a slow sway and roll, shaken by the buffeting.
     {
@@ -845,7 +909,7 @@ export class Character {
     // and level out again when she jumps away from the moving surface.
     if (f.rideNormal || this.rideTilt.w < 1) {
       const tilt = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
-      if (f.rideNormal) tilt.setFromUnitVectors(up, new THREE.Vector3(...f.rideNormal));
+      if (f.rideNormal && !walking) tilt.setFromUnitVectors(up, new THREE.Vector3(...f.rideNormal));
       this.rideTilt.slerp(tilt, 1 - Math.exp(-18 * dt));
       if (!f.rideNormal && this.rideTilt.w > 0.99999) this.rideTilt.identity();
       const floor = at[1] - f.hip;
@@ -858,10 +922,8 @@ export class Character {
       this.root.position.addScaledVector(this.getUpOffset, 1 - getUpReach(f.modeTime / LANDING_TIME.getup));
     }
     // Work in the final heading, including lean and render interpolation.
-    const stridePose = f.mode === 'ground' || (f.mode === 'air' && f.modeTime < 0.15);
-    if (stridePose && !f.busy && !f.attack && !f.jumpKick && !catchWeight && !this.preview && !move.weight
-        && this.balance < 1 && (f.world.solid || f.world.blocks.length || f.world.movingFloor)) {
-      if (this.placement.apply(f, dt, this.root, P.out, this.world, low, this.balance)) worldMatrices(J, P.out, this.world);
+    if (walking && this.balance < 1 && (f.world.solid || f.world.blocks.length || f.world.movingFloor)) {
+      if (this.placement.apply(f, dt, this.root, P.out, this.world, low, this.balance, this.hill)) worldMatrices(J, P.out, this.world);
     } else this.placement.reset();
     this.write(P.out);
     this.root.updateMatrixWorld(true);
@@ -1393,7 +1455,7 @@ export class Character {
     const inAir = f.mode === 'flying' || f.mode === 'air';
     const kind = inAir ? f.landAs : f.landing;
     const none = { kind, weight: 0, turn: null };
-    if (kind === 'crash' || f.climb || f.mode === 'mounted') return none;
+    if (kind === 'crash' || f.climbing || f.mode === 'mounted') return none;
     if (inAir ? this.fold === 0 : !f.flightLanding && !f.busy) return none;
     const t = inAir ? 0 : f.modeTime, end = LANDING_TIME[kind];
     const smooth = (a: number, b: number) => smooth01((t - a) / (b - a));
@@ -2041,7 +2103,7 @@ export class Character {
     const upright = this.bones.get('chest')!.matrixWorld.elements[5] / this.unit.scale;
     const gather = rising ? 0.8 * (1 - smooth01((upright + 0.4) / 1.1)) : roll;
     const support = f.mode === 'ground' && (roll > 0 || rising) ? { weight: gather, floor: f.pos[1] - f.hip } : undefined;
-    this.wings.pose(this.bones, f, open, this.state.buffet, this.time, dt, support);
+    this.wings.pose(this.bones, f, open, this.state.buffet, this.time, dt, support, this.state.climb);
   }
 }
 

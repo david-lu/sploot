@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Flyer, STAMINA } from '../src/flight';
+import type { Vec3 } from '../src/world';
 import { DT, empty, flying, keys, len, run } from './helpers';
 
 const ground = () => new Flyer({ ...empty, spawn: { pos: [0, 0, 0], yaw: 0 } });
@@ -7,7 +8,71 @@ const sprint = keys({ forward: true, shift: true });
 const attack = keys({ melee: true });
 const kick = keys({ melee: true, jump: true });
 
+function incline(degrees: number, height = () => 10) {
+  const a = degrees * Math.PI / 180;
+  const f = new Flyer({ ...empty, spawn: { pos: [0, height(), 0], yaw: 0 }, movingFloor: {
+    minHeight: 0,
+    sample(x, z) {
+      const at = (): Vec3 => [x, height() + z * Math.tan(a), z];
+      return { point: at(), normal: [0, Math.cos(a), -Math.sin(a)], at };
+    },
+  } });
+  f.step(keys(), DT);
+  return f;
+}
+
 describe('stamina', () => {
+  it('caps a held sprint at running pace uphill, including the first stride on the slope', () => {
+    const f = incline(30);
+    f.vel[2] = f.sprintSpeed;
+    const y = f.pos[1];
+    for (let i = 0; i < 1 / DT; i++) {
+      const [x, y, z] = f.pos;
+      f.step(sprint, DT);
+      expect(Math.hypot(f.pos[0] - x, f.pos[1] - y, f.pos[2] - z) / DT).toBeCloseTo(f.runSpeed, 5);
+    }
+    expect(1 - f.stamina).toBeCloseTo((f.pos[1] - y) * STAMINA.climbPerMetre, 6);
+    expect(1 - f.stamina).toBeGreaterThan(STAMINA.sprint);
+    const across = { ...sprint, cameraYaw: Math.PI / 2 };
+    // While she turns, the previous stride still carries her uphill.
+    run(f, 0.2, across);
+    expect(f.vel[2]).toBeGreaterThan(0.01);
+    expect(Math.hypot(f.vel[0], f.vel[2] / Math.cos(Math.PI / 6))).toBeLessThanOrEqual(f.runSpeed + 1e-6);
+    run(f, 1.2, across);
+    expect(len(f.vel)).toBeCloseTo(f.sprintSpeed);
+  });
+
+  it('charges for the vertical distance climbed on foot, including walks and diagonal runs', () => {
+    function cost(angle: number, c: ReturnType<typeof keys>) {
+      const f = incline(angle);
+      const y = f.pos[1];
+      run(f, 1, c);
+      expect(1 - f.stamina).toBeCloseTo((f.pos[1] - y) * STAMINA.climbPerMetre, 6);
+      return 1 - f.stamina;
+    }
+    const walk = cost(30, keys({ forward: true, walk: true })), climb = cost(30, sprint);
+    expect(walk).toBeGreaterThan(0);
+    expect(climb).toBeCloseTo(cost(30, keys({ forward: true })), 6);
+    expect(climb).toBeGreaterThan(cost(30, { ...sprint, moveRight: 1 }));
+    expect(climb).toBeGreaterThan(walk);
+    expect(climb).toBeGreaterThan(cost(10, sprint));
+  });
+
+  it('keeps normal sprinting across and down a slope and recovers while riding a lift', () => {
+    for (const cameraYaw of [Math.PI / 2, Math.PI]) {
+      const f = incline(30);
+      run(f, 1, { ...sprint, cameraYaw });
+      expect(Math.hypot(f.vel[0], f.vel[2] / Math.cos(Math.PI / 6))).toBeCloseTo(f.sprintSpeed);
+      expect(f.stamina).toBeCloseTo(1 - STAMINA.sprint);
+    }
+    let height = 10;
+    const f = incline(30, () => height);
+    f.stamina = 0.2;
+    run(f, 1, () => { height += DT; return keys(); });
+    expect(f.pos[1] - f.hip).toBeCloseTo(11);
+    expect(f.stamina).toBeCloseTo(0.2 + STAMINA.idle);
+  });
+
   it('recovers fastest standing still, then walking or sneaking, then running', () => {
     const gain = (controls: ReturnType<typeof keys>, crouch = false) => {
       const f = ground();

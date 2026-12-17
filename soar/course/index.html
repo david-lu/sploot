@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Movement park · Soar</title>
+  <link rel="stylesheet" href="./course.css" />
+</head>
+<body>
+  <canvas id="game" aria-label="Soar movement park"></canvas>
+  <header>
+    <div id="title">
+      <svg viewBox="0 0 50 40" aria-hidden="true"><path d="M1 27 21 13 49 1 28 23 4 34 19 21zM12 36l19-10-10 11z"/></svg>
+      <div><small>SOAR</small><h1>Movement park</h1></div>
+    </div>
+    <nav aria-label="Practice areas"></nav>
+    <div id="tools">
+      <button id="retry" title="Return to selected area (R)"><svg viewBox="0 0 24 24"><path d="M4 11a8 8 0 1 1 2.4 7M4 4v7h7"/></svg>Reset <kbd>R</kbd></button>
+      <button id="pause" aria-label="Pause" title="Pause (Esc)"><svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="4"/></svg></button>
+      <a href="%BASE_URL%" title="Back to Soar">City <svg viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
+    </div>
+  </header>
+  <button id="launch" hidden><kbd>E</kbd> Launch toward wall</button>
+  <div id="meters">
+    <div><strong id="speed">0.0</strong> m/s <span id="state"></span></div>
+    <div id="stamina" role="meter" aria-label="Stamina" aria-valuemin="0" aria-valuemax="100"><i></i></div>
+  </div>
+  <div id="keys"></div>
+  <div id="mobile" hidden><button id="sprint">Sprint</button><button id="drop">Crouch</button><button id="jump">Jump</button></div>
+  <button id="resume" hidden>Resume</button>
+  <div id="loading" role="status">Preparing the park…</div>
+  <script type="module" src="./main.ts"></script>
+</body>
+</html>

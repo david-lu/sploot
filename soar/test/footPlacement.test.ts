@@ -7,7 +7,7 @@ import type { Vec3, World } from '../src/world';
 import { useCharacter } from './character';
 import { DT, empty, keys } from './helpers';
 
-describe('foot placement around obstacles', () => {
+describe('foot placement around obstacles and on slopes', () => {
   const fey = useCharacter();
   const joint = (name: string) => fey.root.getObjectByName(name)!.getWorldPosition(new Vector3());
   // Measure the skinned feet independently of the solver's contact points.
@@ -55,6 +55,74 @@ describe('foot placement around obstacles', () => {
     fey.state.phase = 0;
     return f;
   }
+
+  it.each([
+    { gait: 'run across', yaw: Math.PI / 2, shift: false },
+    { gait: 'climb with sprint held', yaw: 0, shift: true },
+    { gait: 'sprint down', yaw: Math.PI, shift: true },
+  ])('fits both feet to a 30° bank during a $gait', ({ yaw, shift }) => {
+    const normal: Vec3 = [0, Math.cos(Math.PI / 6), -0.5];
+    const height = (z: number) => 10 + z * Math.tan(Math.PI / 6);
+    const f = start({ ...empty, movingFloor: { minHeight: 0, sample(x, z) {
+      const point: Vec3 = [x, height(z), z];
+      return { point, normal, at: () => point };
+    } } }, [0, 10, 0], yaw);
+    const ctrl = keys({ forward: true, cameraYaw: yaw, shift });
+    const min = { L: Infinity, R: Infinity }, max = { L: -Infinity, R: -Infinity };
+    const lean = new Vector3();
+    for (let i = 0; i < 105; i++) {
+      f.step(ctrl, DT); f.step(ctrl, DT);
+      fey.update(f, 2 * DT);
+      if (i < 45) continue;
+      lean.add(joint('head').sub(joint('hips')));
+      for (const side of ['L', 'R'] as const) {
+        const gap = sole((p, s) => s === side ? (p.y - height(p.z)) * normal[1] : Infinity);
+        min[side] = Math.min(min[side], gap);
+        max[side] = Math.max(max[side], gap);
+      }
+    }
+    for (const side of ['L', 'R'] as const) {
+      expect(Math.abs(min[side])).toBeLessThan(0.01);
+      expect(max[side]).toBeGreaterThan(0.05);
+    }
+    lean.divideScalar(60);
+    if (yaw === Math.PI / 2) {
+      // A small uphill weight shift and a forward bend, even on a banked ride.
+      expect(lean.z).toBeGreaterThan(0.01);
+      expect(lean.z).toBeLessThan(0.12);
+      expect(lean.x).toBeGreaterThan(0.1);
+    } else if (!yaw) {
+      expect(lean.z).toBeGreaterThan(0.18);
+      expect(fey.state.sprint).toBeLessThan(0.01);
+    } else expect(fey.state.sprint).toBeGreaterThan(0.95);
+  });
+
+  it.each([0, Math.PI])('walks through both ends of a ramp without a stair step at yaw %s', yaw => {
+    const height = (z: number) => 10 + Math.min(2, Math.max(0, z)) * Math.tan(Math.PI / 6);
+    const vertices: number[] = [], indices: number[] = [];
+    for (const z of [-4, 0, 2, 6]) {
+      const i = vertices.length / 3;
+      vertices.push(-4, height(z), z, 4, height(z), z);
+      if (i) indices.push(i - 2, i, i + 1, i - 2, i + 1, i - 1);
+    }
+    const solid = new CitySolid([{ centre: [0, 10, 0], reach: 10, mesh: () => ({
+      vertices: new Float32Array(vertices), indices: new Uint32Array(indices),
+    }) }]);
+    onTestFinished(() => solid.rapier.free());
+    solid.focus([0, 10, 0], true);
+    const z = yaw ? 2.5 : -0.5;
+    const f = start({ ...empty, solid }, [0, height(z), z], yaw);
+    const ctrl = keys({ forward: true, walk: true, cameraYaw: yaw });
+    const knees = ['L', 'R'].map(s => fey.root.getObjectByName('lowerLeg' + s)!.quaternion);
+    for (let i = 0; i < 130; i++) {
+      const prev = knees.map(q => q.clone());
+      f.step(ctrl, DT); f.step(ctrl, DT);
+      fey.update(f, 2 * DT);
+      expect(Math.abs(sole(p => p.y - height(p.z)))).toBeLessThan(0.02);
+      knees.forEach((q, k) => expect(q.angleTo(prev[k])).toBeLessThan(0.4));
+    }
+    expect(Math.abs(f.pos[2] - z)).toBeGreaterThan(3);
+  });
 
   it.each([0, Math.PI])('stands across two level surfaces while breathing at yaw %s', yaw => {
     const f = start(roof([0.54, 0, 0], [1, 0.23, 2]), [0, 0, 0], yaw);

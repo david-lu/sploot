@@ -168,6 +168,30 @@ describe('sky whale', () => {
     expect(f.riding).toBe(true);
   });
 
+  it('turns the rider with the whale until she jumps, even after a predictive probe', () => {
+    const { floor, world, step } = setup();
+    const heading = () => {
+      const m = floor.currentPose().matrixWorld.elements;
+      return Math.atan2(m[8], m[10]);
+    };
+    const [x, y, z] = floor.sample(-80, 1440)!.point;
+    const f = new Flyer(world);
+    f.placeAt([x, y + f.hip, z], 0.4, false, [0, 0, 0]);
+    step(f);
+    const start = heading(), yaw = f.yaw;
+    floor.sample(f.pos[0], f.pos[2], 1);
+    for (let i = 0; i < 2 / DT; i++) step(f);
+    expect(f.riding).toBe(true);
+    expect(Math.abs(heading() - start)).toBeGreaterThan(0.001);
+    expect(f.yaw - yaw).toBeCloseTo(heading() - start, 6);
+    expect(f.rideYaw).toBeCloseTo(f.yaw - yaw, 6);
+    step(f, keys({ jump: true }));
+    const launch = f.yaw;
+    for (let i = 0; i < 12; i++) step(f);
+    expect(f.riding).toBe(false);
+    expect(f.yaw).toBeCloseTo(launch, 6);
+  });
+
   it('carries a walker, gives a jump forward momentum and releases her on reset', () => {
     const { floor, world, step } = setup();
     const p = floor.sample(-80, 1440)!.point;

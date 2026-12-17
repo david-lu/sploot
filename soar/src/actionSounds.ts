@@ -1,5 +1,6 @@
 import type { Character } from './character';
 import { ATTACKS, type Flyer, type Mode } from './flight';
+import { WALL_LEAP } from './wallClimb';
 import { climbReach } from './ledge';
 import { WHISTLE } from './mounting';
 import type { Sound } from './sound';
@@ -32,7 +33,13 @@ export class ActionSounds {
       this.sound.play('concrete', 0.65);
     }
 
-    if (mode === 'air' && !climb) {
+    if (f.wall) {
+      if (!f.wall.age && !f.wall.uphill) this.sound.play('bump', 0.6);
+      const t = f.wall.leap?.time ?? 0;
+      if (t - dt < WALL_LEAP.push && t >= WALL_LEAP.push) this.sound.play('jump', 0.85);
+      if (t - dt < WALL_LEAP.catch && t >= WALL_LEAP.catch) this.sound.play('bump', 0.7);
+      if (f.wall.planted) this.sound.play('step', 0.42);
+    } else if (mode === 'air' && !climb) {
       if (before === 'ground' && (jump || f.jumpKick || execution)) {
         const run = Math.min(1, Math.hypot(vel[0], vel[2]) / f.sprintSpeed);
         this.sound.play('jump', 0.8 + 0.3 * run, { rate: 1 + 0.08 * run });

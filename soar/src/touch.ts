@@ -20,7 +20,7 @@ export function stickAxes(x: number, y: number) {
 
 // Each control owns one pointer. Releasing a thumb must leave the other
 // stick and any held buttons alone, even when a finger slides off a button.
-function track(node: HTMLElement, start: (e: PointerEvent) => void, move?: (e: PointerEvent) => void, release?: () => void) {
+export function track(node: HTMLElement, start: (e: PointerEvent) => void, move?: (e: PointerEvent) => void, release?: () => void) {
   let id: number | undefined;
   function reset() {
     if (id === undefined) return;
@@ -46,7 +46,7 @@ function track(node: HTMLElement, start: (e: PointerEvent) => void, move?: (e: P
   return reset;
 }
 
-function stick(parent: HTMLElement, name: string) {
+export function stick(parent: HTMLElement, name: string) {
   const base = document.createElement('div');
   base.className = 'touch-stick';
   base.id = 'touch-' + name.toLowerCase();
@@ -168,24 +168,24 @@ export function touchControls(canvas: HTMLCanvasElement, handlers: Handlers) {
     sync(f: Flyer, aiming: boolean, crate: boolean, steer: boolean) {
       const flying = f.mode === 'flying', mounted = f.mode === 'mounted', vertical = mounted || f.noclip;
       const crashed = f.mode === 'crashed' && !f.noclip;
-      const movement = flying ? 'Bank & pitch' : 'Move';
+      const movement = flying ? 'Bank & pitch' : f.wall ? 'Climb' : 'Move';
       if (move.base.ariaLabel !== movement) move.base.ariaLabel = movement;
       const camera = flying && steer && !aiming ? 'Steer' : 'Look';
       if (look && look.base.ariaLabel !== camera) look.base.ariaLabel = camera;
-      showIcon(primary, f.noclip ? 'Up' : f.canMount ? 'Board' : mounted ? 'Jump off' : flying ? 'Brake' : f.mode === 'air' ? 'Glide' : 'Jump');
-      showIcon(stance, vertical ? 'Down' : flying ? 'Fine pitch' : f.crouch > 0.5 ? 'Stand' : 'Crouch');
+      showIcon(primary, f.wall ? 'Leap' : f.noclip ? 'Up' : f.canMount ? 'Board' : mounted ? 'Jump off' : flying ? 'Brake' : f.mode === 'air' ? 'Glide' : 'Jump');
+      showIcon(stance, f.wall ? 'Let go' : vertical ? 'Down' : flying ? 'Fine pitch' : f.crouch > 0.5 ? 'Stand' : 'Crouch');
       showIcon(fast, vertical ? 'Fast' : flying ? 'Tuck' : 'Sprint');
       showIcon(attack, aiming ? 'Shoot' : f.canJumpKick ? 'Kick' : 'Strike');
       showIcon(aim, aiming ? 'Lower bow' : 'Aim');
       showIcon(use, vertical ? 'Up' : 'Open crate');
       aim.classList.toggle('selected', aiming);
       hide(reset, !crashed);
-      hide(primary, crashed);
-      hide(attack, crashed || f.noclip || (mounted && !aiming));
-      hide(aim, crashed || f.noclip);
-      hide(stance, crashed || (!vertical && f.mode === 'air'));
-      hide(fast, crashed);
-      hide(call, crashed || vertical);
+      hide(primary, crashed || !!f.climb);
+      hide(attack, crashed || f.climbing || f.noclip || (mounted && !aiming));
+      hide(aim, crashed || f.climbing || f.noclip);
+      hide(stance, crashed || (!vertical && f.mode === 'air' && !f.wall));
+      hide(fast, crashed || f.climbing);
+      hide(call, crashed || vertical || f.climbing);
       hide(use, !mounted && !crate);
     },
   };

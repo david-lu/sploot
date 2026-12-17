@@ -26,11 +26,12 @@ import {
 } from '../../monet/src/locomotion';
 export { PHYSICS_STEP, SNEAK_SPEED };
 import { Inventory } from './inventory';
-import { CLIMB_TIME, climbPosition, findLedge, type Climb } from './ledge';
+import { CLIMB_TIME, LOWER_TIME, climbPosition, findLedge, lowerOverEdge, type Climb } from './ledge';
+import { continuesSlope, gripWall, WALL_LEAP, type WallClimb } from './wallClimb';
 import { type Approach, BODY_RADIUS, CLEAR, ENTRY_BRAKE, FLIGHT_CONTACT, FLIGHT_RADIUS, LAND_EVERY, LAND_LOOK, LAND_SINK, LEDGE, TIME_COST, clearFlight, clearRunout, entrySpeed, findLanding, roomToLand } from './landingGuide';
 import { Ragdoll, type RagName } from './ragdoll';
 import { Walrus } from './walrus';
-import { type Block, type Footing, type SurfaceHit, type Updraft, type Vec3, type World, blockBelow, fixedBelow, floorBelow, hitBlock, movingBelow, streamAt } from './world';
+import { type Block, type Footing, type SurfaceHit, type Updraft, type Vec3, type World, blockBelow, fixedBelow, fixedFooting, floorBelow, hitBlock, movingBelow, streamAt, walkable } from './world';
 
 export type Mode = 'ground' | 'air' | 'flying' | 'mounted' | 'crashed';
 /** A controlled landing move, or getting up after a crash. */
@@ -104,12 +105,20 @@ export { FLIGHT_CONTACT, LAND_LOOK };
 /** Seconds to gather the suit. Feet-first entries need time to swing the legs underneath her. */
 export const LAND_FOLD_LEAD = 0.08, RUN_FOLD_LEAD = 0.18;
 const CRASH_SPEED = 65, CRASH_DROP = 18;
+/** Just above a steady glide with the air brake fully open (m/s). */
+export const WALL_CATCH_SPEED = 30;
 /** Minimum upward component of a roof contact normal. */
 const MIN_ROOF_NORMAL_Y = 0.9;
 /** What a bolt costs her (of a health of 1: the sixth knocks her down), how long (s) she has to be left alone before it starts coming back, and how long (s) it takes to come all the way back. */
 export const HIT_COST = 0.17, HEAL_AFTER = 2.5, HEAL_TIME = 4;
-/** Fractions of a full bar. Movement rates are per second, combat costs per move. */
-export const STAMINA = { ...MOVEMENT_STAMINA, aim: 0.125, attack: 0.07, execute: 0.16 } as const;
+/** Fractions of a full bar. Climbing costs per vertical metre, combat per
+ * move and other movement rates per second. */
+export const STAMINA = { ...MOVEMENT_STAMINA, climbPerMetre: 0.12, wallPerMetre: 0.055, wallLeap: 0.16,
+  aim: 0.125, attack: 0.07, execute: 0.16 } as const;
+const MIN_GRADE = 0.001; // Tolerate numerical noise when crossing a contour.
+function riseOn(n: Vec3 | undefined, x: number, z: number) {
+  return n ? -(x * n[0] + z * n[2]) / n[1] : 0;
+}
 /** The straight flying kick, in metres from the target and above its roof. */
 export const EXECUTE_REACH = 0.95, EXECUTE_HIGH = EXECUTE_CHEST - 0.05;
 /**
@@ -462,8 +471,25 @@ export class Flyer {
   private checkedProps?: number;
   private movingTarget = false;
   private foothold: Footing | null = null;
+  /** Accumulated yaw from the floor alone, across physics and render ticks. */
+  rideYaw = 0;
   get riding() { return this.foothold !== null; }
   get rideNormal() { return this.foothold?.normal; }
+
+  private movingSupport() {
+    const [x, y, z] = this.pos, feet = y - this.hip;
+    const spot = movingBelow(this.world, x, feet + 0.05, z);
+    return spot && Math.abs(spot.point[1] - feet) < 0.05 ? spot : null;
+  }
+
+  /** Sample the plane after any turn or flex of the support this tick.
+   * The contact from the previous tick may face a different direction. */
+  get groundNormal() {
+    if (this.mode !== 'ground') return;
+    const [x, y, z] = this.pos;
+    const n = this.movingSupport()?.normal ?? this.world.solid?.footContact?.(x, y - this.hip, z)?.normal;
+    return n && walkable(n) ? n : undefined;
+  }
   /** The body's axes in the world while flying: where its head points and where its back faces. */
   bodyForward: Vec3 = [0, 0, 1];
   bodyUp: Vec3 = [0, 1, 0];
@@ -482,6 +508,7 @@ export class Flyer {
   crouch = 0;
   private crouchOn = false;
   toggleCrouch() {
+    if (this.wall) this.wall.release = true;
     if (this.mode === 'ground' && !this.noclip) this.crouchOn = !this.crouchOn;
   }
   get height() { return HERO_HEIGHT - CROUCH_DROP * this.crouch; }
@@ -496,6 +523,13 @@ export class Flyer {
   renderAlpha = 1;
   /** Holds the lip in world space until her weight is on the upper floor. */
   climb: Climb | null = null;
+  wall: WallClimb | null = null;
+  /** A reachable hold while jumping. Only the pose anticipates the catch. */
+  wallReach: WallClimb | null = null;
+  /** Only a deliberate takeoff reaches for a wall. Consumed at the first catch. */
+  private jumpAim: number | null = null;
+  get climbing() { return !!(this.wall || this.climb); }
+  get climbHeading() { return (this.climb?.lower?.wall ?? this.wall)?.face.yaw; }
   /** How the last touchdown went (by its speed): a crouch, running it out, or a roll; and its speed (m/s). */
   landing: Landing = 'soft';
   rollStyle: RollStyle = 'shoulder';
@@ -649,6 +683,7 @@ export class Flyer {
     this.clearLandingTarget();
     this.landingWarning = null;
     this.climb = null;
+    this.wall = null;
     this.crouchOn = false;
     this.crouch = 0;
     this.health = 1; this.hurt = 99;
@@ -688,6 +723,7 @@ export class Flyer {
     this.foothold = null;
     this.clearLandingTarget();
     this.climb = null;
+    this.wall = null;
     this.noclip = on;
     this.ragdoll?.dispose(); this.ragdoll = null;
     this.endChain(); this.attack = null; this.jumpKick = null; this.strike = null;
@@ -1001,6 +1037,8 @@ export class Flyer {
   }
 
   private setMode(m: Mode) {
+    this.jumpAim = null;
+    this.wallReach = null;
     if (m === this.mode) return;
     if (m !== 'flying') this.walrusJump = this.mode === 'mounted' && m === 'air';
     if (this.mode === 'mounted') this.walrus?.leave();
@@ -1018,7 +1056,7 @@ export class Flyer {
     return y - (this.mode === 'ground' || this.mode === 'air' ? this.supportAcrossProps(floor, y) : floor);
   }
   /** The control hint and the simulation use the same clearance above a roof. */
-  get canOpenSuit() { return this.mode === 'air' && !this.noclip && !this.climb && this.altitude > 6; }
+  get canOpenSuit() { return this.mode === 'air' && !this.noclip && !this.climbing && this.altitude > 6; }
   private get canBoard() {
     return !this.noclip && this.mode !== 'crashed' && !this.busy && !this.attack && !this.jumpKick && !this.execution && !this.flyby;
   }
@@ -1064,9 +1102,10 @@ export class Flyer {
       || !!enemies?.bolts.length || !!enemies?.missiles.length;
     this.walrus!.jumpOff(this, c, fighting);
     this.setMode('air');
+    this.jumpAim = this.yaw;
   }
   get canJumpKick() {
-    return this.canAttack && this.mode === 'air' && !this.noclip && !this.climb && !this.execution && !this.jumpKick
+    return this.canAttack && this.mode === 'air' && !this.noclip && !this.climbing && !this.execution && !this.jumpKick
       && this.altitude <= this.hip + 1.8 && this.reboundLandingIn >= 0.27;
   }
 
@@ -1106,31 +1145,41 @@ export class Flyer {
     const carried = ride?.at(0);
     if (carried) {
       this.pos[0] = carried[0]; this.pos[1] = carried[1] + this.hip; this.pos[2] = carried[2];
+      const turn = ride?.turn?.(0) ?? 0;
+      if (turn) {
+        this.yaw += turn;
+        this.rideYaw += turn;
+        const [x, , z] = this.vel, cos = Math.cos(turn), sin = Math.sin(turn);
+        this.vel[0] = x * cos + z * sin;
+        this.vel[2] = z * cos - x * sin;
+        c = { ...c, cameraYaw: c.cameraYaw + turn };
+      }
     }
     const st = streamAt(this.world, this.pos[0], this.pos[1], this.pos[2], this.vel);
     this.stream = st.accel; this.bend = st.bend; this.lift = st.lift; this.updraft = st.updraft; this.updraftShare = st.share; this.nearLine = st.line;
     this.sinceExecution += dt;
     if (this.chainCount && !this.execution && !this.canChain) this.endChain();
-    let sprinting = false;
+    let stride: { sprinting: boolean; ascent: number } | undefined;
+    const onWall = this.wall;
     if (c.jump && !this.acceptsJumpPress(c.aimingBow)) c = { ...c, jump: false };
     // A stationary press still climbs on from the ground. Directional
     // jumps get a real takeoff and only board if they reach the animal.
     if (c.jump && !c.melee && this.mode === 'ground' && !c.moveForward && !c.moveRight && this.canMount) this.mount();
     else if (this.flyby) this.flybyStep(this.flyby, c, dt);
+    else if (onWall) this.wallStep(onWall, c, dt);
     else if (this.climb) this.climbStep(this.climb, dt);
     else if (this.execution) this.executeStep(dt);
     else switch (this.mode) {
-      case 'ground': sprinting = !!this.walk(c, dt); break;
+      case 'ground': stride = this.walk(c, dt); break;
       case 'air': this.fall(c, dt); break;
       case 'flying': this.fly(c, dt); break;
       case 'mounted': this.rideWalrus(c); break;
       case 'crashed': this.tumble(c, dt); break;
     }
-    if (!c.aimingBow || sprinting) this.updateStamina(dt, sprinting);
+    if (stride && stride.ascent > 0) this.stamina -= STAMINA.climbPerMetre * stride.ascent;
+    else if (!onWall && !this.wall && (!c.aimingBow || stride?.sprinting)) this.updateStamina(dt, !!stride?.sprinting);
     if (this.mode === 'ground') {
-      const feet = this.pos[1] - this.hip;
-      const spot = movingBelow(this.world, this.pos[0], feet + 0.05, this.pos[2]);
-      this.foothold = spot && Math.abs(spot.point[1] - feet) < 0.05 ? spot : null;
+      this.foothold = this.movingSupport();
     } else {
       // A jump or a step over the edge keeps the motion of the launch point.
       if (ride && carried && this.mode !== 'mounted' && dt > 0) {
@@ -1147,7 +1196,7 @@ export class Flyer {
   private updateSuit(dt: number) {
     this.recover = this.mode === 'flying' ? Math.max(0, this.recover - dt / RECOVER_TIME) : 0;
     const opening = this.recover > 0 ? 6 * (1 - this.recover) ** 2 : this.walrusJump ? 12 : 6;
-    this.suit = ease(this.suit, this.mode === 'flying' ? 1 : 0, this.mode === 'flying' ? opening : this.mode === 'ground' ? 16 : 4, dt);
+    this.suit = ease(this.suit, this.mode === 'flying' ? 1 : 0, this.mode === 'flying' ? opening : this.mode === 'ground' || this.climbing ? 16 : 4, dt);
   }
 
   /** Flight landings have an entry from prone. Ordinary jumps keep their own landing stride. */
@@ -1157,7 +1206,7 @@ export class Flyer {
 
   /** A planted hand holds her only through impact. She can move as soon as she pushes off. */
   get busy() {
-    if (this.climb || this.mode === 'mounted') return true;
+    if (this.climbing || this.mode === 'mounted') return true;
     if (this.landing === 'soft') return this.flightLanding && this.modeTime < 0.19;
     return this.landing !== 'run' && this.mode === 'ground' && this.modeTime < LANDING_TIME[this.landing];
   }
@@ -1251,7 +1300,7 @@ export class Flyer {
     step.remaining = Math.max(0, gap - moved);
   }
 
-  /** Returns true only when player-controlled movement uses the sprint pace. */
+  /** Report the work done by the player, excluding motion of the floor. */
   private walk(c: Controls, dt: number) {
     if (this.busy) {
       // A roll carries her back onto her feet at a run. A planted hand stops her sooner.
@@ -1268,6 +1317,13 @@ export class Flyer {
       this.moveFeet(dt);
       return;
     }
+    let [wx, wz] = cameraMove(c);
+    const wl = Math.hypot(wx, wz);
+    const n = wl || this.vel[0] || this.vel[2] ? this.groundNormal : undefined;
+    const rise = riseOn(n, wx, wz);
+    // A held sprint can resume on the level without a second press.
+    const uphill = rise > MIN_GRADE * wl;
+    if (uphill && c.shift) c = { ...c, shift: false };
     // Sprint, jump and strikes bring her up. Under a low beam she has to
     // finish crossing before she can stand, even if she toggles crouch off.
     if (c.melee && !this.canAttack) c = { ...c, melee: false };
@@ -1278,8 +1334,6 @@ export class Flyer {
       c.shift && this.canSprint, !!action, dt, () => this.roomToStand());
     if (stance.blocked && action) c = { ...c, jump: false, melee: false };
     this.crouch = stance.amount;
-    let [wx, wz] = cameraMove(c);
-    const wl = Math.hypot(wx, wz);
     // Melee: a strike, and pressed again while one's under way, the next of the combo as soon as this one's landed.
     this.strike = null;
     if (this.jumpKick) {
@@ -1361,7 +1415,10 @@ export class Flyer {
     const opener = this.attack?.index === 0 ? this.attack : null;
     const speed = !this.attack ? pace : opener ? Math.min(this.sprintSpeed, pace * (opener.landed ? 1 : 1.28)) : pace * 0.65;
     // Cap keyboard diagonals without turning a slight tilt into a full run.
-    wx *= speed / Math.max(1, wl); wz *= speed / Math.max(1, wl);
+    // Pace is distance along the surface. Project the requested heading
+    // onto it without turning a traverse toward the fall line.
+    const scale = rise && !this.attack ? speed * Math.min(wl, 1) / Math.hypot(wl, rise) : speed / Math.max(1, wl);
+    wx *= scale; wz *= scale;
     // A tap with F gets a push off the back foot too. Keep an existing
     // running start and respect the stick's magnitude.
     if (opener && wl > 0 && c.melee && !opener.aim && opener.time <= dt) {
@@ -1370,29 +1427,125 @@ export class Flyer {
     }
     // A recoil can move her backwards while she keeps facing the opponent.
     const turn = !wl && this.canChain ? 0 : opener && !opener.landed ? stepFraction(opener.time, dt, 0.16) : undefined;
-    const nhs = groundVelocity(this, wx, wz, dt, turn);
+    let nhs = groundVelocity(this, wx, wz, dt, turn);
+    // A sprint carried in from level ground must also respect the cap.
+    const vertical = riseOn(n, this.vel[0], this.vel[2]);
+    if (!this.attack && !this.braking && vertical > MIN_GRADE * nhs) {
+      const limit = this.runSpeed / Math.hypot(nhs, vertical);
+      if (limit < 1) {
+        this.vel[0] *= limit; this.vel[2] *= limit;
+        nhs *= limit;
+      }
+    }
     // Stride length grows with pace: about 1.4 m walking, 2.6 running.
     this.stride += (nhs * dt) / (1.1 + nhs * 0.23);
-    this.moveFeet(dt);
+    const [x, , z] = this.pos;
+    this.moveFeet(dt, stance.sneaking && !action);
     if (c.jump && !this.attack) {
-      if (this.tryClimb(this.keyed(c) ?? this.yaw)) return;
+      const aim = this.keyed(c) ?? this.yaw;
+      if (this.tryClimb(aim)) return;
       if (this.canMount) this.walrus!.approachJump(this, wx, wz);
       this.rise(takeOff(this));
       this.setMode('air');
+      this.jumpAim = aim;
     }
-    return sprint && this.mode === 'ground' && !this.braking && wl * pace > this.runSpeed;
+    if (this.mode !== 'ground') return;
+    // Continue an uphill stride onto a steeper face. Approaching a wall
+    // on level ground still requires a deliberate jump.
+    if (uphill && !action && !stance.sneaking && !this.foothold &&
+        this.tryWall(Math.atan2(wx, wz), c)) return;
+    // Only count travel up the support plane. A lift, a step up a kerb
+    // or running into a wall must not drain climbing stamina.
+    const dx = this.pos[0] - x, dz = this.pos[2] - z;
+    const gain = riseOn(n, dx, dz);
+    const distance = Math.hypot(dx, dz);
+    const ascent = gain > MIN_GRADE * distance && distance > 0.1 * dt ? gain : 0;
+    return { sprinting: sprint && !this.braking && wl * pace > this.runSpeed, ascent };
+  }
+
+  private tryWall(aim: number, c: Controls) {
+    if (!this.canSprint || c.aimingBow || c.sink) return false;
+    const wall = gripWall(this.world, this.pos, this.hip, aim, this.mode === 'ground');
+    if (!wall) return false;
+    if (this.mode === 'air' && this.vel[1] >= 0.8) {
+      this.wallReach = wall;
+      return false;
+    }
+    this.endChain();
+    this.wall = wall;
+    this.landingWarning = null;
+    this.airBrake = this.tuck = this.bank = this.lean = 0;
+    this.yaw = wall.face.yaw;
+    this.braking = false;
+    this.landing = 'soft';
+    this.landSpeed = this.landDrop = 0;
+    this.vel = [0, 0, 0];
+    this.setMode('air');
+    return true;
+  }
+
+  /** Kick off along the requested heading in the wall's horizontal
+   * frame. A release with no jump just clears the surface. */
+  private leaveWall(heading?: number) {
+    this.wall = null;
+    this.modeTime = 0;
+    const kick = heading !== undefined;
+    const yaw = heading ?? this.yaw + Math.PI;
+    const push = kick ? 4.8 : 0.65;
+    this.vel = [Math.sin(yaw) * push, kick ? 4.6 : 0, Math.cos(yaw) * push];
+    if (kick) this.jumpAim = this.yaw = yaw;
+  }
+
+  private wallStep(wall: WallClimb, c: Controls, dt: number) {
+    // Don't interpret the input that took her off the roof as an
+    // immediate pull-up (or a controller's still-held crouch as drop).
+    if (wall.lowered) {
+      if (c.moveForward > 0 || c.sink) c = { ...c, moveForward: Math.min(0, c.moveForward), sink: false };
+      else wall.lowered = false;
+    }
+    if (wall.release || c.sink || (!this.stamina && !wall.leap)) return this.leaveWall();
+    const jump = c.jump && !wall.leap && !wall.corner;
+    if (jump && c.moveForward < 0) {
+      return this.leaveWall(this.yaw + Math.atan2(-c.moveRight, c.moveForward));
+    }
+    // Transfer onto a reachable lip when the hands arrive. Never charge
+    // for a jump that's blocked or already within pulling distance.
+    const reaching = wall.leap ? wall.leap.time >= WALL_LEAP.catch && wall.leap.up > 0
+      : c.moveForward > 0 || (jump && !c.moveRight);
+    if (reaching && !wall.corner && this.tryClimb(this.yaw)) return;
+    if (jump && this.stamina >= STAMINA.wallLeap) {
+      const result = wall.push(this.world, this.pos, this.hip, -c.moveRight, c.moveForward);
+      if (result !== 'blocked') this.stamina -= STAMINA.wallLeap;
+      if (result === 'open') return this.leaveWall(this.yaw - Math.sign(c.moveRight) * Math.PI / 2);
+    }
+    const leap = wall.leap;
+    const next = wall.step(this.world, this.pos, this.hip, -c.moveRight, c.moveForward, dt);
+    if (!next) return this.leaveWall();
+    this.yaw = next.face.yaw;
+    this.pos = next.pos;
+    if (dt > 0) for (let i = 0; i < 3; i++) this.vel[i] = (this.pos[i] - this.prevPos[i]) / dt;
+    if (!leap) this.stamina -= next.distance * STAMINA.wallPerMetre;
+    if (next.grounded) {
+      this.wall = null;
+      this.vel = [0, 0, 0];
+      this.setMode('ground');
+      this.touchedDown();
+    } else if (!this.stamina && !wall.leap) this.leaveWall();
   }
 
   private tryClimb(aim: number) {
     if (this.foothold) return false;
-    const c = findLedge(this.world, this.pos, this.hip, aim, this.vel[1]);
-    if (!c) return false;
+    const c = findLedge(this.world, this.pos, this.hip, aim, this.vel[1], this.wall?.face);
+    if (!c || (this.wall && continuesSlope(this.wall.face, c.normal))) return false;
     const [x, y, z] = c.edge;
     const [tx, , tz] = climbPosition(c, this.hip, 1);
     // Check the space she pulls through as well as where she stands.
-    if (!this.roomToLand(x, y, z) || !this.roomToLand(tx, y, tz)
+    // Raise the capsule until its round heel is tangent to the landing plane.
+    const pad = BODY_RADIUS * (1 / c.normal[1] - 1);
+    if (!this.roomToLand(x, y + pad, z) || !this.roomToLand(tx, c.floor + pad, tz)
       || hitBlock(this.world, this.pos[0], y + 0.5, this.pos[2], 0.25)) return false;
     this.endChain();
+    this.wall = null;
     this.climb = c;
     this.braking = false;
     this.landing = 'soft';
@@ -1405,6 +1558,18 @@ export class Flyer {
 
   private climbStep(c: Climb, dt: number) {
     c.previous = c.time;
+    if (c.lower) {
+      c.time = Math.max(0, c.time - dt / LOWER_TIME);
+      this.pos = climbPosition(c, this.hip);
+      this.yaw = c.yaw + c.lower.turn * smooth(Math.min(1, Math.max(0, (c.time - 0.66) / 0.34)));
+      if (!c.time) {
+        this.climb = null;
+        this.wall = c.lower.wall;
+        this.yaw = this.wall.face.yaw;
+        this.vel = [0, 0, 0];
+      } else if (dt > 0) for (let i = 0; i < 3; i++) this.vel[i] = (this.pos[i] - this.prevPos[i]) / dt;
+      return;
+    }
     c.time = Math.min(1, c.time + dt / CLIMB_TIME);
     this.pos = climbPosition(c, this.hip);
     if (c.time === 1) {
@@ -1417,6 +1582,45 @@ export class Flyer {
     }
   }
 
+  /** The front of a step can be a short steep bevel. Look one foot
+   * ahead for a walkable tread, then measure its rise at the actual
+   * rim. A continuous steep incline has no such tread. */
+  private stepTread(dx: number, dz: number) {
+    const solid = this.world.solid, length = Math.hypot(dx, dz);
+    if (!solid?.footContact || !length || this.foothold) return;
+    const [x, y, z] = this.pos, feet = y - this.hip;
+    const ux = dx / length, uz = dz / length;
+    const end = BODY_RADIUS;
+    const tread = solid.footContact(x + ux * end, feet + STEP_UP, z + uz * end, end);
+    if (!tread || !walkable(tread.normal)) return;
+    const grade = riseOn(tread.normal, ux, uz);
+    const height = (d: number) => tread.point[1] + (d - end) * grade;
+    let lo = 0, hi = end;
+    for (let i = 0; i < 8; i++) {
+      const d = (lo + hi) / 2;
+      const hit = solid.footContact(x + ux * d, height(d), z + uz * d, 0.02);
+      if (hit && walkable(hit.normal)) hi = d;
+      else lo = d;
+    }
+    const rim = height(hi);
+    if (rim <= feet || rim > feet + STEP_UP + 0.002) return;
+    return rim;
+  }
+
+  /** A planted foot can span a short patch of steeper triangles on
+   * rounded stone. Require a walkable landing within one stride and a
+   * net grade no greater than 45°. A long steep face still stops her. */
+  private crossesBevel(n: Vec3, floor: number) {
+    const length = Math.hypot(n[0], n[2]);
+    if (!length) return false;
+    const span = 2 * BODY_RADIUS;
+    const [x, , z] = this.pos;
+    const uphill = this.vel[0] * n[0] + this.vel[2] * n[2] < 0;
+    const step = uphill ? span : -span;
+    return fixedFooting(this.world, x - n[0] * step / length, floor + step / 2,
+      z - n[2] * step / length, span / 2);
+  }
+
   /** A hip-height ball misses a slab just above the foot probe. Sweep the
    * rest of her height before crossing its rim, sliding along the face. */
   private moveAcross(dt: number, reach: number) {
@@ -1424,7 +1628,15 @@ export class Flyer {
     const dx = v[0] * dt, dz = v[2] * dt;
     if (solid && (dx || dz)) {
       const height = this.height - reach, y = p[1] - this.hip + reach + height / 2;
-      const hit = solid.sweep([p[0], y, p[2]], [p[0] + dx, y, p[2] + dz], BODY_RADIUS, height);
+      const sweep = (pad: number) => solid.sweep([p[0], y + pad / 2, p[2]],
+        [p[0] + dx, y + pad / 2, p[2] + dz], BODY_RADIUS, height - pad);
+      let hit = sweep(0);
+      // A rounded heel hits an uphill tread before the centre crosses
+      // the step. Clear the tangent to a 45° slope, keeping headroom fixed.
+      if (hit && this.mode === 'ground' && hit.point[1] < p[1] - this.hip + reach + BODY_RADIUS
+          && this.stepTread(dx, dz) !== undefined) {
+        hit = sweep(BODY_RADIUS * (Math.SQRT2 - 1) + 0.002);
+      }
       if (hit) {
         const [x, , z] = hit.normal, flat = x * x + z * z;
         const into = v[0] * x + v[2] * z;
@@ -1452,7 +1664,33 @@ export class Flyer {
     const p = this.pos, feet = p[1] - this.hip, solid = this.world.solid;
     const below = this.mode === 'ground' ? floorBelow(this.world, p[0], feet + reach, p[2], margin)
       : fixedBelow(this.world, p[0], feet + reach, p[2], margin);
-    const floor = this.supportAcrossProps(below, feet + reach);
+    let floor = this.supportAcrossProps(below, feet + reach);
+    // A height ray alone turns a steep face into a staircase of tiny
+    // risers. Stop at its foot, or slide down it if she arrives from above.
+    if (solid?.footContact && floor >= feet - STEP_DOWN && floor <= feet + reach + 0.01) {
+      const n = solid.footContact(p[0], floor, p[2], 0.015)?.normal;
+      if (n && !walkable(n) && !(this.mode === 'ground' && this.crossesBevel(n, floor))) {
+        const [x, y, z] = this.prevPos;
+        if (this.mode === 'ground' && (p[0] - x) * n[0] + (p[2] - z) * n[2] < -1e-6) {
+          const step = this.stepTread(p[0] - x, p[2] - z);
+          if (step === undefined) {
+            p[0] = x; p[2] = z;
+            this.vel[0] = this.vel[2] = 0;
+            return y - this.hip;
+          }
+          floor = step;
+        } else {
+          if (feet > floor) return -Infinity;
+          const distance = (floor - feet) * n[1];
+          const into = Math.min(0, dot(this.vel, n));
+          for (let i = 0; i < 3; i++) {
+            p[i] += distance * n[i];
+            this.vel[i] -= into * n[i];
+          }
+          return -Infinity;
+        }
+      }
+    }
     const head = Math.max(feet, floor) + this.height;
     if (!solid || !solid.blocked([p[0], feet + reach + 0.01, p[2]], [p[0], head - 0.001, p[2]])) return floor;
 
@@ -1467,7 +1705,7 @@ export class Flyer {
   }
 
   /** Moves along the ground, kept out of the blocks' sides, falling off an edge. */
-  private moveFeet(dt: number) {
+  private moveFeet(dt: number, sneaking = false) {
     const p = this.pos;
     this.moveAcross(dt, STEP_UP);
     this.walrus?.walkAround(this);
@@ -1477,7 +1715,14 @@ export class Flyer {
     // still counts as on it. Shrunk instead, the seam was a gap she dropped into for an instant, running.)
     const floor = this.footing(STEP_UP, SEAM);
     // A drop she can step down (a step on a roof, a kerb) she steps down, running on; only more than that is a fall.
-    if (floor < feet - STEP_DOWN) { this.vel[1] = 0; this.setMode('air'); }
+    if (floor < feet - STEP_DOWN) {
+      if (sneaking && this.canSprint && !this.foothold) {
+        this.climb = lowerOverEdge(this.world, p, this.hip, this.yaw, this.vel);
+        if (this.climb) this.vel = [0, 0, 0];
+      }
+      this.vel[1] = 0;
+      this.setMode('air');
+    }
     else {
       // (Onto a step up or down she rises or settles over a moment, quicker the faster she's going: not all at
       // once, which jolted her and the camera with her.)
@@ -1585,13 +1830,19 @@ export class Flyer {
     const v = this.vel, S = this.stream;
     if (c.melee && this.canJumpKick) this.startJumpKick(c);
     const k = this.jumpKick;
-    // A standing jump keeps reaching straight ahead on the way up.
-    // Holding a direction also lets her catch a lip across a gap.
-    // Leave a deliberate suit opening and fast falls alone.
+    // Let the jump reach its apex before gripping a tall face. A reachable
+    // lip gets the normal pull-up first. Walking off a roof never arms a grab.
     const speed = Math.hypot(v[0], v[2]);
-    const aim = this.keyed(c) ?? (v[1] > 0 && speed < 0.5 ? this.yaw : null);
-    if (aim !== null && !this.execution && !k && v[1] > -6 && !(c.jump && this.canOpenSuit)
-      && speed < 10 && this.tryClimb(aim)) return;
+    this.wallReach = null;
+    if (this.jumpAim !== null && !this.execution && !k && !(c.jump && this.canOpenSuit)) {
+      // Keep reaching for ledges through the descent, even when the
+      // jump button and stick have been released. Never reach backwards
+      // for the surface she just kicked away from.
+      const wish = this.keyed(c);
+      const aim = wish !== null && Math.cos(wish - this.jumpAim) > 0 ? wish : this.jumpAim;
+      if (this.tryClimb(aim)) return;
+      if (v[1] < 3.1 && v[1] > -6 && speed < 10 && this.tryWall(aim, c)) return;
+    }
     airVelocity(this, c.moveForward, dt, S);
     if (k) {
       k.time += dt;
@@ -1787,7 +2038,7 @@ export class Flyer {
     const bank = -0.5 * Math.atan(hs0 * guideRate / G);
     this.guideBank = ease(this.guideBank, bank, BANK_RESPONSE, dt);
     this.checkApproach();
-    this.flightContact(dt, hs0, drop0);
+    this.flightContact(dt, hs0, drop0, c);
   }
 
   /** Fly a private copy all the way to first contact. Use the same fixed
@@ -2065,7 +2316,7 @@ export class Flyer {
   }
 
   /** Guided passes and free flight use the same swept collisions and landing rules. */
-  private flightContact(dt: number, hs0: number, drop0: number) {
+  private flightContact(dt: number, hs0: number, drop0: number, controls?: Controls) {
     const p = this.pos, v = this.vel;
     // A single step can carry her through both sides of a thin wall. Stop
     // at first contact, preserving the incoming velocity for the tumble.
@@ -2074,16 +2325,26 @@ export class Flyer {
     // A rising back can already overlap the start of the sweep.
     const contact = this.movingContact(FLIGHT_CONTACT, dt);
     const landingOnSkin = surface?.moving && contact && contact.gap <= 0;
-    if (surface && !landingOnSkin) {
-      for (let i = 0; i < 3; i++) p[i] = this.prevPos[i] + (p[i] - this.prevPos[i]) * surface.fraction;
-    }
-
-    // A wall or ceiling wins even with a floor in reach on the very same step.
     const hit = this.world.solid ? null : hitBlock(this.world, ...p, FLIGHT_RADIUS);
-    if (surface && !landingOnSkin && (surface.moving || surface.normal[1] < MIN_ROOF_NORMAL_Y || v[1] >= 0)) {
-      return this.crash(surface.moving ? 'Flew into the sky whale' : 'Flew into a wall', surface);
+    const side = hit && (this.prevPos[1] < hit.max[1] + FLIGHT_RADIUS || v[1] >= 0);
+    const impact = surface && !landingOnSkin ? surface : null;
+    // Box worlds use a feet-based sweep. Stop at the same point of
+    // contact as the mesh sweep, even if the full step overshoots a hold.
+    let fraction = impact?.fraction ?? 1;
+    if (side) {
+      const base = ([x, y, z]: Vec3): Vec3 => [x, y - FLIGHT_RADIUS, z];
+      const box = { fraction: 1, normal: [0, 0, 0] as Vec3 };
+      if (crossesBlock(this.world, base(this.prevPos), base(p), FLIGHT_RADIUS, 2 * FLIGHT_RADIUS, box)) fraction = box.fraction;
     }
-    if (hit && (this.prevPos[1] < hit.max[1] + FLIGHT_RADIUS || v[1] >= 0)) {
+    if (fraction < 1) for (let i = 0; i < 3; i++) p[i] = this.prevPos[i] + (p[i] - this.prevPos[i]) * fraction;
+
+    // The held jump button asks for a grip at a controlled speed. The
+    // separate brake trigger alone still aims for a landing.
+    const wall = impact && (impact.moving || impact.normal[1] < MIN_ROOF_NORMAL_Y || v[1] >= 0);
+    if ((wall || side) && controls?.brake && !impact?.moving && Math.hypot(...v) <= WALL_CATCH_SPEED
+        && this.tryWall(Math.atan2(v[0], v[2]), controls)) return;
+    if (wall) return this.crash(impact.moving ? 'Flew into the sky whale' : 'Flew into a wall', impact);
+    if (side) {
       return this.crash(hit.kind === 'platform' ? 'Flew into the side of a platform' : hit.kind === 'tower' ? 'Flew into the tower' : 'Flew into a rock');
     }
 
@@ -2232,6 +2493,7 @@ export class Flyer {
 
   private crash(why: string, surface: Flyer['crashSurface'] = null) {
     this.climb = null;
+    this.wall = null;
     this.endChain();
     this.attack = null; this.strike = null;
     this.message = why;
