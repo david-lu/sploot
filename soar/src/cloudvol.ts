@@ -1731,7 +1731,7 @@ const BALL_FRAG = /* glsl */ `
     // read a finer patch of the field to keep its shallow folds visible.
     float close = puffBlend * (1.0 - smoothstep(175.0, 670.0, fragD));
     float sea = close * deck;
-    float joint = mix(0.48, 0.21, deck) * close;
+    float joint = mix(0.53, 0.21, deck) * close;
     vec3 Nb = Ns;
     if (puffBlend > 0.0) {
       // Read a broader patch across the base. A shared downward slope
@@ -1801,6 +1801,8 @@ const BALL_FRAG = /* glsl */ `
     float lowLight = grazing * direct * max(0.12 + 0.92 * diffuse - light, 0.0);
     light += lowLight;
     float feather = 0.008 + 0.015 * brushSoft + 0.04 * lightSoftness + min(0.075, 0.006 * foot);
+    // Ease nearby colour steps without moving their centres or softening the silhouette.
+    feather += close * mix(0.055, 0.014, deck);
     float away = cloudAway(-V, sunDir);
     float width = away * cloudHalfToneWidth;
     #ifdef CUSTOM_BANDS
@@ -2788,20 +2790,20 @@ const COMPOSITE_GLSL = /* glsl */ `
   // coverage and contact depths intact. Equal paint yields zero at every tap.
   vec3 brushJoin(vec2 uv, vec3 ray, vec3 colour, vec4 data) {
     float dist = cloudFront(data);
-    float close = smoothstep(35.0, 88.0, dist) * (1.0 - smoothstep(210.0, 645.0, dist));
+    float close = smoothstep(28.0, 74.0, dist) * (1.0 - smoothstep(285.0, 735.0, dist));
     if (close <= 0.0 || data.a < 0.999 || puffBlend <= 0.0) return colour;
 
     vec3 world = ccViewInv[3].xyz + ray * dist;
     const float top = ${(SEA_BASE + SEA_RELIEF).toFixed(1)};
     float low = 1.0 - smoothstep(top, top + 100.0, world.y);
-    float span = mix(14.0, 21.0, low) * min(cloudSize.y / 720.0, 2.0);
+    float span = 21.0 * min(cloudSize.y / 720.0, 2.0);
     float resolved = smoothstep(2.0, 12.0, span);
 
     // Anchor both sizes of dab on the surface. Ease off the pressure
     // where the existing fold wash already covers this whole stroke.
     float pressure = 0.0;
     #ifndef SKIP_PIGMENT
-      float amount = skyBrushwork * textureStrength * sqrt(2.0 * foldWash) * puffBlend * mix(1.16, 1.64, low);
+      float amount = skyBrushwork * textureStrength * sqrt(2.0 * foldWash) * puffBlend * 1.64;
       amount *= smoothstep(-1.0, 0.0, span - foldRadius.y);
       #ifdef NEAR_PAINT
         amount *= nearbyDetail(dist);
@@ -2820,23 +2822,26 @@ const COMPOSITE_GLSL = /* glsl */ `
                       p.z - 0.42 * p.x + 6.5 * sin(0.037 * wind + 0.06 * p.y));
         float sweep = textureLod(tDabs, q * vec3(0.166, 1.52, 1.26) / 55.0, lod).r;
         float tip = textureLod(tDabs, q * vec3(0.30, 2.7, 2.1) / 34.0, lod + 0.55).r;
-        float mark = 3.05 * (sweep - 0.5) + 1.49 * (tip - 0.5);
-        pressure = clamp(mark, -1.0, 1.0) * min(1.42, amount) * mix(0.28, 1.52, load);
+        float mark = 3.05 * (sweep - 0.5) + 1.83 * (tip - 0.5);
+        pressure = clamp(mark, -1.0, 1.0) * min(1.42, amount) * mix(0.34, 1.52, load);
       }
     #endif
 
-    // The continuous lower bank spans more depth than a single puff.
-    float radius = span * (0.4 + 0.67 * min(1.0, abs(pressure)));
+    // A longer pull carries the colour through the half-tone. The shorter
+    // cross stroke keeps the roots of the folds distinct.
+    float radius = span * (0.50 + 0.58 * min(1.0, abs(pressure)));
     float angle = 0.47 + 0.58 * pressure;
     vec2 axis = vec2(cos(angle), -sin(angle));
     const vec3 luma = vec3(0.2126, 0.7152, 0.0722);
     vec3 pool = vec3(0.0), hi = vec3(0.0), lo = vec3(0.0);
     for (int i = 0; i < 4; i++) {
-      vec2 q = uv + axis * radius / cloudSize;
+      float reachPx = (i % 2 == 0) ? radius : 0.79 * radius;
+      vec2 q = uv + axis * reachPx / cloudSize;
       axis = vec2(axis.y, -axis.x);
       vec4 tap = textureLod(tCloudDist, q, 0.0);
       float gap = abs(tap.x - dist * tap.a);
-      float reach = max(14.0, data.y + tap.y + 105.0 * low);
+      // The continuous lower bank spans more depth than a single puff.
+      float reach = data.y + tap.y + mix(17.0, 105.0, low);
       float same = smoothstep(0.94, 1.0, tap.a) * (1.0 - smoothstep(0.45, 1.4, gap / reach));
       vec3 delta = (textureLod(tClouds, q, 0.0).rgb - colour * tap.a) * same;
       pool += delta;
@@ -2845,9 +2850,10 @@ const COMPOSITE_GLSL = /* glsl */ `
     }
     // Vary how far light or dark paint travels. Bound the pull in deep shade.
     float contrast = dot(hi - lo, luma) / max(dot(colour, luma), 1e-5);
-    float wash = smoothstep(0.034, 0.105, contrast) * min(1.0, 0.205 / max(contrast, 0.001));
-    float glaze = min(0.91, abs(pressure) * 0.89) * wash;
-    vec3 mean = 0.38 * puffBlend * pool * 0.25;
+    float wash = smoothstep(0.020, 0.077, contrast) * min(1.0, 0.205 / max(contrast, 0.001));
+    float glaze = min(0.87, abs(pressure) * 0.89) * wash;
+    // Preserve the shade between rolls on the darker deck.
+    vec3 mean = mix(0.62, 0.43, low) * puffBlend * pool * 0.25;
     return colour + close * resolved * mix(mean, pressure > 0.0 ? hi : lo, glaze);
   }
 

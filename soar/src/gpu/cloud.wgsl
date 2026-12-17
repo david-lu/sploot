@@ -488,7 +488,7 @@ fn cloudPaint(v: PuffVertex, ray: vec3f, dist: f32, foot: f32) -> CloudPigment {
   // read a finer patch of the field to keep its shallow folds visible.
   let close = f.transition.w*(1.-smoothstep(175.,670.,dist));
   let sea = close*deck;
-  let joint = mix(.48,.21,deck)*close;
+  let joint = mix(.53,.21,deck)*close;
   var nb = ns;
   if f.transition.w>0. {
     var q = p;
@@ -532,7 +532,8 @@ fn cloudPaint(v: PuffVertex, ray: vec3f, dist: f32, foot: f32) -> CloudPigment {
   light = mix(light*.5-.02,light,day);
   let lowLight = grazing*direct*max(.12+.92*diffuse-light,0.);
   light += lowLight;
-  let feather = .008+.015*f.bounce.w+.04*f.pigment.w+min(.075,.006*foot);
+  // Ease nearby colour steps without moving their centres or softening the silhouette.
+  let feather = .008+.015*f.bounce.w+.04*f.pigment.w+min(.075,.006*foot)+close*mix(.055,.014,deck);
   let away = cloudAway(ray);
   let share = away*f.cloud.w;
   let width = away*f.softness.x;

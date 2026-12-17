@@ -356,6 +356,12 @@ well as triangle counts before replacing the game asset.
    compares the finished pixels with each optimization disabled in turn,
    including the noise cache, the depth pass and the tile checks.
 
+   Up close, widen the transition from shade through half-tone to sunlight.
+   Brush neighbouring colours across a fold before haze, using a shorter
+   reach across the stroke than along it. Keep the shadow in the crease
+   and stop at open sky or a separate bank. Check the sunlit folds in
+   **Apricot sky** and the dark rolls below the towers in **Sunshower**.
+
    Low sunlight can reach a downward curve
    even under heavy overhead cover. Trace through the puffs toward the sun
    and apply building shadows to that light before choosing the cloud colours.
