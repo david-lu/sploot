@@ -371,6 +371,35 @@ fn shadeMesh(v: Surface, front: bool) -> vec4f {
   var polish = .5;
   var bare = 1.;
   var surfaceNormal = v.normal;
+  if draw.uv1.w > 0 && fastLighting && f.wallAO.w==0. {
+    let n = normalize(select(-v.normal,v.normal,front));
+    let ray = normalize(v.p-f.eye.xyz);
+    let recess = textureSampleLevel(shelter,clampLinear,v.volume,0).r;
+    var paint = base.rgb;
+    if f.material.y>0. {
+      let pools = textureSample(plaster,repeatLinear,vec2f(v.paper.x-v.paper.z,v.paper.y)/64.).rgb-.5;
+      let coat = vec3f(.207,.201,.192)*(1.+pools.r*.42+vec3f(.27,-.05,-.36)*pools.g);
+      let grain = dot(base.rgb,luma)/max(.117*dot(draw.base.rgb,luma),.0001);
+      let colour = select(base.rgb,draw.base.rgb*mix(1.,grain,.26*(1.-smoothstep(20.,145.,d))),draw.features.w>0.);
+      paint = colour*mix(coat,vec3f(.122,.122,.125),.8*recess);
+    }
+    if f.wall.z>0. {
+      let roof = textureSample(garden,clampLinear,v.volume.xz);
+      let depth = abs(roof.g/max(roof.a,1e-5)-v.volume.y);
+      let cover = smoothstep(.15,.58,roof.r)*(1.-smoothstep(.02,.12,depth))*smoothstep(.26,.29,v.volume.y);
+      paint = mix(paint,mossGreen(roof.r-.67),cover);
+    }
+    paint = max(vec3f(0),mix(vec3f(dot(paint,luma)),paint,f.wall.y));
+    let visibility = castLight(v.p,n,true,false);
+    var sun = visibility;
+    if d<f.cloudRay.w && f.shadowStyle.w>0. && f.air.w>0. {
+      sun *= mix(1.,sunlight(v.p+f.cloudRay.xyz*2.,5),f.shadowStyle.w);
+    }
+    let blocked = (1.-sun)*smoothstep(0.,.1,dot(n,f.sun.xyz));
+    let colour = paintedSurface(v,n,n,paint,d,ray,blocked,recess,vec3f(1),.5,1.);
+    checkCoverage(v,base.a);
+    return vec4f(colour,select(1.,base.a,translucent));
+  }
   if draw.uv1.w > 0 {
     joint = wallJoint(v,d);
     if draw.fx.x > 0 {
@@ -423,7 +452,7 @@ fn shadeMesh(v: Surface, front: bool) -> vec4f {
     }
     if d<f.cloudRay.w && f.shadowStyle.w>0. && f.air.w>0. {
       var cloud = 1.-sharedShadow.g;
-      if detail>0. { cloud = mix(cloud,sunlight(v.p+f.cloudRay.xyz*2.,18),detail); }
+      if detail>0. { cloud = mix(cloud,sunlight(v.p+f.cloudRay.xyz*2.,select(18,5,fastLighting)),detail); }
       let exposed = smoothstep(0.,.1,dot(normal,f.sun.xyz))*visibility;
       let shadow = paintShadow(colour,(1.-cloud)*f.shadowStyle.w,(1.-cloud)*exposed,ray,d,normal.y,0.,0.,false);
       if draw.charcoal.x>0. {

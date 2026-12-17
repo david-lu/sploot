@@ -1,3 +1,35 @@
+// Cache light scattered along a view ray separately from surface paint.
+// Depth slices are logarithmic, with the last slice reserved for the sky.
+// The material, shadow lift and opacity are still evaluated at every pixel.
+@group(1) @binding(0) var airOutput: texture_storage_3d<rgba16float,write>;
+@group(1) @binding(8) var airGrid: texture_3d<f32>;
+@compute @workgroup_size(8,8)
+fn lightAir(@builtin(global_invocation_id) id: vec3u) {
+  let size = textureDimensions(airOutput);
+  let ray = rayAt((vec2f(id.xy)+.5)/vec2f(size.xy)*f.screen.xy);
+  let v = hazeView(ray);
+  if id.z == size.z-1 {
+    textureStore(airOutput,vec3i(id),skyMist(v,ray));
+    return;
+  }
+  let metres = 8.*(exp2(f32(id.z)/f32(size.z-2)*log2(1.+f.air.y/8.))-1.);
+  let lighting = airLighting(ray,metres,v,false,0.);
+  textureStore(airOutput,vec3i(id),lighting);
+}
+
+var<private> viewUV: vec2f;
+fn viewHaze(colour: vec3f, ray: vec3f, metres: f32, v: HazeView, shade: f32, world: bool, fade: f32) -> vec3f {
+  if !fastLighting { return litHaze(colour,ray,metres,v,shade,world,fade); }
+  let slices = f32(textureDimensions(airGrid).z);
+  let z = saturate(log2(1.+metres/8.)/log2(1.+f.air.y/8.));
+  let uvw = vec3f(viewUV,(z*(slices-2.)+.5)/slices);
+  var lighting = textureSampleLevel(airGrid,clampLinear,uvw,0);
+  if world {
+    lighting = vec4f(mix(vec3f(dot(lighting.rgb,luma)),lighting.rgb,f.direction.w),lighting.a);
+  }
+  return applyAir(colour,lighting,v,shade,world,fade);
+}
+
 @group(3) @binding(2) var skyline: texture_2d<f32>;
 
 fn horizonPaint(colour: vec3f, sky: vec3f, band: f32, metres: f32) -> vec3f {
@@ -24,7 +56,7 @@ fn cloudAtHorizon(colour: vec3f, horizon: vec4f, metres: f32, contrast: f32) -> 
 }
 fn cloudInAir(colour: vec3f, ray: vec3f, metres: f32, v: HazeView, horizon: vec4f, shade: f32) -> vec3f {
   let contrast = cloudContrastAt(metres);
-  let c = litHaze(mix(v.sky,colour,contrast),ray,metres,v,shade*contrast,false,0.);
+  let c = viewHaze(mix(v.sky,colour,contrast),ray,metres,v,shade*contrast,false,0.);
   return cloudAtHorizon(c,horizon,metres,contrast);
 }
 
@@ -174,7 +206,7 @@ fn skylineLayer(ray: vec3f, pixel: vec2f, v: HazeView, horizon: vec4f) -> vec4f 
   let wall = (fill+.29*beam)*f.skyline.rgb*wallValue;
   let contrast = mix(1.,cloudContrastAt(d),bank);
   let source = mix(v.sky,mix(wall,cloud,bank),contrast);
-  var colour = litHaze(source,ray,d,v,(1.-sun)*contrast,bank<.5,0.);
+  var colour = viewHaze(source,ray,d,v,(1.-sun)*contrast,bank<.5,0.);
   let ridge = smoothstep(2300.,5100.,d)*(1.-bank)*f.shift.w*away;
   colour = mix(horizon.rgb,colour,1./(1.+8.*ridge));
   colour = mix(cloudAtHorizon(colour,horizon,d,contrast),horizon.rgb,smoothstep(3000.,17500.,d));
@@ -215,6 +247,7 @@ struct PuffVertex {
   @location(3) facing: f32,
   @location(4) @interpolate(flat) bank: vec3f,
   @location(5) @interpolate(flat) centre: vec3f,
+  @location(6) lighting: vec4f,
 }
 fn nearby(metres: f32) -> f32 {
   return 1.-smoothstep(f.transition.x, max(f.transition.y, f.transition.x+.01), metres);
@@ -253,7 +286,12 @@ fn surface(b: Ball, dir: vec3f, scale: vec3f, r: f32) -> vec3f {
     facing = mix(.5*(fa+fb),facing,t);
   }
   let bank = vec3f(b.form.y,b.radii.w,r);
-  return PuffVertex(f.vp*vec4f(p,1),p,n,(p-b.form.xyz)/b.extent.xyz,facing,bank,b.form.xyz);
+  var result = PuffVertex(f.vp*vec4f(p,1),p,n,(p-b.form.xyz)/b.extent.xyz,facing,bank,b.form.xyz,vec4f(0));
+  if fastLighting {
+    let eye = p-f.eye.xyz;
+    result.lighting = cloudPaint(result,normalize(eye),length(eye),length(eye)/f.eye.w).paint;
+  }
+  return result;
 }
 
 fn cloudAt(p: vec3f, reach: f32, width: f32) -> f32 {
@@ -654,7 +692,8 @@ struct CloudOutput {
   let foot = max(.001,max(length(dpdx(v.p)),length(dpdy(v.p))));
   let alpha = puffCoverage(v.facing,dist,v.clip.xy);
   if alpha==0. { discard; }
-  let colour = cloudPaint(v,ray,dist,foot);
+  var colour = CloudPigment(v.lighting,vec4f(128./255.,.5,.5,1));
+  if !fastLighting { colour = cloudPaint(v,ray,dist,foot); }
   let span = max(clamp(v.bank.z*.3,8.,60.),dist*.035);
   return CloudOutput(vec4f(colour.paint.rgb,alpha),vec4f(dist,span,colour.paint.a,1),colour.marks,
                      vec2f(dist,1)*(1.-smoothstep(112.,160.,dist)));

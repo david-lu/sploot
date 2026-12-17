@@ -1,3 +1,6 @@
+// Resolve the lighting path at pipeline creation so the full screen pass
+// does not reserve registers for two different lighting models.
+override fastLighting: bool = false;
 @group(2) @binding(0) var clampLinear: sampler;
 @group(2) @binding(1) var repeatLinear: sampler;
 @group(2) @binding(2) var compare: sampler_comparison;
@@ -88,6 +91,7 @@ fn cityLight(c: vec3f, layer: u32) -> f32 {
   if any(abs(c-.5)>=vec3f(.5)) { return 1.; }
   let size = vec2f(textureDimensions(city));
   let z = c.z+select(f.shadows.z,f.nearShadow.x,layer==1u);
+  if fastLighting { return textureSampleCompareLevel(city,compare,c.xy,i32(layer),z); }
   let radius = select(1.,f.nearShadow.z,layer==1u)/size;
   var lit = 0.;
   for (var i=0;i<5;i++) {
@@ -389,7 +393,7 @@ fn hazeView(ray: vec3f) -> HazeView {
 
 // As in hazeLighting.ts, the contributing surface sets the end of the
 // light path. A foreground cloud and a wall behind it see different air.
-fn litHaze(colour: vec3f, ray: vec3f, metres: f32, v: HazeView, shade: f32, world: bool, fade: f32) -> vec3f {
+fn airLighting(ray: vec3f, metres: f32, v: HazeView, world: bool, fade: f32) -> vec4f {
   let key = profile(metres,0,i32(f.profile.x),i32(f.profile.y),f.air.x);
   let rate = mix(f.height.x,f.height.y,v.away);
   let scale = heightScale(ray.y*metres,rate)*(1.-fade);
@@ -406,7 +410,7 @@ fn litHaze(colour: vec3f, ray: vec3f, metres: f32, v: HazeView, shade: f32, worl
   let mist = cloudHazePath(ray,end,v.away);
   let high = upperHazePath(ray.y,end);
   let depth = air+mist.x+high.x;
-  if depth<1e-6 { return colour; }
+  if depth<1e-6 { return vec4f(v.sky,0); }
   let centre = (.5*metres*air+mist.y+high.y)/depth;
   let light = hazeLight(ray,max(metres,end),centre,mist.x/depth,v.phase);
   var sky = v.sky*light;
@@ -416,6 +420,12 @@ fn litHaze(colour: vec3f, ray: vec3f, metres: f32, v: HazeView, shade: f32, worl
   if share>0. { source = mix(source,hazeTint(other,sky,light,v.bearing,strength),share); }
   if high.x>0. { source = mix(source,v.upper*light,high.x/(air+high.x)); }
   source = mix(source,v.bank*light,mist.x/depth);
+  return vec4f(source,depth);
+}
+fn applyAir(colour: vec3f, light: vec4f, v: HazeView, shade: f32, world: bool, fade: f32) -> vec3f {
+  let depth = light.a;
+  if depth<1e-6 { return colour; }
+  let source = light.rgb;
   let weight = v.weight*(1.-fade);
   let hold = .55*min(weight,1.);
   let through = exp(-depth*(1.-hold));
@@ -428,6 +438,9 @@ fn litHaze(colour: vec3f, ray: vec3f, metres: f32, v: HazeView, shade: f32, worl
   let excess = max(value-sourceY,0.)*f.hazeBeam.w;
   let visible = through/(1.+f.haze.z*(1.-through)*excess);
   return mix(source,colour+lift,visible);
+}
+fn litHaze(colour: vec3f, ray: vec3f, metres: f32, v: HazeView, shade: f32, world: bool, fade: f32) -> vec3f {
+  return applyAir(colour,airLighting(ray,metres,v,world,fade),v,shade,world,fade);
 }
 fn skyMist(v: HazeView, ray: vec3f) -> vec4f {
   let mist = cloudHazePath(ray,f.air.y,v.away);

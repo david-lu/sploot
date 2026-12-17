@@ -341,7 +341,108 @@ async function compareViews(quality) {
   assert.ok(mean < 2 && Math.max(...errors) < 4, 'WebGPU and WebGL views diverged');
 }
 
+// Exercise the normal browser animation loop at 1512 × 982 CSS pixels on
+// a 2x display. Check the drawing buffer throughout, including during flight.
+async function nativeScreen() {
+  const page = await browser.newPage({ baseURL, viewport: { width: 1512, height: 982 }, deviceScaleFactor: 2 });
+  page.setDefaultTimeout(90000);
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.goto('/?performance=1');
+  await page.waitForFunction(() => window.soar && !document.querySelector('#loading'));
+  assert.equal(await page.evaluate(() => soar.renderer.domElement.dataset.renderer), 'webgpu');
+  await page.evaluate(() => {
+    const { renderer, picture, camera, effects } = soar;
+    const { device, domElement: canvas } = renderer;
+    const draw = picture.render.bind(picture);
+    let draws = 0;
+    picture.render = (...args) => {
+      draws++;
+      return draw(...args);
+    };
+    window.measureFrames = async (frames, missile = false) => {
+      const now = [];
+      const direction = camera.getWorldDirection(camera.position.clone());
+      const point = camera.position.clone().addScaledVector(direction, 8);
+      const trail = { pos: point.toArray(), vel: [40, 0, 10] };
+      const first = draws;
+      for (let i = 0; i <= frames; i++) {
+        if (missile) {
+          if (!i) effects.explosion(trail.pos);
+          trail.pos = point.addScaledVector(direction, 0.75).toArray();
+          effects.missile(trail, 1 / 60);
+        }
+        await new Promise(requestAnimationFrame);
+        now.push(performance.now());
+        if (canvas.width !== 3024 || canvas.height !== 1964) throw Error('Drawing buffer changed during native run');
+      }
+      const count = draws - first;
+      if (count < frames) throw Error('The game did not draw every measured frame');
+      await device.queue.onSubmittedWorkDone();
+      const wait = performance.now() - now[frames];
+      const times = now
+        .slice(1)
+        .map((t, i) => t - now[i])
+        .sort((a, b) => a - b);
+      return {
+        frames,
+        fps: (1000 * frames) / (now[frames] - now[0]),
+        p95: times[Math.ceil(0.95 * frames) - 1],
+        peak: times.at(-1),
+        over25: times.filter((t) => t > 25).length,
+        queueWait: wait,
+      };
+    };
+  });
+  const sample = async (name, frames, missile = false) => {
+    const result = await page.evaluate(([frames, missile]) => measureFrames(frames, missile), [frames, missile]);
+    console.log(
+      'WebGPU 3024 × 1964',
+      name,
+      JSON.stringify(result, (_, value) => (typeof value === 'number' ? +value.toFixed(2) : value))
+    );
+  };
+  for (const [view, y, heading] of [
+    ['spawn', 0, 0],
+    ['above clouds', 674, 35],
+    ['in clouds', 19, 210],
+  ]) {
+    if (y)
+      await page.evaluate(
+        ([y, heading]) =>
+          soar.goTo({
+            pos: [-118, y, -170],
+            heading,
+            noclip: true,
+            vel: [0, 0, 0],
+            camera: { orbit: [heading, 10, 1] },
+          }),
+        [y, heading]
+      );
+    await page.evaluate(() => measureFrames(50));
+    await sample(view, 300);
+  }
+  await page.evaluate(() =>
+    soar.goTo({
+      pos: [-118, 830, -170],
+      mode: 'flying',
+      noclip: false,
+      heading: 35,
+      vel: [8, 0, 12],
+      camera: { orbit: [35, 10, 1] },
+    })
+  );
+  await page.evaluate(() => measureFrames(8));
+  await page.keyboard.down('v');
+  await sample('Walrus call', 150);
+  await page.keyboard.up('v');
+  assert.equal(await page.evaluate(() => soar.where().mode), 'mounted');
+  await sample('missile and explosion', 180, true);
+  assert.equal(await page.evaluate(() => localStorage.getItem('soar.options')), null);
+  await page.close();
+}
+
 try {
+  if (process.argv.includes('--native')) await nativeScreen();
   if (compare) {
     await compareViews('Medium');
     await compareViews('High');

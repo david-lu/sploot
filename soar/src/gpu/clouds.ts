@@ -14,9 +14,12 @@ export class Clouds {
   private readonly layers: GPUBindGroupLayout;
   private readonly textures: Textures;
   private readonly contents: GPUBindGroupLayout;
-  private readonly cloud: GPURenderPipeline;
+  private readonly cloud: GPURenderPipeline[];
   private readonly resolve: GPURenderPipeline;
-  private readonly sky: GPURenderPipeline;
+  private readonly sky: GPURenderPipeline[];
+  private readonly airPipeline: GPUComputePipeline;
+  private readonly airGroup: GPUBindGroup;
+  private readonly airVolume: GPUTextureView;
   private readonly detail: GPUTexture;
   private wash!: GPUTextureView;
   private dabs!: GPUTextureView;
@@ -51,13 +54,37 @@ export class Clouds {
         image(3),
         { binding: 4, visibility: fragment, texture: { sampleType: 'depth', multisampled: true } },
         ...paper,
+        image(8, '3d'),
       ],
     });
+    const output = device.createBindGroupLayout({
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.COMPUTE,
+          storageTexture: { format: 'rgba16float', viewDimension: '3d' },
+        },
+      ],
+    });
+    this.airPipeline = device.createComputePipeline({
+      label: 'Atmospheric lighting',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [frame, output, lighting] }),
+      compute: { module, entryPoint: 'lightAir' },
+    });
+    this.airVolume = device
+      .createTexture({
+        label: 'Atmospheric light and optical depth',
+        dimension: '3d',
+        format: 'rgba16float',
+        size: [112, 72, 32],
+        usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
+      })
+      .createView();
+    this.airGroup = bind(device, output, this.airVolume);
     this.contents = device.createBindGroupLayout({
       entries: [
         { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
-        ...paper,
-        image(8, '3d'),
+        ...[...paper, image(8, '3d')].map((entry) => ({ ...entry, visibility: fragment | GPUShaderStage.VERTEX })),
       ],
     });
     const layout = device.createPipelineLayout({ bindGroupLayouts: [frame, this.contents, lighting] });
@@ -72,24 +99,27 @@ export class Clouds {
       depthCompare: 'greater-equal',
       depthWriteEnabled: true,
     };
-    this.cloud = device.createRenderPipeline({
-      label: 'Cloud banks',
-      layout,
-      vertex: {
-        module,
-        entryPoint: 'cloudVertex',
-        buffers: [
-          { arrayStride: 12, attributes: [{ shaderLocation: 0, format: 'float32x3', offset: 0 }] },
-          { arrayStride: 16, attributes: [{ shaderLocation: 1, format: 'float32x4', offset: 0 }] },
-          { arrayStride: 16, attributes: [{ shaderLocation: 2, format: 'float32x4', offset: 0 }] },
-          { arrayStride: 4, stepMode: 'instance', attributes: [{ shaderLocation: 3, format: 'uint32', offset: 0 }] },
-        ],
-      },
-      fragment: { module, entryPoint: 'cloudColour', targets },
-      primitive: { cullMode: 'back' },
-      multisample: { count: 4, alphaToCoverageEnabled: true },
-      depthStencil,
-    });
+    this.cloud = [0, 1].map((fastLighting) =>
+      device.createRenderPipeline({
+        label: 'Cloud banks',
+        layout,
+        vertex: {
+          module,
+          entryPoint: 'cloudVertex',
+          constants: { fastLighting },
+          buffers: [
+            { arrayStride: 12, attributes: [{ shaderLocation: 0, format: 'float32x3', offset: 0 }] },
+            { arrayStride: 16, attributes: [{ shaderLocation: 1, format: 'float32x4', offset: 0 }] },
+            { arrayStride: 16, attributes: [{ shaderLocation: 2, format: 'float32x4', offset: 0 }] },
+            { arrayStride: 4, stepMode: 'instance', attributes: [{ shaderLocation: 3, format: 'uint32', offset: 0 }] },
+          ],
+        },
+        fragment: { module, entryPoint: 'cloudColour', constants: { fastLighting }, targets },
+        primitive: { cullMode: 'back' },
+        multisample: { count: 4, alphaToCoverageEnabled: true },
+        depthStencil,
+      })
+    );
     const raw = device.createBindGroupLayout({ entries: [image(0), image(1), image(2), image(3)] });
     this.resolve = device.createRenderPipeline({
       label: 'Cloud pigment, coverage and layer depths',
@@ -97,14 +127,17 @@ export class Clouds {
       vertex: { module, entryPoint: 'fullscreen' },
       fragment: { module, entryPoint: 'resolveCloud', targets: [targets[0], targets[1], targets[3]] },
     });
-    this.sky = device.createRenderPipeline({
-      label: 'Sky and cloud sea',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [frame, this.layers, lighting, fog] }),
-      vertex: { module, entryPoint: 'fullscreen' },
-      fragment: { module, entryPoint: 'compose', targets: [{ format: 'rgba16float' }] },
-      multisample: { count: 4 },
-      depthStencil: { ...depthStencil, depthWriteEnabled: false, depthCompare: 'always' },
-    });
+    const skyLayout = device.createPipelineLayout({ bindGroupLayouts: [frame, this.layers, lighting, fog] });
+    this.sky = [0, 1].map((fastLighting) =>
+      device.createRenderPipeline({
+        label: 'Sky and cloud sea',
+        layout: skyLayout,
+        vertex: { module, entryPoint: 'fullscreen' },
+        fragment: { module, entryPoint: 'compose', constants: { fastLighting }, targets: [{ format: 'rgba16float' }] },
+        multisample: { count: 4 },
+        depthStencil: { ...depthStencil, depthWriteEnabled: false, depthCompare: 'always' },
+      })
+    );
     this.textures = new Textures(device);
     this.detail = volume(device, clouds.field.detail, 4);
     this.samplers = [
@@ -137,7 +170,8 @@ export class Clouds {
     colour: GPUTextureView,
     data: GPUTextureView,
     opaque: GPUTextureView,
-    depth: GPUTextureView
+    depth: GPUTextureView,
+    fast: boolean
   ) {
     this.paper();
     const owned: GPUTexture[] = [];
@@ -161,9 +195,9 @@ export class Clouds {
       (view, i) => ({ view, resolveTarget: [unpainted, rawDist, drag, near][i], loadOp: 'clear', storeOp: 'discard' })
     );
     const source = bind(this.device, this.resolve.getBindGroupLayout(1), unpainted, near, drag, rawDist);
-    const pigment = make('rgba16float'),
-      dist = make('rgba16float'),
-      close = make('rg16float');
+    const pigment = fast ? unpainted : make('rgba16float'),
+      dist = fast ? rawDist : make('rgba16float'),
+      close = fast ? near : make('rg16float');
     const resolved: GPURenderPassColorAttachment[] = [pigment, dist, close].map((view) => ({
       view,
       loadOp: 'clear',
@@ -179,9 +213,11 @@ export class Clouds {
       depth,
       this.brush,
       this.grain,
-      this.dabs
+      this.dabs,
+      this.airVolume
     );
     return {
+      fast,
       dist,
       close,
       unpainted,
@@ -229,6 +265,16 @@ export class Clouds {
     return world;
   }
 
+  lightAir(encoder: GPUCommandEncoder, frame: GPUBindGroup, lighting: GPUBindGroup) {
+    const pass = encoder.beginComputePass({ label: 'Atmospheric lighting' });
+    pass.setPipeline(this.airPipeline);
+    pass.setBindGroup(0, frame);
+    pass.setBindGroup(1, this.airGroup);
+    pass.setBindGroup(2, lighting);
+    pass.dispatchWorkgroups(14, 9, 32);
+    pass.end();
+  }
+
   paint(
     encoder: GPUCommandEncoder,
     target: ReturnType<Clouds['targets']>,
@@ -244,7 +290,7 @@ export class Clouds {
     pass.setBindGroup(0, frame);
     pass.setBindGroup(2, lighting);
     const visible = this.clouds.visiblePuffs(focal);
-    pass.setPipeline(this.cloud);
+    pass.setPipeline(this.cloud[+target.fast]);
     pass.setBindGroup(1, this.field!.balls);
     for (let i = visible.length - 1; i >= 0; i--) {
       const { geo, ids } = visible[i];
@@ -274,6 +320,7 @@ export class Clouds {
       pass.drawIndexed(index.count, geo.instanceCount);
     }
     pass.end();
+    if (target.fast) return;
     const resolve = encoder.beginRenderPass({ label: 'Cloud boundary paint', colorAttachments: target.resolved });
     resolve.setPipeline(this.resolve);
     resolve.setBindGroup(0, frame);
@@ -285,7 +332,7 @@ export class Clouds {
 
   compose(pass: GPURenderPassEncoder, target: ReturnType<Clouds['targets']>) {
     pass.setBindGroup(1, target.group);
-    pass.setPipeline(this.sky);
+    pass.setPipeline(this.sky[+target.fast]);
     pass.draw(3);
   }
 }

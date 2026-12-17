@@ -163,6 +163,16 @@ describe('sharing Soar settings', () => {
     expect(openSettingsFile(JSON.stringify(file), range)).toBeNull();
   });
 
+  it('keeps earlier quality files on detailed lighting and saves the performance option', async () => {
+    const source = settings();
+    const file = JSON.parse(settingsFile(source, true));
+    delete file.soar.personal.quality.fullShading;
+    expect(openSettingsFile(JSON.stringify(file), range)).toEqual(source);
+    source.quality = { ...source.quality, fullShading: false };
+    expect(openSettingsFile(settingsFile(source, true), range)).toEqual(source);
+    expect(await openSettingsCode(await settingsCode(source, true), range)).toEqual(source);
+  });
+
   it('opens older flag settings at the matching slider endpoints', async () => {
     const source = settings();
     source.quality = { ...QUALITY_PRESETS.Low, hazeLight: 6, longProps: 1250, npcDetail: 16 };

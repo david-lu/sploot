@@ -34,7 +34,8 @@ function targets(
   fogLayout: GPUBindGroupLayout,
   display: Finish,
   cloudDraw: Clouds,
-  sceneDraw: SceneDraw
+  sceneDraw: SceneDraw,
+  fast: boolean
 ) {
   const size = { width, height };
   const render = GPUTextureUsage.RENDER_ATTACHMENT,
@@ -49,7 +50,7 @@ function targets(
   const opaque = device.createTexture({ size, format: 'rgba16float', usage: render | sample });
   const surface = opaque.createView();
   const depthView = depth.createView();
-  const cloud = cloudDraw.targets(width, height, colour.createView(), ridge.createView(), surface, depthView);
+  const cloud = cloudDraw.targets(width, height, colour.createView(), ridge.createView(), surface, depthView, fast);
   const backdrop = device.createBindGroup({
     layout: fogLayout,
     entries: [
@@ -61,6 +62,7 @@ function targets(
   return {
     width,
     height,
+    fast,
     backdrop,
     post,
     surface,
@@ -190,6 +192,7 @@ export class GpuPicture extends Lighting {
 
   setQuality(q: Quality, nearCloudRange = 0) {
     this.quality = q;
+    this.sceneDraw.fastLighting = !q.fullShading;
     this.clouds.setQuality(q, nearCloudRange);
   }
   setBloom(on: boolean) {
@@ -448,9 +451,10 @@ export class GpuPicture extends Lighting {
     this.clouds.updateFog(this.camera.position, dt);
     const { device, renderer, sceneDraw } = this;
     const { width, height } = renderer.domElement;
-    if (!this.sized || width !== this.sized.width || height !== this.sized.height) {
+    const fast = !this.quality.fullShading;
+    if (!this.sized || fast !== this.sized.fast || width !== this.sized.width || height !== this.sized.height) {
       this.sized?.destroy();
-      this.sized = targets(device, width, height, this.input, this.finish, this.cloudDraw, sceneDraw);
+      this.sized = targets(device, width, height, this.input, this.finish, this.cloudDraw, sceneDraw, fast);
     }
     const size = this.sized;
     this.wisps.uniforms.uRes.value.set(width, height);
@@ -463,6 +467,7 @@ export class GpuPicture extends Lighting {
     this.shadowPasses(encoder);
     const focal = this.writeFrame(width, height, dt);
     const lighting = this.cloudDraw.prepare();
+    if (fast && !sceneDraw.mask) this.cloudDraw.lightAir(encoder, this.frameGroup, lighting);
     sceneDraw.lightSchools(encoder, this.frameGroup, lighting);
     if (this.clouds.skyline && !sceneDraw.mask) {
       this.horizon.render(encoder, this.clouds.skyline, size, this.frameGroup, lighting);

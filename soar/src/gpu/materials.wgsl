@@ -270,7 +270,13 @@ fn paintedSurface(v: Surface, n: vec3f, plane: vec3f, base: vec3f, d: f32, ray: 
   let fade = smoothstep(.35,1.,d/max(1.,f.windows.z));
   let cover = mix(depth,.46,fade)*recess;
   let lost = max(direct-received,vec3f(0));
-  let fill = indirect+min(received,lost*((1.-f.sun.w)/max(f.sun.w,.35)));
+  // Performance walls combine cloud cover with the cast shadow. Inferring
+  // indirect light from that combined loss would darken unshadowed windows
+  // when only the city shadow is switched off.
+  var fill = indirect;
+  if !fastLighting || !wall {
+    fill += min(received,lost*((1.-f.sun.w)/max(f.sun.w,.35)));
+  }
   let shaded = received+indirect-cover*fill;
   let strength = max(.5*occluded,saturate((dot(lit,luma)-dot(shaded,luma))/max(dot(lit,luma),1e-6)));
   blocked = mix(blocked,1.,occluded);

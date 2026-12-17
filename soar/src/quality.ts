@@ -34,6 +34,7 @@ export const QUALITY_CONTROLS = {
   shawlDetail: choice('Shawl surface', 'Coarse', 'Fine', 'Use every row and column of the cloth surface. Physics stays the same.'),
   walrusDetail: choice('Walrus geometry', 'Adaptive', 'Full', 'Keep the full mesh in the camera and shadow maps.'),
   npcDetail: slider('Animated NPCs', 8, 16, ' nearest', 'Other visible characters use simplified figures. Active falls take priority.'),
+  fullShading: choice('WebGPU lighting', 'Performance', 'Detailed', 'Use cached atmospheric lighting and simpler cloud and surface calculations in Performance. Both use the selected display resolution.'),
 };
 
 export type QualityKey = keyof typeof QUALITY_CONTROLS;
@@ -49,7 +50,7 @@ const low = endpoints(false), ultra = endpoints(true);
 
 export const QUALITY_PRESETS = {
   Low: low,
-  Medium: { ...low, cloudMesh: true, cloudInk: true, hazeLight: ultra.hazeLight, wallFiltering: ultra.wallFiltering,
+  Medium: { ...low, fullShading: true, cloudMesh: true, cloudInk: true, hazeLight: ultra.hazeLight, wallFiltering: ultra.wallFiltering,
     shawlDetail: true, denseFish: ultra.denseFish, smaa: true, propDetail: ultra.propDetail, longWisps: ultra.longWisps },
   High: { ...ultra, fishDetail: false, fishLight: false, walrusDetail: false, npcDetail: low.npcDetail,
     plantDetail: false, longPlants: low.longPlants, wispDetail: false },
@@ -95,8 +96,11 @@ export function currentQuality(o: Settings) {
 
 // Old files, saved settings and unpacked links stored every control as a flag.
 export function readQuality(value: unknown): Quality | null {
-  if (!value || typeof value !== 'object' || Object.keys(value).length !== QUALITY_KEYS.length) return null;
-  const fields = value as Record<QualityKey, unknown>;
+  if (!value || typeof value !== 'object') return null;
+  // Older saved looks and links predate the WebGPU lighting control.
+  const current = Object.hasOwn(value, 'fullShading') ? value : { ...value, fullShading: true };
+  if (Object.keys(current).length !== QUALITY_KEYS.length) return null;
+  const fields = current as Record<QualityKey, unknown>;
   if (QUALITY_KEYS.every(k => typeof fields[k] === 'boolean')) {
     return Object.fromEntries(QUALITY_KEYS.map(k => [k, endpoint(k, fields[k] === true)])) as Quality;
   }
@@ -106,5 +110,5 @@ export function readQuality(value: unknown): Quality | null {
       if (typeof v !== 'number' || !Number.isInteger(v) || v < control.min || v > control.max || (v - control.min) % control.step) return null;
     } else if (typeof v !== 'boolean') return null;
   }
-  return value as Quality;
+  return current as Quality;
 }

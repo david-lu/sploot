@@ -281,6 +281,7 @@ fn resolveEdge(bg: vec3f, fg: vec3f, coverage: f32) -> vec3f {
 
 @fragment fn compose(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
   let uv = pixel.xy/f.screen.xy;
+  viewUV = uv;
   let ray = rayAt(pixel.xy);
   let xy = vec2i(pixel.xy);
   let surface = textureLoad(opaque,xy,0);
@@ -293,11 +294,12 @@ fn resolveEdge(bg: vec3f, fg: vec3f, coverage: f32) -> vec3f {
     }
     let norm = length((pixel.xy-f.screen.xy*.5)/f.eye.w);
     here = min(6e4,f.screen.z*sqrt(1.+norm*norm)/max(z,1e-8));
-    scene = surface.rgb*occlusion(pixel.xy,z)/surface.a;
+    if fastLighting { scene = surface.rgb/surface.a; }
+    else { scene = surface.rgb*occlusion(pixel.xy,z)/surface.a; }
   }
   let raw = Paint(colourAt(uv),depthAt(uv));
   var c = raw;
-  if f.folds.w>0. { c = soften(uv,c); }
+  if f.folds.w>0. && !fastLighting { c = soften(uv,c); }
   var fringe = Fringe(c,0.,vec3f(0));
   let wash = min(1.,f.edgeWash.x*f.pigment.x);
   if wash>0. && (f.cloud.z>0. || f.transition.y>0.) {
@@ -324,7 +326,9 @@ fn resolveEdge(bg: vec3f, fg: vec3f, coverage: f32) -> vec3f {
               && max(pair.x,pair.y)<=1900. && f.fog.z>=.35;
   var mist = vec4f(0);
   if (open && opacity<1.) || (band>0. && !hides && (open || here>1900.)) {
-    mist = skyMist(v,ray);
+    if fastLighting {
+      mist = textureSampleLevel(airGrid,clampLinear,vec3f(uv,1.),0);
+    } else { mist = skyMist(v,ray); }
   }
   let horizon = vec4f(mix(v.sky,mist.rgb,mist.a),band);
   var near = vec4f(0);
@@ -355,7 +359,7 @@ fn resolveEdge(bg: vec3f, fg: vec3f, coverage: f32) -> vec3f {
   if surface.a>0. {
     let cover = near*min(visible,pair.z)+far*max(0.,visible-pair.z);
     if cover.a<1. {
-      scene = litHaze(scene,ray,here,v,0.,true,fade);
+      scene = viewHaze(scene,ray,here,v,0.,true,fade);
       scene = mix(horizonPaint(scene,horizon.rgb,band,here),horizon.rgb,fade*band);
       scene = mix(scene,distant.rgb,distant.a*fade);
     }

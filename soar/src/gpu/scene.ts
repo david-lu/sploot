@@ -64,6 +64,12 @@ export class SceneDraw {
   private readonly values = new Float32Array((4096 * uniformStride) / 4);
   private bindings = new WeakMap<THREE.Material, WeakMap<GPUBuffer, Binding>>();
   private cursor = 0;
+  private fast = false;
+  set fastLighting(enabled: boolean) {
+    if (enabled === this.fast) return;
+    this.fast = enabled;
+    this.warmWorld();
+  }
   mask = false;
   private players: THREE.Object3D[] = [];
 
@@ -140,6 +146,10 @@ export class SceneDraw {
     // Warm the common variants before the first combat encounter.
     this.pipeline('back', false, false, true);
     this.pipeline('none', false, false, true);
+    this.warmWorld();
+  }
+
+  private warmWorld() {
     this.pipeline('back', false, false);
     this.pipeline('none', false, false);
     this.pipeline('none', true, false);
@@ -197,7 +207,10 @@ export class SceneDraw {
   }
 
   private pipeline(cullMode: GPUCullMode, transparent: boolean, additive: boolean, depthOnly = false) {
-    const key = cullMode + (depthOnly ? ' depth' : transparent && additive ? '+' : transparent ? 'a' : '');
+    const key =
+      cullMode +
+      (this.fast && !depthOnly ? ' fast' : '') +
+      (depthOnly ? ' depth' : transparent && additive ? '+' : transparent ? 'a' : '');
     let pipeline = this.pipelines.get(key);
     if (!pipeline) {
       const blend: GPUBlendState | undefined = transparent
@@ -214,7 +227,7 @@ export class SceneDraw {
         fragment: {
           module,
           entryPoint: depthOnly ? 'buildingDepth' : transparent ? 'effectColour' : 'meshColour',
-          constants: depthOnly ? undefined : { translucent: +transparent },
+          constants: depthOnly ? undefined : { translucent: +transparent, fastLighting: +this.fast },
           targets: [{ format: 'rgba16float', blend, writeMask: depthOnly ? 0 : GPUColorWrite.ALL }],
         },
         primitive: { cullMode },

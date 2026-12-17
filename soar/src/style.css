@@ -137,7 +137,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #9cc8ea; fon
 #fullscreen .exit, #fullscreen[aria-pressed=true] .enter { display: none; }
 #fullscreen[aria-pressed=true] .exit { display: block; }
 /* Regular play and fullscreen share the gameplay overlays. */
-html:is(:not(.debug), .fullscreen) body > :not(#app, #hud, #threat, #execute, #loot, #inventory, #settings, #paused, #loading, #rotate, #touch-controls) { display: none; }
+html:is(:not(.debug), .fullscreen) body > :not(#app, #hud, #fps, #threat, #execute, #loot, #inventory, #settings, #paused, #loading, #rotate, #touch-controls) { display: none; }
 #loot {
   position: fixed; bottom: max(17%, 100px); left: 0; right: var(--panel-w, 0px); margin: auto;
   width: fit-content; padding: 7px 14px; pointer-events: none; color: #fff6db;

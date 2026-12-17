@@ -3,7 +3,7 @@
  * chase camera and the HUD.
  */
 
-import { QUALITY_LABELS, QUALITY_PRESETS, readQuality, validNearCloudRange } from './quality';
+import { applyQuality, QUALITY_LABELS, QUALITY_PRESETS, readQuality, validNearCloudRange } from './quality';
 import { buildingLabels, qualityPanel } from './qualityPanel';
 import * as THREE from 'three';
 import { uploadPrefix } from './uploads';
@@ -1001,6 +1001,15 @@ const options = (() => {
   } catch { Object.assign(o, presetViews(DEFAULT_LOOK)); }
   return o;
 })();
+// A native-resolution run should not replace the player's saved preferences.
+const nativeRun = query.get('performance') === '1';
+if (nativeRun) {
+  applyQuality(options, 'Low');
+  options.sharp = CLEAR.sharp;
+  options.cloudSharp = true;
+  options.fps = true;
+  options.adaptiveSharpness = false;
+}
 const flightLook = new FlightLook(options.steerWithCamera);
 /** Curves and cloud colours refresh through their editors instead of individual controls. */
 const SKY_KNOBS: Record<Exclude<keyof Look, 'hazeProfile' | CloudColourKey>, string> = {
@@ -1082,7 +1091,7 @@ function applyOptions() {
   flyer.diveStrength = options.diveStrength;
   flyer.flareStrength = options.flareStrength;
   for (const id of ['help', 'anim', 'hud', 'fps', 'where'] as const) {
-    const visible = debug ? options[id] : id === 'hud';
+    const visible = debug || (nativeRun && id === 'fps') ? options[id] : id === 'hud';
     document.getElementById(id)!.classList.toggle('hidden', !visible);
   }
   // Draw distance: nothing's drawn past it (the haze has nearly all of it by then).
@@ -1207,7 +1216,7 @@ function applyOptions() {
     if (renderer.getPixelRatio() !== limit) renderer.setPixelRatio(limit);
   }
   if (sharing.previewing) return;
-  try { localStorage.setItem('soar.options', JSON.stringify(options)); } catch { /* (not kept, then) */ }
+  try { if (!nativeRun) localStorage.setItem('soar.options', JSON.stringify(options)); } catch { /* (not kept, then) */ }
 }
 const panel = new Panel(debug);
 let sharing: ReturnType<typeof sharePanel>;
@@ -2290,7 +2299,7 @@ function frame(now: number) {
     rate.since = now; rate.frames = 0; rate.worst = 0;
     last = now;
   }
-  if (debug) showPace(now, now - last);
+  if (debug || nativeRun) showPace(now, now - last);
   // (soar.timeScale slows everything down, to watch an animation: soar.timeScale = 0.1 in the console.)
   if (!paused) keepPace((now - last) / 1000);
   // Hold a hit briefly, then ease back up to speed. Counted in real time.
