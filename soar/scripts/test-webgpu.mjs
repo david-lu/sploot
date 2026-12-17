@@ -273,22 +273,26 @@ async function capture(backend, quality) {
       debug = await screenshot();
       await toggle();
     }
-    // A missing fold wash barely moves the full-frame average. Render the
-    // same instant without it to measure the actual brushwork on a lit bank.
-    let dry;
+    // Small regions barely move a full-frame average. Keep the camera
+    // and lighting fixed while removing one part of the cloud paint.
+    let dry, sharp;
     if (backend === 'webgpu' && quality === 'High' && name === 'Clear day 674m away') {
-      await page.evaluate(async () => {
-        const { picture } = soar;
-        const wash = picture.clouds.foldWash;
-        const amount = wash.value;
-        wash.value = 0;
-        picture.render(0);
-        wash.value = amount;
-        await drain();
-      });
-      dry = await screenshot();
+      const without = async (name) => {
+        await page.evaluate(async (name) => {
+          const { picture } = soar;
+          const control = picture.clouds.uniforms.get(name);
+          const amount = control.value;
+          control.value = 0;
+          picture.render(0);
+          control.value = amount;
+          await drain();
+        }, name);
+        return screenshot();
+      };
+      dry = await without('foldWash');
+      sharp = await without('softEdge');
     }
-    frames.push({ name, state, png, debug, dry });
+    frames.push({ name, state, png, debug, dry, sharp });
   }
   async function move(y, heading, relative = false) {
     await page.evaluate(
@@ -358,7 +362,7 @@ async function compareViews(quality) {
           bitmap.close();
           pixels.push(ctx.getImageData(0, 0, canvas.width, canvas.height).data);
         }
-        const [a, b, redA, redB, dry] = pixels;
+        const [a, b, redA, redB, dry, sharp] = pixels;
         if (dry) {
           let marks = 0;
           for (let y = 347; y < 441; y++) {
@@ -368,6 +372,22 @@ async function compareViews(quality) {
             }
           }
           if (marks < 100) throw Error('Missing High cloud fold wash (' + marks + ' changed pixels)');
+        }
+        if (sharp) {
+          // Measure abrupt changes across the small white bank against open sky.
+          const roughness = (image) => {
+            const row = canvas.width * 4;
+            let sum = 0;
+            for (let y = 61; y < 160; y++) {
+              for (let x = 232; x < 402; x++) {
+                const i = y * row + 4 * x;
+                const neighbours = image[i - 4] + image[i + 4] + image[i - row] + image[i + row];
+                sum += (image[i] - 0.25 * neighbours) ** 2;
+              }
+            }
+            return sum;
+          };
+          if (roughness(b) >= 0.95 * roughness(sharp)) throw Error('High cloud edge softness is ineffective');
         }
         // A few bright strokes can disappear in a full-frame average. Restrict
         // this close-up to pixels covered by both renderers' red debug strokes.
@@ -382,7 +402,7 @@ async function compareViews(quality) {
         if (redA && count < 1000) throw Error('Missing building pencil strokes');
         return sum / (count * 3);
       },
-      [a.png, b.png, a.debug, b.debug, b.dry]
+      [a.png, b.png, a.debug, b.debug, b.dry, b.sharp]
     );
     console.log(a.name, error.toFixed(2));
     if (a.debug) assert.ok(error < 15, 'Building edge colours diverged from WebGL');
