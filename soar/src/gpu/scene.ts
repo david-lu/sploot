@@ -3,8 +3,13 @@ import { EDGE_LAYER, SEE_THROUGH_LAYER } from '../takram';
 import { SOLDIER_LAYER } from '../actorShadows';
 import { EDGE_UNIFORMS, wallSurfaces } from '../city';
 import { bind, buffer } from './device';
+import type { SchoolLight } from '../fishLight';
 import { Geometry, Kind, kindOf, layouts } from './geometry';
-import { Textures } from './textures';
+import { Textures, volume } from './textures';
+import { charcoalSurfaces, paper } from '../charcoal';
+import { brushTexture } from '../brushstroke';
+import { leafBrush } from '../garden';
+import { plasterTexture, stippleTexture, washField } from '../plaster';
 
 const uniformStride = 256;
 type Material = THREE.Material & {
@@ -38,11 +43,17 @@ const opaqueFirst = (a: Item, b: Item) => a.mesh.renderOrder - b.mesh.renderOrde
 const transparentLast = (a: Item, b: Item) => a.mesh.renderOrder - b.mesh.renderOrder || b.distance - a.distance;
 
 export class SceneDraw {
+  private readonly schoolPipeline: GPUComputePipeline;
+  schools!: { light: SchoolLight; centres: GPUBuffer; samples: GPUBuffer; output: GPUBuffer; group: GPUBindGroup };
+  private readonly wash: GPUTextureView;
   private readonly geometry: Geometry;
   private readonly textures: Textures;
   private readonly pipelines = new Map<string, GPURenderPipeline>();
-  private readonly shadow: GPURenderPipeline;
+  private readonly pencil: GPURenderPipeline;
+  private readonly lines: Item[] = [];
+  private readonly shadowLayout: GPUPipelineLayout;
   private readonly layout: GPUPipelineLayout;
+  private readonly effects: GPUPipelineLayout;
   private readonly material: GPUBindGroupLayout;
   private readonly frustum = new THREE.Frustum();
   private readonly solid: Item[] = [];
@@ -61,7 +72,20 @@ export class SceneDraw {
     world: GPUBindGroupLayout,
     fog: GPUBindGroupLayout
   ) {
+    const requests = device.createBindGroupLayout({
+      entries: [0, 1, 2].map((binding) => ({
+        binding,
+        visibility: GPUShaderStage.COMPUTE,
+        buffer: { type: binding === 2 ? 'storage' : 'read-only-storage' },
+      })),
+    });
+    this.schoolPipeline = device.createComputePipeline({
+      label: 'Fish school lighting',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [frame, requests, world] }),
+      compute: { module, entryPoint: 'lightSchools' },
+    });
     this.geometry = new Geometry(device);
+    this.wash = volume(device, washField.value, 2).createView();
     this.textures = new Textures(device);
     this.uniform = buffer(device, 'Draw parameters', this.values.byteLength, GPUBufferUsage.UNIFORM);
     const vertex = GPUShaderStage.VERTEX,
@@ -76,21 +100,41 @@ export class SceneDraw {
         { binding: 5, visibility: fragment, texture: { viewDimension: '3d' } },
         { binding: 6, visibility: fragment, texture: {} },
         { binding: 7, visibility: fragment, texture: {} },
+        { binding: 8, visibility: vertex | fragment, texture: { viewDimension: '3d' } },
+        { binding: 9, visibility: fragment, texture: {} },
+        { binding: 10, visibility: fragment, texture: {} },
+        { binding: 11, visibility: fragment, buffer: { type: 'read-only-storage' } },
       ],
     });
-    this.shadow = device.createRenderPipeline({
-      label: 'Cast shadow',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [frame, this.material] }),
-      vertex: { module, entryPoint: 'depthVertex', buffers: layouts },
-      depthStencil: {
-        format: 'depth24plus',
-        depthWriteEnabled: true,
-        depthCompare: 'less',
-        depthBias: 1,
-        depthBiasSlopeScale: 1.2,
-      },
-    });
+    this.shadowLayout = device.createPipelineLayout({ bindGroupLayouts: [frame, this.material] });
     this.layout = device.createPipelineLayout({ bindGroupLayouts: [frame, this.material, world, fog] });
+    const edgeDepth = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: fragment, texture: { sampleType: 'depth', multisampled: true } },
+        { binding: 1, visibility: fragment, texture: {} },
+        { binding: 3, visibility: fragment, texture: {} },
+      ],
+    });
+    this.effects = device.createPipelineLayout({ bindGroupLayouts: [frame, this.material, world, edgeDepth] });
+    this.pencil = device.createRenderPipeline({
+      label: 'City pencil',
+      layout: this.effects,
+      vertex: { module, entryPoint: 'pencilVertex', buffers: layouts },
+      fragment: {
+        module,
+        entryPoint: 'pencilColour',
+        targets: [
+          {
+            format: 'rgba16float',
+            blend: {
+              color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' },
+              alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
+            },
+          },
+        ],
+      },
+      primitive: { cullMode: 'back' },
+    });
     // Warm the common variants before the first combat encounter.
     this.pipeline('back', false, false);
     this.pipeline('none', false, false);
@@ -98,8 +142,58 @@ export class SceneDraw {
     this.pipeline('none', true, true);
   }
 
+  setSchools(light: SchoolLight) {
+    const make = (size: number) => buffer(this.device, 'Fish lighting', size, GPUBufferUsage.STORAGE);
+    const centres = make(light.centres.array.byteLength),
+      samples = make(light.samples.array.byteLength);
+    const output = make(light.width ** 2 * 8);
+    const group = bind(
+      this.device,
+      this.schoolPipeline.getBindGroupLayout(1),
+      { buffer: centres },
+      { buffer: samples },
+      { buffer: output }
+    );
+    this.schools = { light, centres, samples, output, group };
+  }
+
+  lightSchools(encoder: GPUCommandEncoder, frame: GPUBindGroup, world: GPUBindGroup) {
+    const { light, centres, samples, group } = this.schools;
+    const count = light.sampleCount;
+    if (!count) return;
+    const copy = (buffer: GPUBuffer, data: THREE.TypedArray) =>
+      this.device.queue.writeBuffer(buffer, 0, data.buffer as ArrayBuffer, data.byteOffset, count * 12);
+    copy(centres, light.centres.array);
+    copy(samples, light.samples.array);
+    const pass = encoder.beginComputePass({ label: 'Fish school lighting' });
+    pass.setPipeline(this.schoolPipeline);
+    pass.setBindGroup(0, frame);
+    pass.setBindGroup(1, group);
+    pass.setBindGroup(2, world);
+    pass.dispatchWorkgroups(Math.ceil(count / 64));
+    pass.end();
+  }
+
+  private shadow(cullMode: GPUCullMode, cutout: boolean) {
+    const key = 'Shadow ' + cullMode + (cutout ? ' cutout' : '');
+    let pipeline = this.pipelines.get(key);
+    if (!pipeline) {
+      const module = this.module;
+      pipeline = this.device.createRenderPipeline({
+        label: key,
+        layout: this.shadowLayout,
+        vertex: { module, entryPoint: cutout ? 'cutoutVertex' : 'depthVertex', buffers: layouts },
+        fragment: cutout ? { module, entryPoint: 'cutoutDepth', targets: [] } : undefined,
+        primitive: { cullMode },
+        depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+      });
+      this.pipelines.set(key, pipeline);
+    }
+    return pipeline;
+  }
+
   private pipeline(cullMode: GPUCullMode, transparent: boolean, additive: boolean) {
-    const key = cullMode + (additive ? '+' : transparent ? 'a' : '');
+    const key = cullMode + (transparent && additive ? '+' : transparent ? 'a' : '');
     let pipeline = this.pipelines.get(key);
     if (!pipeline) {
       const blend: GPUBlendState | undefined = transparent
@@ -111,11 +205,11 @@ export class SceneDraw {
       const module = this.module;
       pipeline = this.device.createRenderPipeline({
         label: 'World ' + key,
-        layout: this.layout,
+        layout: transparent ? this.effects : this.layout,
         vertex: { module, entryPoint: 'meshVertex', buffers: layouts },
         fragment: {
           module,
-          entryPoint: 'meshColour',
+          entryPoint: transparent ? 'effectColour' : 'meshColour',
           constants: { translucent: +transparent },
           targets: [{ format: 'rgba16float', blend }],
         },
@@ -155,34 +249,47 @@ export class SceneDraw {
 
   collect(scene: THREE.Scene, camera: THREE.Camera, cascade = -1) {
     this.frustum.setFromProjectionMatrix(scratch.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
-    this.solid.length = this.translucent.length = 0;
+    this.solid.length = this.translucent.length = this.lines.length = 0;
     const visit = (obj: THREE.Object3D) => {
       if (!(obj instanceof THREE.Mesh)) return;
       if (cascade === -1) {
-        if (!(obj.layers.test(camera.layers) || obj.layers.isEnabled(SEE_THROUGH_LAYER) || obj.layers.isEnabled(EDGE_LAYER)))
+        if (
+          !(
+            obj.layers.test(camera.layers) ||
+            obj.layers.isEnabled(SEE_THROUGH_LAYER) ||
+            obj.layers.isEnabled(EDGE_LAYER)
+          )
+        )
           return;
       } else if (cascade === 2) {
         if (!obj.layers.isEnabled(SOLDIER_LAYER) && !obj.layers.isEnabled(0)) return;
-      } else if (!obj.castShadow || !obj.layers.test(camera.layers)) return;
+      } else if (cascade >= 3 && cascade < 6) {
+        if (!obj.layers.isEnabled(SOLDIER_LAYER)) return;
+      } else if (cascade !== 6 && (!obj.castShadow || !obj.layers.test(camera.layers))) return;
       // City shadow meshes fill their instance list inside intersectsFrustum.
       if (obj.frustumCulled && !obj.intersectsFrustum(this.frustum)) return;
       const g = obj.geometry as THREE.BufferGeometry;
       if (!g.attributes.position) return;
       const instances =
-        obj instanceof THREE.InstancedMesh ? obj.count : g instanceof THREE.InstancedBufferGeometry ? g.instanceCount : 1;
+        obj instanceof THREE.InstancedMesh
+          ? obj.count
+          : g instanceof THREE.InstancedBufferGeometry
+            ? g.instanceCount
+            : 1;
       if (!Number.isFinite(instances) || !instances) return;
       const total = g.index?.count ?? g.attributes.position.count;
       const r = g.drawRange;
       const kind = kindOf(obj);
       const distance = centre.setFromMatrixPosition(obj.matrixWorld).distanceToSquared(camera.position);
       const add = (material: Material, first = 0, length = total) => {
-        if (this.mask && !wallSurfaces.has(material)) return;
+        if (cascade < 0 && this.mask && !wallSurfaces.has(material)) return;
         if (!material?.visible || (cascade < 0 && !material.colorWrite)) return;
         const start = Math.max(first, r.start);
         const count = Math.min(total, r.start + r.count, first + length) - start;
         if (count <= 0) return;
         const transparent = cascade < 0 && (material.transparent || kind >= Kind.Particle);
-        (transparent ? this.translucent : this.solid).push({ mesh: obj, material, start, count, instances, kind, distance });
+        const items = kind === Kind.Pencil && cascade < 0 ? this.lines : transparent ? this.translucent : this.solid;
+        items.push({ mesh: obj, material, start, count, instances, kind, distance });
       };
       if (Array.isArray(obj.material)) {
         for (const group of g.groups) add(obj.material[group.materialIndex ?? 0], group.start, group.count);
@@ -190,13 +297,11 @@ export class SceneDraw {
     };
     if (cascade === 2) {
       for (const player of this.players) player.traverseVisible(visit);
-      scene.traverseVisible((obj) => {
-        if (obj.layers.isEnabled(SOLDIER_LAYER)) visit(obj);
-      });
     } else scene.traverseVisible(visit);
     if (cascade === -1) {
       this.solid.sort(opaqueFirst);
       this.translucent.sort(transparentLast);
+      this.lines.sort(transparentLast);
     }
   }
 
@@ -205,8 +310,15 @@ export class SceneDraw {
     const bones = this.geometry.bones(mesh);
     const view = this.textures.view(map);
     const sampler = this.textures.sampler(map);
-    const mask = this.textures.view(material.alphaMap);
-    const bump = this.textures.view(material.normalMap);
+    const charcoal = charcoalSurfaces.has(material);
+    const mask = this.textures.view(
+      item.kind === Kind.Particle
+        ? material.uniforms?.tBillows.value
+        : item.kind === Kind.Pencil
+          ? (EDGE_UNIFORMS.strokeMap.value ?? undefined)
+          : (leafBrush.get(material) ?? material.alphaMap)
+    );
+    const bump = this.textures.view(charcoal ? paper.value : material.normalMap);
     let cache = this.bindings.get(material);
     if (!cache) this.bindings.set(material, (cache = new WeakMap()));
     const old = cache.get(bones);
@@ -221,8 +333,12 @@ export class SceneDraw {
       sampler,
       mask,
       this.textures.shelter(wall?.shelter.texture),
-      this.textures.view(wall?.shelter.garden.map),
-      bump
+      this.textures.view(charcoal ? brushTexture() : wall?.shelter.garden.map),
+      bump,
+      this.wash,
+      this.textures.view(wall && plasterTexture()),
+      this.textures.view(wall && stippleTexture()),
+      { buffer: this.schools.output }
     );
     cache.set(bones, { group, view, sampler, mask, bump });
     return group;
@@ -246,25 +362,43 @@ export class SceneDraw {
     d[at + 39] = +(kind >= Kind.Particle || material instanceof THREE.MeshBasicMaterial);
     const u = material.uniforms;
     d[at + 46] = +!!mesh.geometry.attributes.fishPaint;
-    d[at + 47] = mesh.geometry.attributes.school?.getW(0) ?? 0;
+    const school = mesh.geometry.attributes.school;
+    if (school) {
+      const { light } = this.schools;
+      d[at + 40] = school.getX(0) + school.getY(0) * light.width;
+      d[at + 41] = school.getZ(0);
+      d[at + 42] = +light.uniforms.fullFishMesh.value;
+      d[at + 47] = school.getW(0);
+    }
     if (kind === Kind.Streak && u) {
       u.uAir.value.toArray(d, at + 40);
       d[at + 43] = u.uLongest.value;
       d[at + 44] = u.uWidest.value;
       d[at + 45] = u.uBright.value;
+      d[at + 46] = u.uAround.value;
+      d[at + 47] = +u.uSmooth.value;
+    } else if (kind === Kind.Particle && u) {
+      d[at + 40] = u.uUnit.value;
+      d[at + 41] = +(material.blending === THREE.AdditiveBlending);
     } else if (kind === Kind.Rain && u) {
       u.travel.value.toArray(d, at + 40);
       d[at + 43] = u.seconds.value;
+      d[at + 44] = u.roofs.value;
     } else if (kind === Kind.Wisp && u) {
       d[at + 40] = u.uTime.value;
       d[at + 41] = u.uRange.value;
       d[at + 42] = u.uDistantOpacity.value;
+      u.uShade.value.toArray(d, at + 16);
+      u.uSun.value.toArray(d, at + 20);
+      u.uSunDir.value.toArray(d, at + 24);
     } else if (kind === Kind.Plant) {
       centre.setFromMatrixScale(mesh.matrixWorld).toArray(d, at + 44);
     } else if (kind === Kind.Pencil) {
       const edge = EDGE_UNIFORMS;
       if (edge.debug.value) edge.debugColour.value.toArray(d, at + 32);
-      else d[at + 32] = d[at + 33] = d[at + 34] = 0;
+      d[at + 42] = edge.sketch.value;
+      d[at + 43] = edge.wobble.value;
+      d[at + 44] = edge.debug.value;
       d[at + 35] = edge.edgeOpacity.value;
       d[at + 40] = edge.width.value;
       d[at + 41] = edge.reach.value;
@@ -272,11 +406,24 @@ export class SceneDraw {
     d[at + 51] = +!!material.alphaMap;
     const wall = wallSurfaces.get(material);
     d[at + 55] = +!!wall;
+    const surface = charcoalSurfaces.get(material);
+    const defines = material.defines ?? {};
+    d[at + 56] = +(surface !== undefined);
+    d[at + 57] = +(surface === 'hair');
+    d[at + 58] = surface === 'portrait' ? 1 : surface && /^(skin|feet|face)$/.test(surface) ? 0.72 : 0;
+    d[at + 59] = surface === 'metal' ? 1 : surface === 'prop' ? 2 : 0;
+    d[at + 60] = 'CHARCOAL_WHALE' in defines ? 2 : +('CHARCOAL_WALRUS' in defines);
+    d[at + 61] = +('CHARCOAL_PLAYER' in defines);
+    d[at + 62] = +material.vertexColors;
+    d[at + 63] = +!!map;
     if (wall) {
       wall.uv.toArray(d, at + 16);
-      d[at + 40] = material.normalMap ? (material.normalScale?.x ?? 1) : 0;
+      if (kind !== Kind.Pencil) d[at + 40] = material.normalMap ? (material.normalScale?.x ?? 1) : 0;
     }
-    if (map) {
+    if (!map) {
+      d[at + 48] = d[at + 53] = 1;
+      d[at + 49] = d[at + 50] = d[at + 52] = d[at + 54] = 0;
+    } else {
       if (map.matrixAutoUpdate) map.updateMatrix();
       const e = map.matrix.elements;
       d[at + 48] = e[0];
@@ -289,9 +436,44 @@ export class SceneDraw {
     return at * 4;
   }
 
-  draw(pass: GPURenderPassEncoder, transparent = false, cascade = -1) {
+  visibility(depth: GPUTextureView, near: GPUTextureView, dist: GPUTextureView) {
+    return this.device.createBindGroup({
+      layout: this.pencil.getBindGroupLayout(3),
+      entries: [
+        { binding: 0, resource: depth },
+        { binding: 1, resource: near },
+        { binding: 3, resource: dist },
+      ],
+    });
+  }
+
+  drawLines(
+    encoder: GPUCommandEncoder,
+    view: GPUTextureView,
+    frame: GPUBindGroup,
+    lighting: GPUBindGroup,
+    depth: GPUBindGroup
+  ) {
+    if (!this.lines.length || this.mask) return;
+    const pass = encoder.beginRenderPass({
+      label: 'Building edges',
+      colorAttachments: [{ view, loadOp: 'load', storeOp: 'store' }],
+    });
+    pass.setBindGroup(0, frame);
+    pass.setBindGroup(2, lighting);
+    pass.setBindGroup(3, depth);
+    this.draw(pass, false, -1, this.lines);
+    pass.end();
+  }
+
+  draw(
+    pass: GPURenderPassEncoder,
+    transparent = false,
+    cascade = -1,
+    items = transparent ? this.translucent : this.solid
+  ) {
     let previous: GPURenderPipeline | undefined;
-    for (const item of transparent ? this.translucent : this.solid) {
+    for (const item of items) {
       const { mesh, material, kind, instances, count, start } = item;
       const g = mesh.geometry;
       const cull =
@@ -300,11 +482,35 @@ export class SceneDraw {
           : (material.side === THREE.BackSide) !== mesh.matrixWorld.determinant() < 0
             ? 'front'
             : 'back';
-      const pipeline =
-        cascade >= 0 ? this.shadow : this.pipeline(cull, transparent, material.blending === THREE.AdditiveBlending);
+      let pipeline: GPURenderPipeline;
+      if (kind === Kind.Pencil && cascade < 0) pipeline = this.pencil;
+      else if (cascade < 0) {
+        pipeline = this.pipeline(cull, transparent, material.blending === THREE.AdditiveBlending);
+      } else {
+        // Three reverses the default side when generating directional
+        // shadows. The static city and actor cameras render depth directly.
+        const side =
+          cascade >= 2
+            ? cascade < 6
+              ? THREE.DoubleSide
+              : material.side
+            : (material.shadowSide ??
+              (material.side === THREE.FrontSide
+                ? THREE.BackSide
+                : material.side === THREE.BackSide
+                  ? THREE.FrontSide
+                  : THREE.DoubleSide));
+        const mode =
+          side === THREE.DoubleSide
+            ? 'none'
+            : (side === THREE.BackSide) !== mesh.matrixWorld.determinant() < 0
+              ? 'front'
+              : 'back';
+        pipeline = this.shadow(mode, material.alphaTest > 0 && (cascade < 2 || cascade === 6));
+      }
       if (previous !== pipeline) pass.setPipeline(pipeline);
       previous = pipeline;
-      const map = kind === Kind.Pencil ? undefined : material.map;
+      const map = material.map;
       pass.setBindGroup(1, this.binding(item, map), [this.parameters(item, cascade, map)]);
       pass.setVertexBuffer(0, this.geometry.vertex(g));
       pass.setVertexBuffer(1, this.geometry.instance(mesh, instances, kind));

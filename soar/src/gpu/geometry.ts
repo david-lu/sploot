@@ -140,8 +140,8 @@ export class Geometry {
     const data = this.staging.fill(0, 0, count * 20);
     const normal = a.normal ?? a.aNormal;
     const uv = a.corner ?? a.uv,
-      extra = a.skinIndex ?? a.aFlow ?? a.b ?? a.ink ?? a.uv1;
-    const weights = a.skinWeight ?? a.aTan;
+      extra = a.skinIndex ?? a.aFlow ?? a.b ?? a.ink ?? a.uv1 ?? a.fishLevel;
+    const weights = a.skinWeight ?? a.aTan ?? a.otherNormal;
     for (let i = 0, j = 0; i < count; i++, j += 20) {
       read(data, j, a.position, i);
       if (normal) read(data, j + 3, normal, i);
@@ -149,6 +149,11 @@ export class Geometry {
       if (uv) read(data, j + 6, uv, i);
       data[j + 8] = data[j + 9] = data[j + 10] = data[j + 11] = 1;
       if (a.color && !a.m0) read(data, j + 8, a.color, i);
+      // Whale vertex tints are greyscale. Use the other three components for
+      // the flipper coordinates and blend while keeping all the skin weights.
+      if (a.blade) read(data, j + 9, a.blade, i);
+      // The two face UVs follow the ribbon in perspective.
+      if (a.uvStart) read(data, j + 8, a.corner.getX(i) ? a.uvEnd : a.uvStart, i);
       if (extra) read(data, j + 12, extra, i);
       if (weights) read(data, j + 16, weights, i);
     }
@@ -186,6 +191,12 @@ export class Geometry {
       if (matrix) {
         for (let k = 0; k < 16; k++) data[j + k] = matrix.array[i * 16 + k];
       }
+      // Store facade scale in the unused affine row of the instance.
+      if (matrix && a.washScale) {
+        data[j + 3] = a.washScale.getX(i);
+        data[j + 7] = a.washScale.getY(i);
+        data[j + 11] = a.washScale.getZ(i);
+      }
       if (colour) read(data, j + 16, colour, i);
       if (a.fishPaint) {
         data[j + 21] = data[j + 19];
@@ -200,6 +211,7 @@ export class Geometry {
         case Kind.Particle:
           read(data, j, a.aOffset, i);
           read(data, j + 4, a.aStretch, i);
+          read(data, j + 7, a.aSeed, i);
           break;
         case Kind.Wisp:
           read(data, j + 20, a.aRadius, i);

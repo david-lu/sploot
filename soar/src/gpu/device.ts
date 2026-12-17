@@ -17,9 +17,9 @@ export class GpuRenderer {
       const format = navigator.gpu.getPreferredCanvasFormat();
       context.configure({ device, format, alphaMode: 'opaque' });
       device.lost.then((info) => {
-        if (info.reason !== 'destroyed') fallback(info.message);
+        if (info.reason !== 'destroyed') fallback('Device lost. ' + info.message);
       });
-      device.addEventListener('uncapturederror', (e) => fallback(e.error.message));
+      device.addEventListener('uncapturederror', (e) => fallback(e.error.constructor.name + ' • ' + e.error.message));
       return new GpuRenderer(device, canvas, context, format);
     } catch (error) {
       console.warn('WebGPU unavailable, using WebGL', error);
@@ -53,18 +53,48 @@ export class GpuRenderer {
   }
 }
 
+// A failed device needs a new canvas and scene. Only use WebGL for the
+// recovery load. A normal refresh should try the native renderer again.
+const recoveryKey = 'soar.webgpu.recovery';
+export function takeGpuFailure(): string | null {
+  try {
+    const saved = sessionStorage.getItem(recoveryKey);
+    if (!saved) return null;
+    sessionStorage.removeItem(recoveryKey);
+    const { url, reason } = JSON.parse(saved);
+    if (url === location.href && typeof reason === 'string') {
+      console.warn('Soar recovered in WebGL after a WebGPU error.', reason);
+      return reason;
+    }
+  } catch {
+    // Storage can be disabled in embedded browsers.
+  }
+  return null;
+}
+
 let restarting = false;
 export function fallback(reason: string) {
   if (restarting) return;
   restarting = true;
-  console.error('Switching Soar to WebGL', reason);
-  const url = new URL(location.href);
-  url.searchParams.set('renderer', 'webgl');
-  location.replace(url);
+  console.warn('Switching Soar to WebGL', reason);
+  try {
+    sessionStorage.setItem(recoveryKey, JSON.stringify({ url: location.href, reason }));
+  } catch {
+    // Avoid a reload loop if the browser cannot store the recovery flag.
+    const url = new URL(location.href);
+    url.searchParams.set('renderer', 'webgl');
+    location.replace(url);
+    return;
+  }
+  location.reload();
 }
 
 export function buffer(device: GPUDevice, label: string, size: number, usage: GPUBufferUsageFlags) {
-  return device.createBuffer({ label, size: Math.max(4, Math.ceil(size / 4) * 4), usage: usage | GPUBufferUsage.COPY_DST });
+  return device.createBuffer({
+    label,
+    size: Math.max(4, Math.ceil(size / 4) * 4),
+    usage: usage | GPUBufferUsage.COPY_DST,
+  });
 }
 
 export function upload(device: GPUDevice, data: ArrayBufferView, usage: GPUBufferUsageFlags, label: string) {

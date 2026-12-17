@@ -4,13 +4,20 @@ import code from './mipmap.wgsl?raw';
 
 const srgb = 'rgba8unorm-srgb';
 
-export function volume(device: GPUDevice, source: THREE.Data3DTexture | THREE.DataTexture | null, channels: 1 | 4 = 1) {
+export function volume(
+  device: GPUDevice,
+  source: THREE.Data3DTexture | THREE.DataTexture | null,
+  channels: 1 | 2 | 4 = 1
+) {
   const { width, height, data } = source?.image ?? { width: 1, height: 1, data: new Uint8Array(1) };
   const depth = source && 'depth' in source.image ? Number(source.image.depth) : 1;
   const size = { width, height, depthOrArrayLayers: depth };
+  const mipLevelCount =
+    channels !== 4 && source?.generateMipmaps ? 1 + Math.floor(Math.log2(Math.max(width, height, depth))) : 1;
   const texture = device.createTexture({
     size,
-    format: channels === 4 ? 'rgba8unorm' : 'r8unorm',
+    mipLevelCount,
+    format: channels === 4 ? 'rgba8unorm' : channels === 2 ? 'rg8unorm' : 'r8unorm',
     dimension: depth > 1 ? '3d' : '2d',
     usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
   });
@@ -20,6 +27,57 @@ export function volume(device: GPUDevice, source: THREE.Data3DTexture | THREE.Da
     { bytesPerRow: width * channels, rowsPerImage: height },
     size
   );
+  // R8 has no portable storage texture format. Build the R8/RG8
+  // chain once per cloud bake, preserving the field's y-fastest packing.
+  let src = data as Uint8Array<ArrayBuffer>;
+  let w = width,
+    h = height,
+    d = depth;
+  for (let level = 1; level < mipLevelCount; level++) {
+    const x = Math.max(1, w >> 1),
+      y = Math.max(1, h >> 1),
+      z = Math.max(1, d >> 1);
+    const dst = new Uint8Array(x * y * z * channels);
+    const dx = w > 1 ? channels : 0,
+      dy = h > 1 ? w * channels : 0,
+      dz = d > 1 ? w * h * channels : 0;
+    // WebGL builds each level with a linear sample at the destination
+    // texel centre. For odd axes a box average shifts the shadow field.
+    let out = 0;
+    for (let k = 0; k < z; k++) {
+      const fz = ((k + 0.5) * d) / z - 0.5,
+        wz = fz - Math.floor(fz);
+      const plane = Math.floor(fz) * w * h;
+      for (let j = 0; j < y; j++) {
+        const fy = ((j + 0.5) * h) / y - 0.5,
+          wy = fy - Math.floor(fy);
+        const row = plane + Math.floor(fy) * w;
+        for (let i = 0; i < x; i++) {
+          const fx = ((i + 0.5) * w) / x - 0.5,
+            wx = fx - Math.floor(fx);
+          const index = (row + Math.floor(fx)) * channels;
+          for (let c = 0; c < channels; c++) {
+            const a = index + c,
+              b = a + dz;
+            const low =
+              (src[a] * (1 - wx) + src[a + dx] * wx) * (1 - wy) + (src[a + dy] * (1 - wx) + src[a + dx + dy] * wx) * wy;
+            const high =
+              (src[b] * (1 - wx) + src[b + dx] * wx) * (1 - wy) + (src[b + dy] * (1 - wx) + src[b + dx + dy] * wx) * wy;
+            dst[out++] = Math.round(low * (1 - wz) + high * wz);
+          }
+        }
+      }
+    }
+    device.queue.writeTexture({ texture, mipLevel: level }, dst, { bytesPerRow: x * channels, rowsPerImage: y }, [
+      x,
+      y,
+      z,
+    ]);
+    src = dst;
+    w = x;
+    h = y;
+    d = z;
+  }
   return texture;
 }
 
@@ -109,10 +167,18 @@ export class Textures {
       usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
     });
     if (map instanceof THREE.DataTexture) {
-      device.queue.writeTexture({ texture }, map.image.data as Uint8Array<ArrayBuffer>, { bytesPerRow: width * 4 }, [
-        width,
-        height,
-      ]);
+      let data = map.image.data as Uint8Array<ArrayBuffer>;
+      if (map.format === THREE.RGFormat || map.format === THREE.RedFormat) {
+        const channels = map.format === THREE.RGFormat ? 2 : 1;
+        const rgba = new Uint8Array(width * height * 4);
+        for (let i = 0, j = 0; i < data.length; i += channels, j += 4) {
+          rgba[j] = data[i];
+          if (channels === 2) rgba[j + 1] = data[i + 1];
+          rgba[j + 3] = 255;
+        }
+        data = rgba;
+      }
+      device.queue.writeTexture({ texture }, data, { bytesPerRow: width * 4 }, [width, height]);
     } else {
       device.queue.copyExternalImageToTexture({ source, flipY: map.flipY }, { texture }, [width, height]);
     }

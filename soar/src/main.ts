@@ -60,7 +60,7 @@ import { buildingLevels, validLodDistance, validReduction, type BuildingLevels }
 import { City, NEAR_SHADOW_FILTER, SATURATION as BUILDING_SATURATION } from './city';
 import { CitySolid } from './solid';
 import { PhysicsDebug } from './physicsDebug';
-import { GpuRenderer, fallback } from './gpu/device';
+import { GpuRenderer, fallback, takeGpuFailure } from './gpu/device';
 import { GpuPicture } from './gpu/picture';
 import { EDGE_LAYER, SEE_THROUGH_LAYER, Picture, createRenderer } from './takram';
 import { ActionSounds } from './actionSounds';
@@ -200,7 +200,8 @@ function showNoclip() { panel.show('Noclip', flyer.noclip); hudClock = 1; }
 const sound = new Sound(import.meta.env.BASE_URL);
 const actions = new ActionSounds(sound);
 // --- Rendering ---
-const gpu = query.get('renderer') === 'webgl' ? null : await GpuRenderer.create();
+const gpuFailure = takeGpuFailure();
+const gpu = gpuFailure || query.get('renderer') === 'webgl' ? null : await GpuRenderer.create();
 const renderer = gpu ?? createRenderer();
 if (renderer instanceof THREE.WebGLRenderer) renderer.shadowMap.enabled = true;
 renderer.domElement.dataset.renderer = gpu ? 'webgpu' : 'webgl';
@@ -273,6 +274,7 @@ const picture = renderer instanceof GpuRenderer
 const mapClouds = picture.clouds;
 const rain = makeRain(world.blocks, picture.wisps.uniforms, picture.cloudShadows.u('shadowSky'));
 rain.mesh.layers.set(SEE_THROUGH_LAYER);
+if (picture instanceof GpuPicture) picture.rain = rain.mesh.material.uniforms;
 scene.add(rain.mesh);
 
 const view = new WorldView(world);
@@ -298,12 +300,12 @@ view.drawWispsAfterClouds(SEE_THROUGH_LAYER, {
 });
 scene.add(view.group);
 const fish = new SkyFish(world, picture.cloudShadows);
-if (picture instanceof Picture) picture.schoolLight = fish.lighting;
+picture.schoolLight = fish.lighting;
 const whale = new SkyWhale();
 world.movingFloor = whale.floor;
 const walrus = new WalrusView();
 scene.add(fish, whale, walrus);
-const city = new City([sun, sunNear], picture instanceof Picture ? picture.cityShadow : undefined);
+const city = new City([sun, sunNear], picture.cityShadow);
 if (picture instanceof GpuPicture) picture.buildings = city.paint;
 const MID_GREY = new THREE.Color(0.5, 0.5, 0.5), midGreyScene = new THREE.Color();
 const EDGE_RED = new THREE.Color(0.85, 0.01, 0.01), edgeScene = new THREE.Color(), bouncePick = new THREE.Color(), bounceScene = new THREE.Color();
@@ -318,7 +320,7 @@ function prepareWall(deadline: IdleDeadline) {
 }
 
 function setUpCity() {
-  if (picture instanceof Picture) picture.clouds.setSkyline(city.skylineSource());
+  picture.clouds.setSkyline(city.skylineSource());
   solid = new CitySolid(city.solids(), gunners.rooftops, ROOF_REACH + 200);
   solid.focus(world.spawn.pos, true);
   world.solid = solid;
@@ -2535,6 +2537,7 @@ export async function prepare(progress: (label: string, fraction: number) => voi
     sharing.openLink(),
     walrus.loadDetail(`${base}characters/walrus-lods.bin`),
     picture.atmosphere, picture.clouds.brushes, loadCharcoal(),
+    ...(picture instanceof GpuPicture ? [picture.finish.ready] : []),
     city.loadStrokes(`${base}edges/pencil.png`),
     city.load(`${base}city/buildings.glb`, world), CitySolid.ready,
     RoofProps.load(gunners, `${base}city/rooftops.glb`).then(props => { roofProps = props; }),
@@ -2589,11 +2592,12 @@ export async function prepare(progress: (label: string, fraction: number) => voi
   draw(held, 0, 0, 1);
   if (gpu) {
     const error = await gpu.device.popErrorScope();
-    if (error) fallback(error.message);
+    if (error) fallback('WebGPU startup validation • ' + error.message);
   }
 }
 
 export function play() {
+  if (gpuFailure) banner('WebGPU stopped. Running in WebGL. Reload to retry WebGPU.', 8);
   if (layout) {
     const collapse = document.getElementById('collapse');
     collapse?.addEventListener('click', syncPause);
@@ -2625,7 +2629,7 @@ export function play() {
 }
 
 // For poking at in the console.
-Object.assign(window, { soar: { picture, flyer, world, camera, cam, fey, view, gunners, gunnerBodies, effects, renderer, where, goTo, get noclip() { return flyer.noclip; }, set noclip(on: boolean) { setNoclip(on); }, get timeScale() { return timeScale.value; }, set timeScale(v: number) { timeScale.value = v; } } });
+Object.assign(window, { soar: { gpuFailure, picture, flyer, world, camera, cam, fey, view, gunners, gunnerBodies, effects, renderer, where, goTo, get noclip() { return flyer.noclip; }, set noclip(on: boolean) { setNoclip(on); }, get timeScale() { return timeScale.value; }, set timeScale(v: number) { timeScale.value = v; } } });
 
 // --- The animation's state, as monet shows its pose blend, for watching the mechanics.
 const animEl = $('anim');

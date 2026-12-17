@@ -1049,7 +1049,7 @@ export class Picture extends Lighting {
 // functions of the integer offsets alone. Bake them once, skipping zero
 // contributions. Each tap still reads the picture just once.
 const PAINT_RADIUS = 3;
-function paintKernel() {
+export function paintKernel(language: 'glsl' | 'wgsl' = 'glsl') {
   const r = PAINT_RADIUS, zeta = 2 / r, cross = 0.58;
   const eta = (zeta + Math.cos(cross)) / Math.sin(cross) ** 2;
   const totals = new Array<number>(8).fill(0);
@@ -1072,8 +1072,11 @@ function paintKernel() {
   }
   let code = '';
   for (const { x, y, weights } of taps) {
-    const sample = x || y ? `texture2D(inputBuffer, uv + vec2(${x}.0, ${y}.0) * stepPx * texelSize)` : 'inputColor';
-    code += `c = sqrt(max(${sample}.rgb, 0.0));\n`;
+    const wgsl = language === 'wgsl';
+    const offset = `vec2${wgsl ? 'f' : ''}(${x}.0, ${y}.0) * stepPx * texelSize`;
+    const sample = !x && !y ? 'inputColor' : wgsl
+      ? `textureSampleLevel(hdr, linear, uv + ${offset}, 0)` : `texture2D(inputBuffer, uv + ${offset})`;
+    code += `c = sqrt(max(${sample}.rgb, ${wgsl ? 'vec3f(0)' : '0.0'}));\n`;
     weights.forEach((w, k) => {
       if (!w) return;
       const weight = (w / totals[k]).toFixed(10);

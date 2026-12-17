@@ -2,7 +2,7 @@
 struct Frame {
   vp: mat4x4f,
   world: mat4x4f,
-  shadow: array<mat4x4f, 3>,
+  shadow: array<mat4x4f, 7>,
   eye: vec4f,       // position, focal length in pixels
   screen: vec4f,    // size, near plane, time
   sun: vec4f,       // direction and shadow strength
@@ -58,11 +58,40 @@ struct Frame {
   counts: vec4f,
   bands: array<vec4f,32>,
   styles: array<vec4f,32>,
+  bandBrush: array<vec4f,16>,
   wallAO: vec4f,
   dye: vec4f,
   wash: vec4f,
   outline: vec4f,
   options: vec4f,
+  atmosphere: vec4f, // painted sky weight, shadow strength, away direction, edge softness
+  fog: vec4f,        // inside cloud, fog within reach, contrast, fade distance
+  unpainted: vec4f,
+  probe: array<vec4f,9>,
+  local: vec4f,      // start, fade, opacity, light blend
+  shadowStyle: vec4f,// sky shadows, by height, darken, sun share
+  gain: vec4f,       // local bounce and facade contrast
+  shift: vec4f,      // bounce shift and directional buildings
+  cloudInk: vec4f,
+  awayInk: vec4f,
+  awaySun: vec4f,
+  awayShade: vec4f,
+  windows: vec4f,
+  edgeBrush: vec4f,
+  edgeWash: vec4f,   // strength, width, jitter, variation
+  folds: vec4f,      // near and close radii, fold wash, soft edge
+  strokes: vec4f,    // brush shadow, bounce texture, lit noise, dry light
+  layers: vec4f,     // separate lighting, outline scale, resolve knee, sky brush
+  shadows: vec4f,    // AO sky share, wide shadow extent and bias, full ink
+  nearShadow: vec4f,  // bias, normal bias, radius, wide normal bias
+  casters: vec4f,     // player, soldiers, static city, static bias
+  skyline: vec4f,
+  material: vec4f,   // brushwork, concrete, plant shadows, far
+  cloudRay: vec4f,  // cloud cover light direction and maximum receiver distance
+  roofMin: array<vec4f,8>,
+  roofMax: array<vec4f,8>,
+  blur: vec4f,      // maximum radius in pixels, enabled
+  school: vec4f,    // grid width, active samples, response, individual fish lighting
 }
 @group(0) @binding(0) var<uniform> f: Frame;
 const luma = vec3f(.2126, .7152, .0722);

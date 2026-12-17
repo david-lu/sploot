@@ -1,5 +1,5 @@
 import type { CloudsEffect } from '../cloudvol';
-import { volume } from './textures';
+import { Textures, volume } from './textures';
 import { bind, buffer, upload } from './device';
 
 interface Lod {
@@ -11,10 +11,17 @@ interface Lod {
 
 export class Clouds {
   private readonly lods: Lod[] = [];
+  private readonly layers: GPUBindGroupLayout;
+  private readonly textures: Textures;
   private readonly contents: GPUBindGroupLayout;
   private readonly cloud: GPURenderPipeline;
+  private readonly resolve: GPURenderPipeline;
   private readonly sky: GPURenderPipeline;
   private readonly detail: GPUTexture;
+  private wash!: GPUTextureView;
+  private dabs!: GPUTextureView;
+  private brush!: GPUTextureView;
+  private grain!: GPUTextureView;
   private readonly samplers: GPUSampler[];
   private version = -1;
   private field?: { data: GPUBuffer; puffs: GPUTexture; sea: GPUTexture; balls: GPUBindGroup; world: GPUBindGroup };
@@ -29,11 +36,37 @@ export class Clouds {
     private city: GPUTextureView,
     private actors: GPUTextureView
   ) {
-    this.contents = device.createBindGroupLayout({
-      entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }],
+    const fragment = GPUShaderStage.FRAGMENT;
+    const image = (binding: number, viewDimension: GPUTextureViewDimension = '2d'): GPUBindGroupLayoutEntry => ({
+      binding,
+      visibility: fragment,
+      texture: { viewDimension },
     });
-    const layout = device.createPipelineLayout({ bindGroupLayouts: [frame, this.contents, lighting, fog] });
-    const targets: GPUColorTargetState[] = [{ format: 'rgba16float' }];
+    const paper = [image(5), image(6), image(7, '3d')];
+    this.layers = device.createBindGroupLayout({
+      entries: [
+        image(0),
+        image(1),
+        image(2),
+        image(3),
+        { binding: 4, visibility: fragment, texture: { sampleType: 'depth', multisampled: true } },
+        ...paper,
+      ],
+    });
+    this.contents = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+        ...paper,
+        image(8, '3d'),
+      ],
+    });
+    const layout = device.createPipelineLayout({ bindGroupLayouts: [frame, this.contents, lighting] });
+    const targets: GPUColorTargetState[] = [
+      { format: 'rgba16float' },
+      { format: 'rgba16float' },
+      { format: 'rgba8unorm' },
+      { format: 'rg16float' },
+    ];
     const depthStencil: GPUDepthStencilState = {
       format: 'depth32float',
       depthCompare: 'greater-equal',
@@ -57,26 +90,109 @@ export class Clouds {
       multisample: { count: 4, alphaToCoverageEnabled: true },
       depthStencil,
     });
+    const raw = device.createBindGroupLayout({ entries: [image(0), image(1), image(2), image(3)] });
+    this.resolve = device.createRenderPipeline({
+      label: 'Cloud pigment, coverage and layer depths',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [frame, raw, lighting] }),
+      vertex: { module, entryPoint: 'fullscreen' },
+      fragment: { module, entryPoint: 'resolveCloud', targets: [targets[0], targets[1], targets[3]] },
+    });
     this.sky = device.createRenderPipeline({
       label: 'Sky and cloud sea',
-      layout,
+      layout: device.createPipelineLayout({ bindGroupLayouts: [frame, this.layers, lighting, fog] }),
       vertex: { module, entryPoint: 'fullscreen' },
-      fragment: { module, entryPoint: 'sky', targets },
+      fragment: { module, entryPoint: 'compose', targets: [{ format: 'rgba16float' }] },
       multisample: { count: 4 },
-      depthStencil: { ...depthStencil, depthWriteEnabled: false },
+      depthStencil: { ...depthStencil, depthWriteEnabled: false, depthCompare: 'always' },
     });
+    this.textures = new Textures(device);
     this.detail = volume(device, clouds.field.detail, 4);
     this.samplers = [
       device.createSampler({ minFilter: 'linear', magFilter: 'linear', mipmapFilter: 'linear' }),
       device.createSampler({
         minFilter: 'linear',
         magFilter: 'linear',
+        mipmapFilter: 'linear',
         addressModeU: 'repeat',
         addressModeV: 'repeat',
         addressModeW: 'repeat',
       }),
       device.createSampler({ minFilter: 'linear', magFilter: 'linear', compare: 'less-equal' }),
     ];
+  }
+
+  // Loading finishes before the first frame. All four textures are also
+  // used by the reference renderer and stay fixed across cloud rebakes.
+  private paper() {
+    const b = this.clouds.puffSettings;
+    this.wash ??= volume(this.device, b.tWash.value).createView();
+    this.dabs ??= volume(this.device, b.tDabs.value).createView();
+    this.grain ??= this.textures.view(b.tBrush.value);
+    this.brush ??= this.textures.view(b.tField.value);
+  }
+
+  targets(
+    width: number,
+    height: number,
+    colour: GPUTextureView,
+    data: GPUTextureView,
+    opaque: GPUTextureView,
+    depth: GPUTextureView
+  ) {
+    this.paper();
+    const owned: GPUTexture[] = [];
+    const make = (format: GPUTextureFormat, samples = 1) => {
+      const t = this.device.createTexture({
+        size: [width, height],
+        format,
+        sampleCount: samples,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | (samples === 1 ? GPUTextureUsage.TEXTURE_BINDING : 0),
+      });
+      owned.push(t);
+      return t.createView();
+    };
+    // These two multisample attachments are also used by the skyline and
+    // opaque world in separate passes. Only their resolves survive.
+    const unpainted = make('rgba16float'),
+      rawDist = make('rgba16float');
+    const drag = make('rgba8unorm'),
+      near = make('rg16float');
+    const attachments: GPURenderPassColorAttachment[] = [colour, data, make('rgba8unorm', 4), make('rg16float', 4)].map(
+      (view, i) => ({ view, resolveTarget: [unpainted, rawDist, drag, near][i], loadOp: 'clear', storeOp: 'discard' })
+    );
+    const source = bind(this.device, this.resolve.getBindGroupLayout(1), unpainted, near, drag, rawDist);
+    const pigment = make('rgba16float'),
+      dist = make('rgba16float'),
+      close = make('rg16float');
+    const resolved: GPURenderPassColorAttachment[] = [pigment, dist, close].map((view) => ({
+      view,
+      loadOp: 'clear',
+      storeOp: 'store',
+    }));
+    const group = bind(
+      this.device,
+      this.layers,
+      pigment,
+      close,
+      drag,
+      opaque,
+      depth,
+      this.brush,
+      this.grain,
+      this.dabs
+    );
+    return {
+      dist,
+      close,
+      unpainted,
+      pigment,
+      source,
+      resolved,
+      group,
+      attachments,
+      depth: make('depth32float', 4),
+      destroy: () => owned.forEach((t) => t.destroy()),
+    };
   }
 
   prepare() {
@@ -88,7 +204,16 @@ export class Clouds {
     const data = upload(this.device, field.balls.data, GPUBufferUsage.STORAGE, 'Cloud formations');
     const puffs = volume(this.device, field.puffs),
       sea = volume(this.device, field.sea);
-    const balls = bind(this.device, this.contents, { buffer: data });
+    const balls = this.device.createBindGroup({
+      layout: this.contents,
+      entries: [
+        { binding: 0, resource: { buffer: data } },
+        { binding: 5, resource: this.brush },
+        { binding: 6, resource: this.grain },
+        { binding: 7, resource: this.dabs },
+        { binding: 8, resource: this.wash },
+      ],
+    });
     const world = bind(
       this.device,
       this.lighting,
@@ -104,7 +229,20 @@ export class Clouds {
     return world;
   }
 
-  draw(pass: GPURenderPassEncoder, focal: number) {
+  paint(
+    encoder: GPUCommandEncoder,
+    target: ReturnType<Clouds['targets']>,
+    frame: GPUBindGroup,
+    lighting: GPUBindGroup,
+    focal: number
+  ) {
+    const pass = encoder.beginRenderPass({
+      label: 'Cloud pigment and coverage',
+      colorAttachments: target.attachments,
+      depthStencilAttachment: { view: target.depth, depthLoadOp: 'clear', depthClearValue: 0, depthStoreOp: 'discard' },
+    });
+    pass.setBindGroup(0, frame);
+    pass.setBindGroup(2, lighting);
     const visible = this.clouds.visiblePuffs(focal);
     pass.setPipeline(this.cloud);
     pass.setBindGroup(1, this.field!.balls);
@@ -135,6 +273,18 @@ export class Clouds {
       pass.setIndexBuffer(lod.indices, index.array instanceof Uint32Array ? 'uint32' : 'uint16');
       pass.drawIndexed(index.count, geo.instanceCount);
     }
+    pass.end();
+    const resolve = encoder.beginRenderPass({ label: 'Cloud boundary paint', colorAttachments: target.resolved });
+    resolve.setPipeline(this.resolve);
+    resolve.setBindGroup(0, frame);
+    resolve.setBindGroup(1, target.source);
+    resolve.setBindGroup(2, lighting);
+    resolve.draw(3);
+    resolve.end();
+  }
+
+  compose(pass: GPURenderPassEncoder, target: ReturnType<Clouds['targets']>) {
+    pass.setBindGroup(1, target.group);
     pass.setPipeline(this.sky);
     pass.draw(3);
   }

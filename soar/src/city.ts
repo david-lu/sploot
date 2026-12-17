@@ -26,7 +26,7 @@ import { GARDEN_FROM, GARDEN_REACH, RoofGarden, gardenMaterial } from './garden'
 import { CLOUD_LAYERS_GLSL, SCENE_DEPTH_GLSL } from './cloudDepth';
 import { CLEAR } from './looks';
 import { bindShelter, buildingShelter, type Shelter } from './shelter';
-import type { CityShadow, CityShadowBatch } from './cityShadow';
+import type { CityShadowScene, CityShadowBatch } from './cityShadow';
 import { bindDissolve, dissolveRes } from './dissolve';
 import { surfaceShadows } from './shadowColour';
 import { uploadPrefix } from './uploads';
@@ -102,7 +102,7 @@ export class City {
   private edges = { on: true, reach: 300, materials: [] as THREE.MeshLambertMaterial[], layer: -1 };
   get hasEdges() { return this.kinds.some(k => k.edges?.lines.visible); }
 
-  constructor(private readonly suns: THREE.DirectionalLight[] = [], private readonly cityShadow?: CityShadow) {
+  constructor(private readonly suns: THREE.DirectionalLight[] = [], private readonly cityShadow?: CityShadowScene) {
     suns.forEach((sun, i) => sun.shadow.camera.layers.enable(SHADOW_LAYER + i));
   }
 
@@ -424,6 +424,7 @@ export class City {
     geo.instanceCount = 0;
     // (Its own material for its own texture: each line takes the colour of the concrete it runs along.)
     const material = edgeMaterial((mesh.material as THREE.MeshStandardMaterial).map, this.tone, this.paint, shelter);
+    if (shelter) wallSurfaces.set(material, { shelter, uv: shelter.toUV });
     this.edges.materials.push(material);
     const lines = new THREE.Mesh(geo, material);
     lines.receiveShadow = true;

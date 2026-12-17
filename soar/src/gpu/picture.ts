@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { BRUSHWORK } from '../brushstroke';
+import { actorTile, positionSoldierCamera, soldierCamera } from '../actorShadows';
+import { CityShadowScene } from '../cityShadow';
 import { SATURATION } from '../city';
 import type { BuildingPaint } from '../plaster';
 import { SHADOW_UNIFORMS as shade } from '../shadowColour';
@@ -9,21 +11,30 @@ import { SEA_RELIEF } from '../puffs';
 import { QUALITY_PRESETS, type Quality } from '../quality';
 import { shadowSize } from '../mobile';
 import { GpuRenderer, bind, buffer } from './device';
+import { Horizon } from './horizon';
+import ridge from './horizon.wgsl?raw';
 import { Clouds } from './clouds';
 import { SceneDraw } from './scene';
 import frame from './frame.wgsl?raw';
 import air from './air.wgsl?raw';
+import composite from './composite.wgsl?raw';
 import cloud from './cloud.wgsl?raw';
+import materials from './materials.wgsl?raw';
 import mesh from './mesh.wgsl?raw';
-import grade from './grade.wgsl?raw';
+import pencil from './pencil.wgsl?raw';
+import schools from './schools.wgsl?raw';
+import type { SchoolLight } from '../fishLight';
+import { Finish } from './finish';
+import { VOLUMETRIC_MAX_BLUR } from '../../../src/volumetric';
 
 function targets(
   device: GPUDevice,
   width: number,
   height: number,
   fogLayout: GPUBindGroupLayout,
-  storage: GPUBindGroupLayout,
-  display: GPUBindGroupLayout
+  display: Finish,
+  cloudDraw: Clouds,
+  sceneDraw: SceneDraw
 ) {
   const size = { width, height };
   const render = GPUTextureUsage.RENDER_ATTACHMENT,
@@ -31,29 +42,40 @@ function targets(
   const colour = device.createTexture({ size, format: 'rgba16float', sampleCount: 4, usage: render });
   const depth = device.createTexture({ size, format: 'depth32float', sampleCount: 4, usage: render | sample });
   const hdr = device.createTexture({ size, format: 'rgba16float', usage: render | sample });
-  const volume = device.createTexture({
-    label: 'Air along view rays',
-    size: [Math.ceil(width / 12), Math.ceil(height / 12), 40],
-    format: 'rgba16float',
-    dimension: '3d',
-    usage: GPUTextureUsage.STORAGE_BINDING | sample,
+  const ridge = device.createTexture({ size, format: 'rgba16float', sampleCount: 4, usage: render });
+  const ridgeDepth = device.createTexture({ size, format: 'depth24plus', sampleCount: 4, usage: render });
+  const skyline = device.createTexture({ size, format: 'rgba16float', usage: render | sample });
+  const layer = skyline.createView();
+  const opaque = device.createTexture({ size, format: 'rgba16float', usage: render | sample });
+  const surface = opaque.createView();
+  const depthView = depth.createView();
+  const cloud = cloudDraw.targets(width, height, colour.createView(), ridge.createView(), surface, depthView);
+  const backdrop = device.createBindGroup({
+    layout: fogLayout,
+    entries: [
+      { binding: 2, resource: layer },
+      { binding: 3, resource: cloud.dist },
+    ],
   });
-  const view = volume.createView();
-  const fog = device.createBindGroup({ layout: fogLayout, entries: [{ binding: 1, resource: view }] });
-  const output = bind(device, storage, view);
-  const post = bind(device, display, hdr.createView(), depth.createView());
+  const post = display.targets(width, height, hdr.createView(), surface, depthView, cloud.pigment, cloud.unpainted);
   return {
     width,
     height,
-    fog,
-    output,
+    backdrop,
     post,
-    volume,
+    surface,
+    cloud,
+    visibility: sceneDraw.visibility(depthView, cloud.close, cloud.dist),
+    ridge: ridge.createView(),
+    ridgeDepth: ridgeDepth.createView(),
+    layer,
     colour: colour.createView(),
-    depth: depth.createView(),
+    depth: depthView,
     hdr: hdr.createView(),
     destroy() {
-      for (const t of [colour, depth, hdr, volume]) t.destroy();
+      post.destroy();
+      cloud.destroy();
+      for (const t of [colour, depth, hdr, ridge, ridgeDepth, skyline, opaque]) t.destroy();
     },
   };
 }
@@ -79,21 +101,25 @@ export class GpuPicture extends Lighting {
   readonly edges = { enabled: false, uniforms: this.wisps.uniforms };
   private readonly device: GPUDevice;
   private readonly sceneDraw: SceneDraw;
+  private readonly horizon: Horizon;
   private readonly cloudDraw: Clouds;
-  private readonly scatter: GPUComputePipeline;
-  private readonly finish: GPURenderPipeline;
+  readonly finish: Finish;
   private readonly frameBuffer: GPUBuffer;
   private readonly frameGroup: GPUBindGroup;
-  private readonly empty: GPUBindGroup;
   private readonly input: GPUBindGroupLayout;
-  private readonly output: GPUBindGroupLayout;
   private readonly shadows: GPUTextureView[];
-  private readonly actor = new THREE.OrthographicCamera(-24, 24, 24, -24, 1, 220);
+  readonly cityShadow = new CityShadowScene();
+  private readonly actor = new THREE.OrthographicCamera(-4, 4, 4, -4, 37, 190);
+  private readonly soldiers = soldierCamera();
+  private readonly focus = new THREE.Vector3();
+  private playerOn = false;
+  private soldiersOn = false;
   private readonly player = new THREE.Vector3();
-  private readonly matrices = Array.from({ length: 3 }, () => new THREE.Matrix4());
+  private readonly matrices = Array.from({ length: 7 }, () => new THREE.Matrix4());
   private readonly vp = new THREE.Matrix4();
-  private readonly data = new Float32Array(1280);
+  private readonly data = new Float32Array(1536);
   buildings?: BuildingPaint;
+  rain?: Record<string, THREE.IUniform>;
   private sized?: ReturnType<typeof targets>;
   time = 0;
   private quality: Quality = QUALITY_PRESETS.High;
@@ -111,9 +137,8 @@ export class GpuPicture extends Lighting {
   ) {
     super(camera, sun, base, clouds);
     const device = (this.device = renderer.device);
-    const compute = GPUShaderStage.COMPUTE,
-      fragment = GPUShaderStage.FRAGMENT;
-    const all = compute | fragment | GPUShaderStage.VERTEX;
+    const fragment = GPUShaderStage.FRAGMENT;
+    const all = fragment | GPUShaderStage.VERTEX | GPUShaderStage.COMPUTE;
     const layout = (entries: GPUBindGroupLayoutEntry[]) => device.createBindGroupLayout({ entries });
     const uniform = layout([{ binding: 0, visibility: all, buffer: {} }]);
     this.frameBuffer = buffer(device, 'Lighting and view', this.data.byteLength, GPUBufferUsage.UNIFORM);
@@ -123,26 +148,27 @@ export class GpuPicture extends Lighting {
       { binding: 1, visibility: all, sampler: {} },
       { binding: 2, visibility: all, sampler: { type: 'comparison' } },
       { binding: 3, visibility: all, texture: { sampleType: 'depth', viewDimension: '2d-array' } },
-      { binding: 4, visibility: all, texture: { sampleType: 'depth' } },
+      { binding: 4, visibility: all, texture: { sampleType: 'depth', viewDimension: '2d-array' } },
       { binding: 5, visibility: all, texture: { viewDimension: '3d' } },
       { binding: 6, visibility: all, texture: { viewDimension: '3d' } },
       { binding: 7, visibility: all, texture: {} },
     ]);
-    this.output = layout([
-      { binding: 0, visibility: compute, storageTexture: { format: 'rgba16float', viewDimension: '3d' } },
+    this.input = layout([
+      { binding: 2, visibility: fragment, texture: {} },
+      { binding: 3, visibility: fragment, texture: {} },
     ]);
-    this.input = layout([{ binding: 1, visibility: fragment, texture: { viewDimension: '3d' } }]);
-    const empty = layout([]);
-    this.empty = bind(device, empty);
-    const city = shadowTexture(device, shadowSize, 2),
-      actor = shadowTexture(device, 2048, 1);
-    this.shadows = [0, 1].map((baseArrayLayer) => city.createView({ baseArrayLayer, arrayLayerCount: 1, dimension: '2d' }));
-    this.shadows.push(actor.createView());
-    const module = device.createShaderModule({ label: 'Sky, air and surfaces', code: frame + air + cloud + mesh });
-    this.scatter = device.createComputePipeline({
-      label: 'Integrate atmosphere',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [uniform, empty, lighting, this.output] }),
-      compute: { module, entryPoint: 'scatter' },
+    this.horizon = new Horizon(device, frame + air + ridge, uniform, lighting);
+    const city = shadowTexture(device, shadowSize, 3),
+      actor = shadowTexture(device, actorTile, 4);
+    this.shadows = [0, 1].map((baseArrayLayer) =>
+      city.createView({ baseArrayLayer, arrayLayerCount: 1, dimension: '2d' })
+    );
+    for (let i = 0; i < 4; i++)
+      this.shadows.push(actor.createView({ baseArrayLayer: i, arrayLayerCount: 1, dimension: '2d' }));
+    this.shadows.push(city.createView({ baseArrayLayer: 2, arrayLayerCount: 1, dimension: '2d' }));
+    const module = device.createShaderModule({
+      label: 'Sky, air and surfaces',
+      code: frame + air + cloud + composite + materials + mesh + pencil + schools,
     });
     this.sceneDraw = new SceneDraw(device, module, uniform, lighting, this.input);
     this.cloudDraw = new Clouds(
@@ -155,21 +181,11 @@ export class GpuPicture extends Lighting {
       city.createView(),
       actor.createView()
     );
-    const display = device.createShaderModule({ label: 'Display grade', code: frame + grade });
-    this.finish = device.createRenderPipeline({
-      label: 'Resolve colour and grade',
-      layout: device.createPipelineLayout({
-        bindGroupLayouts: [
-          uniform,
-          layout([
-            { binding: 0, visibility: fragment, texture: {} },
-            { binding: 1, visibility: fragment, texture: { sampleType: 'depth', multisampled: true } },
-          ]),
-        ],
-      }),
-      vertex: { module: display, entryPoint: 'fullscreen' },
-      fragment: { module: display, entryPoint: 'finish', targets: [{ format: renderer.format }] },
-    });
+    this.finish = new Finish(device, uniform, renderer.format);
+  }
+
+  set schoolLight(light: SchoolLight) {
+    this.sceneDraw.setSchools(light);
   }
 
   setQuality(q: Quality, nearCloudRange = 0) {
@@ -192,7 +208,9 @@ export class GpuPicture extends Lighting {
   playerShadow(roots: THREE.Object3D[]) {
     this.sceneDraw.playerShadow(roots);
   }
-  playerAt(x: number, y: number, z: number) {
+  playerAt(x: number, y: number, z: number, on: boolean, soldiers = false) {
+    this.playerOn = on;
+    this.soldiersOn = on && soldiers;
     this.player.set(x, y, z);
     this.clouds.uniforms.get('cloudHazePlayer')!.value.copy(this.player);
   }
@@ -200,21 +218,39 @@ export class GpuPicture extends Lighting {
   private shadowPasses(encoder: GPUCommandEncoder) {
     const wide = this.cloudShadows.cityWide!,
       near = this.cloudShadows.cityNear!;
+    const baked = this.cityShadow.prepare(this.shadowDir, wide.castShadow && wide.shadow.intensity > 0);
     if (!wide.castShadow) return;
-    this.actor.position.copy(this.player).addScaledVector(this.shadowDir, 80);
-    this.actor.lookAt(this.player);
-    this.actor.updateMatrixWorld();
-    for (let i = 0; i < 3; i++) {
-      const light = i === 0 ? wide : near;
+    if (this.playerOn) {
+      this.actor.up.set(0, 1, 0);
+      if (Math.abs(this.shadowDir.y) > 0.99) this.actor.up.set(0, 0, 1);
+      this.actor.position.copy(this.player).addScaledVector(this.shadowDir, 40);
+      this.actor.lookAt(this.player);
+      this.actor.updateMatrixWorld();
+    }
+    if (this.soldiersOn) positionSoldierCamera(this.soldiers, this.focus, this.camera.position, this.shadowDir);
+    // Two live city cascades, the player, three soldier cascades, then the
+    // fixed city projection that only changes when the sun moves.
+    for (let i = 0; i < this.matrices.length; i++) {
       let camera = this.actor;
       if (i < 2) {
+        const light = i === 0 ? wide : near;
         if (!light.shadow.needsUpdate && !this.shadowsStale) continue;
         light.shadow.updateMatrices(light);
         light.shadow.needsUpdate = false;
         camera = light.shadow.camera;
+      } else if (i === 6) {
+        if (!baked) continue;
+        camera = baked;
+      } else if (i === 2) {
+        if (!this.playerOn) continue;
+      } else {
+        if (!this.soldiersOn) continue;
+        camera = this.soldiers;
+        camera.zoom = 5 ** (3 - i);
+        camera.updateProjectionMatrix();
       }
       this.matrices[i].multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-      this.sceneDraw.collect(this.scene, camera, i);
+      this.sceneDraw.collect(i === 6 ? this.cityShadow.scene : this.scene, camera, i);
       const pass = encoder.beginRenderPass({
         label: 'Shadow ' + i,
         colorAttachments: [],
@@ -232,7 +268,14 @@ export class GpuPicture extends Lighting {
     this.shadowsStale = !this.shadowsKept;
   }
 
-  private writeFrame(width: number, height: number) {
+  private readonly probe = new THREE.SphericalHarmonics3();
+
+  override light(sun: THREE.DirectionalLight, sky: THREE.LightProbe, dt: number, nearSun?: THREE.DirectionalLight) {
+    super.light(sun, sky, dt, nearSun);
+    this.probe.copy(sky.sh).scale(sky.intensity);
+  }
+
+  private writeFrame(width: number, height: number, dt: number) {
     const { camera, clouds, quality: q, data: d } = this;
     const focal = height * 0.5 * camera.projectionMatrix.elements[5];
     const p = this.vp.copy(camera.projectionMatrix);
@@ -242,7 +285,7 @@ export class GpuPicture extends Lighting {
     p.multiply(camera.matrixWorldInverse).toArray(d);
     camera.matrixWorld.toArray(d, 16);
     this.matrices.forEach((m, i) => m.toArray(d, 32 + 16 * i));
-    let at = 80;
+    let at = 16 * (2 + this.matrices.length);
     const vec = (x: number, y: number, z: number, w: number) => {
       d[at++] = x;
       d[at++] = y;
@@ -304,8 +347,18 @@ export class GpuPicture extends Lighting {
       +(paint?.gardens.value ?? false),
       shade.buildingSpecular.value
     );
-    vec(shade.localShadowDepth.value, shade.lightSkyFade.value, shade.skyShadowFill.value, shade.skyShadowContrast.value);
-    vec(shade.buildingBounce.value, shade.distantSunlight.value, shade.surfaceSpecularity.value, shade.surfaceWetness.value);
+    vec(
+      shade.localShadowDepth.value,
+      shade.lightSkyFade.value,
+      shade.skyShadowFill.value,
+      shade.skyShadowContrast.value
+    );
+    vec(
+      shade.buildingBounce.value,
+      shade.distantSunlight.value,
+      shade.surfaceSpecularity.value,
+      shade.surfaceWetness.value
+    );
     vec(u('paintDirection').x, u('paintDirection').y, u('paintBand').y, u('skyHazeMix'));
     copy(u('paintRamps'));
     for (const key of ['paintTowardStops', 'paintAwayStops']) for (const stop of u(key)) copy(stop);
@@ -322,31 +375,82 @@ export class GpuPicture extends Lighting {
       b.cloudShadowSoftness.value,
       b.cloudAO.value,
       b.cloudBounce.value,
-      THREE.MathUtils.smoothstep(this.sunDir.y, -0.03, 0.05)
+      0.55 + 0.45 * THREE.MathUtils.smoothstep(this.sunDir.y, -0.04, 0.1)
     );
     vec(u('cloudHalfToneWidth'), u('cloudHighlightSoftness'), u('cloudAwaySoftness'), u('cloudSkylight'));
     copy(b.bounceColour.value, b.brushSoft.value);
     copy(clouds.awayRamp[4], b.billows.value);
     vec(b.bandCount.value, b.bounceBandCount.value, b.awayBandCount.value, b.awayBounceCount.value);
-    for (const key of ['bandToward', 'bandAway', 'bandStyle', 'awayBandStyle']) for (const stop of b[key].value) copy(stop);
+    for (const key of ['bandToward', 'bandAway', 'bandStyle', 'awayBandStyle'])
+      for (const stop of b[key].value) copy(stop);
+    for (const brush of b.bandBrush.value) vec(brush.x, brush.y, 0, 0);
     if (paint) {
       const ao = paint.occlusion;
       vec(ao.wallMode.value, ao.wallStrength.value, ao.wallReach.value, +ao.wallMask.value);
       copy(ao.wallDye.value, ao.wallBrush.value);
       vec(ao.wallBrushSize.value, paint.washWidth.value, paint.washStrength.value, 0);
     } else at += 12;
-    vec(q.cloudInk ? u('olWidth') : 0, u('olDark'), u('olGrain'), u('olByDist'));
+    vec(q.cloudInk || range.y > 0 ? u('olWidth') : 0, u('olDark'), u('olGrain'), u('olByDist'));
     vec(+q.richPaint, +q.smaa, q.effectAA, this.ao.uniforms.get('aoRadius')!.value);
+    vec(u('paintOn') * u('paintDay'), u('hazeShadowStrength'), u('awayHazeLight').y, b.edgeSoft.value);
+    vec(u('inCloud'), +u('fogInReach'), u('distantCloudContrast'), u('cloudFadeDistance'));
+    copy(clouds.light.horizon);
+    for (const c of this.probe.coefficients) copy(c);
+    vec(
+      shade.localShadowStart.value,
+      shade.localShadowFade.value,
+      shade.localShadowOpacity.value,
+      shade.lightSkyBlend.value
+    );
+    vec(
+      +shade.skyShadows.value,
+      +shade.shadowByHeight.value,
+      shade.skyShadowDarkenFactor.value,
+      this.cloudShadows.u('sunShare').value
+    );
+    copy(shade.localBounceGain.value, shade.facadeContrast.value);
+    copy(shade.bounceShift.value, shade.directionalBuildings.value);
+    copy(shade.cloudShadowColour.value);
+    copy(shade.awayShadowColour.value);
+    copy(shade.buildingAwayLit.value, shade.buildingAwaySunlight.value);
+    copy(shade.buildingAwayShade.value, shade.buildingAwayBounce.value);
+    vec(
+      shade.windowDepth.value,
+      shade.buildingAwayWindowDepth.value,
+      shade.windowFadeDistance.value,
+      shade.buildingAwaySpecular.value
+    );
+    clouds.setPaintSize(height / ratio, height);
+    copy(u('edgeBrush'));
+    copy(u('edgeWash'), u('washVariation'));
+    vec(clouds.foldRadius.value.x, clouds.foldRadius.value.y, clouds.foldWash.value, u('softEdge'));
+    vec(b.brushShadow.value, b.bounceTexture.value, b.litNoise.value, b.dryLight.value);
+    vec(+q.separateHaze, u('olRatio'), u('resolveKnee'), u('skyBrushwork'));
+    vec(this.ao.uniforms.get('skyShare')!.value, light.shadow.camera.right, light.shadow.bias, +q.cloudInk);
+    const closeShadow = this.cloudShadows.cityNear!.shadow;
+    vec(closeShadow.bias, closeShadow.normalBias, closeShadow.radius, light.shadow.normalBias);
+    const baked = this.cityShadow.uniforms;
+    vec(+this.playerOn, +this.soldiersOn, +baked.cityBakedOn.value, baked.cityBakedBias.value.x);
+    copy(u('skylineTone'), +!!clouds.skyline);
+    vec(BRUSHWORK.value, +(paint?.paintConcrete.value ?? false), +(paint?.plantShadows.value ?? false), camera.far);
+    copy(this.cloudShadows.u('csSun').value, this.cloudShadows.u('csFar').value);
+    if (this.rain?.roofs.value) {
+      for (const key of ['roofMin', 'roofMax']) for (const corner of this.rain[key].value) copy(corner);
+    } else at += 64;
+    vec(VOLUMETRIC_MAX_BLUR, +u('hazeHasBlur'), 0, 0);
+    const school = this.sceneDraw.schools.light;
+    vec(school.width, school.sampleCount, 1 - Math.exp(-dt / 0.18), +q.fishLight);
     this.device.queue.writeBuffer(this.frameBuffer, 0, d, 0, at);
     return focal;
   }
 
-  render() {
+  render(dt: number) {
+    this.clouds.updateFog(this.camera.position, dt);
     const { device, renderer, sceneDraw } = this;
     const { width, height } = renderer.domElement;
     if (!this.sized || width !== this.sized.width || height !== this.sized.height) {
       this.sized?.destroy();
-      this.sized = targets(device, width, height, this.input, this.output, this.finish.getBindGroupLayout(1));
+      this.sized = targets(device, width, height, this.input, this.finish, this.cloudDraw, sceneDraw);
     }
     const size = this.sized;
     this.wisps.uniforms.uRes.value.set(width, height);
@@ -357,43 +461,59 @@ export class GpuPicture extends Lighting {
     sceneDraw.begin();
     const encoder = device.createCommandEncoder({ label: 'Soar' });
     this.shadowPasses(encoder);
-    const focal = this.writeFrame(width, height);
+    const focal = this.writeFrame(width, height, dt);
     const lighting = this.cloudDraw.prepare();
-    const air = encoder.beginComputePass({ label: 'Atmosphere' });
-    air.setPipeline(this.scatter);
-    air.setBindGroup(0, this.frameGroup);
-    air.setBindGroup(1, this.empty);
-    air.setBindGroup(2, lighting);
-    air.setBindGroup(3, size.output);
-    air.dispatchWorkgroups(Math.ceil(size.volume.width / 8), Math.ceil(size.volume.height / 8));
-    air.end();
-
+    sceneDraw.lightSchools(encoder, this.frameGroup, lighting);
+    if (this.clouds.skyline && !sceneDraw.mask) {
+      this.horizon.render(encoder, this.clouds.skyline, size, this.frameGroup, lighting);
+    }
+    if (!sceneDraw.mask) this.cloudDraw.paint(encoder, size.cloud, this.frameGroup, lighting, focal);
     sceneDraw.collect(this.scene, this.camera);
     const world = encoder.beginRenderPass({
       label: 'World',
       colorAttachments: [
-        { view: size.colour, resolveTarget: size.hdr, loadOp: 'clear', clearValue: [1, 1, 1, 1], storeOp: 'discard' },
+        {
+          view: size.colour,
+          resolveTarget: sceneDraw.mask ? size.hdr : size.surface,
+          loadOp: 'clear',
+          clearValue: sceneDraw.mask ? [1, 1, 1, 1] : [0, 0, 0, 0],
+          storeOp: 'discard',
+        },
       ],
       depthStencilAttachment: { view: size.depth, depthLoadOp: 'clear', depthClearValue: 0, depthStoreOp: 'store' },
     });
     world.setBindGroup(0, this.frameGroup);
     world.setBindGroup(2, lighting);
-    world.setBindGroup(3, size.fog);
+    world.setBindGroup(3, size.backdrop);
     sceneDraw.draw(world);
-    if (!sceneDraw.mask) this.cloudDraw.draw(world, focal);
-    sceneDraw.draw(world, true);
     world.end();
+    sceneDraw.drawLines(encoder, size.surface, this.frameGroup, lighting, size.visibility);
+    if (!sceneDraw.mask) {
+      const mix = encoder.beginRenderPass({
+        label: 'Cloud contact, air and translucent effects',
+        colorAttachments: [{ view: size.colour, resolveTarget: size.hdr, loadOp: 'clear', storeOp: 'discard' }],
+        depthStencilAttachment: { view: size.depth, depthReadOnly: true },
+      });
+      mix.setBindGroup(0, this.frameGroup);
+      mix.setBindGroup(2, lighting);
+      mix.setBindGroup(3, size.backdrop);
+      this.cloudDraw.compose(mix, size.cloud);
+      mix.setBindGroup(3, size.visibility);
+      sceneDraw.draw(mix, true);
+      mix.end();
+    }
     sceneDraw.end();
 
-    const display = encoder.beginRenderPass({
-      label: 'Display',
-      colorAttachments: [{ view: renderer.context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store' }],
-    });
-    display.setPipeline(this.finish);
-    display.setBindGroup(0, this.frameGroup);
-    display.setBindGroup(1, size.post);
-    display.draw(3);
-    display.end();
+    size.post.render(
+      encoder,
+      this.frameGroup,
+      renderer.context.getCurrentTexture().createView(),
+      sceneDraw.mask,
+      this.clouds.haze.uniforms.hazeHasBlur.value,
+      this.bloomOn,
+      this.paintWidth > 0,
+      this.quality.smaa
+    );
     device.queue.submit([encoder.finish()]);
   }
 }

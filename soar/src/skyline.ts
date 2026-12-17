@@ -238,9 +238,11 @@ export class Skyline {
     type: THREE.HalfFloatType, samples: 4, resolveDepthBuffer: false, storeMultisampledDepthBuffer: false,
   });
   private readonly scene = new THREE.Scene();
+  readonly banks = cloudBanks();
+  towers?: ReturnType<typeof skylineTowers>;
 
   constructor(private readonly sun: THREE.IUniform, tDetail: THREE.IUniform) {
-    const banks = new THREE.Mesh(cloudBanks(), new THREE.ShaderMaterial({
+    const banks = new THREE.Mesh(this.banks, new THREE.ShaderMaterial({
       glslVersion: THREE.GLSL3, vertexShader: VERT, fragmentShader: FRAG, defines: { BANK: 1 }, uniforms: { sun, tDetail },
     }));
     banks.frustumCulled = false;
@@ -249,6 +251,7 @@ export class Skyline {
 
   addTowers(source: SkylineSource) {
     const mesh = skylineTowers(source, this.sun);
+    this.towers = mesh;
     if (mesh) this.scene.add(mesh);
   }
 
