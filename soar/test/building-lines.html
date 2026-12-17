@@ -12,6 +12,7 @@
   import { City, NEAR_SHADOW_FILTER, SATURATION } from '../src/city';
   import { buildingLevels } from '../src/buildingLod';
   import { skylineTowers } from '../src/skyline';
+  import { bindPlaster } from '../src/plaster';
   import { bindShelter, buildingShelter } from '../src/shelter';
   import { SEA_SIZE } from '../src/world';
   import { BRUSHWORK } from '../src/brushstroke';
@@ -964,7 +965,7 @@
     const dry = glint(0, '', undefined, 0), wet = glint(0, '', undefined, 1);
     const specOK = dry > 5 && wet > dry && Math.abs(glint(0, 'building', undefined, 0)) < 2;
     output.textContent += `${specOK ? 'PASS' : 'FAIL'}  specularity on dry and wet paint  ${[dry, wet].map(Math.round)}\n`;
-    // A plain wall isolates the reflection from the plaster and cast wash.
+    // Isolate the reflection on a plain wall, with and without the building brush.
     // Check the dry glint and the wet sky independently, then shift the
     // projection by four pixels and compare the same points on the wall.
     const brush = BRUSHWORK.value;
@@ -972,7 +973,13 @@
     roof.material.color.set('#303343');
     caster.castShadow = false;
     picture.shadowsStale = true;
-    for (const film of [0, 1]) {
+    const plainWall = roof.material, brushedWall = plainWall.clone();
+    brushedWall.onBeforeCompile = shader => {
+      surfaceShadows(shader);
+      bindPlaster(shader);
+    };
+    for (const film of [0, 1]) for (const building of [false, true]) {
+      roof.material = building ? brushedWall : plainWall;
       if (film) {
         // At grazing incidence the sky shows clearly even with the sun glint off.
         camera.position.set(-0.46, -slope, 0.89).setLength(4);
@@ -984,23 +991,30 @@
         return frame(false, false);
       }
       const plain = paint(0, 0), matte = paint(1, 0);
-      const smooth = paint(0), dabs = paint(1);
+      const smooth = paint(0), painted = paint(1);
       camera.setViewOffset(320, 200, 4, 0, 320, 200);
       const moved = paint(1);
       camera.clearViewOffset();
-      let lighter = 0, darker = 0, drift = 0, off = 0;
+      let lighter = 0, darker = 0, drift = 0, off = 0, across = 0, along = 0;
       for (let y = 60; y < 140; y++) for (let x = 132; x < 188; x++) {
         const i = 4 * (320 * y + x);
         const value = (pixels, at = i) => brightness(pixels.subarray(at, at + 3));
-        const change = value(dabs) - value(smooth);
+        const delta = at => value(painted, at) - value(smooth, at);
+        const change = delta(i);
+        across += Math.abs(change - delta(i + 4));
+        along += Math.abs(change - delta(i + 4 * 320));
         if (change > 2) lighter++;
         if (change < -2) darker++;
-        if (Math.abs(value(moved, i - 16) - value(dabs)) > 2) drift++;
+        if (Math.abs(value(moved, i - 16) - value(painted)) > 2) drift++;
         off = Math.max(off, Math.abs(value(matte) - value(plain)));
       }
       const stable = Math.min(lighter, darker) > 50 && drift < 10 && off < 2;
-      output.textContent += `${stable ? 'PASS' : 'FAIL'}  ${film ? 'wet sky' : 'dry sun'} dabs, lighter, darker, drift and off  ${[lighter, darker, drift, off]}\n`;
+      // The glint should vary much faster across upright strokes than along them.
+      const directional = !building || across > 3 * along;
+      output.textContent += `${stable && directional ? 'PASS' : 'FAIL'}  ${film ? 'wet sky' : 'dry sun'} ${building ? 'strokes' : 'dabs'}, lighter, darker, drift, off and across/along  ${[lighter, darker, drift, off, (across / along).toFixed(2)]}\n`;
     }
+    roof.material = plainWall;
+    brushedWall.dispose();
     BRUSHWORK.value = brush;
     roof.material.color.copy(wallPaint);
     // Hold the reflection angle fixed. Only the amount of intervening air changes.

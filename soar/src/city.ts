@@ -21,7 +21,7 @@ import { QUALITY_PRESETS, type Quality } from './quality';
 import * as THREE from 'three';
 import { buildingLevels, detailShare, type BuildingLevels } from './buildingLod';
 import { maskBuildingLines } from './actorShadows';
-import { bindConcrete, BuildingPaint } from './plaster';
+import { bindConcrete, bindPlaster, BuildingPaint } from './plaster';
 import { GARDEN_FROM, GARDEN_REACH, RoofGarden, gardenMaterial } from './garden';
 import { CLOUD_LAYERS_GLSL, SCENE_DEPTH_GLSL } from './cloudDepth';
 import { CLEAR } from './looks';
@@ -770,6 +770,7 @@ function dissolving<T extends THREE.Material>(m: T, shelter: Shelter, unpack: TH
     } else {
       // The exposed bars use a separate photographic rust map. Keep its
       // cutouts and a little variation over a common steel undercoat.
+      bindPlaster(shader);
       shader.uniforms.paintConcrete = painted.paintConcrete;
       shader.fragmentShader = 'uniform bool paintConcrete;\n' + shader.fragmentShader.replace('#include <color_fragment>', `
         if (paintConcrete) {

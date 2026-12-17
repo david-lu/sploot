@@ -257,6 +257,19 @@ export const SHADOW_COLOUR_GLSL = /* glsl */ `
 
 const SUN_REFLECTION_GLSL = /* glsl */ `
   uniform float buildingSpecular, distantSunlight, soarFadeFrom;
+  #ifdef CITY_PLASTER
+    // Project along the upright face and lay the brush flat on the roof.
+    // Both layers stay fixed to the building while the highlight moves.
+    float wallStroke(vec3 p, vec3 n, float footprint) {
+      if (brushwork <= 0.0 || footprint >= 2.0) return 0.0;
+      vec2 uv = abs(n.y) > 0.75 ? p.xz : vec2(p.x - p.z, p.y);
+      float texels = footprint * float(textureSize(plaster, 0).x);
+      float body = textureLod(plaster, uv / 10.0, log2(max(1.0, texels / 10.0))).a;
+      float tips = textureLod(plaster, (uv + vec2(0.14 * uv.y, 0.0)) / 3.7, log2(max(1.0, texels / 3.7))).a;
+      float ink = body - 0.5 + 0.55 * (tips - 0.5);
+      return brushwork * (1.0 - smoothstep(0.35, 2.0, footprint)) * clamp(3.35 * ink, -1.0, 1.0);
+    }
+  #endif
   vec3 sunReflection(vec3 n, vec3 eye, vec3 beam, float polish, float dab, vec3 sun, float facing) {
     float wall = 1.0 - smoothstep(0.15, 0.75, abs(n.y));
     #ifdef CITY_CONCRETE
@@ -534,7 +547,11 @@ export function surfaceShadows(shader: THREE.WebGLProgramParametersWithUniforms)
         vec3 sun = normalize(shadowSun);
         float sunFacing = min(dot(n, sun), dot(n, eye));
         bool glint = sunFacing > 0.0 && sun.y > 0.0 && reflectionStrength > 0.0 && exposureToSun > 0.0;
-        float dab = (glint || surfaceWetness > 0.0) ? reflectionDabs(castPoint, footprint) : 0.0;
+        #ifdef CITY_PLASTER
+          float dab = (glint || surfaceWetness > 0.0) ? wallStroke(castPoint, n, footprint) : 0.0;
+        #else
+          float dab = (glint || surfaceWetness > 0.0) ? reflectionDabs(castPoint, footprint) : 0.0;
+        #endif
         if (glint) reflection = surfaceSpecularity * reflectionStrength
           * sunReflection(n, eye, sunlight, polish, dab, sun, sunFacing);
         if (surfaceWetness > 0.0) {

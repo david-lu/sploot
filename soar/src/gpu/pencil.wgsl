@@ -223,7 +223,7 @@ fn pencilFace(surface: Surface, ink: Ink, n: vec3f, base: vec3f,
   if f.material.y>0. { paint = concreteGrain(base,1.-smoothstep(20.,145.,d))*ink.ground; }
   paint = mix(paint,ink.moss.rgb,ink.moss.a);
   let tint = max(vec3f(0),mix(vec3f(dot(paint,luma)),paint,f.wall.y));
-  let colour = paintedSurface(surface,n,n,tint,d,ray,blocked,ink.recess,ink.joint,0.,0.);
+  let colour = paintedSurface(surface,n,n,tint,d,ray,blocked,ink.recess,ink.joint,0.,0.,0.);
   // Carry sun exposure so a recessed line receives cloud shade only once.
   return vec4f(colour,visibility*facing);
 }

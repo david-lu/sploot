@@ -391,11 +391,13 @@ well as triangle counts before replacing the game asset.
 **Rain.** Wet surfaces reflect the sky probe more strongly at grazing angles.
 The direct highlight follows the visible sun and the same shadow coverage as
 the underlying paint. **Specularity** scales both reflections, dry building
-glints and enabled cloud sheen before haze. Watercolour dabs vary the width
-and brightness of glints and break up grazing sky reflections. Buildings use
-world coordinates, moving models use their undeformed paint coordinates and
-leaves reuse the pigment on each blade. Filter the small marks first as the
-surface recedes. Cloud sheen saturates at its full highlight colour. Apply
+glints and enabled cloud sheen before haze. On buildings, tapered strokes vary
+the width and brightness of glints and break up grazing sky reflections.
+The strokes stay fixed to the wall or roof as the reflection moves. The
+plaster map stores their pressure in alpha, separate from the colour wash.
+Moving models use watercolour dabs in their undeformed paint coordinates
+and leaves reuse the pigment on each blade. Filter the small marks first as
+the surface recedes. Cloud sheen saturates at its full highlight colour. Apply
 the dabs through the colour boundary check on puffs and the slope change on
 the distant deck. Check the launch
 roof with **Rainfall** at zero, then vary **Surface wetness** while looking

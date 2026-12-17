@@ -1283,7 +1283,7 @@ let mouseLook: HTMLInputElement;
   });
   panel.percentSlider(picture, {
     label: SKY_KNOBS.brushwork, value: options.brushwork,
-    tip: 'Adjust the dabs in highlights and the brush marks on Fey’s hair, moss, plaster, baked façades, rooftop equipment, the sky, the whale, the walrus, shadow edges and cloud transitions. Bounce texture controls cloud bounce separately.',
+    tip: 'Adjust the strokes in building reflections, dabs in other highlights and brush marks on Fey’s hair, moss, plaster, baked façades, rooftop equipment, the sky, the whale, the walrus, shadow edges and cloud transitions. Bounce texture controls cloud bounce separately.',
     set: (v) => { options.brushwork = v; applyOptions(); },
   });
   panel.number(picture, { label: SKY_KNOBS.paintFilter, tip: 'Width of the paint filter in pixels. Choose the filter in Quality. Set to zero to skip the pass.', value: options.paintFilter, min: 0, max: 8, step: 0.5, reset: CLEAR.paintFilter, format: (v) => `${v.toFixed(1)} px`, set: (v) => { options.paintFilter = v; applyOptions(); } });

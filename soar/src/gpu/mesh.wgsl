@@ -406,11 +406,13 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
       sun *= mix(1.,cover,f.shadowStyle.w);
     }
     let blocked = (1.-sun)*smoothstep(0.,.1,dot(n,f.sun.xyz));
-    let colour = paintedSurface(v,n,n,paint,d,ray,blocked,recess,vec3f(1),.5,1.);
+    let colour = paintedSurface(v,n,n,paint,d,ray,blocked,recess,vec3f(1),.5,1.,wallStroke(v));
     checkCoverage(v,base.a);
     return vec4f(colour,select(1.,base.a,translucent));
   }
+  var stroke = 0.;
   if draw.uv1.w > 0 {
+    stroke = wallStroke(v);
     joint = wallJoint(v,d);
     if draw.fx.x > 0 {
       let uvx = dpdx(v.uv);
@@ -456,7 +458,7 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
     if draw.charcoal.x>0. {
       colour = charcoal(v,normal,-ray,base.rgb,occluded);
     } else if draw.uv1.w>0. || kind==2 {
-      colour = paintedSurface(v,normal,plane,base.rgb,d,ray,occluded,recess,joint,polish,bare);
+      colour = paintedSurface(v,normal,plane,base.rgb,d,ray,occluded,recess,joint,polish,bare,stroke);
     } else {
       colour = base.rgb*(irradiance(normal)+f.beam.rgb*saturate(dot(normal,f.sun.xyz))*(1.-occluded))*invPi;
     }

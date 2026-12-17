@@ -28,6 +28,33 @@ function paintTexture(data: Uint8Array, size: number, format: THREE.PixelFormat)
   return texture;
 }
 
+// Store tapered strokes in the unused alpha of the plaster map. A bristle
+// carries the same amount of paint down its length and lifts off separately
+// from its neighbours. Wrapping each stroke also preserves the mip seams.
+function reflectionStrokes(data: Uint8ClampedArray, size: number) {
+  const rnd = random(817), mask = size - 1;
+  for (let i = 0; i < 386; i++) {
+    const x = rnd() * size, y = Math.floor(rnd() * size);
+    const width = Math.floor(7 + rnd() * 21), length = Math.floor(40 + rnd() * 94);
+    const lean = (rnd() - 0.5) * 0.86, bend = (rnd() - 0.5) * width * 0.78;
+    const tone = (rnd() < 0.5 ? -1 : 1) * (68 + 59 * rnd());
+    const tilt = 0.2 * (rnd() - 0.5);
+    for (let k = 0; k < width; k++) {
+      const u = (k + 0.5) / width - 0.5;
+      const head = 0.08 + tilt * u + 0.25 * u * u + rnd() * 0.07;
+      const tail = 1 - 0.5 * u * u - rnd() * 0.16;
+      const ink = (0.59 + 0.41 * rnd()) * (1 - 8 * u ** 4);
+      for (let j = Math.ceil(head * length); j < tail * length; j++) {
+        const t = j / length;
+        const pressure = Math.min(1, (t - head) * 26, (tail - t) * 11);
+        const row = Math.floor(x + lean * j + bend * (4 * t * (1 - t)));
+        const at = 4 * (((y + j) & mask) * size + ((row + k) & mask)) + 3;
+        data[at] += (128 + tone - data[at]) * ink * pressure;
+      }
+    }
+  }
+}
+
 /**
  * Overlapping patches of flat colour. Red is value, green is warmth and blue
  * is where the top coat has worn away. Wrap everything at the tile boundary.
@@ -73,6 +100,7 @@ export function plasterTexture() {
     data[out + 2] = 128 + 210 * noise(x, y, 32) + 115 * noise(x, y, 8) + 65 * noise(x, y, 2) + grain * 30;
     data[out + 3] = 128;
   }
+  reflectionStrokes(data, size);
   plaster = paintTexture(new Uint8Array(data.buffer), size, THREE.RGBAFormat);
   return plaster;
 }
@@ -107,12 +135,17 @@ function bindMossTextures(shader: THREE.WebGLProgramParametersWithUniforms) {
   shader.uniforms.washField = washField;
 }
 
+// Both concrete and exposed steel use the same paint for reflections.
+export function bindPlaster(shader: THREE.WebGLProgramParametersWithUniforms) {
+  shader.uniforms.plaster = { value: plasterTexture() };
+  shader.fragmentShader = '#define CITY_PLASTER\nuniform sampler2D plaster;\n' + shader.fragmentShader;
+}
+
 // Use the same position on the wall and on its pencil line, before lighting.
 export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, painted: BuildingPaint, garden: THREE.Texture) {
   const { occlusion, plantShadows: _rootMarks, ...uniforms } = painted;
   Object.assign(shader.uniforms, uniforms, occlusion);
   shader.uniforms.gardenMap = { value: garden };
-  shader.uniforms.plaster = { value: plasterTexture() };
   bindMossTextures(shader);
   const varyings = 'varying vec4 vConcrete; varying vec3 vWash; varying vec2 vFacade;\n';
   shader.vertexShader = 'attribute vec3 washScale; uniform float washWidth;\n' + varyings + shader.vertexShader.replace('#include <fog_vertex>', `
@@ -129,7 +162,7 @@ export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, p
   shader.fragmentShader = varyings + `
     #define CITY_CONCRETE
     uniform highp sampler3D washField;
-    uniform sampler2D plaster, gardenMap;
+    uniform sampler2D gardenMap;
     uniform vec2 rain;
     uniform bool paintConcrete, gardens;
     uniform float washStrength;
@@ -173,6 +206,7 @@ export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, p
           normal = normalize(normal + tilt - normal * dot(normal, tilt));
         }
       #endif`);
+  bindPlaster(shader);
 }
 
 const CONCRETE_PAINT = /* glsl */ `

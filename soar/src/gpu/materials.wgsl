@@ -217,20 +217,36 @@ fn wallLight(v: Surface, n: vec3f, facing: f32) -> vec2f {
   return vec2f(value,mix(1.,aperture,recess));
 }
 
-fn wetReflection(n: vec3f, eye: vec3f, beam: vec3f, gloss: f32) -> vec3f {
+// The plaster's alpha holds upright strokes. Keep both sizes on the same
+// world-space plane, with the finer layer crossing at a shallow angle.
+fn wallStroke(v: Surface) -> f32 {
+  let footprint = max(length(dpdx(v.p)),length(dpdy(v.p)));
+  if f.surface.z<=0. || f.material.x<=0. || footprint>=2. { return 0.; }
+  let p = v.p;
+  let uv = select(vec2f(p.x-p.z,p.y),p.xz,v.projection.z>.75);
+  let texels = footprint*f32(textureDimensions(plaster).x);
+  let body = textureSampleLevel(plaster,repeatLinear,uv/10.,log2(max(1.,texels/10.))).a;
+  let tips = textureSampleLevel(plaster,repeatLinear,(uv+vec2f(.14*uv.y,0))/3.7,log2(max(1.,texels/3.7))).a;
+  let ink = body-.5+.55*(tips-.5);
+  return f.material.x*(1.-smoothstep(.35,2.,footprint))*clamp(3.35*ink,-1.,1.);
+}
+fn brushedLobe(lobe: f32, stroke: f32) -> f32 {
+  return lobe+.85*stroke*lobe*(1.-lobe);
+}
+fn wetReflection(n: vec3f, eye: vec3f, beam: vec3f, gloss: f32, stroke: f32) -> vec3f {
   let reflected = reflect(-eye,n);
   let edge = 1.-saturate(dot(n,eye));
   let fresnel = .044+.72*edge*edge*edge*edge;
   let open = smoothstep(-.55,.14,reflected.y);
-  let shine = max(f.fill.rgb,vec3f(0))*(invPi*fresnel*open);
+  let shine = max(f.fill.rgb,vec3f(0))*(invPi*fresnel*open*(1.+.85*stroke*smoothstep(0.,.45,edge)));
   let side = smoothstep(0.,.12,dot(n,f.sun.xyz))*smoothstep(0.,.04,f.sun.y);
   let gap = reflected-f.sun.xyz;
-  let lobe = exp2(-12.*dot(gap,gap));
+  let lobe = brushedLobe(exp2(-12.*dot(gap,gap)),stroke);
   let core = lobe*lobe*lobe;
-  let sun = beam*(side*(.055*lobe+.46*core*core)*(1.+3.*fresnel));
+  let sun = beam*(side*(.055*lobe+.46*core*core)*(1.+3.*fresnel)*(1.+.85*stroke));
   return f.surface.z*f.surface.w*gloss*(shine+sun);
 }
-fn sunReflection(v: Surface, n: vec3f, eye: vec3f, sunlight: vec3f, polish: f32) -> vec3f {
+fn sunReflection(v: Surface, n: vec3f, eye: vec3f, sunlight: vec3f, polish: f32, stroke: f32) -> vec3f {
   let facing = min(dot(n,f.sun.xyz),dot(n,eye));
   if facing<=0. || f.sun.y<=0. { return vec3f(0); }
   let wall = 1.-smoothstep(.15,.75,abs(n.y));
@@ -240,8 +256,8 @@ fn sunReflection(v: Surface, n: vec3f, eye: vec3f, sunlight: vec3f, polish: f32)
   let normal = normalize(n+vec3f(tilt.x,0,tilt.y));
   let gap = reflect(-f.sun.xyz,normal)-eye;
   let low = 1.-smoothstep(.08,.55,f.sun.y);
-  let sheen = exp2(-14.*dot(gap,gap));
-  let streak = exp2(-90.*dot(gap.xz,gap.xz)-10.*gap.y*gap.y);
+  let sheen = brushedLobe(exp2(-14.*dot(gap,gap)),stroke);
+  let streak = brushedLobe(exp2(-90.*dot(gap.xz,gap.xz)-10.*gap.y*gap.y),stroke);
   let glint = streak*streak*streak*streak;
   let edge = 1.-facing;
   let fresnel = 1.+2.*edge*edge*edge;
@@ -249,11 +265,11 @@ fn sunReflection(v: Surface, n: vec3f, eye: vec3f, sunlight: vec3f, polish: f32)
   let peak = max(max(sunlight.r,sunlight.g),max(sunlight.b,1e-5));
   let beam = sunlight*mix(vec3f(1),sunlight/peak,.85*low);
   let gloss = polish*smoothstep(.20,.43,dot(n.xz,v.projection.xy));
-  return beam*visible*fresnel*(.026*sheen+wall*mix(.015,1.,low)*gloss*(.8*streak+8.*glint));
+  return beam*visible*fresnel*(.026*sheen+wall*mix(.015,1.,low)*gloss*(1.+.85*stroke)*(.8*streak+8.*glint));
 }
 
 fn paintedSurface(v: Surface, n: vec3f, plane: vec3f, base: vec3f, d: f32, ray: vec3f,
-                  occluded: f32, recess: f32, joint: vec3f, polish: f32, bare: f32) -> vec3f {
+                  occluded: f32, recess: f32, joint: vec3f, polish: f32, bare: f32, stroke: f32) -> vec3f {
   let wall = draw.uv1.w>0.;
   let away = f.shift.w*cloudAway(ray);
   var sun = f.beam.rgb;
@@ -303,10 +319,10 @@ fn paintedSurface(v: Surface, n: vec3f, plane: vec3f, base: vec3f, d: f32, ray: 
   if wall {
     let normal = normalize(mix(plane,n,.2));
     let reflection = f.wall.w*mix(1.,f.windows.w,away)*facade.y*bare;
-    c += f.surface.z*reflection*exposed*sunReflection(v,normal,-ray,sun,polish);
+    c += f.surface.z*reflection*exposed*sunReflection(v,normal,-ray,sun,polish,stroke);
     if f.surface.w>0. {
       let gloss = mix(.22,.34+1.25*polish,bare)*(1.-recess);
-      c += wetReflection(normal,-ray,sun*(1.-occluded)*reflection,gloss);
+      c += wetReflection(normal,-ray,sun*(1.-occluded)*reflection,gloss,stroke);
     }
   }
   return c*facade.x;
@@ -430,7 +446,7 @@ fn charcoal(v: Surface, n: vec3f, eye: vec3f, albedo: vec3f, occluded: f32) -> v
   c += .46*max(shaded-c,vec3f(0));
   if f.surface.w>0. {
     let gloss = (.64+.26*hair-.44*skin)*(1.+.38*stroke);
-    c += wetReflection(n,eye,f.beam.rgb*saturate(light/max(.001,dot(n,f.sun.xyz))),gloss);
+    c += wetReflection(n,eye,f.beam.rgb*saturate(light/max(.001,dot(n,f.sun.xyz))),gloss,0.);
   }
   let graphite = 1.+pressure*mix(grain,shadowGrain,max(transition,1.-lit))*(1.-.45*hair);
   return c*max(.035,graphite*(1.-edge));
