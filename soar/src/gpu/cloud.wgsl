@@ -484,19 +484,25 @@ fn cloudPaint(v: PuffVertex, ray: vec3f, dist: f32, foot: f32) -> CloudPigment {
   let underside = 1.-smoothstep(-.69,-.36,v.form.y);
   let flank = (1.-deck)*(1.-underside);
   let base = v.bank.y*(1.-smoothstep(-.63,-.18,v.form.y))*f.transition.w;
+  // Share the slope and the rim across touching puffs. On the low deck,
+  // read a finer patch of the field to keep its shallow folds visible.
+  let close = f.transition.w*(1.-smoothstep(175.,670.,dist));
+  let sea = close*deck;
+  let joint = mix(.48,.21,deck)*close;
   var nb = ns;
   if f.transition.w>0. {
     var q = p;
-    if base>0. {
+    if base>0. || sea>0. {
       let sweep = vec3f(p.x+.7*p.z,p.y,p.z);
       let curl = textureSampleLevel(detail,repeatLinear,sweep/vec3f(430,140,215),0);
-      q += base*(curl.gra-.5)*vec3f(120,66,135);
+      q += (base+.48*sea)*(curl.gra-.5)*vec3f(120,66,135);
     }
-    let u = unionFacing(q,max(underside,.72*(1.-deck))*(1.-.38*base));
-    nb = normalize(mix(ns,u.xyz,mix(f.transition.w,1.,base)*smoothstep(.03,.12,u.w)));
+    let u = unionFacing(q,max(underside,.72*(1.-deck)+.97*sea)*(1.-.38*base));
+    nb = normalize(mix(ns,u.xyz,mix(f.transition.w,1.,max(base,joint))*smoothstep(.03,.12,u.w)));
     nb = normalize(nb-vec3f(0,.18*base,0));
   }
-  let n = normalize(nb+mix(.39,.16,underside)*normalize(v.form)+mix(.20,.38,underside)*(1.-base)*ns);
+  let form = mix(.39,.16,underside)*(1.-.24*sea)*normalize(v.form);
+  let n = normalize(nb+form+mix(.20,.38,underside)*(1.-base)*(1.-joint)*ns);
   let diffuse = dot(n,f.sun.xyz);
   let ndv = saturate(dot(n,-ray));
   let horizon = sqrt(2.*max(p.y-f.sea.x,0.)/6371000.);
@@ -544,7 +550,10 @@ fn cloudPaint(v: PuffVertex, ray: vec3f, dist: f32, foot: f32) -> CloudPigment {
   let sun = tones.x;
   let shade = .1*dark+.25*smoothstep(.24,.56,dark)+.39*smoothstep(.20,.49,dark)+.26*smoothstep(.49,.73,dark);
   let sideShade = .08*dark+.48*smoothstep(.20,.37,dark)+.44*smoothstep(.43,.62,dark);
-  let level = mix(shade,sideShade,flank);
+  // Separate open shoulders from the sheltered creases even when the
+  // whole bank is out of the sun. Keep the reflected light in shade ink.
+  let folds = smoothstep(.03,1.04,.12+.44*exposed+.18*diffuse+.31*n.y+.11*open-.28*cover);
+  let level = mix(mix(shade,sideShade,flank),folds,.32*sea);
   var banded = level;
   if f.pigment.z>=.5 {
     let bands = max(1.,f.pigment.z-1.);
@@ -558,6 +567,8 @@ fn cloudPaint(v: PuffVertex, ray: vec3f, dist: f32, foot: f32) -> CloudPigment {
   let deep = deepInk*mix(.82,1.,f.pigment.w);
   var shadow = mix(deep,shadeInk,banded);
   shadow = mix(shadow,halfInk,.13*select(smoothstep(.66,1.,exposed),smoothstep(.8,.86,exposed),f.pigment.z>=.5));
+  let fillInk = min(crestInk,mix(1.9*shadeInk,halfInk,.08));
+  shadow = mix(shadow,fillInk,.21*sea*folds*exposed);
   let skylight = smoothstep(-.26,.41,.34*nb.y);
   var paint = mix(sqrt(shadow),sqrt(deep),.27*(1.-skylight));
   var pressure = 0.;
@@ -599,7 +610,7 @@ fn cloudPaint(v: PuffVertex, ray: vec3f, dist: f32, foot: f32) -> CloudPigment {
   var pigment = mix(paint,max(paint,lit),sun*(1.-custom));
   let sheen = cloudSheen(n,-ray)*beam*sun;
   pigment += max(1.08*sqrt(crestInk)-pigment,vec3f(0))*sheen;
-  let arc = (.75-v.facing)*smoothstep(-.1,.6,dot(mix(ns,nb,base),f.sun.xyz));
+  let arc = (.75-mix(v.facing,ndv,joint))*smoothstep(-.1,.6,dot(mix(ns,nb,max(base,joint)),f.sun.xyz));
   let crest = smoothstep(.32,.88,max(edge,arc))*smoothstep(.22,.78,beam);
   let c = pigment*pigment;
   let rgb = mix(c,max(c,crestInk),crest*.56*smoothstep(-.34,.45,diffuse)*day);

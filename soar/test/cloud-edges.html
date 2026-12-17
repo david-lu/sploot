@@ -1395,6 +1395,37 @@
     output.textContent += `${name} boundary paint  ${confined && adjusts ? 'PASS' : 'FAIL'}  interior changes ${levels.map(v => v.leaks).join('/')}/${Math.max(...strong.map(v => v.leaks))} of ${normal.flats}, edges at 0/50/100/200% ${levels.map(v => v.edge.toFixed(2)).join('/')}\n`;
     const ordered = values[0] < values[1] && gl.getError() === gl.NO_ERROR;
     output.textContent += `${name} cloud fold, shade and light  ${ordered ? 'PASS' : 'FAIL'}  ${values.map(v => v.toFixed(1))}\n`;
+    if (name === 'Sunshower') {
+      // At flight resolution the brush should carry the shaded bank's own
+      // colours across the folds and stay with them during a one-pixel pan.
+      const w = 768, h = 480;
+      renderer.setSize(w, h);
+      picture.clouds.textureStrength = preset.cloudTextureStrength;
+      texture({ cloudFoldWash: preset.cloudFoldWash });
+      sun.position.set(-Math.cos(angle), Math.sin(angle), 0);
+      picture.light(sun, sky, 20);
+      function bankPaint(amount) {
+        BRUSHWORK.value = amount;
+        picture.render(0);
+        const pixels = new Uint8Array(w * h * 4);
+        gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+        return pixels;
+      }
+      const dry = bankPaint(0), painted = bankPaint(preset.brushwork);
+      camera.setViewOffset(w, h, 1, 0, w, h);
+      const panned = bankPaint(preset.brushwork);
+      camera.clearViewOffset();
+      let marks = 0, drift = 0;
+      for (let y = h / 4; y < 3 * h / 4; y++) for (let x = w / 4; x < 3 * w / 4; x++) {
+        const i = 4 * (y * w + x);
+        if (Math.abs(luma(painted, i) - luma(dry, i)) > 2) marks++;
+        if (Math.abs(luma(painted, i + 4) - luma(panned, i)) > 2) drift++;
+      }
+      const stable = marks > 100 && drift < marks / 10 && gl.getError() === gl.NO_ERROR;
+      output.textContent += `shaded bank brushwork  ${stable ? 'PASS' : 'FAIL'}  ${marks} painted pixels, ${drift} changed after pan\n`;
+      renderer.setSize(width, height);
+      picture.clouds.textureStrength = 0;
+    }
     if (preset.cloudAwaySoftness > 0) {
       // Look at the same fold with the sun in front and behind. Only the
       // preset's opposite-facing transitions should lose local contrast.

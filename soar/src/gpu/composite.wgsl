@@ -437,6 +437,68 @@ fn resolveEdge(bg: vec3f, fg: vec3f, coverage: f32) -> vec3f {
   return 1./mix(a,b,coverage)-f.layers.z;
 }
 
+// Pull the bank's own colours across a join before haze. Keep the geometry,
+// coverage and contact depths intact. Equal paint yields zero at every tap.
+fn brushJoin(uv: vec2f, ray: vec3f, c: Paint) -> vec3f {
+  let dist = frontOf(c.data);
+  let close = smoothstep(35.,88.,dist)*(1.-smoothstep(210.,645.,dist));
+  if close<=0. || c.data.a<.999 || f.transition.w<=0. { return c.rgb; }
+
+  let world = f.eye.xyz+ray*dist;
+  let top = f.sea.x+f.sea.y;
+  let low = 1.-smoothstep(top,top+100.,world.y);
+  let span = mix(14.,21.,low)*min(f.screen.y/720.,2.);
+  let resolved = smoothstep(2.,12.,span);
+
+  // Anchor both sizes of dab on the surface. Ease off the pressure
+  // where the existing fold wash already covers this whole stroke.
+  let washStrength = f.material.x*f.pigment.x*sqrt(2.*f.folds.z)*max(f.cloud.z,nearby(dist));
+  let amount = washStrength*f.transition.w*mix(1.16,1.64,low)*smoothstep(-1.,0.,span-f.folds.y);
+  var pressure = 0.;
+  if amount>0. {
+    let p = world/f.pigment.y;
+    let foot = dist/(f.eye.w*f.pigment.y);
+    let lod = log2(max(1.,foot*f32(textureDimensions(dabs).x)/49.));
+    // Vary the pigment across groups of strokes. Bend the fine tips
+    // along the same path as the broad sweep.
+    let patchInk = textureSampleLevel(dabs,repeatLinear,p/183.,max(1.4,lod-2.)).r-.5;
+    let load = smoothstep(-.12,.17,patchInk);
+    let wind = p.x+.42*p.z;
+    let bend = sin(.045*wind+.08*p.y);
+    let q = vec3f(wind,p.y+4.8*bend+.36*sin(.17*wind),p.z-.42*p.x+6.5*sin(.037*wind+.06*p.y));
+    let sweep = textureSampleLevel(dabs,repeatLinear,q*vec3f(.166,1.52,1.26)/55.,lod).r;
+    let tip = textureSampleLevel(dabs,repeatLinear,q*vec3f(.30,2.7,2.1)/34.,lod+.55).r;
+    let mark = 3.05*(sweep-.5)+1.49*(tip-.5);
+    pressure = clamp(mark,-1.,1.)*min(1.42,amount)*mix(.28,1.52,load);
+  }
+
+  // The continuous lower bank spans more depth than a single puff.
+  let radius = span*(.4+.67*min(1.,abs(pressure)));
+  let angle = .47+.58*pressure;
+  var axis = vec2f(cos(angle),sin(angle));
+  var pool = vec3f(0);
+  var hi = vec3f(0);
+  var lo = vec3f(0);
+  for (var i=0; i<4; i++) {
+    let q = uv+axis*radius/f.screen.xy;
+    axis = vec2f(-axis.y,axis.x);
+    let tap = depthAt(q);
+    let gap = abs(tap.x-dist*tap.a);
+    let reach = max(14.,c.data.y+tap.y+105.*low);
+    let same = smoothstep(.94,1.,tap.a)*(1.-smoothstep(.45,1.4,gap/reach));
+    let delta = (colourAt(q)-c.rgb*tap.a)*same;
+    pool += delta;
+    if dot(delta-hi,luma)>0. { hi = delta; }
+    if dot(delta-lo,luma)<0. { lo = delta; }
+  }
+  // Vary how far light or dark paint travels. Bound the pull in deep shade.
+  let contrast = dot(hi-lo,luma)/max(dot(c.rgb,luma),1e-5);
+  let wash = smoothstep(.034,.105,contrast)*min(1.,.205/max(contrast,.001));
+  let glaze = min(.91,abs(pressure)*.89)*wash;
+  let mean = .38*f.transition.w*pool*.25;
+  return c.rgb+close*resolved*mix(mean,select(lo,hi,pressure>0.),glaze);
+}
+
 @fragment fn compose(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
   let uv = pixel.xy/f.screen.xy;
   viewUV = uv;
@@ -504,7 +566,7 @@ fn resolveEdge(bg: vec3f, fg: vec3f, coverage: f32) -> vec3f {
   if c.data.a>.001 && (surface.a<1. || visible>0.) {
     let nearShare = max(f.layers.x,nearby(pair.x));
     let depths = mix(vec2f(mix(pair.y,pair.x,pair.z)),pair.xy,nearShare);
-    let paint = c.rgb/c.data.a;
+    let paint = brushJoin(uv,ray,c)/c.data.a;
     let shade = c.data.z/c.data.a;
     let lit = vec4f(cloudInAir(paint,ray,depths.y,v,horizon,shade),1)*c.data.a;
     far = lit*farWeight;
