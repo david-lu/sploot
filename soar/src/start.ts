@@ -39,7 +39,7 @@ if (layout && portrait) {
 
 async function start() {
   try {
-    // Importing main constructs the world and WebGL renderer.
+    // Importing main constructs the world and the selected renderer.
     await landscapeReady();
     const game = await import('./main');
     await landscapeReady();

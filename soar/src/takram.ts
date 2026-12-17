@@ -297,21 +297,16 @@ class FinalPass extends EffectPass {
   }
 }
 
-export class Picture {
-  readonly composer: EffectComposer;
-  private readonly worldCamera?: WorldCamera;
-  private readonly worldPass: WorldPass;
+/** Scene lighting, palette solving and exposure are independent of the drawing API.
+ * WebGL effects also own the live values edited by the style panel. The native
+ * renderer reads those values without creating a WebGL context or a composer. */
+export class Lighting {
   /** soar's clouds (cloudvol.ts), and their shadows on the world. */
   readonly clouds: CloudsEffect;
-  readonly cityShadow: CityShadow;
   readonly cloudShadows: CloudShadowEffect;
-  schoolLight?: SchoolLight;
   readonly shadowDir = new THREE.Vector3();
   readonly aerial: AerialPerspectiveEffect;
   readonly bloom: BloomEffect;
-  /** The pass the tone curve is in, with the bloom when that's on (see setBloom). */
-  private tonePass: ColourPass;
-  private bloomOn = false;
   /** Ambient occlusion (see OcclusionEffect). */
   readonly ao: OcclusionEffect;
   /** The tone curve: AgX, with its look (see AgxEffect). */
@@ -360,45 +355,22 @@ export class Picture {
   shadowsKept = false;
   shadowsStale = true;
 
-  readonly edges: LayerPass;
-  readonly wisps: LayerPass;
-  private readonly hazeRatio = new THREE.Uniform(1);
-  private readonly cloudPass: ColourPass;
-  private readonly hazeBlur: ColourPass[];
+  /** The Ghibli look's painted sky (paintsky.ts). */
+  readonly painted = new PaintedSky();
 
-  /** The same roots mask the building lines and cast the independent player shadow. */
-  private player?: { roots: THREE.Object3D[]; at: THREE.Vector3; on: boolean };
-  private readonly actors: ActorShadows;
-  private readonly pendingActors = new Set<THREE.Object3D>();
-  private readonly playerParts = new WeakSet<THREE.Object3D>();
-  private soldiersOn = false;
-  // (Its depth from 3 m sunward of her to 150 m past her: tight, so its bias is centimetres, not tens of them, and
-  // her shadow starts at her feet even under a low sun.)
-  private readonly playerCam = new THREE.OrthographicCamera(-PLAYER_REACH, PLAYER_REACH, PLAYER_REACH, -PLAYER_REACH, PLAYER_NEAR, PLAYER_FAR);
-
-  constructor(private renderer: THREE.WebGLRenderer, private scene: THREE.Scene, private camera: THREE.PerspectiveCamera, private sunDir: THREE.Vector3, base: string, clouds: readonly Cloud[]) {
+  constructor(readonly camera: THREE.PerspectiveCamera, readonly sunDir: THREE.Vector3,
+              base: string, clouds: readonly Cloud[], private readonly gl?: THREE.WebGLRenderer,
+              city?: CityShadow) {
     // The world on the equator at 0° longitude, ALTITUDE up: x north, y up, z east.
     const origin = new THREE.Vector3(Ellipsoid.WGS84.radii.x + ALTITUDE, 0, 0);
     Ellipsoid.WGS84.getNorthUpEastFrame(origin, this.worldToECEF);
     this.ecefRotation.setFromMatrix4(this.worldToECEF);
 
-    // (The world's frame cleared to nothing, alpha too: where there's no world, only what's see-through is in it.)
-    renderer.setClearColor(0x000000, 0);
-    // (4x MSAA on the world: its rebar, window grids and far towers are finer than a pixel, and shimmer without it.)
-    this.composer = new EffectComposer(renderer, { frameBufferType: THREE.HalfFloatType, multisampling: 4, stencilBuffer: true });
-    // The composer alternates buffers. Lighting and tone mapping write only full-screen
-    // pixels to the second one. At full detail wisps use the first buffer's MSAA.
-    this.composer.outputBuffer.samples = 0;
-    if (renderer.capabilities.reversedDepthBuffer) this.worldCamera = new WorldCamera();
-    const view = this.worldCamera ?? camera;
-    const world = this.worldPass = new WorldPass(scene, view);
-    world.clearPass.stencil = true;
-    this.composer.addPass(world);
-
     this.aerial = new AerialPerspectiveEffect(camera, { sky: true, sun: true, moon: true, correctGeometricError: false });
     paintTheSky(this.aerial);
     this.atmosphere = new Promise<void>((resolve, reject) => {
-      const loader = new PrecomputedTexturesLoader({ format: 'exr' }).setType(renderer);
+      const loader = new PrecomputedTexturesLoader({ format: 'exr' });
+      if (gl) loader.setType(gl);
       const textures = loader.load(`${base}takram`, () => { this.ready = true; resolve(); }, undefined, reject);
       for (const e of [this.aerial, this.sunCalc, this.skyCalc]) Object.assign(e, textures);
       this.sunCalc.transmittanceTexture = textures.transmittanceTexture;
@@ -407,24 +379,13 @@ export class Picture {
     for (const e of [this.aerial, this.sunCalc, this.skyCalc]) e.worldToECEFMatrix.copy(this.worldToECEF);
 
     const field = new CloudField(clouds);
-    this.cityShadow = new CityShadow(renderer);
-    this.clouds = new CloudsEffect(camera, field, sunDir, this.cityShadow.uniforms);
-    scene.add(pencilDepthMask());
-    this.edges = new LayerPass(scene, view, EDGE_LAYER, this.clouds);
-    this.composer.addPass(this.edges);
-    scene.add(this.clouds.makeOccluder(renderer.capabilities.logarithmicDepthBuffer, view));
+    this.clouds = new CloudsEffect(camera, field, sunDir, city?.uniforms);
     bindShadowSky(this.painted, sunDir);
     this.cloudShadows = new CloudShadowEffect(camera, field, this.shadowDir);
 
     this.ao = new OcclusionEffect(camera);
-    this.actors = new ActorShadows(renderer);
-    this.cloudShadows.u('tPlayer').value = this.actors.target.depthTexture;
-    this.cloudShadows.u('soldierViewProj').value = this.actors.soldierViewProj;
-    this.cloudShadows.u('playerBias').value = 0.06 / (PLAYER_FAR - PLAYER_NEAR);
     this.bloom = new BloomEffect({ intensity: 0.05, luminanceThreshold: 6, luminanceSmoothing: 2, mipmapBlur: true, radius: 0.35 });
     this.tone = new AgxEffect();
-    // (On the lit world: its occlusion and cloud cover; then the air over it and the sky behind; then the
-    // clouds and the haze over that; then bloom and the tone curve.)
     // (The painted sky's uniforms on both that draw it, before their passes are made.)
     const aerialUniforms = this.aerial.uniforms as unknown as Map<string, THREE.Uniform>;
     this.painted.share(aerialUniforms);
@@ -436,46 +397,6 @@ export class Picture {
     this.clouds.uniforms.set('hazeLiftLimit', this.hazeLiftLimit);
     aerialUniforms.set('soarFadeFrom', SHADOW_UNIFORMS.soarFadeFrom);
     aerialUniforms.set('soarFadeTo', new THREE.Uniform(6000));
-    this.composer.addPass(new EffectPass(camera, this.ao, this.cloudShadows, this.aerial));
-    this.cloudPass = new ColourPass(camera, this.clouds);
-    this.composer.addPass(this.cloudPass);
-    this.wisps = new LayerPass(scene, view, SEE_THROUGH_LAYER, this.clouds);
-    this.composer.addPass(this.wisps);
-    this.hazeBlur = [true, false].map(horizontal => {
-      const pass = new ColourPass(camera, new HazeBlur(horizontal, this.hazeRatio));
-      pass.enabled = false;
-      this.composer.addPass(pass);
-      return pass;
-    });
-    // (Without the bloom by default: it's a good share of the frame for a faint glow round the sun. See setBloom.)
-    this.tonePass = new ColourPass(camera, this.tone);
-    this.composer.addPass(this.tonePass);
-    // (The picture repainted, over the finished colours and before the antialiasing: see PaintEffect.)
-    this.paint = new PaintEffect(this.clouds);
-    this.paintPass = new PaintPass(camera, this.paint);
-    this.paintPass.enabled = false;
-    this.composer.addPass(this.paintPass);
-    // The silhouettes already have 4x MSAA. Full-strength SMAA can flip the blend direction as a thin
-    // edge moves across a bright cloud, making pixels brighten again while the building covers them.
-    this.smaa = new SMAAEffect();
-    this.smaa.blendMode.blendFunction = BlendFunction.NORMAL;
-    this.finalPass = new FinalPass(camera, this.smaa, this.paintPass);
-    this.composer.addPass(this.finalPass);
-    if (this.worldCamera) {
-      // The MSAA attachment, resolve and stable copy must have matching formats.
-      this.composer.inputBuffer.depthTexture!.type = THREE.FloatType;
-      this.composer.outputBuffer.depthTexture!.type = THREE.FloatType;
-      this.edges.uniforms.tSceneDepth.value!.type = THREE.FloatType;
-      for (const pass of this.composer.passes) {
-        if (!(pass instanceof EffectPass) || !pass.needsDepthTexture) continue;
-        // EffectPass.readDepth already converts reversed depth to conventional depth.
-        // Use the corresponding conventional getViewZ from Three's packing chunk.
-        pass.fullscreenMaterial.onBeforeCompile = shader => {
-          shader.fragmentShader = shader.fragmentShader.replace('#include <packing>',
-            '#undef USE_REVERSED_DEPTH_BUFFER\n#include <packing>\n#define USE_REVERSED_DEPTH_BUFFER');
-        };
-      }
-    }
   }
 
   setCloudHaze(look: CloudHaze, away = look) {
@@ -499,71 +420,6 @@ export class Picture {
     this.hazeKey = key;
     // Bake tints at unit exposure. The shader follows the light without rebaking the curve.
     this.clouds.haze.set(profile, c => solveAgx(c, 1, this.tone.power, this.tone.sat, new THREE.Color()), away);
-    for (const pass of this.hazeBlur) pass.enabled = this.clouds.haze.uniforms.hazeHasBlur.value;
-  }
-
-  private readonly smaa: SMAAEffect;
-  private readonly finalPass: FinalPass;
-  /** The picture repainted in touches of paint (PaintEffect). */
-  readonly paint: PaintEffect;
-  private readonly paintPass: PaintPass;
-
-  private effectAA = true;
-
-  setQuality(q: Quality, nearCloudRange = 0) {
-    this.clouds.setQuality(q, nearCloudRange);
-    this.paint.setPerformanceMode(!q.richPaint);
-    this.finalPass.enabled = q.smaa;
-    this.effectAA = q.effectAA === 4;
-    this.updateOutput();
-  }
-
-  /**
-   * The paint filter: how broad its touches are (page pixels; 0: off, and its pass not run at all), and from how far
-   * off it's at its full breadth (m: nothing nearer than a fifth of that is touched, so she's drawn as she is).
-   */
-  setPaint(radius: number, from: number) {
-    this.paintPass.enabled = radius > 0.05;
-    this.updateOutput();
-    this.paintSet = [radius, from];
-    this.paint.set(radius * this.renderer.getPixelRatio(), from);
-  }
-  private paintSet: [number, number] = [0, 40];
-
-  // Geometry keeps four coverage samples. SMAA controls which pass
-  // writes to the canvas independently of translucent effect sampling.
-  private updateOutput() {
-    const direct = !this.finalPass.enabled;
-    // Tone mapping consumes the composite before paint needs this target.
-    // Both blur passes run together, leaving tone mapping the same input.
-    const scratch = this.effectAA ? undefined : this.paintPass.target;
-    this.cloudPass.outputOverride = scratch;
-    this.wisps.inputOverride = scratch;
-    this.hazeBlur[0].inputOverride = scratch;
-    this.hazeBlur[1].outputOverride = scratch;
-    this.tonePass.inputOverride = scratch;
-    this.finalPass.renderToScreen = !direct;
-    this.paintPass.renderToScreen = direct && this.paintPass.enabled;
-    this.tonePass.renderToScreen = direct && !this.paintPass.enabled;
-  }
-
-  /** The Ghibli look's painted sky (paintsky.ts). */
-  readonly painted = new PaintedSky();
-
-  private sized = { w: 0, h: 0, ratio: 0 };
-  private depthRange = { near: 0, far: 0 };
-
-  playerShadow(roots: THREE.Object3D[]) { this.player = { roots, at: new THREE.Vector3(), on: false }; }
-  batchPlayerShadow(root: THREE.Object3D) { this.actors.batchPlayer(root); }
-  prepareActors(...roots: THREE.Object3D[]) {
-    for (const root of roots) this.pendingActors.add(root);
-  }
-  playerAt(x: number, y: number, z: number, on: boolean, soldiers = false) {
-    this.clouds.uniforms.get('cloudHazePlayer')!.value.set(x, y, z);
-    if (!this.player) return;
-    this.player.at.set(x, y, z);
-    this.player.on = on;
-    this.soldiersOn = soldiers;
   }
 
   setLightAndShade(look: typeof LIGHT_AND_SHADE & Partial<typeof BUILDING_LIGHT_DEFAULTS & Pick<Look, 'wetness' | 'specularity'>>) {
@@ -694,7 +550,7 @@ export class Picture {
     const k = 1 - Math.exp(-dt * s.speed);
     this.exposure = Math.exp(Math.log(this.exposure) + (Math.log(target) - Math.log(this.exposure)) * (this.fresh || Math.abs(Math.log2(target / this.exposure)) > 1.2 ? 1 : k));
     this.fresh = false;
-    this.renderer.toneMappingExposure = this.exposure;
+    if (this.gl) this.gl.toneMappingExposure = this.exposure;
     this.tone.exposure = this.exposure;
     this.clouds.haze.uniforms.hazeExposure.value = this.exposure / Math.pow(2, this.exposureSettings.compensation);
     this.clouds.uniforms.get('resolveKnee')!.value = 0.25 / this.exposure;
@@ -761,6 +617,11 @@ export class Picture {
   }
   private fresh = true;
 
+  /** The scene colour that comes out on the screen as `target` (linear) through the tone curve at the exposure in use. */
+  screenColour(target: THREE.Color, out: THREE.Color) {
+    return solveAgx(target, this.exposure / Math.pow(2, this.exposureSettings.compensation), this.tone.power, this.tone.sat, out);
+  }
+
   /**
    * The Ghibli Cloud blend's palette (its toon ramp, its blue and white gradients: Blender's linear values, seen
    * through its Standard view, so these are the colours on the screen), warmed or cooled with the time of day (its
@@ -768,26 +629,6 @@ export class Picture {
    * the tone curve (AgX and its look, at the exposure in use) for the scene value that comes out as it: so the
    * clouds are its painted colours whatever the exposure.
    */
-  /**
-   * The bloom on or off. Off, it's taken out of the pass altogether (not just turned down to nothing), so it costs
-   * nothing: its blur over the picture's mipmaps is a good share of the frame.
-   */
-  setBloom(on: boolean) {
-    if (on === this.bloomOn) return;
-    this.bloomOn = on;
-    const passes = this.composer.passes, at = passes.indexOf(this.tonePass);
-    // (Not disposed: that would dispose its effects too, the tone curve and the bloom, which are kept.)
-    this.composer.removePass(this.tonePass);
-    this.tonePass = on ? new ColourPass(this.camera, this.bloom, this.tone) : new ColourPass(this.camera, this.tone);
-    this.composer.addPass(this.tonePass, at);
-    this.updateOutput();
-  }
-
-  /** The scene colour that comes out on the screen as `target` (linear) through the tone curve at the exposure in use. */
-  screenColour(target: THREE.Color, out: THREE.Color) {
-    return solveAgx(target, this.exposure / Math.pow(2, this.exposureSettings.compensation), this.tone.power, this.tone.sat, out);
-  }
-
   private ghibliPalette() {
     const t = this.clouds.toon;
     const elev = this.sunDir.y / this.sunDir.length();
@@ -830,6 +671,181 @@ export class Picture {
     const v = SKY_UP.set(0, 0, 0);
     this.skyCalc.sh.getIrradianceAt(UP, v);
     return SEA.setRGB(sun.color.r * up + v.x, sun.color.g * up + v.y, sun.color.b * up + v.z, THREE.LinearSRGBColorSpace);
+  }
+
+}
+
+export class Picture extends Lighting {
+  readonly composer: EffectComposer;
+  private readonly worldCamera?: WorldCamera;
+  private readonly worldPass: WorldPass;
+  readonly cityShadow: CityShadow;
+  schoolLight?: SchoolLight;
+  /** The pass the tone curve is in, with the bloom when that's on (see setBloom). */
+  private tonePass: ColourPass;
+  private bloomOn = false;
+  readonly edges: LayerPass;
+  readonly wisps: LayerPass;
+  private readonly hazeRatio = new THREE.Uniform(1);
+  private readonly cloudPass: ColourPass;
+  private readonly hazeBlur: ColourPass[];
+
+  /** The same roots mask the building lines and cast the independent player shadow. */
+  private player?: { roots: THREE.Object3D[]; at: THREE.Vector3; on: boolean };
+  private readonly actors: ActorShadows;
+  private readonly pendingActors = new Set<THREE.Object3D>();
+  private readonly playerParts = new WeakSet<THREE.Object3D>();
+  private soldiersOn = false;
+  // (Its depth from 3 m sunward of her to 150 m past her: tight, so its bias is centimetres, not tens of them, and
+  // her shadow starts at her feet even under a low sun.)
+  private readonly playerCam = new THREE.OrthographicCamera(-PLAYER_REACH, PLAYER_REACH, PLAYER_REACH, -PLAYER_REACH, PLAYER_NEAR, PLAYER_FAR);
+
+  constructor(private renderer: THREE.WebGLRenderer, private scene: THREE.Scene, camera: THREE.PerspectiveCamera, sunDir: THREE.Vector3, base: string, clouds: readonly Cloud[]) {
+    const city = new CityShadow(renderer);
+    super(camera, sunDir, base, clouds, renderer, city);
+    this.cityShadow = city;
+    // (The world's frame cleared to nothing, alpha too: where there's no world, only what's see-through is in it.)
+    renderer.setClearColor(0x000000, 0);
+    // (4x MSAA on the world: its rebar, window grids and far towers are finer than a pixel, and shimmer without it.)
+    this.composer = new EffectComposer(renderer, { frameBufferType: THREE.HalfFloatType, multisampling: 4, stencilBuffer: true });
+    // The composer alternates buffers. Lighting and tone mapping write only full-screen
+    // pixels to the second one. At full detail wisps use the first buffer's MSAA.
+    this.composer.outputBuffer.samples = 0;
+    if (renderer.capabilities.reversedDepthBuffer) this.worldCamera = new WorldCamera();
+    const view = this.worldCamera ?? camera;
+    const world = this.worldPass = new WorldPass(scene, view);
+    world.clearPass.stencil = true;
+    this.composer.addPass(world);
+
+    scene.add(pencilDepthMask());
+    this.edges = new LayerPass(scene, view, EDGE_LAYER, this.clouds);
+    this.composer.addPass(this.edges);
+    scene.add(this.clouds.makeOccluder(renderer.capabilities.logarithmicDepthBuffer, view));
+    this.actors = new ActorShadows(renderer);
+    this.cloudShadows.u('tPlayer').value = this.actors.target.depthTexture;
+    this.cloudShadows.u('soldierViewProj').value = this.actors.soldierViewProj;
+    this.cloudShadows.u('playerBias').value = 0.06 / (PLAYER_FAR - PLAYER_NEAR);
+    this.composer.addPass(new EffectPass(camera, this.ao, this.cloudShadows, this.aerial));
+    this.cloudPass = new ColourPass(camera, this.clouds);
+    this.composer.addPass(this.cloudPass);
+    this.wisps = new LayerPass(scene, view, SEE_THROUGH_LAYER, this.clouds);
+    this.composer.addPass(this.wisps);
+    this.hazeBlur = [true, false].map(horizontal => {
+      const pass = new ColourPass(camera, new HazeBlur(horizontal, this.hazeRatio));
+      pass.enabled = false;
+      this.composer.addPass(pass);
+      return pass;
+    });
+    // (Without the bloom by default: it's a good share of the frame for a faint glow round the sun. See setBloom.)
+    this.tonePass = new ColourPass(camera, this.tone);
+    this.composer.addPass(this.tonePass);
+    // (The picture repainted, over the finished colours and before the antialiasing: see PaintEffect.)
+    this.paint = new PaintEffect(this.clouds);
+    this.paintPass = new PaintPass(camera, this.paint);
+    this.paintPass.enabled = false;
+    this.composer.addPass(this.paintPass);
+    // The silhouettes already have 4x MSAA. Full-strength SMAA can flip the blend direction as a thin
+    // edge moves across a bright cloud, making pixels brighten again while the building covers them.
+    this.smaa = new SMAAEffect();
+    this.smaa.blendMode.blendFunction = BlendFunction.NORMAL;
+    this.finalPass = new FinalPass(camera, this.smaa, this.paintPass);
+    this.composer.addPass(this.finalPass);
+    if (this.worldCamera) {
+      // The MSAA attachment, resolve and stable copy must have matching formats.
+      this.composer.inputBuffer.depthTexture!.type = THREE.FloatType;
+      this.composer.outputBuffer.depthTexture!.type = THREE.FloatType;
+      this.edges.uniforms.tSceneDepth.value!.type = THREE.FloatType;
+      for (const pass of this.composer.passes) {
+        if (!(pass instanceof EffectPass) || !pass.needsDepthTexture) continue;
+        // EffectPass.readDepth already converts reversed depth to conventional depth.
+        // Use the corresponding conventional getViewZ from Three's packing chunk.
+        pass.fullscreenMaterial.onBeforeCompile = shader => {
+          shader.fragmentShader = shader.fragmentShader.replace('#include <packing>',
+            '#undef USE_REVERSED_DEPTH_BUFFER\n#include <packing>\n#define USE_REVERSED_DEPTH_BUFFER');
+        };
+      }
+    }
+  }
+
+  override setHazeProfile(profile: HazeProfile | null, away?: Pick<ViewHaze, 'hazeProfile' | 'haze'>) {
+    super.setHazeProfile(profile, away);
+    for (const pass of this.hazeBlur) pass.enabled = this.clouds.haze.uniforms.hazeHasBlur.value;
+  }
+
+  private readonly smaa: SMAAEffect;
+  private readonly finalPass: FinalPass;
+  /** The picture repainted in touches of paint (PaintEffect). */
+  readonly paint: PaintEffect;
+  private readonly paintPass: PaintPass;
+
+  private effectAA = true;
+
+  setQuality(q: Quality, nearCloudRange = 0) {
+    this.clouds.setQuality(q, nearCloudRange);
+    this.paint.setPerformanceMode(!q.richPaint);
+    this.finalPass.enabled = q.smaa;
+    this.effectAA = q.effectAA === 4;
+    this.updateOutput();
+  }
+
+  /**
+   * The paint filter: how broad its touches are (page pixels; 0: off, and its pass not run at all), and from how far
+   * off it's at its full breadth (m: nothing nearer than a fifth of that is touched, so she's drawn as she is).
+   */
+  setPaint(radius: number, from: number) {
+    this.paintPass.enabled = radius > 0.05;
+    this.updateOutput();
+    this.paintSet = [radius, from];
+    this.paint.set(radius * this.renderer.getPixelRatio(), from);
+  }
+  private paintSet: [number, number] = [0, 40];
+
+  // Geometry keeps four coverage samples. SMAA controls which pass
+  // writes to the canvas independently of translucent effect sampling.
+  private updateOutput() {
+    const direct = !this.finalPass.enabled;
+    // Tone mapping consumes the composite before paint needs this target.
+    // Both blur passes run together, leaving tone mapping the same input.
+    const scratch = this.effectAA ? undefined : this.paintPass.target;
+    this.cloudPass.outputOverride = scratch;
+    this.wisps.inputOverride = scratch;
+    this.hazeBlur[0].inputOverride = scratch;
+    this.hazeBlur[1].outputOverride = scratch;
+    this.tonePass.inputOverride = scratch;
+    this.finalPass.renderToScreen = !direct;
+    this.paintPass.renderToScreen = direct && this.paintPass.enabled;
+    this.tonePass.renderToScreen = direct && !this.paintPass.enabled;
+  }
+
+  private sized = { w: 0, h: 0, ratio: 0 };
+  private depthRange = { near: 0, far: 0 };
+
+  playerShadow(roots: THREE.Object3D[]) { this.player = { roots, at: new THREE.Vector3(), on: false }; }
+  batchPlayerShadow(root: THREE.Object3D) { this.actors.batchPlayer(root); }
+  prepareActors(...roots: THREE.Object3D[]) {
+    for (const root of roots) this.pendingActors.add(root);
+  }
+  playerAt(x: number, y: number, z: number, on: boolean, soldiers = false) {
+    this.clouds.uniforms.get('cloudHazePlayer')!.value.set(x, y, z);
+    if (!this.player) return;
+    this.player.at.set(x, y, z);
+    this.player.on = on;
+    this.soldiersOn = soldiers;
+  }
+
+  /**
+   * The bloom on or off. Off, it's taken out of the pass altogether (not just turned down to nothing), so it costs
+   * nothing: its blur over the picture's mipmaps is a good share of the frame.
+   */
+  setBloom(on: boolean) {
+    if (on === this.bloomOn) return;
+    this.bloomOn = on;
+    const passes = this.composer.passes, at = passes.indexOf(this.tonePass);
+    // (Not disposed: that would dispose its effects too, the tone curve and the bloom, which are kept.)
+    this.composer.removePass(this.tonePass);
+    this.tonePass = on ? new ColourPass(this.camera, this.bloom, this.tone) : new ColourPass(this.camera, this.tone);
+    this.composer.addPass(this.tonePass, at);
+    this.updateOutput();
   }
 
   /** Compile hidden models with the output colour space, depth convention and

@@ -562,7 +562,7 @@ export class CloudsEffect extends Effect {
   /** How many balls were drawn last frame, coarsest to finest. */
   ballCounts = BALL_LODS.map(() => 0);
 
-  constructor(private cam: THREE.PerspectiveCamera, private field: CloudField, private sunDir: THREE.Vector3,
+  constructor(private cam: THREE.PerspectiveCamera, readonly field: CloudField, private sunDir: THREE.Vector3,
               cityShadows = cityShadowUniforms()) {
     super('SoarCloudsEffect', COMPOSITE_GLSL, {
       attributes: EffectAttribute.DEPTH,
@@ -858,6 +858,14 @@ export class CloudsEffect extends Effect {
 
   /** The clouds as last drawn: their colour (premultiplied, its alpha how much cloud) and their distances. */
   get drawn() { return { colour: this.u('tClouds').value as THREE.Texture | null, dist: this.u('tCloudDist').value as THREE.Texture | null }; }
+
+  /** Share the exact bank culling, LOD selection and transition widths between backends. */
+  visiblePuffs(focal: number) {
+    this.placeBalls(this.cam, this.cam.position, focal, 0);
+    return this.ballLods;
+  }
+
+  get puffSettings() { return this.ballMat.uniforms; }
 
   /**
    * The balls in sight into their lists: cloud by cloud (nearest first, so the near hide the far before those are

@@ -60,6 +60,8 @@ import { buildingLevels, validLodDistance, validReduction, type BuildingLevels }
 import { City, NEAR_SHADOW_FILTER, SATURATION as BUILDING_SATURATION } from './city';
 import { CitySolid } from './solid';
 import { PhysicsDebug } from './physicsDebug';
+import { GpuRenderer, fallback } from './gpu/device';
+import { GpuPicture } from './gpu/picture';
 import { EDGE_LAYER, SEE_THROUGH_LAYER, Picture, createRenderer } from './takram';
 import { ActionSounds } from './actionSounds';
 import { AMBIENT_SOUNDS, Sound, validAmbientSound } from './sound';
@@ -198,8 +200,11 @@ function showNoclip() { panel.show('Noclip', flyer.noclip); hudClock = 1; }
 const sound = new Sound(import.meta.env.BASE_URL);
 const actions = new ActionSounds(sound);
 // --- Rendering ---
-const renderer = createRenderer();
-renderer.shadowMap.enabled = true;
+const gpu = query.get('renderer') === 'webgl' ? null : await GpuRenderer.create();
+const renderer = gpu ?? createRenderer();
+if (renderer instanceof THREE.WebGLRenderer) renderer.shadowMap.enabled = true;
+renderer.domElement.dataset.renderer = gpu ? 'webgpu' : 'webgl';
+gpu?.device.pushErrorScope('validation');
 /** The sharpest it's drawn (device pixels to a page pixel): the display's own, up to 2, or less if the options say. */
 let requestedRatio = CLEAR.sharp;
 let MAX_RATIO = layout ? mobileRatio(innerWidth, innerHeight) : requestedRatio;
@@ -260,9 +265,11 @@ sky.mesh.visible = false;
 scene.add(sky.mesh);
 // (And what looking at the sun does: its glare over the picture. glare.ts.)
 const glare = new SunGlare(document.getElementById('app')!, world);
-// The picture (takram.ts): takram's atmosphere and volumetric clouds (soar's own clouds, as its weather), the
-// aerial perspective, bloom and AgX, through pmndrs' postprocessing.
-const picture = new Picture(renderer, scene, camera, skySun, import.meta.env.BASE_URL, world.clouds);
+// Both backends share the atmospheric tables, exposure and palette solver.
+// The WebGPU pass graph and the WebGL composer own separate drawing resources.
+const picture = renderer instanceof GpuRenderer
+  ? new GpuPicture(renderer, scene, camera, skySun, import.meta.env.BASE_URL, world.clouds)
+  : new Picture(renderer, scene, camera, skySun, import.meta.env.BASE_URL, world.clouds);
 const mapClouds = picture.clouds;
 const rain = makeRain(world.blocks, picture.wisps.uniforms, picture.cloudShadows.u('shadowSky'));
 rain.mesh.layers.set(SEE_THROUGH_LAYER);
@@ -291,12 +298,13 @@ view.drawWispsAfterClouds(SEE_THROUGH_LAYER, {
 });
 scene.add(view.group);
 const fish = new SkyFish(world, picture.cloudShadows);
-picture.schoolLight = fish.lighting;
+if (picture instanceof Picture) picture.schoolLight = fish.lighting;
 const whale = new SkyWhale();
 world.movingFloor = whale.floor;
 const walrus = new WalrusView();
 scene.add(fish, whale, walrus);
-const city = new City([sun, sunNear], picture.cityShadow);
+const city = new City([sun, sunNear], picture instanceof Picture ? picture.cityShadow : undefined);
+if (picture instanceof GpuPicture) picture.buildings = city.paint;
 const MID_GREY = new THREE.Color(0.5, 0.5, 0.5), midGreyScene = new THREE.Color();
 const EDGE_RED = new THREE.Color(0.85, 0.01, 0.01), edgeScene = new THREE.Color(), bouncePick = new THREE.Color(), bounceScene = new THREE.Color();
 scene.add(city.group);
@@ -310,7 +318,7 @@ function prepareWall(deadline: IdleDeadline) {
 }
 
 function setUpCity() {
-  picture.clouds.setSkyline(city.skylineSource());
+  if (picture instanceof Picture) picture.clouds.setSkyline(city.skylineSource());
   solid = new CitySolid(city.solids(), gunners.rooftops, ROOF_REACH + 200);
   solid.focus(world.spawn.pos, true);
   world.solid = solid;
@@ -2500,6 +2508,7 @@ function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: numb
   markWalrus();
   markExecutable(held);
   soldierHealth.update(soldiers.nearby, camera);
+  if (picture instanceof GpuPicture) picture.time = clock;
   fish.update(clock, camera, rp, flyer.vel, !flyer.noclip && (flyer.mode === 'flying' || flyer.mode === 'mounted'));
   rain.update(clock, camera.position, flyer.vel);
   city.wind.value = clock;
@@ -2512,7 +2521,7 @@ function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: numb
   // (The clouds' bounce light the colour picked, on the screen, whatever the exposure.)
   picture.clouds.setBounceColour(picture.screenColour(bouncePick.set(options.cloudBounceColour), bounceScene));
   picture.clouds.outline(options.cloudLine ? options.cloudOutlineWidth : 0, options.cloudLineDark, options.cloudOutlineGrain, renderer.getPixelRatio(), options.cloudOutlineByDist);
-  if (inspectWalls.mask) city.drawWallAO(renderer, scene, camera);
+  if (inspectWalls.mask && renderer instanceof THREE.WebGLRenderer) city.drawWallAO(renderer, scene, camera);
   else picture.render(dt || 1 / 60);
   if (shaking) camera.quaternion.copy(shake.saved);
 }
@@ -2554,7 +2563,7 @@ export async function prepare(progress: (label: string, fraction: number) => voi
   flyer.sprintSpeed = fey.pace.sprint;
   setUpCity();
   scene.add(roofProps.group);
-  picture.batchPlayerShadow(fey.root);
+  if (picture instanceof Picture) picture.batchPlayerShadow(fey.root);
   picture.prepareShaders([fey.root, fey.wings, roofProps.group]);
   prepareActors();
 
@@ -2578,6 +2587,10 @@ export async function prepare(progress: (label: string, fraction: number) => voi
   await nextFrame();
   await landscapeReady();
   draw(held, 0, 0, 1);
+  if (gpu) {
+    const error = await gpu.device.popErrorScope();
+    if (error) fallback(error.message);
+  }
 }
 
 export function play() {

@@ -22,8 +22,22 @@ const startArea = Math.max(0, areas.findIndex(area => area.id === requestedArea)
 const keys = new Set<string>(), pads = new Gamepads();
 const sound = new Sound(import.meta.env.BASE_URL), actions = new ActionSounds(sound);
 
+async function parkRenderer() {
+  if (navigator.gpu && new URLSearchParams(location.search).get('renderer') !== 'webgl') {
+    // The park uses stock materials. Three can translate them and select its
+    // WebGL backend if the browser has no suitable adapter.
+    const { WebGPURenderer } = await import('three/webgpu');
+    const renderer = new WebGPURenderer({ canvas, antialias: true });
+    await renderer.init();
+    canvas.dataset.renderer = 'isWebGPUBackend' in renderer.backend ? 'webgpu' : 'webgl';
+    return renderer;
+  }
+  canvas.dataset.renderer = 'webgl';
+  return new T.WebGLRenderer({ canvas, antialias: true });
+}
+
 async function start() {
-  const renderer = new T.WebGLRenderer({ canvas, antialias: true });
+  const renderer = await parkRenderer();
   const scene = new T.Scene(), camera = new T.PerspectiveCamera(53, 1, 0.05, 380);
   const chase = new ChaseCamera();
   renderer.shadowMap.enabled = true;

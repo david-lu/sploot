@@ -10,7 +10,8 @@
     "bake:walrus": "node scripts/bake-walrus.mjs",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:webgpu": "node scripts/test-webgpu.mjs"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.21.0",
@@ -21,7 +22,9 @@
   },
   "devDependencies": {
     "@types/three": "^0.187.0",
+    "@webgpu/types": "^0.1.74",
     "meshoptimizer": "1.1.1",
+    "playwright-core": "^1.66.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.0",
     "vitest": "^5.1.2"

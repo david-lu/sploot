@@ -8,6 +8,18 @@ npm install
 npm run dev          # http://localhost:5181
 ```
 
+### WebGPU on this branch
+
+The city and the movement park try WebGPU first. Use [the WebGL city](http://localhost:5181/?renderer=webgl) or [the WebGL park](http://localhost:5181/course/?renderer=webgl) to compare. Add `&debug=1` to the city URL for the sidebar. Check `document.querySelector('canvas[data-renderer]').dataset.renderer` in the browser console to confirm which backend started. Without an adapter the game uses WebGL. If the city loses its device or fails GPU validation it reloads with `renderer=webgl`, which restarts the current run.
+
+The city keeps Three.js for the scene graph, rigging, animation, culling and asset loading. Its native render passes are in `src/gpu/`. The lighting and palette solver in `src/takram.ts` and the cloud placement code in `src/cloudvol.ts` feed both backends. The park uses Three’s WebGPU renderer for its standard materials.
+
+The native city renderer is experimental. Expect differences in cloud edges and brushwork, actor and building finishes, reflections, shadow filtering and bloom. Its edge smoothing uses the resolved surface and coverage data. The WebGL composer uses SMAA. The native renderer shares the multisampled world depth with effects and uses one integrated atmosphere for overlapping cloud banks. The separate cloud layers and school lighting controls refer to WebGL passes. For a reference image with the original artwork and controls, use WebGL.
+
+Run `npm run test:webgpu` with Chrome installed, or set `CHROME_PATH` to a Chromium executable with hardware WebGPU access. The check starts an isolated Vite server and exercises both maps, fallback, flight, mounting Walrus, rain, combat effects, quality changes and resize. Use `npm run test:webgpu -- --benchmark` to compare the city backends on High at 1920 × 1080 with adaptive sharpness off. The timing includes the simulation and rendering. Each sample waits for GPU completion after four frames. The reported p95 describes those batch averages and can miss individual hitches.
+
+### Movement park
+
 Open the [movement park](http://localhost:5181/course/) to practice in a separate map. Select an area at the top or press **1–7** for the plaza, bowl, banks, boulders, climbing wall, flight deck or [Ridge](http://localhost:5181/course/?area=ridge). The URL keeps your chosen starting point. **R** resets there, **T** returns to the plaza, and **City** opens the main game. Drag to orbit, scroll to zoom and press **Esc** to pause.
 
 On the Ridge, follow the dirt path under the stone bridge to the summit, or traverse the fractured rock on either side. Try the curved quarter pipes and stairs, the [30° to 90° banks](http://localhost:5181/course/?area=banks), or the [wall](http://localhost:5181/course/?area=wall) with an overhang and a gap in the climbing surface. On the [flight deck](http://localhost:5181/course/?area=flight), press **E** or tap **Launch toward wall** for a repeatable wingsuit approach. Hold **Space** to grab the wall. The park uses the same movement, character rig and Rapier surface queries as the city. Coloured grips mark the gym walls visually. The collision mesh determines where Fey can climb.

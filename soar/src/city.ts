@@ -219,6 +219,7 @@ export class City {
           map: s.map, alphaMap: s.alphaMap, color: this.tone.clone(),
           alphaTest: s.alphaMap ? s.alphaTest : cut ? 0.5 : 0, side: cut ? THREE.DoubleSide : THREE.FrontSide,
         }), shelter, m.matrixWorld, this.paint, concrete);
+        if (concrete) wallSurfaces.set(made, { shelter, uv: shelter.toUV.clone().multiply(m.matrixWorld) });
         this.surfaceDetail(made);
         this.materials.push(made);
         lit.set(m, made);
@@ -676,6 +677,9 @@ function pencilFrustum(view: THREE.Matrix4) {
 
 /** How much brighter than its texture a building's drawn. */
 const LIFT = 1.7;
+/** The native wall pass uses the same model-space volume as bindShelter. */
+export const wallSurfaces = new WeakMap<THREE.Material, { shelter: Shelter; uv: THREE.Matrix4 }>();
+
 /** How rich the buildings' colours are drawn (1 keeps the full palette). */
 export const SATURATION = { value: 0.35 };
 
@@ -911,7 +915,7 @@ function ribbons(creases: Creases): THREE.InstancedBufferGeometry {
 }
 
 /** The edges' settings, shared by every building's lines (see edgeMaterial). */
-const EDGE_UNIFORMS = {
+export const EDGE_UNIFORMS = {
   reach: { value: CLEAR.edgeReach }, width: { value: CLEAR.edgeWidth }, sketch: { value: CLEAR.edgeSketch }, wobble: { value: CLEAR.edgeWobble },
   edgeOpacity: { value: CLEAR.edgeOpacity },
   ratio: { value: 1 }, resolution: dissolveRes,
