@@ -20,6 +20,7 @@ export class ActionSounds {
   private seated?: object;
   private whistled?: object;
   private lifted = { L: false, R: false };
+  private scrapeIn = 0;
 
   constructor(private readonly sound: Pick<Sound, 'play'>) {}
 
@@ -27,6 +28,13 @@ export class ActionSounds {
    * made between steps (reset, teleport, noclip) aren't physical contacts. */
   step(f: Flyer, before: Mode, jump: boolean, dt: number) {
     const { mode, vel, execution, climb, walrus } = f;
+    if (!f.sliding) this.scrapeIn = 0;
+    else if ((this.scrapeIn -= dt) <= 0) {
+      // Overlap short scuffs so they fade with speed and stop on takeoff.
+      const speed = Math.min(1, Math.hypot(vel[0], vel[2]) / f.sprintSpeed);
+      this.sound.play('slide', speed, { rate: 0.8 + 0.24 * speed });
+      this.scrapeIn += 0.14;
+    }
     if (f.noclip) return;
     if (mode === 'crashed' && before !== mode) {
       this.sound.play('slam');
@@ -69,7 +77,7 @@ export class ActionSounds {
         this.sound.play('whistle');
       }
       const e = walrus.entry;
-      if (e && e !== this.seated && e.phase >= walrus.seatContact) {
+      if (e && e !== this.seated && e.phase >= e.move.seat) {
         this.seated = e;
         this.sound.play('bump', 0.75 + 0.45 * e.impact, { rate: 0.85 });
       }
@@ -124,7 +132,7 @@ export class ActionSounds {
     const { speed, jump, fall } = pose.state;
     const a = f.attack;
     const planted = a && (!a.advancing || (!a.landed && (a.aim || a.step)));
-    if (f.mode !== 'ground' || f.busy || f.jumpKick || planted || speed < 0.4 || jump + fall > 0.3 ||
+    if (f.mode !== 'ground' || f.sliding || f.busy || f.jumpKick || planted || speed < 0.4 || jump + fall > 0.3 ||
         (!f.vel[0] && !f.vel[2])) {
       this.lifted.L = this.lifted.R = false;
       return;

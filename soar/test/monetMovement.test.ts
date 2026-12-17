@@ -104,6 +104,24 @@ it('matches Soar when crouching, sprinting, jumping and toggling again', () => {
   }
 });
 
+it('matches Soar through a sprint slide, turn and jump in a scaled, inverted scene', () => {
+  const { physics, input, position } = walkScene(0.36, -1);
+  const f = new Flyer({ ...empty, spawn: { pos: [0, 0, 0], yaw: 0 } });
+  for (let i = 0; i < 230; i++) {
+    const moveRight = i >= 84 ? 1 : 0, jump = i === 165;
+    if (i === 84) { f.toggleCrouch(); physics.toggleCrouch(); }
+    Object.assign(input, { move: [moveRight, 0, 1], fast: true, jump });
+    physics.step(DT);
+    f.step(keys({ moveRight, forward: true, shift: true, jump }), DT);
+    expect(physics.sliding).toBe(i >= 84 && i < 165);
+    expect(physics.sliding).toBe(f.sliding);
+    expect(physics.crouch).toBeCloseTo(f.crouch, 7);
+    expect(physics.stamina).toBeCloseTo(f.stamina, 7);
+    expect(position()[0]).toBeCloseTo(f.pos[0], 6);
+    expect(position()[2]).toBeCloseTo(f.pos[2], 6);
+  }
+});
+
 it('keeps the feet on the floor and blocks standing, jumping and sprinting beneath a beam', () => {
   const { physics, input, grid, position } = walkScene();
   physics.toggleCrouch();

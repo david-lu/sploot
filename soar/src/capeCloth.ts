@@ -79,7 +79,7 @@ export class CapeCloth {
 
   step(rails: Vector3[][], inv: Quaternion, f: Pick<Flyer, 'vel' | 'lift'>,
     deploy: number, spread: number, buffet: number, time: number, dt: number, reset: boolean,
-    contact?: (p: Vector3) => void, climb = 0) {
+    contact?: (p: Vector3) => void, shelter = 0) {
     // Tucking the deployed wing narrows it without making it hang loose.
     const slack = 1 - deploy;
     for (let col = 0; col < rails.length; col++) {
@@ -130,10 +130,10 @@ export class CapeCloth {
     force.addScaledVector(air, (3.6 - 1.2 * slack) * (1 - spread));
     force.z -= spread * Math.min(17, speed * 0.7);
     const breeze = Math.min(1, speed / 6);
-    const crosswind = (15 - 7 * breeze) * slack * (1 - 0.65 * climb);
+    const crosswind = (15 - 7 * breeze) * slack * (1 - 0.65 * shelter);
     const gust = 2.4 + 9 * breeze + 8 * buffet;
-    const drag = Math.exp(-(4.1 + 6.9 * spread + 3 * climb) * H);
-    const tension = 14 + 188 * spread + 24 * climb;
+    const drag = Math.exp(-(4.1 + 6.9 * spread + 3 * shelter) * H);
+    const tension = 14 + 188 * spread + 24 * shelter;
     // A change of speed gives the cloth a single impulse in the chest frame.
     const impulse = delta.set(...f.vel).sub(this.lastVelocity).negate().applyQuaternion(inv).clampLength(0, 4);
     for (const k of this.knots) k.prev.addScaledVector(impulse, -H * k.weight * (0.55 - 0.4 * spread));

@@ -11,7 +11,7 @@
 
 import type { Mode } from './flight';
 
-export type Cue = 'jump' | 'rustle' | 'step' | 'land' | 'roll' | 'bump' | 'slam' | 'concrete' | 'shot' | 'whiz' | 'hurt' | 'swing' | 'hit' | 'launch' | 'boom' | 'loot' | 'bow' | 'whistle' | 'balloon';
+export type Cue = 'jump' | 'rustle' | 'step' | 'land' | 'roll' | 'slide' | 'bump' | 'slam' | 'concrete' | 'shot' | 'whiz' | 'hurt' | 'swing' | 'hit' | 'launch' | 'boom' | 'loot' | 'bow' | 'whistle' | 'balloon';
 export const AMBIENT_SOUNDS = ['Auto', 'Wind', 'Rain', 'Off'] as const;
 export type AmbientSound = typeof AMBIENT_SOUNDS[number];
 export function validAmbientSound(value: unknown): value is AmbientSound {
@@ -43,7 +43,7 @@ const TAKE_FILES: Partial<Record<Cue, string[]>> = {
 /** The primary sound of each event. */
 const LEVEL: Record<Cue, number> = {
   jump: 0.36, rustle: 0.16, step: 0.55, loot: 0.23, bow: 0.56, whistle: 0.18, balloon: 0.56,
-  land: 0.48, roll: 0.22, bump: 0.42, slam: 0.53, concrete: 0.5,
+  land: 0.48, roll: 0.22, slide: 0.17, bump: 0.42, slam: 0.53, concrete: 0.5,
   shot: 0.6, whiz: 0.86, hurt: 0.73, swing: 0.5, hit: 0.8, launch: 0.55, boom: 0.92,
 };
 
@@ -546,13 +546,13 @@ function synth(ctx: AudioContext, name: Cue | Loop, take: number): AudioBuffer {
         d[i] += (a - b2) * (s / len) * Math.exp(1 - s / len) * 0.4 * clamp((0.32 - i / rate) / 0.04);
       }
     });
-    // A short scrape underneath the shoulder, hip and step samples.
-    case 'roll': return make(ctx, 0.31, seed, (d, rate, r) => {
+    // A roll decays after impact. A slide crossfades consecutive scrapes.
+    case 'slide': case 'roll': return make(ctx, 0.31, seed, (d, rate, r) => {
       let a = 0, b2 = 0;
       for (let i = 0; i < d.length; i++) {
         const t = i / rate, x = r() * 2 - 1;
         a += (x - a) * pole(1100, rate); b2 += (x - b2) * pole(200, rate);
-        d[i] = (a - b2) * Math.sin(Math.PI * i / d.length) * Math.exp(-t / 0.2);
+        d[i] = (a - b2) * Math.sin(Math.PI * i / d.length) * (name === 'slide' ? 1 : Math.exp(-t / 0.2));
       }
     });
     // Knocked down: a body on the roof (or the air knocked out of her): heavy, dull, gritty.

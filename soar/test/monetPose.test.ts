@@ -10,7 +10,7 @@ import { DT, empty, keys } from './helpers';
 vi.mock('sploot', () => import('../../src/index'));
 const soar = useCharacter();
 
-it('poses the same Fey skeleton through a crouch, sneak, sprint, leap and standing jump in both renderers', async () => {
+it('poses Fey consistently through crouching, sprinting, jumping and sliding in both renderers', async () => {
   const fs = await import(/* @vite-ignore */ 'node:fs' as string);
   const load = (file: string) => {
     const url = new URL('../../monet/public/' + file, import.meta.url);
@@ -41,15 +41,20 @@ it('poses the same Fey skeleton through a crouch, sneak, sprint, leap and standi
     }
   };
   f.toggleCrouch();
-  for (let frame = 0; frame < 310; frame++) {
+  for (let frame = 0; frame < 460; frame++) {
+    if (frame === 360) f.toggleCrouch();
     for (let tick = 0; tick < 2; tick++) {
-      f.step(keys({ forward: frame >= 20 && frame < 150, shift: frame >= 50 && frame < 150, jump: (frame === 80 || frame === 225) && tick === 0 }), DT);
+      f.step(keys({
+        forward: (frame >= 20 && frame < 150) || frame >= 310,
+        shift: (frame >= 50 && frame < 150) || frame >= 310,
+        jump: (frame === 80 || frame === 225) && tick === 0,
+      }), DT);
     }
     soar.update(f, 2 * DT);
     monet.update(2 * DT, {
       feet: [f.pos[0], f.pos[1] - f.hip, f.pos[2]], up: [0, 1, 0], height: HERO_HEIGHT,
       walkSpeed: f.walkSpeed, runSpeed: f.runSpeed, sprintSpeed: f.sprintSpeed, motion: f,
-      crouch: f.crouch, inAir: f.mode === 'air', clearance: f.altitude - f.hip,
+      crouch: f.crouch, sliding: f.sliding, inAir: f.mode === 'air', clearance: f.altitude - f.hip,
       groundedTime: f.modeTime, landingSpeed: f.landDrop, runningLanding: f.landing === 'run',
     }, [0, 0, 1]);
     if (frame === 18 || frame === 45) {
@@ -67,6 +72,10 @@ it('poses the same Fey skeleton through a crouch, sneak, sprint, leap and standi
       expect(monet.state.air).toBeGreaterThan(0.95);
       compare();
     }
+    if (frame === 309) expect(monet.state.land).toBeGreaterThan(0);
+    if (frame === 375 || frame === 398 || frame === 443) {
+      expect(f.sliding).toBe(frame < 443);
+      compare();
+    }
   }
-  expect(monet.state.land).toBeGreaterThan(0);
 });

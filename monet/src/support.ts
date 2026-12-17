@@ -13,6 +13,10 @@ type Side = 'L' | 'R';
 type SupportOptions = {
   mirror?: boolean; inPlace?: boolean; loop?: boolean;
   release?: (phase: number, side: Side) => number;
+  /** Rotate the clavicle toward the reach in chest space before solving the elbow. */
+  poseShoulder?: (phase: number, side: Side, reach: Vector3) => Quaternion;
+  /** Ease out of a reach before the elbow locks. Zero for a planted palm. */
+  softReach?: (phase: number, side: Side) => number;
   /** Aim the palm in support space and key the knuckles in their local frames. */
   poseHand?: (phase: number, side: Side, direction: Vector3, finger: (name: string, q: Quat) => void) => Quaternion;
 };
@@ -67,7 +71,7 @@ export function supportBaker(joints: Joint[], scale: number, palm: (side: string
   const offset = (name: string) => at(joints[index.get(name)!].t).multiplyScalar(cm);
   const palms = { L: palm('L'), R: palm('R') };
   return (name: string, keys: SupportKey[], duration: number, {
-    mirror = false, inPlace = false, loop = false, release, poseHand,
+    mirror = false, inPlace = false, loop = false, release, poseShoulder, softReach, poseHand,
   }: SupportOptions = {}): Clip => {
     const frames = Math.ceil(duration * 60);
     const times = Float32Array.from({ length: frames + 1 }, (_, i) => duration * i / frames);
@@ -115,8 +119,28 @@ export function supportBaker(joints: Joint[], scale: number, palm: (side: string
         turn('upperLeg' + s, thigh, p); turn('lowerLeg' + s, shin, thigh); turn('foot' + s, shoe, shin);
         if (foot[6] !== undefined) turn('toe' + s, angle([foot[6], 0, 0]));
 
-        const shoulder = trunk.clone().add(offset('shoulder' + s).add(offset('upperArm' + s)).applyQuaternion(c));
         const wrist = at(hand), upper = offset('lowerArm' + s), lower = offset('hand' + s);
+        const clavicle = offset('upperArm' + s);
+        const shoulder = trunk.clone().add(offset('shoulder' + s).applyQuaternion(c));
+        let parent = c;
+        if (poseShoulder) {
+          const reach = wrist.clone().sub(shoulder).applyQuaternion(c.clone().invert()).sub(clavicle);
+          parent = c.clone().multiply(poseShoulder(phase, s, reach));
+          turn('shoulder' + s, parent, c);
+        }
+        shoulder.add(clavicle.applyQuaternion(parent));
+        const free = softReach?.(phase, s);
+        if (free) {
+          // Compress the last part of the reach in proportion to her
+          // own arm length. Keep the direction and a continuous velocity.
+          const length = upper.length() + lower.length();
+          const distance = wrist.distanceTo(shoulder) / length;
+          if (distance > 0.82) {
+            const soft = 0.82 + 0.14 * Math.tanh((distance - 0.82) / 0.14);
+            const target = MathUtils.lerp(Math.min(distance, 1), soft, free);
+            wrist.lerp(shoulder, 1 - target / distance);
+          }
+        }
         const { arm, fore } = supportArm(shoulder, wrist, at(hand.slice(3)), upper, lower, c);
         let palm: Quaternion;
         if (poseHand) {
@@ -128,7 +152,7 @@ export function supportBaker(joints: Joint[], scale: number, palm: (side: string
           const free = release ? release(phase, s) : MathUtils.smoothstep(hand[1], 5, 25);
           palm = fore.clone().slerp(palms[s], 1 - free);
         }
-        turn('upperArm' + s, arm, c); turn('lowerArm' + s, fore, arm);
+        turn('upperArm' + s, arm, parent); turn('lowerArm' + s, fore, arm);
         turn('hand' + s, palm, fore);
       }
     }

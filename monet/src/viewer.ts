@@ -382,7 +382,8 @@ export class MonetViewer extends SplootViewer {
       walkSpeed: motion.walkSpeed * metre,
       runSpeed: motion.runSpeed * metre,
       sprintSpeed: motion.sprintSpeed * metre,
-      motion: c.driven ? motion : undefined, crouch: this.physics.crouch, clearance, groundedTime, landingSpeed, runningLanding,
+      motion: c.driven ? motion : undefined, crouch: this.physics.crouch, sliding: this.physics.sliding,
+      clearance, groundedTime, landingSpeed, runningLanding,
       inAir: this.physics.inAir,
     }, forward);
     const t1 = performance.now();

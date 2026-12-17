@@ -38,7 +38,10 @@ Start on the tower. In **Debug → Readouts**, **Instructions** shows controls f
 - **Crew alerts** — A robot that catches a glimpse of you will investigate for two seconds. Once it recognises you, it tells the other robots on its roof where you are and which way you’re moving. Each robot still needs to recognise you itself before it can fire.
 - **Losing a robot** — Break sight and the red arc drains over two seconds. Reappear while it’s red and the robot recognises you immediately. Once the whole crew loses sight of you, it searches for up to ten seconds. If you disappeared in the sky, the robots run to the spot below you or the roof edge in that direction. Change direction behind cover to slip away.
 - **On foot** — WASD to move, Caps Lock to toggle walking, Shift to sprint, Space to jump and F to strike. Drag to look around or enable **Camera → Mouse look**. Esc releases the pointer.
-- **Sky walrus** — Press **V** to whistle for him. Each successful call has a ten-second cooldown. Follow the tusk marker as he finds a clear route to meet you, even if you turn or take off. Jump toward him to grab his side and climb aboard. You can also press **Space** while standing nearby, drop onto his back or glide across his shoulders, flanks or tail. Once you leave him more than 60 m behind and he goes offscreen, he and his marker disappear.
+- **Sliding** — Build speed with **Shift** or **RT/R2**, then tap **C** or **B/○**. On touch, tap **Slide** when it replaces **Crouch**. Fey slides feet first for about four metres on level ground. Steer with **WASD** or the left stick, pull back to brake, or tap crouch again to stand. Jump to carry your speed off a roof. Hold sprint to run again as the slide ends. Under a low beam, Fey stays low until she has room to stand.
+
+  Try the [banks in the movement park](http://localhost:5181/course/?area=banks). Sprint down a bank and slide to pick up speed. Going uphill slows you down. Sliding past guards gives you a lower profile, but they can still spot you at the usual rate.
+- **Sky walrus** — Press **V** to whistle for him. Each successful call has a ten-second cooldown. Follow the tusk marker as he finds a clear route to meet you, even if you turn or take off. Jump toward him to vault aboard. Fey pushes off his head or tail with both hands, plants one hand on his flank, or catches a flipper for a boost from below. You can also press **Space** while standing nearby. Drop onto him from above or glide in with the wingsuit to land directly behind his shoulders. Once you leave him more than 60 m behind and he goes offscreen, he and his marker disappear.
 
   Move with **WASD** relative to the camera, just like walking. Drag or use **Mouse look** to look around. Hold **E** to climb or **Q** to descend, alone or while moving. **Caps Lock** toggles slow swimming and **Shift** builds speed. Release the controls to coast to a hover. Look where you want to go and press **Space** to jump off. Fey turns and jumps along the camera heading even if you’re steering the walrus another way. In open air the wingsuit starts unfolding after 0.4 seconds. Press **Space** again to open it sooner.
 
@@ -152,7 +155,7 @@ Connect a gamepad, focus the game and press a button. The help and HUD switch to
 | X / □ | Strike or sneak attack a marked guard. Tap again for a combo. Press with Jump or during a jump for a spinning kick. | Swoop on a marked target. Tap again to chain. |
 | RT / R2 | Sprint | Tuck |
 | LT / L2 | Walk | Brake. Hold near a surface to assist the landing. |
-| B / ○ | Toggle crouch or let go of a wall | — |
+| B / ○ | Slide at sprint speed, toggle crouch at lower speeds or let go of a wall | — |
 | LB / L1 and RB / R1 | Zoom out and in | Zoom out and in |
 | Menu / Options | Pause or resume | Pause or resume |
 | View / Share | Open or close inventory | Open or close inventory |

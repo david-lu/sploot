@@ -1827,7 +1827,7 @@ function updateReticle(seconds: number) {
 
 // Only show actions that apply now. The target marker already prompts for a swoop.
 const aimHint = ['Hold RMB', 'Aim bow'] as const;
-const onFoot = [['WASD', 'Move'], ['Caps Lock', 'Toggle walk'], ['Shift', 'Sprint'], ['C', 'Toggle crouch'], ['Space', 'Jump / climb'], ['F', 'Strike'], ['V', 'Call walrus'], aimHint] as const;
+const onFoot = [['WASD', 'Move'], ['Caps Lock', 'Toggle walk'], ['Shift', 'Sprint'], ['C', 'Crouch / slide at speed'], ['Space', 'Jump / climb'], ['F', 'Strike'], ['V', 'Call walrus'], aimHint] as const;
 const hints = {
   keys: {
     bow: [['Mouse', 'Aim'], ['LMB', 'Shoot'], ['Release RMB', 'Lower bow']],
@@ -1842,7 +1842,7 @@ const hints = {
     noclip: [['WASD', 'Move'], ['E/Q', 'Up / down'], ['Shift', 'Fast'], ['C', 'Slow']],
   },
   pad: {
-    ground: [['LS', 'Move'], ['RT/R2', 'Sprint'], ['B/○', 'Toggle crouch'], ['A/×', 'Jump / climb'], ['X/□', 'Strike'], ['L3', 'Call walrus'], ['RS', 'Look'], ['Menu', 'Pause']],
+    ground: [['LS', 'Move'], ['RT/R2', 'Sprint'], ['B/○', 'Crouch / slide at speed'], ['A/×', 'Jump / climb'], ['X/□', 'Strike'], ['L3', 'Call walrus'], ['RS', 'Look'], ['Menu', 'Pause']],
     mounted: [['LS', 'Move'], ['Y/△', 'Up'], ['B/○', 'Down'], ['LT/L2', 'Slow'], ['RT/R2', 'Fast'], ['A/×', 'Jump off']],
     air: [['A/×', 'Open wingsuit'], ['L3', 'Call walrus']],
     jump: [['X/□', 'Jump kick']],
@@ -1947,6 +1947,7 @@ function stateText() {
   if (flyer.climbing) return 'Climbing';
   if (flyer.mode === 'mounted') return 'Riding the sky walrus';
   if (flyer.mode === 'ground') {
+    if (flyer.sliding) return 'Sliding';
     if (!flyer.canSprint) return 'Catching breath';
     if (flyer.crouch > 0.5) return 'Sneaking';
     if (flyer.riding) return 'On the sky whale';

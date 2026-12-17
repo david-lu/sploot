@@ -1,6 +1,7 @@
 import { MathUtils } from 'three';
 import { supportBaker, type SupportKey } from './support';
 import { SNEAK_SPEED } from './locomotion';
+import { SlidePose, slideClip } from './slide';
 import { smooth01 } from './runningJump';
 import { blendPoses, sampleClip, type Clip, type Joint, type Pose } from './rig';
 import type { Hands } from './hands';
@@ -9,7 +10,6 @@ import type { Hands } from './hands';
 export const SNEAK_STRIDE = 1.4;
 /** Distance from the toe hinge to the underside of Fey's foot, in metres. */
 export const TOE_HEIGHT = 0.064;
-
 // A single step, from the left foot touching down to just before the right one does.
 // Catch the weight, push the hips through and fold farther forward over the passing knee.
 // The shoulders follow the pelvis a beat late, turning the other way.
@@ -94,6 +94,7 @@ export function sneakClips(joints: Joint[], scale: number, bake = supportBaker(j
   return {
     crouch: bake('crouch', crouch, 3.6, { loop: true }),
     sneak: bake('sneak', sneak, SNEAK_STRIDE / SNEAK_SPEED, { loop: true }),
+    slide: slideClip(bake),
   };
 }
 
@@ -103,15 +104,33 @@ export class SneakPose {
   private moving = 0;
   private rightFootForward = false;
   private low = 0;
+  private wasSliding = false;
+  private skid = new SlidePose();
+  get slide() { return this.skid.weight; }
 
-  lower(crouch: number, dt: number) {
-    // Ease out of the pose even when a jump immediately raises the collision shape.
-    this.amount = Math.max(crouch, this.amount - dt / 0.12);
-    return this.low = smooth01(this.amount);
+  /** Crouch on the toes. On a slide the weight transfers from the foot
+   * to the hip, palm and back, following the height used to solve them. */
+  support(ground: number, hip: number, toe: number) {
+    const standing = MathUtils.lerp(ground, toe - TOE_HEIGHT, smooth01(this.amount));
+    if (!this.slide) return standing;
+    const support = MathUtils.lerp(standing, hip - this.skid.height, this.slide);
+    // Blending bent legs can push the toes below either of the source poses.
+    return Math.min(support, toe - TOE_HEIGHT);
+  }
+
+  lower(crouch: number, dt: number, sliding: boolean, speed: number, action: boolean) {
+    // The collider can still be fully lowered on the last tick of a slide.
+    const blocked = !sliding && !this.wasSliding && crouch === 1;
+    this.skid.update(sliding, dt, speed, action, blocked);
+    this.wasSliding = sliding;
+    const sneak = sliding || (this.slide && !blocked && !this.amount) ? 0 : crouch;
+    this.amount = Math.max(sneak, this.amount - dt / 0.12);
+    return this.low = MathUtils.lerp(smooth01(this.amount), 1, this.slide);
   }
 
   advance(phase: number, rate: number, target: number, dt: number) {
-    return (phase + MathUtils.lerp(rate, target / SNEAK_STRIDE, this.low) * dt) % 1;
+    const step = MathUtils.lerp(rate, target / SNEAK_STRIDE, this.low - this.slide);
+    return (phase + step * (1 - this.slide) * dt) % 1;
   }
 
   stand(speed: number) {
@@ -119,22 +138,36 @@ export class SneakPose {
   }
 
   blend(dt: number, target: number, phase: number, idleTime: number, joints: Joint[],
-    p: { idle: Pose; walk: Pose; ground: Pose; tmp: Pose }, crouch: Clip, sneak: Clip,
+    p: { idle: Pose; walk: Pose; ground: Pose; tmp: Pose; key: Pose }, crouch: Clip, sneak: Clip, slide: Clip,
     hands: Hands, mirror: (pose: Pose) => void, keepPhase = false) {
     const moving = MathUtils.clamp((target - 0.04) / 0.31, 0, 1);
     this.moving += MathUtils.clamp(moving - this.moving, -dt / 0.21, dt / 0.2);
     const step = smooth01(this.moving);
-    if (step === 1) this.rightFootForward = phase > 0.25 && phase < 0.75;
+    // Pick the swinging leg once, looking ahead to the heel strike.
+    if (this.skid.entering) this.rightFootForward = phase > 0.08 && phase < 0.58;
+    else if (!this.slide && step === 1) this.rightFootForward = phase > 0.25 && phase < 0.75;
     if (!step && !keepPhase) phase = this.rightFootForward ? 0.5 : 0;
-    sampleClip(crouch, idleTime, joints, p.idle);
-    if (this.rightFootForward) mirror(p.idle);
-    sampleClip(sneak, phase * sneak.duration, joints, p.walk);
-    for (const side of ['L', 'R']) {
-      const sign = side === 'L' ? 1 : -1;
-      hands.fingers(p.idle, side, sign, { curl: 0.43, spread: 0.06, time: 0, flutter: 0 });
-      hands.fingers(p.walk, side, sign, { curl: 0.51, spread: 0.05, time: 0, flutter: 0 });
+    const sneakWeight = this.low - this.slide;
+    if (sneakWeight) {
+      sampleClip(crouch, idleTime, joints, p.idle);
+      if (this.rightFootForward) mirror(p.idle);
+      sampleClip(sneak, phase * sneak.duration, joints, p.walk);
+      for (const side of ['L', 'R']) {
+        const sign = side === 'L' ? 1 : -1;
+        hands.fingers(p.idle, side, sign, { curl: 0.43, spread: 0.06, time: 0, flutter: 0 });
+        hands.fingers(p.walk, side, sign, { curl: 0.51, spread: 0.05, time: 0, flutter: 0 });
+      }
     }
-    blendPoses(p.tmp, [[p.ground, 1 - this.low], [p.idle, this.low * (1 - step)], [p.walk, this.low * step]]);
+    if (this.slide) {
+      sampleClip(slide, this.skid.time, joints, p.key, false);
+      hands.fingers(p.key, 'L', 1, { curl: 0.32, spread: 0.1, time: 0, flutter: 0 });
+      hands.fingers(p.key, 'R', -1, { curl: 0.24 - 0.21 * this.skid.palm, plant: this.skid.palm, spread: 0.14, time: 0, flutter: 0 });
+      if (this.rightFootForward) mirror(p.key);
+      // Start the recovery stride with the extended leg in front.
+      if (this.slide === 1) phase = this.rightFootForward ? 0.52 : 0.02;
+    }
+    blendPoses(p.tmp, [[p.ground, 1 - this.low], [p.idle, sneakWeight * (1 - step)],
+      [p.walk, sneakWeight * step], [p.key, this.slide]]);
     p.ground.copy(p.tmp);
     return phase;
   }

@@ -506,6 +506,28 @@ describe('the buildings as what is solid', () => {
     expect(f.pos[1] - f.hip).toBeCloseTo(100);
   });
 
+  it('keeps sliding under a beam on a blocked jump and waits for headroom after cancelling', () => {
+    const solid = new CitySolid([box(0, 0, 99, 100), box(0, 1, 101.4, 101.7, 1)]);
+    onTestFinished(() => solid.rapier.free());
+    solid.focus([0, 101, 0], true);
+    const f = new Flyer({ ...world, blocks: [], updrafts: [], solid, spawn: { pos: [0, 100, -5], yaw: 0 } });
+    const sprint = keys({ forward: true, shift: true });
+    run(f, 0.6, sprint);
+    f.toggleCrouch();
+    run(f, 0.5, sprint);
+    expect(f.pos[2]).toBeGreaterThan(0.4);
+    f.step(keys({ jump: true }), DT);
+    expect(f.mode).toBe('ground');
+    expect(f.sliding).toBe(true);
+    f.toggleCrouch();
+    run(f, 0.15, sprint);
+    expect(f.sliding).toBe(false);
+    expect(f.height).toBeLessThan(1.4);
+    run(f, 1, sprint);
+    expect(f.pos[2]).toBeGreaterThan(3);
+    expect(f.height).toBe(HERO_HEIGHT);
+  });
+
   it('recovers a saved standing position already inside a roof slab', () => {
     const solid = new CitySolid([box(0, 0, 98.5, 100)]);
     solid.focus([0, 101, 0], true);

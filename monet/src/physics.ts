@@ -3,7 +3,7 @@ import { normalize, cross, type OrbitControls, type Vec3 } from 'sploot';
 
 import {
   CROUCH_DROP, SNEAK_SPEED, DEFAULT_PACE, Endurance, GRAVITY, JUMP_LIFT, JUMP_SPEED, PHYSICS_STEP, STEP_DOWN, STEP_UP,
-  airVelocity, cameraMove, crouchStep, groundVelocity, pace, runningLanding, stepRise, takeOff, type Motion,
+  GroundStance, airVelocity, cameraMove, groundVelocity, pace, runningLanding, stepRise, takeOff, type Motion,
 } from './locomotion';
 
 const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -38,11 +38,12 @@ export class Physics {
     walkSpeed: DEFAULT_PACE.walk, runSpeed: DEFAULT_PACE.run, sprintSpeed: DEFAULT_PACE.sprint,
   };
   walking = false;
-  private crouchOn = false;
-  crouch = 0;
+  private stance = new GroundStance();
+  get crouch() { return this.stance.amount; }
+  get sliding() { return this.stance.sliding; }
   get crouchDrop() { return this.crouch * CROUCH_DROP * this.metre; }
   toggleCrouch() {
-    if (this.active && this.eyeHeight && this.controls.mode === 'walk' && !this.inAir) this.crouchOn = !this.crouchOn;
+    if (this.active && this.eyeHeight && this.controls.mode === 'walk' && !this.inAir) this.stance.toggle(this.motion);
   }
   jumpHeight = DEFAULT_JUMP_HEIGHT;
   gravity = 1;
@@ -71,8 +72,7 @@ export class Physics {
     this.motion.vel = [0, 0, 0];
     this.motion.braking = false;
     this.endurance.stamina = 1;
-    this.crouchOn = false;
-    this.crouch = 0;
+    this.stance.reset();
     this.accumulated = this.clearance = this.groundedTime = this.landingSpeed = 0;
     this.runningLanding = false;
     this.pendingJump = this.airborne = this.perched = this.positioned = false;
@@ -325,13 +325,15 @@ export class Physics {
     const gravity = Math.max(this.gravity, 0.01);
     const wasGrounded = !this.airborne;
     const sprint = shift && this.endurance.canSprint;
-    const stance = crouchStep(this.crouch, this.crouchOn && !body.braking, sprint,
-      this.pendingJump || !wasGrounded, dt, () => this.roomToStand(eye, up));
-    this.crouch = stance.amount;
+    const jump = this.pendingJump && this.jumpHeight > 0;
+    const slideJump = this.sliding && jump;
+    const stance = this.stance.step(sprint, jump || !wasGrounded, body.braking, dt, () => this.roomToStand(eye, up));
     const speed = stance.sneaking ? SNEAK_SPEED : pace(body, this.walking, sprint);
     const amount = Math.hypot(x, z), factor = speed / Math.max(1, amount);
-    if (wasGrounded) groundVelocity(body, x * factor, z * factor, dt);
-    else airVelocity(body, forward, dt, undefined, gravity);
+    const coasting = this.sliding;
+    if (!wasGrounded) airVelocity(body, forward, dt, undefined, gravity);
+    else if (coasting) this.stance.coast(body, x, z, dt);
+    else if (!slideJump) groundVelocity(body, x * factor, z * factor, dt);
 
     // Keep only the velocity that survived wall sliding.
     const v = body.vel, reach = Math.hypot(v[0], v[2]) * dt * m;
@@ -357,7 +359,7 @@ export class Physics {
       this.groundedTime += dt;
       if (gap > STEP_DOWN) this.airborne = true;
       else dz = stepRise(-gap, v, dt);
-      if (this.pendingJump && !stance.blocked && this.jumpHeight > 0 && (floor !== null || this.perched)) {
+      if (jump && !stance.blocked && (floor !== null || this.perched)) {
         dz += takeOff(body, this.jumpHeight / DEFAULT_JUMP_HEIGHT, gravity);
         this.airborne = true;
       }
@@ -418,10 +420,10 @@ export class Physics {
     }
     if (this.airborne) {
       this.groundedTime = 0;
-      this.crouchOn = false;
-    }
+      this.stance.reset();
+    } else if (coasting) this.stance.afterMove(body);
     this.clearance = Math.max(0, gap + dz / m);
-    const sprinting = wasGrounded && !this.airborne && sprint && !stance.sneaking && !body.braking && amount * speed > body.runSpeed;
+    const sprinting = wasGrounded && !this.airborne && !coasting && sprint && !stance.sneaking && !body.braking && amount * speed > body.runSpeed;
     this.endurance.step(body, dt, !this.airborne, sprinting);
     return along(at, dz);
   }

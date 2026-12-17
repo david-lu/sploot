@@ -23,10 +23,12 @@ With **Walk** and **Physics** enabled, Fey uses the same on-foot controls as Soa
 | W A S D | Run relative to the camera |
 | Caps Lock | Toggle walking |
 | Shift | Hold to sprint while stamina lasts |
-| C | Toggle crouching. Move to sneak at 2 m/s |
+| C | Slide at sprint speed or toggle crouching at lower speeds |
 | Space | Jump from a standstill or a walk, or leap from a run or sprint |
 
-Sprinting temporarily raises Fey. Releasing Shift returns her to a crouch. Jumping clears the crouch. Under a low ceiling she stays low until there’s room to stand.
+Tap **C** during a sprint to slide feet first. Steer with **WASD**, pull back to brake, tap **C** again to stand or press **Space** to jump with the remaining speed. Hold **Shift** to resume sprinting as the slide ends.
+
+While crouched, Fey sneaks at 2 m/s. Sprinting temporarily raises Fey. Releasing Shift returns her to a crouch. Jumping clears the crouch. Under a low ceiling she stays low until there’s room to stand.
 
 Drag to look around, press Tab for mouse look, or use ← and → to turn. In third person, use the wheel or trackpad to zoom. **V** or the buttons in the Camera card switch between first and third person. **Collision** draws what you walk on. While a scene loads, a card in the middle of the picture shows the scene, the character and the collision, each with where it is; you can move once all three are in. The picture stays blank until the view is where it will stay: the floor under the camera is found first, from a quick collision of just the splats in a column round it (wide enough for the boom behind her; a fraction of a second), so the scene shows from the final camera while the rest of the collision builds, and she's put in once it's all in (`MonetViewer.viewSettled`). The dock at the right stacks its panels, **Style** (the sploot demo's) and **Character** (her size and jump, her moves and her look: **Size** scales her, and you, from a quarter to four and a half times as big, and **Jump height** is in her eye heights, so it scales with her), as sparko's side panels are (`src/panel-stack.ts`): fold one by its chevron (or double-click its header), drag its header up or down the stack (or Alt + ↑ ↓), and drag the line between two open ones to share the height; how you left them is remembered. The box above the corner buttons shows the pose blend, speed and stamina (left out on a phone). Pick a scene at the top left; the panel at the right has all of sploot's demo's visual settings (preset, brush, animation, effects, volumetric, background, rendering, the frame rate). The link keeps the scene, a preset and the view: `?scene=beach&style=impressionist&view=first`.
 

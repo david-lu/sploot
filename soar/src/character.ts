@@ -38,7 +38,7 @@ import { getUpClips } from './getup';
 import { climbKeys, wallKeys, CLIMB_TIME, climbReach, climbRelease, climbTilt, slopedKeys, type Climb } from './ledge';
 import { wallPose } from './wallPose';
 import { reachHand, supportArm, supportBaker, type SupportKey } from './support';
-import { BOARDING, type Boarding, boardingHand, DISMOUNT, JUMP_OFF_TIME, RIDE_PITCH, RIDE_TURN, SEATED, WHISTLE } from './mounting';
+import { BOARD, BOARDING, DISMOUNT, JUMP_OFF_TIME, RIDE_LOAD, RIDE_PITCH, RIDE_TURN, SEATED, WHISTLE } from './mounting';
 import { BowHand, bowTargets, type BowPose } from './bowPose';
 import { SneakPose, TOE_HEIGHT, sneakClips } from '../../monet/src/sneak';
 import { Hands, FINGERS } from '../../monet/src/hands';
@@ -134,6 +134,9 @@ export class Character {
   private placement!: FootPlacement;
   private balance = 0;
   private seated = 0;
+  private landingLead = 0;
+  private landingSide = 1;
+  private boardingFrom?: Pose;
   private lean = 0;
   private speedBefore = 0;
   private gust = 0;
@@ -246,40 +249,67 @@ export class Character {
     }] : []);
     const bakeRide = supportBaker(J, scale, ridePalm);
     this.clips.seated = bakeRide('seated', SEATED, 1, { inPlace: true, loop: true, release: () => 0 });
+    this.clips.rideLoad = bakeRide('rideLoad', RIDE_LOAD, 1, { inPlace: true, release: () => 0 });
     this.clips.rideTurn = bakeRide('rideTurn', RIDE_TURN, 1, { inPlace: true, release: () => 0 });
     this.clips.ridePitch = bakeRide('ridePitch', RIDE_PITCH, 1, { inPlace: true, release: () => 0 });
-    for (const name of Object.keys(BOARDING) as Boarding[]) {
-      const move = BOARDING[name];
-      this.clips['mount' + name] = bakeRide('mount' + name, move.poses, move.duration, {
+    for (const [name, move] of Object.entries(BOARDING)) {
+      const clip = bakeRide('mount' + name, move.poses, move.duration, {
         inPlace: true,
+        softReach: (phase, s) => move.hand(phase, s).free,
+        poseShoulder: (phase, s, reach) => {
+          // Reach from the shoulder blade. Raising an arm lifts that
+          // collarbone and reaching across the chest brings it forward.
+          const side = s === 'L' ? 1 : -1;
+          const weight = side * (1 - smooth01((phase - move.seat + 0.17) / 0.17));
+          const raise = smooth01((reach.y + 26) / 65);
+          const extend = THREE.MathUtils.clamp((reach.z - 4) / 40, -0.65, 1);
+          return new THREE.Quaternion().setFromEuler(new THREE.Euler(0, -0.41 * weight * extend, 0.49 * weight * raise));
+        },
         poseHand: (phase, s, forearm, finger) => {
-          const { sign, along, normal, free, grip } = boardingHand(name, phase, s);
+          const { sign, along, normal, free, grip } = move.hand(phase, s);
+          // A loose wrist follows the swinging forearm. Roll inward as the
+          // elbow folds, then spread the fingers ahead of the plant.
+          const fold = free * smooth01((0.88 - forearm.z) / 1.25);
           this.hands.turnFingers(s, sign, {
-            curl: 0.1 + 0.18 * grip, curlStep: 0.05 * grip, spread: 0.12 + 0.13 * free,
-            plant: 1 - free, time: phase, flutter: 0,
+            curl: 0.1 + 0.18 * grip + 0.32 * fold, curlStep: 0.05 * grip + 0.06 * fold,
+            spread: 0.12 + 0.13 * free - 0.15 * fold, plant: 1 - free,
+            time: phase * move.duration, flutter: free * 0.7,
           }, finger);
-          const planted = new THREE.Quaternion(...this.handTurn(s, norm(along), normal));
-          const reach = norm([forearm.x, 0.5 * forearm.y + along[1], 1]);
-          const reaching = planted.slerp(new THREE.Quaternion(...this.handTurn(s, reach, normal)), free * 0.75);
-          return reaching.slerp(ridePalm(s), smooth01((phase - 0.8) / 0.12));
+          const forward = new THREE.Vector3(...along).normalize();
+          const palm = new THREE.Quaternion(...this.handTurn(s, forward.toArray(), normal));
+          const aim = forearm.clone().addScaledVector(forward, 0.36);
+          aim.y -= 0.13 + 0.21 * fold;
+          const swing = new THREE.Quaternion().setFromUnitVectors(forward, aim.normalize());
+          const roll = new THREE.Quaternion().setFromAxisAngle(aim, -sign * (0.28 + 0.48 * fold));
+          const reaching = palm.clone().premultiply(swing).premultiply(roll);
+          palm.slerp(reaching, free);
+          return palm.slerp(ridePalm(s), smooth01((phase - move.seat + 0.1) / 0.1));
         },
       });
+      if ('turn' in move) this.balanceVault(clip, move.turn);
+      this.clips['mount' + name] = clip;
     }
     for (const [name, keys] of Object.entries(DISMOUNT)) {
+      const leads = (s: string) => name !== 'leap' && s === 'L';
+      const release = (s: string) => leads(s) ? 0.05 : 0.19;
       this.clips['jumpOff' + name] = bakeRide('jumpOff' + name, keys, JUMP_OFF_TIME, {
         inPlace: true,
+        softReach: (phase, s) => smooth01((phase - release(s)) / 0.13),
         poseHand: (phase, s, forearm, finger) => {
           // Peel off the hide, let the wrist trail the swing, then open
           // the fingers for balance. Mirror together with the leading arm.
-          const lead = name !== 'leap' && s === 'L', sign = s === 'L' ? 1 : -1;
-          const t = phase - (lead ? 0.05 : 0.19);
+          const sign = s === 'L' ? 1 : -1;
+          const t = phase - release(s);
           const lift = smooth01(t / 0.13), fan = smooth01((t - 0.12) / 0.17), gather = lift - fan;
           this.hands.turnFingers(s, sign, {
             curl: 0.09 + 0.35 * gather + 0.15 * smooth01((phase - 0.58) / 0.2), curlStep: 0.06 * gather,
             spread: 0.12 - 0.09 * gather + 0.12 * fan, plant: 1 - lift, time: phase, flutter: fan,
           }, finger);
-          const inward = name === 'leap' ? 0.18 : lead ? 0.38 : 0.58;
-          const normal = new THREE.Vector3(-sign * inward, -1, 0).projectOnPlane(forearm).normalize();
+          // Carry the palm with the forearm. Projecting a fixed down
+          // vector onto it flips the wrist as the hand swings overhead.
+          const swing = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), forearm);
+          const inward = name === 'leap' ? 0.18 : leads(s) ? 0.38 : 0.58;
+          const normal = new THREE.Vector3(-sign * inward, -1, 0).normalize().applyQuaternion(swing);
           const along = forearm.clone().addScaledVector(normal, 0.34 * gather - 0.13 * fan).normalize();
           const free = new THREE.Quaternion(...this.handTurn(s, along.toArray(), normal.toArray()));
           return ridePalm(s).slerp(free, lift);
@@ -367,9 +397,43 @@ export class Character {
     return Math.min(height('foot') - SOLE, height('toe') - toe);
   }
 
+  /** The ballistic arc carries her centre of mass. As a knee comes up
+   * or an arm swings out, let the hips move the other way. Estimate the
+   * mass distribution once on her own rig, in the walrus's frame. */
+  private balanceVault(clip: Clip, turn: (t: number) => number) {
+    const hip = this.index.get('hips')!, up = new THREE.Vector3(0, 1, 0);
+    const rest = new THREE.Vector3(...this.J[hip].t);
+    const mass = {
+      chest: 0.31, head: 0.09, lowerArmL: 0.03, lowerArmR: 0.03, handL: 0.02, handR: 0.02,
+      lowerLegL: 0.1, lowerLegR: 0.1, footL: 0.05, footR: 0.05,
+    };
+    const parts = Object.entries(mass).map(([name, weight]) => ({ offset: 16 * this.index.get(name)! + 12, weight }));
+    const centre = (t: number) => {
+      sampleClip(clip, t * clip.duration, this.J, this.P.tmp, false);
+      worldMatrices(this.J, this.P.tmp, this.world);
+      const hips = new THREE.Vector3().fromArray(this.world, 16 * hip + 12);
+      const point = new THREE.Vector3(), sum = new THREE.Vector3();
+      for (const { offset, weight } of parts) sum.addScaledVector(point.fromArray(this.world, offset).sub(hips), weight);
+      return sum.applyAxisAngle(up, turn(t));
+    };
+    const { release, seat } = BOARD;
+    const from = centre(release), to = centre(seat);
+    const times = clip.tracks[0].times, values = new Float32Array(times.length * 3);
+    for (let i = 0; i < times.length; i++) {
+      const t = times[i] / clip.duration;
+      const weight = smooth01((t - release) / 0.09) * smooth01((seat - t) / 0.12);
+      const shift = weight ? from.clone().lerp(to, (t - release) / (seat - release))
+        .sub(centre(t)).applyAxisAngle(up, -turn(t)).multiplyScalar(weight) : new THREE.Vector3();
+      shift.add(rest).toArray(values, 3 * i);
+    }
+    clip.tracks.push({ joint: hip, path: 'translation', times, values, interp: 'LINEAR' });
+  }
+
   /** Start from the new pose on the first frame, even if no time has elapsed. */
   private resetPose() {
     this.lastMode = '';
+    this.landingLead = 0;
+    this.boardingFrom = undefined;
     Object.assign(this.state, IDLE_STATE);
     this.jump = new JumpPose(this.J, this.index, this.hands, this.clips.airIdle!);
     this.sneak = new SneakPose();
@@ -432,6 +496,12 @@ export class Character {
     const flying = f.mode === 'flying', landed = f.flightLanding;
     const inAir = (f.mode === 'air' && !f.climbing) || flying;
 
+    // Carry the last airborne pose across the mode change. Otherwise
+    // the idle/run blend starts straightening the legs during the catch.
+    if (f.mode === 'mounted' && (this.lastMode === 'air' || this.lastMode === 'flying')) {
+      this.boardingFrom = new Pose(J.length).copy(P.out);
+    } else if (f.mode !== 'mounted' || !f.walrus?.entry) this.boardingFrom = undefined;
+
     // --- On foot: the blend space by speed (stand → walk → run → sprint), one phase for all three gaits.
     const hs = Math.hypot(f.vel[0], f.vel[2]);
     const pc = this.pace, clamp = (x: number) => Math.min(Math.max(x, 0), 1);
@@ -477,7 +547,7 @@ export class Character {
     const run = st.run + st.sprint;
     // Match the step to travel even during the initial push and braking.
     const rate = (opener ? target : st.speed) / stride;
-    const low = this.sneak.lower(f.crouch, dt);
+    const low = this.sneak.lower(f.crouch, dt, f.sliding, hs, inAir || !!f.attack || !!f.jumpKick);
     const length = gait && !inAir && !f.attack ? this.hill.strideScale : 1;
     st.phase = this.sneak.advance(st.phase, rate / length, target / length, dt);
     // Only line up the recovery step once the lunge has taken both legs.
@@ -504,8 +574,8 @@ export class Character {
     sampleClip(C.run!, st.phase * C.run!.duration, J, P.run);
     sampleClip(C.sprint!, st.phase * C.sprint!.duration, J, P.sprint);
     blendPoses(P.ground, [[P.idle, st.idle - slope], [P.tmp, slope], [P.walk, st.walk], [P.run, st.run], [P.sprint, st.sprint]]);
-    if (low > 0 && C.crouch && C.sneak) {
-      st.phase = this.sneak.blend(dt, target, st.phase, this.idleTime, J, P, C.crouch, C.sneak, this.hands, this.mirrorPose, !!opener);
+    if (low > 0 && C.crouch && C.sneak && C.slide) {
+      st.phase = this.sneak.blend(dt, target, st.phase, this.idleTime, J, P, C.crouch, C.sneak, C.slide, this.hands, this.mirrorPose, !!opener);
     } else this.sneak.stand(st.speed);
 
     // --- In the air, and landing.
@@ -618,13 +688,37 @@ export class Character {
       P.out.copy(P.tmp);
       st.suit = this.opened = sw * (1 - kickWeight);
     }
+    // Begin opening the knees or flaring the suit before reaching the
+    // animal. Fade back into free flight when the paths diverge.
+    const approaching = inAir && f.walrus && !pass && !f.jumpKick && !f.execution && !f.noclip && !bow?.weight;
+    const lead = approaching ? f.walrus!.landingLead(f, flying ? FLIGHT_CONTACT : f.hip) : 0;
+    if (lead > 0 && this.landingLead < 0.001) {
+      const w = f.walrus!;
+      const x = (at[0] - w.seat[0]) * Math.cos(w.yaw) - (at[2] - w.seat[2]) * Math.sin(w.yaw);
+      this.landingSide = x < -0.01 ? -1 : 1;
+    }
+    if (inAir) this.landingLead = THREE.MathUtils.damp(this.landingLead, lead, 19, dt);
+    else if (!f.walrus?.entry?.catching) this.landingLead = 0;
+    const prepared = (flying || f.walrus?.entry?.flying ? 0.055 : 0.105) * this.landingLead;
+    if (this.landingLead > 0.001 && approaching) {
+      const approach = flying ? C.mountglide! : C.mountdrop!;
+      sampleClip(approach, prepared * approach.duration, J, P.key, false);
+      if (this.landingSide < 0) this.mirrorPose(P.key);
+      blendPoses(P.tmp, [[P.out, 1 - this.landingLead], [P.key, this.landingLead]]);
+      P.out.copy(P.tmp);
+    }
     // Fold onto her mount in the same beat as the hop or the catch.
     // Keep the feet apart for the first part of the jump back off.
     const mount = f.mode === 'mounted' ? f.walrus : null;
     const entry = mount?.entry;
+    const boarding = mount?.boardPhase(f.renderAlpha) ?? 1;
     const off = f.walrusJump && !f.climb && !f.jumpKick && !pass ? f.walrus?.departure : undefined;
     const pushWeight = flying ? 1 - smooth01(f.modeTime / 0.21) : 1;
-    this.seated = mount ? smooth01(f.modeTime / (entry?.flying ? 0.15 : entry?.start || mount.catching ? 0.096 : 0.19)) : 0;
+    const blendIn = entry?.flying ? 0.23 : entry?.floor === undefined ? 0.16 : 0.12;
+    const elapsed = entry ? (boarding - entry.move.start) * entry.move.duration : 0;
+    this.seated = entry ? smooth01(elapsed / blendIn) : mount ? 1 : 0;
+    const limbs = entry?.catching ? smooth01(elapsed / (blendIn * (1 - 0.48 * this.landingLead))) : this.seated;
+    if (this.boardingFrom && limbs < 1) P.out.copy(this.boardingFrom);
     if (this.seated || off) {
       // Start a push from the actual lean and bank of the ride.
       const w = f.walrus!, bank = 0.72 * w.steer, pitch = 0.66 * Math.abs(w.trim);
@@ -634,12 +728,24 @@ export class Character {
       sampleClip(C.ridePitch!, (1 + w.trim) / 2, J, P.idle, false);
       blendPoses(P.tmp, [[P.key, 1 - Math.max(Math.abs(bank), pitch)], [P.from, Math.abs(bank)], [P.idle, pitch]]);
       P.key.copy(P.tmp);
+      // The swimmer's actual compression controls how far her elbows
+      // bend and how long the weight stays over her hands.
+      if (w.dip > 0) {
+        const load = smooth01(w.dip / 0.075);
+        sampleClip(C.rideLoad!, load, J, P.from, false);
+        blendPoses(P.tmp, [[P.key, 1 - load], [P.from, load]]);
+        P.key.copy(P.tmp);
+      }
       if (entry) {
-        sampleClip(C['mount' + entry.kind]!, entry.phase * BOARDING[entry.kind].duration, J, P.from, false);
+        const clip = C['mount' + entry.move.name]!;
+        // Continue the flare she has already started. Merge back into
+        // the clip's clock before the hands and hips need to line up.
+        const phase = boarding + prepared * (1 - smooth01(boarding / entry.move.seat));
+        sampleClip(clip, phase * clip.duration, J, P.from, false);
         if (entry.side < 0) this.mirrorPose(P.from);
         // Let her chest follow her hips down before resuming the swimming rhythm.
-        const blend = Math.min(0.16, (1 - mount.seatContact) * 0.65);
-        const settle = smooth01((entry.phase - 1 + blend) / blend);
+        const blend = (1 - entry.move.seat) * 0.65;
+        const settle = smooth01((boarding - 1 + blend) / blend);
         blendPoses(P.tmp, [[P.from, 1 - settle], [P.key, settle]]);
         P.key.copy(P.tmp);
       } else {
@@ -652,7 +758,7 @@ export class Character {
         if (off.side < 0) this.mirrorPose(P.from);
         blendPoses(P.tmp, [[P.key, pushWeight * (1 - press)], [P.from, pushWeight * (press - release)],
           [P.out, 1 - pushWeight * (1 - release)]]);
-      } else blendPoses(P.tmp, [[P.out, 1 - this.seated], [P.key, this.seated]]);
+      } else blendPoses(P.tmp, [[P.out, 1 - limbs], [P.key, limbs]]);
       P.out.copy(P.tmp);
       st.suit = this.opened *= 1 - this.seated;
     }
@@ -674,7 +780,7 @@ export class Character {
       this.whistle(f.walrus.age);
     }
     const stridePose = f.mode === 'ground' || (f.mode === 'air' && f.modeTime < 0.15);
-    const walking = stridePose && !f.busy && !f.attack && !f.jumpKick && !catchWeight && !this.preview && !move.weight;
+    const walking = stridePose && !this.sneak.slide && !f.busy && !f.attack && !f.jumpKick && !catchWeight && !this.preview && !move.weight;
     this.hill.animate(st.phase, run, st.sprint, low, 1 - st.idle);
     if (walking && incline && !bow?.weight) this.hill.lean(P.out, this.index, incline * (1 - st.idle) * (1 - low * 0.5));
     // --- Where she is: the root at her hips, the lowest foot kept on the floor.
@@ -857,10 +963,11 @@ export class Character {
     } else if (catchWeight && f.mode === 'ground' && !f.attack) {
       // Carry the pelvis down with the landing knee while the boot stays put.
       y = THREE.MathUtils.lerp(y, at[1] - f.hip - this.lowest(this.root.quaternion), catchWeight);
-    } else if (f.crouch > 0) {
-      // Both crouch clips are anchored at the toe hinge, even with a raised heel.
+    } else if (f.crouch > 0 || this.sneak.slide) {
+      const floor = at[1] - f.hip;
       const toe = (Math.min(this.y('toeL'), this.y('toeR')) - this.unit.hips) * this.unit.scale;
-      y = THREE.MathUtils.lerp(y, at[1] - f.hip + TOE_HEIGHT - toe, low);
+      const hip = (this.y('hips') - this.unit.hips) * this.unit.scale;
+      y = floor - this.sneak.support(floor - y, hip, toe);
     } else if (st.leap > 1e-3 && !f.execution && !f.jumpKick && !flying) {
       // Follow the sole through compression, then let the run lift her off it.
       const contact = leapContact(this.jump.leapT, st.leap, landingStride, f.modeTime);
@@ -869,14 +976,19 @@ export class Character {
     if (mount) {
       const follow = mount.follow;
       const seat = new THREE.Quaternion().setFromEuler(new THREE.Euler(mount.nod * follow, mount.yaw, mount.bank * follow, 'YXZ'));
-      if (entry?.turn) seat.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), entry.turn));
+      if (entry) {
+        const turn = THREE.MathUtils.lerp(entry.previousTurn, entry.turn, f.renderAlpha);
+        seat.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), turn));
+      }
       this.root.quaternion.slerp(seat, this.seated);
       if (this.seated === 1) { this.bodyQ.copy(seat); this.lay = 0; }
-      y = THREE.MathUtils.lerp(y, at[1] + mount.heave * follow, this.seated);
-      if (entry?.floor !== undefined && (entry.kind === 'flank' || entry.kind === 'front')) {
+      // Only a grounded takeoff needs sole clearance. Let the falling
+      // hips follow their trajectory while the knees fold underneath.
+      const height = at[1] + mount.heave * follow;
+      y = entry?.floor === undefined ? height : THREE.MathUtils.lerp(y, height, this.seated);
+      if (entry?.floor !== undefined) {
         // Push from the actual sole, including the roll up onto the toe.
-        const takeoff = entry.kind === 'flank' ? 0.21 : 0.25;
-        const release = smooth01((entry.phase - takeoff) / 0.035);
+        const release = smooth01((boarding - BOARD.takeoff) / 0.05);
         if (release < 1) y = THREE.MathUtils.lerp(entry.floor - this.lowest(this.root.quaternion), y, release);
       }
     }
@@ -907,11 +1019,12 @@ export class Character {
     }
     // Bank the pose about the planted foot. Ease across triangle edges
     // and level out again when she jumps away from the moving surface.
-    if (f.rideNormal || this.rideTilt.w < 1) {
+    if (this.sneak.slide || f.rideNormal || this.rideTilt.w < 1) {
       const tilt = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
-      if (f.rideNormal && !walking) tilt.setFromUnitVectors(up, new THREE.Vector3(...f.rideNormal));
+      if (this.sneak.slide) tilt.slerp(this.hill.bank, this.sneak.slide);
+      else if (f.rideNormal && !walking) tilt.setFromUnitVectors(up, new THREE.Vector3(...f.rideNormal));
       this.rideTilt.slerp(tilt, 1 - Math.exp(-18 * dt));
-      if (!f.rideNormal && this.rideTilt.w > 0.99999) this.rideTilt.identity();
+      if (!f.rideNormal && !this.sneak.slide && this.rideTilt.w > 0.99999) this.rideTilt.identity();
       const floor = at[1] - f.hip;
       // The balancing stance is solved upright. Only bank the remaining gait.
       tilt.identity().slerp(this.rideTilt, 1 - this.balance);
@@ -2102,7 +2215,10 @@ export class Character {
     const rising = f.landing === 'getup' && f.busy;
     const upright = this.bones.get('chest')!.matrixWorld.elements[5] / this.unit.scale;
     const gather = rising ? 0.8 * (1 - smooth01((upright + 0.4) / 1.1)) : roll;
-    const support = f.mode === 'ground' && (roll > 0 || rising) ? { weight: gather, floor: f.pos[1] - f.hip } : undefined;
+    const at = f.renderPos ?? f.pos;
+    const support = f.mode === 'ground' && (roll > 0 || rising || this.sneak.slide)
+      ? { weight: gather, point: new THREE.Vector3(at[0], at[1] - f.hip, at[2]),
+          normal: this.sneak.slide ? this.hill.normal : undefined, slide: this.sneak.slide } : undefined;
     this.wings.pose(this.bones, f, open, this.state.buffet, this.time, dt, support, this.state.climb);
   }
 }

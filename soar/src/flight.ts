@@ -21,8 +21,8 @@ import { BACK_OFF, CHAIN_RANGE, EXECUTE_CHEST, blocked, canSneakAttack, crossesB
 import { CROUCH_DROP, HERO_HEIGHT } from './figureSize';
 import {
   BRAKE, DEFAULT_PACE, Endurance, GRAVITY as G, PHYSICS_STEP, SNEAK_SPEED, STAMINA as MOVEMENT_STAMINA,
-  STAMINA_EPS, STEP_DOWN, STEP_UP, airVelocity, cameraMove, crouchStep, groundVelocity, pace as groundPace,
-  runningLanding, stepRise, takeOff,
+  STAMINA_EPS, STEP_DOWN, STEP_UP, GroundStance, airVelocity, cameraMove, groundVelocity, pace as groundPace,
+  riseOn, runningLanding, stepRise, takeOff,
 } from '../../monet/src/locomotion';
 export { PHYSICS_STEP, SNEAK_SPEED };
 import { Inventory } from './inventory';
@@ -116,9 +116,6 @@ export const HIT_COST = 0.17, HEAL_AFTER = 2.5, HEAL_TIME = 4;
 export const STAMINA = { ...MOVEMENT_STAMINA, climbPerMetre: 0.12, wallPerMetre: 0.055, wallLeap: 0.16,
   aim: 0.125, attack: 0.07, execute: 0.16 } as const;
 const MIN_GRADE = 0.001; // Tolerate numerical noise when crossing a contour.
-function riseOn(n: Vec3 | undefined, x: number, z: number) {
-  return n ? -(x * n[0] + z * n[2]) / n[1] : 0;
-}
 /** The straight flying kick, in metres from the target and above its roof. */
 export const EXECUTE_REACH = 0.95, EXECUTE_HIGH = EXECUTE_CHEST - 0.05;
 /**
@@ -505,11 +502,16 @@ export class Flyer {
   /** Hips over the soles, standing (m; set from the character once it's loaded). */
   hip = 0.95;
   /** 0 standing to 1 crouched. Keep pos at standing hip height for the foot probes. */
-  crouch = 0;
-  private crouchOn = false;
+  private stance = new GroundStance();
+  get crouch() { return this.stance.amount; }
+  get sliding() { return this.stance.sliding; }
+  private get freeToSlide() { return !this.busy && !this.flightLanding && !this.attack && !this.jumpKick && !this.execution; }
+  get canSlide() {
+    return this.mode === 'ground' && !this.noclip && this.freeToSlide && this.stance.canSlide(this, this.groundNormal);
+  }
   toggleCrouch() {
     if (this.wall) this.wall.release = true;
-    if (this.mode === 'ground' && !this.noclip) this.crouchOn = !this.crouchOn;
+    if (this.mode === 'ground' && !this.noclip) this.stance.toggle(this, this.groundNormal, this.freeToSlide);
   }
   get height() { return HERO_HEIGHT - CROUCH_DROP * this.crouch; }
   /** Walking, running and sprinting pace (m/s; set from the character's clips). */
@@ -627,7 +629,8 @@ export class Flyer {
     const crouch = mode === 'ground' ? this.crouch : 0;
     const pos: Vec3 = crouch ? [this.pos[0], this.pos[1] - CROUCH_DROP * crouch, this.pos[2]] : this.pos;
     const sneakAttack = this.strike?.sneak || (this.attack?.sneak && !this.attack.landed);
-    return { pos, vel: this.vel, mode, landing: busy && mode === 'ground', crouch, executing: this.executing, sneakAttack };
+    // Sliding lowers the target without granting the stealth of a quiet step.
+    return { pos, vel: this.vel, mode, landing: busy && mode === 'ground', crouch: this.sliding ? 0 : crouch, executing: this.executing, sneakAttack };
   }
 
   /**
@@ -684,8 +687,7 @@ export class Flyer {
     this.landingWarning = null;
     this.climb = null;
     this.wall = null;
-    this.crouchOn = false;
-    this.crouch = 0;
+    this.stance.reset();
     this.health = 1; this.hurt = 99;
     this.stamina = 1;
     const s = this.checkpoint;
@@ -1042,8 +1044,7 @@ export class Flyer {
     if (m === this.mode) return;
     if (m !== 'flying') this.walrusJump = this.mode === 'mounted' && m === 'air';
     if (this.mode === 'mounted') this.walrus?.leave();
-    this.crouchOn = false;
-    this.crouch = 0;
+    this.stance.reset();
     if (m !== 'air') this.jumpKick = null;
     if (m !== 'flying') this.flyby = null;
     this.mode = m; this.modeTime = 0;
@@ -1070,13 +1071,11 @@ export class Flyer {
 
   private catchWalrus(height: number) {
     if (!this.walrus || !this.canBoard) return false;
-    if (this.walrus.landed(this, height)) this.mount();
-    else {
-      const contact = this.walrus.grabPoint(this);
-      if (!contact) return false;
-      this.pos = contact;
-      this.mount(true);
-    }
+    const landing = this.walrus.landingPoint(this, height);
+    const contact = landing ?? this.walrus.grabPoint(this);
+    if (!contact) return false;
+    this.pos = contact;
+    this.mount(!landing);
     return true;
   }
 
@@ -1214,7 +1213,7 @@ export class Flyer {
   /** The marker and the press use the same short, clear approach. */
   sneakTarget(c: Controls): Gunner | null {
     if (this.mode !== 'ground' || this.noclip || this.busy || this.attack || this.jumpKick || c.jump ||
-        !this.crouchOn || !this.crouch || (c.shift && this.canSprint) || !this.canAffordExecution) return null;
+        !this.stance.requested || !this.crouch || (c.shift && this.canSprint) || !this.canAffordExecution) return null;
     const target = this.opponents?.meleeTarget(this.pos, this.hip, this.keyed(c) ?? this.yaw);
     return target && canSneakAttack(target, this.pos) && this.roomToStand() ? target : null;
   }
@@ -1330,12 +1329,18 @@ export class Flyer {
     const sneakTarget = c.melee ? this.sneakTarget(c) : null;
     const recovering = this.attack?.sneak && this.attack.landed;
     const action = c.jump || c.melee || (this.attack && !recovering) || this.jumpKick;
-    const stance = crouchStep(this.crouch, this.crouchOn && !this.braking && !this.flightLanding,
-      c.shift && this.canSprint, !!action, dt, () => this.roomToStand());
+    const slideJump = this.sliding && c.jump;
+    const stance = this.stance.step(c.shift && this.canSprint, !!action, this.braking || this.flightLanding,
+      dt, () => this.roomToStand());
     if (stance.blocked && action) c = { ...c, jump: false, melee: false };
-    this.crouch = stance.amount;
     // Melee: a strike, and pressed again while one's under way, the next of the combo as soon as this one's landed.
     this.strike = null;
+    if (this.sliding) {
+      this.stance.coast(this, wx, wz, dt, n);
+      this.moveFeet(dt);
+      this.stance.afterMove(this);
+      return;
+    }
     if (this.jumpKick) {
       const k = this.jumpKick;
       k.time += dt;
@@ -1427,10 +1432,10 @@ export class Flyer {
     }
     // A recoil can move her backwards while she keeps facing the opponent.
     const turn = !wl && this.canChain ? 0 : opener && !opener.landed ? stepFraction(opener.time, dt, 0.16) : undefined;
-    let nhs = groundVelocity(this, wx, wz, dt, turn);
+    let nhs = slideJump ? Math.hypot(this.vel[0], this.vel[2]) : groundVelocity(this, wx, wz, dt, turn);
     // A sprint carried in from level ground must also respect the cap.
     const vertical = riseOn(n, this.vel[0], this.vel[2]);
-    if (!this.attack && !this.braking && vertical > MIN_GRADE * nhs) {
+    if (!slideJump && !this.attack && !this.braking && vertical > MIN_GRADE * nhs) {
       const limit = this.runSpeed / Math.hypot(nhs, vertical);
       if (limit < 1) {
         this.vel[0] *= limit; this.vel[2] *= limit;

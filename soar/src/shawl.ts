@@ -15,7 +15,7 @@ import { RIDER_DROP, RIDER_Z, TAIL_KICK, TAIL_SWEEP, tailSway, type Walrus } fro
 const HALF = 12, ARM = 5, SUB = 4, COLS = 2 * HALF * SUB, ROWS = 32;
 const V = THREE.Vector3, { lerp, smoothstep, clamp } = THREE.MathUtils;
 type Point = THREE.Vector3;
-type Air = Pick<Flyer, 'vel' | 'tuck' | 'lift' | 'airBrake'> & Partial<Pick<Flyer, 'walrus' | 'mode' | 'renderAlpha'>>;
+type Air = Pick<Flyer, 'vel' | 'tuck' | 'lift' | 'airBrake'> & Partial<Pick<Flyer, 'walrus' | 'mode' | 'renderAlpha' | 'yaw'>>;
 type Rail = [Point, Point, Point, Point, Point];
 
 // The guides move but the sample points along the periodic spline do not.
@@ -201,7 +201,7 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
   }
 
   pose(bones: ReadonlyMap<string, THREE.Bone>, f: Air, open: number, buffet: number, time: number, dt: number,
-      roll?: { weight: number; floor: number }, climb = 0) {
+      support?: { weight: number; point: Point; normal?: Point; slide?: number }, climb = 0) {
     bones.get('neck')!.getWorldPosition(this.position);
     bones.get('chest')!.getWorldQuaternion(this.quaternion);
     const inv = this.quaternion.clone().invert();
@@ -212,28 +212,39 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
     const reset = !this.visible || hip.distanceTo(this.lastHip) > 3 + Math.hypot(...f.vel) * dt;
     if (reset) this.hemAngle = 0;
     this.lastHip.copy(hip);
-    const { rails, limbs } = this.drape(bone, deploy, spread, dt, roll?.weight ?? 0, f.mode === 'mounted', climb);
+    const yaw = f.yaw ?? 0;
+    const slide = support?.slide && support.normal ? {
+      weight: support.slide,
+      trail: new V(-Math.sin(yaw), 0, -Math.cos(yaw)).projectOnPlane(support.normal).normalize().applyQuaternion(inv),
+    } : undefined;
+    const { rails, limbs } = this.drape(bone, deploy, spread, dt, support?.weight ?? 0, f.mode === 'mounted', climb, slide);
     let ground;
-    if (roll) {
-      // In the roll the roof supports the cloth, too. Project it in the chest frame.
-      const up = new V(0, 1, 0).applyQuaternion(inv);
-      const floor = roll.floor - this.position.y + 0.012;
-      ground = { up, floor };
+    if (support) {
+      // Project the support plane into the chest frame, including a
+      // bank under a slide so the trailing hem skims the slope.
+      const up = support.normal?.clone() ?? new V(0, 1, 0);
+      const floor = support.point.dot(up) - this.position.dot(up) + 0.012;
+      ground = { up: up.applyQuaternion(inv), floor };
     }
     const w = f.walrus;
     // The back projects cloth upwards. Keep the cape hanging freely
     // beneath him until the paddle has lifted Fey past his shoulder.
-    const below = w?.entry?.kind === 'under' && w.entry.phase < 0.64;
+    const below = w?.entry?.kind === 'flipper' && hip.y < w.seat[1];
     const back = w && !below && (f.mode === 'mounted' || w.departure)
       ? walrusBack(w, f.renderAlpha ?? 1, this.position, this.quaternion) : undefined;
-    const folds = this.cloth.step(rails, inv, f, deploy, spread, buffet, time, dt, reset, back, climb);
+    // Keep both samples of the trailing cloth above the slide surface
+    // so the hem doesn't spring out of the floor as she rises.
+    const contact = ground && slide
+      ? (p: Point) => p.addScaledVector(ground.up, Math.max(0, ground.floor - p.dot(ground.up))) : back;
+    const folds = this.cloth.step(rails, inv, f, deploy, spread, buffet, time, dt, reset, contact, Math.max(climb, slide?.weight ?? 0));
     const camber = 0.044 + 0.08 * f.airBrake + 0.05 * clamp(f.lift / 8, 0, 1);
     this.updateSurface(folds, limbs, deploy, spread, camber, ground, back);
     this.visible = true;
   }
 
   /** The guide curves of the wrap, and the limbs it has to clear between them. */
-  private drape(bone: (name: string) => Point, deploy: number, spread: number, dt: number, roll: number, riding: boolean, climb: number) {
+  private drape(bone: (name: string) => Point, deploy: number, spread: number, dt: number, roll: number, riding: boolean,
+      climb: number, slide?: { weight: number; trail: Point }) {
     const hips = bone('hips'), spine = bone('spine');
     const bend = smoothstep(hips.z, 0.12, 0.2);
     const rails: Rail[] = [], seat = hips.clone().add(new V(0, -0.08, 0));
@@ -263,7 +274,7 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
     // When a foot swings up towards her back the sole can rise above the
     // ankle. Leave room for it under the low folds as they catch up.
     const heel = Math.min(1.5, kick + 0.2 * smoothstep(kick, 0.38, 0.9));
-    this.hemAngle = Math.max(heel * (1 - deploy), this.hemAngle * Math.exp(-6 * dt));
+    this.hemAngle = Math.max(heel * (1 - deploy) * (1 - (slide?.weight ?? 0)), this.hemAngle * Math.exp(-6 * dt));
     const down = Math.cos(this.hemAngle), rearward = Math.sin(this.hemAngle);
     let thrownBack = 0;
     for (const side of ['L', 'R'] as const) {
@@ -329,6 +340,13 @@ export class Shawl extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMat
         hem.z -= trail * (1 - s * s);
         hem.x += hips.x * s;
         hem.z = Math.min(hem.z, hips.z - 0.146);
+        if (slide) {
+          // Let the tip trail along her path as the chest turns sideways.
+          const tip = at(0.24 * (1 - s * s), -0.15, -0.14)
+            .addScaledVector(slide.trail, drop).addScaledVector(gravity, 0.15 * s);
+          tip.x += gravity.x * 0.42 * s;
+          hem.lerp(tip, slide.weight * smoothstep(s, 0.05, 0.75));
+        }
         if (climb) {
           const length = Math.max(0, hips.y + 0.235 + drop);
           hem.y = lerp(hem.y, hips.y - length * Math.cos(hang), climb);

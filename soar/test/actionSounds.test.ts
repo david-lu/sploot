@@ -216,6 +216,21 @@ describe('footsteps in the drawn pose', () => {
     expect(events[2].at - events[1].at).toBeGreaterThan(0.15);
   });
 
+  it('replaces footfalls with sliding friction until takeoff', () => {
+    const { f, step, actions, cues } = listen();
+    f.vel[2] = f.sprintSpeed;
+    f.toggleCrouch();
+    for (let i = 0; i < 60; i++) {
+      step();
+      pose.update(f, DT);
+      actions.stride(f, pose);
+    }
+    expect(cues()).toEqual(['slide', 'slide', 'slide', 'slide']);
+    step(keys({ jump: true }));
+    for (let i = 0; i < 30; i++) step();
+    expect(cues().at(-1)).toBe('jump');
+  });
+
   it.each([['walk', 30], ['run', 60], ['sprint', 30], ['sneak', 60]] as const)(
     'plays once per boot plant at a %s, %i fps', (gait, fps) => {
       const { f, step, actions, events } = listen();

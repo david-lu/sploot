@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { SOLDIER_LAYER } from './actorShadows';
 import { charcoalMaterial } from './charcoal';
 import type { Flyer } from './flight';
-import { hoistAngle } from './mounting';
+import { BOARD, paddleAngle } from './mounting';
 import { RIDER_Z, RIDER_DROP, TAIL_KICK, TAIL_SWEEP, tailSway } from './walrus';
 import { setWalrusDetail } from './walrusDetail';
 import { foreRoot, headPivot, rearRoot, span, spread, walrusGeometry } from './walrusGeometry';
@@ -82,6 +82,7 @@ export class WalrusView extends THREE.Group {
     // The wave starts at the shoulders. The hips follow, then the heels
     // and finally the soft webbing. Keep the seat still in this frame.
     const { sweep, kick } = w;
+    const phase = w.boardPhase(f.renderAlpha);
     const weights = this.body.morphTargetInfluences!;
     weights[0] = sweep;
     weights[1] = kick;
@@ -127,25 +128,21 @@ export class WalrusView extends THREE.Group {
         foreCurl = THREE.MathUtils.lerp(foreCurl, 0.88, fold);
       }
       const e = w.entry;
-      if (e?.kind === 'under' && e.side === s) {
-        // Offer the edge, then flatten the web to support her knee.
-        const lift = smoothstep(e.phase, e.start, e.start + 0.12) * (1 - smoothstep(e.phase, 0.775, 0.96));
-        fore.rotation.x += (hoistAngle(e.phase) - fore.rotation.x) * lift;
+      if (e?.kind === 'flipper' && e.side === s) {
+        const lift = w.follow * (1 - smoothstep(phase, BOARD.release + 0.04, BOARD.apex + 0.1));
+        fore.rotation.x += (paddleAngle(phase) - fore.rotation.x) * lift;
         fore.rotation.y += (-s * PI / 2 - fore.rotation.y) * lift;
         fore.rotation.z *= 1 - lift;
         foreCurl *= 1 - lift;
       }
-      if (e?.kind === 'rear' || w.tailFold) {
-        // Open a gap for the legs. On the way up, lift the webbing
-        // under her shin. On the way down, fan it clear of her heels.
-        const climbing = e?.kind === 'rear';
-        const dip = climbing ? smoothstep(e.phase, e.start, e.start + 0.12) * (1 - smoothstep(e.phase, 0.54, 0.8))
-          : smoothstep(w.tailFold, 0, 1);
-        const lift = climbing ? smoothstep(e.phase, 0.28, 0.47) : 0;
-        rear.rotation.x += ((climbing ? -1.06 + 0.83 * lift : -0.67) - rear.rotation.x) * dip;
-        rear.rotation.y += (-s * (climbing ? 0.58 - 0.36 * lift : 1.18) - rear.rotation.y) * dip;
-        rear.rotation.z *= 1 - dip;
-        rearCurl *= 1 - dip;
+      // Fan the webbing away from her heels on the push and on a hop off.
+      const fanTail = e?.kind === 'tail' && !e.catching ? w.follow * (1 - smoothstep(phase, BOARD.release, BOARD.apex))
+        : smoothstep(w.tailFold, 0, 1);
+      if (fanTail) {
+        rear.rotation.x += (-0.67 - rear.rotation.x) * fanTail;
+        rear.rotation.y += (-s * 1.18 - rear.rotation.y) * fanTail;
+        rear.rotation.z *= 1 - fanTail;
+        rearCurl *= 1 - fanTail;
       }
       fore.children[0].rotation.x = .42 * foreCurl;
       rear.children[0].rotation.x = .54 * rearCurl;

@@ -1,4 +1,5 @@
-import { supportCurve, type SupportKey } from './support';
+import { GRAVITY } from '../../monet/src/locomotion';
+import type { SupportKey } from './support';
 import type { Vec3 } from './world';
 
 // Seconds after calling the walrus on foot. Keep the fingers at her lips
@@ -17,11 +18,22 @@ function key(t: number, path: Vec3, pitch: number, twist: number, lean: number,
 // Knees forward, heels tucked back and insteps against the rounded back.
 const footL: Foot = [39, -20, -8, 48, 8, 35], footR: Foot = [-39, -20, -8, 48, -8, -35];
 const palmL: Vec3 = [12, -5.3, 36], palmR: Vec3 = [-12, -5.3, 36];
-function seated(t: number, pitch: number): SupportKey {
-  return [t, [0, 0, 0], [5, 0, 0], [pitch, 0, 0], [2, 0, 0], footL, footR,
+function seated(t: number, pitch: number, look = 2): SupportKey {
+  return [t, [0, 0, 0], [5, 0, 0], [pitch, 0, 0], [look, 0, 0], footL, footR,
     [...palmL, 0.9, -1, -1], [...palmR, -0.9, -1, -1]];
 }
-export const SEATED = [seated(0, 45), seated(0.5, 51), seated(1, 45)];
+// Let the pelvis roll with the stroke while the shoulders counterbalance
+// and the gaze stays level. The hands and heels have the same four anchors.
+function ride(t: number, rock: number, pitch: number, look: number) {
+  const frame = seated(t, pitch, look);
+  frame[2] = [5 + (pitch - 48) * 0.5, -rock, 0.6 * rock];
+  frame[3] = [pitch, rock, -rock];
+  frame[4][1] = -0.45 * rock;
+  return frame;
+}
+export const SEATED = [
+  ride(0, 0, 44, 2), ride(0.25, 3, 49, 0), ride(0.5, 0, 53, 4), ride(0.75, -3, 48, 5), ride(1, 0, 44, 2),
+];
 
 // Keep the support points fixed as she looks into the bend, lowers
 // herself over the shoulders on a climb and sits back on the descent.
@@ -30,339 +42,465 @@ export const RIDE_PITCH = [key(0, [0, 0, 0], 19, 0, 0, footL, footR, palmL, palm
   key(1, [0, 0, 0], 46, 0, 0, footL, footR, palmL, palmR)];
 
 const smooth = (t: number) => t < 0 ? 0 : t > 1 ? 1 : t * t * (3 - 2 * t);
-type Plant = [hand: 'L' | 'R', from: number, to: number, wrist: Vec3 | ((t: number) => Vec3), fade?: number];
 
-// The shoulder is in metres from the seat. Both the paddle and the
-// planted hands rotate about it, even during the dip under Fey's weight.
+// All four pushes share a rhythm. A rider already in the air skips
+// the crouch. All times except duration are fractions of the clip.
+export const BOARD = {
+  duration: 1.2, takeoff: 0.12, grip: 0.32, load: 0.37, release: 0.44, apex: 0.64, seat: 0.84,
+};
+const { takeoff, grip, load, release, apex, seat } = BOARD;
+const origin: Vec3 = [0,0,0];
+const ramp = (t: number, a: number, b: number) => smooth((t - a) / (b - a));
+
+// The flipper and the wrists rotate about the same shoulder. He dips
+// the edge under her hands, then flicks her up as she pushes away.
 export const FORE_ROOT: Vec3 = [0.66, -0.93, 0.285];
-export const hoistAngle = (t: number) => -1.425 - 0.1 * smooth((t - 0.16) / 0.08)
-  + 1.49 * smooth((t - 0.24) / 0.37);
-function paddleHold(across: number, reach: number, height: number) {
-  return (t: number): Vec3 => {
-    const a = hoistAngle(t), c = Math.cos(a), s = Math.sin(a);
-    return [100 * FORE_ROOT[0] + reach * c - height * s,
-      100 * FORE_ROOT[1] + reach * s + height * c, 100 * FORE_ROOT[2] + across];
+export const paddleAngle = (t: number) => -0.71 - 0.07 * ramp(t, grip, 0.35) + 0.59 * ramp(t, 0.35, release + 0.04);
+function paddle(t: number, sign: number): Vec3 {
+  const a = paddleAngle(t), c = Math.cos(a), s = Math.sin(a);
+  return [100 * FORE_ROOT[0] + 113 * c - 14 * s,
+    100 * FORE_ROOT[1] + 113 * s + 14 * c, 100 * FORE_ROOT[2] + sign * 17];
+}
+
+type Hold = {
+  wrist: (t: number, sign: number) => Vec3 | undefined;
+  slope: number | ((t: number) => number);
+  curl?: number;
+};
+
+// Cubic with velocities in cm per unit phase. Match the velocity at
+// both ends of each support interval, including the instant of release.
+function hermite(a: number, b: number, va: number, vb: number, u: number, dt: number) {
+  return a + (b - a) * smooth(u) + dt * u * (1 - u) * ((1 - u) * va - u * vb);
+}
+
+// Stop at reversals and carry through a key when both slopes agree.
+// Clamping a spline after sampling would introduce stops between poses.
+function poseCurve(keys: SupportKey[], channel: number) {
+  const values = keys.map(k => k[channel] as number[]);
+  const slopes = values.map((v, i) => v.map((x, j) => {
+    if (!i || i === keys.length - 1) return 0;
+    const a = (x - values[i - 1][j]) / (keys[i][0] - keys[i - 1][0]);
+    const b = (values[i + 1][j] - x) / (keys[i + 1][0] - keys[i][0]);
+    return a * b > 0 ? 2 * a * b / (a + b) : 0;
+  }));
+  return (t: number) => {
+    let i = 0;
+    while (i < keys.length - 2 && t > keys[i + 1][0]) i++;
+    const dt = keys[i + 1][0] - keys[i][0], u = (Math.min(1, t) - keys[i][0]) / dt;
+    return values[i].map((a, j) => hermite(a, values[i + 1][j], slopes[i][j], slopes[i + 1][j], u, dt));
   };
 }
 
-function move(duration: number, heading: number, keys: SupportKey[], plants: Plant[], pivot = [0.28, 0.8]) {
-  // Use the first locked wrist and the first centred hip key for both
-  // the weight transfer and the landing sound.
-  const grip = Math.min(...plants.map(plant => plant[1]));
-  const seat = keys.find(([, path]) => path.every(v => v === 0))![0];
-  keys.push(seated(1, 37));
-  const path = supportCurve(keys, 1);
-  const turn = (t: number) => heading * (1 - smooth((t - pivot[0]) / (pivot[1] - pivot[0])));
-  // Hold the planted wrists in the walrus's frame, even while she pivots
-  // over a hand. Bake the resulting reaches on her skeleton at load time.
-  const curves = keys[0].slice(1).map((_, i) => supportCurve(keys, i + 1));
-  const contact = (t: number, [, start, end, , fade = 0.1]: Plant) =>
-    smooth((t - start + fade) / fade) * smooth((end + fade - t) / fade);
-  const poses = Array.from({ length: 61 }, (_, i) => {
-    const t = i / 60, yaw = turn(t), s = Math.sin(yaw), c = Math.cos(yaw);
-    const frame = [t, ...curves.map(sample => sample(t))] as SupportKey;
-    const [x, y, z] = frame[1];
-    for (const plant of plants) {
-      const weight = contact(t, plant);
-      if (!weight) continue;
-      const [side, , , point] = plant;
-      const [px, py, pz] = typeof point === 'function' ? point(t) : point;
-      const wrist = frame[side === 'L' ? 7 : 8];
-      wrist[0] += ((px - x) * c - (pz - z) * s - wrist[0]) * weight;
-      wrist[1] += (py - y - wrist[1]) * weight;
-      wrist[2] += ((px - x) * s + (pz - z) * c - wrist[2]) * weight;
-    }
-    frame[1] = [0, 0, 0];
-    return frame;
+// m/s remaining when the knees finish braking. Transfer that velocity
+// to the walrus at the instant the hips reach the seat.
+const vaultSeatSpeed = 1.18;
+const cushion = 0.04, flight = seat - cushion - release;
+function flightRemaining(t: number) {
+  const left = Math.max(0, seat - t);
+  return (left < 2 * cushion ? left ** 2 / (4 * cushion) : left - cushion) / flight;
+}
+
+// A fixed beat and the height needed to clear the animal determine
+// launch speed and effective gravity. Coast horizontally in free flight.
+// Over the last few frames the knees take the speed out of the descent.
+function pushOff(catchAt: Vec3, low: Vec3, launch: Vec3, clearance: number) {
+  const peak = (apex - release) / flight;
+  const lift = (clearance - (1 - peak) * launch[1]) / (peak * (1 - peak));
+  const incoming = low.map((v, i) => 1.4 * (v - catchAt[i]) / (load - grip));
+  const transfer = launch.map((v, i) => i === 1 ? 0 : (v - catchAt[i]) / (release - grip));
+  const impulse = launch.map((v, i) => ((i === 1 ? lift : 0) - v) / flight);
+  const path = (t: number): Vec3 => {
+    if (t >= seat) return [0,0,0];
+    if (t < load) return catchAt.map((v, i) => hermite(v, low[i], incoming[i], transfer[i],
+      (t - grip) / (load - grip), load - grip)) as Vec3;
+    if (t < release) return low.map((v, i) => hermite(v, launch[i], transfer[i], impulse[i],
+      (t - load) / (release - load), release - load)) as Vec3;
+    const w = flightRemaining(t);
+    const sink = 100 * vaultSeatSpeed * BOARD.duration * (seat - t) * Math.max(0, 1 - (seat - t) / (2 * cushion)) ** 2;
+    return [launch[0] * w, (launch[1] + lift * (1 - w)) * w + sink, launch[2] * w];
+  };
+  return { path, incoming };
+}
+
+function pose(t: number, pitch: number, twist: number, lean: number,
+  left: Foot, right: Foot, palmL: Vec3, palmR: Vec3, pelvis?: number | Vec3) {
+  const frame = key(t, origin, pitch, twist, lean, left, right, palmL, palmR,
+    typeof pelvis === 'number' ? pelvis : undefined);
+  if (Array.isArray(pelvis)) frame[2] = pelvis;
+  return frame;
+}
+
+// The leading hip takes the seat first. The elbows yield as her weight
+// arrives, then the chest rises ahead of the chin. Keep all contacts fixed.
+function absorb(t: number, pitch: number, tilt: number, look: number) {
+  const frame = seated(t, pitch, look);
+  frame[2] = [5 + (pitch - 46) * 0.46, -0.45 * tilt, tilt * 0.35];
+  frame[3] = [pitch, tilt, -0.7 * tilt];
+  frame[4][2] = -0.4 * tilt;
+  return frame;
+}
+
+// Keep yielding with the swimmer after control returns to the player.
+export const RIDE_LOAD = [absorb(0, 58, 0, 8), absorb(1, 76, 0, 26)];
+
+// Solve independent damped followers in seconds during the bake. The
+// pelvis initiates the motion, the chest follows and the extremities
+// trail the swing. Constrain the supports afterwards so they never drift.
+function followThrough(keys: SupportKey[], duration: number, seatAt: number) {
+  const frames = Math.ceil(duration * 60);
+  const steps = 4, dt = duration / (frames * steps);
+  // Natural frequency (rad/s), anticipation (s).
+  const settings = [[55,0.032], [42,0.022], [33,0.012], [43,0.025], [42,0.014], [41,0.021], [37,0.006]];
+  const channels = settings.map(([frequency, lead], i) => {
+    const sample = poseCurve(keys, 2 + i);
+    const value = sample(0), speed = value.map(() => 0);
+    return (frame: number) => {
+      for (let k = 1; frame > 0 && k <= steps; k++) {
+        const target = sample((frame - 1 + k / steps) / frames + lead / duration);
+        for (let j = 0; j < value.length; j++) {
+          const acceleration = frequency ** 2 * (target[j] - value[j]) - 1.44 * frequency * speed[j];
+          speed[j] += acceleration * dt;
+          value[j] += speed[j] * dt;
+        }
+      }
+      const t = frame / frames;
+      const lock = i >= 3 ? Math.max(1 - ramp(t, takeoff, 0.23), ramp(t, seatAt - 0.085, seatAt)) : 0;
+      return lock ? sample(t).map((v, j) => value[j] + lock * (v - value[j])) : [...value];
+    };
   });
-  const release = (t: number, side: 'L' | 'R') => {
-    let free = 1 - smooth((t - 0.74) / 0.14);
-    for (const plant of plants) if (plant[0] === side) free *= 1 - contact(t, plant);
-    return free;
-  };
-  return { duration, grip, seat, turn, path, poses, release };
+  return Array.from({ length: frames + 1 }, (_, i) =>
+    [i / frames, origin, ...channels.map(sample => sample(i))] as SupportKey);
 }
 
-// The standing jump and the running catch meet at the same handholds.
-// Leave time to fold the elbows before pressing up through the shoulders.
-// The outside leg trails until the other knee can take the load.
-function sideMount(jumping: boolean) {
-  const grip = jumping ? 0.27 : 0.46;
-  const at = (t: number) => grip + (t - 0.46) * (1 - grip) / 0.54;
-  const approach = jumping ? [
-    key(0, [194,-78,-10], 19, 0, 0, [16,-47,19,10,6,0], [-17,-74,-32,37,-5,0], [36,54,44], [-28,41,46]),
-    key(0.14, [139,-39,-8], 37, -3, 3, [21,-49,0,18,10,0], [-17,-68,-38,46,-6,0], [24,36,67], [-22,30,65]),
-  ] : [
-    // Load both feet in place, even at the very edge of a roof.
-    key(0, [264,-122,-7], 8, 0, 0, [11,-81,-7,0,5,0], [-11,-81,8,0,-5,0], [21,1,12], [-21,2,7]),
-    key(0.075, [267,-126,-7], 18, 4, -2, [12,-77,-4,0,5,0], [-12,-77,11,0,-5,0], [24,7,2], [-23,5,-4]),
-    key(0.15, [267,-146,-7], 47, 6, -4, [13,-57,-4,2,6,0], [-12,-57,11,1,-5,0], [30,21,-21], [-29,18,-24], 24),
-    key(0.18, [264,-145,-7], 42, 2, -1, [13,-56,-8,12,6,0], [-12,-58,8,1,-5,0], [30,9,5], [-28,9,7], 21),
-    key(0.22, [254,-122,-7], 23, -6, 3, [14,-65,-10,19,7,0], [-12,-79,-2,12,-5,0], [25,36,47], [-21,42,54]),
-    key(0.30, [201,-73,-7], 17, -8, 4, [17,-51,-2,15,11,0], [-15,-72,-34,44,-7,0], [24,76,50], [-19,71,55]),
-    key(0.38, [140,-39,-7], 33, -3, 2, [22,-53,-8,25,14,0], [-16,-69,-41,54,-7,0], [24,46,65], [-19,42,68]),
-    key(0.423, [111,-29,-7], 51, 0, 0, [24,-53,-14,31,16,0], [-16,-67,-43,56,-7,0], [23,20,65], [-19,17,64], 26),
+// During a turn the extended limbs carry more of the moment of inertia.
+// Integrate angular speed over the actual tuck, then scale to the required
+// heading so opening out brakes the turn just ahead of the landing.
+function spin(poses: SupportKey[], heading: number, start: number, end: number) {
+  const radius2 = ([x,,z]: number[]) => x * x + z * z;
+  const frames = poses.length - 1;
+  const angle = [0];
+  for (let i = 1; i <= frames; i++) {
+    const [,,,,, left, right, wristL, wristR] = poses[i];
+    const inertia = 1500 + 0.15 * (radius2(left) + radius2(right)) + 0.07 * (radius2(wristL) + radius2(wristR));
+    const u = ((i - 0.5) / frames - start) / (end - start);
+    const speed = ramp(u, 0, 0.31) * (1 - ramp(u, 0.66, 1)) / inertia;
+    angle.push(angle[i - 1] + speed);
+  }
+  return (t: number) => {
+    const f = Math.min(1, t) * frames, i = Math.min(frames - 1, Math.floor(f));
+    const a = angle[i] + (angle[i + 1] - angle[i]) * (f - i);
+    return heading * (1 - a / angle[frames]);
+  };
+}
+
+function move(heading: number, hold: Hold, push: ReturnType<typeof pushOff>, stroke: SupportKey[],
+  turnStart = release, turnEnd = 0.78) {
+  const keys = [
+    pose(0, 9, 0, 0, [11,-81,-7,0,5,0], [-11,-81,8,0,-5,0], [25,-10,15], [-25,-9,12]),
+    pose(0.102, 49, -9, 5, [13,-54,-10,4,7,0], [-12,-54,12,1,-6,0], [35,-1,6], [-42,5,2], [29,5,-3]),
+    pose(0.163, 35, -5, -5, [16,-53,-6,21,8,0], [-12,-74,-1,20,-6,0], [35,18,43], [-43,5,23], [18,6,1]),
+    ...stroke, absorb(seat, 56, -5, 13), absorb(0.924, 76, 4, 26), absorb(1, 64, 2, 18),
   ];
-  return move(jumping ? 1.12 : 1.52, -Math.PI / 2, [
-    ...approach,
-    key(grip, [94,-28,-7], 66, 1, -3, [26,-52,-12,34,15,-3], [-17,-65,-42,54,-9,0], [22,0,58], [-17,4,57], 44),
-    key(at(0.52), [81,-32,-7], 80, 5, -6, [30,-44,-17,42,16,-5], [-19,-61,-44,55,-11,0], [22,4,45], [-17,8,44], 65),
-    key(at(0.57), [71,-23,-7], 85, 8, -6, [32,-36,-17,41,17,-6], [-24,-54,-47,53,-22,-10], [22,-5,35], [-17,-1,34], 72),
-    key(at(0.62), [60,-8,-7], 84, 12, -8, [35,-32,-13,35,18,-6], [-36,-28,-44,53,-46,-28], [19,1,49], [-22,-15,15], 68),
-    key(at(0.67), [46,6,-8], 80, 12, -10, [39,-36,-6,31,18,-6], [-47,-11,-26,39,-60,-43], [13,-11,49], [-41,-9,-6], 60),
-    key(at(0.72), [31,14,-7], 74, 8, -9, [40,-39,-2,27,15,-4], [-56,-9,-8,29,-48,-31], [8,-21,44], [-60,28,2], 48),
-    key(at(0.775), [13,12,-4], 58, 2, -5, [40,-32,-3,28,15,9], [-55,-15,8,18,-28,-22], [13,-17,41], [-47,18,31], 28),
-    key(at(0.815), [4,5,-1], 44, -4, 2, footL, [-46,-21,2,24,-12,-20], [12,-10,37], [-22,1,41], 12),
-    key(at(0.845), [0,0,0], 50, -3, 2, footL, footR, palmL, palmR),
-    seated(at(0.886), 61), seated(at(0.958), 39),
-  ], [
-    ['L',grip,at(0.565),[36,-29,15],0.055], ['R',grip,at(0.615),[37,-25,-24],0.05],
-    ['L',at(0.667),at(0.74),[18,-5,32],0.06],
-    ['L',at(0.81),1,palmL,0.05], ['R',at(0.845),1,palmR,0.055],
-  ], [at(0.53),at(0.79)]);
+
+  const weight = (t: number) => ramp(t, grip - 0.09, grip) * (1 - ramp(t, release, release + 0.07));
+  // Bake the handholds in Fey's turning frame. Leave an unplanted arm
+  // entirely under the control of the authored swing.
+  const poses = followThrough(keys, BOARD.duration, seat);
+  const turn = spin(poses, heading, turnStart, turnEnd);
+  for (const frame of poses) {
+    const t = frame[0], held = Math.max(grip, Math.min(t, release)), yaw = turn(held), s = Math.sin(yaw), c = Math.cos(yaw);
+    // Roll off the ball of the trailing foot and uncurl as it leaves.
+    frame[5][6] = -frame[5][3] * (1 - ramp(t, 0.11, 0.19));
+    frame[6][6] = -frame[6][3] * (1 - ramp(t, 0.15, 0.235));
+    // Look up for the handhold, then spot the seat ahead of the turn.
+    const lookUp = ramp(t, 0, 0.11) * (1 - ramp(t, 0.17, grip));
+    frame[4][0] -= 17 * lookUp;
+    frame[4][1] += (turn(Math.min(1, t + 0.056)) - turn(t)) * 180 / Math.PI;
+    const [x, y, z] = push.path(held);
+    for (const sign of [1, -1]) {
+      const mark = hold.wrist(held, sign);
+      if (!mark) continue;
+      const [px, py, pz] = mark, wrist = frame[sign > 0 ? 7 : 8];
+      wrist[0] += ((px - x) * c - (pz - z) * s - wrist[0]) * weight(t);
+      wrist[1] += (py - y - wrist[1]) * weight(t);
+      wrist[2] += ((px - x) * s + (pz - z) * c - wrist[2]) * weight(t);
+    }
+  }
+  const hand = (t: number, side: 'L' | 'R') => {
+    const sign: 1 | -1 = side === 'L' ? 1 : -1;
+    const plant = hold.wrist(t, sign) ? weight(t) : 0;
+    const a = (typeof hold.slope === 'number' ? hold.slope : hold.slope(t)) * plant;
+    const along: Vec3 = [sign * 0.14, Math.sin(a), Math.cos(a)];
+    const normal: Vec3 = [0, -Math.cos(a), Math.sin(a)];
+    const free = (1 - plant) * (1 - ramp(t, seat - 0.12, seat));
+    return { sign, along, normal, free, grip: (hold.curl ?? 0) * plant };
+  };
+  // One hand or the midpoint of the pair, before fitting the move.
+  const left = hold.wrist(grip, 1)!, right = hold.wrist(grip, -1) ?? left;
+  const contact = left.map((v, i) => (v + right[i]) / 2);
+  return { turn, ...push, poses, hand, contact, seat, duration: BOARD.duration };
+}
+
+const vaults = {
+  // One palm on the ribs. Throw the free arm up as the outside leg
+  // scissors across the spine, then bring the other knee through.
+  flank: move(-Math.PI / 2, { wrist: (_, s) => s > 0 ? [36,-31,0] : undefined, slope: 0.72 },
+    pushOff([101,-23,-19], [91,-28,-22], [81,-3,-25], 63), [
+    pose(0.23, 40, -17, -8, [20,-44,-14,31,12,0], [-15,-71,-35,56,-7,0], [24,37,61], [-57,16,4], [16,9,-2]),
+    pose(grip, 72, 6, -12, [22,-53,-34,43,12,-3], [-31,-57,-44,57,-21,-7], [20,-8,65], [-62,26,-1], [53,4,-7]),
+    pose(load, 81, 9, -18, [26,-48,-36,53,17,-5], [-49,-33,-42,56,-34,-20], [22,-2,55], [-57,51,5], [57,-4,-12]),
+    pose(release, 75, 14, -25, [29,-42,-40,52,18,-7], [-63,-9,-23,44,-50,-32], [25,-28,46], [-38,82,27], [64,-9,-19]),
+    pose(0.535, 57, 25, -32, [27,-38,-32,45,15,-5], [-72,11,15,25,-61,-39], [35,-14,36], [-35,79,42], [46,-15,-21]),
+    pose(0.605, 32, 21, -22, [30,-34,-17,29,14,-4], [-59,1,34,20,-48,-25], [33,-2,35], [-44,68,37], [25,-15,-10]),
+    pose(0.705, 24, -2, 4, [42,-30,-3,23,12,5], [-46,-19,19,26,-26,-11], [26,1,40], [-43,36,39], [7,6,8]),
+    pose(0.79, 41, -9, 9, [40,-24,-8,42,10,28], [-42,-23,-3,38,-11,-21], [16,-5,40], [-33,10,44], [5,4,6]),
+  ], 0.39, 0.73),
+
+  // Two palms above the brow. Rise clear of the tusks, gather the
+  // arms across her chest for the half-turn and open into the landing.
+  head: move(-Math.PI, { wrist: (_, s) => [-s * 16,-14,88], slope: 0.14 },
+    pushOff([0,-4,155], [0,-10,149], [0,8,138], 71), [
+    pose(0.225, 34, -7, -3, [18,-48,-30,43,10,0], [-16,-68,-36,52,-10,0], [29,38,64], [-35,26,54], [17,5,-1]),
+    pose(grip, 74, 0, 0, [22,-43,-44,52,12,-3], [-21,-54,-42,56,-12,3], [16,-10,67], [-16,-10,67], 56),
+    pose(load, 82, 3, -3, [22,-35,-52,58,14,-4], [-23,-45,-49,54,-14,4], [16,-4,61], [-16,-4,61], [60,-4,1]),
+    pose(release, 75, 10, -5, [25,-32,-47,48,17,-4], [-25,-42,-59,65,-14,4], [16,-22,50], [-16,-22,50], [63,-9,4]),
+    pose(0.525, 48, 28, -13, [24,-29,-18,36,11,-3], [-19,-45,-51,56,-16,0], [43,5,42], [-29,19,49], [35,-16,7]),
+    pose(0.605, 17, 26, -16, [16,-23,11,20,6,0], [-15,-37,-20,38,-6,0], [14,43,36], [-9,30,35], [7,-15,5]),
+    pose(0.69, 14, 4, -4, [25,-28,7,18,10,3], [-30,-34,-7,32,-12,-5], [38,52,35], [-33,22,39], [2,4,-5]),
+    pose(0.76, 32, -13, 8, [40,-33,-2,28,13,12], [-41,-30,-10,37,-13,-14], [38,32,45], [-19,3,43], [7,8,-3]),
+    pose(0.812, 48, -8, 6, [41,-23,-6,42,9,29], [-41,-22,-8,44,-10,-30], [23,2,41], [-13,-6,37], [8,6,2]),
+  ], 0.413, 0.805),
+
+  // Spring forward off the tail kick. Reach over the rump, draw
+  // both heels up under her and send the hands out ahead of the knees.
+  tail: move(0, { wrist: (_, s) => [s * 16,-74,-143], slope: 0.65, curl: 0.6 },
+    pushOff([0,-68,-208], [0,-75,-201], [0,-50,-190], 74), [
+    pose(0.22, 47, -3, -6, [16,-49,-25,37,5,0], [-14,-70,-32,46,-6,0], [22,27,66], [-32,17,56], [25,6,-2]),
+    pose(grip, 74, 2, -3, [18,-52,-28,34,12,-3], [-17,-60,-48,54,-9,0], [16,-6,65], [-16,-6,65], 56),
+    pose(load, 82, 5, -6, [20,-43,-32,42,16,-5], [-19,-50,-54,61,-11,0], [16,2,58], [-16,2,58], [61,-3,1]),
+    pose(release, 74, 1, -4, [19,-42,-49,51,12,-3], [-16,-39,-65,61,-11,0], [16,-24,47], [-16,-24,47], [65,-5,2]),
+    pose(0.525, 58, -8, 4, [17,-34,-60,66,9,0], [-18,-28,-65,60,-10,0], [31,5,28], [-33,-5,39], [38,4,-3]),
+    pose(0.596, 54, -10, 6, [23,-23,-19,41,12,-4], [-20,-22,-40,50,-12,3], [26,26,53], [-34,10,28], [32,8,-6]),
+    pose(apex, 52, -5, 4, [26,-19,0,27,11,-4], [-24,-20,-15,39,-10,4], [20,32,66], [-35,17,43], [27,6,-3]),
+    pose(0.727, 31, 8, -3, [40,-30,-6,32,13,8], [-35,-26,-11,34,-12,-7], [25,9,45], [-37,28,48], [7,-5,3]),
+    pose(0.8, 43, 3, 1, [41,-23,-8,44,9,30], [-41,-24,-9,42,-9,-25], [13,-3,40], [-20,3,43], 6),
+  ]),
+
+  // Catch the lowered web from underneath, swing out with its upstroke
+  // and kick one knee high as the leading arm reaches over the shoulder.
+  flipper: move(-Math.PI / 2, { wrist: paddle, slope: t => -paddleAngle(t), curl: 1 },
+    pushOff([212,-195,29], [214,-196,29], [220,-115,29], 72), [
+    pose(0.223, -16, 9, -7, [18,-44,12,23,8,0], [-13,-72,-19,43,-8,0], [30,61,36], [-42,44,31], [5,-7,1]),
+    pose(grip, 24, 0, 0, [17,-50,-7,38,7,0], [-15,-65,-33,49,-7,0], [17,39,58], [-17,39,58]),
+    pose(load, 34, -4, 3, [21,-49,-4,36,10,-3], [-17,-60,-39,53,-7,0], [17,35,59], [-17,35,59], [17,5,-4]),
+    pose(release, 71, 3, -4, [27,-40,-12,29,17,-5], [-22,-47,-56,55,-14,0], [17,-3,44], [-17,-3,44], [54,4,-6]),
+    pose(0.545, 34, 17, -12, [25,-34,16,19,12,-4], [-19,-56,-50,58,-10,0], [35,45,56], [-35,8,14], [16,-9,-6]),
+    pose(0.628, 4, 17, -17, [21,-31,24,11,12,0], [-21,-65,-24,48,-8,0], [26,81,33], [-33,13,0], [-6,-12,4]),
+    pose(0.698, 18, 3, -7, [32,-29,11,17,14,4], [-35,-51,-16,38,-15,-4], [37,64,47], [-34,8,30], [5,4,6]),
+    pose(0.785, 37, -9, 7, [42,-25,-3,37,11,19], [-42,-25,-12,43,-11,-22], [35,17,43], [-17,-3,41], [7,6,-2]),
+  ], 0.51, 0.79),
+};
+
+// The hips arrive first. Hands support the chest as the walrus gives
+// under her weight, then the shoulders and head recover in succession.
+function landing(duration: number, seat: number, poses: SupportKey[]) {
+  const hand = (t: number, side: 'L' | 'R') => {
+    const sign: 1 | -1 = side === 'L' ? 1 : -1;
+    const along: Vec3 = [sign * 0.14, 0, 1], normal: Vec3 = [0,-1,0];
+    return { sign, along, normal, free: 1 - ramp(t, seat - 0.25, seat), grip: 0 };
+  };
+  return { duration, seat, poses: followThrough(poses, duration, seat), hand };
 }
 
 export const BOARDING = {
-  flank: sideMount(false),
-  clamber: sideMount(true),
-
-  // From underneath, hook the lowered web, hang for a beat, then ride
-  // its upswing. Pull a knee onto it and step from the palm to the neck.
-  under: move(2.68, -Math.PI / 2, [
-    key(0, [35,-301,1], 3, 0, 0, [12,-71,8,12,5,0], [-14,-77,-16,28,-6,0], [29,17,19], [-25,14,9]),
-    key(0.08, [88,-295,18], -13, 7, -6, [15,-52,8,25,7,0], [-14,-67,-21,40,-7,0], [27,35,-26], [-23,29,-25]),
-    key(0.15, [116,-286,28], -9, -3, 2, [14,-59,-12,40,6,0], [-13,-68,-26,53,-8,0], [17,59,13], [-18,56,11]),
-    key(0.225, [107,-296,29], -7, 4, -3, [15,-49,-5,35,7,0], [-14,-59,-24,54,-8,0], [17,75,23], [-18,75,23]),
-    key(0.285, [117,-291,29], -11, 2, -5, [16,-46,13,25,6,0], [-16,-62,-9,46,-7,0], [17,71,25], [-18,71,25]),
-    key(0.36, [171,-259,29], -6, -6, 3, [18,-53,19,14,10,0], [-15,-66,2,37,-9,0], [17,52,44], [-19,52,44]),
-    key(0.415, [212,-216,30], 9, -9, 5, [21,-48,9,26,12,0], [-18,-70,-14,41,-10,0], [24,54,55], [-21,37,48]),
-    key(0.465, [228,-161,32], 25, -12, 6, [25,-40,-6,29,12,-2], [-18,-69,-33,48,-10,0], [19,30,62], [-22,11,47]),
-    key(0.515, [228,-109,32], 43, -9, 5, [36,-29,-15,32,24,-6], [-21,-62,-42,50,-10,0], [17,0,61], [-21,-8,33]),
-    key(0.565, [206,-65,30], 73, 6, -6, [31,-21,-11,37,18,-5], [-24,-57,-47,58,-13,0], [19,-20,44], [-35,10,47], 47),
-    key(0.615, [174,-42,27], 85, 12, -8, [27,-35,-25,43,11,-4], [-26,-46,-52,59,-13,2], [18,-32,27], [-20,-32,50], 67),
-    key(0.66, [142,-35,23], 84, -9, 6, [26,-36,-40,42,13,-5], [-28,-34,-35,45,-14,4], [33,7,51], [-17,-36,24], 70),
-    key(0.71, [109,-16,17], 76, -11, 5, [26,-43,-39,48,13,-6], [-29,-37,-26,42,-16,4], [22,1,61], [-29,9,42], 58),
-    key(0.76, [84,5,10], 83, 9, -7, [36,-48,-17,34,16,-6], [-35,-49,-33,45,-18,6], [17,-25,44], [-22,-15,40], 64),
-    key(0.81, [58,23,2], 95, 16, -10, [42,-44,-7,23,15,-5], [-50,-15,-21,26,-26,7], [17,-32,38], [-50,11,13], 75),
-    key(0.86, [29,28,-3], 89, 11, -7, [43,-39,-4,12,11,-5], [-55,-18,12,16,-21,7], [16,-39,44], [-57,29,18], 72),
-    key(0.905, [6,14,-2], 65, 3, -2, footL, [-47,-32,6,6,-14,5], [17,-19,43], [-37,5,48], 42),
-    seated(0.945, 51), seated(0.967, 60), seated(0.99, 40),
-  ], [
-    ['L',0.15,0.385,paddleHold(17,132,14),0.045], ['R',0.17,0.515,paddleHold(-17,132,14),0.05],
-    ['L',0.46,0.59,paddleHold(16,114,15),0.04], ['R',0.585,0.64,paddleHold(-19,71,16),0.04],
-    ['L',0.72,0.755,[38,-21,29],0.055], ['R',0.747,0.774,[35,-17,-6],0.04],
-    ['L',0.81,0.86,[20,-7,32],0.04], ['L',0.92,0.95,palmL,0.03], ['R',0.935,0.97,palmR,0.05],
-  ], [0.69,0.885]),
-
-  // Catch the narrow stock between the paddles. Hang off both hands,
-  // drive one knee up and climb hand over hand to the shoulders.
-  rear: move(1.74, 0, [
-    key(0, [0,-122,-304], 12, 0, 0, [10,-79,19,0,0,0], [-12,-78,-21,21,0,0], [23,3,4], [-21,8,34]),
-    key(0.09, [1,-129,-277], 34, 7, -4, [13,-65,-29,29,5,0], [-12,-74,6,0,-4,0], [25,24,25], [-26,13,7]),
-    key(0.16, [1,-108,-253], 48, -3, -3, [14,-64,-35,38,4,0], [-11,-80,-19,23,-5,0], [18,38,63], [-22,39,54]),
-    key(0.215, [0,-96,-238], 56, -3, 0, [13,-61,-30,38,4,0], [-14,-78,-25,40,-5,0], [16,10,57], [-16,10,57], 20),
-    key(0.273, [3,-98,-227], 66, 3, -5, [14,-53,-20,41,5,0], [-15,-74,-26,49,-6,0], [13,12,46], [-19,13,46], 29),
-    key(0.335, [5,-81,-211], 62, 10, -8, [16,-53,-23,53,6,0], [-18,-67,-37,52,-8,0], [11,-5,30], [-33,18,47], 40),
-    key(0.39, [3,-51,-193], 66, 12, -7, [18,-44,-28,48,6,0], [-17,-54,-51,64,-8,0], [15,-19,16], [-22,12,61], 42),
-    key(0.443, [-2,-41,-173], 75, -5, 4, [20,-44,-39,54,8,0], [-19,-42,-54,61,-9,0], [34,12,42], [-18,2,41], 51),
-    key(0.505, [-5,-22,-148], 74, -13, 8, [25,-58,-52,56,11,0], [-20,-39,-34,54,-11,0], [25,9,51], [-20,-18,20], 51),
-    key(0.56, [0,-5,-126], 78, 6, -5, [25,-63,-48,57,11,0], [-25,-42,-37,60,-14,0], [19,-8,29], [-33,9,36], 55),
-    key(0.61, [5,12,-105], 78, 13, -8, [28,-45,-42,48,11,0], [-26,-46,-41,55,-13,0], [20,-25,13], [-27,-12,42], 55),
-    key(0.66, [2,23,-88], 82, -6, 4, [34,-35,-24,38,17,-4], [-29,-49,-48,56,-13,3], [33,-6,36], [-25,-18,25], 60),
-    key(0.715, [-4,29,-66], 85, -10, 7, [33,-31,-12,25,17,-4], [-31,-42,-49,59,-15,4], [24,-28,48], [-19,-30,4], 64),
-    key(0.77, [-2,29,-44], 82, 7, -5, [37,-28,-16,18,18,-4], [-39,-34,-35,39,-19,5], [22,-38,26], [-35,-11,44], 62),
-    key(0.835, [2,16,-16], 72, 9, -4, [43,-31,-12,10,17,-6], [-44,-26,-14,19,-16,6], [38,-7,37], [-18,-25,62], 54),
-    key(0.91, [0,0,0], 47, 0, 0, footL, footR, palmL, palmR),
-    seated(0.944, 58), seated(0.986, 41),
-  ], [
-    ['L',0.195,0.37,[16,-88,-181],0.06], ['R',0.21,0.285,[-16,-88,-181],0.055],
-    ['R',0.39,0.495,[-20,-56,-132],0.055], ['L',0.5,0.6,[19,-20,-97],0.06],
-    ['R',0.61,0.705,[-23,-5,-63],0.055], ['L',0.715,0.78,[18,-5,-24],0.057],
-    ['R',0.84,0.92,palmR,0.07], ['L',0.9,0.94,palmL,0.06],
+  ...vaults,
+  // Drop feet first. Part the knees underneath the chest and sink
+  // between them, keeping both arms wide until the heels clear.
+  drop: landing(0.72, 0.48, [
+    pose(0, 13, -8, -5, [20,-59,13,29,10,0], [-17,-74,-18,43,-9,0], [33,28,38], [-40,61,6], [7,5,3]),
+    pose(0.135, 13, -15, -11, [33,-37,12,21,15,1], [-32,-53,-20,42,-16,-2], [35,43,38], [-37,74,11], [3,10,6]),
+    pose(0.265, 26, -11, -9, [42,-31,0,25,16,9], [-41,-35,-17,37,-13,-9], [32,14,43], [-47,48,26], [6,7,4]),
+    pose(0.395, 39, -7, -5, [41,-24,-7,40,9,28], [-41,-26,-11,42,-9,-27], [19,-2,40], [-44,19,37], [8,4,2]),
+    pose(0.48, 53, -5, -3, footL, footR, palmL, [-27,4,42], 12),
+    absorb(0.56, 69, 3, 20), absorb(0.665, 77, 5, 32), absorb(0.83, 58, 0, 14), seated(1, 43),
   ]),
-
-  // Step wide of the tusks. Catch with the inside arm, fold over it
-  // and drive the far knee across before bringing the free hand down.
-  front: move(1.5, -Math.PI * 0.84, [
-    key(0, [0,-122,292], 12, 0, 0, [12,-81,5,0,0,0], [-12,-81,-12,6,0,0], [23,6,16], [-23,6,16]),
-    key(0.145, [64,-123,246], 22, 10, 5, [16,-73,26,0,7,0], [-15,-68,-38,37,-7,0], [28,9,9], [-24,18,34]),
-    key(0.225, [100,-140,208], 40, 4, 7, [14,-63,-7,9,11,0], [-16,-54,-28,39,-6,0], [19,21,42], [-27,10,-8]),
-    key(0.28, [114,-119,184], 29, 6, 2, [16,-75,-28,30,10,0], [-17,-44,-6,23,-7,0], [35,48,36], [-24,40,49]),
-    key(0.37, [117,-62,136], 30, 5, -3, [20,-70,-35,43,10,0], [-21,-44,12,12,-10,0], [49,56,28], [-17,54,56]),
-    key(0.435, [107,-34,94], 49, 4, -3, [23,-64,-39,44,12,0], [-22,-47,2,22,-12,0], [56,48,25], [-18,21,64], 24),
-    key(0.49, [91,-19,59], 66, 5, -1, [29,-56,-30,40,17,-6], [-24,-41,-18,30,-24,-9], [58,37,16], [-18,-3,56], 43),
-    key(0.55, [78,-23,39], 79, 10, 3, [32,-52,-21,36,19,-6], [-31,-26,-20,29,-40,-31], [47,22,36], [-18,0,42], 65),
-    key(0.61, [64,-6,23], 78, 8, 2, [34,-40,-13,32,16,-3], [-39,-9,-12,19,-49,-33], [34,5,53], [-14,-17,28], 57),
-    key(0.67, [47,11,10], 75, 7, -8, [37,-39,3,27,17,0], [-46,-3,10,15,-42,-24], [21,-11,52], [-30,-9,25], 55),
-    key(0.73, [27,18,4], 65, 3, -10, [41,-37,8,22,20,6], [-53,-14,18,15,-35,-26], [10,-24,38], [-52,14,16], 42),
-    key(0.805, [6,9,0], 41, -5, 3, [44,-29,4,20,15,15], [-46,-20,5,27,-14,-9], [11,-13,36], [-23,3,43], 12),
-    seated(0.86, 48), seated(0.905, 60), seated(0.965, 39),
-  ], [['R',0.49,0.625,[34,-25,27],0.06], ['L',0.685,0.76,[19,-8,34],0.065],
-      ['L',0.825,1,palmL,0.05], ['R',0.85,1,palmR,0.06]], [0.25,0.795]),
-
-  // Drop feet first. Slide the heels down either flank, then fold
-  // forward a little further as her elbows absorb the last of the fall.
-  landing: move(0.78, 0, [
-    key(0, [0,102,-9], 12, 0, 0, [12,-74,-13,17,4,0], [-12,-70,-21,20,-4,0], [64,26,27], [-66,30,22]),
-    key(0.11, [0,75,-7], 24, 3, -2, [20,-59,-12,18,6,0], [-18,-63,-16,22,-5,0], [48,12,51], [-53,16,44]),
-    key(0.22, [1,43,-4], 42, 5, -3, [32,-47,-9,13,8,-2], [-30,-49,-12,15,-7,2], [24,-26,52], [-30,-21,53]),
-    key(0.34, [1,14,-1], 61, 3, -2, [40,-36,-6,9,10,-4], [-39,-38,-6,8,-9,4], [15,-19,41], [-18,-18,42], 32),
-    key(0.415, [0,4,0], 58, 0, 0, [42,-31,-4,5,11,-5], [-42,-31,-4,5,-11,5], palmL, palmR, 18),
-    seated(0.47, 60), seated(0.55, 69), seated(0.76, 38), seated(0.86, 34),
-  ], [['L',0.34,1,palmL], ['R',0.365,1,palmR]]),
-
-  // Overtaking the tail. Catch on straight arms with the ankles still
-  // trailing. Swing forward between the wrists before sitting down.
-  glide: move(0.83, 0, [
-    key(0, [0,77,-129], 79, 0, 0, [16,-12,-82,66,5,0], [-16,-12,-82,66,-5,0], [76,18,28], [-76,18,28]),
-    key(0.19, [0,55,-69], 80, 0, 0, [23,-18,-74,60,8,0], [-23,-18,-74,60,-8,0], [40,-19,73], [-40,-19,73], 49),
-    key(0.34, [0,31,-30], 81, 0, 0, [33,-28,-49,40,9,0], [-33,-28,-49,40,-9,0], [25,-24,62], [-25,-24,62], 63),
-    key(0.42, [0,21,-14], 78, 0, 0, [38,-28,-31,29,12,0], [-38,-28,-31,29,-12,0], [16,-26,50], [-16,-26,50], 58),
-    key(0.54, [0,13,4], 73, 0, 0, [42,-33,-18,16,13,-3], [-42,-33,-18,16,-13,3], [12,-18,32], [-12,-18,32], 41),
-    key(0.63, [0,5,3], 54, 0, 0, [43,-31,-8,10,11,-4], [-43,-31,-8,10,-11,4], palmL, palmR, 19),
-    seated(0.7, 58), seated(0.76, 66), seated(0.93, 36),
-  ], [['L',0.42,1,palmL], ['R',0.42,1,palmR]]),
-
-  // Crossing a flank. Pivot on the near hand, scissor the leading
-  // leg across the spine and let the free arm counterbalance the turn.
-  swing: move(0.94, -Math.PI / 2, [
-    key(0, [136,78,-30], 77, -5, 12, [16,-14,-81,67,7,0], [-17,-11,-79,67,-7,0], [71,14,51], [-68,32,29]),
-    key(0.18, [89,57,-21], 73, -13, 13, [23,-17,-70,56,8,0], [-29,-26,-43,41,-30,-18], [25,-30,69], [-73,26,12], 42),
-    key(0.34, [46,30,-14], 74, 15, -8, [36,-33,-43,36,10,-3], [-41,-15,-7,16,-48,-30], [15,-17,46], [-66,25,19], 55),
-    key(0.42, [29,18,-9], 77, 13, -10, [40,-36,-24,27,12,-2], [-46,-13,4,14,-32,-23], [9,-25,46], [-64,24,27], 60),
-    key(0.51, [15,13,-3], 72, 9, -9, [42,-34,-15,14,12,-4], [-49,-19,11,10,-24,-17], [8,-21,39], [-55,17,43], 47),
-    key(0.62, [4,7,0], 48, 1, -2, [43,-30,-6,9,11,-4], [-44,-30,0,10,-12,5], [19,-12,41], [-29,1,52], 16),
-    seated(0.72, 51), seated(0.79, 63), seated(0.94, 36),
-  ], [['L',0.42,0.55,[17,-6,32]], ['L',0.66,1,palmL], ['R',0.69,1,palmR]], [0.1,0.6]),
-
-  // Meeting the nose. Clear the crown with tucked heels and turn
-  // through half a circle before setting the second hand down.
-  pivot: move(1.02, -Math.PI, [
-    key(0, [0,82,143], 79, 0, 0, [18,-10,-81,69,6,0], [-18,-10,-81,69,-6,0], [73,18,38], [-73,18,38]),
-    key(0.16, [9,67,87], 71, 17, -11, [25,-19,-66,53,8,-1], [-29,-26,-49,47,-22,-13], [38,-21,65], [-65,26,28], 40),
-    key(0.32, [24,44,43], 66, 28, -14, [33,-26,-44,34,10,-1], [-40,-18,-15,21,-46,-31], [10,-19,38], [-68,31,16], 48),
-    key(0.46, [16,21,8], 75, 19, -10, [41,-26,-15,16,11,-3], [-44,-12,13,11,-28,-18], [12,-19,28], [-61,19,27], 59),
-    key(0.54, [9,13,-3], 70, 11, -7, [42,-33,-9,9,11,-4], [-45,-21,9,10,-21,-12], [11,-20,34], [-52,11,38], 44),
-    key(0.63, [3,6,-4], 48, 4, -2, [42,-28,-5,4,11,-4], [-44,-30,3,5,-12,4], [19,-12,42], [-31,-4,49], 18),
-    seated(0.73, 51), seated(0.8, 62), seated(0.95, 36),
-  ], [['L',0.46,0.57,[16,-4,31]], ['L',0.67,1,palmL], ['R',0.7,1,palmR]], [0.08,0.64]),
+  // Flare from prone. Let the boots trail, lead with the near knee and
+  // catch the forward rotation on one palm before the other comes down.
+  glide: landing(0.84, 0.54, [
+    pose(0, -5, 3, -3, [23,-68,-28,39,10,0], [-16,-73,-22,34,-7,0], [42,39,34], [-55,18,11], -5),
+    pose(0.12, 27, -8, -6, [27,-51,-45,52,11,0], [-23,-65,-36,56,-13,0], [33,32,52], [-53,50,12], [20,5,0]),
+    pose(0.247, 57, -19, -15, [39,-39,-19,36,15,3], [-30,-47,-47,54,-11,-4], [29,9,54], [-55,49,9], [31,10,2]),
+    pose(0.37, 46, -15, -11, [43,-28,-6,33,16,15], [-42,-37,-25,47,-12,-14], [20,-2,47], [-48,27,30], [14,9,4]),
+    pose(0.47, 51, -7, -5, [40,-22,-8,46,9,31], [-41,-26,-13,44,-9,-25], [13,-8,37], [-34,8,42], [8,5,2]),
+    absorb(0.54, 61, -7, 14), absorb(0.685, 81, 6, 32), absorb(0.86, 53, 0, 12), seated(1, 43),
+  ]),
 };
-export type Boarding = keyof typeof BOARDING;
 
-// Turn the fingers uphill on the steep flank. Keep them pointing across
-// the back while her hips turn, then flatten the hand for the neck.
-export function boardingHand(kind: Boarding, t: number, side: 'L' | 'R') {
-  if (kind === 'under') return hoistHand(t, side);
-  if (kind === 'rear') return climbingHand(t, side);
-  const sign: 1 | -1 = side === 'L' ? 1 : -1;
-  const move = BOARDING[kind], free = move.release(t, side);
-  const normal: Vec3 = [0, -1, 0];
-  const along: Vec3 = [sign * 0.14, 0.04, 1];
-  if (kind === 'flank' || kind === 'clamber' || (kind === 'front' && side === 'R')) {
-    const pull = (t - move.grip) / (1 - move.grip);
-    const slope = 1 - smooth((pull - (sign > 0 ? 0.2 : 0.29)) / 0.14);
-    const a = (-Math.PI / 2 - move.turn(t)) * slope + sign * 0.14;
-    along[0] = Math.sin(a);
-    along[1] += (kind === 'front' || sign > 0 ? 1.06 : 0.74) * slope;
-    along[2] = Math.cos(a);
+export type Boarding = keyof typeof vaults | 'back';
+
+// Project the incoming velocity onto the approach to the seat. A fast
+// pass can carry speed into the swim but can't overshoot the seat.
+export function landingPath(from: Vec3, velocity: Vec3, flying: boolean, impact = 0) {
+  const name = flying ? 'glide' : 'drop';
+  const { seat, duration } = BOARDING[name];
+  const [x, y, z] = from, distance = Math.hypot(x, z);
+  const approach = distance ? -(x * velocity[0] + z * velocity[2]) / distance : 0;
+  const fall = Math.max(0, -velocity[1]);
+  const freeFall = (Math.sqrt(fall ** 2 + 2 * GRAVITY * Math.abs(y) / 100) - fall) / GRAVITY;
+  const time = Math.min(seat * duration, Math.max(flying ? 0.36 : 0.29, freeFall, distance / 630));
+  const speed = distance ? Math.max(0, Math.min(2, 100 * approach * time / distance)) : 0;
+  const sink = Math.min(1.35 * Math.max(0, y), 100 * fall * time);
+  // Continue falling until the legs begin taking the load. Leave enough
+  // room for the knees to brake even on a fast or very low approach.
+  const gravity = 100 * GRAVITY * time ** 2;
+  const brace = y > 0 ? Math.min(0.5, (y - 0.45 * sink) / (y + gravity)) : 0;
+  const height = y - brace * (sink + 0.5 * gravity * brace);
+  const down = sink + gravity * brace;
+  const seatSpeed = 1.7 + 1.3 * impact;
+  const residual = Math.min(Math.max(0, y), 100 * seatSpeed * time);
+  const path = (t: number): Vec3 => {
+    if (t >= seat) return [0,0,0];
+    const u = t / seat;
+    const w = hermite(1, 0, -speed, 0, u, 1);
+    const up = u < brace ? y - u * (sink + 0.5 * gravity * u)
+      : hermite(height, 0, -down, -residual, (u - brace) / (1 - brace), 1 - brace);
+    return [x * w, up, z * w];
+  };
+  return { name, start: 0, duration: time / seat, seat, seatSpeed, path, turn: () => 0, contact: origin };
+}
+
+// Fit a clip to the actual approach in the walrus's frame (cm). Rotate
+// around the rounded ends, slide along the ribs or move with the web.
+// The same transform carries the hips and wrists through the push.
+export function boardingPath(kind: keyof typeof vaults, from: Vec3, grounded: boolean, velocity: Vec3 = origin) {
+  const [x, y, z] = from, clip = BOARDING[kind];
+  let yaw = 0, pivot = 0, dy = 0, dz = 0, reach = 0;
+  switch (kind) {
+    case 'head':
+      pivot = 68;
+      yaw = 0.76 * Math.atan2(x, z);
+      break;
+    case 'tail':
+      pivot = -88;
+      yaw = -0.37 * Math.atan2(x, -z);
+      dy = -6 * yaw;
+      break;
+    case 'flank': {
+      // The crown narrows toward the head and drops away at the rump.
+      const angle = Math.atan2(z, x);
+      dz = angle * (angle < 0 ? 113 : 72);
+      dy = 6 * smooth(dz / 38) + 3.5 * smooth(-dz / 38) - 16 * smooth((-dz - 54) / 48);
+      break;
+    }
+    case 'flipper':
+      dz = 13 * Math.tanh((z - 29) / 90);
+      reach = 10 * Math.tanh((x - 65 - (y + 250)) / 90);
+      break;
   }
-  return { sign, along, normal, free, grip: 0 };
-}
-
-export function hoistHand(t: number, side: 'L' | 'R') {
-  const sign: 1 | -1 = side === 'L' ? 1 : -1;
-  const free = BOARDING.under.release(t, side);
-  const crest = smooth((t - 0.66) / 0.05) * (1 - smooth((t - 0.76) / 0.055));
-  const release = smooth((t - (sign > 0 ? 0.385 : 0.515)) / 0.065);
-  const a = hoistAngle(t) + 0.075 * release - 0.48 * crest + 0.065 * smooth((t - 0.86) / 0.06);
-  const grip = (1 - free) * (1 - release);
-  const along: Vec3 = [sign * 0.12, -Math.sin(a), Math.cos(a)];
-  const normal: Vec3 = [0, -Math.cos(a), -Math.sin(a)];
-  return { sign, along, normal, free, grip };
-}
-
-/** Fingers wrap around the narrow tail, point uphill on the rump and
- * flatten as the palm crosses the crest. Keep the fingertips up until
- * the wrist has lifted clear of the previous hold. */
-export function climbingHand(t: number, side: 'L' | 'R') {
-  const left = side === 'L', sign: 1 | -1 = left ? 1 : -1;
-  const free = BOARDING.rear.release(t, side);
-  const tail = 1 - smooth((t - (left ? 0.37 : 0.285)) / 0.09);
-  const uphill = (left ? 0.48 : 0.88) * (1 - smooth((t - (left ? 0.625 : 0.535)) / 0.07));
-  const crest = left ? smooth((t - 0.64) / 0.07) * (1 - smooth((t - 0.78) / 0.08)) : 0;
-  const slope = (1 - tail) * uphill + 0.23 * tail - 0.14 - 0.32 * crest;
-  const along: Vec3 = [sign * (0.18 + 0.49 * tail), slope, 1];
-  const normal: Vec3 = [-sign * (0.21 + 0.61 * tail), -1, 0];
-  return { sign, along, normal, free, grip: tail * (1 - free) };
+  const c = Math.cos(yaw), s = Math.sin(yaw);
+  const offset = (t: number): Vec3 => {
+    const a = reach ? paddleAngle(t) : 0;
+    return [reach * Math.cos(a) - s * pivot, dy + reach * Math.sin(a), dz + (1 - c) * pivot];
+  };
+  // Carry the fitted offset and its velocity at release into the same
+  // parabola. The paddle can stroke back without dragging her along.
+  const bias = offset(release), prior = offset(release - 0.0001);
+  const drift = bias.map((v, i) => (v - prior[i]) * flight / 0.0001);
+  const place = ([px, py, pz]: number[], t: number): Vec3 => {
+    const w = flightRemaining(t);
+    const [dx, dy, dz] = t <= release ? offset(t) : bias.map((v, i) => w * (v + (1 - w) * (v + drift[i])));
+    return [px * c + pz * s + dx, py + dy, pz * c - px * s + dz];
+  };
+  const target = place(clip.path(grip), grip);
+  const [vx, vy, vz] = clip.incoming;
+  const arrival = [vx * c + vz * s, vy, vz * c - vx * s];
+  const start = grounded ? 0 : takeoff;
+  const crouch = grounded ? 22 : 0;
+  const launch = [x, y - crouch, z];
+  const incoming = velocity.map(v => grounded ? 0 : 100 * BOARD.duration * Math.max(-9, Math.min(9, v)));
+  if (grounded) incoming[1] = Math.min(390, Math.max(0, target[1] - launch[1]) * 3);
+  const path = (t: number): Vec3 => {
+    if (t >= grip) return place(clip.path(t), t);
+    if (t <= takeoff) return [x, y - crouch * ramp(t, 0, takeoff), z];
+    const dt = grip - takeoff, u = (t - takeoff) / dt;
+    const p = launch.map((v, i) => hermite(v, target[i], incoming[i], arrival[i], u, dt)) as Vec3;
+    // Drive the knee up early over the tusks. Underneath, clear the
+    // belly sideways before swinging up to meet the paddle.
+    const lift = kind === 'head' ? 0.26 : kind === 'flipper' ? -0.12 : 0.07;
+    p[1] += Math.max(0, target[1] - launch[1]) * lift * 16 * u ** 2 * (1 - u) ** 2;
+    return p;
+  };
+  const turn = (t: number) => clip.turn(t) + yaw * (1 - ramp(t, release, 0.78));
+  return { name: kind, start, duration: BOARD.duration, seat, seatSpeed: vaultSeatSpeed, path, turn, contact: place(clip.contact, grip) };
 }
 
 // The impulse belongs to the simulation. Key only the push, flight and
 // release here so she can open her wings during any of these jumps.
-const origin: Vec3 = [0,0,0];
 export const DISMOUNT = {
-  // A low two-hand push. Keep both heels clear as she turns, then
-  // reach for the ground with one foot and soften the landing.
+  // Keep the trailing hand low as the first arm scoops forward. Reverse
+  // the swing to counter the leading knee on the way down.
   hop: [
     seated(0, 37),
     key(0.09, origin, 52, 4, -3, footL, footR, palmL, palmR),
-    key(0.19, origin, 64, 12, -7, [43,-30,3,5,14,-6], [-43,-28,0,8,-12,5], [29,-13,36], [-23,-17,33], 33),
-    key(0.32, origin, 57, 15, -9, [40,-24,7,13,17,-5], [-42,-20,-13,18,-15,6], [52,11,34], [-43,-16,18], 29),
-    key(0.47, origin, 38, 6, -7, [33,-24,11,13,12,-3], [-32,-22,-9,16,-9,3], [60,32,28], [-57,9,11]),
-    key(0.6, origin, 22, -4, -2, [23,-32,18,9,8,0], [-24,-28,-11,18,-8,1], [60,37,19], [-58,25,9]),
-    key(0.77, origin, 12, -7, 4, [15,-57,22,8,7,0], [-16,-50,-26,31,-6,1], [55,30,8], [-54,35,27]),
-    key(1, origin, 15, 0, 0, [12,-79,11,4,4,0], [-13,-71,-17,19,-5,1], [37,6,16], [-41,12,31]),
+    key(0.19, origin, 64, 12, -7, [43,-30,3,5,14,-6], [-43,-28,0,8,-12,5], [28,-10,37], [-21,-15,34], 33),
+    key(0.32, origin, 57, 15, -9, [40,-24,7,13,17,-5], [-42,-20,-13,18,-15,6], [36,14,48], [-33,-9,23], 29),
+    key(0.47, origin, 38, 6, -7, [33,-24,11,13,12,-3], [-32,-22,-9,16,-9,3], [32,35,46], [-37,0,5]),
+    key(0.6, origin, 22, -4, -2, [23,-32,18,9,8,0], [-24,-28,-11,18,-8,1], [27,33,40], [-39,7,24]),
+    key(0.77, origin, 12, -7, 4, [15,-57,22,8,7,0], [-16,-50,-26,31,-6,1], [33,11,19], [-31,32,46]),
+    key(1, origin, 15, 0, 0, [12,-79,11,4,4,0], [-13,-71,-17,19,-5,1], [31,0,10], [-24,12,41]),
   ],
   // At speed she pushes through both hands and reaches out into a dive.
   leap: [
     seated(0, 37),
     key(0.12, origin, 56, 0, 0, footL, footR, palmL, palmR),
-    key(0.21, origin, 69, 0, 0, [43,-38,-4,4,12,-5], [-43,-38,-4,4,-12,5], [16,-16,28], [-16,-16,28]),
-    key(0.34, origin, 63, 0, 0, [31,-48,-28,36,9,-2], [-31,-48,-28,36,-9,2], [31,5,62], [-31,5,62]),
-    key(0.54, origin, 55, 0, 0, [12,-48,-61,53,5,0], [-12,-48,-61,53,-5,0], [27,46,82], [-27,46,82]),
-    key(0.75, origin, 33, 0, 0, [12,-63,-43,40,4,0], [-12,-63,-43,40,-4,0], [67,46,52], [-67,46,52]),
-    key(1, origin, 16, 0, 0, [16,-75,-29,27,6,0], [-16,-75,-29,27,-6,0], [63,33,29], [-63,33,29]),
+    key(0.21, origin, 69, 0, 0, [43,-38,-4,4,12,-5], [-43,-38,-4,4,-12,5], [17,-13,33], [-16,-15,29]),
+    key(0.34, origin, 63, -7, 4, [31,-48,-28,36,9,-2], [-28,-38,-25,32,-9,2], [24,9,67], [-27,-6,41]),
+    key(0.54, origin, 55, -11, 8, [14,-49,-60,53,5,0], [-15,-34,-47,43,-7,2], [21,47,74], [-33,14,53]),
+    key(0.75, origin, 33, -4, 3, [13,-63,-43,40,4,0], [-13,-45,-26,32,-4,0], [33,51,56], [-39,26,31]),
+    key(1, origin, 16, 0, 0, [16,-75,-29,27,6,0], [-16,-75,-29,27,-6,0], [32,24,46], [-34,12,14]),
   ],
   // Forward diagonal. Reach past the ear and drive the same knee through
   // while the other hand finishes the push. Positive X leads on the left.
   reach: [
     seated(0, 37),
     key(0.12, origin, 53, 9, -6, footL, footR, [26,6,52], palmR),
-    key(0.22, origin, 60, 20, -12, [44,-36,9,3,14,-5], [-45,-32,-6,8,-11,4], [53,31,62], [-29,-19,32]),
-    key(0.37, origin, 43, 3, -14, [32,-40,22,10,15,-4], [-29,-48,-30,43,-9,2], [54,65,56], [-46,9,-9]),
-    key(0.58, origin, 29, -9, -7, [17,-37,13,19,8,-2], [-15,-57,-54,51,-5,0], [24,72,64], [-59,39,-14]),
-    key(0.78, origin, 21, -12, 3, [15,-50,22,15,6,0], [-16,-63,-40,41,-5,0], [53,44,57], [-61,32,2]),
-    key(1, origin, 12, 0, 0, [12,-74,16,8,4,0], [-13,-73,-26,29,-4,0], [51,28,21], [-51,29,16]),
+    key(0.22, origin, 60, 20, -12, [44,-36,9,3,14,-5], [-45,-32,-6,8,-11,4], [43,35,56], [-26,-12,36]),
+    key(0.37, origin, 43, 3, -14, [32,-40,22,10,15,-4], [-29,-48,-30,43,-9,2], [40,65,49], [-31,5,6]),
+    key(0.58, origin, 29, -9, -7, [17,-37,13,19,8,-2], [-15,-57,-54,51,-5,0], [24,66,55], [-32,14,0]),
+    key(0.78, origin, 21, -12, 3, [15,-50,22,15,6,0], [-16,-63,-40,41,-5,0], [33,35,44], [-39,12,13]),
+    key(1, origin, 12, 0, 0, [12,-74,16,8,4,0], [-13,-73,-26,29,-4,0], [30,7,24], [-35,21,36]),
   ],
-  // Throw the outer arm wide and clear the flank with the leading knee.
+  // Drive the outer hand up and forward as the leading knee clears the flank.
   side: [
     seated(0, 37),
     key(0.12, origin, 48, 13, -11, footL, footR, [32,11,45], palmR),
-    key(0.22, origin, 44, 29, -21, [45,-36,11,1,16,-4], [-45,-31,6,2,-14,4], [62,49,29], [-37,-16,42]),
-    key(0.35, origin, 24, 14, -24, [41,-40,28,9,19,-3], [-37,-36,10,9,-12,5], [72,63,15], [-55,-2,19]),
-    key(0.53, origin, 10, 0, -11, [25,-37,24,12,14,-2], [-20,-52,-18,35,-8,2], [68,72,22], [-54,26,-14]),
-    key(0.74, origin, 9, -10, 6, [18,-50,22,7,10,-2], [-18,-63,-36,31,-8,2], [67,43,21], [-61,48,0]),
-    key(1, origin, 9, 6, 0, [20,-76,27,-3,6,0], [-18,-68,-29,32,-7,4], [52,27,19], [-49,22,8]),
+    key(0.22, origin, 44, 29, -21, [45,-36,11,1,16,-4], [-45,-31,6,2,-14,4], [55,51,29], [-30,-12,40]),
+    key(0.35, origin, 24, 14, -24, [41,-40,28,9,19,-3], [-37,-36,10,9,-12,5], [54,68,30], [-36,1,19]),
+    key(0.53, origin, 10, 0, -11, [25,-37,24,12,14,-2], [-20,-52,-18,35,-8,2], [38,66,36], [-32,12,2]),
+    key(0.74, origin, 9, -10, 6, [18,-50,22,7,10,-2], [-18,-63,-36,31,-8,2], [38,35,43], [-35,17,21]),
+    key(1, origin, 9, 6, 0, [20,-76,27,-3,6,0], [-18,-68,-29,32,-7,4], [31,10,18], [-31,22,35]),
   ],
   // Rear diagonal. Look over the shoulder, lead with the hip and sweep
   // the free arm behind her as the trailing leg folds under the pelvis.
   twist: [
     seated(0, 37),
     key(0.12, origin, 39, 18, -7, footL, footR, [36,17,26], palmR),
-    key(0.21, origin, 28, 37, -14, [43,-38,4,4,15,-5], [-45,-31,9,4,-13,4], [61,38,-26], [-29,-13,53]),
-    key(0.36, origin, -6, 31, -13, [36,-49,19,8,13,-4], [-31,-37,21,10,-12,5], [55,63,-37], [-29,31,66]),
-    key(0.55, origin, 12, 2, -9, [19,-51,-22,39,8,0], [-20,-36,15,20,-11,3], [64,39,-10], [-34,53,61]),
-    key(0.75, origin, 24, 7, 5, [17,-61,-42,47,5,0], [-18,-46,13,12,-8,2], [64,31,-6], [-52,56,47]),
-    key(1, origin, 14, -5, 0, [13,-72,-24,27,5,0], [-15,-70,22,8,-6,0], [48,22,12], [-52,35,23]),
+    key(0.21, origin, 28, 37, -14, [43,-38,4,4,15,-5], [-45,-31,9,4,-13,4], [49,39,-22], [-24,-8,48]),
+    key(0.36, origin, -6, 31, -13, [36,-49,19,8,13,-4], [-31,-37,21,10,-12,5], [41,61,-25], [-18,31,51]),
+    key(0.55, origin, 12, 2, -9, [19,-51,-22,39,8,0], [-20,-36,15,20,-11,3], [37,30,-5], [-17,55,47]),
+    key(0.75, origin, 24, 7, 5, [17,-61,-42,47,5,0], [-18,-46,13,12,-8,2], [30,13,12], [-31,45,41]),
+    key(1, origin, 14, -5, 0, [13,-72,-24,27,5,0], [-15,-70,22,8,-6,0], [31,8,26], [-33,27,37]),
   ],
-  // Look back over one shoulder, tuck through the half-turn and open out.
+  // Look over one shoulder and draw the elbows in through the half-turn.
   back: [
     seated(0, 37),
     key(0.14, origin, 44, 17, -4, footL, footR, [28,4,40], palmR),
-    key(0.28, origin, 4, 39, -11, [40,-39,8,4,12,-4], [-42,-34,9,3,-12,4], [57,52,-12], [-14,29,60]),
-    key(0.43, origin, -9, 21, -7, [21,-52,22,16,7,0], [-22,-45,29,13,-7,0], [53,70,13], [-30,46,53]),
-    key(0.56, origin, 6, 1, 0, [17,-49,7,24,6,0], [-18,-40,24,14,-6,0], [65,57,18], [-56,61,29]),
-    key(0.71, origin, 15, -5, 3, [16,-61,-17,26,4,0], [-17,-45,19,12,-4,0], [66,40,12], [-66,51,12]),
-    key(1, origin, 16, 0, 0, [15,-75,1,7,4,0], [-15,-71,14,7,-4,0], [56,27,32], [-56,27,32]),
+    key(0.28, origin, 4, 39, -11, [40,-39,8,4,12,-4], [-42,-34,9,3,-12,4], [47,54,-9], [-15,21,53]),
+    key(0.43, origin, -9, 21, -7, [21,-52,22,16,7,0], [-22,-45,29,13,-7,0], [30,61,22], [-23,28,41]),
+    key(0.56, origin, 6, 1, 0, [17,-49,7,24,6,0], [-18,-40,24,14,-6,0], [16,48,37], [-31,14,28]),
+    key(0.71, origin, 15, -5, 3, [16,-61,-17,26,4,0], [-17,-45,19,12,-4,0], [23,31,46], [-40,6,7]),
+    key(1, origin, 16, 0, 0, [15,-75,1,7,4,0], [-15,-71,14,7,-4,0], [30,21,39], [-32,9,15]),
   ],
 };
 export const JUMP_OFF_TIME = 0.72;

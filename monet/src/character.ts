@@ -24,7 +24,7 @@ import type { Vec3 } from 'sploot';
 import { noFigure } from './humanoid';
 import { blendGaits, measureStride } from './gait';
 import { Hands } from './hands';
-import { SneakPose, TOE_HEIGHT, sneakClips } from './sneak';
+import { SneakPose, sneakClips } from './sneak';
 import { JumpPose, leapContact } from './runningJump';
 import { HERO_HEIGHT } from './locomotion';
 import { Dynamics } from './dynamics';
@@ -45,6 +45,7 @@ export interface CharacterInput {
   /** Shared movement state when the controller drives the camera. Speeds in metres per second. */
   motion?: { vel: Vec3; yaw: number };
   crouch: number;
+  sliding?: boolean;
   clearance: number;
   groundedTime: number;
   landingSpeed: number;
@@ -74,7 +75,7 @@ export class Character {
   readonly pace = { walk: 0, run: 0, sprint: 0 };
 
   private model!: SkinnedModel;
-  private clips!: Record<'idle' | 'walk' | 'run' | 'sprint' | 'air' | 'land' | 'fall' | 'airIdle' | 'leapL' | 'leapR' | 'crouch' | 'sneak', Clip | null>;
+  private clips!: Record<'idle' | 'walk' | 'run' | 'sprint' | 'air' | 'land' | 'fall' | 'airIdle' | 'leapL' | 'leapR' | 'crouch' | 'sneak' | 'slide', Clip | null>;
   private index = new Map<string, number>();
   private hands!: Hands;
   private mirrorPose!: (p: Pose) => void;
@@ -184,7 +185,7 @@ export class Character {
       airIdle: find(/^airIdle$/i), fall: find(/^fall$/i),
       land: find(/^land/i),
       leapL: find(/^leapL$/i), leapR: find(/^leapR$/i),
-      ...(model.positions.length && this.index.has('toeL') ? sneakClips(model.joints, HERO_HEIGHT / h) : { crouch: null, sneak: null }),
+      ...(model.positions.length && this.index.has('toeL') ? sneakClips(model.joints, HERO_HEIGHT / h) : { crouch: null, sneak: null, slide: null }),
     };
     // A jump clip is the whole jump: the air pose is from it, by how it's rising or falling (or else from near its top).
     const air = this.clips.air;
@@ -339,7 +340,7 @@ export class Character {
     const fwd: Vec3 = [0, 1, 2].map((i) => Math.sin(a) * east[i] + Math.cos(a) * north[i]) as Vec3;
 
     const stride = blendGaits(st, pace, this.stride, H);
-    st.crouch = this.sneak.lower(k.crouch, dt);
+    st.crouch = this.sneak.lower(k.crouch, dt, !!k.sliding, speed / m, k.inAir);
     this.phase = this.sneak.advance(this.phase, st.speed / stride, target / m, dt);
     if (this.jump.airTime > 0 && landingStride > 0.3) {
       this.phase = this.jump.landingPhase(st.speed, k.groundedTime, stride);
@@ -378,8 +379,8 @@ export class Character {
     at(C.run, this.phase * (C.run?.duration ?? 0), P.run);
     at(C.sprint, this.phase * (C.sprint?.duration ?? 0), P.sprint);
     blendPoses(P.ground, [[P.idle, st.idle], [P.walk, st.walk], [P.run, st.run], [P.sprint, st.sprint]]);
-    if (st.crouch && C.crouch && C.sneak) {
-      this.phase = this.sneak.blend(dt, target / m, this.phase, this.idleTime, J, P, C.crouch, C.sneak, this.hands, this.mirrorPose);
+    if (st.crouch && C.crouch && C.sneak && C.slide) {
+      this.phase = this.sneak.blend(dt, target / m, this.phase, this.idleTime, J, P, C.crouch, C.sneak, C.slide, this.hands, this.mirrorPose);
     } else this.sneak.stand(st.speed / m);
     if (st.land > 0 && (C.land || C.air)) {
       if (C.land) sampleClip(C.land, Math.min(this.landAt + this.landClock, C.land.duration), J, P.land, false);
@@ -404,9 +405,9 @@ export class Character {
     const lift = Math.max(this.hipsHeight() - this.hips.rest, 0);
     let ground = (drop === Infinity ? 0 : (drop < 0 ? drop : drop * (1 - st.run - st.sprint)) * (1 - st.air)) + lift * st.air;
 
-    if (k.crouch && C.crouch) {
+    if ((k.crouch || this.sneak.slide) && C.crouch) {
       const toe = Math.min(this.heightOf(this.index.get('toeL')!), this.heightOf(this.index.get('toeR')!));
-      ground += (toe - TOE_HEIGHT / HERO_HEIGHT - ground) * st.crouch;
+      ground = this.sneak.support(ground * HERO_HEIGHT, this.hipsHeight() * HERO_HEIGHT, toe * HERO_HEIGHT) / HERO_HEIGHT;
     } else if (st.leap > 1e-3 && Number.isFinite(drop)) {
       ground += (drop - ground) * leapContact(this.jump.leapT, st.leap, landingStride, k.groundedTime);
     }

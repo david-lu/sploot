@@ -234,7 +234,7 @@ export class ChaseCamera {
   }
 
   /** A critically damped spring in the moving rider's frame. Follow fast
-   * travel directly and soften the hand pulls, push off and touchdown. */
+   * travel directly and soften the vault, push off and touchdown. */
   private ridePivot(target: Vector3, delta: Vector3, dt: number, phase?: number) {
     const carry = MathUtils.smoothstep(delta.length(), 12 * dt, 24 * dt);
     const settle = phase === undefined ? 18 : MathUtils.lerp(12, 32, MathUtils.smoothstep(phase, 0.75, 1));
@@ -247,9 +247,8 @@ export class ChaseCamera {
     return gap.addScaledVector(v, dt).multiplyScalar(decay).add(target);
   }
 
-  /** Keep the camera angle steady as she climbs aboard or jumps off.
-   * Ease the pivot with the eye so the individual pulls and changes of
-   * vertical speed don't pitch or swing the view. */
+  /** Keep the camera angle steady as she vaults aboard or jumps off.
+   * Ease the pivot with the eye so changes of vertical speed don't pitch or swing the view. */
   private track(f: Flyer, target: Vector3, want: Vector3, blend: number, dt: number) {
     if (this.lastSpawn !== f.spawnId) {
       // Drop the walrus's motion and let the camera ease back from its current position.
@@ -282,7 +281,17 @@ export class ChaseCamera {
       if (mounted && !boarding) {
         next = this.pivot.clone().add(delta).lerp(target, blend);
         this.pivotVelocity.copy(delta).divideScalar(dt);
-      } else next = this.ridePivot(target, delta, dt, boarding?.phase);
+      } else {
+        // Carry the swim directly and let the spring follow the vault.
+        if (boarding) delta.set(...f.walrus!.velocity).multiplyScalar(dt);
+        if (boarding?.floor !== undefined) {
+          // Begin framing the seat as she crouches for the jump.
+          const lead = 0.42 * MathUtils.smoothstep(boarding.phase, 0, 0.17)
+            * (1 - MathUtils.smoothstep(boarding.phase, 0.17, 0.33));
+          aim.addScaledVector(new Vector3(...f.walrus!.seat).sub(new Vector3(...at)), lead);
+        }
+        next = this.ridePivot(aim, delta, dt, boarding?.phase);
+      }
       // Replace only the translation from the ordinary chase. The arm
       // still eases pans and zooms, even at full sideways speed.
       const ordinary = this.pivot.lerp(target, blend);

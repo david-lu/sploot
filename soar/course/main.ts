@@ -61,7 +61,7 @@ async function start() {
   Object.assign(window, { soar: { world, flyer, fey, camera, scene } });
 
   const orbit = { yaw: 0, pitch: 0.36 };
-  let zoom = 1, climbPitch = 0, snap = true, paused = false;
+  let zoom = 1, climbPitch = 0, slideDrop = 0, snap = true, paused = false;
   let jump = false, walk = false, melee = false, muted = false;
   let spawn = flyer.spawnId, lastHelp = '';
   const links = areas.map((area, index) => {
@@ -149,19 +149,20 @@ async function start() {
   function hud() {
     el('launch').hidden = !canLaunch();
     const state = flyer.wall ? 'Climbing' : flyer.climb?.lower ? 'Lowering' : flyer.climb ? 'Pull-up' : flyer.mode === 'flying' ? 'Flying'
-      : flyer.mode === 'air' ? 'Airborne' : flyer.crouch > 0.5 ? 'Crouching' : 'On foot';
+      : flyer.mode === 'air' ? 'Airborne' : flyer.sliding ? 'Sliding' : flyer.crouch > 0.5 ? 'Crouching' : 'On foot';
     el('speed').textContent = Math.hypot(...flyer.vel).toFixed(1);
     el('state').textContent = state;
     el('stamina').ariaValueNow = String(Math.round(flyer.stamina * 100));
     el('stamina').firstElementChild!.setAttribute('style', 'transform:scaleX(' + flyer.stamina + ')');
-    const id = state + (flyer.canOpenSuit ? 'glide' : '');
+    const stance = flyer.wall ? 'Let go' : flyer.sliding || flyer.crouch > 0.5 ? 'Stand' : flyer.canSlide ? 'Slide' : 'Crouch';
+    const id = state + stance + (flyer.canOpenSuit ? 'glide' : '');
     if (lastHelp === id) return;
     lastHelp = id;
     const jumpAction = flyer.wall ? 'Leap' : flyer.mode === 'flying' ? 'Hold to catch' : flyer.canOpenSuit ? 'Glide' : 'Jump';
     el('jump').textContent = jumpAction;
-    el('drop').textContent = flyer.wall ? 'Let go' : 'Crouch';
+    el('drop').textContent = stance;
     const help = [['WASD', flyer.wall ? 'Climb' : 'Move'], ['Space', jumpAction],
-      ...(flyer.wall ? [['S + Space', 'Kick off'], ['C', 'Let go']] : [['Shift', 'Sprint'], ['C', 'Crouch']]), ['Drag', 'Look']];
+      ...(flyer.wall ? [['S + Space', 'Kick off']] : [['Shift', 'Sprint']]), ['C', stance], ['Drag', 'Look']];
     el('keys').innerHTML = help.map(([k, label]) => '<span><kbd>' + k + '</kbd>' + label + '</span>').join('');
   }
   let clock = performance.now(), acc = 0;
@@ -205,7 +206,9 @@ async function start() {
       const p = flyer.renderPos = new T.Vector3(...flyer.prevPos).lerp(new T.Vector3(...flyer.pos), alpha).toArray();
       fey.update(flyer, dt);
       actions.stride(flyer, fey);
-      const aim = new T.Vector3(...p); aim.y += 0.32;
+      // Follow the drop over the last stride, then ease up with the push-off.
+      slideDrop = snap ? 0 : T.MathUtils.damp(slideDrop, flyer.sliding ? 0.48 : 0, 6, dt);
+      const aim = new T.Vector3(...p); aim.y += 0.32 - slideDrop;
       const { yaw, pitch } = orbit;
       const angle = pitch - (flyer.climbing ? climbPitch : 0);
       const dir = new T.Vector3(Math.sin(yaw) * Math.cos(angle), -Math.sin(angle), Math.cos(yaw) * Math.cos(angle));

@@ -22,15 +22,6 @@ export function pace(m: Motion, walk: boolean, sprint: boolean) {
   return sprint ? m.sprintSpeed : walk ? m.walkSpeed : m.runSpeed;
 }
 
-/** Sprinting temporarily raises her. Jumping releases the crouch. A low ceiling overrides both. */
-export function crouchStep(current: number, requested: boolean, sprint: boolean, action: boolean, dt: number, roomToStand: () => boolean) {
-  const sneak = requested && !sprint && !action;
-  const blocked = current > 0 && !sneak && !roomToStand();
-  const amount = sneak || blocked ? Math.min(1, current + dt / 0.24)
-    : action ? 0 : Math.max(0, current - dt / 0.18);
-  return { amount, sneaking: sneak || blocked, blocked };
-}
-
 /** The camera's right is -X when facing +Z. */
 export function cameraMove({ moveForward, moveRight, cameraYaw }: { moveForward: number; moveRight: number; cameraYaw: number }): [number, number] {
   const s = Math.sin(cameraYaw), c = Math.cos(cameraYaw);
@@ -38,6 +29,76 @@ export function cameraMove({ moveForward, moveRight, cameraYaw }: { moveForward:
 }
 
 const angle = (d: number) => Math.atan2(Math.sin(d), Math.cos(d));
+
+export function riseOn(n: Vector | undefined, x: number, z: number) {
+  return n ? -(x * n[0] + z * n[2]) / n[1] : 0;
+}
+
+/** A crouch tap at speed spends the momentum of the approach. Holding
+ * sprint through the slide only starts a new stride once it finishes. */
+export class GroundStance {
+  requested = false;
+  amount = 0;
+  private grade: number | null = null;
+  get sliding() { return this.grade !== null; }
+
+  reset() {
+    this.requested = false;
+    this.amount = 0;
+    this.grade = null;
+  }
+
+  canSlide(m: Motion, n?: Vector) {
+    const [x, , z] = m.vel;
+    return !this.sliding && !this.amount && !m.braking &&
+      Math.hypot(x, riseOn(n, x, z), z) >= m.runSpeed + 0.35 * (m.sprintSpeed - m.runSpeed);
+  }
+
+  toggle(m: Motion, n?: Vector, allowSlide = true) {
+    if (this.sliding) this.grade = null;
+    else if (allowSlide && this.canSlide(m, n)) {
+      const [x, , z] = m.vel;
+      this.grade = riseOn(n, x, z) / Math.hypot(x, z);
+      this.requested = false;
+    } else this.requested = !this.requested;
+  }
+
+  step(sprint: boolean, action: boolean, recovering: boolean, dt: number, roomToStand: () => boolean) {
+    const sneak = this.requested && !sprint && !action && !recovering;
+    const blocked = this.amount > 0 && !sneak && (!this.sliding || action) && !roomToStand();
+    if (action && !blocked) this.grade = null;
+    this.amount = this.sliding || sneak || blocked ? Math.min(1, this.amount + dt / (this.sliding ? 0.15 : 0.24))
+      : action ? 0 : Math.max(0, this.amount - dt / 0.18);
+    return { sneaking: sneak || blocked, blocked };
+  }
+
+  /** Steer in a shallow arc. Carry speed along the surface across changes
+   * of grade, then apply the component of gravity parallel to the ground. */
+  coast(m: Motion, wx: number, wz: number, dt: number, n?: Vector) {
+    const v = m.vel, speed = Math.hypot(v[0], v[2]) * Math.hypot(1, this.grade!);
+    const heading = Math.atan2(v[0], v[2]), input = Math.min(1, Math.hypot(wx, wz));
+    const turn = Math.atan2(wx, wz) - heading;
+    const aim = heading + Math.sin(turn) * input * 1.25 * dt;
+    const x = Math.sin(aim), z = Math.cos(aim);
+    const along = speed / Math.hypot(1, riseOn(n, x, z));
+    const normal = n?.[1] ?? 1;
+    const gravity = GRAVITY * normal * dt;
+    const vx = x * along + (n?.[0] ?? 0) * gravity, vz = z * along + (n?.[2] ?? 0) * gravity;
+    const vy = riseOn(n, vx, vz);
+    const before = Math.hypot(vx, vy, vz);
+    const brake = Math.max(0, -Math.cos(turn)) * input;
+    const next = Math.min(2.2 * m.sprintSpeed, Math.max(0, before - (2.65 * normal + BRAKE * brake) * dt));
+    const scale = next / Math.max(1e-6, before);
+    v[0] = vx * scale; v[2] = vz * scale;
+    this.grade = vy / Math.max(1e-6, Math.hypot(vx, vz));
+    m.yaw += angle(Math.atan2(vx, vz) - m.yaw) * (1 - Math.exp(-12 * dt));
+  }
+
+  /** A wall can take away the remaining speed during collision resolution. */
+  afterMove(m: Motion) {
+    if (this.sliding && Math.hypot(m.vel[0], m.vel[2]) * Math.hypot(1, this.grade!) <= SNEAK_SPEED) this.grade = null;
+  }
+}
 
 /** Accelerate toward a desired velocity. A fast landing carries momentum over several strides. */
 export function groundVelocity(m: Motion, wx: number, wz: number, dt: number, turn = 1 - Math.exp(-12 * dt)) {

@@ -173,7 +173,8 @@ export function touchControls(canvas: HTMLCanvasElement, handlers: Handlers) {
       const camera = flying && steer && !aiming ? 'Steer' : 'Look';
       if (look && look.base.ariaLabel !== camera) look.base.ariaLabel = camera;
       showIcon(primary, f.wall ? 'Leap' : f.noclip ? 'Up' : f.canMount ? 'Board' : mounted ? 'Jump off' : flying ? 'Brake' : f.mode === 'air' ? 'Glide' : 'Jump');
-      showIcon(stance, f.wall ? 'Let go' : vertical ? 'Down' : flying ? 'Fine pitch' : f.crouch > 0.5 ? 'Stand' : 'Crouch');
+      showIcon(stance, f.wall ? 'Let go' : vertical ? 'Down' : flying ? 'Fine pitch'
+        : f.sliding || f.crouch > 0.5 ? 'Stand' : f.canSlide ? 'Slide' : 'Crouch');
       showIcon(fast, vertical ? 'Fast' : flying ? 'Tuck' : 'Sprint');
       showIcon(attack, aiming ? 'Shoot' : f.canJumpKick ? 'Kick' : 'Strike');
       showIcon(aim, aiming ? 'Lower bow' : 'Aim');

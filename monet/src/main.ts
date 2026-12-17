@@ -1024,7 +1024,7 @@ setInterval(() => {
     weight('walk', s.walk * upright),
     weight('run', s.run * upright),
     weight('sprint', s.sprint * upright),
-    weight('crouch', s.crouch * ground),
+    weight(viewer.physics.sliding ? 'slide' : 'crouch', s.crouch * ground),
     weight('air', s.air - s.leap),
     weight('leap', s.leap),
     weight('land', s.land * (1 - s.air)),

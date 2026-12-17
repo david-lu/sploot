@@ -37,6 +37,21 @@ describe('movement park', () => {
     }
   });
 
+  it('carries a slide down the 30 degree bank and slows on the paving', () => {
+    const f = start('banks');
+    f.placeAt([laneX(0), 3.8 + f.hip, 10], Math.PI, false, [0, 0, 0]);
+    run(f, 0.5, keys({ forward: true, shift: true, cameraYaw: Math.PI }));
+    expect(f.canSlide).toBe(true);
+    f.toggleCrouch();
+    run(f, 2, keys(), g => g.pos[2] < 0.8);
+    expect(f.sliding).toBe(true);
+    expect(f.pos[1]).toBeCloseTo(f.hip, 3);
+    const speed = -f.vel[2];
+    expect(speed).toBeGreaterThan(f.sprintSpeed);
+    run(f, 0.3);
+    expect(-f.vel[2]).toBeLessThan(speed);
+  });
+
   it.each(slopes)('crosses the %i degree bank from the plaza', angle => {
     const f = start('banks');
     f.pos[0] = laneX(slopes.indexOf(angle));
