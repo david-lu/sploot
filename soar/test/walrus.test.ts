@@ -404,25 +404,28 @@ describe('sky walrus', () => {
     expect(eye.distanceTo(before.lerp(want, 0.25))).toBeLessThan(1e-6);
   });
 
-  it.each([30, 60, 120])('holds the viewing angle through boarding and hopping back down at %i fps', fps => {
+  it.each([30, 60, 120])('eases into boarding and hopping back down at a steady angle at %i fps', fps => {
     const f = new Flyer(world);
     call(f);
     const dt = 1 / fps, follow = 1 - Math.exp(-20 * dt);
     const chase = new ChaseCamera(), back = new Vector3(0, Math.sin(0.29), -Math.cos(0.29));
-    let lift = 0.55, distance = 4.5;
-    const eye = new Vector3(...f.pos).addScaledVector(back, distance);
-    eye.y += lift;
+    const eye = new Vector3(...f.pos).addScaledVector(back, chase.distance);
+    eye.y += chase.lift;
+    const velocity = new Vector3();
     chase.reset(eye);
     const frame = (jump = false) => {
       for (let i = 0; i < 120 / fps; i++) f.step(keys({ jump: jump && i === 0 }), DT);
       f.renderPos = f.prevPos;
-      const mounted = f.mode === 'mounted';
-      lift += ((mounted ? -0.26 : 0.55) - lift) * (1 - Math.exp(-3 * dt));
-      distance += ((mounted ? 6.7 : 4.5) - distance) * (1 - Math.exp(-(mounted ? 5 : 2) * dt));
+      chase.frame(f, false, 1, dt);
       const target = new Vector3(...f.renderPos);
-      target.y += lift;
-      const want = target.clone().addScaledVector(back, distance);
+      target.y += chase.lift;
+      const want = target.clone().addScaledVector(back, chase.distance);
+      const before = eye.clone();
       const aim = chase.follow(world, target, want, eye, follow, dt, f.mode === 'ground' ? 0 : undefined, f);
+      // A steady angle alone can hide a sudden surge toward or away from her.
+      const next = eye.clone().sub(before).divideScalar(dt);
+      expect(next.distanceTo(velocity) / dt).toBeLessThan(50);
+      velocity.copy(next);
       expect(eye.clone().sub(aim).angleTo(back)).toBeLessThan(0.003);
       expect(aim.distanceTo(target)).toBeLessThan(1.5);
     };
@@ -431,11 +434,38 @@ describe('sky walrus', () => {
     expect(f.walrus!.entry).toBeDefined();
     for (let i = 0; i < 2 * fps; i++) frame();
     expect(f.mode).toBe('mounted');
+    expect(chase.distance).toBeCloseTo(6.7, 2);
     frame(true);
     expect(f.walrus!.departure?.kind).toBe('hop');
     for (let i = 0; i < 1.5 * fps; i++) frame();
     expect(f.mode).toBe('ground');
     expect(chase.rideBlend).toBe(0);
+    expect(chase.distance).toBeLessThan(4.7);
+  });
+
+  it('takes up the swim without surging forward on a wingsuit catch', () => {
+    const f = flying(empty, [0, 600, 0], [0, -14, 58]);
+    const chase = new ChaseCamera(), dt = 1 / 60;
+    const back = new Vector3(0, 14, -58).normalize();
+    const eye = new Vector3(...f.pos).addScaledVector(back, 4.2);
+    chase.reset(eye);
+    let speed = 0;
+    for (let i = 0; i < 180; i++) {
+      f.step(keys({ summon: i === 0 }), DT);
+      f.step(keys(), DT);
+      f.renderPos = f.prevPos;
+      const mounted = f.mode === 'mounted';
+      chase.frame(f, !mounted, 1, dt);
+      const target = new Vector3(...f.renderPos);
+      target.y += chase.lift;
+      const want = target.clone().addScaledVector(back, chase.distance);
+      const before = eye.clone();
+      chase.follow(empty, target, want, eye, 1 - Math.exp(-12 * dt), dt, undefined, f);
+      const next = before.distanceTo(eye) / dt;
+      if (!mounted) speed = next;
+      else expect(next).toBeLessThan(speed * 1.1);
+    }
+    expect(f.mode).toBe('mounted');
   });
 
   it('carries a fast upward jump through the first frame of wingsuit flight', () => {

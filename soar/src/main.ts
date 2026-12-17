@@ -30,7 +30,6 @@ import { GunnersView, SoldierHealthBars } from './npcsView';
 import { GunnerBodies } from './gunnerBody';
 import { RoofProps, ROOF_REACH } from './roofProps';
 import { CRATE_LOOT } from './rooftops';
-import { CROUCH_DROP } from './figureSize';
 import { SkyFish } from './fish';
 import { SkyWhale } from './whale';
 import { WalrusView } from './walrusView';
@@ -164,7 +163,7 @@ function goTo(to: Partial<Omit<Where, 'camera'>> & { camera?: Partial<Where['cam
   if (c?.orbit) { cam.yaw = c.orbit[0] / DEG; cam.pitch = Math.max(-1.2, Math.min(1.4, c.orbit[1] / DEG)); cam.zoom = Math.min(4, Math.max(0.4, c.orbit[2])); }
   else if (c?.yaw !== undefined || c?.pitch !== undefined) { cam.yaw = (c.yaw ?? cam.yaw * DEG) / DEG; cam.pitch = Math.max(-1.2, Math.min(1.4, -(c.pitch ?? -cam.pitch * DEG) / DEG)); }
   // (And at its distance at once, not easing out to it.)
-  if (c) eased.dist = (flyer.mode === 'flying' ? 4.2 : 4.5) * cam.zoom;
+  if (c) chase.distance = (flyer.mode === 'flying' ? 4.2 : 4.5) * cam.zoom;
   // (The camera itself, where it was and looking as it did: the flight camera takes its frame up from that.)
   if (c?.pos && c.look) {
     camera.position.set(c.pos[0], c.pos[1], c.pos[2]);
@@ -1641,7 +1640,7 @@ const CAMERA_LEVELS = 2.5;
 /** How long (s) after she takes off the flight camera takes to come up to its full turning rate. */
 const CAMERA_SETTLES = 1.2;
 const chase = new ChaseCamera();
-const eased = { q: new THREE.Quaternion(), hers: false, since: 0, settle: 0, roll: 0, kick: 0, kickSide: 0, dist: 5, lift: 0.55, follow: 20, init: false, window: 0 };
+const eased = { q: new THREE.Quaternion(), hers: false, since: 0, settle: 0, roll: 0, kick: 0, kickSide: 0, follow: 20, init: false, window: 0 };
 function placeCamera(dt: number) {
   const flying = flyer.mode === 'flying' && !bow.aiming;
   const shoulder = bow.weight;
@@ -1658,10 +1657,8 @@ function placeCamera(dt: number) {
   eased.window = Math.max(1 - THREE.MathUtils.smoothstep(flyer.windowIn, 0.15, 0.55), eased.window * Math.exp(-8 * dt));
   // (What changes between on foot and flying is eased across, not switched: where it looks on her, and how closely it follows.)
   const mounted = flyer.mode === 'mounted';
-  eased.lift += ((mounted ? -0.26 : flying ? 0.6 : 0.55 - CROUCH_DROP * flyer.crouch) - eased.lift) * k(3);
+  chase.frame(flyer, flying, cam.zoom, gentle * dt);
   eased.follow += ((flying ? 12 : 20) - eased.follow) * k(3);
-  const framing = mounted ? (6.7 + 0.85 * flyer.walrus!.effort) * Math.max(0.7, cam.zoom) : (flying ? 4.2 : 4.5) * cam.zoom;
-  eased.dist += (framing - eased.dist) * k(mounted ? 5 : 2);
   // Frame the kick without changing the steering frame or the comfort camera.
   const kick = flyer.flyby ? THREE.MathUtils.smoothstep(flyer.flyby.t, -0.5, -0.14)
     * (1 - THREE.MathUtils.smoothstep(flyer.flyby.t, 0.06, 0.33)) : 0;
@@ -1724,7 +1721,7 @@ function placeCamera(dt: number) {
     q.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -pitch));
     look = new THREE.Vector3(0, 0, -1).applyQuaternion(q);
     camera.up.set(0, 1, 0).applyQuaternion(q);
-    target = new THREE.Vector3(at[0], at[1], at[2]).addScaledVector(new THREE.Vector3(0, 1, 0).applyQuaternion(eased.q), eased.lift - 0.4 * eased.kick - 0.52 * eased.window);
+    target = new THREE.Vector3(at[0], at[1], at[2]).addScaledVector(new THREE.Vector3(0, 1, 0).applyQuaternion(eased.q), chase.lift - 0.4 * eased.kick - 0.52 * eased.window);
     if (eased.kickSide) target.addScaledVector(new THREE.Vector3(-1, 0, 0).applyQuaternion(eased.q), 0.4 * eased.kickSide);
     // (A little of her bank in the picture, on top: not part of the frame she's flown by.)
     eased.roll += ((cam.mode === 'path' ? flyer.bank * 0.3 : 0) - eased.roll) * k(3);
@@ -1740,7 +1737,7 @@ function placeCamera(dt: number) {
     eased.settle = Math.max(0, eased.settle - dt);
     if (eased.settle > 0 && !cam.dragging) cam.pitch += (0.25 - cam.pitch) * k(3);
     look = orbitDirection();
-    target = new THREE.Vector3(at[0], at[1] + fey.stepOffset + eased.lift, at[2]);
+    target = new THREE.Vector3(at[0], at[1] + fey.stepOffset + chase.lift, at[2]);
   }
   // Slide the pivot over her shoulder before probing behind it. If a wall
   // pushes the eye in close, the bow stays clear of the reticle.
@@ -1752,7 +1749,7 @@ function placeCamera(dt: number) {
     const wall = world.solid?.sweep(target.toArray(), target.clone().add(offset).toArray(), 0.3);
     target.addScaledVector(offset, wall?.fraction ?? 1);
   }
-  const distance = THREE.MathUtils.lerp(eased.dist * (1 - 0.25 * eased.kick), mounted ? 3.5 : 2.48 + 0.78 * bow.airborne, shoulder);
+  const distance = THREE.MathUtils.lerp(chase.distance * (1 - 0.25 * eased.kick), mounted ? 3.5 : 2.48 + 0.78 * bow.airborne, shoulder);
   const want = target.clone().addScaledVector(look, -distance);
   want.y = THREE.MathUtils.lerp(want.y, target.y + 0.1, eased.window);
   if (!eased.init) { chase.reset(want); eased.init = true; }
@@ -2449,7 +2446,7 @@ export async function prepare(progress: (label: string, fraction: number) => voi
 
   // Start the camera at its final distance, including when opening a saved view in flight.
   const flying = flyer.mode === 'flying';
-  eased.dist = (flying ? 4.2 : 4.5) * cam.zoom;
+  chase.distance = (flying ? 4.2 : 4.5) * cam.zoom;
   if (flying) {
     if (!linked?.view) cam.yaw = flyer.yaw;
     camera.lookAt(orbitDirection());

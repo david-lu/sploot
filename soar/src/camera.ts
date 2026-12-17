@@ -1,4 +1,5 @@
 import { MathUtils, type PerspectiveCamera, Quaternion, Vector3 } from 'three';
+import { CROUCH_DROP } from './figureSize';
 import type { Controls, Flyer } from './flight';
 import { floorBelow, type Solid, type Vec3, type World } from './world';
 
@@ -139,8 +140,8 @@ export class FlightLook {
 const FLOOR_CLEARANCE = 0.4, CAMERA_RADIUS = 0.3;
 /** Ignore momentary openings between pieces of a wall or ceiling (seconds). */
 const RELEASE_DELAY = 0.04;
-/** Time to return to the ordinary chase after landing or opening the wingsuit. */
-const RIDE_RELEASE = 0.45;
+/** Seconds to change framing or release the swim after landing or opening the suit. */
+const RIDE_TRANSITION = 0.6;
 
 /** At a triangle edge the reported normal can switch between faces. The
  * contact's position on the swept ball gives a steadier vertical component. */
@@ -165,15 +166,32 @@ export function chaseAimHeight(previous: number, height: number, follow: number)
  * belongs in the orbit: otherwise the next frame probes a different piece
  * of the building, even when the player and the controls haven't moved. */
 export class ChaseCamera {
+  distance = 4.5;
+  lift = 0.55;
   private readonly orbit = new Vector3();
   private readonly arm = new CameraArm();
   private readonly pivot = new Vector3();
+  private readonly pivotVelocity = new Vector3();
+  private catchOffset?: Vector3;
   private previousPosition?: Vector3;
   private lastSpawn?: symbol;
+  private framingTime = 0;
   private rideTime = 0;
   private lowerPan?: { yaw: number; pitch: number };
 
-  get rideBlend() { return MathUtils.smoothstep(this.rideTime, 0, RIDE_RELEASE); }
+  get rideBlend() { return MathUtils.smoothstep(this.rideTime, 0, RIDE_TRANSITION); }
+
+  /** Start pulling back and lowering the view as she boards. Start the
+   * reverse move at push-off, before we let go of the swim's momentum. */
+  frame(f: Flyer, flying: boolean, zoom: number, dt: number) {
+    this.framingTime = MathUtils.clamp(this.framingTime + (f.mode === 'mounted' ? dt : -dt), 0, RIDE_TRANSITION);
+    const ride = MathUtils.smoothstep(this.framingTime, 0, RIDE_TRANSITION);
+    const lift = MathUtils.lerp(flying ? 0.6 : 0.55 - CROUCH_DROP * f.crouch, -0.26, ride);
+    const wide = (6.7 + 0.85 * (f.walrus?.effort ?? 0)) * Math.max(0.7, zoom);
+    const distance = MathUtils.lerp((flying ? 4.2 : 4.5) * zoom, wide, ride);
+    this.lift += (lift - this.lift) * (1 - Math.exp(-3 * dt));
+    this.distance += (distance - this.distance) * (1 - Math.exp(-(2 + 3 * ride) * dt));
+  }
 
   /** Clear tracking history. Supply an eye position to move the camera immediately. */
   reset(eye?: Vector3) {
@@ -181,6 +199,9 @@ export class ChaseCamera {
     this.lowerPan = undefined;
     this.arm.reset();
     this.previousPosition = undefined;
+    this.pivotVelocity.setScalar(0);
+    this.catchOffset = undefined;
+    this.framingTime = 0;
     this.rideTime = 0;
   }
 
@@ -212,36 +233,63 @@ export class ChaseCamera {
     orbit.pitch += this.lowerPan.pitch * step;
   }
 
+  /** A critically damped spring in the moving rider's frame. Follow fast
+   * travel directly and soften the hand pulls, push off and touchdown. */
+  private ridePivot(target: Vector3, delta: Vector3, dt: number, phase?: number) {
+    const carry = MathUtils.smoothstep(delta.length(), 12 * dt, 24 * dt);
+    const settle = phase === undefined ? 18 : MathUtils.lerp(12, 32, MathUtils.smoothstep(phase, 0.75, 1));
+    const rate = MathUtils.lerp(settle, 32, carry), decay = Math.exp(-rate * dt);
+    const gap = this.pivot.clone().addScaledVector(delta, carry).sub(target);
+    const motion = delta.multiplyScalar(carry / dt);
+    this.pivotVelocity.sub(motion);
+    const v = this.pivotVelocity.clone().addScaledVector(gap, rate);
+    this.pivotVelocity.addScaledVector(v, -rate * dt).multiplyScalar(decay).add(motion);
+    return gap.addScaledVector(v, dt).multiplyScalar(decay).add(target);
+  }
+
   /** Keep the camera angle steady as she climbs aboard or jumps off.
    * Ease the pivot with the eye so the individual pulls and changes of
    * vertical speed don't pitch or swing the view. */
-  private track(f: Flyer, target: Vector3, blend: number, dt: number) {
+  private track(f: Flyer, target: Vector3, want: Vector3, blend: number, dt: number) {
     if (this.lastSpawn !== f.spawnId) {
       // Drop the walrus's motion and let the camera ease back from its current position.
       this.lastSpawn = f.spawnId;
       this.reset();
     }
-    const mounted = f.mode === 'mounted', boarding = mounted && f.walrus!.entry;
+    if (!dt && this.previousPosition) return this.pivot.clone();
+    const mounted = f.mode === 'mounted', boarding = mounted ? f.walrus!.entry : undefined;
     const riding = mounted || (f.mode === 'air' && f.walrusJump);
-    this.rideTime = riding ? RIDE_RELEASE : Math.max(0, this.rideTime - dt);
+    this.rideTime = riding ? RIDE_TRANSITION : Math.max(0, this.rideTime - dt);
+    // Preserve the distance the chase has fallen behind during the approach.
+    // Let that offset fade away while pans still move the arm immediately.
+    if (boarding && this.previousPosition) {
+      this.catchOffset ??= this.orbit.clone().sub(this.pivot).sub(want).add(target);
+    } else this.catchOffset = undefined;
+    this.orbit.lerp(want, blend);
+    if (this.catchOffset) this.orbit.addScaledVector(this.catchOffset, blend * (1 - MathUtils.smoothstep(f.modeTime, 0, RIDE_TRANSITION)));
     const at = f.renderPos ?? f.pos;
     const aim = target.clone();
     if (this.previousPosition && !riding && (f.mode === 'ground' || f.mode === 'air')) {
       aim.y = chaseAimHeight(this.pivot.y, target.y, blend);
     }
-    if (this.previousPosition && this.rideTime) {
+    if (!this.previousPosition) this.pivotVelocity.set(...f.vel);
+    else if (this.rideTime) {
       const weight = this.rideBlend;
       // Carry the full swim, including speed retained through a catch
       // or launch. Measure travel without changes of framing or zoom.
       const delta = new Vector3(...at).sub(this.previousPosition);
-      const carry = mounted && !boarding ? 1 : MathUtils.smoothstep(delta.length(), 8 * dt, 24 * dt);
-      const next = this.pivot.clone().addScaledVector(delta, carry);
-      next.lerp(target, boarding ? 1 - Math.exp(-7 * dt) : blend);
+      let next: Vector3;
+      if (mounted && !boarding) {
+        next = this.pivot.clone().add(delta).lerp(target, blend);
+        this.pivotVelocity.copy(delta).divideScalar(dt);
+      } else next = this.ridePivot(target, delta, dt, boarding?.phase);
       // Replace only the translation from the ordinary chase. The arm
       // still eases pans and zooms, even at full sideways speed.
       const ordinary = this.pivot.lerp(target, blend);
       aim.lerp(next, weight);
       this.orbit.addScaledVector(next.sub(ordinary), weight);
+    } else {
+      this.pivotVelocity.subVectors(aim, this.pivot).divideScalar(dt);
     }
     (this.previousPosition ??= new Vector3()).set(...at);
     this.pivot.copy(aim);
@@ -249,8 +297,8 @@ export class ChaseCamera {
   }
 
   follow(world: World, target: Vector3, want: Vector3, eye: Vector3, blend: number, dt: number, feet?: number, flyer?: Flyer) {
-    this.orbit.lerp(want, blend);
-    const aim = flyer ? this.track(flyer, target, blend, dt) : target;
+    if (!flyer) this.orbit.lerp(want, blend);
+    const aim = flyer ? this.track(flyer, target, want, blend, dt) : target;
     // End the sub-millimetre tail of a pan at the same point at any frame rate.
     if (blend > 0 && this.orbit.distanceToSquared(want) < 1e-8) this.orbit.copy(want);
     eye.copy(this.orbit);
