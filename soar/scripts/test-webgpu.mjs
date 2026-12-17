@@ -343,13 +343,19 @@ async function compareViews(quality) {
 
 // Exercise the normal browser animation loop at 1512 × 982 CSS pixels on
 // a 2x display. Check the drawing buffer throughout, including during flight.
-async function nativeScreen() {
+async function nativeScreen(high) {
   const page = await browser.newPage({ baseURL, viewport: { width: 1512, height: 982 }, deviceScaleFactor: 2 });
   page.setDefaultTimeout(90000);
   page.on('pageerror', (error) => errors.push(error.message));
-  await page.goto('/?performance=1');
+  await page.goto(high ? '/?performance=high' : '/?performance=1');
   await page.waitForFunction(() => window.soar && !document.querySelector('#loading'));
   assert.equal(await page.evaluate(() => soar.renderer.domElement.dataset.renderer), 'webgpu');
+  const preset = high ? 'High' : 'Low';
+  const quality = await page.evaluate(async (name) => {
+    const { QUALITY_PRESETS } = await import('/src/quality.ts');
+    return { actual: soar.picture.quality, expected: QUALITY_PRESETS[name] };
+  }, preset);
+  assert.deepEqual(quality.actual, quality.expected);
   await page.evaluate(() => {
     const { renderer, picture, camera, effects } = soar;
     const { device, domElement: canvas } = renderer;
@@ -397,6 +403,7 @@ async function nativeScreen() {
     const result = await page.evaluate(([frames, missile]) => measureFrames(frames, missile), [frames, missile]);
     console.log(
       'WebGPU 3024 × 1964',
+      preset,
       name,
       JSON.stringify(result, (_, value) => (typeof value === 'number' ? +value.toFixed(2) : value))
     );
@@ -442,7 +449,7 @@ async function nativeScreen() {
 }
 
 try {
-  if (process.argv.includes('--native')) await nativeScreen();
+  if (process.argv.includes('--native')) await nativeScreen(process.argv.includes('--high'));
   if (compare) {
     await compareViews('Medium');
     await compareViews('High');

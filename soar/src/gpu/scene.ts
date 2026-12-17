@@ -12,6 +12,7 @@ import { leafBrush } from '../garden';
 import { plasterTexture, stippleTexture, washField } from '../plaster';
 
 const uniformStride = 256;
+type WorldPass = 'buildingDepth' | 'meshColour' | 'effectColour' | 'particleColour';
 type Material = THREE.Material & {
   color?: THREE.Color;
   map?: THREE.Texture;
@@ -65,8 +66,10 @@ export class SceneDraw {
   private bindings = new WeakMap<THREE.Material, WeakMap<GPUBuffer, Binding>>();
   private cursor = 0;
   private fast = false;
-  set fastLighting(enabled: boolean) {
-    if (enabled === this.fast) return;
+  private cachedSun = false;
+  setLighting(enabled: boolean, cachedSun: boolean) {
+    if (enabled === this.fast && cachedSun === this.cachedSun) return;
+    this.cachedSun = cachedSun;
     this.fast = enabled;
     this.warmWorld();
   }
@@ -144,16 +147,18 @@ export class SceneDraw {
       primitive: { cullMode: 'back' },
     });
     // Warm the common variants before the first combat encounter.
-    this.pipeline('back', false, false, true);
-    this.pipeline('none', false, false, true);
+    this.pipeline('back', 'buildingDepth');
+    this.pipeline('none', 'buildingDepth');
     this.warmWorld();
   }
 
   private warmWorld() {
-    this.pipeline('back', false, false);
-    this.pipeline('none', false, false);
-    this.pipeline('none', true, false);
-    this.pipeline('none', true, true);
+    this.pipeline('back', 'meshColour');
+    this.pipeline('none', 'meshColour');
+    for (const pass of ['effectColour', 'particleColour'] as const) {
+      this.pipeline('none', pass);
+      this.pipeline('none', pass, true);
+    }
   }
 
   setSchools(light: SchoolLight) {
@@ -206,11 +211,18 @@ export class SceneDraw {
     return pipeline;
   }
 
-  private pipeline(cullMode: GPUCullMode, transparent: boolean, additive: boolean, depthOnly = false) {
+  private pipeline(cullMode: GPUCullMode, entryPoint: WorldPass, additive = false) {
+    const depthOnly = entryPoint === 'buildingDepth';
+    const transparent = entryPoint === 'effectColour' || entryPoint === 'particleColour';
+    const shaded = entryPoint === 'meshColour' || entryPoint === 'effectColour';
+    const cachedSun = this.cachedSun && entryPoint === 'meshColour';
     const key =
       cullMode +
-      (this.fast && !depthOnly ? ' fast' : '') +
-      (depthOnly ? ' depth' : transparent && additive ? '+' : transparent ? 'a' : '');
+      ' ' +
+      entryPoint +
+      (shaded && this.fast ? ' fast' : '') +
+      (cachedSun ? ' sun' : '') +
+      (additive ? '+' : '');
     let pipeline = this.pipelines.get(key);
     if (!pipeline) {
       const blend: GPUBlendState | undefined = transparent
@@ -226,8 +238,10 @@ export class SceneDraw {
         vertex: { module, entryPoint: 'meshVertex', buffers: layouts },
         fragment: {
           module,
-          entryPoint: depthOnly ? 'buildingDepth' : transparent ? 'effectColour' : 'meshColour',
-          constants: depthOnly ? undefined : { translucent: +transparent, fastLighting: +this.fast },
+          entryPoint,
+          constants: shaded
+            ? { translucent: +transparent, fastLighting: +this.fast, cachedSun: +cachedSun }
+            : undefined,
           targets: [{ format: 'rgba16float', blend, writeMask: depthOnly ? 0 : GPUColorWrite.ALL }],
         },
         primitive: { cullMode },
@@ -270,13 +284,11 @@ export class SceneDraw {
     const visit = (obj: THREE.Object3D) => {
       if (!(obj instanceof THREE.Mesh)) return;
       if (cascade === -1) {
-        if (
-          !(
-            obj.layers.test(camera.layers) ||
-            obj.layers.isEnabled(SEE_THROUGH_LAYER) ||
-            obj.layers.isEnabled(EDGE_LAYER)
-          )
-        )
+        if (!(
+          obj.layers.test(camera.layers) ||
+          obj.layers.isEnabled(SEE_THROUGH_LAYER) ||
+          obj.layers.isEnabled(EDGE_LAYER)
+        ))
           return;
       } else if (cascade === 2) {
         if (!obj.layers.isEnabled(SOLDIER_LAYER) && !obj.layers.isEnabled(0)) return;
@@ -320,6 +332,10 @@ export class SceneDraw {
       this.translucent.sort(transparentLast);
       this.lines.sort(transparentLast);
     }
+  }
+
+  hasCasters() {
+    return this.solid.length > 0;
   }
 
   private binding(item: Item, map: THREE.Texture | undefined) {
@@ -514,7 +530,14 @@ export class SceneDraw {
       let pipeline: GPURenderPipeline;
       if (kind === Kind.Pencil && cascade < 0) pipeline = this.pencil;
       else if (cascade < 0) {
-        pipeline = this.pipeline(cull, transparent, material.blending === THREE.AdditiveBlending, depthOnly);
+        const entry = depthOnly
+          ? 'buildingDepth'
+          : !transparent
+            ? 'meshColour'
+            : kind === Kind.Particle
+              ? 'particleColour'
+              : 'effectColour';
+        pipeline = this.pipeline(cull, entry, transparent && material.blending === THREE.AdditiveBlending);
       } else {
         // Three reverses the default side when generating directional
         // shadows. The static city and actor cameras render depth directly.

@@ -1,6 +1,7 @@
 // Resolve the lighting path at pipeline creation so the full screen pass
 // does not reserve registers for two different lighting models.
 override fastLighting: bool = false;
+override cachedSun: bool = false;
 @group(2) @binding(0) var clampLinear: sampler;
 @group(2) @binding(1) var repeatLinear: sampler;
 @group(2) @binding(2) var compare: sampler_comparison;
@@ -91,7 +92,7 @@ fn cityLight(c: vec3f, layer: u32) -> f32 {
   if any(abs(c-.5)>=vec3f(.5)) { return 1.; }
   let size = vec2f(textureDimensions(city));
   let z = c.z+select(f.shadows.z,f.nearShadow.x,layer==1u);
-  if fastLighting { return textureSampleCompareLevel(city,compare,c.xy,i32(layer),z); }
+  if fastLighting || (cachedSun && layer==0u) { return textureSampleCompareLevel(city,compare,c.xy,i32(layer),z); }
   let radius = select(1.,f.nearShadow.z,layer==1u)/size;
   var lit = 0.;
   for (var i=0;i<5;i++) {
@@ -100,7 +101,7 @@ fn cityLight(c: vec3f, layer: u32) -> f32 {
     lit += textureSampleCompareLevel(city,compare,c.xy+offset,i32(layer),z);
   }
   lit *= .2;
-  if layer!=1u || lit<=0. || lit>=1. { return lit; }
+  if cachedSun || layer!=1u || lit<=0. || lit>=1. { return lit; }
   let texel = c.xy*size;
   let t = fract(texel-.5);
   let wx = vec3f(3.-2.*t.x,5.,1.+2.*t.x);
@@ -118,6 +119,13 @@ fn playerLight(p: vec3f) -> f32 {
   let c = depthCoord(p,2);
   if any(abs(c-.5)>=vec3f(.5)) { return 1.; }
   let size = f32(textureDimensions(moving).x);
+  if cachedSun {
+    let r = vec2f(1.55)/size;
+    return .25*(textureSampleCompareLevel(moving,compare,c.xy+r,0,c.z-.06/153.)+
+                textureSampleCompareLevel(moving,compare,c.xy-r,0,c.z-.06/153.)+
+                textureSampleCompareLevel(moving,compare,c.xy+vec2f(-r.x,r.y),0,c.z-.06/153.)+
+                textureSampleCompareLevel(moving,compare,c.xy+vec2f(r.x,-r.y),0,c.z-.06/153.));
+  }
   let centre = clamp(c.xy*size,vec2f(3.5),vec2f(size-3.5));
   let t = fract(centre-.5);
   let wx = vec4f(2.-t.x,2,2,1.+t.x);
@@ -136,6 +144,7 @@ fn soldierLight(p: vec3f) -> f32 {
   let inner = depthCoord(p,3);
   let extent = 2.*max(abs(inner.x-.5),abs(inner.y-.5));
   let i = select(select(5u,4u,extent<4.95),3u,extent<.99);
+  if (u32(f.casters.y) & (1u<<(i-3u)))==0u { return 1.; }
   let c = depthCoord(p,i);
   if any(abs(c-.5)>=vec3f(.5)) { return 1.; }
   let bias = select(select(.32,.105,i==4u),.045,i==3u);
@@ -158,15 +167,17 @@ fn castLight(p: vec3f, n: vec3f, wall: bool, player: bool) -> f32 {
     let reach = cityReach(c,0,wall);
     var fixed = 1.;
     if reach<1. && wall { fixed = bakedLight(p+n*.4); }
-    lit += far*mix(fixed,cityLight(c,0),reach);
+    if reach>0. { fixed = mix(fixed,cityLight(c,0),reach); }
+    lit += far*fixed;
   }
   if far<1. {
     let c = depthCoord(p+n*f.nearShadow.y,1);
     lit += (1.-far)*mix(1.,cityLight(c,1),cityReach(c,1,wall));
   }
+  // The outer soldier volume is 700 x 700 x 800 m, centred on the eye.
   if f.casters.x>0. {
     if !player { lit = min(lit,playerLight(p)); }
-    lit = min(lit,soldierLight(p));
+    if distance(p,f.eye.xyz)<800. { lit = min(lit,soldierLight(p)); }
   }
   return mix(1.,lit,f.sun.w);
 }

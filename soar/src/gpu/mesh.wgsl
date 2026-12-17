@@ -350,8 +350,18 @@ fn facadeAlpha(maskValue: vec3f) -> f32 {
   checkCoverage(v,alpha);
 }
 
+@group(3) @binding(4) var sunGrid: texture_3d<f32>;
+fn meshSunlight(pixel: vec2f, p: vec3f, d: f32) -> f32 {
+  if cachedSun {
+    let count = f32(textureDimensions(sunGrid).z);
+    let z = sqrt(saturate(d/max(1.,f.cloudRay.w)));
+    return textureSampleLevel(sunGrid,clampLinear,vec3f(pixel/f.screen.xy,(z*(count-1.)+.5)/count),0).r;
+  }
+  return sunlight(p+f.cloudRay.xyz*2.,select(18,5,fastLighting));
+}
+
 override translucent: bool = false;
-fn shadeMesh(v: Surface, front: bool) -> vec4f {
+fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
   let kind = i32(draw.flags.x);
   var base = v.colour;
   if draw.features.x==2. {
@@ -393,7 +403,7 @@ fn shadeMesh(v: Surface, front: bool) -> vec4f {
     let visibility = castLight(v.p,n,true,false);
     var sun = visibility;
     if d<f.cloudRay.w && f.shadowStyle.w>0. && f.air.w>0. {
-      sun *= mix(1.,sunlight(v.p+f.cloudRay.xyz*2.,5),f.shadowStyle.w);
+      sun *= mix(1.,cover,f.shadowStyle.w);
     }
     let blocked = (1.-sun)*smoothstep(0.,.1,dot(n,f.sun.xyz));
     let colour = paintedSurface(v,n,n,paint,d,ray,blocked,recess,vec3f(1),.5,1.);
@@ -452,7 +462,7 @@ fn shadeMesh(v: Surface, front: bool) -> vec4f {
     }
     if d<f.cloudRay.w && f.shadowStyle.w>0. && f.air.w>0. {
       var cloud = 1.-sharedShadow.g;
-      if detail>0. { cloud = mix(cloud,sunlight(v.p+f.cloudRay.xyz*2.,select(18,5,fastLighting)),detail); }
+      if detail>0. { cloud = mix(cloud,cover,detail); }
       let exposed = smoothstep(0.,.1,dot(normal,f.sun.xyz))*visibility;
       let shadow = paintShadow(colour,(1.-cloud)*f.shadowStyle.w,(1.-cloud)*exposed,ray,d,normal.y,0.,0.,false);
       if draw.charcoal.x>0. {
@@ -466,7 +476,18 @@ fn shadeMesh(v: Surface, front: bool) -> vec4f {
   return vec4f(colour,select(1.,base.a,translucent));
 }
 @fragment fn meshColour(v: Surface, @builtin(front_facing) front: bool) -> @location(0) vec4f {
-  return shadeMesh(v,front);
+  let d = distance(v.p,f.eye.xyz);
+  // The world prepass already wrote depth. Skip wall paint well behind
+  // a solid bank, retaining the contact band, split layers and horizon.
+  if cachedSun && draw.uv1.w>0. && f.wallAO.w==0. {
+    let bank = textureLoad(cloudDist,vec2i(v.clip.xy),0);
+    if bank.a==1. && bank.x>160. && bank.x+2.*bank.y<d && bank.x<.5*f.air.y { discard; }
+  }
+  var cover = 1.;
+  if d<f.cloudRay.w && f.shadowStyle.w>0. && f.air.w>0. {
+    cover = meshSunlight(v.clip.xy,v.p,d);
+  }
+  return shadeMesh(v,front,cover);
 }
 
 // Shared depth inputs for the pencil and see-through passes.
@@ -483,6 +504,32 @@ fn throughCloud(uv: vec2f, d: f32, softness: f32) -> f32 {
   let covered = smoothstep(vec2f(-softness),vec2f(softness),d-layers.xy);
   return 1.-cloud.a*dot(layers.zw,covered);
 }
+// Sparks, smoke and trails need no surface lighting or volumetric haze.
+// Reject outside the sprite before sampling the scene and both cloud layers.
+@fragment fn particleColour(v: Surface) -> @location(0) vec4f {
+  var q = v.uv;
+  let stretch = v.root.x;
+  let dx = dpdx(v.paper.xy);
+  let dy = dpdy(v.paper.xy);
+  if stretch>1. { q.y = max(abs(q.y)*stretch-(stretch-1.),0.); }
+  var r = length(q);
+  if r>1. { discard; }
+  var n = .5;
+  if stretch<=1. { n = textureSampleGrad(mask,repeatLinear,v.paper.xy,dx,dy).r; }
+  r += (n-.5)*.55;
+  if r>=1. { discard; }
+  let uv = v.clip.xy/f.screen.xy;
+  let d = distance(v.p,f.eye.xyz);
+  let scene = sceneDepth(v.clip.xy)*length(vec3f((v.clip.xy-.5*f.screen.xy)/f.eye.w,1));
+  let seen = smoothstep(0.,.5,scene-d)*throughCloud(uv,d,10.);
+  if draw.fx.y>0. {
+    let k = (exp(-r*r*3.)+.5*(1.-smoothstep(0.,.35,r)))*(1.-smoothstep(.7,1.,r));
+    return vec4f(v.colour.rgb*draw.fx.x*k*v.colour.a*(.75+.5*n)*seen,1);
+  }
+  let colour = v.colour.rgb*draw.fx.x*(.82+.3*v.uv.y+.25*(n-.5));
+  return vec4f(colour,(1.-smoothstep(.2,1.,r))*v.colour.a*seen);
+}
+
 @fragment fn effectColour(v: Surface, @builtin(front_facing) front: bool) -> @location(0) vec4f {
   let kind = i32(draw.flags.x);
   let uv = v.clip.xy/f.screen.xy;
@@ -490,23 +537,6 @@ fn throughCloud(uv: vec2f, d: f32, softness: f32) -> f32 {
   let z = sceneDepth(v.clip.xy);
   let scene = z*length(vec3f((v.clip.xy-.5*f.screen.xy)/f.eye.w,1));
   let pixel = vec2f(dpdx(v.uv.x),dpdy(v.uv.x));
-  if kind==3 {
-    var q = v.uv;
-    let stretch = v.root.x;
-    if stretch>1. { q.y = max(abs(q.y)*stretch-(stretch-1.),0.); }
-    let n = select(textureSample(mask,repeatLinear,v.paper.xy).r,.5,stretch>1.);
-    var r = length(q);
-    if r>1. { discard; }
-    r += (n-.5)*.55;
-    if r>=1. { discard; }
-    let seen = smoothstep(0.,.5,scene-d)*throughCloud(uv,d,10.);
-    if draw.fx.y>0. {
-      let k = (exp(-r*r*3.)+.5*(1.-smoothstep(0.,.35,r)))*(1.-smoothstep(.7,1.,r));
-      return vec4f(v.colour.rgb*draw.fx.x*k*v.colour.a*(.75+.5*n)*seen,1);
-    }
-    let colour = v.colour.rgb*draw.fx.x*(.82+.3*v.uv.y+.25*(n-.5));
-    return vec4f(colour,(1.-smoothstep(.2,1.,r))*v.colour.a*seen);
-  }
   if kind==4 {
     if d>=.9*f.air.y || d>scene { discard; }
     let width = max(.0001,abs(pixel.x)+abs(pixel.y));
@@ -534,7 +564,7 @@ fn throughCloud(uv: vec2f, d: f32, softness: f32) -> f32 {
     let weight = clamp(.5+(v.uv.y-abs(v.uv.x))/span,0.,min(1.,2.*v.uv.y/span));
     return vec4f(v.colour.rgb*select(1.,weight,draw.params.w>0.),1);
   }
-  let base = shadeMesh(v,front);
+  let base = shadeMesh(v,front,sunlight(v.p+f.cloudRay.xyz*2.,select(18,5,fastLighting)));
   let ray = normalize(v.p-f.eye.xyz);
   let view = hazeView(ray);
   let colour = litHaze(base.rgb,ray,d,view,0.,true,smoothstep(.55,.9,d/f.air.y));

@@ -957,7 +957,7 @@ export class CloudsEffect extends Effect {
         let puffFocal = detailFocal;
         if (close) {
           // Keep this blend identical to BALL_VERT, including the depth draw.
-          puffFocal = focal * (1 - 0.5 * THREE.MathUtils.smoothstep(front, range.x, range.y));
+          puffFocal = THREE.MathUtils.lerp(focal, detailFocal, THREE.MathUtils.smoothstep(front, range.x, range.y));
           if (dist > r * (puffFocal / BALL_LODS[0].px + margin)) continue;
         }
         const px = r * puffFocal / Math.max(front, 30);

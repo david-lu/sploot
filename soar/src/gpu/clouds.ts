@@ -19,7 +19,8 @@ export class Clouds {
   private readonly sky: GPURenderPipeline[];
   private readonly airPipeline: GPUComputePipeline;
   private readonly airGroup: GPUBindGroup;
-  private readonly airVolume: GPUTextureView;
+  readonly sunVolume: GPUTextureView;
+  readonly airVolume: GPUTextureView;
   private readonly detail: GPUTexture;
   private wash!: GPUTextureView;
   private dabs!: GPUTextureView;
@@ -54,7 +55,6 @@ export class Clouds {
         image(3),
         { binding: 4, visibility: fragment, texture: { sampleType: 'depth', multisampled: true } },
         ...paper,
-        image(8, '3d'),
       ],
     });
     const output = device.createBindGroupLayout({
@@ -63,6 +63,11 @@ export class Clouds {
           binding: 0,
           visibility: GPUShaderStage.COMPUTE,
           storageTexture: { format: 'rgba16float', viewDimension: '3d' },
+        },
+        {
+          binding: 1,
+          visibility: GPUShaderStage.COMPUTE,
+          storageTexture: { format: 'rgba8unorm', viewDimension: '3d' },
         },
       ],
     });
@@ -80,7 +85,16 @@ export class Clouds {
         usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
       })
       .createView();
-    this.airGroup = bind(device, output, this.airVolume);
+    this.sunVolume = device
+      .createTexture({
+        label: 'Cloud cover on surfaces',
+        dimension: '3d',
+        format: 'rgba8unorm',
+        size: [112, 72, 32],
+        usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
+      })
+      .createView();
+    this.airGroup = bind(device, output, this.airVolume, this.sunVolume);
     this.contents = device.createBindGroupLayout({
       entries: [
         { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
@@ -213,8 +227,7 @@ export class Clouds {
       depth,
       this.brush,
       this.grain,
-      this.dabs,
-      this.airVolume
+      this.dabs
     );
     return {
       fast,

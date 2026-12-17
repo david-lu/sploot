@@ -216,11 +216,11 @@ export async function openSettingsCode(code: string, inRange: InRange) {
   const personal = data.soar.personal;
   if (record(personal) && typeof personal.quality === 'string') {
     const bits = personal.quality;
-    if ((bits.length !== QUALITY_KEYS.length && bits.length !== QUALITY_KEYS.length - 1) || /[^01]/.test(bits)) return null;
+    if (bits.length > QUALITY_KEYS.length || bits.length < QUALITY_KEYS.length - 2 || /[^01]/.test(bits)) return null;
     personal.quality = Object.fromEntries(QUALITY_KEYS.slice(0, bits.length).map((k, i) => [k, bits[i] === '1']));
   } else if (record(personal) && Array.isArray(personal.quality)) {
     const values = personal.quality;
-    if (values.length !== QUALITY_KEYS.length && values.length !== QUALITY_KEYS.length - 1) return null;
+    if (values.length > QUALITY_KEYS.length || values.length < QUALITY_KEYS.length - 2) return null;
     personal.quality = Object.fromEntries(QUALITY_KEYS.slice(0, values.length).map((k, i) => [k, values[i]]));
   }
   const values = data.soar.look;

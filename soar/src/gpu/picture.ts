@@ -51,19 +51,24 @@ function targets(
   const surface = opaque.createView();
   const depthView = depth.createView();
   const cloud = cloudDraw.targets(width, height, colour.createView(), ridge.createView(), surface, depthView, fast);
-  const backdrop = device.createBindGroup({
-    layout: fogLayout,
-    entries: [
-      { binding: 2, resource: layer },
-      { binding: 3, resource: cloud.dist },
-    ],
-  });
+  // One slot for two successive passes keeps both within the WebGPU
+  // baseline limit of 16 sampled fragment textures.
+  const backdrop = (volume: GPUTextureView) =>
+    device.createBindGroup({
+      layout: fogLayout,
+      entries: [
+        { binding: 2, resource: layer },
+        { binding: 3, resource: cloud.dist },
+        { binding: 4, resource: volume },
+      ],
+    });
   const post = display.targets(width, height, hdr.createView(), surface, depthView, cloud.pigment, cloud.unpainted);
   return {
     width,
     height,
     fast,
-    backdrop,
+    backdrop: backdrop(cloudDraw.airVolume),
+    world: backdrop(cloudDraw.sunVolume),
     post,
     surface,
     cloud,
@@ -116,6 +121,7 @@ export class GpuPicture extends Lighting {
   private readonly focus = new THREE.Vector3();
   private playerOn = false;
   private soldiersOn = false;
+  private soldierMask = 0;
   private readonly player = new THREE.Vector3();
   private readonly matrices = Array.from({ length: 7 }, () => new THREE.Matrix4());
   private readonly vp = new THREE.Matrix4();
@@ -158,6 +164,7 @@ export class GpuPicture extends Lighting {
     this.input = layout([
       { binding: 2, visibility: fragment, texture: {} },
       { binding: 3, visibility: fragment, texture: {} },
+      { binding: 4, visibility: fragment, texture: { viewDimension: '3d' } },
     ]);
     this.horizon = new Horizon(device, frame + air + ridge, uniform, lighting);
     const city = shadowTexture(device, shadowSize, 3),
@@ -192,7 +199,7 @@ export class GpuPicture extends Lighting {
 
   setQuality(q: Quality, nearCloudRange = 0) {
     this.quality = q;
-    this.sceneDraw.fastLighting = !q.fullShading;
+    this.sceneDraw.setLighting(!q.fullShading, !q.perPixelAir);
     this.clouds.setQuality(q, nearCloudRange);
   }
   setBloom(on: boolean) {
@@ -222,6 +229,7 @@ export class GpuPicture extends Lighting {
     const wide = this.cloudShadows.cityWide!,
       near = this.cloudShadows.cityNear!;
     const baked = this.cityShadow.prepare(this.shadowDir, wide.castShadow && wide.shadow.intensity > 0);
+    this.soldierMask = 0;
     if (!wide.castShadow) return;
     if (this.playerOn) {
       this.actor.up.set(0, 1, 0);
@@ -254,6 +262,10 @@ export class GpuPicture extends Lighting {
       }
       this.matrices[i].multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
       this.sceneDraw.collect(i === 6 ? this.cityShadow.scene : this.scene, camera, i);
+      if (i >= 3 && i < 6) {
+        if (!this.sceneDraw.hasCasters()) continue;
+        this.soldierMask |= 1 << (i - 3);
+      }
       const pass = encoder.beginRenderPass({
         label: 'Shadow ' + i,
         colorAttachments: [],
@@ -328,6 +340,10 @@ export class GpuPicture extends Lighting {
       away = u('awayHazeRange');
     vec(near.x, near.y, away.x, away.y);
     vec(u('hazeBeta'), u('hazeFar'), u('densityScale'), u('cloudShade'));
+    // Scale the tessellation thresholds, never the render targets. Keep
+    // matching CPU selection and vertex morphs when DPR changes.
+    const ratio = this.renderer.getPixelRatio();
+    if (!q.perPixelAir) b.detailScale.value = (q.cloudMesh ? 0.8 : 0.6) / Math.max(1, ratio);
     vec(b.detailScale.value, +q.cloudLight, +q.cloudPaint, u('directionalClouds'));
     const range = u('nearDetailRange');
     vec(range.x, range.y, u('cloudSpecular'), b.puffBlend.value);
@@ -335,7 +351,6 @@ export class GpuPicture extends Lighting {
     vec(t('agxExposure'), t('agxPower'), t('agxSat'), +t('grayscale'));
     copy(t('grade'));
     copy(t('gradeTint'));
-    const ratio = this.renderer.getPixelRatio();
     vec(
       this.bloomOn ? this.bloom.intensity : 0,
       this.paintWidth * ratio,
@@ -433,14 +448,14 @@ export class GpuPicture extends Lighting {
     const closeShadow = this.cloudShadows.cityNear!.shadow;
     vec(closeShadow.bias, closeShadow.normalBias, closeShadow.radius, light.shadow.normalBias);
     const baked = this.cityShadow.uniforms;
-    vec(+this.playerOn, +this.soldiersOn, +baked.cityBakedOn.value, baked.cityBakedBias.value.x);
+    vec(+this.playerOn, this.soldierMask, +baked.cityBakedOn.value, baked.cityBakedBias.value.x);
     copy(u('skylineTone'), +!!clouds.skyline);
     vec(BRUSHWORK.value, +(paint?.paintConcrete.value ?? false), +(paint?.plantShadows.value ?? false), camera.far);
     copy(this.cloudShadows.u('csSun').value, this.cloudShadows.u('csFar').value);
     if (this.rain?.roofs.value) {
       for (const key of ['roofMin', 'roofMax']) for (const corner of this.rain[key].value) copy(corner);
     } else at += 64;
-    vec(VOLUMETRIC_MAX_BLUR, +u('hazeHasBlur'), 0, 0);
+    vec(VOLUMETRIC_MAX_BLUR, +u('hazeHasBlur'), +!q.perPixelAir, 0);
     const school = this.sceneDraw.schools.light;
     vec(school.width, school.sampleCount, 1 - Math.exp(-dt / 0.18), +q.fishLight);
     this.device.queue.writeBuffer(this.frameBuffer, 0, d, 0, at);
@@ -451,7 +466,7 @@ export class GpuPicture extends Lighting {
     this.clouds.updateFog(this.camera.position, dt);
     const { device, renderer, sceneDraw } = this;
     const { width, height } = renderer.domElement;
-    const fast = !this.quality.fullShading;
+    const fast = !this.quality.perPixelAir;
     if (!this.sized || fast !== this.sized.fast || width !== this.sized.width || height !== this.sized.height) {
       this.sized?.destroy();
       this.sized = targets(device, width, height, this.input, this.finish, this.cloudDraw, sceneDraw, fast);
@@ -489,7 +504,7 @@ export class GpuPicture extends Lighting {
     });
     world.setBindGroup(0, this.frameGroup);
     world.setBindGroup(2, lighting);
-    world.setBindGroup(3, size.backdrop);
+    world.setBindGroup(3, size.world);
     sceneDraw.drawWorld(world);
     world.end();
     sceneDraw.drawLines(encoder, size.surface, this.frameGroup, lighting, size.visibility);

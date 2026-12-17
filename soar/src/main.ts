@@ -1002,9 +1002,10 @@ const options = (() => {
   return o;
 })();
 // A native-resolution run should not replace the player's saved preferences.
-const nativeRun = query.get('performance') === '1';
+const performanceMode = query.get('performance');
+const nativeRun = performanceMode === '1' || performanceMode === 'high';
 if (nativeRun) {
-  applyQuality(options, 'Low');
+  applyQuality(options, performanceMode === 'high' ? 'High' : 'Low');
   options.sharp = CLEAR.sharp;
   options.cloudSharp = true;
   options.fps = true;
@@ -2576,6 +2577,8 @@ export async function prepare(progress: (label: string, fraction: number) => voi
   setUpCity();
   scene.add(roofProps.group);
   if (picture instanceof Picture) picture.batchPlayerShadow(fey.root);
+  // Upload static walls and pencil ribbons before a new building enters view.
+  if (picture instanceof GpuPicture) picture.prepareShaders([city.group]);
   picture.prepareShaders([fey.root, fey.wings, roofProps.group]);
   prepareActors();
 

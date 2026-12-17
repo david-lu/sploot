@@ -65,7 +65,8 @@ export class Finish {
     const layout = device.createPipelineLayout({ bindGroupLayouts: [uniforms, this.layout] });
     const module = device.createShaderModule({
       label: 'Display grade',
-      code: frame + code.replace('// PAINT_KERNEL', paintKernel('wgsl')),
+      code:
+        frame + code.replace('// PAINT_KERNEL', paintKernel('wgsl')).replace('// SHORT_KERNEL', paintKernel('wgsl', 2)),
     });
     const pipeline = (entryPoint: string, target: GPUTextureFormat = 'rgba16float') => {
       this.pipelines.set(

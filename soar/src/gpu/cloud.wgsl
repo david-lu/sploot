@@ -2,12 +2,20 @@
 // Depth slices are logarithmic, with the last slice reserved for the sky.
 // The material, shadow lift and opacity are still evaluated at every pixel.
 @group(1) @binding(0) var airOutput: texture_storage_3d<rgba16float,write>;
-@group(1) @binding(8) var airGrid: texture_3d<f32>;
+@group(1) @binding(1) var sunOutput: texture_storage_3d<rgba8unorm,write>;
+@group(3) @binding(4) var airGrid: texture_3d<f32>;
 @compute @workgroup_size(8,8)
 fn lightAir(@builtin(global_invocation_id) id: vec3u) {
   let size = textureDimensions(airOutput);
   let ray = rayAt((vec2f(id.xy)+.5)/vec2f(size.xy)*f.screen.xy);
   let v = hazeView(ray);
+  // Sample the same sun ray for every surface in this cell. Quadratic
+  // spacing keeps the finest slices around the player and nearby roofs.
+  if f.shadowStyle.w>0. && f.air.w>0. {
+    let z = f32(id.z)/f32(size.z-1);
+    let p = f.eye.xyz + ray*(z*z*f.cloudRay.w);
+    textureStore(sunOutput,vec3i(id),vec4f(sunlight(p+f.cloudRay.xyz*2.,18)));
+  }
   if id.z == size.z-1 {
     textureStore(airOutput,vec3i(id),skyMist(v,ray));
     return;
@@ -289,7 +297,8 @@ fn surface(b: Ball, dir: vec3f, scale: vec3f, r: f32) -> vec3f {
   var result = PuffVertex(f.vp*vec4f(p,1),p,n,(p-b.form.xyz)/b.extent.xyz,facing,bank,b.form.xyz,vec4f(0));
   if fastLighting {
     let eye = p-f.eye.xyz;
-    result.lighting = cloudPaint(result,normalize(eye),length(eye),length(eye)/f.eye.w).paint;
+    let pigment = cloudPaint(result,normalize(eye),length(eye),length(eye)/f.eye.w).paint;
+    result.lighting = vec4f(sqrt(max(pigment.rgb,vec3f(0))),pigment.a);
   }
   return result;
 }
@@ -693,7 +702,8 @@ struct CloudOutput {
   let alpha = puffCoverage(v.facing,dist,v.clip.xy);
   if alpha==0. { discard; }
   var colour = CloudPigment(v.lighting,vec4f(128./255.,.5,.5,1));
-  if !fastLighting { colour = cloudPaint(v,ray,dist,foot); }
+  if fastLighting { colour.paint = vec4f(v.lighting.rgb*v.lighting.rgb,v.lighting.a); }
+  else { colour = cloudPaint(v,ray,dist,foot); }
   let span = max(clamp(v.bank.z*.3,8.,60.),dist*.035);
   return CloudOutput(vec4f(colour.paint.rgb,alpha),vec4f(dist,span,colour.paint.a,1),colour.marks,
                      vec2f(dist,1)*(1.-smoothstep(112.,160.,dist)));

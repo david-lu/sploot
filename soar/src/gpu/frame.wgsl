@@ -84,13 +84,13 @@ struct Frame {
   layers: vec4f,     // separate lighting, outline scale, resolve knee, sky brush
   shadows: vec4f,    // AO sky share, wide shadow extent and bias, full ink
   nearShadow: vec4f,  // bias, normal bias, radius, wide normal bias
-  casters: vec4f,     // player, soldiers, static city, static bias
+  casters: vec4f,     // player, soldier cascade mask, static city, static bias
   skyline: vec4f,
   material: vec4f,   // brushwork, concrete, plant shadows, far
   cloudRay: vec4f,  // cloud cover light direction and maximum receiver distance
   roofMin: array<vec4f,8>,
   roofMax: array<vec4f,8>,
-  blur: vec4f,      // maximum radius in pixels, enabled
+  blur: vec4f,      // maximum radius in pixels, enabled, short paint kernel
   school: vec4f,    // grid width, active samples, response, individual fish lighting
 }
 @group(0) @binding(0) var<uniform> f: Frame;

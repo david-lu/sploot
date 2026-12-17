@@ -1049,8 +1049,8 @@ export class Picture extends Lighting {
 // functions of the integer offsets alone. Bake them once, skipping zero
 // contributions. Each tap still reads the picture just once.
 const PAINT_RADIUS = 3;
-export function paintKernel(language: 'glsl' | 'wgsl' = 'glsl') {
-  const r = PAINT_RADIUS, zeta = 2 / r, cross = 0.58;
+export function paintKernel(language: 'glsl' | 'wgsl' = 'glsl', r = PAINT_RADIUS) {
+  const zeta = 2 / r, cross = 0.58;
   const eta = (zeta + Math.cos(cross)) / Math.sin(cross) ** 2;
   const totals = new Array<number>(8).fill(0);
   const taps = [];

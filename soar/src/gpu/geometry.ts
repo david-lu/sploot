@@ -123,7 +123,10 @@ export class Geometry {
   vertex(g: THREE.BufferGeometry) {
     const a = g.attributes,
       count = a.position.count;
-    const rev = version(a.position) + version(a.normal) + version(a.color) + version(a.uv);
+    // Pencil tint shares the instance stream with the transform. Updating
+    // the visible storeys must not invalidate the entire ribbon mesh.
+    const vertexColour = a.m0 ? undefined : a.color;
+    const rev = version(a.position) + version(a.normal) + version(vertexColour) + version(a.uv);
     let stream = this.vertices.get(g);
     if (stream && rev === stream.version && count === stream.count) return stream.gpu;
     if (!stream || count !== stream.count) {
@@ -148,7 +151,7 @@ export class Geometry {
       else data[j + 4] = 1;
       if (uv) read(data, j + 6, uv, i);
       data[j + 8] = data[j + 9] = data[j + 10] = data[j + 11] = 1;
-      if (a.color && !a.m0) read(data, j + 8, a.color, i);
+      if (vertexColour) read(data, j + 8, vertexColour, i);
       // Whale vertex tints are greyscale. Use the other three components for
       // the flipper coordinates and blend while keeping all the skin weights.
       if (a.blade) read(data, j + 9, a.blade, i);

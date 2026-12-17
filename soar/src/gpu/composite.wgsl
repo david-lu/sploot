@@ -136,7 +136,7 @@ fn paintFringe(uv: vec2f, c: Paint, wash: f32, sky: bool) -> Fringe {
   let radius = f.edgeWash.y*f.layers.y/f.screen.xy;
   var inward = vec2f(0);
   var nearer = vec2f(0);
-  for (var k=0;k<8;k++) {
+  for (var k=0;k<8;k+=select(1,2,fastLighting)) {
     let a = f32(k)*.7853982;
     let dir = vec2f(cos(a),sin(a));
     let tap = depthAt(uv+dir*radius);
@@ -151,6 +151,20 @@ fn paintFringe(uv: vec2f, c: Paint, wash: f32, sky: bool) -> Fringe {
     inward = nearer;
   } else {
     result.wash *= smoothstep(.25,.55,contour);
+  }
+  if fastLighting {
+    let stroke = normalize(inward)*radius;
+    let root = uv+stroke*.62;
+    let d = depthAt(root);
+    let bleed = wash*.37*smoothstep(.3,2.9,length(inward));
+    if layered {
+      result.overlap = vec3f(root,bleed*fringeCoverage(d,centre));
+    } else {
+      let lay = bleed*(1.-c.data.a);
+      let keep = 1.-lay-.53*bleed*(1.-depthAt(uv-stroke*.62).a);
+      result.paint = Paint(c.rgb*keep+colourAt(root)*lay,c.data*keep+d*lay);
+    }
+    return result;
   }
   let back = select(1e6,centre,layered);
   for (var k=0;k<8;k++) {

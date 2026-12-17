@@ -65,11 +65,17 @@ fn paint(inputColor: vec4f, uv: vec2f, dist: f32) -> vec3f {
   }
   radius *= 1.-.78*protect;
   if radius<.6 { return inputColor.rgb; }
-  let stepPx = min(radius/3.,1.35);
+  let stride = min(radius/3.,1.35);
   var c: vec3f;
   var m: array<vec3f,8>;
   var sq: array<vec3f,8>;
-  // PAINT_KERNEL
+  if f.blur.z>0. {
+    let stepPx = 1.5*stride;
+    // SHORT_KERNEL
+  } else {
+    let stepPx = stride;
+    // PAINT_KERNEL
+  }
   var acc = vec4f(0);
   for (var k=0;k<8;k++) {
     let mean = m[k];

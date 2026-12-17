@@ -34,7 +34,8 @@ export const QUALITY_CONTROLS = {
   shawlDetail: choice('Shawl surface', 'Coarse', 'Fine', 'Use every row and column of the cloth surface. Physics stays the same.'),
   walrusDetail: choice('Walrus geometry', 'Adaptive', 'Full', 'Keep the full mesh in the camera and shadow maps.'),
   npcDetail: slider('Animated NPCs', 8, 16, ' nearest', 'Other visible characters use simplified figures. Active falls take priority.'),
-  fullShading: choice('WebGPU lighting', 'Performance', 'Detailed', 'Use cached atmospheric lighting and simpler cloud and surface calculations in Performance. Both use the selected display resolution.'),
+  fullShading: choice('WebGPU materials', 'Performance', 'Detailed', 'Use detailed building and rooftop paint, normal maps and local shading.'),
+  perPixelAir: choice('WebGPU atmosphere', 'Cached', 'Per pixel', 'Cached shares light on a 3D grid, shades fewer cloud vertices, simplifies shadows and brushwork, and skips screen-space occlusion. Both modes keep display resolution.'),
 };
 
 export type QualityKey = keyof typeof QUALITY_CONTROLS;
@@ -50,9 +51,10 @@ const low = endpoints(false), ultra = endpoints(true);
 
 export const QUALITY_PRESETS = {
   Low: low,
-  Medium: { ...low, fullShading: true, cloudMesh: true, cloudInk: true, hazeLight: ultra.hazeLight, wallFiltering: ultra.wallFiltering,
+  Medium: { ...low, fullShading: true, perPixelAir: true, cloudMesh: true, cloudInk: true, hazeLight: ultra.hazeLight, wallFiltering: ultra.wallFiltering,
     shawlDetail: true, denseFish: ultra.denseFish, smaa: true, propDetail: ultra.propDetail, longWisps: ultra.longWisps },
-  High: { ...ultra, fishDetail: false, fishLight: false, walrusDetail: false, npcDetail: low.npcDetail,
+  High: { ...ultra, perPixelAir: false, fullEdges: 50, longBuildings: 50, distantRebar: false, wallFiltering: 4,
+    fishDetail: false, fishLight: false, walrusDetail: false, npcDetail: low.npcDetail,
     plantDetail: false, longPlants: low.longPlants, wispDetail: false },
   Ultra: ultra,
 } satisfies Record<string, Quality>;
@@ -97,8 +99,9 @@ export function currentQuality(o: Settings) {
 // Old files, saved settings and unpacked links stored every control as a flag.
 export function readQuality(value: unknown): Quality | null {
   if (!value || typeof value !== 'object') return null;
-  // Older saved looks and links predate the WebGPU lighting control.
-  const current = Object.hasOwn(value, 'fullShading') ? value : { ...value, fullShading: true };
+  // The original WebGPU setting selected both materials and atmosphere.
+  const lighting = Object.hasOwn(value, 'fullShading') ? value : { ...value, fullShading: true };
+  const current = Object.hasOwn(lighting, 'perPixelAir') ? lighting : { ...lighting, perPixelAir: (lighting as Quality).fullShading };
   if (Object.keys(current).length !== QUALITY_KEYS.length) return null;
   const fields = current as Record<QualityKey, unknown>;
   if (QUALITY_KEYS.every(k => typeof fields[k] === 'boolean')) {
