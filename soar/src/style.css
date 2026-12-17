@@ -1,3 +1,5 @@
+@import './hud.css';
+
 html, body { margin: 0; height: 100%; overflow: hidden; background: #9cc8ea; font: 13px/1.4 ui-monospace, Menlo, monospace; color: #fff; }
 
 /* Cover the entire window, including the settings panel, from first paint. */
@@ -75,46 +77,6 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #9cc8ea; fon
   font-size: 12px; font-weight: bold; white-space: nowrap; background: #192435db; border-radius: 4px; color: #fff4d9;
 }
 #walrus-marker span:empty { display: none; }
-/* Crop the loading frame to its first corner. Keep the gold legible against
-   sunlit clouds without putting a panel behind the gauges. */
-#hud {
-  --corner: clamp(70px, 11vmin, 94px);
-  position: fixed; top: max(12px, 2.8vmin); left: max(12px, 2.8vmin); pointer-events: none;
-  display: grid; gap: 11px; width: clamp(110px, 22vmin, 180px);
-  padding: calc(.35 * var(--corner)) 0 0 calc(.48 * var(--corner));
-  filter: drop-shadow(0 1px 1px #281932ad) drop-shadow(0 0 2px #28193266);
-}
-#hud::before {
-  content: ''; position: absolute; top: 0; left: 0; width: var(--corner); height: var(--corner);
-  mask: url(./loading-frame.svg) 0 0 / 240% no-repeat;
-  background: linear-gradient(135deg, #fff6ce, #ffdc8c 45%, #fff2ce);
-}
-#hud [role=meter] { position: relative; }
-#hud [role=meter]::before, #hud [role=meter]::after {
-  content: ''; position: absolute; z-index: -1; inset: -2px -6px; background: #ffecb4;
-  clip-path: polygon(0 50%, 5px 0, calc(100% - 5px) 0, 100% 50%, calc(100% - 5px) 100%, 5px 100%);
-}
-#hud [role=meter]::after { inset: -1px -4px; background: #372737; }
-#health { height: 6px; color: #f04443; }
-#stamina { height: 4px; width: 84%; color: #ffdf47; }
-#health.low { color: #d6182b; }
-#stamina.low { color: #ffbd27; }
-#hud i {
-  display: block; position: relative; height: 100%; width: var(--fill, 100%);
-}
-/* Extend the fill into the pointed end, keeping the moving diamond unclipped. */
-#hud i::before {
-  content: ''; position: absolute; inset: 0 0 0 -3px;
-  clip-path: polygon(0 50%, 4px 0, 100% 0, 100% 100%, 4px 100%);
-  background: linear-gradient(#ffffff44, transparent 70%), currentColor;
-}
-#hud i::after {
-  content: ''; position: absolute; right: 0; top: 50%; translate: 50% -50%; rotate: 45deg;
-  width: 6px; height: 6px; background: #fff3ce; border: 1px solid #a56c26;
-}
-@media (prefers-reduced-motion: no-preference) {
-  #hud i { transition: width .12s linear; }
-}
 #game-controls {
   position: fixed; bottom: 12px; left: 12px; right: calc(var(--panel-w, 0px) + 12px);
   display: flex; align-items: flex-end; gap: 12px; pointer-events: none;
@@ -250,9 +212,6 @@ body:has(#paused.show, #inventory[open], #settings[open]) :is(#banner, #execute,
 /* Pointer lock hides the cursor. When unlocked, show that the view can be dragged. */
 #app canvas { cursor: grab; }
 #app canvas:active { cursor: grabbing; }
-#hud.hidden { display: none; }
-#banner { position: fixed; top: 38%; left: 0; right: var(--panel-w, 0px); text-align: center; font-size: 28px; font-weight: bold; text-shadow: 0 2px 6px rgba(0, 0, 0, 0.5); pointer-events: none; opacity: 0; transition: opacity 0.3s; }
-#banner.show { opacity: 1; }
 #anim { position: fixed; top: 12px; right: calc(var(--panel-w, 0px) + 12px); margin: 0; padding: 8px 12px; background: rgba(0, 0, 0, 0.35); border-radius: 6px; font: 12px/1.35 ui-monospace, Menlo, monospace; pointer-events: none; white-space: pre; }
 #anim.hidden { display: none; }
 @media (max-width: 700px) { #anim { display: none; } }

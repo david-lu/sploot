@@ -456,8 +456,8 @@ export class GpuPicture extends Lighting {
       for (const key of ['roofMin', 'roofMax']) for (const corner of this.rain[key].value) copy(corner);
     } else at += 64;
     vec(VOLUMETRIC_MAX_BLUR, +u('hazeHasBlur'), +!q.perPixelAir, 0);
-    const school = this.sceneDraw.schools.light;
-    vec(school.width, school.sampleCount, 1 - Math.exp(-dt / 0.18), +q.fishLight);
+    const school = this.sceneDraw.schools?.light;
+    vec(school?.width ?? 1, school?.sampleCount ?? 0, 1 - Math.exp(-dt / 0.18), +q.fishLight);
     this.device.queue.writeBuffer(this.frameBuffer, 0, d, 0, at);
     return focal;
   }

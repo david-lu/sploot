@@ -21,8 +21,9 @@ import { Character } from './character';
 import { Bow, canAim, type ArrowImpact } from './bow';
 import { BowView } from './bowView';
 import { loadCharcoal } from './charcoal';
-import { ATTACKS, type Controls, Flyer, LAND_FROM, LAND_LOOK, LANDING_TIME, PHYSICS_STEP as STEP, REACH } from './flight';
+import { ATTACKS, type Controls, Flyer, LANDING_TIME, PHYSICS_STEP as STEP, REACH } from './flight';
 import { connectedPads, Gamepads, hasShortcutModifier, heldControls, menuIndex } from './input';
+import { controlHints, movementHints, movementState, playerHud, setReadout } from './hud';
 import { ITEMS } from './inventory';
 import { HAZE, SKY, WISP_FADE, WorldView } from './scene';
 import { CHAIN_RANGE, EXECUTE_CHEST, EXECUTE_HIT_RADIUS, Gunners, HIT_RADIUS, type Gunner } from './npcs';
@@ -43,15 +44,14 @@ import { debugEnabled } from './panelLayout';
 import { adjustSetting, playerSettings } from './playerSettings';
 import { PERSONAL, PITCH_RANGE, validPitchStrength } from './share';
 import { sharePanel } from './sharePanel';
-import { HAZE_BETA, UPPER_RISE, validHazeProfile, type HazeProfile } from './haze';
+import { UPPER_RISE, validHazeProfile, type HazeProfile } from './haze';
 import { readAwayGradients, validCloudGradient, type CloudColourKey, type CloudGradient, type GradientSettings } from './cloudGradient';
 import { CLOUD_HAZE_KNOBS, hazePanel } from './hazePanel';
-import { BRUSHWORK } from './brushstroke';
-import { applyLook, CLEAR, copyViewHaze, currentLook, matchingAir, validViewHaze, type Look, PALETTE_REV, presetViews, setSunHeight, SKIES, skyLook, upgradeLighting } from './looks';
+import { configurePicture, updateCloudPaint } from './pictureStyle';
+import { applyLook, CLEAR, copyViewHaze, currentLook, validViewHaze, type Look, PALETTE_REV, presetViews, setSunHeight, SKIES, skyLook, upgradeLighting } from './looks';
 import { SKY_COLOURS, type SkyPalette } from './paintsky';
 import { SKY_SIDES, validSkyStops, type SkyStop } from './skyGradient';
 import { skyGradientPanel } from './skyGradientPanel';
-import { LOCAL_SHADOW_FADE, LOCAL_SHADOW_OPACITY } from './shadowColour';
 import { cloudGeneratorPanel } from './cloudGeneratorPanel';
 import { CLOUD_LIGHT_KNOBS, cloudLightPanel } from './cloudLightPanel';
 import { BUILDING_LIGHT_KNOBS, buildingLightPanel, LIGHT_KNOBS, lightPanel } from './lightPanel';
@@ -65,13 +65,16 @@ import { GpuPicture } from './gpu/picture';
 import { EDGE_LAYER, SEE_THROUGH_LAYER, Picture, createRenderer } from './takram';
 import { ActionSounds } from './actionSounds';
 import { AMBIENT_SOUNDS, Sound, validAmbientSound } from './sound';
-import { UPDRAFT_NAMES, makeWorld, type Vec3 } from './world';
+import { makeWorld, type Vec3 } from './world';
 
 const query = new URLSearchParams(location.search);
 const debug = debugEnabled(query);
 document.documentElement.classList.toggle('debug', debug);
 const world = makeWorld();
 const flyer = new Flyer(world);
+const platformCount = world.blocks.filter((b) => b.kind === 'platform').length;
+const hud = playerHud(flyer, document.getElementById('hud')!, document.getElementById('banner')!, platformCount);
+const { banner } = hud;
 
 // --- A link to here: where she is (flying or on her feet, and how fast) and the camera, as sploot's and monet's
 // links carry their view. `at` is her x, y, z, heading (degrees), f(lying), g(round) or n(oclip), and her velocity; `cam`
@@ -308,7 +311,7 @@ scene.add(fish, whale, walrus);
 const city = new City([sun, sunNear], picture.cityShadow);
 if (picture instanceof GpuPicture) picture.buildings = city.paint;
 const MID_GREY = new THREE.Color(0.5, 0.5, 0.5), midGreyScene = new THREE.Color();
-const EDGE_RED = new THREE.Color(0.85, 0.01, 0.01), edgeScene = new THREE.Color(), bouncePick = new THREE.Color(), bounceScene = new THREE.Color();
+const EDGE_RED = new THREE.Color(0.85, 0.01, 0.01), edgeScene = new THREE.Color();
 scene.add(city.group);
 let solid: CitySolid;
 let focused: Vec3;
@@ -763,11 +766,8 @@ function respawnAtCheckpoint() {
   hitStop = hitFlash = hurtFlash = 0;
   hurtEl.style.opacity = '0';
   // Skip the landing banner and clear any old whistle countdown.
-  lastMode = flyer.mode;
+  hud.reset();
   hudClock = 1;
-  bannerTimer = 0;
-  bannerEl.textContent = '';
-  bannerEl.classList.remove('show');
 }
 function resetFromMenu() {
   respawnAtCheckpoint();
@@ -1101,39 +1101,14 @@ function applyOptions() {
   glare.on = !inspectWalls.mask && !inspectWalls.gray && options.glare && options.sunSize > 0;
   glare.colour = options.skySun;
   glare.strength = { bloom: options.glareBloom, wash: options.glareWash, ghosts: options.glareGhosts };
-  // The exposure (metered off the light where the camera is, or fixed) and bloom (the sun's, mostly).
-  Object.assign(picture.exposureSettings, { auto: options.autoExposure, compensation: options.exposureComp, manual: options.manualExposure });
-  picture.bloom.intensity = options.bloom;
-  picture.setBloom(options.bloomOn);
-  // AgX's look (0: its flat base, 1: Punchy) and the sky's light, stronger than takram's (open, blue shade).
-  picture.tone.punch = options.punch;
-  picture.skyLightScale = options.skyFill;
   syncLightPanel();
-  picture.setLightAndShade(options);
+  syncSky(configurePicture(picture, options, sun, sunNear));
   rain.setAmount(options.rain);
-  picture.setLightColours(options);
-  picture.lightSoftness = options.lightSoftness;
-  sun.shadow.intensity = sunNear.shadow.intensity = options.shadows ? options.shadowStrength : 0;
-  picture.shadowEven = options.shadowEven;
-  // Ambient occlusion (takram.ts: from the depth, on the sky light): how strong, how far it reaches (m).
-  picture.ao.intensity = options.ao;
-  picture.ao.radius = options.aoRadius;
-  // Where the sun is (its height over the horizon, and round from +x towards +z): takram's sky follows it.
-  const up = THREE.MathUtils.degToRad(options.sunHeight), round = THREE.MathUtils.degToRad(options.sunTurn);
-  skySun.set(Math.cos(up) * Math.cos(round), Math.sin(up), Math.cos(up) * Math.sin(round));
-  syncSky(picture.painted.setColours(options, options.skySingle));
-  LOCAL_SHADOW_FADE.value = options.localShadowFade;
-  LOCAL_SHADOW_OPACITY.value = options.localShadowOpacity;
   for (const control of skyBlendControls) control.disabled = !options.matchShadowsToSky;
-  picture.skyShadows.value = options.matchShadowsToSky;
-  picture.skyShadowDarkenFactor.value = options.skyShadowDarkenFactor;
-  picture.lightSkyBlend.value = options.matchShadowsToSky ? options.lightSkyBlend : 0;
-  picture.shadowByHeight.value = options.shadowByHeight;
   view.setWispSun(skySun);
   // The buildings' concrete, and the finished picture's grade (laid on the canvas: contrast, saturation and
   // brightness as a filter on it, the tint as a wash of colour over it).
   BUILDING_SATURATION.value = options.buildingSat;
-  BRUSHWORK.value = THREE.MathUtils.clamp(options.brushwork, 0, 1);
   city.setTone(options.buildingLight, options.buildingTint);
   const q = options.quality;
   city.setQuality(q);
@@ -1154,46 +1129,11 @@ function applyOptions() {
   city.paint.occlusion.wallMask.value = inspectWalls.mask;
   city.paint.occlusion.wallGray.value = picture.tone.grayscale = inspectWalls.gray;
   syncWallPanel();
-  picture.setPaint(options.paintFilter, options.paintFrom);
   city.setEdgeStyle(debug && options.edgeDebug, options.edgeWidth, options.edgeSketch, options.edgeWobble, options.edgeOpacity);
-  // (In the tone curve's pass, on the finished picture: not CSS filters on the canvas, which cost a pass of their own.)
-  picture.tone.setGrade(options.gradeBright, options.gradeContrast, options.gradeSat, options.gradeTint, options.gradeTintAmount);
   panel.show('Style preset', skyNow());
-  // The clouds (cloudvol.ts) and the haze: at 100%, about half of what's 45 km off gone into it.
-  picture.clouds.setLook({ density: options.cloudDensity });
-  picture.clouds.setHaze(HAZE_BETA * options.haze, options.draw);
-  picture.clouds.haze.setHeight(options, options.awayHaze);
-  picture.clouds.haze.setUpperAtmosphere(options.upperAtmosphere, options.upperAltitude);
-  picture.setHazeProfile(options.hazeProfile, matchingAir(options, options.awayHaze) ? undefined : options.awayHaze);
-  picture.setCloudHaze(options, options.awayHaze);
-  picture.clouds.shadowLight = sun;
-  picture.clouds.setEdgeSoftness(options.cloudEdgeSoft);
-  picture.clouds.textureStrength = options.cloudTextureStrength;
-  picture.clouds.textureScale = options.cloudTextureSize;
   for (const control of watercolourControls) control.disabled = !options.cloudWatercolour;
-  picture.clouds.setWatercolour(
-    options.cloudWatercolour ? options.cloudEdgeWash : 0, options.cloudBleed,
-    options.cloudWatercolour ? options.cloudFoldWash : 0, options.cloudWashVariation, options.cloudBleedJitter,
-  );
-  picture.clouds.setEdgeTexture(
-    options.cloudEdgeTextureSize, options.cloudEdgeBlur, options.cloudEdgeSizeJitter, options.cloudEdgeBlurJitter,
-  );
-  picture.clouds.strokes = options.cloudStrokes; picture.clouds.strokeSoft = options.cloudStrokeSoft; picture.clouds.bands = options.cloudBands;
-  picture.clouds.setCloudLighting(options);
   syncCloudGradient();
-  picture.clouds.setLitNoise(options.cloudLitNoise);
-  picture.clouds.setPuffBlend(options.cloudBlend);
-  picture.clouds.setBillows(options.cloudBillows);
-  picture.clouds.dryLight = options.cloudDryLight;
   cloudSpecularSlider.disabled = !options.cloudSpecularOn || options.sunHeight <= 0;
-  picture.clouds.specular = options.cloudSpecularOn ? options.cloudSpecular * options.specularity : 0;
-  picture.clouds.setShadowHaze(options.hazeShadows, options.awayHaze.hazeShadows, options.awayHaze.directionalHaze);
-  picture.clouds.sharp = options.cloudSharp;
-  picture.clouds.paint(
-    options.cloudBrush ? options.cloudBrushAmount : 0,
-    options.cloudAO ? options.cloudAOAmount : 0, options.cloudBrushSoft,
-    options.cloudBounce ? options.cloudBounceAmount : 0, options.cloudBounceTexture,
-  );
   // Keep the saved preference from the old arrow display.
   view.setFlowTubes(debug && options.arrows);
   view.setWispRange(options.wispDraw, q.longWisps);
@@ -1933,7 +1873,7 @@ function placeCamera(dt: number) {
 
 // --- HUD ---
 const $ = (id: string) => document.getElementById(id)!;
-const healthBar = $('health'), staminaBar = $('stamina'), hurtEl = $('hurt');
+const hurtEl = $('hurt');
 let hurtFlash = 0;
 const help = $('help');
 const reticle = $('reticle');
@@ -1974,8 +1914,8 @@ const hints = {
     mounted: [['WASD', 'Move'], ['E/Q', 'Up / down'], ['Caps Lock', 'Toggle slow'], ['Shift', 'Fast'], ['Space', 'Jump off'], aimHint],
     air: [['Space', 'Open wingsuit'], ['V', 'Call walrus'], aimHint],
     jump: [['F', 'Jump kick'], aimHint],
-    wall: [['WASD', 'Climb'], ['Space', 'Leap'], ['S + Space', 'Jump away'], ['C', 'Let go']],
-    flying: [['W', 'Dive'], ['S', 'Flare'], ['Hold C', 'Fine pitch'], ['A/D', 'Bank'], ['Shift', 'Tuck'], ['Hold Space', 'Brake / land / grab wall'], ['V', 'Call walrus'], aimHint],
+    wall: movementHints.keys.wall,
+    flying: [...movementHints.keys.flying, ['V', 'Call walrus'], aimHint],
     crashed: [['WASD', 'Recover'], ['R', 'Reset']],
     noclip: [['WASD', 'Move'], ['E/Q', 'Up / down'], ['Shift', 'Fast'], ['C', 'Slow']],
   },
@@ -1984,8 +1924,8 @@ const hints = {
     mounted: [['LS', 'Move'], ['Y/△', 'Up'], ['B/○', 'Down'], ['LT/L2', 'Slow'], ['RT/R2', 'Fast'], ['A/×', 'Jump off']],
     air: [['A/×', 'Open wingsuit'], ['L3', 'Call walrus']],
     jump: [['X/□', 'Jump kick']],
-    wall: [['LS', 'Climb'], ['A/×', 'Leap'], ['LS ↓ + A/×', 'Jump away'], ['B/○', 'Let go']],
-    flying: [['LS', 'Dive / flare / bank'], ['RT/R2', 'Tuck'], ['LT/L2', 'Brake / land'], ['Hold A/×', 'Grab wall'], ['L3', 'Call walrus']],
+    wall: movementHints.pad.wall,
+    flying: [...movementHints.pad.flying, ['L3', 'Call walrus']],
     crashed: [['LS', 'Recover'], ['D-pad ←', 'Respawn']],
     noclip: [['LS', 'Move'], ['A/×', 'Up'], ['B/○', 'Down'], ['RT/R2', 'Fast'], ['LT/L2', 'Slow']],
   },
@@ -2007,15 +1947,9 @@ function updateHelp() {
   lastLookKey = lookKey;
   lastSteering = flightLook.steering;
   if (!current) { help.replaceChildren(); return; }
-  const items = lookKey ? [[lookKey, mode === 'flying' && flightLook.steering ? 'Steer' : 'Look'], ...current] : current;
-  help.replaceChildren(...items.map(([key, action]) => {
-    const item = document.createElement('span'), cap = document.createElement('kbd');
-    cap.textContent = key;
-    item.append(cap, action);
-    return item;
-  }));
+  const items = lookKey ? [[lookKey, mode === 'flying' && flightLook.steering ? 'Steer' : 'Look'] as const, ...current] : current;
+  controlHints(help, items);
 }
-const bannerEl = $('banner');
 const lootEl = $('loot');
 let lootUntil = 0, lootText = '';
 function updateLoot() {
@@ -2039,7 +1973,8 @@ function whereText() {
     `altitude    ${n(Math.max(0, flyer.pos[1] - 1))} m    vertical ${n(y, 1)} m/s`,
     ...(flyer.mode === 'flying' ? [`glide       ${glide}`] : []),
     ...(platformCount ? [`platforms   ${flyer.landed.size} / ${platformCount}`] : []),
-    `state       ${stateText()}`,
+    `state       ${movementState(flyer, padHints ? 'pad' : touch ? 'touch' : 'keys',
+      walkToggled && !keys.has('ShiftLeft') && !keys.has('ShiftRight'))}`,
     `heading     ${n(w.heading, 1)}°   ${w.noclip ? 'noclip' : w.mode}`,
     `above floor ${Number.isFinite(w.altitude) ? n(w.altitude) + ' m' : '        –'}`,
     `camera      ${xyz(w.camera.pos)}  m`,
@@ -2047,89 +1982,15 @@ function whereText() {
     `  fov       ${n(w.camera.fov, 1)}°   zoom ${w.camera.orbit[2].toFixed(2)}`,
   ].join('\n');
 }
-let bannerTimer = 0;
-let lostBefore = 0;
-function banner(text: string, seconds = 2) { bannerEl.textContent = text; bannerEl.classList.add('show'); bannerTimer = seconds; }
-const platformCount = world.blocks.filter((b) => b.kind === 'platform').length;
-let lastMode = flyer.mode;
-
+let hudClock = 1;
 function updateHud(dt: number, seconds: number) {
-  if ((hudClock += seconds) >= 0.1 || flyer.mode !== lastMode) {
+  if ((hudClock += seconds) >= 0.1 || hud.modeChanged) {
     hudClock = 0;
-    setMeter(healthBar, flyer.health, flyer.health < 0.4);
-    setMeter(staminaBar, flyer.stamina, !flyer.canSprint || !flyer.canAffordExecution);
+    hud.meters();
     if (debug && options.where) setReadout(whereEl, whereText());
     if (debug && options.help && !touch) updateHelp();
   }
-  hudEvents(dt);
-}
-let hudClock = 1;
-function setReadout(el: HTMLElement, value: string) {
-  if (el.textContent !== value) el.textContent = value;
-}
-function setMeter(el: HTMLElement, value: number, low: boolean) {
-  const percent = String(Math.round(100 * value));
-  if (el.getAttribute('aria-valuenow') !== percent) {
-    el.setAttribute('aria-valuenow', percent);
-    el.style.setProperty('--fill', percent + '%');
-  }
-  el.classList.toggle('low', low);
-}
-function stateText() {
-  if (flyer.noclip) return 'Noclip';
-  if (flyer.climbing) return 'Climbing';
-  if (flyer.mode === 'mounted') return 'Riding the sky walrus';
-  if (flyer.mode === 'ground') {
-    if (flyer.sliding) return 'Sliding';
-    if (!flyer.canSprint) return 'Catching breath';
-    if (flyer.crouch > 0.5) return 'Sneaking';
-    if (flyer.riding) return 'On the sky whale';
-    return walkToggled && !padHints && !keys.has('ShiftLeft') && !keys.has('ShiftRight') ? 'Walking' : 'On foot';
-  }
-  if (flyer.mode === 'crashed') return 'Out cold…';
-  if (flyer.mode === 'air') return 'In the air';
-  if (flyer.landingWarning && flyer.landIn < 2 && flyer.landHeight < LAND_FROM && flyer.vel[1] < 0) {
-    return LAND_WARNINGS[flyer.landingWarning];
-  }
-  if (flyer.landAssist > 0.05 && flyer.touchdown) return landingText();
-  if (flyer.airBrake > 0.3) return 'Air brake';
-  if (flyer.updraft && flyer.lift > 2) return `${UPDRAFT_NAMES[flyer.updraft.kind]}  +${flyer.lift.toFixed(0)} m/s`;
-  if (flyer.updraft) return `Drawn into a ${UPDRAFT_NAMES[flyer.updraft.kind].toLowerCase()}…`;
-  if (flyer.touchdown && flyer.landIn < LAND_LOOK && flyer.landHeight < LAND_FROM) {
-    return padHints ? 'Wingsuit — hold LT/L2 to land' : touch ? 'Hold Brake to land' : 'Wingsuit — hold Space to land';
-  }
-  return 'Wingsuit';
-}
-const LAND_WARNINGS = {
-  speed: 'Too fast — brake', descent: 'Dropping too fast — flare', clearance: 'No room to land',
-};
-/** The auto-lander at work: how far she's still to come down, and close in, how she'll land. */
-const LANDS_AS = { soft: 'three-point', run: 'run it out', brace: 'two-foot catch', fourpoint: 'hands down', crash: 'crash landing!' } as const;
-const ROLLS = { shoulder: 'shoulder roll', dive: 'dive roll', tuck: 'tuck roll' } as const;
-function landingText() {
-  const h = flyer.landHeight;
-  const move = flyer.landAs === 'roll' ? ROLLS[flyer.rollStyle] : LANDS_AS[flyer.landAs];
-  return h > 12 ? `Landing  ${Math.round(h)} m` : `Landing — ${move}`;
-}
-function hudEvents(dt: number) {
-  // (Lost below the clouds and put back: said, and not as a landing or a getting-up.)
-  if (flyer.lost !== lostBefore) { lostBefore = flyer.lost; lastMode = flyer.mode; banner('Lost in the clouds', 2); }
-  if (flyer.mode !== lastMode) {
-    if (flyer.mode === 'crashed') banner(flyer.message);
-    if (lastMode === 'crashed' && flyer.mode === 'flying') banner('Came round — flying again', 1.5);
-    if (lastMode === 'crashed' && flyer.mode === 'ground') banner('Back on her feet', 1.5);
-    if (flyer.mode === 'ground' && (lastMode === 'flying' || (lastMode === 'air' && flyer.busy))) {
-      const move = flyer.landing === 'roll' ? ROLLS[flyer.rollStyle]
-        : { fourpoint: 'four-point', run: 'ran it out', soft: 'three-point', brace: 'two-foot catch', getup: 'back on her feet' }[flyer.landing];
-      banner(`Landed — ${move}`);
-    }
-    if (flyer.justLanded) {
-      banner(`Platform ${flyer.landed.size} of ${platformCount} — checkpoint`, 2.5);
-      flyer.justLanded = null;
-    }
-    lastMode = flyer.mode;
-  }
-  if (bannerTimer > 0 && (bannerTimer -= dt) <= 0) bannerEl.classList.remove('show');
+  hud.update(dt);
 }
 
 // --- Executions. Only aerial moves pin a target. A sneak attack uses the ground strike's hitbox.
@@ -2464,7 +2325,7 @@ function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: numb
   const a = acc / STEP, pp = flyer.prevPos, p = flyer.pos;
   flyer.renderAlpha = a;
   flyer.renderPos = [pp[0] + (p[0] - pp[0]) * a, pp[1] + (p[1] - pp[1]) * a, pp[2] + (p[2] - pp[2]) * a];
-  if (flyer.lost !== lostBefore) { bow.reset(); sound.reset(); }
+  if (hud.lost) { bow.reset(); sound.reset(); }
   const wasAiming = bow.aiming;
   bow.update(flyer, inputTime);
   if (wasAiming && !flyer.canDrawBow) banner('Out of stamina', 0.85);
@@ -2530,9 +2391,7 @@ function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: numb
   picture.edges.enabled = city.hasEdges;
   // (The buildings' edge lines bright red on the screen, whatever the exposure: solved back through the tone curve.)
   city.setEdgeColour(picture.screenColour(EDGE_RED, edgeScene));
-  // (The clouds' bounce light the colour picked, on the screen, whatever the exposure.)
-  picture.clouds.setBounceColour(picture.screenColour(bouncePick.set(options.cloudBounceColour), bounceScene));
-  picture.clouds.outline(options.cloudLine ? options.cloudOutlineWidth : 0, options.cloudLineDark, options.cloudOutlineGrain, renderer.getPixelRatio(), options.cloudOutlineByDist);
+  updateCloudPaint(picture, options, renderer.getPixelRatio());
   if (inspectWalls.mask && renderer instanceof THREE.WebGLRenderer) city.drawWallAO(renderer, scene, camera);
   else picture.render(dt || 1 / 60);
   if (shaking) camera.quaternion.copy(shake.saved);

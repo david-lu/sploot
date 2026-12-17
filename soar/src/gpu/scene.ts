@@ -4,7 +4,7 @@ import { SOLDIER_LAYER } from '../actorShadows';
 import { EDGE_UNIFORMS, wallSurfaces } from '../city';
 import { bind, buffer } from './device';
 import type { SchoolLight } from '../fishLight';
-import { Geometry, Kind, kindOf, layouts } from './geometry';
+import { type Drawable, Geometry, Kind, kindOf, layouts } from './geometry';
 import { Textures, volume } from './textures';
 import { charcoalSurfaces, paper } from '../charcoal';
 import { brushTexture } from '../brushstroke';
@@ -29,7 +29,7 @@ interface Binding {
   sampler: GPUSampler;
 }
 interface Item {
-  mesh: THREE.Mesh;
+  mesh: Drawable;
   material: Material;
   start: number;
   count: number;
@@ -45,8 +45,8 @@ const opaqueFirst = (a: Item, b: Item) => a.mesh.renderOrder - b.mesh.renderOrde
 const transparentLast = (a: Item, b: Item) => a.mesh.renderOrder - b.mesh.renderOrder || b.distance - a.distance;
 
 export class SceneDraw {
-  private readonly schoolPipeline: GPUComputePipeline;
-  schools!: { light: SchoolLight; centres: GPUBuffer; samples: GPUBuffer; output: GPUBuffer; group: GPUBindGroup };
+  private emptySchools?: GPUBuffer;
+  schools?: { pipeline: GPUComputePipeline; light: SchoolLight; centres: GPUBuffer; samples: GPUBuffer; output: GPUBuffer; group: GPUBindGroup };
   private readonly wash: GPUTextureView;
   private readonly geometry: Geometry;
   private readonly textures: Textures;
@@ -82,22 +82,10 @@ export class SceneDraw {
   constructor(
     private device: GPUDevice,
     private module: GPUShaderModule,
-    frame: GPUBindGroupLayout,
-    world: GPUBindGroupLayout,
+    private frame: GPUBindGroupLayout,
+    private world: GPUBindGroupLayout,
     fog: GPUBindGroupLayout
   ) {
-    const requests = device.createBindGroupLayout({
-      entries: [0, 1, 2].map((binding) => ({
-        binding,
-        visibility: GPUShaderStage.COMPUTE,
-        buffer: { type: binding === 2 ? 'storage' : 'read-only-storage' },
-      })),
-    });
-    this.schoolPipeline = device.createComputePipeline({
-      label: 'Fish school lighting',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [frame, requests, world] }),
-      compute: { module, entryPoint: 'lightSchools' },
-    });
     this.geometry = new Geometry(device);
     this.wash = volume(device, washField.value, 2).createView();
     this.textures = new Textures(device);
@@ -158,22 +146,36 @@ export class SceneDraw {
   }
 
   setSchools(light: SchoolLight) {
+    const { device, module, frame, world } = this;
+    const requests = device.createBindGroupLayout({
+      entries: [0, 1, 2].map((binding) => ({
+        binding,
+        visibility: GPUShaderStage.COMPUTE,
+        buffer: { type: binding === 2 ? 'storage' : 'read-only-storage' },
+      })),
+    });
+    const pipeline = device.createComputePipeline({
+      label: 'Fish school lighting',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [frame, requests, world] }),
+      compute: { module, entryPoint: 'lightSchools' },
+    });
     const make = (size: number) => buffer(this.device, 'Fish lighting', size, GPUBufferUsage.STORAGE);
     const centres = make(light.centres.array.byteLength),
       samples = make(light.samples.array.byteLength);
     const output = make(light.width ** 2 * 8);
     const group = bind(
       this.device,
-      this.schoolPipeline.getBindGroupLayout(1),
+      pipeline.getBindGroupLayout(1),
       { buffer: centres },
       { buffer: samples },
       { buffer: output }
     );
-    this.schools = { light, centres, samples, output, group };
+    this.schools = { pipeline, light, centres, samples, output, group };
   }
 
   lightSchools(encoder: GPUCommandEncoder, frame: GPUBindGroup, world: GPUBindGroup) {
-    const { light, centres, samples, group } = this.schools;
+    if (!this.schools) return;
+    const { pipeline, light, centres, samples, group } = this.schools;
     const count = light.sampleCount;
     if (!count) return;
     const copy = (buffer: GPUBuffer, data: THREE.TypedArray) =>
@@ -181,7 +183,7 @@ export class SceneDraw {
     copy(centres, light.centres.array);
     copy(samples, light.samples.array);
     const pass = encoder.beginComputePass({ label: 'Fish school lighting' });
-    pass.setPipeline(this.schoolPipeline);
+    pass.setPipeline(pipeline);
     pass.setBindGroup(0, frame);
     pass.setBindGroup(1, group);
     pass.setBindGroup(2, world);
@@ -207,7 +209,7 @@ export class SceneDraw {
     return pipeline;
   }
 
-  private pipeline(cullMode: GPUCullMode, entryPoint: WorldPass, additive = false) {
+  private pipeline(cullMode: GPUCullMode, entryPoint: WorldPass, additive = false, lines = false) {
     const depthOnly = entryPoint === 'buildingDepth';
     const pencil = entryPoint === 'pencilColour';
     const transparent = pencil || entryPoint === 'effectColour' || entryPoint === 'particleColour';
@@ -219,6 +221,7 @@ export class SceneDraw {
       entryPoint +
       (shaded && this.fast ? ' fast' : '') +
       (cachedSun ? ' sun' : '') +
+      (lines ? ' lines' : '') +
       (additive ? '+' : '');
     let pipeline = this.pipelines.get(key);
     if (!pipeline) {
@@ -241,7 +244,7 @@ export class SceneDraw {
             : undefined,
           targets: [{ format: 'rgba16float', blend, writeMask: depthOnly ? 0 : GPUColorWrite.ALL }],
         },
-        primitive: { cullMode },
+        primitive: { cullMode, topology: lines ? 'line-list' : 'triangle-list' },
         multisample: { count: pencil ? 1 : 4 },
         depthStencil: pencil
           ? undefined
@@ -255,7 +258,7 @@ export class SceneDraw {
   prepare(roots: readonly THREE.Object3D[]) {
     for (const root of roots)
       root.traverse((obj) => {
-        if (!(obj instanceof THREE.Mesh) || !obj.geometry.attributes.position) return;
+        if (!(obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments) || !obj.geometry.attributes.position) return;
         this.geometry.vertex(obj.geometry);
         if (obj.geometry.index) this.geometry.index(obj.geometry.index);
         const materials: Material[] = Array.isArray(obj.material) ? obj.material : [obj.material];
@@ -281,7 +284,7 @@ export class SceneDraw {
     this.frustum.setFromProjectionMatrix(scratch.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     this.solid.length = this.translucent.length = this.lines.length = 0;
     const visit = (obj: THREE.Object3D) => {
-      if (!(obj instanceof THREE.Mesh)) return;
+      if (!(obj instanceof THREE.Mesh || (cascade < 0 && obj instanceof THREE.LineSegments))) return;
       if (cascade === -1) {
         if (!(
           obj.layers.test(camera.layers) ||
@@ -337,6 +340,11 @@ export class SceneDraw {
     return this.solid.length > 0;
   }
 
+  // The common mesh layout binds one vec2 even in scenes without fish.
+  private schoolBuffer() {
+    return this.schools?.output ?? (this.emptySchools ??= buffer(this.device, 'Empty school lighting', 8, GPUBufferUsage.STORAGE));
+  }
+
   private binding(item: Item, map: THREE.Texture | undefined) {
     const { mesh, material } = item;
     const bones = this.geometry.bones(mesh);
@@ -370,7 +378,7 @@ export class SceneDraw {
       bump,
       this.wash,
       this.textures.view(wall && plasterTexture()),
-      ...(pencil ? [] : [this.textures.view(wall && stippleTexture()), { buffer: this.schools.output }])
+      ...(pencil ? [] : [this.textures.view(wall && stippleTexture()), { buffer: this.schoolBuffer() }])
     );
     cache.set(bones, { group, view, sampler, mask, bump });
     return group;
@@ -391,11 +399,11 @@ export class SceneDraw {
     d[at + 36] = kind;
     d[at + 37] = material.alphaTest;
     d[at + 38] = cascade;
-    d[at + 39] = +(kind >= Kind.Particle || material instanceof THREE.MeshBasicMaterial);
+    d[at + 39] = +(kind >= Kind.Particle || material instanceof THREE.MeshBasicMaterial || material instanceof THREE.LineBasicMaterial);
     const u = material.uniforms;
     d[at + 46] = +!!mesh.geometry.attributes.fishPaint;
     const school = mesh.geometry.attributes.school;
-    if (school) {
+    if (school && this.schools) {
       const { light } = this.schools;
       d[at + 40] = school.getX(0) + school.getY(0) * light.width;
       d[at + 41] = school.getZ(0);
@@ -540,7 +548,8 @@ export class SceneDraw {
             : kind === Kind.Particle
               ? 'particleColour'
               : 'effectColour';
-        pipeline = this.pipeline(cull, entry, transparent && material.blending === THREE.AdditiveBlending);
+        pipeline = this.pipeline(cull, entry, transparent && material.blending === THREE.AdditiveBlending,
+          mesh instanceof THREE.LineSegments);
       } else {
         // Three reverses the default side when generating directional
         // shadows. The static city and actor cameras render depth directly.

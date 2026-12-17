@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { buffer, upload } from './device';
 
 type Attribute = THREE.BufferAttribute | THREE.InterleavedBufferAttribute;
-type Mesh = THREE.Mesh;
+export type Drawable = THREE.Mesh | THREE.LineSegments;
 export const enum Kind {
   Solid,
   Skin,
@@ -15,7 +15,7 @@ export const enum Kind {
   Tube,
 }
 
-export function kindOf(mesh: Mesh) {
+export function kindOf(mesh: Drawable) {
   const a = mesh.geometry.attributes;
   if (mesh instanceof THREE.SkinnedMesh) return Kind.Skin;
   if (a.root) return Kind.Plant;
@@ -75,7 +75,7 @@ export class Geometry {
   // writeBuffer copies immediately, so immutable meshes can all share one staging array.
   private staging = new Float32Array(0);
   private vertices = new WeakMap<THREE.BufferGeometry, Omit<Stream, 'data'>>();
-  private instances = new WeakMap<Mesh, Stream>();
+  private instances = new WeakMap<Drawable, Stream>();
   private indices = new WeakMap<THREE.BufferAttribute, { gpu: GPUBuffer; version: number }>();
   private skeletons = new WeakMap<THREE.Skeleton, { gpu: GPUBuffer; frame: number }>();
   private identity: GPUBuffer;
@@ -87,7 +87,7 @@ export class Geometry {
     this.rest = upload(device, unit.subarray(0, 16), GPUBufferUsage.STORAGE, 'Rest pose');
   }
 
-  bones(mesh: Mesh) {
+  bones(mesh: Drawable) {
     if (!(mesh instanceof THREE.SkinnedMesh)) return this.rest;
     const s = mesh.skeleton;
     let value = this.skeletons.get(s);
@@ -165,7 +165,7 @@ export class Geometry {
     return stream.gpu;
   }
 
-  instance(mesh: Mesh, count: number, kind: Kind) {
+  instance(mesh: Drawable, count: number, kind: Kind) {
     const instanced = mesh instanceof THREE.InstancedMesh ? mesh : null;
     if (!instanced && kind < Kind.Plant && count === 1) return this.identity;
     const a = mesh.geometry.attributes;

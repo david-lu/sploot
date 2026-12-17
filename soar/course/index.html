@@ -9,10 +9,7 @@
 <body>
   <canvas id="game" aria-label="Soar movement park"></canvas>
   <header>
-    <div id="title">
-      <svg viewBox="0 0 50 40" aria-hidden="true"><path d="M1 27 21 13 49 1 28 23 4 34 19 21zM12 36l19-10-10 11z"/></svg>
-      <div><small>SOAR</small><h1>Movement park</h1></div>
-    </div>
+    <div id="hud"><h1>Movement park</h1></div>
     <nav aria-label="Practice areas"></nav>
     <div id="tools">
       <button id="retry" title="Return to selected area (R)"><svg viewBox="0 0 24 24"><path d="M4 11a8 8 0 1 1 2.4 7M4 4v7h7"/></svg>Reset <kbd>R</kbd></button>
@@ -23,9 +20,9 @@
   <button id="launch" hidden><kbd>E</kbd> Launch toward wall</button>
   <div id="meters">
     <div><strong id="speed">0.0</strong> m/s <span id="state"></span></div>
-    <div id="stamina" role="meter" aria-label="Stamina" aria-valuemin="0" aria-valuemax="100"><i></i></div>
   </div>
-  <div id="keys"></div>
+  <div id="banner" role="status"></div>
+  <div id="keys" aria-label="Controls"></div>
   <div id="mobile" hidden><button id="sprint">Sprint</button><button id="drop">Crouch</button><button id="jump">Jump</button></div>
   <button id="resume" hidden>Resume</button>
   <div id="loading" role="status">Preparing the park…</div>

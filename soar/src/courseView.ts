@@ -7,7 +7,7 @@ const pine = 0x15605b, teal = 0x166774, coral = 0xdf5229, gold = 0xf5b338, ivory
 
 /** Static scenery is a single coloured mesh. Only the training surfaces
  * come from the physics mesh. Paint, climbing grips and distant islands are visual. */
-export function courseView(scene: T.Scene, parts: Surface[]) {
+export function courseView(scene: T.Scene, parts: Surface[], meshClouds: boolean) {
   const shapes: T.BufferGeometry[] = [];
   function shape(geo: T.BufferGeometry, color: number, x: number, y: number, z: number) {
     const g = geo.index ? geo.toNonIndexed() : geo;
@@ -122,8 +122,6 @@ export function courseView(scene: T.Scene, parts: Surface[]) {
   box(0, 19.008, 62.35, 16, 0.01, 0.25, gold);
 
   // Layers of floating basalt and quiet cloud banks frame the track.
-  scene.background = new T.Color(0x94d4ed);
-  scene.fog = new T.FogExp2(0xb8dfed, 0.012);
   for (let i = 0; i < 80; i++) {
     const angle = i * 2.4, distance = 73 + random() * 60;
     const x = Math.cos(angle) * distance, z = Math.sin(angle) * distance + 22;
@@ -136,7 +134,7 @@ export function courseView(scene: T.Scene, parts: Surface[]) {
       shape(new T.ConeGeometry(h * 0.19, h, 7), k % 2 ? pine : 0x348770, tx, y + h / 2, tz);
     }
   }
-  for (let i = 0; i < 78; i++) {
+  if (meshClouds) for (let i = 0; i < 78; i++) {
     const x = random() * 230 - 115, z = random() * 225 - 96;
     for (let j = 0; j < 4; j++) {
       const r = random() * 6 + 4;
@@ -146,16 +144,4 @@ export function courseView(scene: T.Scene, parts: Surface[]) {
   const decor = new T.Mesh(mergeGeometries(shapes), new T.MeshLambertMaterial({ vertexColors: true }));
   decor.receiveShadow = true;
   scene.add(decor);
-  const sun = new T.DirectionalLight(0xffedce, 2.08);
-  sun.castShadow = true;
-  sun.shadow.mapSize.setScalar(2048);
-  Object.assign(sun.shadow.camera, { left: -18, right: 18, top: 18, bottom: -18, near: 1, far: 80 });
-  sun.shadow.camera.updateProjectionMatrix();
-  sun.shadow.bias = -0.0001;
-  sun.shadow.normalBias = 0.012;
-  scene.add(sun, sun.target, new T.HemisphereLight(0xd7efff, 0xffdeca, 1.95));
-  return (target: T.Vector3) => {
-    sun.target.position.copy(target);
-    sun.position.copy(target).add(new T.Vector3(19, 26, -14));
-  };
 }

@@ -7,8 +7,11 @@ import { ActionSounds } from '../src/actionSounds';
 import { ChaseCamera } from '../src/camera';
 import { Character } from '../src/character';
 import { areas, courseGeometry, courseWorld } from '../src/course';
+import { coursePicture } from '../src/coursePicture';
 import { courseView } from '../src/courseView';
+import { fallback, GpuRenderer, takeGpuFailure } from '../src/gpu/device';
 import { Flyer, PHYSICS_STEP as STEP } from '../src/flight';
+import { controlHints, movementHints, movementState, playerHud, setReadout } from '../src/hud';
 import { connectedPads, Gamepads, heldControls } from '../src/input';
 import { layout } from '../src/mobile';
 import { CitySolid } from '../src/solid';
@@ -16,55 +19,59 @@ import { Sound } from '../src/sound';
 import { stick, track } from '../src/touch';
 
 const el = (id: string) => document.getElementById(id)!;
-const canvas = el('game') as HTMLCanvasElement;
-const requestedArea = new URLSearchParams(location.search).get('area');
+const query = new URLSearchParams(location.search);
+const requestedArea = query.get('area');
 const startArea = Math.max(0, areas.findIndex(area => area.id === requestedArea));
 const keys = new Set<string>(), pads = new Gamepads();
 const sound = new Sound(import.meta.env.BASE_URL), actions = new ActionSounds(sound);
 
-async function parkRenderer() {
-  if (navigator.gpu && new URLSearchParams(location.search).get('renderer') !== 'webgl') {
-    // The park uses stock materials. Three can translate them and select its
-    // WebGL backend if the browser has no suitable adapter.
-    const { WebGPURenderer } = await import('three/webgpu');
-    const renderer = new WebGPURenderer({ canvas, antialias: true });
-    await renderer.init();
-    canvas.dataset.renderer = 'isWebGPUBackend' in renderer.backend ? 'webgpu' : 'webgl';
-    return renderer;
-  }
-  canvas.dataset.renderer = 'webgl';
-  return new T.WebGLRenderer({ canvas, antialias: true });
-}
-
 async function start() {
-  const renderer = await parkRenderer();
+  const gpuFailure = takeGpuFailure();
+  const gpu = gpuFailure || query.get('renderer') === 'webgl' ? null : await GpuRenderer.create();
+  const placeholder = el('game') as HTMLCanvasElement;
+  const renderer = gpu ?? new T.WebGLRenderer({ canvas: placeholder, antialias: true });
+  const canvas = renderer.domElement;
+  canvas.dataset.renderer = gpu ? 'webgpu' : 'webgl';
+  if (gpu) {
+    canvas.id = placeholder.id;
+    canvas.ariaLabel = placeholder.ariaLabel;
+    placeholder.replaceWith(canvas);
+    gpu.device.pushErrorScope('validation');
+  }
   const scene = new T.Scene(), camera = new T.PerspectiveCamera(53, 1, 0.05, 380);
   const chase = new ChaseCamera();
-  renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = T.PCFShadowMap;
+  const park = coursePicture(renderer, scene, camera);
+  let resized = false;
   function resize() {
-    renderer.setPixelRatio(Math.min(layout ? 1.25 : 1.75, devicePixelRatio));
-    renderer.setSize(innerWidth, innerHeight, false);
+    const ratio = Math.min(layout ? 1.25 : gpu ? 2 : 1.75, devicePixelRatio);
+    renderer.setDrawingBufferSize(innerWidth, innerHeight, ratio);
     camera.aspect = innerWidth / innerHeight;
     camera.updateProjectionMatrix();
+    resized = true;
   }
   resize();
   window.addEventListener('resize', resize);
   const fey = new Character();
-  await Promise.all([CitySolid.ready,
-    fey.load(feyUrl, animationsUrl, leapUrl, airUrl, import.meta.env.BASE_URL + 'animations/moves.glb')]);
-  // Keep the skinned materials and maps without the city's atmosphere hooks.
-  for (const actor of [fey.root, fey.wings]) {
+  const actors = [fey.root, fey.wings];
+  const model = fey.load(feyUrl, animationsUrl, leapUrl, airUrl, import.meta.env.BASE_URL + 'animations/moves.glb');
+  // Prepare wind and action sounds during loading so the first input only starts playback.
+  sound.prepare();
+  await Promise.all([CitySolid.ready, park.ready, model]);
+  // The basic WebGL fallback has no city uniforms. Keep the original
+  // charcoal materials registered with the native renderer.
+  if (!gpu) for (const actor of actors) {
     actor.traverse(m => {
       if (m instanceof T.Mesh) {
         m.material = m.material.clone();
         m.castShadow = m.receiveShadow = true;
       }
     });
-    scene.add(actor);
   }
+  scene.add(...actors);
   const parts = courseGeometry();
-  const light = courseView(scene, parts);
+  courseView(scene, parts, !gpu);
+  park.picture?.playerShadow(actors);
+  park.picture?.prepareShaders([scene]);
   const world = courseWorld(parts);
   const flyer = new Flyer(world);
   let selected = startArea;
@@ -72,15 +79,20 @@ async function start() {
   flyer.walkSpeed = fey.pace.walk;
   flyer.runSpeed = fey.pace.run;
   flyer.sprintSpeed = fey.pace.sprint;
-  Object.assign(window, { soar: { world, flyer, fey, camera, scene } });
+  Object.assign(window, { soar: { world, flyer, fey, camera, scene, renderer, picture: park.picture, gpuFailure } });
 
   const orbit = { yaw: 0, pitch: 0.36 };
   let zoom = 1, climbPitch = 0, slideDrop = 0, snap = true, paused = false;
   let jump = false, walk = false, melee = false, muted = false;
-  let spawn = flyer.spawnId, lastHelp = '';
+  const hud = playerHud(flyer, el('hud'), el('banner'));
+  const speed = el('speed'), state = el('state'), launchButton = el('launch');
+  let spawn = flyer.spawnId, lastHelp = '', padHints = false, hudClock = 1;
   const links = areas.map((area, index) => {
     const a = document.createElement('a');
-    a.href = '?area=' + area.id;
+    const url = new URL(location.href);
+    if (index) url.searchParams.set('area', area.id);
+    else url.searchParams.delete('area');
+    a.href = url.href;
     a.innerHTML = '<kbd>' + (index + 1) + '</kbd><span>' + area.title + '</span>';
     a.title = area.title;
     a.ariaLabel = 'Go to ' + area.title;
@@ -95,8 +107,10 @@ async function start() {
     selected = i;
     flyer.checkpoint = areas[i];
     flyer.respawn();
+    hud.reset();
+    hudClock = 1;
     links.forEach((a, n) => { if (n === i) a.setAttribute('aria-current', 'location'); else a.removeAttribute('aria-current'); });
-    history.replaceState(null, '', i ? links[i].href : location.pathname);
+    history.replaceState(null, '', links[i].href);
     keys.clear(); jump = melee = false;
     sound.reset();
     if (paused) pause();
@@ -119,7 +133,7 @@ async function start() {
   function launch() {
     if (!paused && canLaunch()) flyer.placeAt([0, 20.5, 62], Math.PI, true, [0, -1.5, -24]);
   }
-  el('launch').onclick = launch;
+  launchButton.onclick = launch;
   function key(code: string) {
     if (code === 'Escape') return pause();
     if (code === 'KeyR') return retry();
@@ -138,11 +152,11 @@ async function start() {
   window.addEventListener('keydown', e => {
     if (e.metaKey || e.altKey || e.ctrlKey || (e.code === 'Space' && e.target instanceof HTMLButtonElement)) return;
     if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
-    if (!e.repeat) { sound.unlock(); key(e.code); }
+    if (!e.repeat) { padHints = false; sound.unlock(); key(e.code); }
   });
   window.addEventListener('keyup', e => keys.delete(e.code));
   window.addEventListener('blur', () => { keys.clear(); jump = melee = false; });
-  window.addEventListener('pointerdown', () => sound.unlock());
+  window.addEventListener('pointerdown', () => { padHints = false; sound.unlock(); });
   const look = (dx: number, dy: number) => {
     if (paused) return;
     orbit.yaw -= dx; orbit.pitch = T.MathUtils.clamp(orbit.pitch + dy, -1.1, 1.3);
@@ -160,30 +174,39 @@ async function start() {
       track(el(id), () => key(code), undefined, () => keys.delete(code));
     }
   }
-  function hud() {
-    el('launch').hidden = !canLaunch();
-    const state = flyer.wall ? 'Climbing' : flyer.climb?.lower ? 'Lowering' : flyer.climb ? 'Pull-up' : flyer.mode === 'flying' ? 'Flying'
-      : flyer.mode === 'air' ? 'Airborne' : flyer.sliding ? 'Sliding' : flyer.crouch > 0.5 ? 'Crouching' : 'On foot';
-    el('speed').textContent = Math.hypot(...flyer.vel).toFixed(1);
-    el('state').textContent = state;
-    el('stamina').ariaValueNow = String(Math.round(flyer.stamina * 100));
-    el('stamina').firstElementChild!.setAttribute('style', 'transform:scaleX(' + flyer.stamina + ')');
+  function updateHud(dt: number) {
+    const launchHidden = !canLaunch();
+    if (launchButton.hidden !== launchHidden) launchButton.hidden = launchHidden;
+    if ((hudClock += dt) >= 0.1 || hud.modeChanged) {
+      hudClock = 0;
+      hud.meters();
+      setReadout(speed, Math.hypot(...flyer.vel).toFixed(1));
+      setReadout(state, movementState(flyer, padHints ? 'pad' : move ? 'touch' : 'keys',
+        walk && !keys.has('ShiftLeft') && !keys.has('ShiftRight')));
+    }
+    hud.update(dt);
+    const flying = flyer.mode === 'flying';
     const stance = flyer.wall ? 'Let go' : flyer.sliding || flyer.crouch > 0.5 ? 'Stand' : flyer.canSlide ? 'Slide' : 'Crouch';
-    const id = state + stance + (flyer.canOpenSuit ? 'glide' : '');
+    const jumpAction = flyer.wall ? 'Leap' : flying ? 'Brake' : flyer.canOpenSuit ? 'Glide' : 'Jump';
+    const id = stance + jumpAction + padHints + flyer.mode;
     if (lastHelp === id) return;
     lastHelp = id;
-    const jumpAction = flyer.wall ? 'Leap' : flyer.mode === 'flying' ? 'Hold to catch' : flyer.canOpenSuit ? 'Glide' : 'Jump';
     el('jump').textContent = jumpAction;
-    el('drop').textContent = stance;
-    const help = [['WASD', flyer.wall ? 'Climb' : 'Move'], ['Space', jumpAction],
-      ...(flyer.wall ? [['S + Space', 'Kick off']] : [['Shift', 'Sprint']]), ['C', stance], ['Drag', 'Look']];
-    el('keys').innerHTML = help.map(([k, label]) => '<span><kbd>' + k + '</kbd>' + label + '</span>').join('');
+    el('drop').textContent = flying ? 'Pitch' : stance;
+    launchButton.querySelector('kbd')!.textContent = padHints ? 'Y/△' : 'E';
+    el('retry').querySelector('kbd')!.textContent = padHints ? 'D-pad ←' : 'R';
+    const hints = padHints ? movementHints.pad : movementHints.keys;
+    controlHints(el('keys'), flyer.wall ? hints.wall : flying ? hints.flying : padHints
+      ? [['LS', 'Move'], ['RT/R2', 'Sprint'], ['A/×', jumpAction], ['B/○', stance], ['RS', 'Look']]
+      : [['WASD', 'Move'], ['Shift', 'Sprint'], ['Space', jumpAction], ['C', stance], ['Drag', 'Look']]);
   }
   let clock = performance.now(), acc = 0;
   function frame(now: number) {
     const dt = Math.min(0.1, Math.max(0, now - clock) / 1000);
     clock = now;
     const pad = pads.poll(connectedPads());
+    if (!pad) padHints = false;
+    else if (pad.active && !padHints) { padHints = true; sound.unlock(); }
     if (pad?.pause) pause();
     if (!paused) {
       if (pad?.respawn) retry();
@@ -206,15 +229,15 @@ async function start() {
         // as its starting point, including when she settles on the wall.
         if (!climbing && flyer.climbing) climbPitch = flyer.climb?.lower ? 0 : 0.26;
         chase.followClimb(orbit, flyer, wallYaw);
-        if (flyer.spawnId !== spawn) {
-          spawn = flyer.spawnId;
-          orbit.yaw = flyer.yaw;
-          const area = areas[selected].id;
-          orbit.pitch = flyer.mode === 'flying' ? 0.17 : area === 'bowl' || area === 'flight' ? 0.41 : area === 'ridge' ? 0.12 : 0.24;
-          snap = true;
-        }
         jump = melee = false;
         acc -= STEP;
+      }
+      if (flyer.spawnId !== spawn) {
+        spawn = flyer.spawnId;
+        orbit.yaw = flyer.yaw;
+        const area = areas[selected].id;
+        orbit.pitch = flyer.mode === 'flying' ? 0.17 : area === 'bowl' || area === 'flight' ? 0.41 : area === 'ridge' ? 0.12 : 0.24;
+        snap = true;
       }
       const alpha = flyer.renderAlpha = acc / STEP;
       const p = flyer.renderPos = new T.Vector3(...flyer.prevPos).lerp(new T.Vector3(...flyer.pos), alpha).toArray();
@@ -231,13 +254,23 @@ async function start() {
       camera.lookAt(chase.follow(world, aim, want, camera.position, snap ? 1 : 1 - Math.exp(-15 * dt), dt,
         flyer.mode === 'ground' ? p[1] - flyer.hip : undefined, flyer));
       snap = false;
-      light(aim);
-      hud();
-      renderer.render(scene, camera);
+      updateHud(dt);
     }
-    requestAnimationFrame(frame);
+    if (!paused || resized) {
+      resized = false;
+      park.draw(paused ? 0 : dt, flyer.renderPos ?? flyer.pos);
+    }
   }
   frame(clock);
+  if (gpu) {
+    const error = await gpu.device.popErrorScope();
+    if (error) return fallback('WebGPU startup validation • ' + error.message);
+  }
+  clock = performance.now();
+  requestAnimationFrame(function animate(now) {
+    frame(now);
+    requestAnimationFrame(animate);
+  });
   el('loading').hidden = true;
 }
 start().catch(error => {

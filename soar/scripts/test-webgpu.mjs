@@ -73,6 +73,77 @@ async function startCity(query, expected, hideGPU, quality, w, h) {
   return page;
 }
 
+async function checkRecovery(page, ready) {
+  // Trigger an actual browser validation error after startup. Recover once
+  // without making the original link permanently opt out of WebGPU.
+  const url = page.url();
+  const recovery = page.waitForEvent('framenavigated');
+  await page.evaluate(() => {
+    const { device } = soar.renderer;
+    device.createShaderModule({ label: 'Recovery probe', code: 'invalid shader' });
+    // Flush while the game's frame loop is paused.
+    void device.queue.onSubmittedWorkDone();
+  });
+  await recovery;
+  await ready();
+  assert.equal(page.url(), url);
+  assert.equal(await page.evaluate(() => soar.renderer.domElement.dataset.renderer), 'webgl');
+  assert.match(await page.evaluate(() => soar.gpuFailure), /GPUValidationError/);
+  await page.reload();
+  await ready();
+  assert.equal(await page.evaluate(() => soar.renderer.domElement.dataset.renderer), 'webgpu');
+  assert.equal(await page.evaluate(() => soar.gpuFailure), null);
+}
+
+async function movementPark() {
+  const park = await open('/course/?area=ridge', false, { width: 1280, height: 720 });
+  const ready = () => park.waitForFunction(() => window.soar && document.querySelector('#loading').hidden);
+  await ready();
+  // Three's generic WebGPU backend also reports webgpu on the canvas.
+  // Ensure the park is actually running the same render passes as the city.
+  assert.ok(await park.evaluate(async () => {
+    const { GpuPicture } = await import('/src/gpu/picture.ts');
+    const { GpuRenderer } = await import('/src/gpu/device.ts');
+    return soar.picture instanceof GpuPicture && soar.renderer instanceof GpuRenderer;
+  }));
+  assert.equal(await park.getByRole('meter').count(), 2);
+  await park.evaluate(() => { soar.flyer.stamina = 0.3; });
+  await park.waitForFunction(() => Number(document.querySelector('#stamina').ariaValueNow) < 60);
+  await park.evaluate(() => {
+    const pad = { mapping: 'standard', connected: true, axes: [0, 0, 0.4, 0], buttons: [] };
+    Object.defineProperty(navigator, 'getGamepads', { configurable: true, value: () => [pad] });
+  });
+  await park.waitForFunction(() => document.querySelector('#keys kbd').textContent === 'LS');
+  await park.evaluate(() => delete navigator.getGamepads);
+  await park.keyboard.press('Escape');
+  await park.setViewportSize({ width: 844, height: 390 });
+  await park.waitForFunction(() => soar.renderer.domElement.width === 844);
+  await park.keyboard.press('Digit6');
+  await park.waitForFunction(() => !document.querySelector('#launch').hidden);
+  await park.keyboard.press('KeyE');
+  await park.waitForFunction(() => soar.flyer.mode === 'flying' && document.querySelector('#keys').textContent.includes('Flare'));
+  await park.evaluate(() => soar.renderer.device.queue.onSubmittedWorkDone());
+  // Without a grab or a flare, the practice launch ends against the wall.
+  await park.waitForFunction(() => soar.flyer.mode === 'crashed' && document.querySelector('#banner.show'));
+  await park.keyboard.press('KeyR');
+  assert.equal(await park.locator('#banner').textContent(), '');
+  assert.equal(new URL(park.url()).searchParams.get('area'), 'flight');
+  await checkRecovery(park, ready);
+  await park.close();
+
+  for (const hideGPU of [false, true]) {
+    const query = hideGPU ? '' : '?renderer=webgl';
+    const page = await open('/course/' + query, hideGPU, { width: 960, height: 540 });
+    await page.waitForFunction(() => document.querySelector('#loading').hidden);
+    assert.equal(await page.locator('#game').getAttribute('data-renderer'), 'webgl');
+    await page.keyboard.press('Digit3');
+    const url = new URL(page.url());
+    assert.equal(url.searchParams.get('area'), 'banks');
+    assert.equal(url.searchParams.get('renderer'), hideGPU ? null : 'webgl');
+    await page.close();
+  }
+}
+
 async function city(query, expected, hideGPU = false) {
   const page = await startCity(query, expected, hideGPU, 'High', width, height);
   await page.evaluate(() => advance(4));
@@ -215,26 +286,7 @@ async function city(query, expected, hideGPU = false) {
     assert.ok(await page.evaluate(() => soar.picture.clouds.ballCounts.some((n) => n > 0)));
     assert.equal(await page.evaluate(() => soar.renderer.domElement.dataset.renderer), 'webgpu');
 
-    // Trigger an actual browser validation error after startup. Recover once
-    // without making the original link permanently opt out of WebGPU.
-    const url = page.url();
-    const recovery = page.waitForEvent('framenavigated');
-    await page.evaluate(() => {
-      const { device } = soar.renderer;
-      device.createShaderModule({ label: 'Recovery probe', code: 'invalid shader' });
-      // Flush while the game's frame loop is paused.
-      void device.queue.onSubmittedWorkDone();
-    });
-    await recovery;
-    const ready = () => page.waitForFunction(() => window.tick && window.soar && !document.querySelector('#loading'));
-    await ready();
-    assert.equal(page.url(), url);
-    assert.equal(await page.evaluate(() => soar.renderer.domElement.dataset.renderer), 'webgl');
-    assert.match(await page.evaluate(() => soar.gpuFailure), /GPUValidationError/);
-    await page.reload();
-    await ready();
-    assert.equal(await page.evaluate(() => soar.renderer.domElement.dataset.renderer), 'webgpu');
-    assert.equal(await page.evaluate(() => soar.gpuFailure), null);
+    await checkRecovery(page, () => page.waitForFunction(() => window.tick && window.soar && !document.querySelector('#loading')));
   }
   await page.close();
 }
@@ -531,10 +583,7 @@ try {
   await city('', 'webgpu');
   if (benchmark) await city('&renderer=webgl', 'webgl');
   await city('', 'webgl', true);
-  const park = await open('/course/?area=ridge');
-  await park.waitForFunction(() => document.querySelector('#loading').hidden);
-  assert.equal(await park.locator('#game').getAttribute('data-renderer'), 'webgpu');
-  await park.close();
+  await movementPark();
   assert.deepEqual(errors, []);
   console.log('WebGPU city, movement park and WebGL fallback passed.');
 } finally {
