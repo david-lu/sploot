@@ -1080,7 +1080,9 @@ export function paintKernel(language: 'glsl' | 'wgsl' = 'glsl', r = PAINT_RADIUS
     weights.forEach((w, k) => {
       if (!w) return;
       const weight = (w / totals[k]).toFixed(10);
-      code += `m[${k}] += c * ${weight}; sq[${k}] += c * c * ${weight};\n`;
+      code += wgsl
+        ? `m[${k}] += vec4f(c, dot(c, c)) * ${weight};\n`
+        : `m[${k}] += c * ${weight}; sq[${k}] += c * c * ${weight};\n`;
     });
   }
   return code;

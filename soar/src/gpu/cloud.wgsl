@@ -256,6 +256,7 @@ struct PuffVertex {
   @location(4) @interpolate(flat) bank: vec3f,
   @location(5) @interpolate(flat) centre: vec3f,
   @location(6) lighting: vec4f,
+  @location(7) pressure: vec4f,
 }
 fn nearby(metres: f32) -> f32 {
   return 1.-smoothstep(f.transition.x, max(f.transition.y, f.transition.x+.01), metres);
@@ -294,17 +295,20 @@ fn surface(b: Ball, dir: vec3f, scale: vec3f, r: f32) -> vec3f {
     facing = mix(.5*(fa+fb),facing,t);
   }
   let bank = vec3f(b.form.y,b.radii.w,r);
-  var result = PuffVertex(f.vp*vec4f(p,1),p,n,(p-b.form.xyz)/b.extent.xyz,facing,bank,b.form.xyz,vec4f(0));
+  var result = PuffVertex(f.vp*vec4f(p,1),p,n,(p-b.form.xyz)/b.extent.xyz,facing,bank,b.form.xyz,vec4f(0),vec4f(0));
   if fastLighting {
     let eye = p-f.eye.xyz;
-    let pigment = cloudPaint(result,normalize(eye),length(eye),length(eye)/f.eye.w).paint;
-    result.lighting = vec4f(sqrt(max(pigment.rgb,vec3f(0))),pigment.a);
+    let colour = cloudPaint(result,normalize(eye),length(eye),length(eye)/f.eye.w);
+    result.lighting = vec4f(sqrt(max(colour.paint.rgb,vec3f(0))),colour.paint.a);
+    result.pressure = colour.marks;
   }
   return result;
 }
 
 fn cloudAt(p: vec3f, reach: f32, width: f32) -> f32 {
-  let sample = volumeAt(p,log2(max(reach/44.,1.)));
+  // For cached light, take the nearest density mip at each fixed probe.
+  let lod = log2(max(reach/44.,1.));
+  let sample = volumeAt(p,select(lod,round(lod),fastLighting));
   return saturate((sample-.5)/width+.5);
 }
 fn cloudOcclusion(p: vec3f, n: vec3f, underside: f32) -> f32 {
@@ -422,9 +426,10 @@ fn cloudTones(light: f32, feather: f32, width: f32, soft: f32) -> vec3f {
   return vec3f(sun,face,.02*face+.62*peak+.32*highlight*highlight);
 }
 
+const PUFF_FADE_START = 22.;
 fn puffCoverage(rim: f32, metres: f32, pixel: vec2f) -> f32 {
   let a = smoothstep(.02,.30+.45*f.atmosphere.w,rim);
-  let fade = smoothstep(22.,112.,metres);
+  let fade = smoothstep(PUFF_FADE_START,112.,metres);
   var threshold = .5;
   if metres<160. {
     let order = array<f32,9>(0,7,3,6,5,2,4,1,8);
@@ -562,6 +567,19 @@ fn cloudPaint(v: PuffVertex, ray: vec3f, dist: f32, foot: f32) -> CloudPigment {
   let crest = smoothstep(.32,.88,max(edge,arc))*smoothstep(.22,.78,beam);
   let c = pigment*pigment;
   let rgb = mix(c,max(c,crestInk),crest*.56*smoothstep(-.34,.45,diffuse)*day);
+  if fastLighting {
+    // Record the bank's brush settings with its lighting. Sample the fine
+    // pigment once at the visible surface, after the puffs occlude each other.
+    if f.pigment.x<=0. || (f.cloud.z==0. && f.transition.y<=0.) {
+      return CloudPigment(vec4f(rgb,1.-sun),vec4f(0));
+    }
+    let size = textureSampleLevel(water,repeatLinear,v.centre/815.,1).r;
+    let amount = 1.-pow(1.-f.folds.z,2.2+1.6*deck);
+    let dry = f.awayBounce.w+f.strokes.x*(1.+bounce*f.strokes.y)+f.strokes.z*sun+f.strokes.w*beam;
+    let band = (128.+127.*(custom*pressure+bouncePressure))/255.;
+    let weights = vec4f(band,size,.25*dry*(1.-amount)*(1.-custom),amount*(1.-custom));
+    return CloudPigment(vec4f(rgb,1.-sun),weights);
+  }
   let marks = strokePressure(v,nb,dist,foot,deck,sun,beam,custom,pressure,bounce,bouncePressure,sheen);
   return CloudPigment(vec4f(rgb,1.-sun),marks);
 }
@@ -700,8 +718,8 @@ struct CloudOutput {
   let dist = distance(f.eye.xyz,v.p);
   let foot = max(.001,max(length(dpdx(v.p)),length(dpdy(v.p))));
   let alpha = puffCoverage(v.facing,dist,v.clip.xy);
-  if alpha==0. { discard; }
-  var colour = CloudPigment(v.lighting,vec4f(128./255.,.5,.5,1));
+  if !fastLighting && alpha==0. { discard; }
+  var colour = CloudPigment(v.lighting,v.pressure);
   if fastLighting { colour.paint = vec4f(v.lighting.rgb*v.lighting.rgb,v.lighting.a); }
   else { colour = cloudPaint(v,ray,dist,foot); }
   let span = max(clamp(v.bank.z*.3,8.,60.),dist*.035);

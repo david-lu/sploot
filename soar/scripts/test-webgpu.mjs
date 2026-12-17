@@ -273,7 +273,22 @@ async function capture(backend, quality) {
       debug = await screenshot();
       await toggle();
     }
-    frames.push({ name, state, png, debug });
+    // A missing fold wash barely moves the full-frame average. Render the
+    // same instant without it to measure the actual brushwork on a lit bank.
+    let dry;
+    if (backend === 'webgpu' && quality === 'High' && name === 'Clear day 674m away') {
+      await page.evaluate(async () => {
+        const { picture } = soar;
+        const wash = picture.clouds.foldWash;
+        const amount = wash.value;
+        wash.value = 0;
+        picture.render(0);
+        wash.value = amount;
+        await drain();
+      });
+      dry = await screenshot();
+    }
+    frames.push({ name, state, png, debug, dry });
   }
   async function move(y, heading, relative = false) {
     await page.evaluate(
@@ -332,6 +347,10 @@ async function compareViews(quality) {
         const ctx = canvas.getContext('2d', { willReadFrequently: true });
         const pixels = [];
         for (const png of images) {
+          if (!png) {
+            pixels.push(null);
+            continue;
+          }
           const bitmap = await createImageBitmap(await (await fetch('data:image/png;base64,' + png)).blob());
           canvas.width = bitmap.width;
           canvas.height = bitmap.height;
@@ -339,7 +358,17 @@ async function compareViews(quality) {
           bitmap.close();
           pixels.push(ctx.getImageData(0, 0, canvas.width, canvas.height).data);
         }
-        const [a, b, redA, redB] = pixels;
+        const [a, b, redA, redB, dry] = pixels;
+        if (dry) {
+          let marks = 0;
+          for (let y = 347; y < 441; y++) {
+            for (let x = 800; x < 1000; x++) {
+              const offset = 4 * (y * canvas.width + x);
+              if (Math.abs(b[offset] - dry[offset]) > 8) marks++;
+            }
+          }
+          if (marks < 100) throw Error('Missing High cloud fold wash (' + marks + ' changed pixels)');
+        }
         // A few bright strokes can disappear in a full-frame average. Restrict
         // this close-up to pixels covered by both renderers' red debug strokes.
         const marked = (red, normal, i) => red[i] - normal[i] - red[i + 1] + normal[i + 1] > 60;
@@ -353,7 +382,7 @@ async function compareViews(quality) {
         if (redA && count < 1000) throw Error('Missing building pencil strokes');
         return sum / (count * 3);
       },
-      a.debug ? [a.png, b.png, a.debug, b.debug] : [a.png, b.png]
+      [a.png, b.png, a.debug, b.debug, b.dry]
     );
     console.log(a.name, error.toFixed(2));
     if (a.debug) assert.ok(error < 15, 'Building edge colours diverged from WebGL');

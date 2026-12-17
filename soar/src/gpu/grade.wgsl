@@ -56,7 +56,8 @@ fn paint(inputColor: vec4f, uv: vec2f, dist: f32) -> vec3f {
                          textureSampleLevel(coverage,linear,uv+dy,0).a-textureSampleLevel(coverage,linear,uv-dy,0).a);
     protect = wash*smoothstep(0.,1.,length(gradient));
   }
-  if f.folds.z*f.pigment.x>0. && dist>=f.material.w {
+  // Cached clouds are painted in compose, so these two views alias.
+  if f.blur.z==0. && f.folds.z*f.pigment.x>0. && dist>=f.material.w {
     let base = textureSampleLevel(auxiliary,linear,uv,0);
     let cloud = textureSampleLevel(coverage,linear,uv,0);
     let change = length(cloud.rgb-base.rgb)/max(length(cloud.rgb+base.rgb),.0001);
@@ -67,8 +68,8 @@ fn paint(inputColor: vec4f, uv: vec2f, dist: f32) -> vec3f {
   if radius<.6 { return inputColor.rgb; }
   let stride = min(radius/3.,1.35);
   var c: vec3f;
-  var m: array<vec3f,8>;
-  var sq: array<vec3f,8>;
+  // Each sector needs RGB and the sum of the three second moments.
+  var m: array<vec4f,8>;
   if f.blur.z>0. {
     let stepPx = 1.5*stride;
     // SHORT_KERNEL
@@ -78,9 +79,9 @@ fn paint(inputColor: vec4f, uv: vec2f, dist: f32) -> vec3f {
   }
   var acc = vec4f(0);
   for (var k=0;k<8;k++) {
-    let mean = m[k];
-    let variance = abs(sq[k]-mean*mean);
-    let weight = 1./(1.+min(500.*(variance.r+variance.g+variance.b),100.));
+    let mean = m[k].rgb;
+    let variance = abs(m[k].a-dot(mean,mean));
+    let weight = 1./(1.+min(500.*variance,100.));
     acc += vec4f(mean*weight,weight);
   }
   let painted = acc.rgb/acc.w;
