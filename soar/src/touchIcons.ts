@@ -26,10 +26,6 @@ const paths = {
   'Open crate': 'M3 7l9-5 9 5v10l-9 5-9-5zm0 0 9 5 9-5m-9 5v10M7.5 4.5l9 5V13',
   Respawn: 'M3 4v6h6M3.5 10a9 9 0 1 1 1 7',
   Look: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
-  Altitude: 'm2 19 8-15 5 9 3-5 5 11ZM7 10l3 2 3-2',
-  Airspeed: 'M3 8h10a3 3 0 1 0-3-3M2 12h17a3 3 0 1 0-3-3M5 16h9a3 3 0 1 1-3 3',
-  Health: 'M12 21C9 18 2 14 2 8a5.5 5.5 0 0 1 10-3 5.5 5.5 0 0 1 10 3c0 6-7 10-10 13Z',
-  Stamina: 'M14 2 4 14h7l-1 8 10-13h-7Z',
 };
 
 export type TouchIcon = keyof typeof paths;

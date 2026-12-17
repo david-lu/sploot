@@ -22,7 +22,7 @@ import { Bow, canAim, type ArrowImpact } from './bow';
 import { BowView } from './bowView';
 import { loadCharcoal } from './charcoal';
 import { ATTACKS, type Controls, Flyer, LAND_FROM, LAND_LOOK, LANDING_TIME, PHYSICS_STEP as STEP, REACH } from './flight';
-import { connectedPads, Gamepads, heldControls } from './input';
+import { connectedPads, Gamepads, hasShortcutModifier, heldControls, menuIndex } from './input';
 import { ITEMS } from './inventory';
 import { HAZE, SKY, WISP_FADE, WorldView } from './scene';
 import { CHAIN_RANGE, EXECUTE_CHEST, EXECUTE_HIT_RADIUS, Gunners, HIT_RADIUS, type Gunner } from './npcs';
@@ -39,6 +39,8 @@ import { ThreatRing } from './threat';
 import { Sky } from './sky';
 import { SunGlare } from './glare';
 import { el, Panel } from './panel';
+import { debugEnabled } from './panelLayout';
+import { adjustSetting, playerSettings } from './playerSettings';
 import { PERSONAL, PITCH_RANGE, validPitchStrength } from './share';
 import { sharePanel } from './sharePanel';
 import { HAZE_BETA, UPPER_RISE, validHazeProfile, type HazeProfile } from './haze';
@@ -63,6 +65,9 @@ import { ActionSounds } from './actionSounds';
 import { AMBIENT_SOUNDS, Sound, validAmbientSound } from './sound';
 import { UPDRAFT_NAMES, makeWorld, type Vec3 } from './world';
 
+const query = new URLSearchParams(location.search);
+const debug = debugEnabled(query);
+document.documentElement.classList.toggle('debug', debug);
 const world = makeWorld();
 const flyer = new Flyer(world);
 
@@ -72,7 +77,7 @@ const flyer = new Flyer(world);
 // in (what she'd stand on or fly past), then carries on.
 const DEG = 180 / Math.PI;
 const linked = (() => {
-  const q = new URLSearchParams(location.search), at = q.get('at')?.split(',') ?? [], c = (q.get('cam') ?? '').split(',').map(Number);
+  const at = query.get('at')?.split(',') ?? [], c = (query.get('cam') ?? '').split(',').map(Number);
   const n = at.map(Number);
   const place = n.length >= 5 && [0, 1, 2, 3].every((i) => Number.isFinite(n[i]))
     ? { pos: [n[0], n[1], n[2]] as Vec3, yaw: n[3] / DEG, flying: at[4] === 'f', noclip: at[4] === 'n', vel: (n.length >= 8 && n.slice(5, 8).every(Number.isFinite) ? n.slice(5, 8) : [0, 0, 0]) as Vec3 }
@@ -604,8 +609,16 @@ const keys = new Set<string>();
 let walkToggled = false, capsLocked = false;
 const gamepads = new Gamepads();
 let padHints = false;
+const pauseMenu = document.getElementById('paused')!;
+const resumeButton = document.getElementById('resume')!;
+const resetButton = document.getElementById('reset')!;
+const pauseButtons = Array.from(pauseMenu.querySelectorAll('button'));
 const inventory = document.querySelector<HTMLDialogElement>('#inventory')!;
 const inventoryButton = document.getElementById('open-inventory')!;
+const settings = document.querySelector<HTMLDialogElement>('#settings')!;
+const settingsButton = document.getElementById('open-settings')!;
+const closeSettings = document.getElementById('close-settings')!;
+const settingControls = Array.from(settings.querySelectorAll<HTMLElement>('button, input, select'));
 const closeInventory = document.getElementById('close-inventory')!;
 const inventoryItems = document.getElementById('inventory-items')!;
 const inventoryInfo = document.getElementById('inventory-info')!;
@@ -629,29 +642,66 @@ function fillInventoryGrid() {
   // Fill out the grid without limiting how many stacks the player can carry.
   while (inventoryItems.childElementCount < 20) inventoryItems.append(el('li', { ariaHidden: 'true' }));
 }
-let resumeMouseLook = false;
 function toggleInventory() {
   if (inventory.open) {
     inventory.close();
-    syncPause();
-    if (resumeMouseLook && !paused) mouseMode(true);
+    resumeFromMenu();
+    if (playerPaused) inventoryButton.focus();
     return;
   }
-  resumeMouseLook = cam.free;
   fillInventoryGrid();
   inventory.showModal();
   syncPause();
 }
-inventoryButton.addEventListener('click', () => {
-  inventoryButton.blur();
-  usePadHints(false);
-  toggleInventory();
+function toggleSettings() {
+  if (settings.open) {
+    settings.close();
+    syncPause();
+    settingsButton.focus();
+  } else {
+    syncPlayerSettings();
+    settings.showModal();
+    syncPause();
+  }
+}
+resumeButton.addEventListener('click', togglePause);
+inventoryButton.addEventListener('click', toggleInventory);
+settingsButton.addEventListener('click', toggleSettings);
+closeSettings.addEventListener('click', toggleSettings);
+settings.addEventListener('cancel', e => { e.preventDefault(); toggleSettings(); });
+resetButton.addEventListener('click', resetFromMenu);
+// Leave app switching to the OS. Some browsers also advance focus when
+// they deliver Alt+Tab to the page. Keep the current menu selection then.
+document.addEventListener('keydown', e => {
+  if (e.code !== 'Tab' || !e.altKey || !(e.target instanceof HTMLElement)) return;
+  const selected = e.target;
+  const menu = selected.closest('#paused, #inventory, #settings');
+  if (!menu) return;
+  requestAnimationFrame(() => {
+    if (document.hasFocus() && menu.contains(document.activeElement) && document.activeElement !== selected) {
+      selected.focus({ preventScroll: true });
+    }
+  });
+});
+function moveMenuFocus(step: number) {
+  const controls = settings.open ? settingControls : pauseButtons;
+  const index = controls.findIndex(control => control === document.activeElement);
+  controls[menuIndex(index, step, controls.length)].focus();
+}
+// Tab navigates menus instead of toggling fullscreen, even after a click on the background.
+document.addEventListener('keydown', e => {
+  if (hasShortcutModifier(e)) return;
+  const inPause = pauseMenu.classList.contains('show') && (e.target === document.body || pauseMenu.contains(e.target as Node));
+  if (!inPause && !settings.open) return;
+  if (e.code !== 'Tab' && !(inPause && (e.code === 'ArrowDown' || e.code === 'ArrowUp'))) return;
+  e.preventDefault();
+  moveMenuFocus(e.code === 'ArrowUp' || (e.code === 'Tab' && e.shiftKey) ? -1 : 1);
 });
 closeInventory.addEventListener('click', toggleInventory);
 inventory.addEventListener('cancel', e => { e.preventDefault(); toggleInventory(); });
 // Cycle between the selected stack and Close without toggling fullscreen.
 inventory.addEventListener('keydown', e => {
-  if (e.code !== 'Tab') return;
+  if (e.code !== 'Tab' || hasShortcutModifier(e)) return;
   e.preventDefault();
   const selected = inventoryItems.querySelector<HTMLInputElement>('input:checked');
   if (selected && document.activeElement === closeInventory) selected.focus();
@@ -659,13 +709,15 @@ inventory.addEventListener('keydown', e => {
 });
 const inFullscreen = () => document.documentElement.classList.contains('fullscreen');
 function updatePauseHint() {
-  const key = padHints ? 'Menu / Options' : inFullscreen() ? 'P' : 'Esc';
-  document.querySelector('#paused span')!.textContent = layout && !padHints ? 'Tap to resume' : `${key} to carry on`;
+  resumeButton.querySelector('kbd')!.textContent = padHints ? 'Menu / Options' : inFullscreen() ? 'P' : 'Esc';
+  resumeButton.setAttribute('aria-keyshortcuts', inFullscreen() ? 'P' : 'Escape P');
 }
 function usePadHints(on: boolean) {
   if (padHints === on) return;
   padHints = on;
   inventoryButton.querySelector('kbd')!.textContent = on ? 'View/Share' : 'I';
+  settingsButton.querySelector('kbd')!.textContent = on ? 'Y/△' : 'S';
+  resetButton.querySelector('kbd')!.textContent = on ? 'D-pad ←' : 'R';
   closeInventory.querySelector('kbd')!.textContent = on ? 'B/○' : 'I';
   updatePauseHint();
   hudClock = 1;
@@ -707,32 +759,61 @@ function respawnAtCheckpoint() {
   bannerEl.textContent = '';
   bannerEl.classList.remove('show');
 }
+function resetFromMenu() {
+  respawnAtCheckpoint();
+  togglePause();
+}
 function togglePause() {
   if (inventory.open) { toggleInventory(); return; }
+  if (settings.open) { toggleSettings(); return; }
   playerPaused = !playerPaused;
+  if (playerPaused) {
+    syncPause();
+    resumeButton.focus();
+  } else {
+    // Release focus immediately so a Tab before the next paint goes to fullscreen.
+    pauseMenu.querySelector<HTMLElement>(':focus')?.blur();
+    resumeFromMenu();
+  }
+}
+let resumeMouseLook = false;
+function resumeFromMenu() {
   syncPause();
+  // Only a deliberate resume may recapture the pointer. Alt-Tab back never does.
+  if (!paused) mouseMode(resumeMouseLook);
 }
 function syncPause() {
   backgroundSince = undefined;
-  const settingsOpen = !!layout && !inFullscreen() && !document.documentElement.classList.contains('panel-collapsed');
-  const on = playerPaused || settingsOpen || inventory.open || !!portrait?.matches || document.hidden || !document.hasFocus();
-  document.getElementById('paused')!.classList.toggle('show', on && !inventory.open && !settingsOpen);
-  touch?.setPaused(on);
+  const sidebarOpen = debug && !!layout && !inFullscreen() && !document.documentElement.classList.contains('panel-collapsed');
+  const on = playerPaused || sidebarOpen || inventory.open || !!portrait?.matches || document.hidden || !document.hasFocus();
+  // Losing focus suspends play without opening the menu or changing its selection.
+  pauseMenu.classList.toggle('show', playerPaused && !inventory.open && !settings.open && !sidebarOpen);
+  touch?.setPaused(playerPaused);
   if (paused === on) return;
   paused = on;
   sound.pause(paused);
-  if (paused) { endDrag(); mouseMode(false); }
-  else last = undefined; // Don't simulate time spent in another tab.
-  if (inFullscreen()) syncPointerLock();
+  if (paused) {
+    resumeMouseLook = cam.free;
+    endDrag();
+    mouseMode(false);
+  } else last = undefined; // Don't simulate time spent in another tab.
   mouseLook.disabled = paused;
   clearInput();
 }
 window.addEventListener('keydown', (e) => {
-  if (e.repeat || e.altKey || e.metaKey || e.ctrlKey) return;
+  if (e.repeat || hasShortcutModifier(e)) return;
+  if (settings.open) {
+    if (e.code === 'KeyP') toggleSettings();
+    return;
+  }
   if (e.code === 'KeyI') { usePadHints(false); toggleInventory(); return; }
   // The browser reserves Escape to leave fullscreen.
   if (e.code === 'KeyP' || (e.code === 'Escape' && !inFullscreen())) {
     usePadHints(false); togglePause(); return;
+  }
+  if (playerPaused && !inventory.open) {
+    if (e.code === 'KeyR') { usePadHints(false); resetFromMenu(); return; }
+    if (e.code === 'KeyS') { usePadHints(false); toggleSettings(); return; }
   }
   if (e.code === 'KeyM') {
     options.sound = !options.sound;
@@ -778,17 +859,35 @@ document.addEventListener('visibilitychange', syncPause);
 portrait?.addEventListener('change', () => { syncPause(); resize(); });
 window.addEventListener('focus', () => {
   // A button pressed in another tab shouldn't trigger a jump or reset on return.
-  gamepads.poll(connectedPads());
+  gamepads.poll(connectedPads(), playerPaused);
   syncPause();
 });
 
 function readController(seconds: number) {
   if (!document.hasFocus()) return;
-  const pad = gamepads.poll(connectedPads());
+  const pad = gamepads.poll(connectedPads(), playerPaused);
   if (!pad) { usePadHints(false); return; }
   if (pad.active) usePadHints(true);
+  if (playerPaused && !inventory.open && pad.menuStep) moveMenuFocus(pad.menuStep);
+  if (settings.open) {
+    if (pad.crouch || pad.pause || pad.interact) toggleSettings();
+    else if (pad.menuAdjust) adjustSetting(document.activeElement, pad.menuAdjust);
+    else if (pad.jump) {
+      const current = document.activeElement;
+      if (current === closeSettings) toggleSettings();
+      else if (current instanceof HTMLInputElement && current.type === 'checkbox') current.click();
+      else adjustSetting(current, 1);
+    }
+    return;
+  }
   if (pad.inventory || (inventory.open && pad.crouch)) { toggleInventory(); return; }
   if (pad.pause) { togglePause(); return; }
+  if (playerPaused && !inventory.open) {
+    if (pad.respawn) { resetFromMenu(); return; }
+    if (pad.interact) { toggleSettings(); return; }
+    if (pad.jump) pauseButtons.find(button => button === document.activeElement)?.click();
+    return;
+  }
   if (paused) return;
   // A frame can run zero or many physics steps. Keep taps until the next step consumes them.
   summonPressed ||= pad.summon;
@@ -803,13 +902,13 @@ function readController(seconds: number) {
   return pad;
 }
 
-// Drag or use the right stick to look or steer. The wheel zooms.
+// Look or steer with the mouse or right stick. The wheel zooms.
 let pointerHeld = false;
 const cam = {
   /** 'path' follows her flight direction and 'body' follows her nose and roll. */
   mode: 'path' as 'path' | 'body', yaw: TOWER_VIEW.yaw, pitch: TOWER_VIEW.pitch, zoom: 1,
-  get dragging() { return !paused && (pointerHeld || !!touch?.looking || (inFullscreen() && document.pointerLockElement === canvas)); },
-  /** The Camera panel's Mouse look switch, independent of fullscreen. */
+  get dragging() { return !paused && (pointerHeld || !!touch?.looking || document.pointerLockElement === canvas); },
+  /** Windowed mouse look requested with a click or the Camera panel switch. */
   free: false,
 };
 const canvas = renderer.domElement;
@@ -963,6 +1062,7 @@ let syncLightPanel: () => void;
 let syncCloudGradient: () => void;
 let syncWallPanel: () => void;
 let syncQualityPanel: ReturnType<typeof qualityPanel>;
+let syncPlayerSettings: () => void;
 let buildingDetail: BuildingLevels;
 const inspectWalls = { mask: false, gray: false };
 /** The options as they stand, put to work (and kept). */
@@ -971,7 +1071,10 @@ function applyOptions() {
   cam.mode = options.sick ? 'body' : 'path';
   flyer.diveStrength = options.diveStrength;
   flyer.flareStrength = options.flareStrength;
-  for (const id of ['help', 'anim', 'hud', 'fps', 'where'] as const) document.getElementById(id)!.classList.toggle('hidden', !options[id]);
+  for (const id of ['help', 'anim', 'hud', 'fps', 'where'] as const) {
+    const visible = debug ? options[id] : id === 'hud';
+    document.getElementById(id)!.classList.toggle('hidden', !visible);
+  }
   // Draw distance: nothing's drawn past it (the haze has nearly all of it by then).
   camera.far = options.draw * 1.1;
   camera.updateProjectionMatrix();
@@ -1032,7 +1135,7 @@ function applyOptions() {
   city.paint.occlusion.wallGray.value = picture.tone.grayscale = inspectWalls.gray;
   syncWallPanel();
   picture.setPaint(options.paintFilter, options.paintFrom);
-  city.setEdgeStyle(options.edgeDebug, options.edgeWidth, options.edgeSketch, options.edgeWobble, options.edgeOpacity);
+  city.setEdgeStyle(debug && options.edgeDebug, options.edgeWidth, options.edgeSketch, options.edgeWobble, options.edgeOpacity);
   // (In the tone curve's pass, on the finished picture: not CSS filters on the canvas, which cost a pass of their own.)
   picture.tone.setGrade(options.gradeBright, options.gradeContrast, options.gradeSat, options.gradeTint, options.gradeTintAmount);
   panel.show('Style preset', skyNow());
@@ -1072,7 +1175,7 @@ function applyOptions() {
     options.cloudBounce ? options.cloudBounceAmount : 0, options.cloudBounceTexture,
   );
   // Keep the saved preference from the old arrow display.
-  view.setFlowTubes(options.arrows);
+  view.setFlowTubes(debug && options.arrows);
   view.setWispRange(options.wispDraw, q.longWisps);
   view.fullWisps = q.wispDetail;
   view.setDistantWisps(options.distantWisps);
@@ -1083,6 +1186,7 @@ function applyOptions() {
   SHADOW_REACH = options.shadowReach;
   { const c = sun.shadow.camera; c.left = c.bottom = -SHADOW_REACH; c.right = c.top = SHADOW_REACH; c.updateProjectionMatrix(); }
   sound.set(options.sound, options.volume);
+  if (settings.open) syncPlayerSettings();
   // Keep the chosen size through loading, camera cuts and combat. Only
   // use frame time to vary it when the player enables adaptive sharpness.
   requestedRatio = Math.min(CLEAR.sharp, options.sharp);
@@ -1095,7 +1199,7 @@ function applyOptions() {
   if (sharing.previewing) return;
   try { localStorage.setItem('soar.options', JSON.stringify(options)); } catch { /* (not kept, then) */ }
 }
-const panel = new Panel();
+const panel = new Panel(debug);
 let sharing: ReturnType<typeof sharePanel>;
 let mouseLook: HTMLInputElement;
 {
@@ -1178,10 +1282,10 @@ let mouseLook: HTMLInputElement;
   const overlay = (key: 'help' | 'hud' | 'fps' | 'anim' | 'where', label: string, tip: string) =>
     panel.toggle(readouts, { label, tip, value: options[key], set: (on) => { options[key] = on; hudClock = 1; applyOptions(); } });
   overlay('help', 'Instructions', 'Show controls for the current movement mode.');
-  overlay('hud', 'Flight readout', 'Show altitude, speed, glide, health and stamina in the top left.');
+  overlay('hud', 'HUD', 'Show health and stamina in the top left.');
   overlay('fps', 'Frame rate', 'Show frame rate, frame times and pixel ratio.');
   overlay('anim', 'Animation state', 'Show the current animation blend.');
-  overlay('where', 'Position readout', 'Show player and camera coordinates.');
+  overlay('where', 'Position readout', 'Show flight data and movement state alongside player and camera coordinates.');
   panel.button(readouts, { label: 'Copy position', tip: 'Copy player and camera state as JSON for soar.goTo().', click: () => void copyWhere() });
 
   const movement = panel.debugSection('Movement');
@@ -1490,7 +1594,7 @@ let mouseLook: HTMLInputElement;
 
   const personalLabels: Record<Exclude<keyof typeof PERSONAL, 'quality' | 'nearCloudRange'>, string> = {
     ...pitchLabels, ...buildingLabels,
-    help: 'Instructions', hud: 'Flight readout', fps: 'Frame rate', anim: 'Animation state', where: 'Position readout',
+    help: 'Instructions', hud: 'HUD', fps: 'Frame rate', anim: 'Animation state', where: 'Position readout',
     steerWithCamera: 'Steer with camera', fov: 'Field of view', shake: 'Screen shake', sick: 'Motion sickness mode',
     adaptiveSharpness: 'Adaptive sharpness', sound: 'Sound', ambientSound: 'Ambient sound', volume: 'Volume',
   };
@@ -1504,6 +1608,7 @@ let mouseLook: HTMLInputElement;
     refreshLook();
     resize();
   };
+  syncPlayerSettings = playerSettings(settings, options, refreshSettings);
   // Sharpness can come from a higher-density screen. applyOptions caps it for this device.
   sharing = sharePanel(panel, options, (key, value) =>
     key === 'sharp' ? value >= 0.25 && value <= 2 : panel.inRange(SKY_KNOBS[key], value),
@@ -1521,6 +1626,7 @@ canvas.addEventListener('pointerdown', (e) => {
   pointerHeld = true;
   canvas.setPointerCapture(e.pointerId);
   if (inFullscreen()) syncPointerLock();
+  else if (!layout && e.pointerType === 'mouse' && e.button === 0) mouseMode(true);
 });
 // Pointer events only report the first button down and the last one up.
 // Mouse events also report each left click while the right button is held.
@@ -1575,8 +1681,13 @@ function syncPointerLock() {
   const wanted = wantsPointerLock();
   if (wanted === (document.pointerLockElement === canvas)) return;
   if (!wanted) { document.exitPointerLock(); return; }
-  try { canvas.requestPointerLock()?.catch(() => {}); } catch { /* No pointer lock. */ }
+  try { canvas.requestPointerLock()?.catch(lockFailed); } catch { lockFailed(); }
 }
+function lockFailed() {
+  // Leave ordinary dragging available when the browser denies capture.
+  if (document.pointerLockElement !== canvas) setMouseLook(false);
+}
+document.addEventListener('pointerlockerror', lockFailed);
 function fullscreenChanged() {
   enteringFullscreen = false;
   endDrag();
@@ -1588,20 +1699,28 @@ function fullscreenChanged() {
 document.addEventListener('fullscreenchange', fullscreenChanged);
 document.addEventListener('webkitfullscreenchange', fullscreenChanged);
 function mouseMode(on: boolean) {
+  setMouseLook(on);
+  syncPointerLock();
+}
+function setMouseLook(on: boolean) {
   if (on === cam.free) return;
   cam.free = on;
   hudClock = 1;
   mouseLook.checked = on;
-  syncPointerLock();
-  document.body.classList.toggle('mouse', on);
 }
-// (Left by the browser: Escape, or the window losing focus.)
 document.addEventListener('pointerlockchange', () => {
-  if (document.pointerLockElement !== canvas) { endDrag(); mouseMode(false); }
+  if (document.pointerLockElement !== canvas) {
+    // Escape or focus loss can release the lock before the window blurs.
+    endDrag();
+    setMouseLook(false);
+  } else if (!wantsPointerLock()) {
+    // A pending request can finish after the player has paused.
+    document.exitPointerLock();
+  }
 });
 canvas.addEventListener('pointermove', (e) => {
-  if (touch && e.pointerType !== 'mouse') return;
-  if (!cam.dragging && !cam.free && !bow.aiming) return;
+  if (paused || (touch && e.pointerType !== 'mouse')) return;
+  if (!cam.dragging && !bow.aiming) return;
   usePadHints(false);
   lookAround(e.movementX * 0.005, e.movementY * 0.005);
 });
@@ -1712,7 +1831,7 @@ function placeCamera(dt: number) {
       }
       eased.q.normalize();
     }
-    flightLook.follow(eased.q, dt, cam.dragging || cam.free);
+    flightLook.follow(eased.q, dt, cam.dragging);
     // Free look orbits her. When steering, leave the arm behind her and pan
     // the view from the eye once its position has been resolved.
     const q = eased.q.clone();
@@ -1796,7 +1915,6 @@ function placeCamera(dt: number) {
 const $ = (id: string) => document.getElementById(id)!;
 const healthBar = $('health'), staminaBar = $('stamina'), hurtEl = $('hurt');
 let hurtFlash = 0;
-const hud = { alt: $('alt'), spd: $('spd'), vs: $('vs'), glide: $('glide'), plat: $('plat'), state: $('state') };
 const help = $('help');
 const reticle = $('reticle');
 let hitFlash = 0;
@@ -1831,14 +1949,14 @@ const onFoot = [['WASD', 'Move'], ['Caps Lock', 'Toggle walk'], ['Shift', 'Sprin
 const hints = {
   keys: {
     bow: [['Mouse', 'Aim'], ['LMB', 'Shoot'], ['Release RMB', 'Lower bow']],
-    ground: [...onFoot, ['Drag', 'Look'], ['Esc', 'Pause']],
-    mouse: [...onFoot, ['Esc', 'Release mouse']],
+    ground: [...onFoot, ['Click', 'Mouse look'], ['Esc', 'Pause']],
+    mouse: [...onFoot, ['Esc', 'Release mouse'], ['P', 'Pause']],
     mounted: [['WASD', 'Move'], ['E/Q', 'Up / down'], ['Caps Lock', 'Toggle slow'], ['Shift', 'Fast'], ['Space', 'Jump off'], aimHint],
     air: [['Space', 'Open wingsuit'], ['V', 'Call walrus'], aimHint],
     jump: [['F', 'Jump kick'], aimHint],
     wall: [['WASD', 'Climb'], ['Space', 'Leap'], ['S + Space', 'Jump away'], ['C', 'Let go']],
     flying: [['W', 'Dive'], ['S', 'Flare'], ['Hold C', 'Fine pitch'], ['A/D', 'Bank'], ['Shift', 'Tuck'], ['Hold Space', 'Brake / land / grab wall'], ['V', 'Call walrus'], aimHint],
-    crashed: [['WASD', 'Recover'], ['R', 'Respawn']],
+    crashed: [['WASD', 'Recover'], ['R', 'Reset']],
     noclip: [['WASD', 'Move'], ['E/Q', 'Up / down'], ['Shift', 'Fast'], ['C', 'Slow']],
   },
   pad: {
@@ -1888,14 +2006,20 @@ function updateLoot() {
   if (lootEl.textContent !== text) lootEl.textContent = text;
 }
 const whereEl = $('where');
-/** The Position readout's lines: soar.where(), set out. */
+/** Keep numerical flight data and movement details in the optional debug readout. */
 function whereText() {
   const w = where(), n = (v: number, d = 2, wide = 9) => v.toFixed(d).padStart(wide), xyz = (v: Vec3, d = 2) => `${n(v[0], d)} ${n(v[1], d)} ${n(v[2], d)}`;
+  const [x, y, z] = flyer.vel;
+  const glide = y < -0.5 ? `${(Math.hypot(x, z) / -y).toFixed(1)} : 1` : 'climbing';
   return [
     `            ${'x'.padStart(9)} ${'y'.padStart(9)} ${'z'.padStart(9)}`,
     `position    ${xyz(w.pos)}  m`,
     `velocity    ${xyz(w.vel)}  m/s`,
     `speed       ${n(w.speed)} m/s  ${(w.speed * 3.6).toFixed(0)} km/h`,
+    `altitude    ${n(Math.max(0, flyer.pos[1] - 1))} m    vertical ${n(y, 1)} m/s`,
+    ...(flyer.mode === 'flying' ? [`glide       ${glide}`] : []),
+    ...(platformCount ? [`platforms   ${flyer.landed.size} / ${platformCount}`] : []),
+    `state       ${stateText()}`,
     `heading     ${n(w.heading, 1)}°   ${w.noclip ? 'noclip' : w.mode}`,
     `above floor ${Number.isFinite(w.altitude) ? n(w.altitude) + ' m' : '        –'}`,
     `camera      ${xyz(w.camera.pos)}  m`,
@@ -1907,15 +2031,16 @@ let bannerTimer = 0;
 let lostBefore = 0;
 function banner(text: string, seconds = 2) { bannerEl.textContent = text; bannerEl.classList.add('show'); bannerTimer = seconds; }
 const platformCount = world.blocks.filter((b) => b.kind === 'platform').length;
-// (A world with none has no count of them to show.)
-if (!platformCount) document.getElementById('plat')!.parentElement!.style.display = 'none';
 let lastMode = flyer.mode;
 
 function updateHud(dt: number, seconds: number) {
-  const v = flyer.vel;
-  const hs = Math.hypot(v[0], v[2]);
-  // (The numbers ten times a second: writing them every frame is the page laid out again every frame.)
-  if ((hudClock += seconds) >= 0.1 || flyer.mode !== lastMode) { hudClock = 0; hudNumbers(v, hs); }
+  if ((hudClock += seconds) >= 0.1 || flyer.mode !== lastMode) {
+    hudClock = 0;
+    setMeter(healthBar, flyer.health, flyer.health < 0.4);
+    setMeter(staminaBar, flyer.stamina, !flyer.canSprint || !flyer.canAffordExecution);
+    if (debug && options.where) setReadout(whereEl, whereText());
+    if (debug && options.help && !touch) updateHelp();
+  }
   hudEvents(dt);
 }
 let hudClock = 1;
@@ -1926,21 +2051,9 @@ function setMeter(el: HTMLElement, value: number, low: boolean) {
   const percent = String(Math.round(100 * value));
   if (el.getAttribute('aria-valuenow') !== percent) {
     el.setAttribute('aria-valuenow', percent);
-    el.querySelector('u')!.style.width = percent + '%';
+    el.style.setProperty('--fill', percent + '%');
   }
-  el.parentElement!.classList.toggle('low', low);
-}
-function hudNumbers(v: readonly number[], hs: number) {
-  setReadout(hud.alt, Math.max(0, flyer.pos[1] - 1).toFixed(0));
-  setReadout(hud.spd, (Math.hypot(v[0], v[1], v[2]) * 3.6).toFixed(0));
-  setReadout(hud.vs, (v[1] >= 0 ? '+' : '') + v[1].toFixed(1));
-  setReadout(hud.glide, flyer.mode === 'flying' && v[1] < -0.5 ? `${(hs / -v[1]).toFixed(1)} : 1` : flyer.mode === 'flying' ? 'climbing' : '–');
-  if (platformCount) setReadout(hud.plat, `${flyer.landed.size} / ${platformCount}`);
-  setMeter(healthBar, flyer.health, flyer.health < 0.4);
-  setMeter(staminaBar, flyer.stamina, !flyer.canSprint || !flyer.canAffordExecution);
-  if (options.where) setReadout(whereEl, whereText());
-  if (options.help && !touch) updateHelp();
-  setReadout(hud.state, stateText());
+  el.classList.toggle('low', low);
 }
 function stateText() {
   if (flyer.noclip) return 'Noclip';
@@ -2011,7 +2124,7 @@ const companion = $('walrus-marker'), pointer = companion.querySelector('i')!, m
 const pin = new THREE.Vector3();
 function markWalrus() {
   const w = flyer.walrus;
-  companion.hidden = !options.hud || !w || flyer.mode === 'mounted' || flyer.mode === 'crashed';
+  companion.hidden = (debug && !options.hud) || !w || flyer.mode === 'mounted' || flyer.mode === 'crashed';
   if (companion.hidden || !w) return;
   const halfW = viewport.width / 2, halfH = viewport.height / 2;
   pin.copy(walrus.position);
@@ -2167,7 +2280,7 @@ function frame(now: number) {
     rate.since = now; rate.frames = 0; rate.worst = 0;
     last = now;
   }
-  showPace(now, now - last);
+  if (debug) showPace(now, now - last);
   // (soar.timeScale slows everything down, to watch an animation: soar.timeScale = 0.1 in the console.)
   if (!paused) keepPace((now - last) / 1000);
   // Hold a hit briefly, then ease back up to speed. Counted in real time.
@@ -2469,12 +2582,11 @@ export async function prepare(progress: (label: string, fraction: number) => voi
 
 export function play() {
   if (layout) {
-    const collapse = document.getElementById('collapse')!;
-    collapse.addEventListener('click', syncPause);
-    document.getElementById('paused')!.onclick = () => { if (playerPaused) togglePause(); };
+    const collapse = document.getElementById('collapse');
+    collapse?.addEventListener('click', syncPause);
     touch = touchControls(canvas, {
       pause: togglePause,
-      settings: () => collapse.click(),
+      settings: () => collapse?.click(),
       look: (x, y) => { if (!paused) lookAround(x, y); },
       press(action) {
         if (paused) return;
@@ -2510,7 +2622,7 @@ const signed = (w: number) => {
   return '·····'.slice(0, 5 + Math.min(n, 0)) + '█'.repeat(-Math.min(n, 0)) + '|' + '█'.repeat(Math.max(n, 0)) + '·····'.slice(Math.max(n, 0));
 };
 setInterval(() => {
-  if (!options.anim) return;
+  if (!debug || !options.anim) return;
   const s = fey.state;
   const lines = [
     `stand ${bar(s.idle * (1 - s.jump - s.fall) * (1 - s.suit))} ${s.idle.toFixed(2)}`,

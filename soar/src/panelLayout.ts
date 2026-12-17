@@ -1,3 +1,9 @@
+/** Only the URL opts into the editor. Saved layout and readouts stay independent. */
+export function debugEnabled(params: URLSearchParams) {
+  const value = params.get('debug')?.toLowerCase();
+  return value === '' || value === '1' || value === 'true';
+}
+
 /** Layout preferences are local to the sidebar, independent of presets. */
 const names = ['Style', 'Quality', 'Debug'] as const;
 export type PanelName = typeof names[number];

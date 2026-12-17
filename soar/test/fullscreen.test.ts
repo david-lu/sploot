@@ -17,6 +17,12 @@ it.each(['Tab', 'button'])('requests pointer lock before %s consumes the fullscr
   vi.stubGlobal('window', new EventTarget());
   const button = { setAttribute() {} } as unknown as HTMLButtonElement;
   fullscreenButton(button, 'Tab', () => { calls.push('lock'); });
+  for (const modifier of ['altKey', 'ctrlKey', 'metaKey', 'shiftKey']) {
+    const event = Object.assign(new Event('keydown', { cancelable: true }), { code: 'Tab', [modifier]: true });
+    window.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+  }
+  expect(calls).toEqual([]);
   const toggle = () => {
     if (entry === 'Tab') window.dispatchEvent(Object.assign(new Event('keydown'), { code: 'Tab' }));
     else button.onclick!(new Event('click') as PointerEvent);

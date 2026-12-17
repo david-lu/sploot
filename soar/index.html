@@ -45,20 +45,8 @@
       </div>
     </div>
     <div id="hud">
-      <div class="row"><span>Altitude</span><b id="alt">0</b> m</div>
-      <div class="row"><span>Airspeed</span><b id="spd">0</b> km/h</div>
-      <div class="row"><span>Vertical</span><b id="vs">0</b> m/s</div>
-      <div class="row"><span>Glide</span><b id="glide">–</b></div>
-      <div class="row"><span>Platforms</span><b id="plat">0</b></div>
-      <div class="row meter health"><span>Health</span><i id="health" role="meter" aria-label="Health" aria-valuenow="100"><u></u></i></div>
-      <div class="row meter stamina"><span>Stamina</span><i id="stamina" role="meter" aria-label="Stamina" aria-valuenow="100"><u></u></i></div>
-      <div class="row state" id="state"></div>
-      <button class="row" id="open-inventory" type="button" aria-haspopup="dialog" aria-controls="inventory" aria-keyshortcuts="I">
-        <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true">
-          <path d="M7 5V4a3 3 0 0 1 6 0v1M3 10a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM6 18v-6h8v6M7 8h6"/>
-        </svg>
-        Inventory <kbd>I</kbd>
-      </button>
+      <div id="health" role="meter" aria-label="Health" aria-valuenow="100"><i></i></div>
+      <div id="stamina" role="meter" aria-label="Stamina" aria-valuenow="100"><i></i></div>
     </div>
     <div id="fps" class="hidden" title="Frame rate, average and slowest frame time, and pixel ratio"></div>
     <pre id="where" class="hidden" title="Player and camera position"></pre>
@@ -73,9 +61,27 @@
       <ul id="inventory-items" aria-label="Items"></ul>
       <p id="inventory-info" aria-live="polite"></p>
     </dialog>
-    <div id="paused">
-      <b>Paused</b>
-      <span>Esc to carry on</span>
+    <dialog id="settings" aria-labelledby="settings-title">
+      <header>
+        <h2 id="settings-title">Settings</h2>
+        <button id="close-settings" type="button">Back</button>
+      </header>
+      <label>Style preset <select id="setting-style"><option value="" disabled>Custom</option></select></label>
+      <label>Quality <select id="setting-quality"><option value="" disabled>Custom</option></select></label>
+      <label>Sound <input id="setting-sound" type="checkbox"></label>
+      <label>Volume <input id="setting-volume" type="range" min="0" max="100" step="5"><span id="volume-percent" aria-hidden="true"></span></label>
+      <label>Ambient sound <select id="setting-ambient"></select></label>
+      <label>Steer with camera <input id="setting-steering" type="checkbox"></label>
+      <label>Screen shake <input id="setting-shake" type="checkbox"></label>
+    </dialog>
+    <div id="paused" role="dialog" aria-labelledby="pause-title">
+      <div class="pause-menu">
+        <h2 id="pause-title">Paused</h2>
+        <button id="resume" type="button" aria-keyshortcuts="Escape P">Resume <kbd>Esc</kbd></button>
+        <button id="open-inventory" type="button" aria-haspopup="dialog" aria-controls="inventory" aria-keyshortcuts="I">Inventory <kbd>I</kbd></button>
+        <button id="open-settings" type="button" aria-haspopup="dialog" aria-controls="settings" aria-keyshortcuts="S">Settings <kbd>S</kbd></button>
+        <button id="reset" type="button" aria-keyshortcuts="R">Reset <kbd>R</kbd></button>
+      </div>
     </div>
     <div id="game-controls">
       <div id="help" aria-label="Controls"></div>

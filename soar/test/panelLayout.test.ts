@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { defaultLayout, restoreLayout, sidebarSize } from '../src/panelLayout';
+import { debugEnabled, defaultLayout, restoreLayout, sidebarSize } from '../src/panelLayout';
 
 describe('Soar sidebar', () => {
+  it.each(['', '?cam=0,12,1', '?debug=0', '?debug=false', '?debug=no'])('keeps play mode for %s', search => {
+    expect(debugEnabled(new URLSearchParams(search))).toBe(false);
+  });
+
+  it.each(['?debug', '?debug=1', '?at=125,475,300,0,f&debug=true'])('enables the editor for %s', search => {
+    expect(debugEnabled(new URLSearchParams(search))).toBe(true);
+  });
+
   it('keeps the old sidebar width until the user requests columns', () => {
     expect(sidebarSize(defaultLayout, 1440, 2)).toMatchObject({ columns: false, width: 300 });
     expect(sidebarSize({ ...defaultLayout, width: 410 }, 1440, 2).width).toBe(410);

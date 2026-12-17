@@ -1,3 +1,4 @@
+import { hasShortcutModifier } from './input';
 import { landscapeReady, layout, portrait } from './mobile';
 
 const loading = document.querySelector<HTMLDialogElement>('#loading')!;
@@ -17,7 +18,7 @@ function progress(label: string, fraction: number) {
 // fullscreen on Tab) from firing while the game is still loading, too.
 function blockKeys(event: KeyboardEvent) {
   event.stopPropagation();
-  if (retry.hidden && event.key === 'Tab') event.preventDefault();
+  if (retry.hidden && event.key === 'Tab' && !hasShortcutModifier(event)) event.preventDefault();
 }
 loading.showModal();
 loading.addEventListener('cancel', event => event.preventDefault());

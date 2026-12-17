@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Flyer, NOCLIP_SPEED } from '../src/flight';
-import { Gamepads, heldControls } from '../src/input';
+import { Gamepads, hasShortcutModifier, heldControls, menuIndex } from '../src/input';
 import { empty, flying, gliding, keys, len, run } from './helpers';
 
 function pad(axes: number[] = [], ...held: number[]) {
@@ -12,6 +12,21 @@ function pad(axes: number[] = [], ...held: number[]) {
 
 const sample = (p: ReturnType<typeof pad>) => new Gamepads().poll([p])!;
 const controls = (p: ReturnType<typeof pad>) => keys(heldControls(new Set(), sample(p)));
+
+it('leaves modified Tab to the system and allows Shift+Tab in menus', () => {
+  const tab = { code: 'Tab', altKey: false, metaKey: false, ctrlKey: false } as KeyboardEvent;
+  expect(hasShortcutModifier(tab)).toBe(false);
+  expect(hasShortcutModifier({ ...tab, shiftKey: true })).toBe(false);
+  for (const key of ['altKey', 'metaKey', 'ctrlKey']) {
+    expect(hasShortcutModifier({ ...tab, [key]: true })).toBe(true);
+    expect(hasShortcutModifier({ ...tab, shiftKey: true, [key]: true })).toBe(true);
+  }
+});
+
+it('cycles through every menu item in either direction, including from an unset choice', () => {
+  expect([-1, 0, 1, 2, 3].map(i => menuIndex(i, 1, 4))).toEqual([0, 1, 2, 3, 0]);
+  expect([-1, 0, 1, 2, 3].map(i => menuIndex(i, -1, 4))).toEqual([3, 3, 0, 1, 2]);
+});
 
 describe('controller input', () => {
   it('ignores drift on both sticks and caps diagonal input at full travel', () => {
@@ -41,6 +56,17 @@ describe('controller input', () => {
     expect(unused).not.toHaveProperty('noclip');
     expect(sample(pad([], 14))).toMatchObject({ respawn: true, tower: false });
     expect(sample(pad([], 15))).toMatchObject({ respawn: false, tower: true });
+  });
+
+  it('steps through the pause menu and adjusts a setting once per D-pad press', () => {
+    const pads = new Gamepads();
+    const menu = (...buttons: number[]) => pads.poll([pad([], ...buttons)], true)!;
+    expect(menu(13)).toMatchObject({ active: true, menuStep: 1, menuAdjust: 0 });
+    expect(menu(13).menuStep).toBe(0);
+    expect(menu(12).menuStep).toBe(-1);
+    expect(menu(14).menuAdjust).toBe(-1);
+    expect(menu(14).menuAdjust).toBe(0);
+    expect(menu(15).menuAdjust).toBe(1);
   });
 
   it('calls the walrus once per stick click and reads held altitude controls', () => {

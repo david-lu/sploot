@@ -1,3 +1,4 @@
+import { hasShortcutModifier } from './input';
 import { keepQuality } from './quality';
 import { closePopup, togglePopup } from '../../demo/popup';
 import { el, type Panel } from './panel';
@@ -37,7 +38,8 @@ export function sharePanel(panel: Panel, options: Options, inRange: InRange, ref
   });
   async function copySettings() {
     clearMessage();
-    const url = here.checked ? viewLink() : new URL(location.pathname, location.origin);
+    // Settings links include the editor so recipients can Keep or Revert the preview.
+    const url = here.checked ? viewLink() : new URL(location.pathname + '?debug=1', location.origin);
     try {
       url.hash = 'settings=' + await settingsCode(options, personal.checked);
     } catch {
@@ -81,7 +83,7 @@ export function sharePanel(panel: Panel, options: Options, inRange: InRange, ref
   menu.addEventListener('keyup', e => e.stopPropagation());
   menu.addEventListener('keydown', e => {
     e.stopPropagation();
-    if (e.key === 'Tab' && e.target === (e.shiftKey ? personal : position)) {
+    if (e.key === 'Tab' && !hasShortcutModifier(e) && e.target === (e.shiftKey ? personal : position)) {
       e.preventDefault();
       closePopup();
       share.focus();
@@ -105,6 +107,7 @@ export function sharePanel(panel: Panel, options: Options, inRange: InRange, ref
   function show(next: ReturnType<typeof openSettingsFile>) {
     if (document.documentElement.classList.contains('panel-collapsed')) panel.header.querySelector<HTMLButtonElement>('#collapse')!.click();
     if (!next) {
+      if (!panel.header.isConnected) return;
       if (menu.isConnected) clearMessage();
       else toggleShare();
       status.textContent = 'Couldn’t read these settings. Check the link or file.';

@@ -70,7 +70,7 @@ export class Panel {
   private readonly debugPanel = this.settingsPanel('Debug');
   private readonly debug = el('div', { id: 'debug-options', className: 'panel-scroll' });
 
-  constructor() {
+  constructor(mount: boolean) {
     this.debugPanel.body.append(this.debug);
     const controls = el('div', { id: 'controls' });
     const collapse = el('button', { id: 'collapse', type: 'button' });
@@ -79,6 +79,9 @@ export class Panel {
     resizer.setAttribute('role', 'separator');
     resizer.setAttribute('aria-orientation', 'vertical');
     this.header.append(el('div', { className: 'title' }, el('h1', { className: 'title-name' }, aboutButton()), collapse));
+    // The settings and link validators still use the controls in play mode.
+    // Leave them detached so they take no space and install no dock listeners.
+    if (!mount) return;
     const panel = el('aside', { id: 'panel' }, resizer, this.header, controls);
     panel.setAttribute('aria-label', 'Soar options');
     // (Nothing done in the panel is the game's: no look-round from a drag in it, no keys from typing in it.)

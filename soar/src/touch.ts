@@ -98,14 +98,7 @@ export function touchControls(canvas: HTMLCanvasElement, handlers: Handlers) {
   const tools = overlay.querySelector<HTMLElement>('.touch-tools')!;
   const left = overlay.querySelector<HTMLElement>('.touch-left')!;
   const right = overlay.querySelector<HTMLElement>('.touch-right')!;
-  const meters = { alt: 'Altitude', spd: 'Airspeed', health: 'Health', stamina: 'Stamina' } as const;
-  for (const [id, name] of Object.entries(meters)) {
-    const row = document.getElementById(id)!.parentElement!;
-    row.querySelector('span')!.insertAdjacentHTML('beforebegin', icon(name));
-  }
-  const inventory = document.getElementById('open-inventory')!;
-  inventory.setAttribute('aria-label', 'Inventory');
-  tools.prepend(inventory, document.getElementById('fullscreen')!);
+  tools.prepend(document.getElementById('fullscreen')!);
   const pause = overlay.querySelector<HTMLButtonElement>('#touch-pause')!;
   pause.onclick = handlers.pause;
   overlay.querySelector<HTMLButtonElement>('#touch-settings')!.onclick = handlers.settings;

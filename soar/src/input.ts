@@ -1,5 +1,16 @@
 export { cameraMove } from '../../monet/src/locomotion';
 
+/** Leave shortcuts such as Alt+Tab to the OS or browser. Shift+Tab still navigates. */
+export function hasShortcutModifier(event: KeyboardEvent) {
+  return event.altKey || event.ctrlKey || event.metaKey;
+}
+
+/** Wrap at either end. A menu with no selection starts at the first or last item. */
+export function menuIndex(current: number, step: number, length: number) {
+  if (current < 0) return step < 0 ? length - 1 : 0;
+  return (current + step + length) % length;
+}
+
 /** Browser gamepads use the standard layout. Axes point right and down. */
 type Pad = Pick<Gamepad, 'mapping' | 'connected' | 'axes' | 'buttons'>;
 
@@ -31,6 +42,8 @@ function sample(pad: Pad, held: number, pressed: number) {
     zoom: Number(downNow(4)) - Number(downNow(5)),
     slow: downNow(6), fast: downNow(7), summon: tapped(10), rise: downNow(3),
     inventory: tapped(8), pause: tapped(9), respawn: tapped(14), tower: tapped(15),
+    menuStep: Number(tapped(13)) - Number(tapped(12)),
+    menuAdjust: Number(tapped(15)) - Number(tapped(14)),
   };
 }
 
@@ -39,7 +52,7 @@ export class Gamepads {
   private held: number[] = [];
   private current = -1;
 
-  poll(pads: readonly (Pad | null)[]) {
+  poll(pads: readonly (Pad | null)[], inMenu = false) {
     let selected: ReturnType<typeof sample> | undefined;
     let index = -1;
     this.held.length = pads.length;
@@ -50,6 +63,7 @@ export class Gamepads {
       let held = 0;
       // An unbound button shouldn't take over the controls or switch the hints.
       for (const b of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14, 15]) if (pad.buttons[b]?.pressed) held |= 1 << b;
+      if (inMenu) for (const b of [12, 13]) if (pad.buttons[b]?.pressed) held |= 1 << b;
       const state = sample(pad, held, held & ~this.held[i]);
       this.held[i] = held;
       // A second pad can take over when the first is idle.

@@ -75,11 +75,46 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #9cc8ea; fon
   font-size: 12px; font-weight: bold; white-space: nowrap; background: #192435db; border-radius: 4px; color: #fff4d9;
 }
 #walrus-marker span:empty { display: none; }
-#hud { position: fixed; top: 12px; left: 12px; padding: 8px 12px; background: rgba(0, 0, 0, 0.35); border-radius: 6px; min-width: 170px; pointer-events: none; }
-#hud .row { display: flex; gap: 6px; }
-#hud .row span { flex: 1; opacity: 0.75; }
-#hud .row b { min-width: 48px; text-align: right; }
-#hud .state { margin-top: 4px; opacity: 0.9; justify-content: center; }
+/* Crop the loading frame to its first corner. Keep the gold legible against
+   sunlit clouds without putting a panel behind the gauges. */
+#hud {
+  --corner: clamp(70px, 11vmin, 94px);
+  position: fixed; top: max(12px, 2.8vmin); left: max(12px, 2.8vmin); pointer-events: none;
+  display: grid; gap: 11px; width: clamp(110px, 22vmin, 180px);
+  padding: calc(.35 * var(--corner)) 0 0 calc(.48 * var(--corner));
+  filter: drop-shadow(0 1px 1px #281932ad) drop-shadow(0 0 2px #28193266);
+}
+#hud::before {
+  content: ''; position: absolute; top: 0; left: 0; width: var(--corner); height: var(--corner);
+  mask: url(./loading-frame.svg) 0 0 / 240% no-repeat;
+  background: linear-gradient(135deg, #fff6ce, #ffdc8c 45%, #fff2ce);
+}
+#hud [role=meter] { position: relative; }
+#hud [role=meter]::before, #hud [role=meter]::after {
+  content: ''; position: absolute; z-index: -1; inset: -2px -6px; background: #ffecb4;
+  clip-path: polygon(0 50%, 5px 0, calc(100% - 5px) 0, 100% 50%, calc(100% - 5px) 100%, 5px 100%);
+}
+#hud [role=meter]::after { inset: -1px -4px; background: #372737; }
+#health { height: 6px; color: #f04443; }
+#stamina { height: 4px; width: 84%; color: #ffdf47; }
+#health.low { color: #d6182b; }
+#stamina.low { color: #ffbd27; }
+#hud i {
+  display: block; position: relative; height: 100%; width: var(--fill, 100%);
+}
+/* Extend the fill into the pointed end, keeping the moving diamond unclipped. */
+#hud i::before {
+  content: ''; position: absolute; inset: 0 0 0 -3px;
+  clip-path: polygon(0 50%, 4px 0, 100% 0, 100% 100%, 4px 100%);
+  background: linear-gradient(#ffffff44, transparent 70%), currentColor;
+}
+#hud i::after {
+  content: ''; position: absolute; right: 0; top: 50%; translate: 50% -50%; rotate: 45deg;
+  width: 6px; height: 6px; background: #fff3ce; border: 1px solid #a56c26;
+}
+@media (prefers-reduced-motion: no-preference) {
+  #hud i { transition: width .12s linear; }
+}
 #game-controls {
   position: fixed; bottom: 12px; left: 12px; right: calc(var(--panel-w, 0px) + 12px);
   display: flex; align-items: flex-end; gap: 12px; pointer-events: none;
@@ -90,7 +125,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #9cc8ea; fon
 }
 #help { display: flex; flex-wrap: wrap; gap: 6px 14px; }
 #help span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
-#game-controls kbd, #open-inventory kbd, #inventory kbd { padding: 1px 5px; border: 1px solid #ffffff50; border-radius: 4px; background: #ffffff16; font: 600 12px/1.4 ui-monospace, Menlo, monospace; }
+#game-controls kbd { padding: 1px 5px; border: 1px solid #ffffff50; border-radius: 4px; background: #ffffff16; font: 600 12px/1.4 ui-monospace, Menlo, monospace; }
 #help.hidden, #help:empty { display: none; }
 #fullscreen {
   display: flex; align-items: center; gap: 9px; margin-left: auto; flex: none;
@@ -101,85 +136,128 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #9cc8ea; fon
 #fullscreen:focus-visible { outline: 2px solid white; outline-offset: 2px; }
 #fullscreen .exit, #fullscreen[aria-pressed=true] .enter { display: none; }
 #fullscreen[aria-pressed=true] .exit { display: block; }
-/* Keep stamina in fullscreen only while it's being spent or recovering. */
-html.fullscreen body > :not(#app, #hud, #threat, #execute, #loot, #inventory, #paused, #rotate, #touch-controls),
-html.fullscreen #hud .row:not(.stamina),
-html.fullscreen #hud:has(#stamina[aria-valuenow="100"]) { display: none; }
+/* Regular play and fullscreen share the gameplay overlays. */
+html:is(:not(.debug), .fullscreen) body > :not(#app, #hud, #threat, #execute, #loot, #inventory, #settings, #paused, #loading, #rotate, #touch-controls) { display: none; }
 #loot {
   position: fixed; bottom: max(17%, 100px); left: 0; right: var(--panel-w, 0px); margin: auto;
   width: fit-content; padding: 7px 14px; pointer-events: none; color: #fff6db;
   background: #131e2be6; border: 1px solid #efb452; border-radius: 6px; font-weight: 600;
 }
 #loot:empty { display: none; }
-#open-inventory, #close-inventory {
-  display: flex; align-items: center; gap: 6px; border: 0; border-radius: 4px; cursor: pointer;
-  font: 500 13px/1.4 system-ui, sans-serif; color: inherit; background: #0e141e66;
+
+#paused {
+  position: fixed; z-index: 3; inset: 0 var(--panel-w, 0px) 0 0; display: none; place-items: center;
+  font: 500 15px/1.4 system-ui, sans-serif; text-align: center;
 }
-#open-inventory { width: 100%; margin-top: 6px; padding: 4px 7px; pointer-events: auto; }
-#open-inventory kbd { margin-left: auto; font-size: 11px; }
-#open-inventory svg { color: #ffd48b; }
-#close-inventory { padding: 5px 7px; background: transparent; color: #e1e7ec; }
-#open-inventory:hover { background: #0e141ecc; }
-#close-inventory:hover { background: #ffffff16; }
-#open-inventory:focus-visible, #close-inventory:focus-visible { outline: 2px solid #efb452; outline-offset: 1px; }
+#paused.show { display: grid; }
+body:has(#paused.show, #inventory[open], #settings[open]) :is(#banner, #execute, #game-controls, #walrus-marker) { visibility: hidden; }
+.pause-menu { display: grid; gap: 8px; min-width: 172px; }
+.pause-menu h2 { margin: 0 0 6px; font-size: 34px; line-height: 1.1; font-weight: 600; text-shadow: 0 1px 3px #111827, 0 0 10px #11182788; }
+.pause-menu button {
+  display: flex; align-items: center; justify-content: space-between; gap: 20px;
+  min-height: 44px; padding: 0 18px; border: 0; border-radius: 6px; background: #141a26cc;
+  font: inherit; color: inherit; cursor: pointer;
+}
+.pause-menu button:hover { background: #141a26; }
+.pause-menu button:focus-visible { outline: 2px solid white; outline-offset: 2px; }
+.pause-menu kbd, #inventory kbd { font: 12px/1.4 system-ui, sans-serif; opacity: .8; }
+
+#settings, #inventory {
+  /* Centre on the game, overlapping the sidebar only on narrow screens. */
+  inset: 0 clamp(0px, 100% - var(--menu-width) - 24px, var(--panel-w, 0px)) 0 0; margin: auto; box-sizing: border-box;
+  width: var(--menu-width); max-width: calc(100% - 24px); max-height: calc(100% - 24px); border: 0;
+}
+#settings::backdrop, #inventory::backdrop { background: transparent; }
+#settings {
+  --menu-width: 360px; padding: 14px 20px; border-radius: 8px; color: white; background: #141a26ed;
+  color-scheme: dark; accent-color: #ffda8d; font: 500 14px/1.4 system-ui, sans-serif;
+}
+#settings header, #settings label {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 46px;
+}
+#settings h2 { margin: 0; font-size: 24px; }
+#settings label { border-top: 1px solid #fff2; }
+#settings button, #settings select {
+  padding: 7px 10px; border: 0; border-radius: 5px; background: #ffffff18; color: inherit; font: inherit; cursor: pointer;
+}
+#settings button:hover, #settings select:hover { background: #ffffff30; }
+#settings select { width: 50%; }
+#settings input { margin: 0; cursor: pointer; }
+#settings input[type=checkbox] { width: 19px; height: 19px; }
+#settings input[type=range] { margin-left: auto; width: calc(50% - 52px); }
+#volume-percent { width: 44px; text-align: right; font-variant-numeric: tabular-nums; }
+#settings :focus-visible { outline: 2px solid white; outline-offset: 2px; }
+@media (max-height: 430px) {
+  #settings { padding-block: 6px; }
+  #settings header, #settings label { min-height: 38px; }
+  #settings button, #settings select { padding-block: 5px; }
+}
+@media (max-height: 345px) {
+  #settings header, #settings label { min-height: 34px; }
+}
+#close-inventory {
+  display: flex; align-items: center; gap: 8px; border: 0; border-radius: 3px; cursor: pointer;
+  padding: 5px 7px; background: transparent; color: inherit; font: 500 13px/1.4 system-ui, sans-serif;
+}
+#close-inventory:hover { background: #865d20; color: white; }
+#close-inventory:focus-visible { outline: 1px solid #865d20; outline-offset: 2px; }
 #inventory {
-  /* Centre on the game, overlapping the options only on narrow screens. */
-  --bag-width: clamp(300px, 100dvh - 60px, 430px);
-  inset: 0 clamp(0px, 100% - var(--bag-width) - 24px, var(--panel-w, 0px)) 0 0; margin: auto; box-sizing: border-box;
-  width: var(--bag-width); max-width: calc(100% - 24px); max-height: calc(100% - 24px); padding: 18px;
-  border: 1px solid #ffffff38; border-radius: 10px; box-shadow: 0 12px 40px #08101955;
-  color: #fff6db; background: #131e2bf7; font: 14px/1.45 system-ui, sans-serif;
+  --menu-width: clamp(300px, 100dvh - 60px, 430px);
+  padding: 32px 38px; font: 14px/1.45 system-ui, sans-serif;
+  background: radial-gradient(ellipse, #fff, #f9f3e5); color: #79541b;
+  border-radius: 5px; box-shadow: 0 12px 50px #160e234d;
 }
-#inventory::backdrop { background: #0b132155; }
-body:has(#inventory[open]) :is(#banner, #execute, #game-controls, #walrus-marker) { visibility: hidden; }
+#inventory[open] { display: flex; flex-direction: column; }
+#inventory::before {
+  content: ''; position: absolute; inset: 9px; pointer-events: none;
+  border: 72px solid transparent; border-image: url(./loading-frame.svg) 160;
+}
 #inventory header { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 14px; }
-#inventory h2 { margin: 0; font-size: 22px; font-weight: 650; }
+#inventory h2 { margin: 0; font: 400 28px/1.2 Georgia, serif; }
 #inventory-items {
   display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px;
-  margin: 0; padding: 0; list-style: none;
+  margin: -4px; padding: 4px; overflow-y: auto; list-style: none;
 }
 @media (max-width: 420px) and (min-height: 640px) {
   #inventory-items { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 #inventory-items li {
-  position: relative; aspect-ratio: 1; border-radius: 6px;
-  background: #0c141fa6; box-shadow: inset 0 0 0 1px #99b5cb33;
+  position: relative; aspect-ratio: 1; border-radius: 4px;
+  background: #b8893610; box-shadow: inset 0 0 0 1px #b8893640;
 }
 #inventory-items input {
   appearance: none; position: absolute; inset: 0; margin: 0; width: 100%; height: 100%;
-  border: 1px solid #99b5cb77; border-radius: inherit; cursor: pointer;
+  border: 1px solid #b8893680; border-radius: inherit; cursor: pointer;
   background: #ffffff0a center 22% / 77% no-repeat;
 }
 #inventory-items [data-item="metalScraps"] input { background-image: url(./metalScraps.svg); }
-#inventory-items input:hover { border-color: #fff6db; }
-#inventory-items input:checked { border: 2px solid #efb452; background-color: #efb4521a; }
-#inventory-items input:focus-visible { outline: 2px solid #fff6db; outline-offset: 2px; }
+#inventory-items input:hover { border-color: #79541b; }
+#inventory-items input:checked { border: 2px solid #b0771d; background-color: #fce9b7; }
+#inventory-items input:focus-visible { outline: 2px solid #79541b; outline-offset: 2px; }
 #inventory-items b {
-  position: absolute; bottom: 4px; right: 6px; pointer-events: none; color: #fff6db;
-  font: 600 14px ui-monospace, Menlo, monospace; text-shadow: 0 1px 3px #000;
+  position: absolute; bottom: 4px; right: 6px; pointer-events: none; color: #44290d;
+  font: 600 14px ui-monospace, Menlo, monospace; text-shadow: 0 1px 2px #fff;
 }
-#inventory-info { margin: 16px 0 0; border-top: 1px solid #ffffff24; padding-top: 12px; color: #b8c8d6; }
-#inventory-info strong { display: block; margin-bottom: 2px; font-size: 16px; color: #fff6db; }
+#inventory-info { margin: 16px 0 0; border-top: 1px solid #b8893644; padding-top: 12px; color: #655238; }
+#inventory-info strong { display: block; margin-bottom: 2px; font-size: 16px; color: #694813; }
 @media (max-height: 510px) {
-  #inventory { padding-block: 10px; }
+  #inventory { padding: 18px 26px; }
+  #inventory::before { inset: 5px; border-width: 40px; }
+  #inventory h2 { font-size: 23px; }
   #inventory header { margin-bottom: 8px; }
   #inventory-info { margin-top: 8px; padding-top: 6px; font-size: 13px; }
 }
 /* Pointer lock hides the cursor. When unlocked, show that the view can be dragged. */
-html.fullscreen #app canvas { cursor: grab; }
-html.fullscreen #app canvas:active { cursor: grabbing; }
+#app canvas { cursor: grab; }
+#app canvas:active { cursor: grabbing; }
 #hud.hidden { display: none; }
 #banner { position: fixed; top: 38%; left: 0; right: var(--panel-w, 0px); text-align: center; font-size: 28px; font-weight: bold; text-shadow: 0 2px 6px rgba(0, 0, 0, 0.5); pointer-events: none; opacity: 0; transition: opacity 0.3s; }
 #banner.show { opacity: 1; }
 #anim { position: fixed; top: 12px; right: calc(var(--panel-w, 0px) + 12px); margin: 0; padding: 8px 12px; background: rgba(0, 0, 0, 0.35); border-radius: 6px; font: 12px/1.35 ui-monospace, Menlo, monospace; pointer-events: none; white-space: pre; }
 #anim.hidden { display: none; }
 @media (max-width: 700px) { #anim { display: none; } }
-#paused { position: fixed; inset: 0 var(--panel-w, 0px) 0 0; display: none; flex-direction: column; align-items: center; justify-content: center; gap: 8px; text-shadow: 0 2px 6px rgba(0, 0, 0, 0.5); }
-#paused.show { display: flex; }
-#paused b { font-size: 34px; letter-spacing: 0.05em; }
-#paused span { opacity: 0.8; }
 
-body.mouse canvas, #app canvas.aiming { cursor: none; }
+#app canvas.aiming { cursor: none; }
 #reticle {
   position: absolute; left: 50%; top: 50%; translate: -50% -50%; z-index: 1;
   pointer-events: none; color: #fff8da; filter: drop-shadow(0 1px 1px #132133) drop-shadow(0 0 2px #13213399);
@@ -190,18 +268,12 @@ body.mouse canvas, #app canvas.aiming { cursor: none; }
 #reticle .confirm { opacity: 0; transition: opacity 0.12s; }
 #reticle.hit .confirm { opacity: 1; stroke: #ffc45e; transition: none; }
 
-#hud .meter i { flex: 0 0 84px; height: 8px; align-self: center; background: rgba(255, 255, 255, 0.18); border-radius: 4px; overflow: hidden; }
-#hud .meter u { display: block; height: 100%; width: 100%; background: #7be08a; border-radius: 4px; transition: width 0.12s linear, background 0.2s; }
-#hud .health.low u { background: #ff5a3c; }
-#hud .stamina u { background: #74dcff; }
-#hud .stamina.low u { background: #ffbf56; }
-#hud .stamina.low span { color: #ffda90; opacity: 1; }
 #hurt { position: fixed; inset: 0 var(--panel-w, 0px) 0 0; pointer-events: none; opacity: 0; background: radial-gradient(ellipse at center, rgba(255, 40, 20, 0) 45%, rgba(255, 40, 20, 0.55) 100%); }
 
-#fps { position: fixed; top: 12px; left: 218px; padding: 4px 10px; background: rgba(0, 0, 0, 0.35); border-radius: 6px; font: 12px/1.35 ui-monospace, Menlo, monospace; pointer-events: none; white-space: pre; }
+#fps { position: fixed; top: 12px; left: calc(250px + 2.8vmin); padding: 4px 10px; background: rgba(0, 0, 0, 0.35); border-radius: 6px; font: 12px/1.35 ui-monospace, Menlo, monospace; pointer-events: none; white-space: pre; }
 #fps.hidden { display: none; }
-/* The position readout (Debug): under the flight readout. */
-#where { position: fixed; top: 220px; left: 12px; margin: 0; padding: 6px 10px; background: rgba(0, 0, 0, 0.45); border-radius: 6px; font: 12px/1.4 ui-monospace, Menlo, monospace; pointer-events: none; white-space: pre; }
+/* Debug readout below the HUD. */
+#where { position: fixed; top: calc(104px + 2.8vmin); left: 12px; margin: 0; padding: 6px 10px; background: rgba(0, 0, 0, 0.45); border-radius: 6px; font: 12px/1.4 ui-monospace, Menlo, monospace; pointer-events: none; white-space: pre; }
 #where.hidden { display: none; }
 
 #soldier-health { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
