@@ -19,8 +19,8 @@ struct Frame {
   sky: vec4f,       // band, disc size, glow, single colour
   ramp: array<vec4f, 4>,
   away: array<vec4f, 4>,
-  puffMin: vec4f,
-  puffMax: vec4f,
+  puffMin: vec4f,   // field minimum, broad rim displacement
+  puffMax: vec4f,   // field maximum, fine rim displacement
   sea: vec4f,       // base, height, width, enabled
   player: vec4f,
   mist: vec4f,

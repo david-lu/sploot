@@ -441,6 +441,11 @@ function edgeBounds(source: THREE.Texture, near?: THREE.Texture) {
   return { target, material };
 }
 
+// Displacement retained at the silhouette, from broad rolls to fine noise.
+const ORIGINAL_RIM = new THREE.Vector2(1, 1);
+const DEFAULT_RIM = new THREE.Vector2(0.51, 0.04);
+const SMOOTH_RIM = new THREE.Vector2(0.26, 0.04);
+
 /** The clouds themselves, painted and laid over the finished picture with the haze. */
 export class CloudsEffect extends Effect {
   readonly haze = new DistanceHaze();
@@ -650,6 +655,7 @@ export class CloudsEffect extends Effect {
         viewProj: { value: new THREE.Matrix4() }, focal: { value: 1000 }, detailScale: this.detailScale, nearDetailRange: this.nearDetailRange,
         shadowFar: { value: 1000 }, tDetail: uniforms.tDetail, tPuff: uniforms.tPuff, puffMin: uniforms.puffMin, puffMax: uniforms.puffMax,
         camPos: uniforms.camPos, sunDir: uniforms.sunDir, cloudSize: cardUniforms.cloudSize,
+        rimGain: { value: DEFAULT_RIM.clone() },
         daylight: cardUniforms.daylight, cardShade: cardUniforms.cardShade,
         shadowBias: { value: -0.0008 }, shadowStrength: { value: 1 }, lightSoftness: { value: 0 }, dryLight: { value: 0 },
         cloudSpecular: this.u('cloudSpecular'), textureStrength: this.u('textureStrength'), textureScale: this.u('textureScale'),
@@ -844,6 +850,14 @@ export class CloudsEffect extends Effect {
 
   /** How strongly the light curls around nearby colour breaks. */
   setBillows(v: number) { this.ballMat.uniforms.billows.value = Math.max(v, 0); }
+
+  /** Round off sharp tips first. Above halfway, soften only the larger rolls. */
+  setRoundness(value: number) {
+    const gain = this.ballMat.uniforms.rimGain.value as THREE.Vector2;
+    const t = THREE.MathUtils.clamp(value, 0, 1) * 2;
+    if (t <= 1) gain.lerpVectors(ORIGINAL_RIM, DEFAULT_RIM, t);
+    else gain.lerpVectors(DEFAULT_RIM, SMOOTH_RIM, t - 1);
+  }
 
   /** How much the clouds are lit by the puffs' smooth union rather than ball by ball (0: each ball its own sphere, the seams where they cut into each other showing; 1: one surface). */
   setPuffBlend(v: number) { this.ballMat.uniforms.puffBlend.value = Math.min(Math.max(v, 0), 1); }
@@ -1325,7 +1339,7 @@ const BALL_VERT = /* glsl */ `
   uniform sampler3D tDetail;
   uniform vec3 camPos;
   uniform float focal, detailScale;
-  uniform vec2 cloudSize;
+  uniform vec2 cloudSize, rimGain;
   out vec3 vWorld;
   out vec3 vNs;
   out float vFacing;
@@ -1357,8 +1371,7 @@ const BALL_VERT = /* glsl */ `
     float rim = 1.0 - smoothstep(0.04 * band, band, 0.5 * radius * view * view);
     // Small suspended lobes already have an extra curved mesh.
     rim *= 1.0 - iSuspended * (1.0 - smoothstep(90.0, 240.0, radius));
-    // Keep half the broad rolls at the outline, with very little fine noise.
-    vec2 gain = mix(vec2(1.0), vec2(0.51, 0.04), rim);
+    vec2 gain = mix(vec2(1.0), rimGain, rim);
     float roll = dot(scale.yz * gain, noisePair - 0.55);
     w = iAt + dir * iRad * (scale.x + roll);
     ns = normalize(dir / iRad);

@@ -35,7 +35,7 @@ const BASE = {
   shadows: true, localShadowOpacity: 1, matchShadowsToSky: true,
   shadowByHeight: true, skySingle: false, cloudHazeOn: true, skyHazeMix: 1,
   arrows: false, distantWisps: 0.2, cloudBlend: 0.85, cloudBillows: 1, cloudLitNoise: 0,
-  cloudTextureStrength: 1, cloudTextureSize: 1,
+  cloudRoundness: 0.5, cloudTextureStrength: 1, cloudTextureSize: 1,
   ...HAZE_HEIGHT, ...WATERCOLOUR, ...SHADOW_BRUSH, ...WALL_AO,
   cloudStrokes: 0, cloudStrokeSoft: 0.6, cloudBands: 0, cloudEdgeSoft: 0.5, cloudDryLight: 0.32,
   cloudSpecularOn: false, cloudSpecular: 0.22,
@@ -942,7 +942,7 @@ export function upgradeLighting(saved: Record<string, unknown>) {
   if (saved.buildingRev === 2 && saved.facadeContrast === 0.7) saved.facadeContrast = CLEAR.facadeContrast;
   const prior = saved.cloudRev !== PALETTE_REV;
   const defaults = prior ? clearV14 : CLEAR;
-  for (const key of ['rain', 'wetness', 'specularity', 'upperAtmosphere', 'upperAltitude', 'edgeOpacity', 'plantShadows'] as const) {
+  for (const key of ['rain', 'wetness', 'specularity', 'upperAtmosphere', 'upperAltitude', 'edgeOpacity', 'plantShadows', 'cloudRoundness'] as const) {
     saved[key] ??= defaults[key];
   }
   const oldAway = saved.awayHaze as ViewHaze | undefined;

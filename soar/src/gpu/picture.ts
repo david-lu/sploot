@@ -330,8 +330,8 @@ export class GpuPicture extends Lighting {
     vec(u('paintBand').x, shape.x, shape.y, +u('paintSingle'));
     for (const colour of clouds.toon.ramp) copy(colour);
     for (let i = 0; i < 4; i++) copy(clouds.awayRamp[i]);
-    copy(clouds.field.puffMin);
-    copy(clouds.field.puffMax);
+    copy(clouds.field.puffMin, b.rimGain.value.x);
+    copy(clouds.field.puffMax, b.rimGain.value.y);
     vec(SEA_BASE, SEA_RELIEF, SEA_SIZE, +!!clouds.field.sea);
     copy(this.player);
     copy(u('cloudHazeLayer'));

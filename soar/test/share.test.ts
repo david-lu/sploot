@@ -6,7 +6,7 @@ import { presetViews, SKIES } from '../src/looks';
 import { openSettingsCode, openSettingsFile, PERSONAL, settingsCode, settingsFile, type InRange, type Options } from '../src/share';
 import { initialSkyStops } from '../src/skyGradient';
 
-const range: InRange = (k, n) => k === 'edgeOpacity' ? n >= 0 && n <= 1 : k !== 'draw' || (n >= 1500 && n <= 16000);
+const range: InRange = (k, n) => k === 'edgeOpacity' || k === 'cloudRoundness' ? n >= 0 && n <= 1 : k !== 'draw' || (n >= 1500 && n <= 16000);
 function settings(cloudPalette = 'Apricot sky'): Options {
   const look = SKIES[cloudPalette];
   return {
@@ -90,6 +90,18 @@ describe('sharing Soar settings', () => {
     source.plantShadows = true;
     expect(await openSettingsCode(await settingsCode(source, true), range)).toEqual(source);
     expect(openSettingsFile(settingsFile(source, true), range)).toEqual(source);
+  });
+
+  it('defaults earlier files to half roundness and shares the entire range', async () => {
+    const source = settings();
+    const file = JSON.parse(settingsFile(source, true));
+    delete file.soar.look.cloudRoundness;
+    expect(openSettingsFile(JSON.stringify(file), range)?.cloudRoundness).toBe(0.5);
+    for (const cloudRoundness of [0, 0.27, 0.5, 0.78, 1]) {
+      const edited = { ...source, cloudRoundness };
+      expect(await openSettingsCode(await settingsCode(edited, true), range)).toEqual(edited);
+      expect(openSettingsFile(settingsFile(edited, true), range)).toEqual(edited);
+    }
   });
 
   it('ignores the retired texture setting while keeping the rest of the look', () => {
@@ -251,6 +263,7 @@ describe('sharing Soar settings', () => {
     for (const apply of [
       (s: Options) => { s.draw = 90000; },
       (s: Options) => { s.edgeOpacity = 1.01; },
+      (s: Options) => { s.cloudRoundness = -0.01; },
       (s: Options) => { s.wallPigment = 'constructor'; },
       (s: Options) => { s.skyAnti = 'grey'; },
       (s: Options) => { s.skyAway = []; },

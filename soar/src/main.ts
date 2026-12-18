@@ -1052,7 +1052,7 @@ const SKY_KNOBS: Record<Exclude<keyof Look, 'hazeProfile' | CloudColourKey>, str
   cloudEdgeTextureSize: 'Edge texture size', cloudEdgeBlur: 'Edge blur',
   cloudEdgeSizeJitter: 'Edge size jitter', cloudEdgeBlurJitter: 'Edge blur jitter',
   cloudStrokes: 'Brush strokes', cloudStrokeSoft: 'Stroke softness',
-  cloudBands: 'Shadow bands', cloudEdgeSoft: 'Edge softness',
+  cloudBands: 'Shadow bands', cloudRoundness: 'Cloud roundness', cloudEdgeSoft: 'Edge softness',
   cloudBlend: 'Blend overlaps', cloudBillows: 'Billows', cloudLitNoise: 'Transition noise', cloudDryLight: 'Dry highlights',
   cloudSpecularOn: 'Cloud specular', cloudSpecular: 'Specular strength',
   cloudLine: 'Silhouette line', cloudOutlineWidth: 'Silhouette line width', cloudOutlineByDist: 'Width by distance',
@@ -1431,6 +1431,11 @@ let mouseLook: HTMLInputElement;
   syncCloudGradient = cloudLightPanel(panel, options, applyOptions);
   buildingLightPanel(panel, options, applyOptions);
   const clouds = panel.section('Clouds');
+  panel.percentSlider(clouds, {
+    label: SKY_KNOBS.cloudRoundness, value: options.cloudRoundness,
+    tip: 'Round the cloud outline. At 0% keep the original corners, at 50% round the tips and at 100% soften the larger bumps too.',
+    set: (v) => { options.cloudRoundness = v; applyOptions(); },
+  });
   panel.slider(clouds, {
     label: SKY_KNOBS.cloudTextureStrength, value: options.cloudTextureStrength,
     min: 0, max: 200, step: 1, scale: 100, suffix: '%',

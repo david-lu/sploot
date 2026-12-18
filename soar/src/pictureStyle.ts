@@ -50,6 +50,7 @@ export function configurePicture(picture: Picture | GpuPicture, options: Style,
   picture.setHazeProfile(options.hazeProfile, matchingAir(options, options.awayHaze) ? undefined : options.awayHaze);
   picture.setCloudHaze(options, options.awayHaze);
   picture.clouds.shadowLight = sun;
+  picture.clouds.setRoundness(options.cloudRoundness);
   picture.clouds.setEdgeSoftness(options.cloudEdgeSoft);
   picture.clouds.textureStrength = options.cloudTextureStrength;
   picture.clouds.textureScale = options.cloudTextureSize;

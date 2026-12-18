@@ -381,6 +381,11 @@ Use **Restore edits** to reuse your points before editing the new scale.
 **Reset cloud gradient** and **Reset bounce gradient** each restore just that
 gradient for the selected direction at the current sun height.
 
+Drag **Clouds → Cloud roundness** to change the shape of the outline. At 0% the
+clouds keep their original corners. The default 50% rounds off the tips while
+keeping the larger bumps. Move toward 100% to soften those bumps too.
+**Edge softness** controls how blurry the outline looks.
+
 Turn **Clouds → Watercolour** on or off to compare the wash without losing your settings.
 **Wash variation** leaves stretches of the original outline between soft washes and
 distinct dapples. The patches stay on the cloud as you fly. **Edge wash** controls
@@ -396,7 +401,6 @@ the same edge. Set it to 0% for a constant width wherever the edge is wet.
 **Edge texture size** changes the size of the drops within that band. **Edge blur**
 softens their rims. **Edge size jitter** and **Edge blur jitter** vary those two
 properties independently along each cloud.
-**Edge softness** still controls the underlying silhouette, even with the wash off.
 
 **Style preset** sets weather, sky colours, building strokes, cloud outlines,
 brushwork, lighting and grading. Selecting the style again restores those values.
