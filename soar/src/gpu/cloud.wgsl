@@ -267,8 +267,17 @@ fn surface(b: Ball, dir: vec3f, scale: vec3f, r: f32) -> vec3f {
   let point = b.centre.xyz+offset;
   let uv = point/(r*1.5+30.)+b.centre.w*7.3;
   let fine = point/(r*.45+14.)+b.centre.w*3.1;
-  let roll = scale.y*(textureSampleLevel(detail,repeatLinear,uv,0).r-.55)
-           + scale.z*(textureSampleLevel(detail,repeatLinear,fine,0).r-.55);
+  // Match the silhouette filter in BALL_VERT, before the mesh blend.
+  let eye = (f.eye.xyz-b.centre.xyz)/b.radii.xyz-dir*scale.x;
+  let invRange = inverseSqrt(max(dot(eye,eye),1e-6));
+  let view = max(0.,dot(dir,eye)*invRange);
+  let radius = f.eye.w*invRange;
+  let band = clamp(.06*f.screen.y,.16*radius,.28*radius);
+  let rim = 1.-smoothstep(.04*band,band,.5*radius*view*view);
+  let roundness = rim*(1.-b.radii.w*(1.-smoothstep(90.,240.,radius)));
+  let gain = mix(vec2f(1),vec2f(.26,.04),roundness);
+  let roll = gain.x*scale.y*(textureSampleLevel(detail,repeatLinear,uv,0).r-.55)
+           + gain.y*scale.z*(textureSampleLevel(detail,repeatLinear,fine,0).r-.55);
   return b.centre.xyz + offset * (scale.x+roll);
 }
 // Subdivide after displacement, using the same samples and weights as WebGL.

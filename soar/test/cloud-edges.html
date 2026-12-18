@@ -1620,6 +1620,38 @@
         return pixels;
       }
       const bare = capture(null);
+      // Trace the four sides of the isolated puff, away from the diagonals.
+      // Summing coverage gives a subpixel contour before paint or haze.
+      const mask = new Uint16Array(w * h * 4);
+      renderer.readRenderTargetPixels(picture.clouds.ballRT, 0, 0, w, h, mask, undefined, 1);
+      const wetRim = capture({ cloudEdgeWash: 1, cloudBleed: 0.65, cloudWashVariation: 0, cloudBleedJitter: 0 });
+      let bend = 0, detached = 0, painted = 0;
+      for (const step of [1, -1, w, -w]) {
+        const profile = [];
+        for (let u = -128; u <= 128; u++) {
+          const start = (h / 2) * w + w / 2 + u * (Math.abs(step) === 1 ? w : 1);
+          let reach = 0;
+          for (let r = 0; r < 310; r++) reach += THREE.DataUtils.fromHalfFloat(mask[4 * (start + step * r) + 3]);
+          profile.push(reach);
+          // Strong pigment beyond two clean pixels reads as a second line.
+          let clean = 0;
+          for (let r = Math.ceil(reach) + 1; r < reach + 22; r++) {
+            const i = 4 * (start + step * r);
+            const delta = Math.abs(bare[i] - wetRim[i]);
+            if (delta < 3) clean++;
+            if (delta > 8) {
+              painted++;
+              if (clean >= 2) detached++;
+            }
+          }
+        }
+        // Compare the midpoint of each 24 px chord with the actual curve.
+        for (let i = 12; i < profile.length - 12; i++)
+          bend = Math.max(bend, Math.abs(profile[i] - 0.5 * (profile[i - 12] + profile[i + 12])));
+      }
+      output.textContent += `rounded silhouette  ${bend < 3.5 ? 'PASS' : 'FAIL'}  largest bend ${bend.toFixed(2)} px\n`;
+      const attached = painted > 500 && detached < 0.1 * painted;
+      output.textContent += `attached edge wash  ${attached ? 'PASS' : 'FAIL'}  ${detached}/${painted} strong marks beyond gaps\n`;
       // Keep the pigment, drop size, opacity and moisture identical. Some
       // arcs should become much narrower while others keep the full width.
       const fixed = { cloudEdgeWash: 1, cloudBleed: preset.cloudBleed, cloudWashVariation: 0, cloudBleedJitter: 0 };

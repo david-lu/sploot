@@ -1325,6 +1325,7 @@ const BALL_VERT = /* glsl */ `
   uniform sampler3D tDetail;
   uniform vec3 camPos;
   uniform float focal, detailScale;
+  uniform vec2 cloudSize;
   out vec3 vWorld;
   out vec3 vNs;
   out float vFacing;
@@ -1345,7 +1346,19 @@ const BALL_VERT = /* glsl */ `
   // first would sample fresh noise and pop even on an otherwise flat triangle.
   void surface(int index, vec3 dir, float r, vec3 scale, out vec3 w, out vec3 ns, out float facing) {
     vec2 noisePair = readNoise(index, iAt + dir * iRad, r, iSeed);
-    float roll = scale.y * (noisePair.x - 0.55) + scale.z * (noisePair.y - 0.55);
+    // Ease corners back onto the puff's ellipse. Near the tangent the
+    // projected inset is about radius * facing² / 2. Keep the band wide
+    // enough for a close flyby and leave the face at full depth.
+    vec3 eye = (camPos - iAt) / iRad - dir * scale.x;
+    float invRange = inversesqrt(max(dot(eye, eye), 1e-6));
+    float view = max(0.0, dot(dir, eye) * invRange);
+    float radius = focal * invRange;
+    float band = clamp(0.06 * cloudSize.y, 0.16 * radius, 0.28 * radius);
+    float rim = 1.0 - smoothstep(0.04 * band, band, 0.5 * radius * view * view);
+    // Small suspended lobes already have an extra curved mesh.
+    rim *= 1.0 - iSuspended * (1.0 - smoothstep(90.0, 240.0, radius));
+    vec2 gain = mix(vec2(1.0), vec2(0.26, 0.04), rim);
+    float roll = dot(scale.yz * gain, noisePair - 0.55);
     w = iAt + dir * iRad * (scale.x + roll);
     ns = normalize(dir / iRad);
     facing = dot(dir, normalize((camPos - w) / iRad));
@@ -2527,28 +2540,32 @@ const COMPOSITE_GLSL = /* glsl */ `
     if (layered) width = mix(min(0.5, 5.0 / edgeWash.y), 1.0, width);
     wash *= washCoverage(wet);
     if (wash <= 0.0 || abs(dist) >= width) return;
-    // Sample the pigment in two dimensions. Extruding one sample from
-    // the root would leave parallel streaks across the band.
-    vec2 tip = uv + stroke * 0.76, pool = uv + stroke * 0.37;
-    float tipMask = textureLod(tCloudDist, tip, 0.0).a, poolMask = textureLod(tCloudDist, pool, 0.0).a;
-    float pigment = (textureLod(tFringe, tip, 0.0).g + 0.65 * textureLod(tFringe, pool, 0.0).g)
-                  / max(tipMask + 0.65 * poolMask, 0.001);
+    // Start the mark in the same paint that supplies the colour. When a
+    // second bank fills the sky, its pigment must not break up this rim.
+    vec2 pool = uv + stroke * (0.55 + 0.5 * dist);
+    vec4 source = textureLod(tCloudDist, root, 0.0);
+    vec4 tap = textureLod(tCloudDist, pool, 0.0);
+    float weight = 0.45 * fringeCoverage(tap, back) / max(tap.a, 0.001);
+    float pigment = (textureLod(tFringe, root, 0.0).g + weight * textureLod(tFringe, pool, 0.0).g)
+                  / max(source.a + weight * tap.a, 0.001);
     float soft = diffusion(wet, washVariation);
     float ink = mix(smoothstep(0.28, 0.72, pigment), 0.5, 0.64 * soft);
-    float pressure = wash * smoothstep(0.1, 3.2, span) * max(tipMask, poolMask);
-    float add = ink * (1.0 - smoothstep(0.0, width, dist));
+    float pressure = wash * smoothstep(0.1, 3.2, span) * source.a;
+    // Keep a continuous base and let pigment vary the length of the tip.
+    float load = mix(layered ? 0.38 : 0.16, 1.0, ink);
+    float add = load * (1.0 - smoothstep(0.0, width * mix(0.35, 1.0, ink), dist));
     float lift = (1.0 - ink) * (1.0 - smoothstep(0.0, 0.74 * width, -dist));
     if (layered) {
       // The two layers need their own light and haze. Carry the location
       // of the brush tip forward without changing either depth.
-      overlap = vec3(root, pressure * add * fringeAt(root, back));
+      overlap = vec3(root, pressure * add * fringeCoverage(source, back));
       return;
     }
     // Keep depth and shade with the paint as it crosses the silhouette.
     float lay = pressure * add * (1.0 - cl.a);
     float keep = 1.0 - lay - 0.73 * pressure * lift;
     cl = cl * keep + textureLod(tClouds, root, 0.0) * lay;
-    data = data * keep + textureLod(tCloudDist, root, 0.0) * lay;
+    data = data * keep + source * lay;
   }
 
   float distanceFade(float d) {

@@ -157,6 +157,11 @@ fn fringeCoverage(tap: vec4f, back: f32) -> f32 {
 fn localWash(uv: vec2f) -> vec3f {
   return vec3f(textureSampleLevel(cloudDrag,clampLinear,uv,0).ba,depthAt(uv).a);
 }
+// Keep a continuous base and let pigment vary the length of the tip.
+fn rimPaint(ink: f32, width: f32, dist: f32, layered: bool) -> f32 {
+  let load = mix(select(.16,.38,layered),1.,ink);
+  return load*(1.-smoothstep(0.,width*mix(.35,1.,ink),dist));
+}
 struct Fringe { paint: Paint, wash: f32, overlap: vec3f }
 // Cached lighting resolves brush weights alongside colour. Reconstruct
 // the visible surface in world space so paint stays anchored to the bank.
@@ -245,10 +250,11 @@ fn paintedEdges(uv: vec2f, c: Paint, alpha: f32, wash: f32, sky: bool) -> Fringe
     // brush stroke just inside the cloud, including at bank overlaps.
     let back = select(1e6,centre,layered);
     let step = stroke/span*(f.edgeWash.y*f.layers.y/f.screen.xy);
-    root = uv+step*.75;
+    // Use the nearer sample for the paint as well as the contact test.
+    root = uv+step*.25;
     d = depthAt(root);
-    inside = fringeCoverage(depthAt(uv+step*.25),back);
-    var covered = inside+fringeCoverage(d,back);
+    inside = fringeCoverage(d,back);
+    var covered = inside+fringeCoverage(depthAt(uv+step*.75),back);
     if !layered {
       outside = depthAt(uv-step*.25).a;
       covered += outside+depthAt(uv-step*.75).a;
@@ -276,7 +282,7 @@ fn paintedEdges(uv: vec2f, c: Paint, alpha: f32, wash: f32, sky: bool) -> Fringe
     let pressure = result.wash*smoothstep(.1,1.25,span)*smoothstep(0.,.7,d.a);
     // A stroke has to touch its source. The closer sample prevents a
     // detached stripe when the outer sample hits a different puff.
-    let add = ink*(1.-smoothstep(0.,reach,dist))*inside;
+    let add = rimPaint(ink,reach,dist,layered)*inside;
     let lift = (1.-ink)*(1.-smoothstep(0.,.74*reach,-dist))*(1.-outside);
     if layered {
       result.overlap = vec3f(root,pressure*add*fringeCoverage(d,centre));
@@ -342,16 +348,16 @@ fn paintFringe(uv: vec2f, c: Paint, wash: f32, sky: bool) -> Fringe {
   if layered { width = mix(min(.5,5./f.edgeWash.y),1.,width); }
   result.wash *= smoothstep(.29,.55,wet);
   if result.wash<=0. || abs(dist)>=width { return result; }
-  let tip = uv+stroke*.76;
-  let pool = uv+stroke*.37;
-  let tipMask = depthAt(tip).a;
-  let poolMask = depthAt(pool).a;
-  let pigment = (textureSampleLevel(cloudDrag,clampLinear,tip,0).g
-                +.65*textureSampleLevel(cloudDrag,clampLinear,pool,0).g)/max(tipMask+.65*poolMask,.001);
+  // Keep both the colour and the brush marks on the foreground bank.
+  let pool = uv+stroke*(.55+.5*dist);
+  let other = depthAt(pool);
+  let weight = .45*fringeCoverage(other,back)/max(other.a,.001);
+  let pigment = (textureSampleLevel(cloudDrag,clampLinear,root,0).g
+                +weight*textureSampleLevel(cloudDrag,clampLinear,pool,0).g)/max(tap.a+weight*other.a,.001);
   let soft = f.edgeWash.w*(1.-smoothstep(.51,.76,wet));
   let ink = mix(smoothstep(.28,.72,pigment),.5,.64*soft);
-  let pressure = result.wash*smoothstep(.1,3.2,span)*max(tipMask,poolMask);
-  let add = ink*(1.-smoothstep(0.,width,dist));
+  let pressure = result.wash*smoothstep(.1,3.2,span)*tap.a;
+  let add = rimPaint(ink,width,dist,layered);
   let lift = (1.-ink)*(1.-smoothstep(0.,.74*width,-dist));
   if layered {
     // Apply the other bank's own lighting and haze in compose.
