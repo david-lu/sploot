@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Light studies · Soar</title>
+<style>
+  * {box-sizing:border-box}
+  body {margin:0;background:#18191e;color:#eeeae2;font:14px/1.4 system-ui,sans-serif;min-height:100dvh;display:flex;flex-direction:column}
+  header,footer,nav,label,section {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+  header,footer {padding:14px 2vw;justify-content:space-between}
+  h1 {margin:0;font:25px Georgia,serif}
+  h1 small {font:600 11px system-ui;letter-spacing:.25em;color:#f6be8f;margin-right:16px;vertical-align:middle}
+  main {position:relative;flex:1;min-height:310px}
+  canvas {display:block;width:100%;height:100%;position:absolute;cursor:grab;touch-action:none}
+  canvas:active {cursor:grabbing}
+  select,button {color:inherit;background:#303039;border:0;border-radius:6px;padding:8px 12px;font:inherit;cursor:pointer}
+  button {background:#ffd2aa;color:#2a1d19;font-weight:550}
+  input {accent-color:#f7be8f;margin:0}
+  input[type=range] {width:105px}
+  label {gap:7px}
+  section {gap:22px}
+  output {font-variant-numeric:tabular-nums;color:#cfccd7;font-size:13px}
+  #status {position:absolute;inset:0;display:grid;place-items:center;padding:4vw;background:#24232b;white-space:pre-wrap}
+  [hidden],#status:empty {display:none}
+  @media(max-width:1260px){footer{gap:6px}output{width:100%}section{gap:14px}}
+  @media(max-width:690px){header,footer {padding:12px}nav,section{gap:10px}h1{font-size:21px}input[type=range]{width:78px}select,button{padding:7px}}
+</style>
+<header>
+  <h1><small>SOAR</small>Light studies</h1>
+  <nav>
+    <select id="scene" aria-label="Study">
+      <option value="terrace">Cloud terrace</option>
+      <option value="studio">Colour room</option>
+      <option value="white">Neutral left wall</option>
+    </select>
+    <select id="view" aria-label="Render pass">
+      <option value="beauty">Final colour</option>
+      <option value="indirect">Surface bounce</option>
+      <option value="sun">Direct light</option>
+      <option value="transmittance">Transmittance</option>
+    </select>
+    <label><input type="checkbox" id="overlook">Above the clouds</label>
+    <label hidden><input type="checkbox" id="cover">Cover left wall</label>
+    <button id="reset">Reset view</button>
+    <button id="open">Open GLB</button><input id="file" type="file" accept=".glb" hidden>
+  </nav>
+</header>
+<main>
+  <canvas aria-label="Drag to orbit, scroll to zoom and right-drag to pan"></canvas>
+  <div id="status" role="status">Preparing light study…</div>
+</main>
+<footer>
+  <section>
+    <label>Diffuse rays<select id="budget">
+      <option value="32768">32,768</option>
+      <option value="102400" selected>102,400</option>
+    </select></label>
+    <label>Sun<input id="sun" type="range" min="-180" max="180"></label>
+    <label>Elevation<input id="elevation" type="range" min="4" max="88"></label>
+    <label>Paint<input id="paint" type="range" min="0" max="100" value="85"></label>
+    <label><input id="bounce" type="checkbox" checked>Ray-traced bounce</label>
+  </section>
+  <output id="stats"></output>
+</footer>
+<script type="module" src="./main.ts"></script>
+</html>

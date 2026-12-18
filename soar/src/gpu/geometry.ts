@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { buffer, upload } from './device';
+import { buffer, upload } from '../../engine/device';
 
 type Attribute = THREE.BufferAttribute | THREE.InterleavedBufferAttribute;
 export type Drawable = THREE.Mesh | THREE.LineSegments;

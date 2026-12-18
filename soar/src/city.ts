@@ -32,6 +32,7 @@ import { surfaceShadows } from './shadowColour';
 import { uploadPrefix } from './uploads';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import type { Model } from '../engine/instances';
 import type { SolidPiece } from './solid';
 import type { SkylineSource } from './skyline';
 import { random, type Block, type World } from './world';
@@ -84,6 +85,7 @@ function intersectsStorey(frustum: THREE.Frustum | THREE.FrustumArray, s: Storey
 
 export class City {
   readonly group = new THREE.Group();
+  readonly rayModels: Model[] = [];
   readonly facades = new BakedFacades();
   readonly wind = new THREE.Uniform(0);
   private grass?: THREE.Material;
@@ -356,6 +358,11 @@ export class City {
         for (const p of PARTS) {
           const mesh = k.parts[`${p}${lod}`] ?? k.parts[`${p}${lod - 1}`];
           if (!mesh || !counts[i]) continue;
+          // The middle LOD preserves open floors without retracing the
+          // decorative rebar or changing geometry during screen-space fades.
+          if (lod === 1 && p === 'building') this.rayModels.push({
+            mesh, transforms: casters.map(s => new THREE.Matrix4().multiplyMatrices(s.matrix, mesh.matrixWorld)),
+          });
           // Even a distant wall needs the full slabs and reveals as casters.
           // Simplifying those openings lets sunlight leak through whole floors.
           if (lod === 0 && this.cityShadow) staticBatches.push({ mesh, storeys: casters });

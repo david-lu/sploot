@@ -1,6 +1,6 @@
 import type * as THREE from 'three';
 import type { Skyline } from '../skyline';
-import { bind, upload } from './device';
+import { bind, upload } from '../../engine/device';
 
 interface HorizonTarget {
   ridge: GPUTextureView;

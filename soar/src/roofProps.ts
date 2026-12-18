@@ -109,6 +109,14 @@ export class RoofProps {
     batch(CRATE_LOOT.item, true, false);
   }
 
+  // Only one representation of each prop belongs in a ray query, even
+  // while the colour pass is cross-fading both levels of detail.
+  rayMeshes() {
+    return [...this.batches.values()]
+      .filter(({ mesh, moving }) => !moving && !mesh.name.endsWith('Far'))
+      .map(({ mesh }) => mesh);
+  }
+
   private at({ foot, yaw, scale }: Prop) {
     return this.matrix.makeRotationY(yaw).scale(this.scale.setScalar(scale)).setPosition(...foot);
   }

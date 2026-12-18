@@ -305,6 +305,7 @@ fn paintedSurface(v: Surface, n: vec3f, plane: vec3f, base: vec3f, d: f32, ray: 
     let toward = max(0.,dot(ray,f.sun.xyz));
     received *= 1.+vec3f(.68,.43,.06)*thin*(.45+.55*abs(v.uv.y))*toward*toward;
   }
+  let bounce = base*indirectAt(v.p,n);
   let indirect = base*irradiance(n)*invPi;
   let depth = mix(f.windows.x,f.windows.y,away);
   let fade = smoothstep(.35,1.,d/max(1.,f.windows.z));
@@ -324,6 +325,21 @@ fn paintedSurface(v: Surface, n: vec3f, plane: vec3f, base: vec3f, d: f32, ray: 
   blocked = mix(blocked,1.,occluded);
   var c = paintShadow(lit,strength,blocked,ray,d,n.y,shelterAmount,dot(daylight,luma)*invPi,wall);
   let share = min(vec3f(1),(1.-cover)*fill/max(shaded,vec3f(1e-6)));
+  // A local return may spend part of the remaining gap to daylight.
+  // Apply the painter's bounce control and the same recessed-wall mask.
+  let gainGI = select(.45,f.surface.x,wall)*(1.-cover);
+  c += min(max(lit-c,vec3f(0))*.55,bounce*gainGI*(1.+1.45*f.luminous));
+  if f.luminous>0. {
+    let key = saturate(facing*1.6)*(1.-occluded)*(1.-shelterAmount);
+    let sky = mix(vec3f(.72,.80,.98),vec3f(1),smoothstep(120.,1450.,d));
+    c *= mix(sky,vec3f(1.20,1.09,.98),key);
+    // Light passes through thin leaves near their tips.
+    if draw.flags.x==2. {
+      let tip = smoothstep(.36,.96,v.uv.x);
+      let back = smoothstep(.2,.93,dot(ray,f.sun.xyz));
+      c += base*sun*vec3f(.46,.29,.085)*invPi*tip*back*(1.-occluded);
+    }
+  }
   c *= 1.-share*(1.-joint);
   let exposed = (1.-recess)*(1.-occluded);
   let gain = f.surface.y*smoothstep(60.,.55*f.air.y,d);
@@ -466,7 +482,7 @@ fn charcoal(v: Surface, n: vec3f, eye: vec3f, albedo: vec3f, occluded: f32) -> v
   let grain = mix(.61*tooth+.31*smudge+.52*stroke,.21*tooth+.15*smudge+.89*stroke,hair);
   let light = dot(n,f.sun.xyz)*(1.-occluded);
   let direct = base*f.beam.rgb*(max(light,0.)*invPi);
-  let indirect = base*irradiance(n)*invPi;
+  let indirect = base*(irradiance(n)*invPi+.30*indirectAt(v.p,n));
   let viewDot = dot(n,eye);
   let facing = abs(viewDot);
   let face = smoothstep(.83,1.,skin);
@@ -500,6 +516,23 @@ fn charcoal(v: Surface, n: vec3f, eye: vec3f, albedo: vec3f, occluded: f32) -> v
   if f.surface.w>0. {
     let gloss = (.64+.26*hair-.44*skin)*(1.+.38*stroke);
     c += wetReflection(n,eye,f.beam.rgb*saturate(light/max(.001,dot(n,f.sun.xyz))),gloss,0.);
+  }
+  if f.luminous>0. {
+    // The rim sits inside the graphite contour. Use the actual sun and
+    // caster visibility, with a wider scattering lobe for hair and cloth.
+    let back = smoothstep(-.35,.9,dot(-eye,f.sun.xyz));
+    let grazing = 1.-smoothstep(.05,.60+.14*hair,facing);
+    let wrap = smoothstep(-.58-.20*hair,.39,dot(n,f.sun.xyz));
+    let border = grazing*wrap*(.20+.80*back)*(1.-occluded)*(1.-features);
+    if draw.charcoal.w==3. {
+      // Keep the wash cool under the lip of the roof. Break up the light
+      // over exposed steel with the same strokes as the base paint.
+      let glint = smoothstep(.79,1.,dot(reflect(-f.sun.xyz,n),eye)+.12*grain);
+      let key = saturate(1.6*light);
+      c *= mix(vec3f(.68,.78,.96),vec3f(1.15,1.07,.99),key);
+      c += f.beam.rgb*invPi*(.22*glint*key);
+    }
+    c += (sqrt(max(base,vec3f(0)))+.12)*f.beam.rgb*invPi*border*(.82+1.8*hair);
   }
   let graphite = 1.+pressure*mix(grain,shadowGrain,max(transition,1.-lit))*(1.-.45*hair);
   return c*max(.035,graphite*(1.-edge));

@@ -1,17 +1,26 @@
 import * as THREE from 'three';
 import { BRUSHWORK } from './brushstroke';
 import type { DirectionalGradients } from './cloudGradient';
-import type { GpuPicture } from './gpu/picture';
+import type { GameRenderer } from '../engine/gameRenderer';
 import { HAZE_BETA, type ViewHaze } from './haze';
 import { matchingAir, type Look } from './looks';
 import { LOCAL_SHADOW_FADE, LOCAL_SHADOW_OPACITY } from './shadowColour';
 import type { SkyGradients } from './skyGradient';
 import type { Lighting, Picture } from './takram';
 
+// A preview URL leaves the saved lighting preference alone. Both maps
+// share the choice even though the park supplies its own colour palette.
+export function luminousLighting() {
+  const mode = new URLSearchParams(location.search).get('lighting');
+  if (mode === 'luminous' || mode === 'classic') return mode === 'luminous';
+  try { return localStorage.getItem('soar.luminous') === 'true'; }
+  catch { return false; }
+}
+
 type Style = Look & DirectionalGradients & SkyGradients & { awayHaze: ViewHaze };
 
 /** Apply the same sky, surface lighting and post-processing on both maps. */
-export function configurePicture(picture: Picture | GpuPicture, options: Style,
+export function configurePicture(picture: Picture | GameRenderer, options: Style,
     sun: THREE.DirectionalLight, sunNear: THREE.DirectionalLight) {
   // The exposure (metered off the light where the camera is, or fixed) and bloom (the sun's, mostly).
   Object.assign(picture.exposureSettings, { auto: options.autoExposure, compensation: options.exposureComp, manual: options.manualExposure });
@@ -41,7 +50,11 @@ export function configurePicture(picture: Picture | GpuPicture, options: Style,
   BRUSHWORK.value = THREE.MathUtils.clamp(options.brushwork, 0, 1);
   picture.setPaint(options.paintFilter, options.paintFrom);
   // (In the tone curve's pass, on the finished picture: not CSS filters on the canvas, which cost a pass of their own.)
-  picture.tone.setGrade(options.gradeBright, options.gradeContrast, options.gradeSat, options.gradeTint, options.gradeTintAmount);
+  // A high sun already pushes white paint close to the shoulder of AgX.
+  const emphasis = 'luminous' in picture && picture.luminous
+    ? 1 - .72 * THREE.MathUtils.smoothstep(options.sunHeight, 17, 44) : 0;
+  picture.tone.setGrade(options.gradeBright, options.gradeContrast * (1 + .088 * emphasis),
+    options.gradeSat * (1 + .058 * emphasis), options.gradeTint, options.gradeTintAmount);
   // The clouds (cloudvol.ts) and the haze: at 100%, about half of what's 45 km off gone into it.
   picture.clouds.setLook({ density: options.cloudDensity });
   picture.clouds.setHaze(HAZE_BETA * options.haze, options.draw);

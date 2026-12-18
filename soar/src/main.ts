@@ -47,7 +47,7 @@ import { sharePanel } from './sharePanel';
 import { GROUND_HAZE_FADE, UPPER_RISE, validHazeProfile, type HazeProfile } from './haze';
 import { readAwayGradients, validCloudGradient, type CloudColourKey, type CloudGradient, type GradientSettings } from './cloudGradient';
 import { CLOUD_HAZE_KNOBS, hazePanel } from './hazePanel';
-import { configurePicture, updateCloudPaint } from './pictureStyle';
+import { configurePicture, luminousLighting, updateCloudPaint } from './pictureStyle';
 import { applyLook, CLEAR, copyViewHaze, currentLook, validViewHaze, type Look, PALETTE_REV, presetViews, setSunHeight, SKIES, skyLook, upgradeLighting } from './looks';
 import { SKY_COLOURS, type SkyPalette } from './paintsky';
 import { SKY_SIDES, validSkyStops, type SkyStop } from './skyGradient';
@@ -60,8 +60,8 @@ import { buildingLevels, validLodDistance, validReduction, type BuildingLevels }
 import { City, NEAR_SHADOW_FILTER, SATURATION as BUILDING_SATURATION } from './city';
 import { CitySolid } from './solid';
 import { PhysicsDebug } from './physicsDebug';
-import { GpuRenderer, fallback, takeGpuFailure } from './gpu/device';
-import { GpuPicture } from './gpu/picture';
+import { GpuRenderer, fallback, takeGpuFailure } from '../engine/device';
+import { GameRenderer } from '../engine/gameRenderer';
 import { EDGE_LAYER, SEE_THROUGH_LAYER, Picture, createRenderer } from './takram';
 import { ActionSounds } from './actionSounds';
 import { AMBIENT_SOUNDS, Sound, validAmbientSound } from './sound';
@@ -274,12 +274,20 @@ const glare = new SunGlare(document.getElementById('app')!, world);
 // Both backends share the atmospheric tables, exposure and palette solver.
 // The WebGPU pass graph and the WebGL composer own separate drawing resources.
 const picture = renderer instanceof GpuRenderer
-  ? new GpuPicture(renderer, scene, camera, skySun, import.meta.env.BASE_URL, world.clouds)
+  ? new GameRenderer(renderer, scene, camera, skySun, import.meta.env.BASE_URL, world.clouds)
   : new Picture(renderer, scene, camera, skySun, import.meta.env.BASE_URL, world.clouds);
+const luminous = document.querySelector<HTMLInputElement>('#setting-luminous')!;
+if (picture instanceof GameRenderer) {
+  luminous.checked = picture.luminous = luminousLighting();
+  luminous.onchange = () => {
+    picture.luminous = luminous.checked;
+    try { localStorage.setItem('soar.luminous', String(luminous.checked)); } catch { /* Session only. */ }
+  };
+} else luminous.closest('label')!.remove();
 const mapClouds = picture.clouds;
 const rain = makeRain(world.blocks, picture.wisps.uniforms, picture.cloudShadows.u('shadowSky'));
 rain.mesh.layers.set(SEE_THROUGH_LAYER);
-if (picture instanceof GpuPicture) picture.rain = rain.mesh.material.uniforms;
+if (picture instanceof GameRenderer) picture.rain = rain.mesh.material.uniforms;
 scene.add(rain.mesh);
 
 const view = new WorldView(world);
@@ -311,7 +319,7 @@ world.movingFloor = whale.floor;
 const walrus = new WalrusView();
 scene.add(fish, whale, walrus);
 const city = new City([sun, sunNear], picture.cityShadow);
-if (picture instanceof GpuPicture) picture.buildings = city.paint;
+if (picture instanceof GameRenderer) picture.buildings = city.paint;
 const MID_GREY = new THREE.Color(0.5, 0.5, 0.5), midGreyScene = new THREE.Color();
 const EDGE_RED = new THREE.Color(0.85, 0.01, 0.01), edgeScene = new THREE.Color();
 scene.add(city.group);
@@ -2412,6 +2420,7 @@ function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: numb
   whale.update(Math.max(0, clock - STEP));
   if (roofProps.update(camera.position, Math.min(ROOF_REACH, options.draw), clock, options.quality)) {
     sun.shadow.needsUpdate = sunNear.shadow.needsUpdate = picture.shadowsStale = true;
+    if (picture instanceof GameRenderer) picture.transport.invalidateInstances();
   }
   // Let Three set up the rooftop buffers even for batches with zero instances.
   // The next update hides them again until there's something to draw.
@@ -2444,7 +2453,7 @@ function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: numb
   markWalrus();
   markExecutable(held);
   soldierHealth.update(soldiers.nearby, camera);
-  if (picture instanceof GpuPicture) picture.time = clock;
+  if (picture instanceof GameRenderer) picture.time = clock;
   fish.update(clock, camera, rp, flyer.vel, !flyer.noclip && (flyer.mode === 'flying' || flyer.mode === 'mounted'));
   rain.update(clock, camera.position, flyer.vel);
   city.wind.value = clock;
@@ -2470,7 +2479,7 @@ export async function prepare(progress: (label: string, fraction: number) => voi
     sharing.openLink(),
     walrus.loadDetail(`${base}characters/walrus-lods.bin`),
     picture.atmosphere, picture.clouds.brushes, loadCharcoal(),
-    ...(picture instanceof GpuPicture ? [picture.finish.ready] : []),
+    ...(picture instanceof GameRenderer ? [picture.finish.ready] : []),
     city.loadStrokes(`${base}edges/pencil.png`),
     city.load(`${base}city/buildings.glb`, world), CitySolid.ready,
     RoofProps.load(gunners, `${base}city/rooftops.glb`).then(props => { roofProps = props; }),
@@ -2501,7 +2510,10 @@ export async function prepare(progress: (label: string, fraction: number) => voi
   scene.add(roofProps.group);
   if (picture instanceof Picture) picture.batchPlayerShadow(fey.root);
   // Upload static walls and pencil ribbons before a new building enters view.
-  if (picture instanceof GpuPicture) picture.prepareShaders([city.group]);
+  if (picture instanceof GameRenderer) {
+    picture.setRayScene(city.rayModels, roofProps.rayMeshes());
+    picture.prepareShaders([city.group]);
+  }
   picture.prepareShaders([fey.root, fey.wings, roofProps.group]);
   prepareActors();
 

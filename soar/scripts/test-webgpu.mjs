@@ -76,6 +76,34 @@ async function startCity(query, expected, hideGPU, quality, w, h) {
   return page;
 }
 
+// Read back complete records after a real game frame. Catch an empty tree,
+// a skipped compute pass and non-finite history even when art masks the fault.
+async function checkTransport(page) {
+  const result = await page.evaluate(async () => {
+    const { renderer, picture } = soar;
+    const { history, stats } = picture.transport;
+    const { device } = renderer;
+    const read = device.createBuffer({
+      size: history.size,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    const encoder = device.createCommandEncoder();
+    encoder.copyBufferToBuffer(history, 0, read, 0, history.size);
+    device.queue.submit([encoder.finish()]);
+    await read.mapAsync(GPUMapMode.READ);
+    const data = new Float32Array(read.getMappedRange());
+    const finite = data.every(Number.isFinite);
+    const stride = data.length / stats.probes;
+    let lit = 0;
+    for (let i = 0; i < data.length; i += stride) {
+      if (data[i+4] + data[i+5] + data[i+6] > 0) lit++;
+    }
+    read.destroy();
+    return { ...stats, lit, finite };
+  });
+  assert.ok(result.updates && result.triangles && result.instances && result.finite && result.lit, JSON.stringify(result));
+}
+
 async function checkRecovery(page, ready) {
   // Trigger an actual browser validation error after startup. Recover once
   // without making the original link permanently opt out of WebGPU.
@@ -105,10 +133,11 @@ async function movementPark() {
   // Three's generic WebGPU backend also reports webgpu on the canvas.
   // Ensure the park is actually running the same render passes as the city.
   assert.ok(await park.evaluate(async () => {
-    const { GpuPicture } = await import('/src/gpu/picture.ts');
-    const { GpuRenderer } = await import('/src/gpu/device.ts');
-    return soar.picture instanceof GpuPicture && soar.renderer instanceof GpuRenderer;
+    const { GameRenderer } = await import('/engine/gameRenderer.ts');
+    const { GpuRenderer } = await import('/engine/device.ts');
+    return soar.picture instanceof GameRenderer && soar.renderer instanceof GpuRenderer;
   }));
+  await checkTransport(park);
   assert.equal(await park.getByRole('meter').count(), 2);
   await park.evaluate(() => { soar.flyer.stamina = 0.3; });
   await park.waitForFunction(() => Number(document.querySelector('#stamina').ariaValueNow) < 60);
@@ -236,6 +265,29 @@ async function city(query, expected, hideGPU = false) {
   assert.deepEqual(await size(), [width, height]);
   const label = expected === 'webgpu' ? 'WebGPU' : 'WebGL';
   assert.equal(await page.locator('#renderer-name').textContent(), label);
+  if (expected === 'webgpu') {
+    await checkTransport(page);
+    const changed = await page.evaluate(async () => {
+      const toggle = document.querySelector('#setting-luminous');
+      const { picture, renderer } = soar;
+      function read() {
+        const c = document.createElement('canvas');
+        c.width = 160;
+        c.height = 90;
+        const ctx = c.getContext('2d');
+        picture.render(0);
+        ctx.drawImage(renderer.domElement, 0, 0, c.width, c.height);
+        return ctx.getImageData(0, 0, c.width, c.height).data;
+      }
+      const classic = read();
+      toggle.click();
+      const enabled = picture.luminous && localStorage.getItem('soar.luminous') === 'true';
+      const bright = read();
+      toggle.click();
+      return enabled && !picture.luminous && bright.filter((v, i) => Math.abs(v - classic[i]) > 5).length;
+    });
+    assert.ok(changed > 500, 'Luminous lighting should change the image and toggle back');
+  } else assert.equal(await page.locator('#setting-luminous').count(), 0);
   await checkLasers(page, expected);
   if (expected === 'webgpu') {
     await page.evaluate(() => { select('Quality preset', 'Medium'); advance(3); });
@@ -778,11 +830,84 @@ async function nativeScreen(high) {
   await page.close();
 }
 
-try {
+// Fixed simulation ticks with explicit GPU completion. Separate this from
+// visual checks so the same script can time an older checkout unchanged.
+async function throughput() {
+  const luminous = process.argv.includes('--luminous');
+  const page = await startCity('&renderer=webgpu' + (luminous ? '&lighting=luminous' : ''), 'webgpu', false, 'Medium', 1280, 720);
+  if (luminous) assert.ok(await page.evaluate(() => soar.picture.luminous));
+  for (const [name, y, heading] of [['Spawn', null, null], ['Above', 674, 35], ['Within', 19, 210]]) {
+    const times = await page.evaluate(async ([y, heading]) => {
+      if (y !== null) soar.goTo({
+        pos: [-118, y, -170], heading, noclip: true, vel: [0, 0, 0], camera: { orbit: [heading, 10, 1] },
+      });
+      advance(30);
+      await drain();
+      const canvas = soar.renderer.domElement;
+      if (canvas.width !== 1280 || canvas.height !== 720) throw Error('Expected 1280 × 720');
+      const samples = [];
+      for (let i = 0; i < 7; i++) {
+        const start = performance.now();
+        advance(24);
+        await drain();
+        samples.push((performance.now() - start) / 24);
+      }
+      return samples.sort((a, b) => a - b);
+    }, [y, heading]);
+    console.log(name, 'ms/frame', times[3].toFixed(3), 'batches', times.map(t => t.toFixed(3)).join(' '));
+  }
+  await page.close();
+  assert.deepEqual(errors, []);
+}
+
+// With a low sun the air between towers can dominate the final grade.
+// Freeze the scene and compare small regions to avoid subpixel edge noise.
+async function luminousShadows() {
+  const page = await startCity('&lighting=luminous', 'webgpu', false, 'High', 1280, 720);
+  const result = await page.evaluate(async () => {
+    const { picture, renderer, goTo } = soar;
+    select('Style preset', 'Golden hour');
+    goTo({ pos: [-118, 465, -170], heading: 72, noclip: true, vel: [0, 0, 0], camera: { orbit: [72, 10, 1] } });
+    advance(26);
+    await drain();
+    picture.tone.grayscale = true;
+    const canvas = document.createElement('canvas');
+    canvas.width = 1280;
+    canvas.height = 720;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    function read() {
+      picture.render(0);
+      ctx.drawImage(renderer.domElement, 0, 0);
+      return ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    }
+    const shaded = read();
+    picture.cloudShadows.cityWide.shadow.intensity = 0;
+    const lit = read();
+    let darkest = 0;
+    let lightest = 0;
+    for (let y = 0; y + 12 <= canvas.height; y += 12) {
+      for (let x = 0; x + 12 <= canvas.width; x += 12) {
+        let change = 0;
+        for (let j = 0; j < 12; j++) for (let i = 0; i < 12; i++) {
+          const offset = 4 * ((y + j) * canvas.width + x + i);
+          change += lit[offset] - shaded[offset];
+        }
+        darkest = Math.min(darkest, change / 144);
+        lightest = Math.max(lightest, change / 144);
+      }
+    }
+    return { darkest, lightest, luminous: picture.luminous };
+  });
+  assert.ok(result.luminous && result.lightest > 10 && result.darkest >= -2, JSON.stringify(result));
+  await page.close();
+}
+
+async function checks() {
   if (process.argv.includes('--native')) await nativeScreen(process.argv.includes('--high'));
   if (compare) {
     await compareViews('Medium');
     await compareViews('High');
+    await luminousShadows();
   }
   await city('', 'webgpu');
   if (benchmark) await city('&renderer=webgl', 'webgl');
@@ -790,6 +915,11 @@ try {
   await movementPark();
   assert.deepEqual(errors, []);
   console.log('WebGPU city, movement park and WebGL fallback passed.');
+}
+
+try {
+  if (process.argv.includes('--throughput')) await throughput();
+  else await checks();
 } finally {
   await browser.close();
   await server.close();
